@@ -52,7 +52,8 @@ function fresh({ mode = '필수', hr = true } = {}) {
 }
 const PHONE = { 김민우: 'aaaaaaaaaaaaaaaa', 이지은: 'bbbbbbbbbbbbbbbb', 박퇴사: 'cccccccccccccccc', 박점장: 'eeeeeeeeeeeeeeee', 최유나: 'ffffffffffffffff' };
 const NEWPHONE = 'n0n0n0n0n0n0n0n0';
-const punch = (g, name, pin, type, pos = NEAR, device = PHONE[name], label = 'iPhone 사파리', agree = true) =>
+// 새 폰이라 막힌 출근을 확인해요: 아이폰 같은 종류는 이제 자동으로 이 폰이 돼서(renewDev_), 승인을 받아야 하는 안드로이드로 해요
+const punch = (g, name, pin, type, pos = NEAR, device = PHONE[name], label = 'Android 크롬', agree = true) =>
   g.gs.punch({ name, pin, type, lat: pos && pos.lat, lng: pos && pos.lng, acc: pos && pos.acc, device, label, agree });
 const MGR = { name: '박점장', pin: '246813' };
 const TOKEN = '123456789:' + 'A'.repeat(35);
@@ -90,7 +91,7 @@ const todayItem = (g, cred, name) => plain(g.gs.adminToday(cred)).list.find((x) 
 // 인사 정보 양식(직원 화면 [인사 정보 넣기])
 const hrForm = (over = {}) => ({
   rrn: '', phone: '010-2222-3333', addr: '서울 성동구 왕십리로 1', bank: '국민', account: '123456-78-901234', emergency: '010-9999-8888 어머니',
-  agree: true, device: PHONE.김민우, label: 'iPhone 사파리', ...over,
+  agree: true, device: PHONE.김민우, label: 'Android 크롬', ...over,
 });
 // 김민우: 폰 등록(11/16 출퇴근), 그다음 주소를 지워서 인사 정보가 빠진 상태
 function hrGap(g) {

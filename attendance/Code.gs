@@ -339,6 +339,7 @@ function punch(req) {
     support: type === 'in' && away ? away.name : '', // 다른 매장에서 출근 = 지원 근무로 적었어요
     prevDay: w.prevDay, // 자정을 넘겨 찍은 퇴근이면 어제 날짜
     gps: gps, // {store, dist, acc}: 위치로 찾은 매장까지 거리(m)와 GPS 오차(m). 위치를 안 봤으면 null
+    renewed: p.renewed || '', // 'ios': 아이폰 폰 번호를 새로 맞췄어요(내 전용 주소 안내) · 'pc': PC 대신 이 폰을 등록했어요
   };
 }
 
@@ -4082,7 +4083,9 @@ function hrSave(name, pin, f) {
     if (h && h.phone && h.phone !== rec.phone) changed.push('휴대폰: ' + tail(h.phone) + ' → ' + tail(rec.phone));
     hrWrite_(h ? h.row : 0, rec);
     if (first) {
-      if (claimDev && !(p.deviceIds || []).length) setStaffCell_(p.row, '등록폰', devCell_(dev, String(f.label || '폰').replace(/[#·\n]/g, ' ').slice(0, 30).trim() || '폰', mmdd_(now.date) + ' 인사 정보 입력'));
+      var flabel = String(f.label || '폰').replace(/[#·\n]/g, ' ').slice(0, 30).trim() || '폰';
+      // PC(Windows·Mac)로 넣었으면 폰으로 등록하지 않아요. 그 사람 폰으로 처음 찍을 때 그 폰이 등록돼요
+      if (claimDev && !(p.deviceIds || []).length && !PC_LABEL_RE.test(flabel)) setStaffCell_(p.row, '등록폰', devCell_(dev, flabel, mmdd_(now.date) + ' 인사 정보 입력'));
       if (f.agreeLoc === true && !p.agreed) setStaffCell_(p.row, '동의', now.date + ' ' + now.time + ' 인사 정보 입력');
       setStaffCell_(p.row, 'PIN', p.newPin); // 비밀번호는 맨 끝에(위에서 막히면 이름이 묶이지 않게)
       forget_('staff');
@@ -4122,7 +4125,10 @@ function hrOwnPhone_(p, device, label) {
   var people = staff_();
   var mine = !!id && !people.some(function (x) { return x.active && x.name !== p.name && hasDev_(x, id); });
   if (mine) {
-    try { checkDevice_(set, p, { device: id, label: label || '인사 정보 화면' }, people); } catch (err) { /* 새 폰 승인 요청을 보냈어요 */ }
+    try {
+      checkDevice_(set, p, { device: id, label: label || '인사 정보 화면' }, people);
+      if (hasDev_(p, id)) return; // 아이폰 같은 종류·PC 대신 폰: 자동으로 이 폰이 됐어요
+    } catch (err) { /* 새 폰 승인 요청을 보냈어요 */ }
   }
   throw new Error('내 인사 정보는 출퇴근을 찍는 내 폰(등록된 폰)에서만 볼 수 있어요.' + (mine ? ' 이 폰을 쓰려면 사장님 승인이 필요해서 요청을 보냈어요. 승인되면 다시 열어주세요.' : ''));
 }
@@ -4263,7 +4269,7 @@ function approveJoin_(h, opts) {
   var cells = {
     // 동의: 입사 등록 때 출퇴근 확인(위치) 동의도 했으면 적어요. 안 했으면 비워 둬서 첫 출근 때 다시 물어봐요(예전 등록은 한 칸 동의라 했다고 봐요)
     '매장': h.store, '재직': '', 'PIN': j.pin || '', '새폰요청': '', '동의': j.loc === false ? '' : now.date + ' ' + now.time + ' 입사 등록',
-    '등록폰': j.dev ? devCell_(j.dev, j.label || '폰', mmdd_(now.date) + ' 입사 등록') : '',
+    '등록폰': j.dev && !PC_LABEL_RE.test(j.label || '') ? devCell_(j.dev, j.label || '폰', mmdd_(now.date) + ' 입사 등록') : '', // PC로 보낸 등록이면 비워요(폰으로 처음 찍을 때 등록)
   };
   // 쉬는 요일: 승인할 때 고른 요일은 '휴무', 나머지 요일 칸은 비워요(매장 기본 시간). 안 고르면 그대로 둬요
   var off = [].concat(opts.off || []).filter(function (d) { return DOW.indexOf(d) >= 0; });
@@ -8649,11 +8655,49 @@ function checkDevice_(set, p, req, people) {
     return;
   }
   if (hasDev_(p, id)) return; // 등록된 폰(2대까지) 가운데 하나
+  // 아이폰이 저장 정보를 지워서 번호만 바뀐 같은 폰, 또는 PC만 등록돼 있던 사람의 폰: 승인 없이 이 폰으로 바꿔요
+  // (위에서 다른 직원 폰은 이미 막았어요)
+  var rn = renewDev_(p, id, label, now.date);
+  if (rn) {
+    setStaffCell_(p.row, '등록폰', rn.cell);
+    if (devId_(p.request) && devLabel_(p.request) === label) setStaffCell_(p.row, '새폰요청', ''); // 같은 종류 폰으로 기다리던 요청은 필요 없어요
+    p.device = rn.cell;
+    p.deviceIds = devIds_(rn.cell);
+    p.deviceId = p.deviceIds[0];
+    p.renewed = rn.why; // 'ios' | 'pc': 직원 화면에 알려줘요
+    return;
+  }
   var first = devId_(p.request) !== id; // 같은 폰으로 다시 눌러도 메일은 처음 한 번만
   if (first) setStaffCell_(p.row, '새폰요청', devCell_(id, label, mmdd_(now.date) + ' ' + now.time + ' 요청'));
   deny_(set, p.name, '새 폰 승인 요청', label + ' (등록된 폰: ' + devParts_(p.device).map(devLabel_).join(', ') + ')',
     '등록된 폰이 아니에요. 사장님께 새 폰 승인을 요청했어요. 승인되면 다시 눌러주세요.\n' +
     '지금 시간(' + now.time + ')은 기록에 남아서 사장님이 출퇴근 시간을 맞춰줄 수 있어요.', first);
+}
+
+/*
+ * 아이폰은 이 앱이 구글 화면(다른 사이트) 안에서 돌아가서, 저장해 둔 폰 번호를 자주 지워요(카톡·사파리 홈화면 모두).
+ * 그러면 같은 폰인데 매일 '새 폰'이 돼서 사장님이 매일 승인해야 했어요(2026-11-27~29 기록).
+ *  - 아이폰·아이패드: 등록된 폰 가운데 종류가 똑같은 것(예: 'iPhone 카톡')이 있으면 그 칸의 번호만 새 번호로 바꿔요
+ *  - 등록된 게 PC(Windows·Mac)뿐인데 지금은 폰이면: PC 대신 이 폰으로(인사 정보를 PC로 넣다가 PC가 먼저 등록된 경우)
+ * 안드로이드는 번호가 안 지워져서 지금처럼 승인을 받아요. 바꿀 게 없으면 null.
+ */
+var IOS_LABEL_RE = /^(iPhone|iPad)\b/;
+var PC_LABEL_RE = /^(Windows|Mac)\b/;
+function renewDev_(p, id, label, date) {
+  var parts = devParts_(p.device);
+  if (!parts.length) return null;
+  if (IOS_LABEL_RE.test(label)) {
+    for (var i = 0; i < parts.length; i++) {
+      if (devLabel_(parts[i]) === label) {
+        parts[i] = devCell_(id, label, mmdd_(date) + ' 자동 갱신(아이폰)');
+        return { cell: parts.join(' | '), why: 'ios' };
+      }
+    }
+  }
+  if (!PC_LABEL_RE.test(label) && parts.every(function (x) { return PC_LABEL_RE.test(devLabel_(x)); })) {
+    return { cell: devCell_(id, label, mmdd_(date) + ' 자동 등록(PC 대신)'), why: 'pc' };
+  }
+  return null;
 }
 
 /** 매장 근처인지 확인하고, 매장까지 거리(m)를 돌려줘요. 확인 안 하면 ''. */

@@ -375,6 +375,9 @@
 
     <div class="result" id="result" hidden><div class="t" id="rt"></div><div id="rs"></div></div>
     <p class="gpsline" id="gpsLine" hidden role="status"><b>위치</b><span id="gpsText"></span></p><!-- 측정 횟수·오차, 찍히면 '가산까지 35m' -->
+    <div class="notice" id="iosTip" hidden><b>아이폰 안내</b> 아이폰이 이 앱에 저장해 둔 정보를 지워서, 폰 번호를 새로 맞췄어요(승인 없이 됐어요).
+      다음에 직원 코드·비밀번호를 또 묻지 않게 <b>내 전용 주소</b>를 카톡 '나와의 채팅'에 보내 두고, 앞으로 그 링크로 여세요.
+      <div class="row2" style="margin-top:8px"><button class="sbtn go" type="button" id="iosTipGo">내 전용 주소 받기</button><button class="sbtn ghost" type="button" id="iosTipNo">다음에</button></div></div>
     <div class="notice" id="lateBox" hidden><span id="lateIntro">늦은 이유를 남길 수 있어요(사장님이 봐요).</span><span id="lateDone" hidden></span>
       <div class="row2" id="lateRow" style="margin-top:8px"><input type="text" id="lateText" maxlength="60" placeholder="예: 지하철 지연" style="flex:1;min-width:0;height:40px;border-radius:10px;border:1px solid var(--line);padding:0 10px;font:inherit;font-size:15px;background:var(--bg);color:var(--text)"><button class="sbtn go" type="button" id="lateSend">남기기</button></div></div>
 
@@ -658,6 +661,7 @@
     renderPinBox();
     $('result').hidden = true;
     gpsLine('');
+    $('iosTip').hidden = true;
     $('mine').hidden = true;
     $('missOut').hidden = true;
     $('weakPin').hidden = true;
@@ -1068,6 +1072,9 @@
       if (S.me.test) sub += ' 테스트라 위치는 안 봤어요.';
       else if (r.support) sub += ' ' + r.support + '에서 찍었어요(지원 근무로 적었어요. 지각은 ' + r.support + ' 시간 기준이에요).';
       else if (r.place) sub += ' ' + r.place + '에서 찍었어요.';
+      if (r.renewed === 'pc') sub += ' PC 대신 이 폰을 내 폰으로 등록했어요.';
+      // 내 전용 주소(d=)로 열었으면 번호가 안 바뀌어요. 그런데도 바뀐 건 다른 링크로 연 거라 안내해요
+      $('iosTip').hidden = r.renewed !== 'ios' || !!(typeof LINK !== 'undefined' && LINK.d && LINK.d === deviceId());
       if (firstTime) sub += ' 비밀번호가 등록됐어요.';
       if (r.first) sub += ' 아까 출근을 처음 누른 시각으로 적었어요.';
       result(r.late || r.early ? 'warn' : 'ok', label + ' 완료 · ' + r.time + (r.first ? ' (처음 누른 시각)' : ''), sub);
@@ -1102,14 +1109,23 @@
 
   /* 내 전용 주소: 아이폰이 저장 정보를 지워서 자꾸 '새 폰'이라고 나올 때, 이 주소로 열면 같은 폰으로 알아봐요 */
   $('myLinkBtn').addEventListener('click', function () {
+    if (!$('myLinkBox').hidden) { $('myLinkBox').hidden = true; return; }
+    showMyLink();
+  });
+  $('iosTipGo').addEventListener('click', function () {
+    $('iosTip').hidden = true;
+    showMyLink();
+    $('myLinkBox').scrollIntoView({ block: 'center' });
+  });
+  $('iosTipNo').addEventListener('click', function () { $('iosTip').hidden = true; });
+  function showMyLink() {
     var box = $('myLinkBox');
-    if (!box.hidden) { box.hidden = true; return; }
     var id = deviceId(), base = (S.info && S.info.appUrl) || '';
     if (!id || !base) { box.hidden = false; box.textContent = '지금은 주소를 만들 수 없어요. 사장님께 말씀해주세요.'; return; }
     var url = base + (base.indexOf('?') >= 0 ? '&' : '?') + 'd=' + id + '&n=' + encodeURIComponent(S.me.name);
     box.hidden = false;
-    box.innerHTML = '<b>내 전용 주소</b> 앱을 열 때마다 "새 폰"이라고 나오거나 이름·비밀번호를 자꾸 다시 물으면(아이폰에서 가끔 그래요) 이 주소를 쓰세요.' +
-      '<br>① [주소 복사] ② 사파리(또는 크롬) 주소창에 붙여넣어 열기 ③ 공유 → <b>홈 화면에 추가</b>. 앞으로 그 아이콘으로 열면 돼요. 이 주소는 남에게 보내지 마세요.' +
+    box.innerHTML = '<b>내 전용 주소</b> 앱을 열 때마다 직원 코드·비밀번호를 다시 묻거나 "새 폰"이라고 나오면(아이폰에서 자주 그래요) 이 주소로 여세요. 이 폰을 알아봐요.' +
+      '<br>① [주소 복사] ② 카톡 <b>나와의 채팅</b>에 붙여넣어 보내기 ③ 앞으로 출근할 때 그 링크를 눌러 열기. (사파리에서 열어 <b>홈 화면에 추가</b>해도 돼요.) 이 주소는 남에게 보내지 마세요.' +
       '<input type="text" id="myLinkUrl" readonly style="width:100%;margin-top:8px;height:40px;border-radius:10px;border:1px solid var(--line);padding:0 10px;font-size:13px;background:var(--bg);color:var(--text)">' +
       '<button class="sbtn go" type="button" id="myLinkCopy">주소 복사</button>';
     $('myLinkUrl').value = url;
@@ -1120,7 +1136,7 @@
       if (navigator.clipboard) navigator.clipboard.writeText(el.value).then(done, function () { document.execCommand('copy'); done(); });
       else { document.execCommand('copy'); done(); }
     };
-  });
+  }
 
   $('lateSend').addEventListener('click', function () {
     var t = $('lateText').value.trim();

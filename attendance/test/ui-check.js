@@ -1308,6 +1308,36 @@ async function seen(x, sel) {
   await seen(lj, '#joinCard:not([hidden])');
   await lj.page.close();
 
+  // ── 아이폰이 저장 정보를 지운 날: 같은 아이폰(사파리)인데 폰 번호만 새로. 직원 코드를 넣고 찍으면 승인 없이 찍히고 내 전용 주소 안내가 떠요 ──
+  await setClock(g, '2026-11-23 09:55'); // 월요일, 김민우 근무하는 날
+  g.gs.MEMO_ = {};
+  const regLabel = g.sheet('직원').rowDisplay(2)[12];
+  assert.match(regLabel, /iPhone 사파리\(홈화면\)/, '김민우는 아이폰 사파리 홈화면 앱으로 등록돼 있어요: ' + regLabel);
+  const ios = await open(browser, 'Index.html', g, { device: 'f9f9f9f9f9f9f9f9' });
+  await ios.page.addInitScript(() => Object.defineProperty(navigator, 'standalone', { get: () => true })); // 홈 화면 아이콘으로 연 앱
+  await ios.page.reload();
+  await seen(ios, '#lockCard:not([hidden])');
+  await ios.page.fill('#scode', '7392');
+  await ios.page.click('#scodeGo');
+  await ios.page.getByRole('button', { name: '김민우' }).click();
+  await ios.page.fill('#pin', '0123');
+  await ios.page.click('#btnIn');
+  await ios.page.locator('#result:not(.busy)').waitFor();
+  g.gs.MEMO_ = {};
+  assert.match(await ios.page.textContent('#result'), /출근 완료/, '결과: ' + (await ios.page.textContent('#result')) + '\n등록폰: ' + g.sheet('직원').rowDisplay(2)[12] + '\n새폰요청: ' + g.sheet('직원').rowDisplay(2)[13]);
+  await seen(ios, '#iosTip:not([hidden])');
+  g.gs.MEMO_ = {};
+  assert.match(g.sheet('직원').rowDisplay(2)[12], /^#f9f9f9f9f9f9f9f9 iPhone 사파리\(홈화면\) · 11\/23 자동 갱신\(아이폰\)/);
+  assert.equal(g.sheet('직원').rowDisplay(2)[13], '', '새 폰 승인 요청이 안 생겨요');
+  await ios.page.screenshot({ path: path.join(OUT, '52-직원-아이폰-자동갱신.png'), fullPage: true });
+  await ios.page.click('#iosTipGo');
+  await seen(ios, '#myLinkBox:not([hidden])');
+  assert.match(await ios.page.textContent('#myLinkBox'), /나와의 채팅/);
+  assert.match(await ios.page.inputValue('#myLinkUrl'), /[?&]d=f9f9f9f9f9f9f9f9&n=/);
+  assert.equal(await ios.page.isVisible('#iosTip'), false);
+  assert.deepEqual(ios.errors, []);
+  await ios.page.close();
+
   // 가로 스크롤이 생기면 안 돼요
   for (const x of [s, far, pj, a, d, m, jn, jr]) {
     const overflow = await x.page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);

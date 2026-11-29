@@ -1392,3 +1392,77 @@ test('새 폰 승인: 보고 있던 요청이 그 사이 다른 폰 요청으로
   assert.match(g.gs.findStaff_('김민우').device, /2222bbbb2222bbbb/);
   assert.ok(!/1111aaaa1111aaaa/.test(g.gs.findStaff_('김민우').device));
 });
+
+/* ───── 폰 확인: 아이폰 저장 정보가 지워진 같은 폰, PC로 먼저 등록된 사람 ───── */
+
+const punchDev = (g, name, dev, label, type = 'in') => g.gs.punch({ name, pin: PINS[name], type, lat: NEAR.lat, lng: NEAR.lng, acc: 12, age: 1, device: dev, label, agree: true });
+const devCellOf = (g, name) => g.sheet('직원').rowDisplay(ROW[name])[12];
+const reqCellOf = (g, name) => g.sheet('직원').rowDisplay(ROW[name])[13];
+
+test('아이폰: 저장 정보가 지워져 번호만 바뀐 같은 종류 폰은 승인 없이 새 번호로 바꿔요(다른 종류·안드로이드는 그대로 승인)', () => {
+  const g = shop();
+  g.gs.setStaffCell_(ROW.김민우, '새폰요청', g.gs.devCell_('9999999999999999', 'iPhone 사파리', '11/16 07:00 요청')); // 예전 코드로 막혀서 기다리던 요청
+  g.gs.MEMO_ = {};
+  const r = plain(punchDev(g, '김민우', 'abcd1234abcd1234', 'iPhone 사파리'));
+  assert.equal(r.type, 'in');
+  assert.equal(r.renewed, 'ios');
+  g.gs.MEMO_ = {};
+  assert.equal(devCellOf(g, '김민우'), '#abcd1234abcd1234 iPhone 사파리 · 11/16 자동 갱신(아이폰)');
+  assert.equal(reqCellOf(g, '김민우'), '', '같은 종류 폰으로 기다리던 요청은 지워요');
+  assert.ok(!suspectRows(g).some((x) => x[2] === '새 폰 승인 요청'));
+  // 같은 아이폰이라도 다른 앱(카톡)은 승인을 받아요
+  assert.throws(() => punchDev(g, '정하나', 'cdef5678cdef5678', 'iPhone 카톡'), /새 폰 승인/);
+  // 안드로이드는 번호가 안 지워져서, 같은 종류여도 승인을 받아요
+  g.gs.setStaffCell_(ROW.정하나, '등록폰', g.gs.devCell_('1212343456567878', 'Android 카톡', '11/13 등록'));
+  g.gs.setStaffCell_(ROW.정하나, '새폰요청', '');
+  g.gs.MEMO_ = {};
+  assert.throws(() => punchDev(g, '정하나', '9898767654543232', 'Android 카톡'), /새 폰 승인/);
+});
+
+test('아이폰 자동 갱신도 다른 직원 폰 번호면 막아요', () => {
+  const g = shop();
+  assert.throws(() => punchDev(g, '김민우', PHONE.정하나, 'iPhone 사파리'), /정하나 님 폰으로 등록돼 있어요/);
+  g.gs.MEMO_ = {};
+  assert.match(devCellOf(g, '김민우'), new RegExp('^#' + PHONE.김민우));
+});
+
+test('폰 2대(아이폰 카톡 + 사파리 홈화면): 번호가 바뀐 쪽만 새 번호로 바꿔요', () => {
+  const g = shop();
+  g.gs.setStaffCell_(ROW.김민우, '등록폰', [g.gs.devCell_('1111111111111111', 'iPhone 카톡', '11/13 등록'), g.gs.devCell_('2222222222222222', 'iPhone 사파리(홈화면)', '11/14 승인')].join(' | '));
+  g.gs.MEMO_ = {};
+  punchDev(g, '김민우', '3333333333333333', 'iPhone 사파리(홈화면)');
+  g.gs.MEMO_ = {};
+  assert.equal(devCellOf(g, '김민우'), '#1111111111111111 iPhone 카톡 · 11/13 등록 | #3333333333333333 iPhone 사파리(홈화면) · 11/16 자동 갱신(아이폰)');
+});
+
+test('PC: PC만 등록된 사람은 폰으로 찍으면 그 폰으로 바뀌고, 처음 인사 정보를 PC로 넣으면 폰으로 등록하지 않아요', () => {
+  const g = shop();
+  g.gs.setStaffCell_(ROW.김민우, '등록폰', g.gs.devCell_('0f0f0f0f0f0f0f0f', 'Windows 크롬', '11/14 승인'));
+  g.gs.MEMO_ = {};
+  const r = plain(punchDev(g, '김민우', 'abcdabcdabcdabcd', 'Android 카톡'));
+  assert.equal(r.renewed, 'pc');
+  g.gs.MEMO_ = {};
+  assert.equal(devCellOf(g, '김민우'), '#abcdabcdabcdabcd Android 카톡 · 11/16 자동 등록(PC 대신)');
+  // 처음 인사 정보를 PC로 넣은 새 직원: 등록폰은 비어 있고, 폰으로 처음 찍을 때 그 폰이 등록돼요
+  g.sheet('직원').getRange(8, 1, 1, 2).setValues([['오신규', '왕십리']]);
+  g.gs.MEMO_ = {};
+  g.gs.syncHr_();
+  g.gs.MEMO_ = {};
+  g.gs.hrSave('오신규', '4826', {
+    rrn: '990101-1234567', phone: '010-2222-3333', addr: '서울 성동구', bank: '국민', account: '123456-78-901234', emergency: '010-9999-8888 어머니',
+    start: '2026-11-16', agree: true, agreeLoc: true, device: '0e0e0e0e0e0e0e0e', label: 'Windows 크롬',
+  });
+  g.gs.MEMO_ = {};
+  assert.equal(g.sheet('직원').rowDisplay(8)[12], '', 'PC는 폰으로 등록하지 않아요');
+  g.gs.punch({ name: '오신규', pin: '4826', type: 'in', lat: NEAR.lat, lng: NEAR.lng, acc: 12, age: 1, device: 'a0a0a0a0a0a0a0a0', label: 'iPhone 카톡', agree: true });
+  g.gs.MEMO_ = {};
+  assert.match(g.sheet('직원').rowDisplay(8)[12], /^#a0a0a0a0a0a0a0a0 iPhone 카톡 · 11\/16 등록$/);
+});
+
+test('내 인사 정보: 아이폰 저장 정보가 지워져도(같은 종류 폰) 승인 없이 열려요. 다른 종류 폰은 그대로 막아요', () => {
+  const g = shop();
+  g.gs.hrGet('김민우', PINS.김민우, 'beefbeefbeefbeef', 'iPhone 사파리');
+  g.gs.MEMO_ = {};
+  assert.match(devCellOf(g, '김민우'), /^#beefbeefbeefbeef iPhone 사파리 · 11\/16 자동 갱신\(아이폰\)$/);
+  assert.throws(() => g.gs.hrGet('정하나', PINS.정하나, 'beefbeef00000000', 'Android 크롬'), /등록된 폰/);
+});

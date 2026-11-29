@@ -416,7 +416,7 @@ test('새 폰 거절, 관리자 비밀번호 틀림', () => {
   const g = fresh();
   g.setKst('2026-11-16 09:58');
   punch(g, '김민우', '0123', 'in');
-  assert.throws(() => punch(g, '김민우', '0123', 'out', NEAR, 'ffffffffffffffff'));
+  assert.throws(() => punch(g, '김민우', '0123', 'out', NEAR, 'ffffffffffffffff', 'Android 크롬')); // 다른 종류 폰(아이폰 같은 종류면 자동으로 바뀌어요)
   assert.throws(() => g.gs.adminDevice('1111', '김민우', false), /관리자 비밀번호/);
   assert.equal(suspects(g).at(-1)[2], '관리자 비밀번호 틀림');
   g.gs.adminDevice('582941', '김민우', false);
