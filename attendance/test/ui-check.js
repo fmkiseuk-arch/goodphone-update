@@ -149,8 +149,10 @@ async function open(browser, file, g, opts = {}) {
       if (st) setTimeout(() => ok({ coords: { latitude: st.lat, longitude: st.lng, accuracy: st.acc }, timestamp: Date.now() - st.age * 1000 }), 0);
     };
     const gcp = geo.getCurrentPosition.bind(geo), wp = geo.watchPosition.bind(geo);
-    geo.getCurrentPosition = (ok, no, o) => gcp((p) => ok(now(p)), no, o);
-    geo.watchPosition = (ok, no, o) => { stale(ok); return wp((p) => ok(now(p)), no, o); };
+    // window.__geoFail = 2(폰 위치 꺼짐)·1(권한 없음)·3(시간 초과)이면 위치를 못 잡은 것처럼 해요
+    const fail = (no) => { if (!window.__geoFail) return false; setTimeout(() => no && no({ code: window.__geoFail, message: 'x' }), 0); return true; };
+    geo.getCurrentPosition = (ok, no, o) => { if (!fail(no)) gcp((p) => ok(now(p)), no, o); };
+    geo.watchPosition = (ok, no, o) => { if (fail(no)) return 0; stale(ok); return wp((p) => ok(now(p)), no, o); };
   });
   if (opts.device) await page.addInitScript((id) => localStorage.setItem('att:device', id), opts.device);
   await page.goto(BASE + file);
@@ -1337,6 +1339,35 @@ async function seen(x, sel) {
   assert.equal(await ios.page.isVisible('#iosTip'), false);
   assert.deepEqual(ios.errors, []);
   await ios.page.close();
+
+  // ── 폰 위치(GPS)가 꺼진 안드로이드(카톡): 막히면 그 폰에 맞는 켜는 순서 + [켰어요, 다시 출근 누르기] ──
+  const ANDROID_KAKAO = 'Mozilla/5.0 (Linux; Android 14; SM-S918N Build/UP1A; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/120.0.6099.230 Mobile Safari/537.36;KAKAOTALK 2410450';
+  const gp = await open(browser, 'Index.html', g, { device: PHONE['박준호'], ua: ANDROID_KAKAO });
+  await gp.page.locator('#me:not([hidden])').waitFor();
+  assert.match(await gp.page.textContent('#who'), /박준호/);
+  await gp.page.evaluate(() => { window.__geoFail = 2; });
+  await gp.page.fill('#pin', '432198');
+  await gp.page.click('#btnIn');
+  await seen(gp, '#geoHelp:not([hidden])');
+  assert.equal(await gp.page.textContent('#rt'), '위치를 확인하지 못했어요');
+  let help = await gp.page.textContent('#geoHelp');
+  assert.match(help, /폰 위치 켜는 법.*맨 위.*아래로 두 번.*위치.*켜요/);
+  assert.match(help, /켰어요, 다시 출근 누르기/);
+  await gp.page.locator('#geoHelp').screenshot({ path: path.join(OUT, '53-직원-위치켜기.png') });
+  await gp.page.evaluate(() => { window.__geoFail = 0; }); // 위치를 켰어요
+  await gp.page.click('#geoRetry');
+  await gp.page.locator('#result:not(.busy)').waitFor();
+  assert.match(await gp.page.textContent('#result'), /출근 완료/);
+  assert.equal(await gp.page.isVisible('#geoHelp'), false);
+  // 카카오톡 위치 권한이 꺼진 경우: 카카오톡 권한 켜는 순서
+  await gp.page.evaluate(() => { window.__geoFail = 1; });
+  await gp.page.click('#btnOut');
+  await seen(gp, '#geoHelp:not([hidden])');
+  help = await gp.page.textContent('#geoHelp');
+  assert.match(help, /위치 권한 켜는 법.*애플리케이션.*카카오톡.*권한.*위치.*정확한 위치 사용/);
+  assert.match(help, /다시 퇴근 누르기/);
+  assert.deepEqual(gp.errors, []);
+  await gp.page.close();
 
   // 가로 스크롤이 생기면 안 돼요
   for (const x of [s, far, pj, a, d, m, jn, jr]) {

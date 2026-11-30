@@ -87,6 +87,14 @@
   .gpsline b { color: var(--text); margin-right: 4px; }
   .gpsline.ok { color: var(--in); }
   .gpsline.bad { color: var(--bad); }
+  /* 위치 켜기 도우미: 막혔을 때 그 폰에 맞는 순서 */
+  .geohelp { margin-top: 10px; border: 2px solid var(--bad); border-radius: 14px; padding: 12px 14px; background: var(--bg); color: var(--text); font-size: 15px; }
+  .geohelp .gh-t { display: block; font-size: 17px; margin-bottom: 6px; color: var(--bad); }
+  .geohelp ol { margin: 0 0 10px; padding-left: 22px; }
+  .geohelp li { margin: 6px 0; line-height: 1.5; }
+  .geohelp .tile { display: inline-flex; align-items: center; gap: 4px; padding: 2px 10px; border-radius: 999px; background: #1a73e8; color: #fff; font-weight: 700; white-space: nowrap; }
+  .geohelp .sbtn { width: 100%; height: 48px; font-size: 16px; }
+  .geohelp .fine { margin: 8px 0 0; font-size: 13px; color: var(--muted); }
   .result.ok { background: var(--in-bg); color: var(--in); }
   .result.warn { background: var(--warn-bg); color: var(--warn); }
   .result.bad { background: var(--bad-bg); color: var(--bad); }
@@ -378,6 +386,7 @@
     <div class="notice" id="iosTip" hidden><b>아이폰 안내</b> 아이폰이 이 앱에 저장해 둔 정보를 지워서, 폰 번호를 새로 맞췄어요(승인 없이 됐어요).
       다음에 직원 코드·비밀번호를 또 묻지 않게 <b>내 전용 주소</b>를 카톡 '나와의 채팅'에 보내 두고, 앞으로 그 링크로 여세요.
       <div class="row2" style="margin-top:8px"><button class="sbtn go" type="button" id="iosTipGo">내 전용 주소 받기</button><button class="sbtn ghost" type="button" id="iosTipNo">다음에</button></div></div>
+    <div class="geohelp" id="geoHelp" hidden role="alert"></div><!-- 위치가 안 잡혀서 막혔을 때: 켜는 순서 + [다시 출근 누르기] -->
     <div class="notice" id="lateBox" hidden><span id="lateIntro">늦은 이유를 남길 수 있어요(사장님이 봐요).</span><span id="lateDone" hidden></span>
       <div class="row2" id="lateRow" style="margin-top:8px"><input type="text" id="lateText" maxlength="60" placeholder="예: 지하철 지연" style="flex:1;min-width:0;height:40px;border-radius:10px;border:1px solid var(--line);padding:0 10px;font:inherit;font-size:15px;background:var(--bg);color:var(--text)"><button class="sbtn go" type="button" id="lateSend">남기기</button></div></div>
 
@@ -662,6 +671,7 @@
     $('result').hidden = true;
     gpsLine('');
     $('iosTip').hidden = true;
+    $('geoHelp').hidden = true;
     $('mine').hidden = true;
     $('missOut').hidden = true;
     $('weakPin').hidden = true;
@@ -987,18 +997,43 @@
   }
   var IOS = /iPhone|iPad/.test(navigator.userAgent);
   function geoError(e) {
-    if (e && e.code === 1) {
-      // 카톡 안에서 열었으면(늘 그렇게 써요) 카카오톡 앱의 위치 권한을 켜야 해요
-      return ['위치 권한이 꺼져 있어요', KAKAO
-        ? (IOS
-          ? '아이폰 설정 → 개인정보 보호 및 보안 → 위치 서비스 → 카카오톡 → "앱을 사용하는 동안"으로 바꾸고 "정확한 위치"도 켠 뒤 다시 눌러주세요. 계속 안 되면 점장님께 대신 찍어 달라고 하세요.'
-          : '설정 → 애플리케이션 → 카카오톡 → 권한 → 위치 → "앱 사용 중에만 허용"과 "정확한 위치 사용"을 켠 뒤 다시 눌러주세요. 계속 안 되면 점장님께 대신 찍어 달라고 하세요.')
-        : IOS
-          ? '아이폰 ① 설정 → 개인정보 보호 및 보안 → 위치 서비스 → "Safari 웹 사이트" → "앱을 사용하는 동안" ② 설정 → (앱 →) Safari → 위치 → "허용"으로 바꾼 뒤 다시 눌러주세요. 계속 안 되면 점장님께 대신 찍어 달라고 하세요.'
-          : '주소창 왼쪽 아이콘 → 권한 → 위치 "허용"으로 바꾼 뒤 다시 눌러주세요. 계속 안 되면 점장님께 대신 찍어 달라고 하세요.'];
-    }
+    // 자세한 켜는 순서는 결과 칸 아래 '위치 켜기 도우미'(geoHelp)에 그 폰에 맞게 나와요
+    if (e && e.code === 1) return ['위치 권한이 꺼져 있어요', (KAKAO ? '카카오톡' : '이 브라우저') + '이 위치를 못 쓰게 돼 있어요. 아래 순서대로 켜고 다시 눌러주세요.'];
     if (e && e.code === 3) return ['위치 확인이 오래 걸려요', '창가 쪽이나 문 근처에서 다시 눌러주세요. 두세 번 해도 안 되면 점장님께 대신 찍어 달라고 하세요.'];
-    return ['위치를 확인하지 못했어요', '휴대폰 위치(GPS)를 켜고 다시 눌러주세요. 계속 안 되면 점장님께 대신 찍어 달라고 하세요.'];
+    return ['위치를 확인하지 못했어요', '휴대폰 위치(GPS)가 꺼져 있는 것 같아요. 아래 순서대로 켜고 다시 눌러주세요.'];
+  }
+
+  /*
+   * 위치 켜기 도우미: 웹 앱은 폰 설정(위치)을 직접 켤 수 없어요(카톡·크롬 모두 폰 보안으로 막혀 있어요).
+   * 그래서 위치 때문에 막히면 그 폰에 맞는 켜는 순서를 크게 보여 주고, 켠 뒤 [다시 출근 누르기] 한 번으로 다시 해요.
+   * 안드로이드는 화면 맨 위를 두 번 내려 '위치' 버튼만 누르면 돼요. type: 'in'|'out'(빈 값이면 감춰요), err: 위치 오류(code 1 권한, 3 시간 초과)
+   */
+  var PIN_SVG = '<svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true"><path fill="currentColor" d="M12 2a7 7 0 0 0-7 7c0 5.25 7 13 7 13s7-7.75 7-13a7 7 0 0 0-7-7zm0 9.5A2.5 2.5 0 1 1 12 6.5a2.5 2.5 0 0 1 0 5z"/></svg>';
+  function geoHelp(type, err) {
+    var box = $('geoHelp');
+    if (!type) { box.hidden = true; return; }
+    var code = err && err.code, title, steps;
+    if (code === 3) {
+      title = '위치 잡는 데 오래 걸렸어요';
+      steps = ['매장 안 <b>창가</b>나 <b>문 근처</b>로 가요', '와이파이를 켜 두면 더 빨리 잡혀요', '아래 버튼을 눌러요'];
+    } else if (code === 1) {
+      title = '위치 권한 켜는 법';
+      steps = IOS
+        ? ['아이폰 <b>설정</b> 앱을 열어요', '<b>개인정보 보호 및 보안</b> → <b>위치 서비스</b>', KAKAO ? '<b>카카오톡</b>을 눌러요' : '<b>Safari 웹 사이트</b>를 눌러요', '<b>앱을 사용하는 동안</b>을 고르고 <b>정확한 위치</b>를 켜요']
+        : KAKAO
+          ? ['폰 <b>설정</b> → <b>애플리케이션</b> → <b>카카오톡</b>', '<b>권한</b> → <b>위치</b>', '<b>앱 사용 중에만 허용</b>을 고르고 <b>정확한 위치 사용</b>을 켜요']
+          : ['주소창 왼쪽 아이콘(자물쇠)을 눌러요', '<b>권한</b> → <b>위치</b>를 <b>허용</b>으로 바꿔요'];
+    } else {
+      title = '폰 위치 켜는 법';
+      steps = IOS
+        ? ['아이폰 <b>설정</b> 앱을 열어요', '<b>개인정보 보호 및 보안</b> → <b>위치 서비스</b>', '맨 위 <b>위치 서비스</b>를 켜요(초록색)', '그 아래 목록의 <b>' + (KAKAO ? '카카오톡' : 'Safari 웹 사이트') + '</b>가 <b>앱을 사용하는 동안</b>인지 봐요']
+        : ['화면 <b>맨 위</b>에서 손가락으로 <b>아래로 두 번</b> 쓸어내려요', '나온 버튼들 가운데 <span class="tile">' + PIN_SVG + '위치</span>를 눌러 <b>켜요</b>(색이 진해져요)', '버튼이 안 보이면: 폰 <b>설정</b> → <b>위치</b> → 켜기'];
+    }
+    box.innerHTML = '<b class="gh-t">' + title + '</b><ol>' + steps.map(function (x) { return '<li>' + x + '</li>'; }).join('') + '</ol>' +
+      '<button class="sbtn go" type="button" id="geoRetry">' + (code === 3 ? '다시 ' : '켰어요, 다시 ') + (type === 'in' ? '출근' : '퇴근') + ' 누르기</button>' +
+      '<p class="fine">앱이 폰 설정을 직접 켤 수는 없어요(폰 보안 때문에). 한 번 켜 두면 다음부터는 바로 돼요. 그래도 안 되면 점장님께 [대신 찍기]를 부탁하세요.</p>';
+    box.hidden = false;
+    $('geoRetry').onclick = function () { box.hidden = true; punch(type); };
   }
 
   function setBusy(on) {
@@ -1026,7 +1061,9 @@
     var label = type === 'in' ? '출근' : '퇴근';
     // 테스트 직원은 위치를 안 봐요(사장님이 어디서든 시험해 볼 수 있게)
     var fix = null; // 이번에 잰 위치(막혔을 때 위치 줄에 보여요)
+    var geoFail = null; // 위치를 못 잡아서 막혔으면 그 오류(아래에 켜는 순서를 보여요)
     gpsLine('');
+    geoHelp('');
     var getPos = S.info.mode === '안함' || S.me.test ? Promise.resolve(null) : (result('busy', '위치 확인 중…'), gpsLine('재는 중…'), locate(function (f, n) {
       var t = '측정 ' + n + '회 · 오차 ±' + Math.round(f.acc) + 'm';
       result('busy', '위치 확인 중…', t);
@@ -1034,7 +1071,7 @@
     }));
     getPos.then(function (pos) { fix = pos; return pos; }, function (err) {
       gpsLine(geoError(err)[0], 'bad');
-      if (S.info.mode === '필수') { var m = geoError(err); throw new Error(m[0] + '\n' + m[1]); }
+      if (S.info.mode === '필수') { geoFail = err || { code: 0 }; var m = geoError(err); throw new Error(m[0] + '\n' + m[1]); }
       return null;
     }).then(function (pos) {
       result('busy', label + ' 기록 중…');
@@ -1098,6 +1135,7 @@
         renderGate();
       }
       // 첫 문장은 크게, 나머지는 작게('· 아이폰:'처럼 점으로 시작하는 줄은 줄을 바꿔서)
+      if (geoFail) geoHelp(type, geoFail); // 위치 때문에 막혔으면 켜는 순서 + [다시 출근 누르기]
       var m = /^(.+?[.!?])[\s\n]+([\s\S]+)$/.exec(msg) || /^(.+?)\n([\s\S]+)$/.exec(msg);
       if (!m) return result('bad', msg);
       result('bad', m[1], m[2].replace(/\n(?!· |\()/g, ' '));
