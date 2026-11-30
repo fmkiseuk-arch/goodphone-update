@@ -151,8 +151,10 @@ async function open(browser, file, g, opts = {}) {
     const gcp = geo.getCurrentPosition.bind(geo), wp = geo.watchPosition.bind(geo);
     // window.__geoFail = 2(폰 위치 꺼짐)·1(권한 없음)·3(시간 초과)이면 위치를 못 잡은 것처럼 해요
     const fail = (no) => { if (!window.__geoFail) return false; setTimeout(() => no && no({ code: window.__geoFail, message: 'x' }), 0); return true; };
-    geo.getCurrentPosition = (ok, no, o) => { if (!fail(no)) gcp((p) => ok(now(p)), no, o); };
-    geo.watchPosition = (ok, no, o) => { if (fail(no)) return 0; stale(ok); return wp((p) => ok(now(p)), no, o); };
+    // window.__geoNext = [{lat, lng, acc}, …] 이면 위치를 물을 때마다 하나씩 줘요(처음 위치가 튀는 폰 흉내)
+    const next = () => { const q = window.__geoNext; if (!q || !q.length) return null; const f = q.shift(); return { coords: { latitude: f.lat, longitude: f.lng, accuracy: f.acc }, timestamp: Date.now() }; };
+    geo.getCurrentPosition = (ok, no, o) => { if (fail(no)) return; const f = next(); if (f) return void setTimeout(() => ok(f), 0); gcp((p) => ok(now(p)), no, o); };
+    geo.watchPosition = (ok, no, o) => { if (fail(no)) return 0; const f = next(); if (f) { setTimeout(() => ok(f), 0); return 0; } stale(ok); return wp((p) => ok(now(p)), no, o); };
   });
   if (opts.device) await page.addInitScript((id) => localStorage.setItem('att:device', id), opts.device);
   await page.goto(BASE + file);
@@ -1368,6 +1370,31 @@ async function seen(x, sel) {
   assert.match(help, /다시 퇴근 누르기/);
   assert.deepEqual(gp.errors, []);
   await gp.page.close();
+
+  // ── 처음 잡힌 위치가 튀는 폰(아산: 1.1km로 막히고 다시 누르면 17m): 막히면 앱이 한 번 더 재서, 다른 자리가 잡히면 다시 보내요 ──
+  const jump = await open(browser, 'Index.html', g, { device: PHONE['박준호'] });
+  await jump.page.locator('#me:not([hidden])').waitFor();
+  assert.match(await jump.page.textContent('#who'), /박준호/);
+  const sus0 = g.sheet('의심기록').getLastRow();
+  const settled = () => jump.page.waitForFunction(() => {
+    const el = document.getElementById('result');
+    return !el.hidden && !el.classList.contains('busy') && /완료|떨어져 있어요|틀렸어요/.test(el.textContent);
+  }, null, { timeout: 40000 });
+  await jump.page.evaluate((st) => { window.__geoNext = [{ lat: st.latitude + 0.01, lng: st.longitude, acc: 20 }, { lat: st.latitude, lng: st.longitude, acc: 12 }]; }, STORE);
+  await jump.page.fill('#pin', '432198');
+  await jump.page.click('#btnOut');
+  await settled();
+  assert.match(await jump.page.textContent('#result'), /퇴근 완료/, '다시 재서 찍혀요: ' + (await jump.page.textContent('#result')));
+  assert.match(await jump.page.textContent('#gpsLine'), /왕십리까지 \d+m/);
+  assert.equal(g.sheet('의심기록').getLastRow(), sus0 + 1, '처음 막힌 건 의심기록에 남아요');
+  // 다시 재도 같은 자리(30m 안)면 다시 보내지 않고 그대로 안내해요
+  await jump.page.evaluate((st) => { window.__geoNext = [{ lat: st.latitude + 0.01, lng: st.longitude, acc: 20 }, { lat: st.latitude + 0.0101, lng: st.longitude, acc: 20 }]; }, STORE);
+  await jump.page.click('#btnOut'); // '이미 퇴근을 찍었어요. 다시 찍을까요?'는 저절로 [확인]
+  await settled();
+  assert.match(await jump.page.textContent('#result'), /떨어져 있어요/);
+  assert.equal(g.sheet('의심기록').getLastRow(), sus0 + 2, '한 번만 보내요');
+  assert.deepEqual(jump.errors, []);
+  await jump.page.close();
 
   // 가로 스크롤이 생기면 안 돼요
   for (const x of [s, far, pj, a, d, m, jn, jr]) {

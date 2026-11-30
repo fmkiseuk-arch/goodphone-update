@@ -1082,10 +1082,30 @@
         scode: mem.get('att:scode') || '', // 비밀번호가 없는 이름을 처음 찍을 때 직원 코드
       };
       // 11시처럼 사람이 몰려서 밀리면 1초 뒤 한 번 더 자동으로 보내요
-      return call('punch', body).catch(function (err) {
-        if (!/잠깐 밀렸어요/.test(err.message)) throw err;
-        result('busy', '사람이 많아서 다시 보내는 중…');
-        return new Promise(function (r) { setTimeout(r, 1200); }).then(function () { return call('punch', body); });
+      var send = function (b) {
+        return call('punch', b).catch(function (err) {
+          if (!/잠깐 밀렸어요/.test(err.message)) throw err;
+          result('busy', '사람이 많아서 다시 보내는 중…');
+          return new Promise(function (r) { setTimeout(r, 1200); }).then(function () { return call('punch', b); });
+        });
+      };
+      return send(body).catch(function (err) {
+        // '매장에서 약 1.1km 떨어져 있어요': 폰이 처음 잡은 위치가 튀었을 수 있어요(아산: 1.1km로 막히고 1분 뒤 다시 누르니 17m).
+        // 위치를 한 번 더 새로 재서, 처음과 30m 넘게 다른 자리가 잡히면 그 위치로 한 번만 다시 보내요. 같은 자리면 그대로 안내해요
+        if (!pos || !/떨어져 있어요/.test(err.message)) throw err;
+        result('busy', '위치를 한 번 더 재는 중…', '처음 잡힌 위치가 튀었을 수 있어서 다시 확인해요.');
+        gpsLine('다시 재는 중…');
+        return new Promise(function (r) { setTimeout(r, 1500); }).then(function () {
+          return locate(function (f, n) { gpsLine('다시 재는 중… 측정 ' + n + '회 · 오차 ±' + Math.round(f.acc) + 'm'); });
+        }).then(function (pos2) {
+          if (!pos2 || gapM(pos2, pos) <= 30) throw err;
+          fix = pos2;
+          result('busy', label + ' 기록 중…');
+          var b2 = {};
+          for (var k in body) b2[k] = body[k];
+          b2.lat = pos2.lat; b2.lng = pos2.lng; b2.acc = pos2.acc; b2.age = pos2.age;
+          return send(b2);
+        }, function () { throw err; });
       });
     }).then(function (r) {
       mem.set('att:pin:' + S.me.name, $('remember').checked && pin ? pin : null);

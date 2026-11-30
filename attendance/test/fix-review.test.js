@@ -1466,3 +1466,36 @@ test('내 인사 정보: 아이폰 저장 정보가 지워져도(같은 종류 �
   assert.match(devCellOf(g, '김민우'), /^#beefbeefbeefbeef iPhone 사파리 · 11\/16 자동 갱신\(아이폰\)$/);
   assert.throws(() => g.gs.hrGet('정하나', PINS.정하나, 'beefbeef00000000', 'Android 크롬'), /등록된 폰/);
 });
+
+/* ───── 앱 시작일 전(시험) 기록 ───── */
+
+test('앱 시작일 전 출근(시험)은 월별·정산 합계와 휴무표에서 빠지고, 시작일을 바꾸면 그 전에 적힌 시험 지각 시간도 지워요(손으로 적은 시간은 그대로)', () => {
+  const g = shop();
+  g.setKst('2026-11-16 10:30'); // 김민우 10시 출근 → 30분 지각
+  g.gs.punch({ name: '김민우', pin: PINS.김민우, type: 'in', lat: NEAR.lat, lng: NEAR.lng, acc: 12, age: 1, device: PHONE.김민우, label: 'iPhone 사파리', agree: true });
+  g.gs.MEMO_ = {};
+  assert.equal(g.gs.dayMark_('김민우', '2026-11-16'), '10:30');
+  g.gs.setMark_('2026-11-13', '김민우', () => '10:45'); // 예전 휴무표에서 가져온 지각 시간(기록 줄이 없어요)
+  g.gs.setMark_('2026-11-12', '김민우', () => '결근?');
+  g.gs.MEMO_ = {};
+  assert.equal(plain(g.gs.monthData_('2026-11')).staff.find((s) => s.name === '김민우').lateCount, 1);
+  // 시작일을 11/17로 옮기면 11/16 출근은 시험이 돼요
+  const r = plain(g.gs.adminSetStart(ADMIN, '2026-11-17'));
+  g.gs.MEMO_ = {};
+  assert.equal(g.gs.dayMark_('김민우', '2026-11-16'), '', '앱이 찍은 시험 지각 시간은 지워요');
+  assert.equal(g.gs.dayMark_('김민우', '2026-11-13'), '10:45', '기록 줄이 없는 시간(예전 휴무표·손으로 적은 것)은 그대로');
+  assert.equal(g.gs.dayMark_('김민우', '2026-11-12'), '', "'결근?'도 지워요");
+  assert.equal(r.cleared, 2);
+  const m = plain(g.gs.monthData_('2026-11')).staff.find((s) => s.name === '김민우');
+  assert.equal(m.lateCount, 0, '월별·정산 합계에서 빠져요');
+  assert.equal(m.lateMin, 0);
+  assert.ok(g.sheet('출퇴근기록').getLastRow() >= 2, '[출퇴근기록] 줄은 그대로 남아요');
+  // 시작일 전 날짜에 새로 찍어도 휴무표에 지각 시간을 안 적어요
+  g.setKst('2026-11-16 10:40');
+  g.gs.punch({ name: '정하나', pin: PINS.정하나, type: 'in', lat: NEAR.lat, lng: NEAR.lng, acc: 12, age: 1, device: PHONE.정하나, label: 'iPhone 사파리', agree: true });
+  g.gs.MEMO_ = {};
+  assert.equal(g.gs.dayMark_('정하나', '2026-11-16'), '');
+  // 1년 보기에서도 앱 시험 출근은 빠지고(근무일·지각 분 0), 휴무표에 손으로 적은 지각 1회만 남아요
+  const nov = plain(g.gs.yearData_('2026', ['김민우'])).김민우.months[10];
+  assert.deepEqual({ days: nov.days, lateMin: nov.lateMin, lateCount: nov.lateCount }, { days: 0, lateMin: 0, lateCount: 1 });
+});

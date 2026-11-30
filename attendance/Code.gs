@@ -1664,7 +1664,7 @@ function validYear_(y) { return /^\d{4}$/.test(String(y == null ? '' : y)) ? Str
  */
 function yearData_(year, names) {
   var today = nowKst_().date;
-  var logs = logRows_(year);
+  var logs = liveRows_(logRows_(year)); // 앱 시작일 전 시험 기록은 빼요
   var people = staff_();
   var list = names ? names.slice() : people.filter(function (p) { return p.active; }).map(function (p) { return p.name; });
   var subs = subRows_();
@@ -8077,6 +8077,16 @@ function started_(set, date) { return !!set.startDate && date >= set.startDate; 
 function clearEarlyAbsent_(set) {
   var now = nowKst_();
   var n = 0;
+  // 앱 시작일 전에 찍은 출근 시각(시험): '이름|날짜' → 시각들. 휴무표 칸에 그 시각이 지각으로 적혀 있으면 떼요.
+  // [출퇴근기록]에 있는 시각만 떼니까 예전 휴무표에서 가져온 시간·사장님이 손으로 적은 시간은 그대로예요
+  var tried = {};
+  if (set.startDate) {
+    [prevYm_(now.ym), now.ym].forEach(function (ym) {
+      logRows_(ym).forEach(function (x) {
+        if (x.date && x.date < set.startDate && x.tIn) (tried[x.name + '|' + x.date] = tried[x.name + '|' + x.date] || []).push(x.tIn);
+      });
+    });
+  }
   [prevYm_(now.ym), now.ym, nextYm_(now.ym)].forEach(function (ym) {
     var g = monthGrid_(ym, true);
     if (!g) return;
@@ -8086,8 +8096,15 @@ function clearEarlyAbsent_(set) {
       var hit = false, vals = [];
       for (var d = 1; d <= days; d++) {
         var v = String(r.vals[g.cols.day1 + d - 1] || '');
-        var early = !set.startDate || ym + '-' + pad2_(d) < set.startDate;
+        var date = ym + '-' + pad2_(d);
+        var early = !set.startDate || date < set.startDate;
         if (early && v.trim() === '결근?') { v = ''; hit = true; n++; }
+        var times = early && tried[name + '|' + date];
+        if (times) {
+          var words = v.split(/\s+/).filter(function (w) { return w; });
+          var kept = words.filter(function (w) { return times.indexOf(w) < 0; });
+          if (kept.length !== words.length) { v = kept.join(' '); hit = true; n++; }
+        }
         vals.push(v);
       }
       if (hit) g.sh.getRange(r.row, g.cols.day1 + 1, 1, days).setValues([vals]);
@@ -9522,7 +9539,16 @@ function adminSetJoinCode(pin, code) {
   return adminToday(pin);
 }
 
-function monthRows_(ym) { return logRows_(ym); }
+function monthRows_(ym) { return liveRows_(logRows_(ym)); }
+
+/**
+ * 앱 시작일 전 기록(시험으로 찍은 것)은 월별·정산·1년·내 기록 합계에서 빼요(11/27 시험 출근이 5~8시간 지각으로 정산에 들어갔어요).
+ * 시작일을 아직 안 정했으면 그대로 둬요(시험 중에도 월별을 볼 수 있게). [출퇴근기록] 줄은 지우지 않아요.
+ */
+function liveRows_(rows) {
+  var sd = settings_().startDate;
+  return sd ? rows.filter(function (r) { return !r.date || r.date >= sd; }) : rows;
+}
 
 /**
  * [출퇴근기록]에서 날짜가 prefix('2026-11-24', '2026-11' 또는 '2026')로 시작하는 줄. 이번 실행에서 한 번만 읽어요.
@@ -10146,6 +10172,8 @@ function setMark_(date, name, fn) {
  * 밤에 적힌 '결근?'도 출근 기록이 생기면(정정 승인 등) 시간으로 바뀌거나 지워져요.
  */
 function syncLateMark_(date, name, v) {
+  var sd = settings_().startDate;
+  if (sd && date < sd) return; // 앱 시작일 전(시험) 출근은 휴무표에 안 적어요(지각으로 세지 않게)
   var late = toNum_(v[C.late]);
   var tIn = fmtTime_(parseTime_(v[C.tIn]));
   // 지원 근무: 출근을 소속 매장이 아닌 다른 매장에서 찍었으면 그 매장 이름을 칸에 적어요(누가 어디로 몇 번 갔는지 세는 근거)

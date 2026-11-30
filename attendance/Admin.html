@@ -1468,7 +1468,7 @@
     call('adminSetStart', A.cred, date).then(function (r) {
       renderToday(r);
       msg.textContent = (date ? '시작일을 ' + r.startDate + '로 정했어요.' : '시작 전으로 되돌렸어요.') +
-        (r.cleared ? ' 시작 전 날짜에 잘못 적힌 \'결근?\' ' + r.cleared + '칸을 지웠어요.' : '');
+        (r.cleared ? ' 시작 전 날짜에 적힌 \'결근?\'·시험 출근 시간 ' + r.cleared + '칸을 지웠어요.' : '');
     }).catch(function (e) { msg.className = 'msg bad'; msg.textContent = e.message; });
   }
   $('startSave').addEventListener('click', function () {
