@@ -64,4 +64,30 @@ class ScanPipelineTest {
         val clipped = guideToSensor(Box(-50f, 1300f, 1200f, 1600f), 1080f, 1920, 1440, 90)
         assertEquals(Box(1733f, 0f, 1920f, 1440f), Box(Math.floor(clipped.l.toDouble()).toFloat(), clipped.t, clipped.r, clipped.b))
     }
+
+    // 가이드 네모: 위 안내 줄 아래 ~ 아래 칸 위 사이, 폭은 화면의 92%, 높이는 폭의 45%(자리가 모자라면 줄여요).
+    @Test fun guide_box_sits_in_the_free_camera_area() {
+        val g = guideBox(viewW = 1080f, areaTop = 250f, areaBottom = 1440f)
+        assertEquals(43.2f, g.l, 0.5f); assertEquals(1036.8f, g.r, 0.5f)
+        assertEquals(447f, g.b - g.t, 1f)
+        assertEquals(true, g.t > 250f && g.b < 1440f)
+        // 자리가 좁으면(오래된 16:9 폰에서 아래 칸이 카메라를 가릴 때) 높이를 줄여서 그 안에 들어가요
+        val tight = guideBox(1080f, 250f, 560f)
+        assertEquals(true, tight.t >= 250f && tight.b <= 560f && tight.b - tight.t >= 200f)
+    }
+
+    // 카메라 영상(Y)에서 네모 부분만 꺼내요. 줄 끝 빈칸(줄 간격 > 폭)은 건너뛰어요.
+    @Test fun region_is_copied_out_of_the_camera_plane() {
+        val plane = java.nio.ByteBuffer.wrap(byteArrayOf(1, 2, 3, 4, 0, 0, 5, 6, 7, 8, 0, 0, 9, 10, 11, 12))
+        val l = packRegion(plane, rowStride = 6, left = 1, top = 1, width = 2, height = 2)
+        assertEquals(2, l.w); assertEquals(2, l.h)
+        assertEquals(listOf(6, 7, 10, 11), l.px.map { it.toInt() })
+    }
+
+    // 빈 벽이나 책상을 비추고 있을 때는 무거운 읽기를 건너뛰려고, 그림에 무늬가 얼마나 있는지 봐요.
+    @Test fun contrast_tells_blank_from_label() {
+        assertEquals(0f, Luma(64, 64, ByteArray(64 * 64) { 120 }).contrast(), 0.01f)
+        val bars = Luma(64, 64, ByteArray(64 * 64) { i -> if ((i % 64) / 4 % 2 == 0) 20 else 230.toByte() })
+        assertEquals(true, bars.contrast() > 60f)
+    }
 }

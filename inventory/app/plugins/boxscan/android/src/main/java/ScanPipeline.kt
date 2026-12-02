@@ -101,3 +101,31 @@ fun guideToSensor(guide: Box, viewW: Float, sensorW: Int, sensorH: Int, rotation
     )
     return toSensor(box, rotation, sensorW, sensorH)
 }
+
+/**
+ * 가이드 네모(화면 좌표). 카메라가 보이는 자리([areaTop]~[areaBottom]: 위 안내 줄 아래부터 아래 칸 위까지)에서
+ * 가운데보다 조금 위에 둬요. 폭은 화면의 92%, 높이는 폭의 45%(라벨 한 장이 들어가는 모양). 자리가 좁으면 높이를 줄여요.
+ */
+fun guideBox(viewW: Float, areaTop: Float, areaBottom: Float): Box {
+    val w = viewW * 0.92f
+    val room = (areaBottom - areaTop).coerceAtLeast(0f)
+    val h = minOf(w * 0.45f, room * 0.9f)
+    val l = (viewW - w) / 2f
+    val t = areaTop + (room - h) * 0.4f
+    return Box(l, t, l + w, t + h)
+}
+
+/**
+ * 카메라 영상의 밝기(Y) 평면에서 네모([left],[top], [width]×[height])만 꺼내 밝기 그림으로 만들어요.
+ * 줄 끝 빈칸(줄 간격 [rowStride] > 폭)은 건너뛰어요.
+ */
+fun packRegion(buf: java.nio.ByteBuffer, rowStride: Int, left: Int, top: Int, width: Int, height: Int): Luma {
+    val out = ByteArray(width * height)
+    val src = buf.duplicate()
+    val base = src.position()
+    for (y in 0 until height) {
+        src.position(base + (top + y) * rowStride + left)
+        src.get(out, y * width, width)
+    }
+    return Luma(width, height, out)
+}

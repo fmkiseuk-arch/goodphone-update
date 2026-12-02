@@ -60,6 +60,25 @@ class Luma(val w: Int, val h: Int, val px: ByteArray) {
         return Luma(ow, oh, out)
     }
 
+    /** 그림에 무늬가 얼마나 있는지(밝기의 표준편차). 빈 벽·책상이면 0에 가깝고, 라벨이 있으면 수십이에요. */
+    fun contrast(): Float {
+        if (px.isEmpty()) return 0f
+        val step = max(1, px.size / 20_000) or 1 // 홀수로(줄무늬와 박자가 맞지 않게)
+        var n = 0
+        var sum = 0.0
+        var squares = 0.0
+        var i = 0
+        while (i < px.size) {
+            val v = px[i].toInt() and 0xFF
+            sum += v
+            squares += v * v
+            n++
+            i += step
+        }
+        val mean = sum / n
+        return sqrt(max(0.0, squares / n - mean * mean)).toFloat()
+    }
+
     /** 가장 흔한 밝기쯤(가운데값). 돌릴 때 새로 생기는 귀퉁이를 이 밝기로 채워요(가짜 가장자리가 안 생기게). */
     fun median(): Int {
         if (px.isEmpty()) return 0

@@ -10,18 +10,18 @@ data class PhotoOutcome(val added: List<Phone>, val already: Int, val barcodes: 
     val unread: Boolean get() = added.isEmpty() && already == 0
 }
 
-/** 사진 한 장을 한 줄로: 몇 대 찾았는지, 못 찾았으면 왜인지(이미 있는 번호 / 번호가 아닌 바코드만 / 아무것도 못 읽음). */
-fun photoLine(index: Int, o: PhotoOutcome): String {
-    val what = when {
-        o.failed -> "사진을 열지 못했어요"
-        o.added.isNotEmpty() && o.already > 0 -> "${o.added.size}대 찾았어요 (이미 있는 번호 ${o.already}대는 빼고)"
-        o.added.isNotEmpty() -> "${o.added.size}대 찾았어요"
-        o.already > 0 -> "새 번호는 없어요 (이미 목록에 있는 ${o.already}대)"
-        o.barcodes > 0 -> "번호를 못 찾았어요 (다른 바코드 ${o.barcodes}개는 읽었어요)"
-        else -> "바코드를 하나도 못 읽었어요"
-    }
-    return "사진 $index · $what"
+/** 사진 한 장의 결과를 말로: 몇 대 찾았는지, 못 찾았으면 왜인지(이미 있는 번호 / 번호가 아닌 바코드만 / 아무것도 못 읽음). */
+fun outcomeText(o: PhotoOutcome): String = when {
+    o.failed -> "사진을 열지 못했어요"
+    o.added.isNotEmpty() && o.already > 0 -> "${o.added.size}대 찾았어요 (이미 있는 번호 ${o.already}대는 빼고)"
+    o.added.isNotEmpty() -> "${o.added.size}대 찾았어요"
+    o.already > 0 -> "새 번호는 없어요 (이미 목록에 있는 ${o.already}대)"
+    o.barcodes > 0 -> "번호를 못 찾았어요 (다른 바코드 ${o.barcodes}개는 읽었어요)"
+    else -> "바코드를 하나도 못 읽었어요"
 }
+
+/** 사진 파일에서 읽기 화면의 한 줄. */
+fun photoLine(index: Int, o: PhotoOutcome): String = "사진 $index · ${outcomeText(o)}"
 
 /** 화면 맨 위 한 줄: 사진 몇 장, 몇 대(아이폰·갤럭시), 못 읽은 사진, 아직 읽는 중인 사진([waiting]). */
 fun importSummary(outcomes: List<PhotoOutcome>, waiting: Int): String {

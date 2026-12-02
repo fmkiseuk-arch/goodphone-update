@@ -48,4 +48,10 @@ class ImportMathTest {
         assertEquals("img", imageExtension(byteArrayOf(1, 2, 3)))
         assertEquals("img", imageExtension(byteArrayOf()))
     }
+
+    // 찍는 화면의 [사진으로 읽기]도 같은 말을 써요(사진 번호 없이).
+    @Test fun outcome_text_is_shared_with_the_scanning_screen() {
+        assertEquals("새 번호는 없어요 (이미 목록에 있는 2대)", outcomeText(PhotoOutcome(emptyList(), 2, 5)))
+        assertEquals("1대 찾았어요", outcomeText(PhotoOutcome(listOf(galaxy), 0, 3)))
+    }
 }

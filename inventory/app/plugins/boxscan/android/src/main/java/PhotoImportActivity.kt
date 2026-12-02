@@ -125,6 +125,7 @@ class PhotoImportActivity : AppCompatActivity() {
             override fun handleOnBackPressed() = finishWithResult()
         })
         render()
+        worker.execute { ScanJson.pruneScans(this) }
         if (savedInstanceState == null) {
             val shared = sharedUris(intent)
             // 공유로 받은 사진이 있으면 바로 읽고, 없으면(앱에서 열었으면) 사진 고르기를 열어요.
@@ -142,6 +143,8 @@ class PhotoImportActivity : AppCompatActivity() {
     }
 
     private fun addUris(uris: List<Uri>) {
+        // 다른 앱이 건넨 사진 주소(content://)만 받아요(파일 경로를 직접 건네는 것은 받지 않아요).
+        val uris = uris.filter { it.scheme == "content" }
         val room = (MAX_PHOTOS - outcomes.size - waiting).coerceAtLeast(0)
         if (uris.size > room) Toast.makeText(this, "한 번에 ${MAX_PHOTOS}장까지만 읽어요", Toast.LENGTH_LONG).show()
         for (uri in uris.take(room)) {

@@ -58,6 +58,16 @@ object ScanJson {
 
     fun scansDir(context: Context): File = File(context.filesDir, "scans").apply { mkdirs() }
 
+    /** 시험 사진·보고서가 폰에 쌓이지 않게, [days]일 지난 것은 지워요(작업 스레드에서 불러요). */
+    fun pruneScans(context: Context, days: Int = 7) {
+        val cutoff = System.currentTimeMillis() - days * 24L * 60 * 60 * 1000
+        try {
+            scansDir(context).listFiles()?.forEach { if (it.isFile && it.lastModified() < cutoff) it.delete() }
+        } catch (e: Exception) {
+            // 못 지워도 읽기에는 지장이 없어요
+        }
+    }
+
     fun device(): JSONObject = JSONObject()
         .put("model", Build.MODEL ?: "")
         .put("sdk", Build.VERSION.SDK_INT)
