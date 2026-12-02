@@ -57,5 +57,7 @@ dependencies {
     implementation("com.google.android.material:material:1.7.0")
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.robolectric:robolectric:4.18.1")
+    // 플러그인 명령 시험에서 타우리와 같은 방식으로 인자를 읽으려고(타우리가 쓰는 버전과 같게)
+    testImplementation("com.fasterxml.jackson.core:jackson-databind:2.15.3")
     implementation(project(":tauri-android"))
 }
