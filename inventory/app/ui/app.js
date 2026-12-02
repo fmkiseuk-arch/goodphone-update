@@ -1,7 +1,7 @@
 // 굳폰 재고(시험) 화면. 서버 없이 폰 안에서만 돌아요.
 const { invoke } = window.__TAURI__.core;
 
-const APP_VERSION = '0.0.1';
+const APP_VERSION = '0.0.2';
 const $ = (id) => document.getElementById(id);
 
 // 지금 보고 있는 결과(보고서로 보낼 것)

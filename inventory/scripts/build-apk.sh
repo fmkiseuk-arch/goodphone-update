@@ -46,6 +46,8 @@ sign() { # <서명 안 된 apk> <결과 apk>
   "$BT/apksigner" sign --ks "$KS" --ks-pass "pass:$PASS" --key-pass "pass:$PASS" --out "$2" "$2.aligned"
   rm -f "$2.aligned" "$2.idsig"
   "$BT/apksigner" verify "$2"
+  # R8이 ML Kit 등록기 생성자를 지우지 않았는지(지우면 폰에서 스캐너가 안 열려요)
+  python3 -I "$ROOT/scripts/check-apk.py" "$2" "$BT"
   ls -la "$2"
   sha256sum "$2"
 }

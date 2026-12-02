@@ -33,6 +33,7 @@ import androidx.camera.core.resolutionselector.ResolutionStrategy
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
 import androidx.core.content.ContextCompat
+import com.google.mlkit.vision.barcode.BarcodeScanner
 import com.google.mlkit.vision.barcode.BarcodeScannerOptions
 import com.google.mlkit.vision.barcode.BarcodeScanning
 import com.google.mlkit.vision.common.InputImage
@@ -52,11 +53,8 @@ class LiveScanActivity : AppCompatActivity() {
     private var beep: ToneGenerator? = null
     private var finished = false
 
-    private val scanner = BarcodeScanning.getClient(
-        BarcodeScannerOptions.Builder()
-            .setBarcodeFormats(ScanJson.FORMATS[0], *ScanJson.FORMATS.drop(1).toIntArray())
-            .build(),
-    )
+    // 화면을 만들 때가 아니라 onCreate에서 만들어요. 만들다 실패해도 앱이 꺼지지 않고 오류 글을 돌려주게요.
+    private var scanner: BarcodeScanner? = null
 
     /** 가운데 60% 네모를 그려 줘요. */
     private class Guide(context: Context) : View(context) {
@@ -72,6 +70,18 @@ class LiveScanActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
         // 손을 안 대고 훑으니 화면이 꺼지지 않게 해요.
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        scanner = try {
+            BarcodeScanning.getClient(
+                BarcodeScannerOptions.Builder()
+                    .setBarcodeFormats(ScanJson.FORMATS[0], *ScanJson.FORMATS.drop(1).toIntArray())
+                    .build(),
+            )
+        } catch (e: Exception) {
+            finished = true
+            setResult(RESULT_OK, Intent().putExtra(ScanJson.EXTRA_ERROR, "바코드 읽는 기능을 시작하지 못했어요: ${e.message}"))
+            finish()
+            return
+        }
         beep = try { ToneGenerator(AudioManager.STREAM_NOTIFICATION, 80) } catch (_: RuntimeException) { null }
         val preview = PreviewView(this)
         count = TextView(this).apply {
@@ -122,6 +132,7 @@ class LiveScanActivity : AppCompatActivity() {
     @SuppressLint("UnsafeOptInUsageError")
     private fun analyze(proxy: ImageProxy) {
         val media = proxy.image ?: run { proxy.close(); return }
+        val scanner = scanner ?: run { proxy.close(); return }
         val rotation = proxy.imageInfo.rotationDegrees
         val w = if (rotation % 180 == 0) proxy.width else proxy.height
         val h = if (rotation % 180 == 0) proxy.height else proxy.width
@@ -171,7 +182,7 @@ class LiveScanActivity : AppCompatActivity() {
     override fun onDestroy() {
         finished = true
         worker.shutdown()
-        scanner.close()
+        scanner?.close()
         beep?.release()
         beep = null
         super.onDestroy()
