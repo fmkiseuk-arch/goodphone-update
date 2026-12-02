@@ -54,17 +54,21 @@ import java.io.File
 import java.util.concurrent.Executors
 
 /**
- * 찍는 화면(0.0.5, 사장님이 정한 방식).
+ * 찍는 화면(0.0.5부터, 사장님이 정한 방식).
  * - 카메라는 화면 전체, 아래 작은 칸에 **방금 읽은 번호**, **몇 대**, 목록.
  * - 라벨에 비추면 폰클 번호를 자동으로 읽고 '삑'. 새 폰을 넣으면 1초 동안 다른 번호는 안 넣어요(맞는지 볼 시간).
  *   맞으면 다음 박스를 비추고, 틀리면 [고치기]·[지우기], 목록에 없으면 [+ 직접 넣기].
  * - 박스가 쌓여 있으면 [사진으로 읽기]: 고화질 사진 한 장에서 모두 찾아 같은 목록에 넣어요.
  * - [완료]나 뒤로 가기: 목록과 읽은 바코드를 모두 돌려줘요(잃지 않게).
+ * 0.0.7: 분석 영상을 크게(2560×1920 근처) 하려고 사진 기능은 [사진으로 읽기] 때만 켜고,
+ *        2배 확대는 영상이 오기 시작한 뒤에 걸고 카메라가 ×1로 되돌리면 다시 걸어요.
  */
 class LiveScanActivity : AppCompatActivity() {
     companion object {
         const val CONFIRM_PAUSE_MS = 1000L
         const val DEFAULT_ZOOM = 2f
+        // 세로로 들면 가로(바코드 방향)로 1920픽셀. 0.0.6은 사진 기능과 같이 켜서 1080픽셀로 묶였어요.
+        val ANALYSIS_SIZE = Size(2560, 1920)
         private const val INK = 0xFF17202E.toInt()
         private const val MUTED = 0xFF5B6577.toInt()
         private const val PRIMARY = 0xFF105ED6.toInt()
@@ -83,8 +87,14 @@ class LiveScanActivity : AppCompatActivity() {
     private var beep: ToneGenerator? = null
     private var finished = false
     private var reader: BarcodeReader? = null
-    private var capture: ImageCapture? = null
+    private var provider: ProcessCameraProvider? = null
+    private var analysisCase: ImageAnalysis? = null
+    private var capture: ImageCapture? = null // [사진으로 읽기] 하는 동안만 있어요
     private var camera: Camera? = null
+    private var rotation = 0 // 폰을 든 방향(사진 방향을 맞추려고)
+    private var zoomWanted = DEFAULT_ZOOM // 원하는 배율: 처음 2배, 버튼·두 손가락으로 바꾸면 그 배율
+    private var zoomSeq = 0
+    private var zoomNote = "" // 시험용: 카메라가 확대를 거절하면 그 이유
     @Volatile private var lastDiag = 0L
     private lateinit var diag: TextView
     private lateinit var zoomButton: Button
@@ -101,7 +111,10 @@ class LiveScanActivity : AppCompatActivity() {
     private val orientation by lazy {
         object : OrientationEventListener(this) {
             override fun onOrientationChanged(degrees: Int) {
-                rotationFor(degrees)?.let { capture?.targetRotation = it }
+                rotationFor(degrees)?.let {
+                    rotation = it
+                    capture?.targetRotation = it
+                }
             }
         }
     }
@@ -142,11 +155,11 @@ class LiveScanActivity : AppCompatActivity() {
         beep = try { ToneGenerator(AudioManager.STREAM_NOTIFICATION, 80) } catch (_: RuntimeException) { null }
 
         val preview = PreviewView(this)
-        hint = label("라벨에 비추면 자동으로 읽어요. 화면을 누르면 초점, 두 손가락으로 확대. 안 읽히면 [사진으로 읽기]", 15f, Color.WHITE).apply {
+        hint = label("라벨에서 한 뼘(약 20cm) 떨어져 비추면 자동으로 읽어요. 흐리면 화면을 눌러 초점. 안 읽히면 [사진으로 읽기]", 15f, Color.WHITE).apply {
             setPadding(dp(16), dp(12), dp(16), dp(4))
         }
         diag = label("", 12f, Color.argb(200, 255, 255, 255)).apply { setPadding(dp(16), 0, dp(16), dp(10)) }
-        zoomButton = button("×2") { toggleZoom() }
+        zoomButton = button(zoomLabel()) { toggleZoom() }
         val top = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(Color.argb(150, 0, 0, 0))
@@ -212,48 +225,35 @@ class LiveScanActivity : AppCompatActivity() {
         startCamera(preview)
     }
 
-    private fun startCamera(preview: PreviewView) {
+    private fun startCamera(view: PreviewView) {
         val future = ProcessCameraProvider.getInstance(this)
         future.addListener({
             try {
-                val provider = future.get()
-                // 화면·분석·사진을 모두 4:3으로 맞춰서, 보이는 것과 읽는 것이 같게 해요.
+                val p = future.get()
+                // 화면과 분석을 모두 4:3으로 맞춰서, 보이는 것과 읽는 것이 같게 해요.
                 val fourThree = AspectRatioStrategy.RATIO_4_3_FALLBACK_AUTO_STRATEGY
                 val pv = Preview.Builder()
                     .setResolutionSelector(ResolutionSelector.Builder().setAspectRatioStrategy(fourThree).build())
-                    .build().also { it.surfaceProvider = preview.surfaceProvider }
-                // 분석 영상은 4:3 1600×1200 근처. 세로로 들면 가로(바코드 방향)로 1200픽셀이에요(16:9 1080보다 많아요).
+                    .build().also { it.surfaceProvider = view.surfaceProvider }
+                // 분석 영상은 크게. 사진 기능을 같이 켜 두면 폰이 분석 영상을 화면 크기(0.0.6: 1440×1080)로 묶어서,
+                // 사진 기능은 [사진으로 읽기]를 누를 때만 켜요.
                 val analysis = ImageAnalysis.Builder()
                     .setResolutionSelector(
                         ResolutionSelector.Builder()
                             .setAspectRatioStrategy(fourThree)
                             .setResolutionStrategy(
-                                ResolutionStrategy(Size(1600, 1200), ResolutionStrategy.FALLBACK_RULE_CLOSEST_HIGHER_THEN_LOWER),
+                                ResolutionStrategy(ANALYSIS_SIZE, ResolutionStrategy.FALLBACK_RULE_CLOSEST_LOWER_THEN_HIGHER),
                             ).build(),
                     )
                     .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
                     .build()
                 analysis.setAnalyzer(worker) { analyze(it) }
-                val ic = ImageCapture.Builder()
-                    .setCaptureMode(ImageCapture.CAPTURE_MODE_MAXIMIZE_QUALITY)
-                    .setResolutionSelector(
-                        ResolutionSelector.Builder()
-                            .setAspectRatioStrategy(fourThree)
-                            .setResolutionStrategy(ResolutionStrategy.HIGHEST_AVAILABLE_STRATEGY).build(),
-                    )
-                    .build()
-                provider.unbindAll()
-                camera = try {
-                    provider.bindToLifecycle(this, CameraSelector.DEFAULT_BACK_CAMERA, pv, analysis, ic).also { capture = ic }
-                } catch (e: Exception) {
-                    // 오래된 폰은 세 가지를 같이 못 켤 수 있어요. 그러면 [사진으로 읽기] 없이 비추기만 해요.
-                    provider.unbindAll()
-                    shoot.visibility = View.GONE
-                    provider.bindToLifecycle(this, CameraSelector.DEFAULT_BACK_CAMERA, pv, analysis)
-                }
-                camera?.cameraInfo?.zoomState?.observe(this) { zoomButton.text = "×${"%.1f".format(it.zoomRatio)}" }
-                // 처음부터 2배로: 아이폰 라벨의 가는 바코드에 픽셀이 두 배로 들어가요(실험: 약 300픽셀 폭이 있어야 읽혀요).
-                setZoom(DEFAULT_ZOOM)
+                p.unbindAll()
+                camera = p.bindToLifecycle(this, CameraSelector.DEFAULT_BACK_CAMERA, pv, analysis)
+                provider = p
+                analysisCase = analysis
+                // 2배 확대는 여기서 걸지 않아요. 카메라가 아직 안 켜져서 취소하고 ×1로 되돌려요(0.0.6).
+                // 영상이 오기 시작하면 ensureZoom()이 걸어요.
             } catch (e: Exception) {
                 setResult(RESULT_OK, Intent().putExtra(ScanJson.EXTRA_ERROR, "카메라를 열지 못했어요: ${e.message}"))
                 finish()
@@ -261,18 +261,46 @@ class LiveScanActivity : AppCompatActivity() {
         }, ContextCompat.getMainExecutor(this))
     }
 
-    private fun currentZoom(): Float = camera?.cameraInfo?.zoomState?.value?.zoomRatio ?: 1f
+    private fun zoomState() = camera?.cameraInfo?.zoomState?.value
 
-    /** 확대 배율을 바꿔요. 폰이 못 하는 배율이면 할 수 있는 만큼만. */
+    private fun currentZoom(): Float = zoomState()?.zoomRatio ?: 1f
+
+    /** 버튼 글자: 누르면 무엇이 되는지. */
+    private fun zoomLabel() = if (zoomWanted >= 1.5f) "1배로" else "2배로"
+
+    /** 배율을 바꿔요(버튼·두 손가락). 폰이 못 하는 배율이면 할 수 있는 만큼만. 바꾼 배율은 기억해서 계속 지켜요. */
     private fun setZoom(ratio: Float) {
-        val cam = camera ?: return
-        val state = cam.cameraInfo.zoomState.value
-        val z = if (state != null) ratio.coerceIn(state.minZoomRatio, state.maxZoomRatio) else ratio.coerceAtLeast(1f)
-        cam.cameraControl.setZoomRatio(z)
+        val state = zoomState()
+        zoomWanted = if (state != null) ratio.coerceIn(state.minZoomRatio, maxOf(state.minZoomRatio, state.maxZoomRatio)) else ratio.coerceAtLeast(1f)
+        zoomButton.text = zoomLabel()
+        applyZoom(zoomWanted)
     }
 
-    /** [×2]·[×1] 버튼: 1배 ↔ 2배. 박스가 쌓여 있어 넓게 찍을 때는 1배로. */
-    private fun toggleZoom() = setZoom(if (currentZoom() >= 1.5f) 1f else DEFAULT_ZOOM)
+    /** 카메라에 배율을 걸어요. 카메라가 거절하면 그 이유를 시험용 줄에 보여 줘요(마지막 요청만). */
+    private fun applyZoom(z: Float) {
+        val cam = camera ?: return
+        val seq = ++zoomSeq
+        val result = cam.cameraControl.setZoomRatio(z)
+        result.addListener({
+            if (seq != zoomSeq) return@addListener
+            zoomNote = try {
+                result.get()
+                ""
+            } catch (e: Exception) {
+                "확대 안 됨: ${(e.cause ?: e).message}"
+            }
+        }, ContextCompat.getMainExecutor(this))
+    }
+
+    /** 영상이 오는 동안(1초에 한 번): 카메라가 배율을 되돌렸으면 원하는 배율로 다시 걸어요. */
+    private fun ensureZoom() {
+        val state = zoomState() ?: return
+        val z = zoomToApply(state.zoomRatio, state.minZoomRatio, state.maxZoomRatio, zoomWanted) ?: return
+        applyZoom(z)
+    }
+
+    /** [2배로]·[1배로] 버튼. 박스가 쌓여 있어 넓게 찍을 때는 1배로. */
+    private fun toggleZoom() = setZoom(if (zoomWanted >= 1.5f) 1f else DEFAULT_ZOOM)
 
     /** 화면을 누르면 그 자리에 초점, 두 손가락으로 벌리고 오므리면 확대·축소. */
     @SuppressLint("ClickableViewAccessibility")
@@ -293,10 +321,13 @@ class LiveScanActivity : AppCompatActivity() {
         }
     }
 
-    /** 시험용 한 줄: 분석 영상 크기, 한 장 읽는 시간, 확대 배율. */
+    /** 시험용 한 줄(1초에 한 번): 분석 영상 크기, 한 장 읽는 시간, 확대 배율(최대). 확대도 여기서 지켜요. */
     private fun showDiag(size: String, readMs: Long) {
         if (finished || isDestroyed) return
-        diag.text = "영상 $size · 한 장 읽기 ${readMs}ms · 확대 ×${"%.1f".format(currentZoom())}"
+        ensureZoom()
+        val state = zoomState()
+        val zoom = if (state == null) "" else " · 확대 ×${"%.1f".format(state.zoomRatio)}(최대 ×${"%.0f".format(state.maxZoomRatio)})"
+        diag.text = "영상 $size · 한 장 읽기 ${readMs}ms$zoom" + if (zoomNote.isEmpty()) "" else " · $zoomNote"
     }
 
     /** 카메라 프레임 하나(작업 스레드): 바코드를 읽어 화면 스레드로 넘겨요. */
@@ -438,27 +469,74 @@ class LiveScanActivity : AppCompatActivity() {
             .show()
     }
 
-    /** [사진으로 읽기]: 고화질 사진 한 장에서 번호를 모두 찾아 같은 목록에 넣어요. */
+    /**
+     * [사진으로 읽기]: 고화질 사진 한 장에서 번호를 모두 찾아 같은 목록에 넣어요.
+     * 사진 기능은 이때만 켜요: 분석을 잠깐 끄고 → 사진 기능 켜고 → 찍고 → 다시 분석(화면은 계속 보여요).
+     */
     private fun takeSnapshot() {
-        val ic = capture ?: return
+        val p = provider ?: return
+        val analysis = analysisCase ?: return
+        if (capture != null) return
         shoot.isEnabled = false
         paused = true
-        hint.text = "사진에서 찾는 중… 잠시만요"
+        hint.text = "사진 찍는 중… 폰을 움직이지 마세요"
+        val ic = ImageCapture.Builder()
+            .setCaptureMode(ImageCapture.CAPTURE_MODE_MAXIMIZE_QUALITY)
+            .setResolutionSelector(
+                ResolutionSelector.Builder()
+                    .setAspectRatioStrategy(AspectRatioStrategy.RATIO_4_3_FALLBACK_AUTO_STRATEGY)
+                    .setResolutionStrategy(ResolutionStrategy.HIGHEST_AVAILABLE_STRATEGY).build(),
+            )
+            .setTargetRotation(rotation)
+            .build()
+        try {
+            p.unbind(analysis)
+            p.bindToLifecycle(this, CameraSelector.DEFAULT_BACK_CAMERA, ic)
+        } catch (e: Exception) {
+            capture = ic
+            restoreAnalysis()
+            shoot.isEnabled = true
+            paused = false
+            hint.text = "사진 기능을 켜지 못했어요: ${e.message}"
+            return
+        }
+        capture = ic
         val file = File(ScanJson.scansDir(this), "photo-${System.currentTimeMillis()}.jpg")
         ic.takePicture(
             ImageCapture.OutputFileOptions.Builder(file).build(),
             photoWorker,
             object : ImageCapture.OnImageSavedCallback {
                 override fun onImageSaved(output: ImageCapture.OutputFileResults) {
+                    runOnUiThread {
+                        restoreAnalysis()
+                        if (!finished) hint.text = "사진에서 찾는 중… 잠시만요"
+                    }
                     val result = try { PhotoDecoder.decode(file) } catch (e: Throwable) { null }
                     runOnUiThread { onSnapshot(result, file) }
                 }
 
                 override fun onError(e: ImageCaptureException) {
-                    runOnUiThread { onSnapshot(null, file) }
+                    runOnUiThread {
+                        restoreAnalysis()
+                        onSnapshot(null, file)
+                    }
                 }
             },
         )
+    }
+
+    /** 사진 기능을 끄고 분석을 다시 켜요. 닫히는 중이면 켜지 않아요. */
+    private fun restoreAnalysis() {
+        val p = provider ?: return
+        capture?.let { p.unbind(it) }
+        capture = null
+        if (finished || isDestroyed) return
+        val analysis = analysisCase ?: return
+        try {
+            p.bindToLifecycle(this, CameraSelector.DEFAULT_BACK_CAMERA, analysis)
+        } catch (e: Exception) {
+            hint.text = "카메라를 다시 켜지 못했어요: ${e.message}"
+        }
     }
 
     private fun onSnapshot(result: PhotoResult?, file: File) {
