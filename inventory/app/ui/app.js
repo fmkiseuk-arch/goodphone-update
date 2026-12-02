@@ -52,6 +52,34 @@ async function start() {
   }
 }
 
+/** 사진 파일에서 읽기(카톡으로 받은 사진을 공유했거나 사진첩에서 고름). */
+async function importPhotos() {
+  showError('');
+  const btn = $('btn-import');
+  btn.disabled = true;
+  try {
+    const res = await invoke('plugin:boxscan|import_photos');
+    const photos = res.photos || [];
+    if (!photos.length) return; // 고르지 않고 닫았어요
+    $('device').textContent = deviceLine(res.device);
+    // 사진마다 따로 묶고(좌표가 사진마다 달라요) 같은 폰은 한 대로 합쳐요.
+    const analysis = await invoke('analyze_photos', { photos: photos.map((p) => p.reads) });
+    const scan = {
+      ...res,
+      mode: 'photos',
+      photo_reads: photos,
+      photos: photos.map((p) => p.path),
+      reads: photos.flatMap((p) => p.reads),
+    };
+    current = { scan, analysis };
+    showResult();
+  } catch (e) {
+    showError(String(e));
+  } finally {
+    btn.disabled = false;
+  }
+}
+
 const SOURCE_TAG = { 자동: '자동으로 읽음', 사진: '사진으로 읽음', 직접: '직접 넣음', 고침: '고침' };
 
 function phoneCard(p, i, unit) {
@@ -70,7 +98,12 @@ function showResult() {
   const phones = scan.phones || [];
   const count = (b) => phones.filter((p) => p.brand === b).length;
   $('sum-count').textContent = `${phones.length}대 · 아이폰 ${count('아이폰')} · 갤럭시 ${count('갤럭시')}`;
-  $('sum-time').textContent = `찍은 시간 ${seconds(scan.duration_ms)}${phones.length ? ` · 한 대에 ${seconds(scan.duration_ms / phones.length)}` : ''}`;
+  if (scan.mode === 'photos') {
+    const unread = scan.photo_reads.filter((p) => !p.found).length;
+    $('sum-time').textContent = `사진 ${scan.photo_reads.length}장${unread ? ` · 번호를 못 읽은 사진 ${unread}장` : ''}`;
+  } else {
+    $('sum-time').textContent = `찍은 시간 ${seconds(scan.duration_ms)}${phones.length ? ` · 한 대에 ${seconds(scan.duration_ms / phones.length)}` : ''}`;
+  }
 
   const byNumber = new Map(analysis.units.map((u) => [u.rep_no, u]));
   $('units').innerHTML = phones.length
@@ -98,11 +131,13 @@ function buildReport() {
   const { scan, analysis } = current;
   return {
     app: APP_VERSION,
-    mode: 'live',
+    mode: scan.mode || 'live',
     device: scan.device,
     duration_ms: scan.duration_ms,
     phones: scan.phones || [],
     photos: scan.photos || [],
+    // 사진 파일에서 읽기: 사진마다 크기·읽는 시간·읽은 바코드(어느 사진이 안 읽혔는지 보려고)
+    photo_reads: scan.photo_reads || [],
     reads: scan.reads,
     analysis,
     note: $('note').value.trim(),
@@ -128,6 +163,7 @@ async function share() {
 }
 
 $('btn-live').addEventListener('click', start);
+$('btn-import').addEventListener('click', importPhotos);
 $('btn-again').addEventListener('click', showHome);
 $('btn-note').addEventListener('click', () => {
   $('note-box').hidden = false;

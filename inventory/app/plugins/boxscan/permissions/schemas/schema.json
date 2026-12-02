@@ -295,6 +295,18 @@
       "type": "string",
       "oneOf": [
         {
+          "description": "Enables the import_photos command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-import-photos",
+          "markdownDescription": "Enables the import_photos command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the import_photos command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-import-photos",
+          "markdownDescription": "Denies the import_photos command without any pre-configured scope."
+        },
+        {
           "description": "Enables the ping command without any pre-configured scope.",
           "type": "string",
           "const": "allow-ping",
@@ -343,10 +355,10 @@
           "markdownDescription": "Denies the share command without any pre-configured scope."
         },
         {
-          "description": "박스 라벨 찍기(한 장·훑기)와 결과 보내기\n#### This default permission set includes:\n\n- `allow-scan-photo`\n- `allow-scan-live`\n- `allow-share`",
+          "description": "박스 라벨 찍기, 사진 파일에서 읽기, 결과 보내기\n#### This default permission set includes:\n\n- `allow-scan-photo`\n- `allow-scan-live`\n- `allow-import-photos`\n- `allow-share`",
           "type": "string",
           "const": "default",
-          "markdownDescription": "박스 라벨 찍기(한 장·훑기)와 결과 보내기\n#### This default permission set includes:\n\n- `allow-scan-photo`\n- `allow-scan-live`\n- `allow-share`"
+          "markdownDescription": "박스 라벨 찍기, 사진 파일에서 읽기, 결과 보내기\n#### This default permission set includes:\n\n- `allow-scan-photo`\n- `allow-scan-live`\n- `allow-import-photos`\n- `allow-share`"
         }
       ]
     }

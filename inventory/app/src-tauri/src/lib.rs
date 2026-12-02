@@ -17,6 +17,12 @@ fn analyze_live(reads: Vec<Read>) -> Analysis {
     goodphone_core::analyze_live(&reads)
 }
 
+/// 사진 파일에서 읽기: 사진마다 따로 묶고(좌표가 사진마다 달라요) 같은 폰은 한 대로 합쳐요.
+#[tauri::command]
+fn analyze_photos(photos: Vec<Vec<Read>>) -> Analysis {
+    goodphone_core::analyze_photos(&photos)
+}
+
 /// 시험 보고서를 찍은 사진과 같은 폴더(`scans_dir`)에 저장하고 파일 경로를 돌려줘요.
 #[tauri::command]
 fn save_report(dir: String, report: serde_json::Value) -> Result<String, String> {
@@ -38,7 +44,7 @@ fn save_report(dir: String, report: serde_json::Value) -> Result<String, String>
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_boxscan::init())
-        .invoke_handler(tauri::generate_handler![analyze, analyze_live, save_report])
+        .invoke_handler(tauri::generate_handler![analyze, analyze_live, analyze_photos, save_report])
         .run(tauri::generate_context!())
         .expect("앱을 시작하지 못했어요");
 }

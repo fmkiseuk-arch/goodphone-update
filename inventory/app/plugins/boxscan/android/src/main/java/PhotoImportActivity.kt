@@ -1,0 +1,301 @@
+package kr.goodphone.boxscan
+
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.content.Intent
+import android.content.res.ColorStateList
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Color
+import android.graphics.Matrix
+import android.graphics.Typeface
+import android.net.Uri
+import android.os.Bundle
+import android.os.SystemClock
+import android.view.Gravity
+import android.view.ViewGroup.LayoutParams.MATCH_PARENT
+import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
+import android.widget.Button
+import android.widget.ImageView
+import android.widget.LinearLayout
+import android.widget.ScrollView
+import android.widget.TextView
+import android.widget.Toast
+import androidx.activity.OnBackPressedCallback
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.appcompat.app.AppCompatActivity
+import androidx.exifinterface.media.ExifInterface
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+import java.util.concurrent.Executors
+import kotlin.math.max
+
+/**
+ * 사진 파일에서 읽기: 카톡으로 받은 라벨 사진을 [공유]로 보내거나 사진첩에서 골라서, 카메라 없이 사진 파일을 바로 읽어요.
+ * (모니터에 띄운 사진을 폰으로 다시 찍으면 화면 무늬와 흐림 때문에 못 읽어요. 파일을 바로 읽으면 그런 손실이 없어요.)
+ * - 들어오는 길: ① 다른 앱의 공유(ACTION_SEND / ACTION_SEND_MULTIPLE, image) ② 앱 첫 화면의 [사진에서 읽기](사진 고르기를 바로 열어요)
+ * - 사진마다 몇 대를 찾았는지, 못 찾았으면 왜인지 한 줄씩 보여 줘요. 번호 목록은 복사할 수 있어요.
+ * - [완료]·뒤로 가기: 앱에서 열었으면 결과(JSON)를 돌려줘요. 공유로 열렸으면 그냥 닫혀요.
+ */
+class PhotoImportActivity : AppCompatActivity() {
+    companion object {
+        const val MAX_PHOTOS = 60
+        const val MAX_BYTES = 40L * 1024 * 1024
+        private const val THUMB_PX = 160
+        private const val INK = 0xFF17202E.toInt()
+        private const val MUTED = 0xFF5B6577.toInt()
+        private const val PRIMARY = 0xFF105ED6.toInt()
+        private const val WARN = 0xFFB3261E.toInt()
+        private const val PAGE = 0xFFF4F6FA.toInt()
+    }
+
+    /** 사진 한 장을 읽은 것(작업 스레드에서 만들어 화면 스레드로 넘겨요). */
+    private class Loaded(val file: File, val result: PhotoResult, val thumb: Bitmap?)
+
+    private val worker = Executors.newSingleThreadExecutor()
+    private val phones = PhoneList()
+    private val outcomes = mutableListOf<PhotoOutcome>()
+    private val photoJson = JSONArray()
+    private val started = SystemClock.elapsedRealtime()
+    private var waiting = 0
+    private var seq = 0
+    private var finished = false
+
+    private lateinit var summary: TextView
+    private lateinit var listBox: LinearLayout
+    private lateinit var copy: Button
+
+    private val picker = registerForActivityResult(ActivityResultContracts.GetMultipleContents()) { uris -> addUris(uris) }
+
+    private fun dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()
+
+    private fun label(text: String, size: Float, color: Int, bold: Boolean = false) = TextView(this).apply {
+        this.text = text
+        textSize = size
+        setTextColor(color)
+        if (bold) setTypeface(typeface, Typeface.BOLD)
+    }
+
+    private fun button(text: String, primary: Boolean = false, onClick: () -> Unit) = Button(this).apply {
+        this.text = text
+        textSize = 15f
+        isAllCaps = false
+        if (primary) {
+            backgroundTintList = ColorStateList.valueOf(PRIMARY)
+            setTextColor(Color.WHITE)
+        }
+        setOnClickListener { onClick() }
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        summary = label("", 18f, INK, bold = true)
+        val how = label("카톡에서 사진을 열고 [공유] → [굳폰 재고]를 누르거나, 아래 [사진 더 고르기]로 사진첩에서 골라요. 라벨이 사진에 크게 나올수록 잘 읽혀요.", 13f, MUTED).apply {
+            setPadding(0, dp(4), 0, dp(8))
+        }
+        listBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        copy = button("번호 복사") { copyNumbers() }
+        val buttons = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            addView(button("사진 더 고르기") { picker.launch("image/*") }, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+            addView(copy, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+        }
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(PAGE)
+            addView(
+                LinearLayout(this@PhotoImportActivity).apply {
+                    orientation = LinearLayout.VERTICAL
+                    setPadding(dp(16), dp(16), dp(16), dp(8))
+                    addView(label("사진에서 번호 읽기", 13f, MUTED))
+                    addView(summary)
+                    addView(how)
+                    addView(ScrollView(this@PhotoImportActivity).apply { addView(listBox) }, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
+                    addView(buttons)
+                    addView(button("완료", primary = true) { finishWithResult() }, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+                },
+                LinearLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT),
+            )
+        }
+        padForSystemBars(root)
+        setContentView(root)
+        onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
+            override fun handleOnBackPressed() = finishWithResult()
+        })
+        render()
+        if (savedInstanceState == null) {
+            val shared = sharedUris(intent)
+            // 공유로 받은 사진이 있으면 바로 읽고, 없으면(앱에서 열었으면) 사진 고르기를 열어요.
+            // 고르기 화면은 이 화면이 다 뜬 뒤에 열어요(만드는 도중에 열면 일부 폰에서 결과를 못 받아요).
+            if (shared.isNotEmpty()) addUris(shared) else window.decorView.post { if (!finished) picker.launch("image/*") }
+        }
+    }
+
+    /** 공유 인텐트에 담긴 사진 주소들(한 장 또는 여러 장). */
+    @Suppress("DEPRECATION")
+    private fun sharedUris(intent: Intent?): List<Uri> = when (intent?.action) {
+        Intent.ACTION_SEND -> listOfNotNull(intent.getParcelableExtra<Uri>(Intent.EXTRA_STREAM))
+        Intent.ACTION_SEND_MULTIPLE -> intent.getParcelableArrayListExtra<Uri>(Intent.EXTRA_STREAM).orEmpty().filterNotNull()
+        else -> emptyList()
+    }
+
+    private fun addUris(uris: List<Uri>) {
+        val room = (MAX_PHOTOS - outcomes.size - waiting).coerceAtLeast(0)
+        if (uris.size > room) Toast.makeText(this, "한 번에 ${MAX_PHOTOS}장까지만 읽어요", Toast.LENGTH_LONG).show()
+        for (uri in uris.take(room)) {
+            waiting++
+            val index = ++seq
+            worker.execute {
+                val loaded = try { load(uri, index) } catch (e: Throwable) { null }
+                runOnUiThread { onLoaded(index, loaded) }
+            }
+        }
+        render()
+    }
+
+    /** 작업 스레드: 사진을 앱 폴더로 옮겨 담고(공유 권한은 이 화면이 떠 있는 동안만 있어요) 바코드를 읽어요. */
+    private fun load(uri: Uri, index: Int): Loaded? {
+        val file = File(ScanJson.scansDir(this), "import-${System.currentTimeMillis()}-$index.img")
+        val input = contentResolver.openInputStream(uri) ?: return null
+        input.use { src ->
+            file.outputStream().use { dst ->
+                val buf = ByteArray(64 * 1024)
+                var total = 0L
+                while (true) {
+                    val n = src.read(buf)
+                    if (n < 0) break
+                    total += n
+                    if (total > MAX_BYTES) {
+                        dst.close()
+                        file.delete()
+                        return null
+                    }
+                    dst.write(buf, 0, n)
+                }
+            }
+        }
+        // 내용으로 종류를 알아내 확장자를 붙여요(결과를 보낼 때 사진으로 열리게).
+        val head = ByteArray(12)
+        val got = file.inputStream().use { it.read(head) }
+        val named = File(file.parentFile, "${file.nameWithoutExtension}.${imageExtension(head.copyOf(got.coerceAtLeast(0)))}")
+        val saved = if (file.renameTo(named)) named else file
+        val result = PhotoDecoder.decode(saved)
+        return Loaded(saved, result, thumbnail(saved))
+    }
+
+    /** 목록에 보여 줄 작은 그림(바로 세워서). 못 만들면 null. */
+    private fun thumbnail(file: File): Bitmap? = try {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(file.absolutePath, bounds)
+        var sample = 1
+        while (max(bounds.outWidth, bounds.outHeight) / (sample * 2) >= THUMB_PX) sample *= 2
+        val bmp = BitmapFactory.decodeFile(file.absolutePath, BitmapFactory.Options().apply { inSampleSize = sample })
+        val rotation = ExifInterface(file.absolutePath).rotationDegrees
+        if (bmp != null && rotation != 0) {
+            Bitmap.createBitmap(bmp, 0, 0, bmp.width, bmp.height, Matrix().apply { postRotate(rotation.toFloat()) }, true)
+        } else {
+            bmp
+        }
+    } catch (e: Throwable) {
+        null
+    }
+
+    /** 화면 스레드: 사진 한 장의 결과를 목록에 넣어요. */
+    private fun onLoaded(index: Int, loaded: Loaded?) {
+        waiting--
+        if (finished || isDestroyed) return
+        val outcome = if (loaded == null) {
+            PhotoOutcome(emptyList(), 0, 0, failed = true)
+        } else {
+            val added = mutableListOf<Phone>()
+            var already = 0
+            val seen = HashSet<String>() // 갤럭시 라벨은 같은 번호가 두 줄이라, 사진 한 장 안에서는 한 번만 세요
+            for (r in loaded.result.reads) {
+                val (brand, number) = phoneNumberOf(r.raw, r.format) ?: continue
+                if (!seen.add(number)) continue
+                if (phones.addScanned(brand, number, "사진", r.raw)) added += phones.items.last() else already++
+            }
+            photoJson.put(
+                JSONObject()
+                    .put("path", loaded.file.absolutePath)
+                    .put("found", seen.size)
+                    .put("width", loaded.result.width)
+                    .put("height", loaded.result.height)
+                    .put("decode_ms", loaded.result.decodeMs)
+                    .put("reads", ScanJson.reads(loaded.result.reads)),
+            )
+            PhotoOutcome(added, already, loaded.result.reads.size)
+        }
+        outcomes += outcome
+        listBox.addView(row(index, outcome, loaded?.thumb))
+        render()
+    }
+
+    /** 사진 한 장: 작은 그림, 한 줄 설명, 찾은 번호들. */
+    private fun row(index: Int, outcome: PhotoOutcome, thumb: Bitmap?) = LinearLayout(this).apply {
+        orientation = LinearLayout.HORIZONTAL
+        gravity = Gravity.CENTER_VERTICAL
+        setBackgroundColor(Color.WHITE)
+        setPadding(dp(10), dp(10), dp(10), dp(10))
+        layoutParams = LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { bottomMargin = dp(8) }
+        addView(
+            ImageView(this@PhotoImportActivity).apply {
+                scaleType = ImageView.ScaleType.CENTER_CROP
+                setBackgroundColor(PAGE)
+                if (thumb != null) setImageBitmap(thumb)
+            },
+            LinearLayout.LayoutParams(dp(56), dp(72)).apply { rightMargin = dp(12) },
+        )
+        addView(
+            LinearLayout(this@PhotoImportActivity).apply {
+                orientation = LinearLayout.VERTICAL
+                addView(label(photoLine(index, outcome), 14f, if (outcome.unread) WARN else MUTED))
+                for (p in outcome.added) {
+                    addView(label("${p.brand} ${p.number}", 19f, INK, bold = true))
+                    p.raw?.let { addView(label("${it}에서 읽었어요", 12f, MUTED)) }
+                }
+            },
+            LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f),
+        )
+    }
+
+    private fun render() {
+        summary.text = importSummary(outcomes, waiting)
+        copy.isEnabled = phones.size > 0
+    }
+
+    private fun copyNumbers() {
+        val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return
+        clipboard.setPrimaryClip(ClipData.newPlainText("폰클 번호", clipboardText(phones.items)))
+        Toast.makeText(this, "${phones.size}대 번호를 복사했어요", Toast.LENGTH_SHORT).show()
+    }
+
+    private fun finishWithResult() {
+        if (finished) return
+        finished = true
+        val list = JSONArray().apply {
+            phones.items.forEach { p ->
+                put(
+                    JSONObject().put("brand", p.brand).put("number", p.number).put("source", p.source)
+                        .put("original", p.original ?: JSONObject.NULL).put("raw", p.raw ?: JSONObject.NULL),
+                )
+            }
+        }
+        val result = JSONObject()
+            .put("duration_ms", SystemClock.elapsedRealtime() - started)
+            .put("scans_dir", ScanJson.scansDir(this).absolutePath)
+            .put("device", ScanJson.device())
+            .put("photos", photoJson)
+            .put("phones", list)
+        setResult(RESULT_OK, Intent().putExtra(ScanJson.EXTRA_RESULT, result.toString()))
+        finish()
+    }
+
+    override fun onDestroy() {
+        finished = true
+        worker.shutdownNow()
+        super.onDestroy()
+    }
+}

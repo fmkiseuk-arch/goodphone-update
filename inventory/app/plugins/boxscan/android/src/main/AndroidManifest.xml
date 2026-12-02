@@ -17,6 +17,25 @@
             android:screenOrientation="portrait"
             android:theme="@style/Theme.AppCompat.NoActionBar" />
 
+        <!-- 사진 파일에서 읽기: 카톡·사진첩의 [공유]에서 이 앱을 고를 수 있게 열어 둬요(받는 것은 사진뿐). -->
+        <activity
+            android:name="kr.goodphone.boxscan.PhotoImportActivity"
+            android:exported="true"
+            android:label="굳폰 재고: 사진에서 번호 읽기"
+            android:screenOrientation="portrait"
+            android:theme="@style/Theme.AppCompat.Light.NoActionBar">
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="image/*" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.SEND_MULTIPLE" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="image/*" />
+            </intent-filter>
+        </activity>
+
         <provider
             android:name="kr.goodphone.boxscan.BoxScanFileProvider"
             android:authorities="${applicationId}.boxscan.fileprovider"

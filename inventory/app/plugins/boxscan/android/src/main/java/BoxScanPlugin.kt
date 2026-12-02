@@ -91,4 +91,13 @@ class BoxScanPlugin(private val activity: Activity) : Plugin(activity) {
             invoke.reject("결과를 보내지 못했어요: ${e.message}")
         }
     }
+
+    /** 사진 파일에서 읽기: 사진첩에서 고른 사진을 카메라 없이 바로 읽어요(카메라 권한이 필요 없어요). */
+    @Command
+    fun importPhotos(invoke: Invoke) =
+        startActivityForResult(invoke, Intent(activity, PhotoImportActivity::class.java), "importDone")
+
+    @ActivityCallback
+    fun importDone(invoke: Invoke, result: ActivityResult) =
+        finish(invoke, result) { ScanJson.emptyImport(activity).toString() }
 }

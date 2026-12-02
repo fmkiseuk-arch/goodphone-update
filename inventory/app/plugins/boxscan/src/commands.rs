@@ -15,6 +15,11 @@ pub(crate) async fn scan_live<R: Runtime>(app: AppHandle<R>) -> Result<LiveScan>
 }
 
 #[command]
+pub(crate) async fn import_photos<R: Runtime>(app: AppHandle<R>) -> Result<PhotoImport> {
+  app.boxscan().import_photos().await
+}
+
+#[command]
 pub(crate) async fn share<R: Runtime>(app: AppHandle<R>, text: String, paths: Vec<String>) -> Result<()> {
   app.boxscan().share(ShareRequest { text, paths }).await
 }

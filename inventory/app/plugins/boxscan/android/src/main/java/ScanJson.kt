@@ -82,4 +82,8 @@ object ScanJson {
     fun emptyLive(context: Context): JSONObject = JSONObject()
         .put("duration_ms", 0).put("scans_dir", scansDir(context).absolutePath)
         .put("device", device()).put("reads", JSONArray())
+
+    fun emptyImport(context: Context): JSONObject = JSONObject()
+        .put("duration_ms", 0).put("scans_dir", scansDir(context).absolutePath)
+        .put("device", device()).put("photos", JSONArray()).put("phones", JSONArray())
 }

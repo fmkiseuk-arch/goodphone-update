@@ -22,6 +22,10 @@ impl<R: Runtime> Boxscan<R> {
     Err(crate::Error::AndroidOnly)
   }
 
+  pub async fn import_photos(&self) -> crate::Result<PhotoImport> {
+    Err(crate::Error::AndroidOnly)
+  }
+
   pub async fn share(&self, _req: ShareRequest) -> crate::Result<()> {
     Err(crate::Error::AndroidOnly)
   }

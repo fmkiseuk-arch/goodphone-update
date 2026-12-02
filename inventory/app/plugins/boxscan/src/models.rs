@@ -52,6 +52,30 @@ pub struct LiveScan {
   pub photos: Vec<String>,
 }
 
+/// 사진 파일에서 읽기: 사진 한 장. `found` = 그 사진에서 읽은 폰 번호 수(이미 목록에 있던 것 포함).
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct ImportedPhoto {
+  pub path: String,
+  pub width: u32,
+  pub height: u32,
+  pub decode_ms: u64,
+  #[serde(default)]
+  pub found: u32,
+  pub reads: Vec<Read>,
+}
+
+/// 사진 파일에서 읽기 결과(카톡 공유·사진첩에서 고른 사진들). 고르지 않고 닫으면 `photos`가 비어 있어요.
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct PhotoImport {
+  pub duration_ms: u64,
+  pub scans_dir: String,
+  pub device: Device,
+  #[serde(default)]
+  pub photos: Vec<ImportedPhoto>,
+  #[serde(default)]
+  pub phones: Vec<Phone>,
+}
+
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct ShareRequest {
   pub text: String,

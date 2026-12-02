@@ -85,11 +85,11 @@ fn galaxy_s947(seven: &str) -> Vec<Read> {
 }
 
 #[test] fn iphone_with_right_column_cut_off_is_still_iphone() {
-    let mut reads = iphone("SC4X0R3QTV1", IMEI_0, IMEI_1);
+    let mut reads = iphone("SV7M2K9QXD4", IMEI_0, IMEI_1);
     reads.retain(|r| r.bbox[0] < 800.);
     let a = analyze(&reads);
     assert_eq!(a.units.len(), 1);
-    assert_eq!((a.units[0].brand.clone(), a.units[0].rep_no.as_deref()), (Brand::Apple, Some("C4X0R3QTV1")));
+    assert_eq!((a.units[0].brand.clone(), a.units[0].rep_no.as_deref()), (Brand::Apple, Some("V7M2K9QXD4")));
 }
 
 #[test] fn galaxy_a17_label_is_one_galaxy() {
@@ -162,11 +162,11 @@ fn timed(mut reads: Vec<Read>, t0: u64) -> Vec<Read> {
 
 #[test] fn live_iphone_then_galaxy_quickly_are_two_phones() {
     // 사장님 시험(0.0.3): 아이폰을 찍고 바로 갤럭시로 넘어가면 아이폰이 '갤럭시'로 나왔어요.
-    let mut reads = timed(iphone("SC4X0R3QTV1", IMEI_0, IMEI_1), 0);
+    let mut reads = timed(iphone("SV7M2K9QXD4", IMEI_0, IMEI_1), 0);
     reads.extend(timed(galaxy_a17("1234567"), 350));
     let a = analyze_live(&reads);
     assert_eq!(a.units.len(), 2, "{a:?}");
-    assert_eq!((a.units[0].brand.clone(), a.units[0].rep_no.as_deref()), (Brand::Apple, Some("C4X0R3QTV1")));
+    assert_eq!((a.units[0].brand.clone(), a.units[0].rep_no.as_deref()), (Brand::Apple, Some("V7M2K9QXD4")));
     assert_eq!((a.units[1].brand.clone(), a.units[1].rep_no.as_deref()), (Brand::Samsung, Some("1234567")));
     assert_eq!(a.units[0].imeis.len(), 2);
     assert_eq!(a.units[1].ean.as_deref(), Some("8806097679431"));
@@ -228,3 +228,35 @@ fn timed(mut reads: Vec<Read>, t0: u64) -> Vec<Read> {
     assert_eq!(number_of(&dm("AXS7654321E", [0.; 4])), None);
     assert_eq!(number_of(&lin("CT0UM1003999", [0.; 4])), None); // 끝 빈칸(검사 글자)이 빠지면 안 맞아요
 }
+
+// --- 사진 파일에서 읽기(카톡으로 받은 사진 여러 장): 사진마다 따로 묶고, 같은 폰은 한 대로 합쳐요 ---
+
+#[test] fn photos_are_analysed_one_by_one_in_order() {
+    let a = analyze_photos(&[iphone("SQW3RT5YU8P", IMEI_0, IMEI_1), galaxy_a17("1234567")]);
+    assert_eq!(a.units.iter().map(|u| u.rep_no.clone().unwrap()).collect::<Vec<_>>(), ["QW3RT5YU8P", "1234567"]);
+    // 사진 좌표는 사진마다 따로라서, 아이폰 IMEI가 다음 사진의 갤럭시에 붙으면 안 돼요.
+    assert_eq!(a.units[0].imeis.len(), 2, "{a:?}");
+    assert!(a.units[1].imeis.is_empty(), "{a:?}");
+    assert!(a.not_phone.is_empty());
+}
+
+#[test] fn same_phone_in_two_photos_is_one_phone_with_everything_merged() {
+    // 첫 사진은 오른쪽 줄(IMEI2·상품 바코드)이 잘렸고, 둘째 사진은 다 나왔어요.
+    let mut cut = iphone("SQW3RT5YU8P", IMEI_0, IMEI_1);
+    cut.retain(|r| r.raw != IMEI_1 && r.format != "EAN_13");
+    let a = analyze_photos(&[cut, iphone("SQW3RT5YU8P", IMEI_0, IMEI_1)]);
+    assert_eq!(a.units.len(), 1, "{a:?}");
+    let mut imeis = a.units[0].imeis.clone();
+    imeis.sort();
+    assert_eq!(imeis, [IMEI_0, IMEI_1]);
+    assert_eq!(a.units[0].ean.as_deref(), Some("0195951419190"));
+    assert_eq!(a.units[0].imeis.len(), 2, "같은 IMEI가 두 번 들어가면 안 돼요");
+}
+
+#[test] fn photo_without_a_number_is_reported_as_not_phone() {
+    let a = analyze_photos(&[vec![lin(IMEI_0, [0., 0., 100., 10.])], galaxy_a17("1234567"), vec![]]);
+    assert_eq!(a.units.len(), 1);
+    assert_eq!(a.not_phone.len(), 1);
+    assert_eq!(a.not_phone[0].imeis, [IMEI_0]);
+}
+

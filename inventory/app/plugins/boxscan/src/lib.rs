@@ -38,6 +38,7 @@ pub fn init<R: Runtime>() -> TauriPlugin<R> {
     .invoke_handler(tauri::generate_handler![
       commands::scan_photo,
       commands::scan_live,
+      commands::import_photos,
       commands::share
     ])
     .setup(|app, api| {

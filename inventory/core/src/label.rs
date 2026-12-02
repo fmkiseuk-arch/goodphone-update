@@ -216,7 +216,7 @@ fn build(brand: Brand, number: Option<String>, sources: &[Read], extras: &[Read]
     }
 
     if imeis.len() >= 3 {
-        problems.push("IMEI가 3개 이상 붙었어요. 다른 박스 바코드가 섞였을 수 있어요".into());
+        problems.push(TOO_MANY_IMEIS.into());
     }
     match (&brand, ean.as_deref()) {
         (Brand::Apple, Some(e)) if e.starts_with("880") => problems.push("갤럭시 박스 바코드가 섞였을 수 있어요".into()),
@@ -298,4 +298,45 @@ pub fn analyze_live(reads: &[Read]) -> Analysis {
     }
     units.sort_by_key(|u| u.sources.iter().filter_map(|s| s.t_ms).min().unwrap_or(0));
     finish(units, leftover)
+}
+
+const TOO_MANY_IMEIS: &str = "IMEI가 3개 이상 붙었어요. 다른 박스 바코드가 섞였을 수 있어요";
+
+/// 사진 여러 장(사진 파일에서 읽기): 사진마다 따로 묶고(좌표가 사진마다 달라요), 같은 폰클 번호는 한 대로 합쳐요.
+/// 처음 나온 순서를 지키고, 뒤 사진에서만 읽힌 IMEI·상품 바코드를 보태요.
+pub fn analyze_photos(photos: &[Vec<Read>]) -> Analysis {
+    let mut units: Vec<UnitGuess> = Vec::new();
+    let mut not_phone = Vec::new();
+    for reads in photos {
+        let one = analyze(reads);
+        for u in one.units {
+            match units.iter_mut().find(|have| have.brand == u.brand && have.rep_no == u.rep_no) {
+                Some(have) => merge_unit(have, u),
+                None => units.push(u),
+            }
+        }
+        not_phone.extend(one.not_phone);
+    }
+    Analysis { units, not_phone }
+}
+
+/// 같은 폰이 다른 사진에서 또 나왔을 때: 새로 읽힌 것만 보태요.
+fn merge_unit(have: &mut UnitGuess, more: UnitGuess) {
+    for v in more.imeis {
+        push_unique(&mut have.imeis, v);
+    }
+    for v in more.others {
+        push_unique(&mut have.others, v);
+    }
+    for v in more.raws {
+        push_unique(&mut have.raws, v);
+    }
+    for v in more.problems {
+        push_unique(&mut have.problems, v);
+    }
+    have.model = have.model.take().or(more.model);
+    have.ean = have.ean.take().or(more.ean);
+    if have.imeis.len() >= 3 {
+        push_unique(&mut have.problems, TOO_MANY_IMEIS.into());
+    }
 }

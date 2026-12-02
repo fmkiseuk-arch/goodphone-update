@@ -1,11 +1,12 @@
 ## Default Permission
 
-박스 라벨 찍기(한 장·훑기)와 결과 보내기
+박스 라벨 찍기, 사진 파일에서 읽기, 결과 보내기
 
 #### This default permission set includes the following:
 
 - `allow-scan-photo`
 - `allow-scan-live`
+- `allow-import-photos`
 - `allow-share`
 
 ## Permission Table
@@ -16,6 +17,32 @@
 <th>Description</th>
 </tr>
 
+
+<tr>
+<td>
+
+`boxscan:allow-import-photos`
+
+</td>
+<td>
+
+Enables the import_photos command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`boxscan:deny-import-photos`
+
+</td>
+<td>
+
+Denies the import_photos command without any pre-configured scope.
+
+</td>
+</tr>
 
 <tr>
 <td>
