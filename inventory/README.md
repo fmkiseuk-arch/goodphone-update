@@ -22,6 +22,7 @@
 bash inventory/scripts/setup-android.sh   # 처음 한 번: Android SDK·NDK, 러스트 대상, tauri-cli
 bash inventory/scripts/build-apk.sh       # 테스트 → release 빌드 → 시험용 키로 서명
 # 결과: inventory/dist/goodphone-scan-test-<버전>.apk (저장소에 올리지 않아요)
+bash inventory/scripts/build-apk.sh --split   # 폰 종류별로 나눠요: -64bit.apk(대부분), -32bit.apk(아주 오래된 폰). 파일 하나가 7MB 안쪽
 ```
 
 - 시험용 서명 키는 `~/.goodphone/scan-test.jks`에 처음 빌드할 때 만들어져요(저장소 밖). 키가 바뀌면 폰에서 앱을 지우고 다시 깔아야 해요.
