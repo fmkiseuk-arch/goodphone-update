@@ -260,3 +260,25 @@ fn timed(mut reads: Vec<Read>, t0: u64) -> Vec<Read> {
     assert_eq!(a.not_phone[0].imeis, [IMEI_0]);
 }
 
+// 찍는 화면에서 [사진으로 읽기]로 박스 여러 개를 한 장에 찍으면 모든 바코드의 시각이 같아요.
+// 시각이 같을 때는 자리가 가까운 번호에 붙여요(그 전에는 모두 첫 번째 폰에 붙었어요. 검토에서 찾음).
+#[test] fn live_reads_from_the_same_moment_attach_by_position() {
+    // 한 장에 찍힌 아이폰 박스 두 개(아래 박스는 900픽셀 아래). 모든 바코드의 시각이 같아요.
+    let at = |mut reads: Vec<Read>, dy: f32| {
+        for r in &mut reads { r.bbox[1] += dy; r.bbox[3] += dy; r.t_ms = Some(5000); }
+        reads
+    };
+    let mut reads = at(iphone("SQW3RT5YU8P", IMEI_0, IMEI_1), 0.);
+    reads.extend(at(iphone("SAB1CD2EF3G", IMEI_2, IMEI_3), 900.));
+    let a = analyze_live(&reads);
+    assert_eq!(a.units.len(), 2);
+    let imeis = |n: &str| {
+        let mut v = a.units.iter().find(|u| u.rep_no.as_deref() == Some(n)).unwrap().imeis.clone();
+        v.sort();
+        v
+    };
+    assert_eq!(imeis("QW3RT5YU8P"), vec![IMEI_0.to_string(), IMEI_1.to_string()]);
+    assert_eq!(imeis("AB1CD2EF3G"), vec![IMEI_2.to_string(), IMEI_3.to_string()]);
+    // 같은 모델 박스 두 개: 상품 바코드 값은 같지만 폰마다 하나씩 붙어요
+    assert!(a.units.iter().all(|u| u.ean.is_some()), "{:?}", a.units.iter().map(|u| &u.ean).collect::<Vec<_>>());
+}

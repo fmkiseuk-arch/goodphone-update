@@ -128,11 +128,8 @@ pub fn number_of(read: &Read) -> Option<(Brand, String)> {
 
 /// 갤럭시 줄 바코드 앞부분의 모델 코드: "SMA175AA" + 7자리 + 검사 글자 → "SMA175AA".
 /// 모델·용량·색상마다 달라요(S942 바이올렛 "SMS942EV", 블랙 "SMS942EK").
-/// "CT85M…" 같은 다른 줄 바코드와 데이터매트릭스("AXE…")에는 모델 코드가 없어요.
+/// "CT85M…" 같은 다른 줄 바코드에는 모델 코드가 없어요. 데이터매트릭스("AXE…")는 앞부분이 3자뿐이라 아래 길이 규칙에서 걸러져요.
 fn samsung_model_code(read: &Read) -> Option<String> {
-    if matches!(read.format.as_str(), "DATA_MATRIX" | "QR_CODE" | "AZTEC" | "PDF417") {
-        return None;
-    }
     match number_of(read) {
         Some((Brand::Samsung, _)) => {}
         _ => return None,
@@ -299,7 +296,8 @@ pub fn analyze(reads: &[Read]) -> Analysis {
     finish(units, leftover)
 }
 
-/// 훑기: 번호마다 한 대(같은 박스를 다시 비춰도 한 대). 나머지 바코드는 시간이 가장 가까운 번호에 붙여요.
+/// 훑기: 번호마다 한 대(같은 박스를 다시 비춰도 한 대). 나머지 바코드는 시간이 가장 가까운 번호에 붙여요
+/// (시간이 같으면 자리가 가장 가까운 번호에).
 pub fn analyze_live(reads: &[Read]) -> Analysis {
     let mut ordered: Vec<Read> = reads.to_vec();
     ordered.sort_by_key(|r| r.t_ms.unwrap_or(0));
@@ -307,13 +305,15 @@ pub fn analyze_live(reads: &[Read]) -> Analysis {
     let mut leftover = Vec::new();
     for e in extras {
         let t = e.t_ms.unwrap_or(0);
+        // 시각이 가장 가까운 번호에 붙여요. 시각이 같으면(같은 영상·같은 사진에서 읽힌 것) 자리가 가까운 번호에:
+        // 박스 여러 개가 한 화면에 있을 때 IMEI·상품 바코드가 제 박스에 붙어요.
         let nearest = units
             .iter()
             .enumerate()
-            .flat_map(|(i, u)| u.sources.iter().map(move |s| (i, s.t_ms.unwrap_or(0).abs_diff(t))))
-            .min_by_key(|&(_, dt)| dt);
+            .flat_map(|(i, u)| u.sources.iter().map(move |s| (i, s.t_ms.unwrap_or(0).abs_diff(t), rect_distance(&e.bbox, &s.bbox))))
+            .min_by(|a, b| a.1.cmp(&b.1).then(a.2.partial_cmp(&b.2).unwrap_or(std::cmp::Ordering::Equal)));
         match nearest {
-            Some((i, dt)) if dt <= LIVE_ATTACH_MS => units[i].extras.push(e),
+            Some((i, dt, _)) if dt <= LIVE_ATTACH_MS => units[i].extras.push(e),
             _ => leftover.push(e),
         }
     }

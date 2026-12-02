@@ -60,25 +60,63 @@ fun evidenceCrop(number: Box, guide: Box?, frameW: Int, frameH: Int): Box {
         if (number.l >= grown.l && number.t >= grown.t && number.r <= grown.r && number.b <= grown.b) return grown
         h = (guide.b - guide.t) + 2f * gy
     }
-    h = max(h, (number.b - number.t) * 1.2f).coerceAtMost(fh)
+    // 가이드가 찌그러져 있어도(화면 나누기 등으로 자리가 없을 때) 라벨이 들어갈 만큼은 잘라요
+    h = max(max(h, fw / 4f), (number.b - number.t) * 1.2f).coerceAtMost(fh)
     val top = ((number.t + number.b) / 2f - h / 2f).coerceIn(0f, fh - h)
     return Box(0f, top, fw, top + h)
 }
 
 /**
- * 저장하는 라벨 사진에 칠할 음영: 읽은 바코드([reads], 원래 그림 좌표) 중 폰 번호만 골라
- * 사진 조각의 좌표로 바꿔요(조각의 왼쪽 위 [originX],[originY]를 빼고 [scale]을 곱해요).
- * 같은 번호가 바코드 두 개에 있으면(갤럭시) 음영은 둘, 꼬리표("✔ 번호")는 하나예요. [only]가 있으면 그 번호들만 칠해요.
+ * 저장하는 사진에 표시할 폰 번호 하나. [boxes] = 그 번호가 든 바코드 자리들(사진 조각 좌표),
+ * [index] = 번호표(1부터. 사진에 번호가 하나뿐이면 0: 번호표가 필요 없어요).
  */
-fun evidenceShades(reads: List<RawRead>, originX: Float, originY: Float, scale: Float, only: Set<String>? = null): List<Shade> {
-    val byNumber = LinkedHashMap<String, MutableList<Box>>()
+class EvidenceNote(val index: Int, val brand: String, val number: String, val boxes: List<Box>)
+
+/**
+ * 저장하는 사진에 표시할 것: 읽은 바코드([reads], 원래 그림 좌표) 중 폰 번호만 골라
+ * 사진 조각의 좌표로 바꿔요(조각의 왼쪽 위 [originX],[originY]를 빼고 [scale]을 곱해요). [only]가 있으면 그 번호들만.
+ * 같은 번호가 바코드 두 개에 있으면(갤럭시) 자리는 둘, 번호는 하나예요.
+ * 번호가 여럿이면 위에서 아래로(같은 높이면 왼쪽부터) 번호표를 매겨요: 쌓인 박스를 위에서부터 세는 순서예요.
+ */
+fun evidenceNotes(reads: List<RawRead>, originX: Float, originY: Float, scale: Float, only: Set<String>? = null): List<EvidenceNote> {
+    class Found(val brand: String, val boxes: MutableList<Box> = mutableListOf())
+    val byNumber = LinkedHashMap<String, Found>()
     for (r in reads) {
-        val number = phoneNumberOf(r.raw, r.format)?.second ?: continue
+        val (brand, number) = phoneNumberOf(r.raw, r.format) ?: continue
         if (only != null && number !in only) continue
-        byNumber.getOrPut(number) { mutableListOf() } +=
+        byNumber.getOrPut(number) { Found(brand) }.boxes +=
             Box((r.box.l - originX) * scale, (r.box.t - originY) * scale, (r.box.r - originX) * scale, (r.box.b - originY) * scale)
     }
-    return byNumber.map { (number, boxes) -> Shade(number, boxes, MarkKind.NUMBER, number, 1f) }
+    val ordered = byNumber.entries.sortedWith(compareBy({ e -> e.value.boxes.minOf { it.t } }, { e -> e.value.boxes.minOf { it.l } }))
+    val single = ordered.size == 1
+    return ordered.mapIndexed { i, e -> EvidenceNote(if (single) 0 else i + 1, e.value.brand, e.key, e.value.boxes) }
+}
+
+/**
+ * 사진 아래 띠에 적을 글들. 번호가 하나면 "✔ 브랜드 번호", 여럿이면 "1. 브랜드 번호" …,
+ * 직접 넣은 번호([manual])는 그 말을 그대로 맨 앞에 적어요.
+ */
+fun footerTexts(notes: List<EvidenceNote>, manual: String?): List<String> =
+    listOfNotNull(manual) + notes.map { n -> if (n.index == 0) "✔ ${n.brand} ${n.number}" else "${n.index}. ${n.brand} ${n.number}" }
+
+/**
+ * 띠에 적을 글들(폭 [widths])을 줄에 나눠 담아요. 한 줄의 폭(사이 [gap] 포함)이 [maxWidth]를 넘지 않게,
+ * 순서대로 채워요. 혼자서도 넘는 긴 글은 한 줄을 통째로 써요. 돌려주는 것은 줄마다의 글 번호예요.
+ */
+fun flowRows(widths: List<Float>, maxWidth: Float, gap: Float): List<List<Int>> {
+    val rows = mutableListOf<MutableList<Int>>()
+    var used = 0f
+    for ((i, w) in widths.withIndex()) {
+        val row = rows.lastOrNull()
+        if (row == null || used + gap + w > maxWidth) {
+            rows += mutableListOf(i)
+            used = w
+        } else {
+            row += i
+            used += gap + w
+        }
+    }
+    return rows
 }
 
 /** 라벨 사진 파일 이름. 번호를 넣어 둬서 파일만 봐도 어느 폰인지 알 수 있어요. */

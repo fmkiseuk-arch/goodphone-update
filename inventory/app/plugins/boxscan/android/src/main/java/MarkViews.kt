@@ -73,17 +73,6 @@ class MarkPainter(private val density: Float, scaledDensity: Float) {
             canvas.drawText(label, x + padX, baseline, text)
         }
     }
-
-    /** 그림 왼쪽 위에 한 줄 적어요(저장하는 라벨 사진에서, 칠할 바코드가 없는 '직접 넣은 번호'를 알려 주려고). */
-    fun caption(canvas: Canvas, label: String) {
-        val pad = 8f * density
-        val th = text.textSize
-        tag.color = Color.argb(205, 0, 0, 0)
-        rect.set(pad, pad, pad + text.measureText(label) + 2 * pad, pad + th + 1.4f * pad)
-        canvas.drawRoundRect(rect, 6f * density, 6f * density, tag)
-        text.color = Color.WHITE
-        canvas.drawText(label, 2 * pad, pad + th + 0.3f * pad, text)
-    }
 }
 
 /** 사진의 읽은 바코드([reads], 바로 선 사진 좌표, 사진 폭 [photoW])를 화면 폭 [viewW]에 맞춘 음영으로 바꿔요. */

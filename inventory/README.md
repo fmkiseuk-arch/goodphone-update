@@ -35,8 +35,14 @@ bash inventory/scripts/build-apk.sh --split   # 폰 종류별로 나눠요: -64b
 cd inventory && cargo test -p goodphone-core          # 번호 규칙·라벨 묶기·모델 코드·보내는 글·보고서 이름
 # 코틀린 테스트는 안드로이드 빌드를 한 번 한 뒤에 돼요(build-apk.sh가 순서대로 해요)
 export ANDROID_HOME=$HOME/android-sdk
-cd inventory/app/src-tauri/gen/android && ./gradlew :tauri-plugin-boxscan:testDebugUnitTest   # 그림 처리·읽는 순서·좌표·음영·라벨 사진 범위
+cd inventory/app/src-tauri/gen/android && ./gradlew :tauri-plugin-boxscan:testDebugUnitTest   # 그림 처리·읽는 순서·좌표·음영·라벨 사진
 ```
+
+- 저장하는 라벨 사진(자르기·돌리기·테두리·아래 띠)은 **실제 안드로이드 그래픽 엔진**으로 픽셀까지 시험해요(Robolectric, `EvidenceMakerTest`).
+  Robolectric은 처음 한 번 안드로이드 런타임(약 150MB)을 Maven Central에서 받아요. 거기가 막힌 환경에서는
+  `ROBOLECTRIC_REPO=https://maven-central.storage-download.googleapis.com/maven2`처럼 다른 저장소를 알려 주세요.
+- 실제 라벨 사진에 앱이 그리는 표시를 눈으로 보려면(사진은 저장소 밖에 두세요):
+  `EVIDENCE_IN=<사진과 .reads.json 폴더> EVIDENCE_OUT=<내보낼 폴더> ./gradlew :tauri-plugin-boxscan:testDebugUnitTest --tests '*EvidenceToolTest*'`
 
 ## 실제 라벨 사진으로 미리 확인하기
 

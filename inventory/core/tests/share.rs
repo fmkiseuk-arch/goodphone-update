@@ -109,3 +109,43 @@ fn iphone(serial: &str, y: f32) -> Vec<Read> {
     let p: Listed = serde_json::from_str(r#"{"brand":"갤럭시","number":"1234567","source":"자동","original":null,"raw":"SMA175AA1234567Z","photo":"/scans/label.jpg"}"#).unwrap();
     assert_eq!(p, listed("갤럭시", "1234567", "자동", None));
 }
+
+// --- 아래는 독립 검토가 "틀리게 고쳐도 통과하는 테스트"라고 짚은 빈틈을 메운 것들이에요 ---
+
+#[test] fn model_code_needs_the_sm_prefix_and_a_line_barcode() {
+    // "SM"으로 시작하지 않는 앞부분은 모델 코드가 아니에요("SX…"처럼 S로만 시작해도 아니에요).
+    assert_eq!(analyze(&[lin(&sam("SXA175AA1234567"), [0., 0., 900., 30.])]).units[0].code, None);
+    // "SM" + 4자 이상이어야 해요("SM-A175"의 A175처럼). 너무 짧은 앞부분은 모델 코드로 보지 않아요.
+    assert_eq!(analyze(&[lin(&sam("SMAB1234567"), [0., 0., 900., 30.])]).units.first().and_then(|u| u.code.clone()), None);
+    assert_eq!(analyze(&[lin(&sam("SMABCD1234567"), [0., 0., 900., 30.])]).units[0].code.as_deref(), Some("SMABCD"));
+    // 데이터매트릭스는 앞 3자가 "SM…"이어도 모델 코드가 아니에요(공장·라인 표시예요).
+    assert_eq!(analyze(&[dm(&sam("SMX1234567"), [0., 0., 90., 90.])]).units[0].code, None);
+}
+
+#[test] fn share_text_falls_back_to_the_model_barcode_when_there_is_no_code() {
+    // 수출용 갤럭시 라벨처럼 "SM-…" 모델 바코드가 따로 있고 번호 바코드에는 모델 코드가 없는 경우: 그 모델을 적어요.
+    let reads = vec![
+        lin(&sam("CT85M7654321"), [300., 500., 1000., 530.]),
+        lin("SM-S948NZKEKOO", [300., 400., 1000., 430.]),
+    ];
+    let analysis = analyze(&reads);
+    assert_eq!(analysis.units[0].code, None);
+    assert_eq!(
+        share_text(&[listed("갤럭시", "7654321", "자동", None)], &analysis),
+        "굳폰 재고 1대 (갤럭시 1)\n1. 갤럭시 7654321 · SM-S948NZKEKOO"
+    );
+}
+
+#[test] fn share_text_prefers_the_barcodes_of_the_number_itself() {
+    // 고친 번호(1234568)와 고치기 전에 읽힌 번호(1234567)가 둘 다 읽힌 박스라면, 고친 번호의 바코드 정보를 써요.
+    let mut reads = galaxy_a17("1234567", 100.);
+    reads.extend(vec![lin(&sam("SMS942EV1234568"), [306., 3000., 1980., 3100.])]);
+    let analysis = analyze(&reads);
+    let text = share_text(&[listed("갤럭시", "1234568", "고침", Some("1234567"))], &analysis);
+    assert_eq!(text, "굳폰 재고 1대 (갤럭시 1)\n1. 갤럭시 1234568 · SMS942EV (고침, 읽힌 번호 1234567)");
+}
+
+#[test] fn share_text_marks_a_correction_even_without_the_original() {
+    let none = Analysis { units: vec![], not_phone: vec![] };
+    assert_eq!(share_text(&[listed("갤럭시", "1234567", "고침", None)], &none), "굳폰 재고 1대 (갤럭시 1)\n1. 갤럭시 1234567 (고침)");
+}

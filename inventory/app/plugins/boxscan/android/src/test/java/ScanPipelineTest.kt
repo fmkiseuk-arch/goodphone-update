@@ -203,4 +203,11 @@ class ScanPipelineTest {
         // 영상보다 큰 범위는 영상 전체로
         assertEquals(Box(0f, 0f, 1440f, 1000f), evidenceCrop(Box(0f, 0f, 1440f, 1000f), null, 1440, 1000))
     }
+
+    // 화면 나누기 등으로 가이드 네모가 찌그러져도(높이 0), 사진은 라벨이 들어갈 만큼(폭의 4분의 1 이상) 잘라요(검토에서 찾음).
+    @Test fun evidence_crop_keeps_a_sane_height_when_the_guide_is_squashed() {
+        val crop = evidenceCrop(Box(200f, 100f, 900f, 103f), Box(72f, 400f, 1368f, 400f), 1440, 1920)
+        assertEquals(360f, crop.b - crop.t, 0.5f)
+        assertEquals(true, crop.t <= 100f && crop.b >= 103f && crop.t >= 0f)
+    }
 }
