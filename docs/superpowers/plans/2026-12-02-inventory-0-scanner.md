@@ -107,12 +107,12 @@ use goodphone_core::*;
 #[test] fn galaxy_rep_no_none_for_bad_imei() { assert_eq!(galaxy_rep_no("490154203237519"), None); }
 #[test] fn classify_imei() { assert_eq!(classify(" 490154203237518 ").0, Kind::Imei); }
 #[test] fn rejects_imei_with_bad_check_digit() { assert_eq!(classify("490154203237519").0, Kind::Other); }
-#[test] fn classify_apple_serial() { assert_eq!(classify("fhpkhgtx0d"), (Kind::Alnum10, "FHPKHGTX0D".into())); }
+#[test] fn classify_apple_serial() { assert_eq!(classify("k7qx2mpl4d"), (Kind::Alnum10, "K7QX2MPL4D".into())); }
 #[test] fn classify_samsung_model() { assert_eq!(classify("SM-S948NZKEKOO").0, Kind::SamsungModel); }
 #[test] fn classify_apple_part() { assert_eq!(classify("MYMJ3KH/A").0, Kind::ApplePart); }
 #[test] fn classify_ean13() { assert_eq!(classify("8806095426280").0, Kind::Ean13); }
 #[test] fn classify_upca_pads_zero() { assert_eq!(classify("194253397199"), (Kind::Ean13, "0194253397199".into())); }
-#[test] fn all_digits_ten_is_other() { assert_eq!(classify("0364032123").0, Kind::Other); }
+#[test] fn all_digits_ten_is_other() { assert_eq!(classify("1234567890").0, Kind::Other); }
 ```
 
 (`8806095426280`, `0194253397199`는 검증 숫자가 맞는 값이에요. `490154203237518`, `356938035643809`는 Luhn이 맞는 IMEI예요.)
@@ -160,13 +160,13 @@ Expected: 12 passed
     assert!(u.problems.is_empty());
 }
 #[test] fn apple_unit_guess_strips_s_prefix() {
-    let reads = vec![r("SFHPKHGTX0D",100.,100.,300.,40.), r("356938035643809",100.,160.,300.,40.), r("MYMJ3KH/A",100.,220.,200.,40.)];
+    let reads = vec![r("SK7QX2MPL4D",100.,100.,300.,40.), r("356938035643809",100.,160.,300.,40.), r("MYMJ3KH/A",100.,220.,200.,40.)];
     let u = guess_unit(&reads);
     assert_eq!(u.brand, Brand::Apple);
-    assert_eq!(u.rep_no.as_deref(), Some("FHPKHGTX0D"));
+    assert_eq!(u.rep_no.as_deref(), Some("K7QX2MPL4D"));
 }
 #[test] fn flags_group_with_two_serials() {
-    let reads = vec![r("FHPKHGTX0D",100.,100.,300.,40.), r("JQCT4QH7JG",100.,160.,300.,40.)];
+    let reads = vec![r("K7QX2MPL4D",100.,100.,300.,40.), r("T9WR3VN8HB",100.,160.,300.,40.)];
     assert!(guess_unit(&reads).problems.iter().any(|p| p.contains("라벨 두 개")));
 }
 #[test] fn dedupes_same_raw_value() {

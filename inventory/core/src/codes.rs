@@ -12,6 +12,8 @@ pub enum Kind {
     SamsungModel,
     ApplePart,
     Ean13,
+    /// 삼성 국내 라벨 바코드: "SM" + 모델 + 7자리(폰클 일련번호) + 1자리
+    SamsungKr,
     Other,
 }
 
@@ -54,10 +56,19 @@ pub fn ean13_ok(digits: &str) -> bool {
     sum.is_multiple_of(10)
 }
 
-/// 올바른 IMEI면 뒤 7자리(갤럭시 국내 일련번호로 보이는 값).
-pub fn galaxy_rep_no(imei: &str) -> Option<String> {
-    let s = imei.trim();
-    (s.len() == 15 && luhn_ok(s)).then(|| s[8..].to_string())
+fn is_samsung_kr(v: &str) -> bool {
+    v.len() >= 12
+        && v.starts_with("SM")
+        && v.bytes().all(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
+        && v.as_bytes()[v.len() - 8..].iter().all(u8::is_ascii_digit)
+}
+
+/// 삼성 국내 라벨 바코드("SM" + 모델 + 7자리 + 1자리)에서 폰클 7자리 번호를 꺼내요.
+/// 2026-12-02 갤럭시 A17 박스 한 개로 찾은 규칙이에요(마지막 1자리의 계산법은 아직 몰라요).
+/// 같은 7자리가 라벨 오른쪽 데이터매트릭스("AXE" + 7자리 + "A")에도 있어요.
+pub fn samsung_kr_serial(raw: &str) -> Option<String> {
+    let v = raw.trim().to_uppercase();
+    is_samsung_kr(&v).then(|| v[v.len() - 8..v.len() - 1].to_string())
 }
 
 /// 값을 정리(앞뒤 공백 제거, 대문자)하고 종류를 나눠요.
@@ -70,6 +81,9 @@ pub fn classify(raw: &str) -> (Kind, String) {
             12 if ean13_ok(&format!("0{v}")) => (Kind::Ean13, format!("0{v}")),
             _ => (Kind::Other, v),
         };
+    }
+    if is_samsung_kr(&v) {
+        return (Kind::SamsungKr, v);
     }
     if v.starts_with("SM-") {
         return (Kind::SamsungModel, v);

@@ -1,7 +1,7 @@
 // 굳폰 재고(시험) 화면. 서버 없이 폰 안에서만 돌아요.
 const { invoke } = window.__TAURI__.core;
 
-const APP_VERSION = '0.0.2';
+const APP_VERSION = '0.0.3';
 const $ = (id) => document.getElementById(id);
 
 // 지금 보고 있는 결과(보고서로 보낼 것)
@@ -63,12 +63,13 @@ function unitCard(u, index, grey) {
   if (u.model) rows.push(`<div><span class="k">모델</span> ${esc(u.model)}</div>`);
   if (u.ean) rows.push(`<div><span class="k">상품 바코드</span> ${esc(u.ean)}</div>`);
   const problems = u.problems.map((p) => `<div class="error">${esc(p)}</div>`).join('');
-  const others = u.others.length
-    ? `<details><summary>그 밖에 읽은 값 ${u.others.length}개</summary>${u.others.map((o) => `<div>${esc(o)}</div>`).join('')}</details>`
+  // 이 라벨에서 읽은 바코드 원문을 모두 보여 줘요(시험 단계: 화면 캡처만으로 바코드 안의 값을 알 수 있게).
+  const raws = (u.raws || []).length
+    ? `<div class="raws"><span class="k">읽은 바코드 ${u.raws.length}개</span>${u.raws.map((r) => `<div>${esc(r)}</div>`).join('')}</div>`
     : '';
   const title = grey ? '폰 라벨이 아닌 바코드' : `${index + 1}. ${brandName(u.brand)}`;
   const rep = grey ? '' : `<div class="rep">${esc(u.rep_no || '대표 번호 없음')}</div>`;
-  return `<article class="card${grey ? ' grey' : ''}"><div class="title">${title}</div>${rep}${rows.join('')}${problems}${others}</article>`;
+  return `<article class="card${grey ? ' grey' : ''}"><div class="title">${title}</div>${rep}${rows.join('')}${problems}${raws}</article>`;
 }
 
 function showResult() {
@@ -76,7 +77,8 @@ function showResult() {
   const n = analysis.units.length;
   $('sum-count').textContent = expected ? `${n}대 읽음 / 기대 ${expected}대` : `${n}대 읽음`;
   if (mode === 'photo') {
-    $('sum-time').textContent = `읽는 데 ${seconds(scan.decode_ms)} · 사진 ${scan.width}×${scan.height}`;
+    const passes = (scan.passes || []).length ? ` · 단계별 ${scan.passes.join('/')}` : '';
+    $('sum-time').textContent = `읽는 데 ${seconds(scan.decode_ms)} · 사진 ${scan.width}×${scan.height}${passes}`;
   } else {
     const per = n ? ` · 한 대에 ${seconds(scan.duration_ms / n)}` : '';
     $('sum-time').textContent = `훑은 시간 ${seconds(scan.duration_ms)}${per}`;
@@ -101,7 +103,7 @@ function buildReport() {
     device: scan.device,
     decode_ms: mode === 'photo' ? scan.decode_ms : null,
     duration_ms: mode === 'live' ? scan.duration_ms : null,
-    photo: mode === 'photo' ? { w: scan.width, h: scan.height, path: scan.photo_path } : null,
+    photo: mode === 'photo' ? { w: scan.width, h: scan.height, path: scan.photo_path, passes: scan.passes } : null,
     expected,
     reads: scan.reads,
     analysis,

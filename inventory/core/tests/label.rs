@@ -30,18 +30,19 @@ fn lt(raw: &str, t_ms: u64) -> Read {
                      r("SM-S948NZKEKOO",100.,220.,280.,40.)];
     let u = guess_unit(&reads);
     assert_eq!(u.brand, Brand::Samsung);
-    assert_eq!(u.rep_no.as_deref(), Some("3237518"));
+    // 폰클 7자리는 IMEI 뒤 7자리가 아니에요(2026-12-02 실제 박스). 국내 라벨 바코드가 없으면 대표 번호도 없어요.
+    assert_eq!(u.rep_no, None);
     assert_eq!(u.serial.as_deref(), Some("R3CT40ABCDE"));
     assert!(u.problems.is_empty());
 }
 #[test] fn apple_unit_guess_strips_s_prefix() {
-    let reads = vec![r("SFHPKHGTX0D",100.,100.,300.,40.), r("356938035643809",100.,160.,300.,40.), r("MYMJ3KH/A",100.,220.,200.,40.)];
+    let reads = vec![r("SK7QX2MPL4D",100.,100.,300.,40.), r("356938035643809",100.,160.,300.,40.), r("MYMJ3KH/A",100.,220.,200.,40.)];
     let u = guess_unit(&reads);
     assert_eq!(u.brand, Brand::Apple);
-    assert_eq!(u.rep_no.as_deref(), Some("FHPKHGTX0D"));
+    assert_eq!(u.rep_no.as_deref(), Some("K7QX2MPL4D"));
 }
 #[test] fn flags_group_with_two_serials() {
-    let reads = vec![r("FHPKHGTX0D",100.,100.,300.,40.), r("JQCT4QH7JG",100.,160.,300.,40.)];
+    let reads = vec![r("K7QX2MPL4D",100.,100.,300.,40.), r("T9WR3VN8HB",100.,160.,300.,40.)];
     assert!(guess_unit(&reads).problems.iter().any(|p| p.contains("라벨 두 개")));
 }
 #[test] fn dedupes_same_raw_value() {
@@ -68,11 +69,10 @@ fn lt(raw: &str, t_ms: u64) -> Read {
         assert_eq!(u.model.as_deref(), Some("SM-S948NZKEKOO"));
     }
 }
-#[test] fn rep_no_comes_from_top_imei() {
-    // 입력 순서와 상관없이 라벨 위쪽 IMEI(IMEI1)가 대표 번호예요.
+#[test] fn imeis_are_listed_top_to_bottom() {
+    // 입력 순서와 상관없이 라벨 위쪽 IMEI가 먼저 나와요.
     let reads = vec![r("356938035643809",100.,160.,300.,40.), r("490154203237518",100.,100.,300.,40.), r("SM-S948NZKEKOO",100.,220.,280.,40.)];
     let u = guess_unit(&reads);
-    assert_eq!(u.rep_no.as_deref(), Some("3237518"));
     assert_eq!(u.imeis[0], "490154203237518");
 }
 #[test] fn live_sweep_of_five_boxes_gives_five_units() {
@@ -91,10 +91,10 @@ fn lt(raw: &str, t_ms: u64) -> Read {
 }
 #[test] fn live_fast_sweep_splits_on_second_serial() {
     // 박스를 빨리 넘겨서 시간 간격이 짧아도, 일련번호가 하나 더 나오면 새 박스예요.
-    let reads = vec![lt("FHPKHGTX0D", 0), lt("356938035643809", 100), lt("JQCT4QH7JG", 400), lt("490154203237518", 500)];
+    let reads = vec![lt("K7QX2MPL4D", 0), lt("356938035643809", 100), lt("T9WR3VN8HB", 400), lt("490154203237518", 500)];
     let a = analyze_live(&reads);
     assert_eq!(a.units.len(), 2);
-    assert_eq!(a.units[1].rep_no.as_deref(), Some("JQCT4QH7JG"));
+    assert_eq!(a.units[1].rep_no.as_deref(), Some("T9WR3VN8HB"));
 }
 #[test] fn live_rescan_of_same_box_is_not_a_new_unit() {
     let reads = vec![lt("490154203237518", 0), lt("R3CT40ABCDE", 100), lt("490154203237518", 3000), lt("R3CT40ABCDE", 3100)];

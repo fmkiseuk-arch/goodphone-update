@@ -20,6 +20,9 @@ pub struct PhotoScan {
   pub decode_ms: u64,
   pub device: Device,
   pub reads: Vec<Read>,
+  /// 시험용: 단계별로 읽은 바코드 수(사진 전체, 2×2 조각, 3×3 조각, 중복 지우기 전)
+  #[serde(default)]
+  pub passes: Vec<u32>,
 }
 
 /// 훑기 결과. `bbox`는 그 프레임 기준이에요.

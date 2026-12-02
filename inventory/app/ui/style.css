@@ -75,6 +75,7 @@ button.primary { background: var(--primary); color: var(--primary-text); border-
 .card .k { display: inline-block; min-width: 88px; color: var(--muted); font-size: 14px; }
 .card.grey { opacity: 0.6; }
 details { margin-top: 6px; font-size: 14px; color: var(--muted); }
+.card .raws { margin-top: 8px; padding-top: 6px; border-top: 1px dashed var(--line); font-size: 13px; color: var(--muted); font-family: ui-monospace, monospace; }
 
 .actions { display: grid; grid-template-columns: 1fr 1.4fr 1fr; gap: 8px; margin-top: 12px; }
 .actions button { white-space: nowrap; padding-left: 6px; padding-right: 6px; }

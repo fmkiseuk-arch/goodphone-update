@@ -3,7 +3,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::codes::{classify, galaxy_rep_no, Kind};
+use crate::codes::{classify, samsung_kr_serial, Kind};
 
 /// 카메라가 읽은 바코드 하나. `bbox` = 왼쪽, 위, 오른쪽, 아래(사진 픽셀).
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -35,12 +35,25 @@ pub struct UnitGuess {
     pub others: Vec<String>,
     pub problems: Vec<String>,
     pub bbox: [f32; 4],
+    /// 이 라벨에서 읽은 바코드 원문(위에서 아래 순서)
+    pub raws: Vec<String>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct Analysis {
     pub units: Vec<UnitGuess>,
     pub not_phone: Vec<UnitGuess>,
+}
+
+/// 바코드 하나를 나눠요. 네모난 2차원 코드(데이터매트릭스·QR)는 폰 번호로 쓰지 않아요.
+/// 실제 라벨의 IMEI·일련번호는 모두 줄 바코드(Code128)였어요. 갤럭시 라벨의 데이터매트릭스("AXE…")는
+/// 11자리라 아이폰 일련번호처럼 보여서 따로 한 대로 세는 일이 있었어요(2026-12-02).
+fn classify_read(read: &Read) -> (Kind, String) {
+    let (kind, v) = classify(&read.raw);
+    match read.format.as_str() {
+        "DATA_MATRIX" | "QR_CODE" | "AZTEC" | "PDF417" => (Kind::Other, v),
+        _ => (kind, v),
+    }
 }
 
 const TWO_LABELS: &str = "한 라벨에 일련번호가 여러 개예요. 라벨 두 개가 붙었을 수 있어요";
@@ -56,7 +69,13 @@ fn height(b: &[f32; 4]) -> f32 {
 fn same_label(a: &[f32; 4], b: &[f32; 4]) -> bool {
     let overlap_x = a[2].min(b[2]) - a[0].max(b[0]);
     let gap_y = (a[1].max(b[1]) - a[3].min(b[3])).max(0.0);
-    overlap_x >= 0.5 * width(a).min(width(b)) && gap_y <= 1.5 * height(a).max(height(b))
+    let stacked = overlap_x >= 0.5 * width(a).min(width(b)) && gap_y <= 1.5 * height(a).max(height(b));
+    // 같은 줄에 나란히: 위아래로 절반 넘게 겹치고, 옆 간격이 바코드 높이의 2.5배 이하
+    // (아이폰 라벨은 왼쪽 줄 EID·일련번호·IMEI1, 오른쪽 줄 UPC·IMEI2로 나뉘어 있어요)
+    let overlap_y = a[3].min(b[3]) - a[1].max(b[1]);
+    let gap_x = (a[0].max(b[0]) - a[2].min(b[2])).max(0.0);
+    let side_by_side = overlap_y >= 0.5 * height(a).min(height(b)) && gap_x <= 2.5 * height(a).max(height(b));
+    stacked || side_by_side
 }
 
 fn find(parent: &mut [usize], i: usize) -> usize {
@@ -110,6 +129,8 @@ fn push_unique(list: &mut Vec<String>, v: String) {
 /// 한 라벨의 바코드들로 한 대를 추정해요.
 pub fn guess_unit(reads: &[Read]) -> UnitGuess {
     let mut imeis = Vec::new();
+    let mut kr_serials: Vec<String> = Vec::new();
+    let mut raws: Vec<String> = Vec::new();
     let (mut a10, mut a11, mut a12) = (Vec::new(), Vec::new(), Vec::new());
     let (mut samsung_model, mut apple_part, mut ean) = (None, None, None);
     let mut others = Vec::new();
@@ -132,7 +153,8 @@ pub fn guess_unit(reads: &[Read]) -> UnitGuess {
             bbox[2].max(read.bbox[2]),
             bbox[3].max(read.bbox[3]),
         ];
-        let (kind, v) = classify(&read.raw);
+        push_unique(&mut raws, read.raw.trim().to_string());
+        let (kind, v) = classify_read(read);
         match kind {
             Kind::Imei => push_unique(&mut imeis, v),
             Kind::Alnum10 => push_unique(&mut a10, v),
@@ -141,6 +163,11 @@ pub fn guess_unit(reads: &[Read]) -> UnitGuess {
             Kind::SamsungModel => samsung_model = samsung_model.or(Some(v)),
             Kind::ApplePart => apple_part = apple_part.or(Some(v)),
             Kind::Ean13 => ean = ean.or(Some(v)),
+            Kind::SamsungKr => {
+                if let Some(s) = samsung_kr_serial(&v) {
+                    push_unique(&mut kr_serials, s);
+                }
+            }
             Kind::Other => {
                 if v.len() == 15 && v.bytes().all(|b| b.is_ascii_digit()) {
                     problems.push(format!("IMEI 검증 숫자가 안 맞아요: {v}"));
@@ -150,31 +177,31 @@ pub fn guess_unit(reads: &[Read]) -> UnitGuess {
         }
     }
 
-    let brand = if samsung_model.is_some() {
+    // 아이폰 일련번호 바코드는 앞에 "S"가 붙어요("(S) Serial No."). 모델 번호는 바코드가 없어요(2026-12-02 아이폰 18 Pro).
+    let apple_s_serial = a11.iter().find(|s| s.starts_with('S')).map(|s| s[1..].to_string());
+    let samsung_ean = ean.as_deref().is_some_and(|e| e.starts_with("880609"));
+    let brand = if samsung_model.is_some() || !kr_serials.is_empty() || samsung_ean {
         Brand::Samsung
-    } else if apple_part.is_some() || !a10.is_empty() {
+    } else if apple_part.is_some() || !a10.is_empty() || apple_s_serial.is_some() {
         Brand::Apple
     } else {
         Brand::Unknown
     };
 
     let serial = match brand {
-        Brand::Apple => a10
-            .first()
-            .cloned()
-            .or_else(|| a11.iter().find(|s| s.starts_with('S')).map(|s| s[1..].to_string()))
-            .or_else(|| a12.first().cloned()),
-        Brand::Samsung => a11.first().cloned(),
+        Brand::Apple => a10.first().cloned().or(apple_s_serial).or_else(|| a12.first().cloned()),
+        Brand::Samsung => kr_serials.first().cloned().or_else(|| a11.first().cloned()),
         Brand::Unknown => a10.first().or(a11.first()).or(a12.first()).cloned(),
     };
 
     let rep_no = match brand {
         Brand::Apple => serial.clone(),
-        Brand::Samsung => imeis.first().and_then(|i| galaxy_rep_no(i)),
+        // 폰클 7자리는 IMEI 뒤 7자리가 아니었어요(2026-12-02 갤럭시 A17). 국내 라벨 바코드에서만 꺼내요.
+        Brand::Samsung => kr_serials.first().cloned(),
         Brand::Unknown => imeis.first().map(|i| i[8..].to_string()),
     };
 
-    let serial_candidates = a10.len() + a11.len() + a12.len();
+    let serial_candidates = a10.len() + a11.len() + a12.len() + kr_serials.len();
     if serial_candidates >= 2 || imeis.len() >= 3 {
         problems.push(TWO_LABELS.to_string());
     }
@@ -193,6 +220,7 @@ pub fn guess_unit(reads: &[Read]) -> UnitGuess {
         others,
         problems,
         bbox,
+        raws,
     }
 }
 
@@ -259,23 +287,25 @@ fn split_units(groups: &[Vec<Read>]) -> Analysis {
 pub const LIVE_GAP_MS: u64 = 1000;
 
 fn is_id(kind: &Kind) -> bool {
-    matches!(kind, Kind::Imei | Kind::Alnum10 | Kind::Alnum11 | Kind::Alnum12)
+    matches!(kind, Kind::Imei | Kind::Alnum10 | Kind::Alnum11 | Kind::Alnum12 | Kind::SamsungKr)
 }
 
 /// 지금 박스에 이 번호를 넣으면 한 박스에 일련번호가 둘이 되거나 IMEI가 셋이 되는지.
 fn conflicts(group: &[Read], kind: &Kind, value: &str) -> bool {
     let (mut imeis, mut serials) = (Vec::new(), Vec::new());
     for r in group {
-        let (k, v) = classify(&r.raw);
+        let (k, v) = classify_read(r);
         match k {
             Kind::Imei => imeis.push(v),
-            Kind::Alnum10 | Kind::Alnum11 | Kind::Alnum12 => serials.push(v),
+            Kind::Alnum10 | Kind::Alnum11 | Kind::Alnum12 | Kind::SamsungKr => serials.push(v),
             _ => {}
         }
     }
     match kind {
         Kind::Imei => imeis.len() >= 2 && !imeis.iter().any(|i| i == value),
-        Kind::Alnum10 | Kind::Alnum11 | Kind::Alnum12 => !serials.is_empty() && !serials.iter().any(|s| s == value),
+        Kind::Alnum10 | Kind::Alnum11 | Kind::Alnum12 | Kind::SamsungKr => {
+            !serials.is_empty() && !serials.iter().any(|s| s == value)
+        }
         _ => false,
     }
 }
@@ -293,11 +323,11 @@ pub fn analyze_live(reads: &[Read]) -> Analysis {
 
     for read in ordered {
         let t = read.t_ms.unwrap_or(0);
-        let (kind, value) = classify(&read.raw);
+        let (kind, value) = classify_read(read);
         let id = is_id(&kind);
 
         if id {
-            let again = groups.iter().position(|g| g.iter().any(|r| classify(&r.raw).1 == value));
+            let again = groups.iter().position(|g| g.iter().any(|r| classify_read(r).1 == value));
             if let Some(gi) = again {
                 current = Some(gi);
                 last_t = Some(t);

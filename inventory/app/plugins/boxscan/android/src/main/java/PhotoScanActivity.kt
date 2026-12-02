@@ -169,6 +169,8 @@ class PhotoScanActivity : AppCompatActivity() {
         val rotation = ExifInterface(file.absolutePath).rotationDegrees
         val scanner = scanner()
         val found = mutableListOf<RawRead>()
+        // 시험용: 어느 단계에서 몇 개 읽었는지(사진 전체, 2×2 조각, 3×3 조각) 보고서에 남겨요.
+        val passes = mutableListOf<Int>()
 
         // 1) 사진 전체를 긴 변 2000px 안쪽으로 줄여서
         var sample = 1
@@ -177,6 +179,7 @@ class PhotoScanActivity : AppCompatActivity() {
             found += scanTile(scanner, bmp, Tile(0, 0, w, h, bmp.width.toFloat() / w))
             bmp.recycle()
         }
+        passes += found.size
 
         // 2) 2×2, 3×3 조각을 원래 화질에 가깝게(조각 하나 4,000,000픽셀 이하)
         val region = if (Build.VERSION.SDK_INT >= 31) BitmapRegionDecoder.newInstance(file.absolutePath)
@@ -196,6 +199,7 @@ class PhotoScanActivity : AppCompatActivity() {
                     found += scanTile(scanner, bmp, Tile(t.x, t.y, t.w, t.h, bmp.width.toFloat() / t.w))
                     bmp.recycle()
                 }
+                passes += found.size - passes.sum()
             }
         } finally {
             region?.recycle()
@@ -212,6 +216,7 @@ class PhotoScanActivity : AppCompatActivity() {
             .put("decode_ms", SystemClock.elapsedRealtime() - started)
             .put("device", ScanJson.device())
             .put("reads", ScanJson.reads(reads))
+            .put("passes", org.json.JSONArray(passes))
     }
 
     private fun done(result: JSONObject) = runOnUiThread {
