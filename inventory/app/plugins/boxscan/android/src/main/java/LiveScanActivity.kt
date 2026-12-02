@@ -151,6 +151,7 @@ class LiveScanActivity : AppCompatActivity() {
 
     private val worker = Executors.newSingleThreadExecutor()
     internal val photoWorker = Executors.newSingleThreadExecutor()
+    internal val draftWorker = Executors.newSingleThreadExecutor() // 임시 저장 전용(사진을 읽느라 저장 스레드가 오래 바빠도 밀리지 않게)
     private val filter = StableFilter(need = 1)
     private val closer = CloserHint() // 작업 스레드에서만 써요
     private val savePolicy = FrameSavePolicy() // 작업 스레드에서만 써요
@@ -1314,7 +1315,7 @@ class LiveScanActivity : AppCompatActivity() {
     /**
      * 화면 스레드: 지금 목록을 임시 파일에 적어요. 찍는 중에 화면이 닫히거나 앱이 꺼져도 목록을 잃지 않으려는 거예요.
      * [now] = 화면을 떠나는 순간: 다 적을 때까지 기다려요(이 화면이 닫히면 첫 화면이 곧바로 그 파일을 읽어요).
-     * 평소에는 저장 스레드에 맡겨요(화면이 버벅이지 않게).
+     * 평소에는 임시 저장 스레드에 맡겨요(화면이 버벅이지 않게).
      */
     private fun saveDraft(now: Boolean) {
         if (finished) return
@@ -1326,7 +1327,7 @@ class LiveScanActivity : AppCompatActivity() {
             job.run()
         } else {
             try {
-                photoWorker.execute(job)
+                draftWorker.execute(job)
             } catch (e: RejectedExecutionException) {
                 // 화면이 닫히는 중이에요(닫히며 따로 적어요)
             }
@@ -1370,6 +1371,7 @@ class LiveScanActivity : AppCompatActivity() {
         ui.removeCallbacks(evidenceSaved)
         worker.shutdown()
         photoWorker.shutdown()
+        draftWorker.shutdown()
         beep?.release()
         beep = null
         manualShot?.bitmap?.recycle()

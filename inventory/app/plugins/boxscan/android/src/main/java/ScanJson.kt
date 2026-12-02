@@ -220,13 +220,16 @@ object ScanJson {
         .put("model", Build.MODEL ?: "")
         .put("sdk", Build.VERSION.SDK_INT)
 
+    /** JSON에 담을 수 있는 수로(숫자가 아닌 값·무한대는 0으로). 그런 값 하나 때문에 결과 전체를 못 만들면 안 돼요. */
+    private fun number(v: Float): Double = if (v.isNaN() || v.isInfinite()) 0.0 else v.toDouble()
+
     fun reads(list: List<RawRead>): JSONArray = JSONArray().apply {
         list.forEach { r ->
             put(
                 JSONObject()
                     .put("raw", r.raw)
                     .put("format", r.format)
-                    .put("bbox", JSONArray().put(r.box.l.toDouble()).put(r.box.t.toDouble()).put(r.box.r.toDouble()).put(r.box.b.toDouble()))
+                    .put("bbox", JSONArray().put(number(r.box.l)).put(number(r.box.t)).put(number(r.box.r)).put(number(r.box.b)))
                     .apply { r.tMs?.let { put("t_ms", it) } },
             )
         }
@@ -262,8 +265,12 @@ class DraftBook(private val context: Context) {
     fun save(version: Long, build: () -> JSONObject?) {
         if (closed || version <= written) return
         written = version
-        val json = build()
-        if (json != null) ScanJson.writeDraft(context, json) else ScanJson.clearDraft(context)
+        try {
+            val json = build()
+            if (json != null) ScanJson.writeDraft(context, json) else ScanJson.clearDraft(context)
+        } catch (e: Throwable) {
+            // 임시 저장은 안전장치예요. 못 해도(메모리 부족 등) 찍기는 계속하고, 앞서 적어 둔 목록은 그대로 남아요.
+        }
     }
 
     /** 이 화면은 끝났어요. 줄 서 있던 쓰기가 뒤늦게 파일을 되살리지 않게 막아요. */

@@ -334,10 +334,13 @@ class BoxScanPluginTest {
     @Test fun an_older_list_never_overwrites_a_newer_one() {
         val book = DraftBook(activity)
         fun numbers() = JSONObject(File(scans, ScanJson.DRAFT_FILE).readText()).getJSONArray("phones").length()
+        var built = 0
         book.save(2) { liveJson("1234567", "7654321") }
-        book.save(1) { throw AssertionError("옛 판은 만들지도 않아요") } // 줄 서 있다가 늦게 온 옛 판
+        book.save(1) { built++; liveJson("1234567") } // 줄 서 있다가 늦게 온 옛 판
         assertEquals(2, numbers())
-        book.save(2) { throw AssertionError("같은 판은 다시 쓰지 않아요") }
+        book.save(2) { built++; liveJson("1234567") } // 같은 판
+        assertEquals("옛 판·같은 판은 만들지도 않아요", 0, built)
+        assertEquals(2, numbers())
         book.save(3) { null } // 목록이 비었어요
         assertTrue(!File(scans, ScanJson.DRAFT_FILE).exists())
         book.save(4) { liveJson("1234567") }
@@ -347,6 +350,25 @@ class BoxScanPluginTest {
         ScanJson.clearDraft(activity)
         book.save(5) { liveJson("1234567", "7654321") }
         assertTrue(!File(scans, ScanJson.DRAFT_FILE).exists())
+    }
+
+    // 임시 저장은 안전장치예요. 목록을 글로 바꾸다 실패해도(메모리 부족 등) 앱이 꺼지면 안 되고, 앞서 적은 목록은 그대로 남아야 해요.
+    @Test fun a_failed_save_neither_crashes_nor_destroys_the_last_good_list() {
+        val book = DraftBook(activity)
+        book.save(1) { liveJson("1234567") }
+        book.save(2) { throw OutOfMemoryError("가짜") }
+        book.save(3) { throw IllegalStateException("가짜") }
+        assertEquals(1, JSONObject(File(scans, ScanJson.DRAFT_FILE).readText()).getJSONArray("phones").length())
+        book.save(4) { liveJson("1234567", "7654321") } // 그 뒤에는 다시 잘 적어요
+        assertEquals(2, JSONObject(File(scans, ScanJson.DRAFT_FILE).readText()).getJSONArray("phones").length())
+    }
+
+    // 바코드 자리가 숫자가 아닌 값(계산이 0으로 나뉜 경우 등)이어도 결과를 만들다 멈추지 않아요(JSON은 그런 수를 못 담아요).
+    @Test fun a_broken_coordinate_never_breaks_the_result() {
+        val reads = ScanJson.reads(listOf(RawRead("SQW3RT5YU8P", "CODE_128", Box(Float.NaN, 1f, Float.POSITIVE_INFINITY, 2f), 5L)))
+        val box = reads.getJSONObject(0).getJSONArray("bbox")
+        assertEquals(listOf(0.0, 1.0, 0.0, 2.0), (0 until 4).map { box.getDouble(it) })
+        assertEquals("SQW3RT5YU8P", reads.getJSONObject(0).getString("raw"))
     }
 
     private fun waitFor(reply: Reply) {

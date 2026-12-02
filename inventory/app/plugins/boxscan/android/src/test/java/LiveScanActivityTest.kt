@@ -519,7 +519,7 @@ class LiveScanActivityTest {
     /** 임시 저장이 끝날 때까지 기다려요(정해진 시간이 지나면 저장 스레드에 맡기고, 그 스레드가 써요). */
     private fun saved(activity: LiveScanActivity) {
         shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(LiveScanActivity.DRAFT_DELAY_MS + 100))
-        activity.photoWorker.submit {}.get()
+        activity.draftWorker.submit {}.get()
         idle()
     }
 
@@ -582,8 +582,22 @@ class LiveScanActivityTest {
         shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(1200))
         activity.onFrame(listOf(galaxy), 0.5f, LiveScanActivity.NUMBER) // 저장 전에 또 바뀜
         shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(400)) // 처음 바뀐 때부터 1.6초
-        activity.photoWorker.submit {}.get()
+        activity.draftWorker.submit {}.get()
         assertEquals(listOf("QW3RT5YU8P", "1234567"), draftNumbers(activity))
+    }
+
+    // 사진을 읽느라 저장 스레드가 오래 바빠도(큰 사진은 수십 초) 임시 저장은 밀리지 않아요. 그 사이에 앱이 꺼질 수도 있으니까요.
+    @Test fun the_list_is_saved_even_while_a_photo_is_being_read() {
+        val activity = launch()
+        val gate = CountDownLatch(1)
+        activity.photoWorker.execute { gate.await() } // 사진을 읽는 중
+        try {
+            activity.onFrame(listOf(iphone), 0.5f, LiveScanActivity.NUMBER)
+            saved(activity)
+            assertEquals(listOf("QW3RT5YU8P"), draftNumbers(activity))
+        } finally {
+            gate.countDown()
+        }
     }
 
     // 라벨 사진은 번호보다 조금 늦게 저장돼요. 저장되면(목록의 번호는 그대로여도) 적어 둔 목록에 사진이 붙어요.
@@ -644,7 +658,7 @@ class LiveScanActivityTest {
         ShadowSystemClock.advanceBy(Duration.ofMillis(1100))
         activity.onFrame(listOf(galaxy), 0.5f, LiveScanActivity.NUMBER) // 닫히는 사이에 늦게 온 영상
         shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(1600))
-        activity.photoWorker.submit {}.get()
+        activity.draftWorker.submit {}.get()
         assertEquals("건넨 목록 그대로", listOf("QW3RT5YU8P"), draftNumbers(activity))
     }
 
@@ -653,8 +667,7 @@ class LiveScanActivityTest {
         val controller = Robolectric.buildActivity(LiveScanActivity::class.java).setup()
         val activity = controller.get()
         activity.onFrame(listOf(iphone), 0.5f, LiveScanActivity.NUMBER)
-        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(1600))
-        activity.photoWorker.submit {}.get()
+        saved(activity)
         assertEquals(1, JSONObject(draftFile(activity).readText()).getJSONArray("reads").length())
         activity.onFrame(listOf(iphone, imei), 0.5f, LiveScanActivity.NUMBER) // 번호는 그대로, 바코드 하나 더
         controller.pause()
