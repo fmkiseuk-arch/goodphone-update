@@ -1,0 +1,38 @@
+use serde::de::DeserializeOwned;
+use tauri::{
+  plugin::{PluginApi, PluginHandle},
+  AppHandle, Runtime,
+};
+
+use crate::models::*;
+
+#[cfg(target_os = "ios")]
+tauri::ios_plugin_binding!(init_plugin_boxscan);
+
+pub fn init<R: Runtime, C: DeserializeOwned>(
+  _app: &AppHandle<R>,
+  api: PluginApi<R, C>,
+) -> crate::Result<Boxscan<R>> {
+  #[cfg(target_os = "android")]
+  let handle = api.register_android_plugin("kr.goodphone.boxscan", "BoxScanPlugin")?;
+  #[cfg(target_os = "ios")]
+  let handle = api.register_ios_plugin(init_plugin_boxscan)?;
+  Ok(Boxscan(handle))
+}
+
+/// 카메라 화면(코틀린)을 여는 입구.
+pub struct Boxscan<R: Runtime>(PluginHandle<R>);
+
+impl<R: Runtime> Boxscan<R> {
+  pub async fn scan_photo(&self) -> crate::Result<PhotoScan> {
+    Ok(self.0.run_mobile_plugin_async("scanPhoto", ()).await?)
+  }
+
+  pub async fn scan_live(&self) -> crate::Result<LiveScan> {
+    Ok(self.0.run_mobile_plugin_async("scanLive", ()).await?)
+  }
+
+  pub async fn share(&self, req: ShareRequest) -> crate::Result<()> {
+    Ok(self.0.run_mobile_plugin_async("share", req).await?)
+  }
+}

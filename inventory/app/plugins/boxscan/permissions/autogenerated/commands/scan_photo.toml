@@ -1,0 +1,13 @@
+# Automatically generated - DO NOT EDIT!
+
+"$schema" = "../../schemas/schema.json"
+
+[[permission]]
+identifier = "allow-scan-photo"
+description = "Enables the scan_photo command without any pre-configured scope."
+commands.allow = ["scan_photo"]
+
+[[permission]]
+identifier = "deny-scan-photo"
+description = "Denies the scan_photo command without any pre-configured scope."
+commands.deny = ["scan_photo"]

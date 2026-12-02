@@ -1,0 +1,28 @@
+use serde::de::DeserializeOwned;
+use tauri::{plugin::PluginApi, AppHandle, Runtime};
+
+use crate::models::*;
+
+pub fn init<R: Runtime, C: DeserializeOwned>(
+  app: &AppHandle<R>,
+  _api: PluginApi<R, C>,
+) -> crate::Result<Boxscan<R>> {
+  Ok(Boxscan(app.clone()))
+}
+
+/// 데스크톱에는 카메라 기능이 없어요.
+pub struct Boxscan<R: Runtime>(#[allow(dead_code)] AppHandle<R>);
+
+impl<R: Runtime> Boxscan<R> {
+  pub async fn scan_photo(&self) -> crate::Result<PhotoScan> {
+    Err(crate::Error::AndroidOnly)
+  }
+
+  pub async fn scan_live(&self) -> crate::Result<LiveScan> {
+    Err(crate::Error::AndroidOnly)
+  }
+
+  pub async fn share(&self, _req: ShareRequest) -> crate::Result<()> {
+    Err(crate::Error::AndroidOnly)
+  }
+}
