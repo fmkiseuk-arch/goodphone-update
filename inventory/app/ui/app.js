@@ -2,7 +2,7 @@
 // 찍는 화면(카메라 + 아래 작은 칸)은 코틀린(boxscan 플러그인)이고, 여기는 첫 화면과 결과 화면이에요.
 const { invoke } = window.__TAURI__.core;
 
-const APP_VERSION = '0.0.11';
+const APP_VERSION = '0.0.12';
 const $ = (id) => document.getElementById(id);
 
 // 지금 보고 있는 결과(보고서로 보낼 것)
@@ -59,8 +59,29 @@ function setBusy(on) {
  * 띄우기 전에 알리면 안 돼요: 그 사이에 화면이 사라지면 목록을 잃어요. (알리지 못해도 잃는 것은 없어요. 다음에 앱을 켤 때 한 번 더 보여요.)
  */
 function ack(token) {
-  if (token) invoke('plugin:boxscan|ack_result', { token }).catch(() => {});
+  if (!token) return;
+  shown.add(token);
+  invoke('plugin:boxscan|ack_result', { token }).catch(() => {});
 }
+
+// 이번에 앱을 켠 동안 이미 화면에 띄운 결과(받았다고 알린 이름).
+// 받았다고 알렸는데도 폰에서 지워지지 않아 같은 결과가 또 오면 다시 띄우지 않아요:
+// 다시 띄우면 [처음으로]를 누를 때마다 같은 목록이 떠서 첫 화면으로 돌아가지 못해요.
+const shown = new Set();
+
+/** 못 받은 결과 가운데 아직 띄우지 않은 것만 돌려줘요. 이미 띄운 것은 받았다고 한 번 더 알려요(앞의 알림이 못 갔을 수 있어요). */
+function fresh(res) {
+  if (!res) return null;
+  if (res.ack && shown.has(res.ack)) {
+    ack(res.ack);
+    return null;
+  }
+  return res;
+}
+
+// 저장 공간이 없어 결과 파일을 못 만들면, 찍는 화면이 확인용 자료(읽은 바코드 원문)를 빼고 번호 목록만 직접 넘겨요.
+// 그러면 모델 코드를 붙이지 못해요. 까닭을 모르면 앱이 못 읽은 것처럼 보여서 알려 줘요.
+const SLIM_NOTICE = '폰에 저장 공간이 없어서 모델 코드 같은 확인용 자료는 빼고 가져왔어요. 번호 목록은 그대로예요. 폰의 저장 공간을 비워 주세요.';
 
 /** 찍는 화면의 결과를 결과 화면에 띄워요. [notice] = 맨 위에 보여 줄 알림(목록을 되살린 경우). */
 async function openLiveResult(scan, notice) {
@@ -76,7 +97,7 @@ async function openLiveResult(scan, notice) {
     extra = '모델 코드를 붙이는 분석을 하지 못했어요. 번호 목록은 그대로예요.';
   }
   current = { scan, analysis };
-  showResult([notice, extra].filter(Boolean).join(' '));
+  showResult([notice, scan.slim ? SLIM_NOTICE : '', extra].filter(Boolean).join(' '));
   ack(scan.ack);
 }
 
@@ -100,13 +121,21 @@ function pendingNotice(scan) {
 
 const IMPORT_PENDING_NOTICE = '앞에서 사진에서 읽은 결과가 화면에 전해지지 못해서 다시 불러왔어요.';
 
+// 찍는 화면이 [완료] 없이 닫혔는데, 그때까지 적어 둔 목록 파일을 읽지 못한 경우. 빈 목록만 보이면 찍은 것이 없었던 것처럼 보여요.
+const UNREADABLE_NOTICE = '찍는 화면이 닫혔는데, 그때까지 적어 둔 목록을 읽지 못했어요. [처음으로]를 누르면 한 번 더 확인해요.';
+
 async function start() {
   if (busy) return; // 두 번 눌러서 찍는 화면이 두 번 열리지 않게
   showError('');
   setBusy(true);
   try {
     const scan = await invoke('plugin:boxscan|scan_live');
-    await openLiveResult(scan, scan.draft ? closedNotice(scan) : '');
+    let notice = scan.draft ? closedNotice(scan) : '';
+    if (scan.unreadable) {
+      notice = UNREADABLE_NOTICE;
+      recheck = true; // 잠깐 못 읽은 것이었으면 [처음으로]에서 되살아나요
+    }
+    await openLiveResult(scan, notice);
   } catch (e) {
     showError(String(e));
   } finally {
@@ -142,7 +171,7 @@ async function openImportResult(res, notice = '') {
     reads: photos.flatMap((p) => p.reads),
   };
   current = { scan, analysis };
-  showResult([notice, extra].filter(Boolean).join(' '));
+  showResult([notice, res.slim ? SLIM_NOTICE : '', extra].filter(Boolean).join(' '));
   ack(res.ack);
 }
 
@@ -427,6 +456,15 @@ $('units').addEventListener('click', (e) => {
 // 확인하고 되살리는 동안에는 [찍기 시작]·[사진에서 읽기]를 잠가 둬요: 그 사이에 새로 찍기 시작하면 되살릴 목록과 엇갈려요.
 // 못 받은 결과가 둘 이상이면 한 번에 하나씩 보여 줘요: 하나를 보고 [처음으로]를 누르면 다음 것을 확인해요.
 const RECOVER_WAIT_MS = 4000;
+// 물었는데 답을 못 받으면(오류가 났거나 끝내 안 옴) [처음으로]를 누를 때 다시 물어요. 연달아 이만큼 못 받으면 그만 물어요:
+// 답이 안 오는 폰에서 돌아올 때마다 버튼이 몇 초씩 잠기면 안 되니까요.
+const RECOVER_TRIES = 3;
+let unanswered = 0;
+
+function missed() {
+  unanswered += 1;
+  recheck = unanswered < RECOVER_TRIES;
+}
 
 async function recover() {
   if (busy) return;
@@ -437,36 +475,43 @@ async function recover() {
   const timer = setTimeout(() => {
     mine = false;
     setBusy(false);
+    missed();
   }, RECOVER_WAIT_MS);
   try {
     let pending;
     try {
       pending = await invoke('plugin:boxscan|pending_result');
     } catch (e) {
+      if (mine) missed(); // 기다리다 그만둔 뒤에 온 오류는 이미 셌어요
       showError(`앞에서 찍던 목록이 남아 있는지 확인하지 못했어요. 찍던 목록이 있었다면 앱을 완전히 껐다가 다시 켜 주세요. (${e})`);
       return;
     } finally {
       clearTimeout(timer);
     }
+    unanswered = 0;
+    // 이미 띄운 결과가 또 왔으면(받았다는 알림이 못 갔거나 폰에서 지워지지 않음) 다시 띄우지 않아요
+    const live = fresh(pending && pending.live);
+    const imported = live ? null : fresh(pending && pending.import);
+    const more = !!(live || imported);
     if (!mine) {
       // 답이 너무 늦게 왔어요. 그 사이에 다른 것을 시작했거나 결과를 보고 있으면 화면을 바꾸지 않아요.
       // 지우지 않았으니 잃지는 않아요: [처음으로]를 누를 때 다시 확인해요.
       if (busy || !$('result').hidden) {
-        recheck = !!(pending && (pending.live || pending.import));
+        recheck = more;
         return;
       }
       mine = true;
       setBusy(true);
     }
-    // 폰에 남아 있지만 모양이 안 맞아 읽지 못한 결과가 있으면 알려 줘요(지우지는 않았어요)
+    // 폰에 남아 있지만 읽지 못한 결과가 있으면 알려 줘요(지우지는 않았어요)
     if (pending && pending.unreadable) {
-      showError('폰에 남아 있는 앞의 결과 하나를 읽지 못했어요. 앱을 새 판으로 바꾼 직후라면 예전 판에서 찍은 것이라 그럴 수 있어요.');
+      showError(`폰에 남아 있는 앞의 결과 ${pending.unreadable}개를 읽지 못했어요. 파일이 깨졌거나, 앱을 새 판으로 바꾼 직후라면 예전 판에서 찍은 것이라 그럴 수 있어요.`);
     }
     try {
-      if (pending && pending.live) await openLiveResult(pending.live, pendingNotice(pending.live));
-      else if (pending && pending.import) await openImportResult(pending.import, IMPORT_PENDING_NOTICE);
+      if (live) await openLiveResult(live, pendingNotice(live));
+      else if (imported) await openImportResult(imported, IMPORT_PENDING_NOTICE);
       // 하나를 보여 줬으면 더 있을 수 있어요
-      recheck = !!(pending && (pending.live || pending.import));
+      recheck = more;
     } catch (e) {
       showError(`앞에서 찍은 결과를 화면에 띄우지 못했어요. 결과는 폰에 남아 있어요. (${e})`);
     }
