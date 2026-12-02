@@ -31,6 +31,8 @@ function showHome() {
   $('result').hidden = true;
   $('home').hidden = false;
   window.scrollTo(0, 0);
+  // 못 받은 결과가 더 있을 수 있으면(방금 하나를 되살려 보여 줬거나, 앞의 확인을 건너뛰었으면) 한 번 더 확인해요
+  if (recheck) recover();
 }
 
 function deviceLine(device) {
@@ -38,8 +40,19 @@ function deviceLine(device) {
   return `이 폰: ${device.model} · 안드로이드 SDK ${device.sdk}`;
 }
 
-// 찍기·사진 읽기를 하는 중인지(그동안에는 늦게 온 '못 받은 결과'로 화면을 바꾸지 않아요)
+// 찍기·사진 읽기·못 받은 결과 되살리기 가운데 하나를 하는 중인지. 그동안에는 다른 것을 시작하지 않아요.
+// 둘이 겹치면 엇갈려요: 찍기와 사진 읽기가 겹치면 한쪽 답이 영영 안 오고, 되살리는 도중에 새로 찍기 시작하면
+// 되살린 목록이 찍는 화면 뒤에서 뜨고 지워져서 한 번도 못 보고 사라져요.
 let busy = false;
+// [처음으로]를 누를 때 못 받은 결과를 한 번 더 확인할지
+let recheck = false;
+
+/** 하는 중 표시를 켜고 끄면서, [찍기 시작]·[사진에서 읽기]를 같이 잠그고 풀어요. */
+function setBusy(on) {
+  busy = on;
+  $('btn-live').disabled = on;
+  $('btn-import').disabled = on;
+}
 
 /**
  * 결과를 화면에 띄웠다고 알려요. 그제야 폰에 남아 있던 결과 파일이 지워져요.
@@ -88,18 +101,16 @@ function pendingNotice(scan) {
 const IMPORT_PENDING_NOTICE = '앞에서 사진에서 읽은 결과가 화면에 전해지지 못해서 다시 불러왔어요.';
 
 async function start() {
+  if (busy) return; // 두 번 눌러서 찍는 화면이 두 번 열리지 않게
   showError('');
-  const btn = $('btn-live');
-  btn.disabled = true; // 두 번 눌러서 찍는 화면이 두 번 열리지 않게
-  busy = true;
+  setBusy(true);
   try {
     const scan = await invoke('plugin:boxscan|scan_live');
     await openLiveResult(scan, scan.draft ? closedNotice(scan) : '');
   } catch (e) {
     showError(String(e));
   } finally {
-    busy = false;
-    btn.disabled = false;
+    setBusy(false);
   }
 }
 
@@ -137,17 +148,15 @@ async function openImportResult(res, notice = '') {
 
 /** 사진 파일에서 읽기(카톡으로 받은 사진을 공유했거나 사진첩에서 고름). */
 async function importPhotos() {
+  if (busy) return;
   showError('');
-  const btn = $('btn-import');
-  btn.disabled = true;
-  busy = true;
+  setBusy(true);
   try {
     await openImportResult(await invoke('plugin:boxscan|import_photos'));
   } catch (e) {
     showError(String(e));
   } finally {
-    busy = false;
-    btn.disabled = false;
+    setBusy(false);
   }
 }
 
@@ -415,28 +424,51 @@ $('units').addEventListener('click', (e) => {
 
 // 앱이 켜질 때: 결과 화면이 받지 못한 결과가 있으면 되살려요.
 // (결과를 받을 화면이 그 사이에 새로 만들어졌거나, 찍는 중에 앱이 꺼진 경우예요. 찍던 목록을 잃지 않게 해요.)
-// 확인이 끝날 때까지는 [찍기 시작]·[사진에서 읽기]를 잠가 둬요: 확인하는 사이에 새로 찍기 시작하면 되살릴 목록과 엇갈려요.
+// 확인하고 되살리는 동안에는 [찍기 시작]·[사진에서 읽기]를 잠가 둬요: 그 사이에 새로 찍기 시작하면 되살릴 목록과 엇갈려요.
+// 못 받은 결과가 둘 이상이면 한 번에 하나씩 보여 줘요: 하나를 보고 [처음으로]를 누르면 다음 것을 확인해요.
 const RECOVER_WAIT_MS = 4000;
-(async () => {
-  const buttons = [$('btn-live'), $('btn-import')];
-  buttons.forEach((b) => { b.disabled = true; });
-  let unlocked = false;
-  const unlock = () => {
-    if (unlocked) return;
-    unlocked = true;
-    buttons.forEach((b) => { b.disabled = false; });
-  };
-  const timer = setTimeout(unlock, RECOVER_WAIT_MS); // 답이 끝내 안 와도 앱은 쓸 수 있게
+
+async function recover() {
+  if (busy) return;
+  recheck = false;
+  setBusy(true);
+  let mine = true; // 이 확인이 잠금을 쥐고 있는지
+  // 답이 끝내 안 와도 앱은 쓸 수 있게, 기다리는 것은 여기까지만 해요. (답이 온 뒤 되살리는 동안에는 풀지 않아요.)
+  const timer = setTimeout(() => {
+    mine = false;
+    setBusy(false);
+  }, RECOVER_WAIT_MS);
   try {
-    const pending = await invoke('plugin:boxscan|pending_result');
-    // 답이 너무 늦게 와서 그 사이에 다른 것을 시작했으면 화면을 바꾸지 않아요(지우지 않았으니 다음에 켤 때 다시 보여요).
-    if (busy || current) return;
-    if (pending && pending.live) await openLiveResult(pending.live, pendingNotice(pending.live));
-    else if (pending && pending.import) await openImportResult(pending.import, IMPORT_PENDING_NOTICE);
-  } catch (e) {
-    showError(`앞에서 찍던 목록이 남아 있는지 확인하지 못했어요. 찍던 목록이 있었다면 앱을 완전히 껐다가 다시 켜 주세요. (${e})`);
+    let pending;
+    try {
+      pending = await invoke('plugin:boxscan|pending_result');
+    } catch (e) {
+      showError(`앞에서 찍던 목록이 남아 있는지 확인하지 못했어요. 찍던 목록이 있었다면 앱을 완전히 껐다가 다시 켜 주세요. (${e})`);
+      return;
+    } finally {
+      clearTimeout(timer);
+    }
+    if (!mine) {
+      // 답이 너무 늦게 왔어요. 그 사이에 다른 것을 시작했거나 결과를 보고 있으면 화면을 바꾸지 않아요.
+      // 지우지 않았으니 잃지는 않아요: [처음으로]를 누를 때 다시 확인해요.
+      if (busy || !$('result').hidden) {
+        recheck = !!(pending && (pending.live || pending.import));
+        return;
+      }
+      mine = true;
+      setBusy(true);
+    }
+    try {
+      if (pending && pending.live) await openLiveResult(pending.live, pendingNotice(pending.live));
+      else if (pending && pending.import) await openImportResult(pending.import, IMPORT_PENDING_NOTICE);
+      // 하나를 보여 줬으면 더 있을 수 있어요
+      recheck = !!(pending && (pending.live || pending.import));
+    } catch (e) {
+      showError(`앞에서 찍은 결과를 화면에 띄우지 못했어요. 결과는 폰에 남아 있어요. (${e})`);
+    }
   } finally {
-    clearTimeout(timer);
-    unlock();
+    if (mine) setBusy(false);
   }
-})();
+}
+
+recover();
