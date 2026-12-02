@@ -10,10 +10,10 @@
 
 | 폴더 | 내용 |
 |---|---|
-| `core/` | 공용 번호 규칙(`goodphone-core`): 바코드마다 폰클 번호 찾기(`number_of`), 번호 하나 = 한 대, IMEI 등 붙이기. 앱과 나중의 서버가 같이 써요 |
+| `core/` | 공용 번호 규칙(`goodphone-core`): 바코드마다 폰클 번호 찾기(`number_of`), 번호 하나 = 한 대, IMEI 등 붙이기, 갤럭시 모델 코드, 보내는 글(`share_text`). 앱과 나중의 서버가 같이 써요 |
 | `app/src-tauri/` | Tauri 2 안드로이드 앱(러스트) |
 | `app/ui/` | 앱 화면(HTML/JS) |
-| `app/plugins/boxscan/` | 카메라 플러그인(코틀린): 찍는 화면(가이드 네모, CameraX + zxing-cpp 3.1.1), 사진 파일에서 읽기(공유·사진첩), 그림 처리(곧게 세우기·키워 읽기), 결과 공유 |
+| `app/plugins/boxscan/` | 카메라 플러그인(코틀린): 찍는 화면(가이드 네모, CameraX + zxing-cpp 3.1.1), 사진 파일에서 읽기(공유·사진첩), 그림 처리(곧게 세우기·키워 읽기), 번호가 읽힌 순간의 라벨 사진 남기기, 번호와 사진 보내기 |
 | `scripts/` | 빌드 준비·APK 빌드 |
 
 ## 빌드
@@ -32,10 +32,10 @@ bash inventory/scripts/build-apk.sh --split   # 폰 종류별로 나눠요: -64b
 ## 테스트
 
 ```bash
-cd inventory && cargo test -p goodphone-core          # 번호 규칙·라벨 묶기·보고서 이름
+cd inventory && cargo test -p goodphone-core          # 번호 규칙·라벨 묶기·모델 코드·보내는 글·보고서 이름
 # 코틀린 테스트는 안드로이드 빌드를 한 번 한 뒤에 돼요(build-apk.sh가 순서대로 해요)
 export ANDROID_HOME=$HOME/android-sdk
-cd inventory/app/src-tauri/gen/android && ./gradlew :tauri-plugin-boxscan:testDebugUnitTest   # 조각 나누기·좌표·훑기 필터·방향
+cd inventory/app/src-tauri/gen/android && ./gradlew :tauri-plugin-boxscan:testDebugUnitTest   # 그림 처리·읽는 순서·좌표·음영·라벨 사진 범위
 ```
 
 ## 실제 라벨 사진으로 미리 확인하기
@@ -53,16 +53,28 @@ cd inventory && cargo run -p goodphone-core --example analyze_json -- /tmp/reads
 
 ### 앱의 그림 처리를 폰 없이 확인하기
 
-줄 바코드는 3~4도만 기울어도, 줄 하나가 2픽셀이 안 돼도 엔진이 못 읽어요. 그래서 앱은 번호가 안 나오면 그림을
-**곧게 세우고(Luma.deskewed) 2~3배로 키워서(Luma.upscaled)** 다시 읽어요(`readLabel`). 이 처리는 순수 코틀린이라 PC에서 돌릴 수 있어요.
+줄 바코드는 3~4도만 기울어도, 줄 하나가 2픽셀이 안 돼도 엔진이 못 읽어요. 그래서 앱은 번호가 안 나오면 기울기를 재서
+**거의 곧으면 2배로 키우고(`Luma.upscaled`), 기울었으면 곧게 세우면서 2배로(`Luma.rotated(각도, 2)`, 한 번의 표본으로)** 다시 읽어요(`readLabel`).
+이 처리는 순수 코틀린이라 PC에서 돌릴 수 있어요.
 
 ```bash
 # PGM(흑백) 그림 폴더에 앱 코드를 돌려 out/에 결과를 써요 → 그 결과를 같은 엔진(파이썬 zxing-cpp 3.1.1 또는 아래 C++ 도구)으로 읽어요
+# out/<이름>.up2.pgm(돌리지 않고 2배) · .rs2.pgm(세우면서 2배) · .desk.pgm(세우기만) · .old2.pgm(예전 방식, 비교용) · skew.txt(잰 기울기)
 cd inventory/app/src-tauri/gen/android
 LUMA_IN=/tmp/pics ./gradlew :tauri-plugin-boxscan:cleanTestDebugUnitTest :tauri-plugin-boxscan:testDebugUnitTest --tests '*LumaToolTest*'
 ```
 
-2026-12-02 결과(실제 라벨 4장을 0~25도 기울이고 해상도 100%·75%로 만든 88장): 그대로 11장 → 곧게 세우기 71장 → +2배 86장 → +3배 87장.
+2026-12-02 결과(실제 라벨 사진으로 만든 그림, 앱 코드 + 같은 엔진, 틀린 번호 0):
+
+| 그림 | 장수 | 그대로만 | 예전 순서(세운 뒤 다시 2배) | 지금 순서 |
+|---|---|---|---|---|
+| 곧게 든 아이폰 라벨(가는 막대) | 60 | 14 | 36 | 48 (사진은 51) |
+| 손으로 든 것처럼 ±1도 + 잡음 | 120 | 42 | 86 | 106 (사진은 108) |
+| 0~25도 기울인 라벨 4종 | 88 | 50 | 87 | 88 |
+| 카톡 크기로 줄인 사진(0·7·15도) | 48 | 26 | 36 | 44 (아이폰 24장 중 12 → 20) |
+| 가는 막대 + 0~6도 | 208 | 106 | 139 | 156 (사진은 158) |
+
+3배로 키우는 읽기는 뺐어요. 시간은 가장 많이 쓰는데(27MP) 위 그림들에서 2배보다 더 읽힌 것이 거의 없었어요.
 
 ### 앱이 저장한 "안 읽힌 화면"을 같은 엔진(C++)으로 읽어 보기
 
