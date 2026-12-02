@@ -224,6 +224,8 @@ class PhotoImportActivity : AppCompatActivity() {
                     .put("width", loaded.result.width)
                     .put("height", loaded.result.height)
                     .put("decode_ms", loaded.result.decodeMs)
+                    .put("steps", JSONArray(loaded.result.steps))
+                    .put("skew", loaded.result.skew.toDouble())
                     .put("reads", ScanJson.reads(loaded.result.reads)),
             )
             PhotoOutcome(added, already, loaded.result.reads.size)

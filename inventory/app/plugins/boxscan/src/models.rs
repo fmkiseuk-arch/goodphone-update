@@ -61,6 +61,11 @@ pub struct ImportedPhoto {
   pub decode_ms: u64,
   #[serde(default)]
   pub found: u32,
+  /// 시험용: 실제로 한 읽기들("그대로", "곧게", "2배"…)과 잰 기울기(도)
+  #[serde(default)]
+  pub steps: Vec<String>,
+  #[serde(default)]
+  pub skew: f32,
   pub reads: Vec<Read>,
 }
 
