@@ -41,7 +41,8 @@ object ScanJson {
                 JSONObject()
                     .put("raw", r.raw)
                     .put("format", r.format)
-                    .put("bbox", JSONArray().put(r.box.l.toDouble()).put(r.box.t.toDouble()).put(r.box.r.toDouble()).put(r.box.b.toDouble())),
+                    .put("bbox", JSONArray().put(r.box.l.toDouble()).put(r.box.t.toDouble()).put(r.box.r.toDouble()).put(r.box.b.toDouble()))
+                    .apply { r.tMs?.let { put("t_ms", it) } },
             )
         }
     }

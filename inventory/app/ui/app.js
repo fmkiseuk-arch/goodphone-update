@@ -42,7 +42,8 @@ async function runScan(mode) {
     $('device').textContent = deviceLine(scan.device);
     // 한 장 찍기를 취소하면 사진이 없어요.
     if (mode === 'photo' && !scan.photo_path) return;
-    const analysis = await invoke('analyze', { reads: scan.reads });
+    // 한 장 찍기는 위치로, 훑기는 읽은 순서로 박스를 나눠요.
+    const analysis = await invoke(mode === 'photo' ? 'analyze' : 'analyze_live', { reads: scan.reads });
     current = { mode, scan, analysis, expected };
     showResult();
   } catch (e) {
@@ -56,7 +57,8 @@ function brandName(brand) {
 
 function unitCard(u, index, grey) {
   const rows = [];
-  if (u.imeis.length) rows.push(`<div><span class="k">IMEI</span> ${u.imeis.map(esc).join('<br>')}</div>`);
+  // 위에 있는 IMEI가 IMEI1이에요. 폰클 7자리와 맞춰 보기 쉽게 뒤 7자리도 보여 줘요.
+  if (u.imeis.length) rows.push(`<div><span class="k">IMEI</span> ${u.imeis.map((i) => `${esc(i)} <span class="muted">(뒤 7자리 ${esc(i.slice(-7))})</span>`).join('<br>')}</div>`);
   if (u.serial) rows.push(`<div><span class="k">일련번호</span> ${esc(u.serial)}</div>`);
   if (u.model) rows.push(`<div><span class="k">모델</span> ${esc(u.model)}</div>`);
   if (u.ean) rows.push(`<div><span class="k">상품 바코드</span> ${esc(u.ean)}</div>`);

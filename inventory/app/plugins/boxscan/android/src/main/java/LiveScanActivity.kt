@@ -16,6 +16,7 @@ import android.os.Vibrator
 import android.util.Size
 import android.view.Gravity
 import android.view.View
+import android.view.WindowManager
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
 import android.widget.Button
@@ -69,6 +70,8 @@ class LiveScanActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // 손을 안 대고 훑으니 화면이 꺼지지 않게 해요.
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         beep = try { ToneGenerator(AudioManager.STREAM_NOTIFICATION, 80) } catch (_: RuntimeException) { null }
         val preview = PreviewView(this)
         count = TextView(this).apply {
@@ -77,12 +80,14 @@ class LiveScanActivity : AppCompatActivity() {
             setBackgroundColor(Color.argb(160, 0, 0, 0))
         }
         val done = Button(this).apply { text = "완료"; textSize = 20f; setOnClickListener { finishWithReads() } }
-        setContentView(FrameLayout(this).apply {
+        val root = FrameLayout(this).apply {
             addView(preview, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
             addView(Guide(this@LiveScanActivity), FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
             addView(count, FrameLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT, Gravity.TOP))
             addView(done, FrameLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT, Gravity.BOTTOM))
-        })
+        }
+        padForSystemBars(root)
+        setContentView(root)
         // 뒤로 가기도 읽은 것을 잃지 않게 [완료]와 똑같이 돌려줘요.
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() = finishWithReads()
@@ -122,6 +127,8 @@ class LiveScanActivity : AppCompatActivity() {
         val h = if (rotation % 180 == 0) proxy.height else proxy.width
         scanner.process(InputImage.fromMediaImage(media, rotation))
             .addOnSuccessListener { barcodes ->
+                // [완료]를 누른 뒤 늦게 온 결과는 버려요(닫힌 화면에서 소리를 내다 앱이 꺼지지 않게).
+                if (finished || isDestroyed) return@addOnSuccessListener
                 val centered = barcodes.mapNotNull { b ->
                     val raw = b.rawValue ?: return@mapNotNull null
                     val r = b.boundingBox ?: return@mapNotNull null
@@ -130,7 +137,9 @@ class LiveScanActivity : AppCompatActivity() {
                 }
                 val fresh = filter.feed(centered.map { it.raw })
                 if (fresh.isNotEmpty()) {
-                    reads += centered.filter { it.raw in fresh }
+                    val now = SystemClock.elapsedRealtime() - started
+                    // 같은 값이 다음 박스에서 다시 나올 수 있어서 여기서는 중복을 지우지 않아요(러스트 analyze_live가 나눠요).
+                    reads += centered.filter { it.raw in fresh }.map { it.copy(tMs = now) }
                     runOnUiThread {
                         count.text = "읽은 바코드 ${reads.size}개"
                         signal()
@@ -154,15 +163,17 @@ class LiveScanActivity : AppCompatActivity() {
             .put("duration_ms", SystemClock.elapsedRealtime() - started)
             .put("scans_dir", ScanJson.scansDir(this).absolutePath)
             .put("device", ScanJson.device())
-            .put("reads", ScanJson.reads(dedup(reads.toList())))
+            .put("reads", ScanJson.reads(reads.toList()))
         setResult(RESULT_OK, Intent().putExtra(ScanJson.EXTRA_RESULT, result.toString()))
         finish()
     }
 
     override fun onDestroy() {
+        finished = true
         worker.shutdown()
         scanner.close()
         beep?.release()
+        beep = null
         super.onDestroy()
     }
 }

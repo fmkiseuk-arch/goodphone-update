@@ -10,16 +10,19 @@ export NDK_HOME="${NDK_HOME:-$SDK/ndk/27.2.12479018}"
 BT="$SDK/build-tools/35.0.0"
 VERSION="$(sed -n 's/.*"version": *"\([^"]*\)".*/\1/p' "$ROOT/app/src-tauri/tauri.conf.json" | head -1)"
 
-echo "== 1. 테스트"
+echo "== 1. 러스트 테스트"
 (cd "$ROOT" && cargo test -p goodphone-core -q)
-(cd "$ROOT/app/src-tauri/gen/android" && ./gradlew -q :tauri-plugin-boxscan:testDebugUnitTest)
-echo "테스트 통과"
 
 echo "== 2. 빌드(release, arm64 + armv7)"
+# 플러그인 Gradle 모듈 설정(gen/android/tauri.settings.gradle)은 이 빌드가 만들어요. 그래서 코틀린 테스트보다 먼저 해요.
 (cd "$ROOT/app" && cargo tauri android build --apk --target aarch64 armv7)
 UNSIGNED="$ROOT/app/src-tauri/gen/android/app/build/outputs/apk/universal/release/app-universal-release-unsigned.apk"
 
-echo "== 3. 시험용 키로 서명"
+echo "== 3. 코틀린 테스트"
+(cd "$ROOT/app/src-tauri/gen/android" && ./gradlew -q :tauri-plugin-boxscan:testDebugUnitTest)
+echo "테스트 통과"
+
+echo "== 4. 시험용 키로 서명(테스트가 모두 통과했을 때만)"
 # 시험용 키는 저장소 밖에 둬요. 키가 바뀌면 폰에서 앱을 지우고 다시 깔아야 해요.
 KS="${GOODPHONE_TEST_KEYSTORE:-$HOME/.goodphone/scan-test.jks}"
 PASS="${GOODPHONE_TEST_KEYSTORE_PASS:-goodphone-test}"

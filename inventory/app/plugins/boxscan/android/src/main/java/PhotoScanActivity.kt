@@ -12,6 +12,8 @@ import android.os.Bundle
 import android.os.SystemClock
 import android.view.Gravity
 import android.view.MotionEvent
+import android.view.OrientationEventListener
+import android.view.WindowManager
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
 import android.widget.Button
@@ -53,8 +55,18 @@ class PhotoScanActivity : AppCompatActivity() {
     private var capture: ImageCapture? = null
     private var camera: Camera? = null
 
+    // 화면은 세로로 고정이라, 폰을 눕혀 찍으면 사진 방향을 따로 알려 줘야 해요(라벨 묶기가 위아래 기준이라서).
+    private val orientation by lazy {
+        object : OrientationEventListener(this) {
+            override fun onOrientationChanged(degrees: Int) {
+                rotationFor(degrees)?.let { capture?.targetRotation = it }
+            }
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         preview = PreviewView(this)
         status = TextView(this).apply {
             text = "라벨이 보이게 박스를 모아 놓고 찍어 주세요. 화면을 누르면 초점을 맞춰요."
@@ -69,11 +81,13 @@ class PhotoScanActivity : AppCompatActivity() {
             addView(cancel, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
             addView(shoot, LinearLayout.LayoutParams(0, WRAP_CONTENT, 2f))
         }
-        setContentView(FrameLayout(this).apply {
+        val root = FrameLayout(this).apply {
             addView(preview, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
             addView(status, FrameLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT, Gravity.TOP))
             addView(bar, FrameLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT, Gravity.BOTTOM))
-        })
+        }
+        padForSystemBars(root)
+        setContentView(root)
         startCamera()
     }
 
@@ -208,6 +222,16 @@ class PhotoScanActivity : AppCompatActivity() {
     private fun fail(message: String) = runOnUiThread {
         setResult(RESULT_OK, Intent().putExtra(ScanJson.EXTRA_ERROR, message))
         finish()
+    }
+
+    override fun onStart() {
+        super.onStart()
+        if (orientation.canDetectOrientation()) orientation.enable()
+    }
+
+    override fun onStop() {
+        orientation.disable()
+        super.onStop()
     }
 
     override fun onDestroy() {

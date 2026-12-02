@@ -32,5 +32,7 @@ bash inventory/scripts/build-apk.sh       # 테스트 → release 빌드 → 시
 
 ```bash
 cd inventory && cargo test -p goodphone-core          # 번호 규칙·라벨 묶기·보고서 이름
-cd inventory/app/src-tauri/gen/android && ./gradlew :tauri-plugin-boxscan:testDebugUnitTest   # 조각 나누기·좌표·훑기 필터
+# 코틀린 테스트는 안드로이드 빌드를 한 번 한 뒤에 돼요(build-apk.sh가 순서대로 해요)
+export ANDROID_HOME=$HOME/android-sdk
+cd inventory/app/src-tauri/gen/android && ./gradlew :tauri-plugin-boxscan:testDebugUnitTest   # 조각 나누기·좌표·훑기 필터·방향
 ```

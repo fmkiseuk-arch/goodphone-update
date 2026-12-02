@@ -56,4 +56,35 @@ class ScanMathTest {
         assertTrue(!inCenter(Box(0f, 0f, 100f, 100f), 1000, 1000))
         assertTrue(!inCenter(Box(850f, 450f, 950f, 550f), 1000, 1000))
     }
+
+    @Test fun dedup_keeps_far_apart_duplicates() {
+        // 같은 모델 박스 두 개의 모델 코드: 값은 같아도 자리가 멀면 둘 다 남아요.
+        val out = dedup(listOf(RawRead("SM-S948N", "CODE_128", Box(0f, 0f, 100f, 20f)), RawRead("SM-S948N", "CODE_128", Box(500f, 0f, 600f, 20f))))
+        assertEquals(2, out.size)
+    }
+
+    @Test fun stable_filter_reports_again_after_absence() {
+        val f = StableFilter(need = 2, forgetAfter = 3)
+        f.feed(listOf("M")); assertEquals(listOf("M"), f.feed(listOf("M")))
+        repeat(3) { f.feed(emptyList()) }
+        assertEquals(emptyList<String>(), f.feed(listOf("M")))
+        assertEquals(listOf("M"), f.feed(listOf("M")))
+    }
+
+    @Test fun stable_filter_short_gap_does_not_report_again() {
+        val f = StableFilter(need = 2, forgetAfter = 3)
+        f.feed(listOf("M")); f.feed(listOf("M"))
+        f.feed(emptyList())
+        f.feed(listOf("M"))
+        assertEquals(emptyList<String>(), f.feed(listOf("M")))
+    }
+
+    @Test fun rotation_follows_how_the_phone_is_held() {
+        assertEquals(0, rotationFor(10))      // 세로
+        assertEquals(3, rotationFor(90))      // 오른쪽으로 눕힘 → ROTATION_270
+        assertEquals(2, rotationFor(180))
+        assertEquals(1, rotationFor(270))     // 왼쪽으로 눕힘 → ROTATION_90
+        assertEquals(0, rotationFor(350))
+        assertEquals(null, rotationFor(-1))   // 평평하게 놓음(알 수 없음)
+    }
 }

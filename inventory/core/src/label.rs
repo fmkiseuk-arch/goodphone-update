@@ -11,6 +11,9 @@ pub struct Read {
     pub raw: String,
     pub format: String,
     pub bbox: [f32; 4],
+    /// 훑기에서 그 값을 확정한 때(시작부터 ms). 한 장 찍기에는 없어요.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub t_ms: Option<u64>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
@@ -113,7 +116,16 @@ pub fn guess_unit(reads: &[Read]) -> UnitGuess {
     let mut problems = Vec::new();
     let mut bbox = [f32::MAX, f32::MAX, f32::MIN, f32::MIN];
 
-    for read in reads {
+    // 라벨 위쪽 바코드부터 봐요. 그래야 위에 있는 IMEI(IMEI1)가 대표 번호가 돼요.
+    let mut ordered: Vec<&Read> = reads.iter().collect();
+    ordered.sort_by(|a, b| {
+        a.bbox[1]
+            .partial_cmp(&b.bbox[1])
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then(a.bbox[0].partial_cmp(&b.bbox[0]).unwrap_or(std::cmp::Ordering::Equal))
+    });
+
+    for read in ordered {
         bbox = [
             bbox[0].min(read.bbox[0]),
             bbox[1].min(read.bbox[1]),
@@ -188,12 +200,31 @@ fn area(b: &[f32; 4]) -> f32 {
     width(b) * height(b)
 }
 
-/// 같은 값 중복을 지우고(가장 큰 상자 하나), 라벨별로 묶고, 한 대씩 추정해요.
+fn center_inside(p: &[f32; 4], q: &[f32; 4]) -> bool {
+    let (cx, cy) = ((p[0] + p[2]) / 2.0, (p[1] + p[3]) / 2.0);
+    cx >= q[0] && cx <= q[2] && cy >= q[1] && cy <= q[3]
+}
+
+/// 겹친 조각에서 두 번 읽힌 같은 바코드인지: 겹치는 비율(IoU) 0.3 이상이거나 한쪽 가운데가 다른 쪽 안.
+/// 같은 모델 박스들의 모델·상품 바코드는 값이 같아도 위치가 달라서 따로 남아요.
+fn same_spot(a: &[f32; 4], b: &[f32; 4]) -> bool {
+    let iw = (a[2].min(b[2]) - a[0].max(b[0])).max(0.0);
+    let ih = (a[3].min(b[3]) - a[1].max(b[1])).max(0.0);
+    let inter = iw * ih;
+    let union = area(a) + area(b) - inter;
+    let iou = if union > 0.0 { inter / union } else { 0.0 };
+    iou >= 0.3 || center_inside(a, b) || center_inside(b, a)
+}
+
+/// 같은 자리의 같은 값 중복을 지우고(가장 큰 상자 하나), 라벨별로 묶고, 한 대씩 추정해요.
 /// IMEI도 일련번호도 없는 묶음(택배 송장 등)은 `not_phone`으로 따로 둬요.
 pub fn analyze(reads: &[Read]) -> Analysis {
     let mut unique: Vec<Read> = Vec::new();
     for read in reads {
-        match unique.iter_mut().find(|u| u.raw.trim() == read.raw.trim()) {
+        match unique
+            .iter_mut()
+            .find(|u| u.raw.trim() == read.raw.trim() && same_spot(&u.bbox, &read.bbox))
+        {
             Some(existing) => {
                 if area(&read.bbox) > area(&existing.bbox) {
                     *existing = read.clone();
@@ -203,10 +234,18 @@ pub fn analyze(reads: &[Read]) -> Analysis {
         }
     }
 
+    let groups: Vec<Vec<Read>> = group_reads(&unique)
+        .into_iter()
+        .map(|g| g.iter().map(|&i| unique[i].clone()).collect())
+        .collect();
+    split_units(&groups)
+}
+
+/// 묶음마다 한 대를 추정하고, IMEI도 일련번호도 없는 묶음(택배 송장 등)은 따로 둬요.
+fn split_units(groups: &[Vec<Read>]) -> Analysis {
     let mut out = Analysis { units: Vec::new(), not_phone: Vec::new() };
-    for group in group_reads(&unique) {
-        let members: Vec<Read> = group.iter().map(|&i| unique[i].clone()).collect();
-        let unit = guess_unit(&members);
+    for members in groups {
+        let unit = guess_unit(members);
         if unit.imeis.is_empty() && unit.serial.is_none() {
             out.not_phone.push(unit);
         } else {
@@ -214,4 +253,72 @@ pub fn analyze(reads: &[Read]) -> Analysis {
         }
     }
     out
+}
+
+/// 훑기에서 같은 박스로 보는 시간 간격(ms). 이보다 오래 비면 다음 박스예요.
+pub const LIVE_GAP_MS: u64 = 1000;
+
+fn is_id(kind: &Kind) -> bool {
+    matches!(kind, Kind::Imei | Kind::Alnum10 | Kind::Alnum11 | Kind::Alnum12)
+}
+
+/// 지금 박스에 이 번호를 넣으면 한 박스에 일련번호가 둘이 되거나 IMEI가 셋이 되는지.
+fn conflicts(group: &[Read], kind: &Kind, value: &str) -> bool {
+    let (mut imeis, mut serials) = (Vec::new(), Vec::new());
+    for r in group {
+        let (k, v) = classify(&r.raw);
+        match k {
+            Kind::Imei => imeis.push(v),
+            Kind::Alnum10 | Kind::Alnum11 | Kind::Alnum12 => serials.push(v),
+            _ => {}
+        }
+    }
+    match kind {
+        Kind::Imei => imeis.len() >= 2 && !imeis.iter().any(|i| i == value),
+        Kind::Alnum10 | Kind::Alnum11 | Kind::Alnum12 => !serials.is_empty() && !serials.iter().any(|s| s == value),
+        _ => false,
+    }
+}
+
+/// 훑기 결과: 화면 가운데에서 한 대씩 읽어서 위치로는 박스를 나눌 수 없어요.
+/// 읽은 순서(`t_ms`)대로 보면서, 간격이 [`LIVE_GAP_MS`]보다 길거나 일련번호·IMEI가 겹치면 다음 박스로 나눠요.
+/// 이미 읽은 IMEI·일련번호가 다시 나오면 같은 박스를 다시 비춘 것이라 새로 세지 않아요.
+pub fn analyze_live(reads: &[Read]) -> Analysis {
+    let mut ordered: Vec<&Read> = reads.iter().collect();
+    ordered.sort_by_key(|r| r.t_ms.unwrap_or(0));
+
+    let mut groups: Vec<Vec<Read>> = Vec::new();
+    let mut current: Option<usize> = None;
+    let mut last_t: Option<u64> = None;
+
+    for read in ordered {
+        let t = read.t_ms.unwrap_or(0);
+        let (kind, value) = classify(&read.raw);
+        let id = is_id(&kind);
+
+        if id {
+            let again = groups.iter().position(|g| g.iter().any(|r| classify(&r.raw).1 == value));
+            if let Some(gi) = again {
+                current = Some(gi);
+                last_t = Some(t);
+                continue;
+            }
+        }
+
+        let close_in_time = last_t.is_some_and(|lt| t.saturating_sub(lt) <= LIVE_GAP_MS);
+        let start_new = match current {
+            None => true,
+            Some(gi) => !close_in_time || (id && conflicts(&groups[gi], &kind, &value)),
+        };
+        if start_new {
+            groups.push(Vec::new());
+            current = Some(groups.len() - 1);
+        }
+        let group = &mut groups[current.expect("방금 정했어요")];
+        if !group.iter().any(|r| r.raw.trim() == read.raw.trim()) {
+            group.push(read.clone());
+        }
+        last_t = Some(t);
+    }
+    split_units(&groups)
 }

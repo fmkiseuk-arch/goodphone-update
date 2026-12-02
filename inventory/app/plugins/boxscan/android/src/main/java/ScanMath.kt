@@ -13,8 +13,8 @@ data class Box(val l: Float, val t: Float, val r: Float, val b: Float) {
 /** 사진에서 잘라 읽을 조각. 읽을 때는 [scale]만큼 줄여요(메모리 아끼기). */
 data class Tile(val x: Int, val y: Int, val w: Int, val h: Int, val scale: Float)
 
-/** 카메라가 읽은 바코드 하나(사진 좌표). */
-data class RawRead(val raw: String, val format: String, val box: Box)
+/** 카메라가 읽은 바코드 하나(사진 좌표). 훑기에서는 확정한 때([tMs], 시작부터 ms)도 남겨요. */
+data class RawRead(val raw: String, val format: String, val box: Box, val tMs: Long? = null)
 
 /**
  * 사진을 grid×grid 조각으로 [overlap] 비율만큼 겹치게 잘라요.
@@ -41,17 +41,54 @@ fun toPhoto(tile: Tile, box: Box): Box = Box(
     tile.y + box.b / tile.scale,
 )
 
-/** 같은 값은 상자가 가장 큰 것 하나만 남겨요(겹친 조각에서 두 번 읽힌 것). */
-fun dedup(reads: List<RawRead>): List<RawRead> =
-    reads.groupBy { it.raw.trim() }.values.map { same -> same.maxBy { it.box.area } }
+private fun centerInside(p: Box, q: Box): Boolean {
+    val cx = (p.l + p.r) / 2
+    val cy = (p.t + p.b) / 2
+    return cx in q.l..q.r && cy in q.t..q.b
+}
 
-/** 훑기: 연속 [need] 프레임에 나온 값을 처음 한 번만 알려줘요. */
-class StableFilter(val need: Int = 2) {
+/** 같은 자리인지: 겹치는 비율(IoU) 0.3 이상이거나 한쪽 가운데가 다른 쪽 안. 러스트 `same_spot`과 같은 규칙이에요. */
+fun sameSpot(a: Box, b: Box): Boolean {
+    val iw = (minOf(a.r, b.r) - maxOf(a.l, b.l)).coerceAtLeast(0f)
+    val ih = (minOf(a.b, b.b) - maxOf(a.t, b.t)).coerceAtLeast(0f)
+    val inter = iw * ih
+    val union = a.area + b.area - inter
+    val iou = if (union > 0f) inter / union else 0f
+    return iou >= 0.3f || centerInside(a, b) || centerInside(b, a)
+}
+
+/**
+ * 겹친 조각에서 두 번 읽힌 같은 바코드는 상자가 가장 큰 것 하나만 남겨요.
+ * 같은 모델 박스들의 모델·상품 바코드처럼 값이 같아도 자리가 다르면 따로 남겨요.
+ */
+fun dedup(reads: List<RawRead>): List<RawRead> {
+    val out = mutableListOf<RawRead>()
+    for (r in reads) {
+        val i = out.indexOfFirst { it.raw.trim() == r.raw.trim() && sameSpot(it.box, r.box) }
+        if (i < 0) out += r else if (r.box.area > out[i].box.area) out[i] = r
+    }
+    return out
+}
+
+/**
+ * 훑기: 연속 [need] 프레임에 나온 값을 한 번만 알려줘요.
+ * 알려 준 값이 [forgetAfter] 프레임 동안 안 보이면 잊어요. 다음 박스의 같은 모델 코드·상품 바코드도 다시 알려 주려고요.
+ */
+class StableFilter(val need: Int = 2, val forgetAfter: Int = 15) {
     private var streak = mapOf<String, Int>()
     private val reported = mutableSetOf<String>()
+    private val absent = mutableMapOf<String, Int>()
 
     fun feed(frame: List<String>): List<String> {
-        streak = frame.distinct().associateWith { (streak[it] ?: 0) + 1 }
+        val now = frame.distinct()
+        for (v in reported.toList()) {
+            if (v in now) absent[v] = 0
+            else {
+                val n = (absent[v] ?: 0) + 1
+                if (n >= forgetAfter) { reported.remove(v); absent.remove(v) } else absent[v] = n
+            }
+        }
+        streak = now.associateWith { (streak[it] ?: 0) + 1 }
         return streak.filter { (v, n) -> n >= need && v !in reported }.keys.toList()
             .also { reported.addAll(it) }
     }
@@ -80,4 +117,16 @@ fun inCenter(box: Box, w: Int, h: Int, fraction: Float = 0.6f): Boolean {
     val mx = w * (1 - fraction) / 2
     val my = h * (1 - fraction) / 2
     return cx in mx..(w - mx) && cy in my..(h - my)
+}
+
+/**
+ * 폰을 든 방향(OrientationEventListener의 각도)을 카메라 회전 값(Surface.ROTATION_0..270 = 0..3)으로 바꿔요.
+ * 화면은 세로로 고정이라, 폰을 눕혀 찍어도 사진의 '바로 선 방향'이 맞게 하려고 필요해요. 알 수 없으면(-1) null.
+ */
+fun rotationFor(degrees: Int): Int? = when {
+    degrees < 0 -> null
+    degrees % 360 in 45 until 135 -> 3
+    degrees % 360 in 135 until 225 -> 2
+    degrees % 360 in 225 until 315 -> 1
+    else -> 0
 }

@@ -11,6 +11,12 @@ fn analyze(reads: Vec<Read>) -> Analysis {
     goodphone_core::analyze(&reads)
 }
 
+/// 훑기 결과: 읽은 순서대로 박스를 나눠요(화면 가운데에서 한 대씩 읽어서 위치로는 못 나눠요).
+#[tauri::command]
+fn analyze_live(reads: Vec<Read>) -> Analysis {
+    goodphone_core::analyze_live(&reads)
+}
+
 /// 시험 보고서를 찍은 사진과 같은 폴더(`scans_dir`)에 저장하고 파일 경로를 돌려줘요.
 #[tauri::command]
 fn save_report(dir: String, report: serde_json::Value) -> Result<String, String> {
@@ -32,7 +38,7 @@ fn save_report(dir: String, report: serde_json::Value) -> Result<String, String>
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_boxscan::init())
-        .invoke_handler(tauri::generate_handler![analyze, save_report])
+        .invoke_handler(tauri::generate_handler![analyze, analyze_live, save_report])
         .run(tauri::generate_context!())
         .expect("앱을 시작하지 못했어요");
 }
