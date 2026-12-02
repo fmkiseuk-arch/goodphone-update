@@ -40,6 +40,9 @@ pub struct UnitGuess {
     pub serial: Option<String>,
     pub model: Option<String>,
     pub ean: Option<String>,
+    /// 갤럭시 줄 바코드 앞부분의 모델 코드("SMA175AA", "SMS942EV"). 모델·용량·색상마다 달라요. 없는 라벨도 있어요.
+    #[serde(default)]
+    pub code: Option<String>,
     pub others: Vec<String>,
     pub problems: Vec<String>,
     pub bbox: [f32; 4],
@@ -121,6 +124,23 @@ pub fn number_of(read: &Read) -> Option<(Brand, String)> {
         return Some((Brand::Apple, v[1..].to_string()));
     }
     None
+}
+
+/// 갤럭시 줄 바코드 앞부분의 모델 코드: "SMA175AA" + 7자리 + 검사 글자 → "SMA175AA".
+/// 모델·용량·색상마다 달라요(S942 바이올렛 "SMS942EV", 블랙 "SMS942EK").
+/// "CT85M…" 같은 다른 줄 바코드와 데이터매트릭스("AXE…")에는 모델 코드가 없어요.
+fn samsung_model_code(read: &Read) -> Option<String> {
+    if matches!(read.format.as_str(), "DATA_MATRIX" | "QR_CODE" | "AZTEC" | "PDF417") {
+        return None;
+    }
+    match number_of(read) {
+        Some((Brand::Samsung, _)) => {}
+        _ => return None,
+    }
+    // number_of가 통과시킨 값은 영어·숫자(ASCII)뿐이고 12자 이상이에요.
+    let v = read.raw.to_uppercase();
+    let prefix = &v[..v.len() - 8];
+    (prefix.starts_with("SM") && prefix.len() >= 6).then(|| prefix.to_string())
 }
 
 fn width(b: &[f32; 4]) -> f32 {
@@ -227,7 +247,8 @@ fn build(brand: Brand, number: Option<String>, sources: &[Read], extras: &[Read]
         bbox = [0.0; 4];
     }
 
-    UnitGuess { brand, serial: number.clone(), rep_no: number, imeis, model, ean, others, problems, bbox, raws }
+    let code = sources.iter().find_map(samsung_model_code);
+    UnitGuess { brand, serial: number.clone(), rep_no: number, imeis, model, ean, code, others, problems, bbox, raws }
 }
 
 fn finish(units: Vec<Unit>, leftover: Vec<Read>) -> Analysis {
@@ -336,6 +357,7 @@ fn merge_unit(have: &mut UnitGuess, more: UnitGuess) {
     }
     have.model = have.model.take().or(more.model);
     have.ean = have.ean.take().or(more.ean);
+    have.code = have.code.take().or(more.code);
     if have.imeis.len() >= 3 {
         push_unique(&mut have.problems, TOO_MANY_IMEIS.into());
     }

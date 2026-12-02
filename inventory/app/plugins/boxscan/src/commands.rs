@@ -20,6 +20,17 @@ pub(crate) async fn import_photos<R: Runtime>(app: AppHandle<R>) -> Result<Photo
 }
 
 #[command]
-pub(crate) async fn share<R: Runtime>(app: AppHandle<R>, text: String, paths: Vec<String>) -> Result<()> {
-  app.boxscan().share(ShareRequest { text, paths }).await
+pub(crate) async fn share<R: Runtime>(
+  app: AppHandle<R>,
+  text: String,
+  paths: Vec<String>,
+  title: Option<String>,
+  copy: Option<bool>,
+) -> Result<Shared> {
+  app.boxscan().share(ShareRequest { text, paths, title: title.unwrap_or_default(), copy: copy.unwrap_or(false) }).await
+}
+
+#[command]
+pub(crate) async fn thumb<R: Runtime>(app: AppHandle<R>, path: String, max_side: Option<u32>) -> Result<Thumb> {
+  app.boxscan().thumb(ThumbRequest { path, max_side: max_side.unwrap_or(360) }).await
 }

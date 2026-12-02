@@ -35,6 +35,7 @@ import java.util.concurrent.Executors
  * (모니터에 띄운 사진을 폰으로 다시 찍으면 화면 무늬와 흐림 때문에 못 읽어요. 파일을 바로 읽으면 그런 손실이 없어요.)
  * - 들어오는 길: ① 다른 앱의 공유(ACTION_SEND / ACTION_SEND_MULTIPLE, image) ② 앱 첫 화면의 [사진에서 읽기](사진 고르기를 바로 열어요)
  * - 사진마다 몇 대를 찾았는지, 못 찾았으면 왜인지 한 줄씩 보여 줘요. 번호 목록은 복사할 수 있어요.
+ * - 번호를 읽은 사진은 읽힌 박스를 칠한 사본을 남겨요(결과 화면에서 번호와 사진을 같이 보내려고).
  * - [완료]·뒤로 가기: 앱에서 열었으면 결과(JSON)를 돌려줘요. 공유로 열렸으면 그냥 닫혀요.
  */
 class PhotoImportActivity : AppCompatActivity() {
@@ -49,12 +50,13 @@ class PhotoImportActivity : AppCompatActivity() {
         private const val PAGE = 0xFFF4F6FA.toInt()
     }
 
-    /** 사진 한 장을 읽은 것(작업 스레드에서 만들어 화면 스레드로 넘겨요). */
-    private class Loaded(val file: File, val result: PhotoResult, val thumb: Bitmap?)
+    /** 사진 한 장을 읽은 것(작업 스레드에서 만들어 화면 스레드로 넘겨요). [marked] = 읽힌 박스를 칠한 사본(번호를 읽었을 때만). */
+    private class Loaded(val file: File, val result: PhotoResult, val thumb: Bitmap?, val marked: String?)
 
     private val worker = Executors.newSingleThreadExecutor()
     private val viewer = Executors.newSingleThreadExecutor() // 사진 크게 보기용(읽는 중에도 바로 뜨게)
     private val phones = PhoneList()
+    private val evidence = EvidenceBook() // 번호 → 그 번호가 읽힌 사진(읽힌 박스를 칠한 사본)
     private val outcomes = mutableListOf<PhotoOutcome>()
     private val photoJson = JSONArray()
     private val started = SystemClock.elapsedRealtime()
@@ -189,7 +191,13 @@ class PhotoImportActivity : AppCompatActivity() {
         val named = File(file.parentFile, "${file.nameWithoutExtension}.${imageExtension(head.copyOf(got.coerceAtLeast(0)))}")
         val saved = if (file.renameTo(named)) named else file
         val result = PhotoDecoder.decode(saved)
-        return Loaded(saved, result, PhotoDecoder.preview(saved, THUMB_PX))
+        // 번호를 읽었으면, 읽힌 박스를 칠한 사본을 남겨요(사장님: 사진과 일련번호를 같이 보내기)
+        val marked = if (hasPhoneNumber(result.reads)) {
+            File(saved.parentFile, "marked-${saved.nameWithoutExtension}.jpg").takeIf { EvidenceMaker.savePhotoCopy(saved, result.reads, result.width, null, it) }
+        } else {
+            null
+        }
+        return Loaded(saved, result, PhotoDecoder.preview(saved, THUMB_PX), marked?.absolutePath)
     }
 
     /**
@@ -219,6 +227,11 @@ class PhotoImportActivity : AppCompatActivity() {
         waiting--
         if (finished || isDestroyed) return
         val outcome = if (loaded == null) {
+            // 못 연 사진도 결과에 남겨요(보고서에서 "몇 장을 못 열었는지" 보이게)
+            photoJson.put(
+                JSONObject().put("path", "").put("failed", true).put("found", 0).put("width", 0).put("height", 0)
+                    .put("decode_ms", 0).put("steps", JSONArray()).put("skew", 0.0).put("reads", JSONArray()),
+            )
             PhotoOutcome(emptyList(), 0, 0, failed = true)
         } else {
             val added = mutableListOf<Phone>()
@@ -228,6 +241,7 @@ class PhotoImportActivity : AppCompatActivity() {
                 val (brand, number) = phoneNumberOf(r.raw, r.format) ?: continue
                 if (!seen.add(number)) continue
                 if (phones.addScanned(brand, number, "사진", r.raw)) added += phones.items.last() else already++
+                loaded.marked?.let { evidence.put(number, it) } // 번호마다 처음 읽힌 사진을 붙여요
             }
             photoJson.put(
                 JSONObject()
@@ -295,7 +309,8 @@ class PhotoImportActivity : AppCompatActivity() {
             phones.items.forEach { p ->
                 put(
                     JSONObject().put("brand", p.brand).put("number", p.number).put("source", p.source)
-                        .put("original", p.original ?: JSONObject.NULL).put("raw", p.raw ?: JSONObject.NULL),
+                        .put("original", p.original ?: JSONObject.NULL).put("raw", p.raw ?: JSONObject.NULL)
+                        .put("photo", evidence.pathOf(p.number) ?: JSONObject.NULL),
                 )
             }
         }

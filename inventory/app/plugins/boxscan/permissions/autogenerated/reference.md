@@ -1,6 +1,6 @@
 ## Default Permission
 
-박스 라벨 찍기, 사진 파일에서 읽기, 결과 보내기
+박스 라벨 찍기, 사진 파일에서 읽기, 결과·번호와 사진 보내기
 
 #### This default permission set includes the following:
 
@@ -8,6 +8,7 @@
 - `allow-scan-live`
 - `allow-import-photos`
 - `allow-share`
+- `allow-thumb`
 
 ## Permission Table
 
@@ -144,6 +145,32 @@ Enables the share command without any pre-configured scope.
 <td>
 
 Denies the share command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`boxscan:allow-thumb`
+
+</td>
+<td>
+
+Enables the thumb command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`boxscan:deny-thumb`
+
+</td>
+<td>
+
+Denies the thumb command without any pre-configured scope.
 
 </td>
 </tr>

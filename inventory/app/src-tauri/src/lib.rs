@@ -3,7 +3,7 @@
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use goodphone_core::{Analysis, Read};
+use goodphone_core::{Analysis, Listed, Read};
 
 /// 읽은 바코드를 라벨별로 묶고 한 대씩 추정해요(공용 번호 규칙).
 #[tauri::command]
@@ -21,6 +21,12 @@ fn analyze_live(reads: Vec<Read>) -> Analysis {
 #[tauri::command]
 fn analyze_photos(photos: Vec<Vec<Read>>) -> Analysis {
     goodphone_core::analyze_photos(&photos)
+}
+
+/// 번호와 사진 같이 보내기: 카톡 등으로 보내는 글(번호 목록, 번호 옆에 모델 코드·상품 바코드).
+#[tauri::command]
+fn share_text(phones: Vec<Listed>, analysis: Analysis) -> String {
+    goodphone_core::share_text(&phones, &analysis)
 }
 
 /// 시험 보고서를 찍은 사진과 같은 폴더(`scans_dir`)에 저장하고 파일 경로를 돌려줘요.
@@ -44,7 +50,7 @@ fn save_report(dir: String, report: serde_json::Value) -> Result<String, String>
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_boxscan::init())
-        .invoke_handler(tauri::generate_handler![analyze, analyze_live, analyze_photos, save_report])
+        .invoke_handler(tauri::generate_handler![analyze, analyze_live, analyze_photos, share_text, save_report])
         .run(tauri::generate_context!())
         .expect("앱을 시작하지 못했어요");
 }

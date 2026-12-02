@@ -177,10 +177,10 @@
       "description": "Permission identifier",
       "oneOf": [
         {
-          "description": "박스 라벨 찍기, 사진 파일에서 읽기, 결과 보내기\n#### This default permission set includes:\n\n- `allow-scan-photo`\n- `allow-scan-live`\n- `allow-import-photos`\n- `allow-share`",
+          "description": "박스 라벨 찍기, 사진 파일에서 읽기, 결과·번호와 사진 보내기\n#### This default permission set includes:\n\n- `allow-scan-photo`\n- `allow-scan-live`\n- `allow-import-photos`\n- `allow-share`\n- `allow-thumb`",
           "type": "string",
           "const": "boxscan:default",
-          "markdownDescription": "박스 라벨 찍기, 사진 파일에서 읽기, 결과 보내기\n#### This default permission set includes:\n\n- `allow-scan-photo`\n- `allow-scan-live`\n- `allow-import-photos`\n- `allow-share`"
+          "markdownDescription": "박스 라벨 찍기, 사진 파일에서 읽기, 결과·번호와 사진 보내기\n#### This default permission set includes:\n\n- `allow-scan-photo`\n- `allow-scan-live`\n- `allow-import-photos`\n- `allow-share`\n- `allow-thumb`"
         },
         {
           "description": "Enables the import_photos command without any pre-configured scope.",
@@ -213,6 +213,12 @@
           "markdownDescription": "Enables the share command without any pre-configured scope."
         },
         {
+          "description": "Enables the thumb command without any pre-configured scope.",
+          "type": "string",
+          "const": "boxscan:allow-thumb",
+          "markdownDescription": "Enables the thumb command without any pre-configured scope."
+        },
+        {
           "description": "Denies the import_photos command without any pre-configured scope.",
           "type": "string",
           "const": "boxscan:deny-import-photos",
@@ -241,6 +247,12 @@
           "type": "string",
           "const": "boxscan:deny-share",
           "markdownDescription": "Denies the share command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the thumb command without any pre-configured scope.",
+          "type": "string",
+          "const": "boxscan:deny-thumb",
+          "markdownDescription": "Denies the thumb command without any pre-configured scope."
         },
         {
           "description": "Default core plugins set.\n#### This default permission set includes:\n\n- `core:path:default`\n- `core:event:default`\n- `core:window:default`\n- `core:webview:default`\n- `core:app:default`\n- `core:image:default`\n- `core:resources:default`\n- `core:menu:default`\n- `core:tray:default`",

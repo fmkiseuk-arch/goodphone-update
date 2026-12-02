@@ -7,6 +7,10 @@ const $ = (id) => document.getElementById(id);
 
 // 지금 보고 있는 결과(보고서로 보낼 것)
 let current = null;
+// 라벨 사진을 불러오는 차례 번호(결과 화면이 바뀌면 앞의 것은 그만둬요)
+let shotRun = 0;
+const SEND_HINT = '폰마다 번호가 읽힌 순간의 라벨 사진과 번호 목록을 카톡 등으로 같이 보내요.';
+const SHARE_HINT = '[시험 결과 보내기]는 안 읽힌 이유를 찾을 때 쓰는 자료(보고서 파일과 사진)예요. Claude에게 보여 줄 때만 누르세요.';
 
 /** 바코드 값에 <, & 같은 글자가 있어도 화면이 깨지지 않게 해요. */
 function esc(v) {
@@ -59,8 +63,10 @@ async function importPhotos() {
   btn.disabled = true;
   try {
     const res = await invoke('plugin:boxscan|import_photos');
-    const photos = res.photos || [];
-    if (!photos.length) return; // 고르지 않고 닫았어요
+    const all = res.photos || [];
+    if (!all.length) return; // 고르지 않고 닫았어요
+    // 열지 못한 사진(너무 크거나 사진이 아님)은 따로 세고, 읽은 사진만 분석해요.
+    const photos = all.filter((p) => !p.failed);
     $('device').textContent = deviceLine(res.device);
     // 사진마다 따로 묶고(좌표가 사진마다 달라요) 같은 폰은 한 대로 합쳐요.
     const analysis = await invoke('analyze_photos', { photos: photos.map((p) => p.reads) });
@@ -68,7 +74,8 @@ async function importPhotos() {
       ...res,
       mode: 'photos',
       photo_reads: photos,
-      photos: photos.map((p) => p.path),
+      failed_photos: all.length - photos.length,
+      photos: photos.map((p) => p.path).filter(Boolean),
       reads: photos.flatMap((p) => p.reads),
     };
     current = { scan, analysis };
@@ -84,13 +91,52 @@ const SOURCE_TAG = { 자동: '자동으로 읽음', 사진: '사진으로 읽음
 
 function phoneCard(p, i, unit) {
   const rows = [];
+  // 모델 코드(갤럭시 줄 바코드 앞부분, 모델·용량·색상마다 달라요). 보내는 글에도 번호 옆에 적어요.
+  const code = unit && (unit.code || unit.model);
+  if (code) rows.push(`<div><span class="k">모델 코드</span> ${esc(code)}</div>`);
   if (unit && unit.imeis.length) rows.push(`<div><span class="k">IMEI</span> ${unit.imeis.map(esc).join('<br>')}</div>`);
   if (unit && unit.ean) rows.push(`<div><span class="k">상품 바코드</span> ${esc(unit.ean)}</div>`);
   if (p.raw) rows.push(`<div><span class="k">읽은 바코드</span> ${esc(p.raw)}</div>`);
   if (p.original) rows.push(`<div><span class="k">원래 읽힌 번호</span> ${esc(p.original)}</div>`);
   const problems = (unit ? unit.problems : []).map((x) => `<div class="error">${esc(x)}</div>`).join('');
+  // 번호가 읽힌 순간의 라벨 사진(작게, 누르면 크게). 그림은 화면이 뜬 뒤에 하나씩 불러와요.
+  const shot = p.photo
+    ? `<img class="shot" alt="" data-photo="${esc(p.photo)}">`
+    : '<div class="muted small">라벨 사진 없음</div>';
   return `<article class="card"><div class="title">${i + 1}. ${esc(p.brand)} · ${esc(SOURCE_TAG[p.source] || p.source)}</div>`
-    + `<div class="rep">${esc(p.number)}</div>${rows.join('')}${problems}</article>`;
+    + `<div class="rep">${esc(p.number)}</div>${rows.join('')}${problems}${shot}</article>`;
+}
+
+/** 라벨 사진을 작게 불러와요. 하나씩 차례로(한꺼번에 부르면 오래된 폰이 버거워요), 같은 사진은 한 번만. */
+async function loadShots() {
+  const run = ++shotRun;
+  const cache = new Map();
+  for (const img of document.querySelectorAll('img.shot[data-photo]')) {
+    if (run !== shotRun) return; // 다른 결과 화면으로 바뀌었어요
+    const path = img.dataset.photo;
+    try {
+      if (!cache.has(path)) cache.set(path, (await invoke('plugin:boxscan|thumb', { path, maxSide: 480 })).data);
+      if (run !== shotRun) return;
+      img.src = cache.get(path);
+    } catch (e) {
+      const note = document.createElement('div');
+      note.className = 'muted small';
+      note.textContent = '라벨 사진을 열지 못했어요';
+      img.replaceWith(note);
+    }
+  }
+}
+
+/** 라벨 사진을 누르면 크게(선명한 것으로 다시 불러와요), 다시 누르면 작게. */
+async function toggleShot(img) {
+  img.classList.toggle('big');
+  if (!img.classList.contains('big') || img.dataset.full) return;
+  img.dataset.full = '1';
+  try {
+    img.src = (await invoke('plugin:boxscan|thumb', { path: img.dataset.photo, maxSide: 1200 })).data;
+  } catch (e) {
+    // 작은 그림이라도 그대로 보여 줘요
+  }
 }
 
 function showResult() {
@@ -100,7 +146,9 @@ function showResult() {
   $('sum-count').textContent = `${phones.length}대 · 아이폰 ${count('아이폰')} · 갤럭시 ${count('갤럭시')}`;
   if (scan.mode === 'photos') {
     const unread = scan.photo_reads.filter((p) => !p.found).length;
-    $('sum-time').textContent = `사진 ${scan.photo_reads.length}장${unread ? ` · 번호를 못 읽은 사진 ${unread}장` : ''}`;
+    const failed = scan.failed_photos || 0;
+    $('sum-time').textContent = `사진 ${scan.photo_reads.length + failed}장`
+      + `${unread ? ` · 번호를 못 읽은 사진 ${unread}장` : ''}${failed ? ` · 열지 못한 사진 ${failed}장` : ''}`;
   } else {
     $('sum-time').textContent = `찍은 시간 ${seconds(scan.duration_ms)}${phones.length ? ` · 한 대에 ${seconds(scan.duration_ms / phones.length)}` : ''}`;
   }
@@ -119,12 +167,43 @@ function showResult() {
     : '')
     + `<details class="raw-all"><summary>읽은 바코드 원문 ${raws.length}개</summary>${raws.map((r) => `<div>${esc(r)}</div>`).join('')}</details>`;
 
+  // 번호와 사진 보내기: 사진이 붙은 폰이 몇 대인지 미리 알려 줘요
+  const withPhoto = phones.filter((p) => p.photo).length;
+  $('btn-send').disabled = !phones.length;
+  $('send-msg').textContent = phones.length
+    ? `${SEND_HINT} 라벨 사진이 있는 폰 ${withPhoto}대${withPhoto < phones.length ? ` · 없는 폰 ${phones.length - withPhoto}대` : ''}.`
+    : '';
   $('note').value = '';
   $('note-box').hidden = true;
-  $('share-msg').textContent = '';
+  $('share-msg').textContent = SHARE_HINT;
   $('home').hidden = true;
   $('result').hidden = false;
   window.scrollTo(0, 0);
+  loadShots();
+}
+
+/** 번호와 사진 같이 보내기(사장님 요청): 폰마다 번호가 읽힌 순간의 라벨 사진 + 번호 목록(글). */
+async function sendNumbers() {
+  if (!current) return;
+  const msg = $('send-msg');
+  const phones = current.scan.phones || [];
+  if (!phones.length) return;
+  const btn = $('btn-send');
+  btn.disabled = true;
+  try {
+    // 글: 한 줄에 한 대(번호 옆에 모델 코드·상품 바코드). 사진: 같은 사진에 여러 대가 있으면 한 번만.
+    const text = await invoke('share_text', { phones, analysis: current.analysis });
+    const paths = [...new Set(phones.map((p) => p.photo).filter(Boolean))];
+    const sent = await invoke('plugin:boxscan|share', { text, paths, title: '번호와 사진 보내기', copy: true });
+    const n = sent && typeof sent.files === 'number' ? sent.files : paths.length;
+    msg.textContent = n
+      ? `사진 ${n}장과 번호 목록을 보내요. 보낼 곳을 골라 주세요. 번호 목록은 복사도 해 뒀어요: 카톡에 사진만 가면 채팅창에 붙여 넣으면 돼요.`
+      : '라벨 사진이 없어서 번호 목록만 보내요. 번호 목록은 복사도 해 뒀어요.';
+  } catch (e) {
+    msg.textContent = String(e);
+  } finally {
+    btn.disabled = false;
+  }
 }
 
 function buildReport() {
@@ -138,6 +217,7 @@ function buildReport() {
     photos: scan.photos || [],
     // 사진 파일에서 읽기: 사진마다 크기·읽는 시간·읽은 바코드(어느 사진이 안 읽혔는지 보려고)
     photo_reads: scan.photo_reads || [],
+    failed_photos: scan.failed_photos || 0,
     reads: scan.reads,
     analysis,
     note: $('note').value.trim(),
@@ -150,7 +230,9 @@ async function share() {
   try {
     msg.textContent = '보고서를 만드는 중…';
     const path = await invoke('save_report', { dir: current.scan.scans_dir, report: buildReport() });
-    const paths = [path, ...(current.scan.photos || [])];
+    // 보고서 + 찍은 사진·저장한 화면 + 폰마다 남긴 라벨 사진(앱이 그 순간 본 것을 확인하려고)
+    const shots = (current.scan.phones || []).map((p) => p.photo).filter(Boolean);
+    const paths = [...new Set([path, ...(current.scan.photos || []), ...shots])];
     const model = current.scan.device?.model || '폰';
     await invoke('plugin:boxscan|share', {
       text: `굳폰 재고 시험 결과 · ${model} · ${(current.scan.phones || []).length}대`,
@@ -170,3 +252,8 @@ $('btn-note').addEventListener('click', () => {
   $('note').focus();
 });
 $('btn-share').addEventListener('click', share);
+$('btn-send').addEventListener('click', sendNumbers);
+$('units').addEventListener('click', (e) => {
+  const img = e.target.closest('img.shot');
+  if (img && img.dataset.photo) toggleShot(img);
+});

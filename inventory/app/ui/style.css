@@ -10,6 +10,8 @@
 }
 
 * { box-sizing: border-box; }
+/* hidden 속성이 항상 이기게 해요(.field { display: block } 때문에 메모 칸이 늘 보였어요). */
+[hidden] { display: none !important; }
 
 body {
   margin: 0;
@@ -82,3 +84,17 @@ details { margin-top: 6px; font-size: 14px; color: var(--muted); }
 ul.hint { padding-left: 20px; margin: 12px 0 18px; }
 ul.hint li { margin-bottom: 6px; }
 details.raw-all { margin: 8px 0 4px; font-size: 13px; color: var(--muted); font-family: ui-monospace, monospace; word-break: break-all; }
+#btn-send { margin: 4px 0 6px; }
+#send-msg { margin: 0 2px 14px; }
+/* 폰마다 붙는 라벨 사진(번호가 읽힌 순간). 누르면 크게 보여요. */
+.card .shot {
+  display: block;
+  width: 100%;
+  min-height: 56px;
+  max-height: 200px;
+  object-fit: cover;
+  margin: 8px 0 2px;
+  border-radius: 8px;
+  background: #e9edf3;
+}
+.card .shot.big { max-height: none; object-fit: contain; }

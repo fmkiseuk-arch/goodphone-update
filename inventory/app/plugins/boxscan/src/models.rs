@@ -36,6 +36,9 @@ pub struct Phone {
   pub original: Option<String>,
   #[serde(default)]
   pub raw: Option<String>,
+  /// 그 번호가 읽힌 순간의 라벨 사진(읽힌 바코드에 음영을 그린 것). 없을 수도 있어요.
+  #[serde(default)]
+  pub photo: Option<String>,
 }
 
 /// 찍는 화면 결과. `reads`의 `bbox`는 그 프레임(또는 사진) 기준이에요.
@@ -66,6 +69,9 @@ pub struct ImportedPhoto {
   pub steps: Vec<String>,
   #[serde(default)]
   pub skew: f32,
+  /// 열지 못한 사진(너무 크거나 사진이 아님). 이때 `path`는 비어 있어요.
+  #[serde(default)]
+  pub failed: bool,
   pub reads: Vec<Read>,
 }
 
@@ -81,8 +87,38 @@ pub struct PhotoImport {
   pub phones: Vec<Phone>,
 }
 
+/// 보내기. `title` = 보낼 곳 고르는 창의 제목, `copy` = 글을 복사도 해 둘지(카톡은 사진을 보낼 때 글을 빼기도 해요).
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct ShareRequest {
   pub text: String,
   pub paths: Vec<String>,
+  #[serde(default)]
+  pub title: String,
+  #[serde(default)]
+  pub copy: bool,
+}
+
+/// 보내기 결과: 실제로 실어 보낸 파일 수(없는 파일은 빼요).
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
+pub struct Shared {
+  #[serde(default)]
+  pub files: u32,
+}
+
+/// 결과 화면에 보여 줄 작은 그림 요청. 앱이 만든 사진 폴더 안의 파일만 돼요.
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ThumbRequest {
+  pub path: String,
+  pub max_side: u32,
+}
+
+/// 작은 그림(JPEG data URL)과 그 크기.
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct Thumb {
+  pub data: String,
+  #[serde(default)]
+  pub width: u32,
+  #[serde(default)]
+  pub height: u32,
 }

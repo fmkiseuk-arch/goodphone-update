@@ -39,7 +39,8 @@ pub fn init<R: Runtime>() -> TauriPlugin<R> {
       commands::scan_photo,
       commands::scan_live,
       commands::import_photos,
-      commands::share
+      commands::share,
+      commands::thumb
     ])
     .setup(|app, api| {
       #[cfg(mobile)]

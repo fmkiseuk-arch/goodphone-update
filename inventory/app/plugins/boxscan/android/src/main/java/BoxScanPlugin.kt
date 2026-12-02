@@ -2,8 +2,13 @@ package kr.goodphone.boxscan
 
 import android.Manifest
 import android.app.Activity
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.ComponentName
+import android.content.Context
 import android.content.Intent
+import android.graphics.Bitmap
+import android.util.Base64
 import androidx.activity.result.ActivityResult
 import androidx.core.content.FileProvider
 import app.tauri.PermissionState
@@ -16,12 +21,26 @@ import app.tauri.annotation.TauriPlugin
 import app.tauri.plugin.Invoke
 import app.tauri.plugin.JSObject
 import app.tauri.plugin.Plugin
+import java.io.ByteArrayOutputStream
 import java.io.File
+import java.util.concurrent.Executors
 
 @InvokeArg
 class ShareArgs {
     var text: String = ""
     var paths: Array<String> = arrayOf()
+
+    /** 보낼 곳 고르는 창의 제목. 비우면 "결과 보내기". */
+    var title: String = ""
+
+    /** true면 글([text])을 복사도 해 둬요(카톡은 사진을 보낼 때 글을 빼기도 해서, 붙여 넣을 수 있게). */
+    var copy: Boolean = false
+}
+
+@InvokeArg
+class ThumbArgs {
+    var path: String = ""
+    var maxSide: Int = 360
 }
 
 @TauriPlugin(permissions = [Permission(strings = [Manifest.permission.CAMERA], alias = "camera")])
@@ -79,20 +98,90 @@ class BoxScanPlugin(private val activity: Activity) : Plugin(activity) {
         val args = invoke.parseArgs(ShareArgs::class.java)
         try {
             val authority = "${activity.packageName}.boxscan.fileprovider"
-            val uris = ArrayList(args.paths.map { FileProvider.getUriForFile(activity, authority, File(it)) })
-            val send = Intent(Intent.ACTION_SEND_MULTIPLE).apply {
-                type = "*/*"
-                putExtra(Intent.EXTRA_TEXT, args.text)
-                putParcelableArrayListExtra(Intent.EXTRA_STREAM, uris)
-                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            // 없는 파일(저장에 실패한 사진 등)은 빼고 보내요. 하나가 빠졌다고 전체가 안 보내지면 안 돼요.
+            val files = args.paths.filter { it.isNotBlank() }.map { File(it) }.filter { it.isFile }.distinctBy { it.absolutePath }
+            val uris = ArrayList(files.map { FileProvider.getUriForFile(activity, authority, it) })
+            // 사진만 보내면 사진으로 알려 줘요(카톡이 사진 묶음으로 받아요). 보고서(json)가 섞이면 아무 파일로.
+            val images = files.isNotEmpty() && files.all { it.extension.lowercase() in setOf("jpg", "jpeg", "png", "webp") }
+            val send = when (uris.size) {
+                0 -> Intent(Intent.ACTION_SEND).apply { type = "text/plain" }
+                1 -> Intent(Intent.ACTION_SEND).apply {
+                    type = if (images) "image/*" else "*/*"
+                    putExtra(Intent.EXTRA_STREAM, uris[0])
+                }
+                else -> Intent(Intent.ACTION_SEND_MULTIPLE).apply {
+                    type = if (images) "image/*" else "*/*"
+                    putParcelableArrayListExtra(Intent.EXTRA_STREAM, uris)
+                }
             }
-            val chooser = Intent.createChooser(send, "결과 보내기")
-            // 보낼 곳 목록에 이 앱의 '사진에서 번호 읽기'가 뜨지 않게 해요(보고서를 자기 자신에게 보내지 않게).
+            send.putExtra(Intent.EXTRA_TEXT, args.text)
+            if (uris.isNotEmpty()) {
+                // 받는 앱이 파일을 읽을 수 있게 주소를 같이 실어요(읽기 권한이 주소마다 붙어요)
+                send.clipData = ClipData.newRawUri("", uris[0]).apply { for (i in 1 until uris.size) addItem(ClipData.Item(uris[i])) }
+                send.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            val chooser = Intent.createChooser(send, args.title.ifBlank { "결과 보내기" })
+            // 보낼 곳 목록에 이 앱의 '사진에서 번호 읽기'가 뜨지 않게 해요(자기 자신에게 보내지 않게).
             chooser.putExtra(Intent.EXTRA_EXCLUDE_COMPONENTS, arrayOf(ComponentName(activity, PhotoImportActivity::class.java)))
-            activity.startActivity(chooser)
-            invoke.resolve()
+            activity.runOnUiThread {
+                try {
+                    if (args.copy && args.text.isNotBlank()) {
+                        val clipboard = activity.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                        clipboard?.setPrimaryClip(ClipData.newPlainText("폰클 번호", args.text))
+                    }
+                } catch (e: Exception) {
+                    // 복사를 못 해도 보내기는 해요
+                }
+                try {
+                    activity.startActivity(chooser)
+                    invoke.resolve(JSObject().put("files", uris.size))
+                } catch (e: Exception) {
+                    invoke.reject("보내지 못했어요: ${e.message}")
+                }
+            }
         } catch (e: Exception) {
-            invoke.reject("결과를 보내지 못했어요: ${e.message}")
+            invoke.reject("보내지 못했어요: ${e.message}")
+        }
+    }
+
+    private val thumbWorker = Executors.newSingleThreadExecutor()
+
+    /**
+     * 결과 화면에 보여 줄 작은 그림(JPEG, data URL). 앱이 만든 사진 폴더(scans) 안의 파일만 열어요.
+     * 큰 사진을 웹 화면에 그대로 올리면 무거워서, 줄여서 건네요.
+     */
+    @Command
+    fun thumb(invoke: Invoke) {
+        val args = invoke.parseArgs(ThumbArgs::class.java)
+        try {
+            thumbWorker.execute {
+                try {
+                    val dir = ScanJson.scansDir(activity).canonicalFile
+                    val file = File(args.path).canonicalFile
+                    if (file.parentFile != dir || !file.isFile) {
+                        invoke.reject("사진을 찾지 못했어요")
+                        return@execute
+                    }
+                    val bmp = PhotoDecoder.preview(file, args.maxSide.coerceIn(64, 1600))
+                    if (bmp == null) {
+                        invoke.reject("사진을 열지 못했어요")
+                        return@execute
+                    }
+                    val out = ByteArrayOutputStream()
+                    bmp.compress(Bitmap.CompressFormat.JPEG, 78, out)
+                    val w = bmp.width
+                    val h = bmp.height
+                    bmp.recycle()
+                    invoke.resolve(
+                        JSObject().put("data", "data:image/jpeg;base64," + Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP))
+                            .put("width", w).put("height", h),
+                    )
+                } catch (e: Throwable) {
+                    invoke.reject("사진을 열지 못했어요")
+                }
+            }
+        } catch (e: Exception) {
+            invoke.reject("사진을 열지 못했어요")
         }
     }
 

@@ -36,7 +36,11 @@ impl<R: Runtime> Boxscan<R> {
     Ok(self.0.run_mobile_plugin_async("importPhotos", ()).await?)
   }
 
-  pub async fn share(&self, req: ShareRequest) -> crate::Result<()> {
+  pub async fn share(&self, req: ShareRequest) -> crate::Result<Shared> {
     Ok(self.0.run_mobile_plugin_async("share", req).await?)
+  }
+
+  pub async fn thumb(&self, req: ThumbRequest) -> crate::Result<Thumb> {
+    Ok(self.0.run_mobile_plugin_async("thumb", req).await?)
   }
 }
