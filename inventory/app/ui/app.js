@@ -91,13 +91,17 @@ const SOURCE_TAG = { 자동: '자동으로 읽음', 사진: '사진으로 읽음
 
 function phoneCard(p, i, unit) {
   const rows = [];
-  // 모델 코드(갤럭시 줄 바코드 앞부분, 모델·용량·색상마다 달라요). 보내는 글에도 번호 옆에 적어요.
-  const code = unit && (unit.code || unit.model);
-  if (code) rows.push(`<div><span class="k">모델 코드</span> ${esc(code)}</div>`);
-  if (unit && unit.imeis.length) rows.push(`<div><span class="k">IMEI</span> ${unit.imeis.map(esc).join('<br>')}</div>`);
-  if (unit && unit.ean) rows.push(`<div><span class="k">상품 바코드</span> ${esc(unit.ean)}</div>`);
+  // 모델 코드: 그 번호의 바코드 앞부분(갤럭시 "SMS942EV"). 번호 바코드 자체에서 나온 것이라 확실해요. 보내는 글에도 적어요.
+  if (unit && unit.code) rows.push(`<div><span class="k">모델 코드</span> ${esc(unit.code)}</div>`);
   if (p.raw) rows.push(`<div><span class="k">읽은 바코드</span> ${esc(p.raw)}</div>`);
   if (p.original) rows.push(`<div><span class="k">원래 읽힌 번호</span> ${esc(p.original)}</div>`);
+  // IMEI·상품 바코드·모델 바코드는 "가장 가까이에서 읽힌 번호"에 붙인 것이라, 박스가 붙어 있으면 옆 박스 것일 수 있어요.
+  // 그래서 참고로만 작게 보여 주고, 보내는 글에는 적지 않아요(라벨 사진에 찍혀 있어요).
+  const near = [];
+  if (unit && unit.imeis.length) near.push(`IMEI ${unit.imeis.map(esc).join(', ')}`);
+  if (unit && unit.ean) near.push(`상품 ${esc(unit.ean)}`);
+  if (unit && unit.model) near.push(`모델 ${esc(unit.model)}`);
+  if (near.length) rows.push(`<div class="near">근처에서 같이 읽힌 바코드(참고) · ${near.join(' · ')}</div>`);
   const problems = (unit ? unit.problems : []).map((x) => `<div class="error">${esc(x)}</div>`).join('');
   // 번호가 읽힌 순간의 라벨 사진(작게, 누르면 크게). 그림은 화면이 뜬 뒤에 하나씩 불러와요.
   const shot = p.photo
@@ -191,7 +195,7 @@ async function sendNumbers() {
   const btn = $('btn-send');
   btn.disabled = true;
   try {
-    // 글: 한 줄에 한 대(번호 옆에 모델 코드·상품 바코드). 사진: 같은 사진에 여러 대가 있으면 한 번만.
+    // 글: 한 줄에 한 대(번호 옆에 그 번호 바코드의 모델 코드). 사진: 같은 사진에 여러 대가 있으면 한 번만.
     let text;
     try {
       text = await invoke('share_text', { phones, analysis: current.analysis });

@@ -98,3 +98,5 @@ details.raw-all { margin: 8px 0 4px; font-size: 13px; color: var(--muted); font-
   background: #e9edf3;
 }
 .card .shot.big { max-height: none; object-fit: contain; }
+/* 가까이에서 같이 읽힌 바코드(IMEI·상품): 옆 박스 것일 수도 있어서 참고로만 작게 */
+.card .near { margin-top: 4px; font-size: 13px; color: var(--muted); }

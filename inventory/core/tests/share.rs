@@ -64,7 +64,10 @@ fn iphone(serial: &str, y: f32) -> Vec<Read> {
     assert_eq!(a.units[0].code.as_deref(), Some("SMA175AA"));
 }
 
-#[test] fn share_text_lists_every_phone_with_what_identifies_the_model() {
+// 보내는 글에는 **그 번호의 바코드 자체에서 나온 것만** 적어요(번호, 갤럭시 모델 코드).
+// 상품 바코드·IMEI는 "가장 가까운 번호"에 붙인 짐작이라(옆 박스 것이 붙을 수 있어요) 남에게 보내는 글에는 적지 않아요.
+// 그 정보는 같이 보내는 라벨 사진에 찍혀 있어요.
+#[test] fn share_text_lists_every_phone_with_what_its_own_barcode_says() {
     let mut reads = galaxy_a17("1234567", 100.);
     reads.extend(galaxy_s947("7654321", 1500.));
     reads.extend(iphone("SQW3RT5YU8P", 2500.));
@@ -77,9 +80,9 @@ fn iphone(serial: &str, y: f32) -> Vec<Read> {
     assert_eq!(
         share_text(&phones, &analysis),
         "굳폰 재고 3대 (아이폰 1 · 갤럭시 2)\n\
-         1. 갤럭시 1234567 · SMA175AA · 상품 8806097679431\n\
+         1. 갤럭시 1234567 · SMA175AA\n\
          2. 갤럭시 7654321\n\
-         3. 아이폰 QW3RT5YU8P · 상품 0195951419190"
+         3. 아이폰 QW3RT5YU8P"
     );
 }
 
@@ -93,7 +96,7 @@ fn iphone(serial: &str, y: f32) -> Vec<Read> {
     assert_eq!(
         share_text(&phones, &analysis),
         "굳폰 재고 2대 (아이폰 1 · 갤럭시 1)\n\
-         1. 갤럭시 1234568 · SMA175AA · 상품 8806097679431 (고침, 읽힌 번호 1234567)\n\
+         1. 갤럭시 1234568 · SMA175AA (고침, 읽힌 번호 1234567)\n\
          2. 아이폰 QW3RT5YU8P (직접 넣음)"
     );
 }
@@ -122,18 +125,20 @@ fn iphone(serial: &str, y: f32) -> Vec<Read> {
     assert_eq!(analyze(&[dm(&sam("SMX1234567"), [0., 0., 90., 90.])]).units[0].code, None);
 }
 
-#[test] fn share_text_falls_back_to_the_model_barcode_when_there_is_no_code() {
-    // 수출용 갤럭시 라벨처럼 "SM-…" 모델 바코드가 따로 있고 번호 바코드에는 모델 코드가 없는 경우: 그 모델을 적어요.
+#[test] fn share_text_never_prints_barcodes_that_were_only_attached_by_guessing() {
+    // 훑기(검토에서 찾음): 박스 A의 번호(1초), 그 뒤 옮기다가 박스 B의 상품 바코드가 먼저 읽히고(2.2초), B의 번호는 4초에 읽혔어요.
+    // 시간이 가까워서 B의 상품 바코드가 A에 붙어요. 모델 바코드("SM-…")도 마찬가지예요. 글에는 둘 다 적지 않아요.
+    let t = |mut r: Read, ms: u64| { r.t_ms = Some(ms); r };
     let reads = vec![
-        lin(&sam("CT85M7654321"), [300., 500., 1000., 530.]),
-        lin("SM-S948NZKEKOO", [300., 400., 1000., 430.]),
+        t(lin(&sam("CT85M1111111"), [300., 500., 1000., 530.]), 1000),
+        t(ean("8806097679431", [300., 400., 700., 460.]), 2200),
+        t(lin("SM-S948NZKEKOO", [300., 300., 1000., 330.]), 2300),
+        t(lin(&sam("SMS942EV2222222"), [300., 500., 1000., 530.]), 4000),
     ];
-    let analysis = analyze(&reads);
-    assert_eq!(analysis.units[0].code, None);
-    assert_eq!(
-        share_text(&[listed("갤럭시", "7654321", "자동", None)], &analysis),
-        "굳폰 재고 1대 (갤럭시 1)\n1. 갤럭시 7654321 · SM-S948NZKEKOO"
-    );
+    let analysis = analyze_live(&reads);
+    assert!(analysis.units[0].ean.is_some(), "시험 전제: 옆 박스의 상품 바코드가 첫 번째 폰에 붙어요");
+    let phones = vec![listed("갤럭시", "1111111", "자동", None), listed("갤럭시", "2222222", "자동", None)];
+    assert_eq!(share_text(&phones, &analysis), "굳폰 재고 2대 (갤럭시 2)\n1. 갤럭시 1111111\n2. 갤럭시 2222222 · SMS942EV");
 }
 
 #[test] fn share_text_prefers_the_barcodes_of_the_number_itself() {
