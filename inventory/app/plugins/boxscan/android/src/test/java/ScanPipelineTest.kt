@@ -112,4 +112,37 @@ class ScanPipelineTest {
         assertEquals(1500f, shownPreviewWidth(viewW = 1812f, viewH = 2000f, aspect = 4f / 3f), 0.5f) // 폴드 안쪽 화면
         assertEquals(0f, shownPreviewWidth(0f, 0f, 4f / 3f), 0.01f)
     }
+
+    // 번호가 읽힌 순간의 라벨 사진(사장님: 사진과 일련번호를 같이 보내기). 저장할 범위(바로 선 영상 좌표)를 정해요.
+    @Test fun evidence_crop_is_the_guide_when_the_number_is_inside_it() {
+        val guide = Box(72f, 400f, 1368f, 1120f)
+        val crop = evidenceCrop(Box(300f, 700f, 900f, 730f), guide, frameW = 1440, frameH = 1920)
+        // 가이드 네모를 사방으로 10%쯤 넓혀서(라벨 위쪽 글씨까지 들어가게)
+        assertEquals(Box(0f, 328f, 1440f, 1192f), crop)
+    }
+
+    @Test fun evidence_crop_follows_the_barcode_when_it_is_outside_the_guide() {
+        val guide = Box(72f, 400f, 1368f, 1120f)
+        // 박스 여러 개를 한 화면에 비추면 네모 밖에서도 읽혀요. 같은 크기(폭 전체 × 864)를 그 바코드 가운데에 맞춰요.
+        val crop = evidenceCrop(Box(200f, 1500f, 900f, 1530f), guide, frameW = 1440, frameH = 1920)
+        assertEquals(Box(0f, 1056f, 1440f, 1920f), crop) // 가운데(1515)에 맞추면 아래로 넘쳐서 위로 당겨요
+        // 네모에 걸쳐 있기만 한 바코드도 잘리지 않게 바코드를 따라가요
+        val edge = evidenceCrop(Box(200f, 1180f, 900f, 1210f), guide, 1440, 1920)
+        assertEquals(Box(0f, 763f, 1440f, 1627f), edge)
+    }
+
+    @Test fun evidence_crop_without_a_guide_is_a_band_around_the_barcode() {
+        // 가이드가 아직 없을 때(화면이 뜨기 전): 폭 전체 × 폭의 절반 높이
+        assertEquals(Box(0f, 0f, 1440f, 720f), evidenceCrop(Box(200f, 100f, 900f, 130f), null, 1440, 1920))
+        assertEquals(Box(0f, 640f, 1440f, 1360f), evidenceCrop(Box(200f, 990f, 900f, 1010f), null, 1440, 1920))
+    }
+
+    @Test fun evidence_crop_grows_for_a_tall_barcode_and_never_leaves_the_frame() {
+        // 라벨이 옆으로 누워 있으면 줄 바코드가 세로로 길어요. 바코드가 다 들어가게 높이를 늘려요.
+        val tall = evidenceCrop(Box(700f, 300f, 740f, 1500f), null, 1440, 1920)
+        assertEquals(true, tall.t <= 300f && tall.b >= 1500f)
+        assertEquals(true, tall.t >= 0f && tall.b <= 1920f)
+        // 영상보다 큰 범위는 영상 전체로
+        assertEquals(Box(0f, 0f, 1440f, 1000f), evidenceCrop(Box(0f, 0f, 1440f, 1000f), null, 1440, 1000))
+    }
 }

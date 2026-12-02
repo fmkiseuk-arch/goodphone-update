@@ -223,6 +223,30 @@ class Luma(val w: Int, val h: Int, val px: ByteArray) {
         return Pair(cur, total)
     }
 
+    /**
+     * 시계 방향으로 [rotation]도(90·180·270) 정확히 돌려요. 카메라 영상은 눕혀서 와서, 저장할 때 바로 세워요.
+     * 자리는 [upright]가 말하는 자리와 같아요. 다른 각도는 그대로 돌려줘요.
+     */
+    fun turned(rotation: Int): Luma {
+        val out: Luma
+        when (((rotation % 360) + 360) % 360) {
+            90 -> {
+                out = Luma(h, w, ByteArray(w * h))
+                for (y in 0 until w) for (x in 0 until h) out.px[y * h + x] = px[(h - 1 - x) * w + y]
+            }
+            180 -> {
+                out = Luma(w, h, ByteArray(w * h))
+                for (i in px.indices) out.px[i] = px[px.size - 1 - i]
+            }
+            270 -> {
+                out = Luma(h, w, ByteArray(w * h))
+                for (y in 0 until w) for (x in 0 until h) out.px[y * h + x] = px[x * w + (w - 1 - y)]
+            }
+            else -> return this
+        }
+        return out
+    }
+
     /** 사각형([l],[t])~([r],[b])만 잘라요. 그림 밖은 잘라 내요. */
     fun cropped(l: Int, t: Int, r: Int, b: Int): Luma {
         val x0 = l.coerceIn(0, w)

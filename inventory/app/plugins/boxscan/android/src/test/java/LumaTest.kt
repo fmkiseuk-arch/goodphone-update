@@ -103,4 +103,31 @@ class LumaTest {
         lumaInto(argb.copyOfRange(3, 6), 3, out, 3)
         assertArrayEquals(whole.px, out)
     }
+
+    // 카메라 영상은 눕혀서 와요(세로로 든 폰: 시계 방향으로 90도 돌려야 바로 서요). 라벨 사진을 저장할 때 정확히 4분의 1바퀴씩 돌려요.
+    @Test fun quarter_turns_are_exact() {
+        // 2×3 그림        1 2
+        //                 3 4
+        //                 5 6
+        val l = luma(2, 3, 1, 2, 3, 4, 5, 6)
+        val r90 = l.turned(90) // 시계 방향 90도: 3×2 →  5 3 1 / 6 4 2
+        assertEquals(3, r90.w); assertEquals(2, r90.h)
+        assertEquals(listOf(5, 3, 1, 6, 4, 2), ints(r90))
+        assertEquals(listOf(6, 5, 4, 3, 2, 1), ints(l.turned(180)))
+        val r270 = l.turned(270) // 시계 반대 방향 90도 →  2 4 6 / 1 3 5
+        assertEquals(listOf(2, 4, 6, 1, 3, 5), ints(r270))
+        assertArrayEquals(l.px, l.turned(0).px)
+        assertArrayEquals(l.px, l.turned(90).turned(270).px)
+    }
+
+    // 돌린 그림의 자리는 ScanMath.upright()가 말하는 자리와 같아야 해요(음영을 맞는 곳에 칠하려고).
+    @Test fun quarter_turn_matches_the_upright_box_mapping() {
+        val w = 6; val h = 4
+        val l = Luma(w, h, ByteArray(w * h) { 0 }).also { it.px[1 * w + 4] = 99.toByte() } // (x=4, y=1)에 점 하나
+        for (rotation in listOf(90, 180, 270)) {
+            val t = l.turned(rotation)
+            val box = upright(Box(4f, 1f, 5f, 2f), rotation, w, h) // 그 점이 차지하는 칸
+            assertEquals("$rotation", 99, t.px[box.t.toInt() * t.w + box.l.toInt()].toInt())
+        }
+    }
 }
