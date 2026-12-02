@@ -50,3 +50,14 @@ cd inventory && cargo run -p goodphone-core --example analyze_json -- /tmp/reads
 ```
 
 2026-12-02 확인한 라벨: 아이폰 18 Pro(은색·검정), 갤럭시 A17(국내), 갤럭시 S947N(국내, 검은 바탕) — 모두 폰클 번호가 맞게 나왔어요.
+
+### 앱이 저장한 "안 읽힌 화면"을 같은 엔진(C++)으로 읽어 보기
+
+파이썬 패키지는 `downscaleFactor` 같은 옵션을 못 바꿔서, 앱과 같은 C++ 엔진을 빌드해 옵션별로 비교해요(0.0.10부터 앱이 안 읽힌 영상을 사진첩 "굳폰재고 시험"에 저장해요).
+
+```bash
+bash inventory/scripts/build-zxing-harness.sh /tmp/zxh                                        # 엔진 빌드(한 번)
+python3 -c "from PIL import Image; Image.open('frame.jpg').convert('L').save('/tmp/f.pgm')"  # 흑백 PGM으로
+/tmp/zxh/b/harness /tmp/f.pgm 1        # 지금 앱 설정(줄인 층 1/3)
+/tmp/zxh/b/harness /tmp/f.pgm 1 f2     # 앱의 두 번째 읽기(줄인 층 1/2·1/4)
+```
