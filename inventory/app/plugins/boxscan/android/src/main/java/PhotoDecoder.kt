@@ -11,7 +11,7 @@ import kotlin.math.max
 data class PhotoResult(val width: Int, val height: Int, val reads: List<RawRead>, val decodeMs: Long, val passes: List<Int>)
 
 /**
- * 사진 한 장에서 바코드를 모두 찾아요(찍는 화면의 [한꺼번에]와 예전 한 장 찍기가 같이 써요).
+ * 사진 한 장에서 바코드를 모두 찾아요(찍는 화면의 [사진으로 읽기]와 예전 한 장 찍기가 같이 써요).
  * 1) 원래 화질에 가깝게(긴 변 4096px 안쪽) 2) 절반 크기로 한 번 더 — 흐리거나 아주 큰 바코드는 작게 볼 때 더 잘 읽혀요.
  */
 object PhotoDecoder {

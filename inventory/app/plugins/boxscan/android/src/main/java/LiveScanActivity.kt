@@ -1,5 +1,6 @@
 package kr.goodphone.boxscan
 
+import android.annotation.SuppressLint
 import android.content.Context
 import android.content.Intent
 import android.content.res.ColorStateList
@@ -16,7 +17,9 @@ import android.os.Vibrator
 import android.text.InputType
 import android.util.Size
 import android.view.Gravity
+import android.view.MotionEvent
 import android.view.OrientationEventListener
+import android.view.ScaleGestureDetector
 import android.view.View
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
@@ -30,12 +33,15 @@ import android.widget.TextView
 import androidx.activity.OnBackPressedCallback
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
+import androidx.camera.core.Camera
 import androidx.camera.core.CameraSelector
+import androidx.camera.core.FocusMeteringAction
 import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.ImageCapture
 import androidx.camera.core.ImageCaptureException
 import androidx.camera.core.ImageProxy
 import androidx.camera.core.Preview
+import androidx.camera.core.resolutionselector.AspectRatioStrategy
 import androidx.camera.core.resolutionselector.ResolutionSelector
 import androidx.camera.core.resolutionselector.ResolutionStrategy
 import androidx.camera.lifecycle.ProcessCameraProvider
@@ -52,12 +58,13 @@ import java.util.concurrent.Executors
  * - 카메라는 화면 전체, 아래 작은 칸에 **방금 읽은 번호**, **몇 대**, 목록.
  * - 라벨에 비추면 폰클 번호를 자동으로 읽고 '삑'. 새 폰을 넣으면 1초 동안 다른 번호는 안 넣어요(맞는지 볼 시간).
  *   맞으면 다음 박스를 비추고, 틀리면 [고치기]·[지우기], 목록에 없으면 [+ 직접 넣기].
- * - 박스가 쌓여 있으면 [한꺼번에]: 고화질 사진 한 장에서 모두 찾아 같은 목록에 넣어요.
+ * - 박스가 쌓여 있으면 [사진으로 읽기]: 고화질 사진 한 장에서 모두 찾아 같은 목록에 넣어요.
  * - [완료]나 뒤로 가기: 목록과 읽은 바코드를 모두 돌려줘요(잃지 않게).
  */
 class LiveScanActivity : AppCompatActivity() {
     companion object {
         const val CONFIRM_PAUSE_MS = 1000L
+        const val DEFAULT_ZOOM = 2f
         private const val INK = 0xFF17202E.toInt()
         private const val MUTED = 0xFF5B6577.toInt()
         private const val PRIMARY = 0xFF105ED6.toInt()
@@ -77,6 +84,10 @@ class LiveScanActivity : AppCompatActivity() {
     private var finished = false
     private var reader: BarcodeReader? = null
     private var capture: ImageCapture? = null
+    private var camera: Camera? = null
+    @Volatile private var lastDiag = 0L
+    private lateinit var diag: TextView
+    private lateinit var zoomButton: Button
 
     private lateinit var hint: TextView
     private lateinit var latestNumber: TextView
@@ -86,7 +97,7 @@ class LiveScanActivity : AppCompatActivity() {
     private lateinit var listBox: LinearLayout
     private lateinit var shoot: Button
 
-    // 화면은 세로로 고정이라, 폰을 눕혀 [한꺼번에]를 찍으면 사진 방향을 따로 알려 줘야 해요.
+    // 화면은 세로로 고정이라, 폰을 눕혀 [사진으로 읽기]를 찍으면 사진 방향을 따로 알려 줘야 해요.
     private val orientation by lazy {
         object : OrientationEventListener(this) {
             override fun onOrientationChanged(degrees: Int) {
@@ -120,8 +131,8 @@ class LiveScanActivity : AppCompatActivity() {
         // 손을 안 대고 비추니 화면이 꺼지지 않게 해요.
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         reader = try {
-            // 프레임이 계속 들어와서 빠르게(tryHarder 끔). 돌아간 라벨·검은 바탕 라벨은 읽어요.
-            ScanJson.reader(harder = false)
+            // 꼼꼼히 읽어요(tryHarder). 아이폰 라벨 바코드는 가늘고 촘촘해서, 빠르게만 보면 놓쳐요(0.0.5 사장님 시험).
+            ScanJson.reader(harder = true)
         } catch (e: Throwable) {
             finished = true
             setResult(RESULT_OK, Intent().putExtra(ScanJson.EXTRA_ERROR, "바코드 읽는 기능을 시작하지 못했어요: ${e.message}"))
@@ -131,10 +142,23 @@ class LiveScanActivity : AppCompatActivity() {
         beep = try { ToneGenerator(AudioManager.STREAM_NOTIFICATION, 80) } catch (_: RuntimeException) { null }
 
         val preview = PreviewView(this)
-        hint = label("박스 라벨에 비추면 자동으로 읽어요. 쌓여 있으면 [한꺼번에]", 15f, Color.WHITE).apply {
-            setPadding(dp(16), dp(12), dp(16), dp(12))
-            setBackgroundColor(Color.argb(150, 0, 0, 0))
+        hint = label("라벨에 비추면 자동으로 읽어요. 화면을 누르면 초점, 두 손가락으로 확대. 안 읽히면 [사진으로 읽기]", 15f, Color.WHITE).apply {
+            setPadding(dp(16), dp(12), dp(16), dp(4))
         }
+        diag = label("", 12f, Color.argb(200, 255, 255, 255)).apply { setPadding(dp(16), 0, dp(16), dp(10)) }
+        zoomButton = button("×2") { toggleZoom() }
+        val top = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(Color.argb(150, 0, 0, 0))
+            addView(hint)
+            addView(LinearLayout(this@LiveScanActivity).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                addView(diag, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+                addView(zoomButton)
+            })
+        }
+        setUpTouch(preview)
 
         latestNumber = label("아직 없어요", 26f, INK, bold = true).apply { setPadding(dp(4), dp(2), dp(4), dp(2)) }
         latestHow = label("라벨에 비추면 여기에 번호가 나와요", 13f, MUTED)
@@ -145,7 +169,7 @@ class LiveScanActivity : AppCompatActivity() {
             addView(button("지우기") { if (phones.size > 0) confirmDelete(phones.size - 1) })
         }
         summary = label("0대", 18f, INK, bold = true)
-        shoot = button("한꺼번에") { takeSnapshot() }
+        shoot = button("사진으로 읽기") { takeSnapshot() }
         val summaryRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -175,7 +199,7 @@ class LiveScanActivity : AppCompatActivity() {
         val root = FrameLayout(this).apply {
             setBackgroundColor(Color.BLACK)
             addView(preview, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
-            addView(hint, FrameLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT, Gravity.TOP))
+            addView(top, FrameLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT, Gravity.TOP))
             addView(panel, FrameLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT, Gravity.BOTTOM))
         }
         padForSystemBars(root)
@@ -193,12 +217,19 @@ class LiveScanActivity : AppCompatActivity() {
         future.addListener({
             try {
                 val provider = future.get()
-                val pv = Preview.Builder().build().also { it.surfaceProvider = preview.surfaceProvider }
+                // 화면·분석·사진을 모두 4:3으로 맞춰서, 보이는 것과 읽는 것이 같게 해요.
+                val fourThree = AspectRatioStrategy.RATIO_4_3_FALLBACK_AUTO_STRATEGY
+                val pv = Preview.Builder()
+                    .setResolutionSelector(ResolutionSelector.Builder().setAspectRatioStrategy(fourThree).build())
+                    .build().also { it.surfaceProvider = preview.surfaceProvider }
+                // 분석 영상은 4:3 1600×1200 근처. 세로로 들면 가로(바코드 방향)로 1200픽셀이에요(16:9 1080보다 많아요).
                 val analysis = ImageAnalysis.Builder()
                     .setResolutionSelector(
-                        ResolutionSelector.Builder().setResolutionStrategy(
-                            ResolutionStrategy(Size(1920, 1080), ResolutionStrategy.FALLBACK_RULE_CLOSEST_HIGHER_THEN_LOWER),
-                        ).build(),
+                        ResolutionSelector.Builder()
+                            .setAspectRatioStrategy(fourThree)
+                            .setResolutionStrategy(
+                                ResolutionStrategy(Size(1600, 1200), ResolutionStrategy.FALLBACK_RULE_CLOSEST_HIGHER_THEN_LOWER),
+                            ).build(),
                     )
                     .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
                     .build()
@@ -206,24 +237,66 @@ class LiveScanActivity : AppCompatActivity() {
                 val ic = ImageCapture.Builder()
                     .setCaptureMode(ImageCapture.CAPTURE_MODE_MAXIMIZE_QUALITY)
                     .setResolutionSelector(
-                        ResolutionSelector.Builder().setResolutionStrategy(ResolutionStrategy.HIGHEST_AVAILABLE_STRATEGY).build(),
+                        ResolutionSelector.Builder()
+                            .setAspectRatioStrategy(fourThree)
+                            .setResolutionStrategy(ResolutionStrategy.HIGHEST_AVAILABLE_STRATEGY).build(),
                     )
                     .build()
                 provider.unbindAll()
-                try {
-                    provider.bindToLifecycle(this, CameraSelector.DEFAULT_BACK_CAMERA, pv, analysis, ic)
-                    capture = ic
+                camera = try {
+                    provider.bindToLifecycle(this, CameraSelector.DEFAULT_BACK_CAMERA, pv, analysis, ic).also { capture = ic }
                 } catch (e: Exception) {
-                    // 오래된 폰은 세 가지를 같이 못 켤 수 있어요. 그러면 [한꺼번에] 없이 비추기만 해요.
+                    // 오래된 폰은 세 가지를 같이 못 켤 수 있어요. 그러면 [사진으로 읽기] 없이 비추기만 해요.
                     provider.unbindAll()
-                    provider.bindToLifecycle(this, CameraSelector.DEFAULT_BACK_CAMERA, pv, analysis)
                     shoot.visibility = View.GONE
+                    provider.bindToLifecycle(this, CameraSelector.DEFAULT_BACK_CAMERA, pv, analysis)
                 }
+                camera?.cameraInfo?.zoomState?.observe(this) { zoomButton.text = "×${"%.1f".format(it.zoomRatio)}" }
+                // 처음부터 2배로: 아이폰 라벨의 가는 바코드에 픽셀이 두 배로 들어가요(실험: 약 300픽셀 폭이 있어야 읽혀요).
+                setZoom(DEFAULT_ZOOM)
             } catch (e: Exception) {
                 setResult(RESULT_OK, Intent().putExtra(ScanJson.EXTRA_ERROR, "카메라를 열지 못했어요: ${e.message}"))
                 finish()
             }
         }, ContextCompat.getMainExecutor(this))
+    }
+
+    private fun currentZoom(): Float = camera?.cameraInfo?.zoomState?.value?.zoomRatio ?: 1f
+
+    /** 확대 배율을 바꿔요. 폰이 못 하는 배율이면 할 수 있는 만큼만. */
+    private fun setZoom(ratio: Float) {
+        val cam = camera ?: return
+        val state = cam.cameraInfo.zoomState.value
+        val z = if (state != null) ratio.coerceIn(state.minZoomRatio, state.maxZoomRatio) else ratio.coerceAtLeast(1f)
+        cam.cameraControl.setZoomRatio(z)
+    }
+
+    /** [×2]·[×1] 버튼: 1배 ↔ 2배. 박스가 쌓여 있어 넓게 찍을 때는 1배로. */
+    private fun toggleZoom() = setZoom(if (currentZoom() >= 1.5f) 1f else DEFAULT_ZOOM)
+
+    /** 화면을 누르면 그 자리에 초점, 두 손가락으로 벌리고 오므리면 확대·축소. */
+    @SuppressLint("ClickableViewAccessibility")
+    private fun setUpTouch(preview: PreviewView) {
+        val pinch = ScaleGestureDetector(this, object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
+            override fun onScale(detector: ScaleGestureDetector): Boolean {
+                setZoom(currentZoom() * detector.scaleFactor)
+                return true
+            }
+        })
+        preview.setOnTouchListener { _, e ->
+            pinch.onTouchEvent(e)
+            if (e.action == MotionEvent.ACTION_UP && !pinch.isInProgress && e.pointerCount == 1) {
+                val point = preview.meteringPointFactory.createPoint(e.x, e.y)
+                camera?.cameraControl?.startFocusAndMetering(FocusMeteringAction.Builder(point).build())
+            }
+            true
+        }
+    }
+
+    /** 시험용 한 줄: 분석 영상 크기, 한 장 읽는 시간, 확대 배율. */
+    private fun showDiag(size: String, readMs: Long) {
+        if (finished || isDestroyed) return
+        diag.text = "영상 $size · 한 장 읽기 ${readMs}ms · 확대 ×${"%.1f".format(currentZoom())}"
     }
 
     /** 카메라 프레임 하나(작업 스레드): 바코드를 읽어 화면 스레드로 넘겨요. */
@@ -232,7 +305,15 @@ class LiveScanActivity : AppCompatActivity() {
             val reader = reader ?: return
             if (finished) return
             val now = SystemClock.elapsedRealtime() - started
+            val t0 = SystemClock.elapsedRealtime()
             val found = reader.read(proxy).mapNotNull { ScanJson.toRead(it, now) }
+            val readMs = SystemClock.elapsedRealtime() - t0
+            // 시험용: 분석 영상 크기와 한 장 읽는 시간을 화면 위에 작게 보여 줘요(1초에 한 번).
+            if (t0 - lastDiag > 1000) {
+                lastDiag = t0
+                val size = "${proxy.width}×${proxy.height}"
+                runOnUiThread { showDiag(size, readMs) }
+            }
             if (found.isNotEmpty()) runOnUiThread { onFrame(found) }
         } catch (e: Exception) {
             // 프레임 하나를 못 읽어도 다음 프레임을 봐요.
@@ -357,7 +438,7 @@ class LiveScanActivity : AppCompatActivity() {
             .show()
     }
 
-    /** [한꺼번에]: 고화질 사진 한 장에서 번호를 모두 찾아 같은 목록에 넣어요. */
+    /** [사진으로 읽기]: 고화질 사진 한 장에서 번호를 모두 찾아 같은 목록에 넣어요. */
     private fun takeSnapshot() {
         val ic = capture ?: return
         shoot.isEnabled = false
