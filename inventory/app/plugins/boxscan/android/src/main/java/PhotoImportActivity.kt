@@ -48,6 +48,10 @@ class PhotoImportActivity : AppCompatActivity() {
         private const val PRIMARY = 0xFF105ED6.toInt()
         private const val WARN = 0xFFB3261E.toInt()
         private const val PAGE = 0xFFF4F6FA.toInt()
+
+        /** 사진 한 장을 읽는 일. 시험에서는 바코드 엔진(폰에서만 돌아요) 대신 가짜를 끼워요. */
+        @JvmStatic
+        internal var decoder: (File) -> PhotoResult = { PhotoDecoder.decode(it) }
     }
 
     /** 사진 한 장을 읽은 것(작업 스레드에서 만들어 화면 스레드로 넘겨요). [marked] = 읽힌 박스를 칠한 사본(번호를 읽었을 때만). */
@@ -190,7 +194,7 @@ class PhotoImportActivity : AppCompatActivity() {
         val got = file.inputStream().use { it.read(head) }
         val named = File(file.parentFile, "${file.nameWithoutExtension}.${imageExtension(head.copyOf(got.coerceAtLeast(0)))}")
         val saved = if (file.renameTo(named)) named else file
-        val result = PhotoDecoder.decode(saved)
+        val result = decoder(saved)
         // 번호를 읽었으면, 읽힌 박스를 칠한 사본을 남겨요(사장님: 사진과 일련번호를 같이 보내기)
         val marked = if (hasPhoneNumber(result.reads)) {
             File(saved.parentFile, "marked-${saved.nameWithoutExtension}.jpg").takeIf { EvidenceMaker.savePhotoCopy(saved, result.reads, result.width, null, it) }

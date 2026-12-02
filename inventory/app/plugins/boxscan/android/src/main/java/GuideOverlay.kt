@@ -64,6 +64,10 @@ class GuideOverlay(context: Context) : View(context) {
     /** 찍은 사진을 보여 주는 중인지. */
     val isFrozen: Boolean get() = frozen != null
 
+    /** 지금 네모 아래에 보이는 안내 글과, 놓인 가이드 네모(화면 흐름 시험에서 확인하려고). */
+    internal val statusText: String get() = status
+    internal val shownGuide: Box? get() = guide
+
     /** 가이드 네모와, 실제로 보이는 미리보기 폭([shownWidth]: 찍은 사진도 이 폭에 맞춰 그려요). */
     fun setGuide(box: Box?, shownWidth: Float) {
         guide = box

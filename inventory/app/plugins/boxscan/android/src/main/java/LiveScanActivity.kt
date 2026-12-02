@@ -58,7 +58,6 @@ import androidx.core.content.ContextCompat
 import androidx.core.widget.TextViewCompat
 import org.json.JSONArray
 import org.json.JSONObject
-import zxingcpp.BarcodeReader
 import java.io.File
 import java.util.concurrent.Executors
 import java.util.concurrent.RejectedExecutionException
@@ -93,6 +92,9 @@ class LiveScanActivity : AppCompatActivity() {
         /** [사진으로 읽기] 뒤에 찍힌 사진(읽힌 박스에 음영)을 보여 주는 시간. 화면을 누르면 바로 닫혀요. */
         private const val FREEZE_MS = 6000L
 
+        /** [직접 넣기]를 누른 뒤 이 시간 안에 온 영상만 그 번호의 사진으로 써요. */
+        private const val MANUAL_GRAB_MS = 1500L
+
         /** 사진을 찍고 읽는 동안의 안내는 끝날 때까지 둬요(끝나면 결과 안내로 바뀌어요). */
         private const val WORKING_MS = 10 * 60_000L
         private const val INK = 0xFF17202E.toInt()
@@ -103,11 +105,19 @@ class LiveScanActivity : AppCompatActivity() {
         private const val SEEN_TEXT = "바코드가 보여요. 번호를 읽는 중… 가만히 들고 계세요"
         private const val CLOSER_TEXT = "번호 바코드가 안 읽혀요. 더 가까이 대거나 [3×]를 눌러 보세요"
 
+        /** 바코드 엔진을 만드는 일. 시험에서는 가짜 엔진을 끼워요(진짜는 폰에서만 돌아요). */
+        @JvmStatic
+        internal var engineFactory: () -> ScanEngine = { ZxingEngine() }
+
+        /** 카메라를 켤지. 시험에서는 꺼요(카메라 없이 화면 흐름만 확인해요). */
+        @JvmStatic
+        internal var useCamera = true
+
         // 작업 스레드가 알려 주는 한 프레임의 상태
         private const val NOTHING = 0
         private const val SEEN = 1
         private const val STUCK = 2
-        private const val NUMBER = 3
+        internal const val NUMBER = 3
     }
 
     private val worker = Executors.newSingleThreadExecutor()
@@ -120,7 +130,7 @@ class LiveScanActivity : AppCompatActivity() {
     private val phones = PhoneList()
     private val started = SystemClock.elapsedRealtime()
     private val savedFrames = AtomicInteger(0)
-    private val evidence = EvidenceBook() // 번호 → 그 번호가 읽힌 순간의 라벨 사진
+    internal val evidence = EvidenceBook() // 번호 → 그 번호가 읽힌 순간의 라벨 사진
 
     // 화면 스레드가 바꾸고 작업 스레드가 읽는 것
     @Volatile private var pauseUntil = 0L
@@ -130,6 +140,7 @@ class LiveScanActivity : AppCompatActivity() {
     @Volatile private var viewWidth = 0f
     @Volatile private var saveRequested = false
     @Volatile private var grabManual = false // [직접 넣기]를 누른 순간의 화면을 잡아 달라는 표시
+    @Volatile private var grabManualAt = 0L // 그 표시를 한 때
 
     // 작업 스레드에서만 쓰는 것
     private var hardNextAt = 0L
@@ -140,8 +151,7 @@ class LiveScanActivity : AppCompatActivity() {
 
     private var pauseCount = 0
     private var beep: ToneGenerator? = null
-    private var reader: BarcodeReader? = null
-    private var lumaReader: LumaReader? = null
+    private var engine: ScanEngine? = null
     private var provider: ProcessCameraProvider? = null
     private var analysisCase: ImageAnalysis? = null
     private var capture: ImageCapture? = null // [사진으로 읽기] 하는 동안만 있어요
@@ -226,9 +236,8 @@ class LiveScanActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
         // 손을 안 대고 비추니 화면이 꺼지지 않게 해요.
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        reader = try {
-            // 꼼꼼히 읽어요(tryHarder). 아이폰 라벨 바코드는 가늘고 촘촘해서, 빠르게만 보면 놓쳐요.
-            ScanJson.reader(harder = true).also { lumaReader = LumaReader(it) }
+        engine = try {
+            engineFactory()
         } catch (e: Throwable) {
             finished = true
             setResult(RESULT_OK, Intent().putExtra(ScanJson.EXTRA_ERROR, "바코드 읽는 기능을 시작하지 못했어요: ${e.message}"))
@@ -330,7 +339,7 @@ class LiveScanActivity : AppCompatActivity() {
         markZoom()
         render()
         photoWorker.execute { ScanJson.pruneScans(this) }
-        startCamera(preview)
+        if (useCamera) startCamera(preview)
     }
 
     /** 가이드 네모를 카메라가 보이는 자리(위 줄 아래 ~ 미리보기 끝이나 아래 칸 위)에 놓아요. */
@@ -489,7 +498,7 @@ class LiveScanActivity : AppCompatActivity() {
     /** 카메라 프레임 하나(작업 스레드): 바코드를 읽어 화면 스레드로 넘겨요. */
     private fun analyze(proxy: ImageProxy) {
         try {
-            val reader = reader ?: return
+            val engine = engine ?: return
             if (finished) return
             val now = SystemClock.elapsedRealtime() - started
             val t0 = SystemClock.elapsedRealtime()
@@ -501,7 +510,7 @@ class LiveScanActivity : AppCompatActivity() {
             val uprightH = if (sideways) w else h
 
             // ① 영상 전체를 빠르게(읽은 자리는 바로 선 영상 좌표로 나와요)
-            var found = reader.read(proxy).mapNotNull { ScanJson.toRead(it, now) }
+            var found = engine.read(proxy, now)
             var sawNumber = hasPhoneNumber(found)
             val fastMs = SystemClock.elapsedRealtime() - t0
 
@@ -516,8 +525,7 @@ class LiveScanActivity : AppCompatActivity() {
                     val t = floor(crop.t).toInt().coerceIn(0, h)
                     val cw = ceil(crop.r).toInt().coerceIn(0, w) - l
                     val ch = ceil(crop.b).toInt().coerceIn(0, h) - t
-                    val engine = lumaReader
-                    if (cw >= 64 && ch >= 64 && engine != null) {
+                    if (cw >= 64 && ch >= 64) {
                         val plane = proxy.planes[0]
                         val luma = packRegion(plane.buffer, plane.rowStride, l, t, cw, ch)
                         if (luma.contrast() >= MIN_CONTRAST) {
@@ -545,16 +553,25 @@ class LiveScanActivity : AppCompatActivity() {
 
             // 번호가 처음 읽힌 순간의 라벨 사진(사장님: 사진과 일련번호를 같이 보내기). 번호마다 한 번만 남겨요.
             val fresh = if (sawNumber) found.mapNotNull { phoneNumberOf(it.raw, it.format)?.second }.distinct().filter { evidence.claim(it) } else emptyList()
-            val manualGrab = grabManual
+            var manualGrab = grabManual
+            if (manualGrab) {
+                grabManual = false
+                // 누른 지 한참 뒤에 온 영상(사진을 찍느라 영상이 멈춰 있던 경우)은 그 라벨이 아닐 수 있어서 쓰지 않아요
+                if (t0 - grabManualAt > MANUAL_GRAB_MS) manualGrab = false
+            }
             if (fresh.isNotEmpty() || manualGrab) {
-                if (manualGrab) grabManual = false
-                val guideFrame = if (guide != null && vw > 0f) {
-                    val gk = uprightW / vw
-                    Box(guide.l * gk, guide.t * gk, guide.r * gk, guide.b * gk)
-                } else {
-                    null
+                try {
+                    val guideFrame = if (guide != null && vw > 0f) {
+                        val gk = uprightW / vw
+                        Box(guide.l * gk, guide.t * gk, guide.r * gk, guide.b * gk)
+                    } else {
+                        null
+                    }
+                    grabEvidence(proxy, fresh, manualGrab, found, guideFrame, rot, uprightW, uprightH)
+                } catch (e: Throwable) {
+                    // 사진을 못 남겨도 읽은 번호는 그대로 화면에 알려요. 다음에 읽힐 때 다시 해 봐요.
+                    fresh.forEach { evidence.release(it) }
                 }
-                grabEvidence(proxy, fresh, manualGrab, found, guideFrame, rot, uprightW, uprightH)
             }
 
             // 라벨의 다른 바코드는 보이는데 폰 번호가 안 나오면 "더 가까이"
@@ -769,7 +786,7 @@ class LiveScanActivity : AppCompatActivity() {
     }
 
     /** 화면 스레드: 읽은 바코드를 기록하고, 새 폰 번호면 목록에 넣고 '삑'. */
-    private fun onFrame(found: List<RawRead>, k: Float, state: Int) {
+    internal fun onFrame(found: List<RawRead>, k: Float, state: Int) {
         // [완료]를 누른 뒤 늦게 온 결과는 버려요(닫힌 화면에서 소리를 내다 앱이 꺼지지 않게).
         if (finished || isDestroyed) return
         uiState = state
@@ -936,6 +953,7 @@ class LiveScanActivity : AppCompatActivity() {
         // 누른 순간의 화면(네모 안)을 잡아 둬요. 번호를 넣으면 그 번호의 사진으로 저장하고, 취소하면 버려요.
         dropManualShot()
         manualOpen = true
+        grabManualAt = SystemClock.elapsedRealtime()
         grabManual = true
         askNumber("폰클 번호 직접 넣기", "", onClose = { dropManualShot() }) { text ->
             phones.addManual(text).also { error -> if (error == null) phones.items.lastOrNull()?.let { saveManualShot(it) } }
