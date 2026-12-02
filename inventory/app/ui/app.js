@@ -460,6 +460,9 @@ const RECOVER_WAIT_MS = 4000;
 // 답이 안 오는 폰에서 돌아올 때마다 버튼이 몇 초씩 잠기면 안 되니까요.
 const RECOVER_TRIES = 3;
 let unanswered = 0;
+// 지금까지 물은 횟수. 가장 나중에 물은 것의 답만 "더 없다"고 정할 수 있어요:
+// 옛 물음의 답이 뒤늦게 와서 "더 없음"으로 바꿔 버리면, 그 사이에 알게 된 "더 있을 수 있음"이 지워져요.
+let asks = 0;
 
 function missed() {
   unanswered += 1;
@@ -469,6 +472,7 @@ function missed() {
 async function recover() {
   if (busy) return;
   recheck = false;
+  const asked = ++asks;
   setBusy(true);
   let mine = true; // 이 확인이 잠금을 쥐고 있는지
   // 답이 끝내 안 와도 앱은 쓸 수 있게, 기다리는 것은 여기까지만 해요. (답이 온 뒤 되살리는 동안에는 풀지 않아요.)
@@ -483,7 +487,10 @@ async function recover() {
       pending = await invoke('plugin:boxscan|pending_result');
     } catch (e) {
       if (mine) missed(); // 기다리다 그만둔 뒤에 온 오류는 이미 셌어요
-      showError(`앞에서 찍던 목록이 남아 있는지 확인하지 못했어요. 찍던 목록이 있었다면 앱을 완전히 껐다가 다시 켜 주세요. (${e})`);
+      // 다시 물어볼 수 있는 동안에는 앱을 끄라고 하지 않아요: 완전히 끄면 파일에 못 적고 앱이 들고 있던 목록(저장 공간이 꽉 찬 폰)이 사라져요.
+      showError(unanswered < RECOVER_TRIES
+        ? `앞에서 찍던 목록이 남아 있는지 확인하지 못했어요. 다음에 [처음으로]를 누를 때 다시 확인해요. (${e})`
+        : `앞에서 찍던 목록이 남아 있는지 확인하지 못했어요. 찍던 목록이 있었다면 앱을 완전히 껐다가 다시 켜 주세요. (${e})`);
       return;
     } finally {
       clearTimeout(timer);
@@ -493,25 +500,29 @@ async function recover() {
     const live = fresh(pending && pending.live);
     const imported = live ? null : fresh(pending && pending.import);
     const more = !!(live || imported);
+    // 하나를 보여 줬으면(보여 줄 것이 있으면) 더 있을 수 있어요. 옛 물음의 늦은 답은 "더 있을 수 있음"으로 올리기만 하고 내리지는 못해요.
+    const settle = () => {
+      recheck = asked === asks ? more : recheck || more;
+    };
+    // 폰에 남아 있지만 읽지 못한 결과가 있으면 알려 줘요(지우지는 않았어요). 답이 늦게 와서 화면을 바꾸지 않을 때에도 알림은 남겨요:
+    // 폰은 깨진 파일을 한 번만 세고 옆으로 치워서, 지금 알리지 않으면 다시 물어도 나오지 않아요. (알림은 첫 화면에 있어요.)
+    if (pending && pending.unreadable) {
+      showError(`폰에 남아 있는 앞의 결과 ${pending.unreadable}개를 읽지 못했어요. 파일이 깨졌거나, 앱을 새 판으로 바꾼 직후라면 예전 판에서 찍은 것이라 그럴 수 있어요.`);
+    }
     if (!mine) {
       // 답이 너무 늦게 왔어요. 그 사이에 다른 것을 시작했거나 결과를 보고 있으면 화면을 바꾸지 않아요.
       // 지우지 않았으니 잃지는 않아요: [처음으로]를 누를 때 다시 확인해요.
       if (busy || !$('result').hidden) {
-        recheck = more;
+        settle();
         return;
       }
       mine = true;
       setBusy(true);
     }
-    // 폰에 남아 있지만 읽지 못한 결과가 있으면 알려 줘요(지우지는 않았어요)
-    if (pending && pending.unreadable) {
-      showError(`폰에 남아 있는 앞의 결과 ${pending.unreadable}개를 읽지 못했어요. 파일이 깨졌거나, 앱을 새 판으로 바꾼 직후라면 예전 판에서 찍은 것이라 그럴 수 있어요.`);
-    }
     try {
       if (live) await openLiveResult(live, pendingNotice(live));
       else if (imported) await openImportResult(imported, IMPORT_PENDING_NOTICE);
-      // 하나를 보여 줬으면 더 있을 수 있어요
-      recheck = more;
+      settle();
     } catch (e) {
       showError(`앞에서 찍은 결과를 화면에 띄우지 못했어요. 결과는 폰에 남아 있어요. (${e})`);
     }
