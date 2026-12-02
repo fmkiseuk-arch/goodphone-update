@@ -57,6 +57,10 @@ android {
     buildFeatures {
         buildConfig = true
     }
+    // 네이티브 라이브러리를 APK 안에서 압축해요(시험 APK를 10MB 아래로 보내려고). 설치할 때 풀려요.
+    packaging {
+        jniLibs.useLegacyPackaging = true
+    }
 }
 
 kotlin {
