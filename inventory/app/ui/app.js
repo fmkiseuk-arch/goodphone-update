@@ -38,32 +38,101 @@ function deviceLine(device) {
   return `이 폰: ${device.model} · 안드로이드 SDK ${device.sdk}`;
 }
 
+// 찍기·사진 읽기를 하는 중인지(그동안에는 늦게 온 '못 받은 결과'로 화면을 바꾸지 않아요)
+let busy = false;
+
+/**
+ * 결과를 화면에 띄웠다고 알려요. 그제야 폰에 남아 있던 결과 파일이 지워져요.
+ * 띄우기 전에 알리면 안 돼요: 그 사이에 화면이 사라지면 목록을 잃어요. (알리지 못해도 잃는 것은 없어요. 다음에 앱을 켤 때 한 번 더 보여요.)
+ */
+function ack(token) {
+  if (token) invoke('plugin:boxscan|ack_result', { token }).catch(() => {});
+}
+
 /** 찍는 화면의 결과를 결과 화면에 띄워요. [notice] = 맨 위에 보여 줄 알림(목록을 되살린 경우). */
 async function openLiveResult(scan, notice) {
   $('device').textContent = deviceLine(scan.device);
   // 공용 규칙(러스트)으로도 한 번 더 읽어서, 폰마다 IMEI를 붙이고 놓친 번호가 없는지 봐요.
-  const analysis = await invoke('analyze_live', { reads: scan.reads || [] });
+  let analysis;
+  let extra = '';
+  try {
+    analysis = await invoke('analyze_live', { reads: scan.reads || [] });
+  } catch (e) {
+    // 이 분석을 못 해도 번호 목록은 보여 줘요(목록을 잃는 것보다 나아요)
+    analysis = { units: [], not_phone: [] };
+    extra = '모델 코드를 붙이는 분석을 하지 못했어요. 번호 목록은 그대로예요.';
+  }
   current = { scan, analysis };
-  showResult(notice);
+  showResult([notice, extra].filter(Boolean).join(' '));
+  ack(scan.ack);
 }
 
-// 찍는 화면이 [완료] 없이 닫혔을 때(찍다가 홈으로 나갔다가 앱 아이콘으로 돌아오면 안드로이드가 닫아요) 되살린 목록의 알림
-const DRAFT_NOTICE = '찍는 화면이 닫혀서, 그때까지 찍은 목록을 가져왔어요. 사라진 것은 없어요. 이어서 찍으려면 [처음으로] → [찍기 시작]을 누르세요(새 목록으로 시작해요).';
-// 앱이 켜질 때, 첫 화면이 받지 못했던 결과를 되살린 경우의 알림
-const PENDING_NOTICE = '앞에서 찍은 목록이 화면에 전해지지 못해서 다시 불러왔어요. 사라진 것은 없어요.';
+// 되살린 목록의 알림. "사라진 것은 없어요"라고 단정하지 않아요: 몇 대인지 알려 주고 직접 확인하게 해요.
+// 임시 목록은 목록이 바뀔 때마다(1~2초 안에) 그리고 찍는 화면을 떠나는 순간에 적어 둔 거예요.
+const CONTINUE_HINT = '이어서 찍으려면 [처음으로] → [찍기 시작]을 누르세요(새 목록으로 시작해요).';
+
+/** 찍는 화면이 [완료] 없이 닫혔을 때(찍다가 홈으로 나갔다가 앱 아이콘으로 돌아오면 안드로이드가 닫아요) */
+function closedNotice(scan) {
+  const n = (scan.phones || []).length;
+  return `찍는 화면이 닫혀서, 그때까지 찍은 목록 ${n}대를 가져왔어요. 마지막에 찍은 폰까지 들어 있는지 확인해 주세요. ${CONTINUE_HINT}`;
+}
+
+/** 앱이 켜질 때, 결과 화면이 받지 못했던 목록을 되살린 경우 */
+function pendingNotice(scan) {
+  const n = (scan.phones || []).length;
+  return scan.draft
+    ? `앞에서 찍다가 앱이 닫혔어요. 그때까지 적어 둔 목록 ${n}대를 불러왔어요. 마지막에 찍은 폰이 빠졌을 수 있으니 확인해 주세요. ${CONTINUE_HINT}`
+    : `앞에서 찍은 목록 ${n}대가 화면에 전해지지 못해서 다시 불러왔어요.`;
+}
+
+const IMPORT_PENDING_NOTICE = '앞에서 사진에서 읽은 결과가 화면에 전해지지 못해서 다시 불러왔어요.';
 
 async function start() {
   showError('');
   const btn = $('btn-live');
   btn.disabled = true; // 두 번 눌러서 찍는 화면이 두 번 열리지 않게
+  busy = true;
   try {
     const scan = await invoke('plugin:boxscan|scan_live');
-    await openLiveResult(scan, scan.draft ? DRAFT_NOTICE : '');
+    await openLiveResult(scan, scan.draft ? closedNotice(scan) : '');
   } catch (e) {
     showError(String(e));
   } finally {
+    busy = false;
     btn.disabled = false;
   }
+}
+
+/** 사진 파일에서 읽은 결과를 결과 화면에 띄워요. 고른 사진이 없으면 첫 화면 그대로예요. */
+async function openImportResult(res, notice = '') {
+  const all = res.photos || [];
+  if (!all.length) {
+    ack(res.ack); // 고르지 않고 닫았어요(보여 줄 것이 없으니 결과 파일만 치워요)
+    return;
+  }
+  // 열지 못한 사진(너무 크거나 사진이 아님)은 따로 세고, 읽은 사진만 분석해요.
+  const photos = all.filter((p) => !p.failed);
+  $('device').textContent = deviceLine(res.device);
+  // 사진마다 따로 묶고(좌표가 사진마다 달라요) 같은 폰은 한 대로 합쳐요.
+  let analysis;
+  let extra = '';
+  try {
+    analysis = await invoke('analyze_photos', { photos: photos.map((p) => p.reads) });
+  } catch (e) {
+    analysis = { units: [], not_phone: [] };
+    extra = '모델 코드를 붙이는 분석을 하지 못했어요. 번호 목록은 그대로예요.';
+  }
+  const scan = {
+    ...res,
+    mode: 'photos',
+    photo_reads: photos,
+    failed_photos: all.length - photos.length,
+    photos: photos.map((p) => p.path).filter(Boolean),
+    reads: photos.flatMap((p) => p.reads),
+  };
+  current = { scan, analysis };
+  showResult([notice, extra].filter(Boolean).join(' '));
+  ack(res.ack);
 }
 
 /** 사진 파일에서 읽기(카톡으로 받은 사진을 공유했거나 사진첩에서 고름). */
@@ -71,28 +140,13 @@ async function importPhotos() {
   showError('');
   const btn = $('btn-import');
   btn.disabled = true;
+  busy = true;
   try {
-    const res = await invoke('plugin:boxscan|import_photos');
-    const all = res.photos || [];
-    if (!all.length) return; // 고르지 않고 닫았어요
-    // 열지 못한 사진(너무 크거나 사진이 아님)은 따로 세고, 읽은 사진만 분석해요.
-    const photos = all.filter((p) => !p.failed);
-    $('device').textContent = deviceLine(res.device);
-    // 사진마다 따로 묶고(좌표가 사진마다 달라요) 같은 폰은 한 대로 합쳐요.
-    const analysis = await invoke('analyze_photos', { photos: photos.map((p) => p.reads) });
-    const scan = {
-      ...res,
-      mode: 'photos',
-      photo_reads: photos,
-      failed_photos: all.length - photos.length,
-      photos: photos.map((p) => p.path).filter(Boolean),
-      reads: photos.flatMap((p) => p.reads),
-    };
-    current = { scan, analysis };
-    showResult();
+    await openImportResult(await invoke('plugin:boxscan|import_photos'));
   } catch (e) {
     showError(String(e));
   } finally {
+    busy = false;
     btn.disabled = false;
   }
 }
@@ -302,6 +356,8 @@ function buildReport() {
   return {
     app: APP_VERSION,
     mode: scan.mode || 'live',
+    // 임시로 적어 둔 목록을 되살린 결과인지([완료]로 끝낸 것이 아님)
+    draft: !!scan.draft,
     device: scan.device,
     duration_ms: scan.duration_ms,
     phones: scan.phones || [],
@@ -357,13 +413,30 @@ $('units').addEventListener('click', (e) => {
   if (img && img.dataset.photo) toggleShot(img);
 });
 
-// 앱이 켜질 때: 첫 화면이 받지 못한 찍기 결과가 있으면 되살려요.
-// (결과를 받을 화면이 그 사이에 새로 만들어졌거나, 시스템이 앱을 껐다 켠 경우예요. 찍던 목록을 잃지 않게 해요.)
+// 앱이 켜질 때: 결과 화면이 받지 못한 결과가 있으면 되살려요.
+// (결과를 받을 화면이 그 사이에 새로 만들어졌거나, 찍는 중에 앱이 꺼진 경우예요. 찍던 목록을 잃지 않게 해요.)
+// 확인이 끝날 때까지는 [찍기 시작]·[사진에서 읽기]를 잠가 둬요: 확인하는 사이에 새로 찍기 시작하면 되살릴 목록과 엇갈려요.
+const RECOVER_WAIT_MS = 4000;
 (async () => {
+  const buttons = [$('btn-live'), $('btn-import')];
+  buttons.forEach((b) => { b.disabled = true; });
+  let unlocked = false;
+  const unlock = () => {
+    if (unlocked) return;
+    unlocked = true;
+    buttons.forEach((b) => { b.disabled = false; });
+  };
+  const timer = setTimeout(unlock, RECOVER_WAIT_MS); // 답이 끝내 안 와도 앱은 쓸 수 있게
   try {
     const pending = await invoke('plugin:boxscan|pending_result');
-    if (pending && pending.result && !current) await openLiveResult(pending.result, PENDING_NOTICE);
+    // 답이 너무 늦게 와서 그 사이에 다른 것을 시작했으면 화면을 바꾸지 않아요(지우지 않았으니 다음에 켤 때 다시 보여요).
+    if (busy || current) return;
+    if (pending && pending.live) await openLiveResult(pending.live, pendingNotice(pending.live));
+    else if (pending && pending.import) await openImportResult(pending.import, IMPORT_PENDING_NOTICE);
   } catch (e) {
-    // 되살릴 것이 없거나 물어보지 못했으면 그냥 첫 화면이에요
+    showError(`앞에서 찍던 목록이 남아 있는지 확인하지 못했어요. 찍던 목록이 있었다면 앱을 완전히 껐다가 다시 켜 주세요. (${e})`);
+  } finally {
+    clearTimeout(timer);
+    unlock();
   }
 })();

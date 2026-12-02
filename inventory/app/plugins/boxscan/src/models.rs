@@ -53,16 +53,34 @@ pub struct LiveScan {
   /// [한꺼번에]로 찍은 사진 경로들
   #[serde(default)]
   pub photos: Vec<String>,
-  /// [완료]로 끝낸 결과가 아니라, 화면이 가려질 때 임시로 적어 둔 목록을 되살린 것(찍는 화면이 닫히거나 앱이 꺼졌을 때)
+  /// [완료]로 끝낸 결과가 아니라, 찍는 중에 임시로 적어 둔 목록을 되살린 것(찍는 화면이 닫히거나 앱이 꺼졌을 때)
   #[serde(default)]
   pub draft: bool,
+  /// 이 결과를 화면에 띄웠다고 알려 줄 때 쓰는 이름(`ack_result`). 그때까지 폰에 결과 파일이 남아 있어요. 없으면 알릴 것이 없어요.
+  #[serde(default)]
+  pub ack: Option<String>,
 }
 
-/// 앱이 켜질 때 묻는 "첫 화면에 전해지지 못한 찍기 결과". 없으면 `result`가 없어요.
+/// 앱이 켜질 때 묻는 "결과 화면에 전해지지 못한 결과". `live` = 찍기, `import` = 사진에서 읽기. 없으면 비어 있어요.
 #[derive(Debug, Clone, Default, Deserialize, Serialize)]
 pub struct Pending {
   #[serde(default)]
-  pub result: Option<LiveScan>,
+  pub live: Option<LiveScan>,
+  #[serde(default)]
+  pub import: Option<PhotoImport>,
+}
+
+/// 결과를 화면에 띄웠다는 표시. `token` = 결과에 붙어 온 `ack`.
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct AckRequest {
+  pub token: String,
+}
+
+/// 그 결과 파일을 지웠는지.
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
+pub struct Acked {
+  #[serde(default)]
+  pub removed: bool,
 }
 
 /// 사진 파일에서 읽기: 사진 한 장. `found` = 그 사진에서 읽은 폰 번호 수(이미 목록에 있던 것 포함).
@@ -95,6 +113,9 @@ pub struct PhotoImport {
   pub photos: Vec<ImportedPhoto>,
   #[serde(default)]
   pub phones: Vec<Phone>,
+  /// 이 결과를 화면에 띄웠다고 알려 줄 때 쓰는 이름(`ack_result`)
+  #[serde(default)]
+  pub ack: Option<String>,
 }
 
 /// 보내기. `title` = 보낼 곳 고르는 창의 제목, `copy` = 글을 복사도 해 둘지(카톡은 사진을 보낼 때 글을 빼기도 해요).

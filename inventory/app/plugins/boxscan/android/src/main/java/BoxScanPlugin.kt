@@ -45,6 +45,12 @@ class ThumbArgs {
     var side: Int = 360
 }
 
+@InvokeArg
+class AckArgs {
+    /** 결과와 함께 받은 이름(`ack`). */
+    var token: String = ""
+}
+
 @TauriPlugin(permissions = [Permission(strings = [Manifest.permission.CAMERA], alias = "camera")])
 class BoxScanPlugin(private val activity: Activity) : Plugin(activity) {
 
@@ -78,30 +84,42 @@ class BoxScanPlugin(private val activity: Activity) : Plugin(activity) {
 
     @ActivityCallback
     fun photoDone(invoke: Invoke, result: ActivityResult) =
-        finish(invoke, result) { ScanJson.emptyPhoto(activity).toString() }
+        finish(invoke, result) { ScanJson.emptyPhoto(activity) }
 
     @ActivityCallback
     fun liveDone(invoke: Invoke, result: ActivityResult) =
-        finish(invoke, result, draft = true) { ScanJson.emptyLive(activity).toString() }
+        finish(invoke, result, draft = true) { ScanJson.emptyLive(activity) }
 
     /**
      * 결과가 있으면 그대로, 오류면 거절, 취소(결과 없음)면 빈 결과를 돌려줘요.
      * [draft] = 찍는 화면: 결과 없이 닫혔으면(찍다가 홈으로 나갔다가 앱 아이콘으로 돌아오면 안드로이드가 찍는 화면을 닫아요)
-     * 화면이 가려질 때 적어 둔 목록을 돌려줘요. 찍던 목록을 잃지 않게요.
+     * 그 화면이 임시로 적어 둔 목록을 돌려줘요. 찍던 목록을 잃지 않게요.
+     *
+     * 파일로 온 결과는 여기서 지우지 않아요. 결과에 `ack`(파일 이름)를 붙여 주고, 결과 화면이 실제로 띄운 뒤
+     * [ackResult]로 알려 줘야 지워요. 이 답이 사라진 화면으로 가는 일이 있어요(받는 화면이 그 사이 새로 만들어지면
+     * 예전 화면이 맡긴 답이 불려요). 그때도 파일이 남아 있으니 새 화면이 켜지며 [pendingResult]로 다시 받아요.
      */
-    private fun finish(invoke: Invoke, result: ActivityResult, draft: Boolean = false, empty: () -> String) {
+    private fun finish(invoke: Invoke, result: ActivityResult, draft: Boolean = false, empty: () -> org.json.JSONObject) {
         val error = result.data?.getStringExtra(ScanJson.EXTRA_ERROR)
         if (error != null) {
             invoke.reject(error)
             return
         }
-        val json = try {
-            ScanJson.readResult(result.data) ?: (if (draft) ScanJson.takeDraft(activity) else null) ?: empty()
+        val reply = try {
+            val got = ScanJson.readResult(result.data)
+            if (got != null) {
+                JSObject(got.first).apply { got.second?.let { put("ack", it) } }
+            } else {
+                // 임시 목록은 '못 받은 결과'로 이름을 바꿔서 건네요(받았다고 할 때까지 남고, 다음에 찍는 목록과 섞이지 않아요)
+                val saved = if (draft) ScanJson.parkDraft(activity) else null
+                val json = saved?.let { ScanJson.load(it) }
+                if (saved != null && json != null) JSObject(json.put("ack", saved.name).toString()) else JSObject(empty().toString())
+            }
         } catch (e: Exception) {
             invoke.reject("결과를 읽지 못했어요. 한 번 더 해 주세요: ${e.message}")
             return
         }
-        invoke.resolve(JSObject(json))
+        invoke.resolve(reply)
     }
 
     @Command
@@ -197,23 +215,37 @@ class BoxScanPlugin(private val activity: Activity) : Plugin(activity) {
     }
 
     /**
-     * 앱이 켜질 때 물어요: 첫 화면에 전해지지 못한 찍기 결과가 있으면 돌려줘요(없으면 result = null).
+     * 앱이 켜질 때 물어요: 결과 화면에 전해지지 못한 결과가 있으면 돌려줘요(`live` = 찍기, `import` = 사진에서 읽기. 없으면 null).
      * 결과를 받을 첫 화면이 그 사이에 새로 만들어졌거나(폰을 펼침), 시스템이 앱을 껐다 켠 경우에 찍은 목록을 되살려요.
+     * 여기서도 지우지 않아요: 화면이 띄운 뒤 [ackResult]로 알려 줘야 지워요.
      */
     @Command
     fun pendingResult(invoke: Invoke) {
-        val text = try {
-            ScanJson.takePending(activity)
-        } catch (e: Exception) {
-            null
-        }
         val reply = JSObject()
-        try {
-            reply.put("result", if (text != null) JSObject(text) else org.json.JSONObject.NULL)
-        } catch (e: Exception) {
-            reply.put("result", org.json.JSONObject.NULL) // 파일이 깨졌으면 없는 것으로 봐요
+        for (kind in listOf("live", "import")) {
+            val found = try {
+                ScanJson.pending(activity, kind)
+            } catch (e: Exception) {
+                null
+            }
+            try {
+                reply.put(kind, if (found != null) JSObject(found.second.put("ack", found.first).toString()) else org.json.JSONObject.NULL)
+            } catch (e: Exception) {
+                reply.put(kind, org.json.JSONObject.NULL)
+            }
         }
         invoke.resolve(reply)
+    }
+
+    /** 결과 화면이 결과를 받아서 띄웠다고 알려 줘요. 그제야 그 결과 파일을 지워요. */
+    @Command
+    fun ackResult(invoke: Invoke) {
+        val removed = try {
+            ScanJson.ack(activity, invoke.parseArgs(AckArgs::class.java).token)
+        } catch (e: Exception) {
+            false
+        }
+        invoke.resolve(JSObject().put("removed", removed))
     }
 
     /** 사진 파일에서 읽기: 사진첩에서 고른 사진을 카메라 없이 바로 읽어요(카메라 권한이 필요 없어요). */
@@ -223,5 +255,5 @@ class BoxScanPlugin(private val activity: Activity) : Plugin(activity) {
 
     @ActivityCallback
     fun importDone(invoke: Invoke, result: ActivityResult) =
-        finish(invoke, result) { ScanJson.emptyImport(activity).toString() }
+        finish(invoke, result) { ScanJson.emptyImport(activity) }
 }

@@ -177,10 +177,16 @@
       "description": "Permission identifier",
       "oneOf": [
         {
-          "description": "박스 라벨 찍기, 사진 파일에서 읽기, 결과·번호와 사진 보내기\n#### This default permission set includes:\n\n- `allow-scan-photo`\n- `allow-scan-live`\n- `allow-pending-result`\n- `allow-import-photos`\n- `allow-share`\n- `allow-thumb`",
+          "description": "박스 라벨 찍기, 사진 파일에서 읽기, 결과·번호와 사진 보내기\n#### This default permission set includes:\n\n- `allow-scan-photo`\n- `allow-scan-live`\n- `allow-pending-result`\n- `allow-ack-result`\n- `allow-import-photos`\n- `allow-share`\n- `allow-thumb`",
           "type": "string",
           "const": "boxscan:default",
-          "markdownDescription": "박스 라벨 찍기, 사진 파일에서 읽기, 결과·번호와 사진 보내기\n#### This default permission set includes:\n\n- `allow-scan-photo`\n- `allow-scan-live`\n- `allow-pending-result`\n- `allow-import-photos`\n- `allow-share`\n- `allow-thumb`"
+          "markdownDescription": "박스 라벨 찍기, 사진 파일에서 읽기, 결과·번호와 사진 보내기\n#### This default permission set includes:\n\n- `allow-scan-photo`\n- `allow-scan-live`\n- `allow-pending-result`\n- `allow-ack-result`\n- `allow-import-photos`\n- `allow-share`\n- `allow-thumb`"
+        },
+        {
+          "description": "Enables the ack_result command without any pre-configured scope.",
+          "type": "string",
+          "const": "boxscan:allow-ack-result",
+          "markdownDescription": "Enables the ack_result command without any pre-configured scope."
         },
         {
           "description": "Enables the import_photos command without any pre-configured scope.",
@@ -223,6 +229,12 @@
           "type": "string",
           "const": "boxscan:allow-thumb",
           "markdownDescription": "Enables the thumb command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the ack_result command without any pre-configured scope.",
+          "type": "string",
+          "const": "boxscan:deny-ack-result",
+          "markdownDescription": "Denies the ack_result command without any pre-configured scope."
         },
         {
           "description": "Denies the import_photos command without any pre-configured scope.",

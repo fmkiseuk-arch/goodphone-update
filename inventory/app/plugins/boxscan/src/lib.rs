@@ -39,6 +39,7 @@ pub fn init<R: Runtime>() -> TauriPlugin<R> {
       commands::scan_photo,
       commands::scan_live,
       commands::pending_result,
+      commands::ack_result,
       commands::import_photos,
       commands::share,
       commands::thumb

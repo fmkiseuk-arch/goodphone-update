@@ -26,6 +26,10 @@ impl<R: Runtime> Boxscan<R> {
     Ok(Pending::default())
   }
 
+  pub async fn ack_result(&self, _req: AckRequest) -> crate::Result<Acked> {
+    Ok(Acked::default())
+  }
+
   pub async fn import_photos(&self) -> crate::Result<PhotoImport> {
     Err(crate::Error::AndroidOnly)
   }

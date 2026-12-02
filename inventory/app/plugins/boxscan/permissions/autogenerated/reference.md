@@ -7,6 +7,7 @@
 - `allow-scan-photo`
 - `allow-scan-live`
 - `allow-pending-result`
+- `allow-ack-result`
 - `allow-import-photos`
 - `allow-share`
 - `allow-thumb`
@@ -19,6 +20,32 @@
 <th>Description</th>
 </tr>
 
+
+<tr>
+<td>
+
+`boxscan:allow-ack-result`
+
+</td>
+<td>
+
+Enables the ack_result command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`boxscan:deny-ack-result`
+
+</td>
+<td>
+
+Denies the ack_result command without any pre-configured scope.
+
+</td>
+</tr>
 
 <tr>
 <td>

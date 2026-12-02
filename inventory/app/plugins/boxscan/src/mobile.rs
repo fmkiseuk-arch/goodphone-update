@@ -36,6 +36,10 @@ impl<R: Runtime> Boxscan<R> {
     Ok(self.0.run_mobile_plugin_async("pendingResult", ()).await?)
   }
 
+  pub async fn ack_result(&self, req: AckRequest) -> crate::Result<Acked> {
+    Ok(self.0.run_mobile_plugin_async("ackResult", req).await?)
+  }
+
   pub async fn import_photos(&self) -> crate::Result<PhotoImport> {
     Ok(self.0.run_mobile_plugin_async("importPhotos", ()).await?)
   }

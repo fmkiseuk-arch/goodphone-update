@@ -113,7 +113,7 @@ class LiveScanActivityTest {
         waitUntil("화면이 닫힘") { activity.isFinishing }
         val data = shadowOf(activity).resultIntent
         assertNull(data.getStringExtra(ScanJson.EXTRA_ERROR))
-        return JSONObject(ScanJson.readResult(data)!!)
+        return JSONObject(ScanJson.readResult(data)!!.first)
     }
 
     /** 흰 바탕에 검은 막대들이 있는 사진 파일(앱의 사진 폴더에). */
@@ -280,7 +280,7 @@ class LiveScanActivityTest {
         activity.onFrame(listOf(galaxy), 0.5f, LiveScanActivity.NUMBER)
         activity.onBackPressedDispatcher.onBackPressed()
         waitUntil("화면이 닫힘") { activity.isFinishing }
-        val json = JSONObject(ScanJson.readResult(shadowOf(activity).resultIntent)!!)
+        val json = JSONObject(ScanJson.readResult(shadowOf(activity).resultIntent)!!.first)
         assertEquals("1234567", json.getJSONArray("phones").getJSONObject(0).getString("number"))
         // 닫힌 뒤에 늦게 온 영상 결과는 버려요(닫힌 화면에서 소리를 내다 앱이 꺼지지 않게)
         activity.onFrame(listOf(iphone), 0.5f, LiveScanActivity.NUMBER)
@@ -346,7 +346,7 @@ class LiveScanActivityTest {
         activity.onFrame(listOf(galaxy), 0.5f, LiveScanActivity.NUMBER)
         gate.countDown()
         waitUntil("화면이 닫힘") { activity.isFinishing }
-        val phones = JSONObject(ScanJson.readResult(shadowOf(activity).resultIntent)!!).getJSONArray("phones")
+        val phones = JSONObject(ScanJson.readResult(shadowOf(activity).resultIntent)!!.first).getJSONArray("phones")
         assertEquals(1, phones.length())
         assertEquals("/scans/label-QW3RT5YU8P-1.jpg", phones.getJSONObject(0).getString("photo"))
     }
@@ -363,7 +363,7 @@ class LiveScanActivityTest {
         val photo = photoFile(activity, "photo-1.jpg", 1200, 900, listOf(bar))
         activity.onSnapshot(PhotoResult(1200, 900, listOf(galaxy.copy(box = bar)), 10, listOf(1, 0)), photo, null)
         waitUntil("화면이 닫힘") { activity.isFinishing }
-        val json = JSONObject(ScanJson.readResult(shadowOf(activity).resultIntent)!!)
+        val json = JSONObject(ScanJson.readResult(shadowOf(activity).resultIntent)!!.first)
         val phone = json.getJSONArray("phones").getJSONObject(0)
         assertEquals("1234567", phone.getString("number"))
         assertEquals("사진", phone.getString("source"))
@@ -512,21 +512,36 @@ class LiveScanActivityTest {
         assertEquals("폰은 한 대", 1, done(activity).getJSONArray("phones").length())
     }
 
-    // --- 찍던 목록을 잃지 않게: 화면이 가려질 때(홈 버튼, 다른 앱) 목록을 임시로 적어 둬요 ---
+    // --- 찍던 목록을 잃지 않게: 목록이 바뀔 때마다, 그리고 화면을 떠나는 순간에 임시로 적어 둬요 ---
 
     private fun draftFile(activity: LiveScanActivity) = File(ScanJson.scansDir(activity), ScanJson.DRAFT_FILE)
+
+    /** 임시 저장이 끝날 때까지 기다려요(정해진 시간이 지나면 저장 스레드에 맡기고, 그 스레드가 써요). */
+    private fun saved(activity: LiveScanActivity) {
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(LiveScanActivity.DRAFT_DELAY_MS + 100))
+        activity.photoWorker.submit {}.get()
+        idle()
+    }
+
+    private fun draftNumbers(activity: LiveScanActivity): List<String> {
+        val phones = JSONObject(draftFile(activity).readText()).getJSONArray("phones")
+        return (0 until phones.length()).map { phones.getJSONObject(it).getString("number") }
+    }
 
     @Test fun leaving_the_screen_saves_the_list_and_coming_back_continues() {
         val controller = Robolectric.buildActivity(LiveScanActivity::class.java).setup()
         val activity = controller.get()
         activity.onFrame(listOf(imei, iphone), 0.5f, LiveScanActivity.NUMBER)
         activity.evidence.put("QW3RT5YU8P", "/scans/label-QW3RT5YU8P-1.jpg")
-        controller.pause().stop() // 홈 버튼을 눌렀어요
+        // 화면을 떠나는 순간(가려지기 전)에 이미 적어요. 안드로이드가 이 화면을 닫으면, 첫 화면은 이 화면이 완전히 가려지기 전에 결과를 받아요.
+        controller.pause()
         val saved = JSONObject(draftFile(activity).readText())
         assertTrue(saved.getBoolean("draft"))
         assertEquals("QW3RT5YU8P", saved.getJSONArray("phones").getJSONObject(0).getString("number"))
         assertEquals("/scans/label-QW3RT5YU8P-1.jpg", saved.getJSONArray("phones").getJSONObject(0).getString("photo"))
         assertEquals(2, saved.getJSONArray("reads").length())
+        controller.stop() // 홈 버튼
+        assertEquals(listOf("QW3RT5YU8P"), draftNumbers(activity))
         // 최근 앱 목록으로 돌아오면 이어서 찍어요
         controller.restart().start().resume()
         ShadowSystemClock.advanceBy(Duration.ofMillis(1100))
@@ -537,34 +552,139 @@ class LiveScanActivityTest {
         assertFalse("완료하면 임시로 적어 둔 것은 지워요", draftFile(activity).exists())
     }
 
+    // 찍는 중에 앱이 갑자기 꺼져도(화면을 떠난 적이 없어도) 목록이 남게, 목록이 바뀌면 곧바로(1.5초 안에) 적어요.
+    @Test fun the_list_is_saved_soon_after_every_change() {
+        val activity = launch()
+        activity.onFrame(listOf(iphone), 0.5f, LiveScanActivity.NUMBER)
+        assertFalse("바로 쓰지는 않아요(연달아 바뀔 때 한 번만 쓰려고)", draftFile(activity).exists())
+        saved(activity)
+        assertEquals(listOf("QW3RT5YU8P"), draftNumbers(activity))
+        ShadowSystemClock.advanceBy(Duration.ofMillis(1100))
+        activity.onFrame(listOf(galaxy), 0.5f, LiveScanActivity.NUMBER)
+        saved(activity)
+        assertEquals(listOf("QW3RT5YU8P", "1234567"), draftNumbers(activity))
+        // 지우면 적어 둔 것에서도 빠져요
+        button(root(activity), "지우기").performClick()
+        dialog().getButton(DialogInterface.BUTTON_POSITIVE).performClick()
+        saved(activity)
+        assertEquals(listOf("QW3RT5YU8P"), draftNumbers(activity))
+        // 다 지우면 적어 둔 것도 없어져요(지운 번호가 나중에 되살아나지 않게)
+        button(root(activity), "지우기").performClick()
+        dialog().getButton(DialogInterface.BUTTON_POSITIVE).performClick()
+        saved(activity)
+        assertFalse(draftFile(activity).exists())
+    }
+
+    // 박스를 쉬지 않고 계속 찍어도(1.5초가 지나기 전에 또 바뀌어도) 저장이 뒤로 밀리기만 하지 않아요.
+    @Test fun saving_is_not_put_off_forever_while_the_list_keeps_changing() {
+        val activity = launch()
+        activity.onFrame(listOf(iphone), 0.5f, LiveScanActivity.NUMBER)
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(1200))
+        activity.onFrame(listOf(galaxy), 0.5f, LiveScanActivity.NUMBER) // 저장 전에 또 바뀜
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(400)) // 처음 바뀐 때부터 1.6초
+        activity.photoWorker.submit {}.get()
+        assertEquals(listOf("QW3RT5YU8P", "1234567"), draftNumbers(activity))
+    }
+
+    // 라벨 사진은 번호보다 조금 늦게 저장돼요. 저장되면(목록의 번호는 그대로여도) 적어 둔 목록에 사진이 붙어요.
+    @Test fun a_label_picture_saved_later_reaches_the_saved_list() {
+        val engine = ScriptedEngine()
+        LiveScanActivity.engineFactory = { engine }
+        val controller = Robolectric.buildActivity(LiveScanActivity::class.java).setup()
+        val activity = controller.get()
+        val guide = guideInFrame(activity)
+        val middle = (guide.t + guide.b) / 2f
+        val bar = Box(guide.l + 60f, middle - 10f, guide.r - 60f, middle + 10f)
+        val gate = CountDownLatch(1)
+        activity.photoWorker.execute { gate.await() } // 저장 스레드가 바빠서 라벨 사진이 늦게 저장돼요
+        engine.next = listOf(iphone.copy(box = bar))
+        activity.analyze(Frame(bar, true))
+        idle()
+        // 번호는 벌써 목록에 있지만 사진은 아직이에요. 그 상태로 한 번 적혀요(화면을 잠깐 떠났다 돌아옴).
+        controller.pause()
+        assertTrue(JSONObject(draftFile(activity).readText()).getJSONArray("phones").getJSONObject(0).isNull("photo"))
+        controller.resume()
+        gate.countDown()
+        waitUntil("라벨 사진 저장") { activity.evidence.pathOf("QW3RT5YU8P") != null }
+        saved(activity)
+        val phone = JSONObject(draftFile(activity).readText()).getJSONArray("phones").getJSONObject(0)
+        assertEquals(activity.evidence.pathOf("QW3RT5YU8P"), phone.getString("photo"))
+    }
+
     @Test fun an_empty_list_leaves_nothing_behind() {
         val controller = Robolectric.buildActivity(LiveScanActivity::class.java).setup()
         controller.pause().stop()
         assertFalse(draftFile(controller.get()).exists())
     }
 
+    // 시스템이 이 화면을 닫을 때(화면이 보이는 채로 앱 아이콘을 누른 경우 등) 순서: 떠남(pause) → 첫 화면이 결과를 받음 → 가려짐(stop).
+    // 첫 화면이 임시 목록을 받아 간 뒤에, 닫히는 화면이 다시 적어서 주인 없는 목록을 남기면 안 돼요.
+    @Test fun a_screen_being_closed_does_not_write_the_list_again_after_it_was_taken() {
+        val controller = Robolectric.buildActivity(LiveScanActivity::class.java).setup()
+        val activity = controller.get()
+        activity.onFrame(listOf(iphone), 0.5f, LiveScanActivity.NUMBER)
+        controller.pause()
+        assertTrue(draftFile(activity).isFile)
+        // 첫 화면이 그 목록을 받아 가요('못 받은 결과'로 이름을 바꿔서 건네고, 띄운 뒤 "받았어요" 하면 지워요)
+        val handed = ScanJson.parkDraft(activity)!!
+        assertTrue(ScanJson.ack(activity, handed.name))
+        controller.stop().destroy()
+        assertFalse(draftFile(activity).exists())
+        assertTrue("주인 없는 목록이 남지 않아요", ScanJson.scansDir(activity).listFiles()!!.none { it.name.startsWith("result-") })
+    }
+
+    // 시스템이 닫는 중인 화면은 목록을 더 바꾸지 않아요: 방금 적은 목록이 곧 결과로 넘어가니, 그 뒤에 읽힌 번호가 말없이 빠지면 안 돼요.
+    @Test fun a_screen_being_closed_by_the_system_takes_no_more_numbers() {
+        val controller = Robolectric.buildActivity(LiveScanActivity::class.java).setup()
+        val activity = controller.get()
+        activity.onFrame(listOf(iphone), 0.5f, LiveScanActivity.NUMBER)
+        activity.finish() // 안드로이드가 닫는 중(앱 아이콘으로 돌아옴)
+        controller.pause()
+        assertEquals(listOf("QW3RT5YU8P"), draftNumbers(activity))
+        ShadowSystemClock.advanceBy(Duration.ofMillis(1100))
+        activity.onFrame(listOf(galaxy), 0.5f, LiveScanActivity.NUMBER) // 닫히는 사이에 늦게 온 영상
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(1600))
+        activity.photoWorker.submit {}.get()
+        assertEquals("건넨 목록 그대로", listOf("QW3RT5YU8P"), draftNumbers(activity))
+    }
+
+    // 목록은 그대로여도 그 뒤에 읽힌 바코드(모델 바코드 등)는 화면을 떠날 때 같이 적어요.
+    @Test fun barcodes_read_after_the_last_change_are_saved_when_leaving() {
+        val controller = Robolectric.buildActivity(LiveScanActivity::class.java).setup()
+        val activity = controller.get()
+        activity.onFrame(listOf(iphone), 0.5f, LiveScanActivity.NUMBER)
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(1600))
+        activity.photoWorker.submit {}.get()
+        assertEquals(1, JSONObject(draftFile(activity).readText()).getJSONArray("reads").length())
+        activity.onFrame(listOf(iphone, imei), 0.5f, LiveScanActivity.NUMBER) // 번호는 그대로, 바코드 하나 더
+        controller.pause()
+        assertEquals(2, JSONObject(draftFile(activity).readText()).getJSONArray("reads").length())
+    }
+
     // 시스템이 앱을 껐다가 이 화면을 다시 만들면(다른 앱을 오래 쓰다 돌아옴) 목록은 메모리에서 사라져 있어요.
-    // 빈 화면으로 다시 시작하지 않고, 가려질 때 적어 둔 목록을 결과로 돌려줘요.
+    // 빈 화면으로 다시 시작하지 않고, 적어 둔 목록을 결과로 돌려줘요.
     @Test fun recreated_after_the_app_was_killed_it_returns_the_saved_list() {
         val first = Robolectric.buildActivity(LiveScanActivity::class.java).setup()
         first.get().onFrame(listOf(iphone), 0.5f, LiveScanActivity.NUMBER)
         first.pause().stop() // 여기서 시스템이 앱을 꺼요
         val again = Robolectric.buildActivity(LiveScanActivity::class.java).create(android.os.Bundle()).get()
         assertTrue(again.isFinishing)
-        val json = JSONObject(ScanJson.readResult(shadowOf(again).resultIntent)!!)
+        val json = JSONObject(ScanJson.readResult(shadowOf(again).resultIntent)!!.first)
         assertEquals("QW3RT5YU8P", json.getJSONArray("phones").getJSONObject(0).getString("number"))
         assertTrue(json.getBoolean("draft"))
         assertFalse(draftFile(again).exists())
     }
 
-    // 새로 찍기 시작하면 예전에 적어 둔 목록이 섞이지 않아요.
-    @Test fun a_fresh_start_does_not_inherit_an_old_saved_list() {
+    // 새로 찍기 시작할 때 아직 아무도 못 본 목록이 남아 있으면 섞지도 지우지도 않고 '못 받은 결과'로 옮겨 둬요(다음에 앱이 켜질 때 보여 줘요).
+    @Test fun a_fresh_start_parks_an_unseen_list_instead_of_deleting_or_mixing_it() {
         val old = Robolectric.buildActivity(LiveScanActivity::class.java).setup()
         old.get().onFrame(listOf(iphone), 0.5f, LiveScanActivity.NUMBER)
         old.pause().stop().destroy()
         assertTrue(draftFile(old.get()).exists())
         val activity = launch()
         assertFalse(draftFile(activity).exists())
+        val parked = ScanJson.scansDir(activity).listFiles()!!.single { it.name.startsWith("result-live-") }
+        assertEquals("QW3RT5YU8P", JSONObject(parked.readText()).getJSONArray("phones").getJSONObject(0).getString("number"))
         assertEquals(0, done(activity).getJSONArray("phones").length())
     }
 
