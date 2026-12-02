@@ -2,7 +2,7 @@
 // 찍는 화면(카메라 + 아래 작은 칸)은 코틀린(boxscan 플러그인)이고, 여기는 첫 화면과 결과 화면이에요.
 const { invoke } = window.__TAURI__.core;
 
-const APP_VERSION = '0.0.7';
+const APP_VERSION = '0.0.8';
 const $ = (id) => document.getElementById(id);
 
 // 지금 보고 있는 결과(보고서로 보낼 것)

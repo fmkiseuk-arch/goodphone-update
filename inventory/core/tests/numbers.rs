@@ -11,6 +11,14 @@ const EID: &str = "89049032000000000000000000000017";
 fn lin(raw: &str, b: [f32; 4]) -> Read { Read { raw: raw.into(), format: "CODE_128".into(), bbox: b, t_ms: None } }
 fn ean(raw: &str, b: [f32; 4]) -> Read { Read { raw: raw.into(), format: "EAN_13".into(), bbox: b, t_ms: None } }
 fn dm(raw: &str, b: [f32; 4]) -> Read { Read { raw: raw.into(), format: "DATA_MATRIX".into(), bbox: b, t_ms: None } }
+/// 삼성 박스 바코드 끝 글자 = 앞 글자들의 Code 39 mod 43 검사 글자(사장님 박스 6개 모델, 바코드 10개로 확인).
+/// 가짜 번호로 라벨을 만들 때 쓰는 시험용 계산이에요. 규칙 자체는 아래 시험들이 미리 계산한 값으로 따로 확인해요.
+fn check43(s: &str) -> char {
+    const A: &str = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ-. $/+%";
+    let sum: usize = s.chars().map(|c| A.find(c).unwrap()).sum();
+    A.as_bytes()[sum % 43] as char
+}
+fn sam(body: &str) -> String { format!("{body}{}", check43(body)) }
 fn shift(mut reads: Vec<Read>, dx: f32) -> Vec<Read> {
     for r in &mut reads { r.bbox[0] += dx; r.bbox[2] += dx; }
     reads
@@ -27,30 +35,30 @@ fn iphone(serial: &str, i1: &str, i2: &str) -> Vec<Read> {
     ]
 }
 
-/// 갤럭시 A17 국내 라벨: EAN, 같은 줄 바코드 두 줄("SM…"+7자리+1자리), 데이터매트릭스("AXE"+7자리+"A")
+/// 갤럭시 A17 국내 라벨: EAN, 같은 줄 바코드 두 줄("SM…"+7자리+검사 글자), 데이터매트릭스("AXE"+7자리+검사 글자)
 fn galaxy_a17(seven: &str) -> Vec<Read> {
     vec![
         ean("8806097679431", [1783., 1888., 2671., 1994.]),
-        lin(&format!("SMA175AA{seven}3"), [306., 2298., 1980., 2400.]),
-        lin(&format!("SMA175AA{seven}3"), [306., 2468., 1980., 2568.]),
-        dm(&format!("AXE{seven}A"), [2466., 2342., 2649., 2522.]),
+        lin(&sam(&format!("SMA175AA{seven}")), [306., 2298., 1980., 2400.]),
+        lin(&sam(&format!("SMA175AA{seven}")), [306., 2468., 1980., 2568.]),
+        dm(&sam(&format!("AXE{seven}")), [2466., 2342., 2649., 2522.]),
     ]
 }
 
-/// 갤럭시 S947N 국내 라벨(검은 바탕에 흰 바코드, 박스를 세로로 들고 찍어서 바코드가 세로): "CT85M"+7자리+1자리, "AXS"+7자리+1자리
+/// 갤럭시 S947N 국내 라벨(검은 바탕에 흰 바코드, 박스를 세로로 들고 찍어서 바코드가 세로): "CT85M"+7자리+검사 글자, "AXS"+7자리+검사 글자
 fn galaxy_s947(seven: &str) -> Vec<Read> {
     vec![
-        lin(&format!("CT85M{seven}6"), [333., 553., 362., 1275.]),
-        dm(&format!("AXS{seven}1"), [340., 1489., 420., 1569.]),
+        lin(&sam(&format!("CT85M{seven}")), [333., 553., 362., 1275.]),
+        dm(&sam(&format!("AXS{seven}")), [340., 1489., 420., 1569.]),
     ]
 }
 
 #[test] fn number_from_each_barcode_type() {
     assert_eq!(number_of(&lin("SQW3RT5YU8P", [0.; 4])), Some((Brand::Apple, "QW3RT5YU8P".into())));
-    assert_eq!(number_of(&lin("SMA175AA12345673", [0.; 4])), Some((Brand::Samsung, "1234567".into())));
-    assert_eq!(number_of(&lin("CT85M76543216", [0.; 4])), Some((Brand::Samsung, "7654321".into())));
-    assert_eq!(number_of(&dm("AXE1234567A", [0.; 4])), Some((Brand::Samsung, "1234567".into())));
-    assert_eq!(number_of(&dm("AXS76543211", [0.; 4])), Some((Brand::Samsung, "7654321".into())));
+    assert_eq!(number_of(&lin("SMA175AA1234567Z", [0.; 4])), Some((Brand::Samsung, "1234567".into())));
+    assert_eq!(number_of(&lin("CT85M7654321I", [0.; 4])), Some((Brand::Samsung, "7654321".into())));
+    assert_eq!(number_of(&dm("AXE1234567%", [0.; 4])), Some((Brand::Samsung, "1234567".into())));
+    assert_eq!(number_of(&dm("AXS7654321D", [0.; 4])), Some((Brand::Samsung, "7654321".into())));
 }
 
 #[test] fn other_barcodes_are_not_phone_numbers() {
@@ -179,24 +187,44 @@ fn timed(mut reads: Vec<Read>, t0: u64) -> Vec<Read> {
 
 #[test] fn samsung_linear_check_character_can_be_a_letter() {
     // 2026-12-02 사장님 훑기(0.0.4): 줄 바코드 끝 1자가 숫자가 아니라 영어였어요("CSB7M"+7자리+"P", "CT0WM"+7자리+"W").
-    assert_eq!(number_of(&lin("CSB7M1112223P", [0.; 4])), Some((Brand::Samsung, "1112223".into())));
-    assert_eq!(number_of(&lin("CT0WM4445556W", [0.; 4])), Some((Brand::Samsung, "4445556".into())));
-    assert_eq!(number_of(&dm("AVS1112223E", [0.; 4])), Some((Brand::Samsung, "1112223".into())));
+    assert_eq!(number_of(&lin("CSB7M1112899P", [0.; 4])), Some((Brand::Samsung, "1112899".into())));
+    assert_eq!(number_of(&lin("CT0WM1112279W", [0.; 4])), Some((Brand::Samsung, "1112279".into())));
+    assert_eq!(number_of(&dm("AVS1112899E", [0.; 4])), Some((Brand::Samsung, "1112899".into())));
 }
 
 #[test] fn live_two_galaxies_with_letter_check_are_two_phones() {
     // 0.0.4 훑기: 첫 박스는 데이터매트릭스로 찾았는데, 둘째 박스는 줄 바코드만 읽혀서 '번호 못 찾음'으로 빠졌어요.
     let qr = |raw: &str| Read { raw: raw.into(), format: "QR_CODE".into(), bbox: [0.; 4], t_ms: None };
-    let first = vec![lin("CSB7M1112223P", [0.; 4]), qr("89043051200000000000000000000011"), dm("AVS1112223E", [0.; 4])];
-    let second = vec![lin("CT0WM4445556W", [0.; 4]), qr("89033023520000000000000000000022")];
+    let first = vec![lin("CSB7M1112899P", [0.; 4]), qr("89043051200000000000000000000011"), dm("AVS1112899E", [0.; 4])];
+    let second = vec![lin("CT0WM1112279W", [0.; 4]), qr("89033023520000000000000000000022")];
     let mut reads = timed(first, 0);
     reads.extend(timed(second, 4000));
     let a = analyze_live(&reads);
-    assert_eq!(a.units.iter().map(|u| u.rep_no.clone().unwrap()).collect::<Vec<_>>(), ["1112223", "4445556"]);
+    assert_eq!(a.units.iter().map(|u| u.rep_no.clone().unwrap()).collect::<Vec<_>>(), ["1112899", "1112279"]);
     assert!(a.units.iter().all(|u| u.brand == Brand::Samsung));
 }
 
 #[test] fn fold_label_number_is_the_seven_digits() {
     // 폴드(SM-F971N) 검은 라벨 줄 바코드: "SMF971EV" + 7자리 + 끝 1자 (가짜 번호)
-    assert_eq!(number_of(&lin("SMF971EV1234567K", [0.; 4])), Some((Brand::Samsung, "1234567".into())));
+    assert_eq!(number_of(&lin("SMF971EV1234567Q", [0.; 4])), Some((Brand::Samsung, "1234567".into())));
+}
+
+#[test] fn samsung_check_character_can_be_a_symbol() {
+    // 0.0.7 사장님 화면: S948N "CT5PM…%", 폴드 "SMF971EV…-"는 바코드는 읽혔는데 끝 글자가 기호라서 버려졌어요.
+    // 끝 글자는 Code 39 mod 43 검사 글자라 - . 빈칸 $ / + % 도 나와요(가짜 번호, 값은 따로 계산).
+    for (raw, seven) in [("CT5PM1007999%", "1007999"), ("SMF971EV2999900-", "2999900"), ("CT0UM1003999 ", "1003999"),
+                         ("CT85M1000003.", "1000003"), ("CSB7M1000001$", "1000001")] {
+        assert_eq!(number_of(&lin(raw, [0.; 4])), Some((Brand::Samsung, seven.into())), "{raw:?}");
+    }
+    for (raw, seven) in [("AYH1000499+", "1000499"), ("AXS1000029/", "1000029"), ("AVS1112230-", "1112230")] {
+        assert_eq!(number_of(&dm(raw, [0.; 4])), Some((Brand::Samsung, seven.into())), "{raw:?}");
+    }
+}
+
+#[test] fn samsung_wrong_check_character_is_not_a_phone() {
+    // 검사 글자가 안 맞으면 잘못 읽었거나 다른 바코드예요. 폰으로 세지 않아요.
+    assert_eq!(number_of(&lin("CT5PM1007999A", [0.; 4])), None);
+    assert_eq!(number_of(&lin("SMA175AA1234567%", [0.; 4])), None);
+    assert_eq!(number_of(&dm("AXS7654321E", [0.; 4])), None);
+    assert_eq!(number_of(&lin("CT0UM1003999", [0.; 4])), None); // 끝 빈칸(검사 글자)이 빠지면 안 맞아요
 }

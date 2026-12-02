@@ -106,28 +106,48 @@ private fun isUpperAlnum(c: Char) = c in 'A'..'Z' || c in '0'..'9'
 private fun allDigits(s: String) = s.isNotEmpty() && s.all { it in '0'..'9' }
 private fun mixed(s: String) = s.any { it in 'A'..'Z' } && s.any { it in '0'..'9' }
 
+/** Code 39 글자표(값 0~42 순서). */
+private const val CODE39 = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ-. $/+%"
+
+/**
+ * 삼성 박스 바코드(줄 바코드·데이터매트릭스)의 끝 글자가 맞는 검사 글자인지:
+ * 앞 글자들의 Code 39 값을 더해 43으로 나눈 나머지 자리의 글자예요(mod 43). 사장님 박스 6개 모델, 바코드 10개 모두 맞았어요.
+ */
+fun samsungCheckOk(v: String): Boolean {
+    if (v.length < 2) return false
+    var sum = 0
+    for (c in v.substring(0, v.length - 1)) {
+        val i = CODE39.indexOf(c)
+        if (i < 0) return false
+        sum += i
+    }
+    return CODE39[sum % 43] == v.last()
+}
+
 /**
  * 바코드 하나가 폰클 번호면 (브랜드, 번호). 아니면 null.
- * 러스트 `goodphone-core`의 `number_of`와 같은 규칙이에요. 훑기 화면에 "폰 N대"를 바로 보여 주고
+ * 러스트 `goodphone-core`의 `number_of`와 같은 규칙이에요. 찍는 화면에 "몇 대"를 바로 보여 주고
  * 새 폰일 때만 '삑' 하려고 둬요. 최종 판정(보고서·화면 카드)은 러스트가 해요.
  */
 fun phoneNumberOf(raw: String, format: String): Pair<String, String>? {
-    val v = raw.trim().uppercase()
+    // 갤럭시 끝 검사 글자는 빈칸일 수도 있어서, 앞뒤 공백을 지우지 않은 값으로 먼저 봐요.
+    val exact = raw.uppercase()
+    if (exact.any { it.code > 127 }) return null
     when (format) {
-        // 갤럭시 데이터매트릭스: 영어 3자 + 7자리 + 1자
-        "DATA_MATRIX" -> return if (v.length == 11 && v.substring(0, 3).all { it in 'A'..'Z' } &&
-            allDigits(v.substring(3, 10)) && isUpperAlnum(v[10])
-        ) Pair("갤럭시", v.substring(3, 10)) else null
+        // 갤럭시 데이터매트릭스: 영어 3자 + 7자리 + 검사 글자
+        "DATA_MATRIX" -> return if (exact.length == 11 && exact.substring(0, 3).all { it in 'A'..'Z' } &&
+            allDigits(exact.substring(3, 10)) && samsungCheckOk(exact)
+        ) Pair("갤럭시", exact.substring(3, 10)) else null
         "QR_CODE", "AZTEC", "PDF417" -> return null
     }
+    // 갤럭시 줄 바코드: 영어로 시작 … + 7자리 + 검사 글자(숫자·영어 또는 - . 빈칸 $ / + %)
+    val n = exact.length
+    if (n in 12..20 && exact[0] in 'A'..'Z' && exact.substring(0, n - 1).all(::isUpperAlnum) &&
+        allDigits(exact.substring(n - 8, n - 1)) && samsungCheckOk(exact)
+    ) return Pair("갤럭시", exact.substring(n - 8, n - 1))
+    val v = raw.trim().uppercase()
     if (v.isEmpty() || !v.all(::isUpperAlnum)) return null
-    // 아이폰: "S" + 10자리
-    if (v.length == 11 && v[0] == 'S' && mixed(v.substring(1))) return Pair("아이폰", v.substring(1))
-    // 갤럭시 줄 바코드: 영어로 시작 … + 7자리 + 끝 1자
-    if (v.length in 12..20 && v[0] in 'A'..'Z' && allDigits(v.substring(v.length - 8, v.length - 1))) {
-        return Pair("갤럭시", v.substring(v.length - 8, v.length - 1))
-    }
-    // 옛 아이폰: "S" + 12자리
-    if (v.length == 13 && v[0] == 'S' && mixed(v.substring(1))) return Pair("아이폰", v.substring(1))
+    // 아이폰: "S" + 10자리, 옛 아이폰은 "S" + 12자리
+    if ((v.length == 11 || v.length == 13) && v[0] == 'S' && mixed(v.substring(1))) return Pair("아이폰", v.substring(1))
     return null
 }

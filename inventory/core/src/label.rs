@@ -67,35 +67,57 @@ fn digits(b: &[u8]) -> bool {
     !b.is_empty() && b.iter().all(u8::is_ascii_digit)
 }
 
+/// Code 39 글자표(값 0~42 순서).
+const CODE39: &[u8; 43] = b"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ-. $/+%";
+
+/// 삼성 박스 바코드(줄 바코드·데이터매트릭스)의 끝 글자가 맞는 검사 글자인지:
+/// 앞 글자들의 Code 39 값을 더해 43으로 나눈 나머지 자리의 글자예요(mod 43).
+/// 2026-12-02 사장님 박스 6개 모델(A17·S947N·S948N·폴드 등), 바코드 10개 모두 맞았어요.
+/// 잘못 읽었거나 모양만 비슷한 다른 바코드를 폰으로 세지 않으려고 꼭 확인해요.
+fn samsung_check_ok(b: &[u8]) -> bool {
+    let Some((&last, body)) = b.split_last() else { return false };
+    let mut sum = 0usize;
+    for c in body {
+        match CODE39.iter().position(|x| x == c) {
+            Some(i) => sum += i,
+            None => return false,
+        }
+    }
+    CODE39[sum % 43] == last
+}
+
 /// 바코드 하나에서 폰클 번호를 꺼내요. 폰 번호 바코드가 아니면 None.
 pub fn number_of(read: &Read) -> Option<(Brand, String)> {
-    let v = read.raw.trim().to_uppercase();
-    let b = v.as_bytes();
+    // 갤럭시 끝 검사 글자는 빈칸일 수도 있어서, 앞뒤 공백을 지우지 않은 값으로 먼저 봐요.
+    let exact = read.raw.to_uppercase();
+    if !exact.is_ascii() {
+        return None;
+    }
+    let e = exact.as_bytes();
     match read.format.as_str() {
-        // 갤럭시 라벨 데이터매트릭스: 영어 3자 + 7자리 + 1자 (A17 "AXE…A", S947N "AXS…1")
+        // 갤럭시 라벨 데이터매트릭스: 영어 3자 + 7자리 + 검사 글자 (A17 "AXE…", S947N "AXS…")
         "DATA_MATRIX" => {
-            let ok = b.len() == 11 && b[..3].iter().all(u8::is_ascii_uppercase) && digits(&b[3..10]) && b[10].is_ascii_alphanumeric();
-            return ok.then(|| (Brand::Samsung, v[3..10].to_string()));
+            let ok = e.len() == 11 && e[..3].iter().all(u8::is_ascii_uppercase) && digits(&e[3..10]) && samsung_check_ok(e);
+            return ok.then(|| (Brand::Samsung, exact[3..10].to_string()));
         }
         // QR(아이폰 안내·EID 등)과 다른 2차원 코드는 폰 번호가 아니에요
         "QR_CODE" | "AZTEC" | "PDF417" => return None,
         _ => {}
     }
+    // 갤럭시 국내 라벨 줄 바코드: 영어로 시작 … + 7자리 + 검사 글자(숫자·영어 또는 - . 빈칸 $ / + %)
+    // (A17 "SMA175AA…", S947N "CT85M…", S948N "CT5PM…", 폴드 "SMF971EV…", "CSB7M…", "CT0WM…", "CT0UM…")
+    let n = e.len();
+    if (12..=20).contains(&n) && e[0].is_ascii_uppercase() && upper_alnum(&exact[..n - 1]) && digits(&e[n - 8..n - 1]) && samsung_check_ok(e) {
+        return Some((Brand::Samsung, exact[n - 8..n - 1].to_string()));
+    }
+    let v = read.raw.trim().to_uppercase();
+    let b = v.as_bytes();
     if !upper_alnum(&v) {
         return None;
     }
     let apple = |s: &str| s.bytes().any(|c| c.is_ascii_uppercase()) && s.bytes().any(|c| c.is_ascii_digit());
-    // 아이폰 일련번호 바코드: "S" + 10자리 ("(S) Serial No.")
-    if b.len() == 11 && b[0] == b'S' && apple(&v[1..]) {
-        return Some((Brand::Apple, v[1..].to_string()));
-    }
-    // 갤럭시 국내 라벨 줄 바코드: 영어로 시작 … + 7자리 + 끝 1자(숫자 또는 영어)
-    // (A17 "SMA175AA"+7+"3", S947N "CT85M"+7+"6", S938N "CSB7M"+7+"P", A175N "CT0WM"+7+"W")
-    if (12..=20).contains(&b.len()) && b[0].is_ascii_uppercase() && digits(&b[b.len() - 8..b.len() - 1]) {
-        return Some((Brand::Samsung, v[v.len() - 8..v.len() - 1].to_string()));
-    }
-    // 옛 아이폰 일련번호: "S" + 12자리
-    if b.len() == 13 && b[0] == b'S' && apple(&v[1..]) {
+    // 아이폰 일련번호 바코드: "S" + 10자리 ("(S) Serial No."), 옛 아이폰은 "S" + 12자리
+    if (b.len() == 11 || b.len() == 13) && b[0] == b'S' && apple(&v[1..]) {
         return Some((Brand::Apple, v[1..].to_string()));
     }
     None

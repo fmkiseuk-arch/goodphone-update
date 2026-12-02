@@ -62,6 +62,7 @@ import java.util.concurrent.Executors
  * - [완료]나 뒤로 가기: 목록과 읽은 바코드를 모두 돌려줘요(잃지 않게).
  * 0.0.7: 분석 영상을 크게(2560×1920 근처) 하려고 사진 기능은 [사진으로 읽기] 때만 켜고,
  *        2배 확대는 영상이 오기 시작한 뒤에 걸고 카메라가 ×1로 되돌리면 다시 걸어요.
+ * 0.0.8: 확대 버튼을 빼고(늘 2배, 두 손가락으로만 바꿔요), 갤럭시 끝 검사 글자에 기호(- . $ / + % 빈칸)도 받아요.
  */
 class LiveScanActivity : AppCompatActivity() {
     companion object {
@@ -97,7 +98,6 @@ class LiveScanActivity : AppCompatActivity() {
     private var zoomNote = "" // 시험용: 카메라가 확대를 거절하면 그 이유
     @Volatile private var lastDiag = 0L
     private lateinit var diag: TextView
-    private lateinit var zoomButton: Button
 
     private lateinit var hint: TextView
     private lateinit var latestNumber: TextView
@@ -155,21 +155,17 @@ class LiveScanActivity : AppCompatActivity() {
         beep = try { ToneGenerator(AudioManager.STREAM_NOTIFICATION, 80) } catch (_: RuntimeException) { null }
 
         val preview = PreviewView(this)
-        hint = label("라벨에서 한 뼘(약 20cm) 떨어져 비추면 자동으로 읽어요. 흐리면 화면을 눌러 초점. 안 읽히면 [사진으로 읽기]", 15f, Color.WHITE).apply {
+        hint = label("라벨에서 한 뼘(약 20cm) 떨어져 비추면 자동으로 읽어요. 흐리면 화면을 눌러 초점. 박스가 많으면 두 손가락으로 줄여서 [사진으로 읽기]", 15f, Color.WHITE).apply {
             setPadding(dp(16), dp(12), dp(16), dp(4))
         }
         diag = label("", 12f, Color.argb(200, 255, 255, 255)).apply { setPadding(dp(16), 0, dp(16), dp(10)) }
-        zoomButton = button(zoomLabel()) { toggleZoom() }
+        // 0.0.7의 [1배로]/[2배로] 버튼은 뺐어요: [1배로]로 둔 채 비추면 아이폰 라벨이 작아서 안 읽혔어요(0.0.7 화면).
+        // 기본은 늘 2배, 넓게 찍을 때만 두 손가락으로 줄여요.
         val top = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(Color.argb(150, 0, 0, 0))
             addView(hint)
-            addView(LinearLayout(this@LiveScanActivity).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
-                addView(diag, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
-                addView(zoomButton)
-            })
+            addView(diag)
         }
         setUpTouch(preview)
 
@@ -265,14 +261,10 @@ class LiveScanActivity : AppCompatActivity() {
 
     private fun currentZoom(): Float = zoomState()?.zoomRatio ?: 1f
 
-    /** 버튼 글자: 누르면 무엇이 되는지. */
-    private fun zoomLabel() = if (zoomWanted >= 1.5f) "1배로" else "2배로"
-
-    /** 배율을 바꿔요(버튼·두 손가락). 폰이 못 하는 배율이면 할 수 있는 만큼만. 바꾼 배율은 기억해서 계속 지켜요. */
+    /** 배율을 바꿔요(두 손가락). 폰이 못 하는 배율이면 할 수 있는 만큼만. 바꾼 배율은 기억해서 계속 지켜요. */
     private fun setZoom(ratio: Float) {
         val state = zoomState()
         zoomWanted = if (state != null) ratio.coerceIn(state.minZoomRatio, maxOf(state.minZoomRatio, state.maxZoomRatio)) else ratio.coerceAtLeast(1f)
-        zoomButton.text = zoomLabel()
         applyZoom(zoomWanted)
     }
 
@@ -298,9 +290,6 @@ class LiveScanActivity : AppCompatActivity() {
         val z = zoomToApply(state.zoomRatio, state.minZoomRatio, state.maxZoomRatio, zoomWanted) ?: return
         applyZoom(z)
     }
-
-    /** [2배로]·[1배로] 버튼. 박스가 쌓여 있어 넓게 찍을 때는 1배로. */
-    private fun toggleZoom() = setZoom(if (zoomWanted >= 1.5f) 1f else DEFAULT_ZOOM)
 
     /** 화면을 누르면 그 자리에 초점, 두 손가락으로 벌리고 오므리면 확대·축소. */
     @SuppressLint("ClickableViewAccessibility")

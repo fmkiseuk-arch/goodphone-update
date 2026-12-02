@@ -62,10 +62,10 @@ class ScanMathTest {
     // 러스트 number_of와 같은 경우들(훑기 화면의 "폰 N대" 표시용, 최종 판정은 러스트)
     @Test fun phone_number_from_each_barcode_type() {
         assertEquals(Pair("아이폰", "QW3RT5YU8P"), phoneNumberOf("SQW3RT5YU8P", "CODE_128"))
-        assertEquals(Pair("갤럭시", "1234567"), phoneNumberOf("SMA175AA12345673", "CODE_128"))
-        assertEquals(Pair("갤럭시", "1112223"), phoneNumberOf("CSB7M1112223P", "CODE_128"))
-        assertEquals(Pair("갤럭시", "4445556"), phoneNumberOf("CT0WM4445556W", "CODE_128"))
-        assertEquals(Pair("갤럭시", "1112223"), phoneNumberOf("AVS1112223E", "DATA_MATRIX"))
+        assertEquals(Pair("갤럭시", "1234567"), phoneNumberOf("SMA175AA1234567Z", "CODE_128"))
+        assertEquals(Pair("갤럭시", "1112899"), phoneNumberOf("CSB7M1112899P", "CODE_128"))
+        assertEquals(Pair("갤럭시", "1112279"), phoneNumberOf("CT0WM1112279W", "CODE_128"))
+        assertEquals(Pair("갤럭시", "1112899"), phoneNumberOf("AVS1112899E", "DATA_MATRIX"))
     }
 
     @Test fun other_barcodes_are_not_phone_numbers() {
@@ -97,6 +97,26 @@ class ScanMathTest {
 
     // 폴드(SM-F971N) 검은 라벨 줄 바코드: "SMF971EV" + 7자리 + 끝 1자 (가짜 번호)
     @Test fun fold_label_barcode_gives_seven_digits() {
-        assertEquals(Pair("갤럭시", "1234567"), phoneNumberOf("SMF971EV1234567K", "CODE_128"))
+        assertEquals(Pair("갤럭시", "1234567"), phoneNumberOf("SMF971EV1234567Q", "CODE_128"))
+    }
+
+    // 0.0.7 사장님 화면: S948N "CT5PM…%", 폴드 "SMF971EV…-"는 바코드는 읽혔는데 끝 글자가 기호라서 버려졌어요.
+    // 갤럭시 끝 글자는 Code 39 mod 43 검사 글자예요: 숫자·영어 또는 - . 빈칸 $ / + % (가짜 번호, 값은 따로 계산).
+    @Test fun samsung_check_character_can_be_a_symbol() {
+        assertEquals(Pair("갤럭시", "1007999"), phoneNumberOf("CT5PM1007999%", "CODE_128"))
+        assertEquals(Pair("갤럭시", "2999900"), phoneNumberOf("SMF971EV2999900-", "CODE_128"))
+        assertEquals(Pair("갤럭시", "1003999"), phoneNumberOf("CT0UM1003999 ", "CODE_128"))
+        assertEquals(Pair("갤럭시", "1000003"), phoneNumberOf("CT85M1000003.", "CODE_128"))
+        assertEquals(Pair("갤럭시", "1000001"), phoneNumberOf("CSB7M1000001$", "CODE_128"))
+        assertEquals(Pair("갤럭시", "1000499"), phoneNumberOf("AYH1000499+", "DATA_MATRIX"))
+        assertEquals(Pair("갤럭시", "1000029"), phoneNumberOf("AXS1000029/", "DATA_MATRIX"))
+    }
+
+    // 검사 글자가 안 맞으면 잘못 읽었거나 다른 바코드예요. 폰으로 세지 않아요.
+    @Test fun samsung_wrong_check_character_is_not_a_phone() {
+        assertEquals(null, phoneNumberOf("CT5PM1007999A", "CODE_128"))
+        assertEquals(null, phoneNumberOf("SMA175AA1234567%", "CODE_128"))
+        assertEquals(null, phoneNumberOf("AXS7654321E", "DATA_MATRIX"))
+        assertEquals(null, phoneNumberOf("CT0UM1003999", "CODE_128"))
     }
 }
