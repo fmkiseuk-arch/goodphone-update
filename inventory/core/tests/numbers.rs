@@ -1,0 +1,178 @@
+//! 번호 먼저 찾기: 바코드 하나하나에서 폰클 번호를 바로 꺼내고, 번호 하나 = 폰 한 대로 세요.
+//! 배치(바코드 위치·종류)는 2026-12-02 사장님이 보낸 실제 라벨 4장과 같고, 번호는 같은 형식의 가짜 값이에요(공개 저장소).
+use goodphone_core::*;
+
+const IMEI_0: &str = "352593000000016";
+const IMEI_1: &str = "352593000000024";
+const IMEI_2: &str = "352593000000032";
+const IMEI_3: &str = "352593000000040";
+const EID: &str = "89049032000000000000000000000017";
+
+fn lin(raw: &str, b: [f32; 4]) -> Read { Read { raw: raw.into(), format: "CODE_128".into(), bbox: b, t_ms: None } }
+fn ean(raw: &str, b: [f32; 4]) -> Read { Read { raw: raw.into(), format: "EAN_13".into(), bbox: b, t_ms: None } }
+fn dm(raw: &str, b: [f32; 4]) -> Read { Read { raw: raw.into(), format: "DATA_MATRIX".into(), bbox: b, t_ms: None } }
+fn shift(mut reads: Vec<Read>, dx: f32) -> Vec<Read> {
+    for r in &mut reads { r.bbox[0] += dx; r.bbox[2] += dx; }
+    reads
+}
+
+/// 아이폰 18 Pro 뒷면 라벨(은색 박스 사진의 배치): 왼쪽 줄 EID·(S)일련번호·IMEI1, 오른쪽 줄 UPC·IMEI2
+fn iphone(serial: &str, i1: &str, i2: &str) -> Vec<Read> {
+    vec![
+        lin(EID, [243., 1127., 808., 1162.]),
+        ean("0195951419190", [871., 1137., 1169., 1165.]),
+        lin(i2, [870., 1209., 1247., 1237.]),
+        lin(serial, [237., 1210., 565., 1231.]),
+        lin(i1, [233., 1275., 611., 1306.]),
+    ]
+}
+
+/// 갤럭시 A17 국내 라벨: EAN, 같은 줄 바코드 두 줄("SM…"+7자리+1자리), 데이터매트릭스("AXE"+7자리+"A")
+fn galaxy_a17(seven: &str) -> Vec<Read> {
+    vec![
+        ean("8806097679431", [1783., 1888., 2671., 1994.]),
+        lin(&format!("SMA175AA{seven}3"), [306., 2298., 1980., 2400.]),
+        lin(&format!("SMA175AA{seven}3"), [306., 2468., 1980., 2568.]),
+        dm(&format!("AXE{seven}A"), [2466., 2342., 2649., 2522.]),
+    ]
+}
+
+/// 갤럭시 S947N 국내 라벨(검은 바탕에 흰 바코드, 박스를 세로로 들고 찍어서 바코드가 세로): "CT85M"+7자리+1자리, "AXS"+7자리+1자리
+fn galaxy_s947(seven: &str) -> Vec<Read> {
+    vec![
+        lin(&format!("CT85M{seven}6"), [333., 553., 362., 1275.]),
+        dm(&format!("AXS{seven}1"), [340., 1489., 420., 1569.]),
+    ]
+}
+
+#[test] fn number_from_each_barcode_type() {
+    assert_eq!(number_of(&lin("SQW3RT5YU8P", [0.; 4])), Some((Brand::Apple, "QW3RT5YU8P".into())));
+    assert_eq!(number_of(&lin("SMA175AA12345673", [0.; 4])), Some((Brand::Samsung, "1234567".into())));
+    assert_eq!(number_of(&lin("CT85M76543216", [0.; 4])), Some((Brand::Samsung, "7654321".into())));
+    assert_eq!(number_of(&dm("AXE1234567A", [0.; 4])), Some((Brand::Samsung, "1234567".into())));
+    assert_eq!(number_of(&dm("AXS76543211", [0.; 4])), Some((Brand::Samsung, "7654321".into())));
+}
+
+#[test] fn other_barcodes_are_not_phone_numbers() {
+    assert_eq!(number_of(&lin(IMEI_0, [0.; 4])), None);
+    assert_eq!(number_of(&lin(EID, [0.; 4])), None);
+    assert_eq!(number_of(&ean("8806097679431", [0.; 4])), None);
+    assert_eq!(number_of(&lin("SM-A175NZAAKOC", [0.; 4])), None);
+    // QR(EID·안내 주소)는 숫자가 있어도 폰 번호가 아니에요
+    let qr = Read { raw: "89033023525100100100066081154266".into(), format: "QR_CODE".into(), bbox: [0.; 4], t_ms: None };
+    assert_eq!(number_of(&qr), None);
+    // 데이터매트릭스는 아이폰 일련번호로 보지 않아요
+    assert_eq!(number_of(&dm("SQW3RT5YU8P", [0.; 4])), None);
+}
+
+#[test] fn iphone_label_is_one_iphone_with_its_imeis() {
+    let a = analyze(&iphone("SQW3RT5YU8P", IMEI_0, IMEI_1));
+    assert_eq!(a.units.len(), 1, "{a:?}");
+    let u = &a.units[0];
+    assert_eq!((u.brand.clone(), u.rep_no.as_deref()), (Brand::Apple, Some("QW3RT5YU8P")));
+    assert_eq!(u.imeis.len(), 2);
+    assert_eq!(u.ean.as_deref(), Some("0195951419190"));
+    assert!(u.problems.is_empty(), "{:?}", u.problems);
+    assert!(a.not_phone.is_empty());
+}
+
+#[test] fn iphone_with_right_column_cut_off_is_still_iphone() {
+    let mut reads = iphone("SC4X0R3QTV1", IMEI_0, IMEI_1);
+    reads.retain(|r| r.bbox[0] < 800.);
+    let a = analyze(&reads);
+    assert_eq!(a.units.len(), 1);
+    assert_eq!((a.units[0].brand.clone(), a.units[0].rep_no.as_deref()), (Brand::Apple, Some("C4X0R3QTV1")));
+}
+
+#[test] fn galaxy_a17_label_is_one_galaxy() {
+    let a = analyze(&galaxy_a17("1234567"));
+    assert_eq!(a.units.len(), 1, "{a:?}");
+    assert_eq!((a.units[0].brand.clone(), a.units[0].rep_no.as_deref()), (Brand::Samsung, Some("1234567")));
+    assert_eq!(a.units[0].ean.as_deref(), Some("8806097679431"));
+    assert!(a.not_phone.is_empty());
+}
+
+#[test] fn rotated_inverted_galaxy_s947_label_is_one_galaxy() {
+    let a = analyze(&galaxy_s947("7654321"));
+    assert_eq!(a.units.len(), 1, "{a:?}");
+    assert_eq!((a.units[0].brand.clone(), a.units[0].rep_no.as_deref()), (Brand::Samsung, Some("7654321")));
+}
+
+#[test] fn iphone_and_galaxy_in_one_photo_stay_apart() {
+    let mut reads = iphone("SQW3RT5YU8P", IMEI_0, IMEI_1);
+    reads.extend(shift(galaxy_a17("1234567"), 3000.));
+    let a = analyze(&reads);
+    assert_eq!(a.units.len(), 2, "{a:?}");
+    let apple = a.units.iter().find(|u| u.brand == Brand::Apple).expect("아이폰");
+    let galaxy = a.units.iter().find(|u| u.brand == Brand::Samsung).expect("갤럭시");
+    assert_eq!(apple.rep_no.as_deref(), Some("QW3RT5YU8P"));
+    assert_eq!(galaxy.rep_no.as_deref(), Some("1234567"));
+    assert_eq!(apple.ean.as_deref(), Some("0195951419190"));
+    assert_eq!(galaxy.ean.as_deref(), Some("8806097679431"));
+    assert!(apple.problems.is_empty() && galaxy.problems.is_empty());
+}
+
+#[test] fn two_iphones_side_by_side_keep_their_own_imeis() {
+    let mut reads = iphone("SQW3RT5YU8P", IMEI_0, IMEI_1);
+    reads.extend(shift(iphone("SK7QX2MPL4D", IMEI_2, IMEI_3), 1500.));
+    let a = analyze(&reads);
+    assert_eq!(a.units.len(), 2, "{a:?}");
+    let first = a.units.iter().find(|u| u.rep_no.as_deref() == Some("QW3RT5YU8P")).unwrap();
+    assert!(first.imeis.contains(&IMEI_0.to_string()) && first.imeis.contains(&IMEI_1.to_string()), "{:?}", first.imeis);
+}
+
+#[test] fn same_box_twice_in_photo_counts_once() {
+    // 같은 번호가 두 번 읽혀도(겹친 조각, 두 줄 바코드) 한 대예요.
+    let mut reads = galaxy_a17("1234567");
+    reads.push(lin("SMA175AA12345673", [306., 2298., 1980., 2400.]));
+    assert_eq!(analyze(&reads).units.len(), 1);
+}
+
+#[test] fn only_imeis_means_no_phone_found() {
+    let reads = vec![lin(IMEI_0, [100., 100., 400., 140.]), lin(IMEI_1, [100., 160., 400., 200.])];
+    let a = analyze(&reads);
+    assert!(a.units.is_empty());
+    assert_eq!(a.not_phone.len(), 1);
+    assert_eq!(a.not_phone[0].raws.len(), 2);
+}
+
+#[test] fn misread_imei_is_flagged_on_its_phone() {
+    let mut reads = iphone("SQW3RT5YU8P", IMEI_0, IMEI_1);
+    let bad = format!("{}{}", &IMEI_0[..14], (IMEI_0.as_bytes()[14] - b'0' + 1) % 10);
+    reads.push(lin(&bad, [233., 1320., 611., 1350.]));
+    let a = analyze(&reads);
+    assert!(a.units[0].problems.iter().any(|p| p.contains("IMEI 검증 숫자")), "{:?}", a.units[0].problems);
+}
+
+fn timed(mut reads: Vec<Read>, t0: u64) -> Vec<Read> {
+    for (i, r) in reads.iter_mut().enumerate() {
+        r.t_ms = Some(t0 + 40 * i as u64);
+        r.bbox = [400., 500., 700., 540.]; // 훑기: 늘 화면 가운데
+    }
+    reads
+}
+
+#[test] fn live_iphone_then_galaxy_quickly_are_two_phones() {
+    // 사장님 시험(0.0.3): 아이폰을 찍고 바로 갤럭시로 넘어가면 아이폰이 '갤럭시'로 나왔어요.
+    let mut reads = timed(iphone("SC4X0R3QTV1", IMEI_0, IMEI_1), 0);
+    reads.extend(timed(galaxy_a17("1234567"), 350));
+    let a = analyze_live(&reads);
+    assert_eq!(a.units.len(), 2, "{a:?}");
+    assert_eq!((a.units[0].brand.clone(), a.units[0].rep_no.as_deref()), (Brand::Apple, Some("C4X0R3QTV1")));
+    assert_eq!((a.units[1].brand.clone(), a.units[1].rep_no.as_deref()), (Brand::Samsung, Some("1234567")));
+    assert_eq!(a.units[0].imeis.len(), 2);
+    assert_eq!(a.units[1].ean.as_deref(), Some("8806097679431"));
+}
+
+#[test] fn live_rescan_of_same_box_counts_once() {
+    let mut reads = timed(galaxy_s947("7654321"), 0);
+    reads.extend(timed(galaxy_s947("7654321"), 5000));
+    assert_eq!(analyze_live(&reads).units.len(), 1);
+}
+
+#[test] fn live_sweep_of_five_galaxies_is_five_phones() {
+    let sevens = ["1000001", "1000002", "1000003", "1000004", "1000005"];
+    let reads: Vec<Read> = sevens.iter().enumerate().flat_map(|(i, s)| timed(galaxy_a17(s), i as u64 * 900)).collect();
+    let a = analyze_live(&reads);
+    assert_eq!(a.units.iter().map(|u| u.rep_no.clone().unwrap()).collect::<Vec<_>>(), sevens);
+}

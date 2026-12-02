@@ -31,10 +31,13 @@ kotlin {
 dependencies {
 
     implementation("androidx.core:core-ktx:1.9.0")
-    implementation("androidx.camera:camera-camera2:1.4.1")
-    implementation("androidx.camera:camera-lifecycle:1.4.1")
-    implementation("androidx.camera:camera-view:1.4.1")
-    implementation("com.google.mlkit:barcode-scanning:17.3.0")
+    // CameraX는 zxing-cpp 3.1.1이 쓰는 camera-core 1.5.2에 맞춰요(버전이 섞이면 폰에서 오류가 나요).
+    implementation("androidx.camera:camera-camera2:1.5.2")
+    implementation("androidx.camera:camera-lifecycle:1.5.2")
+    implementation("androidx.camera:camera-view:1.5.2")
+    // 바코드 엔진: zxing-cpp. 돌아간 라벨·검은 바탕 흰 바코드(갤럭시 S947N)도 읽어요.
+    // 같은 버전의 파이썬 패키지(zxing-cpp==3.1.1)로 실제 라벨 사진을 미리 확인할 수 있어요(README).
+    implementation("io.github.zxing-cpp:android:3.1.1")
     implementation("androidx.exifinterface:exifinterface:1.3.7")
     implementation("androidx.appcompat:appcompat:1.6.0")
     implementation("com.google.android.material:material:1.7.0")

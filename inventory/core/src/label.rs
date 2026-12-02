@@ -1,9 +1,16 @@
-//! 사진에서 읽은 바코드들을 라벨(한 대)별로 묶고, 한 대가 무엇인지 추정해요.
-//! 규칙은 임시예요. 실제 박스 라벨 보고서를 본 뒤 계획 2에서 확정해요.
+//! 번호 먼저 찾기.
+//!
+//! 바코드 하나하나에서 폰클 번호(아이폰 일련번호, 갤럭시 7자리)를 바로 꺼내고, **번호 하나 = 폰 한 대**로 세요.
+//! IMEI·EAN·EID 같은 나머지 바코드는 가장 가까운 번호에 붙여서 보여 주기만 해요(세는 데는 안 써요).
+//!
+//! 예전(0.0.1~0.0.3)에는 바코드를 위치·시간으로 '라벨'로 먼저 묶고 브랜드를 짐작했는데,
+//! 라벨이 돌아가 있거나 박스 두 개가 이어지면 묶음이 틀려서 아이폰이 '갤럭시'로 나왔어요(2026-12-02 사장님 시험).
+//!
+//! 규칙은 2026-12-02 실제 박스 4개(아이폰 18 Pro 2, 갤럭시 A17, 갤럭시 S947N)로 확인했어요.
 
 use serde::{Deserialize, Serialize};
 
-use crate::codes::{classify, samsung_kr_serial, Kind};
+use crate::codes::{classify, Kind};
 
 /// 카메라가 읽은 바코드 하나. `bbox` = 왼쪽, 위, 오른쪽, 아래(사진 픽셀).
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -23,10 +30,11 @@ pub enum Brand {
     Unknown,
 }
 
-/// 라벨 하나를 보고 추정한 한 대.
+/// 폰 한 대(폰클 번호 하나). `not_phone`에서는 번호를 못 찾은 바코드 묶음이에요.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct UnitGuess {
     pub brand: Brand,
+    /// 폰클 번호(아이폰 일련번호 10자리, 갤럭시 7자리)
     pub rep_no: Option<String>,
     pub imeis: Vec<String>,
     pub serial: Option<String>,
@@ -35,7 +43,7 @@ pub struct UnitGuess {
     pub others: Vec<String>,
     pub problems: Vec<String>,
     pub bbox: [f32; 4],
-    /// 이 라벨에서 읽은 바코드 원문(위에서 아래 순서)
+    /// 이 폰에 붙은 바코드 원문(번호 바코드 먼저)
     pub raws: Vec<String>,
 }
 
@@ -45,18 +53,52 @@ pub struct Analysis {
     pub not_phone: Vec<UnitGuess>,
 }
 
-/// 바코드 하나를 나눠요. 네모난 2차원 코드(데이터매트릭스·QR)는 폰 번호로 쓰지 않아요.
-/// 실제 라벨의 IMEI·일련번호는 모두 줄 바코드(Code128)였어요. 갤럭시 라벨의 데이터매트릭스("AXE…")는
-/// 11자리라 아이폰 일련번호처럼 보여서 따로 한 대로 세는 일이 있었어요(2026-12-02).
-fn classify_read(read: &Read) -> (Kind, String) {
-    let (kind, v) = classify(&read.raw);
-    match read.format.as_str() {
-        "DATA_MATRIX" | "QR_CODE" | "AZTEC" | "PDF417" => (Kind::Other, v),
-        _ => (kind, v),
-    }
+/// 훑기: 번호 바코드와 이 시간(ms) 안에 읽힌 IMEI·EAN 등을 그 폰에 붙여요.
+pub const LIVE_ATTACH_MS: u64 = 1500;
+
+/// 한 장 찍기: 번호 바코드 길이의 이 배수 안에 있는 바코드만 그 폰에 붙여요.
+const PHOTO_REACH: f32 = 4.0;
+
+fn upper_alnum(v: &str) -> bool {
+    !v.is_empty() && v.bytes().all(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
 }
 
-const TWO_LABELS: &str = "한 라벨에 일련번호가 여러 개예요. 라벨 두 개가 붙었을 수 있어요";
+fn digits(b: &[u8]) -> bool {
+    !b.is_empty() && b.iter().all(u8::is_ascii_digit)
+}
+
+/// 바코드 하나에서 폰클 번호를 꺼내요. 폰 번호 바코드가 아니면 None.
+pub fn number_of(read: &Read) -> Option<(Brand, String)> {
+    let v = read.raw.trim().to_uppercase();
+    let b = v.as_bytes();
+    match read.format.as_str() {
+        // 갤럭시 라벨 데이터매트릭스: 영어 3자 + 7자리 + 1자 (A17 "AXE…A", S947N "AXS…1")
+        "DATA_MATRIX" => {
+            let ok = b.len() == 11 && b[..3].iter().all(u8::is_ascii_uppercase) && digits(&b[3..10]) && b[10].is_ascii_alphanumeric();
+            return ok.then(|| (Brand::Samsung, v[3..10].to_string()));
+        }
+        // QR(아이폰 안내·EID 등)과 다른 2차원 코드는 폰 번호가 아니에요
+        "QR_CODE" | "AZTEC" | "PDF417" => return None,
+        _ => {}
+    }
+    if !upper_alnum(&v) {
+        return None;
+    }
+    let apple = |s: &str| s.bytes().any(|c| c.is_ascii_uppercase()) && s.bytes().any(|c| c.is_ascii_digit());
+    // 아이폰 일련번호 바코드: "S" + 10자리 ("(S) Serial No.")
+    if b.len() == 11 && b[0] == b'S' && apple(&v[1..]) {
+        return Some((Brand::Apple, v[1..].to_string()));
+    }
+    // 갤럭시 국내 라벨 줄 바코드: 영어로 시작 … + 7자리 + 1자리 (A17 "SMA175AA"+7+"3", S947N "CT85M"+7+"6")
+    if (12..=20).contains(&b.len()) && b[0].is_ascii_uppercase() && digits(&b[b.len() - 8..]) {
+        return Some((Brand::Samsung, v[v.len() - 8..v.len() - 1].to_string()));
+    }
+    // 옛 아이폰 일련번호: "S" + 12자리
+    if b.len() == 13 && b[0] == b'S' && apple(&v[1..]) {
+        return Some((Brand::Apple, v[1..].to_string()));
+    }
+    None
+}
 
 fn width(b: &[f32; 4]) -> f32 {
     b[2] - b[0]
@@ -64,168 +106,18 @@ fn width(b: &[f32; 4]) -> f32 {
 fn height(b: &[f32; 4]) -> f32 {
     b[3] - b[1]
 }
-
-/// 두 바코드가 같은 라벨인지: 가로로 충분히 겹치고, 세로 간격이 바코드 높이의 1.5배 이하.
-fn same_label(a: &[f32; 4], b: &[f32; 4]) -> bool {
-    let overlap_x = a[2].min(b[2]) - a[0].max(b[0]);
-    let gap_y = (a[1].max(b[1]) - a[3].min(b[3])).max(0.0);
-    let stacked = overlap_x >= 0.5 * width(a).min(width(b)) && gap_y <= 1.5 * height(a).max(height(b));
-    // 같은 줄에 나란히: 위아래로 절반 넘게 겹치고, 옆 간격이 바코드 높이의 2.5배 이하
-    // (아이폰 라벨은 왼쪽 줄 EID·일련번호·IMEI1, 오른쪽 줄 UPC·IMEI2로 나뉘어 있어요)
-    let overlap_y = a[3].min(b[3]) - a[1].max(b[1]);
-    let gap_x = (a[0].max(b[0]) - a[2].min(b[2])).max(0.0);
-    let side_by_side = overlap_y >= 0.5 * height(a).min(height(b)) && gap_x <= 2.5 * height(a).max(height(b));
-    stacked || side_by_side
-}
-
-fn find(parent: &mut [usize], i: usize) -> usize {
-    let mut root = i;
-    while parent[root] != root {
-        root = parent[root];
-    }
-    let mut cur = i;
-    while parent[cur] != root {
-        let next = parent[cur];
-        parent[cur] = root;
-        cur = next;
-    }
-    root
-}
-
-/// 같은 라벨의 바코드끼리 묶은 번호(입력 순서의 인덱스) 목록.
-pub fn group_reads(reads: &[Read]) -> Vec<Vec<usize>> {
-    let mut parent: Vec<usize> = (0..reads.len()).collect();
-    for i in 0..reads.len() {
-        for j in (i + 1)..reads.len() {
-            if same_label(&reads[i].bbox, &reads[j].bbox) {
-                let (a, b) = (find(&mut parent, i), find(&mut parent, j));
-                if a != b {
-                    parent[b] = a;
-                }
-            }
-        }
-    }
-    let mut groups: Vec<Vec<usize>> = Vec::new();
-    let mut root_slot: Vec<Option<usize>> = vec![None; reads.len()];
-    for i in 0..reads.len() {
-        let root = find(&mut parent, i);
-        match root_slot[root] {
-            Some(slot) => groups[slot].push(i),
-            None => {
-                root_slot[root] = Some(groups.len());
-                groups.push(vec![i]);
-            }
-        }
-    }
-    groups
-}
-
-fn push_unique(list: &mut Vec<String>, v: String) {
-    if !list.contains(&v) {
-        list.push(v);
-    }
-}
-
-/// 한 라벨의 바코드들로 한 대를 추정해요.
-pub fn guess_unit(reads: &[Read]) -> UnitGuess {
-    let mut imeis = Vec::new();
-    let mut kr_serials: Vec<String> = Vec::new();
-    let mut raws: Vec<String> = Vec::new();
-    let (mut a10, mut a11, mut a12) = (Vec::new(), Vec::new(), Vec::new());
-    let (mut samsung_model, mut apple_part, mut ean) = (None, None, None);
-    let mut others = Vec::new();
-    let mut problems = Vec::new();
-    let mut bbox = [f32::MAX, f32::MAX, f32::MIN, f32::MIN];
-
-    // 라벨 위쪽 바코드부터 봐요. 그래야 위에 있는 IMEI(IMEI1)가 대표 번호가 돼요.
-    let mut ordered: Vec<&Read> = reads.iter().collect();
-    ordered.sort_by(|a, b| {
-        a.bbox[1]
-            .partial_cmp(&b.bbox[1])
-            .unwrap_or(std::cmp::Ordering::Equal)
-            .then(a.bbox[0].partial_cmp(&b.bbox[0]).unwrap_or(std::cmp::Ordering::Equal))
-    });
-
-    for read in ordered {
-        bbox = [
-            bbox[0].min(read.bbox[0]),
-            bbox[1].min(read.bbox[1]),
-            bbox[2].max(read.bbox[2]),
-            bbox[3].max(read.bbox[3]),
-        ];
-        push_unique(&mut raws, read.raw.trim().to_string());
-        let (kind, v) = classify_read(read);
-        match kind {
-            Kind::Imei => push_unique(&mut imeis, v),
-            Kind::Alnum10 => push_unique(&mut a10, v),
-            Kind::Alnum11 => push_unique(&mut a11, v),
-            Kind::Alnum12 => push_unique(&mut a12, v),
-            Kind::SamsungModel => samsung_model = samsung_model.or(Some(v)),
-            Kind::ApplePart => apple_part = apple_part.or(Some(v)),
-            Kind::Ean13 => ean = ean.or(Some(v)),
-            Kind::SamsungKr => {
-                if let Some(s) = samsung_kr_serial(&v) {
-                    push_unique(&mut kr_serials, s);
-                }
-            }
-            Kind::Other => {
-                if v.len() == 15 && v.bytes().all(|b| b.is_ascii_digit()) {
-                    problems.push(format!("IMEI 검증 숫자가 안 맞아요: {v}"));
-                }
-                push_unique(&mut others, v);
-            }
-        }
-    }
-
-    // 아이폰 일련번호 바코드는 앞에 "S"가 붙어요("(S) Serial No."). 모델 번호는 바코드가 없어요(2026-12-02 아이폰 18 Pro).
-    let apple_s_serial = a11.iter().find(|s| s.starts_with('S')).map(|s| s[1..].to_string());
-    let samsung_ean = ean.as_deref().is_some_and(|e| e.starts_with("880609"));
-    let brand = if samsung_model.is_some() || !kr_serials.is_empty() || samsung_ean {
-        Brand::Samsung
-    } else if apple_part.is_some() || !a10.is_empty() || apple_s_serial.is_some() {
-        Brand::Apple
-    } else {
-        Brand::Unknown
-    };
-
-    let serial = match brand {
-        Brand::Apple => a10.first().cloned().or(apple_s_serial).or_else(|| a12.first().cloned()),
-        Brand::Samsung => kr_serials.first().cloned().or_else(|| a11.first().cloned()),
-        Brand::Unknown => a10.first().or(a11.first()).or(a12.first()).cloned(),
-    };
-
-    let rep_no = match brand {
-        Brand::Apple => serial.clone(),
-        // 폰클 7자리는 IMEI 뒤 7자리가 아니었어요(2026-12-02 갤럭시 A17). 국내 라벨 바코드에서만 꺼내요.
-        Brand::Samsung => kr_serials.first().cloned(),
-        Brand::Unknown => imeis.first().map(|i| i[8..].to_string()),
-    };
-
-    let serial_candidates = a10.len() + a11.len() + a12.len() + kr_serials.len();
-    if serial_candidates >= 2 || imeis.len() >= 3 {
-        problems.push(TWO_LABELS.to_string());
-    }
-
-    if reads.is_empty() {
-        bbox = [0.0; 4];
-    }
-
-    UnitGuess {
-        brand,
-        rep_no,
-        imeis,
-        serial,
-        model: samsung_model.or(apple_part),
-        ean,
-        others,
-        problems,
-        bbox,
-        raws,
-    }
-}
-
 fn area(b: &[f32; 4]) -> f32 {
     width(b) * height(b)
+}
+fn union(a: [f32; 4], b: &[f32; 4]) -> [f32; 4] {
+    [a[0].min(b[0]), a[1].min(b[1]), a[2].max(b[2]), a[3].max(b[3])]
+}
+
+/// 두 사각형 사이 거리(겹치면 0).
+fn rect_distance(a: &[f32; 4], b: &[f32; 4]) -> f32 {
+    let dx = (a[0].max(b[0]) - a[2].min(b[2])).max(0.0);
+    let dy = (a[1].max(b[1]) - a[3].min(b[3])).max(0.0);
+    (dx * dx + dy * dy).sqrt()
 }
 
 fn center_inside(p: &[f32; 4], q: &[f32; 4]) -> bool {
@@ -234,25 +126,105 @@ fn center_inside(p: &[f32; 4], q: &[f32; 4]) -> bool {
 }
 
 /// 겹친 조각에서 두 번 읽힌 같은 바코드인지: 겹치는 비율(IoU) 0.3 이상이거나 한쪽 가운데가 다른 쪽 안.
-/// 같은 모델 박스들의 모델·상품 바코드는 값이 같아도 위치가 달라서 따로 남아요.
 fn same_spot(a: &[f32; 4], b: &[f32; 4]) -> bool {
     let iw = (a[2].min(b[2]) - a[0].max(b[0])).max(0.0);
     let ih = (a[3].min(b[3]) - a[1].max(b[1])).max(0.0);
     let inter = iw * ih;
-    let union = area(a) + area(b) - inter;
-    let iou = if union > 0.0 { inter / union } else { 0.0 };
+    let uni = area(a) + area(b) - inter;
+    let iou = if uni > 0.0 { inter / uni } else { 0.0 };
     iou >= 0.3 || center_inside(a, b) || center_inside(b, a)
 }
 
-/// 같은 자리의 같은 값 중복을 지우고(가장 큰 상자 하나), 라벨별로 묶고, 한 대씩 추정해요.
-/// IMEI도 일련번호도 없는 묶음(택배 송장 등)은 `not_phone`으로 따로 둬요.
+struct Unit {
+    brand: Brand,
+    number: String,
+    sources: Vec<Read>,
+    extras: Vec<Read>,
+}
+
+/// 번호 바코드는 번호별로 모으고(같은 번호 = 같은 폰), 나머지는 따로 돌려줘요.
+fn split_numbers(reads: Vec<Read>) -> (Vec<Unit>, Vec<Read>) {
+    let mut units: Vec<Unit> = Vec::new();
+    let mut extras = Vec::new();
+    for r in reads {
+        match number_of(&r) {
+            Some((brand, number)) => match units.iter_mut().find(|u| u.number == number) {
+                Some(u) => u.sources.push(r),
+                None => units.push(Unit { brand, number, sources: vec![r], extras: Vec::new() }),
+            },
+            None => extras.push(r),
+        }
+    }
+    (units, extras)
+}
+
+fn push_unique(list: &mut Vec<String>, v: String) {
+    if !list.contains(&v) {
+        list.push(v);
+    }
+}
+
+/// 폰 한 대(또는 번호 없는 묶음)의 화면용 정보를 만들어요.
+fn build(brand: Brand, number: Option<String>, sources: &[Read], extras: &[Read]) -> UnitGuess {
+    let mut imeis = Vec::new();
+    let (mut model, mut ean) = (None, None);
+    let mut others = Vec::new();
+    let mut problems = Vec::new();
+    let mut raws = Vec::new();
+    let mut bbox = [f32::MAX, f32::MAX, f32::MIN, f32::MIN];
+
+    for r in sources.iter().chain(extras) {
+        bbox = union(bbox, &r.bbox);
+        push_unique(&mut raws, r.raw.trim().to_string());
+    }
+    for r in extras {
+        let (kind, v) = classify(&r.raw);
+        match kind {
+            Kind::Imei => push_unique(&mut imeis, v),
+            Kind::Ean13 => ean = ean.or(Some(v)),
+            Kind::SamsungModel | Kind::ApplePart => model = model.or(Some(v)),
+            _ => {
+                if v.len() == 15 && v.bytes().all(|b| b.is_ascii_digit()) {
+                    problems.push(format!("IMEI 검증 숫자가 안 맞아요: {v}"));
+                }
+                push_unique(&mut others, v);
+            }
+        }
+    }
+
+    if imeis.len() >= 3 {
+        problems.push("IMEI가 3개 이상 붙었어요. 다른 박스 바코드가 섞였을 수 있어요".into());
+    }
+    match (&brand, ean.as_deref()) {
+        (Brand::Apple, Some(e)) if e.starts_with("880") => problems.push("갤럭시 박스 바코드가 섞였을 수 있어요".into()),
+        (Brand::Samsung, Some(e)) if e.starts_with("019") => problems.push("아이폰 박스 바코드가 섞였을 수 있어요".into()),
+        _ => {}
+    }
+    if sources.is_empty() && extras.is_empty() {
+        bbox = [0.0; 4];
+    }
+
+    UnitGuess { brand, serial: number.clone(), rep_no: number, imeis, model, ean, others, problems, bbox, raws }
+}
+
+fn finish(units: Vec<Unit>, leftover: Vec<Read>) -> Analysis {
+    let not_phone = if leftover.is_empty() { Vec::new() } else { vec![build(Brand::Unknown, None, &[], &leftover)] };
+    Analysis {
+        units: units.into_iter().map(|u| build(u.brand, Some(u.number), &u.sources, &u.extras)).collect(),
+        not_phone,
+    }
+}
+
+fn by_position(a: &[f32; 4], b: &[f32; 4]) -> std::cmp::Ordering {
+    a[1].partial_cmp(&b[1]).unwrap_or(std::cmp::Ordering::Equal).then(a[0].partial_cmp(&b[0]).unwrap_or(std::cmp::Ordering::Equal))
+}
+
+/// 한 장 찍기: 번호마다 한 대. 나머지 바코드는 가장 가까운 번호 바코드에 붙여요.
 pub fn analyze(reads: &[Read]) -> Analysis {
+    // 겹친 조각에서 두 번 읽힌 같은 바코드는 하나만(상자가 큰 것)
     let mut unique: Vec<Read> = Vec::new();
     for read in reads {
-        match unique
-            .iter_mut()
-            .find(|u| u.raw.trim() == read.raw.trim() && same_spot(&u.bbox, &read.bbox))
-        {
+        match unique.iter_mut().find(|u| u.raw.trim() == read.raw.trim() && same_spot(&u.bbox, &read.bbox)) {
             Some(existing) => {
                 if area(&read.bbox) > area(&existing.bbox) {
                     *existing = read.clone();
@@ -261,94 +233,46 @@ pub fn analyze(reads: &[Read]) -> Analysis {
             None => unique.push(read.clone()),
         }
     }
+    unique.sort_by(|a, b| by_position(&a.bbox, &b.bbox));
 
-    let groups: Vec<Vec<Read>> = group_reads(&unique)
-        .into_iter()
-        .map(|g| g.iter().map(|&i| unique[i].clone()).collect())
-        .collect();
-    split_units(&groups)
-}
-
-/// 묶음마다 한 대를 추정하고, IMEI도 일련번호도 없는 묶음(택배 송장 등)은 따로 둬요.
-fn split_units(groups: &[Vec<Read>]) -> Analysis {
-    let mut out = Analysis { units: Vec::new(), not_phone: Vec::new() };
-    for members in groups {
-        let unit = guess_unit(members);
-        if unit.imeis.is_empty() && unit.serial.is_none() {
-            out.not_phone.push(unit);
-        } else {
-            out.units.push(unit);
+    let (mut units, extras) = split_numbers(unique);
+    let mut leftover = Vec::new();
+    for e in extras {
+        let nearest = units
+            .iter()
+            .enumerate()
+            .flat_map(|(i, u)| u.sources.iter().map(move |s| (i, rect_distance(&e.bbox, &s.bbox), width(&s.bbox).max(height(&s.bbox)))))
+            .min_by(|a, b| a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal));
+        match nearest {
+            Some((i, d, len)) if d <= PHOTO_REACH * len => units[i].extras.push(e),
+            _ => leftover.push(e),
         }
     }
-    out
+    units.sort_by(|a, b| {
+        let anchor = |u: &Unit| u.sources.iter().fold([f32::MAX, f32::MAX, f32::MIN, f32::MIN], |acc, s| union(acc, &s.bbox));
+        by_position(&anchor(a), &anchor(b))
+    });
+    finish(units, leftover)
 }
 
-/// 훑기에서 같은 박스로 보는 시간 간격(ms). 이보다 오래 비면 다음 박스예요.
-pub const LIVE_GAP_MS: u64 = 1000;
-
-fn is_id(kind: &Kind) -> bool {
-    matches!(kind, Kind::Imei | Kind::Alnum10 | Kind::Alnum11 | Kind::Alnum12 | Kind::SamsungKr)
-}
-
-/// 지금 박스에 이 번호를 넣으면 한 박스에 일련번호가 둘이 되거나 IMEI가 셋이 되는지.
-fn conflicts(group: &[Read], kind: &Kind, value: &str) -> bool {
-    let (mut imeis, mut serials) = (Vec::new(), Vec::new());
-    for r in group {
-        let (k, v) = classify_read(r);
-        match k {
-            Kind::Imei => imeis.push(v),
-            Kind::Alnum10 | Kind::Alnum11 | Kind::Alnum12 | Kind::SamsungKr => serials.push(v),
-            _ => {}
-        }
-    }
-    match kind {
-        Kind::Imei => imeis.len() >= 2 && !imeis.iter().any(|i| i == value),
-        Kind::Alnum10 | Kind::Alnum11 | Kind::Alnum12 | Kind::SamsungKr => {
-            !serials.is_empty() && !serials.iter().any(|s| s == value)
-        }
-        _ => false,
-    }
-}
-
-/// 훑기 결과: 화면 가운데에서 한 대씩 읽어서 위치로는 박스를 나눌 수 없어요.
-/// 읽은 순서(`t_ms`)대로 보면서, 간격이 [`LIVE_GAP_MS`]보다 길거나 일련번호·IMEI가 겹치면 다음 박스로 나눠요.
-/// 이미 읽은 IMEI·일련번호가 다시 나오면 같은 박스를 다시 비춘 것이라 새로 세지 않아요.
+/// 훑기: 번호마다 한 대(같은 박스를 다시 비춰도 한 대). 나머지 바코드는 시간이 가장 가까운 번호에 붙여요.
 pub fn analyze_live(reads: &[Read]) -> Analysis {
-    let mut ordered: Vec<&Read> = reads.iter().collect();
+    let mut ordered: Vec<Read> = reads.to_vec();
     ordered.sort_by_key(|r| r.t_ms.unwrap_or(0));
-
-    let mut groups: Vec<Vec<Read>> = Vec::new();
-    let mut current: Option<usize> = None;
-    let mut last_t: Option<u64> = None;
-
-    for read in ordered {
-        let t = read.t_ms.unwrap_or(0);
-        let (kind, value) = classify_read(read);
-        let id = is_id(&kind);
-
-        if id {
-            let again = groups.iter().position(|g| g.iter().any(|r| classify_read(r).1 == value));
-            if let Some(gi) = again {
-                current = Some(gi);
-                last_t = Some(t);
-                continue;
-            }
+    let (mut units, extras) = split_numbers(ordered);
+    let mut leftover = Vec::new();
+    for e in extras {
+        let t = e.t_ms.unwrap_or(0);
+        let nearest = units
+            .iter()
+            .enumerate()
+            .flat_map(|(i, u)| u.sources.iter().map(move |s| (i, s.t_ms.unwrap_or(0).abs_diff(t))))
+            .min_by_key(|&(_, dt)| dt);
+        match nearest {
+            Some((i, dt)) if dt <= LIVE_ATTACH_MS => units[i].extras.push(e),
+            _ => leftover.push(e),
         }
-
-        let close_in_time = last_t.is_some_and(|lt| t.saturating_sub(lt) <= LIVE_GAP_MS);
-        let start_new = match current {
-            None => true,
-            Some(gi) => !close_in_time || (id && conflicts(&groups[gi], &kind, &value)),
-        };
-        if start_new {
-            groups.push(Vec::new());
-            current = Some(groups.len() - 1);
-        }
-        let group = &mut groups[current.expect("방금 정했어요")];
-        if !group.iter().any(|r| r.raw.trim() == read.raw.trim()) {
-            group.push(read.clone());
-        }
-        last_t = Some(t);
     }
-    split_units(&groups)
+    units.sort_by_key(|u| u.sources.iter().filter_map(|s| s.t_ms).min().unwrap_or(0));
+    finish(units, leftover)
 }

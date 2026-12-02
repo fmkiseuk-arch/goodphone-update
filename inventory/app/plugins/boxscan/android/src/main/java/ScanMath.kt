@@ -1,45 +1,13 @@
 package kr.goodphone.boxscan
 
-import kotlin.math.ceil
-import kotlin.math.min
-import kotlin.math.roundToInt
-import kotlin.math.sqrt
 
 /** 사진 안의 사각형(왼쪽, 위, 오른쪽, 아래, 픽셀). */
 data class Box(val l: Float, val t: Float, val r: Float, val b: Float) {
     val area: Float get() = (r - l) * (b - t)
 }
 
-/** 사진에서 잘라 읽을 조각. 읽을 때는 [scale]만큼 줄여요(메모리 아끼기). */
-data class Tile(val x: Int, val y: Int, val w: Int, val h: Int, val scale: Float)
-
 /** 카메라가 읽은 바코드 하나(사진 좌표). 훑기에서는 확정한 때([tMs], 시작부터 ms)도 남겨요. */
 data class RawRead(val raw: String, val format: String, val box: Box, val tMs: Long? = null)
-
-/**
- * 사진을 grid×grid 조각으로 [overlap] 비율만큼 겹치게 잘라요.
- * 첫 조각은 0에서, 마지막 조각은 사진 끝에서 끝나요.
- * 조각 넓이가 [maxPixels]보다 크면 scale < 1로 줄여서 읽어요.
- */
-fun tiles(width: Int, height: Int, grid: Int, overlap: Float, maxPixels: Int = 4_000_000): List<Tile> {
-    require(grid >= 1) { "grid는 1 이상이어야 해요" }
-    val tw = min(width, ceil(width.toDouble() / grid * (1 + overlap)).toInt())
-    val th = min(height, ceil(height.toDouble() / grid * (1 + overlap)).toInt())
-    val pixels = tw.toFloat() * th.toFloat()
-    val scale = if (pixels > maxPixels) sqrt(maxPixels / pixels) else 1f
-    fun starts(full: Int, part: Int): List<Int> =
-        if (grid == 1) listOf(0)
-        else (0 until grid).map { i -> (i.toDouble() * (full - part) / (grid - 1)).roundToInt() }
-    return starts(height, th).flatMap { y -> starts(width, tw).map { x -> Tile(x, y, tw, th, scale) } }
-}
-
-/** 조각 안 좌표(줄인 크기 기준)를 사진 좌표로 바꿔요. */
-fun toPhoto(tile: Tile, box: Box): Box = Box(
-    tile.x + box.l / tile.scale,
-    tile.y + box.t / tile.scale,
-    tile.x + box.r / tile.scale,
-    tile.y + box.b / tile.scale,
-)
 
 private fun centerInside(p: Box, q: Box): Boolean {
     val cx = (p.l + p.r) / 2

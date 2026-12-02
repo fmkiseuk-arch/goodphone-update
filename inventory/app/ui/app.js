@@ -1,7 +1,7 @@
 // 굳폰 재고(시험) 화면. 서버 없이 폰 안에서만 돌아요.
 const { invoke } = window.__TAURI__.core;
 
-const APP_VERSION = '0.0.3';
+const APP_VERSION = '0.0.4';
 const $ = (id) => document.getElementById(id);
 
 // 지금 보고 있는 결과(보고서로 보낼 것)
@@ -57,8 +57,7 @@ function brandName(brand) {
 
 function unitCard(u, index, grey) {
   const rows = [];
-  // 위에 있는 IMEI가 IMEI1이에요. 폰클 7자리와 맞춰 보기 쉽게 뒤 7자리도 보여 줘요.
-  if (u.imeis.length) rows.push(`<div><span class="k">IMEI</span> ${u.imeis.map((i) => `${esc(i)} <span class="muted">(뒤 7자리 ${esc(i.slice(-7))})</span>`).join('<br>')}</div>`);
+  if (u.imeis.length) rows.push(`<div><span class="k">IMEI</span> ${u.imeis.map(esc).join('<br>')}</div>`);
   if (u.serial) rows.push(`<div><span class="k">일련번호</span> ${esc(u.serial)}</div>`);
   if (u.model) rows.push(`<div><span class="k">모델</span> ${esc(u.model)}</div>`);
   if (u.ean) rows.push(`<div><span class="k">상품 바코드</span> ${esc(u.ean)}</div>`);
@@ -67,8 +66,8 @@ function unitCard(u, index, grey) {
   const raws = (u.raws || []).length
     ? `<div class="raws"><span class="k">읽은 바코드 ${u.raws.length}개</span>${u.raws.map((r) => `<div>${esc(r)}</div>`).join('')}</div>`
     : '';
-  const title = grey ? '폰 라벨이 아닌 바코드' : `${index + 1}. ${brandName(u.brand)}`;
-  const rep = grey ? '' : `<div class="rep">${esc(u.rep_no || '대표 번호 없음')}</div>`;
+  const title = grey ? '폰클 번호를 못 찾은 바코드' : `${index + 1}. ${brandName(u.brand)} · 폰클 번호`;
+  const rep = grey ? '' : `<div class="rep">${esc(u.rep_no || '')}</div>`;
   return `<article class="card${grey ? ' grey' : ''}"><div class="title">${title}</div>${rep}${rows.join('')}${problems}${raws}</article>`;
 }
 
@@ -85,7 +84,7 @@ function showResult() {
   }
   $('units').innerHTML = n
     ? analysis.units.map((u, i) => unitCard(u, i, false)).join('')
-    : '<p class="muted">읽은 폰 라벨이 없어요. 라벨에 조금 더 가까이 대 보세요.</p>';
+    : '<p class="muted">폰클 번호를 못 찾았어요. 라벨에 조금 더 가까이 대 보세요.</p>';
   $('not-phone').innerHTML = analysis.not_phone.map((u, i) => unitCard(u, i, true)).join('');
   $('note').value = '';
   $('note-box').hidden = true;

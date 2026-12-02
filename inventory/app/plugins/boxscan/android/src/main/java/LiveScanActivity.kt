@@ -1,6 +1,5 @@
 package kr.goodphone.boxscan
 
-import android.annotation.SuppressLint
 import android.content.Context
 import android.content.Intent
 import android.graphics.Canvas
@@ -33,11 +32,8 @@ import androidx.camera.core.resolutionselector.ResolutionStrategy
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
 import androidx.core.content.ContextCompat
-import com.google.mlkit.vision.barcode.BarcodeScanner
-import com.google.mlkit.vision.barcode.BarcodeScannerOptions
-import com.google.mlkit.vision.barcode.BarcodeScanning
-import com.google.mlkit.vision.common.InputImage
 import org.json.JSONObject
+import zxingcpp.BarcodeReader
 import java.util.concurrent.Executors
 
 /**
@@ -54,7 +50,7 @@ class LiveScanActivity : AppCompatActivity() {
     private var finished = false
 
     // 화면을 만들 때가 아니라 onCreate에서 만들어요. 만들다 실패해도 앱이 꺼지지 않고 오류 글을 돌려주게요.
-    private var scanner: BarcodeScanner? = null
+    private var reader: BarcodeReader? = null
 
     /** 가운데 60% 네모를 그려 줘요. */
     private class Guide(context: Context) : View(context) {
@@ -70,13 +66,10 @@ class LiveScanActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
         // 손을 안 대고 훑으니 화면이 꺼지지 않게 해요.
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        scanner = try {
-            BarcodeScanning.getClient(
-                BarcodeScannerOptions.Builder()
-                    .setBarcodeFormats(ScanJson.FORMATS[0], *ScanJson.FORMATS.drop(1).toIntArray())
-                    .build(),
-            )
-        } catch (e: Exception) {
+        reader = try {
+            // 훑기는 프레임이 계속 들어와서 빠르게(tryHarder 끔). 돌아간 라벨·검은 바탕 라벨은 읽어요.
+            ScanJson.reader(harder = false)
+        } catch (e: Throwable) {
             finished = true
             setResult(RESULT_OK, Intent().putExtra(ScanJson.EXTRA_ERROR, "바코드 읽는 기능을 시작하지 못했어요: ${e.message}"))
             finish()
@@ -129,35 +122,35 @@ class LiveScanActivity : AppCompatActivity() {
         }, ContextCompat.getMainExecutor(this))
     }
 
-    @SuppressLint("UnsafeOptInUsageError")
+    /** 카메라 프레임 하나(작업 스레드): 바코드를 읽고, 화면 가운데 것만 골라 화면 스레드로 넘겨요. */
     private fun analyze(proxy: ImageProxy) {
-        val media = proxy.image ?: run { proxy.close(); return }
-        val scanner = scanner ?: run { proxy.close(); return }
-        val rotation = proxy.imageInfo.rotationDegrees
-        val w = if (rotation % 180 == 0) proxy.width else proxy.height
-        val h = if (rotation % 180 == 0) proxy.height else proxy.width
-        scanner.process(InputImage.fromMediaImage(media, rotation))
-            .addOnSuccessListener { barcodes ->
-                // [완료]를 누른 뒤 늦게 온 결과는 버려요(닫힌 화면에서 소리를 내다 앱이 꺼지지 않게).
-                if (finished || isDestroyed) return@addOnSuccessListener
-                val centered = barcodes.mapNotNull { b ->
-                    val raw = b.rawValue ?: return@mapNotNull null
-                    val r = b.boundingBox ?: return@mapNotNull null
-                    val box = Box(r.left.toFloat(), r.top.toFloat(), r.right.toFloat(), r.bottom.toFloat())
-                    if (inCenter(box, w, h)) RawRead(raw, ScanJson.formatName(b.format), box) else null
-                }
-                val fresh = filter.feed(centered.map { it.raw })
-                if (fresh.isNotEmpty()) {
-                    val now = SystemClock.elapsedRealtime() - started
-                    // 같은 값이 다음 박스에서 다시 나올 수 있어서 여기서는 중복을 지우지 않아요(러스트 analyze_live가 나눠요).
-                    reads += centered.filter { it.raw in fresh }.map { it.copy(tMs = now) }
-                    runOnUiThread {
-                        count.text = "읽은 바코드 ${reads.size}개"
-                        signal()
-                    }
-                }
-            }
-            .addOnCompleteListener { proxy.close() }
+        try {
+            val reader = reader ?: return
+            if (finished) return
+            val rotation = proxy.imageInfo.rotationDegrees
+            // 엔진은 프레임을 바로 세운 방향의 좌표로 돌려줘요.
+            val w = if (rotation % 180 == 0) proxy.cropRect.width() else proxy.cropRect.height()
+            val h = if (rotation % 180 == 0) proxy.cropRect.height() else proxy.cropRect.width()
+            val now = SystemClock.elapsedRealtime() - started
+            val centered = reader.read(proxy).mapNotNull { ScanJson.toRead(it, now) }.filter { inCenter(it.box, w, h) }
+            runOnUiThread { onFrame(centered) }
+        } catch (e: Exception) {
+            // 프레임 하나를 못 읽어도 다음 프레임을 봐요.
+        } finally {
+            proxy.close()
+        }
+    }
+
+    /** 화면 스레드: 연속으로 확정된 새 바코드만 기록하고 '삑'. */
+    private fun onFrame(centered: List<RawRead>) {
+        // [완료]를 누른 뒤 늦게 온 결과는 버려요(닫힌 화면에서 소리를 내다 앱이 꺼지지 않게).
+        if (finished || isDestroyed) return
+        val fresh = filter.feed(centered.map { it.raw })
+        if (fresh.isEmpty()) return
+        // 같은 값이 다음 박스에서 다시 나올 수 있어서 여기서는 중복을 지우지 않아요(러스트 analyze_live가 나눠요).
+        reads += centered.filter { it.raw in fresh }
+        count.text = "읽은 바코드 ${reads.size}개"
+        signal()
     }
 
     private fun signal() {
@@ -182,7 +175,6 @@ class LiveScanActivity : AppCompatActivity() {
     override fun onDestroy() {
         finished = true
         worker.shutdown()
-        scanner?.close()
         beep?.release()
         beep = null
         super.onDestroy()

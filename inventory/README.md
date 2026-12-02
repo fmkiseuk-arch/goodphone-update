@@ -10,10 +10,10 @@
 
 | 폴더 | 내용 |
 |---|---|
-| `core/` | 공용 번호 규칙(`goodphone-core`): IMEI·Luhn, 아이폰/갤럭시 구분, 라벨 묶기, 대표 번호. 앱과 나중의 서버가 같이 써요 |
+| `core/` | 공용 번호 규칙(`goodphone-core`): 바코드마다 폰클 번호 찾기(`number_of`), 번호 하나 = 한 대, IMEI 등 붙이기. 앱과 나중의 서버가 같이 써요 |
 | `app/src-tauri/` | Tauri 2 안드로이드 앱(러스트) |
 | `app/ui/` | 앱 화면(HTML/JS) |
-| `app/plugins/boxscan/` | 카메라 플러그인(코틀린): 한 장 찍기·훑기(CameraX + ML Kit), 결과 공유 |
+| `app/plugins/boxscan/` | 카메라 플러그인(코틀린): 한 장 찍기·훑기(CameraX + zxing-cpp 3.1.1), 결과 공유 |
 | `scripts/` | 빌드 준비·APK 빌드 |
 
 ## 빌드
@@ -37,3 +37,16 @@ cd inventory && cargo test -p goodphone-core          # 번호 규칙·라벨 �
 export ANDROID_HOME=$HOME/android-sdk
 cd inventory/app/src-tauri/gen/android && ./gradlew :tauri-plugin-boxscan:testDebugUnitTest   # 조각 나누기·좌표·훑기 필터·방향
 ```
+
+## 실제 라벨 사진으로 미리 확인하기
+
+앱의 바코드 엔진(zxing-cpp 3.1.1)과 같은 버전의 파이썬 패키지로, 사장님이 보낸 라벨 사진을 여기서 그대로 읽어 볼 수 있어요.
+**사진에는 실제 IMEI·일련번호가 있어서 저장소에 넣지 않아요**(공개 저장소). 작업 폴더 밖에 두고 쓰세요.
+
+```bash
+python3 -m venv /tmp/zx && /tmp/zx/bin/pip install "zxing-cpp==3.1.1" pillow
+/tmp/zx/bin/python -I inventory/scripts/read-label-photo.py 사진.jpg > /tmp/reads.json   # 사진 → reads JSON
+cd inventory && cargo run -p goodphone-core --example analyze_json -- /tmp/reads.json       # 몇 대, 폰클 번호
+```
+
+2026-12-02 확인한 라벨: 아이폰 18 Pro(은색·검정), 갤럭시 A17(국내), 갤럭시 S947N(국내, 검은 바탕) — 모두 폰클 번호가 맞게 나왔어요.

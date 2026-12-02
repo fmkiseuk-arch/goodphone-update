@@ -6,3 +6,6 @@ description = "굳폰 재고 공용 번호 규칙 (앱과 서버가 같이 써�
 
 [dependencies]
 serde = { version = "1", features = ["derive"] }
+
+[dev-dependencies]
+serde_json = "1"

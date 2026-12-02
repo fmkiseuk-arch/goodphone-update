@@ -5,29 +5,6 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ScanMathTest {
-    @Test fun grid2_covers_whole_photo() {
-        val t = tiles(4000, 3000, grid = 2, overlap = 0.2f)
-        assertEquals(4, t.size)
-        assertEquals(0, t.minOf { it.x }); assertEquals(4000, t.maxOf { it.x + it.w })
-        assertEquals(0, t.minOf { it.y }); assertEquals(3000, t.maxOf { it.y + it.h })
-    }
-
-    @Test fun neighbouring_tiles_overlap() {
-        val t = tiles(4000, 3000, grid = 2, overlap = 0.2f).sortedBy { it.x }
-        assertTrue(t.last().x < t.first().x + t.first().w)
-    }
-
-    @Test fun tile_never_exceeds_max_pixels() {
-        tiles(8000, 6000, grid = 2, overlap = 0.2f, maxPixels = 4_000_000).forEach {
-            assertTrue((it.w * it.scale) * (it.h * it.scale) <= 4_000_000f + 1f)
-        }
-    }
-
-    @Test fun toPhoto_undoes_offset_and_scale() {
-        val tile = Tile(x = 1000, y = 500, w = 2000, h = 2000, scale = 0.5f)
-        assertEquals(Box(1200f, 700f, 1400f, 900f), toPhoto(tile, Box(100f, 100f, 200f, 200f)))
-    }
-
     @Test fun dedup_keeps_largest_box() {
         val out = dedup(listOf(RawRead("A", "CODE_128", Box(0f, 0f, 10f, 10f)), RawRead("A", "CODE_128", Box(0f, 0f, 20f, 20f))))
         assertEquals(1, out.size); assertEquals(20f, out[0].box.r)
