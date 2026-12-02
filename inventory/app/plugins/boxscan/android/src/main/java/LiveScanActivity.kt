@@ -1,10 +1,13 @@
 package kr.goodphone.boxscan
 
 import android.annotation.SuppressLint
+import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
 import android.content.res.ColorStateList
+import android.graphics.Bitmap
 import android.graphics.Color
+import android.graphics.Matrix
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.media.AudioManager
@@ -14,6 +17,7 @@ import android.os.Bundle
 import android.os.SystemClock
 import android.os.VibrationEffect
 import android.os.Vibrator
+import android.provider.MediaStore
 import android.text.InputType
 import android.util.Size
 import android.view.Gravity
@@ -64,6 +68,7 @@ import java.util.concurrent.Executors
  *        2배 확대는 영상이 오기 시작한 뒤에 걸고 카메라가 ×1로 되돌리면 다시 걸어요.
  * 0.0.8: 확대 버튼을 빼고(늘 2배, 두 손가락으로만 바꿔요), 갤럭시 끝 검사 글자에 기호(- . $ / + % 빈칸)도 받아요.
  * 0.0.9: 화면에 영상 전체 폭을 보여 주고(보이는 폭 = 읽는 폭), 라벨은 보이는데 번호가 안 읽히면 "더 가까이" 안내.
+ * 0.0.10: 라벨은 보이는데 번호가 없으면 절반·4분의 1로 줄인 층으로 한 번 더 읽고, 시험용으로 그 영상을 사진첩에 남겨요.
  */
 class LiveScanActivity : AppCompatActivity() {
     companion object {
@@ -96,6 +101,10 @@ class LiveScanActivity : AppCompatActivity() {
     private var beep: ToneGenerator? = null
     private var finished = false
     private var reader: BarcodeReader? = null
+    private var reader2: BarcodeReader? = null // 같은 영상을 2배씩 줄인 층(절반·4분의 1)으로 한 번 더 읽어요
+    private val savePolicy = FrameSavePolicy() // 작업 스레드에서만 써요
+    @Volatile private var lastCount = 0 // 시험용: 마지막 영상에서 읽은 바코드 수
+    @Volatile private var savedFrames = 0
     private var provider: ProcessCameraProvider? = null
     private var analysisCase: ImageAnalysis? = null
     private var capture: ImageCapture? = null // [사진으로 읽기] 하는 동안만 있어요
@@ -153,7 +162,7 @@ class LiveScanActivity : AppCompatActivity() {
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         reader = try {
             // 꼼꼼히 읽어요(tryHarder). 아이폰 라벨 바코드는 가늘고 촘촘해서, 빠르게만 보면 놓쳐요(0.0.5 사장님 시험).
-            ScanJson.reader(harder = true)
+            ScanJson.reader(harder = true).also { reader2 = ScanJson.reader(harder = true, downscaleFactor = 2) }
         } catch (e: Throwable) {
             finished = true
             setResult(RESULT_OK, Intent().putExtra(ScanJson.EXTRA_ERROR, "바코드 읽는 기능을 시작하지 못했어요: ${e.message}"))
@@ -326,7 +335,8 @@ class LiveScanActivity : AppCompatActivity() {
         ensureZoom()
         val state = zoomState()
         val zoom = if (state == null) "" else " · 확대 ×${"%.1f".format(state.zoomRatio)}(최대 ×${"%.0f".format(state.maxZoomRatio)})"
-        diag.text = "영상 $size · 한 장 읽기 ${readMs}ms$zoom" + if (zoomNote.isEmpty()) "" else " · $zoomNote"
+        val saved = if (savedFrames > 0) " · 안 읽힌 화면 ${savedFrames}장 사진첩에 저장" else ""
+        diag.text = "영상 $size · 바코드 ${lastCount}개 · 한 장 읽기 ${readMs}ms$zoom$saved" + if (zoomNote.isEmpty()) "" else " · $zoomNote"
     }
 
     /** 카메라 프레임 하나(작업 스레드): 바코드를 읽어 화면 스레드로 넘겨요. */
@@ -336,13 +346,31 @@ class LiveScanActivity : AppCompatActivity() {
             if (finished) return
             val now = SystemClock.elapsedRealtime() - started
             val t0 = SystemClock.elapsedRealtime()
-            val found = reader.read(proxy).mapNotNull { ScanJson.toRead(it, now) }
+            var found = reader.read(proxy).mapNotNull { ScanJson.toRead(it, now) }
+            var sawNumber = found.any { phoneNumberOf(it.raw, it.format) != null }
+            if (found.isNotEmpty() && !sawNumber) {
+                // 라벨은 보이는데 번호가 없으면 같은 영상을 한 번 더: 2배씩 줄인 층(절반·4분의 1)으로 읽어요.
+                // 줄이면서 평균을 내서 화면 무늬·잡티가 줄고 가는 줄이 살아나요(0.0.9 사장님 화면을 같은 엔진으로 확인).
+                val more = reader2?.read(proxy)?.mapNotNull { ScanJson.toRead(it, now) }.orEmpty()
+                found = found + more.filter { m -> found.none { it.raw == m.raw } }
+                sawNumber = found.any { phoneNumberOf(it.raw, it.format) != null }
+            }
             val readMs = SystemClock.elapsedRealtime() - t0
+            lastCount = found.size
             // 라벨의 다른 바코드는 보이는데 폰 번호가 안 나오면 "더 가까이" 안내(바뀔 때만 화면에 알려요)
-            val show = closer.feed(now, found.isNotEmpty(), found.any { phoneNumberOf(it.raw, it.format) != null })
+            val show = closer.feed(now, found.isNotEmpty(), sawNumber)
             if (show != closerOn) {
                 closerOn = show
                 runOnUiThread { showCloser(show) }
+            }
+            // 시험용: "더 가까이"가 떠 있을 때 그 영상을 사진첩에 남겨요(3초에 한 장, 최대 6장). 여기서 같은 엔진으로 다시 읽어 보려고요.
+            if (savePolicy.shouldSave(now, show)) {
+                val plane = proxy.planes[0]
+                val luma = packRows(plane.buffer, plane.rowStride, proxy.width, proxy.height)
+                val w = proxy.width
+                val h = proxy.height
+                val rotation = proxy.imageInfo.rotationDegrees
+                photoWorker.execute { saveFrame(luma, w, h, rotation) }
             }
             // 시험용: 분석 영상 크기와 한 장 읽는 시간을 화면 위에 작게 보여 줘요(1초에 한 번).
             if (t0 - lastDiag > 1000) {
@@ -355,6 +383,46 @@ class LiveScanActivity : AppCompatActivity() {
             // 프레임 하나를 못 읽어도 다음 프레임을 봐요.
         } finally {
             proxy.close()
+        }
+    }
+
+    /**
+     * 안 읽힌 영상(밝기만, 흑백)을 바로 세워서 JPEG로 저장해요(사진 작업 스레드). 앱 보고서에 넣고,
+     * 안드로이드 10 이상이면 사진첩 "Pictures/굳폰재고 시험"에도 넣어서 사장님이 바로 올릴 수 있게 해요.
+     */
+    private fun saveFrame(luma: ByteArray, w: Int, h: Int, rotation: Int) {
+        try {
+            val px = IntArray(w * h)
+            for (i in px.indices) {
+                val v = luma[i].toInt() and 0xFF
+                px[i] = (0xFF shl 24) or (v shl 16) or (v shl 8) or v
+            }
+            var bmp = Bitmap.createBitmap(px, w, h, Bitmap.Config.ARGB_8888)
+            if (rotation % 360 != 0) {
+                val turned = Bitmap.createBitmap(bmp, 0, 0, w, h, Matrix().apply { postRotate(rotation.toFloat()) }, false)
+                bmp.recycle()
+                bmp = turned
+            }
+            val name = "frame-${System.currentTimeMillis()}.jpg"
+            val file = File(ScanJson.scansDir(this), name)
+            file.outputStream().use { bmp.compress(Bitmap.CompressFormat.JPEG, 92, it) }
+            bmp.recycle()
+            if (Build.VERSION.SDK_INT >= 29) {
+                val values = ContentValues().apply {
+                    put(MediaStore.Images.Media.DISPLAY_NAME, name)
+                    put(MediaStore.Images.Media.MIME_TYPE, "image/jpeg")
+                    put(MediaStore.Images.Media.RELATIVE_PATH, "Pictures/굳폰재고 시험")
+                    put(MediaStore.Images.Media.IS_PENDING, 1)
+                }
+                contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)?.let { uri ->
+                    contentResolver.openOutputStream(uri)?.use { out -> file.inputStream().use { it.copyTo(out) } }
+                    contentResolver.update(uri, ContentValues().apply { put(MediaStore.Images.Media.IS_PENDING, 0) }, null, null)
+                }
+            }
+            savedFrames++
+            runOnUiThread { if (!finished) photos += file.absolutePath }
+        } catch (e: Throwable) {
+            // 시험용 저장이라 실패해도 읽기는 계속해요.
         }
     }
 

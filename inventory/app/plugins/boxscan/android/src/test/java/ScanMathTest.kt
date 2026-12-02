@@ -1,5 +1,6 @@
 package kr.goodphone.boxscan
 
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -140,5 +141,23 @@ class ScanMathTest {
         // 라벨이 1초 넘게 안 보이면 내려요
         assertEquals(false, h.feed(nowMs = 2700, sawBarcode = false, sawNumber = false))
         assertEquals(false, h.feed(nowMs = 2800, sawBarcode = true, sawNumber = false))
+    }
+
+    // 0.0.9 사장님 화면: 앱이 실제로 본 영상을 볼 수 없어서, 안 읽힐 때 그 영상을 사진첩에 남겨요.
+    // "더 가까이" 안내가 떠 있을 때만, 3초에 한 장, 한 번 찍기에 최대 [max]장.
+    @Test fun failed_frame_saving_is_limited() {
+        val p = FrameSavePolicy(max = 2, gapMs = 3000)
+        assertEquals(false, p.shouldSave(nowMs = 0, closerOn = false))
+        assertEquals(true, p.shouldSave(nowMs = 100, closerOn = true))
+        assertEquals(false, p.shouldSave(nowMs = 2000, closerOn = true))
+        assertEquals(true, p.shouldSave(nowMs = 3200, closerOn = true))
+        assertEquals(false, p.shouldSave(nowMs = 9000, closerOn = true))
+        assertEquals(2, p.saved)
+    }
+
+    // 카메라 영상의 밝기(Y) 줄 끝에는 빈칸이 붙어 있어요(줄 간격 > 폭). 마지막 줄은 빈칸이 없을 수도 있어요.
+    @Test fun luma_rows_drop_row_padding() {
+        val buf = java.nio.ByteBuffer.wrap(byteArrayOf(1, 2, 3, 0, 0, 4, 5, 6))
+        assertArrayEquals(byteArrayOf(1, 2, 3, 4, 5, 6), packRows(buf, rowStride = 5, width = 3, height = 2))
     }
 }

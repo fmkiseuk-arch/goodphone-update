@@ -132,6 +132,35 @@ class CloserHint(private val waitMs: Long = 1500, private val goneMs: Long = 100
     }
 }
 
+/**
+ * 안 읽힌 영상을 사진첩에 남길지(시험용). "더 가까이" 안내가 떠 있을 때만, [gapMs]에 한 장, 한 번 찍기에 [max]장까지.
+ * 앱이 실제로 본 영상을 그대로 받아서, 같은 엔진으로 여기서 다시 읽어 보려고 남겨요(0.0.9 사장님 화면).
+ */
+class FrameSavePolicy(private val max: Int = 6, private val gapMs: Long = 3000) {
+    private var count = 0
+    private var last = Long.MIN_VALUE / 2
+    val saved: Int get() = count
+
+    fun shouldSave(nowMs: Long, closerOn: Boolean): Boolean {
+        if (!closerOn || count >= max || nowMs - last < gapMs) return false
+        count++
+        last = nowMs
+        return true
+    }
+}
+
+/** 카메라 영상의 밝기(Y) 평면을 빈칸 없이 [width]×[height] 바이트로 옮겨요(줄 끝 빈칸은 빼요). */
+fun packRows(buf: java.nio.ByteBuffer, rowStride: Int, width: Int, height: Int): ByteArray {
+    val out = ByteArray(width * height)
+    val src = buf.duplicate()
+    val base = src.position()
+    for (y in 0 until height) {
+        src.position(base + y * rowStride)
+        src.get(out, y * width, width)
+    }
+    return out
+}
+
 /** Code 39 글자표(값 0~42 순서). */
 private const val CODE39 = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ-. $/+%"
 
