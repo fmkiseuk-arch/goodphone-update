@@ -420,9 +420,10 @@ class BoxScanPluginTest {
         assertTrue(slim.getBoolean("slim"))
     }
 
-    // 결과가 파일 없이 통째로 왔으면(저장 공간이 없었어요) 찍는 화면이 남겨 둔 임시 목록을 '못 받은 결과'로 맡아 둬요.
-    // 이 답이 사라진 화면으로 가도 그 목록은 폰에 남아 있고, 화면이 띄웠다고 알려 주면 지워요.
-    @Test fun a_result_that_came_without_a_file_keeps_the_saved_list_until_it_is_shown() {
+    // 결과가 파일 없이 통째로 왔으면(저장 공간이 없어 [완료] 결과를 파일로 못 썼어요) 그 결과는 이 답 한 벌뿐이에요.
+    // 답이 사라진 화면으로 가면 통째로 잃으니, 화면이 띄웠다고 알려 줄 때까지 앱이 들고 있어요.
+    // 찍는 화면이 남겨 둔 옛 임시 목록 파일은 '못 받은 결과'로 옮겨 두고(앱이 꺼지면 이것이라도 남게), 받았다고 하면 같이 지워요.
+    @Test fun a_result_that_came_without_a_file_is_kept_until_it_is_shown() {
         assertTrue(ScanJson.writeDraft(activity, liveJson("1234567", "7654321"))) // 저장 공간이 떨어지기 전에 적어 둔 것
         val inline = Intent().putExtra(ScanJson.EXTRA_RESULT, liveJson("1234567", "7654321", "1111111").toString())
         val reply = Reply()
@@ -430,16 +431,25 @@ class BoxScanPluginTest {
         val json = JSONObject(reply.ok!!)
         assertEquals("화면에는 온전한 결과를 보여 줘요", 3, json.getJSONArray("phones").length())
         assertFalse("[완료]로 끝낸 결과예요", json.optBoolean("draft", false))
-        val kept = File(scans, json.getString("ack"))
-        assertTrue(kept.name.startsWith("result-live-") && kept.isFile)
+        val token = json.getString("ack")
         assertFalse(File(scans, ScanJson.DRAFT_FILE).exists())
-        assertEquals("답이 사라진 화면으로 갔으면 다음에 켤 때 이 목록을 받아요", 2, pending().getJSONObject("live").getJSONArray("phones").length())
-        ack(json.getString("ack"))
-        assertFalse(kept.exists())
-        // 남겨 둔 것이 없으면 알릴 것도 없어요
+        val parked = scans.listFiles { f -> f.name.startsWith("result-live-") }!!
+        assertEquals("옛 임시 목록은 '못 받은 결과'로 옮겨 둬요", 1, parked.size)
+        // 답이 사라진 화면으로 갔으면: 새 화면이 물을 때 옛 목록(2대)이 아니라 온전한 결과(3대)를 줘요
+        val again = pending().getJSONObject("live")
+        assertEquals(3, again.getJSONArray("phones").length())
+        assertFalse(again.optBoolean("draft", false))
+        assertEquals("같은 결과예요", token, again.getString("ack"))
+        ack(token)
+        assertTrue("받았다고 하면 끝", pending().isNull("live"))
+        assertFalse("옛 임시 목록도 같이 지워요(이미 본 목록의 옛 판이 또 뜨지 않게)", parked[0].exists())
+        // 남겨 둔 임시 목록이 없어도 마찬가지로 들고 있어요
         val bare = Reply()
         plugin.liveDone(call("scanLive", JSONObject(), bare), androidx.activity.result.ActivityResult(Activity.RESULT_OK, Intent().putExtra(ScanJson.EXTRA_RESULT, liveJson("1234567").toString())))
-        assertFalse(JSONObject(bare.ok!!).has("ack"))
+        val bareToken = JSONObject(bare.ok!!).getString("ack")
+        assertEquals(1, pending().getJSONObject("live").getJSONArray("phones").length())
+        ack(bareToken)
+        assertTrue(pending().isNull("live"))
         // 한 장 찍기(임시 목록을 쓰지 않는 화면)의 결과는 찍는 화면의 임시 목록을 건드리지 않아요
         assertTrue(ScanJson.writeDraft(activity, liveJson("2222222")))
         val photo = Reply()
@@ -621,17 +631,62 @@ class BoxScanPluginTest {
     }
 
     // [완료]로 끝낸 결과가 통째로 왔으면(파일을 못 썼어요) 그 결과가 온전한 목록이에요.
-    // 찍는 동안 못 적고 들고 있던 옛 임시 목록을 나중에 또 내놓지 않아요(이미 본 목록이 다시 뜨면 두 번 세게 돼요).
-    @Test fun a_finished_scan_leaves_no_unwritten_list_behind() {
+    // 찍는 동안 못 적고 들고 있던 옛 임시 목록은 버려요(이미 본 목록의 옛 판이 다시 뜨면 두 번 세게 돼요).
+    // 그 대신 온전한 결과를 화면이 받았다고 할 때까지 들고 있어요: 이 답이 사라진 화면으로 가면 그것이 하나뿐인 목록이에요.
+    @Test fun a_finished_result_that_could_not_be_filed_is_kept_until_the_page_shows_it() {
         storageFull()
         DraftBook(activity).save(1) { liveJson("1234567") }
         val reply = Reply()
         val inline = Intent().putExtra(ScanJson.EXTRA_RESULT, liveJson("1234567", "7654321").toString())
         plugin.liveDone(call("scanLive", JSONObject(), reply), androidx.activity.result.ActivityResult(Activity.RESULT_OK, inline))
         assertEquals(2, phoneCount(JSONObject(reply.ok!!)))
+        val token = JSONObject(reply.ok!!).getString("ack")
+        // 이 답이 사라진 화면으로 갔어요. 새 화면이 물으면 온전한 결과를 줘요(옛 임시 목록 1대가 아니라).
+        val again = pending().getJSONObject("live")
+        assertEquals(2, again.getJSONArray("phones").length())
+        assertFalse("[완료]로 끝낸 결과예요", again.optBoolean("draft", false))
+        assertEquals(token, again.getString("ack"))
+        assertEquals("받았다고 하기 전에는 또 물어도 줘요", 2, pending().getJSONObject("live").getJSONArray("phones").length())
+        ack(token)
+        assertTrue("받았다고 하면 끝", pending().isNull("live"))
+        assertEquals("못 적고 들고 있던 옛 임시 목록이 다시 나오지 않아요", 0, phoneCount(cancelledScan()))
+    }
+
+    // 이름표로 온 결과인데 그 목록이 이미 없으면(그 사이 받았다고 했거나 밀려났어요) 빈 결과예요. 앱이 멈추지 않아요.
+    @Test fun a_name_tag_for_a_list_that_is_gone_gives_an_empty_result() {
+        val reply = Reply()
+        val gone = Intent().putExtra(ScanJson.EXTRA_RESULT_HELD, "held-999")
+        plugin.liveDone(call("scanLive", JSONObject(), reply), androidx.activity.result.ActivityResult(Activity.RESULT_OK, gone))
+        assertNull(reply.error)
+        assertEquals(0, phoneCount(JSONObject(reply.ok!!)))
         assertFalse(JSONObject(reply.ok!!).has("ack"))
-        assertTrue("이미 받은 목록이 다시 뜨지 않아요", pending().isNull("live"))
-        assertEquals(0, phoneCount(cancelledScan()))
+    }
+
+    // 앞의 찍기가 못 적고 남긴 목록은 다음 찍기와 섞이지 않아요: 따로 '못 받은 결과'가 돼요.
+    @Test fun a_list_left_unwritten_by_one_scan_never_mixes_into_the_next() {
+        fun numbers(json: JSONObject) = (0 until json.getJSONArray("phones").length()).map { json.getJSONArray("phones").getJSONObject(it).getString("number") }
+        storageFull()
+        DraftBook(activity).save(1) { liveJson("1111111", "2222222") } // 앞의 찍기가 못 적은 목록(그 답은 아무도 못 받았어요)
+        ScanJson.parkDraft(activity) // 새로 찍기 시작
+        DraftBook(activity).save(1) { liveJson("3333333") }
+        val closed = cancelledScan()
+        assertEquals(listOf("3333333"), numbers(closed))
+        ack(closed.getString("ack"))
+        val older = pending().getJSONObject("live")
+        assertEquals(listOf("1111111", "2222222"), numbers(older))
+        ack(older.getString("ack"))
+        assertTrue(pending().isNull("live"))
+    }
+
+    // 더 새 판을 못 적은 뒤에 자리가 났는데, 늦게 온 옛 판이 먼저 적히면 안 돼요(옛 판이 파일이 되고 새 판은 버려져요).
+    @Test fun an_older_version_that_arrives_late_is_not_written_over_a_newer_unwritten_one() {
+        storageFull()
+        val book = DraftBook(activity)
+        book.save(2) { liveJson("1234567", "7654321") } // 못 적음
+        ScanJson.write = realWrite // 그 사이 자리가 났어요
+        book.save(1) { liveJson("1234567") } // 늦게 온 옛 판
+        assertFalse(File(scans, ScanJson.DRAFT_FILE).exists())
+        assertEquals("건넬 때 새 판을 적어서 건네요", 2, phoneCount(cancelledScan()))
     }
 
     // 적어 둔 목록을 읽지 못했으면 말없이 '0대'로 보이지 않게 알려 줘요. 깨진 것만 옆으로 치우고, 잠깐 못 읽은 것은 그대로 둬요.

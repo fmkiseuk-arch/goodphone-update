@@ -103,6 +103,10 @@ class LiveScanActivityTest {
 
     private fun overlay(activity: LiveScanActivity): GuideOverlay = find(root(activity), GuideOverlay::class.java)!!
 
+    /** 아래 칸에 "목록을 폰에 적어 두지 못하고 있어요" 줄이 보이는지 */
+    private fun unsavedShown(activity: LiveScanActivity): Boolean =
+        find(root(activity), TextView::class.java) { it.text.toString() == LiveScanActivity.UNSAVED_TEXT }?.visibility == View.VISIBLE
+
     private fun idle() = shadowOf(Looper.getMainLooper()).idle()
 
     /** 저장 스레드의 일이 끝나 화면에 반영될 때까지 기다려요. */
@@ -814,7 +818,15 @@ class LiveScanActivityTest {
         storageFull()
         activity.onFrame(listOf(iphone), 0.5f, LiveScanActivity.NUMBER)
         assertEquals("✔ 아이폰 QW3RT5YU8P", overlay(activity).statusText)
+        assertFalse(unsavedShown(activity))
         saved(activity) // 적어 보려다 실패
+        // 아래 칸의 경고 줄은 안내 줄의 다른 글에 가려지지 않아요: 이미 넣은 박스를 계속 비추면 안내 줄은 "이미 목록에 있어요"가 차지해요.
+        assertTrue("아래 칸에 경고", unsavedShown(activity))
+        ShadowSystemClock.advanceBy(Duration.ofMillis(2000))
+        idle()
+        activity.onFrame(listOf(iphone), 0.5f, LiveScanActivity.NUMBER)
+        assertTrue(overlay(activity).statusText.startsWith("이미 목록에 있어요"))
+        assertTrue("안내 줄이 다른 말을 해도 아래 칸 경고는 그대로", unsavedShown(activity))
         ShadowSystemClock.advanceBy(Duration.ofMillis(5000))
         idle()
         assertEquals(LiveScanActivity.UNSAVED_TEXT, overlay(activity).statusText)
@@ -822,6 +834,7 @@ class LiveScanActivityTest {
         ScanJson.write = realWrite
         activity.onFrame(listOf(galaxy), 0.5f, LiveScanActivity.NUMBER)
         saved(activity)
+        assertFalse("다시 적히면 아래 칸 경고도 내려요", unsavedShown(activity))
         ShadowSystemClock.advanceBy(Duration.ofMillis(5000))
         idle()
         assertFalse("다시 적히면 내려요", overlay(activity).statusText == LiveScanActivity.UNSAVED_TEXT)
@@ -830,9 +843,27 @@ class LiveScanActivityTest {
         activity.onFrame(listOf(iphone.copy(raw = "SQW3RT5YU8X")), 0.5f, LiveScanActivity.NUMBER)
         assertTrue(texts(root(activity)).contains("3대 · 아이폰 2 · 갤럭시 1"))
         saved(activity)
+        assertTrue(unsavedShown(activity))
         ShadowSystemClock.advanceBy(Duration.ofMillis(5000))
         idle()
         assertEquals(LiveScanActivity.UNSAVED_TEXT, overlay(activity).statusText)
+    }
+
+    // 못 적고 있다가 자리를 비우고 돌아오면(다른 앱에서 사진을 지움) 바로 다시 적어 봐요. 다음 폰을 찍을 때까지 기다리지 않아요.
+    @Test fun coming_back_to_the_screen_tries_to_save_the_list_again() {
+        val controller = Robolectric.buildActivity(LiveScanActivity::class.java).setup()
+        val activity = controller.get()
+        storageFull()
+        activity.onFrame(listOf(iphone), 0.5f, LiveScanActivity.NUMBER)
+        saved(activity)
+        assertTrue(unsavedShown(activity))
+        controller.pause() // 떠날 때도 못 적어요
+        assertFalse(draftFile(activity).exists())
+        ScanJson.write = realWrite // 그 사이 자리를 비웠어요
+        controller.resume()
+        saved(activity)
+        assertEquals(listOf("QW3RT5YU8P"), draftNumbers(activity))
+        assertFalse("적혔으니 경고를 내려요", unsavedShown(activity))
     }
 
     // 목록을 건넨 뒤 '처음 오는 일'이 무엇이든(늦게 온 영상만이 아니라) 그 화면은 스스로 닫아요.

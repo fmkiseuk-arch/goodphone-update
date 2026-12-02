@@ -108,10 +108,12 @@ class BoxScanPlugin(private val activity: Activity) : Plugin(activity) {
         val reply = try {
             val got = ScanJson.readResult(result.data)
             if (got != null) {
-                // 찍는 화면의 결과가 파일 없이 통째로 왔으면(저장 공간이 없어 파일을 못 썼어요) 그 화면이 지우지 않고 남겨 둔 임시 목록을
-                // '못 받은 결과'로 맡아 둬요. 이 답이 사라진 화면으로 가도 그 목록(마지막 몇 대가 빠졌을 수 있어요)은 폰에 남고,
-                // 결과 화면이 띄웠다고 알려 주면 지워요. 찍는 동안 파일에 못 적어 들고 있던 목록은 버려요: 이 결과가 온전한 목록이에요.
-                val name = got.second ?: if (draft) ScanJson.handOut(activity, keepUnwritten = false).token else null
+                // 찍는 화면의 결과가 파일 없이 통째로 왔으면(저장 공간이 없어 파일을 못 썼어요) 이 답이 그 결과의 하나뿐인 사본이에요.
+                // 답이 사라진 화면으로 가면 통째로 잃으니, 결과 화면이 띄웠다고 알려 줄 때까지 앱이 들고 있어요([ScanJson.hold]).
+                // 그 화면이 지우지 않고 남겨 둔 임시 목록 파일은 '못 받은 결과'로 옮겨 두고(앱이 꺼지면 이것이라도 남게) 받았다고 하면 같이 지워요.
+                // 찍는 동안 파일에 못 적어 들고 있던 임시 목록은 버려요: 이 결과가 온전한 목록이에요.
+                val name = got.second
+                    ?: if (draft) ScanJson.hold(got.first, ScanJson.handOut(activity, keepUnwritten = false).file?.name) else null
                 JSObject(got.first).apply { name?.let { put("ack", it) } }
             } else {
                 // 임시 목록은 '못 받은 결과'로 이름을 바꿔서 건네요(받았다고 할 때까지 남고, 다음에 찍는 목록과 섞이지 않아요).

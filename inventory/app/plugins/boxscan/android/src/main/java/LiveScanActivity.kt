@@ -187,6 +187,8 @@ class LiveScanActivity : AppCompatActivity() {
         val failing = drafts.failing
         if (failing == draftFailing) return@Runnable
         draftFailing = failing
+        // 안내 줄은 "✔ 번호", "이미 목록에 있어요" 같은 말이 계속 차지할 수 있어요. 아래 칸의 줄은 못 적는 동안 늘 보여요.
+        unsaved.visibility = if (failing) View.VISIBLE else View.GONE
         refreshStatus()
     }
 
@@ -240,6 +242,7 @@ class LiveScanActivity : AppCompatActivity() {
     private lateinit var latestHow: TextView
     private lateinit var latestActions: LinearLayout
     private lateinit var summary: TextView
+    private lateinit var unsaved: TextView
     private lateinit var listButton: Button
     private lateinit var shoot: Button
     private lateinit var torch: Button
@@ -380,6 +383,12 @@ class LiveScanActivity : AppCompatActivity() {
             addView(summary, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
             addView(listButton, LinearLayout.LayoutParams(WRAP_CONTENT, dp(40)))
         }
+        // 임시 목록을 폰에 못 적는 동안에만 보이는 경고 줄(저장 공간이 꽉 찬 폰)
+        unsaved = label(UNSAVED_TEXT, 12f, INK, bold = true).apply {
+            visibility = View.GONE
+            setBackgroundColor(GuideOverlay.YELLOW)
+            setPadding(dp(8), dp(4), dp(8), dp(4))
+        }
         shoot = button("사진으로 읽기") { takeSnapshot() }
         val actions = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -395,6 +404,7 @@ class LiveScanActivity : AppCompatActivity() {
                 setColor(Color.WHITE)
                 cornerRadii = floatArrayOf(dp(16).toFloat(), dp(16).toFloat(), dp(16).toFloat(), dp(16).toFloat(), 0f, 0f, 0f, 0f)
             }
+            addView(unsaved, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
             addView(latestRow)
             addView(latestHow)
             addView(summaryRow)
@@ -1399,6 +1409,8 @@ class LiveScanActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         resumed = true
+        // 못 적고 있었으면 돌아오자마자 다시 적어 봐요(그 사이 저장 공간을 비웠을 수 있어요). 다음 폰을 찍을 때까지 기다리지 않아요.
+        if (draftFailing) saveDraft(now = false)
     }
 
     override fun onPause() {

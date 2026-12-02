@@ -240,10 +240,20 @@ object ScanJson {
             null
         }
         if (text == null || !keepUnwritten) return Parked(file, file?.name, null)
-        val kept = Held("held-${++heldCount}", text, file?.name)
+        return Parked(file, hold(text, file?.name), text)
+    }
+
+    /**
+     * 파일로 남기지 못한 목록([text])을 결과 화면이 "받았어요"라고 할 때까지 들고 있어요. 이름표("held-N")를 돌려줘요.
+     * [older] = 그보다 옛 목록이 든 '못 받은 결과' 파일 이름(받았다고 하면 같이 지워요). 앱이 꺼지면 들고 있던 것은 사라져요.
+     * [완료] 결과를 파일로 못 써서 통째로 받은 경우에도 써요: 그 결과를 실은 답이 사라진 화면으로 가면 그것이 하나뿐인 목록이에요.
+     */
+    @Synchronized
+    fun hold(text: String, older: String?): String {
+        val kept = Held("held-${++heldCount}", text, older)
         held.add(kept)
         while (held.size > HELD_MAX) held.removeAt(0) // 받는 쪽이 끝내 안 받아 가는 일이 되풀이돼도 끝없이 쌓이지 않게
-        return Parked(file, kept.token, text)
+        return kept.token
     }
 
     /** [handOut]과 같아요. 옮겨 둔 파일만 돌려줘요(없으면 null). */
