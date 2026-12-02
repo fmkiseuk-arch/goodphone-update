@@ -91,6 +91,17 @@ fun rotationFor(degrees: Int): Int? = when {
     else -> 0
 }
 
+/**
+ * 지금 다시 걸어야 할 확대 배율. 필요 없으면 null.
+ * 카메라가 영상을 보내기 전에 건 확대는 카메라가 취소하고 ×1로 되돌려요(0.0.6 사장님 화면 "확대 ×1.0").
+ * 그래서 영상이 오는 동안 [wanted](원하는 배율: 처음 2배, 손으로 바꾸면 그 배율)와 지금 배율을 비교해, 다르면 다시 걸어요.
+ * 폰이 할 수 있는 범위([min]~[max]) 안으로 맞춰요.
+ */
+fun zoomToApply(current: Float, min: Float, max: Float, wanted: Float): Float? {
+    val target = wanted.coerceIn(min, maxOf(min, max))
+    return if (kotlin.math.abs(target - current) < 0.05f) null else target
+}
+
 private fun isUpperAlnum(c: Char) = c in 'A'..'Z' || c in '0'..'9'
 private fun allDigits(s: String) = s.isNotEmpty() && s.all { it in '0'..'9' }
 private fun mixed(s: String) = s.any { it in 'A'..'Z' } && s.any { it in '0'..'9' }

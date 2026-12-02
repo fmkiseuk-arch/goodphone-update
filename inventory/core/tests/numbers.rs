@@ -195,3 +195,8 @@ fn timed(mut reads: Vec<Read>, t0: u64) -> Vec<Read> {
     assert_eq!(a.units.iter().map(|u| u.rep_no.clone().unwrap()).collect::<Vec<_>>(), ["1112223", "4445556"]);
     assert!(a.units.iter().all(|u| u.brand == Brand::Samsung));
 }
+
+#[test] fn fold_label_number_is_the_seven_digits() {
+    // 폴드(SM-F971N) 검은 라벨 줄 바코드: "SMF971EV" + 7자리 + 끝 1자 (가짜 번호)
+    assert_eq!(number_of(&lin("SMF971EV1234567K", [0.; 4])), Some((Brand::Samsung, "1234567".into())));
+}

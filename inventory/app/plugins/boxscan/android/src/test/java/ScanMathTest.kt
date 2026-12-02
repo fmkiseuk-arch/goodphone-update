@@ -82,4 +82,21 @@ class ScanMathTest {
         assertEquals(listOf("A"), f.feed(listOf("A")))
         assertEquals(emptyList<String>(), f.feed(listOf("A")))
     }
+
+    // 0.0.6 사장님 화면 "확대 ×1.0": 카메라가 영상을 보내기 전에 건 확대는 카메라가 취소하고 ×1로 되돌려요.
+    // 그래서 영상이 오는 동안 원하는 배율과 지금 배율을 비교해서, 다르면 다시 걸어요.
+    @Test fun zoom_is_reapplied_when_camera_dropped_it() {
+        assertEquals(2f, zoomToApply(current = 1f, min = 1f, max = 8f, wanted = 2f))
+        assertEquals(null, zoomToApply(current = 2f, min = 1f, max = 8f, wanted = 2f))
+        assertEquals(1.8f, zoomToApply(current = 1f, min = 1f, max = 1.8f, wanted = 2f))
+        // 확대를 못 하는 카메라, [1배로]를 누른 경우, 1배보다 넓게 줄인 경우는 그대로 둬요.
+        assertEquals(null, zoomToApply(current = 1f, min = 1f, max = 1f, wanted = 2f))
+        assertEquals(null, zoomToApply(current = 1f, min = 1f, max = 8f, wanted = 1f))
+        assertEquals(null, zoomToApply(current = 0.8f, min = 0.6f, max = 8f, wanted = 0.8f))
+    }
+
+    // 폴드(SM-F971N) 검은 라벨 줄 바코드: "SMF971EV" + 7자리 + 끝 1자 (가짜 번호)
+    @Test fun fold_label_barcode_gives_seven_digits() {
+        assertEquals(Pair("갤럭시", "1234567"), phoneNumberOf("SMF971EV1234567K", "CODE_128"))
+    }
 }
