@@ -1248,6 +1248,15 @@ class LiveScanActivity : AppCompatActivity() {
         beep = null
         manualShot?.bitmap?.recycle()
         manualShot = null
+        // 마무리 창이 떠 있는 채로 화면이 사라지면(시스템이 닫음) 창과 예약을 치워요
+        // (엔진을 못 켜서 화면을 만들기도 전에 닫힌 경우에는 가이드 화면이 없어요)
+        if (::guideLayer.isInitialized) guideLayer.removeCallbacks(deliverNow)
+        try {
+            closingDialog?.dismiss()
+        } catch (e: RuntimeException) {
+            // 이미 사라진 창이면 그대로 둬요
+        }
+        closingDialog = null
         super.onDestroy()
     }
 }

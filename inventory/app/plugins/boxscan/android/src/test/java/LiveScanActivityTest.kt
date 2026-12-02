@@ -289,10 +289,31 @@ class LiveScanActivityTest {
     // 바코드 엔진을 못 켜는 폰이면(라이브러리가 없음) 꺼지지 않고, 이유를 돌려주며 닫혀요.
     @Test fun a_phone_that_cannot_start_the_engine_gets_a_message_not_a_crash() {
         LiveScanActivity.engineFactory = { throw UnsatisfiedLinkError("libzxingcpp_android.so 없음") }
-        val activity = launch()
+        val controller = Robolectric.buildActivity(LiveScanActivity::class.java).setup()
+        val activity = controller.get()
         assertTrue(activity.isFinishing)
         val error = shadowOf(activity).resultIntent.getStringExtra(ScanJson.EXTRA_ERROR)
         assertTrue("$error", error!!.startsWith("바코드 읽는 기능을 시작하지 못했어요"))
+        controller.pause().stop().destroy() // 화면을 만들기 전에 닫혔어도, 사라질 때 꺼지지 않아요
+    }
+
+    // 화면이 사라질 때(완료 뒤, 또는 마무리 창이 떠 있는 채로 시스템이 닫을 때) 꺼지지 않고 창을 치워요.
+    @Test fun the_screen_can_be_destroyed_at_any_point() {
+        val normal = Robolectric.buildActivity(LiveScanActivity::class.java).setup()
+        normal.get().onFrame(listOf(iphone), 0.5f, LiveScanActivity.NUMBER)
+        normal.pause().stop().destroy()
+
+        val closing = Robolectric.buildActivity(LiveScanActivity::class.java).setup()
+        val activity = closing.get()
+        val gate = CountDownLatch(1)
+        activity.photoWorker.execute { gate.await() } // 저장 스레드가 바빠서 마무리 창이 떠 있는 상태
+        button(root(activity), "완료").performClick()
+        idle()
+        val waiting = dialog()
+        closing.pause().stop().destroy()
+        assertFalse("마무리 창이 남지 않아요", waiting.isShowing)
+        gate.countDown()
+        idle()
     }
 
     // [목록]: 읽은 폰 전체가 뜨고, 줄을 누르면 고치기 창이 떠요.
