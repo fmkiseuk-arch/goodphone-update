@@ -110,14 +110,20 @@ class BoxScanPlugin(private val activity: Activity) : Plugin(activity) {
             if (got != null) {
                 // 찍는 화면의 결과가 파일 없이 통째로 왔으면(저장 공간이 없어 파일을 못 썼어요) 그 화면이 지우지 않고 남겨 둔 임시 목록을
                 // '못 받은 결과'로 맡아 둬요. 이 답이 사라진 화면으로 가도 그 목록(마지막 몇 대가 빠졌을 수 있어요)은 폰에 남고,
-                // 결과 화면이 띄웠다고 알려 주면 지워요.
-                val name = got.second ?: if (draft) ScanJson.parkDraft(activity)?.name else null
+                // 결과 화면이 띄웠다고 알려 주면 지워요. 찍는 동안 파일에 못 적어 들고 있던 목록은 버려요: 이 결과가 온전한 목록이에요.
+                val name = got.second ?: if (draft) ScanJson.handOut(activity, keepUnwritten = false).token else null
                 JSObject(got.first).apply { name?.let { put("ack", it) } }
             } else {
-                // 임시 목록은 '못 받은 결과'로 이름을 바꿔서 건네요(받았다고 할 때까지 남고, 다음에 찍는 목록과 섞이지 않아요)
-                val saved = if (draft) ScanJson.parkDraft(activity) else null
-                val json = saved?.let { ScanJson.load(it) }
-                if (saved != null && json != null) JSObject(json.put("ack", saved.name).toString()) else JSObject(empty().toString())
+                // 임시 목록은 '못 받은 결과'로 이름을 바꿔서 건네요(받았다고 할 때까지 남고, 다음에 찍는 목록과 섞이지 않아요).
+                // 저장 공간이 없어 파일에 못 적은 목록은 앱이 들고 있다가 건네요(그것도 받았다고 할 때까지 들고 있어요).
+                val out = if (draft) ScanJson.handOut(activity) else null
+                val json = out?.json()
+                when {
+                    out != null && json != null -> JSObject(json.apply { out.token?.let { put("ack", it) } }.toString())
+                    // 적어 둔 목록이 있었는데 읽지 못했어요. 그냥 빈 결과로 보이면 안 되니 알려요.
+                    out?.file != null -> JSObject(empty().put("unreadable", 1).toString())
+                    else -> JSObject(empty().toString())
+                }
             }
         } catch (e: Exception) {
             invoke.reject("결과를 읽지 못했어요. 한 번 더 해 주세요: ${e.message}")
@@ -226,9 +232,10 @@ class BoxScanPlugin(private val activity: Activity) : Plugin(activity) {
     @Command
     fun pendingResult(invoke: Invoke) {
         val reply = JSObject()
+        var unreadable = 0 // 있었는데 읽지 못한 결과의 수(화면이 알려 줘요)
         for (kind in listOf("live", "import")) {
             val found = try {
-                ScanJson.pending(activity, kind)
+                ScanJson.pending(activity, kind) { unreadable++ }
             } catch (e: Exception) {
                 null
             }
@@ -238,6 +245,7 @@ class BoxScanPlugin(private val activity: Activity) : Plugin(activity) {
                 reply.put(kind, org.json.JSONObject.NULL)
             }
         }
+        reply.put("unreadable", unreadable)
         invoke.resolve(reply)
     }
 

@@ -114,6 +114,8 @@ class LiveScanActivity : AppCompatActivity() {
         private const val PRIMARY = 0xFF105ED6.toInt()
         private const val FLASH = 0xFFDDEBFF.toInt()
         private const val IDLE_TEXT = "라벨을 네모 안에 크게 맞춰 주세요"
+        // 임시 목록을 폰에 못 적고 있을 때(저장 공간이 꽉 참). 이때 앱이 꺼지면 찍은 목록을 되살릴 수 없어요.
+        internal const val UNSAVED_TEXT = "목록을 폰에 적어 두지 못하고 있어요(저장 공간 확인). 다른 앱으로 나가지 말고 [완료]를 눌러 주세요"
         private const val SEEN_TEXT = "바코드가 보여요. 번호를 읽는 중… 가만히 들고 계세요"
         private const val CLOSER_TEXT = "번호 바코드가 안 읽혀요. 더 가까이 대거나 [3×]를 눌러 보세요"
 
@@ -177,6 +179,16 @@ class LiveScanActivity : AppCompatActivity() {
         saveDraft(now = false)
     }
     private val evidenceSaved = Runnable { listChanged() } // 저장 스레드가 라벨 사진을 다 저장하면 알려 줘요
+    private var draftFailing = false // 임시 목록을 폰에 못 적고 있는지(안내 줄에 계속 알려요)
+
+    /** 임시 저장을 한 번 해 봤어요(어느 스레드에서든 맡겨요). 화면 스레드에서 됐는지 보고, 달라졌으면 안내 줄을 바꿔요. */
+    private val draftChecked = Runnable {
+        if (finished || isDestroyed) return@Runnable
+        val failing = drafts.failing
+        if (failing == draftFailing) return@Runnable
+        draftFailing = failing
+        refreshStatus()
+    }
 
     // 화면 스레드가 바꾸고 작업 스레드가 읽는 것
     @Volatile private var pauseUntil = 0L
@@ -287,10 +299,11 @@ class LiveScanActivity : AppCompatActivity() {
         if (savedInstanceState != null) {
             // 시스템이 앱을 껐다가 이 화면을 다시 만든 경우예요(다른 앱을 오래 쓰다 돌아옴). 찍던 목록은 메모리에서 사라졌지만
             // 임시로 적어 둔 것이 있어요. 빈 화면으로 다시 시작하지 않고, 그 목록을 결과로 돌려주고 닫아요.
-            val parked = ScanJson.parkDraft(this)
-            if (parked != null && ScanJson.load(parked) != null) {
+            // (앱은 살아 있고 이 화면만 다시 만들어졌으면, 파일에 못 적어 들고 있던 목록도 돌려줘요.)
+            val data = ScanJson.handOut(this).resultIntent()
+            if (data != null) {
                 finished = true
-                setResult(RESULT_OK, Intent().putExtra(ScanJson.EXTRA_RESULT_FILE, parked.absolutePath))
+                setResult(RESULT_OK, data)
                 finish()
                 return
             }
@@ -859,6 +872,7 @@ class LiveScanActivity : AppCompatActivity() {
         when {
             now < okUntil -> guideLayer.setStatus(okText, GuideOverlay.GREEN)
             now < messageUntil -> guideLayer.setStatus(message, GuideOverlay.WHITE)
+            draftFailing -> guideLayer.setStatus(UNSAVED_TEXT, GuideOverlay.YELLOW)
             uiState == STUCK -> guideLayer.setStatus(CLOSER_TEXT, GuideOverlay.YELLOW)
             uiState == SEEN || uiState == NUMBER -> guideLayer.setStatus(SEEN_TEXT, GuideOverlay.WHITE)
             else -> guideLayer.setStatus(IDLE_TEXT, GuideOverlay.WHITE)
@@ -1362,7 +1376,10 @@ class LiveScanActivity : AppCompatActivity() {
         if (now && reads.size != draftReads) listVersion++ // 목록은 그대로여도 그 뒤에 읽힌 바코드가 있으면 같이 적어요
         val version = listVersion
         val snap = if (phones.size > 0) snapshot(SystemClock.elapsedRealtime() - started) else null
-        val job = Runnable { drafts.save(version) { snap?.let { resultJson(it) } } }
+        val job = Runnable {
+            // 적어 봤으면(됐든 안 됐든) 화면 스레드에서 확인해요: 못 적고 있으면 안내 줄에 알려요
+            if (drafts.save(version) { snap?.let { resultJson(it) } }) ui.post(draftChecked)
+        }
         if (now) {
             job.run()
         } else {
@@ -1416,6 +1433,7 @@ class LiveScanActivity : AppCompatActivity() {
         drafts.close() // 줄 서 있던 임시 저장이 화면이 사라진 뒤에 쓰지 않게
         ui.removeCallbacks(saveSoon)
         ui.removeCallbacks(evidenceSaved)
+        ui.removeCallbacks(draftChecked)
         worker.shutdown()
         photoWorker.shutdown()
         draftWorker.shutdown()

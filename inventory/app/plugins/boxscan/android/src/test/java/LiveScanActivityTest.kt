@@ -75,6 +75,12 @@ class LiveScanActivityTest {
         LiveScanActivity.engineFactory = { ZxingEngine() }
         LiveScanActivity.useCamera = true
         ScanJson.write = realWrite
+        ScanJson.forgetUnwritten() // 파일에 못 적어 들고 있던 목록이 다음 시험으로 넘어가지 않게
+    }
+
+    /** 저장 공간이 없는 상황: 이 뒤로 파일 쓰기가 모두 실패해요. */
+    private fun storageFull() {
+        ScanJson.write = { _, _ -> throw java.io.IOException("가짜: 저장 공간이 없어요") }
     }
 
     private fun launch(): LiveScanActivity = Robolectric.buildActivity(LiveScanActivity::class.java).setup().get()
@@ -648,10 +654,9 @@ class LiveScanActivityTest {
         // 첫 화면이 그 목록을 받아 가요('못 받은 결과'로 이름을 바꿔서 건네고, 띄운 뒤 "받았어요" 하면 지워요)
         val handed = ScanJson.parkDraft(activity)!!
         assertTrue(ScanJson.ack(activity, handed.name))
-        // 그 뒤에 늦게 온 영상과, 늦게 저장된 라벨 사진
+        // 그 뒤에 늦게 온 영상(늦게 저장된 라벨 사진·가려짐이 먼저 오는 경우는 아래의 다른 시험에서 봐요)
         ShadowSystemClock.advanceBy(Duration.ofMillis(1100))
         activity.onFrame(listOf(galaxy), 0.5f, LiveScanActivity.NUMBER)
-        activity.evidence.put("QW3RT5YU8P", "/scans/label-QW3RT5YU8P-1.jpg")
         shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(LiveScanActivity.DRAFT_DELAY_MS + 100))
         activity.draftWorker.submit {}.get()
         idle()
@@ -777,6 +782,116 @@ class LiveScanActivityTest {
         val parked = ScanJson.scansDir(activity).listFiles()!!.single { it.name.startsWith("result-live-") }
         assertEquals("QW3RT5YU8P", JSONObject(parked.readText()).getJSONArray("phones").getJSONObject(0).getString("number"))
         assertEquals(0, done(activity).getJSONArray("phones").length())
+    }
+
+    // --- 0.0.12: 저장 공간이 꽉 찬 폰, 목록을 건넨 뒤 처음 오는 일(독립 검토에서 찾음) ---
+
+    // 저장 공간이 꽉 찬 폰에서는 임시 목록을 파일에 한 번도 못 적어요. 그래도 찍다가 홈 → 앱 아이콘으로 돌아오면
+    // 찍은 폰이 모두 넘어가요(앱이 살아 있는 동안에는 들고 있다가 건네요). 떠나 있는 사이에 '삑' 한 폰도 들어가요.
+    @Test fun a_list_that_cannot_be_written_survives_home_then_app_icon() {
+        storageFull()
+        val controller = Robolectric.buildActivity(LiveScanActivity::class.java).setup()
+        val activity = controller.get()
+        activity.onFrame(listOf(iphone), 0.5f, LiveScanActivity.NUMBER)
+        controller.pause() // 홈 버튼
+        ShadowSystemClock.advanceBy(Duration.ofMillis(1100))
+        activity.onFrame(listOf(galaxy), 0.5f, LiveScanActivity.NUMBER) // 떠나는 사이에 늦게 온 영상에서 '삑'
+        assertFalse("파일에는 못 적었어요", draftFile(activity).exists())
+        val out = ScanJson.handOut(activity) // 앱 아이콘 → 첫 화면이 목록을 받아 가요
+        val phones = out.json()!!.getJSONArray("phones")
+        assertEquals(listOf("QW3RT5YU8P", "1234567"), (0 until phones.length()).map { phones.getJSONObject(it).getString("number") })
+        assertTrue(out.json()!!.getBoolean("draft"))
+        // 목록이 넘어갔으니 이 화면은 번호를 더 넣지 않고 스스로 닫아요
+        activity.onFrame(listOf(imei), 0.5f, LiveScanActivity.NUMBER)
+        assertTrue(activity.isFinishing)
+        assertTrue(ScanJson.ack(activity, out.token!!))
+    }
+
+    // 임시 목록을 폰에 못 적고 있으면 찍는 화면에서 계속 알려요: 이때 앱이 꺼지면(다른 앱을 오래 씀, 배터리) 찍은 목록을 되살릴 수 없어요.
+    // 번호를 읽은 순간의 "✔ 번호"는 그대로 보여 주고, 그 뒤에 다시 알려요. 다시 적히기 시작하면 내려요.
+    @Test fun the_scan_screen_warns_while_the_list_cannot_be_saved() {
+        val activity = launch()
+        storageFull()
+        activity.onFrame(listOf(iphone), 0.5f, LiveScanActivity.NUMBER)
+        assertEquals("✔ 아이폰 QW3RT5YU8P", overlay(activity).statusText)
+        saved(activity) // 적어 보려다 실패
+        ShadowSystemClock.advanceBy(Duration.ofMillis(5000))
+        idle()
+        assertEquals(LiveScanActivity.UNSAVED_TEXT, overlay(activity).statusText)
+        // 다시 적히면 경고를 내려요
+        ScanJson.write = realWrite
+        activity.onFrame(listOf(galaxy), 0.5f, LiveScanActivity.NUMBER)
+        saved(activity)
+        ShadowSystemClock.advanceBy(Duration.ofMillis(5000))
+        idle()
+        assertFalse("다시 적히면 내려요", overlay(activity).statusText == LiveScanActivity.UNSAVED_TEXT)
+        // 다시 못 적게 되면 또 알려요
+        storageFull()
+        activity.onFrame(listOf(iphone.copy(raw = "SQW3RT5YU8X")), 0.5f, LiveScanActivity.NUMBER)
+        assertTrue(texts(root(activity)).contains("3대 · 아이폰 2 · 갤럭시 1"))
+        saved(activity)
+        ShadowSystemClock.advanceBy(Duration.ofMillis(5000))
+        idle()
+        assertEquals(LiveScanActivity.UNSAVED_TEXT, overlay(activity).statusText)
+    }
+
+    // 목록을 건넨 뒤 '처음 오는 일'이 무엇이든(늦게 온 영상만이 아니라) 그 화면은 스스로 닫아요.
+    // 가려짐(stop)이 먼저 오는 경우:
+    @Test fun a_screen_whose_list_was_taken_closes_itself_when_it_is_covered() {
+        val controller = Robolectric.buildActivity(LiveScanActivity::class.java).setup()
+        val activity = controller.get()
+        activity.onFrame(listOf(iphone), 0.5f, LiveScanActivity.NUMBER)
+        controller.pause()
+        assertTrue(ScanJson.ack(activity, ScanJson.parkDraft(activity)!!.name)) // 첫 화면이 받아 가서 띄웠어요
+        assertFalse(activity.isFinishing)
+        controller.stop()
+        assertTrue("목록이 넘어갔으니 스스로 닫아요", activity.isFinishing)
+        assertFalse(draftFile(activity).exists())
+    }
+
+    // 늦게 저장된 라벨 사진이 먼저 오는 경우(화면이 떠 있는 채로 목록이 넘어갔을 때도 1~2초 기다리지 않고 바로 닫아요):
+    @Test fun a_screen_whose_list_was_taken_closes_itself_when_a_late_label_picture_arrives() {
+        val engine = ScriptedEngine()
+        LiveScanActivity.engineFactory = { engine }
+        val controller = Robolectric.buildActivity(LiveScanActivity::class.java).setup()
+        val activity = controller.get()
+        val guide = guideInFrame(activity)
+        val middle = (guide.t + guide.b) / 2f
+        val bar = Box(guide.l + 60f, middle - 10f, guide.r - 60f, middle + 10f)
+        val gate = CountDownLatch(1)
+        activity.photoWorker.execute { gate.await() } // 저장 스레드가 바빠서 라벨 사진이 늦게 저장돼요
+        try {
+            engine.next = listOf(iphone.copy(box = bar))
+            activity.analyze(Frame(bar, true))
+            idle()
+            ScanJson.parkDraft(activity) // 누가 이 화면의 목록을 가져갔어요
+            assertFalse(activity.isFinishing)
+        } finally {
+            gate.countDown()
+        }
+        waitUntil("라벨 사진 저장") { activity.evidence.pathOf("QW3RT5YU8P") != null }
+        idle() // 저장됐다는 알림이 화면 스레드에 닿아요
+        assertTrue("늦게 저장된 라벨 사진이 건넨 뒤 처음 온 일이어도 바로 닫아요", activity.isFinishing)
+        assertFalse(draftFile(activity).exists())
+    }
+
+    // 시스템이 이 화면만 없앴다가 다시 만들 때(앱은 살아 있어요) 파일에 못 적은 목록도 결과로 돌려줘요.
+    // 목록을 통째로 실어 보내지 않고 이름표만 보내요(큰 목록도 건넬 수 있게). 받았다고 알릴 때까지 들고 있어요.
+    @Test fun recreated_while_the_app_lives_it_returns_the_list_that_could_not_be_written() {
+        storageFull()
+        val first = Robolectric.buildActivity(LiveScanActivity::class.java).setup()
+        first.get().onFrame(listOf(iphone), 0.5f, LiveScanActivity.NUMBER)
+        first.pause().stop().destroy()
+        val again = Robolectric.buildActivity(LiveScanActivity::class.java).create(android.os.Bundle()).get()
+        assertTrue(again.isFinishing)
+        val data = shadowOf(again).resultIntent
+        assertNull("목록을 통째로 싣지 않아요", data.getStringExtra(ScanJson.EXTRA_RESULT))
+        val got = ScanJson.readResult(data)!!
+        val json = JSONObject(got.first)
+        assertEquals("QW3RT5YU8P", json.getJSONArray("phones").getJSONObject(0).getString("number"))
+        assertTrue(json.getBoolean("draft"))
+        assertTrue("받았다고 알리면 끝", ScanJson.ack(again, got.second!!))
+        assertNull(ScanJson.pending(again, "live"))
     }
 
     // [완료]를 누른 뒤 기다리는 시간은 만들 사진 사본 수만큼 늘어나요(사진으로 여러 번 읽었으면 사본을 만드는 데 시간이 걸려요).

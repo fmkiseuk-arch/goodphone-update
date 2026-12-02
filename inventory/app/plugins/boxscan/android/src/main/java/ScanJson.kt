@@ -15,6 +15,9 @@ object ScanJson {
 
     /** 결과(JSON)를 담은 파일 경로. 폰이 많으면 결과가 커서 화면 사이로 직접 건네지 못해요(안드로이드 한도 약 1MB). */
     const val EXTRA_RESULT_FILE = "kr.goodphone.boxscan.RESULT_FILE"
+
+    /** 파일에 적지 못해 앱이 들고 있는 목록의 이름표([handOut]). 목록을 통째로 싣지 않고 이름표만 건네요. */
+    const val EXTRA_RESULT_HELD = "kr.goodphone.boxscan.RESULT_HELD"
     const val CAMERA_DENIED = "카메라를 허용해 주세요. 설정 → 앱 → 굳폰 재고(시험) → 권한"
 
     /** 읽을 바코드 형식: 줄 바코드(Code128·39), EAN·UPC, 데이터매트릭스(갤럭시 7자리), QR. */
@@ -85,8 +88,12 @@ object ScanJson {
     /** 화면 사이로 직접 건넬 수 있는 결과의 크기(글자 수). 안드로이드 한도(약 1MB, 글자 하나에 2바이트)의 절반에 못 미치게 잡았어요. */
     const val INLINE_MAX_CHARS = 200_000
 
-    /** 결과에서 덩치 큰 확인용 자료(읽은 바코드 원문)를 뺀 것. 폰 목록과 사진 경로는 그대로예요. [json]을 바로 고쳐요. */
+    /**
+     * 결과에서 덩치 큰 확인용 자료(읽은 바코드 원문)를 뺀 것. 폰 목록과 사진 경로는 그대로예요. [json]을 바로 고쳐요.
+     * 뺐다는 표시("slim")를 붙여요: 결과 화면이 모델 코드를 붙이지 못한 까닭을 알려 줘요.
+     */
     private fun slim(json: JSONObject): JSONObject {
+        json.put("slim", true)
         json.put("reads", JSONArray())
         // 사진에서 읽기 결과는 사진마다 읽은 바코드가 들어 있어요(찍는 화면의 "photos"는 경로 글자라 그대로 둬요)
         val photos = json.optJSONArray("photos")
@@ -141,23 +148,31 @@ object ScanJson {
      * 찍는 중인 목록을 임시로 적어 둬요([json]은 결과와 같은 모양). 찍다가 화면을 떠났을 때 안드로이드가 찍는 화면을 닫거나
      * 앱이 꺼져도 목록을 잃지 않으려는 거예요. "draft": true 표시가 붙어요. 적었으면 true. 못 적어도(저장 공간) 찍기는 계속해요.
      * [session] = 그 화면이 시작할 때 받은 차례([draftSession]). 그 뒤에 누가 임시 목록을 가져갔으면 쓰지 않고 false.
+     * 파일에 못 적은 목록은 버리지 않고 들고 있어요([unwritten]): 앱이 살아 있는 동안 누가 목록을 가져가면 그것을 건네요.
      */
     @Synchronized
-    fun writeDraft(context: Context, json: JSONObject, session: Long = draftSession()): Boolean = try {
-        if (session != handOuts) {
-            false
-        } else {
-            write(File(scansDir(context), DRAFT_FILE), json.put("draft", true).toString())
-            true
+    fun writeDraft(context: Context, json: JSONObject, session: Long = draftSession()): Boolean {
+        if (session != handOuts) return false
+        val text = try {
+            json.put("draft", true).toString()
+        } catch (e: Exception) {
+            return false
         }
-    } catch (e: Exception) {
-        false // 임시 저장은 안전장치라, 실패해도 그대로 가요
+        return try {
+            write(File(scansDir(context), DRAFT_FILE), text)
+            unwritten = null // 파일이 가장 새 목록이에요
+            true
+        } catch (e: Exception) {
+            unwritten = text // 임시 저장은 안전장치라 실패해도 그대로 가요. 다만 이 목록은 들고 있어요
+            false
+        }
     }
 
     /** 임시 목록을 지워요. 차례가 지난 화면([session])은 지우지 못해요(그 뒤에 시작한 화면의 목록일 수 있어요). 그때는 false. */
     @Synchronized
     fun clearDraft(context: Context, session: Long = draftSession()): Boolean {
         if (session != handOuts) return false
+        unwritten = null
         try {
             File(scansDir(context), DRAFT_FILE).delete()
         } catch (e: Exception) {
@@ -176,16 +191,45 @@ object ScanJson {
     fun draftSession(): Long = handOuts
 
     /**
-     * 임시로 적어 둔 목록을 '아직 못 받은 결과'로 옮겨요(이름만 바꿔요. 지우지 않아요). 옮긴 파일, 없으면 null.
+     * 파일에 적지 못한 가장 새 임시 목록(JSON 글). 지금 차례의 찍는 화면 것이에요(저장 공간이 꽉 찬 폰).
+     * 그 뒤에 적는 데 성공하거나 목록을 지우면 비워요. 앱(프로세스)이 살아 있는 동안만 남아요.
+     */
+    private var unwritten: String? = null
+
+    /**
+     * 파일 없이 건넨 목록. 결과 화면이 받았다고 할 때([ack])까지 들고 있어요(파일로 건넨 결과가 그때까지 남아 있는 것과 같아요).
+     * [older] = 그 목록보다 앞서 파일에 적혔던 옛 목록의 이름: 앱이 꺼지면 그것이라도 남고, 새 목록을 받았다고 하면 같이 지워요.
+     */
+    private class Held(val token: String, val text: String, val older: String?)
+
+    private val held = ArrayList<Held>()
+    private var heldCount = 0
+    private const val HELD_MAX = 4
+
+    /**
+     * 임시로 적어 둔 목록을 '아직 못 받은 결과'로 옮겨서 가져가요(이름만 바꿔요. 지우지 않아요).
      * 목록을 누군가에게 건넬 때와 새로 찍기 시작할 때 써요: 건넨 목록은 받았다고 할 때까지 그 이름으로 남고,
      * 새로 찍는 목록과 섞이지 않아요. 부를 때마다 차례([draftSession])가 넘어가요.
+     *
+     * 파일에 적지 못한 더 새 목록이 있으면([unwritten]) 지금 한 번 더 적어 봐요. 그래도 못 적으면 그 목록을 들고 있다가
+     * 건네요([Parked.json]). [keepUnwritten] = false: 들고 있던 것을 버려요([완료]로 끝낸 온전한 결과가 따로 왔을 때).
      */
     @Synchronized
-    fun parkDraft(context: Context): File? {
+    fun handOut(context: Context, keepUnwritten: Boolean = true): Parked {
         // 차례를 넘겨요. 가져갈 것이 없어도(빈 목록) 넘겨요: 이 임시 목록을 쓰던 화면이 그 뒤에 새로 적어 남기면 안 돼요.
         handOuts++
-        return try {
+        var text = unwritten
+        unwritten = null
+        val file = try {
             val draft = File(scansDir(context), DRAFT_FILE)
+            if (text != null) {
+                try {
+                    write(draft, text) // 그 사이 자리가 났으면 이제 파일이 가장 새 목록이에요
+                    text = null
+                } catch (e: Exception) {
+                    // 여전히 못 적어요. 파일에는 그보다 옛 목록이 있거나 아무것도 없어요.
+                }
+            }
             if (!draft.isFile) {
                 null
             } else {
@@ -195,37 +239,98 @@ object ScanJson {
         } catch (e: Exception) {
             null
         }
+        if (text == null || !keepUnwritten) return Parked(file, file?.name, null)
+        val kept = Held("held-${++heldCount}", text, file?.name)
+        held.add(kept)
+        while (held.size > HELD_MAX) held.removeAt(0) // 받는 쪽이 끝내 안 받아 가는 일이 되풀이돼도 끝없이 쌓이지 않게
+        return Parked(file, kept.token, text)
+    }
+
+    /** [handOut]과 같아요. 옮겨 둔 파일만 돌려줘요(없으면 null). */
+    fun parkDraft(context: Context): File? = handOut(context).file
+
+    /** 파일 없이 들고 있는 목록 가운데 가장 새것. (받았다는 표시에 쓸 이름, 목록) */
+    @Synchronized
+    private fun heldNewest(): Pair<String, JSONObject>? {
+        for (h in held.asReversed()) parse(h.text)?.let { return h.token to it }
+        return null
+    }
+
+    @Synchronized
+    private fun heldText(token: String): String? = held.firstOrNull { it.token == token }?.text
+
+    /** 들고 있던 목록을 받았대요: 내려놓고, 그보다 옛 목록 파일도 지워요. 그런 이름표가 없으면 false. */
+    @Synchronized
+    private fun dropHeld(context: Context, token: String): Boolean {
+        val h = held.firstOrNull { it.token == token } ?: return false
+        held.remove(h)
+        try {
+            h.older?.let { File(scansDir(context), it).delete() }
+        } catch (e: Exception) {
+            // 못 지우면 다음에 앱을 켤 때 그 옛 목록이 한 번 더 보여요
+        }
+        return true
+    }
+
+    /** 시험용: 들고 있는 목록을 모두 내려놓아요(시험끼리 섞이지 않게). 앱에서는 부르지 않아요. */
+    @Synchronized
+    internal fun forgetUnwritten() {
+        unwritten = null
+        held.clear()
+    }
+
+    internal fun parse(text: String): JSONObject? = try {
+        JSONObject(text)
+    } catch (e: Exception) {
+        null
     }
 
     /**
-     * 결과 파일을 읽어요. 깨진 파일(쓰다 만 것, 빈 것)이면 null. 깨진 파일은 다시 내놓지 않게 이름 뒤에 ".bad"를 붙여 옆으로 치워요.
-     * 지우지는 않아요: 안에 번호가 남아 있을 수 있어요([pruneScans]가 7일 뒤에 지워요).
+     * 결과 파일을 읽어요. 못 읽으면 null이고 [onUnreadable]을 불러요(있었는데 못 읽었다고 화면이 알려 주게).
+     * 깨진 파일(내용이 JSON이 아님)은 다시 내놓지 않게 이름 뒤에 ".bad"를 붙여 옆으로 치워요([pruneScans]가 7일 뒤에 지워요).
+     * 읽다가 오류가 난 파일(잠깐의 오류일 수 있어요)은 그대로 둬요: 멀쩡한 목록일 수 있으니 다음에 다시 읽어 봐요.
      */
-    fun load(file: File): JSONObject? = try {
-        JSONObject(file.readText())
-    } catch (e: Exception) {
+    fun load(file: File, onUnreadable: () -> Unit = {}): JSONObject? {
+        val text = try {
+            file.readText()
+        } catch (e: Exception) {
+            onUnreadable()
+            return null
+        }
+        parse(text)?.let { return it }
         try {
             file.renameTo(File(file.path + ".bad"))
         } catch (ignored: Exception) {
             // 못 옮겨도 다음에 또 건너뛰어요
         }
-        null
+        onUnreadable()
+        return null
     }
 
     /**
      * 결과 화면에 전해지지 못한 [kind]("live" 또는 "import") 결과 가운데 가장 새것. (받았다는 표시에 쓸 이름, 결과) 또는 null.
      * 꺼내도 지우지 않아요: 화면이 실제로 띄운 뒤 [ack]로 알려 줘야 지워요(그 전에 화면이 사라져도 잃지 않게).
      * 찍는 화면의 임시 목록([DRAFT_FILE])이 남아 있으면 그것도 못 받은 결과예요. [maxAgeMs]보다 오래된 것은 건너뛰어요.
+     * 파일에 적지 못해 들고 있는 목록이 있으면 그것부터 줘요. 읽지 못해 건너뛴 파일마다 [onUnreadable]을 불러요.
      */
-    fun pending(context: Context, kind: String, maxAgeMs: Long = PENDING_MAX_AGE_MS, now: Long = System.currentTimeMillis()): Pair<String, JSONObject>? {
-        if (kind == "live") parkDraft(context)
+    fun pending(
+        context: Context,
+        kind: String,
+        maxAgeMs: Long = PENDING_MAX_AGE_MS,
+        now: Long = System.currentTimeMillis(),
+        onUnreadable: () -> Unit = {},
+    ): Pair<String, JSONObject>? {
+        if (kind == "live") {
+            handOut(context)
+            heldNewest()?.let { return it }
+        }
         val files = try {
             scansDir(context).listFiles { f -> f.isFile && f.name.startsWith("result-$kind-") && RESULT_NAME.matches(f.name) }
         } catch (e: Exception) {
             null
         } ?: return null
         for (file in files.filter { now - it.lastModified() <= maxAgeMs }.sortedByDescending { it.lastModified() }) {
-            val json = load(file) ?: continue
+            val json = load(file, onUnreadable) ?: continue
             return file.name to json
         }
         return null
@@ -234,8 +339,10 @@ object ScanJson {
     /**
      * 결과 화면이 "받아서 띄웠어요"라고 알려 주면 그 결과 파일을 지워요. [token] = 결과와 함께 건넨 이름.
      * 이 앱이 만든 결과 파일 이름만 통해요(다른 파일은 못 지워요). 지웠으면 true.
+     * 파일 없이 들고 있던 목록의 이름표면 그 목록을 내려놓아요.
      */
     fun ack(context: Context, token: String): Boolean {
+        if (dropHeld(context, token)) return true
         if (!RESULT_NAME.matches(token)) return false
         return try {
             File(scansDir(context), token).delete()
@@ -249,6 +356,8 @@ object ScanJson {
      * 읽어도 지우지 않아요([ack]를 받아야 지워요).
      */
     fun readResult(data: Intent?): Pair<String, String?>? {
+        // 파일에 적지 못해 들고 있는 목록: 이름표로 찾아요. 없으면(그 사이 앱이 꺼졌다 켜졌어요) 결과가 없는 거예요.
+        data?.getStringExtra(EXTRA_RESULT_HELD)?.let { token -> return heldText(token)?.let { it to token } }
         val path = data?.getStringExtra(EXTRA_RESULT_FILE) ?: return data?.getStringExtra(EXTRA_RESULT)?.let { it to null }
         val file = File(path)
         return file.readText() to file.name.takeIf { RESULT_NAME.matches(it) }
@@ -298,32 +407,69 @@ object ScanJson {
 }
 
 /**
+ * 가져간 임시 목록([ScanJson.handOut]). [file] = '못 받은 결과'로 옮겨 둔 파일(없으면 null), [token] = 받았다고 알릴 때 쓸 이름.
+ * 파일에 끝내 적지 못한 더 새 목록이 있으면(저장 공간이 꽉 찬 폰) 건넬 목록은 그것이고, [file]은 그보다 옛 목록이에요.
+ */
+class Parked internal constructor(val file: File?, val token: String?, private val text: String?) {
+    /** 건넬 목록. 없거나 읽지 못하면 null. (파일은 부를 때마다 다시 읽어요. 한 번만 부르세요.) */
+    fun json(): JSONObject? = text?.let { ScanJson.parse(it) } ?: file?.let { ScanJson.load(it) }
+
+    /** 찍는 화면이 이 목록을 결과로 돌려줄 때 실을 것. 파일 없이 들고 있는 목록은 이름표만 실어요. 건넬 목록이 없으면 null. */
+    fun resultIntent(): Intent? = when {
+        text != null -> Intent().putExtra(ScanJson.EXTRA_RESULT_HELD, token)
+        file != null && ScanJson.load(file) != null -> Intent().putExtra(ScanJson.EXTRA_RESULT_FILE, file.absolutePath)
+        else -> null
+    }
+}
+
+/**
  * 찍는 화면 하나가 임시 목록을 적어 두는 일. 목록은 화면 스레드에서 바뀌고 파일은 저장 스레드와 화면 스레드(화면을 떠날 때)에서 써요.
  * 목록이 바뀔 때마다 판 번호가 올라가요. 늦게 끝난 옛 판이 새 판을 덮지 않게 하고, 닫은 뒤에는 쓰지 않아요.
  */
 class DraftBook(private val context: Context, private val session: Long = ScanJson.draftSession()) {
-    private var written = 0L
+    private var written = 0L // 파일에 적은 가장 새 판
+    private var tried = 0L // 적어 본 가장 새 판(못 적었어도)
     private var closed = false
+
+    /** 가장 최근에 적어 본 것이 실패했는지(저장 공간이 없는 폰). 찍는 화면이 이것을 보고 알려 줘요. 아무 스레드에서나 읽어요. */
+    @Volatile
+    var failing = false
+        private set
 
     /**
      * [version]판을 적어요. [json]을 만드는 일([build])은 정말 쓸 때만 해요. 목록이 비었으면([build]가 null) 적어 둔 것을 지워요.
      * 이미 같거나 더 새 판을 적었거나 닫았으면 아무것도 안 해요. 누가 이 화면의 임시 목록을 가져갔으면(차례가 지남) 그때부터 닫힌 거예요.
      * 못 적었으면(저장 공간, 메모리) 적은 것으로 치지 않아요: 같은 판을 다음에(화면을 떠나는 순간에) 다시 적어 봐요.
+     * 더 새 판을 적어 본 뒤에 온 옛 판은 적지 않아요: 못 적은 목록은 [ScanJson]이 들고 있는데, 옛 판이 그것을 밀어내면 안 돼요.
+     * 적어 봤으면(됐든 안 됐든) true: [failing]이 달라졌을 수 있어요.
      */
     @Synchronized
-    fun save(version: Long, build: () -> JSONObject?) {
-        if (closed || version <= written) return
+    fun save(version: Long, build: () -> JSONObject?): Boolean {
+        if (closed || version <= written || version < tried) return false
         if (ScanJson.draftSession() != session) {
             closed = true
-            return
+            return false
         }
         try {
             val json = build()
+            tried = version
             val done = if (json != null) ScanJson.writeDraft(context, json, session) else ScanJson.clearDraft(context, session)
-            if (done) written = version
+            when {
+                done -> {
+                    written = version
+                    failing = false
+                }
+                ScanJson.draftSession() != session -> {
+                    closed = true // 적는 사이에 누가 가져갔어요(못 적은 것이 아니에요)
+                    return false
+                }
+                else -> failing = true
+            }
         } catch (e: Throwable) {
             // 임시 저장은 안전장치예요. 못 해도(메모리 부족 등) 찍기는 계속하고, 앞서 적어 둔 목록은 그대로 남아요.
+            failing = true
         }
+        return true
     }
 
     /** 이 화면은 끝났어요. 줄 서 있던 쓰기가 뒤늦게 파일을 되살리지 않게 막아요. */
