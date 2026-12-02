@@ -846,6 +846,9 @@ class LiveScanActivity : AppCompatActivity() {
         val p = provider ?: return
         val analysis = analysisCase ?: return
         if (capture != null) return
+        // 앞에 찍은 사진을 보여 주는 중이면 닫고 시작해요(멈춤이 두 번 겹치지 않게).
+        guideLayer.removeCallbacks(endFreeze)
+        endFreeze.run()
         shoot.isEnabled = false
         hold(true)
         showMessage("사진 찍는 중… 폰을 움직이지 마세요", WORKING_MS)
@@ -946,7 +949,7 @@ class LiveScanActivity : AppCompatActivity() {
         val text = "사진: ${outcomeText(PhotoOutcome(added, already, result.reads.size))}"
         if (shot != null) {
             // 찍힌 사진을 잠깐 띄우고 읽힌 박스를 칠해요(사장님 제안). 안 칠해진 박스만 다시 찍으면 돼요.
-            hold(true)
+            if (!guideLayer.isFrozen) hold(true)
             guideLayer.freeze(shot, result.reads, result.width) { phones.isRemoved(it) }
             showMessage("$text · 화면을 누르면 닫혀요", FREEZE_MS)
             guideLayer.removeCallbacks(endFreeze)
