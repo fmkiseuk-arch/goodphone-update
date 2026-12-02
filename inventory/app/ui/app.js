@@ -147,6 +147,34 @@ async function toggleShot(img) {
   }
 }
 
+/**
+ * 바코드만으로 모델을 알 수 있는 폰이 얼마나 되는지(다음 단계의 배분 추천·입고 요청이 "모델+용량+색상"을 알아야 해서 0단계에서 재요).
+ * - 모델 코드: 그 번호의 바코드 앞부분에 들어 있는 것(갤럭시 "SMS942EV"). 확실해요.
+ * - 상품 바코드: 가까이에서 같이 읽힌 것(880…, 0195951…). 옆 박스 것일 수도 있어서 참고용이에요.
+ */
+function identStats(phones, byNumber) {
+  const brands = {};
+  for (const p of phones) {
+    const u = byNumber.get(p.number) || byNumber.get(p.original);
+    const b = brands[p.brand] || (brands[p.brand] = { phones: 0, code: 0, ean: 0, any: 0 });
+    b.phones += 1;
+    if (u && u.code) b.code += 1;
+    if (u && u.ean) b.ean += 1;
+    if (u && (u.code || u.ean)) b.any += 1;
+  }
+  return brands;
+}
+
+function identLine(brands) {
+  const parts = Object.entries(brands).map(([brand, b]) => {
+    const bits = [];
+    if (b.code) bits.push(`모델 코드 ${b.code}`);
+    bits.push(`상품 바코드 ${b.ean}`);
+    return `${brand} ${b.phones}대 중 ${bits.join(' · ')} (하나라도 ${b.any})`;
+  });
+  return parts.length ? `바코드로 모델을 알 수 있는 폰(확인용): ${parts.join(' / ')}` : '';
+}
+
 function showResult() {
   const { scan, analysis } = current;
   const phones = scan.phones || [];
@@ -162,6 +190,8 @@ function showResult() {
   }
 
   const byNumber = new Map(analysis.units.map((u) => [u.rep_no, u]));
+  current.ident = identStats(phones, byNumber);
+  $('sum-ident').textContent = identLine(current.ident);
   $('units').innerHTML = phones.length
     ? phones.map((p, i) => phoneCard(p, i, byNumber.get(p.number) || byNumber.get(p.original))).join('')
     : '<p class="muted">목록이 비어 있어요.</p>';
@@ -264,6 +294,8 @@ function buildReport() {
     // 사진 파일에서 읽기: 사진마다 크기·읽는 시간·읽은 바코드(어느 사진이 안 읽혔는지 보려고)
     photo_reads: scan.photo_reads || [],
     failed_photos: scan.failed_photos || 0,
+    // 바코드만으로 모델을 알 수 있는 폰의 수(브랜드별): 다음 단계 설계에 쓰는 0단계 확인 항목
+    ident: current.ident || {},
     reads: scan.reads,
     analysis,
     note: $('note').value.trim(),
