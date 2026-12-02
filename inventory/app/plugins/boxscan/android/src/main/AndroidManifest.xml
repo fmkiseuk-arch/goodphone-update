@@ -18,7 +18,7 @@
             android:theme="@style/Theme.AppCompat.NoActionBar" />
 
         <provider
-            android:name="androidx.core.content.FileProvider"
+            android:name="kr.goodphone.boxscan.BoxScanFileProvider"
             android:authorities="${applicationId}.boxscan.fileprovider"
             android:exported="false"
             android:grantUriPermissions="true">
