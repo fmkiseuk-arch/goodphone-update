@@ -11,8 +11,8 @@ import kotlin.math.sqrt
 
 /**
  * 밝기(0~255)만 있는 그림. 사진이나 카메라 영상을 **키우거나 잘라서 다시 읽을 때** 써요.
- * 가는 바코드(아이폰 일련번호)는 줄 하나가 2픽셀이 안 되면 그대로는 못 읽는데, 2~3배로 키워서 읽으면 읽혀요.
- * (실제 라벨 사진으로 확인: 그대로는 긴 변 1600픽셀까지, 3배로 키우면 1080픽셀까지 읽혔어요.)
+ * 가는 바코드(아이폰 일련번호)는 줄 하나가 2픽셀이 안 되면 그대로는 못 읽는데, 2배로 키워서 읽으면 읽혀요.
+ * (실제 라벨 사진으로 확인: 그대로는 긴 변 1600픽셀쯤까지, 2배로 키우면 1100~1300픽셀까지 읽혔어요.)
  * 엔진에는 ALPHA_8 비트맵(1픽셀 1바이트)으로 넘겨요.
  */
 class Luma(val w: Int, val h: Int, val px: ByteArray) {
@@ -93,31 +93,52 @@ class Luma(val w: Int, val h: Int, val px: ByteArray) {
     }
 
     /**
-     * 화면에서 볼 때 시계 반대 방향으로 [deg]도 돌려요(쌍선형). 잘리지 않게 그림을 넓히고, 빈 귀퉁이는 가운데값으로 채워요.
+     * 화면에서 볼 때 시계 반대 방향으로 [deg]도 돌리면서 [n]배로 키워요(쌍선형, **한 번의 표본**으로).
+     * 돌린 그림을 다시 키우면 두 번 흐려져서 가는 막대가 뭉개져요(곧은 아이폰 라벨 120장: 두 번 86장 → 한 번 103장, 검토에서 잼).
+     * 잘리지 않게 그림을 넓히고, 빈 귀퉁이는 가운데값으로 채워요. 돌릴 게 없으면 그냥 키워요.
      */
-    fun rotated(deg: Float): Luma {
-        if (abs(deg) < 0.05f || w == 0 || h == 0) return this
+    fun rotated(deg: Float, n: Int = 1): Luma {
+        val k = n.coerceAtLeast(1)
+        if (abs(deg) < 0.05f || w == 0 || h == 0) return upscaled(k)
         val rad = Math.toRadians(deg.toDouble())
         val c = cos(rad)
         val s = sin(rad)
-        val ow = ceil(abs(w * c) + abs(h * s) - 1e-4).toInt().coerceAtLeast(1)
-        val oh = ceil(abs(w * s) + abs(h * c) - 1e-4).toInt().coerceAtLeast(1)
+        // 돌린 그림(1배)의 크기와 가운데. [unrotate]가 같은 식으로 되돌려요.
+        val rw = ceil(abs(w * c) + abs(h * s) - 1e-4).toInt().coerceAtLeast(1)
+        val rh = ceil(abs(w * s) + abs(h * c) - 1e-4).toInt().coerceAtLeast(1)
+        val ow = rw * k
+        val oh = rh * k
         val cxIn = (w - 1) / 2.0
         val cyIn = (h - 1) / 2.0
-        val cxOut = (ow - 1) / 2.0
-        val cyOut = (oh - 1) / 2.0
+        val cxOut = (rw - 1) / 2.0
+        val cyOut = (rh - 1) / 2.0
         val fill = median()
         val out = ByteArray(ow * oh)
+        // 나온 그림의 표본 xo → 돌린 그림(1배)의 자리 (xo + 0.5) / k − 0.5 → 원래 그림의 자리: x = c·dx − s·dy, y = s·dx + c·dy
+        val dx0 = 0.5 / k - 0.5 - cxOut
+        val stepX = c / k
+        val stepY = s / k
         for (yo in 0 until oh) {
-            val dy = yo - cyOut
-            // 나온 그림의 점 → 원래 그림의 자리: x = c·dx − s·dy, y = s·dx + c·dy
-            var xi = -c * cxOut - s * dy + cxIn
-            var yi = -s * cxOut + c * dy + cyIn
+            val dy = (yo + 0.5) / k - 0.5 - cyOut
+            var xi = c * dx0 - s * dy + cxIn
+            var yi = s * dx0 + c * dy + cyIn
             val row = yo * ow
             for (xo in 0 until ow) {
                 val x0 = floor(xi).toInt()
                 val y0 = floor(yi).toInt()
-                if (x0 < -1 || y0 < -1 || x0 >= w || y0 >= h) {
+                if (x0 >= 0 && y0 >= 0 && x0 < w - 1 && y0 < h - 1) {
+                    // 그림 안쪽(대부분): 네 점을 바로 읽어요
+                    val i = y0 * w + x0
+                    val fx = xi - x0
+                    val fy = yi - y0
+                    val v00 = px[i].toInt() and 0xFF
+                    val v10 = px[i + 1].toInt() and 0xFF
+                    val v01 = px[i + w].toInt() and 0xFF
+                    val v11 = px[i + w + 1].toInt() and 0xFF
+                    val top = v00 + (v10 - v00) * fx
+                    val bottom = v01 + (v11 - v01) * fx
+                    out[row + xo] = (top + (bottom - top) * fy + 0.5).toInt().toByte()
+                } else if (x0 < -1 || y0 < -1 || x0 >= w || y0 >= h) {
                     out[row + xo] = fill.toByte()
                 } else {
                     val fx = xi - x0
@@ -130,8 +151,8 @@ class Luma(val w: Int, val h: Int, val px: ByteArray) {
                     val bottom = v01 + (v11 - v01) * fx
                     out[row + xo] = (top + (bottom - top) * fy + 0.5).toInt().coerceIn(0, 255).toByte()
                 }
-                xi += c
-                yi += s
+                xi += stepX
+                yi += stepY
             }
         }
         return Luma(ow, oh, out)
@@ -208,19 +229,28 @@ class Luma(val w: Int, val h: Int, val px: ByteArray) {
     }
 
     /**
-     * 기울기를 재서 곧게 세워요. 한 번 재면 가는 막대에서는 조금 덜 재져서, 세운 그림에서 한 번 더 재요([rounds]번).
-     * 항상 원래 그림을 한 번만 돌려요(여러 번 돌리면 흐려져요). 돌린 그림과 돌린 각도(도)를 돌려줘요.
+     * 처음 잰 기울기([first])를 한 번 더 다듬어요: 그 각도로 세운 그림에서 다시 재서 남은 기울기를 더해요.
+     * 가는 막대는 한 번 재면 1~3도 틀려요(픽셀 격자 때문에). 잰 값이 거의 0이면 0.
      */
-    fun deskewed(rounds: Int = 2): Pair<Luma, Float> {
-        var total = 0f
-        var cur = this
-        repeat(rounds) {
-            val e = cur.skewDegrees()
-            if (abs(e) < 0.3f) return Pair(cur, total)
-            total += e
-            cur = rotated(total)
-        }
-        return Pair(cur, total)
+    fun refineSkew(first: Float): Float {
+        if (abs(first) < 0.3f) return 0f
+        val rest = rotated(first).skewDegrees()
+        return if (abs(rest) < 0.3f) first else first + rest
+    }
+
+    /**
+     * 세울 각도(도). 거의 곧으면 0이에요: 곧게 든 라벨도 재 보면 ±1~2도로 나와서(실제 사진·영상 65장 모두),
+     * 처음 잰 값이 [STRAIGHT_DEG] 안쪽이면 믿지 않고 돌리지 않아요. 괜히 돌리면 흐려지기만 해요.
+     */
+    fun uprightAngle(): Float {
+        val first = skewDegrees()
+        return if (abs(first) < STRAIGHT_DEG) 0f else refineSkew(first)
+    }
+
+    /** 기울었으면 곧게 세운 그림과 돌린 각도(도)를, 거의 곧으면 이 그림 그대로와 0을 돌려줘요. 원래 그림을 한 번만 돌려요. */
+    fun deskewed(): Pair<Luma, Float> {
+        val angle = uprightAngle()
+        return if (abs(angle) < 0.3f) Pair(this, 0f) else Pair(rotated(angle), angle)
     }
 
     /**
@@ -276,9 +306,13 @@ fun lumaInto(argb: IntArray, count: Int, out: ByteArray, offset: Int) {
     }
 }
 
+/** 처음 잰 기울기가 이 각도(도) 안쪽이면 '곧다'로 봐요(재는 값이 그만큼은 흔들려요). */
+const val STRAIGHT_DEG = 2f
+
 /**
- * 사진(가로 [w] × 세로 [h])을 어떤 크기로 읽을지. 1 = 그대로, 0.5 = 절반(큰 사진의 흐린 바코드), 2·3 = 키워서(작은 사진의 가는 바코드).
- * 키운 그림이 너무 커지지 않게(메모리) 긴 변 2600픽셀까지만 2배, 2000픽셀까지만 3배로 해요.
+ * 사진(가로 [w] × 세로 [h])을 어떤 크기로 읽을지. 1 = 그대로, 0.5 = 절반(큰 사진의 흐린 바코드), 2 = 키워서(작은 사진의 가는 바코드).
+ * 키운 그림이 너무 커지지 않게(메모리) 긴 변 2600픽셀까지만 2배로 해요.
+ * 3배는 하지 않아요: 시간을 가장 많이 쓰는데(27MP) 실제 라벨 그림 300여 장에서 2배보다 더 읽힌 게 거의 없었어요.
  */
 fun photoScales(w: Int, h: Int): List<Float> {
     val long = max(w, h)
@@ -286,6 +320,5 @@ fun photoScales(w: Int, h: Int): List<Float> {
         add(1f)
         if (long > 2000) add(0.5f)
         if (long <= 2600) add(2f)
-        if (long <= 2000) add(3f)
     }
 }

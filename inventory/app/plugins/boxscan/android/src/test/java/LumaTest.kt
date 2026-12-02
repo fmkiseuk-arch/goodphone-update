@@ -42,12 +42,13 @@ class LumaTest {
         assertEquals(listOf(5, 6, 8, 9), ints(c))
     }
 
-    // 사진 크기에 따라 어떤 크기로 읽을지: 큰 사진은 그대로+절반, 작은 사진(카톡으로 줄어든 사진)은 2배·3배로 키워서도 읽어요.
+    // 사진 크기에 따라 어떤 크기로 읽을지: 큰 사진은 그대로+절반, 작은 사진(카톡으로 줄어든 사진)은 2배로 키워서도 읽어요.
+    // 3배는 하지 않아요: 시간은 가장 많이 쓰는데(27MP) 실제 라벨 그림 300여 장에서 2배보다 더 읽힌 게 거의 없었어요(검토에서 잼).
     @Test fun photo_passes_depend_on_photo_size() {
         assertEquals(listOf(1f, 0.5f), photoScales(4000, 3000))
         assertEquals(listOf(1f, 0.5f, 2f), photoScales(2600, 1950))
-        assertEquals(listOf(1f, 2f, 3f), photoScales(1500, 2000))
-        assertEquals(listOf(1f, 2f, 3f), photoScales(800, 600))
+        assertEquals(listOf(1f, 2f), photoScales(1500, 2000))
+        assertEquals(listOf(1f, 2f), photoScales(800, 600))
     }
 
     // --- 기울기 바로잡기: 줄 바코드는 3~4도만 기울어도 엔진이 못 읽어요(가로줄 한 줄이 바코드 전체를 지나가야 해서). ---
@@ -129,5 +130,66 @@ class LumaTest {
             val box = upright(Box(4f, 1f, 5f, 2f), rotation, w, h) // 그 점이 차지하는 칸
             assertEquals("$rotation", 99, t.px[box.t.toInt() * t.w + box.l.toInt()].toInt())
         }
+    }
+
+    // --- 세우기와 키우기를 한 번에(검토에서 찾음): 돌린 그림을 다시 키우면 두 번 흐려져서 가는 막대가 뭉개져요. ---
+
+    @Test fun rotating_and_enlarging_in_one_pass_matches_the_two_steps_at_a_right_angle() {
+        // 90도는 표본이 픽셀에 딱 맞아서 흐려지지 않아요. 한 번에 한 것과 돌린 뒤 키운 것이 같아야 해요(반올림 차이 1까지).
+        val l = luma(3, 2, 10, 80, 250, 40, 120, 200)
+        val one = l.rotated(90f, 2)
+        val two = l.rotated(90f).upscaled(2)
+        assertEquals(two.w, one.w); assertEquals(two.h, one.h)
+        // 맨 바깥 한 줄은 빼요(그림 밖과 섞이는 자리라, 키우기는 끝 픽셀을 늘이고 돌리기는 채움 밝기와 섞어요)
+        for (y in 1 until one.h - 1) for (x in 1 until one.w - 1) {
+            val i = y * one.w + x
+            assertEquals("($x, $y)", ints(two)[i].toFloat(), ints(one)[i].toFloat(), 1f)
+        }
+    }
+
+    @Test fun enlarging_without_rotation_is_plain_upscaling() {
+        val l = luma(4, 1, 200, 0, 200, 200)
+        assertArrayEquals(l.upscaled(2).px, l.rotated(0f, 2).px)
+        assertArrayEquals(l.px, l.rotated(0f, 1).px)
+    }
+
+    // 점 하나를 돌리고(키우고) 나서 찾은 자리를 되돌리면 원래 자리여야 해요(읽힌 바코드에 음영을 맞는 곳에 칠하려고).
+    @Test fun a_dot_goes_back_to_where_it_was() {
+        val w = 120; val h = 80
+        val src = Luma(w, h, ByteArray(w * h)).also { for (dy in 0..2) for (dx in 0..2) it.px[(30 + dy) * w + 70 + dx] = 255.toByte() } // 가운데 (71, 31)
+        for (deg in listOf(7.3f, -20f, 90f, 135f)) for (n in listOf(1, 2)) {
+            val r = src.rotated(deg, n)
+            var sum = 0.0; var mx = 0.0; var my = 0.0
+            for (i in r.px.indices) {
+                val v = (r.px[i].toInt() and 0xFF).toDouble()
+                sum += v; mx += v * (i % r.w + 0.5); my += v * (i / r.w + 0.5)
+            }
+            // 키운 그림의 자리(픽셀 가장자리 기준) → n으로 나눠 돌린 그림의 자리(픽셀 가운데 기준) → 되돌리기
+            val x = (mx / sum / n - 0.5).toFloat(); val y = (my / sum / n - 0.5).toFloat()
+            val back = unrotate(Box(x, y, x, y), deg, w, h)
+            assertEquals("$deg ${n}배 x", 71f, back.l, 0.5f)
+            assertEquals("$deg ${n}배 y", 31f, back.t, 0.5f)
+        }
+    }
+
+    // 곧게 든 라벨도 재 보면 ±1~2도로 나와요(실제 사진·영상 65장 모두). 그 안쪽은 '곧다'로 보고 돌리지 않아요.
+    // 괜히 돌리면 흐려지기만 해요(검토에서 찾음: 곧은 아이폰 라벨 120장에서 86장 → 106장).
+    @Test fun nearly_straight_pictures_are_not_rotated() {
+        val rnd = java.util.Random(7)
+        val w = 400; val h = 240
+        for (period in listOf(4, 6, 8)) {
+            val l = Luma(w, h, ByteArray(w * h) { i ->
+                val base = if (((i % w) / (period / 2)) % 2 == 0) 40 else 215
+                (base + rnd.nextGaussian() * 4).toInt().coerceIn(0, 255).toByte()
+            })
+            val (same, turned) = l.deskewed()
+            assertEquals("주기 $period", true, same === l)
+            assertEquals(0f, turned, 0f)
+        }
+    }
+
+    @Test fun small_tilts_are_left_alone_and_real_tilts_are_measured_twice() {
+        assertEquals(0f, stripes(240, 160, 1.0, period = 16.0).uprightAngle(), 0f) // 2도 안쪽은 곧다고 봐요
+        assertEquals(9f, stripes(240, 160, 9.0).uprightAngle(), 0.8f)
     }
 }

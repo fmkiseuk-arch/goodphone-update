@@ -23,9 +23,9 @@ data class PhotoResult(
 
 /**
  * 사진 한 장에서 바코드를 모두 찾아요(찍는 화면의 [사진으로 읽기], 사진 파일에서 읽기, 예전 한 장 찍기가 같이 써요).
- * 읽는 순서([readLabel]): 그대로 → 기울었으면 곧게 세워서 → (작은 사진만) 2배·3배로 키워서.
- * - 큰 사진(긴 변 2600px 넘음, 폰으로 찍은 사진): 원래 크기(긴 변 4096px 안쪽)로 그대로·곧게, 그리고 절반 크기로 한 번 더.
- * - 작은 사진(카톡으로 줄어든 사진): 그대로·곧게·2배(·긴 변 2000px 안쪽이면 3배). 가는 아이폰 바코드가 여기서 읽혀요.
+ * 읽는 순서는 [readLabel]을 따라요.
+ * - 큰 사진(긴 변 2600px 넘음, 폰으로 찍은 사진): 원래 크기(긴 변 4096px 안쪽)로 그대로, 기울었으면 곧게 세워서, 그리고 절반 크기로 한 번 더.
+ * - 작은 사진(카톡으로 줄어든 사진): 그대로, 2배로 키워서, 기울었으면 곧게 세우면서 2배로. 가는 아이폰 바코드가 여기서 읽혀요.
  */
 object PhotoDecoder {
     private fun unscale(box: Box, scale: Float): Box = Box(box.l / scale, box.t / scale, box.r / scale, box.b / scale)
@@ -72,8 +72,8 @@ object PhotoDecoder {
     }
 
     /**
-     * [sample]만큼 줄여 연 그림을 [readLabel] 순서(그대로 → 곧게 → [maxUp]배까지 키워서)로 읽어요.
-     * 읽은 자리는 원래 사진 좌표로 돌려줘요. 키운 그림이 이 폰 메모리에 안 들어가면 한 단계 덜 키워서 다시 해요.
+     * [sample]만큼 줄여 연 그림을 [readLabel] 순서로 읽어요([maxUp] = 2면 키워서도, 1이면 키우지 않고).
+     * 읽은 자리는 원래 사진 좌표로 돌려줘요. 키운 그림이 이 폰 메모리에 안 들어가면 키우지 않고 다시 해요.
      */
     private fun readHard(file: File, sample: Int, w: Int, maxUp: Int): LabelRead {
         val bmp = open(file, sample)
@@ -88,7 +88,7 @@ object PhotoDecoder {
         while (true) {
             try {
                 val r = readLabel(luma, up, all = true) { engine.read(it) }
-                return LabelRead(r.reads.map { it.copy(box = unscale(it.box, scale)) }, r.skew, r.passes)
+                return LabelRead(r.reads.map { it.copy(box = unscale(it.box, scale)) }, r.skew, r.passes, r.measured)
             } catch (e: OutOfMemoryError) {
                 if (up <= 1) throw e
                 up--
@@ -130,8 +130,8 @@ object PhotoDecoder {
         var sample = 1
         while (max(w, h) / sample > 4096) sample *= 2
         val long = max(w, h) / sample
-        // 큰 사진(폰으로 찍은 12MP 등)은 이미 픽셀이 충분해서 키우지 않아요: 그대로 → 곧게 세워서.
-        // 작은 사진(카톡으로 줄어든 사진)은 2배(긴 변 2600px까지)·3배(2000px까지)로 키워서도 읽어요.
+        // 큰 사진(폰으로 찍은 12MP 등)은 이미 픽셀이 충분해서 키우지 않아요: 그대로 → 기울었으면 곧게 세워서.
+        // 작은 사진(카톡으로 줄어든 사진, 긴 변 2600px까지)은 2배로 키워서도 읽어요.
         val maxUp = if (long > 2600) 1 else photoScales(long, long).max().toInt().coerceAtLeast(1)
         val hard = try {
             readHard(file, sample, w, maxUp)
@@ -145,7 +145,9 @@ object PhotoDecoder {
         val upW = if (rotation % 180 == 0) w else h
         val upH = if (rotation % 180 == 0) h else w
         val reads = dedup(hard.reads + half).map { it.copy(box = upright(it.box, rotation, w, h)) }
-        val steps = if (half.isEmpty() && long <= 2600) hard.passes else hard.passes + "절반"
+        // 시험용 표시: 실제로 한 읽기들과, 잰 기울기(돌리지 않았어도 얼마로 재졌는지)
+        val tilt = if (kotlin.math.abs(hard.measured) >= 0.3f) listOf("기울기 ${"%.1f".format(hard.measured)}°") else emptyList()
+        val steps = (if (long <= 2600) hard.passes else hard.passes + "절반") + tilt
         return PhotoResult(upW, upH, reads, SystemClock.elapsedRealtime() - started, listOf(hard.reads.size, half.size), steps, hard.skew)
     }
 }

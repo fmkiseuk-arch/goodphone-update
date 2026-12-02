@@ -71,7 +71,7 @@ import kotlin.math.max
  * 찍는 화면(0.0.11에서 다시 짰어요: 사장님이 정한 방식 + 유명 바코드 앱의 뷰파인더).
  * - 카메라는 화면 위쪽에 영상 전체로 보이고, 가운데 **가이드 네모**에 라벨을 맞춰요. 아래에는 **작은 칸**(방금 읽은 번호, 몇 대, 버튼).
  * - 읽기: ① 영상 전체를 빠르게 읽고(갤럭시·네모 바코드는 여기서 읽혀요) ② 번호가 안 나오면 가이드 네모 안을
- *   곧게 세우고 2배로 키워서 읽어요([readLabel]). 아이폰 일련번호 바코드는 3~4도만 기울어도 ①에서 안 읽혀요.
+ *   2배로 키워서(기울었으면 곧게 세우면서) 읽어요([readLabel]). 아이폰 일련번호 바코드는 3~4도만 기울어도 ①에서 안 읽혀요.
  * - 새 폰을 넣으면 '삑' + 1초 쉬어요(맞는지 볼 시간). 틀리면 [고치기]·[지우기], 안 읽히면 [직접 넣기]·[사진으로 읽기].
  * - 확대는 [1×][2×][3×] 버튼(처음 2배)과 두 손가락. 어두우면 [손전등]. 안 읽히면 [화면 저장]으로 그 순간 영상을 사진첩에 남겨요.
  * - [완료]·뒤로 가기: 목록과 읽은 바코드를 모두 돌려줘요(잃지 않게).
@@ -497,7 +497,7 @@ class LiveScanActivity : AppCompatActivity() {
             var sawNumber = hasPhoneNumber(found)
             val fastMs = SystemClock.elapsedRealtime() - t0
 
-            // ② 번호가 없으면 가이드 네모 안을 곧게 세우고 키워서
+            // ② 번호가 없으면 가이드 네모 안을 2배로 키워서(기울었으면 곧게 세우면서)
             val guide = guideView
             val vw = viewWidth
             // 새 폰을 넣고 1초 쉬는 동안에도 읽기는 계속해요(음영이 꺼지지 않게). 창이 떠 있거나 사진을 찍는 동안만 쉬어요.
@@ -521,10 +521,11 @@ class LiveScanActivity : AppCompatActivity() {
                             found = found + extra
                             sawNumber = hasPhoneNumber(found)
                             val hardMs = SystemClock.elapsedRealtime() - t0 - fastMs
-                            val tilt = if (abs(r.skew) >= 0.3f) " ${"%.1f".format(r.skew)}°" else ""
+                            val tilt = if (abs(r.measured) >= 0.3f) " 기울기 ${"%.1f".format(r.measured)}°" else ""
                             lastHard = " · 세워 읽기 ${hardMs}ms(${r.passes.joinToString("·")}$tilt·${engine.mode})"
-                            // 무거운 읽기가 영상 읽기를 다 차지하지 않게, 걸린 시간만큼은 쉬어요
-                            hardNextAt = SystemClock.elapsedRealtime() + max(150L, hardMs)
+                            // 무거운 읽기가 영상 읽기를 다 차지하지 않게, 걸린 시간만큼은 쉬어요.
+                            // 번호를 읽었으면 쉬지 않아요: 그 라벨이 보이는 동안 계속 읽어야 음영과 "이미 목록에 있어요"가 깜빡이지 않아요.
+                            hardNextAt = if (sawNumber) 0L else SystemClock.elapsedRealtime() + max(150L, hardMs)
                         }
                     }
                 } catch (e: Throwable) {

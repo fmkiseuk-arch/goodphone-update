@@ -34,9 +34,9 @@ class ScanPipelineTest {
 
     @Test fun photo_mode_runs_every_pass_and_merges() {
         val names = mutableListOf<String>()
-        val r = readLabel(pic(), maxUp = 3, all = true) { l -> names += "${l.w}"; if (l.w == 600) listOf(serial) else emptyList() }
-        assertEquals(listOf("200", "400", "600"), names)
-        assertEquals(listOf("그대로", "2배", "3배"), r.passes)
+        val r = readLabel(pic(), maxUp = 3, all = true) { l -> names += "${l.w}"; if (l.w == 400) listOf(serial) else emptyList() }
+        assertEquals(listOf("200", "400"), names) // 3배는 하지 않아요(시간만 쓰고 더 읽히는 게 거의 없었어요)
+        assertEquals(listOf("그대로", "2배"), r.passes)
         assertEquals(1, r.reads.size)
     }
 
@@ -91,18 +91,76 @@ class ScanPipelineTest {
         assertEquals(true, bars.contrast() > 60f)
     }
 
-    // 사진: 조금만 기운 그림(4도 안쪽)은 돌리면서 생기는 흐림이 손해일 수 있어서, 돌리지 않은 원본을 키운 것도 읽어요.
-    @Test fun photo_mode_also_enlarges_the_untilted_original_when_the_tilt_is_small() {
-        fun stripes(deg: Double) = Luma(240, 160, ByteArray(240 * 160) { i ->
-            val x = i % 240; val y = i / 240
-            (128 + 100 * Math.sin(2 * Math.PI * (x * Math.cos(Math.toRadians(deg)) + y * Math.sin(Math.toRadians(deg))) / 16.0)).toInt().toByte()
-        })
-        val small = readLabel(stripes(2.0), maxUp = 2, all = true) { emptyList() }
-        assertEquals(listOf("그대로", "곧게", "2배", "원본 2배"), small.passes)
-        val large = readLabel(stripes(12.0), maxUp = 2, all = true) { emptyList() }
-        assertEquals(listOf("그대로", "곧게", "2배"), large.passes)
-        // 찍는 화면(빨라야 해요)은 하지 않아요
-        assertEquals(listOf("그대로", "곧게", "2배"), readLabel(stripes(2.0), maxUp = 2, all = false) { emptyList() }.passes)
+    private fun stripes(deg: Double) = Luma(240, 160, ByteArray(240 * 160) { i ->
+        val x = i % 240; val y = i / 240
+        (128 + 100 * Math.sin(2 * Math.PI * (x * Math.cos(Math.toRadians(deg)) + y * Math.sin(Math.toRadians(deg))) / 16.0)).toInt().toByte()
+    })
+
+    // 읽는 순서(검토에서 실제 라벨 그림으로 잰 결과를 따라요):
+    // - 거의 곧으면(잰 기울기 2도 안쪽) 돌리지 않고 2배로만. 재는 값이 ±1~2도 흔들려서 돌리면 흐려지기만 해요.
+    // - 기울었으면 '돌리기 + 2배'를 한 번에(두 번 흐려지지 않게).
+    // - 찍는 화면은 빨라야 해서 둘 중 하나만, 사진은 헷갈리는 범위(4도 안쪽)에서 둘 다 해요.
+    @Test fun live_mode_picks_one_enlarged_pass_by_the_measured_tilt() {
+        assertEquals(listOf("그대로", "2배"), readLabel(stripes(1.0), maxUp = 2, all = false) { emptyList() }.passes)
+        assertEquals(listOf("그대로", "곧게 2배"), readLabel(stripes(3.0), maxUp = 2, all = false) { emptyList() }.passes)
+        assertEquals(listOf("그대로", "곧게 2배"), readLabel(stripes(12.0), maxUp = 2, all = false) { emptyList() }.passes)
+    }
+
+    @Test fun photo_mode_tries_both_when_the_tilt_is_small() {
+        assertEquals(listOf("그대로", "2배", "곧게 2배"), readLabel(stripes(1.0), maxUp = 2, all = true) { emptyList() }.passes)
+        assertEquals(listOf("그대로", "곧게 2배", "2배"), readLabel(stripes(3.0), maxUp = 2, all = true) { emptyList() }.passes)
+        assertEquals(listOf("그대로", "곧게 2배"), readLabel(stripes(12.0), maxUp = 2, all = true) { emptyList() }.passes)
+        // 기울기가 전혀 없으면(밋밋한 그림) 세울 것도 없어요
+        assertEquals(listOf("그대로", "2배"), readLabel(pic(), maxUp = 2, all = true) { emptyList() }.passes)
+    }
+
+    @Test fun big_photos_are_only_straightened_not_enlarged() {
+        // 큰 사진(maxUp = 1): 픽셀이 충분해서 키우지 않아요. 기울었으면 세워서 한 번 더.
+        assertEquals(listOf("그대로", "곧게"), readLabel(stripes(12.0), maxUp = 1, all = true) { emptyList() }.passes)
+        assertEquals(listOf("그대로"), readLabel(stripes(1.0), maxUp = 1, all = true) { emptyList() }.passes)
+    }
+
+    @Test fun the_angle_used_and_the_angle_measured_are_reported() {
+        val straight = readLabel(stripes(1.0), maxUp = 2, all = false) { emptyList() }
+        assertEquals(0f, straight.skew, 0f) // 돌리지 않았어요
+        assertEquals(1f, straight.measured, 0.6f) // 잰 값은 시험용으로 남겨요
+        val tilted = readLabel(stripes(12.0), maxUp = 2, all = false) { emptyList() }
+        assertEquals(12f, tilted.skew, 0.8f)
+    }
+
+    // 세우고 2배로 키운 그림에서 읽은 자리를 원래 그림 좌표로 되돌려요(2로 나눈 뒤 돌리기를 되돌려요. 순서가 바뀌면 틀려요).
+    @Test fun positions_from_the_straightened_enlarged_pass_go_back_to_the_source() {
+        val src = stripes(12.0) // 240 × 160
+        val r = readLabel(src, maxUp = 2, all = false) { l ->
+            // 가짜 엔진: 키운 그림에서만, 그림 가운데에서 오른쪽으로 40픽셀 간 곳의 작은 바코드를 읽어요
+            if (l.w > 400) listOf(RawRead("X", "CODE_128", Box(l.w / 2f + 36f, l.h / 2f - 4f, l.w / 2f + 44f, l.h / 2f + 4f))) else emptyList()
+        }
+        val got = r.reads.single().box
+        // 돌린 그림에서 가운데 + 20픽셀 → 원래 그림에서는 가운데(119.5, 79.5)에서 그 각도만큼 돌아간 곳(오른쪽 아래)
+        val rad = Math.toRadians(r.skew.toDouble())
+        val ex = 119.5 + 20.5 * Math.cos(rad) - 0.5 * Math.sin(rad)
+        val ey = 79.5 + 20.5 * Math.sin(rad) + 0.5 * Math.cos(rad)
+        assertEquals(ex.toFloat(), (got.l + got.r) / 2f, 1f)
+        assertEquals(ey.toFloat(), (got.t + got.b) / 2f, 1f)
+        assertEquals(true, ey > 82.0) // 12도쯤이면 4픽셀쯤 아래
+        assertEquals(true, got.r - got.l in 4f..7f) // 8픽셀짜리가 절반(4)보다 조금 크게(기운 네모를 감싸서)
+    }
+
+    // 박스 여러 개가 찍힌 사진: 같은 모델이면 상품 바코드 값이 같아요. 자리가 다르면 따로 남겨요(폰마다 붙여 보여 주려고).
+    @Test fun the_same_value_at_two_places_is_kept_twice() {
+        val ean = "8806097835707"
+        val r = readLabel(pic(), maxUp = 2, all = true) { l ->
+            if (l.w == 200) listOf(RawRead(ean, "EAN_13", Box(10f, 10f, 60f, 30f)), RawRead(ean, "EAN_13", Box(120f, 60f, 170f, 80f)))
+            else listOf(RawRead(ean, "EAN_13", Box(22f, 22f, 118f, 58f))) // 2배 그림에서 첫 번째 것과 같은 자리(조금 어긋남)
+        }
+        assertEquals(2, r.reads.size)
+        assertEquals(listOf(Box(10f, 10f, 60f, 30f), Box(120f, 60f, 170f, 80f)), r.reads.map { it.box })
+    }
+
+    @Test fun guide_maps_to_the_frame_when_the_phone_is_turned_the_other_way() {
+        // 270도 돌려야 바로 서는 영상: 바로 선 영상 (72,400)~(1368,1120) → 센서 좌표 x = 1920 − y, y = x
+        val crop = guideToSensor(Box(54f, 300f, 1026f, 840f), viewW = 1080f, sensorW = 1920, sensorH = 1440, rotation = 270)
+        assertEquals(Box(800f, 72f, 1520f, 1368f), crop)
     }
 
     // 미리보기는 보통 폭을 화면에 맞추지만, 화면이 낮으면(폴드 안쪽 화면, 화면 나누기) 높이를 맞춰서 화면보다 좁게 보여요.
