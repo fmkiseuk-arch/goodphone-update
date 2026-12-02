@@ -1,7 +1,8 @@
 // 굳폰 재고(시험) 화면. 서버 없이 폰 안에서만 돌아요.
+// 찍는 화면(카메라 + 아래 작은 칸)은 코틀린(boxscan 플러그인)이고, 여기는 첫 화면과 결과 화면이에요.
 const { invoke } = window.__TAURI__.core;
 
-const APP_VERSION = '0.0.4';
+const APP_VERSION = '0.0.5';
 const $ = (id) => document.getElementById(id);
 
 // 지금 보고 있는 결과(보고서로 보낼 것)
@@ -33,59 +34,58 @@ function deviceLine(device) {
   return `이 폰: ${device.model} · 안드로이드 SDK ${device.sdk}`;
 }
 
-async function runScan(mode) {
+async function start() {
   showError('');
-  const expectedRaw = $('expected').value.trim();
-  const expected = mode === 'photo' && expectedRaw ? Number(expectedRaw) : null;
+  const btn = $('btn-live');
+  btn.disabled = true; // 두 번 눌러서 찍는 화면이 두 번 열리지 않게
   try {
-    const scan = await invoke(mode === 'photo' ? 'plugin:boxscan|scan_photo' : 'plugin:boxscan|scan_live');
+    const scan = await invoke('plugin:boxscan|scan_live');
     $('device').textContent = deviceLine(scan.device);
-    // 한 장 찍기를 취소하면 사진이 없어요.
-    if (mode === 'photo' && !scan.photo_path) return;
-    // 한 장 찍기는 위치로, 훑기는 읽은 순서로 박스를 나눠요.
-    const analysis = await invoke(mode === 'photo' ? 'analyze' : 'analyze_live', { reads: scan.reads });
-    current = { mode, scan, analysis, expected };
+    // 공용 규칙(러스트)으로도 한 번 더 읽어서, 폰마다 IMEI를 붙이고 놓친 번호가 없는지 봐요.
+    const analysis = await invoke('analyze_live', { reads: scan.reads });
+    current = { scan, analysis };
     showResult();
   } catch (e) {
     showError(String(e));
+  } finally {
+    btn.disabled = false;
   }
 }
 
-function brandName(brand) {
-  return { Apple: '아이폰', Samsung: '갤럭시', Unknown: '모름' }[brand] || brand;
-}
+const SOURCE_TAG = { 자동: '자동으로 읽음', 사진: '한꺼번에(사진)', 직접: '직접 넣음', 고침: '고침' };
 
-function unitCard(u, index, grey) {
+function phoneCard(p, i, unit) {
   const rows = [];
-  if (u.imeis.length) rows.push(`<div><span class="k">IMEI</span> ${u.imeis.map(esc).join('<br>')}</div>`);
-  if (u.serial) rows.push(`<div><span class="k">일련번호</span> ${esc(u.serial)}</div>`);
-  if (u.model) rows.push(`<div><span class="k">모델</span> ${esc(u.model)}</div>`);
-  if (u.ean) rows.push(`<div><span class="k">상품 바코드</span> ${esc(u.ean)}</div>`);
-  const problems = u.problems.map((p) => `<div class="error">${esc(p)}</div>`).join('');
-  // 이 라벨에서 읽은 바코드 원문을 모두 보여 줘요(시험 단계: 화면 캡처만으로 바코드 안의 값을 알 수 있게).
-  const raws = (u.raws || []).length
-    ? `<div class="raws"><span class="k">읽은 바코드 ${u.raws.length}개</span>${u.raws.map((r) => `<div>${esc(r)}</div>`).join('')}</div>`
-    : '';
-  const title = grey ? '폰클 번호를 못 찾은 바코드' : `${index + 1}. ${brandName(u.brand)} · 폰클 번호`;
-  const rep = grey ? '' : `<div class="rep">${esc(u.rep_no || '')}</div>`;
-  return `<article class="card${grey ? ' grey' : ''}"><div class="title">${title}</div>${rep}${rows.join('')}${problems}${raws}</article>`;
+  if (unit && unit.imeis.length) rows.push(`<div><span class="k">IMEI</span> ${unit.imeis.map(esc).join('<br>')}</div>`);
+  if (unit && unit.ean) rows.push(`<div><span class="k">상품 바코드</span> ${esc(unit.ean)}</div>`);
+  if (p.raw) rows.push(`<div><span class="k">읽은 바코드</span> ${esc(p.raw)}</div>`);
+  if (p.original) rows.push(`<div><span class="k">원래 읽힌 번호</span> ${esc(p.original)}</div>`);
+  const problems = (unit ? unit.problems : []).map((x) => `<div class="error">${esc(x)}</div>`).join('');
+  return `<article class="card"><div class="title">${i + 1}. ${esc(p.brand)} · ${esc(SOURCE_TAG[p.source] || p.source)}</div>`
+    + `<div class="rep">${esc(p.number)}</div>${rows.join('')}${problems}</article>`;
 }
 
 function showResult() {
-  const { mode, scan, analysis, expected } = current;
-  const n = analysis.units.length;
-  $('sum-count').textContent = expected ? `${n}대 읽음 / 기대 ${expected}대` : `${n}대 읽음`;
-  if (mode === 'photo') {
-    const passes = (scan.passes || []).length ? ` · 단계별 ${scan.passes.join('/')}` : '';
-    $('sum-time').textContent = `읽는 데 ${seconds(scan.decode_ms)} · 사진 ${scan.width}×${scan.height}${passes}`;
-  } else {
-    const per = n ? ` · 한 대에 ${seconds(scan.duration_ms / n)}` : '';
-    $('sum-time').textContent = `훑은 시간 ${seconds(scan.duration_ms)}${per}`;
-  }
-  $('units').innerHTML = n
-    ? analysis.units.map((u, i) => unitCard(u, i, false)).join('')
-    : '<p class="muted">폰클 번호를 못 찾았어요. 라벨에 조금 더 가까이 대 보세요.</p>';
-  $('not-phone').innerHTML = analysis.not_phone.map((u, i) => unitCard(u, i, true)).join('');
+  const { scan, analysis } = current;
+  const phones = scan.phones || [];
+  const count = (b) => phones.filter((p) => p.brand === b).length;
+  $('sum-count').textContent = `${phones.length}대 · 아이폰 ${count('아이폰')} · 갤럭시 ${count('갤럭시')}`;
+  $('sum-time').textContent = `찍은 시간 ${seconds(scan.duration_ms)}${phones.length ? ` · 한 대에 ${seconds(scan.duration_ms / phones.length)}` : ''}`;
+
+  const byNumber = new Map(analysis.units.map((u) => [u.rep_no, u]));
+  $('units').innerHTML = phones.length
+    ? phones.map((p, i) => phoneCard(p, i, byNumber.get(p.number) || byNumber.get(p.original))).join('')
+    : '<p class="muted">목록이 비어 있어요.</p>';
+
+  // 공용 규칙이 찾았는데 목록에 없는 번호(지웠거나, 찍는 화면이 놓친 것) — 시험 단계 확인용
+  const listed = new Set(phones.flatMap((p) => [p.number, p.original].filter(Boolean)));
+  const missing = analysis.units.filter((u) => !listed.has(u.rep_no));
+  const raws = (scan.reads || []).map((r) => r.raw);
+  $('not-phone').innerHTML = (missing.length
+    ? `<article class="card grey"><div class="title">목록에 없는 번호 ${missing.length}개 (지웠거나 놓친 것)</div>${missing.map((u) => `<div>${esc(u.rep_no)}</div>`).join('')}</article>`
+    : '')
+    + `<details class="raw-all"><summary>읽은 바코드 원문 ${raws.length}개</summary>${raws.map((r) => `<div>${esc(r)}</div>`).join('')}</details>`;
+
   $('note').value = '';
   $('note-box').hidden = true;
   $('share-msg').textContent = '';
@@ -95,15 +95,14 @@ function showResult() {
 }
 
 function buildReport() {
-  const { mode, scan, analysis, expected } = current;
+  const { scan, analysis } = current;
   return {
     app: APP_VERSION,
-    mode,
+    mode: 'live',
     device: scan.device,
-    decode_ms: mode === 'photo' ? scan.decode_ms : null,
-    duration_ms: mode === 'live' ? scan.duration_ms : null,
-    photo: mode === 'photo' ? { w: scan.width, h: scan.height, path: scan.photo_path, passes: scan.passes } : null,
-    expected,
+    duration_ms: scan.duration_ms,
+    phones: scan.phones || [],
+    photos: scan.photos || [],
     reads: scan.reads,
     analysis,
     note: $('note').value.trim(),
@@ -116,11 +115,10 @@ async function share() {
   try {
     msg.textContent = '보고서를 만드는 중…';
     const path = await invoke('save_report', { dir: current.scan.scans_dir, report: buildReport() });
-    const paths = [path];
-    if (current.mode === 'photo' && current.scan.photo_path) paths.push(current.scan.photo_path);
+    const paths = [path, ...(current.scan.photos || [])];
     const model = current.scan.device?.model || '폰';
     await invoke('plugin:boxscan|share', {
-      text: `굳폰 재고 시험 결과 · ${model} · ${current.analysis.units.length}대`,
+      text: `굳폰 재고 시험 결과 · ${model} · ${(current.scan.phones || []).length}대`,
       paths,
     });
     msg.textContent = '보낼 곳을 골라 주세요(카톡 → 나와의 채팅).';
@@ -129,8 +127,7 @@ async function share() {
   }
 }
 
-$('btn-photo').addEventListener('click', () => runScan('photo'));
-$('btn-live').addEventListener('click', () => runScan('live'));
+$('btn-live').addEventListener('click', start);
 $('btn-again').addEventListener('click', showHome);
 $('btn-note').addEventListener('click', () => {
   $('note-box').hidden = false;

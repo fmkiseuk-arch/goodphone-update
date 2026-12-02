@@ -78,14 +78,6 @@ fun upright(box: Box, rotation: Int, w: Int, h: Int): Box {
     return Box(minOf(x1, x2), minOf(y1, y2), maxOf(x1, x2), maxOf(y1, y2))
 }
 
-/** 훑기: 바코드 가운데가 화면 가운데 [fraction] 네모 안에 있는지. */
-fun inCenter(box: Box, w: Int, h: Int, fraction: Float = 0.6f): Boolean {
-    val cx = (box.l + box.r) / 2
-    val cy = (box.t + box.b) / 2
-    val mx = w * (1 - fraction) / 2
-    val my = h * (1 - fraction) / 2
-    return cx in mx..(w - mx) && cy in my..(h - my)
-}
 
 /**
  * 폰을 든 방향(OrientationEventListener의 각도)을 카메라 회전 값(Surface.ROTATION_0..270 = 0..3)으로 바꿔요.
@@ -97,4 +89,34 @@ fun rotationFor(degrees: Int): Int? = when {
     degrees % 360 in 135 until 225 -> 2
     degrees % 360 in 225 until 315 -> 1
     else -> 0
+}
+
+private fun isUpperAlnum(c: Char) = c in 'A'..'Z' || c in '0'..'9'
+private fun allDigits(s: String) = s.isNotEmpty() && s.all { it in '0'..'9' }
+private fun mixed(s: String) = s.any { it in 'A'..'Z' } && s.any { it in '0'..'9' }
+
+/**
+ * 바코드 하나가 폰클 번호면 (브랜드, 번호). 아니면 null.
+ * 러스트 `goodphone-core`의 `number_of`와 같은 규칙이에요. 훑기 화면에 "폰 N대"를 바로 보여 주고
+ * 새 폰일 때만 '삑' 하려고 둬요. 최종 판정(보고서·화면 카드)은 러스트가 해요.
+ */
+fun phoneNumberOf(raw: String, format: String): Pair<String, String>? {
+    val v = raw.trim().uppercase()
+    when (format) {
+        // 갤럭시 데이터매트릭스: 영어 3자 + 7자리 + 1자
+        "DATA_MATRIX" -> return if (v.length == 11 && v.substring(0, 3).all { it in 'A'..'Z' } &&
+            allDigits(v.substring(3, 10)) && isUpperAlnum(v[10])
+        ) Pair("갤럭시", v.substring(3, 10)) else null
+        "QR_CODE", "AZTEC", "PDF417" -> return null
+    }
+    if (v.isEmpty() || !v.all(::isUpperAlnum)) return null
+    // 아이폰: "S" + 10자리
+    if (v.length == 11 && v[0] == 'S' && mixed(v.substring(1))) return Pair("아이폰", v.substring(1))
+    // 갤럭시 줄 바코드: 영어로 시작 … + 7자리 + 끝 1자
+    if (v.length in 12..20 && v[0] in 'A'..'Z' && allDigits(v.substring(v.length - 8, v.length - 1))) {
+        return Pair("갤럭시", v.substring(v.length - 8, v.length - 1))
+    }
+    // 옛 아이폰: "S" + 12자리
+    if (v.length == 13 && v[0] == 'S' && mixed(v.substring(1))) return Pair("아이폰", v.substring(1))
+    return null
 }

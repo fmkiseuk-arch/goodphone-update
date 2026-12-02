@@ -28,12 +28,6 @@ class ScanMathTest {
         assertEquals(Box(100f, 100f, 400f, 300f), upright(Box(100f, 100f, 400f, 300f), 0, 4000, 3000))
     }
 
-    @Test fun in_center_uses_middle_sixty_percent() {
-        assertTrue(inCenter(Box(450f, 450f, 550f, 550f), 1000, 1000))
-        assertTrue(!inCenter(Box(0f, 0f, 100f, 100f), 1000, 1000))
-        assertTrue(!inCenter(Box(850f, 450f, 950f, 550f), 1000, 1000))
-    }
-
     @Test fun dedup_keeps_far_apart_duplicates() {
         // 같은 모델 박스 두 개의 모델 코드: 값은 같아도 자리가 멀면 둘 다 남아요.
         val out = dedup(listOf(RawRead("SM-S948N", "CODE_128", Box(0f, 0f, 100f, 20f)), RawRead("SM-S948N", "CODE_128", Box(500f, 0f, 600f, 20f))))
@@ -63,5 +57,29 @@ class ScanMathTest {
         assertEquals(1, rotationFor(270))     // 왼쪽으로 눕힘 → ROTATION_90
         assertEquals(0, rotationFor(350))
         assertEquals(null, rotationFor(-1))   // 평평하게 놓음(알 수 없음)
+    }
+
+    // 러스트 number_of와 같은 경우들(훑기 화면의 "폰 N대" 표시용, 최종 판정은 러스트)
+    @Test fun phone_number_from_each_barcode_type() {
+        assertEquals(Pair("아이폰", "QW3RT5YU8P"), phoneNumberOf("SQW3RT5YU8P", "CODE_128"))
+        assertEquals(Pair("갤럭시", "1234567"), phoneNumberOf("SMA175AA12345673", "CODE_128"))
+        assertEquals(Pair("갤럭시", "1112223"), phoneNumberOf("CSB7M1112223P", "CODE_128"))
+        assertEquals(Pair("갤럭시", "4445556"), phoneNumberOf("CT0WM4445556W", "CODE_128"))
+        assertEquals(Pair("갤럭시", "1112223"), phoneNumberOf("AVS1112223E", "DATA_MATRIX"))
+    }
+
+    @Test fun other_barcodes_are_not_phone_numbers() {
+        assertEquals(null, phoneNumberOf("352593000000016", "CODE_128"))
+        assertEquals(null, phoneNumberOf("8806097679431", "EAN_13"))
+        assertEquals(null, phoneNumberOf("89049032000000000000000000000017", "CODE_128"))
+        assertEquals(null, phoneNumberOf("SM-A175NZAAKOC", "CODE_128"))
+        assertEquals(null, phoneNumberOf("89033023520000000000000000000022", "QR_CODE"))
+        assertEquals(null, phoneNumberOf("SQW3RT5YU8P", "DATA_MATRIX"))
+    }
+
+    @Test fun stable_filter_need_one_reports_first_sighting() {
+        val f = StableFilter(need = 1)
+        assertEquals(listOf("A"), f.feed(listOf("A")))
+        assertEquals(emptyList<String>(), f.feed(listOf("A")))
     }
 }

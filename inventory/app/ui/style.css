@@ -79,3 +79,6 @@ details { margin-top: 6px; font-size: 14px; color: var(--muted); }
 
 .actions { display: grid; grid-template-columns: 1fr 1.4fr 1fr; gap: 8px; margin-top: 12px; }
 .actions button { white-space: nowrap; padding-left: 6px; padding-right: 6px; }
+ul.hint { padding-left: 20px; margin: 12px 0 18px; }
+ul.hint li { margin-bottom: 6px; }
+details.raw-all { margin: 8px 0 4px; font-size: 13px; color: var(--muted); font-family: ui-monospace, monospace; word-break: break-all; }

@@ -89,8 +89,9 @@ pub fn number_of(read: &Read) -> Option<(Brand, String)> {
     if b.len() == 11 && b[0] == b'S' && apple(&v[1..]) {
         return Some((Brand::Apple, v[1..].to_string()));
     }
-    // 갤럭시 국내 라벨 줄 바코드: 영어로 시작 … + 7자리 + 1자리 (A17 "SMA175AA"+7+"3", S947N "CT85M"+7+"6")
-    if (12..=20).contains(&b.len()) && b[0].is_ascii_uppercase() && digits(&b[b.len() - 8..]) {
+    // 갤럭시 국내 라벨 줄 바코드: 영어로 시작 … + 7자리 + 끝 1자(숫자 또는 영어)
+    // (A17 "SMA175AA"+7+"3", S947N "CT85M"+7+"6", S938N "CSB7M"+7+"P", A175N "CT0WM"+7+"W")
+    if (12..=20).contains(&b.len()) && b[0].is_ascii_uppercase() && digits(&b[b.len() - 8..b.len() - 1]) {
         return Some((Brand::Samsung, v[v.len() - 8..v.len() - 1].to_string()));
     }
     // 옛 아이폰 일련번호: "S" + 12자리

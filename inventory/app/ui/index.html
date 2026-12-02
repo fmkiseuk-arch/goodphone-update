@@ -9,18 +9,14 @@
 <body>
   <main id="home">
     <h1>굳폰 재고 <small>시험</small></h1>
-    <p class="lead">박스 라벨 바코드가 얼마나 잘 읽히는지 시험해요.</p>
+    <p class="lead">박스 라벨에 카메라를 비추면 폰클 번호를 자동으로 읽어요.</p>
 
-    <label class="field">
-      몇 대를 찍나요? <span class="muted">(한 장 찍기, 안 적어도 돼요)</span>
-      <input id="expected" type="number" inputmode="numeric" min="1" max="500" placeholder="예: 10">
-    </label>
-
-    <button id="btn-photo" class="big primary">한 장 찍기</button>
-    <p class="hint">라벨이 보이게 박스를 모아 놓고 한 번에 찍어요.</p>
-
-    <button id="btn-live" class="big">훑기</button>
-    <p class="hint">버튼 없이 라벨에 하나씩 비추면 '삑' 하고 읽어요.</p>
+    <button id="btn-live" class="big primary">찍기 시작</button>
+    <ul class="hint">
+      <li>읽을 때마다 '삑' 하고, 아래 칸에 <b>방금 읽은 번호</b>와 <b>몇 대</b>가 나와요.</li>
+      <li>맞으면 다음 박스를 비추고, 틀리면 [고치기]·[지우기], 안 읽히면 [+ 직접 넣기].</li>
+      <li>박스가 쌓여 있으면 [한꺼번에]로 사진 한 장에서 모두 찾아요.</li>
+    </ul>
 
     <p id="error" class="error" hidden></p>
     <p id="device" class="muted small"></p>

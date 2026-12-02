@@ -2,11 +2,8 @@ package kr.goodphone.boxscan
 
 import android.annotation.SuppressLint
 import android.content.Intent
-import android.graphics.Bitmap
-import android.graphics.BitmapFactory
 import android.graphics.Color
 import android.os.Bundle
-import android.os.SystemClock
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.OrientationEventListener
@@ -29,11 +26,9 @@ import androidx.camera.core.resolutionselector.ResolutionStrategy
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
 import androidx.core.content.ContextCompat
-import androidx.exifinterface.media.ExifInterface
 import org.json.JSONObject
 import java.io.File
 import java.util.concurrent.Executors
-import kotlin.math.max
 
 /**
  * 한 장 찍기: 가장 높은 화질로 한 장 찍고, 사진 안의 바코드를 바코드 엔진(zxing-cpp)으로 모두 찾아요.
@@ -138,55 +133,16 @@ class PhotoScanActivity : AppCompatActivity() {
     }
 
     /** 줄인 크기로 읽은 좌표를 원래 사진 좌표로 되돌려요. */
-    private fun unscale(box: Box, scale: Float): Box = Box(box.l / scale, box.t / scale, box.r / scale, box.b / scale)
-
-    /** 사진을 [sample]만큼 줄여서 열어요. 메모리가 모자라면 더 줄여서 다시 열어요(오래된 폰). */
-    private fun openBitmap(file: File, sample: Int): Bitmap {
-        var s = sample
-        while (true) {
-            try {
-                return BitmapFactory.decodeFile(file.absolutePath, BitmapFactory.Options().apply { inSampleSize = s })
-                    ?: throw IllegalStateException("사진 파일을 열지 못했어요")
-            } catch (e: OutOfMemoryError) {
-                if (s >= 8) throw e
-                s *= 2
-            }
-        }
-    }
-
-    /**
-     * 사진 전체를 원래 화질에 가깝게(긴 변 4096px 안쪽) 열어서 바코드 엔진(zxing-cpp)으로 한 번에 모두 찾아요.
-     * 엔진이 돌아간 라벨·검은 바탕 라벨·작은 바코드까지 스스로 찾아서, 예전처럼 조각으로 나누지 않아요.
-     */
     private fun decode(file: File): JSONObject {
-        val started = SystemClock.elapsedRealtime()
-        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        BitmapFactory.decodeFile(file.absolutePath, bounds)
-        val w = bounds.outWidth
-        val h = bounds.outHeight
-        val rotation = ExifInterface(file.absolutePath).rotationDegrees
-
-        var sample = 1
-        while (max(w, h) / sample > 4096) sample *= 2
-        val bmp = openBitmap(file, sample)
-        val scale = bmp.width.toFloat() / w
-        val found = try {
-            ScanJson.reader(harder = true).read(bmp).mapNotNull { r -> ScanJson.toRead(r)?.let { it.copy(box = unscale(it.box, scale)) } }
-        } finally {
-            bmp.recycle()
-        }
-
-        val upW = if (rotation % 180 == 0) w else h
-        val upH = if (rotation % 180 == 0) h else w
-        val reads = dedup(found).map { it.copy(box = upright(it.box, rotation, w, h)) }
+        val r = PhotoDecoder.decode(file)
         return JSONObject()
-            .put("width", upW).put("height", upH)
+            .put("width", r.width).put("height", r.height)
             .put("photo_path", file.absolutePath)
             .put("scans_dir", ScanJson.scansDir(this).absolutePath)
-            .put("decode_ms", SystemClock.elapsedRealtime() - started)
+            .put("decode_ms", r.decodeMs)
             .put("device", ScanJson.device())
-            .put("reads", ScanJson.reads(reads))
-            .put("passes", org.json.JSONArray(listOf(found.size)))
+            .put("reads", ScanJson.reads(r.reads))
+            .put("passes", org.json.JSONArray(r.passes))
     }
 
     private fun done(result: JSONObject) = runOnUiThread {

@@ -25,13 +25,31 @@ pub struct PhotoScan {
   pub passes: Vec<u32>,
 }
 
-/// 훑기 결과. `bbox`는 그 프레임 기준이에요.
+/// 찍는 화면 목록의 폰 한 대(사장님이 확인·고친 최종 목록).
+/// `source`: "자동"(비춰서 읽음), "사진"(한꺼번에), "직접"(손으로 넣음), "고침"(읽은 번호를 고침)
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct Phone {
+  pub brand: String,
+  pub number: String,
+  pub source: String,
+  #[serde(default)]
+  pub original: Option<String>,
+  #[serde(default)]
+  pub raw: Option<String>,
+}
+
+/// 찍는 화면 결과. `reads`의 `bbox`는 그 프레임(또는 사진) 기준이에요.
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct LiveScan {
   pub duration_ms: u64,
   pub scans_dir: String,
   pub device: Device,
   pub reads: Vec<Read>,
+  #[serde(default)]
+  pub phones: Vec<Phone>,
+  /// [한꺼번에]로 찍은 사진 경로들
+  #[serde(default)]
+  pub photos: Vec<String>,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]

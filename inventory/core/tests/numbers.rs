@@ -176,3 +176,22 @@ fn timed(mut reads: Vec<Read>, t0: u64) -> Vec<Read> {
     let a = analyze_live(&reads);
     assert_eq!(a.units.iter().map(|u| u.rep_no.clone().unwrap()).collect::<Vec<_>>(), sevens);
 }
+
+#[test] fn samsung_linear_check_character_can_be_a_letter() {
+    // 2026-12-02 사장님 훑기(0.0.4): 줄 바코드 끝 1자가 숫자가 아니라 영어였어요("CSB7M"+7자리+"P", "CT0WM"+7자리+"W").
+    assert_eq!(number_of(&lin("CSB7M1112223P", [0.; 4])), Some((Brand::Samsung, "1112223".into())));
+    assert_eq!(number_of(&lin("CT0WM4445556W", [0.; 4])), Some((Brand::Samsung, "4445556".into())));
+    assert_eq!(number_of(&dm("AVS1112223E", [0.; 4])), Some((Brand::Samsung, "1112223".into())));
+}
+
+#[test] fn live_two_galaxies_with_letter_check_are_two_phones() {
+    // 0.0.4 훑기: 첫 박스는 데이터매트릭스로 찾았는데, 둘째 박스는 줄 바코드만 읽혀서 '번호 못 찾음'으로 빠졌어요.
+    let qr = |raw: &str| Read { raw: raw.into(), format: "QR_CODE".into(), bbox: [0.; 4], t_ms: None };
+    let first = vec![lin("CSB7M1112223P", [0.; 4]), qr("89043051200000000000000000000011"), dm("AVS1112223E", [0.; 4])];
+    let second = vec![lin("CT0WM4445556W", [0.; 4]), qr("89033023520000000000000000000022")];
+    let mut reads = timed(first, 0);
+    reads.extend(timed(second, 4000));
+    let a = analyze_live(&reads);
+    assert_eq!(a.units.iter().map(|u| u.rep_no.clone().unwrap()).collect::<Vec<_>>(), ["1112223", "4445556"]);
+    assert!(a.units.iter().all(|u| u.brand == Brand::Samsung));
+}
