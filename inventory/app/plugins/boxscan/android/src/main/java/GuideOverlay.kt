@@ -1,22 +1,25 @@
 package kr.goodphone.boxscan
 
 import android.content.Context
+import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.RectF
 import android.graphics.Typeface
+import android.os.SystemClock
 import android.view.View
 
 /**
- * 카메라 화면 위에 그리는 안내: **가이드 네모**(라벨을 여기에 맞추세요), 네모 밖을 살짝 어둡게,
- * 방금 읽은 바코드 자리(번호 바코드는 초록, 다른 바코드는 흰 선), 네모 아래 한 줄 안내.
- * 유명 바코드 앱들의 뷰파인더와 같은 역할이에요. 좌표는 모두 이 뷰(= 미리보기)의 픽셀이에요.
+ * 카메라 화면 위에 그리는 안내.
+ * - **가이드 네모**(라벨을 여기에 맞추세요)와 네모 밖을 살짝 어둡게: 유명 바코드 앱들의 뷰파인더와 같은 역할이에요.
+ * - **읽힌 바코드에 음영**(사장님 제안): 폰 번호가 읽힌 자리는 초록으로 칠하고 "✔ 번호"를 붙여요. 1초 남짓 남아 있다가 옅어져요.
+ *   여러 박스를 비출 때 어느 것이 읽혔는지 바로 보여요. 번호가 아닌 바코드는 흰 테두리만 그려요.
+ * - 네모 아래 한 줄 안내.
+ * - **찍은 사진 잠깐 보기**([freeze]): [사진으로 읽기] 뒤에 찍힌 사진을 띄우고 읽힌 박스를 칠해요.
+ * 좌표는 모두 이 뷰(= 미리보기)의 픽셀이에요.
  */
 class GuideOverlay(context: Context) : View(context) {
-    /** 읽은 바코드 하나의 자리. [number] = 폰 번호 바코드인지 */
-    class Mark(val box: Box, val number: Boolean)
-
     companion object {
         const val WHITE = Color.WHITE
         const val GREEN = 0xFF2ECC71.toInt()
@@ -35,28 +38,39 @@ class GuideOverlay(context: Context) : View(context) {
         strokeWidth = 5f * density
         strokeCap = Paint.Cap.ROUND
     }
-    private val markPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
     private val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         textSize = 16f * resources.displayMetrics.scaledDensity
         textAlign = Paint.Align.CENTER
         typeface = Typeface.DEFAULT_BOLD
         setShadowLayer(4f * density, 0f, 0f, Color.BLACK)
     }
+    private val smooth = Paint(Paint.FILTER_BITMAP_FLAG)
+    private val black = Paint().apply { color = Color.BLACK }
+    private val painter = MarkPainter(density, resources.displayMetrics.scaledDensity)
+    private val board = MarkBoard()
     private val rect = RectF()
 
     private var guide: Box? = null
-    private var marks: List<Mark> = emptyList()
     private var status: String = ""
     private var color: Int = WHITE
+
+    // 찍은 사진 잠깐 보기
+    private var frozen: Bitmap? = null
+    private var frozenReads: List<RawRead> = emptyList()
+    private var frozenPhotoW = 0
+    private var frozenRemoved: (String) -> Boolean = { false }
+
+    /** 찍은 사진을 보여 주는 중인지. */
+    val isFrozen: Boolean get() = frozen != null
 
     fun setGuide(box: Box?) {
         guide = box
         invalidate()
     }
 
-    fun setMarks(list: List<Mark>) {
-        if (list.isEmpty() && marks.isEmpty()) return
-        marks = list
+    /** 이번 프레임에서 읽힌 바코드들(화면 좌표). 안 읽힌 것은 잠깐 남아 있다가 옅어져요. */
+    fun see(seen: List<Seen>) {
+        board.frame(SystemClock.elapsedRealtime(), seen)
         invalidate()
     }
 
@@ -68,11 +82,49 @@ class GuideOverlay(context: Context) : View(context) {
         invalidate()
     }
 
+    /**
+     * 찍은 사진([bitmap], 바로 선 것)을 화면에 띄우고 읽힌 바코드([reads], 바로 선 사진 좌표, 사진 폭 [photoW])를 칠해요.
+     * [unfreeze]를 부를 때까지 보여요.
+     */
+    fun freeze(bitmap: Bitmap, reads: List<RawRead>, photoW: Int, isRemoved: (String) -> Boolean) {
+        frozen?.recycle()
+        frozen = bitmap
+        frozenReads = reads
+        frozenPhotoW = photoW
+        frozenRemoved = isRemoved
+        board.clear()
+        invalidate()
+    }
+
+    fun unfreeze() {
+        frozen?.recycle()
+        frozen = null
+        frozenReads = emptyList()
+        invalidate()
+    }
+
+    override fun onDetachedFromWindow() {
+        frozen?.recycle()
+        frozen = null
+        super.onDetachedFromWindow()
+    }
+
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
-        val g = guide ?: return
         val w = width.toFloat()
         val h = height.toFloat()
+        val photo = frozen
+        if (photo != null && !photo.isRecycled) {
+            // 찍은 사진: 폭을 화면에 맞춰 위에 붙여요(미리보기와 같은 자리). 사진 아래는 검게.
+            val ph = if (photo.width > 0) w * photo.height / photo.width else 0f
+            canvas.drawRect(0f, 0f, w, h, black)
+            rect.set(0f, 0f, w, ph)
+            canvas.drawBitmap(photo, null, rect, smooth)
+            painter.draw(canvas, photoShades(frozenReads, frozenPhotoW, w, frozenRemoved), w)
+            drawStatus(canvas, w, minOf(ph, h) - 70f * density)
+            return
+        }
+        val g = guide ?: return
         // 네모 밖을 살짝 어둡게(위, 아래, 왼쪽, 오른쪽)
         canvas.drawRect(0f, 0f, w, g.t, dim)
         canvas.drawRect(0f, g.b, w, h, dim)
@@ -89,22 +141,25 @@ class GuideOverlay(context: Context) : View(context) {
         canvas.drawLine(g.l, g.b, g.l + len, g.b, corner); canvas.drawLine(g.l, g.b, g.l, g.b - len, corner)
         canvas.drawLine(g.r, g.b, g.r - len, g.b, corner); canvas.drawLine(g.r, g.b, g.r, g.b - len, corner)
 
-        for (m in marks) {
-            markPaint.color = if (m.number) GREEN else Color.argb(200, 255, 255, 255)
-            markPaint.strokeWidth = (if (m.number) 4f else 1.5f) * density
-            rect.set(m.box.l, m.box.t, m.box.r, m.box.b)
-            canvas.drawRect(rect, markPaint)
+        // 읽힌 바코드 음영(옅어지는 동안 계속 다시 그려요)
+        val shades = board.visible(SystemClock.elapsedRealtime())
+        if (shades.isNotEmpty()) {
+            painter.draw(canvas, shades, w)
+            postInvalidateOnAnimation()
         }
+        drawStatus(canvas, w, g.b + 30f * density)
+    }
 
-        if (status.isNotEmpty()) {
-            textPaint.color = color
-            // 긴 안내는 두 줄로(가운데 빈칸에서 나눠요)
-            val lines = if (textPaint.measureText(status) > w * 0.94f) splitInTwo(status) else listOf(status)
-            var y = g.b + 30f * density
-            for (line in lines) {
-                canvas.drawText(line, w / 2f, y, textPaint)
-                y += textPaint.textSize * 1.3f
-            }
+    /** 안내 한 줄(길면 두 줄)을 [top] 아래에 가운데로 그려요. */
+    private fun drawStatus(canvas: Canvas, w: Float, top: Float) {
+        if (status.isEmpty()) return
+        textPaint.color = color
+        // 긴 안내는 두 줄로(가운데 빈칸에서 나눠요)
+        val lines = if (textPaint.measureText(status) > w * 0.94f) splitInTwo(status) else listOf(status)
+        var y = top
+        for (line in lines) {
+            canvas.drawText(line, w / 2f, y, textPaint)
+            y += textPaint.textSize * 1.3f
         }
     }
 

@@ -41,6 +41,9 @@ class PhoneList {
 
     fun count(brand: String): Int = list.count { it.brand == brand }
 
+    /** 읽혔지만 사장님이 지우거나 고친 번호인지(다시 비춰도 자동으로 안 들어가는 번호). 화면 음영을 회색으로 칠해요. */
+    fun isRemoved(number: String): Boolean = number in blocked && list.none { it.number == number }
+
     /** 읽은 번호를 넣어요. 새로 들어가면 true. */
     fun addScanned(brand: String, number: String, source: String = "자동", raw: String? = null): Boolean {
         if (number in blocked || list.any { it.number == number }) return false

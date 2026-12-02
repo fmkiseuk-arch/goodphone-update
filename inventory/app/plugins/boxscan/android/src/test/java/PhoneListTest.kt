@@ -58,4 +58,15 @@ class PhoneListTest {
         assertEquals(2, list.count("갤럭시"))
         assertEquals("4445556", list.items.last().number)
     }
+
+    // 음영 색을 정하려고: 읽혔지만 사장님이 지운 번호인지 알 수 있어야 해요(회색 "지운 번호").
+    @Test fun deleted_numbers_are_known_as_removed() {
+        val list = PhoneList()
+        list.addScanned("갤럭시", "1112223")
+        assertEquals(false, list.isRemoved("1112223"))
+        list.delete(0)
+        assertEquals(true, list.isRemoved("1112223"))
+        assertNull(list.addManual("1112223")) // 직접 넣으면 다시 들어가고, 더는 지운 번호가 아니에요
+        assertEquals(false, list.isRemoved("1112223"))
+    }
 }

@@ -82,6 +82,9 @@ class LiveScanActivity : AppCompatActivity() {
 
         /** 이보다 밋밋하면(빈 벽·책상) 무거운 읽기를 건너뛰어요. */
         private const val MIN_CONTRAST = 12f
+
+        /** [사진으로 읽기] 뒤에 찍힌 사진(읽힌 박스에 음영)을 보여 주는 시간. 화면을 누르면 바로 닫혀요. */
+        private const val FREEZE_MS = 6000L
         private const val INK = 0xFF17202E.toInt()
         private const val MUTED = 0xFF5B6577.toInt()
         private const val PRIMARY = 0xFF105ED6.toInt()
@@ -121,7 +124,7 @@ class LiveScanActivity : AppCompatActivity() {
     private var lastDiag = 0L
     private var lastHard = ""
     private var lastState = -1
-    private var hadMarks = false
+    private var hadFound = false
 
     private var pauseCount = 0
     private var beep: ToneGenerator? = null
@@ -436,6 +439,14 @@ class LiveScanActivity : AppCompatActivity() {
         // 두 번 누르고 끄는 '한 손가락 확대'는 꺼요: 초점을 맞추려고 누르다가 배율이 바뀌었어요(0.0.8~0.0.10 화면의 ×1.9, ×1.1, ×1.0).
         pinch.isQuickScaleEnabled = false
         preview.setOnTouchListener { _, e ->
+            // 찍은 사진을 보여 주는 중이면, 누르면 닫아요
+            if (guideLayer.isFrozen) {
+                if (e.action == MotionEvent.ACTION_UP) {
+                    guideLayer.removeCallbacks(endFreeze)
+                    endFreeze.run()
+                }
+                return@setOnTouchListener true
+            }
             pinch.onTouchEvent(e)
             if (e.action == MotionEvent.ACTION_UP && !pinch.isInProgress && e.pointerCount == 1) {
                 val point = preview.meteringPointFactory.createPoint(e.x, e.y)
@@ -477,8 +488,8 @@ class LiveScanActivity : AppCompatActivity() {
             // ② 번호가 없으면 가이드 네모 안을 곧게 세우고 키워서
             val guide = guideView
             val vw = viewWidth
-            val busy = paused || t0 < pauseUntil
-            if (!sawNumber && !busy && guide != null && vw > 0f && t0 >= hardNextAt) {
+            // 새 폰을 넣고 1초 쉬는 동안에도 읽기는 계속해요(음영이 꺼지지 않게). 창이 떠 있거나 사진을 찍는 동안만 쉬어요.
+            if (!sawNumber && !paused && guide != null && vw > 0f && t0 >= hardNextAt) {
                 val crop = guideToSensor(guide, vw, w, h, rot)
                 val l = floor(crop.l).toInt().coerceIn(0, w)
                 val t = floor(crop.t).toInt().coerceIn(0, h)
@@ -523,13 +534,8 @@ class LiveScanActivity : AppCompatActivity() {
                 photoWorker.execute { saveFrame(bytes, w, h, rot, manual) }
             }
 
-            // 읽은 바코드 자리를 화면 좌표로(미리보기는 폭을 맞춰 왼쪽 위에 붙어 있어요)
+            // 읽은 바코드 자리를 화면 좌표로 바꾸는 배율(미리보기는 폭을 맞춰 왼쪽 위에 붙어 있어요)
             val k = if (vw > 0f) vw / uprightW else 0f
-            val marks = if (k > 0f) {
-                found.map { GuideOverlay.Mark(Box(it.box.l * k, it.box.t * k, it.box.r * k, it.box.b * k), phoneNumberOf(it.raw, it.format) != null) }
-            } else {
-                emptyList()
-            }
             val aspect = uprightH.toFloat() / uprightW
 
             if (t0 - lastDiag > 1000) {
@@ -543,11 +549,12 @@ class LiveScanActivity : AppCompatActivity() {
                     showDiag(text)
                 }
             }
-            if (found.isNotEmpty() || state != lastState || hadMarks) {
+            // 읽은 게 있거나, 방금까지 있다가 없어졌거나, 상태가 바뀌었을 때만 화면에 알려요
+            if (found.isNotEmpty() || state != lastState || hadFound) {
                 lastState = state
-                hadMarks = marks.isNotEmpty()
+                hadFound = found.isNotEmpty()
                 val frame = found
-                runOnUiThread { onFrame(frame, marks, state) }
+                runOnUiThread { onFrame(frame, k, state) }
             }
         } catch (e: Exception) {
             // 프레임 하나를 못 읽어도 다음 프레임을 봐요.
@@ -633,10 +640,9 @@ class LiveScanActivity : AppCompatActivity() {
     }
 
     /** 화면 스레드: 읽은 바코드를 기록하고, 새 폰 번호면 목록에 넣고 '삑'. */
-    private fun onFrame(found: List<RawRead>, marks: List<GuideOverlay.Mark>, state: Int) {
+    private fun onFrame(found: List<RawRead>, k: Float, state: Int) {
         // [완료]를 누른 뒤 늦게 온 결과는 버려요(닫힌 화면에서 소리를 내다 앱이 꺼지지 않게).
         if (finished || isDestroyed) return
-        guideLayer.setMarks(marks)
         uiState = state
         // 보고서용 원문: 같은 값은 한 번만(잠깐 안 보였다가 다시 나오면 다시)
         val fresh = filter.feed(found.map { it.raw })
@@ -663,6 +669,21 @@ class LiveScanActivity : AppCompatActivity() {
                 okText = "이미 목록에 있어요 · ${it.brand} ${it.number}"
                 okUntil = now + 1200
             }
+        }
+        // 읽힌 바코드에 음영(사장님 제안): 여러 박스를 비출 때 어느 것이 읽혔는지 바로 보이게.
+        // 폰 번호는 초록 + "✔ 번호", 지운 번호는 회색, 번호가 아닌 바코드(IMEI 등)는 흰 테두리만.
+        if (k > 0f && !guideLayer.isFrozen) {
+            guideLayer.see(
+                found.map { r ->
+                    val number = phoneNumberOf(r.raw, r.format)?.second
+                    val kind = when {
+                        number == null -> MarkKind.OTHER
+                        phones.isRemoved(number) -> MarkKind.REMOVED
+                        else -> MarkKind.NUMBER
+                    }
+                    Seen(r.raw, Box(r.box.l * k, r.box.t * k, r.box.r * k, r.box.b * k), kind, number ?: "")
+                },
+            )
         }
         refreshStatus()
     }
@@ -830,13 +851,15 @@ class LiveScanActivity : AppCompatActivity() {
                         if (!finished) showMessage("사진에서 찾는 중… 잠시만요", 15_000)
                     }
                     val result = try { PhotoDecoder.decode(file) } catch (e: Throwable) { null }
-                    runOnUiThread { onSnapshot(result, file) }
+                    // 찍힌 사진을 화면에 띄울 그림(읽힌 박스를 칠해 보여 주려고)
+                    val shot = if (result != null) PhotoDecoder.preview(file, 1280) else null
+                    runOnUiThread { onSnapshot(result, file, shot) }
                 }
 
                 override fun onError(e: ImageCaptureException) {
                     runOnUiThread {
                         restoreAnalysis()
-                        onSnapshot(null, file)
+                        onSnapshot(null, file, null)
                     }
                 }
             },
@@ -857,10 +880,23 @@ class LiveScanActivity : AppCompatActivity() {
         }
     }
 
-    private fun onSnapshot(result: PhotoResult?, file: File) {
+    /** 찍은 사진 보기를 닫고 다시 읽기 시작해요. */
+    private val endFreeze = Runnable {
+        if (guideLayer.isFrozen) {
+            guideLayer.unfreeze()
+            hold(false)
+            messageUntil = 0
+            refreshStatus()
+        }
+    }
+
+    private fun onSnapshot(result: PhotoResult?, file: File, shot: Bitmap?) {
         shoot.isEnabled = true
         hold(false)
-        if (finished || isDestroyed) return
+        if (finished || isDestroyed) {
+            shot?.recycle()
+            return
+        }
         if (result == null) {
             showMessage("사진을 읽지 못했어요. 다시 찍어 주세요")
             return
@@ -877,7 +913,17 @@ class LiveScanActivity : AppCompatActivity() {
             if (phones.addScanned(brand, number, "사진", r.raw)) added += phones.items.last() else already++
         }
         // 읽은 건지 못 읽은 건지 알 수 있게: 새로 몇 대 / 이미 있는 번호 / 번호 아닌 바코드만 / 아무것도 못 읽음
-        showMessage("사진: ${outcomeText(PhotoOutcome(added, already, result.reads.size))}", 5000)
+        val text = "사진: ${outcomeText(PhotoOutcome(added, already, result.reads.size))}"
+        if (shot != null) {
+            // 찍힌 사진을 잠깐 띄우고 읽힌 박스를 칠해요(사장님 제안). 안 칠해진 박스만 다시 찍으면 돼요.
+            hold(true)
+            guideLayer.freeze(shot, result.reads, result.width) { phones.isRemoved(it) }
+            showMessage("$text · 화면을 누르면 닫혀요", FREEZE_MS)
+            guideLayer.removeCallbacks(endFreeze)
+            guideLayer.postDelayed(endFreeze, FREEZE_MS)
+        } else {
+            showMessage(text, 5000)
+        }
         if (added.isNotEmpty()) {
             signal()
             render(flash = true)

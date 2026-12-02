@@ -6,9 +6,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.res.ColorStateList
 import android.graphics.Bitmap
-import android.graphics.BitmapFactory
 import android.graphics.Color
-import android.graphics.Matrix
 import android.graphics.Typeface
 import android.net.Uri
 import android.os.Bundle
@@ -24,13 +22,12 @@ import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
-import androidx.exifinterface.media.ExifInterface
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.util.concurrent.Executors
-import kotlin.math.max
 
 /**
  * 사진 파일에서 읽기: 카톡으로 받은 라벨 사진을 [공유]로 보내거나 사진첩에서 골라서, 카메라 없이 사진 파일을 바로 읽어요.
@@ -55,6 +52,7 @@ class PhotoImportActivity : AppCompatActivity() {
     private class Loaded(val file: File, val result: PhotoResult, val thumb: Bitmap?)
 
     private val worker = Executors.newSingleThreadExecutor()
+    private val viewer = Executors.newSingleThreadExecutor() // 사진 크게 보기용(읽는 중에도 바로 뜨게)
     private val phones = PhoneList()
     private val outcomes = mutableListOf<PhotoOutcome>()
     private val photoJson = JSONArray()
@@ -92,7 +90,7 @@ class PhotoImportActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         summary = label("", 18f, INK, bold = true)
-        val how = label("카톡에서 사진을 열고 [공유] → [굳폰 재고]를 누르거나, 아래 [사진 더 고르기]로 사진첩에서 골라요. 라벨이 사진에 크게 나올수록 잘 읽혀요.", 13f, MUTED).apply {
+        val how = label("카톡에서 사진을 열고 [공유] → [굳폰 재고]를 누르거나, 아래 [사진 더 고르기]로 사진첩에서 골라요. 라벨이 사진에 크게 나올수록 잘 읽혀요. 읽은 사진을 누르면 어느 박스가 읽혔는지 초록으로 칠해서 크게 보여 줘요.", 13f, MUTED).apply {
             setPadding(0, dp(4), 0, dp(8))
         }
         listBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
@@ -185,24 +183,29 @@ class PhotoImportActivity : AppCompatActivity() {
         val named = File(file.parentFile, "${file.nameWithoutExtension}.${imageExtension(head.copyOf(got.coerceAtLeast(0)))}")
         val saved = if (file.renameTo(named)) named else file
         val result = PhotoDecoder.decode(saved)
-        return Loaded(saved, result, thumbnail(saved))
+        return Loaded(saved, result, PhotoDecoder.preview(saved, THUMB_PX))
     }
 
-    /** 목록에 보여 줄 작은 그림(바로 세워서). 못 만들면 null. */
-    private fun thumbnail(file: File): Bitmap? = try {
-        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        BitmapFactory.decodeFile(file.absolutePath, bounds)
-        var sample = 1
-        while (max(bounds.outWidth, bounds.outHeight) / (sample * 2) >= THUMB_PX) sample *= 2
-        val bmp = BitmapFactory.decodeFile(file.absolutePath, BitmapFactory.Options().apply { inSampleSize = sample })
-        val rotation = ExifInterface(file.absolutePath).rotationDegrees
-        if (bmp != null && rotation != 0) {
-            Bitmap.createBitmap(bmp, 0, 0, bmp.width, bmp.height, Matrix().apply { postRotate(rotation.toFloat()) }, true)
-        } else {
-            bmp
+    /**
+     * 사진을 크게 띄우고 읽힌 바코드에 음영을 칠해요(사장님 제안: 여러 박스가 찍힌 사진에서 어느 것이 읽혔는지 바로 보이게).
+     * 초록 = 번호를 읽은 박스, 흰 테두리 = 다른 바코드만 읽힌 곳, 아무 표시 없음 = 못 읽은 박스.
+     */
+    private fun showPhoto(loaded: Loaded) {
+        viewer.execute {
+            val bmp = PhotoDecoder.preview(loaded.file, 1600)
+            runOnUiThread {
+                if (bmp == null) return@runOnUiThread
+                if (finished || isDestroyed) {
+                    bmp.recycle()
+                    return@runOnUiThread
+                }
+                AlertDialog.Builder(this)
+                    .setView(ScrollView(this).apply { addView(MarkedPhotoView(this@PhotoImportActivity, bmp, loaded.result.reads, loaded.result.width)) })
+                    .setPositiveButton("닫기", null)
+                    .setOnDismissListener { bmp.recycle() }
+                    .show()
+            }
         }
-    } catch (e: Throwable) {
-        null
     }
 
     /** 화면 스레드: 사진 한 장의 결과를 목록에 넣어요. */
@@ -234,12 +237,14 @@ class PhotoImportActivity : AppCompatActivity() {
             PhotoOutcome(added, already, loaded.result.reads.size)
         }
         outcomes += outcome
-        listBox.addView(row(index, outcome, loaded?.thumb))
+        listBox.addView(row(index, outcome, loaded))
         render()
     }
 
     /** 사진 한 장: 작은 그림, 한 줄 설명, 찾은 번호들. */
-    private fun row(index: Int, outcome: PhotoOutcome, thumb: Bitmap?) = LinearLayout(this).apply {
+    private fun row(index: Int, outcome: PhotoOutcome, loaded: Loaded?) = LinearLayout(this).apply {
+        val thumb = loaded?.thumb
+        if (loaded != null) setOnClickListener { showPhoto(loaded) }
         orientation = LinearLayout.HORIZONTAL
         gravity = Gravity.CENTER_VERTICAL
         setBackgroundColor(Color.WHITE)
@@ -301,6 +306,7 @@ class PhotoImportActivity : AppCompatActivity() {
     override fun onDestroy() {
         finished = true
         worker.shutdownNow()
+        viewer.shutdownNow()
         super.onDestroy()
     }
 }

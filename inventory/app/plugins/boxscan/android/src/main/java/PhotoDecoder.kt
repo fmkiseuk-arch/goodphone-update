@@ -79,6 +79,28 @@ object PhotoDecoder {
         }
     }
 
+    /**
+     * 화면에 보여 줄 사진(바로 세워서, 긴 변이 [maxSide]의 1~2배쯤 되게 줄여서). 못 열면 null.
+     * 찍은 사진 위에 읽힌 바코드를 칠해 보여 줄 때와 작은 그림(썸네일)에 써요.
+     */
+    fun preview(file: File, maxSide: Int): Bitmap? = try {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(file.absolutePath, bounds)
+        var sample = 1
+        while (max(bounds.outWidth, bounds.outHeight) / (sample * 2) >= maxSide) sample *= 2
+        val bmp = BitmapFactory.decodeFile(file.absolutePath, BitmapFactory.Options().apply { inSampleSize = sample })
+        val rotation = ExifInterface(file.absolutePath).rotationDegrees
+        if (bmp != null && rotation != 0) {
+            val turned = Bitmap.createBitmap(bmp, 0, 0, bmp.width, bmp.height, android.graphics.Matrix().apply { postRotate(rotation.toFloat()) }, true)
+            if (turned !== bmp) bmp.recycle()
+            turned
+        } else {
+            bmp
+        }
+    } catch (e: Throwable) {
+        null
+    }
+
     fun decode(file: File): PhotoResult {
         val started = SystemClock.elapsedRealtime()
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
