@@ -51,6 +51,7 @@ class GuideOverlay(context: Context) : View(context) {
     private val rect = RectF()
 
     private var guide: Box? = null
+    private var shownW = 0f // 실제로 보이는 미리보기 폭(화면이 낮으면 화면 폭보다 좁아요)
     private var status: String = ""
     private var color: Int = WHITE
 
@@ -63,8 +64,10 @@ class GuideOverlay(context: Context) : View(context) {
     /** 찍은 사진을 보여 주는 중인지. */
     val isFrozen: Boolean get() = frozen != null
 
-    fun setGuide(box: Box?) {
+    /** 가이드 네모와, 실제로 보이는 미리보기 폭([shownWidth]: 찍은 사진도 이 폭에 맞춰 그려요). */
+    fun setGuide(box: Box?, shownWidth: Float) {
         guide = box
+        shownW = shownWidth
         invalidate()
     }
 
@@ -115,13 +118,18 @@ class GuideOverlay(context: Context) : View(context) {
         val h = height.toFloat()
         val photo = frozen
         if (photo != null && !photo.isRecycled) {
-            // 찍은 사진: 폭을 화면에 맞춰 위에 붙여요(미리보기와 같은 자리). 사진 아래는 검게.
-            val ph = if (photo.width > 0) w * photo.height / photo.width else 0f
+            // 찍은 사진: 미리보기와 같은 자리(왼쪽 위, 보이는 폭)에 그려요. 화면보다 길면 높이에 맞춰 줄여요. 나머지는 검게.
+            var pw = if (shownW > 0f) shownW else w
+            var ph = if (photo.width > 0) pw * photo.height / photo.width else 0f
+            if (ph > h && ph > 0f) {
+                pw *= h / ph
+                ph = h
+            }
             canvas.drawRect(0f, 0f, w, h, black)
-            rect.set(0f, 0f, w, ph)
+            rect.set(0f, 0f, pw, ph)
             canvas.drawBitmap(photo, null, rect, smooth)
-            painter.draw(canvas, photoShades(frozenReads, frozenPhotoW, w, frozenRemoved), w)
-            drawStatus(canvas, w, minOf(ph, h) - 70f * density)
+            painter.draw(canvas, photoShades(frozenReads, frozenPhotoW, pw, frozenRemoved), pw)
+            drawStatus(canvas, pw, ph - 70f * density)
             return
         }
         val g = guide ?: return

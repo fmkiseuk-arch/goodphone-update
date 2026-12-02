@@ -104,4 +104,12 @@ class ScanPipelineTest {
         // 찍는 화면(빨라야 해요)은 하지 않아요
         assertEquals(listOf("그대로", "곧게", "2배"), readLabel(stripes(2.0), maxUp = 2, all = false) { emptyList() }.passes)
     }
+
+    // 미리보기는 보통 폭을 화면에 맞추지만, 화면이 낮으면(폴드 안쪽 화면, 화면 나누기) 높이를 맞춰서 화면보다 좁게 보여요.
+    // 가이드 네모·음영·자르기는 모두 '실제로 보이는 폭'을 써야 어긋나지 않아요(검토에서 찾음).
+    @Test fun shown_preview_width_follows_the_shorter_side() {
+        assertEquals(1080f, shownPreviewWidth(viewW = 1080f, viewH = 2100f, aspect = 4f / 3f), 0.5f) // 보통 폰
+        assertEquals(1500f, shownPreviewWidth(viewW = 1812f, viewH = 2000f, aspect = 4f / 3f), 0.5f) // 폴드 안쪽 화면
+        assertEquals(0f, shownPreviewWidth(0f, 0f, 4f / 3f), 0.01f)
+    }
 }

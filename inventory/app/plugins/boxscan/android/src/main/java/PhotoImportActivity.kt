@@ -10,6 +10,7 @@ import android.graphics.Color
 import android.graphics.Typeface
 import android.net.Uri
 import android.os.Bundle
+import android.os.Parcelable
 import android.os.SystemClock
 import android.view.Gravity
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
@@ -134,10 +135,15 @@ class PhotoImportActivity : AppCompatActivity() {
 
     /** 공유 인텐트에 담긴 사진 주소들(한 장 또는 여러 장). */
     @Suppress("DEPRECATION")
-    private fun sharedUris(intent: Intent?): List<Uri> = when (intent?.action) {
-        Intent.ACTION_SEND -> listOfNotNull(intent.getParcelableExtra<Uri>(Intent.EXTRA_STREAM))
-        Intent.ACTION_SEND_MULTIPLE -> intent.getParcelableArrayListExtra<Uri>(Intent.EXTRA_STREAM).orEmpty().filterNotNull()
-        else -> emptyList()
+    private fun sharedUris(intent: Intent?): List<Uri> = try {
+        // 다른 앱이 보낸 것이라 사진 주소(Uri)가 아닐 수도 있어요. 주소인 것만 받아요(잘못된 것이 와도 앱이 꺼지지 않게).
+        when (intent?.action) {
+            Intent.ACTION_SEND -> listOfNotNull(intent.getParcelableExtra<Parcelable>(Intent.EXTRA_STREAM) as? Uri)
+            Intent.ACTION_SEND_MULTIPLE -> intent.getParcelableArrayListExtra<Parcelable>(Intent.EXTRA_STREAM).orEmpty().filterIsInstance<Uri>()
+            else -> emptyList()
+        }
+    } catch (e: RuntimeException) {
+        emptyList()
     }
 
     private fun addUris(uris: List<Uri>) {
@@ -299,7 +305,10 @@ class PhotoImportActivity : AppCompatActivity() {
             .put("device", ScanJson.device())
             .put("photos", photoJson)
             .put("phones", list)
-        setResult(RESULT_OK, Intent().putExtra(ScanJson.EXTRA_RESULT, result.toString()))
+        // 결과는 이 앱(첫 화면)이 열었을 때만 돌려줘요. 다른 앱이 공유로 열었으면 돌려주지 않아요.
+        if (callingActivity?.packageName == packageName) {
+            setResult(RESULT_OK, Intent().putExtra(ScanJson.EXTRA_RESULT, result.toString()))
+        }
         finish()
     }
 

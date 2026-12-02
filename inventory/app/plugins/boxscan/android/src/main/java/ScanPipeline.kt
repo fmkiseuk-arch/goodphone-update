@@ -137,3 +137,10 @@ fun packRegion(buf: java.nio.ByteBuffer, rowStride: Int, left: Int, top: Int, wi
     }
     return Luma(width, height, out)
 }
+
+/**
+ * 화면(가로 [viewW] × 세로 [viewH])에 실제로 보이는 미리보기의 폭. 미리보기(세로/가로 = [aspect])는 왼쪽 위에 붙어서
+ * 폭을 맞추거나, 화면이 낮으면(폴드 안쪽 화면, 화면 나누기) 높이를 맞춰요. 가이드 네모·음영·자르기는 이 폭을 기준으로 해요.
+ */
+fun shownPreviewWidth(viewW: Float, viewH: Float, aspect: Float): Float =
+    if (viewW <= 0f || viewH <= 0f || aspect <= 0f) 0f else minOf(viewW, viewH / aspect)

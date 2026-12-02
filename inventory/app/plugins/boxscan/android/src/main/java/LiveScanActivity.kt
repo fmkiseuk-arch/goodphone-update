@@ -21,6 +21,7 @@ import android.provider.MediaStore
 import android.text.InputType
 import android.text.TextUtils
 import android.util.Size
+import android.util.TypedValue
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.OrientationEventListener
@@ -47,12 +48,14 @@ import androidx.camera.core.ImageCapture
 import androidx.camera.core.ImageCaptureException
 import androidx.camera.core.ImageProxy
 import androidx.camera.core.Preview
+import androidx.camera.core.TorchState
 import androidx.camera.core.resolutionselector.AspectRatioStrategy
 import androidx.camera.core.resolutionselector.ResolutionSelector
 import androidx.camera.core.resolutionselector.ResolutionStrategy
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
 import androidx.core.content.ContextCompat
+import androidx.core.widget.TextViewCompat
 import org.json.JSONArray
 import org.json.JSONObject
 import zxingcpp.BarcodeReader
@@ -85,6 +88,9 @@ class LiveScanActivity : AppCompatActivity() {
 
         /** [사진으로 읽기] 뒤에 찍힌 사진(읽힌 박스에 음영)을 보여 주는 시간. 화면을 누르면 바로 닫혀요. */
         private const val FREEZE_MS = 6000L
+
+        /** 사진을 찍고 읽는 동안의 안내는 끝날 때까지 둬요(끝나면 결과 안내로 바뀌어요). */
+        private const val WORKING_MS = 10 * 60_000L
         private const val INK = 0xFF17202E.toInt()
         private const val MUTED = 0xFF5B6577.toInt()
         private const val PRIMARY = 0xFF105ED6.toInt()
@@ -252,6 +258,8 @@ class LiveScanActivity : AppCompatActivity() {
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
         }
+        // 좁은 화면이나 큰 글씨 설정에서도 번호 끝이 잘리지 않게, 자리에 맞춰 글자를 줄여요(22 → 14).
+        TextViewCompat.setAutoSizeTextTypeUniformWithConfiguration(latestNumber, 14, 22, 1, TypedValue.COMPLEX_UNIT_SP)
         latestHow = label("라벨을 네모 안에 맞추면 여기에 번호가 나와요", 12f, MUTED).apply {
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.MIDDLE
@@ -319,7 +327,9 @@ class LiveScanActivity : AppCompatActivity() {
 
     /** 가이드 네모를 카메라가 보이는 자리(위 줄 아래 ~ 미리보기 끝이나 아래 칸 위)에 놓아요. */
     private fun placeGuide() {
-        val w = guideLayer.width.toFloat()
+        // 미리보기는 보통 폭을 화면에 맞추지만, 화면이 낮으면(폴드 안쪽 화면, 화면 나누기) 높이를 맞춰 화면보다 좁게 보여요.
+        // 가이드 네모·음영·자르기는 모두 실제로 보이는 폭을 기준으로 해요.
+        val w = shownPreviewWidth(guideLayer.width.toFloat(), guideLayer.height.toFloat(), frameAspect)
         if (w <= 0f) return
         val previewBottom = w * frameAspect
         val areaTop = (topBar.bottom - guideLayer.top).toFloat() + dp(8)
@@ -329,7 +339,7 @@ class LiveScanActivity : AppCompatActivity() {
         if (g != guideView || w != viewWidth) {
             guideView = g
             viewWidth = w
-            guideLayer.setGuide(g)
+            guideLayer.setGuide(g, w)
         }
     }
 
@@ -460,6 +470,8 @@ class LiveScanActivity : AppCompatActivity() {
     private fun showDiag(text: String) {
         if (finished || isDestroyed) return
         ensureZoom()
+        // 손전등은 다른 앱에 갔다 오면 카메라가 꺼 버려요. 켜 둔 상태면 다시 켜요.
+        if (torchOn && camera?.cameraInfo?.torchState?.value == TorchState.OFF) camera?.cameraControl?.enableTorch(true)
         val state = zoomState()
         val zoom = if (state == null) "" else " · 확대 ×${"%.1f".format(state.zoomRatio)}(최대 ×${"%.0f".format(state.maxZoomRatio)})"
         val saved = savedFrames.get().let { if (it > 0) " · 저장 ${it}장" else "" }
@@ -490,34 +502,40 @@ class LiveScanActivity : AppCompatActivity() {
             val vw = viewWidth
             // 새 폰을 넣고 1초 쉬는 동안에도 읽기는 계속해요(음영이 꺼지지 않게). 창이 떠 있거나 사진을 찍는 동안만 쉬어요.
             if (!sawNumber && !paused && guide != null && vw > 0f && t0 >= hardNextAt) {
-                val crop = guideToSensor(guide, vw, w, h, rot)
-                val l = floor(crop.l).toInt().coerceIn(0, w)
-                val t = floor(crop.t).toInt().coerceIn(0, h)
-                val cw = ceil(crop.r).toInt().coerceIn(0, w) - l
-                val ch = ceil(crop.b).toInt().coerceIn(0, h) - t
-                val engine = lumaReader
-                if (cw >= 64 && ch >= 64 && engine != null) {
-                    val plane = proxy.planes[0]
-                    val luma = packRegion(plane.buffer, plane.rowStride, l, t, cw, ch)
-                    if (luma.contrast() >= MIN_CONTRAST) {
-                        val r = readLabel(luma, maxUp = 2, all = false) { engine.read(it) }
-                        val extra = r.reads.filter { x -> found.none { it.raw == x.raw } }.map { x ->
-                            val inSensor = Box(x.box.l + l, x.box.t + t, x.box.r + l, x.box.b + t)
-                            x.copy(box = upright(inSensor, rot, w, h), tMs = now)
+                try {
+                    val crop = guideToSensor(guide, vw, w, h, rot)
+                    val l = floor(crop.l).toInt().coerceIn(0, w)
+                    val t = floor(crop.t).toInt().coerceIn(0, h)
+                    val cw = ceil(crop.r).toInt().coerceIn(0, w) - l
+                    val ch = ceil(crop.b).toInt().coerceIn(0, h) - t
+                    val engine = lumaReader
+                    if (cw >= 64 && ch >= 64 && engine != null) {
+                        val plane = proxy.planes[0]
+                        val luma = packRegion(plane.buffer, plane.rowStride, l, t, cw, ch)
+                        if (luma.contrast() >= MIN_CONTRAST) {
+                            val r = readLabel(luma, maxUp = 2, all = false) { engine.read(it) }
+                            val extra = r.reads.filter { x -> found.none { it.raw == x.raw } }.map { x ->
+                                val inSensor = Box(x.box.l + l, x.box.t + t, x.box.r + l, x.box.b + t)
+                                x.copy(box = upright(inSensor, rot, w, h), tMs = now)
+                            }
+                            found = found + extra
+                            sawNumber = hasPhoneNumber(found)
+                            val hardMs = SystemClock.elapsedRealtime() - t0 - fastMs
+                            val tilt = if (abs(r.skew) >= 0.3f) " ${"%.1f".format(r.skew)}°" else ""
+                            lastHard = " · 세워 읽기 ${hardMs}ms(${r.passes.joinToString("·")}$tilt·${engine.mode})"
+                            // 무거운 읽기가 영상 읽기를 다 차지하지 않게, 걸린 시간만큼은 쉬어요
+                            hardNextAt = SystemClock.elapsedRealtime() + max(150L, hardMs)
                         }
-                        found = found + extra
-                        sawNumber = hasPhoneNumber(found)
-                        val hardMs = SystemClock.elapsedRealtime() - t0 - fastMs
-                        val tilt = if (abs(r.skew) >= 0.3f) " ${"%.1f".format(r.skew)}°" else ""
-                        lastHard = " · 세워 읽기 ${hardMs}ms(${r.passes.joinToString("·")}$tilt·${engine.mode})"
-                        // 무거운 읽기가 영상 읽기를 다 차지하지 않게, 걸린 시간만큼은 쉬어요
-                        hardNextAt = SystemClock.elapsedRealtime() + max(150L, hardMs)
                     }
+                } catch (e: Throwable) {
+                    // ②가 실패해도 ①에서 읽은 것은 그대로 써요. 1초 쉬었다가 다시 해 보고, 이유는 시험용 줄에 보여 줘요.
+                    lastHard = " · 세워 읽기 실패(${e.javaClass.simpleName})"
+                    hardNextAt = SystemClock.elapsedRealtime() + 1000
                 }
             }
 
             // 라벨의 다른 바코드는 보이는데 폰 번호가 안 나오면 "더 가까이"
-            val stuck = closer.feed(now, found.isNotEmpty(), sawNumber)
+            val stuck = !paused && closer.feed(now, found.isNotEmpty(), sawNumber)
             val state = when {
                 sawNumber -> NUMBER
                 stuck -> STUCK
@@ -556,8 +574,8 @@ class LiveScanActivity : AppCompatActivity() {
                 val frame = found
                 runOnUiThread { onFrame(frame, k, state) }
             }
-        } catch (e: Exception) {
-            // 프레임 하나를 못 읽어도 다음 프레임을 봐요.
+        } catch (e: Throwable) {
+            // 프레임 하나를 못 읽어도(메모리가 모자라도) 다음 프레임을 봐요.
         } finally {
             proxy.close()
         }
@@ -586,16 +604,23 @@ class LiveScanActivity : AppCompatActivity() {
             file.outputStream().use { bmp.compress(Bitmap.CompressFormat.JPEG, 92, it) }
             bmp.recycle()
             if (Build.VERSION.SDK_INT >= 29) {
-                val values = ContentValues().apply {
-                    put(MediaStore.Images.Media.DISPLAY_NAME, name)
-                    put(MediaStore.Images.Media.MIME_TYPE, "image/jpeg")
-                    put(MediaStore.Images.Media.RELATIVE_PATH, "Pictures/굳폰재고 시험")
-                    put(MediaStore.Images.Media.IS_PENDING, 1)
-                }
-                contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)?.let { uri ->
-                    contentResolver.openOutputStream(uri)?.use { out -> file.inputStream().use { it.copyTo(out) } }
-                    contentResolver.update(uri, ContentValues().apply { put(MediaStore.Images.Media.IS_PENDING, 0) }, null, null)
-                    inGallery = true
+                // 사진첩에 넣기가 실패해도(저장 공간 부족 등) 앱 안에 저장한 것은 살려요: 보고서로는 보내져요.
+                var uri: android.net.Uri? = null
+                try {
+                    val values = ContentValues().apply {
+                        put(MediaStore.Images.Media.DISPLAY_NAME, name)
+                        put(MediaStore.Images.Media.MIME_TYPE, "image/jpeg")
+                        put(MediaStore.Images.Media.RELATIVE_PATH, "Pictures/굳폰재고 시험")
+                        put(MediaStore.Images.Media.IS_PENDING, 1)
+                    }
+                    uri = contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
+                    if (uri != null) {
+                        contentResolver.openOutputStream(uri)?.use { out -> file.inputStream().use { it.copyTo(out) } }
+                        contentResolver.update(uri, ContentValues().apply { put(MediaStore.Images.Media.IS_PENDING, 0) }, null, null)
+                        inGallery = true
+                    }
+                } catch (e: Exception) {
+                    uri?.let { try { contentResolver.delete(it, null, null) } catch (_: Exception) {} }
                 }
             }
             savedFrames.incrementAndGet()
@@ -663,6 +688,11 @@ class LiveScanActivity : AppCompatActivity() {
                     break
                 }
                 known = known ?: phones.items.firstOrNull { it.number == number }
+                if (known == null && phones.isRemoved(number)) {
+                    // 지운 번호는 다시 비춰도 안 들어가요. "읽는 중"으로 보이면 안 읽히는 줄 알아요.
+                    okText = "지운 번호예요($number) · 넣으려면 [직접 넣기]"
+                    okUntil = now + 1200
+                }
             }
             // 이미 넣은 박스를 다시 비추면 그렇다고 알려 줘요(안 읽히는 줄 알고 계속 비추지 않게)
             known?.let {
@@ -818,7 +848,7 @@ class LiveScanActivity : AppCompatActivity() {
         if (capture != null) return
         shoot.isEnabled = false
         hold(true)
-        showMessage("사진 찍는 중… 폰을 움직이지 마세요", 15_000)
+        showMessage("사진 찍는 중… 폰을 움직이지 마세요", WORKING_MS)
         val ic = ImageCapture.Builder()
             .setCaptureMode(ImageCapture.CAPTURE_MODE_MAXIMIZE_QUALITY)
             .setResolutionSelector(
@@ -848,7 +878,7 @@ class LiveScanActivity : AppCompatActivity() {
                 override fun onImageSaved(output: ImageCapture.OutputFileResults) {
                     runOnUiThread {
                         restoreAnalysis()
-                        if (!finished) showMessage("사진에서 찾는 중… 잠시만요", 15_000)
+                        if (!finished) showMessage("사진에서 찾는 중… 잠시만요", WORKING_MS)
                     }
                     val result = try { PhotoDecoder.decode(file) } catch (e: Throwable) { null }
                     // 찍힌 사진을 화면에 띄울 그림(읽힌 박스를 칠해 보여 주려고)

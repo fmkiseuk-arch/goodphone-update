@@ -23,9 +23,9 @@ data class PhotoResult(
 
 /**
  * 사진 한 장에서 바코드를 모두 찾아요(찍는 화면의 [사진으로 읽기], 사진 파일에서 읽기, 예전 한 장 찍기가 같이 써요).
- * - 큰 사진(긴 변 2600px 넘음): 원래 화질에 가깝게(긴 변 4096px 안쪽) 한 번 읽고, 절반쯤으로 줄인 그림을 아래 순서로 읽어요.
- * - 그 뒤(작은 사진은 처음부터): 그대로 → 기울었으면 곧게 세워서 → 2배로 키워서 → (긴 변 2000px 안쪽이면) 3배로.
- *   카톡으로 줄어든 사진의 가는 아이폰 바코드, 비스듬히 찍은 사진이 이 순서에서 읽혀요([readLabel]).
+ * 읽는 순서([readLabel]): 그대로 → 기울었으면 곧게 세워서 → (작은 사진만) 2배·3배로 키워서.
+ * - 큰 사진(긴 변 2600px 넘음, 폰으로 찍은 사진): 원래 크기(긴 변 4096px 안쪽)로 그대로·곧게, 그리고 절반 크기로 한 번 더.
+ * - 작은 사진(카톡으로 줄어든 사진): 그대로·곧게·2배(·긴 변 2000px 안쪽이면 3배). 가는 아이폰 바코드가 여기서 읽혀요.
  */
 object PhotoDecoder {
     private fun unscale(box: Box, scale: Float): Box = Box(box.l / scale, box.t / scale, box.r / scale, box.b / scale)
@@ -54,25 +54,42 @@ object PhotoDecoder {
         }
     }
 
-    /** 줄인 그림을 밝기 그림으로 바꿔 [readLabel] 순서로 읽어요. 읽은 자리는 원래 사진 좌표로 돌려줘요. */
-    private fun readHard(file: File, sample: Int, w: Int): LabelRead {
+    /** 비트맵을 밝기 그림으로. 큰 사진을 한 번에 다 펼치면 메모리를 많이 써서 몇 줄씩 나눠 바꿔요. */
+    private fun lumaOfBitmap(bmp: Bitmap): Luma {
+        val w = bmp.width
+        val h = bmp.height
+        val out = ByteArray(w * h)
+        val rows = max(1, 262_144 / w)
+        val buf = IntArray(w * rows)
+        var y = 0
+        while (y < h) {
+            val n = minOf(rows, h - y)
+            bmp.getPixels(buf, 0, w, 0, y, w, n)
+            lumaInto(buf, w * n, out, y * w)
+            y += n
+        }
+        return Luma(w, h, out)
+    }
+
+    /**
+     * [sample]만큼 줄여 연 그림을 [readLabel] 순서(그대로 → 곧게 → [maxUp]배까지 키워서)로 읽어요.
+     * 읽은 자리는 원래 사진 좌표로 돌려줘요. 키운 그림이 이 폰 메모리에 안 들어가면 한 단계 덜 키워서 다시 해요.
+     */
+    private fun readHard(file: File, sample: Int, w: Int, maxUp: Int): LabelRead {
         val bmp = open(file, sample)
         val scale = bmp.width.toFloat() / w
         val luma = try {
-            val px = IntArray(bmp.width * bmp.height)
-            bmp.getPixels(px, 0, bmp.width, 0, 0, bmp.width, bmp.height)
-            lumaOf(px, bmp.width, bmp.height)
+            lumaOfBitmap(bmp)
         } finally {
             bmp.recycle()
         }
         val engine = LumaReader(ScanJson.reader(harder = true))
-        var up = photoScales(luma.w, luma.h).max().toInt().coerceAtLeast(1)
+        var up = maxUp
         while (true) {
             try {
                 val r = readLabel(luma, up, all = true) { engine.read(it) }
                 return LabelRead(r.reads.map { it.copy(box = unscale(it.box, scale)) }, r.skew, r.passes)
             } catch (e: OutOfMemoryError) {
-                // 키운 그림이 이 폰 메모리에 안 들어가면 한 단계 덜 키워서 다시 해요
                 if (up <= 1) throw e
                 up--
             }
@@ -112,15 +129,23 @@ object PhotoDecoder {
 
         var sample = 1
         while (max(w, h) / sample > 4096) sample *= 2
-        var small = sample
-        while (max(w, h) / small > 2600) small *= 2
-        // 큰 사진만: 원래 화질에 가까운 그림을 한 번 읽어요(작은 바코드가 많은 사진). 작은 사진은 아래 순서의 '그대로'가 같은 일이에요.
-        val full = if (small > sample) readAt(file, sample, w) else emptyList()
-        val hard = readHard(file, small, w)
+        val long = max(w, h) / sample
+        // 큰 사진(폰으로 찍은 12MP 등)은 이미 픽셀이 충분해서 키우지 않아요: 그대로 → 곧게 세워서.
+        // 작은 사진(카톡으로 줄어든 사진)은 2배(긴 변 2600px까지)·3배(2000px까지)로 키워서도 읽어요.
+        val maxUp = if (long > 2600) 1 else photoScales(long, long).max().toInt().coerceAtLeast(1)
+        val hard = try {
+            readHard(file, sample, w, maxUp)
+        } catch (e: OutOfMemoryError) {
+            // 이 폰 메모리에 원래 크기가 안 들어가면 절반으로 줄여서 읽어요
+            readHard(file, sample * 2, w, 1)
+        }
+        // 큰 사진만: 절반으로 줄인 그림도 한 번(흐리거나 아주 큰 바코드는 작게 볼 때 더 잘 읽혀요)
+        val half = if (long > 2600) readAt(file, sample * 2, w) else emptyList()
 
         val upW = if (rotation % 180 == 0) w else h
         val upH = if (rotation % 180 == 0) h else w
-        val reads = dedup(full + hard.reads).map { it.copy(box = upright(it.box, rotation, w, h)) }
-        return PhotoResult(upW, upH, reads, SystemClock.elapsedRealtime() - started, listOf(full.size, hard.reads.size), hard.passes, hard.skew)
+        val reads = dedup(hard.reads + half).map { it.copy(box = upright(it.box, rotation, w, h)) }
+        val steps = if (half.isEmpty() && long <= 2600) hard.passes else hard.passes + "절반"
+        return PhotoResult(upW, upH, reads, SystemClock.elapsedRealtime() - started, listOf(hard.reads.size, half.size), steps, hard.skew)
     }
 }

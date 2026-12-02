@@ -2,6 +2,7 @@ package kr.goodphone.boxscan
 
 import android.Manifest
 import android.app.Activity
+import android.content.ComponentName
 import android.content.Intent
 import androidx.activity.result.ActivityResult
 import androidx.core.content.FileProvider
@@ -85,7 +86,10 @@ class BoxScanPlugin(private val activity: Activity) : Plugin(activity) {
                 putParcelableArrayListExtra(Intent.EXTRA_STREAM, uris)
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             }
-            activity.startActivity(Intent.createChooser(send, "결과 보내기"))
+            val chooser = Intent.createChooser(send, "결과 보내기")
+            // 보낼 곳 목록에 이 앱의 '사진에서 번호 읽기'가 뜨지 않게 해요(보고서를 자기 자신에게 보내지 않게).
+            chooser.putExtra(Intent.EXTRA_EXCLUDE_COMPONENTS, arrayOf(ComponentName(activity, PhotoImportActivity::class.java)))
+            activity.startActivity(chooser)
             invoke.resolve()
         } catch (e: Exception) {
             invoke.reject("결과를 보내지 못했어요: ${e.message}")

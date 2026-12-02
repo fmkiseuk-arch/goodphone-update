@@ -240,11 +240,16 @@ class Luma(val w: Int, val h: Int, val px: ByteArray) {
 /** ARGB 픽셀을 밝기로. 엔진(zxing)과 같은 무게예요: (306·R + 601·G + 117·B + 512) / 1024 */
 fun lumaOf(argb: IntArray, w: Int, h: Int): Luma {
     val out = ByteArray(w * h)
-    for (i in 0 until w * h) {
-        val c = argb[i]
-        out[i] = ((306 * ((c shr 16) and 0xFF) + 601 * ((c shr 8) and 0xFF) + 117 * (c and 0xFF) + 512) shr 10).toByte()
-    }
+    lumaInto(argb, w * h, out, 0)
     return Luma(w, h, out)
+}
+
+/** ARGB 픽셀 [count]개를 밝기로 바꿔 [out]의 [offset]부터 담아요(큰 사진을 몇 줄씩 나눠 바꿀 때). */
+fun lumaInto(argb: IntArray, count: Int, out: ByteArray, offset: Int) {
+    for (i in 0 until count) {
+        val c = argb[i]
+        out[offset + i] = ((306 * ((c shr 16) and 0xFF) + 601 * ((c shr 8) and 0xFF) + 117 * (c and 0xFF) + 512) shr 10).toByte()
+    }
 }
 
 /**

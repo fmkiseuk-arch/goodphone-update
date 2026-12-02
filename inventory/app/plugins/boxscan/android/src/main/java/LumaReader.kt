@@ -21,6 +21,8 @@ class LumaReader(private val reader: BarcodeReader) {
             try {
                 return decode(alpha8(l))
             } catch (e: RuntimeException) {
+                // 엔진이 이 비트맵 형식을 못 받는 폰일 때만 바꿔요. 다른 오류(메모리 부족 등)는 그대로 알려요.
+                if (e.message?.contains("Unsupported image format") != true) throw e
                 useArgb = true
             }
         }

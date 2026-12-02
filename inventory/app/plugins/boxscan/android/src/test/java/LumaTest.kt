@@ -93,4 +93,14 @@ class LumaTest {
     @Test fun flat_pictures_have_no_skew() {
         assertEquals(0f, Luma(64, 64, ByteArray(64 * 64) { 90 }).skewDegrees(), 0.001f)
     }
+
+    // 큰 사진을 한 번에 다 펼치면 메모리를 많이 써서, 몇 줄씩 나눠 밝기로 바꿔요. 나눠 해도 결과는 같아야 해요.
+    @Test fun argb_can_be_converted_piece_by_piece() {
+        val argb = intArrayOf(0xFFFFFFFF.toInt(), 0xFF000000.toInt(), 0xFFFF0000.toInt(), 0xFF00FF00.toInt(), 0xFF0000FF.toInt(), 0xFF808080.toInt())
+        val whole = lumaOf(argb, 3, 2)
+        val out = ByteArray(6)
+        lumaInto(argb.copyOfRange(0, 3), 3, out, 0)
+        lumaInto(argb.copyOfRange(3, 6), 3, out, 3)
+        assertArrayEquals(whole.px, out)
+    }
 }
