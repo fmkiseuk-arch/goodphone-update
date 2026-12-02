@@ -1,7 +1,13 @@
 package kr.goodphone.boxscan
 
+import kotlin.math.abs
+import kotlin.math.atan2
+import kotlin.math.ceil
+import kotlin.math.cos
 import kotlin.math.floor
 import kotlin.math.max
+import kotlin.math.sin
+import kotlin.math.sqrt
 
 /**
  * 밝기(0~255)만 있는 그림. 사진이나 카메라 영상을 **키우거나 잘라서 다시 읽을 때** 써요.
@@ -52,6 +58,150 @@ class Luma(val w: Int, val h: Int, val px: ByteArray) {
             }
         }
         return Luma(ow, oh, out)
+    }
+
+    /** 가장 흔한 밝기쯤(가운데값). 돌릴 때 새로 생기는 귀퉁이를 이 밝기로 채워요(가짜 가장자리가 안 생기게). */
+    fun median(): Int {
+        if (px.isEmpty()) return 0
+        val hist = IntArray(256)
+        for (b in px) hist[b.toInt() and 0xFF]++
+        var seen = 0
+        for (v in 0..255) {
+            seen += hist[v]
+            if (seen * 2 >= px.size) return v
+        }
+        return 255
+    }
+
+    /**
+     * 화면에서 볼 때 시계 반대 방향으로 [deg]도 돌려요(쌍선형). 잘리지 않게 그림을 넓히고, 빈 귀퉁이는 가운데값으로 채워요.
+     */
+    fun rotated(deg: Float): Luma {
+        if (abs(deg) < 0.05f || w == 0 || h == 0) return this
+        val rad = Math.toRadians(deg.toDouble())
+        val c = cos(rad)
+        val s = sin(rad)
+        val ow = ceil(abs(w * c) + abs(h * s) - 1e-4).toInt().coerceAtLeast(1)
+        val oh = ceil(abs(w * s) + abs(h * c) - 1e-4).toInt().coerceAtLeast(1)
+        val cxIn = (w - 1) / 2.0
+        val cyIn = (h - 1) / 2.0
+        val cxOut = (ow - 1) / 2.0
+        val cyOut = (oh - 1) / 2.0
+        val fill = median()
+        val out = ByteArray(ow * oh)
+        for (yo in 0 until oh) {
+            val dy = yo - cyOut
+            // 나온 그림의 점 → 원래 그림의 자리: x = c·dx − s·dy, y = s·dx + c·dy
+            var xi = -c * cxOut - s * dy + cxIn
+            var yi = -s * cxOut + c * dy + cyIn
+            val row = yo * ow
+            for (xo in 0 until ow) {
+                val x0 = floor(xi).toInt()
+                val y0 = floor(yi).toInt()
+                if (x0 < -1 || y0 < -1 || x0 >= w || y0 >= h) {
+                    out[row + xo] = fill.toByte()
+                } else {
+                    val fx = xi - x0
+                    val fy = yi - y0
+                    val v00 = at(x0, y0, fill)
+                    val v10 = at(x0 + 1, y0, fill)
+                    val v01 = at(x0, y0 + 1, fill)
+                    val v11 = at(x0 + 1, y0 + 1, fill)
+                    val top = v00 + (v10 - v00) * fx
+                    val bottom = v01 + (v11 - v01) * fx
+                    out[row + xo] = (top + (bottom - top) * fy + 0.5).toInt().coerceIn(0, 255).toByte()
+                }
+                xi += c
+                yi += s
+            }
+        }
+        return Luma(ow, oh, out)
+    }
+
+    private fun at(x: Int, y: Int, fill: Int): Int =
+        if (x < 0 || y < 0 || x >= w || y >= h) fill else px[y * w + x].toInt() and 0xFF
+
+    /**
+     * 기울기(도, -45~45). 밝기가 변하는 방향이 가장 많이 몰린 각도예요. 바코드 막대는 길고 진한 선이라 한 방향이 압도적이에요.
+     * 막대가 곧으면 0, [rotated]에 이 값을 그대로 넣으면 곧게 서요. 가로·세로 라벨을 가리지 않게 90도마다 같은 것으로 봐요.
+     * 진한 가장자리(위 20%)만 0.25도 칸에 세기를 무게로 쌓고, 꼭대기 주변의 무게 중심을 잡아요.
+     * 밝기가 정수라 한쪽 변화가 딱 0인 점이 아주 많은데(각도가 정확히 0으로 몰린 가짜 꼭대기), 그런 점은 빼요.
+     * 정말 0도인 그림은 '그대로 읽기'가 먼저 처리해요.
+     */
+    fun skewDegrees(): Float {
+        if (w < 3 || h < 3) return 0f
+        // 표본이 40만 개쯤 되게 건너뛰어요(큰 사진에서도 빠르게)
+        val step = max(1, sqrt((w.toDouble() * h) / 400_000.0).toInt())
+        val cap = ((w - 2) / step + 1) * ((h - 2) / step + 1)
+        val mags = IntArray(cap)
+        val bins = ShortArray(cap)
+        var n = 0
+        var y = 1
+        while (y < h - 1) {
+            val row = y * w
+            var x = 1
+            while (x < w - 1) {
+                val gx = (px[row + x + 1].toInt() and 0xFF) - (px[row + x - 1].toInt() and 0xFF)
+                val gy = (px[row + w + x].toInt() and 0xFF) - (px[row - w + x].toInt() and 0xFF)
+                if (gx != 0 && gy != 0) {
+                    var a = Math.toDegrees(atan2(gy.toDouble(), gx.toDouble())) + 45.0
+                    a -= floor(a / 90.0) * 90.0 // 0..90 (원래 -45..45)
+                    mags[n] = gx * gx + gy * gy
+                    bins[n] = (a * 4.0).toInt().coerceIn(0, 359).toShort()
+                    n++
+                }
+                x += step
+            }
+            y += step
+        }
+        if (n < 50) return 0f
+        // 세기 위 20% 문턱(세기 분포를 4096칸으로)
+        val scale = 4096.0 / 130051.0
+        val dist = IntArray(4096)
+        for (i in 0 until n) dist[(mags[i] * scale).toInt()]++
+        var need = n / 5
+        var cut = 4095
+        while (cut > 0 && need > dist[cut]) {
+            need -= dist[cut]
+            cut--
+        }
+        val hist = DoubleArray(360)
+        for (i in 0 until n) if ((mags[i] * scale).toInt() >= cut) hist[bins[i].toInt()] += mags[i].toDouble()
+        // 둥글게 이어서 부드럽게(1 2 3 4 3 2 1)
+        val kernel = intArrayOf(1, 2, 3, 4, 3, 2, 1)
+        val smooth = DoubleArray(360)
+        var best = 0
+        for (i in 0 until 360) {
+            var v = 0.0
+            for (k in kernel.indices) v += hist[(i + k - 3 + 360) % 360] * kernel[k]
+            smooth[i] = v
+            if (v > smooth[best]) best = i
+        }
+        if (smooth[best] <= 0.0) return 0f
+        var sum = 0.0
+        var moment = 0.0
+        for (d in -6..6) {
+            val v = smooth[(best + d + 360) % 360]
+            sum += v
+            moment += v * (best + d)
+        }
+        return ((moment / sum + 0.5) * 0.25 - 45.0).toFloat()
+    }
+
+    /**
+     * 기울기를 재서 곧게 세워요. 한 번 재면 가는 막대에서는 조금 덜 재져서, 세운 그림에서 한 번 더 재요([rounds]번).
+     * 항상 원래 그림을 한 번만 돌려요(여러 번 돌리면 흐려져요). 돌린 그림과 돌린 각도(도)를 돌려줘요.
+     */
+    fun deskewed(rounds: Int = 2): Pair<Luma, Float> {
+        var total = 0f
+        var cur = this
+        repeat(rounds) {
+            val e = cur.skewDegrees()
+            if (abs(e) < 0.3f) return Pair(cur, total)
+            total += e
+            cur = rotated(total)
+        }
+        return Pair(cur, total)
     }
 
     /** 사각형([l],[t])~([r],[b])만 잘라요. 그림 밖은 잘라 내요. */

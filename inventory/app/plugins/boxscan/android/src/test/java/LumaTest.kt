@@ -49,4 +49,48 @@ class LumaTest {
         assertEquals(listOf(1f, 2f, 3f), photoScales(1500, 2000))
         assertEquals(listOf(1f, 2f, 3f), photoScales(800, 600))
     }
+
+    // --- 기울기 바로잡기: 줄 바코드는 3~4도만 기울어도 엔진이 못 읽어요(가로줄 한 줄이 바코드 전체를 지나가야 해서). ---
+
+    /** 세로 줄무늬를 [deg]도 기울인 그림(밝기가 변하는 방향이 deg도). */
+    private fun stripes(w: Int, h: Int, deg: Double, period: Double = 8.0): Luma {
+        val c = Math.cos(Math.toRadians(deg)); val s = Math.sin(Math.toRadians(deg))
+        return Luma(w, h, ByteArray(w * h) { i ->
+            val x = i % w; val y = i / w
+            (128 + 100 * Math.sin(2 * Math.PI * (x * c + y * s) / period)).toInt().toByte()
+        })
+    }
+
+    @Test fun rotation_turns_the_picture_counter_clockwise_and_makes_room() {
+        // 오른쪽 끝만 밝은 가로 3칸 → 왼쪽으로 90도 돌리면 세로 3칸, 맨 위가 밝아요.
+        val r = luma(3, 1, 0, 0, 255).rotated(90f)
+        assertEquals(1, r.w); assertEquals(3, r.h)
+        assertEquals(listOf(255, 0, 0), ints(r))
+    }
+
+    @Test fun rotation_fills_new_corners_with_the_usual_brightness() {
+        val r = Luma(40, 20, ByteArray(800) { 77 }).rotated(10f)
+        assertEquals(true, r.w > 40 && r.h > 20)
+        assertEquals(true, ints(r).all { it == 77 })
+    }
+
+    @Test fun skew_is_measured_from_the_direction_of_the_bars() {
+        for (deg in listOf(-15.0, -7.0, 4.0, 12.0)) {
+            val got = stripes(240, 160, deg, period = 16.0).skewDegrees()
+            assertEquals("$deg", deg.toFloat(), got, 0.6f)
+        }
+    }
+
+    // 가는 막대(주기 6~8픽셀)는 한 번 재면 1~3도 틀려요(픽셀 격자 때문에). 세운 그림에서 한 번 더 재서 맞춰요.
+    @Test fun deskew_makes_tilted_fine_bars_upright_again() {
+        for ((deg, period) in listOf(9.0 to 8.0, -20.0 to 6.0, 25.0 to 8.0)) {
+            val (fixed, turned) = stripes(240, 160, deg, period).deskewed()
+            assertEquals("$deg", deg.toFloat(), turned, 0.8f)
+            assertEquals("$deg", 0f, fixed.skewDegrees(), 0.8f)
+        }
+    }
+
+    @Test fun flat_pictures_have_no_skew() {
+        assertEquals(0f, Luma(64, 64, ByteArray(64 * 64) { 90 }).skewDegrees(), 0.001f)
+    }
 }
