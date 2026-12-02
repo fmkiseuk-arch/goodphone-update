@@ -33,7 +33,9 @@ impl<R: Runtime> Boxscan<R> {
   }
 
   pub async fn pending_result(&self) -> crate::Result<Pending> {
-    Ok(self.0.run_mobile_plugin_async("pendingResult", ()).await?)
+    // 통째로 모델에 맞추지 않고, 읽을 수 있는 쪽만 꺼내요(한쪽이 안 맞아도 다른 쪽은 보여 주게)
+    let reply: serde_json::Value = self.0.run_mobile_plugin_async("pendingResult", ()).await?;
+    Ok(Pending::from_reply(&reply))
   }
 
   pub async fn ack_result(&self, req: AckRequest) -> crate::Result<Acked> {

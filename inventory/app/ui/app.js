@@ -458,6 +458,10 @@ async function recover() {
       mine = true;
       setBusy(true);
     }
+    // 폰에 남아 있지만 모양이 안 맞아 읽지 못한 결과가 있으면 알려 줘요(지우지는 않았어요)
+    if (pending && pending.unreadable) {
+      showError('폰에 남아 있는 앞의 결과 하나를 읽지 못했어요. 앱을 새 판으로 바꾼 직후라면 예전 판에서 찍은 것이라 그럴 수 있어요.');
+    }
     try {
       if (pending && pending.live) await openLiveResult(pending.live, pendingNotice(pending.live));
       else if (pending && pending.import) await openImportResult(pending.import, IMPORT_PENDING_NOTICE);

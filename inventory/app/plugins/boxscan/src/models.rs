@@ -3,8 +3,13 @@ use serde::{Deserialize, Serialize};
 /// 카메라가 읽은 바코드 하나. JSON 모양은 `goodphone-core::Read`와 같아요(raw, format, bbox).
 pub use goodphone_core::Read;
 
+// 결과를 받는 모델(Device, Phone, LiveScan, ImportedPhoto, PhotoImport)은 너그럽게 읽어요: 칸이 빠져 있으면 빈 값으로 채워요.
+// 칸 하나가 빠졌다고(저장 공간이 없어 확인용 자료를 뺀 결과, 예전 판이 폰에 적어 둔 결과) 통째로 못 읽으면 찍은 목록을 잃어요.
+// 새 칸을 더할 때도 이 규칙이면 예전 판이 적어 둔 결과를 그대로 읽어요. (칸의 종류를 바꾸는 것은 여전히 못 읽어요. 그건 하지 않아요.)
+
 /// 찍은 폰 정보(시험 보고서용).
-#[derive(Debug, Clone, Deserialize, Serialize)]
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
+#[serde(default)]
 pub struct Device {
   pub model: String,
   pub sdk: u32,
@@ -27,47 +32,65 @@ pub struct PhotoScan {
 
 /// 찍는 화면 목록의 폰 한 대(사장님이 확인·고친 최종 목록).
 /// `source`: "자동"(비춰서 읽음), "사진"(한꺼번에), "직접"(손으로 넣음), "고침"(읽은 번호를 고침)
-#[derive(Debug, Clone, Deserialize, Serialize)]
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
+#[serde(default)]
 pub struct Phone {
   pub brand: String,
   pub number: String,
   pub source: String,
-  #[serde(default)]
   pub original: Option<String>,
-  #[serde(default)]
   pub raw: Option<String>,
   /// 그 번호가 읽힌 순간의 라벨 사진(읽힌 바코드에 음영을 그린 것). 없을 수도 있어요.
-  #[serde(default)]
   pub photo: Option<String>,
 }
 
 /// 찍는 화면 결과. `reads`의 `bbox`는 그 프레임(또는 사진) 기준이에요.
-#[derive(Debug, Clone, Deserialize, Serialize)]
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
+#[serde(default)]
 pub struct LiveScan {
   pub duration_ms: u64,
   pub scans_dir: String,
   pub device: Device,
+  /// 읽은 바코드 원문(확인용). 저장 공간이 없어 결과를 파일로 못 건넨 큰 목록에서는 비어 있어요.
   pub reads: Vec<Read>,
-  #[serde(default)]
   pub phones: Vec<Phone>,
   /// [한꺼번에]로 찍은 사진 경로들
-  #[serde(default)]
   pub photos: Vec<String>,
   /// [완료]로 끝낸 결과가 아니라, 찍는 중에 임시로 적어 둔 목록을 되살린 것(찍는 화면이 닫히거나 앱이 꺼졌을 때)
-  #[serde(default)]
   pub draft: bool,
   /// 이 결과를 화면에 띄웠다고 알려 줄 때 쓰는 이름(`ack_result`). 그때까지 폰에 결과 파일이 남아 있어요. 없으면 알릴 것이 없어요.
-  #[serde(default)]
   pub ack: Option<String>,
 }
 
 /// 앱이 켜질 때 묻는 "결과 화면에 전해지지 못한 결과". `live` = 찍기, `import` = 사진에서 읽기. 없으면 비어 있어요.
 #[derive(Debug, Clone, Default, Deserialize, Serialize)]
+#[serde(default)]
 pub struct Pending {
-  #[serde(default)]
   pub live: Option<LiveScan>,
-  #[serde(default)]
   pub import: Option<PhotoImport>,
+  /// 폰에 남아 있지만 모양이 안 맞아 읽지 못한 결과의 수(화면이 알려 줘요). 보통은 0이에요.
+  pub unreadable: u32,
+}
+
+impl Pending {
+  /// 코틀린이 준 답(`{live, import}`)에서 읽을 수 있는 것만 꺼내요. 한쪽의 모양이 안 맞아도 다른 쪽은 살려요:
+  /// 통째로 실패하면 멀쩡한 목록까지 앱을 켤 때마다 숨겨져요. 못 읽은 것은 수만 세어 알려 줘요(파일은 폰에 그대로 있어요).
+  pub fn from_reply(reply: &serde_json::Value) -> Pending {
+    fn part<T: serde::de::DeserializeOwned>(reply: &serde_json::Value, key: &str, unreadable: &mut u32) -> Option<T> {
+      let value = reply.get(key).filter(|v| !v.is_null())?;
+      match serde_json::from_value(value.clone()) {
+        Ok(found) => Some(found),
+        Err(_) => {
+          *unreadable += 1;
+          None
+        }
+      }
+    }
+    let mut unreadable = 0;
+    let live = part(reply, "live", &mut unreadable);
+    let import = part(reply, "import", &mut unreadable);
+    Pending { live, import, unreadable }
+  }
 }
 
 /// 결과를 화면에 띄웠다는 표시. `token` = 결과에 붙어 온 `ack`.
@@ -84,37 +107,32 @@ pub struct Acked {
 }
 
 /// 사진 파일에서 읽기: 사진 한 장. `found` = 그 사진에서 읽은 폰 번호 수(이미 목록에 있던 것 포함).
-#[derive(Debug, Clone, Deserialize, Serialize)]
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
+#[serde(default)]
 pub struct ImportedPhoto {
   pub path: String,
   pub width: u32,
   pub height: u32,
   pub decode_ms: u64,
-  #[serde(default)]
   pub found: u32,
   /// 시험용: 실제로 한 읽기들("그대로", "곧게", "2배"…)과 잰 기울기(도)
-  #[serde(default)]
   pub steps: Vec<String>,
-  #[serde(default)]
   pub skew: f32,
   /// 열지 못한 사진(너무 크거나 사진이 아님). 이때 `path`는 비어 있어요.
-  #[serde(default)]
   pub failed: bool,
   pub reads: Vec<Read>,
 }
 
 /// 사진 파일에서 읽기 결과(카톡 공유·사진첩에서 고른 사진들). 고르지 않고 닫으면 `photos`가 비어 있어요.
-#[derive(Debug, Clone, Deserialize, Serialize)]
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
+#[serde(default)]
 pub struct PhotoImport {
   pub duration_ms: u64,
   pub scans_dir: String,
   pub device: Device,
-  #[serde(default)]
   pub photos: Vec<ImportedPhoto>,
-  #[serde(default)]
   pub phones: Vec<Phone>,
   /// 이 결과를 화면에 띄웠다고 알려 줄 때 쓰는 이름(`ack_result`)
-  #[serde(default)]
   pub ack: Option<String>,
 }
 

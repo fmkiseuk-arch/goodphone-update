@@ -1,0 +1,107 @@
+//! 찍는 화면(코틀린)이 건네는 결과의 모양을 받는 쪽(러스트 플러그인 모델)이 읽을 수 있는지 봐요.
+//! 플러그인 모듈은 타우리에 묶여 있어 이 컴퓨터에서 시험을 돌릴 수 없어서, 모델 파일만 여기로 가져와 시험해요.
+//! 번호는 모두 가짜예요(공개 저장소).
+#[allow(dead_code, unused_imports)]
+#[path = "../../app/plugins/boxscan/src/models.rs"]
+mod models;
+
+use models::*;
+use serde_json::json;
+
+fn device() -> serde_json::Value {
+    json!({ "model": "SM-T", "sdk": 34 })
+}
+
+/// 찍는 화면이 [완료]·임시 저장 때 쓰는 모양(LiveScanActivity.resultJson)
+fn live(numbers: &[&str]) -> serde_json::Value {
+    let phones: Vec<_> = numbers
+        .iter()
+        .map(|n| json!({ "brand": "갤럭시", "number": n, "source": "자동", "original": null, "raw": format!("SMA175AA{n}X"), "photo": null }))
+        .collect();
+    json!({
+        "duration_ms": 42000, "scans_dir": "/data/scans", "device": device(),
+        "reads": [{ "raw": "SMA175AA1234567X", "format": "CODE_128", "bbox": [1.0, 2.0, 3.0, 4.0], "t_ms": 1200 }],
+        "phones": phones, "photos": ["/data/scans/photo-1.jpg"],
+    })
+}
+
+/// 사진에서 읽기 화면이 쓰는 모양(PhotoImportActivity.finishWithResult)
+fn imported() -> serde_json::Value {
+    json!({
+        "duration_ms": 900, "scans_dir": "/data/scans", "device": device(),
+        "photos": [
+            { "path": "/data/scans/import-1.jpg", "found": 1, "width": 3000, "height": 4000, "decode_ms": 800, "steps": ["그대로"], "skew": 0.5,
+              "reads": [{ "raw": "SMA175AA1234567X", "format": "CODE_128", "bbox": [1.0, 2.0, 3.0, 4.0] }] },
+            { "path": "", "failed": true, "found": 0, "width": 0, "height": 0, "decode_ms": 0, "steps": [], "skew": 0.0, "reads": [] },
+        ],
+        "phones": [{ "brand": "갤럭시", "number": "1234567", "source": "사진", "original": null, "raw": "SMA175AA1234567X", "photo": "/data/scans/marked-import-1.jpg" }],
+    })
+}
+
+#[test]
+fn the_shapes_the_scan_screens_write_are_readable() {
+    let mut draft = live(&["1234567", "7654321"]);
+    draft["draft"] = json!(true);
+    draft["ack"] = json!("result-live-1.json");
+    let scan: LiveScan = serde_json::from_value(draft).unwrap();
+    assert_eq!(scan.phones.len(), 2);
+    assert_eq!(scan.reads[0].t_ms, Some(1200));
+    assert!(scan.draft);
+    assert_eq!(scan.ack.as_deref(), Some("result-live-1.json"));
+    let done: LiveScan = serde_json::from_value(live(&["1234567"])).unwrap();
+    assert!(!done.draft && done.ack.is_none());
+
+    let import: PhotoImport = serde_json::from_value(imported()).unwrap();
+    assert_eq!(import.photos.len(), 2);
+    assert!(import.photos[1].failed);
+    assert_eq!(import.phones[0].photo.as_deref(), Some("/data/scans/marked-import-1.jpg"));
+
+    // 취소했을 때의 빈 결과(ScanJson.emptyLive / emptyImport)
+    let empty: LiveScan = serde_json::from_value(json!({ "duration_ms": 0, "scans_dir": "/data/scans", "device": device(), "reads": [] })).unwrap();
+    assert!(empty.phones.is_empty());
+    let none: PhotoImport = serde_json::from_value(json!({ "duration_ms": 0, "scans_dir": "/data/scans", "device": device(), "photos": [], "phones": [] })).unwrap();
+    assert!(none.photos.is_empty());
+}
+
+// 결과를 받는 쪽은 너그러워야 해요: 칸 하나가 빠졌다고(저장 공간이 없어 확인용 자료를 뺀 결과, 예전 판이 적어 둔 결과)
+// 목록 전체를 못 받으면 찍은 폰을 잃어요.
+#[test]
+fn a_result_with_parts_missing_still_gives_its_phones() {
+    let bare: LiveScan = serde_json::from_value(json!({ "phones": [{ "brand": "갤럭시", "number": "1234567", "source": "자동" }] })).unwrap();
+    assert_eq!(bare.phones[0].number, "1234567");
+    assert_eq!(bare.duration_ms, 0);
+    assert!(bare.reads.is_empty() && bare.device.model.is_empty());
+    let slim: PhotoImport = serde_json::from_value(json!({
+        "photos": [{ "path": "/data/scans/import-1.jpg", "found": 2 }],
+        "phones": [{ "number": "1234567" }],
+    }))
+    .unwrap();
+    assert_eq!(slim.photos[0].found, 2);
+    assert!(slim.photos[0].reads.is_empty());
+    assert_eq!(slim.phones[0].number, "1234567");
+}
+
+// 앱이 켜질 때 받는 "못 받은 결과"는 찍기와 사진 읽기 두 가지예요. 한쪽이 읽을 수 없는 모양이어도 다른 쪽은 보여 줘야 해요
+// (통째로 실패하면 멀쩡한 목록이 켤 때마다 숨겨져요). 못 읽은 것이 있었다는 것은 알려 줘요.
+#[test]
+fn one_unreadable_part_never_hides_the_other() {
+    let both = Pending::from_reply(&json!({ "live": live(&["1234567"]), "import": imported() }));
+    assert!(both.live.is_some() && both.import.is_some());
+    assert_eq!(both.unreadable, 0);
+
+    let nothing = Pending::from_reply(&json!({ "live": null, "import": null }));
+    assert!(nothing.live.is_none() && nothing.import.is_none());
+    assert_eq!(nothing.unreadable, 0);
+    assert_eq!(Pending::from_reply(&json!({})).unreadable, 0);
+    assert_eq!(Pending::from_reply(&json!("엉뚱한 답")).unreadable, 0);
+
+    // 사진 읽기 쪽이 엉뚱한 모양(다음 판에서 모양이 바뀐 경우 등)
+    let odd = Pending::from_reply(&json!({ "live": live(&["1234567", "7654321"]), "import": { "photos": "사진이 아님" } }));
+    assert_eq!(odd.live.unwrap().phones.len(), 2);
+    assert!(odd.import.is_none());
+    assert_eq!(odd.unreadable, 1);
+    let other = Pending::from_reply(&json!({ "live": { "phones": 7 }, "import": imported() }));
+    assert!(other.live.is_none());
+    assert_eq!(other.import.unwrap().phones.len(), 1);
+    assert_eq!(other.unreadable, 1);
+}
