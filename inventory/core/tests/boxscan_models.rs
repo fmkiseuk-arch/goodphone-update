@@ -105,3 +105,33 @@ fn one_unreadable_part_never_hides_the_other() {
     assert_eq!(other.import.unwrap().phones.len(), 1);
     assert_eq!(other.unreadable, 1);
 }
+
+// 코틀린이 "있었는데 읽지 못한 결과"의 수를 같이 알려 주면(깨진 파일을 옆으로 치웠을 때) 러스트가 못 읽은 수와 더해요.
+// 찍는 화면이 닫혔는데 적어 둔 목록을 읽지 못한 빈 결과의 표시(unreadable), 확인용 자료를 뺀 결과의 표시(slim)도 받아요.
+#[test]
+fn what_kotlin_could_not_read_is_counted_too() {
+    let reply = Pending::from_reply(&json!({ "live": live(&["1234567"]), "import": { "photos": "사진이 아님" }, "unreadable": 2 }));
+    assert_eq!(reply.unreadable, 3);
+    assert_eq!(reply.live.unwrap().phones.len(), 1);
+    assert_eq!(Pending::from_reply(&json!({ "live": null, "import": null, "unreadable": 1 })).unreadable, 1);
+    assert_eq!(Pending::from_reply(&json!({ "unreadable": "엉뚱한 값" })).unreadable, 0);
+
+    let lost: LiveScan = serde_json::from_value(json!({ "duration_ms": 0, "scans_dir": "/data/scans", "device": device(), "reads": [], "unreadable": 1 })).unwrap();
+    assert_eq!(lost.unreadable, 1);
+    assert!(lost.phones.is_empty());
+
+    let mut slim = live(&["1234567"]);
+    slim["slim"] = json!(true);
+    slim["reads"] = json!([]);
+    let scan: LiveScan = serde_json::from_value(slim).unwrap();
+    assert!(scan.slim && scan.reads.is_empty());
+    assert_eq!(scan.phones.len(), 1);
+    let import: PhotoImport = serde_json::from_value(json!({ "photos": [], "phones": [], "slim": true })).unwrap();
+    assert!(import.slim);
+    let normal: LiveScan = serde_json::from_value(live(&["1234567"])).unwrap();
+    assert!(!normal.slim && normal.unreadable == 0);
+    // 파일 없이 들고 있는 목록의 이름표도 그대로 오가요
+    let mut held = live(&["1234567"]);
+    held["ack"] = json!("held-3");
+    assert_eq!(serde_json::from_value::<LiveScan>(held).unwrap().ack.as_deref(), Some("held-3"));
+}

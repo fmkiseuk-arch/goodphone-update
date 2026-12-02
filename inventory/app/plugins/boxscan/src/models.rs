@@ -59,7 +59,12 @@ pub struct LiveScan {
   /// [완료]로 끝낸 결과가 아니라, 찍는 중에 임시로 적어 둔 목록을 되살린 것(찍는 화면이 닫히거나 앱이 꺼졌을 때)
   pub draft: bool,
   /// 이 결과를 화면에 띄웠다고 알려 줄 때 쓰는 이름(`ack_result`). 그때까지 폰에 결과 파일이 남아 있어요. 없으면 알릴 것이 없어요.
+  /// (저장 공간이 없어 파일에 못 적은 목록은 앱이 들고 있고, 그 이름표가 와요.)
   pub ack: Option<String>,
+  /// 찍는 화면이 닫히며 적어 둔 목록이 있었는데 읽지 못한 수(이때 `phones`는 비어 있어요). 화면이 알려 줘요. 보통은 0이에요.
+  pub unreadable: u32,
+  /// 저장 공간이 없어 결과를 파일로 못 건넨 큰 목록이라 확인용 자료(`reads`)를 뺐다는 표시. 모델 코드를 붙이지 못해요.
+  pub slim: bool,
 }
 
 /// 앱이 켜질 때 묻는 "결과 화면에 전해지지 못한 결과". `live` = 찍기, `import` = 사진에서 읽기. 없으면 비어 있어요.
@@ -73,8 +78,9 @@ pub struct Pending {
 }
 
 impl Pending {
-  /// 코틀린이 준 답(`{live, import}`)에서 읽을 수 있는 것만 꺼내요. 한쪽의 모양이 안 맞아도 다른 쪽은 살려요:
+  /// 코틀린이 준 답(`{live, import, unreadable}`)에서 읽을 수 있는 것만 꺼내요. 한쪽의 모양이 안 맞아도 다른 쪽은 살려요:
   /// 통째로 실패하면 멀쩡한 목록까지 앱을 켤 때마다 숨겨져요. 못 읽은 것은 수만 세어 알려 줘요(파일은 폰에 그대로 있어요).
+  /// 코틀린이 읽지 못해 건너뛴 파일의 수(`unreadable`)도 여기에 더해요.
   pub fn from_reply(reply: &serde_json::Value) -> Pending {
     fn part<T: serde::de::DeserializeOwned>(reply: &serde_json::Value, key: &str, unreadable: &mut u32) -> Option<T> {
       let value = reply.get(key).filter(|v| !v.is_null())?;
@@ -86,7 +92,7 @@ impl Pending {
         }
       }
     }
-    let mut unreadable = 0;
+    let mut unreadable = reply.get("unreadable").and_then(|v| v.as_u64()).map_or(0, |n| n.min(u64::from(u32::MAX)) as u32);
     let live = part(reply, "live", &mut unreadable);
     let import = part(reply, "import", &mut unreadable);
     Pending { live, import, unreadable }
@@ -134,6 +140,8 @@ pub struct PhotoImport {
   pub phones: Vec<Phone>,
   /// 이 결과를 화면에 띄웠다고 알려 줄 때 쓰는 이름(`ack_result`)
   pub ack: Option<String>,
+  /// 저장 공간이 없어 결과를 파일로 못 건넨 큰 결과라 사진마다의 확인용 자료(`reads`)를 뺐다는 표시
+  pub slim: bool,
 }
 
 /// 보내기. `title` = 보낼 곳 고르는 창의 제목, `copy` = 글을 복사도 해 둘지(카톡은 사진을 보낼 때 글을 빼기도 해요).
