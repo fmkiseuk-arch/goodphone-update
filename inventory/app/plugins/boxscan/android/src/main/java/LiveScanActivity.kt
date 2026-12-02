@@ -606,12 +606,13 @@ class LiveScanActivity : AppCompatActivity() {
         }
     }
 
+    private val statusTick = Runnable { refreshStatus() }
+
     /** 네모 아래 안내를 잠깐([holdMs]) 바꿔요(사진 읽기 결과 등). */
     private fun showMessage(text: String, holdMs: Long = 4000) {
         message = text
         messageUntil = SystemClock.elapsedRealtime() + holdMs
         refreshStatus()
-        guideLayer.postDelayed({ refreshStatus() }, holdMs + 50)
     }
 
     /** 네모 아래 안내 한 줄: 방금 읽음 > 잠깐 보여 줄 말 > 지금 상태. */
@@ -625,6 +626,10 @@ class LiveScanActivity : AppCompatActivity() {
             uiState == SEEN || uiState == NUMBER -> guideLayer.setStatus(SEEN_TEXT, GuideOverlay.WHITE)
             else -> guideLayer.setStatus(IDLE_TEXT, GuideOverlay.WHITE)
         }
+        // 잠깐 보여 주는 말(✔ 번호, 사진 결과)은 때가 되면 내려요. 예약은 하나만 둬요(영상이 안 와도 내려가게).
+        guideLayer.removeCallbacks(statusTick)
+        val next = minOf(if (okUntil > now) okUntil else Long.MAX_VALUE, if (messageUntil > now) messageUntil else Long.MAX_VALUE)
+        if (next != Long.MAX_VALUE) guideLayer.postDelayed(statusTick, next - now + 30)
     }
 
     /** 화면 스레드: 읽은 바코드를 기록하고, 새 폰 번호면 목록에 넣고 '삑'. */
@@ -646,7 +651,6 @@ class LiveScanActivity : AppCompatActivity() {
                     pauseUntil = now + CONFIRM_PAUSE_MS
                     okText = "✔ $brand $number"
                     okUntil = now + 1500
-                    guideLayer.postDelayed({ refreshStatus() }, 1550)
                     signal()
                     render(flash = true)
                     known = null
@@ -658,7 +662,6 @@ class LiveScanActivity : AppCompatActivity() {
             known?.let {
                 okText = "이미 목록에 있어요 · ${it.brand} ${it.number}"
                 okUntil = now + 1200
-                guideLayer.postDelayed({ refreshStatus() }, 1250)
             }
         }
         refreshStatus()
