@@ -192,7 +192,13 @@ async function sendNumbers() {
   btn.disabled = true;
   try {
     // 글: 한 줄에 한 대(번호 옆에 모델 코드·상품 바코드). 사진: 같은 사진에 여러 대가 있으면 한 번만.
-    const text = await invoke('share_text', { phones, analysis: current.analysis });
+    let text;
+    try {
+      text = await invoke('share_text', { phones, analysis: current.analysis });
+    } catch (e) {
+      // 글을 못 만들어도 번호는 보내요(모델 코드 없이 번호만)
+      text = [`굳폰 재고 ${phones.length}대`, ...phones.map((p, i) => `${i + 1}. ${p.brand} ${p.number}`)].join('\n');
+    }
     const paths = [...new Set(phones.map((p) => p.photo).filter(Boolean))];
     const sent = await invoke('plugin:boxscan|share', { text, paths, title: '번호와 사진 보내기', copy: true });
     const n = sent && typeof sent.files === 'number' ? sent.files : paths.length;
