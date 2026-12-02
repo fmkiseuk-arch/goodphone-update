@@ -115,7 +115,7 @@ use goodphone_core::*;
 #[test] fn all_digits_ten_is_other() { assert_eq!(classify("0364032123").0, Kind::Other); }
 ```
 
-`8806095426280`과 `0194253397199`는 검증 숫자가 맞는 값이어야 해요. 다르면 `ean13_ok`로 맞는 값을 만들어 바꾸세요.
+(`8806095426280`, `0194253397199`는 검증 숫자가 맞는 값이에요. `490154203237518`, `356938035643809`는 Luhn이 맞는 IMEI예요.)
 
 - [ ] **Step 2: 실패 확인**
 
@@ -176,7 +176,7 @@ Expected: 12 passed
 }
 #[test] fn ignores_group_without_phone_numbers() {
     // 택배 송장 바코드 하나만 따로 있음
-    let reads = vec![r("490154203237518",100.,100.,300.,40.), r("6012345678901",900.,900.,300.,60.)];
+    let reads = vec![r("490154203237518",100.,100.,300.,40.), r("6012345678909",900.,900.,300.,60.)];
     let a = analyze(&reads);
     assert_eq!(a.units.len(), 1);
     assert_eq!(a.not_phone.len(), 1);
@@ -278,6 +278,7 @@ git commit -m "재고: 안드로이드 빌드 환경과 빈 Tauri 앱"
     - 훑기의 `bbox`는 그 프레임 기준이에요.
   - `plugin:boxscan|share` 인자 `{ text: String, paths: Vec<String> }` → `()`: 안드로이드 공유 창(`ACTION_SEND_MULTIPLE`, `FileProvider`)
   - `Device { model: String, sdk: u32 }`
+  - JSON 키는 위 이름 그대로(snake_case)예요. 코틀린 `RawRead.box`는 JSON에서 `bbox: [l, t, r, b]` 배열로 바꿔 보내요.
   - 사용자가 취소하면 `reads`가 빈 결과로 와요(오류 아님). 카메라 권한을 거절하면 오류 메시지 `"카메라를 허용해 주세요. 설정 → 앱 → 굳폰 재고(시험) → 권한"`이 와요.
 - `ScanMath.kt` (순수 함수):
   - `data class Box(val l: Float, val t: Float, val r: Float, val b: Float)`
@@ -366,7 +367,7 @@ git commit -m "재고: 카메라 플러그인(한 장 찍기·훑기·공유)"
 - Modify: `inventory/app/src-tauri/src/lib.rs`
   - `#[tauri::command] fn analyze(reads: Vec<goodphone_core::Read>) -> goodphone_core::Analysis`
   - `#[tauri::command] fn save_report(app: tauri::AppHandle, report: serde_json::Value) -> Result<String, String>`: 앱 데이터 폴더 `scans/report-YYYYMMDD-HHMMSS.json`에 저장하고 경로를 돌려줘요.
-- Create: `inventory/app/src-tauri/src/report.rs` (`fn report_file_name(now: chrono-free epoch ms 계산 또는 std 시간) -> String`; 의존성 추가 없이 UTC 기준 `report-YYYYMMDD-HHMMSS.json`)
+- Create: `inventory/app/src-tauri/src/report.rs` (`pub fn report_file_name(epoch_ms: u64) -> String`: UTC 기준 `report-YYYYMMDD-HHMMSS.json`, 날짜 크레이트를 추가하지 않고 계산)
 - Create: `inventory/app/ui/index.html`, `inventory/app/ui/app.js`, `inventory/app/ui/style.css`
 - Test: `inventory/app/src-tauri/src/report.rs` 안 `#[cfg(test)]`
 
@@ -403,11 +404,13 @@ git commit -m "재고: 카메라 플러그인(한 장 찍기·훑기·공유)"
 ```rust
 #[test] fn report_name_from_epoch() {
     // 2026-12-02 01:02:03 UTC
-    assert_eq!(report_file_name(1_764_637_323_000), "report-20261202-010203.json");
+    assert_eq!(report_file_name(1_796_173_323_000), "report-20261202-010203.json");
+}
+#[test] fn report_name_pads_single_digits() {
+    // 1970-01-01 00:00:00 UTC
+    assert_eq!(report_file_name(0), "report-19700101-000000.json");
 }
 ```
-
-`1_764_637_323_000`이 2026-12-02 01:02:03 UTC가 아니면, 그 시각에 맞는 값으로 바꿔요.
 
 - [ ] **Step 2: 실패 확인**
 
