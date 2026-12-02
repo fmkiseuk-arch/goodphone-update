@@ -600,6 +600,26 @@ class BoxScanPluginTest {
         assertTrue(pending().isNull("live"))
     }
 
+    // 받는 쪽이 끝내 받았다고 하지 않는 일이 되풀이돼도, 들고 있는 목록이 끝없이 쌓이지 않아요(가장 새것 네 개만 들고 있어요).
+    @Test fun lists_kept_in_memory_do_not_pile_up_without_bound() {
+        storageFull()
+        val tokens = (1..6).map { n ->
+            DraftBook(activity).save(1) { liveJson(*Array(n) { i -> "${1000000 + i}" }) }
+            val lost = cancelledScan() // 이 답들은 모두 사라진 화면으로 갔어요
+            assertEquals(n, phoneCount(lost))
+            lost.getString("ack")
+        }
+        assertEquals("이름표는 서로 달라요", 6, tokens.toSet().size)
+        // 새 화면이 물으면 가장 새것부터 하나씩 줘요. 네 개까지만 남아 있어요.
+        val got = ArrayList<Int>()
+        while (got.size < 10) {
+            val live = pending().optJSONObject("live") ?: break
+            got.add(live.getJSONArray("phones").length())
+            ack(live.getString("ack"))
+        }
+        assertEquals(listOf(6, 5, 4, 3), got)
+    }
+
     // [완료]로 끝낸 결과가 통째로 왔으면(파일을 못 썼어요) 그 결과가 온전한 목록이에요.
     // 찍는 동안 못 적고 들고 있던 옛 임시 목록을 나중에 또 내놓지 않아요(이미 본 목록이 다시 뜨면 두 번 세게 돼요).
     @Test fun a_finished_scan_leaves_no_unwritten_list_behind() {
