@@ -166,7 +166,9 @@ class LiveScanActivity : AppCompatActivity() {
 
     // 찍던 목록을 잃지 않게 임시로 적어 두는 일(화면 스레드에서만 만져요)
     private val ui = Handler(Looper.getMainLooper())
-    private val drafts by lazy { DraftBook(applicationContext) }
+    private var session = -1L // 이 화면이 시작할 때의 임시 목록 차례. 달라지면 누가 이 화면의 목록을 가져간 거예요([over])
+    private val drafts by lazy { DraftBook(applicationContext, session) }
+    private var resumed = false // 화면이 앞에 떠 있는지(떠나 있는 동안에는 목록이 바뀌면 바로 적어요)
     private var listVersion = 0L // 목록(번호·사진)이 바뀔 때마다 1씩
     private var draftReads = 0 // 마지막으로 베껴 둘 때의 읽은 바코드 수
     private var saveScheduled = false
@@ -297,6 +299,7 @@ class LiveScanActivity : AppCompatActivity() {
             // (다음에 앱이 켜질 때 결과 화면이 보여 줘요).
             ScanJson.parkDraft(this)
         }
+        session = ScanJson.draftSession() // 이제부터 임시 목록은 이 화면 차례예요
         // 손을 안 대고 비추니 화면이 꺼지지 않게 해요.
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         engine = try {
@@ -868,8 +871,8 @@ class LiveScanActivity : AppCompatActivity() {
 
     /** 화면 스레드: 읽은 바코드를 기록하고, 새 폰 번호면 목록에 넣고 '삑'. */
     internal fun onFrame(found: List<RawRead>, k: Float, state: Int) {
-        // [완료]를 누른 뒤 늦게 온 결과는 버려요(닫힌 화면에서 소리를 내다 앱이 꺼지지 않게).
-        if (finished || isDestroyed) return
+        // [완료]를 누른 뒤 늦게 온 결과는 버려요(닫힌 화면에서 소리를 내다 앱이 꺼지지 않게). 목록을 이미 건넨 화면도 마찬가지예요.
+        if (over()) return
         uiState = state
         // 보고서용 원문: 같은 값은 한 번만(잠깐 안 보였다가 다시 나오면 다시)
         val fresh = filter.feed(found.map { it.raw })
@@ -1157,7 +1160,7 @@ class LiveScanActivity : AppCompatActivity() {
         shoot.isEnabled = true
         snapshotBusy = false
         hold(false)
-        if (finished || isDestroyed) {
+        if (over()) {
             shot?.recycle()
             return
         }
@@ -1214,7 +1217,7 @@ class LiveScanActivity : AppCompatActivity() {
      * 그동안은 "마무리하는 중" 창을 띄워 두고, 너무 오래 걸리면 지금까지의 목록을 돌려줘요.
      */
     private fun finishWithResult() {
-        if (finished || closing) return
+        if (over() || closing) return
         closing = true
         closedAt = SystemClock.elapsedRealtime()
         hold(true) // 마무리하는 동안에는 새 번호를 넣지 않아요
@@ -1258,23 +1261,49 @@ class LiveScanActivity : AppCompatActivity() {
         }
     }
 
-    /** 화면 스레드: 결과(JSON)를 돌려주고 닫아요. 한 번만 해요. */
+    /** 화면 스레드: 결과(JSON)를 돌려주고 닫아요. 한 번만 해요. 목록을 이미 건넨 화면이면 결과를 또 만들지 않아요. */
     private fun deliver() {
-        if (finished) return
+        if (over()) return
         finished = true
         guideLayer.removeCallbacks(deliverNow)
         ui.removeCallbacks(saveSoon)
         drafts.close() // 줄 서 있던 임시 저장이 뒤늦게 파일을 되살리지 않게
+        dismissClosing()
+        val data = ScanJson.resultIntent(this, resultJson(snapshot(closedAt - started)))
+        // 결과를 파일에 적었을 때만 임시 목록을 지워요(둘 중 하나는 늘 폰에 남아 있게). 저장 공간이 없어 파일을 못 썼으면 결과는
+        // 통째로 실려 가고, 앞서 적어 둔 임시 목록은 그대로 둬요: 첫 화면이 그것을 '못 받은 결과'로 맡아 뒀다가 결과를 띄운 뒤에 지워요.
+        if (data.hasExtra(ScanJson.EXTRA_RESULT_FILE)) ScanJson.clearDraft(this, session)
+        setResult(RESULT_OK, data)
+        finish()
+    }
+
+    /** 마무리 창을 치워요. */
+    private fun dismissClosing() {
         try {
             closingDialog?.dismiss()
         } catch (e: RuntimeException) {
-            // 창이 이미 사라졌어도 결과는 돌려줘요
+            // 창이 이미 사라졌어도 그대로 가요
         }
         closingDialog = null
-        val data = ScanJson.resultIntent(this, resultJson(snapshot(closedAt - started)))
-        ScanJson.clearDraft(this) // 결과를 적은 뒤에 임시 목록을 지워요(둘 중 하나는 늘 남아 있게)
-        setResult(RESULT_OK, data)
-        finish()
+    }
+
+    /**
+     * 화면 스레드: 이 화면이 끝났는지. 끝난 화면은 목록도 임시 파일도 건드리지 않아요.
+     * 이 화면의 임시 목록을 누가 가져갔으면 그때 끝난 거예요. 홈으로 나갔다가 앱 아이콘으로 돌아오면 안드로이드가 이 화면을 닫기로 하고
+     * 첫 화면이 그 목록을 결과로 받아 가는데, 이 화면이 아직 다 가려지지 않았을 때는 닫기로 한 것을 바로 알려 주지 않아요
+     * (사라지기 전까지 카메라도 켜져 있어요). 그 사이에 번호를 더 넣거나 임시 목록·결과를 또 쓰면 받아 간 목록과 어긋나요:
+     * '삑' 한 폰이 받아 간 목록에 없거나, 다음에 앱을 켤 때 이미 받은 목록이 또 떠요. 그래서 알아챈 순간 멈추고 닫아요.
+     */
+    private fun over(): Boolean {
+        if (finished || isDestroyed) return true
+        if (ScanJson.draftSession() == session) return false
+        finished = true
+        drafts.close()
+        ui.removeCallbacks(saveSoon)
+        if (::guideLayer.isInitialized) guideLayer.removeCallbacks(deliverNow)
+        dismissClosing()
+        if (!isFinishing) finish()
+        return true
     }
 
     /** 화면 스레드: 지금의 목록을 베껴 둬요. */
@@ -1304,10 +1333,21 @@ class LiveScanActivity : AppCompatActivity() {
             .put("photos", JSONArray(s.photos))
     }
 
-    /** 화면 스레드: 목록(번호·사진)이 바뀌었어요. 곧([DRAFT_DELAY_MS] 안에) 임시로 적어 둬요. */
+    /**
+     * 화면 스레드: 목록(번호·사진)이 바뀌었어요. 곧([DRAFT_DELAY_MS] 안에) 임시로 적어 둬요.
+     * 화면을 떠나 있는 동안(홈 버튼을 누른 직후 등)에는 기다리지 않고 바로 적어요: 이때는 언제든 첫 화면이 임시 목록을 받아 갈 수
+     * 있어서, 조금 뒤에 적으면 방금 '삑' 한 폰이 받아 간 목록에서 빠져요.
+     */
     private fun listChanged() {
         listVersion++
-        if (saveScheduled || finished) return
+        if (over()) return
+        if (!resumed) {
+            ui.removeCallbacks(saveSoon)
+            saveScheduled = false
+            saveDraft(now = true)
+            return
+        }
+        if (saveScheduled) return
         saveScheduled = true
         ui.postDelayed(saveSoon, DRAFT_DELAY_MS)
     }
@@ -1318,7 +1358,7 @@ class LiveScanActivity : AppCompatActivity() {
      * 평소에는 임시 저장 스레드에 맡겨요(화면이 버벅이지 않게).
      */
     private fun saveDraft(now: Boolean) {
-        if (finished) return
+        if (over()) return
         if (now && reads.size != draftReads) listVersion++ // 목록은 그대로여도 그 뒤에 읽힌 바코드가 있으면 같이 적어요
         val version = listVersion
         val snap = if (phones.size > 0) snapshot(SystemClock.elapsedRealtime() - started) else null
@@ -1339,7 +1379,13 @@ class LiveScanActivity : AppCompatActivity() {
         if (orientation.canDetectOrientation()) orientation.enable()
     }
 
+    override fun onResume() {
+        super.onResume()
+        resumed = true
+    }
+
     override fun onPause() {
+        resumed = false
         // 화면을 떠나는 순간(홈 버튼, 다른 앱) 찍던 목록을 적어 둬요. 이 상태에서 앱 아이콘으로 돌아오면 안드로이드가
         // 이 화면을 결과 없이 닫아 버리고, 오래 두면 앱을 꺼 버리기도 해요. 적어 둔 목록은 결과 화면이 되살려요.
         // 화면이 완전히 가려질 때(onStop)까지 미루면 늦어요: 이 화면이 보이는 채로 닫히면 첫 화면이 그 전에 결과를 받아요.
@@ -1367,6 +1413,7 @@ class LiveScanActivity : AppCompatActivity() {
 
     override fun onDestroy() {
         finished = true
+        drafts.close() // 줄 서 있던 임시 저장이 화면이 사라진 뒤에 쓰지 않게
         ui.removeCallbacks(saveSoon)
         ui.removeCallbacks(evidenceSaved)
         worker.shutdown()
@@ -1379,12 +1426,7 @@ class LiveScanActivity : AppCompatActivity() {
         // 마무리 창이 떠 있는 채로 화면이 사라지면(시스템이 닫음) 창과 예약을 치워요
         // (엔진을 못 켜서 화면을 만들기도 전에 닫힌 경우에는 가이드 화면이 없어요)
         if (::guideLayer.isInitialized) guideLayer.removeCallbacks(deliverNow)
-        try {
-            closingDialog?.dismiss()
-        } catch (e: RuntimeException) {
-            // 이미 사라진 창이면 그대로 둬요
-        }
-        closingDialog = null
+        dismissClosing()
         super.onDestroy()
     }
 }

@@ -69,9 +69,12 @@ class LiveScanActivityTest {
         LiveScanActivity.useCamera = false
     }
 
+    private val realWrite = ScanJson.write
+
     @After fun restore() {
         LiveScanActivity.engineFactory = { ZxingEngine() }
         LiveScanActivity.useCamera = true
+        ScanJson.write = realWrite
     }
 
     private fun launch(): LiveScanActivity = Robolectric.buildActivity(LiveScanActivity::class.java).setup().get()
@@ -631,20 +634,95 @@ class LiveScanActivityTest {
         assertFalse(draftFile(controller.get()).exists())
     }
 
-    // 시스템이 이 화면을 닫을 때(화면이 보이는 채로 앱 아이콘을 누른 경우 등) 순서: 떠남(pause) → 첫 화면이 결과를 받음 → 가려짐(stop).
-    // 첫 화면이 임시 목록을 받아 간 뒤에, 닫히는 화면이 다시 적어서 주인 없는 목록을 남기면 안 돼요.
+    // 홈 버튼을 누르고 곧바로(이 화면이 다 가려지기 전에) 앱 아이콘을 누르면: 떠남(pause) → 안드로이드가 이 화면을 닫기로 함
+    // → 첫 화면이 임시 목록을 결과로 받아 감 → (잠시 뒤) 가려짐(stop) → 사라짐. 안드로이드는 닫기로 한 것을 이 화면에 바로 알려 주지 않아서,
+    // 사라지기 전까지 이 화면은 살아 있고 카메라도 켜져 있어요. 그 사이에 번호를 더 넣거나 임시 목록을 다시 적으면 안 돼요
+    // (받아 간 목록에는 없는 폰이 '삑' 하거나, 주인 없는 목록이 남아 다음에 앱을 켤 때 이미 받은 목록이 또 떠요).
     @Test fun a_screen_being_closed_does_not_write_the_list_again_after_it_was_taken() {
         val controller = Robolectric.buildActivity(LiveScanActivity::class.java).setup()
         val activity = controller.get()
         activity.onFrame(listOf(iphone), 0.5f, LiveScanActivity.NUMBER)
         controller.pause()
+        assertFalse("안드로이드가 닫는 중이라고 아직 알려 주지 않았어요", activity.isFinishing)
         assertTrue(draftFile(activity).isFile)
         // 첫 화면이 그 목록을 받아 가요('못 받은 결과'로 이름을 바꿔서 건네고, 띄운 뒤 "받았어요" 하면 지워요)
         val handed = ScanJson.parkDraft(activity)!!
         assertTrue(ScanJson.ack(activity, handed.name))
+        // 그 뒤에 늦게 온 영상과, 늦게 저장된 라벨 사진
+        ShadowSystemClock.advanceBy(Duration.ofMillis(1100))
+        activity.onFrame(listOf(galaxy), 0.5f, LiveScanActivity.NUMBER)
+        activity.evidence.put("QW3RT5YU8P", "/scans/label-QW3RT5YU8P-1.jpg")
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(LiveScanActivity.DRAFT_DELAY_MS + 100))
+        activity.draftWorker.submit {}.get()
+        idle()
+        assertTrue("건넨 뒤에는 번호를 더 넣지 않아요", texts(root(activity)).none { it.contains("1234567") })
+        assertTrue("목록이 넘어갔으니 스스로 닫아요", activity.isFinishing)
         controller.stop().destroy()
         assertFalse(draftFile(activity).exists())
         assertTrue("주인 없는 목록이 남지 않아요", ScanJson.scansDir(activity).listFiles()!!.none { it.name.startsWith("result-") })
+    }
+
+    // 화면을 떠나 있는 동안(홈 버튼을 누른 직후 등)에 읽힌 번호는 기다리지 않고 바로 적어요.
+    // 이때는 언제든 첫 화면이 임시 목록을 받아 갈 수 있어서, 1~2초 뒤에 적으면 '삑' 한 폰이 받아 간 목록에서 빠져요.
+    @Test fun a_number_read_while_the_screen_is_away_is_saved_at_once() {
+        val controller = Robolectric.buildActivity(LiveScanActivity::class.java).setup()
+        val activity = controller.get()
+        activity.onFrame(listOf(iphone), 0.5f, LiveScanActivity.NUMBER)
+        controller.pause()
+        ShadowSystemClock.advanceBy(Duration.ofMillis(1100))
+        activity.onFrame(listOf(galaxy), 0.5f, LiveScanActivity.NUMBER) // 떠나는 사이에 늦게 온 영상에서 '삑'
+        assertEquals("기다리지 않고 바로 적어요", listOf("QW3RT5YU8P", "1234567"), draftNumbers(activity))
+        // 돌아오면 다시 평소처럼(조금 모아서) 적어요
+        controller.resume()
+        button(root(activity), "지우기").performClick()
+        dialog().getButton(DialogInterface.BUTTON_POSITIVE).performClick()
+        assertEquals(2, draftNumbers(activity).size)
+        saved(activity)
+        assertEquals(listOf("QW3RT5YU8P"), draftNumbers(activity))
+    }
+
+    // [완료]를 누르고 마무리하는 사이에 홈 → 앱 아이콘: 첫 화면이 임시 목록을 받아 간 뒤에 마무리가 끝나도 결과를 또 만들지 않아요
+    // (또 만들면 받는 사람 없는 결과 파일이 남아, 다음에 앱을 켤 때 같은 목록이 한 번 더 떠요).
+    @Test fun no_second_result_is_made_after_the_list_was_handed_out() {
+        val controller = Robolectric.buildActivity(LiveScanActivity::class.java).setup()
+        val activity = controller.get()
+        activity.onFrame(listOf(iphone), 0.5f, LiveScanActivity.NUMBER)
+        val gate = CountDownLatch(1)
+        activity.photoWorker.execute { gate.await() } // 라벨 사진을 저장하는 중이라 마무리가 기다려요
+        try {
+            button(root(activity), "완료").performClick()
+            idle()
+            assertFalse("마무리하는 중", activity.isFinishing)
+            controller.pause()
+            val handed = ScanJson.parkDraft(activity)!! // 첫 화면이 받아 감
+            assertEquals(1, JSONObject(handed.readText()).getJSONArray("phones").length())
+            assertTrue(ScanJson.ack(activity, handed.name))
+        } finally {
+            gate.countDown() // 기다리던 마무리가 뒤늦게 끝나요
+        }
+        waitUntil("화면이 닫힘") { activity.isFinishing }
+        idle()
+        assertNull("결과를 또 돌려주지 않아요", shadowOf(activity).resultIntent)
+        assertTrue("받는 사람 없는 결과가 남지 않아요", ScanJson.scansDir(activity).listFiles()!!.none { it.name.startsWith("result-") })
+        assertNull("마무리 창도 치워요", ShadowDialog.getShownDialogs().firstOrNull { it.isShowing })
+    }
+
+    // 저장 공간이 없어 [완료] 결과를 파일로 못 쓰면 결과를 통째로 실어 보내요. 그때는 앞서 적어 둔 임시 목록을 지우지 않아요:
+    // 실어 보낸 결과가 첫 화면에 닿지 못하면(화면이 그 사이 새로 만들어짐, 너무 커서 못 건넴) 폰에 남은 것이 그것뿐이에요.
+    @Test fun when_the_result_cannot_be_filed_the_saved_list_is_kept() {
+        val activity = launch()
+        activity.onFrame(listOf(iphone), 0.5f, LiveScanActivity.NUMBER)
+        saved(activity) // 여기까지는 적혔어요
+        ScanJson.write = { _, _ -> throw java.io.IOException("가짜: 저장 공간이 없어요") }
+        ShadowSystemClock.advanceBy(Duration.ofMillis(1100))
+        activity.onFrame(listOf(galaxy), 0.5f, LiveScanActivity.NUMBER) // 이 폰은 임시 목록에 못 적어요
+        saved(activity)
+        button(root(activity), "완료").performClick()
+        waitUntil("화면이 닫힘") { activity.isFinishing }
+        val data = shadowOf(activity).resultIntent
+        assertNull("파일을 못 썼어요", data.getStringExtra(ScanJson.EXTRA_RESULT_FILE))
+        assertEquals("결과는 통째로 실려 가요", 2, JSONObject(data.getStringExtra(ScanJson.EXTRA_RESULT)!!).getJSONArray("phones").length())
+        assertEquals("앞서 적어 둔 목록은 그대로 남아요", listOf("QW3RT5YU8P"), draftNumbers(activity))
     }
 
     // 시스템이 닫는 중인 화면은 목록을 더 바꾸지 않아요: 방금 적은 목록이 곧 결과로 넘어가니, 그 뒤에 읽힌 번호가 말없이 빠지면 안 돼요.

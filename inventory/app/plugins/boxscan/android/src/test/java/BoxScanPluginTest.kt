@@ -18,7 +18,9 @@ import com.fasterxml.jackson.databind.DeserializationFeature
 import com.fasterxml.jackson.databind.ObjectMapper
 import org.json.JSONArray
 import org.json.JSONObject
+import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -68,6 +70,17 @@ class BoxScanPluginTest {
         activity = Robolectric.buildActivity(Activity::class.java).setup().get()
         plugin = BoxScanPlugin(activity)
         scans = ScanJson.scansDir(activity)
+    }
+
+    private val realWrite = ScanJson.write
+
+    @After fun restoreWriting() {
+        ScanJson.write = realWrite
+    }
+
+    /** 저장 공간이 없는 상황: 이 뒤로 파일 쓰기가 모두 실패해요. */
+    private fun storageFull() {
+        ScanJson.write = { _, _ -> throw java.io.IOException("가짜: 저장 공간이 없어요") }
     }
 
     private fun call(command: String, args: JSONObject, reply: Reply) =
@@ -262,9 +275,13 @@ class BoxScanPluginTest {
         plugin.liveDone(call("scanLive", JSONObject(), reply), androidx.activity.result.ActivityResult(Activity.RESULT_CANCELED, null))
         assertNull(reply.error)
         assertEquals(0, JSONObject(reply.ok!!).getJSONArray("reads").length()) // 빈 결과
-        assertTrue("깨진 파일은 치워요", scans.listFiles()!!.none { it.name.startsWith("result-") })
+        // 깨진 파일은 다시 내놓지 않게 옆으로 치워요. 지우지는 않아요(안에 남은 번호를 나중에라도 꺼내 볼 수 있게).
+        assertTrue("깨진 파일은 다시 내놓지 않아요", scans.listFiles()!!.none { it.name.startsWith("result-") && it.name.endsWith(".json") })
+        val aside = scans.listFiles()!!.single { it.name.endsWith(".bad") }
+        assertEquals("{\"phones\":[{\"brand\":\"갤", aside.readText())
         File(scans, ScanJson.DRAFT_FILE).writeText("")
         assertTrue(pending().isNull("live"))
+        assertTrue("또 물어도 그대로 없어요", pending().isNull("live"))
         // 온전한 목록 위에 새로 쓰기: 끝까지 쓴 뒤에만 바꿔요
         assertTrue(ScanJson.writeDraft(activity, liveJson("1234567")))
         assertTrue(ScanJson.writeDraft(activity, liveJson("1234567", "7654321")))
@@ -369,6 +386,103 @@ class BoxScanPluginTest {
         val box = reads.getJSONObject(0).getJSONArray("bbox")
         assertEquals(listOf(0.0, 1.0, 0.0, 2.0), (0 until 4).map { box.getDouble(it) })
         assertEquals("SQW3RT5YU8P", reads.getJSONObject(0).getString("raw"))
+    }
+
+    // --- 마지막 독립 확인에서 찾은 것: 저장 공간이 없을 때, 전원이 꺼질 때, 목록을 건넨 뒤 ---
+
+    // 저장 공간이 없어 결과 파일을 못 쓰면 결과를 통째로 실어 보내요. 너무 크면(안드로이드가 못 건네요) 확인용 바코드 원문을 빼고 폰 목록만 실어요.
+    @Test fun when_the_result_cannot_be_filed_it_still_travels_and_a_huge_one_is_slimmed() {
+        storageFull()
+        val small = ScanJson.resultIntent(activity, liveJson("1234567"))
+        assertNull(small.getStringExtra(ScanJson.EXTRA_RESULT_FILE))
+        assertEquals(1, JSONObject(small.getStringExtra(ScanJson.EXTRA_RESULT)!!).getJSONArray("phones").length())
+        val manyReads = JSONArray((1..4000).map { JSONObject().put("raw", "SMS942EV" + (1000000 + it)).put("format", "CODE_128").put("bbox", JSONArray(listOf(1.5, 2.5, 3.5, 4.5))).put("t_ms", it) })
+        val huge = liveJson(*(1..150).map { (1000000 + it).toString() }.toTypedArray()).put("reads", manyReads)
+        assertTrue("시험 전제: 통째로 싣기에는 커요", huge.toString().length > ScanJson.INLINE_MAX_CHARS)
+        val text = ScanJson.resultIntent(activity, huge).getStringExtra(ScanJson.EXTRA_RESULT)!!
+        assertTrue("건넬 수 있는 크기", text.length <= ScanJson.INLINE_MAX_CHARS)
+        assertEquals("폰 목록은 그대로", 150, JSONObject(text).getJSONArray("phones").length())
+        assertEquals(0, JSONObject(text).getJSONArray("reads").length())
+        // 사진에서 읽기 결과는 사진마다 든 바코드 원문을 빼요
+        val photos = JSONArray((1..40).map { JSONObject().put("path", "/scans/p$it.jpg").put("found", 2).put("reads", JSONArray((1..100).map { n -> JSONObject().put("raw", "SMS942EV" + (1000000 + n)).put("format", "CODE_128").put("bbox", JSONArray(listOf(1.5, 2.5, 3.5, 4.5))) })) })
+        val imported = JSONObject().put("duration_ms", 1).put("scans_dir", scans.path).put("device", JSONObject().put("model", "T").put("sdk", 34)).put("photos", photos)
+            .put("phones", JSONArray((1..80).map { JSONObject().put("brand", "갤럭시").put("number", (1000000 + it).toString()).put("source", "사진") }))
+        assertTrue(imported.toString().length > ScanJson.INLINE_MAX_CHARS)
+        val slim = JSONObject(ScanJson.resultIntent(activity, imported, "import").getStringExtra(ScanJson.EXTRA_RESULT)!!)
+        assertEquals(80, slim.getJSONArray("phones").length())
+        assertEquals(40, slim.getJSONArray("photos").length())
+        assertEquals("/scans/p1.jpg", slim.getJSONArray("photos").getJSONObject(0).getString("path"))
+        assertEquals(0, slim.getJSONArray("photos").getJSONObject(0).getJSONArray("reads").length())
+    }
+
+    // 결과가 파일 없이 통째로 왔으면(저장 공간이 없었어요) 찍는 화면이 남겨 둔 임시 목록을 '못 받은 결과'로 맡아 둬요.
+    // 이 답이 사라진 화면으로 가도 그 목록은 폰에 남아 있고, 화면이 띄웠다고 알려 주면 지워요.
+    @Test fun a_result_that_came_without_a_file_keeps_the_saved_list_until_it_is_shown() {
+        assertTrue(ScanJson.writeDraft(activity, liveJson("1234567", "7654321"))) // 저장 공간이 떨어지기 전에 적어 둔 것
+        val inline = Intent().putExtra(ScanJson.EXTRA_RESULT, liveJson("1234567", "7654321", "1111111").toString())
+        val reply = Reply()
+        plugin.liveDone(call("scanLive", JSONObject(), reply), androidx.activity.result.ActivityResult(Activity.RESULT_OK, inline))
+        val json = JSONObject(reply.ok!!)
+        assertEquals("화면에는 온전한 결과를 보여 줘요", 3, json.getJSONArray("phones").length())
+        assertFalse("[완료]로 끝낸 결과예요", json.optBoolean("draft", false))
+        val kept = File(scans, json.getString("ack"))
+        assertTrue(kept.name.startsWith("result-live-") && kept.isFile)
+        assertFalse(File(scans, ScanJson.DRAFT_FILE).exists())
+        assertEquals("답이 사라진 화면으로 갔으면 다음에 켤 때 이 목록을 받아요", 2, pending().getJSONObject("live").getJSONArray("phones").length())
+        ack(json.getString("ack"))
+        assertFalse(kept.exists())
+        // 남겨 둔 것이 없으면 알릴 것도 없어요
+        val bare = Reply()
+        plugin.liveDone(call("scanLive", JSONObject(), bare), androidx.activity.result.ActivityResult(Activity.RESULT_OK, Intent().putExtra(ScanJson.EXTRA_RESULT, liveJson("1234567").toString())))
+        assertFalse(JSONObject(bare.ok!!).has("ack"))
+        // 한 장 찍기(임시 목록을 쓰지 않는 화면)의 결과는 찍는 화면의 임시 목록을 건드리지 않아요
+        assertTrue(ScanJson.writeDraft(activity, liveJson("2222222")))
+        val photo = Reply()
+        plugin.photoDone(call("scanPhoto", JSONObject(), photo), androidx.activity.result.ActivityResult(Activity.RESULT_OK, Intent().putExtra(ScanJson.EXTRA_RESULT, ScanJson.emptyPhoto(activity).toString())))
+        assertNull(photo.error)
+        assertTrue(File(scans, ScanJson.DRAFT_FILE).isFile)
+    }
+
+    // 임시 저장에 실패했으면(저장 공간이 잠깐 모자랐어요) 같은 목록을 다음에 다시 적어 봐요.
+    // "적으려 해 봤다"를 "적었다"로 치면, 화면을 떠나는 순간의 저장이 건너뛰어져서 마지막 폰이 빠져요.
+    @Test fun a_save_that_failed_is_tried_again() {
+        val book = DraftBook(activity)
+        fun numbers() = JSONObject(File(scans, ScanJson.DRAFT_FILE).readText()).getJSONArray("phones").length()
+        book.save(1) { liveJson("1234567") }
+        storageFull()
+        book.save(2) { liveJson("1234567", "7654321") }
+        assertEquals("못 적었어요(앞의 것은 그대로)", 1, numbers())
+        ScanJson.write = realWrite
+        book.save(2) { liveJson("1234567", "7654321") } // 화면을 떠나는 순간, 같은 판을 다시
+        assertEquals(2, numbers())
+        var built = 0
+        book.save(2) { built++; liveJson("1234567") }
+        assertEquals("적은 판은 다시 만들지 않아요", 0, built)
+    }
+
+    // 찍는 화면의 임시 목록을 누가 가져가면(첫 화면이 결과로 받아 감) 그 화면은 더는 쓰지 않아요.
+    // 가져간 뒤에 다시 쓰면 주인 없는 목록이 남아서, 다음에 앱을 켤 때 이미 받은 목록이 또 떠요.
+    @Test fun a_list_that_was_handed_out_is_never_written_again_by_its_screen() {
+        val mine = ScanJson.draftSession()
+        val book = DraftBook(activity, mine)
+        book.save(1) { liveJson("1234567") }
+        val handed = ScanJson.parkDraft(activity)!!
+        assertTrue("가져가면 차례가 바뀌어요", ScanJson.draftSession() != mine)
+        book.save(2) { liveJson("1234567", "7654321") } // 그 화면에 줄 서 있던 쓰기
+        assertFalse(File(scans, ScanJson.DRAFT_FILE).exists())
+        assertFalse(ScanJson.writeDraft(activity, liveJson("1234567"), mine))
+        assertFalse(File(scans, ScanJson.DRAFT_FILE).exists())
+        // 그 뒤에 새로 찍기 시작한 화면의 목록을 예전 화면이 지우지도 못해요
+        assertTrue(ScanJson.writeDraft(activity, liveJson("9999999")))
+        assertFalse(ScanJson.clearDraft(activity, mine))
+        book.save(3) { null }
+        assertTrue(File(scans, ScanJson.DRAFT_FILE).isFile)
+        assertEquals(1, JSONObject(handed.readText()).getJSONArray("phones").length())
+        // 가져갈 것이 없어도(빈 목록) 차례는 바뀌어요: 닫히는 화면이 그 뒤에 새 목록을 적어 남기면 안 돼요
+        val before = ScanJson.draftSession()
+        ScanJson.clearDraft(activity)
+        assertNull(ScanJson.parkDraft(activity))
+        assertTrue(ScanJson.draftSession() != before)
     }
 
     private fun waitFor(reply: Reply) {
