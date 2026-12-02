@@ -38,7 +38,10 @@ export ANDROID_HOME=$HOME/android-sdk
 cd inventory/app/src-tauri/gen/android && ./gradlew :tauri-plugin-boxscan:testDebugUnitTest   # 그림 처리·읽는 순서·좌표·음영·라벨 사진
 ```
 
-- 저장하는 라벨 사진(자르기·돌리기·테두리·아래 띠)은 **실제 안드로이드 그래픽 엔진**으로 픽셀까지 시험해요(Robolectric, `EvidenceMakerTest`).
+- **화면까지 폰 없이 시험해요(Robolectric).** 찍는 화면의 흐름(`LiveScanActivityTest`: 번호 넣기·1초 쉬기·고치기·지우기·직접 넣기·영상에서 라벨 사진 저장·[완료] 결과),
+  사진에서 읽기 화면(`PhotoImportActivityTest`), 보내기·작은 그림 명령(`BoxScanPluginTest`: 실제로 나가는 보내기 요청).
+  카메라와 바코드 엔진은 폰에서만 돌아서 가짜(`ScanEngine`)를 끼워요.
+- 저장하는 라벨 사진(자르기·돌리기·테두리·아래 띠)은 **실제 안드로이드 그래픽 엔진**으로 픽셀까지 시험해요(`EvidenceMakerTest`).
   Robolectric은 처음 한 번 안드로이드 런타임(약 150MB)을 Maven Central에서 받아요. 거기가 막힌 환경에서는
   `ROBOLECTRIC_REPO=https://maven-central.storage-download.googleapis.com/maven2`처럼 다른 저장소를 알려 주세요.
 - 실제 라벨 사진에 앱이 그리는 표시를 눈으로 보려면(사진은 저장소 밖에 두세요):

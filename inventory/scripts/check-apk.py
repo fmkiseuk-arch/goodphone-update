@@ -11,7 +11,7 @@
    - 타우리는 명령을 이름으로 찾고(리플렉션), 인자는 Jackson이 set… 함수로 채워요. R8이 이름을 바꾸면 버튼을 눌러도 아무 일도 안 일어나요.
 4) 라벨 사진을 색 있게 저장하는 데 쓰는 카메라 라이브러리의 변환 함수가 있는지(없으면 흑백으로 저장돼요)
 
-사용: check-apk.py <apk> <build-tools 폴더>
+사용: check-apk.py <apk> <build-tools 폴더> [러스트 mobile.rs 경로]
 """
 import os
 import re
@@ -67,15 +67,17 @@ PLUGIN_METHODS = (
 )
 ARG_SETTERS = {
     "kr.goodphone.boxscan.ShareArgs": ("setText", "setPaths", "setTitle", "setCopy"),
-    "kr.goodphone.boxscan.ThumbArgs": ("setPath", "setMaxSide"),
+    "kr.goodphone.boxscan.ThumbArgs": ("setPath", "setSide"),
 }
 
 
 def main() -> int:
     apk, build_tools = sys.argv[1], sys.argv[2]
+    mobile_rs = sys.argv[3] if len(sys.argv) > 3 else None
     registrars = manifest_registrars(apk, build_tools)
     dump = dex_dump(apk, build_tools)
     bad = []
+    warn = []
 
     with zipfile.ZipFile(apk) as z:
         abis = sorted({n.split("/")[1] for n in z.namelist() if n.startswith("lib/") and n.endswith(".so")})
@@ -106,15 +108,28 @@ def main() -> int:
         for name in setters:
             if f"name          : '{name}'" not in block:
                 bad.append(f"{cls}.{name}: 인자 이름이 없어요(R8이 바꿨어요)")
+        # Jackson은 빈 생성자로 만든 뒤 set… 함수로 채워요
+        if not has_default_constructor(dump, cls):
+            bad.append(f"{cls}: 빈 생성자 <init>()가 없어요(R8이 지웠어요)")
+    # 러스트(mobile.rs)가 부르는 명령 이름이 코틀린 플러그인에 모두 있는지(한쪽만 이름이 바뀌면 버튼이 조용히 안 돼요)
+    if mobile_rs:
+        with open(mobile_rs, encoding="utf-8") as f:
+            called = sorted(set(re.findall(r'run_mobile_plugin(?:_async)?\(\s*"(\w+)"', f.read())))
+        if not called:
+            bad.append(f"{mobile_rs}: 플러그인 명령을 하나도 못 찾았어요(검사 방법을 고쳐야 해요)")
+        for name in called:
+            if plugin is not None and f"name          : '{name}'" not in plugin:
+                bad.append(f"{PLUGIN}.{name}: 러스트가 부르는 명령이 플러그인에 없어요")
 
     # 4) 색 있는 라벨 사진(영상 → 색 그림 변환)
     with zipfile.ZipFile(apk) as z:
         for abi in abis:
             if f"lib/{abi}/libimage_processing_util_jni.so" not in z.namelist():
                 bad.append(f"lib/{abi}/libimage_processing_util_jni.so: 색 변환 라이브러리가 없어요(라벨 사진이 흑백이 돼요)")
+    # 카메라 라이브러리 안쪽 이름이라 버전이 바뀌면 달라질 수 있어요. 없어도 앱은 흑백 사진으로 돌아가니 알리기만 해요.
     block = class_block(dump, "androidx.camera.core.ImageProcessingUtil")
     if block is None or "name          : 'nativeConvertAndroid420ToBitmap'" not in block:
-        bad.append("androidx.camera.core.ImageProcessingUtil.nativeConvertAndroid420ToBitmap: 색 변환 함수 이름이 없어요")
+        warn.append("androidx.camera.core.ImageProcessingUtil.nativeConvertAndroid420ToBitmap을 못 찾았어요: 라벨 사진이 흑백이 될 수 있어요(카메라 라이브러리가 바뀌었는지 확인)")
 
     for cls in registrars:
         ok = has_default_constructor(dump, cls)
@@ -127,7 +142,9 @@ def main() -> int:
         for line in bad:
             print("  - " + line)
         return 1
-    print(f"검사 통과: {os.path.basename(apk)} — 바코드 엔진 있음, 플러그인 명령 {len(PLUGIN_METHODS)}개 이름 그대로, 색 변환 있음, 등록기 {len(registrars)}개 생성자 있음")
+    for line in warn:
+        print("  ! " + line)
+    print(f"검사 통과: {os.path.basename(apk)} — 바코드 엔진 있음, 플러그인 명령 {len(PLUGIN_METHODS)}개 이름 그대로, 색 변환 {'있음' if not warn else '확인 필요'}, 등록기 {len(registrars)}개 생성자 있음")
     return 0
 
 

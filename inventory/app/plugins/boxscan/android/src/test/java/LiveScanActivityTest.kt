@@ -2,6 +2,13 @@ package kr.goodphone.boxscan
 
 import android.app.Dialog
 import android.content.DialogInterface
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Paint
+import android.graphics.Rect
+import android.media.Image
 import android.os.Looper
 import android.view.View
 import android.view.ViewGroup
@@ -9,6 +16,7 @@ import android.widget.Button
 import android.widget.EditText
 import android.widget.TextView
 import androidx.appcompat.app.AlertDialog
+import androidx.camera.core.ImageInfo
 import androidx.camera.core.ImageProxy
 import org.json.JSONObject
 import org.junit.After
@@ -27,7 +35,10 @@ import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import org.robolectric.shadows.ShadowDialog
 import org.robolectric.shadows.ShadowSystemClock
+import java.io.File
+import java.nio.ByteBuffer
 import java.time.Duration
+import java.util.concurrent.CountDownLatch
 
 /**
  * 찍는 화면의 흐름을 폰 없이 돌려 봐요(Robolectric): 화면이 뜨고, 읽힌 번호가 들어가고, 1초 쉬고, 고치고 지우고,
@@ -84,6 +95,37 @@ class LiveScanActivityTest {
     private fun overlay(activity: LiveScanActivity): GuideOverlay = find(root(activity), GuideOverlay::class.java)!!
 
     private fun idle() = shadowOf(Looper.getMainLooper()).idle()
+
+    /** 저장 스레드의 일이 끝나 화면에 반영될 때까지 기다려요. */
+    private fun waitUntil(what: String, done: () -> Boolean) {
+        val until = System.currentTimeMillis() + 20_000
+        while (System.currentTimeMillis() < until) {
+            idle()
+            if (done()) return
+            Thread.sleep(20)
+        }
+        throw AssertionError("기다렸는데 안 됐어요: $what")
+    }
+
+    /** [완료]를 누르고, 화면이 닫히며 돌려준 결과(JSON)를 받아요. */
+    private fun done(activity: LiveScanActivity): JSONObject {
+        button(root(activity), "완료").performClick()
+        waitUntil("화면이 닫힘") { activity.isFinishing }
+        val data = shadowOf(activity).resultIntent
+        assertNull(data.getStringExtra(ScanJson.EXTRA_ERROR))
+        return JSONObject(ScanJson.readResult(data)!!)
+    }
+
+    /** 흰 바탕에 검은 막대들이 있는 사진 파일(앱의 사진 폴더에). */
+    private fun photoFile(activity: LiveScanActivity, name: String, w: Int, h: Int, bars: List<Box>): File {
+        val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888).apply { eraseColor(Color.WHITE) }
+        val canvas = Canvas(bmp)
+        for (b in bars) canvas.drawRect(b.l, b.t, b.r, b.b, Paint().apply { color = Color.BLACK })
+        return File(ScanJson.scansDir(activity), name).also { f -> f.outputStream().use { bmp.compress(Bitmap.CompressFormat.JPEG, 92, it) } }
+    }
+
+    private fun isOutline(c: Int) = Color.green(c) > 150 && Color.red(c) < 110 && Color.blue(c) in 60..170
+    private fun isWhite(c: Int) = Color.red(c) > 235 && Color.green(c) > 235 && Color.blue(c) > 235
 
     /** 방금 뜬 창(번호 넣기·지우기 확인). */
     private fun dialog(): AlertDialog {
@@ -183,18 +225,29 @@ class LiveScanActivityTest {
         assertTrue("$shown", shown.contains("1대 · 아이폰 0 · 갤럭시 1"))
     }
 
+    // 직접 넣은 번호의 사진에는 띠에 "직접 넣음 · 그 번호"가 적혀 있어요. 그 번호를 고치면 사진의 글이 틀린 번호가 되므로
+    // 고친 번호에는 그 사진을 붙이지 않아요(검토에서 찾음). 읽힌 번호를 고친 경우는 글에 "읽힌 번호 …"가 같이 나가서 괜찮아요.
+    @Test fun the_photo_of_a_hand_typed_number_does_not_follow_a_correction() {
+        val activity = launch()
+        button(root(activity), "직접 넣기").performClick()
+        typeAndSave("1234567")
+        activity.evidence.put("1234567", "/scans/label-1234567-1.jpg") // 띠에 "직접 넣음 · 갤럭시 1234567"이 적힌 사진
+        button(root(activity), "고치기").performClick()
+        typeAndSave("1234568")
+        assertTrue(texts(root(activity)).contains("갤럭시 1234568"))
+        assertNull(activity.evidence.pathOf("1234568"))
+        val phone = done(activity).getJSONArray("phones").getJSONObject(0)
+        assertEquals("1234568", phone.getString("number"))
+        assertTrue(phone.isNull("photo"))
+    }
+
     @Test fun done_returns_the_list_the_reads_and_the_label_photos() {
         val activity = launch()
         activity.onFrame(listOf(imei, iphone), 0.5f, LiveScanActivity.NUMBER)
         activity.evidence.put("QW3RT5YU8P", "/scans/label-QW3RT5YU8P-1.jpg")
         button(root(activity), "직접 넣기").performClick()
         typeAndSave("7654321")
-        button(root(activity), "완료").performClick()
-        idle()
-        assertTrue(activity.isFinishing)
-        val data = shadowOf(activity).resultIntent
-        assertNull(data.getStringExtra(ScanJson.EXTRA_ERROR))
-        val json = JSONObject(data.getStringExtra(ScanJson.EXTRA_RESULT)!!)
+        val json = done(activity)
         val phones = json.getJSONArray("phones")
         assertEquals(2, phones.length())
         val first = phones.getJSONObject(0)
@@ -226,9 +279,8 @@ class LiveScanActivityTest {
         val activity = launch()
         activity.onFrame(listOf(galaxy), 0.5f, LiveScanActivity.NUMBER)
         activity.onBackPressedDispatcher.onBackPressed()
-        idle()
-        assertTrue(activity.isFinishing)
-        val json = JSONObject(shadowOf(activity).resultIntent.getStringExtra(ScanJson.EXTRA_RESULT)!!)
+        waitUntil("화면이 닫힘") { activity.isFinishing }
+        val json = JSONObject(ScanJson.readResult(shadowOf(activity).resultIntent)!!)
         assertEquals("1234567", json.getJSONArray("phones").getJSONObject(0).getString("number"))
         // 닫힌 뒤에 늦게 온 영상 결과는 버려요(닫힌 화면에서 소리를 내다 앱이 꺼지지 않게)
         activity.onFrame(listOf(iphone), 0.5f, LiveScanActivity.NUMBER)
@@ -254,5 +306,188 @@ class LiveScanActivityTest {
         val shown = texts(list.window!!.decorView)
         assertTrue("$shown", shown.contains("읽은 폰 2대"))
         assertTrue("$shown", shown.contains("아이폰 QW3RT5YU8P") && shown.contains("갤럭시 1234567"))
+    }
+
+    // --- [완료]는 하던 일을 마저 하고 닫아요(검토에서 찾음: 바로 닫으면 읽던 사진의 번호와 저장 중인 라벨 사진이 말없이 빠져요) ---
+
+    @Test fun done_waits_for_label_pictures_that_are_still_being_saved() {
+        val activity = launch()
+        activity.onFrame(listOf(iphone), 0.5f, LiveScanActivity.NUMBER)
+        val gate = CountDownLatch(1)
+        activity.photoWorker.execute { gate.await() } // 저장 스레드가 다른 일로 바쁜 중
+        activity.photoWorker.execute { activity.evidence.put("QW3RT5YU8P", "/scans/label-QW3RT5YU8P-1.jpg") } // 그 뒤에 줄 선 라벨 사진 저장
+        button(root(activity), "완료").performClick()
+        idle()
+        assertFalse("저장이 끝나기 전에는 닫지 않아요", activity.isFinishing)
+        assertTrue(texts(dialog().window!!.decorView).any { it.contains("마무리하는 중") })
+        // 마무리하는 동안에는 한 번 더 눌러도, 새 번호가 읽혀도 달라지지 않아요
+        ShadowSystemClock.advanceBy(Duration.ofMillis(2000))
+        activity.onFrame(listOf(galaxy), 0.5f, LiveScanActivity.NUMBER)
+        gate.countDown()
+        waitUntil("화면이 닫힘") { activity.isFinishing }
+        val phones = JSONObject(ScanJson.readResult(shadowOf(activity).resultIntent)!!).getJSONArray("phones")
+        assertEquals(1, phones.length())
+        assertEquals("/scans/label-QW3RT5YU8P-1.jpg", phones.getJSONObject(0).getString("photo"))
+    }
+
+    @Test fun done_during_a_photo_read_waits_for_the_photo_and_keeps_its_numbers() {
+        val activity = launch()
+        activity.snapshotBusy = true // [사진으로 읽기]를 눌러 사진을 읽는 중
+        button(root(activity), "완료").performClick()
+        idle()
+        assertFalse(activity.isFinishing)
+        assertTrue(texts(dialog().window!!.decorView).any { it.contains("사진을 다 읽으면 닫을게요") })
+        // 사진 읽기가 끝났어요: 갤럭시 한 대
+        val bar = Box(300f, 450f, 900f, 490f)
+        val photo = photoFile(activity, "photo-1.jpg", 1200, 900, listOf(bar))
+        activity.onSnapshot(PhotoResult(1200, 900, listOf(galaxy.copy(box = bar)), 10, listOf(1, 0)), photo, null)
+        waitUntil("화면이 닫힘") { activity.isFinishing }
+        val json = JSONObject(ScanJson.readResult(shadowOf(activity).resultIntent)!!)
+        val phone = json.getJSONArray("phones").getJSONObject(0)
+        assertEquals("1234567", phone.getString("number"))
+        assertEquals("사진", phone.getString("source"))
+        val copy = File(phone.getString("photo"))
+        assertTrue(copy.isFile && copy.name == "marked-photo-1.jpg")
+        assertEquals(listOf(photo.absolutePath), (0 until json.getJSONArray("photos").length()).map { json.getJSONArray("photos").getString(it) })
+    }
+
+    // 사진으로 읽은 뒤에 한 대를 지우면, 보내는 사진에는 남은 폰만 표시돼요(사본은 닫을 때 '지금 목록'으로 만들어요).
+    @Test fun a_phone_deleted_after_a_photo_is_not_marked_on_the_copy_that_gets_sent() {
+        val activity = launch()
+        val top = Box(300f, 200f, 900f, 240f)
+        val bottom = Box(300f, 600f, 900f, 640f)
+        val photo = photoFile(activity, "photo-2.jpg", 1200, 900, listOf(top, bottom))
+        activity.onSnapshot(PhotoResult(1200, 900, listOf(iphone.copy(box = top), galaxy.copy(box = bottom)), 10, listOf(2, 0)), photo, null)
+        assertTrue(texts(root(activity)).contains("2대 · 아이폰 1 · 갤럭시 1"))
+        button(root(activity), "지우기").performClick() // 방금 들어간 갤럭시를 지워요
+        dialog().getButton(DialogInterface.BUTTON_POSITIVE).performClick()
+        idle()
+        val phones = done(activity).getJSONArray("phones")
+        assertEquals(1, phones.length())
+        assertEquals("QW3RT5YU8P", phones.getJSONObject(0).getString("number"))
+        val copy = BitmapFactory.decodeFile(phones.getJSONObject(0).getString("photo"))
+        assertEquals(1200, copy.width)
+        assertTrue("아래에 띠가 붙어요", copy.height > 900)
+        assertTrue("남은 폰의 바코드에는 테두리", (185..200).any { isOutline(copy.getPixel(600, it)) })
+        assertTrue("지운 폰의 바코드 둘레는 그대로", (575..599).all { isWhite(copy.getPixel(600, it)) } && (641..665).all { isWhite(copy.getPixel(600, it)) })
+    }
+
+    // --- 영상 한 장을 읽는 길 전체(작업 스레드가 하는 일): 번호를 읽음 → 화면에 넣음 → 그 영상에서 라벨 사진을 잘라 저장 → 결과에 붙임 ---
+
+    /** 가짜 엔진: 다음 영상에서 읽힐 바코드를 시험이 정해요(읽은 자리는 바로 선 영상 좌표). */
+    private class ScriptedEngine : ScanEngine {
+        @Volatile var next: List<RawRead> = emptyList()
+        override fun read(proxy: ImageProxy, tMs: Long): List<RawRead> = next.map { it.copy(tMs = tMs) }
+        override fun read(luma: Luma): List<RawRead> = emptyList()
+        override val mode: String get() = "가짜"
+    }
+
+    /** 가짜 카메라 영상(가로 640 × 세로 480, 90도 돌려야 바로 섬 → 바로 선 영상 480 × 640): 흰 바탕에 [bar] 자리(바로 선 좌표)의 검은 막대. */
+    private class Frame(bar: Box, private val colourWorks: Boolean) : ImageProxy {
+        private val bitmap = Bitmap.createBitmap(640, 480, Bitmap.Config.ARGB_8888).apply {
+            eraseColor(Color.WHITE)
+            val s = toSensor(bar, 90, 640, 480)
+            Canvas(this).drawRect(s.l, s.t, s.r, s.b, Paint().apply { color = Color.BLACK })
+        }
+        private val luma: ByteArray = IntArray(640 * 480).let { px ->
+            bitmap.getPixels(px, 0, 640, 0, 0, 640, 480)
+            lumaOf(px, 640, 480).px
+        }
+        private val info = java.lang.reflect.Proxy.newProxyInstance(ImageInfo::class.java.classLoader, arrayOf(ImageInfo::class.java)) { _, method, _ ->
+            when (method.name) {
+                "getRotationDegrees" -> 90
+                "getTimestamp" -> 0L
+                else -> null
+            }
+        } as ImageInfo
+
+        override fun close() {}
+        override fun getCropRect() = Rect(0, 0, 640, 480)
+        override fun setCropRect(rect: Rect?) {}
+        override fun getFormat() = 35
+        override fun getWidth() = 640
+        override fun getHeight() = 480
+        override fun getImageInfo(): ImageInfo = info
+        override fun getImage(): Image? = null
+        override fun toBitmap(): Bitmap = if (colourWorks) bitmap.copy(Bitmap.Config.ARGB_8888, true) else throw UnsupportedOperationException("색 변환이 안 되는 폰")
+        override fun getPlanes(): Array<ImageProxy.PlaneProxy> = arrayOf(
+            object : ImageProxy.PlaneProxy {
+                override fun getRowStride() = 640
+                override fun getPixelStride() = 1
+                override fun getBuffer(): ByteBuffer = ByteBuffer.wrap(luma)
+            },
+        )
+    }
+
+    /** 가이드 네모를 영상(바로 선 480 × 640) 좌표로. 미리보기는 폭을 화면에 맞춰 보여요. */
+    private fun guideInFrame(activity: LiveScanActivity): Box {
+        val view = overlay(activity)
+        val g = view.shownGuide!!
+        val k = 480f / shownPreviewWidth(view.width.toFloat(), view.height.toFloat(), 4f / 3f)
+        return Box(g.l * k, g.t * k, g.r * k, g.b * k)
+    }
+
+    @Test fun a_number_read_in_a_frame_is_added_and_its_label_picture_is_saved_and_returned() {
+        for (colourWorks in listOf(true, false)) {
+            val engine = ScriptedEngine()
+            LiveScanActivity.engineFactory = { engine }
+            val activity = launch()
+            val guide = guideInFrame(activity)
+            val middle = (guide.t + guide.b) / 2f
+            val bar = Box(guide.l + 60f, middle - 10f, guide.r - 60f, middle + 10f) // 가이드 네모 한가운데의 번호 바코드
+            engine.next = listOf(iphone.copy(box = bar))
+            activity.analyze(Frame(bar, colourWorks))
+            idle()
+            assertTrue(texts(root(activity)).contains("아이폰 QW3RT5YU8P"))
+            waitUntil("라벨 사진 저장") { activity.evidence.pathOf("QW3RT5YU8P") != null }
+            val file = File(activity.evidence.pathOf("QW3RT5YU8P")!!)
+            assertTrue(file.isFile && file.name.startsWith("label-QW3RT5YU8P-") && file.parentFile == ScanJson.scansDir(activity))
+            // 사진은 가이드 네모를 10% 넓힌 범위(영상 폭 전체)이고, 바코드가 그 안의 제자리에 테두리와 함께 있어요
+            val picture = BitmapFactory.decodeFile(file.absolutePath)
+            assertEquals(480, picture.width)
+            val top = Math.floor((guide.t - (guide.b - guide.t) / 10f).toDouble()).toInt().coerceAtLeast(0) // 조각의 맨 위가 영상에서 어디인지
+            val y = (middle - top).toInt()
+            val centre = picture.getPixel(240, y)
+            assertTrue("막대(색 ${colourWorks}): $centre", Color.red(centre) < 60 && Color.green(centre) < 90 && Color.blue(centre) < 70)
+            assertTrue("테두리(색 ${colourWorks})", (y - 22..y - 10).any { isOutline(picture.getPixel(240, it)) })
+            assertTrue("아래 띠(색 ${colourWorks})", Color.red(picture.getPixel(3, picture.height - 3)) < 60)
+            // 같은 영상이 또 와도 사진을 또 만들지 않아요
+            val before = ScanJson.scansDir(activity).listFiles()!!.count { it.name.startsWith("label-") }
+            activity.analyze(Frame(bar, colourWorks))
+            idle()
+            activity.photoWorker.submit {}.get()
+            assertEquals(before, ScanJson.scansDir(activity).listFiles()!!.count { it.name.startsWith("label-") })
+            // [완료]: 결과에 그 사진이 붙어요
+            val phone = done(activity).getJSONArray("phones").getJSONObject(0)
+            assertEquals(file.absolutePath, phone.getString("photo"))
+        }
+    }
+
+    // 라벨이 화면에 막 들어올 때(네모 밖) 처음 읽혔으면 사진이 잘렸을 수 있어요. 네모 안에서 다시 읽히면 한 번 더 좋은 사진으로 바꿔요.
+    @Test fun a_label_first_read_outside_the_guide_gets_a_better_picture_once_inside() {
+        val engine = ScriptedEngine()
+        LiveScanActivity.engineFactory = { engine }
+        val activity = launch()
+        val guide = guideInFrame(activity)
+        val low = Box(60f, 600f, 420f, 620f) // 영상 맨 아래쪽(네모 밖)
+        assertTrue("시험 전제: 네모 밖", low.t > guide.b + (guide.b - guide.t) / 10f)
+        engine.next = listOf(iphone.copy(box = low))
+        activity.analyze(Frame(low, true))
+        waitUntil("첫 사진") { activity.evidence.pathOf("QW3RT5YU8P") != null }
+        val first = activity.evidence.pathOf("QW3RT5YU8P")!!
+        val middle = (guide.t + guide.b) / 2f
+        val centred = Box(guide.l + 60f, middle - 10f, guide.r - 60f, middle + 10f)
+        engine.next = listOf(iphone.copy(box = centred))
+        Thread.sleep(5) // 파일 이름(시각)이 달라지게
+        activity.analyze(Frame(centred, true))
+        waitUntil("네모 안 사진으로 바뀜") { activity.evidence.pathOf("QW3RT5YU8P") != first }
+        val second = activity.evidence.pathOf("QW3RT5YU8P")!!
+        assertTrue(File(first).isFile && File(second).isFile)
+        // 세 번째로 읽혀도 더 바꾸지 않아요
+        activity.analyze(Frame(centred, true))
+        activity.photoWorker.submit {}.get()
+        idle()
+        assertEquals(second, activity.evidence.pathOf("QW3RT5YU8P"))
+        assertEquals("폰은 한 대", 1, done(activity).getJSONArray("phones").length())
     }
 }

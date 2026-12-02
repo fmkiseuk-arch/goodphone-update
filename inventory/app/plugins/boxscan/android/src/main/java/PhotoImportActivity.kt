@@ -68,6 +68,9 @@ class PhotoImportActivity : AppCompatActivity() {
     private var seq = 0
     private var finished = false
 
+    /** 앱 첫 화면이 열었는지(그때만 결과를 돌려줘요). 다른 앱의 [공유]로 열렸으면 결과를 받을 곳이 없어요. */
+    @Volatile private var returnsResult = false
+
     private lateinit var summary: TextView
     private lateinit var listBox: LinearLayout
     private lateinit var copy: Button
@@ -96,6 +99,7 @@ class PhotoImportActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        returnsResult = callingActivity?.packageName == packageName
         summary = label("", 18f, INK, bold = true)
         val how = label("카톡에서 사진을 열고 [공유] → [굳폰 재고]를 누르거나, 아래 [사진 더 고르기]로 사진첩에서 골라요. 라벨이 사진에 크게 나올수록 잘 읽혀요. 읽은 사진을 누르면 어느 박스가 읽혔는지 초록으로 칠해서 크게 보여 줘요.", 13f, MUTED).apply {
             setPadding(0, dp(4), 0, dp(8))
@@ -195,8 +199,9 @@ class PhotoImportActivity : AppCompatActivity() {
         val named = File(file.parentFile, "${file.nameWithoutExtension}.${imageExtension(head.copyOf(got.coerceAtLeast(0)))}")
         val saved = if (file.renameTo(named)) named else file
         val result = decoder(saved)
-        // 번호를 읽었으면, 읽힌 박스를 칠한 사본을 남겨요(사장님: 사진과 일련번호를 같이 보내기)
-        val marked = if (hasPhoneNumber(result.reads)) {
+        // 번호를 읽었으면, 읽힌 박스를 표시한 사본을 남겨요(사장님: 사진과 일련번호를 같이 보내기).
+        // 결과 화면에서 보내는 데 쓰는 것이라, 다른 앱의 [공유]로 열렸을 때(결과 화면이 없어요)는 만들지 않아요.
+        val marked = if (returnsResult && hasPhoneNumber(result.reads)) {
             File(saved.parentFile, "marked-${saved.nameWithoutExtension}.jpg").takeIf { EvidenceMaker.savePhotoCopy(saved, result.reads, result.width, null, it) }
         } else {
             null
@@ -325,8 +330,8 @@ class PhotoImportActivity : AppCompatActivity() {
             .put("photos", photoJson)
             .put("phones", list)
         // 결과는 이 앱(첫 화면)이 열었을 때만 돌려줘요. 다른 앱이 공유로 열었으면 돌려주지 않아요.
-        if (callingActivity?.packageName == packageName) {
-            setResult(RESULT_OK, Intent().putExtra(ScanJson.EXTRA_RESULT, result.toString()))
+        if (returnsResult) {
+            setResult(RESULT_OK, ScanJson.resultIntent(this, result))
         }
         finish()
     }

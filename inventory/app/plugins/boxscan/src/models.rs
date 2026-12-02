@@ -105,12 +105,12 @@ pub struct Shared {
   pub files: u32,
 }
 
-/// 결과 화면에 보여 줄 작은 그림 요청. 앱이 만든 사진 폴더 안의 파일만 돼요.
+/// 결과 화면에 보여 줄 작은 그림 요청. 앱이 만든 사진 폴더 안의 파일만 돼요. `side` = 긴 변이 이 픽셀쯤 되게.
+/// 칸 이름은 코틀린(`ThumbArgs`)·화면(JS)과 똑같이 한 낱말로 둬요: 이름을 바꾸는 규칙(camelCase)에 기대면 한쪽만 바뀌어도 조용히 어긋나요.
 #[derive(Debug, Clone, Deserialize, Serialize)]
-#[serde(rename_all = "camelCase")]
 pub struct ThumbRequest {
   pub path: String,
-  pub max_side: u32,
+  pub side: u32,
 }
 
 /// 작은 그림(JPEG data URL)과 그 크기.

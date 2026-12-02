@@ -61,7 +61,6 @@ import org.json.JSONObject
 import java.io.File
 import java.util.concurrent.Executors
 import java.util.concurrent.RejectedExecutionException
-import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.math.abs
 import kotlin.math.ceil
@@ -95,6 +94,13 @@ class LiveScanActivity : AppCompatActivity() {
         /** [직접 넣기]를 누른 뒤 이 시간 안에 온 영상만 그 번호의 사진으로 써요. */
         private const val MANUAL_GRAB_MS = 1500L
 
+        /** 라벨 사진 저장이 이만큼 잇달아 실패하면(저장 공간 부족) 이번 찍기에서는 더 남기지 않아요. */
+        private const val MAX_EVIDENCE_FAILS = 3
+
+        /** [완료] 뒤에 저장 중인 사진을 기다리는 한도. 넘으면 지금까지의 목록을 돌려줘요(화면이 멈춰 있지 않게). */
+        private const val CLOSE_WAIT_MS = 10_000L
+        private const val CLOSE_WAIT_PHOTO_MS = 30_000L
+
         /** 사진을 찍고 읽는 동안의 안내는 끝날 때까지 둬요(끝나면 결과 안내로 바뀌어요). */
         private const val WORKING_MS = 10 * 60_000L
         private const val INK = 0xFF17202E.toInt()
@@ -120,8 +126,14 @@ class LiveScanActivity : AppCompatActivity() {
         internal const val NUMBER = 3
     }
 
+    /** [사진으로 읽기]로 찍은 사진 한 장과 거기서 읽은 바코드(바로 선 사진 좌표, 사진 폭 [width]). */
+    private class Still(val file: File, val reads: List<RawRead>, val width: Int)
+
+    /** 이번 영상에서 라벨 사진을 남길 번호 하나: 그 번호가 든 바코드들, 그것들을 감싸는 자리, 가이드 네모 안에서 읽혔는지. */
+    private class Shot(val number: String, val reads: List<RawRead>, val around: Box, val inGuide: Boolean)
+
     private val worker = Executors.newSingleThreadExecutor()
-    private val photoWorker = Executors.newSingleThreadExecutor()
+    internal val photoWorker = Executors.newSingleThreadExecutor()
     private val filter = StableFilter(need = 1)
     private val closer = CloserHint() // 작업 스레드에서만 써요
     private val savePolicy = FrameSavePolicy() // 작업 스레드에서만 써요
@@ -131,11 +143,14 @@ class LiveScanActivity : AppCompatActivity() {
     private val started = SystemClock.elapsedRealtime()
     private val savedFrames = AtomicInteger(0)
     internal val evidence = EvidenceBook() // 번호 → 그 번호가 읽힌 순간의 라벨 사진
+    private val evidenceFails = AtomicInteger(0) // 라벨 사진 저장이 잇달아 실패한 횟수(저장 공간이 없을 때 헛돌지 않게)
+    private val stills = mutableListOf<Still>() // [사진으로 읽기]로 찍은 사진들(닫을 때 '목록에 있는 번호'만 표시한 사본을 만들어요)
 
     // 화면 스레드가 바꾸고 작업 스레드가 읽는 것
     @Volatile private var pauseUntil = 0L
     @Volatile private var paused = false
     @Volatile private var finished = false
+    @Volatile private var closing = false // [완료]를 눌러 마무리하는 중(저장 중인 사진을 기다려요)
     @Volatile private var guideView: Box? = null // 가이드 네모(화면 좌표)
     @Volatile private var viewWidth = 0f
     @Volatile private var saveRequested = false
@@ -169,6 +184,9 @@ class LiveScanActivity : AppCompatActivity() {
     private var messageUntil = 0L
     private var manualShot: EvidencePiece? = null // [직접 넣기] 창이 떠 있는 동안 들고 있는 화면 조각
     private var manualOpen = false
+    internal var snapshotBusy = false // [사진으로 읽기]: 사진을 찍고 읽는 중
+    private var closedAt = 0L
+    private var closingDialog: AlertDialog? = null
 
     private lateinit var guideLayer: GuideOverlay
     private lateinit var topBar: LinearLayout
@@ -496,7 +514,7 @@ class LiveScanActivity : AppCompatActivity() {
     }
 
     /** 카메라 프레임 하나(작업 스레드): 바코드를 읽어 화면 스레드로 넘겨요. */
-    private fun analyze(proxy: ImageProxy) {
+    internal fun analyze(proxy: ImageProxy) {
         try {
             val engine = engine ?: return
             if (finished) return
@@ -551,26 +569,36 @@ class LiveScanActivity : AppCompatActivity() {
                 }
             }
 
-            // 번호가 처음 읽힌 순간의 라벨 사진(사장님: 사진과 일련번호를 같이 보내기). 번호마다 한 번만 남겨요.
-            val fresh = if (sawNumber) found.mapNotNull { phoneNumberOf(it.raw, it.format)?.second }.distinct().filter { evidence.claim(it) } else emptyList()
+            // 번호의 라벨 사진(사장님: 사진과 일련번호를 같이 보내기). 번호가 처음 읽힌 순간에 한 번 남기고,
+            // 그 사진이 가이드 네모 밖에서 찍힌 것이면(라벨이 화면에 막 들어오는 중이라 잘렸을 수 있어요) 네모 안에서 다시 읽혔을 때 한 번 더 남겨요.
+            val guideFrame = if (guide != null && vw > 0f) {
+                val gk = uprightW / vw
+                Box(guide.l * gk, guide.t * gk, guide.r * gk, guide.b * gk)
+            } else {
+                null
+            }
+            val shots = ArrayList<Shot>()
+            if (sawNumber && !closing && evidenceFails.get() < MAX_EVIDENCE_FAILS) {
+                for (number in found.mapNotNull { phoneNumberOf(it.raw, it.format)?.second }.distinct()) {
+                    // 그 번호가 든 바코드들(갤럭시는 줄 바코드 둘 + 네모 바코드)을 모두 감싸는 자리
+                    val mine = found.filter { phoneNumberOf(it.raw, it.format)?.second == number }
+                    val around = mine.map { it.box }.reduce { p, q -> Box(minOf(p.l, q.l), minOf(p.t, q.t), maxOf(p.r, q.r), maxOf(p.b, q.b)) }
+                    val inGuide = insideGuide(around, guideFrame, uprightW, uprightH)
+                    if (evidence.claim(number, inGuide)) shots += Shot(number, mine, around, inGuide)
+                }
+            }
             var manualGrab = grabManual
             if (manualGrab) {
                 grabManual = false
                 // 누른 지 한참 뒤에 온 영상(사진을 찍느라 영상이 멈춰 있던 경우)은 그 라벨이 아닐 수 있어서 쓰지 않아요
                 if (t0 - grabManualAt > MANUAL_GRAB_MS) manualGrab = false
             }
-            if (fresh.isNotEmpty() || manualGrab) {
+            if (shots.isNotEmpty() || manualGrab) {
                 try {
-                    val guideFrame = if (guide != null && vw > 0f) {
-                        val gk = uprightW / vw
-                        Box(guide.l * gk, guide.t * gk, guide.r * gk, guide.b * gk)
-                    } else {
-                        null
-                    }
-                    grabEvidence(proxy, fresh, manualGrab, found, guideFrame, rot, uprightW, uprightH)
+                    grabEvidence(proxy, shots, manualGrab, guideFrame, rot, uprightW, uprightH)
                 } catch (e: Throwable) {
                     // 사진을 못 남겨도 읽은 번호는 그대로 화면에 알려요. 다음에 읽힐 때 다시 해 봐요.
-                    fresh.forEach { evidence.release(it) }
+                    shots.forEach { evidence.release(it.number) }
                 }
             }
 
@@ -623,28 +651,27 @@ class LiveScanActivity : AppCompatActivity() {
 
     /**
      * 작업 스레드: 이 영상에서 라벨 사진을 잘라 저장 스레드로 넘겨요(영상을 닫기 전에 불러야 해요).
-     * [numbers] = 이 영상에서 처음 읽힌 번호들, [manual] = [직접 넣기]를 누른 순간의 화면도 잡을지,
+     * [shots] = 이 영상에서 사진을 남길 번호들, [manual] = [직접 넣기]를 누른 순간의 화면도 잡을지,
      * [guideFrame] = 가이드 네모(바로 선 영상 좌표). 사진을 못 만들어도 읽기는 그대로 가요.
      */
-    private fun grabEvidence(
-        proxy: ImageProxy, numbers: List<String>, manual: Boolean, found: List<RawRead>,
-        guideFrame: Box?, rot: Int, uprightW: Int, uprightH: Int,
-    ) {
+    private fun grabEvidence(proxy: ImageProxy, shots: List<Shot>, manual: Boolean, guideFrame: Box?, rot: Int, uprightW: Int, uprightH: Int) {
         val color = EvidenceMaker.colorFrame(proxy)
         try {
-            for (number in numbers) {
+            for (shot in shots) {
                 var handed = false
                 try {
-                    // 그 번호가 든 바코드들(갤럭시는 줄 바코드 둘 + 네모 바코드)을 모두 감싸는 자리
-                    val mine = found.filter { phoneNumberOf(it.raw, it.format)?.second == number }
-                    val around = mine.map { it.box }.reduce { a, b -> Box(minOf(a.l, b.l), minOf(a.t, b.t), maxOf(a.r, b.r), maxOf(a.b, b.b)) }
-                    val piece = EvidenceMaker.cut(proxy, color, evidenceCrop(around, guideFrame, uprightW, uprightH), rot)
+                    val piece = EvidenceMaker.cut(proxy, color, evidenceCrop(shot.around, guideFrame, uprightW, uprightH), rot)
                     if (piece != null) {
-                        val file = File(ScanJson.scansDir(this), evidenceName(number, System.currentTimeMillis()))
+                        val file = File(ScanJson.scansDir(this), evidenceName(shot.number, System.currentTimeMillis()))
                         try {
                             photoWorker.execute {
-                                if (EvidenceMaker.saveLabel(piece, mine, setOf(number), null, file)) evidence.put(number, file.absolutePath)
-                                else evidence.release(number)
+                                if (EvidenceMaker.saveLabel(piece, shot.reads, setOf(shot.number), null, file)) {
+                                    evidenceFails.set(0)
+                                    evidence.put(shot.number, file.absolutePath, shot.inGuide)
+                                } else {
+                                    evidence.release(shot.number)
+                                    noteEvidenceFailure()
+                                }
                             }
                             handed = true
                         } catch (e: RejectedExecutionException) {
@@ -654,7 +681,7 @@ class LiveScanActivity : AppCompatActivity() {
                 } catch (e: Throwable) {
                     // 이 번호의 사진만 포기해요
                 }
-                if (!handed) evidence.release(number) // 다음에 읽힐 때 다시 해 봐요
+                if (!handed) evidence.release(shot.number) // 다음에 읽힐 때 다시 해 봐요
             }
             if (manual) {
                 val spot = guideFrame ?: Box(0f, uprightH * 0.3f, uprightW.toFloat(), uprightH * 0.6f)
@@ -663,6 +690,14 @@ class LiveScanActivity : AppCompatActivity() {
             }
         } finally {
             color?.recycle()
+        }
+    }
+
+    /** 저장 스레드: 라벨 사진 저장이 잇달아 실패하면(저장 공간 부족) 더 시도하지 않고 한 번만 알려요. 번호 읽기는 그대로예요. */
+    private fun noteEvidenceFailure() {
+        if (evidenceFails.incrementAndGet() != MAX_EVIDENCE_FAILS) return
+        runOnUiThread {
+            if (!finished && !isDestroyed) showMessage("라벨 사진을 저장하지 못해요(저장 공간을 확인해 주세요). 번호는 계속 읽어요", 6000)
         }
     }
 
@@ -944,8 +979,11 @@ class LiveScanActivity : AppCompatActivity() {
     private fun editAt(index: Int) {
         val p = phones.items.getOrNull(index) ?: return
         askNumber("폰클 번호 고치기", p.number) { text ->
-            // 고친 번호에도 그 라벨 사진을 그대로 붙여요(그 박스의 사진이니까요)
-            phones.edit(index, text).also { error -> if (error == null) phones.items.getOrNull(index)?.let { evidence.carry(p.number, it.number) } }
+            // 읽힌 번호를 고쳤으면 그 라벨 사진을 고친 번호에도 붙여요(그 박스의 사진이고, 보내는 글에 "읽힌 번호 …"가 같이 나가요).
+            // 직접 넣은 번호의 사진은 붙이지 않아요: 사진 띠에 "직접 넣음 · 고치기 전 번호"가 적혀 있어서 틀린 번호를 보여 주게 돼요.
+            phones.edit(index, text).also { error ->
+                if (error == null && p.source != "직접") phones.items.getOrNull(index)?.let { evidence.carry(p.number, it.number) }
+            }
         }
     }
 
@@ -986,6 +1024,7 @@ class LiveScanActivity : AppCompatActivity() {
         guideLayer.removeCallbacks(endFreeze)
         endFreeze.run()
         shoot.isEnabled = false
+        snapshotBusy = true
         hold(true)
         showMessage("사진 찍는 중… 폰을 움직이지 마세요", WORKING_MS)
         val ic = ImageCapture.Builder()
@@ -1004,6 +1043,7 @@ class LiveScanActivity : AppCompatActivity() {
             capture = ic
             restoreAnalysis()
             shoot.isEnabled = true
+            snapshotBusy = false
             hold(false)
             showMessage("사진 기능을 켜지 못했어요: ${e.message}")
             return
@@ -1059,8 +1099,9 @@ class LiveScanActivity : AppCompatActivity() {
         }
     }
 
-    private fun onSnapshot(result: PhotoResult?, file: File, shot: Bitmap?) {
+    internal fun onSnapshot(result: PhotoResult?, file: File, shot: Bitmap?) {
         shoot.isEnabled = true
+        snapshotBusy = false
         hold(false)
         if (finished || isDestroyed) {
             shot?.recycle()
@@ -1068,6 +1109,7 @@ class LiveScanActivity : AppCompatActivity() {
         }
         if (result == null) {
             showMessage("사진을 읽지 못했어요. 다시 찍어 주세요")
+            if (closing) settleAndDeliver() // [완료]를 누르고 기다리던 중이었어요
             return
         }
         photos += file.absolutePath
@@ -1081,22 +1123,11 @@ class LiveScanActivity : AppCompatActivity() {
             if (!seen.add(number)) continue
             if (phones.addScanned(brand, number, "사진", r.raw)) added += phones.items.last() else already++
         }
-        // 이 사진에서 읽힌 번호들의 사진: 사진 전체에 읽힌 박스를 칠한 사본(목록에 있는 번호만 칠해요. 지운 번호는 빼요).
-        val listed = seen.filter { n -> phones.items.any { it.number == n } }.toSet()
-        val need = listed.filter { evidence.pathOf(it) == null }
-        if (need.isNotEmpty()) {
-            val copy = File(ScanJson.scansDir(this), "marked-${file.nameWithoutExtension}.jpg")
-            try {
-                photoWorker.execute {
-                    if (EvidenceMaker.savePhotoCopy(file, result.reads, result.width, listed, copy)) need.forEach { evidence.put(it, copy.absolutePath) }
-                }
-            } catch (e: RejectedExecutionException) {
-                // 화면이 닫히는 중이에요
-            }
-        }
+        // 이 사진에서 읽힌 번호들의 사진(읽힌 박스를 표시한 사본)은 닫을 때 만들어요: 그 뒤에 지우거나 고친 것이 사진에 그대로 남지 않게.
+        if (seen.isNotEmpty()) stills += Still(file, result.reads, result.width)
         // 읽은 건지 못 읽은 건지 알 수 있게: 새로 몇 대 / 이미 있는 번호 / 번호 아닌 바코드만 / 아무것도 못 읽음
         val text = "사진: ${outcomeText(PhotoOutcome(added, already, result.reads.size))}"
-        if (shot != null) {
+        if (shot != null && !closing) {
             // 찍힌 사진을 잠깐 띄우고 읽힌 박스를 칠해요(사장님 제안). 안 칠해진 박스만 다시 찍으면 돼요.
             if (!guideLayer.isFrozen) hold(true)
             guideLayer.freeze(shot, result.reads, result.width) { phones.isRemoved(it) }
@@ -1104,12 +1135,14 @@ class LiveScanActivity : AppCompatActivity() {
             guideLayer.removeCallbacks(endFreeze)
             guideLayer.postDelayed(endFreeze, FREEZE_MS)
         } else {
+            shot?.recycle()
             showMessage(text, 5000)
         }
         if (added.isNotEmpty()) {
             signal()
             render(flash = true)
         }
+        if (closing) settleAndDeliver() // [완료]를 누르고 이 사진을 기다리던 중이었어요
     }
 
     private fun signal() {
@@ -1119,16 +1152,63 @@ class LiveScanActivity : AppCompatActivity() {
         else @Suppress("DEPRECATION") vibrator.vibrate(80)
     }
 
+    /**
+     * [완료]·뒤로 가기: 목록을 돌려주고 닫아요. 바로 닫지 않고, 하던 일을 마저 해요.
+     * - 사진을 찍고 읽는 중이면 그 사진의 번호까지 받은 뒤에 닫아요(바로 닫으면 그 번호들이 말없이 빠져요).
+     * - 저장 중인 라벨 사진이 다 저장된 뒤에 닫아요(바로 닫으면 방금 읽은 번호의 사진이 빠져요).
+     * 그동안은 "마무리하는 중" 창을 띄워 두고, 너무 오래 걸리면 지금까지의 목록을 돌려줘요.
+     */
     private fun finishWithResult() {
+        if (finished || closing) return
+        closing = true
+        closedAt = SystemClock.elapsedRealtime()
+        hold(true) // 마무리하는 동안에는 새 번호를 넣지 않아요
+        closingDialog = try {
+            AlertDialog.Builder(this)
+                .setMessage(if (snapshotBusy) "사진을 다 읽으면 닫을게요…" else "마무리하는 중…")
+                .setCancelable(false)
+                .create().also { it.show() }
+        } catch (e: RuntimeException) {
+            null // 창을 못 띄워도 마무리는 해요
+        }
+        guideLayer.postDelayed(deliverNow, if (snapshotBusy) CLOSE_WAIT_PHOTO_MS else CLOSE_WAIT_MS)
+        if (!snapshotBusy) settleAndDeliver()
+    }
+
+    private val deliverNow = Runnable { deliver() }
+
+    /** 화면 스레드: 남은 사진 일을 저장 스레드에 맡기고, 그것이 다 끝나면 결과를 돌려줘요(저장 스레드는 맡긴 순서대로 하나씩 해요). */
+    private fun settleAndDeliver() {
+        try {
+            // [사진으로 읽기]로 읽은 번호들: 사진 전체에 '지금 목록에 있는 번호'만 표시한 사본을 만들어 붙여요.
+            // (고친 번호는 고치기 전에 읽힌 번호로 표시돼요. 보내는 글에 "읽힌 번호 …"가 같이 나가요.)
+            val wanted = phones.items.flatMap { listOfNotNull(it.number, it.original) }.toSet()
+            for (still in stills) {
+                val listed = still.reads.mapNotNull { phoneNumberOf(it.raw, it.format)?.second }.filter { it in wanted }.toSet()
+                val need = listed.filter { evidence.pathOf(it) == null }
+                if (need.isEmpty()) continue
+                val copy = File(ScanJson.scansDir(this), "marked-${still.file.nameWithoutExtension}.jpg")
+                photoWorker.execute {
+                    if (EvidenceMaker.savePhotoCopy(still.file, still.reads, still.width, listed, copy)) need.forEach { evidence.put(it, copy.absolutePath) }
+                }
+            }
+            photoWorker.execute { runOnUiThread { deliver() } }
+        } catch (e: RejectedExecutionException) {
+            deliver()
+        }
+    }
+
+    /** 화면 스레드: 결과(JSON)를 돌려주고 닫아요. 한 번만 해요. */
+    private fun deliver() {
         if (finished) return
         finished = true
-        val took = SystemClock.elapsedRealtime() - started
-        // 저장 중인 라벨 사진이 있으면 잠깐 기다려요(방금 읽은 번호의 사진이 빠지지 않게). 오래 걸리면 그냥 가요.
+        guideLayer.removeCallbacks(deliverNow)
         try {
-            photoWorker.submit {}.get(1500, TimeUnit.MILLISECONDS)
-        } catch (e: Exception) {
-            // 못 기다려도 번호 목록은 그대로 돌려줘요
+            closingDialog?.dismiss()
+        } catch (e: RuntimeException) {
+            // 창이 이미 사라졌어도 결과는 돌려줘요
         }
+        closingDialog = null
         val list = JSONArray().apply {
             phones.items.forEach { p ->
                 val photo = evidence.pathOf(p.number) ?: p.original?.let { evidence.pathOf(it) }
@@ -1140,13 +1220,13 @@ class LiveScanActivity : AppCompatActivity() {
             }
         }
         val result = JSONObject()
-            .put("duration_ms", took)
+            .put("duration_ms", closedAt - started)
             .put("scans_dir", ScanJson.scansDir(this).absolutePath)
             .put("device", ScanJson.device())
             .put("reads", ScanJson.reads(reads.toList()))
             .put("phones", list)
             .put("photos", JSONArray(photos))
-        setResult(RESULT_OK, Intent().putExtra(ScanJson.EXTRA_RESULT, result.toString()))
+        setResult(RESULT_OK, ScanJson.resultIntent(this, result))
         finish()
     }
 

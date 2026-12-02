@@ -40,7 +40,9 @@ class ShareArgs {
 @InvokeArg
 class ThumbArgs {
     var path: String = ""
-    var maxSide: Int = 360
+
+    /** 긴 변이 이 픽셀쯤(1~2배) 되게 줄여요. 이름은 러스트·화면과 똑같이 한 낱말이에요(이름을 바꾸는 규칙에 기대지 않게). */
+    var side: Int = 360
 }
 
 @TauriPlugin(permissions = [Permission(strings = [Manifest.permission.CAMERA], alias = "camera")])
@@ -89,7 +91,12 @@ class BoxScanPlugin(private val activity: Activity) : Plugin(activity) {
             invoke.reject(error)
             return
         }
-        val json = result.data?.getStringExtra(ScanJson.EXTRA_RESULT) ?: empty()
+        val json = try {
+            ScanJson.readResult(result.data) ?: empty()
+        } catch (e: Exception) {
+            invoke.reject("결과를 읽지 못했어요. 한 번 더 해 주세요: ${e.message}")
+            return
+        }
         invoke.resolve(JSObject(json))
     }
 
@@ -162,7 +169,7 @@ class BoxScanPlugin(private val activity: Activity) : Plugin(activity) {
                         invoke.reject("사진을 찾지 못했어요")
                         return@execute
                     }
-                    val bmp = PhotoDecoder.preview(file, args.maxSide.coerceIn(64, 1600))
+                    val bmp = PhotoDecoder.preview(file, args.side.coerceIn(64, 1600))
                     if (bmp == null) {
                         invoke.reject("사진을 열지 못했어요")
                         return@execute

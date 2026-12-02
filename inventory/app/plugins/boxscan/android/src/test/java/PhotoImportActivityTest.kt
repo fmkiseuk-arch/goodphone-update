@@ -141,7 +141,7 @@ class PhotoImportActivityTest {
         button(root, "완료")!!.performClick()
         shadowOf(Looper.getMainLooper()).idle()
         assertTrue(activity.isFinishing)
-        val json = JSONObject(shadowOf(activity).resultIntent.getStringExtra(ScanJson.EXTRA_RESULT)!!)
+        val json = JSONObject(ScanJson.readResult(shadowOf(activity).resultIntent)!!)
         val photos = json.getJSONArray("photos")
         assertEquals(2, photos.length())
         val first = (0 until 2).map { photos.getJSONObject(it) }.first { it.getInt("width") == 1200 }
@@ -169,7 +169,7 @@ class PhotoImportActivityTest {
         settle(activity, 1)
         val root = activity.findViewById<View>(android.R.id.content)
         button(root, "완료")!!.performClick()
-        val json = JSONObject(shadowOf(activity).resultIntent.getStringExtra(ScanJson.EXTRA_RESULT)!!)
+        val json = JSONObject(ScanJson.readResult(shadowOf(activity).resultIntent)!!)
         // 못 연 사진도 결과에 남겨요(결과 화면이 "열지 못한 사진 1장"이라고 알려 줘요)
         assertEquals(1, json.getJSONArray("photos").length())
         assertTrue(json.getJSONArray("photos").getJSONObject(0).getBoolean("failed"))

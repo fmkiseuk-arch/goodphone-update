@@ -119,9 +119,10 @@ async function loadShots() {
     if (run !== shotRun) return; // 다른 결과 화면으로 바뀌었어요
     const path = img.dataset.photo;
     try {
-      if (!cache.has(path)) cache.set(path, (await invoke('plugin:boxscan|thumb', { path, maxSide: 480 })).data);
+      if (!cache.has(path)) cache.set(path, (await invoke('plugin:boxscan|thumb', { path, side: 480 })).data);
       if (run !== shotRun) return;
-      img.src = cache.get(path);
+      // 그 사이에 눌러서 크게(선명한 것으로) 바꿨으면 덮어쓰지 않아요
+      if (!img.dataset.full) img.src = cache.get(path);
     } catch (e) {
       const note = document.createElement('div');
       note.className = 'muted small';
@@ -134,12 +135,15 @@ async function loadShots() {
 /** 라벨 사진을 누르면 크게(선명한 것으로 다시 불러와요), 다시 누르면 작게. */
 async function toggleShot(img) {
   img.classList.toggle('big');
-  if (!img.classList.contains('big') || img.dataset.full) return;
-  img.dataset.full = '1';
+  if (!img.classList.contains('big') || img.dataset.full || img.dataset.loading) return;
+  img.dataset.loading = '1';
   try {
-    img.src = (await invoke('plugin:boxscan|thumb', { path: img.dataset.photo, maxSide: 1200 })).data;
+    img.src = (await invoke('plugin:boxscan|thumb', { path: img.dataset.photo, side: 1200 })).data;
+    img.dataset.full = '1'; // 선명한 것을 받았을 때만 표시해요(실패하면 다음에 다시 해 봐요)
   } catch (e) {
     // 작은 그림이라도 그대로 보여 줘요
+  } finally {
+    delete img.dataset.loading;
   }
 }
 
@@ -173,6 +177,8 @@ function showResult() {
 
   // 번호와 사진 보내기: 사진이 붙은 폰이 몇 대인지 미리 알려 줘요
   const withPhoto = phones.filter((p) => p.photo).length;
+  sendFrom = 0;
+  $('btn-send').textContent = '번호와 사진 보내기';
   $('btn-send').disabled = !phones.length;
   $('send-msg').textContent = phones.length
     ? `${SEND_HINT} 라벨 사진이 있는 폰 ${withPhoto}대${withPhoto < phones.length ? ` · 없는 폰 ${phones.length - withPhoto}대` : ''}.`
@@ -186,7 +192,20 @@ function showResult() {
   loadShots();
 }
 
-/** 번호와 사진 같이 보내기(사장님 요청): 폰마다 번호가 읽힌 순간의 라벨 사진 + 번호 목록(글). */
+// 한 번에 보내는 사진 수. 카톡은 사진을 한 번에 30장까지 묶어 보내서, 넘으면 나눠 보내요.
+const SEND_BATCH = 30;
+// 나눠 보내는 중이면 다음에 보낼 사진의 자리(0이면 처음부터)
+let sendFrom = 0;
+
+function sendButtonText(total) {
+  if (total <= SEND_BATCH || sendFrom === 0) return '번호와 사진 보내기';
+  return `다음 사진 보내기 (${sendFrom + 1}~${Math.min(sendFrom + SEND_BATCH, total)}번째 / ${total}장)`;
+}
+
+/**
+ * 번호와 사진 같이 보내기(사장님 요청): 폰마다 번호가 읽힌 순간의 라벨 사진 + 번호 목록(글).
+ * 사진이 30장을 넘으면 30장씩 나눠 보내요: 처음에는 글과 첫 30장, 그다음부터는 버튼을 다시 눌러 다음 묶음.
+ */
 async function sendNumbers() {
   if (!current) return;
   const msg = $('send-msg');
@@ -203,12 +222,29 @@ async function sendNumbers() {
       // 글을 못 만들어도 번호는 보내요(모델 코드 없이 번호만)
       text = [`굳폰 재고 ${phones.length}대`, ...phones.map((p, i) => `${i + 1}. ${p.brand} ${p.number}`)].join('\n');
     }
-    const paths = [...new Set(phones.map((p) => p.photo).filter(Boolean))];
-    const sent = await invoke('plugin:boxscan|share', { text, paths, title: '번호와 사진 보내기', copy: true });
+    const all = [...new Set(phones.map((p) => p.photo).filter(Boolean))];
+    if (sendFrom >= all.length) sendFrom = 0;
+    const first = sendFrom === 0;
+    const paths = all.slice(sendFrom, sendFrom + SEND_BATCH);
+    const title = all.length > SEND_BATCH
+      ? `사진 보내기 (${sendFrom + 1}~${sendFrom + paths.length} / ${all.length}장)`
+      : '번호와 사진 보내기';
+    // 번호 목록(글)은 첫 묶음에만 싣고, 복사는 매번 해 둬요(어느 묶음 뒤에든 붙여 넣을 수 있게).
+    const sent = await invoke('plugin:boxscan|share', { text: first ? text : `(이어서) 굳폰 재고 사진 ${sendFrom + 1}~${sendFrom + paths.length}번째`, paths, title, copy: first });
     const n = sent && typeof sent.files === 'number' ? sent.files : paths.length;
-    msg.textContent = n
-      ? `사진 ${n}장과 번호 목록을 보내요. 보낼 곳을 골라 주세요. 번호 목록은 복사도 해 뒀어요: 카톡에 사진만 가면 채팅창에 붙여 넣으면 돼요.`
-      : '라벨 사진이 없어서 번호 목록만 보내요. 번호 목록은 복사도 해 뒀어요.';
+    sendFrom += paths.length;
+    const left = all.length - sendFrom;
+    if (!all.length) {
+      msg.textContent = '라벨 사진이 없어서 번호 목록만 보내요. 번호 목록은 복사도 해 뒀어요.';
+    } else if (left > 0) {
+      msg.textContent = `사진 ${n}장을 보내요(전체 ${all.length}장 중 ${sendFrom}장까지). 카톡은 한 번에 30장까지라 나눠 보내요. `
+        + '보낸 뒤에 버튼을 한 번 더 누르면 다음 사진이 가요. 번호 목록은 복사해 뒀어요.';
+    } else {
+      msg.textContent = `${first ? `사진 ${n}장과 번호 목록을 보내요.` : `마지막 사진 ${n}장을 보내요.`} 보낼 곳을 골라 주세요. `
+        + '번호 목록은 복사도 해 뒀어요: 카톡에 사진만 가면 채팅창에 붙여 넣으면 돼요.';
+      sendFrom = 0;
+    }
+    btn.textContent = sendButtonText(all.length);
   } catch (e) {
     msg.textContent = String(e);
   } finally {

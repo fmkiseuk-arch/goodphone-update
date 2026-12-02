@@ -5,37 +5,68 @@ import kotlin.math.max
 /**
  * 번호가 읽힌 순간의 라벨 사진(사장님: 사진과 일련번호를 같이 보내기).
  * 번호마다 사진 한 장을 기억해요(번호 → 파일 경로). 영상을 읽는 작업 스레드, 사진을 저장하는 스레드, 화면 스레드가 같이 써요.
+ *
+ * 사진에는 두 급이 있어요. **네모 안 사진**(번호가 가이드 네모 안에서 읽힌 순간: 라벨이 온전히 들어와 있어요)과
+ * 그 밖의 사진(라벨이 화면에 막 들어오는 중이었을 수 있고, 사진 전체 사본·직접 넣은 번호의 화면도 여기에 들어요).
+ * 그 밖의 사진만 있는 번호가 나중에 네모 안에서 읽히면 한 번 더 찍어서 바꿔요.
  */
 class EvidenceBook {
-    private val claimed = HashSet<String>() // 사진을 만들기 시작했거나 이미 있는 번호
-    private val paths = HashMap<String, String>()
+    private class Entry(var path: String? = null, var inGuide: Boolean = false, var busy: Boolean = false)
 
-    /** 이 번호의 사진을 지금 만들어도 되는지. 처음이면 true(그리고 맡아 둬요: 다음 프레임에서 또 만들지 않게). */
-    @Synchronized fun claim(number: String): Boolean = claimed.add(number)
+    private val entries = HashMap<String, Entry>()
 
-    /** 사진을 못 만들었을 때 다음에 다시 만들 수 있게 풀어요. 이미 사진이 있으면 그대로 둬요. */
-    @Synchronized fun release(number: String) {
-        if (number !in paths) claimed.remove(number)
+    /**
+     * 이 번호의 사진을 지금 만들어도 되는지([inGuide] = 지금 가이드 네모 안에서 읽혔는지). 되면 true(그리고 맡아 둬요:
+     * 만드는 동안 다음 프레임에서 또 만들지 않게). 사진이 없을 때, 또는 네모 밖 사진뿐인데 지금 네모 안일 때만 돼요.
+     */
+    @Synchronized fun claim(number: String, inGuide: Boolean = false): Boolean {
+        val e = entries.getOrPut(number) { Entry() }
+        if (e.busy || (e.path != null && (e.inGuide || !inGuide))) return false
+        e.busy = true
+        return true
     }
 
-    /** 사진을 적어 둬요. 이미 있으면 처음 것을 지키고 false. */
-    @Synchronized fun put(number: String, path: String): Boolean {
-        claimed += number
-        if (number in paths) return false
-        paths[number] = path
+    /** 사진을 못 만들었을 때 다음에 다시 만들 수 있게 풀어요. 이미 있는 사진은 그대로 둬요. */
+    @Synchronized fun release(number: String) {
+        entries[number]?.busy = false
+    }
+
+    /** 사진을 적어 둬요. 이미 같은 급이거나 더 좋은 사진이 있으면 그것을 지키고 false. */
+    @Synchronized fun put(number: String, path: String, inGuide: Boolean = false): Boolean {
+        val e = entries.getOrPut(number) { Entry() }
+        e.busy = false
+        if (e.path != null && (e.inGuide || !inGuide)) return false
+        e.path = path
+        e.inGuide = inGuide
         return true
     }
 
     /** 번호를 손으로 고쳤을 때: 그 라벨 사진은 그대로 그 박스의 사진이라 고친 번호에도 붙여요. */
     @Synchronized fun carry(from: String, to: String) {
-        val path = paths[from] ?: return
-        if (to !in paths) {
-            paths[to] = path
-            claimed += to
+        val source = entries[from] ?: return
+        val path = source.path ?: return
+        val target = entries.getOrPut(to) { Entry() }
+        if (target.path == null) {
+            target.path = path
+            target.inGuide = source.inGuide
         }
     }
 
-    @Synchronized fun pathOf(number: String): String? = paths[number]
+    @Synchronized fun pathOf(number: String): String? = entries[number]?.path
+}
+
+/** 가이드 네모를 사방으로 10%씩 넓힌 범위(영상 안으로 잘라요). 라벨 위쪽의 모델·색상·용량 글씨까지 들어가요. */
+private fun widenedGuide(guide: Box, fw: Float, fh: Float): Box {
+    val gx = (guide.r - guide.l) / 10f
+    val gy = (guide.b - guide.t) / 10f
+    return Box((guide.l - gx).coerceIn(0f, fw), (guide.t - gy).coerceIn(0f, fh), (guide.r + gx).coerceIn(0f, fw), (guide.b + gy).coerceIn(0f, fh))
+}
+
+/** 번호 바코드([number])가 넓힌 가이드 네모 안에 온전히 들어 있는지(그때 찍은 사진이 '네모 안 사진'이에요). */
+fun insideGuide(number: Box, guide: Box?, frameW: Int, frameH: Int): Boolean {
+    if (guide == null) return false
+    val g = widenedGuide(guide, frameW.toFloat(), frameH.toFloat())
+    return number.l >= g.l && number.t >= g.t && number.r <= g.r && number.b <= g.b
 }
 
 /**
@@ -51,14 +82,8 @@ fun evidenceCrop(number: Box, guide: Box?, frameW: Int, frameH: Int): Box {
     val fh = frameH.toFloat()
     var h = fw / 2f
     if (guide != null) {
-        val gx = (guide.r - guide.l) / 10f
-        val gy = (guide.b - guide.t) / 10f
-        val grown = Box(
-            (guide.l - gx).coerceIn(0f, fw), (guide.t - gy).coerceIn(0f, fh),
-            (guide.r + gx).coerceIn(0f, fw), (guide.b + gy).coerceIn(0f, fh),
-        )
-        if (number.l >= grown.l && number.t >= grown.t && number.r <= grown.r && number.b <= grown.b) return grown
-        h = (guide.b - guide.t) + 2f * gy
+        if (insideGuide(number, guide, frameW, frameH)) return widenedGuide(guide, fw, fh)
+        h = (guide.b - guide.t) + 2f * ((guide.b - guide.t) / 10f)
     }
     // 가이드가 찌그러져 있어도(화면 나누기 등으로 자리가 없을 때) 라벨이 들어갈 만큼은 잘라요
     h = max(max(h, fw / 4f), (number.b - number.t) * 1.2f).coerceAtMost(fh)
@@ -68,7 +93,7 @@ fun evidenceCrop(number: Box, guide: Box?, frameW: Int, frameH: Int): Box {
 
 /**
  * 저장하는 사진에 표시할 폰 번호 하나. [boxes] = 그 번호가 든 바코드 자리들(사진 조각 좌표),
- * [index] = 번호표(1부터. 사진에 번호가 하나뿐이면 0: 번호표가 필요 없어요).
+ * [index] = 번호표 순서(1부터. 사진에 번호가 하나뿐이면 0: 번호표가 필요 없어요). 사진에는 글자(A, B …)로 적어요([badgeLabel]).
  */
 class EvidenceNote(val index: Int, val brand: String, val number: String, val boxes: List<Box>)
 
@@ -93,11 +118,26 @@ fun evidenceNotes(reads: List<RawRead>, originX: Float, originY: Float, scale: F
 }
 
 /**
- * 사진 아래 띠에 적을 글들. 번호가 하나면 "✔ 브랜드 번호", 여럿이면 "1. 브랜드 번호" …,
+ * 번호표에 적을 글자: 1 → A, 2 → B … 26 → Z, 27 → AA. 0(번호가 하나뿐)이면 빈 글.
+ * 숫자가 아니라 글자를 써요: 같이 보내는 글의 목록이 "1. 2. 3."이라, 사진에도 숫자를 쓰면 같은 "1"이 서로 다른 폰을 가리켜요.
+ */
+fun badgeLabel(index: Int): String {
+    var n = index
+    val out = StringBuilder()
+    while (n > 0) {
+        n -= 1
+        out.insert(0, 'A' + n % 26)
+        n /= 26
+    }
+    return out.toString()
+}
+
+/**
+ * 사진 아래 띠에 적을 글들. 번호가 하나면 "✔ 브랜드 번호", 여럿이면 "A. 브랜드 번호", "B. …",
  * 직접 넣은 번호([manual])는 그 말을 그대로 맨 앞에 적어요.
  */
 fun footerTexts(notes: List<EvidenceNote>, manual: String?): List<String> =
-    listOfNotNull(manual) + notes.map { n -> if (n.index == 0) "✔ ${n.brand} ${n.number}" else "${n.index}. ${n.brand} ${n.number}" }
+    listOfNotNull(manual) + notes.map { n -> if (n.index == 0) "✔ ${n.brand} ${n.number}" else "${badgeLabel(n.index)}. ${n.brand} ${n.number}" }
 
 /**
  * 띠에 적을 글들(폭 [widths])을 줄에 나눠 담아요. 한 줄의 폭(사이 [gap] 포함)이 [maxWidth]를 넘지 않게,

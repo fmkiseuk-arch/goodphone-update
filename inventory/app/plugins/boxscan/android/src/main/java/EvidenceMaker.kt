@@ -133,8 +133,8 @@ object EvidenceMaker {
 /**
  * 저장하는 사진에 그리는 표시. 글씨 크기는 사진 폭에 맞춰요(폭의 30분의 1: 카톡에서 사진을 폰 폭으로 볼 때 읽히는 크기).
  * - 번호 바코드: 얇은 초록 테두리와 아주 옅은 초록(막대와 주변 글씨가 그대로 보여요)
- * - 번호가 여럿이면 바코드 왼쪽 위 모서리에 번호표(초록 동그라미에 1, 2 …)
- * - 사진 아래 검은 띠: "✔ 갤럭시 1234567" 또는 "1. … 2. …"
+ * - 번호가 여럿이면 바코드 왼쪽 위 모서리에 번호표(초록 동그라미에 A, B …)
+ * - 사진 아래 검은 띠: "✔ 갤럭시 1234567" 또는 "A. … B. …"
  */
 private class EvidencePainter(private val width: Int) {
     private val size = max(12f, width / 30f)
@@ -189,8 +189,9 @@ private class EvidencePainter(private val width: Int) {
             val cx = (first.l - grow).coerceIn(r, max(r, w - r))
             val cy = (first.t - grow).coerceIn(r, max(r, h - r))
             canvas.drawCircle(cx, cy, r, badge)
-            digit.textSize = size * if (n.index < 10) 0.9f else 0.68f
-            canvas.drawText(n.index.toString(), cx, cy - (digit.ascent() + digit.descent()) / 2f, digit)
+            val label = badgeLabel(n.index)
+            digit.textSize = size * if (label.length <= 1) 0.9f else 0.62f
+            canvas.drawText(label, cx, cy - (digit.ascent() + digit.descent()) / 2f, digit)
         }
         canvas.restore()
     }

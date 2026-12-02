@@ -163,6 +163,38 @@ class BoxScanPluginTest {
         assertEquals(2, JSONObject(reply.ok!!).getInt("files"))
     }
 
+    // 찍는 화면·사진 화면의 결과는 파일로 건네받아요. 폰이 수백 대면 화면 사이로 직접 건네기에는 너무 커서(안드로이드 한도 약 1MB)
+    // [완료]를 누르는 순간 목록을 통째로 잃을 수 있어요(검토에서 찾음).
+    @Test fun a_scan_result_comes_back_through_a_file() {
+        val big = JSONObject().put("duration_ms", 1).put("scans_dir", scans.path).put("device", JSONObject().put("model", "T").put("sdk", 34))
+            .put("reads", JSONArray()).put("photos", JSONArray())
+            .put("phones", JSONArray((1..3000).map { JSONObject().put("brand", "갤럭시").put("number", (1000000 + it).toString()).put("source", "자동") }))
+        val data = ScanJson.resultIntent(activity, big)
+        assertNull("결과를 통째로 싣지 않아요", data.getStringExtra(ScanJson.EXTRA_RESULT))
+        val file = File(data.getStringExtra(ScanJson.EXTRA_RESULT_FILE)!!)
+        assertTrue(file.isFile && file.parentFile == scans)
+        val reply = Reply()
+        plugin.liveDone(call("scanLive", JSONObject(), reply), androidx.activity.result.ActivityResult(Activity.RESULT_OK, data))
+        assertNull(reply.error)
+        assertEquals(3000, JSONObject(reply.ok!!).getJSONArray("phones").length())
+        assertTrue("읽은 뒤에는 지워요", !file.exists())
+    }
+
+    @Test fun a_cancelled_scan_gives_an_empty_result_and_an_error_is_passed_on() {
+        val empty = Reply()
+        plugin.liveDone(call("scanLive", JSONObject(), empty), androidx.activity.result.ActivityResult(Activity.RESULT_CANCELED, null))
+        assertEquals(0, JSONObject(empty.ok!!).getJSONArray("reads").length())
+        val failed = Reply()
+        plugin.liveDone(call("scanLive", JSONObject(), failed), androidx.activity.result.ActivityResult(Activity.RESULT_OK, Intent().putExtra(ScanJson.EXTRA_ERROR, "카메라를 열지 못했어요")))
+        assertNull(failed.ok)
+        assertTrue(failed.error!!.contains("카메라를 열지 못했어요"))
+        // 결과 파일이 사라졌으면(저장 공간 등) 꺼지지 않고 이유를 알려 줘요
+        val lost = Reply()
+        plugin.liveDone(call("scanLive", JSONObject(), lost), androidx.activity.result.ActivityResult(Activity.RESULT_OK, Intent().putExtra(ScanJson.EXTRA_RESULT_FILE, File(scans, "none.json").path)))
+        assertNull(lost.ok)
+        assertNotNull(lost.error)
+    }
+
     private fun waitFor(reply: Reply) {
         val until = System.currentTimeMillis() + 10_000
         while (!reply.done && System.currentTimeMillis() < until) Thread.sleep(20)
@@ -176,7 +208,7 @@ class BoxScanPluginTest {
             big.outputStream().use { b.compress(Bitmap.CompressFormat.JPEG, 90, it) }
         }
         val reply = Reply()
-        plugin.thumb(call("thumb", JSONObject().put("path", big.path).put("maxSide", 480), reply))
+        plugin.thumb(call("thumb", JSONObject().put("path", big.path).put("side", 480), reply))
         waitFor(reply)
         assertNull(reply.error)
         val json = JSONObject(reply.ok!!)
@@ -195,7 +227,7 @@ class BoxScanPluginTest {
         val outside = File(activity.filesDir, "secret.jpg").apply { writeBytes(byteArrayOf(1)) }
         for (path in listOf(outside.path, File(scans, "../secret.jpg").path, File(scans, "none.jpg").path, "")) {
             val reply = Reply()
-            plugin.thumb(call("thumb", JSONObject().put("path", path).put("maxSide", 480), reply))
+            plugin.thumb(call("thumb", JSONObject().put("path", path).put("side", 480), reply))
             waitFor(reply)
             assertNull("$path", reply.ok)
             assertNotNull("$path", reply.error)

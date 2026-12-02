@@ -303,6 +303,53 @@ class EvidenceMakerTest {
         assertTrue(isStrip(saved.getPixel(1990, saved.height - 3)))
     }
 
+    // 폰으로 찍은 큰 사진(4000픽셀)은 절반으로 줄여서 열어요. 읽은 자리(원래 사진 좌표)도 그만큼 줄여서 표시해야 해요(검토에서 짚은 빈틈).
+    @Test fun a_big_photo_is_opened_smaller_and_the_outline_follows() {
+        val photo = Bitmap.createBitmap(4000, 3000, Bitmap.Config.ARGB_8888).apply { eraseColor(Color.WHITE) }
+        Canvas(photo).drawRect(1000f, 1800f, 3000f, 1900f, Paint().apply { color = Color.BLACK })
+        val source = tmp.newFile("big-photo.jpg")
+        source.outputStream().use { photo.compress(Bitmap.CompressFormat.JPEG, 90, it) }
+        photo.recycle()
+        val copy = File(tmp.root, "marked-big.jpg")
+        val read = RawRead("SQW3RT5YU8P", "CODE_128", Box(1000f, 1800f, 3000f, 1900f))
+        assertTrue(EvidenceMaker.savePhotoCopy(source, listOf(read), 4000, null, copy))
+        val saved = BitmapFactory.decodeFile(copy.absolutePath)
+        assertEquals(2000, saved.width)
+        // 바코드는 (500, 900)~(1500, 950)로 줄어요. 그 둘레에 테두리, 그 밖은 그대로
+        assertTrue((875..900).any { isOutline(saved.getPixel(1000, it)) })
+        assertTrue((950..975).any { isOutline(saved.getPixel(1000, it)) })
+        assertTrue((475..500).any { isOutline(saved.getPixel(it, 925)) })
+        assertTrue(isWhite(saved.getPixel(1000, 800)))
+        assertTrue(isWhite(saved.getPixel(1000, 1300)))
+    }
+
+    // 폰을 세워 찍은 사진은 눕혀서 저장되고 "돌려서 보라"는 표시(EXIF)가 붙어요. 읽은 자리는 바로 세운 사진 기준이에요.
+    @Test fun a_photo_saved_sideways_is_marked_in_its_upright_position() {
+        // 파일 속 그림(가로 1600 × 세로 1200)을 시계 방향으로 90도 돌려야 바로 서요 → 바로 선 사진은 1200 × 1600.
+        // 바로 선 사진의 (300, 700)~(900, 760)에 막대가 오게, 파일에는 눕혀서 그려요.
+        val stored = Bitmap.createBitmap(1600, 1200, Bitmap.Config.ARGB_8888).apply { eraseColor(Color.WHITE) }
+        val upright = Box(300f, 700f, 900f, 760f)
+        val s = toSensor(upright, 90, 1600, 1200)
+        Canvas(stored).drawRect(s.l, s.t, s.r, s.b, Paint().apply { color = Color.BLACK })
+        val source = tmp.newFile("sideways.jpg")
+        source.outputStream().use { stored.compress(Bitmap.CompressFormat.JPEG, 92, it) }
+        stored.recycle()
+        androidx.exifinterface.media.ExifInterface(source.absolutePath).apply {
+            setAttribute(androidx.exifinterface.media.ExifInterface.TAG_ORIENTATION, androidx.exifinterface.media.ExifInterface.ORIENTATION_ROTATE_90.toString())
+            saveAttributes()
+        }
+        val copy = File(tmp.root, "marked-sideways.jpg")
+        assertTrue(EvidenceMaker.savePhotoCopy(source, listOf(RawRead("SQW3RT5YU8P", "CODE_128", upright)), 1200, null, copy))
+        val saved = BitmapFactory.decodeFile(copy.absolutePath)
+        assertEquals(1200, saved.width)
+        assertTrue(saved.height > 1600)
+        val bar = saved.getPixel(600, 730)
+        assertTrue("막대가 바로 선 자리에: $bar", red(bar) < 40 && green(bar) < 70 && blue(bar) < 50)
+        assertTrue((680..700).any { isOutline(saved.getPixel(600, it)) })
+        assertTrue((760..780).any { isOutline(saved.getPixel(600, it)) })
+        assertTrue(isWhite(saved.getPixel(600, 400)))
+    }
+
     @Test fun a_missing_photo_just_reports_failure() {
         val copy = File(tmp.root, "none.jpg")
         assertFalse(EvidenceMaker.savePhotoCopy(File(tmp.root, "no-such.jpg"), emptyList(), 2400, null, copy))

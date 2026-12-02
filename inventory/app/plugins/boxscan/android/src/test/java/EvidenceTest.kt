@@ -35,6 +35,53 @@ class EvidenceTest {
         assertFalse(book.claim("1140566")) // 사진으로 읽어서 이미 있는 번호는 영상에서 다시 만들지 않아요
     }
 
+    // 사진은 번호가 처음 읽힌 순간에 남겨요. 그때 라벨이 화면에 막 들어오는 중이었다면(가이드 네모 밖) 라벨이 잘렸을 수 있어요.
+    // 그래서 나중에 네모 안에서 다시 읽히면 딱 한 번 더 좋은 사진으로 바꿔요(검토에서 찾음).
+    @Test fun a_picture_taken_outside_the_guide_is_upgraded_once_inside_it() {
+        val book = EvidenceBook()
+        assertTrue(book.claim("1140566", inGuide = false)) // 네모 밖에서 처음 읽힘
+        assertFalse(book.claim("1140566", inGuide = false)) // 밖에서 또 읽혀도 다시 만들지 않아요
+        assertTrue(book.put("1140566", "/scans/far.jpg", inGuide = false))
+        assertTrue(book.claim("1140566", inGuide = true)) // 네모 안에서 읽힘 → 한 번 더
+        assertFalse(book.claim("1140566", inGuide = true)) // 만드는 중에는 또 만들지 않아요
+        assertTrue(book.put("1140566", "/scans/near.jpg", inGuide = true))
+        assertEquals("/scans/near.jpg", book.pathOf("1140566"))
+        assertFalse(book.claim("1140566", inGuide = true)) // 좋은 사진이 있으면 끝
+        assertFalse(book.claim("1140566", inGuide = false))
+    }
+
+    @Test fun a_failed_upgrade_keeps_the_first_picture_and_can_be_tried_again() {
+        val book = EvidenceBook()
+        book.claim("1140566", inGuide = false)
+        book.put("1140566", "/scans/far.jpg", inGuide = false)
+        assertTrue(book.claim("1140566", inGuide = true))
+        book.release("1140566") // 좋은 사진 저장 실패
+        assertEquals("/scans/far.jpg", book.pathOf("1140566")) // 처음 사진은 그대로
+        assertTrue(book.claim("1140566", inGuide = true)) // 다음에 다시
+        assertFalse(book.claim("1140566", inGuide = false))
+    }
+
+    @Test fun a_picture_taken_inside_the_guide_is_never_replaced_by_a_worse_one() {
+        val book = EvidenceBook()
+        assertTrue(book.claim("1140566", inGuide = true))
+        assertTrue(book.put("1140566", "/scans/near.jpg", inGuide = true))
+        assertFalse(book.put("1140566", "/scans/far.jpg", inGuide = false))
+        assertFalse(book.put("1140566", "/scans/other.jpg", inGuide = true))
+        assertEquals("/scans/near.jpg", book.pathOf("1140566"))
+        // 사진(사진으로 읽기·직접 넣기)으로 붙인 것은 '네모 밖' 사진처럼 다뤄요: 네모 안에서 읽히면 라벨 사진으로 바꿔요
+        book.put("7654321", "/scans/marked-photo.jpg")
+        assertTrue(book.claim("7654321", inGuide = true))
+    }
+
+    @Test fun inside_the_guide_means_fully_inside_the_widened_guide() {
+        val guide = Box(72f, 400f, 1368f, 1120f)
+        assertTrue(insideGuide(Box(300f, 700f, 900f, 730f), guide, 1440, 1920))
+        assertTrue(insideGuide(Box(10f, 340f, 900f, 370f), guide, 1440, 1920)) // 10% 넓힌 범위 안
+        assertFalse(insideGuide(Box(200f, 1180f, 900f, 1210f), guide, 1440, 1920)) // 걸쳐 있음
+        assertFalse(insideGuide(Box(200f, 1500f, 900f, 1530f), guide, 1440, 1920))
+        assertFalse(insideGuide(Box(300f, 700f, 900f, 730f), null, 1440, 1920))
+    }
+
     @Test fun a_corrected_number_keeps_the_photo_of_the_label() {
         val book = EvidenceBook()
         book.put("1140566", "/scans/a.jpg")
@@ -87,13 +134,23 @@ class EvidenceTest {
     @Test fun the_strip_under_the_picture_names_every_number() {
         fun note(index: Int, brand: String, number: String) = EvidenceNote(index, brand, number, emptyList())
         assertEquals(listOf("✔ 갤럭시 1140566"), footerTexts(listOf(note(0, "갤럭시", "1140566")), null))
+        // 번호가 여럿이면 글자(A, B, C …)로 구분해요. 보내는 글의 목록이 "1. 2. 3."이라, 사진에도 숫자를 쓰면
+        // 같은 "1"이 서로 다른 폰을 가리키게 돼요(검토에서 찾음).
         assertEquals(
-            listOf("1. 아이폰 QW3RT5YU8P", "2. 갤럭시 1140566"),
+            listOf("A. 아이폰 QW3RT5YU8P", "B. 갤럭시 1140566"),
             footerTexts(listOf(note(1, "아이폰", "QW3RT5YU8P"), note(2, "갤럭시", "1140566")), null),
         )
         // 직접 넣은 번호: 읽힌 바코드가 없으니 그 말만 적어요
         assertEquals(listOf("직접 넣음 · 갤럭시 1234567"), footerTexts(emptyList(), "직접 넣음 · 갤럭시 1234567"))
         assertEquals(emptyList<String>(), footerTexts(emptyList(), null))
+    }
+
+    @Test fun badges_are_letters_and_run_past_z() {
+        assertEquals("", badgeLabel(0)) // 번호가 하나뿐이면 번호표가 없어요
+        assertEquals("A", badgeLabel(1))
+        assertEquals("Z", badgeLabel(26))
+        assertEquals("AA", badgeLabel(27))
+        assertEquals("AB", badgeLabel(28))
     }
 
     @Test fun strip_items_flow_into_rows_that_fit_the_width() {

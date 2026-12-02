@@ -1,6 +1,7 @@
 package kr.goodphone.boxscan
 
 import android.content.Context
+import android.content.Intent
 import android.os.Build
 import org.json.JSONArray
 import org.json.JSONObject
@@ -11,6 +12,9 @@ import java.io.File
 object ScanJson {
     const val EXTRA_RESULT = "kr.goodphone.boxscan.RESULT"
     const val EXTRA_ERROR = "kr.goodphone.boxscan.ERROR"
+
+    /** 결과(JSON)를 담은 파일 경로. 폰이 많으면 결과가 커서 화면 사이로 직접 건네지 못해요(안드로이드 한도 약 1MB). */
+    const val EXTRA_RESULT_FILE = "kr.goodphone.boxscan.RESULT_FILE"
     const val CAMERA_DENIED = "카메라를 허용해 주세요. 설정 → 앱 → 굳폰 재고(시험) → 권한"
 
     /** 읽을 바코드 형식: 줄 바코드(Code128·39), EAN·UPC, 데이터매트릭스(갤럭시 7자리), QR. */
@@ -57,6 +61,31 @@ object ScanJson {
     }
 
     fun scansDir(context: Context): File = File(context.filesDir, "scans").apply { mkdirs() }
+
+    /**
+     * 화면이 닫히며 돌려줄 결과. JSON을 파일에 쓰고 그 경로만 실어요.
+     * 결과를 통째로 실으면 폰이 수백 대일 때 안드로이드의 전달 한도를 넘어, [완료]를 누르는 순간 목록을 잃을 수 있어요.
+     * 파일을 못 쓰면(저장 공간 부족) 예전처럼 통째로 실어요(작은 목록은 그대로 전해져요).
+     */
+    fun resultIntent(context: Context, json: JSONObject): Intent {
+        val text = json.toString()
+        return try {
+            val file = File(scansDir(context), "result-${System.currentTimeMillis()}.json")
+            file.writeText(text)
+            Intent().putExtra(EXTRA_RESULT_FILE, file.absolutePath)
+        } catch (e: Exception) {
+            Intent().putExtra(EXTRA_RESULT, text)
+        }
+    }
+
+    /** [resultIntent]가 만든 결과를 읽어요(읽은 파일은 지워요). 결과가 없으면 null, 파일을 못 읽으면 예외. */
+    fun readResult(data: Intent?): String? {
+        val path = data?.getStringExtra(EXTRA_RESULT_FILE) ?: return data?.getStringExtra(EXTRA_RESULT)
+        val file = File(path)
+        val text = file.readText()
+        file.delete()
+        return text
+    }
 
     /** 시험 사진·보고서가 폰에 쌓이지 않게, [days]일 지난 것은 지워요(작업 스레드에서 불러요). */
     fun pruneScans(context: Context, days: Int = 7) {

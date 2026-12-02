@@ -31,6 +31,6 @@ pub(crate) async fn share<R: Runtime>(
 }
 
 #[command]
-pub(crate) async fn thumb<R: Runtime>(app: AppHandle<R>, path: String, max_side: Option<u32>) -> Result<Thumb> {
-  app.boxscan().thumb(ThumbRequest { path, max_side: max_side.unwrap_or(360) }).await
+pub(crate) async fn thumb<R: Runtime>(app: AppHandle<R>, path: String, side: Option<u32>) -> Result<Thumb> {
+  app.boxscan().thumb(ThumbRequest { path, side: side.unwrap_or(360) }).await
 }
