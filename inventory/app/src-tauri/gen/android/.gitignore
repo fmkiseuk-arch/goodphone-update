@@ -18,3 +18,5 @@ keystore.properties
 
 /.tauri
 /tauri.settings.gradle
+# Kotlin 2.x 컴파일러 임시 폴더(빌드할 때 생겨요)
+.kotlin
