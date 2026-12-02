@@ -63,6 +63,7 @@ import java.util.concurrent.Executors
  * 0.0.7: 분석 영상을 크게(2560×1920 근처) 하려고 사진 기능은 [사진으로 읽기] 때만 켜고,
  *        2배 확대는 영상이 오기 시작한 뒤에 걸고 카메라가 ×1로 되돌리면 다시 걸어요.
  * 0.0.8: 확대 버튼을 빼고(늘 2배, 두 손가락으로만 바꿔요), 갤럭시 끝 검사 글자에 기호(- . $ / + % 빈칸)도 받아요.
+ * 0.0.9: 화면에 영상 전체 폭을 보여 주고(보이는 폭 = 읽는 폭), 라벨은 보이는데 번호가 안 읽히면 "더 가까이" 안내.
  */
 class LiveScanActivity : AppCompatActivity() {
     companion object {
@@ -74,11 +75,18 @@ class LiveScanActivity : AppCompatActivity() {
         private const val MUTED = 0xFF5B6577.toInt()
         private const val PRIMARY = 0xFF105ED6.toInt()
         private const val FLASH = 0xFFDDEBFF.toInt()
+        private const val CLOSER_COLOR = 0xFFFFE066.toInt()
+        // 0.0.9: "한 뼘(20cm)"은 아이폰 일련번호 바코드에 너무 멀었어요(가는 줄 하나가 약 2픽셀). 라벨이 가로를 꽉 채우게(약 10~15cm).
+        private const val DEFAULT_HINT = "라벨이 화면 가로를 꽉 채우게 가까이(약 10~15cm) 비추면 자동으로 읽어요. 흐리면 화면을 눌러 초점. 박스가 많으면 두 손가락으로 줄여서 [사진으로 읽기]"
+        private const val CLOSER_HINT = "라벨은 보이는데 번호 바코드가 아직 안 읽혀요. 더 가까이 대 주세요. 아이폰은 (S) Serial No. 바코드가 화면 가로 절반 넘게"
     }
 
     private val worker = Executors.newSingleThreadExecutor()
     private val photoWorker = Executors.newSingleThreadExecutor()
     private val filter = StableFilter(need = 1)
+    private val closer = CloserHint() // 작업 스레드에서만 써요
+    @Volatile private var closerOn = false
+    private var closerShown = false // 화면 스레드: 지금 윗줄이 "더 가까이" 안내인지
     private val reads = mutableListOf<RawRead>()
     private val photos = mutableListOf<String>()
     private val phones = PhoneList()
@@ -154,8 +162,10 @@ class LiveScanActivity : AppCompatActivity() {
         }
         beep = try { ToneGenerator(AudioManager.STREAM_NOTIFICATION, 80) } catch (_: RuntimeException) { null }
 
-        val preview = PreviewView(this)
-        hint = label("라벨에서 한 뼘(약 20cm) 떨어져 비추면 자동으로 읽어요. 흐리면 화면을 눌러 초점. 박스가 많으면 두 손가락으로 줄여서 [사진으로 읽기]", 15f, Color.WHITE).apply {
+        // 화면에 영상 전체 폭을 보여 줘요(0.0.8까지는 화면을 꽉 채우느라 양옆을 잘라서, 실제로 읽는 폭의 61%만 보였어요).
+        // 보이는 폭 = 읽는 폭이라, 라벨을 화면에 꽉 차게 맞추면 바코드에 픽셀이 약 1.6배 더 들어가요.
+        val preview = PreviewView(this).apply { scaleType = PreviewView.ScaleType.FIT_START }
+        hint = label(DEFAULT_HINT, 15f, Color.WHITE).apply {
             setPadding(dp(16), dp(12), dp(16), dp(4))
         }
         diag = label("", 12f, Color.argb(200, 255, 255, 255)).apply { setPadding(dp(16), 0, dp(16), dp(10)) }
@@ -328,6 +338,12 @@ class LiveScanActivity : AppCompatActivity() {
             val t0 = SystemClock.elapsedRealtime()
             val found = reader.read(proxy).mapNotNull { ScanJson.toRead(it, now) }
             val readMs = SystemClock.elapsedRealtime() - t0
+            // 라벨의 다른 바코드는 보이는데 폰 번호가 안 나오면 "더 가까이" 안내(바뀔 때만 화면에 알려요)
+            val show = closer.feed(now, found.isNotEmpty(), found.any { phoneNumberOf(it.raw, it.format) != null })
+            if (show != closerOn) {
+                closerOn = show
+                runOnUiThread { showCloser(show) }
+            }
             // 시험용: 분석 영상 크기와 한 장 읽는 시간을 화면 위에 작게 보여 줘요(1초에 한 번).
             if (t0 - lastDiag > 1000) {
                 lastDiag = t0
@@ -339,6 +355,25 @@ class LiveScanActivity : AppCompatActivity() {
             // 프레임 하나를 못 읽어도 다음 프레임을 봐요.
         } finally {
             proxy.close()
+        }
+    }
+
+    /** 윗줄 안내를 바꿔요(사진 찍기 안내 등). "더 가까이" 안내였다면 그 표시도 지워요. */
+    private fun setHint(text: String) {
+        hint.text = text
+        hint.setTextColor(Color.WHITE)
+        closerShown = false
+    }
+
+    /** "더 가까이" 안내를 띄우거나 내려요. 사진을 찍는 중이거나 창이 떠 있으면 띄우지 않아요. */
+    private fun showCloser(on: Boolean) {
+        if (finished || isDestroyed) return
+        if (on && capture == null && !paused) {
+            hint.text = CLOSER_HINT
+            hint.setTextColor(CLOSER_COLOR)
+            closerShown = true
+        } else if (!on && closerShown) {
+            setHint(DEFAULT_HINT)
         }
     }
 
@@ -468,7 +503,7 @@ class LiveScanActivity : AppCompatActivity() {
         if (capture != null) return
         shoot.isEnabled = false
         paused = true
-        hint.text = "사진 찍는 중… 폰을 움직이지 마세요"
+        setHint("사진 찍는 중… 폰을 움직이지 마세요")
         val ic = ImageCapture.Builder()
             .setCaptureMode(ImageCapture.CAPTURE_MODE_MAXIMIZE_QUALITY)
             .setResolutionSelector(
@@ -486,7 +521,7 @@ class LiveScanActivity : AppCompatActivity() {
             restoreAnalysis()
             shoot.isEnabled = true
             paused = false
-            hint.text = "사진 기능을 켜지 못했어요: ${e.message}"
+            setHint("사진 기능을 켜지 못했어요: ${e.message}")
             return
         }
         capture = ic
@@ -498,7 +533,7 @@ class LiveScanActivity : AppCompatActivity() {
                 override fun onImageSaved(output: ImageCapture.OutputFileResults) {
                     runOnUiThread {
                         restoreAnalysis()
-                        if (!finished) hint.text = "사진에서 찾는 중… 잠시만요"
+                        if (!finished) setHint("사진에서 찾는 중… 잠시만요")
                     }
                     val result = try { PhotoDecoder.decode(file) } catch (e: Throwable) { null }
                     runOnUiThread { onSnapshot(result, file) }
@@ -524,7 +559,7 @@ class LiveScanActivity : AppCompatActivity() {
         try {
             p.bindToLifecycle(this, CameraSelector.DEFAULT_BACK_CAMERA, analysis)
         } catch (e: Exception) {
-            hint.text = "카메라를 다시 켜지 못했어요: ${e.message}"
+            setHint("카메라를 다시 켜지 못했어요: ${e.message}")
         }
     }
 
@@ -533,7 +568,7 @@ class LiveScanActivity : AppCompatActivity() {
         paused = false
         if (finished || isDestroyed) return
         if (result == null) {
-            hint.text = "사진을 읽지 못했어요. 다시 찍어 주세요"
+            setHint("사진을 읽지 못했어요. 다시 찍어 주세요")
             return
         }
         photos += file.absolutePath
@@ -544,7 +579,7 @@ class LiveScanActivity : AppCompatActivity() {
             val (brand, number) = phoneNumberOf(r.raw, r.format) ?: continue
             if (phones.addScanned(brand, number, "사진", r.raw)) added++
         }
-        hint.text = if (added > 0) "사진에서 새로 ${added}대 찾았어요" else "사진에서 새 번호를 못 찾았어요. 라벨이 보이게 다시 찍어 주세요"
+        setHint(if (added > 0) "사진에서 새로 ${added}대 찾았어요" else "사진에서 새 번호를 못 찾았어요. 라벨이 보이게 다시 찍어 주세요")
         if (added > 0) {
             signal()
             render(flash = true)

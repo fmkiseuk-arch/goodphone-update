@@ -106,6 +106,32 @@ private fun isUpperAlnum(c: Char) = c in 'A'..'Z' || c in '0'..'9'
 private fun allDigits(s: String) = s.isNotEmpty() && s.all { it in '0'..'9' }
 private fun mixed(s: String) = s.any { it in 'A'..'Z' } && s.any { it in '0'..'9' }
 
+/**
+ * "더 가까이" 안내를 띄울지 정해요(프레임마다 한 번씩).
+ * 라벨의 다른 바코드(IMEI·EID·상품 바코드)는 보이는데 폰 번호가 [waitMs] 넘게 안 나오면 띄워요.
+ * 아이폰 일련번호 바코드는 줄이 가늘어서 다른 바코드보다 가까이 가야 읽혀요(0.0.8 사장님 화면).
+ * 번호가 나오거나, 바코드가 [goneMs] 넘게 안 보이면(라벨에서 떠남) 내려요. 잠깐 놓친 프레임은 넘어가요.
+ */
+class CloserHint(private val waitMs: Long = 1500, private val goneMs: Long = 1000) {
+    private var since = -1L
+    private var lastSeen = -1L
+
+    fun feed(nowMs: Long, sawBarcode: Boolean, sawNumber: Boolean): Boolean {
+        if (sawNumber) {
+            since = -1
+            lastSeen = nowMs
+            return false
+        }
+        if (sawBarcode) {
+            lastSeen = nowMs
+            if (since < 0) since = nowMs
+        } else if (since >= 0 && nowMs - lastSeen > goneMs) {
+            since = -1
+        }
+        return since >= 0 && nowMs - since >= waitMs
+    }
+}
+
 /** Code 39 글자표(값 0~42 순서). */
 private const val CODE39 = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ-. $/+%"
 

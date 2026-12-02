@@ -119,4 +119,26 @@ class ScanMathTest {
         assertEquals(null, phoneNumberOf("AXS7654321E", "DATA_MATRIX"))
         assertEquals(null, phoneNumberOf("CT0UM1003999", "CODE_128"))
     }
+
+    // 0.0.8 사장님 화면: 아이폰 라벨의 IMEI·EID는 보이는데 가는 일련번호 바코드만 안 읽혀요.
+    // 바코드는 보이는데 폰 번호가 1.5초 넘게 안 나오면 "더 가까이" 안내를 띄우고, 번호가 나오거나 라벨이 사라지면 내려요.
+    @Test fun closer_hint_after_label_without_number() {
+        val h = CloserHint(waitMs = 1500)
+        assertEquals(false, h.feed(nowMs = 0, sawBarcode = true, sawNumber = false))
+        assertEquals(false, h.feed(nowMs = 1000, sawBarcode = true, sawNumber = false))
+        assertEquals(true, h.feed(nowMs = 1600, sawBarcode = true, sawNumber = false))
+        assertEquals(false, h.feed(nowMs = 1700, sawBarcode = true, sawNumber = true))
+        assertEquals(false, h.feed(nowMs = 2000, sawBarcode = true, sawNumber = false))
+    }
+
+    @Test fun closer_hint_survives_short_gaps_but_resets_after_label_is_gone() {
+        val h = CloserHint(waitMs = 1500)
+        h.feed(nowMs = 0, sawBarcode = true, sawNumber = false)
+        // 프레임 몇 장에서 바코드를 놓쳐도(0.3초) 계속 세요
+        assertEquals(false, h.feed(nowMs = 300, sawBarcode = false, sawNumber = false))
+        assertEquals(true, h.feed(nowMs = 1600, sawBarcode = true, sawNumber = false))
+        // 라벨이 1초 넘게 안 보이면 내려요
+        assertEquals(false, h.feed(nowMs = 2700, sawBarcode = false, sawNumber = false))
+        assertEquals(false, h.feed(nowMs = 2800, sawBarcode = true, sawNumber = false))
+    }
 }
