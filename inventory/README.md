@@ -13,7 +13,7 @@
 | `core/` | 공용 번호 규칙(`goodphone-core`): 바코드마다 폰클 번호 찾기(`number_of`), 번호 하나 = 한 대, IMEI 등 붙이기. 앱과 나중의 서버가 같이 써요 |
 | `app/src-tauri/` | Tauri 2 안드로이드 앱(러스트) |
 | `app/ui/` | 앱 화면(HTML/JS) |
-| `app/plugins/boxscan/` | 카메라 플러그인(코틀린): 한 장 찍기·훑기(CameraX + zxing-cpp 3.1.1), 결과 공유 |
+| `app/plugins/boxscan/` | 카메라 플러그인(코틀린): 찍는 화면(가이드 네모, CameraX + zxing-cpp 3.1.1), 사진 파일에서 읽기(공유·사진첩), 그림 처리(곧게 세우기·키워 읽기), 결과 공유 |
 | `scripts/` | 빌드 준비·APK 빌드 |
 
 ## 빌드
@@ -50,6 +50,19 @@ cd inventory && cargo run -p goodphone-core --example analyze_json -- /tmp/reads
 ```
 
 2026-12-02 확인한 라벨: 아이폰 18 Pro(은색·검정), 갤럭시 A17(국내), 갤럭시 S947N(국내, 검은 바탕) — 모두 폰클 번호가 맞게 나왔어요.
+
+### 앱의 그림 처리를 폰 없이 확인하기
+
+줄 바코드는 3~4도만 기울어도, 줄 하나가 2픽셀이 안 돼도 엔진이 못 읽어요. 그래서 앱은 번호가 안 나오면 그림을
+**곧게 세우고(Luma.deskewed) 2~3배로 키워서(Luma.upscaled)** 다시 읽어요(`readLabel`). 이 처리는 순수 코틀린이라 PC에서 돌릴 수 있어요.
+
+```bash
+# PGM(흑백) 그림 폴더에 앱 코드를 돌려 out/에 결과를 써요 → 그 결과를 같은 엔진(파이썬 zxing-cpp 3.1.1 또는 아래 C++ 도구)으로 읽어요
+cd inventory/app/src-tauri/gen/android
+LUMA_IN=/tmp/pics ./gradlew :tauri-plugin-boxscan:cleanTestDebugUnitTest :tauri-plugin-boxscan:testDebugUnitTest --tests '*LumaToolTest*'
+```
+
+2026-12-02 결과(실제 라벨 4장을 0~25도 기울이고 해상도 100%·75%로 만든 88장): 그대로 11장 → 곧게 세우기 71장 → +2배 86장 → +3배 87장.
 
 ### 앱이 저장한 "안 읽힌 화면"을 같은 엔진(C++)으로 읽어 보기
 
