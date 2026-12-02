@@ -90,4 +90,18 @@ class ScanPipelineTest {
         val bars = Luma(64, 64, ByteArray(64 * 64) { i -> if ((i % 64) / 4 % 2 == 0) 20 else 230.toByte() })
         assertEquals(true, bars.contrast() > 60f)
     }
+
+    // 사진: 조금만 기운 그림(4도 안쪽)은 돌리면서 생기는 흐림이 손해일 수 있어서, 돌리지 않은 원본을 키운 것도 읽어요.
+    @Test fun photo_mode_also_enlarges_the_untilted_original_when_the_tilt_is_small() {
+        fun stripes(deg: Double) = Luma(240, 160, ByteArray(240 * 160) { i ->
+            val x = i % 240; val y = i / 240
+            (128 + 100 * Math.sin(2 * Math.PI * (x * Math.cos(Math.toRadians(deg)) + y * Math.sin(Math.toRadians(deg))) / 16.0)).toInt().toByte()
+        })
+        val small = readLabel(stripes(2.0), maxUp = 2, all = true) { emptyList() }
+        assertEquals(listOf("그대로", "곧게", "2배", "원본 2배"), small.passes)
+        val large = readLabel(stripes(12.0), maxUp = 2, all = true) { emptyList() }
+        assertEquals(listOf("그대로", "곧게", "2배"), large.passes)
+        // 찍는 화면(빨라야 해요)은 하지 않아요
+        assertEquals(listOf("그대로", "곧게", "2배"), readLabel(stripes(2.0), maxUp = 2, all = false) { emptyList() }.passes)
+    }
 }

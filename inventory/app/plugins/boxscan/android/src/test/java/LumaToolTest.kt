@@ -50,6 +50,9 @@ class LumaToolTest {
             writePgm(File(out, "$base.desk.pgm"), fixed)
             writePgm(File(out, "$base.desk2.pgm"), up2)
             writePgm(File(out, "$base.desk3.pgm"), fixed.upscaled(3))
+            // 세우지 않고 키운 것(작은 기울기에서는 돌리면서 생기는 흐림이 더 손해일 수 있어서 비교용)
+            writePgm(File(out, "$base.up2.pgm"), src.upscaled(2))
+            writePgm(File(out, "$base.up3.pgm"), src.upscaled(3))
             skew.append("$base ${"%.2f".format(turned)} deskew_ms=${(t1 - t0) / 1_000_000} up2_ms=${(t2 - t1) / 1_000_000} size=${src.w}x${src.h}\n")
         }
         File(out, "skew.txt").writeText(skew.toString())

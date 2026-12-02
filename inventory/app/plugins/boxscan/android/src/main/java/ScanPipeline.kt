@@ -36,7 +36,15 @@ fun readLabel(src: Luma, maxUp: Int, all: Boolean, decode: (Luma) -> List<RawRea
     for (n in 2..maxUp) {
         val big = upright.upscaled(n)
         val f = n.toFloat()
-        if (add("${n}배", decode(big)) { b -> unturn(Box(b.l / f, b.t / f, b.r / f, b.b / f)) }) break
+        if (add("${n}배", decode(big)) { b -> unturn(Box(b.l / f, b.t / f, b.r / f, b.b / f)) }) return LabelRead(merged, skew, passes)
+    }
+    // 사진만: 조금만 기운 그림(4도 안쪽, 엔진이 그대로도 읽는 범위)은 돌리면서 생기는 흐림이 손해일 수 있어서,
+    // 돌리지 않은 원본을 키운 것도 읽어요(카톡으로 줄어든 사진 48장 시험에서 1장 더 읽혔어요).
+    if (all && turned && abs(skew) < 4f) {
+        for (n in 2..maxUp) {
+            val f = n.toFloat()
+            add("원본 ${n}배", decode(src.upscaled(n))) { b -> Box(b.l / f, b.t / f, b.r / f, b.b / f) }
+        }
     }
     return LabelRead(merged, skew, passes)
 }
