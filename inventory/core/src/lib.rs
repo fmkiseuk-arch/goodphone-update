@@ -2,6 +2,8 @@
 
 mod codes;
 mod label;
+mod report;
 
 pub use codes::{classify, ean13_ok, galaxy_rep_no, luhn_ok, Kind};
+pub use report::report_file_name;
 pub use label::{analyze, group_reads, guess_unit, Analysis, Brand, Read, UnitGuess};

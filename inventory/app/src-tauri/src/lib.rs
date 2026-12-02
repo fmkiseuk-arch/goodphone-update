@@ -1,9 +1,38 @@
 //! 굳폰 재고 앱(지금은 0단계 시험 앱).
 
+use std::path::Path;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use goodphone_core::{Analysis, Read};
+
+/// 읽은 바코드를 라벨별로 묶고 한 대씩 추정해요(공용 번호 규칙).
+#[tauri::command]
+fn analyze(reads: Vec<Read>) -> Analysis {
+    goodphone_core::analyze(&reads)
+}
+
+/// 시험 보고서를 찍은 사진과 같은 폴더(`scans_dir`)에 저장하고 파일 경로를 돌려줘요.
+#[tauri::command]
+fn save_report(dir: String, report: serde_json::Value) -> Result<String, String> {
+    let dir = Path::new(&dir);
+    if !dir.is_dir() {
+        return Err("보고서를 둘 폴더가 없어요. 한 번 더 찍어 주세요.".into());
+    }
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_err(|e| e.to_string())?
+        .as_millis() as u64;
+    let path = dir.join(goodphone_core::report_file_name(now));
+    let text = serde_json::to_string_pretty(&report).map_err(|e| e.to_string())?;
+    std::fs::write(&path, text).map_err(|e| format!("보고서를 저장하지 못했어요: {e}"))?;
+    Ok(path.to_string_lossy().into_owned())
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_boxscan::init())
+        .invoke_handler(tauri::generate_handler![analyze, save_report])
         .run(tauri::generate_context!())
         .expect("앱을 시작하지 못했어요");
 }

@@ -2,10 +2,52 @@
 <html lang="ko">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>굳폰 재고(시험)</title>
+  <link rel="stylesheet" href="style.css">
 </head>
 <body>
-  <h1>굳폰 재고(시험)</h1>
+  <main id="home">
+    <h1>굳폰 재고 <small>시험</small></h1>
+    <p class="lead">박스 라벨 바코드가 얼마나 잘 읽히는지 시험해요.</p>
+
+    <label class="field">
+      몇 대를 찍나요? <span class="muted">(한 장 찍기, 안 적어도 돼요)</span>
+      <input id="expected" type="number" inputmode="numeric" min="1" max="500" placeholder="예: 10">
+    </label>
+
+    <button id="btn-photo" class="big primary">한 장 찍기</button>
+    <p class="hint">라벨이 보이게 박스를 모아 놓고 한 번에 찍어요.</p>
+
+    <button id="btn-live" class="big">훑기</button>
+    <p class="hint">버튼 없이 라벨에 하나씩 비추면 '삑' 하고 읽어요.</p>
+
+    <p id="error" class="error" hidden></p>
+    <p id="device" class="muted small"></p>
+  </main>
+
+  <main id="result" hidden>
+    <header class="summary">
+      <div id="sum-count" class="count"></div>
+      <div id="sum-time" class="muted"></div>
+    </header>
+
+    <section id="units"></section>
+    <section id="not-phone"></section>
+
+    <label class="field" id="note-box" hidden>
+      메모 <span class="muted">(예: 갤럭시 2대 폰클 번호 0364032, 0384605)</span>
+      <textarea id="note" rows="3"></textarea>
+    </label>
+
+    <div class="actions">
+      <button id="btn-note">메모 적기</button>
+      <button id="btn-share" class="primary">결과 보내기</button>
+      <button id="btn-again">다시 찍기</button>
+    </div>
+    <p id="share-msg" class="muted small"></p>
+  </main>
+
+  <script src="app.js"></script>
 </body>
 </html>
