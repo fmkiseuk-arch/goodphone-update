@@ -195,6 +195,63 @@ class BoxScanPluginTest {
         assertNotNull(lost.error)
     }
 
+    // --- 찍던 목록을 잃지 않게(마지막 검토에서 찾음): 화면이 가려질 때 임시로 적어 두고, 어떤 길로든 첫 화면에 되돌려요 ---
+
+    private fun liveJson(vararg numbers: String) = JSONObject().put("duration_ms", 1).put("scans_dir", scans.path)
+        .put("device", JSONObject().put("model", "T").put("sdk", 34)).put("reads", JSONArray()).put("photos", JSONArray())
+        .put("phones", JSONArray(numbers.map { JSONObject().put("brand", "갤럭시").put("number", it).put("source", "자동") }))
+
+    private fun pending(): JSONObject {
+        val reply = Reply()
+        plugin.pendingResult(call("pendingResult", JSONObject(), reply))
+        assertNull(reply.error)
+        return JSONObject(reply.ok!!)
+    }
+
+    // 찍다가 홈으로 나갔다가 앱 아이콘으로 돌아오면 안드로이드가 찍는 화면을 결과 없이 닫아요.
+    // 그때는 화면이 가려질 때 적어 둔 목록을 돌려줘요(빈 결과가 아니라).
+    @Test fun a_scan_screen_closed_by_the_system_gives_back_the_list_it_saved() {
+        ScanJson.writeDraft(activity, liveJson("1234567", "7654321"))
+        val reply = Reply()
+        plugin.liveDone(call("scanLive", JSONObject(), reply), androidx.activity.result.ActivityResult(Activity.RESULT_CANCELED, null))
+        val json = JSONObject(reply.ok!!)
+        assertEquals(2, json.getJSONArray("phones").length())
+        assertTrue("임시로 적어 둔 목록이라는 표시", json.getBoolean("draft"))
+        assertNull("꺼낸 뒤에는 지워요", ScanJson.takeDraft(activity))
+        // 적어 둔 것이 없으면 예전처럼 빈 결과
+        val empty = Reply()
+        plugin.liveDone(call("scanLive", JSONObject(), empty), androidx.activity.result.ActivityResult(Activity.RESULT_CANCELED, null))
+        assertEquals(0, JSONObject(empty.ok!!).getJSONArray("reads").length())
+    }
+
+    // 결과를 받을 첫 화면이 그 사이에 새로 만들어졌으면(폰을 펼침, 시스템이 앱을 껐다 켬) 결과가 전해지지 못해요.
+    // 앱이 켜질 때 "아직 못 받은 결과"를 물어서 되살려요.
+    @Test fun an_unreceived_result_is_offered_again_when_the_app_starts() {
+        assertTrue("받을 것이 없으면 없음", pending().isNull("result"))
+        // [완료]까지 했지만 첫 화면이 못 받은 결과
+        ScanJson.resultIntent(activity, liveJson("1234567"))
+        assertEquals(1, pending().getJSONObject("result").getJSONArray("phones").length())
+        assertTrue("한 번 꺼내면 끝", pending().isNull("result"))
+        // 임시로 적어 둔 목록도 꺼내요
+        ScanJson.writeDraft(activity, liveJson("1111111", "2222222"))
+        val draft = pending().getJSONObject("result")
+        assertEquals(2, draft.getJSONArray("phones").length())
+        assertTrue(draft.getBoolean("draft"))
+        // 둘 다 있으면 더 새것부터
+        ScanJson.writeDraft(activity, liveJson("1111111"))
+        File(scans, ScanJson.DRAFT_FILE).setLastModified(System.currentTimeMillis() - 60_000)
+        ScanJson.resultIntent(activity, liveJson("3333333", "4444444", "5555555"))
+        assertEquals(3, pending().getJSONObject("result").getJSONArray("phones").length())
+        assertEquals(1, pending().getJSONObject("result").getJSONArray("phones").length())
+        // 12시간 넘게 지난 것은 꺼내지 않아요(오래된 목록이 갑자기 뜨지 않게)
+        ScanJson.writeDraft(activity, liveJson("9999999"))
+        File(scans, ScanJson.DRAFT_FILE).setLastModified(System.currentTimeMillis() - 13 * 60 * 60 * 1000L)
+        assertTrue(pending().isNull("result"))
+        // 사진에서 읽기 결과는 여기서 꺼내지 않아요(모양이 달라요)
+        ScanJson.resultIntent(activity, JSONObject().put("photos", JSONArray()).put("phones", JSONArray()), "import")
+        assertTrue(pending().isNull("result"))
+    }
+
     private fun waitFor(reply: Reply) {
         val until = System.currentTimeMillis() + 10_000
         while (!reply.done && System.currentTimeMillis() < until) Thread.sleep(20)

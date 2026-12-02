@@ -511,4 +511,67 @@ class LiveScanActivityTest {
         assertEquals(second, activity.evidence.pathOf("QW3RT5YU8P"))
         assertEquals("폰은 한 대", 1, done(activity).getJSONArray("phones").length())
     }
+
+    // --- 찍던 목록을 잃지 않게: 화면이 가려질 때(홈 버튼, 다른 앱) 목록을 임시로 적어 둬요 ---
+
+    private fun draftFile(activity: LiveScanActivity) = File(ScanJson.scansDir(activity), ScanJson.DRAFT_FILE)
+
+    @Test fun leaving_the_screen_saves_the_list_and_coming_back_continues() {
+        val controller = Robolectric.buildActivity(LiveScanActivity::class.java).setup()
+        val activity = controller.get()
+        activity.onFrame(listOf(imei, iphone), 0.5f, LiveScanActivity.NUMBER)
+        activity.evidence.put("QW3RT5YU8P", "/scans/label-QW3RT5YU8P-1.jpg")
+        controller.pause().stop() // 홈 버튼을 눌렀어요
+        val saved = JSONObject(draftFile(activity).readText())
+        assertTrue(saved.getBoolean("draft"))
+        assertEquals("QW3RT5YU8P", saved.getJSONArray("phones").getJSONObject(0).getString("number"))
+        assertEquals("/scans/label-QW3RT5YU8P-1.jpg", saved.getJSONArray("phones").getJSONObject(0).getString("photo"))
+        assertEquals(2, saved.getJSONArray("reads").length())
+        // 최근 앱 목록으로 돌아오면 이어서 찍어요
+        controller.restart().start().resume()
+        ShadowSystemClock.advanceBy(Duration.ofMillis(1100))
+        activity.onFrame(listOf(galaxy), 0.5f, LiveScanActivity.NUMBER)
+        val json = done(activity)
+        assertEquals(2, json.getJSONArray("phones").length())
+        assertFalse("제대로 끝낸 결과는 임시 목록이 아니에요", json.optBoolean("draft", false))
+        assertFalse("완료하면 임시로 적어 둔 것은 지워요", draftFile(activity).exists())
+    }
+
+    @Test fun an_empty_list_leaves_nothing_behind() {
+        val controller = Robolectric.buildActivity(LiveScanActivity::class.java).setup()
+        controller.pause().stop()
+        assertFalse(draftFile(controller.get()).exists())
+    }
+
+    // 시스템이 앱을 껐다가 이 화면을 다시 만들면(다른 앱을 오래 쓰다 돌아옴) 목록은 메모리에서 사라져 있어요.
+    // 빈 화면으로 다시 시작하지 않고, 가려질 때 적어 둔 목록을 결과로 돌려줘요.
+    @Test fun recreated_after_the_app_was_killed_it_returns_the_saved_list() {
+        val first = Robolectric.buildActivity(LiveScanActivity::class.java).setup()
+        first.get().onFrame(listOf(iphone), 0.5f, LiveScanActivity.NUMBER)
+        first.pause().stop() // 여기서 시스템이 앱을 꺼요
+        val again = Robolectric.buildActivity(LiveScanActivity::class.java).create(android.os.Bundle()).get()
+        assertTrue(again.isFinishing)
+        val json = JSONObject(ScanJson.readResult(shadowOf(again).resultIntent)!!)
+        assertEquals("QW3RT5YU8P", json.getJSONArray("phones").getJSONObject(0).getString("number"))
+        assertTrue(json.getBoolean("draft"))
+        assertFalse(draftFile(again).exists())
+    }
+
+    // 새로 찍기 시작하면 예전에 적어 둔 목록이 섞이지 않아요.
+    @Test fun a_fresh_start_does_not_inherit_an_old_saved_list() {
+        val old = Robolectric.buildActivity(LiveScanActivity::class.java).setup()
+        old.get().onFrame(listOf(iphone), 0.5f, LiveScanActivity.NUMBER)
+        old.pause().stop().destroy()
+        assertTrue(draftFile(old.get()).exists())
+        val activity = launch()
+        assertFalse(draftFile(activity).exists())
+        assertEquals(0, done(activity).getJSONArray("phones").length())
+    }
+
+    // [완료]를 누른 뒤 기다리는 시간은 만들 사진 사본 수만큼 늘어나요(사진으로 여러 번 읽었으면 사본을 만드는 데 시간이 걸려요).
+    @Test fun the_close_timeout_grows_with_the_photo_copies_to_make() {
+        assertEquals(10_000L, LiveScanActivity.closeWaitMs(copies = 0, photoBusy = false))
+        assertEquals(10_000L + 5 * 3_000L, LiveScanActivity.closeWaitMs(copies = 5, photoBusy = false))
+        assertEquals(30_000L, LiveScanActivity.closeWaitMs(copies = 0, photoBusy = true))
+    }
 }

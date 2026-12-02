@@ -53,6 +53,16 @@ pub struct LiveScan {
   /// [한꺼번에]로 찍은 사진 경로들
   #[serde(default)]
   pub photos: Vec<String>,
+  /// [완료]로 끝낸 결과가 아니라, 화면이 가려질 때 임시로 적어 둔 목록을 되살린 것(찍는 화면이 닫히거나 앱이 꺼졌을 때)
+  #[serde(default)]
+  pub draft: bool,
+}
+
+/// 앱이 켜질 때 묻는 "첫 화면에 전해지지 못한 찍기 결과". 없으면 `result`가 없어요.
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
+pub struct Pending {
+  #[serde(default)]
+  pub result: Option<LiveScan>,
 }
 
 /// 사진 파일에서 읽기: 사진 한 장. `found` = 그 사진에서 읽은 폰 번호 수(이미 목록에 있던 것 포함).

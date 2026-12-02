@@ -6,6 +6,7 @@
 
 - `allow-scan-photo`
 - `allow-scan-live`
+- `allow-pending-result`
 - `allow-import-photos`
 - `allow-share`
 - `allow-thumb`
@@ -41,6 +42,32 @@ Enables the import_photos command without any pre-configured scope.
 <td>
 
 Denies the import_photos command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`boxscan:allow-pending-result`
+
+</td>
+<td>
+
+Enables the pending_result command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`boxscan:deny-pending-result`
+
+</td>
+<td>
+
+Denies the pending_result command without any pre-configured scope.
 
 </td>
 </tr>

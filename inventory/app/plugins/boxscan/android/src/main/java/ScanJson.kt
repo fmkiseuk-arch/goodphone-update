@@ -66,15 +66,75 @@ object ScanJson {
      * 화면이 닫히며 돌려줄 결과. JSON을 파일에 쓰고 그 경로만 실어요.
      * 결과를 통째로 실으면 폰이 수백 대일 때 안드로이드의 전달 한도를 넘어, [완료]를 누르는 순간 목록을 잃을 수 있어요.
      * 파일을 못 쓰면(저장 공간 부족) 예전처럼 통째로 실어요(작은 목록은 그대로 전해져요).
+     * [kind]: "live"(찍는 화면) 또는 "import"(사진에서 읽기). 파일 이름에 들어가요(못 받은 결과를 되살릴 때 종류를 가려요).
      */
-    fun resultIntent(context: Context, json: JSONObject): Intent {
+    fun resultIntent(context: Context, json: JSONObject, kind: String = "live"): Intent {
         val text = json.toString()
         return try {
-            val file = File(scansDir(context), "result-${System.currentTimeMillis()}.json")
+            val dir = scansDir(context)
+            val stamp = System.currentTimeMillis()
+            var file = File(dir, "result-$kind-$stamp.json")
+            var n = 1
+            while (file.exists()) file = File(dir, "result-$kind-$stamp-${n++}.json") // 같은 순간에 둘이 생겨도 덮어쓰지 않아요
             file.writeText(text)
             Intent().putExtra(EXTRA_RESULT_FILE, file.absolutePath)
         } catch (e: Exception) {
             Intent().putExtra(EXTRA_RESULT, text)
+        }
+    }
+
+    /** 찍는 중인 목록을 임시로 적어 두는 파일. 화면이 가려질 때(홈 버튼, 다른 앱) 써요. */
+    const val DRAFT_FILE = "result-draft.json"
+
+    /** 못 받은 결과·임시 목록을 되살리는 한도. 이보다 오래된 것은 꺼내지 않아요(오래된 목록이 갑자기 뜨지 않게). */
+    const val PENDING_MAX_AGE_MS = 12 * 60 * 60 * 1000L
+
+    /**
+     * 찍는 중인 목록을 임시로 적어 둬요([json]은 결과와 같은 모양). 찍다가 화면을 떠났을 때 안드로이드가 찍는 화면을 닫거나
+     * 앱을 꺼도 목록을 잃지 않으려는 거예요. "draft": true 표시가 붙어요. 못 적어도(저장 공간) 찍기는 계속해요.
+     */
+    fun writeDraft(context: Context, json: JSONObject) {
+        try {
+            File(scansDir(context), DRAFT_FILE).writeText(json.put("draft", true).toString())
+        } catch (e: Exception) {
+            // 임시 저장은 안전장치라, 실패해도 그대로 가요
+        }
+    }
+
+    fun clearDraft(context: Context) {
+        try {
+            File(scansDir(context), DRAFT_FILE).delete()
+        } catch (e: Exception) {
+            // 못 지워도 지장은 없어요
+        }
+    }
+
+    /** 임시로 적어 둔 목록을 꺼내요(꺼내면 지워요). 없거나 못 읽으면 null. */
+    fun takeDraft(context: Context): String? {
+        val file = File(scansDir(context), DRAFT_FILE)
+        if (!file.isFile) return null
+        return try {
+            file.readText().also { file.delete() }
+        } catch (e: Exception) {
+            null
+        }
+    }
+
+    /**
+     * 첫 화면에 전해지지 못한 찍기 결과 가운데 가장 새것을 꺼내요(꺼낸 것만 지워요). 없으면 null.
+     * [완료]까지 했지만 못 받은 결과(result-live-…)와 임시로 적어 둔 목록([DRAFT_FILE])을 봐요. [maxAgeMs]보다 오래된 것은 건너뛰어요.
+     */
+    fun takePending(context: Context, maxAgeMs: Long = PENDING_MAX_AGE_MS, now: Long = System.currentTimeMillis()): String? {
+        val files = try {
+            scansDir(context).listFiles { f -> f.isFile && (f.name == DRAFT_FILE || (f.name.startsWith("result-live-") && f.name.endsWith(".json"))) }
+        } catch (e: Exception) {
+            null
+        } ?: return null
+        val newest = files.filter { now - it.lastModified() <= maxAgeMs }.maxByOrNull { it.lastModified() } ?: return null
+        return try {
+            newest.readText().also { newest.delete() }
+        } catch (e: Exception) {
+            null
         }
     }
 

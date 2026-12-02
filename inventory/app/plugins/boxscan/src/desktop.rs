@@ -22,6 +22,10 @@ impl<R: Runtime> Boxscan<R> {
     Err(crate::Error::AndroidOnly)
   }
 
+  pub async fn pending_result(&self) -> crate::Result<Pending> {
+    Ok(Pending::default())
+  }
+
   pub async fn import_photos(&self) -> crate::Result<PhotoImport> {
     Err(crate::Error::AndroidOnly)
   }

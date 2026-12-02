@@ -15,6 +15,11 @@ pub(crate) async fn scan_live<R: Runtime>(app: AppHandle<R>) -> Result<LiveScan>
 }
 
 #[command]
+pub(crate) async fn pending_result<R: Runtime>(app: AppHandle<R>) -> Result<Pending> {
+  app.boxscan().pending_result().await
+}
+
+#[command]
 pub(crate) async fn import_photos<R: Runtime>(app: AppHandle<R>) -> Result<PhotoImport> {
   app.boxscan().import_photos().await
 }

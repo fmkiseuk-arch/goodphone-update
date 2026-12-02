@@ -100,3 +100,7 @@ details.raw-all { margin: 8px 0 4px; font-size: 13px; color: var(--muted); font-
 .card .shot.big { max-height: none; object-fit: contain; }
 /* 가까이에서 같이 읽힌 바코드(IMEI·상품): 옆 박스 것일 수도 있어서 참고로만 작게 */
 .card .near { margin-top: 4px; font-size: 13px; color: var(--muted); }
+/* 찍던 목록을 되살렸을 때의 알림 */
+.notice { margin: 0 0 12px; padding: 10px 12px; border-radius: 10px; background: #fff4d6; border: 1px solid #f0d58a; font-size: 15px; }
+/* 글처럼 보이는 작은 버튼(보내기를 처음부터 다시) */
+button.link { display: block; margin: 0 0 6px; padding: 6px 2px; border: 0; background: none; color: var(--primary); font-size: 15px; text-decoration: underline; }

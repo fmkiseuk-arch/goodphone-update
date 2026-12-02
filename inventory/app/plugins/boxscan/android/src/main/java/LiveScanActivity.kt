@@ -100,6 +100,7 @@ class LiveScanActivity : AppCompatActivity() {
         /** [완료] 뒤에 저장 중인 사진을 기다리는 한도. 넘으면 지금까지의 목록을 돌려줘요(화면이 멈춰 있지 않게). */
         private const val CLOSE_WAIT_MS = 10_000L
         private const val CLOSE_WAIT_PHOTO_MS = 30_000L
+        private const val CLOSE_WAIT_PER_COPY_MS = 3_000L
 
         /** 사진을 찍고 읽는 동안의 안내는 끝날 때까지 둬요(끝나면 결과 안내로 바뀌어요). */
         private const val WORKING_MS = 10 * 60_000L
@@ -110,6 +111,14 @@ class LiveScanActivity : AppCompatActivity() {
         private const val IDLE_TEXT = "라벨을 네모 안에 크게 맞춰 주세요"
         private const val SEEN_TEXT = "바코드가 보여요. 번호를 읽는 중… 가만히 들고 계세요"
         private const val CLOSER_TEXT = "번호 바코드가 안 읽혀요. 더 가까이 대거나 [3×]를 눌러 보세요"
+
+        /**
+         * [완료] 뒤에 기다리는 한도(ms). 사진을 읽는 중이면 길게, 아니면 만들 사진 사본 수만큼 늘려요.
+         * 넘으면 지금까지의 목록을 돌려줘요(그때까지 못 만든 사본만 빠져요).
+         */
+        @JvmStatic
+        internal fun closeWaitMs(copies: Int, photoBusy: Boolean): Long =
+            if (photoBusy) CLOSE_WAIT_PHOTO_MS else CLOSE_WAIT_MS + copies * CLOSE_WAIT_PER_COPY_MS
 
         /** 바코드 엔진을 만드는 일. 시험에서는 가짜 엔진을 끼워요(진짜는 폰에서만 돌아요). */
         @JvmStatic
@@ -252,6 +261,24 @@ class LiveScanActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (savedInstanceState != null) {
+            // 시스템이 앱을 껐다가 이 화면을 다시 만든 경우예요(다른 앱을 오래 쓰다 돌아옴). 찍던 목록은 메모리에서 사라졌지만
+            // 화면이 가려질 때 적어 둔 것이 있어요. 빈 화면으로 다시 시작하지 않고, 그 목록을 결과로 돌려주고 닫아요.
+            val draft = ScanJson.takeDraft(this)
+            if (draft != null) {
+                finished = true
+                val data = try {
+                    ScanJson.resultIntent(this, JSONObject(draft))
+                } catch (e: Exception) {
+                    Intent().putExtra(ScanJson.EXTRA_ERROR, "찍던 목록을 되살리지 못했어요")
+                }
+                setResult(RESULT_OK, data)
+                finish()
+                return
+            }
+        } else {
+            ScanJson.clearDraft(this) // 새로 찍기 시작: 예전에 적어 둔 목록이 섞이지 않게
+        }
         // 손을 안 대고 비추니 화면이 꺼지지 않게 해요.
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         engine = try {
@@ -1171,7 +1198,7 @@ class LiveScanActivity : AppCompatActivity() {
         } catch (e: RuntimeException) {
             null // 창을 못 띄워도 마무리는 해요
         }
-        guideLayer.postDelayed(deliverNow, if (snapshotBusy) CLOSE_WAIT_PHOTO_MS else CLOSE_WAIT_MS)
+        guideLayer.postDelayed(deliverNow, closeWaitMs(0, snapshotBusy))
         if (!snapshotBusy) settleAndDeliver()
     }
 
@@ -1183,6 +1210,7 @@ class LiveScanActivity : AppCompatActivity() {
             // [사진으로 읽기]로 읽은 번호들: 사진 전체에 '지금 목록에 있는 번호'만 표시한 사본을 만들어 붙여요.
             // (고친 번호는 고치기 전에 읽힌 번호로 표시돼요. 보내는 글에 "읽힌 번호 …"가 같이 나가요.)
             val wanted = phones.items.flatMap { listOfNotNull(it.number, it.original) }.toSet()
+            var copies = 0
             for (still in stills) {
                 val listed = still.reads.mapNotNull { phoneNumberOf(it.raw, it.format)?.second }.filter { it in wanted }.toSet()
                 val need = listed.filter { evidence.pathOf(it) == null }
@@ -1191,8 +1219,12 @@ class LiveScanActivity : AppCompatActivity() {
                 photoWorker.execute {
                     if (EvidenceMaker.savePhotoCopy(still.file, still.reads, still.width, listed, copy)) need.forEach { evidence.put(it, copy.absolutePath) }
                 }
+                copies++
             }
             photoWorker.execute { runOnUiThread { deliver() } }
+            // 기다리는 한도는 만들 사본 수만큼 늘려요(사본 하나에 길면 몇 초)
+            guideLayer.removeCallbacks(deliverNow)
+            guideLayer.postDelayed(deliverNow, closeWaitMs(copies, false))
         } catch (e: RejectedExecutionException) {
             deliver()
         }
@@ -1209,6 +1241,13 @@ class LiveScanActivity : AppCompatActivity() {
             // 창이 이미 사라졌어도 결과는 돌려줘요
         }
         closingDialog = null
+        ScanJson.clearDraft(this) // 제대로 끝냈으니 임시로 적어 둔 것은 지워요
+        setResult(RESULT_OK, ScanJson.resultIntent(this, resultJson(closedAt - started)))
+        finish()
+    }
+
+    /** 지금까지의 결과(JSON): 폰 목록(라벨 사진 경로 포함), 읽은 바코드, 찍은 사진들. [완료] 결과와 임시 저장이 같이 써요. */
+    private fun resultJson(durationMs: Long): JSONObject {
         val list = JSONArray().apply {
             phones.items.forEach { p ->
                 val photo = evidence.pathOf(p.number) ?: p.original?.let { evidence.pathOf(it) }
@@ -1219,15 +1258,13 @@ class LiveScanActivity : AppCompatActivity() {
                 )
             }
         }
-        val result = JSONObject()
-            .put("duration_ms", closedAt - started)
+        return JSONObject()
+            .put("duration_ms", durationMs)
             .put("scans_dir", ScanJson.scansDir(this).absolutePath)
             .put("device", ScanJson.device())
             .put("reads", ScanJson.reads(reads.toList()))
             .put("phones", list)
             .put("photos", JSONArray(photos))
-        setResult(RESULT_OK, ScanJson.resultIntent(this, result))
-        finish()
     }
 
     override fun onStart() {
@@ -1237,6 +1274,11 @@ class LiveScanActivity : AppCompatActivity() {
 
     override fun onStop() {
         orientation.disable()
+        // 화면이 가려질 때(홈 버튼, 다른 앱) 찍던 목록을 임시로 적어 둬요. 이 상태에서 앱 아이콘으로 돌아오면 안드로이드가
+        // 이 화면을 결과 없이 닫아 버리고, 오래 두면 앱을 꺼 버리기도 해요. 적어 둔 목록은 결과 화면이 되살려요.
+        if (!finished) {
+            if (phones.size > 0) ScanJson.writeDraft(this, resultJson(SystemClock.elapsedRealtime() - started)) else ScanJson.clearDraft(this)
+        }
         super.onStop()
     }
 

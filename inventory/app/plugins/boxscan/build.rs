@@ -1,4 +1,4 @@
-const COMMANDS: &[&str] = &["scan_photo", "scan_live", "import_photos", "share", "thumb"];
+const COMMANDS: &[&str] = &["scan_photo", "scan_live", "pending_result", "import_photos", "share", "thumb"];
 
 fn main() {
   tauri_plugin::Builder::new(COMMANDS)

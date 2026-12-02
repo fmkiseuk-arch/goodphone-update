@@ -38,17 +38,27 @@ function deviceLine(device) {
   return `이 폰: ${device.model} · 안드로이드 SDK ${device.sdk}`;
 }
 
+/** 찍는 화면의 결과를 결과 화면에 띄워요. [notice] = 맨 위에 보여 줄 알림(목록을 되살린 경우). */
+async function openLiveResult(scan, notice) {
+  $('device').textContent = deviceLine(scan.device);
+  // 공용 규칙(러스트)으로도 한 번 더 읽어서, 폰마다 IMEI를 붙이고 놓친 번호가 없는지 봐요.
+  const analysis = await invoke('analyze_live', { reads: scan.reads || [] });
+  current = { scan, analysis };
+  showResult(notice);
+}
+
+// 찍는 화면이 [완료] 없이 닫혔을 때(찍다가 홈으로 나갔다가 앱 아이콘으로 돌아오면 안드로이드가 닫아요) 되살린 목록의 알림
+const DRAFT_NOTICE = '찍는 화면이 닫혀서, 그때까지 찍은 목록을 가져왔어요. 사라진 것은 없어요. 이어서 찍으려면 [처음으로] → [찍기 시작]을 누르세요(새 목록으로 시작해요).';
+// 앱이 켜질 때, 첫 화면이 받지 못했던 결과를 되살린 경우의 알림
+const PENDING_NOTICE = '앞에서 찍은 목록이 화면에 전해지지 못해서 다시 불러왔어요. 사라진 것은 없어요.';
+
 async function start() {
   showError('');
   const btn = $('btn-live');
   btn.disabled = true; // 두 번 눌러서 찍는 화면이 두 번 열리지 않게
   try {
     const scan = await invoke('plugin:boxscan|scan_live');
-    $('device').textContent = deviceLine(scan.device);
-    // 공용 규칙(러스트)으로도 한 번 더 읽어서, 폰마다 IMEI를 붙이고 놓친 번호가 없는지 봐요.
-    const analysis = await invoke('analyze_live', { reads: scan.reads });
-    current = { scan, analysis };
-    showResult();
+    await openLiveResult(scan, scan.draft ? DRAFT_NOTICE : '');
   } catch (e) {
     showError(String(e));
   } finally {
@@ -175,8 +185,10 @@ function identLine(brands) {
   return parts.length ? `바코드로 모델을 알 수 있는 폰(확인용): ${parts.join(' / ')}` : '';
 }
 
-function showResult() {
+function showResult(notice = '') {
   const { scan, analysis } = current;
+  $('recovered').textContent = notice;
+  $('recovered').hidden = !notice;
   const phones = scan.phones || [];
   const count = (b) => phones.filter((p) => p.brand === b).length;
   $('sum-count').textContent = `${phones.length}대 · 아이폰 ${count('아이폰')} · 갤럭시 ${count('갤럭시')}`;
@@ -208,6 +220,7 @@ function showResult() {
   // 번호와 사진 보내기: 사진이 붙은 폰이 몇 대인지 미리 알려 줘요
   const withPhoto = phones.filter((p) => p.photo).length;
   sendFrom = 0;
+  $('btn-send-reset').hidden = true;
   $('btn-send').textContent = '번호와 사진 보내기';
   $('btn-send').disabled = !phones.length;
   $('send-msg').textContent = phones.length
@@ -275,6 +288,8 @@ async function sendNumbers() {
       sendFrom = 0;
     }
     btn.textContent = sendButtonText(all.length);
+    // 보낼 곳을 고르다 취소했을 수도 있어요(앱은 실제로 보냈는지 알 수 없어요). 나눠 보내는 중에는 처음부터 다시 보낼 수 있게 해요.
+    $('btn-send-reset').hidden = sendFrom === 0;
   } catch (e) {
     msg.textContent = String(e);
   } finally {
@@ -331,7 +346,24 @@ $('btn-note').addEventListener('click', () => {
 });
 $('btn-share').addEventListener('click', share);
 $('btn-send').addEventListener('click', sendNumbers);
+$('btn-send-reset').addEventListener('click', () => {
+  sendFrom = 0;
+  $('btn-send').textContent = '번호와 사진 보내기';
+  $('btn-send-reset').hidden = true;
+  $('send-msg').textContent = '처음 사진부터 다시 보내요. [번호와 사진 보내기]를 누르세요.';
+});
 $('units').addEventListener('click', (e) => {
   const img = e.target.closest('img.shot');
   if (img && img.dataset.photo) toggleShot(img);
 });
+
+// 앱이 켜질 때: 첫 화면이 받지 못한 찍기 결과가 있으면 되살려요.
+// (결과를 받을 화면이 그 사이에 새로 만들어졌거나, 시스템이 앱을 껐다 켠 경우예요. 찍던 목록을 잃지 않게 해요.)
+(async () => {
+  try {
+    const pending = await invoke('plugin:boxscan|pending_result');
+    if (pending && pending.result && !current) await openLiveResult(pending.result, PENDING_NOTICE);
+  } catch (e) {
+    // 되살릴 것이 없거나 물어보지 못했으면 그냥 첫 화면이에요
+  }
+})();

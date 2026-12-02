@@ -331,7 +331,7 @@ class PhotoImportActivity : AppCompatActivity() {
             .put("phones", list)
         // 결과는 이 앱(첫 화면)이 열었을 때만 돌려줘요. 다른 앱이 공유로 열었으면 돌려주지 않아요.
         if (returnsResult) {
-            setResult(RESULT_OK, ScanJson.resultIntent(this, result))
+            setResult(RESULT_OK, ScanJson.resultIntent(this, result, "import"))
         }
         finish()
     }
