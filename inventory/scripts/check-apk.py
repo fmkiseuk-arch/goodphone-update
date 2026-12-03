@@ -7,8 +7,11 @@
      (바뀌면 폰에서 찍는 순간 UnsatisfiedLinkError로 꺼져요)
 2) manifest에 Firebase 등록기(ComponentRegistrar)가 있으면, 등록기마다 빈 생성자 <init>()V가 있는지
    - 예전 ML Kit 때 R8이 생성자를 지워서 폰에서 스캐너가 안 열렸어요(2026-12-02, 0.0.1).
-   - 0.0.14부터 라벨 글씨 읽기(ML Kit 한국어)가 들어가요: 글씨 엔진 클래스가 있으면 등록기도 manifest에 있어야 하고,
+   - 0.0.14부터 라벨 글씨 읽기(ML Kit 한국어)가 들어가요: 글씨 엔진이 있으면 글씨 읽기가 쓰는 등록기 셋
+     (글씨 TextRegistrar·VisionCommonRegistrar·CommonComponentRegistrar)이 이름 그대로 manifest에 있어야 하고,
      부품 이름(com.google.mlkit.vision.DEPENDENCIES = ocr_korean)도 있어야 해요.
+     글씨 엔진은 dex의 글자 표에 남는 라이브러리 이름으로 알아봐요. 릴리스 빌드는 R8이 ML Kit 클래스 이름을 바꿔서
+     클래스 이름으로는 못 찾아요(manifest에 적힌 등록기만 이름이 남아요).
 3) 플러그인 명령(찍기·사진에서 읽기·보내기·작은 그림)과 그 인자 클래스의 이름이 그대로인지
    - 타우리는 명령을 이름으로 찾고(리플렉션), 인자는 Jackson이 set… 함수로 채워요. R8이 이름을 바꾸면 버튼을 눌러도 아무 일도 안 일어나요.
 4) 라벨 사진을 색 있게 저장하는 데 쓰는 카메라 라이브러리의 변환 함수가 있는지(없으면 흑백으로 저장돼요)
@@ -17,6 +20,7 @@
 """
 import os
 import re
+import struct
 import subprocess
 import sys
 import tempfile
@@ -47,6 +51,33 @@ def dex_dump(apk: str, build_tools: str) -> str:
     return "\n".join(text)
 
 
+def _uleb128(data: bytes, i: int) -> tuple[int, int]:
+    value = shift = 0
+    while True:
+        byte = data[i]
+        i += 1
+        value |= (byte & 0x7F) << shift
+        shift += 7
+        if byte < 0x80:
+            return value, i
+
+
+def dex_strings(apk: str) -> set[str]:
+    """dex 파일마다 글자 표(string_ids)의 글자를 모두 꺼내요. 코드가 쓰는 글자는 R8이 이름을 바꿔도 그대로 남아요."""
+    found = set()
+    with zipfile.ZipFile(apk) as z:
+        for name in z.namelist():
+            if not re.fullmatch(r"classes\d*\.dex", name):
+                continue
+            dex = z.read(name)
+            size, offset = struct.unpack_from("<II", dex, 0x38)
+            for k in range(size):
+                (data,) = struct.unpack_from("<I", dex, offset + 4 * k)
+                _, start = _uleb128(dex, data)
+                found.add(dex[start:dex.index(b"\0", start)].decode("utf-8", errors="replace"))
+    return found
+
+
 def class_block(dump: str, cls: str) -> str | None:
     descriptor = "L" + cls.replace(".", "/") + ";"
     for block in re.split(r"\nClass #\d+\s+-\n", dump):
@@ -68,13 +99,25 @@ PLUGIN = "kr.goodphone.boxscan.BoxScanPlugin"
 # 명령(@Command), 화면이 닫힐 때 불리는 함수(@ActivityCallback), 권한 답을 받는 함수(@PermissionCallback)
 PLUGIN_METHODS = (
     "scanPhoto", "scanLive", "pendingResult", "ackResult", "importPhotos", "share", "thumb",
+    "models", "setModel", "importModels", "forgetLearned",
     "photoDone", "liveDone", "importDone", "photoPermission", "livePermission",
 )
 ARG_SETTERS = {
     "kr.goodphone.boxscan.ShareArgs": ("setText", "setPaths", "setTitle", "setCopy"),
     "kr.goodphone.boxscan.ThumbArgs": ("setPath", "setSide"),
     "kr.goodphone.boxscan.AckArgs": ("setToken",),
+    # 모델 이름표(0.0.13): 이름 붙이기·이름표 넣기. 이름이 바뀌면 저장한 이름이 빈칸으로 가요.
+    "kr.goodphone.boxscan.ModelArgs": ("setKey", "setModel", "setColour", "setCapacity"),
+    "kr.goodphone.boxscan.ImportArgs": ("setText", "setReplace"),
 }
+# 글씨 읽기(0.0.14) 라이브러리가 자기 이름으로 dex에 남기는 글자(플레이 서비스가 부품을 갖는 한국어 글씨 읽기)
+TEXT_LIBRARY = "play-services-mlkit-text-recognition-korean"
+# 글씨 읽기(0.0.14)가 쓰는 ML Kit 등록기. 하나라도 manifest에 없으면 폰에서 글씨 읽기가 안 열려요(빌드는 돼요).
+TEXT_REGISTRARS = (
+    "com.google.mlkit.vision.text.internal.TextRegistrar",
+    "com.google.mlkit.vision.common.internal.VisionCommonRegistrar",
+    "com.google.mlkit.common.internal.CommonComponentRegistrar",
+)
 
 
 def main() -> int:
@@ -138,10 +181,11 @@ def main() -> int:
         warn.append("androidx.camera.core.ImageProcessingUtil.nativeConvertAndroid420ToBitmap을 못 찾았어요: 라벨 사진이 흑백이 될 수 있어요(카메라 라이브러리가 바뀌었는지 확인)")
 
     # 2-1) 라벨 글씨 읽기(0.0.14)
-    text_engine = class_block(dump, "com.google.mlkit.vision.text.korean.KoreanTextRecognizerOptions") is not None
+    text_engine = TEXT_LIBRARY in dex_strings(apk)
     if text_engine:
-        if not registrars:
-            bad.append("글씨 엔진이 있는데 manifest에 ML Kit 등록기가 하나도 없어요(글씨 읽기가 안 열려요)")
+        for cls in TEXT_REGISTRARS:
+            if cls not in registrars:
+                bad.append(f"{cls}: 글씨 엔진이 있는데 이 등록기가 manifest에 없어요(글씨 읽기가 안 열려요)")
         manifest = manifest_text(apk, build_tools)
         if not re.search(r'"com\.google\.mlkit\.vision\.DEPENDENCIES".*?"[^"]*ocr_korean', manifest, re.S):
             bad.append("manifest에 글씨 읽기 부품 이름(com.google.mlkit.vision.DEPENDENCIES = ocr_korean)이 없어요")

@@ -20,6 +20,9 @@ export ANDROID_HOME="$SDK"
 export NDK_HOME="${NDK_HOME:-$SDK/ndk/27.2.12479018}"
 BT="$SDK/build-tools/35.0.0"
 VERSION="$(sed -n 's/.*"version": *"\([^"]*\)".*/\1/p' "$ROOT/app/src-tauri/tauri.conf.json" | head -1)"
+# 사장님께는 구글 드라이브로 보내요. 드라이브 커넥터는 한 번에 10MB 요청(파일로는 약 7.5MB)까지라서 여유를 두고 이 크기를 넘으면 실패해요.
+# (0.0.14: ML Kit 글씨 읽기를 앱 안에 통째로 넣으면 10MB가 넘어서, 플레이 서비스가 부품을 갖는 방식을 써요. 그게 바뀌어 커지면 여기서 멈춰요.)
+MAX_APK_BYTES=7400000
 
 echo "== 1. 러스트 테스트"
 (cd "$ROOT" && cargo test -p goodphone-core -q)
@@ -47,6 +50,15 @@ if [ ! -f "$KS" ]; then
     -keyalg RSA -keysize 2048 -validity 3650 -dname "CN=Goodphone Scan Test" >/dev/null
 fi
 mkdir -p "$ROOT/dist"
+size_ok() { # <apk>: 드라이브로 보낼 수 있는 크기인지. 넘으면 그 파일을 지우고 실패해요(보낼 수 없는 파일이 dist에 남지 않게)
+  local size
+  size=$(stat -c %s "$1")
+  if [ "$size" -gt "$MAX_APK_BYTES" ]; then
+    echo "APK가 너무 커요: $(basename "$1") $size 바이트 > $MAX_APK_BYTES 바이트(드라이브로 보낼 수 없어요)" >&2
+    rm -f "$1"
+    return 1
+  fi
+}
 sign() { # <서명 안 된 apk> <결과 apk>
   "$BT/zipalign" -f -p 4 "$1" "$2.aligned"
   "$BT/apksigner" sign --ks "$KS" --ks-pass "pass:$PASS" --key-pass "pass:$PASS" --out "$2" "$2.aligned"
@@ -54,6 +66,7 @@ sign() { # <서명 안 된 apk> <결과 apk>
   "$BT/apksigner" verify "$2"
   # R8이 ML Kit 등록기 생성자를 지우지 않았는지(지우면 폰에서 스캐너가 안 열려요)
   python3 -I "$ROOT/scripts/check-apk.py" "$2" "$BT" "$ROOT/app/plugins/boxscan/src/mobile.rs"
+  size_ok "$2"
   ls -la "$2"
   sha256sum "$2"
 }

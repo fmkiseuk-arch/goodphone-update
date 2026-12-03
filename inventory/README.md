@@ -3,17 +3,19 @@
 휴대폰 박스 라벨의 바코드를 폰으로 찍어서 입고·이동·판매·재고조사를 하는 앱이에요. 폰클의 재고 관리를 대신해요.
 설계는 [`docs/superpowers/specs/2026-12-02-inventory-design.md`](../docs/superpowers/specs/2026-12-02-inventory-design.md)에 있어요.
 
-**지금 단계: 0단계 시험 앱.** 바코드가 얼마나 잘 읽히는지만 확인해요. 서버와 통신하지 않아요.
+**지금 단계: 0단계 시험 앱.** 바코드가 얼마나 잘 읽히는지만 확인해요. 우리 서버와 통신하지 않아요.
+0.0.14부터 라벨의 모델·색상·용량 글씨를 구글 ML Kit(한국어 글씨 읽기)으로 **폰 안에서** 읽어요. 그림과 글씨는 폰 밖으로 안 나가요.
+다만 ML Kit이 구글에 사용 기록(성능·사용량)을 보내고, 글씨 읽기 부품은 처음 한 번 구글 플레이 서비스가 인터넷으로 내려받아요.
 사장님 시험 방법은 [`docs/0단계-시험-안내.md`](docs/0단계-시험-안내.md)에 있어요.
 
 ## 폴더
 
 | 폴더 | 내용 |
 |---|---|
-| `core/` | 공용 번호 규칙(`goodphone-core`): 바코드마다 폰클 번호 찾기(`number_of`), 번호 하나 = 한 대, IMEI 등 붙이기(참고용), 갤럭시 모델 코드, 보내는 글(`share_text`: 번호 바코드에서 나온 것과 이름표의 모델 이름, 모델별 대수). 앱과 나중의 서버가 같이 써요 |
+| `core/` | 공용 번호 규칙(`goodphone-core`): 바코드마다 폰클 번호 찾기(`number_of`), 번호 하나 = 한 대, IMEI 등 붙이기(참고용), 갤럭시 모델 코드, 보내는 글(`share_text`: 번호 바코드에서 나온 것과 화면이 찾은 모델 이름(라벨 글씨·이름표), 모델별 대수). 앱과 나중의 서버가 같이 써요 |
 | `app/src-tauri/` | Tauri 2 안드로이드 앱(러스트) |
 | `app/ui/` | 앱 화면(HTML/JS) |
-| `app/plugins/boxscan/` | 카메라 플러그인(코틀린): 찍는 화면(가이드 네모, CameraX + zxing-cpp 3.1.1), 사진 파일에서 읽기(공유·사진첩), 그림 처리(곧게 세우기·키워 읽기), 번호가 읽힌 순간의 라벨 사진 남기기, 번호와 사진 보내기, 모델 열쇠(같은 라벨 칸의 상품 바코드·갤럭시 모델 코드) 모으기와 모델 이름표(`models.txt`) |
+| `app/plugins/boxscan/` | 카메라 플러그인(코틀린): 찍는 화면(가이드 네모, CameraX + zxing-cpp 3.1.1), 사진 파일에서 읽기(공유·사진첩), 그림 처리(곧게 세우기·키워 읽기), 번호가 읽힌 순간의 라벨 사진 남기기, 번호와 사진 보내기, 모델 열쇠(같은 라벨 칸의 상품 바코드·갤럭시 모델 코드) 모으기와 모델 이름표(`models.txt`), 라벨 글씨 읽기(0.0.14: ML Kit 한국어를 플레이 서비스 부품으로 — 라벨 칸 자르기·글씨 풀기·앱 안 갤럭시/아이폰 표·표 모으기·같은 열쇠 박스에 붙이기·배운 이름표 `label-models.txt`) |
 | `scripts/` | 빌드 준비·APK 빌드 |
 
 ## 빌드
@@ -23,9 +25,12 @@ bash inventory/scripts/setup-android.sh   # 처음 한 번: Android SDK·NDK, �
 bash inventory/scripts/build-apk.sh       # 테스트 → release 빌드 → 시험용 키로 서명
 # 결과: inventory/dist/goodphone-scan-test-<버전>.apk (저장소에 올리지 않아요)
 bash inventory/scripts/build-apk.sh --split   # 폰 종류별로 나눠요: -64bit.apk(대부분), -32bit.apk(아주 오래된 폰). 파일 하나가 7MB 안쪽
+bash inventory/scripts/build-apk.sh --arm64   # 64비트 앱 하나만(0.0.14 전달). 구형폰 32비트 앱은 요청이 있을 때 --split으로
 ```
 
 - 시험용 서명 키는 `~/.goodphone/scan-test.jks`에 처음 빌드할 때 만들어져요(저장소 밖). 키가 바뀌면 폰에서 앱을 지우고 다시 깔아야 해요.
+- 서명한 APK는 `scripts/check-apk.py`로 검사해요: 바코드 엔진, ML Kit 등록기의 빈 생성자, 글씨 엔진이 있으면 등록기 셋과 부품 이름(`ocr_korean`),
+  플러그인 명령·인자 이름. 그리고 7,400,000바이트를 넘으면 실패해요(사장님께 보내는 구글 드라이브가 한 번에 약 7.5MB까지라서요).
 - **GitHub Release에 올리지 마세요.** 이 저장소의 Releases는 굳폰 통합문의 PC 프로그램 자동 업데이트에 쓰여요.
 - 클라우드 환경에서 Gradle이 Maven Central에서 `429 Too Many Requests`를 받으면, `~/.gradle/init.d/`에 구글의 Maven Central 미러(`https://maven-central.storage-download.googleapis.com/maven2/`)를 먼저 쓰는 init 스크립트를 두고, `~/.gradle/gradle.properties`에 `org.gradle.workers.max=2`를 적으세요. 저장소 설정은 바꾸지 않아요.
 
@@ -48,6 +53,9 @@ cd inventory/app/src-tauri/gen/android && ./gradlew :tauri-plugin-boxscan:testDe
   카메라와 바코드 엔진은 폰에서만 돌아서 가짜(`ScanEngine`)를 끼워요.
 - 모델·색상·용량(0.0.13): 같은 라벨 칸(`ModelLinkTest`, 실제 라벨 사진의 읽기 기록으로 `ModelLinkToolTest`), 표 모으기(`ModelKeysTest`),
   이름표 파일(`ModelBookTest`: 깨진 줄은 `models.txt.bad`로·못 읽으면 잠그기·쓰기 실패·넣기와 바꾸기), 찍는 화면·사진에서 읽기의 모델 줄과 결과의 열쇠.
+- 라벨 글씨(0.0.14): 글씨 풀기(`LabelParseTest`), 앱 안 표(`LabelTablesTest`), 표 모으기와 정확도 규칙(`LabelTrackerTest`), 이름 찾는 순서(`LabelNamesTest`),
+  라벨 칸 자르기·줄 고르기(`TextLinkTest`), 한 번에 하나씩 읽기(`TextQueueTest`), 찍는 화면(`LiveTextTest`), 사진 한 장(`PhotoTextTest`),
+  사진에서 읽기(`PhotoImportTextTest`), 배운 이름표(`ModelBookTest`). ML Kit은 폰에서만 돌아서 가짜 글씨 엔진을 끼워요. 실제 글씨 읽기와 부품 내려받기는 폰 시험으로 확인해요.
 - 저장하는 라벨 사진(자르기·돌리기·테두리·아래 띠)은 **실제 안드로이드 그래픽 엔진**으로 픽셀까지 시험해요(`EvidenceMakerTest`).
   Robolectric은 처음 한 번 안드로이드 런타임(약 150MB)을 Maven Central에서 받아요. 거기가 막힌 환경에서는
   `ROBOLECTRIC_REPO=https://maven-central.storage-download.googleapis.com/maven2`처럼 다른 저장소를 알려 주세요.
