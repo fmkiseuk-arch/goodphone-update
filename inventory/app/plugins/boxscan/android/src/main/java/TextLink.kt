@@ -154,16 +154,27 @@ fun textAxis(reads: List<RawRead>, number: String): Axis? {
     return mine.minByOrNull { a -> -(a.cx - first.cx) * uy + (a.cy - first.cy) * ux }
 }
 
-/** 그 번호의 줄 칸 가운데가 영상(바로 선 [w] × [h]) 안인지. 밖이면 글씨가 잘려서 읽지 않아요. */
+/**
+ * 그 번호의 줄 칸 네 귀퉁이가 모두 영상(바로 선 [w] × [h]) 안인지(0.0.14 설계 점검 2.6).
+ * 하나라도 밖이면 글씨가 잘려서(잘린 낱말을 더 짧은 색 이름으로 읽을 수 있어요) 읽지 않아요.
+ */
 fun windowInFrame(axis: Axis, win: TextWindow, w: Int, h: Int): Boolean {
-    val u = (win.lines.u0 + win.lines.u1) / 2f
-    val v = (win.lines.v0 + win.lines.v1) / 2f
     val l = axis.length
     val ux = (axis.x1 - axis.x0) / l
     val uy = (axis.y1 - axis.y0) / l
-    val x = axis.cx + l * (u * ux - v * uy)
-    val y = axis.cy + l * (u * uy + v * ux)
-    return x >= 0f && y >= 0f && x < w && y < h
+    for (u in floatArrayOf(win.lines.u0, win.lines.u1)) {
+        for (v in floatArrayOf(win.lines.v0, win.lines.v1)) {
+            val x = axis.cx + l * (u * ux - v * uy)
+            val y = axis.cy + l * (u * uy + v * ux)
+            if (x < 0f || y < 0f || x >= w || y >= h) return false
+        }
+    }
+    return true
+}
+
+/** 그 번호의 갤럭시 모델 코드(번호 줄 바코드에 든 것, [ModelLink.samsungCode]). 라벨 SKU와 맞는지 보는 데 써요. 없으면 null. */
+fun codeOf(reads: List<RawRead>, number: String): String? = reads.firstNotNullOfOrNull { r ->
+    if (phoneNumberOf(r.raw, r.format)?.second == number) ModelLink.samsungCode(r.raw, r.format) else null
 }
 
 /** 글씨 엔진이 읽은 줄 하나: 글과 자른 그림 안의 가운데 점(픽셀). */

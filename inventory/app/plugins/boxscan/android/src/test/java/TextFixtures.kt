@@ -13,6 +13,8 @@ class FakeTextReader(@Volatile override var state: TextState = TextState.READY, 
 
     @Volatile var closed = false
 
+    @Volatile override var lastError: String? = null
+
     override fun prepare() {
         prepares.incrementAndGet()
     }

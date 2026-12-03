@@ -3,6 +3,8 @@
 
     <uses-permission android:name="android.permission.CAMERA" />
     <uses-permission android:name="android.permission.VIBRATE" />
+    <!-- 라벨 글씨 읽기(0.0.14): 부품이 없을 때 인터넷이 있는지 보고 "인터넷에 연결해 주세요"를 알려요(설치 때 묻지 않는 권한) -->
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-feature android:name="android.hardware.camera" android:required="false" />
 
     <application android:largeHeap="true">

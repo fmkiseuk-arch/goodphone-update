@@ -34,12 +34,14 @@ class PhotoTextTest {
     private class SpotReader(override var state: TextState = TextState.READY) : TextReader {
         var prepares = 0
         val spots = ArrayList<Pair<Float, Float>>()
+        val timeouts = ArrayList<Long>()
 
         override fun prepare() {
             prepares++
         }
 
         override fun read(img: Luma, timeoutMs: Long): List<PixelLine>? {
+            timeouts += timeoutMs
             var sx = 0.0
             var sy = 0.0
             var n = 0
@@ -157,5 +159,24 @@ class PhotoTextTest {
         val none = LabelTracker()
         assertEquals(0, PhotoText.read(broken, result, SpotReader(), none))
         assertNull(none.settled("1112223"))
+    }
+
+    @Test fun photoChecksModelCode() {
+        // 번호 바코드의 모델 코드(SMA175AK = 블랙 코드)와 라벨 SKU(SM-A175NZAA = 그레이)가 어긋나면 정하지 않아요(의심 하나)
+        val bar = labelBar(FakeLabel.galaxy("SMA175AK4445556"), "CODE_128", 600f, 1000f, len = 400f)
+        val file = photo("code.jpg", 1200, 1600, bar, 0)
+        val labels = LabelTracker()
+        assertEquals(1, PhotoText.read(file, PhotoResult(1200, 1600, listOf(bar), 10, listOf(1, 0)), SpotReader(), labels))
+        assertNull(labels.settled("4445556"))
+        assertEquals(1, labels.doubts("4445556"))
+    }
+
+    @Test fun photoReadCapIsRemainingBudget() {
+        // 사진 한 장의 글씨 읽기 시간(budgetMs) 안에서만 기다려요: 한 번 읽기의 한도는 남은 시간(20초보다 짧으면)
+        val bar = number(600f, 1000f, 400f)
+        val file = photo("cap.jpg", 1200, 1600, bar, 0)
+        val reader = SpotReader()
+        assertEquals(1, PhotoText.read(file, PhotoResult(1200, 1600, listOf(bar), 10, listOf(1, 0)), reader, LabelTracker(), budgetMs = 3_000L))
+        assertTrue("${reader.timeouts}", reader.timeouts.single() in 1L..3_000L)
     }
 }

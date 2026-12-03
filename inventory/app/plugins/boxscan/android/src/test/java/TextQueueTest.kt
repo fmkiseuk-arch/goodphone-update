@@ -28,12 +28,14 @@ class TextQueueTest {
     private class FakeReader(var lines: List<PixelLine>?, override var state: TextState = TextState.READY) : TextReader {
         var prepares = 0
         var reads = 0
+        val timeouts = ArrayList<Long>()
         var closed = false
         override fun prepare() {
             prepares++
         }
         override fun read(img: Luma, timeoutMs: Long): List<PixelLine>? {
             reads++
+            timeouts += timeoutMs
             return lines
         }
         override fun close() {
@@ -114,7 +116,7 @@ class TextQueueTest {
 
     @Test
     fun timeoutCountsAsFailure() {
-        // 5초 안에 못 읽으면(가짜는 null) 한 번 읽은 것으로 세고 null
+        // 20초 안에 못 읽으면(가짜는 null) 한 번 읽은 것으로 세고 null
         val reader = FakeReader(null)
         val ex = HeldExecutor()
         val q = TextQueue(reader, ex)
@@ -137,6 +139,64 @@ class TextQueueTest {
         ex.runAll()
         assertEquals("1112223" to null, got2)
         assertTrue(q2.offer("1112223", crop, win) { _, _ -> })
-        assertEquals(TEXT_TIMEOUT_MS, 5_000L)
+    }
+
+    @Test
+    fun doneBeforeSlotFrees() {
+        // 읽은 것을 표에 넣고 나서야 다음 읽기를 맡아요(설계 점검 1.6): 표에 들어가기 전에 같은 번호를 또 고르지 않게
+        val reader = FakeReader(listOf(at(-0.27f, -0.28f, "SM-A175NZAAKOC")))
+        val ex = HeldExecutor()
+        val q = TextQueue(reader, ex)
+        var busyInDone: Boolean? = null
+        var offeredInDone: Boolean? = null
+        assertTrue(
+            q.offer("1112223", crop, win) { _, _ ->
+                busyInDone = q.busy
+                offeredInDone = q.offer("4445556", crop, win) { _, _ -> }
+            },
+        )
+        ex.runAll()
+        assertEquals(true, busyInDone)
+        assertEquals(false, offeredInDone)
+        assertFalse(q.busy)
+        assertEquals(1, q.reads)
+    }
+
+    @Test
+    fun slowReadIsUsed() {
+        // 엔진이 끝날 때까지(20초까지) 기다리고 늦게 온 결과도 써요(설계 점검 1.6: 느린 폰에서 읽기를 버리지 않게, 라벨은 그동안 바뀌지 않아요)
+        assertEquals(20_000L, TEXT_READ_CAP_MS)
+        val reader = FakeReader(listOf(at(-0.27f, -0.28f, "SM-A175NZAAKOC")))
+        val ex = HeldExecutor()
+        val q = TextQueue(reader, ex)
+        var got: List<TextLine>? = null
+        assertTrue(q.offer("1112223", crop, win) { _, l -> got = l })
+        ex.runAll()
+        assertEquals(listOf(TEXT_READ_CAP_MS), reader.timeouts)
+        assertEquals(listOf("SM-A175NZAAKOC"), got!!.map { it.text })
+    }
+
+    @Test
+    fun moduleNeedsInternet() {
+        // 글씨 읽기 부품이 없고 인터넷도 없으면 NEEDS_INTERNET("인터넷에 연결해 주세요"), 인터넷이 있으면 내려받기를 부탁하고 PREPARING.
+        // 부품이 없는 동안 인터넷이 있으면 2분마다 다시 부탁해요(설계 점검 1.8)
+        assertEquals(TextState.READY, ModuleCheck.state(available = true, online = false))
+        assertEquals(TextState.NEEDS_INTERNET, ModuleCheck.state(available = false, online = false))
+        assertEquals(TextState.PREPARING, ModuleCheck.state(available = false, online = true))
+        assertTrue(ModuleCheck.askInstall(available = false, online = true, lastAskAt = null, now = 5_000L))
+        assertFalse(ModuleCheck.askInstall(available = false, online = true, lastAskAt = 5_000L, now = 5_000L + 119_999L))
+        assertTrue(ModuleCheck.askInstall(available = false, online = true, lastAskAt = 5_000L, now = 5_000L + 120_000L))
+        assertFalse(ModuleCheck.askInstall(available = false, online = false, lastAskAt = null, now = 5_000L))
+        assertFalse(ModuleCheck.askInstall(available = true, online = true, lastAskAt = null, now = 5_000L))
+        // 엔진이 남긴 마지막 실패 까닭은 줄 세우기로 보여요(보고서 text.error)
+        val failing = object : TextReader {
+            override val state = TextState.NEEDS_INTERNET
+            override val lastError = "부품 없음 · 인터넷 없음"
+            override fun prepare() {}
+            override fun read(img: Luma, timeoutMs: Long): List<PixelLine>? = null
+            override fun close() {}
+        }
+        assertEquals("부품 없음 · 인터넷 없음", TextQueue(failing, HeldExecutor()).error)
+        assertNull(TextQueue(FakeReader(null), HeldExecutor()).error)
     }
 }

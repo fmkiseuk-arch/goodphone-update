@@ -124,6 +124,7 @@ class LiveScanActivity : AppCompatActivity() {
         internal const val TEXT_READING = "라벨 글씨 읽는 중"
         internal const val TEXT_SHOW_LABEL = "모델 아직 모름 · 라벨 글씨(SM-… 줄, iPhone 줄)가 보이게 비춰 주세요"
         internal const val TEXT_PREPARING = "글씨 읽기 준비 중(처음 한 번 내려받아요)"
+        internal const val TEXT_NEEDS_INTERNET = "글씨 읽기를 처음 한 번 내려받아야 해요 · 인터넷에 연결해 주세요"
         internal const val TEXT_UNAVAILABLE = "글씨 읽기를 못 써요 · 이름표로 찾아요"
 
         /** 한 번호를 이만큼 읽어도 안 정해지면 "라벨 글씨가 보이게 비춰 주세요"로 바꿔요(읽기는 [MAX_TEXT_READS]번까지 계속해요). */
@@ -176,7 +177,6 @@ class LiveScanActivity : AppCompatActivity() {
         val durationMs: Long,
         val keys: Map<String, Keys?>,
         val set: LabelSet,
-        val names: Map<String, LabelName?>,
         val labelReports: Map<String, JSONObject>,
         val text: JSONObject,
     )
@@ -838,13 +838,14 @@ class LiveScanActivity : AppCompatActivity() {
         if (q.busy) return
         val number = labels.pick(ready.keys.toList()) ?: return
         val (brand, axis) = ready.getValue(number)
+        val code = codeOf(found, number) // 번호 바코드의 모델 코드: 라벨 SKU와 어긋나면 그 읽기는 의심 하나
         val win = TextWindows.of(brand) ?: return
         val plane = proxy.planes[0]
         val crop = labelCrop(LumaSource(plane.buffer, plane.rowStride, proxy.width, proxy.height, rot), axis, win)
         q.offer(number, crop, win) { n, lines ->
             // 글씨 스레드: 표에 넣고 화면 스레드에 알려요(닫힌 뒤에 끝난 읽기는 줄 세우기가 버려요)
             val before = labels.settled(n)
-            labels.see(n, lines?.let { LabelParse.parse(brand, it) }, lines)
+            labels.see(n, lines?.let { LabelParse.parse(brand, it, code) }, lines)
             val changed = labels.settled(n) != before
             runOnUiThread { onLabel(n, changed) }
         }
@@ -1123,6 +1124,7 @@ class LiveScanActivity : AppCompatActivity() {
         shownTextState = textState
         textNote.text = when (textState) {
             TextState.PREPARING -> TEXT_PREPARING
+            TextState.NEEDS_INTERNET -> TEXT_NEEDS_INTERNET
             TextState.UNAVAILABLE -> TEXT_UNAVAILABLE
             TextState.READY -> ""
         }
@@ -1145,8 +1147,9 @@ class LiveScanActivity : AppCompatActivity() {
                 "고침" -> "고쳤어요 (읽힌 번호 ${last.original})" + (if (named) " · $name" else "")
                 else -> when {
                     named -> name
-                    // 이름이 아직 없으면: 글씨를 읽는 중, 아니면 라벨 글씨가 보이게 비춰 달라고(글씨 읽기를 못 쓰면 0.0.13 안내)
-                    textState == TextState.READY -> readingText(last)
+                    // 이름이 아직 없으면: 글씨를 읽는 중, 아니면 라벨 글씨가 보이게 비춰 달라고.
+                    // 글씨 읽기를 못 쓰거나 30번 읽어도 안 정해졌으면(그만 읽어요) 0.0.13 안내(설계 점검 1.9)
+                    textState == TextState.READY && !labels.givenUp(labelNumber(last)) -> readingText(last)
                     else -> model.text
                 }
             }
@@ -1584,11 +1587,10 @@ class LiveScanActivity : AppCompatActivity() {
         val items = phones.items.toList()
         val keys = items.associate { it.number to modelKeys.keysFor(it) }
         val set = labelSet(items, keys)
-        val names = LabelNames.resolve(items, set, keys)
         val reports = items.associate { it.number to labels.report(labelNumber(it)) }
         val q = textQueue
-        val text = ScanJson.text(q?.state ?: TextState.UNAVAILABLE, q?.reads ?: 0, q?.avgMs ?: 0L, photoTextReads.get())
-        return ListSnapshot(items, reads.toList(), photos.toList(), durationMs, keys, set, names, reports, text)
+        val text = ScanJson.text(q?.state ?: TextState.UNAVAILABLE, q?.reads ?: 0, q?.avgMs ?: 0L, photoTextReads.get(), q?.error)
+        return ListSnapshot(items, reads.toList(), photos.toList(), durationMs, keys, set, reports, text)
     }
 
     /** 열쇠가 바뀐 번호 가운데 목록의 폰 것이 있는지(고친 폰은 읽힌 번호도 봐요). */
@@ -1608,9 +1610,11 @@ class LiveScanActivity : AppCompatActivity() {
                         .put("code", s.keys[p.number]?.code ?: JSONObject.NULL)
                         .put("gtin", s.keys[p.number]?.gtin ?: JSONObject.NULL)
                         .put("doubt", s.keys[p.number]?.doubt ?: false)
-                        // 0.0.14: 라벨 이름(자기 라벨, 같은 열쇠의 다른 박스), 라벨 글씨 표(보고서)
-                        .put("label", s.names[p.number].json())
-                        .put("labels", s.labelReports[p.number] ?: JSONObject().put("reads", 0)),
+                        // 0.0.14(설계 점검 1.2): 자기 라벨에서 정해진 이름만, 같은 열쇠의 이름을 옮기지 않을 박스인지,
+                        // 모델 코드가 색 하나를 정하는지(결과 화면이 코드 이름에 색 칸을 보일지). 같은 열쇠의 이름은 맨 위 label_keys에.
+                        .put("label", s.set.own[p.number].json())
+                        .put("label_doubt", p.number in s.set.doubted)
+                        .put("code_one_colour", s.keys[p.number]?.code?.let { LabelTables.codeColourSure(it) } ?: false),
                 )
             }
         }
@@ -1621,6 +1625,9 @@ class LiveScanActivity : AppCompatActivity() {
             .put("reads", ScanJson.reads(s.reads))
             .put("phones", list)
             .put("photos", JSONArray(s.photos))
+            // 0.0.14: 열쇠(상품 바코드·모델 코드) → 옮길 이름과 그 이름을 낸 박스 번호들, 번호 → 라벨 글씨 보고서(너무 크면 slim이 빼요), 글씨 읽기 상태
+            .put("label_keys", JSONObject().apply { s.set.byKey.forEach { (key, name) -> put(key, name.json()) } })
+            .put("labels", JSONObject().apply { s.labelReports.forEach { (number, report) -> put(number, report) } })
             .put("text", s.text)
     }
 

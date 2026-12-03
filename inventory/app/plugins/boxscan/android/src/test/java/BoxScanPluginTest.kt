@@ -433,6 +433,39 @@ class BoxScanPluginTest {
         assertTrue(slim.getBoolean("slim"))
     }
 
+    // 0.0.14: 라벨 글씨 보고서(맨 위 labels: 번호마다 읽은 횟수·표·가린 글씨 몇 줄)도 확인용이라, 너무 큰 결과에서는 빼요.
+    // 폰마다의 label·label_doubt·code_one_colour와 맨 위 label_keys·text는 그대로예요(결과 화면이 이름을 붙이는 데 써요).
+    @Test fun slimClearsLabelDiagnostics() {
+        storageFull()
+        val numbers = (1..300).map { (1000000 + it).toString() }
+        val sample = "SM-A175NZAAKOC 이통사용 / 그레이 제조연월 : 202606 (128GB) IMEI1: ############### " .repeat(3)
+        val labels = JSONObject()
+        numbers.forEach { n ->
+            labels.put(n, JSONObject().put("reads", 30).put("votes", JSONObject().put("SM-A175NZAA", 2)).put("doubts", 1).put("settled", JSONObject.NULL).put("text", JSONArray(List(3) { sample })))
+        }
+        val json = liveJson(*numbers.toTypedArray()).put("labels", labels)
+            .put("label_keys", JSONObject().put("SMA175AA", JSONObject().put("model", "갤럭시 A17").put("colour", "그레이").put("capacity", "128GB").put("label_key", "SM-A175NZAA").put("sources", JSONArray(listOf("1000001")))))
+            .put("text", ScanJson.text(TextState.READY, 300, 400L, 0, null))
+        val phones = json.getJSONArray("phones")
+        for (i in 0 until phones.length()) {
+            phones.getJSONObject(i).put("label", JSONObject().put("model", "갤럭시 A17").put("colour", "그레이").put("capacity", "128GB").put("key", "SM-A175NZAA"))
+                .put("label_doubt", false).put("code_one_colour", true)
+        }
+        assertTrue("시험 전제: 통째로 싣기에는 커요", json.toString().length > ScanJson.INLINE_MAX_CHARS)
+        val text = ScanJson.resultIntent(activity, json).getStringExtra(ScanJson.EXTRA_RESULT)!!
+        assertTrue("건넬 수 있는 크기", text.length <= ScanJson.INLINE_MAX_CHARS)
+        val slim = JSONObject(text)
+        assertTrue(slim.getBoolean("slim"))
+        assertEquals(0, slim.getJSONObject("labels").length())
+        assertEquals(300, slim.getJSONArray("phones").length())
+        val last = slim.getJSONArray("phones").getJSONObject(299)
+        assertEquals("SM-A175NZAA", last.getJSONObject("label").getString("key"))
+        assertTrue(last.getBoolean("code_one_colour"))
+        assertEquals("SM-A175NZAA", slim.getJSONObject("label_keys").getJSONObject("SMA175AA").getString("label_key"))
+        assertEquals("READY", slim.getJSONObject("text").getString("state"))
+        assertTrue(slim.getJSONObject("text").isNull("error"))
+    }
+
     // 결과가 파일 없이 통째로 왔으면(저장 공간이 없어 [완료] 결과를 파일로 못 썼어요) 그 결과는 이 답 한 벌뿐이에요.
     // 답이 사라진 화면으로 가면 통째로 잃으니, 화면이 띄웠다고 알려 줄 때까지 앱이 들고 있어요.
     // 찍는 화면이 남겨 둔 옛 임시 목록 파일은 '못 받은 결과'로 옮겨 두고(앱이 꺼지면 이것이라도 남게), 받았다고 하면 같이 지워요.

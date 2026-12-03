@@ -298,17 +298,19 @@ class LabelNamesTest {
 
     @Test
     fun jsonShape() {
-        val j = LabelName(a17, "8806097679431", "gtin", "SM-A175NZAA").json() as JSONObject
-        assertEquals("갤럭시 A17 그레이 128GB", j.getString("name"))
-        assertEquals("갤럭시 A17", j.getString("model"))
-        assertEquals("그레이", j.getString("colour"))
-        assertEquals("128GB", j.getString("capacity"))
-        assertEquals("8806097679431", j.getString("key"))
-        assertEquals("gtin", j.getString("from"))
-        assertEquals("SM-A175NZAA", j.getString("label_key"))
-        val own = LabelName(ModelName("아이폰 18 Pro", "블랙", "256GB"), null, "own", null).json() as JSONObject
-        assertTrue(own.isNull("key"))
-        assertTrue(own.isNull("label_key"))
-        assertEquals(JSONObject.NULL, (null as LabelName?).json())
+        // 결과 JSON(설계 점검 1.2): 폰마다 label은 자기 라벨에서 정해진 것만, 열쇠로 옮길 이름은 맨 위 label_keys에
+        val own = a17Label.json() as JSONObject
+        assertEquals(listOf("갤럭시 A17", "그레이", "128GB", "SM-A175NZAA"), listOf("model", "colour", "capacity", "key").map { own.getString(it) })
+        assertEquals(4, own.length())
+        val iphone = LabelText("아이폰", "IPHONE|18 PRO|BLACK|256GB", null, ModelName("아이폰 18 Pro", "블랙", "256GB"), sure = false).json() as JSONObject
+        assertTrue(iphone.isNull("key"))
+        assertEquals(JSONObject.NULL, (null as LabelText?).json())
+        val key = KeyName(a17, "SM-A175NZAA", listOf("1112223", "4445556")).json()
+        assertEquals(listOf("갤럭시 A17", "그레이", "128GB", "SM-A175NZAA"), listOf("model", "colour", "capacity", "label_key").map { key.getString(it) })
+        assertEquals(listOf("1112223", "4445556"), key.getJSONArray("sources").let { a -> (0 until a.length()).map { a.getString(it) } })
+        val learned = KeyName(ModelName("갤럭시 S25", "", "256GB"), null, emptyList()).json()
+        assertTrue(learned.isNull("label_key"))
+        assertEquals(0, learned.getJSONArray("sources").length())
+        assertEquals("", learned.getString("colour"))
     }
 }

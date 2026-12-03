@@ -113,7 +113,7 @@ object ScanJson {
     const val INLINE_MAX_CHARS = 200_000
 
     /**
-     * 결과에서 덩치 큰 확인용 자료(읽은 바코드 원문)를 뺀 것. 폰 목록과 사진 경로는 그대로예요. [json]을 바로 고쳐요.
+     * 결과에서 덩치 큰 확인용 자료(읽은 바코드 원문, 0.0.14 라벨 글씨 보고서 `labels`)를 뺀 것. 폰 목록과 사진 경로는 그대로예요. [json]을 바로 고쳐요.
      * 뺐다는 표시("slim")를 붙여요: 결과 화면이 모델 코드를 붙이지 못한 까닭을 알려 줘요.
      */
     private fun slim(json: JSONObject): JSONObject {
@@ -122,6 +122,8 @@ object ScanJson {
         // 사진에서 읽기 결과는 사진마다 읽은 바코드가 들어 있어요(찍는 화면의 "photos"는 경로 글자라 그대로 둬요)
         val photos = json.optJSONArray("photos")
         if (photos != null) for (i in 0 until photos.length()) (photos.opt(i) as? JSONObject)?.put("reads", JSONArray())
+        // 0.0.14: 번호마다의 라벨 글씨 보고서(읽은 횟수·표·가린 글씨)도 확인용이에요. 폰마다의 label과 label_keys는 이름을 붙이는 데 써서 그대로 둬요.
+        if (json.has("labels")) json.put("labels", JSONObject())
         return json
     }
 
@@ -395,8 +397,9 @@ object ScanJson {
      * 보고서의 글씨 읽기 상태(0.0.14): 상태(READY 준비됨 · PREPARING 내려받는 중 · UNAVAILABLE 못 씀), 찍는 화면에서 읽은 횟수,
      * 한 번 평균 걸린 시간(ms), 사진에서 읽은 횟수.
      */
-    fun text(state: TextState, reads: Int, avgMs: Long, photoReads: Int): JSONObject = JSONObject()
+    fun text(state: TextState, reads: Int, avgMs: Long, photoReads: Int, error: String?): JSONObject = JSONObject()
         .put("state", state.name).put("reads", reads).put("avg_ms", avgMs).put("photo_reads", photoReads)
+        .put("error", error ?: JSONObject.NULL)
 
     /** JSON에 담을 수 있는 수로(숫자가 아닌 값·무한대는 0으로). 그런 값 하나 때문에 결과 전체를 못 만들면 안 돼요. */
     private fun number(v: Float): Double = if (v.isNaN() || v.isInfinite()) 0.0 else v.toDouble()

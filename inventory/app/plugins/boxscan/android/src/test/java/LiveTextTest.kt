@@ -151,13 +151,11 @@ class LiveTextTest {
         val result = done(activity)
         val phones = result.getJSONArray("phones")
         val own = phones.getJSONObject(0).getJSONObject("label")
-        assertEquals("own", own.getString("from"))
         assertEquals("SM-A175NZAA", own.getString("key"))
-        assertEquals("갤럭시 A17 그레이 128GB", own.getString("name"))
-        assertEquals(1, phones.getJSONObject(0).getJSONObject("labels").getInt("reads"))
-        val same = phones.getJSONObject(1).getJSONObject("label")
-        assertEquals("code", same.getString("from"))
-        assertEquals("SMA175AA", same.getString("key"))
+        assertEquals("그레이", own.getString("colour"))
+        assertEquals(1, result.getJSONObject("labels").getJSONObject("1112223").getInt("reads"))
+        assertTrue(phones.getJSONObject(1).isNull("label")) // 같은 모델 코드의 이름은 맨 위 label_keys에
+        assertEquals("SM-A175NZAA", result.getJSONObject("label_keys").getJSONObject("SMA175AA").getString("label_key"))
         val text = result.getJSONObject("text")
         assertEquals("READY", text.getString("state"))
         assertEquals(1, text.getInt("reads"))
@@ -237,7 +235,7 @@ class LiveTextTest {
         waitUntil("사진의 라벨 이름") { texts(root(activity)).contains("갤럭시 A17 그레이 128GB · 라벨 글씨") }
         val result = done(activity)
         assertEquals(1, result.getJSONObject("text").getInt("photo_reads"))
-        assertEquals("own", result.getJSONArray("phones").getJSONObject(0).getJSONObject("label").getString("from"))
+        assertEquals("SM-A175NZAA", result.getJSONArray("phones").getJSONObject(0).getJSONObject("label").getString("key"))
     }
 
     @Test fun iphoneLabelFromText() {
@@ -259,7 +257,96 @@ class LiveTextTest {
         waitUntil("아이폰 라벨 이름") { texts(root(activity)).contains("아이폰 17 Pro 실버 256GB · 라벨 글씨") }
         assertEquals(2, reader.reads.get())
         val label = done(activity).getJSONArray("phones").getJSONObject(0).getJSONObject("label")
-        assertEquals("MJRP4KH/A", label.getString("key"))
-        assertEquals("MJRP4KH/A", label.getString("label_key")) // 사장님이 이 부품 번호의 이름을 고치면 이 박스도 고친 이름으로
+        assertEquals("MJRP4KH/A", label.getString("key")) // 사장님이 이 부품 번호의 이름을 고치면 이 박스도 고친 이름으로
+    }
+
+    @Test fun needsInternetNote() {
+        // 글씨 읽기 부품이 아직 없고 인터넷도 없으면 그렇다고 알려요(처음 한 번 내려받아야 해요). 이름은 0.0.13처럼 찾아요.
+        reader = FakeTextReader(TextState.NEEDS_INTERNET, FakeTextReader.A17_GREY)
+        reader.lastError = "부품 없음 · 인터넷 없음"
+        val activity = launch()
+        engine.next = listOf(galaxyNumber())
+        activity.analyze(WhiteFrame())
+        idle()
+        val shown = texts(root(activity))
+        assertEquals(0, reader.reads.get())
+        assertTrue("$shown", shown.contains("글씨 읽기를 처음 한 번 내려받아야 해요 · 인터넷에 연결해 주세요"))
+        assertTrue("$shown", shown.contains("처음 보는 모델 · [완료] 뒤에 이름을 한 번만 붙여 주세요"))
+        val text = done(activity).getJSONObject("text")
+        assertEquals("NEEDS_INTERNET", text.getString("state"))
+        assertEquals("부품 없음 · 인터넷 없음", text.getString("error"))
+    }
+
+    @Test fun givenUpShowsOldLine() {
+        // 이름이 없는 동안: 6번까지 "라벨 글씨 읽는 중", 그 뒤 "라벨 글씨가 보이게 비춰 주세요", 30번 읽어도 안 정해지면 그만 읽고 0.0.13 안내(설계 점검 1.9)
+        reader = FakeTextReader(TextState.READY, emptyList())
+        val activity = launch()
+        val bar = galaxyNumber()
+        for (i in 1..MAX_TEXT_READS) {
+            waitUntil("${i}번째 읽기") {
+                if (reader.reads.get() < i) {
+                    engine.next = listOf(bar)
+                    activity.analyze(WhiteFrame())
+                }
+                reader.reads.get() >= i
+            }
+            idle()
+            if (i == 1) assertTrue("${texts(root(activity))}", texts(root(activity)).contains(LiveScanActivity.TEXT_READING))
+            if (i == 8) assertTrue("${texts(root(activity))}", texts(root(activity)).contains(LiveScanActivity.TEXT_SHOW_LABEL))
+            org.robolectric.shadows.ShadowSystemClock.advanceBy(java.time.Duration.ofMillis(1100))
+        }
+        waitUntil("0.0.13 안내") { texts(root(activity)).contains("처음 보는 모델 · [완료] 뒤에 이름을 한 번만 붙여 주세요") }
+        assertFalse(texts(root(activity)).contains(LiveScanActivity.TEXT_SHOW_LABEL))
+        engine.next = listOf(bar)
+        activity.analyze(WhiteFrame())
+        idle()
+        assertEquals(MAX_TEXT_READS, reader.reads.get())
+    }
+
+    @Test fun codeDisagreementLeavesNoName() {
+        // 번호 바코드의 모델 코드(SMA175AK = 블랙 코드)와 라벨 SKU(SM-A175NZAA = 그레이)가 어긋나면 이름을 정하지 않아요(의심 하나)
+        val activity = launch()
+        engine.next = listOf(labelBar(FakeLabel.galaxy("SMA175AK4445556"), "CODE_128", 240f, 420f, len = 200f))
+        activity.analyze(WhiteFrame())
+        waitUntil("라벨 읽기") { reader.reads.get() == 1 }
+        val result = done(activity)
+        assertTrue(result.getJSONArray("phones").getJSONObject(0).isNull("label"))
+        assertEquals(1, result.getJSONObject("labels").getJSONObject("4445556").getInt("doubts"))
+    }
+
+    @Test fun resultCarriesOwnLabelAndKeyNames() {
+        // 결과 JSON(설계 점검 1.2·1.5): 폰마다 자기 라벨만(label), 의심 표시(label_doubt), 모델 코드가 색 하나를 정하는지(code_one_colour).
+        // 맨 위에 열쇠별 이름(label_keys, 이름을 낸 박스 번호들), 번호별 라벨 글씨 보고서(labels), 글씨 읽기 상태(text)
+        val activity = launch()
+        engine.next = listOf(galaxyNumber())
+        activity.analyze(WhiteFrame())
+        waitUntil("라벨 이름") { texts(root(activity)).contains("갤럭시 A17 그레이 128GB · 라벨 글씨") }
+        org.robolectric.shadows.ShadowSystemClock.advanceBy(java.time.Duration.ofMillis(1100))
+        activity.onFrame(listOf(labelBar(FakeLabel.A17B, "CODE_128", 240f, 420f, len = 200f)), 0.5f, LiveScanActivity.NUMBER)
+        idle()
+        val result = done(activity)
+        val phones = result.getJSONArray("phones")
+        val first = phones.getJSONObject(0)
+        val own = first.getJSONObject("label")
+        assertEquals(listOf("갤럭시 A17", "그레이", "128GB", "SM-A175NZAA"), listOf("model", "colour", "capacity", "key").map { own.getString(it) })
+        assertFalse(own.has("from"))
+        assertFalse(first.getBoolean("label_doubt"))
+        assertTrue(first.getBoolean("code_one_colour"))
+        assertFalse(first.has("labels"))
+        val second = phones.getJSONObject(1)
+        assertEquals("7778889", second.getString("number"))
+        assertTrue(second.isNull("label"))
+        assertFalse(second.getBoolean("label_doubt"))
+        assertTrue(second.getBoolean("code_one_colour"))
+        val byCode = result.getJSONObject("label_keys").getJSONObject("SMA175AA")
+        assertEquals(listOf("갤럭시 A17", "그레이", "128GB", "SM-A175NZAA"), listOf("model", "colour", "capacity", "label_key").map { byCode.getString(it) })
+        assertEquals("1112223", byCode.getJSONArray("sources").getString(0))
+        assertEquals(1, byCode.getJSONArray("sources").length())
+        val reports = result.getJSONObject("labels")
+        assertEquals(1, reports.getJSONObject("1112223").getInt("reads"))
+        assertEquals(0, reports.getJSONObject("7778889").getInt("reads"))
+        val text = result.getJSONObject("text")
+        assertEquals("READY", text.getString("state"))
+        assertTrue(text.isNull("error"))
     }
 }

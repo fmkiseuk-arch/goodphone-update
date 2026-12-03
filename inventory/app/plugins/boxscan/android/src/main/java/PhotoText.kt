@@ -42,16 +42,17 @@ object PhotoText {
         val until = System.nanoTime() + budgetMs * 1_000_000
         var count = 0
         for ((number, brand, a) in todo) {
-            if (System.nanoTime() > until) break
+            val left = (until - System.nanoTime()) / 1_000_000
+            if (left <= 0) break
             val win = TextWindows.of(brand) ?: continue
             val crop = labelCrop(src, Axis(a.x0 * s, a.y0 * s, a.x1 * s, a.y1 * s), win)
             val lines = try {
-                reader.read(crop, TEXT_TIMEOUT_MS)
+                reader.read(crop, minOf(TEXT_READ_CAP_MS, left)) // 한 번 읽기의 한도는 남은 시간까지
             } catch (e: Throwable) {
                 null
             }
             val inWindow = lines?.let { linesIn(win, it) }
-            labels.see(number, inWindow?.let { LabelParse.parse(brand, it) }, inWindow)
+            labels.see(number, inWindow?.let { LabelParse.parse(brand, it, codeOf(photo.reads, number)) }, inWindow)
             count++
         }
         return count

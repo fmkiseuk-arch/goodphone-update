@@ -162,4 +162,17 @@ class TextLinkTest {
         assertFalse(windowInFrame(Axis(400f, 50f, 700f, 50f), TextWindows.GALAXY, 1000, 1000)) // 라벨 글씨가 영상 위로 나갔어요
         assertTrue(abs(TextWindows.IPHONE.lines.v1 - (-0.30f)) < 1e-6f)
     }
+
+    @Test
+    fun windowCornersMustBeInFrame() {
+        // 줄 칸의 네 귀퉁이가 모두 영상 안이어야 읽어요(설계 점검 2.6): 가운데만 안이면 잘린 글씨를 더 짧은 색 이름으로 읽을 수 있어요
+        val g = TextWindows.GALAXY
+        assertTrue(windowInFrame(Axis(400f, 600f, 700f, 600f), g, 1000, 1000))
+        assertFalse(windowInFrame(Axis(50f, 600f, 350f, 600f), g, 1000, 1000)) // 왼쪽 귀퉁이가 밖(가운데는 안)
+        assertFalse(windowInFrame(Axis(400f, 150f, 700f, 150f), g, 1000, 1000)) // 위 귀퉁이가 밖
+        assertFalse(windowInFrame(Axis(400f, 600f, 700f, 600f), g, 620, 1000)) // 오른쪽 귀퉁이가 밖
+        // 거꾸로 선 바코드(줄 칸이 영상에서 바코드 아래쪽)
+        assertTrue(windowInFrame(Axis(700f, 400f, 400f, 400f), g, 1000, 1000))
+        assertFalse(windowInFrame(Axis(700f, 850f, 400f, 850f), g, 1000, 1000)) // 아래 귀퉁이가 밖
+    }
 }

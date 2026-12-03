@@ -1,5 +1,6 @@
 package kr.goodphone.boxscan
 
+import org.json.JSONArray
 import org.json.JSONObject
 
 /**
@@ -10,13 +11,16 @@ import org.json.JSONObject
  */
 data class LabelName(val name: ModelName, val key: String?, val from: String, val labelKey: String? = null)
 
-/** 결과 JSON의 폰마다 `label`: `{name, model, colour, capacity, key, from, label_key}`, 없으면 null. */
-fun LabelName?.json(): Any {
+/** 결과 JSON의 폰마다 `label`(0.0.14 설계 점검 1.2): 자기 라벨에서 정해진 것만 `{model, colour, capacity, key}`, 없으면 null. */
+fun LabelText?.json(): Any {
     val l = this ?: return JSONObject.NULL
-    return JSONObject()
-        .put("name", l.name.text).put("model", l.name.model).put("colour", l.name.colour).put("capacity", l.name.capacity)
-        .put("key", l.key ?: JSONObject.NULL).put("from", l.from).put("label_key", l.labelKey ?: JSONObject.NULL)
+    return JSONObject().put("model", l.name.model).put("colour", l.name.colour).put("capacity", l.name.capacity).put("key", l.key ?: JSONObject.NULL)
 }
+
+/** 결과 JSON의 맨 위 `label_keys` 값 하나: `{model, colour, capacity, label_key, sources}`. */
+fun KeyName.json(): JSONObject = JSONObject()
+    .put("model", name.model).put("colour", name.colour).put("capacity", name.capacity)
+    .put("label_key", labelKey ?: JSONObject.NULL).put("sources", JSONArray(sources))
 
 /**
  * 배운 이름표에 적을 것(설계 점검 1.3, 바꾸지 않고 지워요): [put] = 이번 목록에서 번호가 다른 두 박스 넘게 같은 이름(없던 열쇠면 적고 적힌 것과 다르면 지워요),
