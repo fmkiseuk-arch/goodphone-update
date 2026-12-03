@@ -175,7 +175,7 @@ class LiveScanActivity : AppCompatActivity() {
         val photos: List<String>,
         val durationMs: Long,
         val keys: Map<String, Keys?>,
-        val own: Map<String, LabelText?>,
+        val set: LabelSet,
         val names: Map<String, LabelName?>,
         val labelReports: Map<String, JSONObject>,
         val text: JSONObject,
@@ -874,7 +874,13 @@ class LiveScanActivity : AppCompatActivity() {
 
     /** 화면 스레드: 폰마다 라벨 이름(이름 찾는 순서 ①③⑤, 이름표의 이름 ②④는 [LabelNames.line]에서 봐요). */
     private fun labelNames(items: List<Phone>, keys: Map<String, Keys?> = items.associate { it.number to modelKeys.keysFor(it) }): Map<String, LabelName?> =
-        LabelNames.resolve(items, items.associate { it.number to labels.labelFor(it) }, keys, learnedBook)
+        LabelNames.resolve(items, labelSet(items, keys), keys)
+
+    /** 화면 스레드: 이번 목록의 라벨 이름 모음. 표와 어긋난 읽기가 있고 아직 안 정해진 박스에는 같은 열쇠의 이름을 옮기지 않아요. */
+    private fun labelSet(items: List<Phone>, keys: Map<String, Keys?>, own: Map<String, LabelText?> = items.associate { it.number to labels.labelFor(it) }): LabelSet {
+        val doubtful = items.filter { own[it.number] == null && labels.doubts(labelNumber(it)) > 0 }.map { it.number }.toSet()
+        return LabelNames.collect(items, own, keys, learnedBook, doubtful)
+    }
 
     /**
      * 작업 스레드: 이 영상에서 라벨 사진을 잘라 저장 스레드로 넘겨요(영상을 닫기 전에 불러야 해요).
@@ -1530,12 +1536,13 @@ class LiveScanActivity : AppCompatActivity() {
 
     /**
      * [완료](0.0.14): 이번 목록에서 정해진 라벨 이름을 배운 이름표(`label-models.txt`)에 열쇠별로 적어요(라벨을 못 읽은 박스에 다음부터 써요).
-     * 사장님이 그 라벨 열쇠의 이름을 고쳤으면 고친 이름으로 적어요. 못 적어도 결과는 그대로 돌려줘요.
+     * 두 박스 넘게 같은 이름일 때만 새로 적고, 적힌 이름과 다르면 지워요([ModelBook.learn]). 사장님이 그 라벨 열쇠의 이름을 고쳤으면 고친 이름으로 적어요.
+     * 못 적어도 결과는 그대로 돌려줘요.
      */
     private fun learnLabels(s: ListSnapshot) {
         try {
-            val lessons = LabelNames.lessons(s.phones, s.own, s.keys, modelBook)
-            if (lessons.put.isEmpty() && lessons.drop.isEmpty()) return
+            val lessons = LabelNames.lessons(s.phones, s.set, s.keys, modelBook)
+            if (lessons.put.isEmpty() && lessons.drop.isEmpty() && lessons.single.isEmpty()) return
             ModelBook.load(File(filesDir, ModelBook.LEARNED_FILE), repair = true).learn(lessons)
         } catch (e: Throwable) {
             // 배운 이름표를 못 적어도(저장 공간 부족) 이번 결과에는 이름이 다 들어가요
@@ -1576,12 +1583,12 @@ class LiveScanActivity : AppCompatActivity() {
         draftReads = reads.size
         val items = phones.items.toList()
         val keys = items.associate { it.number to modelKeys.keysFor(it) }
-        val own = items.associate { it.number to labels.labelFor(it) }
-        val names = LabelNames.resolve(items, own, keys, learnedBook)
+        val set = labelSet(items, keys)
+        val names = LabelNames.resolve(items, set, keys)
         val reports = items.associate { it.number to labels.report(labelNumber(it)) }
         val q = textQueue
         val text = ScanJson.text(q?.state ?: TextState.UNAVAILABLE, q?.reads ?: 0, q?.avgMs ?: 0L, photoTextReads.get())
-        return ListSnapshot(items, reads.toList(), photos.toList(), durationMs, keys, own, names, reports, text)
+        return ListSnapshot(items, reads.toList(), photos.toList(), durationMs, keys, set, names, reports, text)
     }
 
     /** 열쇠가 바뀐 번호 가운데 목록의 폰 것이 있는지(고친 폰은 읽힌 번호도 봐요). */

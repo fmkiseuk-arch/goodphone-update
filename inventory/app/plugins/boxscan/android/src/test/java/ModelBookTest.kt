@@ -248,15 +248,61 @@ class ModelBookTest {
 
     // ---- 0.0.14 ----
 
-    @Test fun codeKeyKeepsColour() {
-        // 0.0.14: 갤럭시에도 색상 칸이 생겨요(모델 코드 열쇠도 색상까지 적어요)
+    @Test fun codeKeyColourOnlyWhenOneColour() {
+        // 모델 코드 열쇠는 그 코드가 색 하나를 정할 때만 색을 적어요(S25 네이비·아이스블루는 코드가 같아요: SMS931EB, 앱 표에 없는 코드도 색 없이)
         val book = ModelBook.load(file(), repair = true)
         assertNull(book.put("SMS931EB", ModelName("갤럭시 S25", "네이비", "256GB")))
-        assertEquals(ModelName("갤럭시 S25", "네이비", "256GB"), book.entries["SMS931EB"])
-        assertEquals(ModelName("갤럭시 S25", "네이비", "256GB"), ModelBook.load(file(), repair = false).entries["SMS931EB"])
-        assertEquals(ImportOutcome(added = 0, changed = 0, same = 0, skipped = 0, conflicts = 1), book.importText("SMS931EB | 갤럭시 S25 | 아이스블루 | 256GB"))
-        assertEquals(ModelName("갤럭시 S25", "네이비", "256GB"), book.nameOfKey("smS931eb "))
-        assertNull(book.nameOfKey("SMA175AA"))
+        assertEquals(ModelName("갤럭시 S25", "", "256GB"), book.entries["SMS931EB"])
+        assertNull(book.put("SMX999AA", ModelName("새 모델", "그레이", "128GB")))
+        assertEquals(ModelName("새 모델", "", "128GB"), book.entries["SMX999AA"])
+        assertNull(book.put("SMA175AA", ModelName("갤럭시 A17", "그레이", "128GB")))
+        assertEquals(ModelName("갤럭시 A17", "그레이", "128GB"), book.entries["SMA175AA"]) // 색이 하나인 코드
+        // 상품 바코드·라벨 열쇠는 색까지
+        assertNull(book.put("8806097000013", ModelName("갤럭시 S25", "네이비", "256GB")))
+        assertEquals("네이비", book.entries["8806097000013"]!!.colour)
+        assertNull(book.put("SM-S931NDBE", ModelName("갤럭시 S25", "네이비", "256GB")))
+        assertEquals("네이비", book.nameOfKey("SM-S931NDBE")!!.colour)
+        // 글 넣기: 색만 다른 줄은 같은 이름이에요
+        assertEquals(ImportOutcome(added = 0, changed = 0, same = 1, skipped = 0), book.importText("SMS931EB | 갤럭시 S25 | 아이스블루 | 256GB"))
+        val fresh = ModelBook.load(File(tmp.root, "fresh.txt"), repair = true)
+        assertEquals(ImportOutcome(added = 1, changed = 0, same = 0, skipped = 0), fresh.importText("SMS931EB | 갤럭시 S25 | 아이스블루 | 256GB"))
+        assertEquals(ModelName("갤럭시 S25", "", "256GB"), fresh.entries["SMS931EB"])
+        // 파일 읽기(0.0.14 시험판이 색까지 적은 줄)·배우기도 같아요
+        val old = File(tmp.root, "old.txt").apply { writeText(ModelBook.HEADER + "\nSMS931EB | 갤럭시 S25 | 네이비 | 256GB\n", Charsets.UTF_8) }
+        val loaded = ModelBook.load(old, repair = false)
+        assertFalse(loaded.bad)
+        assertEquals(ModelName("갤럭시 S25", "", "256GB"), loaded.entries["SMS931EB"])
+        val learned = ModelBook.load(File(tmp.root, "learned.txt"), repair = true)
+        assertNull(learned.learn(Lessons(mapOf("SMS931EB" to ModelName("갤럭시 S25", "네이비", "256GB")), emptySet())))
+        assertEquals(ModelName("갤럭시 S25", "", "256GB"), learned.entries["SMS931EB"])
+    }
+
+    @Test fun learnDeletesOnDisagreement() {
+        // 배운 이름표는 바꾸지 않고 지워요: 이번 목록의 이름이 적힌 이름과 다르면(빈칸은 상관없이) 그 열쇠를 지워요
+        val a17 = ModelName("갤럭시 A17", "그레이", "128GB")
+        val iphone = ModelName("아이폰 18 Pro", "실버", "256GB")
+        val book = ModelBook.load(file(), repair = true)
+        assertNull(book.put("8806097679431", ModelName("갤럭시 A17", "블랙", "128GB")))
+        assertNull(book.put("8806097000013", a17))
+        assertNull(book.put("0195951419190", iphone))
+        assertNull(book.put("8806097000020", a17))
+        val lessons = Lessons(
+            put = mapOf("8806097679431" to a17, "8806097000013" to ModelName("갤럭시A17", "그레이", "128 GB"), "SMA175AA" to a17),
+            drop = emptySet(),
+            single = mapOf("0195951419190" to ModelName("아이폰 18 Pro", "블랙", "256GB"), "8806097000020" to a17, "SMS931EB" to ModelName("갤럭시 S25")),
+        )
+        assertNull(book.learn(lessons))
+        val again = ModelBook.load(file(), repair = false)
+        assertNull(again.nameOfKey("8806097679431")) // 두 박스가 적힌 것과 다른 이름 → 지워요(바꾸지 않아요)
+        assertEquals(a17, again.nameOfKey("8806097000013")) // 빈칸만 다르면 같은 이름(그대로)
+        assertEquals(a17, again.nameOfKey("SMA175AA")) // 새 열쇠는 두 박스가 같을 때 적어요
+        assertNull(again.nameOfKey("0195951419190")) // 한 박스라도 다르면 지워요
+        assertEquals(a17, again.nameOfKey("8806097000020")) // 한 박스가 같으면 그대로
+        assertNull(again.nameOfKey("SMS931EB")) // 한 박스로는 새로 적지 않아요
+        // 배울 것이 없으면 파일을 다시 쓰지 않아요
+        val before = file().readText()
+        assertNull(again.learn(Lessons(emptyMap(), emptySet(), mapOf("8806097000020" to a17))))
+        assertEquals(before, file().readText())
     }
 
     @Test fun labelKeysValid() {

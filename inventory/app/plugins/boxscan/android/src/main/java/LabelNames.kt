@@ -18,14 +18,30 @@ fun LabelName?.json(): Any {
         .put("key", l.key ?: JSONObject.NULL).put("from", l.from).put("label_key", l.labelKey ?: JSONObject.NULL)
 }
 
-/** 배운 이름표에 적을 것: [put] 열쇠 → 이름(같은 열쇠는 새것으로), [drop] 이번 목록에서 서로 다른 이름이 나온 열쇠(지워요). */
-data class Lessons(val put: Map<String, ModelName>, val drop: Set<String>)
+/**
+ * 배운 이름표에 적을 것(설계 점검 1.3, 바꾸지 않고 지워요): [put] = 이번 목록에서 번호가 다른 두 박스 넘게 같은 이름(없던 열쇠면 적고 적힌 것과 다르면 지워요),
+ * [drop] = 서로 다른 이름이 나온 열쇠(지워요), [single] = 한 박스뿐인 열쇠(적힌 이름과 다를 때 지우기만 해요).
+ */
+data class Lessons(val put: Map<String, ModelName>, val drop: Set<String>, val single: Map<String, ModelName> = emptyMap())
+
+/**
+ * 열쇠(상품 바코드·모델 코드) 하나로 옮길 이름(③⑤, 결과 JSON의 `label_keys`). [labelKey] = 그 이름을 낸 라벨 열쇠(라벨이 이 열쇠에 통째로 맞을 때만),
+ * [sources] = 이번 목록에서 그 이름을 낸 박스 번호들(배운 이름표면 빈 목록).
+ */
+data class KeyName(val name: ModelName, val labelKey: String?, val sources: List<String>)
+
+/**
+ * 이번 목록의 라벨 이름 모음([LabelNames.collect]). [own] = 번호 → ①에 쓸 자기 라벨, [byKey] = 열쇠 → 옮길 이름,
+ * [doubted] = ③⑤를 붙이지 않을 번호(결과 JSON의 `label_doubt`), [blocked] = 이번 목록에서 이름이 서로 다른 열쇠(옮기지도 배우지도 않아요).
+ */
+class LabelSet(val own: Map<String, LabelText>, val byKey: Map<String, KeyName>, val doubted: Set<String>, val blocked: Set<String> = emptySet())
 
 /**
  * 이름 찾는 순서(스펙 '라벨 글씨로 모델·색상·용량 자동 인식 (0.0.14)' 7):
  * ① 자기 라벨(그 라벨 열쇠의 이름표가 있으면 그것) → ② 이름표의 상품 바코드 → ③ 같은 상품 바코드 박스의 라벨 이름(이번 목록, 없으면 배운 이름표)
  * → ④ 이름표의 모델 코드 → ⑤ 같은 모델 코드 박스의 라벨 이름 → 모델 모름.
  * 모델 코드에 색이 둘일 수 있으면(앱 표에 없는 모델, 색 둘이 같은 코드) 코드로는 색을 옮기지 않아요. 같은 열쇠에 서로 다른 라벨 이름이 있으면 그 열쇠로는 옮기지 않아요.
+ * 이름은 빈칸을 빼고 견줘요([ModelName.plain]).
  */
 object LabelNames {
     const val OWN = "own"
@@ -36,72 +52,121 @@ object LabelNames {
     const val FROM_SAME = "같은 모델 박스"
     const val FROM_BOOK = "이름표"
 
-    /** 한 열쇠에 이번 목록에서 정해진 라벨 이름들과 그 라벨 열쇠들. */
+    /** 한 열쇠에 이번 목록에서 정해진 라벨 이름들(빈칸 뺀 모양 → 처음 이름), 그 라벨 열쇠들, 그 박스 번호들. */
     private class Seen {
-        val names = LinkedHashSet<ModelName>()
+        val names = LinkedHashMap<String, ModelName>()
         val labelKeys = LinkedHashSet<String?>()
+        val sources = LinkedHashSet<String>()
+
+        fun add(name: ModelName, labelKey: String?, number: String) {
+            names.getOrPut(name.plain) { name }
+            labelKeys += labelKey
+            sources += number
+        }
     }
 
     /** 모델 코드로 옮길 이름: 그 코드가 색 하나를 정하지 않으면 색을 빼요. */
     private fun codeName(code: String, n: ModelName): ModelName = if (LabelTables.codeColourSure(code)) n else n.copy(colour = "")
 
     /**
-     * 폰마다 라벨 이름(번호 → 이름, 없으면 null). [own] = 번호 → 자기 라벨에서 정해진 것(`LabelTracker.labelFor`),
-     * [keys] = 번호 → 열쇠(`KeyTracker.keysFor`), [learned] = 배운 이름표(없으면 null). 이름표(사장님이 붙인 것)는 [line]에서 봐요.
+     * 이번 목록의 라벨 이름 모으기(스펙 7, 설계 점검 2.8·2.9·2.12). [own] = 번호 → 자기 라벨에서 정해진 것(`LabelTracker.labelFor`),
+     * [keys] = 번호 → 열쇠(`KeyTracker.keysFor`), [learned] = 배운 이름표(없으면 null), [doubtful] = 표와 어긋난 읽기가 있고 안 정해진 번호.
+     * - 같은 상품 바코드 박스들의 자기 라벨 이름이 서로 다르면(빈칸은 상관없이) 그 박스들의 라벨은 모두 안 써요(①도 ③⑤도).
+     * - 열쇠마다 옮길 이름: 이번 목록에서 그 열쇠의 라벨 이름이 하나면 그것(모델 코드는 색이 하나로 정해질 때만 색·라벨 열쇠까지),
+     *   둘 이상이면 없어요(배운 것도 안 써요). 이번 목록에 그 열쇠의 라벨이 없으면 배운 이름표.
+     * - ③⑤를 붙이지 않을 번호: [doubtful], 다툰 박스, 모델 코드가 같은 상품 바코드 라벨의 SKU와 어긋나는 박스(상품 바코드가 옆 박스 것일 수 있어요).
      */
-    fun resolve(phones: List<Phone>, own: Map<String, LabelText?>, keys: Map<String, Keys?>, learned: ModelBook?): Map<String, LabelName?> {
-        val byGtin = LinkedHashMap<String, Seen>()
-        val byCode = LinkedHashMap<String, Seen>()
+    fun collect(phones: List<Phone>, own: Map<String, LabelText?>, keys: Map<String, Keys?>, learned: ModelBook?, doubtful: Set<String>): LabelSet {
+        val gtinNames = LinkedHashMap<String, MutableSet<String>>()
         for (p in phones) {
             val l = own[p.number] ?: continue
+            keys[p.number]?.gtin?.let { gtinNames.getOrPut(it) { LinkedHashSet() } += l.name.plain }
+        }
+        val clash = gtinNames.filterValues { it.size > 1 }.keys
+        val used = LinkedHashMap<String, LabelText>()
+        val doubted = LinkedHashSet(doubtful)
+        for (p in phones) {
+            val l = own[p.number] ?: continue
+            if (keys[p.number]?.gtin in clash) doubted += p.number else used[p.number] = l
+        }
+        val seen = LinkedHashMap<String, Seen>()
+        for (p in phones) {
+            val l = used[p.number] ?: continue
             val k = keys[p.number] ?: continue
-            k.gtin?.let { g -> byGtin.getOrPut(g) { Seen() }.also { it.names += l.name; it.labelKeys += l.key } }
-            k.code?.let { c ->
-                val sure = LabelTables.codeColourSure(c)
-                byCode.getOrPut(c) { Seen() }.also { it.names += codeName(c, l.name); it.labelKeys += if (sure) l.key else null }
+            k.gtin?.let { seen.getOrPut(it) { Seen() }.add(l.name, l.key, p.number) }
+            k.code?.let { c -> seen.getOrPut(c) { Seen() }.add(codeName(c, l.name), if (LabelTables.codeColourSure(c)) l.key else null, p.number) }
+        }
+        val blocked = LinkedHashSet<String>(clash)
+        val byKey = LinkedHashMap<String, KeyName>()
+        for ((key, s) in seen) {
+            if (s.names.size == 1) byKey[key] = KeyName(s.names.values.first(), s.labelKeys.singleOrNull(), s.sources.toList()) else blocked += key
+        }
+        if (learned != null) {
+            for (p in phones) {
+                val k = keys[p.number] ?: continue
+                for (key in listOfNotNull(k.gtin, k.code)) {
+                    if (key in byKey || key in blocked) continue
+                    val n = learned.nameOfKey(key) ?: continue
+                    byKey[key] = KeyName(if (key == k.code) codeName(key, n) else n, null, emptyList())
+                }
             }
         }
+        for (p in phones) {
+            if (p.number in used) continue
+            val k = keys[p.number] ?: continue
+            val code = k.code ?: continue
+            val skus = seen[k.gtin ?: continue]?.labelKeys ?: continue
+            if (skus.any { it != null && LabelTables.codeAgrees(code, it) == false }) doubted += p.number
+        }
+        return LabelSet(used, byKey, doubted, blocked)
+    }
+
+    /**
+     * 폰마다 라벨 이름(번호 → 이름, 없으면 null): ① [LabelSet.own], 의심 박스는 없음, ③ 상품 바코드, ⑤ 모델 코드([LabelSet.byKey]).
+     * 이름표(사장님이 붙인 것, ②④)는 [line]에서 봐요.
+     */
+    fun resolve(phones: List<Phone>, set: LabelSet, keys: Map<String, Keys?>): Map<String, LabelName?> {
         val out = LinkedHashMap<String, LabelName?>()
         for (p in phones) {
-            val l = own[p.number]
-            if (l != null) {
-                out[p.number] = LabelName(l.name, l.key, OWN, l.key)
-                continue
+            val l = set.own[p.number]
+            out[p.number] = when {
+                l != null -> LabelName(l.name, l.key, OWN, l.key)
+                p.number in set.doubted -> null
+                else -> keys[p.number].let { k -> via(k?.gtin, set, GTIN) ?: via(k?.code, set, CODE) }
             }
-            val k = keys[p.number]
-            out[p.number] = via(k?.gtin, byGtin, learned, GTIN) ?: via(k?.code, byCode, learned, CODE)
         }
         return out
     }
 
-    /** 열쇠 [key]로 옮긴 이름: 이번 목록의 라벨이 먼저(이름이 둘 이상이면 이 열쇠로는 안 옮겨요, 배운 이름표로도), 없으면 배운 이름표. */
-    private fun via(key: String?, seen: Map<String, Seen>, learned: ModelBook?, from: String): LabelName? {
-        if (key == null) return null
-        seen[key]?.let { s ->
-            if (s.names.size != 1) return null
-            return LabelName(s.names.first(), key, from, s.labelKeys.singleOrNull())
-        }
-        val n = learned?.nameOfKey(key) ?: return null
-        return LabelName(if (from == CODE) codeName(key, n) else n, key, from, null)
+    private fun via(key: String?, set: LabelSet, from: String): LabelName? {
+        val n = set.byKey[key ?: return null] ?: return null
+        return LabelName(n.name, key, from, n.labelKey)
     }
 
     /**
-     * [완료] 때 배운 이름표에 적을 것: 자기 라벨이 정해진 폰의 상품 바코드·모델 코드 → 그 이름(사장님이 라벨 열쇠 이름을 고쳤으면 [book]의 고친 이름,
-     * 모델 코드는 색이 하나로 정해질 때만 색까지). 이번 목록에서 한 열쇠에 이름이 둘 이상이면 그 열쇠는 지워요.
+     * [완료] 때 배운 이름표에 적을 것: [LabelSet.own]의 상품 바코드·모델 코드 → 그 이름(사장님이 라벨 열쇠 이름을 고쳤으면 [book]의 고친 이름,
+     * 모델 코드는 색이 하나로 정해질 때만 색까지). 두 박스 넘게 같으면 put, 한 박스면 single, 이름이 다르면(이번 목록에서 다툰 열쇠도) drop.
      */
-    fun lessons(phones: List<Phone>, own: Map<String, LabelText?>, keys: Map<String, Keys?>, book: ModelBook? = null): Lessons {
-        val byKey = LinkedHashMap<String, LinkedHashSet<ModelName>>()
+    fun lessons(phones: List<Phone>, set: LabelSet, keys: Map<String, Keys?>, book: ModelBook? = null): Lessons {
+        val seen = LinkedHashMap<String, Seen>()
         for (p in phones) {
-            val l = own[p.number] ?: continue
+            val l = set.own[p.number] ?: continue
             val k = keys[p.number] ?: continue
             val name = l.key?.let { book?.nameOfKey(it) } ?: l.name
-            k.gtin?.let { byKey.getOrPut(it) { LinkedHashSet() } += name }
-            k.code?.let { c -> byKey.getOrPut(c) { LinkedHashSet() } += codeName(c, name) }
+            k.gtin?.let { seen.getOrPut(it) { Seen() }.add(name, null, p.number) }
+            k.code?.let { c -> seen.getOrPut(c) { Seen() }.add(codeName(c, name), null, p.number) }
         }
         val put = LinkedHashMap<String, ModelName>()
-        val drop = LinkedHashSet<String>()
-        for ((k, names) in byKey) if (names.size == 1) put[k] = names.first() else drop += k
-        return Lessons(put, drop)
+        val single = LinkedHashMap<String, ModelName>()
+        val drop = LinkedHashSet(set.blocked)
+        for ((key, s) in seen) {
+            when {
+                s.names.size > 1 -> drop += key
+                s.sources.size > 1 -> put[key] = s.names.values.first()
+                else -> single[key] = s.names.values.first()
+            }
+        }
+        return Lessons(put, drop, single)
     }
 
     /** 폰 한 대의 모델 줄과 어디서 왔는지(`라벨 글씨`·`같은 모델 박스`·`이름표`, 이름이 없으면 null: 0.0.13 안내). */

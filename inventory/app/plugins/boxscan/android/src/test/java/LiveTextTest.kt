@@ -161,7 +161,26 @@ class LiveTextTest {
         val text = result.getJSONObject("text")
         assertEquals("READY", text.getString("state"))
         assertEquals(1, text.getInt("reads"))
-        // [완료] 때 배운 이름표에 적어요(모델 코드 SMA175AA는 색이 하나라 색까지)
+        // 자기 라벨이 정해진 박스가 하나뿐이면 배운 이름표에 적지 않아요(두 박스 넘게 같은 이름일 때만)
+        assertFalse(learnedFile().exists())
+    }
+
+    @Test fun liveLearnsFromTwoBoxes() {
+        // [완료] 때 두 박스 넘게 같은 이름으로 정해진 열쇠를 배운 이름표에 적어요(모델 코드 SMA175AA는 색이 하나라 색까지)
+        val activity = launch()
+        engine.next = listOf(galaxyNumber())
+        activity.analyze(WhiteFrame())
+        waitUntil("첫 박스 라벨") { texts(root(activity)).contains("갤럭시 A17 그레이 128GB · 라벨 글씨") }
+        org.robolectric.shadows.ShadowSystemClock.advanceBy(java.time.Duration.ofMillis(1100))
+        engine.next = listOf(galaxyNumber(FakeLabel.A17B))
+        activity.analyze(WhiteFrame())
+        idle()
+        waitUntil("둘째 박스 라벨") {
+            val shown = texts(root(activity))
+            reader.reads.get() == 2 && shown.contains("갤럭시 A17 그레이 128GB · 라벨 글씨") && !shown.contains("갤럭시 A17 그레이 128GB · 같은 모델 박스")
+        }
+        val phones = done(activity).getJSONArray("phones")
+        assertEquals(2, phones.length())
         val learned = ModelBook.load(learnedFile(), repair = false)
         assertEquals(ModelName("갤럭시 A17", "그레이", "128GB"), learned.nameOfKey("SMA175AA"))
     }

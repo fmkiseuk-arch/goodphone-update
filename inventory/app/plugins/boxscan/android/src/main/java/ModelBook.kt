@@ -5,6 +5,9 @@ import java.io.File
 /** 사장님이 붙인 이름: 모델(꼭) · 색상 · 용량. [text]는 채운 칸만 빈칸 하나씩 띄워 이어 붙인 것(예: 아이폰 18 Pro 실버 256GB). */
 data class ModelName(val model: String, val colour: String = "", val capacity: String = "") {
     val text: String get() = listOf(model, colour, capacity).filter { it.isNotBlank() }.joinToString(" ")
+
+    /** 빈칸을 뺀 모양: 이름이 같은지 견줄 때 써요(0.0.14 설계 점검 2.16, `갤럭시A17`과 `갤럭시 A17`은 같은 이름). */
+    val plain: String get() = listOf(model, colour, capacity).joinToString("|") { s -> s.filterNot { it.isWhitespace() } }
 }
 
 /** 폰 한 대의 모델 상태: 이름 있음 / 열쇠는 있는데 이름이 없음 / 옆 박스와 헷갈림 / 열쇠가 없음. */
@@ -40,7 +43,7 @@ class ModelBook private constructor(
 
     /**
      * 이름: 상품 바코드 먼저(모델·색상·용량마다 달라서 정확해요), 없으면 모델 코드(번호 바코드 자체라 그 폰 것이 확실하지만
-     * 색상 글자가 하나뿐이라 두 색상이 같은 코드를 쓰는 모델이 있어요. 0.0.13은 그래서 코드 이름에 색상을 안 적었고, 0.0.14부터는 사장님이 적은 대로예요).
+     * 색상 글자가 하나뿐이라 두 색상이 같은 코드를 쓰는 모델이 있어요. 그래서 코드 이름에는 그 코드가 색 하나를 정할 때만 색상을 적어요: [cleanName]).
      */
     fun nameOf(keys: Keys?): ModelName? = keys?.gtin?.let { names[it] } ?: keys?.code?.let { names[it] }
 
@@ -60,7 +63,7 @@ class ModelBook private constructor(
         if (locked) return LOCKED
         val k = key.trim().uppercase()
         if (!validKey(k)) return BAD_KEY
-        val clean = cleanName(name) ?: return NO_MODEL
+        val clean = cleanName(k, name) ?: return NO_MODEL
         val next = LinkedHashMap(names)
         next[k] = clean
         return save(next)
@@ -77,8 +80,10 @@ class ModelBook private constructor(
     }
 
     /**
-     * 라벨에서 배운 것 적기(배운 이름표 `label-models.txt`에만 써요, 0.0.14): [l]의 put은 새것으로, drop은 지워요.
-     * 열쇠가 아니거나 모델이 빈 것은 건너뛰어요. 바뀐 것이 없으면 파일을 다시 쓰지 않아요. null = 됐어요, 아니면 까닭.
+     * 라벨에서 배운 것 적기(배운 이름표 `label-models.txt`에만 써요, 0.0.14 설계 점검 1.3): 적힌 이름은 바꾸지 않고 지워요.
+     * [Lessons.drop]은 지우고, [Lessons.put](두 박스 넘게 같은 이름)은 없던 열쇠면 적고 적힌 이름과 다르면(빈칸은 상관없이) 지우고,
+     * [Lessons.single](한 박스)은 적힌 이름과 다를 때 지우기만 해요. 열쇠가 아니거나 모델이 빈 것은 건너뛰어요.
+     * 바뀐 것이 없으면 파일을 다시 쓰지 않아요. null = 됐어요, 아니면 까닭.
      */
     fun learn(l: Lessons): String? {
         if (locked) return LOCKED
@@ -87,7 +92,15 @@ class ModelBook private constructor(
         for ((key, name) in l.put) {
             val k = key.trim().uppercase()
             if (!validKey(k)) continue
-            next[k] = cleanName(name) ?: continue
+            val clean = cleanName(k, name) ?: continue
+            val old = next[k]
+            if (old == null) next[k] = clean else if (old.plain != clean.plain) next.remove(k)
+        }
+        for ((key, name) in l.single) {
+            val k = key.trim().uppercase()
+            val old = next[k] ?: continue
+            val clean = cleanName(k, name) ?: continue
+            if (old.plain != clean.plain) next.remove(k)
         }
         if (next == names) return null
         return save(next)
@@ -191,11 +204,21 @@ class ModelBook private constructor(
             return t.trim()
         }
 
-        /** 칸 다듬기. 모델이 비면 null. 0.0.14부터 갤럭시 모델 코드 열쇠도 색상까지 적어요(사장님이 적은 대로). */
+        /** 칸 다듬기. 모델이 비면 null. */
         internal fun cleanName(n: ModelName): ModelName? {
             val model = clean(n.model, MODEL_MAX)
             if (model.isEmpty()) return null
             return ModelName(model, clean(n.colour, COLOUR_MAX), clean(n.capacity, CAPACITY_MAX))
+        }
+
+        /**
+         * 열쇠 [key]에 적을 이름: 칸을 다듬고, 갤럭시 모델 코드 열쇠는 그 코드가 색 하나를 정할 때만([LabelTables.codeColourSure]) 색을 남겨요
+         * (0.0.14 설계 점검 1.4: 색 둘이 같은 코드, 앱 표에 없는 코드는 색 없이). 붙이기·글 넣기·파일 읽기·배우기가 모두 써요. 모델이 비면 null.
+         */
+        internal fun cleanName(key: String, n: ModelName): ModelName? {
+            val c = cleanName(n) ?: return null
+            val k = key.trim().uppercase()
+            return if (CODE.matches(k) && !LabelTables.codeColourSure(k)) c.copy(colour = "") else c
         }
 
         /** 한 줄 `열쇠 | 모델 | 색상 | 용량`(색상·용량은 없어도 돼요). 못 읽으면 null. */
@@ -204,7 +227,7 @@ class ModelBook private constructor(
             if (parts.size !in 2..4) return null
             val key = parts[0].trim().uppercase()
             if (!validKey(key)) return null
-            val name = cleanName(ModelName(parts[1], parts.getOrElse(2) { "" }, parts.getOrElse(3) { "" })) ?: return null
+            val name = cleanName(key, ModelName(parts[1], parts.getOrElse(2) { "" }, parts.getOrElse(3) { "" })) ?: return null
             return key to name
         }
 
