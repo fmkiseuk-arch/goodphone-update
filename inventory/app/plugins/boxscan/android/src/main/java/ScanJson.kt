@@ -391,6 +391,13 @@ object ScanJson {
         .put("model", Build.MODEL ?: "")
         .put("sdk", Build.VERSION.SDK_INT)
 
+    /**
+     * 보고서의 글씨 읽기 상태(0.0.14): 상태(READY 준비됨 · PREPARING 내려받는 중 · UNAVAILABLE 못 씀), 찍는 화면에서 읽은 횟수,
+     * 한 번 평균 걸린 시간(ms), 사진에서 읽은 횟수.
+     */
+    fun text(state: TextState, reads: Int, avgMs: Long, photoReads: Int): JSONObject = JSONObject()
+        .put("state", state.name).put("reads", reads).put("avg_ms", avgMs).put("photo_reads", photoReads)
+
     /** JSON에 담을 수 있는 수로(숫자가 아닌 값·무한대는 0으로). 그런 값 하나 때문에 결과 전체를 못 만들면 안 돼요. */
     private fun number(v: Float): Double = if (v.isNaN() || v.isInfinite()) 0.0 else v.toDouble()
 

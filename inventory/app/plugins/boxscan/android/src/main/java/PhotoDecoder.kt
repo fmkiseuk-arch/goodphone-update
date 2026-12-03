@@ -30,6 +30,9 @@ data class PhotoResult(
     val skew: Float = 0f,
 )
 
+/** 파일 속 방향 그대로 연 사진의 밝기 그림([PhotoDecoder.openRaw]): EXIF 회전 [rotation], 그림 폭 / 사진 폭 [scale]. */
+internal class RawPhoto(val luma: Luma, val rotation: Int, val scale: Float)
+
 /**
  * 사진 한 장에서 바코드를 모두 찾아요(찍는 화면의 [사진으로 읽기], 사진 파일에서 읽기, 예전 한 장 찍기가 같이 써요).
  * 읽는 순서는 [readLabel]을 따라요.
@@ -123,6 +126,29 @@ object PhotoDecoder {
         }
     } catch (e: Throwable) {
         null
+    }
+
+    /**
+     * 글씨 읽기용(0.0.14): 사진을 [decode]와 같은 크기(긴 변 4096px 안쪽)로 연 밝기 그림. EXIF로 돌리기 전의 파일 속 방향 그대로예요.
+     * [RawPhoto.rotation] = EXIF 회전, [RawPhoto.scale] = 그림 폭 / 사진 폭(바로 세운 사진 좌표에 곱하면 이 그림의 바로 세운 좌표).
+     */
+    internal fun openRaw(file: File): RawPhoto {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(file.absolutePath, bounds)
+        val w = bounds.outWidth
+        val h = bounds.outHeight
+        if (w <= 0 || h <= 0) throw IllegalStateException("사진 파일을 열지 못했어요")
+        val rotation = ExifInterface(file.absolutePath).rotationDegrees
+        var sample = 1
+        while (max(w, h) / sample > 4096) sample *= 2
+        val bmp = open(file, sample)
+        val scale = bmp.width.toFloat() / w
+        val luma = try {
+            lumaOfBitmap(bmp)
+        } finally {
+            bmp.recycle()
+        }
+        return RawPhoto(luma, rotation, scale)
     }
 
     fun decode(file: File): PhotoResult {

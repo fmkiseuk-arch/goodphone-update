@@ -61,6 +61,7 @@ import androidx.core.widget.TextViewCompat
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.atomic.AtomicInteger
@@ -119,6 +120,15 @@ class LiveScanActivity : AppCompatActivity() {
         private const val SEEN_TEXT = "바코드가 보여요. 번호를 읽는 중… 가만히 들고 계세요"
         private const val CLOSER_TEXT = "번호 바코드가 안 읽혀요. 더 가까이 대거나 [3×]를 눌러 보세요"
 
+        // 라벨 글씨(0.0.14): 이름이 아직 없는 폰의 번호 밑 줄, 글씨 읽기를 못 쓰는 동안의 안내 줄
+        internal const val TEXT_READING = "라벨 글씨 읽는 중"
+        internal const val TEXT_SHOW_LABEL = "모델 아직 모름 · 라벨 글씨(SM-… 줄, iPhone 줄)가 보이게 비춰 주세요"
+        internal const val TEXT_PREPARING = "글씨 읽기 준비 중(처음 한 번 내려받아요)"
+        internal const val TEXT_UNAVAILABLE = "글씨 읽기를 못 써요 · 이름표로 찾아요"
+
+        /** 한 번호를 이만큼 읽어도 안 정해지면 "라벨 글씨가 보이게 비춰 주세요"로 바꿔요(읽기는 [MAX_TEXT_READS]번까지 계속해요). */
+        private const val TEXT_HINT_AFTER = 6
+
         /**
          * [완료] 뒤에 기다리는 한도(ms). 사진을 읽는 중이면 길게, 아니면 만들 사진 사본 수만큼 늘려요.
          * 넘으면 지금까지의 목록을 돌려줘요(그때까지 못 만든 사본만 빠져요).
@@ -135,6 +145,14 @@ class LiveScanActivity : AppCompatActivity() {
         @JvmStatic
         internal var useCamera = true
 
+        /** 라벨 글씨 읽기 엔진을 만드는 일(0.0.14). 시험에서는 가짜를 끼워요(ML Kit은 폰에서만 돌아요). */
+        @JvmStatic
+        internal var textReaderFactory: (Context) -> TextReader = { MlKitTextReader(it) }
+
+        /** [사진으로 읽기] 사진의 바코드를 읽는 일. 시험에서는 가짜를 끼워요(zxing-cpp는 폰에서만 돌아요). */
+        @JvmStatic
+        internal var photoDecoder: (File) -> PhotoResult = { PhotoDecoder.decode(it) }
+
         // 작업 스레드가 알려 주는 한 프레임의 상태
         private const val NOTHING = 0
         private const val SEEN = 1
@@ -146,8 +164,22 @@ class LiveScanActivity : AppCompatActivity() {
     private class Still(val file: File, val reads: List<RawRead>, val width: Int)
 
     /** 어느 한 순간의 목록(화면 스레드에서 베껴 두고, 글(JSON)로 바꾸는 일은 다른 스레드에서 해도 돼요). */
-    /** 화면 스레드에서 베낀 목록. [keys] = 폰 번호 → 모델 열쇠(표 모으기는 화면 스레드에서만 해서 같이 베껴요). */
-    private class ListSnapshot(val phones: List<Phone>, val reads: List<RawRead>, val photos: List<String>, val durationMs: Long, val keys: Map<String, Keys?>)
+    /**
+     * 화면 스레드에서 베낀 목록. [keys] = 폰 번호 → 모델 열쇠(표 모으기는 화면 스레드에서만 해서 같이 베껴요).
+     * 0.0.14: [own] = 폰 번호 → 자기 라벨에서 정해진 것, [names] = 폰 번호 → 라벨 이름(이름 찾는 순서 ①③⑤),
+     * [labelReports] = 폰 번호 → 라벨 글씨 표(보고서), [text] = 글씨 읽기 상태(보고서).
+     */
+    private class ListSnapshot(
+        val phones: List<Phone>,
+        val reads: List<RawRead>,
+        val photos: List<String>,
+        val durationMs: Long,
+        val keys: Map<String, Keys?>,
+        val own: Map<String, LabelText?>,
+        val names: Map<String, LabelName?>,
+        val labelReports: Map<String, JSONObject>,
+        val text: JSONObject,
+    )
 
     /** 이번 영상에서 라벨 사진을 남길 번호 하나: 그 번호가 든 바코드들, 그것들을 감싸는 자리, 가이드 네모 안에서 읽혔는지. */
     private class Shot(val number: String, val reads: List<RawRead>, val around: Box, val inGuide: Boolean)
@@ -165,7 +197,29 @@ class LiveScanActivity : AppCompatActivity() {
     private val modelKeys = KeyTracker()
 
     /** 모델 이름표(읽기만 해요: 이름은 결과 화면에서 붙여요). 화면이 뜰 때 한 번 읽어요. */
-    private val modelBook by lazy { ModelBook.load(File(filesDir, "models.txt"), repair = false) }
+    private val modelBook by lazy { ModelBook.load(File(filesDir, ModelBook.BOOK_FILE), repair = false) }
+
+    /** 라벨에서 배운 이름표(0.0.14, 여기서는 읽기만 해요: [완료] 때 따로 열어 적어요). 화면이 뜰 때 한 번 읽어요. */
+    private val learnedBook by lazy { ModelBook.load(File(filesDir, ModelBook.LEARNED_FILE), repair = false) }
+
+    /** 라벨 글씨(0.0.14): 번호마다 읽은 표. 화면·글씨·사진 스레드가 같이 써요(잠겨 있어요). */
+    private val labels = LabelTracker()
+
+    /** 라벨 글씨를 읽는 스레드(한 번에 하나만 읽어요). */
+    private val textWorker = Executors.newSingleThreadExecutor()
+
+    /** 글씨 읽기 엔진과 줄 세우기. 엔진을 못 만들었으면 null(0.0.13처럼 찍어요). */
+    @Volatile private var textReader: TextReader? = null
+    @Volatile private var textQueue: TextQueue? = null
+
+    /** 번호는 보이는데 라벨 글씨 칸이 영상 밖이거나 방향을 몰라서 못 읽은 번호(작업 스레드가 적고 화면 스레드가 읽어요). */
+    private val textBlocked: MutableSet<String> = ConcurrentHashMap.newKeySet()
+
+    /** [사진으로 읽기] 사진에서 라벨 글씨를 읽은 횟수(보고서용). */
+    private val photoTextReads = AtomicInteger(0)
+
+    /** 아래 칸에 지금 보여 주는 글씨 읽기 상태(바뀌면 다시 그려요). */
+    private var shownTextState: TextState? = null
     private val phones = PhoneList()
     private val started = SystemClock.elapsedRealtime()
     private val savedFrames = AtomicInteger(0)
@@ -247,6 +301,7 @@ class LiveScanActivity : AppCompatActivity() {
     private lateinit var diag: TextView
     private lateinit var latestNumber: TextView
     private lateinit var latestHow: TextView
+    private lateinit var textNote: TextView
     private lateinit var latestActions: LinearLayout
     private lateinit var summary: TextView
     private lateinit var unsaved: TextView
@@ -334,6 +389,16 @@ class LiveScanActivity : AppCompatActivity() {
             return
         }
         beep = try { ToneGenerator(AudioManager.STREAM_NOTIFICATION, 80) } catch (_: RuntimeException) { null }
+        // 라벨 글씨 읽기(0.0.14): 부품이 없으면 지금 내려받기를 부탁해요. 엔진을 못 만들어도 찍기는 0.0.13처럼 해요.
+        try {
+            val reader = textReaderFactory(this)
+            reader.prepare()
+            textReader = reader
+            textQueue = TextQueue(reader, textWorker)
+        } catch (e: Throwable) {
+            textReader = null
+            textQueue = null
+        }
 
         // 미리보기는 폭을 화면에 맞춰 위에 붙여요: 보이는 폭 = 읽는 폭.
         val preview = PreviewView(this).apply { scaleType = PreviewView.ScaleType.FIT_START }
@@ -370,6 +435,8 @@ class LiveScanActivity : AppCompatActivity() {
             maxLines = 2
             ellipsize = TextUtils.TruncateAt.END
         }
+        // 글씨 읽기를 못 쓰는 동안만 보이는 줄(부품 내려받는 중, 플레이 서비스가 없는 폰)
+        textNote = label("", 12f, MUTED).apply { visibility = View.GONE }
         latestActions = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             visibility = View.GONE
@@ -414,6 +481,7 @@ class LiveScanActivity : AppCompatActivity() {
             addView(unsaved, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
             addView(latestRow)
             addView(latestHow)
+            addView(textNote)
             addView(summaryRow)
             addView(actions)
         }
@@ -682,6 +750,15 @@ class LiveScanActivity : AppCompatActivity() {
                 }
             }
 
+            // 라벨 글씨(0.0.14): 한 번에 하나만 읽어요. 창이 떠 있거나 마무리하는 중에는 읽지 않아요(1초 쉬는 동안에는 읽어요).
+            if (sawNumber && !paused && !closing) {
+                try {
+                    offerText(proxy, found, rot, uprightW, uprightH)
+                } catch (e: Throwable) {
+                    // 글씨 읽기가 안 돼도 번호 읽기는 그대로 해요
+                }
+            }
+
             // 라벨의 다른 바코드는 보이는데 폰 번호가 안 나오면 "더 가까이"
             val stuck = !paused && closer.feed(now, found.isNotEmpty(), sawNumber)
             val state = when {
@@ -707,12 +784,15 @@ class LiveScanActivity : AppCompatActivity() {
             if (t0 - lastDiag > 1000) {
                 lastDiag = t0
                 val text = "영상 ${w}×${h} · 바코드 ${found.size}개 · 읽기 ${fastMs}ms$lastHard"
+                // 글씨 읽기 부품이 아직 없으면 가끔 다시 봐요(엔진이 10초 간격으로 봐요). 내려받기가 끝나면 아래 칸이 바뀌어요.
+                textQueue?.let { if (it.state != TextState.READY) it.prepare() }
                 runOnUiThread {
                     if (abs(aspect - frameAspect) > 0.01f) {
                         frameAspect = aspect
                         placeGuide()
                     }
                     showDiag(text)
+                    checkTextState()
                 }
             }
             // 읽은 게 있거나, 방금까지 있다가 없어졌거나, 상태가 바뀌었을 때만 화면에 알려요
@@ -728,6 +808,73 @@ class LiveScanActivity : AppCompatActivity() {
             proxy.close()
         }
     }
+
+    /**
+     * 작업 스레드(0.0.14): 이번 영상에 보이는 번호 가운데 라벨 이름이 아직 안 정해졌고 가장 덜 읽은 번호를 골라, 그 라벨 글씨 칸을
+     * 바로 세워 잘라 글씨 스레드에 넘겨요(영상을 닫기 전에 불러야 해요). 읽는 중이면 넘기지 않아요(한 번에 하나).
+     * 방향을 모르는 번호(데이터매트릭스로만 읽힘)와 글씨 칸이 영상 밖인 번호는 읽지 않고 [textBlocked]에 적어요.
+     * 엔진이 준비되지 않았으면 준비만 부탁해요.
+     */
+    private fun offerText(proxy: ImageProxy, found: List<RawRead>, rot: Int, uprightW: Int, uprightH: Int) {
+        val q = textQueue ?: return
+        if (q.state != TextState.READY) {
+            q.prepare()
+            return
+        }
+        val ready = LinkedHashMap<String, Pair<String, Axis>>() // 번호 → (브랜드, 글씨 칸 기준 바코드 방향)
+        val seen = HashSet<String>()
+        for (r in found) {
+            val (brand, number) = phoneNumberOf(r.raw, r.format) ?: continue
+            if (!seen.add(number)) continue
+            val win = TextWindows.of(brand) ?: continue
+            val axis = textAxis(found, number)
+            if (axis == null || !windowInFrame(axis, win, uprightW, uprightH)) {
+                textBlocked += number
+                continue
+            }
+            textBlocked -= number
+            ready[number] = brand to axis
+        }
+        if (q.busy) return
+        val number = labels.pick(ready.keys.toList()) ?: return
+        val (brand, axis) = ready.getValue(number)
+        val win = TextWindows.of(brand) ?: return
+        val plane = proxy.planes[0]
+        val crop = labelCrop(LumaSource(plane.buffer, plane.rowStride, proxy.width, proxy.height, rot), axis, win)
+        q.offer(number, crop, win) { n, lines ->
+            // 글씨 스레드: 표에 넣고 화면 스레드에 알려요(닫힌 뒤에 끝난 읽기는 줄 세우기가 버려요)
+            val before = labels.settled(n)
+            labels.see(n, lines?.let { LabelParse.parse(brand, it) }, lines)
+            val changed = labels.settled(n) != before
+            runOnUiThread { onLabel(n, changed) }
+        }
+    }
+
+    /** 화면 스레드: 번호 [number]의 라벨 글씨를 한 번 읽었어요([changed] = 그 번호의 라벨 이름이 바뀜). 목록의 폰이면 아래 칸을 다시 그려요. */
+    private fun onLabel(number: String, changed: Boolean) {
+        if (over()) return
+        if (phones.items.none { it.number == number || it.original == number }) return
+        if (changed) listChanged() // 임시 목록에도 이름을 적어 둬요
+        render()
+    }
+
+    /** 폰의 라벨 글씨 표 번호: 0.0.13 열쇠와 같은 규칙(잘못 읽힌 것을 고쳤으면 읽힌 번호, 다른 박스로 바꿨으면 고친 번호). */
+    private fun labelNumber(p: Phone): String {
+        val read = p.original
+        return if (read != null && misreadFix(read, p.number)) read else p.number
+    }
+
+    /** 글씨 읽기 상태(엔진을 못 만들었으면 못 씀). */
+    private fun textState(): TextState = textQueue?.state ?: TextState.UNAVAILABLE
+
+    /** 화면 스레드: 글씨 읽기 상태가 바뀌었으면(내려받기가 끝남 등) 아래 칸을 다시 그려요. */
+    private fun checkTextState() {
+        if (!over() && textState() != shownTextState) render()
+    }
+
+    /** 화면 스레드: 폰마다 라벨 이름(이름 찾는 순서 ①③⑤, 이름표의 이름 ②④는 [LabelNames.line]에서 봐요). */
+    private fun labelNames(items: List<Phone>, keys: Map<String, Keys?> = items.associate { it.number to modelKeys.keysFor(it) }): Map<String, LabelName?> =
+        LabelNames.resolve(items, items.associate { it.number to labels.labelFor(it) }, keys, learnedBook)
 
     /**
      * 작업 스레드: 이 영상에서 라벨 사진을 잘라 저장 스레드로 넘겨요(영상을 닫기 전에 불러야 해요).
@@ -965,6 +1112,15 @@ class LiveScanActivity : AppCompatActivity() {
     private fun render(flash: Boolean = false) {
         val items = phones.items
         val last = items.lastOrNull()
+        // 글씨 읽기를 못 쓰는 동안(부품 내려받는 중, 플레이 서비스가 없는 폰)에는 그렇다고 한 줄 보여요
+        val textState = textState()
+        shownTextState = textState
+        textNote.text = when (textState) {
+            TextState.PREPARING -> TEXT_PREPARING
+            TextState.UNAVAILABLE -> TEXT_UNAVAILABLE
+            TextState.READY -> ""
+        }
+        textNote.visibility = if (textState == TextState.READY) View.GONE else View.VISIBLE
         if (last == null) {
             latestNumber.text = "아직 없어요"
             latestHow.text = "라벨을 네모 안에 맞추면 여기에 번호가 나와요"
@@ -973,13 +1129,20 @@ class LiveScanActivity : AppCompatActivity() {
             latestActions.visibility = View.GONE
         } else {
             latestNumber.text = "${last.brand} ${last.number}"
-            // 번호 밑 줄: 모델 이름(진한 글씨), 아니면 무엇을 하면 되는지. 직접 넣거나 고친 폰은 그렇다고 하고 이름만 붙여요.
-            val model = modelBook.line(modelKeys.keysFor(last), LineStyle.LIVE)
+            // 번호 밑 줄: 모델 이름 + 어디서 왔는지(진한 글씨), 아니면 무엇을 하면 되는지. 직접 넣거나 고친 폰은 그렇다고 하고 이름만 붙여요.
+            // 이름 찾는 순서(0.0.14): 자기 라벨 → 이름표의 상품 바코드 → 같은 상품 바코드 박스 → 이름표의 모델 코드 → 같은 모델 코드 박스.
+            val (model, source) = LabelNames.line(labelNames(items)[last.number], modelKeys.keysFor(last), modelBook, LineStyle.LIVE)
             val named = model.state == ModelState.NAMED
+            val name = model.text + (source?.let { " · $it" } ?: "")
             latestHow.text = when (last.source) {
-                "직접" -> "직접 넣었어요" + (if (named) " · ${model.text}" else "")
-                "고침" -> "고쳤어요 (읽힌 번호 ${last.original})" + (if (named) " · ${model.text}" else "")
-                else -> model.text
+                "직접" -> "직접 넣었어요" + (if (named) " · $name" else "")
+                "고침" -> "고쳤어요 (읽힌 번호 ${last.original})" + (if (named) " · $name" else "")
+                else -> when {
+                    named -> name
+                    // 이름이 아직 없으면: 글씨를 읽는 중, 아니면 라벨 글씨가 보이게 비춰 달라고(글씨 읽기를 못 쓰면 0.0.13 안내)
+                    textState == TextState.READY -> readingText(last)
+                    else -> model.text
+                }
             }
             latestHow.setTypeface(null, if (named) Typeface.BOLD else Typeface.NORMAL)
             latestHow.setTextColor(if (named) INK else MUTED)
@@ -991,6 +1154,15 @@ class LiveScanActivity : AppCompatActivity() {
             latestNumber.setBackgroundColor(FLASH)
             latestNumber.postDelayed({ latestNumber.setBackgroundColor(Color.TRANSPARENT) }, 600)
         }
+    }
+
+    /**
+     * 이름이 아직 없는 폰의 번호 밑 줄(글씨 읽기를 쓸 수 있을 때): 읽는 중이면 "라벨 글씨 읽는 중".
+     * 글씨 칸이 영상 밖이거나 방향을 몰라 못 읽고 있거나, [TEXT_HINT_AFTER]번 읽어도 안 정해지면 라벨 글씨가 보이게 비춰 달라고 해요.
+     */
+    private fun readingText(p: Phone): String {
+        val n = labelNumber(p)
+        return if (n in textBlocked || labels.attempts(n) >= TEXT_HINT_AFTER) TEXT_SHOW_LABEL else TEXT_READING
     }
 
     /** [목록]: 읽은 폰 전체(최근 것이 위). 줄을 누르면 고치기, ✕는 지우기. */
@@ -1006,19 +1178,23 @@ class LiveScanActivity : AppCompatActivity() {
             .setPositiveButton("닫기", null)
             .create()
         val items = phones.items
-        for (i in items.indices.reversed()) box.addView(row(i, items[i]) { dialog.dismiss() })
+        val names = labelNames(items)
+        for (i in items.indices.reversed()) box.addView(row(i, items[i], names[items[i].number]) { dialog.dismiss() })
         hold(true)
         dialog.setOnDismissListener { hold(false) }
         dialog.show()
     }
 
-    /** 목록 한 줄: 번호(그 밑에 모델과 어느 바코드에서 읽었는지), 어떻게 들어왔는지, ✕. 누르면 고치기. [close]는 목록 창을 닫아요. */
-    private fun row(index: Int, p: Phone, close: () -> Unit): View = LinearLayout(this).apply {
+    /**
+     * 목록 한 줄: 번호(그 밑에 모델과 어느 바코드에서 읽었는지), 어떻게 들어왔는지, ✕. 누르면 고치기. [close]는 목록 창을 닫아요.
+     * [label] = 그 폰의 라벨 이름(0.0.14). 짧은 줄이라 어디서 왔는지는 안 붙여요.
+     */
+    private fun row(index: Int, p: Phone, label: LabelName?, close: () -> Unit): View = LinearLayout(this).apply {
         orientation = LinearLayout.HORIZONTAL
         gravity = Gravity.CENTER_VERTICAL
         setPadding(0, dp(6), 0, dp(6))
         addView(label("${index + 1}", 13f, MUTED).apply { minWidth = dp(28) })
-        val model = modelBook.line(modelKeys.keysFor(p), LineStyle.SHORT).text
+        val model = LabelNames.line(label, modelKeys.keysFor(p), modelBook, LineStyle.SHORT).first.text
         val under = if (p.raw != null) "$model · ${p.raw}에서 읽음" else model
         val middle = LinearLayout(this@LiveScanActivity).apply {
             orientation = LinearLayout.VERTICAL
@@ -1167,10 +1343,7 @@ class LiveScanActivity : AppCompatActivity() {
                         restoreAnalysis()
                         if (!finished) showMessage("사진에서 찾는 중… 잠시만요", WORKING_MS)
                     }
-                    val result = try { PhotoDecoder.decode(file) } catch (e: Throwable) { null }
-                    // 찍힌 사진을 화면에 띄울 그림(읽힌 박스를 칠해 보여 주려고)
-                    val shot = if (result != null) PhotoDecoder.preview(file, 1280) else null
-                    runOnUiThread { onSnapshot(result, file, shot) }
+                    photoSaved(file)
                 }
 
                 override fun onError(e: ImageCaptureException) {
@@ -1181,6 +1354,27 @@ class LiveScanActivity : AppCompatActivity() {
                 }
             },
         )
+    }
+
+    /**
+     * 사진 스레드: [사진으로 읽기]로 찍은 사진을 읽어 화면 스레드에 넘겨요. 바코드를 읽고, 읽힌 번호들의 라벨 글씨를 읽고(0.0.14,
+     * 번호를 목록에 넣기 전에 이름이 정해지게), 화면에 띄울 그림을 만들어요.
+     */
+    internal fun photoSaved(file: File) {
+        val result = try { photoDecoder(file) } catch (e: Throwable) { null }
+        if (result != null && !finished) {
+            val reader = textReader
+            if (reader != null) {
+                try {
+                    photoTextReads.addAndGet(PhotoText.read(file, result, reader, labels))
+                } catch (e: Throwable) {
+                    // 글씨를 못 읽어도 사진의 번호는 그대로 넣어요
+                }
+            }
+        }
+        // 찍힌 사진을 화면에 띄울 그림(읽힌 박스를 칠해 보여 주려고)
+        val shot = if (result != null) PhotoDecoder.preview(file, 1280) else null
+        runOnUiThread { onSnapshot(result, file, shot) }
     }
 
     /** 사진 기능을 끄고 분석을 다시 켜요. 닫히는 중이면 켜지 않아요. */
@@ -1322,13 +1516,30 @@ class LiveScanActivity : AppCompatActivity() {
         guideLayer.removeCallbacks(deliverNow)
         ui.removeCallbacks(saveSoon)
         drafts.close() // 줄 서 있던 임시 저장이 뒤늦게 파일을 되살리지 않게
+        textQueue?.close() // 읽는 중인 라벨 글씨는 버려요(돌려줄 목록이 그 뒤에 바뀌지 않게)
         dismissClosing()
-        val data = ScanJson.resultIntent(this, resultJson(snapshot(closedAt - started)))
+        val snap = snapshot(closedAt - started)
+        learnLabels(snap)
+        val data = ScanJson.resultIntent(this, resultJson(snap))
         // 결과를 파일에 적었을 때만 임시 목록을 지워요(둘 중 하나는 늘 폰에 남아 있게). 저장 공간이 없어 파일을 못 썼으면 결과는
         // 통째로 실려 가고, 앞서 적어 둔 임시 목록은 그대로 둬요: 첫 화면이 그것을 '못 받은 결과'로 맡아 뒀다가 결과를 띄운 뒤에 지워요.
         if (data.hasExtra(ScanJson.EXTRA_RESULT_FILE)) ScanJson.clearDraft(this, session)
         setResult(RESULT_OK, data)
         finish()
+    }
+
+    /**
+     * [완료](0.0.14): 이번 목록에서 정해진 라벨 이름을 배운 이름표(`label-models.txt`)에 열쇠별로 적어요(라벨을 못 읽은 박스에 다음부터 써요).
+     * 사장님이 그 라벨 열쇠의 이름을 고쳤으면 고친 이름으로 적어요. 못 적어도 결과는 그대로 돌려줘요.
+     */
+    private fun learnLabels(s: ListSnapshot) {
+        try {
+            val lessons = LabelNames.lessons(s.phones, s.own, s.keys, modelBook)
+            if (lessons.put.isEmpty() && lessons.drop.isEmpty()) return
+            ModelBook.load(File(filesDir, ModelBook.LEARNED_FILE), repair = true).learn(lessons)
+        } catch (e: Throwable) {
+            // 배운 이름표를 못 적어도(저장 공간 부족) 이번 결과에는 이름이 다 들어가요
+        }
     }
 
     /** 마무리 창을 치워요. */
@@ -1360,11 +1571,17 @@ class LiveScanActivity : AppCompatActivity() {
         return true
     }
 
-    /** 화면 스레드: 지금의 목록을 베껴 둬요. */
+    /** 화면 스레드: 지금의 목록을 베껴 둬요(라벨 이름·라벨 글씨 표·글씨 읽기 상태도 같이). */
     private fun snapshot(durationMs: Long): ListSnapshot {
         draftReads = reads.size
         val items = phones.items.toList()
-        return ListSnapshot(items, reads.toList(), photos.toList(), durationMs, items.associate { it.number to modelKeys.keysFor(it) })
+        val keys = items.associate { it.number to modelKeys.keysFor(it) }
+        val own = items.associate { it.number to labels.labelFor(it) }
+        val names = LabelNames.resolve(items, own, keys, learnedBook)
+        val reports = items.associate { it.number to labels.report(labelNumber(it)) }
+        val q = textQueue
+        val text = ScanJson.text(q?.state ?: TextState.UNAVAILABLE, q?.reads ?: 0, q?.avgMs ?: 0L, photoTextReads.get())
+        return ListSnapshot(items, reads.toList(), photos.toList(), durationMs, keys, own, names, reports, text)
     }
 
     /** 열쇠가 바뀐 번호 가운데 목록의 폰 것이 있는지(고친 폰은 읽힌 번호도 봐요). */
@@ -1383,7 +1600,10 @@ class LiveScanActivity : AppCompatActivity() {
                         // 모델 열쇠: 갤럭시 모델 코드, 같은 라벨의 상품 바코드(표로 정한 것), 옆 박스와 헷갈려 못 정함
                         .put("code", s.keys[p.number]?.code ?: JSONObject.NULL)
                         .put("gtin", s.keys[p.number]?.gtin ?: JSONObject.NULL)
-                        .put("doubt", s.keys[p.number]?.doubt ?: false),
+                        .put("doubt", s.keys[p.number]?.doubt ?: false)
+                        // 0.0.14: 라벨 이름(자기 라벨, 같은 열쇠의 다른 박스), 라벨 글씨 표(보고서)
+                        .put("label", s.names[p.number].json())
+                        .put("labels", s.labelReports[p.number] ?: JSONObject().put("reads", 0)),
                 )
             }
         }
@@ -1394,6 +1614,7 @@ class LiveScanActivity : AppCompatActivity() {
             .put("reads", ScanJson.reads(s.reads))
             .put("phones", list)
             .put("photos", JSONArray(s.photos))
+            .put("text", s.text)
     }
 
     /**
@@ -1485,9 +1706,11 @@ class LiveScanActivity : AppCompatActivity() {
         ui.removeCallbacks(saveSoon)
         ui.removeCallbacks(evidenceSaved)
         ui.removeCallbacks(draftChecked)
+        textQueue?.close() // 늦게 끝난 라벨 글씨 읽기는 버리고 엔진을 닫아요
         worker.shutdown()
         photoWorker.shutdown()
         draftWorker.shutdown()
+        textWorker.shutdown()
         beep?.release()
         beep = null
         manualShot?.bitmap?.recycle()

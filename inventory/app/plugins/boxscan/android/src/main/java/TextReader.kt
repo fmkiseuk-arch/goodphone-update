@@ -91,6 +91,11 @@ class TextQueue(private val reader: TextReader, private val executor: Executor) 
         return true
     }
 
+    /** 엔진 준비 부탁(준비 중이거나 못 쓰는 동안 가끔 불러요, 엔진이 알아서 띄엄띄엄 봐요). 닫힌 뒤에는 아무것도 안 해요. */
+    fun prepare() {
+        if (!closed) reader.prepare()
+    }
+
     /** 닫기: 그 뒤에 끝나는 읽기는 버리고 엔진을 닫아요. */
     fun close() {
         closed = true

@@ -68,6 +68,8 @@ class LiveScanActivityTest {
     @Before fun setUp() {
         LiveScanActivity.engineFactory = { FakeEngine() }
         LiveScanActivity.useCamera = false
+        // 0.0.13 흐름은 글씨 읽기 없이(플레이 서비스가 없는 폰처럼) 봐요. 라벨 글씨는 LiveTextTest에서 봐요.
+        LiveScanActivity.textReaderFactory = { FakeTextReader(TextState.UNAVAILABLE) }
     }
 
     private val realWrite = ScanJson.write
@@ -75,6 +77,7 @@ class LiveScanActivityTest {
     @After fun restore() {
         LiveScanActivity.engineFactory = { ZxingEngine() }
         LiveScanActivity.useCamera = true
+        LiveScanActivity.textReaderFactory = { MlKitTextReader(it) }
         ScanJson.write = realWrite
         ScanJson.forgetUnwritten() // 파일에 못 적어 들고 있던 목록이 다음 시험으로 넘어가지 않게
     }
@@ -215,16 +218,16 @@ class LiveScanActivityTest {
         // 상품 바코드가 안 보여도 번호 바코드의 모델 코드로 이름이 나와요
         activity.onFrame(listOf(labelBar(FakeLabel.A17, "CODE_128", 500f, 600f)), 0.5f, LiveScanActivity.NUMBER)
         assertTrue(texts(root(activity)).contains("갤럭시 1112223"))
-        val name = shownText(activity, "갤럭시 A17 128GB")
+        val name = shownText(activity, "갤럭시 A17 128GB · 이름표")
         assertNotNull("${texts(root(activity))}", name)
         assertTrue("이름은 진한 글씨", name!!.typeface?.isBold == true)
         // 잘못 읽힌 번호를 고쳐도(두 글자까지) 그 라벨의 이름이 따라가요
         button(root(activity), "고치기").performClick()
         typeAndSave("1112224")
-        assertTrue("${texts(root(activity))}", texts(root(activity)).contains("고쳤어요 (읽힌 번호 1112223) · 갤럭시 A17 128GB"))
+        assertTrue("${texts(root(activity))}", texts(root(activity)).contains("고쳤어요 (읽힌 번호 1112223) · 갤럭시 A17 128GB · 이름표"))
         // 그 라벨의 상품 바코드가 정해지면(읽힌 번호의 표) 고친 폰도 색상까지 나와요
         repeat(2) { activity.onFrame(galaxyLabel(), 0.5f, LiveScanActivity.NUMBER) }
-        assertTrue("${texts(root(activity))}", texts(root(activity)).contains("고쳤어요 (읽힌 번호 1112223) · 갤럭시 A17 그레이 128GB"))
+        assertTrue("${texts(root(activity))}", texts(root(activity)).contains("고쳤어요 (읽힌 번호 1112223) · 갤럭시 A17 그레이 128GB · 이름표"))
         val phone = done(activity).getJSONArray("phones").getJSONObject(0)
         assertEquals("1112224", phone.getString("number"))
         assertEquals("SMA175AA", phone.getString("code"))
@@ -245,7 +248,7 @@ class LiveScanActivityTest {
         activity.onFrame(iphoneLabel(), 0.5f, LiveScanActivity.NUMBER)
         assertTrue("한 장으로는 안 정해요", texts(root(activity)).contains("모델 아직 모름 · 라벨 오른쪽 위 상품 바코드도 비춰 주세요"))
         activity.onFrame(iphoneLabel(), 0.5f, LiveScanActivity.NUMBER) // 1초 쉬는 동안에도 표는 모여요
-        assertTrue("${texts(root(activity))}", texts(root(activity)).contains("아이폰 18 Pro 실버 256GB"))
+        assertTrue("${texts(root(activity))}", texts(root(activity)).contains("아이폰 18 Pro 실버 256GB · 이름표"))
     }
 
     @Test fun neighbour_product_barcode_is_not_taken() {
@@ -273,7 +276,7 @@ class LiveScanActivityTest {
         val activity = launch()
         val photo = photoFile(activity, "photo-3.jpg", 1200, 900, emptyList())
         activity.onSnapshot(PhotoResult(1200, 900, galaxyLabel(), 10, listOf(2, 0)), photo, null)
-        assertTrue("사진 한 장(2표)으로 정해져요: ${texts(root(activity))}", texts(root(activity)).contains("갤럭시 A17 그레이 128GB"))
+        assertTrue("사진 한 장(2표)으로 정해져요: ${texts(root(activity))}", texts(root(activity)).contains("갤럭시 A17 그레이 128GB · 이름표"))
     }
 
     @Test fun snapshot_of_a_listed_phone_fills_in_its_model() {
@@ -284,7 +287,7 @@ class LiveScanActivityTest {
         // 새 폰이 없는 사진이어도, 이미 있는 폰의 모델이 정해지면 화면에 바로 나와요
         val photo = photoFile(activity, "photo-4.jpg", 1200, 900, emptyList())
         activity.onSnapshot(PhotoResult(1200, 900, iphoneLabel(), 10, listOf(2, 0)), photo, null)
-        assertTrue("${texts(root(activity))}", texts(root(activity)).contains("아이폰 18 Pro 실버 256GB"))
+        assertTrue("${texts(root(activity))}", texts(root(activity)).contains("아이폰 18 Pro 실버 256GB · 이름표"))
     }
 
     @Test fun result_json_carries_code_gtin_and_doubt() {

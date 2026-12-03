@@ -148,6 +148,12 @@ class ModelBook private constructor(
         const val IMPORT_MAX_LINES = 5000
         const val HEADER = "# 굳폰 재고 모델 이름표 (열쇠 | 모델 | 색상 | 용량)"
 
+        /** 사장님이 붙인 이름표 파일(`files/` 안). */
+        const val BOOK_FILE = "models.txt"
+
+        /** 라벨에서 배운 이름표 파일(0.0.14, `files/` 안). 찍는 화면·사진에서 읽기가 끝날 때 적어요. */
+        const val LEARNED_FILE = "label-models.txt"
+
         const val NO_MODEL = "모델 이름을 적어 주세요"
         const val BAD_KEY = "열쇠가 맞지 않아요"
         const val LOCKED = "이름표 파일을 읽지 못해서 지금은 고칠 수 없어요. 앱을 완전히 껐다가 다시 켜 주세요"
