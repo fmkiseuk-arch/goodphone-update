@@ -476,7 +476,8 @@ async function saveName(form, key) {
   btn.disabled = true;
   msg.textContent = '';
   try {
-    applyBook(await invoke('plugin:boxscan|set_model', { key, model, colour: isCode(key) ? '' : value('.in-colour'), capacity: value('.in-capacity') }));
+    // 모델 코드 열쇠의 칸에는 색상 칸이 없어서 빈 글이 가요(코틀린도 코드 열쇠의 색상은 버려요)
+    applyBook(await invoke('plugin:boxscan|set_model', { key, model, colour: value('.in-colour'), capacity: value('.in-capacity') }));
     return true;
   } catch (e) {
     msg.textContent = String(e);
@@ -486,11 +487,9 @@ async function saveName(form, key) {
   }
 }
 
+// 첫 화면의 이름표 개수는 [처음으로]를 누를 때 고쳐요(showHome)
 async function saveNaming(el) {
-  if (await saveName(el, el.dataset.key)) {
-    renderModels();
-    renderBookLine();
-  }
+  if (await saveName(el, el.dataset.key)) renderModels();
 }
 
 /**
@@ -524,7 +523,6 @@ async function saveFix(card) {
   if (await saveName(form, form.dataset.key)) {
     form.remove();
     renderModels();
-    renderBookLine();
   }
 }
 
