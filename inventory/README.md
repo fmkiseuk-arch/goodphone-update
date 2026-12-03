@@ -10,10 +10,10 @@
 
 | 폴더 | 내용 |
 |---|---|
-| `core/` | 공용 번호 규칙(`goodphone-core`): 바코드마다 폰클 번호 찾기(`number_of`), 번호 하나 = 한 대, IMEI 등 붙이기(참고용), 갤럭시 모델 코드, 보내는 글(`share_text`: 번호 바코드에서 나온 것만). 앱과 나중의 서버가 같이 써요 |
+| `core/` | 공용 번호 규칙(`goodphone-core`): 바코드마다 폰클 번호 찾기(`number_of`), 번호 하나 = 한 대, IMEI 등 붙이기(참고용), 갤럭시 모델 코드, 보내는 글(`share_text`: 번호 바코드에서 나온 것과 이름표의 모델 이름, 모델별 대수). 앱과 나중의 서버가 같이 써요 |
 | `app/src-tauri/` | Tauri 2 안드로이드 앱(러스트) |
 | `app/ui/` | 앱 화면(HTML/JS) |
-| `app/plugins/boxscan/` | 카메라 플러그인(코틀린): 찍는 화면(가이드 네모, CameraX + zxing-cpp 3.1.1), 사진 파일에서 읽기(공유·사진첩), 그림 처리(곧게 세우기·키워 읽기), 번호가 읽힌 순간의 라벨 사진 남기기, 번호와 사진 보내기 |
+| `app/plugins/boxscan/` | 카메라 플러그인(코틀린): 찍는 화면(가이드 네모, CameraX + zxing-cpp 3.1.1), 사진 파일에서 읽기(공유·사진첩), 그림 처리(곧게 세우기·키워 읽기), 번호가 읽힌 순간의 라벨 사진 남기기, 번호와 사진 보내기, 모델 열쇠(같은 라벨 칸의 상품 바코드·갤럭시 모델 코드) 모으기와 모델 이름표(`models.txt`) |
 | `scripts/` | 빌드 준비·APK 빌드 |
 
 ## 빌드
@@ -46,6 +46,8 @@ cd inventory/app/src-tauri/gen/android && ./gradlew :tauri-plugin-boxscan:testDe
   임시 목록조차 못 적는 폰(못 적은 목록·파일로 못 쓴 [완료] 결과를 들고 있다가 건네기, 찍는 화면의 경고), 읽지 못한 파일을 숨기지 않고 알리기.
   찍는 화면이 건네는 결과의 모양을 러스트 모델이 읽는지는 `core/tests/boxscan_models.rs`에서 봐요(플러그인 모델 파일을 그대로 가져와 시험해요).
   카메라와 바코드 엔진은 폰에서만 돌아서 가짜(`ScanEngine`)를 끼워요.
+- 모델·색상·용량(0.0.13): 같은 라벨 칸(`ModelLinkTest`, 실제 라벨 사진의 읽기 기록으로 `ModelLinkToolTest`), 표 모으기(`ModelKeysTest`),
+  이름표 파일(`ModelBookTest`: 깨진 줄은 `models.txt.bad`로·못 읽으면 잠그기·쓰기 실패·넣기와 바꾸기), 찍는 화면·사진에서 읽기의 모델 줄과 결과의 열쇠.
 - 저장하는 라벨 사진(자르기·돌리기·테두리·아래 띠)은 **실제 안드로이드 그래픽 엔진**으로 픽셀까지 시험해요(`EvidenceMakerTest`).
   Robolectric은 처음 한 번 안드로이드 런타임(약 150MB)을 Maven Central에서 받아요. 거기가 막힌 환경에서는
   `ROBOLECTRIC_REPO=https://maven-central.storage-download.googleapis.com/maven2`처럼 다른 저장소를 알려 주세요.
