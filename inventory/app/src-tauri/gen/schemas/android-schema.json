@@ -177,10 +177,10 @@
       "description": "Permission identifier",
       "oneOf": [
         {
-          "description": "박스 라벨 찍기, 사진 파일에서 읽기, 결과·번호와 사진 보내기\n#### This default permission set includes:\n\n- `allow-scan-photo`\n- `allow-scan-live`\n- `allow-pending-result`\n- `allow-ack-result`\n- `allow-import-photos`\n- `allow-share`\n- `allow-thumb`",
+          "description": "박스 라벨 찍기, 사진 파일에서 읽기, 결과·번호와 사진 보내기, 모델 이름표 읽기·고치기·넣기\n#### This default permission set includes:\n\n- `allow-scan-photo`\n- `allow-scan-live`\n- `allow-pending-result`\n- `allow-ack-result`\n- `allow-import-photos`\n- `allow-share`\n- `allow-thumb`\n- `allow-models`\n- `allow-set-model`\n- `allow-import-models`",
           "type": "string",
           "const": "boxscan:default",
-          "markdownDescription": "박스 라벨 찍기, 사진 파일에서 읽기, 결과·번호와 사진 보내기\n#### This default permission set includes:\n\n- `allow-scan-photo`\n- `allow-scan-live`\n- `allow-pending-result`\n- `allow-ack-result`\n- `allow-import-photos`\n- `allow-share`\n- `allow-thumb`"
+          "markdownDescription": "박스 라벨 찍기, 사진 파일에서 읽기, 결과·번호와 사진 보내기, 모델 이름표 읽기·고치기·넣기\n#### This default permission set includes:\n\n- `allow-scan-photo`\n- `allow-scan-live`\n- `allow-pending-result`\n- `allow-ack-result`\n- `allow-import-photos`\n- `allow-share`\n- `allow-thumb`\n- `allow-models`\n- `allow-set-model`\n- `allow-import-models`"
         },
         {
           "description": "Enables the ack_result command without any pre-configured scope.",
@@ -189,10 +189,22 @@
           "markdownDescription": "Enables the ack_result command without any pre-configured scope."
         },
         {
+          "description": "Enables the import_models command without any pre-configured scope.",
+          "type": "string",
+          "const": "boxscan:allow-import-models",
+          "markdownDescription": "Enables the import_models command without any pre-configured scope."
+        },
+        {
           "description": "Enables the import_photos command without any pre-configured scope.",
           "type": "string",
           "const": "boxscan:allow-import-photos",
           "markdownDescription": "Enables the import_photos command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the models command without any pre-configured scope.",
+          "type": "string",
+          "const": "boxscan:allow-models",
+          "markdownDescription": "Enables the models command without any pre-configured scope."
         },
         {
           "description": "Enables the pending_result command without any pre-configured scope.",
@@ -219,6 +231,12 @@
           "markdownDescription": "Enables the scan_photo command without any pre-configured scope."
         },
         {
+          "description": "Enables the set_model command without any pre-configured scope.",
+          "type": "string",
+          "const": "boxscan:allow-set-model",
+          "markdownDescription": "Enables the set_model command without any pre-configured scope."
+        },
+        {
           "description": "Enables the share command without any pre-configured scope.",
           "type": "string",
           "const": "boxscan:allow-share",
@@ -237,10 +255,22 @@
           "markdownDescription": "Denies the ack_result command without any pre-configured scope."
         },
         {
+          "description": "Denies the import_models command without any pre-configured scope.",
+          "type": "string",
+          "const": "boxscan:deny-import-models",
+          "markdownDescription": "Denies the import_models command without any pre-configured scope."
+        },
+        {
           "description": "Denies the import_photos command without any pre-configured scope.",
           "type": "string",
           "const": "boxscan:deny-import-photos",
           "markdownDescription": "Denies the import_photos command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the models command without any pre-configured scope.",
+          "type": "string",
+          "const": "boxscan:deny-models",
+          "markdownDescription": "Denies the models command without any pre-configured scope."
         },
         {
           "description": "Denies the pending_result command without any pre-configured scope.",
@@ -265,6 +295,12 @@
           "type": "string",
           "const": "boxscan:deny-scan-photo",
           "markdownDescription": "Denies the scan_photo command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the set_model command without any pre-configured scope.",
+          "type": "string",
+          "const": "boxscan:deny-set-model",
+          "markdownDescription": "Denies the set_model command without any pre-configured scope."
         },
         {
           "description": "Denies the share command without any pre-configured scope.",
