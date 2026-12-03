@@ -79,6 +79,38 @@ class PhotoImportActivityTest {
         return PhotoResult(bounds.outWidth, bounds.outHeight, reads, 12, listOf(reads.size, 0), listOf("그대로"), 0f)
     }
 
+    /** 옆 박스와 붙여 쌓은 아이폰 두 대(모델 시험의 헷갈리는 사진). 번호 KL7MN8BV9C, JH6GF5DS4A. */
+    private val stackUpper = labelBar("SKL7MN8BV9C", "CODE_128", 500f, 600f)
+    private val stackLower = labelBar("SJH6GF5DS4A", "CODE_128", 500f, 750f)
+
+    /**
+     * 가짜 엔진(모델 시험): 사진 가로 폭마다 다른 라벨을 읽어요.
+     * 1200 = 아이폰 QW3RT5YU8P 라벨 전체, 1000 = 갤럭시 1112223(A17) 라벨 전체, 900 = 아이폰 QW3RT5YU8P 번호 바코드만,
+     * 800 = 아이폰 ZX9CV2BN4M 번호 바코드만, 700 = 쌓인 아이폰 두 대(위 박스의 상품 바코드가 두 번호의 칸에 다 걸려요).
+     */
+    private fun modelDecoder(file: File): PhotoResult {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(file.absolutePath, bounds)
+        val reads = when (bounds.outWidth) {
+            1200 -> iphoneLabel()
+            1000 -> galaxyLabel()
+            900 -> listOf(iphoneLabel()[0])
+            800 -> listOf(iphoneLabel(FakeLabel.IPHONE_B)[0])
+            700 -> listOf(stackUpper, stackLower, labelPlaced(FakeLabel.UPC_A, "UPC_A", stackUpper, 1.89f, -0.21f, 0.91f))
+            else -> emptyList()
+        }
+        return PhotoResult(bounds.outWidth, bounds.outHeight, reads, 12, listOf(reads.size, 0), listOf("그대로"), 0f)
+    }
+
+    private fun bookOf(vararg lines: String) =
+        File(app.filesDir, "models.txt").writeText(ModelBook.HEADER + "\n" + lines.joinToString("") { "$it\n" })
+
+    private fun shownText(view: View, text: String): TextView? {
+        if (view is TextView && view.text.toString() == text) return view
+        if (view is ViewGroup) for (i in 0 until view.childCount) shownText(view.getChildAt(i), text)?.let { return it }
+        return null
+    }
+
     private fun launch(uris: List<Uri>, fromApp: Boolean): PhotoImportActivity {
         val intent = Intent(app, PhotoImportActivity::class.java).apply {
             type = "image/*"
@@ -174,6 +206,71 @@ class PhotoImportActivityTest {
         assertEquals(1, json.getJSONArray("photos").length())
         assertTrue(json.getJSONArray("photos").getJSONObject(0).getBoolean("failed"))
         assertEquals(0, json.getJSONArray("phones").length())
+    }
+
+    @Test fun photo_rows_show_model_names() {
+        bookOf("0195951419190 | 아이폰 18 Pro | 실버 | 256GB")
+        PhotoImportActivity.decoder = ::modelDecoder
+        val photos = listOf(shared("a.jpg", photo(1200, 900)), shared("b.jpg", photo(1000, 900)), shared("c.jpg", photo(800, 600)), shared("d.jpg", photo(700, 600)))
+        val activity = launch(photos, fromApp = true)
+        settle(activity, 4)
+        val root = activity.findViewById<View>(android.R.id.content)
+        val name = shownText(root, "아이폰 18 Pro 실버 256GB")
+        assertNotNull("${texts(root)}", name)
+        assertTrue("이름은 진한 글씨", name!!.typeface?.isBold == true)
+        val ask = shownText(root, "처음 보는 모델 · 결과 화면에서 이름을 붙여 주세요") // 갤럭시 A17: 이름표에 없어요
+        assertNotNull("${texts(root)}", ask)
+        assertFalse(ask!!.typeface?.isBold == true)
+        assertNotNull("${texts(root)}", shownText(root, "모델 모름(상품 바코드가 안 보여요)"))
+        assertEquals("${texts(root)}", 2, texts(root).count { it == "모델을 정하지 못했어요(옆 박스 바코드와 헷갈려요)" })
+    }
+
+    @Test fun import_result_phones_carry_keys() {
+        PhotoImportActivity.decoder = ::modelDecoder
+        val photos = listOf(shared("a.jpg", photo(1200, 900)), shared("b.jpg", photo(1000, 900)), shared("c.jpg", photo(800, 600)), shared("d.jpg", photo(700, 600)))
+        val activity = launch(photos, fromApp = true)
+        settle(activity, 4)
+        button(activity.findViewById(android.R.id.content), "완료")!!.performClick()
+        val phones = JSONObject(ScanJson.readResult(shadowOf(activity).resultIntent)!!.first).getJSONArray("phones")
+        val byNumber = (0 until phones.length()).map { phones.getJSONObject(it) }.associateBy { it.getString("number") }
+        val iphone = byNumber.getValue("QW3RT5YU8P")
+        assertTrue(iphone.isNull("code"))
+        assertEquals("0195951419190", iphone.getString("gtin"))
+        assertFalse(iphone.getBoolean("doubt"))
+        val galaxy = byNumber.getValue("1112223")
+        assertEquals("SMA175AA", galaxy.getString("code"))
+        assertEquals(FakeLabel.EAN_A, galaxy.getString("gtin"))
+        assertFalse(galaxy.getBoolean("doubt"))
+        val bare = byNumber.getValue("ZX9CV2BN4M")
+        assertTrue(bare.isNull("code"))
+        assertTrue(bare.isNull("gtin"))
+        assertFalse(bare.getBoolean("doubt"))
+        for (number in listOf("KL7MN8BV9C", "JH6GF5DS4A")) {
+            assertTrue(byNumber.getValue(number).isNull("gtin"))
+            assertTrue(byNumber.getValue(number).getBoolean("doubt"))
+        }
+    }
+
+    // 이미 목록에 있는 박스를 다시 찍은 사진(새 번호 없음)이어도, 앞 사진 줄의 모델이 채워져요.
+    @Test fun a_later_photo_fills_in_an_earlier_row() {
+        bookOf("0195951419190 | 아이폰 18 Pro | 실버 | 256GB")
+        PhotoImportActivity.decoder = ::modelDecoder
+        val activity = launch(listOf(shared("far.jpg", photo(900, 600)), shared("near.jpg", photo(1200, 900))), fromApp = true)
+        settle(activity, 2)
+        val root = activity.findViewById<View>(android.R.id.content)
+        assertTrue("${texts(root)}", texts(root).contains("사진 2 · 새 번호는 없어요 (이미 목록에 있는 1대)"))
+        assertNotNull("${texts(root)}", shownText(root, "아이폰 18 Pro 실버 256GB"))
+        assertFalse("${texts(root)}", texts(root).contains("모델 모름(상품 바코드가 안 보여요)"))
+    }
+
+    // 카톡 [공유]로 열리면 결과 화면이 없어서 "결과 화면에서 이름을 붙여 주세요"라고 하지 않아요.
+    @Test fun shared_photo_does_not_point_to_the_result_screen() {
+        PhotoImportActivity.decoder = ::modelDecoder
+        val activity = launch(listOf(shared("b.jpg", photo(1000, 900))), fromApp = false)
+        settle(activity, 1)
+        val root = activity.findViewById<View>(android.R.id.content)
+        assertNotNull("${texts(root)}", shownText(root, "처음 보는 모델"))
+        assertFalse("${texts(root)}", texts(root).contains("처음 보는 모델 · 결과 화면에서 이름을 붙여 주세요"))
     }
 
     // 다른 앱(카톡)의 [공유]로 열렸으면 결과를 돌려주지 않고 그냥 닫혀요.

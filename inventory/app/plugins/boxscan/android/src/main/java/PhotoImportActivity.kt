@@ -68,6 +68,15 @@ class PhotoImportActivity : AppCompatActivity() {
     private var seq = 0
     private var finished = false
 
+    /** 모델 열쇠 표 모으기: 사진은 크고 또렷해서 한 장에 두 표(화면 스레드). */
+    private val modelKeys = KeyTracker()
+
+    /** 모델 이름표(읽기만 해요: 이름은 결과 화면에서 붙여요). 처음 쓸 때 한 번 읽어요. */
+    private val modelBook by lazy { ModelBook.load(File(filesDir, "models.txt"), repair = false) }
+
+    /** 목록에 보인 폰마다 모델 줄. 뒤 사진으로 열쇠가 바뀌면(같은 박스를 다시 찍음) 다시 써요. */
+    private val modelLines = mutableListOf<Pair<Phone, TextView>>()
+
     /** 앱 첫 화면이 열었는지(그때만 결과를 돌려줘요). 다른 앱의 [공유]로 열렸으면 결과를 받을 곳이 없어요. */
     @Volatile private var returnsResult = false
 
@@ -243,6 +252,7 @@ class PhotoImportActivity : AppCompatActivity() {
             )
             PhotoOutcome(emptyList(), 0, 0, failed = true)
         } else {
+            modelKeys.see(loaded.result.reads, PHOTO_WEIGHT)
             val added = mutableListOf<Phone>()
             var already = 0
             val seen = HashSet<String>() // 갤럭시 라벨은 같은 번호가 두 줄이라, 사진 한 장 안에서는 한 번만 세요
@@ -293,6 +303,7 @@ class PhotoImportActivity : AppCompatActivity() {
                 addView(label(photoLine(index, outcome), 14f, if (outcome.unread) WARN else MUTED))
                 for (p in outcome.added) {
                     addView(label("${p.brand} ${p.number}", 19f, INK, bold = true))
+                    addView(label("", 14f, MUTED).also { modelLines += p to it })
                     p.raw?.let { addView(label("${it}에서 읽었어요", 12f, MUTED)) }
                 }
             },
@@ -303,6 +314,21 @@ class PhotoImportActivity : AppCompatActivity() {
     private fun render() {
         summary.text = importSummary(outcomes, waiting)
         copy.isEnabled = phones.size > 0
+        for ((p, view) in modelLines) showModel(view, p)
+    }
+
+    /**
+     * 폰 한 대의 모델 줄: 이름이 있으면 진한 글씨, 없으면 상태 안내.
+     * 카톡 [공유]로 열렸으면 결과 화면이 없어서, 처음 보는 모델은 "결과 화면에서 이름을 붙여 주세요" 없이 짧게 알려요.
+     */
+    private fun showModel(view: TextView, p: Phone) {
+        val keys = modelKeys.keysFor(p)
+        val photo = modelBook.line(keys, LineStyle.PHOTO)
+        val line = if (photo.state == ModelState.NEW && !returnsResult) modelBook.line(keys, LineStyle.SHORT) else photo
+        val named = line.state == ModelState.NAMED
+        view.text = line.text
+        view.setTypeface(null, if (named) Typeface.BOLD else Typeface.NORMAL)
+        view.setTextColor(if (named) INK else MUTED)
     }
 
     private fun copyNumbers() {
@@ -316,10 +342,13 @@ class PhotoImportActivity : AppCompatActivity() {
         finished = true
         val list = JSONArray().apply {
             phones.items.forEach { p ->
+                val keys = modelKeys.keysFor(p)
                 put(
                     JSONObject().put("brand", p.brand).put("number", p.number).put("source", p.source)
                         .put("original", p.original ?: JSONObject.NULL).put("raw", p.raw ?: JSONObject.NULL)
-                        .put("photo", evidence.pathOf(p.number) ?: JSONObject.NULL),
+                        .put("photo", evidence.pathOf(p.number) ?: JSONObject.NULL)
+                        .put("code", keys?.code ?: JSONObject.NULL).put("gtin", keys?.gtin ?: JSONObject.NULL)
+                        .put("doubt", keys?.doubt ?: false),
                 )
             }
         }
