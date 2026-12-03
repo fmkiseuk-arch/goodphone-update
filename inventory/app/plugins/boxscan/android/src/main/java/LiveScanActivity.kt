@@ -878,10 +878,7 @@ class LiveScanActivity : AppCompatActivity() {
         LabelNames.resolve(items, labelSet(items, keys), keys)
 
     /** 화면 스레드: 이번 목록의 라벨 이름 모음. 표와 어긋난 읽기가 있고 아직 안 정해진 박스에는 같은 열쇠의 이름을 옮기지 않아요. */
-    private fun labelSet(items: List<Phone>, keys: Map<String, Keys?>, own: Map<String, LabelText?> = items.associate { it.number to labels.labelFor(it) }): LabelSet {
-        val doubtful = items.filter { own[it.number] == null && labels.doubts(labelNumber(it)) > 0 }.map { it.number }.toSet()
-        return LabelNames.collect(items, own, keys, learnedBook, doubtful)
-    }
+    private fun labelSet(items: List<Phone>, keys: Map<String, Keys?>): LabelSet = LabelNames.collect(items, labels, keys, learnedBook, ::labelNumber)
 
     /**
      * 작업 스레드: 이 영상에서 라벨 사진을 잘라 저장 스레드로 넘겨요(영상을 닫기 전에 불러야 해요).
@@ -1544,9 +1541,7 @@ class LiveScanActivity : AppCompatActivity() {
      */
     private fun learnLabels(s: ListSnapshot) {
         try {
-            val lessons = LabelNames.lessons(s.phones, s.set, s.keys, modelBook)
-            if (lessons.put.isEmpty() && lessons.drop.isEmpty() && lessons.single.isEmpty()) return
-            ModelBook.load(File(filesDir, ModelBook.LEARNED_FILE), repair = true).learn(lessons)
+            ModelBook.learnInto(filesDir, LabelNames.lessons(s.phones, s.set, s.keys, modelBook))
         } catch (e: Throwable) {
             // 배운 이름표를 못 적어도(저장 공간 부족) 이번 결과에는 이름이 다 들어가요
         }
@@ -1610,11 +1605,8 @@ class LiveScanActivity : AppCompatActivity() {
                         .put("code", s.keys[p.number]?.code ?: JSONObject.NULL)
                         .put("gtin", s.keys[p.number]?.gtin ?: JSONObject.NULL)
                         .put("doubt", s.keys[p.number]?.doubt ?: false)
-                        // 0.0.14(설계 점검 1.2): 자기 라벨에서 정해진 이름만, 같은 열쇠의 이름을 옮기지 않을 박스인지,
-                        // 모델 코드가 색 하나를 정하는지(결과 화면이 코드 이름에 색 칸을 보일지). 같은 열쇠의 이름은 맨 위 label_keys에.
-                        .put("label", s.set.own[p.number].json())
-                        .put("label_doubt", p.number in s.set.doubted)
-                        .put("code_one_colour", s.keys[p.number]?.code?.let { LabelTables.codeColourSure(it) } ?: false),
+                        // 0.0.14: 자기 라벨·label_doubt·code_one_colour(같은 열쇠의 이름은 맨 위 label_keys에)
+                        .putLabel(s.set, p.number, s.keys[p.number]),
                 )
             }
         }
@@ -1626,7 +1618,7 @@ class LiveScanActivity : AppCompatActivity() {
             .put("phones", list)
             .put("photos", JSONArray(s.photos))
             // 0.0.14: 열쇠(상품 바코드·모델 코드) → 옮길 이름과 그 이름을 낸 박스 번호들, 번호 → 라벨 글씨 보고서(너무 크면 slim이 빼요), 글씨 읽기 상태
-            .put("label_keys", JSONObject().apply { s.set.byKey.forEach { (key, name) -> put(key, name.json()) } })
+            .put("label_keys", s.set.keysJson())
             .put("labels", JSONObject().apply { s.labelReports.forEach { (number, report) -> put(number, report) } })
             .put("text", s.text)
     }

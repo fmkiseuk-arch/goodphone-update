@@ -241,6 +241,19 @@ class ModelBook private constructor(
         }
 
         /**
+         * [완료](찍는 화면·사진에서 읽기, 0.0.14): 이번 목록에서 배운 것([LabelNames.lessons])을 [dir]의 배운 이름표([LEARNED_FILE])에 적어요([learn]).
+         * 배울 것이 없으면 파일을 열지 않아요. 못 적어도(저장 공간 부족) 그대로 가요: 이번 결과에는 이름이 다 들어가요.
+         */
+        fun learnInto(dir: File, lessons: Lessons) {
+            if (lessons.put.isEmpty() && lessons.drop.isEmpty() && lessons.single.isEmpty()) return
+            try {
+                load(File(dir, LEARNED_FILE), repair = true).learn(lessons)
+            } catch (e: Throwable) {
+                // 배운 이름표를 못 적어도 결과는 그대로 돌려줘요
+            }
+        }
+
+        /**
          * 파일에서 이름표를 읽어요. 파일이 없으면 빈 이름표. 못 읽는 줄이 있으면 읽을 수 있는 줄만 쓰고([bad]),
          * [repair]면 원본을 `models.txt.bad`로 옆에 두고 파일을 다시 써요(찍는 화면은 읽기만 해서 false).
          * 원본을 옆에 두지 못하면 고치기를 막아요(못 읽는 줄을 백업 없이 지우지 않게).

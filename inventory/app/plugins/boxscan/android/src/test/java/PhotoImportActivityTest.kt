@@ -22,6 +22,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.Robolectric
@@ -45,8 +46,14 @@ class PhotoImportActivityTest {
     private val app: Context get() = RuntimeEnvironment.getApplication()
     private val serial = "SQW3RT5YU8P"
 
+    /** 글씨 읽기(0.0.14)는 못 쓰는 것으로: 이 시험들은 0.0.13 그대로예요(진짜 ML Kit은 폰에서만 만들어요). */
+    @Before fun noText() {
+        PhotoImportActivity.textReaderFactory = { FakeTextReader(TextState.UNAVAILABLE) }
+    }
+
     @After fun restore() {
         PhotoImportActivity.decoder = { PhotoDecoder.decode(it) }
+        PhotoImportActivity.textReaderFactory = { MlKitTextReader(it) }
     }
 
     /** 흰 바탕에 검은 막대 하나가 있는 사진(JPEG 바이트). */

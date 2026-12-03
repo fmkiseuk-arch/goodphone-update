@@ -23,6 +23,18 @@ fun KeyName.json(): JSONObject = JSONObject()
     .put("label_key", labelKey ?: JSONObject.NULL).put("sources", JSONArray(sources))
 
 /**
+ * 결과 JSON 폰 한 대에 0.0.14 칸(설계 점검 1.2)을 더해요(찍는 화면·사진에서 읽기가 같이 써요): 자기 라벨에서 정해진 이름(`label`),
+ * 같은 열쇠의 이름을 옮기지 않을 박스인지(`label_doubt`), 모델 코드가 색 하나를 정하는지(`code_one_colour`, 결과 화면이 코드 이름에 색 칸을 보일지).
+ */
+fun JSONObject.putLabel(set: LabelSet, number: String, keys: Keys?): JSONObject = this
+    .put("label", set.own[number].json())
+    .put("label_doubt", number in set.doubted)
+    .put("code_one_colour", keys?.code?.let { LabelTables.codeColourSure(it) } ?: false)
+
+/** 결과 JSON 맨 위 `label_keys`: 열쇠(상품 바코드·모델 코드) → 옮길 이름과 그 이름을 낸 박스 번호들. */
+fun LabelSet.keysJson(): JSONObject = JSONObject().apply { byKey.forEach { (key, name) -> put(key, name.json()) } }
+
+/**
  * 배운 이름표에 적을 것(설계 점검 1.3, 바꾸지 않고 지워요): [put] = 이번 목록에서 번호가 다른 두 박스 넘게 같은 이름(없던 열쇠면 적고 적힌 것과 다르면 지워요),
  * [drop] = 서로 다른 이름이 나온 열쇠(지워요), [single] = 한 박스뿐인 열쇠(적힌 이름과 다를 때 지우기만 해요).
  */
@@ -71,6 +83,17 @@ object LabelNames {
 
     /** 모델 코드로 옮길 이름: 그 코드가 색 하나를 정하지 않으면 색을 빼요. */
     private fun codeName(code: String, n: ModelName): ModelName = if (LabelTables.codeColourSure(code)) n else n.copy(colour = "")
+
+    /**
+     * 라벨 글씨 표([labels])에서 바로 모아요(찍는 화면·사진에서 읽기가 같이 써요): 폰마다 자기 라벨([LabelTracker.labelFor])을 꺼내고,
+     * 자기 라벨이 안 정해졌는데 표와 어긋난 읽기가 있는 박스는 같은 열쇠의 이름을 옮기지 않을 박스로 넘겨요(설계 점검 2.12).
+     * [number] = 그 폰의 라벨을 읽은 번호(고친 아이폰 번호는 읽힌 번호).
+     */
+    fun collect(phones: List<Phone>, labels: LabelTracker, keys: Map<String, Keys?>, learned: ModelBook?, number: (Phone) -> String = { it.number }): LabelSet {
+        val own = phones.associate { it.number to labels.labelFor(it) }
+        val doubtful = phones.filter { own[it.number] == null && labels.doubts(number(it)) > 0 }.map { it.number }.toSet()
+        return collect(phones, own, keys, learned, doubtful)
+    }
 
     /**
      * 이번 목록의 라벨 이름 모으기(스펙 7, 설계 점검 2.8·2.9·2.12). [own] = 번호 → 자기 라벨에서 정해진 것(`LabelTracker.labelFor`),

@@ -28,7 +28,11 @@ import androidx.appcompat.app.AppCompatActivity
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.security.MessageDigest
 import java.util.concurrent.Executors
+import java.util.concurrent.RejectedExecutionException
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * 사진 파일에서 읽기: 카톡으로 받은 라벨 사진을 [공유]로 보내거나 사진첩에서 골라서, 카메라 없이 사진 파일을 바로 읽어요.
@@ -36,7 +40,9 @@ import java.util.concurrent.Executors
  * - 들어오는 길: ① 다른 앱의 공유(ACTION_SEND / ACTION_SEND_MULTIPLE, image) ② 앱 첫 화면의 [사진에서 읽기](사진 고르기를 바로 열어요)
  * - 사진마다 몇 대를 찾았는지, 못 찾았으면 왜인지 한 줄씩 보여 줘요. 번호 목록은 복사할 수 있어요.
  * - 번호를 읽은 사진은 읽힌 박스를 칠한 사본을 남겨요(결과 화면에서 번호와 사진을 같이 보내려고).
- * - [완료]·뒤로 가기: 앱에서 열었으면 결과(JSON)를 돌려줘요. 공유로 열렸으면 그냥 닫혀요.
+ * - 라벨 글씨(0.0.14): 번호를 읽은 사진마다 그 번호들의 라벨 글씨를 읽어([PhotoText]) 모델·색상·용량을 찾아요. 찍는 화면과 같은 표 모으기·이름 찾는 순서예요.
+ *   사진 한 장에 한 번이라 갤럭시 아는 색일 때만 바로 정해져요. 같은 사진(내용이 같은 파일)은 글씨를 한 번만 읽어요.
+ * - [완료]·뒤로 가기: 읽는 중인 라벨 글씨를 마저 읽고, 배운 이름표에 적고, 앱에서 열었으면 결과(JSON)를 돌려줘요. 공유로 열렸으면 그냥 닫혀요.
  */
 class PhotoImportActivity : AppCompatActivity() {
     companion object {
@@ -52,13 +58,27 @@ class PhotoImportActivity : AppCompatActivity() {
         /** 사진 한 장을 읽는 일. 시험에서는 바코드 엔진(폰에서만 돌아요) 대신 가짜를 끼워요. */
         @JvmStatic
         internal var decoder: (File) -> PhotoResult = { PhotoDecoder.decode(it) }
+
+        /** 라벨 글씨 읽기 엔진(0.0.14). 시험에서는 ML Kit(폰에서만 돌아요) 대신 가짜를 끼워요. */
+        @JvmStatic
+        internal var textReaderFactory: (Context) -> TextReader = { MlKitTextReader(it) }
+
+        /** [완료]를 누른 뒤 라벨 글씨를 마저 읽는 시간의 한도. 넘으면 읽은 데까지로 끝내요. */
+        const val FINISH_WAIT_MS = 30_000L
+
+        /** [완료]를 눌렀는데 라벨 글씨를 읽는 중일 때 맨 위 줄. */
+        internal const val TEXT_FINISHING = "라벨 글씨를 마저 읽고 있어요 · 바로 끝내려면 [완료]를 한 번 더 눌러 주세요"
     }
 
-    /** 사진 한 장을 읽은 것(작업 스레드에서 만들어 화면 스레드로 넘겨요). [marked] = 읽힌 박스를 칠한 사본(번호를 읽었을 때만). */
-    private class Loaded(val file: File, val result: PhotoResult, val thumb: Bitmap?, val marked: String?)
+    /**
+     * 사진 한 장을 읽은 것(작업 스레드에서 만들어 화면 스레드로 넘겨요). [marked] = 읽힌 박스를 칠한 사본(번호를 읽었을 때만),
+     * [hash] = 파일 내용의 해시(같은 사진을 또 넣으면 라벨 글씨는 다시 안 읽어요).
+     */
+    private class Loaded(val file: File, val result: PhotoResult, val thumb: Bitmap?, val marked: String?, val hash: String?)
 
     private val worker = Executors.newSingleThreadExecutor()
     private val viewer = Executors.newSingleThreadExecutor() // 사진 크게 보기용(읽는 중에도 바로 뜨게)
+    private val texter = Executors.newSingleThreadExecutor() // 라벨 글씨 읽기(0.0.14): 사진 한 장씩, 바코드 읽기와 따로(목록 줄이 먼저 떠요)
     private val phones = PhoneList()
     private val evidence = EvidenceBook() // 번호 → 그 번호가 읽힌 사진(읽힌 박스를 칠한 사본)
     private val outcomes = mutableListOf<PhotoOutcome>()
@@ -66,13 +86,32 @@ class PhotoImportActivity : AppCompatActivity() {
     private val started = SystemClock.elapsedRealtime()
     private var waiting = 0
     private var seq = 0
-    private var finished = false
+    @Volatile private var finished = false
+    private var delivered = false
 
     /** 모델 열쇠 표 모으기: 사진은 크고 또렷해서 한 장에 두 표(화면 스레드). */
     private val modelKeys = KeyTracker()
 
     /** 모델 이름표(읽기만 해요: 이름은 결과 화면에서 붙여요). 처음 쓸 때 한 번 읽어요. */
     private val modelBook by lazy { ModelBook.load(File(filesDir, "models.txt"), repair = false) }
+
+    /** 라벨 글씨 읽기 엔진(0.0.14). 못 만들었으면 null: 0.0.13처럼 열쇠·이름표로만 이름을 찾아요. */
+    private var textReader: TextReader? = null
+
+    /** 라벨 글씨 표(번호마다 읽은 값과 표). 글씨 스레드가 적고 화면 스레드가 읽어요(안에서 잠가요). */
+    private val labels = LabelTracker()
+
+    /** 글씨를 읽은 사진의 내용 해시(글씨 스레드만 써요). */
+    private val textSeen = HashSet<String>()
+
+    /** 줄 서 있거나 읽는 중인 글씨 읽기 수([완료]가 기다릴지). */
+    private val textPending = AtomicInteger()
+
+    /** 글씨 엔진에 넘긴 번호 수(보고서 `text.photo_reads`). */
+    private val photoTextReads = AtomicInteger()
+
+    /** 라벨에서 배운 이름표(읽기만 해요: 라벨을 못 읽은 박스에 같은 열쇠의 이름). 처음 쓸 때 한 번 읽어요. */
+    private val learnedBook by lazy { ModelBook.load(File(filesDir, ModelBook.LEARNED_FILE), repair = false) }
 
     /** 목록에 보인 폰마다 모델 줄. 뒤 사진으로 열쇠가 바뀌면(같은 박스를 다시 찍음) 다시 써요. */
     private val modelLines = mutableListOf<Pair<Phone, TextView>>()
@@ -142,6 +181,14 @@ class PhotoImportActivity : AppCompatActivity() {
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() = finishWithResult()
         })
+        // 라벨 글씨 읽기(0.0.14): 부품이 없으면 지금 내려받기를 부탁해요. 엔진을 못 만들어도 번호는 0.0.13처럼 읽어요.
+        try {
+            val reader = textReaderFactory(this)
+            textReader = reader
+            reader.prepare()
+        } catch (e: Throwable) {
+            // 글씨 읽기를 못 써도 번호와 열쇠·이름표는 그대로예요
+        }
         render()
         worker.execute { ScanJson.pruneScans(this) }
         if (savedInstanceState == null) {
@@ -175,6 +222,7 @@ class PhotoImportActivity : AppCompatActivity() {
             val index = ++seq
             worker.execute {
                 val loaded = try { load(uri, index) } catch (e: Throwable) { null }
+                loaded?.let { readText(it) }
                 runOnUiThread { onLoaded(index, loaded) }
             }
         }
@@ -185,6 +233,7 @@ class PhotoImportActivity : AppCompatActivity() {
     private fun load(uri: Uri, index: Int): Loaded? {
         val file = File(ScanJson.scansDir(this), "import-${System.currentTimeMillis()}-$index.img")
         val input = contentResolver.openInputStream(uri) ?: return null
+        val digest = MessageDigest.getInstance("SHA-256")
         input.use { src ->
             file.outputStream().use { dst ->
                 val buf = ByteArray(64 * 1024)
@@ -199,6 +248,7 @@ class PhotoImportActivity : AppCompatActivity() {
                         return null
                     }
                     dst.write(buf, 0, n)
+                    digest.update(buf, 0, n)
                 }
             }
         }
@@ -215,7 +265,39 @@ class PhotoImportActivity : AppCompatActivity() {
         } else {
             null
         }
-        return Loaded(saved, result, PhotoDecoder.preview(saved, THUMB_PX), marked?.absolutePath)
+        val hash = digest.digest().joinToString("") { "%02x".format(it) }
+        return Loaded(saved, result, PhotoDecoder.preview(saved, THUMB_PX), marked?.absolutePath, hash)
+    }
+
+    /**
+     * 작업 스레드: 사진 한 장의 라벨 글씨 읽기를 글씨 스레드에 맡겨요(0.0.14). 번호를 읽은 사진만, 엔진이 준비됐을 때만 읽어요
+     * (받는 중이면 내려받기만 다시 부탁하고, 그 사진은 0.0.13처럼 열쇠·이름표로만). 같은 사진(내용 해시)은 한 번만 읽어요:
+     * 같은 그림을 두 번 읽은 것을 '두 번 같게'로 세면 아이폰이 사진 한 장으로 정해져요.
+     */
+    private fun readText(loaded: Loaded) {
+        val reader = textReader ?: return
+        if (finished || !hasPhoneNumber(loaded.result.reads)) return
+        if (reader.state != TextState.READY) {
+            reader.prepare()
+            return
+        }
+        textPending.incrementAndGet()
+        try {
+            texter.execute {
+                try {
+                    if (loaded.hash == null || textSeen.add(loaded.hash)) {
+                        photoTextReads.addAndGet(PhotoText.read(loaded.file, loaded.result, reader, labels))
+                    }
+                } catch (e: Throwable) {
+                    // 글씨를 못 읽어도 사진의 번호는 그대로예요
+                } finally {
+                    textPending.decrementAndGet()
+                    runOnUiThread { if (!finished) render() }
+                }
+            }
+        } catch (e: RejectedExecutionException) {
+            textPending.decrementAndGet() // [완료]를 눌러 더는 안 받아요
+        }
     }
 
     /**
@@ -314,16 +396,20 @@ class PhotoImportActivity : AppCompatActivity() {
     private fun render() {
         summary.text = importSummary(outcomes, waiting)
         copy.isEnabled = phones.size > 0
-        for ((p, view) in modelLines) showModel(view, p)
+        if (modelLines.isEmpty()) return
+        // 이름 찾는 순서(0.0.14, 찍는 화면과 같아요): 자기 라벨 → 이름표의 상품 바코드 → 같은 상품 바코드 박스 → 이름표의 모델 코드 → 같은 모델 코드 박스
+        val items = phones.items.toList()
+        val keys = items.associate { it.number to modelKeys.keysFor(it) }
+        val names = LabelNames.resolve(items, LabelNames.collect(items, labels, keys, learnedBook), keys)
+        for ((p, view) in modelLines) showModel(view, names[p.number], keys[p.number])
     }
 
     /**
-     * 폰 한 대의 모델 줄: 이름이 있으면 진한 글씨, 없으면 상태 안내.
+     * 폰 한 대의 모델 줄: 이름이 있으면 진한 글씨, 없으면 상태 안내. 어디서 온 이름인지는 안 붙여요(찍는 화면 [목록]의 줄처럼. 결과 화면에서 보여요).
      * 카톡 [공유]로 열렸으면 결과 화면이 없어서, 처음 보는 모델은 "결과 화면에서 이름을 붙여 주세요" 없이 짧게 알려요.
      */
-    private fun showModel(view: TextView, p: Phone) {
-        val keys = modelKeys.keysFor(p)
-        val photo = modelBook.line(keys, LineStyle.PHOTO)
+    private fun showModel(view: TextView, label: LabelName?, keys: Keys?) {
+        val photo = LabelNames.line(label, keys, modelBook, LineStyle.PHOTO).first
         val line = if (photo.state == ModelState.NEW && !returnsResult) modelBook.line(keys, LineStyle.SHORT) else photo
         val named = line.state == ModelState.NAMED
         view.text = line.text
@@ -337,29 +423,72 @@ class PhotoImportActivity : AppCompatActivity() {
         Toast.makeText(this, "${phones.size}대 번호를 복사했어요", Toast.LENGTH_SHORT).show()
     }
 
+    /**
+     * [완료]·뒤로 가기. 읽는 중이거나 줄 서 있는 라벨 글씨가 있으면 마저 읽고 끝내요(설계 점검 1.7: 끊지 않고 [FINISH_WAIT_MS]까지 기다려요.
+     * 끊으면 그 박스는 모델 모름이 돼요). 기다리는 동안 한 번 더 누르면 읽은 데까지로 바로 끝내요.
+     */
     private fun finishWithResult() {
-        if (finished) return
-        finished = true
-        val list = JSONArray().apply {
-            phones.items.forEach { p ->
-                val keys = modelKeys.keysFor(p)
-                put(
-                    JSONObject().put("brand", p.brand).put("number", p.number).put("source", p.source)
-                        .put("original", p.original ?: JSONObject.NULL).put("raw", p.raw ?: JSONObject.NULL)
-                        .put("photo", evidence.pathOf(p.number) ?: JSONObject.NULL)
-                        .put("code", keys?.code ?: JSONObject.NULL).put("gtin", keys?.gtin ?: JSONObject.NULL)
-                        .put("doubt", keys?.doubt ?: false),
-                )
-            }
+        if (delivered) return
+        if (finished) {
+            deliver() // 글씨를 기다리는 중에 한 번 더 눌렀어요
+            return
         }
-        val result = JSONObject()
-            .put("duration_ms", SystemClock.elapsedRealtime() - started)
-            .put("scans_dir", ScanJson.scansDir(this).absolutePath)
-            .put("device", ScanJson.device())
-            .put("photos", photoJson)
-            .put("phones", list)
+        finished = true
+        texter.shutdown() // 줄 선 글씨 읽기는 마저 해요(shutdownNow로 끊지 않아요). 새로 읽힌 사진의 글씨는 더 안 받아요
+        if (textPending.get() == 0) {
+            deliver()
+            return
+        }
+        summary.text = TEXT_FINISHING
+        Thread {
+            try {
+                texter.awaitTermination(FINISH_WAIT_MS, TimeUnit.MILLISECONDS)
+            } catch (e: InterruptedException) {
+                // 기다리다 말아도 읽은 데까지로 끝내요
+            }
+            runOnUiThread { deliver() }
+        }.start()
+    }
+
+    /** 화면 스레드: 배운 이름표에 적고, 앱에서 열었으면 결과(JSON)를 돌려주고 닫아요. 한 번만 해요. */
+    private fun deliver() {
+        if (delivered || isDestroyed) return
+        delivered = true
+        val items = phones.items.toList()
+        val keys = items.associate { it.number to modelKeys.keysFor(it) }
+        val set = LabelNames.collect(items, labels, keys, learnedBook)
+        // 0.0.14: 정해진 라벨 이름을 배운 이름표에(찍는 화면과 같은 규칙). 공유로 열렸어도 이 폰의 다음 목록에 써요.
+        try {
+            ModelBook.learnInto(filesDir, LabelNames.lessons(items, set, keys, modelBook))
+        } catch (e: Throwable) {
+            // 못 적어도 결과는 그대로예요
+        }
         // 결과는 이 앱(첫 화면)이 열었을 때만 돌려줘요. 다른 앱이 공유로 열었으면 돌려주지 않아요.
         if (returnsResult) {
+            val list = JSONArray().apply {
+                items.forEach { p ->
+                    val k = keys[p.number]
+                    put(
+                        JSONObject().put("brand", p.brand).put("number", p.number).put("source", p.source)
+                            .put("original", p.original ?: JSONObject.NULL).put("raw", p.raw ?: JSONObject.NULL)
+                            .put("photo", evidence.pathOf(p.number) ?: JSONObject.NULL)
+                            .put("code", k?.code ?: JSONObject.NULL).put("gtin", k?.gtin ?: JSONObject.NULL)
+                            .put("doubt", k?.doubt ?: false)
+                            .putLabel(set, p.number, k), // 0.0.14: 자기 라벨·label_doubt·code_one_colour
+                    )
+                }
+            }
+            val reader = textReader
+            val result = JSONObject()
+                .put("duration_ms", SystemClock.elapsedRealtime() - started)
+                .put("scans_dir", ScanJson.scansDir(this).absolutePath)
+                .put("device", ScanJson.device())
+                .put("photos", photoJson)
+                .put("phones", list)
+                // 0.0.14: 열쇠 → 옮길 이름, 번호 → 라벨 글씨 보고서(너무 크면 slim이 빼요), 글씨 읽기 상태(사진에서 읽은 번호 수)
+                .put("label_keys", set.keysJson())
+                .put("labels", JSONObject().apply { items.forEach { put(it.number, labels.report(it.number)) } })
+                .put("text", ScanJson.text(reader?.state ?: TextState.UNAVAILABLE, 0, 0L, photoTextReads.get(), reader?.lastError))
             setResult(RESULT_OK, ScanJson.resultIntent(this, result, "import"))
         }
         finish()
@@ -369,6 +498,8 @@ class PhotoImportActivity : AppCompatActivity() {
         finished = true
         worker.shutdownNow()
         viewer.shutdownNow()
+        texter.shutdownNow() // 결과를 돌려준 뒤(또는 화면이 사라질 때) 남은 글씨 읽기는 그만해요
+        textReader?.close()
         super.onDestroy()
     }
 }
