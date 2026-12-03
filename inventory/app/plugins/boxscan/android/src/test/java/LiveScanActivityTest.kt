@@ -30,6 +30,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
@@ -179,7 +180,7 @@ class LiveScanActivityTest {
         var shown = texts(root(activity))
         assertTrue("$shown", shown.contains("아이폰 QW3RT5YU8P"))
         assertTrue("$shown", shown.contains("1대 · 아이폰 1 · 갤럭시 0"))
-        assertTrue("$shown", shown.contains("SQW3RT5YU8P에서 읽었어요"))
+        assertTrue("$shown", shown.contains("모델 아직 모름 · 라벨 오른쪽 위 상품 바코드도 비춰 주세요")) // 어디서 읽었는지는 [목록]에
         assertEquals("✔ 아이폰 QW3RT5YU8P", overlay(activity).statusText)
         assertTrue(button(root(activity), "목록").isEnabled)
 
@@ -197,6 +198,143 @@ class LiveScanActivityTest {
         activity.onFrame(listOf(iphone), 0.5f, LiveScanActivity.NUMBER)
         assertEquals("이미 목록에 있어요 · 아이폰 QW3RT5YU8P", overlay(activity).statusText)
         assertTrue(texts(root(activity)).contains("2대 · 아이폰 1 · 갤럭시 1"))
+    }
+
+    // --- 모델·색상·용량(0.0.13): 번호 밑 줄에 이름표의 이름, 아니면 무엇을 하면 되는지 ---
+
+    private fun modelsFile() = File(RuntimeEnvironment.getApplication().filesDir, "models.txt")
+
+    /** 이름표 파일(화면이 뜰 때 읽어요). */
+    private fun bookOf(vararg lines: String) = modelsFile().writeText(ModelBook.HEADER + "\n" + lines.joinToString("") { "$it\n" })
+
+    private fun shownText(activity: LiveScanActivity, text: String): TextView? = find(root(activity), TextView::class.java) { it.text.toString() == text }
+
+    @Test fun galaxy_code_shows_the_name_from_the_book() {
+        bookOf("SMA175AA | 갤럭시 A17 |  | 128GB", "8806097679431 | 갤럭시 A17 | 그레이 | 128GB")
+        val activity = launch()
+        // 상품 바코드가 안 보여도 번호 바코드의 모델 코드로 이름이 나와요
+        activity.onFrame(listOf(labelBar(FakeLabel.A17, "CODE_128", 500f, 600f)), 0.5f, LiveScanActivity.NUMBER)
+        assertTrue(texts(root(activity)).contains("갤럭시 1112223"))
+        val name = shownText(activity, "갤럭시 A17 128GB")
+        assertNotNull("${texts(root(activity))}", name)
+        assertTrue("이름은 진한 글씨", name!!.typeface?.isBold == true)
+        // 잘못 읽힌 번호를 고쳐도(두 글자까지) 그 라벨의 이름이 따라가요
+        button(root(activity), "고치기").performClick()
+        typeAndSave("1112224")
+        assertTrue("${texts(root(activity))}", texts(root(activity)).contains("고쳤어요 (읽힌 번호 1112223) · 갤럭시 A17 128GB"))
+        // 그 라벨의 상품 바코드가 정해지면(읽힌 번호의 표) 고친 폰도 색상까지 나와요
+        repeat(2) { activity.onFrame(galaxyLabel(), 0.5f, LiveScanActivity.NUMBER) }
+        assertTrue("${texts(root(activity))}", texts(root(activity)).contains("고쳤어요 (읽힌 번호 1112223) · 갤럭시 A17 그레이 128GB"))
+        val phone = done(activity).getJSONArray("phones").getJSONObject(0)
+        assertEquals("1112224", phone.getString("number"))
+        assertEquals("SMA175AA", phone.getString("code"))
+        assertEquals(FakeLabel.EAN_A, phone.getString("gtin"))
+    }
+
+    @Test fun new_key_asks_to_name_it_after_done() {
+        val activity = launch() // 이름표가 비어 있어요
+        activity.onFrame(galaxyLabel(), 0.5f, LiveScanActivity.NUMBER)
+        val ask = shownText(activity, "처음 보는 모델 · [완료] 뒤에 이름을 한 번만 붙여 주세요")
+        assertNotNull("${texts(root(activity))}", ask)
+        assertFalse(ask!!.typeface?.isBold == true)
+    }
+
+    @Test fun iphone_gets_its_model_after_two_frames() {
+        bookOf("0195951419190 | 아이폰 18 Pro | 실버 | 256GB")
+        val activity = launch()
+        activity.onFrame(iphoneLabel(), 0.5f, LiveScanActivity.NUMBER)
+        assertTrue("한 장으로는 안 정해요", texts(root(activity)).contains("모델 아직 모름 · 라벨 오른쪽 위 상품 바코드도 비춰 주세요"))
+        activity.onFrame(iphoneLabel(), 0.5f, LiveScanActivity.NUMBER) // 1초 쉬는 동안에도 표는 모여요
+        assertTrue("${texts(root(activity))}", texts(root(activity)).contains("아이폰 18 Pro 실버 256GB"))
+    }
+
+    @Test fun neighbour_product_barcode_is_not_taken() {
+        bookOf("0195951419190 | 아이폰 18 Pro | 실버 | 256GB")
+        val activity = launch()
+        // 아이폰 두 박스의 라벨이 절반 길이만 떨어져서, 위 박스의 상품 바코드가 두 번호의 칸에 다 걸려요
+        val upper = labelBar(FakeLabel.IPHONE_A, "CODE_128", 500f, 600f)
+        val lower = labelBar(FakeLabel.IPHONE_B, "CODE_128", 500f, 750f)
+        val frame = listOf(upper, lower, labelPlaced(FakeLabel.UPC_A, "UPC_A", upper, 1.89f, -0.21f, 0.91f))
+        repeat(3) {
+            activity.onFrame(frame, 0.5f, LiveScanActivity.NUMBER)
+            ShadowSystemClock.advanceBy(Duration.ofMillis(1100))
+        }
+        assertTrue(texts(root(activity)).contains("2대 · 아이폰 2 · 갤럭시 0"))
+        assertTrue("${texts(root(activity))}", texts(root(activity)).contains("모델을 정하지 못했어요 · 옆 박스와 떨어뜨려 비춰 주세요"))
+        val phones = done(activity).getJSONArray("phones")
+        for (i in 0 until phones.length()) {
+            assertTrue(phones.getJSONObject(i).isNull("gtin"))
+            assertTrue(phones.getJSONObject(i).getBoolean("doubt"))
+        }
+    }
+
+    @Test fun snapshot_photo_counts_twice() {
+        bookOf("8806097679431 | 갤럭시 A17 | 그레이 | 128GB")
+        val activity = launch()
+        val photo = photoFile(activity, "photo-3.jpg", 1200, 900, emptyList())
+        activity.onSnapshot(PhotoResult(1200, 900, galaxyLabel(), 10, listOf(2, 0)), photo, null)
+        assertTrue("사진 한 장(2표)으로 정해져요: ${texts(root(activity))}", texts(root(activity)).contains("갤럭시 A17 그레이 128GB"))
+    }
+
+    @Test fun snapshot_of_a_listed_phone_fills_in_its_model() {
+        bookOf("0195951419190 | 아이폰 18 Pro | 실버 | 256GB")
+        val activity = launch()
+        activity.onFrame(listOf(iphoneLabel()[0]), 0.5f, LiveScanActivity.NUMBER) // 번호 바코드만 보였어요
+        assertTrue(texts(root(activity)).contains("모델 아직 모름 · 라벨 오른쪽 위 상품 바코드도 비춰 주세요"))
+        // 새 폰이 없는 사진이어도, 이미 있는 폰의 모델이 정해지면 화면에 바로 나와요
+        val photo = photoFile(activity, "photo-4.jpg", 1200, 900, emptyList())
+        activity.onSnapshot(PhotoResult(1200, 900, iphoneLabel(), 10, listOf(2, 0)), photo, null)
+        assertTrue("${texts(root(activity))}", texts(root(activity)).contains("아이폰 18 Pro 실버 256GB"))
+    }
+
+    @Test fun result_json_carries_code_gtin_and_doubt() {
+        val activity = launch()
+        activity.onFrame(galaxyLabel(), 0.5f, LiveScanActivity.NUMBER)
+        activity.onFrame(galaxyLabel(), 0.5f, LiveScanActivity.NUMBER)
+        button(root(activity), "직접 넣기").performClick()
+        typeAndSave("QW3RT5YU8X")
+        val phones = done(activity).getJSONArray("phones")
+        val galaxy = phones.getJSONObject(0)
+        assertEquals("SMA175AA", galaxy.getString("code"))
+        assertEquals(FakeLabel.EAN_A, galaxy.getString("gtin"))
+        assertFalse(galaxy.getBoolean("doubt"))
+        val manual = phones.getJSONObject(1)
+        assertEquals("QW3RT5YU8X", manual.getString("number"))
+        assertTrue(manual.isNull("code"))
+        assertTrue(manual.isNull("gtin"))
+        assertFalse(manual.getBoolean("doubt"))
+    }
+
+    @Test fun deciding_a_model_writes_the_draft_again() {
+        val activity = launch()
+        activity.onFrame(iphoneLabel(), 0.5f, LiveScanActivity.NUMBER)
+        saved(activity)
+        assertTrue(JSONObject(draftFile(activity).readText()).getJSONArray("phones").getJSONObject(0).isNull("gtin"))
+        activity.onFrame(iphoneLabel(), 0.5f, LiveScanActivity.NUMBER) // 둘째 표: 정해져요(목록은 그대로)
+        saved(activity)
+        assertEquals("0195951419190", JSONObject(draftFile(activity).readText()).getJSONArray("phones").getJSONObject(0).getString("gtin"))
+    }
+
+    @Test fun list_rows_show_the_model() {
+        bookOf("0195951419190 | 아이폰 18 Pro | 실버 | 256GB")
+        val activity = launch()
+        activity.onFrame(iphoneLabel(), 0.5f, LiveScanActivity.NUMBER)
+        activity.onFrame(iphoneLabel(), 0.5f, LiveScanActivity.NUMBER)
+        ShadowSystemClock.advanceBy(Duration.ofMillis(1100))
+        activity.onFrame(listOf(labelBar(FakeLabel.A17, "CODE_128", 500f, 600f)), 0.5f, LiveScanActivity.NUMBER)
+        button(root(activity), "목록").performClick()
+        val rows = texts(dialog().window!!.decorView)
+        assertTrue("$rows", rows.contains("아이폰 18 Pro 실버 256GB · ${FakeLabel.IPHONE_A}에서 읽음"))
+        assertTrue("$rows", rows.contains("처음 보는 모델 · ${FakeLabel.A17}에서 읽음"))
+    }
+
+    @Test fun manual_phone_does_not_ask_for_the_product_barcode() {
+        val activity = launch()
+        button(root(activity), "직접 넣기").performClick()
+        typeAndSave("1234567")
+        val shown = texts(root(activity))
+        assertTrue("$shown", shown.contains("직접 넣었어요"))
+        assertFalse("$shown", shown.any { it.startsWith("모델 아직 모름") })
     }
 
     @Test fun a_wrong_number_can_be_fixed_and_its_label_photo_follows() {

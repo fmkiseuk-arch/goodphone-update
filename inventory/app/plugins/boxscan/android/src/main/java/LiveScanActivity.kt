@@ -146,7 +146,8 @@ class LiveScanActivity : AppCompatActivity() {
     private class Still(val file: File, val reads: List<RawRead>, val width: Int)
 
     /** 어느 한 순간의 목록(화면 스레드에서 베껴 두고, 글(JSON)로 바꾸는 일은 다른 스레드에서 해도 돼요). */
-    private class ListSnapshot(val phones: List<Phone>, val reads: List<RawRead>, val photos: List<String>, val durationMs: Long)
+    /** 화면 스레드에서 베낀 목록. [keys] = 폰 번호 → 모델 열쇠(표 모으기는 화면 스레드에서만 해서 같이 베껴요). */
+    private class ListSnapshot(val phones: List<Phone>, val reads: List<RawRead>, val photos: List<String>, val durationMs: Long, val keys: Map<String, Keys?>)
 
     /** 이번 영상에서 라벨 사진을 남길 번호 하나: 그 번호가 든 바코드들, 그것들을 감싸는 자리, 가이드 네모 안에서 읽혔는지. */
     private class Shot(val number: String, val reads: List<RawRead>, val around: Box, val inGuide: Boolean)
@@ -159,6 +160,12 @@ class LiveScanActivity : AppCompatActivity() {
     private val savePolicy = FrameSavePolicy() // 작업 스레드에서만 써요
     private val reads = mutableListOf<RawRead>()
     private val photos = mutableListOf<String>()
+
+    /** 모델 열쇠 표 모으기: 영상은 한 장에 한 표, [사진으로 읽기]는 두 표(화면 스레드). */
+    private val modelKeys = KeyTracker()
+
+    /** 모델 이름표(읽기만 해요: 이름은 결과 화면에서 붙여요). 화면이 뜰 때 한 번 읽어요. */
+    private val modelBook by lazy { ModelBook.load(File(filesDir, "models.txt"), repair = false) }
     private val phones = PhoneList()
     private val started = SystemClock.elapsedRealtime()
     private val savedFrames = AtomicInteger(0)
@@ -360,8 +367,8 @@ class LiveScanActivity : AppCompatActivity() {
         // 좁은 화면이나 큰 글씨 설정에서도 번호 끝이 잘리지 않게, 자리에 맞춰 글자를 줄여요(22 → 14).
         TextViewCompat.setAutoSizeTextTypeUniformWithConfiguration(latestNumber, 14, 22, 1, TypedValue.COMPLEX_UNIT_SP)
         latestHow = label("라벨을 네모 안에 맞추면 여기에 번호가 나와요", 12f, MUTED).apply {
-            maxLines = 1
-            ellipsize = TextUtils.TruncateAt.MIDDLE
+            maxLines = 2
+            ellipsize = TextUtils.TruncateAt.END
         }
         latestActions = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -899,6 +906,8 @@ class LiveScanActivity : AppCompatActivity() {
         // [완료]를 누른 뒤 늦게 온 결과는 버려요(닫힌 화면에서 소리를 내다 앱이 꺼지지 않게). 목록을 이미 건넨 화면도 마찬가지예요.
         if (over()) return
         uiState = state
+        // 모델 열쇠 표(1초 쉬는 동안에도 모아요). 목록에 있는 폰의 열쇠가 바뀌면 아래 칸과 임시 목록을 다시 써요.
+        val keysChanged = modelKeys.see(found, FRAME_WEIGHT)
         // 보고서용 원문: 같은 값은 한 번만(잠깐 안 보였다가 다시 나오면 다시)
         val fresh = filter.feed(found.map { it.raw })
         reads += found.filter { it.raw in fresh }
@@ -931,6 +940,10 @@ class LiveScanActivity : AppCompatActivity() {
                 okUntil = now + 1200
             }
         }
+        if (touchesList(keysChanged)) {
+            listChanged()
+            render()
+        }
         // 읽힌 바코드에 음영(사장님 제안): 여러 박스를 비출 때 어느 것이 읽혔는지 바로 보이게.
         // 폰 번호는 초록 + "✔ 번호", 지운 번호는 회색, 번호가 아닌 바코드(IMEI 등)는 흰 테두리만.
         if (k > 0f && !guideLayer.isFrozen) {
@@ -955,15 +968,21 @@ class LiveScanActivity : AppCompatActivity() {
         if (last == null) {
             latestNumber.text = "아직 없어요"
             latestHow.text = "라벨을 네모 안에 맞추면 여기에 번호가 나와요"
+            latestHow.setTypeface(null, Typeface.NORMAL)
+            latestHow.setTextColor(MUTED)
             latestActions.visibility = View.GONE
         } else {
             latestNumber.text = "${last.brand} ${last.number}"
+            // 번호 밑 줄: 모델 이름(진한 글씨), 아니면 무엇을 하면 되는지. 직접 넣거나 고친 폰은 그렇다고 하고 이름만 붙여요.
+            val model = modelBook.line(modelKeys.keysFor(last), LineStyle.LIVE)
+            val named = model.state == ModelState.NAMED
             latestHow.text = when (last.source) {
-                "직접" -> "직접 넣었어요"
-                "고침" -> "고쳤어요 (읽힌 번호 ${last.original})"
-                "사진" -> "${last.raw}에서 읽었어요 (사진)"
-                else -> "${last.raw}에서 읽었어요"
+                "직접" -> "직접 넣었어요" + (if (named) " · ${model.text}" else "")
+                "고침" -> "고쳤어요 (읽힌 번호 ${last.original})" + (if (named) " · ${model.text}" else "")
+                else -> model.text
             }
+            latestHow.setTypeface(null, if (named) Typeface.BOLD else Typeface.NORMAL)
+            latestHow.setTextColor(if (named) INK else MUTED)
             latestActions.visibility = View.VISIBLE
         }
         summary.text = "${items.size}대 · 아이폰 ${phones.count("아이폰")} · 갤럭시 ${phones.count("갤럭시")}"
@@ -993,13 +1012,20 @@ class LiveScanActivity : AppCompatActivity() {
         dialog.show()
     }
 
-    /** 목록 한 줄: 번호, 어떻게 들어왔는지, ✕. 누르면 고치기. [close]는 목록 창을 닫아요. */
+    /** 목록 한 줄: 번호(그 밑에 모델과 어느 바코드에서 읽었는지), 어떻게 들어왔는지, ✕. 누르면 고치기. [close]는 목록 창을 닫아요. */
     private fun row(index: Int, p: Phone, close: () -> Unit): View = LinearLayout(this).apply {
         orientation = LinearLayout.HORIZONTAL
         gravity = Gravity.CENTER_VERTICAL
         setPadding(0, dp(6), 0, dp(6))
         addView(label("${index + 1}", 13f, MUTED).apply { minWidth = dp(28) })
-        addView(label("${p.brand} ${p.number}", 17f, INK, bold = true), LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+        val model = modelBook.line(modelKeys.keysFor(p), LineStyle.SHORT).text
+        val under = if (p.raw != null) "$model · ${p.raw}에서 읽음" else model
+        val middle = LinearLayout(this@LiveScanActivity).apply {
+            orientation = LinearLayout.VERTICAL
+            addView(label("${p.brand} ${p.number}", 17f, INK, bold = true))
+            addView(label(under, 12f, MUTED))
+        }
+        addView(middle, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
         addView(label(p.source, 13f, MUTED).apply { setPadding(dp(8), 0, dp(8), 0) })
         addView(label("✕", 18f, MUTED).apply {
             setPadding(dp(12), dp(4), dp(12), dp(4))
@@ -1197,6 +1223,7 @@ class LiveScanActivity : AppCompatActivity() {
         photos += file.absolutePath
         val t = SystemClock.elapsedRealtime() - started
         reads += result.reads.map { it.copy(tMs = t) }
+        val keysChanged = modelKeys.see(result.reads, PHOTO_WEIGHT) // 사진은 크고 또렷해서 한 장에 두 표
         val added = mutableListOf<Phone>()
         var already = 0
         val seen = HashSet<String>() // 갤럭시 라벨은 같은 번호가 두 줄이에요
@@ -1224,6 +1251,8 @@ class LiveScanActivity : AppCompatActivity() {
         if (added.isNotEmpty()) {
             signal()
             render(flash = true)
+        } else if (touchesList(keysChanged)) {
+            render()
         }
         if (closing) settleAndDeliver() // [완료]를 누르고 이 사진을 기다리던 중이었어요
     }
@@ -1334,8 +1363,13 @@ class LiveScanActivity : AppCompatActivity() {
     /** 화면 스레드: 지금의 목록을 베껴 둬요. */
     private fun snapshot(durationMs: Long): ListSnapshot {
         draftReads = reads.size
-        return ListSnapshot(phones.items.toList(), reads.toList(), photos.toList(), durationMs)
+        val items = phones.items.toList()
+        return ListSnapshot(items, reads.toList(), photos.toList(), durationMs, items.associate { it.number to modelKeys.keysFor(it) })
     }
+
+    /** 열쇠가 바뀐 번호 가운데 목록의 폰 것이 있는지(고친 폰은 읽힌 번호도 봐요). */
+    private fun touchesList(changed: Set<String>): Boolean =
+        changed.isNotEmpty() && phones.items.any { it.number in changed || it.original in changed }
 
     /** 결과(JSON): 폰 목록(라벨 사진 경로 포함), 읽은 바코드, 찍은 사진들. [완료] 결과와 임시 저장이 같이 써요. 어느 스레드에서 불러도 돼요. */
     private fun resultJson(s: ListSnapshot): JSONObject {
@@ -1345,7 +1379,11 @@ class LiveScanActivity : AppCompatActivity() {
                 put(
                     JSONObject().put("brand", p.brand).put("number", p.number).put("source", p.source)
                         .put("original", p.original ?: JSONObject.NULL).put("raw", p.raw ?: JSONObject.NULL)
-                        .put("photo", photo ?: JSONObject.NULL),
+                        .put("photo", photo ?: JSONObject.NULL)
+                        // 모델 열쇠: 갤럭시 모델 코드, 같은 라벨의 상품 바코드(표로 정한 것), 옆 박스와 헷갈려 못 정함
+                        .put("code", s.keys[p.number]?.code ?: JSONObject.NULL)
+                        .put("gtin", s.keys[p.number]?.gtin ?: JSONObject.NULL)
+                        .put("doubt", s.keys[p.number]?.doubt ?: false),
                 )
             }
         }
