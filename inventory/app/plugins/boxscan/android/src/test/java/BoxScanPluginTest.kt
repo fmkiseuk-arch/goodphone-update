@@ -730,6 +730,80 @@ class BoxScanPluginTest {
         assertTrue("답이 와야 해요", reply.done)
     }
 
+    /** 모델 이름표 명령을 부르고 답을 기다려요(이름표 일은 작업 스레드에서 해요). */
+    private fun book(command: String, args: JSONObject = JSONObject()): Reply {
+        val reply = Reply()
+        val invoke = call(command, args, reply)
+        when (command) {
+            "models" -> plugin.models(invoke)
+            "setModel" -> plugin.setModel(invoke)
+            "importModels" -> plugin.importModels(invoke)
+            else -> error(command)
+        }
+        waitFor(reply)
+        return reply
+    }
+
+    private fun modelsFile() = File(activity.filesDir, "models.txt")
+
+    // 모델 이름표: 결과 화면이 이름을 붙이고(빈 모델이면 지움), 첫 화면이 이름표를 보여 줘요. 파일은 앱 폴더의 models.txt 하나예요.
+    @Test fun book_commands_round_trip() {
+        val empty = JSONObject(book("models").ok!!)
+        assertEquals(0, empty.getJSONArray("entries").length())
+        assertFalse(empty.getBoolean("bad"))
+        assertFalse(empty.getBoolean("locked"))
+        assertEquals(ModelBook.HEADER + "\n", empty.getString("text"))
+        val set = book("setModel", JSONObject().put("key", "8806097679431").put("model", "갤럭시 A17").put("colour", "그레이").put("capacity", "128GB"))
+        assertNull(set.error)
+        val after = JSONObject(set.ok!!)
+        val e = after.getJSONArray("entries").getJSONObject(0)
+        assertEquals("8806097679431", e.getString("key"))
+        assertEquals("갤럭시 A17", e.getString("model"))
+        assertEquals("그레이", e.getString("colour"))
+        assertEquals("128GB", e.getString("capacity"))
+        assertEquals(ModelBook.HEADER + "\n8806097679431 | 갤럭시 A17 | 그레이 | 128GB\n", after.getString("text"))
+        assertEquals(after.getString("text"), modelsFile().readText())
+        // 색상·용량은 안 보내도 돼요
+        assertNull(book("setModel", JSONObject().put("key", "SMS942EV").put("model", "갤럭시 S25")).error)
+        val again = JSONObject(book("models").ok!!).getJSONArray("entries")
+        assertEquals(2, again.length())
+        assertEquals("", again.getJSONObject(1).getString("colour"))
+        // 모델이 빈칸이면 그 열쇠를 지워요
+        val removed = JSONObject(book("setModel", JSONObject().put("key", "8806097679431").put("model", " ")).ok!!)
+        assertEquals(listOf("SMS942EV"), (0 until removed.getJSONArray("entries").length()).map { removed.getJSONArray("entries").getJSONObject(it).getString("key") })
+    }
+
+    @Test fun book_import_reports_counts() {
+        assertNull(book("setModel", JSONObject().put("key", "SMA175AA").put("model", "X")).error)
+        val text = "SMA175AA | Y\nSMS942EV | 갤럭시 S25 |  | 256GB\n아무 글\n"
+        val first = JSONObject(book("importModels", JSONObject().put("text", text)).ok!!)
+        assertEquals(listOf(1, 0, 0, 1, 1), listOf("added", "changed", "same", "skipped", "conflicts").map { first.getInt(it) })
+        assertEquals(2, first.getJSONArray("entries").length())
+        assertEquals("X", first.getJSONArray("entries").getJSONObject(0).getString("model")) // 이미 붙인 이름은 그대로
+        // [넣은 이름으로 바꾸기]
+        val again = JSONObject(book("importModels", JSONObject().put("text", text).put("replace", true)).ok!!)
+        assertEquals(listOf(0, 1, 1, 1, 0), listOf("added", "changed", "same", "skipped", "conflicts").map { again.getInt(it) })
+        assertEquals("Y", again.getJSONArray("entries").getJSONObject(0).getString("model"))
+        // 이름표만 읽을 때는 센 수가 0이에요
+        val plain = JSONObject(book("models").ok!!)
+        assertEquals(listOf(0, 0, 0, 0, 0), listOf("added", "changed", "same", "skipped", "conflicts").map { plain.getInt(it) })
+    }
+
+    @Test fun book_command_rejects_bad_key_with_reason() {
+        val bad = book("setModel", JSONObject().put("key", "8806097679432").put("model", "갤럭시 A17"))
+        assertNull(bad.ok)
+        assertTrue(bad.error!!, bad.error!!.contains(ModelBook.BAD_KEY))
+        assertFalse(modelsFile().exists())
+        val tooMany = book("importModels", JSONObject().put("text", (0..ModelBook.IMPORT_MAX_LINES).joinToString("\n") { "SMS942EV | 갤럭시 S25" }))
+        assertTrue(tooMany.error!!, tooMany.error!!.contains(ModelBook.TOO_MANY))
+        // 이름표 파일 자리가 폴더면(읽을 수 없음) 잠겨서 고치기를 모두 거절해요
+        modelsFile().mkdirs()
+        assertTrue(JSONObject(book("models").ok!!).getBoolean("locked"))
+        assertTrue(book("setModel", JSONObject().put("key", "SMA175AA").put("model", "X")).error!!.contains(ModelBook.LOCKED))
+        assertTrue(book("importModels", JSONObject().put("text", "SMA175AA | X")).error!!.contains(ModelBook.LOCKED))
+        assertTrue(modelsFile().isDirectory)
+    }
+
     // 결과 화면의 작은 라벨 사진: 사진 폴더 안의 파일을 줄여서 data URL로 돌려줘요.
     @Test fun a_thumbnail_comes_back_as_a_small_jpeg_data_url() {
         val big = File(scans, "label-1234567-9.jpg")

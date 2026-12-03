@@ -53,4 +53,16 @@ impl<R: Runtime> Boxscan<R> {
   pub async fn thumb(&self, req: ThumbRequest) -> crate::Result<Thumb> {
     Ok(self.0.run_mobile_plugin_async("thumb", req).await?)
   }
+
+  pub async fn models(&self) -> crate::Result<Models> {
+    Ok(self.0.run_mobile_plugin_async("models", ()).await?)
+  }
+
+  pub async fn set_model(&self, req: ModelRequest) -> crate::Result<Models> {
+    Ok(self.0.run_mobile_plugin_async("setModel", req).await?)
+  }
+
+  pub async fn import_models(&self, req: ImportModelsRequest) -> crate::Result<Models> {
+    Ok(self.0.run_mobile_plugin_async("importModels", req).await?)
+  }
 }

@@ -44,3 +44,27 @@ pub(crate) async fn share<R: Runtime>(
 pub(crate) async fn thumb<R: Runtime>(app: AppHandle<R>, path: String, side: Option<u32>) -> Result<Thumb> {
   app.boxscan().thumb(ThumbRequest { path, side: side.unwrap_or(360) }).await
 }
+
+#[command]
+pub(crate) async fn models<R: Runtime>(app: AppHandle<R>) -> Result<Models> {
+  app.boxscan().models().await
+}
+
+#[command]
+pub(crate) async fn set_model<R: Runtime>(
+  app: AppHandle<R>,
+  key: String,
+  model: String,
+  colour: Option<String>,
+  capacity: Option<String>,
+) -> Result<Models> {
+  app
+    .boxscan()
+    .set_model(ModelRequest { key, model, colour: colour.unwrap_or_default(), capacity: capacity.unwrap_or_default() })
+    .await
+}
+
+#[command]
+pub(crate) async fn import_models<R: Runtime>(app: AppHandle<R>, text: String, replace: Option<bool>) -> Result<Models> {
+  app.boxscan().import_models(ImportModelsRequest { text, replace: replace.unwrap_or(false) }).await
+}

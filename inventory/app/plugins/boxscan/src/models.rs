@@ -179,3 +179,45 @@ pub struct Thumb {
   #[serde(default)]
   pub height: u32,
 }
+
+/// 모델 이름표 한 줄: 열쇠(상품 바코드 13자리, 갤럭시 모델 코드 `SM…`) → 사장님이 붙인 모델·색상·용량.
+#[derive(Debug, Clone, Default, Deserialize, Serialize, PartialEq)]
+#[serde(default)]
+pub struct ModelEntry {
+  pub key: String,
+  pub model: String,
+  pub colour: String,
+  pub capacity: String,
+}
+
+/// 이름표 명령의 답: 이름 목록(넣은 순서), 못 읽는 줄을 옆에 두고 고쳤는지(`bad`), 파일을 못 읽어 고치기가 막혔는지(`locked`),
+/// 보내기 글(`text`), 넣기에서 센 수(새로·바뀜·그대로·못 읽은 줄·이미 다른 이름이 있어 그대로 둔 열쇠).
+#[derive(Debug, Clone, Default, Deserialize, Serialize, PartialEq)]
+#[serde(default)]
+pub struct Models {
+  pub entries: Vec<ModelEntry>,
+  pub bad: bool,
+  pub locked: bool,
+  pub text: String,
+  pub added: u32,
+  pub changed: u32,
+  pub same: u32,
+  pub skipped: u32,
+  pub conflicts: u32,
+}
+
+/// 이름 붙이기·고치기. 모델이 빈칸이면 그 열쇠를 지워요. 칸 이름은 코틀린 `ModelArgs`와 같아요.
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct ModelRequest {
+  pub key: String,
+  pub model: String,
+  pub colour: String,
+  pub capacity: String,
+}
+
+/// 이름표 글 넣기. `replace` = 이미 다른 이름이 있는 열쇠도 넣은 이름으로 바꿔요([넣은 이름으로 바꾸기]).
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct ImportModelsRequest {
+  pub text: String,
+  pub replace: bool,
+}

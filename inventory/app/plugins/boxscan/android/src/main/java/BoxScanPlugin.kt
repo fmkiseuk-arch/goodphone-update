@@ -51,6 +51,25 @@ class AckArgs {
     var token: String = ""
 }
 
+/** 이름 붙이기·고치기. 모델이 빈칸이면 그 열쇠를 지워요. 칸 이름은 러스트 `ModelRequest`와 같아요. */
+@InvokeArg
+class ModelArgs {
+    var key: String = ""
+    var model: String = ""
+    var colour: String = ""
+    var capacity: String = ""
+}
+
+/** 이름표 글 넣기. [replace] = 이미 다른 이름이 있는 열쇠도 넣은 이름으로 바꿔요([넣은 이름으로 바꾸기]). */
+@InvokeArg
+class ImportArgs {
+    var text: String = ""
+    var replace: Boolean = false
+}
+
+/** 이름표가 고치기를 거절한 까닭(화면에 그대로 보여요). */
+private class BookRefused(reason: String) : Exception(reason)
+
 @TauriPlugin(permissions = [Permission(strings = [Manifest.permission.CAMERA], alias = "camera")])
 class BoxScanPlugin(private val activity: Activity) : Plugin(activity) {
 
@@ -260,6 +279,72 @@ class BoxScanPlugin(private val activity: Activity) : Plugin(activity) {
             false
         }
         invoke.resolve(JSObject().put("removed", removed))
+    }
+
+    /** 모델 이름표 일은 한 줄로 차례대로 해요(파일을 두 곳에서 한꺼번에 쓰지 않게). 명령마다 파일을 새로 읽어요. */
+    private val bookWorker = Executors.newSingleThreadExecutor()
+
+    private fun bookReply(book: ModelBook, outcome: ImportOutcome? = null): JSObject {
+        val entries = org.json.JSONArray()
+        for ((key, n) in book.entries) {
+            entries.put(JSObject().put("key", key).put("model", n.model).put("colour", n.colour).put("capacity", n.capacity))
+        }
+        return JSObject().put("entries", entries).put("bad", book.bad).put("locked", book.locked).put("text", book.exportText())
+            .put("added", outcome?.added ?: 0).put("changed", outcome?.changed ?: 0).put("same", outcome?.same ?: 0)
+            .put("skipped", outcome?.skipped ?: 0).put("conflicts", outcome?.conflicts ?: 0)
+    }
+
+    /** 이름표를 읽어(못 읽는 줄은 옆에 두고 고쳐요) [work]를 하고 답해요. 거절이면 그 까닭 글로 답해요. */
+    private fun onBook(invoke: Invoke, work: (ModelBook) -> JSObject) {
+        try {
+            bookWorker.execute {
+                try {
+                    invoke.resolve(work(ModelBook.load(File(activity.filesDir, "models.txt"), repair = true)))
+                } catch (e: BookRefused) {
+                    invoke.reject(e.message)
+                } catch (e: Throwable) {
+                    invoke.reject("이름표를 읽지 못했어요: ${e.message}")
+                }
+            }
+        } catch (e: Exception) {
+            invoke.reject("이름표를 읽지 못했어요: ${e.message}")
+        }
+    }
+
+    /** 모델 이름표 전체(결과 화면·첫 화면). */
+    @Command
+    fun models(invoke: Invoke) = onBook(invoke) { bookReply(it) }
+
+    /** 열쇠 하나에 이름을 붙이거나 고쳐요. 모델이 빈칸이면 그 열쇠를 지워요. 답은 바뀐 이름표 전체. */
+    @Command
+    fun setModel(invoke: Invoke) {
+        val args = try {
+            invoke.parseArgs(ModelArgs::class.java)
+        } catch (e: Exception) {
+            invoke.reject("이름을 읽지 못했어요: ${e.message}")
+            return
+        }
+        onBook(invoke) { book ->
+            val refused = if (args.model.isBlank()) book.remove(args.key) else book.put(args.key, ModelName(args.model, args.colour, args.capacity))
+            if (refused != null) throw BookRefused(refused)
+            bookReply(book)
+        }
+    }
+
+    /** 이름표 글(다른 매장 폰에서 보낸 것)을 넣어요. 답은 이름표 전체와 센 수. */
+    @Command
+    fun importModels(invoke: Invoke) {
+        val args = try {
+            invoke.parseArgs(ImportArgs::class.java)
+        } catch (e: Exception) {
+            invoke.reject("이름표 글을 읽지 못했어요: ${e.message}")
+            return
+        }
+        onBook(invoke) { book ->
+            val outcome = book.importText(args.text, args.replace)
+            outcome.error?.let { throw BookRefused(it) }
+            bookReply(book, outcome)
+        }
     }
 
     /** 사진 파일에서 읽기: 사진첩에서 고른 사진을 카메라 없이 바로 읽어요(카메라 권한이 필요 없어요). */

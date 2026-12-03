@@ -42,7 +42,10 @@ pub fn init<R: Runtime>() -> TauriPlugin<R> {
       commands::ack_result,
       commands::import_photos,
       commands::share,
-      commands::thumb
+      commands::thumb,
+      commands::models,
+      commands::set_model,
+      commands::import_models
     ])
     .setup(|app, api| {
       #[cfg(mobile)]

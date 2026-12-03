@@ -135,3 +135,30 @@ fn what_kotlin_could_not_read_is_counted_too() {
     held["ack"] = json!("held-3");
     assert_eq!(serde_json::from_value::<LiveScan>(held).unwrap().ack.as_deref(), Some("held-3"));
 }
+
+/// 모델 이름표 명령의 답(BoxScanPlugin.bookReply). 칸이 빠져도 읽혀요(앞 판 코틀린, 앞으로 더할 칸).
+#[test]
+fn models_reply_reads_with_defaults() {
+    let full: Models = serde_json::from_value(json!({
+        "entries": [
+            { "key": "8806097679431", "model": "갤럭시 A17", "colour": "그레이", "capacity": "128GB" },
+            { "key": "SMS942EV", "model": "갤럭시 S25", "colour": "", "capacity": "" }
+        ],
+        "bad": true, "locked": false, "text": "# 머리줄\n",
+        "added": 1, "changed": 2, "same": 3, "skipped": 4, "conflicts": 5
+    }))
+    .unwrap();
+    assert_eq!(full.entries.len(), 2);
+    assert_eq!(full.entries[0], ModelEntry { key: "8806097679431".into(), model: "갤럭시 A17".into(), colour: "그레이".into(), capacity: "128GB".into() });
+    assert!(full.bad && !full.locked);
+    assert_eq!((full.added, full.changed, full.same, full.skipped, full.conflicts), (1, 2, 3, 4, 5));
+    let thin: Models = serde_json::from_value(json!({ "entries": [{ "key": "SMS942EV", "model": "갤럭시 S25" }] })).unwrap();
+    assert_eq!(thin.entries[0].colour, "");
+    assert!(!thin.locked && thin.text.is_empty());
+    assert_eq!(thin.conflicts, 0);
+    // 요청은 코틀린 ModelArgs·ImportArgs와 같은 칸 이름으로 나가요
+    let req = serde_json::to_value(ModelRequest { key: "SMA175AA".into(), model: "X".into(), colour: String::new(), capacity: "128GB".into() }).unwrap();
+    assert_eq!(req, json!({ "key": "SMA175AA", "model": "X", "colour": "", "capacity": "128GB" }));
+    let imp = serde_json::to_value(ImportModelsRequest { text: "SMA175AA | X".into(), replace: true }).unwrap();
+    assert_eq!(imp, json!({ "text": "SMA175AA | X", "replace": true }));
+}

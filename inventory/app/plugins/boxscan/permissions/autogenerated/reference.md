@@ -1,6 +1,6 @@
 ## Default Permission
 
-박스 라벨 찍기, 사진 파일에서 읽기, 결과·번호와 사진 보내기
+박스 라벨 찍기, 사진 파일에서 읽기, 결과·번호와 사진 보내기, 모델 이름표 읽기·고치기·넣기
 
 #### This default permission set includes the following:
 
@@ -11,6 +11,9 @@
 - `allow-import-photos`
 - `allow-share`
 - `allow-thumb`
+- `allow-models`
+- `allow-set-model`
+- `allow-import-models`
 
 ## Permission Table
 
@@ -50,6 +53,32 @@ Denies the ack_result command without any pre-configured scope.
 <tr>
 <td>
 
+`boxscan:allow-import-models`
+
+</td>
+<td>
+
+Enables the import_models command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`boxscan:deny-import-models`
+
+</td>
+<td>
+
+Denies the import_models command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
 `boxscan:allow-import-photos`
 
 </td>
@@ -69,6 +98,32 @@ Enables the import_photos command without any pre-configured scope.
 <td>
 
 Denies the import_photos command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`boxscan:allow-models`
+
+</td>
+<td>
+
+Enables the models command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`boxscan:deny-models`
+
+</td>
+<td>
+
+Denies the models command without any pre-configured scope.
 
 </td>
 </tr>
@@ -173,6 +228,32 @@ Enables the scan_photo command without any pre-configured scope.
 <td>
 
 Denies the scan_photo command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`boxscan:allow-set-model`
+
+</td>
+<td>
+
+Enables the set_model command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`boxscan:deny-set-model`
+
+</td>
+<td>
+
+Denies the set_model command without any pre-configured scope.
 
 </td>
 </tr>

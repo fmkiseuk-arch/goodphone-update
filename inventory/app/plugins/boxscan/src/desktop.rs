@@ -41,4 +41,16 @@ impl<R: Runtime> Boxscan<R> {
   pub async fn thumb(&self, _req: ThumbRequest) -> crate::Result<Thumb> {
     Err(crate::Error::AndroidOnly)
   }
+
+  pub async fn models(&self) -> crate::Result<Models> {
+    Err(crate::Error::AndroidOnly)
+  }
+
+  pub async fn set_model(&self, _req: ModelRequest) -> crate::Result<Models> {
+    Err(crate::Error::AndroidOnly)
+  }
+
+  pub async fn import_models(&self, _req: ImportModelsRequest) -> crate::Result<Models> {
+    Err(crate::Error::AndroidOnly)
+  }
 }
