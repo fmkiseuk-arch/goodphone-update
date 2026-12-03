@@ -497,6 +497,35 @@ class LiveScanActivityTest {
         }
     }
 
+    /** 가짜 엔진: 영상 전체에서는 못 읽고, 가이드 네모 조각(카메라 센서 방향 그대로)에서만 번호를 읽어요. */
+    private class CropEngine : ScanEngine {
+        override fun read(proxy: ImageProxy, tMs: Long): List<RawRead> = emptyList()
+        override fun read(luma: Luma): List<RawRead> =
+            listOf(RawRead("SQW3RT5YU8P", "CODE_128", Box(10f, 10f, 110f, 20f), axis = Axis(10f, 15f, 110f, 15f)))
+        override val mode: String get() = "가짜"
+    }
+
+    // 네모 조각에서 읽은 바코드도 읽는 방향을 바로 선 영상 좌표로 돌려 둬요(같은 라벨의 상품 바코드를 찾는 기준).
+    @Test fun a_barcode_read_from_the_guide_crop_keeps_its_direction_in_frame_coordinates() {
+        LiveScanActivity.engineFactory = { CropEngine() }
+        val activity = launch()
+        val guide = guideInFrame(activity)
+        val middle = (guide.t + guide.b) / 2f
+        val bar = Box(guide.l + 60f, middle - 10f, guide.r - 60f, middle + 10f)
+        activity.analyze(Frame(bar, true))
+        idle()
+        assertTrue(texts(root(activity)).contains("아이폰 QW3RT5YU8P"))
+        val reads = done(activity).getJSONArray("reads")
+        val read = (0 until reads.length()).map { reads.getJSONObject(it) }.single { it.getString("raw") == "SQW3RT5YU8P" }
+        val axis = read.getJSONArray("axis").let { a -> (0 until 4).map { a.getDouble(it).toFloat() } }
+        val bbox = read.getJSONArray("bbox").let { a -> (0 until 4).map { a.getDouble(it).toFloat() } }
+        // 센서의 오른쪽(+x)은 90도 돌려 바로 세운 영상에서 아래쪽(+y)이에요
+        assertEquals(axis[0], axis[2], 0.01f)
+        assertEquals(100f, axis[3] - axis[1], 0.01f)
+        // 방향의 양 끝은 그 바코드 자리 안에 있어요
+        assertTrue("axis $axis bbox $bbox", axis[0] in bbox[0]..bbox[2] && axis[1] in bbox[1]..bbox[3] && axis[3] in bbox[1]..bbox[3])
+    }
+
     // 라벨이 화면에 막 들어올 때(네모 밖) 처음 읽혔으면 사진이 잘렸을 수 있어요. 네모 안에서 다시 읽히면 한 번 더 좋은 사진으로 바꿔요.
     @Test fun a_label_first_read_outside_the_guide_gets_a_better_picture_once_inside() {
         val engine = ScriptedEngine()

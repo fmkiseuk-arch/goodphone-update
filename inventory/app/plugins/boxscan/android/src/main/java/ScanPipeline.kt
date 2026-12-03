@@ -31,17 +31,17 @@ fun readLabel(src: Luma, maxUp: Int, all: Boolean, decode: (Luma) -> List<RawRea
     val merged = mutableListOf<RawRead>()
     val passes = mutableListOf<String>()
 
-    /** 한 번 읽은 것을 보태고, 이제 멈춰도 되는지 돌려줘요. */
-    fun add(name: String, found: List<RawRead>, back: (Box) -> Box): Boolean {
+    /** 한 번 읽은 것을 보태고, 이제 멈춰도 되는지 돌려줘요. [back]은 읽은 그림의 점을 원래 그림의 점으로(자리와 읽는 방향을 같이 옮겨요). */
+    fun add(name: String, found: List<RawRead>, back: (Float, Float) -> Pair<Float, Float>): Boolean {
         passes += name
         for (r in found) {
-            val box = back(r.box)
-            if (merged.none { it.raw == r.raw && sameSpot(it.box, box) }) merged += r.copy(box = box)
+            val mapped = r.moved(back)
+            if (merged.none { it.raw == r.raw && sameSpot(it.box, mapped.box) }) merged += mapped
         }
         return !all && hasPhoneNumber(merged)
     }
 
-    if (add("그대로", decode(src)) { it }) return LabelRead(merged, 0f, passes)
+    if (add("그대로", decode(src)) { x, y -> Pair(x, y) }) return LabelRead(merged, 0f, passes)
     val first = src.skewDegrees()
     val straight = abs(first) < STRAIGHT_DEG
     val enlarge = maxUp >= 2
@@ -49,14 +49,15 @@ fun readLabel(src: Luma, maxUp: Int, all: Boolean, decode: (Luma) -> List<RawRea
     val angle = if (straight && !(all && enlarge)) 0f else src.refineSkew(first)
     val canTurn = abs(angle) >= 0.3f
     var used = 0f
-    val half: (Box) -> Box = { b -> Box(b.l / 2f, b.t / 2f, b.r / 2f, b.b / 2f) }
+    val half: (Float, Float) -> Pair<Float, Float> = { x, y -> Pair(x / 2f, y / 2f) }
 
     fun plain(): Boolean = add("2배", decode(src.upscaled(2)), half)
 
     fun turned(): Boolean {
         used = angle
-        return if (enlarge) add("곧게 2배", decode(src.rotated(angle, 2))) { b -> unrotate(half(b), angle, src.w, src.h) }
-        else add("곧게", decode(src.rotated(angle))) { b -> unrotate(b, angle, src.w, src.h) }
+        val back = unrotatePoint(angle, src.w, src.h)
+        return if (enlarge) add("곧게 2배", decode(src.rotated(angle, 2))) { x, y -> half(x, y).let { (a, b) -> back(a, b) } }
+        else add("곧게", decode(src.rotated(angle)), back)
     }
 
     if (!straight && canTurn) {
@@ -73,8 +74,11 @@ fun readLabel(src: Luma, maxUp: Int, all: Boolean, decode: (Luma) -> List<RawRea
  * [Luma.rotated]로 [deg]도 돌린 그림에서 읽은 자리([box])를, 돌리기 전 그림(가로 [srcW] × 세로 [srcH]) 좌표로 되돌려요.
  * 네 귀퉁이를 되돌려서 그것을 감싸는 사각형을 돌려줘요.
  */
-fun unrotate(box: Box, deg: Float, srcW: Int, srcH: Int): Box {
-    if (abs(deg) < 0.05f) return box
+fun unrotate(box: Box, deg: Float, srcW: Int, srcH: Int): Box = RawRead("", "", box).moved(unrotatePoint(deg, srcW, srcH)).box
+
+/** [unrotate]의 점 하나짜리(읽는 방향도 같이 되돌리려고): [deg]도 돌린 그림의 점을 돌리기 전 그림(가로 [srcW] × 세로 [srcH])의 점으로. */
+fun unrotatePoint(deg: Float, srcW: Int, srcH: Int): (Float, Float) -> Pair<Float, Float> {
+    if (abs(deg) < 0.05f) return { x, y -> Pair(x, y) }
     val rad = Math.toRadians(deg.toDouble())
     val c = cos(rad)
     val s = sin(rad)
@@ -84,18 +88,11 @@ fun unrotate(box: Box, deg: Float, srcW: Int, srcH: Int): Box {
     val cyIn = (srcH - 1) / 2.0
     val cxOut = (ow - 1) / 2.0
     val cyOut = (oh - 1) / 2.0
-    var l = Float.MAX_VALUE
-    var t = Float.MAX_VALUE
-    var r = -Float.MAX_VALUE
-    var b = -Float.MAX_VALUE
-    for ((x, y) in listOf(box.l to box.t, box.r to box.t, box.r to box.b, box.l to box.b)) {
+    return { x, y ->
         val dx = x - cxOut
         val dy = y - cyOut
-        val xi = (c * dx - s * dy + cxIn).toFloat()
-        val yi = (s * dx + c * dy + cyIn).toFloat()
-        l = minOf(l, xi); r = maxOf(r, xi); t = minOf(t, yi); b = maxOf(b, yi)
+        Pair((c * dx - s * dy + cxIn).toFloat(), (s * dx + c * dy + cyIn).toFloat())
     }
-    return Box(l, t, r, b)
 }
 
 /**

@@ -389,6 +389,19 @@ class BoxScanPluginTest {
         assertEquals("SQW3RT5YU8P", reads.getJSONObject(0).getString("raw"))
     }
 
+    // 읽는 방향은 알 때만 적어요(러스트·보고서가 그대로 받아요. 예전 결과처럼 없으면 칸이 없어요).
+    @Test fun reads_json_carries_axis_only_when_known() {
+        val reads = ScanJson.reads(
+            listOf(
+                RawRead("SQW3RT5YU8P", "CODE_128", Box(10f, 10f, 110f, 20f), 5L, Axis(10f, 15f, 110f, 15f)),
+                RawRead("352593000000016", "CODE_128", Box(10f, 30f, 110f, 40f)),
+            ),
+        )
+        val axis = reads.getJSONObject(0).getJSONArray("axis")
+        assertEquals(listOf(10.0, 15.0, 110.0, 15.0), (0 until 4).map { axis.getDouble(it) })
+        assertEquals(false, reads.getJSONObject(1).has("axis"))
+    }
+
     // --- 마지막 독립 확인에서 찾은 것: 저장 공간이 없을 때, 전원이 꺼질 때, 목록을 건넨 뒤 ---
 
     // 저장 공간이 없어 결과 파일을 못 쓰면 결과를 통째로 실어 보내요. 너무 크면(안드로이드가 못 건네요) 확인용 바코드 원문을 빼고 폰 목록만 실어요.

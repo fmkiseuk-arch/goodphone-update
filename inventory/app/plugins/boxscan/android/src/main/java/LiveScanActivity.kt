@@ -620,9 +620,10 @@ class LiveScanActivity : AppCompatActivity() {
                         val luma = packRegion(plane.buffer, plane.rowStride, l, t, cw, ch)
                         if (luma.contrast() >= MIN_CONTRAST) {
                             val r = readLabel(luma, maxUp = 2, all = false) { engine.read(it) }
+                            // 조각의 점 → 카메라 영상의 점 → 바로 선 영상의 점(자리와 읽는 방향을 같이 옮겨요)
+                            val toFrame = uprightPoint(rot, w, h)
                             val extra = r.reads.filter { x -> found.none { it.raw == x.raw } }.map { x ->
-                                val inSensor = Box(x.box.l + l, x.box.t + t, x.box.r + l, x.box.b + t)
-                                x.copy(box = upright(inSensor, rot, w, h), tMs = now)
+                                x.moved { px, py -> toFrame(px + l, py + t) }.copy(tMs = now)
                             }
                             found = found + extra
                             sawNumber = hasPhoneNumber(found)

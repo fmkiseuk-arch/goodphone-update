@@ -160,4 +160,46 @@ class ScanMathTest {
         val buf = java.nio.ByteBuffer.wrap(byteArrayOf(1, 2, 3, 0, 0, 4, 5, 6))
         assertArrayEquals(byteArrayOf(1, 2, 3, 4, 5, 6), packRows(buf, rowStride = 5, width = 3, height = 2))
     }
+
+    // --- 읽는 방향(axis): 같은 라벨의 상품 바코드를 찾을 때 번호 바코드가 읽히는 방향이 기준이에요 ---
+    // 사진을 바로 세울 때 방향도 같이 돌아야 해요. 안 돌면 "라벨 오른쪽 위" 칸이 엉뚱한 쪽으로 가요.
+
+    @Test fun axis_follows_upright_rotation() {
+        val r = RawRead("A", "CODE_128", Box(100f, 100f, 400f, 140f), axis = Axis(100f, 120f, 400f, 120f))
+        // 4000 × 3000 가로 사진을 시계 방향 90도: (x, y) → (3000 − y, x)
+        assertEquals(Axis(2880f, 100f, 2880f, 400f), r.moved(uprightPoint(90, 4000, 3000)).axis)
+        // 180도: (x, y) → (4000 − x, 3000 − y)
+        assertEquals(Axis(3900f, 2880f, 3600f, 2880f), r.moved(uprightPoint(180, 4000, 3000)).axis)
+        // 270도: (x, y) → (y, 4000 − x)
+        assertEquals(Axis(120f, 3900f, 120f, 3600f), r.moved(uprightPoint(270, 4000, 3000)).axis)
+        assertEquals(r.axis, r.moved(uprightPoint(0, 4000, 3000)).axis)
+    }
+
+    @Test fun moved_box_matches_upright_for_every_rotation() {
+        val r = RawRead("A", "CODE_128", Box(100f, 100f, 400f, 300f))
+        assertEquals(Box(2700f, 100f, 2900f, 400f), r.moved(uprightPoint(90, 4000, 3000)).box)
+        assertEquals(Box(3600f, 2700f, 3900f, 2900f), r.moved(uprightPoint(180, 4000, 3000)).box)
+        assertEquals(Box(100f, 3600f, 300f, 3900f), r.moved(uprightPoint(270, 4000, 3000)).box)
+        assertEquals(r.box, r.moved(uprightPoint(0, 4000, 3000)).box)
+        assertEquals(null, r.moved(uprightPoint(90, 4000, 3000)).axis) // 방향을 모르면 모르는 채로
+    }
+
+    @Test fun axis_of_corners_runs_from_start_to_end() {
+        // 엔진이 주는 네 귀퉁이(바코드 자신의 방향으로): 왼쪽 위, 오른쪽 위, 오른쪽 아래, 왼쪽 아래
+        assertEquals(Axis(10f, 15f, 110f, 15f), axisOf(10f, 10f, 110f, 10f, 110f, 20f, 10f, 20f))
+        // 거꾸로 붙은 라벨(180도): 바코드의 시작이 그림의 오른쪽이에요
+        assertEquals(Axis(110f, 15f, 10f, 15f), axisOf(110f, 20f, 10f, 20f, 10f, 10f, 110f, 10f))
+        assertEquals(100f, Axis(10f, 15f, 110f, 15f).length, 0.001f)
+    }
+
+    // 사진에서 읽기: 줄여 연 그림의 자리를 원래 크기로, 그리고 EXIF대로 바로 세워요. 방향도 똑같이.
+    @Test fun photo_reads_are_scaled_and_turned_with_their_direction() {
+        val r = RawRead("A", "CODE_128", Box(50f, 50f, 200f, 70f), axis = Axis(50f, 60f, 200f, 60f))
+        val big = photoUnscaled(listOf(r), 0.5f).single()
+        assertEquals(Box(100f, 100f, 400f, 140f), big.box)
+        assertEquals(Axis(100f, 120f, 400f, 120f), big.axis)
+        val turned = photoUpright(listOf(big), 90, 4000, 3000).single()
+        assertEquals(Axis(2880f, 100f, 2880f, 400f), turned.axis)
+        assertEquals(Box(2860f, 100f, 2900f, 400f), turned.box)
+    }
 }

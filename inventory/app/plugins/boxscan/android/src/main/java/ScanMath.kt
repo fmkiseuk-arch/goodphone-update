@@ -6,8 +6,45 @@ data class Box(val l: Float, val t: Float, val r: Float, val b: Float) {
     val area: Float get() = (r - l) * (b - t)
 }
 
-/** 카메라가 읽은 바코드 하나(사진 좌표). 훑기에서는 확정한 때([tMs], 시작부터 ms)도 남겨요. */
-data class RawRead(val raw: String, val format: String, val box: Box, val tMs: Long? = null)
+/**
+ * 바코드가 읽히는 방향: 바코드의 시작 쪽 가운데([x0], [y0])에서 끝 쪽 가운데([x1], [y1])로(그림 좌표, 픽셀).
+ * 라벨이 어떻게 놓였든 같은 라벨의 상품 바코드는 번호 바코드의 이 방향을 기준으로 정해진 자리에 있어서, 그것을 찾는 기준이에요.
+ */
+data class Axis(val x0: Float, val y0: Float, val x1: Float, val y1: Float) {
+    val length: Float get() = kotlin.math.hypot(x1 - x0, y1 - y0)
+    val cx: Float get() = (x0 + x1) / 2f
+    val cy: Float get() = (y0 + y1) / 2f
+
+    /** 두 끝을 [f]로 옮긴 방향(그림을 돌리거나 키울 때 자리와 같이 옮겨요). */
+    fun map(f: (Float, Float) -> Pair<Float, Float>): Axis {
+        val (a, b) = f(x0, y0)
+        val (c, d) = f(x1, y1)
+        return Axis(a, b, c, d)
+    }
+}
+
+/**
+ * 엔진이 준 네 귀퉁이(바코드 자신의 방향으로 왼쪽 위, 오른쪽 위, 오른쪽 아래, 왼쪽 아래)에서 읽는 방향을 꺼내요:
+ * 왼쪽 두 귀퉁이의 가운데 → 오른쪽 두 귀퉁이의 가운데.
+ */
+fun axisOf(tlx: Float, tly: Float, trx: Float, try_: Float, brx: Float, bry: Float, blx: Float, bly: Float): Axis =
+    Axis((tlx + blx) / 2f, (tly + bly) / 2f, (trx + brx) / 2f, (try_ + bry) / 2f)
+
+/**
+ * 카메라가 읽은 바코드 하나(사진 좌표). 훑기에서는 확정한 때([tMs], 시작부터 ms)도 남겨요.
+ * [axis]는 읽는 방향(엔진이 귀퉁이를 알려 줄 때만. 모르면 null).
+ */
+data class RawRead(val raw: String, val format: String, val box: Box, val tMs: Long? = null, val axis: Axis? = null)
+
+/**
+ * 점 하나를 옮기는 [f](그림을 돌리기·키우기·바로 세우기)로 자리와 방향을 함께 옮겨요.
+ * 자리는 네 귀퉁이를 옮겨 감싸는 사각형이에요. 자리만 옮기고 방향을 그대로 두면 같은 라벨의 상품 바코드를 엉뚱한 쪽에서 찾아요.
+ */
+fun RawRead.moved(f: (Float, Float) -> Pair<Float, Float>): RawRead {
+    val corners = listOf(f(box.l, box.t), f(box.r, box.t), f(box.r, box.b), f(box.l, box.b))
+    val moved = Box(corners.minOf { it.first }, corners.minOf { it.second }, corners.maxOf { it.first }, corners.maxOf { it.second })
+    return copy(box = moved, axis = axis?.map(f))
+}
 
 private fun centerInside(p: Box, q: Box): Boolean {
     val cx = (p.l + p.r) / 2
@@ -67,15 +104,18 @@ class StableFilter(val need: Int = 2, val forgetAfter: Int = 15) {
  * 상자를 바로 선 사진의 좌표로 옮겨요. 라벨 묶기가 위아래로 쌓인 바코드를 기준으로 해서 꼭 필요해요.
  */
 fun upright(box: Box, rotation: Int, w: Int, h: Int): Box {
-    fun map(x: Float, y: Float): Pair<Float, Float> = when (((rotation % 360) + 360) % 360) {
-        90 -> Pair(h - y, x)
-        180 -> Pair(w - x, h - y)
-        270 -> Pair(y, w - x)
-        else -> Pair(x, y)
-    }
+    val map = uprightPoint(rotation, w, h)
     val (x1, y1) = map(box.l, box.t)
     val (x2, y2) = map(box.r, box.b)
     return Box(minOf(x1, x2), minOf(y1, y2), maxOf(x1, x2), maxOf(y1, y2))
+}
+
+/** [upright]의 점 하나짜리(읽는 방향도 같이 옮기려고): 가로 [w] × 세로 [h] 그림을 [rotation]도(시계 방향) 돌려 바로 세울 때. */
+fun uprightPoint(rotation: Int, w: Int, h: Int): (Float, Float) -> Pair<Float, Float> = when (((rotation % 360) + 360) % 360) {
+    90 -> { x, y -> Pair(h - y, x) }
+    180 -> { x, y -> Pair(w - x, h - y) }
+    270 -> { x, y -> Pair(y, w - x) }
+    else -> { x, y -> Pair(x, y) }
 }
 
 

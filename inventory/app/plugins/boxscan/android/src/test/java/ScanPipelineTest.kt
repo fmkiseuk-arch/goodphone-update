@@ -146,6 +146,32 @@ class ScanPipelineTest {
         assertEquals(true, got.r - got.l in 4f..7f) // 8픽셀짜리가 절반(4)보다 조금 크게(기운 네모를 감싸서)
     }
 
+    // 읽는 방향도 자리처럼 원래 그림 좌표로 되돌려요(같은 라벨의 상품 바코드를 찾는 기준이에요).
+    @Test fun read_label_maps_axis_back_like_the_box() {
+        val r = readLabel(pic(), maxUp = 3, all = false) { l ->
+            if (l.w >= 400) listOf(RawRead(serial.raw, serial.format, Box(20f, 20f, 220f, 40f), axis = Axis(20f, 30f, 220f, 30f))) else emptyList()
+        }
+        assertEquals(listOf("그대로", "2배"), r.passes)
+        assertEquals(Axis(10f, 15f, 110f, 15f), r.reads.single().axis)
+    }
+
+    @Test fun axis_from_the_straightened_enlarged_pass_turns_back_with_the_picture() {
+        val src = stripes(12.0) // 240 × 160
+        val r = readLabel(src, maxUp = 2, all = false) { l ->
+            // 가짜 엔진: 세우고 키운 그림의 가운데에서 오른쪽으로 40픽셀짜리 바코드(곧게 선 그림에서는 가로)
+            if (l.w > 400) {
+                listOf(RawRead("X", "CODE_128", Box(l.w / 2f, l.h / 2f - 4f, l.w / 2f + 40f, l.h / 2f + 4f), axis = Axis(l.w / 2f, l.h / 2f, l.w / 2f + 40f, l.h / 2f)))
+            } else {
+                emptyList()
+            }
+        }
+        assertEquals(true, r.skew > 10f) // 실제로 세운 판에서 읽혔어요
+        val a = r.reads.single().axis!!
+        // 원래 그림에서는 세운 각도만큼 기울어 있고(오른쪽 아래로), 길이는 절반이에요
+        assertEquals(r.skew.toDouble(), Math.toDegrees(Math.atan2((a.y1 - a.y0).toDouble(), (a.x1 - a.x0).toDouble())), 0.05)
+        assertEquals(20f, a.length, 0.01f)
+    }
+
     // 박스 여러 개가 찍힌 사진: 같은 모델이면 상품 바코드 값이 같아요. 자리가 다르면 따로 남겨요(폰마다 붙여 보여 주려고).
     @Test fun the_same_value_at_two_places_is_kept_twice() {
         val ean = "8806097835707"

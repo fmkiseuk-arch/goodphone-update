@@ -8,9 +8,9 @@ const IMEI_2: &str = "352593000000032";
 const IMEI_3: &str = "352593000000040";
 const EID: &str = "89049032000000000000000000000017";
 
-fn lin(raw: &str, b: [f32; 4]) -> Read { Read { raw: raw.into(), format: "CODE_128".into(), bbox: b, t_ms: None } }
-fn ean(raw: &str, b: [f32; 4]) -> Read { Read { raw: raw.into(), format: "EAN_13".into(), bbox: b, t_ms: None } }
-fn dm(raw: &str, b: [f32; 4]) -> Read { Read { raw: raw.into(), format: "DATA_MATRIX".into(), bbox: b, t_ms: None } }
+fn lin(raw: &str, b: [f32; 4]) -> Read { Read { raw: raw.into(), format: "CODE_128".into(), bbox: b, t_ms: None, axis: None } }
+fn ean(raw: &str, b: [f32; 4]) -> Read { Read { raw: raw.into(), format: "EAN_13".into(), bbox: b, t_ms: None, axis: None } }
+fn dm(raw: &str, b: [f32; 4]) -> Read { Read { raw: raw.into(), format: "DATA_MATRIX".into(), bbox: b, t_ms: None, axis: None } }
 /// 삼성 박스 바코드 끝 글자 = 앞 글자들의 Code 39 mod 43 검사 글자(사장님 박스 6개 모델, 바코드 10개로 확인).
 /// 가짜 번호로 라벨을 만들 때 쓰는 시험용 계산이에요. 규칙 자체는 아래 시험들이 미리 계산한 값으로 따로 확인해요.
 fn check43(s: &str) -> char {
@@ -67,7 +67,7 @@ fn galaxy_s947(seven: &str) -> Vec<Read> {
     assert_eq!(number_of(&ean("8806097679431", [0.; 4])), None);
     assert_eq!(number_of(&lin("SM-A175NZAAKOC", [0.; 4])), None);
     // QR(EID·안내 주소)는 숫자가 있어도 폰 번호가 아니에요
-    let qr = Read { raw: "89033023525100100100066081154266".into(), format: "QR_CODE".into(), bbox: [0.; 4], t_ms: None };
+    let qr = Read { raw: "89033023525100100100066081154266".into(), format: "QR_CODE".into(), bbox: [0.; 4], t_ms: None, axis: None };
     assert_eq!(number_of(&qr), None);
     // 데이터매트릭스는 아이폰 일련번호로 보지 않아요
     assert_eq!(number_of(&dm("SQW3RT5YU8P", [0.; 4])), None);
@@ -194,7 +194,7 @@ fn timed(mut reads: Vec<Read>, t0: u64) -> Vec<Read> {
 
 #[test] fn live_two_galaxies_with_letter_check_are_two_phones() {
     // 0.0.4 훑기: 첫 박스는 데이터매트릭스로 찾았는데, 둘째 박스는 줄 바코드만 읽혀서 '번호 못 찾음'으로 빠졌어요.
-    let qr = |raw: &str| Read { raw: raw.into(), format: "QR_CODE".into(), bbox: [0.; 4], t_ms: None };
+    let qr = |raw: &str| Read { raw: raw.into(), format: "QR_CODE".into(), bbox: [0.; 4], t_ms: None, axis: None };
     let first = vec![lin("CSB7M1112899P", [0.; 4]), qr("89043051200000000000000000000011"), dm("AVS1112899E", [0.; 4])];
     let second = vec![lin("CT0WM1112279W", [0.; 4]), qr("89033023520000000000000000000022")];
     let mut reads = timed(first, 0);
@@ -281,4 +281,17 @@ fn timed(mut reads: Vec<Read>, t0: u64) -> Vec<Read> {
     assert_eq!(imeis("AB1CD2EF3G"), vec![IMEI_2.to_string(), IMEI_3.to_string()]);
     // 같은 모델 박스 두 개: 상품 바코드 값은 같지만 폰마다 하나씩 붙어요
     assert!(a.units.iter().all(|u| u.ean.is_some()), "{:?}", a.units.iter().map(|u| &u.ean).collect::<Vec<_>>());
+}
+
+/// 읽는 방향(axis, 0.0.13): 같은 라벨의 상품 바코드를 찾는 기준이에요. 예전 결과에는 없어서 없어도 읽혀야 하고,
+/// 있으면 그대로 오가야 해요. 없는 것은 적지 않아요(예전 앱·보고서가 보던 모양 그대로).
+#[test]
+fn read_axis_is_optional() {
+    let old: Read = serde_json::from_str(r#"{"raw":"SQW3RT5YU8P","format":"CODE_128","bbox":[10,10,110,20]}"#).unwrap();
+    assert_eq!(old.axis, None);
+    assert!(!serde_json::to_string(&old).unwrap().contains("axis"));
+    let new: Read = serde_json::from_str(r#"{"raw":"SQW3RT5YU8P","format":"CODE_128","bbox":[10,10,110,20],"t_ms":5,"axis":[10,15,110,15]}"#).unwrap();
+    assert_eq!(new.axis, Some([10.0, 15.0, 110.0, 15.0]));
+    let again: Read = serde_json::from_str(&serde_json::to_string(&new).unwrap()).unwrap();
+    assert_eq!(again, new);
 }

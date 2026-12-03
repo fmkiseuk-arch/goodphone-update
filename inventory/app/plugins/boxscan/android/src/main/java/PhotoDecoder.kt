@@ -7,6 +7,15 @@ import androidx.exifinterface.media.ExifInterface
 import java.io.File
 import kotlin.math.max
 
+/** 줄여 연 그림([scale] = 그림 폭 / 사진 폭)에서 읽은 자리와 방향을 원래 사진 크기로. */
+internal fun photoUnscaled(reads: List<RawRead>, scale: Float): List<RawRead> = reads.map { r -> r.moved { x, y -> Pair(x / scale, y / scale) } }
+
+/** 사진(가로 [w] × 세로 [h])을 EXIF대로 [rotation]도 돌려 바로 세운 좌표로(자리와 방향을 같이). */
+internal fun photoUpright(reads: List<RawRead>, rotation: Int, w: Int, h: Int): List<RawRead> {
+    val map = uprightPoint(rotation, w, h)
+    return reads.map { it.moved(map) }
+}
+
 /**
  * 사진 한 장을 읽은 결과. [reads]는 바로 세운 사진의 좌표예요.
  * [passes] = 단계별로 읽은 바코드 수, [steps] = 실제로 한 읽기들("그대로", "곧게", "2배"…), [skew] = 잰 기울기(도). 시험용 표시예요.
@@ -28,8 +37,6 @@ data class PhotoResult(
  * - 작은 사진(카톡으로 줄어든 사진): 그대로, 2배로 키워서, 기울었으면 곧게 세우면서 2배로. 가는 아이폰 바코드가 여기서 읽혀요.
  */
 object PhotoDecoder {
-    private fun unscale(box: Box, scale: Float): Box = Box(box.l / scale, box.t / scale, box.r / scale, box.b / scale)
-
     /** 사진을 [sample]만큼 줄여서 열어요. 메모리가 모자라면 더 줄여서 다시 열어요(오래된 폰). */
     private fun open(file: File, sample: Int): Bitmap {
         var s = sample
@@ -48,7 +55,7 @@ object PhotoDecoder {
         val bmp = open(file, sample)
         val scale = bmp.width.toFloat() / w
         return try {
-            ScanJson.reader(harder = true).read(bmp).mapNotNull { r -> ScanJson.toRead(r)?.let { it.copy(box = unscale(it.box, scale)) } }
+            photoUnscaled(ScanJson.reader(harder = true).read(bmp).mapNotNull { ScanJson.toRead(it) }, scale)
         } finally {
             bmp.recycle()
         }
@@ -88,7 +95,7 @@ object PhotoDecoder {
         while (true) {
             try {
                 val r = readLabel(luma, up, all = true) { engine.read(it) }
-                return LabelRead(r.reads.map { it.copy(box = unscale(it.box, scale)) }, r.skew, r.passes, r.measured)
+                return LabelRead(photoUnscaled(r.reads, scale), r.skew, r.passes, r.measured)
             } catch (e: OutOfMemoryError) {
                 if (up <= 1) throw e
                 up--
@@ -144,7 +151,7 @@ object PhotoDecoder {
 
         val upW = if (rotation % 180 == 0) w else h
         val upH = if (rotation % 180 == 0) h else w
-        val reads = dedup(hard.reads + half).map { it.copy(box = upright(it.box, rotation, w, h)) }
+        val reads = photoUpright(dedup(hard.reads + half), rotation, w, h)
         // 시험용 표시: 실제로 한 읽기들과, 잰 기울기(돌리지 않았어도 얼마로 재졌는지)
         val tilt = if (kotlin.math.abs(hard.measured) >= 0.3f) listOf("기울기 ${"%.1f".format(hard.measured)}°") else emptyList()
         val steps = (if (long <= 2600) hard.passes else hard.passes + "절반") + tilt

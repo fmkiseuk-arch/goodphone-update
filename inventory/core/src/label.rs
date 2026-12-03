@@ -21,6 +21,10 @@ pub struct Read {
     /// 훑기에서 그 값을 확정한 때(시작부터 ms). 한 장 찍기에는 없어요.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub t_ms: Option<u64>,
+    /// 읽는 방향 [x0, y0, x1, y1]: 바코드의 시작 쪽 가운데 → 끝 쪽 가운데(0.0.13부터, 엔진이 귀퉁이를 알려 줄 때만).
+    /// 같은 라벨의 상품 바코드를 찾는 기준이에요. 예전 결과에는 없어요.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub axis: Option<[f32; 4]>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]

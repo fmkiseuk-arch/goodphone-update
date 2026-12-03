@@ -53,14 +53,18 @@ object ScanJson {
         else -> format.name
     }
 
-    /** 엔진 결과 하나를 [RawRead]로(모서리 네 점을 감싸는 사각형). 글자가 없으면 null. */
+    /** 엔진 결과 하나를 [RawRead]로(모서리 네 점을 감싸는 사각형과, 네 점에서 꺼낸 읽는 방향). 글자가 없으면 null. */
     fun toRead(r: BarcodeReader.Result, tMs: Long? = null): RawRead? {
         val text = r.text?.takeIf { it.isNotBlank() } ?: return null
         val p = r.position
         val xs = listOf(p.topLeft.x, p.topRight.x, p.bottomRight.x, p.bottomLeft.x)
         val ys = listOf(p.topLeft.y, p.topRight.y, p.bottomRight.y, p.bottomLeft.y)
         val box = Box(xs.min().toFloat(), ys.min().toFloat(), xs.max().toFloat(), ys.max().toFloat())
-        return RawRead(text, formatName(r.format), box, tMs)
+        val axis = axisOf(
+            p.topLeft.x.toFloat(), p.topLeft.y.toFloat(), p.topRight.x.toFloat(), p.topRight.y.toFloat(),
+            p.bottomRight.x.toFloat(), p.bottomRight.y.toFloat(), p.bottomLeft.x.toFloat(), p.bottomLeft.y.toFloat(),
+        )
+        return RawRead(text, formatName(r.format), box, tMs, axis)
     }
 
     fun scansDir(context: Context): File = File(context.filesDir, "scans").apply { mkdirs() }
@@ -397,7 +401,9 @@ object ScanJson {
                     .put("raw", r.raw)
                     .put("format", r.format)
                     .put("bbox", JSONArray().put(number(r.box.l)).put(number(r.box.t)).put(number(r.box.r)).put(number(r.box.b)))
-                    .apply { r.tMs?.let { put("t_ms", it) } },
+                    .apply { r.tMs?.let { put("t_ms", it) } }
+                    // 읽는 방향은 알 때만(예전 결과처럼 없으면 칸이 없어요)
+                    .apply { r.axis?.let { a -> put("axis", JSONArray().put(number(a.x0)).put(number(a.y0)).put(number(a.x1)).put(number(a.y1))) } },
             )
         }
     }
