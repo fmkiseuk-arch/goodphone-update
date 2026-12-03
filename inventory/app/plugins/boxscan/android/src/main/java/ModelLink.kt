@@ -99,8 +99,12 @@ object ModelLink {
             val axis = r.axis
             if (gtin != null && axis != null && axis.length > 1f) products += Product(gtin, axis)
         }
+        // 방향을 모르는 번호(데이터매트릭스만 읽힘 등)가 있으면 그 라벨의 칸을 몰라요. 쌓인 박스를 비스듬히 비추면
+        // 그 라벨의 상품 바코드가 옆 번호의 칸에 들어와도 가려낼 수 없으니, 그 장면에서는 같은 브랜드의 상품 바코드를 붙이지 않아요.
+        val blind = brands.filterKeys { number -> anchors.none { it.number == number } }.values.toSet()
+        val usable = anchors.filter { (if (it.galaxy) "갤럭시" else "아이폰") !in blind }
         // 상품 바코드마다 칸에 든 번호들, 번호마다 칸에 든 상품 바코드들
-        val numbersOf = products.map { p -> anchors.filter { inWindow(it, p) }.map { it.number }.toSet() }
+        val numbersOf = products.map { p -> usable.filter { inWindow(it, p) }.map { it.number }.toSet() }
         val productsOf = LinkedHashMap<String, MutableSet<Int>>()
         numbersOf.forEachIndexed { i, numbers -> numbers.forEach { productsOf.getOrPut(it) { LinkedHashSet() } += i } }
         val gtins = LinkedHashMap<String, String>()

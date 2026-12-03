@@ -114,6 +114,27 @@ class ModelLinkTest {
         assertEquals("갤럭시", links.brands["1112223"])
     }
 
+    @Test fun a_number_seen_without_a_direction_blocks_its_brands_products() {
+        // 쌓인 갤럭시를 위아래로 비스듬히(45° 넘게) 비추면 위 박스의 상품 바코드가 아래 박스의 칸에 들어와요(v가 줄어요).
+        // 위 박스는 데이터매트릭스만 읽혔고(줄 바코드는 안 읽힘) 아래 박스 자신의 상품 바코드는 스티커에 가려졌어요.
+        val lower = labelBar(a17b, "CODE_128", 500f, 785f)
+        val upperDm = labelBar(dm, "DATA_MATRIX", 900f, 640f, len = 80f)
+        val upperEan = galaxyProduct(lower, eanA, v = -0.55f)
+        val tilted = ModelLink.link(listOf(lower, upperDm, upperEan))
+        assertTrue(tilted.gtins.isEmpty())
+        assertEquals(setOf("7778889", "1112223"), tilted.brands.keys)
+        // 방향을 모르는 줄 바코드도 같아요
+        val upperLine = labelBar(a17, "CODE_128", 500f, 600f).copy(axis = null)
+        assertTrue(ModelLink.link(listOf(lower, upperLine, upperEan)).gtins.isEmpty())
+        // 다른 브랜드는 막지 않아요: 같은 장면의 아이폰 라벨은 그대로 붙어요
+        val iphone = labelBar(iphoneA, "CODE_128", 2000f, 600f)
+        val mixed = ModelLink.link(listOf(lower, upperDm, upperEan, iphone, iphoneProduct(iphone)))
+        assertEquals(mapOf("QW3RT5YU8P" to "0195951419190"), mixed.gtins)
+        // 데이터매트릭스가 같은 번호의 줄 바코드와 함께 읽히면 막지 않아요(기준이 있어요)
+        val ownDm = labelBar(FakeLabel.galaxy("RFC7778889"), "DATA_MATRIX", 900f, 800f, len = 80f)
+        assertEquals(eanB, ModelLink.link(listOf(lower, ownDm, galaxyProduct(lower, eanB))).gtins["7778889"])
+    }
+
     @Test fun product_tilted_more_than_20_degrees_is_not_linked() {
         val number = labelBar(iphoneA, "CODE_128", 500f, 600f)
         assertTrue(ModelLink.link(listOf(number, iphoneProduct(number, deg = 25f))).gtins.isEmpty())
