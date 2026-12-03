@@ -13,11 +13,14 @@
 
 ## Global Constraints
 
-- 이름을 정하는 규칙: 값별 표, 가장 많은 값 ≥ 2표 그리고 ≥ 나머지 합 × 3. 아는 색 = 2표, 그 밖 = 1표. 앱 표에 없는 모델은 늘 1표.
+- 이름을 정하는 규칙: 값별 표, 가장 많은 값 ≥ 2표 그리고 ≥ (나머지 합 + 의심) × 3. 아는 색 = 2표, 그 밖 = 1표. 앱 표에 없는 모델은 늘 1표.
+  설계 점검 뒤(Task 7b): 갤럭시 아는 색은 라벨의 용량까지 표와 같아야 해요. 앱 표에 있는 모델은 세 줄(모델·한글 색·용량)이 다 읽혀야 표가 되고, 표와 어긋나면 표 대신 의심 하나예요.
+  표에 없는 모델은 모델·색·용량이 다 읽혀야 한 표(셋을 같이 모아요). 아이폰은 늘 한 표. 모델 코드와 어긋나면 의심. 줄에 모델 줄이 둘이면 표가 없어요.
 - 이름 찾는 순서: ① 자기 라벨(이름표에 라벨 열쇠가 있으면 그 이름) ② 이름표 gtin ③ 같은 gtin 박스 라벨 ④ 이름표 code ⑤ 같은 code 박스 라벨 → 모델 모름.
 - 라벨 열쇠: 갤럭시 `SM-` + 모델 4자 + 지역 1자 + 색 코드 2자 + 메모리 1자(예 `SM-A175NZAA`), 아이폰 부품 번호(예 `MJRP4KH/A`).
 - 자르기: 1 L = 640px. 자르는 칸 갤럭시 u −0.95~+0.45, v −0.66~0.00 / 아이폰 u −1.10~+1.70, v −0.66~−0.24. 줄 칸 갤럭시 u −0.80~+0.30, v −0.60~−0.04 / 아이폰 u −0.60~+1.40, v −0.62~−0.30.
-- 한 번호를 30번 읽어도 안 정해지면 그만 읽어요. 글씨 읽기 하나는 5초 넘으면 버려요. 한 번에 하나만 읽어요.
+- 한 번호를 30번 읽어도 안 정해지면 그만 읽어요(정해진 번호는 10번까지 가장 나중 순서로 더 읽어요). 같은 번호는 1초 안에 다시 읽지 않아요. 한 번에 하나만 읽어요.
+  글씨 읽기는 엔진이 끝날 때까지 기다려요(20초 넘으면 실패로 세요. 설계 점검 1.6 결정 — 처음 계획의 "5초 넘으면 버려요"를 바꿨어요).
 - 저장소는 공개예요: 시험의 번호·IMEI·바코드는 모두 가짜. 사장님 사진·읽은 글은 스크래치 밖으로 안 나가요.
 - 배달은 64비트 APK 하나(7.5MB 미만). 깃허브 릴리스는 만들지 않아요.
 - 화면 글·주석은 쉬운 한국어(해요체).
@@ -177,27 +180,60 @@
 - [ ] **Step 2~4** RED → 구현 → GREEN. 아래 칸 줄은 `LabelNames.line`(LIVE). 글씨 스레드는 `onDestroy`에서 닫아요.
 - [ ] **Step 5: 커밋** — `feat(scan): 찍는 화면에서 라벨 글씨 읽기`
 
+### Task 7b: 설계 점검 고치기 (코틀린)
+
+설계 점검(에이전트 둘, 38가지)의 결정은 장부(`progress.md`)의 `Design check: Ruling:` 줄이에요. 여기서는 코틀린 쪽을 고쳐요. JS·러스트 쪽은 Task 9·10에 더했어요.
+
+**Files:**
+- Modify: `.../main/java/LabelParse.kt`, `LabelTracker.kt`, `LabelNames.kt`, `ModelBook.kt`, `ModelKeys.kt`(`misreadFix`에 브랜드), `TextLink.kt`(`windowInFrame` 네 귀퉁이), `TextReader.kt`, `LiveScanActivity.kt`, `PhotoText.kt`, `ScanJson.kt`, `.../android/src/main/AndroidManifest.xml`(`ACCESS_NETWORK_STATE`)
+- Test: `LabelParseTest`, `LabelTrackerTest`, `LabelNamesTest`, `ModelBookTest`, `ModelKeysTest`, `TextLinkTest`, `TextQueueTest`, `LiveTextTest`, `PhotoTextTest`, `ScanJsonTest`
+
+**Interfaces:**
+- Produces:
+  - `LabelText(brand, vote, key, name, sure, doubt: Boolean = false)` — `doubt` = 표와 어긋난 읽기(표 없이 의심 하나). `LabelParse.parse(brand, lines, code: String? = null)`: null = 표 없음(횟수만).
+  - `fun codeAgrees(code: String, sku: String): Boolean?` (LabelTables) — 모델 코드 `SM`+모델 4자+메모리+색 둘째 글자와 라벨 `SM-`+모델 4자+지역+색 2자+메모리가 맞는지, 코드 모양이 아니면 null.
+  - `LabelTracker(clock: () -> Long = SystemClock::elapsedRealtime)`: `see(number, read, lines = null, at = clock())`, `pick(visible, now = clock())`, `doubts(number)`, `givenUp(number)`, `const val CONFIRM_READS = 10`, `const val READ_GAP_MS = 1000L`, `mask(s, number)`.
+  - `data class KeyName(val name: ModelName, val labelKey: String?, val sources: List<String>)`, `class LabelSet(val own: Map<String, LabelText>, val byKey: Map<String, KeyName>, val doubted: Set<String>)`,
+    `LabelNames.collect(phones, own, keys, learned, doubtful: Set<String>): LabelSet`, `resolve(phones, set, keys): Map<String, LabelName?>`, `lessons(phones, set, keys, book): Lessons`.
+  - `data class Lessons(val put: Map<String, ModelName>, val drop: Set<String>, val single: Map<String, ModelName> = emptyMap())` — put = 두 박스 넘게 같은 이름, single = 한 박스(적힌 이름과 다르면 지워요).
+  - `ModelBook.cleanName(key, name)` — 모델 코드 열쇠는 `codeColourSure`일 때만 색을 남겨요.
+  - `enum class TextState { READY, PREPARING, NEEDS_INTERNET, UNAVAILABLE }`, `TextReader.lastError: String?`, `const val TEXT_READ_CAP_MS = 20_000L`(`TEXT_TIMEOUT_MS` 대신).
+  - 결과 JSON: 폰마다 `label` = 자기 라벨만 `{model, colour, capacity, key}` 또는 null, `label_doubt`, `code_one_colour`. 맨 위 `label_keys` = `{열쇠: {model, colour, capacity, label_key, sources}}`, `labels` = `{번호: {reads, votes, doubts, settled, text}}`(slim이 지워요), `text` = `{state, reads, avg_ms, photo_reads, error}`.
+- [ ] **Step 1: 읽기·표 시험 쓰기** — LabelParse: `sureNeedsCapacityToo`, `contradictionIsDoubt`, `partialTableReadHasNoVote`, `newModelVotesColourAndCapacity`, `codeDisagreementIsDoubt`, `stackLinesHaveNoVote`, `numberBarcodeTextIsNotAModelLine`, `iphoneNeverSure`.
+  LabelTracker: `doubtsCountAgainst`, `settledKeepsReadingThenUnsettles`, `readGapOneSecond`, `iphonePartNeedsTwoReads`, `givenUpAfterThirty`, `galaxyEditUsesTypedNumber`, `reportMasksNumberAndSerials`, `namesIgnoreSpaces`. ModelKeys: 갤럭시 고친 번호는 고친 번호의 열쇠만.
+- [ ] **Step 2: 실패 확인 → 구현 → 통과 → 커밋** — `fix(scan): 라벨 글씨 표를 더 엄격하게(용량·모델 코드·쌓인 박스)`
+- [ ] **Step 3: 이름·배우기 시험 쓰기** — LabelNames: `sameGtinOwnConflictIgnoresBoth`, `noCopyOntoDoubtedBox`, `noGtinCopyWhenCodeContradicts`, `lessonsNeedTwoBoxes`, `keyNamesForResult`. ModelBook: `codeKeyColourOnlyWhenOneColour`, `learnDeletesOnDisagreement`.
+- [ ] **Step 4: 실패 확인 → 구현 → 통과 → 커밋** — `fix(scan): 같은 열쇠로 붙이기와 배운 이름표를 더 조심스럽게`
+- [ ] **Step 5: 엔진·화면 시험 쓰기** — TextQueue: `doneBeforeSlotFrees`, `slowReadIsUsed`, `moduleNeedsInternet`. TextLink: `windowCornersMustBeInFrame`. LiveText: `needsInternetNote`, `givenUpShowsOldLine`, `resultCarriesOwnLabelAndKeyNames`(iphone 시험은 두 번 읽기로). ScanJson: `slimClearsLabelDiagnostics`(300대).
+- [ ] **Step 6: 실패 확인 → 구현 → 통과 → 전체 시험 → 커밋** — `fix(scan): 글씨 엔진 기다리기·인터넷 안내·결과 칸`
+
 ### Task 8: 사진에서 읽기에 넣기 (`PhotoImportActivity`)
 
 **Files:** Modify `.../main/java/PhotoImportActivity.kt`; Test `.../test/java/PhotoImportTextTest.kt`
-- [ ] 사진마다 번호별로 `labelCrop`(LumaSource.of) → `TextReader.read`(사진 작업 스레드) → `LabelTracker.see`. 결과 JSON에 `label`, 끝낼 때 배운 이름표. 시험: 가짜 decoder + 가짜 reader로 `photoLabelSettlesWhenSure`, `photoPlainReadStaysUnknown`.
+- [ ] 사진마다 `PhotoText.read`(번호의 모델 코드 같이) → `LabelTracker.see`. 같은 사진(내용 해시)은 두 번 읽지 않아요. 결과 JSON은 Task 7b와 같은 칸(`label`·`label_doubt`·`code_one_colour`·`label_keys`·`labels`·`text`), 끝낼 때 배운 이름표(Task 7b `lessons`).
+  글씨 읽기가 끝난 뒤에 끝내요(글씨 작업은 `shutdownNow` 말고 `shutdown`). 시험: 가짜 decoder + 가짜 reader로 `photoLabelSettlesWhenSure`, `photoPlainReadStaysUnknown`, `samePhotoTwiceReadOnce`.
 - [ ] 커밋 — `feat(scan): 사진에서 읽기에도 라벨 글씨`
 
 ### Task 9: 러스트 통과 칸
 
-**Files:** Modify `inventory/app/plugins/boxscan/src/models.rs` (`Phone.label: Option<Label>`, `Label {name, model, colour, capacity, key, from}`, `Models.learned: u32`); 플러그인 `bookReply`에 `learned`.
-- [ ] 시험: models.rs의 serde 왕복 시험에 `label`·`learned`(없는 예전 JSON도 읽힘). `cargo test -p tauri-plugin-boxscan` → PASS.
+**Files:** Modify `inventory/app/plugins/boxscan/src/models.rs` (`Phone.label: Option<Label>`, `Label {model, colour, capacity, key: Option<String>}`, `Phone.label_doubt`·`code_one_colour`(serde default),
+`LiveScan`·`PhotoImport`의 `label_keys: Option<Map>`·`labels: Option<Value>`·`text: Option<Value>`, `Models.learned: u32`); 플러그인 `bookReply`에 `learned`, 명령 `forget_learned`(배운 이름표 지우기).
+- [ ] 시험: models.rs의 serde 왕복 시험에 새 칸(없는 예전 0.0.13 JSON도 읽힘). `cargo test -p tauri-plugin-boxscan` → PASS.
 - [ ] 커밋 — `feat(core): label 칸 통과`
 
 ### Task 10: 결과 화면·첫 화면 (app.js)
 
 **Files:** Modify `inventory/app/ui/app.js`, `inventory/app/ui/index.html`(필요하면); UI 확인 스크래치 `uicheck/check-models.js`에 0.0.14 경우 더하기.
-- [ ] `nameInfo(p)` = 이름 찾는 순서 ①~⑤ → `{text, state, source, fixKey}`. `modelSummary`·`paintCard`(이름 옆 작은 출처)·`namingNeeds`(이름이 하나도 없을 때만)·`openFix`/`saveFix`(fixKey)·`nameFields`(코드 열쇠에도 색상)·첫 화면 "라벨에서 배운 이름 n개".
-- [ ] UI 확인: `ownLabelShown`, `sameBoxShown`, `bookBeatsSameBox`, `labelKeyFix`, `noNamingWhenLabelled`, `codeColourField`, 예전 결과 그대로.
+- [ ] `nameInfo(p)` = 이름 찾는 순서 ①~⑤ → `{text, state, source, fixKey}`: ① `p.label`(버린 라벨이 아니면, 이름표에 라벨 열쇠가 있으면 그 이름) ② 이름표 gtin ③ `label_doubt`가 아니면 `label_keys[gtin]`(sources 가운데 상품 바코드를 버리지 않았고 라벨을 버리지 않은 폰이 하나라도 있거나 sources가 비었으면)
+  ④ 이름표 code ⑤ `label_keys[code]`(같은 규칙) → 0.0.13. 갤럭시 고친 번호는 고친 번호의 열쇠만(2.10). `keyType(key)` = code·gtin·라벨 열쇠("라벨 열쇠"로 보여요).
+  `modelSummary`·`paintCard`(이름 옆 작은 출처)·`namingNeeds`(이름이 하나도 없을 때만)·`openFix`/`saveFix`: 자기 라벨 이름을 고칠 때 용량과 모델 숫자가 라벨과 같으면 라벨 열쇠로("같은 라벨 박스 모두 바뀌어요"), 다르거나 부품 번호 없는 아이폰이면 gtin·code로 적고 이 박스의 라벨을 버려요(2.4).
+  `nameFields`: 코드 열쇠의 색상 칸은 `code_one_colour`일 때만(아니면 0.0.13 안내), gtin 카드에 코드 이름의 색을 미리 채우지 않아요. 첫 화면 "라벨에서 배운 이름 n개 [지우기]"(확인 뒤 `forget_learned`). 보내는 글 `buildReport`에 `text`·`labels`.
+- [ ] UI 확인: `ownLabelShown`, `sameBoxShown`, `bookBeatsSameBox`, `labelKeyFix`, `misreadFixGoesToGtin`, `droppedSourceStopsCopy`, `noNamingWhenLabelled`, `codeColourFieldOnlyOneColour`, `forgetLearned`, 예전 결과 그대로.
 - [ ] 커밋 — `feat(ui): 라벨 글씨 이름과 출처`
 
 ### Task 11: 문서·판 번호·빌드
 
-**Files:** `inventory/docs/0단계-시험-안내.md`(시험 5 고쳐 쓰기), `inventory/README.md`, `inventory/app/src-tauri/tauri.conf.json`·`app.js` APP_VERSION → `0.0.14`.
+**Files:** `inventory/docs/0단계-시험-안내.md`(시험 5 고쳐 쓰기), `inventory/README.md`(ML Kit이 구글에 사용 기록을 보내요 — 그림과 글씨는 폰 밖으로 안 나가요), `inventory/app/src-tauri/tauri.conf.json`·`app.js` APP_VERSION → `0.0.14`,
+`inventory/scripts/check-apk.py`(글씨 엔진이 있으면 등록기 셋 — 글씨·VisionCommon·Common — 을 이름으로), `inventory/scripts/build-apk.sh`(7.5MB 넘으면 실패).
 - [ ] `scripts/build-apk.sh --arm64` → `dist/goodphone-scan-test-0.0.14-64bit.apk`, 검사 통과(등록기 생성자 포함), 크기 7.5MB 미만 확인.
 - [ ] 커밋 — `0.0.14: 판 번호, 시험 안내, README`
