@@ -104,3 +104,69 @@ details.raw-all { margin: 8px 0 4px; font-size: 13px; color: var(--muted); font-
 .notice { margin: 0 0 12px; padding: 10px 12px; border-radius: 10px; background: #fff4d6; border: 1px solid #f0d58a; font-size: 15px; }
 /* 글처럼 보이는 작은 버튼(보내기를 처음부터 다시) */
 button.link { display: block; margin: 0 0 6px; padding: 6px 2px; border: 0; background: none; color: var(--primary); font-size: 15px; text-decoration: underline; }
+
+/* ---- 모델·색상·용량 (0.0.13) ---- */
+/* 결과 위쪽의 모델별 대수 */
+.summary .models { margin-top: 4px; font-size: 15px; font-weight: 600; word-break: keep-all; }
+.summary .error.small:empty { display: none; }
+/* 폰 카드의 모델 줄: 이름이 있으면 굵게, 없으면 흐리게. [이름 고치기]는 같은 줄에 */
+.card .model-row { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; margin: 0 0 4px; }
+.card .model { font-size: 17px; }
+.card .model.named { font-weight: 700; color: var(--text); }
+.card .model.muted { color: var(--muted); }
+.card .model-row button.link { display: inline; margin: 0; padding: 4px 2px; font-size: 14px; }
+/* 처음 보는 모델에 이름 붙이기: 따뜻한 색 카드로 눈에 띄게 */
+#naming { margin: 4px 0 14px; }
+#naming .naming-head { font-size: 18px; margin: 0 0 2px; }
+#naming > p { margin: 0 0 10px; }
+.card.naming { background: #fffaf0; border-color: #f0d58a; }
+.card.naming .title { color: var(--text); font-weight: 600; font-size: 15px; }
+.card .key-line { margin: 6px 0 2px; font-size: 14px; color: var(--muted); }
+.card .key-line b { color: var(--text); font-size: 16px; letter-spacing: 0.5px; }
+/* 이름 칸(모델·색상·용량) */
+.card.naming input,
+.fix-form input {
+  display: block;
+  width: 100%;
+  margin-top: 8px;
+  padding: 10px 12px;
+  font-size: 17px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--card);
+  color: var(--text);
+}
+/* 용량 단추: 누르면 용량 칸이 채워져요 */
+.chips { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0 2px; }
+button.chip { padding: 6px 10px; font-size: 14px; border-radius: 16px; }
+/* 저장 단추는 한 줄 가득, [숫자가 달라요 · 이 폰은 모델 모름]은 그 아래 */
+.card .buttons { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+.card .buttons button { flex: 1 1 auto; }
+.card .buttons button.drop { flex-basis: 100%; font-size: 15px; word-break: keep-all; }
+.card .msg { margin-top: 6px; }
+.card .msg:empty { display: none; }
+/* 이름 고치기 칸 */
+.fix-form { margin: 6px 0 8px; padding: 10px; border: 1px dashed var(--line); border-radius: 10px; background: #f8fafc; }
+.fix-form .note { color: var(--muted); word-break: keep-all; }
+/* 첫 화면의 모델 이름표 */
+.book { margin: 0 0 18px; padding: 12px 14px; background: var(--card); border: 1px solid var(--line); border-radius: 12px; }
+.book #book-line { display: block; margin-bottom: 8px; }
+.book .error { margin: 0 0 8px; }
+.book-buttons { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
+.book-buttons button { padding: 10px 2px; font-size: 15px; line-height: 1.25; word-break: keep-all; }
+#book-list { margin-top: 10px; }
+#book-list .entry { display: flex; align-items: center; gap: 8px; padding: 8px 0; border-top: 1px solid var(--line); word-break: break-all; }
+#book-list .grow { flex: 1 1 auto; min-width: 0; }
+#book-list button.del { flex: 0 0 auto; max-width: 45%; padding: 8px 10px; font-size: 14px; line-height: 1.25; word-break: keep-all; }
+#book-list button.del[data-armed] { color: var(--error); border-color: var(--error); }
+#book-import { margin-top: 10px; }
+#book-import .field { margin-bottom: 8px; font-size: 15px; }
+#book-import .field textarea { font-size: 15px; font-family: ui-monospace, monospace; }
+#book-import button { margin: 0 6px 6px 0; }
+#book-msg { margin: 8px 0 0; word-break: keep-all; }
+#book-msg:empty { display: none; }
+/* 한국어는 낱말 사이에서 줄을 바꿔요("주 / 세요"처럼 끊기지 않게). 너무 긴 번호만 어디서든 끊어요. */
+#naming .naming-head,
+#naming > p,
+.card.naming .title,
+.card .key-line { word-break: keep-all; overflow-wrap: anywhere; }

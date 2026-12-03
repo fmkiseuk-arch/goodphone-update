@@ -31,6 +31,8 @@ function showHome() {
   $('result').hidden = true;
   $('home').hidden = false;
   window.scrollTo(0, 0);
+  renderBookLine(); // 결과 화면에서 이름을 붙였으면 개수가 바뀌었어요
+  if (!bookInfo.loaded) ensureBook().then(renderBookLine);
   // 못 받은 결과가 더 있을 수 있으면(방금 하나를 되살려 보여 줬거나, 앞의 확인을 건너뛰었으면) 한 번 더 확인해요
   if (recheck) recover();
 }
@@ -191,34 +193,429 @@ async function importPhotos() {
 
 const SOURCE_TAG = { 자동: '자동으로 읽음', 사진: '사진으로 읽음', 직접: '직접 넣음', 고침: '고침' };
 
+// ---- 모델·색상·용량 (0.0.13) ----
+// 바코드에는 모델 이름 글자가 없어요. 폰마다 열쇠가 있어요: 갤럭시 번호 바코드 앞부분의 모델 코드(code)와,
+// 찍는 화면이 같은 라벨 칸에서 표를 모아 정한 상품 바코드(gtin). 사장님이 처음 보는 열쇠에 이름을 한 번만 붙이면
+// (폰 안의 이름표 models.txt) 다음부터 같은 열쇠의 박스에 이름이 나와요.
+// 이름은 상품 바코드 먼저(정확한 모델·색상·용량), 없으면 모델 코드(같은 코드에 색이 둘일 수 있어서 모델·용량만)로 찾아요.
+
+/** 코틀린 ModelBook의 짧은 글(SHORT)과 같아요. */
+const MODEL_TEXT = { NEW: '처음 보는 모델', DOUBT: '모델 정하지 못함', UNKNOWN: '모델 모름' };
+const NO_MODEL = '모델 이름을 적어 주세요';
+const BOOK_LOCKED = '이름표 파일을 읽지 못해서 지금은 고칠 수 없어요. 앱을 완전히 껐다가 다시 켜 주세요.';
+const BOOK_BAD = '이름표 파일에 못 읽는 줄이 있어서, 원본은 models.txt.bad로 옆에 두고 읽을 수 있는 줄만 남겼어요.';
+const CAPACITIES = ['64GB', '128GB', '256GB', '512GB', '1TB'];
+
+// 모델 이름표(열쇠 → {model, colour, capacity})와 그 상태. 앱이 켜질 때 읽고, 이름을 붙이거나 고칠 때마다 답으로 새로 받아요.
+let book = new Map();
+let bookInfo = { loaded: false, bad: false, locked: false, text: '', error: '' };
+let bookReady = null;
+
+function applyBook(reply) {
+  book = new Map((reply.entries || []).map((e) => [e.key, { model: e.model || '', colour: e.colour || '', capacity: e.capacity || '' }]));
+  bookInfo = { loaded: true, bad: !!reply.bad, locked: !!reply.locked, text: reply.text || '', error: '' };
+}
+
+/** 이름표를 읽어요(못 읽었으면 다음에 다시 해요). 결과 화면은 이것을 기다리지 않고 먼저 떠요. */
+function ensureBook() {
+  if (!bookReady) {
+    bookReady = invoke('plugin:boxscan|models')
+      .then((reply) => {
+        applyBook(reply);
+        return true;
+      })
+      .catch((e) => {
+        bookInfo.error = String(e);
+        bookReady = null;
+        return false;
+      });
+  }
+  return bookReady;
+}
+
+/** 이름: 사장님이 적은 그대로 "모델 색상 용량"(빈 칸은 빼요). 코틀린 ModelName.text와 같아요. */
+const nameText = (n) => [n.model, n.colour, n.capacity].filter(Boolean).join(' ');
+/** 모델 코드 열쇠(갤럭시 "SMA175AA"). 아니면 상품 바코드(13자리). */
+const isCode = (key) => /^SM[A-Z0-9]{4,10}$/.test(key);
+/** 라벨에 찍힌 숫자 모양: 아이폰 상품 바코드는 13자리(앞에 0)로 적어 두지만 라벨에는 0 없이 12자리로 찍혀 있어요. */
+const shownKey = (key) => (/^0\d{12}$/.test(key) ? key.slice(1) : key);
+
+/** 0.0.13 결과(찍는 화면이 열쇠를 정함)인지: doubt 칸이 true/false로 와요. 예전 결과에는 없어요. */
+const keyed = (p) => typeof p.doubt === 'boolean';
+
+/** 고친 번호가 읽힌 번호를 바로잡은 것인지(길이가 같고 두 글자까지만 다름). 코틀린 misreadFix와 같아요. */
+function misreadFix(read, typed) {
+  if (!read || !typed || read.length !== typed.length) return false;
+  let diff = 0;
+  for (let i = 0; i < read.length; i += 1) if (read[i] !== typed[i]) diff += 1;
+  return diff <= 2;
+}
+
+/**
+ * 그 폰의 분석 묶음(IMEI 등 근처에서 같이 읽힌 바코드). 번호로 찾고, 고친 번호면 읽힌 번호로 찾아요.
+ * 0.0.13 결과는 잘못 읽힌 것을 고친 경우(두 글자까지)에만 읽힌 번호로 찾아요: 다른 박스 번호로 바꿨으면 읽힌 박스 것이 아니에요.
+ */
+function unitOf(p, byNumber) {
+  const own = byNumber.get(p.number);
+  if (own || !p.original) return own;
+  return !keyed(p) || misreadFix(p.original, p.number) ? byNumber.get(p.original) : undefined;
+}
+
+/**
+ * 폰의 열쇠. 0.0.13 결과는 찍는 화면이 정한 것 그대로([이 폰은 모델 모름]을 누른 폰은 상품 바코드를 빼요),
+ * 예전 결과는 0.0.12처럼 분석의 모델 코드만(상품 바코드는 가까운 번호에 붙인 짐작이라 열쇠로 쓰지 않아요).
+ */
+function keysOf(p) {
+  if (keyed(p)) {
+    const dropped = !!(current && current.dropped && current.dropped.has(p.number));
+    return { code: p.code || null, gtin: dropped ? null : p.gtin || null, doubt: !!p.doubt, keyed: true, dropped };
+  }
+  const u = current && current.byNumber ? unitOf(p, current.byNumber) : undefined;
+  return { code: (u && u.code) || null, gtin: null, doubt: false, keyed: false, dropped: false };
+}
+
+/** 이름을 준 열쇠: 상품 바코드에 이름이 있으면 그것, 아니면 모델 코드. 없으면 null. */
+function nameKeyOf(k) {
+  if (k.gtin && book.has(k.gtin)) return k.gtin;
+  if (k.code && book.has(k.code)) return k.code;
+  return null;
+}
+
+function nameOf(k) {
+  const key = nameKeyOf(k);
+  return key ? nameText(book.get(key)) : '';
+}
+
+/**
+ * 이름을 붙여야 할 열쇠: 정해진 상품 바코드가 이름표에 없으면 그것(모델 코드의 이름이 있으면 미리 채워요: 색상만 더하면 돼요),
+ * 상품 바코드가 없으면 이름표에 없는 모델 코드. 이름을 붙일 것이 없으면 null.
+ */
+function needsKeyOf(k) {
+  if (k.gtin) return book.has(k.gtin) ? null : k.gtin;
+  if (k.code) return book.has(k.code) ? null : k.code;
+  return null;
+}
+
+/** 폰 한 대의 모델 줄(코틀린 ModelBook.line의 짧은 글과 같아요). */
+function modelLine(k) {
+  const name = nameOf(k);
+  if (name) return { text: name, state: 'NAMED' };
+  if (k.code || k.gtin) return { text: MODEL_TEXT.NEW, state: 'NEW' };
+  if (k.doubt) return { text: MODEL_TEXT.DOUBT, state: 'DOUBT' };
+  return { text: MODEL_TEXT.UNKNOWN, state: 'UNKNOWN' };
+}
+
+/** 모델별 대수: 많은 순, 같으면 먼저 나온 순. 이름이 없는 폰은 "모델 모름"으로 묶어요(보내는 글의 둘째 줄과 같아요). */
+function modelSummary(phones) {
+  const counts = [];
+  for (const p of phones) {
+    const name = nameOf(keysOf(p)) || '모델 모름';
+    const found = counts.find((c) => c.name === name);
+    if (found) found.n += 1;
+    else counts.push({ name, n: 1 });
+  }
+  counts.sort((a, b) => b.n - a.n); // 안정 정렬이라 같은 수는 먼저 나온 순서 그대로예요
+  return counts.length ? `모델별 · ${counts.map((c) => `${c.name} ${c.n}대`).join(' · ')}` : '';
+}
+
+/** 이름표나 열쇠가 어긋났을 때 결과 화면에 보여 줄 알림. */
+function bookNotice() {
+  if (!bookInfo.loaded) return bookInfo.error ? `모델 이름표를 읽지 못했어요. 이름 없이 보여 줘요. (${bookInfo.error})` : '';
+  return [bookInfo.locked ? BOOK_LOCKED : '', bookInfo.bad ? BOOK_BAD : ''].filter(Boolean).join(' ');
+}
+
+/** 이름 칸 3개(모델·색상·용량)와 용량 단추. 모델 코드 열쇠에는 색상 칸이 없어요. */
+function nameFields(code, n) {
+  return `<input class="in-model" list="dl-models" maxlength="40" placeholder="모델 (예: 갤럭시 A17)" value="${esc(n.model)}">`
+    + (code ? '' : `<input class="in-colour" list="dl-colours" maxlength="30" placeholder="색상 (예: 그레이)" value="${esc(n.colour)}">`)
+    + `<input class="in-capacity" maxlength="20" placeholder="용량 (예: 128GB)" value="${esc(n.capacity)}">`
+    + `<div class="chips">${CAPACITIES.map((c) => `<button class="chip" data-cap="${c}">${c}</button>`).join('')}</div>`;
+}
+
+/** 폰 카드의 열쇠 줄: 0.0.13 결과는 찍는 화면이 정한 열쇠, 예전 결과는 그 번호 바코드의 모델 코드. */
+function keyRows(p, unit) {
+  const k = keysOf(p);
+  const rows = [];
+  if (k.keyed) {
+    if (k.code) rows.push(`<div><span class="k">모델 코드</span> ${esc(k.code)}</div>`);
+    if (k.gtin) rows.push(`<div><span class="k">상품 바코드</span> ${esc(shownKey(k.gtin))}</div>`);
+  } else if (unit && unit.code) {
+    // 모델 코드: 그 번호의 바코드 앞부분(갤럭시 "SMS942EV"). 번호 바코드 자체에서 나온 것이라 확실해요.
+    rows.push(`<div><span class="k">모델 코드</span> ${esc(unit.code)}</div>`);
+  }
+  return rows.join('');
+}
+
 function phoneCard(p, i, unit) {
   const rows = [];
-  // 모델 코드: 그 번호의 바코드 앞부분(갤럭시 "SMS942EV"). 번호 바코드 자체에서 나온 것이라 확실해요. 보내는 글에도 적어요.
-  if (unit && unit.code) rows.push(`<div><span class="k">모델 코드</span> ${esc(unit.code)}</div>`);
   if (p.raw) rows.push(`<div><span class="k">읽은 바코드</span> ${esc(p.raw)}</div>`);
   if (p.original) rows.push(`<div><span class="k">원래 읽힌 번호</span> ${esc(p.original)}</div>`);
   // IMEI·상품 바코드·모델 바코드는 "가장 가까이에서 읽힌 번호"에 붙인 것이라, 박스가 붙어 있으면 옆 박스 것일 수 있어요.
   // 그래서 참고로만 작게 보여 주고, 보내는 글에는 적지 않아요(라벨 사진에 찍혀 있어요).
+  // 0.0.13 결과는 찍는 화면이 같은 라벨 칸으로 정한 열쇠를 위에 보여 주니, 짐작으로 붙인 상품·모델 바코드는 빼요(헷갈리지 않게).
   const near = [];
   if (unit && unit.imeis.length) near.push(`IMEI ${unit.imeis.map(esc).join(', ')}`);
-  if (unit && unit.ean) near.push(`상품 ${esc(unit.ean)}`);
-  if (unit && unit.model) near.push(`모델 ${esc(unit.model)}`);
+  if (!keyed(p) && unit && unit.ean) near.push(`상품 ${esc(unit.ean)}`);
+  if (!keyed(p) && unit && unit.model) near.push(`모델 ${esc(unit.model)}`);
   if (near.length) rows.push(`<div class="near">근처에서 같이 읽힌 바코드(참고) · ${near.join(' · ')}</div>`);
   const problems = (unit ? unit.problems : []).map((x) => `<div class="error">${esc(x)}</div>`).join('');
   // 번호가 읽힌 순간의 라벨 사진(작게, 누르면 크게). 그림은 화면이 뜬 뒤에 하나씩 불러와요.
   const shot = p.photo
     ? `<img class="shot" alt="" data-photo="${esc(p.photo)}">`
     : '<div class="muted small">라벨 사진 없음</div>';
-  return `<article class="card"><div class="title">${i + 1}. ${esc(p.brand)} · ${esc(SOURCE_TAG[p.source] || p.source)}</div>`
-    + `<div class="rep">${esc(p.number)}</div>${rows.join('')}${problems}${shot}</article>`;
+  // 모델 줄과 열쇠 줄은 renderModels가 채워요(이름을 붙이거나 고치면 그것만 다시 그려요)
+  return `<article class="card" data-i="${i}"><div class="title">${i + 1}. ${esc(p.brand)} · ${esc(SOURCE_TAG[p.source] || p.source)}</div>`
+    + `<div class="rep">${esc(p.number)}</div>`
+    + '<div class="model-row"><span class="model"></span><button class="link fix" hidden>이름 고치기</button></div>'
+    + `<div class="keys"></div>${rows.join('')}${problems}${shot}</article>`;
 }
 
-/** 라벨 사진을 작게 불러와요. 하나씩 차례로(한꺼번에 부르면 오래된 폰이 버거워요), 같은 사진은 한 번만. */
+/** 폰 카드의 모델 줄·열쇠 줄·[이름 고치기]. */
+function paintCard(card, p) {
+  const line = modelLine(keysOf(p));
+  const el = card.querySelector('.model');
+  el.textContent = line.text;
+  el.className = `model ${line.state === 'NAMED' ? 'named' : 'muted'}`;
+  card.querySelector('.fix').hidden = line.state !== 'NAMED' || !!card.querySelector('.fix-form');
+  card.querySelector('.keys').innerHTML = keyRows(p, unitOf(p, current.byNumber));
+}
+
+/** 처음 보는 열쇠마다(처음 나온 폰 순서) 그 열쇠의 폰들. */
+function namingNeeds(phones) {
+  const needs = new Map();
+  for (const p of phones) {
+    const k = keysOf(p);
+    const key = needsKeyOf(k);
+    if (!key) continue;
+    if (!needs.has(key)) needs.set(key, { key, code: k.code, phones: [] });
+    needs.get(key).phones.push(p);
+  }
+  return [...needs.values()];
+}
+
+/** 이름 붙이기 칸 하나(열쇠 하나). 사진·대수는 updateNaming이 채워요. */
+function namingCard(need) {
+  const el = document.createElement('article');
+  el.className = 'card naming';
+  el.dataset.key = need.key;
+  const code = isCode(need.key);
+  const from = !code && need.code ? book.get(need.code) : null; // 모델 코드의 이름(모델·용량)으로 미리 채워요
+  const how = code
+    ? '갤럭시 모델 코드(번호 바코드 앞부분)예요. 같은 코드에 색이 둘일 수 있어서 색상은 적지 않아요.'
+    : '사진의 상품 바코드 아래 숫자와 같을 때만 저장해 주세요.';
+  el.innerHTML = '<div class="title"></div><div class="photo-box"></div><div class="who muted small"></div>'
+    + `<div class="key-line">열쇠 <b>${esc(shownKey(need.key))}</b> · ${how}</div>`
+    + nameFields(code, from || { model: '', colour: '', capacity: '' })
+    + `<div class="buttons"><button class="save primary">저장</button>${code ? '' : '<button class="drop">숫자가 달라요 · 이 폰은 모델 모름</button>'}</div>`
+    + '<div class="msg error small"></div>';
+  return el;
+}
+
+/** 이름 붙이기 칸의 대수·사진. 사진은 그 열쇠의 폰 가운데 사진이 있는 첫 폰의 것(바뀔 때만 다시 불러와요). */
+function updateNaming(el, need) {
+  const first = need.phones.find((p) => p.photo) || need.phones[0];
+  const numbers = need.phones.slice(0, 3).map((p) => p.number).join(', ');
+  const more = need.phones.length > 3 ? ` 외 ${need.phones.length - 3}대` : '';
+  el.querySelector('.title').textContent = `처음 보는 모델 · ${need.phones.length}대 (${numbers}${more})`;
+  el.dataset.phone = first.number;
+  const box = el.querySelector('.photo-box');
+  const photo = first.photo || '';
+  if (box.dataset.for !== photo || !box.firstChild) {
+    box.dataset.for = photo;
+    box.innerHTML = photo ? `<img class="shot" alt="" data-photo="${esc(photo)}">` : '<div class="muted small">라벨 사진 없음</div>';
+  }
+  el.querySelector('.who').textContent = `${photo ? '사진의 폰' : '폰'}: ${first.brand} ${first.number}`;
+}
+
+/** 이름 붙이기 칸들을 맞춰요: 있던 칸은 그대로 두고(적던 글과 사진이 남게) 대수만 고치고, 새 칸은 더하고, 다 된 칸은 빼요. */
+function renderNaming(phones) {
+  const list = $('naming-list');
+  const needs = namingNeeds(phones);
+  const old = new Map([...list.querySelectorAll('article.naming')].map((el) => [el.dataset.key, el]));
+  for (const need of needs) {
+    const el = old.get(need.key) || namingCard(need);
+    old.delete(need.key);
+    updateNaming(el, need);
+    list.appendChild(el); // 처음 나온 폰 순서로(있던 칸은 자리만 옮겨요)
+  }
+  for (const el of old.values()) el.remove();
+  $('naming').hidden = !needs.length;
+}
+
+/** 이름 칸에서 고를 수 있는 값(이름표에 있는 모델·색상). */
+function renderLists() {
+  const uniq = (pick) => [...new Set([...book.values()].map(pick).filter(Boolean))];
+  $('dl-models').innerHTML = uniq((n) => n.model).map((v) => `<option value="${esc(v)}">`).join('');
+  $('dl-colours').innerHTML = uniq((n) => n.colour).map((v) => `<option value="${esc(v)}">`).join('');
+}
+
+/** 이름표나 열쇠가 바뀌면 요약·카드의 모델 줄·이름 붙이기만 다시 그려요(라벨 사진은 다시 불러오지 않아요). */
+function renderModels() {
+  if (!current) return;
+  const phones = current.scan.phones || [];
+  $('sum-models').textContent = modelSummary(phones);
+  for (const card of document.querySelectorAll('#units article.card[data-i]')) paintCard(card, phones[Number(card.dataset.i)]);
+  renderNaming(phones);
+  renderLists();
+  const notice = bookNotice();
+  $('model-msg').textContent = notice;
+  $('model-msg').hidden = !notice;
+  loadShots(); // 새로 생긴 이름 붙이기 칸의 사진만 불러와요(불러온 사진은 건너뛰어요)
+}
+
+/** 이름 칸의 글로 열쇠에 이름을 붙이거나 고쳐요. 됐으면 true. 모델이 빈칸이거나 거절되면 그 까닭을 칸 아래에 적어요. */
+async function saveName(form, key) {
+  const value = (sel) => ((form.querySelector(sel) || {}).value || '').trim();
+  const msg = form.querySelector('.msg');
+  const model = value('.in-model');
+  if (!model) {
+    msg.textContent = NO_MODEL;
+    return false;
+  }
+  const btn = form.querySelector('button.save');
+  btn.disabled = true;
+  msg.textContent = '';
+  try {
+    applyBook(await invoke('plugin:boxscan|set_model', { key, model, colour: isCode(key) ? '' : value('.in-colour'), capacity: value('.in-capacity') }));
+    return true;
+  } catch (e) {
+    msg.textContent = String(e);
+    return false;
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+async function saveNaming(el) {
+  if (await saveName(el, el.dataset.key)) {
+    renderModels();
+    renderBookLine();
+  }
+}
+
+/**
+ * [숫자가 달라요 · 이 폰은 모델 모름]: 사진의 폰은 이 결과에서만 상품 바코드를 빼요(옆 박스 것이 붙었을 때).
+ * 이름표는 바꾸지 않아요. 그 열쇠의 다른 폰이 남아 있으면 칸이 그 폰의 사진으로 바뀌어요.
+ */
+function dropPhone(el) {
+  current.dropped.add(el.dataset.phone);
+  renderModels();
+}
+
+/** [이름 고치기]: 그 폰에 이름을 준 열쇠를 고쳐요. 같은 열쇠의 폰이 모두(다음에 찍는 박스도) 바뀐다고 알려요. */
+function openFix(card) {
+  if (card.querySelector('.fix-form')) return;
+  const phones = current.scan.phones || [];
+  const key = nameKeyOf(keysOf(phones[Number(card.dataset.i)]));
+  if (!key) return;
+  const n = phones.filter((q) => nameKeyOf(keysOf(q)) === key).length;
+  const form = document.createElement('div');
+  form.className = 'fix-form';
+  form.dataset.key = key;
+  form.innerHTML = `<div class="note small">열쇠 ${esc(shownKey(key))}의 이름이에요. 고치면 이 결과의 같은 모델 ${n}대가 모두 바뀌고, 다음에 찍는 같은 열쇠의 박스도 바뀌어요.</div>`
+    + nameFields(isCode(key), book.get(key))
+    + '<div class="buttons"><button class="save primary">저장</button><button class="cancel">그만두기</button></div><div class="msg error small"></div>';
+  card.querySelector('.model-row').after(form);
+  card.querySelector('.fix').hidden = true;
+}
+
+async function saveFix(card) {
+  const form = card.querySelector('.fix-form');
+  if (await saveName(form, form.dataset.key)) {
+    form.remove();
+    renderModels();
+    renderBookLine();
+  }
+}
+
+function closeFix(card) {
+  const form = card.querySelector('.fix-form');
+  if (form) form.remove();
+  paintCard(card, (current.scan.phones || [])[Number(card.dataset.i)]);
+}
+
+// ---- 첫 화면의 모델 이름표 ----
+
+function renderBookLine() {
+  $('book-line').textContent = bookInfo.loaded ? `모델 이름표 ${book.size}개` : bookInfo.error ? '모델 이름표를 읽지 못했어요' : '모델 이름표를 읽는 중…';
+  const alert = bookInfo.loaded ? [bookInfo.locked ? BOOK_LOCKED : '', bookInfo.bad ? BOOK_BAD : ''].filter(Boolean).join(' ') : bookInfo.error;
+  $('book-alert').textContent = alert;
+  $('book-alert').hidden = !alert;
+  if (!$('book-list').hidden) renderBookList();
+}
+
+function renderBookList() {
+  const entries = [...book.entries()];
+  $('book-list').innerHTML = entries.length
+    ? entries.map(([key, n]) => `<div class="entry" data-key="${esc(key)}"><div class="grow"><b>${esc(nameText(n))}</b>`
+      + `<div class="muted small">${esc(shownKey(key))} · ${isCode(key) ? '갤럭시 모델 코드' : '상품 바코드'}</div></div>`
+      + '<button class="del">지우기</button></div>').join('')
+    : '<p class="muted small">아직 이름표가 없어요. 결과 화면에서 처음 보는 모델에 이름을 붙이면 여기에 쌓여요.</p>';
+}
+
+/** [이름표 보내기]: 이름표 글을 카톡 등으로 보내고 복사도 해 둬요(다른 폰의 [이름표 넣기]에 붙여 넣으면 돼요). */
+async function sendBook() {
+  const msg = $('book-msg');
+  if (!bookInfo.loaded && !(await ensureBook())) {
+    msg.textContent = '이름표를 읽지 못해서 보낼 수 없어요.';
+    return;
+  }
+  if (!book.size) {
+    msg.textContent = '보낼 이름표가 없어요.';
+    return;
+  }
+  try {
+    await invoke('plugin:boxscan|share', { text: bookInfo.text, paths: [], title: '모델 이름표 보내기', copy: true });
+    msg.textContent = `이름표 ${book.size}개를 보내요. 복사도 해 뒀어요: 다른 폰의 [이름표 넣기]에 붙여 넣으면 돼요.`;
+  } catch (e) {
+    msg.textContent = String(e);
+  }
+}
+
+// 마지막으로 넣은 이름표 글([넣은 이름으로 바꾸기]가 같은 글로 다시 넣어요)
+let lastImport = '';
+
+function importLine(r) {
+  const parts = [`새 이름 ${r.added}개`, r.changed ? `바꾼 이름 ${r.changed}개` : '', `이미 있던 이름 ${r.same}개`, r.skipped ? `못 읽은 줄 ${r.skipped}개` : ''];
+  let line = `넣었어요: ${parts.filter(Boolean).join(' · ')}.`;
+  if (r.conflicts) line += ` 이미 다른 이름이 붙은 열쇠 ${r.conflicts}개는 그대로 두었어요(이 폰에서 고친 이름일 수 있어요). 넣은 이름으로 바꾸려면 [넣은 이름으로 바꾸기]를 누르세요.`;
+  return line;
+}
+
+/** [이름표 넣기]: 붙여 넣은 글을 이름표에 더해요. 이미 다른 이름이 있는 열쇠는 [넣은 이름으로 바꾸기]를 눌러야 바꿔요. */
+async function importBook(replace) {
+  const msg = $('book-msg');
+  const text = replace ? lastImport : $('book-text').value;
+  if (!text.trim()) {
+    msg.textContent = '넣을 이름표 글을 붙여 넣어 주세요.';
+    return;
+  }
+  const btn = replace ? $('btn-book-replace') : $('btn-book-import-go');
+  btn.disabled = true;
+  try {
+    const reply = await invoke('plugin:boxscan|import_models', { text, replace });
+    applyBook(reply);
+    lastImport = text;
+    msg.textContent = importLine(reply);
+    $('btn-book-replace').hidden = replace || !reply.conflicts;
+    renderBookLine();
+  } catch (e) {
+    msg.textContent = String(e);
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+/**
+ * 라벨 사진을 작게 불러와요. 하나씩 차례로(한꺼번에 부르면 오래된 폰이 버거워요), 같은 사진은 한 번만.
+ * 이미 불러온 사진은 건너뛰어요(이름을 저장해서 이름 붙이기 칸이 바뀌어도 다시 안 불러요).
+ */
 async function loadShots() {
   const run = ++shotRun;
   const cache = new Map();
   for (const img of document.querySelectorAll('img.shot[data-photo]')) {
     if (run !== shotRun) return; // 다른 결과 화면으로 바뀌었어요
+    if (img.getAttribute('src')) continue;
     const path = img.dataset.photo;
     try {
       if (!cache.has(path)) cache.set(path, (await invoke('plugin:boxscan|thumb', { path, side: 480 })).data);
@@ -267,16 +664,6 @@ function identStats(phones, byNumber) {
   return brands;
 }
 
-function identLine(brands) {
-  const parts = Object.entries(brands).map(([brand, b]) => {
-    const bits = [];
-    if (b.code) bits.push(`모델 코드 ${b.code}`);
-    bits.push(`상품 바코드 ${b.ean}`);
-    return `${brand} ${b.phones}대 중 ${bits.join(' · ')} (하나라도 ${b.any})`;
-  });
-  return parts.length ? `바코드로 모델을 알 수 있는 폰(확인용): ${parts.join(' / ')}` : '';
-}
-
 function showResult(notice = '') {
   const { scan, analysis } = current;
   $('recovered').textContent = notice;
@@ -294,11 +681,23 @@ function showResult(notice = '') {
   }
 
   const byNumber = new Map(analysis.units.map((u) => [u.rep_no, u]));
+  current.byNumber = byNumber;
+  current.dropped = current.dropped || new Set(); // [이 폰은 모델 모름]을 누른 폰(이 결과에서만)
+  // 바코드만으로 모델을 알 수 있는 폰의 수(0단계 확인 항목): 화면에는 모델별 대수를 보여 주고, 이것은 보고서에만 넣어요
   current.ident = identStats(phones, byNumber);
-  $('sum-ident').textContent = identLine(current.ident);
   $('units').innerHTML = phones.length
-    ? phones.map((p, i) => phoneCard(p, i, byNumber.get(p.number) || byNumber.get(p.original))).join('')
+    ? phones.map((p, i) => phoneCard(p, i, unitOf(p, byNumber))).join('')
     : '<p class="muted">목록이 비어 있어요.</p>';
+  $('naming-list').innerHTML = '';
+  renderModels();
+  // 이름표를 아직 못 읽었으면(앱이 켜지자마자 되살린 결과 등) 읽는 대로 이름을 채워요. 결과는 기다리지 않고 먼저 보여 줘요.
+  if (!bookInfo.loaded) {
+    const shown = current;
+    ensureBook().then(() => {
+      if (current === shown) renderModels();
+      renderBookLine();
+    });
+  }
 
   // 공용 규칙이 찾았는데 목록에 없는 번호(지웠거나, 찍는 화면이 놓친 것) — 시험 단계 확인용
   const listed = new Set(phones.flatMap((p) => [p.number, p.original].filter(Boolean)));
@@ -324,7 +723,6 @@ function showResult(notice = '') {
   $('home').hidden = true;
   $('result').hidden = false;
   window.scrollTo(0, 0);
-  loadShots();
 }
 
 // 한 번에 보내는 사진 수. 카톡은 사진을 한 번에 30장까지 묶어 보내서, 넘으면 나눠 보내요.
@@ -349,13 +747,18 @@ async function sendNumbers() {
   const btn = $('btn-send');
   btn.disabled = true;
   try {
-    // 글: 한 줄에 한 대(번호 옆에 그 번호 바코드의 모델 코드). 사진: 같은 사진에 여러 대가 있으면 한 번만.
+    // 글: 한 줄에 한 대(번호 옆에 모델 이름, 이름이 없으면 그 번호 바코드의 모델 코드), 이름이 있으면 모델별 대수.
+    // 사진: 같은 사진에 여러 대가 있으면 한 번만.
+    const listed = phones.map((p) => {
+      const k = keysOf(p);
+      return { ...p, code: k.code, gtin: k.gtin, name: nameOf(k) || null };
+    });
     let text;
     try {
-      text = await invoke('share_text', { phones, analysis: current.analysis });
+      text = await invoke('share_text', { phones: listed, analysis: current.analysis });
     } catch (e) {
-      // 글을 못 만들어도 번호는 보내요(모델 코드 없이 번호만)
-      text = [`굳폰 재고 ${phones.length}대`, ...phones.map((p, i) => `${i + 1}. ${p.brand} ${p.number}`)].join('\n');
+      // 글을 못 만들어도 번호는 보내요(이름이 있으면 이름까지)
+      text = [`굳폰 재고 ${phones.length}대`, ...listed.map((p, i) => `${i + 1}. ${p.brand} ${p.number}${p.name ? ` · ${p.name}` : ''}`)].join('\n');
     }
     const all = [...new Set(phones.map((p) => p.photo).filter(Boolean))];
     if (sendFrom >= all.length) sendFrom = 0;
@@ -405,6 +808,12 @@ function buildReport() {
     failed_photos: scan.failed_photos || 0,
     // 바코드만으로 모델을 알 수 있는 폰의 수(브랜드별): 다음 단계 설계에 쓰는 0단계 확인 항목
     ident: current.ident || {},
+    // 폰마다 모델 열쇠와 이름표의 이름(같은 라벨 칸이 맞게 붙였는지 사장님 보고서로 다시 재요). dropped = [이 폰은 모델 모름]
+    models: (scan.phones || []).map((p) => {
+      const k = keysOf(p);
+      return { number: p.number, code: k.code, gtin: k.gtin, doubt: k.doubt, keyed: k.keyed, dropped: k.dropped, name: nameOf(k) || null };
+    }),
+    book_size: book.size,
     reads: scan.reads,
     analysis,
     note: $('note').value.trim(),
@@ -446,9 +855,74 @@ $('btn-send-reset').addEventListener('click', () => {
   $('btn-send-reset').hidden = true;
   $('send-msg').textContent = '처음 사진부터 다시 보내요. [번호와 사진 보내기]를 누르세요.';
 });
-$('units').addEventListener('click', (e) => {
-  const img = e.target.closest('img.shot');
-  if (img && img.dataset.photo) toggleShot(img);
+// 결과 화면의 누르기: 라벨 사진 크게·작게, 용량 단추, 이름 저장, [숫자가 달라요 · 이 폰은 모델 모름], [이름 고치기]
+$('result').addEventListener('click', (e) => {
+  const t = e.target;
+  const img = t.closest('img.shot');
+  if (img && img.dataset.photo) {
+    toggleShot(img);
+    return;
+  }
+  const chip = t.closest('button.chip');
+  if (chip) {
+    const form = chip.closest('.fix-form, article.naming');
+    if (form) form.querySelector('.in-capacity').value = chip.dataset.cap;
+    return;
+  }
+  const save = t.closest('button.save');
+  if (save) {
+    const naming = save.closest('article.naming');
+    if (naming) saveNaming(naming);
+    else saveFix(save.closest('article.card'));
+    return;
+  }
+  const drop = t.closest('button.drop');
+  if (drop) {
+    dropPhone(drop.closest('article.naming'));
+    return;
+  }
+  const fix = t.closest('button.fix');
+  if (fix) {
+    openFix(fix.closest('article.card'));
+    return;
+  }
+  const cancel = t.closest('button.cancel');
+  if (cancel) closeFix(cancel.closest('article.card'));
+});
+
+// 첫 화면의 모델 이름표
+$('btn-book-view').addEventListener('click', () => {
+  const list = $('book-list');
+  list.hidden = !list.hidden;
+  $('btn-book-view').textContent = list.hidden ? '이름표 보기' : '이름표 닫기';
+  if (!list.hidden) renderBookList();
+  if (!bookInfo.loaded) ensureBook().then(renderBookLine);
+});
+$('btn-book-send').addEventListener('click', sendBook);
+$('btn-book-import').addEventListener('click', () => {
+  $('book-import').hidden = !$('book-import').hidden;
+  if (!$('book-import').hidden) $('book-text').focus();
+});
+$('btn-book-import-go').addEventListener('click', () => importBook(false));
+$('btn-book-replace').addEventListener('click', () => importBook(true));
+// 지우기는 두 번 눌러야 해요(잘못 눌러 지우지 않게)
+$('book-list').addEventListener('click', async (e) => {
+  const btn = e.target.closest('button.del');
+  if (!btn) return;
+  if (!btn.dataset.armed) {
+    btn.dataset.armed = '1';
+    btn.textContent = '한 번 더 누르면 지워요';
+    return;
+  }
+  btn.disabled = true;
+  try {
+    applyBook(await invoke('plugin:boxscan|set_model', { key: btn.closest('.entry').dataset.key, model: '', colour: '', capacity: '' }));
+    $('book-msg').textContent = '이름표에서 지웠어요.';
+    renderBookLine();
+  } catch (err) {
+    $('book-msg').textContent = String(err);
+    btn.disabled = false;
+  }
 });
 
 // 앱이 켜질 때: 결과 화면이 받지 못한 결과가 있으면 되살려요.
@@ -532,3 +1006,5 @@ async function recover() {
 }
 
 recover();
+// 모델 이름표는 따로 읽어요(되살리기를 기다리게 하지 않아요)
+ensureBook().then(renderBookLine);
