@@ -9,6 +9,26 @@ import zxingcpp.BarcodeReader
 import java.io.File
 
 /** 카메라 화면과 플러그인이 주고받는 결과(JSON 문자열). 키 이름은 러스트 모델과 같아요(snake_case). */
+/**
+ * 파일을 통째로 써요: 옆의 임시 파일에 끝까지 쓰고, 그 내용을 저장 장치에 내린(sync) 뒤에 이름을 바꿔요.
+ * 쓰는 도중에 저장 공간이 떨어지거나 앱이 꺼져도 반쯤 쓰인 파일이 남지 않고, 앞서 있던 온전한 파일도 그대로예요.
+ * 내리지 않고 이름만 바꾸면, 그 직후 폰 전원이 꺼졌을 때(낡은 배터리) 이름은 새 파일인데 내용이 비어 있을 수 있어요.
+ * 실패하면 예외. (결과·임시 목록 파일과 이름표 파일이 같이 써요.)
+ */
+internal fun writeWhole(file: File, text: String) {
+    val tmp = File(file.path + ".tmp")
+    try {
+        java.io.FileOutputStream(tmp).use { out ->
+            out.write(text.toByteArray(Charsets.UTF_8))
+            out.flush()
+            out.fd.sync()
+        }
+        if (!tmp.renameTo(file)) throw java.io.IOException("이름을 바꾸지 못했어요")
+    } finally {
+        if (tmp.exists()) tmp.delete() // 실패했을 때만 남아 있어요
+    }
+}
+
 object ScanJson {
     const val EXTRA_RESULT = "kr.goodphone.boxscan.RESULT"
     const val EXTRA_ERROR = "kr.goodphone.boxscan.ERROR"
@@ -118,26 +138,6 @@ object ScanJson {
     /** 파일을 쓰는 일. 시험에서는 '저장 공간이 없는' 상황을 흉내 내려고 바꿔 끼워요(앱에서는 바꾸지 않아요). */
     @Volatile
     internal var write: (File, String) -> Unit = { file, text -> writeWhole(file, text) }
-
-    /**
-     * 파일을 통째로 써요: 옆의 임시 파일에 끝까지 쓰고, 그 내용을 저장 장치에 내린(sync) 뒤에 이름을 바꿔요.
-     * 쓰는 도중에 저장 공간이 떨어지거나 앱이 꺼져도 반쯤 쓰인 파일이 남지 않고, 앞서 있던 온전한 파일도 그대로예요.
-     * 내리지 않고 이름만 바꾸면, 그 직후 폰 전원이 꺼졌을 때(낡은 배터리) 이름은 새 파일인데 내용이 비어 있을 수 있어요.
-     * 실패하면 예외.
-     */
-    private fun writeWhole(file: File, text: String) {
-        val tmp = File(file.path + ".tmp")
-        try {
-            java.io.FileOutputStream(tmp).use { out ->
-                out.write(text.toByteArray(Charsets.UTF_8))
-                out.flush()
-                out.fd.sync()
-            }
-            if (!tmp.renameTo(file)) throw java.io.IOException("이름을 바꾸지 못했어요")
-        } finally {
-            if (tmp.exists()) tmp.delete() // 실패했을 때만 남아 있어요
-        }
-    }
 
     /** 찍는 중인 목록을 임시로 적어 두는 파일. 목록이 바뀔 때마다, 그리고 화면을 떠나는 순간에 써요. */
     const val DRAFT_FILE = "result-draft.json"

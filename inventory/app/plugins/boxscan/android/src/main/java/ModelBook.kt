@@ -1,0 +1,217 @@
+package kr.goodphone.boxscan
+
+import java.io.File
+
+/** 사장님이 붙인 이름: 모델(꼭) · 색상 · 용량. [text]는 채운 칸만 빈칸 하나씩 띄워 이어 붙인 것(예: 아이폰 18 Pro 실버 256GB). */
+data class ModelName(val model: String, val colour: String = "", val capacity: String = "") {
+    val text: String get() = listOf(model, colour, capacity).filter { it.isNotBlank() }.joinToString(" ")
+}
+
+/** 폰 한 대의 모델 상태: 이름 있음 / 열쇠는 있는데 이름이 없음 / 옆 박스와 헷갈림 / 열쇠가 없음. */
+enum class ModelState { NAMED, NEW, DOUBT, UNKNOWN }
+
+/** 모델 줄을 어디에 보이는지: 찍는 화면(무엇을 하면 되는지까지), 사진에서 읽기, 짧게(목록). */
+enum class LineStyle { LIVE, PHOTO, SHORT }
+
+data class ModelLine(val text: String, val state: ModelState)
+
+/** 이름표 글 넣기 결과: 새로 넣음·바뀜·그대로·못 읽은 줄 수, 아예 못 넣었으면 그 까닭. */
+data class ImportOutcome(val added: Int, val changed: Int, val same: Int, val skipped: Int, val error: String? = null)
+
+/**
+ * 모델 이름표: 열쇠(갤럭시 모델 코드 `SM…`, 상품 바코드 13자리) → 사장님이 한 번 붙인 모델·색상·용량.
+ * 폰 안 파일([file], `files/models.txt`)에 [exportText] 글 그대로(UTF-8) 통째로 써요(임시 파일에 다 쓰고 이름 바꾸기).
+ * 파일에 못 읽는 줄이 있으면([bad]) 읽을 수 있는 줄만 쓰고, [load]의 repair = true일 때만 원본을 `models.txt.bad`로 옆에 두고 다시 써요.
+ * 파일 자체를 못 읽으면([locked]) 고치기를 모두 거절해요(빈 이름표로 덮어써서 앞서 붙인 이름을 잃지 않게).
+ * 한 스레드에서만 써요(플러그인의 이름표 작업 스레드, 또는 읽기만 하는 찍는 화면).
+ */
+class ModelBook private constructor(
+    private val file: File,
+    private var names: LinkedHashMap<String, ModelName>,
+    val bad: Boolean,
+    val locked: Boolean,
+) {
+    /** 넣은 순서대로. */
+    val entries: Map<String, ModelName> get() = names
+
+    /** 파일을 쓰는 일. 시험에서 '저장 공간이 없는' 상황을 흉내 내려고 바꿔 끼워요. */
+    internal var write: (File, String) -> Unit = { f, text -> writeWhole(f, text) }
+
+    /** 이름: 모델 코드 먼저(번호 바코드 자체라 확실해요), 없으면 상품 바코드. */
+    fun nameOf(keys: Keys?): ModelName? = keys?.code?.let { names[it] } ?: keys?.gtin?.let { names[it] }
+
+    /** 이름을 붙이거나 고칠 열쇠: 이름이 있으면 그 이름을 준 열쇠, 없으면 확실한 쪽(코드, 없으면 상품 바코드). */
+    fun keyFor(keys: Keys?): String? {
+        if (keys == null) return null
+        keys.code?.let { if (names.containsKey(it)) return it }
+        keys.gtin?.let { if (names.containsKey(it)) return it }
+        return keys.code ?: keys.gtin
+    }
+
+    /** 이름 붙이기·고치기. null = 됐어요, 아니면 까닭. */
+    fun put(key: String, name: ModelName): String? {
+        if (locked) return LOCKED
+        val k = key.trim().uppercase()
+        if (!validKey(k)) return BAD_KEY
+        val clean = cleanName(name) ?: return NO_MODEL
+        val next = LinkedHashMap(names)
+        next[k] = clean
+        return save(next)
+    }
+
+    /** 지우기. 없는 열쇠면 그대로(됐어요). */
+    fun remove(key: String): String? {
+        if (locked) return LOCKED
+        val k = key.trim().uppercase()
+        if (!names.containsKey(k)) return null
+        val next = LinkedHashMap(names)
+        next.remove(k)
+        return save(next)
+    }
+
+    private fun save(next: LinkedHashMap<String, ModelName>): String? = try {
+        write(file, textOf(next))
+        names = next
+        null
+    } catch (e: Throwable) {
+        WRITE_FAILED
+    }
+
+    /** 이름표 글: 머리줄 + 한 줄에 `열쇠 | 모델 | 색상 | 용량`(뒤쪽 빈 칸은 빼요). 파일도 이 글 그대로예요. */
+    fun exportText(): String = textOf(names)
+
+    /** 이름표 글 넣기: 같은 열쇠는 새 이름으로 바꿔요. 머리줄·`#` 줄·빈 줄은 세지 않아요. 바뀐 것이 있을 때만 파일을 써요. */
+    fun importText(text: String): ImportOutcome {
+        if (locked) return ImportOutcome(0, 0, 0, 0, LOCKED)
+        val lines = text.removePrefix("﻿").lines().map { it.trim().removePrefix("﻿") }.filter { it.isNotEmpty() && !it.startsWith("#") }
+        if (lines.size > IMPORT_MAX_LINES) return ImportOutcome(0, 0, 0, 0, TOO_MANY)
+        val next = LinkedHashMap(names)
+        var added = 0
+        var changed = 0
+        var same = 0
+        var skipped = 0
+        for (line in lines) {
+            val (key, name) = parse(line) ?: run { skipped++; null } ?: continue
+            when (next[key]) {
+                null -> added++
+                name -> same++
+                else -> changed++
+            }
+            next[key] = name
+        }
+        if (added + changed > 0) save(next)?.let { return ImportOutcome(0, 0, 0, 0, it) }
+        return ImportOutcome(added, changed, same, skipped)
+    }
+
+    /** 폰 한 대의 모델 줄(이름, 아니면 상태별 안내). */
+    fun line(keys: Keys?, style: LineStyle): ModelLine {
+        nameOf(keys)?.let { return ModelLine(it.text, ModelState.NAMED) }
+        val state = when {
+            keys?.code != null || keys?.gtin != null -> ModelState.NEW
+            keys?.doubt == true -> ModelState.DOUBT
+            else -> ModelState.UNKNOWN
+        }
+        return ModelLine(TEXTS.getValue(state)[style.ordinal], state)
+    }
+
+    companion object {
+        const val MODEL_MAX = 40
+        const val COLOUR_MAX = 30
+        const val CAPACITY_MAX = 20
+        const val IMPORT_MAX_LINES = 5000
+        const val HEADER = "# 굳폰 재고 모델 이름표 (열쇠 | 모델 | 색상 | 용량)"
+
+        const val NO_MODEL = "모델 이름을 적어 주세요"
+        const val BAD_KEY = "열쇠가 맞지 않아요"
+        const val LOCKED = "이름표 파일을 읽지 못해서 지금은 고칠 수 없어요. 앱을 완전히 껐다가 다시 켜 주세요"
+        const val WRITE_FAILED = "이름표를 저장하지 못했어요. 폰의 저장 공간을 확인해 주세요"
+        const val TOO_MANY = "한 번에 넣을 수 있는 줄은 ${IMPORT_MAX_LINES}줄까지예요"
+
+        /** 상태별 글: LIVE, PHOTO, SHORT 차례(NAMED는 이름을 써요). JS 결과 화면의 짧은 글과 똑같아야 해요. */
+        private val TEXTS = mapOf(
+            ModelState.NEW to listOf("처음 보는 모델 · [완료] 뒤에 이름을 한 번만 붙여 주세요", "처음 보는 모델 · 결과 화면에서 이름을 붙여 주세요", "처음 보는 모델"),
+            ModelState.DOUBT to listOf("모델을 정하지 못했어요 · 옆 박스와 떨어뜨려 비춰 주세요", "모델을 정하지 못했어요(옆 박스 바코드와 헷갈려요)", "모델 정하지 못함"),
+            ModelState.UNKNOWN to listOf("모델 아직 모름 · 라벨 오른쪽 위 상품 바코드도 비춰 주세요", "모델 모름(상품 바코드가 안 보여요)", "모델 모름"),
+        )
+
+        private val CODE = Regex("^SM[A-Z0-9]{4,10}$")
+
+        /** 열쇠인지: 대문자로 바꿔서 갤럭시 모델 코드(`SM` + 4~10자) 또는 검사 숫자가 맞는 13자리 상품 바코드. */
+        fun validKey(key: String): Boolean {
+            val k = key.uppercase()
+            return CODE.matches(k) || ModelLink.gtinOf(k, "EAN_13") == k
+        }
+
+        /** 칸 글 다듬기: `|`·줄바꿈·제어 글자는 빈칸으로, 빈칸은 하나로, 앞뒤 빈칸 빼고 [max]자까지(이모지를 반쪽으로 자르지 않게). */
+        fun clean(s: String, max: Int): String {
+            val spaced = s.map { if (it == '|' || it.isISOControl() || it.isWhitespace()) ' ' else it }.joinToString("")
+            var t = spaced.trim().replace(Regex(" +"), " ")
+            if (t.length > max) {
+                t = t.substring(0, max)
+                if (t.last().isHighSurrogate()) t = t.dropLast(1)
+            }
+            return t.trim()
+        }
+
+        private fun cleanName(n: ModelName): ModelName? {
+            val model = clean(n.model, MODEL_MAX)
+            if (model.isEmpty()) return null
+            return ModelName(model, clean(n.colour, COLOUR_MAX), clean(n.capacity, CAPACITY_MAX))
+        }
+
+        /** 한 줄 `열쇠 | 모델 | 색상 | 용량`(색상·용량은 없어도 돼요). 못 읽으면 null. */
+        private fun parse(line: String): Pair<String, ModelName>? {
+            val parts = line.split('|')
+            if (parts.size !in 2..4) return null
+            val key = parts[0].trim().uppercase()
+            if (!validKey(key)) return null
+            val name = cleanName(ModelName(parts[1], parts.getOrElse(2) { "" }, parts.getOrElse(3) { "" })) ?: return null
+            return key to name
+        }
+
+        private fun textOf(names: Map<String, ModelName>): String = buildString {
+            append(HEADER).append('\n')
+            for ((key, n) in names) {
+                val fields = mutableListOf(key, n.model, n.colour, n.capacity)
+                while (fields.size > 2 && fields.last().isEmpty()) fields.removeAt(fields.size - 1)
+                append(fields.joinToString(" | ")).append('\n')
+            }
+        }
+
+        /**
+         * 파일에서 이름표를 읽어요. 파일이 없으면 빈 이름표. 못 읽는 줄이 있으면 읽을 수 있는 줄만 쓰고([bad]),
+         * [repair]면 원본을 `models.txt.bad`로 옆에 두고 파일을 다시 써요(찍는 화면은 읽기만 해서 false).
+         * 원본을 옆에 두지 못하면 고치기를 막아요(못 읽는 줄을 백업 없이 지우지 않게).
+         */
+        fun load(file: File, repair: Boolean): ModelBook {
+            if (!file.exists()) return ModelBook(file, LinkedHashMap(), bad = false, locked = false)
+            val text = try {
+                if (!file.isFile) throw java.io.IOException("파일이 아니에요")
+                file.readText(Charsets.UTF_8)
+            } catch (e: Throwable) {
+                return ModelBook(file, LinkedHashMap(), bad = false, locked = true)
+            }
+            val names = LinkedHashMap<String, ModelName>()
+            var bad = false
+            for (raw in text.removePrefix("﻿").lines()) {
+                val line = raw.trim()
+                if (line.isEmpty() || line.startsWith("#")) continue
+                val got = parse(line)
+                if (got == null) bad = true else names[got.first] = got.second
+            }
+            if (bad && repair) {
+                try {
+                    file.copyTo(File(file.path + ".bad"), overwrite = true)
+                } catch (e: Throwable) {
+                    return ModelBook(file, names, bad = true, locked = true)
+                }
+                try {
+                    writeWhole(file, textOf(names))
+                } catch (ignored: Throwable) {
+                    // 원본은 옆에 있어요. 다음에 이름을 붙일 때 읽을 수 있는 줄만 다시 써요.
+                }
+            }
+            return ModelBook(file, names, bad, locked = false)
+        }
+    }
+}
