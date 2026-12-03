@@ -90,6 +90,20 @@ class ModelKeysTest {
         assertNull(t.keysFor(Phone("갤럭시", "5555555", "직접"))) // 본 적 없는 번호
     }
 
+    @Test fun number_changed_to_another_box_uses_that_boxs_keys() {
+        val t = KeyTracker()
+        t.see(galaxyLabel(), PHOTO_WEIGHT) // 1112223 ↔ SMA175AA · EAN_A
+        // 두 글자까지 다르면 잘못 읽힌 것을 고친 것: 읽힌 라벨의 모델
+        assertEquals("SMA175AA", t.keysFor(Phone("갤럭시", "1112299", "고침", original = "1112223"))!!.code)
+        // 더 다르면 다른 박스로 바꾼 것: 읽힌 라벨의 모델을 쓰지 않아요
+        assertNull(t.keysFor(Phone("갤럭시", "1112999", "고침", original = "1112223"))) // 세 글자
+        assertNull(t.keysFor(Phone("갤럭시", "1119999", "고침", original = "1112223")))
+        assertNull(t.keysFor(Phone("갤럭시", "11122230", "고침", original = "1112223"))) // 길이가 달라요
+        // 바꾼 번호의 라벨을 이 화면에서 봤으면 그 라벨의 모델
+        t.see(galaxyLabel(line = FakeLabel.A17B, product = FakeLabel.EAN_B), PHOTO_WEIGHT) // 7778889
+        assertEquals(Keys("갤럭시", "SMA175AA", FakeLabel.EAN_B, false), t.keysFor(Phone("갤럭시", "7778889", "고침", original = "1112223")))
+    }
+
     @Test fun doubt_flag_only_when_doubts_dominate() {
         val t = KeyTracker()
         t.see(doubtFrame(), FRAME_WEIGHT)
