@@ -115,6 +115,8 @@ button.link { display: block; margin: 0 0 6px; padding: 6px 2px; border: 0; back
 .card .model.named { font-weight: 700; color: var(--text); }
 .card .model.muted { color: var(--muted); }
 .card .model-row button.link { display: inline; margin: 0; padding: 4px 2px; font-size: 14px; }
+/* 이름 옆 작은 출처(라벨 글씨·같은 모델 박스·이름표) */
+.card .from { padding: 1px 7px; border: 1px solid var(--line); border-radius: 999px; color: var(--muted); font-size: 12px; white-space: nowrap; }
 /* 처음 보는 모델에 이름 붙이기: 따뜻한 색 카드로 눈에 띄게 */
 #naming { margin: 4px 0 14px; }
 #naming .naming-head { font-size: 18px; margin: 0 0 2px; }
@@ -151,6 +153,8 @@ button.chip { padding: 6px 10px; font-size: 14px; border-radius: 16px; }
 /* 첫 화면의 모델 이름표 */
 .book { margin: 0 0 18px; padding: 12px 14px; background: var(--card); border: 1px solid var(--line); border-radius: 12px; }
 .book #book-line { display: block; margin-bottom: 8px; }
+.book .learned { margin: -4px 0 8px; color: var(--muted); }
+.book .learned button.link { display: inline; margin: 0; padding: 2px 4px; font-size: 14px; }
 .book .error { margin: 0 0 8px; }
 .book-buttons { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
 .book-buttons button { padding: 10px 2px; font-size: 15px; line-height: 1.25; word-break: keep-all; }
