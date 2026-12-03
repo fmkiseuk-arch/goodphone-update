@@ -221,17 +221,18 @@ class LiveScanActivityTest {
         val name = shownText(activity, "갤럭시 A17 128GB · 이름표")
         assertNotNull("${texts(root(activity))}", name)
         assertTrue("이름은 진한 글씨", name!!.typeface?.isBold == true)
-        // 잘못 읽힌 번호를 고쳐도(두 글자까지) 그 라벨의 이름이 따라가요
+        // 그 라벨의 상품 바코드가 정해지면 색상까지 나와요
+        repeat(2) { activity.onFrame(galaxyLabel(), 0.5f, LiveScanActivity.NUMBER) }
+        assertNotNull("${texts(root(activity))}", shownText(activity, "갤럭시 A17 그레이 128GB · 이름표"))
+        // 갤럭시 번호를 손으로 고치면 다른 박스예요(번호에 검사 글자가 있어 잘못 읽힌 채 들어오지 않아요): 읽힌 라벨의 이름이 따라가지 않아요
         button(root(activity), "고치기").performClick()
         typeAndSave("1112224")
-        assertTrue("${texts(root(activity))}", texts(root(activity)).contains("고쳤어요 (읽힌 번호 1112223) · 갤럭시 A17 128GB · 이름표"))
-        // 그 라벨의 상품 바코드가 정해지면(읽힌 번호의 표) 고친 폰도 색상까지 나와요
-        repeat(2) { activity.onFrame(galaxyLabel(), 0.5f, LiveScanActivity.NUMBER) }
-        assertTrue("${texts(root(activity))}", texts(root(activity)).contains("고쳤어요 (읽힌 번호 1112223) · 갤럭시 A17 그레이 128GB · 이름표"))
+        assertTrue("${texts(root(activity))}", texts(root(activity)).contains("고쳤어요 (읽힌 번호 1112223)"))
+        assertFalse("${texts(root(activity))}", texts(root(activity)).any { it.contains("갤럭시 A17") })
         val phone = done(activity).getJSONArray("phones").getJSONObject(0)
         assertEquals("1112224", phone.getString("number"))
-        assertEquals("SMA175AA", phone.getString("code"))
-        assertEquals(FakeLabel.EAN_A, phone.getString("gtin"))
+        assertTrue(phone.isNull("code"))
+        assertTrue(phone.isNull("gtin"))
     }
 
     @Test fun new_key_asks_to_name_it_after_done() {

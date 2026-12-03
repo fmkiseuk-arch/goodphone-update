@@ -58,15 +58,19 @@ class KeyTracker {
 }
 
 /**
- * 목록의 폰 한 대의 열쇠. 손으로 고친 번호가 읽힌 번호와 길이가 같고 두 글자까지만 다르면(잘못 읽힌 것을 고침) 읽힌 번호의 라벨 것을,
- * 더 다르면(다른 박스로 바꿈) 고친 번호의 것을 써요(이 화면에서 그 라벨을 본 적 없으면 null). 브랜드가 다르면 그 라벨이 아니에요.
+ * 목록의 폰 한 대의 열쇠. 손으로 고친 번호가 잘못 읽힌 것을 고친 것이면([misreadFix]) 읽힌 번호의 라벨 것을,
+ * 아니면(다른 박스로 바꿈) 고친 번호의 것을 써요(이 화면에서 그 라벨을 본 적 없으면 null). 브랜드가 다르면 그 라벨이 아니에요.
  */
 fun KeyTracker.keysFor(p: Phone): Keys? {
     val read = p.original
-    val label = if (read != null && misreadFix(read, p.number)) read else p.number
+    val label = if (read != null && misreadFix(read, p.number, p.brand)) read else p.number
     return keys(label)?.takeIf { it.brand == p.brand }
 }
 
-/** 고친 번호가 읽힌 번호를 바로잡은 것인지: 길이가 같고 두 글자까지만 달라요. */
-internal fun misreadFix(read: String, typed: String): Boolean =
-    read.length == typed.length && read.indices.count { read[it] != typed[it] } <= 2
+/**
+ * 고친 번호가 읽힌 번호를 바로잡은 것인지: 아이폰은 길이가 같고 두 글자까지만 다를 때.
+ * 갤럭시는 늘 아니에요(0.0.14 설계 점검 2.10): 번호 바코드에 검사 글자가 있어서 잘못 읽힐 일이 거의 없고,
+ * 한 상자의 박스들은 번호 끝자리만 달라서 고친 번호는 옆 박스예요.
+ */
+internal fun misreadFix(read: String, typed: String, brand: String): Boolean =
+    brand != "갤럭시" && read.length == typed.length && read.indices.count { read[it] != typed[it] } <= 2

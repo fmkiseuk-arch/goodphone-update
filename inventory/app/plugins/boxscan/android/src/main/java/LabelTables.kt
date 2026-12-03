@@ -124,4 +124,18 @@ object LabelTables {
         val names = models.flatMap { g -> g.colours.filterKeys { it[1] == second[0] }.values }.toSet()
         return names.size == 1
     }
+
+    private val LABEL_KEY = Regex("^SM-([A-Z][0-9]{3})[A-Z]([A-Z])([A-Z])([A-Z])$")
+
+    /**
+     * 모델 코드(`SMA175AA` = `SM` + 모델 4자 + 메모리 글자 + 색 코드 둘째 글자, 번호 바코드라 확실해요)와
+     * 라벨 열쇠(`SM-A175NZAA` = `SM-` + 모델 4자 + 지역 + 색 코드 2자 + 메모리 글자)가 맞는지. 둘 중 하나가 그 모양이 아니면 null(맞춰 보지 않아요).
+     */
+    fun codeAgrees(code: String, labelKey: String): Boolean? {
+        val c = CODE.matchEntire(code.uppercase()) ?: return null
+        val k = LABEL_KEY.matchEntire(labelKey.uppercase()) ?: return null
+        val (model4, storage, second) = c.destructured
+        val (kModel, _, kSecond, kStorage) = k.destructured
+        return kModel == model4 && kStorage == storage && kSecond == second
+    }
 }

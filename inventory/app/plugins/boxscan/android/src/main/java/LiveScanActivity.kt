@@ -861,7 +861,7 @@ class LiveScanActivity : AppCompatActivity() {
     /** 폰의 라벨 글씨 표 번호: 0.0.13 열쇠와 같은 규칙(잘못 읽힌 것을 고쳤으면 읽힌 번호, 다른 박스로 바꿨으면 고친 번호). */
     private fun labelNumber(p: Phone): String {
         val read = p.original
-        return if (read != null && misreadFix(read, p.number)) read else p.number
+        return if (read != null && misreadFix(read, p.number, p.brand)) read else p.number
     }
 
     /** 글씨 읽기 상태(엔진을 못 만들었으면 못 씀). */

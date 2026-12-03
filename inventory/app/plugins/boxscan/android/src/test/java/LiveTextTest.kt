@@ -136,7 +136,7 @@ class LiveTextTest {
         engine.next = listOf(galaxyNumber())
         activity.analyze(WhiteFrame())
         waitUntil("라벨 이름") { texts(root(activity)).contains("갤럭시 A17 그레이 128GB · 라벨 글씨") }
-        assertEquals(1, reader.reads.get()) // 아는 색이라 한 번으로 정해져요(정해진 번호는 다시 읽지 않아요)
+        assertEquals(1, reader.reads.get()) // 표의 모델·색·용량이 모두 맞아서 한 번으로 정해져요(같은 번호는 1초 안에 다시 읽지 않아요)
         activity.analyze(WhiteFrame())
         idle()
         assertEquals(1, reader.reads.get())
@@ -224,9 +224,21 @@ class LiveTextTest {
     @Test fun iphoneLabelFromText() {
         reader = FakeTextReader(TextState.READY, FakeTextReader.IPHONE_17_PRO)
         val activity = launch()
-        engine.next = listOf(labelBar(FakeLabel.IPHONE_A, "CODE_128", 160f, 420f, len = 200f))
+        val bar = labelBar(FakeLabel.IPHONE_A, "CODE_128", 160f, 420f, len = 200f)
+        engine.next = listOf(bar)
+        activity.analyze(WhiteFrame())
+        waitUntil("첫 읽기") { reader.reads.get() == 1 }
+        idle()
+        // 아이폰은 한 번 읽어서는 안 정해요(색 이름이 여러 세대에 겹쳐요): 1초 뒤 다른 영상에서 한 번 더 같게 읽혀야 해요
+        assertFalse(texts(root(activity)).contains("아이폰 17 Pro 실버 256GB · 라벨 글씨"))
+        activity.analyze(WhiteFrame()) // 1초 안에는 같은 번호를 다시 읽지 않아요
+        idle()
+        assertEquals(1, reader.reads.get())
+        org.robolectric.shadows.ShadowSystemClock.advanceBy(java.time.Duration.ofMillis(1100))
+        engine.next = listOf(bar)
         activity.analyze(WhiteFrame())
         waitUntil("아이폰 라벨 이름") { texts(root(activity)).contains("아이폰 17 Pro 실버 256GB · 라벨 글씨") }
+        assertEquals(2, reader.reads.get())
         val label = done(activity).getJSONArray("phones").getJSONObject(0).getJSONObject("label")
         assertEquals("MJRP4KH/A", label.getString("key"))
         assertEquals("MJRP4KH/A", label.getString("label_key")) // 사장님이 이 부품 번호의 이름을 고치면 이 박스도 고친 이름으로

@@ -1,7 +1,9 @@
 package kr.goodphone.boxscan
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
@@ -85,7 +87,8 @@ class ModelKeysTest {
         val keys = Keys("갤럭시", "SMA175AA", FakeLabel.EAN_A, false)
         assertEquals(keys, t.keys("1112223"))
         assertEquals(keys, t.keysFor(Phone("갤럭시", "1112223", "자동")))
-        assertEquals(keys, t.keysFor(Phone("갤럭시", "1112229", "고침", original = "1112223"))) // 고친 번호: 읽힌 번호의 라벨
+        // 갤럭시 번호를 고친 것은 다른 박스예요(번호에 검사 글자가 있어서 잘못 읽힐 일이 거의 없어요, 0.0.14 설계 점검 2.10)
+        assertNull(t.keysFor(Phone("갤럭시", "1112229", "고침", original = "1112223")))
         assertNull(t.keysFor(Phone("아이폰", "QW3RT5YU8X", "고침", original = "1112223"))) // 브랜드가 바뀌면 그 라벨이 아니에요
         assertNull(t.keysFor(Phone("갤럭시", "5555555", "직접"))) // 본 적 없는 번호
     }
@@ -93,9 +96,8 @@ class ModelKeysTest {
     @Test fun number_changed_to_another_box_uses_that_boxs_keys() {
         val t = KeyTracker()
         t.see(galaxyLabel(), PHOTO_WEIGHT) // 1112223 ↔ SMA175AA · EAN_A
-        // 두 글자까지 다르면 잘못 읽힌 것을 고친 것: 읽힌 라벨의 모델
-        assertEquals("SMA175AA", t.keysFor(Phone("갤럭시", "1112299", "고침", original = "1112223"))!!.code)
-        // 더 다르면 다른 박스로 바꾼 것: 읽힌 라벨의 모델을 쓰지 않아요
+        // 갤럭시는 두 글자만 달라도 다른 박스로 바꾼 것: 읽힌 라벨의 모델을 쓰지 않아요(0.0.14 설계 점검 2.10)
+        assertNull(t.keysFor(Phone("갤럭시", "1112299", "고침", original = "1112223")))
         assertNull(t.keysFor(Phone("갤럭시", "1112999", "고침", original = "1112223"))) // 세 글자
         assertNull(t.keysFor(Phone("갤럭시", "1119999", "고침", original = "1112223")))
         assertNull(t.keysFor(Phone("갤럭시", "11122230", "고침", original = "1112223"))) // 길이가 달라요
@@ -112,5 +114,13 @@ class ModelKeysTest {
         assertEquals(Keys("아이폰", null, null, true), t.keys("QW3RT5YU8P")) // 의심 1 ≥ 표 1
         t.see(iphone, FRAME_WEIGHT)
         assertEquals(Keys("아이폰", null, null, false), t.keys("QW3RT5YU8P")) // 의심 1 < 표 2, 그래도 2 < 3 × 1이라 아직 안 정해요
+    }
+
+    @Test fun misread_fix_only_for_iphone() {
+        // 아이폰: 길이가 같고 두 글자까지 다르면 잘못 읽힌 것을 고친 것
+        assertTrue(misreadFix("QW3RT5YU8P", "QW3RT5YU8X", "아이폰"))
+        assertFalse(misreadFix("QW3RT5YU8P", "QZZRT5YU8X", "아이폰"))
+        // 갤럭시: 늘 다른 박스(고친 번호의 것만)
+        assertFalse(misreadFix("1112223", "1112229", "갤럭시"))
     }
 }

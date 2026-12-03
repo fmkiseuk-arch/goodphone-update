@@ -141,11 +141,12 @@ class PhotoTextTest {
         assertEquals(0, PhotoText.read(file, result, preparing, labels))
         assertEquals(1, preparing.prepares)
         assertEquals(0, labels.attempts("1112223"))
-        // 이미 정해진 번호는 다시 읽지 않아요
+        // 정해진 번호도 10번까지는 다시 읽어요(어긋난 읽기가 오면 다시 안 정해지게), 그 뒤로는 읽지 않아요
         val reader = SpotReader()
-        assertEquals(1, PhotoText.read(file, result, reader, labels))
+        repeat(CONFIRM_READS) { assertEquals("${it + 1}번째", 1, PhotoText.read(file, result, reader, labels)) }
+        assertEquals("SM-A175NZAA", labels.settled("1112223")?.vote)
         assertEquals(0, PhotoText.read(file, result, reader, labels))
-        assertEquals(1, reader.spots.size)
+        assertEquals(CONFIRM_READS, reader.spots.size)
         // 라벨 글씨 칸이 사진 밖이면(번호 바코드가 사진 맨 위) 읽지 않아요
         val top = number(600f, 60f, 400f)
         val fresh = LabelTracker()
