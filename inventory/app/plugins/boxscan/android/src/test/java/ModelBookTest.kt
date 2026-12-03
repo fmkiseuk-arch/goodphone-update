@@ -41,17 +41,6 @@ class ModelBookTest {
         assertNull(book.remove("8806097679431")) // 없는 것을 지워도 그대로
     }
 
-    @Test fun model_code_keys_keep_no_colour() {
-        // 갤럭시 모델 코드에는 색상 글자가 하나뿐이라 두 색상(네이비 DB·아이시블루 LB)이 같은 코드를 쓸 수 있어요: 코드에는 모델·용량만 적어요
-        val book = ModelBook.load(file(), repair = true)
-        assertNull(book.put("SMS931EB", ModelName("갤럭시 S25", "네이비", "256GB")))
-        assertEquals(ModelName("갤럭시 S25", "", "256GB"), book.entries["SMS931EB"])
-        assertNull(book.put("8806097679431", ModelName("갤럭시 S25", "네이비", "256GB")))
-        assertEquals("네이비", book.entries["8806097679431"]!!.colour) // 상품 바코드는 색상까지
-        assertEquals(ImportOutcome(added = 0, changed = 0, same = 1, skipped = 0), book.importText("SMS931EB | 갤럭시 S25 | 아이시블루 | 256GB"))
-        assertEquals(ModelName("갤럭시 S25", "", "256GB"), ModelBook.load(file(), repair = false).entries["SMS931EB"])
-    }
-
     @Test fun name_text_joins_the_filled_fields() {
         assertEquals("아이폰 18 Pro 실버 256GB", pro.text)
         assertEquals("아이폰 18 Pro 256GB", ModelName("아이폰 18 Pro", "", "256GB").text)
@@ -61,7 +50,7 @@ class ModelBookTest {
     @Test fun fields_are_cleaned_and_limited() {
         val book = ModelBook.load(file(), repair = true)
         assertNull(book.put(" sma175aa ", ModelName("  갤럭시|A17\n특별  ", "그레이\r\n", "128GB\t")))
-        assertEquals(ModelName("갤럭시 A17 특별", "", "128GB"), book.entries["SMA175AA"]) // 모델 코드에는 색상을 안 적어요
+        assertEquals(ModelName("갤럭시 A17 특별", "그레이", "128GB"), book.entries["SMA175AA"]) // 0.0.14: 모델 코드에도 색상까지
         assertNull(book.put(" 8806097679431 ", ModelName("갤럭시 A17", " 그레이|\r\n", "128GB")))
         assertEquals("그레이", book.entries["8806097679431"]!!.colour)
         assertNull(book.put("8806097000013", ModelName("가".repeat(45), "나".repeat(35), "1".repeat(25))))
@@ -94,12 +83,12 @@ class ModelBookTest {
         val both = Keys("갤럭시", "SMA175AA", "8806097679431", false)
         assertEquals(a17, book.nameOf(both))
         assertEquals("8806097679431", book.keyFor(both))
-        // 상품 바코드에 이름이 아직 없으면 모델 코드의 이름(색상 없이), 고칠 열쇠는 그 이름을 준 코드
+        // 상품 바코드에 이름이 아직 없으면 모델 코드의 이름(0.0.14: 사장님이 적은 색상까지), 고칠 열쇠는 그 이름을 준 코드
         val otherColour = Keys("갤럭시", "SMA175AA", "8806097000013", false)
-        assertEquals(ModelName("갤럭시 A17", "", "128GB"), book.nameOf(otherColour))
+        assertEquals(a17, book.nameOf(otherColour))
         assertEquals("SMA175AA", book.keyFor(otherColour))
         // 상품 바코드가 안 보이거나 헷갈리면 모델 코드
-        assertEquals(ModelName("갤럭시 A17", "", "128GB"), book.nameOf(Keys("갤럭시", "SMA175AA", null, true)))
+        assertEquals(a17, book.nameOf(Keys("갤럭시", "SMA175AA", null, true)))
         // 이름이 없으면: 정확한 쪽(상품 바코드), 없으면 모델 코드
         assertEquals("8806097000013", book.keyFor(Keys("갤럭시", "SMB111BB", "8806097000013", false)))
         assertEquals("SMB111BB", book.keyFor(Keys("갤럭시", "SMB111BB", null, false)))
@@ -118,7 +107,7 @@ class ModelBookTest {
         // 카톡으로 보내고 받는 글: 뒤쪽 빈 칸은 빼요(가운데 빈 칸은 자리를 지켜요)
         assertEquals(
             ModelBook.HEADER + "\n" +
-                "SMA175AA | 갤럭시 A17 |  | 128GB\n" +
+                "SMA175AA | 갤럭시 A17 | 그레이 | 128GB\n" + // 0.0.14: 모델 코드에도 색상까지
                 "0195951419190 | 아이폰 18 Pro |  | 256GB\n" +
                 "8806097679431 | 갤럭시 A17 자급제\n",
             book.exportText(),
@@ -147,7 +136,7 @@ class ModelBookTest {
         ).joinToString("\r\n")
         assertEquals(ImportOutcome(added = 2, changed = 0, same = 1, skipped = 4, conflicts = 1), book.importText(text))
         assertEquals(ModelName("X"), book.entries["SMA175AA"])
-        assertEquals(ModelName("갤럭시 S25", "", "256GB"), book.entries["SMS942EV"])
+        assertEquals(ModelName("갤럭시 S25", "바이올렛", "256GB"), book.entries["SMS942EV"]) // 0.0.14: 모델 코드에도 색상까지
         assertEquals(ModelName("갤럭시 A17", "블랙", "128GB"), ModelBook.load(file(), repair = false).entries["8806097679431"])
         // [넣은 이름으로 바꾸기]: 같은 글을 바꾸기로 다시 넣어요(같은 열쇠가 두 번 나오면 뒤엣것)
         assertEquals(ImportOutcome(added = 0, changed = 1, same = 3, skipped = 4), book.importText(text, replace = true))
@@ -242,7 +231,7 @@ class ModelBookTest {
         val fresh = Keys("아이폰", null, "0195951419190", false)
         val doubt = Keys("아이폰", null, null, true)
         val unknown = Keys("아이폰", null, null, false)
-        for (style in LineStyle.values()) assertEquals(ModelLine("갤럭시 A17 128GB", ModelState.NAMED), book.line(named, style))
+        for (style in LineStyle.values()) assertEquals(ModelLine("갤럭시 A17 그레이 128GB", ModelState.NAMED), book.line(named, style))
         assertEquals(ModelLine("처음 보는 모델 · [완료] 뒤에 이름을 한 번만 붙여 주세요", ModelState.NEW), book.line(fresh, LineStyle.LIVE))
         assertEquals(ModelLine("처음 보는 모델 · 결과 화면에서 이름을 붙여 주세요", ModelState.NEW), book.line(fresh, LineStyle.PHOTO))
         assertEquals(ModelLine("처음 보는 모델", ModelState.NEW), book.line(fresh, LineStyle.SHORT))
@@ -255,5 +244,57 @@ class ModelBookTest {
         assertEquals(ModelState.UNKNOWN, book.line(null, LineStyle.SHORT).state) // 본 적 없는 번호(직접 넣은 폰)
         // 모델 코드가 있으면 상품 바코드가 헷갈려도 이름을 붙일 수 있어요
         assertEquals(ModelState.NEW, book.line(Keys("갤럭시", "SMS942EV", null, true), LineStyle.SHORT).state)
+    }
+
+    // ---- 0.0.14 ----
+
+    @Test fun codeKeyKeepsColour() {
+        // 0.0.14: 갤럭시에도 색상 칸이 생겨요(모델 코드 열쇠도 색상까지 적어요)
+        val book = ModelBook.load(file(), repair = true)
+        assertNull(book.put("SMS931EB", ModelName("갤럭시 S25", "네이비", "256GB")))
+        assertEquals(ModelName("갤럭시 S25", "네이비", "256GB"), book.entries["SMS931EB"])
+        assertEquals(ModelName("갤럭시 S25", "네이비", "256GB"), ModelBook.load(file(), repair = false).entries["SMS931EB"])
+        assertEquals(ImportOutcome(added = 0, changed = 0, same = 0, skipped = 0, conflicts = 1), book.importText("SMS931EB | 갤럭시 S25 | 아이스블루 | 256GB"))
+        assertEquals(ModelName("갤럭시 S25", "네이비", "256GB"), book.nameOfKey("smS931eb "))
+        assertNull(book.nameOfKey("SMA175AA"))
+    }
+
+    @Test fun labelKeysValid() {
+        // 라벨 열쇠: 갤럭시 `SM-` + 모델 4자 + 지역 + 색 코드 2자 + 메모리(판매 경로는 빼요), 아이폰 부품 번호(영어·숫자 5자 + KH/A)
+        for (good in listOf("SM-A175NZAA", "sm-s947nzva", "SM-F971NZKP", "MJRP4KH/A", "mjrp4kh/a", "A1B2CKH/A")) assertTrue(good, ModelBook.validKey(good))
+        for (bad in listOf("SM-A175N", "SM-A175NZAAKOC", "SM-A175NZA", "SM-1175NZAA", "MJRP4KH", "MJRP4/A", "MJRPKH/A", "MJRP44KH/A")) assertFalse(bad, ModelBook.validKey(bad))
+        val book = ModelBook.load(file(), repair = true)
+        assertNull(book.put("SM-A175NZAA", ModelName("A17", "그레이", "128G")))
+        assertNull(book.put("MJRP4KH/A", ModelName("아이폰 18 Pro", "블랙", "256G")))
+        val again = ModelBook.load(file(), repair = false)
+        assertFalse(again.bad)
+        assertEquals(ModelName("A17", "그레이", "128G"), again.nameOfKey("SM-A175NZAA"))
+        assertEquals(ModelName("아이폰 18 Pro", "블랙", "256G"), again.nameOfKey("MJRP4KH/A"))
+        assertTrue(book.exportText().contains("MJRP4KH/A | 아이폰 18 Pro | 블랙 | 256G\n"))
+        assertEquals(ImportOutcome(added = 0, changed = 0, same = 2, skipped = 0), again.importText(book.exportText()))
+    }
+
+    @Test fun oldFileStillLoads() {
+        // 0.0.13이 쓴 이름표 파일(모델 코드는 색상 없이, 상품 바코드는 색상까지)은 그대로 읽혀요
+        file().writeText(
+            ModelBook.HEADER + "\n" +
+                "SMA175AA | 갤럭시 A17 | | 128GB\n" +
+                "8806097679431 | 갤럭시 A17 | 그레이 | 128GB\n" +
+                "0195951419190 | 아이폰 18 Pro | 실버 | 256GB\n" +
+                "SMS942EV | 갤럭시 S26\n",
+            Charsets.UTF_8,
+        )
+        val book = ModelBook.load(file(), repair = true)
+        assertFalse(book.bad || book.locked)
+        assertEquals(
+            listOf(
+                "SMA175AA" to ModelName("갤럭시 A17", "", "128GB"),
+                "8806097679431" to ModelName("갤럭시 A17", "그레이", "128GB"),
+                "0195951419190" to ModelName("아이폰 18 Pro", "실버", "256GB"),
+                "SMS942EV" to ModelName("갤럭시 S26"),
+            ),
+            book.entries.toList(),
+        )
+        assertFalse(File(file().path + ".bad").exists())
     }
 }

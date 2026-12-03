@@ -19,7 +19,8 @@ data class ModelLine(val text: String, val state: ModelState)
 data class ImportOutcome(val added: Int, val changed: Int, val same: Int, val skipped: Int, val conflicts: Int = 0, val error: String? = null)
 
 /**
- * 모델 이름표: 열쇠(상품 바코드 13자리, 갤럭시 모델 코드 `SM…`) → 사장님이 한 번 붙인 모델·색상·용량(모델 코드에는 모델·용량만).
+ * 모델 이름표: 열쇠(상품 바코드 13자리, 갤럭시 모델 코드 `SM…`, 0.0.14부터 라벨 열쇠 `SM-A175NZAA`·`MJRP4KH/A`) → 사장님이 한 번 붙인 모델·색상·용량.
+ * 0.0.14부터는 라벨에서 배운 이름표(`files/label-models.txt`)도 같은 모양이에요.
  * 폰 안 파일([file], `files/models.txt`)에 [exportText] 글 그대로(UTF-8) 통째로 써요(임시 파일에 다 쓰고 이름 바꾸기).
  * 파일에 못 읽는 줄이 있으면([bad]) 읽을 수 있는 줄만 쓰고, [load]의 repair = true일 때만 원본을 `models.txt.bad`로 옆에 두고 다시 써요.
  * 파일 자체를 못 읽으면([locked]) 고치기를 모두 거절해요(빈 이름표로 덮어써서 앞서 붙인 이름을 잃지 않게).
@@ -39,9 +40,12 @@ class ModelBook private constructor(
 
     /**
      * 이름: 상품 바코드 먼저(모델·색상·용량마다 달라서 정확해요), 없으면 모델 코드(번호 바코드 자체라 그 폰 것이 확실하지만
-     * 색상 글자가 하나뿐이라 두 색상이 같은 코드를 쓸 수 있어요. 그래서 코드 이름에는 색상이 없어요).
+     * 색상 글자가 하나뿐이라 두 색상이 같은 코드를 쓰는 모델이 있어요. 0.0.13은 그래서 코드 이름에 색상을 안 적었고, 0.0.14부터는 사장님이 적은 대로예요).
      */
     fun nameOf(keys: Keys?): ModelName? = keys?.gtin?.let { names[it] } ?: keys?.code?.let { names[it] }
+
+    /** 열쇠 하나의 이름(대문자로 바꿔 찾아요). 없으면 null. */
+    fun nameOfKey(key: String): ModelName? = names[key.trim().uppercase()]
 
     /** 고칠 열쇠: 이름이 있으면 그 이름을 준 열쇠, 없으면 정확한 쪽(상품 바코드, 없으면 모델 코드). */
     fun keyFor(keys: Keys?): String? {
@@ -56,7 +60,7 @@ class ModelBook private constructor(
         if (locked) return LOCKED
         val k = key.trim().uppercase()
         if (!validKey(k)) return BAD_KEY
-        val clean = cleanName(k, name) ?: return NO_MODEL
+        val clean = cleanName(name) ?: return NO_MODEL
         val next = LinkedHashMap(names)
         next[k] = clean
         return save(next)
@@ -69,6 +73,23 @@ class ModelBook private constructor(
         if (!names.containsKey(k)) return null
         val next = LinkedHashMap(names)
         next.remove(k)
+        return save(next)
+    }
+
+    /**
+     * 라벨에서 배운 것 적기(배운 이름표 `label-models.txt`에만 써요, 0.0.14): [l]의 put은 새것으로, drop은 지워요.
+     * 열쇠가 아니거나 모델이 빈 것은 건너뛰어요. 바뀐 것이 없으면 파일을 다시 쓰지 않아요. null = 됐어요, 아니면 까닭.
+     */
+    fun learn(l: Lessons): String? {
+        if (locked) return LOCKED
+        val next = LinkedHashMap(names)
+        for (k in l.drop) next.remove(k.trim().uppercase())
+        for ((key, name) in l.put) {
+            val k = key.trim().uppercase()
+            if (!validKey(k)) continue
+            next[k] = cleanName(name) ?: continue
+        }
+        if (next == names) return null
         return save(next)
     }
 
@@ -141,11 +162,16 @@ class ModelBook private constructor(
         )
 
         private val CODE = Regex("^SM[A-Z0-9]{4,10}$")
+        private val LABEL_GALAXY = Regex("^SM-[A-Z][0-9]{3}[A-Z]{4}$")
+        private val LABEL_PART = Regex("^[A-Z0-9]{5}KH/A$")
 
-        /** 열쇠인지: 대문자로 바꿔서 갤럭시 모델 코드(`SM` + 4~10자) 또는 검사 숫자가 맞는 13자리 상품 바코드. */
+        /**
+         * 열쇠인지: 대문자로 바꿔서 갤럭시 모델 코드(`SM` + 4~10자), 검사 숫자가 맞는 13자리 상품 바코드,
+         * 또는 라벨 열쇠(0.0.14: 갤럭시 `SM-` + 모델 4자 + 지역 + 색 코드 2자 + 메모리, 아이폰 부품 번호 영어·숫자 5자 + `KH/A`).
+         */
         fun validKey(key: String): Boolean {
             val k = key.uppercase()
-            return CODE.matches(k) || ModelLink.gtinOf(k, "EAN_13") == k
+            return CODE.matches(k) || LABEL_GALAXY.matches(k) || LABEL_PART.matches(k) || ModelLink.gtinOf(k, "EAN_13") == k
         }
 
         /** 칸 글 다듬기: `|`·줄바꿈·제어 글자는 빈칸으로, 빈칸은 하나로, 앞뒤 빈칸 빼고 [max]자까지(이모지를 반쪽으로 자르지 않게). */
@@ -159,12 +185,11 @@ class ModelBook private constructor(
             return t.trim()
         }
 
-        /** 칸 다듬기. 모델이 비면 null. 갤럭시 모델 코드 열쇠에는 색상을 적지 않아요(같은 코드에 색상이 둘 이상일 수 있어요). */
-        private fun cleanName(key: String, n: ModelName): ModelName? {
+        /** 칸 다듬기. 모델이 비면 null. 0.0.14부터 갤럭시 모델 코드 열쇠도 색상까지 적어요(사장님이 적은 대로). */
+        internal fun cleanName(n: ModelName): ModelName? {
             val model = clean(n.model, MODEL_MAX)
             if (model.isEmpty()) return null
-            val colour = if (CODE.matches(key)) "" else clean(n.colour, COLOUR_MAX)
-            return ModelName(model, colour, clean(n.capacity, CAPACITY_MAX))
+            return ModelName(model, clean(n.colour, COLOUR_MAX), clean(n.capacity, CAPACITY_MAX))
         }
 
         /** 한 줄 `열쇠 | 모델 | 색상 | 용량`(색상·용량은 없어도 돼요). 못 읽으면 null. */
@@ -173,7 +198,7 @@ class ModelBook private constructor(
             if (parts.size !in 2..4) return null
             val key = parts[0].trim().uppercase()
             if (!validKey(key)) return null
-            val name = cleanName(key, ModelName(parts[1], parts.getOrElse(2) { "" }, parts.getOrElse(3) { "" })) ?: return null
+            val name = cleanName(ModelName(parts[1], parts.getOrElse(2) { "" }, parts.getOrElse(3) { "" })) ?: return null
             return key to name
         }
 
