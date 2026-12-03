@@ -16,10 +16,10 @@ enum class LineStyle { LIVE, PHOTO, SHORT }
 data class ModelLine(val text: String, val state: ModelState)
 
 /** 이름표 글 넣기 결과: 새로 넣음·바뀜·그대로·못 읽은 줄 수, 아예 못 넣었으면 그 까닭. */
-data class ImportOutcome(val added: Int, val changed: Int, val same: Int, val skipped: Int, val error: String? = null)
+data class ImportOutcome(val added: Int, val changed: Int, val same: Int, val skipped: Int, val conflicts: Int = 0, val error: String? = null)
 
 /**
- * 모델 이름표: 열쇠(갤럭시 모델 코드 `SM…`, 상품 바코드 13자리) → 사장님이 한 번 붙인 모델·색상·용량.
+ * 모델 이름표: 열쇠(상품 바코드 13자리, 갤럭시 모델 코드 `SM…`) → 사장님이 한 번 붙인 모델·색상·용량(모델 코드에는 모델·용량만).
  * 폰 안 파일([file], `files/models.txt`)에 [exportText] 글 그대로(UTF-8) 통째로 써요(임시 파일에 다 쓰고 이름 바꾸기).
  * 파일에 못 읽는 줄이 있으면([bad]) 읽을 수 있는 줄만 쓰고, [load]의 repair = true일 때만 원본을 `models.txt.bad`로 옆에 두고 다시 써요.
  * 파일 자체를 못 읽으면([locked]) 고치기를 모두 거절해요(빈 이름표로 덮어써서 앞서 붙인 이름을 잃지 않게).
@@ -37,15 +37,18 @@ class ModelBook private constructor(
     /** 파일을 쓰는 일. 시험에서 '저장 공간이 없는' 상황을 흉내 내려고 바꿔 끼워요. */
     internal var write: (File, String) -> Unit = { f, text -> writeWhole(f, text) }
 
-    /** 이름: 모델 코드 먼저(번호 바코드 자체라 확실해요), 없으면 상품 바코드. */
-    fun nameOf(keys: Keys?): ModelName? = keys?.code?.let { names[it] } ?: keys?.gtin?.let { names[it] }
+    /**
+     * 이름: 상품 바코드 먼저(모델·색상·용량마다 달라서 정확해요), 없으면 모델 코드(번호 바코드 자체라 그 폰 것이 확실하지만
+     * 색상 글자가 하나뿐이라 두 색상이 같은 코드를 쓸 수 있어요. 그래서 코드 이름에는 색상이 없어요).
+     */
+    fun nameOf(keys: Keys?): ModelName? = keys?.gtin?.let { names[it] } ?: keys?.code?.let { names[it] }
 
-    /** 이름을 붙이거나 고칠 열쇠: 이름이 있으면 그 이름을 준 열쇠, 없으면 확실한 쪽(코드, 없으면 상품 바코드). */
+    /** 고칠 열쇠: 이름이 있으면 그 이름을 준 열쇠, 없으면 정확한 쪽(상품 바코드, 없으면 모델 코드). */
     fun keyFor(keys: Keys?): String? {
         if (keys == null) return null
-        keys.code?.let { if (names.containsKey(it)) return it }
         keys.gtin?.let { if (names.containsKey(it)) return it }
-        return keys.code ?: keys.gtin
+        keys.code?.let { if (names.containsKey(it)) return it }
+        return keys.gtin ?: keys.code
     }
 
     /** 이름 붙이기·고치기. null = 됐어요, 아니면 까닭. */
@@ -53,7 +56,7 @@ class ModelBook private constructor(
         if (locked) return LOCKED
         val k = key.trim().uppercase()
         if (!validKey(k)) return BAD_KEY
-        val clean = cleanName(name) ?: return NO_MODEL
+        val clean = cleanName(k, name) ?: return NO_MODEL
         val next = LinkedHashMap(names)
         next[k] = clean
         return save(next)
@@ -80,27 +83,30 @@ class ModelBook private constructor(
     /** 이름표 글: 머리줄 + 한 줄에 `열쇠 | 모델 | 색상 | 용량`(뒤쪽 빈 칸은 빼요). 파일도 이 글 그대로예요. */
     fun exportText(): String = textOf(names)
 
-    /** 이름표 글 넣기: 같은 열쇠는 새 이름으로 바꿔요. 머리줄·`#` 줄·빈 줄은 세지 않아요. 바뀐 것이 있을 때만 파일을 써요. */
-    fun importText(text: String): ImportOutcome {
-        if (locked) return ImportOutcome(0, 0, 0, 0, LOCKED)
+    /**
+     * 이름표 글 넣기. 이미 다른 이름이 있는 열쇠는 그대로 두고 [ImportOutcome.conflicts]로 세요(사장님이 고친 이름을 옛 글로 덮지 않게).
+     * [replace]면 그 열쇠들도 넣은 이름으로 바꿔요. 머리줄·`#` 줄·빈 줄은 세지 않아요. 새로 넣거나 바꾼 것이 있을 때만 파일을 써요.
+     */
+    fun importText(text: String, replace: Boolean = false): ImportOutcome {
+        if (locked) return ImportOutcome(0, 0, 0, 0, error = LOCKED)
         val lines = text.removePrefix("﻿").lines().map { it.trim().removePrefix("﻿") }.filter { it.isNotEmpty() && !it.startsWith("#") }
-        if (lines.size > IMPORT_MAX_LINES) return ImportOutcome(0, 0, 0, 0, TOO_MANY)
+        if (lines.size > IMPORT_MAX_LINES) return ImportOutcome(0, 0, 0, 0, error = TOO_MANY)
         val next = LinkedHashMap(names)
         var added = 0
         var changed = 0
         var same = 0
         var skipped = 0
+        var conflicts = 0
         for (line in lines) {
             val (key, name) = parse(line) ?: run { skipped++; null } ?: continue
             when (next[key]) {
-                null -> added++
+                null -> { added++; next[key] = name }
                 name -> same++
-                else -> changed++
+                else -> if (replace) { changed++; next[key] = name } else conflicts++
             }
-            next[key] = name
         }
-        if (added + changed > 0) save(next)?.let { return ImportOutcome(0, 0, 0, 0, it) }
-        return ImportOutcome(added, changed, same, skipped)
+        if (added + changed > 0) save(next)?.let { return ImportOutcome(0, 0, 0, 0, error = it) }
+        return ImportOutcome(added, changed, same, skipped, conflicts)
     }
 
     /** 폰 한 대의 모델 줄(이름, 아니면 상태별 안내). */
@@ -153,10 +159,12 @@ class ModelBook private constructor(
             return t.trim()
         }
 
-        private fun cleanName(n: ModelName): ModelName? {
+        /** 칸 다듬기. 모델이 비면 null. 갤럭시 모델 코드 열쇠에는 색상을 적지 않아요(같은 코드에 색상이 둘 이상일 수 있어요). */
+        private fun cleanName(key: String, n: ModelName): ModelName? {
             val model = clean(n.model, MODEL_MAX)
             if (model.isEmpty()) return null
-            return ModelName(model, clean(n.colour, COLOUR_MAX), clean(n.capacity, CAPACITY_MAX))
+            val colour = if (CODE.matches(key)) "" else clean(n.colour, COLOUR_MAX)
+            return ModelName(model, colour, clean(n.capacity, CAPACITY_MAX))
         }
 
         /** 한 줄 `열쇠 | 모델 | 색상 | 용량`(색상·용량은 없어도 돼요). 못 읽으면 null. */
@@ -165,7 +173,7 @@ class ModelBook private constructor(
             if (parts.size !in 2..4) return null
             val key = parts[0].trim().uppercase()
             if (!validKey(key)) return null
-            val name = cleanName(ModelName(parts[1], parts.getOrElse(2) { "" }, parts.getOrElse(3) { "" })) ?: return null
+            val name = cleanName(key, ModelName(parts[1], parts.getOrElse(2) { "" }, parts.getOrElse(3) { "" })) ?: return null
             return key to name
         }
 

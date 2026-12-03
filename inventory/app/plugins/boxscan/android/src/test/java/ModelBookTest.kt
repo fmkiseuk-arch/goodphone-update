@@ -25,20 +25,31 @@ class ModelBookTest {
         val book = ModelBook.load(file(), repair = true)
         assertTrue(book.entries.isEmpty())
         assertFalse(book.bad || book.locked)
-        assertNull(book.put("SMA175AA", a17))
+        assertNull(book.put("8806097679431", a17))
         assertNull(book.put("0195951419190", pro))
         val again = ModelBook.load(file(), repair = false)
-        assertEquals(listOf("SMA175AA" to a17, "0195951419190" to pro), again.entries.toList())
+        assertEquals(listOf("8806097679431" to a17, "0195951419190" to pro), again.entries.toList())
         assertEquals(book.exportText(), file().readText(Charsets.UTF_8))
         assertTrue(file().readText().startsWith(ModelBook.HEADER + "\n"))
         // 같은 열쇠에 다시 붙이면 그 자리에서 바뀌어요(순서 그대로)
-        assertNull(book.put("SMA175AA", ModelName("갤럭시 A17", "블랙", "128GB")))
-        assertEquals(listOf("SMA175AA", "0195951419190"), ModelBook.load(file(), repair = false).entries.keys.toList())
-        assertEquals("블랙", ModelBook.load(file(), repair = false).entries["SMA175AA"]!!.colour)
+        assertNull(book.put("8806097679431", ModelName("갤럭시 A17", "블랙", "128GB")))
+        assertEquals(listOf("8806097679431", "0195951419190"), ModelBook.load(file(), repair = false).entries.keys.toList())
+        assertEquals("블랙", ModelBook.load(file(), repair = false).entries["8806097679431"]!!.colour)
         // 지우기
-        assertNull(book.remove("SMA175AA"))
+        assertNull(book.remove("8806097679431"))
         assertEquals(listOf("0195951419190" to pro), ModelBook.load(file(), repair = false).entries.toList())
-        assertNull(book.remove("SMA175AA")) // 없는 것을 지워도 그대로
+        assertNull(book.remove("8806097679431")) // 없는 것을 지워도 그대로
+    }
+
+    @Test fun model_code_keys_keep_no_colour() {
+        // 갤럭시 모델 코드에는 색상 글자가 하나뿐이라 두 색상(네이비 DB·아이시블루 LB)이 같은 코드를 쓸 수 있어요: 코드에는 모델·용량만 적어요
+        val book = ModelBook.load(file(), repair = true)
+        assertNull(book.put("SMS931EB", ModelName("갤럭시 S25", "네이비", "256GB")))
+        assertEquals(ModelName("갤럭시 S25", "", "256GB"), book.entries["SMS931EB"])
+        assertNull(book.put("8806097679431", ModelName("갤럭시 S25", "네이비", "256GB")))
+        assertEquals("네이비", book.entries["8806097679431"]!!.colour) // 상품 바코드는 색상까지
+        assertEquals(ImportOutcome(added = 0, changed = 0, same = 1, skipped = 0), book.importText("SMS931EB | 갤럭시 S25 | 아이시블루 | 256GB"))
+        assertEquals(ModelName("갤럭시 S25", "", "256GB"), ModelBook.load(file(), repair = false).entries["SMS931EB"])
     }
 
     @Test fun name_text_joins_the_filled_fields() {
@@ -50,9 +61,11 @@ class ModelBookTest {
     @Test fun fields_are_cleaned_and_limited() {
         val book = ModelBook.load(file(), repair = true)
         assertNull(book.put(" sma175aa ", ModelName("  갤럭시|A17\n특별  ", "그레이\r\n", "128GB\t")))
-        assertEquals(ModelName("갤럭시 A17 특별", "그레이", "128GB"), book.entries["SMA175AA"])
-        assertNull(book.put("SMA175AB", ModelName("가".repeat(45), "나".repeat(35), "1".repeat(25))))
-        val long = book.entries["SMA175AB"]!!
+        assertEquals(ModelName("갤럭시 A17 특별", "", "128GB"), book.entries["SMA175AA"]) // 모델 코드에는 색상을 안 적어요
+        assertNull(book.put(" 8806097679431 ", ModelName("갤럭시 A17", " 그레이|\r\n", "128GB")))
+        assertEquals("그레이", book.entries["8806097679431"]!!.colour)
+        assertNull(book.put("8806097000013", ModelName("가".repeat(45), "나".repeat(35), "1".repeat(25))))
+        val long = book.entries["8806097000013"]!!
         assertEquals(ModelBook.MODEL_MAX, long.model.length)
         assertEquals(ModelBook.COLOUR_MAX, long.colour.length)
         assertEquals(ModelBook.CAPACITY_MAX, long.capacity.length)
@@ -73,17 +86,23 @@ class ModelBookTest {
         assertFalse(file().exists())
     }
 
-    @Test fun name_lookup_prefers_code_then_gtin() {
+    @Test fun name_lookup_prefers_product_barcode_then_code() {
         val book = ModelBook.load(file(), repair = true)
-        assertNull(book.put("SMA175AA", a17))
-        assertNull(book.put("8806097679431", ModelName("갤럭시 A17 자급제")))
+        assertNull(book.put("SMA175AA", a17)) // 코드: 갤럭시 A17 · 128GB
+        assertNull(book.put("8806097679431", a17))
+        // 상품 바코드가 정확한 모델이에요(색상까지)
         val both = Keys("갤럭시", "SMA175AA", "8806097679431", false)
         assertEquals(a17, book.nameOf(both))
-        assertEquals("SMA175AA", book.keyFor(both))
-        val onlyGtinNamed = Keys("갤럭시", "SMX999XX", "8806097679431", false)
-        assertEquals("갤럭시 A17 자급제", book.nameOf(onlyGtinNamed)!!.model)
-        assertEquals("8806097679431", book.keyFor(onlyGtinNamed))
-        assertEquals("SMB111BB", book.keyFor(Keys("갤럭시", "SMB111BB", "8806097000013", false))) // 이름 없음: 확실한 쪽(코드)
+        assertEquals("8806097679431", book.keyFor(both))
+        // 상품 바코드에 이름이 아직 없으면 모델 코드의 이름(색상 없이), 고칠 열쇠는 그 이름을 준 코드
+        val otherColour = Keys("갤럭시", "SMA175AA", "8806097000013", false)
+        assertEquals(ModelName("갤럭시 A17", "", "128GB"), book.nameOf(otherColour))
+        assertEquals("SMA175AA", book.keyFor(otherColour))
+        // 상품 바코드가 안 보이거나 헷갈리면 모델 코드
+        assertEquals(ModelName("갤럭시 A17", "", "128GB"), book.nameOf(Keys("갤럭시", "SMA175AA", null, true)))
+        // 이름이 없으면: 정확한 쪽(상품 바코드), 없으면 모델 코드
+        assertEquals("8806097000013", book.keyFor(Keys("갤럭시", "SMB111BB", "8806097000013", false)))
+        assertEquals("SMB111BB", book.keyFor(Keys("갤럭시", "SMB111BB", null, false)))
         assertEquals("0195951419190", book.keyFor(Keys("아이폰", null, "0195951419190", false)))
         assertNull(book.keyFor(Keys("아이폰", null, null, true)))
         assertNull(book.nameOf(Keys("아이폰", null, null, false)))
@@ -99,7 +118,7 @@ class ModelBookTest {
         // 카톡으로 보내고 받는 글: 뒤쪽 빈 칸은 빼요(가운데 빈 칸은 자리를 지켜요)
         assertEquals(
             ModelBook.HEADER + "\n" +
-                "SMA175AA | 갤럭시 A17 | 그레이 | 128GB\n" +
+                "SMA175AA | 갤럭시 A17 |  | 128GB\n" +
                 "0195951419190 | 아이폰 18 Pro |  | 256GB\n" +
                 "8806097679431 | 갤럭시 A17 자급제\n",
             book.exportText(),
@@ -110,7 +129,7 @@ class ModelBookTest {
         assertEquals(book.exportText(), File(tmp.root, "other.txt").readText())
     }
 
-    @Test fun import_counts_added_changed_same_and_skipped() {
+    @Test fun import_keeps_names_already_given_unless_asked() {
         val book = ModelBook.load(file(), repair = true)
         assertNull(book.put("SMA175AA", ModelName("X")))
         val text = listOf(
@@ -120,20 +139,25 @@ class ModelBookTest {
             "SMA175AA | X", // 그대로
             "SMS942EV | 갤럭시 S25 | 바이올렛 | 256GB", // 새것
             "8806097679431|갤럭시 A17|블랙|128GB", // 새것(빈칸 없이)
-            "sma175aa | Y", // 바뀜(같은 열쇠는 새 이름으로)
+            "sma175aa | Y", // 이미 다른 이름이 있음: 그대로 둬요(사장님이 고친 이름을 옛 글로 덮지 않게)
             "아무 글", // 못 읽음
             "8806097679432 | 틀린 열쇠", // 못 읽음
             "SMS942EK | ", // 못 읽음(모델 없음)
             "SMS942EW | a | b | c | d", // 못 읽음(칸이 너무 많음)
         ).joinToString("\r\n")
-        assertEquals(ImportOutcome(added = 2, changed = 1, same = 1, skipped = 4), book.importText(text))
-        assertEquals(ModelName("Y"), book.entries["SMA175AA"])
-        assertEquals(ModelName("갤럭시 S25", "바이올렛", "256GB"), book.entries["SMS942EV"])
+        assertEquals(ImportOutcome(added = 2, changed = 0, same = 1, skipped = 4, conflicts = 1), book.importText(text))
+        assertEquals(ModelName("X"), book.entries["SMA175AA"])
+        assertEquals(ModelName("갤럭시 S25", "", "256GB"), book.entries["SMS942EV"])
         assertEquals(ModelName("갤럭시 A17", "블랙", "128GB"), ModelBook.load(file(), repair = false).entries["8806097679431"])
-        // 바뀐 것이 없으면 파일을 다시 쓰지 않아요
+        // [넣은 이름으로 바꾸기]: 같은 글을 바꾸기로 다시 넣어요(같은 열쇠가 두 번 나오면 뒤엣것)
+        assertEquals(ImportOutcome(added = 0, changed = 1, same = 3, skipped = 4), book.importText(text, replace = true))
+        assertEquals(ModelName("Y"), ModelBook.load(file(), repair = false).entries["SMA175AA"])
+        // 바뀐 것이 없으면 파일을 다시 쓰지 않아요(다른 이름이 있어도)
         file().setLastModified(1_000_000L)
         assertEquals(ImportOutcome(added = 0, changed = 0, same = 1, skipped = 0), book.importText("SMA175AA | Y"))
+        assertEquals(ImportOutcome(added = 0, changed = 0, same = 0, skipped = 0, conflicts = 1), book.importText("SMA175AA | Z"))
         assertEquals(1_000_000L, file().lastModified())
+        assertEquals(ModelName("Y"), book.entries["SMA175AA"])
     }
 
     @Test fun import_refuses_too_many_lines() {
@@ -198,16 +222,16 @@ class ModelBookTest {
 
     @Test fun failed_write_keeps_the_old_book() {
         val book = ModelBook.load(file(), repair = true)
-        assertNull(book.put("SMA175AA", a17))
+        assertNull(book.put("8806097679431", a17))
         val before = file().readText()
         book.write = { _, _ -> throw java.io.IOException("가짜: 저장 공간이 없어요") }
         val full = "이름표를 저장하지 못했어요. 폰의 저장 공간을 확인해 주세요"
         assertEquals(full, book.put("0195951419190", pro))
-        assertEquals(full, book.remove("SMA175AA"))
+        assertEquals(full, book.remove("8806097679431"))
         val outcome = book.importText("SMS942EV | 갤럭시 S25")
         assertEquals(full, outcome.error)
         assertEquals(0, outcome.added)
-        assertEquals(listOf("SMA175AA" to a17), book.entries.toList())
+        assertEquals(listOf("8806097679431" to a17), book.entries.toList())
         assertEquals(before, file().readText())
     }
 
@@ -218,7 +242,7 @@ class ModelBookTest {
         val fresh = Keys("아이폰", null, "0195951419190", false)
         val doubt = Keys("아이폰", null, null, true)
         val unknown = Keys("아이폰", null, null, false)
-        for (style in LineStyle.values()) assertEquals(ModelLine("갤럭시 A17 그레이 128GB", ModelState.NAMED), book.line(named, style))
+        for (style in LineStyle.values()) assertEquals(ModelLine("갤럭시 A17 128GB", ModelState.NAMED), book.line(named, style))
         assertEquals(ModelLine("처음 보는 모델 · [완료] 뒤에 이름을 한 번만 붙여 주세요", ModelState.NEW), book.line(fresh, LineStyle.LIVE))
         assertEquals(ModelLine("처음 보는 모델 · 결과 화면에서 이름을 붙여 주세요", ModelState.NEW), book.line(fresh, LineStyle.PHOTO))
         assertEquals(ModelLine("처음 보는 모델", ModelState.NEW), book.line(fresh, LineStyle.SHORT))
