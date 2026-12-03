@@ -210,10 +210,13 @@ const CAPACITIES = ['64GB', '128GB', '256GB', '512GB', '1TB'];
 let book = new Map();
 let bookInfo = { loaded: false, bad: false, locked: false, text: '', error: '', learned: 0 };
 let bookReady = null;
+// 배운 이름 수를 물은 차례(늦게 온 답이 그 뒤의 이름표 답을 덮지 않게)
+let learnedAsk = 0;
 // 마지막으로 넣은 이름표 글([넣은 이름으로 바꾸기]가 같은 글로 다시 넣어요)
 let lastImport = '';
 
 function applyBook(reply) {
+  learnedAsk++; // 이 답이 더 새것이에요: 앞서 물은 배운 이름 수의 답은 버려요
   book = new Map((reply.entries || []).map((e) => [e.key, { model: e.model || '', colour: e.colour || '', capacity: e.capacity || '' }]));
   bookInfo = { loaded: true, bad: !!reply.bad, locked: !!reply.locked, text: reply.text || '', error: '', learned: Number(reply.learned) || 0 };
   forgetImport();
@@ -228,6 +231,22 @@ function forgetImport() {
   lastImport = '';
   $('btn-book-replace').hidden = true;
   $('book-msg').textContent = '';
+}
+
+/**
+ * 배운 이름 수만 다시 물어요: [완료] 때 코틀린이 배운 이름표에 적어서 수가 바뀌었을 수 있어요(최종 검토 U2).
+ * 이름표와 [넣은 이름으로 바꾸기]는 그대로 둬요. 이름표를 아직 못 읽었으면 그것을 읽을 때 같이 와요.
+ */
+function refreshLearned() {
+  if (!bookInfo.loaded) return;
+  const ask = ++learnedAsk;
+  invoke('plugin:boxscan|models')
+    .then((reply) => {
+      if (ask !== learnedAsk || !bookInfo.loaded) return;
+      bookInfo.learned = Number(reply.learned) || 0;
+      renderBookLine();
+    })
+    .catch(() => {});
 }
 
 /** 이름표를 읽어요(못 읽었으면 다음에 다시 해요). 결과 화면은 이것을 기다리지 않고 먼저 떠요. */
@@ -419,11 +438,22 @@ function nameOfPhone(p) {
 const plainCapacity = (s) => String(s || '').replace(/\s+/g, '').toUpperCase();
 /** 모델 이름의 첫 숫자(갤럭시 A17 → 17, 아이폰 18 Pro → 18, 갤럭시 Z 폴드7 → 7, 아이폰 Air → 없음). */
 const modelNumber = (s) => (String(s || '').match(/\d+/) || [''])[0];
+/**
+ * 갤럭시 모델 등급 낱말(빈칸 빼고 대문자로 봐요): 폴드8과 폴드8 울트라처럼 숫자·색·용량이 같은 모델을 가르는 말이에요(최종 검토 U4).
+ * 울트라 = Ultra, 플러스 = Plus = +, 엣지 = Edge, FE.
+ */
+const TIER_WORDS = [['ULTRA', /ULTRA|울트라/], ['PLUS', /PLUS|플러스|\+/], ['EDGE', /EDGE|엣지/], ['FE', /FE/]];
+const tierOf = (s) => {
+  const t = String(s || '').replace(/\s+/g, '').toUpperCase();
+  return TIER_WORDS.filter(([, re]) => re.test(t)).map(([id]) => id).join(',');
+};
+/** 갤럭시 라벨 열쇠(SM-A175NZAA)인지. 아이폰은 부품 번호예요. */
+const galaxyLabelKey = (key) => /^SM-/.test(String(key || ''));
 /** 갤럭시 모델 번호(SM-A186N → A186). 앱 표에 없는 모델은 라벨 글씨 그대로 이 모양이에요. 없으면 ''. */
 const samsungModel = (s) => (String(s || '').toUpperCase().match(/SM-?([A-Z]\d{3})/) || [])[1] || '';
 
 /**
- * 사장님이 고친 이름이 같은 라벨의 이름인지(라벨 열쇠로 적어도 되는지). 설계 점검 2.4: 적은 용량이나 모델 숫자가 라벨과 다르면
+ * 사장님이 고친 이름이 같은 라벨의 이름인지(라벨 열쇠로 적어도 되는지). 설계 점검 2.4: 적은 용량이나 모델 숫자(갤럭시는 등급 낱말도)가 라벨과 다르면
  * 라벨을 잘못 읽은 것이에요(그 라벨 열쇠로 적으면 그 열쇠의 진짜 박스들이 모두 바뀌어요).
  * 앱 표에 없는 갤럭시 모델(라벨 글씨 그대로 SM-A186N)은 그 번호가 판매 이름의 숫자(갤럭시 A18)와 달라서, 고친 이름에 SM 모델 번호를 적었을 때만 견줘요.
  */
@@ -434,7 +464,9 @@ function sameLabel(label, typed) {
     const t = samsungModel(typed.model);
     return !t || t === raw;
   }
-  return modelNumber(label.model) === modelNumber(typed.model);
+  if (modelNumber(label.model) !== modelNumber(typed.model)) return false;
+  // 갤럭시 라벨은 등급 낱말도 같아야 해요(폴드8 ↔ 폴드8 울트라). 아이폰은 부품 번호가 그 SKU라서 Pro → Pro Max도 그 라벨의 이름 고치기예요.
+  return !galaxyLabelKey(label.key) || tierOf(label.model) === tierOf(typed.model);
 }
 
 /** 모델별 대수: 많은 순, 같으면 먼저 나온 순. 이름이 없는 폰은 "모델 모름"으로 묶어요(보내는 글의 둘째 줄과 같아요). */
@@ -523,13 +555,19 @@ function paintCard(card, p) {
 
 /**
  * 처음 보는 열쇠마다(처음 나온 폰 순서) 그 열쇠의 폰들. 0.0.14 결과는 이름이 하나도 없는 폰만 넣어요(스펙 8: 라벨 글씨·같은 모델 박스·
- * 이름표로 이름이 나온 박스는 이름을 붙이지 않아도 돼요). 0.0.13과 예전 결과는 0.0.13 그대로예요.
+ * 이름표로 이름이 나온 박스는 이름을 붙이지 않아도 돼요). 다만 이름이 색 없는 모델 코드 이름뿐이고 상품 바코드가 처음 보는 것이면
+ * 0.0.13처럼 상품 바코드 칸을 둬요: 라벨 글씨를 못 읽을 때(글씨 엔진을 못 쓰는 폰 등) 색을 적을 곳이에요(최종 검토 U3).
+ * 옮기지 않을 박스(label_doubt: 상품 바코드가 옆 박스 것일 수 있어요)는 빼요. 0.0.13과 예전 결과는 0.0.13 그대로예요.
  */
 function namingNeeds(phones) {
   const needs = new Map();
   for (const p of phones) {
-    if (labelled(p) && nameInfo(p).state === 'NAMED') continue;
     const k = keysOf(p);
+    if (labelled(p)) {
+      const info = nameInfo(p);
+      const colourless = info.from === 'code' && !info.name.colour && !p.label_doubt && k.gtin && !book.has(k.gtin);
+      if (info.state === 'NAMED' && !colourless) continue;
+    }
     const key = needsKeyOf(k);
     if (!key) continue;
     if (!needs.has(key)) needs.set(key, { key, phones: [] });
@@ -693,10 +731,11 @@ function openFix(card) {
     const where = backup ? `${KEY_NAME[keyType(backup)]} ${esc(shownKey(backup))}` : '';
     if (info.fixKey) {
       const n = phones.filter((q) => nameInfo(q).labelKey === info.fixKey).length;
+      const what = galaxyLabelKey(info.fixKey) ? '용량이나 모델 숫자, 울트라·+·FE·엣지 같은 말을' : '용량이나 모델 숫자를';
       note = `라벨 열쇠 ${esc(info.fixKey)}의 이름이에요. 고치면 같은 라벨 박스 모두 바뀌어요(이 결과의 ${n}대, 다음에 찍는 박스도). `
         + (backup
-          ? `용량이나 모델 숫자를 바꾸면 라벨 글씨를 잘못 읽은 것으로 보고, ${where}로 적고 이 결과에서 이 박스의 라벨 글씨 이름은 빼요.`
-          : '용량이나 모델 숫자를 바꾸면 라벨 글씨를 잘못 읽은 것으로 보고 이 결과에서 이 박스의 라벨 글씨 이름만 빼요(이 박스는 이름을 적을 바코드 열쇠가 없어요).');
+          ? `${what} 바꾸면 라벨 글씨를 잘못 읽은 것으로 보고, ${where}로 적고 이 결과에서 이 박스의 라벨 글씨 이름은 빼요.`
+          : `${what} 바꾸면 라벨 글씨를 잘못 읽은 것으로 보고 이 결과에서 이 박스의 라벨 글씨 이름만 빼요(이 박스는 이름을 적을 바코드 열쇠가 없어요).`);
     } else if (backup) {
       note = `이 박스의 라벨 글씨 이름이에요. 라벨의 부품 번호를 못 읽어서 ${where}로 적어요: 같은 열쇠의 박스가 모두 바뀌고, 이 결과에서 이 박스의 라벨 글씨 이름은 빼요.`;
     } else {
@@ -949,6 +988,8 @@ function showResult(notice = '') {
       if (current === shown) renderModels();
       renderBookLine();
     });
+  } else {
+    refreshLearned(); // 이 결과를 [완료]할 때 배운 이름이 바뀌었을 수 있어요
   }
 
   // 공용 규칙이 찾았는데 목록에 없는 번호(지웠거나, 찍는 화면이 놓친 것) — 시험 단계 확인용

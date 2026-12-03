@@ -238,6 +238,32 @@ class LiveTextTest {
         assertEquals("SM-A175NZAA", result.getJSONArray("phones").getJSONObject(0).getJSONObject("label").getString("key"))
     }
 
+    @Test fun doneDuringPhotoSkipsText() {
+        // 최종 검토 A2: [사진으로 읽기] 사진을 읽는 중에 [완료]를 누르면 라벨 글씨는 읽지 않아요(사진을 기다리는 시간을 글씨 읽기로 쓰지 않게).
+        // 사진의 번호는 그대로 목록에 들어가요
+        val activity = launch()
+        val file = File(ScanJson.scansDir(activity), "photo-1.jpg")
+        val white = android.graphics.Bitmap.createBitmap(1200, 900, android.graphics.Bitmap.Config.ARGB_8888).apply { eraseColor(android.graphics.Color.WHITE) }
+        file.outputStream().use { white.compress(android.graphics.Bitmap.CompressFormat.JPEG, 90, it) }
+        val bar = labelBar(FakeLabel.A17, "CODE_128", 600f, 600f, len = 300f)
+        val decoding = CountDownLatch(1)
+        val gate = CountDownLatch(1)
+        LiveScanActivity.photoDecoder = {
+            decoding.countDown()
+            gate.await()
+            PhotoResult(1200, 900, listOf(bar), 10, listOf(1, 0))
+        }
+        activity.photoWorker.execute { activity.photoSaved(file) }
+        assertTrue(decoding.await(5, java.util.concurrent.TimeUnit.SECONDS))
+        button(root(activity), "완료").performClick() // 사진의 바코드를 읽는 중에 [완료]
+        gate.countDown()
+        waitUntil("화면이 닫힘") { activity.isFinishing }
+        val result = JSONObject(ScanJson.readResult(shadowOf(activity).resultIntent)!!.first)
+        assertEquals(0, reader.reads.get())
+        assertEquals(0, result.getJSONObject("text").getInt("photo_reads"))
+        assertEquals(1, result.getJSONArray("phones").length())
+    }
+
     @Test fun iphoneLabelFromText() {
         reader = FakeTextReader(TextState.READY, FakeTextReader.IPHONE_17_PRO)
         val activity = launch()

@@ -101,7 +101,8 @@ object LabelNames {
      * - 같은 상품 바코드 박스들의 자기 라벨 이름이 서로 다르면(빈칸은 상관없이) 그 박스들의 라벨은 모두 안 써요(①도 ③⑤도).
      * - 열쇠마다 옮길 이름: 이번 목록에서 그 열쇠의 라벨 이름이 하나면 그것(모델 코드는 색이 하나로 정해질 때만 색·라벨 열쇠까지),
      *   둘 이상이면 없어요(배운 것도 안 써요). 이번 목록에 그 열쇠의 라벨이 없으면 배운 이름표.
-     * - ③⑤를 붙이지 않을 번호: [doubtful], 다툰 박스, 모델 코드가 같은 상품 바코드 라벨의 SKU와 어긋나는 박스(상품 바코드가 옆 박스 것일 수 있어요).
+     * - ③⑤를 붙이지 않을 번호: [doubtful], 다툰 박스, 모델 코드가 같은 상품 바코드 라벨의 SKU와 어긋나는 박스(상품 바코드가 옆 박스 것일 수 있어요),
+     *   모델 코드가 그 상품 바코드로 옮길 이름(배운 이름표의 것도)과 어긋나는 박스([LabelTables.codeNameAgrees]).
      */
     fun collect(phones: List<Phone>, own: Map<String, LabelText?>, keys: Map<String, Keys?>, learned: ModelBook?, doubtful: Set<String>): LabelSet {
         val gtinNames = LinkedHashMap<String, MutableSet<String>>()
@@ -142,8 +143,13 @@ object LabelNames {
             if (p.number in used) continue
             val k = keys[p.number] ?: continue
             val code = k.code ?: continue
-            val skus = seen[k.gtin ?: continue]?.labelKeys ?: continue
-            if (skus.any { it != null && LabelTables.codeAgrees(code, it) == false }) doubted += p.number
+            val gtin = k.gtin ?: continue
+            val skus = seen[gtin]?.labelKeys.orEmpty()
+            // 배운 이름표의 이름은 라벨 열쇠가 없어서 이름으로 맞춰 봐요(최종 검토 C2)
+            val copied = byKey[gtin]?.name
+            if (skus.any { it != null && LabelTables.codeAgrees(code, it) == false } || (copied != null && LabelTables.codeNameAgrees(code, copied) == false)) {
+                doubted += p.number
+            }
         }
         return LabelSet(used, byKey, doubted, blocked)
     }

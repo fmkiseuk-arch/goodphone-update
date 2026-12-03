@@ -142,6 +142,19 @@ class TextQueueTest {
     }
 
     @Test
+    fun throwingDoneDropsOnlyThatRead() {
+        // 최종 검토 A3: 읽은 줄을 표에 넣다가 예외가 나도(파싱 오류) 찍는 화면은 꺼지지 않아요: 그 읽기만 버리고 다음 읽기를 맡아요
+        val reader = FakeReader(listOf(at(-0.27f, -0.28f, "SM-A175NZAAKOC")))
+        val q = TextQueue(reader, Executor { it.run() }) // 바로 도는 작업 스레드: 예외가 새면 이 시험이 그 예외로 실패해요
+        assertTrue(q.offer("1112223", crop, win) { _, _ -> throw IllegalStateException("파싱 오류") })
+        assertFalse(q.busy)
+        val got = ArrayList<String>()
+        assertTrue(q.offer("4445556", crop, win) { n, _ -> got += n })
+        assertEquals(listOf("4445556"), got)
+        assertEquals(2, q.reads)
+    }
+
+    @Test
     fun doneBeforeSlotFrees() {
         // 읽은 것을 표에 넣고 나서야 다음 읽기를 맡아요(설계 점검 1.6): 표에 들어가기 전에 같은 번호를 또 고르지 않게
         val reader = FakeReader(listOf(at(-0.27f, -0.28f, "SM-A175NZAAKOC")))

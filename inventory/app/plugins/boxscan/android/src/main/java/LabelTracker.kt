@@ -7,7 +7,7 @@ import org.json.JSONObject
 /** 한 번호의 라벨 글씨를 이만큼 읽어도 안 정해지면 그만 읽어요(글씨가 가려졌거나 다른 모양의 라벨). */
 const val MAX_TEXT_READS = 30
 
-/** 정해진 번호도 이만큼까지는 가장 나중 순서로 더 읽어요(어긋난 읽기가 오면 다시 안 정해지게, 설계 점검 2.0). */
+/** 정해진 번호도 정해진 뒤에 이만큼 더 가장 나중 순서로 읽어요(어긋난 읽기가 오면 다시 안 정해지게, 설계 점검 2.0·최종 검토 C4). */
 const val CONFIRM_READS = 10
 
 /** 같은 번호는 이만큼(ms) 안에 다시 읽지 않아요(같은 영상을 두 번 읽은 것이 '두 번 같게'로 세지 않게, 설계 점검 2.7). */
@@ -30,6 +30,9 @@ class LabelTracker(private val clock: () -> Long = { SystemClock.elapsedRealtime
         val weights = LinkedHashMap<String, Int>()
         val reads = LinkedHashMap<String, MutableList<LabelText>>()
         val samples = ArrayList<String>()
+
+        /** 정해진 때의 읽은 횟수(안 정해졌으면 null): 늦게 정해져도 그때부터 [CONFIRM_READS]번 더 읽어요(최종 검토 C4). */
+        var settledAt: Int? = null
     }
 
     private val entries = LinkedHashMap<String, Entry>()
@@ -44,13 +47,15 @@ class LabelTracker(private val clock: () -> Long = { SystemClock.elapsedRealtime
         e.attempts++
         e.lastAt = at
         if (lines != null && e.samples.size < REPORT_SAMPLES) e.samples += mask(lines.joinToString(" / ") { it.text }, number)
-        if (read == null) return
-        if (read.doubt) {
-            e.doubts++
-            return
+        when {
+            read == null -> {}
+            read.doubt -> e.doubts++
+            else -> {
+                e.weights[read.vote] = (e.weights[read.vote] ?: 0) + (if (read.sure) 2 else 1)
+                e.reads.getOrPut(read.vote) { ArrayList() } += read
+            }
         }
-        e.weights[read.vote] = (e.weights[read.vote] ?: 0) + (if (read.sure) 2 else 1)
-        e.reads.getOrPut(read.vote) { ArrayList() } += read
+        e.settledAt = if (settled(number) == null) null else e.settledAt ?: e.attempts
     }
 
     /**
@@ -82,9 +87,13 @@ class LabelTracker(private val clock: () -> Long = { SystemClock.elapsedRealtime
     @Synchronized
     fun doubts(number: String): Int = entries[number]?.doubts ?: 0
 
-    /** 더 읽을지: 안 정해졌으면 [MAX_TEXT_READS]번까지, 정해졌으면 [CONFIRM_READS]번까지. */
+    /** 더 읽을지: 안 정해졌으면 [MAX_TEXT_READS]번까지, 정해졌으면 정해진 뒤 [CONFIRM_READS]번 더. */
     @Synchronized
-    fun wantsRead(number: String): Boolean = attempts(number) < if (settled(number) == null) MAX_TEXT_READS else CONFIRM_READS
+    fun wantsRead(number: String): Boolean {
+        val e = entries[number] ?: return true
+        val at = e.settledAt ?: return e.attempts < MAX_TEXT_READS
+        return e.attempts < at + CONFIRM_READS
+    }
 
     /** [MAX_TEXT_READS]번 읽어도 못 정해서 그만 읽은 번호(찍는 화면은 0.0.13 줄로 돌아가요). */
     @Synchronized

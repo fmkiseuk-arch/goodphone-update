@@ -1368,7 +1368,8 @@ class LiveScanActivity : AppCompatActivity() {
      */
     internal fun photoSaved(file: File) {
         val result = try { photoDecoder(file) } catch (e: Throwable) { null }
-        if (result != null && !finished) {
+        // [완료]를 눌렀으면 라벨 글씨는 읽지 않아요: 닫기 전에 이 사진을 기다리는 시간을 글씨 읽기로 쓰지 않게(최종 검토 A2)
+        if (result != null && !finished && !closing) {
             val reader = textReader
             if (reader != null) {
                 try {
@@ -1522,9 +1523,12 @@ class LiveScanActivity : AppCompatActivity() {
         guideLayer.removeCallbacks(deliverNow)
         ui.removeCallbacks(saveSoon)
         drafts.close() // 줄 서 있던 임시 저장이 뒤늦게 파일을 되살리지 않게
+        // 글씨 엔진의 상태는 닫기 전에 읽어요: 닫으면 '못 씀'이 돼서 보고서가 늘 UNAVAILABLE이 돼요(최종 검토 A1)
+        val textState = textQueue?.state
+        val textError = textQueue?.error
         textQueue?.close() // 읽는 중인 라벨 글씨는 버려요(돌려줄 목록이 그 뒤에 바뀌지 않게)
         dismissClosing()
-        val snap = snapshot(closedAt - started)
+        val snap = snapshot(closedAt - started, textState, textError)
         learnLabels(snap)
         val data = ScanJson.resultIntent(this, resultJson(snap))
         // 결과를 파일에 적었을 때만 임시 목록을 지워요(둘 중 하나는 늘 폰에 남아 있게). 저장 공간이 없어 파일을 못 썼으면 결과는
@@ -1576,15 +1580,18 @@ class LiveScanActivity : AppCompatActivity() {
         return true
     }
 
-    /** 화면 스레드: 지금의 목록을 베껴 둬요(라벨 이름·라벨 글씨 표·글씨 읽기 상태도 같이). */
-    private fun snapshot(durationMs: Long): ListSnapshot {
+    /**
+     * 화면 스레드: 지금의 목록을 베껴 둬요(라벨 이름·라벨 글씨 표·글씨 읽기 상태도 같이).
+     * [textState]·[textError] = 글씨 엔진의 상태와 마지막 실패 까닭([deliver]는 엔진을 닫기 전에 읽은 것을 넘겨요).
+     */
+    private fun snapshot(durationMs: Long, textState: TextState? = textQueue?.state, textError: String? = textQueue?.error): ListSnapshot {
         draftReads = reads.size
         val items = phones.items.toList()
         val keys = items.associate { it.number to modelKeys.keysFor(it) }
         val set = labelSet(items, keys)
         val reports = items.associate { it.number to labels.report(labelNumber(it)) }
         val q = textQueue
-        val text = ScanJson.text(q?.state ?: TextState.UNAVAILABLE, q?.reads ?: 0, q?.avgMs ?: 0L, photoTextReads.get(), q?.error)
+        val text = ScanJson.text(textState ?: TextState.UNAVAILABLE, q?.reads ?: 0, q?.avgMs ?: 0L, photoTextReads.get(), textError)
         return ListSnapshot(items, reads.toList(), photos.toList(), durationMs, keys, set, reports, text)
     }
 

@@ -51,7 +51,7 @@ interface TextReader {
  * 글씨 읽기 줄 세우기(0.0.14, 스펙 '찍는 화면에서 언제 읽나'): 한 번에 하나만 읽어요(읽는 중이면 [offer]가 false).
  * 다 읽은 것을 [offer]의 done이 표에 넣고 나서야 다음 읽기를 맡아요(표에 들어가기 전에 같은 번호를 또 고르지 않게).
  * 엔진이 준비되지 않았으면 읽지 않고 준비만 부탁해요(번호마다 읽은 횟수를 쓰지 않게). [close] 뒤에 끝난 읽기는 버려요.
- * 엔진이 실패해도(예외) 찍는 화면은 꺼지지 않아요: 그 읽기는 null로 끝나요.
+ * 엔진이 실패해도(예외) 찍는 화면은 꺼지지 않아요: 그 읽기는 null로 끝나요. [offer]의 done이 실패해도 그 읽기만 버려요.
  */
 class TextQueue(private val reader: TextReader, private val executor: Executor) {
     private val running = AtomicBoolean(false)
@@ -97,7 +97,11 @@ class TextQueue(private val reader: TextReader, private val executor: Executor) 
                     }
                     totalMs.addAndGet((System.nanoTime() - t0) / 1_000_000)
                     count.incrementAndGet()
-                    if (!closed) done(number, lines?.let { linesIn(win, it) })
+                    try {
+                        if (!closed) done(number, lines?.let { linesIn(win, it) })
+                    } catch (e: Throwable) {
+                        // 읽은 줄을 표에 넣다가 난 예외(파싱 오류)도 그 읽기만 버려요: 작업 스레드에서 새면 앱이 꺼져요(최종 검토 A3)
+                    }
                 } finally {
                     running.set(false)
                 }

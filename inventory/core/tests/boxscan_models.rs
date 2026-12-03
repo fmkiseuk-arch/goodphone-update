@@ -212,8 +212,8 @@ fn label_fields_round_trip() {
     let parsed: LiveScan = serde_json::from_value(scan.clone()).unwrap();
     let label = parsed.phones[0].label.as_ref().unwrap();
     assert_eq!(label, &Label { model: "갤럭시 A17".into(), colour: "그레이".into(), capacity: "128GB".into(), key: Some("SM-A175NZAA".into()) });
-    assert!(parsed.phones[0].code_one_colour && !parsed.phones[0].label_doubt);
-    assert!(parsed.phones[1].label.is_none() && parsed.phones[1].label_doubt);
+    assert_eq!((parsed.phones[0].code_one_colour, parsed.phones[0].label_doubt), (Some(true), None));
+    assert!(parsed.phones[1].label.is_none() && parsed.phones[1].label_doubt == Some(true));
     let back = serde_json::to_value(&parsed).unwrap();
     assert_eq!(back["phones"][0]["label"], scan["phones"][0]["label"]);
     assert!(back["phones"][1]["label"].is_null());
@@ -243,10 +243,12 @@ fn label_fields_round_trip() {
 fn results_without_label_fields_still_read() {
     let old: LiveScan = serde_json::from_value(live(&["1234567"])).unwrap();
     let p = &old.phones[0];
-    assert!(p.label.is_none() && !p.label_doubt && !p.code_one_colour);
+    assert!(p.label.is_none() && p.label_doubt.is_none() && p.code_one_colour.is_none());
     assert!(old.label_keys.is_none() && old.labels.is_none() && old.text.is_none());
     let back = serde_json::to_value(&old).unwrap();
     assert!(back["phones"][0]["label"].is_null());
+    // 예전 결과는 label_doubt·code_one_colour도 비어 있는 채로(null) 화면에 가요: 화면은 이 칸이 true/false인지로 0.0.14 결과를 알아요(최종 검토 U1)
+    assert!(back["phones"][0]["label_doubt"].is_null() && back["phones"][0]["code_one_colour"].is_null());
     assert!(back["label_keys"].is_null() && back["text"].is_null());
     let old_import: PhotoImport = serde_json::from_value(imported()).unwrap();
     assert!(old_import.phones[0].label.is_none() && old_import.label_keys.is_none());

@@ -143,6 +143,7 @@ object LabelParse {
     /**
      * 갤럭시: 모델 줄(칸에 하나만), 그 줄부터 아래의 한글 색·용량(하나씩만).
      * - 앱 표에 있는 모델: 색 코드·메모리 글자가 그 모델에 없거나, 한글 색이나 용량이 표와 다르면 의심. 세 줄이 다 읽히고 다 맞으면 아는 색(두 표).
+     *   다만 숫자 하나 차이인 표 모델과 색·용량까지 같은 SKU([LabelTables.lookalike])는 [code]가 맞다고 할 때만 아는 색이에요(아니면 한 표).
      *   한 줄이라도 빠지면 표가 없어요(색만으로는 S26·S26+를, 용량만으로는 같은 모델의 다른 색 코드를 가르지 못해요).
      * - 앱 표에 없는 모델: `SM`이 읽혔고 한글 색·용량이 다 있을 때만 한 표(셋을 같이 모아요).
      * - [code]와 모델 4자·메모리 글자·색 둘째 글자가 다르면 의심.
@@ -172,7 +173,9 @@ object LabelParse {
         val colour = koColour?.let { colourCheck(it, tableColour) }
         if (colour == Colour.OTHER || (readCapacity != null && readCapacity != tableCapacity)) return doubt()
         if (colour != Colour.SAME || readCapacity == null) return null
-        return LabelText("갤럭시", sku.vote, sku.vote, name, sure = true)
+        // 숫자 하나 차이인 표 모델과 색·용량까지 같으면 모델 코드가 맞다고 할 때만 아는 색이에요(최종 검토 C1)
+        val sure = !LabelTables.lookalike(sku.model5, sku.colour, sku.storage) || (code != null && LabelTables.codeAgrees(code, sku.vote) == true)
+        return LabelText("갤럭시", sku.vote, sku.vote, name, sure = sure)
     }
 
     // ---- 아이폰 ----

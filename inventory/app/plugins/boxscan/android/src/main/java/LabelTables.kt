@@ -125,6 +125,72 @@ object LabelTables {
         return names.size == 1
     }
 
+    private fun plain(s: String) = s.filterNot { it.isWhitespace() }.uppercase()
+
+    /**
+     * 읽은 한글 색 하나가 두 색 모두와 맞을 수 있는지([LabelParse.colourMatches]처럼: 빈칸 빼고 같거나, 끝이 잘려 읽혀도 앞에서 70% 넘게 같으면 맞아요).
+     * 두 색의 같은 앞부분이 두 색 모두의 70%를 넘으면 그만큼만 읽힌 색은 둘 다와 맞아요.
+     */
+    private fun coloursConfusable(a: String, b: String): Boolean {
+        val x = plain(a)
+        val y = plain(b)
+        if (x == y) return true
+        val common = x.zip(y).takeWhile { (p, q) -> p == q }.size
+        return common >= maxOf(ceil(x.length * 0.7), ceil(y.length * 0.7))
+    }
+
+    private fun ceil(v: Double): Int = kotlin.math.ceil(v).toInt()
+
+    /**
+     * 숫자(글자) 하나만 잘못 읽으면 다른 표 모델이 되는 SKU들(`모델 5자|색 코드|메모리 글자`, 최종 검토 C1).
+     * 모델 5자가 한 글자만 다른 표 모델에 같은 색 코드(한글 색도 맞을 수 있는)와 같은 메모리 글자(같은 용량)가 있으면 색·용량 줄로도 가를 수 없어요.
+     */
+    private val LOOKALIKES: Set<String> = buildSet {
+        for ((m, g) in GALAXY) for ((m2, g2) in GALAXY) {
+            if (m == m2 || m.length != m2.length || m.indices.count { m[it] != m2[it] } != 1) continue
+            for ((code, ko) in g.colours) {
+                val other = g2.colours[code] ?: continue
+                if (!coloursConfusable(ko, other)) continue
+                for ((letter, cap) in g.storage) if (g2.storage[letter] == cap) add("$m|$code|$letter")
+            }
+        }
+    }
+
+    /**
+     * 라벨 SKU(모델 5자 [model5], 색 코드 [colour], 메모리 글자 [storage])가 숫자 하나 차이인 표 모델과 색·용량까지 같은지(최종 검토 C1).
+     * 그런 읽기는 모델 코드가 맞다고 할 때만 아는 색이에요(모델 코드가 없는 자급제 박스는 두 번 같게 읽혀야 정해요).
+     */
+    fun lookalike(model5: String, colour: String, storage: Char): Boolean =
+        "${model5.uppercase()}|${colour.uppercase()}|${storage.uppercaseChar()}" in LOOKALIKES
+
+    private val RAW_MODEL = Regex("^SM-?([A-Z][0-9]{3})[A-Z]?$")
+
+    /**
+     * 모델 코드([code], 번호 바코드라 확실해요)와 이름([name], 라벨 열쇠가 없는 배운 이름표의 상품 바코드 이름)이 맞는지(설계 점검 2.12, 최종 검토 C2).
+     * - 이름의 모델이 앱 표의 모델 이름이면: 그 모델 4자, 코드의 메모리 글자가 그 모델에 있으면 그 용량, 이름의 색이 그 모델의 색이면 그 색 코드의 둘째 글자.
+     * - 앱 표에 없는 갤럭시(라벨 글씨 그대로 `SM-A186N`)면 모델 4자만.
+     * - 아이폰 이름이면 늘 false(갤럭시 모델 코드예요).
+     * 코드 모양이 아니거나 이름이 그 어느 것도 아니면(사장님이 고쳐 적은 이름) null: 견주지 않아요.
+     */
+    fun codeNameAgrees(code: String, name: ModelName): Boolean? {
+        val c = CODE.matchEntire(code.uppercase()) ?: return null
+        val (model4, storage, second) = c.destructured
+        val model = plain(name.model)
+        if (model.startsWith("아이폰") || model.startsWith("IPHONE")) return false
+        val row = GALAXY.entries.firstOrNull { plain(it.value.name) == model }
+        if (row == null) {
+            val raw = RAW_MODEL.matchEntire(model) ?: return null
+            return raw.groupValues[1] == model4
+        }
+        if (!row.key.startsWith(model4)) return false
+        val g = row.value
+        val cap = g.storage[storage[0]]
+        if (cap != null && name.capacity.isNotBlank() && plain(cap) != plain(name.capacity)) return false
+        val codes = g.colours.filterValues { plain(it) == plain(name.colour) }.keys
+        if (codes.isNotEmpty() && codes.none { it[1] == second[0] }) return false
+        return true
+    }
+
     private val LABEL_KEY = Regex("^SM-([A-Z][0-9]{3})[A-Z]([A-Z])([A-Z])([A-Z])$")
 
     /**

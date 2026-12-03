@@ -123,10 +123,36 @@ class LabelTrackerTest {
         // 어긋난 읽기가 오면 다시 안 정해져요
         t.see("1112223", a17doubt)
         assertNull(t.settled("1112223"))
-        // 정해진 번호는 10번 읽으면 그만
+        // 정해진 번호는 정해진 뒤 10번 더 읽으면 그만
         val u = tracker()
         u.see("4445556", a17)
-        repeat(CONFIRM_READS - 2) { u.see("4445556", null) }
+        repeat(CONFIRM_READS - 1) { u.see("4445556", null) }
+        assertTrue(u.wantsRead("4445556"))
+        u.see("4445556", null)
+        assertFalse(u.wantsRead("4445556"))
+    }
+
+    @Test
+    fun lateSettleStillConfirmed() {
+        // 최종 검토 C4: 늦게(10번째 읽기에) 정해져도 정해진 뒤 10번 더 읽어요(잘못 읽은 것이면 다음 읽기가 다시 안 정해지게)
+        val t = tracker()
+        repeat(CONFIRM_READS - 1) { t.see("1112223", null) }
+        t.see("1112223", a17)
+        assertEquals(a17, t.settled("1112223"))
+        assertTrue(t.wantsRead("1112223"))
+        repeat(CONFIRM_READS - 1) { t.see("1112223", null) }
+        assertTrue(t.wantsRead("1112223"))
+        t.see("1112223", null)
+        assertFalse(t.wantsRead("1112223"))
+        // 다시 안 정해지면 30번까지 읽고, 그 사이에 또 정해지면 그때부터 10번 더
+        val u = tracker()
+        u.see("4445556", a17) // 1번째에 정해짐
+        u.see("4445556", a17doubt) // 다시 안 정해짐
+        assertNull(u.settled("4445556"))
+        repeat(20) { u.see("4445556", null) }
+        u.see("4445556", a17) // 23번째: 4표 : 의심 1 → 다시 정해짐
+        assertEquals(a17, u.settled("4445556"))
+        repeat(CONFIRM_READS - 1) { u.see("4445556", null) }
         assertTrue(u.wantsRead("4445556"))
         u.see("4445556", null)
         assertFalse(u.wantsRead("4445556"))

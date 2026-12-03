@@ -25,8 +25,10 @@ class FakeTextReader(@Volatile override var state: TextState = TextState.READY, 
         return lines
     }
 
+    /** 진짜 엔진([MlKitTextReader.close])처럼 닫으면 못 쓰는 상태가 돼요(닫기 전에 상태를 읽어야 보고서에 맞는 상태가 남아요). */
     override fun close() {
         closed = true
+        state = TextState.UNAVAILABLE
     }
 
     companion object {

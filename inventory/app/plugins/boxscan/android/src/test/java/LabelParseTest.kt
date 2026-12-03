@@ -127,6 +127,23 @@ class LabelParseTest {
     }
 
     @Test
+    fun lookalikeNeedsCode() {
+        // 최종 검토 C1: A36·A37은 모델 숫자 하나만 다르고 어썸 라벤더 128GB(LV, A)가 같아요. 숫자 하나를 잘못 읽으면 색·용량 줄로도 못 가려서,
+        // 모델 코드가 없는 박스(자급제)에서는 한 번 읽어서 정하지 않아요(한 표: 두 번 같게 읽혀야 해요)
+        val a37 = galaxy("SM-A376NLVAKOD", "자급제 / 어썸 라벤더", "(128GB)")!!
+        assertEquals(ModelName("갤럭시 A37 5G", "어썸 라벤더", "128GB"), a37.name)
+        assertEquals("SM-A376NLVA", a37.vote)
+        assertFalse(a37.sure)
+        assertFalse(a37.doubt)
+        // 번호 바코드의 모델 코드가 맞다고 하면 아는 색(두 표)
+        assertTrue(galaxy("SM-A376NLVAKOD", "이통사용 / 어썸 라벤더", "(128GB)", code = "SMA376AV")!!.sure)
+        // 폴드8 ↔ 폴드8 울트라(1 ↔ 6): 크림 512GB
+        assertFalse(galaxy("SM-F976NZWIKOD", "자급제 / 크림", "(512GB)")!!.sure)
+        // 쌍둥이가 없는 색은 그대로 아는 색(A37 어썸 화이트 ZW: A36에는 ZW가 없어요)
+        assertTrue(galaxy("SM-A376NZWAKOD", "자급제 / 어썸 화이트", "(128GB)")!!.sure)
+    }
+
+    @Test
     fun stackLinesHaveNoVote() {
         // 위 박스(S25 FE)의 세 줄이 칸 위쪽에, 이 박스(S25 네이비)의 세 줄이 아래에: 모델 줄이 둘이라 표가 없어요
         assertNull(galaxy("SM-S731NZKWKOD", "자급제 / 제트블랙", "(256GB)", "SM-S931NDBEKOD", "자급제 / 네이비", "(256GB)"))

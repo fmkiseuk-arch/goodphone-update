@@ -182,6 +182,34 @@ class LabelNamesTest {
     }
 
     @Test
+    fun learnedGtinNameCheckedAgainstCode() {
+        // 최종 검토 C2: 배운 이름표의 상품 바코드 이름도 박스의 모델 코드와 맞춰 봐요(라벨 열쇠가 없어서 이름으로).
+        // 옆 박스(S26)의 상품 바코드가 붙은 A17 박스(모델 코드 SMA175AA)에는 그 이름을 옮기지 않아요
+        val learned = book("label-models.txt")
+        val s26Gtin = "8806097000037"
+        val s26 = ModelName("갤럭시 S26", "블랙", "256GB")
+        assertNull(learned.put(s26Gtin, s26))
+        val a17Box = galaxy("4445556")
+        val s26Box = galaxy("7778889")
+        val s26Big = galaxy("2223334")
+        val noCode = galaxy("5556667")
+        val phones = listOf(a17Box, s26Box, s26Big, noCode)
+        val keys = mapOf(
+            a17Box.number to Keys("갤럭시", "SMA175AA", s26Gtin, false),
+            s26Box.number to Keys("갤럭시", "SMS942EK", s26Gtin, false),
+            s26Big.number to Keys("갤럭시", "SMS942FK", s26Gtin, false), // 같은 모델이어도 512GB 코드
+            noCode.number to Keys("갤럭시", null, s26Gtin, false),
+        )
+        val set = LabelNames.collect(phones, emptyMap(), keys, learned, emptySet())
+        assertEquals(setOf(a17Box.number, s26Big.number), set.doubted)
+        val got = LabelNames.resolve(phones, set, keys)
+        assertNull(got[a17Box.number])
+        assertNull(got[s26Big.number])
+        assertEquals(LabelName(s26, s26Gtin, "gtin", null), got[s26Box.number])
+        assertEquals(LabelName(s26, s26Gtin, "gtin", null), got[noCode.number]) // 모델 코드가 없으면 견줄 것이 없어요
+    }
+
+    @Test
     fun keyNamesForResult() {
         // 결과 JSON의 label_keys: 열쇠 → 옮길 이름, 그 라벨 열쇠(통째로 맞을 때만), 이름을 낸 박스 번호들(배운 이름표면 빈 목록)
         val one = galaxy("1112223")
