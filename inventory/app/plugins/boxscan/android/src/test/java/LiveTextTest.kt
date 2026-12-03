@@ -120,6 +120,32 @@ class LiveTextTest {
         throw AssertionError("기다렸는데 안 됐어요: $what")
     }
 
+    /**
+     * 글씨 스레드가 맡은 읽기를 끝내고 표에 넣었는지. [FakeTextReader.reads]는 읽기가 시작될 때 늘어서, 그것만 보고 시계를 넘기거나
+     * [완료]를 누르면 글씨 스레드와 경주가 돼요(표에 넣을 때 넘긴 시각이 찍히거나, 보고서에 그 읽기가 빠져요).
+     * 글씨 줄 세우기는 화면 안에 숨어 있어서 시험에서만 들여다봐요.
+     */
+    private fun textIdle(activity: LiveScanActivity): Boolean {
+        val field = LiveScanActivity::class.java.getDeclaredField("textQueue").apply { isAccessible = true }
+        return (field.get(activity) as TextQueue?)?.busy != true
+    }
+
+    /**
+     * 같은 번호의 [n]번째 라벨 읽기가 시작될 때까지 [bar]가 보이는 영상을 넣어요. 같은 번호는 지난 읽기를 표에 넣은 때부터
+     * [READ_GAP_MS] 뒤에 다시 읽어서, 지난 읽기가 표에 들어간 뒤에 시계를 넘겨요.
+     */
+    private fun readUntil(activity: LiveScanActivity, bar: RawRead, n: Int) {
+        waitUntil("${n - 1}번째 읽기를 표에 넣음") { textIdle(activity) }
+        org.robolectric.shadows.ShadowSystemClock.advanceBy(java.time.Duration.ofMillis(READ_GAP_MS + 100))
+        waitUntil("${n}번째 읽기") {
+            if (reader.reads.get() < n) {
+                engine.next = listOf(bar)
+                activity.analyze(WhiteFrame())
+            }
+            reader.reads.get() >= n
+        }
+    }
+
     private fun done(activity: LiveScanActivity): JSONObject {
         button(root(activity), "완료").performClick()
         waitUntil("화면이 닫힘") { activity.isFinishing }
@@ -271,15 +297,14 @@ class LiveTextTest {
         engine.next = listOf(bar)
         activity.analyze(WhiteFrame())
         waitUntil("첫 읽기") { reader.reads.get() == 1 }
+        waitUntil("첫 읽기를 표에 넣음") { textIdle(activity) }
         idle()
         // 아이폰은 한 번 읽어서는 안 정해요(색 이름이 여러 세대에 겹쳐요): 1초 뒤 다른 영상에서 한 번 더 같게 읽혀야 해요
         assertFalse(texts(root(activity)).contains("아이폰 17 Pro 실버 256GB · 라벨 글씨"))
         activity.analyze(WhiteFrame()) // 1초 안에는 같은 번호를 다시 읽지 않아요
         idle()
         assertEquals(1, reader.reads.get())
-        org.robolectric.shadows.ShadowSystemClock.advanceBy(java.time.Duration.ofMillis(1100))
-        engine.next = listOf(bar)
-        activity.analyze(WhiteFrame())
+        readUntil(activity, bar, 2)
         waitUntil("아이폰 라벨 이름") { texts(root(activity)).contains("아이폰 17 Pro 실버 256GB · 라벨 글씨") }
         assertEquals(2, reader.reads.get())
         val label = done(activity).getJSONArray("phones").getJSONObject(0).getJSONObject("label")
@@ -309,17 +334,10 @@ class LiveTextTest {
         val activity = launch()
         val bar = galaxyNumber()
         for (i in 1..MAX_TEXT_READS) {
-            waitUntil("${i}번째 읽기") {
-                if (reader.reads.get() < i) {
-                    engine.next = listOf(bar)
-                    activity.analyze(WhiteFrame())
-                }
-                reader.reads.get() >= i
-            }
+            readUntil(activity, bar, i)
             idle()
             if (i == 1) assertTrue("${texts(root(activity))}", texts(root(activity)).contains(LiveScanActivity.TEXT_READING))
             if (i == 8) assertTrue("${texts(root(activity))}", texts(root(activity)).contains(LiveScanActivity.TEXT_SHOW_LABEL))
-            org.robolectric.shadows.ShadowSystemClock.advanceBy(java.time.Duration.ofMillis(1100))
         }
         waitUntil("0.0.13 안내") { texts(root(activity)).contains("처음 보는 모델 · [완료] 뒤에 이름을 한 번만 붙여 주세요") }
         assertFalse(texts(root(activity)).contains(LiveScanActivity.TEXT_SHOW_LABEL))
@@ -335,6 +353,7 @@ class LiveTextTest {
         engine.next = listOf(labelBar(FakeLabel.galaxy("SMA175AK4445556"), "CODE_128", 240f, 420f, len = 200f))
         activity.analyze(WhiteFrame())
         waitUntil("라벨 읽기") { reader.reads.get() == 1 }
+        waitUntil("라벨 읽기를 표에 넣음") { textIdle(activity) }
         val result = done(activity)
         assertTrue(result.getJSONArray("phones").getJSONObject(0).isNull("label"))
         assertEquals(1, result.getJSONObject("labels").getJSONObject("4445556").getInt("doubts"))
