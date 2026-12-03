@@ -210,10 +210,24 @@ const CAPACITIES = ['64GB', '128GB', '256GB', '512GB', '1TB'];
 let book = new Map();
 let bookInfo = { loaded: false, bad: false, locked: false, text: '', error: '' };
 let bookReady = null;
+// 마지막으로 넣은 이름표 글([넣은 이름으로 바꾸기]가 같은 글로 다시 넣어요)
+let lastImport = '';
 
 function applyBook(reply) {
   book = new Map((reply.entries || []).map((e) => [e.key, { model: e.model || '', colour: e.colour || '', capacity: e.capacity || '' }]));
   bookInfo = { loaded: true, bad: !!reply.bad, locked: !!reply.locked, text: reply.text || '', error: '' };
+  forgetImport();
+}
+
+/**
+ * 이름표가 바뀌면(지우기·이름 붙이기·고치기) [넣은 이름으로 바꾸기]를 거둬요: 예전 넣기를 그대로 다시 하면 그 뒤에 지운 이름이
+ * 되살아나고 고친 이름이 되돌아가요. 바꾸려면 글을 다시 넣어요([넣기]가 그때의 이름표로 다시 세어 줘요).
+ */
+function forgetImport() {
+  if (!lastImport) return;
+  lastImport = '';
+  $('btn-book-replace').hidden = true;
+  $('book-msg').textContent = '';
 }
 
 /** 이름표를 읽어요(못 읽었으면 다음에 다시 해요). 결과 화면은 이것을 기다리지 않고 먼저 떠요. */
@@ -264,13 +278,16 @@ function unitOf(p, byNumber) {
 /**
  * 폰의 열쇠. 0.0.13 결과는 찍는 화면이 정한 것 그대로([이 폰은 모델 모름]을 누른 폰은 상품 바코드를 빼요),
  * 예전 결과는 0.0.12처럼 분석의 모델 코드만(상품 바코드는 가까운 번호에 붙인 짐작이라 열쇠로 쓰지 않아요).
+ * 예전 결과도 고친 번호는 잘못 읽힌 것을 고친 경우에만 읽힌 번호의 코드를 써요: 다른 박스(다른 브랜드) 번호로 바꿨으면
+ * 읽힌 박스의 모델이라 이 폰의 이름이 아니에요. (카드의 참고 줄·보내는 글의 코드는 0.0.12 그대로 읽힌 번호의 것을 보여 줘요.)
  */
 function keysOf(p) {
   if (keyed(p)) {
     const dropped = !!(current && current.dropped && current.dropped.has(p.number));
     return { code: p.code || null, gtin: dropped ? null : p.gtin || null, doubt: !!p.doubt, keyed: true, dropped };
   }
-  const u = current && current.byNumber ? unitOf(p, current.byNumber) : undefined;
+  const byNumber = current && current.byNumber;
+  const u = byNumber && (byNumber.get(p.number) || (misreadFix(p.original, p.number) ? byNumber.get(p.original) : undefined));
   return { code: (u && u.code) || null, gtin: null, doubt: false, keyed: false, dropped: false };
 }
 
@@ -387,36 +404,43 @@ function namingNeeds(phones) {
     const k = keysOf(p);
     const key = needsKeyOf(k);
     if (!key) continue;
-    if (!needs.has(key)) needs.set(key, { key, code: k.code, phones: [] });
+    if (!needs.has(key)) needs.set(key, { key, phones: [] });
     needs.get(key).phones.push(p);
   }
   return [...needs.values()];
 }
 
-/** 이름 붙이기 칸 하나(열쇠 하나). 사진·대수는 updateNaming이 채워요. */
+/** 이름 붙이기 칸 하나(열쇠 하나). 사진·대수·미리 채우기는 updateNaming이 해요. */
 function namingCard(need) {
   const el = document.createElement('article');
   el.className = 'card naming';
   el.dataset.key = need.key;
   const code = isCode(need.key);
-  const from = !code && need.code ? book.get(need.code) : null; // 모델 코드의 이름(모델·용량)으로 미리 채워요
   const how = code
     ? '갤럭시 모델 코드(번호 바코드 앞부분)예요. 같은 코드에 색이 둘일 수 있어서 색상은 적지 않아요.'
     : '사진의 상품 바코드 아래 숫자와 같을 때만 저장해 주세요.';
   el.innerHTML = '<div class="title"></div><div class="photo-box"></div><div class="who muted small"></div>'
     + `<div class="key-line">열쇠 <b>${esc(shownKey(need.key))}</b> · ${how}</div>`
-    + nameFields(code, from || { model: '', colour: '', capacity: '' })
+    + nameFields(code, { model: '', colour: '', capacity: '' })
     + `<div class="buttons"><button class="save primary">저장</button>${code ? '' : '<button class="drop">숫자가 달라요 · 이 폰은 모델 모름</button>'}</div>`
     + '<div class="msg error small"></div>';
   return el;
 }
 
-/** 이름 붙이기 칸의 대수·사진. 사진은 그 열쇠의 폰 가운데 사진이 있는 첫 폰의 것(바뀔 때만 다시 불러와요). */
+const PHOTO_MOVED = '사진의 폰이 바뀌어서 칸을 새로 채웠어요. 새 사진의 라벨을 보고 적어 주세요.';
+
+/**
+ * 이름 붙이기 칸의 대수·사진·미리 채우기. 사진은 그 열쇠의 폰 가운데 사진이 있는 첫 폰의 것(바뀔 때만 다시 불러와요).
+ * 상품 바코드 칸은 그 사진의 폰의 모델 코드 이름(모델·용량)으로 미리 채워요: 색상만 더하면 돼요.
+ * 사장님이 손대지 않은 칸은 지금 이름표로 맞춰요(코드의 이름을 고치면 따라 바뀌어요). 손댄 칸은 그대로 둬요.
+ * [숫자가 달라요]로 사진의 폰이 바뀌면 적던 글도 지우고 새 폰 것으로 다시 채워요: 앞의 사진을 보고 적은 글이라서요.
+ */
 function updateNaming(el, need) {
   const first = need.phones.find((p) => p.photo) || need.phones[0];
   const numbers = need.phones.slice(0, 3).map((p) => p.number).join(', ');
   const more = need.phones.length > 3 ? ` 외 ${need.phones.length - 3}대` : '';
   el.querySelector('.title').textContent = `처음 보는 모델 · ${need.phones.length}대 (${numbers}${more})`;
+  const moved = !!el.dataset.phone && el.dataset.phone !== first.number;
   el.dataset.phone = first.number;
   const box = el.querySelector('.photo-box');
   const photo = first.photo || '';
@@ -425,6 +449,15 @@ function updateNaming(el, need) {
     box.innerHTML = photo ? `<img class="shot" alt="" data-photo="${esc(photo)}">` : '<div class="muted small">라벨 사진 없음</div>';
   }
   el.querySelector('.who').textContent = `${photo ? '사진의 폰' : '폰'}: ${first.brand} ${first.number}`;
+  const code = isCode(need.key) ? null : keysOf(first).code;
+  const from = (code && book.get(code)) || { model: '', colour: '', capacity: '' };
+  for (const [sel, value] of [['.in-model', from.model], ['.in-colour', from.colour], ['.in-capacity', from.capacity]]) {
+    const input = el.querySelector(sel);
+    if (!input) continue;
+    if (moved) delete input.dataset.touched;
+    if (!input.dataset.touched) input.value = value;
+  }
+  if (moved) el.querySelector('.msg').textContent = PHOTO_MOVED;
 }
 
 /** 이름 붙이기 칸들을 맞춰요: 있던 칸은 그대로 두고(적던 글과 사진이 남게) 대수만 고치고, 새 칸은 더하고, 다 된 칸은 빼요. */
@@ -501,21 +534,38 @@ function dropPhone(el) {
   renderModels();
 }
 
-/** [이름 고치기]: 그 폰에 이름을 준 열쇠를 고쳐요. 같은 열쇠의 폰이 모두(다음에 찍는 박스도) 바뀐다고 알려요. */
+/**
+ * [이름 고치기]: 그 폰에 이름을 준 열쇠를 고쳐요. 같은 열쇠의 폰이 모두(다음에 찍는 박스도) 바뀐다고 알려요.
+ * 상품 바코드의 이름이면 [이 폰만 다른 모델이에요]도 줘요: 옆 박스의 상품 바코드가 이 폰에 붙었을 때 이름표를 고치면
+ * 그 모델의 진짜 박스들이 모두 틀려지니까, 이 폰만 빼요. (모델 코드는 이 폰의 번호 바코드 것이라 확실해서 없어요.)
+ */
 function openFix(card) {
   if (card.querySelector('.fix-form')) return;
   const phones = current.scan.phones || [];
-  const key = nameKeyOf(keysOf(phones[Number(card.dataset.i)]));
+  const k = keysOf(phones[Number(card.dataset.i)]);
+  const key = nameKeyOf(k);
   if (!key) return;
   const n = phones.filter((q) => nameKeyOf(keysOf(q)) === key).length;
+  const only = key === k.gtin;
   const form = document.createElement('div');
   form.className = 'fix-form';
   form.dataset.key = key;
-  form.innerHTML = `<div class="note small">열쇠 ${esc(shownKey(key))}의 이름이에요. 고치면 이 결과의 같은 모델 ${n}대가 모두 바뀌고, 다음에 찍는 같은 열쇠의 박스도 바뀌어요.</div>`
+  form.innerHTML = `<div class="note small">열쇠 ${esc(shownKey(key))}의 이름이에요. 고치면 이 결과의 같은 모델 ${n}대가 모두 바뀌고, 다음에 찍는 같은 열쇠의 박스도 바뀌어요.`
+    + (only ? ' 이 폰만 다른 모델이면(옆 박스의 상품 바코드가 붙었을 때) [이 폰만 다른 모델이에요]를 누르세요: 이름표는 그대로 두고 이 결과에서 이 폰의 상품 바코드만 빼요.' : '')
+    + '</div>'
     + nameFields(isCode(key), book.get(key))
-    + '<div class="buttons"><button class="save primary">저장</button><button class="cancel">그만두기</button></div><div class="msg error small"></div>';
+    + '<div class="buttons"><button class="save primary">저장</button><button class="cancel">그만두기</button>'
+    + `${only ? '<button class="only">이 폰만 다른 모델이에요</button>' : ''}</div><div class="msg error small"></div>`;
   card.querySelector('.model-row').after(form);
   card.querySelector('.fix').hidden = true;
+}
+
+/** [이 폰만 다른 모델이에요]: 이 결과에서 이 폰만 상품 바코드를 빼요([숫자가 달라요]와 같아요. 이름표는 그대로예요). */
+function dropOne(card) {
+  current.dropped.add((current.scan.phones || [])[Number(card.dataset.i)].number);
+  const form = card.querySelector('.fix-form');
+  if (form) form.remove();
+  renderModels();
 }
 
 async function saveFix(card) {
@@ -569,9 +619,6 @@ async function sendBook() {
     msg.textContent = String(e);
   }
 }
-
-// 마지막으로 넣은 이름표 글([넣은 이름으로 바꾸기]가 같은 글로 다시 넣어요)
-let lastImport = '';
 
 function importLine(r) {
   const parts = [`새 이름 ${r.added}개`, r.changed ? `바꾼 이름 ${r.changed}개` : '', `이미 있던 이름 ${r.same}개`, r.skipped ? `못 읽은 줄 ${r.skipped}개` : ''];
@@ -864,7 +911,11 @@ $('result').addEventListener('click', (e) => {
   const chip = t.closest('button.chip');
   if (chip) {
     const form = chip.closest('.fix-form, article.naming');
-    if (form) form.querySelector('.in-capacity').value = chip.dataset.cap;
+    if (form) {
+      const input = form.querySelector('.in-capacity');
+      input.value = chip.dataset.cap;
+      input.dataset.touched = '1'; // 고른 용량은 미리 채우기가 덮지 않아요
+    }
     return;
   }
   const save = t.closest('button.save');
@@ -879,6 +930,11 @@ $('result').addEventListener('click', (e) => {
     dropPhone(drop.closest('article.naming'));
     return;
   }
+  const only = t.closest('button.only');
+  if (only) {
+    dropOne(only.closest('article.card'));
+    return;
+  }
   const fix = t.closest('button.fix');
   if (fix) {
     openFix(fix.closest('article.card'));
@@ -886,6 +942,10 @@ $('result').addEventListener('click', (e) => {
   }
   const cancel = t.closest('button.cancel');
   if (cancel) closeFix(cancel.closest('article.card'));
+});
+// 이름 붙이기 칸에 사장님이 적은 칸은 표시해 둬요(미리 채운 이름이 바뀌어도 적은 글은 그대로 둬요)
+$('result').addEventListener('input', (e) => {
+  if (e.target.closest('article.naming')) e.target.dataset.touched = '1';
 });
 
 // 첫 화면의 모델 이름표

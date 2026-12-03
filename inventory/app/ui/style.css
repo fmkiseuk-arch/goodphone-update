@@ -142,8 +142,8 @@ button.chip { padding: 6px 10px; font-size: 14px; border-radius: 16px; }
 /* 저장 단추는 한 줄 가득, [숫자가 달라요 · 이 폰은 모델 모름]은 그 아래 */
 .card .buttons { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
 .card .buttons button { flex: 1 1 auto; }
-.card .buttons button.drop { flex-basis: 100%; font-size: 15px; word-break: keep-all; }
-.card .msg { margin-top: 6px; }
+.card .buttons button.drop, .card .buttons button.only { flex-basis: 100%; font-size: 15px; word-break: keep-all; }
+.card .msg { margin-top: 6px; word-break: keep-all; overflow-wrap: anywhere; }
 .card .msg:empty { display: none; }
 /* 이름 고치기 칸 */
 .fix-form { margin: 6px 0 8px; padding: 10px; border: 1px dashed var(--line); border-radius: 10px; background: #f8fafc; }
