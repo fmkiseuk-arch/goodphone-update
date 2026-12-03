@@ -12,7 +12,20 @@ fn check43(s: &str) -> char {
 }
 fn sam(body: &str) -> String { format!("{body}{}", check43(body)) }
 fn listed(brand: &str, number: &str, source: &str, original: Option<&str>) -> Listed {
-    Listed { brand: brand.into(), number: number.into(), source: source.into(), original: original.map(Into::into) }
+    Listed { brand: brand.into(), number: number.into(), source: source.into(), original: original.map(Into::into), ..Default::default() }
+}
+
+/// 0.0.13 결과의 폰: 찍는 화면이 열쇠를 정했어요(`doubt`가 있어요). 이름은 결과 화면이 이름표에서 찾아 넣어요.
+fn keyed(brand: &str, number: &str, name: Option<&str>, code: Option<&str>) -> Listed {
+    Listed {
+        brand: brand.into(),
+        number: number.into(),
+        source: "자동".into(),
+        name: name.map(Into::into),
+        code: code.map(Into::into),
+        doubt: Some(false),
+        ..Default::default()
+    }
 }
 
 /// 갤럭시 A17 라벨: 상품 바코드, "SMA175AA"+7자리 줄 바코드, 데이터매트릭스
@@ -153,4 +166,72 @@ fn iphone(serial: &str, y: f32) -> Vec<Read> {
 #[test] fn share_text_marks_a_correction_even_without_the_original() {
     let none = Analysis { units: vec![], not_phone: vec![] };
     assert_eq!(share_text(&[listed("갤럭시", "1234567", "고침", None)], &none), "굳폰 재고 1대 (갤럭시 1)\n1. 갤럭시 1234567 (고침)");
+}
+
+// --- 0.0.13 모델 이름: 이름표의 이름("모델 색상 용량")이 있으면 모델 코드 대신 적고, 둘째 줄에 모델별 대수를 적어요 ---
+
+#[test] fn names_replace_codes_and_summary_counts_models() {
+    // 모델별 대수는 많은 순, 같으면 먼저 나온 순. 이름이 없는 폰은 "모델 모름"으로 묶어요.
+    let none = Analysis { units: vec![], not_phone: vec![] };
+    let phones = vec![
+        keyed("아이폰", "QW3RT5YU8P", Some("아이폰 18 Pro 실버 256GB"), None),
+        keyed("갤럭시", "7654321", None, Some("SMS942EV")),
+        keyed("갤럭시", "1234567", Some("갤럭시 A17 128GB"), Some("SMA175AA")),
+        keyed("아이폰", "ZX9CV2BN4M", None, None),
+        keyed("갤럭시", "1112223", Some("갤럭시 A17 128GB"), Some("SMA175AA")),
+    ];
+    assert_eq!(
+        share_text(&phones, &none),
+        "굳폰 재고 5대 (아이폰 2 · 갤럭시 3)\n\
+         모델별 · 모델 모름 2대 · 갤럭시 A17 128GB 2대 · 아이폰 18 Pro 실버 256GB 1대\n\
+         1. 아이폰 QW3RT5YU8P · 아이폰 18 Pro 실버 256GB\n\
+         2. 갤럭시 7654321 · SMS942EV\n\
+         3. 갤럭시 1234567 · 갤럭시 A17 128GB\n\
+         4. 아이폰 ZX9CV2BN4M\n\
+         5. 갤럭시 1112223 · 갤럭시 A17 128GB"
+    );
+}
+
+#[test] fn code_from_the_phone_is_used_without_analysis() {
+    // 확인용 자료(reads)를 뺀 큰 결과(slim)라 분석이 비어 있어도, 찍는 화면이 정한 모델 코드는 폰에 같이 와요.
+    // 빈칸뿐인 이름은 이름이 없는 것이에요(모델별 줄도 없어요).
+    let none = Analysis { units: vec![], not_phone: vec![] };
+    let phones = vec![keyed("갤럭시", "1234567", None, Some("SMA175AA")), keyed("갤럭시", "7654321", Some(" "), Some("SMS942EV"))];
+    assert_eq!(share_text(&phones, &none), "굳폰 재고 2대 (갤럭시 2)\n1. 갤럭시 1234567 · SMA175AA\n2. 갤럭시 7654321 · SMS942EV");
+}
+
+#[test] fn a_number_changed_to_another_box_does_not_borrow_the_read_boxs_code() {
+    // 0.0.13 결과에서 읽힌 번호 1234567(A17 박스)을 다른 박스 번호로 바꿨으면, 모델 코드는 찍는 화면이 정한 것(여기서는 없음)만 써요.
+    // 읽힌 박스의 SMA175AA를 빌려 쓰지 않아요(두 글자까지 고친 것은 찍는 화면이 이미 읽힌 박스의 코드를 붙여 줘요).
+    let analysis = analyze(&galaxy_a17("1234567", 100.));
+    let mut p = keyed("갤럭시", "7650000", None, None);
+    p.source = "고침".into();
+    p.original = Some("1234567".into());
+    assert_eq!(share_text(&[p], &analysis), "굳폰 재고 1대 (갤럭시 1)\n1. 갤럭시 7650000 (고침, 읽힌 번호 1234567)");
+}
+
+#[test] fn without_names_the_0012_text_is_unchanged() {
+    // 0.0.12가 폰에 적어 둔 결과(열쇠 칸이 없어요)는 글이 0.0.12와 똑같아요: 고친 번호는 읽힌 번호의 모델 코드를 붙여요.
+    let analysis = analyze(&galaxy_a17("1234567", 100.));
+    let phones: Vec<Listed> = serde_json::from_str(
+        r#"[{"brand":"갤럭시","number":"1234568","source":"고침","original":"1234567","raw":null,"photo":null},
+            {"brand":"아이폰","number":"QW3RT5YU8P","source":"직접","original":null,"raw":null,"photo":null}]"#,
+    )
+    .unwrap();
+    assert!(phones.iter().all(|p| p.doubt.is_none() && p.code.is_none() && p.name.is_none()));
+    assert_eq!(
+        share_text(&phones, &analysis),
+        "굳폰 재고 2대 (아이폰 1 · 갤럭시 1)\n1. 갤럭시 1234568 · SMA175AA (고침, 읽힌 번호 1234567)\n2. 아이폰 QW3RT5YU8P (직접 넣음)"
+    );
+}
+
+#[test] fn listed_phone_reads_the_keys_and_the_name() {
+    let p: Listed = serde_json::from_str(
+        r#"{"brand":"갤럭시","number":"1234567","source":"자동","original":null,"raw":"x","photo":null,
+            "code":"SMA175AA","gtin":"8806097679431","doubt":false,"name":"갤럭시 A17 128GB"}"#,
+    )
+    .unwrap();
+    assert_eq!(p.code.as_deref(), Some("SMA175AA"));
+    assert_eq!(p.doubt, Some(false));
+    assert_eq!(p.name.as_deref(), Some("갤럭시 A17 128GB"));
 }

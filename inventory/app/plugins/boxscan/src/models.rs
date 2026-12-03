@@ -42,6 +42,12 @@ pub struct Phone {
   pub raw: Option<String>,
   /// 그 번호가 읽힌 순간의 라벨 사진(읽힌 바코드에 음영을 그린 것). 없을 수도 있어요.
   pub photo: Option<String>,
+  /// 0.0.13부터 모델 열쇠: 번호 바코드의 삼성 모델 코드(`SMA175AA`). 없을 수도 있어요.
+  pub code: Option<String>,
+  /// 0.0.13부터 모델 열쇠: 같은 라벨의 상품 바코드(13자리, 표를 모아 정한 것). 정하지 못했으면 없어요.
+  pub gtin: Option<String>,
+  /// 0.0.13부터: 옆 박스와 헷갈려서 상품 바코드를 정하지 못함. 예전 결과에는 칸이 없어서 비어 있어요(화면이 예전 결과로 알아요).
+  pub doubt: Option<bool>,
 }
 
 /// 찍는 화면 결과. `reads`의 `bbox`는 그 프레임(또는 사진) 기준이에요.

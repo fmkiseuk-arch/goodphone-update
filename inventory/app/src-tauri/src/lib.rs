@@ -23,7 +23,7 @@ fn analyze_photos(photos: Vec<Vec<Read>>) -> Analysis {
     goodphone_core::analyze_photos(&photos)
 }
 
-/// 번호와 사진 같이 보내기: 카톡 등으로 보내는 글(번호 목록, 번호 옆에 모델 코드·상품 바코드).
+/// 번호와 사진 같이 보내기: 카톡 등으로 보내는 글(번호 목록, 번호 옆에 모델 이름, 이름이 없으면 모델 코드. 이름이 있으면 모델별 대수).
 #[tauri::command]
 fn share_text(phones: Vec<Listed>, analysis: Analysis) -> String {
     goodphone_core::share_text(&phones, &analysis)

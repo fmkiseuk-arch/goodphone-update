@@ -162,3 +162,37 @@ fn models_reply_reads_with_defaults() {
     let imp = serde_json::to_value(ImportModelsRequest { text: "SMA175AA | X".into(), replace: true }).unwrap();
     assert_eq!(imp, json!({ "text": "SMA175AA | X", "replace": true }));
 }
+
+// 0.0.13부터 폰마다 모델 열쇠(code·gtin·doubt)가 와요. 예전 결과에는 없어요: doubt가 비어 있으면(null) 화면이 예전 결과로 알아요.
+#[test]
+fn old_phone_json_without_keys_still_reads() {
+    let scan: LiveScan = serde_json::from_value(live(&["1234567"])).unwrap();
+    let p = &scan.phones[0];
+    assert!(p.code.is_none() && p.gtin.is_none() && p.doubt.is_none());
+    let back = serde_json::to_value(p).unwrap();
+    assert!(back["doubt"].is_null() && back["code"].is_null() && back["gtin"].is_null());
+}
+
+#[test]
+fn phone_keys_round_trip() {
+    let mut scan = live(&["1234567"]);
+    scan["phones"][0]["code"] = json!("SMA175AA");
+    scan["phones"][0]["gtin"] = json!("8806097679431");
+    scan["phones"][0]["doubt"] = json!(false);
+    let scan: LiveScan = serde_json::from_value(scan).unwrap();
+    let p = &scan.phones[0];
+    assert_eq!(p.code.as_deref(), Some("SMA175AA"));
+    assert_eq!(p.gtin.as_deref(), Some("8806097679431"));
+    assert_eq!(p.doubt, Some(false));
+    let back = serde_json::to_value(p).unwrap();
+    assert_eq!(back["code"], json!("SMA175AA"));
+    assert_eq!(back["gtin"], json!("8806097679431"));
+    assert_eq!(back["doubt"], json!(false));
+    // 사진에서 읽기 결과도 같은 칸이에요
+    let mut import = imported();
+    import["phones"][0]["gtin"] = json!(null);
+    import["phones"][0]["doubt"] = json!(true);
+    let import: PhotoImport = serde_json::from_value(import).unwrap();
+    assert_eq!(import.phones[0].doubt, Some(true));
+    assert!(import.phones[0].gtin.is_none());
+}
