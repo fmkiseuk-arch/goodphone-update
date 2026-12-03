@@ -196,3 +196,78 @@ fn phone_keys_round_trip() {
     assert_eq!(import.phones[0].doubt, Some(true));
     assert!(import.phones[0].gtin.is_none());
 }
+
+// 0.0.14부터 폰마다 자기 라벨 이름(label)·같은 열쇠의 이름을 옮기지 않을 박스(label_doubt)·모델 코드가 색 하나를 정하는지(code_one_colour)가 오고,
+// 맨 위에 열쇠별로 옮길 이름(label_keys)·라벨 글씨 보고서(labels)·글씨 읽기 상태(text)가 와요. 러스트가 모르는 칸은 화면(JS)까지 못 가요.
+#[test]
+fn label_fields_round_trip() {
+    let mut scan = live(&["1234567", "7654321"]);
+    scan["phones"][0]["label"] = json!({ "model": "갤럭시 A17", "colour": "그레이", "capacity": "128GB", "key": "SM-A175NZAA" });
+    scan["phones"][0]["code_one_colour"] = json!(true);
+    scan["phones"][1]["label"] = json!(null);
+    scan["phones"][1]["label_doubt"] = json!(true);
+    scan["label_keys"] = json!({ "8806097679431": { "model": "갤럭시 A17", "colour": "그레이", "capacity": "128GB", "label_key": "SM-A175NZAA", "sources": ["1234567"] } });
+    scan["labels"] = json!({ "1234567": { "reads": 3, "votes": { "SM-A175NZAA": 6 }, "doubts": 0, "settled": "SM-A175NZAA", "text": ["SM-A175NZAAKOC"] } });
+    scan["text"] = json!({ "state": "READY", "reads": 12, "avg_ms": 140, "photo_reads": 1, "error": null });
+    let parsed: LiveScan = serde_json::from_value(scan.clone()).unwrap();
+    let label = parsed.phones[0].label.as_ref().unwrap();
+    assert_eq!(label, &Label { model: "갤럭시 A17".into(), colour: "그레이".into(), capacity: "128GB".into(), key: Some("SM-A175NZAA".into()) });
+    assert!(parsed.phones[0].code_one_colour && !parsed.phones[0].label_doubt);
+    assert!(parsed.phones[1].label.is_none() && parsed.phones[1].label_doubt);
+    let back = serde_json::to_value(&parsed).unwrap();
+    assert_eq!(back["phones"][0]["label"], scan["phones"][0]["label"]);
+    assert!(back["phones"][1]["label"].is_null());
+    assert_eq!(back["phones"][1]["label_doubt"], json!(true));
+    assert_eq!(back["label_keys"], scan["label_keys"]);
+    assert_eq!(back["labels"], scan["labels"]);
+    assert_eq!(back["text"], scan["text"]);
+    // 부품 번호를 못 읽은 아이폰 라벨은 열쇠가 없어요
+    let mut no_key = live(&["1234567"]);
+    no_key["phones"][0]["label"] = json!({ "model": "아이폰 17 Pro", "colour": "실버", "capacity": "256GB", "key": null });
+    let parsed: LiveScan = serde_json::from_value(no_key).unwrap();
+    assert!(parsed.phones[0].label.as_ref().unwrap().key.is_none());
+    // 사진에서 읽기 결과도 같은 칸이에요
+    let mut import = imported();
+    import["phones"][0]["label"] = json!({ "model": "갤럭시 A17", "colour": "그레이", "capacity": "128GB", "key": "SM-A175NZAA" });
+    import["label_keys"] = json!({});
+    import["labels"] = json!({ "1234567": { "reads": 1 } });
+    import["text"] = json!({ "state": "PREPARING", "reads": 0, "avg_ms": 0, "photo_reads": 0, "error": "인터넷 없음" });
+    let parsed: PhotoImport = serde_json::from_value(import).unwrap();
+    assert_eq!(parsed.phones[0].label.as_ref().unwrap().model, "갤럭시 A17");
+    assert!(parsed.label_keys.as_ref().unwrap().is_empty());
+    assert_eq!(parsed.text.as_ref().unwrap()["error"], json!("인터넷 없음"));
+}
+
+// 0.0.13까지의 결과(라벨 칸이 없어요)도 그대로 읽혀요: 라벨 이름 없음, 옮기기 막음 없음, 상태 없음.
+#[test]
+fn results_without_label_fields_still_read() {
+    let old: LiveScan = serde_json::from_value(live(&["1234567"])).unwrap();
+    let p = &old.phones[0];
+    assert!(p.label.is_none() && !p.label_doubt && !p.code_one_colour);
+    assert!(old.label_keys.is_none() && old.labels.is_none() && old.text.is_none());
+    let back = serde_json::to_value(&old).unwrap();
+    assert!(back["phones"][0]["label"].is_null());
+    assert!(back["label_keys"].is_null() && back["text"].is_null());
+    let old_import: PhotoImport = serde_json::from_value(imported()).unwrap();
+    assert!(old_import.phones[0].label.is_none() && old_import.label_keys.is_none());
+    // 저장 공간이 없어 덩치를 줄인 결과(slim)는 보고서가 비어 있어요
+    let mut slim = live(&["1234567"]);
+    slim["slim"] = json!(true);
+    slim["labels"] = json!({});
+    let slim: LiveScan = serde_json::from_value(slim).unwrap();
+    assert_eq!(slim.labels, Some(json!({})));
+    // 앞으로 라벨 칸에 무엇이 더해져도 읽혀요
+    let mut more = live(&["1234567"]);
+    more["phones"][0]["label"] = json!({ "model": "갤럭시 A17", "colour": "", "capacity": "128GB", "key": null, "새 칸": 1 });
+    assert_eq!(serde_json::from_value::<LiveScan>(more).unwrap().phones[0].label.as_ref().unwrap().capacity, "128GB");
+}
+
+// 이름표 명령의 답에 라벨에서 배운 이름 수(learned)가 와요(첫 화면 "라벨에서 배운 이름 n개 [지우기]"). 앞 판 답에는 없어요(0).
+#[test]
+fn models_reply_carries_learned_count() {
+    let reply: Models = serde_json::from_value(json!({ "entries": [], "learned": 3 })).unwrap();
+    assert_eq!(reply.learned, 3);
+    let old: Models = serde_json::from_value(json!({ "entries": [] })).unwrap();
+    assert_eq!(old.learned, 0);
+    assert_eq!(serde_json::to_value(&reply).unwrap()["learned"], json!(3));
+}

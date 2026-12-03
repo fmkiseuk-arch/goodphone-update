@@ -292,6 +292,17 @@ class BoxScanPlugin(private val activity: Activity) : Plugin(activity) {
         return JSObject().put("entries", entries).put("bad", book.bad).put("locked", book.locked).put("text", book.exportText())
             .put("added", outcome?.added ?: 0).put("changed", outcome?.changed ?: 0).put("same", outcome?.same ?: 0)
             .put("skipped", outcome?.skipped ?: 0).put("conflicts", outcome?.conflicts ?: 0)
+            .put("learned", learnedCount())
+    }
+
+    /** 라벨에서 배운 이름표 파일(0.0.14). 사장님이 붙인 이름표(models.txt)와 따로예요. */
+    private fun learnedFile() = File(activity.filesDir, ModelBook.LEARNED_FILE)
+
+    /** 라벨에서 배운 이름 수(첫 화면 "라벨에서 배운 이름 n개 [지우기]"). 못 읽으면 0. */
+    private fun learnedCount(): Int = try {
+        ModelBook.load(learnedFile(), repair = false).entries.size
+    } catch (e: Throwable) {
+        0
     }
 
     /** 이름표를 읽어(못 읽는 줄은 옆에 두고 고쳐요) [work]를 하고 답해요. 거절이면 그 까닭 글로 답해요. */
@@ -345,6 +356,15 @@ class BoxScanPlugin(private val activity: Activity) : Plugin(activity) {
             outcome.error?.let { throw BookRefused(it) }
             bookReply(book, outcome)
         }
+    }
+
+    /** [지우기](0.0.14): 라벨에서 배운 이름을 모두 지워요. 사장님이 붙인 이름표는 그대로예요. 답은 이름표 전체(배운 이름 0개). */
+    @Command
+    fun forgetLearned(invoke: Invoke) = onBook(invoke) { book ->
+        val file = learnedFile()
+        if (file.exists() && !file.delete()) throw BookRefused("배운 이름을 지우지 못했어요. 앱을 완전히 껐다가 다시 켜 주세요")
+        File(file.path + ".bad").delete() // 못 읽는 줄이 있어 옆에 둔 원본도 같이
+        bookReply(book)
     }
 
     /** 사진 파일에서 읽기: 사진첩에서 고른 사진을 카메라 없이 바로 읽어요(카메라 권한이 필요 없어요). */

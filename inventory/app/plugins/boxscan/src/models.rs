@@ -30,6 +30,16 @@ pub struct PhotoScan {
   pub passes: Vec<u32>,
 }
 
+/// 0.0.14부터: 자기 라벨 글씨에서 정해진 이름. `key` = 라벨 열쇠(갤럭시 `SM-A175NZAA`, 아이폰 부품 번호 `MJRP4KH/A`). 부품 번호를 못 읽은 아이폰은 없어요.
+#[derive(Debug, Clone, Default, Deserialize, Serialize, PartialEq)]
+#[serde(default)]
+pub struct Label {
+  pub model: String,
+  pub colour: String,
+  pub capacity: String,
+  pub key: Option<String>,
+}
+
 /// 찍는 화면 목록의 폰 한 대(사장님이 확인·고친 최종 목록).
 /// `source`: "자동"(비춰서 읽음), "사진"(한꺼번에), "직접"(손으로 넣음), "고침"(읽은 번호를 고침)
 #[derive(Debug, Clone, Default, Deserialize, Serialize)]
@@ -48,6 +58,12 @@ pub struct Phone {
   pub gtin: Option<String>,
   /// 0.0.13부터: 옆 박스와 헷갈려서 상품 바코드를 정하지 못함. 예전 결과에는 칸이 없어서 비어 있어요(화면이 예전 결과로 알아요).
   pub doubt: Option<bool>,
+  /// 0.0.14부터: 자기 라벨 글씨에서 정해진 이름. 없으면 null(예전 결과도).
+  pub label: Option<Label>,
+  /// 0.0.14부터: 같은 열쇠(상품 바코드·모델 코드)의 라벨 이름을 옮기지 않을 박스(라벨이 다투거나, 의심 읽기가 있고 안 정해짐). 예전 결과는 false.
+  pub label_doubt: bool,
+  /// 0.0.14부터: 모델 코드가 색 하나를 정해요(결과 화면이 코드 열쇠 이름에 색상 칸을 보여요). 예전 결과는 false.
+  pub code_one_colour: bool,
 }
 
 /// 찍는 화면 결과. `reads`의 `bbox`는 그 프레임(또는 사진) 기준이에요.
@@ -71,6 +87,13 @@ pub struct LiveScan {
   pub unreadable: u32,
   /// 저장 공간이 없어 결과를 파일로 못 건넨 큰 목록이라 확인용 자료(`reads`)를 뺐다는 표시. 모델 코드를 붙이지 못해요.
   pub slim: bool,
+  /// 0.0.14부터: 열쇠(상품 바코드·모델 코드) → 이번 목록에서 그 열쇠로 옮길 라벨 이름 `{model, colour, capacity, label_key, sources}`.
+  /// 결과 화면이 이것으로 같은 열쇠 박스의 이름을 다시 계산해요. 예전 결과에는 없어요.
+  pub label_keys: Option<serde_json::Map<String, serde_json::Value>>,
+  /// 0.0.14부터: 번호 → 라벨 글씨 보고서(확인용, 보내는 글에 넣어요). 덩치를 줄인 결과(`slim`)에서는 비어 있어요.
+  pub labels: Option<serde_json::Value>,
+  /// 0.0.14부터: 글씨 읽기 상태 `{state, reads, avg_ms, photo_reads, error}`.
+  pub text: Option<serde_json::Value>,
 }
 
 /// 앱이 켜질 때 묻는 "결과 화면에 전해지지 못한 결과". `live` = 찍기, `import` = 사진에서 읽기. 없으면 비어 있어요.
@@ -148,6 +171,10 @@ pub struct PhotoImport {
   pub ack: Option<String>,
   /// 저장 공간이 없어 결과를 파일로 못 건넨 큰 결과라 사진마다의 확인용 자료(`reads`)를 뺐다는 표시
   pub slim: bool,
+  /// 0.0.14부터: 찍는 화면 결과(`LiveScan`)와 같은 라벨 칸
+  pub label_keys: Option<serde_json::Map<String, serde_json::Value>>,
+  pub labels: Option<serde_json::Value>,
+  pub text: Option<serde_json::Value>,
 }
 
 /// 보내기. `title` = 보낼 곳 고르는 창의 제목, `copy` = 글을 복사도 해 둘지(카톡은 사진을 보낼 때 글을 빼기도 해요).
@@ -197,7 +224,8 @@ pub struct ModelEntry {
 }
 
 /// 이름표 명령의 답: 이름 목록(넣은 순서), 못 읽는 줄을 옆에 두고 고쳤는지(`bad`), 파일을 못 읽어 고치기가 막혔는지(`locked`),
-/// 보내기 글(`text`), 넣기에서 센 수(새로·바뀜·그대로·못 읽은 줄·이미 다른 이름이 있어 그대로 둔 열쇠).
+/// 보내기 글(`text`), 넣기에서 센 수(새로·바뀜·그대로·못 읽은 줄·이미 다른 이름이 있어 그대로 둔 열쇠),
+/// 0.0.14부터 라벨에서 배운 이름 수(`learned`, 이름표 목록에는 섞이지 않아요).
 #[derive(Debug, Clone, Default, Deserialize, Serialize, PartialEq)]
 #[serde(default)]
 pub struct Models {
@@ -210,6 +238,7 @@ pub struct Models {
   pub same: u32,
   pub skipped: u32,
   pub conflicts: u32,
+  pub learned: u32,
 }
 
 /// 이름 붙이기·고치기. 모델이 빈칸이면 그 열쇠를 지워요. 칸 이름은 코틀린 `ModelArgs`와 같아요.

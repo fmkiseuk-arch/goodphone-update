@@ -53,4 +53,8 @@ impl<R: Runtime> Boxscan<R> {
   pub async fn import_models(&self, _req: ImportModelsRequest) -> crate::Result<Models> {
     Err(crate::Error::AndroidOnly)
   }
+
+  pub async fn forget_learned(&self) -> crate::Result<Models> {
+    Err(crate::Error::AndroidOnly)
+  }
 }

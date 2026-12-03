@@ -68,3 +68,9 @@ pub(crate) async fn set_model<R: Runtime>(
 pub(crate) async fn import_models<R: Runtime>(app: AppHandle<R>, text: String, replace: Option<bool>) -> Result<Models> {
   app.boxscan().import_models(ImportModelsRequest { text, replace: replace.unwrap_or(false) }).await
 }
+
+/// 라벨에서 배운 이름을 모두 지워요(0.0.14 첫 화면 [지우기]). 사장님이 붙인 이름표는 그대로예요.
+#[command]
+pub(crate) async fn forget_learned<R: Runtime>(app: AppHandle<R>) -> Result<Models> {
+  app.boxscan().forget_learned().await
+}

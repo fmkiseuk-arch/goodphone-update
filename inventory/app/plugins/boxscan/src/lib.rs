@@ -45,7 +45,8 @@ pub fn init<R: Runtime>() -> TauriPlugin<R> {
       commands::thumb,
       commands::models,
       commands::set_model,
-      commands::import_models
+      commands::import_models,
+      commands::forget_learned
     ])
     .setup(|app, api| {
       #[cfg(mobile)]

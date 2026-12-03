@@ -65,4 +65,8 @@ impl<R: Runtime> Boxscan<R> {
   pub async fn import_models(&self, req: ImportModelsRequest) -> crate::Result<Models> {
     Ok(self.0.run_mobile_plugin_async("importModels", req).await?)
   }
+
+  pub async fn forget_learned(&self) -> crate::Result<Models> {
+    Ok(self.0.run_mobile_plugin_async("forgetLearned", ()).await?)
+  }
 }

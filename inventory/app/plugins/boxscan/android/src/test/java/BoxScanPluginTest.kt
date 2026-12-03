@@ -771,6 +771,7 @@ class BoxScanPluginTest {
             "models" -> plugin.models(invoke)
             "setModel" -> plugin.setModel(invoke)
             "importModels" -> plugin.importModels(invoke)
+            "forgetLearned" -> plugin.forgetLearned(invoke)
             else -> error(command)
         }
         waitFor(reply)
@@ -804,6 +805,33 @@ class BoxScanPluginTest {
         // 모델이 빈칸이면 그 열쇠를 지워요
         val removed = JSONObject(book("setModel", JSONObject().put("key", "8806097679431").put("model", " ")).ok!!)
         assertEquals(listOf("SMS942EV"), (0 until removed.getJSONArray("entries").length()).map { removed.getJSONArray("entries").getJSONObject(it).getString("key") })
+    }
+
+    private fun learnedFile() = File(activity.filesDir, ModelBook.LEARNED_FILE)
+
+    // 0.0.14: 라벨에서 배운 이름(label-models.txt)의 수가 이름표 답에 같이 와요(첫 화면 "라벨에서 배운 이름 n개 [지우기]").
+    @Test fun book_reply_counts_learned_names() {
+        assertEquals(0, JSONObject(book("models").ok!!).getInt("learned"))
+        learnedFile().writeText(ModelBook.HEADER + "\n8806097679431 | 갤럭시 A17 | 그레이 | 128GB\nSMA175AA | 갤럭시 A17 |  | 128GB\n")
+        val reply = JSONObject(book("models").ok!!)
+        assertEquals(2, reply.getInt("learned"))
+        assertEquals("배운 이름은 이름표 목록에 섞이지 않아요", 0, reply.getJSONArray("entries").length())
+        assertEquals(2, JSONObject(book("setModel", JSONObject().put("key", "SMS942EV").put("model", "갤럭시 S25")).ok!!).getInt("learned"))
+    }
+
+    // [지우기]: 배운 이름만 모두 지워요. 사장님이 붙인 이름표(models.txt)는 그대로예요.
+    @Test fun forget_learned_clears_learned_names_only() {
+        assertNull(book("setModel", JSONObject().put("key", "SMS942EV").put("model", "갤럭시 S25")).error)
+        learnedFile().writeText(ModelBook.HEADER + "\n8806097679431 | 갤럭시 A17 | 그레이 | 128GB\n")
+        val reply = book("forgetLearned")
+        assertNull(reply.error)
+        val after = JSONObject(reply.ok!!)
+        assertEquals(0, after.getInt("learned"))
+        assertEquals(1, after.getJSONArray("entries").length())
+        assertFalse(learnedFile().exists())
+        assertTrue(modelsFile().readText().contains("SMS942EV | 갤럭시 S25"))
+        // 지울 것이 없어도 돼요
+        assertEquals(0, JSONObject(book("forgetLearned").ok!!).getInt("learned"))
     }
 
     @Test fun book_import_reports_counts() {

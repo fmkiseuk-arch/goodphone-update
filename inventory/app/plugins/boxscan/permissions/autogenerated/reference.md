@@ -14,6 +14,7 @@
 - `allow-models`
 - `allow-set-model`
 - `allow-import-models`
+- `allow-forget-learned`
 
 ## Permission Table
 
@@ -46,6 +47,32 @@ Enables the ack_result command without any pre-configured scope.
 <td>
 
 Denies the ack_result command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`boxscan:allow-forget-learned`
+
+</td>
+<td>
+
+Enables the forget_learned command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`boxscan:deny-forget-learned`
+
+</td>
+<td>
+
+Denies the forget_learned command without any pre-configured scope.
 
 </td>
 </tr>
