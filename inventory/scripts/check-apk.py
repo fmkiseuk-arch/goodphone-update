@@ -7,6 +7,8 @@
      (바뀌면 폰에서 찍는 순간 UnsatisfiedLinkError로 꺼져요)
 2) manifest에 Firebase 등록기(ComponentRegistrar)가 있으면, 등록기마다 빈 생성자 <init>()V가 있는지
    - 예전 ML Kit 때 R8이 생성자를 지워서 폰에서 스캐너가 안 열렸어요(2026-12-02, 0.0.1).
+   - 0.0.14부터 라벨 글씨 읽기(ML Kit 한국어)가 들어가요: 글씨 엔진 클래스가 있으면 등록기도 manifest에 있어야 하고,
+     부품 이름(com.google.mlkit.vision.DEPENDENCIES = ocr_korean)도 있어야 해요.
 3) 플러그인 명령(찍기·사진에서 읽기·보내기·작은 그림)과 그 인자 클래스의 이름이 그대로인지
    - 타우리는 명령을 이름으로 찾고(리플렉션), 인자는 Jackson이 set… 함수로 채워요. R8이 이름을 바꾸면 버튼을 눌러도 아무 일도 안 일어나요.
 4) 라벨 사진을 색 있게 저장하는 데 쓰는 카메라 라이브러리의 변환 함수가 있는지(없으면 흑백으로 저장돼요)
@@ -21,12 +23,15 @@ import tempfile
 import zipfile
 
 
-def manifest_registrars(apk: str, build_tools: str) -> list[str]:
-    out = subprocess.run(
+def manifest_text(apk: str, build_tools: str) -> str:
+    return subprocess.run(
         [os.path.join(build_tools, "aapt2"), "dump", "xmltree", apk, "--file", "AndroidManifest.xml"],
         check=True, capture_output=True, text=True,
     ).stdout
-    return sorted(set(re.findall(r'"com\.google\.firebase\.components:([\w.$]+)"', out)))
+
+
+def manifest_registrars(apk: str, build_tools: str) -> list[str]:
+    return sorted(set(re.findall(r'"com\.google\.firebase\.components:([\w.$]+)"', manifest_text(apk, build_tools))))
 
 
 def dex_dump(apk: str, build_tools: str) -> str:
@@ -132,6 +137,14 @@ def main() -> int:
     if block is None or "name          : 'nativeConvertAndroid420ToBitmap'" not in block:
         warn.append("androidx.camera.core.ImageProcessingUtil.nativeConvertAndroid420ToBitmap을 못 찾았어요: 라벨 사진이 흑백이 될 수 있어요(카메라 라이브러리가 바뀌었는지 확인)")
 
+    # 2-1) 라벨 글씨 읽기(0.0.14)
+    text_engine = class_block(dump, "com.google.mlkit.vision.text.korean.KoreanTextRecognizerOptions") is not None
+    if text_engine:
+        if not registrars:
+            bad.append("글씨 엔진이 있는데 manifest에 ML Kit 등록기가 하나도 없어요(글씨 읽기가 안 열려요)")
+        manifest = manifest_text(apk, build_tools)
+        if not re.search(r'"com\.google\.mlkit\.vision\.DEPENDENCIES".*?"[^"]*ocr_korean', manifest, re.S):
+            bad.append("manifest에 글씨 읽기 부품 이름(com.google.mlkit.vision.DEPENDENCIES = ocr_korean)이 없어요")
     for cls in registrars:
         ok = has_default_constructor(dump, cls)
         if ok is None:
@@ -145,7 +158,7 @@ def main() -> int:
         return 1
     for line in warn:
         print("  ! " + line)
-    print(f"검사 통과: {os.path.basename(apk)} — 바코드 엔진 있음, 플러그인 명령 {len(PLUGIN_METHODS)}개 이름 그대로, 색 변환 {'있음' if not warn else '확인 필요'}, 등록기 {len(registrars)}개 생성자 있음")
+    print(f"검사 통과: {os.path.basename(apk)} — 바코드 엔진 있음, 글씨 엔진 {'있음' if text_engine else '없음'}, 플러그인 명령 {len(PLUGIN_METHODS)}개 이름 그대로, 색 변환 {'있음' if not warn else '확인 필요'}, 등록기 {len(registrars)}개 생성자 있음")
     return 0
 
 

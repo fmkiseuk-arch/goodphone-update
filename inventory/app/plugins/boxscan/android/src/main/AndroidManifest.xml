@@ -6,6 +6,10 @@
     <uses-feature android:name="android.hardware.camera" android:required="false" />
 
     <application android:largeHeap="true">
+        <!-- 라벨 글씨 읽기(0.0.14): 플레이 스토어로 깔 때 글씨 읽기 부품(한국어)도 같이 받게 해요. 직접 깐 앱은 처음 쓸 때 앱이 부탁해요(MlKitTextReader). -->
+        <meta-data
+            android:name="com.google.mlkit.vision.DEPENDENCIES"
+            android:value="ocr_korean" />
         <activity
             android:name="kr.goodphone.boxscan.PhotoScanActivity"
             android:exported="false"

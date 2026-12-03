@@ -3,10 +3,16 @@
 # 결과: inventory/dist/goodphone-scan-test-<버전>.apk (시험용 키로 서명, 저장소에 올리지 않아요)
 #   --split: 폰 종류별로 나눠요 → goodphone-scan-test-<버전>-64bit.apk(대부분의 갤럭시), -32bit.apk(아주 오래된 폰)
 #            구글 드라이브로 보낼 때처럼 파일 하나가 작아야 할 때 써요.
+#   --arm64: 64비트 앱 하나만 만들어요 → goodphone-scan-test-<버전>-64bit.apk (0.0.14: 구형폰 32비트 앱은 사장님이 요청하실 때)
 set -euo pipefail
 
-SPLIT=0
-[ "${1:-}" = "--split" ] && SPLIT=1
+MODE=universal
+case "${1:-}" in
+  --split) MODE=split ;;
+  --arm64) MODE=arm64 ;;
+  "") ;;
+  *) echo "모르는 옵션: $1 (--split 또는 --arm64)" >&2; exit 2 ;;
+esac
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 SDK="${ANDROID_HOME:-$HOME/android-sdk}"
@@ -18,14 +24,14 @@ VERSION="$(sed -n 's/.*"version": *"\([^"]*\)".*/\1/p' "$ROOT/app/src-tauri/taur
 echo "== 1. 러스트 테스트"
 (cd "$ROOT" && cargo test -p goodphone-core -q)
 
-echo "== 2. 빌드(release, arm64 + armv7)"
+echo "== 2. 빌드(release, $MODE)"
 # 플러그인 Gradle 모듈 설정(gen/android/tauri.settings.gradle)은 이 빌드가 만들어요. 그래서 코틀린 테스트보다 먼저 해요.
 OUTPUTS="$ROOT/app/src-tauri/gen/android/app/build/outputs/apk"
-if [ "$SPLIT" = 1 ]; then
-  (cd "$ROOT/app" && cargo tauri android build --apk --split-per-abi --target aarch64 armv7)
-else
-  (cd "$ROOT/app" && cargo tauri android build --apk --target aarch64 armv7)
-fi
+case "$MODE" in
+  split) (cd "$ROOT/app" && cargo tauri android build --apk --split-per-abi --target aarch64 armv7) ;;
+  arm64) (cd "$ROOT/app" && cargo tauri android build --apk --split-per-abi --target aarch64) ;;
+  *) (cd "$ROOT/app" && cargo tauri android build --apk --target aarch64 armv7) ;;
+esac
 
 echo "== 3. 코틀린 테스트"
 (cd "$ROOT/app/src-tauri/gen/android" && ./gradlew -q :tauri-plugin-boxscan:testDebugUnitTest)
@@ -51,9 +57,11 @@ sign() { # <서명 안 된 apk> <결과 apk>
   ls -la "$2"
   sha256sum "$2"
 }
-if [ "$SPLIT" = 1 ]; then
-  sign "$OUTPUTS/arm64/release/app-arm64-release-unsigned.apk" "$ROOT/dist/goodphone-scan-test-$VERSION-64bit.apk"
-  sign "$OUTPUTS/arm/release/app-arm-release-unsigned.apk" "$ROOT/dist/goodphone-scan-test-$VERSION-32bit.apk"
-else
-  sign "$OUTPUTS/universal/release/app-universal-release-unsigned.apk" "$ROOT/dist/goodphone-scan-test-$VERSION.apk"
-fi
+case "$MODE" in
+  split)
+    sign "$OUTPUTS/arm64/release/app-arm64-release-unsigned.apk" "$ROOT/dist/goodphone-scan-test-$VERSION-64bit.apk"
+    sign "$OUTPUTS/arm/release/app-arm-release-unsigned.apk" "$ROOT/dist/goodphone-scan-test-$VERSION-32bit.apk"
+    ;;
+  arm64) sign "$OUTPUTS/arm64/release/app-arm64-release-unsigned.apk" "$ROOT/dist/goodphone-scan-test-$VERSION-64bit.apk" ;;
+  *) sign "$OUTPUTS/universal/release/app-universal-release-unsigned.apk" "$ROOT/dist/goodphone-scan-test-$VERSION.apk" ;;
+esac

@@ -52,6 +52,8 @@ dependencies {
     // 바코드 엔진: zxing-cpp. 돌아간 라벨·검은 바탕 흰 바코드(갤럭시 S947N)도 읽어요.
     // 같은 버전의 파이썬 패키지(zxing-cpp==3.1.1)로 실제 라벨 사진을 미리 확인할 수 있어요(README).
     implementation("io.github.zxing-cpp:android:3.1.1")
+    // 라벨 글씨 읽기(0.0.14): 구글 ML Kit 한국어(영어·숫자도). 읽기 부품은 구글 플레이 서비스가 처음 한 번 내려받아요(앱에 넣으면 10MB를 넘어요).
+    implementation("com.google.android.gms:play-services-mlkit-text-recognition-korean:16.0.2")
     implementation("androidx.exifinterface:exifinterface:1.3.7")
     implementation("androidx.appcompat:appcompat:1.6.0")
     implementation("com.google.android.material:material:1.7.0")
