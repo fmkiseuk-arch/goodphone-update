@@ -3,7 +3,7 @@
 2026-12-04 · 서버(`inventory/server`) · 출퇴근 입구(`attendance/Code.gs`) · PC 화면 · 앱 0.1.0을 따로 만들어도 서로 맞게 하려는 문서예요.
 기준은 승인된 1단계 설계 [`2026-12-03-inventory-stage1-server-design.md`](2026-12-03-inventory-stage1-server-design.md)(아래 '설계')예요.
 
-- 괄호 안 숫자 (4-5)는 설계의 절이에요. 설계와 이 문서가 다르면 설계가 맞고, 이 문서를 고쳐요.
+- 괄호 안 숫자 (4-5)는 설계의 절이에요. 이 문서의 절을 가리킬 때는 '이 문서 4-5'처럼 '이 문서'를 붙여요(설계에도 4-1~4-5가 있어서 겹쳐요). 0-3·1-10·2-7·3-2·4-8처럼 설계에 없는 번호와 '6장 N번'은 늘 이 문서예요. 설계와 이 문서가 다르면 설계가 맞고, 이 문서를 고쳐요.
 - **[정함]** = 설계에 없어서 부품이 맞물리도록 여기서 정한 것(가장 작은 쪽으로 골랐어요). 바꾸려면 이 문서부터 고쳐요.
 - 예시 값은 모두 지어낸 것이에요(이름 `김시험`·`박시험`, 번호 `0000001`·`TESTSN0001`, 거래처 `시험거래처`).
 
@@ -24,7 +24,7 @@
 | 브랜드 `brand` | `apple`(아이폰) · `samsung`(갤럭시). 스캐너의 `"아이폰"`·`"갤럭시"`는 앱이 바꿔서 보내요 |
 | 번호 `number` | 폰클 번호(대문자). 아이폰 일련번호 10자리(옛 모델 12자리), 갤럭시 숫자 7자리(9-1) |
 | 비밀번호 | 늘 JSON 문자열(앞자리 0이 사라지지 않게) |
-| 없는 값 | `null`과 '칸이 없음'은 같은 뜻이에요. 받는 쪽은 모르는 칸을 무시해요 |
+| 없는 값 | `null`과 '칸이 없음'은 같은 뜻이에요. 받는 쪽은 모르는 칸을 무시해요. PC의 `PATCH` 요청만은 달라요 **[정함]**: 칸이 없으면 '안 바꿈', `null`이면 '비움'이에요. 비울 수 있는 칸은 값이 없어도 되는 이것뿐이에요: 폰의 `cost`(입고가 지움)·`payment`(다시 묶음의 결제를 따라감)·`note`, 묶음의 `payment`(다시 거래처의 기본 결제로)·`tracking_no`·`note`, 거래처의 `default_carrier`, 모델명 줄의 `pet_name`·`capacity`·`release_price`. 그 밖의 칸에 `null`이 오면 400 `bad_request`(`field`)예요 |
 
 ### 0-2. 주소 · 로그인 · 머리글
 - 앱 API는 `/api/v1/…`, PC API는 `/pc/api/…`, PC 사진은 `/pc/photos/…`예요(9-4). PC 화면은 서버와 같은 exe에 들어 있어서 판이 늘 같아요. 그래서 PC 쪽에는 버전을 붙이지 않아요.
@@ -48,7 +48,7 @@
 
 ### 0-4. 버전
 - v1은 칸을 **더하기만** 해요(칸의 종류와 뜻은 안 바꿔요). 깨지는 바꿈이 필요하면 `/api/v2`를 옆에 만들고 v1은 그대로 받아요(9-4).
-- 판 번호는 `숫자.숫자.숫자`이고 숫자로 견줘요. 서버 설정 `min_app_version`보다 낮은 앱은 `hello`만 되고 나머지는 403 `app_too_old`("앱을 업데이트해 주세요")예요(6장 8번). `X-Gp-App-Version` 머리글이 없거나 `숫자.숫자.숫자` 꼴이 아니면 가장 낮은 판으로 봐요(같은 403) **[정함]**. 이 답을 받은 앱은 보내기 대기의 묶음과 영수증을 **하나도 버리지 않고** 그대로 두고, 업데이트한 뒤에 다시 보내요.
+- 판 번호는 `숫자.숫자.숫자`이고 숫자로 견줘요. 서버 설정 `min_app_version`보다 낮은 앱은 `/api/v1`에서 `hello`만 되고 나머지는 403 `app_too_old`("앱을 업데이트해 주세요")예요(6장 8번. `/pc/api`에는 이 규칙이 없어요, 0-2). `X-Gp-App-Version` 머리글이 없거나 `숫자.숫자.숫자` 꼴이 아니면 `min_app_version`이 무엇이든(`0.0.0`이어도) 같은 403이에요 **[정함]**. 버전은 주소와 메서드가 맞는 요청에서 열쇠보다 먼저, 본문을 읽기 전에 봐요(열쇠가 없거나 끊긴 요청도 401이 아니라 이 403이에요). 이 답을 받은 앱은 보내기 대기의 묶음과 영수증을 **하나도 버리지 않고** 그대로 두고, 업데이트한 뒤에 다시 보내요.
 
 ### 0-5. 크기 한도
 
@@ -119,7 +119,7 @@
 
 | 어디 | 값 | 화면 글 | 설계 |
 |---|---|---|---|
-| 묶음 `flags[]` | `place_guess` | 짐작(찍은매장이 비어 소속으로, 또는 짝 없는 매장이라 폰이 알던 위치로) | 4-5 |
+| 묶음 `flags[]` | `place_guess` | 위치 짐작(출근 위치로 정한 것이 아니에요: 찍은매장이 비어 소속으로 넣었거나, 짝 없는 매장이라 폰이 알던 위치로 넣었어요. PC는 두 까닭을 가르지 않고 이 표시 하나로 보여 줘요) | 4-5 |
 | | `place_changed` | 매장 바꿈 | 4-5 |
 | | `no_attendance` | 출근 기록 없음 | 4-5 |
 | | `phone_clock` | 폰 시계 | 4-5 |
@@ -197,7 +197,7 @@
 
 | `code` | HTTP | 언제 | 더 주는 칸 |
 |---|---|---|---|
-| `bad_request` | 400 | 모양이 틀림, 한도·범위 넘음(0-5), 한 묶음에 같은 번호가 두 번, 없거나 안 쓰는 `supplier_id`·`place_id`, 목록에 없는 결제 방식 | `field`(어느 칸인지, 알 때만) |
+| `bad_request` | 400 | 모양이 틀림, 한도·범위 넘음(0-5), 한 묶음에 같은 번호가 두 번, 없거나 안 쓰는 `supplier_id`·`place_id`(서명이 맞는 영수증은 달라요, 2-5의 6), 비울 수 없는 칸의 `null`(0-1), 목록에 없는 결제 방식 | `field`(어느 칸인지, 알 때만) |
 | `bad_number` | 400 | `POST batches`: 번호 규칙에 안 맞는 번호가 있음(9-1). `check`는 이 코드 대신 판정 `invalid`로 답해요 | `units[]` |
 | `bad_carrier` | 400 | `POST batches`: 통신사가 없거나 목록에 없는 값(5-3). PC: 목록에 없는 통신사 | `units[]`(앱만) |
 | `photo_bad` | 400 | JPEG가 아님, 내용의 SHA-256이 이름과 다름(5-5) | |
@@ -206,7 +206,7 @@
 | `bad_credentials` | 401 | 이름이나 비밀번호가 맞지 않음 | |
 | `forbidden` | 403 | 그 역할이나 그 열쇠로는 안 되는 일 | |
 | `need_person` | 403 | 공용 폰의 사람 없는 열쇠로 사람이 필요한 일을 함 → 이름·비밀번호 | |
-| `app_too_old` | 403 | 최소 앱 버전보다 낮음(0-4) | `min_app_version` |
+| `app_too_old` | 403 | `hello`가 아닌 `/api/v1` 요청의 앱 버전이 최소 앱 버전보다 낮음, 또는 `X-Gp-App-Version`이 없거나 `숫자.숫자.숫자` 꼴이 아님(0-4) | `min_app_version` |
 | `bad_origin` | 403 | PC: `Origin`이 서버 주소와 다름 | |
 | `dup_name` | 403 | "같은 이름이 둘 있어요. 사장님께 말해 주세요"(4-2) | |
 | `no_pin` | 403 | 출퇴근 비밀번호가 아직 없음(글은 입구가 준 4-2의 문장 그대로) | |
@@ -217,7 +217,7 @@
 | `not_found` | 404 | 그런 묶음·폰·사진·모델이 없음, 없는 주소 | |
 | `method_not_allowed` | 405 | 그 주소에 없는 메서드 | |
 | `not_working` | 409 | "출근부터 찍어 주세요"(30분 안에 도착한 묶음, 4-5) | |
-| `place_unmapped` | 409 | "출퇴근 매장 '○○'이 재고 위치와 이어지지 않았어요"(4-5). 고른 위치가 없는 묶음일 때만 나와요. 위치를 골라 같은 `batch_id`로 다시 보내요(2-5) | `store` |
+| `place_unmapped` | 409 | "출퇴근 매장 '○○'이 재고 위치와 이어지지 않았어요"(4-5). 고른 위치가 없고, 늦게 도착한 묶음이면 `seen_place_id`도 없을 때만 나와요(2-5의 표). 위치를 골라 같은 `batch_id`로 다시 보내요 | `store` |
 | `batch_blocked` | 409 | 막힌 번호가 있어 묶음 전체를 안 받음(5-3) | `units[]` |
 | `bad_state` | 409 | 지금 상태에서는 안 되는 일(재고를 다시 확인, 반려를 확인 등) | |
 | `confirm_blocked` | 409 | [확인] 조건이 안 됨(6-2) | `blockers[]` |
@@ -229,17 +229,18 @@
 | `login_locked` | 429 | 로그인 잠김: (이름, 기기) 5번 → 10분, 주소마다 1시간 20번 → 1시간, 입구의 상한(4-2, 4-4) | `retry_after_s` |
 | `internal` | 500 | "서버에 문제가 생겼어요. 잠시 뒤 다시 해 주세요"(서버 자신의 오류) | |
 | `attendance_down` | 503 | 출퇴근 연결이 안 되고 대신 쓸 같은 날 값도 없음(4-5, 3-2) | |
-| `not_active` | 503 | "이 PC는 더 이상 재고 서버가 아니에요"(11-4). 쓰기 멈춤 | |
+| `not_active` | 503 | "이 PC는 더 이상 재고 서버가 아니에요"(11-4). 쓰기 멈춤. 앱 API는 읽기도 멈춰요(아래 '재고 서버 아님') | |
 | `moving` | 503 | 옮기는 중(읽기는 되고 쓰기만 503, 11-4) | |
 | `clock_wrong` | 503 | "서버 시계가 틀려요"(1시간 넘게 다름, 11-5). 쓰기 멈춤 | |
 | `disk_low` | 503 | 남은 디스크 2GB 아래라 새 사진을 미룸(11-5) | `retry_after_s` |
-| `busy` | 503 | 잠깐 뒤 다시(업데이트로 다시 뜨는 중 등) | |
+| `busy` | 503 | 잠깐 뒤 다시(업데이트로 다시 뜨는 중 등). 1단계 서버가 꼭 내는 때는 정하지 않은 예약 코드예요. 앱은 다른 5xx처럼 '보내는 중'으로 다뤄요 | |
 
 - `units[]`의 한 줄은 `{brand, number, verdict, message}`에 막힌 번호면 `where{state, place_name, in_date}`가 더 와요. 409 `confirm_blocked`의 `blockers[]`에 오는 값은 `supplier_missing`·`model_missing`·`carrier_unknown` 셋이에요(2-10).
-- 404·405·413·500은 설계 9-4의 상태 목록(400·401·403·409·429·503)에 없어요. **[정함]** 없는 것·큰 것·서버 오류를 가리는 보통 상태라서 더했어요(0-3).
+- 405·500은 설계 9-4의 상태 목록(400·401·403·404·409·413·429·503)에 없어요. **[정함]** 틀린 메서드와 서버 오류를 가리는 보통 상태라서 더했어요(0-3).
 - 이름이 명단에 없음·퇴사·`예시직원`·비밀번호 틀림은 `bad_credentials` 하나로 답해요. **[정함]** 이름이 명단에 있는지 되도록 드러나지 않게요. `dup_name`과 `no_pin`은 4-2가 따로 알리라고 한 것이라 비밀번호를 보기 전에 그대로 답해요(틀림으로는 안 세요).
-- **주소마다의 제한**(1시간 20번)은 로그인 주소(`POST login`, 앱·PC 둘 다)만 막아요 **[정함]**. 열쇠나 쿠키로 하는 요청과 `login/wait`는 안 막아요. 한 매장의 폰들은 같은 공유기 주소로 나와서, 누가 20번 틀려도 그 매장의 [등록]은 멈추지 않아야 해요(1장, 9-4의 '서버 전체를 잠그는 제한은 두지 않아요').
+- **주소마다의 제한**(1시간 20번)은 로그인 주소(`POST login`, 앱·PC 둘 다)만 막아요 **[정함]**. 열쇠나 쿠키로 하는 요청과 `login/wait`는 안 막아요. 한 매장의 폰들은 같은 공유기 주소로 나와서, 누가 20번 틀려도 그 매장의 [등록]은 멈추지 않아야 해요(4-2, 9-4의 '서버 전체를 잠그는 제한은 두지 않아요').
 - **쓰기 멈춤**(`not_active`·`moving`·`clock_wrong`): GET·HEAD가 아닌 요청은 모두 그 503이에요. 다만 `check`, PC `lookup`, 미리 보기(`apply:false`)는 읽기로 쳐서 돼요(`check`는 이때 관찰 기록을 건너뛰어요) **[정함]**. 읽는 요청이 곁들여 하는 쓰기(열쇠를 마지막으로 쓴 때, 기기를 마지막으로 본 때, `today_seen`)는 이때 건너뛰고, 평소에도 그 쓰기가 실패했다고 읽기를 실패로 만들지 않아요.
+- **재고 서버 아님**(`not_active`)일 때는 한 가지가 더 있어요 **[정함]**: 앱 API(`/api/v1`)는 `hello`만 답하고, 나머지는 읽기(`check`·`lookup`·`me`도)까지 모두 503 `not_active`예요. 버전도 열쇠도 보지 않아요(401로 답하지 않아요). 옛 PC가 다시 켜져 같은 터널에 붙으면 폰의 요청 일부가 그 PC로 갈 수 있는데, 그 PC가 묵은 DB로 번호 찾기에 틀린 답을 주거나 새 서버가 준 열쇠를 모른다며 로그인을 풀어 버리면 안 되니까요(11-4). PC 화면(`/pc/api`)의 읽기는 돼요(관리자가 맨 위 줄과 [서버 상태]를 보고 고칠 수 있게). 이 상태는 데이터 폴더의 파일에 적어 둬서(DB·백업에는 안 넣어요) PC가 다시 켜져도 `hello`가 `ok`로 올 때까지 그대로예요(3-2).
 - **앱이 달리 다루는 코드**(0-3의 4에 더해요). 앱은 서버의 `message`를 그대로 보여 줘요.
   - `app_too_old`: 업데이트 안내를 띄워요. 보내기 대기와 영수증은 그대로 두고 업데이트한 뒤 다시 보내요(0-4).
   - `unauthorized`·`need_person`: 로그인으로 가요. 보내기 대기는 그대로예요(4-3).
@@ -332,7 +333,7 @@
 
 - 공용 폰의 앱은 열쇠를 둘 다 들고 있어요: 사람 없는 기기 열쇠 하나와 묶음마다의 `batch` 열쇠(`batch_id` → 열쇠). `batch` 열쇠를 받아도 기기 열쇠를 덮어쓰지 않아요. 그 묶음의 `check`·등록·`recent`는 묶음 열쇠로, 나머지(`me`·`lists`·`lookup`·사진·영수증 다시 보내기)는 기기 열쇠로 불러요. `batch` 열쇠는 24시간에 끝나지만 사진은 7일까지 올라가니까, 사진은 늘 기기 열쇠로 보내요. `batch` 열쇠로 `logout`하면 그 열쇠만 지워져요.
 - 관리자는 앱에 로그인하지 않아요(4-1). 사람이 필요한 주소를 사람 없는 열쇠로 부르면 403 `need_person`이에요.
-- **앱 응답에 절대 없는 칸 이름**(7장, 9-4, 13장의 시험이 이 목록으로 봐요): `cost`·`cost_auto`·`cost_cleared`·`payment`·`payment_own`·`release_price`·`cost_rule`·`default_payment`·`cost_wait`·`marks`·`data`·`before`·`after`. 기록은 1-8의 '가요' 다섯 가지와 정해진 칸만 가요.
+- **앱 응답에 절대 없는 칸 이름**(7장, 9-4, 13장의 시험이 이 목록으로 봐요): `cost`·`cost_auto`·`cost_cleared`·`cost_rule`·`cost_wait`·`cost_wait_count`·`cost_wait_fill`·`payment`·`payment_own`·`payment_methods`·`default_payment`·`release_price`·`marks`·`data`·`auto`·`before`·`after`. 시험은 응답 JSON의 모든 깊이에서 칸 이름을 봐요. 기록은 1-8의 '가요' 다섯 가지와 정해진 칸만 가요.
 
 ### 2-2. `hello` · 로그인 · `me` · `lists`
 
@@ -378,7 +379,7 @@ GET /api/v1/me →
 - `work.source`: `live`(지금 물었거나 10분 안에 받은 답) · `cached`(출퇴근 연결이 안 돼서 같은 날 남긴 값) · `none`(그것도 없음, `working`은 `null`)(4-5).
 - `working:false`면 앱이 "출근부터 찍어 주세요", `guess:true`면 "근무 매장: 창동(출근 위치가 없어 소속으로)"를 보여요.
 - `unmapped:true`면 `place_id`·`place_name`이 `null`이고 `store`에 출퇴근 매장 이름이 그대로 있어요. 앱은 "출퇴근 매장 '○○'이 재고 위치와 이어지지 않았어요"를 보여 주고 입고 1/3에서 위치를 고르게 해요([매장이 달라요]와 같은 `place_id` + `place_reason`). 그렇게 고른 묶음은 받아요(2-5, 6장 6번). `login`의 `me`도 같은 모양이에요.
-- `display`는 서버가 만들어요: `<소속매장> <이름>`, 근무 위치가 소속의 위치와 다르면 뒤에 ` · <근무위치>`(4-5. 예 `다산 김시험`, `다산 김시험 · 창동`). `office`의 `default_place_id`는 출근했으면 근무 위치, 아니면 본점이에요(5-1).
+- `display`는 서버가 만들어요: `<소속매장> <이름>`, 근무 위치가 소속의 위치와 다르면 뒤에 ` · <근무위치>`(4-5. 예 `다산 김시험`, `다산 김시험 · 창동`). `office`의 `default_place_id`는 출근했으면 근무 위치, 아니면(근무 위치를 정할 수 없을 때도) 본점이에요(5-1). 본점은 번호나 이름으로 찾지 않아요(번호는 무작위이고 이름은 관리자가 바꿀 수 있어요). 사용 중인 위치 가운데 순서(`sort`)가 맨 앞인 것을 본점으로 봐요 **[정함]**. 설치 때 처음 위치들을 만들면서 `본점`을 맨 앞 순서로 둬요.
 
 ```jsonc
 GET /api/v1/lists →
@@ -387,7 +388,7 @@ GET /api/v1/lists →
  "places":[{"place_id":1,"name":"본점"},{"place_id":3,"name":"창동"}]}
 ```
 
-- 사용 중인 것만, 화면에 보일 순서대로 줘요. 거래처는 이름과 기본 통신사만 가요(7장, 5-1, 6장 7번). `default_carrier`는 `null`이거나 지금 `carriers`에 있는 값이에요(앱은 목록에 없는 값이면 무시해요). `places`는 개통실의 위치 고르기와 직원의 [매장이 달라요]에 써요(9-4).
+- 사용 중인 것만, 화면에 보일 순서대로 줘요: 위치는 `sort` 순(같으면 이름 순), 거래처는 이름 순이에요(이름은 글자 코드 순) **[정함]**. 번호가 무작위라(0-1) 번호 순은 만든 순서가 아니에요. PC의 `GET lists`·`GET suppliers`·`GET places`도 같은 순서예요. 거래처는 이름과 기본 통신사만 가요(7장, 5-1, 6장 7번). `default_carrier`는 `null`이거나 지금 `carriers`에 있는 값이에요(앱은 목록에 없는 값이면 무시해요). `places`는 개통실의 위치 고르기와 직원의 [매장이 달라요]에 써요(9-4).
 
 ### 2-3. 폰 한 대의 칸 (`check`와 `batches`가 같이 써요)
 
@@ -421,7 +422,7 @@ POST /api/v1/check  {"batch_id":"0b6f6f0e-3c1a-4d5e-9a7b-2f1e8c9d0a11","units":[
   "counts":{"new":18,"blocked":1,"blocked_other_model":0,"rejected_before":1,"invalid":0,"new_model":2}}
 ```
 
-- `check`는 모양이 맞으면 늘 200이고 폰마다 한 줄을 줘요. 규칙에 안 맞는 번호는 판정 `invalid`예요(400 `bad_number`·`bad_carrier`는 `POST batches`에만 있어요). `check`의 400은 `bad_request`(모양, 500대 넘음)뿐이에요.
+- `check`는 모양이 맞으면 늘 200이고 폰마다 한 줄을 줘요. `counts`는 판정(1-7)마다의 대수이고, `new_model`만 판정이 아니라 `model`이 `null`인 폰의 수예요(다른 수와 겹쳐요). 규칙에 안 맞는 번호는 판정 `invalid`예요(400 `bad_number`·`bad_carrier`는 `POST batches`에만 있어요). `check`의 400은 `bad_request`(모양, 500대 넘음)뿐이에요.
 - `model`은 서버 모델 표가 그 폰의 열쇠로 아는 모델이에요. `null`이면 새 모델이에요. 출고가는 안 가요. 열쇠는 `gtin`(의심이 아닐 때) → `label_key` → `code`(`code_one_colour`일 때) 순으로 찾아 처음 맞은 것을 써요 **[정함]**.
 - `blocked_other_model`: 막혔는데, 이미 있는 그 번호의 모델과 지금 보낸 열쇠로 찾은 모델이 **둘 다 있고** `model_id`가 달라요(모델명(용량 포함) + 색상 한 쌍, 6장 11번). 어느 한쪽이라도 모델을 모르면 그냥 `blocked`예요. 이때만 관찰 기록 `obs_same_number_other_model`을 (`batch_id`, 번호)마다 한 번 남겨요(9-5). 앱에서는 `blocked`와 똑같이 막아요.
 - 관찰 기록은 나중에 따져 볼 수 있게 이만큼 적어요. 기록의 `batch_id` = 보낸 묶음, `actor` = 보낸 사람, 그리고 `data`:
@@ -457,10 +458,12 @@ POST /api/v1/batches
 서버가 하는 순서예요(5-3).
 1. 열쇠가 살아 있는지 봐요(아니면 401). 범위는 아직 안 봐요.
 2. `batch_id`가 이미 들어와 있으면 처음 결과(같은 영수증)에 지금의 `state`·`missing_photos`를 넣어 200을 줘요. 본문도, 열쇠가 누구 것인지도 안 봐요.
-3. `receipt`가 있고 서명과 내용 해시가 맞으면(4-4, 4-5) 영수증에 적힌 사람·세대 값·역할·표시 이름·시각·위치·표시 그대로 넣어요. 어떤 열쇠든 돼요(사람 없는 열쇠, 다른 묶음의 `batch` 열쇠도). 출퇴근에 묻지 않고, 4·5와 아래 표를 건너뛰어 바로 6으로 가요(5분·15일 규칙도 안 봐요). 맞지 않으면 `receipt`가 없는 새 등록으로 다뤄요(5-4).
+3. `receipt`가 있고 서명과 내용 해시가 맞으면(이 문서 4-4·4-5) 영수증에 적힌 사람·세대 값·역할·표시 이름·시각·위치·표시 그대로 넣어요. 어떤 열쇠든 돼요(사람 없는 열쇠, 다른 묶음의 `batch` 열쇠도). 출퇴근에 묻지 않고, 4·5와 아래 표를 건너뛰어 바로 6으로 가요(5분·15일 규칙도 안 봐요). 맞지 않으면 `receipt`가 없는 새 등록으로 다뤄요(5-4).
 4. 새 등록이에요. 등록한 사람은 **열쇠로** 정해요(본문에 이름 칸이 없어요). 사람 없는 열쇠면 403 `need_person`, `batch` 범위 열쇠인데 그 `batch_id`가 아니면 403 `forbidden`이에요. 출퇴근 입구 `today`로 세대 값과 근무 매장을 물어요(전체 8초, 트랜잭션 밖, 3-1). 세대 값이 달라졌거나 명단에 없으면 그 열쇠를 끊고 401 `unauthorized`예요(4-2).
 5. 시각과 위치를 정해요(아래 표).
-6. 한 트랜잭션에서: `batch_id`를 **다시** 봐요(그사이 같은 묶음이 들어왔으면 2처럼 답하고 아무것도 안 써요. 고유 색인에 걸려도 500이 아니라 2의 답이에요) → 거래처·위치 번호(없거나 안 쓰는 것이면 400 `bad_request`, `field`. 서명이 맞는 영수증만은 달라요: 모르는 `supplier_id`는 거래처 없이 넣고(개통실이 [확인] 전에 골라요), '안 쓰는' 거래처·위치는 그대로 받아요(처음 받을 때는 쓰던 것이니까요). 영수증의 `place_id`가 없는 위치면 400(`field`는 `place_id`)이고, 사람이 위치를 골라 다시 보내면 본문이 달라져 새 등록이 돼요. 모르는 `seen_place_id`는 어느 때든 없는 값으로 봐요) → 번호 규칙(400 `bad_number`) → 통신사(400 `bad_carrier`) → 막힌 번호(409 `batch_blocked`. 하나라도 있으면 전체를 안 받고, 관찰 기록만 따로 남겨요) → 묶음과 폰을 `pending`으로 넣고 기록 `batch_registered`.
+6. 한 트랜잭션에서: `batch_id`를 **다시** 봐요(그사이 같은 묶음이 들어왔으면 2처럼 답하고 아무것도 안 써요. 고유 색인에 걸려도 500이 아니라 2의 답이에요) → 거래처·위치 번호(본문의 `supplier_id`·`place_id`가 없거나 안 쓰는 것이면 400 `bad_request`, `field`) → 번호 규칙(400 `bad_number`) → 통신사(400 `bad_carrier`) → 막힌 번호(409 `batch_blocked`. 하나라도 있으면 전체를 안 받고, 관찰 기록만 따로 남겨요) → 묶음과 폰을 `pending`으로 넣고 기록 `batch_registered`. 이때 거래처가 정해져 있으면 묶음의 결제를 그 거래처의 기본 결제(`default_payment`)로 채워요(거래처가 없으면 `null`. 2-7의 '묶음의 결제').
+   - **서명이 맞는 영수증**(3)은 처음 받을 때 이미 본 것이라 덜 봐요 **[정함]**: 번호 규칙과 통신사 목록은 다시 보지 않고, '안 쓰는' 거래처·위치도 그대로 받아요(처음 받을 때는 쓰던 것이니까요). 모르는 `supplier_id`는 거래처 없이 넣어요(개통실이 [확인] 전에 골라요). 영수증의 `place_id`가 없는 위치일 때만 400 `bad_request`(`field`는 `place_id`)예요. 막힌 번호는 다시 봐요(그사이 같은 번호가 들어왔을 수 있어요, 5-4).
+   - 모르거나 안 쓰는 `seen_place_id`는 어느 때든 없는 값으로 봐요(이 칸 때문에 400이 되지 않아요).
 
 | 조건(4-5) | 결과 |
 |---|---|
@@ -468,10 +471,10 @@ POST /api/v1/batches
 | `t`가 받은 때보다 5분 넘게 늦거나, 받은 때보다 15일 넘게 이름 | `t`를 받은 때로 하고 `phone_clock` |
 | `clock_offset_ms`의 크기가 5분을 넘음 | `phone_clock`(시각은 고친 `t` 그대로) |
 | 받은 때 − `t`가 30분 안 | 받은 때의 근무로 정해요. 근무 기록이 없으면 409 `not_working` |
-| 받은 때 − `t`가 30분을 넘음(늦게 도착) | `today {at: t}`의 근무로 정해요. 없으면 `seen_place_id`(없으면 소속의 위치)로 받고 `no_attendance` |
+| 받은 때 − `t`가 30분을 넘음(늦게 도착) | `today {at: t}`의 근무로 정해요. 없으면 `seen_place_id`(없으면 소속의 위치)로 받고 `no_attendance`(이때는 `place_guess`를 붙이지 않아요. `no_attendance`가 이미 위치를 확인하라는 표시예요) |
 | 출퇴근 연결이 안 됨 | 그 시각의 한국 날짜에 서버가 남겨 둔 값으로. 그것도 없으면 503 `attendance_down`(폰에 남아요). `office`는 근무를 안 보니 그대로 받아요 **[정함]** |
 | `staff`의 위치 | 근무 위치. 찍은매장이 비어 소속으로 정했으면 `place_guess`. `place_id`를 보냈고 근무 위치와 다르면 그 위치로 넣고 `place_changed`(`place_reason` 꼭) |
-| 그렇게 정한 매장(근무 매장, 늦게 온 묶음의 소속)이 재고 위치와 이어지지 않음(6장 6번) | ① `place_id`를 보냈으면([매장이 달라요], `place_reason` 꼭) 그 위치로 받고 `place_changed`. ② 안 보냈고 늦게 도착한 묶음(30분 넘음)이면 `seen_place_id`가 있을 때 그 위치로 받고 `place_guess`를 붙여요(위치가 출퇴근이 아니라 폰이 알던 값에서 왔다는 표시예요. 다른 표시는 위 줄들이 주는 그대로). ③ 그 밖에는 409 `place_unmapped`(`store` = 출퇴근 매장 이름). 앱은 '고칠 것 있음'으로 두고, 사람이 위치를 골라(`place_id` + `place_reason`) **같은 `batch_id`로** 다시 보내요(`registered_at`은 그대로) |
+| 그렇게 정한 매장(근무 매장, 늦게 온 묶음의 소속)이 재고 위치와 이어지지 않음(6장 6번) | ① `place_id`를 보냈으면([매장이 달라요], `place_reason` 꼭) 그 위치로 받고 `place_changed`. ② 안 보냈고 늦게 도착한 묶음(30분 넘음)이면 `seen_place_id`가 있을 때 그 위치로 받고 `place_guess`를 붙여요(출퇴근이 알려 준 매장에 맞는 위치가 없어서 폰이 알던 위치로 넣었다는 표시예요. 다른 표시는 위 줄들이 주는 그대로). ③ 그 밖에는 409 `place_unmapped`(`store` = 출퇴근 매장 이름). 앱은 '고칠 것 있음'으로 두고, 사람이 위치를 골라(`place_id` + `place_reason`) **같은 `batch_id`로** 다시 보내요(`registered_at`은 그대로) |
 | `office`의 위치 | `place_id`가 꼭 있어야 해요(출근은 안 봐요, 4-1) |
 | 입구가 `test`라고 한 사람 | `test`(살아 있는 번호를 안 막고 6시간 뒤 서버가 반려, 9-2) |
 | 입고일 `in_date` | `t`의 한국 날짜 |
@@ -479,8 +482,8 @@ POST /api/v1/batches
 - 찍은 대수(`units`의 길이)와 `declared_count`가 다르면 `count_reason`이 있어야 해요(5-1). 없으면 400이에요.
 - 공용 폰의 `batch` 열쇠는 고친 `t`가 '열쇠를 준 때 + 2시간'(`register_until_at`)을 넘으면 401 `unauthorized`예요(글에 "입고를 시작한 지 2시간이 지났어요"처럼 까닭을 적어요). 다시 이름·비밀번호를 넣은 사람 이름으로 가요(4-3, 2-2).
 - 앱은 200을 받으면 본문과 `receipt`를 영수증으로 14일(200을 받은 때부터) 남겨요.
-- **처음 보는 판 번호**(5-4): 우리 서버의 JSON 답 가운데 503이 아닌 것의 `X-Gp-Epoch`만 쳐요(옮기는 중이거나 재고 서버가 아닌 PC의 답으로 시작하지 않게). 처음 보는 값이면 그때 남아 있는 영수증마다 '다시 보낼 일'을 (판 번호, `batch_id`)로 만들어 파일에 적고, 원래 본문 그대로 + `receipt`로 보내요. 일마다 200이나 409를 받으면 끝이고(한 번만), 모두 끝난 뒤에야 그 판 번호를 '본 번호'에 넣어요(중간에 끊겨도 이어서 해요). 열쇠가 하나도 없으면 로그인한 뒤에 하고, 401은 멈췄다가 로그인 뒤 이어 해요. 409 `batch_blocked`면 그 묶음은 '고칠 것 있음'이에요.
-- 카톡 머리글(5-3)은 `[입고] {place.name} · {registered_label} · {registered_at의 한국 시간 M/D HH:mm}`이에요(예 `[입고] 창동 · 다산 김시험 · 12/4 14:05`). `registered_label`은 `registered_by`에서 근무 위치를 뺀 `<소속매장> <이름>`이에요(위치가 두 번 나오지 않게). 둘째 줄은 앱이 가진 거래처·받은 방식·통신사별 대수로 만들어요. 시간은 폰의 시간대가 아니라 UTC+9로 써요.
+- **처음 보는 판 번호**(5-4): 우리 서버의 JSON 답 가운데 503이 아닌 것의 `X-Gp-Epoch`만 쳐요(옮기는 중이거나 재고 서버가 아닌 PC의 답으로 시작하지 않게). 처음 보는 값이면 그때 남아 있는 영수증마다 '다시 보낼 일'을 (판 번호, `batch_id`)로 만들어 파일에 적고, 원래 본문 그대로 + `receipt`로 보내요. 일마다 답을 보내기 대기와 똑같이 나눠요(0-3, 1-10): '받음'(200)이면 그 일은 끝이고, '보내는 중'이면 계속 다시 보내고, 401 `unauthorized`·403 `need_person`은 멈췄다가 로그인 뒤에, 403 `app_too_old`는 업데이트 뒤에 이어 해요. 그 밖의 '고칠 것 있음'(409 `batch_blocked`, 400 `bad_request` 등)이면 그 일은 끝나고(다시 보내도 같은 답이니까요) 그 묶음을 영수증에서 보내기 대기의 '고칠 것 있음'으로 되돌려요. 막힌 번호면 빼고, `field`가 `place_id`면(되살린 DB가 모르는 위치, 6장 23번) 위치를 골라(`place_id` + `place_reason`) 같은 `batch_id`로 보내요. 그렇게 고친 묶음은 본문이 달라져 새 등록이라, 등록한 사람은 보낸 열쇠의 사람이 돼요(`registered_at`은 그대로). 모든 일이 끝난 뒤에야 그 판 번호를 '본 번호'에 넣어요(중간에 끊겨도 이어서 해요). 열쇠가 하나도 없으면 로그인한 뒤에 해요.
+- 카톡 머리글(5-3)은 `[입고] {place.name} · {registered_label} · {registered_at의 한국 시간 M/D HH:mm}`이에요(예 `[입고] 창동 · 다산 김시험 · 12/4 14:04`. 초는 버려요). `registered_label`은 `registered_by`에서 근무 위치를 뺀 `<소속매장> <이름>`이에요(위치가 두 번 나오지 않게). 둘째 줄은 앱이 가진 거래처·받은 방식·통신사별 대수로 만들어요. 시간은 폰의 시간대가 아니라 UTC+9로 써요.
 
 ### 2-6. 사진 · 번호 찾기 · 최근 입고
 
@@ -513,11 +516,11 @@ GET /api/v1/batches/recent
 | 주소 | 누가 | 하는 일 | 설계 |
 |---|---|---|---|
 | `POST login` · `POST login/wait` · `POST logout` | 누구나 / 대기표 / 쿠키 | 아래 2-8 | 4-4 |
-| `GET session` | 쿠키 | `{role, name, display, expires_at, server_version, public_url, notices[]}`. 없으면 401. `public_url`은 서버의 공개 주소예요(주소 QR에 써요, 4-2) | 4-4 |
+| `GET session` | 쿠키 | `{role, name, display, expires_at, server_version, public_url, notices[]}`. 없으면 401. `public_url`은 서버의 공개 주소예요(주소 QR에 써요, 이 문서 4-2) | 4-4 |
 | `GET lists` | `office`·`admin` | 화면의 고르기 목록 `{places[{place_id, name}], carriers[], payment_methods[], receive_methods[]}`. 사용 중인 것만 줘요 **[정함]**(개통실이 위치·통신사·결제를 고칠 때 써요. `settings`·`places`는 관리자만 보니까요) | 6-2, 6-3, 7 |
 | `GET batches?state=` | `office`·`admin` | 묶음 목록 `{pending_count, batches[]}`. `pending`은 오래된 것부터 전부, `confirmed`·`rejected`는 마지막 확인·반려가 14일 안인 것 **[정함]**을 그때가 최근인 것부터. 화면이 30초마다 불러요 | 6-1 |
 | `GET batches/{batch_id}` | `office`·`admin` | 묶음 보기(2-9) | 6-2 |
-| `PATCH batches/{batch_id}` | `office`·`admin` | 머리 고치기: `supplier_id`·`receive_method`·`tracking_no`·`payment`·`note`, 그리고 `place_id` + `reason`(위치는 `pending` 묶음만, 사유 꼭. 나머지는 반려된 묶음이 아니면 확인한 뒤에도, 6장 10번). 거래처를 정하면 결제가 그 거래처의 기본 결제로 채워져요(이미 고친 값은 그대로). 묶음의 결제를 바꾸면 결제를 따로 넣지 않은 폰은 모두 그 값을 따라가요(폰은 묶음의 결제를 복사하지 않아요, 2-9). 거래처를 `cost_wait` 거래처로 바꾸면 그 묶음의 `pending`·`stock` 폰에서 출고가로 저절로 들어간 입고가(`cost_auto`)를 지워 원가 대기로 돌리고(사람이 넣은 값은 그대로), 지운 폰마다 `cost_set` 기록을 남겨요. 답의 `cost_cleared`가 그 대수예요(6장 21번) | 6-2, 7 |
+| `PATCH batches/{batch_id}` | `office`·`admin` | 머리 고치기: `supplier_id`·`receive_method`·`tracking_no`·`payment`·`note`, 그리고 `place_id` + `reason`(위치는 `pending` 묶음만, 사유 꼭. 나머지는 반려된 묶음이 아니면 확인한 뒤에도, 6장 10번). 결제와 거래처를 바꿀 때 같이 일어나는 일은 표 아래 '묶음의 결제'·'거래처를 바꿀 때'에 있어요. 답은 묶음 보기(2-9)에 `cost_cleared`를 더한 것이에요 | 6-2, 7 |
 | `POST batches/{batch_id}/confirm` | `office`·`admin` | [확인](2-10) | 6-2, 7 |
 | `POST batches/{batch_id}/reject` | `office`·`admin` | [반려] `{reason}` → `pending` 폰 모두 `rejected` | 6-2 |
 | `POST batches/{batch_id}/carrier` | `office`·`admin` | 통신사 한꺼번에 `{carrier, only_unknown}` → `{updated}`. 그 묶음의 `pending`·`stock` 폰에 넣어요(`only_unknown`이면 `unknown`인 폰만) | 6-3 |
@@ -544,6 +547,9 @@ GET /api/v1/batches/recent
 | `GET /pc/photos/{sha256}` · `GET /pc/photos/{sha256}/thumb` | `office`·`admin` | 큰 사진 / 작은 미리 보기. `image/jpeg` + `X-Content-Type-Options: nosniff` + `Cache-Control: no-store` + `X-Robots-Tag: noindex, nofollow`(0-2. 실패한 답에도요). 로그인이 없으면 401이에요. 깨진 사진의 미리 보기는 404(화면에 '미리 보기 없음') | 5-5, 9-4, 11-6 |
 
 - 바꾸는 일은 모두 같은 트랜잭션에서 기록(1-8)을 남겨요. 여러 폰을 한꺼번에 바꾸는 요청은 한 트랜잭션이고(다 되거나 하나도 안 되거나), 바뀐 폰마다 기록이 하나씩이에요. `staff`는 PC에 못 들어와요(403 `forbidden`).
+- **답** **[정함]**: 위 표에 답을 따로 적지 않은 요청의 성공 답은 200과 **바뀐 것의 지금 모양**이에요. 묶음을 바꾸는 요청(`PATCH batches`·`reject`·`undo-confirm`·묶음 `undo-reject`)은 2-9의 묶음 보기, 폰을 바꾸는 요청(`PATCH units`·`remove`·폰 `undo-reject`)은 2-9의 폰 한 대, 기기 요청(`approve`·`reject`·`release`·`share`)은 2-13의 `devices` 한 줄이에요(`approve`는 `released_device_id`를 더해요). `POST`·`PATCH`의 `suppliers`·`places`·`model-names`와 `POST models`는 만들었거나 바꾼 한 줄이에요(거래처·위치는 표의 그 칸들, 모델명 줄은 `GET models`의 한 줄, 색상은 `{model_id, model_name_id, colour}`). `GET suppliers`는 `{suppliers[]}`, `GET places`는 `{places[]}`(둘 다 안 쓰는 것도 줘요), `GET models/{model_id}/keys`는 `{keys[{kind, key}]}`, `POST model-keys`는 `{model_id, saved_keys[{kind, key}]}`, `PATCH settings`·`PUT place-aliases`는 그 `GET`과 같은 모양, `POST logout`은 `{}`예요(쿠키를 지워요). `PUT place-aliases`에 `place_id: null`을 보내면 그 짝을 지워요.
+- **묶음의 결제** **[정함]**: 묶음의 결제는 거래처의 기본 결제에서 와요. 등록할 때 거래처가 있으면 그 값으로 채우고(2-5의 6), 그때 묶음의 `payment_own`은 거짓이에요. `PATCH batches`의 `payment`에 값을 넣으면 사람이 넣은 값이 되고(`payment_own: true`), `null`을 넣으면 다시 지금 거래처의 기본 결제로 돌아가요(`payment_own: false`. 거래처가 없으면 `null`). `supplier_id`가 지금과 다른 거래처로 바뀔 때(처음 정할 때도요) `payment_own`이 거짓이면 묶음의 결제를 새 거래처의 기본 결제로 바꾸고, 참이면 그대로 둬요. 같은 요청에 `payment`가 같이 오면 그 칸대로 해요. 거래처를 고쳐 잡으면 처음부터 그 거래처로 등록한 것과 같은 결제가 되게 하려는 거예요. 묶음의 결제가 바뀌면 결제를 따로 넣지 않은 폰은 모두 그 값을 따라가요(폰은 묶음의 결제를 복사하지 않아요, 2-9). 결제가 바뀐 것은 `batch_edited`가 아니라 `payment_set` 기록으로 남겨요(2-9).
+- **거래처를 바꿀 때** **[정함]**: `supplier_id`가 지금과 다른 `cost_wait` 거래처로 바뀌면(처음 정할 때도요. 같은 번호를 다시 보내면 아무 일도 없어요) 그 묶음의 모든 폰에서 출고가로 저절로 들어간 입고가(`cost_auto`가 참인 것)를 지워 원가 대기로 돌려요(`cost: null`, `cost_auto: false`. 사람이 넣은 값은 그대로). 반려된 폰도요(반려 취소로 돌아왔을 때 옛 값이 남지 않게). 지운 폰마다 `cost_set` 기록을 남기고, 답의 `cost_cleared`가 그 대수예요(지운 것이 없으면 0). `release_price` 거래처로 바꿀 때는 아무것도 저절로 채우지 않아요(다음 [확인]이나 `fill-cost`가 채워요). 거래처의 `cost_rule`·`default_payment`를 나중에 바꿔도(`PATCH suppliers`) 이미 들어온 묶음과 폰은 건드리지 않아요(6장 21번).
 - 이름이 겹치면 409 `duplicate`(`field`)예요: 거래처 이름, 위치 이름, 모델명, 같은 모델명 안의 색상. 고유 색인에 걸린 것을 500으로 내지 않아요. 값이 틀리면 400 `bad_request`(`field`)예요: 범위 밖의 돈(0-5), 목록에 없는 결제 방식, 명단에 없는 `office_names`, `숫자.숫자.숫자`가 아닌 `min_app_version`, 안 쓰는 위치로 맞춘 짝.
 - PC에서 넣는 통신사는 목록의 값만 받아요(`unknown`으로는 못 되돌려요. 아니면 400 `bad_carrier`) **[정함]**.
 
@@ -557,7 +563,7 @@ POST /pc/api/login  {"as":"office","name":"박시험","pin":"123456"}     또는
 
 - 브라우저 번호는 서버가 쿠키 `__Host-gp_bid`(HttpOnly, 400일)로 줘요. **[정함]** 화면 코드가 번호를 만지지 않게요.
 - `office`는 이 순서로 봐요. ① 잠금(429 `login_locked`). ② 비밀번호가 숫자 6자리가 아니면 출퇴근에 묻지 않고 400 `pin_too_short`(틀림으로 안 세요). ③ 입구 `login`(틀리면 401 `bad_credentials`, 틀림으로 세요). ④ 비밀번호가 맞은 **뒤에** 이름이 `office_names`에 없으면 403 `forbidden`. 순서를 바꾸면 누가 개통실인지가 비밀번호 없이 드러나요. ⑤ (브라우저, 사람) 짝이 승인돼 있지 않으면 처음 것도 `pending`이에요. 대기 중인 짝이 다시 로그인하면 새 대기표를 주고(예전 것은 끝나요), [거절]된 짝은 403 `device_rejected`예요([해제]하면 다시 `pending`부터). `login/wait`는 앱과 같아요(2-2).
-- `admin`: 입구 `admin`으로 확인해요. 브라우저 승인은 없고 알림만 가요(6장 12번). 기록의 이름은 `관리자`, 세대 값은 `null`이에요.
+- `admin`: 입구 `admin`으로 확인해요. 브라우저 승인은 없고 알림만 가요(6장 12번). 틀리면 401 `bad_credentials`(틀림으로 세요), 맞지만 너무 쉬우면 403 `weak_admin_pin`(틀림으로 안 세요), 막히면 429 `login_locked`예요. 기록의 이름은 `관리자`, 세대 값은 `null`이에요.
 - 새 브라우저에서 로그인이 되면(개통실은 승인 뒤 첫 로그인) 서버가 입구 `alert`의 `new_browser`를 보내요.
 - 잠금: (이름 또는 `관리자`, 브라우저 번호)마다 5번 → 10분, 주소마다 1시간 20번 → 429 `login_locked`(주소 제한은 로그인만 막아요, 1-10). 관리자 틀림이 하루 5번을 넘으면 `alert`의 `admin_fail`.
 - 로그인은 그때부터 12시간이에요(쓴다고 늘어나지 않아요 **[정함]**).
@@ -568,10 +574,10 @@ POST /pc/api/login  {"as":"office","name":"박시험","pin":"123456"}     또는
 // 목록 한 줄
 {"batch_id":"0b6f6f0e-…","state":"pending","place":{"place_id":3,"name":"창동"},"registered_by":"다산 김시험 · 창동","registered_at":1796360698800,"in_date":"2026-12-04",
  "supplier":{"supplier_id":4,"name":"시험거래처"},"supplier_name":null,"receive_method":"parcel","tracking_no":"TEST-0001",
- "declared_count":2,"unit_count":2,"count_reason":null,"flags":["place_guess"],
+ "declared_count":2,"unit_count":2,"count_reason":null,"flags":[],
  "marks":{"new_model":1,"manual":1,"carrier_unknown":1,"photos_have":1,"photos_want":2,"cost_wait":0},"confirmed":null,"rejected":null}
 // 묶음 보기 = 목록 한 줄 + 아래
-{"payment":"여신","note":null,"place_reason":null,"received_at":1796360703000,"clock_offset_ms":-1200,"app_version":"0.1.0",
+{"payment":"여신","payment_own":false,"note":null,"place_reason":null,"received_at":1796360703000,"clock_offset_ms":-1200,"app_version":"0.1.0",
  "confirm_blockers":["model_missing","carrier_unknown"],"units":[ …폰… ],"events":[ …기록… ]}
 // 폰
 {"unit_id":101,"brand":"samsung","number":"0000001","state":"pending","place_id":3,"read":"auto","original_number":null,
@@ -587,8 +593,10 @@ POST /pc/api/login  {"as":"office","name":"박시험","pin":"123456"}     또는
 
 - `supplier`가 `null`이고 `supplier_name`이 있으면 매장이 [목록에 없어요]로 적은 이름이에요. `unit_count`는 찍은 대수, `declared_count`는 넣은 대수예요.
 - `confirm_blockers`가 비어 있어야 [확인]이 눌려요. 여기에는 다섯 값이 다 올 수 있어요(`own_batch`·`not_pending`·`supplier_missing`·`model_missing`·`carrier_unknown`. 단추를 흐리게 하는 데 써요). [번호 복사]는 화면이 `units`로 만들어요.
-- 폰의 `payment`는 **지금 값**이에요. 그 폰에 따로 넣은 결제가 있으면 그것이고(`payment_own: true`), 없으면 묶음의 결제예요(`payment_own: false`. 묶음에 결제가 아직 없으면 `null`). 폰은 묶음의 결제를 복사하지 않아요. 그래서 묶음의 결제를 바꾸면 따로 넣지 않은 폰이 모두 같이 바뀌어요(확인한 뒤에도, 6장 21번). 묶음의 결제를 바꾼 기록은 `payment_set`(`unit_id` 없이 `batch_id`만)이고, 그 묶음 폰들의 기록에 같이 보여요.
-- `cost_auto`는 그 입고가가 출고가에서 저절로 들어간 값인지예요. [확인]과 `fill-cost`가 넣으면 참, 사람이 넣으면(`PATCH units`, 원가 대기의 넣기·붙여넣기) 거짓, 입고가가 없으면 거짓이에요. `cost_set` 기록의 `data.auto`도 같은 뜻이에요.
+- 폰의 `payment`는 **지금 값**이에요. 그 폰에 따로 넣은 결제가 있으면 그것이고(`payment_own: true`), 없으면 묶음의 결제예요(`payment_own: false`. 묶음에 결제가 아직 없으면 `null`). 폰은 묶음의 결제를 복사하지 않아요. 그래서 묶음의 결제를 바꾸면 따로 넣지 않은 폰이 모두 같이 바뀌어요(확인한 뒤에도, 6장 21번).
+- 묶음의 `payment_own`은 묶음의 결제를 사람이 넣었는지예요. 거짓이면 거래처의 기본 결제에서 온 값이라(거래처가 없으면 `null`) 거래처를 바꿀 때 같이 바뀌고, 참이면 거래처를 바꿔도 그대로예요(2-7의 '묶음의 결제').
+- `payment_set` 기록의 `data`는 `{before, after, auto}`예요. 폰의 기록이면 그 폰에 따로 넣은 값이고(`null` = 묶음을 따라감. `auto`는 늘 거짓), 묶음의 기록이면(`unit_id` 없이 `batch_id`만) 묶음의 결제예요(`auto`는 새 값이 거래처의 기본 결제에서 왔으면 참, 사람이 넣었으면 거짓). 묶음의 결제가 바뀔 때 폰마다의 기록은 남기지 않아요(2-7의 '바뀐 폰마다 하나씩'의 예외예요). 묶음의 기록은 그 묶음 폰들의 기록에 같이 보여요.
+- `cost_auto`는 그 입고가가 출고가에서 저절로 들어간 값인지예요. [확인]과 `fill-cost`가 넣으면 참, 사람이 넣으면(`PATCH units`, 원가 대기의 넣기·붙여넣기) 거짓, 입고가가 없으면 거짓이에요. `cost_set` 기록의 `data.auto`는 그 바뀜을 규칙이 했는지예요: [확인]·`fill-cost`가 넣었거나 거래처 바꿈이 지웠으면(2-7. `after`는 `null`, `reason`은 `거래처 바꿈`) 참이고, 사람이 넣거나 지웠으면 거짓이에요. 거래처 바꿈으로 지운 기록의 `actor`는 거래처를 바꾼 사람이에요.
 - `confirmed`·`rejected`는 `{by, at, reason}`이고 가장 최근의 확인·반려예요(없으면 `null`). 목록 줄에도 있어서 [최근 확인]·[최근 반려] 탭이 누가·언제를 보여 주고 그 `at`으로 줄을 세워요(2-7).
 
 ### 2-10. [확인] (6-2, 7)
@@ -625,8 +633,8 @@ POST /pc/api/lookup  {"numbers":["0000001","TESTSN0001"]}
 ```
 
 - 두 붙여넣기 모두 `apply:false`가 미리 보기이고, 같은 글을 `apply:true`로 보내면 넣어요. 모델 표의 줄은 `모델명 | 펫네임 | 색상 | 출고가`(6-3), 원가 대기의 줄은 `일련번호 ⇥ 입고가`(탭, 7장)예요.
-- 원가 대기 = `stock`인데 입고가가 `null`인 폰이에요. `matched` = 맞는 번호, `has_value` = 이미 값 있음, `not_found` = 없는 번호. `apply:true`는 `matched`만 넣어요. 입고가·결제를 바꾸면 기록에 전 값 → 새 값이 남아요.
-- 한꺼번에 넣기(`cost-wait/apply`, 붙여넣기의 `apply:true`, `fill-cost`)는 원가 대기인 폰에만 넣어요 **[정함]**. 이미 값이 있거나 `stock`이 아닌 폰은 안 바꾸고 `skipped[{unit_id, why}]`로 돌려줘요(있는 값을 고치는 것은 `PATCH units`뿐이에요). `unit_ids`가 비었거나 500개를 넘거나 없는 번호가 섞였으면 400 `bad_request`이고 아무것도 안 바꿔요. `fill-cost`가 넣은 값은 `cost_auto: true`, `cost-wait/apply`와 붙여넣기가 넣은 값은 사람이 넣은 값(`cost_auto: false`)이에요.
+- 원가 대기 = `stock`인데 입고가가 `null`인 폰이에요. `matched` = 원가 대기인 폰과 맞는 번호, `has_value` = 재고인데 이미 값이 있음, `not_found` = 그 번호의 재고 폰이 없음(확인 대기·반려뿐이어도요). `apply:true`는 `matched`만 넣어요. 두 붙여넣기의 `apply:true` 답은 미리 보기와 같은 모양에 `applied:true`예요(그때 실제로 넣은 것) **[정함]**. 입고가·결제를 바꾸면 기록에 전 값 → 새 값이 남아요.
+- 한꺼번에 넣기(`cost-wait/apply`, 붙여넣기의 `apply:true`, `fill-cost`)는 원가 대기인 폰에만 넣어요 **[정함]**(있는 값을 고치는 것은 `PATCH units`뿐이에요). `cost-wait/apply`는 이미 값이 있거나 `stock`이 아닌 폰을 안 바꾸고 `skipped[{unit_id, why}]`로 돌려줘요(`why`는 `has_value` · `not_stock`). `unit_ids`가 비었거나 500개를 넘거나 없는 번호가 섞였으면 400 `bad_request`이고 아무것도 안 바꿔요. `fill-cost`가 넣은 값은 `cost_auto: true`, `cost-wait/apply`와 붙여넣기가 넣은 값은 사람이 넣은 값(`cost_auto: false`)이에요.
 - PC 번호 찾기는 사진·입고가·묶음 번호와 모든 기록을 줘요(8장). 그 번호의 관찰 기록도 `events`에 넣어요(5-2).
 
 ### 2-13. 기기 · 되돌리기 · 서버 상태
@@ -634,14 +642,14 @@ POST /pc/api/lookup  {"numbers":["0000001","TESTSN0001"]}
 ```jsonc
 GET /pc/api/devices → {"devices":[{"device_id":12,"kind":"app","person":"김시험","state":"pending","shared":false,"model":"SM-A000X","first_seen_at":1796360000000,"last_seen_at":1796360700000,"approved_by":null,
    "replaces":{"device_id":7,"model":"SM-B000X"}}]}
-POST /pc/api/devices/12/approve → {"device_id":12,"state":"approved","released_device_id":7}
+POST /pc/api/devices/12/approve → { …위 devices의 한 줄("state":"approved")…, "released_device_id":7}
 ```
 
 - `approve`: `pending` → `approved`. 앱 기기면 그 사람의 예전 폰은 저절로 `released`가 돼요(한 사람 한 폰, 16장, 6장 3번). 그래서 대기 중인 앱 기기의 줄에는 `replaces`(승인하면 해제될 그 사람의 지금 폰. 없으면 `null`)가 오고, 화면은 승인 전에 "승인하면 ○○ 님의 예전 폰(모델)이 해제돼요"를 물어요. 답의 `released_device_id`는 해제된 폰이에요(없으면 `null`). PC 브라우저는 `replaces`가 늘 `null`이에요.
 - `reject`: `pending` → `rejected`(그 뒤의 로그인은 403 `device_rejected`, 2-2). `release`: 어느 상태에서든 → `released`(그 기기의 열쇠를 바로 끊어요, 4-3). 해제된 기기만 '처음 보는 기기'로 돌아가요.
 - `share`: 승인된 앱 기기 → `shared:true`. 그 기기의 열쇠는 사람 없는 열쇠가 돼요(폰에서 다시 로그인하지 않아도 공용 폰으로 열려 있게, 6장 4번). 공용을 풀려면 `release`예요.
-- `undo-confirm`: 그 묶음의 `stock` 폰 → `pending`. 입고가·결제는 그대로 남아요. 묶음 `undo-reject`: 그 묶음의 [반려]로 반려된 폰만 → `pending`(따로 [빼기]한 폰은 한 대씩 되돌려요, 6장 13번). 폰 `undo-reject`: [빼기]한 그 한 대 → `pending`. 그 번호가 다른 곳에 살아 있으면 409 `number_alive`예요(묶음이면 하나라도 그럴 때 아무것도 안 바꿔요). 사유는 꼭 있어야 하고, 기록은 `undone`이에요(6-4).
-- `GET status` → 4-8의 상태 칸에 `drive{used_mb, free_mb}`(입구가 마지막에 알려 준 값)·`door{state, last_ok_at}`(1-9)·`can_update_now`·`restored{backup_at, at}`를 더한 것이에요. `POST update-now` → `{"started":true}`. 받아 둔 새 판이 없거나 윈도우가 재시작을 기다리면 409 `bad_state`예요(11-3).
+- `undo-confirm`: 그 묶음의 `stock` 폰 → `pending`. 입고가와 `cost_auto`, 폰에 따로 넣은 결제(`payment_own`)는 그대로 남아요(따로 넣지 않은 폰은 계속 묶음의 결제를 따라가요). 묶음 `undo-reject`: 그 묶음의 [반려]로 반려된 폰만 → `pending`(따로 [빼기]한 폰은 한 대씩 되돌려요, 6장 13번). 폰 `undo-reject`: [빼기]한 그 한 대 → `pending`. 그 번호가 다른 곳에 살아 있으면 409 `number_alive`예요(묶음이면 하나라도 그럴 때 아무것도 안 바꿔요). 사유는 꼭 있어야 하고, 기록은 `undone`이에요(6-4).
+- `GET status` → 4-8의 상태 칸에 `drive{used_mb, free_mb}`(입구가 마지막에 알려 준 값)·`door{state, last_ok_at, code_ver, needs_redeploy}`(1-9. 뒤의 둘은 마지막 `hello`가 준 값이에요, 3-2)·`can_update_now`·`restored{backup_at, at}`를 더한 것이에요. `POST update-now` → `{"started":true}`. 받아 둔 새 판이 없거나 윈도우가 재시작을 기다리면 409 `bad_state`예요(11-3).
 - `notices[]`(PC 화면 맨 위 줄)는 `{code, message}`이고 `code`는 `backup_stale`·`restored`·`clock_off`·`disk_low`·`door_down`·`sac_on`·`not_active`·`moving`이에요(11-4, 11-5).
 
 ## 3. 출퇴근 입구 규약 (10장)
@@ -650,7 +658,7 @@ POST /pc/api/devices/12/approve → {"device_id":12,"state":"approved","released
 
 ```jsonc
 POST <출퇴근 /exec 주소>      Content-Type: application/json
-{"key":"<공유 키 4-2>","op":"today","req":"<UUID v4>","server":"<서버 번호 4-3>","epoch":"<DB 판 번호 4-3>", …기능마다의 칸}
+{"key":"<공유 키, 이 문서 4-2>","op":"today","req":"<UUID v4>","server":"<서버 번호, 이 문서 4-3>","epoch":"<DB 판 번호, 이 문서 4-3>", …기능마다의 칸}
 → {"ok":true,"now":1796360703000, …기능마다의 칸}      또는      {"ok":false,"code":"bad_pin","msg":"한국어 한 줄","now":1796360703000}
 ```
 
@@ -668,17 +676,17 @@ POST <출퇴근 /exec 주소>      Content-Type: application/json
 - 틀린 키의 길은 싸야 해요 **[정함]**: 스크립트 속성 읽기 한 번(`invKey`)뿐이고 속성 쓰기·시트·드라이브·잠금이 없어요. 횟수는 캐시에 세고(대략이면 돼요), 의심기록은 하루 한 줄, 텔레그램은 안 보내요. 웹 앱 주소를 아는 누가 틀린 키를 쏟아부어도 출퇴근과 같이 쓰는 속성 한도를 쓰지 않게요.
 - `server`가 '지금 재고 서버'(`claim`한 번호)가 아니면 `not_active`로 답하고 알림(1-12)을 보내요. 그때도 받는 기능은 `admin`·`claim`·`backup_list`·`backup_get` 넷이에요. 아직 아무도 `claim`하지 않은 입구도 어느 서버 번호에나 똑같이 답해요(알림은 없이, 6장 14번). 설치 화면이 `hello`의 `not_active`를 '연결 정보는 맞음, 아직 재고 서버 아님'으로 읽으니까요.
 - `now`는 구글 시각(ms)이고 실패한 답에도 넣어요 **[정함]**(PC 시계를 어느 답으로든 견줄 수 있게, 11-5). 실패 코드는 1-11, JSON이 아닌 답은 1-9로 나눠요.
-- 서버가 지킬 것: 입구는 동시에 2개까지만 불러요. 그 가운데 뒤에서 하는 일(백업·업데이트·상태·`probe`·`hello`)은 한 번에 하나만 불러요 **[정함]**(큰 조각을 올리는 동안에도 로그인과 [등록]의 물음이 바로 나가게). 전체 백업·사진 묶음·업데이트 받기는 한국 시간 9:40~11:20, 19:40~21:20을 피해요. `hello`는 10분마다 해요.
+- 서버가 지킬 것: 입구는 동시에 2개까지만 불러요. 그 가운데 뒤에서 하는 일(백업·업데이트·상태·`probe`·`hello`)은 한 번에 하나만 불러요 **[정함]**(큰 조각을 올리는 동안에도 로그인과 [등록]의 물음이 바로 나가게). 전체 백업·사진 묶음·업데이트 받기는 한국 시간 9:40~11:20, 19:40~21:20을 피해요. `hello`는 켤 때 바로 한 번, 그 뒤로 10분마다 해요.
 - 입구 코드: ES5, 백틱 없음, 도우미 함수 이름은 모두 `_`로 끝나요. 요청 본문은 기록하지 않아요. 시트에는 의심기록 하루 한 줄만 쓰고, 횟수·감시 상태는 스크립트 속성에 둬요. 잡지 못한 오류도 `{ok:false, code:"internal"}`로 답해요.
 - 속성 쓰는 법 **[정함]**: 횟수를 올리는 읽고-쓰기만 스크립트 잠금으로 짧게 감싸요(`tryLock`). 시트·드라이브·UrlFetch를 부르는 동안에는 잠금을 잡지 않아요(출퇴근 찍기가 같은 잠금을 기다려요). 잠금을 못 얻어도 요청을 막지 않고 그대로 올려요(상한은 대략의 값이에요). 속성 값 하나는 9KB까지라 상태 JSON 전체는 드라이브에만 두고, 속성에는 감시가 보는 값만 둬요. 지난 시간·지난 날의 횟수 칸은 `invWatch_`가 지워요.
 - 감시 `invWatch_`는 10분 트리거(`checkMissing`) 안에서 **스크립트 잠금을 잡지 않은 자리**에서, 다른 일들 뒤에 `try/catch`로 불러요. 잠금을 잡은 채 밖을 열어 보면(UrlFetch에는 시간 제한이 없어요) 출퇴근 찍기가 줄줄이 기다려요. 공개 주소 열어 보기는 1시간에 한 번, 마지막 `hello`가 30분 안일 때만, 넘김을 따라가지 않고(`followRedirects:false`, `muteHttpExceptions:true`) 그 자리에서 다시 하지 않아요. 예외가 나면 '안 열림'이에요. `probe` 기능도 같은 법으로 열어 봐요(예외면 `reachable:false`, `http:0`).
 
 ### 3-2. 기능 (`op`)
-요청 칸은 봉투에 더하는 것, 응답 칸은 `ok`·`now`에 더하는 것이에요. 어느 기능이나 `bad_key`·`bad_request`·`unknown_op`·`not_active`·`internal`을 낼 수 있어요.
+요청 칸은 봉투에 더하는 것, 응답 칸은 `ok`·`now`에 더하는 것이에요. 어느 기능이나 `bad_key`·`bad_request`·`unknown_op`·`internal`을 낼 수 있고, `not_active`는 `admin`·`claim`·`backup_list`·`backup_get`만 빼고 낼 수 있어요(3-1의 5).
 
 | `op` | 요청 칸 | 응답 칸 | 그 밖의 실패 |
 |---|---|---|---|
-| `hello` | `public_url?`, `server_version?` | `code_ver`, `old_deploy`(참·거짓. 출퇴근 쪽 '옛 버전' 경고) | |
+| `hello` | `public_url?`, `server_version?` | `code_ver`, `needs_redeploy`(참·거짓. 출퇴근 쪽 '옛 버전' 경고와 같은 판단이에요: 시트의 코드는 바뀌었는데 웹 앱 배포가 예전 것. 1-9의 `old_deploy`는 답이 JSON이 아닐 때의 연결 상태라 다른 것이에요) | |
 | `claim` | `admin_pin` | `claimed`(참. 같은 서버 번호가 다시 해도 돼요) | `bad_admin_pin`·`weak_admin_pin`·`admin_locked` |
 | `login` | `name`, `pin` | `person{name, home_store, manager_of[], test, gen}`, `today{working, work_store, guess, work_date}` | `no_such_name`·`sample_name`·`dup_name`·`no_pin`·`bad_pin`·`name_locked` |
 | `today` | `names[]`, `at?` | `people[{name, found, dup, gen, home_store, test, working, work_store, guess, work_date}]` | |
@@ -703,14 +711,14 @@ POST <출퇴근 /exec 주소>      Content-Type: application/json
   | `no_such_name`·`sample_name`·`bad_pin`·`bad_admin_pin` | 401 `bad_credentials`(서버는 이것을 모두 틀림으로 세요, 4-2) |
   | `dup_name`·`no_pin`·`weak_admin_pin` | 같은 이름의 403(`no_pin`은 `msg` 그대로). 틀림으로 안 세요 |
   | `name_locked`·`admin_locked` | 429 `login_locked`(`retry_after_s` 그대로) |
-  | `not_active`(어느 기능에서든) | 서버가 바로 '재고 서버 아님'(`mode: not_active`)이 돼요. 쓰기는 503 `not_active`, 읽기는 돼요(1-10). `hello`는 10분마다 계속 하고, `hello`가 `ok:true`로 돌아오면 풀려요 **[정함]** |
+  | `not_active`(`admin`·`claim`·`backup_list`·`backup_get`만 빼고 어느 기능에서든, 3-1의 5) | 서버가 바로 '재고 서버 아님'(`mode: not_active`)이 돼요. 쓰기는 503 `not_active`이고, 앱 API는 읽기도 같은 503이에요(1-10의 '재고 서버 아님'). `hello`는 10분마다 계속 하고, `hello`가 `ok:true`로 돌아오면 풀려요 **[정함]**. 관리자가 그 PC의 설치 화면 ②에서 그 PC를 다시 재고 서버로 정했다(`claim`)는 뜻이에요. 서버는 `claim`이 되면 바로 `hello`를 한 번 해요(6장 22번) |
   | `bad_key`·`bad_request`·`unknown_op`·`internal`, JSON이 아닌 답(1-9), 답 없음·기한 넘음 | 출퇴근 연결이 안 된 것으로 다뤄요: 로그인은 503 `attendance_down`, [등록]은 같은 날 남긴 값(없으면 503 `attendance_down`, 2-5). `door.state`(1-9)와 PC 맨 위 줄 `door_down`에 까닭이 보여요 |
   | `no_public_url` | `probe`에서만 와요(설치 화면 ⑤, `cloudflared` 업데이트 뒤) |
 
 - `today`: 키만으로 돼요. `roster`: 재직 직원만 줘요(`예시직원`은 빼요). 재직 중 같은 이름이 둘이면 한 줄에 `dup:true`·`gen:null`이에요. `stores`는 [매장]의 매장 이름들이에요. 비밀번호·폰·텔레그램·시급은 안 보내요. 서버는 하루 한 번 받아서 세대 값이 달라졌거나 명단에 없는 사람의 열쇠를 끊어요(4-2).
 - `backup_part`: `data`는 조각 바이트의 base64, `sha256`은 조각 바이트의 것, `seq`는 1부터예요. 같은 (`backup_id`, `seq`)는 덮어써요(4-7). `backup_done`은 `manifest.parts`의 크기·SHA-256이 받은 조각과 모두 같을 때만 `manifest.json`을 쓰고, 오래된 백업을 정리해요(4-7). 조각 바이트를 다시 읽지 않고 받을 때 적어 둔 크기·SHA-256으로 견줘요(조각이 많아도 실행 한도 6분 안에 끝나게). `manifest.json`을 먼저 쓰고 정리는 그 뒤에 해요. 정리가 실패하거나 덜 끝나도 `backup_done`은 성공이에요(남은 정리는 다음 번에).
 - `backup_list`: `fulls`·`photos`의 한 줄과 `delta`는 `{backup_id, created_at, total_size, parts, chg_max, base_backup_id}`예요(`base_backup_id`는 `delta`만, 되살릴 때 맞는 `full`을 고르는 데 써요). `delta`는 그 판 번호의 두 자리 가운데 다 모인 더 새 것(없으면 `null`), `current_epoch`은 지금 재고 서버가 마지막에 알린 판 번호예요(되살리기의 기본 고름, 11-4). `manifest.json`이 없는 폴더는 안 나와요.
-- `update_info`: 폴더에서 판이 가장 높은 것의 `manifest`를 줘요(판은 숫자로 견줘요. 글로 견주면 `0.10.0`이 `0.9.0`보다 낮아져요). `available`은 판 정보와 `exe.gz`가 짝으로 있고 크기가 판 정보와 같고 사장님 것일 때만 참이에요. 지금 판보다 높은지는 서버가 봐요(4-6). `update_part`의 `data`는 `exe.gz`의 `(seq−1)×2MB` 자리부터 2MB(base64), `total`은 조각 수예요. `version`이 `숫자.숫자.숫자` 꼴이 아니거나 `seq`가 1~`total` 밖이면 `bad_request`, 없는 판이면 `no_update`예요.
+- `update_info`: 폴더에서 판이 가장 높은 것의 `manifest`를 줘요(판은 숫자로 견줘요. 글로 견주면 `0.10.0`이 `0.9.0`보다 낮아져요). `available`은 판 정보와 `exe.gz`가 짝으로 있고 크기가 판 정보와 같고 사장님 것일 때만 참이에요. 지금 판보다 높은지는 서버가 봐요(4-6). `update_part`의 `data`는 `exe.gz`의 `(seq−1)×2MB` 자리부터 2MB까지의 바이트를 base64로 쓴 것이고(2MB는 base64로 바꾸기 전의 크기예요), `total`은 조각 수예요. `version`이 `숫자.숫자.숫자` 꼴이 아니거나 `seq`가 1~`total` 밖이면 `bad_request`, 없는 판이면 `no_update`예요.
 - `probe`: 입구가 기억한 공개 주소의 `/api/v1/hello`를 열어 봐요. `reachable`은 200이고 JSON에 `epoch`이 있을 때 참, `http`는 상태 숫자(연결이 안 되면 0), `ms`는 걸린 시간이에요. 서버는 그 `epoch`이 자기 것인지 봐요(다른 PC가 답한 것이 아닌지).
 
 ### 3-3. 세대 값 `gen` (4-2)
@@ -740,7 +748,7 @@ POST <출퇴근 /exec 주소>      Content-Type: application/json
 - 직원 `login`도 같아요: 출퇴근의 `checkPin_`·`guard_`·`guardAll_`을 부르지 않고 그 캐시 칸도 건드리지 않아요. 재직 줄을 찾아 [직원] `PIN` 칸과 같은 시간으로 견주기만 하고, 세는 것은 재고 전용 칸뿐이에요. 그래야 재고 앱에서 틀려도 출퇴근 찍기·홈 화면이 안 잠기고, 거꾸로도 그래요(4-2, 15장 '재고 전용 잠금 칸'). 비밀번호를 바꾸면 세대 값이 달라져 새 칸에서 시작하니 출퇴근의 비밀번호 바꾸기 코드는 고칠 것이 없어요.
 
 ### 3-6. 한 번에 보내는 크기
-보통 요청 64KB **[정함]** · `today`의 `names` 50명 **[정함]** · `backup_part` 조각 4MB(base64 전) · `backup_done`의 `manifest` 256KB **[정함]** · `status` 16KB **[정함]** · `update_part` 응답 2MB · `backup_get` 응답 조각 하나(4MB). 넘으면 `bad_request`예요. 여기서 KB·MB는 1024 단위예요(4MB = 4,194,304바이트, 2MB = 2,097,152바이트). `data`가 base64로 안 풀려도 `bad_request`예요. 하루(한국 날짜)에 받는 백업은 300MB까지예요 **[정함]**(보통 날의 몇 배. 넘으면 `quota_day`, 10장).
+보통 요청 64KB **[정함]** · `today`의 `names` 50명 **[정함]** · `backup_part` 조각 4MB(base64 전) · `backup_done`의 `manifest` 256KB **[정함]** · `status` 16KB **[정함]** · `update_part` 응답 조각 2MB(base64 전) · `backup_get` 응답 조각 하나(4MB, base64 전). 넘으면 `bad_request`예요. 여기서 KB·MB는 1024 단위예요(4MB = 4,194,304바이트, 2MB = 2,097,152바이트). `data`가 base64로 안 풀려도 `bad_request`예요. 하루(한국 날짜)에 받는 백업은 300MB까지예요 **[정함]**(보통 날의 몇 배. 넘으면 `quota_day`, 10장).
 
 ## 4. 같이 쓰는 모양
 
@@ -762,7 +770,7 @@ POST <출퇴근 /exec 주소>      Content-Type: application/json
   - 도메인이 `example.com`일 때의 시험: `https://inv.example.com`·`https://inv2.example.com`은 받고, `http://inv.example.com`·`https://inv.example.com:8443`·`https://inv.example.com/x`·`https://inv.example.com.evil.test`·`https://inv.evil.test`·`https://xinv.example.com`·`https://a.inv.example.com`·`https://user@inv.example.com`은 안 받아요.
 
 ### 4-3. 서버 번호 · DB 판 번호
-둘 다 무작위 16바이트의 소문자 16진수 32자예요 **[정함]**. 서버 번호(`server`)는 설치 때 데이터 폴더의 파일에 만들고 DB·백업에는 안 넣어요(11-1). DB 판 번호(`epoch`)는 DB 설정에 있고 설치·되살리기·업데이트 되돌리기 때 새로 만들어요(5-4, 11-3).
+둘 다 무작위 16바이트의 소문자 16진수 32자예요 **[정함]**. 서버 번호(`server`)는 설치 때 데이터 폴더의 파일에 만들고 DB·백업에는 안 넣어요(11-1). DB 판 번호(`epoch`)는 DB 설정에 있고 설치·되살리기·업데이트 되돌리기 때 새로 만들어요(5-4, 11-3). 판 번호를 새로 만들 때 서버는 `pc` 범위 열쇠를 모두 끊어요 **[정함]**(PC 화면은 다시 로그인해요). `unit_id`·`model_id`·`device_id`는 차례로 매기는 번호라, 되살린 DB에서는 열려 있던 PC 화면의 번호가 다른 폰을 가리킬 수 있어서요. 앱의 열쇠는 그대로예요(앱은 이 번호들을 요청에 쓰지 않아요).
 
 ### 4-4. 묶음 내용 해시 `content_hash` (5-4)
 - `content_hash` = SHA-256(아래 객체를 정해진 JSON 글로 쓴 UTF-8 바이트), 소문자 16진수 64자. 정해진 JSON = RFC 8785(JCS) 방식 **[정함]**: 키는 코드 순, 빈칸 없음, 정수는 그대로, 글은 `JSON.stringify`와 같게(한글은 그대로 두고 `"`·`\`·제어 글자만 이스케이프).
@@ -772,7 +780,7 @@ POST <출퇴근 /exec 주소>      Content-Type: application/json
 
 ### 4-5. 영수증 서명 `sig` (5-4)
 - `sig` = HMAC-SHA256(영수증 열쇠, 글)의 소문자 16진수 64자. 영수증 열쇠 = DB `settings`의 무작위 32바이트(백업과 같이 옮겨 가요, 17장).
-- 글 = `"gp-receipt-v1\n"` 뒤에 객체 `{batch_id, name, gen, role, display, registered_at, place_id, flags, content_hash}`를 4-4와 같은 정해진 JSON(JCS)으로 쓴 UTF-8 바이트를 붙인 것이에요(`flags`는 코드 순으로 놓은 배열) **[정함]**. 칸을 줄바꿈으로 잇지 않는 까닭은, 이름에 줄바꿈이 섞여도 칸의 경계가 흔들리지 않게 하려는 거예요. 서명은 서버만 만들고 서버만 확인해요(앱은 영수증을 그대로 들고만 있어요).
+- 글 = `"gp-receipt-v1\n"` 뒤에 객체 `{batch_id, name, gen, role, display, registered_at, place_id, flags, content_hash}`를 이 문서 4-4와 같은 정해진 JSON(JCS)으로 쓴 UTF-8 바이트를 붙인 것이에요(`flags`는 코드 순으로 놓은 배열) **[정함]**. 칸을 줄바꿈으로 잇지 않는 까닭은, 이름에 줄바꿈이 섞여도 칸의 경계가 흔들리지 않게 하려는 거예요. 서명은 서버만 만들고 서버만 확인해요(앱은 영수증을 그대로 들고만 있어요).
 - 설계의 목록(묶음 번호·사람·세대 값·[등록] 시각·내용 해시)에 `role`·`display`·`place_id`·`flags`를 더했어요(6장 9번). 되살린 DB에 다시 넣을 때 출퇴근에 묻지 않고 위치·표시·표시 이름을 처음 그대로 넣으려면 서명 안에 있어야 해서요.
 - 확인: 다시 온 본문으로 `content_hash`를 새로 계산해 영수증의 값과 같은지 보고, `sig`를 같은 시간으로 비교해요. 하나라도 다르면 새 등록으로 다뤄요(2-5의 3).
 
@@ -828,15 +836,15 @@ POST <출퇴근 /exec 주소>      Content-Type: application/json
 
 ## 6. 설계에 물은 것과 답 (2026-12-04)
 약속 문서를 쓰면서 설계에 물은 14가지와 받은 답이에요. 답은 모두 위 본문에 들어가 있어요.
-1. **실패 모양**: 이 문서대로 가요. HTTP API는 상태 + `{"error":{code, message}}`, 입구는 `{ok:false, code, msg, now}`예요. 설계 9-4의 문장은 설계 쪽에서 고쳐요(0-3, 3-1).
+1. **실패 모양**: 이 문서대로 가요. HTTP API는 상태 + `{"error":{code, message}}`, 입구는 `{ok:false, code, msg, now}`예요. 설계 9-4의 문장도 같이 고쳤어요(0-3, 3-1).
 2. **PC 주소**: `/pc/api`로 굳었어요(0-2).
 3. **한 사람 한 폰**: 둘째 폰을 [승인]하면 예전 폰을 저절로 [해제]해요. 대기 줄의 `replaces`로 승인 전에 알려 주고, 답의 `released_device_id`로 무엇이 해제됐는지 말해요(2-13).
 4. **공용 폰의 사람 없는 열쇠**: 쓴 대로예요. [공용 폰으로] 때 그 폰의 열쇠가 사람 없는 열쇠가 되고, 끝나면 재직 직원 누구나 이름·비밀번호로 다시 열어 사람 없는 기기 열쇠를 받아요. 승인이 없고 그 사람의 '내 폰' 자리도 그대로예요(2-2, 2-13).
-5. **공용 폰 24시간**: 열쇠를 준 때부터 24시간이에요(4-1).
-6. **짝 없는 매장**: 바꿨어요. 409 `place_unmapped`는 고른 위치가 없는 묶음에만 나와요. [매장이 달라요]로 위치를 골랐으면 그 위치로 받고 `place_changed`를 붙여요. 30분 넘게 늦은 묶음은 고른 위치 → `seen_place_id` → 409 순서예요. `me`·`login`의 `work`가 `unmapped:true`와 출퇴근 매장 이름을 같이 줘서 앱이 위치를 고르게 해요. 개통실은 늘 위치를 고르니 상관없어요. 설계 4-5는 설계 쪽에서 고쳐요(1-10, 2-2, 2-5).
+5. **공용 폰 24시간**: 열쇠를 준 때부터 24시간이에요(이 문서 4-1).
+6. **짝 없는 매장**: 바꿨어요. 409 `place_unmapped`는 고른 위치가 없는 묶음에만 나와요(늦게 도착한 묶음이면 `seen_place_id`도 없을 때). [매장이 달라요]로 위치를 골랐으면 그 위치로 받고 `place_changed`를 붙여요. 30분 넘게 늦은 묶음은 고른 위치 → `seen_place_id` → 409 순서예요. `me`·`login`의 `work`가 `unmapped:true`와 출퇴근 매장 이름을 같이 줘서 앱이 위치를 고르게 해요. 개통실은 늘 위치를 고르니 상관없어요. 설계 4-5도 같이 고쳤어요(1-10, 2-2, 2-5).
 7. **거래처의 기본 통신사**: `lists`에 `default_carrier`를 넣어요(입고가·결제가 아니에요, 2-2).
 8. **최소 앱 버전**: 서버가 막아요(`hello`만 빼고 403 `app_too_old`). 앱은 보내기 대기와 영수증을 버리지 않고 업데이트한 뒤 다시 보내요(0-4, 1-10).
-9. **영수증 서명에 넣은 칸**: 역할·표시 이름·위치·표시까지 넣어요(4-5).
+9. **영수증 서명에 넣은 칸**: 역할·표시 이름·위치·표시까지 넣어요(이 문서 4-5).
 10. **확인한 뒤 고치기**: 통신사·입고가·결제에 더해 거래처·받은 방식·송장번호·비고·불량도 고칠 수 있고 모두 기록이 남아요. 위치는 확인 대기일 때만이에요(2-7).
 11. **'같은 번호 다른 모델?'의 기준**: 두 쪽 모델을 다 알고 `model_id`(모델명(용량 포함) + 색상)가 다를 때예요. 관찰 기록에는 이미 있는 폰(`unit_id`·`model_id`), 온 박스(`model_id`와 찾은 열쇠), 묶음 번호, 번호, 누가·어디서를 남겨요(2-4, 2-7).
 12. **관리자의 새 브라우저**: 승인 없이 알림만 보내요(2-8).
@@ -854,8 +862,17 @@ POST <출퇴근 /exec 주소>      Content-Type: application/json
 18. **공용 폰의 묶음 번호를 만드는 때**(4-3, 5-1): 이름·비밀번호를 물을 때 만들어요. 그 번호가 그대로 초안의 번호예요(2-2).
 19. **세대 값과 입사일**(10장): 그대로 둬요. 출퇴근 코드가 입사일을 스스로 고치는 두 때에 그 사람이 한 번 다시 로그인하지만, 한 사람에 많아야 한두 번이고 보내기 대기는 남아요. 같은 이름 재입사를 가르는 쪽이 더 중요해요(3-3).
 20. **시험 묶음의 '숫자에서 빠지고'**(9-2): 1-2에 적은 범위예요. 확인 대기 수와 원가 대기에서 빼고, 막힘 검사는 양쪽 다 안 보고, 목록·번호 찾기에는 `test` 표시로 보이고, 확인된 시험 폰도 6시간 뒤 같이 반려돼요.
-21. **묶음의 결제·거래처를 나중에 바꿀 때**(7장): 바꿨어요. 폰은 묶음의 결제를 복사하지 않고 따라가요(따로 넣은 폰만 자기 값). 그래서 묶음의 결제를 바꾸면 한 번에 다 바뀌어요. 거래처를 `cost_wait` 거래처로 바꾸면 출고가로 저절로 들어간 입고가는 지워져 원가 대기가 되고, 사람이 넣은 값은 그대로예요(2-7, 2-9, 2-10).
-22. **'재고 서버 아님'에서 풀리는 법**(11-4): `hello`가 다시 `ok`가 되면 풀려요. 관리자가 그 PC를 다시 `claim`했다는 뜻이에요(3-2).
+21. **묶음의 결제·거래처를 나중에 바꿀 때**(7장): 바꿨어요. 결제는 거래처의 기본 결제 → 묶음 → 폰으로 내려오고, 사람이 넣은 자리에서 멈춰요. 폰은 묶음의 결제를 복사하지 않고 따라가요(따로 넣은 폰만 자기 값). 그래서 묶음의 결제를 바꾸면 한 번에 다 바뀌어요. 묶음의 결제는 등록할 때 거래처의 기본 결제로 채우고, 거래처를 바꾸면 사람이 넣은 값이 아닐 때만 새 거래처의 기본 결제로 바뀌어요(`payment_own`). 거래처를 `cost_wait` 거래처로 바꾸면 출고가로 저절로 들어간 입고가는 지워져 원가 대기가 되고, 사람이 넣은 값은 그대로예요. 거래처를 고쳐 잡으면 처음부터 그 거래처로 등록한 것과 같아지게 하려는 거예요(2-5, 2-7, 2-9, 2-10).
+22. **'재고 서버 아님'에서 풀리는 법**(11-4): `hello`가 다시 `ok`가 되면 풀려요. 관리자가 그 PC의 설치 화면 ②에서 그 PC를 다시 재고 서버로 정했다(`claim`)는 뜻이에요. [연결 다시 하기](11-1)는 연결 정보를 고치는 길이라 그것만으로는 풀리지 않아요(3-2).
 23. **되살린 뒤 폰에 남은 거래처·위치 번호**(5-4): `supplier_id`·`place_id`를 무작위 정수로 만들어 다시 쓰이지 않게 했어요(0-1). 되살린 DB가 모르는 번호는 틀린 줄에 붙지 않아요. 거래처는 '없음'으로 들어가 개통실이 고르고, 위치는 '고칠 것 있음'으로 돌아가요(2-5).
 
-같이 정한 작은 것 셋: 짝 없는 매장의 늦은 묶음을 폰이 알던 위치로 받을 때 `place_guess`를 붙여요(2-5). 앱 버전 머리글이 없으면 가장 낮은 판으로 봐요(0-4). 영수증 서명의 글은 줄바꿈으로 잇지 않고 정해진 JSON으로 써요(4-5).
+같이 정한 작은 것 셋: 짝 없는 매장의 늦은 묶음을 폰이 알던 위치로 받을 때 `place_guess`를 붙여요(2-5). 앱 버전 머리글이 없으면 `min_app_version`이 무엇이든 `app_too_old`예요(0-4). 영수증 서명의 글은 줄바꿈으로 잇지 않고 정해진 JSON으로 써요(이 문서 4-5).
+
+### 다시 점검해서 더 정한 것 (2026-12-04)
+위의 답을 본문에 넣은 뒤 두 방향에서 한 번 더 점검했고(지적 39건), 맞물리지 않던 곳을 이렇게 정했어요. 모두 본문에 **[정함]**으로 들어가 있어요.
+- PC `PATCH`에서 칸이 없으면 '안 바꿈', `null`이면 '비움'이에요(0-1).
+- 묶음의 결제가 어디서 오는지와 `payment_own`(2-5, 2-7, 2-9. 위 21번).
+- 서명이 맞는 영수증은 번호 규칙·통신사 목록을 다시 보지 않아요. 영수증 다시 보내기는 '고칠 것 있음'을 받으면 끝나고 그 묶음이 보내기 대기로 돌아가요(2-5).
+- '재고 서버 아님'인 서버는 앱 API에서 `hello`만 답해요(읽기도, 열쇠 판정도 안 해요). 다시 켜진 옛 PC가 묵은 답을 주지 않게요(1-10, 3-2).
+- 판 번호를 새로 만들면 PC 화면의 로그인이 모두 끊겨요(이 문서 4-3).
+- 본점은 순서가 맨 앞인 위치이고 목록의 순서가 정해졌어요(2-2). 답을 따로 적지 않은 PC 요청의 답 모양(2-7), `hello`의 `needs_redeploy`(3-2)도 정했어요.
