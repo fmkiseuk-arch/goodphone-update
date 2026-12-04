@@ -27,7 +27,8 @@
 ## Review Focus
 
 1. 위 박스의 색·용량 줄이 이 박스의 것으로 섞이는 길 — 모델 줄보다 0.045 L 넘게 위에 있는 줄은 버려요(`LabelParseTest.upperBoxRowsAreIgnored`, `capacityABitAboveTheModelRow`).
-2. '비슷함'이 같은 모델의 다른 색을 받아 주는 길 — 다른 색과 자모 3 미만이면 받지 않아요(`LabelParseTest.nearColourNeedsClearMargin`).
+2. '비슷함'(자모 하나 차이)이 같은 모델의 다른 색을 받아 주는 길 — 다른 색과 자모 3 미만이면 받지 않아요(`LabelParseTest.nearColourNeedsClearMargin`).
+   이 자모 여유는 자모 하나 차이 길에만 있어요. 뒤에 모르는 글이 붙은 길은 표의 색 이름이 글자 그대로 앞에 있어야 해서, 다른 색을 받으려면 모델 줄의 색 코드까지 잘못 읽혀야 해요(0.0.15 점검에서 정함, 한 표라 두 번 같게 읽혀야 해요).
 3. 뒤에 글이 붙은 색 줄에서 더 긴 다른 색을 짧은 색으로 받아 주는 길(`블루` ↔ `블루블랙`·`블루 쉐도우`) — 더 긴 이름이 표에 있는 색은 뒤에 붙은 글을 받지 않아요(`LabelParseTest.unknownTailIsOneVote`, `longerColourIsOther`).
 4. 엉터리 읽기를 의심으로 세지 않게 바꾸면서 진짜 어긋남까지 놓치는 길 — 모델 코드·용량·다른 색 이름은 그대로 의심이에요(`LabelParseTest.contradictionIsDoubt`, `nearColourIsOneVote`의 지킴 단언).
 5. 줄 칸을 오른쪽으로 넓히면서 옆 글씨가 들어오는 길, 위쪽을 좁히면서 이 박스 모델 줄을 버리는 길(`TextLinkTest.neighbourLinesOutside`, `TextLinkTest.galaxyWindowKeepsOwnRows`).
