@@ -6,6 +6,7 @@
 **지금 단계: 0단계 시험 앱.** 바코드가 얼마나 잘 읽히는지만 확인해요. 우리 서버와 통신하지 않아요.
 0.0.14부터 라벨의 모델·색상·용량 글씨를 구글 ML Kit(한국어 글씨 읽기)으로 **폰 안에서** 읽어요. 그림과 글씨는 폰 밖으로 안 나가요.
 다만 ML Kit이 구글에 사용 기록(성능·사용량)을 보내고, 글씨 읽기 부품은 처음 한 번 구글 플레이 서비스가 인터넷으로 내려받아요.
+0.0.15는 0.0.14 시험에서 "모델 모름"으로 남은 갤럭시 라벨(폴드8의 두 줄 라벨, 한 글자 다르게 읽힌 색 이름)이 읽히게 고친 판이에요(설계 문서 6장 '라벨 글씨 인식 고치기 (0.0.15)').
 사장님 시험 방법은 [`docs/0단계-시험-안내.md`](docs/0단계-시험-안내.md)에 있어요.
 
 ## 폴더
@@ -53,7 +54,8 @@ cd inventory/app/src-tauri/gen/android && ./gradlew :tauri-plugin-boxscan:testDe
   카메라와 바코드 엔진은 폰에서만 돌아서 가짜(`ScanEngine`)를 끼워요.
 - 모델·색상·용량(0.0.13): 같은 라벨 칸(`ModelLinkTest`, 실제 라벨 사진의 읽기 기록으로 `ModelLinkToolTest`), 표 모으기(`ModelKeysTest`),
   이름표 파일(`ModelBookTest`: 깨진 줄은 `models.txt.bad`로·못 읽으면 잠그기·쓰기 실패·넣기와 바꾸기), 찍는 화면·사진에서 읽기의 모델 줄과 결과의 열쇠.
-- 라벨 글씨(0.0.14): 글씨 풀기(`LabelParseTest`), 앱 안 표(`LabelTablesTest`), 표 모으기와 정확도 규칙(`LabelTrackerTest`), 이름 찾는 순서(`LabelNamesTest`),
+- 라벨 글씨(0.0.14): 글씨 풀기(`LabelParseTest`), 앱 안 표(`LabelTablesTest`), 한글 자모로 풀기·앞부분 편집 거리(`HangulTest`, 0.0.15: 한 글자 다르게 읽힌 색 이름 알아보기),
+  표 모으기와 정확도 규칙(`LabelTrackerTest`), 이름 찾는 순서(`LabelNamesTest`),
   라벨 칸 자르기·줄 고르기(`TextLinkTest`), 한 번에 하나씩 읽기(`TextQueueTest`), 찍는 화면(`LiveTextTest`), 사진 한 장(`PhotoTextTest`),
   사진에서 읽기(`PhotoImportTextTest`), 배운 이름표(`ModelBookTest`). ML Kit은 폰에서만 돌아서 가짜 글씨 엔진을 끼워요. 실제 글씨 읽기와 부품 내려받기는 폰 시험으로 확인해요.
 - 저장하는 라벨 사진(자르기·돌리기·테두리·아래 띠)은 **실제 안드로이드 그래픽 엔진**으로 픽셀까지 시험해요(`EvidenceMakerTest`).
