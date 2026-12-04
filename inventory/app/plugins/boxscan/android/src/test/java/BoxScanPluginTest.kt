@@ -744,8 +744,13 @@ class BoxScanPluginTest {
         assertEquals("적어 둔 것이 없었으면 그런 표시도 없어요", 0, cancelledScan().optInt("unreadable", 0))
         // 앱이 켜질 때 묻는 길도 같아요: 깨진 결과는 옆으로 치우고, 있었다는 것은 알려요. 더 오래된 멀쩡한 것은 그대로 줘요.
         ScanJson.resultIntent(activity, liveJson("1234567"))
-        scans.listFiles()!!.single { it.name.startsWith("result-live-") && it.name.endsWith(".json") }.setLastModified(System.currentTimeMillis() - 60_000)
-        File(scans, "result-live-${System.currentTimeMillis()}.json").writeText("깨진 파일")
+        val good = scans.listFiles()!!.single { it.name.startsWith("result-live-") && it.name.endsWith(".json") }
+        good.setLastModified(System.currentTimeMillis() - 60_000)
+        // 깨진 파일은 멀쩡한 결과와 다른 이름이어야 해요. 예전에는 지금 시각으로 이름을 지어서, 결과와 같은 1/1000초에 만들면
+        // 이름이 같아 멀쩡한 결과를 덮어썼어요(그래서 이 시험이 가끔 틀렸어요).
+        val broken = File(scans, "result-live-1-9.json")
+        assertFalse("멀쩡한 결과를 덮어쓰지 않아요", broken.exists())
+        broken.writeText("깨진 파일")
         val first = pending()
         assertEquals(1, first.getInt("unreadable"))
         assertEquals(1, first.getJSONObject("live").getJSONArray("phones").length())

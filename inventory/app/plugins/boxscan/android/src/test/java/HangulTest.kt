@@ -25,6 +25,8 @@ class HangulTest {
         assertEquals(1, Hangul.prefixDistance(j("코발트바이올렛"), j("코발트바이울렛제조연월")))
         assertEquals(2, Hangul.prefixDistance(j("코발트바이올렛"), j("코발트바이울랫")))
         assertEquals(1, Hangul.prefixDistance(j("티타늄블루"), j("티타늄블럭")))
+        assertEquals(1, Hangul.prefixDistance(j("코발트바이올렛"), j("코발트바이오렛")))   // 자모 하나 빠짐(받침 ㄹ)
+        assertEquals(1, Hangul.prefixDistance(j("코발트바이올렛"), j("코발트바잉올렛")))   // 자모 하나 더함(받침 ㅇ)
         assertEquals(6, Hangul.prefixDistance(j("블랙"), ""))      // 블랙 = 자모 6개
         assertEquals(0, Hangul.prefixDistance("", j("블랙")))
     }
