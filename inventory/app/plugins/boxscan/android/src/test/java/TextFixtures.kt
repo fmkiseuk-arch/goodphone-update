@@ -43,6 +43,20 @@ class FakeTextReader(@Volatile override var state: TextState = TextState.READY, 
             at(TextWindows.GALAXY, -0.20f, -0.18f, "제조연월 : 202606 (128GB)"),
         )
 
+        /** 갤럭시 Z 폴드8 그라파이트 256GB 자급제 라벨(두 줄): 용량이 모델 줄 오른쪽 끝(옆 QR이 글자로 붙음), 색 줄에 제조연월이 붙어 읽혀요(0.0.15). */
+        val FOLD8_GRAPHITE = listOf(
+            at(TextWindows.GALAXY, -0.355f, -0.247f, "SM-F971NZKPKOD"),
+            at(TextWindows.GALAXY, 0.34f, -0.239f, "(256GB) D"),
+            at(TextWindows.GALAXY, -0.08f, -0.165f, "자가유통용 / 그라파이트 제조연월 : 202609"),
+        )
+
+        /** 갤럭시 S26 코발트 바이올렛 256GB 라벨(세 줄): 색이 한 글자 다르게 읽힌 모양(0.0.15). */
+        val S26_VIOLET_NEAR = listOf(
+            at(TextWindows.GALAXY, -0.34f, -0.215f, "SM-S942NZVEKOD"),
+            at(TextWindows.GALAXY, -0.30f, -0.146f, "자가유통용 / 코발트 바이울렛"),
+            at(TextWindows.GALAXY, -0.30f, -0.085f, "제프연 202611 (256GB)"),
+        )
+
         /** 아이폰 라벨 한 줄(부품 번호 + 모델·색·용량). */
         val IPHONE_17_PRO = listOf(
             at(TextWindows.IPHONE, 0.28f, -0.46f, "MJRP4KH/A iPhone 17 Pro, Silver, 256GB Model A3256"),

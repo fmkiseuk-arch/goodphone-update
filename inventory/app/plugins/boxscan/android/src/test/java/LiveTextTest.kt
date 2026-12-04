@@ -209,6 +209,37 @@ class LiveTextTest {
         assertEquals(ModelName("갤럭시 A17", "그레이", "128GB"), learned.nameOfKey("SMA175AA"))
     }
 
+    /**
+     * 모델 코드가 없는 번호 바코드의 갤럭시 라벨 [lines]: 한 번 읽혀서는 이름이 없고, 1초 뒤 한 번 더 같게 읽히면 아래 칸에 [name]이 나와요
+     * (한 표짜리 읽기는 두 번 같게 읽혀야 정해져요).
+     */
+    private fun settlesAfterTwoReads(lines: List<PixelLine>, name: String) {
+        reader = FakeTextReader(TextState.READY, lines)
+        val activity = launch()
+        val bar = galaxyNumber(FakeLabel.S947)
+        engine.next = listOf(bar)
+        activity.analyze(WhiteFrame())
+        waitUntil("첫 읽기") { reader.reads.get() == 1 }
+        waitUntil("첫 읽기를 표에 넣음") { textIdle(activity) }
+        idle()
+        assertFalse("${texts(root(activity))}", texts(root(activity)).contains("$name · 라벨 글씨"))
+        assertEquals(1, reader.reads.get())
+        readUntil(activity, bar, 2) // 시계를 1.1초 넘겨요(같은 번호는 1초 안에 다시 읽지 않아요)
+        waitUntil("두 번 읽힌 뒤의 라벨 이름") { texts(root(activity)).contains("$name · 라벨 글씨") }
+        assertEquals(2, reader.reads.get())
+    }
+
+    @Test fun liveFold8SettlesAfterTwoReads() {
+        // 폴드8 두 줄 라벨(0.0.15): 용량이 모델 줄 오른쪽 끝(u +0.34)에 있고 색 줄에 제조연월이 붙어 읽혀요.
+        // 폴드8 울트라와 글씨가 같은 색이라(숫자 하나 차이 모델) 두 번 같게 읽혀야 정해져요(0.0.14: 안 나와요)
+        settlesAfterTwoReads(FakeTextReader.FOLD8_GRAPHITE, "갤럭시 Z 폴드8 그라파이트 256GB")
+    }
+
+    @Test fun liveVioletNearSettlesAfterTwoReads() {
+        // S26 코발트 바이올렛이 한 글자 다르게(`코발트 바이울렛`) 읽혀도 두 번 같게 읽히면 표의 이름으로 정해져요(0.0.15. 0.0.14: 안 나와요)
+        settlesAfterTwoReads(FakeTextReader.S26_VIOLET_NEAR, "갤럭시 S26 코발트 바이올렛 256GB")
+    }
+
     @Test fun liveWithoutEngine() {
         for (state in listOf(TextState.UNAVAILABLE, TextState.PREPARING)) {
             reader = FakeTextReader(state, FakeTextReader.A17_GREY)

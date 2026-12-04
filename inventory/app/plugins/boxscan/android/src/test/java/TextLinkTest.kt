@@ -71,7 +71,7 @@ class TextLinkTest {
         val axis = Axis(150f, 220f, 250f, 220f)
         val up = upright(420, 320, axis, mark)
         val crop = labelCrop(LumaSource.of(up), axis, TextWindows.GALAXY, px)
-        assertEquals(140, crop.w)
+        assertEquals(155, crop.w) // 자르는 칸 u −0.95 ~ +0.60(0.0.15) × 100px
         assertEquals(66, crop.h)
         val (cx, cy) = darkCentre(crop)
         assertEquals(markCentre.first, cx, 1.5f)
@@ -146,14 +146,47 @@ class TextLinkTest {
     fun neighbourLinesOutside() {
         fun at(u: Float, v: Float, text: String) =
             PixelLine(text, (u - TextWindows.GALAXY.crop.u0) * px, (v - TextWindows.GALAXY.crop.v0) * px)
+        // 0.0.15: 줄 칸의 오른쪽 끝이 +0.55 L(그 밖의 옆 글씨는 버려요), 위쪽 끝이 −0.52 L(위 박스의 색·용량·번호 글씨 줄은 v −0.39 ~ −0.64에 있어요)
         val got = linesIn(
             TextWindows.GALAXY,
-            listOf(at(-0.27f, -0.28f, "SM-A175NZAAKOC"), at(-0.27f, -0.63f, "SM-A175NZKAKOC"), at(0.40f, -0.20f, "옆 글씨")),
+            listOf(
+                at(-0.27f, -0.28f, "SM-A175NZAAKOC"),
+                at(-0.27f, -0.63f, "SM-A175NZKAKOC"),
+                at(0.58f, -0.20f, "옆 글씨"),
+                at(-0.27f, -0.56f, "위 박스 줄"),
+            ),
             px,
         )
         assertEquals(listOf("SM-A175NZAAKOC"), got.map { it.text })
         assertEquals(-0.27f, got[0].u, 0.01f)
         assertEquals(-0.28f, got[0].v, 0.01f)
+    }
+
+    @Test
+    fun galaxyWindowKeepsOwnRows() {
+        // 폴드8 두 줄 라벨: 모델 줄 오른쪽 끝의 용량(u +0.34, 옆 QR이 글자로 붙음)까지 세 줄 모두 줄 칸 안이에요(0.0.14: 용량 줄이 빠져요)
+        assertEquals(
+            listOf("SM-F971NZKPKOD", "(256GB) D", "자가유통용 / 그라파이트 제조연월 : 202609"),
+            linesIn(TextWindows.GALAXY, FakeTextReader.FOLD8_GRAPHITE).map { it.text },
+        )
+        // S26 세 줄 라벨도 세 줄 모두
+        assertEquals(
+            listOf("SM-S942NZVEKOD", "자가유통용 / 코발트 바이울렛", "제프연 202611 (256GB)"),
+            linesIn(TextWindows.GALAXY, FakeTextReader.S26_VIOLET_NEAR).map { it.text },
+        )
+        // 위쪽을 좁혀도 가장 위에 있을 수 있는 이 박스 모델 줄(통신사 라벨, v −0.45)은 남아요
+        val top = listOf(FakeTextReader.at(TextWindows.GALAXY, -0.34f, -0.45f, "SM-S942NZVEKOD"))
+        assertEquals(listOf("SM-S942NZVEKOD"), linesIn(TextWindows.GALAXY, top).map { it.text })
+    }
+
+    @Test
+    fun galaxyCropSize() {
+        // 글씨 엔진에 넘기는 그림(1 L = 640px): 오른쪽 끝을 +0.60 L로 넓혀서 가로 992px, 세로는 그대로 422px(0.0.14: 896 × 422)
+        val axis = Axis(150f, 220f, 250f, 220f)
+        val white = Luma(420, 320, ByteArray(420 * 320) { 240.toByte() })
+        val crop = labelCrop(LumaSource.of(white), axis, TextWindows.GALAXY)
+        assertEquals(992, crop.w)
+        assertEquals(422, crop.h)
     }
 
     @Test

@@ -171,6 +171,23 @@ class PhotoTextTest {
         assertEquals(1, labels.doubts("4445556"))
     }
 
+    @Test fun photoLookalikeNeedsTwoPhotos() {
+        // 폴드8 그라파이트는 폴드8 울트라와 글씨가 같아요(숫자 하나 차이 모델): 번호 바코드에 모델 코드가 없는 박스는 사진 한 장으로는 안 정해지고,
+        // 같은 박스 사진이 두 장 있어야(두 번 같게 읽혀야) 정해져요(0.0.15. 0.0.14: 의심만 쌓여 안 정해져요)
+        val bar = labelBar(FakeLabel.S947, "CODE_128", 600f, 1000f, len = 400f) // 번호 4445556, 모델 코드가 없는 번호 바코드
+        val file = photo("fold.jpg", 1200, 1600, bar, 0)
+        val result = PhotoResult(1200, 1600, listOf(bar), 10, listOf(1, 0))
+        val reader = FakeTextReader(lines = FakeTextReader.FOLD8_GRAPHITE)
+        val labels = LabelTracker()
+        assertEquals(1, PhotoText.read(file, result, reader, labels))
+        assertNull(labels.settled("4445556"))
+        assertEquals(0, labels.doubts("4445556"))
+        assertEquals(1, labels.attempts("4445556"))
+        // 같은 박스의 사진 한 장 더
+        assertEquals(1, PhotoText.read(file, result, reader, labels))
+        assertEquals(ModelName("갤럭시 Z 폴드8", "그라파이트", "256GB"), labels.settled("4445556")?.name)
+    }
+
     @Test fun photoReadCapIsRemainingBudget() {
         // 사진 한 장의 글씨 읽기 시간(budgetMs) 안에서만 기다려요: 한 번 읽기의 한도는 남은 시간(20초보다 짧으면)
         val bar = number(600f, 1000f, 400f)
