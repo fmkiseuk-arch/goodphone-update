@@ -1,0 +1,35 @@
+# 재고 서버 시험
+# inventory/server 나 inventory/core 가 바뀌면 리눅스와 윈도우에서 빌드하고 시험을 돌려요.
+# 릴리스는 만들지 않아요(굳폰 통합문의 업데이트와 섞이지 않게).
+name: 재고 서버 시험
+on:
+  push:
+    branches-ignore: [upload]
+    paths:
+      - 'inventory/server/**'
+      - 'inventory/core/**'
+      - '.github/workflows/inventory-server.yml'
+permissions:
+  contents: read
+concurrency:
+  group: inventory-server-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  test:
+    name: 시험 (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v6
+      - name: 러스트 판
+        run: |
+          rustc --version
+          cargo --version
+      # 서버 코드가 아직 없으면 건너뛰어요.
+      - name: 빌드와 시험
+        if: hashFiles('inventory/server/Cargo.toml') != ''
+        working-directory: inventory/server
+        run: cargo test --locked
