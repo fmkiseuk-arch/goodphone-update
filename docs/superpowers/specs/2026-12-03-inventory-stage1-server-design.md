@@ -452,7 +452,12 @@
 
 - **고름: 클라우드플레어 터널. 사장님이 이미 쓰시는 계정에 터널 하나를 더해요** **[사장님 2026-12-04]**. 그 계정에 우리 도메인이 있으면(폰파고 사이트 주소) 그 아래 주소 하나(`inv.그도메인`)를 더해요. 도메인을 새로 사지 않아서 **더 드는 돈이 없고**, 폰파고 사이트는 그대로예요(주소 하나가 늘 뿐이에요).
   - 그 계정에 우리 도메인이 없으면(폰파고 주소가 `pages.dev`·`workers.dev`로 끝나면) 터널에 붙일 주소가 없어요. 그때는 같은 계정에서 도메인을 하나 사요(.com 1년 약 1.6만원·해외 결제 카드, 없으면 가비아 .kr. 위 표).
-  - **도메인을 폰파고와 같이 쓸 때 확인할 것**: 그 도메인의 보안 설정은 재고 주소에도 같이 걸려요. ① 'Bot Fight Mode'(봇 막기)가 켜져 있으면 앱과 출퇴근(구글)의 요청이 막힐 수 있어요. 무료 요금제에서는 주소 하나만 빼 줄 수 없어서, 그것을 켜 두셔야 하면 재고용 도메인을 따로 사요. ② 브라우저 무결성 검사는 재고 주소에만 꺼요(아래 5). 설치 안내서를 쓸 때 지금 화면으로 다시 확인해요. **[만드는 사람]**
+  - **도메인을 폰파고와 같이 쓸 때 확인할 것**(클라우드플레어 문서로 다시 확인했어요, 2026-12-04. 부록 A): 그 도메인의 설정은 재고 주소에도 같이 걸려요.
+    - ① **Bot Fight Mode(봇 막기)**: 켜져 있으면 앱과 출퇴근(구글)의 요청이 막힐 수 있어요(문서에 "API나 모바일 앱 요청을 막을 수 있다"고 적혀 있어요). 어떤 규칙으로도 주소 하나만 빼 줄 수 없고 도메인 전체에 걸려요. 그래서 꺼 두거나, 켜 두셔야 하면 재고용 도메인을 따로 사요.
+    - ② **재고 주소에만 끄는 것**(구성 규칙 하나, 아래 5): 브라우저 무결성 검사, 그리고 우리 화면을 고쳐 쓰거나 스크립트를 끼워 넣는 기능들(Rocket Loader, 이메일 주소 가리기, 자동 HTTPS 고쳐 쓰기, 웹 분석 스크립트, Zaraz, 글꼴 최적화). PC 화면은 엄격한 CSP(9-4)라서 끼어든 스크립트가 막히거나 화면이 깨질 수 있어요. 무료 요금제에서 구성 규칙은 10개까지 만들 수 있어요.
+    - ③ **저장(캐시) 안 하기**: 클라우드플레어는 그림 같은 파일을 스스로 저장해 두었다가 다음 사람에게 줘요. 라벨 사진이나 응답이 로그인 없는 사람에게 가면 안 되니까, 서버가 모든 응답에 '저장하지 마'(`Cache-Control: no-store`)를 붙이고(11-6), 재고 주소에 '캐시 건너뛰기' 규칙도 걸어요(이중으로).
+    - ④ 그 도메인에 이미 만들어 둔 방화벽(WAF) 규칙, 요청 수 제한, '공격 받는 중(Under Attack)' 모드도 재고 주소에 같이 걸려요. 처음 시험할 때 [Security → Events]에 재고 주소가 막힌 기록이 있는지 봐요.
+    - 설치 안내서를 쓸 때 사장님 화면으로 다시 확인해요. **[만드는 사람]**
   - 브라우저는 폰파고 사이트와 재고 주소를 '같은 사이트'로 봐요(같은 도메인 아래라서). 그래서 PC 화면 쿠키는 `__Host-`로 재고 주소에만 묶고, 바꾸는 요청은 Origin이 **정확히 재고 주소**일 때만 받아요(9-4. SameSite만 믿지 않아요).
 - 이 방법을 고른 까닭: 공유기를 안 건드리고, 장사에 써도 되고, 한도가 없고, 윈도우 서비스로 정전·재부팅 뒤 저절로 다시 붙어요. 주소가 사장님 것이라 나중에 PC를 바꾸거나 길을 바꿔도(다른 회사로 옮겨도) 앱은 그대로예요. 주소를 앱에 넣어 만들기 때문에 이 점이 커요.
   - 대신 한 번 부를 때 0.3~0.9초 걸려요(미국을 돌아서). 찍기는 폰 안에서 하니 상관없고, [등록]·검사는 1~2초, 사진은 뒤에서 올라가요. PC 화면은 **작은 미리 보기**(서버가 만들어요, 한 장 수십 KB)를 먼저 보여 주고 누르면 큰 사진을 받아요.
@@ -463,14 +468,17 @@
   2. 도메인: 그 계정에 우리 도메인이 있으면 건너뛰어요. 없을 때만 사요: 짧은 .com 1년, 자동 갱신 켜기, 해외 결제 카드. **도메인 확인 메일(ICANN)을 꼭 눌러요**(안 누르면 도메인이 멈춰요).
      해외 결제 카드가 없으면 가비아에서 .kr을 사서 클라우드플레어에 더하고, 가비아에서 네임서버를 클라우드플레어가 준 두 개로 바꿔요(가비아의 '도메인 연결'·주차 부가 서비스가 켜져 있으면 먼저 꺼요).
   3. **Networking → Tunnels → 터널 만들기**(이름 `goodphone`) → 윈도우 64비트 설치 파일(MSI)을 받아 설치 → 화면에 나온 명령 한 줄(`cloudflared.exe service install <토큰>`)을 복사해서 **[시작] 오른쪽 클릭 → 터미널(관리자)**에 붙여넣기. 토큰은 비밀번호처럼 다뤄요(남에게 보내지 않아요).
-  4. 공개 주소: `inv` + 도메인 → 서비스 `HTTP`, `localhost:47180`. 터널이 'Healthy'로 보이면 돼요.
-  5. **브라우저 무결성 검사(Browser Integrity Check)를 재고 주소에만 끄기**: 규칙 → 구성 규칙(Configuration Rules)에서 호스트 이름이 `inv.도메인`일 때만 꺼요(앱 요청이 막히지 않게. 폰파고 사이트 설정은 그대로 둬요. 앱은 알아볼 수 있는 User-Agent도 보내요). Bot Fight Mode가 꺼져 있는지도 여기서 봐요(위).
+  4. 공개 주소: 만든 터널을 열고 **Routes → Add route → Published application**(예전 이름은 'Public hostname')에서 `inv` + 도메인 → 서비스 `HTTP`, `localhost:47180`. 터널이 'Healthy'로 보이면 돼요.
+  5. **재고 주소에만 거는 규칙 두 개**(폰파고 사이트 설정은 그대로 둬요):
+     - 규칙(Rules) → 구성 규칙(Configuration Rules), 호스트 이름이 `inv.도메인`일 때: 브라우저 무결성 검사(Browser Integrity Check)·Rocket Loader·Email Obfuscation·Automatic HTTPS Rewrites·Fonts를 끄고, 'Disable RUM'·'Disable Zaraz'를 켜요(앱 요청이 막히지 않고, 우리 화면에 아무것도 끼어들지 않게. 앱은 알아볼 수 있는 User-Agent도 보내요).
+     - 규칙 → 캐시 규칙(Cache Rules), 호스트 이름이 `inv.도메인`일 때: '캐시 건너뛰기(Bypass cache)'.
+     - [Security → Settings]에서 Bot Fight Mode가 꺼져 있는지도 여기서 봐요(위 ①).
   6. 우리 설치 화면 ⑤에서 [밖에서 닿는지 확인].
-  - 카드: 터널 자체는 무료이고, 새 메뉴(Networking → Tunnels)에서 만들면 카드를 묻지 않을 것으로 보여요(문서로 짐작했고 직접 가입해 보지는 않았어요). 도메인을 살 때는 결제 수단이 필요해요.
+  - 카드: 터널 자체는 무료예요. 새 메뉴(Networking → Tunnels)에서 만들 때 결제 수단을 묻는지는 문서에 없어서 몰라요(예전 Zero Trust 메뉴는 무료 요금제여도 결제 수단을 넣어야 했어요). 물을 수 있으니 카드를 준비해 두세요. 도메인을 살 때는 결제 수단이 필요해요.
 - 주소는 **앱에 넣어 만들어요**(직원이 따로 입력할 일 없음). 그래서 도메인이 정해진 뒤 앱 0.1.0을 만들어요.
   - 앱 [설정]의 주소 바꾸기(PC 화면의 QR 또는 입력)는 **우리 도메인 안에서, `inv`로 시작하는 주소로만** 돼요(예: `inv2.우리도메인`. 도메인을 폰파고와 같이 써서 더 좁혔어요). 다른 주소로는 못 바꿔요. 누가 직원 폰의 주소를 자기 사이트로 바꿔서 열쇠·비밀번호를 빼 가거나, 가짜 서버가 '받았다'고 해서 보내기 대기가 지워지는 일을 막아요. 도메인을 바꿔야 하면 새 앱으로 해요. **[제안]**
 - 연결 프로그램이 받아 주는 HTTPS 인증서는 앱에 넣은 인증서 목록(webpki-roots)으로 확인해요. 앱을 낼 때마다 클라우드플레어 인증서의 발급처가 그 목록에 있는지 확인해요.
-- 클라우드플레어는 서버가 125초 안에 답하지 않으면 끊어요. 서버는 오래 걸리는 일(백업·업데이트)을 요청 안에서 하지 않고 뒤에서 해요.
+- 클라우드플레어는 서버가 125초 안에 답하지 않으면 끊어요. 서버는 오래 걸리는 일(백업·업데이트)을 요청 안에서 하지 않고 뒤에서 해요. 한 번에 올릴 수 있는 크기는 무료 요금제에서 100MB라서 사진(8MB까지)은 넉넉해요.
 
 ### 11-3. 업데이트 (PC가 스스로)
 - **만들기**: 서버의 윈도우 판은 GitHub Actions의 무료 윈도우 머신(`windows-latest`, MSVC, C 런타임을 exe 안에 넣기)에서 빌드·테스트하고, 같은 머신에서 실제로 서비스 등록 → 시작 → `hello` → 판 바꾸기·되돌리기 → 멈춤 → 지우기까지 해 봐요(13장). 공개 저장소라 무료예요.
@@ -531,6 +539,7 @@
 - 비밀번호는 서버를 지나가기만 하고 출퇴근 앱이 확인해요. 열쇠는 해시로만 저장. 공유 키는 DB 설정에(DB 백업은 사장님 드라이브에만, 데이터 폴더는 관리자·서비스만).
 - 서버는 가상 계정으로 돌아서 자기 폴더 밖은 못 바꿔요. 가상 계정이 윈도우 시험(13장)에서 안 되면 윈도우 기본값(LocalSystem)으로 해요. **[제안]**
 - PC 화면: 엄격한 CSP와 `textContent`(9-4), 다른 사이트에 끼워 넣기 금지, 바뀌는 요청은 Origin 확인.
+- **저장(캐시) 금지**: 47180의 모든 응답(API·사진·PC 화면 파일)에 `Cache-Control: no-store`를 붙여요. 클라우드플레어나 중간 장비가 사진·응답을 저장해 두었다가 로그인 없는 사람에게 주는 일을 막아요(11-2 ③). 검색에 잡히지 않게 `X-Robots-Tag: noindex, nofollow`도 붙여요. **[제안]**
 - 업데이트 파일은 서명과 더 높은 판만(11-3). 앱 주소 바꾸기는 우리 도메인 안에서만(11-2).
 
 ## 12. 앱 0.1.0에서 바뀌는 것
@@ -580,6 +589,7 @@
   - 백업: 전체 → 압축 → 조각 → 되살리기 왕복(같은 DB). **전체 + 바뀐 줄로 되살린 DB = 지금 DB**(무작위로 넣고 바꾸고 지우기를 여러 번 한 뒤). 정리는 날짜로만.
   - 업데이트: 서명 틀림·옛 판·SHA-256 틀림·크기 넘음·중간에 끊김이면 지금 판 그대로. 자기가 아는 것보다 높은 표 버전의 DB면 켜지지 않음.
   - 47181: 다른 Host, 클라우드플레어·전달 머리글, 다른 Origin이면 거절. [연결 다시 하기]의 한 번 열쇠는 한 번·10분만, 열쇠 없으면 출퇴근 확인 그대로
+  - 저장(캐시) 금지: 47180의 모든 응답(성공·실패·사진·PC 화면 파일·없는 주소)에 `Cache-Control: no-store`와 `X-Robots-Tag`가 붙어요(11-6)
   - PC 화면(브라우저 시험, 여기의 Playwright): 거래처 이름·비고·사유·폰 모델에 HTML과 스크립트를 넣어도 글자로만 보이고 CSP 위반이 없어요.
 - **출퇴근(node --test)**: `f9-inventory-door.test.js`
   - 키: 틀린 키는 시트를 안 읽음. **맞는 키는 틀림이 아무리 많아도 막히지 않음.** 같은 요청 번호는 두 번 세지 않음.
@@ -711,6 +721,9 @@
 - 대시보드 Networking → Tunnels(2026-02-20): https://developers.cloudflare.com/changelog/post/2026-02-20-tunnel-core-dashboard/ · Zero Trust는 결제 수단 필요: https://developers.cloudflare.com/cloudflare-one/setup/
 - `cloudflared`는 윈도우에서 스스로 업데이트 안 함·지원 기간: https://developers.cloudflare.com/tunnel/downloads/ , https://developers.cloudflare.com/tunnel/downloads/update-cloudflared/
 - 브라우저 무결성 검사: https://developers.cloudflare.com/waf/tools/browser-integrity-check/ · Workers VPC: https://developers.cloudflare.com/workers-vpc/get-started/
+- (2026-12-04 다시 확인) Bot Fight Mode는 규칙으로 건너뛸 수 없음: https://developers.cloudflare.com/bots/get-started/bot-fight-mode/ · 구성 규칙(무료 10개)과 끌 수 있는 설정: https://developers.cloudflare.com/rules/configuration-rules/ , https://developers.cloudflare.com/rules/configuration-rules/settings/
+- (2026-12-04) 기본으로 저장하는 파일 종류와 저장하지 않는 조건: https://developers.cloudflare.com/cache/concepts/default-cache-behavior/ , https://developers.cloudflare.com/cache/concepts/cache-control/ · 캐시 규칙: https://developers.cloudflare.com/cache/how-to/cache-rules/
+- (2026-12-04) 연결 제한(답 기다림 125초, 올리기 100MB): https://developers.cloudflare.com/fundamentals/reference/connection-limits/ · 터널에 주소 붙이기(Published application): https://developers.cloudflare.com/cloudflare-one/networks/connectors/cloudflare-tunnel/get-started/create-remote-tunnel/ · 웹 분석 스크립트 자동 넣기: https://developers.cloudflare.com/web-analytics/get-started/
 - 도메인값: https://developers.cloudflare.com/registrar/faq/ , https://domainnamewire.com/2026/04/23/breaking-verisign-raising-wholesale-com-prices/ , https://domain.gabia.com/
 - 한국에서 클라우드플레어 무료 요금제가 미국(LA)을 도는 것(비공식 측정): https://horizonapps.kr/blog/cloudflare-korea-slow-lax-edge , https://github.com/studieo-javry/error-archive/issues/114
 - ngrok 무료 한도·약관: https://ngrok.com/docs/pricing-limits/free-plan-limits , https://ngrok.com/tos
@@ -806,3 +819,5 @@
 - 그 밖에: 막힘에 고객분출, 시험 목록 고침, 큰 설계 7장 '서버 운영'의 백업 문장(16장), 키 자리(17장).
 
 **사장님 답 반영(2026-12-04)**: 설계 승인. 통신사는 폰마다, 매장이 입고할 때(5-1, 5-3, 6-2, 6-3, 9-3, 9-4). 밖과 잇기는 쓰시던 클라우드플레어 계정에 주소 하나 더하기(0장, 11-2, 15장).
+
+**클라우드플레어 문서 다시 확인(2026-12-04)**: 도메인을 폰파고와 같이 쓸 때 볼 것을 넷으로 늘림(Bot Fight Mode는 주소 하나만 뺄 수 없음, 재고 주소에만 끄는 기능들, 저장(캐시) 안 하기, 이미 있는 방화벽 규칙)과 설정 순서 4·5(11-2). 서버는 모든 응답에 `Cache-Control: no-store`(11-6, 13장). 출처는 부록 A.
