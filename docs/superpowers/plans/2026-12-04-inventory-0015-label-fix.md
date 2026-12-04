@@ -20,6 +20,7 @@
   한 반만: 끝에 `--tests 'kr.goodphone.boxscan.LabelParseTest'`. 빌드나 시험이 도는 동안에는 소스를 고치거나 커밋하지 않아요.
 - 숫자(스펙 0.0.15): 갤럭시 자르는 칸 u −0.95 ~ +0.60, v −0.66 ~ 0.00 · 줄 칸 u −0.80 ~ +0.55, v −0.52 ~ −0.04. 모델 줄보다 0.045 L 위부터 아래만 봐요.
   비슷함(자모): 표의 색 이름 자모 10개 이상, 읽은 글 앞부분과 자모 1 이하 차이, 그 모델의 다른 색과는 3 이상. 표 모으기 규칙(2표, 3배)·30번·10번·1초는 그대로예요.
+  용량: 괄호가 다 있는 것은 0.0.14 그대로. 앞 괄호만 빠진 것(`256GB)`)은 숫자 앞이 숫자·영문이 아니고, 단위가 `GB`·`TB`로 또렷하고, 닫는 괄호가 있고, 있는 용량일 때만 받아요.
 - 주석과 화면 글은 쉬운 한국어(해요체). 커밋 메시지도 한국어.
 - 커밋은 이 계획이 적은 파일만 `git add` 해요(`git add -A`·`git add .` 금지: 다른 작업의 파일이 저장소에 같이 있어요). push 하지 않아요. 깃허브 릴리스·태그를 만들지 않아요.
 
@@ -30,6 +31,7 @@
 3. 뒤에 글이 붙은 색 줄에서 더 긴 다른 색을 짧은 색으로 받아 주는 길(`블루` ↔ `블루블랙`·`블루 쉐도우`) — 더 긴 이름이 표에 있는 색은 뒤에 붙은 글을 받지 않아요(`LabelParseTest.unknownTailIsOneVote`, `longerColourIsOther`).
 4. 엉터리 읽기를 의심으로 세지 않게 바꾸면서 진짜 어긋남까지 놓치는 길 — 모델 코드·용량·다른 색 이름은 그대로 의심이에요(`LabelParseTest.contradictionIsDoubt`, `nearColourIsOneVote`의 지킴 단언).
 5. 줄 칸을 오른쪽으로 넓히면서 옆 글씨가 들어오는 길, 위쪽을 좁히면서 이 박스 모델 줄을 버리는 길(`TextLinkTest.neighbourLinesOutside`, `TextLinkTest.galaxyWindowKeepsOwnRows`).
+6. 앞 괄호가 빠진 용량을 받으면서 엉터리 글을 용량으로 받는 길(틀린 용량은 의심이 돼서 이름이 늦게 정해져요) — 숫자 앞에 숫자·영문이 붙었거나 단위·숫자가 흐리거나 닫는 괄호가 없으면 받지 않아요(`LabelParseTest.capacityWithoutOpeningBracket`).
 
 ---
 
@@ -89,7 +91,7 @@ class HangulTest {
 - Produces: `LabelTables.galaxyColours: Set<String>` — 갤럭시 표의 모든 색 이름(빈칸 뺀 것). `internal val`.
   `LabelParse.parse(brand, lines, code)`의 모양은 그대로. 바뀌는 것은 갤럭시 결과뿐이에요.
 
-**정한 것(스펙 0.0.15 '고친 것' 2 ~ 5):**
+**정한 것(스펙 0.0.15 '고친 것' 2 ~ 6):**
 
 ```kotlin
 private const val ROW_ABOVE = 0.045f      // 모델 줄보다 이만큼 위까지는 같은 줄이에요(오른쪽 끝의 용량이 비스듬할 때)
@@ -101,10 +103,15 @@ private enum class Colour { SAME, NEAR, SHORT, OTHER, UNKNOWN }   // 같음 / �
 /** '제조연월' 낱말(틀리게 읽힌 것도): `제`로 시작하는 2 ~ 4자, `제조`로 시작하거나 `연`·`년`·`월`이 들어 있어요. */
 private fun dateWord(w: String) = w.length in 2..4 && w[0] == '제' && (w.startsWith("제조") || w.any { it == '연' || it == '년' || it == '월' })
 private val DATE_TAIL = Regex("제조[연년]월?$")   // 색 낱말에 붙어 읽힌 것
+
+/** 앞 괄호가 안 읽힌 용량(`256GB)`, 옆 QR이 붙은 `256GB)마`): 숫자 앞이 숫자·영문이 아니고 단위가 또렷할 때만(대문자로 바꾼 글에서 찾아요). */
+private val CAPACITY_OPEN_LOST = Regex("(?<![0-9A-Z])(\\d{1,4})\\s*(GB|TB)\\s*[)\\]}]")
 ```
 
 - `koreanColour(text)`: `KO_COLOUR`로 `/` 뒤 한글을 꺼내 낱말로 나눠요. **끝에서부터** `dateWord`인 낱말을 떼요(첫 낱말은 안 떼요).
   그다음 마지막 낱말 끝이 `DATE_TAIL`이고 그것을 뗀 나머지가 2자 이상이면 떼요. 남은 것이 한 낱말이고 그것이 `dateWord`면 null. 빈칸 하나로 이어서, 빈칸 빼고 2자 이상일 때만 돌려줘요.
+- `capacityOf(text)`: 먼저 0.0.14 그대로 `CAPACITY`(괄호가 다 있는 것, `68`·`G8`로 읽힌 단위까지)로 찾아요. **그 글에서 있는 용량이 하나도 안 나왔을 때만** `CAPACITY_OPEN_LOST`로 다시 찾아요
+  (있는 용량 `capacity(n, tb)`일 때만. `CAPACITY`는 고치지 않아요). 줄마다 따로 보는 것, 서로 다른 용량이 둘이면 표가 없는 것, 표와 다르면 의심인 것은 그대로예요.
 - `colourCheck(read, expected, model: GalaxyModel?)` (r = 빈칸 뺀 `read`, e = 빈칸 뺀 `expected`, V = `LabelTables.galaxyColours`), **이 순서로**:
   1. r이나 e가 비었으면 UNKNOWN.
   2. `r == e`면 SAME.
@@ -262,6 +269,23 @@ private fun fold8(sku: String = "SM-F971NZKPKOD", cap: String = "(256GB)", row2:
     // 색이 안 읽히고 '제조연월'만 남았으면 색이 없는 것(0.0.14: 색 이름이 `제조연월`인 한 표)
     assertNull(galaxyAt(*fold8(sku = "SM-F981NZKPKOD", row2 = "자가유통용 / 제조연월 : 202609")))
 }
+
+@Test fun capacityWithoutOpeningBracket() {
+    // 용량의 앞 괄호가 안 읽혔어요(실제 엔진: 옆 QR이 붙은 `256GB)마`, 그냥 `256GB)`). 0.0.14·괄호가 꼭 있어야 하는 규칙: 용량이 없어서 표가 없어요
+    val r = voted(galaxyAt(*fold8(cap = "256GB)마")))
+    assertEquals("SM-F971NZKP", r.vote)
+    assertEquals(ModelName("갤럭시 Z 폴드8", "그라파이트", "256GB"), r.name)
+    assertEquals("SM-F971NZKP", voted(galaxyAt(*fold8(cap = "256GB)"))).vote)
+    assertEquals("SM-F971NZKV", voted(galaxyAt(*fold8(sku = "SM-F971NZKVKOD", cap = "1tb]"))).vote)
+    // 앱 표에 없는 모델도 같아요
+    assertEquals("SM-F981NZKP|그라파이트|256GB", voted(galaxyAt(*fold8(sku = "SM-F981NZKPKOD", cap = "256GB)마"))).vote)
+    // 표와 다른 용량이면 괄호가 다 있을 때처럼 의심이에요
+    assertTrue(galaxyAt(*fold8(cap = "512GB)"))!!.doubt)
+    // 받지 않는 것(표가 없어요): 닫는 괄호도 없음 / 단위가 흐림 / 숫자가 흐림 / 숫자 앞에 숫자가 붙음 / 영문이 붙음 / 없는 용량
+    for (cap in listOf("256GB 마", "256G8)마", "2S6GB)므", "10256GB)", "X256GB)", "56GB)")) assertNull(cap, galaxyAt(*fold8(cap = cap)))
+    // 괄호가 다 있는 용량 옆에 앞 괄호가 빠진 다른 용량이 있으면 용량이 둘이라 표가 없어요
+    assertNull(galaxyAt(*fold8(), at(0.0f, -0.10f, "512GB)")))
+}
 ```
 
   - 있던 시험에서 바꿀 곳(`contradictionIsDoubt`): 아래 둘은 `assertNull(…)`로 바꾸고 주석을 "표도 의심도 아니에요(0.0.15)"로 고쳐요. 나머지 줄(다른 색 이름 `블랙`·`블루블랙`, 용량 어긋남)은 그대로 의심이어야 해요.
@@ -272,7 +296,7 @@ assertNull(galaxy("SM-F971NLVEKOC", "이통사용 / 라벤더"))             // 
 ```
 
 - [ ] **Step 2: 틀리는 것 보기** — `--tests 'kr.goodphone.boxscan.LabelTablesTest' --tests 'kr.goodphone.boxscan.LabelParseTest'` → 먼저 컴파일 오류(`galaxyColours` 없음).
-  `galaxyColours`만 먼저 더해서(Step 3의 첫 줄) 다시 돌리면 `LabelParseTest`의 새 시험 9개와 `contradictionIsDoubt`가 틀려요(괄호에 적은 0.0.14 결과로). 통과하는 새 시험이 있으면 멈추고 그 시험을 다시 봐요.
+  `galaxyColours`만 먼저 더해서(Step 3의 첫 줄) 다시 돌리면 `LabelParseTest`의 새 시험 10개와 `contradictionIsDoubt`가 틀려요(괄호에 적은 0.0.14 결과로). 통과하는 새 시험이 있으면 멈추고 그 시험을 다시 봐요.
 - [ ] **Step 3: 고치기** — `LabelTables.galaxyColours`(`GALAXY`의 모든 색 이름에서 빈칸을 뺀 것의 모음), 그다음 `LabelParse.kt`(위 '정한 것' 그대로).
 - [ ] **Step 4: 통과 보기** — 같은 명령 → 있던 시험까지 모두 PASS.
 - [ ] **Step 5: 커밋** — `git add` 네 파일, 메시지 `0.0.15: 색 줄에 붙은 제조연월·한 글자 다른 색 받기, 의심은 분명히 어긋날 때만`.
