@@ -99,6 +99,13 @@ object LabelTables {
     /** 갤럭시 모델(모델 4자 + 지역 1자, 예 `A175N`). 표에 없으면 null. */
     fun galaxy(model5: String): GalaxyModel? = GALAXY[model5.uppercase()]
 
+    /**
+     * 갤럭시 표의 모든 색 이름(빈칸을 뺀 것, 0.0.15). 라벨에서 읽은 한글 색이 표의 다른 색 이름인지,
+     * 표의 색 이름으로 시작하는 더 긴 색 이름이 있는지(`블루` → `블루블랙`·`블루쉐도우`) 볼 때 써요([LabelParse]의 색 맞춰 보기).
+     */
+    internal val galaxyColours: Set<String> =
+        GALAXY.values.flatMap { it.colours.values }.map { name -> name.filterNot { it.isWhitespace() } }.toSet()
+
     /** 아이폰 모델(라벨 표기를 대문자·빈칸 하나로, 예 `18 PRO`)의 색들. 표에 없으면 null. */
     fun iphoneColours(model: String): Set<String>? = IPHONE[model.uppercase().trim().replace(Regex("\\s+"), " ")]
 

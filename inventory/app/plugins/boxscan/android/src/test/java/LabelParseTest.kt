@@ -2,6 +2,7 @@ package kr.goodphone.boxscan
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -15,6 +16,20 @@ class LabelParseTest {
     private fun lines(vararg t: String) = t.mapIndexed { i, s -> TextLine(s, -0.3f, -0.4f + i * 0.07f) }
 
     private fun galaxy(vararg t: String, code: String? = null) = LabelParse.parse("갤럭시", lines(*t), code)
+
+    private fun at(u: Float, v: Float, text: String) = TextLine(text, u, v)
+    private fun galaxyAt(vararg l: TextLine, code: String? = null) = LabelParse.parse("갤럭시", l.toList(), code)
+
+    /** 의심이 아닌 표. 표가 없거나 의심이면 시험이 틀려요(의심도 vote·name이 같아서 그것만 견주면 0.0.14에서도 통과해요). */
+    private fun voted(r: LabelText?): LabelText {
+        assertNotNull("표가 있어야 해요", r)
+        assertFalse("의심이면 안 돼요", r!!.doubt)
+        return r
+    }
+
+    // 폴드8 자급제 라벨(두 줄)을 실제 엔진이 읽은 모양: 용량은 모델 줄 오른쪽 끝, 색 줄에 제조연월이 붙어요
+    private fun fold8(sku: String = "SM-F971NZKPKOD", cap: String = "(256GB)", row2: String = "자가유통용 / 그라파이트 제조연월 : 202609") =
+        arrayOf(at(-0.355f, -0.247f, sku), at(0.29f, -0.239f, cap), at(-0.08f, -0.165f, row2))
 
     @Test
     fun galaxyCarrierLabel() {
@@ -75,10 +90,9 @@ class LabelParseTest {
     fun contradictionIsDoubt() {
         // 한글 색이 표의 그 색 코드 이름과 달라요
         assertTrue(galaxy("SM-A175NZAAKOC", "이통사용 / 블랙", "(128GB)")!!.doubt)
-        // 그 모델에 없는 색 코드(용량은 맞아도)
-        assertTrue(galaxy("SM-A175NZXAKOC", "이통사용 / 실버", "(128GB)")!!.doubt)
-        // 그 모델에 없는 메모리 글자(색·용량 줄이 빠져도 의심)
-        assertTrue(galaxy("SM-F971NLVEKOC", "이통사용 / 라벤더")!!.doubt)
+        // 엉터리로 읽힌 모델 줄(그 모델에 없는 색 코드·메모리 글자): 표도 의심도 아니에요(0.0.15)
+        assertNull(galaxy("SM-A175NZXAKOC", "이통사용 / 실버", "(128GB)"))   // 그 모델에 없는 색 코드
+        assertNull(galaxy("SM-F971NLVEKOC", "이통사용 / 라벤더"))             // 그 모델에 없는 메모리 글자
         // S25+ 블루블랙을 울트라로 잘못 읽음(S938N ZK = 티타늄 블랙)
         assertTrue(galaxy("SM-S938NZKAKOO", "자급제 / 블루블랙", "(256GB)")!!.doubt)
         // 용량만 읽혀도 표와 다르면 의심
@@ -210,5 +224,123 @@ class LabelParseTest {
         assertNull(galaxy("이통사용 / 그레이", "(128GB)"))
         assertNull(LabelParse.parse("아이폰", lines("iPhone 18 Pro, Black, 250GB"))) // 없는 용량
         assertNull(LabelParse.parse("갤럭시", emptyList()))
+    }
+
+    @Test fun colourRowWithDateAttached() {
+        val r = voted(galaxyAt(*fold8()))                                    // 0.0.14: 의심
+        assertEquals("SM-F971NZKP", r.vote)
+        assertEquals(ModelName("갤럭시 Z 폴드8", "그라파이트", "256GB"), r.name)
+        assertFalse(r.sure)                                                   // 폴드8 울트라와 숫자 하나 차이: 두 번 같게 읽혀야 해요
+        for (row2 in listOf("자가유통용/ 그라파이트 제조연:202609", "자가유통용 / 그라파이트 제소연 :20260", "자가유통용/ 그라파이트제조연월:202609"))
+            assertEquals(row2, "SM-F971NZKP", voted(galaxyAt(*fold8(row2 = row2))).vote)
+        assertEquals("SM-F971NZKP", voted(galaxyAt(*fold8(sku = "SM-F97INZKPKOD", cap = "(256GB) D"))).vote)
+        // 숫자 하나 차이 모델이 없는 색(라벤더)은 한 번 읽어서 아는 색
+        assertTrue(voted(galaxyAt(*fold8(sku = "SM-F971NLVPKOD", row2 = "자가유통용 / 라벤더 제조연월 : 202609"))).sure)
+        // 지킴(0.0.14도 의심): '제조연월'을 떼고 보니 표의 다른 색 이름이에요
+        assertTrue(galaxyAt(*fold8(row2 = "자가유통용 / 크림 제조연월 : 202609"))!!.doubt)
+    }
+
+    @Test fun capacityABitAboveTheModelRow() {
+        // 모델 줄 오른쪽의 용량이 비스듬해서 0.035 L 위에 읽혔어요(0.0.14: 모델 줄보다 앞이라 버려서 표가 없어요)
+        val sku = at(-0.355f, -0.247f, "SM-F971NZKPKOD")
+        val colour = at(-0.30f, -0.165f, "자가유통용 / 그라파이트")
+        assertEquals(ModelName("갤럭시 Z 폴드8", "그라파이트", "256GB"), voted(galaxyAt(sku, at(0.29f, -0.282f, "(256GB)"), colour)).name)
+        // 지킴(0.0.14도 표 없음): 0.045 L 넘게 위에 있는 용량은 이 줄의 것이 아니에요
+        assertNull(galaxyAt(sku, at(0.29f, -0.307f, "(256GB)"), colour))
+    }
+
+    @Test fun upperBoxRowsAreIgnored() {
+        val own = arrayOf(at(-0.355f, -0.152f, "SM-F971NZKPKOD"), at(0.18f, -0.142f, "(256GB)"), at(-0.157f, -0.087f, "자가유통용 / 그라파이트 제조연월 : 202609"))
+        // 같은 값의 모델 줄이 위에도 보이면(같은 상품이 쌓임) 가장 아래 줄이 기준: 위 박스의 다른 용량 줄에 걸리지 않아요(0.0.14: 용량 둘이라 표가 없어요)
+        val sameAbove = arrayOf(at(-0.355f, -0.50f, "SM-F971NZKPKOD"), at(0.18f, -0.49f, "(512GB)"))
+        assertEquals("SM-F971NZKP", voted(galaxyAt(*sameAbove, *own)).vote)
+        // 위 박스(크림 512GB)의 색·용량 줄이 칸 위쪽에 들어왔어요: 모델 줄보다 0.045 L 넘게 위라서 버려요(0.0.14: 의심)
+        val upper = arrayOf(at(0.18f, -0.50f, "(512GB)"), at(-0.16f, -0.44f, "자가유통용/ 크림 제조연:202609"), at(-0.30f, -0.33f, "IMEI1: 000000000000000"))
+        assertEquals(ModelName("갤럭시 Z 폴드8", "그라파이트", "256GB"), voted(galaxyAt(*upper, *own)).name)
+        // 지킴(0.0.14도 표 없음): 값이 다른 모델 줄이 둘이면 표가 없어요
+        assertNull(galaxyAt(at(-0.355f, -0.50f, "SM-F971NZWPKOD"), *own))
+    }
+
+    @Test fun nearColourIsOneVote() {
+        // 코발트 바이올렛이 한 글자(자모 하나) 다르게 읽혔어요(0.0.14: 의심)
+        val r = voted(galaxyAt(at(-0.34f, -0.215f, "SM-S942NZVEKOD"), at(-0.30f, -0.146f, "자가유통용 / 코발트 바이울렛"), at(-0.30f, -0.085f, "제프연 202611 (256GB)")))
+        assertEquals("SM-S942NZVE", r.vote)
+        assertEquals(ModelName("갤럭시 S26", "코발트 바이올렛", "256GB"), r.name)   // 보여 주는 색은 표의 이름
+        assertFalse(r.sure)
+        // 번호 바코드의 모델 코드가 맞다고 하면 아는 색
+        assertTrue(voted(galaxy("SM-S942NZVEKOD", "이통사용 / 코발트 바이울렛", "(256GB)", code = "SMS942EV")).sure)
+        // 지킴(0.0.14도 의심): 모델 코드가 다르다고 하거나 용량이 다르면 그대로 의심
+        assertTrue(galaxy("SM-S942NZVEKOD", "이통사용 / 코발트 바이울렛", "(256GB)", code = "SMS947EV")!!.doubt)
+        assertTrue(galaxy("SM-S942NZVEKOD", "자가유통용 / 코발트 바이울렛", "(512GB)")!!.doubt)
+    }
+
+    @Test fun nearColourNeedsClearMargin() {
+        // 짧은 색 이름(자모 10개 미만)은 한 글자 차이를 받지 않아요: 표도 의심도 아니에요(0.0.14: 의심)
+        assertNull(galaxy("SM-S942NZKEKOD", "자가유통용 / 블럭", "(256GB)"))
+        // S24 울트라의 티타늄 블랙·티타늄 블루는 자모 둘 차이: 그 사이로 읽힌 글은 어느 쪽인지 몰라요(0.0.14: 의심)
+        assertNull(galaxy("SM-S928NZKEKOD", "자급제 / 티타늄 블럭", "(256GB)"))
+        // 자모 둘이 다르면 받지 않아요(0.0.14: 의심)
+        assertNull(galaxy("SM-S942NZVEKOD", "자가유통용 / 코발트 바이울랫", "(256GB)"))
+    }
+
+    @Test fun unknownTailIsOneVote() {
+        // 표의 색 이름 뒤에 모르는 글이 붙어 읽혔어요: 한 표(0.0.14: 의심)
+        val r = voted(galaxy("SM-A175NZAAKOC", "이통사용 / 그레이 으", "(128GB)"))
+        assertEquals("SM-A175NZAA", r.vote)
+        assertFalse(r.sure)
+        assertTrue(voted(galaxy("SM-A175NZAAKOC", "이통사용 / 그레이 으", "(128GB)", code = "SMA175AA")).sure)
+        // '제조연월'이 낱말 모양으로 안 읽혀서 못 뗀 것도 한 표(라벤더는 숫자 하나 차이 모델이 없지만, 똑같이 읽힌 것이 아니라서 아는 색이 아니에요)
+        val lavender = voted(galaxyAt(*fold8(sku = "SM-F971NLVPKOD", row2 = "자가유통용 / 라벤더 체조언월 : 202609")))
+        assertEquals("SM-F971NLVP", lavender.vote)
+        assertFalse(lavender.sure)
+        // 그 이름으로 시작하는 더 긴 색 이름이 표에 있으면(블루 → 블루블랙·블루 쉐도우) 뒤에 붙은 글을 받지 않아요: 표도 의심도 아니에요(0.0.14: 의심)
+        assertNull(galaxy("SM-F741NLBAKOD", "자급제 / 블루블", "(256GB)"))
+        assertNull(galaxy("SM-F741NLBAKOD", "자급제 / 블루 블럭", "(256GB)"))
+        assertNull(galaxy("SM-F741NLBAKOD", "자급제 / 블루 으", "(256GB)"))
+    }
+
+    @Test fun longerColourIsOther() {
+        // '제조연월'을 떼면 표의 색(블루)만 남아요: 같음(0.0.14: 의심)
+        assertTrue(voted(galaxy("SM-F741NLBAKOD", "자급제 / 블루 제조연월 : 202609", "(256GB)")).sure)
+        // 지킴(0.0.14도 의심): 표의 색(블루)으로 시작하지만 더 긴 다른 색 이름(블루 쉐도우)이에요
+        assertTrue(galaxy("SM-F741NLBAKOD", "자급제 / 블루 쉐도우 제조연월 : 202609", "(256GB)")!!.doubt)
+        assertTrue(galaxy("SM-F741NLBAKOD", "자급제 / 블루 쉐도우 으", "(256GB)")!!.doubt)
+    }
+
+    @Test fun garbageIsNotDoubt() {
+        // 색 코드가 그 모델에 없어요(엉터리로 읽힌 모델 줄): 표도 의심도 아니에요(0.0.14: 의심)
+        assertNull(galaxyAt(*fold8(sku = "SM-F97INEPKOO")))
+        // 엉터리로 읽힌 색 글(0.0.14: 의심)
+        assertNull(galaxyAt(*fold8(row2 = "차카/그리이트 2040")))
+        assertNull(galaxyAt(*fold8(row2 = "가/그이트")))
+    }
+
+    @Test fun newModelColourDropsDateWord() {
+        // 앱 표에 없는 모델: 보여 줄 색에 '제조연월'이 붙지 않아요(0.0.14: `그라파이트제조연월`)
+        val r = voted(galaxyAt(*fold8(sku = "SM-F981NZKPKOD")))
+        assertEquals("SM-F981NZKP|그라파이트|256GB", r.vote)
+        assertEquals(ModelName("SM-F981N", "그라파이트", "256GB"), r.name)
+        assertEquals(r.vote, voted(galaxyAt(*fold8(sku = "SM-F981NZKPKOD", row2 = "자가유통용/ 그라파이트제조연월:202609"))).vote)
+        // 지킴: 제트블랙은 '제조연월' 낱말이 아니에요
+        assertEquals("SM-F981NZKP|티타늄제트블랙|256GB", voted(galaxyAt(*fold8(sku = "SM-F981NZKPKOD", row2 = "자급제 / 티타늄 제트블랙"))).vote)
+        // 색이 안 읽히고 '제조연월'만 남았으면 색이 없는 것(0.0.14: 색 이름이 `제조연월`인 한 표)
+        assertNull(galaxyAt(*fold8(sku = "SM-F981NZKPKOD", row2 = "자가유통용 / 제조연월 : 202609")))
+    }
+
+    @Test fun capacityWithoutOpeningBracket() {
+        // 용량의 앞 괄호가 안 읽혔어요(실제 엔진: 옆 QR이 붙은 `256GB)마`, 그냥 `256GB)`). 0.0.14·괄호가 꼭 있어야 하는 규칙: 용량이 없어서 표가 없어요
+        val r = voted(galaxyAt(*fold8(cap = "256GB)마")))
+        assertEquals("SM-F971NZKP", r.vote)
+        assertEquals(ModelName("갤럭시 Z 폴드8", "그라파이트", "256GB"), r.name)
+        assertEquals("SM-F971NZKP", voted(galaxyAt(*fold8(cap = "256GB)"))).vote)
+        assertEquals("SM-F971NZKV", voted(galaxyAt(*fold8(sku = "SM-F971NZKVKOD", cap = "1tb]"))).vote)
+        // 앱 표에 없는 모델도 같아요
+        assertEquals("SM-F981NZKP|그라파이트|256GB", voted(galaxyAt(*fold8(sku = "SM-F981NZKPKOD", cap = "256GB)마"))).vote)
+        // 표와 다른 용량이면 괄호가 다 있을 때처럼 의심이에요
+        assertTrue(galaxyAt(*fold8(cap = "512GB)"))!!.doubt)
+        // 받지 않는 것(표가 없어요): 닫는 괄호도 없음 / 단위가 흐림 / 숫자가 흐림 / 숫자 앞에 숫자가 붙음 / 영문이 붙음 / 없는 용량
+        for (cap in listOf("256GB 마", "256G8)마", "2S6GB)므", "10256GB)", "X256GB)", "56GB)")) assertNull(cap, galaxyAt(*fold8(cap = cap)))
+        // 괄호가 다 있는 용량 옆에 앞 괄호가 빠진 다른 용량이 있으면 용량이 둘이라 표가 없어요
+        assertNull(galaxyAt(*fold8(), at(0.0f, -0.10f, "512GB)")))
     }
 }

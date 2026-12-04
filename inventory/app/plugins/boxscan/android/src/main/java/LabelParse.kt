@@ -16,7 +16,9 @@ data class LabelText(val brand: String, val vote: String, val key: String?, val 
 
 /**
  * 라벨 칸 안의 줄 → [LabelText]. 모르는 모양이거나 줄이 모자라거나(앱 표에 있는 갤럭시는 모델·한글 색·용량 세 줄 다)
- * 다른 박스의 줄이 섞였으면(모델 줄 둘, 모델 줄 아래 색·용량 둘) null: 그 읽기는 표가 없어요(읽은 횟수만 세요).
+ * 다른 박스의 줄이 섞였으면(값이 다른 모델 줄 둘, 가장 아래 모델 줄과 그 아래에 서로 다른 색·용량 둘) null: 그 읽기는 표가 없어요(읽은 횟수만 세요).
+ * 0.0.15부터 엉터리로 읽힌 글(그 모델에 없는 색 코드·메모리 글자, 표의 어느 색인지 모를 색 글)도 의심이 아니라 표가 없는 읽기예요.
+ * 의심은 분명히 어긋날 때만이에요: 번호 바코드의 모델 코드와 다름, 읽힌 용량이 표와 다름, 한글 색이 표의 다른 색 이름.
  */
 object LabelParse {
     /** [code] = 그 번호의 모델 코드(번호 바코드가 `SM…`인 갤럭시, [ModelLink.samsungCode]). 라벨과 어긋나면 의심이에요. */
@@ -30,7 +32,7 @@ object LabelParse {
         }
     }
 
-    /** 위→아래, 같은 줄(v 차이 0.03 L 안)은 왼쪽→오른쪽. */
+    /** 위→아래, 같은 줄(v 차이 0.03 L 안)은 왼쪽→오른쪽. 아이폰 줄을 잇는 데 써요(갤럭시는 0.0.15부터 줄의 자리로 봐서 이 순서에 기대지 않아요). */
     private fun readingOrder(lines: List<TextLine>): List<TextLine> {
         val byV = lines.sortedBy { it.v }
         val out = ArrayList<TextLine>()
@@ -100,19 +102,50 @@ object LabelParse {
     private val KO_COLOUR = Regex("(?:/|통사용|유통용|급제)\\s*[|/]?\\s*([가-힣][가-힣 ]*)")
     private val CAPACITY = Regex("[(\\[{]\\s*(\\d{1,4}?)\\s*(GB|TB|G8|6B|68|T8)\\s*[)\\]}]")
 
-    /** 색 줄: `/`(또는 이통사용·자가유통용·자급제) 뒤의 한글. 두 글자 넘어야 해요. */
+    /**
+     * 앞 괄호가 안 읽힌 용량(`256GB)`, 옆 QR이 붙은 `256GB)마`, 0.0.15): 숫자 앞이 숫자·영문이 아니고 단위가 `GB`·`TB`로 또렷하고 닫는 괄호가 있을 때만
+     * (대문자로 바꾼 글에서 찾아요). 앞 글자가 빠져서 다른 '있는 용량'이 되는 일은 없어요(`56GB)`·`12GB)`는 없는 용량).
+     */
+    private val CAPACITY_OPEN_LOST = Regex("(?<![0-9A-Z])(\\d{1,4})\\s*(GB|TB)\\s*[)\\]}]")
+
+    /** '제조연월' 낱말(틀리게 읽힌 것도): `제`로 시작하는 2 ~ 4자, `제조`로 시작하거나 `연`·`년`·`월`이 들어 있어요(`제조연`·`제소연`·`제연`. `제트블랙`은 아니에요). */
+    private fun dateWord(w: String) = w.length in 2..4 && w[0] == '제' && (w.startsWith("제조") || w.any { it == '연' || it == '년' || it == '월' })
+
+    /** 색 낱말에 붙어 읽힌 '제조연월'(`그라파이트제조연월`). */
+    private val DATE_TAIL = Regex("제조[연년]월?$")
+
+    /**
+     * 색 줄: `/`(또는 이통사용·자가유통용·자급제) 뒤의 한글. 빈칸 빼고 두 글자는 돼야 해요.
+     * 끝에 붙어 읽힌 '제조연월'은 떼요(0.0.15. 폴드8의 두 줄 라벨은 색 줄이 `자가유통용 / 그라파이트 제조연월 : 202609`로 읽혀요):
+     * 끝에서부터 [dateWord]인 낱말을 떼고(첫 낱말은 안 떼요), 그다음 마지막 낱말 끝에 붙은 것([DATE_TAIL])을 떼요(뗀 나머지가 두 글자는 될 때만).
+     * '제조연월' 낱말 하나만 남았으면 색이 안 읽힌 것이에요(null).
+     */
     private fun koreanColour(text: String): String? {
         val m = KO_COLOUR.find(text) ?: return null
-        val c = m.groupValues[1].trim().replace(Regex("\\s+"), " ")
+        val words = m.groupValues[1].trim().split(Regex("\\s+")).filter { it.isNotEmpty() }.toMutableList()
+        while (words.size > 1 && dateWord(words.last())) words.removeAt(words.lastIndex)
+        val last = words.lastOrNull() ?: return null
+        val tail = DATE_TAIL.find(last)
+        if (tail != null && tail.range.first >= 2) words[words.lastIndex] = last.substring(0, tail.range.first)
+        if (words.size == 1 && dateWord(words[0])) return null
+        val c = words.joinToString(" ")
         return if (c.filterNot { it == ' ' }.length >= 2) c else null
     }
 
-    /** 괄호 안 용량(`(128GB)`, 글씨 엔진이 GB를 68로 읽은 것도). 있는 용량일 때만. */
+    /**
+     * 글 하나의 용량(있는 용량일 때만). 먼저 괄호 안 용량(`(128GB)`, 글씨 엔진이 GB를 68로 읽은 것도. 0.0.14 그대로)을 찾고,
+     * 그 글에서 있는 용량이 하나도 안 나왔을 때만 앞 괄호가 안 읽힌 용량([CAPACITY_OPEN_LOST], 0.0.15)을 찾아요.
+     */
     private fun capacityOf(text: String): String? {
-        for (m in CAPACITY.findAll(text.uppercase())) {
+        val upper = text.uppercase()
+        for (m in CAPACITY.findAll(upper)) {
             val n = m.groupValues[1].toIntOrNull() ?: continue
             val tb = m.groupValues[2].startsWith("T")
             capacity(n, tb)?.let { return it }
+        }
+        for (m in CAPACITY_OPEN_LOST.findAll(upper)) {
+            val n = m.groupValues[1].toIntOrNull() ?: continue
+            capacity(n, tb = m.groupValues[2] == "TB")?.let { return it }
         }
         return null
     }
@@ -123,38 +156,78 @@ object LabelParse {
         else -> null
     }
 
-    /** 읽은 한글 색이 표의 색과 같은지(빈칸 빼고). 끝이 잘려 읽혔으면 앞에서 70% 넘게 같을 때만. */
-    internal fun colourMatches(read: String, expected: String): Boolean = colourCheck(read, expected) == Colour.SAME
+    /** 읽은 한글 색이 표의 색과 같은지(빈칸 빼고). 끝이 잘려 읽혔으면 앞에서 70% 넘게 같을 때만. '비슷함'은 같은 것으로 치지 않아요. */
+    internal fun colourMatches(read: String, expected: String): Boolean = colourCheck(read, expected, null) == Colour.SAME
 
-    /** 읽은 색과 표의 색: 같음(끝이 잘렸어도 앞에서 70% 넘게) / 앞만 같은데 너무 짧음(맞는지 모름) / 다름. */
-    private enum class Colour { SAME, SHORT, OTHER }
+    /**
+     * 읽은 색과 표의 색(0.0.15):
+     * - [SAME] 같음(아는 색): 똑같거나, 끝이 잘려 읽혔어도 앞에서 70% 넘게 같아요.
+     * - [NEAR] 비슷함(한 표): 표의 이름 뒤에 모르는 글이 붙었거나, 긴 이름이 자모 하나만 다르게 읽혔어요.
+     * - [SHORT] 앞만 같은데 너무 짧음, [UNKNOWN] 모름(엉터리로 읽힌 글): 맞는지 몰라서 표도 의심도 아니에요.
+     * - [OTHER] 다름(의심): 앱 표의 다른 색 이름이에요.
+     */
+    private enum class Colour { SAME, NEAR, SHORT, OTHER, UNKNOWN }
 
-    private fun colourCheck(read: String, expected: String): Colour {
+    /**
+     * 읽은 한글 색 [read]('제조연월'을 뗀 것)를 표의 그 색 코드 이름 [expected]와 맞춰 봐요(둘 다 빈칸을 빼고, 아래 순서로. 0.0.15).
+     * 1. 똑같으면 같음. 읽은 글이 그 이름의 앞부분뿐이면 70% 넘을 때 같음, 아니면 너무 짧음(0.0.14 그대로).
+     * 2. 앱 표의 다른 색 이름([LabelTables.galaxyColours])과 똑같으면 다름.
+     * 3. 그 이름으로 시작하고 뒤에 글이 붙었을 때: 그 이름으로 시작하는 더 긴 표 색 이름(`블루` → `블루블랙`·`블루쉐도우`)으로 시작하면 다름,
+     *    그런 더 긴 이름이 표에 있기만 해도 모름(더 긴 이름이 잘려 읽힌 것일 수 있어요), 없으면 비슷함(`그레이 으`).
+     * 4. 표의 이름이 자모 [NEAR_MIN_JAMO]개 이상이고, 읽은 글의 앞부분이 그 이름과 자모 하나만 다르고(바뀜·빠짐·더함),
+     *    그 모델([model])의 다른 색 이름 모두와는 자모 [NEAR_OTHER_MIN]개 이상 다르면 비슷함(`코발트 바이울렛` ↔ `코발트 바이올렛`).
+     *    [model]을 모르면 이 길은 보지 않아요.
+     * 5. 그 밖(읽은 글이나 표의 이름이 빈 것도)은 모름.
+     */
+    private fun colourCheck(read: String, expected: String, model: GalaxyModel?): Colour {
         val r = noSpaces(read)
         val e = noSpaces(expected)
-        if (r.isEmpty() || e.isEmpty()) return Colour.OTHER
+        if (r.isEmpty() || e.isEmpty()) return Colour.UNKNOWN
         if (r == e) return Colour.SAME
-        if (!e.startsWith(r)) return Colour.OTHER
-        return if (r.length >= ceil(e.length * PREFIX_SHARE)) Colour.SAME else Colour.SHORT
+        if (e.startsWith(r)) return if (r.length >= ceil(e.length * PREFIX_SHARE)) Colour.SAME else Colour.SHORT
+        val all = LabelTables.galaxyColours
+        if (r in all) return Colour.OTHER
+        if (r.startsWith(e)) {
+            val longer = all.filter { it != e && it.startsWith(e) }
+            return when {
+                longer.any { r.startsWith(it) } -> Colour.OTHER
+                longer.isNotEmpty() -> Colour.UNKNOWN
+                else -> Colour.NEAR
+            }
+        }
+        if (model != null) {
+            val expectedJamo = Hangul.jamo(e)
+            val readJamo = Hangul.jamo(r)
+            if (expectedJamo.length >= NEAR_MIN_JAMO && Hangul.prefixDistance(expectedJamo, readJamo) <= 1) {
+                val others = model.colours.values.map { noSpaces(it) }.filter { it != e }
+                if (others.all { Hangul.prefixDistance(Hangul.jamo(it), readJamo) >= NEAR_OTHER_MIN }) return Colour.NEAR
+            }
+        }
+        return Colour.UNKNOWN
     }
 
     private fun noSpaces(s: String) = s.filterNot { it.isWhitespace() }
 
     /**
-     * 갤럭시: 모델 줄(칸에 하나만), 그 줄부터 아래의 한글 색·용량(하나씩만).
-     * - 앱 표에 있는 모델: 색 코드·메모리 글자가 그 모델에 없거나, 한글 색이나 용량이 표와 다르면 의심. 세 줄이 다 읽히고 다 맞으면 아는 색(두 표).
-     *   다만 숫자 하나 차이인 표 모델과 색·용량까지 같은 SKU([LabelTables.lookalike])는 [code]가 맞다고 할 때만 아는 색이에요(아니면 한 표).
-     *   한 줄이라도 빠지면 표가 없어요(색만으로는 S26·S26+를, 용량만으로는 같은 모델의 다른 색 코드를 가르지 못해요).
+     * 갤럭시(0.0.15부터 줄의 순서가 아니라 자리로 봐요).
+     * - 모델 줄: 칸 안의 모델 줄들의 값이 서로 다르면 표가 없어요. 값이 같은 줄이 여럿이면(같은 상품이 쌓임) 가장 아래(번호 바코드에 가장 가까운) 줄이 기준이에요.
+     * - 한글 색·용량: 기준 줄보다 [ROW_ABOVE] L 위부터 아래에 있는 줄에서만 찾아요(하나씩만. 서로 다른 색이나 용량이 둘이면 표가 없어요).
+     *   모델 줄 오른쪽 끝의 용량이 조금 비스듬히 위에 읽혀도 받고, 위 박스의 색·용량 줄은 버려요.
+     * - [code]와 모델 4자·메모리 글자·색 둘째 글자가 다르면 의심(맨 먼저 봐요).
      * - 앱 표에 없는 모델: `SM`이 읽혔고 한글 색·용량이 다 있을 때만 한 표(셋을 같이 모아요).
-     * - [code]와 모델 4자·메모리 글자·색 둘째 글자가 다르면 의심.
+     * - 앱 표에 있는 모델: 색 코드나 메모리 글자가 그 모델에 없으면 엉터리로 읽힌 모델 줄이라 표가 없어요(0.0.14는 의심이었어요).
+     *   읽힌 용량이 표와 다르거나 한글 색이 표의 다른 색 이름이면([Colour.OTHER]) 의심.
+     *   용량이 안 읽혔거나 색이 같음·비슷함이 아니면 표가 없어요(색만으로는 S26·S26+를, 용량만으로는 같은 모델의 다른 색 코드를 가르지 못해요).
+     *   아는 색(두 표)은 [code]가 맞다고 할 때, 또는 색이 같음이고 숫자 하나 차이인 표 모델과 색·용량까지 같은 SKU([LabelTables.lookalike])가 아닐 때예요.
+     *   그 밖(색이 비슷함이거나 숫자 하나 차이 모델이 있는 SKU)은 한 표라서 두 번 같게 읽혀야 정해져요.
      */
     private fun galaxy(lines: List<TextLine>, code: String?): LabelText? {
-        val found = lines.mapIndexedNotNull { i, l -> skuOf(l.text)?.let { i to it } }
+        val found = lines.mapNotNull { l -> skuOf(l.text)?.let { l to it } }
         if (found.isEmpty() || found.map { it.second.vote }.distinct().size > 1) return null
-        val (at, sku) = found[0]
+        val (anchor, sku) = found.maxBy { it.first.v }
         val model = LabelTables.galaxy(sku.model5)
         if (model == null && !sku.sm) return null
-        val below = lines.drop(at)
+        val below = lines.filter { it.v >= anchor.v - ROW_ABOVE }
         val colours = below.mapNotNull { koreanColour(it.text) }.distinctBy { noSpaces(it) }
         val capacities = below.mapNotNull { capacityOf(it.text) }.distinct()
         if (colours.size > 1 || capacities.size > 1) return null
@@ -169,12 +242,15 @@ object LabelParse {
             if (koColour == null || readCapacity == null) return null
             return LabelText("갤럭시", "${sku.vote}|${noSpaces(koColour)}|$readCapacity", sku.vote, name, sure = false)
         }
-        if (tableColour == null || tableCapacity == null) return doubt()
-        val colour = koColour?.let { colourCheck(it, tableColour) }
-        if (colour == Colour.OTHER || (readCapacity != null && readCapacity != tableCapacity)) return doubt()
-        if (colour != Colour.SAME || readCapacity == null) return null
-        // 숫자 하나 차이인 표 모델과 색·용량까지 같으면 모델 코드가 맞다고 할 때만 아는 색이에요(최종 검토 C1)
-        val sure = !LabelTables.lookalike(sku.model5, sku.colour, sku.storage) || (code != null && LabelTables.codeAgrees(code, sku.vote) == true)
+        // 색 코드나 메모리 글자가 그 모델에 없으면 잘못 읽혔다는 것만 알 수 있어요: 표도 의심도 아니에요(0.0.15)
+        if (tableColour == null || tableCapacity == null) return null
+        if (readCapacity != null && readCapacity != tableCapacity) return doubt()
+        val colour = koColour?.let { colourCheck(it, tableColour, model) }
+        if (colour == Colour.OTHER) return doubt()
+        if (readCapacity == null || (colour != Colour.SAME && colour != Colour.NEAR)) return null
+        // 모델 코드가 맞다고 하면 아는 색. 아니면 색이 똑같이 읽혔고 숫자 하나 차이인 표 모델과 색·용량까지 같지 않을 때만이에요(최종 검토 C1)
+        val codeOk = code != null && LabelTables.codeAgrees(code, sku.vote) == true
+        val sure = codeOk || (colour == Colour.SAME && !LabelTables.lookalike(sku.model5, sku.colour, sku.storage))
         return LabelText("갤럭시", sku.vote, sku.vote, name, sure = sure)
     }
 
@@ -217,9 +293,19 @@ object LabelParse {
 
     private const val ROW_GAP = 0.03f
 
+    /** 모델 줄보다 이만큼 위까지는 같은 줄이에요(오른쪽 끝의 용량이 비스듬할 때). 그보다 위는 위 박스의 줄이라 버려요(0.0.15). */
+    private const val ROW_ABOVE = 0.045f
+
     /** 모델 줄 뒤에 이만큼 숫자가 이어지면 번호 바코드 아래 글씨예요(갤럭시 번호 7자리). */
     private const val SERIAL_DIGITS = 4
     private const val PREFIX_SHARE = 0.7
+
+    /** 이보다 짧은 색 이름(자모 수)은 자모 하나 차이를 받지 않아요(`블랙` ↔ `블럭`). */
+    private const val NEAR_MIN_JAMO = 10
+
+    /** 자모 하나 차이를 받으려면 그 모델의 다른 색과는 자모 이만큼은 달라야 해요(`티타늄 블랙` ↔ `티타늄 블루`는 둘 차이라 받지 않아요). */
+    private const val NEAR_OTHER_MIN = 3
+
     private val REGIONS = setOf('N', 'S', 'K', 'L')
     private val GB_SIZES = setOf(16, 32, 64, 128, 256, 512)
     private val TB_SIZES = setOf(1, 2)

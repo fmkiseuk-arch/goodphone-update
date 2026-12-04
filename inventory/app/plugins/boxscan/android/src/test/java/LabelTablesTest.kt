@@ -102,4 +102,14 @@ class LabelTablesTest {
         // 모르는 낱말은 영어 그대로(아는 낱말만 바꿔요)
         assertEquals("Foo 블랙", LabelTables.appleColourKo("Foo Black"))
     }
+
+    @Test fun galaxyColourVocabulary() {
+        val all = LabelTables.galaxyColours
+        assertTrue("코발트바이올렛" in all)
+        assertTrue("그라파이트" in all)
+        assertTrue("블루블랙" in all)          // 표에 `블루 블랙`·`블루블랙` 둘 다 있어도 하나
+        assertFalse("코발트 바이올렛" in all)   // 빈칸 뺀 것만
+        assertFalse("제조연월" in all)
+        assertTrue(all.size >= 60)
+    }
 }
