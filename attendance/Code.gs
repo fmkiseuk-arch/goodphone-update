@@ -3080,9 +3080,24 @@ function onEdit(e) {
  *  - 텔레그램을 켠 직원: 출근 몇 분 전 알림, 출근 시간이 지났는데 안 찍었으면 본인에게 알림
  *  - 사장님: 출근 시간이 지났는데 안 찍은 직원 알림
  *  - 밤 11시 30분이 지나면 하루 마감 정리(dailyClose_)를 한 번
+ *  - 그 뒤 재고 서버 감시(invWatch_)를 잠금 밖에서. 출퇴근 일이 밤이라 일찍 끝나거나 오류가 나도 돌아요
  */
 function checkMissing(e) {
   if (!ownerRun_(e)) return; // 웹 앱 주소를 아는 사람이 부르면 아무것도 안 해요(10분 트리거·편집기에서만)
+  try {
+    checkMissingRun_(e);
+  } finally {
+    // 이때는 checkMissingRun_이 잡은 잠금이 이미 풀려 있어요(감시는 밖을 열어 봐서 잠금 안에서 부르면 안 돼요)
+    try {
+      invWatch_(Date.now());
+    } catch (err) {
+      console.error('[inv] watch: ' + String(err && err.message).slice(0, 160));
+    }
+  }
+}
+
+/** checkMissing의 본문(사장님이 돌린 것인지는 checkMissing이 먼저 봐요). */
+function checkMissingRun_(e) {
   var set = settings_();
   var now = nowKst_();
   healthBeat_(now); // 돈 시각을 적어요(멈추면 사장님 화면에 빨간 띠). 줄을 못 서서 아래 일을 건너뛰어도 적어요
@@ -6619,8 +6634,9 @@ function backupPrune_(folder, id) {
 
 // 속성: invKey(공유 키) · inv:active(지금 재고 서버 번호) · inv:since(그 번호로 바뀐 때, ms) · inv:seen(JSON {at, epoch}: 지금 재고 서버의 마지막 hello)
 //   · inv:url(서버 공개 주소) · inv:f:<세대 값>(JSON {s, n, u}: 이름마다의 틀림 창) · inv:fa(같은 모양: 관리자 틀림 창, 관리자 비밀번호를 보는 네 기능을 합쳐요)
-//   · inv:d:<날짜>:pin:<이름>·inv:d:<날짜>:adm(그날 틀린 횟수)·inv:d:<날짜>:bytes(그날 받은 백업 바이트). inv:d:로 시작하는 칸은 하루 횟수예요
-//   · inv:w(감시 상태) · inv:st(감시가 보는 서버 상태 값). 다른 서버 번호가 claim하면 이 둘은 옛 PC의 값이라 지워요
+//   · inv:d:<날짜>:pin:<이름>·inv:d:<날짜>:adm(그날 틀린 횟수)·inv:d:<날짜>:key(그날 틀린 키, 감시가 캐시에서 옮겨요)·inv:d:<날짜>:bytes(그날 받은 백업 바이트).
+//     inv:d:로 시작하는 칸은 하루 횟수예요(다음 날 감시가 의심기록 한 줄씩 적고 지워요)
+//   · inv:w(JSON {down, down_at, probe_at, tun_at}: 감시 상태) · inv:st(감시가 보는 서버 상태 값). 다른 서버 번호가 claim하면 이 둘은 옛 PC의 값이라 지워요
 //   · inv:dir:backup·inv:dir:update(드라이브 [재고 백업]·[재고 서버 업데이트] 폴더 번호) · inv:full(마지막으로 다 모인 전체 백업의 때, ms)
 // 캐시: inv:r:<req>(같은 요청 표시, 10분) · inv:bk(틀린 키 '날짜|횟수', 6시간)
 // max: 가장 큰 본문(backup_part 조각 4MB의 base64 5,592,408글자 + 64KB), opMax: 기능마다의 기본 상한
@@ -6688,6 +6704,7 @@ var INV_OPS_ = {
   status: { fn: invOpStatus_ },
   update_info: { fn: invOpUpdateInfo_ },
   update_part: { fn: invOpUpdatePart_ },
+  probe: { fn: invOpProbe_ },
 };
 
 /** 봉투를 차례로 보고 기능을 불러요 → 답 객체(now 없이). 실패는 invErr_로 던져요. */
@@ -7565,6 +7582,243 @@ function invOpUpdatePart_(c) {
   return { seq: seq, total: total, size: bytes.length, data: Utilities.base64Encode(bytes) };
 }
 
+/**
+ * 공개 주소의 /api/v1/hello를 한 번 열어 봐요(넘김을 따라가지 않고 그 자리에서 다시 하지 않아요, 약속 3-1).
+ * → {reachable: 200이고 답이 epoch(16진수 32자)이 있는 JSON일 때, http: 상태 숫자(연결이 안 되면 0), epoch: 열렸을 때 그 값(아니면 null), ms: 걸린 시간}
+ */
+function invOpen_(url) {
+  var t = Date.now(), http = 0, epoch = null;
+  try {
+    var res = UrlFetchApp.fetch(url + '/api/v1/hello', { method: 'get', followRedirects: false, muteHttpExceptions: true });
+    http = res.getResponseCode();
+    var j = JSON.parse(res.getContentText());
+    if (http === 200 && j && typeof j.epoch === 'string' && INV_RE_.hex.test(j.epoch)) epoch = j.epoch;
+  } catch (err) {
+    // 연결이 안 됐거나(http 0) 답이 JSON이 아니에요(http는 그대로)
+  }
+  return { reachable: epoch !== null, http: http, epoch: epoch, ms: Date.now() - t };
+}
+
+/** probe: 입구가 기억한 공개 주소를 밖에서 열어 봐요(설치 화면 ⑤, cloudflared 업데이트 뒤). 서버는 답의 epoch이 자기 것인지 봐요. */
+function invOpProbe_(c) {
+  if (!c.all[INV_.url]) throw invErr_('no_public_url');
+  return invOpen_(c.all[INV_.url]);
+}
+
+/**
+ * 10분 감시(checkMissing이 잠금 밖에서 불러요, 약속 3-1). 아래 부분을 차례로 하고, 한 부분이 오류를 내도 기록만 하고 다음 부분을 해요.
+ * 스크립트 잠금은 스스로 잡지 않아요(알림 상한을 올리는 invTell_ 안의 invBump_만 잠깐). 밤(07:00 전·23:00부터)에는 소리 없이 알려요.
+ * 상한이 0인 pc_down·pc_back·tunnel_down은 inv:w로 때를 봐요. 못 보낸 알림은 적지 않아서 다음 10분에 다시 해요.
+ */
+function invWatch_(now) {
+  var c = null, t = invDay_(now), live = false;
+  var part = function (fn) {
+    try {
+      fn();
+    } catch (err) {
+      console.error('[inv] watch: ' + String(err && err.message).slice(0, 160));
+    }
+  };
+  part(function () {
+    var sp = PropertiesService.getScriptProperties();
+    c = { now: now, day: t.date, sp: sp, all: sp.getProperties() };
+  });
+  if (!c) return;
+  var all = c.all, opts = { silent: t.min < 420 || t.min >= 1380 };
+  var json = function (k) {
+    try { return JSON.parse(all[k]); } catch (err) { return null; }
+  };
+  var tell = function (code, vars) { return invTell_(c, code, vars, opts); };
+  // 1. 틀린 키 옮기기: 캐시 '날짜|횟수'를 그날 칸에 큰 쪽으로 적어요(아래 2가 같은 실행에 봐요).
+  //    어제 이전 것은 옮긴 뒤 캐시를 지워요(안 지우면 2가 칸을 지운 뒤 다시 옮겨져 의심기록이 10분마다 또 적혀요)
+  part(function () {
+    var cache = CacheService.getScriptCache(), bk = String(cache.get(INV_.badKey) || '').split('|'), n = Number(bk[1]) || 0, k = INV_.daily + bk[0] + ':key';
+    if (!n) return;
+    if ((Number(all[k]) || 0) < n) {
+      c.sp.setProperty(k, String(n));
+      all[k] = String(n);
+    }
+    if (bk[0] < c.day) cache.remove(INV_.badKey);
+  });
+  // 2. 의심기록: 지난 날의 하루 칸마다 한 줄(로그인 틀림은 이름마다, 관리자·키 틀림은 합쳐서, 그 밖의 칸은 줄 없이)을 적고 칸을 지워요. 한 번에 40칸까지
+  part(function () {
+    var left = 40;
+    Object.keys(all).forEach(function (k) {
+      var m = /^inv:d:(\d{4}-\d{2}-\d{2}):(.+)$/.exec(k);
+      if (!m || m[1] >= c.day || left <= 0) return;
+      var r = m[2], sum = mmdd_(m[1]) + ' 하루 합계 ';
+      if (r.indexOf('pin:') === 0) logSuspect_(r.slice(4), '재고 로그인 비밀번호 틀림', sum + all[k] + '번');
+      else if (r === 'adm') logSuspect_('(재고 서버)', '재고 관리자 비밀번호 틀림', sum + all[k] + '번');
+      else if (r === 'key') logSuspect_('(재고 서버)', '재고 연결 키 틀림', sum + '약 ' + all[k] + '번');
+      c.sp.deleteProperty(k);
+      left--;
+    });
+  });
+  // 3. 지난 틀림 칸: 창이 지났고 막히지 않은 이름마다·관리자 칸을 지워요
+  part(function () {
+    Object.keys(all).forEach(function (k) {
+      if ((k.indexOf(INV_.fail) === 0 || k === INV_.adminFail) && !invFail_(all[k], now).n) c.sp.deleteProperty(k);
+    });
+  });
+  // 4. 아직 아무도 재고 서버로 안 정했으면 여기까지
+  if (!all[INV_.active]) return;
+  var j = json(INV_.watch) || {};
+  var w = { down: !!j.down, down_at: Number(j.down_at) || 0, probe_at: Number(j.probe_at) || 0, tun_at: Number(j.tun_at) || 0 }, was = JSON.stringify(w);
+  // 5. 꺼짐·돌아옴: 마지막 hello(없으면 claim한 때)가 30분 넘게 전이면 꺼짐(6시간에 한 번), 꺼짐을 알린 뒤 다시 오면 돌아옴(한 번)
+  part(function () {
+    var last = Number((json(INV_.seen) || {}).at) || Number(all[INV_.since]) || 0;
+    if (!last) return;
+    live = now - last <= 1800000;
+    if (!live) {
+      if ((!w.down || now - w.down_at >= 21600000) && tell('pc_down')) {
+        w.down = true;
+        w.down_at = now;
+      }
+    } else if (w.down && tell('pc_back')) {
+      w.down = false;
+    }
+  });
+  // 6. 공개 주소: PC가 살아 있을 때만 1시간에 한 번 열어 봐요. 안 열리면 6시간에 한 번 알리고, 못 보냈으면 다음 10분에 다시 열어 봐요
+  part(function () {
+    var url = all[INV_.url];
+    if (!live || !url || now - w.probe_at < 3600000) return;
+    if (invOpen_(url).reachable || now - w.tun_at < 21600000) w.probe_at = now;
+    else if (tell('tunnel_down')) w.tun_at = w.probe_at = now;
+  });
+  // 7. 백업: 다 모인 전체 백업(없으면 claim한 때)이 36시간 넘게 전이면. 하루 한 번은 invTell_의 상한이 맡아요(7·8 모두)
+  part(function () {
+    var base = Math.max(Number(all[INV_.full]) || 0, Number(all[INV_.since]) || 0);
+    if (base > 0 && now - base > 129600000) tell('backup_stale');
+  });
+  // 8. 상태 값(받은 지 36시간 안의 것만): 스마트 앱 컨트롤 켬·평가(unknown은 못 읽은 것이라 안 알려요, 약속 1-12), 드라이브 1GB 아래, PC 시계 5분 넘게 틀림
+  part(function () {
+    var st = json(INV_.status);
+    if (st && now - st.at <= 129600000) {
+      if (st.sac === 'on' || st.sac === 'eval') tell('sac_on');
+      if (typeof st.free === 'number' && st.free < 1024) tell('drive_low');
+      if (Math.abs(st.clock) > 300000) tell('clock_off', { n: Math.round(Math.abs(st.clock) / 60000) });
+    }
+  });
+  // 9. 감시 상태는 바뀌었을 때만 써요
+  part(function () {
+    if (JSON.stringify(w) !== was) c.sp.setProperty(INV_.watch, JSON.stringify(w));
+  });
+}
+
+// 재고 서버에게 줄 연결 정보에 쓰는 웹 앱 주소: /exec로 끝나는 배포 주소일 때만 돌려줘요(아니면 '')
+function invExecUrl_() {
+  var u = '';
+  try { u = String(ScriptApp.getService().getUrl() || ''); } catch (err) { u = ''; }
+  return /^https:\/\/script\.google\.com\/(a\/macros\/[^\/]+|macros)\/s\/[A-Za-z0-9_-]+\/exec$/.test(u) ? u : '';
+}
+
+// 사장님 화면 [설정]에 보여 줄 연결 상태: 키가 있는지·재고 서버가 정해졌는지·마지막으로 다녀간 때(키는 안 넣어요)
+function invInfo_() {
+  var all = PropertiesService.getScriptProperties().getProperties(), seen = null;
+  try { seen = JSON.parse(all[INV_.seen]); } catch (err) { seen = null; }
+  return { has: !!all[INV_.key], claimed: !!all[INV_.active], seen: Number(seen && seen.at) || 0 };
+}
+
+/**
+ * 사장님 화면 [키 만들기]·[연결 정보 보기]·[새 키 만들기]: 재고 서버에 붙여넣을 한 줄('<exec 주소>#gpinv1.<키>').
+ * 키가 없거나 fresh면 새 키를 만들고(made), 세대 값 키(invGenKey)는 없을 때만 만들어요(있으면 안 건드려요).
+ */
+function adminInvKey(pin, fresh) {
+  adminAuth_(pin);
+  var url = invExecUrl_();
+  if (!url) throw new Error('웹 앱 주소를 못 읽었어요. 배포한 주소(/exec로 끝나는 사장님 화면)에서 다시 눌러 주세요.');
+  var sp = PropertiesService.getScriptProperties(), lock = LockService.getScriptLock(), made = false, key;
+  lock.waitLock(30000);
+  try {
+    // 기다리는 사이 바뀌었을 수 있어서 잠금 안에서 다시 읽어요
+    var all = sp.getProperties();
+    key = all[INV_.key];
+    if (!key || fresh === true) {
+      key = Utilities.base64EncodeWebSafe(invRandom32_()).replace(/=/g, '');
+      sp.setProperty(INV_.key, key);
+      made = true;
+    }
+    if (!all[INV_.genKey]) sp.setProperty(INV_.genKey, Utilities.base64Encode(invRandom32_()));
+  } finally {
+    lock.releaseLock();
+  }
+  if (made) logSuspect_('(사장님 화면)', '재고 연결 키 만듦', '');
+  return { link: url + '#gpinv1.' + key, made: made };
+}
+
+/**
+ * 사장님 화면 [확인]: 입구가 제대로 열렸는지 일곱 줄(키·웹 앱·배포·폴더·쓰기·지우기·공간)로 알려 줘요.
+ * 줄마다 따로 막아서 어느 오류도 던지지 않고, 키·본문은 결과에 넣지 않아요.
+ */
+function adminInvTest(pin) {
+  adminAuth_(pin);
+  var lines = [], sp = PropertiesService.getScriptProperties();
+  function add(k, ok, text) { lines.push({ k: k, ok: ok, text: text }); return ok; }
+  function why(err) { return String((err && err.message) || err || '').slice(0, 80); }
+  function ctx() { return { all: sp.getProperties(), sp: sp, now: Date.now(), trashed: 0 }; }
+  var all0 = sp.getProperties();
+  if (!all0[INV_.key] || !all0[INV_.genKey]) {
+    add('key', false, '[키 만들기]를 먼저 눌러 주세요.');
+    return { ok: false, lines: lines };
+  }
+  add('key', true, '연결 키가 있어요.');
+  try {
+    var res = UrlFetchApp.fetch(invExecUrl_(), {
+      method: 'post', contentType: 'application/json', muteHttpExceptions: true,
+      payload: JSON.stringify({ key: all0[INV_.key], op: 'selftest', req: Utilities.getUuid(), server: new Array(33).join('0'), epoch: null }),
+    });
+    var j = null;
+    try { j = JSON.parse(res.getContentText()); } catch (err) { j = null; }
+    if (j && j.code === 'unknown_op') add('post', true, '웹 앱이 답해요.');
+    else if (j && j.code === 'bad_key') add('post', false, '웹 앱이 다른 시트의 것이에요.');
+    else add('post', false, '웹 앱이 아직 예전 버전이에요. 배포 → 배포 관리 → 연필 → 새 버전 → 배포를 눌러 주세요.');
+  } catch (err) {
+    add('post', false, '웹 앱을 못 불렀어요. ' + why(err));
+  }
+  var deployMsg = '웹 앱이 아직 예전 버전이에요. 배포 → 배포 관리 → 연필 → 새 버전 → 배포를 눌러 주세요.';
+  try {
+    if (String(all0[HEALTH_.ver] || '').split(',').indexOf(CODE_VER) > 0) add('deploy', false, deployMsg);
+    else add('deploy', true, '배포가 최신이에요.');
+  } catch (err) {
+    add('deploy', false, why(err));
+  }
+  var c = ctx(), dir = null;
+  try {
+    dir = invFolder_(c, 'backup');
+    invFolder_(ctx(), 'update');
+    add('folder', true, '드라이브 폴더를 쓸 수 있어요.');
+  } catch (err) {
+    dir = null;
+    add('folder', false, err && err.inv && err.inv.code === 'not_owner' ? '같은 이름의 폴더가 사장님 것이 아니에요.' : '드라이브 권한이 없어요. Apps Script 편집기에서 setup을 한 번 실행하고 권한을 허용해 주세요.');
+  }
+  try {
+    if (!dir) throw new Error('폴더 없음');
+    invPut_(c, dir, '연결확인.txt', Utilities.newBlob('ok', 'text/plain', '연결확인.txt'), '');
+    var back = invFiles_(dir, '연결확인.txt');
+    if (back.length === 1 && back[0].getBlob().getDataAsString() === 'ok') add('write', true, '백업 폴더에 쓸 수 있어요.');
+    else add('write', false, '쓴 파일을 다시 읽지 못했어요.');
+  } catch (err) {
+    add('write', false, '백업 폴더에 못 써요. ' + why(err));
+  }
+  try {
+    if (!dir) throw new Error('폴더 없음');
+    var before = c.trashed;
+    invFiles_(dir, '연결확인.txt').forEach(function (f) { invDelete_(c, f); });
+    if (c.trashed > before) add('delete', false, '아주 지우기가 안 돼서 휴지통으로 보냈어요. 백업은 되지만 드라이브 공간을 더 써요. 이 화면을 개발자에게 보내 주세요.');
+    else add('delete', true, '아주 지울 수 있어요.');
+  } catch (err) {
+    add('delete', false, '지우지 못했어요. ' + why(err));
+  }
+  try {
+    var free = invDrive_().free_mb;
+    if (free == null) add('space', false, '남은 공간을 못 읽었어요.');
+    else if (free < 1024) add('space', false, '남은 공간이 1GB 아래예요.');
+    else add('space', true, '남은 공간 약 ' + Math.floor(free / 1024) + 'GB');
+  } catch (err) {
+    add('space', false, why(err));
+  }
+  return { ok: lines.every(function (l) { return l.ok; }), lines: lines };
+}
 
 
 /* ───────────── 예전 휴무표 가져오기 (한 해 치) ───────────── */
@@ -10485,7 +10739,7 @@ function info_(set, a) {
     names[p.name] = true;
   });
   var recs = placeRecs_();
-  return {
+  var out = {
     store: set.store,
     role: admin ? 'admin' : 'manager',
     stores: stores_().filter(function (st) { return admin || a.stores.indexOf(st.name) >= 0; }).map(function (st) {
@@ -10509,6 +10763,8 @@ function info_(set, a) {
     joinCode: admin ? set.joinCode : '', // 입사 코드(신입에게 알려 주는 숫자)
     staffCode: admin ? set.staffCode : '', // 직원 화면 입장 코드
   };
+  if (admin) out.inv = invInfo_(); // 재고 서버 연결 상태(키 자체는 안 넣어요)
+  return out;
 }
 
 /** 입사 코드 정하기(숫자 4~6자리). 비우면 코드 없이 등록할 수 있어요. */

@@ -2348,6 +2348,433 @@ test('update_part: version·seq가 틀리면 bad_request, 없는 판은 no_updat
   assert.equal(post(g, 'update_part', { version: '4.0.0', seq: 1 }).code, 'no_update');
 });
 
+/* ───── probe·감시·의심기록: 공개 주소 열어 보기와 10분 감시(checkMissing 안) ───── */
+
+const MIN = 60000;
+const PUB = 'https://inv.example.com'; // 서버가 hello로 알린 공개 주소
+// 서버의 GET /api/v1/hello 답(약속 2-2)
+const HELLO = { code: 200, body: JSON.stringify({ ok: true, epoch: EPOCH }) };
+// 감시가 보내는 글의 본문 줄(약속 1-12의 글 그대로)
+const DOWN = '재고 서버 PC가 꺼졌거나 인터넷이 끊긴 것 같아요 (코드: pc_down)';
+const BACK = '재고 서버가 다시 연결됐어요 (코드: pc_back)';
+const TUNNEL = '재고 서버는 켜져 있는데 밖에서 주소가 안 열려요. 연결 프로그램을 확인해 주세요 (코드: tunnel_down)';
+const STALE = '재고 백업이 하루 넘게 안 됐어요 (코드: backup_stale)';
+const SAC = "재고 서버 PC의 스마트 앱 컨트롤이 켜져 있거나 '평가' 중이에요. '끔'으로 바꿔 주세요(켜져 있으면 다음 시작부터 서버가 막혀요) (코드: sac_on)";
+const LOW = '구글 드라이브 남은 공간이 1GB 아래예요. 재고 백업이 멈출 수 있어요 (코드: drive_low)';
+const CLOCK7 = '재고 서버 PC 시계가 7분 틀려요 (코드: clock_off)';
+// 텔레그램을 켠 world(opts)
+const watched = (opts) => { const g = world(opts); tgOn(g); return g; };
+// 시계만 min분 옮겨요 · 시계를 min분 옮기고 10분 자동 실행(checkMissing)을 돌려요
+const later = (g, min) => g.setNow(g.gs.Date.now() + min * MIN);
+const tick = (g, min) => { later(g, min); g.gs.checkMissing(); };
+// 지금 감시 상태(inv:w, 없으면 {})
+const watchOf = (g) => JSON.parse(g.props.get('inv:w') || '{}');
+
+test('probe: 공개 주소를 모르면 no_public_url', () => {
+  const g = watched();
+  g.web.handler = () => HELLO;
+  assert.deepEqual(post(g, 'probe'), { ok: false, code: 'no_public_url', msg: '공개 주소를 아직 몰라요.', now: T0 });
+  assert.equal(g.web.calls.length, 0);
+});
+
+test('probe: 200이고 epoch이 있어야 reachable', () => {
+  const g = watched();
+  post(g, 'hello', { public_url: PUB });
+  // 답 하나로 probe를 보내요 → 답의 {reachable, http, epoch}. 어느 때도 한 번만 열어요(다시 하지 않아요)
+  const probe = (answer) => {
+    g.web.calls.length = 0;
+    g.web.handler = answer;
+    const r = post(g, 'probe');
+    assert.equal(r.ok, true, JSON.stringify(r));
+    assert.equal(typeof r.ms, 'number');
+    assert.equal(g.web.calls.length, 1, '다시 하지 않아요');
+    return { reachable: r.reachable, http: r.http, epoch: r.epoch };
+  };
+  assert.deepEqual(probe(() => HELLO), { reachable: true, http: 200, epoch: EPOCH });
+  const call = g.web.calls[0];
+  assert.equal(call.url, 'https://inv.example.com/api/v1/hello');
+  assert.equal(call.opts.followRedirects, false);
+  assert.equal(call.opts.muteHttpExceptions, true);
+  assert.deepEqual(probe(() => ({ code: 302, body: '' })), { reachable: false, http: 302, epoch: null });
+  assert.deepEqual(probe(() => ({ code: 200, body: '<html>로그인</html>' })), { reachable: false, http: 200, epoch: null });
+  assert.deepEqual(probe(() => ({ code: 503, body: JSON.stringify({ epoch: EPOCH }) })), { reachable: false, http: 503, epoch: null }, '200이 아니면');
+  assert.deepEqual(probe(() => ({ code: 200, body: JSON.stringify({ epoch: 'abc' }) })), { reachable: false, http: 200, epoch: null }, 'epoch 모양');
+  assert.deepEqual(probe(() => { throw new Error('Address unavailable: ' + PUB + '/api/v1/hello'); }), { reachable: false, http: 0, epoch: null });
+});
+
+test('감시: hello가 30분 넘게 없으면 pc_down, 6시간에 한 번', () => {
+  const g = watched();
+  post(g, 'hello');
+  for (let i = 0; i < 3; i++) tick(g, 10);
+  assert.equal(countOf(g, DOWN), 0, 'hello 뒤 30분까지는 조용해요');
+  tick(g, 1);
+  assert.equal(countOf(g, DOWN), 1, '31분째');
+  // 바뀐 것이 없으면 inv:w를 다시 쓰지 않아요(띄어 쓴 글이 그대로 남아요)
+  const spaced = JSON.stringify(watchOf(g), null, 1);
+  g.props.set('inv:w', spaced);
+  tick(g, 10);
+  assert.equal(countOf(g, DOWN), 1, '10분 뒤에도 한 번');
+  assert.equal(g.props.get('inv:w'), spaced);
+  tick(g, 349);
+  assert.equal(countOf(g, DOWN), 1, '6시간이 되기 1분 전');
+  tick(g, 1);
+  assert.equal(countOf(g, DOWN), 2, '6시간 뒤');
+  assert.equal(watchOf(g).down_at, g.gs.Date.now());
+});
+
+test('감시: 다시 오면 pc_back 한 번', () => {
+  const g = watched();
+  post(g, 'hello');
+  tick(g, 31);
+  assert.equal(countOf(g, DOWN), 1);
+  post(g, 'hello');
+  tick(g, 10);
+  assert.equal(countOf(g, BACK), 1);
+  post(g, 'hello');
+  tick(g, 10);
+  assert.equal(countOf(g, BACK), 1, '꺼짐 알림 하나에 한 번');
+  // 꺼짐 알림이 없었으면 pc_back도 없어요
+  const h = watched();
+  for (let i = 0; i < 4; i++) {
+    post(h, 'hello');
+    tick(h, 10);
+  }
+  assert.equal(countOf(h, BACK), 0);
+  assert.equal(countOf(h, DOWN), 0);
+});
+
+test('감시: 알림이 안 갔으면 다음 10분에 다시 보내요', () => {
+  const g = watched();
+  const lines = logs(g);
+  post(g, 'hello');
+  tick(g, 30);
+  g.tg.down = true;
+  tick(g, 1);
+  assert.equal(countOf(g, DOWN), 0);
+  assert.notEqual(watchOf(g).down, true, '못 보낸 꺼짐은 적지 않아요');
+  g.tg.down = false;
+  tick(g, 10);
+  assert.equal(countOf(g, DOWN), 1, '다음 10분에');
+  assert.equal(watchOf(g).down, true);
+  // pc_back도 같아요
+  post(g, 'hello');
+  g.tg.down = true;
+  tick(g, 10);
+  assert.equal(countOf(g, BACK), 0);
+  assert.equal(watchOf(g).down, true);
+  g.tg.down = false;
+  tick(g, 10);
+  assert.equal(countOf(g, BACK), 1, '다음 10분에');
+  assert.equal(watchOf(g).down, false);
+  assert.ok(lines.every((l) => !l.includes(KEY)));
+});
+
+test('감시: 아무도 재고 서버로 안 정했으면 조용해요', () => {
+  const g = watched({ claim: false });
+  g.web.handler = () => HELLO;
+  g.props.set('inv:url', PUB);
+  g.props.set('inv:seen', JSON.stringify({ at: T0 - 2 * HOUR, epoch: EPOCH }));
+  g.props.set('inv:since', String(T0 - 40 * HOUR));
+  g.props.set('inv:st', JSON.stringify({ at: T0, sac: 'on', clock: -420000, free: 10 }));
+  for (let i = 0; i < 4; i++) tick(g, 10);
+  assert.deepEqual(invTexts(g), []);
+  assert.equal(g.web.calls.length, 0);
+});
+
+test('감시: 밤이나 출퇴근 알림이 없는 날에도 돌고, 밤에는 소리 없이 보내요', () => {
+  const g = watched();
+  g.gs.setSetting_('앱시작일', '2027-01-01'); // 앱 시작 전이라 출퇴근 알림이 없는 날
+  g.setKst('2026-12-05 01:00');
+  post(g, 'hello');
+  // kst에 꺼짐 알림을 처음부터 다시 보게 하고 돌려요 → 그때 간 pc_down 글들의 disable_notification
+  const quietAt = (kst) => {
+    g.setKst(kst);
+    g.props.delete('inv:w');
+    const n = g.tg.sent.length;
+    g.gs.checkMissing();
+    return g.tg.sent.slice(n).filter((m) => m.text.split('\n')[2] === DOWN).map((m) => m.disable_notification);
+  };
+  assert.deepEqual(quietAt('2026-12-05 02:00'), [true], '밤');
+  assert.deepEqual(quietAt('2026-12-05 06:59'), [true]);
+  assert.deepEqual(quietAt('2026-12-05 07:00'), [false], '낮');
+  assert.deepEqual(quietAt('2026-12-05 22:59'), [false]);
+  assert.deepEqual(quietAt('2026-12-05 23:00'), [true]);
+});
+
+test('감시: 감시가 오류를 내도 checkMissing은 끝나요', () => {
+  const g = watched();
+  const lines = logs(g);
+  g.props.set('inv:w', '{');
+  g.props.set('inv:seen', 'x');
+  g.props.set('inv:st', '[');
+  g.setKst('2026-12-04 14:10');
+  assert.doesNotThrow(() => g.gs.checkMissing());
+  assert.equal(g.props.get('health:beat'), '2026-12-04 14:10');
+  // 감시의 한 부분이 오류를 내도 다음 부분은 해요(공개 주소 → 상태 값)
+  g.props.set('inv:seen', JSON.stringify({ at: g.gs.Date.now(), epoch: EPOCH }));
+  g.props.set('inv:url', PUB);
+  g.props.set('inv:st', JSON.stringify({ at: g.gs.Date.now(), sac: 'on', clock: 0, free: 5000 }));
+  g.gs.invOpen_ = () => { throw new Error('시험 오류 1'); };
+  assert.doesNotThrow(() => tick(g, 10));
+  assert.equal(countOf(g, SAC), 1);
+  assert.ok(lines.includes('[inv] watch: 시험 오류 1'), JSON.stringify(lines));
+  // 감시가 통째로 오류를 내도
+  g.gs.invWatch_ = () => { throw new Error('시험 오류 2'); };
+  assert.doesNotThrow(() => tick(g, 10));
+  assert.equal(g.props.get('health:beat'), '2026-12-04 14:30');
+  assert.ok(lines.includes('[inv] watch: 시험 오류 2'), JSON.stringify(lines));
+  assert.ok(lines.every((l) => !l.includes(KEY)));
+});
+
+test('감시: 웹에서 부른 checkMissing은 감시를 안 돌려요', () => {
+  const g = watched();
+  g.web.handler = () => HELLO;
+  post(g, 'hello', { public_url: PUB });
+  later(g, 31);
+  const w = g.props.get('inv:w');
+  g.setActiveUser(''); // 웹 앱을 다른 사람이 열었어요(ownerRun_이 거짓)
+  g.gs.checkMissing();
+  assert.equal(g.web.calls.length, 0);
+  assert.deepEqual(invTexts(g), []);
+  assert.equal(g.props.get('inv:w'), w);
+  g.setActiveUser('owner@example.com');
+  g.gs.checkMissing();
+  assert.equal(countOf(g, DOWN), 1);
+});
+
+test('감시: 공개 주소는 1시간에 한 번, PC가 살아 있을 때만 열어 봐요', () => {
+  const g = watched();
+  g.web.handler = () => HELLO;
+  post(g, 'hello', { public_url: PUB });
+  tick(g, 10);
+  for (let i = 1; i < 12; i++) {
+    post(g, 'hello');
+    tick(g, 10);
+  }
+  assert.equal(g.web.calls.length, 2, '14:10·15:10');
+  assert.ok(g.web.calls.every((c) => c.url === PUB + '/api/v1/hello'));
+  // 마지막 hello(15:50)가 31분 넘게 없으면 열 때(16:10)가 지나도 안 열어요
+  later(g, 21);
+  g.gs.checkMissing();
+  for (let i = 0; i < 3; i++) tick(g, 10);
+  assert.equal(g.web.calls.length, 2);
+  assert.equal(countOf(g, TUNNEL), 0);
+});
+
+test('감시: 주소가 안 열리면 tunnel_down, 6시간에 한 번', () => {
+  const g = watched();
+  g.web.handler = () => { throw new Error('Address unavailable: ' + PUB + '/api/v1/hello'); };
+  post(g, 'hello', { public_url: PUB });
+  tick(g, 10);
+  assert.equal(countOf(g, TUNNEL), 1, '14:10');
+  // 1시간 뒤(15:10) 또 안 열려도 한 번
+  later(g, 50);
+  post(g, 'hello');
+  tick(g, 10);
+  assert.equal(g.web.calls.length, 2);
+  assert.equal(countOf(g, TUNNEL), 1, '1시간 뒤');
+  // 6시간 뒤(20:10)
+  later(g, 290);
+  post(g, 'hello');
+  tick(g, 10);
+  assert.equal(g.web.calls.length, 3);
+  assert.equal(countOf(g, TUNNEL), 2, '6시간 뒤');
+  // 502도 안 열린 것이고, 못 보냈으면 다음 10분에 다시 열어 보고 보내요
+  const h = watched();
+  logs(h);
+  h.web.handler = () => ({ code: 502, body: 'Bad Gateway' });
+  post(h, 'hello', { public_url: PUB });
+  h.tg.down = true;
+  tick(h, 10);
+  assert.equal(countOf(h, TUNNEL), 0);
+  assert.equal(h.web.calls.length, 1);
+  h.tg.down = false;
+  post(h, 'hello');
+  tick(h, 10);
+  assert.equal(h.web.calls.length, 2, '다음 10분에 다시 열어 봐요');
+  assert.equal(countOf(h, TUNNEL), 1);
+});
+
+test('감시: 전체 백업이 36시간 넘게 없으면 backup_stale, 하루 한 번', () => {
+  const g = watched();
+  g.props.set('inv:since', String(T0 - 36 * HOUR - 1));
+  g.gs.checkMissing();
+  assert.equal(countOf(g, STALE), 1);
+  tick(g, 10);
+  assert.equal(countOf(g, STALE), 1, '같은 날');
+  g.setKst('2026-12-05 09:00');
+  g.gs.checkMissing();
+  assert.equal(countOf(g, STALE), 2, '다음 날');
+  // inv:full이 정확히 36시간 전이면 아직이에요
+  const f = watched();
+  f.props.set('inv:since', String(T0 - 100 * HOUR));
+  f.props.set('inv:full', String(T0 - 36 * HOUR));
+  f.gs.checkMissing();
+  assert.equal(countOf(f, STALE), 0);
+  // 1시간 전에 claim했고 전체 백업이 아직 없으면 아직이에요
+  const c = watched({ claim: false });
+  assert.equal(post(c, 'claim', { admin_pin: ADMIN }).claimed, true);
+  tick(c, 60);
+  assert.equal(countOf(c, STALE), 0);
+});
+
+test('감시: 상태 값으로 sac_on·drive_low·clock_off', () => {
+  // 지금 받은 상태 값(기본은 알릴 것 없음)에 v를 덮어 둬요
+  const st = (g, v) => g.props.set('inv:st', JSON.stringify({ at: g.gs.Date.now(), sac: 'off', clock: 0, free: 5000, ...v }));
+  const g = watched();
+  st(g, { sac: 'on', clock: -420000, free: 1023 });
+  g.gs.checkMissing();
+  assert.deepEqual(invTexts(g).sort(), [SAC, LOW, CLOCK7].sort());
+  tick(g, 10);
+  assert.equal(invTexts(g).length, 3, '같은 날 다시는 안 가요');
+  // eval도 보내요(받은 지 정확히 36시간인 값까지 봐요). 시계가 틀린 분은 반올림해요
+  const e = watched();
+  e.props.set('inv:st', JSON.stringify({ at: T0 - 36 * HOUR, sac: 'eval', clock: 330000, free: 5000 }));
+  e.gs.checkMissing();
+  assert.deepEqual(invTexts(e).sort(), [SAC, '재고 서버 PC 시계가 6분 틀려요 (코드: clock_off)'].sort());
+  // 알리지 않는 값(약속 1-12: unknown은 읽지 못한 것)
+  const q = watched();
+  for (const v of [{ sac: 'unknown' }, { sac: 'off' }, { sac: null }, { free: 1024 }, { free: null }, { clock: 300000 }, { clock: -300000 }, { clock: null }]) {
+    st(q, v);
+    tick(q, 10);
+    assert.deepEqual(invTexts(q), [], JSON.stringify(v));
+  }
+  // 36시간보다 옛날 값은 안 봐요
+  q.props.set('inv:st', JSON.stringify({ at: q.gs.Date.now() - 36 * HOUR - 1, sac: 'on', clock: -420000, free: 10 }));
+  q.gs.checkMissing();
+  assert.deepEqual(invTexts(q), []);
+  // 다른 서버가 claim하면 옛 PC의 상태 값은 지워져요
+  const o = watched();
+  st(o, { sac: 'on' });
+  assert.equal(post(o, 'claim', { admin_pin: ADMIN }, { server: OTHER }).claimed, true);
+  tick(o, 10);
+  assert.equal(countOf(o, SAC), 0);
+});
+
+test('감시: 잠금을 잡은 채 밖을 열지 않고, 잠금이 바빠도 돌아요', () => {
+  const g = watched();
+  g.web.handler = () => HELLO;
+  post(g, 'hello', { public_url: PUB }); // 살아 있고 inv:w가 없어서 주소를 열 때
+  g.props.set('inv:st', JSON.stringify({ at: T0, sac: 'on', clock: 0, free: 5000 }));
+  const u = used(g, () => g.gs.checkMissing());
+  assert.ok(u.fetch >= 2, JSON.stringify(u));
+  assert.equal(g.web.calls.length, 1);
+  assert.equal(countOf(g, SAC), 1);
+  assert.equal(u.fetchInLock, 0);
+  assert.equal(u.driveInLock, 0);
+  later(g, 31);
+  g.setLockBusy(true);
+  g.gs.checkMissing();
+  assert.equal(countOf(g, DOWN), 1, '잠금이 바빠도');
+});
+
+test('의심기록: 다음 날 하루 한 줄씩 적고 칸을 지워요', () => {
+  const g = watched();
+  const Y = 'inv:d:2026-12-03:';
+  const old = {
+    [Y + 'pin:김시험']: '4', [Y + 'adm']: '2', [Y + 'key']: '37', [Y + 'a:disk_low']: '1', [Y + 'bytes']: '10',
+    [Y + 'a:login_fail_name:김시험']: '2',
+  };
+  for (const [k, v] of Object.entries(old)) g.props.set(k, v);
+  g.props.set('inv:d:2026-12-04:pin:김시험', '1');
+  const before = suspects(g).length;
+  g.gs.checkMissing();
+  const rows = suspects(g).slice(before).map((r) => r.slice(1));
+  assert.deepEqual(rows.sort(), [
+    ['김시험', '재고 로그인 비밀번호 틀림', '12/03 하루 합계 4번'],
+    ['(재고 서버)', '재고 관리자 비밀번호 틀림', '12/03 하루 합계 2번'],
+    ['(재고 서버)', '재고 연결 키 틀림', '12/03 하루 합계 약 37번'],
+  ].sort());
+  for (const k of Object.keys(old)) assert.equal(g.props.has(k), false, k);
+  assert.equal(g.props.get('inv:d:2026-12-04:pin:김시험'), '1', '오늘 칸은 남아요');
+  tick(g, 10);
+  assert.equal(suspects(g).length, before + 3, '한 번 더 돌려도 그대로');
+  // 한 번에 40칸까지 지워요
+  for (let i = 0; i < 45; i++) g.props.set('inv:d:2026-12-02:a:x' + i, '1');
+  const left = () => [...g.props.keys()].filter((k) => k.startsWith('inv:d:2026-12-02:')).length;
+  tick(g, 10);
+  assert.equal(left(), 5);
+  tick(g, 10);
+  assert.equal(left(), 0);
+});
+
+test('의심기록: 틀린 키 횟수를 캐시에서 속성으로 옮겨요', () => {
+  const g = watched();
+  const badKey = (n) => { for (let i = 0; i < n; i++) assert.equal(post(g, 'hello', {}, { key: 'x' }).code, 'bad_key'); };
+  badKey(5);
+  g.gs.checkMissing();
+  assert.equal(g.props.get('inv:d:2026-12-04:key'), '5');
+  // 캐시가 비워져 다시 세면 큰 쪽이에요
+  g.cache.delete('inv:bk');
+  badKey(2);
+  assert.equal(g.cache.get('inv:bk'), '2026-12-04|2');
+  tick(g, 10);
+  assert.equal(g.props.get('inv:d:2026-12-04:key'), '5');
+  assert.equal(g.cache.get('inv:bk'), '2026-12-04|2', '오늘 것은 캐시를 그대로 둬요');
+  badKey(4);
+  tick(g, 10);
+  assert.equal(g.props.get('inv:d:2026-12-04:key'), '6');
+});
+
+test('의심기록: 자정 뒤 틀린 키 줄은 한 번만', () => {
+  const g = watched();
+  g.setKst('2026-12-03 23:55');
+  for (let i = 0; i < 5; i++) assert.equal(post(g, 'hello', {}, { key: 'x' }).code, 'bad_key');
+  const before = suspects(g).length;
+  for (const t of ['2026-12-04 00:05', '2026-12-04 00:15', '2026-12-04 00:25']) {
+    g.setKst(t);
+    g.gs.checkMissing();
+  }
+  const rows = suspects(g).slice(before).map((r) => r.slice(1)).filter((r) => r[1] === '재고 연결 키 틀림');
+  assert.deepEqual(rows, [['(재고 서버)', '재고 연결 키 틀림', '12/03 하루 합계 약 5번']]);
+  assert.equal(g.cache.has('inv:bk'), false);
+});
+
+test('시트 불변: 입구 기능은 시트를 안 써요', () => {
+  const g = watched();
+  // 탭마다 [이름, 값 전부]
+  const snap = () => g.gs.SpreadsheetApp.getActiveSpreadsheet().getSheets().map((s) => [s.getName(), plain(s.getDataRange().getValues())]);
+  const before = snap();
+  g.web.handler = () => HELLO;
+  const ok = (r, op) => assert.equal(r.ok, true, op + ' ' + JSON.stringify(r));
+  ok(post(g, 'hello', { public_url: PUB }), 'hello');
+  ok(post(g, 'claim', { admin_pin: ADMIN }), 'claim');
+  ok(login(g, '김시험', '0123'), 'login');
+  assert.equal(login(g, '김시험', '9999').code, 'bad_pin');
+  ok(post(g, 'today', { names: ['김시험', '박시험'] }), 'today');
+  ok(post(g, 'roster'), 'roster');
+  ok(post(g, 'admin', { pin: ADMIN }), 'admin');
+  assert.equal(post(g, 'admin', { pin: '000000' }).code, 'bad_admin_pin');
+  ok(post(g, 'alert', { code: 'disk_low', n: 100 }), 'alert');
+  ok(post(g, 'status', { status: FULL }), 'status');
+  ok(post(g, 'update_info'), 'update_info');
+  const m = sendBackup(g, DB_ID, [chunk(10)]); // backup_part
+  ok(finish(g, DB_ID, m), 'backup_done');
+  ok(post(g, 'backup_list', { admin_pin: ADMIN }), 'backup_list');
+  ok(post(g, 'probe'), 'probe');
+  assert.deepEqual(snap(), before);
+});
+
+test('감시: 지난 틀림 칸을 치워요', () => {
+  const g = watched();
+  const A = 'inv:f:' + 'a1'.repeat(16), B = 'inv:f:' + 'b2'.repeat(16), C = 'inv:f:' + 'c3'.repeat(16);
+  const gone = JSON.stringify({ s: T0 - 2 * HOUR, n: 3, u: 0 }); // 창이 지났어요
+  const locked = JSON.stringify({ s: T0 - 2 * HOUR, n: 31, u: T0 + 10 * MIN }); // 창은 지났지만 막힌 동안이에요
+  const fresh = JSON.stringify({ s: T0 - 10 * MIN, n: 3, u: 0 }); // 아직 창 안이에요
+  g.props.set(A, gone);
+  g.props.set(B, locked);
+  g.props.set(C, fresh);
+  g.props.set('inv:fa', gone);
+  g.gs.checkMissing();
+  assert.equal(g.props.has(A), false);
+  assert.equal(g.props.get(B), locked);
+  assert.equal(g.props.get(C), fresh);
+  assert.equal(g.props.has('inv:fa'), false);
+  g.props.set('inv:fa', locked);
+  tick(g, 1);
+  assert.equal(g.props.get('inv:fa'), locked);
+});
+
 /* ───── 표면: 웹 화면에서 부를 수 있는 함수와 ES5 ───── */
 
 // 이 계획 전에 Code.gs에 있던 '_'로 안 끝나는 함수(109개)
@@ -2384,4 +2811,202 @@ test('표면: 웹 화면에서 부를 수 있는 새 함수는 doPost·adminInvK
   assert.ok(d0 > 0 && d1 > d0, 'doPost가 있어요');
   const door = lines.slice(start, end).concat(lines.slice(d0, d1 + 1)).join('\n');
   for (const re of [/=>/, /\blet\b/, /\bconst\b/, /`/, /\.\.\./]) assert.equal(re.test(door), false, String(re));
+});
+
+/* ───── 연결 키·확인 버튼·화면: 사장님 화면의 '재고 서버 연결' 카드 ───── */
+
+// invKey·invGenKey를 지운 새 시트
+function bare() {
+  const g = world({ claim: false });
+  g.props.delete('invKey');
+  g.props.delete('invGenKey');
+  return g;
+}
+const LINK_RE = /^https:\/\/script\.google\.com\/macros\/s\/TEST\/exec#gpinv1\.[A-Za-z0-9_-]{43}$/;
+const keyOf = (link) => link.split('#gpinv1.')[1];
+
+test('연결 키: 처음 누르면 키 둘을 만들고 한 줄 연결 정보를 줘요', () => {
+  const g = bare();
+  const r = g.gs.adminInvKey(ADMIN);
+  assert.equal(r.made, true);
+  assert.match(r.link, LINK_RE);
+  assert.equal(g.props.get('invKey'), keyOf(r.link));
+  assert.equal(Buffer.from(g.props.get('invGenKey'), 'base64').length, 32);
+  assert.equal(post(g, 'admin', { pin: ADMIN }, { key: keyOf(r.link) }).ok, true);
+});
+
+test('연결 키: 다시 누르면 같은 키를 보여 줘요', () => {
+  const g = bare();
+  const a = g.gs.adminInvKey(ADMIN);
+  const b = g.gs.adminInvKey(ADMIN);
+  assert.equal(b.made, false);
+  assert.equal(b.link, a.link);
+});
+
+test('연결 키: 새로 만들면 예전 키는 바로 bad_key이고 세대 값 키는 그대로예요', () => {
+  const g = bare();
+  const a = g.gs.adminInvKey(ADMIN);
+  const gen = g.props.get('invGenKey');
+  g.props.set('inv:active', SERVER);
+  const before = roster(g, { key: keyOf(a.link) });
+  assert.equal(before.ok, true);
+  const gens0 = plain(before.staff.map((p) => p.gen));
+  const b = g.gs.adminInvKey(ADMIN, true);
+  assert.equal(b.made, true);
+  assert.notEqual(keyOf(b.link), keyOf(a.link));
+  assert.equal(post(g, 'hello', {}, { key: keyOf(a.link) }).code, 'bad_key');
+  assert.equal(post(g, 'hello', {}, { key: keyOf(b.link) }).ok, true);
+  assert.equal(g.props.get('invGenKey'), gen);
+  const after = roster(g, { key: keyOf(b.link) });
+  assert.deepEqual(plain(after.staff.map((p) => p.gen)), gens0);
+  assert.equal(g.props.get('inv:active'), SERVER);
+});
+
+test('연결 키: 관리자만, 키는 기록에 안 남아요', () => {
+  const g = bare();
+  const lines = logs(g);
+  assert.throws(() => g.gs.adminInvKey('000000'));
+  assert.throws(() => g.gs.adminInvKey('246813'));
+  assert.equal(g.props.get('invKey') === undefined || g.props.get('invKey') === null, true);
+  const a = g.gs.adminInvKey(ADMIN);
+  g.gs.adminInvKey(ADMIN);
+  const k = keyOf(a.link);
+  assert.equal(lines.join('\n').includes(k), false);
+  assert.equal(JSON.stringify(suspects(g)).includes(k), false);
+  const rows = suspects(g).filter((r) => r[2] === '재고 연결 키 만듦');
+  assert.equal(rows.length, 1, '다시 보기에는 안 늘어요');
+  assert.deepEqual([rows[0][1], rows[0][2], rows[0][3]], ['(사장님 화면)', '재고 연결 키 만듦', '']);
+});
+
+test('연결 키: 웹 앱 주소가 /exec 꼴이 아니면 만들지 않고 알려 줘요', () => {
+  for (const url of ['', 'https://script.google.com/macros/s/TEST/dev']) {
+    const g = bare();
+    g.serviceUrl = url;
+    assert.throws(() => g.gs.adminInvKey(ADMIN), /배포/);
+    assert.equal(g.props.has('invKey'), false);
+  }
+});
+
+test('연결 키: 잠금 안에서 다시 읽어 덮어쓰지 않아요', () => {
+  const g = bare();
+  g.onLock = () => { g.onLock = null; g.props.set('invGenKey', 'ZZZZ'); };
+  g.gs.adminInvKey(ADMIN);
+  assert.equal(g.props.get('invGenKey'), 'ZZZZ');
+});
+
+test('연결 키: info에는 있는지·정했는지·다녀간 때만', () => {
+  const g = world();
+  const h = post(g, 'hello', {});
+  assert.equal(h.ok, true);
+  const info = g.gs.adminToday(ADMIN).info;
+  assert.deepEqual(plain(info.inv), { has: true, claimed: true, seen: h.now });
+  assert.equal(JSON.stringify(g.gs.adminToday(ADMIN)).includes(KEY), false);
+  assert.equal(JSON.stringify(g.gs.adminToday(ADMIN)).includes('KEY'), false);
+  const b = bare();
+  assert.deepEqual(plain(b.gs.adminToday(ADMIN).info.inv), { has: false, claimed: false, seen: 0 });
+  const mgr = g.gs.adminToday({ name: '박시험', pin: '246813' }).info;
+  assert.equal('inv' in mgr, false);
+});
+
+function selftestWorld() {
+  const g = world();
+  g.web.handler = (url, opts) => {
+    assert.equal(url, 'https://script.google.com/macros/s/TEST/exec');
+    return { code: 200, body: g.gs.doPost({ postData: { contents: opts.payload } }).getContent() };
+  };
+  return g;
+}
+const kinds = ['key', 'post', 'deploy', 'folder', 'write', 'delete', 'space'];
+
+test('확인 버튼: 다 되면 ok와 일곱 줄', () => {
+  const g = selftestWorld();
+  const r = g.gs.adminInvTest(ADMIN);
+  assert.equal(r.ok, true, JSON.stringify(r.lines));
+  assert.deepEqual(plain(r.lines.map((l) => l.k)), kinds);
+  assert.ok(r.lines.every((l) => l.ok === true && typeof l.text === 'string'));
+  assert.equal(JSON.parse(g.web.calls[0].opts.payload).op, 'selftest');
+  assert.equal(JSON.stringify(r).includes('KEY'), false);
+  assert.equal(JSON.stringify(r).includes(KEY), false);
+  const dir = g.drive.folders.find((f) => f.name === '재고 백업');
+  assert.ok(dir);
+  assert.equal(g.drive.files.filter((f) => f.name === '연결확인.txt' && !f.trashed).length, 0);
+});
+
+test('확인 버튼: 안 되는 것은 어디서 막혔는지 알려 줘요', () => {
+  const line = (r, k) => r.lines.find((l) => l.k === k);
+  let g = world();
+  g.props.delete('invKey');
+  let r = g.gs.adminInvTest(ADMIN);
+  assert.equal(r.ok, false);
+  assert.equal(line(r, 'key').ok, false);
+  assert.equal(r.lines.length, 1);
+  assert.equal(g.web.calls.length, 0);
+
+  g = selftestWorld();
+  g.web.handler = () => ({ code: 200, body: '<html>x</html>' });
+  r = g.gs.adminInvTest(ADMIN);
+  assert.equal(line(r, 'post').ok, false);
+  assert.match(line(r, 'post').text, /새 버전/);
+
+  g = selftestWorld();
+  g.props.set('health:ver', 'new1,dev');
+  r = g.gs.adminInvTest(ADMIN);
+  assert.equal(line(r, 'deploy').ok, false);
+  assert.match(line(r, 'deploy').text, /배포 관리/);
+
+  g = selftestWorld();
+  g.drive.fail = 'no permission';
+  r = g.gs.adminInvTest(ADMIN);
+  assert.equal(r.ok, false);
+  assert.equal(line(r, 'folder').ok, false);
+  assert.match(line(r, 'folder').text, /권한/);
+
+  g = selftestWorld();
+  g.drive.apiDelete = 'deny';
+  r = g.gs.adminInvTest(ADMIN);
+  assert.equal(line(r, 'delete').ok, false);
+  assert.match(line(r, 'delete').text, /휴지통/);
+  assert.ok(g.drive.files.some((f) => f.name === '연결확인.txt' && f.trashed), '파일은 휴지통에 가 있어요');
+
+  g = selftestWorld();
+  g.drive.quotaFail = true;
+  r = g.gs.adminInvTest(ADMIN);
+  assert.equal(line(r, 'space').ok, false);
+  assert.equal(r.ok, false);
+});
+
+test('화면: 재고 서버 연결 카드가 있어요', () => {
+  const html = fs.readFileSync(path.join(__dirname, '..', 'Admin.html'), 'utf8');
+  assert.ok(html.includes('id="invCard"'));
+  for (const id of ['invState', 'invMake', 'invShow', 'invFresh', 'invLink', 'invCopy', 'invTest', 'invMsg']) assert.ok(html.includes('id="' + id + '"'), id);
+  assert.match(html, /call\('adminInvKey'/);
+  assert.match(html, /call\('adminInvTest'/);
+  const a = html.indexOf('id="staffCodeCard"'), b = html.indexOf('id="invCard"'), c = html.indexOf('id="joinLinkCard"');
+  assert.ok(a > 0 && a < b && b < c);
+});
+
+test('빌드: 950,000바이트를 넘으면 멈춰요', () => {
+  const build = require('../build');
+  assert.equal(build.MAX_DIST_BYTES, 950000);
+  assert.equal(build.checkSize('a'.repeat(950000)), 950000);
+  assert.throws(() => build.checkSize('a'.repeat(950001)), /950000/);
+  assert.equal(build.checkSize('가'.repeat(316666)), 949998);
+  assert.throws(() => build.checkSize('가'.repeat(316667)), /950000/);
+});
+
+test('빌드: 지금 dist는 상한 안이고, 넘으면 파일을 쓰기 전에 멈춰요', () => {
+  const build = require('../build');
+  assert.doesNotThrow(() => build.checkSize(build.bundle()));
+  const src = fs.readFileSync(path.join(__dirname, '..', 'build.js'), 'utf8');
+  const tail = src.slice(src.indexOf('require.main === module'));
+  assert.ok(tail.indexOf('checkSize(') > 0);
+  assert.ok(tail.indexOf('checkSize(') < tail.indexOf('writeFileSync'));
+});
+
+test('빌드: 맨 위 안내에 처음 설치와 코드 바꾼 뒤(새 버전)가 있어요', () => {
+  const build = require('../build');
+  const text = build.bundle();
+  const head = text.slice(0, text.indexOf('*/'));
+  ['처음 설치', '새 배포', '코드를 바꿨을 때', '배포 관리', '새 버전', '주소가 바뀌어요'].forEach(s => assert.ok(head.includes(s), s));
+  assert.ok(!head.includes('`'));
 });

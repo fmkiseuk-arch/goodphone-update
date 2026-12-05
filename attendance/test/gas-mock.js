@@ -306,7 +306,8 @@ function createGas({ now, file = process.env.GAS_FILE || path.join(__dirname, '.
   const calls = { book: 0, propRead: 0, propWrite: 0, lock: 0, drive: 0, fetch: 0, driveInLock: 0, fetchInLock: 0 };
   // 돌려줄 g를 먼저 만들어 둬요. 잠금을 얻으면 g.lockHeld = true이고 g.onLock()을 불러요(releaseLock이면 false).
   // g.cacheTtl: 캐시 칸 → put의 셋째 값(초)
-  const api = { calls, lockHeld: false, onLock: null, cacheTtl: new Map() };
+  // g.serviceUrl: ScriptApp.getService().getUrl()이 돌려주는 웹 앱 주소(기본 /exec)
+  const api = { calls, lockHeld: false, onLock: null, cacheTtl: new Map(), serviceUrl: 'https://script.google.com/macros/s/TEST/exec' };
   const lockGot = () => { api.lockHeld = true; if (api.onLock) api.onLock(); };
   const sheets = [];
   const book = {
@@ -344,6 +345,9 @@ function createGas({ now, file = process.env.GAS_FILE || path.join(__dirname, '.
   // 가짜 텔레그램: tg.updates 에 봇이 받은 메시지를 넣고, tg.sent 로 보낸 메시지를 확인해요.
   // tg.blocked: 봇을 차단한 채팅방 번호(403), tg.gone: 없어진 채팅방 번호(400), tg.offline: 인터넷이 안 돼서 보내지도 못함
   const tg = { sent: [], calls: [], updates: [], down: false, bot: 'goodphone_test_bot', blocked: [], gone: [], offline: false };
+  // 가짜 공개 주소(재고 서버의 https://inv…): 텔레그램도 드라이브 API도 아닌 주소를 열면 web.calls에 {url, opts}가 쌓이고,
+  // web.handler(url, opts)가 돌려준 {code, body}로 답해요(handler가 오류를 내면 그대로 내요). handler가 없으면 unexpected fetch 오류예요
+  const web = { handler: null, calls: [] };
   let clock = now;
 
   class FakeDate extends Date {
@@ -537,7 +541,12 @@ function createGas({ now, file = process.env.GAS_FILE || path.join(__dirname, '.
           return { getResponseCode: () => code, getContentText: () => '' };
         }
         const m = /^https:\/\/api\.telegram\.org\/bot([^/]+)\/(\w+)$/.exec(url);
-        if (!m) throw new Error('unexpected fetch ' + url);
+        if (!m) {
+          web.calls.push({ url, opts });
+          if (!web.handler) throw new Error('unexpected fetch ' + url);
+          const r = web.handler(url, opts);
+          return { getResponseCode: () => r.code, getContentText: () => r.body };
+        }
         const [, token, method] = m;
         const payload = JSON.parse(opts.payload || '{}');
         tg.calls.push({ token, method, payload });
@@ -573,7 +582,7 @@ function createGas({ now, file = process.env.GAS_FILE || path.join(__dirname, '.
         return b;
       },
       EventType: { CLOCK: 'CLOCK', ON_EDIT: 'ON_EDIT', ON_OPEN: 'ON_OPEN', ON_CHANGE: 'ON_CHANGE', ON_FORM_SUBMIT: 'ON_FORM_SUBMIT' },
-      getService: () => ({ getUrl: () => 'https://script.google.com/macros/s/TEST/exec' }),
+      getService: () => ({ getUrl: () => api.serviceUrl }),
       getOAuthToken: () => 'test-oauth-token',
     },
     // 진짜 Apps Script처럼 바이트는 -128~127 숫자 배열이에요
@@ -630,6 +639,7 @@ function createGas({ now, file = process.env.GAS_FILE || path.join(__dirname, '.
     mails,
     triggers,
     tg,
+    web,
     openedIds,
     addBook,
     setLockBusy(v) { lockBusy = v; },
