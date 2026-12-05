@@ -2672,6 +2672,18 @@ function onEdit(e) {
 
 function checkMissing(e) {
   if (!ownerRun_(e)) return; // 웹 앱 주소를 아는 사람이 부르면 아무것도 안 해요(10분 트리거·편집기에서만)
+  try {
+    checkMissingRun_(e);
+  } finally {
+    try {
+      invWatch_(Date.now());
+    } catch (err) {
+      console.error('[inv] watch: ' + String(err && err.message).slice(0, 160));
+    }
+  }
+}
+
+function checkMissingRun_(e) {
   var set = settings_();
   var now = nowKst_();
   healthBeat_(now); // 돈 시각을 적어요(멈추면 사장님 화면에 빨간 띠). 줄을 못 서서 아래 일을 건너뛰어도 적어요
@@ -2954,7 +2966,7 @@ function stepFail_(what, err) {
 }
 
 
-var CODE_VER = '3d67b06b';
+var CODE_VER = '89c8b88b';
 var HEALTH_ = { beat: 'health:beat', setup: 'health:setupAt', seen: 'health:seen', tg: 'health:tg', ver: 'health:ver' };
 var HEALTH_STALE_MS = 30 * 60 * 1000; // 자동 실행이 이만큼 안 돌면 멈춘 거예요(10분마다 도니까 세 번 빠짐)
 var HEALTH_FIX_BEAT = ' 시트 메뉴 출퇴근 → setup 실행을 눌러 주세요. 그동안 미출근 알림과 밤 마감 정리가 멈춰 있어요.';
@@ -5781,6 +5793,7 @@ var INV_OPS_ = {
   status: { fn: invOpStatus_ },
   update_info: { fn: invOpUpdateInfo_ },
   update_part: { fn: invOpUpdatePart_ },
+  probe: { fn: invOpProbe_ },
 };
 
 function invDoor_(e) {
@@ -6501,6 +6514,108 @@ function invOpUpdatePart_(c) {
   if (seq > total) throw invErr_('bad_request');
   var bytes = files[0].getBlob().getBytes().slice((seq - 1) * 2097152, seq * 2097152);
   return { seq: seq, total: total, size: bytes.length, data: Utilities.base64Encode(bytes) };
+}
+
+function invOpen_(url) {
+  var t = Date.now(), http = 0, epoch = null;
+  try {
+    var res = UrlFetchApp.fetch(url + '/api/v1/hello', { method: 'get', followRedirects: false, muteHttpExceptions: true });
+    http = res.getResponseCode();
+    var j = JSON.parse(res.getContentText());
+    if (http === 200 && j && typeof j.epoch === 'string' && INV_RE_.hex.test(j.epoch)) epoch = j.epoch;
+  } catch (err) {
+  }
+  return { reachable: epoch !== null, http: http, epoch: epoch, ms: Date.now() - t };
+}
+
+function invOpProbe_(c) {
+  if (!c.all[INV_.url]) throw invErr_('no_public_url');
+  return invOpen_(c.all[INV_.url]);
+}
+
+function invWatch_(now) {
+  var c = null, t = invDay_(now), live = false;
+  var part = function (fn) {
+    try {
+      fn();
+    } catch (err) {
+      console.error('[inv] watch: ' + String(err && err.message).slice(0, 160));
+    }
+  };
+  part(function () {
+    var sp = PropertiesService.getScriptProperties();
+    c = { now: now, day: t.date, sp: sp, all: sp.getProperties() };
+  });
+  if (!c) return;
+  var all = c.all, opts = { silent: t.min < 420 || t.min >= 1380 };
+  var json = function (k) {
+    try { return JSON.parse(all[k]); } catch (err) { return null; }
+  };
+  var tell = function (code, vars) { return invTell_(c, code, vars, opts); };
+  part(function () {
+    var cache = CacheService.getScriptCache(), bk = String(cache.get(INV_.badKey) || '').split('|'), n = Number(bk[1]) || 0, k = INV_.daily + bk[0] + ':key';
+    if (!n) return;
+    if ((Number(all[k]) || 0) < n) {
+      c.sp.setProperty(k, String(n));
+      all[k] = String(n);
+    }
+    if (bk[0] < c.day) cache.remove(INV_.badKey);
+  });
+  part(function () {
+    var left = 40;
+    Object.keys(all).forEach(function (k) {
+      var m = /^inv:d:(\d{4}-\d{2}-\d{2}):(.+)$/.exec(k);
+      if (!m || m[1] >= c.day || left <= 0) return;
+      var r = m[2], sum = mmdd_(m[1]) + ' 하루 합계 ';
+      if (r.indexOf('pin:') === 0) logSuspect_(r.slice(4), '재고 로그인 비밀번호 틀림', sum + all[k] + '번');
+      else if (r === 'adm') logSuspect_('(재고 서버)', '재고 관리자 비밀번호 틀림', sum + all[k] + '번');
+      else if (r === 'key') logSuspect_('(재고 서버)', '재고 연결 키 틀림', sum + '약 ' + all[k] + '번');
+      c.sp.deleteProperty(k);
+      left--;
+    });
+  });
+  part(function () {
+    Object.keys(all).forEach(function (k) {
+      if ((k.indexOf(INV_.fail) === 0 || k === INV_.adminFail) && !invFail_(all[k], now).n) c.sp.deleteProperty(k);
+    });
+  });
+  if (!all[INV_.active]) return;
+  var j = json(INV_.watch) || {};
+  var w = { down: !!j.down, down_at: Number(j.down_at) || 0, probe_at: Number(j.probe_at) || 0, tun_at: Number(j.tun_at) || 0 }, was = JSON.stringify(w);
+  part(function () {
+    var last = Number((json(INV_.seen) || {}).at) || Number(all[INV_.since]) || 0;
+    if (!last) return;
+    live = now - last <= 1800000;
+    if (!live) {
+      if ((!w.down || now - w.down_at >= 21600000) && tell('pc_down')) {
+        w.down = true;
+        w.down_at = now;
+      }
+    } else if (w.down && tell('pc_back')) {
+      w.down = false;
+    }
+  });
+  part(function () {
+    var url = all[INV_.url];
+    if (!live || !url || now - w.probe_at < 3600000) return;
+    if (invOpen_(url).reachable || now - w.tun_at < 21600000) w.probe_at = now;
+    else if (tell('tunnel_down')) w.tun_at = w.probe_at = now;
+  });
+  part(function () {
+    var base = Math.max(Number(all[INV_.full]) || 0, Number(all[INV_.since]) || 0);
+    if (base > 0 && now - base > 129600000) tell('backup_stale');
+  });
+  part(function () {
+    var st = json(INV_.status);
+    if (st && now - st.at <= 129600000) {
+      if (st.sac === 'on' || st.sac === 'eval') tell('sac_on');
+      if (typeof st.free === 'number' && st.free < 1024) tell('drive_low');
+      if (Math.abs(st.clock) > 300000) tell('clock_off', { n: Math.round(Math.abs(st.clock) / 60000) });
+    }
+  });
+  part(function () {
+    if (JSON.stringify(w) !== was) c.sp.setProperty(INV_.watch, JSON.stringify(w));
+  });
 }
 
 
@@ -10524,4 +10639,4 @@ var PAGES = {
     "    }\n    if (i.tg !== '토큰만') { A.tgCode = null; $('tgCodeBox').hidden = true; }\n  }\n  function showTgCode(r) {\n    if (!r || !r.code) return;\n    A.tgCode = r;\n    $('tgCode').textContent = '/start ' + r.code;\n    $('tgOwnerOpen').href = r.bot ? 'https://t.me/' + r.bot + '?start=own' + r.code : '#';\n    $('tgOwnerOpen').hidden = !r.bot;\n    $('tgCodeBox').hidden = false;\n  }\n  function tgRun(fn, args, okText) {\n    $('tgMsg').className = 'msg';\n    $('tgMsg').textContent = '확인 중…';\n    return call.apply(null, [fn, A.cred].concat(args)).then(function (r) {\n      var info = r.info || r;\n      A.info = info;\n      renderSettings(info);\n      $('tgMsg').textContent = typeof okText === 'function' ? okText(r) : okText;\n    }).catch(function (e) {\n      $('tgMsg').className = 'msg bad';\n      $('tgMsg').textContent = e.message;\n    }).then(function () {\n      // '텔레그램 알림이 안 가요' 빨간 띠도 바로 다시 봐요(고쳤으면 사라지고, 안 되면 새 이유가 보여요)\n      if (fn === 'adminTelegramCheck' || $('health').querySelector('[data-health-key=\"tg\"]')) return loadToday();\n    });\n  }\n  $('tgCheck').addEventListener('click', function () {\n    tgRun('adminTelegramCheck', [], '연결돼 있어요! 텔레그램에 시험 메시지를 보냈어요.');\n  });\n  $('tgSave').addEventListener('click', function () {\n    var t = $('tgToken').value.trim();\n    if (!t) { $('tgMsg').className = 'msg bad'; $('tgMsg').textContent = '토큰을 붙여넣어 주세요.'; return; }\n    tgRun('adminTelegram', [t], function (r) {\n      $('tgToken').value = '';\n      showTgCode(r);\n      return '저장했어요' + (r.bot ? ' (@' + r.bot + ')' : '') + '. [텔레그램 열기]로 봇을 열어 [시작]을 누른 뒤 [연결 확인]을 누르세요.';\n    });\n  });\n  $('tgLink').addEventListener('click', function () {\n" +
     "    tgRun('adminTelegramLink', [], function () {\n      A.tgCode = null;\n      $('tgCodeBox').hidden = true;\n      return '연결됐어요! 텔레그램에 시험 메시지를 보냈어요.';\n    });\n  });\n  $('tgOff').addEventListener('click', function () {\n    if (!confirm('텔레그램 알림을 끌까요? 메일 주소가 있으면 메일로 알림이 가요.')) return;\n    tgRun('adminTelegramOff', [], '텔레그램 연결을 끊었어요.');\n  });\n\n  $('logout').addEventListener('click', function () {\n    if (!confirm('이 폰에서 로그아웃할까요? 다음에 들어올 때 비밀번호를 다시 넣어야 해요.')) return;\n    ss('att:admin', null);\n    ls('att:admin', null);\n    ls('att:admToday', null);\n    ss('att:typed', null);\n    location.reload();\n  });\n\n  var saved = ss('att:admin') || ls('att:admin');\n  if (saved) {\n    var cred = saved;\n    if (saved.charAt(0) === '{') { try { cred = JSON.parse(saved); } catch (e) { cred = null; } }\n    if (cred && typeof cred === 'object' && cred.name) setMode('mgr');\n    if (cred) showSaved(cred); // 마지막으로 본 [오늘]을 먼저(최신 내용이 오면 바꿔요)\n    login(cred);\n  }\n\n  /* 오늘 탭을 보고 있으면 1분마다 저절로 새로고침 */\n  setInterval(function () {\n    if (A.cred && current === 'today' && document.visibilityState === 'visible') loadToday(true);\n  }, 60000);\n</script>\n</body>\n</html>\n",
 };
-// ───── 여기가 끝이에요 (코드 버전 3d67b06b) ─────
+// ───── 여기가 끝이에요 (코드 버전 89c8b88b) ─────
