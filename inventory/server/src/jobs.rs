@@ -9,8 +9,13 @@ use crate::error::ApiError;
 use crate::intake::arrows;
 use crate::limits::TEST_BATCH_MS;
 use crate::St;
+use std::sync::atomic::Ordering;
 use std::sync::Arc;
+use std::time::Duration;
 use tokio::task::JoinHandle;
+
+/// 켠 뒤 문이 열렸는지 보는 간격(첫 `hello`가 문을 먼저 열면 명단을 그때 받으려고요).
+const GATE_POLL: Duration = Duration::from_millis(20);
 
 /// `hello` 한 번의 결과.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -89,7 +94,11 @@ pub fn start(st: &St) -> JobsHandle {
     let gate = {
         let st = Arc::clone(st);
         tokio::spawn(async move {
-            tokio::time::sleep(timing.startup_gate).await;
+            // 첫 `hello`의 답이 문을 먼저 열면 그때, 아니면 `startup_gate` 뒤에 열고 바로 명단을 받아요.
+            let until = tokio::time::Instant::now() + timing.startup_gate;
+            while !st.mode.gate_open() && tokio::time::Instant::now() < until {
+                tokio::time::sleep(GATE_POLL.min(until - tokio::time::Instant::now())).await;
+            }
             st.mode.open_gate();
             daily_roster(&st, timing).await;
         })
@@ -162,6 +171,7 @@ pub async fn sweep_test_batches(st: &St) -> Result<usize, ApiError> {
 async fn daily_roster(st: &St, timing: Timing) {
     loop {
         let applied = matches!(roster::sweep_once(st).await, Ok(Some(_)));
+        st.roster_tries.fetch_add(1, Ordering::SeqCst);
         let wait = if applied {
             timing.roster_every
         } else {

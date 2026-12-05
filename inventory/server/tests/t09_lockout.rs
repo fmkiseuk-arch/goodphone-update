@@ -1160,6 +1160,35 @@ fn daily_roster_job_runs_after_the_gate_and_retries() {
 }
 
 #[test]
+fn daily_roster_starts_as_soon_as_hello_opens_the_gate() {
+    // 켠 뒤 첫 `hello`가 문을 열면 하루 명단도 그때 바로 받아요(문 열기 타이머 5초를 기다리지 않아요).
+    let ts = TestServer::start_with(Opts {
+        timing: goodphone_server::config::Timing {
+            startup_gate: Duration::from_secs(5),
+            ..Opts::default().timing
+        },
+        ..Opts::default()
+    });
+    assert!(ts.state.mode.gate_open());
+    assert!(
+        wait_for(Duration::from_secs(1), || roster_rounds(&ts.door) >= 1),
+        "문이 열린 뒤 1초 안에 명단을 받아야 해요"
+    );
+}
+
+#[test]
+fn start_returns_after_the_first_roster_so_later_keys_are_not_cut() {
+    // 시험 서버는 첫 명단을 마친 뒤에 돌려줘요. 그 뒤에 만든 열쇠(명단과 세대 값이 다른 것도)는
+    // 다음 명단(`roster_every`, 하루) 전까지 그대로예요.
+    let ts = TestServer::start();
+    assert!(ts.state.roster_tries.load(Ordering::SeqCst) >= 1);
+    let kim = login_ok(&ts, INSTALL_A, "김시험", "0420");
+    ts.door.set_pin("김시험", "9999");
+    thread::sleep(Duration::from_millis(600));
+    assert_eq!(ended(&ts, &kim), (None, None));
+}
+
+#[test]
 fn daily_roster_job_retries_soon_when_the_db_write_fails() {
     let clock = TestClock::at(T0);
     let door = FakeDoor::new(clock.clone(), DOOR_KEY);
@@ -1215,8 +1244,8 @@ fn daily_roster_job_retries_soon_when_the_db_write_fails() {
 fn daily_roster_job_retries_when_writes_stop_during_the_call() {
     let clock = TestClock::at(T0);
     let door = FakeDoor::new(clock.clone(), DOOR_KEY);
-    // 입구가 명단을 0.5초 뒤에 줘요. 첫 명단은 켠 지 1초 뒤에 물어요(그 전에 로그인을 마쳐요).
-    door.set_delay(Some("roster"), None, Duration::from_millis(500));
+    // 첫 명단은 답이 없어 `hello_every`마다 다시 물어요(그동안 로그인을 마쳐요).
+    door.set_op_mode("roster", FakeMode::NoAnswer);
     let ts = TestServer::start_with(Opts {
         timing: goodphone_server::config::Timing {
             startup_gate: Duration::from_secs(1),
@@ -1231,12 +1260,18 @@ fn daily_roster_job_retries_when_writes_stop_during_the_call() {
     let kim = login_ok(&ts, INSTALL_A, "김시험", "0420");
     ts.door.set_pin("김시험", "9999");
 
-    // 입구가 명단을 주는 동안 쓰기 멈춤이 되면 받은 명단을 버리고, 멈춤 동안은 입구를 부르지 않아요.
-    assert!(wait_for(Duration::from_secs(3), || roster_rounds(&ts.door) >= 1));
+    // 이제 입구가 명단을 0.5초 뒤에 줘요. 다음 명단을 묻는 동안 쓰기 멈춤이 되면 받은 명단을 버리고,
+    // 멈춤 동안은 입구를 부르지 않아요.
+    ts.door
+        .set_delay(Some("roster"), None, Duration::from_millis(500));
+    let before = roster_rounds(&ts.door);
+    ts.door.set_op_mode("roster", FakeMode::Normal);
+    assert!(wait_for(Duration::from_secs(3), || roster_rounds(&ts.door) > before));
     ts.state.mode.set_moving(true);
+    let rounds = roster_rounds(&ts.door);
     thread::sleep(Duration::from_millis(800));
     assert_eq!(ended(&ts, &kim), (None, None));
-    assert_eq!(roster_rounds(&ts.door), 1);
+    assert_eq!(roster_rounds(&ts.door), rounds);
 
     // 멈춤이 풀리면 `roster_every`를 기다리지 않고 곧 다시 받아 적용해요.
     ts.state.mode.set_moving(false);
