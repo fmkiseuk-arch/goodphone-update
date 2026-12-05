@@ -483,10 +483,15 @@ impl TestServer {
         }
     }
 
-    /// 문이 열릴 때까지 길어야 `startup_gate` + 1초 기다려요.
+    /// 문이 열리고, 뒤의 일을 켰으면 첫 하루 명단까지 마칠 때까지 길어야 `startup_gate` + 1초 기다려요.
+    /// (첫 명단이 시험 몸통과 겹쳐 시험이 만든 열쇠를 끊는 일이 없게요.)
     fn wait_for_gate(&self) {
         let until = Instant::now() + self.timing.startup_gate + GATE_SLACK;
-        while !self.state.mode.gate_open() && Instant::now() < until {
+        let ready = || {
+            self.state.mode.gate_open()
+                && (!self.jobs || self.state.roster_tries.load(Ordering::SeqCst) >= 1)
+        };
+        while !ready() && Instant::now() < until {
             thread::sleep(Duration::from_millis(5));
         }
     }

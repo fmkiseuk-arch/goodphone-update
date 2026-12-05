@@ -62,6 +62,8 @@ pub struct AppState {
     pub disk: Arc<dyn Disk>,
     /// 답한 뒤 `tokio::spawn`으로 보내는 중인 알림 수(Task 9). 시험이 0이 될 때까지 기다릴 수 있게 늘 있어요.
     pub pending_alerts: AtomicUsize,
+    /// 하루 명단(`jobs`의 `daily_roster`)을 해 본 수(되든 안 되든). 시험 서버가 첫 명단을 기다릴 수 있게 늘 있어요.
+    pub roster_tries: AtomicUsize,
     /// 로그인 차례 지도(Task 9): `ip:<주소>`·`who:<빈칸 뺀 이름>`마다 로그인을 하나씩 돌리는 잠금이에요.
     /// 아무도 쥐거나 기다리지 않는 칸은 지워요.
     pub login_locks: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
@@ -152,6 +154,7 @@ pub fn build_state(parts: Parts) -> Result<St, StartError> {
         door,
         disk,
         pending_alerts: AtomicUsize::new(0),
+        roster_tries: AtomicUsize::new(0),
         login_locks: Mutex::new(HashMap::new()),
     }))
 }
