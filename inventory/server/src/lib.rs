@@ -19,6 +19,7 @@ pub mod log;
 pub mod mode;
 pub mod models;
 pub mod numbers;
+pub mod photos;
 #[cfg(feature = "testkit")]
 pub mod testkit;
 pub mod work;
@@ -98,8 +99,8 @@ impl fmt::Display for StartError {
     }
 }
 
-/// 서버 상태를 만들어요: 데이터 폴더 → 서버 번호 → DB 열기 → 설정 사본 → 상태 깃발 → 입구 부르기.
-/// 동기 함수라 tokio 런타임 **밖에서** 불러요(`main`은 `block_on` 앞에서, 시험용 서버는 서버 스레드가
+/// 서버 상태를 만들어요: 데이터 폴더 → 서버 번호 → DB 열기 → 사진 맞춰 보기 → 설정 사본 → 상태 깃발 →
+/// 입구 부르기. 동기 함수라 tokio 런타임 **밖에서** 불러요(`main`은 `block_on` 앞에서, 시험용 서버는 서버 스레드가
 /// 런타임에 들어가기 전에). 런타임 안에서는 `serve`만 돌아요.
 pub fn build_state(parts: Parts) -> Result<St, StartError> {
     let Parts {
@@ -113,7 +114,13 @@ pub fn build_state(parts: Parts) -> Result<St, StartError> {
         .map_err(|e| StartError::Io(format!("{}: {e}", cfg.data_dir.display())))?;
     let server_id =
         config::load_or_create_server_id(&cfg).map_err(|e| StartError::Io(e.to_string()))?;
+    let clock = Arc::new(ServerClock::new(pc_clock));
     let db = Db::open(&cfg.db_path()).map_err(StartError::Db)?;
+    // 듣기 전에 한 번: 임시 사진을 지우고, 받았다는데 파일이 없거나 크기가 다른 사진을 다시 기다려요(설계 5-5).
+    if let Err(e) = photos::reconcile(&cfg, &db, clock.now_ms()) {
+        db.close();
+        return Err(StartError::Io(e.message));
+    }
     let settings = match SettingsCache::load(&db) {
         Ok(settings) => settings,
         Err(_) => {
@@ -123,7 +130,6 @@ pub fn build_state(parts: Parts) -> Result<St, StartError> {
             )));
         }
     };
-    let clock = Arc::new(ServerClock::new(pc_clock));
     let mode = ModeCtl::load(cfg.mode_file());
     let door = DoorClient::new(
         door,

@@ -776,6 +776,16 @@ pub mod seed {
         batch_id
     }
 
+    /// 지어낸 JPEG 바이트: `FF D8 FF E0`으로 시작하고 나머지를 `tag`의 바이트로 되풀이해 채운 `len`바이트예요
+    /// (태그가 다르면 SHA-256이 달라요).
+    pub fn jpeg(tag: &str, len: usize) -> Vec<u8> {
+        [0xFF, 0xD8, 0xFF, 0xE0]
+            .into_iter()
+            .chain(tag.bytes().cycle())
+            .take(len)
+            .collect()
+    }
+
     /// 이름으로 위치 번호를 찾아요.
     pub fn place_id(ts: &TestServer, name: &str) -> i64 {
         ts.read(|c| {
