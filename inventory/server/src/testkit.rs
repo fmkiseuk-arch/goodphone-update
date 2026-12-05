@@ -55,8 +55,10 @@ const HTTP_TIMEOUT: Duration = Duration::from_secs(60);
 const RESP_MAX: u64 = 64 * 1024 * 1024;
 /// `settle_alerts`가 기다리는 가장 긴 시간.
 const SETTLE_MAX: Duration = Duration::from_secs(3);
-/// 켤 때 문이 열리기를 `startup_gate`보다 더 기다리는 시간.
+/// 뒤의 일이 없을 때 켤 때 문이 열리기를 `startup_gate`보다 더 기다리는 시간.
 const GATE_SLACK: Duration = Duration::from_secs(1);
+/// 뒤의 일을 켰을 때 첫 하루 명단을 `startup_gate` + 뒤에서 부르는 기한보다 더 기다리는 시간.
+const ROSTER_SLACK: Duration = Duration::from_secs(2);
 
 /// 시험용 서버를 띄우는 선택. `Default`: `T0`, 기한은 그대로 두고 `startup_gate` 300ms·`hello_retry`
 /// 200ms, 임시 폴더, 기본 세상 넣기, 뒤의 일 켜기, 문 열림 기다리기.
@@ -69,7 +71,8 @@ pub struct Opts {
     /// 뒤의 일(`jobs::start`: 켠 뒤 첫 `hello`·문 열기 타이머·`hello` 돌기)을 켜요. 거짓이면 켜자마자
     /// 문을 열고(아니면 모든 `/api/v1`이 `busy`예요) `hello`는 시험이 `hello_now`로 불러요.
     pub jobs: bool,
-    /// 참이면 `start_with`가 문이 열릴 때까지(길어야 `startup_gate` + 1초) 기다렸다 돌려줘요.
+    /// 참이면 `start_with`가 문이 열릴 때까지, 뒤의 일을 켰으면 첫 하루 명단을 마칠 때까지 기다렸다 돌려줘요
+    /// (길어야 `startup_gate` + `door_background_deadline` + 2초. 그 안에 첫 명단을 못 마치면 시험이 멈춰요).
     /// 거짓이면 바로 돌려줘요(문이 닫힌 동안을 보는 시험이 써요).
     pub wait_gate: bool,
     /// 미리 만든 가짜 입구. `None`이면 이 서버의 시계와 `DOOR_KEY`로 만들어요.
@@ -483,16 +486,27 @@ impl TestServer {
         }
     }
 
-    /// 문이 열리고, 뒤의 일을 켰으면 첫 하루 명단까지 마칠 때까지 길어야 `startup_gate` + 1초 기다려요.
-    /// (첫 명단이 시험 몸통과 겹쳐 시험이 만든 열쇠를 끊는 일이 없게요.)
+    /// 문이 열리고, 뒤의 일을 켰으면 첫 하루 명단까지 마칠 때까지 기다려요(첫 명단이 시험 몸통과 겹쳐 시험이
+    /// 만든 열쇠를 끊는 일이 없게요). 명단은 문이 열린 뒤 뒤에서 부르는 기한 안에 끝나니 길어야 `startup_gate` +
+    /// `door_background_deadline` + 2초 기다리고, 그래도 못 마쳤으면 조용히 돌려주지 않고 시험을 멈춰요(돌려주면
+    /// 뒤의 시험이 가끔 깨져요). 뒤의 일이 없으면 문은 이미 열려 있고 길어야 `startup_gate` + 1초예요.
     fn wait_for_gate(&self) {
-        let until = Instant::now() + self.timing.startup_gate + GATE_SLACK;
-        let ready = || {
-            self.state.mode.gate_open()
-                && (!self.jobs || self.state.roster_tries.load(Ordering::SeqCst) >= 1)
+        let limit = if self.jobs {
+            self.timing.startup_gate + self.timing.door_background_deadline + ROSTER_SLACK
+        } else {
+            self.timing.startup_gate + GATE_SLACK
         };
+        let until = Instant::now() + limit;
+        let rostered = || self.state.roster_tries.load(Ordering::SeqCst) >= 1;
+        let ready = || self.state.mode.gate_open() && (!self.jobs || rostered());
         while !ready() && Instant::now() < until {
             thread::sleep(Duration::from_millis(5));
+        }
+        if self.jobs && !rostered() {
+            panic!(
+                "시험 서버의 첫 하루 명단이 {limit:?} 안에 끝나지 않았어요(startup_gate + 뒤에서 부르는 기한 + 2초). \
+                 입구의 명단 지연을 줄이거나 wait_gate: false로 켜 주세요"
+            );
         }
     }
 

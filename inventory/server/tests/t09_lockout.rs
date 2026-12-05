@@ -1162,18 +1162,24 @@ fn daily_roster_job_runs_after_the_gate_and_retries() {
 #[test]
 fn daily_roster_starts_as_soon_as_hello_opens_the_gate() {
     // 켠 뒤 첫 `hello`가 문을 열면 하루 명단도 그때 바로 받아요(문 열기 타이머 5초를 기다리지 않아요).
+    // 시험 서버가 첫 명단을 기다리지 않게(`wait_gate: false`) 켜고, 켜기 전부터 잰 1.5초 안에 받는지 봐요.
+    let started = Instant::now();
     let ts = TestServer::start_with(Opts {
         timing: goodphone_server::config::Timing {
             startup_gate: Duration::from_secs(5),
             ..Opts::default().timing
         },
+        wait_gate: false,
         ..Opts::default()
     });
-    assert!(ts.state.mode.gate_open());
+    let on_time = started + Duration::from_millis(1500);
     assert!(
-        wait_for(Duration::from_secs(1), || roster_rounds(&ts.door) >= 1),
-        "문이 열린 뒤 1초 안에 명단을 받아야 해요"
+        wait_for(on_time.saturating_duration_since(Instant::now()), || {
+            roster_rounds(&ts.door) >= 1
+        }),
+        "켜고 1.5초 안에 명단을 받아야 해요"
     );
+    assert!(ts.state.mode.gate_open());
 }
 
 #[test]
@@ -1186,6 +1192,27 @@ fn start_returns_after_the_first_roster_so_later_keys_are_not_cut() {
     ts.door.set_pin("김시험", "9999");
     thread::sleep(Duration::from_millis(600));
     assert_eq!(ended(&ts, &kim), (None, None));
+}
+
+#[test]
+fn start_waits_for_a_slow_first_roster() {
+    // 첫 명단의 답이 `startup_gate`(0.3초)보다 한참 늦게(2초) 와도, 시험 서버는 뒤에서 부르는 기한 안이면 그
+    // 명단을 마칠 때까지 기다렸다 돌려줘요(그냥 돌려주면 뒤의 시험이 늦게 온 명단에 열쇠를 잃어요).
+    let clock = TestClock::at(T0);
+    let door = FakeDoor::new(clock.clone(), DOOR_KEY);
+    door.set_delay(Some("roster"), None, Duration::from_secs(2));
+    let started = Instant::now();
+    let ts = TestServer::start_with(Opts {
+        clock: Some(clock),
+        door: Some(door),
+        ..Opts::default()
+    });
+    assert!(
+        ts.state.roster_tries.load(Ordering::SeqCst) >= 1,
+        "첫 명단을 마치기 전에 돌려줬어요({:?} 뒤)",
+        started.elapsed()
+    );
+    assert!(started.elapsed() >= Duration::from_secs(2));
 }
 
 #[test]
