@@ -480,12 +480,14 @@ test('세대 값: 바뀌는 때', () => {
   const g4 = world();
   g4.gs.hrWrite_(g4.gs.hrFind_('최시험').row, { end: '2026-06-01', state: '퇴사' });
   const oldChoi = genOf('최시험', '5678', '');
-  g4.sheet('직원').getRange(5, 12).setValue('');
-  g4.gs.MEMO_ = {};
+  assert.equal(person(roster(g4), '최시험'), undefined, '퇴사 줄만 있으면 명단에 없어요');
+  addStaff(g4, [srow('최시험', '가게둘', '5678')]);
   const first = person(roster(g4), '최시험');
-  assert.equal(first.gen, oldChoi, '예전 줄로 계산한 값(입사일 빈 글)');
+  assert.equal(first.dup, false, '퇴사한 같은 이름 줄은 겹침으로 세지 않아요');
+  assert.equal(first.gen, oldChoi, '입사일 빈 글로 계산한 값');
   g4.gs.hrWrite_(0, { name: '최시험', store: '가게둘', state: '근무', start: '2026-12-01' });
   const now4 = person(roster(g4), '최시험');
+  assert.equal(now4.dup, false);
   assert.equal(now4.gen, genOf('최시험', '5678', '2026-12-01'));
   assert.notEqual(now4.gen, oldChoi);
 });
