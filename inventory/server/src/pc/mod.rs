@@ -2,7 +2,9 @@
 //! 같이 생겨요(등록부 시험이 이 목록을 봐요). 뒤 Task들은 `build()`에 줄만 더해요.
 
 pub mod gate;
+pub mod login;
 pub mod notices;
+pub mod record;
 pub mod session;
 
 use crate::St;
@@ -85,6 +87,8 @@ pub fn build() -> (Router<St>, Vec<(&'static str, &'static str)>) {
     PcRoutes::new()
         .get("/session", session::get)
         .post("/logout", session::logout)
+        .post("/login", login::login)
+        .post("/login/wait", login::wait)
         .into_parts()
 }
 

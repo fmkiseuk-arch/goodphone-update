@@ -1,0 +1,586 @@
+//! PC 로그인(약속 2-8, 설계 4-4): `POST login`·`POST login/wait`, 브라우저 번호 쿠키, (브라우저, 사람) 짝,
+//! 새 브라우저 알림. 비밀번호는 입구에 넘기기만 하고 어디에도 남기지 않아요. 입구는 트랜잭션 밖에서 부르고,
+//! 로그인 차례(`LoginTurn`)는 틀림 남기기·지우기가 끝날 때까지 쥐어요(1A `auth/login.rs`와 같은 모양).
+
+use super::gate::{pass, PcOpen};
+use super::record::record;
+use super::session::{bid_cookie, cookie, issue_pc_session, pc_cookie, ADMIN_NAME, BID_COOKIE};
+use crate::auth::key::{self, role_of};
+use crate::auth::lockout::{self, Surface};
+use crate::door::{door_to_api, DoorPerson};
+use crate::error::{ApiError, Code};
+use crate::events::{Actor, Role, PC_LOGIN};
+use crate::http::gate::client_ip;
+use crate::http::scope::{ApiJson, Out};
+use crate::ids;
+use crate::limits::{NAME_MAX, WAIT_TICKET_MS};
+use crate::work;
+use crate::St;
+use axum::body::Body;
+use axum::extract::{ConnectInfo, State};
+use axum::http::header::{SET_COOKIE, USER_AGENT};
+use axum::http::{HeaderMap, HeaderValue};
+use axum::response::{IntoResponse, Response};
+use axum::Extension;
+use rusqlite::{params, OptionalExtension, Transaction};
+use serde_json::{json, Value};
+use std::net::SocketAddr;
+
+/// 비밀번호 칸의 글자 수 한도(입구로 넘기기 전에 보는 모양).
+const PIN_MAX: usize = 60;
+/// 대기표의 앞머리(약속 4-1).
+const WAIT_PREFIX: &str = "gw1_";
+const WAIT_MESSAGE: &str = "관리자 승인을 기다리고 있어요";
+
+/// 새로 연 PC 세션. 쿠키 글이 들어 있어서 `Debug`를 만들지 않아요.
+pub struct Started {
+    pub token: String,
+    pub expires_at: i64,
+    /// 그 브라우저 줄의 첫 `pc_login`인지(새 브라우저 알림).
+    pub first: bool,
+}
+
+/// 트랜잭션 안에서 고른 답.
+enum Decided {
+    Started {
+        started: Started,
+        role: Role,
+        name: String,
+    },
+    Wait(String),
+    Pending,
+    Refused(ApiError),
+}
+
+/// HTTP 답이 될 것: 세션을 열었으면 쿠키도 붙여요.
+enum Answer {
+    Session { body: Value, token: String },
+    Plain(Value),
+}
+
+/// `POST /pc/api/login`. 모든 답에 새로 만든 브라우저 번호 쿠키를 붙여요.
+pub async fn login(
+    g: Result<PcOpen, ApiError>,
+    State(st): State<St>,
+    peer: Option<Extension<ConnectInfo<SocketAddr>>>,
+    headers: HeaderMap,
+    body: Body,
+) -> Response {
+    let (bid, set_bid) = ensure_bid(&headers);
+    let result = login_answer(g, &st, peer, &headers, body, bid).await;
+    respond(result, set_bid)
+}
+
+/// `POST /pc/api/login/wait` `{wait_ticket}`.
+pub async fn wait(
+    g: Result<PcOpen, ApiError>,
+    State(st): State<St>,
+    headers: HeaderMap,
+    body: Body,
+) -> Response {
+    let (_, set_bid) = ensure_bid(&headers);
+    let result = wait_answer(g, &st, body).await;
+    respond(result, set_bid)
+}
+
+fn respond(result: Result<Answer, ApiError>, set_bid: Option<HeaderValue>) -> Response {
+    let mut res = match result {
+        Ok(Answer::Session { body, token }) => {
+            let mut res = Out(body).into_response();
+            res.headers_mut().append(SET_COOKIE, pc_cookie(&token));
+            res
+        }
+        Ok(Answer::Plain(body)) => Out(body).into_response(),
+        Err(e) => e.into_response(),
+    };
+    if let Some(set_bid) = set_bid {
+        res.headers_mut().append(SET_COOKIE, set_bid);
+    }
+    res
+}
+
+async fn login_answer(
+    g: Result<PcOpen, ApiError>,
+    st: &St,
+    peer: Option<Extension<ConnectInfo<SocketAddr>>>,
+    headers: &HeaderMap,
+    body: Body,
+    bid: String,
+) -> Result<Answer, ApiError> {
+    let (_, body) = pass(g, body).await?;
+    let v = ApiJson::read(body).await?;
+    let Some(Extension(ConnectInfo(peer))) = peer else {
+        return Err(ApiError::of(Code::Internal));
+    };
+    let ip = client_ip(headers, peer, st.cfg.trust_cf_ip);
+    match v.get("as").and_then(Value::as_str) {
+        Some("office") => {
+            let label = browser_label(headers.get(USER_AGENT).and_then(|v| v.to_str().ok()));
+            office(st, &v, ip, bid, label).await
+        }
+        _ => Err(bad("as")),
+    }
+}
+
+/// 개통실 로그인의 차례(약속 2-8): 잠금 → 6자리 → 입구 → (맞은 뒤) 개통실 이름 → 브라우저 짝.
+async fn office(
+    st: &St,
+    v: &Value,
+    ip: String,
+    bid: String,
+    label: Option<String>,
+) -> Result<Answer, ApiError> {
+    let name = read_name(v)?;
+    let pin = read_pin(v)?;
+    let who = lockout::who_key(&name);
+    let turn = lockout::login_turn(st, &ip, &who).await;
+    let now = st.clock.now_ms();
+    let (w, d, i) = (who.clone(), bid.clone(), ip.clone());
+    let left = st
+        .db
+        .read(move |c| Ok(lockout::locked(c, &w, &d, &i, now)?))
+        .await?;
+    if let Some(secs) = left {
+        return Err(ApiError::of(Code::LoginLocked).retry_after(secs));
+    }
+    if !(pin.len() == 6 && pin.bytes().all(|b| b.is_ascii_digit())) {
+        return Err(ApiError::of(Code::PinTooShort));
+    }
+    let reply = match st.door.login(&name, &pin).await {
+        Ok(reply) => reply,
+        Err(e) => {
+            if lockout::is_counted(&e) {
+                let now = st.clock.now_ms();
+                let alerts = st
+                    .db
+                    .write(move |tx| {
+                        Ok(lockout::record_failure(
+                            tx,
+                            &who,
+                            &bid,
+                            &ip,
+                            Surface::Pc,
+                            now,
+                        )?)
+                    })
+                    .await?;
+                drop(turn);
+                lockout::send_alerts(st, alerts);
+            }
+            return Err(door_to_api(&e));
+        }
+    };
+    let is_office = role_of(&st.settings, &reply.person.name) == Role::Office;
+    let person = reply.person;
+    let now = st.clock.now_ms();
+    let decided = st
+        .db
+        .write(move |tx| {
+            lockout::clear_pair(tx, &who, &bid)?;
+            if !is_office {
+                return Ok(Decided::Refused(ApiError::of(Code::Forbidden)));
+            }
+            pair(tx, &bid, &person, label.as_deref(), now)
+        })
+        .await?;
+    drop(turn);
+    answer(st, decided)
+}
+
+/// 맞은 개통실 사람의 (브라우저, 사람) 짝: 승인됨 → 세션, 대기 → 새 대기표(옛것은 끝), 해제됨 → 대기로 바꾸고
+/// 새 대기표, 거절됨 → 403 `device_rejected`.
+fn pair(
+    tx: &Transaction,
+    bid: &str,
+    person: &DoorPerson,
+    label: Option<&str>,
+    now: i64,
+) -> Result<Decided, ApiError> {
+    let (device_id, state) = pc_device(tx, bid, &person.name, label, now)?;
+    match state.as_str() {
+        "approved" => {
+            let actor = office_actor(
+                tx,
+                &person.name,
+                &person.gen,
+                person.home_store.as_deref(),
+                device_id,
+            )?;
+            let started = start_session(
+                tx,
+                device_id,
+                &actor,
+                person.home_store.as_deref(),
+                person.test,
+                now,
+            )?;
+            Ok(Decided::Started {
+                started,
+                role: Role::Office,
+                name: person.name.clone(),
+            })
+        }
+        "pending" => {
+            key::end_waits(tx, device_id, "replaced", now)?;
+            Ok(Decided::Wait(issue_wait(tx, device_id, person, now)?))
+        }
+        "released" => {
+            tx.execute(
+                "UPDATE devices SET state = 'pending', approved_by = NULL WHERE device_id = ?1",
+                [device_id],
+            )?;
+            key::end_waits(tx, device_id, "replaced", now)?;
+            Ok(Decided::Wait(issue_wait(tx, device_id, person, now)?))
+        }
+        "rejected" => Ok(Decided::Refused(ApiError::of(Code::DeviceRejected))),
+        _ => Err(ApiError::of(Code::Internal)),
+    }
+}
+
+async fn wait_answer(g: Result<PcOpen, ApiError>, st: &St, body: Body) -> Result<Answer, ApiError> {
+    let (_, body) = pass(g, body).await?;
+    let v = ApiJson::read(body).await?;
+    let ticket = v
+        .get("wait_ticket")
+        .and_then(Value::as_str)
+        .ok_or_else(|| bad("wait_ticket"))?;
+    let hash = ids::sha256_hex(ticket.as_bytes());
+    let office_names = st.settings.office_names();
+    let now = st.clock.now_ms();
+    let decided = st
+        .db
+        .write(move |tx| collect(tx, &hash, &office_names, now))
+        .await?;
+    answer(st, decided)
+}
+
+/// PC 대기표로 물어요(앱 대기표는 여기서 찾지 않아요).
+fn collect(
+    tx: &Transaction,
+    hash: &str,
+    office_names: &[String],
+    now: i64,
+) -> Result<Decided, ApiError> {
+    type Row = (
+        i64,
+        i64,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+        bool,
+        i64,
+        bool,
+        Option<String>,
+        String,
+    );
+    let row: Option<Row> = tx
+        .query_row(
+            "SELECT s.session_id, s.device_id, s.name, s.gen, s.home_store, s.test, s.expires_at,
+                    s.ended_at IS NOT NULL, s.ended_why, d.state
+             FROM sessions s JOIN devices d ON d.device_id = s.device_id
+             WHERE s.token_hash = ?1 AND s.kind = 'wait' AND s.scope = 'pc' AND d.kind = 'pc'",
+            [hash],
+            |r| {
+                Ok((
+                    r.get(0)?,
+                    r.get(1)?,
+                    r.get(2)?,
+                    r.get(3)?,
+                    r.get(4)?,
+                    r.get(5)?,
+                    r.get(6)?,
+                    r.get(7)?,
+                    r.get(8)?,
+                    r.get(9)?,
+                ))
+            },
+        )
+        .optional()?;
+    let Some((session_id, device_id, name, gen, home_store, test, expires_at, ended, why, state)) =
+        row
+    else {
+        return Err(unauthorized());
+    };
+    if expires_at <= now {
+        return Err(unauthorized());
+    }
+    if ended {
+        return Err(
+            if why.as_deref() == Some("rejected") && state == "rejected" {
+                ApiError::of(Code::DeviceRejected)
+            } else {
+                unauthorized()
+            },
+        );
+    }
+    let (Some(name), Some(gen)) = (name, gen) else {
+        return Err(unauthorized());
+    };
+    match state.as_str() {
+        "pending" => Ok(Decided::Pending),
+        "rejected" => Err(ApiError::of(Code::DeviceRejected)),
+        "approved" if !office_names.contains(&name) => {
+            key::end(tx, session_id, "role", now)?;
+            Ok(Decided::Refused(ApiError::of(Code::Forbidden)))
+        }
+        "approved" => {
+            key::end(tx, session_id, "used", now)?;
+            let actor = office_actor(tx, &name, &gen, home_store.as_deref(), device_id)?;
+            let started = start_session(tx, device_id, &actor, home_store.as_deref(), test, now)?;
+            Ok(Decided::Started {
+                started,
+                role: Role::Office,
+                name,
+            })
+        }
+        _ => Err(unauthorized()),
+    }
+}
+
+/// 고른 답을 HTTP 답 재료로. 새 브라우저면 트랜잭션이 끝난 뒤 사장님께 알려요.
+fn answer(st: &St, decided: Decided) -> Result<Answer, ApiError> {
+    match decided {
+        Decided::Started {
+            started,
+            role,
+            name,
+        } => {
+            if started.first {
+                lockout::spawn_alert(st, "new_browser", Some(name.clone()), None);
+            }
+            Ok(Answer::Session {
+                body: json!({
+                    "status": "ok",
+                    "role": role.as_str(),
+                    "name": name,
+                    "expires_at": started.expires_at,
+                }),
+                token: started.token,
+            })
+        }
+        Decided::Wait(ticket) => Ok(Answer::Plain(json!({
+            "status": "pending",
+            "wait_ticket": ticket,
+            "message": WAIT_MESSAGE,
+        }))),
+        Decided::Pending => Ok(Answer::Plain(json!({ "status": "pending" }))),
+        Decided::Refused(e) => Err(e),
+    }
+}
+
+/// 브라우저 번호: 쿠키가 UUID v4면 그대로, 아니면 새 번호와 그 `Set-Cookie`.
+pub fn ensure_bid(headers: &HeaderMap) -> (String, Option<HeaderValue>) {
+    match cookie(headers, BID_COOKIE).filter(|b| ids::is_uuid_v4(b)) {
+        Some(bid) => (bid, None),
+        None => {
+            let bid = ids::new_uuid_v4();
+            let set = bid_cookie(&bid);
+            (bid, Some(set))
+        }
+    }
+}
+
+/// `User-Agent`로 지은 브라우저 이름(`Chrome · Windows`). 브라우저도 운영 체제도 모르면 `None`이에요.
+pub fn browser_label(user_agent: Option<&str>) -> Option<String> {
+    let ua = user_agent?;
+    let browser = [
+        ("Edg/", "Edge"),
+        ("Chrome/", "Chrome"),
+        ("Firefox/", "Firefox"),
+        ("Safari/", "Safari"),
+    ]
+    .into_iter()
+    .find(|(mark, _)| ua.contains(mark))
+    .map(|(_, label)| label);
+    let os = [
+        ("Windows", "Windows"),
+        ("Android", "Android"),
+        ("Mac OS X", "Mac"),
+        ("Linux", "Linux"),
+    ]
+    .into_iter()
+    .find(|(mark, _)| ua.contains(mark))
+    .map(|(_, label)| label);
+    match (browser, os) {
+        (Some(b), Some(o)) => Some(format!("{b} · {o}")),
+        (Some(one), None) | (None, Some(one)) => Some(one.to_string()),
+        (None, None) => None,
+    }
+}
+
+/// (브라우저, 사람) 짝의 기기 줄: (device_id, state). 없으면 `pending`으로 넣고, 있으면 마지막으로 본 때와
+/// 브라우저 이름만 고쳐요.
+pub fn pc_device(
+    tx: &Transaction,
+    bid: &str,
+    person: &str,
+    model: Option<&str>,
+    now_ms: i64,
+) -> rusqlite::Result<(i64, String)> {
+    let found: Option<(i64, String)> = tx
+        .query_row(
+            "SELECT device_id, state FROM devices
+             WHERE kind = 'pc' AND install_id = ?1 AND person = ?2",
+            params![bid, person],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?;
+    match found {
+        Some((device_id, state)) => {
+            tx.execute(
+                "UPDATE devices SET last_seen_at = ?1, model = COALESCE(?2, model)
+                 WHERE device_id = ?3",
+                params![now_ms, model, device_id],
+            )?;
+            Ok((device_id, state))
+        }
+        None => {
+            tx.execute(
+                "INSERT INTO devices(kind, install_id, person, state, model, first_seen_at,
+                     last_seen_at)
+                 VALUES ('pc', ?1, ?2, 'pending', ?3, ?4, ?4)",
+                params![bid, person, model, now_ms],
+            )?;
+            Ok((tx.last_insert_rowid(), "pending".to_string()))
+        }
+    }
+}
+
+/// 세션을 열고 `pc_login` 기록 `{as, first}`를 남겨요. `first`는 그 기기 줄의 첫 `pc_login`인지예요.
+pub fn start_session(
+    tx: &Transaction,
+    device_id: i64,
+    actor: &Actor,
+    home_store: Option<&str>,
+    test: bool,
+    now_ms: i64,
+) -> rusqlite::Result<Started> {
+    let name = actor.name.as_deref().unwrap_or(ADMIN_NAME);
+    let (token, expires_at) = issue_pc_session(
+        tx,
+        device_id,
+        actor.role,
+        name,
+        actor.gen.as_deref(),
+        home_store,
+        test,
+        now_ms,
+    )?;
+    let seen: bool = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM events WHERE kind = ?1 AND actor_device_id = ?2)",
+        params![PC_LOGIN, device_id],
+        |r| r.get(0),
+    )?;
+    let first = !seen;
+    let data = json!({ "as": actor.role.as_str(), "first": first });
+    record(tx, PC_LOGIN, actor, None, None, None, None, &data, now_ms)?;
+    Ok(Started {
+        token,
+        expires_at,
+        first,
+    })
+}
+
+/// 개통실 사람의 '누가'(표시 이름은 소속 + 이름).
+fn office_actor(
+    tx: &Transaction,
+    name: &str,
+    gen: &str,
+    home_store: Option<&str>,
+    device_id: i64,
+) -> rusqlite::Result<Actor> {
+    let (display, _) = work::display(tx, home_store, name, None)?;
+    Ok(Actor {
+        name: Some(name.to_string()),
+        gen: Some(gen.to_string()),
+        role: Role::Office,
+        display: Some(display),
+        device_id: Some(device_id),
+    })
+}
+
+/// PC 대기표(`gw1_…`, 24시간, 역할 `office`). 글은 돌려주고 DB에는 해시만 둬요.
+fn issue_wait(
+    tx: &Transaction,
+    device_id: i64,
+    person: &DoorPerson,
+    now_ms: i64,
+) -> rusqlite::Result<String> {
+    let ticket = ids::new_token(WAIT_PREFIX);
+    tx.execute(
+        "INSERT INTO sessions(token_hash, kind, scope, device_id, name, gen, role, home_store, test,
+             created_at, last_used_at, expires_at)
+         VALUES (?1, 'wait', 'pc', ?2, ?3, ?4, 'office', ?5, ?6, ?7, ?7, ?8)",
+        params![
+            ids::sha256_hex(ticket.as_bytes()),
+            device_id,
+            person.name,
+            person.gen,
+            person.home_store,
+            person.test,
+            now_ms,
+            now_ms + WAIT_TICKET_MS,
+        ],
+    )?;
+    Ok(ticket)
+}
+
+/// `name`: 앞뒤 빈칸을 빼고 1~60자, 제어 글자 없음.
+fn read_name(v: &Value) -> Result<String, ApiError> {
+    v.get("name")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|n| fits(n, NAME_MAX) && !n.chars().any(char::is_control))
+        .map(str::to_string)
+        .ok_or_else(|| bad("name"))
+}
+
+/// `pin`: 1~60자이고 빈칸만이 아님.
+fn read_pin(v: &Value) -> Result<String, ApiError> {
+    v.get("pin")
+        .and_then(Value::as_str)
+        .filter(|p| fits(p, PIN_MAX) && !p.trim().is_empty())
+        .map(str::to_string)
+        .ok_or_else(|| bad("pin"))
+}
+
+fn fits(s: &str, max: usize) -> bool {
+    (1..=max).contains(&s.chars().count())
+}
+
+fn bad(field: &str) -> ApiError {
+    ApiError::of(Code::BadRequest).field(field)
+}
+
+fn unauthorized() -> ApiError {
+    ApiError::of(Code::Unauthorized)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::browser_label;
+
+    #[test]
+    fn browser_labels() {
+        let chrome_win = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/140.0 Safari/537.36";
+        assert_eq!(
+            browser_label(Some(chrome_win)).as_deref(),
+            Some("Chrome · Windows")
+        );
+        let edge = "Mozilla/5.0 (Windows NT 10.0) Chrome/140.0 Safari/537.36 Edg/140.0";
+        assert_eq!(browser_label(Some(edge)).as_deref(), Some("Edge · Windows"));
+        let android = "Mozilla/5.0 (Linux; Android 14) Chrome/140.0 Mobile Safari/537.36";
+        assert_eq!(
+            browser_label(Some(android)).as_deref(),
+            Some("Chrome · Android")
+        );
+        let mac = "Mozilla/5.0 (Macintosh; Intel Mac OS X 14_0) Version/17.0 Safari/605.1.15";
+        assert_eq!(browser_label(Some(mac)).as_deref(), Some("Safari · Mac"));
+        assert_eq!(
+            browser_label(Some("Firefox/130.0")).as_deref(),
+            Some("Firefox")
+        );
+        assert_eq!(browser_label(Some("curl/8.0")), None);
+        assert_eq!(browser_label(None), None);
+    }
+}
