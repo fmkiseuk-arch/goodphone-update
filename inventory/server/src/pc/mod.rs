@@ -14,6 +14,7 @@ pub mod notices;
 pub mod photos;
 pub mod record;
 pub mod session;
+pub mod setup;
 pub mod view;
 
 use crate::St;
@@ -121,6 +122,17 @@ pub fn build() -> (Router<St>, Vec<(&'static str, &'static str)>) {
         .post("/cost-wait/apply", cost::apply)
         .post("/cost-wait/paste", cost::paste)
         .post("/lookup", lookup::lookup)
+        .get("/suppliers", setup::list_suppliers)
+        .post("/suppliers", setup::create_supplier)
+        .patch("/suppliers/{supplier_id}", setup::patch_supplier)
+        .get("/settings", setup::get_settings)
+        .patch("/settings", setup::patch_settings)
+        .get("/places", setup::list_places)
+        .post("/places", setup::create_place)
+        .patch("/places/{place_id}", setup::patch_place)
+        .get("/place-aliases", setup::list_aliases)
+        .put("/place-aliases", setup::put_alias)
+        .get("/roster", setup::get_roster)
         .into_parts()
 }
 
