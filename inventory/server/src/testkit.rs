@@ -76,6 +76,8 @@ pub struct Opts {
     pub door: Option<Arc<FakeDoor>>,
     /// 미리 만든 시험 시계. 주면 그 시계를 그대로 쓰고 `now_ms`는 보지 않아요.
     pub clock: Option<Arc<TestClock>>,
+    /// 서버 로그를 보낼 곳. `None`이면 메모리 로그(`TestServer::log`)를 만들어요.
+    pub log: Option<Arc<Log>>,
 }
 
 impl Default for Opts {
@@ -93,6 +95,7 @@ impl Default for Opts {
             wait_gate: true,
             door: None,
             clock: None,
+            log: None,
         }
     }
 }
@@ -154,7 +157,7 @@ impl TestServer {
             clock,
             door,
             disk: FakeDisk::with(DISK_START),
-            log: Log::memory(),
+            log: o.log.unwrap_or_else(Log::memory),
             timing: o.timing,
             jobs: o.jobs,
             wait_gate: o.wait_gate,

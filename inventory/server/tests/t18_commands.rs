@@ -75,3 +75,16 @@ fn testkit_commands_for_scripts() {
         assert!(!l.contains(SECRET), "로그에 비밀이 남았어요");
     }
 }
+
+/// 로그를 직접 줄 수 있어요(예제 서버가 stderr 로그를 넘겨요). 준 로그에 서버 줄이 쌓여요.
+#[test]
+fn opts_log_receives_server_lines() {
+    use goodphone_server::log::Log;
+    let log = Log::memory();
+    let ts = TestServer::start_with(goodphone_server::testkit::Opts {
+        log: Some(log.clone()),
+        ..Default::default()
+    });
+    let _ = ts.hello_now();
+    assert!(!log.lines().is_empty(), "서버 로그가 준 로그에 와야 해요");
+}
