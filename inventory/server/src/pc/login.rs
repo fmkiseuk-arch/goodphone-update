@@ -7,7 +7,7 @@ use super::record::record;
 use super::session::{bid_cookie, cookie, issue_pc_session, pc_cookie, ADMIN_NAME, BID_COOKIE};
 use crate::auth::key::{self, role_of};
 use crate::auth::lockout::{self, Surface};
-use crate::door::{door_to_api, DoorPerson};
+use crate::door::{door_to_api, CallClass, DoorPerson};
 use crate::error::{ApiError, Code};
 use crate::events::{Actor, Role, PC_LOGIN};
 use crate::http::gate::client_ip;
@@ -22,7 +22,7 @@ use axum::http::header::{SET_COOKIE, USER_AGENT};
 use axum::http::{HeaderMap, HeaderValue};
 use axum::response::{IntoResponse, Response};
 use axum::Extension;
-use rusqlite::{params, OptionalExtension, Transaction};
+use rusqlite::{params, Connection, OptionalExtension, Transaction};
 use serde_json::{json, Value};
 use std::net::SocketAddr;
 
@@ -113,13 +113,115 @@ async fn login_answer(
         return Err(ApiError::of(Code::Internal));
     };
     let ip = client_ip(headers, peer, st.cfg.trust_cf_ip);
+    let label = browser_label(headers.get(USER_AGENT).and_then(|v| v.to_str().ok()));
     match v.get("as").and_then(Value::as_str) {
-        Some("office") => {
-            let label = browser_label(headers.get(USER_AGENT).and_then(|v| v.to_str().ok()));
-            office(st, &v, ip, bid, label).await
-        }
+        Some("office") => office(st, &v, ip, bid, label).await,
+        Some("admin") => admin(st, &v, ip, bid, label).await,
         _ => Err(bad("as")),
     }
+}
+
+/// 관리자 로그인(약속 2-8, 설계 4-4): (관리자, 브라우저) 잠금 → 주소 한도(1시간 5번, 계획에서 정함) → 입구
+/// `admin` → 맞으면 그 브라우저 줄을 승인하고 세션. 브라우저 승인은 없고 새 브라우저면 알림만 가요.
+async fn admin(
+    st: &St,
+    v: &Value,
+    ip: String,
+    bid: String,
+    label: Option<String>,
+) -> Result<Answer, ApiError> {
+    let pin = read_pin(v)?;
+    let turn = lockout::login_turn(st, &ip, lockout::ADMIN_WHO).await;
+    let now = st.clock.now_ms();
+    let (d, i) = (bid.clone(), ip.clone());
+    let (pair_left, ip_left) = st
+        .db
+        .read(move |c| {
+            Ok((
+                lockout::locked(c, lockout::ADMIN_WHO, &d, &i, now)?,
+                admin_ip_locked(c, &i, now)?,
+            ))
+        })
+        .await?;
+    if let Some(secs) = pair_left.max(ip_left) {
+        return Err(ApiError::of(Code::LoginLocked).retry_after(secs));
+    }
+    if let Err(e) = st
+        .door
+        .call("admin", json!({ "pin": pin }), CallClass::Person)
+        .await
+    {
+        if lockout::is_counted(&e) {
+            let now = st.clock.now_ms();
+            let alerts = st
+                .db
+                .write(move |tx| {
+                    Ok(lockout::record_failure(
+                        tx,
+                        lockout::ADMIN_WHO,
+                        &bid,
+                        &ip,
+                        Surface::Pc,
+                        now,
+                    )?)
+                })
+                .await?;
+            drop(turn);
+            lockout::send_alerts(st, alerts);
+        }
+        return Err(door_to_api(&e));
+    }
+    let now = st.clock.now_ms();
+    let decided = st
+        .db
+        .write(move |tx| {
+            lockout::clear_pair(tx, lockout::ADMIN_WHO, &bid)?;
+            let (device_id, _) = pc_device(tx, &bid, ADMIN_NAME, label.as_deref(), now)?;
+            tx.execute(
+                "UPDATE devices SET state = 'approved', approved_by = ?1 WHERE device_id = ?2",
+                params![ADMIN_NAME, device_id],
+            )?;
+            let actor = Actor {
+                name: Some(ADMIN_NAME.to_string()),
+                gen: None,
+                role: Role::Admin,
+                display: Some(ADMIN_NAME.to_string()),
+                device_id: Some(device_id),
+            };
+            let started = start_session(tx, device_id, &actor, None, false, now)?;
+            Ok(Decided::Started {
+                started,
+                role: Role::Admin,
+                name: ADMIN_NAME.to_string(),
+            })
+        })
+        .await?;
+    drop(turn);
+    answer(st, decided)
+}
+
+/// 한 주소가 지난 1시간에 입구로 보낼 수 있는 `bad_admin_pin` 수 **[계획에서 정함]**(설계 4-4): 입구의 '1시간
+/// 10번' 막힘은 새어 나간 공유 키로 입구를 바로 두드릴 때를 위한 것이라, 서버를 거치는 아무나가 그것을 걸지
+/// 못하게 해요.
+pub const ADMIN_IP_N: i64 = 5;
+/// 주소 한도를 세는 창(1시간).
+pub const ADMIN_IP_MS: i64 = 3_600_000;
+
+/// 그 주소의 지난 1시간 관리자 틀림이 5개 이상이면, 늦은 것부터 5번째 줄이 창을 벗어날 때까지 남은 초(올림, 1 이상).
+pub fn admin_ip_locked(conn: &Connection, ip: &str, now_ms: i64) -> rusqlite::Result<Option<u64>> {
+    let fifth: Option<i64> = conn
+        .query_row(
+            "SELECT at FROM login_failures
+             WHERE who = ?1 AND ip = ?2 AND deleted = 0 AND at > ?3
+             ORDER BY at DESC LIMIT 1 OFFSET ?4",
+            params![lockout::ADMIN_WHO, ip, now_ms - ADMIN_IP_MS, ADMIN_IP_N - 1],
+            |r| r.get(0),
+        )
+        .optional()?;
+    Ok(fifth
+        .and_then(|at| u64::try_from(at + ADMIN_IP_MS - now_ms).ok())
+        .filter(|&ms| ms > 0)
+        .map(|ms| ms.div_ceil(1000)))
 }
 
 /// 개통실 로그인의 차례(약속 2-8): 잠금 → 6자리 → 입구 → (맞은 뒤) 개통실 이름 → 브라우저 짝.

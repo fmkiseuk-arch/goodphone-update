@@ -19,6 +19,22 @@ const SAMPLE_NAME: &str = "예시직원";
 const ADMIN_NAME: &str = "관리자";
 const TEST_NAME: &str = "테스트";
 const DEFAULT_ADMIN_PIN: &str = "735190";
+/// 관리자 비밀번호 틀림을 이만큼 넘게 세면(11번째) 1시간 막아요(약속 3-5).
+pub const ADMIN_FAIL_LIMIT: u32 = 10;
+/// 관리자 틀림을 세는 창이자 막는 시간(1시간).
+pub const ADMIN_LOCK_MS: i64 = 3_600_000;
+/// 출퇴근 `weakAdminPin_`의 쉬운 비밀번호 목록.
+const WEAK_ADMIN_PINS: [&str; 9] = [
+    "123456",
+    "654321",
+    "012345",
+    "123123",
+    "112233",
+    "121212",
+    "1234567",
+    "12345678",
+    "123456789",
+];
 /// `no_pin`의 글(설계 4-2의 문장).
 const NO_PIN_MSG: &str = "아직 출퇴근 비밀번호가 없어요. 출퇴근 앱에서 먼저 정해 주세요(첫 출근을 찍을 때나 [시작하기]에서).";
 /// 1A의 가짜 입구가 아는 기능. 나머지는 `set_op_mode(op, Raw(…))`로 시험이 답을 정해요.
@@ -89,6 +105,12 @@ struct Inner {
     alert_sent: bool,
     skew_ms: i64,
     admin_pin: String,
+    /// 관리자 비밀번호 틀림의 칸 `{창이 시작한 때, 횟수, 막힌 끝}`(약속 3-5).
+    admin_window_at: i64,
+    admin_fails: u32,
+    admin_locked_until: Option<i64>,
+    /// 입구가 스스로 사장님께 보낸 알림 코드(예: `admin_locked`).
+    door_alerts: Vec<String>,
     needs_redeploy: bool,
     seen: Vec<Seen>,
     alerts: Vec<(String, Option<String>, Option<i64>)>,
@@ -145,6 +167,10 @@ impl FakeDoor {
                 alert_sent: true,
                 skew_ms: 0,
                 admin_pin: DEFAULT_ADMIN_PIN.to_string(),
+                admin_window_at: 0,
+                admin_fails: 0,
+                admin_locked_until: None,
+                door_alerts: Vec::new(),
                 needs_redeploy: false,
                 seen: Vec::new(),
                 alerts: Vec::new(),
@@ -298,6 +324,23 @@ impl FakeDoor {
     /// 관리자 비밀번호(기본 `735190`).
     pub fn set_admin_pin(&self, pin: &str) {
         self.inner().admin_pin = pin.to_string();
+    }
+
+    /// 관리자 비밀번호 틀림의 지금 창의 횟수(창이 1시간을 넘겼으면 0).
+    pub fn admin_fail_count(&self) -> u32 {
+        let now = self.clock.pc_now_ms();
+        let inner = self.inner();
+        let now = now.saturating_add(inner.skew_ms);
+        if now - inner.admin_window_at > ADMIN_LOCK_MS {
+            0
+        } else {
+            inner.admin_fails
+        }
+    }
+
+    /// 입구가 스스로 사장님께 보낸 알림 코드(보낸 차례대로).
+    pub fn door_alerts(&self) -> Vec<String> {
+        self.inner().door_alerts.clone()
     }
 
     /// `hello`의 `needs_redeploy`(기본 거짓).
@@ -490,11 +533,11 @@ impl Inner {
             }
             "login" => self.login(body, now),
             "today" => self.today(body, now),
-            "admin" => match self.admin_pin_ok(body, "pin") {
+            "admin" => match self.admin_pin_ok(body, "pin", now) {
                 Ok(()) => json!({"ok": true}),
                 Err(refusal) => refusal,
             },
-            "claim" => match self.admin_pin_ok(body, "admin_pin") {
+            "claim" => match self.admin_pin_ok(body, "admin_pin", now) {
                 Ok(()) => {
                     if self.mode == FakeMode::NotActive {
                         self.mode = FakeMode::Normal;
@@ -665,8 +708,22 @@ impl Inner {
             .count()
     }
 
-    /// `admin {pin}`·`claim {admin_pin}`: 앞뒤 빈칸을 뺀 값이 비었거나 글이 아니면 `bad_request`.
-    fn admin_pin_ok(&self, body: &Map<String, Value>, field: &str) -> Result<(), Value> {
+    /// `admin {pin}`·`claim {admin_pin}`(약속 3-2·3-5): ① 막힌 동안에는 비밀번호를 보지 않고 `admin_locked`(세지
+    /// 않아요) ② 앞뒤 빈칸을 뺀 값이 비었거나 글이 아니면 `bad_request` ③ 틀리면 세요(창이 1시간을 넘겼으면 새 창).
+    /// 11번째에서 1시간 막고 `admin_locked` 알림을 보내지만 그 답은 아직 `bad_admin_pin` ④ 맞지만 쉬우면
+    /// `weak_admin_pin`(세지 않아요) ⑤ 맞으면 `Ok`.
+    fn admin_pin_ok(
+        &mut self,
+        body: &Map<String, Value>,
+        field: &str,
+        now: i64,
+    ) -> Result<(), Value> {
+        if let Some(until) = self.admin_locked_until.filter(|&until| until > now) {
+            let left_s = ((until - now + 999) / 1000).max(1);
+            let mut reply = fail("admin_locked", "여러 번 틀려서 한 시간 동안 막혔어요");
+            reply["retry_after_s"] = Value::from(left_s);
+            return Err(reply);
+        }
         let Some(pin) = body
             .get(field)
             .and_then(Value::as_str)
@@ -675,11 +732,26 @@ impl Inner {
         else {
             return Err(bad_request());
         };
-        if ids::ct_eq(pin.as_bytes(), self.admin_pin.as_bytes()) {
-            Ok(())
-        } else {
-            Err(fail("bad_admin_pin", "관리자 비밀번호가 맞지 않아요"))
+        if !ids::ct_eq(pin.as_bytes(), self.admin_pin.as_bytes()) {
+            if self.admin_fails == 0 || now - self.admin_window_at > ADMIN_LOCK_MS {
+                self.admin_window_at = now;
+                self.admin_fails = 1;
+            } else {
+                self.admin_fails += 1;
+            }
+            if self.admin_fails == ADMIN_FAIL_LIMIT + 1 {
+                self.admin_locked_until = Some(now + ADMIN_LOCK_MS);
+                self.door_alerts.push("admin_locked".to_string());
+            }
+            return Err(fail("bad_admin_pin", "관리자 비밀번호가 맞지 않아요"));
         }
+        if weak_admin_pin(pin) {
+            return Err(fail(
+                "weak_admin_pin",
+                "관리자 비밀번호가 너무 쉬워요. 출퇴근 앱에서 바꿔 주세요",
+            ));
+        }
+        Ok(())
     }
 
     /// 재직 직원(`예시직원` 빼고). 같은 이름이 둘이면 한 줄에 `dup:true`·`gen:null`이에요.
@@ -756,6 +828,14 @@ struct Work {
     store: Option<String>,
     guess: bool,
     date: Option<String>,
+}
+
+/// 출퇴근 `weakAdminPin_`과 같은 쉬운 비밀번호: 앞뒤 빈칸을 뺀 길이가 6 미만, 한 글자만 되풀이, 또는 목록의 값.
+fn weak_admin_pin(pin: &str) -> bool {
+    let pin = pin.trim();
+    let mut chars = pin.chars();
+    let first = chars.next();
+    pin.chars().count() < 6 || chars.all(|c| Some(c) == first) || WEAK_ADMIN_PINS.contains(&pin)
 }
 
 fn fail(code: &str, msg: &str) -> Value {
