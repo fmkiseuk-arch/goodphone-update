@@ -441,3 +441,47 @@ fn exe_refuses_a_newer_db() {
     assert!(!status.success());
     assert!(stderr.contains("이 서버보다 새 DB예요"), "{stderr}");
 }
+
+/// 한 연결로 `GET`(본문 `body`가 붙은) 하나와 본문 없는 `GET hello` 하나를 차례로 보내고, 서버가 닫을 때까지
+/// (길어야 5초) 받은 글을 돌려줘요.
+fn two_gets_on_one_connection(ts: &TestServer, path: &str, headers: &str, body: &str) -> String {
+    use std::io::Write;
+    use std::net::TcpStream;
+    let addr = ts.base.trim_start_matches("http://");
+    let mut s = TcpStream::connect(addr).unwrap();
+    s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    let head = format!(
+        "GET {path} HTTP/1.1\r\nHost: {addr}\r\n{headers}Content-Length: {}\r\n\r\n",
+        body.len()
+    );
+    let second = format!("GET /api/v1/hello HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n\r\n");
+    // 머리만 먼저 보내고 본문은 조금 뒤에 보내요(본문이 늦게 닿는 손님. 서버가 본문을 기다리지 않고
+    // 답한 뒤 연결을 닫으면, 남은 본문 때문에 연결이 끊겨요).
+    s.write_all(head.as_bytes()).unwrap();
+    thread::sleep(Duration::from_millis(300));
+    let _ = s.write_all(body.as_bytes());
+    let _ = s.write_all(second.as_bytes());
+    let mut got = Vec::new();
+    let _ = s.read_to_end(&mut got);
+    String::from_utf8_lossy(&got).into_owned()
+}
+
+#[test]
+fn get_with_a_body_reads_the_body_and_keeps_the_connection() {
+    // 본문이 붙은 `GET`도 서버가 본문을 다 읽고 답해요. 안 읽고 닫으면 윈도우는 연결을 끊어(RST)
+    // 손님이 답을 못 받아요. 그래서 같은 연결의 다음 요청에도 답이 와야 해요.
+    let ts = TestServer::start();
+    let version = format!("X-Gp-App-Version: {}\r\n", "0.1.0");
+    for (path, headers) in [
+        ("/api/v1/hello", String::new()),
+        ("/api/v1/me", version.clone()),
+        ("/api/v1/lists", version),
+    ] {
+        let got = two_gets_on_one_connection(&ts, path, &headers, "xyz");
+        assert_eq!(
+            got.matches("HTTP/1.1 ").count(),
+            2,
+            "{path}: 답이 둘 와야 해요\n{got}"
+        );
+    }
+}
