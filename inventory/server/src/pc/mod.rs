@@ -3,6 +3,7 @@
 
 pub mod batches;
 pub mod gate;
+pub mod input;
 pub mod login;
 pub mod notices;
 pub mod record;
@@ -94,6 +95,10 @@ pub fn build() -> (Router<St>, Vec<(&'static str, &'static str)>) {
         .get("/lists", batches::lists)
         .get("/batches", batches::list)
         .get("/batches/{batch_id}", batches::get)
+        .post("/batches/{batch_id}/confirm", batches::confirm)
+        .post("/batches/{batch_id}/reject", batches::reject)
+        .post("/units/{unit_id}/remove", batches::remove)
+        .post("/batches/{batch_id}/carrier", batches::carrier)
         .into_parts()
 }
 
