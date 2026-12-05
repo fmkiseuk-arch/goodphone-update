@@ -2812,3 +2812,175 @@ test('표면: 웹 화면에서 부를 수 있는 새 함수는 doPost·adminInvK
   const door = lines.slice(start, end).concat(lines.slice(d0, d1 + 1)).join('\n');
   for (const re of [/=>/, /\blet\b/, /\bconst\b/, /`/, /\.\.\./]) assert.equal(re.test(door), false, String(re));
 });
+
+/* ───── 연결 키·확인 버튼·화면: 사장님 화면의 '재고 서버 연결' 카드 ───── */
+
+// invKey·invGenKey를 지운 새 시트
+function bare() {
+  const g = world({ claim: false });
+  g.props.delete('invKey');
+  g.props.delete('invGenKey');
+  return g;
+}
+const LINK_RE = /^https:\/\/script\.google\.com\/macros\/s\/TEST\/exec#gpinv1\.[A-Za-z0-9_-]{43}$/;
+const keyOf = (link) => link.split('#gpinv1.')[1];
+
+test('연결 키: 처음 누르면 키 둘을 만들고 한 줄 연결 정보를 줘요', () => {
+  const g = bare();
+  const r = g.gs.adminInvKey(ADMIN);
+  assert.equal(r.made, true);
+  assert.match(r.link, LINK_RE);
+  assert.equal(g.props.get('invKey'), keyOf(r.link));
+  assert.equal(Buffer.from(g.props.get('invGenKey'), 'base64').length, 32);
+  assert.equal(post(g, 'admin', { pin: ADMIN }, { key: keyOf(r.link) }).ok, true);
+});
+
+test('연결 키: 다시 누르면 같은 키를 보여 줘요', () => {
+  const g = bare();
+  const a = g.gs.adminInvKey(ADMIN);
+  const b = g.gs.adminInvKey(ADMIN);
+  assert.equal(b.made, false);
+  assert.equal(b.link, a.link);
+});
+
+test('연결 키: 새로 만들면 예전 키는 바로 bad_key이고 세대 값 키는 그대로예요', () => {
+  const g = bare();
+  const a = g.gs.adminInvKey(ADMIN);
+  const gen = g.props.get('invGenKey');
+  g.props.set('inv:active', SERVER);
+  const before = roster(g, { key: keyOf(a.link) });
+  assert.equal(before.ok, true);
+  const gens0 = plain(before.staff.map((p) => p.gen));
+  const b = g.gs.adminInvKey(ADMIN, true);
+  assert.equal(b.made, true);
+  assert.notEqual(keyOf(b.link), keyOf(a.link));
+  assert.equal(post(g, 'hello', {}, { key: keyOf(a.link) }).code, 'bad_key');
+  assert.equal(post(g, 'hello', {}, { key: keyOf(b.link) }).ok, true);
+  assert.equal(g.props.get('invGenKey'), gen);
+  const after = roster(g, { key: keyOf(b.link) });
+  assert.deepEqual(plain(after.staff.map((p) => p.gen)), gens0);
+  assert.equal(g.props.get('inv:active'), SERVER);
+});
+
+test('연결 키: 관리자만, 키는 기록에 안 남아요', () => {
+  const g = bare();
+  const lines = logs(g);
+  assert.throws(() => g.gs.adminInvKey('000000'));
+  assert.throws(() => g.gs.adminInvKey('246813'));
+  assert.equal(g.props.get('invKey') === undefined || g.props.get('invKey') === null, true);
+  const a = g.gs.adminInvKey(ADMIN);
+  g.gs.adminInvKey(ADMIN);
+  const k = keyOf(a.link);
+  assert.equal(lines.join('\n').includes(k), false);
+  assert.equal(JSON.stringify(suspects(g)).includes(k), false);
+  const rows = suspects(g).filter((r) => r[2] === '재고 연결 키 만듦');
+  assert.equal(rows.length, 1, '다시 보기에는 안 늘어요');
+  assert.deepEqual([rows[0][1], rows[0][2], rows[0][3]], ['(사장님 화면)', '재고 연결 키 만듦', '']);
+});
+
+test('연결 키: 웹 앱 주소가 /exec 꼴이 아니면 만들지 않고 알려 줘요', () => {
+  for (const url of ['', 'https://script.google.com/macros/s/TEST/dev']) {
+    const g = bare();
+    g.serviceUrl = url;
+    assert.throws(() => g.gs.adminInvKey(ADMIN), /배포/);
+    assert.equal(g.props.has('invKey'), false);
+  }
+});
+
+test('연결 키: 잠금 안에서 다시 읽어 덮어쓰지 않아요', () => {
+  const g = bare();
+  g.onLock = () => { g.onLock = null; g.props.set('invGenKey', 'ZZZZ'); };
+  g.gs.adminInvKey(ADMIN);
+  assert.equal(g.props.get('invGenKey'), 'ZZZZ');
+});
+
+test('연결 키: info에는 있는지·정했는지·다녀간 때만', () => {
+  const g = world();
+  const h = post(g, 'hello', {});
+  assert.equal(h.ok, true);
+  const info = g.gs.adminToday(ADMIN).info;
+  assert.deepEqual(plain(info.inv), { has: true, claimed: true, seen: h.now });
+  assert.equal(JSON.stringify(g.gs.adminToday(ADMIN)).includes(KEY), false);
+  assert.equal(JSON.stringify(g.gs.adminToday(ADMIN)).includes('KEY'), false);
+  const b = bare();
+  assert.deepEqual(plain(b.gs.adminToday(ADMIN).info.inv), { has: false, claimed: false, seen: 0 });
+  const mgr = g.gs.adminToday({ name: '박시험', pin: '246813' }).info;
+  assert.equal('inv' in mgr, false);
+});
+
+function selftestWorld() {
+  const g = world();
+  g.web.handler = (url, opts) => {
+    assert.equal(url, 'https://script.google.com/macros/s/TEST/exec');
+    return { code: 200, body: g.gs.doPost({ postData: { contents: opts.payload } }).getContent() };
+  };
+  return g;
+}
+const kinds = ['key', 'post', 'deploy', 'folder', 'write', 'delete', 'space'];
+
+test('확인 버튼: 다 되면 ok와 일곱 줄', () => {
+  const g = selftestWorld();
+  const r = g.gs.adminInvTest(ADMIN);
+  assert.equal(r.ok, true, JSON.stringify(r.lines));
+  assert.deepEqual(plain(r.lines.map((l) => l.k)), kinds);
+  assert.ok(r.lines.every((l) => l.ok === true && typeof l.text === 'string'));
+  assert.equal(JSON.parse(g.web.calls[0].opts.payload).op, 'selftest');
+  assert.equal(JSON.stringify(r).includes('KEY'), false);
+  assert.equal(JSON.stringify(r).includes(KEY), false);
+  const dir = g.drive.folders.find((f) => f.name === '재고 백업');
+  assert.ok(dir);
+  assert.equal(g.drive.files.filter((f) => f.name === '연결확인.txt' && !f.trashed).length, 0);
+});
+
+test('확인 버튼: 안 되는 것은 어디서 막혔는지 알려 줘요', () => {
+  const line = (r, k) => r.lines.find((l) => l.k === k);
+  let g = world();
+  g.props.delete('invKey');
+  let r = g.gs.adminInvTest(ADMIN);
+  assert.equal(r.ok, false);
+  assert.equal(line(r, 'key').ok, false);
+  assert.equal(r.lines.length, 1);
+  assert.equal(g.web.calls.length, 0);
+
+  g = selftestWorld();
+  g.web.handler = () => ({ code: 200, body: '<html>x</html>' });
+  r = g.gs.adminInvTest(ADMIN);
+  assert.equal(line(r, 'post').ok, false);
+  assert.match(line(r, 'post').text, /새 버전/);
+
+  g = selftestWorld();
+  g.props.set('health:ver', 'new1,dev');
+  r = g.gs.adminInvTest(ADMIN);
+  assert.equal(line(r, 'deploy').ok, false);
+  assert.match(line(r, 'deploy').text, /배포 관리/);
+
+  g = selftestWorld();
+  g.drive.fail = 'no permission';
+  r = g.gs.adminInvTest(ADMIN);
+  assert.equal(r.ok, false);
+  assert.equal(line(r, 'folder').ok, false);
+  assert.match(line(r, 'folder').text, /권한/);
+
+  g = selftestWorld();
+  g.drive.apiDelete = 'deny';
+  r = g.gs.adminInvTest(ADMIN);
+  assert.equal(line(r, 'delete').ok, false);
+  assert.match(line(r, 'delete').text, /휴지통/);
+  assert.ok(g.drive.files.some((f) => f.name === '연결확인.txt' && f.trashed), '파일은 휴지통에 가 있어요');
+
+  g = selftestWorld();
+  g.drive.quotaFail = true;
+  r = g.gs.adminInvTest(ADMIN);
+  assert.equal(line(r, 'space').ok, false);
+  assert.equal(r.ok, false);
+});
+
+test('화면: 재고 서버 연결 카드가 있어요', () => {
+  const html = fs.readFileSync(path.join(__dirname, '..', 'Admin.html'), 'utf8');
+  assert.ok(html.includes('id="invCard"'));
+  for (const id of ['invState', 'invMake', 'invShow', 'invFresh', 'invLink', 'invCopy', 'invTest', 'invMsg']) assert.ok(html.includes('id="' + id + '"'), id);
+  assert.match(html, /call\('adminInvKey'/);
+  assert.match(html, /call\('adminInvTest'/);
+  const a = html.indexOf('id="staffCodeCard"'), b = html.indexOf('id="invCard"'), c = html.indexOf('id="joinLinkCard"');
+  assert.ok(a > 0 && a < b && b < c);
+});

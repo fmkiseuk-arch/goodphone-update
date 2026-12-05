@@ -306,7 +306,8 @@ function createGas({ now, file = process.env.GAS_FILE || path.join(__dirname, '.
   const calls = { book: 0, propRead: 0, propWrite: 0, lock: 0, drive: 0, fetch: 0, driveInLock: 0, fetchInLock: 0 };
   // 돌려줄 g를 먼저 만들어 둬요. 잠금을 얻으면 g.lockHeld = true이고 g.onLock()을 불러요(releaseLock이면 false).
   // g.cacheTtl: 캐시 칸 → put의 셋째 값(초)
-  const api = { calls, lockHeld: false, onLock: null, cacheTtl: new Map() };
+  // g.serviceUrl: ScriptApp.getService().getUrl()이 돌려주는 웹 앱 주소(기본 /exec)
+  const api = { calls, lockHeld: false, onLock: null, cacheTtl: new Map(), serviceUrl: 'https://script.google.com/macros/s/TEST/exec' };
   const lockGot = () => { api.lockHeld = true; if (api.onLock) api.onLock(); };
   const sheets = [];
   const book = {
@@ -581,7 +582,7 @@ function createGas({ now, file = process.env.GAS_FILE || path.join(__dirname, '.
         return b;
       },
       EventType: { CLOCK: 'CLOCK', ON_EDIT: 'ON_EDIT', ON_OPEN: 'ON_OPEN', ON_CHANGE: 'ON_CHANGE', ON_FORM_SUBMIT: 'ON_FORM_SUBMIT' },
-      getService: () => ({ getUrl: () => 'https://script.google.com/macros/s/TEST/exec' }),
+      getService: () => ({ getUrl: () => api.serviceUrl }),
       getOAuthToken: () => 'test-oauth-token',
     },
     // 진짜 Apps Script처럼 바이트는 -128~127 숫자 배열이에요

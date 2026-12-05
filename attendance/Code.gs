@@ -7705,6 +7705,120 @@ function invWatch_(now) {
   });
 }
 
+// 재고 서버에게 줄 연결 정보에 쓰는 웹 앱 주소: /exec로 끝나는 배포 주소일 때만 돌려줘요(아니면 '')
+function invExecUrl_() {
+  var u = '';
+  try { u = String(ScriptApp.getService().getUrl() || ''); } catch (err) { u = ''; }
+  return /^https:\/\/script\.google\.com\/(a\/macros\/[^\/]+|macros)\/s\/[A-Za-z0-9_-]+\/exec$/.test(u) ? u : '';
+}
+
+// 사장님 화면 [설정]에 보여 줄 연결 상태: 키가 있는지·재고 서버가 정해졌는지·마지막으로 다녀간 때(키는 안 넣어요)
+function invInfo_() {
+  var all = PropertiesService.getScriptProperties().getProperties(), seen = null;
+  try { seen = JSON.parse(all[INV_.seen]); } catch (err) { seen = null; }
+  return { has: !!all[INV_.key], claimed: !!all[INV_.active], seen: Number(seen && seen.at) || 0 };
+}
+
+/**
+ * 사장님 화면 [키 만들기]·[연결 정보 보기]·[새 키 만들기]: 재고 서버에 붙여넣을 한 줄('<exec 주소>#gpinv1.<키>').
+ * 키가 없거나 fresh면 새 키를 만들고(made), 세대 값 키(invGenKey)는 없을 때만 만들어요(있으면 안 건드려요).
+ */
+function adminInvKey(pin, fresh) {
+  adminAuth_(pin);
+  var url = invExecUrl_();
+  if (!url) throw new Error('웹 앱 주소를 못 읽었어요. 배포한 주소(/exec로 끝나는 사장님 화면)에서 다시 눌러 주세요.');
+  var sp = PropertiesService.getScriptProperties(), lock = LockService.getScriptLock(), made = false, key;
+  lock.waitLock(30000);
+  try {
+    // 기다리는 사이 바뀌었을 수 있어서 잠금 안에서 다시 읽어요
+    var all = sp.getProperties();
+    key = all[INV_.key];
+    if (!key || fresh === true) {
+      key = Utilities.base64EncodeWebSafe(invRandom32_()).replace(/=/g, '');
+      sp.setProperty(INV_.key, key);
+      made = true;
+    }
+    if (!all[INV_.genKey]) sp.setProperty(INV_.genKey, Utilities.base64Encode(invRandom32_()));
+  } finally {
+    lock.releaseLock();
+  }
+  if (made) logSuspect_('(사장님 화면)', '재고 연결 키 만듦', '');
+  return { link: url + '#gpinv1.' + key, made: made };
+}
+
+/**
+ * 사장님 화면 [확인]: 입구가 제대로 열렸는지 일곱 줄(키·웹 앱·배포·폴더·쓰기·지우기·공간)로 알려 줘요.
+ * 줄마다 따로 막아서 어느 오류도 던지지 않고, 키·본문은 결과에 넣지 않아요.
+ */
+function adminInvTest(pin) {
+  adminAuth_(pin);
+  var lines = [], sp = PropertiesService.getScriptProperties();
+  function add(k, ok, text) { lines.push({ k: k, ok: ok, text: text }); return ok; }
+  function why(err) { return String((err && err.message) || err || '').slice(0, 80); }
+  function ctx() { return { all: sp.getProperties(), sp: sp, now: Date.now(), trashed: 0 }; }
+  var all0 = sp.getProperties();
+  if (!all0[INV_.key] || !all0[INV_.genKey]) {
+    add('key', false, '[키 만들기]를 먼저 눌러 주세요.');
+    return { ok: false, lines: lines };
+  }
+  add('key', true, '연결 키가 있어요.');
+  try {
+    var res = UrlFetchApp.fetch(invExecUrl_(), {
+      method: 'post', contentType: 'application/json', muteHttpExceptions: true,
+      payload: JSON.stringify({ key: all0[INV_.key], op: 'selftest', req: Utilities.getUuid(), server: new Array(33).join('0'), epoch: null }),
+    });
+    var j = null;
+    try { j = JSON.parse(res.getContentText()); } catch (err) { j = null; }
+    if (j && j.code === 'unknown_op') add('post', true, '웹 앱이 답해요.');
+    else if (j && j.code === 'bad_key') add('post', false, '웹 앱이 다른 시트의 것이에요.');
+    else add('post', false, '웹 앱이 아직 예전 버전이에요. 배포 → 배포 관리 → 연필 → 새 버전 → 배포를 눌러 주세요.');
+  } catch (err) {
+    add('post', false, '웹 앱을 못 불렀어요. ' + why(err));
+  }
+  var deployMsg = '웹 앱이 아직 예전 버전이에요. 배포 → 배포 관리 → 연필 → 새 버전 → 배포를 눌러 주세요.';
+  try {
+    if (String(all0[HEALTH_.ver] || '').split(',').indexOf(CODE_VER) > 0) add('deploy', false, deployMsg);
+    else add('deploy', true, '배포가 최신이에요.');
+  } catch (err) {
+    add('deploy', false, why(err));
+  }
+  var c = ctx(), dir = null;
+  try {
+    dir = invFolder_(c, 'backup');
+    invFolder_(ctx(), 'update');
+    add('folder', true, '드라이브 폴더를 쓸 수 있어요.');
+  } catch (err) {
+    dir = null;
+    add('folder', false, err && err.inv && err.inv.code === 'not_owner' ? '같은 이름의 폴더가 사장님 것이 아니에요.' : '드라이브 권한이 없어요. Apps Script 편집기에서 setup을 한 번 실행하고 권한을 허용해 주세요.');
+  }
+  try {
+    if (!dir) throw new Error('폴더 없음');
+    invPut_(c, dir, '연결확인.txt', Utilities.newBlob('ok', 'text/plain', '연결확인.txt'), '');
+    var back = invFiles_(dir, '연결확인.txt');
+    if (back.length === 1 && back[0].getBlob().getDataAsString() === 'ok') add('write', true, '백업 폴더에 쓸 수 있어요.');
+    else add('write', false, '쓴 파일을 다시 읽지 못했어요.');
+  } catch (err) {
+    add('write', false, '백업 폴더에 못 써요. ' + why(err));
+  }
+  try {
+    if (!dir) throw new Error('폴더 없음');
+    var before = c.trashed;
+    invFiles_(dir, '연결확인.txt').forEach(function (f) { invDelete_(c, f); });
+    if (c.trashed > before) add('delete', false, '아주 지우기가 안 돼서 휴지통으로 보냈어요. 백업은 되지만 드라이브 공간을 더 써요. 이 화면을 개발자에게 보내 주세요.');
+    else add('delete', true, '아주 지울 수 있어요.');
+  } catch (err) {
+    add('delete', false, '지우지 못했어요. ' + why(err));
+  }
+  try {
+    var free = invDrive_().free_mb;
+    if (free == null) add('space', false, '남은 공간을 못 읽었어요.');
+    else if (free < 1024) add('space', false, '남은 공간이 1GB 아래예요.');
+    else add('space', true, '남은 공간 약 ' + Math.floor(free / 1024) + 'GB');
+  } catch (err) {
+    add('space', false, why(err));
+  }
+  return { ok: lines.every(function (l) { return l.ok; }), lines: lines };
+}
 
 
 /* ───────────── 예전 휴무표 가져오기 (한 해 치) ───────────── */
@@ -10625,7 +10739,7 @@ function info_(set, a) {
     names[p.name] = true;
   });
   var recs = placeRecs_();
-  return {
+  var out = {
     store: set.store,
     role: admin ? 'admin' : 'manager',
     stores: stores_().filter(function (st) { return admin || a.stores.indexOf(st.name) >= 0; }).map(function (st) {
@@ -10649,6 +10763,8 @@ function info_(set, a) {
     joinCode: admin ? set.joinCode : '', // 입사 코드(신입에게 알려 주는 숫자)
     staffCode: admin ? set.staffCode : '', // 직원 화면 입장 코드
   };
+  if (admin) out.inv = invInfo_(); // 재고 서버 연결 상태(키 자체는 안 넣어요)
+  return out;
 }
 
 /** 입사 코드 정하기(숫자 4~6자리). 비우면 코드 없이 등록할 수 있어요. */
