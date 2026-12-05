@@ -1,0 +1,186 @@
+//! 굳폰 재고 서버(가게 PC). 앱 API(`/api/v1`)를 받고 출퇴근 입구에 직원을 물어요.
+
+pub mod api_v1;
+pub mod auth;
+pub mod clock;
+pub mod config;
+pub mod db;
+pub mod disk;
+pub mod door;
+pub mod error;
+pub mod events;
+pub mod http;
+pub mod ids;
+pub mod intake;
+pub mod jcs;
+pub mod jobs;
+pub mod limits;
+pub mod log;
+pub mod lookup;
+pub mod mode;
+pub mod models;
+pub mod numbers;
+pub mod pc;
+pub mod photos;
+#[cfg(feature = "testkit")]
+pub mod testkit;
+pub mod work;
+
+use clock::{Clock, ServerClock};
+use config::ServerConfig;
+use db::settings::SettingsCache;
+use db::{Db, DbOpenError};
+use disk::Disk;
+use door::{Door, DoorClient};
+use log::Log;
+use mode::ModeCtl;
+use std::collections::HashMap;
+use std::fmt;
+use std::future::Future;
+use std::net::SocketAddr;
+use std::sync::atomic::AtomicUsize;
+use std::sync::{Arc, Mutex};
+
+/// 시험용 도구(`testkit` 피처)를 넣어 빌드했는지. `cargo test`는 켜고 진짜 exe는 꺼요.
+pub const TESTKIT: bool = cfg!(feature = "testkit");
+
+/// 서버 판 번호(`Cargo.toml`의 `version`).
+pub fn server_version() -> &'static str {
+    env!("CARGO_PKG_VERSION")
+}
+
+/// 서버 하나가 함께 쓰는 것들. 설정 사본과 입구 부르기가 비밀(영수증 열쇠·공유 키)을 들고 있어서
+/// `Debug`를 만들지 않아요.
+pub struct AppState {
+    pub cfg: ServerConfig,
+    pub server_id: String,
+    pub clock: Arc<ServerClock>,
+    pub log: Arc<Log>,
+    pub db: Db,
+    pub settings: Arc<SettingsCache>,
+    pub mode: Arc<ModeCtl>,
+    pub door: Arc<DoorClient>,
+    pub disk: Arc<dyn Disk>,
+    /// 답한 뒤 `tokio::spawn`으로 보내는 중인 알림 수(Task 9). 시험이 0이 될 때까지 기다릴 수 있게 늘 있어요.
+    pub pending_alerts: AtomicUsize,
+    /// 하루 명단(`jobs`의 `daily_roster`)을 해 본 수(되든 안 되든). 시험 서버가 첫 명단을 기다릴 수 있게 늘 있어요.
+    pub roster_tries: AtomicUsize,
+    /// 로그인 차례 지도(Task 9): `ip:<주소>`·`who:<빈칸 뺀 이름>`마다 로그인을 하나씩 돌리는 잠금이에요.
+    /// 아무도 쥐거나 기다리지 않는 칸은 지워요.
+    pub login_locks: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
+}
+
+/// 처리기와 층이 받는 상태.
+pub type St = Arc<AppState>;
+
+/// `build_state`의 재료 가운데 바꿔 끼우는 것들(진짜 exe는 진짜를, 시험은 가짜를 넣어요).
+pub struct Parts {
+    pub cfg: ServerConfig,
+    pub pc_clock: Arc<dyn Clock>,
+    pub door: Arc<dyn Door>,
+    pub disk: Arc<dyn Disk>,
+    pub log: Arc<Log>,
+}
+
+/// 서버를 켜지 못한 까닭.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum StartError {
+    Db(DbOpenError),
+    Io(String),
+}
+
+impl fmt::Display for StartError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            StartError::Db(DbOpenError::SchemaNewer { found, known }) => write!(
+                f,
+                "이 서버보다 새 DB예요(DB 표 버전 {found}, 이 서버는 {known}까지 알아요). 새 판의 서버로 켜 주세요."
+            ),
+            StartError::Db(DbOpenError::Sqlite(why)) => write!(f, "DB를 열지 못했어요: {why}"),
+            StartError::Db(DbOpenError::Io(why)) => write!(f, "DB 폴더를 쓰지 못했어요: {why}"),
+            StartError::Io(why) => write!(f, "서버를 켜지 못했어요: {why}"),
+        }
+    }
+}
+
+/// 서버 상태를 만들어요: 데이터 폴더 → 서버 번호 → DB 열기 → 사진 맞춰 보기 → 설정 사본 → 상태 깃발 →
+/// 입구 부르기. 동기 함수라 tokio 런타임 **밖에서** 불러요(`main`은 `block_on` 앞에서, 시험용 서버는 서버 스레드가
+/// 런타임에 들어가기 전에). 런타임 안에서는 `serve`만 돌아요.
+pub fn build_state(parts: Parts) -> Result<St, StartError> {
+    let Parts {
+        cfg,
+        pc_clock,
+        door,
+        disk,
+        log,
+    } = parts;
+    std::fs::create_dir_all(&cfg.data_dir)
+        .map_err(|e| StartError::Io(format!("{}: {e}", cfg.data_dir.display())))?;
+    // 서버 번호를 못 읽으면 켜지 않아요(새 번호로 켜면 입구가 이 PC를 다른 서버로 봐요). 어느 파일인지와
+    // 오류 종류를 로그에 남겨요.
+    let server_id = config::load_or_create_server_id(&cfg).map_err(|e| {
+        log.line(
+            "server_id",
+            &[
+                ("file", cfg.server_id_file().display().to_string()),
+                ("kind", log::io_kind(&e)),
+            ],
+        );
+        StartError::Io(e.to_string())
+    })?;
+    let clock = Arc::new(ServerClock::new(pc_clock));
+    let db = Db::open(&cfg.db_path(), Arc::clone(&log)).map_err(StartError::Db)?;
+    // 듣기 전에 한 번: 임시 사진을 지우고, 받았다는데 파일이 없거나 크기가 다른 사진을 다시 기다려요(설계 5-5).
+    if let Err(e) = photos::reconcile(&cfg, &db, clock.now_ms(), &log) {
+        db.close();
+        return Err(StartError::Io(e.message));
+    }
+    let settings = match SettingsCache::load(&db) {
+        Ok(settings) => settings,
+        Err(_) => {
+            db.close();
+            return Err(StartError::Db(DbOpenError::Sqlite(
+                "설정 표를 읽지 못했어요".to_string(),
+            )));
+        }
+    };
+    let mode = ModeCtl::load(cfg.mode_file(), Arc::clone(&log));
+    let door = DoorClient::new(
+        door,
+        Arc::clone(&settings),
+        server_id.clone(),
+        Arc::clone(&clock),
+        Arc::clone(&mode),
+        cfg.timing,
+        Arc::clone(&log),
+    );
+    Ok(Arc::new(AppState {
+        cfg,
+        server_id,
+        clock,
+        log,
+        db,
+        settings,
+        mode,
+        door,
+        disk,
+        pending_alerts: AtomicUsize::new(0),
+        roster_tries: AtomicUsize::new(0),
+        login_locks: Mutex::new(HashMap::new()),
+    }))
+}
+
+/// `listener`에서 앱 API를 받아요. `shutdown`이 끝나면 새 연결을 그만 받고, 처리 중인 요청을 마친 뒤
+/// 돌아와요. 접속 주소(`ConnectInfo<SocketAddr>`)를 처리기가 읽을 수 있게 넘겨요.
+pub async fn serve(
+    state: St,
+    listener: tokio::net::TcpListener,
+    shutdown: impl Future<Output = ()> + Send + 'static,
+) -> std::io::Result<()> {
+    axum::serve(
+        listener,
+        http::router(state).into_make_service_with_connect_info::<SocketAddr>(),
+    )
+    .with_graceful_shutdown(shutdown)
+    .await
+}

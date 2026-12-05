@@ -1,0 +1,115 @@
+package kr.goodphone.boxscan
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+/**
+ * 앱 안 표(0.0.14): 라벨의 갤럭시 모델 번호 → 이름, 색 코드 → 색, 메모리 글자 → 용량. 아이폰은 모델별 색(라벨 표기)과 한국 이름.
+ * 0.0.13 모델 코드 열쇠(`SMS931EB`)가 색 하나를 정하는지도 이 표로 봐요(색 둘이 같은 코드면 색을 옮기지 않게).
+ */
+class LabelTablesTest {
+    @Test
+    fun galaxyNameColourStorage() {
+        val a17 = LabelTables.galaxy("A175N")!!
+        assertEquals("갤럭시 A17", a17.name)
+        assertEquals("그레이", a17.colours["ZA"])
+        assertEquals("128GB", a17.storage['A'])
+        val ultra = LabelTables.galaxy("S948N")!!
+        assertEquals("갤럭시 S26 울트라", ultra.name)
+        assertEquals("1TB", ultra.storage['R'])
+        assertEquals("코발트 바이올렛", LabelTables.galaxy("S947N")!!.colours["ZV"])
+        // 통신사 전용 모델은 지역 글자가 달라요(퀀텀6 = SKT `S`)
+        assertEquals("갤럭시 퀀텀6", LabelTables.galaxy("A566S")!!.name)
+    }
+
+    @Test
+    fun unknownModelIsNull() {
+        assertNull(LabelTables.galaxy("A186N"))
+        // 지역 글자까지 같아야 해요(A175N은 있지만 A175K는 표에 없어요)
+        assertNull(LabelTables.galaxy("A175K"))
+    }
+
+    @Test
+    fun codeColourSureOnlyWhenOneColour() {
+        assertTrue(LabelTables.codeColourSure("SMA175AA")) // A17 128GB 그레이(ZA)만 둘째 글자 A
+        assertTrue(LabelTables.codeColourSure("SMS947AV")) // S26+ 256GB 코발트 바이올렛만 V
+        assertFalse(LabelTables.codeColourSure("SMS931EB")) // S25 네이비 DB · 아이스블루 LB
+        assertFalse(LabelTables.codeColourSure("SMS936AB")) // S25+
+        assertFalse(LabelTables.codeColourSure("SMS731WB")) // S25 FE
+        assertFalse(LabelTables.codeColourSure("SMS938AK")) // S25 울트라 티타늄 블랙 ZK · 티타늄 제트블랙 AK
+        assertFalse(LabelTables.codeColourSure("SMM156AB")) // 와이드7 다크 블루 DB · 라이트 블루 LB
+        assertFalse(LabelTables.codeColourSure("SMA186AK")) // 표에 없는 모델
+        assertFalse(LabelTables.codeColourSure("SMF971EV")) // 폴드8: 그 모델에 없는 메모리 글자(코드 모양이 달라요)
+        assertFalse(LabelTables.codeColourSure("SMA175AX")) // 그 둘째 글자의 색이 없어요
+        assertFalse(LabelTables.codeColourSure("8806097679431"))
+    }
+
+    @Test
+    fun lookalikes() {
+        // 최종 검토 C1: 모델 한 글자만 다르고 색 코드·한글 색·메모리 글자·용량이 같은 표 모델(숫자 하나를 잘못 읽으면 표로도 못 가려요)
+        assertTrue(LabelTables.lookalike("A376N", "LV", 'A')) // A37 ↔ A36 어썸 라벤더
+        assertTrue(LabelTables.lookalike("A366N", "LV", 'A'))
+        assertTrue(LabelTables.lookalike("A175N", "LB", 'A')) // A17 ↔ A18 라이트 블루
+        assertTrue(LabelTables.lookalike("F971N", "ZW", 'I')) // 폴드8 ↔ 폴드8 울트라 크림 512GB
+        assertTrue(LabelTables.lookalike("F976N", "ZK", 'V'))
+        assertTrue(LabelTables.lookalike("S741N", "ZK", 'W')) // S26 FE ↔ S24 FE 그라파이트
+        assertTrue(LabelTables.lookalike("m166s", "ZK", 'A')) // 와이드8 ↔ 와이드9(소문자도)
+        assertFalse(LabelTables.lookalike("A175N", "ZA", 'A')) // A18에는 ZA가 없어요
+        assertFalse(LabelTables.lookalike("A376N", "ZA", 'A')) // A36의 ZA는 어썸 화이트(A37은 어썸 차콜)
+        assertFalse(LabelTables.lookalike("S947N", "ZV", 'A')) // S26·S26 울트라에는 메모리 글자 A가 없어요
+        assertFalse(LabelTables.lookalike("S942N", "ZV", 'E')) // S26+의 E는 512GB
+        assertFalse(LabelTables.lookalike("A186N", "ZK", 'A')) // 표에 없는 모델
+    }
+
+    @Test
+    fun codeNameAgrees() {
+        // 최종 검토 C2: 모델 코드(번호 바코드)와 이름(배운 이름표의 상품 바코드 이름)이 맞는지: 모델, 그 메모리 글자의 용량, 색 코드 둘째 글자
+        val s26 = ModelName("갤럭시 S26", "블랙", "256GB")
+        assertEquals(true, LabelTables.codeNameAgrees("SMS942EK", s26))
+        assertEquals(true, LabelTables.codeNameAgrees("SMS942EK", ModelName("갤럭시S26", "", ""))) // 빈칸·빈 칸은 상관없어요
+        assertEquals(false, LabelTables.codeNameAgrees("SMA175AA", s26)) // 다른 모델(옆 박스의 상품 바코드)
+        assertEquals(false, LabelTables.codeNameAgrees("SMS942FK", s26)) // 같은 모델의 512GB
+        assertEquals(false, LabelTables.codeNameAgrees("SMS942EW", s26)) // 화이트
+        assertEquals(false, LabelTables.codeNameAgrees("SMS947AK", s26)) // S26+
+        // 표에 없는 모델의 이름(라벨 글씨 그대로 SM-A186N)은 모델 번호로
+        val raw = ModelName("SM-A186N", "코발트 바이올렛", "128GB")
+        assertEquals(true, LabelTables.codeNameAgrees("SMA186AV", raw))
+        assertEquals(false, LabelTables.codeNameAgrees("SMA175AA", raw))
+        // 아이폰 이름은 갤럭시 모델 코드와 늘 어긋나요
+        assertEquals(false, LabelTables.codeNameAgrees("SMA175AA", ModelName("아이폰 17 Pro", "실버", "256GB")))
+        // 표 이름도 SM 번호도 아닌 이름(사장님이 고쳐 적은 것), 모델 코드 모양이 아니면 견주지 않아요
+        assertNull(LabelTables.codeNameAgrees("SMA175AA", ModelName("A17 회색", "", "")))
+        assertNull(LabelTables.codeNameAgrees("8806097679431", s26))
+    }
+
+    @Test
+    fun iphoneColoursKnown() {
+        assertTrue("COSMIC ORANGE" in LabelTables.iphoneColours("17 PRO")!!)
+        assertFalse("BLACK" in LabelTables.iphoneColours("16 PRO")!!) // 16 Pro는 블랙 티타늄
+        assertEquals(setOf("BLACK", "SILVER"), LabelTables.iphoneColours("18 PRO"))
+        assertTrue("SKY BLUE" in LabelTables.iphoneColours("AIR")!!)
+        assertNull(LabelTables.iphoneColours("19 PRO"))
+    }
+
+    @Test
+    fun appleColourKo() {
+        assertEquals("블랙 티타늄", LabelTables.appleColourKo("BLACK TITANIUM"))
+        assertEquals("딥 블루", LabelTables.appleColourKo("Deep Blue"))
+        assertEquals("실버", LabelTables.appleColourKo("SILVER"))
+        // 모르는 낱말은 영어 그대로(아는 낱말만 바꿔요)
+        assertEquals("Foo 블랙", LabelTables.appleColourKo("Foo Black"))
+    }
+
+    @Test fun galaxyColourVocabulary() {
+        val all = LabelTables.galaxyColours
+        assertTrue("코발트바이올렛" in all)
+        assertTrue("그라파이트" in all)
+        assertTrue("블루블랙" in all)          // 표에 `블루 블랙`·`블루블랙` 둘 다 있어도 하나
+        assertFalse("코발트 바이올렛" in all)   // 빈칸 뺀 것만
+        assertFalse("제조연월" in all)
+        assertTrue(all.size >= 60)
+    }
+}

@@ -1,0 +1,488 @@
+//! PC 이름 붙이기·열쇠·'같은 번호 다른 모델?' 시험(약속 2-7, 2-11): 열쇠를 저장하고 같은 묶음의 같은 열쇠 폰에도
+//! 붙임, 의심 바코드와 여러 색 코드는 열쇠가 아님, 다른 모델에 붙은 열쇠는 먼저 물음, 새 모델 찾기·만들기, 열쇠
+//! 주소들, 관찰 기록 목록. 시험 값은 모두 지어낸 것이에요.
+
+use goodphone_server::ids;
+use goodphone_server::pc::naming::ieyo;
+use goodphone_server::testkit::{body, seed, Http, Resp, TestServer};
+use serde_json::{json, Value};
+
+const GTIN: &str = "8800000000022";
+
+/// 모델 M(`SM-A175N_128G` 그레이)과 M9(같은 모델명, 블랙).
+fn models(ts: &TestServer) -> (i64, i64) {
+    let m = seed::model(
+        ts,
+        "SM-A175N_128G",
+        "그레이",
+        Some("128GB"),
+        Some("갤럭시 A17"),
+    );
+    let m9 = seed::model(
+        ts,
+        "SM-A175N_128G",
+        "블랙",
+        Some("128GB"),
+        Some("갤럭시 A17"),
+    );
+    (m, m9)
+}
+
+/// 바코드 `GTIN`이 있는 갤럭시 한 대.
+fn g(number: &str) -> Value {
+    let mut unit = body::unit_auto(number);
+    unit["gtin"] = json!(GTIN);
+    unit
+}
+
+fn count(ts: &TestServer, q: &str) -> i64 {
+    ts.read(|c| c.query_row(q, [], |r| r.get(0)).unwrap())
+}
+
+fn unit_id(ts: &TestServer, number: &str) -> i64 {
+    ts.read(|c| {
+        c.query_row(
+            "SELECT unit_id FROM units WHERE number = ?1 ORDER BY unit_id DESC LIMIT 1",
+            [number],
+            |r| r.get(0),
+        )
+        .unwrap()
+    })
+}
+
+fn model_of(ts: &TestServer, unit: i64) -> Option<i64> {
+    ts.read(|c| {
+        c.query_row(
+            "SELECT model_id FROM units WHERE unit_id = ?1",
+            [unit],
+            |r| r.get(0),
+        )
+        .unwrap()
+    })
+}
+
+fn key_model(ts: &TestServer, kind: &str, key: &str) -> Option<i64> {
+    ts.read(|c| {
+        c.query_row(
+            "SELECT model_id FROM model_keys WHERE kind = ?1 AND key = ?2 AND deleted = 0",
+            [kind, key],
+            |r| r.get(0),
+        )
+        .ok()
+    })
+}
+
+fn name(h: &Http, unit: i64, b: &Value) -> Resp {
+    h.post(&format!("/pc/api/units/{unit}/model"), b)
+}
+
+/// 그 사람으로 앱 `check`를 보내요(오늘 창동 출근).
+fn app_check(ts: &TestServer, who: &str, pin: &str, unit: Value) -> Value {
+    ts.work_today(who, "창동");
+    let token = ts.login(who, pin);
+    let r = ts.http().with_token(&token).post(
+        "/api/v1/check",
+        &json!({"batch_id": ids::new_uuid_v4(), "units": [unit]}),
+    );
+    assert_eq!(r.status, 200);
+    r.json()
+}
+
+#[test]
+fn naming_saves_keys_and_applies_to_same_keys_in_batch() {
+    let ts = TestServer::start();
+    let (m, _) = models(&ts);
+    ts.app_batch(
+        "김시험",
+        "0420",
+        vec![g("0000001"), g("0000002"), body::unit_manual("TESTSN0001")],
+    );
+    let (u1, u2, u3) = (
+        unit_id(&ts, "0000001"),
+        unit_id(&ts, "0000002"),
+        unit_id(&ts, "TESTSN0001"),
+    );
+    let h = ts.pc_office("박시험");
+    let r = name(&h, u1, &json!({"model_id": m, "rebind": false}));
+    assert_eq!(r.status, 200);
+    assert_eq!(
+        r.json(),
+        json!({"model_id": m, "applied_unit_ids": [u1, u2],
+               "saved_keys": [{"kind": "gtin", "key": GTIN}]})
+    );
+    assert_eq!(model_of(&ts, u1), Some(m));
+    assert_eq!(model_of(&ts, u2), Some(m));
+    assert_eq!(model_of(&ts, u3), None);
+    assert_eq!(key_model(&ts, "gtin", GTIN), Some(m));
+    let by: String = ts.read(|c| {
+        c.query_row(
+            "SELECT by_name FROM model_keys WHERE kind = 'gtin' AND key = ?1",
+            [GTIN],
+            |r| r.get(0),
+        )
+        .unwrap()
+    });
+    assert_eq!(by, "박시험");
+    let bound: Vec<(i64, String)> = ts.read(|c| {
+        let mut st = c
+            .prepare("SELECT unit_id, data FROM events WHERE kind = 'model_bound' ORDER BY unit_id")
+            .unwrap();
+        st.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap()
+            .map(|r| r.unwrap())
+            .collect()
+    });
+    assert_eq!(bound.len(), 2);
+    assert_eq!(bound[0].0, u1);
+    assert_eq!(bound[1].0, u2);
+    for (_, data) in &bound {
+        let data: Value = serde_json::from_str(data).unwrap();
+        assert_eq!(
+            data,
+            json!({"before": null, "after": m, "keys": [{"kind": "gtin", "key": GTIN}]})
+        );
+    }
+
+    let mut same_box = body::unit_auto("0000009");
+    same_box["gtin"] = json!(GTIN);
+    let v = app_check(&ts, "이시험", "1357", same_box);
+    assert_eq!(v["units"][0]["model"]["model_name"], "SM-A175N_128G");
+    assert_eq!(v["units"][0]["model"]["colour"], "그레이");
+
+    let r = name(&h, u3, &json!({"model_id": m, "rebind": false}));
+    assert_eq!(
+        r.json(),
+        json!({"model_id": m, "applied_unit_ids": [u3], "saved_keys": []})
+    );
+    let r = name(&h, u1, &json!({"model_id": m}));
+    assert_eq!(r.json()["applied_unit_ids"], json!([u1, u2]));
+    assert_eq!(
+        count(
+            &ts,
+            "SELECT COUNT(*) FROM events WHERE kind = 'model_bound'"
+        ),
+        3
+    );
+}
+
+#[test]
+fn doubtful_gtin_and_many_colour_code_are_not_keys() {
+    let ts = TestServer::start();
+    let (m, _) = models(&ts);
+    ts.app_batch("김시험", "0420", vec![g("0000001"), g("0000002")]);
+    let u1 = unit_id(&ts, "0000001");
+    ts.write(|tx| {
+        tx.execute(
+            "UPDATE units SET gtin_doubt = 1, code_one_colour = 0, label_key = 'SM-A175NZAA',
+                 code = 'SMA175AA' WHERE unit_id = ?1",
+            [u1],
+        )
+    })
+    .unwrap();
+    let r = name(
+        &ts.pc_office("박시험"),
+        u1,
+        &json!({"model_id": m, "rebind": false}),
+    );
+    assert_eq!(r.status, 200);
+    let v = r.json();
+    assert_eq!(
+        v["saved_keys"],
+        json!([{"kind": "label_key", "key": "SM-A175NZAA"}])
+    );
+    assert_eq!(v["applied_unit_ids"], json!([u1]));
+    assert_eq!(key_model(&ts, "gtin", GTIN), None);
+    assert_eq!(key_model(&ts, "code", "SMA175AA"), None);
+}
+
+#[test]
+fn key_bound_asks_first() {
+    let ts = TestServer::start();
+    let (m, m9) = models(&ts);
+    seed::model_key(&ts, "gtin", GTIN, m9);
+    ts.app_batch("김시험", "0420", vec![g("0000001")]);
+    let u1 = unit_id(&ts, "0000001");
+    assert_eq!(model_of(&ts, u1), Some(m9));
+    let events = count(&ts, "SELECT COUNT(*) FROM events");
+    let h = ts.pc_office("박시험");
+    let r = name(&h, u1, &json!({"model_id": m, "rebind": false}));
+    assert_eq!(r.status, 409);
+    assert_eq!(r.code(), "key_bound");
+    let e = &r.json()["error"];
+    assert_eq!(
+        e["message"],
+        "이 바코드는 지금 SM-A175N_128G 블랙이에요. 바꿀까요?"
+    );
+    assert_eq!(
+        e["keys"],
+        json!([{"kind": "gtin", "key": GTIN, "model_id": m9}])
+    );
+    assert_eq!(model_of(&ts, u1), Some(m9));
+    assert_eq!(key_model(&ts, "gtin", GTIN), Some(m9));
+    assert_eq!(count(&ts, "SELECT COUNT(*) FROM events"), events);
+
+    let r = name(&h, u1, &json!({"model_id": m, "rebind": true}));
+    assert_eq!(r.status, 200);
+    assert_eq!(key_model(&ts, "gtin", GTIN), Some(m));
+    assert_eq!(model_of(&ts, u1), Some(m));
+    let data: String = ts.read(|c| {
+        c.query_row(
+            "SELECT data FROM events WHERE kind = 'model_bound'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap()
+    });
+    let data: Value = serde_json::from_str(&data).unwrap();
+    assert_eq!(data["before"], m9);
+    assert_eq!(data["after"], m);
+}
+
+#[test]
+fn ieyo_follows_the_last_syllable() {
+    assert_eq!(ieyo("그레이"), "예요");
+    assert_eq!(ieyo("블랙"), "이에요");
+    assert_eq!(ieyo("Black"), "예요");
+    assert_eq!(ieyo("코발트 바이올렛"), "이에요");
+    assert_eq!(ieyo(""), "예요");
+}
+
+#[test]
+fn new_model_is_found_or_created() {
+    let ts = TestServer::start();
+    let (m, _) = models(&ts);
+    ts.app_batch(
+        "김시험",
+        "0420",
+        vec![
+            body::unit_manual("TESTSN0001"),
+            body::unit_manual("TESTSN0002"),
+            body::unit_manual("TESTSN0003"),
+        ],
+    );
+    let (a, b, c) = (
+        unit_id(&ts, "TESTSN0001"),
+        unit_id(&ts, "TESTSN0002"),
+        unit_id(&ts, "TESTSN0003"),
+    );
+    let h = ts.pc_office("박시험");
+    let new = json!({"model_name": "SM-S948N_256G", "pet_name": "갤럭시 S26", "capacity": "256GB",
+                     "kind": "휴대폰", "colour": "코발트 바이올렛"});
+    let names_before = count(&ts, "SELECT COUNT(*) FROM model_names");
+    let r = name(&h, a, &json!({"new": new, "rebind": false}));
+    assert_eq!(r.status, 200);
+    let made = r.json()["model_id"].as_i64().unwrap();
+    assert_eq!(
+        count(&ts, "SELECT COUNT(*) FROM model_names"),
+        names_before + 1
+    );
+    let (pet, colour): (Option<String>, String) = ts.read(|conn| {
+        conn.query_row(
+            "SELECT n.pet_name, m.colour FROM models m JOIN model_names n
+             ON n.model_name_id = m.model_name_id WHERE m.model_id = ?1",
+            [made],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap()
+    });
+    assert_eq!(pet.as_deref(), Some("갤럭시 S26"));
+    assert_eq!(colour, "코발트 바이올렛");
+    let whats: Vec<String> = ts.read(|conn| {
+        let mut st = conn
+            .prepare(
+                "SELECT json_extract(data, '$.what') FROM events WHERE kind = 'settings_changed'
+                 ORDER BY event_id",
+            )
+            .unwrap();
+        st.query_map([], |r| r.get(0))
+            .unwrap()
+            .map(|r| r.unwrap())
+            .collect()
+    });
+    assert_eq!(whats, ["model_name", "model"]);
+
+    let r = name(&h, b, &json!({"new": new, "rebind": false}));
+    assert_eq!(r.json()["model_id"], made);
+    assert_eq!(
+        count(&ts, "SELECT COUNT(*) FROM model_names"),
+        names_before + 1
+    );
+    assert_eq!(
+        count(
+            &ts,
+            "SELECT COUNT(*) FROM events WHERE kind = 'settings_changed'"
+        ),
+        2
+    );
+    let r = name(
+        &h,
+        c,
+        &json!({"new": {"model_name": "SM-A175N_128G", "pet_name": "다른 이름", "colour": "그레이"}}),
+    );
+    assert_eq!(r.json()["model_id"], m);
+    let pet: Option<String> = ts.read(|conn| {
+        conn.query_row(
+            "SELECT pet_name FROM model_names WHERE model_name = 'SM-A175N_128G'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap()
+    });
+    assert_eq!(pet.as_deref(), Some("갤럭시 A17"));
+
+    let r = name(
+        &h,
+        a,
+        &json!({"new": {"model_name": "  ", "colour": "블랙"}, "rebind": false}),
+    );
+    assert_eq!(r.status, 400);
+    assert_eq!(r.json()["error"]["field"], "model_name");
+    let r = name(
+        &h,
+        a,
+        &json!({"new": {"model_name": "SM-X", "colour": "가".repeat(61)}}),
+    );
+    assert_eq!(r.json()["error"]["field"], "colour");
+    let r = name(&h, a, &json!({"model_id": 999_999_999, "rebind": false}));
+    assert_eq!(r.status, 400);
+    assert_eq!(r.json()["error"]["field"], "model_id");
+    let r = name(&h, a, &json!({"rebind": false}));
+    assert_eq!(r.status, 400);
+    assert_eq!(r.json()["error"]["field"], "model_id");
+    let r = name(&h, a, &json!({"model_id": m, "rebind": "no"}));
+    assert_eq!(r.json()["error"]["field"], "rebind");
+
+    let r = h.post(
+        &format!("/pc/api/units/{c}/remove"),
+        &json!({"reason": "박스 없음"}),
+    );
+    assert_eq!(r.status, 200);
+    let r = name(&h, c, &json!({"model_id": m, "rebind": false}));
+    assert_eq!(r.status, 409);
+    assert_eq!(r.code(), "bad_state");
+    assert_eq!(name(&h, 999_999_999, &json!({"model_id": m})).status, 404);
+}
+
+#[test]
+fn model_keys_endpoints() {
+    let ts = TestServer::start();
+    let (m, m9) = models(&ts);
+    seed::model_key(&ts, "gtin", GTIN, m);
+    let h = ts.pc_office("박시험");
+    let r = h.get(&format!("/pc/api/models/{m}/keys"));
+    assert_eq!(r.status, 200);
+    assert_eq!(r.json(), json!({"keys": [{"kind": "gtin", "key": GTIN}]}));
+    assert_eq!(h.get("/pc/api/models/999999999/keys").status, 404);
+
+    let r = h.post(
+        "/pc/api/model-keys",
+        &json!({"kind": "label_key", "key": "SM-A175NZAA", "model_id": m, "rebind": false}),
+    );
+    assert_eq!(r.status, 200);
+    assert_eq!(
+        r.json(),
+        json!({"model_id": m, "saved_keys": [{"kind": "label_key", "key": "SM-A175NZAA"}]})
+    );
+    let (unit, batch): (Option<i64>, Option<String>) = ts.read(|c| {
+        c.query_row(
+            "SELECT unit_id, batch_id FROM events WHERE kind = 'model_bound'",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap()
+    });
+    assert_eq!((unit, batch), (None, None));
+    assert_eq!(
+        h.get(&format!("/pc/api/models/{m}/keys")).json()["keys"],
+        json!([{"kind": "gtin", "key": GTIN}, {"kind": "label_key", "key": "SM-A175NZAA"}])
+    );
+
+    for (bad, field) in [
+        (
+            json!({"kind": "barcode", "key": "X", "model_id": m}),
+            "kind",
+        ),
+        (json!({"kind": "gtin", "key": "123", "model_id": m}), "key"),
+        (json!({"kind": "code", "key": "", "model_id": m}), "key"),
+        (
+            json!({"kind": "code", "key": "C".repeat(61), "model_id": m}),
+            "key",
+        ),
+        (
+            json!({"kind": "code", "key": "SMA175AA", "model_id": 999_999_999}),
+            "model_id",
+        ),
+    ] {
+        let r = h.post("/pc/api/model-keys", &bad);
+        assert_eq!(r.status, 400, "{bad}");
+        assert_eq!(r.json()["error"]["field"], field, "{bad}");
+    }
+    let r = h.post(
+        "/pc/api/model-keys",
+        &json!({"kind": "gtin", "key": GTIN, "model_id": m9, "rebind": false}),
+    );
+    assert_eq!(r.status, 409);
+    assert_eq!(r.code(), "key_bound");
+    assert_eq!(key_model(&ts, "gtin", GTIN), Some(m));
+    let r = h.post(
+        "/pc/api/model-keys",
+        &json!({"kind": "gtin", "key": GTIN, "model_id": m9, "rebind": true}),
+    );
+    assert_eq!(r.status, 200);
+    assert_eq!(key_model(&ts, "gtin", GTIN), Some(m9));
+}
+
+#[test]
+fn observations_list() {
+    let ts = TestServer::start();
+    let (m, m9) = models(&ts);
+    seed::model_key(&ts, "gtin", GTIN, m);
+    seed::batch(
+        &ts,
+        "창동",
+        "stock",
+        &[("samsung", "0000001", Some(m9))],
+        "2026-12-04",
+    );
+    let live = unit_id(&ts, "0000001");
+    let mut incoming = body::unit_auto("0000001");
+    incoming["gtin"] = json!(GTIN);
+    let v = app_check(&ts, "김시험", "0420", incoming);
+    assert_eq!(v["units"][0]["verdict"], "blocked_other_model");
+
+    let r = ts.pc_office("박시험").get("/pc/api/observations");
+    assert_eq!(r.status, 200);
+    let items = r.json()["items"].as_array().unwrap().clone();
+    assert_eq!(items.len(), 1);
+    let it = &items[0];
+    assert_eq!(it["via"], "check");
+    assert_eq!(it["brand"], "samsung");
+    assert_eq!(it["number"], "0000001");
+    assert!(it["event_id"].is_i64());
+    assert!(it["at"].is_i64());
+    assert!(it["batch_id"].is_string());
+    assert_eq!(
+        it["have"],
+        json!({"unit_id": live, "model_id": m9, "model_name": "SM-A175N_128G", "colour": "블랙",
+               "state": "stock", "place_name": "창동"})
+    );
+    assert_eq!(it["incoming"]["model_id"], m);
+    assert_eq!(it["incoming"]["model_name"], "SM-A175N_128G");
+    assert_eq!(it["incoming"]["colour"], "그레이");
+    assert_eq!(it["incoming"]["matched_kind"], "gtin");
+    assert_eq!(it["incoming"]["keys"]["gtin"], GTIN);
+    assert_eq!(it["actor"], "다산 김시험 · 창동");
+    assert_eq!(it["place_name"], "창동");
+
+    // 그 폰이 지금 바뀌면 지금 값을 보여 줘요.
+    ts.write(|tx| {
+        tx.execute(
+            "UPDATE units SET model_id = ?2, state = 'out' WHERE unit_id = ?1",
+            [live, m],
+        )
+    })
+    .unwrap();
+    let it = &ts.pc_office("박시험").get("/pc/api/observations").json()["items"][0];
+    assert_eq!(it["have"]["colour"], "그레이");
+    assert_eq!(it["have"]["state"], "out");
+}

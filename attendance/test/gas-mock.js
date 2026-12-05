@@ -296,10 +296,29 @@ class Sheet {
 
 const buf = (v) => (typeof v === 'string' ? Buffer.from(v, 'utf8') : Buffer.from(Array.from(v, (b) => b & 0xff)));
 const s8 = (b) => Array.from(b, (x) => (x > 127 ? x - 256 : x));
+// 진짜 Apps Script의 Utilities는 바이트를 Java byte[](-128~127)로 받아요. 128~255 같은 값은 진짜에서 오류가 날 수 있어서
+// 가짜 Utilities도 바이트 배열의 값이 -128~127 정수가 아니면 오류를 내요(글은 그대로 UTF-8로 받아요)
+const jbytes = (fn, v) => {
+  if (typeof v === 'string') return Buffer.from(v, 'utf8');
+  const a = Array.from(v);
+  a.forEach((b, i) => {
+    if (!Number.isInteger(b) || b < -128 || b > 127) throw new Error('Utilities.' + fn + ': 바이트 [' + i + '] = ' + b + '는 -128~127 정수가 아니에요');
+  });
+  return Buffer.from(a.map((b) => b & 0xff));
+};
 
 // GAS_FILE: 다른 코드 파일로 모든 테스트를 돌려 볼 때(예: 주석을 뺀 붙여넣기용 코드가 원본과 똑같이 도는지)
 function createGas({ now, file = process.env.GAS_FILE || path.join(__dirname, '..', 'Code.gs') }) {
   const sessionUser = { active: 'owner@example.com' };
+  // 시험용: 구글 서비스를 부른 횟수(재고 입구 시험이 '틀린 키는 시트를 안 읽어요' 같은 것을 봐요)
+  //  book: 시트 파일 열기 · propRead·propWrite: 스크립트 속성 읽기·쓰기 · lock: 잠금 얻기(tryLock·waitLock) · drive: 드라이브 함수 · fetch: UrlFetchApp.fetch
+  //  driveInLock·fetchInLock: 그 가운데 잠금을 잡은 채 부른 수 · lockWait: 바쁜 잠금을 tryLock(ms)으로 기다린 ms의 합(진짜로 기다리지는 않아요)
+  const calls = { book: 0, propRead: 0, propWrite: 0, lock: 0, drive: 0, fetch: 0, driveInLock: 0, fetchInLock: 0, lockWait: 0 };
+  // 돌려줄 g를 먼저 만들어 둬요. 잠금을 얻으면 g.lockHeld = true이고 g.onLock()을 불러요(releaseLock이면 false).
+  // g.cacheTtl: 캐시 칸 → put의 셋째 값(초)
+  // g.serviceUrl: ScriptApp.getService().getUrl()이 돌려주는 웹 앱 주소(기본 /exec)
+  const api = { calls, lockHeld: false, onLock: null, cacheTtl: new Map(), serviceUrl: 'https://script.google.com/macros/s/TEST/exec' };
+  const lockGot = () => { api.lockHeld = true; if (api.onLock) api.onLock(); };
   const sheets = [];
   const book = {
     getSheetByName: (n) => sheets.find((s) => s.name === n) || null,
@@ -336,6 +355,9 @@ function createGas({ now, file = process.env.GAS_FILE || path.join(__dirname, '.
   // 가짜 텔레그램: tg.updates 에 봇이 받은 메시지를 넣고, tg.sent 로 보낸 메시지를 확인해요.
   // tg.blocked: 봇을 차단한 채팅방 번호(403), tg.gone: 없어진 채팅방 번호(400), tg.offline: 인터넷이 안 돼서 보내지도 못함
   const tg = { sent: [], calls: [], updates: [], down: false, bot: 'goodphone_test_bot', blocked: [], gone: [], offline: false };
+  // 가짜 공개 주소(재고 서버의 https://inv…): 텔레그램도 드라이브 API도 아닌 주소를 열면 web.calls에 {url, opts}가 쌓이고,
+  // web.handler(url, opts)가 돌려준 {code, body}로 답해요(handler가 오류를 내면 그대로 내요). handler가 없으면 unexpected fetch 오류예요
+  const web = { handler: null, calls: [] };
   let clock = now;
 
   class FakeDate extends Date {
@@ -344,13 +366,42 @@ function createGas({ now, file = process.env.GAS_FILE || path.join(__dirname, '.
   }
 
   // 가짜 구글 드라이브(매주 백업 확인용). 이 시트 파일 번호는 'TEST'(book.getId()와 같아요).
-  // drive.files·drive.folders 에 쌓여요. drive.fail 에 글자를 넣으면 드라이브 부르기가 그 오류로 실패해요(권한 없음 등).
-  // 진짜 DriveApp 처럼 폴더의 getFiles()·getFoldersByName()은 휴지통에 있는 것도 돌려줘요.
-  const drive = { files: [], folders: [], fail: '', seq: 0 };
+  // drive.files·drive.folders 에 쌓여요(폴더 안의 것은 parent가 그 폴더 번호, 드라이브 맨 위는 null). drive.fail 에 글자를 넣으면 드라이브 부르기가 그 오류로 실패해요(권한 없음 등).
+  // 진짜 DriveApp 처럼 폴더의 getFiles()·getFilesByName()·getFolders()·getFoldersByName()은 휴지통에 있는 것도 돌려줘요.
+  // 파일·폴더의 owner에 다른 메일을 넣으면 남의 것, ownerFail = true면 getOwner()가 오류예요. 파일은 받은 바이트를 bytes(Buffer)에 간직해요.
+  // meFail: Session.getEffectiveUser()가 오류 · blobReads: 파일 내용을 읽은 횟수(getBlob()의 getBytes()·getDataAsString())
+  // used·limit·quotaFail: DriveApp.getStorageUsed()·getStorageLimit()의 값(바이트)과 오류
+  // apiDelete: 드라이브 API로 아주 지우기 'ok'(204, 안의 것까지 목록에서 없애요)·'deny'(403)·'throw'(오류) · apiCalls: 그 API로 지우려던 번호들
+  const drive = {
+    files: [], folders: [], fail: '', seq: 0, meFail: false, blobReads: 0,
+    used: 5 * 1024 ** 3, limit: 15 * 1024 ** 3, quotaFail: false, apiDelete: 'ok', apiCalls: [],
+  };
   const driveIter = (list) => { let i = 0; return { hasNext: () => i < list.length, next: () => { if (i >= list.length) throw new Error('No more items'); return list[i++]; } }; };
   const driveCheck = () => { if (drive.fail) throw new Error(drive.fail); };
-  const driveFile = (name, parent, desc) => {
-    const f = { id: 'file' + (++drive.seq), name, parent: parent || null, desc: desc || '', trashed: false, created: clock };
+  // DriveApp·가짜 폴더·파일의 함수를 부를 때마다 calls.drive를 하나 올려요(잠금 중이면 driveInLock도).
+  // 가짜 안에서 서로 부르는 것은 세지 않아요. 폴더·파일에 새 함수를 더할 때는 아래 Object.assign 안에 넣어야 세져요
+  let driveDepth = 0;
+  const driveCount = (o) => {
+    for (const k of Object.keys(o)) {
+      const fn = o[k];
+      if (typeof fn !== 'function') continue;
+      o[k] = (...a) => {
+        if (!driveDepth) { calls.drive++; if (api.lockHeld) calls.driveInLock++; }
+        driveDepth++;
+        try { return fn(...a); } finally { driveDepth--; }
+      };
+    }
+    return o;
+  };
+  // owner를 비우면 스크립트 주인 것
+  const driveOwner = (x) => {
+    if (x.ownerFail) throw new Error('Access denied: DriveApp.');
+    return { getEmail: () => x.owner || 'owner@example.com' };
+  };
+  // content: 글(UTF-8)·바이트 배열·Buffer(그대로 써요)
+  const driveFile = (name, parent, desc, content) => {
+    const bytes = content == null ? Buffer.alloc(0) : Buffer.isBuffer(content) ? content : buf(content);
+    const f = { id: 'file' + (++drive.seq), name, parent: parent || null, desc: desc || '', trashed: false, created: clock, bytes, size: bytes.length };
     Object.assign(f, {
       getId: () => f.id, getName: () => f.name, setName: (n) => { f.name = n; return f; },
       getDescription: () => f.desc || null, setDescription: (d) => { driveCheck(); f.desc = d; return f; },
@@ -358,32 +409,60 @@ function createGas({ now, file = process.env.GAS_FILE || path.join(__dirname, '.
       getUrl: () => 'https://drive.google.com/file/d/' + f.id + '/view?usp=drivesdk',
       setTrashed: (t) => { driveCheck(); f.trashed = !!t; return f; },
       makeCopy: (n, folder) => { driveCheck(); const c = driveFile(n, folder && folder.getId()); c.source = f.id; drive.files.push(c); return c; },
+      getSize: () => f.size,
+      getOwner: () => driveOwner(f),
+      getBlob: () => {
+        driveCheck();
+        return {
+          getBytes: () => { drive.blobReads++; return s8(f.bytes); },
+          getDataAsString: () => { drive.blobReads++; return f.bytes.toString('utf8'); },
+          getContentType: () => f.mime || null, getName: () => f.name,
+        };
+      },
     });
-    return f;
+    return driveCount(f);
   };
-  const driveFolder = (name) => {
-    const d = { id: 'folder' + (++drive.seq), name, trashed: false };
+  const driveFolder = (name, parent) => {
+    const d = { id: 'folder' + (++drive.seq), name, parent: parent || null, desc: '', trashed: false, created: clock };
+    const files = () => drive.files.filter((f) => f.parent === d.id);
+    const kids = () => drive.folders.filter((x) => x.parent === d.id);
     Object.assign(d, {
       getId: () => d.id, getName: () => d.name, isTrashed: () => d.trashed, setTrashed: (t) => { d.trashed = !!t; return d; },
-      getOwner: () => ({ getEmail: () => d.owner || 'owner@example.com' }), // owner를 비우면 스크립트 주인 것
-      getFiles: () => driveIter(drive.files.filter((f) => f.parent === d.id)),
-      // 사진 올리기(증빙): blob의 이름·종류·크기를 적어 둬요
+      getOwner: () => driveOwner(d),
+      getDescription: () => d.desc || null, setDescription: (t) => { driveCheck(); d.desc = t; return d; },
+      getDateCreated: () => new FakeDate(d.created),
+      getFiles: () => driveIter(files()),
+      getFilesByName: (n) => { driveCheck(); return driveIter(files().filter((f) => f.name === n)); },
+      getFolders: () => driveIter(kids()),
+      getFoldersByName: (n) => { driveCheck(); return driveIter(kids().filter((x) => x.name === n)); },
+      createFolder: (n) => { driveCheck(); const x = driveFolder(n, d.id); drive.folders.push(x); return x; },
+      // 사진 올리기(증빙)·백업 조각: blob의 이름·종류·바이트를 간직해요
       createFile: (blob) => {
         driveCheck();
-        const f = driveFile(blob.getName() || '이름 없음', d.id);
-        f.mime = blob.getContentType(); f.size = blob.getBytes().length;
+        const f = driveFile(blob.getName() || '이름 없음', d.id, '', blob.getBytes());
+        f.mime = blob.getContentType();
         drive.files.push(f);
         return f;
       },
     });
-    return d;
+    return driveCount(d);
+  };
+  // 드라이브 API(v3)로 아주 지우기: 그 파일·폴더와 폴더 안의 것을 모두 목록에서 없애요
+  const driveErase = (id) => {
+    const gone = new Set([id]);
+    for (let grew = true; grew;) {
+      grew = false;
+      for (const x of drive.folders) if (gone.has(x.parent) && !gone.has(x.id)) { gone.add(x.id); grew = true; }
+    }
+    for (let i = drive.files.length - 1; i >= 0; i--) if (gone.has(drive.files[i].id) || gone.has(drive.files[i].parent)) drive.files.splice(i, 1);
+    for (let i = drive.folders.length - 1; i >= 0; i--) if (gone.has(drive.folders[i].id)) drive.folders.splice(i, 1);
   };
   const sheetFile = driveFile('굳폰 출퇴근', null);
   sheetFile.id = 'TEST';
-  /** 시험용: 폴더를 미리 만들어 둬요. */
-  drive.addFolder = (name) => { const d = driveFolder(name); drive.folders.push(d); return d; };
-  /** 시험용: 폴더에 파일을 넣어 둬요(사장님이 넣은 파일·다른 시트의 백업 흉내). */
-  drive.addFile = (name, folder, desc) => { const f = driveFile(name, folder && folder.getId(), desc); drive.files.push(f); return f; };
+  /** 시험용: 폴더를 미리 만들어 둬요(parent가 없으면 드라이브 맨 위). */
+  drive.addFolder = (name, parent) => { const d = driveFolder(name, parent && parent.id); drive.folders.push(d); return d; };
+  /** 시험용: 폴더에 파일을 넣어 둬요(사장님이 넣은 파일·다른 시트의 백업 흉내). folder가 null이면 드라이브 맨 위, content는 내용. */
+  drive.addFile = (name, folder, desc, content) => { const f = driveFile(name, folder && folder.id, desc, content); drive.files.push(f); return f; };
   /** 시험용: 그 폴더에서 휴지통에 없는 파일 이름들. */
   drive.namesIn = (folder) => drive.files.filter((f) => f.parent === folder.getId() && !f.trashed).map((f) => f.name);
 
@@ -391,9 +470,9 @@ function createGas({ now, file = process.env.GAS_FILE || path.join(__dirname, '.
     console,
     Date: FakeDate,
     SpreadsheetApp: {
-      getActiveSpreadsheet: () => book,
-      getActive: () => book,
-      openById: (id) => { openedIds.push(id); if (others.has(id)) return others.get(id); if (id && id !== 'TEST' && ctx.SHEET_ID !== id && /^[A-Za-z0-9_-]{20,}$/.test(id)) throw new Error('Requested entity was not found.'); return book; },
+      getActiveSpreadsheet: () => { calls.book++; return book; },
+      getActive: () => { calls.book++; return book; },
+      openById: (id) => { calls.book++; openedIds.push(id); if (others.has(id)) return others.get(id); if (id && id !== 'TEST' && ctx.SHEET_ID !== id && /^[A-Za-z0-9_-]{20,}$/.test(id)) throw new Error('Requested entity was not found.'); return book; },
       getUi: () => { throw new Error('Cannot call SpreadsheetApp.getUi() from this context.'); },
       flush: () => {},
       BorderStyle: { SOLID: 'SOLID', SOLID_MEDIUM: 'SOLID_MEDIUM', SOLID_THICK: 'SOLID_THICK' },
@@ -409,18 +488,29 @@ function createGas({ now, file = process.env.GAS_FILE || path.join(__dirname, '.
         return b;
       },
     },
-    CacheService: { getScriptCache: () => ({ get: (k) => (cache.has(k) ? cache.get(k) : null), put: (k, v) => cache.set(k, v), remove: (k) => cache.delete(k) }) },
-    LockService: { getScriptLock: () => ({ waitLock() {}, tryLock() { return !lockBusy; }, releaseLock() {} }) },
+    CacheService: { getScriptCache: () => ({ get: (k) => (cache.has(k) ? cache.get(k) : null), put: (k, v, ttl) => { api.cacheTtl.set(k, ttl); return cache.set(k, v); }, remove: (k) => cache.delete(k) }) },
+    LockService: {
+      getScriptLock: () => ({
+        waitLock() { calls.lock++; lockGot(); },
+        tryLock(ms) {
+          calls.lock++;
+          if (lockBusy) { calls.lockWait += ms || 0; return false; }
+          lockGot();
+          return true;
+        },
+        releaseLock() { api.lockHeld = false; },
+      }),
+    },
     PropertiesService: {
       getScriptProperties: () => ({
-        getProperties: () => Object.fromEntries(props),
-        getProperty: (k) => (props.has(k) ? props.get(k) : null),
-        setProperty: (k, v) => props.set(k, v),
-        deleteProperty: (k) => props.delete(k),
+        getProperties: () => { calls.propRead++; return Object.fromEntries(props); },
+        getProperty: (k) => { calls.propRead++; return props.has(k) ? props.get(k) : null; },
+        setProperty: (k, v) => { calls.propWrite++; return props.set(k, v); },
+        deleteProperty: (k) => { calls.propWrite++; return props.delete(k); },
       }),
     },
     MailApp: { sendEmail: (to, subject, body) => mails.push({ to, subject, body }) },
-    DriveApp: {
+    DriveApp: driveCount({
       getFileById: (id) => {
         driveCheck();
         const f = id === sheetFile.id ? sheetFile : drive.files.find((x) => x.id === id);
@@ -434,19 +524,44 @@ function createGas({ now, file = process.env.GAS_FILE || path.join(__dirname, '.
         return d;
       },
       getFoldersByName: (n) => { driveCheck(); return driveIter(drive.folders.filter((x) => x.name === n)); },
+      // 어느 폴더의 파일이든(휴지통에 있는 것도) 그 이름이면 돌려줘요
+      getFilesByName: (n) => { driveCheck(); return driveIter(drive.files.filter((f) => f.name === n)); },
       // "title = '이름' and 'me' in owners and trashed = false" 만 알아들어요. 폴더 owner를 비우면 스크립트 주인 것
       searchFolders: (q) => {
         driveCheck();
         const m = /title = '([^']*)'/.exec(q);
         const mine = /'me' in owners/.test(q), live = /trashed = false/.test(q);
-        return driveIter(drive.folders.filter((x) => m && x.name === m[1] && (!mine || !x.owner || x.owner === 'me') && (!live || !x.trashed)));
+        const ownerIsMe = (x) => !x.owner || x.owner === 'me' || x.owner === 'owner@example.com';
+        return driveIter(drive.folders.filter((x) => m && x.name === m[1] && (!mine || ownerIsMe(x)) && (!live || !x.trashed)));
       },
       createFolder: (n) => { driveCheck(); const d = driveFolder(n); drive.folders.push(d); return d; },
-    },
+      getStorageUsed: () => { driveCheck(); if (drive.quotaFail) throw new Error('Service error: Drive'); return drive.used; },
+      getStorageLimit: () => { driveCheck(); if (drive.quotaFail) throw new Error('Service error: Drive'); return drive.limit; },
+    }),
     UrlFetchApp: {
       fetch: (url, opts) => {
+        calls.fetch++;
+        if (api.lockHeld) calls.fetchInLock++;
+        // 드라이브 API(v3)로 아주 지우기. 토큰은 ScriptApp.getOAuthToken()의 것이어야 해요(아니면 401)
+        const del = /^https:\/\/www\.googleapis\.com\/drive\/v3\/files\/([^/?]+)$/.exec(url);
+        if (del) {
+          if (!opts || String(opts.method).toLowerCase() !== 'delete') throw new Error('unexpected fetch ' + url);
+          drive.apiCalls.push(del[1]);
+          if (drive.apiDelete === 'throw') throw new Error('Address unavailable: ' + url);
+          let code = 204;
+          if ((opts.headers || {}).Authorization !== 'Bearer test-oauth-token') code = 401;
+          else if (drive.apiDelete === 'deny') code = 403;
+          else if (!drive.files.some((f) => f.id === del[1]) && !drive.folders.some((x) => x.id === del[1])) code = 404;
+          else driveErase(del[1]);
+          return { getResponseCode: () => code, getContentText: () => '' };
+        }
         const m = /^https:\/\/api\.telegram\.org\/bot([^/]+)\/(\w+)$/.exec(url);
-        if (!m) throw new Error('unexpected fetch ' + url);
+        if (!m) {
+          web.calls.push({ url, opts });
+          if (!web.handler) throw new Error('unexpected fetch ' + url);
+          const r = web.handler(url, opts);
+          return { getResponseCode: () => r.code, getContentText: () => r.body };
+        }
         const [, token, method] = m;
         const payload = JSON.parse(opts.payload || '{}');
         tg.calls.push({ token, method, payload });
@@ -468,7 +583,10 @@ function createGas({ now, file = process.env.GAS_FILE || path.join(__dirname, '.
     // 편집기·메뉴·트리거로 사장님이 돌리면 두 메일이 같아요. 웹 앱을 다른 사람이 열면 activeUser가 빈칸이에요
     Session: {
       getActiveUser: () => ({ getEmail: () => sessionUser.active }),
-      getEffectiveUser: () => ({ getEmail: () => 'owner@example.com' }),
+      getEffectiveUser: () => {
+        if (drive.meFail) throw new Error('Access denied: Session.getEffectiveUser');
+        return { getEmail: () => 'owner@example.com' };
+      },
     },
     ScriptApp: {
       getProjectTriggers: () => triggers.slice(),
@@ -479,26 +597,31 @@ function createGas({ now, file = process.env.GAS_FILE || path.join(__dirname, '.
         return b;
       },
       EventType: { CLOCK: 'CLOCK', ON_EDIT: 'ON_EDIT', ON_OPEN: 'ON_OPEN', ON_CHANGE: 'ON_CHANGE', ON_FORM_SUBMIT: 'ON_FORM_SUBMIT' },
-      getService: () => ({ getUrl: () => 'https://script.google.com/macros/s/TEST/exec' }),
+      getService: () => ({ getUrl: () => api.serviceUrl }),
+      getOAuthToken: () => 'test-oauth-token',
     },
-    // 진짜 Apps Script처럼 바이트는 -128~127 숫자 배열이에요
+    // 진짜 Apps Script처럼 바이트는 -128~127 숫자 배열이에요(받을 때도 그 밖의 값은 오류, jbytes)
     Utilities: {
       getUuid: () => require('crypto').randomUUID(),
       sleep: (ms) => { tg.slept = (tg.slept || 0) + ms; }, // 진짜로 기다리지 않고 기다린 시간만 적어요
       DigestAlgorithm: { SHA_256: 'SHA_256' },
-      computeDigest: (alg, v) => s8(require('crypto').createHash('sha256').update(buf(v)).digest()),
-      computeHmacSha256Signature: (v, k) => s8(require('crypto').createHmac('sha256', buf(k)).update(buf(v)).digest()),
-      base64Encode: (v) => buf(v).toString('base64'),
-      base64EncodeWebSafe: (v) => buf(v).toString('base64').replace(/\+/g, '-').replace(/\//g, '_'),
+      computeDigest: (alg, v) => s8(require('crypto').createHash('sha256').update(jbytes('computeDigest', v)).digest()),
+      computeHmacSha256Signature: (v, k) => {
+        const key = jbytes('computeHmacSha256Signature', k);
+        return s8(require('crypto').createHmac('sha256', key).update(jbytes('computeHmacSha256Signature', v)).digest());
+      },
+      base64Encode: (v) => jbytes('base64Encode', v).toString('base64'),
+      base64EncodeWebSafe: (v) => jbytes('base64EncodeWebSafe', v).toString('base64').replace(/\+/g, '-').replace(/\//g, '_'),
       base64Decode: (t) => s8(Buffer.from(String(t), 'base64')),
       newBlob: (d, type, name) => {
-        const b = { getBytes: () => s8(buf(d)), getDataAsString: () => buf(d).toString('utf8'), getContentType: () => type || null, getName: () => name || null };
+        const bytes = jbytes('newBlob', d);
+        const b = { getBytes: () => s8(bytes), getDataAsString: () => bytes.toString('utf8'), getContentType: () => type || null, getName: () => name || null };
         b.setName = (n) => { name = n; return b; };
         return b;
       },
     },
     ContentService: {
-      MimeType: { VCARD: 'VCARD', TEXT: 'TEXT' },
+      MimeType: { VCARD: 'VCARD', TEXT: 'TEXT', JSON: 'JSON' },
       createTextOutput: (text) => {
         const o = { text: String(text), mime: 'TEXT', file: '' };
         o.setMimeType = (m) => { o.mime = m; return o; };
@@ -528,13 +651,14 @@ function createGas({ now, file = process.env.GAS_FILE || path.join(__dirname, '.
     }
   }
 
-  return {
+  return Object.assign(api, {
     gs: ctx,
     book,
     sheet: (n) => book.getSheetByName(n),
     mails,
     triggers,
     tg,
+    web,
     openedIds,
     addBook,
     setLockBusy(v) { lockBusy = v; },
@@ -545,7 +669,9 @@ function createGas({ now, file = process.env.GAS_FILE || path.join(__dirname, '.
     drive,
     /** 'YYYY-MM-DD HH:mm' (한국 시간) 으로 시계를 맞춰요. */
     setKst(s) { clock = Date.parse(s.replace(' ', 'T') + ':00+09:00'); },
-  };
+    /** 시계를 밀리초로 맞춰요(setKst처럼). */
+    setNow(ms) { clock = ms; },
+  });
 }
 
 module.exports = { createGas, Sheet, hooks };

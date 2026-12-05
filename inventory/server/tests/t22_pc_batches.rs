@@ -1,0 +1,454 @@
+//! PC 묶음 목록·묶음 보기·고르기 목록 시험(약속 2-7, 2-9): 화면의 고르기 목록, 확인 대기는 오래된 것부터이고
+//! 시험 묶음은 수에서 빠짐, 목록 줄·묶음 보기·폰·기록의 모양, 최근 확인·반려 14일, 내 묶음 막힘, 사진 상태,
+//! 틀린 주소 자리. 시험 값은 모두 지어낸 것이에요.
+
+use goodphone_server::events::{Actor, Role};
+use goodphone_server::intake::arrows::{self, Arrow};
+use goodphone_server::photos;
+use goodphone_server::testkit::{body, seed, TestServer};
+use rusqlite::params;
+use serde_json::{json, Value};
+
+const DAY_MS: i64 = 86_400_000;
+
+fn keys_of(v: &Value) -> Vec<String> {
+    let mut keys: Vec<String> = v.as_object().unwrap().keys().cloned().collect();
+    keys.sort();
+    keys
+}
+
+fn sorted(list: &[&str]) -> Vec<String> {
+    let mut v: Vec<String> = list.iter().map(|s| s.to_string()).collect();
+    v.sort();
+    v
+}
+
+const ROW_KEYS: [&str; 17] = [
+    "batch_id",
+    "state",
+    "place",
+    "registered_by",
+    "registered_at",
+    "in_date",
+    "supplier",
+    "supplier_name",
+    "receive_method",
+    "tracking_no",
+    "declared_count",
+    "unit_count",
+    "count_reason",
+    "flags",
+    "marks",
+    "confirmed",
+    "rejected",
+];
+
+const VIEW_EXTRA: [&str; 10] = [
+    "payment",
+    "payment_own",
+    "note",
+    "place_reason",
+    "received_at",
+    "clock_offset_ms",
+    "app_version",
+    "confirm_blockers",
+    "units",
+    "events",
+];
+
+const UNIT_KEYS: [&str; 20] = [
+    "unit_id",
+    "brand",
+    "number",
+    "state",
+    "place_id",
+    "read",
+    "original_number",
+    "model",
+    "model_source",
+    "app_model",
+    "keys",
+    "carrier",
+    "defect",
+    "cost",
+    "cost_auto",
+    "payment",
+    "payment_own",
+    "note",
+    "removed_reason",
+    "photos",
+];
+
+/// 모델 표의 갤럭시 A17 그레이와 그 바코드.
+fn seed_a17(ts: &TestServer) -> i64 {
+    let model_id = seed::model(
+        ts,
+        "SM-A175N_128G",
+        "그레이",
+        Some("128GB"),
+        Some("갤럭시 A17"),
+    );
+    seed::model_key(ts, "gtin", "8800000000015", model_id);
+    model_id
+}
+
+/// 바코드가 있는 갤럭시 한 대.
+fn g(number: &str) -> Value {
+    let mut unit = body::unit_auto(number);
+    unit["gtin"] = json!("8800000000015");
+    unit
+}
+
+fn office_actor() -> Actor {
+    Actor {
+        name: Some("박시험".to_string()),
+        gen: Some("g".to_string()),
+        role: Role::Office,
+        display: Some("사무실(왕) 박시험".to_string()),
+        device_id: None,
+    }
+}
+
+fn row_of(list: &Value, batch_id: &str) -> Option<Value> {
+    list["batches"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|b| b["batch_id"] == batch_id)
+        .cloned()
+}
+
+#[test]
+fn lists_for_the_screen() {
+    let ts = TestServer::start();
+    let office = ts.pc_office("박시험");
+    let v = office.get("/pc/api/lists").json();
+    let names: Vec<&str> = v["places"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| p["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["본점", "창동", "다산"]);
+    assert_eq!(v["places"][1]["place_id"], seed::place_id(&ts, "창동"));
+    assert_eq!(keys_of(&v["places"][0]), sorted(&["place_id", "name"]));
+    assert_eq!(v["carriers"], json!(["SKT", "KT", "LG U+", "자급제"]));
+    assert_eq!(v["payment_methods"], json!(["여신"]));
+    assert_eq!(
+        v["receive_methods"],
+        json!(["parcel", "quick", "direct", "other"])
+    );
+    assert_eq!(
+        keys_of(&v),
+        sorted(&["places", "carriers", "payment_methods", "receive_methods"])
+    );
+    ts.write(|tx| tx.execute("UPDATE places SET active = 0 WHERE name = '다산'", []))
+        .unwrap();
+    let v = office.get("/pc/api/lists").json();
+    assert_eq!(v["places"].as_array().unwrap().len(), 2);
+}
+
+#[test]
+fn pending_list_oldest_first_and_count_skips_test() {
+    let ts = TestServer::start();
+    seed_a17(&ts);
+    let a = ts.app_batch("김시험", "0420", vec![g("0000001")]);
+    ts.clock.add(1000);
+    let b = ts.app_batch("이시험", "1357", vec![g("0000002")]);
+    ts.clock.add(1000);
+    let c = ts.app_batch("박시험", "735190", vec![g("0000003")]);
+    ts.clock.add(1000);
+    let t = seed::test_batch(
+        &ts,
+        "다산",
+        "pending",
+        &[("samsung", "0000004", None)],
+        "2026-12-04",
+    );
+    let v = ts.pc_office("박시험").get("/pc/api/batches").json();
+    assert_eq!(v["pending_count"], 3);
+    let ids: Vec<&str> = v["batches"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|b| b["batch_id"].as_str().unwrap())
+        .collect();
+    assert_eq!(ids, [a.as_str(), b.as_str(), c.as_str(), t.as_str()]);
+    assert_eq!(row_of(&v, &t).unwrap()["flags"], json!(["test"]));
+    let explicit = ts
+        .pc_office("박시험")
+        .get("/pc/api/batches?state=pending")
+        .json();
+    assert_eq!(explicit, v);
+}
+
+#[test]
+fn row_shape() {
+    let ts = TestServer::start();
+    seed_a17(&ts);
+    let id = ts.app_batch(
+        "김시험",
+        "0420",
+        vec![g("0000001"), body::unit_manual("TESTSN0001")],
+    );
+    let v = ts.pc_office("박시험").get("/pc/api/batches").json();
+    let row = row_of(&v, &id).unwrap();
+    assert_eq!(keys_of(&row), sorted(&ROW_KEYS));
+    assert_eq!(row["state"], "pending");
+    assert_eq!(row["registered_by"], "다산 김시험 · 창동");
+    assert_eq!(row["place"]["name"], "창동");
+    assert_eq!(row["place"]["place_id"], seed::place_id(&ts, "창동"));
+    assert_eq!(row["supplier"]["name"], "시험거래처");
+    assert_eq!(
+        row["supplier"]["supplier_id"],
+        seed::supplier_id(&ts, "시험거래처")
+    );
+    assert_eq!(row["supplier_name"], Value::Null);
+    assert_eq!(row["declared_count"], 2);
+    assert_eq!(row["unit_count"], 2);
+    assert_eq!(row["flags"], json!([]));
+    assert_eq!(
+        row["marks"],
+        json!({"new_model": 1, "manual": 1, "carrier_unknown": 0, "photos_have": 0,
+               "photos_want": 0, "cost_wait": 0})
+    );
+    assert_eq!(row["confirmed"], Value::Null);
+    assert_eq!(row["rejected"], Value::Null);
+    assert_eq!(row["receive_method"], "parcel");
+    assert!(row["registered_at"].is_i64());
+    assert_eq!(row["in_date"], "2026-12-04");
+}
+
+#[test]
+fn recent_tabs_are_14_days() {
+    let ts = TestServer::start();
+    seed_a17(&ts);
+    let a = ts.app_batch("김시험", "0420", vec![g("0000001")]);
+    let b = ts.app_batch("이시험", "1357", vec![g("0000002")]);
+    ts.clock.add(5000);
+    let t1 = ts.state.clock.now_ms();
+    ts.write(|tx| arrows::apply(tx, &a, None, Arrow::Confirm, &office_actor(), None, t1))
+        .unwrap();
+    ts.write(|tx| {
+        arrows::apply(
+            tx,
+            &b,
+            None,
+            Arrow::RejectBatch,
+            &office_actor(),
+            Some("다른 매장 박스"),
+            t1,
+        )
+    })
+    .unwrap();
+    let office = ts.pc_office("박시험");
+    let v = office.get("/pc/api/batches?state=confirmed").json();
+    assert_eq!(v["batches"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        row_of(&v, &a).unwrap()["confirmed"],
+        json!({"by": "사무실(왕) 박시험", "at": t1, "reason": null})
+    );
+    assert_eq!(v["pending_count"], 0);
+    let v = office.get("/pc/api/batches?state=rejected").json();
+    assert_eq!(v["batches"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        row_of(&v, &b).unwrap()["rejected"],
+        json!({"by": "사무실(왕) 박시험", "at": t1, "reason": "다른 매장 박스"})
+    );
+    ts.clock.add(14 * DAY_MS - 5000);
+    let office = ts.pc_office("박시험");
+    assert_eq!(
+        office.get("/pc/api/batches?state=confirmed").json()["batches"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    ts.clock.add(5001);
+    let office = ts.pc_office("박시험");
+    for state in ["confirmed", "rejected"] {
+        let v = office.get(&format!("/pc/api/batches?state={state}")).json();
+        assert!(v["batches"].as_array().unwrap().is_empty(), "{state}");
+    }
+}
+
+#[test]
+fn batch_view_shape() {
+    let ts = TestServer::start();
+    let model_id = seed_a17(&ts);
+    let id = ts.app_batch(
+        "김시험",
+        "0420",
+        vec![g("0000001"), body::unit_manual("TESTSN0001")],
+    );
+    let office = ts.pc_office("박시험");
+    let r = office.get(&format!("/pc/api/batches/{id}"));
+    assert_eq!(r.status, 200);
+    let v = r.json();
+    let mut want: Vec<&str> = ROW_KEYS.to_vec();
+    want.extend(VIEW_EXTRA);
+    assert_eq!(keys_of(&v), sorted(&want));
+    assert_eq!(v["payment"], "여신");
+    assert_eq!(v["payment_own"], false);
+    assert_eq!(v["note"], Value::Null);
+    assert_eq!(v["place_reason"], Value::Null);
+    assert_eq!(v["app_version"], "0.1.0");
+    assert_eq!(v["clock_offset_ms"], 0);
+    assert!(v["received_at"].is_i64());
+    assert_eq!(v["confirm_blockers"], json!(["model_missing"]));
+
+    let units = v["units"].as_array().unwrap();
+    assert_eq!(units.len(), 2);
+    let first = &units[0];
+    assert_eq!(keys_of(first), sorted(&UNIT_KEYS));
+    let name_id: i64 = ts.read(|c| {
+        c.query_row(
+            "SELECT model_name_id FROM models WHERE model_id = ?1",
+            [model_id],
+            |r| r.get(0),
+        )
+        .unwrap()
+    });
+    assert_eq!(
+        first["model"],
+        json!({"model_id": model_id, "model_name_id": name_id, "model_name": "SM-A175N_128G",
+               "pet_name": "갤럭시 A17", "colour": "그레이", "capacity": "128GB", "kind": "휴대폰",
+               "release_price": null})
+    );
+    assert_eq!(first["brand"], "samsung");
+    assert_eq!(first["number"], "0000001");
+    assert_eq!(first["state"], "pending");
+    assert_eq!(first["read"], "auto");
+    assert_eq!(first["model_source"], "table");
+    assert_eq!(first["app_model"], Value::Null);
+    assert_eq!(first["keys"]["gtin"], "8800000000015");
+    assert_eq!(first["carrier"], "SKT");
+    assert_eq!(first["defect"], false);
+    assert_eq!(first["cost"], Value::Null);
+    assert_eq!(first["cost_auto"], false);
+    assert_eq!(first["payment"], "여신");
+    assert_eq!(first["payment_own"], false);
+    assert_eq!(first["removed_reason"], Value::Null);
+    assert_eq!(first["photos"], json!([]));
+    assert_eq!(units[1]["model_source"], "new");
+    assert_eq!(units[1]["model"], Value::Null);
+    assert_eq!(units[1]["read"], "manual");
+
+    let events = v["events"].as_array().unwrap();
+    let registered: Vec<&Value> = events
+        .iter()
+        .filter(|e| e["kind"] == "batch_registered")
+        .collect();
+    assert_eq!(registered.len(), 2);
+    let e = registered[0];
+    assert_eq!(
+        keys_of(e),
+        sorted(&["event_id", "at", "kind", "actor", "batch_id", "unit_id", "reason", "data"])
+    );
+    assert_eq!(
+        keys_of(&e["actor"]),
+        sorted(&["name", "display", "role", "gen", "device_id"])
+    );
+    assert_eq!(e["actor"]["name"], "김시험");
+    assert_eq!(e["actor"]["role"], "staff");
+    assert_eq!(e["batch_id"], id.as_str());
+}
+
+#[test]
+fn own_batch_blocker() {
+    let ts = TestServer::start();
+    seed_a17(&ts);
+    let id = ts.app_batch("박시험", "735190", vec![g("0000002")]);
+    let v = ts
+        .pc_office("박시험")
+        .get(&format!("/pc/api/batches/{id}"))
+        .json();
+    assert_eq!(v["confirm_blockers"][0], "own_batch");
+    assert_eq!(v["place"]["name"], "본점");
+    let v = ts.pc_admin().get(&format!("/pc/api/batches/{id}")).json();
+    let blockers = v["confirm_blockers"].as_array().unwrap();
+    assert!(!blockers.iter().any(|b| b == "own_batch"));
+}
+
+#[test]
+fn photo_status_values() {
+    let ts = TestServer::start();
+    let id = seed::batch(
+        &ts,
+        "창동",
+        "pending",
+        &[("samsung", "0000005", None)],
+        "2026-12-04",
+    );
+    let unit_id: i64 = ts.read(|c| {
+        c.query_row(
+            "SELECT unit_id FROM units WHERE batch_id = ?1",
+            [&id],
+            |r| r.get(0),
+        )
+        .unwrap()
+    });
+    let now = ts.state.clock.now_ms();
+    let stored = "a".repeat(64);
+    let waiting = "b".repeat(64);
+    let lost = "c".repeat(64);
+    let bytes = seed::jpeg("stored", 100);
+    let path = photos::path_of(&ts.state.cfg, &stored);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, &bytes).unwrap();
+    ts.write(|tx| {
+        tx.execute(
+            "INSERT INTO photos(sha256, size, received_at, wanted_since) VALUES (?1, ?2, ?3, ?3)",
+            params![stored, bytes.len() as i64, now],
+        )?;
+        tx.execute(
+            "INSERT INTO photos(sha256, wanted_since) VALUES (?1, ?2)",
+            params![waiting, now - 86_400_000],
+        )?;
+        tx.execute(
+            "INSERT INTO photos(sha256, wanted_since) VALUES (?1, ?2)",
+            params![lost, now - 604_800_000],
+        )?;
+        for (sha, kind) in [(&stored, "label"), (&waiting, "label"), (&lost, "marked")] {
+            tx.execute(
+                "INSERT INTO unit_photos(unit_id, sha256, kind) VALUES (?1, ?2, ?3)",
+                params![unit_id, sha, kind],
+            )?;
+        }
+        Ok::<_, rusqlite::Error>(())
+    })
+    .unwrap();
+    let v = ts
+        .pc_office("박시험")
+        .get(&format!("/pc/api/batches/{id}"))
+        .json();
+    assert_eq!(
+        v["units"][0]["photos"],
+        json!([
+            {"sha256": stored, "kind": "label", "status": "stored"},
+            {"sha256": waiting, "kind": "label", "status": "waiting"},
+            {"sha256": lost, "kind": "marked", "status": "lost"},
+        ])
+    );
+    assert_eq!(v["marks"]["photos_want"], 3);
+    assert_eq!(v["marks"]["photos_have"], 1);
+}
+
+#[test]
+fn bad_ids_and_state() {
+    let ts = TestServer::start();
+    let office = ts.pc_office("박시험");
+    let r = office.get("/pc/api/batches/not-a-uuid");
+    assert_eq!(r.status, 404);
+    assert_eq!(r.code(), "not_found");
+    let r = office.get(&format!(
+        "/pc/api/batches/{}",
+        goodphone_server::ids::new_uuid_v4()
+    ));
+    assert_eq!(r.status, 404);
+    let r = office.get("/pc/api/batches?state=other");
+    assert_eq!(r.status, 400);
+    assert_eq!(r.code(), "bad_request");
+    assert_eq!(r.json()["error"]["field"], "state");
+    assert_eq!(ts.pc().get("/pc/api/batches").status, 401);
+}

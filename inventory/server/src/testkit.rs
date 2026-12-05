@@ -1,0 +1,1430 @@
+//! 시험용 서버(`testkit` 피처. 계획 1B·4도 써요): 진짜 서버를 임시 폴더·빈 포트(`127.0.0.1:0`)·가짜 출퇴근
+//! 입구·시험 시계·가짜 디스크로, 자기 스레드의 tokio 런타임에서 띄워요. 손님(`Http`)은 ureq로 불러요.
+//! 기본 세상과 씨앗 도우미의 값은 모두 지어낸 것이에요.
+
+use crate::auth::devices;
+use crate::clock::TestClock;
+use crate::config::{ServerConfig, Timing};
+use crate::db::{self, settings, Db};
+use crate::disk::FakeDisk;
+use crate::door::fake::{FakeDoor, FakeMode};
+use crate::door::DoorState;
+use crate::error::ApiError;
+use crate::events::{Actor, Role};
+use crate::intake::arrows::{self, Arrow};
+use crate::jobs::{self, HelloOutcome};
+use crate::log::Log;
+use crate::{build_state, serve, Parts, St};
+use rusqlite::{params, Connection, OpenFlags, Transaction, TransactionBehavior};
+use serde_json::{json, Value};
+use std::future::Future;
+use std::net::{Ipv4Addr, SocketAddr};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::Ordering;
+use std::sync::{mpsc, Arc};
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
+use tokio::net::TcpListener;
+use tokio::runtime::{Handle, Runtime};
+use tokio::sync::oneshot;
+
+/// 시험의 기본 시각(2026-12-04 14:05:03 한국 시간).
+pub const T0: i64 = 1_796_360_703_000;
+/// 가짜 입구의 공유 키.
+pub const DOOR_KEY: &str = "TEST-DOOR-KEY";
+
+/// 기본 세상의 입구 주소(가짜 입구는 주소를 보지 않아요).
+const DOOR_URL: &str = "https://script.google.com/macros/s/TEST/exec";
+/// 손님이 기본으로 보내는 앱 버전 머리글.
+const VERSION_HEADER: &str = "X-Gp-App-Version";
+const APP_VERSION: &str = "0.1.0";
+/// 기본 세상의 가짜 입구 사람: (이름, 비밀번호, 소속 매장).
+const PEOPLE: [(&str, &str, &str); 4] = [
+    ("김시험", "0420", "다산"),
+    ("이시험", "1357", "창동"),
+    ("박시험", "735190", "사무실(왕)"),
+    ("테스트", "2468", "다산"),
+];
+/// 처음 디스크의 남은 자리(1TB). 사진 시험이 줄여요.
+const DISK_START: u64 = 1 << 40;
+/// 끌 때 처리 중인 요청을 기다리는 시간. 넘으면 연결을 그냥 끊어요.
+const STOP_GRACE: Duration = Duration::from_secs(3);
+/// 손님 요청 하나의 기한.
+const HTTP_TIMEOUT: Duration = Duration::from_secs(60);
+/// 손님이 읽는 답 본문의 한도.
+const RESP_MAX: u64 = 64 * 1024 * 1024;
+/// `settle_alerts`가 기다리는 가장 긴 시간.
+const SETTLE_MAX: Duration = Duration::from_secs(3);
+/// 뒤의 일이 없을 때 켤 때 문이 열리기를 `startup_gate`보다 더 기다리는 시간.
+const GATE_SLACK: Duration = Duration::from_secs(1);
+/// 뒤의 일을 켰을 때 첫 하루 명단을 `startup_gate` + 뒤에서 부르는 기한보다 더 기다리는 시간.
+const ROSTER_SLACK: Duration = Duration::from_secs(2);
+
+/// 시험용 서버를 띄우는 선택. `Default`: `T0`, 기한은 그대로 두고 `startup_gate` 300ms·`hello_retry`
+/// 200ms, 임시 폴더, 기본 세상 넣기, 뒤의 일 켜기, 문 열림 기다리기.
+pub struct Opts {
+    pub now_ms: i64,
+    pub timing: Timing,
+    /// 이 폴더를 데이터 폴더로 써요(끝나도 지우지 않아요). `None`이면 임시 폴더를 만들고 끝나면 지워요.
+    pub data_dir: Option<PathBuf>,
+    pub world: bool,
+    /// 뒤의 일(`jobs::start`: 켠 뒤 첫 `hello`·문 열기 타이머·`hello` 돌기)을 켜요. 거짓이면 켜자마자
+    /// 문을 열고(아니면 모든 `/api/v1`이 `busy`예요) `hello`는 시험이 `hello_now`로 불러요.
+    pub jobs: bool,
+    /// 참이면 `start_with`가 문이 열릴 때까지, 뒤의 일을 켰으면 첫 하루 명단을 마칠 때까지 기다렸다 돌려줘요
+    /// (길어야 `startup_gate` + `door_background_deadline` + 2초. 그 안에 첫 명단을 못 마치면 시험이 멈춰요).
+    /// 거짓이면 바로 돌려줘요(문이 닫힌 동안을 보는 시험이 써요).
+    pub wait_gate: bool,
+    /// 미리 만든 가짜 입구. `None`이면 이 서버의 시계와 `DOOR_KEY`로 만들어요.
+    pub door: Option<Arc<FakeDoor>>,
+    /// 미리 만든 시험 시계. 주면 그 시계를 그대로 쓰고 `now_ms`는 보지 않아요.
+    pub clock: Option<Arc<TestClock>>,
+    /// 서버 로그를 보낼 곳. `None`이면 메모리 로그(`TestServer::log`)를 만들어요.
+    pub log: Option<Arc<Log>>,
+}
+
+impl Default for Opts {
+    fn default() -> Self {
+        Opts {
+            now_ms: T0,
+            timing: Timing {
+                startup_gate: Duration::from_millis(300),
+                hello_retry: Duration::from_millis(200),
+                ..Timing::default()
+            },
+            data_dir: None,
+            world: true,
+            jobs: true,
+            wait_gate: true,
+            door: None,
+            clock: None,
+            log: None,
+        }
+    }
+}
+
+/// 떠 있는 시험용 서버. 놓으면(`Drop`) 서버를 끄고 DB를 닫은 뒤 임시 폴더를 지워요.
+pub struct TestServer {
+    /// `http://127.0.0.1:<포트>`
+    pub base: String,
+    pub state: St,
+    pub clock: Arc<TestClock>,
+    pub door: Arc<FakeDoor>,
+    pub disk: Arc<FakeDisk>,
+    pub log: Arc<Log>,
+    timing: Timing,
+    jobs: bool,
+    wait_gate: bool,
+    runtime: Handle,
+    stop: Option<oneshot::Sender<()>>,
+    thread: Option<JoinHandle<()>>,
+    /// 맨 뒤에 둬요: 서버를 끄고 DB를 닫은 다음에 지워져야 해요(윈도우는 열린 파일을 못 지워요).
+    temp: Option<tempfile::TempDir>,
+}
+
+/// 서버를 띄울 때 넘기는 것들. 다시 켤 때도 같은 것을 넘겨요.
+struct Pieces {
+    clock: Arc<TestClock>,
+    door: Arc<FakeDoor>,
+    disk: Arc<FakeDisk>,
+    log: Arc<Log>,
+    timing: Timing,
+    jobs: bool,
+    wait_gate: bool,
+    data_dir: PathBuf,
+    temp: Option<tempfile::TempDir>,
+}
+
+/// 서버 스레드가 켠 뒤 알려 주는 것(상태, 듣는 주소, 런타임 손잡이). 못 켜면 까닭 글이에요.
+type Ready = Result<(St, SocketAddr, Handle), String>;
+
+impl TestServer {
+    /// 기본 선택으로 띄워요.
+    pub fn start() -> TestServer {
+        TestServer::start_with(Opts::default())
+    }
+
+    pub fn start_with(o: Opts) -> TestServer {
+        let clock = o.clock.unwrap_or_else(|| TestClock::at(o.now_ms));
+        let door = o
+            .door
+            .unwrap_or_else(|| FakeDoor::new(clock.clone(), DOOR_KEY));
+        let (data_dir, temp) = match o.data_dir {
+            Some(dir) => (dir, None),
+            None => {
+                let temp = temp_dir();
+                (temp.path().to_path_buf(), Some(temp))
+            }
+        };
+        let pieces = Pieces {
+            clock,
+            door,
+            disk: FakeDisk::with(DISK_START),
+            log: o.log.unwrap_or_else(Log::memory),
+            timing: o.timing,
+            jobs: o.jobs,
+            wait_gate: o.wait_gate,
+            data_dir,
+            temp,
+        };
+        launch(pieces, o.world)
+    }
+
+    /// 서버와 DB를 닫고 같은 데이터 폴더·시계·가짜 입구(그리고 같은 가짜 디스크·로그)로 다시 띄워요.
+    /// 기본 세상은 다시 넣지 않아요. 포트는 새로 받아요. `jobs`·`wait_gate`는 처음 켤 때의 것을 그대로 써요.
+    pub fn restart(mut self) -> TestServer {
+        self.shutdown();
+        let pieces = Pieces {
+            clock: Arc::clone(&self.clock),
+            door: Arc::clone(&self.door),
+            disk: Arc::clone(&self.disk),
+            log: Arc::clone(&self.log),
+            timing: self.timing,
+            jobs: self.jobs,
+            wait_gate: self.wait_gate,
+            data_dir: self.state.cfg.data_dir.clone(),
+            temp: self.temp.take(),
+        };
+        launch(pieces, false)
+    }
+
+    /// 옛 백업으로 되살린 DB를 흉내 낸 새 서버: 새 임시 폴더의 새 DB에 이 서버의 `settings`(영수증 열쇠 포함.
+    /// `epoch`만 새 값)·`places`·`place_alias`·`suppliers`를 같은 번호로 옮겨 넣고 띄워요. 묶음·폰·기기·열쇠는
+    /// 없어요. 가짜 입구와 시계는 같이 쓰고, 기한·`jobs`·`wait_gate`도 이 서버의 것을 써요.
+    pub fn restored_copy(&self) -> TestServer {
+        let temp = temp_dir();
+        let data_dir = temp.path().to_path_buf();
+        let db_path = ServerConfig::new(data_dir.clone()).db_path();
+        // 표와 처음 설정을 만들고 닫은 뒤 옮겨 넣어요. 켤 때 읽는 설정 사본이 옮긴 값이 돼요.
+        Db::open(&db_path, Log::memory())
+            .unwrap_or_else(|e| panic!("되살릴 DB를 만들지 못했어요: {e:?}"))
+            .close();
+        copy_restored(&db_path, &self.state.cfg.db_path())
+            .unwrap_or_else(|e| panic!("되살릴 DB에 옮겨 넣지 못했어요: {e}"));
+        let pieces = Pieces {
+            clock: Arc::clone(&self.clock),
+            door: Arc::clone(&self.door),
+            disk: FakeDisk::with(DISK_START),
+            log: Log::memory(),
+            timing: self.timing,
+            jobs: self.jobs,
+            wait_gate: self.wait_gate,
+            data_dir,
+            temp: Some(temp),
+        };
+        launch(pieces, false)
+    }
+
+    /// 지금 `hello`를 한 번 해요(`jobs::hello_once`를 서버의 런타임에서).
+    pub fn hello_now(&self) -> HelloOutcome {
+        self.run(jobs::hello_once(&self.state))
+    }
+
+    /// 빈칸으로 나눈 글 명령 하나를 해요(스크립트용 시험 서버가 한 줄마다 불러요). 답은 `Ok("")` 또는
+    /// `Ok(<값>)`, 실패는 `Err(<까닭>)`이에요. 모르는 명령은 `unknown command: <첫 낱말>`, 인자가 틀리면
+    /// `bad arguments`예요. 비밀번호는 답에도 로그에도 되풀이하지 않아요.
+    pub fn command(&self, line: &str) -> Result<String, String> {
+        let words: Vec<&str> = line.split_whitespace().collect();
+        let Some((first, rest)) = words.split_first() else {
+            return Err("bad arguments".to_string());
+        };
+        let done = || Ok(String::new());
+        match (*first, rest) {
+            ("now", []) => Ok(self.state.clock.now_ms().to_string()),
+            ("clock", ["set", ms]) => {
+                self.clock.set(parse_ms(ms)?);
+                done()
+            }
+            ("clock", ["add", ms]) => {
+                self.clock.add(parse_ms(ms)?);
+                done()
+            }
+            ("door", ["mode", mode]) => {
+                let mode = match *mode {
+                    "normal" => FakeMode::Normal,
+                    "not_active" => FakeMode::NotActive,
+                    "bad_key" => FakeMode::BadKey,
+                    "no_answer" => FakeMode::NoAnswer,
+                    "old_deploy" => FakeMode::NonJson(DoorState::OldDeploy),
+                    "access_setting" => FakeMode::NonJson(DoorState::AccessSetting),
+                    "quota" => FakeMode::NonJson(DoorState::Quota),
+                    _ => return Err(bad_args()),
+                };
+                self.door.set_mode(mode);
+                done()
+            }
+            ("door", ["person", name, pin, home]) => {
+                let home = if *home == "-" { None } else { Some(*home) };
+                self.door.add_person(name, Some(pin), home);
+                done()
+            }
+            ("door", ["set_pin", name, pin]) => {
+                self.door.set_pin(name, pin);
+                done()
+            }
+            ("door", ["remove", name]) => {
+                self.door.remove_person(name);
+                done()
+            }
+            ("door", ["clock_in", name, date]) => {
+                self.door.clock_in(name, date, None);
+                done()
+            }
+            ("door", ["clock_in", name, date, store]) => {
+                self.door.clock_in(name, date, Some(store));
+                done()
+            }
+            ("door", ["clock_out", name, date]) => {
+                self.door.clock_out(name, date);
+                done()
+            }
+            ("hello", []) => Ok(match self.hello_now() {
+                HelloOutcome::Ok => "ok",
+                HelloOutcome::NotActive => "not_active",
+                HelloOutcome::Down => "down",
+            }
+            .to_string()),
+            ("mode", ["moving", on]) => {
+                self.state.mode.set_moving(parse_on(on)?);
+                done()
+            }
+            ("mode", ["clock_wrong", on]) => {
+                self.state.mode.set_clock_wrong(parse_on(on)?);
+                done()
+            }
+            ("disk", [bytes]) => {
+                self.disk.set(bytes.parse().map_err(|_| bad_args())?);
+                done()
+            }
+            ("seed", ["office", name]) => {
+                seed::office(self, &[name]);
+                done()
+            }
+            ("seed", ["model", model_name, colour, gtin]) => {
+                let id = seed::model(self, model_name, colour, None, None);
+                seed::model_key(self, "gtin", gtin, id);
+                Ok(id.to_string())
+            }
+            ("devices", []) => Ok(self.devices_json()),
+            ("device", [action, id]) => {
+                let id: i64 = id.parse().map_err(|_| bad_args())?;
+                let now = self.state.clock.now_ms();
+                let admin = Actor {
+                    name: Some("관리자".to_string()),
+                    gen: None,
+                    role: Role::Admin,
+                    display: Some("관리자".to_string()),
+                    device_id: None,
+                };
+                let result = match *action {
+                    "approve" => self
+                        .write(|tx| devices::approve(tx, id, &admin, now))
+                        .map(|_| ()),
+                    "reject" => self.write(|tx| devices::reject(tx, id, &admin, now)),
+                    "release" => self.write(|tx| devices::release(tx, id, &admin, now)),
+                    "share" => self.write(|tx| devices::share(tx, id, &admin, now)),
+                    _ => return Err(bad_args()),
+                };
+                result
+                    .map(|_| String::new())
+                    .map_err(|e| e.code.to_string())
+            }
+            ("batch", [action, batch_id, reason @ ..]) => {
+                let arrow = match *action {
+                    "confirm" => Arrow::Confirm,
+                    "reject" => Arrow::RejectBatch,
+                    _ => return Err(bad_args()),
+                };
+                let reason = if reason.is_empty() {
+                    None
+                } else {
+                    Some(reason.join(" "))
+                };
+                let now = self.state.clock.now_ms();
+                let office = Actor {
+                    name: Some("박시험".to_string()),
+                    gen: None,
+                    role: Role::Office,
+                    display: Some("박시험".to_string()),
+                    device_id: None,
+                };
+                self.write(|tx| {
+                    arrows::apply(tx, batch_id, None, arrow, &office, reason.as_deref(), now)
+                })
+                .map(|_| String::new())
+                .map_err(|e| e.code.to_string())
+            }
+            ("sweep_test", []) => self
+                .run(jobs::sweep_test_batches(&self.state))
+                .map(|n| n.to_string())
+                .map_err(|e| e.code.to_string()),
+            (
+                "clock" | "door" | "mode" | "disk" | "seed" | "device" | "batch" | "now" | "hello"
+                | "devices" | "sweep_test",
+                _,
+            ) => Err(bad_args()),
+            _ => Err(format!("unknown command: {first}")),
+        }
+    }
+
+    /// 기기 목록을 JSON 한 줄로(`[{"device_id","install_id","person","state","shared"}]`).
+    fn devices_json(&self) -> String {
+        let rows = self.read(|c| {
+            let mut st = c
+                .prepare(
+                    "SELECT device_id, install_id, person, state, shared FROM devices
+                     WHERE deleted = 0 ORDER BY device_id",
+                )
+                .unwrap_or_else(|e| panic!("기기 목록을 읽지 못했어요: {e}"));
+            let rows = st
+                .query_map([], |r| {
+                    Ok(json!({
+                        "device_id": r.get::<_, i64>(0)?,
+                        "install_id": r.get::<_, String>(1)?,
+                        "person": r.get::<_, Option<String>>(2)?,
+                        "state": r.get::<_, String>(3)?,
+                        "shared": r.get::<_, i64>(4)? != 0,
+                    }))
+                })
+                .unwrap_or_else(|e| panic!("기기 목록을 읽지 못했어요: {e}"));
+            rows.collect::<rusqlite::Result<Vec<Value>>>()
+                .unwrap_or_else(|e| panic!("기기 목록을 읽지 못했어요: {e}"))
+        });
+        Value::Array(rows).to_string()
+    }
+
+    /// 이 서버로 보내는 손님(기본 머리글 `X-Gp-App-Version: 0.1.0`).
+    pub fn http(&self) -> Http {
+        Http::new(&self.base)
+    }
+
+    /// 서버의 런타임에서 `f`를 끝까지 돌려요(`tokio::spawn`·`spawn_blocking`도 그 런타임에 가요).
+    pub fn run<F: Future>(&self, f: F) -> F::Output {
+        self.runtime.block_on(f)
+    }
+
+    /// DB를 읽어요. 부를 때마다 읽기 전용 연결을 새로 열어요(서버의 `Db`를 쓰지 않아요).
+    pub fn read<T>(&self, f: impl FnOnce(&Connection) -> T) -> T {
+        let conn = self.connect(OpenFlags::SQLITE_OPEN_READ_ONLY);
+        f(&conn)
+    }
+
+    /// DB에 써요. 부를 때마다 자기 연결을 열어 `BEGIN IMMEDIATE`(서버의 쓰기를 `busy_timeout`만큼
+    /// 기다려요) → `f` → `Ok`면 커밋, `Err`면 되돌려요.
+    pub fn write<T, E>(&self, f: impl FnOnce(&Transaction) -> Result<T, E>) -> Result<T, E> {
+        let mut conn = self.connect(OpenFlags::SQLITE_OPEN_READ_WRITE);
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .unwrap_or_else(|e| panic!("시험 DB 쓰기를 시작하지 못했어요: {e}"));
+        match f(&tx) {
+            Ok(value) => {
+                tx.commit()
+                    .unwrap_or_else(|e| panic!("시험 DB 쓰기를 마치지 못했어요: {e}"));
+                Ok(value)
+            }
+            Err(e) => {
+                let _ = tx.rollback();
+                Err(e)
+            }
+        }
+    }
+
+    pub fn data_dir(&self) -> &Path {
+        &self.state.cfg.data_dir
+    }
+
+    /// 가짜 입구에 그 사람의 오늘(서버 시계의 한국 날짜) 출근을 그 매장으로 찍어요.
+    pub fn work_today(&self, name: &str, store: &str) {
+        let today = crate::clock::kst_date(self.state.clock.now_ms());
+        self.door.clock_in(name, &today, Some(store));
+    }
+
+    /// 새 설치 번호로 로그인해 열쇠를 돌려줘요. 바로 `ok`가 아니면(대기·실패) 시험이 실패해요.
+    pub fn login(&self, name: &str, pin: &str) -> String {
+        let install_id = crate::ids::new_uuid_v4();
+        let r = self.login_on(&install_id, name, pin, None);
+        let v = r.json();
+        if r.status != 200 || v["status"] != "ok" {
+            panic!(
+                "{name} 로그인이 바로 되지 않았어요(상태 {}, 코드 {:?}, status {:?})",
+                r.status,
+                r.code(),
+                v["status"].as_str()
+            );
+        }
+        match v["token"].as_str() {
+            Some(token) => token.to_string(),
+            None => panic!("{name} 로그인 답에 열쇠가 없어요"),
+        }
+    }
+
+    /// 앱으로 묶음 하나를 등록하고 묶음 번호를 돌려줘요: 개통실이 아니면 오늘 `창동` 출근을 찍고 → 새 설치
+    /// 번호로 로그인 → 거래처 `시험거래처`의 `body::batch`(등록 시각은 서버 시계의 지금, 개통실이면 위치
+    /// `본점`)를 보내요. 200이 아니면 시험이 실패해요.
+    pub fn app_batch(&self, name: &str, pin: &str, units: Vec<Value>) -> String {
+        let office = crate::auth::key::role_of(&self.state.settings, name) == Role::Office;
+        if !office {
+            self.work_today(name, "창동");
+        }
+        let token = self.login(name, pin);
+        let batch_id = crate::ids::new_uuid_v4();
+        let mut b = body::batch(&batch_id, seed::supplier_id(self, "시험거래처"), units);
+        b["registered_at"] = json!(self.state.clock.now_ms());
+        if office {
+            b["place_id"] = json!(seed::place_id(self, "본점"));
+        }
+        let r = self.http().with_token(&token).post("/api/v1/batches", &b);
+        if r.status != 200 {
+            panic!(
+                "{name}의 묶음 등록이 되지 않았어요(상태 {}, 코드 {:?})",
+                r.status,
+                r.code()
+            );
+        }
+        batch_id
+    }
+
+    /// 그 설치 번호로 `POST /api/v1/login`을 보내요(`device_model`은 `null`).
+    pub fn login_on(
+        &self,
+        install_id: &str,
+        name: &str,
+        pin: &str,
+        batch_id: Option<&str>,
+    ) -> Resp {
+        self.http().post(
+            "/api/v1/login",
+            &json!({
+                "name": name,
+                "pin": pin,
+                "install_id": install_id,
+                "device_model": null,
+                "batch_id": batch_id,
+            }),
+        )
+    }
+
+    /// PC 손님: 서버의 공개 주소(`public_url`)가 이 서버의 주소가 아니면 그것으로 바꾸고(설정 사본도 다시 읽어요)
+    /// `Origin: <주소>`를 단 손님을 돌려줘요. 쿠키는 없어요.
+    pub fn pc(&self) -> Http {
+        if self.state.settings.public_url().as_deref() != Some(self.base.as_str()) {
+            let base = self.base.clone();
+            self.write(|tx| settings::set_json(tx, "public_url", &json!(base)))
+                .unwrap_or_else(|e| panic!("공개 주소를 넣지 못했어요: {e}"));
+            self.state
+                .settings
+                .reload_sync(&self.state.db)
+                .unwrap_or_else(|e| panic!("설정을 다시 읽지 못했어요: {}", e.message));
+        }
+        Http::new(&self.base).with_header("Origin", &self.base)
+    }
+
+    /// 개통실로 로그인한 PC 손님: 승인된 PC 기기 줄(새 브라우저 번호, 주인 = 이름)과 PC 세션(역할 `office`,
+    /// 가짜 입구의 소속·세대 값)을 바로 넣고 두 쿠키를 단 `pc()` 손님이에요. 입구에도 `office_names`에도 묻지 않아요.
+    pub fn pc_office(&self, name: &str) -> Http {
+        let (home_store, gen) = self
+            .door
+            .who(name)
+            .unwrap_or_else(|| panic!("가짜 입구에 {name}이(가) 한 사람으로 없어요"));
+        self.pc_session(name, Role::Office, Some(&gen), home_store.as_deref())
+    }
+
+    /// 관리자로 로그인한 PC 손님(이름 `관리자`, 세대 값 없음). 길은 `pc_office`와 같아요.
+    pub fn pc_admin(&self) -> Http {
+        self.pc_session("관리자", Role::Admin, None, None)
+    }
+
+    fn pc_session(
+        &self,
+        name: &str,
+        role: Role,
+        gen: Option<&str>,
+        home_store: Option<&str>,
+    ) -> Http {
+        let pc = self.pc();
+        let bid = crate::ids::new_uuid_v4();
+        let now = self.state.clock.now_ms();
+        let token = self
+            .write(|tx| {
+                tx.execute(
+                    "INSERT INTO devices(kind, install_id, person, state, first_seen_at, last_seen_at,
+                         approved_by)
+                     VALUES ('pc', ?1, ?2, 'approved', ?3, ?3, '관리자')",
+                    params![bid, name, now],
+                )?;
+                let device_id = tx.last_insert_rowid();
+                crate::pc::session::issue_pc_session(
+                    tx, device_id, role, name, gen, home_store, false, now,
+                )
+                .map(|(token, _)| token)
+            })
+            .unwrap_or_else(|e: rusqlite::Error| panic!("PC 세션을 넣지 못했어요: {e}"));
+        pc.with_cookie(&format!("__Host-gp_pc={token}; __Host-gp_bid={bid}"))
+    }
+
+    /// 답한 뒤 보내는 중인 알림(`state.pending_alerts`)이 0이 될 때까지 길어야 3초 기다려요.
+    pub fn settle_alerts(&self) {
+        let until = Instant::now() + SETTLE_MAX;
+        while self.state.pending_alerts.load(Ordering::SeqCst) > 0 && Instant::now() < until {
+            thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    /// 문이 열리고, 뒤의 일을 켰으면 첫 하루 명단까지 마칠 때까지 기다려요(첫 명단이 시험 몸통과 겹쳐 시험이
+    /// 만든 열쇠를 끊는 일이 없게요). 명단은 문이 열린 뒤 뒤에서 부르는 기한 안에 끝나니 길어야 `startup_gate` +
+    /// `door_background_deadline` + 2초 기다리고, 그래도 못 마쳤으면 조용히 돌려주지 않고 시험을 멈춰요(돌려주면
+    /// 뒤의 시험이 가끔 깨져요). 뒤의 일이 없으면 문은 이미 열려 있고 길어야 `startup_gate` + 1초예요.
+    fn wait_for_gate(&self) {
+        let limit = if self.jobs {
+            self.timing.startup_gate + self.timing.door_background_deadline + ROSTER_SLACK
+        } else {
+            self.timing.startup_gate + GATE_SLACK
+        };
+        let until = Instant::now() + limit;
+        let rostered = || self.state.roster_tries.load(Ordering::SeqCst) >= 1;
+        let ready = || self.state.mode.gate_open() && (!self.jobs || rostered());
+        while !ready() && Instant::now() < until {
+            thread::sleep(Duration::from_millis(5));
+        }
+        if self.jobs && !rostered() {
+            panic!(
+                "시험 서버의 첫 하루 명단이 {limit:?} 안에 끝나지 않았어요(startup_gate + 뒤에서 부르는 기한 + 2초). \
+                 입구의 명단 지연을 줄이거나 wait_gate: false로 켜 주세요"
+            );
+        }
+    }
+
+    /// `cfg.db_path()`에 `Db`와 같은 PRAGMA로 자기 연결을 열어요.
+    fn connect(&self, flags: OpenFlags) -> Connection {
+        let conn = Connection::open_with_flags(
+            self.state.cfg.db_path(),
+            flags | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )
+        .unwrap_or_else(|e| panic!("시험 DB를 열지 못했어요: {e}"));
+        db::configure(&conn).unwrap_or_else(|e| panic!("시험 DB를 맞추지 못했어요: {e}"));
+        conn
+    }
+
+    /// 서버를 끄고(멈춤 신호 → 처리 중인 요청을 기다림 → 런타임 끄기 → DB 닫기) 서버 스레드를 기다려요.
+    /// 두 번 불러도 돼요.
+    fn shutdown(&mut self) {
+        if let Some(stop) = self.stop.take() {
+            let _ = stop.send(());
+        }
+        if let Some(thread) = self.thread.take() {
+            // 서버 스레드가 panic 했어도 시험은 이미 그 답으로 실패했어요.
+            let _ = thread.join();
+        }
+    }
+}
+
+impl Drop for TestServer {
+    fn drop(&mut self) {
+        self.shutdown();
+    }
+}
+
+/// 명령 인자가 틀렸을 때의 까닭.
+fn bad_args() -> String {
+    "bad arguments".to_string()
+}
+
+fn parse_ms(text: &str) -> Result<i64, String> {
+    text.parse().map_err(|_| bad_args())
+}
+
+fn parse_on(text: &str) -> Result<bool, String> {
+    match text {
+        "on" => Ok(true),
+        "off" => Ok(false),
+        _ => Err(bad_args()),
+    }
+}
+
+/// 끝나면 지워지는 새 임시 폴더.
+fn temp_dir() -> tempfile::TempDir {
+    tempfile::Builder::new()
+        .prefix("goodphone-test-")
+        .tempdir()
+        .unwrap_or_else(|e| panic!("임시 폴더를 만들지 못했어요: {e}"))
+}
+
+/// 되살린 DB로 옮기는 것: 설정(`epoch`만 빼고)·위치·짝·거래처를 같은 번호로. `chg`는 트리거가 새로 채워요.
+const RESTORED_COPY: &str = "
+    INSERT INTO settings(key, value, deleted)
+        SELECT key, value, deleted FROM old.settings WHERE key <> 'epoch'
+        ON CONFLICT(key) DO UPDATE SET value = excluded.value, deleted = excluded.deleted;
+    INSERT INTO places(place_id, name, sort, active, deleted)
+        SELECT place_id, name, sort, active, deleted FROM old.places;
+    INSERT INTO place_alias(store, place_id, deleted)
+        SELECT store, place_id, deleted FROM old.place_alias;
+    INSERT INTO suppliers(supplier_id, name, cost_rule, default_payment, default_carrier, active,
+            deleted)
+        SELECT supplier_id, name, cost_rule, default_payment, default_carrier, active, deleted
+        FROM old.suppliers;";
+
+/// `old_db`를 붙여(`ATTACH`는 트랜잭션 밖에서만 돼요) 한 트랜잭션에서 `new_db`로 옮겨 넣어요.
+fn copy_restored(new_db: &Path, old_db: &Path) -> rusqlite::Result<()> {
+    let mut conn = Connection::open(new_db)?;
+    db::configure(&conn)?;
+    let old = old_db
+        .to_str()
+        .ok_or_else(|| rusqlite::Error::InvalidPath(old_db.to_path_buf()))?;
+    conn.execute("ATTACH DATABASE ?1 AS old", [old])?;
+    let tx = conn.transaction()?;
+    tx.execute_batch(RESTORED_COPY)?;
+    tx.commit()?;
+    conn.execute_batch("DETACH DATABASE old")
+}
+
+/// 서버 스레드를 띄우고 들을 준비가 될 때까지(`wait_gate`면 문이 열릴 때까지도) 기다려요.
+fn launch(p: Pieces, world: bool) -> TestServer {
+    let mut cfg = ServerConfig::new(p.data_dir.clone());
+    cfg.listen = SocketAddr::from((Ipv4Addr::LOCALHOST, 0));
+    cfg.timing = p.timing;
+    cfg.trust_cf_ip = true;
+    let parts = Parts {
+        cfg,
+        pc_clock: p.clock.clone(),
+        door: p.door.clone(),
+        disk: p.disk.clone(),
+        log: Arc::clone(&p.log),
+    };
+    let world_door = world.then(|| Arc::clone(&p.door));
+    let with_jobs = p.jobs;
+    let (ready_tx, ready_rx) = mpsc::channel::<Ready>();
+    let (stop_tx, stop_rx) = oneshot::channel::<()>();
+    let thread = thread::Builder::new()
+        .name("test-server".to_string())
+        .spawn(move || run_server(parts, world_door, with_jobs, ready_tx, stop_rx))
+        .unwrap_or_else(|e| panic!("시험 서버 스레드를 만들지 못했어요: {e}"));
+    let (state, addr, runtime) = match ready_rx.recv() {
+        Ok(Ok(ready)) => ready,
+        Ok(Err(why)) => {
+            let _ = thread.join();
+            panic!("시험 서버를 켜지 못했어요: {why}");
+        }
+        Err(_) => {
+            let _ = thread.join();
+            panic!("시험 서버 스레드가 켜는 중에 멈췄어요");
+        }
+    };
+    let ts = TestServer {
+        base: format!("http://{addr}"),
+        state,
+        clock: p.clock,
+        door: p.door,
+        disk: p.disk,
+        log: p.log,
+        timing: p.timing,
+        jobs: p.jobs,
+        wait_gate: p.wait_gate,
+        runtime,
+        stop: Some(stop_tx),
+        thread: Some(thread),
+        temp: p.temp,
+    };
+    if ts.wait_gate {
+        ts.wait_for_gate();
+    }
+    ts
+}
+
+/// 서버 스레드: 런타임 밖에서 상태를 만들고(기본 세상도 여기서 넣어요) → 런타임(일꾼 2)을 만들어
+/// 빈 포트에서 들을 준비를 하고 → 뒤의 일을 켜거나(`jobs`) 문을 바로 열고 → 들어요 → 멈춤 신호가 오면
+/// 뒤의 일을 멈추고 끈 뒤 DB를 닫아요.
+fn run_server(
+    parts: Parts,
+    world: Option<Arc<FakeDoor>>,
+    with_jobs: bool,
+    ready: mpsc::Sender<Ready>,
+    stop: oneshot::Receiver<()>,
+) {
+    let state = match build_state(parts) {
+        Ok(state) => state,
+        Err(e) => {
+            let _ = ready.send(Err(e.to_string()));
+            return;
+        }
+    };
+    if let Some(door) = world {
+        if let Err(e) = seed_world(&state, &door) {
+            state.db.clone().close();
+            let _ = ready.send(Err(format!("기본 세상을 넣지 못했어요: {}", e.message)));
+            return;
+        }
+    }
+    let (runtime, listener, addr) = match listen(&state) {
+        Ok(listening) => listening,
+        Err(e) => {
+            state.db.clone().close();
+            let _ = ready.send(Err(format!("빈 포트에서 듣지 못했어요: {e}")));
+            return;
+        }
+    };
+    let jobs = if with_jobs {
+        let _in_runtime = runtime.enter();
+        Some(jobs::start(&state))
+    } else {
+        state.mode.open_gate();
+        None
+    };
+    if ready
+        .send(Ok((Arc::clone(&state), addr, runtime.handle().clone())))
+        .is_ok()
+    {
+        runtime.block_on(serve_until_stopped(Arc::clone(&state), listener, stop));
+    }
+    if let Some(jobs) = jobs {
+        jobs.stop();
+    }
+    runtime.shutdown_timeout(STOP_GRACE);
+    state.db.clone().close();
+}
+
+/// 런타임을 만들고 `cfg.listen`(`127.0.0.1:0`)에서 들을 준비를 해요.
+fn listen(state: &St) -> std::io::Result<(Runtime, TcpListener, SocketAddr)> {
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .thread_name("test-server-worker")
+        .enable_all()
+        .build()?;
+    let listener = runtime.block_on(TcpListener::bind(state.cfg.listen))?;
+    let addr = listener.local_addr()?;
+    Ok((runtime, listener, addr))
+}
+
+/// 멈춤 신호가 올 때까지(또는 `TestServer`가 사라질 때까지) 들어요. 신호 뒤에는 처리 중인 요청을
+/// `STOP_GRACE`까지만 기다려요.
+async fn serve_until_stopped(state: St, listener: TcpListener, stop: oneshot::Receiver<()>) {
+    let (stopping, stopped) = oneshot::channel::<()>();
+    let signal = async move {
+        let _ = stop.await;
+        let _ = stopping.send(());
+    };
+    let grace = async move {
+        if stopped.await.is_ok() {
+            tokio::time::sleep(STOP_GRACE).await;
+        } else {
+            std::future::pending::<()>().await;
+        }
+    };
+    tokio::select! {
+        _ = serve(state, listener, signal) => {}
+        _ = grace => {}
+    }
+}
+
+/// 기본 세상: 가짜 입구의 사람 넷, 위치 셋과 짝 셋, 거래처 하나, 사무실 이름·입구 주소·공유 키 설정.
+fn seed_world(state: &St, door: &FakeDoor) -> Result<(), ApiError> {
+    for (name, pin, store) in PEOPLE {
+        door.add_person(name, Some(pin), Some(store));
+    }
+    state.db.write_sync(|tx| {
+        let main = insert_place(tx, "본점", 0)?;
+        let changdong = insert_place(tx, "창동", 1)?;
+        let dasan = insert_place(tx, "다산", 2)?;
+        for (store, place_id) in [("다산", dasan), ("창동", changdong), ("사무실(왕)", main)]
+        {
+            insert_alias(tx, store, place_id)?;
+        }
+        insert_supplier(tx, "시험거래처", Some("SKT"))?;
+        settings::set_json(tx, "office_names", &json!(["박시험"]))?;
+        settings::set_json(tx, "door_url", &json!(DOOR_URL))?;
+        settings::set_json(tx, "door_key", &json!(DOOR_KEY))?;
+        Ok(())
+    })?;
+    state.settings.reload_sync(&state.db)
+}
+
+fn insert_place(tx: &Transaction, name: &str, sort: i64) -> rusqlite::Result<i64> {
+    db::insert_with_random_id(
+        tx,
+        "INSERT INTO places(place_id, name, sort) VALUES (?1, ?2, ?3)",
+        &[&name, &sort],
+    )
+}
+
+fn insert_alias(tx: &Transaction, store: &str, place_id: i64) -> rusqlite::Result<()> {
+    tx.execute(
+        "INSERT INTO place_alias(store, place_id) VALUES (?1, ?2)
+         ON CONFLICT(store) DO UPDATE SET place_id = excluded.place_id, deleted = 0",
+        params![store, place_id],
+    )?;
+    Ok(())
+}
+
+fn insert_supplier(
+    tx: &Transaction,
+    name: &str,
+    default_carrier: Option<&str>,
+) -> rusqlite::Result<i64> {
+    db::insert_with_random_id(
+        tx,
+        "INSERT INTO suppliers(supplier_id, name, default_carrier) VALUES (?1, ?2, ?3)",
+        &[&name, &default_carrier],
+    )
+}
+
+/// DB 파일들(`goodphone.sqlite`, `-wal`, `-shm` 가운데 있는 것)의 바이트를 이어 붙여요. WAL이라 새 내용은
+/// `-wal`에만 있을 수 있어요('비밀이 DB 파일에 없음' 시험들이 같이 써요).
+pub fn db_bytes(ts: &TestServer) -> Vec<u8> {
+    let db_path = ts.state.cfg.db_path();
+    let mut bytes = Vec::new();
+    for suffix in ["", "-wal", "-shm"] {
+        let mut name = db_path.clone().into_os_string();
+        name.push(suffix);
+        if let Ok(found) = std::fs::read(PathBuf::from(name)) {
+            bytes.extend_from_slice(&found);
+        }
+    }
+    bytes
+}
+
+/// 앱 응답(`/api/v1`)의 어떤 깊이에도 없어야 하는 칸 이름(약속 2-1). 계획 1B·4의 시험도 이 목록으로 봐요.
+pub const FORBIDDEN_APP_KEYS: [&str; 17] = [
+    "cost",
+    "cost_auto",
+    "cost_cleared",
+    "cost_rule",
+    "cost_wait",
+    "cost_wait_count",
+    "cost_wait_fill",
+    "payment",
+    "payment_own",
+    "payment_methods",
+    "default_payment",
+    "release_price",
+    "marks",
+    "data",
+    "auto",
+    "before",
+    "after",
+];
+
+/// JSON의 모든 깊이에서 객체 칸 이름을 보고 `FORBIDDEN_APP_KEYS`에 든 칸의 경로를 돌려줘요(`units[0].cost`처럼.
+/// 맨 위 칸은 이름만이에요). 걸린 칸의 값 안도 계속 봐요. 값은 돌려주지 않아요(실패 글에 찍어도 돼요).
+pub fn forbidden_keys_in(v: &Value) -> Vec<String> {
+    fn walk(v: &Value, path: &str, out: &mut Vec<String>) {
+        match v {
+            Value::Object(m) => {
+                for (k, x) in m {
+                    let here = if path.is_empty() {
+                        k.clone()
+                    } else {
+                        format!("{path}.{k}")
+                    };
+                    if FORBIDDEN_APP_KEYS.contains(&k.as_str()) {
+                        out.push(here.clone());
+                    }
+                    walk(x, &here, out);
+                }
+            }
+            Value::Array(items) => {
+                for (i, x) in items.iter().enumerate() {
+                    walk(x, &format!("{path}[{i}]"), out);
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    walk(v, "", &mut out);
+    out
+}
+
+/// 시험이 DB에 줄을 넣는 도우미. 번호는 무작위로 정해요(차례 번호는 트리거가 막아요).
+pub mod seed {
+    use super::{insert_alias, insert_place, insert_supplier, TestServer};
+    use crate::db::settings;
+    use rusqlite::{params, OptionalExtension};
+    use serde_json::json;
+
+    /// 설정 `office_names`(개통실 사람)를 이 이름들로 바꾸고 설정 사본을 다시 읽어요.
+    pub fn office(ts: &TestServer, names: &[&str]) {
+        ts.write(|tx| settings::set_json(tx, "office_names", &json!(names)))
+            .unwrap_or_else(|e| panic!("사무실 이름을 넣지 못했어요: {e}"));
+        ts.state
+            .settings
+            .reload_sync(&ts.state.db)
+            .unwrap_or_else(|e| panic!("설정을 다시 읽지 못했어요: {}", e.message));
+    }
+
+    /// 위치를 넣고 그 번호를 돌려줘요.
+    pub fn place(ts: &TestServer, name: &str, sort: i64) -> i64 {
+        ts.write(|tx| insert_place(tx, name, sort))
+            .unwrap_or_else(|e| panic!("위치 {name}을(를) 넣지 못했어요: {e}"))
+    }
+
+    /// 번호를 정해서 위치를 넣어요(되살린 DB 흉내용).
+    pub fn place_with_id(ts: &TestServer, id: i64, name: &str, sort: i64) {
+        ts.write(|tx| {
+            tx.execute(
+                "INSERT INTO places(place_id, name, sort) VALUES (?1, ?2, ?3)",
+                params![id, name, sort],
+            )
+        })
+        .unwrap_or_else(|e| panic!("위치 {name}을(를) 넣지 못했어요: {e}"));
+    }
+
+    /// 출퇴근 매장 이름 → 위치의 짝을 넣어요(이미 있으면 그 위치로 바꿔요).
+    pub fn alias(ts: &TestServer, store: &str, place_id: i64) {
+        ts.write(|tx| insert_alias(tx, store, place_id))
+            .unwrap_or_else(|e| panic!("짝 {store}을(를) 넣지 못했어요: {e}"));
+    }
+
+    /// 거래처를 넣고 그 번호를 돌려줘요.
+    pub fn supplier(ts: &TestServer, name: &str, default_carrier: Option<&str>) -> i64 {
+        ts.write(|tx| insert_supplier(tx, name, default_carrier))
+            .unwrap_or_else(|e| panic!("거래처 {name}을(를) 넣지 못했어요: {e}"))
+    }
+
+    /// 모델(모델명 + 색상)을 넣고 그 번호를 돌려줘요. 같은 모델명·색상이 이미 있으면 그 번호예요.
+    pub fn model(
+        ts: &TestServer,
+        model_name: &str,
+        colour: &str,
+        capacity: Option<&str>,
+        pet_name: Option<&str>,
+    ) -> i64 {
+        ts.write(|tx| {
+            let found: Option<i64> = tx
+                .query_row(
+                    "SELECT model_name_id FROM model_names WHERE model_name = ?1",
+                    [model_name],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            let name_id = match found {
+                Some(id) => id,
+                None => {
+                    tx.execute(
+                        "INSERT INTO model_names(model_name, pet_name, capacity) VALUES (?1, ?2, ?3)",
+                        params![model_name, pet_name, capacity],
+                    )?;
+                    tx.last_insert_rowid()
+                }
+            };
+            let model: Option<i64> = tx
+                .query_row(
+                    "SELECT model_id FROM models WHERE model_name_id = ?1 AND colour = ?2",
+                    params![name_id, colour],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            match model {
+                Some(id) => Ok(id),
+                None => {
+                    tx.execute(
+                        "INSERT INTO models(model_name_id, colour) VALUES (?1, ?2)",
+                        params![name_id, colour],
+                    )?;
+                    Ok(tx.last_insert_rowid())
+                }
+            }
+        })
+        .unwrap_or_else(|e: rusqlite::Error| panic!("모델 {model_name}을(를) 넣지 못했어요: {e}"))
+    }
+
+    /// 박스의 열쇠(`gtin`·`label_key`·`code`) → 모델의 짝을 넣어요(이미 있으면 그 모델로 바꿔요).
+    pub fn model_key(ts: &TestServer, kind: &str, key: &str, model_id: i64) {
+        let at = ts.state.clock.now_ms();
+        ts.write(|tx| {
+            tx.execute(
+                "INSERT INTO model_keys(kind, key, model_id, at) VALUES (?1, ?2, ?3, ?4)
+                 ON CONFLICT(kind, key) DO UPDATE SET model_id = excluded.model_id, deleted = 0",
+                params![kind, key, model_id, at],
+            )
+        })
+        .unwrap_or_else(|e| panic!("열쇠 {kind}을(를) 넣지 못했어요: {e}"));
+    }
+
+    /// 묶음과 폰 줄을 바로 넣고 묶음 번호를 돌려줘요. `state`는 폰의 상태예요(`rejected`면 사유는
+    /// `다른 매장 박스`, 반려한 때는 넣을 때의 서버 시계). `units`는 (브랜드, 번호, 모델 번호)예요.
+    pub fn batch(
+        ts: &TestServer,
+        place: &str,
+        state: &str,
+        units: &[(&str, &str, Option<i64>)],
+        in_date: &str,
+    ) -> String {
+        insert_batch(ts, place, state, units, in_date, false)
+    }
+
+    /// `batch`와 같지만 시험 묶음(`test = 1`)이에요.
+    pub fn test_batch(
+        ts: &TestServer,
+        place: &str,
+        state: &str,
+        units: &[(&str, &str, Option<i64>)],
+        in_date: &str,
+    ) -> String {
+        insert_batch(ts, place, state, units, in_date, true)
+    }
+
+    fn insert_batch(
+        ts: &TestServer,
+        place: &str,
+        state: &str,
+        units: &[(&str, &str, Option<i64>)],
+        in_date: &str,
+        test: bool,
+    ) -> String {
+        let place_id = place_id(ts, place);
+        let batch_id = crate::ids::new_uuid_v4();
+        let at = ts.state.clock.now_ms();
+        let batch_state = match state {
+            "pending" => "pending",
+            "rejected" => "rejected",
+            _ => "confirmed",
+        };
+        let rejected = state == "rejected";
+        let reason = rejected.then_some("다른 매장 박스");
+        let rejected_at = rejected.then_some(at);
+        let count = units.len() as i64;
+        let id = batch_id.clone();
+        ts.write(|tx| {
+            tx.execute(
+                "INSERT INTO batches(batch_id, state, place_id, receive_method, declared_count,
+                     unit_count, reg_name, reg_gen, reg_role, reg_display, reg_label,
+                     registered_at, phone_registered_at, clock_offset_ms, received_at, in_date,
+                     test, content_hash, first_result, rejected_at, rejected_reason)
+                 VALUES (?1, ?2, ?3, 'parcel', ?4, ?4, '김시험', 'g', 'staff', '다산 김시험',
+                     '다산 김시험', ?5, ?5, 0, ?5, ?6, ?7, 'x', '{}', ?8, ?9)",
+                params![
+                    id,
+                    batch_state,
+                    place_id,
+                    count,
+                    at,
+                    in_date,
+                    test,
+                    rejected_at,
+                    reason
+                ],
+            )?;
+            for (brand, number, model_id) in units {
+                tx.execute(
+                    "INSERT INTO units(batch_id, brand, number, state, place_id, test, carrier,
+                         model_id, read_how, rejected_via, rejected_reason, rejected_at)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'unknown', ?7, 'manual', ?8, ?9, ?10)",
+                    params![
+                        id,
+                        brand,
+                        number,
+                        state,
+                        place_id,
+                        test,
+                        model_id,
+                        rejected.then_some("batch"),
+                        reason,
+                        rejected_at
+                    ],
+                )?;
+            }
+            Ok(())
+        })
+        .unwrap_or_else(|e: rusqlite::Error| panic!("묶음을 넣지 못했어요: {e}"));
+        batch_id
+    }
+
+    /// 지어낸 JPEG 바이트: `FF D8 FF E0`으로 시작하고 나머지를 `tag`의 바이트로 되풀이해 채운 `len`바이트예요
+    /// (태그가 다르면 SHA-256이 달라요).
+    pub fn jpeg(tag: &str, len: usize) -> Vec<u8> {
+        [0xFF, 0xD8, 0xFF, 0xE0]
+            .into_iter()
+            .chain(tag.bytes().cycle())
+            .take(len)
+            .collect()
+    }
+
+    /// 이름으로 위치 번호를 찾아요.
+    pub fn place_id(ts: &TestServer, name: &str) -> i64 {
+        ts.read(|c| {
+            c.query_row("SELECT place_id FROM places WHERE name = ?1", [name], |r| {
+                r.get(0)
+            })
+        })
+        .unwrap_or_else(|e| panic!("위치 {name}이(가) 없어요: {e}"))
+    }
+
+    /// 이름으로 거래처 번호를 찾아요.
+    pub fn supplier_id(ts: &TestServer, name: &str) -> i64 {
+        ts.read(|c| {
+            c.query_row(
+                "SELECT supplier_id FROM suppliers WHERE name = ?1",
+                [name],
+                |r| r.get(0),
+            )
+        })
+        .unwrap_or_else(|e| panic!("거래처 {name}이(가) 없어요: {e}"))
+    }
+}
+
+/// 등록 본문(`POST /api/v1/batches`)을 만드는 도우미. 값은 모두 지어낸 것이에요.
+pub mod body {
+    use super::T0;
+    use goodphone_core::{number_of, Brand, Read};
+    use serde_json::{json, Value};
+
+    /// 갤럭시 원문의 검사 글자 후보(CODE39 글자).
+    const CHECK_CHARS: &str = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ-. $/+%";
+
+    /// 갤럭시 한 대(자동 읽기, `CODE_128`, 통신사 `SKT`). 원문은 `SMA175AA` + 번호 + 검사 글자 하나예요.
+    /// 검사 글자는 core가 그 원문에서 이 번호를 읽어 내는 첫 글자예요(예: `0000001` → `SMA175AA00000018`).
+    pub fn unit_auto(number: &str) -> Value {
+        let raw = CHECK_CHARS
+            .chars()
+            .map(|c| format!("SMA175AA{number}{c}"))
+            .find(|raw| {
+                let read = Read {
+                    raw: raw.to_string(),
+                    format: "CODE_128".to_string(),
+                    bbox: [0.0; 4],
+                    t_ms: None,
+                    axis: None,
+                };
+                number_of(&read) == Some((Brand::Samsung, number.to_string()))
+            })
+            .unwrap_or_else(|| panic!("번호 {number}의 갤럭시 원문을 만들지 못했어요"));
+        json!({
+            "brand": "samsung",
+            "number": number,
+            "read": "auto",
+            "raw": raw,
+            "format": "CODE_128",
+            "carrier": "SKT",
+        })
+    }
+
+    /// 아이폰 한 대(손입력, 통신사 `SKT`).
+    pub fn unit_manual(number: &str) -> Value {
+        json!({
+            "brand": "apple",
+            "number": number,
+            "read": "manual",
+            "carrier": "SKT",
+        })
+    }
+
+    /// 묶음 본문: `registered_at = T0`, `clock_offset_ms = 0`, 택배, 알린 대수 = 폰 수, 나머지 칸은 `null`.
+    pub fn batch(batch_id: &str, supplier_id: i64, units: Vec<Value>) -> Value {
+        json!({
+            "batch_id": batch_id,
+            "supplier_id": supplier_id,
+            "supplier_name": null,
+            "receive_method": "parcel",
+            "tracking_no": null,
+            "declared_count": units.len(),
+            "count_reason": null,
+            "note": null,
+            "place_id": null,
+            "place_reason": null,
+            "registered_at": T0,
+            "clock_offset_ms": 0,
+            "seen_place_id": null,
+            "units": units,
+            "receipt": null,
+        })
+    }
+}
+
+/// 시험 손님(ureq). 4xx·5xx도 오류가 아니라 답으로 읽고, 프록시를 쓰지 않아요.
+/// 열쇠(`with_token`)를 들 수 있어서 `Debug`를 만들지 않아요.
+#[derive(Clone)]
+pub struct Http {
+    base: String,
+    agent: ureq::Agent,
+    headers: Vec<(String, String)>,
+}
+
+impl Http {
+    /// `base`(`http://127.0.0.1:<포트>`)로 보내는 손님. 기본 머리글은 `X-Gp-App-Version: 0.1.0`이에요.
+    pub fn new(base: &str) -> Http {
+        let agent: ureq::Agent = ureq::Agent::config_builder()
+            .http_status_as_error(false)
+            .proxy(None)
+            .max_redirects(0)
+            .timeout_global(Some(HTTP_TIMEOUT))
+            .build()
+            .into();
+        Http {
+            base: base.trim_end_matches('/').to_string(),
+            agent,
+            headers: vec![(VERSION_HEADER.to_string(), APP_VERSION.to_string())],
+        }
+    }
+
+    pub fn get(&self, path: &str) -> Resp {
+        self.send("GET", path, None)
+    }
+
+    /// JSON 본문으로 `POST`.
+    pub fn post(&self, path: &str, body: &Value) -> Resp {
+        let text = body.to_string();
+        self.send("POST", path, Some(("application/json", text.as_bytes())))
+    }
+
+    /// 바이트 그대로 `POST`(`Content-Type: application/json`. 깨진 JSON·큰 본문 시험용).
+    pub fn post_raw(&self, path: &str, body: &[u8]) -> Resp {
+        self.send("POST", path, Some(("application/json", body)))
+    }
+
+    /// 바이트 그대로 `PUT`(`Content-Type: image/jpeg`. 사진 올리기용).
+    pub fn put_bytes(&self, path: &str, body: &[u8]) -> Resp {
+        self.send("PUT", path, Some(("image/jpeg", body)))
+    }
+
+    /// JSON 본문으로 `PATCH`.
+    pub fn patch(&self, path: &str, body: &Value) -> Resp {
+        let text = body.to_string();
+        self.send("PATCH", path, Some(("application/json", text.as_bytes())))
+    }
+
+    /// JSON 본문으로 `PUT`.
+    pub fn put(&self, path: &str, body: &Value) -> Resp {
+        let text = body.to_string();
+        self.send("PUT", path, Some(("application/json", text.as_bytes())))
+    }
+
+    /// 본문 없이 아무 메서드로.
+    pub fn request(&self, method: &str, path: &str) -> Resp {
+        self.send(method, path, None)
+    }
+
+    /// `Authorization: Bearer <열쇠>`를 단 손님.
+    pub fn with_token(&self, token: &str) -> Http {
+        self.with_header("Authorization", &format!("Bearer {token}"))
+    }
+
+    /// 앱 버전 머리글을 바꾼 손님(`None`이면 머리글을 빼요).
+    pub fn with_version(&self, v: Option<&str>) -> Http {
+        let mut http = self.without(VERSION_HEADER);
+        if let Some(v) = v {
+            http.headers
+                .push((VERSION_HEADER.to_string(), v.to_string()));
+        }
+        http
+    }
+
+    /// 머리글 하나를 단 손님(같은 이름이 있으면 바꿔요).
+    pub fn with_header(&self, k: &str, v: &str) -> Http {
+        let mut http = self.without(k);
+        http.headers.push((k.to_string(), v.to_string()));
+        http
+    }
+
+    /// `Cookie: <글>`을 단 손님(있던 `Cookie`는 바꿔요).
+    pub fn with_cookie(&self, cookie: &str) -> Http {
+        self.with_header("Cookie", cookie)
+    }
+
+    /// 그 이름의 머리글을 뺀 손님.
+    pub fn without_header(&self, k: &str) -> Http {
+        self.without(k)
+    }
+
+    fn without(&self, k: &str) -> Http {
+        let mut http = self.clone();
+        http.headers
+            .retain(|(name, _)| !name.eq_ignore_ascii_case(k));
+        http
+    }
+
+    /// 보내고 답을 끝까지 읽어요. 연결이 안 되거나 끊기면 시험이 실패해요(머리글·본문은 찍지 않아요).
+    fn send(&self, method: &str, path: &str, body: Option<(&str, &[u8])>) -> Resp {
+        let mut req = ureq::http::Request::builder()
+            .method(method)
+            .uri(format!("{}{path}", self.base));
+        for (k, v) in &self.headers {
+            req = req.header(k.as_str(), v.as_str());
+        }
+        let sent = match body {
+            Some((content_type, bytes)) => req
+                .header("Content-Type", content_type)
+                .body(bytes)
+                .map(|req| self.agent.run(req)),
+            None => req.body(()).map(|req| self.agent.run(req)),
+        };
+        let mut res = match sent {
+            Ok(Ok(res)) => res,
+            Ok(Err(e)) => panic!("{method} {path}: 답을 받지 못했어요({e})"),
+            Err(e) => panic!("{method} {path}: 요청을 만들지 못했어요({e})"),
+        };
+        let status = res.status().as_u16();
+        let headers = res
+            .headers()
+            .iter()
+            .map(|(k, v)| {
+                let v = String::from_utf8_lossy(v.as_bytes()).into_owned();
+                (k.as_str().to_string(), v)
+            })
+            .collect();
+        let body = res
+            .body_mut()
+            .with_config()
+            .limit(RESP_MAX)
+            .read_to_vec()
+            .unwrap_or_else(|e| panic!("{method} {path}: 답 본문을 읽지 못했어요({e})"));
+        Resp {
+            status,
+            headers,
+            body,
+        }
+    }
+}
+
+/// 받은 답. 본문에 열쇠가 들 수 있어서 `Debug`를 만들지 않아요.
+pub struct Resp {
+    pub status: u16,
+    /// (이름(소문자), 값). 같은 이름이 여럿이면 받은 순서대로 다 있어요.
+    pub headers: Vec<(String, String)>,
+    pub body: Vec<u8>,
+}
+
+impl Resp {
+    /// 본문을 JSON으로 읽어요. JSON이 아니면 시험이 실패해요(본문은 찍지 않아요).
+    pub fn json(&self) -> Value {
+        serde_json::from_slice(&self.body).unwrap_or_else(|e| {
+            panic!(
+                "답 본문이 JSON이 아니에요(상태 {}, {}바이트): {e}",
+                self.status,
+                self.body.len()
+            )
+        })
+    }
+
+    /// `error.code`. 없으면 빈 글이에요.
+    pub fn code(&self) -> String {
+        serde_json::from_slice::<Value>(&self.body)
+            .ok()
+            .and_then(|v| v.get("error")?.get("code")?.as_str().map(str::to_string))
+            .unwrap_or_default()
+    }
+
+    /// 머리글 값(이름은 대소문자를 가리지 않아요. 여럿이면 처음 것).
+    pub fn header(&self, name: &str) -> Option<String> {
+        self.headers
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case(name))
+            .map(|(_, v)| v.clone())
+    }
+
+    /// 모든 `Set-Cookie` 값(받은 순서대로).
+    pub fn set_cookies(&self) -> Vec<String> {
+        self.headers
+            .iter()
+            .filter(|(k, _)| k.eq_ignore_ascii_case("set-cookie"))
+            .map(|(_, v)| v.clone())
+            .collect()
+    }
+
+    /// 그 이름의 첫 `Set-Cookie`에서 `=` 뒤 `;` 앞의 값(지우는 답이면 `""`). 없으면 `None`이에요.
+    pub fn cookie(&self, name: &str) -> Option<String> {
+        self.set_cookies().iter().find_map(|c| {
+            let first = c.split(';').next()?;
+            let (k, v) = first.split_once('=')?;
+            (k.trim() == name).then(|| v.trim().to_string())
+        })
+    }
+}
