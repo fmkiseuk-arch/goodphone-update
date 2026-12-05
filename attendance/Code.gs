@@ -6642,6 +6642,7 @@ function backupPrune_(folder, id) {
 // max: 가장 큰 본문(backup_part 조각 4MB의 base64 5,592,408글자 + 64KB), opMax: 기능마다의 기본 상한
 // names: today가 한 번에 묻는 이름 수 상한 · atPast·atAhead: today의 at이 될 수 있는 범위(지금 − 16일 ~ 지금 + 5분)
 // failMs: 틀림 창과 막힘의 길이(1시간) · nameFails·adminFails: 한 창에서 이름마다·관리자가 받는 틀림 수(넘는 그 틀림에서 막아요)
+// lockMs: invBump_가 바쁜 스크립트 잠금을 기다리는 길이(1초, 한 요청에 한 번만. 사람이 기다리는 기능의 8초 기한 안에 답하게)
 // nameMax: login 이름 글자 상한(빈칸을 뺀 것) · partMax: 백업 조각 하나의 바이트 상한(4MB) · seqMax: 조각 번호 상한 · dayBytes: 하루(한국 날짜)에 받는 백업 바이트 상한(300MB)
 // manifestMax: backup_done의 manifest(JSON 글자) 상한(256KB. 본문 상한은 이것 + opMax) · pruneMax: backup_done 한 번에 지우는 옛 백업 폴더 수
 // keepDays·keepMonths·photoDays: 남기는 동안(full의 매일 것과 delta는 30일, full의 그달 첫 것은 12달, photos는 14일)
@@ -6649,7 +6650,7 @@ var INV_ = {
   key: 'invKey', genKey: 'invGenKey', active: 'inv:active', since: 'inv:since', seen: 'inv:seen', url: 'inv:url', mark: 'inv:r:', badKey: 'inv:bk',
   fail: 'inv:f:', adminFail: 'inv:fa', daily: 'inv:d:', watch: 'inv:w', status: 'inv:st', dir: 'inv:dir:', full: 'inv:full',
   max: 5657944, opMax: 65536, urlMax: 200, seenMs: 300000, markSec: 600, badKeySec: 21600,
-  names: 50, atPast: 16 * 86400000, atAhead: 300000, failMs: 3600000, nameFails: 30, adminFails: 10, nameMax: 60,
+  names: 50, atPast: 16 * 86400000, atAhead: 300000, failMs: 3600000, nameFails: 30, adminFails: 10, nameMax: 60, lockMs: 1000,
   partMax: 4194304, seqMax: 99999, dayBytes: 314572800, manifestMax: 262144, pruneMax: 20, keepDays: 30, keepMonths: 12, photoDays: 14,
 };
 // 실패 코드마다 서버가 그대로 띄울 수 있는 한 줄(약속 1-11)
@@ -6949,12 +6950,14 @@ function invOpToday_(c) {
 }
 
 /**
- * 횟수 칸 하나를 올려요 → 새 글(칸을 지웠으면 null). 스크립트 잠금은 잠깐만 잡고(3초 안에 못 얻어도 막지 않고 그대로 올려요),
+ * 횟수 칸 하나를 올려요 → 새 글(칸을 지웠으면 null). 스크립트 잠금은 잠깐만 잡고(1초 안에 못 얻어도 막지 않고 그대로 올려요),
  * 속성은 잠금 안에서 다시 읽어요(c.all은 요청 처음의 값이라 그사이 다른 요청이 올린 것을 몰라요). 얻은 잠금만 풀어요.
+ * 한 요청은 한 번만 기다려요: 못 얻으면 c.lockMiss를 적고, 같은 요청의 다음 칸들은 기다리지 않고 잠금 없이 올려요.
  * step: 수면 옛 값에 더하고, 함수면 step(옛 글 또는 null)이 새 글이에요(null이면 칸을 지워요).
  */
 function invBump_(c, key, step) {
-  var lock = LockService.getScriptLock(), got = lock.tryLock(3000);
+  var lock = LockService.getScriptLock(), got = !c.lockMiss && lock.tryLock(INV_.lockMs);
+  if (!got) c.lockMiss = true;
   try {
     var old = c.sp.getProperty(key);
     var v = typeof step === 'function' ? step(old) : String(Number(old || 0) + step);

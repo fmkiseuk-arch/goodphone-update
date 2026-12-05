@@ -302,8 +302,8 @@ function createGas({ now, file = process.env.GAS_FILE || path.join(__dirname, '.
   const sessionUser = { active: 'owner@example.com' };
   // 시험용: 구글 서비스를 부른 횟수(재고 입구 시험이 '틀린 키는 시트를 안 읽어요' 같은 것을 봐요)
   //  book: 시트 파일 열기 · propRead·propWrite: 스크립트 속성 읽기·쓰기 · lock: 잠금 얻기(tryLock·waitLock) · drive: 드라이브 함수 · fetch: UrlFetchApp.fetch
-  //  driveInLock·fetchInLock: 그 가운데 잠금을 잡은 채 부른 수
-  const calls = { book: 0, propRead: 0, propWrite: 0, lock: 0, drive: 0, fetch: 0, driveInLock: 0, fetchInLock: 0 };
+  //  driveInLock·fetchInLock: 그 가운데 잠금을 잡은 채 부른 수 · lockWait: 바쁜 잠금을 tryLock(ms)으로 기다린 ms의 합(진짜로 기다리지는 않아요)
+  const calls = { book: 0, propRead: 0, propWrite: 0, lock: 0, drive: 0, fetch: 0, driveInLock: 0, fetchInLock: 0, lockWait: 0 };
   // 돌려줄 g를 먼저 만들어 둬요. 잠금을 얻으면 g.lockHeld = true이고 g.onLock()을 불러요(releaseLock이면 false).
   // g.cacheTtl: 캐시 칸 → put의 셋째 값(초)
   // g.serviceUrl: ScriptApp.getService().getUrl()이 돌려주는 웹 앱 주소(기본 /exec)
@@ -482,7 +482,12 @@ function createGas({ now, file = process.env.GAS_FILE || path.join(__dirname, '.
     LockService: {
       getScriptLock: () => ({
         waitLock() { calls.lock++; lockGot(); },
-        tryLock() { calls.lock++; if (lockBusy) return false; lockGot(); return true; },
+        tryLock(ms) {
+          calls.lock++;
+          if (lockBusy) { calls.lockWait += ms || 0; return false; }
+          lockGot();
+          return true;
+        },
         releaseLock() { api.lockHeld = false; },
       }),
     },

@@ -811,7 +811,7 @@ node attendance/test/ui-check.js /tmp/shots  # 진짜 브라우저(아이폰 크
 - ES5만 써요. 입구 도우미 함수 이름은 `_`로 끝나요(`doPost`, `adminInvKey`, `adminInvTest`만 예외예요).
 - 요청 본문·키·비밀번호·토큰은 `console`에도 시험 출력에도 남기지 않아요.
 - 입구 요청은 시트에 쓰지 않아요(`invWatch_`가 다음 날 적는 의심기록 하루 한 줄만 예외예요).
-- 스크립트 잠금은 세 곳뿐이에요: `invBump_`의 `tryLock(3000)`, `invGenKey_`의 `tryLock(10000)`, `adminInvKey`의 `waitLock(30000)`. 시트·드라이브·`UrlFetchApp`·`notify_`를 부르는 동안에는 잡지 않아요.
+- 스크립트 잠금은 세 곳뿐이에요: `invBump_`의 `tryLock(1000)`(한 요청에 한 번만 기다리고, 못 얻으면 그 요청의 나머지 칸은 잠금 없이 올려요), `invGenKey_`의 `tryLock(10000)`, `adminInvKey`의 `waitLock(30000)`. 시트·드라이브·`UrlFetchApp`·`notify_`를 부르는 동안에는 잡지 않아요.
 - 요청에서 온 이름으로 객체를 찾을 때는 `Object.prototype.hasOwnProperty.call`로 봐요.
 - `auth_`·`guard_` 계열을 부르지 않고, `fail:`·`admdev:` 캐시 칸을 건드리지 않아요.
 

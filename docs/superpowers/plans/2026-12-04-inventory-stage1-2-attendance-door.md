@@ -18,7 +18,7 @@
 - **기록 금지**: 요청 본문·키·비밀번호·토큰은 `console`에도 시험 출력에도 안 남겨요. 입구가 `console`을 부르는 곳은 둘뿐이에요: `doPost`의 `internal` 갈래(`'[inv] ' + op + ': ' + 오류 글 앞 160자`)와 감시(`'[inv] watch: ' + 오류 글 앞 160자`, Task 10). 본문을 JSON으로 못 읽은 때는 아무것도 안 남겨요(오류 글에 본문 조각이 들어가요).
 - **시트**: 입구 요청은 시트를 읽기만 해요. 쓰는 것은 `invWatch_`가 다음 날 적는 의심기록 하루 한 줄뿐이에요(Task 10). 백업·상태·업데이트는 드라이브만.
 - **따로 세기**: 입구 기능 안에서 `auth_`·`adminAuth_`·`guard_`·`guardAll_`·`adminDevNew_`·`checkPin_`·`person_`을 부르지 않고, `fail:`·`admdev:`로 시작하는 캐시 칸을 건드리지 않아요. 가져다 쓰는 기존 도우미는 예를 들어 `weakAdminPin_`, `settings_`, `staff_`, `stores_`, `storeNames_`, `hrDates_`, `logTail_`, `parseDate_`, `addDays_`, `notify_`, `logSuspect_`이에요(정확한 목록은 태스크마다의 Consumes예요. 시트에 쓰는 도우미는 부르지 않아요).
-- **잠금**: 입구가 스크립트 잠금을 잡는 곳은 세 곳뿐이에요. 횟수 칸을 읽고 쓰는 `invBump_`(`tryLock(3000)`, 못 얻어도 요청을 막지 않고 그대로 써요), 세대 값 키를 처음 만드는 `invGenKey_`(`tryLock(10000)`, 못 얻으면 `internal`, Task 2), 사장님 화면의 `adminInvKey`(`waitLock(30000)`, Task 11). 시트·드라이브·`UrlFetchApp`·`notify_`를 부르는 동안에는 잡지 않아요.
+- **잠금**: 입구가 스크립트 잠금을 잡는 곳은 세 곳뿐이에요. 횟수 칸을 읽고 쓰는 `invBump_`(`tryLock(1000)`, 못 얻어도 요청을 막지 않고 그대로 써요. 한 요청은 한 번만 기다려요 **[정함]**: 못 얻으면 `c.lockMiss`를 적고 그 요청의 나머지 칸은 기다리지 않고 잠금 없이 써요), 세대 값 키를 처음 만드는 `invGenKey_`(`tryLock(10000)`, 못 얻으면 `internal`, Task 2), 사장님 화면의 `adminInvKey`(`waitLock(30000)`, Task 11). 시트·드라이브·`UrlFetchApp`·`notify_`를 부르는 동안에는 잡지 않아요.
 - **요청에서 온 이름으로 찾기**: 요청에서 온 글을 열쇠로 객체를 찾을 때는(`INV_OPS_`, `INV_ALERT_`, `INV_MSG_`, `INV_ST_`와 그 안의 표, `invPeople_`의 `byKey`) 언제나 `Object.prototype.hasOwnProperty.call(객체, 열쇠)`로 봐요(`byKey`를 만들 때도). 그냥 `obj[k]`면 `toString`·`constructor`·`__proto__`가 물려받은 값으로 잡혀 `internal`이 나요.
 - **속성 읽기**: `doPost` 한 번에 `getProperties()`를 한 번만 불러 `c.all`에 두고 써요(횟수를 올릴 때 잠금 안에서 다시 읽는 것은 빼고).
 - **값**: 때는 ms 정수, 날짜는 한국 날짜 `YYYY-MM-DD`(UTC+9), 비밀번호는 JSON 문자열, 없는 값은 `null`. 크기 상한은 본문 글자 수(`e.postData.contents.length`)로 재요.
@@ -59,7 +59,7 @@ function tgOn(g) {}                                      // 사장님 텔레그�
 function tgTexts(g) {}                                   // → 사장님 채팅으로 간 글들(notify_가 만든 전체 글)
 function invTexts(g) {}                                  // → tgTexts(g).map(t => t.split('\n')[2]).filter(t => /\(코드: [a-z_]+\)$/.test(t)): 입구가 보낸 글의 본문 줄만
 function postLen(g, op, extra, len) {}                   // → 답 객체. post와 같은 봉투에 칸 pad:'x…'를 더해 본문 글자 수를 정확히 len으로 맞춰요
-function used(g, fn) {}                                  // → fn을 돌린 동안 늘어난 g.calls {book, propRead, propWrite, lock, drive, fetch, driveInLock, fetchInLock}
+function used(g, fn) {}                                  // → fn을 돌린 동안 늘어난 g.calls {book, propRead, propWrite, lock, drive, fetch, driveInLock, fetchInLock, lockWait}
 ```
 
 입구가 보낸 알림을 세는 시험(`alert`·`not_active`·`admin_locked`·`probe`·감시·의심기록)은 모두 `tgTexts`가 아니라 `invTexts`로 세요. `tick`이 부르는 `checkMissing`은 출퇴근 쪽 알림(예: `아직 출근 안 찍은 직원`)도 보내서, 전체 글 수를 세면 입구와 상관없이 깨져요.
@@ -125,7 +125,7 @@ function used(g, fn) {}                                  // → fn을 돌린 동
   - `function invDay_(ms)` → `{date: 'YYYY-MM-DD', min: 0..1439}`(한국 시간). `function invMark_(c, v)` → 캐시 `inv:r:<req>`에 글 `v`를 600초.
   - `function invOpHello_(c)` → `{code_ver, needs_redeploy}`.
   - `var INV_`, `var INV_MSG_`, `var INV_OPS_`(위 '입구 약속'), `var INV_RE_ = {req, hex, url}`.
-  - 가짜 구글: `ContentService.MimeType.JSON = 'JSON'`, `g.calls`(위 `used`의 여덟 칸), `g.lockHeld`, `g.onLock`(잠금을 얻을 때마다 부르는 함수), `g.cacheTtl`(Map: 칸 → `put`의 셋째 값), `g.setNow(ms)`.
+  - 가짜 구글: `ContentService.MimeType.JSON = 'JSON'`, `g.calls`(위 `used`의 아홉 칸. `lockWait`는 잠금이 바쁠 때 `tryLock(ms)`의 ms를 더한 합이에요), `g.lockHeld`, `g.onLock`(잠금을 얻을 때마다 부르는 함수), `g.cacheTtl`(Map: 칸 → `put`의 셋째 값), `g.setNow(ms)`.
 
 - [ ] **Step 1: 가짜 구글에 더하고 시험 쓰기**
   - `gas-mock.js`: `g.calls.book`은 `SpreadsheetApp.getActiveSpreadsheet`·`getActive`·`openById`, `propRead`는 `getProperty`·`getProperties`, `propWrite`는 `setProperty`·`deleteProperty`, `lock`은 `tryLock`·`waitLock`, `fetch`는 `UrlFetchApp.fetch`, `drive`는 `DriveApp`의 함수와 가짜 폴더·파일(`driveFolder`·`driveFile`)의 모든 함수(`createFile`·`createFolder`·`getFilesByName`·`getFoldersByName`·`getFiles`·`getFolders`·`setDescription`·`getDescription`·`setTrashed`·`getBlob`·`getOwner` 등, Task 7이 더하는 것까지)마다 하나씩 올려요. 잠금을 얻으면 `g.lockHeld = true`(그리고 `g.onLock`을 불러요), `releaseLock`이면 `false`. 잠금을 잡은 채 `fetch`·`drive`가 불리면 `fetchInLock`·`driveInLock`도 올려요. `setNow(ms)`는 `setKst`처럼 시계를 맞춰요.
@@ -267,7 +267,7 @@ git commit -m "feat(attendance): 재고 입구 today(오늘 근무 매장, at·�
 **Interfaces:**
 - Consumes: Task 1 `c`, `invErr_`, `invSame_`, `invMark_`, `invDay_`; Task 2 `invPeople_`, `invNameKey_`; Task 3 `invLogIndex_`, `invWork_`; 기존 `stores_()`(`managers`), `TEST_NAME`.
 - Produces:
-  - `function invBump_(c, key, step)` → 새 글 또는 `null`. `tryLock(3000)`(못 얻어도 계속) → `c.sp.getProperty(key)`를 다시 읽어 새 값을 쓰고(`null`이면 지우고) → 얻었던 잠금을 풀어요. `step`이 수면 새 값 = `String(Number(옛 글 || 0) + step)`, 함수면 `step(옛 글|null)`의 결과예요. 부르는 자리: 하루 틀림 횟수·알림 수는 `invBump_(c, 칸, 1)`, 백업 바이트는 `invBump_(c, 칸, 바이트 수)`(Task 7), 틀림 창은 함수(`invFailHit_`).
+  - `function invBump_(c, key, step)` → 새 글 또는 `null`. `c.lockMiss`가 아니면 `tryLock(INV_.lockMs)`(1초. 못 얻으면 `c.lockMiss = true`를 적고 계속해서, 같은 요청의 다음 칸은 기다리지 않아요 **[정함]**) → `c.sp.getProperty(key)`를 다시 읽어 새 값을 쓰고(`null`이면 지우고) → 얻었던 잠금을 풀어요. `step`이 수면 새 값 = `String(Number(옛 글 || 0) + step)`, 함수면 `step(옛 글|null)`의 결과예요. 부르는 자리: 하루 틀림 횟수·알림 수는 `invBump_(c, 칸, 1)`, 백업 바이트는 `invBump_(c, 칸, 바이트 수)`(Task 7), 틀림 창은 함수(`invFailHit_`).
   - `function invFail_(raw, now)` → `{s, n, u}`(창이 시작한 때·횟수·막힌 끝, ms). 못 읽으면 0들. 막힌 끝이 지났거나(`0 < u ≤ now`), 안 막혔는데(`u === 0`) `now − s ≥ 3600000`이면 0들(새 창). 막힌 동안(`u > now`)은 그대로.
   - `function invFailHit_(c, key, limit)` → `{n, locked}`. `invBump_(c, key, 함수)`로 한 번 올리고(함수는 `invFail_`로 읽은 창에 하나 더한 JSON 글을 돌려줘요), `n`이 `limit + 1`이 된 그때 `u = c.now + 3600000`을 적고 `locked:true`.
   - `function invRetry_(st, now)` → 막힌 끝까지 남은 초(올림, 1 이상). 안 막혔으면 0.
@@ -286,6 +286,7 @@ git commit -m "feat(attendance): 재고 입구 today(오늘 근무 매장, at·�
   - `login: 틀려도 시트에 안 쓰고 하루 횟수는 속성에` — 3번 틀린 뒤 `suspects(g).length === 0`, 속성 `inv:d:2026-12-04:pin:김시험 === '3'`.
   - `login: 한 이름이 막혀도 다른 요청은 돼요` — `김시험`이 막힌 뒤 `박시험`의 `login`·`roster`·`today`·`hello`가 모두 `ok:true`.
   - `login: 잠금이 바쁠 때도 답하고 세요` — `g.setLockBusy(true)`에서 틀린 비밀번호 → `bad_pin`이고 `n === 1`. 맞는 비밀번호 → `ok:true`.
+  - `login: 잠금이 바쁘면 한 요청은 1초까지만 기다려요` — `g.setLockBusy(true)`에서 틀린 비밀번호 한 번의 `used(…).lockWait ≤ 1000`이고(칸마다 기다리면 6000), `n === 1`, 하루 횟수 `'1'`.
   - `login: 기록에 비밀번호가 안 남아요` — `g.gs.console`을 모으는 가짜로 바꾸고 맞는·틀린 `login`과 `today`를 보낸 뒤, 모은 글에 `0123`·`9999`·`KEY`가 없어요.
 - [ ] **Step 2: 실패 확인** — `node --test --test-name-pattern='^login:' attendance/test/f9-inventory-door.test.js` → FAIL(`unknown_op`).
 - [ ] **Step 3: 구현** — `invOpLogin_`의 순서(약속 3-1의 6, 3-5):
@@ -359,6 +360,7 @@ git commit -m "feat(attendance): 재고 입구 alert(정해진 글·하루 상�
   - `admin: 네 기능을 합쳐 1시간 10번을 넘으면 1시간 막고 한 번 알려요` — `admin`과 `claim`을 섞어 11번 틀리는 동안 모두 `bad_admin_pin`. 12번째는 맞는 값이어도 `admin_locked`(`retry_after_s === 3600`)이고 `claim`도 `admin_locked`. `invTexts(g)` 가운데 `재고용 관리자 비밀번호를 1시간에 10번 넘게 틀려서 1시간 동안 막았어요 (코드: admin_locked)`가 정확히 1개. 1시간 뒤 맞는 값 → `ok:true`. 같은 `req`로 다시 보낸 틀림은 안 세요. 속성 `inv:d:2026-12-04:adm === '11'`.
   - `admin: admin_locked 알림은 하루 3번까지` — 같은 날 막힘을 네 번 만들어요(11번 틀림 → 1시간 뒤 다시 11번 틀림을 되풀이). `admin_locked` 글은 3개이고 네 번째 막힘은 알림 없이 `admin_locked`로 답해요. 다음 날 00:01 뒤의 막힘은 다시 알려요.
   - `admin: 출퇴근 관리자 화면은 안 잠기고 새 기기 알림도 안 가요` — 위처럼 막힌 뒤에도 `g.cache`에 `fail:`·`admdev:`로 시작하는 칸이 없고, 속성 `adminDevs`가 그대로이고, `adminToday(ADMIN)`이 열리고, 간 글에 `처음 보는 폰`·`사장님 화면 밖`이 없어요. 입구의 맞는 `admin` 뒤에도 같아요.
+  - `admin: 잠금이 바쁘면 한 요청은 1초까지만 기다려요` — `g.setLockBusy(true)`에서 첫 틀림과 11번째 틀림(막고 알려요) 모두 `used(…).lockWait ≤ 1000`이에요(칸마다 기다리면 6000·9000). 11번째 뒤 `inv:fa`는 막혔고 `admin_locked` 글은 1개예요.
   - `admin: 막혀도 다른 기능은 돼요` — `admin_locked` 동안 `hello`·`login`·`roster`가 `ok:true`.
   - `claim: 이 서버 번호를 지금 재고 서버로 적어요` — `world({claim:false})`에서 `post(g,'claim',{admin_pin:ADMIN})` → `claimed:true`, 속성 `inv:active === SERVER`, `inv:since`와 `inv:seen.at`이 지금, `inv:seen.epoch === EPOCH`. 같은 번호가 다시 해도 `claimed:true`이고 `inv:since`가 안 바뀌어요. 틀린 값은 `bad_admin_pin`이고 `inv:active`가 안 바뀌어요.
   - `not_active: 아무도 안 정했으면 알림 없이 거절하고 admin·claim은 돼요` — `world({claim:false})`: `hello`·`roster`·`login`·`today`·`alert` → `not_active`, `invTexts(g)` 0개. `admin`·`claim`은 맞는 값이면 `ok:true`.

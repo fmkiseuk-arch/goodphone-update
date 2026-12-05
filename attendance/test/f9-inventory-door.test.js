@@ -121,7 +121,7 @@ function postLen(g, op, extra, len) {
   assert.equal(text.length, len);
   return raw(g, text);
 }
-// → fn을 돌린 동안 늘어난 g.calls {book, propRead, propWrite, lock, drive, fetch, driveInLock, fetchInLock}
+// → fn을 돌린 동안 늘어난 g.calls {book, propRead, propWrite, lock, drive, fetch, driveInLock, fetchInLock, lockWait}
 function used(g, fn) {
   const before = { ...g.calls };
   fn();
@@ -184,7 +184,7 @@ test('봉투: 틀린 키는 시트를 안 읽어요', () => {
     codes.push(post(g, 'hello').code);
   });
   assert.deepEqual(codes, ['bad_key', 'bad_key', 'bad_key', 'bad_key']);
-  assert.deepEqual(u, { book: 0, propRead: 4, propWrite: 0, lock: 0, drive: 0, fetch: 0, driveInLock: 0, fetchInLock: 0 });
+  assert.deepEqual(u, { book: 0, propRead: 4, propWrite: 0, lock: 0, drive: 0, fetch: 0, driveInLock: 0, fetchInLock: 0, lockWait: 0 });
   assert.equal(g.cache.get('inv:bk'), '2026-12-04|4');
   assert.equal(g.cacheTtl.get('inv:bk'), 21600);
   g.props.set('invKey', KEY);
@@ -983,6 +983,16 @@ test('login: 잠금이 바쁠 때도 답하고 세요', () => {
   assert.equal(login(g, '김시험', '0123').ok, true);
 });
 
+// 서버는 사람이 기다리는 기능을 다시 보내기까지 8초 안에 끝내요(약속 3-1). 틀림 하나에 칸을 둘·셋 올리는데 칸마다 오래 기다리면 넘겨요
+test('login: 잠금이 바쁘면 한 요청은 1초까지만 기다려요', () => {
+  const g = world();
+  g.setLockBusy(true);
+  const w = used(g, () => assert.equal(login(g, '김시험', '9999').code, 'bad_pin')).lockWait;
+  assert.ok(w <= 1000, w + 'ms');
+  assert.equal(failOf(g, KIM_F).n, 1, '잠금 없이도 세요');
+  assert.equal(g.props.get(KIM_D), '1');
+});
+
 test('login: 기록에 비밀번호가 안 남아요', () => {
   const g = world();
   const lines = logs(g);
@@ -1256,6 +1266,22 @@ test('admin: admin_locked 알림은 하루 3번까지', () => {
   g.setNow(NEXT_DAY);
   lockAdmin(g);
   assert.equal(countOf(g, LOCKED_TEXT), 4, '다음 날 00:01 뒤의 막힘은 다시 알려요');
+});
+
+test('admin: 잠금이 바쁘면 한 요청은 1초까지만 기다려요', () => {
+  const g = world();
+  tgOn(g);
+  g.setLockBusy(true);
+  const waited = (fn) => used(g, fn).lockWait;
+  let w = waited(() => assert.equal(post(g, 'admin', { pin: '111111' }).code, 'bad_admin_pin'));
+  assert.ok(w <= 1000, '첫 틀림 ' + w + 'ms');
+  for (let i = 2; i <= 10; i++) assert.equal(adminTry(g, 'admin', '111111').code, 'bad_admin_pin', i + '번째');
+  w = waited(() => assert.equal(adminTry(g, 'admin', '111111').code, 'bad_admin_pin', '11번째'));
+  assert.ok(w <= 1000, '11번째 틀림(막고 알려요) ' + w + 'ms');
+  assert.deepEqual(failOf(g, ADM_F), { s: T0, n: 11, u: T0 + HOUR }, '잠금 없이도 막아요');
+  assert.equal(g.props.get(ADM_D), '11');
+  assert.equal(countOf(g, LOCKED_TEXT), 1);
+  assert.equal(adminTry(g, 'admin', ADMIN).code, 'admin_locked');
 });
 
 test('admin: 출퇴근 관리자 화면은 안 잠기고 새 기기 알림도 안 가요', () => {
