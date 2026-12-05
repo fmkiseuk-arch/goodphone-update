@@ -64,6 +64,16 @@ fn state_text(state: &str) -> &str {
     }
 }
 
+/// 막힌 번호의 안내 글: `창동 재고에 이미 있어요(12/4 입고)`.
+pub fn blocked_message(live: &LiveUnit) -> String {
+    format!(
+        "{} {}에 이미 있어요({} 입고)",
+        live.place_name,
+        state_text(&live.state),
+        md_of(&live.in_date)
+    )
+}
+
 /// 판정. `check_rules`가 거짓이면 번호 규칙은 건너뛰어요(서명이 맞는 영수증만, Task 14).
 pub fn judge(
     conn: &Connection,
@@ -104,12 +114,7 @@ pub fn judge(
         return Ok(judged(Verdict::New, None, None));
     }
     if let Some(live) = numbers::find_live(conn, &u.brand, &u.number)? {
-        let message = format!(
-            "{} {}에 이미 있어요({} 입고)",
-            live.place_name,
-            state_text(&live.state),
-            md_of(&live.in_date)
-        );
+        let message = blocked_message(&live);
         let other = match (live.model_id, &model) {
             (Some(have), Some(now)) => have != now.model_id,
             _ => false,
