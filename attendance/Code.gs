@@ -6617,17 +6617,20 @@ function backupPrune_(folder, id) {
  * INV_OPS_[op] = { fn, free(not_active를 안 봄), noEpoch(epoch이 없어도 됨), max(본문 글자 상한, 없으면 INV_.opMax) }
  */
 
-// 속성: invKey(공유 키) · inv:active(지금 재고 서버 번호) · inv:seen(JSON {at, epoch}: 지금 재고 서버의 마지막 hello) · inv:url(서버 공개 주소)
-//   · inv:f:<세대 값>(JSON {s, n, u}: 이름마다의 틀림 창) · inv:d:<날짜>:pin:<이름>(그날 틀린 횟수. inv:d:로 시작하는 칸은 하루 횟수예요)
+// 속성: invKey(공유 키) · inv:active(지금 재고 서버 번호) · inv:since(그 번호로 바뀐 때, ms) · inv:seen(JSON {at, epoch}: 지금 재고 서버의 마지막 hello)
+//   · inv:url(서버 공개 주소) · inv:f:<세대 값>(JSON {s, n, u}: 이름마다의 틀림 창) · inv:fa(같은 모양: 관리자 틀림 창, 관리자 비밀번호를 보는 네 기능을 합쳐요)
+//   · inv:d:<날짜>:pin:<이름>·inv:d:<날짜>:adm(그날 틀린 횟수. inv:d:로 시작하는 칸은 하루 횟수예요)
+//   · inv:w(감시 상태) · inv:st(감시가 보는 서버 상태 값). 다른 서버 번호가 claim하면 이 둘은 옛 PC의 값이라 지워요
 // 캐시: inv:r:<req>(같은 요청 표시, 10분) · inv:bk(틀린 키 '날짜|횟수', 6시간)
 // max: 가장 큰 본문(backup_part 조각 4MB의 base64 5,592,408글자 + 64KB), opMax: 기능마다의 기본 상한
 // names: today가 한 번에 묻는 이름 수 상한 · atPast·atAhead: today의 at이 될 수 있는 범위(지금 − 16일 ~ 지금 + 5분)
-// failMs: 틀림 창과 막힘의 길이(1시간) · nameFails: 한 창에서 이름마다 받는 틀림 수(넘는 그 틀림에서 막아요) · nameMax: login 이름 글자 상한(빈칸을 뺀 것)
+// failMs: 틀림 창과 막힘의 길이(1시간) · nameFails·adminFails: 한 창에서 이름마다·관리자가 받는 틀림 수(넘는 그 틀림에서 막아요)
+// nameMax: login 이름 글자 상한(빈칸을 뺀 것)
 var INV_ = {
-  key: 'invKey', genKey: 'invGenKey', active: 'inv:active', seen: 'inv:seen', url: 'inv:url', mark: 'inv:r:', badKey: 'inv:bk',
-  fail: 'inv:f:', daily: 'inv:d:',
+  key: 'invKey', genKey: 'invGenKey', active: 'inv:active', since: 'inv:since', seen: 'inv:seen', url: 'inv:url', mark: 'inv:r:', badKey: 'inv:bk',
+  fail: 'inv:f:', adminFail: 'inv:fa', daily: 'inv:d:', watch: 'inv:w', status: 'inv:st',
   max: 5657944, opMax: 65536, urlMax: 200, seenMs: 300000, markSec: 600, badKeySec: 21600,
-  names: 50, atPast: 16 * 86400000, atAhead: 300000, failMs: 3600000, nameFails: 30, nameMax: 60,
+  names: 50, atPast: 16 * 86400000, atAhead: 300000, failMs: 3600000, nameFails: 30, adminFails: 10, nameMax: 60,
 };
 // 실패 코드마다 서버가 그대로 띄울 수 있는 한 줄(약속 1-11)
 var INV_MSG_ = {
@@ -6669,6 +6672,8 @@ var INV_OPS_ = {
   today: { fn: invOpToday_ },
   login: { fn: invOpLogin_ },
   alert: { fn: invOpAlert_ },
+  admin: { fn: invOpAdmin_, free: true, noEpoch: true },
+  claim: { fn: invOpClaim_, free: true, noEpoch: true },
 };
 
 /** 봉투를 차례로 보고 기능을 불러요 → 답 객체(now 없이). 실패는 invErr_로 던져요. */
@@ -6699,10 +6704,23 @@ function invDoor_(e) {
   var op = INV_OPS_[b.op];
   // ⑤ 기능마다의 본문 상한과 epoch
   if (body.length > (op.max || INV_.opMax) || (ep === null && !op.noEpoch)) throw invErr_('bad_request');
-  // ⑥ 지금 재고 서버인지(아직 아무도 안 정했으면 어느 번호도 아니에요)
-  if (!op.free && b.server !== all[INV_.active]) throw invErr_('not_active');
-  // ⑦ 같은 req가 남긴 표시를 읽고 기능을 불러요. 잡지 못한 오류에는 기능 이름을 붙여서 doPost가 기록에 남겨요
   var c = { op: b.op, req: b.req, server: b.server, epoch: ep, b: b, now: now, day: day, all: all, sp: sp, seen: null, trashed: 0 };
+  // ⑥ 지금 재고 서버인지(아직 아무도 안 정했으면 어느 번호도 아니고 알리지도 않아요). 정한 서버가 있으면 사장님께 알려요(하루 2번, 같은 req는 한 번)
+  if (!op.free && b.server !== all[INV_.active]) {
+    if (all[INV_.active]) {
+      c.seen = CacheService.getScriptCache().get(INV_.mark + c.req);
+      if (!c.seen) {
+        try {
+          invTell_(c, 'not_active', {}, {});
+        } catch (err) {
+          // 알림이 안 돼도 답은 not_active예요(서버가 '재고 서버 아님'으로 멈춰야 해요)
+        }
+        invMark_(c, '1');
+      }
+    }
+    throw invErr_('not_active');
+  }
+  // ⑦ 같은 req가 남긴 표시를 읽고 기능을 불러요. 잡지 못한 오류에는 기능 이름을 붙여서 doPost가 기록에 남겨요
   try {
     c.seen = CacheService.getScriptCache().get(INV_.mark + c.req);
     var out = op.fn(c) || {}, res = { ok: true };
@@ -7034,6 +7052,52 @@ function invOpAlert_(c) {
   var sent = invTell_(c, code, vars, code === 'login_fail_name' ? { capName: vars.name } : {});
   invMark_(c, sent ? 's1' : 's0');
   return { sent: sent };
+}
+
+/**
+ * 관리자 비밀번호 확인(admin·claim·backup_list·backup_get이 같이 써요). 맞으면 그냥 돌아오고, 아니면 invErr_를 던져요.
+ * 순서: admin_locked(막힌 동안은 비밀번호를 안 봐요) → bad_request(글이 아니거나 앞뒤 빈칸을 빼면 빔) → bad_admin_pin → weak_admin_pin.
+ * 틀림은 네 기능을 합쳐 1시간 창으로 세고 11번째 틀림에서 1시간 막으며, 막을 때 한 번 알려요. 그날 횟수도 더하고, 같은 req는 다시 안 세요.
+ * 출퇴근 관리자 화면의 auth_·adminAuth_·guardAll_·adminDevNew_와 그 캐시 칸은 쓰지 않아요(재고에서 틀려도 사장님 화면이 안 잠기고 새 기기 알림도 안 가요).
+ */
+function invAdmin_(c, pin) {
+  var wait = invRetry_(invFail_(c.all[INV_.adminFail], c.now), c.now);
+  if (wait > 0) throw invErr_('admin_locked', { retry_after_s: wait });
+  if (typeof pin !== 'string' || !pin.trim()) throw invErr_('bad_request');
+  var adminPin = settings_().adminPin;
+  if (!invSame_(pin.trim(), adminPin)) {
+    if (!c.seen) {
+      var hit = invFailHit_(c, INV_.adminFail, INV_.adminFails);
+      invBump_(c, INV_.daily + c.day + ':adm', 1);
+      invMark_(c, '1');
+      if (hit.locked) invTell_(c, 'admin_locked', {}, {});
+    }
+    throw invErr_('bad_admin_pin');
+  }
+  if (weakAdminPin_(adminPin)) throw invErr_('weak_admin_pin');
+}
+
+/** admin: 관리자 비밀번호만 확인해요(PC 화면의 관리자 로그인). 새 브라우저 알림은 서버가 alert로 보내요. */
+function invOpAdmin_(c) {
+  invAdmin_(c, c.b.pin);
+  return {};
+}
+
+/**
+ * claim: 관리자 비밀번호를 확인하고 이 서버 번호를 지금 재고 서버로 적어요(설치·다른 PC에서 되살리기·PC 옮기기). 같은 번호가 다시 하면 아무것도 안 써요.
+ * 번호가 바뀌면 바뀐 때와 다녀간 때·판 번호(epoch이 없으면 null)를 새로 적고, 옛 PC의 감시 상태와 상태 값을 지워요.
+ * inv:active는 맨 끝에 써요(중간에 멈춰도 다시 claim하면 처음부터 다시 써요).
+ */
+function invOpClaim_(c) {
+  invAdmin_(c, c.b.admin_pin);
+  if (c.all[INV_.active] !== c.server) {
+    c.sp.setProperty(INV_.since, String(c.now));
+    c.sp.setProperty(INV_.seen, JSON.stringify({ at: c.now, epoch: c.epoch }));
+    c.sp.deleteProperty(INV_.watch);
+    c.sp.deleteProperty(INV_.status);
+    c.sp.setProperty(INV_.active, c.server);
+  }
+  return { claimed: true };
 }
 
 

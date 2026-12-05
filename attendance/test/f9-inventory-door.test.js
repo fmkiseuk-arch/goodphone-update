@@ -1170,6 +1170,212 @@ test('alert: 텔레그램이 안 되면 sent:false이고 상한을 안 써요', 
   assert.equal(post(g, 'alert', { code: 'disk_low', n: 9 }).sent, true);
 });
 
+/* ───── admin·claim·not_active: 관리자 확인과 지금 재고 서버 ───── */
+
+// 관리자 틀림 창 칸(admin·claim·backup_list·backup_get을 합쳐요)과 2026-12-04에 틀린 횟수 칸
+const ADM_F = 'inv:fa';
+const ADM_D = 'inv:d:2026-12-04:adm';
+// 입구가 스스로 보내는 두 알림의 본문 줄(약속 1-12의 글 그대로)
+const LOCKED_TEXT = '재고용 관리자 비밀번호를 1시간에 10번 넘게 틀려서 1시간 동안 막았어요 (코드: admin_locked)';
+const OTHER_TEXT = '재고 서버가 아닌 PC가 연결하고 있어요. 새 PC를 설치하는 중이 아니면 확인해 주세요 (코드: not_active)';
+const NOT = { ok: false, code: 'not_active', msg: '이 PC는 지금 재고 서버가 아니에요.', now: T0 };
+// 관리자 비밀번호를 보내요 → 답 객체(admin은 pin 칸, claim은 admin_pin 칸)
+const adminTry = (g, op, pin, over) => post(g, op, op === 'claim' ? { admin_pin: pin } : { pin }, over);
+// 입구 알림 가운데 본문이 text와 같은 것의 수
+const countOf = (g, text) => invTexts(g).filter((t) => t === text).length;
+// admin·claim을 섞어 11번 틀려서(모두 bad_admin_pin) 관리자 확인을 막아요. 12번째는 맞는 값이어도 admin_locked
+const lockAdmin = (g) => {
+  for (let i = 1; i <= 11; i++) assert.equal(adminTry(g, i % 2 ? 'admin' : 'claim', '111111').code, 'bad_admin_pin', i + '번째');
+  assert.equal(adminTry(g, 'admin', ADMIN).code, 'admin_locked', '12번째');
+};
+
+test('admin: 맞으면 ok, 틀리면 bad_admin_pin, 빈 값은 bad_request', () => {
+  const g = world();
+  const BAD = { ok: false, code: 'bad_request', msg: '요청 모양이 틀려요.', now: T0 };
+  for (const extra of [{ pin: '' }, { pin: '   ' }, { pin: 582941 }, {}, { admin_pin: ADMIN }]) {
+    assert.deepEqual(post(g, 'admin', extra), BAD, JSON.stringify(extra));
+  }
+  assert.deepEqual([...g.props.keys()].filter((k) => k === ADM_F || k.startsWith('inv:d:')), [], 'bad_request는 안 세요');
+  assert.deepEqual(post(g, 'admin', { pin: ADMIN }), { ok: true, now: T0 });
+  assert.deepEqual(post(g, 'admin', { pin: '111111' }), { ok: false, code: 'bad_admin_pin', msg: '관리자 비밀번호가 틀렸어요.', now: T0 });
+  assert.deepEqual(failOf(g, ADM_F), { s: T0, n: 1, u: 0 });
+  assert.equal(g.props.get(ADM_D), '1');
+  assert.equal(post(g, 'admin', { pin: ' ' + ADMIN + ' ' }).ok, true, '앞뒤 빈칸을 빼고 견줘요');
+  for (const over of [{ epoch: undefined }, { epoch: null }]) {
+    assert.deepEqual(post(g, 'admin', { pin: ADMIN }, over), { ok: true, now: T0 }, 'epoch 없이도 ' + JSON.stringify(over));
+  }
+});
+
+test('admin: 맞지만 쉬운 비밀번호는 weak_admin_pin(안 세요)', () => {
+  const g = world();
+  const WEAK = { ok: false, code: 'weak_admin_pin', msg: '관리자 비밀번호가 너무 쉬워요. 출퇴근 [설정]의 관리자PIN을 6자리 이상으로 바꿔 주세요.', now: T0 };
+  for (const weak of ['0000', '123456', '777777']) {
+    g.gs.setSetting_('관리자PIN', weak);
+    assert.deepEqual(adminTry(g, 'admin', weak), WEAK, weak);
+    assert.deepEqual(adminTry(g, 'claim', weak, { server: OTHER }), WEAK, weak + ' claim');
+    assert.equal(g.props.get('inv:active'), SERVER, '쉬운 비밀번호로는 재고 서버를 못 바꿔요');
+  }
+  assert.equal(g.props.has(ADM_F), false, '틀림으로 안 세요');
+  assert.equal(adminTry(g, 'admin', '111111').code, 'bad_admin_pin', '쉬운 비밀번호여도 틀린 값은 bad_admin_pin');
+  assert.equal(failOf(g, ADM_F).n, 1);
+});
+
+test('admin: 네 기능을 합쳐 1시간 10번을 넘으면 1시간 막고 한 번 알려요', () => {
+  const g = world();
+  tgOn(g);
+  const req = crypto.randomUUID();
+  for (let i = 1; i <= 10; i++) assert.equal(adminTry(g, i % 2 ? 'admin' : 'claim', '111111', i === 10 ? { req } : {}).code, 'bad_admin_pin', i + '번째');
+  // 같은 req로 다시 보낸 틀림은 안 세요(10번째를 두 번 더 보내도 막히지 않아요)
+  for (let k = 0; k < 2; k++) assert.equal(adminTry(g, 'claim', '111111', { req }).code, 'bad_admin_pin', '같은 req');
+  assert.deepEqual(failOf(g, ADM_F), { s: T0, n: 10, u: 0 });
+  assert.equal(adminTry(g, 'admin', '111111').code, 'bad_admin_pin', '11번째 틀림의 답까지는 bad_admin_pin');
+  assert.deepEqual(failOf(g, ADM_F), { s: T0, n: 11, u: T0 + HOUR }, '11번째 틀림에서 막힌 끝을 적어요');
+  const LOCKED = { ok: false, code: 'admin_locked', msg: '관리자 비밀번호를 여러 번 틀려서 1시간 동안 막혔어요.', retry_after_s: 3600, now: T0 };
+  assert.deepEqual(adminTry(g, 'admin', ADMIN), LOCKED, '12번째는 맞는 값이어도');
+  assert.deepEqual(adminTry(g, 'claim', ADMIN), LOCKED, 'claim도');
+  assert.deepEqual(post(g, 'claim', {}), LOCKED, '막힌 동안은 비밀번호 칸도 안 봐요');
+  assert.equal(adminTry(g, 'admin', '111111').code, 'admin_locked');
+  assert.equal(countOf(g, LOCKED_TEXT), 1);
+  assert.equal(invTexts(g).length, 1);
+  assert.equal(g.props.get(ADM_D), '11');
+  assert.deepEqual(failOf(g, ADM_F), { s: T0, n: 11, u: T0 + HOUR }, '막힌 동안 보낸 요청은 안 세요');
+  g.setNow(T0 + HOUR);
+  assert.deepEqual(adminTry(g, 'admin', ADMIN), { ok: true, now: T0 + HOUR }, '1시간 뒤');
+});
+
+test('admin: admin_locked 알림은 하루 3번까지', () => {
+  const g = world();
+  tgOn(g);
+  const counts = [];
+  for (let k = 0; k < 4; k++) {
+    g.setNow(T0 + k * HOUR); // 14시·15시·16시·17시(같은 날): 앞의 막힘이 끝난 때
+    lockAdmin(g);
+    counts.push(countOf(g, LOCKED_TEXT));
+  }
+  assert.deepEqual(counts, [1, 2, 3, 3], '네 번째 막힘은 알림 없이 admin_locked');
+  g.setNow(NEXT_DAY);
+  lockAdmin(g);
+  assert.equal(countOf(g, LOCKED_TEXT), 4, '다음 날 00:01 뒤의 막힘은 다시 알려요');
+});
+
+test('admin: 출퇴근 관리자 화면은 안 잠기고 새 기기 알림도 안 가요', () => {
+  const DEV = 'a1b2c3d4e5f60718';
+  // 사장님 폰을 한 번 본 뒤예요(이때 폰 번호 없이 출퇴근 관리자 확인을 부르면 '사장님 화면 밖' 알림이 가요)
+  const fresh = () => { const g = world(); tgOn(g); g.props.set('adminDevs', DEV); return g; };
+  const untouched = (g, why) => {
+    assert.deepEqual([...g.cache.keys()].filter((k) => k.startsWith('fail:') || k.startsWith('admdev:')), [], why);
+    assert.equal(g.props.get('adminDevs'), DEV, why);
+    for (const t of tgTexts(g)) assert.equal(t.includes('처음 보는 폰') || t.includes('사장님 화면 밖'), false, why + ': ' + t);
+    // 출퇴근 관리자 화면이 열려요(이 확인은 그 자체로 '사장님 화면 밖' 알림을 보내서 맨 끝에 해요)
+    assert.equal(g.gs.adminToday(ADMIN).role, 'admin', why);
+  };
+  const g = fresh();
+  lockAdmin(g);
+  untouched(g, '막힌 뒤');
+  const h = fresh();
+  assert.equal(adminTry(h, 'admin', ADMIN).ok, true);
+  assert.equal(adminTry(h, 'claim', ADMIN).claimed, true);
+  untouched(h, '맞는 admin·claim 뒤');
+});
+
+test('admin: 막혀도 다른 기능은 돼요', () => {
+  const g = world();
+  lockAdmin(g);
+  assert.equal(post(g, 'hello').ok, true);
+  assert.equal(login(g, '김시험', '0123').ok, true);
+  assert.equal(post(g, 'roster').ok, true);
+});
+
+test('claim: 이 서버 번호를 지금 재고 서버로 적어요', () => {
+  const g = world({ claim: false });
+  assert.equal(adminTry(g, 'claim', '111111').code, 'bad_admin_pin');
+  assert.equal(g.props.has('inv:active'), false, '틀린 값이면 안 바뀌어요');
+  assert.equal(post(g, 'claim', { pin: ADMIN }).code, 'bad_request', 'claim의 비밀번호 칸은 admin_pin');
+  assert.deepEqual(adminTry(g, 'claim', ADMIN), { ok: true, claimed: true, now: T0 });
+  assert.equal(g.props.get('inv:active'), SERVER);
+  assert.equal(g.props.get('inv:since'), String(T0));
+  assert.deepEqual(JSON.parse(g.props.get('inv:seen')), { at: T0, epoch: EPOCH });
+  // 같은 번호가 다시 해도 돼요(아무것도 다시 쓰지 않아요)
+  g.setNow(T0 + 60000);
+  let r;
+  assert.equal(used(g, () => { r = adminTry(g, 'claim', ADMIN); }).propWrite, 0);
+  assert.deepEqual(r, { ok: true, claimed: true, now: T0 + 60000 });
+  assert.equal(g.props.get('inv:since'), String(T0));
+  assert.deepEqual(JSON.parse(g.props.get('inv:seen')), { at: T0, epoch: EPOCH });
+  assert.equal(adminTry(g, 'claim', '111111', { server: OTHER }).code, 'bad_admin_pin');
+  assert.equal(g.props.get('inv:active'), SERVER, '다른 번호도 틀린 값이면 안 바뀌어요');
+  // epoch 없이도 돼요(DB가 생기기 전의 새 PC). 판 번호는 null로 적어요
+  const h = world({ claim: false });
+  assert.equal(adminTry(h, 'claim', ADMIN, { epoch: undefined }).claimed, true);
+  assert.deepEqual(JSON.parse(h.props.get('inv:seen')), { at: T0, epoch: null });
+});
+
+test('not_active: 아무도 안 정했으면 알림 없이 거절하고 admin·claim은 돼요', () => {
+  const g = world({ claim: false });
+  tgOn(g);
+  assert.deepEqual(post(g, 'hello'), NOT, 'hello');
+  assert.deepEqual(post(g, 'roster'), NOT, 'roster');
+  assert.deepEqual(login(g, '김시험', '0123'), NOT, 'login');
+  assert.deepEqual(post(g, 'today', { names: ['김시험'] }), NOT, 'today');
+  assert.deepEqual(post(g, 'alert', { code: 'disk_low', n: 9 }), NOT, 'alert');
+  assert.equal(invTexts(g).length, 0);
+  assert.deepEqual(adminTry(g, 'admin', ADMIN), { ok: true, now: T0 });
+  assert.deepEqual(adminTry(g, 'claim', ADMIN), { ok: true, claimed: true, now: T0 });
+});
+
+test('not_active: 다른 서버 번호는 hello까지 거절하고 다녀간 때를 안 바꿔요, 알림은 하루 2번', () => {
+  const g = world();
+  tgOn(g);
+  // 한 시간 전의 다른 판 번호: 받아 준 hello라면 바로 고쳐 적었을 값이에요
+  const seen = JSON.stringify({ at: T0 - HOUR, epoch: EPOCH2 });
+  g.props.set('inv:seen', seen);
+  const other = (over) => post(g, 'hello', {}, { server: OTHER, ...over });
+  const req = crypto.randomUUID();
+  assert.deepEqual(other({ req }), NOT);
+  assert.equal(countOf(g, OTHER_TEXT), 1);
+  for (let k = 0; k < 2; k++) assert.deepEqual(other({ req }), NOT, '같은 req');
+  assert.equal(countOf(g, OTHER_TEXT), 1, '같은 req로 다시 보내면 안 세요');
+  assert.deepEqual(other(), NOT);
+  assert.deepEqual(other(), NOT);
+  assert.equal(countOf(g, OTHER_TEXT), 2, '하루 2번까지');
+  assert.equal(invTexts(g).length, 2);
+  assert.equal(g.props.get('inv:seen'), seen);
+  assert.deepEqual(adminTry(g, 'admin', ADMIN, { server: OTHER }), { ok: true, now: T0 });
+});
+
+test('not_active: 알림이 오류를 내도 답은 not_active이고 기록을 안 남겨요', () => {
+  const g = world();
+  const lines = logs(g);
+  g.gs.invTell_ = () => { throw new Error('boom'); }; // 알림 쪽(설정 읽기·속성)이 오류를 낸 때
+  assert.deepEqual(post(g, 'hello', {}, { server: OTHER }), NOT);
+  assert.deepEqual(lines, []);
+});
+
+test('not_active: 같은 서버 번호면 판 번호가 바뀌어도 받아요', () => {
+  const g = world();
+  tgOn(g);
+  assert.equal(post(g, 'hello').ok, true); // 적어 둔 판 번호는 EPOCH
+  assert.equal(post(g, 'roster', {}, { epoch: EPOCH2 }).ok, true);
+  assert.equal(post(g, 'hello', {}, { epoch: EPOCH2 }).ok, true);
+  assert.equal(invTexts(g).length, 0);
+});
+
+test('claim: 다른 PC가 정하면 예전 서버가 not_active가 돼요', () => {
+  const g = world();
+  assert.equal(post(g, 'hello').ok, true);
+  g.props.set('inv:w', JSON.stringify({ down: true, down_at: T0, probe_at: T0, tun_at: 0 }));
+  g.props.set('inv:st', JSON.stringify({ at: T0, sac: 'on', clock: 0, free: 5000 }));
+  g.setNow(T0 + 60000);
+  assert.deepEqual(adminTry(g, 'claim', ADMIN, { server: OTHER, epoch: EPOCH2 }), { ok: true, claimed: true, now: T0 + 60000 });
+  assert.equal(g.props.get('inv:active'), OTHER);
+  assert.equal(g.props.get('inv:since'), String(T0 + 60000));
+  assert.deepEqual(JSON.parse(g.props.get('inv:seen')), { at: T0 + 60000, epoch: EPOCH2 }, 'OTHER가 보낸 판 번호');
+  assert.equal(g.props.has('inv:w'), false);
+  assert.equal(g.props.has('inv:st'), false, '새 PC가 옛 PC의 상태 값으로 알림을 받지 않게');
+  assert.equal(post(g, 'hello').code, 'not_active', '예전 서버');
+  assert.equal(post(g, 'hello', {}, { server: OTHER, epoch: EPOCH2 }).ok, true, '새 서버');
+});
+
 /* ───── 표면: 웹 화면에서 부를 수 있는 함수와 ES5 ───── */
 
 // 이 계획 전에 Code.gs에 있던 '_'로 안 끝나는 함수(109개)
