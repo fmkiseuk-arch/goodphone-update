@@ -45,3 +45,7 @@ lto = true
 codegen-units = 1
 strip = true
 panic = "unwind"
+
+[[example]]
+name = "testkit_server"
+required-features = ["testkit"]
