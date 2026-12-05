@@ -657,6 +657,35 @@
    이렇게 하면 **주소가 그대로 유지돼요.** "새 배포"를 누르면 주소가 바뀌니 조심하세요.
    - **3번을 빼먹으면** 사장님 화면 맨 위에 "시트에 붙여넣은 코드가 바뀌었는데 웹 앱은 아직 예전 버전이에요" 빨간 띠가 떠요(2번 setup을 한 뒤부터, `dist/Code.gs` 한 파일로 넣었을 때). 3번을 하고 새로고침하면 사라져요.
 
+## 재고 서버 연결 (재고 서버를 쓸 때만)
+
+재고 서버(가게 PC)를 쓰기 시작할 때, 그리고 코드를 새로 올릴 때 이 순서대로 해요.
+
+1. Apps Script의 코드를 새 [`dist/Code.gs`](dist/Code.gs)로 통째로 바꿔 붙여넣고 저장해요.
+2. `setup`을 ▶ 실행해요. **권한 창이 뜨면 허용**해요. 재고 백업을 사장님 드라이브에 두고, 오래된 백업을 지우는 데 써요. 예전에 드라이브 권한을 이미 허용했으면 안 뜰 수 있어요.
+3. **배포 → 배포 관리 → 연필(수정) → 버전: 새 버전 → 배포**를 눌러요. "새 배포"를 누르면 주소가 바뀌어서 직원 화면도 재고 서버 연결도 다시 해야 해요.
+4. 사장님 화면 [설정] → '재고 서버 연결' → **[키 만들기]**를 눌러요. 나온 한 줄을 복사해서 재고 서버 설치 화면에 붙여넣어요. 이 한 줄은 비밀번호예요. 단톡방에 올리지 마세요.
+5. **[확인]**을 눌러요. 일곱 줄이 모두 ✓면 끝이에요.
+
+**이렇게 나오면**
+
+| 보이는 글 | 할 일 |
+|---|---|
+| 웹 앱이 아직 예전 버전이에요 | 3번을 다시 해요 |
+| 드라이브 권한이 없어요 | 2번을 다시 해요 |
+| 휴지통으로 보냈어요 | 백업은 되지만 드라이브 공간을 더 써요. 그 화면을 개발자에게 보내요 |
+| 같은 이름의 폴더가 사장님 것이 아니에요 | 드라이브에서 남이 공유한 [재고 백업] 폴더의 이름을 바꿔요 |
+| 남은 공간이 1GB 아래예요 | 드라이브를 비워요 |
+| 재고 서버 설치 화면의 '연결 키가 달라요' | 한 줄을 다시 복사해요. 새 키를 만들었으면 새 한 줄이에요 |
+
+**재고 서버를 설치한 뒤에 한 번 볼 것** (가짜 구글로는 확인하지 못한 것들이에요)
+- 설치 화면의 연결 확인이 되는지 봐요.
+- 첫 전체 백업 뒤 드라이브 [재고 백업]에 `db-…` 폴더와 `manifest.json`이 생겼는지 봐요.
+- 서버 PC를 30분 넘게 꺼 두면 텔레그램에 `pc_down` 알림이 오는지 봐요.
+- 다시 켜면 `pc_back` 알림이 오는지 봐요.
+- 설치 화면 ⑤의 '밖에서 열어 보기'가 되는지 봐요. 안 되면 Cloudflare가 구글의 접속을 막는 것일 수 있어요.
+- 한 달 뒤 31일 지난 `db-…` 폴더가 없어졌는지 봐요.
+
 ## 문제 해결
 
 - **"자동 실행이 ○○:○○ 뒤로 멈췄어요" 빨간 띠**: 10분 자동 실행(미출근 알림, 밤 마감 정리, 휴무표 챙기기)이 30분 넘게 안 돌았어요(아침 8시~밤 11시 30분에만 봐요). 시트 메뉴 **출퇴근 → setup 실행**을 누르면 다시 켜져요. "자동 실행이 꺼져 있어요"도 setup이면 돼요. 그래도 계속 뜨면 구글의 하루 자동 실행 시간(무료 계정 하루 약 90분)을 다 쓴 것일 수 있어요(다음 날 풀려요). setup 직후 30분은 안 띄워요.
@@ -750,3 +779,52 @@ node attendance/test/ui-check.js /tmp/shots  # 진짜 브라우저(아이폰 크
 원본(`Code.gs`, `Index.html`, `Admin.html`)을 고쳤으면 `node attendance/build.js`로 `dist/Code.gs`를 다시 만들어요. 테스트가 `dist/Code.gs`가 최신인지 확인해요.
 `build.js`는 세 파일 내용으로 8자리 코드 버전을 만들어 `dist/Code.gs`의 `CODE_VER`에 넣어요(원본 `Code.gs`는 `dev`). setup과 10분 자동 실행이 이 번호를 스크립트 속성 `health:ver`에 적고, 웹 앱은 자기 번호가 예전 번호면 "예전 버전" 띠를 띄워요. 자동 실행 시각은 `health:beat`, setup 한 때는 `health:setupAt`, 텔레그램 실패는 `health:tg`에 있어요.
 `test` 폴더는 Apps Script에 복사하지 않아도 돼요.
+
+## 개발자용: 재고 서버 입구(doPost)
+
+재고 서버(가게 PC)만 부르는 입구예요. 웹 앱 `doPost`가 JSON 봉투(`key`, `op`, `req`, `server`, `epoch`)를 받아 키와 지금 재고 서버 번호를 확인한 뒤 기능(`hello`, 틀린 비밀번호 세기, 알림, 백업, 상태, 업데이트 등)을 불러요. 답은 늘 JSON이고 `now`(ms)가 들어 있어요. 직원·사장님 화면의 `doGet`·로그인과는 따로 세요. 약속은 `docs/superpowers/specs/2026-12-04-inventory-stage1-contracts.md` 3장이에요.
+
+**코드 자리**: `Code.gs`의 `doPost`(`doGet` 바로 아래)와 구역 `재고 서버 입구 (doPost)`(`backupPrune_` 뒤). 감시는 `checkMissing`의 `finally`에서 불러요.
+
+**스크립트 속성**
+
+| 속성 | 값 |
+|---|---|
+| `invKey` | 공유 키, base64url 43자 |
+| `invGenKey` | 세대 값 키, 32바이트의 base64 |
+| `inv:active` · `inv:since` | 지금 재고 서버의 서버 번호 · 그 번호로 바뀐 때(ms) |
+| `inv:seen` | JSON `{at, epoch}`: 지금 재고 서버의 마지막 `hello` |
+| `inv:url` | 서버 공개 주소 |
+| `inv:f:<gen>` · `inv:fa` | JSON `{s, n, u}`: 틀림 창의 시작·횟수·막힌 끝(ms). 이름마다 · 관리자 |
+| `inv:d:<날짜>:pin:<이름>` · `:adm` · `:key` | 그날 틀린 횟수(의심기록 하루 한 줄용) |
+| `inv:d:<날짜>:a:<code>[:<이름>]` | 그날 보낸 알림 수 |
+| `inv:d:<날짜>:bytes` | 그날 받은 백업 바이트 |
+| `inv:full` · `inv:st` | 마지막으로 다 모인 전체 백업의 때 · JSON `{at, sac, clock, free}`(감시가 보는 상태 값) |
+| `inv:w` | JSON `{down, down_at, probe_at, tun_at}`: 감시 상태 |
+| `inv:dir:backup` · `inv:dir:update` | 드라이브 폴더 번호 |
+
+**캐시**: `inv:r:<req>`(같은 요청 표시, 600초) · `inv:bk`(틀린 키 `<날짜>|<횟수>`, 21600초).
+
+**드라이브 폴더**(사장님 소유만): `재고 백업`(그 안에 백업마다 폴더 `db-…`·`delta-…`, 폴더 `사진` 안에 `photos-…`, 파일 `상태.json`) · `재고 서버 업데이트`(`goodphone-server-<판>.exe.gz`·`.json`).
+
+**지킬 것**
+- ES5만 써요. 입구 도우미 함수 이름은 `_`로 끝나요(`doPost`, `adminInvKey`, `adminInvTest`만 예외예요).
+- 요청 본문·키·비밀번호·토큰은 `console`에도 시험 출력에도 남기지 않아요.
+- 입구 요청은 시트에 쓰지 않아요(`invWatch_`가 다음 날 적는 의심기록 하루 한 줄만 예외예요).
+- 스크립트 잠금은 세 곳뿐이에요: `invBump_`의 `tryLock(3000)`, `invGenKey_`의 `tryLock(10000)`, `adminInvKey`의 `waitLock(30000)`. 시트·드라이브·`UrlFetchApp`·`notify_`를 부르는 동안에는 잡지 않아요.
+- 요청에서 온 이름으로 객체를 찾을 때는 `Object.prototype.hasOwnProperty.call`로 봐요.
+- `auth_`·`guard_` 계열을 부르지 않고, `fail:`·`admdev:` 캐시 칸을 건드리지 않아요.
+
+**드라이브의 한계**: 바이트 파일은 고칠 수 없어서 지우고 새로 만들어요. 아주 지우기는 Drive API `DELETE`와 `ScriptApp.getOAuthToken()`으로 하고, 안 되면 휴지통으로 보내요.
+
+**가짜 구글(`test/gas-mock.js`)에 더한 것**: `g.calls`, `g.lockHeld`, `g.onLock`, `g.cacheTtl`, `g.setNow`, 드라이브의 `owner`·`ownerFail`·`meFail`·`apiDelete`·`apiCalls`·`quotaFail`·`used`·`limit`·`blobReads`, `g.web`, `g.serviceUrl`.
+
+**명령**
+
+```bash
+node attendance/build.js                                   # dist/Code.gs 만들기
+node --test attendance/test/f9-inventory-door.test.js      # 입구 시험 전부
+node --test --test-name-pattern='^login:' attendance/test/f9-inventory-door.test.js   # 한 묶음만
+```
+
+`build.js`는 `dist/Code.gs`가 950,000바이트를 넘으면 파일을 쓰기 전에 멈춰요.
