@@ -588,6 +588,222 @@ test('roster: epoch이 없으면 bad_request', () => {
   assert.equal(post(g, 'roster', {}, { epoch: null }).code, 'bad_request');
 });
 
+/* ───── today ───── */
+
+// today를 보내요 → 답의 people(ok가 아니면 그 자리에서 실패)
+const askToday = (g, names, extra = {}) => {
+  const r = post(g, 'today', { names, ...extra });
+  assert.equal(r.ok, true, JSON.stringify(r));
+  return r.people;
+};
+// 찾지 못한 사람의 줄(dup: 재직 중 같은 이름이 둘)
+const notFound = (name, dup = false) => ({
+  name, found: false, dup, gen: null, home_store: null, test: false, working: false, work_store: null, guess: false, work_date: null,
+});
+const DAY = 86400000;
+
+test('today: 출근을 찍었으면 근무 중이고 퇴근을 찍어도 그날은 근무 중', () => {
+  const g = world();
+  logRow(g, '2026-12-04', '김시험', '09:58', '', '가게둘', '가게하나');
+  logRow(g, '2026-12-04', '이시험', '12:00', '19:00', '가게하나', '가게둘');
+  const [kim, park, lee, tester] = askToday(g, ['김시험', '박시험', '이시험', '테스트']);
+  assert.deepEqual(kim, {
+    name: '김시험', found: true, dup: false, gen: genOf('김시험', '0123', '2020-01-01'), home_store: '가게하나', test: false,
+    working: true, work_store: '가게둘', guess: false, work_date: '2026-12-04',
+  });
+  assert.equal(kim.gen, person(roster(g), '김시험').gen, 'gen은 roster와 같아요');
+  assert.deepEqual(lee, {
+    name: '이시험', found: true, dup: false, gen: genOf('이시험', '', '2020-01-01'), home_store: '가게둘', test: false,
+    working: true, work_store: '가게하나', guess: false, work_date: '2026-12-04',
+  }, '퇴근을 찍어도 그날은 근무 중');
+  assert.deepEqual(park, {
+    name: '박시험', found: true, dup: false, gen: genOf('박시험', '246813', '2020-01-01'), home_store: '가게하나', test: false,
+    working: false, work_store: null, guess: false, work_date: null,
+  }, '줄이 없으면 근무 아님');
+  assert.deepEqual([tester.found, tester.test, tester.working], [true, true, false]);
+});
+
+test('today: 찍은매장 → 줄의 매장 → 직원의 매장, 찍은매장이 비면 짐작', () => {
+  const g = world();
+  addStaff(g, [srow('시험가', '', '2468')]);
+  logRow(g, '2026-12-04', '김시험', '10:00', '', '', '가게둘'); // 찍은매장이 빈 글 → 줄의 매장(소속은 가게하나)
+  logRow(g, '2026-12-04', '박시험', '10:00', '', '  ', '가게둘'); // 빈칸만 든 찍은매장도 빈 칸
+  logRow(g, '2026-12-04', '이시험', '12:00', '', '', ''); // 두 칸이 비면 [직원] 매장(가게둘)
+  logRow(g, '2026-12-04', '테스트', '10:00', '', '', '  '); // 줄의 매장이 빈칸만 → [직원] 매장(가게하나)
+  logRow(g, '2026-12-04', '시험가', '10:00', '', '', ''); // 셋 다 비면 null
+  const ppl = askToday(g, ['김시험', '박시험', '이시험', '테스트', '시험가']);
+  assert.deepEqual(ppl.map((p) => [p.name, p.working, p.work_store, p.guess, p.work_date]), [
+    ['김시험', true, '가게둘', true, '2026-12-04'],
+    ['박시험', true, '가게둘', true, '2026-12-04'],
+    ['이시험', true, '가게둘', true, '2026-12-04'],
+    ['테스트', true, '가게하나', true, '2026-12-04'],
+    ['시험가', true, null, true, '2026-12-04'],
+  ]);
+  assert.equal(ppl[4].home_store, null);
+});
+
+test('today: 예전 매장 이름은 지금 이름으로', () => {
+  const g = world();
+  g.gs.setSetting_('예전매장이름', '옛가게=가게둘');
+  addStaff(g, [srow('시험가', '옛가게', '2468'), srow('시험관', '없는가게', '1357')]);
+  logRow(g, '2026-12-04', '김시험', '10:00', '', '옛가게', '가게하나'); // 찍은매장이 옛 이름
+  logRow(g, '2026-12-04', '박시험', '10:00', '', '', '옛가게'); // 줄의 매장이 옛 이름(소속은 가게하나)
+  logRow(g, '2026-12-04', '시험관', '11:00', '', '', ''); // 줄의 두 매장이 비면 [직원] 매장
+  const [kim, park, ga, gwan] = askToday(g, ['김시험', '박시험', '시험가', '시험관']);
+  assert.deepEqual([kim.work_store, kim.guess], ['가게둘', false]);
+  assert.deepEqual([park.work_store, park.guess], ['가게둘', true]);
+  assert.equal(ga.home_store, '가게둘');
+  assert.equal(person(roster(g), '시험가').home_store, '가게둘', 'roster도 같아요');
+  assert.deepEqual([gwan.home_store, gwan.working, gwan.work_store, gwan.guess], ['없는가게', true, '없는가게', true]);
+});
+
+test('today: 새벽 5시 전에는 어제 출근하고 퇴근 안 찍은 줄', () => {
+  const g = world();
+  logRow(g, '2026-12-03', '김시험', '22:00', '', '가게둘', '가게하나'); // 어제 출근만
+  logRow(g, '2026-12-03', '박시험', '22:00', '02:00', '가게둘', '가게하나'); // 어제 퇴근까지
+  logRow(g, '2026-12-03', '이시험', '22:00', '', '가게하나', '가게둘'); // 어제 출근만 + 오늘 출근
+  logRow(g, '2026-12-04', '이시험', '04:30', '', '가게둘', '가게둘');
+  const at = (hm) => { g.setKst('2026-12-04 ' + hm); return askToday(g, ['김시험', '박시험', '이시험']); };
+  const work = (p) => [p.working, p.work_store, p.work_date];
+  let [kim, park, lee] = at('04:59');
+  assert.deepEqual(work(kim), [true, '가게둘', '2026-12-03']);
+  assert.deepEqual(work(park), [false, null, null], '어제 줄에 퇴근이 있으면 아니에요');
+  assert.deepEqual(work(lee), [true, '가게둘', '2026-12-04'], '오늘 줄이 먼저예요');
+  [kim, park, lee] = at('05:00');
+  assert.deepEqual(work(kim), [false, null, null]);
+  assert.deepEqual(work(park), [false, null, null]);
+  assert.deepEqual(work(lee), [true, '가게둘', '2026-12-04']);
+  // invWork_ 혼자서도 05:00부터는 전날 줄을 안 써요(idx에 전날 줄이 있어도. login도 이 함수를 써요)
+  g.gs.MEMO_ = {};
+  const idx = g.gs.invLogIndex_(['2026-12-04', '2026-12-03']);
+  const alone = (hm) => plain(g.gs.invWork_({ name: '김시험', store: '가게하나' }, idx, g.gs.invDay_(Date.parse('2026-12-04T' + hm + ':00+09:00'))));
+  assert.deepEqual(alone('04:59'), { working: true, work_store: '가게둘', guess: false, work_date: '2026-12-03' });
+  assert.deepEqual(alone('05:00'), { working: false, work_store: null, guess: false, work_date: null });
+});
+
+test('today: at이 있으면 그 시각 기준', () => {
+  const g = world();
+  logRow(g, '2026-12-03', '김시험', '10:00', '20:00', '가게둘', '가게하나');
+  logRow(g, '2026-12-04', '김시험', '09:58', '', '가게하나', '가게하나');
+  logRow(g, '2026-12-01', '박시험', '21:00', '', '가게둘', '가게하나'); // 출근만
+  const work = (p) => [p.working, p.work_store, p.work_date];
+  let [kim, park] = askToday(g, ['김시험', '박시험'], { at: Date.parse('2026-12-03T23:00:00+09:00') });
+  assert.deepEqual(work(kim), [true, '가게둘', '2026-12-03']);
+  assert.deepEqual(work(park), [false, null, null]);
+  [kim, park] = askToday(g, ['김시험', '박시험'], { at: Date.parse('2026-12-02T04:30:00+09:00') });
+  assert.deepEqual(work(kim), [false, null, null]);
+  assert.deepEqual(work(park), [true, '가게둘', '2026-12-01'], 'at의 05:00 전이면 그 전날 줄');
+  [kim, park] = askToday(g, ['김시험', '박시험']);
+  assert.deepEqual(work(kim), [true, '가게하나', '2026-12-04'], 'at이 없으면 지금 기준');
+  assert.deepEqual(work(park), [false, null, null]);
+});
+
+test('today: at이 앞날이거나 너무 옛날이면 bad_request', () => {
+  const g = world();
+  logRow(g, '2026-12-04', '김시험', '09:58', '', '가게둘', '가게하나');
+  const ask = (at) => post(g, 'today', { names: ['김시험'], at });
+  assert.equal(ask(T0 + 300000).ok, true);
+  assert.equal(ask(T0 + 300001).code, 'bad_request');
+  assert.equal(ask(T0 - 16 * DAY).ok, true);
+  assert.deepEqual(ask(T0 - 16 * DAY - 1), { ok: false, code: 'bad_request', msg: '요청 모양이 틀려요.', now: T0 });
+  for (const at of [String(T0), T0 + 0.5, true, [T0], { ms: T0 }]) assert.equal(ask(at).code, 'bad_request', JSON.stringify(at));
+  const none = post(g, 'today', { names: ['김시험'] });
+  assert.equal(none.people[0].working, true);
+  assert.deepEqual(ask(null), none, 'at:null은 at이 없을 때와 같아요');
+});
+
+test('today: 없는 이름·퇴사·예시직원은 found:false, 같은 이름 둘은 dup:true', () => {
+  const g = world();
+  addStaff(g, [srow('예시직원', '가게하나', '1111')]);
+  logRow(g, '2026-12-04', '최시험', '10:00', '', '가게둘', '가게둘'); // 퇴사한 사람의 줄
+  logRow(g, '2026-12-04', '예시직원', '10:00', '', '가게하나', '가게하나');
+  assert.deepEqual(askToday(g, ['없는이름', '최시험', '예시직원']), [notFound('없는이름'), notFound('최시험'), notFound('예시직원')]);
+  addStaff(g, [srow('김 시험', '가게둘', '9999')]);
+  logRow(g, '2026-12-04', '김시험', '10:00', '', '가게하나', '가게하나');
+  assert.deepEqual(askToday(g, ['김시험', '김 시험']), [notFound('김시험', true), notFound('김 시험', true)]);
+  // 이름은 글자 그대로 같아야 해요('김 시험'만 있을 때)
+  const h = world();
+  h.sheet('직원').getRange(2, 1).setValue('김 시험');
+  const [plainName, spaced] = askToday(h, ['김시험', '김 시험']);
+  assert.deepEqual(plainName, notFound('김시험'));
+  assert.deepEqual([spaced.found, spaced.dup, spaced.home_store], [true, false, '가게하나']);
+});
+
+test('today: 이름은 50명까지', () => {
+  const g = world();
+  logRow(g, '2026-12-04', '이시험', '12:00', '', '가게둘', '가게둘');
+  const names = ['이시험', '없는이름', '김시험'];
+  for (let i = 0; names.length < 50; i++) names.push('없는이름' + i);
+  const ppl = askToday(g, names);
+  assert.deepEqual(ppl.map((p) => p.name), names, '답의 순서는 보낸 순서');
+  assert.deepEqual(ppl.slice(0, 3).map((p) => [p.found, p.working]), [[true, true], [false, false], [true, false]]);
+  for (const bad of [names.concat('하나 더'), '김시험', { 0: '김시험' }, ['김시험', 5], [null], undefined]) {
+    assert.equal(post(g, 'today', { names: bad }).code, 'bad_request', JSON.stringify(bad));
+  }
+});
+
+test('today: 같은 날 같은 이름 줄이 둘이면 아래 줄, 날짜 순서를 믿지 않아요', () => {
+  const g = world();
+  const work = (p) => [p.working, p.work_store, p.work_date];
+  logRow(g, '2026-12-04', '김시험', '09:58', '', '가게하나', '가게하나');
+  logRow(g, '2026-11-20', '김시험', '10:00', '19:00', '가게둘', '가게하나'); // 오늘 줄 뒤에 붙은 옛 날짜 줄
+  assert.deepEqual(work(askToday(g, ['김시험'])[0]), [true, '가게하나', '2026-12-04']);
+  logRow(g, '2026-12-04', '김시험', '10:30', '', '가게둘', '가게하나');
+  assert.deepEqual(work(askToday(g, ['김시험'])[0]), [true, '가게둘', '2026-12-04'], '가장 아래의 오늘 줄');
+  // 날짜를 다른 모양으로 적거나 이름 앞뒤에 빈칸이 있어도 같은 날 같은 이름 줄이에요
+  logRow(g, '2026. 12. 4', ' 김시험 ', '11:00', '', '가게하나', '가게하나');
+  assert.deepEqual(work(askToday(g, ['김시험'])[0]), [true, '가게하나', '2026-12-04']);
+});
+
+test('today: [출퇴근기록]을 한두 번만 읽어요', () => {
+  // [출퇴근기록]의 getRange(...).getDisplayValues() 횟수와 [인사]의 getRange 횟수를 세요
+  const watch = (g) => {
+    const n = { log: 0, hr: 0 };
+    const log = g.sheet('출퇴근기록'), logGet = log.getRange.bind(log);
+    log.getRange = (...a) => {
+      const rg = logGet(...a), dv = rg.getDisplayValues.bind(rg);
+      rg.getDisplayValues = () => { n.log++; return dv(); };
+      return rg;
+    };
+    const hr = g.sheet('인사'), hrGet = hr.getRange.bind(hr);
+    hr.getRange = (...a) => { n.hr++; return hrGet(...a); };
+    return n;
+  };
+  // 50명을 물어도 1번
+  const g = world();
+  const names = [];
+  for (let i = 0; i < 50; i++) names.push('직원' + String.fromCharCode(0xac00 + i * 7));
+  addStaff(g, names.map((nm, i) => srow(nm, '가게하나', String(1000 + i))));
+  quiet(g, () => g.gs.setup());
+  logRow(g, '2026-12-04', names[49], '10:00', '', '가게둘', '가게하나');
+  let n = watch(g);
+  const ppl = askToday(g, names);
+  assert.equal(ppl.filter((p) => p.found).length, 50);
+  assert.deepEqual([ppl[49].working, ppl[49].work_store], [true, '가게둘']);
+  assert.equal(n.log, 1);
+  assert.ok(n.hr <= 1, '[인사] ' + n.hr + '번');
+  // 기록 600줄: 꼬리(마지막 500줄)는 102~601줄
+  const h = world();
+  logRow(h, '2026-12-01', '김시험', '10:00', '', '가게둘', '가게하나'); // 2줄: 꼬리 앞쪽에만
+  logRow(h, '2026-12-01', '박시험', '10:00', '', '가게둘', '가게하나'); // 3줄: 꼬리에 같은 날 줄이 또 있어요
+  for (let i = 0; i < 597; i++) logRow(h, '2026-11-15', '시험관', '10:00', '19:00', '가게하나', '가게하나');
+  logRow(h, '2026-12-01', '박시험', '10:00', '', '가게하나', '가게하나'); // 601줄
+  assert.equal(h.sheet('출퇴근기록').getLastRow(), 601);
+  n = watch(h);
+  const work = (p) => [p.working, p.work_store, p.work_date];
+  let [kim, park] = askToday(h, ['김시험', '박시험']);
+  assert.equal(n.log, 1, 'at이 없으면 꼬리만');
+  assert.deepEqual(work(kim), [false, null, null]);
+  n.log = 0;
+  askToday(h, ['김시험', '박시험'], { at: T0 - DAY });
+  assert.equal(n.log, 1, 'at이 어제면 꼬리만');
+  n.log = 0;
+  [kim, park] = askToday(h, ['김시험', '박시험'], { at: T0 - 3 * DAY });
+  assert.equal(n.log, 2, 'at이 3일 전이면 앞쪽을 한 번 더');
+  assert.deepEqual(work(kim), [true, '가게둘', '2026-12-01'], '꼬리 앞쪽의 그날 줄');
+  assert.deepEqual(work(park), [true, '가게하나', '2026-12-01'], '앞쪽보다 꼬리의 아래 줄');
+});
+
 /* ───── 표면: 웹 화면에서 부를 수 있는 함수와 ES5 ───── */
 
 // 이 계획 전에 Code.gs에 있던 '_'로 안 끝나는 함수(109개)

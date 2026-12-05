@@ -2954,7 +2954,7 @@ function stepFail_(what, err) {
 }
 
 
-var CODE_VER = '756723a2';
+var CODE_VER = 'fdf23a80';
 var HEALTH_ = { beat: 'health:beat', setup: 'health:setupAt', seen: 'health:seen', tg: 'health:tg', ver: 'health:ver' };
 var HEALTH_STALE_MS = 30 * 60 * 1000; // 자동 실행이 이만큼 안 돌면 멈춘 거예요(10분마다 도니까 세 번 빠짐)
 var HEALTH_FIX_BEAT = ' 시트 메뉴 출퇴근 → setup 실행을 눌러 주세요. 그동안 미출근 알림과 밤 마감 정리가 멈춰 있어요.';
@@ -5729,6 +5729,7 @@ function backupPrune_(folder, id) {
 var INV_ = {
   key: 'invKey', genKey: 'invGenKey', active: 'inv:active', seen: 'inv:seen', url: 'inv:url', mark: 'inv:r:', badKey: 'inv:bk',
   max: 5657944, opMax: 65536, urlMax: 200, seenMs: 300000, markSec: 600, badKeySec: 21600,
+  names: 50, atPast: 16 * 86400000, atAhead: 300000,
 };
 var INV_MSG_ = {
   bad_key: '연결 키가 달라요.',
@@ -5764,6 +5765,7 @@ var INV_RE_ = {
 var INV_OPS_ = {
   hello: { fn: invOpHello_, noEpoch: true },
   roster: { fn: invOpRoster_ },
+  today: { fn: invOpToday_ },
 };
 
 function invDoor_(e) {
@@ -5900,6 +5902,52 @@ function invOpRoster_(c) {
     staff.push({ name: r.name, home_store: r.store, test: r.test, gen: r.gen, dup: r.dup });
   });
   return { staff: staff, stores: stores_().map(function (st) { return st.name; }) };
+}
+
+function invLogIndex_(dates) {
+  var tail = logTail_(), yday = addDays_(nowKst_().date, -1), need = {}, old = false, idx = {};
+  dates.forEach(function (d) { need[d] = true; if (d < yday) old = true; });
+  function put(vals) {
+    vals.forEach(function (v) {
+      var d = parseDate_(v[C.date]);
+      if (need[d]) idx[d + '|' + String(v[C.name]).trim()] = v;
+    });
+  }
+  if (tail.first > 2 && old) put(sheet_(SHEETS.log).getRange(2, 1, tail.first - 2, LOG_HEAD.length).getDisplayValues());
+  put(tail.vals);
+  return idx;
+}
+
+function invWork_(row, idx, t) {
+  var cell = function (v, i) { return String(v[i] == null ? '' : v[i]).trim(); };
+  var date = t.date, v = idx[date + '|' + row.name];
+  if (!v || !cell(v, C.tIn)) {
+    date = addDays_(t.date, -1);
+    v = t.min < 300 ? idx[date + '|' + row.name] : null;
+    if (!v || !cell(v, C.tIn) || cell(v, C.tOut)) return { working: false, work_store: null, guess: false, work_date: null };
+  }
+  var names = storeNames_(), place = cell(v, C.place), s = place || cell(v, C.store);
+  s = s ? (Object.prototype.hasOwnProperty.call(names, s) && names[s] ? names[s] : s) : row.store;
+  return { working: true, work_store: s || null, guess: !place, work_date: date };
+}
+
+function invOpToday_(c) {
+  var names = c.b.names, at = c.b.at == null ? c.now : c.b.at;
+  if (!Array.isArray(names) || names.length > INV_.names || names.some(function (n) { return typeof n !== 'string'; }) ||
+    typeof at !== 'number' || Math.floor(at) !== at || at < c.now - INV_.atPast || at > c.now + INV_.atAhead) throw invErr_('bad_request');
+  var t = invDay_(at), rows = invPeople_(c).rows;
+  var idx = invLogIndex_(t.min < 300 ? [t.date, addDays_(t.date, -1)] : [t.date]);
+  return {
+    people: names.map(function (name) {
+      var r = rows.filter(function (x) { return x.name === name && !x.sample; })[0];
+      if (!r || r.dup) {
+        return { name: name, found: false, dup: !!r, gen: null, home_store: null, test: false, working: false, work_store: null, guess: false, work_date: null };
+      }
+      var w = invWork_(r, idx, t);
+      return { name: name, found: true, dup: false, gen: r.gen, home_store: r.store, test: r.test,
+        working: w.working, work_store: w.work_store, guess: w.guess, work_date: w.work_date };
+    }),
+  };
 }
 
 
@@ -9922,4 +9970,4 @@ var PAGES = {
     "    }\n    if (i.tg !== '토큰만') { A.tgCode = null; $('tgCodeBox').hidden = true; }\n  }\n  function showTgCode(r) {\n    if (!r || !r.code) return;\n    A.tgCode = r;\n    $('tgCode').textContent = '/start ' + r.code;\n    $('tgOwnerOpen').href = r.bot ? 'https://t.me/' + r.bot + '?start=own' + r.code : '#';\n    $('tgOwnerOpen').hidden = !r.bot;\n    $('tgCodeBox').hidden = false;\n  }\n  function tgRun(fn, args, okText) {\n    $('tgMsg').className = 'msg';\n    $('tgMsg').textContent = '확인 중…';\n    return call.apply(null, [fn, A.cred].concat(args)).then(function (r) {\n      var info = r.info || r;\n      A.info = info;\n      renderSettings(info);\n      $('tgMsg').textContent = typeof okText === 'function' ? okText(r) : okText;\n    }).catch(function (e) {\n      $('tgMsg').className = 'msg bad';\n      $('tgMsg').textContent = e.message;\n    }).then(function () {\n      // '텔레그램 알림이 안 가요' 빨간 띠도 바로 다시 봐요(고쳤으면 사라지고, 안 되면 새 이유가 보여요)\n      if (fn === 'adminTelegramCheck' || $('health').querySelector('[data-health-key=\"tg\"]')) return loadToday();\n    });\n  }\n  $('tgCheck').addEventListener('click', function () {\n    tgRun('adminTelegramCheck', [], '연결돼 있어요! 텔레그램에 시험 메시지를 보냈어요.');\n  });\n  $('tgSave').addEventListener('click', function () {\n    var t = $('tgToken').value.trim();\n    if (!t) { $('tgMsg').className = 'msg bad'; $('tgMsg').textContent = '토큰을 붙여넣어 주세요.'; return; }\n    tgRun('adminTelegram', [t], function (r) {\n      $('tgToken').value = '';\n      showTgCode(r);\n      return '저장했어요' + (r.bot ? ' (@' + r.bot + ')' : '') + '. [텔레그램 열기]로 봇을 열어 [시작]을 누른 뒤 [연결 확인]을 누르세요.';\n    });\n  });\n  $('tgLink').addEventListener('click', function () {\n" +
     "    tgRun('adminTelegramLink', [], function () {\n      A.tgCode = null;\n      $('tgCodeBox').hidden = true;\n      return '연결됐어요! 텔레그램에 시험 메시지를 보냈어요.';\n    });\n  });\n  $('tgOff').addEventListener('click', function () {\n    if (!confirm('텔레그램 알림을 끌까요? 메일 주소가 있으면 메일로 알림이 가요.')) return;\n    tgRun('adminTelegramOff', [], '텔레그램 연결을 끊었어요.');\n  });\n\n  $('logout').addEventListener('click', function () {\n    if (!confirm('이 폰에서 로그아웃할까요? 다음에 들어올 때 비밀번호를 다시 넣어야 해요.')) return;\n    ss('att:admin', null);\n    ls('att:admin', null);\n    ls('att:admToday', null);\n    ss('att:typed', null);\n    location.reload();\n  });\n\n  var saved = ss('att:admin') || ls('att:admin');\n  if (saved) {\n    var cred = saved;\n    if (saved.charAt(0) === '{') { try { cred = JSON.parse(saved); } catch (e) { cred = null; } }\n    if (cred && typeof cred === 'object' && cred.name) setMode('mgr');\n    if (cred) showSaved(cred); // 마지막으로 본 [오늘]을 먼저(최신 내용이 오면 바꿔요)\n    login(cred);\n  }\n\n  /* 오늘 탭을 보고 있으면 1분마다 저절로 새로고침 */\n  setInterval(function () {\n    if (A.cred && current === 'today' && document.visibilityState === 'visible') loadToday(true);\n  }, 60000);\n</script>\n</body>\n</html>\n",
 };
-// ───── 여기가 끝이에요 (코드 버전 756723a2) ─────
+// ───── 여기가 끝이에요 (코드 버전 fdf23a80) ─────

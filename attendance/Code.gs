@@ -6620,9 +6620,11 @@ function backupPrune_(folder, id) {
 // 속성: invKey(공유 키) · inv:active(지금 재고 서버 번호) · inv:seen(JSON {at, epoch}: 지금 재고 서버의 마지막 hello) · inv:url(서버 공개 주소)
 // 캐시: inv:r:<req>(같은 요청 표시, 10분) · inv:bk(틀린 키 '날짜|횟수', 6시간)
 // max: 가장 큰 본문(backup_part 조각 4MB의 base64 5,592,408글자 + 64KB), opMax: 기능마다의 기본 상한
+// names: today가 한 번에 묻는 이름 수 상한 · atPast·atAhead: today의 at이 될 수 있는 범위(지금 − 16일 ~ 지금 + 5분)
 var INV_ = {
   key: 'invKey', genKey: 'invGenKey', active: 'inv:active', seen: 'inv:seen', url: 'inv:url', mark: 'inv:r:', badKey: 'inv:bk',
   max: 5657944, opMax: 65536, urlMax: 200, seenMs: 300000, markSec: 600, badKeySec: 21600,
+  names: 50, atPast: 16 * 86400000, atAhead: 300000,
 };
 // 실패 코드마다 서버가 그대로 띄울 수 있는 한 줄(약속 1-11)
 var INV_MSG_ = {
@@ -6661,6 +6663,7 @@ var INV_RE_ = {
 var INV_OPS_ = {
   hello: { fn: invOpHello_, noEpoch: true },
   roster: { fn: invOpRoster_ },
+  today: { fn: invOpToday_ },
 };
 
 /** 봉투를 차례로 보고 기능을 불러요 → 답 객체(now 없이). 실패는 invErr_로 던져요. */
@@ -6828,6 +6831,67 @@ function invOpRoster_(c) {
     staff.push({ name: r.name, home_store: r.store, test: r.test, gen: r.gen, dup: r.dup });
   });
   return { staff: staff, stores: stores_().map(function (st) { return st.name; }) };
+}
+
+/**
+ * [출퇴근기록]에서 dates(한국 날짜들)의 줄 → {'YYYY-MM-DD|이름': 그 줄의 값 배열}. 이름은 앞뒤 빈칸을 빼고 맞춰요.
+ * 꼬리(logTail_)를 한 번 읽고, 꼬리 앞에 줄이 있으며 어제보다 이른 날짜를 찾을 때만 앞쪽 줄을 한 번 더 읽어요.
+ * 줄이 날짜 순이라고 믿지 않아요: 앞쪽 → 꼬리 순서로 넣어서 같은 (날짜, 이름)이면 아래 줄이 이겨요(findLog_와 같게).
+ */
+function invLogIndex_(dates) {
+  var tail = logTail_(), yday = addDays_(nowKst_().date, -1), need = {}, old = false, idx = {};
+  dates.forEach(function (d) { need[d] = true; if (d < yday) old = true; });
+  function put(vals) {
+    vals.forEach(function (v) {
+      var d = parseDate_(v[C.date]);
+      if (need[d]) idx[d + '|' + String(v[C.name]).trim()] = v;
+    });
+  }
+  if (tail.first > 2 && old) put(sheet_(SHEETS.log).getRange(2, 1, tail.first - 2, LOG_HEAD.length).getDisplayValues());
+  put(tail.vals);
+  return idx;
+}
+
+/**
+ * 그 사람의 근무(약속 3-4) {working, work_store, guess, work_date}. row: invPeople_의 줄, idx: invLogIndex_, t: invDay_(기준 시각).
+ * t 날짜의 줄에 출근이 있으면 그 줄(퇴근을 찍었어도), 아니고 05:00 전이면 전날 줄에 출근이 있고 퇴근이 비었을 때 그 줄이에요.
+ * 매장은 찍은매장 → 줄의 매장 → [직원] 매장(row.store, 이미 지금 이름) 가운데 앞뒤 빈칸을 뺀 첫 값. 찍은매장이 비었으면 짐작이에요.
+ */
+function invWork_(row, idx, t) {
+  var cell = function (v, i) { return String(v[i] == null ? '' : v[i]).trim(); };
+  var date = t.date, v = idx[date + '|' + row.name];
+  if (!v || !cell(v, C.tIn)) {
+    date = addDays_(t.date, -1);
+    v = t.min < 300 ? idx[date + '|' + row.name] : null;
+    if (!v || !cell(v, C.tIn) || cell(v, C.tOut)) return { working: false, work_store: null, guess: false, work_date: null };
+  }
+  var names = storeNames_(), place = cell(v, C.place), s = place || cell(v, C.store);
+  s = s ? (Object.prototype.hasOwnProperty.call(names, s) && names[s] ? names[s] : s) : row.store;
+  return { working: true, work_store: s || null, guess: !place, work_date: date };
+}
+
+/**
+ * today: 여러 사람(names, 50명까지)의 근무와 세대 값을 한 번에. 비밀번호 없이 키만으로 돼요.
+ * at(ms)이 있으면 그 시각 기준(지금 − 16일 ~ 지금 + 5분, 아니면 bad_request), null이거나 없으면 지금이에요.
+ * 이름은 [직원] 이름과 글자 그대로 같아야 해요. 없는 이름·퇴사·예시직원은 found:false, 재직 중 같은 이름이 둘이면 dup:true도.
+ */
+function invOpToday_(c) {
+  var names = c.b.names, at = c.b.at == null ? c.now : c.b.at;
+  if (!Array.isArray(names) || names.length > INV_.names || names.some(function (n) { return typeof n !== 'string'; }) ||
+    typeof at !== 'number' || Math.floor(at) !== at || at < c.now - INV_.atPast || at > c.now + INV_.atAhead) throw invErr_('bad_request');
+  var t = invDay_(at), rows = invPeople_(c).rows;
+  var idx = invLogIndex_(t.min < 300 ? [t.date, addDays_(t.date, -1)] : [t.date]);
+  return {
+    people: names.map(function (name) {
+      var r = rows.filter(function (x) { return x.name === name && !x.sample; })[0];
+      if (!r || r.dup) {
+        return { name: name, found: false, dup: !!r, gen: null, home_store: null, test: false, working: false, work_store: null, guess: false, work_date: null };
+      }
+      var w = invWork_(r, idx, t);
+      return { name: name, found: true, dup: false, gen: r.gen, home_store: r.store, test: r.test,
+        working: w.working, work_store: w.work_store, guess: w.guess, work_date: w.work_date };
+    }),
+  };
 }
 
 
