@@ -2153,6 +2153,201 @@ test('네 기능: admin·claim·backup_list·backup_get은 not_active·epoch·�
   for (const op of FOUR) assert.equal(send(k, op, ADMIN).code, 'admin_locked', op);
 });
 
+/* ───── status·update_info·update_part: 상태 받기와 서버 업데이트 내주기 ───── */
+
+const FULL = {
+  v: 1, reason: 'daily', mode: 'normal', sent_at: 1796360703000, server_version: '0.1.0', schema_version: 1, started_at: 1796300000000,
+  restarts: [{ stopped_at: 1796299000000, started_at: 1796300000000 }], errors: [{ at: 1796350000000, code: 'backup_failed', n: 2 }],
+  backup: { full_at: 1796320000000, full_ok: true, delta_at: 1796360000000, delta_ok: true, photos_at: 1796321000000, photos_ok: true },
+  update: { last_check_at: 1796340000000, last_result: 'none', staged_version: null },
+  disk_free_mb: 120000, db_size_mb: 12, photos_size_mb: 300, clock_offset_ms: -800,
+  windows: { build: '26200.1234', active_hours_start: 8, active_hours_end: 2, reboot_pending: false, smart_app_control: 'off' },
+  cloudflared: { version: '2026.11.0', service: 'running' },
+};
+const clone = (x) => JSON.parse(JSON.stringify(x));
+const statusFiles = (g) => g.drive.files.filter((f) => f.name === '상태.json' && !f.trashed);
+
+test('status: 받은 칸에 서버 번호·판 번호·받은 때·코드 버전·드라이브를 더해 상태.json에 덮어써요', () => {
+  const g = world();
+  const r = post(g, 'status', { status: FULL });
+  assert.equal(r.ok, true);
+  assert.deepEqual(plain(r.drive), { used_mb: 5120, free_mb: 10240 });
+  const root = only(dirs(g, null, '재고 백업'));
+  const one = () => only(filesIn(g, root).filter((f) => f.name === '상태.json'), '상태.json 1개');
+  assert.deepEqual(JSON.parse(one().bytes.toString('utf8')),
+    { ...FULL, server: SERVER, epoch: EPOCH, received_at: T0, code_ver: 'dev', drive: { used_mb: 5120, free_mb: 10240 } });
+  assert.equal(post(g, 'status', { status: FULL }).ok, true);
+  one();
+  assert.equal(statusFiles(g).length, 1);
+  assert.equal(suspects(g).length, 0);
+});
+
+test('status: 허락되지 않은 칸이나 글은 bad_status_field', () => {
+  const edits = {
+    'memo': (s) => { s.memo = 'x'; },
+    'windows.note': (s) => { s.windows.note = 'x'; },
+    'errors[0].msg': (s) => { s.errors[0].msg = 'x'; },
+    'server_version 공백': (s) => { s.server_version = '0.1.0 (시험)'; },
+    'build 41자': (s) => { s.windows.build = 'a'.repeat(41); },
+    'reason': (s) => { s.reason = 'weekly'; },
+    'mode': (s) => { s.mode = 'x'; },
+    'sac': (s) => { s.windows.smart_app_control = 'maybe'; },
+    'service': (s) => { s.cloudflared.service = 'x'; },
+    'last_result': (s) => { s.update.last_result = 'x'; },
+    'restarts 21': (s) => { s.restarts = Array.from({ length: 21 }, () => ({ stopped_at: 1, started_at: 2 })); },
+    'errors 21': (s) => { s.errors = Array.from({ length: 21 }, () => ({ at: 1, code: 'a', n: 1 })); },
+    'disk -1': (s) => { s.disk_free_mb = -1; },
+    'disk 글': (s) => { s.disk_free_mb = '120000'; },
+    'full_ok 글': (s) => { s.backup.full_ok = 'yes'; },
+    'hours 24': (s) => { s.windows.active_hours_start = 24; },
+    'v 2': (s) => { s.v = 2; },
+    'v 없음': (s) => { delete s.v; },
+    'toString': (s) => { s.toString = 'x'; },
+    'constructor': (s) => { s.constructor = 'x'; },
+    'windows.constructor': (s) => { s.windows.constructor = 'on'; },
+  };
+  for (const [name, edit] of Object.entries(edits)) {
+    const g = world();
+    const s = clone(FULL);
+    edit(s);
+    assert.equal(post(g, 'status', { status: s }).code, 'bad_status_field', name);
+    assert.equal(statusFiles(g).length, 0, name);
+  }
+});
+
+test('status: v만 있어도 받고 없는 칸은 null로 둬요', () => {
+  const g = world();
+  assert.equal(post(g, 'status', { status: { v: 1 } }).ok, true);
+  for (const staged of [null, '0.1.1']) {
+    assert.equal(post(g, 'status', { status: { v: 1, update: { staged_version: staged } } }).ok, true, String(staged));
+  }
+});
+
+test('status: 객체가 아니거나 16KB를 넘으면 bad_request', () => {
+  const g = world();
+  for (const bad of ['글', [1], undefined]) assert.equal(post(g, 'status', { status: bad }).code, 'bad_request', JSON.stringify(bad));
+  const big = (n) => { const s = { v: 1, memo: '' }; s.memo = 'x'.repeat(n - JSON.stringify(s).length); return s; };
+  assert.equal(JSON.stringify(big(16385)).length, 16385);
+  assert.equal(post(g, 'status', { status: big(16385) }).code, 'bad_request');
+  assert.equal(post(g, 'status', { status: big(16384) }).code, 'bad_status_field');
+  assert.equal(postLen(g, 'status', { status: { v: 1 } }, 65536).ok, true);
+  assert.equal(postLen(g, 'status', { status: { v: 1 } }, 65537).code, 'bad_request');
+  assert.equal(statusFiles(g).length, 1);
+});
+
+test('status: 감시가 볼 값만 속성에 둬요', () => {
+  const g = world();
+  post(g, 'status', { status: FULL });
+  assert.deepEqual(JSON.parse(g.props.get('inv:st')), { at: T0, sac: 'off', clock: -800, free: 10240 });
+  post(g, 'status', { status: { v: 1 } });
+  assert.deepEqual(JSON.parse(g.props.get('inv:st')), { at: T0, sac: null, clock: null, free: 10240 });
+});
+
+test('status: 드라이브 크기를 못 읽어도 받아요', () => {
+  const g = world();
+  g.drive.quotaFail = true;
+  const r = post(g, 'status', { status: FULL });
+  assert.equal(r.ok, true);
+  assert.deepEqual(plain(r.drive), { used_mb: null, free_mb: null });
+  assert.deepEqual(JSON.parse(g.props.get('inv:st')), { at: T0, sac: 'off', clock: -800, free: null });
+});
+
+/* update_info·update_part */
+const SIG = 'ab'.repeat(64), SHA = 'cd'.repeat(32);
+const verMan = (v, size, over = {}) => ({ v: 1, version: v, size, sha256: SHA, sig: SIG, ...over });
+const updDir = (g) => g.drive.folders.find((x) => x.name === '재고 서버 업데이트') || g.drive.addFolder('재고 서버 업데이트');
+// 판 하나(판 정보 + exe.gz)를 [재고 서버 업데이트]에 놓아요 → {man, exe}
+const putVer = (g, v, size = 10, over = {}) => {
+  const d = updDir(g);
+  const man = g.drive.addFile('goodphone-server-' + v + '.json', d, '', JSON.stringify(verMan(v, size, over)));
+  const exe = g.drive.addFile('goodphone-server-' + v + '.exe.gz', d, '', Buffer.alloc(size, 3));
+  return { man, exe };
+};
+
+test('update_info: 판이 가장 높은 것을 숫자로 골라요', () => {
+  const g = world();
+  putVer(g, '0.9.0');
+  putVer(g, '0.10.0', 20);
+  const r = post(g, 'update_info');
+  assert.equal(r.available, true);
+  assert.deepEqual(plain(r.manifest), verMan('0.10.0', 20));
+});
+
+test('update_info: 짝·크기·주인이 안 맞으면 available:false', () => {
+  const cases = {
+    'exe.gz 없음': (g, p) => { g.drive.files.splice(g.drive.files.indexOf(p.exe), 1); },
+    '크기 다름': (g, p) => { p.exe.bytes = Buffer.alloc(11); p.exe.size = 11; },
+    '남의 exe.gz': (g, p) => { p.exe.owner = 'other@example.com'; },
+    'ownerFail': (g, p) => { p.exe.ownerFail = true; },
+    'exe.gz 둘': (g, p) => { g.drive.addFile('goodphone-server-1.2.3.exe.gz', updDir(g), '', Buffer.alloc(10, 3)); },
+  };
+  for (const [name, edit] of Object.entries(cases)) {
+    const g = world();
+    const p = putVer(g, '1.2.3');
+    edit(g, p);
+    const r = post(g, 'update_info');
+    assert.equal(r.available, false, name);
+    assert.deepEqual(plain(r.manifest), verMan('1.2.3', 10), name);
+  }
+  const g = world();
+  assert.deepEqual(plain(post(g, 'update_info')), { ok: true, now: T0, available: false, manifest: null });
+});
+
+test('update_info: 남의 판 정보·꼴이 틀린 판 정보·다른 이름 파일은 없는 것으로 봐요', () => {
+  const g = world();
+  putVer(g, '0.1.0');
+  const d = updDir(g);
+  const other = g.drive.addFile('goodphone-server-9.9.9.json', d, '', JSON.stringify(verMan('9.9.9', 10)));
+  other.owner = 'other@example.com';
+  g.drive.addFile('goodphone-server-8.0.0.json', d, '', '{깨진');
+  g.drive.addFile('goodphone-server-7.0.0.json', d, '', JSON.stringify(verMan('7.0.0', 10, { sig: 'ab'.repeat(63) + 'a' })));
+  g.drive.addFile('goodphone-server-6.0.0.json', d, '', JSON.stringify(verMan('6.5.0', 10)));
+  g.drive.addFile('메모.json', d, '', JSON.stringify(verMan('5.0.0', 10)));
+  const r = post(g, 'update_info');
+  assert.equal(r.manifest.version, '0.1.0');
+  assert.equal(r.available, true);
+});
+
+test('update: 폴더 밖 같은 이름 파일은 안 내줘요', () => {
+  const g = world();
+  const backup = g.drive.addFolder('재고 백업');
+  for (const where of [null, backup]) {
+    g.drive.addFile('goodphone-server-9.9.9.json', where, '', JSON.stringify(verMan('9.9.9', 10)));
+    g.drive.addFile('goodphone-server-9.9.9.exe.gz', where, '', Buffer.alloc(10, 3));
+  }
+  g.drive.addFolder('재고 서버 업데이트');
+  assert.deepEqual(plain(post(g, 'update_info')), { ok: true, now: T0, available: false, manifest: null });
+  assert.equal(post(g, 'update_part', { version: '9.9.9', seq: 1 }).code, 'no_update');
+});
+
+test('update_part: 2MB씩 잘라 줘요', () => {
+  const g = world();
+  const bytes = Buffer.alloc(5000000);
+  for (let i = 0; i < bytes.length; i++) bytes[i] = (i * 7 + 3) % 256;
+  const d = updDir(g);
+  g.drive.addFile('goodphone-server-1.2.3.exe.gz', d, '', bytes);
+  const parts = [1, 2, 3].map((seq) => post(g, 'update_part', { version: '1.2.3', seq }));
+  assert.deepEqual(parts.map((p) => [p.seq, p.total, p.size]), [[1, 3, 2097152], [2, 3, 2097152], [3, 3, 805696]]);
+  assert.ok(Buffer.concat(parts.map((p) => Buffer.from(p.data, 'base64'))).equals(bytes));
+});
+
+test('update_part: version·seq가 틀리면 bad_request, 없는 판은 no_update, 남의 파일은 not_owner', () => {
+  const g = world();
+  const p = putVer(g, '1.2.3');
+  for (const version of ['1.2', '../1.2.3', '1.2.3-x']) assert.equal(post(g, 'update_part', { version, seq: 1 }).code, 'bad_request', version);
+  for (const seq of [0, 1.5, 4, undefined]) assert.equal(post(g, 'update_part', { version: '1.2.3', seq }).code, 'bad_request', String(seq));
+  assert.equal(post(g, 'update_part', { version: '1.2.3', seq: 2 }).code, 'bad_request');
+  assert.equal(post(g, 'update_part', { version: '1.2.3', seq: 1 }).ok, true);
+  assert.equal(post(g, 'update_part', { version: '7.7.7', seq: 1 }).code, 'no_update');
+  p.exe.ownerFail = true;
+  assert.equal(post(g, 'update_part', { version: '1.2.3', seq: 1 }).code, 'not_owner');
+  p.exe.ownerFail = false;
+  p.exe.owner = 'other@example.com';
+  assert.equal(post(g, 'update_part', { version: '1.2.3', seq: 1 }).code, 'not_owner');
+  g.drive.addFile('goodphone-server-4.0.0.exe.gz', updDir(g), '', 'x').size = 52428801;
+  assert.equal(post(g, 'update_part', { version: '4.0.0', seq: 1 }).code, 'no_update');
+});
+
 /* ───── 표면: 웹 화면에서 부를 수 있는 함수와 ES5 ───── */
 
 // 이 계획 전에 Code.gs에 있던 '_'로 안 끝나는 함수(109개)

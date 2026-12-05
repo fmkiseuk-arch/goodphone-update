@@ -6685,6 +6685,9 @@ var INV_OPS_ = {
   backup_done: { fn: invOpBackupDone_, max: INV_.manifestMax + INV_.opMax },
   backup_list: { fn: invOpBackupList_, free: true, noEpoch: true },
   backup_get: { fn: invOpBackupGet_, free: true, noEpoch: true },
+  status: { fn: invOpStatus_ },
+  update_info: { fn: invOpUpdateInfo_ },
+  update_part: { fn: invOpUpdatePart_ },
 };
 
 /** 봉투를 차례로 보고 기능을 불러요 → 답 객체(now 없이). 실패는 invErr_로 던져요. */
@@ -7437,6 +7440,129 @@ function invOpBackupGet_(c) {
   if (files.length !== 1) throw invErr_('no_backup');
   var bytes = files[0].getBlob().getBytes();
   return { seq: seq, size: bytes.length, sha256: invHex_(Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, bytes)), data: Utilities.base64Encode(bytes) };
+}
+
+
+/*
+ * 상태 JSON이 받는 칸의 표(약속 4-8). 규칙 글자: v 정확히 1 · t 0~9999999999999 정수 · m 0~99999999 정수 · n 0~99999 정수 · h 0~23 정수
+ * o -9999999999999~9999999999999 정수 · b 참·거짓 · s 글(영문·숫자·._- 40자까지) · 배열 = 그 가운데 하나인 글 · 객체 = 안의 칸 표 · [표] = 그 표의 줄 20개까지
+ */
+var INV_ST_ = {
+  v: 'v', reason: ['daily', 'error', 'start'], mode: ['normal', 'moving', 'not_active', 'clock_wrong', 'setup'],
+  sent_at: 't', server_version: 's', schema_version: 'n', started_at: 't',
+  restarts: [{ stopped_at: 't', started_at: 't' }], errors: [{ at: 't', code: 's', n: 'n' }],
+  backup: { full_at: 't', full_ok: 'b', delta_at: 't', delta_ok: 'b', photos_at: 't', photos_ok: 'b' },
+  update: { last_check_at: 't', last_result: ['none', 'staged', 'installed', 'rolled_back', 'bad_signature', 'self_test_failed', 'skipped'], staged_version: 's' },
+  disk_free_mb: 'm', db_size_mb: 'm', photos_size_mb: 'm', clock_offset_ms: 'o',
+  windows: { build: 's', active_hours_start: 'h', active_hours_end: 'h', reboot_pending: 'b', smart_app_control: ['off', 'on', 'eval', 'unknown'] },
+  cloudflared: { version: 's', service: ['running', 'stopped', 'missing'] }
+};
+
+/** 값 하나가 규칙에 맞는지. 객체·배열은 안으로 들어가 봐요. 없는 칸·null은 늘 맞아요(v는 invOpStatus_가 따로 봐요). */
+function invStatusOk_(v, rule) {
+  if (v === null || v === undefined) return true;
+  if (typeof rule === 'string') {
+    if (rule === 'v') return v === 1;
+    if (rule === 'b') return typeof v === 'boolean';
+    if (rule === 's') return typeof v === 'string' && /^[A-Za-z0-9._-]{0,40}$/.test(v);
+    var lim = { t: [0, 9999999999999], m: [0, 99999999], n: [0, 99999], h: [0, 23], o: [-9999999999999, 9999999999999] };
+    return invInt_(v) && Object.prototype.hasOwnProperty.call(lim, rule) && v >= lim[rule][0] && v <= lim[rule][1];
+  }
+  if (Array.isArray(rule)) {
+    if (typeof rule[0] === 'string') return typeof v === 'string' && rule.indexOf(v) >= 0;
+    if (!Array.isArray(v) || v.length > 20) return false;
+    for (var i = 0; i < v.length; i++) if (v[i] === null || typeof v[i] !== 'object' || Array.isArray(v[i]) || !invStatusOk_(v[i], rule[0])) return false;
+    return true;
+  }
+  if (typeof v !== 'object' || Array.isArray(v)) return false;
+  var keys = Object.keys(v);
+  for (var k = 0; k < keys.length; k++) {
+    if (!Object.prototype.hasOwnProperty.call(rule, keys[k]) || !invStatusOk_(v[keys[k]], rule[keys[k]])) return false;
+  }
+  return true;
+}
+
+/** 드라이브 쓴 양·남은 양(MB, 내림). 못 읽으면 둘 다 null. */
+function invDrive_() {
+  try {
+    var used = DriveApp.getStorageUsed(), limit = DriveApp.getStorageLimit();
+    return { used_mb: Math.floor(used / 1048576), free_mb: Math.max(0, Math.floor((limit - used) / 1048576)) };
+  } catch (err) {
+    return { used_mb: null, free_mb: null };
+  }
+}
+
+/** status: 받은 칸이 표와 맞으면 서버 번호·판 번호·받은 때·코드 버전·드라이브를 더해 [재고 백업]/상태.json에 덮어쓰고, 감시가 볼 값만 속성에 둬요. */
+function invOpStatus_(c) {
+  var st = c.b.status;
+  if (!st || typeof st !== 'object' || Array.isArray(st) || JSON.stringify(st).length > 16384) throw invErr_('bad_request');
+  if (st.v !== 1 || !invStatusOk_(st, INV_ST_)) throw invErr_('bad_status_field');
+  var drive = invDrive_(), out = {};
+  Object.keys(st).forEach(function (k) { out[k] = st[k]; });
+  out.server = c.server;
+  out.epoch = c.epoch;
+  out.received_at = c.now;
+  out.code_ver = CODE_VER;
+  out.drive = drive;
+  invPut_(c, invFolder_(c, 'backup'), '상태.json', Utilities.newBlob(JSON.stringify(out), 'application/json', '상태.json'), '');
+  var w = st.windows || {};
+  c.sp.setProperty(INV_.status, JSON.stringify({
+    at: c.now,
+    sac: w.smart_app_control == null ? null : w.smart_app_control,
+    clock: st.clock_offset_ms == null ? null : st.clock_offset_ms,
+    free: drive.free_mb
+  }));
+  return { drive: drive };
+}
+
+/** '1.2.3' → [1, 2, 3]. 꼴이 다르면 null. */
+function invVer_(s) {
+  var m = /^(\d+)\.(\d+)\.(\d+)$/.exec(typeof s === 'string' ? s : '');
+  return m ? [Number(m[1]), Number(m[2]), Number(m[3])] : null;
+}
+
+/** folder 안의 휴지통에 없는 name 파일들(주인은 안 봐요). */
+function invLive_(folder, name) {
+  var out = [], it = folder.getFilesByName(name);
+  while (it.hasNext()) {
+    var f = it.next();
+    if (!f.isTrashed()) out.push(f);
+  }
+  return out;
+}
+
+/** update_info: 판 정보 가운데 판이 가장 높은 것과, 짝인 exe.gz가 크기까지 맞는지. */
+function invOpUpdateInfo_(c) {
+  var folder = invFolder_(c, 'update'), best = null, bestVer = null, it = folder.getFiles();
+  while (it.hasNext()) {
+    var f = it.next(), m = /^goodphone-server-(\d+\.\d+\.\d+)\.json$/.exec(f.getName());
+    if (!m || f.isTrashed() || !invMine_(f)) continue;
+    var j;
+    try { j = JSON.parse(f.getBlob().getDataAsString()); } catch (err) { continue; }
+    if (!j || typeof j !== 'object' || j.v !== 1 || j.version !== m[1] || !invInt_(j.size) || j.size < 1 || j.size > 52428800 ||
+      typeof j.sha256 !== 'string' || !INV_RE_.sha.test(j.sha256) || typeof j.sig !== 'string' || !/^[0-9a-f]{128}$/.test(j.sig)) continue;
+    var ver = invVer_(m[1]);
+    if (!bestVer || ver[0] > bestVer[0] || (ver[0] === bestVer[0] && (ver[1] > bestVer[1] || (ver[1] === bestVer[1] && ver[2] > bestVer[2])))) {
+      best = { v: 1, version: j.version, size: j.size, sha256: j.sha256, sig: j.sig };
+      bestVer = ver;
+    }
+  }
+  if (!best) return { available: false, manifest: null };
+  var exe = invLive_(folder, 'goodphone-server-' + best.version + '.exe.gz');
+  return { available: exe.length === 1 && invMine_(exe[0]) && exe[0].getSize() === best.size, manifest: best };
+}
+
+/** update_part: exe.gz의 seq번째 2MB 조각(base64). */
+function invOpUpdatePart_(c) {
+  var version = c.b.version, seq = c.b.seq;
+  if (!invVer_(version) || !invInt_(seq) || seq < 1) throw invErr_('bad_request');
+  var files = invLive_(invFolder_(c, 'update'), 'goodphone-server-' + version + '.exe.gz');
+  if (files.length !== 1 || files[0].getSize() > 52428800) throw invErr_('no_update');
+  if (!invMine_(files[0])) throw invErr_('not_owner');
+  var total = Math.ceil(files[0].getSize() / 2097152);
+  if (seq > total) throw invErr_('bad_request');
+  var bytes = files[0].getBlob().getBytes().slice((seq - 1) * 2097152, seq * 2097152);
+  return { seq: seq, total: total, size: bytes.length, data: Utilities.base64Encode(bytes) };
 }
 
 

@@ -2954,7 +2954,7 @@ function stepFail_(what, err) {
 }
 
 
-var CODE_VER = '3f729e30';
+var CODE_VER = '3d67b06b';
 var HEALTH_ = { beat: 'health:beat', setup: 'health:setupAt', seen: 'health:seen', tg: 'health:tg', ver: 'health:ver' };
 var HEALTH_STALE_MS = 30 * 60 * 1000; // 자동 실행이 이만큼 안 돌면 멈춘 거예요(10분마다 도니까 세 번 빠짐)
 var HEALTH_FIX_BEAT = ' 시트 메뉴 출퇴근 → setup 실행을 눌러 주세요. 그동안 미출근 알림과 밤 마감 정리가 멈춰 있어요.';
@@ -5778,6 +5778,9 @@ var INV_OPS_ = {
   backup_done: { fn: invOpBackupDone_, max: INV_.manifestMax + INV_.opMax },
   backup_list: { fn: invOpBackupList_, free: true, noEpoch: true },
   backup_get: { fn: invOpBackupGet_, free: true, noEpoch: true },
+  status: { fn: invOpStatus_ },
+  update_info: { fn: invOpUpdateInfo_ },
+  update_part: { fn: invOpUpdatePart_ },
 };
 
 function invDoor_(e) {
@@ -6386,6 +6389,118 @@ function invOpBackupGet_(c) {
   if (files.length !== 1) throw invErr_('no_backup');
   var bytes = files[0].getBlob().getBytes();
   return { seq: seq, size: bytes.length, sha256: invHex_(Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, bytes)), data: Utilities.base64Encode(bytes) };
+}
+
+
+var INV_ST_ = {
+  v: 'v', reason: ['daily', 'error', 'start'], mode: ['normal', 'moving', 'not_active', 'clock_wrong', 'setup'],
+  sent_at: 't', server_version: 's', schema_version: 'n', started_at: 't',
+  restarts: [{ stopped_at: 't', started_at: 't' }], errors: [{ at: 't', code: 's', n: 'n' }],
+  backup: { full_at: 't', full_ok: 'b', delta_at: 't', delta_ok: 'b', photos_at: 't', photos_ok: 'b' },
+  update: { last_check_at: 't', last_result: ['none', 'staged', 'installed', 'rolled_back', 'bad_signature', 'self_test_failed', 'skipped'], staged_version: 's' },
+  disk_free_mb: 'm', db_size_mb: 'm', photos_size_mb: 'm', clock_offset_ms: 'o',
+  windows: { build: 's', active_hours_start: 'h', active_hours_end: 'h', reboot_pending: 'b', smart_app_control: ['off', 'on', 'eval', 'unknown'] },
+  cloudflared: { version: 's', service: ['running', 'stopped', 'missing'] }
+};
+
+function invStatusOk_(v, rule) {
+  if (v === null || v === undefined) return true;
+  if (typeof rule === 'string') {
+    if (rule === 'v') return v === 1;
+    if (rule === 'b') return typeof v === 'boolean';
+    if (rule === 's') return typeof v === 'string' && /^[A-Za-z0-9._-]{0,40}$/.test(v);
+    var lim = { t: [0, 9999999999999], m: [0, 99999999], n: [0, 99999], h: [0, 23], o: [-9999999999999, 9999999999999] };
+    return invInt_(v) && Object.prototype.hasOwnProperty.call(lim, rule) && v >= lim[rule][0] && v <= lim[rule][1];
+  }
+  if (Array.isArray(rule)) {
+    if (typeof rule[0] === 'string') return typeof v === 'string' && rule.indexOf(v) >= 0;
+    if (!Array.isArray(v) || v.length > 20) return false;
+    for (var i = 0; i < v.length; i++) if (v[i] === null || typeof v[i] !== 'object' || Array.isArray(v[i]) || !invStatusOk_(v[i], rule[0])) return false;
+    return true;
+  }
+  if (typeof v !== 'object' || Array.isArray(v)) return false;
+  var keys = Object.keys(v);
+  for (var k = 0; k < keys.length; k++) {
+    if (!Object.prototype.hasOwnProperty.call(rule, keys[k]) || !invStatusOk_(v[keys[k]], rule[keys[k]])) return false;
+  }
+  return true;
+}
+
+function invDrive_() {
+  try {
+    var used = DriveApp.getStorageUsed(), limit = DriveApp.getStorageLimit();
+    return { used_mb: Math.floor(used / 1048576), free_mb: Math.max(0, Math.floor((limit - used) / 1048576)) };
+  } catch (err) {
+    return { used_mb: null, free_mb: null };
+  }
+}
+
+function invOpStatus_(c) {
+  var st = c.b.status;
+  if (!st || typeof st !== 'object' || Array.isArray(st) || JSON.stringify(st).length > 16384) throw invErr_('bad_request');
+  if (st.v !== 1 || !invStatusOk_(st, INV_ST_)) throw invErr_('bad_status_field');
+  var drive = invDrive_(), out = {};
+  Object.keys(st).forEach(function (k) { out[k] = st[k]; });
+  out.server = c.server;
+  out.epoch = c.epoch;
+  out.received_at = c.now;
+  out.code_ver = CODE_VER;
+  out.drive = drive;
+  invPut_(c, invFolder_(c, 'backup'), '상태.json', Utilities.newBlob(JSON.stringify(out), 'application/json', '상태.json'), '');
+  var w = st.windows || {};
+  c.sp.setProperty(INV_.status, JSON.stringify({
+    at: c.now,
+    sac: w.smart_app_control == null ? null : w.smart_app_control,
+    clock: st.clock_offset_ms == null ? null : st.clock_offset_ms,
+    free: drive.free_mb
+  }));
+  return { drive: drive };
+}
+
+function invVer_(s) {
+  var m = /^(\d+)\.(\d+)\.(\d+)$/.exec(typeof s === 'string' ? s : '');
+  return m ? [Number(m[1]), Number(m[2]), Number(m[3])] : null;
+}
+
+function invLive_(folder, name) {
+  var out = [], it = folder.getFilesByName(name);
+  while (it.hasNext()) {
+    var f = it.next();
+    if (!f.isTrashed()) out.push(f);
+  }
+  return out;
+}
+
+function invOpUpdateInfo_(c) {
+  var folder = invFolder_(c, 'update'), best = null, bestVer = null, it = folder.getFiles();
+  while (it.hasNext()) {
+    var f = it.next(), m = /^goodphone-server-(\d+\.\d+\.\d+)\.json$/.exec(f.getName());
+    if (!m || f.isTrashed() || !invMine_(f)) continue;
+    var j;
+    try { j = JSON.parse(f.getBlob().getDataAsString()); } catch (err) { continue; }
+    if (!j || typeof j !== 'object' || j.v !== 1 || j.version !== m[1] || !invInt_(j.size) || j.size < 1 || j.size > 52428800 ||
+      typeof j.sha256 !== 'string' || !INV_RE_.sha.test(j.sha256) || typeof j.sig !== 'string' || !/^[0-9a-f]{128}$/.test(j.sig)) continue;
+    var ver = invVer_(m[1]);
+    if (!bestVer || ver[0] > bestVer[0] || (ver[0] === bestVer[0] && (ver[1] > bestVer[1] || (ver[1] === bestVer[1] && ver[2] > bestVer[2])))) {
+      best = { v: 1, version: j.version, size: j.size, sha256: j.sha256, sig: j.sig };
+      bestVer = ver;
+    }
+  }
+  if (!best) return { available: false, manifest: null };
+  var exe = invLive_(folder, 'goodphone-server-' + best.version + '.exe.gz');
+  return { available: exe.length === 1 && invMine_(exe[0]) && exe[0].getSize() === best.size, manifest: best };
+}
+
+function invOpUpdatePart_(c) {
+  var version = c.b.version, seq = c.b.seq;
+  if (!invVer_(version) || !invInt_(seq) || seq < 1) throw invErr_('bad_request');
+  var files = invLive_(invFolder_(c, 'update'), 'goodphone-server-' + version + '.exe.gz');
+  if (files.length !== 1 || files[0].getSize() > 52428800) throw invErr_('no_update');
+  if (!invMine_(files[0])) throw invErr_('not_owner');
+  var total = Math.ceil(files[0].getSize() / 2097152);
+  if (seq > total) throw invErr_('bad_request');
+  var bytes = files[0].getBlob().getBytes().slice((seq - 1) * 2097152, seq * 2097152);
+  return { seq: seq, total: total, size: bytes.length, data: Utilities.base64Encode(bytes) };
 }
 
 
@@ -10409,4 +10524,4 @@ var PAGES = {
     "    }\n    if (i.tg !== '토큰만') { A.tgCode = null; $('tgCodeBox').hidden = true; }\n  }\n  function showTgCode(r) {\n    if (!r || !r.code) return;\n    A.tgCode = r;\n    $('tgCode').textContent = '/start ' + r.code;\n    $('tgOwnerOpen').href = r.bot ? 'https://t.me/' + r.bot + '?start=own' + r.code : '#';\n    $('tgOwnerOpen').hidden = !r.bot;\n    $('tgCodeBox').hidden = false;\n  }\n  function tgRun(fn, args, okText) {\n    $('tgMsg').className = 'msg';\n    $('tgMsg').textContent = '확인 중…';\n    return call.apply(null, [fn, A.cred].concat(args)).then(function (r) {\n      var info = r.info || r;\n      A.info = info;\n      renderSettings(info);\n      $('tgMsg').textContent = typeof okText === 'function' ? okText(r) : okText;\n    }).catch(function (e) {\n      $('tgMsg').className = 'msg bad';\n      $('tgMsg').textContent = e.message;\n    }).then(function () {\n      // '텔레그램 알림이 안 가요' 빨간 띠도 바로 다시 봐요(고쳤으면 사라지고, 안 되면 새 이유가 보여요)\n      if (fn === 'adminTelegramCheck' || $('health').querySelector('[data-health-key=\"tg\"]')) return loadToday();\n    });\n  }\n  $('tgCheck').addEventListener('click', function () {\n    tgRun('adminTelegramCheck', [], '연결돼 있어요! 텔레그램에 시험 메시지를 보냈어요.');\n  });\n  $('tgSave').addEventListener('click', function () {\n    var t = $('tgToken').value.trim();\n    if (!t) { $('tgMsg').className = 'msg bad'; $('tgMsg').textContent = '토큰을 붙여넣어 주세요.'; return; }\n    tgRun('adminTelegram', [t], function (r) {\n      $('tgToken').value = '';\n      showTgCode(r);\n      return '저장했어요' + (r.bot ? ' (@' + r.bot + ')' : '') + '. [텔레그램 열기]로 봇을 열어 [시작]을 누른 뒤 [연결 확인]을 누르세요.';\n    });\n  });\n  $('tgLink').addEventListener('click', function () {\n" +
     "    tgRun('adminTelegramLink', [], function () {\n      A.tgCode = null;\n      $('tgCodeBox').hidden = true;\n      return '연결됐어요! 텔레그램에 시험 메시지를 보냈어요.';\n    });\n  });\n  $('tgOff').addEventListener('click', function () {\n    if (!confirm('텔레그램 알림을 끌까요? 메일 주소가 있으면 메일로 알림이 가요.')) return;\n    tgRun('adminTelegramOff', [], '텔레그램 연결을 끊었어요.');\n  });\n\n  $('logout').addEventListener('click', function () {\n    if (!confirm('이 폰에서 로그아웃할까요? 다음에 들어올 때 비밀번호를 다시 넣어야 해요.')) return;\n    ss('att:admin', null);\n    ls('att:admin', null);\n    ls('att:admToday', null);\n    ss('att:typed', null);\n    location.reload();\n  });\n\n  var saved = ss('att:admin') || ls('att:admin');\n  if (saved) {\n    var cred = saved;\n    if (saved.charAt(0) === '{') { try { cred = JSON.parse(saved); } catch (e) { cred = null; } }\n    if (cred && typeof cred === 'object' && cred.name) setMode('mgr');\n    if (cred) showSaved(cred); // 마지막으로 본 [오늘]을 먼저(최신 내용이 오면 바꿔요)\n    login(cred);\n  }\n\n  /* 오늘 탭을 보고 있으면 1분마다 저절로 새로고침 */\n  setInterval(function () {\n    if (A.cred && current === 'today' && document.visibilityState === 'visible') loadToday(true);\n  }, 60000);\n</script>\n</body>\n</html>\n",
 };
-// ───── 여기가 끝이에요 (코드 버전 3f729e30) ─────
+// ───── 여기가 끝이에요 (코드 버전 3d67b06b) ─────
