@@ -2,6 +2,7 @@
 //! 같이 생겨요(등록부 시험이 이 목록을 봐요). 뒤 Task들은 `build()`에 줄만 더해요.
 
 pub mod batches;
+pub mod cost;
 pub mod edit;
 pub mod gate;
 pub mod input;
@@ -114,6 +115,9 @@ pub fn build() -> (Router<St>, Vec<(&'static str, &'static str)>) {
         .post("/model-names/{model_name_id}/fill-cost", models::fill_cost)
         .post("/models", models::add_colour)
         .post("/models/import", models::import)
+        .get("/cost-wait", cost::list)
+        .post("/cost-wait/apply", cost::apply)
+        .post("/cost-wait/paste", cost::paste)
         .into_parts()
 }
 
