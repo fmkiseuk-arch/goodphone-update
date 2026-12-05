@@ -384,6 +384,208 @@ test('hello: 공개 주소는 https://inv…만 기억해요', () => {
   }
 });
 
+/* ───── 세대 값·roster ───── */
+
+// 식 그대로의 세대 값
+const genOf = (name, pin, start) => crypto.createHmac('sha256', Buffer.from(GENKEY, 'base64'))
+  .update('gp-gen-v1\n' + name + '\n' + pin + '\n' + start, 'utf8').digest('hex').slice(0, 32);
+// 요청마다 새 실행처럼 기억을 비우고 roster를 불러요 → 답 객체
+const roster = (g, over) => { g.gs.MEMO_ = {}; return post(g, 'roster', {}, over); };
+const person = (r, name) => r.staff.find((s) => s.name === name);
+const genNow = (g, name) => { const p = person(roster(g), name); return p ? p.gen : undefined; };
+const addStaff = (g, rows) => {
+  const sh = g.sheet('직원');
+  let r = sh.getLastRow() + 1;
+  for (const row of rows) { sh.getRange(r++, 1, 1, 14).setValues([row]); }
+  g.gs.MEMO_ = {};
+};
+const srow = (name, store, pin, active = '') => [name, store, pin, 10320, '', '', '', '', '', '', '', active, '', ''];
+
+test('세대 값: 식 그대로예요', () => {
+  const g = world();
+  const r = roster(g);
+  assert.equal(r.ok, true);
+  assert.equal(person(r, '김시험').gen, genOf('김시험', '0123', '2020-01-01'));
+  assert.equal(person(r, '이시험').gen, genOf('이시험', '', '2020-01-01'), 'PIN이 없으면 PIN 자리가 빈 글');
+  assert.match(person(r, '김시험').gen, /^[0-9a-f]{32}$/);
+  // 입사일 칸을 다른 모양으로 적어도 같은 값
+  g.gs.hrWrite_(g.gs.hrFind_('김시험').row, { start: '2020. 1. 1' });
+  assert.equal(genNow(g, '김시험'), genOf('김시험', '0123', '2020-01-01'));
+});
+
+test('세대 값: 한글 이름이 다르면 값도 달라요', () => {
+  const g = world();
+  addStaff(g, [srow('시험가', '가게하나', '2468'), srow('시험관', '가게하나', '2468')]);
+  quiet(g, () => g.gs.setup());
+  g.gs.MEMO_ = {};
+  for (const n of ['시험가', '시험관']) g.gs.hrWrite_(g.gs.hrFind_(n).row, { start: '2020-01-01' });
+  const r = roster(g);
+  assert.notEqual(person(r, '시험가').gen, person(r, '시험관').gen);
+  assert.equal(person(r, '시험가').gen, genOf('시험가', '2468', '2020-01-01'));
+  assert.equal(person(r, '시험관').gen, genOf('시험관', '2468', '2020-01-01'));
+});
+
+test('세대 값: [인사] 탭이나 줄이 없어도 계산돼요', () => {
+  const g = world();
+  assert.equal(genNow(g, '테스트'), genOf('테스트', '1357', ''));
+  const orig = g.book.getSheetByName;
+  g.book.getSheetByName = (n) => (n === '인사' ? null : orig(n));
+  try {
+    assert.equal(genNow(g, '김시험'), genOf('김시험', '0123', ''));
+  } finally { g.book.getSheetByName = orig; }
+});
+
+test('세대 값: 바뀌는 때', () => {
+  const g = world();
+  const before = (n) => genNow(g, n);
+  let a = before('김시험');
+  g.gs.changePin('김시험', '0123', '4826');
+  let b = before('김시험');
+  assert.notEqual(a, b, 'changePin');
+  g.gs.adminSetPin(ADMIN, '김시험', '7391');
+  a = b; b = before('김시험');
+  assert.notEqual(a, b, 'adminSetPin');
+  // 처음 정하기
+  a = before('이시험');
+  g.gs.punch({ name: '이시험', pin: '2468', type: 'in', device: 'dddddddddddddddd', label: 'x', agree: true });
+  b = before('이시험');
+  assert.notEqual(a, b, '처음 정하기');
+  assert.equal(b, genOf('이시험', '2468', '2020-01-01'));
+  // [직원] PIN 칸을 손으로
+  a = before('박시험');
+  g.sheet('직원').getRange(3, 3).setValue('9517');
+  b = before('박시험');
+  assert.notEqual(a, b, '손으로 고침');
+  assert.equal(b, genOf('박시험', '9517', '2020-01-01'));
+  // 퇴사
+  assert.ok(person(roster(g), '박시험'));
+  g.gs.adminRetire(ADMIN, '박시험', '2026-12-03', '자진 퇴사');
+  assert.equal(person(roster(g), '박시험'), undefined, 'adminRetire');
+  // 마지막 근무일이 지나면 밤에 자동 퇴사
+  const g2 = world();
+  g2.gs.hrWrite_(g2.gs.hrFind_('박시험').row, { end: '2026-12-04' });
+  assert.ok(person(roster(g2), '박시험'));
+  g2.setKst('2026-12-05 05:10');
+  quiet(g2, () => g2.gs.checkMissing());
+  assert.equal(person(roster(g2), '박시험'), undefined, 'retireDue_');
+  // 이름 바꾸기
+  const g3 = world();
+  const old = genNow(g3, '김시험');
+  g3.gs.adminRename(ADMIN, '김시험', '김시험B');
+  const r3 = roster(g3);
+  assert.equal(person(r3, '김시험'), undefined);
+  assert.ok(person(r3, '김시험B'));
+  assert.notEqual(person(r3, '김시험B').gen, old);
+  // 같은 이름 다시 넣기: 퇴사한 최시험 줄은 두고 새 재직 줄
+  const g4 = world();
+  g4.gs.hrWrite_(g4.gs.hrFind_('최시험').row, { end: '2026-06-01', state: '퇴사' });
+  const oldChoi = genOf('최시험', '5678', '');
+  g4.sheet('직원').getRange(5, 12).setValue('');
+  g4.gs.MEMO_ = {};
+  const first = person(roster(g4), '최시험');
+  assert.equal(first.gen, oldChoi, '예전 줄로 계산한 값(입사일 빈 글)');
+  g4.gs.hrWrite_(0, { name: '최시험', store: '가게둘', state: '근무', start: '2026-12-01' });
+  const now4 = person(roster(g4), '최시험');
+  assert.equal(now4.gen, genOf('최시험', '5678', '2026-12-01'));
+  assert.notEqual(now4.gen, oldChoi);
+});
+
+test('세대 값: 키가 없으면 잠금 안에서 한 번만 만들어요', () => {
+  const g = world();
+  g.props.delete('invGenKey');
+  assert.equal(roster(g).ok, true);
+  const k = g.props.get('invGenKey');
+  assert.equal(Buffer.from(k, 'base64').length, 32);
+  const g1 = person(roster(g), '김시험').gen;
+  assert.equal(g.props.get('invGenKey'), k);
+  assert.equal(person(roster(g), '김시험').gen, g1);
+  // 잠금을 얻는 사이 다른 요청이 먼저 적어 두면 그 값을 써요
+  const h = world();
+  h.props.delete('invGenKey');
+  const other = Buffer.alloc(32, 9).toString('base64');
+  h.onLock = () => { if (!h.props.has('invGenKey')) h.props.set('invGenKey', other); };
+  assert.equal(roster(h).ok, true);
+  assert.equal(h.props.get('invGenKey'), other);
+  assert.equal(person(roster(h), '김시험').gen, crypto.createHmac('sha256', Buffer.from(other, 'base64'))
+    .update('gp-gen-v1\n김시험\n0123\n2020-01-01', 'utf8').digest('hex').slice(0, 32));
+  // 잠금을 못 얻으면 internal, 키는 여전히 없어요
+  const j = world();
+  j.props.delete('invGenKey');
+  j.setLockBusy(true);
+  const lines = logs(j);
+  assert.equal(roster(j).code, 'internal');
+  assert.equal(j.props.has('invGenKey'), false);
+  assert.equal(lines.length, 0, 'invErr_는 기록하지 않아요');
+});
+
+test('roster: 재직 직원과 매장만, 비밀번호·폰·텔레그램·시급은 없어요', () => {
+  const g = world();
+  addStaff(g, [srow('예시직원', '가게하나', '1111')]);
+  const r = roster(g);
+  assert.deepEqual(r.staff.map((s) => s.name), ['김시험', '박시험', '이시험', '테스트']);
+  for (const s of r.staff) assert.deepEqual(Object.keys(s).sort(), ['dup', 'gen', 'home_store', 'name', 'test'].sort());
+  assert.deepEqual(r.staff.map((s) => s.test), [false, false, false, true]);
+  assert.deepEqual(r.staff.map((s) => s.home_store), ['가게하나', '가게하나', '가게둘', '가게하나']);
+  assert.deepEqual(r.stores, ['가게하나', '가게둘']);
+  const text = JSON.stringify({ ...r, staff: r.staff.map((s) => ({ ...s, gen: null })) });
+  for (const w of ['0123', '246813', 'pin', 'wage', 'tg', 'device']) assert.equal(text.includes(w), false, w);
+});
+
+test('roster: 직원이 50명이어도 시트 읽기가 늘지 않아요', () => {
+  const count = (n) => {
+    const g = world();
+    const rows = [];
+    for (let i = 0; i < n; i++) rows.push(srow('직원' + String.fromCharCode(0xac00 + i * 7), '가게하나', String(1000 + i)));
+    addStaff(g, rows);
+    quiet(g, () => g.gs.setup());
+    g.gs.MEMO_ = {};
+    const seen = {};
+    for (const nm of ['직원', '인사']) {
+      const sh = g.sheet(nm), orig = sh.getRange.bind(sh);
+      seen[nm] = 0;
+      sh.getRange = (...a) => { seen[nm]++; return orig(...a); };
+    }
+    const r = roster(g);
+    assert.equal(r.ok, true);
+    assert.ok(r.staff.length >= n);
+    return seen;
+  };
+  const small = count(5), big = count(50);
+  assert.deepEqual(big, small);
+});
+
+test('roster: 본문 상한은 기본 65,536글자', () => {
+  const g = world();
+  assert.equal(postLen(g, 'roster', {}, 65536).ok, true);
+  assert.equal(postLen(g, 'roster', {}, 65537).code, 'bad_request');
+});
+
+test('roster: 명단에 없는 매장 이름은 그대로', () => {
+  const g = world();
+  addStaff(g, [srow('시험가', '없는가게', '2468')]);
+  assert.equal(person(roster(g), '시험가').home_store, '없는가게');
+});
+
+test('roster: 같은 이름이 둘이면 dup:true·gen:null', () => {
+  const g = world();
+  addStaff(g, [srow('김시험', '가게둘', '9999')]);
+  const r = roster(g);
+  assert.equal(r.staff.filter((s) => s.name === '김시험').length, 1);
+  assert.equal(person(r, '김시험').dup, true);
+  assert.equal(person(r, '김시험').gen, null);
+  const h = world();
+  addStaff(h, [srow('김 시험', '가게둘', '9999')]);
+  const two = roster(h).staff.filter((s) => s.name.replace(/\s/g, '') === '김시험');
+  assert.equal(two.length, 2);
+  assert.ok(two.every((s) => s.dup === true && s.gen === null));
+});
+
+test('roster: epoch이 없으면 bad_request', () => {
+  const g = world();
+  assert.equal(post(g, 'roster', {}, { epoch: undefined }).code, 'bad_request');
+  assert.equal(post(g, 'roster', {}, { epoch: null }).code, 'bad_request');
+});
+
 /* ───── 표면: 웹 화면에서 부를 수 있는 함수와 ES5 ───── */
 
 // 이 계획 전에 Code.gs에 있던 '_'로 안 끝나는 함수(109개)

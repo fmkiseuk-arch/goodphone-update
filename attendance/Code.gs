@@ -6621,7 +6621,7 @@ function backupPrune_(folder, id) {
 // 캐시: inv:r:<req>(같은 요청 표시, 10분) · inv:bk(틀린 키 '날짜|횟수', 6시간)
 // max: 가장 큰 본문(backup_part 조각 4MB의 base64 5,592,408글자 + 64KB), opMax: 기능마다의 기본 상한
 var INV_ = {
-  key: 'invKey', active: 'inv:active', seen: 'inv:seen', url: 'inv:url', mark: 'inv:r:', badKey: 'inv:bk',
+  key: 'invKey', genKey: 'invGenKey', active: 'inv:active', seen: 'inv:seen', url: 'inv:url', mark: 'inv:r:', badKey: 'inv:bk',
   max: 5657944, opMax: 65536, urlMax: 200, seenMs: 300000, markSec: 600, badKeySec: 21600,
 };
 // 실패 코드마다 서버가 그대로 띄울 수 있는 한 줄(약속 1-11)
@@ -6660,6 +6660,7 @@ var INV_RE_ = {
 // 기능 표(뒤 태스크가 기능을 더해요). 요청에서 온 op로 찾을 때는 hasOwnProperty로 봐요
 var INV_OPS_ = {
   hello: { fn: invOpHello_, noEpoch: true },
+  roster: { fn: invOpRoster_ },
 };
 
 /** 봉투를 차례로 보고 기능을 불러요 → 답 객체(now 없이). 실패는 invErr_로 던져요. */
@@ -6745,6 +6746,88 @@ function invOpHello_(c) {
   if (epoch !== had || c.now - (Number(seen.at) || 0) >= INV_.seenMs) c.sp.setProperty(INV_.seen, JSON.stringify({ at: c.now, epoch: epoch }));
   if (url != null && url !== c.all[INV_.url]) c.sp.setProperty(INV_.url, url);
   return { code_ver: CODE_VER, needs_redeploy: String(c.all[HEALTH_.ver] || '').split(',').indexOf(CODE_VER) > 0 };
+}
+
+// 글 → UTF-8 바이트, 바이트 → 소문자 16진수 글. hmac_는 글을 asciiBytes_로 깎아서 한글에 못 써요
+function invUtf8_(s) { return Utilities.newBlob(String(s)).getBytes(); }
+function invHex_(bytes) {
+  var o = '';
+  for (var i = 0; i < bytes.length; i++) o += ('0' + (bytes[i] & 0xff).toString(16)).slice(-2);
+  return o;
+}
+
+// 새 키 재료 32바이트(hrKey_와 같은 법: 무작위 글들의 SHA-256)
+function invRandom32_() {
+  var seed = Utilities.getUuid() + Utilities.getUuid() + Date.now() + Math.random();
+  return u8_(Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, seed));
+}
+
+/**
+ * 세대 값 키(속성 invGenKey, 바이트 32개). 없으면 잠금 안에서 다시 읽어 보고 그때도 없을 때만 만들어요(있는 값은 덮어쓰지 않아요).
+ * 잠금을 못 얻으면 internal이에요.
+ */
+function invGenKey_(c) {
+  var have = c.all[INV_.genKey];
+  if (have) return u8_(Utilities.base64Decode(have));
+  var lock = LockService.getScriptLock();
+  if (!lock.tryLock(10000)) throw invErr_('internal');
+  var k;
+  try {
+    k = c.sp.getProperty(INV_.genKey);
+    if (!k) {
+      k = Utilities.base64Encode(s8_(invRandom32_()));
+      c.sp.setProperty(INV_.genKey, k);
+    }
+  } finally {
+    lock.releaseLock();
+  }
+  return u8_(Utilities.base64Decode(k));
+}
+
+/** 세대 값: HMAC-SHA256(키, 'gp-gen-v1\n이름\nPIN\n입사일')의 앞 16바이트(16진수 32자). 글과 키 모두 바이트 배열로 넘겨요. */
+function invGen_(key, name, pin, start) {
+  var text = 'gp-gen-v1\n' + name + '\n' + pin + '\n' + start;
+  return invHex_(u8_(Utilities.computeHmacSha256Signature(s8_(invUtf8_(text)), s8_(key))).slice(0, 16));
+}
+
+// 이름 비교용: 빈칸을 모두 뺀 이름
+function invNameKey_(name) { return String(name).replace(/\s+/g, ''); }
+
+/**
+ * 재직 직원 줄(재직 줄만, [직원] 줄 순서) {name, key, store, pin, dup, sample, test, gen}과 이름 열쇠별 줄 묶음.
+ * 시트는 한 번씩만 읽고(staff_·hrDates_·storeNames_), 요청 하나에 한 번만 계산해요.
+ */
+function invPeople_(c) {
+  return memo_('invPeople', function () {
+    var names = storeNames_(), dates = hrDates_(), rows = [], byKey = Object.create(null), key = null;
+    staff_().forEach(function (p) {
+      if (!p.active) return;
+      var k = invNameKey_(p.name);
+      var r = { name: p.name, key: k, store: p.store ? (Object.prototype.hasOwnProperty.call(names, p.store) && names[p.store] ? names[p.store] : p.store) : null,
+        pin: p.pin, dup: false, sample: p.name === '예시직원', test: p.name === TEST_NAME, gen: null };
+      rows.push(r);
+      if (Object.prototype.hasOwnProperty.call(byKey, k)) byKey[k].push(r); else byKey[k] = [r];
+    });
+    rows.forEach(function (r) {
+      r.dup = byKey[r.key].length > 1;
+      if (r.dup || r.sample) return;
+      if (!key) key = invGenKey_(c);
+      var d = Object.prototype.hasOwnProperty.call(dates, r.name) ? dates[r.name] : null;
+      r.gen = invGen_(key, r.name, r.pin, (d && d.start) || '');
+    });
+    return { rows: rows, byKey: byKey };
+  });
+}
+
+/** roster: 재직 직원(이름·소속 매장·테스트 계정 여부·세대 값·같은 이름 표시)과 매장 이름들. 예시직원은 빼고, 글자가 똑같은 이름은 한 줄로 내요. */
+function invOpRoster_(c) {
+  var seen = {}, staff = [];
+  invPeople_(c).rows.forEach(function (r) {
+    if (r.sample || Object.prototype.hasOwnProperty.call(seen, r.name)) return;
+    seen[r.name] = true;
+    staff.push({ name: r.name, home_store: r.store, test: r.test, gen: r.gen, dup: r.dup });
+  });
+  return { staff: staff, stores: stores_().map(function (st) { return st.name; }) };
 }
 
 

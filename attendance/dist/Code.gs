@@ -2954,7 +2954,7 @@ function stepFail_(what, err) {
 }
 
 
-var CODE_VER = 'd344d0da';
+var CODE_VER = '756723a2';
 var HEALTH_ = { beat: 'health:beat', setup: 'health:setupAt', seen: 'health:seen', tg: 'health:tg', ver: 'health:ver' };
 var HEALTH_STALE_MS = 30 * 60 * 1000; // 자동 실행이 이만큼 안 돌면 멈춘 거예요(10분마다 도니까 세 번 빠짐)
 var HEALTH_FIX_BEAT = ' 시트 메뉴 출퇴근 → setup 실행을 눌러 주세요. 그동안 미출근 알림과 밤 마감 정리가 멈춰 있어요.';
@@ -5727,7 +5727,7 @@ function backupPrune_(folder, id) {
 
 
 var INV_ = {
-  key: 'invKey', active: 'inv:active', seen: 'inv:seen', url: 'inv:url', mark: 'inv:r:', badKey: 'inv:bk',
+  key: 'invKey', genKey: 'invGenKey', active: 'inv:active', seen: 'inv:seen', url: 'inv:url', mark: 'inv:r:', badKey: 'inv:bk',
   max: 5657944, opMax: 65536, urlMax: 200, seenMs: 300000, markSec: 600, badKeySec: 21600,
 };
 var INV_MSG_ = {
@@ -5763,6 +5763,7 @@ var INV_RE_ = {
 };
 var INV_OPS_ = {
   hello: { fn: invOpHello_, noEpoch: true },
+  roster: { fn: invOpRoster_ },
 };
 
 function invDoor_(e) {
@@ -5830,6 +5831,75 @@ function invOpHello_(c) {
   if (epoch !== had || c.now - (Number(seen.at) || 0) >= INV_.seenMs) c.sp.setProperty(INV_.seen, JSON.stringify({ at: c.now, epoch: epoch }));
   if (url != null && url !== c.all[INV_.url]) c.sp.setProperty(INV_.url, url);
   return { code_ver: CODE_VER, needs_redeploy: String(c.all[HEALTH_.ver] || '').split(',').indexOf(CODE_VER) > 0 };
+}
+
+function invUtf8_(s) { return Utilities.newBlob(String(s)).getBytes(); }
+function invHex_(bytes) {
+  var o = '';
+  for (var i = 0; i < bytes.length; i++) o += ('0' + (bytes[i] & 0xff).toString(16)).slice(-2);
+  return o;
+}
+
+function invRandom32_() {
+  var seed = Utilities.getUuid() + Utilities.getUuid() + Date.now() + Math.random();
+  return u8_(Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, seed));
+}
+
+function invGenKey_(c) {
+  var have = c.all[INV_.genKey];
+  if (have) return u8_(Utilities.base64Decode(have));
+  var lock = LockService.getScriptLock();
+  if (!lock.tryLock(10000)) throw invErr_('internal');
+  var k;
+  try {
+    k = c.sp.getProperty(INV_.genKey);
+    if (!k) {
+      k = Utilities.base64Encode(s8_(invRandom32_()));
+      c.sp.setProperty(INV_.genKey, k);
+    }
+  } finally {
+    lock.releaseLock();
+  }
+  return u8_(Utilities.base64Decode(k));
+}
+
+function invGen_(key, name, pin, start) {
+  var text = 'gp-gen-v1\n' + name + '\n' + pin + '\n' + start;
+  return invHex_(u8_(Utilities.computeHmacSha256Signature(s8_(invUtf8_(text)), s8_(key))).slice(0, 16));
+}
+
+function invNameKey_(name) { return String(name).replace(/\s+/g, ''); }
+
+function invPeople_(c) {
+  return memo_('invPeople', function () {
+    var names = storeNames_(), dates = hrDates_(), rows = [], byKey = Object.create(null), key = null;
+    staff_().forEach(function (p) {
+      if (!p.active) return;
+      var k = invNameKey_(p.name);
+      var r = { name: p.name, key: k, store: p.store ? (Object.prototype.hasOwnProperty.call(names, p.store) && names[p.store] ? names[p.store] : p.store) : null,
+        pin: p.pin, dup: false, sample: p.name === '예시직원', test: p.name === TEST_NAME, gen: null };
+      rows.push(r);
+      if (Object.prototype.hasOwnProperty.call(byKey, k)) byKey[k].push(r); else byKey[k] = [r];
+    });
+    rows.forEach(function (r) {
+      r.dup = byKey[r.key].length > 1;
+      if (r.dup || r.sample) return;
+      if (!key) key = invGenKey_(c);
+      var d = Object.prototype.hasOwnProperty.call(dates, r.name) ? dates[r.name] : null;
+      r.gen = invGen_(key, r.name, r.pin, (d && d.start) || '');
+    });
+    return { rows: rows, byKey: byKey };
+  });
+}
+
+function invOpRoster_(c) {
+  var seen = {}, staff = [];
+  invPeople_(c).rows.forEach(function (r) {
+    if (r.sample || Object.prototype.hasOwnProperty.call(seen, r.name)) return;
+    seen[r.name] = true;
+    staff.push({ name: r.name, home_store: r.store, test: r.test, gen: r.gen, dup: r.dup });
+  });
+  return { staff: staff, stores: stores_().map(function (st) { return st.name; }) };
 }
 
 
@@ -9852,4 +9922,4 @@ var PAGES = {
     "    }\n    if (i.tg !== '토큰만') { A.tgCode = null; $('tgCodeBox').hidden = true; }\n  }\n  function showTgCode(r) {\n    if (!r || !r.code) return;\n    A.tgCode = r;\n    $('tgCode').textContent = '/start ' + r.code;\n    $('tgOwnerOpen').href = r.bot ? 'https://t.me/' + r.bot + '?start=own' + r.code : '#';\n    $('tgOwnerOpen').hidden = !r.bot;\n    $('tgCodeBox').hidden = false;\n  }\n  function tgRun(fn, args, okText) {\n    $('tgMsg').className = 'msg';\n    $('tgMsg').textContent = '확인 중…';\n    return call.apply(null, [fn, A.cred].concat(args)).then(function (r) {\n      var info = r.info || r;\n      A.info = info;\n      renderSettings(info);\n      $('tgMsg').textContent = typeof okText === 'function' ? okText(r) : okText;\n    }).catch(function (e) {\n      $('tgMsg').className = 'msg bad';\n      $('tgMsg').textContent = e.message;\n    }).then(function () {\n      // '텔레그램 알림이 안 가요' 빨간 띠도 바로 다시 봐요(고쳤으면 사라지고, 안 되면 새 이유가 보여요)\n      if (fn === 'adminTelegramCheck' || $('health').querySelector('[data-health-key=\"tg\"]')) return loadToday();\n    });\n  }\n  $('tgCheck').addEventListener('click', function () {\n    tgRun('adminTelegramCheck', [], '연결돼 있어요! 텔레그램에 시험 메시지를 보냈어요.');\n  });\n  $('tgSave').addEventListener('click', function () {\n    var t = $('tgToken').value.trim();\n    if (!t) { $('tgMsg').className = 'msg bad'; $('tgMsg').textContent = '토큰을 붙여넣어 주세요.'; return; }\n    tgRun('adminTelegram', [t], function (r) {\n      $('tgToken').value = '';\n      showTgCode(r);\n      return '저장했어요' + (r.bot ? ' (@' + r.bot + ')' : '') + '. [텔레그램 열기]로 봇을 열어 [시작]을 누른 뒤 [연결 확인]을 누르세요.';\n    });\n  });\n  $('tgLink').addEventListener('click', function () {\n" +
     "    tgRun('adminTelegramLink', [], function () {\n      A.tgCode = null;\n      $('tgCodeBox').hidden = true;\n      return '연결됐어요! 텔레그램에 시험 메시지를 보냈어요.';\n    });\n  });\n  $('tgOff').addEventListener('click', function () {\n    if (!confirm('텔레그램 알림을 끌까요? 메일 주소가 있으면 메일로 알림이 가요.')) return;\n    tgRun('adminTelegramOff', [], '텔레그램 연결을 끊었어요.');\n  });\n\n  $('logout').addEventListener('click', function () {\n    if (!confirm('이 폰에서 로그아웃할까요? 다음에 들어올 때 비밀번호를 다시 넣어야 해요.')) return;\n    ss('att:admin', null);\n    ls('att:admin', null);\n    ls('att:admToday', null);\n    ss('att:typed', null);\n    location.reload();\n  });\n\n  var saved = ss('att:admin') || ls('att:admin');\n  if (saved) {\n    var cred = saved;\n    if (saved.charAt(0) === '{') { try { cred = JSON.parse(saved); } catch (e) { cred = null; } }\n    if (cred && typeof cred === 'object' && cred.name) setMode('mgr');\n    if (cred) showSaved(cred); // 마지막으로 본 [오늘]을 먼저(최신 내용이 오면 바꿔요)\n    login(cred);\n  }\n\n  /* 오늘 탭을 보고 있으면 1분마다 저절로 새로고침 */\n  setInterval(function () {\n    if (A.cred && current === 'today' && document.visibilityState === 'visible') loadToday(true);\n  }, 60000);\n</script>\n</body>\n</html>\n",
 };
-// ───── 여기가 끝이에요 (코드 버전 d344d0da) ─────
+// ───── 여기가 끝이에요 (코드 버전 756723a2) ─────
