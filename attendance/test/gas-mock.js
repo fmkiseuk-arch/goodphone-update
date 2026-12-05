@@ -300,6 +300,14 @@ const s8 = (b) => Array.from(b, (x) => (x > 127 ? x - 256 : x));
 // GAS_FILE: 다른 코드 파일로 모든 테스트를 돌려 볼 때(예: 주석을 뺀 붙여넣기용 코드가 원본과 똑같이 도는지)
 function createGas({ now, file = process.env.GAS_FILE || path.join(__dirname, '..', 'Code.gs') }) {
   const sessionUser = { active: 'owner@example.com' };
+  // 시험용: 구글 서비스를 부른 횟수(재고 입구 시험이 '틀린 키는 시트를 안 읽어요' 같은 것을 봐요)
+  //  book: 시트 파일 열기 · propRead·propWrite: 스크립트 속성 읽기·쓰기 · lock: 잠금 얻기(tryLock·waitLock) · drive: 드라이브 함수 · fetch: UrlFetchApp.fetch
+  //  driveInLock·fetchInLock: 그 가운데 잠금을 잡은 채 부른 수
+  const calls = { book: 0, propRead: 0, propWrite: 0, lock: 0, drive: 0, fetch: 0, driveInLock: 0, fetchInLock: 0 };
+  // 돌려줄 g를 먼저 만들어 둬요. 잠금을 얻으면 g.lockHeld = true이고 g.onLock()을 불러요(releaseLock이면 false).
+  // g.cacheTtl: 캐시 칸 → put의 셋째 값(초)
+  const api = { calls, lockHeld: false, onLock: null, cacheTtl: new Map() };
+  const lockGot = () => { api.lockHeld = true; if (api.onLock) api.onLock(); };
   const sheets = [];
   const book = {
     getSheetByName: (n) => sheets.find((s) => s.name === n) || null,
@@ -349,6 +357,21 @@ function createGas({ now, file = process.env.GAS_FILE || path.join(__dirname, '.
   const drive = { files: [], folders: [], fail: '', seq: 0 };
   const driveIter = (list) => { let i = 0; return { hasNext: () => i < list.length, next: () => { if (i >= list.length) throw new Error('No more items'); return list[i++]; } }; };
   const driveCheck = () => { if (drive.fail) throw new Error(drive.fail); };
+  // DriveApp·가짜 폴더·파일의 함수를 부를 때마다 calls.drive를 하나 올려요(잠금 중이면 driveInLock도).
+  // 가짜 안에서 서로 부르는 것은 세지 않아요. 폴더·파일에 새 함수를 더할 때는 아래 Object.assign 안에 넣어야 세져요
+  let driveDepth = 0;
+  const driveCount = (o) => {
+    for (const k of Object.keys(o)) {
+      const fn = o[k];
+      if (typeof fn !== 'function') continue;
+      o[k] = (...a) => {
+        if (!driveDepth) { calls.drive++; if (api.lockHeld) calls.driveInLock++; }
+        driveDepth++;
+        try { return fn(...a); } finally { driveDepth--; }
+      };
+    }
+    return o;
+  };
   const driveFile = (name, parent, desc) => {
     const f = { id: 'file' + (++drive.seq), name, parent: parent || null, desc: desc || '', trashed: false, created: clock };
     Object.assign(f, {
@@ -359,7 +382,7 @@ function createGas({ now, file = process.env.GAS_FILE || path.join(__dirname, '.
       setTrashed: (t) => { driveCheck(); f.trashed = !!t; return f; },
       makeCopy: (n, folder) => { driveCheck(); const c = driveFile(n, folder && folder.getId()); c.source = f.id; drive.files.push(c); return c; },
     });
-    return f;
+    return driveCount(f);
   };
   const driveFolder = (name) => {
     const d = { id: 'folder' + (++drive.seq), name, trashed: false };
@@ -376,7 +399,7 @@ function createGas({ now, file = process.env.GAS_FILE || path.join(__dirname, '.
         return f;
       },
     });
-    return d;
+    return driveCount(d);
   };
   const sheetFile = driveFile('굳폰 출퇴근', null);
   sheetFile.id = 'TEST';
@@ -391,9 +414,9 @@ function createGas({ now, file = process.env.GAS_FILE || path.join(__dirname, '.
     console,
     Date: FakeDate,
     SpreadsheetApp: {
-      getActiveSpreadsheet: () => book,
-      getActive: () => book,
-      openById: (id) => { openedIds.push(id); if (others.has(id)) return others.get(id); if (id && id !== 'TEST' && ctx.SHEET_ID !== id && /^[A-Za-z0-9_-]{20,}$/.test(id)) throw new Error('Requested entity was not found.'); return book; },
+      getActiveSpreadsheet: () => { calls.book++; return book; },
+      getActive: () => { calls.book++; return book; },
+      openById: (id) => { calls.book++; openedIds.push(id); if (others.has(id)) return others.get(id); if (id && id !== 'TEST' && ctx.SHEET_ID !== id && /^[A-Za-z0-9_-]{20,}$/.test(id)) throw new Error('Requested entity was not found.'); return book; },
       getUi: () => { throw new Error('Cannot call SpreadsheetApp.getUi() from this context.'); },
       flush: () => {},
       BorderStyle: { SOLID: 'SOLID', SOLID_MEDIUM: 'SOLID_MEDIUM', SOLID_THICK: 'SOLID_THICK' },
@@ -409,18 +432,24 @@ function createGas({ now, file = process.env.GAS_FILE || path.join(__dirname, '.
         return b;
       },
     },
-    CacheService: { getScriptCache: () => ({ get: (k) => (cache.has(k) ? cache.get(k) : null), put: (k, v) => cache.set(k, v), remove: (k) => cache.delete(k) }) },
-    LockService: { getScriptLock: () => ({ waitLock() {}, tryLock() { return !lockBusy; }, releaseLock() {} }) },
+    CacheService: { getScriptCache: () => ({ get: (k) => (cache.has(k) ? cache.get(k) : null), put: (k, v, ttl) => { api.cacheTtl.set(k, ttl); return cache.set(k, v); }, remove: (k) => cache.delete(k) }) },
+    LockService: {
+      getScriptLock: () => ({
+        waitLock() { calls.lock++; lockGot(); },
+        tryLock() { calls.lock++; if (lockBusy) return false; lockGot(); return true; },
+        releaseLock() { api.lockHeld = false; },
+      }),
+    },
     PropertiesService: {
       getScriptProperties: () => ({
-        getProperties: () => Object.fromEntries(props),
-        getProperty: (k) => (props.has(k) ? props.get(k) : null),
-        setProperty: (k, v) => props.set(k, v),
-        deleteProperty: (k) => props.delete(k),
+        getProperties: () => { calls.propRead++; return Object.fromEntries(props); },
+        getProperty: (k) => { calls.propRead++; return props.has(k) ? props.get(k) : null; },
+        setProperty: (k, v) => { calls.propWrite++; return props.set(k, v); },
+        deleteProperty: (k) => { calls.propWrite++; return props.delete(k); },
       }),
     },
     MailApp: { sendEmail: (to, subject, body) => mails.push({ to, subject, body }) },
-    DriveApp: {
+    DriveApp: driveCount({
       getFileById: (id) => {
         driveCheck();
         const f = id === sheetFile.id ? sheetFile : drive.files.find((x) => x.id === id);
@@ -442,9 +471,11 @@ function createGas({ now, file = process.env.GAS_FILE || path.join(__dirname, '.
         return driveIter(drive.folders.filter((x) => m && x.name === m[1] && (!mine || !x.owner || x.owner === 'me') && (!live || !x.trashed)));
       },
       createFolder: (n) => { driveCheck(); const d = driveFolder(n); drive.folders.push(d); return d; },
-    },
+    }),
     UrlFetchApp: {
       fetch: (url, opts) => {
+        calls.fetch++;
+        if (api.lockHeld) calls.fetchInLock++;
         const m = /^https:\/\/api\.telegram\.org\/bot([^/]+)\/(\w+)$/.exec(url);
         if (!m) throw new Error('unexpected fetch ' + url);
         const [, token, method] = m;
@@ -498,7 +529,7 @@ function createGas({ now, file = process.env.GAS_FILE || path.join(__dirname, '.
       },
     },
     ContentService: {
-      MimeType: { VCARD: 'VCARD', TEXT: 'TEXT' },
+      MimeType: { VCARD: 'VCARD', TEXT: 'TEXT', JSON: 'JSON' },
       createTextOutput: (text) => {
         const o = { text: String(text), mime: 'TEXT', file: '' };
         o.setMimeType = (m) => { o.mime = m; return o; };
@@ -528,7 +559,7 @@ function createGas({ now, file = process.env.GAS_FILE || path.join(__dirname, '.
     }
   }
 
-  return {
+  return Object.assign(api, {
     gs: ctx,
     book,
     sheet: (n) => book.getSheetByName(n),
@@ -545,7 +576,9 @@ function createGas({ now, file = process.env.GAS_FILE || path.join(__dirname, '.
     drive,
     /** 'YYYY-MM-DD HH:mm' (한국 시간) 으로 시계를 맞춰요. */
     setKst(s) { clock = Date.parse(s.replace(' ', 'T') + ':00+09:00'); },
-  };
+    /** 시계를 밀리초로 맞춰요(setKst처럼). */
+    setNow(ms) { clock = ms; },
+  });
 }
 
 module.exports = { createGas, Sheet, hooks };

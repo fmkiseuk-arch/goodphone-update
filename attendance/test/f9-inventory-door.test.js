@@ -1,0 +1,843 @@
+// 재고 서버 입구(doPost): 재고 서버(가게 PC)만 부르는 출퇴근 입구의 봉투·키 확인과 기능들
+// 기준: docs/superpowers/specs/2026-12-04-inventory-stage1-contracts.md 3장
+// 실행: node --test attendance/test/f9-inventory-door.test.js (한 묶음만: --test-name-pattern='^(봉투|hello):')
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const crypto = require('crypto');
+const fs = require('fs');
+const path = require('path');
+const { createGas } = require('./gas-mock');
+
+// 스크립트 안에서 만든 배열·객체를 평범한 값으로 바꿔서 비교해요
+const plain = (x) => JSON.parse(JSON.stringify(x));
+const KEY = 'test-key-' + 'x'.repeat(34); // 43자
+const GENKEY = Buffer.alloc(32, 7).toString('base64');
+const SERVER = '0a'.repeat(16), OTHER = '0b'.repeat(16), EPOCH = '1e'.repeat(16), EPOCH2 = '2e'.repeat(16);
+const ADMIN = '582941';
+const TOKEN = '123456789:' + 'A'.repeat(35);
+const T0 = Date.parse('2026-12-04T14:00:00+09:00'); // world()의 시계
+
+// setup이 남기는 진행 글은 시험 출력에 안 보이게 해요(오류 글은 그대로 보여요)
+function quiet(g, fn) {
+  const c = g.gs.console;
+  g.gs.console = { log() {}, info() {}, warn: (...a) => c.warn(...a), error: (...a) => c.error(...a) };
+  try { return fn(); } finally { g.gs.console = c; }
+}
+
+// [인사] 김시험·박시험·이시험의 입사일 2020-01-01
+function hrFill(g) {
+  for (const n of ['김시험', '박시험', '이시험']) {
+    g.gs.MEMO_ = {};
+    if (!g.gs.hrFind_(n)) g.gs.syncHr_();
+    g.gs.hrWrite_(g.gs.hrFind_(n).row, { start: '2020-01-01' });
+  }
+  g.gs.MEMO_ = {};
+}
+
+// 2026-12-04(금) 14:00. [매장] 가게하나(10:00-20:00, 점장 박시험)·가게둘(12:00-21:00)
+// [직원] 2줄 김시험(가게하나, PIN 0123) · 3줄 박시험(가게하나, 246813) · 4줄 이시험(가게둘, PIN 없음) · 5줄 최시험(가게둘, 5678, 재직 X) · 6줄 테스트(가게하나, 1357)
+// [인사] 김시험·박시험·이시험의 입사일 2020-01-01. [설정] 관리자PIN=ADMIN, 위치확인=안함, 인사정보필수=안함, 앱시작일=2026-01-01
+// 속성 invKey=KEY, invGenKey=GENKEY, inv:active=SERVER (world({claim:false})면 inv:active 없이)
+function world({ claim = true } = {}) {
+  const g = createGas({ now: T0 });
+  quiet(g, () => {
+    g.gs.setup();
+    g.sheet('매장').getRange(2, 1, 2, 7).setValues([
+      ['가게하나', '10:00', '20:00', '', '', '', ''],
+      ['가게둘', '12:00', '21:00', '', '', '', ''],
+    ]);
+    g.sheet('매장').getRange(2, 8).setValue('박시험');
+    //  이름 매장 PIN 시급 월 화 수 목 금 토 일 재직 등록폰 새폰요청
+    g.sheet('직원').getRange(2, 1, 5, 14).setValues([
+      ['김시험', '가게하나', '0123', 10320, '', '', '', '', '', '', '', '', '', ''],
+      ['박시험', '가게하나', '246813', 12000, '', '', '', '', '', '', '', '', '', ''],
+      ['이시험', '가게둘', '', 10320, '', '', '', '', '', '', '', '', '', ''],
+      ['최시험', '가게둘', '5678', 10320, '', '', '', '', '', '', '', 'X', '', ''],
+      ['테스트', '가게하나', '1357', 10320, '', '', '', '', '', '', '', '', '', ''],
+    ]);
+    g.gs.setSetting_('관리자PIN', ADMIN);
+    g.gs.setSetting_('위치확인', '안함');
+    g.gs.setSetting_('인사정보필수', '안함');
+    g.gs.setSetting_('앱시작일', '2026-01-01');
+    g.gs.setup(); // 새 직원 줄을 휴무표·[인사]에
+    hrFill(g);
+  });
+  g.props.set('invKey', KEY);
+  g.props.set('invGenKey', GENKEY);
+  if (claim) g.props.set('inv:active', SERVER);
+  g.gs.MEMO_ = {};
+  return g;
+}
+
+// 봉투 {key:KEY, op, req:새 UUID, server:SERVER, epoch:EPOCH, ...extra, ...over}. over의 값이 undefined면 그 칸을 빼요
+function envelope(op, extra = {}, over = {}) {
+  const b = { key: KEY, op, req: crypto.randomUUID(), server: SERVER, epoch: EPOCH, ...extra, ...over };
+  for (const k of Object.keys(over)) if (over[k] === undefined) delete b[k];
+  return b;
+}
+// → 답 객체
+function post(g, op, extra = {}, over = {}) { return raw(g, JSON.stringify(envelope(op, extra, over))); }
+// → 답 객체. 본문 글을 그대로 보내요(contents가 undefined면 postData 없이)
+function raw(g, contents) {
+  const e = { parameter: {}, parameters: {} };
+  if (contents !== undefined) e.postData = { contents, length: contents.length, type: 'application/json', name: 'postData' };
+  return JSON.parse(g.gs.doPost(e).getContent());
+}
+// [출퇴근기록]에 글자 서식('@')으로 한 줄
+function logRow(g, date, name, tIn, tOut, place, store) {
+  const sh = g.sheet('출퇴근기록');
+  const r = sh.getLastRow() + 1;
+  if (r > sh.getMaxRows()) sh.insertRowsAfter(sh.getMaxRows(), 100);
+  const dow = '일월화수목금토'[new Date(date + 'T00:00:00Z').getUTCDay()];
+  const row = [date, dow, name, '', '', tIn || '', tOut || '', '', '', '', '', '', '', '', place || '', store || ''];
+  sh.getRange(r, 1, 1, row.length).setNumberFormat('@').setValues([row]);
+  g.gs.MEMO_ = {};
+}
+// → [[일시, 이름, 구분, 내용], …]
+function suspects(g) {
+  const sh = g.sheet('의심기록');
+  const out = [];
+  for (let r = 2; r <= sh.getLastRow(); r++) out.push(sh.rowDisplay(r).slice(0, 4));
+  return out;
+}
+// 사장님 텔레그램(채팅 555) 연결
+function tgOn(g) {
+  g.gs.setSetting_('텔레그램토큰', TOKEN);
+  g.gs.setSetting_('텔레그램채팅ID', '555');
+  g.gs.setSetting_('텔레그램봇', 'goodphone_test_bot');
+  g.gs.MEMO_ = {};
+}
+// → 사장님 채팅으로 간 글들(notify_가 만든 전체 글)
+function tgTexts(g) { return g.tg.sent.filter((m) => String(m.chat_id) === '555').map((m) => m.text); }
+// → 입구가 보낸 글의 본문 줄만
+function invTexts(g) { return tgTexts(g).map((t) => t.split('\n')[2]).filter((t) => /\(코드: [a-z_]+\)$/.test(t)); }
+// → 답 객체. post와 같은 봉투에 칸 pad:'x…'를 더해 본문 글자 수를 정확히 len으로 맞춰요
+function postLen(g, op, extra, len) {
+  const b = envelope(op, { ...extra, pad: '' });
+  const base = JSON.stringify(b).length;
+  if (len < base) throw new Error('봉투만 ' + base + '글자예요');
+  b.pad = 'x'.repeat(len - base);
+  const text = JSON.stringify(b);
+  assert.equal(text.length, len);
+  return raw(g, text);
+}
+// → fn을 돌린 동안 늘어난 g.calls {book, propRead, propWrite, lock, drive, fetch, driveInLock, fetchInLock}
+function used(g, fn) {
+  const before = { ...g.calls };
+  fn();
+  return Object.fromEntries(Object.keys(before).map((k) => [k, g.calls[k] - before[k]]));
+}
+// g.gs.console을 모으는 가짜로 바꿔요 → 모은 글(한 번 부를 때마다 한 줄)
+function logs(g) {
+  const lines = [];
+  const text = (x) => (typeof x === 'string' ? x : [x && x.stack, JSON.stringify(x)].join(' '));
+  const keep = (...a) => { lines.push(a.map(text).join(' ')); };
+  g.gs.console = { log: keep, info: keep, warn: keep, error: keep };
+  return lines;
+}
+
+/* ───── 봉투: 본문 → 키 → 칸 모양 → 기능 → 지금 재고 서버인지 ───── */
+
+test('봉투: 본문이 없거나 JSON이 아니면 bad_request', () => {
+  const g = world();
+  const BAD = { ok: false, code: 'bad_request', msg: '요청 모양이 틀려요.', now: T0 };
+  const u = used(g, () => {
+    for (const body of [undefined, 'x{', 'null', '[]', '5', '"x"']) assert.deepEqual(raw(g, body), BAD, String(body));
+    assert.deepEqual(JSON.parse(g.gs.doPost().getContent()), BAD, '이벤트 없이 불러도');
+  });
+  assert.equal(u.book, 0);
+  const out = g.gs.doPost({ postData: { contents: 'x{' } });
+  assert.equal(out.mime, 'JSON');
+  assert.equal(typeof JSON.parse(out.getContent()).now, 'number');
+});
+
+test('봉투: 전체 크기 상한은 JSON으로 읽히는 본문으로 재요', () => {
+  const g = world();
+  let r;
+  let u = used(g, () => { r = postLen(g, 'hello', {}, 5657945); });
+  assert.equal(r.code, 'bad_request');
+  assert.equal(u.propRead, 0, '①에서 멈춰요');
+  u = used(g, () => { r = postLen(g, 'hello', {}, 5657944); });
+  assert.equal(r.code, 'bad_request', 'hello의 기본 상한(⑤)');
+  assert.equal(u.propRead, 1, '①을 지나 키를 봐요');
+  assert.equal(postLen(g, 'hello', {}, 65536).ok, true);
+  assert.equal(postLen(g, 'hello', {}, 65537).code, 'bad_request');
+});
+
+test('봉투: invSame_은 같을 때만 참이에요', () => {
+  const { gs } = world();
+  assert.equal(gs.invSame_('abc', 'abc'), true);
+  assert.equal(gs.invSame_('', ''), true, '빈 글끼리도 참이라서 빈 invKey는 따로 걸러요');
+  for (const [a, b] of [['abc', 'abd'], ['abc', 'abcd'], ['abcd', 'abc'], ['abc', ''], ['', 'abc'], [123, '123'], [null, 'abc'], [{}, 'abc']]) {
+    assert.equal(gs.invSame_(a, b), false, JSON.stringify([a, b]));
+  }
+});
+
+test('봉투: 틀린 키는 시트를 안 읽어요', () => {
+  const g = world();
+  const codes = [];
+  const u = used(g, () => {
+    codes.push(post(g, 'hello', {}, { key: KEY.slice(0, -1) + 'y' }).code);
+    codes.push(post(g, 'hello', {}, { key: undefined }).code);
+    codes.push(post(g, 'hello', {}, { key: 12345 }).code);
+    g.props.delete('invKey');
+    codes.push(post(g, 'hello').code);
+  });
+  assert.deepEqual(codes, ['bad_key', 'bad_key', 'bad_key', 'bad_key']);
+  assert.deepEqual(u, { book: 0, propRead: 4, propWrite: 0, lock: 0, drive: 0, fetch: 0, driveInLock: 0, fetchInLock: 0 });
+  assert.equal(g.cache.get('inv:bk'), '2026-12-04|4');
+  assert.equal(g.cacheTtl.get('inv:bk'), 21600);
+  g.props.set('invKey', KEY);
+  for (const key of [KEY + 'x', KEY.slice(0, 42)]) {
+    let r;
+    assert.equal(used(g, () => { r = post(g, 'hello', {}, { key }); }).book, 0, key.length + '글자');
+    assert.deepEqual(r, { ok: false, code: 'bad_key', msg: '연결 키가 달라요.', now: T0 });
+  }
+  g.props.set('invKey', '');
+  assert.equal(post(g, 'hello', {}, { key: '' }).code, 'bad_key', '빈 invKey는 빈 키와도 맞지 않아요');
+});
+
+test('봉투: 틀린 키 횟수는 한국 날짜가 바뀌면 1부터 세요', () => {
+  const g = world();
+  g.setKst('2026-12-04 23:59');
+  post(g, 'hello', {}, { key: 'nope' });
+  post(g, 'hello', {}, { key: 'nope' });
+  assert.equal(g.cache.get('inv:bk'), '2026-12-04|2');
+  g.setKst('2026-12-05 00:00');
+  post(g, 'hello', {}, { key: 'nope' });
+  assert.equal(g.cache.get('inv:bk'), '2026-12-05|1');
+  assert.deepEqual(plain(g.gs.invDay_(Date.parse('2026-12-04T14:59:00Z'))), { date: '2026-12-04', min: 1439 });
+  assert.deepEqual(plain(g.gs.invDay_(Date.parse('2026-12-04T15:00:00Z'))), { date: '2026-12-05', min: 0 });
+});
+
+test('봉투: 맞는 키는 틀림이 아무리 많아도 안 막혀요', () => {
+  const g = world();
+  tgOn(g);
+  const u = used(g, () => { for (let i = 0; i < 2000; i++) post(g, 'hello', {}, { key: 'wrong-' + i }); });
+  assert.equal(post(g, 'hello').ok, true);
+  assert.equal(u.propWrite, 0);
+  assert.equal(suspects(g).length, 0);
+  assert.equal(g.tg.sent.length, 0);
+});
+
+test('봉투: 칸 모양이 틀리면 bad_request, 모르는 기능은 unknown_op', () => {
+  const g = world();
+  const UPPER = 'A1B2C3D4-E5F6-4789-ABCD-0123456789EF'; // 소문자로 쓰면 맞는 UUID v4
+  const V1 = '6ba7b810-9dad-11d1-80b4-00c04fd430c8';
+  for (const over of [{ req: UPPER }, { req: V1 }, { req: undefined }, { server: SERVER.slice(1) }, { server: SERVER.toUpperCase() },
+    { server: undefined }, { epoch: EPOCH.slice(1) }, { epoch: 5 }, { op: 5 }, { op: undefined }]) {
+    assert.equal(post(g, 'hello', {}, over).code, 'bad_request', JSON.stringify(over));
+  }
+  for (const op of ['nope', 'toString', 'constructor', '__proto__']) {
+    assert.deepEqual(post(g, op), { ok: false, code: 'unknown_op', msg: '모르는 기능이에요.', now: T0 }, op);
+  }
+  assert.equal(post(g, 'hello', {}, { key: 'nope', req: 'x' }).code, 'bad_key', '키를 먼저 봐요');
+  assert.equal(post(g, 'nope', {}, { req: 'x' }).code, 'bad_request', '칸 모양을 기능보다 먼저 봐요');
+  assert.equal(postLen(g, 'hello', {}, 65537).code, 'bad_request');
+});
+
+test('봉투: 지금 재고 서버가 아니면 not_active(아무도 안 정했을 때도)', () => {
+  const g = world({ claim: false });
+  const NOT = { ok: false, code: 'not_active', msg: '이 PC는 지금 재고 서버가 아니에요.', now: T0 };
+  assert.deepEqual(post(g, 'hello', { public_url: 'https://inv.example.com' }), NOT);
+  assert.equal(g.props.has('inv:seen'), false);
+  assert.equal(g.props.has('inv:url'), false);
+  const seen = JSON.stringify({ at: T0 - 3600000, epoch: EPOCH2 });
+  g.props.set('inv:active', OTHER);
+  g.props.set('inv:seen', seen);
+  g.props.set('inv:url', 'https://inv-old.example.com');
+  assert.deepEqual(post(g, 'hello', { public_url: 'https://inv.example.com' }), NOT);
+  assert.equal(g.props.get('inv:seen'), seen);
+  assert.equal(g.props.get('inv:url'), 'https://inv-old.example.com');
+  g.props.set('inv:active', SERVER);
+  assert.equal(post(g, 'hello', { public_url: 'https://inv.example.com' }).ok, true);
+  assert.deepEqual(JSON.parse(g.props.get('inv:seen')), { at: T0, epoch: EPOCH });
+  assert.equal(g.props.get('inv:url'), 'https://inv.example.com');
+});
+
+test('봉투: 잡지 못한 오류도 JSON internal로 답해요', () => {
+  const g = world();
+  const lines = logs(g);
+  g.gs.INV_OPS_.hello.fn = function () { throw new Error('boom'); };
+  const r = post(g, 'hello');
+  assert.deepEqual(r, { ok: false, code: 'internal', msg: '출퇴근 쪽에서 오류가 났어요.', now: T0 });
+  assert.equal(r.msg, g.gs.INV_MSG_.internal);
+  // 오류 글은 앞 160자만 남겨요
+  g.gs.INV_OPS_.hello.fn = function () { throw new Error('b'.repeat(300)); };
+  assert.equal(post(g, 'hello').code, 'internal');
+  // 기능을 알기 전의 오류(속성을 못 읽음)도 internal이고, 기능 이름 자리는 ?
+  g.gs.PropertiesService = { getScriptProperties() { throw new Error('quota'); } };
+  assert.equal(post(g, 'hello').code, 'internal');
+  assert.deepEqual(lines, ['[inv] hello: boom', '[inv] hello: ' + 'b'.repeat(160), '[inv] ?: quota']);
+});
+
+test('봉투: 기록에 키·비밀번호·본문이 안 남아요', () => {
+  const g = world();
+  const lines = logs(g);
+  raw(g, '{"key":"' + KEY + '","pin":"pin-13579"');
+  post(g, 'hello', { pin: 'pin-13579' }, { key: KEY.slice(0, -1) + 'y' });
+  assert.deepEqual(lines, [], '깨진 JSON·틀린 키는 아무것도 안 남겨요');
+  g.gs.INV_OPS_.hello.fn = function () { throw new Error('boom'); };
+  post(g, 'hello', { pin: 'pin-13579' });
+  assert.deepEqual(lines, ['[inv] hello: boom']);
+  const all = lines.join('\n');
+  for (const s of [KEY, 'pin-13579', '"op"']) assert.equal(all.includes(s), false, s);
+});
+
+test('봉투: 기능은 요청 문맥 c를 받아요(같은 req가 남긴 표시는 c.seen)', () => {
+  const g = world();
+  const marks = [];
+  let c0;
+  g.gs.INV_OPS_.hello.fn = function (c) { c0 = c; marks.push(c.seen); g.gs.invMark_(c, 'done'); return { fine: 1 }; };
+  const req = crypto.randomUUID();
+  assert.deepEqual(post(g, 'hello', { name: '김시험' }, { req }), { ok: true, fine: 1, now: T0 });
+  assert.deepEqual(plain({ op: c0.op, req: c0.req, server: c0.server, epoch: c0.epoch, name: c0.b.name, now: c0.now, day: c0.day,
+    key: c0.all.invKey, active: c0.all['inv:active'], trashed: c0.trashed }),
+  { op: 'hello', req, server: SERVER, epoch: EPOCH, name: '김시험', now: T0, day: '2026-12-04', key: KEY, active: SERVER, trashed: 0 });
+  assert.equal(c0.sp.getProperty('invGenKey'), GENKEY, 'sp는 스크립트 속성');
+  assert.equal(g.cache.get('inv:r:' + req), 'done');
+  assert.equal(g.cacheTtl.get('inv:r:' + req), 600);
+  post(g, 'hello', {}, { req });
+  post(g, 'hello', {}, { epoch: null });
+  assert.deepEqual(marks, [null, 'done', null]);
+  assert.equal(c0.epoch, null, 'epoch이 없으면 null');
+});
+
+test('봉투: 기능이 낸 실패는 code·msg에 더한 칸을 붙여 답해요', () => {
+  const g = world();
+  assert.deepEqual(plain(g.gs.invErr_('bad_hash', { n: 1 }).inv), { code: 'bad_hash', extra: { n: 1 } });
+  g.gs.INV_OPS_.hello.fn = function () { throw g.gs.invErr_('name_locked', { retry_after_s: 5 }); };
+  assert.deepEqual(post(g, 'hello'), { ok: false, code: 'name_locked', msg: '비밀번호를 여러 번 틀려서 1시간 동안 막혔어요.', retry_after_s: 5, now: T0 });
+  g.gs.INV_OPS_.hello.fn = function () { throw g.gs.invErr_('no_pin'); };
+  assert.deepEqual(post(g, 'hello'), {
+    ok: false, code: 'no_pin', msg: '아직 출퇴근 비밀번호가 없어요. 출퇴근 앱에서 먼저 정해 주세요(첫 출근을 찍을 때나 [시작하기]에서).', now: T0,
+  });
+});
+
+/* ───── hello ───── */
+
+test('hello: code_ver와 needs_redeploy(옛 버전 띠와 같은 판단)', () => {
+  const g = world();
+  g.props.delete('health:ver');
+  assert.deepEqual(post(g, 'hello'), { ok: true, code_ver: 'dev', needs_redeploy: false, now: T0 });
+  g.props.set('health:ver', 'new1,dev');
+  assert.equal(post(g, 'hello').needs_redeploy, true);
+  g.props.set('health:ver', 'dev,old');
+  assert.equal(post(g, 'hello').needs_redeploy, false);
+});
+
+test('hello: 다녀간 때는 5분에 한 번만 적고, 판 번호가 바뀌면 바로 적어요', () => {
+  const g = world();
+  const seen = () => JSON.parse(g.props.get('inv:seen'));
+  assert.equal(post(g, 'hello').ok, true);
+  assert.deepEqual(seen(), { at: T0, epoch: EPOCH });
+  const u = used(g, () => {
+    for (let i = 1; i <= 9; i++) {
+      g.setNow(T0 + i * 30000);
+      assert.equal(post(g, 'hello').ok, true);
+    }
+    g.setNow(T0 + 299999);
+    post(g, 'hello');
+  });
+  assert.equal(u.propWrite, 0);
+  assert.equal(u.book, 0);
+  assert.deepEqual(seen(), { at: T0, epoch: EPOCH });
+  g.setNow(T0 + 300000);
+  post(g, 'hello');
+  assert.deepEqual(seen(), { at: T0 + 300000, epoch: EPOCH }, '5분 뒤');
+  g.setNow(T0 + 301000);
+  post(g, 'hello', {}, { epoch: EPOCH2 });
+  assert.deepEqual(seen(), { at: T0 + 301000, epoch: EPOCH2 }, '판 번호가 바뀌면 바로');
+  g.setNow(T0 + 302000);
+  assert.equal(post(g, 'hello', {}, { epoch: null }).ok, true);
+  assert.deepEqual(seen(), { at: T0 + 301000, epoch: EPOCH2 });
+  g.setNow(T0 + 601000);
+  assert.equal(post(g, 'hello', {}, { epoch: undefined }).ok, true);
+  assert.deepEqual(seen(), { at: T0 + 601000, epoch: EPOCH2 }, 'epoch이 없으면 때만 고치고 판 번호는 그대로');
+  // 깨진 값은 없는 것으로 보고 새로 적어요
+  g.props.set('inv:seen', '{');
+  assert.equal(post(g, 'hello').ok, true);
+  assert.deepEqual(seen(), { at: T0 + 601000, epoch: EPOCH });
+});
+
+test('hello: 공개 주소는 https://inv…만 기억해요', () => {
+  const g = world();
+  assert.equal(post(g, 'hello').ok, true); // 다녀간 때를 먼저 적어 둬요(아래에서는 주소 쓰기만 세요)
+  for (const url of ['https://inv.example.com', 'https://inv2-a.example.co.kr']) {
+    assert.equal(post(g, 'hello', { public_url: url, server_version: '0.1.0' }).ok, true, url);
+    assert.equal(g.props.get('inv:url'), url);
+    let r;
+    assert.equal(used(g, () => { r = post(g, 'hello', { public_url: url }); }).propWrite, 0, '같은 값이 또 오면 안 써요');
+    assert.equal(r.ok, true);
+  }
+  const host = (n) => 'https://inv.' + 'a'.repeat(n - 16) + '.com'; // n글자
+  for (const url of ['http://inv.example.com', 'https://inv.example.com:8443', 'https://inv.example.com/x', 'https://xinv.example.com',
+    'https://1.2.3.4', 'https://inv', 'https://INV.example.com', host(201), '', ['https://inv.example.com'], 5]) {
+    assert.equal(post(g, 'hello', { public_url: url }).code, 'bad_request', JSON.stringify(url));
+    assert.equal(g.props.get('inv:url'), 'https://inv2-a.example.co.kr');
+  }
+  assert.equal(post(g, 'hello', { public_url: host(200) }).ok, true, '200글자까지');
+  assert.equal(g.props.get('inv:url'), host(200));
+  for (const extra of [{ public_url: null, server_version: null }, {}]) {
+    assert.equal(post(g, 'hello', extra).ok, true, JSON.stringify(extra));
+    assert.equal(g.props.get('inv:url'), host(200));
+  }
+});
+
+/* ───── 세대 값·roster ───── */
+
+// 식 그대로의 세대 값
+const genOf = (name, pin, start) => crypto.createHmac('sha256', Buffer.from(GENKEY, 'base64'))
+  .update('gp-gen-v1\n' + name + '\n' + pin + '\n' + start, 'utf8').digest('hex').slice(0, 32);
+// 요청마다 새 실행처럼 기억을 비우고 roster를 불러요 → 답 객체
+const roster = (g, over) => { g.gs.MEMO_ = {}; return post(g, 'roster', {}, over); };
+const person = (r, name) => r.staff.find((s) => s.name === name);
+const genNow = (g, name) => { const p = person(roster(g), name); return p ? p.gen : undefined; };
+const addStaff = (g, rows) => {
+  const sh = g.sheet('직원');
+  let r = sh.getLastRow() + 1;
+  for (const row of rows) { sh.getRange(r++, 1, 1, 14).setValues([row]); }
+  g.gs.MEMO_ = {};
+};
+const srow = (name, store, pin, active = '') => [name, store, pin, 10320, '', '', '', '', '', '', '', active, '', ''];
+
+test('세대 값: 식 그대로예요', () => {
+  const g = world();
+  const r = roster(g);
+  assert.equal(r.ok, true);
+  assert.equal(person(r, '김시험').gen, genOf('김시험', '0123', '2020-01-01'));
+  assert.equal(person(r, '이시험').gen, genOf('이시험', '', '2020-01-01'), 'PIN이 없으면 PIN 자리가 빈 글');
+  assert.match(person(r, '김시험').gen, /^[0-9a-f]{32}$/);
+  // 입사일 칸을 다른 모양으로 적어도 같은 값
+  g.gs.hrWrite_(g.gs.hrFind_('김시험').row, { start: '2020. 1. 1' });
+  assert.equal(genNow(g, '김시험'), genOf('김시험', '0123', '2020-01-01'));
+});
+
+test('세대 값: 한글 이름이 다르면 값도 달라요', () => {
+  const g = world();
+  addStaff(g, [srow('시험가', '가게하나', '2468'), srow('시험관', '가게하나', '2468')]);
+  quiet(g, () => g.gs.setup());
+  g.gs.MEMO_ = {};
+  for (const n of ['시험가', '시험관']) g.gs.hrWrite_(g.gs.hrFind_(n).row, { start: '2020-01-01' });
+  const r = roster(g);
+  assert.notEqual(person(r, '시험가').gen, person(r, '시험관').gen);
+  assert.equal(person(r, '시험가').gen, genOf('시험가', '2468', '2020-01-01'));
+  assert.equal(person(r, '시험관').gen, genOf('시험관', '2468', '2020-01-01'));
+});
+
+test('세대 값: [인사] 탭이나 줄이 없어도 계산돼요', () => {
+  const g = world();
+  assert.equal(genNow(g, '테스트'), genOf('테스트', '1357', ''));
+  const orig = g.book.getSheetByName;
+  g.book.getSheetByName = (n) => (n === '인사' ? null : orig(n));
+  try {
+    assert.equal(genNow(g, '김시험'), genOf('김시험', '0123', ''));
+  } finally { g.book.getSheetByName = orig; }
+});
+
+test('세대 값: 바뀌는 때', () => {
+  const g = world();
+  const before = (n) => genNow(g, n);
+  let a = before('김시험');
+  g.gs.changePin('김시험', '0123', '4826');
+  let b = before('김시험');
+  assert.notEqual(a, b, 'changePin');
+  g.gs.adminSetPin(ADMIN, '김시험', '7391');
+  a = b; b = before('김시험');
+  assert.notEqual(a, b, 'adminSetPin');
+  // 처음 정하기
+  a = before('이시험');
+  g.gs.punch({ name: '이시험', pin: '2468', type: 'in', device: 'dddddddddddddddd', label: 'x', agree: true });
+  b = before('이시험');
+  assert.notEqual(a, b, '처음 정하기');
+  assert.equal(b, genOf('이시험', '2468', '2020-01-01'));
+  // [직원] PIN 칸을 손으로
+  a = before('박시험');
+  g.sheet('직원').getRange(3, 3).setValue('9517');
+  b = before('박시험');
+  assert.notEqual(a, b, '손으로 고침');
+  assert.equal(b, genOf('박시험', '9517', '2020-01-01'));
+  // 퇴사
+  assert.ok(person(roster(g), '박시험'));
+  g.gs.adminRetire(ADMIN, '박시험', '2026-12-03', '자진 퇴사');
+  assert.equal(person(roster(g), '박시험'), undefined, 'adminRetire');
+  // 마지막 근무일이 지나면 밤에 자동 퇴사
+  const g2 = world();
+  g2.gs.hrWrite_(g2.gs.hrFind_('박시험').row, { end: '2026-12-04' });
+  assert.ok(person(roster(g2), '박시험'));
+  g2.setKst('2026-12-05 05:10');
+  quiet(g2, () => g2.gs.checkMissing());
+  assert.equal(person(roster(g2), '박시험'), undefined, 'retireDue_');
+  // 이름 바꾸기
+  const g3 = world();
+  const old = genNow(g3, '김시험');
+  g3.gs.adminRename(ADMIN, '김시험', '김시험B');
+  const r3 = roster(g3);
+  assert.equal(person(r3, '김시험'), undefined);
+  assert.ok(person(r3, '김시험B'));
+  assert.notEqual(person(r3, '김시험B').gen, old);
+  // 같은 이름 다시 넣기: 퇴사한 최시험 줄은 두고 새 재직 줄
+  const g4 = world();
+  g4.gs.hrWrite_(g4.gs.hrFind_('최시험').row, { end: '2026-06-01', state: '퇴사' });
+  const oldChoi = genOf('최시험', '5678', '');
+  assert.equal(person(roster(g4), '최시험'), undefined, '퇴사 줄만 있으면 명단에 없어요');
+  addStaff(g4, [srow('최시험', '가게둘', '5678')]);
+  const first = person(roster(g4), '최시험');
+  assert.equal(first.dup, false, '퇴사한 같은 이름 줄은 겹침으로 세지 않아요');
+  assert.equal(first.gen, oldChoi, '입사일 빈 글로 계산한 값');
+  g4.gs.hrWrite_(0, { name: '최시험', store: '가게둘', state: '근무', start: '2026-12-01' });
+  const now4 = person(roster(g4), '최시험');
+  assert.equal(now4.dup, false);
+  assert.equal(now4.gen, genOf('최시험', '5678', '2026-12-01'));
+  assert.notEqual(now4.gen, oldChoi);
+});
+
+test('세대 값: 키가 없으면 잠금 안에서 한 번만 만들어요', () => {
+  const g = world();
+  g.props.delete('invGenKey');
+  assert.equal(roster(g).ok, true);
+  const k = g.props.get('invGenKey');
+  assert.equal(Buffer.from(k, 'base64').length, 32);
+  const g1 = person(roster(g), '김시험').gen;
+  assert.equal(g.props.get('invGenKey'), k);
+  assert.equal(person(roster(g), '김시험').gen, g1);
+  // 잠금을 얻는 사이 다른 요청이 먼저 적어 두면 그 값을 써요
+  const h = world();
+  h.props.delete('invGenKey');
+  const other = Buffer.alloc(32, 9).toString('base64');
+  h.onLock = () => { if (!h.props.has('invGenKey')) h.props.set('invGenKey', other); };
+  assert.equal(roster(h).ok, true);
+  assert.equal(h.props.get('invGenKey'), other);
+  assert.equal(person(roster(h), '김시험').gen, crypto.createHmac('sha256', Buffer.from(other, 'base64'))
+    .update('gp-gen-v1\n김시험\n0123\n2020-01-01', 'utf8').digest('hex').slice(0, 32));
+  // 잠금을 못 얻으면 internal, 키는 여전히 없어요
+  const j = world();
+  j.props.delete('invGenKey');
+  j.setLockBusy(true);
+  const lines = logs(j);
+  assert.equal(roster(j).code, 'internal');
+  assert.equal(j.props.has('invGenKey'), false);
+  assert.equal(lines.length, 0, 'invErr_는 기록하지 않아요');
+});
+
+test('roster: 재직 직원과 매장만, 비밀번호·폰·텔레그램·시급은 없어요', () => {
+  const g = world();
+  addStaff(g, [srow('예시직원', '가게하나', '1111')]);
+  const r = roster(g);
+  assert.deepEqual(r.staff.map((s) => s.name), ['김시험', '박시험', '이시험', '테스트']);
+  for (const s of r.staff) assert.deepEqual(Object.keys(s).sort(), ['dup', 'gen', 'home_store', 'name', 'test'].sort());
+  assert.deepEqual(r.staff.map((s) => s.test), [false, false, false, true]);
+  assert.deepEqual(r.staff.map((s) => s.home_store), ['가게하나', '가게하나', '가게둘', '가게하나']);
+  assert.deepEqual(r.stores, ['가게하나', '가게둘']);
+  const text = JSON.stringify({ ...r, staff: r.staff.map((s) => ({ ...s, gen: null })) });
+  for (const w of ['0123', '246813', 'pin', 'wage', 'tg', 'device']) assert.equal(text.includes(w), false, w);
+});
+
+test('roster: 직원이 50명이어도 시트 읽기가 늘지 않아요', () => {
+  const count = (n) => {
+    const g = world();
+    const rows = [];
+    for (let i = 0; i < n; i++) rows.push(srow('직원' + String.fromCharCode(0xac00 + i * 7), '가게하나', String(1000 + i)));
+    addStaff(g, rows);
+    quiet(g, () => g.gs.setup());
+    g.gs.MEMO_ = {};
+    const seen = {};
+    for (const nm of ['직원', '인사']) {
+      const sh = g.sheet(nm), orig = sh.getRange.bind(sh);
+      seen[nm] = 0;
+      sh.getRange = (...a) => { seen[nm]++; return orig(...a); };
+    }
+    const r = roster(g);
+    assert.equal(r.ok, true);
+    assert.ok(r.staff.length >= n);
+    return seen;
+  };
+  const small = count(5), big = count(50);
+  assert.deepEqual(big, small);
+});
+
+test('roster: 본문 상한은 기본 65,536글자', () => {
+  const g = world();
+  assert.equal(postLen(g, 'roster', {}, 65536).ok, true);
+  assert.equal(postLen(g, 'roster', {}, 65537).code, 'bad_request');
+});
+
+test('roster: 명단에 없는 매장 이름은 그대로', () => {
+  const g = world();
+  addStaff(g, [srow('시험가', '없는가게', '2468')]);
+  assert.equal(person(roster(g), '시험가').home_store, '없는가게');
+});
+
+test('roster: 같은 이름이 둘이면 dup:true·gen:null', () => {
+  const g = world();
+  addStaff(g, [srow('김시험', '가게둘', '9999')]);
+  const r = roster(g);
+  assert.equal(r.staff.filter((s) => s.name === '김시험').length, 1);
+  assert.equal(person(r, '김시험').dup, true);
+  assert.equal(person(r, '김시험').gen, null);
+  const h = world();
+  addStaff(h, [srow('김 시험', '가게둘', '9999')]);
+  const two = roster(h).staff.filter((s) => s.name.replace(/\s/g, '') === '김시험');
+  assert.equal(two.length, 2);
+  assert.ok(two.every((s) => s.dup === true && s.gen === null));
+});
+
+test('roster: epoch이 없으면 bad_request', () => {
+  const g = world();
+  assert.equal(post(g, 'roster', {}, { epoch: undefined }).code, 'bad_request');
+  assert.equal(post(g, 'roster', {}, { epoch: null }).code, 'bad_request');
+});
+
+/* ───── today ───── */
+
+// today를 보내요 → 답의 people(ok가 아니면 그 자리에서 실패)
+const askToday = (g, names, extra = {}) => {
+  const r = post(g, 'today', { names, ...extra });
+  assert.equal(r.ok, true, JSON.stringify(r));
+  return r.people;
+};
+// 찾지 못한 사람의 줄(dup: 재직 중 같은 이름이 둘)
+const notFound = (name, dup = false) => ({
+  name, found: false, dup, gen: null, home_store: null, test: false, working: false, work_store: null, guess: false, work_date: null,
+});
+const DAY = 86400000;
+
+test('today: 출근을 찍었으면 근무 중이고 퇴근을 찍어도 그날은 근무 중', () => {
+  const g = world();
+  logRow(g, '2026-12-04', '김시험', '09:58', '', '가게둘', '가게하나');
+  logRow(g, '2026-12-04', '이시험', '12:00', '19:00', '가게하나', '가게둘');
+  const [kim, park, lee, tester] = askToday(g, ['김시험', '박시험', '이시험', '테스트']);
+  assert.deepEqual(kim, {
+    name: '김시험', found: true, dup: false, gen: genOf('김시험', '0123', '2020-01-01'), home_store: '가게하나', test: false,
+    working: true, work_store: '가게둘', guess: false, work_date: '2026-12-04',
+  });
+  assert.equal(kim.gen, person(roster(g), '김시험').gen, 'gen은 roster와 같아요');
+  assert.deepEqual(lee, {
+    name: '이시험', found: true, dup: false, gen: genOf('이시험', '', '2020-01-01'), home_store: '가게둘', test: false,
+    working: true, work_store: '가게하나', guess: false, work_date: '2026-12-04',
+  }, '퇴근을 찍어도 그날은 근무 중');
+  assert.deepEqual(park, {
+    name: '박시험', found: true, dup: false, gen: genOf('박시험', '246813', '2020-01-01'), home_store: '가게하나', test: false,
+    working: false, work_store: null, guess: false, work_date: null,
+  }, '줄이 없으면 근무 아님');
+  assert.deepEqual([tester.found, tester.test, tester.working], [true, true, false]);
+});
+
+test('today: 찍은매장 → 줄의 매장 → 직원의 매장, 찍은매장이 비면 짐작', () => {
+  const g = world();
+  addStaff(g, [srow('시험가', '', '2468')]);
+  logRow(g, '2026-12-04', '김시험', '10:00', '', '', '가게둘'); // 찍은매장이 빈 글 → 줄의 매장(소속은 가게하나)
+  logRow(g, '2026-12-04', '박시험', '10:00', '', '  ', '가게둘'); // 빈칸만 든 찍은매장도 빈 칸
+  logRow(g, '2026-12-04', '이시험', '12:00', '', '', ''); // 두 칸이 비면 [직원] 매장(가게둘)
+  logRow(g, '2026-12-04', '테스트', '10:00', '', '', '  '); // 줄의 매장이 빈칸만 → [직원] 매장(가게하나)
+  logRow(g, '2026-12-04', '시험가', '10:00', '', '', ''); // 셋 다 비면 null
+  const ppl = askToday(g, ['김시험', '박시험', '이시험', '테스트', '시험가']);
+  assert.deepEqual(ppl.map((p) => [p.name, p.working, p.work_store, p.guess, p.work_date]), [
+    ['김시험', true, '가게둘', true, '2026-12-04'],
+    ['박시험', true, '가게둘', true, '2026-12-04'],
+    ['이시험', true, '가게둘', true, '2026-12-04'],
+    ['테스트', true, '가게하나', true, '2026-12-04'],
+    ['시험가', true, null, true, '2026-12-04'],
+  ]);
+  assert.equal(ppl[4].home_store, null);
+});
+
+test('today: 예전 매장 이름은 지금 이름으로', () => {
+  const g = world();
+  g.gs.setSetting_('예전매장이름', '옛가게=가게둘');
+  addStaff(g, [srow('시험가', '옛가게', '2468'), srow('시험관', '없는가게', '1357')]);
+  logRow(g, '2026-12-04', '김시험', '10:00', '', '옛가게', '가게하나'); // 찍은매장이 옛 이름
+  logRow(g, '2026-12-04', '박시험', '10:00', '', '', '옛가게'); // 줄의 매장이 옛 이름(소속은 가게하나)
+  logRow(g, '2026-12-04', '시험관', '11:00', '', '', ''); // 줄의 두 매장이 비면 [직원] 매장
+  const [kim, park, ga, gwan] = askToday(g, ['김시험', '박시험', '시험가', '시험관']);
+  assert.deepEqual([kim.work_store, kim.guess], ['가게둘', false]);
+  assert.deepEqual([park.work_store, park.guess], ['가게둘', true]);
+  assert.equal(ga.home_store, '가게둘');
+  assert.equal(person(roster(g), '시험가').home_store, '가게둘', 'roster도 같아요');
+  assert.deepEqual([gwan.home_store, gwan.working, gwan.work_store, gwan.guess], ['없는가게', true, '없는가게', true]);
+});
+
+test('today: 새벽 5시 전에는 어제 출근하고 퇴근 안 찍은 줄', () => {
+  const g = world();
+  logRow(g, '2026-12-03', '김시험', '22:00', '', '가게둘', '가게하나'); // 어제 출근만
+  logRow(g, '2026-12-03', '박시험', '22:00', '02:00', '가게둘', '가게하나'); // 어제 퇴근까지
+  logRow(g, '2026-12-03', '이시험', '22:00', '', '가게하나', '가게둘'); // 어제 출근만 + 오늘 출근
+  logRow(g, '2026-12-04', '이시험', '04:30', '', '가게둘', '가게둘');
+  const at = (hm) => { g.setKst('2026-12-04 ' + hm); return askToday(g, ['김시험', '박시험', '이시험']); };
+  const work = (p) => [p.working, p.work_store, p.work_date];
+  let [kim, park, lee] = at('04:59');
+  assert.deepEqual(work(kim), [true, '가게둘', '2026-12-03']);
+  assert.deepEqual(work(park), [false, null, null], '어제 줄에 퇴근이 있으면 아니에요');
+  assert.deepEqual(work(lee), [true, '가게둘', '2026-12-04'], '오늘 줄이 먼저예요');
+  [kim, park, lee] = at('05:00');
+  assert.deepEqual(work(kim), [false, null, null]);
+  assert.deepEqual(work(park), [false, null, null]);
+  assert.deepEqual(work(lee), [true, '가게둘', '2026-12-04']);
+  // invWork_ 혼자서도 05:00부터는 전날 줄을 안 써요(idx에 전날 줄이 있어도. login도 이 함수를 써요)
+  g.gs.MEMO_ = {};
+  const idx = g.gs.invLogIndex_(['2026-12-04', '2026-12-03']);
+  const alone = (hm) => plain(g.gs.invWork_({ name: '김시험', store: '가게하나' }, idx, g.gs.invDay_(Date.parse('2026-12-04T' + hm + ':00+09:00'))));
+  assert.deepEqual(alone('04:59'), { working: true, work_store: '가게둘', guess: false, work_date: '2026-12-03' });
+  assert.deepEqual(alone('05:00'), { working: false, work_store: null, guess: false, work_date: null });
+});
+
+test('today: at이 있으면 그 시각 기준', () => {
+  const g = world();
+  logRow(g, '2026-12-03', '김시험', '10:00', '20:00', '가게둘', '가게하나');
+  logRow(g, '2026-12-04', '김시험', '09:58', '', '가게하나', '가게하나');
+  logRow(g, '2026-12-01', '박시험', '21:00', '', '가게둘', '가게하나'); // 출근만
+  const work = (p) => [p.working, p.work_store, p.work_date];
+  let [kim, park] = askToday(g, ['김시험', '박시험'], { at: Date.parse('2026-12-03T23:00:00+09:00') });
+  assert.deepEqual(work(kim), [true, '가게둘', '2026-12-03']);
+  assert.deepEqual(work(park), [false, null, null]);
+  [kim, park] = askToday(g, ['김시험', '박시험'], { at: Date.parse('2026-12-02T04:30:00+09:00') });
+  assert.deepEqual(work(kim), [false, null, null]);
+  assert.deepEqual(work(park), [true, '가게둘', '2026-12-01'], 'at의 05:00 전이면 그 전날 줄');
+  [kim, park] = askToday(g, ['김시험', '박시험']);
+  assert.deepEqual(work(kim), [true, '가게하나', '2026-12-04'], 'at이 없으면 지금 기준');
+  assert.deepEqual(work(park), [false, null, null]);
+});
+
+test('today: at이 앞날이거나 너무 옛날이면 bad_request', () => {
+  const g = world();
+  logRow(g, '2026-12-04', '김시험', '09:58', '', '가게둘', '가게하나');
+  const ask = (at) => post(g, 'today', { names: ['김시험'], at });
+  assert.equal(ask(T0 + 300000).ok, true);
+  assert.equal(ask(T0 + 300001).code, 'bad_request');
+  assert.equal(ask(T0 - 16 * DAY).ok, true);
+  assert.deepEqual(ask(T0 - 16 * DAY - 1), { ok: false, code: 'bad_request', msg: '요청 모양이 틀려요.', now: T0 });
+  for (const at of [String(T0), T0 + 0.5, true, [T0], { ms: T0 }]) assert.equal(ask(at).code, 'bad_request', JSON.stringify(at));
+  const none = post(g, 'today', { names: ['김시험'] });
+  assert.equal(none.people[0].working, true);
+  assert.deepEqual(ask(null), none, 'at:null은 at이 없을 때와 같아요');
+});
+
+test('today: 없는 이름·퇴사·예시직원은 found:false, 같은 이름 둘은 dup:true', () => {
+  const g = world();
+  addStaff(g, [srow('예시직원', '가게하나', '1111')]);
+  logRow(g, '2026-12-04', '최시험', '10:00', '', '가게둘', '가게둘'); // 퇴사한 사람의 줄
+  logRow(g, '2026-12-04', '예시직원', '10:00', '', '가게하나', '가게하나');
+  assert.deepEqual(askToday(g, ['없는이름', '최시험', '예시직원']), [notFound('없는이름'), notFound('최시험'), notFound('예시직원')]);
+  addStaff(g, [srow('김 시험', '가게둘', '9999')]);
+  logRow(g, '2026-12-04', '김시험', '10:00', '', '가게하나', '가게하나');
+  assert.deepEqual(askToday(g, ['김시험', '김 시험']), [notFound('김시험', true), notFound('김 시험', true)]);
+  // 이름은 글자 그대로 같아야 해요('김 시험'만 있을 때)
+  const h = world();
+  h.sheet('직원').getRange(2, 1).setValue('김 시험');
+  const [plainName, spaced] = askToday(h, ['김시험', '김 시험']);
+  assert.deepEqual(plainName, notFound('김시험'));
+  assert.deepEqual([spaced.found, spaced.dup, spaced.home_store], [true, false, '가게하나']);
+});
+
+test('today: 이름은 50명까지', () => {
+  const g = world();
+  logRow(g, '2026-12-04', '이시험', '12:00', '', '가게둘', '가게둘');
+  const names = ['이시험', '없는이름', '김시험'];
+  for (let i = 0; names.length < 50; i++) names.push('없는이름' + i);
+  const ppl = askToday(g, names);
+  assert.deepEqual(ppl.map((p) => p.name), names, '답의 순서는 보낸 순서');
+  assert.deepEqual(ppl.slice(0, 3).map((p) => [p.found, p.working]), [[true, true], [false, false], [true, false]]);
+  for (const bad of [names.concat('하나 더'), '김시험', { 0: '김시험' }, ['김시험', 5], [null], undefined]) {
+    assert.equal(post(g, 'today', { names: bad }).code, 'bad_request', JSON.stringify(bad));
+  }
+});
+
+test('today: 같은 날 같은 이름 줄이 둘이면 아래 줄, 날짜 순서를 믿지 않아요', () => {
+  const g = world();
+  const work = (p) => [p.working, p.work_store, p.work_date];
+  logRow(g, '2026-12-04', '김시험', '09:58', '', '가게하나', '가게하나');
+  logRow(g, '2026-11-20', '김시험', '10:00', '19:00', '가게둘', '가게하나'); // 오늘 줄 뒤에 붙은 옛 날짜 줄
+  assert.deepEqual(work(askToday(g, ['김시험'])[0]), [true, '가게하나', '2026-12-04']);
+  logRow(g, '2026-12-04', '김시험', '10:30', '', '가게둘', '가게하나');
+  assert.deepEqual(work(askToday(g, ['김시험'])[0]), [true, '가게둘', '2026-12-04'], '가장 아래의 오늘 줄');
+  // 날짜를 다른 모양으로 적거나 이름 앞뒤에 빈칸이 있어도 같은 날 같은 이름 줄이에요
+  logRow(g, '2026. 12. 4', ' 김시험 ', '11:00', '', '가게하나', '가게하나');
+  assert.deepEqual(work(askToday(g, ['김시험'])[0]), [true, '가게하나', '2026-12-04']);
+});
+
+test('today: [출퇴근기록]을 한두 번만 읽어요', () => {
+  // [출퇴근기록]의 getRange(...).getDisplayValues() 횟수와 [인사]의 getRange 횟수를 세요
+  const watch = (g) => {
+    const n = { log: 0, hr: 0 };
+    const log = g.sheet('출퇴근기록'), logGet = log.getRange.bind(log);
+    log.getRange = (...a) => {
+      const rg = logGet(...a), dv = rg.getDisplayValues.bind(rg);
+      rg.getDisplayValues = () => { n.log++; return dv(); };
+      return rg;
+    };
+    const hr = g.sheet('인사'), hrGet = hr.getRange.bind(hr);
+    hr.getRange = (...a) => { n.hr++; return hrGet(...a); };
+    return n;
+  };
+  // 50명을 물어도 1번
+  const g = world();
+  const names = [];
+  for (let i = 0; i < 50; i++) names.push('직원' + String.fromCharCode(0xac00 + i * 7));
+  addStaff(g, names.map((nm, i) => srow(nm, '가게하나', String(1000 + i))));
+  quiet(g, () => g.gs.setup());
+  logRow(g, '2026-12-04', names[49], '10:00', '', '가게둘', '가게하나');
+  let n = watch(g);
+  const ppl = askToday(g, names);
+  assert.equal(ppl.filter((p) => p.found).length, 50);
+  assert.deepEqual([ppl[49].working, ppl[49].work_store], [true, '가게둘']);
+  assert.equal(n.log, 1);
+  assert.ok(n.hr <= 1, '[인사] ' + n.hr + '번');
+  // 기록 600줄: 꼬리(마지막 500줄)는 102~601줄
+  const h = world();
+  logRow(h, '2026-12-01', '김시험', '10:00', '', '가게둘', '가게하나'); // 2줄: 꼬리 앞쪽에만
+  logRow(h, '2026-12-01', '박시험', '10:00', '', '가게둘', '가게하나'); // 3줄: 꼬리에 같은 날 줄이 또 있어요
+  for (let i = 0; i < 597; i++) logRow(h, '2026-11-15', '시험관', '10:00', '19:00', '가게하나', '가게하나');
+  logRow(h, '2026-12-01', '박시험', '10:00', '', '가게하나', '가게하나'); // 601줄
+  assert.equal(h.sheet('출퇴근기록').getLastRow(), 601);
+  n = watch(h);
+  const work = (p) => [p.working, p.work_store, p.work_date];
+  let [kim, park] = askToday(h, ['김시험', '박시험']);
+  assert.equal(n.log, 1, 'at이 없으면 꼬리만');
+  assert.deepEqual(work(kim), [false, null, null]);
+  n.log = 0;
+  askToday(h, ['김시험', '박시험'], { at: T0 - DAY });
+  assert.equal(n.log, 1, 'at이 어제면 꼬리만');
+  n.log = 0;
+  [kim, park] = askToday(h, ['김시험', '박시험'], { at: T0 - 3 * DAY });
+  assert.equal(n.log, 2, 'at이 3일 전이면 앞쪽을 한 번 더');
+  assert.deepEqual(work(kim), [true, '가게둘', '2026-12-01'], '꼬리 앞쪽의 그날 줄');
+  assert.deepEqual(work(park), [true, '가게하나', '2026-12-01'], '앞쪽보다 꼬리의 아래 줄');
+});
+
+/* ───── 표면: 웹 화면에서 부를 수 있는 함수와 ES5 ───── */
+
+// 이 계획 전에 Code.gs에 있던 '_'로 안 끝나는 함수(109개)
+const BEFORE = [
+  'doGet', 'getStaffList', 'adminSetStaffCode', 'getToday', 'punch', 'proxyPunch', 'adminTryPunch', 'adminEarlyOk', 'lateNote',
+  'lateNotice', 'offToday', 'staffTgTest', 'getMyMonth', 'getHome', 'getLeave', 'changePin', 'getSchedule', 'wishDay', 'wishSave',
+  'staffTgStart', 'staffTgCheck', 'staffTgOff', 'adminToday', 'adminDevice', 'adminSetPin', 'adminResetDevice', 'adminMonth',
+  'adminExport', 'adminSetPlace', 'adminWishes', 'adminConfirmWishes', 'adminYear', 'adminExportYear', 'menuExportYear', 'menuStaffYear',
+  'menuStoreYear', 'adminMakeMonth', 'adminClosePreview', 'adminNotifyTest', 'adminWishOpen', 'adminTestStaff', 'adminTestClear',
+  'getRequests', 'makeRequest', 'takeSwap', 'reqProof', 'cancelRequest', 'adminRequest', 'adminRequestMany', 'mgrForward', 'mgrReturn',
+  'adminTelegram', 'adminTelegramCode', 'adminTelegramLink', 'adminTelegramOff', 'onOpen', 'menuExportThis', 'menuLinks', 'menuMonths',
+  'menuExportPrev', 'menuMakeMonth', 'menuClosePreview', 'onEdit', 'checkMissing', 'adminTelegramCheck', 'setup', 'joinSubmit',
+  'joinStatus', 'hrGet', 'hrSave', 'adminJoin', 'adminHrList', 'adminHrGet', 'adminHrRrn', 'adminHrSave', 'adminMove', 'adminMoveCancel',
+  'adminAway', 'adminAwayEnd', 'adminMoveUndo', 'adminRetire', 'adminUnretire', 'adminRoster', 'adminContact', 'adminRename', 'menuHrKey',
+  'adminImportPreview', 'adminImportMonth', 'adminImportFinish', 'adminIssues', 'adminFixAbsent', 'adminSetTime', 'adminLeave',
+  'adminSetGrant', 'adminSupport', 'adminExportSupport', 'adminExportLeave', 'adminNotices', 'adminNotice', 'adminNoticeOff',
+  'adminNoticeRemind', 'noticeRead', 'adminMonthClose', 'adminMonthOpen', 'sheetEdited', 'adminSetStart', 'adminSetJoinCode', 'adminGrid',
+  'adminSetMark',
+];
+
+test('표면: 웹 화면에서 부를 수 있는 새 함수는 doPost·adminInvKey·adminInvTest뿐이고 입구 코드는 ES5예요', () => {
+  assert.equal(BEFORE.length, 109);
+  const code = fs.readFileSync(path.join(__dirname, '..', 'Code.gs'), 'utf8');
+  const names = [...code.matchAll(/^function ([A-Za-z0-9_$]+)\s*\(/gm)].map((m) => m[1]);
+  for (const n of names) if (/^(inv|INV_)/.test(n)) assert.ok(n.endsWith('_'), n + '는 _로 끝나야 해요');
+  const allowed = new Set([...BEFORE, 'doPost', 'adminInvKey', 'adminInvTest']);
+  assert.deepEqual(names.filter((n) => !n.endsWith('_') && !allowed.has(n)), []);
+  const lines = code.split('\n');
+  const start = lines.indexOf('/* ───────────── 재고 서버 입구 (doPost) ───────────── */');
+  const end = lines.indexOf('/* ───────────── 예전 휴무표 가져오기 (한 해 치) ───────────── */');
+  assert.ok(start > 0 && end > start, "구역 '재고 서버 입구'가 '예전 휴무표 가져오기' 앞에 있어요");
+  const d0 = lines.indexOf('function doPost(e) {');
+  const d1 = lines.indexOf('}', d0);
+  assert.ok(d0 > 0 && d1 > d0, 'doPost가 있어요');
+  const door = lines.slice(start, end).concat(lines.slice(d0, d1 + 1)).join('\n');
+  for (const re of [/=>/, /\blet\b/, /\bconst\b/, /`/, /\.\.\./]) assert.equal(re.test(door), false, String(re));
+});

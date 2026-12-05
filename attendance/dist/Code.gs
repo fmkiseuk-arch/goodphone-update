@@ -127,6 +127,24 @@ function doGet(e) {
     .addMetaTag('viewport', 'width=device-width, initial-scale=1');
 }
 
+function doPost(e) {
+  var res;
+  try {
+    res = invDoor_(e);
+  } catch (err) {
+    var x = err && err.inv;
+    if (x) {
+      res = { ok: false, code: x.code, msg: INV_MSG_[x.code] };
+      Object.keys(x.extra || {}).forEach(function (k) { res[k] = x.extra[k]; });
+    } else {
+      console.error('[inv] ' + ((err && err.invOp) || '?') + ': ' + String(err && err.message).slice(0, 160));
+      res = { ok: false, code: 'internal', msg: INV_MSG_.internal };
+    }
+  }
+  res.now = Date.now();
+  return ContentService.createTextOutput(JSON.stringify(res)).setMimeType(ContentService.MimeType.JSON);
+}
+
 
 function getStaffList(code, device) {
   var set = settings_();
@@ -2936,7 +2954,7 @@ function stepFail_(what, err) {
 }
 
 
-var CODE_VER = '8a49b430';
+var CODE_VER = 'fdf23a80';
 var HEALTH_ = { beat: 'health:beat', setup: 'health:setupAt', seen: 'health:seen', tg: 'health:tg', ver: 'health:ver' };
 var HEALTH_STALE_MS = 30 * 60 * 1000; // 자동 실행이 이만큼 안 돌면 멈춘 거예요(10분마다 도니까 세 번 빠짐)
 var HEALTH_FIX_BEAT = ' 시트 메뉴 출퇴근 → setup 실행을 눌러 주세요. 그동안 미출근 알림과 밤 마감 정리가 멈춰 있어요.';
@@ -5705,6 +5723,231 @@ function backupPrune_(folder, id) {
   mine.sort(function (a, b) { return b.at - a.at || (a.name < b.name ? 1 : a.name > b.name ? -1 : 0); });
   mine.slice(BACKUP_KEEP).forEach(function (x) { x.f.setTrashed(true); });
   return Math.max(mine.length - BACKUP_KEEP, 0);
+}
+
+
+var INV_ = {
+  key: 'invKey', genKey: 'invGenKey', active: 'inv:active', seen: 'inv:seen', url: 'inv:url', mark: 'inv:r:', badKey: 'inv:bk',
+  max: 5657944, opMax: 65536, urlMax: 200, seenMs: 300000, markSec: 600, badKeySec: 21600,
+  names: 50, atPast: 16 * 86400000, atAhead: 300000,
+};
+var INV_MSG_ = {
+  bad_key: '연결 키가 달라요.',
+  bad_request: '요청 모양이 틀려요.',
+  unknown_op: '모르는 기능이에요.',
+  not_active: '이 PC는 지금 재고 서버가 아니에요.',
+  no_such_name: '직원 명단에 없는 이름이에요.',
+  sample_name: '예시직원으로는 들어올 수 없어요.',
+  dup_name: '같은 이름이 둘 있어요. 사장님께 말해 주세요.',
+  bad_pin: '비밀번호가 틀렸어요.',
+  no_pin: '아직 출퇴근 비밀번호가 없어요. 출퇴근 앱에서 먼저 정해 주세요(첫 출근을 찍을 때나 [시작하기]에서).',
+  name_locked: '비밀번호를 여러 번 틀려서 1시간 동안 막혔어요.',
+  bad_admin_pin: '관리자 비밀번호가 틀렸어요.',
+  weak_admin_pin: '관리자 비밀번호가 너무 쉬워요. 출퇴근 [설정]의 관리자PIN을 6자리 이상으로 바꿔 주세요.',
+  admin_locked: '관리자 비밀번호를 여러 번 틀려서 1시간 동안 막혔어요.',
+  bad_alert_code: '모르는 알림이에요.',
+  bad_backup_id: '백업 이름이 규칙과 달라요.',
+  bad_hash: '조각이 받은 것과 달라요.',
+  parts_missing: '조각이 덜 왔어요.',
+  quota_day: '오늘 받을 수 있는 백업 양을 넘었어요.',
+  no_backup: '그 백업이 없어요.',
+  no_update: '그 판이 없어요.',
+  not_owner: '사장님 드라이브의 폴더·파일이 아니에요.',
+  bad_status_field: '상태에 받을 수 없는 칸이 있어요.',
+  no_public_url: '공개 주소를 아직 몰라요.',
+  internal: '출퇴근 쪽에서 오류가 났어요.',
+};
+var INV_RE_ = {
+  req: /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/,
+  hex: /^[0-9a-f]{32}$/,
+  url: /^https:\/\/inv[a-z0-9-]*(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$/,
+};
+var INV_OPS_ = {
+  hello: { fn: invOpHello_, noEpoch: true },
+  roster: { fn: invOpRoster_ },
+  today: { fn: invOpToday_ },
+};
+
+function invDoor_(e) {
+  var body = e && e.postData ? e.postData.contents : null;
+  if (typeof body !== 'string' || body.length > INV_.max) throw invErr_('bad_request');
+  var b;
+  try { b = JSON.parse(body); } catch (err) { throw invErr_('bad_request'); }
+  if (!b || typeof b !== 'object' || Array.isArray(b)) throw invErr_('bad_request');
+  var sp = PropertiesService.getScriptProperties();
+  var all = sp.getProperties();
+  var now = Date.now(), day = invDay_(now).date;
+  var key = all[INV_.key];
+  if (typeof key !== 'string' || !key || !invSame_(b.key, key)) {
+    var cache = CacheService.getScriptCache();
+    var bk = String(cache.get(INV_.badKey) || '').split('|');
+    cache.put(INV_.badKey, day + '|' + (bk[0] === day ? (Number(bk[1]) || 0) + 1 : 1), INV_.badKeySec);
+    throw invErr_('bad_key');
+  }
+  var ep = b.epoch == null ? null : b.epoch;
+  if (typeof b.op !== 'string' || typeof b.req !== 'string' || !INV_RE_.req.test(b.req) || typeof b.server !== 'string' ||
+    !INV_RE_.hex.test(b.server) || (ep !== null && (typeof ep !== 'string' || !INV_RE_.hex.test(ep)))) throw invErr_('bad_request');
+  if (!Object.prototype.hasOwnProperty.call(INV_OPS_, b.op)) throw invErr_('unknown_op');
+  var op = INV_OPS_[b.op];
+  if (body.length > (op.max || INV_.opMax) || (ep === null && !op.noEpoch)) throw invErr_('bad_request');
+  if (!op.free && b.server !== all[INV_.active]) throw invErr_('not_active');
+  var c = { op: b.op, req: b.req, server: b.server, epoch: ep, b: b, now: now, day: day, all: all, sp: sp, seen: null, trashed: 0 };
+  try {
+    c.seen = CacheService.getScriptCache().get(INV_.mark + c.req);
+    var out = op.fn(c) || {}, res = { ok: true };
+    Object.keys(out).forEach(function (k) { res[k] = out[k]; });
+    return res;
+  } catch (err) {
+    if (err && !err.inv) err.invOp = c.op;
+    throw err;
+  }
+}
+
+function invErr_(code, extra) {
+  var err = new Error(code);
+  err.inv = { code: code, extra: extra };
+  return err;
+}
+
+function invSame_(a, b) {
+  if (typeof a !== 'string' || typeof b !== 'string' || a.length !== b.length) return false;
+  var diff = 0;
+  for (var i = 0; i < a.length; i++) diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  return diff === 0;
+}
+
+function invDay_(ms) {
+  var d = new Date(ms + 9 * 3600 * 1000);
+  return { date: d.getUTCFullYear() + '-' + pad2_(d.getUTCMonth() + 1) + '-' + pad2_(d.getUTCDate()), min: d.getUTCHours() * 60 + d.getUTCMinutes() };
+}
+
+function invMark_(c, v) { CacheService.getScriptCache().put(INV_.mark + c.req, v, INV_.markSec); }
+
+function invOpHello_(c) {
+  var url = c.b.public_url;
+  if (url != null && (typeof url !== 'string' || url.length > INV_.urlMax || !INV_RE_.url.test(url))) throw invErr_('bad_request');
+  var seen = {};
+  try { seen = JSON.parse(c.all[INV_.seen]) || {}; } catch (err) { seen = {}; }
+  var had = seen.epoch == null ? null : seen.epoch;
+  var epoch = c.epoch === null ? had : c.epoch;
+  if (epoch !== had || c.now - (Number(seen.at) || 0) >= INV_.seenMs) c.sp.setProperty(INV_.seen, JSON.stringify({ at: c.now, epoch: epoch }));
+  if (url != null && url !== c.all[INV_.url]) c.sp.setProperty(INV_.url, url);
+  return { code_ver: CODE_VER, needs_redeploy: String(c.all[HEALTH_.ver] || '').split(',').indexOf(CODE_VER) > 0 };
+}
+
+function invUtf8_(s) { return Utilities.newBlob(String(s)).getBytes(); }
+function invHex_(bytes) {
+  var o = '';
+  for (var i = 0; i < bytes.length; i++) o += ('0' + (bytes[i] & 0xff).toString(16)).slice(-2);
+  return o;
+}
+
+function invRandom32_() {
+  var seed = Utilities.getUuid() + Utilities.getUuid() + Date.now() + Math.random();
+  return u8_(Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, seed));
+}
+
+function invGenKey_(c) {
+  var have = c.all[INV_.genKey];
+  if (have) return u8_(Utilities.base64Decode(have));
+  var lock = LockService.getScriptLock();
+  if (!lock.tryLock(10000)) throw invErr_('internal');
+  var k;
+  try {
+    k = c.sp.getProperty(INV_.genKey);
+    if (!k) {
+      k = Utilities.base64Encode(s8_(invRandom32_()));
+      c.sp.setProperty(INV_.genKey, k);
+    }
+  } finally {
+    lock.releaseLock();
+  }
+  return u8_(Utilities.base64Decode(k));
+}
+
+function invGen_(key, name, pin, start) {
+  var text = 'gp-gen-v1\n' + name + '\n' + pin + '\n' + start;
+  return invHex_(u8_(Utilities.computeHmacSha256Signature(s8_(invUtf8_(text)), s8_(key))).slice(0, 16));
+}
+
+function invNameKey_(name) { return String(name).replace(/\s+/g, ''); }
+
+function invPeople_(c) {
+  return memo_('invPeople', function () {
+    var names = storeNames_(), dates = hrDates_(), rows = [], byKey = Object.create(null), key = null;
+    staff_().forEach(function (p) {
+      if (!p.active) return;
+      var k = invNameKey_(p.name);
+      var r = { name: p.name, key: k, store: p.store ? (Object.prototype.hasOwnProperty.call(names, p.store) && names[p.store] ? names[p.store] : p.store) : null,
+        pin: p.pin, dup: false, sample: p.name === '예시직원', test: p.name === TEST_NAME, gen: null };
+      rows.push(r);
+      if (Object.prototype.hasOwnProperty.call(byKey, k)) byKey[k].push(r); else byKey[k] = [r];
+    });
+    rows.forEach(function (r) {
+      r.dup = byKey[r.key].length > 1;
+      if (r.dup || r.sample) return;
+      if (!key) key = invGenKey_(c);
+      var d = Object.prototype.hasOwnProperty.call(dates, r.name) ? dates[r.name] : null;
+      r.gen = invGen_(key, r.name, r.pin, (d && d.start) || '');
+    });
+    return { rows: rows, byKey: byKey };
+  });
+}
+
+function invOpRoster_(c) {
+  var seen = {}, staff = [];
+  invPeople_(c).rows.forEach(function (r) {
+    if (r.sample || Object.prototype.hasOwnProperty.call(seen, r.name)) return;
+    seen[r.name] = true;
+    staff.push({ name: r.name, home_store: r.store, test: r.test, gen: r.gen, dup: r.dup });
+  });
+  return { staff: staff, stores: stores_().map(function (st) { return st.name; }) };
+}
+
+function invLogIndex_(dates) {
+  var tail = logTail_(), yday = addDays_(nowKst_().date, -1), need = {}, old = false, idx = {};
+  dates.forEach(function (d) { need[d] = true; if (d < yday) old = true; });
+  function put(vals) {
+    vals.forEach(function (v) {
+      var d = parseDate_(v[C.date]);
+      if (need[d]) idx[d + '|' + String(v[C.name]).trim()] = v;
+    });
+  }
+  if (tail.first > 2 && old) put(sheet_(SHEETS.log).getRange(2, 1, tail.first - 2, LOG_HEAD.length).getDisplayValues());
+  put(tail.vals);
+  return idx;
+}
+
+function invWork_(row, idx, t) {
+  var cell = function (v, i) { return String(v[i] == null ? '' : v[i]).trim(); };
+  var date = t.date, v = idx[date + '|' + row.name];
+  if (!v || !cell(v, C.tIn)) {
+    date = addDays_(t.date, -1);
+    v = t.min < 300 ? idx[date + '|' + row.name] : null;
+    if (!v || !cell(v, C.tIn) || cell(v, C.tOut)) return { working: false, work_store: null, guess: false, work_date: null };
+  }
+  var names = storeNames_(), place = cell(v, C.place), s = place || cell(v, C.store);
+  s = s ? (Object.prototype.hasOwnProperty.call(names, s) && names[s] ? names[s] : s) : row.store;
+  return { working: true, work_store: s || null, guess: !place, work_date: date };
+}
+
+function invOpToday_(c) {
+  var names = c.b.names, at = c.b.at == null ? c.now : c.b.at;
+  if (!Array.isArray(names) || names.length > INV_.names || names.some(function (n) { return typeof n !== 'string'; }) ||
+    typeof at !== 'number' || Math.floor(at) !== at || at < c.now - INV_.atPast || at > c.now + INV_.atAhead) throw invErr_('bad_request');
+  var t = invDay_(at), rows = invPeople_(c).rows;
+  var idx = invLogIndex_(t.min < 300 ? [t.date, addDays_(t.date, -1)] : [t.date]);
+  return {
+    people: names.map(function (name) {
+      var r = rows.filter(function (x) { return x.name === name && !x.sample; })[0];
+      if (!r || r.dup) {
+        return { name: name, found: false, dup: !!r, gen: null, home_store: null, test: false, working: false, work_store: null, guess: false, work_date: null };
+      }
+      var w = invWork_(r, idx, t);
+      return { name: name, found: true, dup: false, gen: r.gen, home_store: r.store, test: r.test,
+        working: w.working, work_store: w.work_store, guess: w.guess, work_date: w.work_date };
+    }),
+  };
 }
 
 
@@ -9727,4 +9970,4 @@ var PAGES = {
     "    }\n    if (i.tg !== '토큰만') { A.tgCode = null; $('tgCodeBox').hidden = true; }\n  }\n  function showTgCode(r) {\n    if (!r || !r.code) return;\n    A.tgCode = r;\n    $('tgCode').textContent = '/start ' + r.code;\n    $('tgOwnerOpen').href = r.bot ? 'https://t.me/' + r.bot + '?start=own' + r.code : '#';\n    $('tgOwnerOpen').hidden = !r.bot;\n    $('tgCodeBox').hidden = false;\n  }\n  function tgRun(fn, args, okText) {\n    $('tgMsg').className = 'msg';\n    $('tgMsg').textContent = '확인 중…';\n    return call.apply(null, [fn, A.cred].concat(args)).then(function (r) {\n      var info = r.info || r;\n      A.info = info;\n      renderSettings(info);\n      $('tgMsg').textContent = typeof okText === 'function' ? okText(r) : okText;\n    }).catch(function (e) {\n      $('tgMsg').className = 'msg bad';\n      $('tgMsg').textContent = e.message;\n    }).then(function () {\n      // '텔레그램 알림이 안 가요' 빨간 띠도 바로 다시 봐요(고쳤으면 사라지고, 안 되면 새 이유가 보여요)\n      if (fn === 'adminTelegramCheck' || $('health').querySelector('[data-health-key=\"tg\"]')) return loadToday();\n    });\n  }\n  $('tgCheck').addEventListener('click', function () {\n    tgRun('adminTelegramCheck', [], '연결돼 있어요! 텔레그램에 시험 메시지를 보냈어요.');\n  });\n  $('tgSave').addEventListener('click', function () {\n    var t = $('tgToken').value.trim();\n    if (!t) { $('tgMsg').className = 'msg bad'; $('tgMsg').textContent = '토큰을 붙여넣어 주세요.'; return; }\n    tgRun('adminTelegram', [t], function (r) {\n      $('tgToken').value = '';\n      showTgCode(r);\n      return '저장했어요' + (r.bot ? ' (@' + r.bot + ')' : '') + '. [텔레그램 열기]로 봇을 열어 [시작]을 누른 뒤 [연결 확인]을 누르세요.';\n    });\n  });\n  $('tgLink').addEventListener('click', function () {\n" +
     "    tgRun('adminTelegramLink', [], function () {\n      A.tgCode = null;\n      $('tgCodeBox').hidden = true;\n      return '연결됐어요! 텔레그램에 시험 메시지를 보냈어요.';\n    });\n  });\n  $('tgOff').addEventListener('click', function () {\n    if (!confirm('텔레그램 알림을 끌까요? 메일 주소가 있으면 메일로 알림이 가요.')) return;\n    tgRun('adminTelegramOff', [], '텔레그램 연결을 끊었어요.');\n  });\n\n  $('logout').addEventListener('click', function () {\n    if (!confirm('이 폰에서 로그아웃할까요? 다음에 들어올 때 비밀번호를 다시 넣어야 해요.')) return;\n    ss('att:admin', null);\n    ls('att:admin', null);\n    ls('att:admToday', null);\n    ss('att:typed', null);\n    location.reload();\n  });\n\n  var saved = ss('att:admin') || ls('att:admin');\n  if (saved) {\n    var cred = saved;\n    if (saved.charAt(0) === '{') { try { cred = JSON.parse(saved); } catch (e) { cred = null; } }\n    if (cred && typeof cred === 'object' && cred.name) setMode('mgr');\n    if (cred) showSaved(cred); // 마지막으로 본 [오늘]을 먼저(최신 내용이 오면 바꿔요)\n    login(cred);\n  }\n\n  /* 오늘 탭을 보고 있으면 1분마다 저절로 새로고침 */\n  setInterval(function () {\n    if (A.cred && current === 'today' && document.visibilityState === 'visible') loadToday(true);\n  }, 60000);\n</script>\n</body>\n</html>\n",
 };
-// ───── 여기가 끝이에요 (코드 버전 8a49b430) ─────
+// ───── 여기가 끝이에요 (코드 버전 fdf23a80) ─────
