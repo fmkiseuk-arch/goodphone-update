@@ -6618,13 +6618,16 @@ function backupPrune_(folder, id) {
  */
 
 // 속성: invKey(공유 키) · inv:active(지금 재고 서버 번호) · inv:seen(JSON {at, epoch}: 지금 재고 서버의 마지막 hello) · inv:url(서버 공개 주소)
+//   · inv:f:<세대 값>(JSON {s, n, u}: 이름마다의 틀림 창) · inv:d:<날짜>:pin:<이름>(그날 틀린 횟수. inv:d:로 시작하는 칸은 하루 횟수예요)
 // 캐시: inv:r:<req>(같은 요청 표시, 10분) · inv:bk(틀린 키 '날짜|횟수', 6시간)
 // max: 가장 큰 본문(backup_part 조각 4MB의 base64 5,592,408글자 + 64KB), opMax: 기능마다의 기본 상한
 // names: today가 한 번에 묻는 이름 수 상한 · atPast·atAhead: today의 at이 될 수 있는 범위(지금 − 16일 ~ 지금 + 5분)
+// failMs: 틀림 창과 막힘의 길이(1시간) · nameFails: 한 창에서 이름마다 받는 틀림 수(넘는 그 틀림에서 막아요) · nameMax: login 이름 글자 상한(빈칸을 뺀 것)
 var INV_ = {
   key: 'invKey', genKey: 'invGenKey', active: 'inv:active', seen: 'inv:seen', url: 'inv:url', mark: 'inv:r:', badKey: 'inv:bk',
+  fail: 'inv:f:', daily: 'inv:d:',
   max: 5657944, opMax: 65536, urlMax: 200, seenMs: 300000, markSec: 600, badKeySec: 21600,
-  names: 50, atPast: 16 * 86400000, atAhead: 300000,
+  names: 50, atPast: 16 * 86400000, atAhead: 300000, failMs: 3600000, nameFails: 30, nameMax: 60,
 };
 // 실패 코드마다 서버가 그대로 띄울 수 있는 한 줄(약속 1-11)
 var INV_MSG_ = {
@@ -6664,6 +6667,7 @@ var INV_OPS_ = {
   hello: { fn: invOpHello_, noEpoch: true },
   roster: { fn: invOpRoster_ },
   today: { fn: invOpToday_ },
+  login: { fn: invOpLogin_ },
 };
 
 /** 봉투를 차례로 보고 기능을 불러요 → 답 객체(now 없이). 실패는 invErr_로 던져요. */
@@ -6891,6 +6895,85 @@ function invOpToday_(c) {
       return { name: name, found: true, dup: false, gen: r.gen, home_store: r.store, test: r.test,
         working: w.working, work_store: w.work_store, guess: w.guess, work_date: w.work_date };
     }),
+  };
+}
+
+/**
+ * 횟수 칸 하나를 올려요 → 새 글(칸을 지웠으면 null). 스크립트 잠금은 잠깐만 잡고(3초 안에 못 얻어도 막지 않고 그대로 올려요),
+ * 속성은 잠금 안에서 다시 읽어요(c.all은 요청 처음의 값이라 그사이 다른 요청이 올린 것을 몰라요). 얻은 잠금만 풀어요.
+ * step: 수면 옛 값에 더하고, 함수면 step(옛 글 또는 null)이 새 글이에요(null이면 칸을 지워요).
+ */
+function invBump_(c, key, step) {
+  var lock = LockService.getScriptLock(), got = lock.tryLock(3000);
+  try {
+    var old = c.sp.getProperty(key);
+    var v = typeof step === 'function' ? step(old) : String(Number(old || 0) + step);
+    if (v === null) c.sp.deleteProperty(key); else c.sp.setProperty(key, v);
+    return v;
+  } finally {
+    if (got) lock.releaseLock();
+  }
+}
+
+/**
+ * 틀림 창(속성 글 JSON) → {s: 창이 시작한 때, n: 횟수, u: 막힌 끝}(ms). 못 읽으면 0들.
+ * 막힌 끝이 지났거나, 안 막혔는데 창이 시작한 지 1시간이 되면 0들(새 창)이에요. 막힌 동안은 창이 지나도 그대로예요.
+ */
+function invFail_(raw, now) {
+  var st = null;
+  try { st = JSON.parse(raw); } catch (err) { st = null; }
+  var s = Number(st && st.s) || 0, n = Number(st && st.n) || 0, u = Number(st && st.u) || 0;
+  if ((u > 0 && u <= now) || (u === 0 && now - s >= INV_.failMs)) return { s: 0, n: 0, u: 0 };
+  return { s: s, n: n, u: u };
+}
+
+/** 틀림 하나를 칸 key의 창에 더해요 → {n, locked}. 상한 limit을 넘는 그 틀림(limit + 1번째)에서만 막힌 끝을 지금 + 1시간으로 적어요. */
+function invFailHit_(c, key, limit) {
+  var st;
+  invBump_(c, key, function (old) {
+    st = invFail_(old, c.now);
+    if (!st.n) st.s = c.now;
+    st.n++;
+    if (st.n === limit + 1) st.u = c.now + INV_.failMs;
+    return JSON.stringify(st);
+  });
+  return { n: st.n, locked: st.n === limit + 1 };
+}
+
+/** 막힌 끝까지 남은 초(올림이라 막혀 있으면 1 이상). 안 막혔으면 0. st: invFail_의 값 */
+function invRetry_(st, now) { return st.u > now ? Math.ceil((st.u - now) / 1000) : 0; }
+
+/**
+ * login: 이름·비밀번호를 확인하고 사람(소속·점장인 매장·테스트 여부·세대 값)과 지금 기준의 오늘 근무를 줘요.
+ * 순서(약속 3-1의 6): 칸 모양 → 명단(sample_name·no_such_name·dup_name) → name_locked(비밀번호를 안 봐요) → no_pin → bad_pin.
+ * 틀림은 (이름, 세대 값)마다 1시간 창으로 세고 31번째 틀림에서 1시간 막아요. 그날 횟수도 더하고, 같은 req는 다시 안 세요.
+ * 출퇴근의 checkPin_·guard_와 그 캐시 칸은 쓰지 않아요(재고에서 틀려도 출퇴근 찍기가 안 잠겨요). 맞아도 횟수는 그대로예요.
+ */
+function invOpLogin_(c) {
+  var name = c.b.name, pin = c.b.pin, key = typeof name === 'string' ? invNameKey_(name) : '';
+  if (!key || key.length > INV_.nameMax || typeof pin !== 'string' || !pin.trim()) throw invErr_('bad_request');
+  if (key === '예시직원') throw invErr_('sample_name');
+  var byKey = invPeople_(c).byKey;
+  if (!Object.prototype.hasOwnProperty.call(byKey, key)) throw invErr_('no_such_name');
+  if (byKey[key].length > 1) throw invErr_('dup_name');
+  var r = byKey[key][0], fk = INV_.fail + r.gen;
+  var wait = invRetry_(invFail_(c.all[fk], c.now), c.now);
+  if (wait > 0) throw invErr_('name_locked', { retry_after_s: wait });
+  if (!r.pin) throw invErr_('no_pin');
+  if (!invSame_(pin.trim(), r.pin)) {
+    if (!c.seen) {
+      invFailHit_(c, fk, INV_.nameFails);
+      invBump_(c, INV_.daily + c.day + ':pin:' + r.name, 1);
+      invMark_(c, '1');
+    }
+    throw invErr_('bad_pin');
+  }
+  // 오늘 근무(지금 기준): 어제 줄도 찾아 두지만 05:00부터는 invWork_가 안 써요. 오늘·어제 줄은 [출퇴근기록] 꼬리에 다 있어요
+  var t = invDay_(c.now);
+  return {
+    person: { name: r.name, home_store: r.store, test: r.test, gen: r.gen,
+      manager_of: stores_().filter(function (st) { return st.managers.indexOf(r.name) >= 0; }).map(function (st) { return st.name; }) },
+    today: invWork_(r, invLogIndex_([t.date, addDays_(t.date, -1)]), t),
   };
 }
 
