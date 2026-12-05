@@ -2954,7 +2954,7 @@ function stepFail_(what, err) {
 }
 
 
-var CODE_VER = 'fdf23a80';
+var CODE_VER = '90e347c3';
 var HEALTH_ = { beat: 'health:beat', setup: 'health:setupAt', seen: 'health:seen', tg: 'health:tg', ver: 'health:ver' };
 var HEALTH_STALE_MS = 30 * 60 * 1000; // 자동 실행이 이만큼 안 돌면 멈춘 거예요(10분마다 도니까 세 번 빠짐)
 var HEALTH_FIX_BEAT = ' 시트 메뉴 출퇴근 → setup 실행을 눌러 주세요. 그동안 미출근 알림과 밤 마감 정리가 멈춰 있어요.';
@@ -5728,8 +5728,9 @@ function backupPrune_(folder, id) {
 
 var INV_ = {
   key: 'invKey', genKey: 'invGenKey', active: 'inv:active', seen: 'inv:seen', url: 'inv:url', mark: 'inv:r:', badKey: 'inv:bk',
+  fail: 'inv:f:', daily: 'inv:d:',
   max: 5657944, opMax: 65536, urlMax: 200, seenMs: 300000, markSec: 600, badKeySec: 21600,
-  names: 50, atPast: 16 * 86400000, atAhead: 300000,
+  names: 50, atPast: 16 * 86400000, atAhead: 300000, failMs: 3600000, nameFails: 30, nameMax: 60,
 };
 var INV_MSG_ = {
   bad_key: '연결 키가 달라요.',
@@ -5766,6 +5767,8 @@ var INV_OPS_ = {
   hello: { fn: invOpHello_, noEpoch: true },
   roster: { fn: invOpRoster_ },
   today: { fn: invOpToday_ },
+  login: { fn: invOpLogin_ },
+  alert: { fn: invOpAlert_ },
 };
 
 function invDoor_(e) {
@@ -5949,6 +5952,116 @@ function invOpToday_(c) {
     }),
   };
 }
+
+function invBump_(c, key, step) {
+  var lock = LockService.getScriptLock(), got = lock.tryLock(3000);
+  try {
+    var old = c.sp.getProperty(key);
+    var v = typeof step === 'function' ? step(old) : String(Number(old || 0) + step);
+    if (v === null) c.sp.deleteProperty(key); else c.sp.setProperty(key, v);
+    return v;
+  } finally {
+    if (got) lock.releaseLock();
+  }
+}
+
+function invFail_(raw, now) {
+  var st = null;
+  try { st = JSON.parse(raw); } catch (err) { st = null; }
+  var s = Number(st && st.s) || 0, n = Number(st && st.n) || 0, u = Number(st && st.u) || 0;
+  if ((u > 0 && u <= now) || (u === 0 && now - s >= INV_.failMs)) return { s: 0, n: 0, u: 0 };
+  return { s: s, n: n, u: u };
+}
+
+function invFailHit_(c, key, limit) {
+  var st;
+  invBump_(c, key, function (old) {
+    st = invFail_(old, c.now);
+    if (!st.n) st.s = c.now;
+    st.n++;
+    if (st.n === limit + 1) st.u = c.now + INV_.failMs;
+    return JSON.stringify(st);
+  });
+  return { n: st.n, locked: st.n === limit + 1 };
+}
+
+function invRetry_(st, now) { return st.u > now ? Math.ceil((st.u - now) / 1000) : 0; }
+
+function invOpLogin_(c) {
+  var name = c.b.name, pin = c.b.pin, key = typeof name === 'string' ? invNameKey_(name) : '';
+  if (!key || key.length > INV_.nameMax || typeof pin !== 'string' || !pin.trim()) throw invErr_('bad_request');
+  if (key === '예시직원') throw invErr_('sample_name');
+  var byKey = invPeople_(c).byKey;
+  if (!Object.prototype.hasOwnProperty.call(byKey, key)) throw invErr_('no_such_name');
+  if (byKey[key].length > 1) throw invErr_('dup_name');
+  var r = byKey[key][0], fk = INV_.fail + r.gen;
+  var wait = invRetry_(invFail_(c.all[fk], c.now), c.now);
+  if (wait > 0) throw invErr_('name_locked', { retry_after_s: wait });
+  if (!r.pin) throw invErr_('no_pin');
+  if (!invSame_(pin.trim(), r.pin)) {
+    if (!c.seen) {
+      invFailHit_(c, fk, INV_.nameFails);
+      invBump_(c, INV_.daily + c.day + ':pin:' + r.name, 1);
+      invMark_(c, '1');
+    }
+    throw invErr_('bad_pin');
+  }
+  var t = invDay_(c.now);
+  return {
+    person: { name: r.name, home_store: r.store, test: r.test, gen: r.gen,
+      manager_of: stores_().filter(function (st) { return st.managers.indexOf(r.name) >= 0; }).map(function (st) { return st.name; }) },
+    today: invWork_(r, invLogIndex_([t.date, addDays_(t.date, -1)]), t),
+  };
+}
+
+var INV_ALERT_ = {
+  login_fail_name: { t: '재고 로그인: {name} 님 이름으로 오늘 비밀번호를 {n}번 틀렸어요. 누가 맞혀 보는 중일 수 있어요.', cap: 2, srv: true, need: ['name', 'n'] },
+  login_fail_all: { t: '재고 로그인: 최근 1시간에 비밀번호를 {n}번 틀렸어요. 누가 맞혀 보는 중일 수 있어요.', cap: 4, srv: true, need: ['n'] },
+  admin_fail: { t: '재고 PC 화면: 관리자 비밀번호를 오늘 {n}번 틀렸어요.', cap: 3, srv: true, need: ['n'] },
+  new_browser: { t: '재고 PC 화면: 새 브라우저에서 {name} 님이 로그인했어요.', cap: 10, srv: true, need: ['name'] },
+  disk_low: { t: '재고 서버 PC의 디스크가 {n}MB밖에 안 남았어요.', cap: 1, srv: true, need: ['n'] },
+  pc_down: { t: '재고 서버 PC가 꺼졌거나 인터넷이 끊긴 것 같아요', cap: 0, srv: false, need: [] },
+  pc_back: { t: '재고 서버가 다시 연결됐어요', cap: 0, srv: false, need: [] },
+  tunnel_down: { t: '재고 서버는 켜져 있는데 밖에서 주소가 안 열려요. 연결 프로그램을 확인해 주세요', cap: 0, srv: false, need: [] },
+  backup_stale: { t: '재고 백업이 하루 넘게 안 됐어요', cap: 1, srv: false, need: [] },
+  sac_on: { t: "재고 서버 PC의 스마트 앱 컨트롤이 켜져 있거나 '평가' 중이에요. '끔'으로 바꿔 주세요(켜져 있으면 다음 시작부터 서버가 막혀요)", cap: 1, srv: false, need: [] },
+  drive_low: { t: '구글 드라이브 남은 공간이 1GB 아래예요. 재고 백업이 멈출 수 있어요', cap: 1, srv: false, need: [] },
+  clock_off: { t: '재고 서버 PC 시계가 {n}분 틀려요', cap: 1, srv: false, need: ['n'] },
+  not_active: { t: '재고 서버가 아닌 PC가 연결하고 있어요. 새 PC를 설치하는 중이 아니면 확인해 주세요', cap: 2, srv: false, need: [] },
+  admin_locked: { t: '재고용 관리자 비밀번호를 1시간에 10번 넘게 틀려서 1시간 동안 막았어요', cap: 3, srv: false, need: [] },
+};
+
+function invTell_(c, code, vars, opts) {
+  var a = INV_ALERT_[code], o = opts || {}, v = vars || {};
+  var cell = INV_.daily + c.day + ':a:' + code + (o.capName ? ':' + o.capName : '');
+  if (a.cap > 0 && Number(c.sp.getProperty(cell) || 0) >= a.cap) return false;
+  var text = a.t.replace('{name}', function () { return v.name; }).replace('{n}', function () { return v.n; });
+  if (!notify_(settings_(), '재고 서버', text + ' (코드: ' + code + ')', o.silent ? { silent: true } : undefined)) return false;
+  if (a.cap > 0) invBump_(c, cell, 1);
+  return true;
+}
+
+function invOpAlert_(c) {
+  var code = c.b.code;
+  if (typeof code !== 'string' || !Object.prototype.hasOwnProperty.call(INV_ALERT_, code) || !INV_ALERT_[code].srv) throw invErr_('bad_alert_code');
+  var a = INV_ALERT_[code], vars = {};
+  a.need.forEach(function (f) {
+    var x = c.b[f];
+    if (f === 'n') {
+      if (typeof x !== 'number' || x % 1 !== 0 || x < 0 || x > 99999) throw invErr_('bad_request');
+    } else {
+      var ok = typeof x === 'string' && (code === 'new_browser' && x === '관리자');
+      if (!ok && typeof x === 'string') invPeople_(c).rows.forEach(function (r) { if (r.name === x) ok = true; });
+      if (!ok) throw invErr_('bad_request');
+    }
+    vars[f] = x;
+  });
+  if (c.seen) return { sent: c.seen === 's1' };
+  var sent = invTell_(c, code, vars, code === 'login_fail_name' ? { capName: vars.name } : {});
+  invMark_(c, sent ? 's1' : 's0');
+  return { sent: sent };
+}
+
 
 
 var OLD_TAB = '휴무표'; // 예전 파일 안의 탭 이름
@@ -9970,4 +10083,4 @@ var PAGES = {
     "    }\n    if (i.tg !== '토큰만') { A.tgCode = null; $('tgCodeBox').hidden = true; }\n  }\n  function showTgCode(r) {\n    if (!r || !r.code) return;\n    A.tgCode = r;\n    $('tgCode').textContent = '/start ' + r.code;\n    $('tgOwnerOpen').href = r.bot ? 'https://t.me/' + r.bot + '?start=own' + r.code : '#';\n    $('tgOwnerOpen').hidden = !r.bot;\n    $('tgCodeBox').hidden = false;\n  }\n  function tgRun(fn, args, okText) {\n    $('tgMsg').className = 'msg';\n    $('tgMsg').textContent = '확인 중…';\n    return call.apply(null, [fn, A.cred].concat(args)).then(function (r) {\n      var info = r.info || r;\n      A.info = info;\n      renderSettings(info);\n      $('tgMsg').textContent = typeof okText === 'function' ? okText(r) : okText;\n    }).catch(function (e) {\n      $('tgMsg').className = 'msg bad';\n      $('tgMsg').textContent = e.message;\n    }).then(function () {\n      // '텔레그램 알림이 안 가요' 빨간 띠도 바로 다시 봐요(고쳤으면 사라지고, 안 되면 새 이유가 보여요)\n      if (fn === 'adminTelegramCheck' || $('health').querySelector('[data-health-key=\"tg\"]')) return loadToday();\n    });\n  }\n  $('tgCheck').addEventListener('click', function () {\n    tgRun('adminTelegramCheck', [], '연결돼 있어요! 텔레그램에 시험 메시지를 보냈어요.');\n  });\n  $('tgSave').addEventListener('click', function () {\n    var t = $('tgToken').value.trim();\n    if (!t) { $('tgMsg').className = 'msg bad'; $('tgMsg').textContent = '토큰을 붙여넣어 주세요.'; return; }\n    tgRun('adminTelegram', [t], function (r) {\n      $('tgToken').value = '';\n      showTgCode(r);\n      return '저장했어요' + (r.bot ? ' (@' + r.bot + ')' : '') + '. [텔레그램 열기]로 봇을 열어 [시작]을 누른 뒤 [연결 확인]을 누르세요.';\n    });\n  });\n  $('tgLink').addEventListener('click', function () {\n" +
     "    tgRun('adminTelegramLink', [], function () {\n      A.tgCode = null;\n      $('tgCodeBox').hidden = true;\n      return '연결됐어요! 텔레그램에 시험 메시지를 보냈어요.';\n    });\n  });\n  $('tgOff').addEventListener('click', function () {\n    if (!confirm('텔레그램 알림을 끌까요? 메일 주소가 있으면 메일로 알림이 가요.')) return;\n    tgRun('adminTelegramOff', [], '텔레그램 연결을 끊었어요.');\n  });\n\n  $('logout').addEventListener('click', function () {\n    if (!confirm('이 폰에서 로그아웃할까요? 다음에 들어올 때 비밀번호를 다시 넣어야 해요.')) return;\n    ss('att:admin', null);\n    ls('att:admin', null);\n    ls('att:admToday', null);\n    ss('att:typed', null);\n    location.reload();\n  });\n\n  var saved = ss('att:admin') || ls('att:admin');\n  if (saved) {\n    var cred = saved;\n    if (saved.charAt(0) === '{') { try { cred = JSON.parse(saved); } catch (e) { cred = null; } }\n    if (cred && typeof cred === 'object' && cred.name) setMode('mgr');\n    if (cred) showSaved(cred); // 마지막으로 본 [오늘]을 먼저(최신 내용이 오면 바꿔요)\n    login(cred);\n  }\n\n  /* 오늘 탭을 보고 있으면 1분마다 저절로 새로고침 */\n  setInterval(function () {\n    if (A.cred && current === 'today' && document.visibilityState === 'visible') loadToday(true);\n  }, 60000);\n</script>\n</body>\n</html>\n",
 };
-// ───── 여기가 끝이에요 (코드 버전 fdf23a80) ─────
+// ───── 여기가 끝이에요 (코드 버전 90e347c3) ─────

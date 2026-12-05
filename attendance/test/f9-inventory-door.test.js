@@ -804,6 +804,372 @@ test('today: [출퇴근기록]을 한두 번만 읽어요', () => {
   assert.deepEqual(work(park), [true, '가게하나', '2026-12-01'], '앞쪽보다 꼬리의 아래 줄');
 });
 
+/* ───── login ───── */
+
+const HOUR = 3600000;
+// 김시험(PIN 0123)의 틀림 창 칸(세대 값마다)과 2026-12-04에 틀린 횟수 칸
+const KIM_F = 'inv:f:' + genOf('김시험', '0123', '2020-01-01');
+const KIM_D = 'inv:d:2026-12-04:pin:김시험';
+// login을 보내요 → 답 객체(pin이 undefined면 그 칸 없이)
+const login = (g, name, pin, over) => post(g, 'login', { name, pin }, over);
+// 칸 k의 틀림 창 {s, n, u}
+const failOf = (g, k) => JSON.parse(g.props.get(k));
+// 틀림을 세는 속성 칸들(틀림 창·하루 횟수)
+const counted = (g) => [...g.props.keys()].filter((k) => k.startsWith('inv:f:') || k.startsWith('inv:d:'));
+// 김시험으로 n번 틀려요(모두 bad_pin이어야 해요)
+const failKim = (g, n) => { for (let i = 1; i <= n; i++) assert.equal(login(g, '김시험', '9999').code, 'bad_pin', i + '번째'); };
+
+test('login: 맞으면 사람·오늘 근무·세대 값', () => {
+  const g = world();
+  logRow(g, '2026-12-04', '김시험', '09:58', '', '가게둘', '가게하나');
+  const r = login(g, '김시험', '0123');
+  assert.deepEqual(r, {
+    ok: true,
+    person: { name: '김시험', home_store: '가게하나', manager_of: [], test: false, gen: genOf('김시험', '0123', '2020-01-01') },
+    today: { working: true, work_store: '가게둘', guess: false, work_date: '2026-12-04' },
+    now: T0,
+  });
+  assert.equal(r.person.gen, person(roster(g), '김시험').gen, 'gen은 roster와 같아요');
+  const [kim] = askToday(g, ['김시험']);
+  assert.deepEqual(r.today, { working: kim.working, work_store: kim.work_store, guess: kim.guess, work_date: kim.work_date }, '같은 때의 today와 같아요');
+  const park = login(g, '박시험', '246813');
+  assert.deepEqual(park.person, { name: '박시험', home_store: '가게하나', manager_of: ['가게하나'], test: false, gen: genOf('박시험', '246813', '2020-01-01') });
+  assert.deepEqual(park.today, { working: false, work_store: null, guess: false, work_date: null });
+  assert.deepEqual(login(g, '테스트', '1357').person, { name: '테스트', home_store: '가게하나', manager_of: [], test: true, gen: genOf('테스트', '1357', '') });
+  // 이름은 빈칸을 모두 빼고 맞추고(답의 name은 명단의 이름), 비밀번호는 앞뒤 빈칸을 빼고 견줘요
+  const spaced = login(g, ' 김 시험 ', ' 0123 ');
+  assert.deepEqual([spaced.ok, spaced.person.name, spaced.person.gen], [true, '김시험', r.person.gen]);
+  // 예전 매장 이름은 지금 이름으로
+  g.gs.setSetting_('예전매장이름', '옛가게=가게둘');
+  addStaff(g, [srow('시험가', '옛가게', '2468')]);
+  assert.equal(login(g, '시험가', '2468').person.home_store, '가게둘');
+  // 오늘 근무는 지금 기준: 새벽 5시 전에는 어제 출근하고 퇴근 안 찍은 줄
+  logRow(g, '2026-12-03', '박시험', '22:00', '', '가게둘', '가게하나');
+  g.setKst('2026-12-04 04:59');
+  assert.deepEqual(login(g, '박시험', '246813').today, { working: true, work_store: '가게둘', guess: false, work_date: '2026-12-03' });
+});
+
+test('login: 명단에 없음·퇴사는 no_such_name, 예시직원은 sample_name, 같은 이름 둘은 dup_name', () => {
+  const g = world();
+  const NO = { ok: false, code: 'no_such_name', msg: '직원 명단에 없는 이름이에요.', now: T0 };
+  for (const name of ['없는이름', '최시험', 'constructor', '__proto__', 'toString']) assert.deepEqual(login(g, name, '5678'), NO, name);
+  const SAMPLE = { ok: false, code: 'sample_name', msg: '예시직원으로는 들어올 수 없어요.', now: T0 };
+  assert.deepEqual(login(g, '예시직원', '1111'), SAMPLE, '명단에 없어도');
+  addStaff(g, [srow('예시직원', '가게하나', '1111')]);
+  assert.deepEqual(login(g, '예시 직원', '1111'), SAMPLE, '명단에 있고 비밀번호가 맞아도');
+  const DUP = { ok: false, code: 'dup_name', msg: '같은 이름이 둘 있어요. 사장님께 말해 주세요.', now: T0 };
+  addStaff(g, [srow('김 시험', '가게둘', '9999')]);
+  assert.deepEqual(login(g, '김시험', '0123'), DUP);
+  assert.deepEqual(login(g, '김 시험', '9999'), DUP);
+  assert.deepEqual(counted(g), [], '틀림으로 안 세요');
+});
+
+test('login: 비밀번호가 없으면 no_pin과 안내 문장', () => {
+  const g = world();
+  assert.deepEqual(login(g, '이시험', '1234'), {
+    ok: false, code: 'no_pin', msg: '아직 출퇴근 비밀번호가 없어요. 출퇴근 앱에서 먼저 정해 주세요(첫 출근을 찍을 때나 [시작하기]에서).', now: T0,
+  });
+  assert.deepEqual(counted(g), [], '틀림으로 안 세요');
+});
+
+test('login: 빈 비밀번호·숫자 비밀번호·빈 이름·61자 이름은 bad_request(안 세요)', () => {
+  const g = world();
+  const BAD = { ok: false, code: 'bad_request', msg: '요청 모양이 틀려요.', now: T0 };
+  for (const extra of [{ name: '김시험', pin: '' }, { name: '김시험', pin: '  ' }, { name: '김시험', pin: 123 }, { name: '김시험' },
+    { name: '', pin: '0123' }, { name: ' ', pin: '0123' }, { name: 5, pin: '0123' }, { pin: '0123' }, { name: '김'.repeat(61), pin: '0123' },
+    { name: '없는이름', pin: '' }]) {
+    assert.deepEqual(post(g, 'login', extra), BAD, JSON.stringify(extra));
+  }
+  assert.deepEqual(counted(g), []);
+  assert.equal(login(g, '김'.repeat(60), '0123').code, 'no_such_name', '60자까지는 이름으로 찾아요');
+});
+
+test('login: 틀리면 bad_pin, 31번째 틀림 뒤부터 name_locked', () => {
+  const g = world();
+  assert.deepEqual(login(g, '김시험', '9999'), { ok: false, code: 'bad_pin', msg: '비밀번호가 틀렸어요.', now: T0 });
+  failKim(g, 30);
+  assert.deepEqual(failOf(g, KIM_F), { s: T0, n: 31, u: T0 + HOUR }, '31번째 틀림에서 막힌 끝을 적어요');
+  const LOCKED = { ok: false, code: 'name_locked', msg: '비밀번호를 여러 번 틀려서 1시간 동안 막혔어요.', retry_after_s: 3600, now: T0 };
+  assert.deepEqual(login(g, '김시험', '0123'), LOCKED, '32번째는 맞는 비밀번호여도');
+  assert.deepEqual(login(g, ' 김 시험 ', '9999'), LOCKED, '이름을 다르게 띄어 써도 같은 칸');
+  g.setNow(T0 + HOUR / 2);
+  assert.equal(login(g, '김시험', '9999').retry_after_s, 1800, '30분 뒤');
+  g.setNow(T0 + HOUR - 1);
+  assert.equal(login(g, '김시험', '0123').retry_after_s, 1, '남은 1ms도 1초로 올려요');
+  assert.deepEqual(failOf(g, KIM_F), { s: T0, n: 31, u: T0 + HOUR }, '막힌 동안 보낸 요청은 안 세요');
+  assert.equal(g.props.get(KIM_D), '31');
+  g.setNow(T0 + HOUR);
+  assert.equal(login(g, '김시험', '0123').ok, true, '31번째 틀림에서 1시간 뒤');
+});
+
+test('login: 1시간 창이 지나면 새로 세요', () => {
+  const g = world();
+  failKim(g, 30);
+  g.setNow(T0 + 61 * 60000);
+  failKim(g, 30);
+  assert.deepEqual(failOf(g, KIM_F), { s: T0 + 61 * 60000, n: 30, u: 0 }, '61분 뒤의 틀림부터 새 창');
+  // 맞는 비밀번호가 와도 횟수는 그대로라서, 한 번 더 틀리면(그 답은 bad_pin) 다음 요청부터 막혀요
+  assert.equal(login(g, '김시험', '0123').ok, true);
+  assert.equal(failOf(g, KIM_F).n, 30);
+  assert.equal(login(g, '김시험', '9999').code, 'bad_pin');
+  assert.equal(login(g, '김시험', '0123').code, 'name_locked');
+});
+
+test('login: 세대 값이 바뀌면 새로 시작해요', () => {
+  const g = world();
+  failKim(g, 31);
+  assert.equal(login(g, '김시험', '0123').code, 'name_locked');
+  g.gs.adminSetPin(ADMIN, '김시험', '7391');
+  const r = login(g, '김시험', '7391');
+  assert.equal(r.ok, true);
+  assert.equal(r.person.gen, genOf('김시험', '7391', '2020-01-01'));
+});
+
+test('login: 같은 req는 두 번 세지 않아요', () => {
+  const g = world();
+  const req = crypto.randomUUID();
+  for (let i = 1; i <= 3; i++) assert.equal(login(g, '김시험', '9999', { req }).code, 'bad_pin', i + '번째');
+  assert.equal(failOf(g, KIM_F).n, 1);
+  assert.equal(g.props.get(KIM_D), '1');
+  assert.equal(g.cacheTtl.get('inv:r:' + req), 600);
+  assert.equal(login(g, '김시험', '9999').code, 'bad_pin');
+  assert.equal(failOf(g, KIM_F).n, 2, '다른 req는 세요');
+  assert.equal(g.props.get(KIM_D), '2');
+});
+
+test('login: 출퇴근 잠금과 따로예요', () => {
+  const g = world();
+  failKim(g, 31);
+  assert.equal(login(g, '김시험', '0123').code, 'name_locked');
+  assert.deepEqual([...g.cache.keys()].filter((k) => k.startsWith('fail:')), []);
+  assert.deepEqual(plain(g.gs.changePin('김시험', '0123', '4826')), { ok: true }, '출퇴근 비밀번호 바꾸기는 돼요');
+  // 거꾸로 출퇴근 쪽이 잠겨도(5번 틀림) 입구 login은 돼요
+  const h = world();
+  h.cache.set('fail:pin:김시험', '5');
+  assert.throws(() => h.gs.changePin('김시험', '0123', '4826'), /잠겼어요/, '출퇴근 쪽은 잠겨 있어요');
+  assert.equal(login(h, '김시험', '0123').ok, true);
+  assert.equal(h.cache.get('fail:pin:김시험'), '5', '출퇴근 칸은 그대로');
+});
+
+test('login: 틀려도 시트에 안 쓰고 하루 횟수는 속성에', () => {
+  const g = world();
+  for (const name of ['김시험', ' 김 시험 ', '김시험']) assert.equal(login(g, name, '9999').code, 'bad_pin', name);
+  assert.equal(suspects(g).length, 0);
+  assert.equal(g.props.get(KIM_D), '3', '명단의 이름으로 세요');
+  // 하루는 한국 날짜예요(창은 날짜와 상관없이 1시간)
+  g.setKst('2026-12-05 00:30');
+  assert.equal(login(g, '김시험', '9999').code, 'bad_pin');
+  assert.equal(g.props.get('inv:d:2026-12-05:pin:김시험'), '1');
+  assert.equal(g.props.get(KIM_D), '3');
+  assert.equal(suspects(g).length, 0);
+});
+
+test('login: 한 이름이 막혀도 다른 요청은 돼요', () => {
+  const g = world();
+  failKim(g, 31);
+  assert.equal(login(g, '김시험', '0123').code, 'name_locked');
+  assert.equal(login(g, '박시험', '246813').ok, true);
+  assert.equal(post(g, 'roster').ok, true);
+  assert.equal(post(g, 'today', { names: ['김시험', '박시험'] }).ok, true);
+  assert.equal(post(g, 'hello').ok, true);
+});
+
+test('login: 잠금이 바쁠 때도 답하고 세요', () => {
+  const g = world();
+  g.setLockBusy(true);
+  assert.equal(login(g, '김시험', '9999').code, 'bad_pin');
+  assert.equal(failOf(g, KIM_F).n, 1);
+  assert.equal(g.props.get(KIM_D), '1');
+  assert.equal(login(g, '김시험', '0123').ok, true);
+});
+
+test('login: 기록에 비밀번호가 안 남아요', () => {
+  const g = world();
+  const lines = logs(g);
+  assert.equal(login(g, '김시험', '0123').ok, true);
+  assert.equal(login(g, '김시험', '9999').code, 'bad_pin');
+  assert.equal(post(g, 'today', { names: ['김시험'] }).ok, true);
+  const all = lines.join('\n');
+  for (const s of ['0123', '9999', KEY]) assert.equal(all.includes(s), false, s);
+});
+
+test('login: 횟수 칸은 잠금 안에서 다시 읽어 올리고 잠금을 풀어요', () => {
+  const g = world();
+  assert.equal(used(g, () => assert.equal(login(g, '김시험', '0123').ok, true)).lock, 0, '맞으면 잠금을 안 잡아요');
+  // 잠금을 얻는 사이 다른 요청이 먼저 올려 두면 그 위에 더해요(요청 처음에 읽은 c.all의 값이 아니라)
+  g.onLock = () => {
+    g.onLock = null;
+    g.props.set(KIM_F, JSON.stringify({ s: T0 - 60000, n: 7, u: 0 }));
+    g.props.set(KIM_D, '7');
+  };
+  assert.equal(login(g, '김시험', '9999').code, 'bad_pin');
+  assert.equal(g.lockHeld, false, '얻은 잠금은 풀어요');
+  assert.deepEqual(failOf(g, KIM_F), { s: T0 - 60000, n: 8, u: 0 });
+  assert.equal(g.props.get(KIM_D), '8');
+  // 수는 옛 값에 더하고, 함수는 옛 글로 새 글을 만들고, null이면 칸을 지워요
+  const c = { sp: g.gs.PropertiesService.getScriptProperties() };
+  const k = 'inv:d:2026-12-04:bytes';
+  let v;
+  assert.equal(used(g, () => { v = g.gs.invBump_(c, k, 300); }).lock, 1);
+  assert.equal(v, '300');
+  assert.equal(g.gs.invBump_(c, k, 25), '325');
+  assert.equal(g.gs.invBump_(c, k, (old) => old + '0'), '3250');
+  assert.equal(g.gs.invBump_(c, k, () => null), null);
+  assert.equal(g.props.has(k), false);
+  assert.equal(g.lockHeld, false);
+});
+
+test('login: 틀림 창은 1시간, 막힘은 막힌 끝까지이고 상한을 넘는 그 틀림에서 한 번 막아요', () => {
+  const g = world();
+  const { gs } = g;
+  const fail = (st, now) => plain(gs.invFail_(JSON.stringify(st), now));
+  const ZERO = { s: 0, n: 0, u: 0 };
+  assert.deepEqual(fail({ s: T0, n: 30, u: 0 }, T0 + HOUR - 1), { s: T0, n: 30, u: 0 });
+  assert.deepEqual(fail({ s: T0, n: 30, u: 0 }, T0 + HOUR), ZERO, '창이 시작한 지 1시간이 되면 새 창');
+  assert.deepEqual(fail({ s: T0 - HOUR, n: 31, u: T0 + 1 }, T0), { s: T0 - HOUR, n: 31, u: T0 + 1 }, '막힌 동안은 창이 지나도 그대로');
+  assert.deepEqual(fail({ s: T0 - HOUR, n: 31, u: T0 }, T0), ZERO, '막힌 끝이 되면 새 창');
+  for (const raw of [undefined, null, '', '{', '"x"', '7', '[]']) assert.deepEqual(plain(gs.invFail_(raw, T0)), ZERO, String(raw));
+  assert.deepEqual([T0 + 1, T0 + 1500, T0 + HOUR, T0, 0].map((u) => gs.invRetry_({ s: T0, n: 31, u }, T0)), [1, 2, 3600, 0, 0]);
+  // 상한(여기서는 2)을 넘는 그 틀림에서만 막힌 끝을 적고 locked:true
+  const c = { now: T0, sp: gs.PropertiesService.getScriptProperties() };
+  const k = 'inv:f:' + 'ab'.repeat(16);
+  const hit = () => plain(gs.invFailHit_(c, k, 2));
+  assert.deepEqual([hit(), hit(), hit()], [{ n: 1, locked: false }, { n: 2, locked: false }, { n: 3, locked: true }]);
+  assert.deepEqual(failOf(g, k), { s: T0, n: 3, u: T0 + HOUR });
+  c.now = T0 + 1000;
+  assert.deepEqual(hit(), { n: 4, locked: false }, '막힌 뒤에 끼어든 틀림');
+  assert.deepEqual(failOf(g, k), { s: T0, n: 4, u: T0 + HOUR }, '막힌 끝은 그대로');
+});
+
+/* ───── alert: 정해진 글·하루 상한 ───── */
+
+// 약속 1-12의 두 표(글자 그대로). 글의 {name}·{n} 자리는 시험이 채워요
+const ALERTS = [
+  ['login_fail_name', '재고 로그인: {name} 님 이름으로 오늘 비밀번호를 {n}번 틀렸어요. 누가 맞혀 보는 중일 수 있어요.', 2, true, ['name', 'n']],
+  ['login_fail_all', '재고 로그인: 최근 1시간에 비밀번호를 {n}번 틀렸어요. 누가 맞혀 보는 중일 수 있어요.', 4, true, ['n']],
+  ['admin_fail', '재고 PC 화면: 관리자 비밀번호를 오늘 {n}번 틀렸어요.', 3, true, ['n']],
+  ['new_browser', '재고 PC 화면: 새 브라우저에서 {name} 님이 로그인했어요.', 10, true, ['name']],
+  ['disk_low', '재고 서버 PC의 디스크가 {n}MB밖에 안 남았어요.', 1, true, ['n']],
+  ['pc_down', '재고 서버 PC가 꺼졌거나 인터넷이 끊긴 것 같아요', 0, false, []],
+  ['pc_back', '재고 서버가 다시 연결됐어요', 0, false, []],
+  ['tunnel_down', '재고 서버는 켜져 있는데 밖에서 주소가 안 열려요. 연결 프로그램을 확인해 주세요', 0, false, []],
+  ['backup_stale', '재고 백업이 하루 넘게 안 됐어요', 1, false, []],
+  ['sac_on', "재고 서버 PC의 스마트 앱 컨트롤이 켜져 있거나 '평가' 중이에요. '끔'으로 바꿔 주세요(켜져 있으면 다음 시작부터 서버가 막혀요)", 1, false, []],
+  ['drive_low', '구글 드라이브 남은 공간이 1GB 아래예요. 재고 백업이 멈출 수 있어요', 1, false, []],
+  ['clock_off', '재고 서버 PC 시계가 {n}분 틀려요', 1, false, ['n']],
+  ['not_active', '재고 서버가 아닌 PC가 연결하고 있어요. 새 PC를 설치하는 중이 아니면 확인해 주세요', 2, false, []],
+  ['admin_locked', '재고용 관리자 비밀번호를 1시간에 10번 넘게 틀려서 1시간 동안 막았어요', 3, false, []],
+];
+const NEXT_DAY = T0 + 10 * 3600000 + 60000; // 2026-12-05 00:01(한국)
+
+test('alert: 글은 입구가 code로 만들어요', () => {
+  const g = world(); tgOn(g);
+  const r = post(g, 'alert', { code: 'login_fail_name', name: '김시험', n: 12, text: '아무 글' });
+  assert.equal(r.ok, true);
+  assert.equal(r.sent, true);
+  assert.deepEqual(invTexts(g), ['재고 로그인: 김시험 님 이름으로 오늘 비밀번호를 12번 틀렸어요. 누가 맞혀 보는 중일 수 있어요. (코드: login_fail_name)']);
+  assert.equal(tgTexts(g).some((x) => x.includes('아무 글')), false);
+  assert.equal(post(g, 'alert', { code: 'disk_low', n: 1500 }).sent, true);
+  assert.equal(invTexts(g)[1], '재고 서버 PC의 디스크가 1500MB밖에 안 남았어요. (코드: disk_low)');
+});
+
+test('alert: 열네 코드의 글과 상한이 약속 표 그대로예요', () => {
+  assert.equal(ALERTS.length, 14);
+  const g = world(); tgOn(g);
+  assert.deepEqual(Object.keys(g.gs.INV_ALERT_).sort(), ALERTS.map((a) => a[0]).sort());
+  const fill = (t) => t.replace('{name}', '김시험').replace('{n}', '7');
+  const send = (code, srv) => (srv
+    ? post(g, 'alert', { code, name: '김시험', n: 7 }).sent
+    : g.gs.invTell_({ now: g.gs.Date.now(), day: g.gs.invDay_(g.gs.Date.now()).date, sp: g.gs.PropertiesService.getScriptProperties() },
+      code, { name: '김시험', n: 7 }, {}));
+  for (const [code, t, cap, srv, need] of ALERTS) {
+    const e = g.gs.INV_ALERT_[code];
+    assert.deepEqual(JSON.parse(JSON.stringify({ t: e.t, cap: e.cap, srv: e.srv, need: e.need })), { t, cap, srv, need }, code);
+    const before = invTexts(g).length;
+    assert.equal(send(code, srv), true, code);
+    const now = invTexts(g);
+    assert.equal(now.length, before + 1, code);
+    assert.equal(now[now.length - 1], fill(t) + ' (코드: ' + code + ')', code);
+    if (cap > 0) {
+      for (let i = 1; i < cap; i++) assert.equal(send(code, srv), true, code + ' ' + i);
+      const n0 = invTexts(g).length;
+      assert.equal(send(code, srv), false, code + ' 상한');
+      assert.equal(invTexts(g).length, n0, code);
+      g.setNow(NEXT_DAY);
+      assert.equal(send(code, srv), true, code + ' 다음 날');
+      g.setNow(T0);
+    }
+  }
+  assert.equal(invTexts(g).filter((x) => x.endsWith('(코드: sac_on)')).length, 2);
+});
+
+test('alert: 목록에 없는 code는 bad_alert_code', () => {
+  const g = world(); tgOn(g);
+  for (const code of ['nope', 'constructor', 'toString', 'pc_down', 'admin_locked', 'not_active']) {
+    const r = post(g, 'alert', { code, name: '김시험', n: 1 });
+    assert.equal(r.ok, false, code);
+    assert.equal(r.code, 'bad_alert_code', code);
+  }
+  assert.equal(g.tg.sent.length, 0);
+});
+
+test('alert: 칸이 빠지거나 규칙에 안 맞으면 bad_request이고 안 보내요', () => {
+  const g = world(); tgOn(g);
+  const bad = (extra) => assert.equal(post(g, 'alert', extra).code, 'bad_request', JSON.stringify(extra));
+  bad({ code: 'login_fail_name', n: 3 });
+  bad({ code: 'login_fail_name', name: '없는사람', n: 3 });
+  bad({ code: 'login_fail_name', name: '최시험', n: 3 });
+  bad({ code: 'login_fail_name', name: '관리자', n: 3 });
+  bad({ code: 'login_fail_name', name: '김시험' });
+  for (const n of [-1, 100000, 1.5, '3', undefined]) bad({ code: 'login_fail_all', n });
+  assert.equal(g.tg.sent.length, 0);
+});
+
+test('alert: new_browser의 name은 명단 이름이나 관리자', () => {
+  const g = world(); tgOn(g);
+  assert.equal(post(g, 'alert', { code: 'new_browser', name: '김시험' }).sent, true);
+  assert.equal(post(g, 'alert', { code: 'new_browser', name: '관리자' }).sent, true);
+  assert.equal(post(g, 'alert', { code: 'new_browser', name: '누군가' }).code, 'bad_request');
+  assert.equal(invTexts(g).length, 2);
+});
+
+test('alert: code마다 하루 상한', () => {
+  const g = world(); tgOn(g);
+  const sentOf = (code, extra) => post(g, 'alert', { code, ...extra }).sent;
+  assert.deepEqual([1, 2, 3].map(() => sentOf('login_fail_name', { name: '김시험', n: 11 })), [true, true, false]);
+  assert.equal(sentOf('login_fail_name', { name: '박시험', n: 11 }), true);
+  const run = (code, cap, extra) => Array.from({ length: cap + 1 }, () => sentOf(code, extra));
+  assert.deepEqual(run('login_fail_all', 4, { n: 60 }), [true, true, true, true, false]);
+  assert.deepEqual(run('admin_fail', 3, { n: 6 }), [true, true, true, false]);
+  assert.deepEqual(run('new_browser', 10, { name: '박시험' }), [...Array(10).fill(true), false]);
+  assert.deepEqual(run('disk_low', 1, { n: 100 }), [true, false]);
+  g.setNow(NEXT_DAY);
+  assert.equal(sentOf('login_fail_name', { name: '김시험', n: 11 }), true);
+  assert.equal(sentOf('login_fail_all', { n: 60 }), true);
+  assert.equal(sentOf('admin_fail', { n: 6 }), true);
+  assert.equal(sentOf('new_browser', { name: '박시험' }), true);
+  assert.equal(sentOf('disk_low', { n: 100 }), true);
+});
+
+test('alert: 같은 req는 다시 보내지 않고 같은 답', () => {
+  const g = world(); tgOn(g);
+  const req = '7c1f0a52-3b1e-4d6f-9a1b-0123456789ab';
+  const a = post(g, 'alert', { code: 'disk_low', n: 9 }, { req });
+  const b = post(g, 'alert', { code: 'disk_low', n: 9 }, { req });
+  assert.equal(a.sent, true);
+  assert.equal(b.sent, true);
+  assert.equal(invTexts(g).length, 1);
+  assert.equal(g.gs.PropertiesService.getScriptProperties().getProperty('inv:d:2026-12-04:a:disk_low'), '1');
+});
+
+test('alert: 텔레그램이 안 되면 sent:false이고 상한을 안 써요', () => {
+  const g = world(); tgOn(g);
+  g.tg.down = true;
+  assert.equal(post(g, 'alert', { code: 'disk_low', n: 9 }).sent, false);
+  g.tg.down = false;
+  assert.equal(post(g, 'alert', { code: 'disk_low', n: 9 }).sent, true);
+});
+
 /* ───── 표면: 웹 화면에서 부를 수 있는 함수와 ES5 ───── */
 
 // 이 계획 전에 Code.gs에 있던 '_'로 안 끝나는 함수(109개)
