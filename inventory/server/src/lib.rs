@@ -17,6 +17,7 @@ pub mod log;
 pub mod mode;
 #[cfg(feature = "testkit")]
 pub mod testkit;
+pub mod work;
 
 use clock::{Clock, ServerClock};
 use config::ServerConfig;
