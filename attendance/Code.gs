@@ -6621,18 +6621,20 @@ function backupPrune_(folder, id) {
 //   · inv:url(서버 공개 주소) · inv:f:<세대 값>(JSON {s, n, u}: 이름마다의 틀림 창) · inv:fa(같은 모양: 관리자 틀림 창, 관리자 비밀번호를 보는 네 기능을 합쳐요)
 //   · inv:d:<날짜>:pin:<이름>·inv:d:<날짜>:adm(그날 틀린 횟수)·inv:d:<날짜>:bytes(그날 받은 백업 바이트). inv:d:로 시작하는 칸은 하루 횟수예요
 //   · inv:w(감시 상태) · inv:st(감시가 보는 서버 상태 값). 다른 서버 번호가 claim하면 이 둘은 옛 PC의 값이라 지워요
-//   · inv:dir:backup·inv:dir:update(드라이브 [재고 백업]·[재고 서버 업데이트] 폴더 번호)
+//   · inv:dir:backup·inv:dir:update(드라이브 [재고 백업]·[재고 서버 업데이트] 폴더 번호) · inv:full(마지막으로 다 모인 전체 백업의 때, ms)
 // 캐시: inv:r:<req>(같은 요청 표시, 10분) · inv:bk(틀린 키 '날짜|횟수', 6시간)
 // max: 가장 큰 본문(backup_part 조각 4MB의 base64 5,592,408글자 + 64KB), opMax: 기능마다의 기본 상한
 // names: today가 한 번에 묻는 이름 수 상한 · atPast·atAhead: today의 at이 될 수 있는 범위(지금 − 16일 ~ 지금 + 5분)
 // failMs: 틀림 창과 막힘의 길이(1시간) · nameFails·adminFails: 한 창에서 이름마다·관리자가 받는 틀림 수(넘는 그 틀림에서 막아요)
 // nameMax: login 이름 글자 상한(빈칸을 뺀 것) · partMax: 백업 조각 하나의 바이트 상한(4MB) · seqMax: 조각 번호 상한 · dayBytes: 하루(한국 날짜)에 받는 백업 바이트 상한(300MB)
+// manifestMax: backup_done의 manifest(JSON 글자) 상한(256KB. 본문 상한은 이것 + opMax) · pruneMax: backup_done 한 번에 지우는 옛 백업 폴더 수
+// keepDays·keepMonths·photoDays: 남기는 동안(full의 매일 것과 delta는 30일, full의 그달 첫 것은 12달, photos는 14일)
 var INV_ = {
   key: 'invKey', genKey: 'invGenKey', active: 'inv:active', since: 'inv:since', seen: 'inv:seen', url: 'inv:url', mark: 'inv:r:', badKey: 'inv:bk',
-  fail: 'inv:f:', adminFail: 'inv:fa', daily: 'inv:d:', watch: 'inv:w', status: 'inv:st', dir: 'inv:dir:',
+  fail: 'inv:f:', adminFail: 'inv:fa', daily: 'inv:d:', watch: 'inv:w', status: 'inv:st', dir: 'inv:dir:', full: 'inv:full',
   max: 5657944, opMax: 65536, urlMax: 200, seenMs: 300000, markSec: 600, badKeySec: 21600,
   names: 50, atPast: 16 * 86400000, atAhead: 300000, failMs: 3600000, nameFails: 30, adminFails: 10, nameMax: 60,
-  partMax: 4194304, seqMax: 99999, dayBytes: 314572800,
+  partMax: 4194304, seqMax: 99999, dayBytes: 314572800, manifestMax: 262144, pruneMax: 20, keepDays: 30, keepMonths: 12, photoDays: 14,
 };
 // 실패 코드마다 서버가 그대로 띄울 수 있는 한 줄(약속 1-11)
 var INV_MSG_ = {
@@ -6680,6 +6682,12 @@ var INV_OPS_ = {
   admin: { fn: invOpAdmin_, free: true, noEpoch: true },
   claim: { fn: invOpClaim_, free: true, noEpoch: true },
   backup_part: { fn: invOpBackupPart_, max: INV_.max },
+  backup_done: { fn: invOpBackupDone_, max: INV_.manifestMax + INV_.opMax },
+  backup_list: { fn: invOpBackupList_, free: true, noEpoch: true },
+  backup_get: { fn: invOpBackupGet_, free: true, noEpoch: true },
+  status: { fn: invOpStatus_ },
+  update_info: { fn: invOpUpdateInfo_ },
+  update_part: { fn: invOpUpdatePart_ },
 };
 
 /** 봉투를 차례로 보고 기능을 불러요 → 답 객체(now 없이). 실패는 invErr_로 던져요. */
@@ -7261,6 +7269,300 @@ function invOpBackupPart_(c) {
     invMark_(c, '1');
   }
   return { seq: seq, size: size, trashed: c.trashed };
+}
+
+/** 정수인 수인지(글이나 끝이 없는 수는 아니에요). */
+function invInt_(x) { return typeof x === 'number' && isFinite(x) && Math.floor(x) === x; }
+
+/**
+ * [재고 백업] 바로 안의 db-·delta- 폴더와 사진 안의 photos- 폴더 가운데 휴지통에 없는 것마다 fn(폴더, 이름, invBackupId_의 값)을 불러요.
+ * 놓인 자리가 다른 이름(맨 위의 photos-, 사진 안의 db-)은 backup_get이 찾지 않는 곳이라 빼요. 사진 폴더가 남의 것이면 not_owner예요.
+ */
+function invEach_(root, fn) {
+  [root, invSub_(root, INV_DIR_.photos, false)].forEach(function (dir, i) {
+    var it = dir ? dir.getFolders() : null;
+    while (it && it.hasNext()) {
+      var f = it.next(), id = f.getName(), info = invBackupId_(id);
+      if (info && (info.kind === 'photos') === (i === 1) && !f.isTrashed()) fn(f, id, info);
+    }
+  });
+}
+
+/**
+ * backup_done: 받을 때 적어 둔 크기·해시로 조각이 다 왔는지 보고(조각 내용은 다시 안 읽어요) manifest.json을 써서 다 모인 백업으로 만들어요.
+ * 순서: 이름과 manifest의 종류·이름·판 번호(bad_backup_id) → manifest 모양(약속 4-7의 열세 칸, bad_request) → 조각마다 같은 이름 파일이 하나씩(parts_missing)
+ *   → 파일 설명의 크기·해시(bad_hash) → manifest.json 쓰기 → 목록에 없는 옛 조각 지우기 → 폴더 설명 'gp1 {…}' → full이면 inv:full.
+ * 정리는 그 뒤에 full·photos일 때만 해요(하루 몇 번). delta는 10분마다 와서 정리하면 드라이브 부르기만 늘어요. 정리가 안 돼도 성공이에요(남은 것은 다음 번에).
+ */
+function invOpBackupDone_(c) {
+  var id = c.b.backup_id, info = invBackupId_(id), m = c.b.manifest, obj = !!m && typeof m === 'object' && !Array.isArray(m);
+  if (!info || !invBackupNow_(c, info) || (obj && (m.kind !== info.kind || m.backup_id !== id || m.epoch !== c.epoch))) throw invErr_('bad_backup_id');
+  var ps = obj && m.parts, base = obj && invBackupId_(m.base_backup_id), seqs = {}, sum = 0;
+  var ok = obj && JSON.stringify(m).length <= INV_.manifestMax && m.v === 1 && Array.isArray(ps) && ps.length > 0 &&
+    invInt_(m.created_at) && (m.chg_max === null || invInt_(m.chg_max)) &&
+    (info.kind === 'delta' ? !!base && base.kind === 'full' : m.base_backup_id === null) && m.server === c.server &&
+    typeof m.server_version === 'string' && m.server_version.length <= 40 && invInt_(m.schema_version) &&
+    typeof m.sha256 === 'string' && INV_RE_.sha.test(m.sha256);
+  for (var i = 0; ok && i < ps.length; i++) {
+    var p = ps[i] || {};
+    ok = invInt_(p.seq) && p.seq >= 1 && p.seq <= INV_.seqMax && !Object.prototype.hasOwnProperty.call(seqs, p.seq) &&
+      invInt_(p.size) && p.size >= 1 && p.size <= INV_.partMax && typeof p.sha256 === 'string' && INV_RE_.sha.test(p.sha256);
+    seqs[p.seq] = true;
+    sum += p.size;
+  }
+  if (!ok || m.total_size !== sum) throw invErr_('bad_request');
+  var dir = invBackupDir_(c, info, id, false), missing = [], bad = false, keep = {};
+  ps.forEach(function (p) {
+    var name = 'part-' + ('0000' + p.seq).slice(-5), files = dir ? invFiles_(dir, name) : [];
+    keep[name] = true;
+    if (files.length !== 1) missing.push(p.seq);
+    else if (files[0].getDescription() !== 'gp1 ' + p.size + ' ' + p.sha256) bad = true;
+  });
+  if (missing.length) throw invErr_('parts_missing', { missing: missing });
+  if (bad) throw invErr_('bad_hash');
+  invPut_(c, dir, 'manifest.json', Utilities.newBlob(JSON.stringify(m), 'application/json', 'manifest.json'));
+  var it = dir.getFiles();
+  while (it.hasNext()) {
+    var f = it.next(), n = f.getName();
+    if (n.indexOf('part-') === 0 && !keep[n] && !f.isTrashed()) invDelete_(c, f);
+  }
+  dir.setDescription('gp1 ' + JSON.stringify({ created_at: m.created_at, total_size: m.total_size, parts: ps.length, chg_max: m.chg_max, base_backup_id: m.base_backup_id }));
+  if (info.kind === 'full') c.sp.setProperty(INV_.full, String(c.now));
+  var pruned = 0;
+  if (info.kind !== 'delta') {
+    try {
+      pruned = invPrune_(c, invFolder_(c, 'backup'));
+    } catch (err) {
+      // 정리가 안 돼도 백업은 다 모였어요(남은 정리는 다음 번에)
+      pruned = 0;
+    }
+  }
+  return { parts: ps.length, total_size: m.total_size, pruned: pruned, trashed: c.trashed };
+}
+
+/**
+ * 옛 백업 폴더를 이름의 날짜로만 지워요(개수로는 안 지워요) → 지운 수. 오래된 이름부터 보고 20개를 지우면 멈춰요(날짜가 없는 delta는 맨 뒤).
+ * 휴지통에 없고 사장님 것인 폴더만 보고, 판 번호는 가리지 않아요. 지우기는 invDelete_(안의 조각도 같이 지워져요).
+ *  - full: 30일 안이면 남겨요. 넘었으면 그달의 다 모인(설명이 'gp1 '인) full 가운데 이름이 가장 이른 것이고 12달 안일 때만 남겨요
+ *  - photos: 14일이 넘으면 지워요
+ *  - delta: 안의 휴지통에 없는 파일 가운데 가장 새로 만든 때(파일이 없으면 폴더의 때)가 30일 넘게 전이면 지워요
+ */
+function invPrune_(c, root) {
+  var list = [], first = {}, n = 0;
+  var month = function (d) { return Number(d.slice(0, 4)) * 12 + Number(d.slice(5, 7)); };
+  invEach_(root, function (f, id, info) {
+    if (!invMine_(f)) return;
+    list.push({ f: f, id: id, info: info, key: (info.date || '~') + id });
+    if (info.kind === 'full' && String(f.getDescription() || '').indexOf('gp1 ') === 0) {
+      var k = info.date.slice(0, 7);
+      if (!first[k] || id < first[k]) first[k] = id;
+    }
+  });
+  list.sort(function (a, b) { return a.key < b.key ? -1 : a.key > b.key ? 1 : 0; });
+  for (var i = 0; i < list.length && n < INV_.pruneMax; i++) {
+    var x = list[i], d = x.info.date, old;
+    if (x.info.kind === 'delta') {
+      var last = 0, it = x.f.getFiles();
+      while (it.hasNext()) {
+        var file = it.next();
+        if (!file.isTrashed()) last = Math.max(last, file.getDateCreated().getTime());
+      }
+      old = c.now - (last || x.f.getDateCreated().getTime()) > INV_.keepDays * 86400000;
+    } else if (x.info.kind === 'photos') {
+      old = daysBetween_(d, c.day) > INV_.photoDays;
+    } else {
+      old = daysBetween_(d, c.day) > INV_.keepDays && !(first[d.slice(0, 7)] === x.id && month(c.day) - month(d) <= INV_.keepMonths);
+    }
+    if (old) {
+      invDelete_(c, x.f);
+      n++;
+    }
+  }
+  return n;
+}
+
+/**
+ * backup_list: 되살릴 수 있는 백업 목록(관리자 비밀번호). 폴더 설명이 'gp1 '으로 시작하는 다 모인 것만 나오고, 설명만 읽어요(파일은 안 열어요).
+ * 판 번호마다 full은 새 이름부터, delta는 두 자리 가운데 created_at이 큰 것 하나(없으면 null). 판 번호는 가장 새 created_at부터, photos는 새 이름부터.
+ * current_epoch은 지금 재고 서버가 마지막 hello에 알린 판 번호(없으면 null)예요.
+ */
+function invOpBackupList_(c) {
+  invAdmin_(c, c.b.admin_pin);
+  var by = {}, epochs = [], photos = [], seen = null;
+  invEach_(invFolder_(c, 'backup'), function (f, id, info) {
+    var desc = String(f.getDescription() || ''), d = null;
+    if (desc.indexOf('gp1 ') !== 0) return;
+    // 깨진 설명은 다 모이지 않은 것으로 봐요
+    try { d = JSON.parse(desc.slice(4)); } catch (err) { d = null; }
+    if (!d || typeof d !== 'object') return;
+    var row = { backup_id: id, created_at: d.created_at, total_size: d.total_size, parts: d.parts, chg_max: d.chg_max, base_backup_id: d.base_backup_id };
+    if (info.kind === 'photos') {
+      photos.push(row);
+      return;
+    }
+    var e = Object.prototype.hasOwnProperty.call(by, info.epoch) ? by[info.epoch] : null;
+    if (!e) {
+      e = by[info.epoch] = { epoch: info.epoch, fulls: [], delta: null, top: 0 };
+      epochs.push(e);
+    }
+    if (info.kind === 'full') e.fulls.push(row);
+    else if (!e.delta || row.created_at > e.delta.created_at) e.delta = row;
+    e.top = Math.max(e.top, Number(row.created_at) || 0);
+  });
+  var newer = function (a, b) { return a.backup_id < b.backup_id ? 1 : a.backup_id > b.backup_id ? -1 : 0; };
+  photos.sort(newer);
+  epochs.sort(function (a, b) { return b.top - a.top; });
+  try { seen = JSON.parse(c.all[INV_.seen]); } catch (err) { seen = null; }
+  return {
+    current_epoch: (seen && seen.epoch) || null,
+    epochs: epochs.map(function (e) { return { epoch: e.epoch, fulls: e.fulls.sort(newer), delta: e.delta }; }),
+    photos: photos,
+  };
+}
+
+/**
+ * backup_get: 되살리기(관리자 비밀번호). seq가 없으면 manifest.json의 내용, 있으면 그 조각(크기·SHA-256·base64)을 줘요.
+ * 이름의 꼴만 보고 날짜·판 번호는 안 봐요(옛 백업도 되살려요). 폴더·파일이 없거나 같은 이름이 둘이면 no_backup, 남의 것이면 읽지 않고 not_owner예요.
+ */
+function invOpBackupGet_(c) {
+  invAdmin_(c, c.b.admin_pin);
+  var id = c.b.backup_id, info = invBackupId_(id), seq = c.b.seq;
+  if (!info) throw invErr_('bad_backup_id');
+  var dir = invBackupDir_(c, info, id, false);
+  if (!dir) throw invErr_('no_backup');
+  if (seq == null) {
+    var man = invFiles_(dir, 'manifest.json');
+    if (man.length !== 1) throw invErr_('no_backup');
+    return { manifest: JSON.parse(man[0].getBlob().getDataAsString()) };
+  }
+  if (!invInt_(seq) || seq < 1 || seq > INV_.seqMax) throw invErr_('bad_request');
+  var files = invFiles_(dir, 'part-' + ('0000' + seq).slice(-5));
+  if (files.length !== 1) throw invErr_('no_backup');
+  var bytes = files[0].getBlob().getBytes();
+  return { seq: seq, size: bytes.length, sha256: invHex_(Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, bytes)), data: Utilities.base64Encode(bytes) };
+}
+
+
+/*
+ * 상태 JSON이 받는 칸의 표(약속 4-8). 규칙 글자: v 정확히 1 · t 0~9999999999999 정수 · m 0~99999999 정수 · n 0~99999 정수 · h 0~23 정수
+ * o -9999999999999~9999999999999 정수 · b 참·거짓 · s 글(영문·숫자·._- 40자까지) · 배열 = 그 가운데 하나인 글 · 객체 = 안의 칸 표 · [표] = 그 표의 줄 20개까지
+ */
+var INV_ST_ = {
+  v: 'v', reason: ['daily', 'error', 'start'], mode: ['normal', 'moving', 'not_active', 'clock_wrong', 'setup'],
+  sent_at: 't', server_version: 's', schema_version: 'n', started_at: 't',
+  restarts: [{ stopped_at: 't', started_at: 't' }], errors: [{ at: 't', code: 's', n: 'n' }],
+  backup: { full_at: 't', full_ok: 'b', delta_at: 't', delta_ok: 'b', photos_at: 't', photos_ok: 'b' },
+  update: { last_check_at: 't', last_result: ['none', 'staged', 'installed', 'rolled_back', 'bad_signature', 'self_test_failed', 'skipped'], staged_version: 's' },
+  disk_free_mb: 'm', db_size_mb: 'm', photos_size_mb: 'm', clock_offset_ms: 'o',
+  windows: { build: 's', active_hours_start: 'h', active_hours_end: 'h', reboot_pending: 'b', smart_app_control: ['off', 'on', 'eval', 'unknown'] },
+  cloudflared: { version: 's', service: ['running', 'stopped', 'missing'] }
+};
+
+/** 값 하나가 규칙에 맞는지. 객체·배열은 안으로 들어가 봐요. 없는 칸·null은 늘 맞아요(v는 invOpStatus_가 따로 봐요). */
+function invStatusOk_(v, rule) {
+  if (v === null || v === undefined) return true;
+  if (typeof rule === 'string') {
+    if (rule === 'v') return v === 1;
+    if (rule === 'b') return typeof v === 'boolean';
+    if (rule === 's') return typeof v === 'string' && /^[A-Za-z0-9._-]{0,40}$/.test(v);
+    var lim = { t: [0, 9999999999999], m: [0, 99999999], n: [0, 99999], h: [0, 23], o: [-9999999999999, 9999999999999] };
+    return invInt_(v) && Object.prototype.hasOwnProperty.call(lim, rule) && v >= lim[rule][0] && v <= lim[rule][1];
+  }
+  if (Array.isArray(rule)) {
+    if (typeof rule[0] === 'string') return typeof v === 'string' && rule.indexOf(v) >= 0;
+    if (!Array.isArray(v) || v.length > 20) return false;
+    for (var i = 0; i < v.length; i++) if (v[i] === null || typeof v[i] !== 'object' || Array.isArray(v[i]) || !invStatusOk_(v[i], rule[0])) return false;
+    return true;
+  }
+  if (typeof v !== 'object' || Array.isArray(v)) return false;
+  var keys = Object.keys(v);
+  for (var k = 0; k < keys.length; k++) {
+    if (!Object.prototype.hasOwnProperty.call(rule, keys[k]) || !invStatusOk_(v[keys[k]], rule[keys[k]])) return false;
+  }
+  return true;
+}
+
+/** 드라이브 쓴 양·남은 양(MB, 내림). 못 읽으면 둘 다 null. */
+function invDrive_() {
+  try {
+    var used = DriveApp.getStorageUsed(), limit = DriveApp.getStorageLimit();
+    return { used_mb: Math.floor(used / 1048576), free_mb: Math.max(0, Math.floor((limit - used) / 1048576)) };
+  } catch (err) {
+    return { used_mb: null, free_mb: null };
+  }
+}
+
+/** status: 받은 칸이 표와 맞으면 서버 번호·판 번호·받은 때·코드 버전·드라이브를 더해 [재고 백업]/상태.json에 덮어쓰고, 감시가 볼 값만 속성에 둬요. */
+function invOpStatus_(c) {
+  var st = c.b.status;
+  if (!st || typeof st !== 'object' || Array.isArray(st) || JSON.stringify(st).length > 16384) throw invErr_('bad_request');
+  if (st.v !== 1 || !invStatusOk_(st, INV_ST_)) throw invErr_('bad_status_field');
+  var drive = invDrive_(), out = {};
+  Object.keys(st).forEach(function (k) { out[k] = st[k]; });
+  out.server = c.server;
+  out.epoch = c.epoch;
+  out.received_at = c.now;
+  out.code_ver = CODE_VER;
+  out.drive = drive;
+  invPut_(c, invFolder_(c, 'backup'), '상태.json', Utilities.newBlob(JSON.stringify(out), 'application/json', '상태.json'), '');
+  var w = st.windows || {};
+  c.sp.setProperty(INV_.status, JSON.stringify({
+    at: c.now,
+    sac: w.smart_app_control == null ? null : w.smart_app_control,
+    clock: st.clock_offset_ms == null ? null : st.clock_offset_ms,
+    free: drive.free_mb
+  }));
+  return { drive: drive };
+}
+
+/** '1.2.3' → [1, 2, 3]. 꼴이 다르면 null. */
+function invVer_(s) {
+  var m = /^(\d+)\.(\d+)\.(\d+)$/.exec(typeof s === 'string' ? s : '');
+  return m ? [Number(m[1]), Number(m[2]), Number(m[3])] : null;
+}
+
+/** folder 안의 휴지통에 없는 name 파일들(주인은 안 봐요). */
+function invLive_(folder, name) {
+  var out = [], it = folder.getFilesByName(name);
+  while (it.hasNext()) {
+    var f = it.next();
+    if (!f.isTrashed()) out.push(f);
+  }
+  return out;
+}
+
+/** update_info: 판 정보 가운데 판이 가장 높은 것과, 짝인 exe.gz가 크기까지 맞는지. */
+function invOpUpdateInfo_(c) {
+  var folder = invFolder_(c, 'update'), best = null, bestVer = null, it = folder.getFiles();
+  while (it.hasNext()) {
+    var f = it.next(), m = /^goodphone-server-(\d+\.\d+\.\d+)\.json$/.exec(f.getName());
+    if (!m || f.isTrashed() || !invMine_(f)) continue;
+    var j;
+    try { j = JSON.parse(f.getBlob().getDataAsString()); } catch (err) { continue; }
+    if (!j || typeof j !== 'object' || j.v !== 1 || j.version !== m[1] || !invInt_(j.size) || j.size < 1 || j.size > 52428800 ||
+      typeof j.sha256 !== 'string' || !INV_RE_.sha.test(j.sha256) || typeof j.sig !== 'string' || !/^[0-9a-f]{128}$/.test(j.sig)) continue;
+    var ver = invVer_(m[1]);
+    if (!bestVer || ver[0] > bestVer[0] || (ver[0] === bestVer[0] && (ver[1] > bestVer[1] || (ver[1] === bestVer[1] && ver[2] > bestVer[2])))) {
+      best = { v: 1, version: j.version, size: j.size, sha256: j.sha256, sig: j.sig };
+      bestVer = ver;
+    }
+  }
+  if (!best) return { available: false, manifest: null };
+  var exe = invLive_(folder, 'goodphone-server-' + best.version + '.exe.gz');
+  return { available: exe.length === 1 && invMine_(exe[0]) && exe[0].getSize() === best.size, manifest: best };
+}
+
+/** update_part: exe.gz의 seq번째 2MB 조각(base64). */
+function invOpUpdatePart_(c) {
+  var version = c.b.version, seq = c.b.seq;
+  if (!invVer_(version) || !invInt_(seq) || seq < 1) throw invErr_('bad_request');
+  var files = invLive_(invFolder_(c, 'update'), 'goodphone-server-' + version + '.exe.gz');
+  if (files.length !== 1 || files[0].getSize() > 52428800) throw invErr_('no_update');
+  if (!invMine_(files[0])) throw invErr_('not_owner');
+  var total = Math.ceil(files[0].getSize() / 2097152);
+  if (seq > total) throw invErr_('bad_request');
+  var bytes = files[0].getBlob().getBytes().slice((seq - 1) * 2097152, seq * 2097152);
+  return { seq: seq, total: total, size: bytes.length, data: Utilities.base64Encode(bytes) };
 }
 
 
