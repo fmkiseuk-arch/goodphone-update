@@ -519,7 +519,7 @@ pub fn db_bytes(ts: &TestServer) -> Vec<u8> {
 pub mod seed {
     use super::{insert_alias, insert_place, insert_supplier, TestServer};
     use crate::db::settings;
-    use rusqlite::params;
+    use rusqlite::{params, OptionalExtension};
     use serde_json::json;
 
     /// 설정 `office_names`(개통실 사람)를 이 이름들로 바꾸고 설정 사본을 다시 읽어요.
@@ -559,6 +559,155 @@ pub mod seed {
     pub fn supplier(ts: &TestServer, name: &str, default_carrier: Option<&str>) -> i64 {
         ts.write(|tx| insert_supplier(tx, name, default_carrier))
             .unwrap_or_else(|e| panic!("거래처 {name}을(를) 넣지 못했어요: {e}"))
+    }
+
+    /// 모델(모델명 + 색상)을 넣고 그 번호를 돌려줘요. 같은 모델명·색상이 이미 있으면 그 번호예요.
+    pub fn model(
+        ts: &TestServer,
+        model_name: &str,
+        colour: &str,
+        capacity: Option<&str>,
+        pet_name: Option<&str>,
+    ) -> i64 {
+        ts.write(|tx| {
+            let found: Option<i64> = tx
+                .query_row(
+                    "SELECT model_name_id FROM model_names WHERE model_name = ?1",
+                    [model_name],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            let name_id = match found {
+                Some(id) => id,
+                None => {
+                    tx.execute(
+                        "INSERT INTO model_names(model_name, pet_name, capacity) VALUES (?1, ?2, ?3)",
+                        params![model_name, pet_name, capacity],
+                    )?;
+                    tx.last_insert_rowid()
+                }
+            };
+            let model: Option<i64> = tx
+                .query_row(
+                    "SELECT model_id FROM models WHERE model_name_id = ?1 AND colour = ?2",
+                    params![name_id, colour],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            match model {
+                Some(id) => Ok(id),
+                None => {
+                    tx.execute(
+                        "INSERT INTO models(model_name_id, colour) VALUES (?1, ?2)",
+                        params![name_id, colour],
+                    )?;
+                    Ok(tx.last_insert_rowid())
+                }
+            }
+        })
+        .unwrap_or_else(|e: rusqlite::Error| panic!("모델 {model_name}을(를) 넣지 못했어요: {e}"))
+    }
+
+    /// 박스의 열쇠(`gtin`·`label_key`·`code`) → 모델의 짝을 넣어요(이미 있으면 그 모델로 바꿔요).
+    pub fn model_key(ts: &TestServer, kind: &str, key: &str, model_id: i64) {
+        let at = ts.state.clock.now_ms();
+        ts.write(|tx| {
+            tx.execute(
+                "INSERT INTO model_keys(kind, key, model_id, at) VALUES (?1, ?2, ?3, ?4)
+                 ON CONFLICT(kind, key) DO UPDATE SET model_id = excluded.model_id, deleted = 0",
+                params![kind, key, model_id, at],
+            )
+        })
+        .unwrap_or_else(|e| panic!("열쇠 {kind}을(를) 넣지 못했어요: {e}"));
+    }
+
+    /// 묶음과 폰 줄을 바로 넣고 묶음 번호를 돌려줘요. `state`는 폰의 상태예요(`rejected`면 사유는
+    /// `다른 매장 박스`, 반려한 때는 넣을 때의 서버 시계). `units`는 (브랜드, 번호, 모델 번호)예요.
+    pub fn batch(
+        ts: &TestServer,
+        place: &str,
+        state: &str,
+        units: &[(&str, &str, Option<i64>)],
+        in_date: &str,
+    ) -> String {
+        insert_batch(ts, place, state, units, in_date, false)
+    }
+
+    /// `batch`와 같지만 시험 묶음(`test = 1`)이에요.
+    pub fn test_batch(
+        ts: &TestServer,
+        place: &str,
+        state: &str,
+        units: &[(&str, &str, Option<i64>)],
+        in_date: &str,
+    ) -> String {
+        insert_batch(ts, place, state, units, in_date, true)
+    }
+
+    fn insert_batch(
+        ts: &TestServer,
+        place: &str,
+        state: &str,
+        units: &[(&str, &str, Option<i64>)],
+        in_date: &str,
+        test: bool,
+    ) -> String {
+        let place_id = place_id(ts, place);
+        let batch_id = crate::ids::new_uuid_v4();
+        let at = ts.state.clock.now_ms();
+        let batch_state = match state {
+            "pending" => "pending",
+            "rejected" => "rejected",
+            _ => "confirmed",
+        };
+        let rejected = state == "rejected";
+        let reason = rejected.then_some("다른 매장 박스");
+        let rejected_at = rejected.then_some(at);
+        let count = units.len() as i64;
+        let id = batch_id.clone();
+        ts.write(|tx| {
+            tx.execute(
+                "INSERT INTO batches(batch_id, state, place_id, receive_method, declared_count,
+                     unit_count, reg_name, reg_gen, reg_role, reg_display, reg_label,
+                     registered_at, phone_registered_at, clock_offset_ms, received_at, in_date,
+                     test, content_hash, first_result, rejected_at, rejected_reason)
+                 VALUES (?1, ?2, ?3, 'parcel', ?4, ?4, '김시험', 'g', 'staff', '다산 김시험',
+                     '다산 김시험', ?5, ?5, 0, ?5, ?6, ?7, 'x', '{}', ?8, ?9)",
+                params![
+                    id,
+                    batch_state,
+                    place_id,
+                    count,
+                    at,
+                    in_date,
+                    test,
+                    rejected_at,
+                    reason
+                ],
+            )?;
+            for (brand, number, model_id) in units {
+                tx.execute(
+                    "INSERT INTO units(batch_id, brand, number, state, place_id, test, carrier,
+                         model_id, read_how, rejected_via, rejected_reason, rejected_at)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'unknown', ?7, 'manual', ?8, ?9, ?10)",
+                    params![
+                        id,
+                        brand,
+                        number,
+                        state,
+                        place_id,
+                        test,
+                        model_id,
+                        rejected.then_some("batch"),
+                        reason,
+                        rejected_at
+                    ],
+                )?;
+            }
+            Ok(())
+        })
+        .unwrap_or_else(|e: rusqlite::Error| panic!("묶음을 넣지 못했어요: {e}"));
+        batch_id
     }
 
     /// 이름으로 위치 번호를 찾아요.

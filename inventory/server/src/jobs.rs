@@ -1,6 +1,8 @@
-//! 뒤에서 도는 일: 켠 뒤 첫 `hello`의 문 열기와 `hello` 돌기(약속 3-1). 하루 명단·시험 묶음 반려도
-//! 나중에 같은 `start`에 더해요.
+//! 뒤에서 도는 일: 켠 뒤 첫 `hello`의 문 열기와 `hello` 돌기(약속 3-1), 하루 명단(설계 4-4). 시험 묶음
+//! 반려도 나중에 같은 `start`에 더해요.
 
+use crate::auth::roster;
+use crate::config::Timing;
 use crate::db::settings::rotate_epoch;
 use crate::door::{DoorErr, DoorState};
 use crate::St;
@@ -77,7 +79,8 @@ pub async fn hello_once(st: &St) -> HelloOutcome {
 
 /// 뒤의 일을 켜요(tokio 런타임 안에서 불러요). ① `startup_gate` 뒤에 문을 열어요(답이 없어도 평소대로
 /// 받아요). ② 바로 `hello_once`, 그 뒤로는 켠 뒤 입구의 답(`Ok`·`NotActive`)을 아직 못 받았으면
-/// `hello_retry`마다, 한 번이라도 받았으면 `hello_every`마다 다시 해요.
+/// `hello_retry`마다, 한 번이라도 받았으면 `hello_every`마다 다시 해요. ③ 문이 열린 뒤(①에 이어서) 하루
+/// 명단(`daily_roster`)을 돌려요.
 pub fn start(st: &St) -> JobsHandle {
     let timing = st.cfg.timing;
     let gate = {
@@ -85,6 +88,7 @@ pub fn start(st: &St) -> JobsHandle {
         tokio::spawn(async move {
             tokio::time::sleep(timing.startup_gate).await;
             st.mode.open_gate();
+            daily_roster(&st, timing).await;
         })
     };
     let hello = {
@@ -105,6 +109,20 @@ pub fn start(st: &St) -> JobsHandle {
     };
     JobsHandle {
         tasks: vec![gate, hello],
+    }
+}
+
+/// 하루 명단(`roster::sweep`)을 바로 한 번, 그 뒤 `roster_every`마다 받아요. 입구가 안 됐거나, 쓰기 멈춤이었거나,
+/// DB에 쓰지 못해서 받은 명단을 적용하지 못했으면 `hello_every` 뒤에 다시 해요.
+async fn daily_roster(st: &St, timing: Timing) {
+    loop {
+        let applied = matches!(roster::sweep_once(st).await, Ok(Some(_)));
+        let wait = if applied {
+            timing.roster_every
+        } else {
+            timing.hello_every
+        };
+        tokio::time::sleep(wait).await;
     }
 }
 

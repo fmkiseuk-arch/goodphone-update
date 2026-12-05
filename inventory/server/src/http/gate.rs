@@ -1,6 +1,7 @@
 //! 문지기(약속 0-4, 1-10, 3-1). `early`는 `/api/v1`의 길 찾기 앞에서, 켠 뒤 첫 `hello`의 답을 기다리는
 //! 동안과 '재고 서버 아님'일 때 `hello` 말고는 모두 503으로 돌려보내요. `Gate`·`GateRead`는 처리기의
-//! 첫 인자로 앱 버전을 보고(`Gate`는 이어서 쓰기 멈춤도 봐요), 열쇠와 본문보다 먼저 돌아요.
+//! 첫 인자로 앱 버전을 보고(`Gate`는 이어서 쓰기 멈춤도 봐요), 열쇠와 본문보다 먼저 돌아요. `client_ip`는
+//! 로그인 잠금이 세는 접속 주소예요.
 
 use super::scope::drain;
 use crate::error::{ApiError, Code};
@@ -9,15 +10,20 @@ use crate::limits::DRAIN_MAX;
 use crate::St;
 use axum::extract::{FromRequestParts, Request, State};
 use axum::http::request::Parts;
-use axum::http::{HeaderName, Method};
+use axum::http::{HeaderMap, HeaderName, Method};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use serde_json::Value;
+use std::net::SocketAddr;
 
 /// 앱이 자기 판 번호를 보내는 머리글.
 const X_GP_APP_VERSION: HeaderName = HeaderName::from_static("x-gp-app-version");
 /// 문이 닫혀 있어도, '재고 서버 아님'이어도 답하는 길(`/api/v1` 안의 주소).
 const HELLO_PATH: &str = "/hello";
+/// Cloudflare 터널이 손님의 주소를 알려 주는 머리글.
+const CF_CONNECTING_IP: HeaderName = HeaderName::from_static("cf-connecting-ip");
+/// 머리글에서 받는 주소의 글자 수 한도.
+const IP_MAX: usize = 64;
 
 /// `/api/v1`의 길 찾기 앞에 거는 층. `api_scope` 안쪽이라 여기서 거절해도 `X-Gp-*` 머리글이 붙어요.
 /// `GET`·`HEAD`의 `/hello`는 그대로 보내요. 나머지는 없는 주소·틀린 메서드라도, 문이 닫혀 있으면
@@ -106,6 +112,21 @@ fn check(parts: &Parts, st: &St, is_read: bool, stop: Option<Code>) -> Result<()
             error
         }
     })
+}
+
+/// 로그인 잠금이 세는 접속 주소(약속 1-10). `trust_cf`가 참이고 `CF-Connecting-IP`가 있으면 그 값(앞뒤 빈칸을 빼고
+/// 64자까지), 아니면 접속한 주소(포트 없이)예요. 비었거나 보이는 ASCII가 아닌 머리글은 없는 것과 같아요.
+pub fn client_ip(headers: &HeaderMap, peer: SocketAddr, trust_cf: bool) -> String {
+    let forwarded = headers
+        .get(&CF_CONNECTING_IP)
+        .filter(|_| trust_cf)
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|v| !v.is_empty());
+    match forwarded {
+        Some(ip) => ip.chars().take(IP_MAX).collect(),
+        None => peer.ip().to_string(),
+    }
 }
 
 #[cfg(test)]

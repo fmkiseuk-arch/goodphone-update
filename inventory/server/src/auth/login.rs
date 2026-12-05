@@ -1,21 +1,27 @@
-//! `POST /api/v1/login`·`login/wait`(약속 2-2, 설계 4-2·4-3). 로그인은 문지기(버전 → 쓰기 멈춤) → 본문 모양 →
-//! 입구 `login`(트랜잭션 밖) → 쓰기 트랜잭션 하나(오늘 근무 저장, 그 폰의 지금 상태 하나로 열쇠·대기표·거절을
-//! 고름) → 답이에요. 비밀번호는 입구에 넘기기만 하고 저장·기록하지 않아요. 열쇠·대기표 글은 답에만 넣어요.
+//! `POST /api/v1/login`·`login/wait`(약속 2-2, 설계 4-2·4-3·4-4). 로그인은 문지기(버전 → 쓰기 멈춤) → 본문 모양 →
+//! 로그인 차례(같은 주소·같은 사람은 하나씩) → 잠금(429) → 입구 `login`(트랜잭션 밖) → 세는 틀림이면 짧은 쓰기로
+//! 틀림 한 줄(트랜잭션이 끝난 뒤 알림) → 맞으면 쓰기 트랜잭션 하나(그 (이름, 기기)의 틀림 지우기, 오늘 근무 저장,
+//! 그 폰의 지금 상태 하나로 열쇠·대기표·거절을 고름) → 답이에요. 비밀번호는 입구에 넘기기만 하고 저장·기록하지
+//! 않아요. 열쇠·대기표 글은 답에만 넣어요.
 
 use super::key::{self, Key, Person, Scope};
+use super::lockout::{self, Surface};
 use crate::api_v1::me_json;
 use crate::door::{door_to_api, LoginReply};
 use crate::error::{ApiError, Code};
-use crate::http::gate::Gate;
+use crate::http::gate::{client_ip, Gate};
 use crate::http::scope::{drain, ApiJson, ApiResult, Out};
 use crate::ids;
 use crate::limits::{DRAIN_MAX, NAME_MAX};
 use crate::work;
 use crate::St;
 use axum::body::Body;
-use axum::extract::State;
+use axum::extract::{ConnectInfo, State};
+use axum::http::HeaderMap;
+use axum::Extension;
 use rusqlite::{params, OptionalExtension, Transaction};
 use serde_json::{json, Value};
+use std::net::SocketAddr;
 
 /// 비밀번호 글자 수의 한도.
 const PIN_MAX: usize = 60;
@@ -47,25 +53,72 @@ enum Decided {
     Refused(ApiError),
 }
 
-/// `POST /api/v1/login`: `{"name","pin","install_id","device_model","batch_id"}`.
-pub async fn login(gate: Result<Gate, ApiError>, State(st): State<St>, body: Body) -> ApiResult {
+/// `POST /api/v1/login`: `{"name","pin","install_id","device_model","batch_id"}`. 틀림은 (빈칸 뺀 이름, 설치 번호)와
+/// 접속 주소(`client_ip`)로 세요. 잠긴 동안은 입구에 묻지 않고 세지도 않아요(429 `login_locked`).
+pub async fn login(
+    gate: Result<Gate, ApiError>,
+    State(st): State<St>,
+    peer: Option<Extension<ConnectInfo<SocketAddr>>>,
+    headers: HeaderMap,
+    body: Body,
+) -> ApiResult {
     if let Err(e) = gate {
         drain(body, DRAIN_MAX).await;
         return Err(e);
     }
     let v = ApiJson::read(body).await?;
     let (asked, pin) = read_login(&v)?;
-    // (잠금 확인은 Task 9가 여기에 끼워요.)
-    let reply = st
-        .door
-        .login(&asked.name, &pin)
-        .await
-        .map_err(|e| door_to_api(&e))?;
+    // 접속 주소는 `serve`가 늘 넣어 줘요. 없으면 서버를 잘못 띄운 것이에요.
+    let Some(Extension(ConnectInfo(peer))) = peer else {
+        return Err(ApiError::of(Code::Internal));
+    };
+    let ip = client_ip(&headers, peer, st.cfg.trust_cf_ip);
+    let who = lockout::who_key(&asked.name);
+    let turn = lockout::login_turn(&st, &ip, &who).await;
+    let now = st.clock.now_ms();
+    let (w, d, i) = (who.clone(), asked.install_id.clone(), ip.clone());
+    let left = st
+        .db
+        .read(move |c| Ok(lockout::locked(c, &w, &d, &i, now)?))
+        .await?;
+    if let Some(secs) = left {
+        return Err(ApiError::of(Code::LoginLocked).retry_after(secs));
+    }
+    let reply = match st.door.login(&asked.name, &pin).await {
+        Ok(reply) => reply,
+        Err(e) => {
+            if lockout::is_counted(&e) {
+                let now = st.clock.now_ms();
+                let device_key = asked.install_id.clone();
+                let alerts = st
+                    .db
+                    .write(move |tx| {
+                        Ok(lockout::record_failure(
+                            tx,
+                            &who,
+                            &device_key,
+                            &ip,
+                            Surface::App,
+                            now,
+                        )?)
+                    })
+                    .await?;
+                drop(turn);
+                lockout::send_alerts(&st, alerts);
+            }
+            return Err(door_to_api(&e));
+        }
+    };
     let now = st.clock.now_ms();
     let decided = st
         .db
-        .write(move |tx| decide(tx, &asked, reply, now))
+        .write(move |tx| {
+            // 비밀번호가 맞았으니 그 (이름, 기기)의 틀림은 잠금 세기에서 빼요(폰이 거절된 답이어도요).
+            lockout::clear_pair(tx, &who, &asked.install_id)?;
+            decide(tx, &asked, reply, now)
+        })
         .await?;
+    drop(turn);
     answer(&st, decided).await
 }
 

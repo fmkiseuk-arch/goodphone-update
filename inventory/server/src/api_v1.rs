@@ -2,12 +2,13 @@
 //! 같이 생겨요(값이 새지 않음 시험의 등록부가 이 목록을 봐요).
 
 use crate::auth::key::{self, Key};
-use crate::auth::login;
+use crate::auth::{login, roster};
 use crate::error::ApiError;
 use crate::http::gate::Gate;
 use crate::http::scope::{drain, ApiResult, Out};
+use crate::intake::check;
 use crate::limits::DRAIN_MAX;
-use crate::work;
+use crate::work::{self, Source};
 use crate::St;
 use axum::body::Body;
 use axum::extract::State;
@@ -81,6 +82,7 @@ pub fn build() -> (Router<St>, Vec<(&'static str, &'static str)>) {
         .post("/logout", logout)
         .get("/me", me)
         .get("/lists", lists)
+        .post("/check", check::check)
         .into_parts()
 }
 
@@ -105,6 +107,8 @@ const RECEIVE_METHODS: [&str; 4] = ["parcel", "quick", "direct", "other"];
 /// 로그인 답의 `me`와 `GET me`가 같이 쓰는 모양(약속 2-2): `person`·`device`·`session`·`work`·
 /// `default_place_id`. 사람 없는 열쇠(공용 폰)면 `person`·`work`·`default_place_id`가 `null`이에요.
 /// 역할은 저장하지 않고 지금 설정(`office_names`)으로 봐요. 오늘 근무는 입구에 물을 수 있어서 트랜잭션 밖에서 불러요.
+/// 그때 입구에 방금 물은 답이 그 사람을 못 찾았거나 세대 값이 열쇠와 다르면 그 이름의 열쇠를 모두 끝내고 401이에요
+/// (`roster::check_gen`).
 pub async fn me_json(st: &St, key: &Key) -> Result<Value, ApiError> {
     let device = json!({ "device_id": key.device_id, "shared": key.shared });
     let session = json!({
@@ -123,7 +127,16 @@ pub async fn me_json(st: &St, key: &Key) -> Result<Value, ApiError> {
         }));
     };
     let role = key::role_of(&st.settings, &person.name);
+    let asked_from = st.clock.now_ms();
     let now_work = work::current(st, &person.name).await;
+    // 입구에 방금 물은 답이면 세대 값을 봐요(설계 4-4). 기억한 답(10분)·남겨 둔 답으로는 끊지 않아요.
+    if let Some(seen) = now_work
+        .seen
+        .as_ref()
+        .filter(|s| now_work.source == Source::Live && s.asked_at >= asked_from)
+    {
+        roster::check_gen(st, &person, seen).await?;
+    }
     let name = person.name.clone();
     let home = person.home_store.clone();
     let (view, display, default_place_id) = st
