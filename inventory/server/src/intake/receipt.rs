@@ -133,11 +133,51 @@ fn fields_json(f: &ReceiptFields) -> Map<String, Value> {
     m
 }
 
-/// 영수증 서명(약속 4-5): `"gp-receipt-v1\n"` + 아홉 칸의 JCS를 영수증 열쇠로 HMAC-SHA256 한 소문자 16진수.
-pub fn sign(key: &[u8; 32], f: &ReceiptFields) -> String {
+/// `"gp-receipt-v1\n"` + 아홉 칸의 JCS를 영수증 열쇠로 HMAC-SHA256 한 바이트.
+fn mac(key: &[u8; 32], f: &ReceiptFields) -> [u8; 32] {
     let mut msg = SIG_PREFIX.as_bytes().to_vec();
     msg.extend_from_slice(to_jcs(&Value::Object(fields_json(f))).as_bytes());
-    ids::hex(&ids::hmac_sha256(key, &msg))
+    ids::hmac_sha256(key, &msg)
+}
+
+/// 영수증 서명(약속 4-5): `"gp-receipt-v1\n"` + 아홉 칸의 JCS를 영수증 열쇠로 HMAC-SHA256 한 소문자 16진수.
+pub fn sign(key: &[u8; 32], f: &ReceiptFields) -> String {
+    ids::hex(&mac(key, f))
+}
+
+/// 다시 온 영수증 확인(약속 4-5, 2-5의 3). 본문의 `receipt`가 객체이고 `v == 1`, 영수증의 `batch_id`가 본문과
+/// 같고, 본문으로 새로 낸 내용 해시가 영수증의 것과 같고, `sig`가 아홉 칸으로 다시 만든 서명과 같을 때(같은
+/// 시간으로 비교해요)만 그 칸들을 돌려줘요. 하나라도 다르거나 칸의 종류가 다르면 `None`이에요(새 등록으로 다뤄요).
+pub fn verify(key: &[u8; 32], body: &Value) -> Option<ReceiptFields> {
+    let r = body.get("receipt")?.as_object()?;
+    if r.get("v")?.as_i64()? != 1 {
+        return None;
+    }
+    let text = |k: &str| r.get(k)?.as_str().map(str::to_string);
+    let int = |k: &str| r.get(k)?.as_i64();
+    let mut flags = r
+        .get("flags")?
+        .as_array()?
+        .iter()
+        .map(|f| f.as_str().map(str::to_string))
+        .collect::<Option<Vec<String>>>()?;
+    flags.sort();
+    let f = ReceiptFields {
+        batch_id: text("batch_id")?,
+        name: text("name")?,
+        gen: text("gen")?,
+        role: text("role")?,
+        display: text("display")?,
+        registered_at: int("registered_at")?,
+        place_id: int("place_id")?,
+        flags,
+        content_hash: text("content_hash")?,
+    };
+    if body.get("batch_id")?.as_str()? != f.batch_id || content_hash(body) != f.content_hash {
+        return None;
+    }
+    let sig = ids::unhex(r.get("sig")?.as_str()?)?;
+    ids::ct_eq(&sig, &mac(key, &f)).then_some(f)
 }
 
 /// 답에 넣는 영수증: `{"v":1, …아홉 칸, "sig"}`.
