@@ -1,11 +1,18 @@
-//! 폰 한 대의 칸(약속 2-3)을 본문에서 읽고 모양을 확인해요. 틀리면 400 `bad_request`이고 `field`는
-//! `units` 또는 `units[<0부터의 차례>].<칸>`이에요.
+//! 폰 한 대의 칸(약속 2-3)과 등록 묶음의 칸(약속 2-5)을 본문에서 읽고 모양을 확인해요. 틀리면
+//! 400 `bad_request`이고 `field`는 묶음의 칸 이름, `units` 또는 `units[<0부터의 차례>].<칸>`이에요.
 
 use crate::error::{ApiError, Code};
 use crate::ids;
-use crate::limits::{PHOTOS_PER_UNIT, UNITS_MAX};
+use crate::limits::{NAME_MAX, PHOTOS_PER_UNIT, TEXT_MAX, TRACKING_MAX, UNITS_MAX};
 use serde_json::{json, Value};
 use std::collections::HashSet;
+
+/// 앱이 받는 수령 방법(약속 2-2).
+pub const RECEIVE_METHODS: [&str; 4] = ["parcel", "quick", "direct", "other"];
+/// 거래처 번호의 가장 큰 값(무작위 번호의 범위).
+const SUPPLIER_ID_MAX: i64 = 2_147_483_647;
+/// 알린 대수(`declared_count`)의 가장 큰 값.
+const DECLARED_MAX: i64 = 9999;
 
 /// 폰 한 대에 붙는 사진.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -35,8 +42,107 @@ pub struct UnitIn {
     pub photos: Vec<PhotoIn>,
 }
 
+/// 등록 묶음 하나(약속 2-5). 글은 받은 그대로이고 `supplier_name`만 앞뒤 빈칸을 뺐어요.
+/// `registered_at`·`clock_offset_ms`는 크기 한도가 없어서 셈은 모두 `saturating_*`로 해요.
+#[derive(Clone, Debug, PartialEq)]
+pub struct BatchIn {
+    pub batch_id: String,
+    pub supplier_id: Option<i64>,
+    pub supplier_name: Option<String>,
+    pub receive_method: String,
+    pub tracking_no: Option<String>,
+    pub declared_count: i64,
+    pub count_reason: Option<String>,
+    pub note: Option<String>,
+    pub place_id: Option<i64>,
+    pub place_reason: Option<String>,
+    pub registered_at: i64,
+    pub clock_offset_ms: i64,
+    pub seen_place_id: Option<i64>,
+    pub units: Vec<UnitIn>,
+}
+
 fn bad(field: &str) -> ApiError {
     ApiError::of(Code::BadRequest).field(field)
+}
+
+/// 정수(꼭 있어야 해요). 소수·글·`null`이면 400.
+fn int(v: Option<&Value>, field: &str) -> Result<i64, ApiError> {
+    v.and_then(Value::as_i64).ok_or_else(|| bad(field))
+}
+
+/// 정수 또는 `null`(없는 것도 `null`).
+fn int_or_null(v: Option<&Value>, field: &str) -> Result<Option<i64>, ApiError> {
+    match v {
+        None | Some(Value::Null) => Ok(None),
+        Some(x) => x.as_i64().map(Some).ok_or_else(|| bad(field)),
+    }
+}
+
+/// 등록 본문의 모양을 확인해요(약속 2-5). 모르는 칸은 무시해요. 등록한 사람 칸은 읽지 않아요(열쇠로 정해요).
+pub fn parse_batch(v: &Value) -> Result<BatchIn, ApiError> {
+    let batch_id = uuid(v.get("batch_id"), "batch_id")?;
+    let supplier_id = match int_or_null(v.get("supplier_id"), "supplier_id")? {
+        Some(id) if !(1..=SUPPLIER_ID_MAX).contains(&id) => return Err(bad("supplier_id")),
+        id => id,
+    };
+    let supplier_name = match text(v.get("supplier_name"), "supplier_name", usize::MAX)? {
+        Some(name) => {
+            let name = name.trim();
+            if name.is_empty() || name.chars().count() > NAME_MAX {
+                return Err(bad("supplier_name"));
+            }
+            Some(name.to_string())
+        }
+        None => None,
+    };
+    // 거래처는 목록의 번호와 적은 이름 가운데 꼭 하나만이에요.
+    match (supplier_id, &supplier_name) {
+        (None, None) => return Err(bad("supplier_id")),
+        (Some(_), Some(_)) => return Err(bad("supplier_name")),
+        _ => {}
+    }
+    let receive_method = match v.get("receive_method") {
+        Some(Value::String(s)) if RECEIVE_METHODS.contains(&s.as_str()) => s.clone(),
+        _ => return Err(bad("receive_method")),
+    };
+    let tracking_no = text(v.get("tracking_no"), "tracking_no", TRACKING_MAX)?;
+    let declared_count = int(v.get("declared_count"), "declared_count")?;
+    if !(0..=DECLARED_MAX).contains(&declared_count) {
+        return Err(bad("declared_count"));
+    }
+    let units = parse_units(v.get("units"))?;
+    let count_reason = text(v.get("count_reason"), "count_reason", TEXT_MAX)?;
+    // 찍은 대수와 알린 대수가 다르면 사유가 꼭 있어야 해요.
+    let counts_differ = i64::try_from(units.len()) != Ok(declared_count);
+    if counts_differ && count_reason.as_deref().is_none_or(|r| r.trim().is_empty()) {
+        return Err(bad("count_reason"));
+    }
+    let note = text(v.get("note"), "note", TEXT_MAX)?;
+    let place_id = int_or_null(v.get("place_id"), "place_id")?;
+    let place_reason = text(v.get("place_reason"), "place_reason", TEXT_MAX)?;
+    let registered_at = int(v.get("registered_at"), "registered_at")?;
+    if registered_at <= 0 {
+        return Err(bad("registered_at"));
+    }
+    let clock_offset_ms = int(v.get("clock_offset_ms"), "clock_offset_ms")?;
+    let seen_place_id = int_or_null(v.get("seen_place_id"), "seen_place_id")?;
+    Ok(BatchIn {
+        batch_id,
+        supplier_id,
+        supplier_name,
+        receive_method,
+        tracking_no,
+        declared_count,
+        count_reason,
+        note,
+        place_id,
+        place_reason,
+        registered_at,
+        clock_offset_ms,
+        seen_place_id,
+        units,
+    })
 }
 
 /// 글 또는 `null`(없는 것도 `null`). 길이는 글자 수이고, 제어 글자(U+0000~U+001F, U+007F)가 있으면 400.
@@ -150,7 +256,7 @@ fn parse_unit(i: usize, item: &Value) -> Result<UnitIn, ApiError> {
         format,
         carrier: text(o.get("carrier"), &at("carrier"), 60)?,
         defect: flag(o.get("defect"), &at("defect"))?,
-        note: text(o.get("note"), &at("note"), crate::limits::TEXT_MAX)?,
+        note: text(o.get("note"), &at("note"), TEXT_MAX)?,
         gtin,
         gtin_doubt: flag(o.get("gtin_doubt"), &at("gtin_doubt"))?,
         label_key: text(o.get("label_key"), &at("label_key"), 60)?,
