@@ -6,7 +6,8 @@ use crate::auth::{login, roster};
 use crate::error::ApiError;
 use crate::http::gate::Gate;
 use crate::http::scope::{drain, ApiResult, Out};
-use crate::intake::check;
+use crate::intake::body::RECEIVE_METHODS;
+use crate::intake::{check, register};
 use crate::limits::DRAIN_MAX;
 use crate::work::{self, Source};
 use crate::St;
@@ -83,6 +84,7 @@ pub fn build() -> (Router<St>, Vec<(&'static str, &'static str)>) {
         .get("/me", me)
         .get("/lists", lists)
         .post("/check", check::check)
+        .post("/batches", register::batches)
         .into_parts()
 }
 
@@ -100,9 +102,6 @@ async fn hello(State(st): State<St>) -> Out {
         "epoch": st.settings.epoch(),
     }))
 }
-
-/// 앱이 받는 수령 방법(약속 2-2).
-const RECEIVE_METHODS: [&str; 4] = ["parcel", "quick", "direct", "other"];
 
 /// 로그인 답의 `me`와 `GET me`가 같이 쓰는 모양(약속 2-2): `person`·`device`·`session`·`work`·
 /// `default_place_id`. 사람 없는 열쇠(공용 폰)면 `person`·`work`·`default_place_id`가 `null`이에요.

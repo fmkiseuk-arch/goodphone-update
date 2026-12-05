@@ -226,6 +226,12 @@ impl TestServer {
         &self.state.cfg.data_dir
     }
 
+    /// 가짜 입구에 그 사람의 오늘(서버 시계의 한국 날짜) 출근을 그 매장으로 찍어요.
+    pub fn work_today(&self, name: &str, store: &str) {
+        let today = crate::clock::kst_date(self.state.clock.now_ms());
+        self.door.clock_in(name, &today, Some(store));
+    }
+
     /// 새 설치 번호로 로그인해 열쇠를 돌려줘요. 바로 `ok`가 아니면(대기·실패) 시험이 실패해요.
     pub fn login(&self, name: &str, pin: &str) -> String {
         let install_id = crate::ids::new_uuid_v4();
@@ -730,6 +736,74 @@ pub mod seed {
             )
         })
         .unwrap_or_else(|e| panic!("거래처 {name}이(가) 없어요: {e}"))
+    }
+}
+
+/// 등록 본문(`POST /api/v1/batches`)을 만드는 도우미. 값은 모두 지어낸 것이에요.
+pub mod body {
+    use super::T0;
+    use goodphone_core::{number_of, Brand, Read};
+    use serde_json::{json, Value};
+
+    /// 갤럭시 원문의 검사 글자 후보(CODE39 글자).
+    const CHECK_CHARS: &str = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ-. $/+%";
+
+    /// 갤럭시 한 대(자동 읽기, `CODE_128`, 통신사 `SKT`). 원문은 `SMA175AA` + 번호 + 검사 글자 하나예요.
+    /// 검사 글자는 core가 그 원문에서 이 번호를 읽어 내는 첫 글자예요(예: `0000001` → `SMA175AA00000018`).
+    pub fn unit_auto(number: &str) -> Value {
+        let raw = CHECK_CHARS
+            .chars()
+            .map(|c| format!("SMA175AA{number}{c}"))
+            .find(|raw| {
+                let read = Read {
+                    raw: raw.to_string(),
+                    format: "CODE_128".to_string(),
+                    bbox: [0.0; 4],
+                    t_ms: None,
+                    axis: None,
+                };
+                number_of(&read) == Some((Brand::Samsung, number.to_string()))
+            })
+            .unwrap_or_else(|| panic!("번호 {number}의 갤럭시 원문을 만들지 못했어요"));
+        json!({
+            "brand": "samsung",
+            "number": number,
+            "read": "auto",
+            "raw": raw,
+            "format": "CODE_128",
+            "carrier": "SKT",
+        })
+    }
+
+    /// 아이폰 한 대(손입력, 통신사 `SKT`).
+    pub fn unit_manual(number: &str) -> Value {
+        json!({
+            "brand": "apple",
+            "number": number,
+            "read": "manual",
+            "carrier": "SKT",
+        })
+    }
+
+    /// 묶음 본문: `registered_at = T0`, `clock_offset_ms = 0`, 택배, 알린 대수 = 폰 수, 나머지 칸은 `null`.
+    pub fn batch(batch_id: &str, supplier_id: i64, units: Vec<Value>) -> Value {
+        json!({
+            "batch_id": batch_id,
+            "supplier_id": supplier_id,
+            "supplier_name": null,
+            "receive_method": "parcel",
+            "tracking_no": null,
+            "declared_count": units.len(),
+            "count_reason": null,
+            "note": null,
+            "place_id": null,
+            "place_reason": null,
+            "registered_at": T0,
+            "clock_offset_ms": 0,
+            "seen_place_id": null,
+            "units": units,
+            "receipt": null,
+        })
     }
 }
 
