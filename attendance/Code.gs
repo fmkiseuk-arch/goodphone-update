@@ -172,6 +172,28 @@ function doGet(e) {
     .addMetaTag('viewport', 'width=device-width, initial-scale=1');
 }
 
+/**
+ * 재고 서버(가게 PC)만 부르는 입구(구역 '재고 서버 입구'). 언제나 JSON으로 답하고, 답에는 늘 now(구글 시각, ms)가 있어요.
+ * 본문·키·비밀번호는 기록하지 않아요. 잡지 못한 오류만 기능 이름과 오류 글 앞 160자를 남겨요.
+ */
+function doPost(e) {
+  var res;
+  try {
+    res = invDoor_(e);
+  } catch (err) {
+    var x = err && err.inv;
+    if (x) {
+      res = { ok: false, code: x.code, msg: INV_MSG_[x.code] };
+      Object.keys(x.extra || {}).forEach(function (k) { res[k] = x.extra[k]; });
+    } else {
+      console.error('[inv] ' + ((err && err.invOp) || '?') + ': ' + String(err && err.message).slice(0, 160));
+      res = { ok: false, code: 'internal', msg: INV_MSG_.internal };
+    }
+  }
+  res.now = Date.now();
+  return ContentService.createTextOutput(JSON.stringify(res)).setMimeType(ContentService.MimeType.JSON);
+}
+
 /* ───────────── 직원 화면에서 부르는 함수 ───────────── */
 
 /**
@@ -6580,6 +6602,149 @@ function backupPrune_(folder, id) {
   mine.sort(function (a, b) { return b.at - a.at || (a.name < b.name ? 1 : a.name > b.name ? -1 : 0); });
   mine.slice(BACKUP_KEEP).forEach(function (x) { x.f.setTrashed(true); });
   return Math.max(mine.length - BACKUP_KEEP, 0);
+}
+
+/* ───────────── 재고 서버 입구 (doPost) ───────────── */
+/*
+ * 재고 서버(가게 PC)만 부르는 입구예요. 칸·코드·순서는 약속 문서 3장이 기준이에요
+ * (docs/superpowers/specs/2026-12-04-inventory-stage1-contracts.md).
+ *  - 봉투 {key, op, req, server, epoch, 기능마다의 칸} → {ok:true, now, 칸} 또는 {ok:false, code, msg, now}
+ *  - 보는 순서: 본문 → 키(시트를 읽기 전에, 같은 시간으로) → 칸 모양 → 기능 → 지금 재고 서버인지 → 기능마다의 일
+ *  - 요청 본문·키·비밀번호는 기록하지 않아요. 입구 요청은 시트에 쓰지 않아요.
+ * c: 요청 하나의 문맥 { op, req, server, epoch(글 또는 null), b(본문 객체), now(ms, 요청마다 한 번), day(now의 한국 날짜),
+ *    all(getProperties 한 번의 결과), sp(스크립트 속성), seen(같은 req가 남긴 표시 글 또는 null), trashed(휴지통으로 간 수) }
+ * 기능 도우미 invOpXxx_(c) → 답에 더할 칸. 실패는 throw invErr_(code, extra) → {ok:false, code, msg, now, extra의 칸}
+ * INV_OPS_[op] = { fn, free(not_active를 안 봄), noEpoch(epoch이 없어도 됨), max(본문 글자 상한, 없으면 INV_.opMax) }
+ */
+
+// 속성: invKey(공유 키) · inv:active(지금 재고 서버 번호) · inv:seen(JSON {at, epoch}: 지금 재고 서버의 마지막 hello) · inv:url(서버 공개 주소)
+// 캐시: inv:r:<req>(같은 요청 표시, 10분) · inv:bk(틀린 키 '날짜|횟수', 6시간)
+// max: 가장 큰 본문(backup_part 조각 4MB의 base64 5,592,408글자 + 64KB), opMax: 기능마다의 기본 상한
+var INV_ = {
+  key: 'invKey', active: 'inv:active', seen: 'inv:seen', url: 'inv:url', mark: 'inv:r:', badKey: 'inv:bk',
+  max: 5657944, opMax: 65536, urlMax: 200, seenMs: 300000, markSec: 600, badKeySec: 21600,
+};
+// 실패 코드마다 서버가 그대로 띄울 수 있는 한 줄(약속 1-11)
+var INV_MSG_ = {
+  bad_key: '연결 키가 달라요.',
+  bad_request: '요청 모양이 틀려요.',
+  unknown_op: '모르는 기능이에요.',
+  not_active: '이 PC는 지금 재고 서버가 아니에요.',
+  no_such_name: '직원 명단에 없는 이름이에요.',
+  sample_name: '예시직원으로는 들어올 수 없어요.',
+  dup_name: '같은 이름이 둘 있어요. 사장님께 말해 주세요.',
+  bad_pin: '비밀번호가 틀렸어요.',
+  no_pin: '아직 출퇴근 비밀번호가 없어요. 출퇴근 앱에서 먼저 정해 주세요(첫 출근을 찍을 때나 [시작하기]에서).',
+  name_locked: '비밀번호를 여러 번 틀려서 1시간 동안 막혔어요.',
+  bad_admin_pin: '관리자 비밀번호가 틀렸어요.',
+  weak_admin_pin: '관리자 비밀번호가 너무 쉬워요. 출퇴근 [설정]의 관리자PIN을 6자리 이상으로 바꿔 주세요.',
+  admin_locked: '관리자 비밀번호를 여러 번 틀려서 1시간 동안 막혔어요.',
+  bad_alert_code: '모르는 알림이에요.',
+  bad_backup_id: '백업 이름이 규칙과 달라요.',
+  bad_hash: '조각이 받은 것과 달라요.',
+  parts_missing: '조각이 덜 왔어요.',
+  quota_day: '오늘 받을 수 있는 백업 양을 넘었어요.',
+  no_backup: '그 백업이 없어요.',
+  no_update: '그 판이 없어요.',
+  not_owner: '사장님 드라이브의 폴더·파일이 아니에요.',
+  bad_status_field: '상태에 받을 수 없는 칸이 있어요.',
+  no_public_url: '공개 주소를 아직 몰라요.',
+  internal: '출퇴근 쪽에서 오류가 났어요.',
+};
+// req: UUID v4(소문자) · server·epoch: 소문자 16진수 32자 · url: https://inv로 시작하는 호스트만(경로·포트·IP 없이, 200글자까지)
+var INV_RE_ = {
+  req: /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/,
+  hex: /^[0-9a-f]{32}$/,
+  url: /^https:\/\/inv[a-z0-9-]*(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$/,
+};
+// 기능 표(뒤 태스크가 기능을 더해요). 요청에서 온 op로 찾을 때는 hasOwnProperty로 봐요
+var INV_OPS_ = {
+  hello: { fn: invOpHello_, noEpoch: true },
+};
+
+/** 봉투를 차례로 보고 기능을 불러요 → 답 객체(now 없이). 실패는 invErr_로 던져요. */
+function invDoor_(e) {
+  // ① 본문: 글이고, 가장 큰 상한 안이고, JSON 객체여야 해요. JSON 오류 글에는 본문 조각이 들어가서 그대로 던지지 않아요
+  var body = e && e.postData ? e.postData.contents : null;
+  if (typeof body !== 'string' || body.length > INV_.max) throw invErr_('bad_request');
+  var b;
+  try { b = JSON.parse(body); } catch (err) { throw invErr_('bad_request'); }
+  if (!b || typeof b !== 'object' || Array.isArray(b)) throw invErr_('bad_request');
+  // ② 키: 속성은 한 번만 읽고 같은 시간으로 견줘요. 틀린 키는 캐시에 대략 세기만 해요(속성 쓰기·시트·드라이브·잠금 없이). 맞는 키는 막지 않아요
+  var sp = PropertiesService.getScriptProperties();
+  var all = sp.getProperties();
+  var now = Date.now(), day = invDay_(now).date;
+  var key = all[INV_.key];
+  if (typeof key !== 'string' || !key || !invSame_(b.key, key)) {
+    var cache = CacheService.getScriptCache();
+    var bk = String(cache.get(INV_.badKey) || '').split('|');
+    cache.put(INV_.badKey, day + '|' + (bk[0] === day ? (Number(bk[1]) || 0) + 1 : 1), INV_.badKeySec);
+    throw invErr_('bad_key');
+  }
+  // ③ 봉투 칸의 모양
+  var ep = b.epoch == null ? null : b.epoch;
+  if (typeof b.op !== 'string' || typeof b.req !== 'string' || !INV_RE_.req.test(b.req) || typeof b.server !== 'string' ||
+    !INV_RE_.hex.test(b.server) || (ep !== null && (typeof ep !== 'string' || !INV_RE_.hex.test(ep)))) throw invErr_('bad_request');
+  // ④ 기능(toString처럼 물려받은 이름은 모르는 기능이에요)
+  if (!Object.prototype.hasOwnProperty.call(INV_OPS_, b.op)) throw invErr_('unknown_op');
+  var op = INV_OPS_[b.op];
+  // ⑤ 기능마다의 본문 상한과 epoch
+  if (body.length > (op.max || INV_.opMax) || (ep === null && !op.noEpoch)) throw invErr_('bad_request');
+  // ⑥ 지금 재고 서버인지(아직 아무도 안 정했으면 어느 번호도 아니에요)
+  if (!op.free && b.server !== all[INV_.active]) throw invErr_('not_active');
+  // ⑦ 같은 req가 남긴 표시를 읽고 기능을 불러요. 잡지 못한 오류에는 기능 이름을 붙여서 doPost가 기록에 남겨요
+  var c = { op: b.op, req: b.req, server: b.server, epoch: ep, b: b, now: now, day: day, all: all, sp: sp, seen: null, trashed: 0 };
+  try {
+    c.seen = CacheService.getScriptCache().get(INV_.mark + c.req);
+    var out = op.fn(c) || {}, res = { ok: true };
+    Object.keys(out).forEach(function (k) { res[k] = out[k]; });
+    return res;
+  } catch (err) {
+    if (err && !err.inv) err.invOp = c.op;
+    throw err;
+  }
+}
+
+/** 입구의 실패. doPost가 {ok:false, code, msg: INV_MSG_[code], now}에 extra의 칸을 더해 답해요. */
+function invErr_(code, extra) {
+  var err = new Error(code);
+  err.inv = { code: code, extra: extra };
+  return err;
+}
+
+/** 글 둘을 같은 시간으로 견줘요(길이가 같으면 중간에 돌아가지 않아요). 글이 아니거나 길이가 다르면 거짓, 빈 글끼리는 참이에요. */
+function invSame_(a, b) {
+  if (typeof a !== 'string' || typeof b !== 'string' || a.length !== b.length) return false;
+  var diff = 0;
+  for (var i = 0; i < a.length; i++) diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  return diff === 0;
+}
+
+/** ms → 그때의 한국 날짜와 하루 안의 분 {date: 'YYYY-MM-DD', min: 0~1439}(nowKst_와 같은 셈). */
+function invDay_(ms) {
+  var d = new Date(ms + 9 * 3600 * 1000);
+  return { date: d.getUTCFullYear() + '-' + pad2_(d.getUTCMonth() + 1) + '-' + pad2_(d.getUTCDate()), min: d.getUTCHours() * 60 + d.getUTCMinutes() };
+}
+
+/** 같은 req가 다시 오면 알아보게 표시 글 v를 10분 남겨요(다음 요청의 c.seen). */
+function invMark_(c, v) { CacheService.getScriptCache().put(INV_.mark + c.req, v, INV_.markSec); }
+
+/**
+ * hello: 연결 확인. 출퇴근 코드 버전과, 웹 앱이 예전 버전인지(사장님 화면의 옛 버전 띠와 같은 판단)를 줘요. 시트는 읽지 않아요.
+ * 지금 재고 서버가 다녀간 때와 판 번호는 판 번호가 바뀌었거나 5분이 지났을 때만 적어요(epoch이 없으면 적어 둔 판 번호 그대로).
+ * public_url은 https://inv로 시작하는 호스트만 받아 바뀌었을 때만 적어요. server_version은 받기만 해요. 둘 다 null이면 없는 것과 같아요.
+ */
+function invOpHello_(c) {
+  var url = c.b.public_url;
+  if (url != null && (typeof url !== 'string' || url.length > INV_.urlMax || !INV_RE_.url.test(url))) throw invErr_('bad_request');
+  var seen = {};
+  // 깨진 값은 없는 것으로 보고 새로 적어요
+  try { seen = JSON.parse(c.all[INV_.seen]) || {}; } catch (err) { seen = {}; }
+  var had = seen.epoch == null ? null : seen.epoch;
+  var epoch = c.epoch === null ? had : c.epoch;
+  if (epoch !== had || c.now - (Number(seen.at) || 0) >= INV_.seenMs) c.sp.setProperty(INV_.seen, JSON.stringify({ at: c.now, epoch: epoch }));
+  if (url != null && url !== c.all[INV_.url]) c.sp.setProperty(INV_.url, url);
+  return { code_ver: CODE_VER, needs_redeploy: String(c.all[HEALTH_.ver] || '').split(',').indexOf(CODE_VER) > 0 };
 }
 
 
