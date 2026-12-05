@@ -8,6 +8,7 @@ use crate::error::{ApiError, Code};
 use crate::ids;
 use crate::limits::DRAIN_MAX;
 use crate::St;
+use axum::body::Body;
 use axum::extract::{FromRequestParts, Request, State};
 use axum::http::request::Parts;
 use axum::http::{HeaderMap, HeaderName, Method};
@@ -29,6 +30,15 @@ const IP_MAX: usize = 64;
 /// `GET`·`HEAD`의 `/hello`는 그대로 보내요. 나머지는 없는 주소·틀린 메서드라도, 문이 닫혀 있으면
 /// `busy`, '재고 서버 아님'이면 `not_active`예요. 버전도 열쇠도 보지 않고, 남은 본문을 읽어 버린 뒤에 답해요.
 pub async fn early(State(st): State<St>, req: Request, next: Next) -> Response {
+    // `GET`·`HEAD`에 붙은 본문은 먼저 다 읽어 버리고 빈 본문으로 넘겨요(처리기는 본문을 안 봐요).
+    // 본문을 남긴 채 답하고 연결을 닫으면 윈도우는 그 연결을 끊어(RST) 손님이 답을 못 받아요.
+    let req = if matches!(*req.method(), Method::GET | Method::HEAD) {
+        let (parts, body) = req.into_parts();
+        drain(body, DRAIN_MAX).await;
+        Request::from_parts(parts, Body::empty())
+    } else {
+        req
+    };
     let hello =
         req.uri().path() == HELLO_PATH && matches!(*req.method(), Method::GET | Method::HEAD);
     let refusal = if hello {
