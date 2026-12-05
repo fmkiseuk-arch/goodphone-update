@@ -121,7 +121,7 @@ function postLen(g, op, extra, len) {
   assert.equal(text.length, len);
   return raw(g, text);
 }
-// → fn을 돌린 동안 늘어난 g.calls {book, propRead, propWrite, lock, drive, fetch, driveInLock, fetchInLock}
+// → fn을 돌린 동안 늘어난 g.calls {book, propRead, propWrite, lock, drive, fetch, driveInLock, fetchInLock, lockWait}
 function used(g, fn) {
   const before = { ...g.calls };
   fn();
@@ -184,7 +184,7 @@ test('봉투: 틀린 키는 시트를 안 읽어요', () => {
     codes.push(post(g, 'hello').code);
   });
   assert.deepEqual(codes, ['bad_key', 'bad_key', 'bad_key', 'bad_key']);
-  assert.deepEqual(u, { book: 0, propRead: 4, propWrite: 0, lock: 0, drive: 0, fetch: 0, driveInLock: 0, fetchInLock: 0 });
+  assert.deepEqual(u, { book: 0, propRead: 4, propWrite: 0, lock: 0, drive: 0, fetch: 0, driveInLock: 0, fetchInLock: 0, lockWait: 0 });
   assert.equal(g.cache.get('inv:bk'), '2026-12-04|4');
   assert.equal(g.cacheTtl.get('inv:bk'), 21600);
   g.props.set('invKey', KEY);
@@ -295,11 +295,11 @@ test('봉투: 기능은 요청 문맥 c를 받아요(같은 req가 남긴 표시
     key: c0.all.invKey, active: c0.all['inv:active'], trashed: c0.trashed }),
   { op: 'hello', req, server: SERVER, epoch: EPOCH, name: '김시험', now: T0, day: '2026-12-04', key: KEY, active: SERVER, trashed: 0 });
   assert.equal(c0.sp.getProperty('invGenKey'), GENKEY, 'sp는 스크립트 속성');
-  assert.equal(g.cache.get('inv:r:' + req), 'done');
+  assert.equal(g.cache.get('inv:r:' + req), 'hello:done', '표시 앞에 남긴 기능 이름이 붙어요(다른 기능의 표시와 헷갈리지 않게)');
   assert.equal(g.cacheTtl.get('inv:r:' + req), 600);
   post(g, 'hello', {}, { req });
   post(g, 'hello', {}, { epoch: null });
-  assert.deepEqual(marks, [null, 'done', null]);
+  assert.deepEqual(marks, [null, 'hello:done', null]);
   assert.equal(c0.epoch, null, 'epoch이 없으면 null');
 });
 
@@ -937,6 +937,52 @@ test('login: 같은 req는 두 번 세지 않아요', () => {
   assert.equal(g.props.get(KIM_D), '2');
 });
 
+// 약속 3-1: 입구는 req마다 처음 답을 10분 기억해요. 같은 기능의 같은 req는 그 답을 받고 일(비밀번호 보기·세기)을 다시 하지 않아요.
+// 다른 기능이 남긴 req나 기억에 없는 req는 새 요청이에요
+test('login: 틀린 req를 다시 보내면 비밀번호를 안 보고 처음 답 bad_pin', () => {
+  const g = world();
+  const req = crypto.randomUUID();
+  assert.equal(login(g, '김시험', '9999', { req }).code, 'bad_pin');
+  const counts = () => [g.props.get(KIM_F), g.props.get(KIM_D)];
+  const before = counts();
+  for (const pin of ['0000', '1234', '0123', '9998']) assert.equal(login(g, '김시험', pin, { req }).code, 'bad_pin', pin + '(맞는 비밀번호도)');
+  assert.equal(login(g, '박시험', '246813', { req }).code, 'bad_pin', '이름이 달라도 처음 답');
+  assert.deepEqual(counts(), before, '횟수가 그대로');
+  assert.equal(failOf(g, KIM_F).n, 1);
+  failKim(g, 30); // 새 req는 그대로 세서 31번째 틀림에서 막아요
+  assert.equal(login(g, '김시험', '0123').code, 'name_locked');
+});
+
+test('login: 다른 기능이 남긴 req는 새 요청이라 비밀번호를 보고 세요', () => {
+  const g = world();
+  tgOn(g);
+  const a = crypto.randomUUID();
+  assert.equal(post(g, 'alert', { code: 'disk_low', n: 9 }, { req: a }).sent, true);
+  assert.equal(login(g, '김시험', '9999', { req: a }).code, 'bad_pin');
+  assert.equal(g.props.get(KIM_D), '1', 'alert의 req를 빌려도 세요');
+  assert.equal(failOf(g, KIM_F).n, 1);
+  const b = crypto.randomUUID();
+  assert.equal(post(g, 'hello', {}, { server: OTHER, req: b }).code, 'not_active');
+  assert.equal(login(g, '김시험', '9999', { req: b }).code, 'bad_pin');
+  assert.equal(g.props.get(KIM_D), '2', 'not_active 알림 표시가 남은 req도 세요');
+  assert.equal(failOf(g, KIM_F).n, 2);
+  const d = crypto.randomUUID();
+  assert.equal(post(g, 'admin', { pin: '111111' }, { req: d }).code, 'bad_admin_pin');
+  assert.equal(login(g, '김시험', '9999', { req: d }).code, 'bad_pin');
+  assert.equal(g.props.get(KIM_D), '3', 'admin의 틀림 표시가 남은 req도 세요');
+  const e = crypto.randomUUID();
+  assert.equal(post(g, 'alert', { code: 'disk_low', n: 9 }, { req: e }).ok, true);
+  assert.equal(login(g, '김시험', '0123', { req: e }).ok, true, '빌린 req라도 맞으면 들어와요');
+});
+
+test('login: 맞은 req를 다시 보내도 들어와요(맞은 답은 기억하지 않아요)', () => {
+  const g = world();
+  const req = crypto.randomUUID();
+  assert.equal(login(g, '김시험', '0123', { req }).ok, true);
+  assert.equal(login(g, '김시험', '0123', { req }).ok, true, '보통의 다시 보내기');
+  assert.deepEqual(counted(g), []);
+});
+
 test('login: 출퇴근 잠금과 따로예요', () => {
   const g = world();
   failKim(g, 31);
@@ -981,6 +1027,16 @@ test('login: 잠금이 바쁠 때도 답하고 세요', () => {
   assert.equal(failOf(g, KIM_F).n, 1);
   assert.equal(g.props.get(KIM_D), '1');
   assert.equal(login(g, '김시험', '0123').ok, true);
+});
+
+// 서버는 사람이 기다리는 기능을 다시 보내기까지 8초 안에 끝내요(약속 3-1). 틀림 하나에 칸을 둘·셋 올리는데 칸마다 오래 기다리면 넘겨요
+test('login: 잠금이 바쁘면 한 요청은 1초까지만 기다려요', () => {
+  const g = world();
+  g.setLockBusy(true);
+  const w = used(g, () => assert.equal(login(g, '김시험', '9999').code, 'bad_pin')).lockWait;
+  assert.ok(w <= 1000, w + 'ms');
+  assert.equal(failOf(g, KIM_F).n, 1, '잠금 없이도 세요');
+  assert.equal(g.props.get(KIM_D), '1');
 });
 
 test('login: 기록에 비밀번호가 안 남아요', () => {
@@ -1162,6 +1218,17 @@ test('alert: 같은 req는 다시 보내지 않고 같은 답', () => {
   assert.equal(g.gs.PropertiesService.getScriptProperties().getProperty('inv:d:2026-12-04:a:disk_low'), '1');
 });
 
+test('alert: 다른 기능이 남긴 req는 새 요청이라 보내요', () => {
+  const g = world();
+  tgOn(g);
+  const req = crypto.randomUUID();
+  assert.equal(login(g, '김시험', '9999', { req }).code, 'bad_pin');
+  assert.equal(post(g, 'alert', { code: 'disk_low', n: 9 }, { req }).sent, true, 'login의 틀림 표시는 alert의 처음 답이 아니에요');
+  assert.equal(invTexts(g).length, 1);
+  assert.equal(post(g, 'alert', { code: 'disk_low', n: 9 }, { req }).sent, true, '이제는 alert의 처음 답');
+  assert.equal(invTexts(g).length, 1, '다시 안 보내요');
+});
+
 test('alert: 텔레그램이 안 되면 sent:false이고 상한을 안 써요', () => {
   const g = world(); tgOn(g);
   g.tg.down = true;
@@ -1243,6 +1310,47 @@ test('admin: 네 기능을 합쳐 1시간 10번을 넘으면 1시간 막고 한 
   assert.deepEqual(adminTry(g, 'admin', ADMIN), { ok: true, now: T0 + HOUR }, '1시간 뒤');
 });
 
+// 관리자 비밀번호를 보는 기능을 보내요 → 답 객체(admin은 pin 칸, 그 밖은 admin_pin 칸)
+const adminAsk = (g, op, pin, over) => post(g, op, op === 'admin' ? { pin } : { admin_pin: pin }, over);
+
+test('admin: 틀린 req를 다시 보내면 비밀번호를 안 보고 처음 답 bad_admin_pin(backup_list도)', () => {
+  for (const op of ['admin', 'backup_list']) {
+    const g = world();
+    const req = crypto.randomUUID();
+    assert.equal(adminAsk(g, op, '111111', { req }).code, 'bad_admin_pin', op);
+    const counts = () => [g.props.get(ADM_F), g.props.get(ADM_D)];
+    const before = counts();
+    for (const pin of ['000000', ADMIN, '582940']) assert.equal(adminAsk(g, op, pin, { req }).code, 'bad_admin_pin', op + ' ' + pin + '(맞는 비밀번호도)');
+    assert.deepEqual(counts(), before, op + ': 횟수가 그대로');
+    assert.equal(failOf(g, ADM_F).n, 1, op);
+  }
+});
+
+test('admin: 다른 기능이 남긴 req는 새 요청이라 비밀번호를 보고 세요(backup_list도)', () => {
+  for (const op of ['admin', 'backup_list']) {
+    const g = world();
+    tgOn(g);
+    const a = crypto.randomUUID();
+    assert.equal(post(g, 'alert', { code: 'disk_low', n: 9 }, { req: a }).sent, true);
+    assert.equal(adminAsk(g, op, '111111', { req: a }).code, 'bad_admin_pin', op);
+    assert.equal(g.props.get(ADM_D), '1', op + ': alert의 req를 빌려도 세요');
+    const b = crypto.randomUUID();
+    assert.equal(post(g, 'hello', {}, { server: OTHER, req: b }).code, 'not_active');
+    assert.equal(adminAsk(g, op, '111111', { req: b }).code, 'bad_admin_pin', op);
+    assert.equal(g.props.get(ADM_D), '2', op + ': not_active 알림 표시가 남은 req도 세요');
+    const d = crypto.randomUUID();
+    assert.equal(login(g, '김시험', '9999', { req: d }).code, 'bad_pin');
+    assert.equal(adminAsk(g, op, '111111', { req: d }).code, 'bad_admin_pin', op);
+    assert.equal(g.props.get(ADM_D), '3', op + ': login의 틀림 표시가 남은 req도 세요');
+    const other = op === 'admin' ? 'backup_list' : 'admin';
+    const e = crypto.randomUUID();
+    assert.equal(adminAsk(g, other, '111111', { req: e }).code, 'bad_admin_pin', other);
+    assert.equal(adminAsk(g, op, '111111', { req: e }).code, 'bad_admin_pin', op);
+    assert.equal(g.props.get(ADM_D), '5', op + ': 관리자 비밀번호를 보는 다른 기능(' + other + ')의 틀림 표시도 새 요청');
+    assert.equal(failOf(g, ADM_F).n, 5, op);
+  }
+});
+
 test('admin: admin_locked 알림은 하루 3번까지', () => {
   const g = world();
   tgOn(g);
@@ -1256,6 +1364,22 @@ test('admin: admin_locked 알림은 하루 3번까지', () => {
   g.setNow(NEXT_DAY);
   lockAdmin(g);
   assert.equal(countOf(g, LOCKED_TEXT), 4, '다음 날 00:01 뒤의 막힘은 다시 알려요');
+});
+
+test('admin: 잠금이 바쁘면 한 요청은 1초까지만 기다려요', () => {
+  const g = world();
+  tgOn(g);
+  g.setLockBusy(true);
+  const waited = (fn) => used(g, fn).lockWait;
+  let w = waited(() => assert.equal(post(g, 'admin', { pin: '111111' }).code, 'bad_admin_pin'));
+  assert.ok(w <= 1000, '첫 틀림 ' + w + 'ms');
+  for (let i = 2; i <= 10; i++) assert.equal(adminTry(g, 'admin', '111111').code, 'bad_admin_pin', i + '번째');
+  w = waited(() => assert.equal(adminTry(g, 'admin', '111111').code, 'bad_admin_pin', '11번째'));
+  assert.ok(w <= 1000, '11번째 틀림(막고 알려요) ' + w + 'ms');
+  assert.deepEqual(failOf(g, ADM_F), { s: T0, n: 11, u: T0 + HOUR }, '잠금 없이도 막아요');
+  assert.equal(g.props.get(ADM_D), '11');
+  assert.equal(countOf(g, LOCKED_TEXT), 1);
+  assert.equal(adminTry(g, 'admin', ADMIN).code, 'admin_locked');
 });
 
 test('admin: 출퇴근 관리자 화면은 안 잠기고 새 기기 알림도 안 가요', () => {
@@ -1341,6 +1465,17 @@ test('not_active: 다른 서버 번호는 hello까지 거절하고 다녀간 때
   assert.equal(invTexts(g).length, 2);
   assert.equal(g.props.get('inv:seen'), seen);
   assert.deepEqual(adminTry(g, 'admin', ADMIN, { server: OTHER }), { ok: true, now: T0 });
+});
+
+test('not_active: 알림 표시는 제 것만 봐요(다른 표시가 남은 req는 새 요청)', () => {
+  const g = world();
+  tgOn(g);
+  const req = crypto.randomUUID();
+  assert.equal(login(g, '김시험', '9999', { req }).code, 'bad_pin');
+  assert.deepEqual(login(g, '김시험', '9999', { req, server: OTHER }), NOT);
+  assert.equal(countOf(g, OTHER_TEXT), 1, 'login의 틀림 표시가 남은 req도 알려요');
+  assert.deepEqual(login(g, '김시험', '9999', { req, server: OTHER }), NOT);
+  assert.equal(countOf(g, OTHER_TEXT), 1, '같은 req를 다시 보내면 안 알려요');
 });
 
 test('not_active: 알림이 오류를 내도 답은 not_active이고 기록을 안 남겨요', () => {
@@ -1598,6 +1733,30 @@ test('backup_part: 하루 300MB를 넘으면 quota_day, 같은 req는 한 번만
   assert.equal(part(g, DB_ID, 2, chunk(10)).ok, true, '다음 날 00:01');
   assert.equal(g.props.get('inv:d:2026-12-05:bytes'), '10');
   assert.equal(g.props.get(BYTES), '314572800');
+});
+
+test('backup_part: 같은 req를 다시 보내면 처음 답이고 드라이브에 쓰지도 세지도 않아요', () => {
+  const g = world();
+  const req = crypto.randomUUID();
+  assert.deepEqual(part(g, DB_ID, 1, chunk(10, 1), {}, { req }), { ok: true, seq: 1, size: 10, trashed: 0, now: T0 });
+  const dir = only(dirs(g, only(dirs(g, null, '재고 백업')), DB_ID));
+  g.setNow(T0 + 60000);
+  let again;
+  const u = used(g, () => { again = part(g, DB_ID, 2, chunk(20, 7), {}, { req }); });
+  assert.deepEqual(again, { ok: true, seq: 1, size: 10, trashed: 0, now: T0 + 60000 }, '본문이 달라도 처음 답');
+  assert.deepEqual([u.drive, u.propWrite], [0, 0], '드라이브에 안 쓰고 하루 양도 안 세요');
+  assert.equal(g.props.get(BYTES), '10');
+  const f = only(filesIn(g, dir), '조각은 처음 것 하나');
+  assert.deepEqual([f.name, f.bytes.equals(chunk(10, 1))], ['part-00001', true]);
+  // 다른 기능이 남긴 req는 새 요청이에요
+  const l = crypto.randomUUID();
+  assert.equal(login(g, '김시험', '9999', { req: l }).code, 'bad_pin');
+  assert.deepEqual(part(g, DB_ID, 3, chunk(5, 3), {}, { req: l }), { ok: true, seq: 3, size: 5, trashed: 0, now: T0 + 60000 });
+  assert.equal(g.props.get(BYTES), '15', 'login의 req를 빌려도 세요');
+  g.props.set(BYTES, '314572800');
+  const q = crypto.randomUUID();
+  assert.equal(login(g, '김시험', '9999', { req: q }).code, 'bad_pin');
+  assert.equal(part(g, DB_ID, 4, chunk(1), {}, { req: q }).code, 'quota_day', '빌린 req도 상한에 걸려요');
 });
 
 test('backup_part: 다 모인 자리를 다시 쓰면 그 자리의 manifest.json부터 지워요', () => {
@@ -1971,12 +2130,35 @@ test('정리: 한 번에 20개까지, 실패해도 backup_done은 성공', () =>
   stuck.setTrashed = () => { throw new Error('Access denied: DriveApp.'); };
   const hm = sendBackup(h, DB_ID, [chunk(10)]);
   h.drive.apiDelete = 'throw';
+  const hlines = logs(h);
   assert.deepEqual(finish(h, DB_ID, hm), { ok: true, parts: 1, total_size: 10, pruned: 0, trashed: 0, now: T0 });
+  assert.deepEqual(hlines, ['[inv] prune: ' + old[0] + ': Access denied: DriveApp.']);
   const hdir = dirOf(h, DB_ID);
   only(manifests(h, hdir));
   assert.ok(hdir.desc.startsWith('gp1 '), '다 모인 것으로 적어요');
   assert.equal(h.props.get('inv:full'), String(T0));
   assert.deepEqual(liveDirs(h, hroot), [old[0], DB_ID]);
+});
+
+test('정리: 한 폴더가 안 지워져도 다음 폴더로 가고, 기록에는 폴더 이름과 오류 글만 남겨요', () => {
+  const g = world();
+  const root = g.drive.addFolder('재고 백업');
+  const ids = ['db-20250601-030000-' + EPOCH, 'db-20250602-030000-' + EPOCH, 'db-20250603-030000-' + EPOCH];
+  const [stuck] = ids.map((id) => oldDir(g, root, id));
+  // 가장 오래된 폴더 하나만 아주 지우기도 휴지통도 안 돼요(나머지는 돼요)
+  stuck.setTrashed = () => { throw new Error('Access denied: DriveApp.'); };
+  const fetch0 = g.gs.UrlFetchApp.fetch;
+  g.gs.UrlFetchApp.fetch = (url, opts) => {
+    if (url.endsWith('/' + stuck.id)) throw new Error('Address unavailable: ' + url);
+    return fetch0(url, opts);
+  };
+  const m = sendBackup(g, DB_ID, [chunk(10)]);
+  const lines = logs(g);
+  assert.deepEqual(finish(g, DB_ID, m), { ok: true, parts: 1, total_size: 10, pruned: 2, trashed: 0, now: T0 });
+  assert.deepEqual(liveDirs(g, root), [ids[0], DB_ID], '막힌 폴더 뒤의 옛 폴더도 지워요');
+  assert.deepEqual(lines, ['[inv] prune: ' + ids[0] + ': Access denied: DriveApp.'], '실패는 흔적을 남겨요');
+  const all = lines.join('\n');
+  for (const x of [KEY, 'test-oauth-token', 'Bearer', 'gp1 ']) assert.equal(all.includes(x), false, x);
 });
 
 test('정리: delta는 안의 파일(없으면 폴더)로 보고, 사장님 것과 놓인 자리가 맞는 이름만 지워요', () => {
@@ -2022,6 +2204,15 @@ test('backup_list: 관리자 비밀번호가 있어야 하고 틀림은 관리�
   assert.deepEqual(failOf(g, ADM_F), { s: T0, n: 2, u: 0 }, 'backup_get도 같은 칸');
   assert.equal(g.props.get(ADM_D), '2');
   assert.deepEqual(post(g, 'backup_list', { admin_pin: ADMIN }, { server: OTHER, epoch: undefined }), { ok: true, current_epoch: null, epochs: [], photos: [], now: T0 });
+});
+
+test('backup_list: 맞은 req를 다시 보내도 목록을 줘요(맞은 답은 기억하지 않아요)', () => {
+  const g = world();
+  const req = crypto.randomUUID();
+  const EMPTY = { ok: true, current_epoch: null, epochs: [], photos: [], now: T0 };
+  assert.deepEqual(post(g, 'backup_list', { admin_pin: ADMIN }, { req }), EMPTY);
+  assert.deepEqual(post(g, 'backup_list', { admin_pin: ADMIN }, { req }), EMPTY, '보통의 다시 보내기');
+  assert.equal(g.props.has(ADM_F), false);
 });
 
 test('backup_list: 판 번호별로 묶고 다 모이지 않은 폴더는 안 나와요', () => {
@@ -2250,6 +2441,18 @@ test('status: 드라이브 크기를 못 읽어도 받아요', () => {
   assert.equal(r.ok, true);
   assert.deepEqual(plain(r.drive), { used_mb: null, free_mb: null });
   assert.deepEqual(JSON.parse(g.props.get('inv:st')), { at: T0, sac: 'off', clock: -800, free: null });
+});
+
+test('status: 드라이브 한도가 0 이하면(모름·무제한) 남은 공간은 null이고 감시는 공간 알림을 안 보내요', () => {
+  for (const limit of [0, -1]) {
+    const g = watched();
+    g.drive.limit = limit;
+    const r = post(g, 'status', { status: FULL });
+    assert.deepEqual(plain(r.drive), { used_mb: 5120, free_mb: null }, 'limit ' + limit);
+    assert.equal(JSON.parse(g.props.get('inv:st')).free, null, 'limit ' + limit);
+    g.gs.checkMissing();
+    assert.equal(countOf(g, LOW), 0, 'limit ' + limit + ': 거짓 공간 알림이 없어요');
+  }
 });
 
 /* update_info·update_part */
@@ -2835,6 +3038,21 @@ test('연결 키: 처음 누르면 키 둘을 만들고 한 줄 연결 정보를
   assert.equal(post(g, 'admin', { pin: ADMIN }, { key: keyOf(r.link) }).ok, true);
 });
 
+test('연결 키: 무작위 바이트가 128~255여도 키를 만들어요(Utilities에는 -128~127로 넘겨요)', () => {
+  // 진짜 Apps Script의 Utilities는 Java byte[](-128~127)를 받아요. 무작위 32바이트는 거의 늘 128~255 값이 섞여요
+  const g = bare();
+  const raw = Array.from({ length: 32 }, (_, i) => 128 + i * 4); // 128, 132, …, 252
+  g.gs.invRandom32_ = () => raw.slice();
+  const r = g.gs.adminInvKey(ADMIN);
+  const want = Buffer.from(raw).toString('base64url'); // 43자, = 없음
+  assert.equal(r.link, 'https://script.google.com/macros/s/TEST/exec#gpinv1.' + want);
+  assert.equal(g.props.get('invKey'), want);
+  assert.equal(g.props.get('invGenKey'), Buffer.from(raw).toString('base64'));
+  assert.equal(post(g, 'admin', { pin: ADMIN }, { key: want }).ok, true, '만든 키로 입구가 열려요');
+  assert.equal(post(g, 'claim', { admin_pin: ADMIN }, { key: want }).claimed, true);
+  assert.equal(post(g, 'roster', {}, { key: want }).ok, true, '세대 값 키로 세대 값을 셈해요');
+});
+
 test('연결 키: 다시 누르면 같은 키를 보여 줘요', () => {
   const g = bare();
   const a = g.gs.adminInvKey(ADMIN);
@@ -2985,6 +3203,14 @@ test('화면: 재고 서버 연결 카드가 있어요', () => {
   assert.ok(a > 0 && a < b && b < c);
 });
 
+test('화면: 카드 도움말은 키가 있으면 [연결 정보 보기]로 한 줄을 받으라고 해요', () => {
+  // 키가 생기면 [키 만들기]는 숨고, 비슷한 [새 키 만들기]는 지금 재고 서버의 연결을 끊어요
+  const html = fs.readFileSync(path.join(__dirname, '..', 'Admin.html'), 'utf8');
+  const help = html.slice(html.indexOf('id="invCard"'), html.indexOf('id="invState"'));
+  assert.ok(help.includes('[키 만들기]'), help);
+  assert.ok(help.includes('[연결 정보 보기]'), help);
+});
+
 test('빌드: 950,000바이트를 넘으면 멈춰요', () => {
   const build = require('../build');
   assert.equal(build.MAX_DIST_BYTES, 950000);
@@ -3023,6 +3249,17 @@ function readmeSection(title) {
 test('README: 사장님 확인 순서가 있어요', () => {
   const s = readmeSection('## 재고 서버 연결 (재고 서버를 쓸 때만)');
   ['배포 관리', '새 버전', '새 배포', '권한', '키 만들기', '[확인]', '휴지통'].forEach(w => assert.ok(s.includes(w), w));
+});
+
+test('README: 코드를 새로 올릴 때는 1~3번만 하고 키와 재고 서버 PC는 그대로 둬요', () => {
+  const s = readmeSection('## 재고 서버 연결 (재고 서버를 쓸 때만)');
+  const intro = s.slice(0, s.indexOf('\n1. '));
+  assert.ok(!intro.includes('코드를 새로 올릴 때 이 순서대로'), '코드를 올릴 때마다 다섯 단계를 다 하라고 하지 않아요');
+  assert.ok(intro.includes('재고 서버(가게 PC)를 처음 연결할 때 1~5번을 이 순서대로 해요.'), intro);
+  assert.ok(intro.includes('그 뒤에 코드를 새로 올릴 때는 1~3번만 해요(3번은 꼭 같은 배포의 새 버전으로).'), intro);
+  assert.ok(intro.includes('웹 앱 주소가 그대로라서 연결 키와 재고 서버 PC의 설정은 그대로 둬요.'), intro);
+  assert.ok(s.includes('[연결 정보 보기]'), '키가 있을 때 한 줄을 다시 받는 버튼');
+  assert.ok(s.includes('[새 키 만들기]는 한 줄이 새어 나갔을 때만 눌러요'), '지금 재고 서버를 끊는 버튼');
 });
 
 test('README: 개발자 안내에 속성·폴더·명령이 있어요', () => {

@@ -296,14 +296,24 @@ class Sheet {
 
 const buf = (v) => (typeof v === 'string' ? Buffer.from(v, 'utf8') : Buffer.from(Array.from(v, (b) => b & 0xff)));
 const s8 = (b) => Array.from(b, (x) => (x > 127 ? x - 256 : x));
+// 진짜 Apps Script의 Utilities는 바이트를 Java byte[](-128~127)로 받아요. 128~255 같은 값은 진짜에서 오류가 날 수 있어서
+// 가짜 Utilities도 바이트 배열의 값이 -128~127 정수가 아니면 오류를 내요(글은 그대로 UTF-8로 받아요)
+const jbytes = (fn, v) => {
+  if (typeof v === 'string') return Buffer.from(v, 'utf8');
+  const a = Array.from(v);
+  a.forEach((b, i) => {
+    if (!Number.isInteger(b) || b < -128 || b > 127) throw new Error('Utilities.' + fn + ': 바이트 [' + i + '] = ' + b + '는 -128~127 정수가 아니에요');
+  });
+  return Buffer.from(a.map((b) => b & 0xff));
+};
 
 // GAS_FILE: 다른 코드 파일로 모든 테스트를 돌려 볼 때(예: 주석을 뺀 붙여넣기용 코드가 원본과 똑같이 도는지)
 function createGas({ now, file = process.env.GAS_FILE || path.join(__dirname, '..', 'Code.gs') }) {
   const sessionUser = { active: 'owner@example.com' };
   // 시험용: 구글 서비스를 부른 횟수(재고 입구 시험이 '틀린 키는 시트를 안 읽어요' 같은 것을 봐요)
   //  book: 시트 파일 열기 · propRead·propWrite: 스크립트 속성 읽기·쓰기 · lock: 잠금 얻기(tryLock·waitLock) · drive: 드라이브 함수 · fetch: UrlFetchApp.fetch
-  //  driveInLock·fetchInLock: 그 가운데 잠금을 잡은 채 부른 수
-  const calls = { book: 0, propRead: 0, propWrite: 0, lock: 0, drive: 0, fetch: 0, driveInLock: 0, fetchInLock: 0 };
+  //  driveInLock·fetchInLock: 그 가운데 잠금을 잡은 채 부른 수 · lockWait: 바쁜 잠금을 tryLock(ms)으로 기다린 ms의 합(진짜로 기다리지는 않아요)
+  const calls = { book: 0, propRead: 0, propWrite: 0, lock: 0, drive: 0, fetch: 0, driveInLock: 0, fetchInLock: 0, lockWait: 0 };
   // 돌려줄 g를 먼저 만들어 둬요. 잠금을 얻으면 g.lockHeld = true이고 g.onLock()을 불러요(releaseLock이면 false).
   // g.cacheTtl: 캐시 칸 → put의 셋째 값(초)
   // g.serviceUrl: ScriptApp.getService().getUrl()이 돌려주는 웹 앱 주소(기본 /exec)
@@ -482,7 +492,12 @@ function createGas({ now, file = process.env.GAS_FILE || path.join(__dirname, '.
     LockService: {
       getScriptLock: () => ({
         waitLock() { calls.lock++; lockGot(); },
-        tryLock() { calls.lock++; if (lockBusy) return false; lockGot(); return true; },
+        tryLock(ms) {
+          calls.lock++;
+          if (lockBusy) { calls.lockWait += ms || 0; return false; }
+          lockGot();
+          return true;
+        },
         releaseLock() { api.lockHeld = false; },
       }),
     },
@@ -585,18 +600,22 @@ function createGas({ now, file = process.env.GAS_FILE || path.join(__dirname, '.
       getService: () => ({ getUrl: () => api.serviceUrl }),
       getOAuthToken: () => 'test-oauth-token',
     },
-    // 진짜 Apps Script처럼 바이트는 -128~127 숫자 배열이에요
+    // 진짜 Apps Script처럼 바이트는 -128~127 숫자 배열이에요(받을 때도 그 밖의 값은 오류, jbytes)
     Utilities: {
       getUuid: () => require('crypto').randomUUID(),
       sleep: (ms) => { tg.slept = (tg.slept || 0) + ms; }, // 진짜로 기다리지 않고 기다린 시간만 적어요
       DigestAlgorithm: { SHA_256: 'SHA_256' },
-      computeDigest: (alg, v) => s8(require('crypto').createHash('sha256').update(buf(v)).digest()),
-      computeHmacSha256Signature: (v, k) => s8(require('crypto').createHmac('sha256', buf(k)).update(buf(v)).digest()),
-      base64Encode: (v) => buf(v).toString('base64'),
-      base64EncodeWebSafe: (v) => buf(v).toString('base64').replace(/\+/g, '-').replace(/\//g, '_'),
+      computeDigest: (alg, v) => s8(require('crypto').createHash('sha256').update(jbytes('computeDigest', v)).digest()),
+      computeHmacSha256Signature: (v, k) => {
+        const key = jbytes('computeHmacSha256Signature', k);
+        return s8(require('crypto').createHmac('sha256', key).update(jbytes('computeHmacSha256Signature', v)).digest());
+      },
+      base64Encode: (v) => jbytes('base64Encode', v).toString('base64'),
+      base64EncodeWebSafe: (v) => jbytes('base64EncodeWebSafe', v).toString('base64').replace(/\+/g, '-').replace(/\//g, '_'),
       base64Decode: (t) => s8(Buffer.from(String(t), 'base64')),
       newBlob: (d, type, name) => {
-        const b = { getBytes: () => s8(buf(d)), getDataAsString: () => buf(d).toString('utf8'), getContentType: () => type || null, getName: () => name || null };
+        const bytes = jbytes('newBlob', d);
+        const b = { getBytes: () => s8(bytes), getDataAsString: () => bytes.toString('utf8'), getContentType: () => type || null, getName: () => name || null };
         b.setName = (n) => { name = n; return b; };
         return b;
       },

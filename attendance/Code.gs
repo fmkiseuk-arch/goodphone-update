@@ -6627,7 +6627,7 @@ function backupPrune_(folder, id) {
  *  - 보는 순서: 본문 → 키(시트를 읽기 전에, 같은 시간으로) → 칸 모양 → 기능 → 지금 재고 서버인지 → 기능마다의 일
  *  - 요청 본문·키·비밀번호는 기록하지 않아요. 입구 요청은 시트에 쓰지 않아요.
  * c: 요청 하나의 문맥 { op, req, server, epoch(글 또는 null), b(본문 객체), now(ms, 요청마다 한 번), day(now의 한국 날짜),
- *    all(getProperties 한 번의 결과), sp(스크립트 속성), seen(같은 req가 남긴 표시 글 또는 null), trashed(휴지통으로 간 수) }
+ *    all(getProperties 한 번의 결과), sp(스크립트 속성), seen(같은 req가 남긴 표시 '기능:뜻' 또는 null, invMark_), trashed(휴지통으로 간 수) }
  * 기능 도우미 invOpXxx_(c) → 답에 더할 칸. 실패는 throw invErr_(code, extra) → {ok:false, code, msg, now, extra의 칸}
  * INV_OPS_[op] = { fn, free(not_active를 안 봄), noEpoch(epoch이 없어도 됨), max(본문 글자 상한, 없으면 INV_.opMax) }
  */
@@ -6638,10 +6638,11 @@ function backupPrune_(folder, id) {
 //     inv:d:로 시작하는 칸은 하루 횟수예요(다음 날 감시가 의심기록 한 줄씩 적고 지워요)
 //   · inv:w(JSON {down, down_at, probe_at, tun_at}: 감시 상태) · inv:st(감시가 보는 서버 상태 값). 다른 서버 번호가 claim하면 이 둘은 옛 PC의 값이라 지워요
 //   · inv:dir:backup·inv:dir:update(드라이브 [재고 백업]·[재고 서버 업데이트] 폴더 번호) · inv:full(마지막으로 다 모인 전체 백업의 때, ms)
-// 캐시: inv:r:<req>(같은 요청 표시, 10분) · inv:bk(틀린 키 '날짜|횟수', 6시간)
+// 캐시: inv:r:<req>(같은 요청 표시 '기능:뜻', 10분) · inv:bk(틀린 키 '날짜|횟수', 6시간)
 // max: 가장 큰 본문(backup_part 조각 4MB의 base64 5,592,408글자 + 64KB), opMax: 기능마다의 기본 상한
 // names: today가 한 번에 묻는 이름 수 상한 · atPast·atAhead: today의 at이 될 수 있는 범위(지금 − 16일 ~ 지금 + 5분)
 // failMs: 틀림 창과 막힘의 길이(1시간) · nameFails·adminFails: 한 창에서 이름마다·관리자가 받는 틀림 수(넘는 그 틀림에서 막아요)
+// lockMs: invBump_가 바쁜 스크립트 잠금을 기다리는 길이(1초, 한 요청에 한 번만. 사람이 기다리는 기능의 8초 기한 안에 답하게)
 // nameMax: login 이름 글자 상한(빈칸을 뺀 것) · partMax: 백업 조각 하나의 바이트 상한(4MB) · seqMax: 조각 번호 상한 · dayBytes: 하루(한국 날짜)에 받는 백업 바이트 상한(300MB)
 // manifestMax: backup_done의 manifest(JSON 글자) 상한(256KB. 본문 상한은 이것 + opMax) · pruneMax: backup_done 한 번에 지우는 옛 백업 폴더 수
 // keepDays·keepMonths·photoDays: 남기는 동안(full의 매일 것과 delta는 30일, full의 그달 첫 것은 12달, photos는 14일)
@@ -6649,7 +6650,7 @@ var INV_ = {
   key: 'invKey', genKey: 'invGenKey', active: 'inv:active', since: 'inv:since', seen: 'inv:seen', url: 'inv:url', mark: 'inv:r:', badKey: 'inv:bk',
   fail: 'inv:f:', adminFail: 'inv:fa', daily: 'inv:d:', watch: 'inv:w', status: 'inv:st', dir: 'inv:dir:', full: 'inv:full',
   max: 5657944, opMax: 65536, urlMax: 200, seenMs: 300000, markSec: 600, badKeySec: 21600,
-  names: 50, atPast: 16 * 86400000, atAhead: 300000, failMs: 3600000, nameFails: 30, adminFails: 10, nameMax: 60,
+  names: 50, atPast: 16 * 86400000, atAhead: 300000, failMs: 3600000, nameFails: 30, adminFails: 10, nameMax: 60, lockMs: 1000,
   partMax: 4194304, seqMax: 99999, dayBytes: 314572800, manifestMax: 262144, pruneMax: 20, keepDays: 30, keepMonths: 12, photoDays: 14,
 };
 // 실패 코드마다 서버가 그대로 띄울 수 있는 한 줄(약속 1-11)
@@ -6740,13 +6741,13 @@ function invDoor_(e) {
   if (!op.free && b.server !== all[INV_.active]) {
     if (all[INV_.active]) {
       c.seen = CacheService.getScriptCache().get(INV_.mark + c.req);
-      if (!c.seen) {
+      if (!invSeen_(c, 'not_active')) {
         try {
           invTell_(c, 'not_active', {}, {});
         } catch (err) {
           // 알림이 안 돼도 답은 not_active예요(서버가 '재고 서버 아님'으로 멈춰야 해요)
         }
-        invMark_(c, '1');
+        invMark_(c, 'not_active');
       }
     }
     throw invErr_('not_active');
@@ -6784,8 +6785,14 @@ function invDay_(ms) {
   return { date: d.getUTCFullYear() + '-' + pad2_(d.getUTCMonth() + 1) + '-' + pad2_(d.getUTCDate()), min: d.getUTCHours() * 60 + d.getUTCMinutes() };
 }
 
-/** 같은 req가 다시 오면 알아보게 표시 글 v를 10분 남겨요(다음 요청의 c.seen). */
-function invMark_(c, v) { CacheService.getScriptCache().put(INV_.mark + c.req, v, INV_.markSec); }
+/**
+ * req의 처음 답을 10분 기억해요(약속 3-1): 캐시에 표시 '기능:v'를 남기고 다음 요청이 c.seen으로 읽어요. 뜻마다 v가 달라요:
+ * bad_pin(login 틀림) · bad_admin_pin(관리자 비밀번호를 보는 네 기능의 틀림) · sent·unsent(alert) · ok:<처음 답 JSON>(backup_part) · not_active(봉투 ⑥의 알림).
+ * 기능은 제 표시일 때만 처음 답을 주고 일(비밀번호 보기·세기·저장·알림)을 다시 하지 않아요. 다른 기능의 표시나 표시가 없으면 새 요청이에요.
+ */
+function invMark_(c, v) { CacheService.getScriptCache().put(INV_.mark + c.req, c.op + ':' + v, INV_.markSec); }
+/** 같은 req가 이 기능에서 남긴 표시가 v인지. */
+function invSeen_(c, v) { return c.seen === c.op + ':' + v; }
 
 /**
  * hello: 연결 확인. 출퇴근 코드 버전과, 웹 앱이 예전 버전인지(사장님 화면의 옛 버전 띠와 같은 판단)를 줘요. 시트는 읽지 않아요.
@@ -6813,7 +6820,7 @@ function invHex_(bytes) {
   return o;
 }
 
-// 새 키 재료 32바이트(hrKey_와 같은 법: 무작위 글들의 SHA-256)
+// 새 키 재료 32바이트(hrKey_와 같은 법: 무작위 글들의 SHA-256). 0~255라서 Utilities에 넘길 때는 s8_로 -128~127로 바꿔요(진짜는 Java byte[]를 받아요)
 function invRandom32_() {
   var seed = Utilities.getUuid() + Utilities.getUuid() + Date.now() + Math.random();
   return u8_(Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, seed));
@@ -6949,12 +6956,14 @@ function invOpToday_(c) {
 }
 
 /**
- * 횟수 칸 하나를 올려요 → 새 글(칸을 지웠으면 null). 스크립트 잠금은 잠깐만 잡고(3초 안에 못 얻어도 막지 않고 그대로 올려요),
+ * 횟수 칸 하나를 올려요 → 새 글(칸을 지웠으면 null). 스크립트 잠금은 잠깐만 잡고(1초 안에 못 얻어도 막지 않고 그대로 올려요),
  * 속성은 잠금 안에서 다시 읽어요(c.all은 요청 처음의 값이라 그사이 다른 요청이 올린 것을 몰라요). 얻은 잠금만 풀어요.
+ * 한 요청은 한 번만 기다려요: 못 얻으면 c.lockMiss를 적고, 같은 요청의 다음 칸들은 기다리지 않고 잠금 없이 올려요.
  * step: 수면 옛 값에 더하고, 함수면 step(옛 글 또는 null)이 새 글이에요(null이면 칸을 지워요).
  */
 function invBump_(c, key, step) {
-  var lock = LockService.getScriptLock(), got = lock.tryLock(3000);
+  var lock = LockService.getScriptLock(), got = !c.lockMiss && lock.tryLock(INV_.lockMs);
+  if (!got) c.lockMiss = true;
   try {
     var old = c.sp.getProperty(key);
     var v = typeof step === 'function' ? step(old) : String(Number(old || 0) + step);
@@ -6996,10 +7005,12 @@ function invRetry_(st, now) { return st.u > now ? Math.ceil((st.u - now) / 1000)
 /**
  * login: 이름·비밀번호를 확인하고 사람(소속·점장인 매장·테스트 여부·세대 값)과 지금 기준의 오늘 근무를 줘요.
  * 순서(약속 3-1의 6): 칸 모양 → 명단(sample_name·no_such_name·dup_name) → name_locked(비밀번호를 안 봐요) → no_pin → bad_pin.
- * 틀림은 (이름, 세대 값)마다 1시간 창으로 세고 31번째 틀림에서 1시간 막아요. 그날 횟수도 더하고, 같은 req는 다시 안 세요.
+ * 틀림은 (이름, 세대 값)마다 1시간 창으로 세고 31번째 틀림에서 1시간 막아요. 그날 횟수도 더해요.
+ * 같은 req의 틀림을 다시 보내면 처음 답 bad_pin이에요(비밀번호를 안 보고 안 세요). 맞은 답은 기억하지 않아요.
  * 출퇴근의 checkPin_·guard_와 그 캐시 칸은 쓰지 않아요(재고에서 틀려도 출퇴근 찍기가 안 잠겨요). 맞아도 횟수는 그대로예요.
  */
 function invOpLogin_(c) {
+  if (invSeen_(c, 'bad_pin')) throw invErr_('bad_pin');
   var name = c.b.name, pin = c.b.pin, key = typeof name === 'string' ? invNameKey_(name) : '';
   if (!key || key.length > INV_.nameMax || typeof pin !== 'string' || !pin.trim()) throw invErr_('bad_request');
   if (key === '예시직원') throw invErr_('sample_name');
@@ -7011,11 +7022,9 @@ function invOpLogin_(c) {
   if (wait > 0) throw invErr_('name_locked', { retry_after_s: wait });
   if (!r.pin) throw invErr_('no_pin');
   if (!invSame_(pin.trim(), r.pin)) {
-    if (!c.seen) {
-      invFailHit_(c, fk, INV_.nameFails);
-      invBump_(c, INV_.daily + c.day + ':pin:' + r.name, 1);
-      invMark_(c, '1');
-    }
+    invFailHit_(c, fk, INV_.nameFails);
+    invBump_(c, INV_.daily + c.day + ':pin:' + r.name, 1);
+    invMark_(c, 'bad_pin');
     throw invErr_('bad_pin');
   }
   // 오늘 근무(지금 기준): 어제 줄도 찾아 두지만 05:00부터는 invWork_가 안 써요. 오늘·어제 줄은 [출퇴근기록] 꼬리에 다 있어요
@@ -7062,9 +7071,11 @@ function invTell_(c, code, vars, opts) {
 
 /**
  * alert: 서버가 알림을 부탁해요. 글은 code로 입구가 만들어요(서버가 보낸 글은 안 써요).
- * 같은 req가 다시 오면 처음 답 그대로(다시 보내지 않아요).
+ * 같은 req를 다시 보내면 처음 답 그대로예요(다시 보내지 않아요). 보내지 못한 답(sent:false)도 기억해요.
  */
 function invOpAlert_(c) {
+  if (invSeen_(c, 'sent')) return { sent: true };
+  if (invSeen_(c, 'unsent')) return { sent: false };
   var code = c.b.code;
   if (typeof code !== 'string' || !Object.prototype.hasOwnProperty.call(INV_ALERT_, code) || !INV_ALERT_[code].srv) throw invErr_('bad_alert_code');
   var a = INV_ALERT_[code], vars = {};
@@ -7079,30 +7090,29 @@ function invOpAlert_(c) {
     }
     vars[f] = x;
   });
-  if (c.seen) return { sent: c.seen === 's1' };
   var sent = invTell_(c, code, vars, code === 'login_fail_name' ? { capName: vars.name } : {});
-  invMark_(c, sent ? 's1' : 's0');
+  invMark_(c, sent ? 'sent' : 'unsent');
   return { sent: sent };
 }
 
 /**
  * 관리자 비밀번호 확인(admin·claim·backup_list·backup_get이 같이 써요). 맞으면 그냥 돌아오고, 아니면 invErr_를 던져요.
  * 순서: admin_locked(막힌 동안은 비밀번호를 안 봐요) → bad_request(글이 아니거나 앞뒤 빈칸을 빼면 빔) → bad_admin_pin → weak_admin_pin.
- * 틀림은 네 기능을 합쳐 1시간 창으로 세고 11번째 틀림에서 1시간 막으며, 막을 때 한 번 알려요. 그날 횟수도 더하고, 같은 req는 다시 안 세요.
+ * 틀림은 네 기능을 합쳐 1시간 창으로 세고 11번째 틀림에서 1시간 막으며, 막을 때 한 번 알려요. 그날 횟수도 더해요.
+ * 같은 기능의 같은 req로 틀림을 다시 보내면 처음 답 bad_admin_pin이에요(비밀번호를 안 보고 안 세요). 맞은 답은 기억하지 않아요.
  * 출퇴근 관리자 화면의 auth_·adminAuth_·guardAll_·adminDevNew_와 그 캐시 칸은 쓰지 않아요(재고에서 틀려도 사장님 화면이 안 잠기고 새 기기 알림도 안 가요).
  */
 function invAdmin_(c, pin) {
+  if (invSeen_(c, 'bad_admin_pin')) throw invErr_('bad_admin_pin');
   var wait = invRetry_(invFail_(c.all[INV_.adminFail], c.now), c.now);
   if (wait > 0) throw invErr_('admin_locked', { retry_after_s: wait });
   if (typeof pin !== 'string' || !pin.trim()) throw invErr_('bad_request');
   var adminPin = settings_().adminPin;
   if (!invSame_(pin.trim(), adminPin)) {
-    if (!c.seen) {
-      var hit = invFailHit_(c, INV_.adminFail, INV_.adminFails);
-      invBump_(c, INV_.daily + c.day + ':adm', 1);
-      invMark_(c, '1');
-      if (hit.locked) invTell_(c, 'admin_locked', {}, {});
-    }
+    var hit = invFailHit_(c, INV_.adminFail, INV_.adminFails);
+    invBump_(c, INV_.daily + c.day + ':adm', 1);
+    invMark_(c, 'bad_admin_pin');
+    if (hit.locked) invTell_(c, 'admin_locked', {}, {});
     throw invErr_('bad_admin_pin');
   }
   if (weakAdminPin_(adminPin)) throw invErr_('weak_admin_pin');
@@ -7262,9 +7272,11 @@ function invBackupDir_(c, info, id, create) {
 /**
  * backup_part: 백업 조각 하나를 그 백업 폴더에 part-<다섯 자리 seq>로 저장해요(같은 seq는 덮어써요). 파일 설명은 'gp1 크기 sha256'.
  * 순서: 이름 → 칸 모양 → 바이트(1~4MB) → 해시 → 하루 300MB → 폴더(다 모인 자리면 설명과 manifest.json부터 지워요) → 저장 → 하루 양.
- * 같은 req가 다시 오면 저장은 다시 하고 하루 양은 다시 세지 않아요(그래서 상한에도 안 걸려요).
+ * 같은 req를 다시 보내면 본문이 달라도 처음 답 {seq, size, trashed}를 그대로 주고 저장도 세기도 다시 하지 않아요(실패한 답은 기억하지 않아요).
  */
 function invOpBackupPart_(c) {
+  var again = c.op + ':ok:';
+  if (typeof c.seen === 'string' && c.seen.indexOf(again) === 0) return JSON.parse(c.seen.slice(again.length));
   var id = c.b.backup_id, info = invBackupId_(id), seq = c.b.seq, sha = c.b.sha256, data = c.b.data;
   if (!info || !invBackupNow_(c, info)) throw invErr_('bad_backup_id');
   if (typeof seq !== 'number' || Math.floor(seq) !== seq || seq < 1 || seq > INV_.seqMax || typeof sha !== 'string' || !INV_RE_.sha.test(sha) ||
@@ -7273,7 +7285,7 @@ function invOpBackupPart_(c) {
   if (size < 1 || size > INV_.partMax) throw invErr_('bad_request');
   if (invHex_(Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, bytes)) !== sha) throw invErr_('bad_hash');
   var cell = INV_.daily + c.day + ':bytes';
-  if (!c.seen && Number(c.sp.getProperty(cell) || 0) + size > INV_.dayBytes) throw invErr_('quota_day');
+  if (Number(c.sp.getProperty(cell) || 0) + size > INV_.dayBytes) throw invErr_('quota_day');
   var dir = invBackupDir_(c, info, id, true), old = invFiles_(dir, 'manifest.json');
   if (String(dir.getDescription() || '').indexOf('gp1 ') === 0 || old.length) {
     dir.setDescription('');
@@ -7281,11 +7293,10 @@ function invOpBackupPart_(c) {
   }
   var name = 'part-' + ('0000' + seq).slice(-5);
   invPut_(c, dir, name, Utilities.newBlob(bytes, 'application/octet-stream', name), 'gp1 ' + size + ' ' + sha);
-  if (!c.seen) {
-    invBump_(c, cell, size);
-    invMark_(c, '1');
-  }
-  return { seq: seq, size: size, trashed: c.trashed };
+  var res = { seq: seq, size: size, trashed: c.trashed };
+  invBump_(c, cell, size);
+  invMark_(c, 'ok:' + JSON.stringify(res));
+  return res;
 }
 
 /** 정수인 수인지(글이나 끝이 없는 수는 아니에요). */
@@ -7358,14 +7369,15 @@ function invOpBackupDone_(c) {
 }
 
 /**
- * 옛 백업 폴더를 이름의 날짜로만 지워요(개수로는 안 지워요) → 지운 수. 오래된 이름부터 보고 20개를 지우면 멈춰요(날짜가 없는 delta는 맨 뒤).
+ * 옛 백업 폴더를 이름의 날짜로만 지워요(개수로는 안 지워요) → 지운 수. 오래된 이름부터 보고(날짜가 없는 delta는 맨 뒤) 20개를 해 보면 멈춰요.
  * 휴지통에 없고 사장님 것인 폴더만 보고, 판 번호는 가리지 않아요. 지우기는 invDelete_(안의 조각도 같이 지워져요).
+ * 한 폴더가 오류를 내면 console.error로 폴더 이름과 오류 글(앞 160자)만 남기고 다음 폴더로 가요. 실패도 20개에 들어가고, 남은 것은 다음 번에 해요.
  *  - full: 30일 안이면 남겨요. 넘었으면 그달의 다 모인(설명이 'gp1 '인) full 가운데 이름이 가장 이른 것이고 12달 안일 때만 남겨요
  *  - photos: 14일이 넘으면 지워요
  *  - delta: 안의 휴지통에 없는 파일 가운데 가장 새로 만든 때(파일이 없으면 폴더의 때)가 30일 넘게 전이면 지워요
  */
 function invPrune_(c, root) {
-  var list = [], first = {}, n = 0;
+  var list = [], first = {}, n = 0, bad = 0;
   var month = function (d) { return Number(d.slice(0, 4)) * 12 + Number(d.slice(5, 7)); };
   invEach_(root, function (f, id, info) {
     if (!invMine_(f)) return;
@@ -7376,23 +7388,29 @@ function invPrune_(c, root) {
     }
   });
   list.sort(function (a, b) { return a.key < b.key ? -1 : a.key > b.key ? 1 : 0; });
-  for (var i = 0; i < list.length && n < INV_.pruneMax; i++) {
+  for (var i = 0; i < list.length && n + bad < INV_.pruneMax; i++) {
     var x = list[i], d = x.info.date, old;
-    if (x.info.kind === 'delta') {
-      var last = 0, it = x.f.getFiles();
-      while (it.hasNext()) {
-        var file = it.next();
-        if (!file.isTrashed()) last = Math.max(last, file.getDateCreated().getTime());
+    try {
+      if (x.info.kind === 'delta') {
+        var last = 0, it = x.f.getFiles();
+        while (it.hasNext()) {
+          var file = it.next();
+          if (!file.isTrashed()) last = Math.max(last, file.getDateCreated().getTime());
+        }
+        old = c.now - (last || x.f.getDateCreated().getTime()) > INV_.keepDays * 86400000;
+      } else if (x.info.kind === 'photos') {
+        old = daysBetween_(d, c.day) > INV_.photoDays;
+      } else {
+        old = daysBetween_(d, c.day) > INV_.keepDays && !(first[d.slice(0, 7)] === x.id && month(c.day) - month(d) <= INV_.keepMonths);
       }
-      old = c.now - (last || x.f.getDateCreated().getTime()) > INV_.keepDays * 86400000;
-    } else if (x.info.kind === 'photos') {
-      old = daysBetween_(d, c.day) > INV_.photoDays;
-    } else {
-      old = daysBetween_(d, c.day) > INV_.keepDays && !(first[d.slice(0, 7)] === x.id && month(c.day) - month(d) <= INV_.keepMonths);
-    }
-    if (old) {
-      invDelete_(c, x.f);
-      n++;
+      if (old) {
+        invDelete_(c, x.f);
+        n++;
+      }
+    } catch (err) {
+      // 한 폴더가 막혀도 나머지는 지워요(한 폴더 때문에 정리가 아주 멈추면 드라이브가 말없이 차요)
+      console.error('[inv] prune: ' + x.id + ': ' + String(err && err.message).slice(0, 160));
+      bad++;
     }
   }
   return n;
@@ -7499,11 +7517,11 @@ function invStatusOk_(v, rule) {
   return true;
 }
 
-/** 드라이브 쓴 양·남은 양(MB, 내림). 못 읽으면 둘 다 null. */
+/** 드라이브 쓴 양·남은 양(MB, 내림). 못 읽으면 둘 다 null. 한도가 0 이하(모름·무제한)면 남은 양은 null이에요(0이면 감시가 거짓 '공간 부족'을 알려요). */
 function invDrive_() {
   try {
     var used = DriveApp.getStorageUsed(), limit = DriveApp.getStorageLimit();
-    return { used_mb: Math.floor(used / 1048576), free_mb: Math.max(0, Math.floor((limit - used) / 1048576)) };
+    return { used_mb: Math.floor(used / 1048576), free_mb: limit > 0 ? Math.max(0, Math.floor((limit - used) / 1048576)) : null };
   } catch (err) {
     return { used_mb: null, free_mb: null };
   }
@@ -7734,11 +7752,11 @@ function adminInvKey(pin, fresh) {
     var all = sp.getProperties();
     key = all[INV_.key];
     if (!key || fresh === true) {
-      key = Utilities.base64EncodeWebSafe(invRandom32_()).replace(/=/g, '');
+      key = Utilities.base64EncodeWebSafe(s8_(invRandom32_())).replace(/=/g, '');
       sp.setProperty(INV_.key, key);
       made = true;
     }
-    if (!all[INV_.genKey]) sp.setProperty(INV_.genKey, Utilities.base64Encode(invRandom32_()));
+    if (!all[INV_.genKey]) sp.setProperty(INV_.genKey, Utilities.base64Encode(s8_(invRandom32_())));
   } finally {
     lock.releaseLock();
   }
