@@ -15,7 +15,7 @@
 
 - **ES5만**: `var`·`function`만 써요. 화살표 함수·`let`/`const`·템플릿 문자열·기본값 매개변수·펼침(`...`)·`for-of`가 없고, 백틱 글자는 주석에도 없어요(`build.js`가 멈춰요). 시험 파일(`test/*.js`)은 요즘 문법을 써도 돼요.
 - **이름**: 입구 도우미 함수는 모두 `_`로 끝나요. 이 계획이 더하는 `_` 없는 함수는 `doPost`, `adminInvKey`, `adminInvTest` 셋뿐이에요(뒤의 둘은 `adminAuth_`로 지켜요).
-- **기록 금지**: 요청 본문·키·비밀번호·토큰은 `console`에도 시험 출력에도 안 남겨요. 입구가 `console`을 부르는 곳은 둘뿐이에요: `doPost`의 `internal` 갈래(`'[inv] ' + op + ': ' + 오류 글 앞 160자`)와 감시(`'[inv] watch: ' + 오류 글 앞 160자`, Task 10). 본문을 JSON으로 못 읽은 때는 아무것도 안 남겨요(오류 글에 본문 조각이 들어가요).
+- **기록 금지**: 요청 본문·키·비밀번호·토큰은 `console`에도 시험 출력에도 안 남겨요. 입구가 `console`을 부르는 곳은 셋뿐이에요: `doPost`의 `internal` 갈래(`'[inv] ' + op + ': ' + 오류 글 앞 160자`), 감시(`'[inv] watch: ' + 오류 글 앞 160자`, Task 10), 옛 백업 정리(`'[inv] prune: ' + 폴더 이름 + ': ' + 오류 글 앞 160자`, Task 8 **[정함]**). 본문을 JSON으로 못 읽은 때는 아무것도 안 남겨요(오류 글에 본문 조각이 들어가요).
 - **시트**: 입구 요청은 시트를 읽기만 해요. 쓰는 것은 `invWatch_`가 다음 날 적는 의심기록 하루 한 줄뿐이에요(Task 10). 백업·상태·업데이트는 드라이브만.
 - **따로 세기**: 입구 기능 안에서 `auth_`·`adminAuth_`·`guard_`·`guardAll_`·`adminDevNew_`·`checkPin_`·`person_`을 부르지 않고, `fail:`·`admdev:`로 시작하는 캐시 칸을 건드리지 않아요. 가져다 쓰는 기존 도우미는 예를 들어 `weakAdminPin_`, `settings_`, `staff_`, `stores_`, `storeNames_`, `hrDates_`, `logTail_`, `parseDate_`, `addDays_`, `notify_`, `logSuspect_`이에요(정확한 목록은 태스크마다의 Consumes예요. 시트에 쓰는 도우미는 부르지 않아요).
 - **잠금**: 입구가 스크립트 잠금을 잡는 곳은 세 곳뿐이에요. 횟수 칸을 읽고 쓰는 `invBump_`(`tryLock(1000)`, 못 얻어도 요청을 막지 않고 그대로 써요. 한 요청은 한 번만 기다려요 **[정함]**: 못 얻으면 `c.lockMiss`를 적고 그 요청의 나머지 칸은 기다리지 않고 잠금 없이 써요), 세대 값 키를 처음 만드는 `invGenKey_`(`tryLock(10000)`, 못 얻으면 `internal`, Task 2), 사장님 화면의 `adminInvKey`(`waitLock(30000)`, Task 11). 시트·드라이브·`UrlFetchApp`·`notify_`를 부르는 동안에는 잡지 않아요.
@@ -452,7 +452,7 @@ git commit -m "feat(attendance): 재고 입구 드라이브 도우미와 backup_
 - Consumes: Task 6 `invAdmin_`; Task 7 `invFolder_`, `invMine_`, `invSub_`, `invFiles_`, `invDelete_`, `invPut_`, `invBackupId_`, `invBackupNow_`, `invBackupDir_`, `INV_DIR_`, 조각 설명 `'gp1 ' + size + ' ' + sha256`; 기존 `daysBetween_`.
 - Produces:
   - `function invOpBackupDone_(c)` → `{parts, total_size, pruned, trashed}`. 다 모인 폴더의 설명 = `'gp1 ' + JSON.stringify({created_at, total_size, parts: 조각 수, chg_max, base_backup_id})`. `full`이면 속성 `inv:full = c.now`. `pruned`는 `full`·`photos`일 때만 정리한 수이고 `delta`면 늘 0이에요.
-  - `function invPrune_(c, root)` → 지운 폴더 수(한 번에 20개까지).
+  - `function invPrune_(c, root)` → 지운 폴더 수(한 번에 20개까지 해 봐요. 실패도 하나로 쳐요).
   - `function invOpBackupList_(c)` → `{current_epoch, epochs: [{epoch, fulls: [줄], delta: 줄|null}], photos: [줄]}`, 줄 = `{backup_id, created_at, total_size, parts, chg_max, base_backup_id}`.
   - `function invOpBackupGet_(c)` → `{manifest}` 또는 `{seq, size, sha256, data}`.
 
@@ -467,7 +467,8 @@ git commit -m "feat(attendance): 재고 입구 드라이브 도우미와 backup_
   - `정리: 날짜로만 지워요` — 시계 2026-12-04. [재고 백업]에 다 모인 폴더를 미리 넣어요: `db-20261104-…`(30일 전)·`db-20261103-…`(31일 전)·`db-20261101-…`(11월의 첫 것)·`db-20251201-…`(12달 전 달의 첫 것)·`db-20251101-…`(13달 전)·`db-20261002-…`(설명 없음, 10월의 이름으로 첫 것)·`db-20261005-…`(10월의 첫 다 모인 것)·`db-20261009-…`, `사진/photos-20261120-…`(14일 전)·`사진/photos-20261119-…`, `delta-<옛 판>-A`(안의 파일이 31일 전)·`delta-<옛 판>-B`(29일 전), 그리고 사장님이 넣은 폴더 `내 자료`. 오늘 치 전체 백업(`db-20261204-…`)의 `backup_done` 뒤 남는 것: `db-20261104`·`db-20261101`·`db-20251201`·`db-20261005`·`photos-20261120`·`delta-…-B`·`내 자료`·오늘 것. 나머지는 없어지고 `pruned === 6`.
   - `정리: delta의 backup_done은 정리하지 않아요` — 위 '날짜로만 지워요'의 폴더들을 넣어 둔 채 `delta-<EPOCH>-A`의 `backup_done` → `pruned:0`이고 옛 폴더가 모두 남아요. 지울 옛 폴더가 0개인 월드와 40개인 월드에서 같은 `delta` `backup_done`의 `used`의 `drive`가 같아요(폴더 수에 따라 늘지 않아요).
   - `정리: 개수로는 안 지워요` — 오늘·어제 이름의 폴더가 100개 있어도 오늘 치 전체 백업(`db-20261204-…`)의 `backup_done` 뒤 30일 안의 옛 백업이 그대로 남아요.
-  - `정리: 한 번에 20개까지, 실패해도 backup_done은 성공` — 지울 폴더가 25개면 `pruned === 20`이고 다음 전체 백업의 `backup_done`에서 5. `apiDelete = 'throw'`이고 지울 폴더의 `setTrashed`까지 오류를 내도(시험에서 그 가짜 폴더의 `setTrashed`를 오류를 내는 함수로 바꿔요) `ok:true`이고 `manifest.json`이 있어요.
+  - `정리: 한 번에 20개까지, 실패해도 backup_done은 성공` — 지울 폴더가 25개면 `pruned === 20`이고 다음 전체 백업의 `backup_done`에서 5. `apiDelete = 'throw'`이고 지울 폴더의 `setTrashed`까지 오류를 내도(시험에서 그 가짜 폴더의 `setTrashed`를 오류를 내는 함수로 바꿔요) `ok:true`이고 `manifest.json`이 있어요. 기록에는 `'[inv] prune: ' + 폴더 이름 + ': Access denied: DriveApp.'` 한 줄이에요.
+  - `정리: 한 폴더가 안 지워져도 다음 폴더로 가고, 기록에는 폴더 이름과 오류 글만 남겨요` — 옛 폴더 셋 가운데 가장 오래된 것만 아주 지우기·휴지통이 다 안 되면 나머지 둘은 지워져요(`pruned === 2`). 기록은 그 폴더의 한 줄뿐이고 키·토큰·`Bearer`가 없어요.
   - `backup_list: 관리자 비밀번호가 있어야 하고 틀림은 관리자 칸에 세요` — `admin_pin` 없이 → `bad_request`, 틀리면 `bad_admin_pin`이고 `inv:fa`의 `n`이 올라요(`backup_get`도). 맞으면 `OTHER` 서버 번호·`epoch` 없이도 돼요.
   - `backup_list: 판 번호별로 묶고 다 모이지 않은 폴더는 안 나와요` — `EPOCH`의 `full` 2개와 `delta` A(`created_at` 100)·B(200), `EPOCH2`의 `full` 1개, 조각만 있는 폴더 1개, `photos` 1개 → `epochs`가 2개, `EPOCH` 줄의 `fulls`는 새것부터 2개이고 `delta.backup_id`가 `…-B`. 조각만 있는 폴더는 없어요. `current_epoch`은 마지막 `hello`의 판 번호(없으면 `null`).
   - `backup_get: seq가 없으면 manifest, 있으면 조각` — `{manifest}`가 보낸 것과 같고, `seq:2` → `{seq:2, size, sha256, data}`가 보낸 조각과 같아요. 없는 `backup_id`·없는 `seq`·`manifest.json`이 없는 폴더의 `manifest` → `no_backup`. 꼴이 틀린 이름(`../x`) → `bad_backup_id`. 그제 날짜·다른 판 번호의 이름도 받을 수 있어요.
@@ -476,7 +477,7 @@ git commit -m "feat(attendance): 재고 입구 드라이브 도우미와 backup_
 - [ ] **Step 2: 실패 확인** — `node --test --test-name-pattern='^(backup_done|정리|backup_list|backup_get|네 기능):' attendance/test/f9-inventory-door.test.js` → FAIL(`unknown_op`).
 - [ ] **Step 3: 구현**
   - `invOpBackupDone_`의 순서: ① `invBackupId_`·`invBackupNow_`, 그리고 `manifest.kind`·`manifest.backup_id`·`manifest.epoch`(= `c.epoch`)이 맞는지 → `bad_backup_id` ② `manifest`가 객체이고 `JSON.stringify` 길이가 262,144 이하, `v === 1`, `parts`가 빈 배열이 아니고 줄마다 `seq`(1~99999, 겹치지 않음)·`size`(1~4194304)·`sha256`(64자), `total_size`가 `size`의 합, `created_at`이 정수, `chg_max`가 정수나 `null`, `base_backup_id`가 `delta`일 때만 `db-…` 꼴이고 아니면 `null`, 그리고 약속 4-7의 칸 열세 개(`v, kind, backup_id, epoch, server, server_version, schema_version, created_at, chg_max, base_backup_id, parts, total_size, sha256`)가 모두 있고 `server === c.server`, `sha256`이 소문자 16진수 64자, `server_version`이 40자 이하의 글, `schema_version`이 정수 → 아니면 `bad_request` ③ 줄마다 `invFiles_(폴더, 'part-…')`가 정확히 1개가 아니면 `missing`에 넣고, 하나라도 있으면 `invErr_('parts_missing', {missing})` ④ 파일 설명이 `'gp1 ' + size + ' ' + sha256`과 다르면 `bad_hash` ⑤ `invPut_`로 `manifest.json`을 쓰고, 목록에 없는 `part-` 파일을 지우고, 폴더 설명을 적고, `full`이면 `inv:full`을 써요 ⑥ `info.kind`가 `full`·`photos`일 때만(하루 몇 번) `try { pruned = invPrune_(c, root) } catch`(실패하면 `pruned = 0`). `delta`(하루 144번)는 정리하지 않고 `pruned = 0`이에요 **[계획에서 정함]**: 약속 3-2는 `backup_done`이 정리한다고만 하고 '남은 정리는 다음 번에'를 허락해요. `delta`는 자주 와서 거기서 정리하면 드라이브 부르기만 늘어나요. 남기는 기간이 날 단위라 하루 몇 번이면 충분하고, 정리는 폴더마다 드라이브를 여러 번 불러 10분마다 하면 서버의 백업 요청과 사장님 계정의 동시 실행을 길게 잡아요.
-  - `invPrune_`(오래된 이름부터, 20개에서 멈춰요. 휴지통에 없고 `invMine_`인 폴더만 봐요):
+  - `invPrune_`(오래된 이름부터, 20개를 해 보면 멈춰요. 휴지통에 없고 `invMine_`인 폴더만 봐요). 폴더마다 `try/catch`로 감싸서, 한 폴더가 오류를 내면 `console.error('[inv] prune: ' + 폴더 이름 + ': ' + 오류 글 앞 160자)`를 남기고 다음 폴더로 가요 **[정함]**(실패도 20개에 들어가요. 남은 것은 다음 번에):
     - `full`: `daysBetween_(이름의 날짜, c.day) ≤ 30`이면 남겨요. 넘으면, 그 달의 `full` 가운데 설명이 `gp1 `로 시작하는 것 중 이름이 가장 이른 것이고 달 차이(`년×12+월`의 차)가 12 이하일 때만 남겨요. 판 번호는 가리지 않아요.
     - `photos`(`사진` 안): 날짜가 14일을 넘으면 지워요.
     - `delta`: 안의 휴지통에 없는 파일 가운데 가장 새 `getDateCreated()`(파일이 없으면 폴더의 것)가 `c.now`보다 30일 넘게 전이면 지워요.

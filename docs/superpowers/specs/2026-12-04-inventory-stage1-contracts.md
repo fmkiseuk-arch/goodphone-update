@@ -722,7 +722,7 @@ POST <출퇴근 /exec 주소>      Content-Type: application/json
   | `no_public_url` | `probe`에서만 와요(설치 화면 ⑤, `cloudflared` 업데이트 뒤) |
 
 - `today`: 키만으로 돼요. `roster`: 재직 직원만 줘요(`예시직원`은 빼요). 재직 중 같은 이름이 둘이면 한 줄에 `dup:true`·`gen:null`이에요. `stores`는 [매장]의 매장 이름들이에요. 비밀번호·폰·텔레그램·시급은 안 보내요. 서버는 하루 한 번 받아서 세대 값이 달라졌거나 명단에 없는 사람의 열쇠를 끊어요(4-2).
-- `backup_part`: `data`는 조각 바이트의 base64, `sha256`은 조각 바이트의 것, `seq`는 1부터예요. 같은 (`backup_id`, `seq`)는 덮어써요(4-7). `backup_done`은 `manifest.parts`의 크기·SHA-256이 받은 조각과 모두 같을 때만 `manifest.json`을 쓰고, 오래된 백업을 정리해요(4-7). 조각 바이트를 다시 읽지 않고 받을 때 적어 둔 크기·SHA-256으로 견줘요(조각이 많아도 실행 한도 6분 안에 끝나게). `manifest.json`을 먼저 쓰고 정리는 그 뒤에 해요. 정리가 실패하거나 덜 끝나도 `backup_done`은 성공이에요(남은 정리는 다음 번에).
+- `backup_part`: `data`는 조각 바이트의 base64, `sha256`은 조각 바이트의 것, `seq`는 1부터예요. 같은 (`backup_id`, `seq`)는 덮어써요(4-7). `backup_done`은 `manifest.parts`의 크기·SHA-256이 받은 조각과 모두 같을 때만 `manifest.json`을 쓰고, 오래된 백업을 정리해요(4-7). 조각 바이트를 다시 읽지 않고 받을 때 적어 둔 크기·SHA-256으로 견줘요(조각이 많아도 실행 한도 6분 안에 끝나게). `manifest.json`을 먼저 쓰고 정리는 그 뒤에 해요. 정리가 실패하거나 덜 끝나도 `backup_done`은 성공이에요(남은 정리는 다음 번에). 정리는 한 폴더가 안 지워져도 다음 폴더로 가고, 안 지워진 폴더는 Apps Script 기록(`console.error`)에 폴더 이름과 오류 글만 남겨요 **[정함]**(한 폴더 때문에 정리가 멈춰 드라이브가 말없이 차지 않게).
 - `backup_list`: `fulls`·`photos`의 한 줄과 `delta`는 `{backup_id, created_at, total_size, parts, chg_max, base_backup_id}`예요(`base_backup_id`는 `delta`만, 되살릴 때 맞는 `full`을 고르는 데 써요). `delta`는 그 판 번호의 두 자리 가운데 다 모인 더 새 것(없으면 `null`), `current_epoch`은 지금 재고 서버가 마지막에 알린 판 번호예요(되살리기의 기본 고름, 11-4). `manifest.json`이 없는 폴더는 안 나와요.
 - `update_info`: 폴더에서 판이 가장 높은 것의 `manifest`를 줘요(판은 숫자로 견줘요. 글로 견주면 `0.10.0`이 `0.9.0`보다 낮아져요). `available`은 판 정보와 `exe.gz`가 짝으로 있고 크기가 판 정보와 같고 사장님 것일 때만 참이에요. 지금 판보다 높은지는 서버가 봐요(4-6). `update_part`의 `data`는 `exe.gz`의 `(seq−1)×2MB` 자리부터 2MB까지의 바이트를 base64로 쓴 것이고(2MB는 base64로 바꾸기 전의 크기예요), `total`은 조각 수예요. `version`이 `숫자.숫자.숫자` 꼴이 아니거나 `seq`가 1~`total` 밖이면 `bad_request`, 없는 판이면 `no_update`예요.
 - `probe`: 입구가 기억한 공개 주소의 `/api/v1/hello`를 열어 봐요. `reachable`은 200이고 JSON에 `epoch`이 있을 때 참, `http`는 상태 숫자(연결이 안 되면 0), `ms`는 걸린 시간이에요. 서버는 그 `epoch`이 자기 것인지 봐요(다른 PC가 답한 것이 아닌지).
@@ -905,3 +905,4 @@ POST <출퇴근 /exec 주소>      Content-Type: application/json
 출퇴근 입구(계획 2)를 다 만든 뒤 전체 검토에서 나온 것을 이렇게 정했어요. 본문에 **[정함]**으로 들어가 있어요.
 - 입구는 `req`마다 처음 답을 10분 기억하고, 같은 기능의 같은 `req`에는 그 답을 줘요. 비밀번호 보기·세기·드라이브 쓰기·알림을 다시 하지 않고, 다른 기능이 남긴 `req`는 새 요청이에요(0-6, 3-1, 3-5).
 - 입구의 횟수 칸 잠금은 한 요청에 한 번, 1초까지만 기다리고, 못 얻으면 그 요청의 나머지 칸은 잠금 없이 올려요(3-1).
+- `backup_done`의 정리는 한 폴더가 안 지워져도 다음 폴더로 가고, 안 지워진 폴더는 기록에 이름과 오류 글만 남겨요(3-2).

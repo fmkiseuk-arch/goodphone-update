@@ -2130,12 +2130,35 @@ test('정리: 한 번에 20개까지, 실패해도 backup_done은 성공', () =>
   stuck.setTrashed = () => { throw new Error('Access denied: DriveApp.'); };
   const hm = sendBackup(h, DB_ID, [chunk(10)]);
   h.drive.apiDelete = 'throw';
+  const hlines = logs(h);
   assert.deepEqual(finish(h, DB_ID, hm), { ok: true, parts: 1, total_size: 10, pruned: 0, trashed: 0, now: T0 });
+  assert.deepEqual(hlines, ['[inv] prune: ' + old[0] + ': Access denied: DriveApp.']);
   const hdir = dirOf(h, DB_ID);
   only(manifests(h, hdir));
   assert.ok(hdir.desc.startsWith('gp1 '), '다 모인 것으로 적어요');
   assert.equal(h.props.get('inv:full'), String(T0));
   assert.deepEqual(liveDirs(h, hroot), [old[0], DB_ID]);
+});
+
+test('정리: 한 폴더가 안 지워져도 다음 폴더로 가고, 기록에는 폴더 이름과 오류 글만 남겨요', () => {
+  const g = world();
+  const root = g.drive.addFolder('재고 백업');
+  const ids = ['db-20250601-030000-' + EPOCH, 'db-20250602-030000-' + EPOCH, 'db-20250603-030000-' + EPOCH];
+  const [stuck] = ids.map((id) => oldDir(g, root, id));
+  // 가장 오래된 폴더 하나만 아주 지우기도 휴지통도 안 돼요(나머지는 돼요)
+  stuck.setTrashed = () => { throw new Error('Access denied: DriveApp.'); };
+  const fetch0 = g.gs.UrlFetchApp.fetch;
+  g.gs.UrlFetchApp.fetch = (url, opts) => {
+    if (url.endsWith('/' + stuck.id)) throw new Error('Address unavailable: ' + url);
+    return fetch0(url, opts);
+  };
+  const m = sendBackup(g, DB_ID, [chunk(10)]);
+  const lines = logs(g);
+  assert.deepEqual(finish(g, DB_ID, m), { ok: true, parts: 1, total_size: 10, pruned: 2, trashed: 0, now: T0 });
+  assert.deepEqual(liveDirs(g, root), [ids[0], DB_ID], '막힌 폴더 뒤의 옛 폴더도 지워요');
+  assert.deepEqual(lines, ['[inv] prune: ' + ids[0] + ': Access denied: DriveApp.'], '실패는 흔적을 남겨요');
+  const all = lines.join('\n');
+  for (const x of [KEY, 'test-oauth-token', 'Bearer', 'gp1 ']) assert.equal(all.includes(x), false, x);
 });
 
 test('정리: delta는 안의 파일(없으면 폴더)로 보고, 사장님 것과 놓인 자리가 맞는 이름만 지워요', () => {

@@ -7369,14 +7369,15 @@ function invOpBackupDone_(c) {
 }
 
 /**
- * 옛 백업 폴더를 이름의 날짜로만 지워요(개수로는 안 지워요) → 지운 수. 오래된 이름부터 보고 20개를 지우면 멈춰요(날짜가 없는 delta는 맨 뒤).
+ * 옛 백업 폴더를 이름의 날짜로만 지워요(개수로는 안 지워요) → 지운 수. 오래된 이름부터 보고(날짜가 없는 delta는 맨 뒤) 20개를 해 보면 멈춰요.
  * 휴지통에 없고 사장님 것인 폴더만 보고, 판 번호는 가리지 않아요. 지우기는 invDelete_(안의 조각도 같이 지워져요).
+ * 한 폴더가 오류를 내면 console.error로 폴더 이름과 오류 글(앞 160자)만 남기고 다음 폴더로 가요. 실패도 20개에 들어가고, 남은 것은 다음 번에 해요.
  *  - full: 30일 안이면 남겨요. 넘었으면 그달의 다 모인(설명이 'gp1 '인) full 가운데 이름이 가장 이른 것이고 12달 안일 때만 남겨요
  *  - photos: 14일이 넘으면 지워요
  *  - delta: 안의 휴지통에 없는 파일 가운데 가장 새로 만든 때(파일이 없으면 폴더의 때)가 30일 넘게 전이면 지워요
  */
 function invPrune_(c, root) {
-  var list = [], first = {}, n = 0;
+  var list = [], first = {}, n = 0, bad = 0;
   var month = function (d) { return Number(d.slice(0, 4)) * 12 + Number(d.slice(5, 7)); };
   invEach_(root, function (f, id, info) {
     if (!invMine_(f)) return;
@@ -7387,23 +7388,29 @@ function invPrune_(c, root) {
     }
   });
   list.sort(function (a, b) { return a.key < b.key ? -1 : a.key > b.key ? 1 : 0; });
-  for (var i = 0; i < list.length && n < INV_.pruneMax; i++) {
+  for (var i = 0; i < list.length && n + bad < INV_.pruneMax; i++) {
     var x = list[i], d = x.info.date, old;
-    if (x.info.kind === 'delta') {
-      var last = 0, it = x.f.getFiles();
-      while (it.hasNext()) {
-        var file = it.next();
-        if (!file.isTrashed()) last = Math.max(last, file.getDateCreated().getTime());
+    try {
+      if (x.info.kind === 'delta') {
+        var last = 0, it = x.f.getFiles();
+        while (it.hasNext()) {
+          var file = it.next();
+          if (!file.isTrashed()) last = Math.max(last, file.getDateCreated().getTime());
+        }
+        old = c.now - (last || x.f.getDateCreated().getTime()) > INV_.keepDays * 86400000;
+      } else if (x.info.kind === 'photos') {
+        old = daysBetween_(d, c.day) > INV_.photoDays;
+      } else {
+        old = daysBetween_(d, c.day) > INV_.keepDays && !(first[d.slice(0, 7)] === x.id && month(c.day) - month(d) <= INV_.keepMonths);
       }
-      old = c.now - (last || x.f.getDateCreated().getTime()) > INV_.keepDays * 86400000;
-    } else if (x.info.kind === 'photos') {
-      old = daysBetween_(d, c.day) > INV_.photoDays;
-    } else {
-      old = daysBetween_(d, c.day) > INV_.keepDays && !(first[d.slice(0, 7)] === x.id && month(c.day) - month(d) <= INV_.keepMonths);
-    }
-    if (old) {
-      invDelete_(c, x.f);
-      n++;
+      if (old) {
+        invDelete_(c, x.f);
+        n++;
+      }
+    } catch (err) {
+      // 한 폴더가 막혀도 나머지는 지워요(한 폴더 때문에 정리가 아주 멈추면 드라이브가 말없이 차요)
+      console.error('[inv] prune: ' + x.id + ': ' + String(err && err.message).slice(0, 160));
+      bad++;
     }
   }
   return n;
