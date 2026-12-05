@@ -372,7 +372,7 @@ fn collect(tx: &Transaction, hash: &str, now: i64) -> Result<Decided, ApiError> 
             "SELECT s.session_id, s.device_id, s.name, s.gen, s.home_store, s.test, s.expires_at,
                     s.ended_at IS NOT NULL, s.ended_why, d.kind, d.state, d.shared, d.person
              FROM sessions s JOIN devices d ON d.device_id = s.device_id
-             WHERE s.token_hash = ?1 AND s.kind = 'wait'",
+             WHERE s.token_hash = ?1 AND s.kind = 'wait' AND d.kind = 'app'",
             [hash],
             |r| {
                 Ok(Ticket {

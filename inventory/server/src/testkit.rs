@@ -458,6 +458,32 @@ impl TestServer {
         }
     }
 
+    /// 앱으로 묶음 하나를 등록하고 묶음 번호를 돌려줘요: 개통실이 아니면 오늘 `창동` 출근을 찍고 → 새 설치
+    /// 번호로 로그인 → 거래처 `시험거래처`의 `body::batch`(등록 시각은 서버 시계의 지금, 개통실이면 위치
+    /// `본점`)를 보내요. 200이 아니면 시험이 실패해요.
+    pub fn app_batch(&self, name: &str, pin: &str, units: Vec<Value>) -> String {
+        let office = crate::auth::key::role_of(&self.state.settings, name) == Role::Office;
+        if !office {
+            self.work_today(name, "창동");
+        }
+        let token = self.login(name, pin);
+        let batch_id = crate::ids::new_uuid_v4();
+        let mut b = body::batch(&batch_id, seed::supplier_id(self, "시험거래처"), units);
+        b["registered_at"] = json!(self.state.clock.now_ms());
+        if office {
+            b["place_id"] = json!(seed::place_id(self, "본점"));
+        }
+        let r = self.http().with_token(&token).post("/api/v1/batches", &b);
+        if r.status != 200 {
+            panic!(
+                "{name}의 묶음 등록이 되지 않았어요(상태 {}, 코드 {:?})",
+                r.status,
+                r.code()
+            );
+        }
+        batch_id
+    }
+
     /// 그 설치 번호로 `POST /api/v1/login`을 보내요(`device_model`은 `null`).
     pub fn login_on(
         &self,
@@ -476,6 +502,64 @@ impl TestServer {
                 "batch_id": batch_id,
             }),
         )
+    }
+
+    /// PC 손님: 서버의 공개 주소(`public_url`)가 이 서버의 주소가 아니면 그것으로 바꾸고(설정 사본도 다시 읽어요)
+    /// `Origin: <주소>`를 단 손님을 돌려줘요. 쿠키는 없어요.
+    pub fn pc(&self) -> Http {
+        if self.state.settings.public_url().as_deref() != Some(self.base.as_str()) {
+            let base = self.base.clone();
+            self.write(|tx| settings::set_json(tx, "public_url", &json!(base)))
+                .unwrap_or_else(|e| panic!("공개 주소를 넣지 못했어요: {e}"));
+            self.state
+                .settings
+                .reload_sync(&self.state.db)
+                .unwrap_or_else(|e| panic!("설정을 다시 읽지 못했어요: {}", e.message));
+        }
+        Http::new(&self.base).with_header("Origin", &self.base)
+    }
+
+    /// 개통실로 로그인한 PC 손님: 승인된 PC 기기 줄(새 브라우저 번호, 주인 = 이름)과 PC 세션(역할 `office`,
+    /// 가짜 입구의 소속·세대 값)을 바로 넣고 두 쿠키를 단 `pc()` 손님이에요. 입구에도 `office_names`에도 묻지 않아요.
+    pub fn pc_office(&self, name: &str) -> Http {
+        let (home_store, gen) = self
+            .door
+            .who(name)
+            .unwrap_or_else(|| panic!("가짜 입구에 {name}이(가) 한 사람으로 없어요"));
+        self.pc_session(name, Role::Office, Some(&gen), home_store.as_deref())
+    }
+
+    /// 관리자로 로그인한 PC 손님(이름 `관리자`, 세대 값 없음). 길은 `pc_office`와 같아요.
+    pub fn pc_admin(&self) -> Http {
+        self.pc_session("관리자", Role::Admin, None, None)
+    }
+
+    fn pc_session(
+        &self,
+        name: &str,
+        role: Role,
+        gen: Option<&str>,
+        home_store: Option<&str>,
+    ) -> Http {
+        let pc = self.pc();
+        let bid = crate::ids::new_uuid_v4();
+        let now = self.state.clock.now_ms();
+        let token = self
+            .write(|tx| {
+                tx.execute(
+                    "INSERT INTO devices(kind, install_id, person, state, first_seen_at, last_seen_at,
+                         approved_by)
+                     VALUES ('pc', ?1, ?2, 'approved', ?3, ?3, '관리자')",
+                    params![bid, name, now],
+                )?;
+                let device_id = tx.last_insert_rowid();
+                crate::pc::session::issue_pc_session(
+                    tx, device_id, role, name, gen, home_store, false, now,
+                )
+                .map(|(token, _)| token)
+            })
+            .unwrap_or_else(|e: rusqlite::Error| panic!("PC 세션을 넣지 못했어요: {e}"));
+        pc.with_cookie(&format!("__Host-gp_pc={token}; __Host-gp_bid={bid}"))
     }
 
     /// 답한 뒤 보내는 중인 알림(`state.pending_alerts`)이 0이 될 때까지 길어야 3초 기다려요.
@@ -1191,6 +1275,18 @@ impl Http {
         self.send("PUT", path, Some(("image/jpeg", body)))
     }
 
+    /// JSON 본문으로 `PATCH`.
+    pub fn patch(&self, path: &str, body: &Value) -> Resp {
+        let text = body.to_string();
+        self.send("PATCH", path, Some(("application/json", text.as_bytes())))
+    }
+
+    /// JSON 본문으로 `PUT`.
+    pub fn put(&self, path: &str, body: &Value) -> Resp {
+        let text = body.to_string();
+        self.send("PUT", path, Some(("application/json", text.as_bytes())))
+    }
+
     /// 본문 없이 아무 메서드로.
     pub fn request(&self, method: &str, path: &str) -> Resp {
         self.send(method, path, None)
@@ -1216,6 +1312,16 @@ impl Http {
         let mut http = self.without(k);
         http.headers.push((k.to_string(), v.to_string()));
         http
+    }
+
+    /// `Cookie: <글>`을 단 손님(있던 `Cookie`는 바꿔요).
+    pub fn with_cookie(&self, cookie: &str) -> Http {
+        self.with_header("Cookie", cookie)
+    }
+
+    /// 그 이름의 머리글을 뺀 손님.
+    pub fn without_header(&self, k: &str) -> Http {
+        self.without(k)
     }
 
     fn without(&self, k: &str) -> Http {
@@ -1302,5 +1408,23 @@ impl Resp {
             .iter()
             .find(|(k, _)| k.eq_ignore_ascii_case(name))
             .map(|(_, v)| v.clone())
+    }
+
+    /// 모든 `Set-Cookie` 값(받은 순서대로).
+    pub fn set_cookies(&self) -> Vec<String> {
+        self.headers
+            .iter()
+            .filter(|(k, _)| k.eq_ignore_ascii_case("set-cookie"))
+            .map(|(_, v)| v.clone())
+            .collect()
+    }
+
+    /// 그 이름의 첫 `Set-Cookie`에서 `=` 뒤 `;` 앞의 값(지우는 답이면 `""`). 없으면 `None`이에요.
+    pub fn cookie(&self, name: &str) -> Option<String> {
+        self.set_cookies().iter().find_map(|c| {
+            let first = c.split(';').next()?;
+            let (k, v) = first.split_once('=')?;
+            (k.trim() == name).then(|| v.trim().to_string())
+        })
     }
 }
