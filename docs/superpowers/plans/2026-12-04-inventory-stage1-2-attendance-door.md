@@ -642,6 +642,7 @@ git commit -m "feat(attendance): 재고 입구 probe와 10분 감시(PC 꺼짐·
   - `확인 버튼: 다 되면 ok와 일곱 줄` — `g.web.handler`가 `/exec`로 온 POST를 `g.gs.doPost({postData:{contents: opts.payload}})`의 글로 답하게 하고 `adminInvTest(ADMIN)` → `ok:true`, `lines`의 `k`가 위 순서 일곱이고 모두 `ok:true`. 확인이 끝난 뒤 [재고 백업]에 `연결확인.txt`가 없고, 답 전체 글에 `KEY`가 없어요. 보낸 본문의 `op`는 `selftest`예요(입구의 답 `unknown_op`를 '됨'으로 읽어요).
   - `확인 버튼: 안 되는 것은 어디서 막혔는지 알려 줘요` — ① 키가 없으면 `key`가 `ok:false`이고 나머지는 하지 않아요 ② `handler`가 HTML을 주면 `post`의 `text`에 `새 버전`이 들어가요 ③ 속성 `health:ver = 'new1,dev'`면 `deploy`가 `ok:false`이고 `text`에 `배포 관리`가 있어요 ④ `g.drive.fail = 'no permission'`이면 `folder`가 `ok:false`이고 `text`에 `권한`이 있어요 ⑤ `g.drive.apiDelete = 'deny'`면 `delete`가 `ok:false`이고 `text`에 `휴지통`이 있어요(그래도 파일은 휴지통에 가 있어요) ⑥ `g.drive.quotaFail`이면 `space`가 `ok:false`. 어느 때도 오류를 던지지 않고 `ok:false`예요.
   - `화면: 재고 서버 연결 카드가 있어요` — `Admin.html` 글에 `id="invCard"`와 위 여덟 `id`가 있고, `adminInvKey`·`adminInvTest`를 부르는 `call(`이 있고, 카드가 `id="staffCodeCard"` 뒤 `id="joinLinkCard"` 앞에 있어요.
+  - `화면: 카드 도움말은 키가 있으면 [연결 정보 보기]로 한 줄을 받으라고 해요` — `id="invCard"`와 `id="invState"` 사이의 도움말 글에 `[키 만들기]`와 `[연결 정보 보기]`가 다 있어요.
 - [ ] **Step 2: 실패 확인** — `node --test --test-name-pattern='^(연결 키|확인 버튼|화면):' attendance/test/f9-inventory-door.test.js` → FAIL(`g.gs.adminInvKey is not a function`).
 - [ ] **Step 3: 구현**
   - `invExecUrl_`: `ScriptApp.getService().getUrl()`이 `/^https:\/\/script\.google\.com\/(a\/macros\/[^\/]+|macros)\/s\/[A-Za-z0-9_-]+\/exec$/`에 맞을 때만 그 글.
@@ -655,7 +656,7 @@ git commit -m "feat(attendance): 재고 입구 probe와 10분 감시(PC 꺼짐·
     - `delete`: 그 파일을 `invDelete_`. `trashed`가 늘었으면 `ok:false`, `아주 지우기가 안 돼서 휴지통으로 보냈어요. 백업은 되지만 드라이브 공간을 더 써요. 이 화면을 개발자에게 보내 주세요.`
     - `space`: `invDrive_()`의 `free_mb`. `null`이면 `ok:false`, 1024 아래면 `ok:false`와 `남은 공간이 1GB 아래예요.`, 아니면 `남은 공간 약 nGB`.
     - `ok` = 모든 줄이 `ok`.
-  - `Admin.html`: 카드 글은 쉬운 말로 — 제목 `재고 서버 연결`, 설명 `재고 서버 PC를 설치할 때 한 번 써요. [키 만들기]로 나온 한 줄을 복사해서 재고 서버 설치 화면에 붙여넣으세요. 이 한 줄은 비밀번호와 같으니 단톡방에 올리지 마세요.` 키가 없으면 `invMake`만, 있으면 `invShow`·`invFresh`·`invTest`를 보여 줘요(`r.info.inv.has`). `invFresh`는 `confirm('새 키를 만들면 지금 재고 서버의 연결이 끊겨요. 새 한 줄을 재고 서버에 다시 넣어야 해요. 만들까요?')` 뒤에 불러요. `invState`는 `claimed`·`seen`으로 `아직 연결한 재고 서버가 없어요` / `재고 서버가 마지막으로 다녀간 때: …`. `invTest`의 결과는 줄마다 ✓·✗와 `text`를 `invMsg`에 `textContent`로 넣어요(`innerHTML`을 쓰지 않아요). 연결 정보는 화면에 남겨 두지 않게, 탭을 떠나면 `invLink`를 비워요. 화면 코드도 ES5로 써요(이 파일의 다른 코드처럼).
+  - `Admin.html`: 카드 글은 쉬운 말로 — 제목 `재고 서버 연결`, 설명 `재고 서버 PC를 설치할 때 한 번 써요. [키 만들기](키가 있으면 [연결 정보 보기])로 나온 한 줄을 복사해서 재고 서버 설치 화면에 붙여넣으세요. 이 한 줄은 비밀번호와 같으니 단톡방에 올리지 마세요.`(키가 있으면 [키 만들기]가 숨고, 비슷한 [새 키 만들기]는 지금 재고 서버를 끊어서 **[정함]**) 키가 없으면 `invMake`만, 있으면 `invShow`·`invFresh`·`invTest`를 보여 줘요(`r.info.inv.has`). `invFresh`는 `confirm('새 키를 만들면 지금 재고 서버의 연결이 끊겨요. 새 한 줄을 재고 서버에 다시 넣어야 해요. 만들까요?')` 뒤에 불러요. `invState`는 `claimed`·`seen`으로 `아직 연결한 재고 서버가 없어요` / `재고 서버가 마지막으로 다녀간 때: …`. `invTest`의 결과는 줄마다 ✓·✗와 `text`를 `invMsg`에 `textContent`로 넣어요(`innerHTML`을 쓰지 않아요). 연결 정보는 화면에 남겨 두지 않게, 탭을 떠나면 `invLink`를 비워요. 화면 코드도 ES5로 써요(이 파일의 다른 코드처럼).
 - [ ] **Step 4: 통과 확인** — 같은 명령 → PASS. `node attendance/build.js && node --test attendance/test/*.test.js` → 모두 PASS. `node attendance/test/ui-check.js`는 브라우저가 있는 곳에서만 돌려요(없으면 건너뛰고 그렇게 적어요).
 - [ ] **Step 5: 커밋**
 
@@ -714,19 +715,20 @@ git commit -m "build(attendance): dist 크기 950KB 상한과 맨 위 안내(처
 
 - [ ] **Step 1: 시험 쓰기**
   - `README: 사장님 확인 순서가 있어요` — `README.md` 글에 제목 `## 재고 서버 연결 (재고 서버를 쓸 때만)`이 있고, 그 장에 `배포 관리`, `새 버전`, `새 배포`, `권한`, `키 만들기`, `[확인]`, `휴지통`이 모두 있어요.
+  - `README: 코드를 새로 올릴 때는 1~3번만 하고 키와 재고 서버 PC는 그대로 둬요` — 그 장의 머리글(1번 앞)에 `코드를 새로 올릴 때 이 순서대로`가 없고, `재고 서버(가게 PC)를 처음 연결할 때 1~5번을 이 순서대로 해요.`·`그 뒤에 코드를 새로 올릴 때는 1~3번만 해요(3번은 꼭 같은 배포의 새 버전으로).`·`웹 앱 주소가 그대로라서 연결 키와 재고 서버 PC의 설정은 그대로 둬요.`가 있어요. 장에 `[연결 정보 보기]`와 `[새 키 만들기]는 한 줄이 새어 나갔을 때만 눌러요`가 있어요.
   - `README: 개발자 안내에 속성·폴더·명령이 있어요` — 제목 `## 개발자용: 재고 서버 입구(doPost)`가 있고, 그 장에 `invKey`, `invGenKey`, `inv:active`, `재고 백업`, `재고 서버 업데이트`, `f9-inventory-door.test.js`, `950,000`이 모두 있어요.
   - `README: 진짜 키나 주소가 없어요` — `README.md` 글에 `#gpinv1.` 뒤에 43자가 이어지는 곳이 없어요(예시는 `#gpinv1.<키>`로만 써요).
 - [ ] **Step 2: 실패 확인** — `node --test --test-name-pattern='^README:' attendance/test/f9-inventory-door.test.js` → FAIL(제목 없음).
 - [ ] **Step 3: 구현** — 아래 내용을 쉬운 한국어(해요체)로 써요.
-  - **사장님용 장**(순서 그대로, 번호 목록):
+  - **사장님용 장**(순서 그대로, 번호 목록). 머리글 **[정함]**: 처음 연결할 때 1~5번을 이 순서대로 하고, 그 뒤에 코드를 새로 올릴 때는 1~3번만(3번은 꼭 같은 배포의 새 버전으로) 해요. 웹 앱 주소가 그대로라서 연결 키와 재고 서버 PC의 설정은 그대로 둬요(키는 스크립트 속성에 있어 코드를 바꿔도 남고, 서버가 가진 한 줄의 주소·키가 그대로 맞아요. 사장님은 적힌 그대로 따라 하니 할 일만 적어요):
     1. Apps Script의 코드를 새 `dist/Code.gs`로 통째로 바꿔 붙여넣고 저장해요.
     2. `setup`을 ▶ 실행해요. **권한 창이 뜨면 허용**해요(재고 백업을 사장님 드라이브에 두고, 오래된 백업을 지우는 데 써요. 예전에 드라이브 권한을 이미 허용했으면 안 뜰 수 있어요).
-    3. **배포 → 배포 관리 → 연필(수정) → 버전: 새 버전 → 배포**. "새 배포"를 누르면 주소가 바뀌어서 직원 화면도 재고 서버 연결도 다시 해야 해요.
-    4. 사장님 화면 [설정] → '재고 서버 연결' → **[키 만들기]** → 나온 한 줄을 복사해 재고 서버 설치 화면에 붙여넣어요. 이 한 줄은 비밀번호예요.
+    3. **배포 → 배포 관리 → 연필(수정) → 버전: 새 버전 → 배포**. 이렇게 하면 웹 앱 주소가 그대로예요. "새 배포"를 누르면 주소가 바뀌어서, 직원들에게 새 주소를 알려 주고 재고 서버에도 **[연결 정보 보기]**로 받은 새 한 줄을 다시 넣어야 해요.
+    4. 사장님 화면 [설정] → '재고 서버 연결'에서 키가 없으면 **[키 만들기]**, 키가 이미 있으면 **[연결 정보 보기]**로 같은 키의 한 줄을 다시 받아요(새 PC에 설치하거나 웹 앱 주소가 바뀌었을 때만 필요해요) → 나온 한 줄을 복사해 재고 서버 설치 화면에 붙여넣어요. 이 한 줄은 비밀번호예요. **[새 키 만들기]는 한 줄이 새어 나갔을 때만 눌러요**(지금 재고 서버의 연결이 바로 끊겨요) **[정함]**.
     5. **[확인]**을 눌러요. 일곱 줄이 모두 ✓면 끝이에요.
-  - 그 아래 표 '이렇게 나오면': `웹 앱이 아직 예전 버전이에요` → 3번을 다시 / `드라이브 권한이 없어요` → 2번을 다시 / `휴지통으로 보냈어요` → 백업은 되지만 공간을 더 쓰니 그 화면을 개발자에게 보내기 / `같은 이름의 폴더가 사장님 것이 아니에요` → 드라이브에서 남이 공유한 [재고 백업] 폴더의 이름을 바꾸기 / `남은 공간이 1GB 아래예요` → 드라이브 비우기 / 재고 서버 설치 화면에서 '연결 키가 달라요' → 한 줄을 다시 복사(새 키를 만들었으면 새 한 줄).
+  - 그 아래 표 '이렇게 나오면': `웹 앱이 아직 예전 버전이에요` → 3번을 다시 / `드라이브 권한이 없어요` → 2번을 다시 / `휴지통으로 보냈어요` → 백업은 되지만 공간을 더 쓰니 그 화면을 개발자에게 보내기 / `같은 이름의 폴더가 사장님 것이 아니에요` → 드라이브에서 남이 공유한 [재고 백업] 폴더의 이름을 바꾸기 / `남은 공간이 1GB 아래예요` → 드라이브 비우기 / 재고 서버 설치 화면에서 '연결 키가 달라요' → **[연결 정보 보기]**로 한 줄을 다시 받아 복사(새 키를 만들었으면 새 한 줄).
   - 그 아래 '재고 서버를 설치한 뒤에 한 번 볼 것'(가짜 구글로는 확인하지 못한 것들): 설치 화면의 연결 확인이 되는지, 첫 전체 백업 뒤 드라이브 [재고 백업]에 `db-…` 폴더와 `manifest.json`이 생겼는지, 서버 PC를 30분 넘게 꺼 두면 텔레그램에 `pc_down` 알림이 오는지, 다시 켜면 `pc_back`이 오는지, 설치 화면 ⑤의 '밖에서 열어 보기'가 되는지(안 되면 Cloudflare가 구글의 접속을 막는 것일 수 있어요), 한 달 뒤 31일 지난 `db-…` 폴더가 없어졌는지.
-  - **개발자용 장**: 입구가 하는 일 한 문단과 약속 문서 링크(`docs/superpowers/specs/2026-12-04-inventory-stage1-contracts.md` 3장) · 코드 자리(`doPost`, 구역 '재고 서버 입구', 감시는 `checkMissing`의 `finally`) · 이 계획 File Structure의 속성 표·캐시·폴더를 그대로 · 지킬 것(ES5, `_`로 끝나는 이름, 본문·키·비밀번호를 기록하지 않기, 입구 요청은 시트에 안 쓰기, 스크립트 잠금은 세 곳뿐(`invBump_`의 `tryLock(3000)`, `invGenKey_`의 `tryLock(10000)`, `adminInvKey`의 `waitLock(30000)`)이고 시트·드라이브·`UrlFetchApp`·`notify_`를 부르는 동안에는 안 잡기, 요청에서 온 이름으로 찾을 때는 `hasOwnProperty`, `auth_`·`guard_` 계열을 부르지 않기) · 드라이브의 한계(바이트 파일은 지우고 새로 만들기, 아주 지우기는 Drive API `DELETE` + `ScriptApp.getOAuthToken()`이고 안 되면 휴지통) · 가짜 구글에 더한 것(`g.calls`, `g.lockHeld`, `g.onLock`, `g.cacheTtl`, `g.setNow`, 드라이브의 `owner`·`ownerFail`·`meFail`·`apiDelete`·`apiCalls`·`quotaFail`·`used`·`limit`·`blobReads`, `g.web`, `g.serviceUrl`) · 명령(`node attendance/build.js`, `node --test attendance/test/f9-inventory-door.test.js`, 한 묶음만 `--test-name-pattern='^login:'`) · 빌드가 `dist/Code.gs` 950,000바이트에서 멈춘다는 것.
+  - **개발자용 장**: 입구가 하는 일 한 문단과 약속 문서 링크(`docs/superpowers/specs/2026-12-04-inventory-stage1-contracts.md` 3장) · 코드 자리(`doPost`, 구역 '재고 서버 입구', 감시는 `checkMissing`의 `finally`) · 이 계획 File Structure의 속성 표·캐시·폴더를 그대로 · 지킬 것(ES5, `_`로 끝나는 이름, 본문·키·비밀번호를 기록하지 않기, 입구 요청은 시트에 안 쓰기, 스크립트 잠금은 세 곳뿐(`invBump_`의 `tryLock(1000)`(한 요청에 한 번만 기다려요), `invGenKey_`의 `tryLock(10000)`, `adminInvKey`의 `waitLock(30000)`)이고 시트·드라이브·`UrlFetchApp`·`notify_`를 부르는 동안에는 안 잡기, 요청에서 온 이름으로 찾을 때는 `hasOwnProperty`, `auth_`·`guard_` 계열을 부르지 않기) · 드라이브의 한계(바이트 파일은 지우고 새로 만들기, 아주 지우기는 Drive API `DELETE` + `ScriptApp.getOAuthToken()`이고 안 되면 휴지통) · 가짜 구글에 더한 것(`g.calls`, `g.lockHeld`, `g.onLock`, `g.cacheTtl`, `g.setNow`, 드라이브의 `owner`·`ownerFail`·`meFail`·`apiDelete`·`apiCalls`·`quotaFail`·`used`·`limit`·`blobReads`, `g.web`, `g.serviceUrl`) · 명령(`node attendance/build.js`, `node --test attendance/test/f9-inventory-door.test.js`, 한 묶음만 `--test-name-pattern='^login:'`) · 빌드가 `dist/Code.gs` 950,000바이트에서 멈춘다는 것.
 - [ ] **Step 4: 통과 확인** — 같은 명령 → PASS. `node attendance/build.js && node --test attendance/test/*.test.js` → 모두 PASS(`README.md`는 `dist`에 안 들어가서 크기는 그대로예요).
 - [ ] **Step 5: 커밋**
 

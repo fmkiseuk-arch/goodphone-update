@@ -3203,6 +3203,14 @@ test('화면: 재고 서버 연결 카드가 있어요', () => {
   assert.ok(a > 0 && a < b && b < c);
 });
 
+test('화면: 카드 도움말은 키가 있으면 [연결 정보 보기]로 한 줄을 받으라고 해요', () => {
+  // 키가 생기면 [키 만들기]는 숨고, 비슷한 [새 키 만들기]는 지금 재고 서버의 연결을 끊어요
+  const html = fs.readFileSync(path.join(__dirname, '..', 'Admin.html'), 'utf8');
+  const help = html.slice(html.indexOf('id="invCard"'), html.indexOf('id="invState"'));
+  assert.ok(help.includes('[키 만들기]'), help);
+  assert.ok(help.includes('[연결 정보 보기]'), help);
+});
+
 test('빌드: 950,000바이트를 넘으면 멈춰요', () => {
   const build = require('../build');
   assert.equal(build.MAX_DIST_BYTES, 950000);
@@ -3241,6 +3249,17 @@ function readmeSection(title) {
 test('README: 사장님 확인 순서가 있어요', () => {
   const s = readmeSection('## 재고 서버 연결 (재고 서버를 쓸 때만)');
   ['배포 관리', '새 버전', '새 배포', '권한', '키 만들기', '[확인]', '휴지통'].forEach(w => assert.ok(s.includes(w), w));
+});
+
+test('README: 코드를 새로 올릴 때는 1~3번만 하고 키와 재고 서버 PC는 그대로 둬요', () => {
+  const s = readmeSection('## 재고 서버 연결 (재고 서버를 쓸 때만)');
+  const intro = s.slice(0, s.indexOf('\n1. '));
+  assert.ok(!intro.includes('코드를 새로 올릴 때 이 순서대로'), '코드를 올릴 때마다 다섯 단계를 다 하라고 하지 않아요');
+  assert.ok(intro.includes('재고 서버(가게 PC)를 처음 연결할 때 1~5번을 이 순서대로 해요.'), intro);
+  assert.ok(intro.includes('그 뒤에 코드를 새로 올릴 때는 1~3번만 해요(3번은 꼭 같은 배포의 새 버전으로).'), intro);
+  assert.ok(intro.includes('웹 앱 주소가 그대로라서 연결 키와 재고 서버 PC의 설정은 그대로 둬요.'), intro);
+  assert.ok(s.includes('[연결 정보 보기]'), '키가 있을 때 한 줄을 다시 받는 버튼');
+  assert.ok(s.includes('[새 키 만들기]는 한 줄이 새어 나갔을 때만 눌러요'), '지금 재고 서버를 끊는 버튼');
 });
 
 test('README: 개발자 안내에 속성·폴더·명령이 있어요', () => {
