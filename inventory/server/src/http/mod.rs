@@ -1,0 +1,38 @@
+//! 길잡이 조립: `/api/v1`을 끼우고, 맨 바깥 층 하나가 모든 답에 저장 금지·검색 금지 머리글을 붙여요
+//! (약속 0-2, 설계 11-6). 1B가 같은 함수에 `/pc`·`/pc/api`·`/pc/photos`를 끼워요.
+
+pub mod scope;
+
+use crate::{api_v1, St};
+use axum::http::header::CACHE_CONTROL;
+use axum::http::{HeaderName, HeaderValue};
+use axum::middleware;
+use axum::response::Response;
+use axum::Router;
+
+const X_ROBOTS_TAG: HeaderName = HeaderName::from_static("x-robots-tag");
+
+/// 47180의 길잡이. `/api/v1` 안은 API 층(`scope::api_scope`)을 지나고, 없는 주소·틀린 메서드도
+/// JSON 실패로 답해요. 그 밖의 주소는 지금은 빈 404예요.
+pub fn router(state: St) -> Router {
+    let (api, _routes) = api_v1::build();
+    let api = api
+        .fallback(scope::not_found)
+        .method_not_allowed_fallback(scope::method_not_allowed)
+        .layer(middleware::from_fn_with_state(
+            state.clone(),
+            scope::api_scope,
+        ));
+    Router::new()
+        .nest("/api/v1", api)
+        .layer(middleware::map_response(no_store))
+        .with_state(state)
+}
+
+/// 맨 바깥 층: 길잡이가 스스로 낸 답(404·405 등)까지 모든 답에 붙여요.
+async fn no_store(mut res: Response) -> Response {
+    let headers = res.headers_mut();
+    headers.insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    headers.insert(X_ROBOTS_TAG, HeaderValue::from_static("noindex, nofollow"));
+    res
+}
