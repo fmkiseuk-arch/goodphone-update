@@ -2,7 +2,10 @@
 
 pub mod clock;
 pub mod config;
+pub mod db;
 pub mod disk;
+pub mod error;
+pub mod events;
 pub mod ids;
 pub mod jcs;
 pub mod limits;
