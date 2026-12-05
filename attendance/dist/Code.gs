@@ -2968,7 +2968,7 @@ function stepFail_(what, err) {
 }
 
 
-var CODE_VER = '453df566';
+var CODE_VER = 'c0cfbfb3';
 var HEALTH_ = { beat: 'health:beat', setup: 'health:setupAt', seen: 'health:seen', tg: 'health:tg', ver: 'health:ver' };
 var HEALTH_STALE_MS = 30 * 60 * 1000; // 자동 실행이 이만큼 안 돌면 멈춘 거예요(10분마다 도니까 세 번 빠짐)
 var HEALTH_FIX_BEAT = ' 시트 메뉴 출퇴근 → setup 실행을 눌러 주세요. 그동안 미출근 알림과 밤 마감 정리가 멈춰 있어요.';
@@ -5824,12 +5824,12 @@ function invDoor_(e) {
   if (!op.free && b.server !== all[INV_.active]) {
     if (all[INV_.active]) {
       c.seen = CacheService.getScriptCache().get(INV_.mark + c.req);
-      if (!c.seen) {
+      if (!invSeen_(c, 'not_active')) {
         try {
           invTell_(c, 'not_active', {}, {});
         } catch (err) {
         }
-        invMark_(c, '1');
+        invMark_(c, 'not_active');
       }
     }
     throw invErr_('not_active');
@@ -5863,7 +5863,8 @@ function invDay_(ms) {
   return { date: d.getUTCFullYear() + '-' + pad2_(d.getUTCMonth() + 1) + '-' + pad2_(d.getUTCDate()), min: d.getUTCHours() * 60 + d.getUTCMinutes() };
 }
 
-function invMark_(c, v) { CacheService.getScriptCache().put(INV_.mark + c.req, v, INV_.markSec); }
+function invMark_(c, v) { CacheService.getScriptCache().put(INV_.mark + c.req, c.op + ':' + v, INV_.markSec); }
+function invSeen_(c, v) { return c.seen === c.op + ':' + v; }
 
 function invOpHello_(c) {
   var url = c.b.public_url;
@@ -6028,6 +6029,7 @@ function invFailHit_(c, key, limit) {
 function invRetry_(st, now) { return st.u > now ? Math.ceil((st.u - now) / 1000) : 0; }
 
 function invOpLogin_(c) {
+  if (invSeen_(c, 'bad_pin')) throw invErr_('bad_pin');
   var name = c.b.name, pin = c.b.pin, key = typeof name === 'string' ? invNameKey_(name) : '';
   if (!key || key.length > INV_.nameMax || typeof pin !== 'string' || !pin.trim()) throw invErr_('bad_request');
   if (key === '예시직원') throw invErr_('sample_name');
@@ -6039,11 +6041,9 @@ function invOpLogin_(c) {
   if (wait > 0) throw invErr_('name_locked', { retry_after_s: wait });
   if (!r.pin) throw invErr_('no_pin');
   if (!invSame_(pin.trim(), r.pin)) {
-    if (!c.seen) {
-      invFailHit_(c, fk, INV_.nameFails);
-      invBump_(c, INV_.daily + c.day + ':pin:' + r.name, 1);
-      invMark_(c, '1');
-    }
+    invFailHit_(c, fk, INV_.nameFails);
+    invBump_(c, INV_.daily + c.day + ':pin:' + r.name, 1);
+    invMark_(c, 'bad_pin');
     throw invErr_('bad_pin');
   }
   var t = invDay_(c.now);
@@ -6082,6 +6082,8 @@ function invTell_(c, code, vars, opts) {
 }
 
 function invOpAlert_(c) {
+  if (invSeen_(c, 'sent')) return { sent: true };
+  if (invSeen_(c, 'unsent')) return { sent: false };
   var code = c.b.code;
   if (typeof code !== 'string' || !Object.prototype.hasOwnProperty.call(INV_ALERT_, code) || !INV_ALERT_[code].srv) throw invErr_('bad_alert_code');
   var a = INV_ALERT_[code], vars = {};
@@ -6096,24 +6098,22 @@ function invOpAlert_(c) {
     }
     vars[f] = x;
   });
-  if (c.seen) return { sent: c.seen === 's1' };
   var sent = invTell_(c, code, vars, code === 'login_fail_name' ? { capName: vars.name } : {});
-  invMark_(c, sent ? 's1' : 's0');
+  invMark_(c, sent ? 'sent' : 'unsent');
   return { sent: sent };
 }
 
 function invAdmin_(c, pin) {
+  if (invSeen_(c, 'bad_admin_pin')) throw invErr_('bad_admin_pin');
   var wait = invRetry_(invFail_(c.all[INV_.adminFail], c.now), c.now);
   if (wait > 0) throw invErr_('admin_locked', { retry_after_s: wait });
   if (typeof pin !== 'string' || !pin.trim()) throw invErr_('bad_request');
   var adminPin = settings_().adminPin;
   if (!invSame_(pin.trim(), adminPin)) {
-    if (!c.seen) {
-      var hit = invFailHit_(c, INV_.adminFail, INV_.adminFails);
-      invBump_(c, INV_.daily + c.day + ':adm', 1);
-      invMark_(c, '1');
-      if (hit.locked) invTell_(c, 'admin_locked', {}, {});
-    }
+    var hit = invFailHit_(c, INV_.adminFail, INV_.adminFails);
+    invBump_(c, INV_.daily + c.day + ':adm', 1);
+    invMark_(c, 'bad_admin_pin');
+    if (hit.locked) invTell_(c, 'admin_locked', {}, {});
     throw invErr_('bad_admin_pin');
   }
   if (weakAdminPin_(adminPin)) throw invErr_('weak_admin_pin');
@@ -6242,6 +6242,8 @@ function invBackupDir_(c, info, id, create) {
 }
 
 function invOpBackupPart_(c) {
+  var again = c.op + ':ok:';
+  if (typeof c.seen === 'string' && c.seen.indexOf(again) === 0) return JSON.parse(c.seen.slice(again.length));
   var id = c.b.backup_id, info = invBackupId_(id), seq = c.b.seq, sha = c.b.sha256, data = c.b.data;
   if (!info || !invBackupNow_(c, info)) throw invErr_('bad_backup_id');
   if (typeof seq !== 'number' || Math.floor(seq) !== seq || seq < 1 || seq > INV_.seqMax || typeof sha !== 'string' || !INV_RE_.sha.test(sha) ||
@@ -6250,7 +6252,7 @@ function invOpBackupPart_(c) {
   if (size < 1 || size > INV_.partMax) throw invErr_('bad_request');
   if (invHex_(Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, bytes)) !== sha) throw invErr_('bad_hash');
   var cell = INV_.daily + c.day + ':bytes';
-  if (!c.seen && Number(c.sp.getProperty(cell) || 0) + size > INV_.dayBytes) throw invErr_('quota_day');
+  if (Number(c.sp.getProperty(cell) || 0) + size > INV_.dayBytes) throw invErr_('quota_day');
   var dir = invBackupDir_(c, info, id, true), old = invFiles_(dir, 'manifest.json');
   if (String(dir.getDescription() || '').indexOf('gp1 ') === 0 || old.length) {
     dir.setDescription('');
@@ -6258,11 +6260,10 @@ function invOpBackupPart_(c) {
   }
   var name = 'part-' + ('0000' + seq).slice(-5);
   invPut_(c, dir, name, Utilities.newBlob(bytes, 'application/octet-stream', name), 'gp1 ' + size + ' ' + sha);
-  if (!c.seen) {
-    invBump_(c, cell, size);
-    invMark_(c, '1');
-  }
-  return { seq: seq, size: size, trashed: c.trashed };
+  var res = { seq: seq, size: size, trashed: c.trashed };
+  invBump_(c, cell, size);
+  invMark_(c, 'ok:' + JSON.stringify(res));
+  return res;
 }
 
 function invInt_(x) { return typeof x === 'number' && isFinite(x) && Math.floor(x) === x; }
@@ -10749,4 +10750,4 @@ var PAGES = {
     "    }).then(function () {\n      // '텔레그램 알림이 안 가요' 빨간 띠도 바로 다시 봐요(고쳤으면 사라지고, 안 되면 새 이유가 보여요)\n      if (fn === 'adminTelegramCheck' || $('health').querySelector('[data-health-key=\"tg\"]')) return loadToday();\n    });\n  }\n  $('tgCheck').addEventListener('click', function () {\n    tgRun('adminTelegramCheck', [], '연결돼 있어요! 텔레그램에 시험 메시지를 보냈어요.');\n  });\n  $('tgSave').addEventListener('click', function () {\n    var t = $('tgToken').value.trim();\n    if (!t) { $('tgMsg').className = 'msg bad'; $('tgMsg').textContent = '토큰을 붙여넣어 주세요.'; return; }\n    tgRun('adminTelegram', [t], function (r) {\n      $('tgToken').value = '';\n      showTgCode(r);\n      return '저장했어요' + (r.bot ? ' (@' + r.bot + ')' : '') + '. [텔레그램 열기]로 봇을 열어 [시작]을 누른 뒤 [연결 확인]을 누르세요.';\n    });\n  });\n  $('tgLink').addEventListener('click', function () {\n    tgRun('adminTelegramLink', [], function () {\n      A.tgCode = null;\n      $('tgCodeBox').hidden = true;\n      return '연결됐어요! 텔레그램에 시험 메시지를 보냈어요.';\n    });\n  });\n  $('tgOff').addEventListener('click', function () {\n    if (!confirm('텔레그램 알림을 끌까요? 메일 주소가 있으면 메일로 알림이 가요.')) return;\n    tgRun('adminTelegramOff', [], '텔레그램 연결을 끊었어요.');\n  });\n\n  $('logout').addEventListener('click', function () {\n    if (!confirm('이 폰에서 로그아웃할까요? 다음에 들어올 때 비밀번호를 다시 넣어야 해요.')) return;\n    ss('att:admin', null);\n    ls('att:admin', null);\n    ls('att:admToday', null);\n    ss('att:typed', null);\n    location.reload();\n  });\n\n  var saved = ss('att:admin') || ls('att:admin');\n  if (saved) {\n" +
     "    var cred = saved;\n    if (saved.charAt(0) === '{') { try { cred = JSON.parse(saved); } catch (e) { cred = null; } }\n    if (cred && typeof cred === 'object' && cred.name) setMode('mgr');\n    if (cred) showSaved(cred); // 마지막으로 본 [오늘]을 먼저(최신 내용이 오면 바꿔요)\n    login(cred);\n  }\n\n  /* 오늘 탭을 보고 있으면 1분마다 저절로 새로고침 */\n  setInterval(function () {\n    if (A.cred && current === 'today' && document.visibilityState === 'visible') loadToday(true);\n  }, 60000);\n</script>\n</body>\n</html>\n",
 };
-// ───── 여기가 끝이에요 (코드 버전 453df566) ─────
+// ───── 여기가 끝이에요 (코드 버전 c0cfbfb3) ─────

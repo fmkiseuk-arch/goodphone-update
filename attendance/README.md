@@ -803,7 +803,7 @@ node attendance/test/ui-check.js /tmp/shots  # 진짜 브라우저(아이폰 크
 | `inv:w` | JSON `{down, down_at, probe_at, tun_at}`: 감시 상태 |
 | `inv:dir:backup` · `inv:dir:update` | 드라이브 폴더 번호 |
 
-**캐시**: `inv:r:<req>`(같은 요청 표시, 600초) · `inv:bk`(틀린 키 `<날짜>|<횟수>`, 21600초).
+**캐시**: `inv:r:<req>`(같은 요청 표시 `'기능:뜻'`, 600초. 같은 기능의 같은 `req`는 처음 답을 그대로 받고 비밀번호 보기·세기·저장·알림을 다시 하지 않아요. 다른 기능이 남긴 `req`는 새 요청이에요) · `inv:bk`(틀린 키 `<날짜>|<횟수>`, 21600초).
 
 **드라이브 폴더**(사장님 소유만): `재고 백업`(그 안에 백업마다 폴더 `db-…`·`delta-…`, 폴더 `사진` 안에 `photos-…`, 파일 `상태.json`) · `재고 서버 업데이트`(`goodphone-server-<판>.exe.gz`·`.json`).
 

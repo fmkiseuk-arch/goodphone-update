@@ -32,7 +32,7 @@
 ```js
 // c: 요청 하나의 문맥
 // { op, req, server, epoch /*글 또는 null*/, b /*본문 객체*/, now /*ms, 요청마다 Date.now() 한 번*/, day /*now의 한국 날짜*/,
-//   all /*getProperties() 한 번의 결과*/, sp /*ScriptProperties*/, seen /*같은 req가 남긴 표시 글 또는 null*/, trashed /*휴지통으로 간 수, 0부터*/ }
+//   all /*getProperties() 한 번의 결과*/, sp /*ScriptProperties*/, seen /*같은 req가 남긴 표시 '기능:뜻' 또는 null. 기능은 제 표시(invSeen_)일 때만 처음 답을 줘요*/, trashed /*휴지통으로 간 수, 0부터*/ }
 // throw invErr_(code, extra)  →  답 {ok:false, code, msg: INV_MSG_[code], now, ...extra}
 // 기능 도우미: function invOpXxx_(c) → 답에 더할 칸의 객체  →  답 {ok:true, now, ...칸}
 // INV_OPS_[op] = { fn: invOpXxx_, free: true|undefined /*not_active 면제*/, noEpoch: true|undefined /*epoch 없어도 됨*/, max: 수|undefined /*본문 글자 상한, 없으면 65536*/ }
@@ -104,7 +104,7 @@ function used(g, fn) {}                                  // → fn을 돌린 동
 | `inv:w` | JSON `{down, down_at, probe_at, tun_at}`: 감시 상태 | Task 10 |
 | `inv:dir:backup` · `inv:dir:update` | 드라이브 폴더 번호 | Task 7 |
 
-**캐시**: `inv:r:<req>`(같은 요청 표시, 600초) · `inv:bk`(틀린 키 `<날짜>|<횟수>`, 21600초).
+**캐시**: `inv:r:<req>`(같은 요청 표시 `'기능:뜻'`, 600초. req마다 처음 답을 기억해요 **[정함]**) · `inv:bk`(틀린 키 `<날짜>|<횟수>`, 21600초).
 **드라이브 폴더**(사장님 소유만): `재고 백업`(그 안에 백업마다 폴더 `db-…`·`delta-…`, 폴더 `사진` 안에 `photos-…`, 파일 `상태.json`) · `재고 서버 업데이트`(`goodphone-server-<판>.exe.gz`·`.json`).
 
 ---
@@ -122,7 +122,7 @@ function used(g, fn) {}                                  // → fn을 돌린 동
   - `function doPost(e)` → `ContentService` 글 출력(`MimeType.JSON`). 본문은 `JSON.stringify(답)`이고 답에는 늘 `now`(ms)가 있어요.
   - `function invDoor_(e)` → 답 객체(`now` 없이). `function invErr_(code, extra)` → `Error`(`.inv = {code, extra}`).
   - `function invSame_(a, b)` → `boolean`(글 둘을 같은 시간으로 비교. 중간에 돌아가지 않아요).
-  - `function invDay_(ms)` → `{date: 'YYYY-MM-DD', min: 0..1439}`(한국 시간). `function invMark_(c, v)` → 캐시 `inv:r:<req>`에 글 `v`를 600초.
+  - `function invDay_(ms)` → `{date: 'YYYY-MM-DD', min: 0..1439}`(한국 시간). `function invMark_(c, v)` → 캐시 `inv:r:<req>`에 글 `c.op + ':' + v`를 600초. `function invSeen_(c, v)` → `c.seen === c.op + ':' + v`(같은 req가 이 기능에서 남긴 표시가 `v`인지. 다른 기능의 표시는 새 요청이에요 **[정함]**). 뜻마다 `v`가 달라요: `bad_pin`(login 틀림)·`bad_admin_pin`(관리자 확인 틀림)·`sent`·`unsent`(alert)·`ok:<처음 답 JSON>`(backup_part)·`not_active`(⑥의 알림).
   - `function invOpHello_(c)` → `{code_ver, needs_redeploy}`.
   - `var INV_`, `var INV_MSG_`, `var INV_OPS_`(위 '입구 약속'), `var INV_RE_ = {req, hex, url}`.
   - 가짜 구글: `ContentService.MimeType.JSON = 'JSON'`, `g.calls`(위 `used`의 아홉 칸. `lockWait`는 잠금이 바쁠 때 `tryLock(ms)`의 ms를 더한 합이에요), `g.lockHeld`, `g.onLock`(잠금을 얻을 때마다 부르는 함수), `g.cacheTtl`(Map: 칸 → `put`의 셋째 값), `g.setNow(ms)`.
@@ -146,7 +146,7 @@ function used(g, fn) {}                                  // → fn을 돌린 동
 - [ ] **Step 2: 실패 확인** — `node --test --test-name-pattern='^(봉투|hello|표면):' attendance/test/f9-inventory-door.test.js` → FAIL(`g.gs.doPost is not a function`).
 - [ ] **Step 3: 구현**
   - `doPost(e)`: `invDoor_(e)`를 `try`로 불러요. `err.inv`가 있으면 `{ok:false, code, msg: INV_MSG_[code]}`에 `extra`를 더하고, 없으면 `internal`(위 '기록 금지'의 한 줄만 남겨요). 끝에 `now = Date.now()`를 넣어 JSON으로 답해요.
-  - `invDoor_`가 보는 순서(약속 3-1): ① `e.postData.contents`가 글이 아니거나 5,657,944글자를 넘거나 JSON 객체(배열·`null` 아님)로 못 읽으면 `bad_request` ② `getProperties()` 한 번 → `invKey`가 없거나 빈 글이거나 `key`가 글이 아니거나 `invSame_`이 거짓이면 캐시 `inv:bk`에 `<날짜>|<횟수+1>`을 21600초로 적고(날짜가 바뀌었으면 1부터) `bad_key`. 이 길에는 속성 쓰기·시트·드라이브·잠금이 없어요 ③ `op`는 글, `req`는 `INV_RE_.req`, `server`는 `INV_RE_.hex`, `epoch`은 `null`·없음이거나 `INV_RE_.hex` → 아니면 `bad_request` ④ `INV_OPS_`가 그 `op`를 제 칸으로 갖지 않으면(`hasOwnProperty`) `unknown_op` ⑤ 본문이 그 기능의 `max`(없으면 65,536)를 넘거나, `epoch`이 없는데 `noEpoch`가 아니면 `bad_request` ⑥ `free`가 아닌데 `server !== c.all['inv:active']`면 `not_active` ⑦ `c.seen = 캐시 'inv:r:' + req`를 읽고 `fn(c)`.
+  - `invDoor_`가 보는 순서(약속 3-1): ① `e.postData.contents`가 글이 아니거나 5,657,944글자를 넘거나 JSON 객체(배열·`null` 아님)로 못 읽으면 `bad_request` ② `getProperties()` 한 번 → `invKey`가 없거나 빈 글이거나 `key`가 글이 아니거나 `invSame_`이 거짓이면 캐시 `inv:bk`에 `<날짜>|<횟수+1>`을 21600초로 적고(날짜가 바뀌었으면 1부터) `bad_key`. 이 길에는 속성 쓰기·시트·드라이브·잠금이 없어요 ③ `op`는 글, `req`는 `INV_RE_.req`, `server`는 `INV_RE_.hex`, `epoch`은 `null`·없음이거나 `INV_RE_.hex` → 아니면 `bad_request` ④ `INV_OPS_`가 그 `op`를 제 칸으로 갖지 않으면(`hasOwnProperty`) `unknown_op` ⑤ 본문이 그 기능의 `max`(없으면 65,536)를 넘거나, `epoch`이 없는데 `noEpoch`가 아니면 `bad_request` ⑥ `free`가 아닌데 `server !== c.all['inv:active']`면 `not_active` ⑦ `c.seen = 캐시 'inv:r:' + req`를 읽고 `fn(c)`. 기능은 제 표시(`invSeen_`)일 때만 처음 답을 주고 일을 다시 하지 않아요 **[정함]**(약속 3-1).
   - `INV_RE_.req = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/`, `INV_RE_.hex = /^[0-9a-f]{32}$/`, `INV_RE_.url = /^https:\/\/inv[a-z0-9-]*(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$/`(200글자까지).
   - `invSame_(a, b)`: 둘 중 하나라도 글이 아니거나 길이가 다르면 `false`. 길이가 같으면 모든 자리의 `charCodeAt` XOR를 OR로 모아 끝까지 돌고, 모은 값이 0일 때만 `true`(빈 글끼리도 `true`라서 ②가 빈 `invKey`를 먼저 걸러요).
   - `invOpHello_`: `needs_redeploy = String(c.all[HEALTH_.ver] || '').split(',').indexOf(CODE_VER) > 0`. `inv:seen`은 `epoch`(있을 때)이 적어 둔 것과 다르거나 `c.now − at ≥ 300000`일 때만 써요(`epoch`이 없으면 적어 둔 `epoch` 그대로). `public_url`은 있으면 `INV_RE_.url`로 보고, 적어 둔 것과 다를 때만 `inv:url`에 써요. `public_url`·`server_version`이 `null`이거나 없으면 건너뛰어요(약속 0-1: `null`과 '칸이 없음'은 같은 뜻. 서버는 아직 모르는 칸을 `null`로 보내요). `server_version`은 받기만 하고 안 써요. 시트를 읽지 않아요.
@@ -282,6 +282,9 @@ git commit -m "feat(attendance): 재고 입구 today(오늘 근무 매장, at·�
   - `login: 1시간 창이 지나면 새로 세요` — 30번 틀리고 61분 뒤 30번 더 틀려도 안 막혀요(`bad_pin`). 맞는 비밀번호가 와도 횟수는 그대로예요(30번 틀림 → 맞음 → 1번 더 틀리면 그 답은 `bad_pin`이고 다음 요청부터 `name_locked`).
   - `login: 세대 값이 바뀌면 새로 시작해요` — 막힌 뒤 `adminSetPin(ADMIN,'김시험','7391')` → 새 비밀번호로 바로 `ok:true`.
   - `login: 같은 req는 두 번 세지 않아요` — 같은 `req`로 틀린 비밀번호를 세 번 → 세 번 다 `bad_pin`, `n === 1`, 하루 횟수도 `'1'`. `g.cacheTtl.get('inv:r:' + req) === 600`.
+  - `login: 틀린 req를 다시 보내면 비밀번호를 안 보고 처음 답 bad_pin` — 틀린 `req` 하나를 비밀번호만 바꿔(맞는 `0123`도) 다시 보내도, 다른 이름(`박시험`의 맞는 비밀번호)으로 보내도 모두 `bad_pin`이고 틀림 창·하루 횟수가 그대로예요. 새 `req`로 30번 더 틀리면 31번째 틀림에서 막혀요.
+  - `login: 다른 기능이 남긴 req는 새 요청이라 비밀번호를 보고 세요` — `alert`의 `req`, `not_active`(다른 서버 번호의 `hello`)의 `req`, `admin` 틀림의 `req`를 빌린 틀린 `login`은 하나씩 세요(하루 횟수 `'1'`→`'2'`→`'3'`). 빌린 `req`라도 맞는 비밀번호면 `ok:true`.
+  - `login: 맞은 req를 다시 보내도 들어와요(맞은 답은 기억하지 않아요)` — 맞은 `req`를 다시 보내면 또 `ok:true`이고 세는 칸이 없어요.
   - `login: 출퇴근 잠금과 따로예요` — 입구에서 31번 틀린 뒤에도 `g.cache`에 `fail:`로 시작하는 칸이 없고 `changePin('김시험','0123','4826')`이 돼요. 거꾸로 `g.cache.set('fail:pin:김시험','5')`(출퇴근 쪽 잠김)여도 입구 `login`은 `ok:true`.
   - `login: 틀려도 시트에 안 쓰고 하루 횟수는 속성에` — 3번 틀린 뒤 `suspects(g).length === 0`, 속성 `inv:d:2026-12-04:pin:김시험 === '3'`.
   - `login: 한 이름이 막혀도 다른 요청은 돼요` — `김시험`이 막힌 뒤 `박시험`의 `login`·`roster`·`today`·`hello`가 모두 `ok:true`.
@@ -294,7 +297,8 @@ git commit -m "feat(attendance): 재고 입구 today(오늘 근무 매장, at·�
   2. 키가 `예시직원`이면 `sample_name`. `invPeople_(c).byKey`가 그 키를 제 칸으로 갖지 않으면(`hasOwnProperty`) `no_such_name`, 둘 이상이면 `dup_name`.
   3. `invRetry_(invFail_(c.all['inv:f:' + gen], c.now), c.now) > 0`이면 `invErr_('name_locked', {retry_after_s})`(비밀번호를 보지 않아요).
   4. 그 줄의 `pin`이 비었으면 `no_pin`.
-  5. `invSame_(pin의 앞뒤 빈칸을 뺀 글, 그 줄의 pin)`이 거짓이면: `c.seen`이 없을 때만 `invFailHit_(c, 'inv:f:' + gen, 30)`과 `invBump_(c, 'inv:d:' + c.day + ':pin:' + 이름, 1)`을 하고 `invMark_(c, '1')` → `bad_pin`.
+  0. `invSeen_(c, 'bad_pin')`이면(같은 `req`의 틀림을 다시 보냄) 바로 `bad_pin`이에요. 비밀번호를 안 보고 안 세요 **[정함]**.
+  5. `invSame_(pin의 앞뒤 빈칸을 뺀 글, 그 줄의 pin)`이 거짓이면: `invFailHit_(c, 'inv:f:' + gen, 30)`과 `invBump_(c, 'inv:d:' + c.day + ':pin:' + 이름, 1)`을 하고 `invMark_(c, 'bad_pin')` → `bad_pin`. 맞으면 표시를 남기지 않아요.
   6. 맞으면 `person`(`manager_of` = `stores_()`에서 `managers`에 그 이름이 있는 매장 이름들, `test` = 이름이 `TEST_NAME`)과 `today`(`invWork_`, 지금 기준).
   `INV_OPS_.login = {fn: invOpLogin_}`. 맞는 비밀번호는 횟수를 지우지 않아요.
 - [ ] **Step 4: 통과 확인** — 같은 명령 → PASS. `node attendance/build.js && node --test attendance/test/*.test.js` → 모두 PASS.
@@ -326,11 +330,12 @@ git commit -m "feat(attendance): 재고 입구 login과 이름마다 1시간 30�
   - `alert: new_browser의 name은 명단 이름이나 관리자` — `김시험`·`관리자`는 `sent:true`, `누군가`는 `bad_request`.
   - `alert: code마다 하루 상한` — `login_fail_name`은 이름마다 2번(`김시험` 3번째는 `sent:false`, `박시험`은 아직 `true`), `login_fail_all` 4, `admin_fail` 3, `new_browser` 10, `disk_low` 1. 한국 날짜가 바뀌면(시계를 다음 날 00:01로) 다시 보내요.
   - `alert: 같은 req는 다시 보내지 않고 같은 답` — 같은 `req`로 두 번 → 둘 다 `sent:true`, `invTexts(g)`는 1개, 속성 `inv:d:2026-12-04:a:disk_low === '1'`.
+  - `alert: 다른 기능이 남긴 req는 새 요청이라 보내요` — 틀린 `login`의 `req`로 보낸 `alert`는 보내고(`sent:true`, 글 1개), 그 뒤 같은 `req`는 다시 안 보내요.
   - `alert: 텔레그램이 안 되면 sent:false이고 상한을 안 써요` — `g.tg.down = true`에서 `sent:false`, 되살린 뒤 `disk_low`가 `sent:true`.
 - [ ] **Step 2: 실패 확인** — `node --test --test-name-pattern='^alert:' attendance/test/f9-inventory-door.test.js` → FAIL(`unknown_op`).
 - [ ] **Step 3: 구현**
   - `invTell_`: 상한 칸 = `'inv:d:' + c.day + ':a:' + code + (opts.capName ? ':' + opts.capName : '')`. ① `cap > 0`이고 `c.sp.getProperty(칸) ≥ cap`이면 `false` ② `notify_(settings_(), '재고 서버', 글 + ' (코드: ' + code + ')', opts.silent ? {silent: true} : undefined)`가 빈 글이면 `false`(상한을 안 써요) ③ `cap > 0`이면 `invBump_(c, 칸, 1)`로 칸을 하나 올리고 `true`. `notify_`는 잠금 밖에서 불러요.
-  - `invOpAlert_`: `code`가 글이 아니거나 `INV_ALERT_`가 그 `code`를 제 칸으로 갖지 않거나(`hasOwnProperty`) `srv`가 아니면 `bad_alert_code`. `need`의 칸을 봐요: `name`은 `invPeople_(c).rows`의 이름과 글자 그대로 같거나 `관리자`(`new_browser`만 `관리자`를 받아요), `n`은 0~99999의 정수 → 아니면 `bad_request`. `c.seen`이 있으면 `{sent: c.seen === 's1'}`. 아니면 `invTell_`(상한이 이름마다인 것은 `login_fail_name`뿐이에요) 뒤 `invMark_(c, sent ? 's1' : 's0')`.
+  - `invOpAlert_`: `code`가 글이 아니거나 `INV_ALERT_`가 그 `code`를 제 칸으로 갖지 않거나(`hasOwnProperty`) `srv`가 아니면 `bad_alert_code`. `need`의 칸을 봐요: `name`은 `invPeople_(c).rows`의 이름과 글자 그대로 같거나 `관리자`(`new_browser`만 `관리자`를 받아요), `n`은 0~99999의 정수 → 아니면 `bad_request`. 맨 앞에서 `invSeen_(c, 'sent')`면 `{sent:true}`, `invSeen_(c, 'unsent')`면 `{sent:false}`(처음 답 **[정함]**). 아니면 칸을 보고 `invTell_`(상한이 이름마다인 것은 `login_fail_name`뿐이에요) 뒤 `invMark_(c, sent ? 'sent' : 'unsent')`.
   - `INV_ALERT_`의 `cap`·`need`: `login_fail_name` 2(이름마다)·`['name','n']`, `login_fail_all` 4·`['n']`, `admin_fail` 3·`['n']`, `new_browser` 10·`['name']`, `disk_low` 1·`['n']`(여기까지 `srv: true`). `pc_down`·`pc_back`·`tunnel_down`은 0(감시가 때를 봐요, Task 10), `backup_stale`·`sac_on`·`drive_low`·`clock_off`는 1, `not_active` 2, `admin_locked` 3. `clock_off`의 글에는 `{n}`이 있어요.
   - `INV_OPS_.alert = {fn: invOpAlert_}`.
 - [ ] **Step 4: 통과 확인** — 같은 명령 → PASS. `node attendance/build.js && node --test attendance/test/*.test.js` → 모두 PASS.
@@ -360,6 +365,9 @@ git commit -m "feat(attendance): 재고 입구 alert(정해진 글·하루 상�
   - `admin: 네 기능을 합쳐 1시간 10번을 넘으면 1시간 막고 한 번 알려요` — `admin`과 `claim`을 섞어 11번 틀리는 동안 모두 `bad_admin_pin`. 12번째는 맞는 값이어도 `admin_locked`(`retry_after_s === 3600`)이고 `claim`도 `admin_locked`. `invTexts(g)` 가운데 `재고용 관리자 비밀번호를 1시간에 10번 넘게 틀려서 1시간 동안 막았어요 (코드: admin_locked)`가 정확히 1개. 1시간 뒤 맞는 값 → `ok:true`. 같은 `req`로 다시 보낸 틀림은 안 세요. 속성 `inv:d:2026-12-04:adm === '11'`.
   - `admin: admin_locked 알림은 하루 3번까지` — 같은 날 막힘을 네 번 만들어요(11번 틀림 → 1시간 뒤 다시 11번 틀림을 되풀이). `admin_locked` 글은 3개이고 네 번째 막힘은 알림 없이 `admin_locked`로 답해요. 다음 날 00:01 뒤의 막힘은 다시 알려요.
   - `admin: 출퇴근 관리자 화면은 안 잠기고 새 기기 알림도 안 가요` — 위처럼 막힌 뒤에도 `g.cache`에 `fail:`·`admdev:`로 시작하는 칸이 없고, 속성 `adminDevs`가 그대로이고, `adminToday(ADMIN)`이 열리고, 간 글에 `처음 보는 폰`·`사장님 화면 밖`이 없어요. 입구의 맞는 `admin` 뒤에도 같아요.
+  - `admin: 틀린 req를 다시 보내면 비밀번호를 안 보고 처음 답 bad_admin_pin(backup_list도)` — `admin`과 `backup_list`마다: 틀린 `req` 하나를 비밀번호만 바꿔(맞는 `ADMIN`도) 다시 보내면 모두 `bad_admin_pin`이고 `inv:fa`·하루 횟수가 그대로예요.
+  - `admin: 다른 기능이 남긴 req는 새 요청이라 비밀번호를 보고 세요(backup_list도)` — `admin`과 `backup_list`마다: `alert`·`not_active`·틀린 `login`의 `req`, 관리자 비밀번호를 보는 다른 기능(`admin`↔`backup_list`)의 틀린 `req`를 빌린 틀림은 하나씩 세요.
+  - `not_active: 알림 표시는 제 것만 봐요(다른 표시가 남은 req는 새 요청)` — 틀린 `login`의 `req`를 `OTHER`로 다시 보내면 `not_active` 알림이 가고, 같은 `req`를 또 보내면 안 가요.
   - `admin: 잠금이 바쁘면 한 요청은 1초까지만 기다려요` — `g.setLockBusy(true)`에서 첫 틀림과 11번째 틀림(막고 알려요) 모두 `used(…).lockWait ≤ 1000`이에요(칸마다 기다리면 6000·9000). 11번째 뒤 `inv:fa`는 막혔고 `admin_locked` 글은 1개예요.
   - `admin: 막혀도 다른 기능은 돼요` — `admin_locked` 동안 `hello`·`login`·`roster`가 `ok:true`.
   - `claim: 이 서버 번호를 지금 재고 서버로 적어요` — `world({claim:false})`에서 `post(g,'claim',{admin_pin:ADMIN})` → `claimed:true`, 속성 `inv:active === SERVER`, `inv:since`와 `inv:seen.at`이 지금, `inv:seen.epoch === EPOCH`. 같은 번호가 다시 해도 `claimed:true`이고 `inv:since`가 안 바뀌어요. 틀린 값은 `bad_admin_pin`이고 `inv:active`가 안 바뀌어요.
@@ -369,9 +377,9 @@ git commit -m "feat(attendance): 재고 입구 alert(정해진 글·하루 상�
   - `claim: 다른 PC가 정하면 예전 서버가 not_active가 돼요` — `OTHER`가 `claim` → `SERVER`의 `hello`는 `not_active`, `OTHER`의 `hello`는 `ok:true`. `inv:seen.epoch`이 `OTHER`가 보낸 값으로 바뀌고 속성 `inv:w`·`inv:st`가 지워져요(`inv:st`에 `{at: 지금, sac:'on', clock:0, free:5000}`을 둬 두고 봐요. 새 PC가 옛 PC의 상태 값으로 알림을 받지 않게, Task 10이 감시로 한 번 더 봐요).
 - [ ] **Step 2: 실패 확인** — `node --test --test-name-pattern='^(admin|claim|not_active):' attendance/test/f9-inventory-door.test.js` → FAIL(`unknown_op`).
 - [ ] **Step 3: 구현**
-  - `invAdmin_`의 순서: ① `invRetry_(invFail_(c.all['inv:fa'], c.now), c.now) > 0` → `admin_locked`(`retry_after_s`) ② `pin`이 글이 아니거나 앞뒤 빈칸을 빼고 비었으면 `bad_request` ③ `invSame_(뺀 글, settings_().adminPin)`이 거짓이면: `c.seen`이 없을 때만 `invFailHit_(c, 'inv:fa', 10)`·`invBump_(c, 'inv:d:' + c.day + ':adm', 1)`·`invMark_(c, '1')`을 하고, 이번에 `locked`가 됐으면 `invTell_(c, 'admin_locked', {}, {})` → `bad_admin_pin` ④ `weakAdminPin_(adminPin)`이면 `weak_admin_pin`.
+  - `invAdmin_`의 순서: ⓪ `invSeen_(c, 'bad_admin_pin')`이면(같은 기능의 같은 `req`로 틀림을 다시 보냄) 바로 `bad_admin_pin`이에요. 비밀번호를 안 보고 안 세요 **[정함]**. 표시 앞에 `c.op`가 붙어서 네 기능은 서로의 표시를 새 요청으로 봐요 ① `invRetry_(invFail_(c.all['inv:fa'], c.now), c.now) > 0` → `admin_locked`(`retry_after_s`) ② `pin`이 글이 아니거나 앞뒤 빈칸을 빼고 비었으면 `bad_request` ③ `invSame_(뺀 글, settings_().adminPin)`이 거짓이면: `invFailHit_(c, 'inv:fa', 10)`·`invBump_(c, 'inv:d:' + c.day + ':adm', 1)`·`invMark_(c, 'bad_admin_pin')`을 하고, 이번에 `locked`가 됐으면 `invTell_(c, 'admin_locked', {}, {})` → `bad_admin_pin` ④ `weakAdminPin_(adminPin)`이면 `weak_admin_pin`.
   - `invOpClaim_`: `invAdmin_(c, c.b.admin_pin)` 뒤, `inv:active`가 `c.server`와 다를 때만 `inv:active = c.server`, `inv:since = c.now`, `inv:seen = {at: c.now, epoch: c.epoch}`를 쓰고 `inv:w`와 `inv:st`(옛 PC의 상태 값)를 지워요.
-  - `invDoor_`의 ⑥: `not_active`로 답하기 전에, `inv:active`가 있고 `c.seen`(여기서 읽어요)이 없으면 `invTell_(c, 'not_active', {}, {})`와 `invMark_(c, '1')`. 알림이 실패해도 답은 `not_active`예요.
+  - `invDoor_`의 ⑥: `not_active`로 답하기 전에, `inv:active`가 있고 `invSeen_(c, 'not_active')`가 아니면(`c.seen`은 여기서 읽어요) `invTell_(c, 'not_active', {}, {})`와 `invMark_(c, 'not_active')`. 알림이 실패해도 답은 `not_active`예요.
   - `INV_OPS_.admin = {fn: invOpAdmin_, free: true, noEpoch: true}`, `INV_OPS_.claim = {fn: invOpClaim_, free: true, noEpoch: true}`.
 - [ ] **Step 4: 통과 확인** — 같은 명령 → PASS. `node attendance/build.js && node --test attendance/test/*.test.js` → 모두 PASS.
 - [ ] **Step 5: 커밋**
@@ -411,6 +419,7 @@ git commit -m "feat(attendance): 재고 입구 admin·claim과 not_active(재고
   - `backup_part: 본문 상한은 5,657,944글자` — 4,194,304바이트 조각에 `postLen`으로 본문을 정확히 5,657,944글자로 맞추면 `ok:true`, 5,657,945글자면 `bad_request`.
   - `backup_part: 해시가 다르면 bad_hash, base64가 아니거나 4MB를 넘으면 bad_request` — `sha256`이 다른 조각의 것 → `bad_hash`. `data:'@@@'`·빈 글·4,194,305바이트·`seq`가 0·1.5·100000·`sha256`이 63자 → `bad_request`. 4,194,304바이트는 돼요.
   - `backup_part: 이름·날짜·판 번호가 안 맞으면 bad_backup_id` — 그제 날짜(`20261202`)·내일(`20261205`)·없는 날짜(`20261340`)·시각 `256000`·이름의 판 번호가 `EPOCH2`(`db-20261204-030000-<EPOCH2>`, `delta-<EPOCH2>-A`, `delta-<EPOCH2>-B`)·`delta-<EPOCH>-C`·`../x`·`db-20261204-030000-<EPOCH>/x` → `bad_backup_id`. 어제(`20261203`)와 `delta-<EPOCH>-A`·`-B`는 돼요.
+  - `backup_part: 같은 req를 다시 보내면 처음 답이고 드라이브에 쓰지도 세지도 않아요` — 같은 `req`로 본문(`seq`·바이트)을 바꿔 다시 보내면 처음 답 `{seq:1, size:10, trashed:0}`이고 그동안 `used`의 `drive === 0`·`propWrite === 0`, 조각은 처음 것 하나, 하루 양 그대로예요. 틀린 `login`의 `req`를 빌리면 새 요청이라 저장하고 세며, 상한에도 걸려요.
   - `backup_part: 하루 300MB를 넘으면 quota_day, 같은 req는 한 번만 세요` — 속성 `inv:d:2026-12-04:bytes`를 `314572790`으로 두고 11바이트 → `quota_day`, 10바이트 → 되고 값이 `314572800`. 같은 `req`로 10바이트를 두 번 보내면 한 번만 더해져요. 그 뒤 시계를 다음 날 00:01로 옮기면 10바이트가 다시 돼요(`inv:d:2026-12-05:bytes === '10'`).
   - `backup_part: 다 모인 자리를 다시 쓰면 그 자리의 manifest.json부터 지워요` — `delta-<EPOCH>-A` 폴더에 설명 `gp1 {}`와 `manifest.json`을 넣어 두고 조각을 보내면 설명이 비고 `manifest.json`이 없어요. `delta-<EPOCH>-B`는 그대로예요.
   - `지우기: 아주 지우기가 안 되면 휴지통으로 보내고 답에 알려요` — 덮어쓸 때 `g.drive.apiDelete = 'ok'`면 옛 파일이 목록에서 없어지고 `trashed:0`. `'deny'`·`'throw'`면 옛 파일이 `trashed === true`로 남고 답이 `trashed:1`.
@@ -423,7 +432,7 @@ git commit -m "feat(attendance): 재고 입구 admin·claim과 not_active(재고
   - `invBackupId_`의 꼴(약속 4-7): `/^db-(\d{4})(\d{2})(\d{2})-([01]\d|2[0-3])[0-5]\d[0-5]\d-([0-9a-f]{32})$/`, `/^delta-([0-9a-f]{32})-([AB])$/`, `/^photos-(\d{4})(\d{2})(\d{2})-([01]\d|2[0-3])[0-5]\d[0-5]\d$/`. 날짜는 `date = parseDate_(y + '-' + m + '-' + d)`(`parseDate_`는 구분 글자가 있어야 읽어서 `'20261204'`를 그대로 주면 `''`이에요). `''`이면(예: `20261340`) `null`이고, 답의 `date`는 그 `YYYY-MM-DD`예요.
   - `invBackupNow_`: `full`·`delta`는 이름의 판 번호 `=== c.epoch`, `full`·`photos`는 날짜가 `c.day`나 `addDays_(c.day, -1)`.
   - `invBackupDir_`: `photos`는 `[재고 백업]/사진/<id>`, 나머지는 `[재고 백업]/<id>`(`invSub_`).
-  - `invOpBackupPart_`의 순서: ① `invBackupId_`·`invBackupNow_` → `bad_backup_id` ② `seq`는 1~99999의 정수, `sha256`은 소문자 16진수 64자, `data`는 `/^[A-Za-z0-9+\/]+={0,2}$/`이고 길이가 4의 배수 → 아니면 `bad_request` ③ `Utilities.base64Decode` → 1~4,194,304바이트가 아니면 `bad_request` ④ `Utilities.computeDigest(SHA_256, 바이트)`의 16진수가 다르면 `bad_hash` ⑤ `c.seen`이 없고 `Number(c.sp.getProperty('inv:d:' + c.day + ':bytes') || 0) + 크기 > 314572800`이면 `quota_day` ⑥ 폴더를 찾거나 만들고, 폴더 설명이 `gp1 `로 시작하거나 `manifest.json`이 있으면 설명을 비우고 그 파일을 지워요 ⑦ `invPut_(c, 폴더, 'part-' + 다섯 자리 seq, Utilities.newBlob(바이트, 'application/octet-stream', 이름), 설명)` ⑧ `c.seen`이 없으면 `invBump_(c, 'inv:d:' + c.day + ':bytes', 바이트 수)`로 더하고 `invMark_(c, '1')`.
+  - `invOpBackupPart_`의 순서: ① `invBackupId_`·`invBackupNow_` → `bad_backup_id` ② `seq`는 1~99999의 정수, `sha256`은 소문자 16진수 64자, `data`는 `/^[A-Za-z0-9+\/]+={0,2}$/`이고 길이가 4의 배수 → 아니면 `bad_request` ③ `Utilities.base64Decode` → 1~4,194,304바이트가 아니면 `bad_request` ④ `Utilities.computeDigest(SHA_256, 바이트)`의 16진수가 다르면 `bad_hash` ⑤ `Number(c.sp.getProperty('inv:d:' + c.day + ':bytes') || 0) + 크기 > 314572800`이면 `quota_day` ⑥ 폴더를 찾거나 만들고, 폴더 설명이 `gp1 `로 시작하거나 `manifest.json`이 있으면 설명을 비우고 그 파일을 지워요 ⑦ `invPut_(c, 폴더, 'part-' + 다섯 자리 seq, Utilities.newBlob(바이트, 'application/octet-stream', 이름), 설명)` ⑧ `invBump_(c, 'inv:d:' + c.day + ':bytes', 바이트 수)`로 더하고 `invMark_(c, 'ok:' + JSON.stringify({seq, size, trashed}))`. 맨 앞(①보다 먼저)에서 `c.seen`이 `c.op + ':ok:'`로 시작하면 그 뒤의 처음 답을 그대로 돌려줘요(저장·세기를 다시 하지 않아요 **[정함]**).
   - `INV_OPS_.backup_part = {fn: invOpBackupPart_, max: 5657944}`.
 - [ ] **Step 4: 통과 확인** — 같은 명령 → PASS. `node attendance/build.js && node --test attendance/test/*.test.js` → 모두 PASS(가짜 드라이브를 넓혀도 `f7-data-protection`이 그대로 통과해야 해요).
 - [ ] **Step 5: 커밋**
