@@ -153,6 +153,8 @@ fn door_locks_admin_after_eleven() {
     assert_eq!(r.json()["error"]["retry_after_s"], 3600);
     assert_eq!(ts.door.admin_fail_count(), 11);
     assert_eq!(failure_rows(&ts), 11);
+    // 뒤에서 보내는 알림이 끝난 뒤에 시계를 옮겨요(알림의 답이 옮긴 뒤에 오면 서버 시계의 구글 차이가 1시간으로 잡혀요).
+    ts.settle_alerts();
     ts.clock.add(3_600_000);
     assert_eq!(admin_login(&h, "735190").status, 200);
 }
@@ -196,6 +198,8 @@ fn admin_pin_tries_per_address_are_capped() {
     assert_eq!(other.status, 200);
     assert_eq!(ts.door.count("admin"), 6);
 
+    // 새 브라우저 알림이 다 간 뒤에 시계를 옮겨요(위와 같은 까닭).
+    ts.settle_alerts();
     ts.clock.add(3_600_000);
     let back = admin_login(&from(&ts, &ids::new_uuid_v4(), ip), "735190");
     assert_eq!(back.status, 200);
