@@ -128,7 +128,7 @@ pub fn build_state(parts: Parts) -> Result<St, StartError> {
         StartError::Io(e.to_string())
     })?;
     let clock = Arc::new(ServerClock::new(pc_clock));
-    let db = Db::open(&cfg.db_path()).map_err(StartError::Db)?;
+    let db = Db::open(&cfg.db_path(), Arc::clone(&log)).map_err(StartError::Db)?;
     // 듣기 전에 한 번: 임시 사진을 지우고, 받았다는데 파일이 없거나 크기가 다른 사진을 다시 기다려요(설계 5-5).
     if let Err(e) = photos::reconcile(&cfg, &db, clock.now_ms(), &log) {
         db.close();
@@ -143,7 +143,7 @@ pub fn build_state(parts: Parts) -> Result<St, StartError> {
             )));
         }
     };
-    let mode = ModeCtl::load(cfg.mode_file());
+    let mode = ModeCtl::load(cfg.mode_file(), Arc::clone(&log));
     let door = DoorClient::new(
         door,
         Arc::clone(&settings),

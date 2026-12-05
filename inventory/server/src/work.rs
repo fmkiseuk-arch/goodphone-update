@@ -93,7 +93,8 @@ fn from_today(p: TodayPerson, date: String, asked_at: i64) -> Seen {
 }
 
 /// 늘 입구에 물어요. `at`이 없을 때만 저장해요(옛 시각의 답이 오늘 줄을 덮지 않게요).
-/// 쓰기 멈춤이면 저장을 건너뛰고, 저장이 실패해도 답은 그대로 돌려줘요.
+/// 쓰기 멈춤이면 저장을 건너뛰고, 저장이 실패해도 답은 그대로 돌려줘요(실패는 로그만. SQLite 코드는 `Db`가
+/// 따로 남겨요).
 pub async fn fresh(st: &St, name: &str, at: Option<i64>) -> Result<Seen, DoorErr> {
     let people = st.door.today(&[name.to_string()], at).await?;
     let now = st.clock.now_ms();
@@ -104,7 +105,9 @@ pub async fn fresh(st: &St, name: &str, at: Option<i64>) -> Result<Seen, DoorErr
     let seen = from_today(person, kst_date(at.unwrap_or(now)), now);
     if at.is_none() && st.mode.write_stop().is_none() {
         let row = seen.clone();
-        let _ = st.db.write(move |tx| Ok(save(tx, &row)?)).await;
+        if let Err(e) = st.db.write(move |tx| Ok(save(tx, &row)?)).await {
+            st.log.line("work_save", &[("result", e.code.to_string())]);
+        }
     }
     Ok(seen)
 }

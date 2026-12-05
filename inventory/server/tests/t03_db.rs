@@ -7,6 +7,7 @@ use goodphone_server::db::{insert_with_random_id, Db, DbOpenError};
 use goodphone_server::error::{ApiError, Code};
 use goodphone_server::events::{self, Actor, NewEvent, Role};
 use goodphone_server::ids;
+use goodphone_server::log::Log;
 use rusqlite::ffi::{
     SQLITE_CONSTRAINT_CHECK, SQLITE_CONSTRAINT_PRIMARYKEY, SQLITE_CONSTRAINT_UNIQUE,
 };
@@ -32,7 +33,11 @@ const NINE_KEYS: [&str; 9] = [
 /// 임시 폴더 안의 아직 없는 `db` 폴더에 새 DB를 열어요(`open`이 폴더를 만들어요).
 fn fresh_db() -> (tempfile::TempDir, Db) {
     let dir = tempfile::tempdir().unwrap();
-    let db = Db::open(&dir.path().join("db").join("goodphone.sqlite")).unwrap();
+    let db = Db::open(
+        &dir.path().join("db").join("goodphone.sqlite"),
+        Log::memory(),
+    )
+    .unwrap();
     (dir, db)
 }
 
@@ -342,7 +347,7 @@ fn settings_cache_refuses_broken_values() {
 fn reopen_keeps_epoch_and_data() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("goodphone.sqlite");
-    let db = Db::open(&path).unwrap();
+    let db = Db::open(&path, Log::memory()).unwrap();
     let first = SettingsCache::load(&db).unwrap();
     let place_id = db
         .write_sync(|tx| {
@@ -355,7 +360,7 @@ fn reopen_keeps_epoch_and_data() {
         .unwrap();
     db.close();
 
-    let db = Db::open(&path).unwrap();
+    let db = Db::open(&path, Log::memory()).unwrap();
     let second = SettingsCache::load(&db).unwrap();
     assert_eq!(second.epoch(), first.epoch());
     assert!(
@@ -381,14 +386,14 @@ fn reopen_keeps_epoch_and_data() {
 fn refuses_newer_schema() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("goodphone.sqlite");
-    Db::open(&path).unwrap().close();
+    Db::open(&path, Log::memory()).unwrap().close();
     Connection::open(&path)
         .unwrap()
         .pragma_update(None, "user_version", 2)
         .unwrap();
 
     assert_eq!(
-        Db::open(&path).err(),
+        Db::open(&path, Log::memory()).err(),
         Some(DbOpenError::SchemaNewer { found: 2, known: 1 })
     );
 
@@ -1143,6 +1148,53 @@ async fn write_rolls_back_on_err_and_on_panic() {
     .await
     .unwrap();
     assert_eq!(count(&db, "places"), 1);
+}
+
+#[tokio::test]
+async fn db_failures_log_the_sqlite_code_only() {
+    // DB 오류는 `internal`이고, 쓰기·읽기마다 로그 한 줄에 무엇(`op`)과 SQLite 코드만 남아요. SQL 글·값·SQLite가
+    // 붙인 글은 남지 않아요. 없는 표는 SQLITE_ERROR(1)예요.
+    let dir = tempfile::tempdir().unwrap();
+    let log = Log::memory();
+    let db = Db::open(&dir.path().join("db").join("goodphone.sqlite"), log.clone()).unwrap();
+    let write = db
+        .write(|tx| {
+            tx.execute("INSERT INTO no_such_table(v) VALUES ('value-x7')", [])?;
+            Ok(())
+        })
+        .await
+        .unwrap_err();
+    let read = db
+        .read(|c| {
+            Ok(c.query_row(
+                "SELECT v FROM no_such_table WHERE v = 'value-x7'",
+                [],
+                |r| r.get::<_, String>(0),
+            )?)
+        })
+        .await
+        .unwrap_err();
+    let read_sync = db
+        .read_sync(|c| {
+            Ok(c.query_row(
+                "SELECT v FROM no_such_table WHERE v = 'value-x7'",
+                [],
+                |r| r.get::<_, String>(0),
+            )?)
+        })
+        .unwrap_err();
+    for e in [&write, &read, &read_sync] {
+        assert_eq!((e.status, e.code), (500, "internal"));
+    }
+    let lines = log.lines();
+    assert_eq!(lines.len(), 3, "{lines:?}");
+    for (line, op) in lines.iter().zip(["write", "read", "read"]) {
+        assert!(
+            line.ends_with(&format!(" db op={op} cause=sqlite:Unknown:1")),
+            "{line}"
+        );
+    }
+    db.close();
 }
 
 #[tokio::test]

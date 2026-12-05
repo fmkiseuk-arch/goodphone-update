@@ -6,6 +6,7 @@ pub mod settings;
 
 use crate::error::{ApiError, Code};
 use crate::ids;
+use crate::log::Log;
 use rusqlite::{Connection, OpenFlags, ToSql, Transaction, TransactionBehavior};
 use std::panic::{self, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
@@ -56,6 +57,8 @@ pub struct Db {
 
 struct Inner {
     path: PathBuf,
+    /// DB 오류(SQLite 코드)를 남기는 곳.
+    log: Arc<Log>,
     /// 쓰기 스레드에 일을 보내는 곳. `close`가 닫아요.
     jobs: Mutex<Option<mpsc::Sender<Job>>>,
     writer: Mutex<Option<JoinHandle<()>>>,
@@ -70,7 +73,7 @@ struct ReadPool {
 
 impl Db {
     /// DB를 열어요: 폴더가 없으면 만들고, 표 버전을 올리고, 쓰기 스레드와 읽기 전용 연결 넷을 열어요.
-    pub fn open(path: &Path) -> Result<Db, DbOpenError> {
+    pub fn open(path: &Path, log: Arc<Log>) -> Result<Db, DbOpenError> {
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir)?;
         }
@@ -96,6 +99,7 @@ impl Db {
         Ok(Db {
             inner: Arc::new(Inner {
                 path: path.to_path_buf(),
+                log,
                 jobs: Mutex::new(Some(jobs)),
                 writer: Mutex::new(Some(handle)),
                 readers: Arc::new(ReadPool {
@@ -142,9 +146,12 @@ impl Db {
             .acquire_owned()
             .await
             .map_err(|_| internal())?;
+        let log = Arc::clone(&self.inner.log);
         let task = tokio::task::spawn_blocking(move || {
             let lease = Lease::take(pool, slot)?;
-            f(lease.conn())
+            let result = f(lease.conn());
+            log_failure(&log, "read", &result);
+            result
         });
         task.await.unwrap_or_else(|_| Err(internal()))
     }
@@ -155,8 +162,11 @@ impl Db {
         F: FnOnce(&Connection) -> Result<T, ApiError> + Send + 'static,
         T: Send + 'static,
     {
-        let conn = open_read_only(&self.inner.path)?;
-        f(&conn)
+        let result = open_read_only(&self.inner.path)
+            .map_err(ApiError::from)
+            .and_then(|conn| f(&conn));
+        log_failure(&self.inner.log, "read", &result);
+        result
     }
 
     /// 쓰기 스레드를 끝내고(받아 둔 일은 마쳐요) 기다려요. 쉬는 읽기 연결도 닫아요. 다시 켜 보는 시험용이에요.
@@ -191,8 +201,13 @@ impl Db {
         F: FnOnce(&Transaction<'_>) -> Result<T, ApiError> + Send + 'static,
         T: Send + 'static,
     {
-        let job: Job =
-            Box::new(move |conn: &mut Connection| reply.send(run_in_transaction(conn, f)));
+        // 기다리던 쪽이 떠나도 남게, 로그는 쓰기 스레드에서 답을 보내기 전에 써요.
+        let log = Arc::clone(&self.inner.log);
+        let job: Job = Box::new(move |conn: &mut Connection| {
+            let result = run_in_transaction(conn, f);
+            log_failure(&log, "write", &result);
+            reply.send(result)
+        });
         let jobs = self
             .inner
             .jobs
@@ -308,6 +323,17 @@ fn open_read_only(path: &Path) -> rusqlite::Result<Connection> {
 
 fn internal() -> ApiError {
     ApiError::of(Code::Internal)
+}
+
+/// 까닭(`cause`. SQLite 코드)이 있는 실패를 로그 한 줄로 남겨요: 무엇(`op`)과 그 까닭만이에요. SQL 글과 값은
+/// 남기지 않아요.
+fn log_failure<T>(log: &Log, op: &str, result: &Result<T, ApiError>) {
+    if let Err(ApiError {
+        cause: Some(cause), ..
+    }) = result
+    {
+        log.line("db", &[("op", op.to_string()), ("cause", cause.clone())]);
+    }
 }
 
 /// 무작위 번호(`place_id`·`supplier_id`)로 한 줄을 넣고 그 번호를 돌려줘요. `sql`의 `?1` 자리에

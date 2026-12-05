@@ -360,7 +360,7 @@ async fn alert_disk_low(st: &St, free: u64) {
 async fn receive(st: &St, sha256: &str, body: Body) -> ApiResult {
     let mut temp = match TempPhoto::create(&st.cfg.photos_tmp_dir()) {
         Ok(temp) => temp,
-        Err(_) => return refuse(body, ApiError::of(Code::Internal)).await,
+        Err(e) => return refuse(body, save_failed(st, "create", &e)).await,
     };
     let mut body = body;
     let mut hasher = Sha256::new();
@@ -381,16 +381,16 @@ async fn receive(st: &St, sha256: &str, body: Body) -> ApiResult {
         let want = JPEG_HEAD.len().saturating_sub(head.len());
         head.extend(data.iter().take(want));
         hasher.update(data);
-        if temp.write(data).is_err() {
+        if let Err(e) = temp.write(data) {
             drop(temp);
-            return refuse(body, ApiError::of(Code::Internal)).await;
+            return refuse(body, save_failed(st, "write", &e)).await;
         }
     }
     if head != JPEG_HEAD || ids::hex(&hasher.finalize()) != sha256 {
         return Err(ApiError::of(Code::PhotoBad));
     }
     temp.persist(&path_of(&st.cfg, sha256))
-        .map_err(|_| ApiError::of(Code::Internal))?;
+        .map_err(|e| save_failed(st, "rename", &e))?;
     let size = i64::try_from(total).unwrap_or(i64::MAX);
     let now = st.clock.now_ms();
     let name = sha256.to_string();
@@ -404,6 +404,16 @@ async fn receive(st: &St, sha256: &str, body: Body) -> ApiResult {
         })
         .await?;
     Ok(stored_reply())
+}
+
+/// 사진을 디스크에 두지 못했어요: 어느 단계(`create`·`write`·`rename`)인지와 오류 종류를 로그 한 줄에 남기고
+/// 500 `internal`이에요. 경로에는 사진 이름이 들어서 경로는 적지 않아요.
+fn save_failed(st: &St, step: &str, e: &io::Error) -> ApiError {
+    st.log.line(
+        "photo_save",
+        &[("step", step.to_string()), ("kind", io_kind(e))],
+    );
+    ApiError::of(Code::Internal)
 }
 
 /// 올라오는 중인 사진의 임시 파일(`<photos_tmp_dir>/<무작위 32자>.part`). 놓으면(`Drop`) 파일을 **먼저 닫고**

@@ -193,7 +193,7 @@ impl TestServer {
         let data_dir = temp.path().to_path_buf();
         let db_path = ServerConfig::new(data_dir.clone()).db_path();
         // 표와 처음 설정을 만들고 닫은 뒤 옮겨 넣어요. 켤 때 읽는 설정 사본이 옮긴 값이 돼요.
-        Db::open(&db_path)
+        Db::open(&db_path, Log::memory())
             .unwrap_or_else(|e| panic!("되살릴 DB를 만들지 못했어요: {e:?}"))
             .close();
         copy_restored(&db_path, &self.state.cfg.db_path())

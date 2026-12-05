@@ -692,6 +692,38 @@ fn start_survives_a_locked_temp_file() {
     );
 }
 
+#[test]
+fn photo_rename_failure_is_logged() {
+    // 사진의 앞 2자 폴더 자리가 파일이라 받은 사진을 제자리로 옮기지 못해요. 500 `internal`이고, 오류 종류를
+    // 적은 로그 한 줄이 남아요(사진 이름·열쇠는 그 줄에 없어요). 임시 파일은 남지 않고 DB는 '기다리는 중'이에요.
+    let (ts, kim) = start();
+    let a = pic("A", 3000);
+    register(
+        &ts,
+        &kim,
+        &body_of(&ts, &batch_n(1), vec![unit_with(1, &[&a.sha])]),
+    );
+    std::fs::write(ts.state.cfg.photos_dir().join(&a.sha[..2]), b"not a folder")
+        .unwrap_or_else(|e| panic!("파일을 만들지 못했어요: {e}"));
+
+    assert_err(&put(&ts, &kim, &a.sha, &a.bytes), 500, "internal");
+    assert_eq!(received_at(&ts, &a.sha), None);
+    assert!(tmp_files(&ts).is_empty(), "임시 파일이 남으면 안 돼요");
+    let failed = log_lines_with(&ts, "kind=");
+    assert_eq!(
+        failed.len(),
+        1,
+        "오류 종류를 적은 로그 줄은 하나여야 해요: {failed:?}"
+    );
+    assert!(
+        kind_in(&failed[0]).is_some_and(|kind| !kind.is_empty()),
+        "{}",
+        failed[0]
+    );
+    assert!(!failed[0].contains(&a.sha), "로그에 사진 이름이 있어요");
+    assert!(!failed[0].contains(&kim), "로그에 열쇠가 있어요");
+}
+
 /// 윈도우에서 진짜 `.part` 파일을 남이 지우지 못하게(`share_mode(0)`) 연 채로 다시 켜요.
 #[cfg(windows)]
 #[test]

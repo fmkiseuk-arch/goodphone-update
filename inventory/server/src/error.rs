@@ -166,6 +166,9 @@ pub struct ApiError {
     pub message: String,
     /// 코드마다 더 주는 칸(`field`·`units`·`retry_after_s` 등).
     pub extra: Map<String, Value>,
+    /// 로그에만 남기는 서버 안의 까닭(DB 오류면 `sqlite:<코드 이름>:<확장 코드>`). 답에는 넣지 않고, SQL 글·값도
+    /// 넣지 않아요. `Db`가 이것이 있는 실패를 로그에 남겨요.
+    pub cause: Option<String>,
 }
 
 impl ApiError {
@@ -177,6 +180,7 @@ impl ApiError {
             code,
             message: message.to_string(),
             extra: Map::new(),
+            cause: None,
         }
     }
 
@@ -213,9 +217,30 @@ impl ApiError {
     }
 }
 
-/// DB 오류는 서버 자신의 오류(`internal`)예요. SQL 글과 값은 답에 넣지 않아요.
+/// DB 오류는 서버 자신의 오류(`internal`)예요. SQL 글과 값은 답에 넣지 않고, 로그에 남길 SQLite 코드만
+/// `cause`에 들어요.
 impl From<rusqlite::Error> for ApiError {
-    fn from(_: rusqlite::Error) -> ApiError {
-        ApiError::of(Code::Internal)
+    fn from(e: rusqlite::Error) -> ApiError {
+        let mut out = ApiError::of(Code::Internal);
+        out.cause = Some(sqlite_cause(&e));
+        out
+    }
+}
+
+/// 로그에 남길 DB 오류의 까닭: SQLite가 낸 오류면 `sqlite:<코드 이름>:<확장 코드>`(예:
+/// `sqlite:ConstraintViolation:1811`), 그 밖이면 `rusqlite:<오류 종류>`예요. SQLite가 붙인 글·SQL 글·값은 넣지
+/// 않아요(종류 이름은 `Debug` 글의 앞 낱말만 써요).
+fn sqlite_cause(e: &rusqlite::Error) -> String {
+    match e {
+        rusqlite::Error::SqliteFailure(f, _) | rusqlite::Error::SqlInputError { error: f, .. } => {
+            format!("sqlite:{:?}:{}", f.code, f.extended_code)
+        }
+        other => {
+            let kind: String = format!("{other:?}")
+                .chars()
+                .take_while(char::is_ascii_alphanumeric)
+                .collect();
+            format!("rusqlite:{kind}")
+        }
     }
 }
