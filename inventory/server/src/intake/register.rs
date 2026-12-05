@@ -137,8 +137,8 @@ fn supplier_payment(conn: &Connection, supplier_id: i64) -> rusqlite::Result<Opt
     .optional()
 }
 
-/// 사용 중인 위치의 이름. 없거나 안 쓰는 위치면 `None`이에요.
-fn usable_place(conn: &Connection, place_id: i64) -> rusqlite::Result<Option<String>> {
+/// 사용 중인 위치의 이름. 없거나 안 쓰는 위치면 `None`이에요(`place::resolve`도 `seen_place_id`를 이것으로 봐요).
+pub(super) fn usable_place(conn: &Connection, place_id: i64) -> rusqlite::Result<Option<String>> {
     conn.query_row(
         "SELECT name FROM places WHERE place_id = ?1 AND deleted = 0 AND active = 1",
         [place_id],
