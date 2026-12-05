@@ -1671,6 +1671,488 @@ test('backup_part: 드라이브가 오류면 internal이고 잠금을 잡은 채
   assert.equal(u.fetchInLock, 0);
 });
 
+/* ───── backup_done·정리·backup_list·backup_get: 다 모인 백업, 날짜로 정리, 되살리기 ───── */
+
+const OLD_EP = '3e'.repeat(16); // 정리 시험의 옛 판 번호
+// id의 조각들과 맞는 manifest(약속 4-7의 칸 열세 개). 만든 때는 1분 전
+const manifestOf = (id, parts, epoch = EPOCH) => {
+  const kind = id.startsWith('db-') ? 'full' : id.startsWith('delta-') ? 'delta' : 'photos';
+  return {
+    v: 1, kind, backup_id: id, epoch, server: SERVER, server_version: '0.1.0', schema_version: 1,
+    created_at: T0 - 60000, chg_max: kind === 'photos' ? null : 42, base_backup_id: kind === 'delta' ? DB_ID : null,
+    parts: parts.map((b, i) => ({ seq: i + 1, size: b.length, sha256: sha(b) })),
+    total_size: parts.reduce((s, b) => s + b.length, 0), sha256: sha(Buffer.concat(parts)),
+  };
+};
+// 조각들을 seq 1부터 backup_part로 보내요 → 그 조각들과 맞는 manifest. over는 봉투 칸을 바꿔요(다른 판 번호 등)
+const sendBackup = (g, id, parts, over = {}) => {
+  parts.forEach((b, i) => assert.equal(part(g, id, i + 1, b, {}, over).ok, true, id + ' 조각 ' + (i + 1)));
+  return manifestOf(id, parts, over.epoch || EPOCH);
+};
+// backup_done을 보내요 → 답 객체
+const finish = (g, id, manifest, over = {}) => post(g, 'backup_done', { backup_id: id, manifest }, over);
+// 백업 폴더 하나: [재고 백업]/id, photos는 [재고 백업]/사진/id
+const dirOf = (g, id) => {
+  const root = only(dirs(g, null, '재고 백업'));
+  return only(dirs(g, id.startsWith('photos-') ? only(dirs(g, root, '사진')) : root, id), id);
+};
+// 그 폴더의 휴지통에 없는 manifest.json들
+const manifests = (g, dir) => filesIn(g, dir).filter((f) => f.name === 'manifest.json');
+// 백업 폴더를 미리 넣어요. 설명이 gp1 …이면 다 모인 것, ''이면 다 모이지 않은 것
+const GP1 = 'gp1 {"created_at":0,"total_size":1,"parts":1,"chg_max":null,"base_backup_id":null}';
+const oldDir = (g, parent, id, desc = GP1) => { const d = g.drive.addFolder(id, parent); d.desc = desc; return d; };
+// 바로 안의 휴지통에 없는 폴더 이름들(이름 순)
+const liveDirs = (g, parent) => g.drive.folders.filter((x) => x.parent === parent.id && !x.trashed).map((x) => x.name).sort();
+// 2026-12-04의 [재고 백업]에 미리 넣는 옛 백업들 → {root, photos}
+const oldBackups = (g) => {
+  const root = g.drive.addFolder('재고 백업');
+  const photos = g.drive.addFolder('사진', root);
+  for (const id of [
+    'db-20261104-030000-' + EPOCH, // 30일 전: 매일 것으로 남아요
+    'db-20261103-030000-' + EPOCH, // 31일 전이고 11월의 첫 것이 아니에요
+    'db-20261101-030000-' + OLD_EP, // 11월의 첫 것(판 번호는 안 가려요)
+    'db-20251201-030000-' + EPOCH, // 12달 전 달의 첫 것
+    'db-20251101-030000-' + EPOCH, // 13달 전 달의 첫 것
+    'db-20261005-030000-' + EPOCH, // 10월의 첫 다 모인 것
+    'db-20261009-030000-' + EPOCH,
+  ]) oldDir(g, root, id);
+  oldDir(g, root, 'db-20261002-030000-' + EPOCH, ''); // 이름으로는 10월의 첫 것이지만 다 모이지 않았어요(설명 없음)
+  oldDir(g, photos, 'photos-20261120-031000'); // 14일 전
+  oldDir(g, photos, 'photos-20261119-031000'); // 15일 전
+  // delta는 안의 파일이 만들어진 때로 봐요
+  g.drive.addFile('part-00001', oldDir(g, root, 'delta-' + OLD_EP + '-A'), 'gp1 1 x', 'x').created = T0 - 31 * DAY;
+  g.drive.addFile('part-00001', oldDir(g, root, 'delta-' + OLD_EP + '-B'), 'gp1 1 x', 'x').created = T0 - 29 * DAY;
+  g.drive.addFolder('내 자료', root); // 사장님이 넣은 폴더
+  return { root, photos };
+};
+
+test('backup_done: 조각이 다 맞으면 manifest.json을 쓰고 parts·total_size를 답해요', () => {
+  const g = world();
+  g.props.set('inv:full', '123');
+  const m = sendBackup(g, DB_ID, [chunk(10, 1), chunk(20, 2)]);
+  assert.deepEqual(finish(g, DB_ID, m), { ok: true, parts: 2, total_size: 30, pruned: 0, trashed: 0, now: T0 });
+  const dir = dirOf(g, DB_ID);
+  assert.deepEqual(JSON.parse(only(manifests(g, dir)).bytes.toString('utf8')), m, '보낸 manifest 그대로');
+  assert.equal(dir.desc, `gp1 {"created_at":${T0 - 60000},"total_size":30,"parts":2,"chg_max":42,"base_backup_id":null}`);
+  assert.deepEqual(filesIn(g, dir).map((f) => f.name), ['part-00001', 'part-00002', 'manifest.json'], '조각은 그대로');
+  assert.equal(g.props.get('inv:full'), String(T0), 'full이면 다 모인 때를 적어요');
+  // delta·photos는 inv:full을 안 바꿔요
+  g.props.set('inv:full', '123');
+  const d = sendBackup(g, DELTA_A, [chunk(7, 3)]);
+  assert.deepEqual(finish(g, DELTA_A, d), { ok: true, parts: 1, total_size: 7, pruned: 0, trashed: 0, now: T0 });
+  assert.equal(dirOf(g, DELTA_A).desc, `gp1 {"created_at":${T0 - 60000},"total_size":7,"parts":1,"chg_max":42,"base_backup_id":"${DB_ID}"}`);
+  const p = sendBackup(g, PH_ID, [chunk(5, 4), chunk(6, 5)]);
+  assert.deepEqual(finish(g, PH_ID, p), { ok: true, parts: 2, total_size: 11, pruned: 0, trashed: 0, now: T0 });
+  assert.deepEqual(JSON.parse(only(manifests(g, dirOf(g, PH_ID))).bytes.toString('utf8')), p);
+  assert.equal(dirOf(g, PH_ID).desc, `gp1 {"created_at":${T0 - 60000},"total_size":11,"parts":2,"chg_max":null,"base_backup_id":null}`);
+  assert.equal(g.props.get('inv:full'), '123');
+  // 다시 보내도 manifest.json은 하나예요
+  assert.equal(finish(g, DB_ID, m).ok, true);
+  only(manifests(g, dir), '다시 보내도 하나');
+});
+
+test('backup_done: 조각이 덜 왔으면 parts_missing과 missing[]', () => {
+  const g = world();
+  const a = chunk(10, 1), b = chunk(20, 2), c = chunk(30, 3);
+  assert.equal(part(g, DB_ID, 1, a).ok, true);
+  assert.equal(part(g, DB_ID, 3, c).ok, true);
+  const m = manifestOf(DB_ID, [a, b, c]);
+  const MISS = (missing) => ({ ok: false, code: 'parts_missing', msg: '조각이 덜 왔어요.', missing, now: T0 });
+  assert.deepEqual(finish(g, DB_ID, m), MISS([2]));
+  const wrong = { ...m, parts: [{ ...m.parts[0], sha256: sha(b) }, m.parts[1], m.parts[2]] };
+  assert.deepEqual(finish(g, DB_ID, wrong), MISS([2]), '덜 온 것을 해시보다 먼저 봐요');
+  const dir = dirOf(g, DB_ID);
+  assert.deepEqual(manifests(g, dir), [], 'manifest.json을 안 써요');
+  assert.equal(dir.desc, '', '다 모인 것으로 안 적어요');
+  assert.equal(g.props.has('inv:full'), false);
+  // 폴더가 아예 없으면 전부예요(폴더를 만들지 않아요)
+  const y = 'db-20261203-030000-' + EPOCH;
+  assert.deepEqual(finish(g, y, manifestOf(y, [a, b, c])), MISS([1, 2, 3]));
+  assert.deepEqual(finish(g, PH_ID, manifestOf(PH_ID, [a])), MISS([1]), '사진 폴더가 없어도');
+  const root = only(dirs(g, null, '재고 백업'));
+  assert.deepEqual([dirs(g, root, y), dirs(g, root, '사진')], [[], []]);
+  assert.equal(part(g, DB_ID, 2, b).ok, true);
+  assert.equal(finish(g, DB_ID, m).ok, true, '마저 오면 돼요');
+});
+
+test('backup_done: 크기·해시가 받은 것과 다르면 bad_hash', () => {
+  const g = world();
+  const a = chunk(10, 1), b = chunk(20, 2);
+  const m = sendBackup(g, DB_ID, [a, b]);
+  const [p1, p2] = m.parts;
+  const HASH = { ok: false, code: 'bad_hash', msg: '조각이 받은 것과 달라요.', now: T0 };
+  assert.deepEqual(finish(g, DB_ID, { ...m, parts: [{ ...p1, sha256: sha(b) }, p2] }), HASH, '첫 조각의 sha256');
+  assert.deepEqual(finish(g, DB_ID, { ...m, parts: [{ ...p1, size: 11 }, p2], total_size: 31 }), HASH, '첫 조각의 size');
+  assert.deepEqual(finish(g, DB_ID, { ...m, parts: [p1, { ...p2, sha256: sha(a) }] }), HASH, '둘째 조각의 sha256');
+  assert.deepEqual(manifests(g, dirOf(g, DB_ID)), []);
+  assert.equal(finish(g, DB_ID, m).ok, true, '맞는 manifest는 돼요');
+});
+
+test('backup_done: 같은 이름 조각이 둘이면 덜 온 것으로 봐요', () => {
+  const g = world();
+  const a = chunk(10, 1);
+  const m = sendBackup(g, DB_ID, [a, chunk(20, 2)]);
+  const dir = dirOf(g, DB_ID);
+  g.drive.addFile('part-00001', dir, 'gp1 10 ' + sha(a), a); // 다시 보낸 조각이 겹쳐 같은 이름이 둘
+  assert.deepEqual(finish(g, DB_ID, m), { ok: false, code: 'parts_missing', msg: '조각이 덜 왔어요.', missing: [1], now: T0 });
+  assert.deepEqual(manifests(g, dir), []);
+  assert.equal(dir.desc, '');
+});
+
+test('backup_done: manifest의 종류·이름·판 번호가 안 맞으면 bad_backup_id, 모양이 틀리면 bad_request', () => {
+  const g = world();
+  const a = chunk(10, 1), b = chunk(20, 2);
+  const m = sendBackup(g, DB_ID, [a, b]);
+  const d = sendBackup(g, DELTA_A, [a]);
+  const NO = { ok: false, code: 'bad_backup_id', msg: '백업 이름이 규칙과 달라요.', now: T0 };
+  const BAD = { ok: false, code: 'bad_request', msg: '요청 모양이 틀려요.', now: T0 };
+  const OLD_ID = 'db-20261202-030000-' + EPOCH; // 그제
+  for (const [why, id, man] of [
+    ['kind가 delta인 db- 이름', DB_ID, { ...m, kind: 'delta' }],
+    ['manifest.backup_id가 다른 이름', DB_ID, { ...m, backup_id: 'db-20261204-040000-' + EPOCH }],
+    ['manifest.epoch이 EPOCH2', DB_ID, { ...m, epoch: EPOCH2 }],
+    ['그제 날짜 이름', OLD_ID, { ...m, backup_id: OLD_ID }],
+    ['꼴이 틀린 이름', '../x', { ...m, backup_id: '../x' }],
+  ]) assert.deepEqual(finish(g, id, man), NO, why);
+  const without = (k) => { const x = { ...m }; delete x[k]; return x; };
+  const sized = (len) => {
+    const x = { ...m, pad: '' };
+    x.pad = 'x'.repeat(len - JSON.stringify(x).length);
+    assert.equal(JSON.stringify(x).length, len);
+    return x;
+  };
+  const row = (i, over) => m.parts.map((p, k) => (k === i ? { ...p, ...over } : p));
+  for (const [why, man] of [
+    ['v 2', { ...m, v: 2 }],
+    ['parts []', { ...m, parts: [], total_size: 0 }],
+    ['total_size가 합과 다름', { ...m, total_size: 31 }],
+    ['delta가 아닌데 base_backup_id', { ...m, base_backup_id: DB_ID }],
+    ['manifest 262,145글자', sized(262145)],
+    ['sha256 칸 없음', without('sha256')],
+    ['server가 OTHER', { ...m, server: OTHER }],
+    ['server_version 칸 없음', without('server_version')],
+    ["schema_version이 '1'", { ...m, schema_version: '1' }],
+    // 약속 4-7의 나머지 규칙
+    ['seq가 겹침', { ...m, parts: row(1, { seq: 1 }) }],
+    ['seq 0', { ...m, parts: row(0, { seq: 0 }) }],
+    ['seq 100000', { ...m, parts: row(0, { seq: 100000 }) }],
+    ['size 0', { ...m, parts: row(0, { size: 0 }), total_size: 20 }],
+    ['size 4,194,305', { ...m, parts: row(0, { size: MB4 + 1 }), total_size: MB4 + 21 }],
+    ['조각 sha256 63자', { ...m, parts: row(0, { sha256: sha(a).slice(1) }) }],
+    ['조각 줄이 null', { ...m, parts: [null, m.parts[1]] }],
+    ['created_at 1.5', { ...m, created_at: 1.5 }],
+    ['chg_max 칸 없음', without('chg_max')],
+    ["chg_max '42'", { ...m, chg_max: '42' }],
+    ['base_backup_id 칸 없음', without('base_backup_id')],
+    ['server_version 41자', { ...m, server_version: 'v'.repeat(41) }],
+    ['sha256 대문자', { ...m, sha256: m.sha256.toUpperCase() }],
+    ['manifest 칸 없음', undefined],
+    ['manifest가 null', null],
+    ['manifest가 배열', [m]],
+    ['manifest가 글', JSON.stringify(m)],
+  ]) assert.deepEqual(finish(g, DB_ID, man), BAD, why);
+  for (const [why, man] of [['delta인데 base_backup_id가 null', { ...d, base_backup_id: null }], ['delta인데 base_backup_id가 photos 이름', { ...d, base_backup_id: PH_ID }]]) {
+    assert.deepEqual(finish(g, DELTA_A, man), BAD, why);
+  }
+  // JSON의 1e400처럼 끝이 없는 수는 정수가 아니에요
+  for (const k of ['created_at', 'chg_max', 'schema_version']) {
+    const body = JSON.stringify(envelope('backup_done', { backup_id: DB_ID, manifest: { ...m, [k]: 7 } })).replace(`"${k}":7,`, `"${k}":1e400,`);
+    assert.ok(body.includes('1e400'));
+    assert.deepEqual(raw(g, body), BAD, k + ' 1e400');
+  }
+  assert.deepEqual([manifests(g, dirOf(g, DB_ID)), manifests(g, dirOf(g, DELTA_A))], [[], []], '아무것도 안 써요');
+  assert.equal(finish(g, DB_ID, sized(262144)).ok, true, '262,144글자까지는 돼요(모르는 칸은 그대로 둬요)');
+  assert.equal(finish(g, DB_ID, { ...m, server_version: 'v'.repeat(40), chg_max: null }).ok, true, 'server_version 40자·chg_max null은 돼요');
+});
+
+test('backup_done: 본문 상한은 327,680글자', () => {
+  const g = world();
+  const fields = { backup_id: DB_ID, manifest: manifestOf(DB_ID, [chunk(10)]) };
+  assert.deepEqual(postLen(g, 'backup_done', fields, 327680), { ok: false, code: 'parts_missing', msg: '조각이 덜 왔어요.', missing: [1], now: T0 });
+  assert.deepEqual(postLen(g, 'backup_done', fields, 327681), { ok: false, code: 'bad_request', msg: '요청 모양이 틀려요.', now: T0 });
+});
+
+test('backup_done: 조각 내용을 다시 읽지 않고 남은 옛 조각을 지워요', () => {
+  const g = world();
+  assert.equal(part(g, DB_ID, 2, chunk(30, 9)).ok, true); // 먼저 보냈던 옛 조각
+  const m = sendBackup(g, DB_ID, [chunk(10, 1)]);
+  const dir = dirOf(g, DB_ID);
+  const old = only(filesIn(g, dir).filter((f) => f.name === 'part-00002'));
+  g.drive.addFile('part-00003', dir, '', 'x').trashed = true; // 휴지통에 있는 옛 조각은 지우려고 하지도 않아요
+  const reads = g.drive.blobReads;
+  assert.deepEqual(finish(g, DB_ID, m), { ok: true, parts: 1, total_size: 10, pruned: 0, trashed: 0, now: T0 });
+  assert.equal(g.drive.blobReads, reads, '조각 내용을 안 읽어요');
+  assert.deepEqual(filesIn(g, dir).map((f) => f.name), ['part-00001', 'manifest.json']);
+  assert.deepEqual(g.drive.apiCalls, [old.id], '옛 조각은 드라이브 API로 아주 지워요');
+});
+
+test('정리: 날짜로만 지워요', () => {
+  // 남는 것(오늘 백업 말고)
+  const KEEP = [
+    'db-20261104-030000-' + EPOCH, 'db-20261101-030000-' + OLD_EP, 'db-20251201-030000-' + EPOCH, 'db-20261005-030000-' + EPOCH,
+    'delta-' + OLD_EP + '-B', '내 자료', '사진',
+  ];
+  const g = world();
+  const { root, photos } = oldBackups(g);
+  const m = sendBackup(g, DB_ID, [chunk(10)]);
+  assert.deepEqual(finish(g, DB_ID, m), { ok: true, parts: 1, total_size: 10, pruned: 6, trashed: 0, now: T0 });
+  assert.deepEqual(liveDirs(g, root), [...KEEP, DB_ID].sort());
+  assert.deepEqual(liveDirs(g, photos), ['photos-20261120-031000']);
+  assert.equal(g.drive.apiCalls.length, 6, '드라이브 API로 아주 지워요');
+  // photos의 backup_done도 똑같이 정리해요
+  const h = world();
+  const hb = oldBackups(h);
+  assert.equal(finish(h, PH_ID, sendBackup(h, PH_ID, [chunk(10)])).pruned, 6);
+  assert.deepEqual([liveDirs(h, hb.root), liveDirs(h, hb.photos)], [[...KEEP].sort(), ['photos-20261120-031000', PH_ID].sort()]);
+});
+
+test('정리: delta의 backup_done은 정리하지 않아요', () => {
+  const g = world();
+  const { root, photos } = oldBackups(g);
+  const before = [liveDirs(g, root), liveDirs(g, photos)];
+  const m = sendBackup(g, DELTA_A, [chunk(10)]);
+  assert.deepEqual(finish(g, DELTA_A, m), { ok: true, parts: 1, total_size: 10, pruned: 0, trashed: 0, now: T0 });
+  assert.deepEqual([liveDirs(g, root), liveDirs(g, photos)], [[...before[0], DELTA_A].sort(), before[1]], '옛 폴더가 모두 남아요');
+  assert.deepEqual(g.drive.apiCalls, []);
+  // 드라이브 부르기가 [재고 백업]의 폴더 수에 따라 늘지 않아요
+  const cost = (n) => {
+    const h = world();
+    const hroot = h.drive.addFolder('재고 백업');
+    for (let i = 0; i < n; i++) oldDir(h, hroot, 'db-' + new Date(Date.UTC(2025, 0, 1 + i)).toISOString().slice(0, 10).replace(/-/g, '') + '-030000-' + EPOCH);
+    const hm = sendBackup(h, DELTA_A, [chunk(10)]);
+    let r;
+    const u = used(h, () => { r = finish(h, DELTA_A, hm); });
+    assert.equal(r.pruned, 0);
+    return u.drive;
+  };
+  assert.equal(cost(40), cost(0));
+});
+
+test('정리: 개수로는 안 지워요', () => {
+  const g = world();
+  const root = g.drive.addFolder('재고 백업');
+  const photos = g.drive.addFolder('사진', root);
+  const keep = ['db-20261110-030000-' + EPOCH, 'db-20261120-030000-' + EPOCH2, 'db-20261201-030000-' + EPOCH];
+  keep.forEach((id) => oldDir(g, root, id));
+  oldDir(g, photos, 'photos-20261125-031000');
+  g.drive.addFile('part-00001', oldDir(g, root, DELTA_B), 'gp1 1 x', 'x').created = T0 - 10 * DAY;
+  // 오늘·어제 이름의 백업 100개
+  for (let i = 0; i < 50; i++) for (const day of ['20261204', '20261203']) oldDir(g, root, `db-${day}-00${String(i).padStart(2, '0')}00-${EPOCH}`);
+  const m = sendBackup(g, DB_ID, [chunk(10)]);
+  assert.equal(finish(g, DB_ID, m).pruned, 0);
+  for (const id of [...keep, DELTA_B]) only(dirs(g, root, id), id);
+  assert.deepEqual(liveDirs(g, photos), ['photos-20261125-031000']);
+  assert.equal(liveDirs(g, root).length, 100 + keep.length + 3, '100개·30일 안의 옛 백업·delta·사진·오늘 것');
+});
+
+test('정리: 한 번에 20개까지, 실패해도 backup_done은 성공', () => {
+  const g = world();
+  const root = g.drive.addFolder('재고 백업');
+  // 18달 전 달의 25개: 그달의 첫 것도 12달이 지나서 다 지울 것이에요
+  const old = Array.from({ length: 25 }, (_, i) => `db-202506${String(i + 1).padStart(2, '0')}-030000-${EPOCH}`);
+  old.forEach((id) => oldDir(g, root, id));
+  assert.equal(finish(g, DB_ID, sendBackup(g, DB_ID, [chunk(10)])).pruned, 20);
+  assert.deepEqual(liveDirs(g, root).filter((n) => n.startsWith('db-2025')), old.slice(20), '오래된 이름부터 지워요');
+  const next = 'db-20261204-040000-' + EPOCH;
+  assert.equal(finish(g, next, sendBackup(g, next, [chunk(10)])).pruned, 5, '남은 것은 다음 전체 백업에서');
+  assert.deepEqual(liveDirs(g, root), [DB_ID, next]);
+  // 아주 지우기가 안 되면 휴지통으로 보내고 trashed로 알려요
+  const k = world();
+  const kroot = k.drive.addFolder('재고 백업');
+  const two = [oldDir(k, kroot, old[0]), oldDir(k, kroot, old[1])];
+  const km = sendBackup(k, DB_ID, [chunk(10)]);
+  k.drive.apiDelete = 'deny';
+  assert.deepEqual(finish(k, DB_ID, km), { ok: true, parts: 1, total_size: 10, pruned: 2, trashed: 2, now: T0 });
+  assert.deepEqual(two.map((x) => x.trashed), [true, true]);
+  // 휴지통으로도 못 보내도 backup_done은 성공이에요(manifest.json을 먼저 써요)
+  const h = world();
+  const hroot = h.drive.addFolder('재고 백업');
+  const stuck = oldDir(h, hroot, old[0]);
+  stuck.setTrashed = () => { throw new Error('Access denied: DriveApp.'); };
+  const hm = sendBackup(h, DB_ID, [chunk(10)]);
+  h.drive.apiDelete = 'throw';
+  assert.deepEqual(finish(h, DB_ID, hm), { ok: true, parts: 1, total_size: 10, pruned: 0, trashed: 0, now: T0 });
+  const hdir = dirOf(h, DB_ID);
+  only(manifests(h, hdir));
+  assert.ok(hdir.desc.startsWith('gp1 '), '다 모인 것으로 적어요');
+  assert.equal(h.props.get('inv:full'), String(T0));
+  assert.deepEqual(liveDirs(h, hroot), [old[0], DB_ID]);
+});
+
+test('정리: delta는 안의 파일(없으면 폴더)로 보고, 사장님 것과 놓인 자리가 맞는 이름만 지워요', () => {
+  const g = world();
+  const root = g.drive.addFolder('재고 백업');
+  const photos = g.drive.addFolder('사진', root);
+  // 빈 delta 폴더는 폴더가 만들어진 때로 봐요
+  oldDir(g, root, 'delta-' + OLD_EP + '-A').created = T0 - 31 * DAY;
+  oldDir(g, root, 'delta-' + EPOCH2 + '-A').created = T0 - 29 * DAY;
+  // 휴지통의 파일은 안 보고, 가장 새 파일로 봐요
+  const b = oldDir(g, root, 'delta-' + OLD_EP + '-B');
+  g.drive.addFile('part-00001', b, '', 'x').created = T0 - 31 * DAY;
+  Object.assign(g.drive.addFile('part-00002', b, '', 'x'), { trashed: true });
+  const c = oldDir(g, root, 'delta-' + EPOCH2 + '-B');
+  g.drive.addFile('part-00001', c, '', 'x').created = T0 - 40 * DAY;
+  g.drive.addFile('part-00002', c, '', 'x').created = T0 - 2 * DAY;
+  // 남의 것·주인 확인이 안 되는 것·휴지통에 있는 것·놓인 자리가 다른 것은 안 건드려요
+  oldDir(g, root, 'db-20250101-030000-' + EPOCH).owner = 'other@example.com';
+  oldDir(g, root, 'db-20250102-030000-' + EPOCH).ownerFail = true;
+  oldDir(g, root, 'db-20250103-030000-' + EPOCH).trashed = true;
+  oldDir(g, root, 'photos-20250101-031000'); // [재고 백업] 바로 안의 photos
+  oldDir(g, photos, 'db-20250104-030000-' + EPOCH); // 사진 안의 db
+  assert.equal(finish(g, DB_ID, sendBackup(g, DB_ID, [chunk(10)])).pruned, 2);
+  assert.deepEqual(liveDirs(g, root), [
+    'delta-' + EPOCH2 + '-A', 'delta-' + EPOCH2 + '-B', 'db-20250101-030000-' + EPOCH, 'db-20250102-030000-' + EPOCH,
+    'photos-20250101-031000', DB_ID, '사진',
+  ].sort());
+  assert.deepEqual(liveDirs(g, photos), ['db-20250104-030000-' + EPOCH]);
+  assert.equal(g.drive.apiCalls.length, 2, '휴지통에 있는 폴더는 지우려고 하지도 않아요');
+});
+
+test('backup_list: 관리자 비밀번호가 있어야 하고 틀림은 관리자 칸에 세요', () => {
+  const g = world();
+  const BAD = { ok: false, code: 'bad_request', msg: '요청 모양이 틀려요.', now: T0 };
+  for (const op of ['backup_list', 'backup_get']) {
+    for (const extra of [{}, { admin_pin: '' }, { pin: ADMIN }]) assert.deepEqual(post(g, op, { backup_id: DB_ID, ...extra }), BAD, op + ' ' + JSON.stringify(extra));
+  }
+  assert.equal(g.props.has(ADM_F), false, 'bad_request는 안 세요');
+  const WRONG = { ok: false, code: 'bad_admin_pin', msg: '관리자 비밀번호가 틀렸어요.', now: T0 };
+  assert.deepEqual(post(g, 'backup_list', { admin_pin: '111111' }), WRONG);
+  assert.deepEqual(failOf(g, ADM_F), { s: T0, n: 1, u: 0 });
+  assert.deepEqual(post(g, 'backup_get', { admin_pin: '111111', backup_id: DB_ID }), WRONG);
+  assert.deepEqual(failOf(g, ADM_F), { s: T0, n: 2, u: 0 }, 'backup_get도 같은 칸');
+  assert.equal(g.props.get(ADM_D), '2');
+  assert.deepEqual(post(g, 'backup_list', { admin_pin: ADMIN }, { server: OTHER, epoch: undefined }), { ok: true, current_epoch: null, epochs: [], photos: [], now: T0 });
+});
+
+test('backup_list: 판 번호별로 묶고 다 모이지 않은 폴더는 안 나와요', () => {
+  const g = world();
+  const list = () => post(g, 'backup_list', { admin_pin: ADMIN });
+  // 보낸 manifest → backup_list의 한 줄
+  const rowOf = (m) => ({ backup_id: m.backup_id, created_at: m.created_at, total_size: m.total_size, parts: m.parts.length, chg_max: m.chg_max, base_backup_id: m.base_backup_id });
+  const put = (id, createdAt, over = {}) => {
+    const m = { ...sendBackup(g, id, [chunk(10)], over), created_at: createdAt };
+    assert.equal(finish(g, id, m, over).ok, true, id);
+    return rowOf(m);
+  };
+  const f1 = put('db-20261203-030000-' + EPOCH, T0 - DAY), f2 = put(DB_ID, T0 - HOUR);
+  put(DELTA_A, 100);
+  const db = put(DELTA_B, 200);
+  const f3 = put('db-20261204-020000-' + EPOCH2, T0 - 60000, { epoch: EPOCH2 });
+  const p0 = put('photos-20261203-031000', T0 - DAY), p1 = put(PH_ID, T0 - 1000); // 옛것을 먼저 넣어도 새것부터 나와요
+  sendBackup(g, 'db-20261204-050000-' + EPOCH, [chunk(10)]); // 조각만 있는 폴더
+  // 휴지통의 폴더, 놓인 자리가 다른 폴더(backup_get이 찾지 않는 곳)는 다 모였어도 안 나와요
+  const root = only(dirs(g, null, '재고 백업'));
+  const desc = 'gp1 ' + JSON.stringify({ created_at: T0, total_size: 1, parts: 1, chg_max: 1, base_backup_id: null });
+  oldDir(g, root, 'db-20261204-060000-' + EPOCH, desc).trashed = true;
+  oldDir(g, root, 'photos-20261204-061000', desc);
+  oldDir(g, only(dirs(g, root, '사진')), 'db-20261204-070000-' + EPOCH, desc);
+  oldDir(g, root, '내 자료', desc);
+  oldDir(g, root, 'db-20261204-080000-' + EPOCH, desc.replace('gp1 ', 'gp2 ')); // 설명이 'gp1 '으로 시작해야 다 모인 것
+  const reads = g.drive.blobReads;
+  assert.deepEqual(list(), {
+    ok: true, current_epoch: null,
+    epochs: [{ epoch: EPOCH2, fulls: [f3], delta: null }, { epoch: EPOCH, fulls: [f2, f1], delta: db }],
+    photos: [p1, p0], now: T0,
+  });
+  assert.equal(g.drive.blobReads, reads, '파일은 열지 않아요(설명만 읽어요)');
+  // current_epoch은 지금 재고 서버가 마지막 hello에 알린 판 번호
+  assert.equal(post(g, 'hello').ok, true);
+  assert.equal(list().current_epoch, EPOCH);
+  assert.equal(post(g, 'hello', {}, { epoch: EPOCH2 }).ok, true);
+  assert.equal(list().current_epoch, EPOCH2);
+  // delta는 두 자리 가운데 created_at이 큰 것이에요(이름 순이 아니에요)
+  const da = put(DELTA_A, 300);
+  assert.deepEqual(list().epochs[1], { epoch: EPOCH, fulls: [f2, f1], delta: da });
+});
+
+test('backup_get: seq가 없으면 manifest, 있으면 조각', () => {
+  const g = world();
+  const get = (extra, over) => post(g, 'backup_get', { admin_pin: ADMIN, ...extra }, over);
+  const a = chunk(10, 1), b = chunk(20, 2);
+  const m = sendBackup(g, DB_ID, [a, b]);
+  assert.equal(finish(g, DB_ID, m).ok, true);
+  assert.deepEqual(get({ backup_id: DB_ID }), { ok: true, manifest: m, now: T0 });
+  assert.deepEqual(get({ backup_id: DB_ID, seq: null }), { ok: true, manifest: m, now: T0 }, 'seq가 null이면 없는 것');
+  assert.deepEqual(get({ backup_id: DB_ID, seq: 2 }), { ok: true, seq: 2, size: 20, sha256: sha(b), data: b.toString('base64'), now: T0 });
+  const NB = { ok: false, code: 'no_backup', msg: '그 백업이 없어요.', now: T0 };
+  assert.deepEqual(get({ backup_id: 'db-20261204-040000-' + EPOCH }), NB, '없는 backup_id');
+  assert.deepEqual(get({ backup_id: 'db-20261204-040000-' + EPOCH, seq: 1.5 }), NB, '폴더가 없으면 seq보다 먼저');
+  assert.deepEqual(get({ backup_id: DB_ID, seq: 3 }), NB, '없는 seq');
+  const y = 'db-20261203-030000-' + EPOCH;
+  sendBackup(g, y, [a]);
+  assert.deepEqual(get({ backup_id: y }), NB, 'manifest.json이 없는 폴더');
+  assert.deepEqual(get({ backup_id: y, seq: 1 }), { ok: true, seq: 1, size: 10, sha256: sha(a), data: a.toString('base64'), now: T0 });
+  assert.deepEqual(get({ backup_id: '../x' }), { ok: false, code: 'bad_backup_id', msg: '백업 이름이 규칙과 달라요.', now: T0 });
+  for (const seq of [0, 1.5, 100000, '1']) assert.deepEqual(get({ backup_id: DB_ID, seq }), { ok: false, code: 'bad_request', msg: '요청 모양이 틀려요.', now: T0 }, JSON.stringify(seq));
+  // 그제 날짜·다른 판 번호의 이름도 받아요(되살리기)
+  const root = only(dirs(g, null, '재고 백업'));
+  const oldId = 'db-20261202-030000-' + EPOCH2, z = chunk(3, 7);
+  const old = oldDir(g, root, oldId);
+  g.drive.addFile('manifest.json', old, '', JSON.stringify({ v: 1, backup_id: oldId }));
+  g.drive.addFile('part-00001', old, 'gp1 3 ' + sha(z), z);
+  assert.deepEqual(get({ backup_id: oldId }), { ok: true, manifest: { v: 1, backup_id: oldId }, now: T0 });
+  assert.deepEqual(get({ backup_id: oldId, seq: 1 }), { ok: true, seq: 1, size: 3, sha256: sha(z), data: z.toString('base64'), now: T0 });
+  assert.equal(get({ backup_id: 'delta-' + EPOCH2 + '-A' }).code, 'no_backup');
+  // 같은 이름이 둘이면 없는 것으로 봐요
+  g.drive.addFile('manifest.json', old, '', '{}');
+  g.drive.addFile('part-00001', old, '', z);
+  assert.deepEqual([get({ backup_id: oldId }), get({ backup_id: oldId, seq: 1 })], [NB, NB]);
+  // 사진 묶음은 [재고 백업]/사진/에서
+  const pm = sendBackup(g, PH_ID, [a]);
+  assert.equal(finish(g, PH_ID, pm).ok, true);
+  assert.deepEqual(get({ backup_id: PH_ID }), { ok: true, manifest: pm, now: T0 });
+  assert.equal(get({ backup_id: 'photos-20261204-235959' }).code, 'no_backup');
+});
+
+test('backup_get: 남의 파일·주인 확인이 안 되는 파일은 안 내줘요', () => {
+  for (const mark of [{ owner: 'other@example.com' }, { ownerFail: true }]) {
+    const g = world();
+    assert.equal(finish(g, DB_ID, sendBackup(g, DB_ID, [chunk(10)])).ok, true);
+    const dir = dirOf(g, DB_ID);
+    Object.assign(only(filesIn(g, dir).filter((f) => f.name === 'part-00001')), mark);
+    Object.assign(only(manifests(g, dir)), mark);
+    const reads = g.drive.blobReads;
+    assert.deepEqual(post(g, 'backup_get', { admin_pin: ADMIN, backup_id: DB_ID, seq: 1 }), NO_OWNER, '조각 ' + JSON.stringify(mark));
+    assert.deepEqual(post(g, 'backup_get', { admin_pin: ADMIN, backup_id: DB_ID }), NO_OWNER, 'manifest ' + JSON.stringify(mark));
+    assert.equal(g.drive.blobReads, reads, '내용을 읽지도 않아요');
+  }
+  // 백업 폴더가 남의 것이면
+  const h = world();
+  assert.equal(finish(h, DB_ID, sendBackup(h, DB_ID, [chunk(10)])).ok, true);
+  dirOf(h, DB_ID).owner = 'other@example.com';
+  assert.deepEqual(post(h, 'backup_get', { admin_pin: ADMIN, backup_id: DB_ID }), NO_OWNER);
+  assert.deepEqual(post(h, 'backup_get', { admin_pin: ADMIN, backup_id: DB_ID, seq: 1 }), NO_OWNER);
+});
+
+test('네 기능: admin·claim·backup_list·backup_get은 not_active·epoch·잠금이 같아요', () => {
+  const FOUR = ['admin', 'claim', 'backup_list', 'backup_get'];
+  // 넷의 관리자 비밀번호 칸: admin은 pin, 나머지는 admin_pin. backup_get은 없는 백업을 물어요
+  const send = (g, op, pin, over) => post(g, op, op === 'admin' ? { pin } : { admin_pin: pin, ...(op === 'backup_get' ? { backup_id: DB_ID } : {}) }, over);
+  // ① 기능 표
+  const { gs } = world();
+  const ops = gs.INV_OPS_;
+  const keys = (flag) => Object.keys(ops).filter((k) => ops[k][flag] === true).sort();
+  assert.deepEqual(keys('free'), ['admin', 'backup_get', 'backup_list', 'claim']);
+  assert.deepEqual(keys('noEpoch'), ['admin', 'backup_get', 'backup_list', 'claim', 'hello']);
+  // ② 아무도 안 정함 · 다른 서버 번호 · epoch 없음에서도 넷은 받아요(claim은 따로 만든 월드에서)
+  const WANT = {
+    admin: { ok: true, now: T0 }, claim: { ok: true, claimed: true, now: T0 },
+    backup_list: { ok: true, current_epoch: null, epochs: [], photos: [], now: T0 },
+    backup_get: { ok: false, code: 'no_backup', msg: '그 백업이 없어요.', now: T0 },
+  };
+  for (const [why, make, over] of [['(a) 아무도 안 정함', () => world({ claim: false }), {}], ['(b) 다른 서버 번호', () => world(), { server: OTHER }], ['(c) epoch 없음', () => world(), { epoch: undefined }]]) {
+    const g = make();
+    for (const op of FOUR) assert.deepEqual(send(op === 'claim' ? make() : g, op, ADMIN, over), WANT[op], why + ' ' + op);
+  }
+  // ③ 나머지 기능(뒤 태스크가 더하는 것까지)은 다른 서버 번호면 not_active
+  const g = world();
+  for (const op of Object.keys(g.gs.INV_OPS_).filter((k) => !g.gs.INV_OPS_[k].free)) assert.deepEqual(post(g, op, {}, { server: OTHER }), NOT, op);
+  // ④ 넷을 섞어 11번 틀리면 12번째에는 넷 모두 맞는 값이어도 admin_locked
+  const k = world();
+  for (let i = 1; i <= 11; i++) assert.equal(send(k, FOUR[i % 4], '111111').code, 'bad_admin_pin', i + '번째 ' + FOUR[i % 4]);
+  for (const op of FOUR) assert.equal(send(k, op, ADMIN).code, 'admin_locked', op);
+});
+
 /* ───── 표면: 웹 화면에서 부를 수 있는 함수와 ES5 ───── */
 
 // 이 계획 전에 Code.gs에 있던 '_'로 안 끝나는 함수(109개)
