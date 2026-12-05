@@ -581,6 +581,58 @@ pub fn db_bytes(ts: &TestServer) -> Vec<u8> {
     bytes
 }
 
+/// 앱 응답(`/api/v1`)의 어떤 깊이에도 없어야 하는 칸 이름(약속 2-1). 계획 1B·4의 시험도 이 목록으로 봐요.
+pub const FORBIDDEN_APP_KEYS: [&str; 17] = [
+    "cost",
+    "cost_auto",
+    "cost_cleared",
+    "cost_rule",
+    "cost_wait",
+    "cost_wait_count",
+    "cost_wait_fill",
+    "payment",
+    "payment_own",
+    "payment_methods",
+    "default_payment",
+    "release_price",
+    "marks",
+    "data",
+    "auto",
+    "before",
+    "after",
+];
+
+/// JSON의 모든 깊이에서 객체 칸 이름을 보고 `FORBIDDEN_APP_KEYS`에 든 칸의 경로를 돌려줘요(`units[0].cost`처럼.
+/// 맨 위 칸은 이름만이에요). 걸린 칸의 값 안도 계속 봐요. 값은 돌려주지 않아요(실패 글에 찍어도 돼요).
+pub fn forbidden_keys_in(v: &Value) -> Vec<String> {
+    fn walk(v: &Value, path: &str, out: &mut Vec<String>) {
+        match v {
+            Value::Object(m) => {
+                for (k, x) in m {
+                    let here = if path.is_empty() {
+                        k.clone()
+                    } else {
+                        format!("{path}.{k}")
+                    };
+                    if FORBIDDEN_APP_KEYS.contains(&k.as_str()) {
+                        out.push(here.clone());
+                    }
+                    walk(x, &here, out);
+                }
+            }
+            Value::Array(items) => {
+                for (i, x) in items.iter().enumerate() {
+                    walk(x, &format!("{path}[{i}]"), out);
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    walk(v, "", &mut out);
+    out
+}
+
 /// 시험이 DB에 줄을 넣는 도우미. 번호는 무작위로 정해요(차례 번호는 트리거가 막아요).
 pub mod seed {
     use super::{insert_alias, insert_place, insert_supplier, TestServer};
