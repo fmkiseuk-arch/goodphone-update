@@ -7,9 +7,11 @@ pub mod edit;
 pub mod gate;
 pub mod input;
 pub mod login;
+pub mod lookup;
 pub mod models;
 pub mod naming;
 pub mod notices;
+pub mod photos;
 pub mod record;
 pub mod session;
 pub mod view;
@@ -118,6 +120,7 @@ pub fn build() -> (Router<St>, Vec<(&'static str, &'static str)>) {
         .get("/cost-wait", cost::list)
         .post("/cost-wait/apply", cost::apply)
         .post("/cost-wait/paste", cost::paste)
+        .post("/lookup", lookup::lookup)
         .into_parts()
 }
 
