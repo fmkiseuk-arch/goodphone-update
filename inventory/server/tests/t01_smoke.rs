@@ -1,9 +1,13 @@
 //! 꾸러미 뼈대 시험: 판 번호, testkit 피처, 서버 번호 파일, 기다리는 시간, 남은 디스크, 로그 한 줄, 한도 숫자.
 
+use goodphone_server::clock::TestClock;
 use goodphone_server::config::{load_or_create_server_id, ServerConfig, Timing};
 use goodphone_server::disk::{Disk, FakeDisk, RealDisk};
+use goodphone_server::door::fake::FakeDoor;
 use goodphone_server::limits;
 use goodphone_server::log::Log;
+use goodphone_server::testkit::{DOOR_KEY, T0};
+use goodphone_server::{build_state, Parts};
 use std::io::ErrorKind;
 use std::net::SocketAddr;
 use std::path::Path;
@@ -59,6 +63,48 @@ fn server_id_file_is_trimmed_and_a_broken_one_is_refused() {
         // 망가진 파일을 새 번호로 덮지 않아요(서버 번호가 바뀌면 입구가 다른 서버로 봐요).
         assert_eq!(std::fs::read_to_string(cfg.server_id_file()).unwrap(), bad);
     }
+}
+
+#[test]
+fn start_stops_and_logs_when_server_id_cannot_be_read() {
+    // `server_id`가 폴더라 읽지 못해요(없음이 아니에요). 새 번호를 만들면 입구가 다른 서버로 보니 켜지 않고,
+    // 어느 파일인지와 오류 종류를 로그 한 줄에 남겨요.
+    let dir = tempfile::tempdir().unwrap();
+    let cfg = ServerConfig::new(dir.path().to_path_buf());
+    std::fs::create_dir_all(cfg.server_id_file().join("inner")).unwrap();
+    let log = Log::memory();
+    let clock = TestClock::at(T0);
+    let parts = Parts {
+        cfg: cfg.clone(),
+        pc_clock: clock.clone(),
+        door: FakeDoor::new(clock, DOOR_KEY),
+        disk: FakeDisk::with(1 << 40),
+        log: Arc::clone(&log),
+    };
+    assert!(build_state(parts).is_err(), "켜지면 안 돼요");
+    assert!(
+        cfg.server_id_file().is_dir(),
+        "서버 번호 파일을 새로 만들면 안 돼요"
+    );
+    let file = cfg.server_id_file().display().to_string();
+    let named: Vec<String> = log
+        .lines()
+        .into_iter()
+        .filter(|line| line.contains(&file))
+        .collect();
+    assert_eq!(
+        named.len(),
+        1,
+        "서버 번호 파일을 적은 로그 줄은 하나여야 해요: {named:?}"
+    );
+    let kind = named[0]
+        .split(' ')
+        .find_map(|field| field.strip_prefix("kind="));
+    assert!(
+        kind.is_some_and(|kind| !kind.is_empty()),
+        "오류 종류(kind)가 없어요: {}",
+        named[0]
+    );
 }
 
 #[test]

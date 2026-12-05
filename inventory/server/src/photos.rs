@@ -12,6 +12,7 @@ use crate::http::gate::Gate;
 use crate::http::scope::{drain, ApiResult, Out};
 use crate::ids;
 use crate::limits::{DISK_MIN, DRAIN_MAX, PHOTO_MAX};
+use crate::log::{io_kind, Log};
 use crate::St;
 use axum::body::Body;
 use axum::extract::rejection::PathRejection;
@@ -107,13 +108,13 @@ pub fn disk_low(st: &St) -> bool {
     low_free(st).is_some()
 }
 
-/// 켤 때 한 번(DB를 연 뒤, 듣기 전에. 계획 3의 되살리기 뒤에도 불러요): ① 임시 폴더의 파일을 모두 지워요(폴더가
-/// 없으면 만들어요) ② 받았다는데(`received_at`) 파일이 없거나 크기가 다른 사진을 한 쓰기 트랜잭션에서 다시
-/// 기다려요(`size`·`received_at`을 비우고 `wanted_since = now_ms`). 돌린 줄 수를 돌려줘요. 폰이 아직 그 사진을
-/// 갖고 있으면 목록에서 `send`를 보고 다시 보내요(설계 5-5).
-pub fn reconcile(cfg: &ServerConfig, db: &Db, now_ms: i64) -> Result<usize, ApiError> {
+/// 켤 때 한 번(DB를 연 뒤, 듣기 전에. 계획 3의 되살리기 뒤에도 불러요): ① 임시 폴더의 것을 모두 지워요(폴더가
+/// 없으면 만들어요. 지우지 못한 것은 로그 한 줄을 남기고 건너뛰어요) ② 받았다는데(`received_at`) 파일이 없거나
+/// 크기가 다른 사진을 한 쓰기 트랜잭션에서 다시 기다려요(`size`·`received_at`을 비우고 `wanted_since = now_ms`).
+/// 돌린 줄 수를 돌려줘요. 폰이 아직 그 사진을 갖고 있으면 목록에서 `send`를 보고 다시 보내요(설계 5-5).
+pub fn reconcile(cfg: &ServerConfig, db: &Db, now_ms: i64, log: &Log) -> Result<usize, ApiError> {
     let tmp = cfg.photos_tmp_dir();
-    clear_dir(&tmp).map_err(|e| {
+    clear_dir(&tmp, log).map_err(|e| {
         ApiError::of(Code::Internal).msg(format!(
             "사진 임시 폴더를 비우지 못했어요({}): {e}",
             tmp.display()
@@ -145,13 +146,25 @@ pub fn reconcile(cfg: &ServerConfig, db: &Db, now_ms: i64) -> Result<usize, ApiE
     })
 }
 
-/// 폴더를 만들고(있으면 그대로) 그 안의 파일을 모두 지워요. 안의 폴더는 두어요.
-fn clear_dir(dir: &Path) -> io::Result<()> {
+/// 폴더를 만들고(있으면 그대로) 그 안의 것을 모두 지워요. 지우지 못한 것(남이 연 파일, 폴더 등)은 경로와 오류
+/// 종류를 로그 한 줄에 남기고 건너뛰어요. 하나 때문에 서버가 켜지지 않으면 안 돼요.
+fn clear_dir(dir: &Path, log: &Log) -> io::Result<()> {
     fs::create_dir_all(dir)?;
     for entry in fs::read_dir(dir)? {
-        let entry = entry?;
-        if !entry.file_type()?.is_dir() {
-            fs::remove_file(entry.path())?;
+        // 항목을 못 읽었으면 폴더 경로를, 못 지웠으면 그 항목의 경로를 적어요.
+        let (path, removed) = match entry {
+            Ok(entry) => {
+                let path = entry.path();
+                let removed = fs::remove_file(&path);
+                (path, removed)
+            }
+            Err(e) => (dir.to_path_buf(), Err(e)),
+        };
+        if let Err(e) = removed {
+            log.line(
+                "photo_tmp",
+                &[("path", path.display().to_string()), ("kind", io_kind(&e))],
+            );
         }
     }
     Ok(())

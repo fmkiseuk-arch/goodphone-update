@@ -641,6 +641,87 @@ fn startup_reconcile() {
     assert_eq!(received_at(&ts, &b.sha), Some(T0));
 }
 
+/// 로그 줄의 `kind=` 값(빈칸 앞까지).
+fn kind_in(line: &str) -> Option<&str> {
+    line.split(' ')
+        .find_map(|field| field.strip_prefix("kind="))
+}
+
+/// `needle`이 든 로그 줄들.
+fn log_lines_with(ts: &TestServer, needle: &str) -> Vec<String> {
+    ts.log
+        .lines()
+        .into_iter()
+        .filter(|line| line.contains(needle))
+        .collect()
+}
+
+#[test]
+fn start_survives_a_locked_temp_file() {
+    // 임시 폴더에 지우지 못하는 것(`x.part`라는 비어 있지 않은 폴더. 리눅스·윈도우 모두 `remove_file`이
+    // 실패해요)이 있어도 켜지고, 그것은 로그 한 줄만 남기고 건너뛰고, 사진 맞춰 보기의 DB 쪽도 그대로 해요.
+    let (ts, kim) = start();
+    let a = pic("A", 3000);
+    register(
+        &ts,
+        &kim,
+        &body_of(&ts, &batch_n(1), vec![unit_with(1, &[&a.sha])]),
+    );
+    assert_stored(&put(&ts, &kim, &a.sha, &a.bytes));
+    std::fs::remove_file(photo_file(&ts, &a.sha))
+        .unwrap_or_else(|e| panic!("사진 파일을 지우지 못했어요: {e}"));
+    let stuck = ts.state.cfg.photos_tmp_dir().join("x.part");
+    std::fs::create_dir_all(&stuck).unwrap_or_else(|e| panic!("폴더를 만들지 못했어요: {e}"));
+    std::fs::write(stuck.join("inner"), b"junk")
+        .unwrap_or_else(|e| panic!("폴더 안 파일을 만들지 못했어요: {e}"));
+    ts.clock.add(60_000);
+
+    let ts = ts.restart();
+    assert_eq!(ts.http().get("/api/v1/hello").status, 200);
+    assert_eq!(photo_row(&ts, &a.sha), (None, None, T0 + 60_000));
+    let named = log_lines_with(&ts, "x.part");
+    assert_eq!(
+        named.len(),
+        1,
+        "x.part를 적은 로그 줄은 하나여야 해요: {named:?}"
+    );
+    assert!(
+        kind_in(&named[0]).is_some_and(|kind| !kind.is_empty()),
+        "오류 종류(kind)가 없어요: {}",
+        named[0]
+    );
+}
+
+/// 윈도우에서 진짜 `.part` 파일을 남이 지우지 못하게(`share_mode(0)`) 연 채로 다시 켜요.
+#[cfg(windows)]
+#[test]
+fn start_survives_an_open_temp_file() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let ts = TestServer::start();
+    let held = ts.state.cfg.photos_tmp_dir().join("x.part");
+    let file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .share_mode(0)
+        .open(&held)
+        .unwrap_or_else(|e| panic!("임시 파일을 열지 못했어요: {e}"));
+    let ts = ts.restart();
+    assert_eq!(ts.http().get("/api/v1/hello").status, 200);
+    let named = log_lines_with(&ts, "x.part");
+    assert_eq!(
+        named.len(),
+        1,
+        "x.part를 적은 로그 줄은 하나여야 해요: {named:?}"
+    );
+    assert!(
+        kind_in(&named[0]).is_some_and(|kind| !kind.is_empty()),
+        "오류 종류(kind)가 없어요: {}",
+        named[0]
+    );
+    // 임시 폴더를 지울 수 있게 서버보다 먼저 닫아요.
+    drop(file);
+}
+
 #[test]
 fn photo_routes_keys_and_ids() {
     let (ts, kim) = start();

@@ -115,12 +115,22 @@ pub fn build_state(parts: Parts) -> Result<St, StartError> {
     } = parts;
     std::fs::create_dir_all(&cfg.data_dir)
         .map_err(|e| StartError::Io(format!("{}: {e}", cfg.data_dir.display())))?;
-    let server_id =
-        config::load_or_create_server_id(&cfg).map_err(|e| StartError::Io(e.to_string()))?;
+    // 서버 번호를 못 읽으면 켜지 않아요(새 번호로 켜면 입구가 이 PC를 다른 서버로 봐요). 어느 파일인지와
+    // 오류 종류를 로그에 남겨요.
+    let server_id = config::load_or_create_server_id(&cfg).map_err(|e| {
+        log.line(
+            "server_id",
+            &[
+                ("file", cfg.server_id_file().display().to_string()),
+                ("kind", log::io_kind(&e)),
+            ],
+        );
+        StartError::Io(e.to_string())
+    })?;
     let clock = Arc::new(ServerClock::new(pc_clock));
     let db = Db::open(&cfg.db_path()).map_err(StartError::Db)?;
     // 듣기 전에 한 번: 임시 사진을 지우고, 받았다는데 파일이 없거나 크기가 다른 사진을 다시 기다려요(설계 5-5).
-    if let Err(e) = photos::reconcile(&cfg, &db, clock.now_ms()) {
+    if let Err(e) = photos::reconcile(&cfg, &db, clock.now_ms(), &log) {
         db.close();
         return Err(StartError::Io(e.message));
     }
