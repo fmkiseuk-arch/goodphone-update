@@ -16,6 +16,7 @@ pub mod jcs;
 pub mod jobs;
 pub mod limits;
 pub mod log;
+pub mod lookup;
 pub mod mode;
 pub mod models;
 pub mod numbers;

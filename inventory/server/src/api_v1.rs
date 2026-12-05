@@ -9,9 +9,9 @@ use crate::http::scope::{drain, ApiResult, Out};
 use crate::intake::body::RECEIVE_METHODS;
 use crate::intake::{check, register};
 use crate::limits::DRAIN_MAX;
-use crate::photos;
 use crate::work::{self, Source};
 use crate::St;
+use crate::{lookup, photos};
 use axum::body::Body;
 use axum::extract::State;
 use axum::handler::Handler;
@@ -86,6 +86,8 @@ pub fn build() -> (Router<St>, Vec<(&'static str, &'static str)>) {
         .get("/lists", lists)
         .post("/check", check::check)
         .post("/batches", register::batches)
+        .get("/lookup", lookup::lookup)
+        .get("/batches/recent", lookup::recent)
         .get("/batches/{batch_id}/photos", photos::list)
         .put("/photos/{sha256}", photos::put)
         .into_parts()
