@@ -7,10 +7,23 @@ use serde_json::{json, Value};
 
 /// 서버 PC 시계가 구글 시각과 이만큼 넘게 다르면 알려요(5분, 설계 11-5).
 pub const CLOCK_NOTICE_MS: i64 = 300_000;
+/// `Ops`가 주는 알림(계획 3): 이 차례로, 이 글로 더해요. 모르는 코드는 버려요.
+const OPS_NOTICES: [(&str, &str); 3] = [
+    ("backup_stale", "백업이 하루 넘게 안 됐어요"),
+    (
+        "restored",
+        "백업에서 되살린 서버예요. 서버 상태를 확인해 주세요",
+    ),
+    (
+        "sac_on",
+        "스마트 앱 컨트롤이 켜져 있어요. 업데이트가 막힐 수 있어요",
+    ),
+];
 /// 저장이 멈춘 시계 알림 뒤에 붙는 글.
 const CLOCK_STOP: &str = ". 고칠 때까지 저장이 멈춰요";
 
-/// 화면 맨 위 줄: 재고 서버 아님 → 옮기는 중 → 서버 PC 시계 → 디스크 → 출퇴근 연결.
+/// 화면 맨 위 줄: 재고 서버 아님 → 옮기는 중 → 서버 PC 시계 → 디스크 → 출퇴근 연결 → `Ops`의 것(백업 → 되살림 →
+/// 스마트 앱 컨트롤).
 pub fn notices(st: &St) -> Vec<Value> {
     let mut out = Vec::new();
     let mut push =
@@ -36,6 +49,12 @@ pub fn notices(st: &St) -> Vec<Value> {
     let door = st.door.status();
     if door.state != DoorState::Ok && door.last_try_at.is_some() {
         push("door_down", "출퇴근 연결이 안 돼요".to_string());
+    }
+    let ops = st.ops.get().notices();
+    for (code, message) in OPS_NOTICES {
+        if ops.contains(&code) {
+            push(code, message.to_string());
+        }
     }
     out
 }
