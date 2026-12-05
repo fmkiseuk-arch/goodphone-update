@@ -83,7 +83,7 @@ function used(g, fn) {}                                  // → fn을 돌린 동
 | `attendance/Admin.html` | [설정] 탭의 '재고 서버 연결' 카드(Task 11) |
 | `attendance/build.js` | 크기 상한 950,000바이트와 `dist` 맨 위 안내(Task 12) |
 | `attendance/dist/Code.gs` | `node attendance/build.js`가 만들어요. 손으로 고치지 않아요 |
-| `attendance/test/gas-mock.js` | 가짜 구글에 더하기: JSON 형식·호출 세기·잠금 보기(Task 1), 드라이브(Task 7), 공개 주소 열기(Task 10), 웹 앱 주소 바꾸기(Task 11) |
+| `attendance/test/gas-mock.js` | 가짜 구글에 더하기: JSON 형식·호출 세기·잠금 보기(Task 1), 드라이브(Task 7), 공개 주소 열기(Task 10), 웹 앱 주소 바꾸기·`Utilities`가 받는 바이트를 -128~127로 엄격히 보기(Task 11) |
 | `attendance/test/f9-inventory-door.test.js` | 입구 시험 전부(새 파일) |
 | `attendance/README.md` | 개발자 안내와 사장님 확인 순서(Task 13) |
 
@@ -185,7 +185,7 @@ git commit -m "feat(attendance): 재고 입구 doPost 봉투·키 확인과 hell
 - Consumes: Task 1의 `c`, `invErr_`, `INV_OPS_`, `INV_`; 기존 `staff_()`, `stores_()`, `storeNames_()`, `hrDates_()`, `TEST_NAME`, `u8_`, `hmac_(key, 바이트 배열)`.
 - Produces:
   - `function invUtf8_(s)` → UTF-8 바이트 배열(`Utilities.newBlob(String(s)).getBytes()`). `function invHex_(bytes)` → 소문자 16진수 글.
-  - `function invRandom32_()` → 바이트 32개(`hrKey_`처럼 `Utilities.getUuid()` 둘 + `Date.now()` + `Math.random()`의 SHA-256).
+  - `function invRandom32_()` → 바이트 32개(`hrKey_`처럼 `Utilities.getUuid()` 둘 + `Date.now()` + `Math.random()`의 SHA-256, 0~255). `Utilities`에 넘길 때는 언제나 `s8_`로 -128~127(Java byte)로 바꿔요 **[정함]**.
   - `function invGenKey_(c)` → 키 바이트 32개. `function invGen_(key, name, pin, start)` → 16진수 32자.
   - `function invNameKey_(name)` → 빈칸을 모두 뺀 이름.
   - `function invPeople_(c)` → `{rows: [{name, key, store, pin, dup, sample, test, gen}], byKey: {키: [줄…]}}`. 재직 줄만, [직원] 줄 순서. `store`는 [직원] 매장의 앞뒤 빈칸을 뺀 글 `v`를 `storeNames_()[v] || v`로 바꾼 소속(빈 글이면 `null`), `gen`은 `dup`·`sample`이면 `null`. 요청 하나에 한 번만 계산해요(`memo_('invPeople', …)`).
@@ -207,7 +207,7 @@ git commit -m "feat(attendance): 재고 입구 doPost 봉투·키 확인과 hell
 - [ ] **Step 3: 구현**
   - `invGen_`: 글 = `'gp-gen-v1\n' + name + '\n' + pin + '\n' + start`. `Utilities.computeHmacSha256Signature`에 값(`invUtf8_`)과 키를 **둘 다 바이트 배열로** 넘기고 앞 16바이트를 `invHex_`. `hmac_`에 글을 그대로 주지 않아요(`asciiBytes_`가 한글을 깎아요).
   - `name` = [직원] 이름(`staff_()`가 이미 앞뒤 빈칸을 뺀 값), `pin` = `p.pin`, `start` = `(hrDates_()[name] || {}).start || ''`(약속 3-3).
-  - `invGenKey_`: `c.all.invGenKey`가 있으면 base64를 풀어 써요. 없으면 `tryLock(10000)` → 못 얻으면 `invErr_('internal')` → 얻었으면 `c.sp.getProperty`로 다시 읽어 있으면 그것, 없으면 `invRandom32_()`를 base64로 적고 → 잠금을 풀어요. 있는 값은 절대 덮어쓰지 않아요.
+  - `invGenKey_`: `c.all.invGenKey`가 있으면 base64를 풀어 써요. 없으면 `tryLock(10000)` → 못 얻으면 `invErr_('internal')` → 얻었으면 `c.sp.getProperty`로 다시 읽어 있으면 그것, 없으면 `Utilities.base64Encode(s8_(invRandom32_()))`를 적고 → 잠금을 풀어요. 있는 값은 절대 덮어쓰지 않아요.
   - 매장 이름 바꾸기 **[계획에서 정함]**: 약속 3-4는 '`storeNames_`로 지금 이름으로'만 말하고 [매장]에도 예전 이름에도 없는 글(오타, [매장]에서 지운 매장)은 말하지 않아요. 기존 코드(`syncLateMark_`의 `names[place] || place` 등)처럼 `storeNames_()[v] || v`로 받은 글을 그대로 내요(`null`은 빈 글일 때만). `home_store`·`work_store` 모두 같아요.
   - `sample` = 이름이 `예시직원`. `dup` = 같은 `key`의 재직 줄이 둘 이상. `roster`는 `sample`을 빼고, 같은 이름(글자가 똑같은 것)은 한 줄로 내요.
   - `INV_OPS_.roster = {fn: invOpRoster_}`.
@@ -632,6 +632,7 @@ git commit -m "feat(attendance): 재고 입구 probe와 10분 감시(PC 꺼짐·
 
 - [ ] **Step 1: 시험 쓰기** (`world()`에서 속성 `invKey`·`invGenKey`를 지우고 시작하는 `bare()`를 만들어요)
   - `연결 키: 처음 누르면 키 둘을 만들고 한 줄 연결 정보를 줘요` — `g.gs.adminInvKey(ADMIN)` → `made:true`, `link`가 `/^https:\/\/script\.google\.com\/macros\/s\/TEST\/exec#gpinv1\.[A-Za-z0-9_-]{43}$/`. 속성 `invKey`가 `link`의 키와 같고 `invGenKey`를 base64로 풀면 32바이트. 그 키로 `post(g,'admin',{pin:ADMIN},{key: 그 키})` → `ok:true`.
+  - `연결 키: 무작위 바이트가 128~255여도 키를 만들어요(Utilities에는 -128~127로 넘겨요)` — `g.gs.invRandom32_`가 `128, 132, …, 252`(32개)를 돌려주게 바꾸면 `invKey`는 그 바이트의 base64url(Node `Buffer`로 따로 셈한 43자), `invGenKey`는 base64이고, 그 키로 `admin`·`claim`·`roster`가 돼요. 가짜 `Utilities`(`computeDigest`·`computeHmacSha256Signature`·`base64Encode`·`base64EncodeWebSafe`·`newBlob`)는 바이트 배열에 -128~127 정수가 아닌 값이 있으면 오류를 내요.
   - `연결 키: 다시 누르면 같은 키를 보여 줘요` — 두 번째 `adminInvKey(ADMIN)` → `made:false`, 같은 `link`.
   - `연결 키: 새로 만들면 예전 키는 바로 bad_key이고 세대 값 키는 그대로예요` — `adminInvKey(ADMIN, true)` → `made:true`, 다른 키. 예전 키의 `hello`는 `bad_key`, 새 키는 `ok:true`. `invGenKey`와 `roster`의 `gen`들이 앞뒤로 같아요. `inv:active`도 그대로예요.
   - `연결 키: 관리자만, 키는 기록에 안 남아요` — 틀린 값·점장 비밀번호(`246813`)는 오류. `console`에 모은 글과 `suspects(g)`의 글에 키가 없어요. 만들 때 의심기록에 `['(사장님 화면)', '재고 연결 키 만듦', '']` 한 줄(다시 보기에는 안 늘어요).
@@ -644,7 +645,7 @@ git commit -m "feat(attendance): 재고 입구 probe와 10분 감시(PC 꺼짐·
 - [ ] **Step 2: 실패 확인** — `node --test --test-name-pattern='^(연결 키|확인 버튼|화면):' attendance/test/f9-inventory-door.test.js` → FAIL(`g.gs.adminInvKey is not a function`).
 - [ ] **Step 3: 구현**
   - `invExecUrl_`: `ScriptApp.getService().getUrl()`이 `/^https:\/\/script\.google\.com\/(a\/macros\/[^\/]+|macros)\/s\/[A-Za-z0-9_-]+\/exec$/`에 맞을 때만 그 글.
-  - `adminInvKey`: `adminAuth_(pin)` → 주소가 `''`면 `throw new Error('웹 앱 주소를 못 읽었어요. 배포한 주소(/exec로 끝나는 사장님 화면)에서 다시 눌러 주세요.')` → `LockService.getScriptLock().waitLock(30000)` → 잠금 안에서 `invKey`·`invGenKey`를 다시 읽어요: `invKey`가 없거나 `fresh === true`면 `Utilities.base64EncodeWebSafe(invRandom32_())`에서 `=`를 뺀 43자를 쓰고 `made = true`, `invGenKey`가 없으면 `Utilities.base64Encode(invRandom32_())`를 써요(있으면 절대 안 건드려요) → 잠금을 풀고, 만들었으면 `logSuspect_('(사장님 화면)', '재고 연결 키 만듦', '')`.
+  - `adminInvKey`: `adminAuth_(pin)` → 주소가 `''`면 `throw new Error('웹 앱 주소를 못 읽었어요. 배포한 주소(/exec로 끝나는 사장님 화면)에서 다시 눌러 주세요.')` → `LockService.getScriptLock().waitLock(30000)` → 잠금 안에서 `invKey`·`invGenKey`를 다시 읽어요: `invKey`가 없거나 `fresh === true`면 `Utilities.base64EncodeWebSafe(s8_(invRandom32_()))`에서 `=`를 뺀 43자를 쓰고 `made = true`, `invGenKey`가 없으면 `Utilities.base64Encode(s8_(invRandom32_()))`를 써요(있으면 절대 안 건드려요. 진짜 `Utilities`는 Java byte[]만 받아서 128~255가 섞이면 버튼이 오류를 낼 수 있어요 **[정함]**) → 잠금을 풀고, 만들었으면 `logSuspect_('(사장님 화면)', '재고 연결 키 만듦', '')`.
   - `adminInvTest`: `adminAuth_(pin)` 뒤, 줄마다 `try/catch`로 감싸요(오류 글은 앞 80자만, 키는 넣지 않아요).
     - `key`: `invKey`·`invGenKey`가 있는지. 없으면 `[키 만들기]를 먼저 눌러 주세요.`로 끝.
     - `post`: `UrlFetchApp.fetch(invExecUrl_(), {method: 'post', contentType: 'application/json', payload: JSON.stringify({key: invKey, op: 'selftest', req: Utilities.getUuid(), server: 0이 32개인 글, epoch: null}), muteHttpExceptions: true})`. 답이 JSON이고 `code === 'unknown_op'`면 됨. `bad_key`면 `웹 앱이 다른 시트의 것이에요.`, JSON이 아니면 `웹 앱이 아직 예전 버전이에요. 배포 → 배포 관리 → 연필 → 새 버전 → 배포를 눌러 주세요.`

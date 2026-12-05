@@ -3038,6 +3038,21 @@ test('연결 키: 처음 누르면 키 둘을 만들고 한 줄 연결 정보를
   assert.equal(post(g, 'admin', { pin: ADMIN }, { key: keyOf(r.link) }).ok, true);
 });
 
+test('연결 키: 무작위 바이트가 128~255여도 키를 만들어요(Utilities에는 -128~127로 넘겨요)', () => {
+  // 진짜 Apps Script의 Utilities는 Java byte[](-128~127)를 받아요. 무작위 32바이트는 거의 늘 128~255 값이 섞여요
+  const g = bare();
+  const raw = Array.from({ length: 32 }, (_, i) => 128 + i * 4); // 128, 132, …, 252
+  g.gs.invRandom32_ = () => raw.slice();
+  const r = g.gs.adminInvKey(ADMIN);
+  const want = Buffer.from(raw).toString('base64url'); // 43자, = 없음
+  assert.equal(r.link, 'https://script.google.com/macros/s/TEST/exec#gpinv1.' + want);
+  assert.equal(g.props.get('invKey'), want);
+  assert.equal(g.props.get('invGenKey'), Buffer.from(raw).toString('base64'));
+  assert.equal(post(g, 'admin', { pin: ADMIN }, { key: want }).ok, true, '만든 키로 입구가 열려요');
+  assert.equal(post(g, 'claim', { admin_pin: ADMIN }, { key: want }).claimed, true);
+  assert.equal(post(g, 'roster', {}, { key: want }).ok, true, '세대 값 키로 세대 값을 셈해요');
+});
+
 test('연결 키: 다시 누르면 같은 키를 보여 줘요', () => {
   const g = bare();
   const a = g.gs.adminInvKey(ADMIN);

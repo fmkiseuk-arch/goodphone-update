@@ -6820,7 +6820,7 @@ function invHex_(bytes) {
   return o;
 }
 
-// 새 키 재료 32바이트(hrKey_와 같은 법: 무작위 글들의 SHA-256)
+// 새 키 재료 32바이트(hrKey_와 같은 법: 무작위 글들의 SHA-256). 0~255라서 Utilities에 넘길 때는 s8_로 -128~127로 바꿔요(진짜는 Java byte[]를 받아요)
 function invRandom32_() {
   var seed = Utilities.getUuid() + Utilities.getUuid() + Date.now() + Math.random();
   return u8_(Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, seed));
@@ -7752,11 +7752,11 @@ function adminInvKey(pin, fresh) {
     var all = sp.getProperties();
     key = all[INV_.key];
     if (!key || fresh === true) {
-      key = Utilities.base64EncodeWebSafe(invRandom32_()).replace(/=/g, '');
+      key = Utilities.base64EncodeWebSafe(s8_(invRandom32_())).replace(/=/g, '');
       sp.setProperty(INV_.key, key);
       made = true;
     }
-    if (!all[INV_.genKey]) sp.setProperty(INV_.genKey, Utilities.base64Encode(invRandom32_()));
+    if (!all[INV_.genKey]) sp.setProperty(INV_.genKey, Utilities.base64Encode(s8_(invRandom32_())));
   } finally {
     lock.releaseLock();
   }
