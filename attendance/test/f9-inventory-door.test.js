@@ -1376,6 +1376,301 @@ test('claim: 다른 PC가 정하면 예전 서버가 not_active가 돼요', () =
   assert.equal(post(g, 'hello', {}, { server: OTHER, epoch: EPOCH2 }).ok, true, '새 서버');
 });
 
+/* ───── 드라이브·backup_part·지우기: 사장님 드라이브 [재고 백업]에 조각 저장 ───── */
+
+// 2026-12-04(world의 오늘)에 받을 수 있는 이름들
+const DB_ID = 'db-20261204-030000-' + EPOCH;
+const PH_ID = 'photos-20261204-031000';
+const DELTA_A = 'delta-' + EPOCH + '-A', DELTA_B = 'delta-' + EPOCH + '-B';
+const BYTES = 'inv:d:2026-12-04:bytes'; // 그날 받은 백업 바이트
+const MB4 = 4194304;
+const NO_OWNER = { ok: false, code: 'not_owner', msg: '사장님 드라이브의 폴더·파일이 아니에요.', now: T0 };
+// n바이트 조각(fill로 채워요) · 조각의 SHA-256(Node crypto로 따로 계산해요)
+const chunk = (n, fill = 1) => Buffer.alloc(n, fill);
+const sha = (b) => crypto.createHash('sha256').update(b).digest('hex');
+// backup_part를 보내요 → 답 객체. extra는 backup_part의 칸을, over는 봉투 칸을 바꿔요
+const part = (g, id, seq, bytes, extra = {}, over = {}) =>
+  post(g, 'backup_part', { backup_id: id, seq, sha256: sha(bytes), data: bytes.toString('base64'), ...extra }, over);
+// parent(null이면 드라이브 맨 위) 바로 안의 휴지통에 없는 그 이름 폴더들
+const dirs = (g, parent, name) => g.drive.folders.filter((x) => x.parent === (parent ? parent.id : null) && x.name === name && !x.trashed);
+// 그 폴더 바로 안의 휴지통에 없는 파일들
+const filesIn = (g, folder) => g.drive.files.filter((f) => f.parent === folder.id && !f.trashed);
+// 목록에 정확히 하나 → 그것
+const only = (list, why) => { assert.equal(list.length, 1, why); return list[0]; };
+
+test('드라이브: [재고 백업]은 기억한 폴더 → 사장님 것 같은 이름 → 새로 만들기', () => {
+  const g = world();
+  assert.equal(part(g, DB_ID, 1, chunk(10)).ok, true);
+  const root = only(dirs(g, null, '재고 백업'), '처음에는 드라이브 맨 위에 만들어요');
+  assert.equal(g.props.get('inv:dir:backup'), root.id, '폴더 번호를 적어요');
+  only(dirs(g, root, DB_ID), '백업 폴더는 그 안에');
+  root.name = '재고 백업 (사장님)'; // 사장님이 이름을 바꿔도 기억한 폴더예요
+  let r;
+  const u = used(g, () => { r = part(g, DB_ID, 2, chunk(10)); });
+  assert.equal(r.ok, true);
+  assert.equal(u.propWrite, 1, '폴더 번호가 그대로면 다시 안 적어요(하루 양 한 칸만)');
+  assert.equal(g.drive.folders.filter((x) => x.parent === null).length, 1, '다음 요청은 같은 폴더');
+  assert.deepEqual(filesIn(g, only(dirs(g, root, DB_ID))).map((f) => f.name), ['part-00001', 'part-00002']);
+  root.setTrashed(true); // 사장님이 폴더를 휴지통에 버림
+  assert.equal(part(g, DB_ID, 3, chunk(10)).ok, true);
+  const fresh = only(dirs(g, null, '재고 백업'), '휴지통 폴더 대신 새로 만들어요');
+  assert.notEqual(fresh.id, root.id);
+  assert.equal(g.props.get('inv:dir:backup'), fresh.id);
+  assert.deepEqual(filesIn(g, only(dirs(g, fresh, DB_ID))).map((f) => f.name), ['part-00003']);
+  // 사장님이 미리 만든 [재고 백업]은 그대로 써요
+  const h = world();
+  const made = h.drive.addFolder('재고 백업');
+  assert.equal(part(h, DB_ID, 1, chunk(10)).ok, true);
+  assert.equal(h.drive.folders.filter((x) => x.parent === null).length, 1);
+  assert.equal(h.props.get('inv:dir:backup'), made.id);
+  only(dirs(h, made, DB_ID));
+});
+
+test('드라이브: 남의 폴더·주인 확인이 안 되는 폴더는 안 써요', () => {
+  // 기억한 폴더가 남의 것이면 버리고 사장님 폴더를 새로 만들어요
+  const g = world();
+  const other = g.drive.addFolder('재고 백업');
+  other.owner = 'other@example.com';
+  g.props.set('inv:dir:backup', other.id);
+  assert.equal(part(g, DB_ID, 1, chunk(10)).ok, true);
+  const mine = only(g.drive.folders.filter((x) => x.name === '재고 백업' && x !== other));
+  assert.equal(g.props.get('inv:dir:backup'), mine.id);
+  assert.deepEqual(g.drive.folders.filter((x) => x.parent === other.id), [], '남의 폴더 안에는 아무것도 안 만들어요');
+  only(dirs(g, mine, DB_ID));
+  // 같은 이름 폴더의 주인을 확인할 수 없으면 not_owner이고 새로 만들지도 않아요
+  const h = world();
+  h.drive.addFolder('재고 백업').ownerFail = true;
+  for (let i = 1; i <= 5; i++) assert.deepEqual(part(h, DB_ID, i, chunk(10)), NO_OWNER, i + '번째');
+  assert.equal(h.drive.folders.length, 1, '폴더 수가 안 늘어요');
+  assert.equal(h.drive.files.length, 0);
+  assert.equal(h.props.has('inv:dir:backup'), false);
+  assert.equal(h.props.has(BYTES), false, '못 저장한 조각은 하루 양에 안 세요');
+  // 사장님 메일을 못 읽으면 어느 폴더도 사장님 것인지 몰라요
+  const k = world();
+  k.drive.meFail = true;
+  assert.deepEqual(part(k, DB_ID, 1, chunk(10)), NO_OWNER);
+  assert.equal(k.drive.folders.length, 0);
+});
+
+test('드라이브: 같은 이름 조각에 남의 것이 섞였으면 not_owner이고 건드리지 않아요', () => {
+  for (const mark of [{ owner: 'other@example.com' }, { ownerFail: true }]) {
+    const g = world();
+    const dir = g.drive.addFolder(DB_ID, g.drive.addFolder('재고 백업'));
+    const theirs = Object.assign(g.drive.addFile('part-00001', dir, 'gp1 1 x', 'x'), mark);
+    assert.deepEqual(part(g, DB_ID, 1, chunk(10)), NO_OWNER, JSON.stringify(mark));
+    assert.deepEqual(g.drive.apiCalls, [], '지우려고 하지도 않아요');
+    assert.deepEqual(filesIn(g, dir).map((f) => f.id), [theirs.id], '그대로 있어요');
+    assert.equal(part(g, DB_ID, 2, chunk(10)).ok, true, '다른 조각은 돼요');
+  }
+});
+
+test('드라이브: 휴지통에 있는 같은 이름 폴더·파일은 없는 것으로 봐요', () => {
+  const g = world();
+  const root = g.drive.addFolder('재고 백업');
+  const binned = g.drive.addFolder(DB_ID, root);
+  binned.trashed = true; // 사장님이 휴지통에 버린 같은 이름 백업 폴더
+  assert.equal(part(g, DB_ID, 1, chunk(10)).ok, true);
+  const dir = only(dirs(g, root, DB_ID), '휴지통 폴더 대신 새로 만들어요');
+  assert.notEqual(dir.id, binned.id);
+  assert.deepEqual(filesIn(g, binned), [], '휴지통 폴더에는 안 써요');
+  // 휴지통에 있는 같은 이름 파일은 남의 것이어도 막지 않고, 지우려고 하지도 않아요
+  const old = Object.assign(g.drive.addFile('part-00002', dir, '', 'x'), { trashed: true, owner: 'other@example.com' });
+  const man = Object.assign(g.drive.addFile('manifest.json', dir, '', '{}'), { trashed: true });
+  assert.equal(part(g, DB_ID, 2, chunk(10)).ok, true);
+  assert.deepEqual(g.drive.apiCalls, []);
+  assert.deepEqual([old, man].map((f) => [f.trashed, g.drive.files.includes(f)]), [[true, true], [true, true]], '그대로 휴지통에 있어요');
+  assert.deepEqual(filesIn(g, dir).map((f) => f.name), ['part-00001', 'part-00002']);
+});
+
+test('드라이브: 백업 폴더를 찾기만 할 때는(create 거짓) 없는 폴더를 안 만들어요', () => {
+  const g = world();
+  const c = { all: {}, sp: g.gs.PropertiesService.getScriptProperties(), trashed: 0 };
+  const db = g.gs.invBackupId_(DB_ID), ph = g.gs.invBackupId_(PH_ID);
+  assert.equal(g.gs.invBackupDir_(c, db, DB_ID, false), null);
+  assert.equal(g.gs.invBackupDir_(c, ph, PH_ID, false), null);
+  assert.deepEqual(g.drive.folders.filter((x) => x.name !== '재고 백업'), [], '사진·백업 폴더를 안 만들어요');
+  const made = g.gs.invBackupDir_(c, ph, PH_ID, true);
+  assert.equal(made.name, PH_ID);
+  assert.equal(g.gs.invBackupDir_(c, ph, PH_ID, false).getId(), made.id, '있으면 찾아요');
+});
+
+test('backup_part: 이름은 종류·날짜·판 번호·자리로 읽어요(invBackupId_)', () => {
+  const { gs } = world();
+  assert.deepEqual(plain(gs.invBackupId_(DB_ID)), { kind: 'full', date: '2026-12-04', epoch: EPOCH, slot: '' });
+  assert.deepEqual(plain(gs.invBackupId_('delta-' + EPOCH2 + '-B')), { kind: 'delta', date: '', epoch: EPOCH2, slot: 'B' });
+  assert.deepEqual(plain(gs.invBackupId_('photos-20250131-235959')), { kind: 'photos', date: '2025-01-31', epoch: '', slot: '' }, '날짜가 오늘인지는 안 봐요');
+  for (const id of ['db-20261340-030000-' + EPOCH, 'photos-20260230-000000', 'db-20261204-030000-' + EPOCH.toUpperCase(),
+    'photos-20261204-031000-' + EPOCH, 'delta-' + EPOCH, '', null, [DB_ID]]) assert.equal(gs.invBackupId_(id), null, JSON.stringify(id));
+});
+
+test('backup_part: 조각을 저장하고 seq·size를 답해요', () => {
+  const g = world();
+  const one = chunk(10, 1);
+  assert.deepEqual(part(g, DB_ID, 1, one), { ok: true, seq: 1, size: 10, trashed: 0, now: T0 });
+  const root = only(dirs(g, null, '재고 백업'));
+  const dir = only(dirs(g, root, DB_ID));
+  const f = only(filesIn(g, dir));
+  assert.deepEqual([f.name, f.desc, f.bytes.equals(one)], ['part-00001', 'gp1 10 ' + sha(one), true]);
+  assert.deepEqual(part(g, DB_ID, 12345, chunk(3, 9)), { ok: true, seq: 12345, size: 3, trashed: 0, now: T0 });
+  assert.deepEqual(filesIn(g, dir).map((x) => x.name), ['part-00001', 'part-12345'], 'seq는 다섯 자리');
+  // 사진 묶음은 [재고 백업]/사진/ 아래에 생겨요
+  assert.equal(part(g, PH_ID, 1, chunk(10, 2)).ok, true);
+  const photos = only(dirs(g, root, '사진'));
+  assert.deepEqual(filesIn(g, only(dirs(g, photos, PH_ID))).map((x) => x.name), ['part-00001']);
+  assert.deepEqual(dirs(g, root, PH_ID), [], '[재고 백업] 바로 아래가 아니에요');
+  // 사진 폴더가 남의 것이면 photos 조각만 not_owner예요
+  const h = world();
+  const hroot = h.drive.addFolder('재고 백업');
+  h.drive.addFolder('사진', hroot).owner = 'other@example.com';
+  assert.deepEqual(part(h, PH_ID, 1, chunk(10)), NO_OWNER);
+  assert.equal(h.drive.folders.some((x) => x.name === PH_ID), false, '남의 사진 폴더 안에는 안 만들어요');
+  assert.equal(part(h, DB_ID, 1, chunk(10)).ok, true);
+});
+
+test('backup_part: 같은 (backup_id, seq)는 덮어써요', () => {
+  const g = world();
+  const a = chunk(10, 1), b = chunk(20, 2);
+  assert.equal(part(g, DB_ID, 1, a).ok, true);
+  assert.deepEqual(part(g, DB_ID, 1, b), { ok: true, seq: 1, size: 20, trashed: 0, now: T0 });
+  const f = only(g.drive.files.filter((x) => x.name === 'part-00001'), '그 이름 파일은 하나');
+  assert.deepEqual([f.desc, f.bytes.equals(b)], ['gp1 20 ' + sha(b), true]);
+});
+
+test('backup_part: 본문 상한은 5,657,944글자', () => {
+  const g = world();
+  const big = chunk(MB4, 3);
+  const fields = { backup_id: DB_ID, seq: 1, sha256: sha(big), data: big.toString('base64') };
+  assert.deepEqual(postLen(g, 'backup_part', fields, 5657944), { ok: true, seq: 1, size: MB4, trashed: 0, now: T0 });
+  assert.equal(postLen(g, 'backup_part', fields, 5657945).code, 'bad_request');
+});
+
+test('backup_part: 해시가 다르면 bad_hash, base64가 아니거나 4MB를 넘으면 bad_request', () => {
+  const g = world();
+  const a = chunk(10, 1);
+  assert.deepEqual(part(g, DB_ID, 1, a, { sha256: sha(chunk(10, 2)) }), { ok: false, code: 'bad_hash', msg: '조각이 받은 것과 달라요.', now: T0 });
+  const BAD = { ok: false, code: 'bad_request', msg: '요청 모양이 틀려요.', now: T0 };
+  const tries = {
+    'data @@@': () => part(g, DB_ID, 1, a, { data: '@@@' }),
+    '빈 data': () => part(g, DB_ID, 1, a, { data: '' }),
+    '채움 글자를 뺀 data(길이가 4의 배수가 아님)': () => part(g, DB_ID, 1, a, { data: a.toString('base64').replace(/=+$/, '') }),
+    '4,194,305바이트': () => part(g, DB_ID, 1, chunk(MB4 + 1)),
+    'seq 0': () => part(g, DB_ID, 0, a),
+    'seq 1.5': () => part(g, DB_ID, 1.5, a),
+    'seq 100000': () => part(g, DB_ID, 100000, a),
+    'sha256 63자': () => part(g, DB_ID, 1, a, { sha256: sha(a).slice(1) }),
+    'sha256 대문자': () => part(g, DB_ID, 1, a, { sha256: sha(a).toUpperCase() }),
+  };
+  for (const [why, send] of Object.entries(tries)) assert.deepEqual(send(), BAD, why);
+  assert.equal(g.drive.folders.length + g.drive.files.length, 0, '틀린 조각은 폴더도 파일도 안 만들어요');
+  assert.equal(g.props.has(BYTES), false, '하루 양에도 안 세요');
+  assert.deepEqual(part(g, DB_ID, 99999, chunk(MB4, 5)), { ok: true, seq: 99999, size: MB4, trashed: 0, now: T0 }, '4,194,304바이트·seq 99999는 돼요');
+});
+
+test('backup_part: 이름·날짜·판 번호가 안 맞으면 bad_backup_id', () => {
+  const g = world();
+  const a = chunk(10);
+  const NO = { ok: false, code: 'bad_backup_id', msg: '백업 이름이 규칙과 달라요.', now: T0 };
+  for (const id of [
+    'db-20261202-030000-' + EPOCH, 'photos-20261202-031000', // 그제
+    'db-20261205-030000-' + EPOCH, 'photos-20261205-031000', // 내일
+    'db-20261340-030000-' + EPOCH, // 없는 날짜
+    'db-20261204-256000-' + EPOCH, // 없는 시각
+    'db-20261204-030000-' + EPOCH2, 'delta-' + EPOCH2 + '-A', 'delta-' + EPOCH2 + '-B', // 봉투와 다른 판 번호
+    'delta-' + EPOCH + '-C', '../x', 'db-20261204-030000-' + EPOCH + '/x', [DB_ID],
+  ]) assert.deepEqual(part(g, id, 1, a), NO, JSON.stringify(id));
+  assert.equal(g.drive.folders.length, 0, '폴더를 안 만들어요');
+  for (const id of ['db-20261203-030000-' + EPOCH, 'photos-20261203-031000', DELTA_A, DELTA_B]) assert.equal(part(g, id, 1, a).ok, true, id + '(어제·두 자리)');
+});
+
+test('backup_part: 하루 300MB를 넘으면 quota_day, 같은 req는 한 번만 세요', () => {
+  const g = world();
+  g.props.set(BYTES, '314572790');
+  assert.deepEqual(part(g, DB_ID, 1, chunk(11)), { ok: false, code: 'quota_day', msg: '오늘 받을 수 있는 백업 양을 넘었어요.', now: T0 });
+  assert.equal(g.props.get(BYTES), '314572790');
+  assert.equal(g.drive.folders.length + g.drive.files.length, 0, '넘으면 폴더도 파일도 안 만들어요');
+  const req = crypto.randomUUID();
+  assert.equal(part(g, DB_ID, 1, chunk(10), {}, { req }).ok, true);
+  assert.equal(g.props.get(BYTES), '314572800', '딱 300MB까지는 돼요');
+  assert.equal(part(g, DB_ID, 1, chunk(10), {}, { req }).ok, true, '같은 req를 다시 보내면 세지 않아서 상한에도 안 걸려요');
+  assert.equal(g.props.get(BYTES), '314572800', '두 번 보내도 한 번만 더해요');
+  assert.equal(part(g, DB_ID, 2, chunk(1)).code, 'quota_day', '새 req는 1바이트도 안 돼요');
+  g.setNow(NEXT_DAY);
+  assert.equal(part(g, DB_ID, 2, chunk(10)).ok, true, '다음 날 00:01');
+  assert.equal(g.props.get('inv:d:2026-12-05:bytes'), '10');
+  assert.equal(g.props.get(BYTES), '314572800');
+});
+
+test('backup_part: 다 모인 자리를 다시 쓰면 그 자리의 manifest.json부터 지워요', () => {
+  const g = world();
+  const root = g.drive.addFolder('재고 백업');
+  // 다 모인 백업 폴더: 설명 gp1 …, 조각 하나와 manifest.json
+  const done = (id) => {
+    const d = g.drive.addFolder(id, root);
+    d.desc = 'gp1 {}';
+    g.drive.addFile('part-00001', d, 'gp1 1 ' + sha(chunk(1)), chunk(1));
+    g.drive.addFile('manifest.json', d, '', '{}');
+    return d;
+  };
+  const a = done(DELTA_A), b = done(DELTA_B);
+  assert.equal(part(g, DELTA_A, 2, chunk(10)).ok, true);
+  assert.equal(a.desc, '', '설명을 비워요');
+  assert.deepEqual(filesIn(g, a).map((f) => f.name), ['part-00001', 'part-00002']);
+  assert.equal(b.desc, 'gp1 {}', '다른 자리는 그대로');
+  assert.deepEqual(filesIn(g, b).map((f) => f.name), ['part-00001', 'manifest.json']);
+  // 쓰다 끊겨 manifest.json만 남았거나 설명만 남은 자리도 지워요
+  b.desc = '';
+  assert.equal(part(g, DELTA_B, 2, chunk(10)).ok, true);
+  assert.deepEqual(filesIn(g, b).map((f) => f.name), ['part-00001', 'part-00002']);
+  const c = g.drive.addFolder(DB_ID, root);
+  c.desc = 'gp1 {"parts":1}';
+  assert.equal(part(g, DB_ID, 1, chunk(10)).ok, true);
+  assert.equal(c.desc, '');
+});
+
+test('지우기: 아주 지우기가 안 되면 휴지통으로 보내고 답에 알려요', () => {
+  for (const [mode, trashed] of [['ok', 0], ['deny', 1], ['throw', 1]]) {
+    const g = world();
+    assert.equal(part(g, DB_ID, 1, chunk(10, 1)).ok, true);
+    const old = only(g.drive.files.filter((f) => f.name === 'part-00001'));
+    g.drive.apiDelete = mode;
+    assert.deepEqual(part(g, DB_ID, 1, chunk(10, 2)), { ok: true, seq: 1, size: 10, trashed, now: T0 }, mode);
+    assert.deepEqual(g.drive.apiCalls, [old.id], mode + ': 드라이브 API로 먼저 아주 지워 봐요');
+    if (mode === 'ok') assert.equal(g.drive.files.includes(old), false, '목록에서 없어져요');
+    else assert.equal(old.trashed, true, mode + ': 휴지통으로 보내요');
+    assert.ok(only(filesIn(g, only(dirs(g, only(dirs(g, null, '재고 백업')), DB_ID)))).bytes.equals(chunk(10, 2)), mode + ': 새 조각');
+  }
+  // 이미 없는 것(404)은 지운 것으로 봐요
+  const g = world();
+  const gone = g.drive.addFile('part-00001', null, '', 'x');
+  g.drive.files.splice(g.drive.files.indexOf(gone), 1); // 다른 곳에서 이미 아주 지워짐
+  const c = { trashed: 0 };
+  g.gs.invDelete_(c, gone);
+  assert.deepEqual([g.drive.apiCalls, gone.trashed, c.trashed], [[gone.id], false, 0]);
+  // 200도 지운 것으로 봐요(드라이브 API는 보통 204로 답해요)
+  const fetch = g.gs.UrlFetchApp.fetch;
+  g.gs.UrlFetchApp.fetch = (url, opts) => { fetch(url, opts); return { getResponseCode: () => 200 }; };
+  const one = g.drive.addFile('part-00002', null, '', 'x');
+  g.gs.invDelete_(c, one);
+  assert.deepEqual([g.drive.files.includes(one), one.trashed, c.trashed], [false, false, 0]);
+});
+
+test('backup_part: 드라이브가 오류면 internal이고 잠금을 잡은 채 드라이브를 부르지 않아요', () => {
+  const g = world();
+  const lines = logs(g);
+  g.drive.fail = 'boom';
+  assert.deepEqual(part(g, DB_ID, 1, chunk(10)), { ok: false, code: 'internal', msg: '출퇴근 쪽에서 오류가 났어요.', now: T0 });
+  assert.deepEqual(lines, ['[inv] backup_part: boom']);
+  assert.equal(g.props.has(BYTES), false, '못 저장한 조각은 하루 양에 안 세요');
+  g.drive.fail = '';
+  assert.equal(part(g, DB_ID, 1, chunk(10, 1)).ok, true);
+  let r;
+  const u = used(g, () => { r = part(g, DB_ID, 1, chunk(10, 2)); }); // 덮어쓰기: 옛 조각을 드라이브 API로 지워요
+  assert.equal(r.ok, true);
+  assert.ok(u.drive > 0 && u.fetch === 1 && u.lock === 1, JSON.stringify(u));
+  assert.equal(u.driveInLock, 0);
+  assert.equal(u.fetchInLock, 0);
+});
+
 /* ───── 표면: 웹 화면에서 부를 수 있는 함수와 ES5 ───── */
 
 // 이 계획 전에 Code.gs에 있던 '_'로 안 끝나는 함수(109개)

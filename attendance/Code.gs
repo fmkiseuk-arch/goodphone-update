@@ -6619,18 +6619,20 @@ function backupPrune_(folder, id) {
 
 // 속성: invKey(공유 키) · inv:active(지금 재고 서버 번호) · inv:since(그 번호로 바뀐 때, ms) · inv:seen(JSON {at, epoch}: 지금 재고 서버의 마지막 hello)
 //   · inv:url(서버 공개 주소) · inv:f:<세대 값>(JSON {s, n, u}: 이름마다의 틀림 창) · inv:fa(같은 모양: 관리자 틀림 창, 관리자 비밀번호를 보는 네 기능을 합쳐요)
-//   · inv:d:<날짜>:pin:<이름>·inv:d:<날짜>:adm(그날 틀린 횟수. inv:d:로 시작하는 칸은 하루 횟수예요)
+//   · inv:d:<날짜>:pin:<이름>·inv:d:<날짜>:adm(그날 틀린 횟수)·inv:d:<날짜>:bytes(그날 받은 백업 바이트). inv:d:로 시작하는 칸은 하루 횟수예요
 //   · inv:w(감시 상태) · inv:st(감시가 보는 서버 상태 값). 다른 서버 번호가 claim하면 이 둘은 옛 PC의 값이라 지워요
+//   · inv:dir:backup·inv:dir:update(드라이브 [재고 백업]·[재고 서버 업데이트] 폴더 번호)
 // 캐시: inv:r:<req>(같은 요청 표시, 10분) · inv:bk(틀린 키 '날짜|횟수', 6시간)
 // max: 가장 큰 본문(backup_part 조각 4MB의 base64 5,592,408글자 + 64KB), opMax: 기능마다의 기본 상한
 // names: today가 한 번에 묻는 이름 수 상한 · atPast·atAhead: today의 at이 될 수 있는 범위(지금 − 16일 ~ 지금 + 5분)
 // failMs: 틀림 창과 막힘의 길이(1시간) · nameFails·adminFails: 한 창에서 이름마다·관리자가 받는 틀림 수(넘는 그 틀림에서 막아요)
-// nameMax: login 이름 글자 상한(빈칸을 뺀 것)
+// nameMax: login 이름 글자 상한(빈칸을 뺀 것) · partMax: 백업 조각 하나의 바이트 상한(4MB) · seqMax: 조각 번호 상한 · dayBytes: 하루(한국 날짜)에 받는 백업 바이트 상한(300MB)
 var INV_ = {
   key: 'invKey', genKey: 'invGenKey', active: 'inv:active', since: 'inv:since', seen: 'inv:seen', url: 'inv:url', mark: 'inv:r:', badKey: 'inv:bk',
-  fail: 'inv:f:', adminFail: 'inv:fa', daily: 'inv:d:', watch: 'inv:w', status: 'inv:st',
+  fail: 'inv:f:', adminFail: 'inv:fa', daily: 'inv:d:', watch: 'inv:w', status: 'inv:st', dir: 'inv:dir:',
   max: 5657944, opMax: 65536, urlMax: 200, seenMs: 300000, markSec: 600, badKeySec: 21600,
   names: 50, atPast: 16 * 86400000, atAhead: 300000, failMs: 3600000, nameFails: 30, adminFails: 10, nameMax: 60,
+  partMax: 4194304, seqMax: 99999, dayBytes: 314572800,
 };
 // 실패 코드마다 서버가 그대로 띄울 수 있는 한 줄(약속 1-11)
 var INV_MSG_ = {
@@ -6660,10 +6662,13 @@ var INV_MSG_ = {
   internal: '출퇴근 쪽에서 오류가 났어요.',
 };
 // req: UUID v4(소문자) · server·epoch: 소문자 16진수 32자 · url: https://inv로 시작하는 호스트만(경로·포트·IP 없이, 200글자까지)
+// sha: SHA-256(소문자 16진수 64자) · b64: base64 글자(끝의 = 두 개까지. 길이가 4의 배수인지는 따로 봐요)
 var INV_RE_ = {
   req: /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/,
   hex: /^[0-9a-f]{32}$/,
   url: /^https:\/\/inv[a-z0-9-]*(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$/,
+  sha: /^[0-9a-f]{64}$/,
+  b64: /^[A-Za-z0-9+\/]+={0,2}$/,
 };
 // 기능 표(뒤 태스크가 기능을 더해요). 요청에서 온 op로 찾을 때는 hasOwnProperty로 봐요
 var INV_OPS_ = {
@@ -6674,6 +6679,7 @@ var INV_OPS_ = {
   alert: { fn: invOpAlert_ },
   admin: { fn: invOpAdmin_, free: true, noEpoch: true },
   claim: { fn: invOpClaim_, free: true, noEpoch: true },
+  backup_part: { fn: invOpBackupPart_, max: INV_.max },
 };
 
 /** 봉투를 차례로 보고 기능을 불러요 → 답 객체(now 없이). 실패는 invErr_로 던져요. */
@@ -7098,6 +7104,163 @@ function invOpClaim_(c) {
     c.sp.setProperty(INV_.active, c.server);
   }
   return { claimed: true };
+}
+
+// 사장님 드라이브의 폴더 이름: 맨 위의 두 폴더와 [재고 백업] 안의 사진 폴더
+var INV_DIR_ = { backup: '재고 백업', update: '재고 서버 업데이트', photos: '사진' };
+
+/** 스크립트 주인(사장님) 메일. 못 읽으면 빈 글이에요. */
+function invMe_() {
+  try {
+    return String(Session.getEffectiveUser().getEmail() || '');
+  } catch (err) {
+    return '';
+  }
+}
+
+/** 파일·폴더의 주인이 사장님인지. 주인이 없거나(공유 드라이브) 확인이 안 되면 아니에요(오류를 내지 않아요. 확인이 안 되면 통과시키는 mineFolder_와 달라요). */
+function invMine_(item) {
+  try {
+    var o = item.getOwner(), me = invMe_();
+    return !!(o && me && String(o.getEmail()).toLowerCase() === me.toLowerCase());
+  } catch (err) {
+    return false;
+  }
+}
+
+/**
+ * 사장님 드라이브 맨 위의 폴더(kind: 'backup' → [재고 백업], 'update' → [재고 서버 업데이트]). 기억한 폴더 → 같은 이름의 사장님 폴더 → 새로 만들기.
+ * 휴지통에 있거나 사장님 것이 아닌 폴더는 안 써요. 같은 이름 폴더가 있는데 하나도 사장님 것으로 확인되지 않으면 not_owner이고 새로 만들지 않아요.
+ */
+function invFolder_(c, kind) {
+  if (!invMe_()) throw invErr_('not_owner');
+  var name = INV_DIR_[kind], key = INV_.dir + kind, id = c.all[key] || '', f = null, seen = false;
+  if (id) {
+    // 아주 지운 폴더는 열리지 않아요
+    try { f = DriveApp.getFolderById(id); } catch (err) { f = null; }
+    if (f && (f.isTrashed() || !invMine_(f))) f = null;
+  }
+  if (!f) {
+    var it = DriveApp.searchFolders("title = '" + name + "' and 'me' in owners and trashed = false");
+    while (!f && it.hasNext()) {
+      var x = it.next();
+      seen = true;
+      if (invMine_(x)) f = x;
+    }
+    if (!f && seen) throw invErr_('not_owner');
+    if (!f) f = DriveApp.createFolder(name);
+  }
+  if (f.getId() !== id) c.sp.setProperty(key, f.getId());
+  return f;
+}
+
+/** parent 안의 휴지통에 없는 name 폴더(남의 것이면 not_owner). 없으면 create일 때만 만들고, 아니면 null이에요. */
+function invSub_(parent, name, create) {
+  var it = parent.getFoldersByName(name);
+  while (it.hasNext()) {
+    var f = it.next();
+    if (f.isTrashed()) continue;
+    if (!invMine_(f)) throw invErr_('not_owner');
+    return f;
+  }
+  return create ? parent.createFolder(name) : null;
+}
+
+/** folder 안의 휴지통에 없는 name 파일들. 남의 것이 섞였으면 not_owner예요. */
+function invFiles_(folder, name) {
+  var out = [], it = folder.getFilesByName(name);
+  while (it.hasNext()) {
+    var f = it.next();
+    if (f.isTrashed()) continue;
+    if (!invMine_(f)) throw invErr_('not_owner');
+    out.push(f);
+  }
+  return out;
+}
+
+/**
+ * 파일·폴더를 드라이브 API로 휴지통을 거치지 않고 아주 지워요(휴지통에 가면 30일 동안 공간을 차지해요). 폴더면 안의 것도 같이 지워져요.
+ * 답이 204·200·404(이미 없음)가 아니거나 오류면 휴지통으로 보내고 c.trashed를 하나 올려요.
+ */
+function invDelete_(c, item) {
+  try {
+    var res = UrlFetchApp.fetch('https://www.googleapis.com/drive/v3/files/' + item.getId(),
+      { method: 'delete', headers: { Authorization: 'Bearer ' + ScriptApp.getOAuthToken() }, muteHttpExceptions: true });
+    var code = res.getResponseCode();
+    if (code === 204 || code === 200 || code === 404) return;
+  } catch (err) {
+    // 아주 지우기가 안 되면 휴지통으로 보내요(아래)
+  }
+  item.setTrashed(true);
+  c.trashed++;
+}
+
+/** folder에 name 파일을 새로 써요(blob의 이름도 name). 드라이브는 바이트 파일을 덮어쓰지 못해서 같은 이름 파일을 먼저 지워요. desc가 있으면 설명으로 적어요. → 새 파일 */
+function invPut_(c, folder, name, blob, desc) {
+  invFiles_(folder, name).forEach(function (f) { invDelete_(c, f); });
+  var f = folder.createFile(blob);
+  if (desc) f.setDescription(desc);
+  return f;
+}
+
+/**
+ * 백업 이름(약속 4-7) → {kind: 'full'·'delta'·'photos', date: 'YYYY-MM-DD' 또는 '', epoch: 판 번호 또는 '', slot: 'A'·'B' 또는 ''}. 꼴이 틀리거나 없는 날짜면 null.
+ * 날짜가 오늘·어제인지와 판 번호가 봉투의 것인지는 invBackupNow_가 봐요.
+ */
+function invBackupId_(id) {
+  if (typeof id !== 'string') return null;
+  var m = /^delta-([0-9a-f]{32})-([AB])$/.exec(id), kind = 'full';
+  if (m) return { kind: 'delta', date: '', epoch: m[1], slot: m[2] };
+  m = /^db-(\d{4})(\d{2})(\d{2})-([01]\d|2[0-3])[0-5]\d[0-5]\d-([0-9a-f]{32})$/.exec(id);
+  if (!m) {
+    kind = 'photos';
+    m = /^photos-(\d{4})(\d{2})(\d{2})-([01]\d|2[0-3])[0-5]\d[0-5]\d$/.exec(id);
+  }
+  // parseDate_는 구분 글자가 있어야 읽어요
+  var date = m ? parseDate_(m[1] + '-' + m[2] + '-' + m[3]) : '';
+  return date ? { kind: kind, date: date, epoch: kind === 'full' ? m[5] : '', slot: '' } : null;
+}
+
+/** 지금 쓸 수 있는 이름인지: full·delta는 이름의 판 번호가 봉투의 epoch과 같고, full·photos는 날짜가 입구 시계로 오늘이나 어제예요. */
+function invBackupNow_(c, info) {
+  if (info.kind !== 'photos' && info.epoch !== c.epoch) return false;
+  return info.kind === 'delta' || info.date === c.day || info.date === addDays_(c.day, -1);
+}
+
+/** 백업 폴더: photos는 [재고 백업]/사진/<id>, 나머지는 [재고 백업]/<id>. 없으면 create일 때만 만들고, 아니면 null이에요. */
+function invBackupDir_(c, info, id, create) {
+  var root = invFolder_(c, 'backup');
+  if (info.kind === 'photos') root = invSub_(root, INV_DIR_.photos, create);
+  return root && invSub_(root, id, create);
+}
+
+/**
+ * backup_part: 백업 조각 하나를 그 백업 폴더에 part-<다섯 자리 seq>로 저장해요(같은 seq는 덮어써요). 파일 설명은 'gp1 크기 sha256'.
+ * 순서: 이름 → 칸 모양 → 바이트(1~4MB) → 해시 → 하루 300MB → 폴더(다 모인 자리면 설명과 manifest.json부터 지워요) → 저장 → 하루 양.
+ * 같은 req가 다시 오면 저장은 다시 하고 하루 양은 다시 세지 않아요(그래서 상한에도 안 걸려요).
+ */
+function invOpBackupPart_(c) {
+  var id = c.b.backup_id, info = invBackupId_(id), seq = c.b.seq, sha = c.b.sha256, data = c.b.data;
+  if (!info || !invBackupNow_(c, info)) throw invErr_('bad_backup_id');
+  if (typeof seq !== 'number' || Math.floor(seq) !== seq || seq < 1 || seq > INV_.seqMax || typeof sha !== 'string' || !INV_RE_.sha.test(sha) ||
+    typeof data !== 'string' || data.length % 4 || !INV_RE_.b64.test(data)) throw invErr_('bad_request');
+  var bytes = Utilities.base64Decode(data), size = bytes.length;
+  if (size < 1 || size > INV_.partMax) throw invErr_('bad_request');
+  if (invHex_(Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, bytes)) !== sha) throw invErr_('bad_hash');
+  var cell = INV_.daily + c.day + ':bytes';
+  if (!c.seen && Number(c.sp.getProperty(cell) || 0) + size > INV_.dayBytes) throw invErr_('quota_day');
+  var dir = invBackupDir_(c, info, id, true), old = invFiles_(dir, 'manifest.json');
+  if (String(dir.getDescription() || '').indexOf('gp1 ') === 0 || old.length) {
+    dir.setDescription('');
+    old.forEach(function (f) { invDelete_(c, f); });
+  }
+  var name = 'part-' + ('0000' + seq).slice(-5);
+  invPut_(c, dir, name, Utilities.newBlob(bytes, 'application/octet-stream', name), 'gp1 ' + size + ' ' + sha);
+  if (!c.seen) {
+    invBump_(c, cell, size);
+    invMark_(c, '1');
+  }
+  return { seq: seq, size: size, trashed: c.trashed };
 }
 
 
