@@ -6,6 +6,7 @@ pub mod edit;
 pub mod gate;
 pub mod input;
 pub mod login;
+pub mod models;
 pub mod naming;
 pub mod notices;
 pub mod record;
@@ -107,6 +108,12 @@ pub fn build() -> (Router<St>, Vec<(&'static str, &'static str)>) {
         .get("/models/{model_id}/keys", naming::model_keys)
         .post("/model-keys", naming::add_model_key)
         .get("/observations", naming::observations)
+        .get("/models", models::list)
+        .post("/model-names", models::create_name)
+        .patch("/model-names/{model_name_id}", models::patch_name)
+        .post("/model-names/{model_name_id}/fill-cost", models::fill_cost)
+        .post("/models", models::add_colour)
+        .post("/models/import", models::import)
         .into_parts()
 }
 
