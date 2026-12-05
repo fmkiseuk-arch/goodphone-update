@@ -1,0 +1,77 @@
+//! 스크립트용 글 명령(`TestServer::command`) 시험. 시험 값은 모두 지어낸 것이에요.
+
+use goodphone_server::testkit::{TestServer, T0};
+use serde_json::Value;
+
+const SECRET: &str = "86420975";
+
+#[test]
+fn testkit_commands_for_scripts() {
+    let ts = TestServer::start();
+    let mut answers: Vec<String> = Vec::new();
+    let mut run = |line: &str| -> Result<String, String> {
+        let r = ts.command(line);
+        answers.push(format!("{r:?}"));
+        r
+    };
+
+    assert_eq!(run("now"), Ok(T0.to_string()));
+    assert_eq!(run("clock add 5000"), Ok(String::new()));
+    assert_eq!(run("now"), Ok((T0 + 5000).to_string()));
+    assert_eq!(run("now"), Ok("1796360708000".to_string()));
+
+    assert_eq!(
+        run(&format!("door set_pin 김시험 {SECRET}")),
+        Ok(String::new())
+    );
+    let token = {
+        let r = ts.login_on(
+            "00000000-0000-4000-8000-0000000018a1",
+            "김시험",
+            SECRET,
+            None,
+        );
+        assert_eq!(r.status, 200, "{}", r.code());
+        let v = r.json();
+        assert_eq!(v["status"], "ok");
+        v["token"].as_str().unwrap().to_string()
+    };
+
+    assert_eq!(run("door mode not_active"), Ok(String::new()));
+    assert_eq!(run("hello"), Ok("not_active".to_string()));
+    assert_eq!(run("door mode normal"), Ok(String::new()));
+    assert_eq!(run("hello"), Ok("ok".to_string()));
+
+    let list = run("devices").unwrap();
+    let list: Value = serde_json::from_str(&list).unwrap();
+    let dev = list
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|d| d["person"] == "김시험")
+        .expect("김시험의 기기");
+    let id = dev["device_id"].as_i64().unwrap();
+    assert_eq!(dev["state"], "approved");
+    assert_eq!(dev["shared"], false);
+    assert_eq!(run(&format!("device share {id}")), Ok(String::new()));
+    let r = ts.http().with_token(&token).get("/api/v1/me");
+    assert_eq!(r.status, 200, "{}", r.code());
+    assert_eq!(r.json()["person"], Value::Null);
+    assert_eq!(
+        run(&format!("device share {id}")),
+        Err("bad_state".to_string())
+    );
+
+    let e = run("nope").unwrap_err();
+    assert!(e.starts_with("unknown command: nope"), "{e}");
+    assert_eq!(run("clock add x"), Err("bad arguments".to_string()));
+    assert_eq!(run("clock"), Err("bad arguments".to_string()));
+    assert_eq!(run("sweep_test"), Ok("0".to_string()));
+
+    for a in &answers {
+        assert!(!a.contains(SECRET), "답에 비밀이 남았어요");
+    }
+    for l in ts.log.lines() {
+        assert!(!l.contains(SECRET), "로그에 비밀이 남았어요");
+    }
+}

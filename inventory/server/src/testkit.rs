@@ -2,12 +2,16 @@
 //! 입구·시험 시계·가짜 디스크로, 자기 스레드의 tokio 런타임에서 띄워요. 손님(`Http`)은 ureq로 불러요.
 //! 기본 세상과 씨앗 도우미의 값은 모두 지어낸 것이에요.
 
+use crate::auth::devices;
 use crate::clock::TestClock;
 use crate::config::{ServerConfig, Timing};
 use crate::db::{self, settings, Db};
 use crate::disk::FakeDisk;
-use crate::door::fake::FakeDoor;
+use crate::door::fake::{FakeDoor, FakeMode};
+use crate::door::DoorState;
 use crate::error::ApiError;
+use crate::events::{Actor, Role};
+use crate::intake::arrows::{self, Arrow};
 use crate::jobs::{self, HelloOutcome};
 use crate::log::Log;
 use crate::{build_state, serve, Parts, St};
@@ -210,6 +214,179 @@ impl TestServer {
         self.run(jobs::hello_once(&self.state))
     }
 
+    /// 빈칸으로 나눈 글 명령 하나를 해요(스크립트용 시험 서버가 한 줄마다 불러요). 답은 `Ok("")` 또는
+    /// `Ok(<값>)`, 실패는 `Err(<까닭>)`이에요. 모르는 명령은 `unknown command: <첫 낱말>`, 인자가 틀리면
+    /// `bad arguments`예요. 비밀번호는 답에도 로그에도 되풀이하지 않아요.
+    pub fn command(&self, line: &str) -> Result<String, String> {
+        let words: Vec<&str> = line.split_whitespace().collect();
+        let Some((first, rest)) = words.split_first() else {
+            return Err("bad arguments".to_string());
+        };
+        let done = || Ok(String::new());
+        match (*first, rest) {
+            ("now", []) => Ok(self.state.clock.now_ms().to_string()),
+            ("clock", ["set", ms]) => {
+                self.clock.set(parse_ms(ms)?);
+                done()
+            }
+            ("clock", ["add", ms]) => {
+                self.clock.add(parse_ms(ms)?);
+                done()
+            }
+            ("door", ["mode", mode]) => {
+                let mode = match *mode {
+                    "normal" => FakeMode::Normal,
+                    "not_active" => FakeMode::NotActive,
+                    "bad_key" => FakeMode::BadKey,
+                    "no_answer" => FakeMode::NoAnswer,
+                    "old_deploy" => FakeMode::NonJson(DoorState::OldDeploy),
+                    "access_setting" => FakeMode::NonJson(DoorState::AccessSetting),
+                    "quota" => FakeMode::NonJson(DoorState::Quota),
+                    _ => return Err(bad_args()),
+                };
+                self.door.set_mode(mode);
+                done()
+            }
+            ("door", ["person", name, pin, home]) => {
+                let home = if *home == "-" { None } else { Some(*home) };
+                self.door.add_person(name, Some(pin), home);
+                done()
+            }
+            ("door", ["set_pin", name, pin]) => {
+                self.door.set_pin(name, pin);
+                done()
+            }
+            ("door", ["remove", name]) => {
+                self.door.remove_person(name);
+                done()
+            }
+            ("door", ["clock_in", name, date]) => {
+                self.door.clock_in(name, date, None);
+                done()
+            }
+            ("door", ["clock_in", name, date, store]) => {
+                self.door.clock_in(name, date, Some(store));
+                done()
+            }
+            ("door", ["clock_out", name, date]) => {
+                self.door.clock_out(name, date);
+                done()
+            }
+            ("hello", []) => Ok(match self.hello_now() {
+                HelloOutcome::Ok => "ok",
+                HelloOutcome::NotActive => "not_active",
+                HelloOutcome::Down => "down",
+            }
+            .to_string()),
+            ("mode", ["moving", on]) => {
+                self.state.mode.set_moving(parse_on(on)?);
+                done()
+            }
+            ("mode", ["clock_wrong", on]) => {
+                self.state.mode.set_clock_wrong(parse_on(on)?);
+                done()
+            }
+            ("disk", [bytes]) => {
+                self.disk.set(bytes.parse().map_err(|_| bad_args())?);
+                done()
+            }
+            ("seed", ["office", name]) => {
+                seed::office(self, &[name]);
+                done()
+            }
+            ("seed", ["model", model_name, colour, gtin]) => {
+                let id = seed::model(self, model_name, colour, None, None);
+                seed::model_key(self, "gtin", gtin, id);
+                Ok(id.to_string())
+            }
+            ("devices", []) => Ok(self.devices_json()),
+            ("device", [action, id]) => {
+                let id: i64 = id.parse().map_err(|_| bad_args())?;
+                let now = self.state.clock.now_ms();
+                let admin = Actor {
+                    name: Some("관리자".to_string()),
+                    gen: None,
+                    role: Role::Admin,
+                    display: Some("관리자".to_string()),
+                    device_id: None,
+                };
+                let result = match *action {
+                    "approve" => self
+                        .write(|tx| devices::approve(tx, id, &admin, now))
+                        .map(|_| ()),
+                    "reject" => self.write(|tx| devices::reject(tx, id, &admin, now)),
+                    "release" => self.write(|tx| devices::release(tx, id, &admin, now)),
+                    "share" => self.write(|tx| devices::share(tx, id, &admin, now)),
+                    _ => return Err(bad_args()),
+                };
+                result
+                    .map(|_| String::new())
+                    .map_err(|e| e.code.to_string())
+            }
+            ("batch", [action, batch_id, reason @ ..]) => {
+                let arrow = match *action {
+                    "confirm" => Arrow::Confirm,
+                    "reject" => Arrow::RejectBatch,
+                    _ => return Err(bad_args()),
+                };
+                let reason = if reason.is_empty() {
+                    None
+                } else {
+                    Some(reason.join(" "))
+                };
+                let now = self.state.clock.now_ms();
+                let office = Actor {
+                    name: Some("박시험".to_string()),
+                    gen: None,
+                    role: Role::Office,
+                    display: Some("박시험".to_string()),
+                    device_id: None,
+                };
+                self.write(|tx| {
+                    arrows::apply(tx, batch_id, None, arrow, &office, reason.as_deref(), now)
+                })
+                .map(|_| String::new())
+                .map_err(|e| e.code.to_string())
+            }
+            ("sweep_test", []) => self
+                .run(jobs::sweep_test_batches(&self.state))
+                .map(|n| n.to_string())
+                .map_err(|e| e.code.to_string()),
+            (
+                "clock" | "door" | "mode" | "disk" | "seed" | "device" | "batch" | "now" | "hello"
+                | "devices" | "sweep_test",
+                _,
+            ) => Err(bad_args()),
+            _ => Err(format!("unknown command: {first}")),
+        }
+    }
+
+    /// 기기 목록을 JSON 한 줄로(`[{"device_id","install_id","person","state","shared"}]`).
+    fn devices_json(&self) -> String {
+        let rows = self.read(|c| {
+            let mut st = c
+                .prepare(
+                    "SELECT device_id, install_id, person, state, shared FROM devices
+                     WHERE deleted = 0 ORDER BY device_id",
+                )
+                .unwrap_or_else(|e| panic!("기기 목록을 읽지 못했어요: {e}"));
+            let rows = st
+                .query_map([], |r| {
+                    Ok(json!({
+                        "device_id": r.get::<_, i64>(0)?,
+                        "install_id": r.get::<_, String>(1)?,
+                        "person": r.get::<_, Option<String>>(2)?,
+                        "state": r.get::<_, String>(3)?,
+                        "shared": r.get::<_, i64>(4)? != 0,
+                    }))
+                })
+                .unwrap_or_else(|e| panic!("기기 목록을 읽지 못했어요: {e}"));
+            rows.collect::<rusqlite::Result<Vec<Value>>>()
+                .unwrap_or_else(|e| panic!("기기 목록을 읽지 못했어요: {e}"))
+        });
+        Value::Array(rows).to_string()
+    }
+
     /// 이 서버로 보내는 손님(기본 머리글 `X-Gp-App-Version: 0.1.0`).
     pub fn http(&self) -> Http {
         Http::new(&self.base)
@@ -338,6 +515,23 @@ impl TestServer {
 impl Drop for TestServer {
     fn drop(&mut self) {
         self.shutdown();
+    }
+}
+
+/// 명령 인자가 틀렸을 때의 까닭.
+fn bad_args() -> String {
+    "bad arguments".to_string()
+}
+
+fn parse_ms(text: &str) -> Result<i64, String> {
+    text.parse().map_err(|_| bad_args())
+}
+
+fn parse_on(text: &str) -> Result<bool, String> {
+    match text {
+        "on" => Ok(true),
+        "off" => Ok(false),
+        _ => Err(bad_args()),
     }
 }
 
