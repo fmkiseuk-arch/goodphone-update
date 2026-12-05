@@ -458,6 +458,32 @@ impl TestServer {
         }
     }
 
+    /// 앱으로 묶음 하나를 등록하고 묶음 번호를 돌려줘요: 개통실이 아니면 오늘 `창동` 출근을 찍고 → 새 설치
+    /// 번호로 로그인 → 거래처 `시험거래처`의 `body::batch`(등록 시각은 서버 시계의 지금, 개통실이면 위치
+    /// `본점`)를 보내요. 200이 아니면 시험이 실패해요.
+    pub fn app_batch(&self, name: &str, pin: &str, units: Vec<Value>) -> String {
+        let office = crate::auth::key::role_of(&self.state.settings, name) == Role::Office;
+        if !office {
+            self.work_today(name, "창동");
+        }
+        let token = self.login(name, pin);
+        let batch_id = crate::ids::new_uuid_v4();
+        let mut b = body::batch(&batch_id, seed::supplier_id(self, "시험거래처"), units);
+        b["registered_at"] = json!(self.state.clock.now_ms());
+        if office {
+            b["place_id"] = json!(seed::place_id(self, "본점"));
+        }
+        let r = self.http().with_token(&token).post("/api/v1/batches", &b);
+        if r.status != 200 {
+            panic!(
+                "{name}의 묶음 등록이 되지 않았어요(상태 {}, 코드 {:?})",
+                r.status,
+                r.code()
+            );
+        }
+        batch_id
+    }
+
     /// 그 설치 번호로 `POST /api/v1/login`을 보내요(`device_model`은 `null`).
     pub fn login_on(
         &self,

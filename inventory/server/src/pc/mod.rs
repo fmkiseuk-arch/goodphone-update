@@ -1,11 +1,13 @@
 //! PC API `/pc/api`(약속 2-7~2-13)의 주소 표. 주소는 모두 `PcRoutes`로만 더해서 (메서드, 경로) 목록이
 //! 같이 생겨요(등록부 시험이 이 목록을 봐요). 뒤 Task들은 `build()`에 줄만 더해요.
 
+pub mod batches;
 pub mod gate;
 pub mod login;
 pub mod notices;
 pub mod record;
 pub mod session;
+pub mod view;
 
 use crate::St;
 use axum::handler::Handler;
@@ -89,6 +91,9 @@ pub fn build() -> (Router<St>, Vec<(&'static str, &'static str)>) {
         .post("/logout", session::logout)
         .post("/login", login::login)
         .post("/login/wait", login::wait)
+        .get("/lists", batches::lists)
+        .get("/batches", batches::list)
+        .get("/batches/{batch_id}", batches::get)
         .into_parts()
 }
 
