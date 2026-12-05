@@ -1,0 +1,47 @@
+[package]
+name = "goodphone-server"
+version = "0.1.0"
+edition = "2021"
+description = "굳폰 재고 서버(가게 PC)"
+publish = false
+
+# 앱 작업 공간(inventory/Cargo.toml)의 release 설정(panic=abort, opt-level z)과 섞이지 않게 따로 둬요.
+[workspace]
+
+[features]
+# 시험용 서버·가짜 출퇴근 입구(계획 1B·4도 써요). 진짜 exe에는 넣지 않아요.
+testkit = ["dep:tempfile"]
+
+[dependencies]
+goodphone-core = { path = "../core" }
+tokio = { version = "1.54.1", default-features = false, features = ["rt-multi-thread", "net", "time", "sync", "macros"] }
+axum = { version = "0.8.9", default-features = false, features = ["http1", "json", "query", "tokio"] }
+http-body-util = "0.1.5"
+rusqlite = { version = "0.43.0", features = ["bundled"] }
+ureq = { version = "3.5.2", default-features = false, features = ["rustls"] }
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+sha2 = "0.11.3"
+hmac = "0.13.0"
+base64 = "0.23.1"
+getrandom = "0.4.3"
+tempfile = { version = "3.27.0", optional = true }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2.191"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61.2", features = ["Win32_Storage_FileSystem"] }
+
+[dev-dependencies]
+# 자기 자신을 testkit 피처와 함께: 그냥 `cargo test`만 해도 모든 시험이 testkit을 써요(CI가 피처를 따로 주지 않아요).
+goodphone-server = { path = ".", features = ["testkit"] }
+tempfile = "3.27.0"
+
+# 한 요청이 panic 해도 서버가 죽지 않게 unwind예요.
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+strip = true
+panic = "unwind"
