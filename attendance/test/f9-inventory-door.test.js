@@ -3010,3 +3010,27 @@ test('빌드: 맨 위 안내에 처음 설치와 코드 바꾼 뒤(새 버전)�
   ['처음 설치', '새 배포', '코드를 바꿨을 때', '배포 관리', '새 버전', '주소가 바뀌어요'].forEach(s => assert.ok(head.includes(s), s));
   assert.ok(!head.includes('`'));
 });
+
+// README 장 하나를 제목부터 다음 '## ' 제목 앞까지 잘라요
+function readmeSection(title) {
+  const text = fs.readFileSync(path.join(__dirname, '..', 'README.md'), 'utf8');
+  const a = text.indexOf('\n' + title + '\n');
+  assert.ok(a >= 0, '제목 없음: ' + title);
+  const b = text.indexOf('\n## ', a + 1);
+  return text.slice(a, b < 0 ? text.length : b);
+}
+
+test('README: 사장님 확인 순서가 있어요', () => {
+  const s = readmeSection('## 재고 서버 연결 (재고 서버를 쓸 때만)');
+  ['배포 관리', '새 버전', '새 배포', '권한', '키 만들기', '[확인]', '휴지통'].forEach(w => assert.ok(s.includes(w), w));
+});
+
+test('README: 개발자 안내에 속성·폴더·명령이 있어요', () => {
+  const s = readmeSection('## 개발자용: 재고 서버 입구(doPost)');
+  ['invKey', 'invGenKey', 'inv:active', '재고 백업', '재고 서버 업데이트', 'f9-inventory-door.test.js', '950,000'].forEach(w => assert.ok(s.includes(w), w));
+});
+
+test('README: 진짜 키나 주소가 없어요', () => {
+  const text = fs.readFileSync(path.join(__dirname, '..', 'README.md'), 'utf8');
+  assert.ok(!/#gpinv1\.[A-Za-z0-9_-]{43}/.test(text));
+});
