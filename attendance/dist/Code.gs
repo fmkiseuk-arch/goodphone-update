@@ -2954,7 +2954,7 @@ function stepFail_(what, err) {
 }
 
 
-var CODE_VER = '3c69ee94';
+var CODE_VER = '13a2642f';
 var HEALTH_ = { beat: 'health:beat', setup: 'health:setupAt', seen: 'health:seen', tg: 'health:tg', ver: 'health:ver' };
 var HEALTH_STALE_MS = 30 * 60 * 1000; // 자동 실행이 이만큼 안 돌면 멈춘 거예요(10분마다 도니까 세 번 빠짐)
 var HEALTH_FIX_BEAT = ' 시트 메뉴 출퇴근 → setup 실행을 눌러 주세요. 그동안 미출근 알림과 밤 마감 정리가 멈춰 있어요.';
@@ -5728,9 +5728,10 @@ function backupPrune_(folder, id) {
 
 var INV_ = {
   key: 'invKey', genKey: 'invGenKey', active: 'inv:active', since: 'inv:since', seen: 'inv:seen', url: 'inv:url', mark: 'inv:r:', badKey: 'inv:bk',
-  fail: 'inv:f:', adminFail: 'inv:fa', daily: 'inv:d:', watch: 'inv:w', status: 'inv:st',
+  fail: 'inv:f:', adminFail: 'inv:fa', daily: 'inv:d:', watch: 'inv:w', status: 'inv:st', dir: 'inv:dir:',
   max: 5657944, opMax: 65536, urlMax: 200, seenMs: 300000, markSec: 600, badKeySec: 21600,
   names: 50, atPast: 16 * 86400000, atAhead: 300000, failMs: 3600000, nameFails: 30, adminFails: 10, nameMax: 60,
+  partMax: 4194304, seqMax: 99999, dayBytes: 314572800,
 };
 var INV_MSG_ = {
   bad_key: '연결 키가 달라요.',
@@ -5762,6 +5763,8 @@ var INV_RE_ = {
   req: /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/,
   hex: /^[0-9a-f]{32}$/,
   url: /^https:\/\/inv[a-z0-9-]*(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$/,
+  sha: /^[0-9a-f]{64}$/,
+  b64: /^[A-Za-z0-9+\/]+={0,2}$/,
 };
 var INV_OPS_ = {
   hello: { fn: invOpHello_, noEpoch: true },
@@ -5771,6 +5774,7 @@ var INV_OPS_ = {
   alert: { fn: invOpAlert_ },
   admin: { fn: invOpAdmin_, free: true, noEpoch: true },
   claim: { fn: invOpClaim_, free: true, noEpoch: true },
+  backup_part: { fn: invOpBackupPart_, max: INV_.max },
 };
 
 function invDoor_(e) {
@@ -6108,6 +6112,135 @@ function invOpClaim_(c) {
     c.sp.setProperty(INV_.active, c.server);
   }
   return { claimed: true };
+}
+
+var INV_DIR_ = { backup: '재고 백업', update: '재고 서버 업데이트', photos: '사진' };
+
+function invMe_() {
+  try {
+    return String(Session.getEffectiveUser().getEmail() || '');
+  } catch (err) {
+    return '';
+  }
+}
+
+function invMine_(item) {
+  try {
+    var o = item.getOwner(), me = invMe_();
+    return !!(o && me && String(o.getEmail()).toLowerCase() === me.toLowerCase());
+  } catch (err) {
+    return false;
+  }
+}
+
+function invFolder_(c, kind) {
+  if (!invMe_()) throw invErr_('not_owner');
+  var name = INV_DIR_[kind], key = INV_.dir + kind, id = c.all[key] || '', f = null, seen = false;
+  if (id) {
+    try { f = DriveApp.getFolderById(id); } catch (err) { f = null; }
+    if (f && (f.isTrashed() || !invMine_(f))) f = null;
+  }
+  if (!f) {
+    var it = DriveApp.searchFolders("title = '" + name + "' and 'me' in owners and trashed = false");
+    while (!f && it.hasNext()) {
+      var x = it.next();
+      seen = true;
+      if (invMine_(x)) f = x;
+    }
+    if (!f && seen) throw invErr_('not_owner');
+    if (!f) f = DriveApp.createFolder(name);
+  }
+  if (f.getId() !== id) c.sp.setProperty(key, f.getId());
+  return f;
+}
+
+function invSub_(parent, name, create) {
+  var it = parent.getFoldersByName(name);
+  while (it.hasNext()) {
+    var f = it.next();
+    if (f.isTrashed()) continue;
+    if (!invMine_(f)) throw invErr_('not_owner');
+    return f;
+  }
+  return create ? parent.createFolder(name) : null;
+}
+
+function invFiles_(folder, name) {
+  var out = [], it = folder.getFilesByName(name);
+  while (it.hasNext()) {
+    var f = it.next();
+    if (f.isTrashed()) continue;
+    if (!invMine_(f)) throw invErr_('not_owner');
+    out.push(f);
+  }
+  return out;
+}
+
+function invDelete_(c, item) {
+  try {
+    var res = UrlFetchApp.fetch('https://www.googleapis.com/drive/v3/files/' + item.getId(),
+      { method: 'delete', headers: { Authorization: 'Bearer ' + ScriptApp.getOAuthToken() }, muteHttpExceptions: true });
+    var code = res.getResponseCode();
+    if (code === 204 || code === 200 || code === 404) return;
+  } catch (err) {
+  }
+  item.setTrashed(true);
+  c.trashed++;
+}
+
+function invPut_(c, folder, name, blob, desc) {
+  invFiles_(folder, name).forEach(function (f) { invDelete_(c, f); });
+  var f = folder.createFile(blob);
+  if (desc) f.setDescription(desc);
+  return f;
+}
+
+function invBackupId_(id) {
+  if (typeof id !== 'string') return null;
+  var m = /^delta-([0-9a-f]{32})-([AB])$/.exec(id), kind = 'full';
+  if (m) return { kind: 'delta', date: '', epoch: m[1], slot: m[2] };
+  m = /^db-(\d{4})(\d{2})(\d{2})-([01]\d|2[0-3])[0-5]\d[0-5]\d-([0-9a-f]{32})$/.exec(id);
+  if (!m) {
+    kind = 'photos';
+    m = /^photos-(\d{4})(\d{2})(\d{2})-([01]\d|2[0-3])[0-5]\d[0-5]\d$/.exec(id);
+  }
+  var date = m ? parseDate_(m[1] + '-' + m[2] + '-' + m[3]) : '';
+  return date ? { kind: kind, date: date, epoch: kind === 'full' ? m[5] : '', slot: '' } : null;
+}
+
+function invBackupNow_(c, info) {
+  if (info.kind !== 'photos' && info.epoch !== c.epoch) return false;
+  return info.kind === 'delta' || info.date === c.day || info.date === addDays_(c.day, -1);
+}
+
+function invBackupDir_(c, info, id, create) {
+  var root = invFolder_(c, 'backup');
+  if (info.kind === 'photos') root = invSub_(root, INV_DIR_.photos, create);
+  return root && invSub_(root, id, create);
+}
+
+function invOpBackupPart_(c) {
+  var id = c.b.backup_id, info = invBackupId_(id), seq = c.b.seq, sha = c.b.sha256, data = c.b.data;
+  if (!info || !invBackupNow_(c, info)) throw invErr_('bad_backup_id');
+  if (typeof seq !== 'number' || Math.floor(seq) !== seq || seq < 1 || seq > INV_.seqMax || typeof sha !== 'string' || !INV_RE_.sha.test(sha) ||
+    typeof data !== 'string' || data.length % 4 || !INV_RE_.b64.test(data)) throw invErr_('bad_request');
+  var bytes = Utilities.base64Decode(data), size = bytes.length;
+  if (size < 1 || size > INV_.partMax) throw invErr_('bad_request');
+  if (invHex_(Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, bytes)) !== sha) throw invErr_('bad_hash');
+  var cell = INV_.daily + c.day + ':bytes';
+  if (!c.seen && Number(c.sp.getProperty(cell) || 0) + size > INV_.dayBytes) throw invErr_('quota_day');
+  var dir = invBackupDir_(c, info, id, true), old = invFiles_(dir, 'manifest.json');
+  if (String(dir.getDescription() || '').indexOf('gp1 ') === 0 || old.length) {
+    dir.setDescription('');
+    old.forEach(function (f) { invDelete_(c, f); });
+  }
+  var name = 'part-' + ('0000' + seq).slice(-5);
+  invPut_(c, dir, name, Utilities.newBlob(bytes, 'application/octet-stream', name), 'gp1 ' + size + ' ' + sha);
+  if (!c.seen) {
+    invBump_(c, cell, size);
+    invMark_(c, '1');
+  }
+  return { seq: seq, size: size, trashed: c.trashed };
 }
 
 
@@ -10131,4 +10264,4 @@ var PAGES = {
     "    }\n    if (i.tg !== '토큰만') { A.tgCode = null; $('tgCodeBox').hidden = true; }\n  }\n  function showTgCode(r) {\n    if (!r || !r.code) return;\n    A.tgCode = r;\n    $('tgCode').textContent = '/start ' + r.code;\n    $('tgOwnerOpen').href = r.bot ? 'https://t.me/' + r.bot + '?start=own' + r.code : '#';\n    $('tgOwnerOpen').hidden = !r.bot;\n    $('tgCodeBox').hidden = false;\n  }\n  function tgRun(fn, args, okText) {\n    $('tgMsg').className = 'msg';\n    $('tgMsg').textContent = '확인 중…';\n    return call.apply(null, [fn, A.cred].concat(args)).then(function (r) {\n      var info = r.info || r;\n      A.info = info;\n      renderSettings(info);\n      $('tgMsg').textContent = typeof okText === 'function' ? okText(r) : okText;\n    }).catch(function (e) {\n      $('tgMsg').className = 'msg bad';\n      $('tgMsg').textContent = e.message;\n    }).then(function () {\n      // '텔레그램 알림이 안 가요' 빨간 띠도 바로 다시 봐요(고쳤으면 사라지고, 안 되면 새 이유가 보여요)\n      if (fn === 'adminTelegramCheck' || $('health').querySelector('[data-health-key=\"tg\"]')) return loadToday();\n    });\n  }\n  $('tgCheck').addEventListener('click', function () {\n    tgRun('adminTelegramCheck', [], '연결돼 있어요! 텔레그램에 시험 메시지를 보냈어요.');\n  });\n  $('tgSave').addEventListener('click', function () {\n    var t = $('tgToken').value.trim();\n    if (!t) { $('tgMsg').className = 'msg bad'; $('tgMsg').textContent = '토큰을 붙여넣어 주세요.'; return; }\n    tgRun('adminTelegram', [t], function (r) {\n      $('tgToken').value = '';\n      showTgCode(r);\n      return '저장했어요' + (r.bot ? ' (@' + r.bot + ')' : '') + '. [텔레그램 열기]로 봇을 열어 [시작]을 누른 뒤 [연결 확인]을 누르세요.';\n    });\n  });\n  $('tgLink').addEventListener('click', function () {\n" +
     "    tgRun('adminTelegramLink', [], function () {\n      A.tgCode = null;\n      $('tgCodeBox').hidden = true;\n      return '연결됐어요! 텔레그램에 시험 메시지를 보냈어요.';\n    });\n  });\n  $('tgOff').addEventListener('click', function () {\n    if (!confirm('텔레그램 알림을 끌까요? 메일 주소가 있으면 메일로 알림이 가요.')) return;\n    tgRun('adminTelegramOff', [], '텔레그램 연결을 끊었어요.');\n  });\n\n  $('logout').addEventListener('click', function () {\n    if (!confirm('이 폰에서 로그아웃할까요? 다음에 들어올 때 비밀번호를 다시 넣어야 해요.')) return;\n    ss('att:admin', null);\n    ls('att:admin', null);\n    ls('att:admToday', null);\n    ss('att:typed', null);\n    location.reload();\n  });\n\n  var saved = ss('att:admin') || ls('att:admin');\n  if (saved) {\n    var cred = saved;\n    if (saved.charAt(0) === '{') { try { cred = JSON.parse(saved); } catch (e) { cred = null; } }\n    if (cred && typeof cred === 'object' && cred.name) setMode('mgr');\n    if (cred) showSaved(cred); // 마지막으로 본 [오늘]을 먼저(최신 내용이 오면 바꿔요)\n    login(cred);\n  }\n\n  /* 오늘 탭을 보고 있으면 1분마다 저절로 새로고침 */\n  setInterval(function () {\n    if (A.cred && current === 'today' && document.visibilityState === 'visible') loadToday(true);\n  }, 60000);\n</script>\n</body>\n</html>\n",
 };
-// ───── 여기가 끝이에요 (코드 버전 3c69ee94) ─────
+// ───── 여기가 끝이에요 (코드 버전 13a2642f) ─────

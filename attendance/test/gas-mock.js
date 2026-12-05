@@ -352,9 +352,16 @@ function createGas({ now, file = process.env.GAS_FILE || path.join(__dirname, '.
   }
 
   // 가짜 구글 드라이브(매주 백업 확인용). 이 시트 파일 번호는 'TEST'(book.getId()와 같아요).
-  // drive.files·drive.folders 에 쌓여요. drive.fail 에 글자를 넣으면 드라이브 부르기가 그 오류로 실패해요(권한 없음 등).
-  // 진짜 DriveApp 처럼 폴더의 getFiles()·getFoldersByName()은 휴지통에 있는 것도 돌려줘요.
-  const drive = { files: [], folders: [], fail: '', seq: 0 };
+  // drive.files·drive.folders 에 쌓여요(폴더 안의 것은 parent가 그 폴더 번호, 드라이브 맨 위는 null). drive.fail 에 글자를 넣으면 드라이브 부르기가 그 오류로 실패해요(권한 없음 등).
+  // 진짜 DriveApp 처럼 폴더의 getFiles()·getFilesByName()·getFolders()·getFoldersByName()은 휴지통에 있는 것도 돌려줘요.
+  // 파일·폴더의 owner에 다른 메일을 넣으면 남의 것, ownerFail = true면 getOwner()가 오류예요. 파일은 받은 바이트를 bytes(Buffer)에 간직해요.
+  // meFail: Session.getEffectiveUser()가 오류 · blobReads: 파일 내용을 읽은 횟수(getBlob()의 getBytes()·getDataAsString())
+  // used·limit·quotaFail: DriveApp.getStorageUsed()·getStorageLimit()의 값(바이트)과 오류
+  // apiDelete: 드라이브 API로 아주 지우기 'ok'(204, 안의 것까지 목록에서 없애요)·'deny'(403)·'throw'(오류) · apiCalls: 그 API로 지우려던 번호들
+  const drive = {
+    files: [], folders: [], fail: '', seq: 0, meFail: false, blobReads: 0,
+    used: 5 * 1024 ** 3, limit: 15 * 1024 ** 3, quotaFail: false, apiDelete: 'ok', apiCalls: [],
+  };
   const driveIter = (list) => { let i = 0; return { hasNext: () => i < list.length, next: () => { if (i >= list.length) throw new Error('No more items'); return list[i++]; } }; };
   const driveCheck = () => { if (drive.fail) throw new Error(drive.fail); };
   // DriveApp·가짜 폴더·파일의 함수를 부를 때마다 calls.drive를 하나 올려요(잠금 중이면 driveInLock도).
@@ -372,8 +379,15 @@ function createGas({ now, file = process.env.GAS_FILE || path.join(__dirname, '.
     }
     return o;
   };
-  const driveFile = (name, parent, desc) => {
-    const f = { id: 'file' + (++drive.seq), name, parent: parent || null, desc: desc || '', trashed: false, created: clock };
+  // owner를 비우면 스크립트 주인 것
+  const driveOwner = (x) => {
+    if (x.ownerFail) throw new Error('Access denied: DriveApp.');
+    return { getEmail: () => x.owner || 'owner@example.com' };
+  };
+  // content: 글(UTF-8)·바이트 배열·Buffer(그대로 써요)
+  const driveFile = (name, parent, desc, content) => {
+    const bytes = content == null ? Buffer.alloc(0) : Buffer.isBuffer(content) ? content : buf(content);
+    const f = { id: 'file' + (++drive.seq), name, parent: parent || null, desc: desc || '', trashed: false, created: clock, bytes, size: bytes.length };
     Object.assign(f, {
       getId: () => f.id, getName: () => f.name, setName: (n) => { f.name = n; return f; },
       getDescription: () => f.desc || null, setDescription: (d) => { driveCheck(); f.desc = d; return f; },
@@ -381,32 +395,60 @@ function createGas({ now, file = process.env.GAS_FILE || path.join(__dirname, '.
       getUrl: () => 'https://drive.google.com/file/d/' + f.id + '/view?usp=drivesdk',
       setTrashed: (t) => { driveCheck(); f.trashed = !!t; return f; },
       makeCopy: (n, folder) => { driveCheck(); const c = driveFile(n, folder && folder.getId()); c.source = f.id; drive.files.push(c); return c; },
+      getSize: () => f.size,
+      getOwner: () => driveOwner(f),
+      getBlob: () => {
+        driveCheck();
+        return {
+          getBytes: () => { drive.blobReads++; return s8(f.bytes); },
+          getDataAsString: () => { drive.blobReads++; return f.bytes.toString('utf8'); },
+          getContentType: () => f.mime || null, getName: () => f.name,
+        };
+      },
     });
     return driveCount(f);
   };
-  const driveFolder = (name) => {
-    const d = { id: 'folder' + (++drive.seq), name, trashed: false };
+  const driveFolder = (name, parent) => {
+    const d = { id: 'folder' + (++drive.seq), name, parent: parent || null, desc: '', trashed: false, created: clock };
+    const files = () => drive.files.filter((f) => f.parent === d.id);
+    const kids = () => drive.folders.filter((x) => x.parent === d.id);
     Object.assign(d, {
       getId: () => d.id, getName: () => d.name, isTrashed: () => d.trashed, setTrashed: (t) => { d.trashed = !!t; return d; },
-      getOwner: () => ({ getEmail: () => d.owner || 'owner@example.com' }), // owner를 비우면 스크립트 주인 것
-      getFiles: () => driveIter(drive.files.filter((f) => f.parent === d.id)),
-      // 사진 올리기(증빙): blob의 이름·종류·크기를 적어 둬요
+      getOwner: () => driveOwner(d),
+      getDescription: () => d.desc || null, setDescription: (t) => { driveCheck(); d.desc = t; return d; },
+      getDateCreated: () => new FakeDate(d.created),
+      getFiles: () => driveIter(files()),
+      getFilesByName: (n) => { driveCheck(); return driveIter(files().filter((f) => f.name === n)); },
+      getFolders: () => driveIter(kids()),
+      getFoldersByName: (n) => { driveCheck(); return driveIter(kids().filter((x) => x.name === n)); },
+      createFolder: (n) => { driveCheck(); const x = driveFolder(n, d.id); drive.folders.push(x); return x; },
+      // 사진 올리기(증빙)·백업 조각: blob의 이름·종류·바이트를 간직해요
       createFile: (blob) => {
         driveCheck();
-        const f = driveFile(blob.getName() || '이름 없음', d.id);
-        f.mime = blob.getContentType(); f.size = blob.getBytes().length;
+        const f = driveFile(blob.getName() || '이름 없음', d.id, '', blob.getBytes());
+        f.mime = blob.getContentType();
         drive.files.push(f);
         return f;
       },
     });
     return driveCount(d);
   };
+  // 드라이브 API(v3)로 아주 지우기: 그 파일·폴더와 폴더 안의 것을 모두 목록에서 없애요
+  const driveErase = (id) => {
+    const gone = new Set([id]);
+    for (let grew = true; grew;) {
+      grew = false;
+      for (const x of drive.folders) if (gone.has(x.parent) && !gone.has(x.id)) { gone.add(x.id); grew = true; }
+    }
+    for (let i = drive.files.length - 1; i >= 0; i--) if (gone.has(drive.files[i].id) || gone.has(drive.files[i].parent)) drive.files.splice(i, 1);
+    for (let i = drive.folders.length - 1; i >= 0; i--) if (gone.has(drive.folders[i].id)) drive.folders.splice(i, 1);
+  };
   const sheetFile = driveFile('굳폰 출퇴근', null);
   sheetFile.id = 'TEST';
-  /** 시험용: 폴더를 미리 만들어 둬요. */
-  drive.addFolder = (name) => { const d = driveFolder(name); drive.folders.push(d); return d; };
-  /** 시험용: 폴더에 파일을 넣어 둬요(사장님이 넣은 파일·다른 시트의 백업 흉내). */
-  drive.addFile = (name, folder, desc) => { const f = driveFile(name, folder && folder.getId(), desc); drive.files.push(f); return f; };
+  /** 시험용: 폴더를 미리 만들어 둬요(parent가 없으면 드라이브 맨 위). */
+  drive.addFolder = (name, parent) => { const d = driveFolder(name, parent && parent.id); drive.folders.push(d); return d; };
+  /** 시험용: 폴더에 파일을 넣어 둬요(사장님이 넣은 파일·다른 시트의 백업 흉내). folder가 null이면 드라이브 맨 위, content는 내용. */
+  drive.addFile = (name, folder, desc, content) => { const f = driveFile(name, folder && folder.id, desc, content); drive.files.push(f); return f; };
   /** 시험용: 그 폴더에서 휴지통에 없는 파일 이름들. */
   drive.namesIn = (folder) => drive.files.filter((f) => f.parent === folder.getId() && !f.trashed).map((f) => f.name);
 
@@ -463,19 +505,37 @@ function createGas({ now, file = process.env.GAS_FILE || path.join(__dirname, '.
         return d;
       },
       getFoldersByName: (n) => { driveCheck(); return driveIter(drive.folders.filter((x) => x.name === n)); },
+      // 어느 폴더의 파일이든(휴지통에 있는 것도) 그 이름이면 돌려줘요
+      getFilesByName: (n) => { driveCheck(); return driveIter(drive.files.filter((f) => f.name === n)); },
       // "title = '이름' and 'me' in owners and trashed = false" 만 알아들어요. 폴더 owner를 비우면 스크립트 주인 것
       searchFolders: (q) => {
         driveCheck();
         const m = /title = '([^']*)'/.exec(q);
         const mine = /'me' in owners/.test(q), live = /trashed = false/.test(q);
-        return driveIter(drive.folders.filter((x) => m && x.name === m[1] && (!mine || !x.owner || x.owner === 'me') && (!live || !x.trashed)));
+        const ownerIsMe = (x) => !x.owner || x.owner === 'me' || x.owner === 'owner@example.com';
+        return driveIter(drive.folders.filter((x) => m && x.name === m[1] && (!mine || ownerIsMe(x)) && (!live || !x.trashed)));
       },
       createFolder: (n) => { driveCheck(); const d = driveFolder(n); drive.folders.push(d); return d; },
+      getStorageUsed: () => { driveCheck(); if (drive.quotaFail) throw new Error('Service error: Drive'); return drive.used; },
+      getStorageLimit: () => { driveCheck(); if (drive.quotaFail) throw new Error('Service error: Drive'); return drive.limit; },
     }),
     UrlFetchApp: {
       fetch: (url, opts) => {
         calls.fetch++;
         if (api.lockHeld) calls.fetchInLock++;
+        // 드라이브 API(v3)로 아주 지우기. 토큰은 ScriptApp.getOAuthToken()의 것이어야 해요(아니면 401)
+        const del = /^https:\/\/www\.googleapis\.com\/drive\/v3\/files\/([^/?]+)$/.exec(url);
+        if (del) {
+          if (!opts || String(opts.method).toLowerCase() !== 'delete') throw new Error('unexpected fetch ' + url);
+          drive.apiCalls.push(del[1]);
+          if (drive.apiDelete === 'throw') throw new Error('Address unavailable: ' + url);
+          let code = 204;
+          if ((opts.headers || {}).Authorization !== 'Bearer test-oauth-token') code = 401;
+          else if (drive.apiDelete === 'deny') code = 403;
+          else if (!drive.files.some((f) => f.id === del[1]) && !drive.folders.some((x) => x.id === del[1])) code = 404;
+          else driveErase(del[1]);
+          return { getResponseCode: () => code, getContentText: () => '' };
+        }
         const m = /^https:\/\/api\.telegram\.org\/bot([^/]+)\/(\w+)$/.exec(url);
         if (!m) throw new Error('unexpected fetch ' + url);
         const [, token, method] = m;
@@ -499,7 +559,10 @@ function createGas({ now, file = process.env.GAS_FILE || path.join(__dirname, '.
     // 편집기·메뉴·트리거로 사장님이 돌리면 두 메일이 같아요. 웹 앱을 다른 사람이 열면 activeUser가 빈칸이에요
     Session: {
       getActiveUser: () => ({ getEmail: () => sessionUser.active }),
-      getEffectiveUser: () => ({ getEmail: () => 'owner@example.com' }),
+      getEffectiveUser: () => {
+        if (drive.meFail) throw new Error('Access denied: Session.getEffectiveUser');
+        return { getEmail: () => 'owner@example.com' };
+      },
     },
     ScriptApp: {
       getProjectTriggers: () => triggers.slice(),
@@ -511,6 +574,7 @@ function createGas({ now, file = process.env.GAS_FILE || path.join(__dirname, '.
       },
       EventType: { CLOCK: 'CLOCK', ON_EDIT: 'ON_EDIT', ON_OPEN: 'ON_OPEN', ON_CHANGE: 'ON_CHANGE', ON_FORM_SUBMIT: 'ON_FORM_SUBMIT' },
       getService: () => ({ getUrl: () => 'https://script.google.com/macros/s/TEST/exec' }),
+      getOAuthToken: () => 'test-oauth-token',
     },
     // 진짜 Apps Script처럼 바이트는 -128~127 숫자 배열이에요
     Utilities: {
