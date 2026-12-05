@@ -6668,6 +6668,7 @@ var INV_OPS_ = {
   roster: { fn: invOpRoster_ },
   today: { fn: invOpToday_ },
   login: { fn: invOpLogin_ },
+  alert: { fn: invOpAlert_ },
 };
 
 /** 봉투를 차례로 보고 기능을 불러요 → 답 객체(now 없이). 실패는 invErr_로 던져요. */
@@ -6976,6 +6977,65 @@ function invOpLogin_(c) {
     today: invWork_(r, invLogIndex_([t.date, addDays_(t.date, -1)]), t),
   };
 }
+
+// 알림 글(약속 1-12). t: 글({name}·{n} 자리), cap: 하루 상한(0이면 없음), srv: 서버가 alert로 보낼 수 있는지, need: 받아야 하는 칸
+var INV_ALERT_ = {
+  login_fail_name: { t: '재고 로그인: {name} 님 이름으로 오늘 비밀번호를 {n}번 틀렸어요. 누가 맞혀 보는 중일 수 있어요.', cap: 2, srv: true, need: ['name', 'n'] },
+  login_fail_all: { t: '재고 로그인: 최근 1시간에 비밀번호를 {n}번 틀렸어요. 누가 맞혀 보는 중일 수 있어요.', cap: 4, srv: true, need: ['n'] },
+  admin_fail: { t: '재고 PC 화면: 관리자 비밀번호를 오늘 {n}번 틀렸어요.', cap: 3, srv: true, need: ['n'] },
+  new_browser: { t: '재고 PC 화면: 새 브라우저에서 {name} 님이 로그인했어요.', cap: 10, srv: true, need: ['name'] },
+  disk_low: { t: '재고 서버 PC의 디스크가 {n}MB밖에 안 남았어요.', cap: 1, srv: true, need: ['n'] },
+  pc_down: { t: '재고 서버 PC가 꺼졌거나 인터넷이 끊긴 것 같아요', cap: 0, srv: false, need: [] },
+  pc_back: { t: '재고 서버가 다시 연결됐어요', cap: 0, srv: false, need: [] },
+  tunnel_down: { t: '재고 서버는 켜져 있는데 밖에서 주소가 안 열려요. 연결 프로그램을 확인해 주세요', cap: 0, srv: false, need: [] },
+  backup_stale: { t: '재고 백업이 하루 넘게 안 됐어요', cap: 1, srv: false, need: [] },
+  sac_on: { t: "재고 서버 PC의 스마트 앱 컨트롤이 켜져 있거나 '평가' 중이에요. '끔'으로 바꿔 주세요(켜져 있으면 다음 시작부터 서버가 막혀요)", cap: 1, srv: false, need: [] },
+  drive_low: { t: '구글 드라이브 남은 공간이 1GB 아래예요. 재고 백업이 멈출 수 있어요', cap: 1, srv: false, need: [] },
+  clock_off: { t: '재고 서버 PC 시계가 {n}분 틀려요', cap: 1, srv: false, need: ['n'] },
+  not_active: { t: '재고 서버가 아닌 PC가 연결하고 있어요. 새 PC를 설치하는 중이 아니면 확인해 주세요', cap: 2, srv: false, need: [] },
+  admin_locked: { t: '재고용 관리자 비밀번호를 1시간에 10번 넘게 틀려서 1시간 동안 막았어요', cap: 3, srv: false, need: [] },
+};
+
+/**
+ * 정해진 글로 사장님께 알려요 → 보냈는지. 하루 상한(한국 날짜)에 걸렸거나 못 보내면 거짓이고, 못 보낸 것은 상한을 안 써요.
+ * vars {name, n}, opts {capName: 이름마다 상한일 때 그 이름, silent: 소리 없이}. c는 {now, day, sp}만 있어도 돼요.
+ * notify_는 잠금 밖에서 불러요.
+ */
+function invTell_(c, code, vars, opts) {
+  var a = INV_ALERT_[code], o = opts || {}, v = vars || {};
+  var cell = INV_.daily + c.day + ':a:' + code + (o.capName ? ':' + o.capName : '');
+  if (a.cap > 0 && Number(c.sp.getProperty(cell) || 0) >= a.cap) return false;
+  var text = a.t.replace('{name}', function () { return v.name; }).replace('{n}', function () { return v.n; });
+  if (!notify_(settings_(), '재고 서버', text + ' (코드: ' + code + ')', o.silent ? { silent: true } : undefined)) return false;
+  if (a.cap > 0) invBump_(c, cell, 1);
+  return true;
+}
+
+/**
+ * alert: 서버가 알림을 부탁해요. 글은 code로 입구가 만들어요(서버가 보낸 글은 안 써요).
+ * 같은 req가 다시 오면 처음 답 그대로(다시 보내지 않아요).
+ */
+function invOpAlert_(c) {
+  var code = c.b.code;
+  if (typeof code !== 'string' || !Object.prototype.hasOwnProperty.call(INV_ALERT_, code) || !INV_ALERT_[code].srv) throw invErr_('bad_alert_code');
+  var a = INV_ALERT_[code], vars = {};
+  a.need.forEach(function (f) {
+    var x = c.b[f];
+    if (f === 'n') {
+      if (typeof x !== 'number' || x % 1 !== 0 || x < 0 || x > 99999) throw invErr_('bad_request');
+    } else {
+      var ok = typeof x === 'string' && (code === 'new_browser' && x === '관리자');
+      if (!ok && typeof x === 'string') invPeople_(c).rows.forEach(function (r) { if (r.name === x) ok = true; });
+      if (!ok) throw invErr_('bad_request');
+    }
+    vars[f] = x;
+  });
+  if (c.seen) return { sent: c.seen === 's1' };
+  var sent = invTell_(c, code, vars, code === 'login_fail_name' ? { capName: vars.name } : {});
+  invMark_(c, sent ? 's1' : 's0');
+  return { sent: sent };
+}
+
 
 
 /* ───────────── 예전 휴무표 가져오기 (한 해 치) ───────────── */

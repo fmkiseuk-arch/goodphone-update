@@ -1041,6 +1041,135 @@ test('login: 틀림 창은 1시간, 막힘은 막힌 끝까지이고 상한을 �
   assert.deepEqual(failOf(g, k), { s: T0, n: 4, u: T0 + HOUR }, '막힌 끝은 그대로');
 });
 
+/* ───── alert: 정해진 글·하루 상한 ───── */
+
+// 약속 1-12의 두 표(글자 그대로). 글의 {name}·{n} 자리는 시험이 채워요
+const ALERTS = [
+  ['login_fail_name', '재고 로그인: {name} 님 이름으로 오늘 비밀번호를 {n}번 틀렸어요. 누가 맞혀 보는 중일 수 있어요.', 2, true, ['name', 'n']],
+  ['login_fail_all', '재고 로그인: 최근 1시간에 비밀번호를 {n}번 틀렸어요. 누가 맞혀 보는 중일 수 있어요.', 4, true, ['n']],
+  ['admin_fail', '재고 PC 화면: 관리자 비밀번호를 오늘 {n}번 틀렸어요.', 3, true, ['n']],
+  ['new_browser', '재고 PC 화면: 새 브라우저에서 {name} 님이 로그인했어요.', 10, true, ['name']],
+  ['disk_low', '재고 서버 PC의 디스크가 {n}MB밖에 안 남았어요.', 1, true, ['n']],
+  ['pc_down', '재고 서버 PC가 꺼졌거나 인터넷이 끊긴 것 같아요', 0, false, []],
+  ['pc_back', '재고 서버가 다시 연결됐어요', 0, false, []],
+  ['tunnel_down', '재고 서버는 켜져 있는데 밖에서 주소가 안 열려요. 연결 프로그램을 확인해 주세요', 0, false, []],
+  ['backup_stale', '재고 백업이 하루 넘게 안 됐어요', 1, false, []],
+  ['sac_on', "재고 서버 PC의 스마트 앱 컨트롤이 켜져 있거나 '평가' 중이에요. '끔'으로 바꿔 주세요(켜져 있으면 다음 시작부터 서버가 막혀요)", 1, false, []],
+  ['drive_low', '구글 드라이브 남은 공간이 1GB 아래예요. 재고 백업이 멈출 수 있어요', 1, false, []],
+  ['clock_off', '재고 서버 PC 시계가 {n}분 틀려요', 1, false, ['n']],
+  ['not_active', '재고 서버가 아닌 PC가 연결하고 있어요. 새 PC를 설치하는 중이 아니면 확인해 주세요', 2, false, []],
+  ['admin_locked', '재고용 관리자 비밀번호를 1시간에 10번 넘게 틀려서 1시간 동안 막았어요', 3, false, []],
+];
+const NEXT_DAY = T0 + 10 * 3600000 + 60000; // 2026-12-05 00:01(한국)
+
+test('alert: 글은 입구가 code로 만들어요', () => {
+  const g = world(); tgOn(g);
+  const r = post(g, 'alert', { code: 'login_fail_name', name: '김시험', n: 12, text: '아무 글' });
+  assert.equal(r.ok, true);
+  assert.equal(r.sent, true);
+  assert.deepEqual(invTexts(g), ['재고 로그인: 김시험 님 이름으로 오늘 비밀번호를 12번 틀렸어요. 누가 맞혀 보는 중일 수 있어요. (코드: login_fail_name)']);
+  assert.equal(tgTexts(g).some((x) => x.includes('아무 글')), false);
+  assert.equal(post(g, 'alert', { code: 'disk_low', n: 1500 }).sent, true);
+  assert.equal(invTexts(g)[1], '재고 서버 PC의 디스크가 1500MB밖에 안 남았어요. (코드: disk_low)');
+});
+
+test('alert: 열네 코드의 글과 상한이 약속 표 그대로예요', () => {
+  assert.equal(ALERTS.length, 14);
+  const g = world(); tgOn(g);
+  assert.deepEqual(Object.keys(g.gs.INV_ALERT_).sort(), ALERTS.map((a) => a[0]).sort());
+  const fill = (t) => t.replace('{name}', '김시험').replace('{n}', '7');
+  const send = (code, srv) => (srv
+    ? post(g, 'alert', { code, name: '김시험', n: 7 }).sent
+    : g.gs.invTell_({ now: g.gs.Date.now(), day: g.gs.invDay_(g.gs.Date.now()).date, sp: g.gs.PropertiesService.getScriptProperties() },
+      code, { name: '김시험', n: 7 }, {}));
+  for (const [code, t, cap, srv, need] of ALERTS) {
+    const e = g.gs.INV_ALERT_[code];
+    assert.deepEqual(JSON.parse(JSON.stringify({ t: e.t, cap: e.cap, srv: e.srv, need: e.need })), { t, cap, srv, need }, code);
+    const before = invTexts(g).length;
+    assert.equal(send(code, srv), true, code);
+    const now = invTexts(g);
+    assert.equal(now.length, before + 1, code);
+    assert.equal(now[now.length - 1], fill(t) + ' (코드: ' + code + ')', code);
+    if (cap > 0) {
+      for (let i = 1; i < cap; i++) assert.equal(send(code, srv), true, code + ' ' + i);
+      const n0 = invTexts(g).length;
+      assert.equal(send(code, srv), false, code + ' 상한');
+      assert.equal(invTexts(g).length, n0, code);
+      g.setNow(NEXT_DAY);
+      assert.equal(send(code, srv), true, code + ' 다음 날');
+      g.setNow(T0);
+    }
+  }
+  assert.equal(invTexts(g).filter((x) => x.endsWith('(코드: sac_on)')).length, 2);
+});
+
+test('alert: 목록에 없는 code는 bad_alert_code', () => {
+  const g = world(); tgOn(g);
+  for (const code of ['nope', 'constructor', 'toString', 'pc_down', 'admin_locked', 'not_active']) {
+    const r = post(g, 'alert', { code, name: '김시험', n: 1 });
+    assert.equal(r.ok, false, code);
+    assert.equal(r.code, 'bad_alert_code', code);
+  }
+  assert.equal(g.tg.sent.length, 0);
+});
+
+test('alert: 칸이 빠지거나 규칙에 안 맞으면 bad_request이고 안 보내요', () => {
+  const g = world(); tgOn(g);
+  const bad = (extra) => assert.equal(post(g, 'alert', extra).code, 'bad_request', JSON.stringify(extra));
+  bad({ code: 'login_fail_name', n: 3 });
+  bad({ code: 'login_fail_name', name: '없는사람', n: 3 });
+  bad({ code: 'login_fail_name', name: '최시험', n: 3 });
+  bad({ code: 'login_fail_name', name: '관리자', n: 3 });
+  bad({ code: 'login_fail_name', name: '김시험' });
+  for (const n of [-1, 100000, 1.5, '3', undefined]) bad({ code: 'login_fail_all', n });
+  assert.equal(g.tg.sent.length, 0);
+});
+
+test('alert: new_browser의 name은 명단 이름이나 관리자', () => {
+  const g = world(); tgOn(g);
+  assert.equal(post(g, 'alert', { code: 'new_browser', name: '김시험' }).sent, true);
+  assert.equal(post(g, 'alert', { code: 'new_browser', name: '관리자' }).sent, true);
+  assert.equal(post(g, 'alert', { code: 'new_browser', name: '누군가' }).code, 'bad_request');
+  assert.equal(invTexts(g).length, 2);
+});
+
+test('alert: code마다 하루 상한', () => {
+  const g = world(); tgOn(g);
+  const sentOf = (code, extra) => post(g, 'alert', { code, ...extra }).sent;
+  assert.deepEqual([1, 2, 3].map(() => sentOf('login_fail_name', { name: '김시험', n: 11 })), [true, true, false]);
+  assert.equal(sentOf('login_fail_name', { name: '박시험', n: 11 }), true);
+  const run = (code, cap, extra) => Array.from({ length: cap + 1 }, () => sentOf(code, extra));
+  assert.deepEqual(run('login_fail_all', 4, { n: 60 }), [true, true, true, true, false]);
+  assert.deepEqual(run('admin_fail', 3, { n: 6 }), [true, true, true, false]);
+  assert.deepEqual(run('new_browser', 10, { name: '박시험' }), [...Array(10).fill(true), false]);
+  assert.deepEqual(run('disk_low', 1, { n: 100 }), [true, false]);
+  g.setNow(NEXT_DAY);
+  assert.equal(sentOf('login_fail_name', { name: '김시험', n: 11 }), true);
+  assert.equal(sentOf('login_fail_all', { n: 60 }), true);
+  assert.equal(sentOf('admin_fail', { n: 6 }), true);
+  assert.equal(sentOf('new_browser', { name: '박시험' }), true);
+  assert.equal(sentOf('disk_low', { n: 100 }), true);
+});
+
+test('alert: 같은 req는 다시 보내지 않고 같은 답', () => {
+  const g = world(); tgOn(g);
+  const req = '7c1f0a52-3b1e-4d6f-9a1b-0123456789ab';
+  const a = post(g, 'alert', { code: 'disk_low', n: 9 }, { req });
+  const b = post(g, 'alert', { code: 'disk_low', n: 9 }, { req });
+  assert.equal(a.sent, true);
+  assert.equal(b.sent, true);
+  assert.equal(invTexts(g).length, 1);
+  assert.equal(g.gs.PropertiesService.getScriptProperties().getProperty('inv:d:2026-12-04:a:disk_low'), '1');
+});
+
+test('alert: 텔레그램이 안 되면 sent:false이고 상한을 안 써요', () => {
+  const g = world(); tgOn(g);
+  g.tg.down = true;
+  assert.equal(post(g, 'alert', { code: 'disk_low', n: 9 }).sent, false);
+  g.tg.down = false;
+  assert.equal(post(g, 'alert', { code: 'disk_low', n: 9 }).sent, true);
+});
+
 /* ───── 표면: 웹 화면에서 부를 수 있는 함수와 ES5 ───── */
 
 // 이 계획 전에 Code.gs에 있던 '_'로 안 끝나는 함수(109개)
