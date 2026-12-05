@@ -143,7 +143,7 @@ CREATE TABLE sessions (                   -- 열쇠와 대기표(해시만)
   last_used_at INTEGER NOT NULL,
   expires_at   INTEGER NOT NULL,
   ended_at     INTEGER,
-  ended_why    TEXT,                      -- logout·replaced·used·released·shared·gen·roster·epoch
+  ended_why    TEXT,                      -- logout·replaced·used·released·shared·gen·roster·epoch·rejected
   chg          INTEGER NOT NULL DEFAULT 0,
   deleted      INTEGER NOT NULL DEFAULT 0
 );
