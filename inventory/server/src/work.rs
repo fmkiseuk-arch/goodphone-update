@@ -305,14 +305,17 @@ pub fn view(conn: &Connection, w: &Work) -> rusqlite::Result<WorkView> {
     if seen.working {
         v.guess = seen.guess;
         v.store = seen.work_store.clone();
-        if let Some(store) = &seen.work_store {
-            match place_of_store(conn, store)? {
-                Some((id, name)) => {
-                    v.place_id = Some(id);
-                    v.place_name = Some(name);
-                }
-                None => v.unmapped = true,
+        // 근무 매장이 비어 있어도 위치를 못 찾은 것과 같아서, 앱이 위치를 고르게 해요.
+        let found = match &seen.work_store {
+            Some(store) => place_of_store(conn, store)?,
+            None => None,
+        };
+        match found {
+            Some((id, name)) => {
+                v.place_id = Some(id);
+                v.place_name = Some(name);
             }
+            None => v.unmapped = true,
         }
     }
     Ok(v)

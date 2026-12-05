@@ -203,6 +203,24 @@ fn unmapped_store() {
 }
 
 #[test]
+fn working_without_store_is_unmapped() {
+    let ts = TestServer::start();
+    let main = seed::place_id(&ts, "본점");
+    // 문 약속 3-4: 찍은 매장도 소속 매장도 비면 work_store는 없고 guess가 참이에요.
+    let mut s = seen(true, None, None);
+    s.guess = true;
+    let v = ts.read(|c| view(c, &work_of(s))).unwrap();
+    assert_eq!(v.working, Some(true));
+    assert!(v.unmapped);
+    assert!(v.guess);
+    assert_eq!(v.store, None);
+    assert_eq!(v.place_id, None);
+    assert_eq!(v.place_name, None);
+    let office = ts.read(|c| default_place_id(c, Role::Office, &v)).unwrap();
+    assert_eq!(office, Some(main));
+}
+
+#[test]
 fn view_of_mapped_store() {
     let ts = TestServer::start();
     ts.door.clock_in(NAME, TODAY, Some("창동"));
