@@ -287,8 +287,8 @@ impl Drop for Lease {
 }
 
 /// 모든 연결의 PRAGMA. `recursive_triggers`는 `INSERT OR REPLACE`가 지우기 금지 트리거를 피해 가지
-/// 못하게 켜요(REPLACE가 옛 줄을 지울 때도 지우기 트리거가 돌아요).
-fn configure(conn: &Connection) -> rusqlite::Result<()> {
+/// 못하게 켜요(REPLACE가 옛 줄을 지울 때도 지우기 트리거가 돌아요). 시험용 서버의 자기 연결도 같은 것을 써요.
+pub(crate) fn configure(conn: &Connection) -> rusqlite::Result<()> {
     conn.busy_timeout(BUSY_TIMEOUT)?;
     conn.pragma_update(None, "journal_mode", "WAL")?;
     conn.pragma_update(None, "synchronous", "FULL")?;

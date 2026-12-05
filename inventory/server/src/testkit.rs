@@ -1,0 +1,694 @@
+//! 시험용 서버(`testkit` 피처. 계획 1B·4도 써요): 진짜 서버를 임시 폴더·빈 포트(`127.0.0.1:0`)·가짜 출퇴근
+//! 입구·시험 시계·가짜 디스크로, 자기 스레드의 tokio 런타임에서 띄워요. 손님(`Http`)은 ureq로 불러요.
+//! 기본 세상과 씨앗 도우미의 값은 모두 지어낸 것이에요.
+
+use crate::clock::TestClock;
+use crate::config::{ServerConfig, Timing};
+use crate::db::{self, settings};
+use crate::disk::FakeDisk;
+use crate::door::fake::FakeDoor;
+use crate::error::ApiError;
+use crate::jobs::{self, HelloOutcome};
+use crate::log::Log;
+use crate::{build_state, serve, Parts, St};
+use rusqlite::{params, Connection, OpenFlags, Transaction, TransactionBehavior};
+use serde_json::{json, Value};
+use std::future::Future;
+use std::net::{Ipv4Addr, SocketAddr};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::Ordering;
+use std::sync::{mpsc, Arc};
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
+use tokio::net::TcpListener;
+use tokio::runtime::{Handle, Runtime};
+use tokio::sync::oneshot;
+
+/// 시험의 기본 시각(2026-12-04 14:05:03 한국 시간).
+pub const T0: i64 = 1_796_360_703_000;
+/// 가짜 입구의 공유 키.
+pub const DOOR_KEY: &str = "TEST-DOOR-KEY";
+
+/// 기본 세상의 입구 주소(가짜 입구는 주소를 보지 않아요).
+const DOOR_URL: &str = "https://script.google.com/macros/s/TEST/exec";
+/// 손님이 기본으로 보내는 앱 버전 머리글.
+const VERSION_HEADER: &str = "X-Gp-App-Version";
+const APP_VERSION: &str = "0.1.0";
+/// 기본 세상의 가짜 입구 사람: (이름, 비밀번호, 소속 매장).
+const PEOPLE: [(&str, &str, &str); 4] = [
+    ("김시험", "0420", "다산"),
+    ("이시험", "1357", "창동"),
+    ("박시험", "735190", "사무실(왕)"),
+    ("테스트", "2468", "다산"),
+];
+/// 처음 디스크의 남은 자리(1TB). 사진 시험이 줄여요.
+const DISK_START: u64 = 1 << 40;
+/// 끌 때 처리 중인 요청을 기다리는 시간. 넘으면 연결을 그냥 끊어요.
+const STOP_GRACE: Duration = Duration::from_secs(3);
+/// 손님 요청 하나의 기한.
+const HTTP_TIMEOUT: Duration = Duration::from_secs(60);
+/// 손님이 읽는 답 본문의 한도.
+const RESP_MAX: u64 = 64 * 1024 * 1024;
+/// `settle_alerts`가 기다리는 가장 긴 시간.
+const SETTLE_MAX: Duration = Duration::from_secs(3);
+/// 켤 때 문이 열리기를 `startup_gate`보다 더 기다리는 시간.
+const GATE_SLACK: Duration = Duration::from_secs(1);
+
+/// 시험용 서버를 띄우는 선택. `Default`: `T0`, 기한은 그대로 두고 `startup_gate` 300ms·`hello_retry`
+/// 200ms, 임시 폴더, 기본 세상 넣기, 뒤의 일 켜기, 문 열림 기다리기.
+pub struct Opts {
+    pub now_ms: i64,
+    pub timing: Timing,
+    /// 이 폴더를 데이터 폴더로 써요(끝나도 지우지 않아요). `None`이면 임시 폴더를 만들고 끝나면 지워요.
+    pub data_dir: Option<PathBuf>,
+    pub world: bool,
+    /// 뒤의 일(`jobs::start`: 켠 뒤 첫 `hello`·문 열기 타이머·`hello` 돌기)을 켜요. 거짓이면 켜자마자
+    /// 문을 열고(아니면 모든 `/api/v1`이 `busy`예요) `hello`는 시험이 `hello_now`로 불러요.
+    pub jobs: bool,
+    /// 참이면 `start_with`가 문이 열릴 때까지(길어야 `startup_gate` + 1초) 기다렸다 돌려줘요.
+    /// 거짓이면 바로 돌려줘요(문이 닫힌 동안을 보는 시험이 써요).
+    pub wait_gate: bool,
+    /// 미리 만든 가짜 입구. `None`이면 이 서버의 시계와 `DOOR_KEY`로 만들어요.
+    pub door: Option<Arc<FakeDoor>>,
+    /// 미리 만든 시험 시계. 주면 그 시계를 그대로 쓰고 `now_ms`는 보지 않아요.
+    pub clock: Option<Arc<TestClock>>,
+}
+
+impl Default for Opts {
+    fn default() -> Self {
+        Opts {
+            now_ms: T0,
+            timing: Timing {
+                startup_gate: Duration::from_millis(300),
+                hello_retry: Duration::from_millis(200),
+                ..Timing::default()
+            },
+            data_dir: None,
+            world: true,
+            jobs: true,
+            wait_gate: true,
+            door: None,
+            clock: None,
+        }
+    }
+}
+
+/// 떠 있는 시험용 서버. 놓으면(`Drop`) 서버를 끄고 DB를 닫은 뒤 임시 폴더를 지워요.
+pub struct TestServer {
+    /// `http://127.0.0.1:<포트>`
+    pub base: String,
+    pub state: St,
+    pub clock: Arc<TestClock>,
+    pub door: Arc<FakeDoor>,
+    pub disk: Arc<FakeDisk>,
+    pub log: Arc<Log>,
+    timing: Timing,
+    jobs: bool,
+    wait_gate: bool,
+    runtime: Handle,
+    stop: Option<oneshot::Sender<()>>,
+    thread: Option<JoinHandle<()>>,
+    /// 맨 뒤에 둬요: 서버를 끄고 DB를 닫은 다음에 지워져야 해요(윈도우는 열린 파일을 못 지워요).
+    temp: Option<tempfile::TempDir>,
+}
+
+/// 서버를 띄울 때 넘기는 것들. 다시 켤 때도 같은 것을 넘겨요.
+struct Pieces {
+    clock: Arc<TestClock>,
+    door: Arc<FakeDoor>,
+    disk: Arc<FakeDisk>,
+    log: Arc<Log>,
+    timing: Timing,
+    jobs: bool,
+    wait_gate: bool,
+    data_dir: PathBuf,
+    temp: Option<tempfile::TempDir>,
+}
+
+/// 서버 스레드가 켠 뒤 알려 주는 것(상태, 듣는 주소, 런타임 손잡이). 못 켜면 까닭 글이에요.
+type Ready = Result<(St, SocketAddr, Handle), String>;
+
+impl TestServer {
+    /// 기본 선택으로 띄워요.
+    pub fn start() -> TestServer {
+        TestServer::start_with(Opts::default())
+    }
+
+    pub fn start_with(o: Opts) -> TestServer {
+        let clock = o.clock.unwrap_or_else(|| TestClock::at(o.now_ms));
+        let door = o
+            .door
+            .unwrap_or_else(|| FakeDoor::new(clock.clone(), DOOR_KEY));
+        let (data_dir, temp) = match o.data_dir {
+            Some(dir) => (dir, None),
+            None => {
+                let temp = tempfile::Builder::new()
+                    .prefix("goodphone-test-")
+                    .tempdir()
+                    .unwrap_or_else(|e| panic!("임시 폴더를 만들지 못했어요: {e}"));
+                (temp.path().to_path_buf(), Some(temp))
+            }
+        };
+        let pieces = Pieces {
+            clock,
+            door,
+            disk: FakeDisk::with(DISK_START),
+            log: Log::memory(),
+            timing: o.timing,
+            jobs: o.jobs,
+            wait_gate: o.wait_gate,
+            data_dir,
+            temp,
+        };
+        launch(pieces, o.world)
+    }
+
+    /// 서버와 DB를 닫고 같은 데이터 폴더·시계·가짜 입구(그리고 같은 가짜 디스크·로그)로 다시 띄워요.
+    /// 기본 세상은 다시 넣지 않아요. 포트는 새로 받아요. `jobs`·`wait_gate`는 처음 켤 때의 것을 그대로 써요.
+    pub fn restart(mut self) -> TestServer {
+        self.shutdown();
+        let pieces = Pieces {
+            clock: Arc::clone(&self.clock),
+            door: Arc::clone(&self.door),
+            disk: Arc::clone(&self.disk),
+            log: Arc::clone(&self.log),
+            timing: self.timing,
+            jobs: self.jobs,
+            wait_gate: self.wait_gate,
+            data_dir: self.state.cfg.data_dir.clone(),
+            temp: self.temp.take(),
+        };
+        launch(pieces, false)
+    }
+
+    /// 지금 `hello`를 한 번 해요(`jobs::hello_once`를 서버의 런타임에서).
+    pub fn hello_now(&self) -> HelloOutcome {
+        self.run(jobs::hello_once(&self.state))
+    }
+
+    /// 이 서버로 보내는 손님(기본 머리글 `X-Gp-App-Version: 0.1.0`).
+    pub fn http(&self) -> Http {
+        Http::new(&self.base)
+    }
+
+    /// 서버의 런타임에서 `f`를 끝까지 돌려요(`tokio::spawn`·`spawn_blocking`도 그 런타임에 가요).
+    pub fn run<F: Future>(&self, f: F) -> F::Output {
+        self.runtime.block_on(f)
+    }
+
+    /// DB를 읽어요. 부를 때마다 읽기 전용 연결을 새로 열어요(서버의 `Db`를 쓰지 않아요).
+    pub fn read<T>(&self, f: impl FnOnce(&Connection) -> T) -> T {
+        let conn = self.connect(OpenFlags::SQLITE_OPEN_READ_ONLY);
+        f(&conn)
+    }
+
+    /// DB에 써요. 부를 때마다 자기 연결을 열어 `BEGIN IMMEDIATE`(서버의 쓰기를 `busy_timeout`만큼
+    /// 기다려요) → `f` → `Ok`면 커밋, `Err`면 되돌려요.
+    pub fn write<T, E>(&self, f: impl FnOnce(&Transaction) -> Result<T, E>) -> Result<T, E> {
+        let mut conn = self.connect(OpenFlags::SQLITE_OPEN_READ_WRITE);
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .unwrap_or_else(|e| panic!("시험 DB 쓰기를 시작하지 못했어요: {e}"));
+        match f(&tx) {
+            Ok(value) => {
+                tx.commit()
+                    .unwrap_or_else(|e| panic!("시험 DB 쓰기를 마치지 못했어요: {e}"));
+                Ok(value)
+            }
+            Err(e) => {
+                let _ = tx.rollback();
+                Err(e)
+            }
+        }
+    }
+
+    pub fn data_dir(&self) -> &Path {
+        &self.state.cfg.data_dir
+    }
+
+    /// 답한 뒤 보내는 중인 알림(`state.pending_alerts`)이 0이 될 때까지 길어야 3초 기다려요.
+    pub fn settle_alerts(&self) {
+        let until = Instant::now() + SETTLE_MAX;
+        while self.state.pending_alerts.load(Ordering::SeqCst) > 0 && Instant::now() < until {
+            thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    /// 문이 열릴 때까지 길어야 `startup_gate` + 1초 기다려요.
+    fn wait_for_gate(&self) {
+        let until = Instant::now() + self.timing.startup_gate + GATE_SLACK;
+        while !self.state.mode.gate_open() && Instant::now() < until {
+            thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    /// `cfg.db_path()`에 `Db`와 같은 PRAGMA로 자기 연결을 열어요.
+    fn connect(&self, flags: OpenFlags) -> Connection {
+        let conn = Connection::open_with_flags(
+            self.state.cfg.db_path(),
+            flags | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )
+        .unwrap_or_else(|e| panic!("시험 DB를 열지 못했어요: {e}"));
+        db::configure(&conn).unwrap_or_else(|e| panic!("시험 DB를 맞추지 못했어요: {e}"));
+        conn
+    }
+
+    /// 서버를 끄고(멈춤 신호 → 처리 중인 요청을 기다림 → 런타임 끄기 → DB 닫기) 서버 스레드를 기다려요.
+    /// 두 번 불러도 돼요.
+    fn shutdown(&mut self) {
+        if let Some(stop) = self.stop.take() {
+            let _ = stop.send(());
+        }
+        if let Some(thread) = self.thread.take() {
+            // 서버 스레드가 panic 했어도 시험은 이미 그 답으로 실패했어요.
+            let _ = thread.join();
+        }
+    }
+}
+
+impl Drop for TestServer {
+    fn drop(&mut self) {
+        self.shutdown();
+    }
+}
+
+/// 서버 스레드를 띄우고 들을 준비가 될 때까지(`wait_gate`면 문이 열릴 때까지도) 기다려요.
+fn launch(p: Pieces, world: bool) -> TestServer {
+    let mut cfg = ServerConfig::new(p.data_dir.clone());
+    cfg.listen = SocketAddr::from((Ipv4Addr::LOCALHOST, 0));
+    cfg.timing = p.timing;
+    cfg.trust_cf_ip = true;
+    let parts = Parts {
+        cfg,
+        pc_clock: p.clock.clone(),
+        door: p.door.clone(),
+        disk: p.disk.clone(),
+        log: Arc::clone(&p.log),
+    };
+    let world_door = world.then(|| Arc::clone(&p.door));
+    let with_jobs = p.jobs;
+    let (ready_tx, ready_rx) = mpsc::channel::<Ready>();
+    let (stop_tx, stop_rx) = oneshot::channel::<()>();
+    let thread = thread::Builder::new()
+        .name("test-server".to_string())
+        .spawn(move || run_server(parts, world_door, with_jobs, ready_tx, stop_rx))
+        .unwrap_or_else(|e| panic!("시험 서버 스레드를 만들지 못했어요: {e}"));
+    let (state, addr, runtime) = match ready_rx.recv() {
+        Ok(Ok(ready)) => ready,
+        Ok(Err(why)) => {
+            let _ = thread.join();
+            panic!("시험 서버를 켜지 못했어요: {why}");
+        }
+        Err(_) => {
+            let _ = thread.join();
+            panic!("시험 서버 스레드가 켜는 중에 멈췄어요");
+        }
+    };
+    let ts = TestServer {
+        base: format!("http://{addr}"),
+        state,
+        clock: p.clock,
+        door: p.door,
+        disk: p.disk,
+        log: p.log,
+        timing: p.timing,
+        jobs: p.jobs,
+        wait_gate: p.wait_gate,
+        runtime,
+        stop: Some(stop_tx),
+        thread: Some(thread),
+        temp: p.temp,
+    };
+    if ts.wait_gate {
+        ts.wait_for_gate();
+    }
+    ts
+}
+
+/// 서버 스레드: 런타임 밖에서 상태를 만들고(기본 세상도 여기서 넣어요) → 런타임(일꾼 2)을 만들어
+/// 빈 포트에서 들을 준비를 하고 → 뒤의 일을 켜거나(`jobs`) 문을 바로 열고 → 들어요 → 멈춤 신호가 오면
+/// 뒤의 일을 멈추고 끈 뒤 DB를 닫아요.
+fn run_server(
+    parts: Parts,
+    world: Option<Arc<FakeDoor>>,
+    with_jobs: bool,
+    ready: mpsc::Sender<Ready>,
+    stop: oneshot::Receiver<()>,
+) {
+    let state = match build_state(parts) {
+        Ok(state) => state,
+        Err(e) => {
+            let _ = ready.send(Err(e.to_string()));
+            return;
+        }
+    };
+    if let Some(door) = world {
+        if let Err(e) = seed_world(&state, &door) {
+            state.db.clone().close();
+            let _ = ready.send(Err(format!("기본 세상을 넣지 못했어요: {}", e.message)));
+            return;
+        }
+    }
+    let (runtime, listener, addr) = match listen(&state) {
+        Ok(listening) => listening,
+        Err(e) => {
+            state.db.clone().close();
+            let _ = ready.send(Err(format!("빈 포트에서 듣지 못했어요: {e}")));
+            return;
+        }
+    };
+    let jobs = if with_jobs {
+        let _in_runtime = runtime.enter();
+        Some(jobs::start(&state))
+    } else {
+        state.mode.open_gate();
+        None
+    };
+    if ready
+        .send(Ok((Arc::clone(&state), addr, runtime.handle().clone())))
+        .is_ok()
+    {
+        runtime.block_on(serve_until_stopped(Arc::clone(&state), listener, stop));
+    }
+    if let Some(jobs) = jobs {
+        jobs.stop();
+    }
+    runtime.shutdown_timeout(STOP_GRACE);
+    state.db.clone().close();
+}
+
+/// 런타임을 만들고 `cfg.listen`(`127.0.0.1:0`)에서 들을 준비를 해요.
+fn listen(state: &St) -> std::io::Result<(Runtime, TcpListener, SocketAddr)> {
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .thread_name("test-server-worker")
+        .enable_all()
+        .build()?;
+    let listener = runtime.block_on(TcpListener::bind(state.cfg.listen))?;
+    let addr = listener.local_addr()?;
+    Ok((runtime, listener, addr))
+}
+
+/// 멈춤 신호가 올 때까지(또는 `TestServer`가 사라질 때까지) 들어요. 신호 뒤에는 처리 중인 요청을
+/// `STOP_GRACE`까지만 기다려요.
+async fn serve_until_stopped(state: St, listener: TcpListener, stop: oneshot::Receiver<()>) {
+    let (stopping, stopped) = oneshot::channel::<()>();
+    let signal = async move {
+        let _ = stop.await;
+        let _ = stopping.send(());
+    };
+    let grace = async move {
+        if stopped.await.is_ok() {
+            tokio::time::sleep(STOP_GRACE).await;
+        } else {
+            std::future::pending::<()>().await;
+        }
+    };
+    tokio::select! {
+        _ = serve(state, listener, signal) => {}
+        _ = grace => {}
+    }
+}
+
+/// 기본 세상: 가짜 입구의 사람 넷, 위치 셋과 짝 셋, 거래처 하나, 사무실 이름·입구 주소·공유 키 설정.
+fn seed_world(state: &St, door: &FakeDoor) -> Result<(), ApiError> {
+    for (name, pin, store) in PEOPLE {
+        door.add_person(name, Some(pin), Some(store));
+    }
+    state.db.write_sync(|tx| {
+        let main = insert_place(tx, "본점", 0)?;
+        let changdong = insert_place(tx, "창동", 1)?;
+        let dasan = insert_place(tx, "다산", 2)?;
+        for (store, place_id) in [("다산", dasan), ("창동", changdong), ("사무실(왕)", main)]
+        {
+            insert_alias(tx, store, place_id)?;
+        }
+        insert_supplier(tx, "시험거래처", Some("SKT"))?;
+        settings::set_json(tx, "office_names", &json!(["박시험"]))?;
+        settings::set_json(tx, "door_url", &json!(DOOR_URL))?;
+        settings::set_json(tx, "door_key", &json!(DOOR_KEY))?;
+        Ok(())
+    })?;
+    state.settings.reload_sync(&state.db)
+}
+
+fn insert_place(tx: &Transaction, name: &str, sort: i64) -> rusqlite::Result<i64> {
+    db::insert_with_random_id(
+        tx,
+        "INSERT INTO places(place_id, name, sort) VALUES (?1, ?2, ?3)",
+        &[&name, &sort],
+    )
+}
+
+fn insert_alias(tx: &Transaction, store: &str, place_id: i64) -> rusqlite::Result<()> {
+    tx.execute(
+        "INSERT INTO place_alias(store, place_id) VALUES (?1, ?2)
+         ON CONFLICT(store) DO UPDATE SET place_id = excluded.place_id, deleted = 0",
+        params![store, place_id],
+    )?;
+    Ok(())
+}
+
+fn insert_supplier(
+    tx: &Transaction,
+    name: &str,
+    default_carrier: Option<&str>,
+) -> rusqlite::Result<i64> {
+    db::insert_with_random_id(
+        tx,
+        "INSERT INTO suppliers(supplier_id, name, default_carrier) VALUES (?1, ?2, ?3)",
+        &[&name, &default_carrier],
+    )
+}
+
+/// DB 파일들(`goodphone.sqlite`, `-wal`, `-shm` 가운데 있는 것)의 바이트를 이어 붙여요. WAL이라 새 내용은
+/// `-wal`에만 있을 수 있어요('비밀이 DB 파일에 없음' 시험들이 같이 써요).
+pub fn db_bytes(ts: &TestServer) -> Vec<u8> {
+    let db_path = ts.state.cfg.db_path();
+    let mut bytes = Vec::new();
+    for suffix in ["", "-wal", "-shm"] {
+        let mut name = db_path.clone().into_os_string();
+        name.push(suffix);
+        if let Ok(found) = std::fs::read(PathBuf::from(name)) {
+            bytes.extend_from_slice(&found);
+        }
+    }
+    bytes
+}
+
+/// 시험이 DB에 줄을 넣는 도우미. 번호는 무작위로 정해요(차례 번호는 트리거가 막아요).
+pub mod seed {
+    use super::{insert_alias, insert_place, insert_supplier, TestServer};
+    use rusqlite::params;
+
+    /// 위치를 넣고 그 번호를 돌려줘요.
+    pub fn place(ts: &TestServer, name: &str, sort: i64) -> i64 {
+        ts.write(|tx| insert_place(tx, name, sort))
+            .unwrap_or_else(|e| panic!("위치 {name}을(를) 넣지 못했어요: {e}"))
+    }
+
+    /// 번호를 정해서 위치를 넣어요(되살린 DB 흉내용).
+    pub fn place_with_id(ts: &TestServer, id: i64, name: &str, sort: i64) {
+        ts.write(|tx| {
+            tx.execute(
+                "INSERT INTO places(place_id, name, sort) VALUES (?1, ?2, ?3)",
+                params![id, name, sort],
+            )
+        })
+        .unwrap_or_else(|e| panic!("위치 {name}을(를) 넣지 못했어요: {e}"));
+    }
+
+    /// 출퇴근 매장 이름 → 위치의 짝을 넣어요(이미 있으면 그 위치로 바꿔요).
+    pub fn alias(ts: &TestServer, store: &str, place_id: i64) {
+        ts.write(|tx| insert_alias(tx, store, place_id))
+            .unwrap_or_else(|e| panic!("짝 {store}을(를) 넣지 못했어요: {e}"));
+    }
+
+    /// 거래처를 넣고 그 번호를 돌려줘요.
+    pub fn supplier(ts: &TestServer, name: &str, default_carrier: Option<&str>) -> i64 {
+        ts.write(|tx| insert_supplier(tx, name, default_carrier))
+            .unwrap_or_else(|e| panic!("거래처 {name}을(를) 넣지 못했어요: {e}"))
+    }
+
+    /// 이름으로 위치 번호를 찾아요.
+    pub fn place_id(ts: &TestServer, name: &str) -> i64 {
+        ts.read(|c| {
+            c.query_row("SELECT place_id FROM places WHERE name = ?1", [name], |r| {
+                r.get(0)
+            })
+        })
+        .unwrap_or_else(|e| panic!("위치 {name}이(가) 없어요: {e}"))
+    }
+
+    /// 이름으로 거래처 번호를 찾아요.
+    pub fn supplier_id(ts: &TestServer, name: &str) -> i64 {
+        ts.read(|c| {
+            c.query_row(
+                "SELECT supplier_id FROM suppliers WHERE name = ?1",
+                [name],
+                |r| r.get(0),
+            )
+        })
+        .unwrap_or_else(|e| panic!("거래처 {name}이(가) 없어요: {e}"))
+    }
+}
+
+/// 시험 손님(ureq). 4xx·5xx도 오류가 아니라 답으로 읽고, 프록시를 쓰지 않아요.
+/// 열쇠(`with_token`)를 들 수 있어서 `Debug`를 만들지 않아요.
+#[derive(Clone)]
+pub struct Http {
+    base: String,
+    agent: ureq::Agent,
+    headers: Vec<(String, String)>,
+}
+
+impl Http {
+    /// `base`(`http://127.0.0.1:<포트>`)로 보내는 손님. 기본 머리글은 `X-Gp-App-Version: 0.1.0`이에요.
+    pub fn new(base: &str) -> Http {
+        let agent: ureq::Agent = ureq::Agent::config_builder()
+            .http_status_as_error(false)
+            .proxy(None)
+            .max_redirects(0)
+            .timeout_global(Some(HTTP_TIMEOUT))
+            .build()
+            .into();
+        Http {
+            base: base.trim_end_matches('/').to_string(),
+            agent,
+            headers: vec![(VERSION_HEADER.to_string(), APP_VERSION.to_string())],
+        }
+    }
+
+    pub fn get(&self, path: &str) -> Resp {
+        self.send("GET", path, None)
+    }
+
+    /// JSON 본문으로 `POST`.
+    pub fn post(&self, path: &str, body: &Value) -> Resp {
+        let text = body.to_string();
+        self.send("POST", path, Some(("application/json", text.as_bytes())))
+    }
+
+    /// 바이트 그대로 `POST`(`Content-Type: application/json`. 깨진 JSON·큰 본문 시험용).
+    pub fn post_raw(&self, path: &str, body: &[u8]) -> Resp {
+        self.send("POST", path, Some(("application/json", body)))
+    }
+
+    /// 바이트 그대로 `PUT`(`Content-Type: image/jpeg`. 사진 올리기용).
+    pub fn put_bytes(&self, path: &str, body: &[u8]) -> Resp {
+        self.send("PUT", path, Some(("image/jpeg", body)))
+    }
+
+    /// 본문 없이 아무 메서드로.
+    pub fn request(&self, method: &str, path: &str) -> Resp {
+        self.send(method, path, None)
+    }
+
+    /// `Authorization: Bearer <열쇠>`를 단 손님.
+    pub fn with_token(&self, token: &str) -> Http {
+        self.with_header("Authorization", &format!("Bearer {token}"))
+    }
+
+    /// 앱 버전 머리글을 바꾼 손님(`None`이면 머리글을 빼요).
+    pub fn with_version(&self, v: Option<&str>) -> Http {
+        let mut http = self.without(VERSION_HEADER);
+        if let Some(v) = v {
+            http.headers
+                .push((VERSION_HEADER.to_string(), v.to_string()));
+        }
+        http
+    }
+
+    /// 머리글 하나를 단 손님(같은 이름이 있으면 바꿔요).
+    pub fn with_header(&self, k: &str, v: &str) -> Http {
+        let mut http = self.without(k);
+        http.headers.push((k.to_string(), v.to_string()));
+        http
+    }
+
+    fn without(&self, k: &str) -> Http {
+        let mut http = self.clone();
+        http.headers
+            .retain(|(name, _)| !name.eq_ignore_ascii_case(k));
+        http
+    }
+
+    /// 보내고 답을 끝까지 읽어요. 연결이 안 되거나 끊기면 시험이 실패해요(머리글·본문은 찍지 않아요).
+    fn send(&self, method: &str, path: &str, body: Option<(&str, &[u8])>) -> Resp {
+        let mut req = ureq::http::Request::builder()
+            .method(method)
+            .uri(format!("{}{path}", self.base));
+        for (k, v) in &self.headers {
+            req = req.header(k.as_str(), v.as_str());
+        }
+        let sent = match body {
+            Some((content_type, bytes)) => req
+                .header("Content-Type", content_type)
+                .body(bytes)
+                .map(|req| self.agent.run(req)),
+            None => req.body(()).map(|req| self.agent.run(req)),
+        };
+        let mut res = match sent {
+            Ok(Ok(res)) => res,
+            Ok(Err(e)) => panic!("{method} {path}: 답을 받지 못했어요({e})"),
+            Err(e) => panic!("{method} {path}: 요청을 만들지 못했어요({e})"),
+        };
+        let status = res.status().as_u16();
+        let headers = res
+            .headers()
+            .iter()
+            .map(|(k, v)| {
+                let v = String::from_utf8_lossy(v.as_bytes()).into_owned();
+                (k.as_str().to_string(), v)
+            })
+            .collect();
+        let body = res
+            .body_mut()
+            .with_config()
+            .limit(RESP_MAX)
+            .read_to_vec()
+            .unwrap_or_else(|e| panic!("{method} {path}: 답 본문을 읽지 못했어요({e})"));
+        Resp {
+            status,
+            headers,
+            body,
+        }
+    }
+}
+
+/// 받은 답. 본문에 열쇠가 들 수 있어서 `Debug`를 만들지 않아요.
+pub struct Resp {
+    pub status: u16,
+    /// (이름(소문자), 값). 같은 이름이 여럿이면 받은 순서대로 다 있어요.
+    pub headers: Vec<(String, String)>,
+    pub body: Vec<u8>,
+}
+
+impl Resp {
+    /// 본문을 JSON으로 읽어요. JSON이 아니면 시험이 실패해요(본문은 찍지 않아요).
+    pub fn json(&self) -> Value {
+        serde_json::from_slice(&self.body).unwrap_or_else(|e| {
+            panic!(
+                "답 본문이 JSON이 아니에요(상태 {}, {}바이트): {e}",
+                self.status,
+                self.body.len()
+            )
+        })
+    }
+
+    /// `error.code`. 없으면 빈 글이에요.
+    pub fn code(&self) -> String {
+        serde_json::from_slice::<Value>(&self.body)
+            .ok()
+            .and_then(|v| v.get("error")?.get("code")?.as_str().map(str::to_string))
+            .unwrap_or_default()
+    }
+
+    /// 머리글 값(이름은 대소문자를 가리지 않아요. 여럿이면 처음 것).
+    pub fn header(&self, name: &str) -> Option<String> {
+        self.headers
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case(name))
+            .map(|(_, v)| v.clone())
+    }
+}
