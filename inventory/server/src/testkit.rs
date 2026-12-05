@@ -226,6 +226,45 @@ impl TestServer {
         &self.state.cfg.data_dir
     }
 
+    /// 새 설치 번호로 로그인해 열쇠를 돌려줘요. 바로 `ok`가 아니면(대기·실패) 시험이 실패해요.
+    pub fn login(&self, name: &str, pin: &str) -> String {
+        let install_id = crate::ids::new_uuid_v4();
+        let r = self.login_on(&install_id, name, pin, None);
+        let v = r.json();
+        if r.status != 200 || v["status"] != "ok" {
+            panic!(
+                "{name} 로그인이 바로 되지 않았어요(상태 {}, 코드 {:?}, status {:?})",
+                r.status,
+                r.code(),
+                v["status"].as_str()
+            );
+        }
+        match v["token"].as_str() {
+            Some(token) => token.to_string(),
+            None => panic!("{name} 로그인 답에 열쇠가 없어요"),
+        }
+    }
+
+    /// 그 설치 번호로 `POST /api/v1/login`을 보내요(`device_model`은 `null`).
+    pub fn login_on(
+        &self,
+        install_id: &str,
+        name: &str,
+        pin: &str,
+        batch_id: Option<&str>,
+    ) -> Resp {
+        self.http().post(
+            "/api/v1/login",
+            &json!({
+                "name": name,
+                "pin": pin,
+                "install_id": install_id,
+                "device_model": null,
+                "batch_id": batch_id,
+            }),
+        )
+    }
+
     /// 답한 뒤 보내는 중인 알림(`state.pending_alerts`)이 0이 될 때까지 길어야 3초 기다려요.
     pub fn settle_alerts(&self) {
         let until = Instant::now() + SETTLE_MAX;
@@ -479,7 +518,19 @@ pub fn db_bytes(ts: &TestServer) -> Vec<u8> {
 /// 시험이 DB에 줄을 넣는 도우미. 번호는 무작위로 정해요(차례 번호는 트리거가 막아요).
 pub mod seed {
     use super::{insert_alias, insert_place, insert_supplier, TestServer};
+    use crate::db::settings;
     use rusqlite::params;
+    use serde_json::json;
+
+    /// 설정 `office_names`(개통실 사람)를 이 이름들로 바꾸고 설정 사본을 다시 읽어요.
+    pub fn office(ts: &TestServer, names: &[&str]) {
+        ts.write(|tx| settings::set_json(tx, "office_names", &json!(names)))
+            .unwrap_or_else(|e| panic!("사무실 이름을 넣지 못했어요: {e}"));
+        ts.state
+            .settings
+            .reload_sync(&ts.state.db)
+            .unwrap_or_else(|e| panic!("설정을 다시 읽지 못했어요: {}", e.message));
+    }
 
     /// 위치를 넣고 그 번호를 돌려줘요.
     pub fn place(ts: &TestServer, name: &str, sort: i64) -> i64 {

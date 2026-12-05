@@ -1,6 +1,7 @@
 //! 굳폰 재고 서버(가게 PC). 앱 API(`/api/v1`)를 받고 출퇴근 입구에 직원을 물어요.
 
 pub mod api_v1;
+pub mod auth;
 pub mod clock;
 pub mod config;
 pub mod db;
