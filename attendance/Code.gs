@@ -7517,11 +7517,11 @@ function invStatusOk_(v, rule) {
   return true;
 }
 
-/** 드라이브 쓴 양·남은 양(MB, 내림). 못 읽으면 둘 다 null. */
+/** 드라이브 쓴 양·남은 양(MB, 내림). 못 읽으면 둘 다 null. 한도가 0 이하(모름·무제한)면 남은 양은 null이에요(0이면 감시가 거짓 '공간 부족'을 알려요). */
 function invDrive_() {
   try {
     var used = DriveApp.getStorageUsed(), limit = DriveApp.getStorageLimit();
-    return { used_mb: Math.floor(used / 1048576), free_mb: Math.max(0, Math.floor((limit - used) / 1048576)) };
+    return { used_mb: Math.floor(used / 1048576), free_mb: limit > 0 ? Math.max(0, Math.floor((limit - used) / 1048576)) : null };
   } catch (err) {
     return { used_mb: null, free_mb: null };
   }

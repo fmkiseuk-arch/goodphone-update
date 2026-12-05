@@ -2443,6 +2443,18 @@ test('status: 드라이브 크기를 못 읽어도 받아요', () => {
   assert.deepEqual(JSON.parse(g.props.get('inv:st')), { at: T0, sac: 'off', clock: -800, free: null });
 });
 
+test('status: 드라이브 한도가 0 이하면(모름·무제한) 남은 공간은 null이고 감시는 공간 알림을 안 보내요', () => {
+  for (const limit of [0, -1]) {
+    const g = watched();
+    g.drive.limit = limit;
+    const r = post(g, 'status', { status: FULL });
+    assert.deepEqual(plain(r.drive), { used_mb: 5120, free_mb: null }, 'limit ' + limit);
+    assert.equal(JSON.parse(g.props.get('inv:st')).free, null, 'limit ' + limit);
+    g.gs.checkMissing();
+    assert.equal(countOf(g, LOW), 0, 'limit ' + limit + ': 거짓 공간 알림이 없어요');
+  }
+});
+
 /* update_info·update_part */
 const SIG = 'ab'.repeat(64), SHA = 'cd'.repeat(32);
 const verMan = (v, size, over = {}) => ({ v: 1, version: v, size, sha256: SHA, sig: SIG, ...over });

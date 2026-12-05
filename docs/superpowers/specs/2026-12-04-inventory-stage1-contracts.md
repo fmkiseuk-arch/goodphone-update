@@ -830,7 +830,7 @@ POST <출퇴근 /exec 주소>      Content-Type: application/json
 
 - 값: `reason` = `daily`·`error`·`start` · `mode` = `normal`·`moving`·`not_active`·`clock_wrong`·`setup` · `smart_app_control` = `off`·`on`·`eval`·`unknown` · `service` = `running`·`stopped`·`missing` · `last_result` = `none`·`staged`·`installed`·`rolled_back`·`bad_signature`·`self_test_failed`·`skipped`. `clock_offset_ms` = PC 시각 − 구글 시각.
 - 입구는 위 칸만 받아요. 글은 `^[A-Za-z0-9._-]{0,40}$`만, `restarts`·`errors`는 20줄까지예요. 자유 글이 없어서 번호·이름·값이 들어갈 자리가 없어요(11-4). 아니면 `bad_status_field`예요.
-- 입구가 봉투의 `server`·`epoch`과 `received_at`·`code_ver`·`drive{used_mb, free_mb}`를 더해 [재고 백업]/`상태.json`에 덮어써요. 서버는 하루 한 번(`daily`), 켤 때(`start`), 새 오류가 생겼을 때(`error`: 백업 실패, 시계가 5분 넘게 틀림, 스마트 앱 컨트롤 켜짐 등. 하루 6번까지) 보내요.
+- 입구가 봉투의 `server`·`epoch`과 `received_at`·`code_ver`·`drive{used_mb, free_mb}`를 더해 [재고 백업]/`상태.json`에 덮어써요. `used_mb`·`free_mb`는 MB(내림)이고 못 읽으면 `null`이에요. 드라이브 한도가 0 이하(모름·무제한)면 `free_mb`는 `null`이고 **[정함]**, `null`이면 `drive_low`를 보내지 않아요(0으로 두면 거짓 '공간 부족'이 가요). 서버는 하루 한 번(`daily`), 켤 때(`start`), 새 오류가 생겼을 때(`error`: 백업 실패, 시계가 5분 넘게 틀림, 스마트 앱 컨트롤 켜짐 등. 하루 6번까지) 보내요.
 
 ## 5. 여기서 정하지 않는 것
 만드는 사람이 정해요(17장). 다만 이 문서의 모양과 뜻은 지켜요.
@@ -906,3 +906,4 @@ POST <출퇴근 /exec 주소>      Content-Type: application/json
 - 입구는 `req`마다 처음 답을 10분 기억하고, 같은 기능의 같은 `req`에는 그 답을 줘요. 비밀번호 보기·세기·드라이브 쓰기·알림을 다시 하지 않고, 다른 기능이 남긴 `req`는 새 요청이에요(0-6, 3-1, 3-5).
 - 입구의 횟수 칸 잠금은 한 요청에 한 번, 1초까지만 기다리고, 못 얻으면 그 요청의 나머지 칸은 잠금 없이 올려요(3-1).
 - `backup_done`의 정리는 한 폴더가 안 지워져도 다음 폴더로 가고, 안 지워진 폴더는 기록에 이름과 오류 글만 남겨요(3-2).
+- 드라이브 한도가 0 이하(모름·무제한)면 `free_mb`는 `null`이고 `drive_low`를 보내지 않아요(4-8, 1-12).

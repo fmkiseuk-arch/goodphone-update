@@ -504,7 +504,7 @@ git commit -m "feat(attendance): 재고 입구 backup_done·날짜 정리·backu
 - Produces:
   - `var INV_ST_` — 상태 JSON이 받는 칸의 표(약속 4-8의 칸만).
   - `function invStatusOk_(v, rule)` → `boolean`(값 하나가 규칙에 맞는지. 객체·배열은 안으로 들어가 봐요).
-  - `function invDrive_()` → `{used_mb, free_mb}`(못 읽으면 둘 다 `null`).
+  - `function invDrive_()` → `{used_mb, free_mb}`(못 읽으면 둘 다 `null`. 한도가 0 이하(모름·무제한)면 `free_mb`만 `null` **[정함]**).
   - `function invOpStatus_(c)` → `{drive: {used_mb, free_mb}}`. 속성 `inv:st = JSON {at, sac, clock, free}`.
   - `function invVer_(s)` → `[수, 수, 수]` 또는 `null`. `function invOpUpdateInfo_(c)` → `{available, manifest}`. `function invOpUpdatePart_(c)` → `{seq, total, size, data}`.
 
@@ -515,6 +515,7 @@ git commit -m "feat(attendance): 재고 입구 backup_done·날짜 정리·backu
   - `status: 객체가 아니거나 16KB를 넘으면 bad_request` — `status`가 글·배열·없음, `JSON.stringify(status).length`가 16,385 → `bad_request`. 본문 전체는 기본 상한이에요: `{status:{v:1}}`을 `postLen`으로 65,536글자에 맞추면 `ok:true`, 65,537글자면 `bad_request`.
   - `status: 감시가 볼 값만 속성에 둬요` — `inv:st`가 `{at: 지금, sac:'off', clock:-800, free:10240}`. `{v:1}`만 보내면 `sac`·`clock`이 `null`.
   - `status: 드라이브 크기를 못 읽어도 받아요` — `g.drive.quotaFail = true` → `ok:true`, `drive: {used_mb:null, free_mb:null}`.
+  - `status: 드라이브 한도가 0 이하면(모름·무제한) 남은 공간은 null이고 감시는 공간 알림을 안 보내요` — `g.drive.limit`이 `0`·`-1`이면 `drive: {used_mb:5120, free_mb:null}`, `inv:st`의 `free === null`이고, `checkMissing` 뒤 `drive_low` 글이 0개예요(0으로 두면 거짓 '공간 부족'이 가요).
   - `update_info: 판이 가장 높은 것을 숫자로 골라요` — [재고 서버 업데이트]에 `goodphone-server-0.9.0.json`·`.exe.gz`와 `goodphone-server-0.10.0.json`·`.exe.gz`(크기가 판 정보와 같음) → `available:true`, `manifest.version === '0.10.0'`이고 칸이 `v, version, size, sha256, sig` 그대로.
   - `update_info: 짝·크기·주인이 안 맞으면 available:false` — `exe.gz`가 없음, 크기가 `size`와 다름, `exe.gz`의 `owner`가 다른 메일·`ownerFail`, 같은 이름 `exe.gz`가 둘 → `available:false`(`manifest`는 그대로 줘요). 폴더가 비었으면 `{available:false, manifest:null}`.
   - `update_info: 남의 판 정보·꼴이 틀린 판 정보·다른 이름 파일은 없는 것으로 봐요` — `owner`가 다른 `goodphone-server-9.9.9.json`, JSON이 깨진 것, `sig`가 127자인 것, 파일 이름과 `version`이 다른 것, `메모.json` → 고르지 않아요.
@@ -537,7 +538,7 @@ git commit -m "feat(attendance): 재고 입구 backup_done·날짜 정리·backu
       cloudflared: { version: 's', service: ['running', 'stopped', 'missing'] }
     };
     ```
-  - `invOpStatus_`: `status`가 객체(배열·`null` 아님)가 아니거나 `JSON.stringify` 길이가 16,384를 넘으면 `bad_request` → 표가 제 칸으로 갖지 않는(`hasOwnProperty`) 칸이 하나라도 있거나 값이 규칙과 다르면 `bad_status_field` → `invDrive_()`(`DriveApp.getStorageUsed()`·`getStorageLimit()`을 1,048,576으로 나눠 내림. `free_mb`는 0 아래로 안 내려가요. 오류면 둘 다 `null`) → 받은 객체를 복사해 `server`·`epoch`·`received_at = c.now`·`code_ver = CODE_VER`·`drive`를 더하고 `invPut_(c, invFolder_(c, 'backup'), '상태.json', Utilities.newBlob(JSON.stringify(값), 'application/json', '상태.json'), '')` → `inv:st`를 써요(`sac = windows.smart_app_control`, `clock = clock_offset_ms`, `free = drive.free_mb`, 없으면 `null`).
+  - `invOpStatus_`: `status`가 객체(배열·`null` 아님)가 아니거나 `JSON.stringify` 길이가 16,384를 넘으면 `bad_request` → 표가 제 칸으로 갖지 않는(`hasOwnProperty`) 칸이 하나라도 있거나 값이 규칙과 다르면 `bad_status_field` → `invDrive_()`(`DriveApp.getStorageUsed()`·`getStorageLimit()`을 1,048,576으로 나눠 내림. `free_mb`는 0 아래로 안 내려가고, 한도가 0 이하(모름·무제한)면 `null`이에요 **[정함]**. 오류면 둘 다 `null`) → 받은 객체를 복사해 `server`·`epoch`·`received_at = c.now`·`code_ver = CODE_VER`·`drive`를 더하고 `invPut_(c, invFolder_(c, 'backup'), '상태.json', Utilities.newBlob(JSON.stringify(값), 'application/json', '상태.json'), '')` → `inv:st`를 써요(`sac = windows.smart_app_control`, `clock = clock_offset_ms`, `free = drive.free_mb`, 없으면 `null`).
   - `invVer_`: `/^(\d+)\.(\d+)\.(\d+)$/`. 견줄 때는 세 수를 차례로.
   - 업데이트 파일은 언제나 `invFolder_(c, 'update')`의 `getFiles()`·`getFilesByName()`으로만 찾아요(`DriveApp.getFilesByName`처럼 드라이브 전체에서 찾지 않아요).
   - `invOpUpdateInfo_`: `invFolder_(c, 'update')`의 휴지통에 없는 파일 가운데 이름이 `/^goodphone-server-(\d+\.\d+\.\d+)\.json$/`이고 `invMine_`이고 내용이 `{v: 1, version: 이름의 판, size: 1~52428800의 정수, sha256: 16진수 64자, sig: 16진수 128자}`인 것만 모아 판이 가장 높은 것을 골라요. 답의 `manifest`는 그 다섯 칸만 다시 만든 객체예요. `available` = 휴지통에 없는 `goodphone-server-<판>.exe.gz`가 정확히 1개이고 `invMine_`이고 `getSize() === size`.
