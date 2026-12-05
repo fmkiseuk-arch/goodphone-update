@@ -1,7 +1,7 @@
 //! PC 요청 본문의 칸 읽기(약속 0-1, 0-5). 틀리면 그 칸 이름(`field`)을 단 400이에요.
 
 use crate::error::{ApiError, Code};
-use crate::limits::TEXT_MAX;
+use crate::limits::{MONEY_MAX, TEXT_MAX};
 use crate::St;
 use serde_json::{Map, Value};
 
@@ -49,6 +49,77 @@ pub fn flag(v: Option<&Value>, field: &str) -> Result<bool, ApiError> {
     }
 }
 
+/// 고치기 칸 하나: 없음(그대로) · `null`(지우기) · 값.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Patch<T> {
+    Keep,
+    Clear,
+    Set(T),
+}
+
+/// 받는 칸만 있는지. 모르는 칸이 있으면 400 `field: <그 칸>`.
+pub fn only_fields(m: &Map<String, Value>, allowed: &[&str]) -> Result<(), ApiError> {
+    match m.keys().find(|k| !allowed.contains(&k.as_str())) {
+        Some(k) => Err(bad(k)),
+        None => Ok(()),
+    }
+}
+
+/// 칸 하나를 `Patch`로: 없으면 `Keep`, `null`이면 `clearable`일 때 `Clear`(아니면 400), 값이면 `read`로 읽어요.
+fn patch_of<T>(
+    m: &Map<String, Value>,
+    field: &str,
+    clearable: bool,
+    read: impl FnOnce(&Value) -> Result<T, ApiError>,
+) -> Result<Patch<T>, ApiError> {
+    match m.get(field) {
+        None => Ok(Patch::Keep),
+        Some(Value::Null) if clearable => Ok(Patch::Clear),
+        Some(Value::Null) => Err(bad(field)),
+        Some(v) => read(v).map(Patch::Set),
+    }
+}
+
+/// 글 칸(`text`의 규칙).
+pub fn patch_text(
+    m: &Map<String, Value>,
+    field: &str,
+    max: usize,
+    clearable: bool,
+) -> Result<Patch<String>, ApiError> {
+    patch_of(m, field, clearable, |v| text(v, field, max))
+}
+
+/// 돈 칸(`money`의 규칙).
+pub fn patch_money(
+    m: &Map<String, Value>,
+    field: &str,
+    clearable: bool,
+) -> Result<Patch<i64>, ApiError> {
+    patch_of(m, field, clearable, |v| money(v, field))
+}
+
+/// 참·거짓 칸(`null`은 400).
+pub fn patch_bool(m: &Map<String, Value>, field: &str) -> Result<Patch<bool>, ApiError> {
+    patch_of(m, field, false, |v| v.as_bool().ok_or_else(|| bad(field)))
+}
+
+/// 번호 칸: 1 이상의 JSON 정수(`null`은 400).
+pub fn patch_id(m: &Map<String, Value>, field: &str) -> Result<Patch<i64>, ApiError> {
+    patch_of(m, field, false, |v| match v.as_i64() {
+        Some(id) if id >= 1 => Ok(id),
+        _ => Err(bad(field)),
+    })
+}
+
+/// 돈: 0부터 `MONEY_MAX`까지의 JSON 정수(약속 0-5). 아니면 400 `field`.
+pub fn money(v: &Value, field: &str) -> Result<i64, ApiError> {
+    match v.as_i64() {
+        Some(n) if (0..=MONEY_MAX).contains(&n) => Ok(n),
+        _ => Err(bad(field)),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -85,5 +156,31 @@ mod tests {
         assert!(flag(Some(&json!(null)), "f").is_err());
         assert!(flag(Some(&json!(1)), "f").is_err());
         assert!(obj(&json!([])).is_err());
+    }
+
+    #[test]
+    fn patches() {
+        let m = json!({"a": null, "b": "x", "c": 5, "d": 1.5, "e": -1, "f": true});
+        let m = m.as_object().unwrap();
+        assert_eq!(patch_text(m, "a", 10, true).ok(), Some(Patch::Clear));
+        assert!(patch_text(m, "a", 10, false).is_err());
+        assert_eq!(patch_text(m, "z", 10, true).ok(), Some(Patch::Keep));
+        assert_eq!(
+            patch_text(m, "b", 10, true).ok(),
+            Some(Patch::Set("x".into()))
+        );
+        assert_eq!(patch_money(m, "c", true).ok(), Some(Patch::Set(5)));
+        assert!(patch_money(m, "d", true).is_err());
+        assert!(patch_money(m, "e", true).is_err());
+        assert!(patch_money(m, "b", true).is_err());
+        assert_eq!(patch_bool(m, "f").ok(), Some(Patch::Set(true)));
+        assert!(patch_bool(m, "a").is_err());
+        assert_eq!(patch_id(m, "c").ok(), Some(Patch::Set(5)));
+        assert!(patch_id(m, "a").is_err());
+        assert!(patch_id(m, "e").is_err());
+        assert!(money(&json!(MONEY_MAX + 1), "cost").is_err());
+        assert_eq!(money(&json!(MONEY_MAX), "cost").ok(), Some(MONEY_MAX));
+        let e = only_fields(m, &["a", "b", "c", "d", "e"]).unwrap_err();
+        assert_eq!(e.body()["error"]["field"], "f");
     }
 }

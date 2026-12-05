@@ -2,6 +2,7 @@
 //! 같이 생겨요(등록부 시험이 이 목록을 봐요). 뒤 Task들은 `build()`에 줄만 더해요.
 
 pub mod batches;
+pub mod edit;
 pub mod gate;
 pub mod input;
 pub mod login;
@@ -99,6 +100,8 @@ pub fn build() -> (Router<St>, Vec<(&'static str, &'static str)>) {
         .post("/batches/{batch_id}/reject", batches::reject)
         .post("/units/{unit_id}/remove", batches::remove)
         .post("/batches/{batch_id}/carrier", batches::carrier)
+        .patch("/batches/{batch_id}", edit::patch_batch)
+        .patch("/units/{unit_id}", edit::patch_unit)
         .into_parts()
 }
 
