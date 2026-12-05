@@ -130,6 +130,36 @@ pub fn number_of(read: &Read) -> Option<(Brand, String)> {
     None
 }
 
+/// 손으로 넣은 번호의 모양만 봐요(다듬지 않아요). 아이폰은 영어·숫자 10자(둘 다 있어야 해요), 갤럭시는 숫자 7자예요.
+pub fn number_ok(brand: &Brand, number: &str) -> bool {
+    let b = number.as_bytes();
+    match brand {
+        Brand::Apple => {
+            b.len() == 10
+                && b.iter().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit())
+                && b.iter().any(u8::is_ascii_uppercase)
+                && b.iter().any(u8::is_ascii_digit)
+        }
+        Brand::Samsung => b.len() == 7 && digits(b),
+        Brand::Unknown => false,
+    }
+}
+
+/// 종류를 모를 때 차례로 읽어 볼 바코드 종류예요(`number_of`가 서로 달리 읽는 둘).
+pub const RAW_FORMATS_TO_TRY: [&str; 2] = ["DATA_MATRIX", "CODE_128"];
+
+/// 바코드 원문을 다시 읽어서 브랜드·번호가 맞는지 봐요. 원문은 다듬지 않고 그대로 읽어요(갤럭시 검사 글자가 빈칸일 수 있어요).
+pub fn number_matches(brand: &Brand, number: &str, raw: &str, format: Option<&str>) -> bool {
+    let one = |f: &str| {
+        let read = Read { raw: raw.to_string(), format: f.to_string(), bbox: [0.0; 4], t_ms: None, axis: None };
+        number_of(&read).is_some_and(|(b, n)| &b == brand && n == number)
+    };
+    match format {
+        Some(f) => one(f),
+        None => RAW_FORMATS_TO_TRY.iter().any(|f| one(f)),
+    }
+}
+
 /// 갤럭시 줄 바코드 앞부분의 모델 코드: "SMA175AA" + 7자리 + 검사 글자 → "SMA175AA".
 /// 모델·용량·색상마다 달라요(S942 바이올렛 "SMS942EV", 블랙 "SMS942EK").
 /// "CT85M…" 같은 다른 줄 바코드에는 모델 코드가 없어요. 데이터매트릭스("AXE…")는 앞부분이 3자뿐이라 아래 길이 규칙에서 걸러져요.
