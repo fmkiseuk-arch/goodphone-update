@@ -11,6 +11,7 @@ pub mod events;
 pub mod http;
 pub mod ids;
 pub mod jcs;
+pub mod jobs;
 pub mod limits;
 pub mod log;
 pub mod mode;

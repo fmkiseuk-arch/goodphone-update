@@ -2,7 +2,7 @@
 
 use super::Db;
 use crate::error::{ApiError, Code};
-use crate::ids;
+use crate::{ids, St};
 use rusqlite::types::Type;
 use rusqlite::{params, Connection, OptionalExtension, Transaction};
 use serde_json::{json, Value};
@@ -74,6 +74,15 @@ pub fn new_epoch(tx: &Transaction, now_ms: i64) -> rusqlite::Result<String> {
          WHERE scope = 'pc' AND ended_at IS NULL",
         [now_ms],
     )?;
+    Ok(epoch)
+}
+
+/// 판 번호를 새로 만들고(`new_epoch`. 같은 트랜잭션에서 `pc` 범위 열쇠도 끝나요) 끝난 뒤 사본을 다시
+/// 읽어요. 새 판 번호를 돌려줘요. '재고 서버 아님'에서 나올 때와 계획 3의 되살리기·되돌리기가 불러요.
+pub async fn rotate_epoch(st: &St) -> Result<String, ApiError> {
+    let now_ms = st.clock.now_ms();
+    let epoch = st.db.write(move |tx| Ok(new_epoch(tx, now_ms)?)).await?;
+    st.settings.reload(&st.db).await?;
     Ok(epoch)
 }
 

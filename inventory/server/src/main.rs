@@ -6,7 +6,7 @@ use goodphone_server::config::ServerConfig;
 use goodphone_server::disk::RealDisk;
 use goodphone_server::door::http::HttpDoor;
 use goodphone_server::log::Log;
-use goodphone_server::{build_state, serve, server_version, Parts};
+use goodphone_server::{build_state, jobs, serve, server_version, Parts};
 use std::ffi::OsString;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::PathBuf;
@@ -91,9 +91,13 @@ fn main() -> ExitCode {
                 ("version", server_version().to_string()),
             ],
         );
-        serve(state, listener, std::future::pending())
+        // 켠 뒤 첫 `hello`와 그 문 열기 타이머가 여기서 시작해요(그때까지 앱 API는 `hello`만 답해요).
+        let jobs = jobs::start(&state);
+        let served = serve(state, listener, std::future::pending())
             .await
-            .map_err(|e| format!("서버가 멈췄어요: {e}"))
+            .map_err(|e| format!("서버가 멈췄어요: {e}"));
+        jobs.stop();
+        served
     });
     match served {
         Ok(()) => ExitCode::SUCCESS,

@@ -8,6 +8,7 @@ use crate::db::{self, settings};
 use crate::disk::FakeDisk;
 use crate::door::fake::FakeDoor;
 use crate::error::ApiError;
+use crate::jobs::{self, HelloOutcome};
 use crate::log::Log;
 use crate::{build_state, serve, Parts, St};
 use rusqlite::{params, Connection, OpenFlags, Transaction, TransactionBehavior};
@@ -50,16 +51,22 @@ const HTTP_TIMEOUT: Duration = Duration::from_secs(60);
 const RESP_MAX: u64 = 64 * 1024 * 1024;
 /// `settle_alerts`가 기다리는 가장 긴 시간.
 const SETTLE_MAX: Duration = Duration::from_secs(3);
+/// 켤 때 문이 열리기를 `startup_gate`보다 더 기다리는 시간.
+const GATE_SLACK: Duration = Duration::from_secs(1);
 
 /// 시험용 서버를 띄우는 선택. `Default`: `T0`, 기한은 그대로 두고 `startup_gate` 300ms·`hello_retry`
-/// 200ms, 임시 폴더, 기본 세상 넣기, 뒤의 일 켜기, 문 열림 기다리기(`jobs`·`wait_gate`의 뜻은 Task 6이 채워요).
+/// 200ms, 임시 폴더, 기본 세상 넣기, 뒤의 일 켜기, 문 열림 기다리기.
 pub struct Opts {
     pub now_ms: i64,
     pub timing: Timing,
     /// 이 폴더를 데이터 폴더로 써요(끝나도 지우지 않아요). `None`이면 임시 폴더를 만들고 끝나면 지워요.
     pub data_dir: Option<PathBuf>,
     pub world: bool,
+    /// 뒤의 일(`jobs::start`: 켠 뒤 첫 `hello`·문 열기 타이머·`hello` 돌기)을 켜요. 거짓이면 켜자마자
+    /// 문을 열고(아니면 모든 `/api/v1`이 `busy`예요) `hello`는 시험이 `hello_now`로 불러요.
     pub jobs: bool,
+    /// 참이면 `start_with`가 문이 열릴 때까지(길어야 `startup_gate` + 1초) 기다렸다 돌려줘요.
+    /// 거짓이면 바로 돌려줘요(문이 닫힌 동안을 보는 시험이 써요).
     pub wait_gate: bool,
     /// 미리 만든 가짜 입구. `None`이면 이 서버의 시계와 `DOOR_KEY`로 만들어요.
     pub door: Option<Arc<FakeDoor>>,
@@ -96,6 +103,8 @@ pub struct TestServer {
     pub disk: Arc<FakeDisk>,
     pub log: Arc<Log>,
     timing: Timing,
+    jobs: bool,
+    wait_gate: bool,
     runtime: Handle,
     stop: Option<oneshot::Sender<()>>,
     thread: Option<JoinHandle<()>>,
@@ -110,6 +119,8 @@ struct Pieces {
     disk: Arc<FakeDisk>,
     log: Arc<Log>,
     timing: Timing,
+    jobs: bool,
+    wait_gate: bool,
     data_dir: PathBuf,
     temp: Option<tempfile::TempDir>,
 }
@@ -144,6 +155,8 @@ impl TestServer {
             disk: FakeDisk::with(DISK_START),
             log: Log::memory(),
             timing: o.timing,
+            jobs: o.jobs,
+            wait_gate: o.wait_gate,
             data_dir,
             temp,
         };
@@ -151,7 +164,7 @@ impl TestServer {
     }
 
     /// 서버와 DB를 닫고 같은 데이터 폴더·시계·가짜 입구(그리고 같은 가짜 디스크·로그)로 다시 띄워요.
-    /// 기본 세상은 다시 넣지 않아요. 포트는 새로 받아요.
+    /// 기본 세상은 다시 넣지 않아요. 포트는 새로 받아요. `jobs`·`wait_gate`는 처음 켤 때의 것을 그대로 써요.
     pub fn restart(mut self) -> TestServer {
         self.shutdown();
         let pieces = Pieces {
@@ -160,10 +173,17 @@ impl TestServer {
             disk: Arc::clone(&self.disk),
             log: Arc::clone(&self.log),
             timing: self.timing,
+            jobs: self.jobs,
+            wait_gate: self.wait_gate,
             data_dir: self.state.cfg.data_dir.clone(),
             temp: self.temp.take(),
         };
         launch(pieces, false)
+    }
+
+    /// 지금 `hello`를 한 번 해요(`jobs::hello_once`를 서버의 런타임에서).
+    pub fn hello_now(&self) -> HelloOutcome {
+        self.run(jobs::hello_once(&self.state))
     }
 
     /// 이 서버로 보내는 손님(기본 머리글 `X-Gp-App-Version: 0.1.0`).
@@ -214,6 +234,14 @@ impl TestServer {
         }
     }
 
+    /// 문이 열릴 때까지 길어야 `startup_gate` + 1초 기다려요.
+    fn wait_for_gate(&self) {
+        let until = Instant::now() + self.timing.startup_gate + GATE_SLACK;
+        while !self.state.mode.gate_open() && Instant::now() < until {
+            thread::sleep(Duration::from_millis(5));
+        }
+    }
+
     /// `cfg.db_path()`에 `Db`와 같은 PRAGMA로 자기 연결을 열어요.
     fn connect(&self, flags: OpenFlags) -> Connection {
         let conn = Connection::open_with_flags(
@@ -244,7 +272,7 @@ impl Drop for TestServer {
     }
 }
 
-/// 서버 스레드를 띄우고 들을 준비가 될 때까지 기다려요.
+/// 서버 스레드를 띄우고 들을 준비가 될 때까지(`wait_gate`면 문이 열릴 때까지도) 기다려요.
 fn launch(p: Pieces, world: bool) -> TestServer {
     let mut cfg = ServerConfig::new(p.data_dir.clone());
     cfg.listen = SocketAddr::from((Ipv4Addr::LOCALHOST, 0));
@@ -258,11 +286,12 @@ fn launch(p: Pieces, world: bool) -> TestServer {
         log: Arc::clone(&p.log),
     };
     let world_door = world.then(|| Arc::clone(&p.door));
+    let with_jobs = p.jobs;
     let (ready_tx, ready_rx) = mpsc::channel::<Ready>();
     let (stop_tx, stop_rx) = oneshot::channel::<()>();
     let thread = thread::Builder::new()
         .name("test-server".to_string())
-        .spawn(move || run_server(parts, world_door, ready_tx, stop_rx))
+        .spawn(move || run_server(parts, world_door, with_jobs, ready_tx, stop_rx))
         .unwrap_or_else(|e| panic!("시험 서버 스레드를 만들지 못했어요: {e}"));
     let (state, addr, runtime) = match ready_rx.recv() {
         Ok(Ok(ready)) => ready,
@@ -275,7 +304,7 @@ fn launch(p: Pieces, world: bool) -> TestServer {
             panic!("시험 서버 스레드가 켜는 중에 멈췄어요");
         }
     };
-    TestServer {
+    let ts = TestServer {
         base: format!("http://{addr}"),
         state,
         clock: p.clock,
@@ -283,18 +312,26 @@ fn launch(p: Pieces, world: bool) -> TestServer {
         disk: p.disk,
         log: p.log,
         timing: p.timing,
+        jobs: p.jobs,
+        wait_gate: p.wait_gate,
         runtime,
         stop: Some(stop_tx),
         thread: Some(thread),
         temp: p.temp,
+    };
+    if ts.wait_gate {
+        ts.wait_for_gate();
     }
+    ts
 }
 
 /// 서버 스레드: 런타임 밖에서 상태를 만들고(기본 세상도 여기서 넣어요) → 런타임(일꾼 2)을 만들어
-/// 빈 포트에서 들어요 → 멈춤 신호가 오면 끄고 DB를 닫아요.
+/// 빈 포트에서 들을 준비를 하고 → 뒤의 일을 켜거나(`jobs`) 문을 바로 열고 → 들어요 → 멈춤 신호가 오면
+/// 뒤의 일을 멈추고 끈 뒤 DB를 닫아요.
 fn run_server(
     parts: Parts,
     world: Option<Arc<FakeDoor>>,
+    with_jobs: bool,
     ready: mpsc::Sender<Ready>,
     stop: oneshot::Receiver<()>,
 ) {
@@ -320,11 +357,21 @@ fn run_server(
             return;
         }
     };
+    let jobs = if with_jobs {
+        let _in_runtime = runtime.enter();
+        Some(jobs::start(&state))
+    } else {
+        state.mode.open_gate();
+        None
+    };
     if ready
         .send(Ok((Arc::clone(&state), addr, runtime.handle().clone())))
         .is_ok()
     {
         runtime.block_on(serve_until_stopped(Arc::clone(&state), listener, stop));
+    }
+    if let Some(jobs) = jobs {
+        jobs.stop();
     }
     runtime.shutdown_timeout(STOP_GRACE);
     state.db.clone().close();

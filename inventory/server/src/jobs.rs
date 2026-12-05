@@ -1,0 +1,135 @@
+//! 뒤에서 도는 일: 켠 뒤 첫 `hello`의 문 열기와 `hello` 돌기(약속 3-1). 하루 명단·시험 묶음 반려도
+//! 나중에 같은 `start`에 더해요.
+
+use crate::db::settings::rotate_epoch;
+use crate::door::{DoorErr, DoorState};
+use crate::St;
+use std::sync::Arc;
+use tokio::task::JoinHandle;
+
+/// `hello` 한 번의 결과.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HelloOutcome {
+    /// 입구가 `ok:true`로 답했어요.
+    Ok,
+    /// 이 PC는 재고 서버가 아니라고 답했어요. 판 번호를 새로 만들지 못해 그 상태에 남은 때도 이것이에요.
+    NotActive,
+    /// 출퇴근 연결이 안 돼요(답이 없거나, 키·배포·접근 설정·할당량 문제예요).
+    Down,
+}
+
+/// 뒤의 일 손잡이. `stop`하면 하던 일도 그 자리에서 그만둬요.
+pub struct JobsHandle {
+    tasks: Vec<JoinHandle<()>>,
+}
+
+impl JobsHandle {
+    pub fn stop(self) {
+        for task in self.tasks {
+            task.abort();
+        }
+    }
+}
+
+/// `hello`를 한 번 해요. 설정의 공개 주소는 꼴이 맞을 때만 보내요(설정 실수 하나로 모든 `hello`가
+/// `bad_request`가 되어 입구가 끊긴 것처럼 되지 않게요).
+/// - 답 `ok:true`: '재고 서버 아님'이었으면 먼저 판 번호를 새로 만들고(`pc` 범위 열쇠도 끝나요) 그 상태에서
+///   나온 뒤, 새 판 번호로 `hello`를 한 번 더 해요(그 답은 보지 않아요). 그다음 문을 열어요.
+///   판 번호를 새로 만들지 못하면 '재고 서버 아님'에 남아요(다음 `hello`가 다시 해 봐요).
+/// - 답 `not_active`: 상태는 입구 부르기가 이미 바꿨어요. 문을 열어요.
+/// - 답이 없음(입구의 `bad_request`·`internal` 답도 같아요): 문은 그대로예요. 켠 뒤의 타이머가 열어요.
+/// - 그 밖의 실패(키·배포·접근 설정·할당량, 다른 거절): 입구가 답한 것이라 문을 열어요.
+pub async fn hello_once(st: &St) -> HelloOutcome {
+    let public_url = st.settings.public_url().filter(|u| public_url_ok(u));
+    match st.door.hello(public_url.as_deref()).await {
+        Ok(_) => {
+            if st.mode.not_active() {
+                if let Err(e) = rotate_epoch(st).await {
+                    st.log.line(
+                        "mode",
+                        &[("to", "normal".to_string()), ("result", e.code.to_string())],
+                    );
+                    st.mode.open_gate();
+                    return HelloOutcome::NotActive;
+                }
+                st.mode.leave_not_active();
+                st.log.line(
+                    "mode",
+                    &[("to", "normal".to_string()), ("result", "ok".to_string())],
+                );
+                // 입구가 새 판 번호를 알게 해요.
+                let _ = st.door.hello(public_url.as_deref()).await;
+            }
+            st.mode.open_gate();
+            HelloOutcome::Ok
+        }
+        Err(DoorErr::Refused { code, .. }) if code == "not_active" => {
+            st.mode.open_gate();
+            HelloOutcome::NotActive
+        }
+        Err(DoorErr::Down(DoorState::Unreachable)) => HelloOutcome::Down,
+        Err(_) => {
+            st.mode.open_gate();
+            HelloOutcome::Down
+        }
+    }
+}
+
+/// 뒤의 일을 켜요(tokio 런타임 안에서 불러요). ① `startup_gate` 뒤에 문을 열어요(답이 없어도 평소대로
+/// 받아요). ② 바로 `hello_once`, 그 뒤로는 켠 뒤 입구의 답(`Ok`·`NotActive`)을 아직 못 받았으면
+/// `hello_retry`마다, 한 번이라도 받았으면 `hello_every`마다 다시 해요.
+pub fn start(st: &St) -> JobsHandle {
+    let timing = st.cfg.timing;
+    let gate = {
+        let st = Arc::clone(st);
+        tokio::spawn(async move {
+            tokio::time::sleep(timing.startup_gate).await;
+            st.mode.open_gate();
+        })
+    };
+    let hello = {
+        let st = Arc::clone(st);
+        tokio::spawn(async move {
+            let mut answered = false;
+            loop {
+                let outcome = hello_once(&st).await;
+                answered |= matches!(outcome, HelloOutcome::Ok | HelloOutcome::NotActive);
+                let wait = if answered {
+                    timing.hello_every
+                } else {
+                    timing.hello_retry
+                };
+                tokio::time::sleep(wait).await;
+            }
+        })
+    };
+    JobsHandle {
+        tasks: vec![gate, hello],
+    }
+}
+
+/// 공개 주소의 꼴(약속 3-2): `^https://inv[a-z0-9-]*(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$`를 손으로 봐요.
+pub fn public_url_ok(u: &str) -> bool {
+    let Some(host) = u.strip_prefix("https://") else {
+        return false;
+    };
+    let Some((first, rest)) = host.split_once('.') else {
+        return false;
+    };
+    let Some(tail) = first.strip_prefix("inv") else {
+        return false;
+    };
+    tail.bytes().all(label_byte) && rest.split('.').all(label_ok)
+}
+
+/// 점 뒤의 이름 한 칸: 비어 있지 않고, 소문자·숫자·`-`만 있고, `-`로 시작하거나 끝나지 않아요.
+fn label_ok(label: &str) -> bool {
+    !label.is_empty()
+        && label.bytes().all(label_byte)
+        && !label.starts_with('-')
+        && !label.ends_with('-')
+}
+
+fn label_byte(b: u8) -> bool {
+    matches!(b, b'a'..=b'z' | b'0'..=b'9' | b'-')
+}
