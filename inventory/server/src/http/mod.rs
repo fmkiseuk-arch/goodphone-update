@@ -4,7 +4,7 @@
 pub mod gate;
 pub mod scope;
 
-use crate::{api_v1, St};
+use crate::{api_v1, pc, St};
 use axum::http::header::CACHE_CONTROL;
 use axum::http::{HeaderName, HeaderValue};
 use axum::middleware;
@@ -15,7 +15,7 @@ const X_ROBOTS_TAG: HeaderName = HeaderName::from_static("x-robots-tag");
 
 /// 47180의 길잡이. `/api/v1` 안은 API 층(`scope::api_scope`) → 문지기 층(`gate::early`) → 길 찾기
 /// 차례로 지나요(나중에 건 층이 바깥이에요). 없는 주소·틀린 메서드도 두 층을 지나고 JSON 실패로 답해요.
-/// 그 밖의 주소는 지금은 빈 404예요.
+/// `/pc/api`도 같은 API 층을 지나요(문지기 층은 없어요). 그 밖의 주소는 지금은 빈 404예요.
 pub fn router(state: St) -> Router {
     let (api, _routes) = api_v1::build();
     let api = api
@@ -26,8 +26,18 @@ pub fn router(state: St) -> Router {
             state.clone(),
             scope::api_scope,
         ));
+    // `/pc/api`: 같은 API 층(404·405 JSON, `X-Gp-*`)이고 `gate::early`는 두르지 않아요(앱 API만이에요).
+    let (pc_api, _pc_routes) = pc::build();
+    let pc_api = pc_api
+        .fallback(scope::not_found)
+        .method_not_allowed_fallback(scope::method_not_allowed)
+        .layer(middleware::from_fn_with_state(
+            state.clone(),
+            scope::api_scope,
+        ));
     Router::new()
         .nest("/api/v1", api)
+        .nest("/pc/api", pc_api)
         .layer(middleware::map_response(no_store))
         .with_state(state)
 }

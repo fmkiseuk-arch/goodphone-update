@@ -20,6 +20,7 @@ pub mod lookup;
 pub mod mode;
 pub mod models;
 pub mod numbers;
+pub mod pc;
 pub mod photos;
 #[cfg(feature = "testkit")]
 pub mod testkit;

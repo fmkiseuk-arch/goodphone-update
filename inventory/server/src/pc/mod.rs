@@ -1,0 +1,94 @@
+//! PC API `/pc/api`(약속 2-7~2-13)의 주소 표. 주소는 모두 `PcRoutes`로만 더해서 (메서드, 경로) 목록이
+//! 같이 생겨요(등록부 시험이 이 목록을 봐요). 뒤 Task들은 `build()`에 줄만 더해요.
+
+pub mod gate;
+pub mod notices;
+pub mod session;
+
+use crate::St;
+use axum::handler::Handler;
+use axum::routing::{self, MethodRouter};
+use axum::Router;
+
+/// 주소 표를 만드는 도구: 주소를 길잡이에 걸면서 (메서드, 경로)를 목록에 더해요.
+pub struct PcRoutes {
+    router: Router<St>,
+    list: Vec<(&'static str, &'static str)>,
+}
+
+impl PcRoutes {
+    pub fn new() -> PcRoutes {
+        PcRoutes {
+            router: Router::new(),
+            list: Vec::new(),
+        }
+    }
+
+    pub fn get<H, T>(self, path: &'static str, h: H) -> PcRoutes
+    where
+        H: Handler<T, St>,
+        T: 'static,
+    {
+        self.add("GET", path, routing::get(h))
+    }
+
+    pub fn post<H, T>(self, path: &'static str, h: H) -> PcRoutes
+    where
+        H: Handler<T, St>,
+        T: 'static,
+    {
+        self.add("POST", path, routing::post(h))
+    }
+
+    pub fn patch<H, T>(self, path: &'static str, h: H) -> PcRoutes
+    where
+        H: Handler<T, St>,
+        T: 'static,
+    {
+        self.add("PATCH", path, routing::patch(h))
+    }
+
+    pub fn put<H, T>(self, path: &'static str, h: H) -> PcRoutes
+    where
+        H: Handler<T, St>,
+        T: 'static,
+    {
+        self.add("PUT", path, routing::put(h))
+    }
+
+    /// (길잡이, (메서드, 경로) 목록).
+    pub fn into_parts(self) -> (Router<St>, Vec<(&'static str, &'static str)>) {
+        (self.router, self.list)
+    }
+
+    /// 같은 경로에 메서드를 더 걸면 axum이 하나로 합쳐요.
+    fn add(
+        mut self,
+        method: &'static str,
+        path: &'static str,
+        route: MethodRouter<St>,
+    ) -> PcRoutes {
+        self.list.push((method, path));
+        self.router = self.router.route(path, route);
+        self
+    }
+}
+
+impl Default for PcRoutes {
+    fn default() -> Self {
+        PcRoutes::new()
+    }
+}
+
+/// `/pc/api`의 길잡이(상태는 아직 넣지 않았어요)와 (메서드, 경로) 목록.
+pub fn build() -> (Router<St>, Vec<(&'static str, &'static str)>) {
+    PcRoutes::new()
+        .get("/session", session::get)
+        .post("/logout", session::logout)
+        .into_parts()
+}
+
+/// `/pc/api`의 (메서드, 경로) 목록.
+pub fn route_list() -> Vec<(&'static str, &'static str)> {
+    build().1
+}

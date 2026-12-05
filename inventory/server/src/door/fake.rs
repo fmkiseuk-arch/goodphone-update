@@ -278,6 +278,18 @@ impl FakeDoor {
         self.inner().alert_sent = sent;
     }
 
+    /// 그 이름(빈칸을 빼고 맞춰요)의 재직 직원이 한 사람이면 (소속, 세대 값): `login` 답과 같은 값이에요.
+    /// 없거나 같은 이름이 둘이면 `None`이에요.
+    pub fn who(&self, name: &str) -> Option<(Option<String>, String)> {
+        let wanted = compact(name);
+        let inner = self.inner();
+        let mut found = inner.people.iter().filter(|p| compact(&p.name) == wanted);
+        match (found.next(), found.next()) {
+            (Some(person), None) => Some((person.home_store.clone(), gen_of(person))),
+            _ => None,
+        }
+    }
+
     /// 구글 시각 − PC 시각(ms).
     pub fn set_skew_ms(&self, ms: i64) {
         self.inner().skew_ms = ms;

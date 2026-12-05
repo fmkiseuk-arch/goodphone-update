@@ -1,0 +1,77 @@
+//! PC 화면 맨 위 줄 `notices[]`(약속 2-13): `{code, message}`를 이 차례로, 해당하는 것만 줘요.
+
+use crate::door::DoorState;
+use crate::photos;
+use crate::St;
+use serde_json::{json, Value};
+
+/// 서버 PC 시계가 구글 시각과 이만큼 넘게 다르면 알려요(5분, 설계 11-5).
+pub const CLOCK_NOTICE_MS: i64 = 300_000;
+/// 저장이 멈춘 시계 알림 뒤에 붙는 글.
+const CLOCK_STOP: &str = ". 고칠 때까지 저장이 멈춰요";
+
+/// 화면 맨 위 줄: 재고 서버 아님 → 옮기는 중 → 서버 PC 시계 → 디스크 → 출퇴근 연결.
+pub fn notices(st: &St) -> Vec<Value> {
+    let mut out = Vec::new();
+    let mut push =
+        |code: &str, message: String| out.push(json!({"code": code, "message": message}));
+    if st.mode.not_active() {
+        push(
+            "not_active",
+            "이 PC는 더 이상 재고 서버가 아니에요".to_string(),
+        );
+    }
+    if st.mode.moving() {
+        push("moving", "서버를 옮기는 중이에요. 보기만 돼요".to_string());
+    }
+    if let Some(message) = clock_message(st.clock.pc_minus_google_ms(), st.mode.clock_wrong()) {
+        push("clock_off", message);
+    }
+    if photos::disk_low(st) {
+        push(
+            "disk_low",
+            "디스크 공간이 모자라요. 새 사진을 미루고 있어요".to_string(),
+        );
+    }
+    let door = st.door.status();
+    if door.state != DoorState::Ok && door.last_try_at.is_some() {
+        push("door_down", "출퇴근 연결이 안 돼요".to_string());
+    }
+    out
+}
+
+/// 서버 PC 시계 알림 글. 차이(`PC − 구글`)가 5분을 넘거나 저장이 멈췄을 때만 있어요.
+fn clock_message(diff: Option<i64>, clock_wrong: bool) -> Option<String> {
+    let stop = if clock_wrong { CLOCK_STOP } else { "" };
+    match diff {
+        Some(diff) if diff.unsigned_abs() > CLOCK_NOTICE_MS as u64 || clock_wrong => Some(format!(
+            "서버 PC 시계가 {}분 틀려요{stop}",
+            diff.unsigned_abs() / 60_000
+        )),
+        None if clock_wrong => Some(format!("서버 PC 시계가 틀려요{stop}")),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::clock_message;
+
+    #[test]
+    fn clock_message_table() {
+        assert_eq!(clock_message(None, false), None);
+        assert_eq!(clock_message(Some(300_000), false), None);
+        assert_eq!(
+            clock_message(Some(300_001), false).as_deref(),
+            Some("서버 PC 시계가 5분 틀려요")
+        );
+        assert_eq!(
+            clock_message(Some(-3_659_999), true).as_deref(),
+            Some("서버 PC 시계가 60분 틀려요. 고칠 때까지 저장이 멈춰요")
+        );
+        assert_eq!(
+            clock_message(None, true).as_deref(),
+            Some("서버 PC 시계가 틀려요. 고칠 때까지 저장이 멈춰요")
+        );
+    }
+}
