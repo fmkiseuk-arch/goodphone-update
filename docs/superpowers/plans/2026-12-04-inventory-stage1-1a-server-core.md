@@ -21,33 +21,34 @@
 | 윈도우 서비스·시작 프로그램·판 폴더, `설치.cmd`, 설치 화면(47181), 업데이트, 백업·되살리기·PC 옮기기, 상태 파일, 로그 파일 나누기, `cloudflared` 돕기, `claim` | 3 |
 | 안드로이드 앱 0.1.0 | 4 |
 
-1A가 그 계획들에 주는 것은 각 Task의 **Interfaces**에 적었어요: 전체 표(Task 3. 뒤 계획은 1단계 기능 때문에 표 버전을 올리지 않아요), 입구 부르기와 상태 깃발(Task 4), API 층(Task 5), `hello` 한 번(Task 6), 기기 함수(Task 8), 잠금·알림(Task 9), 상태 화살표 함수(Task 11), `testkit`(Task 5·16).
+1A가 그 계획들에 주는 것은 각 Task의 **Interfaces**에 적었어요: 전체 표(Task 3. 뒤 계획은 1단계 기능 때문에 표 버전을 올리지 않아요), 입구 부르기와 상태 깃발(Task 4), API 층(Task 5), `hello` 한 번(Task 6), 기기 함수(Task 8), 잠금·알림(Task 9), 상태 화살표 함수(Task 12), 사진 경로와 켤 때 맞춰 보기(Task 15), 시험 묶음 반려(Task 16), `testkit`과 스크립트용 시험 서버(Task 5·18).
 
 ## Global Constraints
 
-- **공개 저장소예요.** 시험 값은 모두 지어낸 것만 써요: 이름 `김시험`·`박시험`·`이시험`·`테스트`, 매장 `다산`·`창동`·`사무실(왕)`, 위치 `본점`·`창동`·`다산`, 거래처 `시험거래처`, 번호 `0000001`…·`TESTSN0001`, 비밀번호 `0420`·`735190`, 공유 키 `TEST-DOOR-KEY`. 진짜 IMEI·일련번호·직원 이름·사진은 어디에도 넣지 않아요.
+- **공개 저장소예요.** 시험 값은 모두 지어낸 것만 써요: 이름 `김시험`·`박시험`·`이시험`·`테스트`, 매장 `다산`·`창동`·`사무실(왕)`, 위치 `본점`·`창동`·`다산`, 거래처 `시험거래처`, 번호 `0000001`…·`TESTSN0001`, 비밀번호 `0420`·`735190`(그리고 '비밀이 새지 않음' 시험만 쓰는 `73519046`·`86420975`. 16진수 글에 우연히 나올 수 없는 긴 값이라 시험이 우연히 깨지지 않아요), 공유 키 `TEST-DOOR-KEY`. 진짜 IMEI·일련번호·직원 이름·사진은 어디에도 넣지 않아요.
 - GitHub 릴리스를 만들지 않아요. push 하지 않아요. `upload`라는 가지를 만들지 않아요.
 - **비밀**(비밀번호, 공유 키, 열쇠(`gp1_…`), 대기표(`gw1_…`), 영수증 열쇠)은 로그·`events`·오류 글·시험 출력에 남기지 않아요. 이런 값을 든 타입에는 `Debug`를 derive 하지 않고, 로그는 `log::Log::line(&self, what: &str, fields: &[(&str, String)])`로만 쓰며 거기에 요청 본문·머리글을 넘기지 않아요.
 - 도구: rustc 1.97.0에서 빌드돼야 해요(1.97.0에 없는 기능 금지). edition 2021. 의존성은 Task 1의 `Cargo.toml`에 적은 것뿐이에요(새 크레이트 금지. 윈도우 `exe.gz`가 7MB를 넘으면 안 돼요, 설계 11-3). `unsafe`는 `src/disk.rs`의 남은 디스크 읽기 두 함수에만 써요.
 - **윈도우에서도 모든 시험이 통과해야 해요**(CI가 `cargo test --locked`를 ubuntu와 windows에서 돌려요). 임시 폴더는 `tempfile`, 경로는 `Path::join`, 포트는 `127.0.0.1:0`. `/tmp`·유닉스 권한·시그널·`\n` 줄바꿈 가정·경로 구분자 가정을 쓰지 않아요.
 - 시각은 `state.clock.now_ms()`(서버 시계, 약속 0-2)만 써요. `SystemTime::now()`는 `clock.rs`의 `SystemClock` 한 곳에만 있어요. 기다리는 시간(8초·30초·10분 등)은 `cfg.timing`에서 읽어요(시험이 줄여요).
 - **쓰기 연결을 잡은 채 밖에 묻지 않아요**(설계 5-3): `Db::write`의 클로저는 동기 함수예요. 그 안에서 입구를 부르거나 `block_on` 하지 않아요. 입구는 트랜잭션 **앞**에서 불러요.
-- DB: `DELETE`를 쓰지 않아요(트리거가 막아요. 지울 일은 `deleted = 1`이나 상태 칸으로). `chg`는 트리거가 채우니 `INSERT`·`UPDATE` 문에 `chg`를 쓰지 않아요. 표 버전 올리기는 더하기만 해요.
+- DB: `DELETE`를 쓰지 않아요(트리거가 막아요. 지울 일은 `deleted = 1`이나 상태 칸으로). `INSERT OR REPLACE`도 쓰지 않아요(`recursive_triggers=ON`이라 지우기 금지 트리거에 걸려요). 덮어쓰기는 `INSERT … ON CONFLICT(<키>) DO UPDATE SET …`예요. `chg`는 트리거가 채우니 `INSERT`·`UPDATE` 문에 `chg`를 쓰지 않아요. 표 버전 올리기는 더하기만 해요.
 - 값 쓰는 법(약속 0-1): 때는 UTC ms 정수(`_at`), 날짜는 한국 날짜 `YYYY-MM-DD`(`_date`, 늘 UTC+9), 고르는 값은 영어 소문자, JSON 칸은 snake_case, 번호는 대문자.
 - 실패는 `ApiError` 하나로만 내요(약속 0-3, 1-10): HTTP 상태 + `{"error":{"code","message",…}}`. `/api/v1` 안에서는 404·405·413·500도 이 모양이에요.
 - `/api/v1`의 어떤 응답에도 이 칸 이름이 없어야 해요(약속 2-1): `cost` `cost_auto` `cost_cleared` `cost_rule` `cost_wait` `cost_wait_count` `cost_wait_fill` `payment` `payment_own` `payment_methods` `default_payment` `release_price` `marks` `data` `auto` `before` `after`. 앱 응답은 앱 전용 구조체로만 만들어요(DB 줄이나 PC용 구조체를 그대로 내보내지 않아요).
-- 숫자(약속 0-5, 4-1 · 설계 4-2, 4-5. `src/limits.rs`에 상수로 둬요): JSON 1MB(1,048,576) · 사진 8MB(8,388,608) · 한 묶음·한 검사 500대 · 한 대 사진 4장 · 사유·비고 200자 · 이름 60자 · 송장 40자(글자 수는 `chars().count()`) · 돈 0~100,000,000 · 기기 열쇠 60일(마지막으로 쓴 때부터) · 묶음 열쇠 24시간, 새 등록은 2시간 · 대기표 24시간 · 잠금 (이름, 기기) 5번 → 10분, 주소 1시간 20번 넘게 → 1시간 · 알림 이름마다 하루 10번 넘게, 전체 1시간 50번 넘게 · 근무 기억 10분 · 늦은 묶음 30분 · 폰 시계 5분/15일 · 최근 입고 14일 · 시험 묶음 6시간 · 디스크 2GB(2,147,483,648) · 서버 시계 1시간.
+- 숫자(약속 0-5, 4-1 · 설계 4-2, 4-5. `src/limits.rs`에 상수로 둬요): JSON 1MB(1,048,576) · 사진 8MB(8,388,608) · 한 묶음·한 검사 500대 · 한 대 사진 4장 · 사유·비고 200자 · 이름 60자 · 송장 40자(글자 수는 `chars().count()`) · 돈 0~100,000,000 · 기기 열쇠 60일(마지막으로 쓴 때부터) · 묶음 열쇠 24시간, 새 등록은 2시간 · 대기표 24시간 · 잠금 (이름, 기기) 5번 → 10분, 주소 1시간 20번 넘게 → 1시간 · 알림 이름마다 하루 10번 넘게, 전체 1시간 50번 넘게 · 근무 기억 10분 · 늦은 묶음 30분 · 폰 시계 5분/15일 · 최근 입고 14일 · 시험 묶음 6시간 · 디스크 2GB(2,147,483,648) · 서버 시계 1시간 · 먼저 답할 때 버리며 읽는 본문 64MB(67,108,864).
+- **본문을 다 읽기 전에 답을 정했으면**(413, 이미 받은 사진의 200, 409 `photo_not_wanted`, 503, 문지기·버전·열쇠의 거절, 404·405) 남은 본문을 `http::scope::drain`으로 `DRAIN_MAX`까지 읽어 버린 **뒤에** 답해요(저장도 검사도 하지 않아요). 읽지 않고 답하면 hyper가 연결을 닫아서, 본문을 보내던 앱은 답 대신 연결 오류(Broken pipe)를 받고 '보내는 중'으로 끝없이 다시 보내요(약속 0-3). `DRAIN_MAX`를 넘으면 그때 답하고 연결을 닫아요.
 - 화면에 띄울 글(`message`)과 주석은 쉬운 한국어 해요체예요. 식별자는 영어예요.
 - 시험 명령: 서버는 `cd inventory/server && cargo test --locked`, core는 `cd inventory && cargo test -p goodphone-core`. Task를 끝낼 때마다 서버 전체 시험이 통과해야 해요.
 - 커밋: Task마다 하나(시험과 구현을 같이). 제목은 한국어 + `feat(server):`·`test(server):`·`feat(core):` 같은 앞머리. 본문 끝에는 실행하는 세션이 알려 주는 꼬리말(`Co-Authored-By`, `Claude-Session`)을 붙여요. `git add`는 Task에 적은 경로만 해요.
 
 ## Review Focus
 
-1. **비밀이 로그나 입구 기록에 남는 길**(설계 1장 성공 기준, 13장 목록에는 시험이 없어요): 로그인 한 번과 등록 한 번 뒤에 로그 줄·`FakeDoor` 기록·`events` 어디에도 비밀번호·열쇠·공유 키가 없어야 해요 → Task 8 `t08_login::secrets_never_in_logs_events_or_door_records`.
+1. **비밀이 로그나 입구 기록에 남는 길**(설계 1장 성공 기준, 13장 목록에는 시험이 없어요): 로그인 한 번과 등록 한 번 뒤에 로그 줄·`FakeDoor` 기록·`events` 어디에도 비밀번호·열쇠·공유 키가 없어야 해요 → Task 8 `t08_login::secrets_never_in_logs_events_or_door_records`, 그리고 모든 주소·명단 돌기·알림까지 지난 뒤를 보는 Task 17 `t17_no_leak::no_secret_anywhere_after_all_samples`.
 2. **모양이 이상한 요청**(칸에 글 대신 숫자, 201자 비고, 제어 글자가 든 이름, 500대 넘는 묶음, 소수로 온 대수): 500이 아니라 400 `bad_request`(`field`)여야 하고 서버는 계속 돌아야 해요 → Task 11 `t11_register::odd_shapes_are_400_with_field_never_500`.
 3. **등록은 됐는데 답을 못 받고 서버가 다시 켜진 경우**(정전): 같은 `batch_id`를 다시 보내면 다시 켠 뒤에도 처음 결과와 같은 영수증이 와야 해요 → Task 11 `t11_register::same_batch_after_restart_returns_first_result`.
-4. **올라오다 끊긴 사진**: 임시 파일이 사진 폴더에 남지 않고, DB는 '기다리는 중' 그대로이고, 같은 사진을 다시 보내면 받아야 해요 → Task 14 `t14_photos::half_upload_leaves_nothing_and_retry_is_stored`.
-5. **한국 날짜가 바뀌는 순간**(UTC 15:00): `in_date`, 하루 알림 세기, `today_seen`의 날짜가 윈도우 시간대와 상관없이 UTC+9로 바뀌어야 해요 → Task 1 `clock::tests::kst_date_rolls_at_15_utc`, Task 12 `t12_time_place::in_date_is_korea_date_of_t`.
+4. **올라오다 끊긴 사진**: 임시 파일이 사진 폴더에 남지 않고, DB는 '기다리는 중' 그대로이고, 같은 사진을 다시 보내면 받아야 해요 → Task 15 `t15_photos::half_upload_leaves_nothing_and_retry_is_stored`.
+5. **본문을 다 받기 전에 정해지는 답**(1MB 넘는 묶음, 이미 받은 사진을 다시 보냄, 기다리지 않는 사진, 8MB 넘는 사진, 옛 앱의 큰 묶음): 앱이 연결 오류가 아니라 읽을 수 있는 답(413·200·409·403)을 받아야 해요. 아니면 '보내는 중'으로 끝없이 다시 보내요 → Task 15 `t15_photos::stored_photo_again_is_200_without_reading_body`(4MB 본문 10번)·`size_limit_counts_bytes`, Task 11 `t11_register::big_batch_with_old_version_gets_403`.
 
 ---
 
@@ -91,7 +92,7 @@
 | `src/intake/body.rs` | 묶음·폰 본문의 모양과 한도 확인 |
 | `src/intake/judge.rs` | 번호 한 대의 판정(검사와 등록이 같이 써요), 관찰 기록 |
 | `src/intake/check.rs` | `POST check` |
-| `src/intake/arrows.rs` | 상태 화살표(설계 9-2)와 묶음 상태 |
+| `src/intake/arrows.rs` | 상태 화살표(설계 9-2)와 묶음 상태·최근 확인·반려 칸 |
 | `src/intake/register.rs` | `POST batches`의 순서 1~6 |
 | `src/intake/place.rs` | 시각·위치·표시를 정하는 순수 함수(약속 2-5의 표) |
 | `src/intake/receipt.rs` | 내용 해시, 영수증 서명과 확인 |
@@ -100,7 +101,7 @@
 | `src/lookup.rs` | `GET lookup`, `GET batches/recent` |
 | `src/testkit.rs` | `TestServer`·`Http`·씨앗 도우미·글 명령(스크립트용) |
 | `examples/testkit_server.rs` | 스크립트가 띄우는 시험 서버(1B·4용) |
-| `tests/t01_smoke.rs` … `tests/t16_no_leak.rs` | Task마다 하나의 통합 시험 파일(진짜 임시 파일 DB, WAL) |
+| `tests/t01_smoke.rs` … `tests/t18_commands.rs` | Task마다 하나의 통합 시험 파일(진짜 임시 파일 DB, WAL. Task 2만 core에 있어요) |
 | `README.md` | 돌리는 법·시험하는 법 |
 
 `inventory/core/` (고침): `src/label.rs`(`number_ok`·`number_matches`), `src/lib.rs`(내보내기), `tests/server_rules.rs`(새 시험).
@@ -120,14 +121,14 @@
     `pub struct ServerConfig { pub data_dir: PathBuf, pub listen: SocketAddr, pub timing: Timing, pub trust_cf_ip: bool }`(`trust_cf_ip` 기본 참).
     `impl ServerConfig { pub fn db_path(&self) -> PathBuf /* <data>/db/goodphone.sqlite */; pub fn photos_dir(&self) -> PathBuf /* <data>/photos */; pub fn photos_tmp_dir(&self) -> PathBuf /* <data>/photos/tmp */; pub fn mode_file(&self) -> PathBuf /* <data>/mode.json */; pub fn server_id_file(&self) -> PathBuf /* <data>/server_id */ }`
     `pub fn load_or_create_server_id(cfg: &ServerConfig) -> std::io::Result<String>` — 파일이 있으면 읽고(앞뒤 빈칸 빼고 32자 16진수인지 확인), 없으면 `ids::new_hex32()`를 써 넣어요. 서버 번호는 DB에 넣지 않아요(약속 4-3).
-  - `limits`: Global Constraints의 숫자를 `pub const`로(ms는 `i64`, 바이트는 `usize`/`u64`). 이름: `JSON_MAX`, `PHOTO_MAX`, `UNITS_MAX`, `PHOTOS_PER_UNIT`, `TEXT_MAX`(200), `NAME_MAX`(60), `TRACKING_MAX`(40), `MONEY_MAX`, `KEY_DEVICE_IDLE_MS`, `KEY_BATCH_MS`, `BATCH_REGISTER_MS`, `WAIT_TICKET_MS`, `PC_SESSION_MS`, `LOCK_PAIR_N`(5), `LOCK_PAIR_MS`, `LOCK_IP_N`(20), `LOCK_IP_MS`, `ALERT_NAME_DAY`(10), `ALERT_ALL_HOUR`(50), `ALERT_ADMIN_DAY`(5), `WORK_MEMORY_MS`, `LATE_MS`, `PHONE_AHEAD_MS`(5분), `PHONE_BEHIND_MS`(15일), `OFFSET_FLAG_MS`(5분), `RECENT_MS`(14일), `TEST_BATCH_MS`(6시간), `DISK_MIN`, `CLOCK_WRONG_MS`(1시간), `TOUCH_EVERY_MS`(1시간), `PHOTO_LOST_MS`(7일).
+  - `limits`: Global Constraints의 숫자를 `pub const`로(ms는 `i64`, 바이트는 `usize`/`u64`). 이름: `JSON_MAX`, `PHOTO_MAX`, `UNITS_MAX`, `PHOTOS_PER_UNIT`, `TEXT_MAX`(200), `NAME_MAX`(60), `TRACKING_MAX`(40), `MONEY_MAX`, `KEY_DEVICE_IDLE_MS`, `KEY_BATCH_MS`, `BATCH_REGISTER_MS`, `WAIT_TICKET_MS`, `PC_SESSION_MS`(12시간, 1B가 써요), `LOCK_PAIR_N`(5), `LOCK_PAIR_MS`, `LOCK_IP_N`(20), `LOCK_IP_MS`, `ALERT_NAME_DAY`(10), `ALERT_ALL_HOUR`(50), `ALERT_ADMIN_DAY`(5), `WORK_MEMORY_MS`, `LATE_MS`, `PHONE_AHEAD_MS`(5분), `PHONE_BEHIND_MS`(15일), `OFFSET_FLAG_MS`(5분), `RECENT_MS`(14일), `TEST_BATCH_MS`(6시간), `DISK_MIN`, `CLOCK_WRONG_MS`(1시간), `TOUCH_EVERY_MS`(1시간), `PHOTO_LOST_MS`(7일), `DRAIN_MAX`(67,108,864).
   - `clock`: `pub trait Clock: Send + Sync + 'static { fn pc_now_ms(&self) -> i64; }` · `pub struct SystemClock;` ·
     `pub struct ServerClock { … }` — `pub fn new(pc: Arc<dyn Clock>) -> Self`, `pub fn now_ms(&self) -> i64`(= PC 시각 − 마지막으로 잰 `PC − 구글`. 아직 못 쟀으면 PC 시각 그대로), `pub fn pc_now_ms(&self) -> i64`, `pub fn observe_google(&self, google_now_ms: i64) -> i64`(지금의 `PC − 구글`을 적고 돌려줘요), `pub fn pc_minus_google_ms(&self) -> Option<i64>`.
-    `pub fn kst_date(ms: i64) -> String`(`"2026-12-04"`) · `pub fn kst_md(ms: i64) -> String`(`"12/4"`, 앞 0 없이) · `pub fn kst_hour(ms: i64) -> u32` · `pub fn kst_prev_date(date: &str) -> Option<String>`.
+    `pub fn kst_date(ms: i64) -> String`(`"2026-12-04"`) · `pub fn kst_md(ms: i64) -> String`(`"12/4"`, 앞 0 없이) · `pub fn kst_hour(ms: i64) -> u32` · `pub fn kst_prev_date(date: &str) -> Option<String>` · `pub fn utc_iso(ms: i64) -> String`(`"2026-12-04T05:05:03.000Z"`. 로그 줄의 시각).
     `#[cfg(any(test, feature = "testkit"))] pub struct TestClock` — `pub fn at(ms: i64) -> Arc<TestClock>`, `pub fn set(&self, ms: i64)`, `pub fn add(&self, ms: i64)`, `impl Clock`.
   - `ids`: `pub fn random_bytes<const N: usize>() -> [u8; N]` · `pub fn hex(b: &[u8]) -> String`(소문자) · `pub fn unhex(s: &str) -> Option<Vec<u8>>` · `pub fn new_hex32() -> String`(16바이트) · `pub fn new_token(prefix: &str) -> String`(`prefix` + 32바이트의 base64url, 채움 글자 없이 43자) · `pub fn sha256_hex(b: &[u8]) -> String` · `pub fn hmac_sha256(key: &[u8], msg: &[u8]) -> [u8; 32]` · `pub fn ct_eq(a: &[u8], b: &[u8]) -> bool`(길이가 같을 때 걸리는 시간이 값과 상관없게) · `pub fn is_uuid_v4(s: &str) -> bool`(소문자·하이픈 36자, 셋째 묶음이 `4`로, 넷째 묶음이 `8`·`9`·`a`·`b`로 시작) · `pub fn new_uuid_v4() -> String` · `pub fn is_sha256_hex(s: &str) -> bool`(소문자 16진수 64자) · `pub fn random_id31() -> i64`(1~2,147,483,647) · `pub fn version_triplet(s: &str) -> Option<(u32, u32, u32)>`(`숫자.숫자.숫자`만. 앞뒤 빈칸·`v`·넷째 숫자는 `None`).
   - `jcs`: `pub fn to_jcs(v: &serde_json::Value) -> String` — 객체의 키는 UTF-16 코드 단위 순, 빈칸 없음, 글은 `serde_json`의 글 쓰기 그대로(한글은 그대로), 정수는 그대로. 소수는 우리 값에 없어요(오면 `serde_json`이 쓰는 대로).
-  - `log`: `pub struct Log` — `pub fn stderr() -> Arc<Log>`, `pub fn memory() -> Arc<Log>`(시험용), `pub fn line(&self, what: &str, fields: &[(&str, String)])`(한 줄: `<UTC ISO 시각> <what> k=v …`), `pub fn lines(&self) -> Vec<String>`(메모리일 때만 채워져요).
+  - `log`: `pub struct Log` — `pub fn stderr() -> Arc<Log>`, `pub fn memory() -> Arc<Log>`(시험용), `pub fn line(&self, what: &str, fields: &[(&str, String)])`(한 줄: `<UTC ISO 시각> <what> k=v …`. 시각은 `clock::utc_iso(clock::SystemClock.pc_now_ms())`로 써요. `SystemTime::now()`는 `clock.rs` 안에만 있어요), `pub fn lines(&self) -> Vec<String>`(메모리일 때만 채워져요).
   - `disk`: `pub trait Disk: Send + Sync + 'static { fn free_bytes(&self, dir: &std::path::Path) -> Option<u64>; }` · `pub struct RealDisk;`(유닉스: `libc::statvfs`의 `f_bavail × f_frsize`, 윈도우: `windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW`의 '부르는 사람이 쓸 수 있는 바이트'. 못 읽으면 `None`) · `#[cfg(any(test, feature = "testkit"))] pub struct FakeDisk` — `pub fn with(bytes: u64) -> Arc<FakeDisk>`, `pub fn set(&self, bytes: u64)`.
 
 - [ ] **Step 1: `Cargo.toml`을 이대로 써요**(판은 2026-12-04에 `cargo search`·`cargo info`로 확인했고, 같은 목록을 시험 삼아 빌드해 봤어요)
@@ -182,18 +183,18 @@ strip = true
 panic = "unwind"
 ```
 
-  뒤 Task는 `Cargo.toml`의 의존성을 건드리지 않아요(Task 16이 `[[example]]` 하나만 더해요). API가 낯설면 여기 적은 판의 문서를 봐요: hmac 0.13은 `hmac::{Hmac, KeyInit, Mac}`의 `new_from_slice`, getrandom 0.4는 `getrandom::fill(&mut buf)`, base64 0.23은 `base64::engine::general_purpose::URL_SAFE_NO_PAD`.
+  뒤 Task는 `Cargo.toml`의 의존성을 건드리지 않아요(Task 18이 `[[example]]` 하나만 더해요). API가 낯설면 여기 적은 판의 문서를 봐요: hmac 0.13은 `hmac::{Hmac, KeyInit, Mac}`의 `new_from_slice`, getrandom 0.4는 `getrandom::fill(&mut buf)`, base64 0.23은 `base64::engine::general_purpose::URL_SAFE_NO_PAD`.
 - [ ] **Step 2: 시험 쓰기**
   - `tests/t01_smoke.rs`: `version_is_0_1_0`(`server_version() == "0.1.0"`), `testkit_feature_is_on_in_tests`(`assert!(goodphone_server::TESTKIT)`), `server_id_is_created_once`(임시 폴더에서 두 번 부르면 같은 32자 16진수, 파일 내용도 같아요), `timing_defaults`(`startup_gate` 8초, `hello_retry` 30초, `hello_every` 600초), `real_disk_reports_free_space`(임시 폴더에 `RealDisk.free_bytes` → `Some(n)`, `n > 0`), `fake_disk_can_be_set`.
-  - `clock::tests`: `kst_date_rolls_at_15_utc`(`kst_date(1796396399999) == "2026-12-04"`, `kst_date(1796396400000) == "2026-12-05"`), `kst_md_has_no_zero_pad`(`kst_md(1796086800000) == "12/1"`), `kst_hour_is_utc_plus_9`(`kst_hour(1796327940000) == 4`, `kst_hour(1796328000000) == 5`), `prev_date`(`"2026-12-01"` → `"2026-11-30"`, `"2027-01-01"` → `"2026-12-31"`),
+  - `clock::tests`: `kst_date_rolls_at_15_utc`(`kst_date(1796396399999) == "2026-12-04"`, `kst_date(1796396400000) == "2026-12-05"`), `kst_md_has_no_zero_pad`(`kst_md(1796086800000) == "12/1"`), `kst_hour_is_utc_plus_9`(`kst_hour(1796327940000) == 4`, `kst_hour(1796328000000) == 5`), `prev_date`(`"2026-12-01"` → `"2026-11-30"`, `"2027-01-01"` → `"2026-12-31"`), `utc_iso_shape`(`utc_iso(1796360703000) == "2026-12-04T05:05:03.000Z"`),
     `server_clock_follows_google`(`TestClock::at(1_000_000)`; 재기 전 `now_ms() == 1_000_000`·`pc_minus_google_ms() == None`; `observe_google(940_000)`이 `60_000`을 돌려주고 `now_ms() == 940_000`; `add(5_000)` 뒤 `945_000`).
   - `ids::tests`: `token_shape`(`new_token("gp1_")`는 47자, `gp1_`로 시작, 나머지는 `[A-Za-z0-9_-]`, 두 번 부르면 달라요), `hex32_shape`, `sha256_known`(`sha256_hex(b"abc") == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"`),
     `hmac_known`(`hex(&hmac_sha256(&[b'k'; 32], b"gp-receipt-v1\n{}")) == "382e7d26e6919f4711f733dcf07f74e0899e840a799ed469ff95c1e6b93b9bc3"`), `uuid_v4_check`(`"0b6f6f0e-3c1a-4d5e-9a7b-2f1e8c9d0a11"` 참; 대문자·`…-1d5e-…`(버전 1)·`…-4d5e-7a7b-…`·35자·빈 글은 거짓; `is_uuid_v4(&new_uuid_v4())`),
     `random_id31_in_range`(1,000번 모두 1..=2147483647), `version_triplet_rules`(`"0.1.0"` → `(0,1,0)`, `"0.10.0" > "0.9.0"`(튜플로 견줌), `"0.1"`·`"v0.1.0"`·`"0.1.0.1"`·`" 0.1.0"`·`"0.1.x"`·`""`는 `None`), `ct_eq_basic`.
   - `jcs::tests`: `sorts_keys_and_keeps_korean`(`{"b":1,"a":"가\n\"x\"","c":[true,null,{"z":0,"y":-5}]}` → 글이 정확히 `{"a":"가\n\"x\"","b":1,"c":[true,null,{"y":-5,"z":0}]}`(여기서 `\n`과 `\"`는 JSON 이스케이프 글자 그대로)이고 그 SHA-256이 `7aaf984655f7ac0f6e3fe5f6f5e86a9938a99c103c7e5d71592b72c60592990d`), `empty_containers`(`{}`·`[]`), `big_integer_stays_integer`(`1796360698800`).
 - [ ] **Step 3: 실패 확인** — `cd inventory/server && cargo test` → FAIL(없는 이름). 이때 `Cargo.lock`이 생겨요.
-- [ ] **Step 4: 구현** — 위 Interfaces대로. `main.rs`는 지금은 인자를 읽어 `ServerConfig`를 만들고 "아직 서버가 없어요"를 찍고 끝내요(Task 5가 `serve`를 이어요). `cargo test`가 자기 자신을 dev-dependency로 받지 못해 오류가 나면: 그 줄을 지우고 `[features]`에 `default = ["testkit"]`를 넣은 뒤 이 사실을 `README.md`에 적어요(계획 3의 릴리스 빌드가 `--no-default-features`를 쓰게).
-- [ ] **Step 5: 통과 확인** — `cargo test --locked` → PASS. 이어서 **윈도우 타입 확인**: `cargo check --locked --target x86_64-pc-windows-gnu` → `Finished`(오류 0. 이 기계에 mingw와 그 대상이 깔려 있어요). 이 두 명령은 뒤의 모든 Task에서도 통과해야 해요.
+- [ ] **Step 4: 구현** — 위 Interfaces대로. `main.rs`는 지금은 인자를 읽어 `ServerConfig`를 만들고 "아직 서버가 없어요"를 찍고 끝내요(Task 5가 `serve`를 이어요). (확인함: cargo 1.97에서 자기 자신을 dev-dependency로 거는 방식이 동작해요. `cargo test`는 `testkit`을 켜고 `cargo build --release`는 끈 채 빌드해요. 오류가 나면 다른 길로 돌지 말고 계획을 멈추고 알려 주세요.)
+- [ ] **Step 5: 통과 확인** — `cargo test --locked` → PASS. 이어서 **윈도우 타입 확인**: `cargo check --locked --target x86_64-pc-windows-gnu --all-targets` → `Finished`(오류 0. 이 기계에 mingw와 그 대상이 깔려 있어요. `--all-targets`라서 `tests/`·`examples/`와 `testkit` 피처의 코드까지 윈도우 타입으로 확인해요). 이 두 명령은 뒤의 모든 Task에서도 통과해야 해요.
 - [ ] **Step 6: 커밋** — `git add inventory/server/Cargo.toml inventory/server/Cargo.lock inventory/server/src inventory/server/tests/t01_smoke.rs` → `feat(server): 재고 서버 꾸러미 뼈대와 기본 도구(시계·무작위·정해진 JSON·남은 디스크)`
 
 ### Task 2: goodphone-core 번호 규칙 더하기
@@ -277,20 +278,20 @@ panic = "unwind"
   - `db`: `pub struct Db`(`Clone`) —
     `pub fn open(path: &Path) -> Result<Db, DbOpenError>`(폴더가 없으면 만들고, 표 버전을 올리고, 쓰기 스레드와 읽기 전용 연결 4개를 열어요) · `pub enum DbOpenError { SchemaNewer { found: i64, known: i64 }, Sqlite(String), Io(String) }` ·
     `pub async fn write<T, F>(&self, f: F) -> Result<T, ApiError> where F: FnOnce(&rusqlite::Transaction<'_>) -> Result<T, ApiError> + Send + 'static, T: Send + 'static` — 쓰기 스레드에서 `BEGIN IMMEDIATE` → `f` → `Ok`면 `COMMIT`, `Err`거나 panic이면 `ROLLBACK`(panic은 `internal`로 바꾸고 스레드는 살아 있어요) ·
-    `pub async fn read<T, F>(&self, f: F) -> Result<T, ApiError> where F: FnOnce(&rusqlite::Connection) -> Result<T, ApiError> + Send + 'static, T: Send + 'static`(읽기 전용 연결 하나를 빌려 `spawn_blocking`에서) ·
-    `pub fn write_sync` / `pub fn read_sync`(같은 일을 기다리는 동기 판. 켤 때와 시험에서만 써요. tokio 일꾼 스레드에서 부르지 않아요) · `pub fn close(self)`(쓰기 스레드를 끝내고 기다려요. 다시 켜 보는 시험용).
-    모든 연결의 PRAGMA: `journal_mode=WAL`, `synchronous=FULL`, `foreign_keys=ON`, `busy_timeout=5000`. 읽기 연결은 `SQLITE_OPEN_READ_ONLY`.
+    `pub async fn read<T, F>(&self, f: F) -> Result<T, ApiError> where F: FnOnce(&rusqlite::Connection) -> Result<T, ApiError> + Send + 'static, T: Send + 'static`(읽기 전용 연결 하나를 빌려 `spawn_blocking`에서. 클로저가 panic 해도(`JoinError`) `internal`이고 연결은 풀로 돌아가요) ·
+    `pub fn write_sync` / `pub fn read_sync`(같은 서명의 동기 판. 런타임 밖의 켤 때(`build_state`와 그 안의 `photos::reconcile`)에 써요. **tokio의 막는 도구를 쓰지 않아요**: `write_sync`는 답을 `std::sync::mpsc` 채널로 받고, `read_sync`는 자기만의 짧은 `SQLITE_OPEN_READ_ONLY` 연결을 열어 써요. 그래서 런타임 안에서 불러도 panic 하지 않아요. 그래도 async 코드에서는 `write`·`read`를 써요) · `pub fn close(self)`(쓰기 스레드를 끝내고 기다려요. 다시 켜 보는 시험용).
+    모든 연결의 PRAGMA: `journal_mode=WAL`, `synchronous=FULL`, `foreign_keys=ON`, `busy_timeout=5000`, `recursive_triggers=ON`(`INSERT OR REPLACE`가 지우기 금지 트리거를 피해 가지 못하게). 읽기 연결은 `SQLITE_OPEN_READ_ONLY`.
   - `db::schema`: `pub const SCHEMA_VERSION: i64 = 1;` · `pub fn migrate(conn: &mut rusqlite::Connection) -> Result<(), DbOpenError>` — `PRAGMA user_version`이 `SCHEMA_VERSION`보다 크면 `SchemaNewer`(아무것도 안 건드려요), 작으면 한 트랜잭션에서 차례로 올리고 `user_version`을 적어요. · `pub const TRACKED_V1: [&str; 15]`(아래) · `pub fn chg_triggers_sql(table: &str) -> String`(아래 틀).
   - `db::settings`: 설정 키와 처음 값(`settings.value`는 JSON 글) —
     `epoch`(무작위 32자 16진수) · `receipt_key`(무작위 32바이트의 16진수 64자) · `carriers`(`["SKT","KT","LG U+","자급제"]`) · `payment_methods`(`["여신"]`) · `office_names`(`[]`) · `min_app_version`(`"0.1.0"`) · `door_url`(`null`) · `door_key`(`null`) · `public_url`(`null`).
-    `pub fn get_json(conn: &Connection, key: &str) -> rusqlite::Result<Option<serde_json::Value>>` · `pub fn set_json(tx: &Transaction, key: &str, v: &serde_json::Value) -> rusqlite::Result<()>` ·
+    `pub fn get_json(conn: &Connection, key: &str) -> rusqlite::Result<Option<serde_json::Value>>` · `pub fn set_json(tx: &Transaction, key: &str, v: &serde_json::Value) -> rusqlite::Result<()>`(`INSERT … ON CONFLICT(key) DO UPDATE SET value = excluded.value`) ·
     `pub fn new_epoch(tx: &Transaction, now_ms: i64) -> rusqlite::Result<String>` — 새 판 번호를 `settings.epoch`에 쓰고 **같은 트랜잭션에서** `scope = 'pc'`이고 `ended_at IS NULL`인 `sessions`를 모두 끝내요(`ended_at = now_ms`, `ended_why = 'epoch'`). 판 번호를 새로 만드는 길은 이 함수 하나예요(계획 3의 되살리기·되돌리기도 이것을 불러요).
-    `pub struct SettingsCache`(메모리 사본) — `pub fn load(db: &Db) -> Result<Arc<SettingsCache>, ApiError>`, `pub fn reload(&self, db: &Db) -> Result<(), ApiError>`(설정을 쓴 트랜잭션이 끝난 뒤 꼭 불러요. 1B의 `PATCH settings`도요), 읽기: `epoch() -> String`, `min_app_version() -> (u32, u32, u32)`, `min_app_version_text() -> String`, `carriers() -> Vec<String>`, `payment_methods() -> Vec<String>`, `office_names() -> Vec<String>`, `door_url() -> Option<String>`, `door_key() -> Option<String>`, `public_url() -> Option<String>`, `receipt_key() -> [u8; 32]`. `Debug`를 만들지 않아요(비밀이 들어 있어요).
+    `pub struct SettingsCache`(메모리 사본) — `pub fn load(db: &Db) -> Result<Arc<SettingsCache>, ApiError>`(켤 때. `read_sync`), `pub async fn reload(&self, db: &Db) -> Result<(), ApiError>`(`db.read`로. 설정을 쓴 트랜잭션이 끝난 뒤 꼭 불러요. `rotate_epoch`와 1B의 `PATCH settings`도요), `pub fn reload_sync(&self, db: &Db) -> Result<(), ApiError>`(`read_sync`로. 켤 때와 런타임 밖의 시험만), 읽기: `epoch() -> String`, `min_app_version() -> (u32, u32, u32)`, `min_app_version_text() -> String`, `carriers() -> Vec<String>`, `payment_methods() -> Vec<String>`, `office_names() -> Vec<String>`, `door_url() -> Option<String>`, `door_key() -> Option<String>`, `public_url() -> Option<String>`, `receipt_key() -> [u8; 32]`. `Debug`를 만들지 않아요(비밀이 들어 있어요).
   - `events`: `pub enum Role { Staff, Office, Admin, System }`(`as_str()` = `staff`·`office`·`admin`·`system`) · `pub struct Actor { pub name: Option<String>, pub gen: Option<String>, pub role: Role, pub display: Option<String>, pub device_id: Option<i64> }` · `Actor::system()` ·
     `pub struct NewEvent<'a> { pub at: i64, pub kind: &'a str, pub batch_id: Option<&'a str>, pub unit_id: Option<i64>, pub actor: &'a Actor, pub place_id: Option<i64>, pub reason: Option<&'a str>, pub data: Option<&'a serde_json::Value>, pub obs_key: Option<&'a str> }` ·
     `pub fn append(tx: &Transaction, e: &NewEvent) -> rusqlite::Result<bool>`(`INSERT OR IGNORE`. 같은 `obs_key`가 이미 있으면 `false`) ·
     기록 종류 상수(약속 1-8 전부): `BATCH_REGISTERED`, `BATCH_CONFIRMED`, `UNIT_REMOVED`, `BATCH_REJECTED`, `UNDONE`, `BATCH_EDITED`, `UNIT_EDITED`, `MODEL_BOUND`, `PRICE_SET`, `COST_SET`, `PAYMENT_SET`, `DEVICE_APPROVED`, `DEVICE_REJECTED`, `DEVICE_RELEASED`, `DEVICE_SHARED`, `PC_LOGIN`, `SETTINGS_CHANGED`, `OBS_SAME_NUMBER_OTHER_MODEL` · `pub const APP_KINDS: [&str; 5]`(앞의 다섯).
-- 1B·3이 지킬 것: 표를 더 만들지 않아요(1단계 기능은 이 표로 다 돼요). 줄을 지우지 않아요. `chg`를 손으로 쓰지 않아요(되살리기가 `chg`를 든 줄을 넣는 것만 예외: `chg > 0`으로 넣으면 트리거가 도장을 다시 찍지 않아요). `meta`·`local_kv`·`backup_runs`는 바뀜 번호가 없는 표라서 여기에 쓰는 것은 10분 백업을 깨우지 않아요.
+- 1B·3이 지킬 것: 표를 더 만들지 않아요(1단계 기능은 이 표로 다 돼요). 줄을 지우지 않아요. `chg`를 손으로 쓰지 않아요(되살리기가 `chg`를 든 줄을 넣는 것만 예외: `chg > 0`으로 넣으면 트리거가 도장을 다시 찍지 않고, 그 값이 `meta.chg`보다 크면 `meta.chg`를 그 값으로 올려요. 그래서 그 뒤의 바뀜 번호는 늘 되살린 줄보다 커요). 덮어쓰기는 `ON CONFLICT … DO UPDATE`로만 해요(되살리기 포함). `meta`·`local_kv`·`backup_runs`는 바뀜 번호가 없는 표라서 여기에 쓰는 것은 10분 백업을 깨우지 않아요.
 
 - [ ] **Step 1: `src/db/schema_v1.sql`을 이대로 써요**(설계 9-3. 이름은 여기서 정했어요)
 
@@ -346,6 +347,8 @@ CREATE TABLE places (
   deleted  INTEGER NOT NULL DEFAULT 0
 );
 CREATE UNIQUE INDEX places_name ON places(name);
+CREATE TRIGGER places_id_chosen BEFORE INSERT ON places WHEN NEW.place_id IS NULL OR NEW.place_id < 0   -- 번호를 안 주면 SQLite가 차례 번호를 매기니 막아요
+BEGIN SELECT RAISE(ABORT, 'place_id must be random'); END;
 
 CREATE TABLE place_alias (                -- 출퇴근 매장 이름 → 위치
   store    TEXT PRIMARY KEY NOT NULL,
@@ -365,6 +368,8 @@ CREATE TABLE suppliers (
   deleted         INTEGER NOT NULL DEFAULT 0
 );
 CREATE UNIQUE INDEX suppliers_name ON suppliers(name);
+CREATE TRIGGER suppliers_id_chosen BEFORE INSERT ON suppliers WHEN NEW.supplier_id IS NULL OR NEW.supplier_id < 0
+BEGIN SELECT RAISE(ABORT, 'supplier_id must be random'); END;
 
 CREATE TABLE model_names (                -- 폰클 모델명(통신사 칸은 없어요)
   model_name_id INTEGER PRIMARY KEY,
@@ -589,6 +594,8 @@ BEGIN
   UPDATE meta SET chg = chg + 1 WHERE id = 1;
   UPDATE events SET chg = (SELECT chg FROM meta WHERE id = 1) WHERE event_id = NEW.event_id;
 END;
+CREATE TRIGGER events_chg_keep_ai AFTER INSERT ON events WHEN NEW.chg > 0   -- 되살리기가 넣은 기록(events는 고칠 수 없어 UPDATE 짝은 없어요)
+BEGIN UPDATE meta SET chg = NEW.chg WHERE id = 1 AND chg < NEW.chg; END;
 
 CREATE TABLE photos (
   sha256       TEXT PRIMARY KEY NOT NULL,
@@ -610,7 +617,7 @@ CREATE TABLE unit_photos (
 CREATE INDEX unit_photos_sha ON unit_photos(sha256);
 ```
 
-  `schema.rs`는 이 파일을 `include_str!`로 돌린 다음, `TRACKED_V1 = ["settings","places","place_alias","suppliers","model_names","models","model_keys","devices","sessions","login_failures","today_seen","batches","units","photos","unit_photos"]`의 표마다 아래 틀(`{t}` = 표 이름)을 돌려요. 그다음 처음 설정 값(위 Interfaces의 아홉 키)을 넣고 `user_version = 1`을 적어요. 모두 한 트랜잭션이에요.
+  `schema.rs`는 이 파일을 `include_str!`로 돌린 다음, `TRACKED_V1 = ["settings","places","place_alias","suppliers","model_names","models","model_keys","devices","sessions","login_failures","today_seen","batches","units","photos","unit_photos"]`의 표마다 아래 틀(`{t}` = 표 이름)을 돌려요. 그다음 처음 설정 값(위 Interfaces의 아홉 키)을 **트리거가 있는 상태에서** 넣어요(그래서 새 DB의 `settings.chg`는 1~9, `meta.chg`는 9예요. 설정 줄도 '바뀐 줄 백업'에 들어가요). 끝으로 `user_version = 1`을 적어요. 모두 한 트랜잭션이에요.
 
 ```sql
 CREATE TRIGGER {t}_chg_ai AFTER INSERT ON {t} WHEN NEW.chg = 0
@@ -623,30 +630,35 @@ BEGIN
   UPDATE meta SET chg = chg + 1 WHERE id = 1;
   UPDATE {t} SET chg = (SELECT chg FROM meta WHERE id = 1) WHERE rowid = NEW.rowid;
 END;
+CREATE TRIGGER {t}_chg_keep_ai AFTER INSERT ON {t} WHEN NEW.chg > 0
+BEGIN UPDATE meta SET chg = NEW.chg WHERE id = 1 AND chg < NEW.chg; END;
+CREATE TRIGGER {t}_chg_keep_au AFTER UPDATE ON {t} WHEN NEW.chg <> OLD.chg
+BEGIN UPDATE meta SET chg = NEW.chg WHERE id = 1 AND chg < NEW.chg; END;
 CREATE TRIGGER {t}_no_delete BEFORE DELETE ON {t}
 BEGIN SELECT RAISE(ABORT, 'rows are never deleted'); END;
 ```
 
   `deleted`를 실제로 1로 만드는 표는 1단계에서 `place_alias`(짝 지우기, 1B)뿐이에요. 그 표를 읽을 때만 `deleted = 0`을 걸어요.
 - [ ] **Step 2: 시험 쓰기**(`tests/t03_db.rs`. 임시 폴더의 진짜 파일 DB)
-  - `fresh_db_is_wal_version_1`: 새로 열면 `PRAGMA user_version` = 1, `journal_mode` = `wal`, `synchronous` = 2(FULL), `foreign_keys` = 1. `settings`에 아홉 키가 있고 `epoch`은 32자 16진수, `receipt_key`는 64자 16진수, `min_app_version`은 `"0.1.0"`, `carriers`는 `["SKT","KT","LG U+","자급제"]`.
+  - `fresh_db_is_wal_version_1`: 새로 열면 `PRAGMA user_version` = 1, `journal_mode` = `wal`, `synchronous` = 2(FULL), `foreign_keys` = 1, `recursive_triggers` = 1. `meta.chg` = 9이고 `settings`의 아홉 줄의 `chg`가 1~9예요(도장이 찍혔어요). `settings`에 아홉 키가 있고 `epoch`은 32자 16진수, `receipt_key`는 64자 16진수, `min_app_version`은 `"0.1.0"`, `carriers`는 `["SKT","KT","LG U+","자급제"]`.
   - `reopen_keeps_epoch_and_data`: 닫고 다시 열어도 `epoch`·`receipt_key`가 그대로예요.
   - `refuses_newer_schema`: 다른 연결로 `PRAGMA user_version = 2`를 쓴 뒤 `Db::open` → `Err(SchemaNewer { found: 2, known: 1 })`이고 파일은 그대로(`user_version`이 여전히 2).
   - `every_table_except_local_ones_has_chg`: `sqlite_master`의 표 가운데 `meta`·`local_kv`·`backup_runs`를 뺀 모든 표에 `chg` 칸이 있고, `events`를 뺀 그 표들에 `deleted` 칸이 있어요. `TRACKED_V1`이 그 표 목록(`events` 빼고)과 같아요(표를 더하고 목록을 잊으면 실패).
-  - `chg_goes_up_on_insert_and_update`: `places`에 두 줄을 넣으면 `chg`가 1, 2이고 `meta.chg` = 2. 첫 줄의 `name`을 고치면 그 줄의 `chg` = 3. 한 `UPDATE`로 두 줄을 고치면 둘 다 새 번호(4, 5)를 받아요. `chg = 7`을 들고 넣은 줄은 7 그대로예요(되살리기용).
-  - `rows_are_never_deleted`: `TRACKED_V1`의 표마다 `DELETE FROM <표>` → 오류(`rows are never deleted`).
-  - `events_cannot_be_updated_or_deleted`: `events::append` 뒤 `UPDATE events SET reason = 'x'` → 오류, `UPDATE events SET chg = 99` → 오류, `DELETE FROM events` → 오류. 넣은 줄의 `chg`는 0보다 커요.
+  - `chg_goes_up_on_insert_and_update`: 먼저 `b = meta.chg`를 읽어요(새 DB는 9). `places`에 두 줄을 넣으면 `chg`가 b+1, b+2이고 `meta.chg` = b+2. 첫 줄의 `name`을 고치면 그 줄의 `chg` = b+3. 한 `UPDATE`로 두 줄을 고치면 둘 다 새 번호(b+4, b+5)를 받아요. `chg = 7`을 들고 넣은 줄은 7 그대로이고 `meta.chg`는 그대로예요(7이 더 작아서). `chg = m + 100`(`m` = 지금 `meta.chg`)을 들고 넣으면 `meta.chg` = m+100이 되고, 그다음 보통으로 넣은 줄은 m+101이에요(되살리기용).
+  - `rows_are_never_deleted`: 트리거는 줄마다 돌아서 빈 표의 `DELETE`는 오류 없이 지나가요. 그래서 먼저 `TRACKED_V1`의 모든 표에 한 줄씩 외래 키 순서대로 넣어요(`places` → `place_alias`, `suppliers`, `model_names` → `models` → `model_keys`, `devices` → `sessions`, `login_failures`, `today_seen`, `batches` → `units`, `photos` → `unit_photos`. `settings`는 이미 있어요). 그다음 표마다 `DELETE FROM <표>` → 오류(`rows are never deleted`)이고 줄 수는 그대로예요. `sqlite_master`에 표마다 `<표>_no_delete` 트리거가 있어요. `INSERT OR REPLACE INTO settings(key, value) VALUES('epoch', '"x"')` → 같은 오류이고 `epoch`은 그대로예요.
+  - `events_cannot_be_updated_or_deleted`: `events::append` 뒤 `UPDATE events SET reason = 'x'` → 오류, `UPDATE events SET chg = 99` → 오류, `DELETE FROM events` → 오류, 넣은 줄의 `event_id`로 `INSERT OR REPLACE INTO events(event_id, at, kind, actor_role) VALUES(<그 번호>, 1, 'x', 'system')` → 오류이고 그 줄은 그대로예요. 넣은 줄의 `chg`는 0보다 커요.
   - `observation_key_is_once`: 같은 `obs_key`로 `append`를 두 번 → 첫 번째 `true`, 두 번째 `false`, 줄은 하나.
-  - `live_number_is_unique_but_test_and_dead_are_not`: (`samsung`, `0000001`, `pending`)을 넣은 뒤 같은 번호 `stock` → 고유 색인 오류. 같은 번호 `rejected`는 여러 줄 돼요. `test = 1`인 `pending`도 돼요. `state = 'sold'` 같은 모르는 값은 CHECK 오류.
-  - `random_ids_only`: `places`에 `place_id = 0`·`2147483648`을 넣으면 CHECK 오류.
+  - `live_number_is_unique_but_test_and_dead_are_not`: 시험 안의 도우미 `fn put_batch(tx, batch_id, place_id)`가 `places` 한 줄과 `batches` 한 줄을 먼저 만들어요(외래 키). 줄마다 **서로 다른 `batch_id`**에 넣어요(`units_batch_number` 고유 색인에 먼저 걸리지 않게). (`samsung`, `0000001`, `pending`)을 넣은 뒤 같은 번호 `stock` → 고유 색인 오류. 같은 번호 `rejected`는 여러 줄 돼요. `test = 1`인 `pending`도 돼요. `state = 'sold'` 같은 모르는 값은 CHECK 오류.
+  - `random_ids_only`: `places`에 `place_id = 0`·`2147483648`을 넣으면 CHECK 오류. `INSERT INTO places(name) VALUES('가')`(번호 없음)·`place_id = NULL`도 오류(`place_id must be random`), `suppliers`도 같아요. `insert_with_random_id`로 넣은 줄은 1~2,147,483,647이에요. 이미 있는 이름으로 `insert_with_random_id` → 다시 뽑지 않고 바로 고유 색인 오류(확장 코드 2067)예요.
   - `write_rolls_back_on_err_and_on_panic`: `db.write(|tx| { 줄 넣기; Err(ApiError::of(Code::BadState)) })` 뒤 줄이 없어요. 클로저가 panic 해도 `Err(internal)`이 오고, 줄이 없고, 다음 `write`가 돼요.
+  - `read_panic_keeps_the_pool`: 클로저가 panic 하는 `db.read` 다섯 번이 모두 `Err(internal)`이고, 이어서 `read` 여덟 개를 같이 돌리면 모두 돼요(연결이 풀로 돌아왔어요).
   - `reads_do_not_wait_for_a_slow_write`: 쓰기 클로저가 300ms 자는 동안 `read`가 100ms 안에 끝나요(WAL).
   - `read_connections_cannot_write`: `db.read(|c| c.execute("INSERT …"))` → 오류.
-  - `new_epoch_ends_pc_sessions_only`: `devices` 한 줄과 `sessions` 세 줄(`pc`·`device`·`batch`)을 넣고 `new_epoch` → `epoch`이 달라지고, `pc` 줄만 `ended_at`·`ended_why = 'epoch'`. `SettingsCache::reload` 뒤 `epoch()`이 새 값.
+  - `new_epoch_ends_pc_sessions_only`: `devices` 한 줄과 `sessions` 세 줄(`pc`·`device`·`batch`)을 넣고 `new_epoch` → `epoch`이 달라지고, `pc` 줄만 `ended_at`·`ended_why = 'epoch'`. `SettingsCache::reload_sync` 뒤 `epoch()`이 새 값(이 시험은 런타임 밖이에요).
   - `api_error_body_shape`: `ApiError::of(Code::BatchBlocked).msg("…").with("units", json!([]))`의 `status` = 409, `body()` = `{"error":{"code":"batch_blocked","message":"…","units":[]}}`. `Code`의 모든 값이 표의 상태와 같아요(표를 시험 안에 한 번 더 적어 견줘요).
 - [ ] **Step 3: 실패 확인** — `cargo test --locked --test t03_db` → FAIL(없는 이름).
-- [ ] **Step 4: 구현** — 쓰기 스레드는 `std::thread` 하나 + `std::sync::mpsc`로 일을 받고, 답은 `tokio::sync::oneshot`으로 돌려줘요. `rusqlite::Connection::transaction_with_behavior(TransactionBehavior::Immediate)`. 읽기 연결 4개는 `Mutex<Vec<Connection>>` + `tokio::sync::Semaphore(4)`로 빌려줘요. 무작위 번호(`place_id`·`supplier_id`)를 넣는 도우미 `pub fn insert_with_random_id(tx: &Transaction, sql: &str, params: &[&dyn rusqlite::ToSql]) -> rusqlite::Result<i64>`(`?1` 자리에 `ids::random_id31()`을 넣고, 기본 키가 겹치면 20번까지 다시 뽑아요)도 `db/mod.rs`에 둬요(1B·testkit이 써요).
-- [ ] **Step 5: 통과 확인** — `cargo test --locked` → PASS, `cargo check --locked --target x86_64-pc-windows-gnu` → 오류 0.
+- [ ] **Step 4: 구현** — 쓰기 스레드는 `std::thread` 하나 + `std::sync::mpsc`로 일을 받고, 답은 `write`면 `tokio::sync::oneshot`, `write_sync`면 `std::sync::mpsc`로 돌려줘요(일에 답할 곳을 둘 가운데 하나로 담아요). `rusqlite::Connection::transaction_with_behavior(TransactionBehavior::Immediate)`. 읽기 연결 4개는 `Mutex<Vec<Connection>>` + `tokio::sync::Semaphore(4)`로 빌려주고, 빌린 연결은 가드(`Drop`에서 `Vec`에 되돌려 넣어요. panic으로 풀릴 때도 돌아요)가 쥐어요. `spawn_blocking`의 `JoinError`는 `internal`이에요. 무작위 번호(`place_id`·`supplier_id`)를 넣는 도우미 `pub fn insert_with_random_id(tx: &Transaction, sql: &str, params: &[&dyn rusqlite::ToSql]) -> rusqlite::Result<i64>`(`?1` 자리에 `ids::random_id31()`을 넣고, 기본 키가 겹칠 때(확장 코드 1555, `SQLITE_CONSTRAINT_PRIMARYKEY`)만 20번까지 다시 뽑아요. 이름 겹침(2067, `SQLITE_CONSTRAINT_UNIQUE`) 같은 다른 오류는 바로 돌려줘요)도 `db/mod.rs`에 둬요(1B·testkit이 써요).
+- [ ] **Step 5: 통과 확인** — `cargo test --locked` → PASS, `cargo check --locked --target x86_64-pc-windows-gnu --all-targets` → 오류 0.
 - [ ] **Step 6: 커밋** — `git add inventory/server/src inventory/server/tests/t03_db.rs` → `feat(server): SQLite 층과 1단계 전체 표(바뀜 번호·지우기 금지·기록은 더하기만)`
 
 ### Task 4: 출퇴근 입구(부르는 쪽)와 서버 상태 깃발
@@ -679,7 +691,7 @@ BEGIN SELECT RAISE(ABORT, 'rows are never deleted'); END;
     `pub fn door_to_api(e: &DoorErr) -> ApiError`(약속 3-2의 표).
   - `door::http`: `pub struct HttpDoor` — `pub fn new() -> HttpDoor`, `impl Door`. `pub fn classify_non_json(status: u16, location: Option<&str>, body: &str) -> DoorState`.
     `#[cfg(any(test, feature = "testkit"))] pub fn with_hosts(post_prefix: &str, redirect_prefix: &str) -> HttpDoor`(시험이 로컬 주소를 허락하게).
-  - `door::fake`(`#[cfg(any(test, feature = "testkit"))]`): `pub struct FakeDoor` — `pub fn new(clock: Arc<dyn Clock>, key: &str) -> Arc<FakeDoor>` · `add_person(&self, name: &str, pin: Option<&str>, home_store: &str)`(세대 값 = `sha256_hex("fake-gen\n"+이름+"\n"+비밀번호)`의 앞 32자. 이름이 `테스트`면 `test`) · `set_pin(name, pin)`(세대 값이 달라져요) · `remove_person(name)` · `add_duplicate(name)` · `clock_in(name, kst_date, store: Option<&str>)`(`None` = 찍은매장이 빔 → 소속, `guess`) · `clock_out(name, kst_date)` · `clear_work(name, kst_date)` · `set_mode(FakeMode)`·`set_op_mode(op, FakeMode)`(`FakeMode { Normal, NotActive, BadKey, NoAnswer, NonJson(DoorState), Raw(serde_json::Value) }`) · `fail_next(n: usize)`(다음 n번은 `NoAnswer`) · `set_delay(op: Option<&str>, name: Option<&str>, d: Duration)` · `lock_name(name, retry_after_s: u64)` · `set_alert_sent(sent: bool)` · `set_skew_ms(ms: i64)`(구글 시각 − PC 시각) · `seen(&self) -> Vec<Seen>`(`Seen { op, req, server, epoch: Option<String>, fields: serde_json::Value }`. `fields`의 `pin`·`admin_pin`·`key`는 `"<hidden>"`으로 바꿔 적어요) · `count(&self, op: &str) -> usize` · `alerts(&self) -> Vec<(String, Option<String>, Option<i64>)>`.
+  - `door::fake`(`#[cfg(any(test, feature = "testkit"))]`): `pub struct FakeDoor` — `pub fn new(clock: Arc<dyn Clock>, key: &str) -> Arc<FakeDoor>` · `add_person(&self, name: &str, pin: Option<&str>, home_store: &str)`(세대 값 = `sha256_hex("fake-gen\n"+이름+"\n"+비밀번호)`의 앞 32자. 이름이 `테스트`면 `test`) · `set_pin(name, pin)`(세대 값이 달라져요) · `remove_person(name)` · `add_duplicate(name)` · `clock_in(name, kst_date, store: Option<&str>)`(`None` = 찍은매장이 빔 → 소속, `guess`) · `clock_out(name, kst_date)` · `clear_work(name, kst_date)` · `set_mode(FakeMode)`·`set_op_mode(op, FakeMode)`(`FakeMode { Normal, NotActive, BadKey, NoAnswer, NonJson(DoorState), Raw(serde_json::Value) }`) · `fail_next(n: usize)`(다음 n번은 `NoAnswer`) · `set_delay(op: Option<&str>, name: Option<&str>, d: Duration)` · `lock_name(name, retry_after_s: u64)` · `set_alert_sent(sent: bool)` · `set_skew_ms(ms: i64)`(구글 시각 − PC 시각) · `seen(&self) -> Vec<Seen>`(`Seen { op, req, server, epoch: Option<String>, fields: serde_json::Value }`. 받은 순서대로, `fail_next`·`NoAnswer`·지연으로 실패시킨 시도도 적어요. `fields`의 `pin`·`admin_pin`·`key`는 `"<hidden>"`으로 바꿔 적어요) · `count(&self, op: &str) -> usize`(`seen`의 그 `op` 줄 수) · `alerts(&self) -> Vec<(String, Option<String>, Option<i64>)>` · `peak(&self, op: Option<&str>) -> usize`(그 `op`(없으면 모두)의 동시 처리 최대 수. `send`가 시작할 때 +1, 끝낼 때 −1로 세요. 지연·`NoAnswer`도 포함) · `overlapped(&self, a: &str, b: &str) -> bool`(`a`의 한 호출과 `b`의 **다른** 한 호출이 시간이 겹친 적이 있나. 호출마다 시작·끝 `Instant`를 적어 둬요).
     가짜 입구는 약속 3-1의 순서(키 → `not_active` → 기능), 3-2의 `login` 순서(명단 → `name_locked` → `no_pin` → `bad_pin`), 3-4의 `today`(새벽 5시 규칙, `at`이 지금 + 5분보다 앞날이거나 지금 − 16일보다 옛날이면 `bad_request`), `alert`의 `code` 목록(1-12의 다섯)을 지켜요. 모든 답에 `now`(= `clock.pc_now_ms() + skew`)를 넣어요. `today`의 이름은 정확히 같아야 하고 `login`의 이름은 빈칸을 모두 빼고 맞춰요.
 
 **`DoorClient::call`이 하는 일**(약속 3-1, 3-2)
@@ -689,6 +701,7 @@ BEGIN SELECT RAISE(ABORT, 'rows are never deleted'); END;
 4. `NoAnswer`면 남은 시간이 `door_retry_floor`(3초) 이상일 때만 같은 봉투를 다시 보내요(많아야 세 번). 그래도 없으면 `Down(Unreachable)`.
 5. 답에 정수 `now`가 있으면(성공이든 실패든) `clock.observe_google(now)`을 부르고, 그 값의 크기가 `CLOCK_WRONG_MS`(1시간)를 넘는지로 `mode.set_clock_wrong(…)`을 맞춰요.
 6. `ok:true` → `Ok(답)`, 상태 `Ok`. `ok:false`의 `code`: `not_active` → `mode.enter_not_active(now)` 하고 `Refused`(상태 `NotActive`) · `bad_key` → `Down(BadKey)` · `unknown_op` → `Down(OldDeploy)` · `bad_request`·`internal` → `Down(Unreachable)` · 그 밖 → `Refused { code, msg, retry_after_s }`(상태 `Ok`). `ok` 칸이 참·거짓이 아닌 JSON → `Down(OldDeploy)`. `NonJson(s)` → `Down(s)`.
+   `login`·`today`·`roster`·`hello`·`alert`의 `ok:true` 답은 **엄격하게** 읽어요: 약속 3-2의 칸이 모두 있고 종류가 맞아야 해요(`null`을 받는 칸은 `gen`·`home_store`·`work_store`·`work_date`뿐이에요). 하나라도 없거나 다르면 `Down(OldDeploy)`이고 `status().state = OldDeploy`. `today`는 물은 이름마다 `name`이 정확히 같은 `people` 줄이 꼭 하나 있어야 하고, `roster`의 `staff`가 비었으면 `Down(OldDeploy)`이에요(엉터리 답 하나가 모든 열쇠를 끊지 않게).
 7. 로그에는 `op`·`req`·걸린 ms·결과 코드만 써요(봉투·답 본문은 쓰지 않아요).
 
 **`HttpDoor`**: `ureq::Agent::config_builder().max_redirects(0).max_redirects_will_error(false).http_status_as_error(false).timeout_global(Some(timeout)).user_agent("goodphone-server/0.1.0").build()`. POST는 `https://script.google.com/`으로 시작하는 주소에만(아니면 `NoAnswer`), 302·303의 `Location`이 `https://script.googleusercontent.com/`으로 시작할 때만 GET으로 **한 번** 따라가요. 답은 64KB까지 읽어 JSON 객체면 `Json`. GET이 실패하면(연결·기한·TLS) GET을 다시 하지 않고 `NoAnswer`를 돌려줘요(`DoorClient`가 같은 `req`로 POST부터 다시 해요).
@@ -700,9 +713,10 @@ BEGIN SELECT RAISE(ABORT, 'rows are never deleted'); END;
   - `door_to_api_table`: `bad_pin`·`no_such_name`·`sample_name`·`bad_admin_pin` → 401 `bad_credentials` · `dup_name` → 403 `dup_name` · `no_pin` → 403 `no_pin`이고 글이 입구의 `msg` 그대로 · `weak_admin_pin` → 403 · `name_locked`·`admin_locked` → 429 `login_locked`(`retry_after_s` 그대로) · `not_active` → 503 `not_active` · 모든 `Down(_)`과 그 밖의 `Refused` → 503 `attendance_down`.
   - `not_active_reply_enters_mode_and_writes_file`: `set_mode(NotActive)` → `today`가 `Refused{not_active}`, `mode.not_active()` 참, 상태 파일에 `not_active`. 같은 파일로 `ModeCtl::load`를 다시 하면 처음부터 참이고 `gate_open()`도 참.
   - `each_down_kind`: `BadKey` → `Down(BadKey)` · `NoAnswer` → `Down(Unreachable)` · `NonJson(OldDeploy|AccessSetting|Quota)` → 그대로 · `Raw({"hello":1})`(`ok` 없음) → `Down(OldDeploy)` · `Raw({"ok":false,"code":"internal","now":…})` → `Down(Unreachable)` · `unknown_op` → `Down(OldDeploy)`. 그때마다 `status().state`가 같아요.
-  - `retry_uses_the_same_req`: `fail_next(1)` 뒤 `today` → 성공, `seen()` 두 줄의 `req`가 같아요. `fail_next(5)` → `Down(Unreachable)`이고 세 번을 넘겨 부르지 않아요.
+  - `garbage_ok_replies_are_down`: `set_op_mode(op, Raw({"ok":true,"now":T0}))`로 `login`·`today`·`roster` 각각 → `Down(OldDeploy)`, `status().state == OldDeploy`. `today`에 `Raw({"ok":true,"now":T0,"people":[]})`·다른 이름의 줄 하나·`working: "yes"` → `Down(OldDeploy)`. `roster`에 `Raw({"ok":true,"now":T0,"staff":[],"stores":[]})` → `Down(OldDeploy)`.
+  - `retry_uses_the_same_req`: `fail_next(1)` 뒤 `today` → 성공, `seen()`의 `today` 두 줄(실패한 첫 시도와 성공한 둘째)의 `req`가 같아요. `fail_next(5)` → `Down(Unreachable)`이고 세 번을 넘겨 부르지 않아요.
   - `no_retry_when_under_3_seconds_left`: `door_deadline` 2초·`door_retry_floor` 3초로 만들고 `fail_next(1)` → 한 번만 부르고 `Down(Unreachable)`.
-  - `at_most_two_at_once_and_one_background`: `set_delay(None, None, 300ms)`로 `today` 넷을 같이 부르면 가짜 입구가 본 동시 호출이 2를 넘지 않아요. `roster` 둘 + `today` 하나를 같이 부르면 `roster`끼리는 겹치지 않고 `today`는 `roster` 하나와 겹쳐요.
+  - `at_most_two_at_once_and_one_background`: `set_delay(None, None, 300ms)`로 `today` 넷을 같이 부르면 `peak(None) == 2`. 새 가짜 입구로 `roster` 둘 + `today` 하나를 같이 부르면 `peak(Some("roster")) == 1`, `!overlapped("roster", "roster")`, `overlapped("today", "roster")`.
   - `clock_follows_door_now`: `set_skew_ms(-90_000)` 뒤 아무 호출 → `clock.pc_minus_google_ms() == Some(90_000)`, `clock_wrong()` 거짓. `set_skew_ms(-2 × 3_600_000)` → `clock_wrong()` 참. 다시 0 → 거짓. 실패한 답(`bad_pin`)의 `now`로도 고쳐져요.
   - `today_five_am_rule_in_fake`: 어제 출근·퇴근 안 찍음 + `at` = 02:00(1796317200000) → `working`, `work_date` = 어제. 05:00(1796328000000) → `working:false`. 찍은매장이 없으면 `guess`이고 `work_store` = 소속.
   - `no_door_configured_is_down_without_calling`: `door_url`이 `null` → `Down(Unreachable)`, `count("today") == 0`.
@@ -710,10 +724,10 @@ BEGIN SELECT RAISE(ABORT, 'rows are never deleted'); END;
   - `http_door_follows_one_redirect_then_get`: 시험 안에서 `std::net::TcpListener`(127.0.0.1:0)로 아주 작은 HTTP 받는 쪽을 띄워요. POST에 `302 Location: http://127.0.0.1:<포트>/out`, GET `/out`에 `{"ok":true,"now":1}`. `HttpDoor::with_hosts("http://127.0.0.1:", "http://127.0.0.1:")` → `Json`. 받는 쪽이 본 요청은 POST 하나와 GET 하나, POST 본문이 봉투 그대로.
   - `http_door_get_failure_is_no_answer_and_post_is_not_repeated_inside`: GET에서 연결을 끊음 → `NoAnswer`, 받는 쪽이 본 POST는 하나.
   - `http_door_refuses_other_hosts`: `HttpDoor::new()`에 `http://127.0.0.1:…` → `NoAnswer`(받는 쪽에 아무것도 안 와요). 302가 허락되지 않은 곳을 가리키면 따라가지 않고 `NonJson(OldDeploy)`.
-  - `fake_door_hides_secrets_in_records`: 로그인 뒤 `format!("{:?}", fake.seen())`에 `0420`과 `TEST-DOOR-KEY`가 없어요. `Log::memory()`의 줄에도 없어요.
+  - `fake_door_hides_secrets_in_records`: `set_pin("김시험", "73519046")` 뒤 맞는 로그인과 `86420975`로 틀린 로그인 → `format!("{:?}", fake.seen())`에 `73519046`·`86420975`·`TEST-DOOR-KEY`가 없어요. `Log::memory()`의 줄에도 없어요(`0420` 같은 짧은 숫자는 `req`·`gen`의 16진수에 우연히 나올 수 있어 찾지 않아요).
 - [ ] **Step 2: 실패 확인** — `cargo test --locked --test t04_door` → FAIL(없는 이름).
 - [ ] **Step 3: 구현** — 위대로. `FakeDoor`의 지연은 `std::thread::sleep`이고 `timeout`보다 길면 `NoAnswer`를 돌려줘요.
-- [ ] **Step 4: 통과 확인** — `cargo test --locked` → PASS, `cargo check --locked --target x86_64-pc-windows-gnu` → 오류 0.
+- [ ] **Step 4: 통과 확인** — `cargo test --locked` → PASS, `cargo check --locked --target x86_64-pc-windows-gnu --all-targets` → 오류 0.
 - [ ] **Step 5: 커밋** — `git add inventory/server/src inventory/server/tests/t04_door.rs` → `feat(server): 출퇴근 입구 부르기(같은 요청 번호로 다시·동시 2개)와 가짜 입구, 서버 상태 깃발`
 
 ### Task 5: 공통 HTTP 층, `hello`, 시험용 서버
@@ -726,37 +740,40 @@ BEGIN SELECT RAISE(ABORT, 'rows are never deleted'); END;
 **Interfaces:**
 - Consumes: Task 1(`ServerConfig`, `ServerClock`, `Log`, `Disk`·`RealDisk`·`FakeDisk`, `load_or_create_server_id`), Task 3(`Db`, `SettingsCache`, `ApiError`, `insert_with_random_id`), Task 4(`Door`, `DoorClient`, `HttpDoor`, `FakeDoor`, `ModeCtl`).
 - Produces:
-  - `lib.rs`: `pub struct AppState { pub cfg: ServerConfig, pub server_id: String, pub clock: Arc<ServerClock>, pub log: Arc<Log>, pub db: Db, pub settings: Arc<SettingsCache>, pub mode: Arc<ModeCtl>, pub door: Arc<DoorClient>, pub disk: Arc<dyn Disk> }` · `pub type St = Arc<AppState>;` ·
+  - `lib.rs`: `pub struct AppState { pub cfg: ServerConfig, pub server_id: String, pub clock: Arc<ServerClock>, pub log: Arc<Log>, pub db: Db, pub settings: Arc<SettingsCache>, pub mode: Arc<ModeCtl>, pub door: Arc<DoorClient>, pub disk: Arc<dyn Disk>, pub pending_alerts: AtomicUsize }`(`pending_alerts` = 응답 뒤에 `tokio::spawn`으로 보내는 중인 알림 수. 시험이 기다릴 수 있게 늘 있어요. Task 9) · `pub type St = Arc<AppState>;` ·
     `pub struct Parts { pub cfg: ServerConfig, pub pc_clock: Arc<dyn Clock>, pub door: Arc<dyn Door>, pub disk: Arc<dyn Disk>, pub log: Arc<Log> }` ·
-    `pub fn build_state(parts: Parts) -> Result<St, StartError>`(`StartError { Db(DbOpenError), Io(String) }`. 폴더 만들기 → 서버 번호 → DB 열기 → 설정 사본 → `ModeCtl::load` → `DoorClient`) ·
+    `pub fn build_state(parts: Parts) -> Result<St, StartError>`(`StartError { Db(DbOpenError), Io(String) }`. 폴더 만들기 → 서버 번호 → DB 열기 → 설정 사본 → `ModeCtl::load` → `DoorClient`. 동기 함수이고 **tokio 런타임 밖에서** 불러요: `main`은 `block_on` 앞에서, `TestServer`는 서버 스레드에서 런타임에 들어가기 전에 불러요. `serve`만 런타임 안에서 돌아요) ·
     `pub async fn serve(state: St, listener: tokio::net::TcpListener, shutdown: impl std::future::Future<Output = ()> + Send + 'static) -> std::io::Result<()>`(`axum::serve(listener, http::router(state).into_make_service_with_connect_info::<SocketAddr>()).with_graceful_shutdown(shutdown)`).
   - `http`: `pub fn router(state: St) -> axum::Router` — 맨 바깥 층 하나가 **모든** 응답에 `Cache-Control: no-store`와 `X-Robots-Tag: noindex, nofollow`를 붙여요. `/api/v1`은 `nest`로 끼우고 그 안에 `scope::api_scope` 층을 걸어요. 그 밖의 주소는 지금은 빈 404예요(1B가 같은 함수에 `/pc`·`/pc/api`·`/pc/photos`를 끼우고, `/pc/api`에 같은 `api_scope` 층을 써요).
-  - `http::scope`: `pub async fn api_scope(State(st): State<St>, req: Request, next: Next) -> Response` — ① 안쪽을 `tokio::spawn(next.run(req))`으로 돌려서 처리 중 panic이 나면(`JoinError`) 500 `internal` JSON으로 바꿔요(서버는 계속 돌아요) ② 모든 응답에 `X-Gp-Epoch`(= `settings.epoch()`)과 `X-Gp-Now`(= `clock.now_ms()`)를 붙여요 ③ 로그 한 줄(`http`, 메서드·경로(물음표 뒤는 빼고)·상태·ms). ·
-    `pub async fn not_found() -> ApiError`·`pub async fn method_not_allowed() -> ApiError`(`nest` 안의 `.fallback(…)`·`.method_not_allowed_fallback(…)`에 걸어요) ·
+  - `http::scope`: `pub async fn api_scope(State(st): State<St>, req: Request, next: Next) -> Response` — ① 안쪽을 `tokio::spawn(next.run(req))`으로 돌려서 처리 중 panic이 나면(`JoinError`) 500 `internal` JSON으로 바꿔요(서버는 계속 돌아요) ② 안쪽이 돌려준 응답의 상태가 400 이상이고 `Content-Type`이 `application/json`으로 시작하지 않으면(axum의 `Path`·`Query` 같은 추출기가 스스로 낸 글자 답) 본문을 버리고 `ApiError`로 바꿔요(400 → `bad_request`, 404 → `not_found`, 405 → `method_not_allowed`, 413 → `too_large`, 그 밖 → `internal`) ③ 모든 응답에 `X-Gp-Epoch`(= `settings.epoch()`)과 `X-Gp-Now`(= `clock.now_ms()`)를 붙여요 ④ 로그 한 줄(`http`, 메서드·경로(물음표 뒤는 빼고)·상태·ms). ·
+    `pub async fn drain(body: axum::body::Body, cap: usize)` — `http_body_util::BodyExt::frame()`으로 조각을 읽어 버려요. 본문이 끝나거나, 합이 `cap`을 넘거나, 읽기 오류가 나면 멈춰요(오류는 무시). Global Constraints의 '본문을 다 읽기 전에 답을 정했으면'이 쓰는 하나뿐인 함수예요(`cap`은 늘 `limits::DRAIN_MAX`) ·
+    `pub async fn not_found(body: Body) -> ApiError`·`pub async fn method_not_allowed(body: Body) -> ApiError`(`drain` 뒤에 답해요. `nest` 안의 `.fallback(…)`·`.method_not_allowed_fallback(…)`에 걸어요) ·
     `impl axum::response::IntoResponse for ApiError`(상태 + `body()`) · `pub struct Out(pub serde_json::Value);`(`IntoResponse`: 200, `Content-Type: application/json; charset=utf-8`. `ApiError`도 같은 머리글) · `pub type ApiResult = Result<Out, ApiError>;` ·
-    `pub struct ApiJson(pub serde_json::Value);`(`FromRequest`: `Content-Length`가 `JSON_MAX`를 넘거나 `axum::body::to_bytes(body, JSON_MAX)`가 넘치면 413 `too_large`, JSON이 아니거나 객체가 아니면 400 `bad_request`).
-  - `api_v1`: `pub fn build() -> (axum::Router<St>, Vec<(&'static str, &'static str)>)` — 주소는 **모두** 안의 도우미(`Routes::get`·`post`·`put`)로만 더해서 (메서드, 경로) 목록이 같이 생겨요(Task 16의 '값이 새지 않음' 등록부가 이 목록을 봐요). `pub fn route_list() -> Vec<(&'static str, &'static str)>`. 이 Task의 주소: `("GET", "/hello")`.
+    `pub struct ApiJson(pub serde_json::Value);` — `pub async fn read(body: Body) -> Result<serde_json::Value, ApiError>`와 그것을 쓰는 `FromRequest`. 조각을 읽으며 바이트를 세요(`Content-Length`는 보지 않아요, 약속 0-5). 합이 `JSON_MAX`를 넘으면 모으기를 멈추고 남은 본문을 `drain` 한 뒤 413 `too_large`. 다 받았는데 JSON이 아니거나 객체가 아니면 400 `bad_request`. 본문을 받는 처리기는 문지기·열쇠의 거절도 본문을 버린 뒤에 내야 해서 `Result<Gate, ApiError>`·`Result<Key, ApiError>`와 `body: Body`를 받아, 거절이면 `drain(body, DRAIN_MAX)` 뒤 그 오류를, 아니면 `ApiJson::read(body)`를 불러요(Task 6·8).
+  - `api_v1`: `pub struct Routes { … }` — `Routes::new() -> Routes`, `get`·`post`·`put`: `fn get<H, T>(self, path: &'static str, h: H) -> Routes where H: axum::handler::Handler<T, St>, T: 'static`(각각 (메서드, 경로)를 목록에 더하고 길잡이에 걸어요), `fn into_parts(self) -> (axum::Router<St>, Vec<(&'static str, &'static str)>)`.
+    `pub fn build() -> (axum::Router<St>, Vec<(&'static str, &'static str)>)` — 주소는 **모두** `Routes`로만 더해서 (메서드, 경로) 목록이 같이 생겨요(Task 17의 '값이 새지 않음' 등록부가 이 목록을 봐요). `pub fn route_list() -> Vec<(&'static str, &'static str)>`. 이 Task의 주소: `("GET", "/hello")`.
     `GET /api/v1/hello` → `{"server_version":"0.1.0","min_app_version":<설정>,"now":<서버 시계>,"epoch":<판 번호>}`. 열쇠·버전을 보지 않아요.
   - `testkit`(`#[cfg(feature = "testkit")]`. 1B·계획 4도 써요):
     `pub const T0: i64 = 1_796_360_703_000;`(2026-12-04 14:05:03 한국 시간) · `pub const DOOR_KEY: &str = "TEST-DOOR-KEY";`
-    `pub struct Opts { pub now_ms: i64, pub timing: Timing, pub data_dir: Option<PathBuf>, pub world: bool, pub jobs: bool, pub door: Option<Arc<FakeDoor>>, pub clock: Option<Arc<TestClock>> }`(`Default`: `T0`, 기한은 그대로 두고 `startup_gate` 300ms·`hello_retry` 200ms, 임시 폴더, `world` 참, `jobs` 참) ·
-    `pub struct TestServer { pub base: String, pub state: St, pub clock: Arc<TestClock>, pub door: Arc<FakeDoor>, pub disk: Arc<FakeDisk>, pub log: Arc<Log>, … }` — `pub fn start() -> TestServer` · `pub fn start_with(o: Opts) -> TestServer` · `pub fn restart(self) -> TestServer`(서버와 DB를 닫고 **같은 데이터 폴더·시계·가짜 입구**로 다시 띄워요) · `pub fn http(&self) -> Http` · `pub fn run<F: std::future::Future>(&self, f: F) -> F::Output`(서버의 런타임에서 돌려요) · `pub fn read<T>(&self, f: impl FnOnce(&rusqlite::Connection) -> T) -> T` · `pub fn write<T>(&self, f: impl FnOnce(&rusqlite::Transaction) -> T) -> T` · `pub fn data_dir(&self) -> &Path`. 서버는 자기 스레드의 tokio 런타임(`new_multi_thread`, 일꾼 2)에서 `127.0.0.1:0`으로 떠요. `Drop`에서 끄고 임시 폴더를 지워요.
+    `pub struct Opts { pub now_ms: i64, pub timing: Timing, pub data_dir: Option<PathBuf>, pub world: bool, pub jobs: bool, pub wait_gate: bool, pub door: Option<Arc<FakeDoor>>, pub clock: Option<Arc<TestClock>> }`(`Default`: `T0`, 기한은 그대로 두고 `startup_gate` 300ms·`hello_retry` 200ms, 임시 폴더, `world` 참, `jobs` 참, `wait_gate` 참. `wait_gate`·`jobs`의 뜻은 Task 6이 채워요) ·
+    `pub struct TestServer { pub base: String, pub state: St, pub clock: Arc<TestClock>, pub door: Arc<FakeDoor>, pub disk: Arc<FakeDisk>, pub log: Arc<Log>, … }` — `pub fn start() -> TestServer` · `pub fn start_with(o: Opts) -> TestServer` · `pub fn restart(self) -> TestServer`(서버와 DB를 닫고 **같은 데이터 폴더·시계·가짜 입구**로 다시 띄워요) · `pub fn http(&self) -> Http` · `pub fn run<F: std::future::Future>(&self, f: F) -> F::Output`(서버의 런타임에서 돌려요) · `pub fn read<T>(&self, f: impl FnOnce(&rusqlite::Connection) -> T) -> T` · `pub fn write<T, E>(&self, f: impl FnOnce(&rusqlite::Transaction) -> Result<T, E>) -> Result<T, E>` · `pub fn data_dir(&self) -> &Path` · `pub fn settle_alerts(&self)`(`state.pending_alerts`가 0이 될 때까지 길어야 3초 기다려요. Task 9). `read`·`write`는 부를 때마다 `cfg.db_path()`에 **자기 연결**을 열어요(서버의 `Db`를 쓰지 않으니 클로저가 시험의 지역 값을 빌려도 돼요. PRAGMA는 `Db`와 같고, `write`는 `transaction_with_behavior(Immediate)`로 `busy_timeout` 5000 동안 서버의 쓰기를 기다려요. `Ok`면 커밋, `Err`면 되돌려요). 서버는 자기 스레드의 tokio 런타임(`new_multi_thread`, 일꾼 2)에서 `127.0.0.1:0`으로 떠요. `disk`는 `FakeDisk::with(1 << 40)`(1TB)로 시작해요(사진 시험이 줄여요). `Drop`에서 끄고 임시 폴더를 지워요(`Opts.data_dir`로 받은 폴더는 지우지 않아요).
     `pub struct Http`(ureq, `http_status_as_error(false)`, 기본 머리글 `X-Gp-App-Version: 0.1.0`) — `get(&self, path: &str) -> Resp` · `post(&self, path: &str, body: &serde_json::Value) -> Resp` · `post_raw(&self, path: &str, body: &[u8]) -> Resp` · `put_bytes(&self, path: &str, body: &[u8]) -> Resp` · `request(&self, method: &str, path: &str) -> Resp` · `with_token(&self, token: &str) -> Http` · `with_version(&self, v: Option<&str>) -> Http` · `with_header(&self, k: &str, v: &str) -> Http`. `pub struct Resp { pub status: u16, pub headers: Vec<(String, String)>, pub body: Vec<u8> }` — `json() -> serde_json::Value` · `code() -> String`(`error.code`, 없으면 빈 글) · `header(&self, name: &str) -> Option<String>`.
     **기본 세상**(`world` 참일 때 `start`가 넣어요. 값은 모두 가짜): 가짜 입구의 사람 `김시험`(비밀번호 `0420`, 소속 `다산`)·`이시험`(`1357`, `창동`)·`박시험`(`735190`, `사무실(왕)`)·`테스트`(`2468`, `다산`). DB의 위치 `본점`(순서 0)·`창동`(1)·`다산`(2), 짝 `다산 → 다산`·`창동 → 창동`·`사무실(왕) → 본점`, 거래처 `시험거래처`(기본 통신사 `SKT`), 설정 `office_names = ["박시험"]`·`door_url`·`door_key = DOOR_KEY`. `cfg.trust_cf_ip`는 참.
-    `pub mod seed` — `place(ts, name, sort) -> i64` · `place_with_id(ts, id, name, sort)` · `alias(ts, store, place_id)` · `supplier(ts, name, default_carrier: Option<&str>) -> i64` · `place_id(ts, name) -> i64` · `supplier_id(ts, name) -> i64`(뒤 Task가 더해요).
+    `pub fn db_bytes(ts: &TestServer) -> Vec<u8>` — `goodphone.sqlite`, `goodphone.sqlite-wal`, `goodphone.sqlite-shm` 가운데 있는 것의 바이트를 이어 붙여요(WAL이라 새 내용은 `-wal`에만 있어요. '비밀이 DB 파일에 없음' 시험들이 같이 써요).
+    `pub mod seed` — `place(ts, name, sort) -> i64` · `place_with_id(ts, id, name, sort)`(되살린 DB 흉내용, Task 14) · `alias(ts, store, place_id)` · `supplier(ts, name, default_carrier: Option<&str>) -> i64` · `place_id(ts, name) -> i64` · `supplier_id(ts, name) -> i64`(뒤 Task가 더해요). `place`·`supplier`는 `db::insert_with_random_id`로 넣어요(차례 번호는 트리거가 막아요).
 
 - [ ] **Step 1: 시험 쓰기**(`tests/t05_http.rs`)
   - `hello_shape`: 200, 칸이 정확히 `server_version`(`"0.1.0"`)·`min_app_version`(`"0.1.0"`)·`now`(`T0`)·`epoch`(32자 16진수). `Content-Type`이 `application/json; charset=utf-8`. 버전 머리글 없이도, 엉뚱한 `Authorization`이 있어도 200.
   - `api_headers_on_success_and_router_errors`: `GET /api/v1/hello`·`GET /api/v1/nope`(404 `not_found`)·`POST /api/v1/hello`(405 `method_not_allowed`) 모두 `X-Gp-Epoch`(= 설정의 판 번호)·`X-Gp-Now`(= `T0`. 시계를 `add(5000)` 하면 +5000)·`Cache-Control: no-store`·`X-Robots-Tag: noindex, nofollow`가 있고 본문이 `{"error":{"code","message"}}` 꼴이에요.
   - `outside_api_has_cache_headers_but_no_gp_headers`: `GET /nope` → 404, 두 캐시 머리글은 있고 `X-Gp-Epoch`·`X-Gp-Now`는 없어요.
   - `panic_in_handler_is_500_json_and_server_lives`: 시험 안에서 `Router::new().route("/boom", get(|| async { panic!("boom") }))`에 `from_fn_with_state(state, api_scope)` 층을 걸어 `tower` 없이 `axum::serve`로 임시 포트에 띄우고 부르면 500 `internal` + `X-Gp-*`. 바로 다음 요청도 답해요.
-  - `api_json_limits`: 같은 식으로 `ApiJson`을 받는 시험용 처리기를 띄워서 — 1,048,577바이트 본문 → 413 `too_large` · 정확히 1,048,576바이트의 맞는 JSON → 200 · `[1,2]`·`"x"`·깨진 JSON·빈 본문 → 400 `bad_request`.
+  - `api_json_limits`: 같은 식으로 `ApiJson`을 받는 시험용 처리기를 띄워서 — 1,048,577바이트 본문 → 413 `too_large`(`Http::post_raw`가 연결 오류 없이 답을 읽어요. 10번 되풀이해도 늘 413) · 8,388,609바이트 본문 → 413(남은 본문을 버리고 답해요) · 정확히 1,048,576바이트의 맞는 JSON → 200 · `[1,2]`·`"x"`·깨진 JSON·빈 본문 → 400 `bad_request`.
   - `restart_keeps_epoch_and_server_id`: `restart()` 뒤 `hello`의 `epoch`과 `state.server_id`가 같아요.
   - `world_is_seeded`: 위치 셋, 짝 셋, 거래처 하나, `office_names`.
-  - `route_list_matches_router`: `route_list()`가 `[("GET", "/hello")]`.
+  - `route_list_has_hello_once`: `route_list()`에 `("GET", "/hello")`가 있고 겹치는 줄이 없어요(뒤 Task가 주소를 더해도 깨지지 않게. 전체 목록은 Task 17의 `route_list_is_the_contract_table`이 봐요).
 - [ ] **Step 2: 실패 확인** — `cargo test --locked --test t05_http` → FAIL.
 - [ ] **Step 3: 구현** — `main.rs`: `run --data-dir <폴더> [--listen 127.0.0.1:47180]`만 받아요(다른 인자는 사용법을 찍고 끝. 127.0.0.1이 아닌 주소는 거절). `Parts { SystemClock, HttpDoor::new(), RealDisk, Log::stderr() }` → `build_state` → `serve`. `DbOpenError::SchemaNewer`면 "이 서버보다 새 DB예요"를 찍고 0이 아닌 값으로 끝내요. `tokio::runtime::Builder::new_multi_thread()`. 끄는 신호는 지금은 없어요(계획 3이 서비스의 멈춤과 이어요. 시그널을 쓰지 않아요).
-- [ ] **Step 4: 통과 확인** — `cargo test --locked` → PASS, `cargo check --locked --target x86_64-pc-windows-gnu` → 오류 0.
+- [ ] **Step 4: 통과 확인** — `cargo test --locked` → PASS, `cargo check --locked --target x86_64-pc-windows-gnu --all-targets` → 오류 0.
 - [ ] **Step 5: 커밋** — `git add inventory/server/src inventory/server/tests/t05_http.rs` → `feat(server): 공통 HTTP 층(실패 모양·머리글·panic → 500)과 hello, 시험용 서버`
 
 ### Task 6: 문지기 — 켠 뒤 첫 `hello`, 재고 서버 아님, 버전, 쓰기 멈춤
@@ -769,26 +786,32 @@ BEGIN SELECT RAISE(ABORT, 'rows are never deleted'); END;
 **Interfaces:**
 - Consumes: Task 4 `ModeCtl`·`DoorClient::hello`·`DoorErr`, Task 5 `St`·`api_scope`·`TestServer`, Task 3 `new_epoch`·`SettingsCache::reload`.
 - Produces:
-  - `http::gate`: `pub async fn early(State(st): State<St>, req: Request, next: Next) -> Response` — `/api/v1` 안에서 `api_scope` **안쪽**, 길 찾기 **앞**에 걸어요(없는 주소·틀린 메서드도 걸려요). `GET`·`HEAD`의 `/hello`는 그대로 지나가요. 나머지는 `!mode.gate_open()`이면 503 `busy`, `mode.not_active()`면 503 `not_active`. 여기서는 버전도 열쇠도 본문도 보지 않아요.
+  - `http::gate`: `pub async fn early(State(st): State<St>, req: Request, next: Next) -> Response` — `/api/v1` 안에서 `api_scope` **안쪽**, 길 찾기 **앞**에 걸어요(없는 주소·틀린 메서드도 걸려요). `GET`·`HEAD`의 `/hello`는 그대로 지나가요. 나머지는 `!mode.gate_open()`이면 503 `busy`, `mode.not_active()`면 503 `not_active`. 여기서는 버전도 열쇠도 보지 않고, 본문은 `drain` 한 뒤에 답해요(Task 5).
     `pub struct Gate;`·`pub struct GateRead;`(`FromRequestParts<St>`) — 처리기의 **첫 인자**로 받아요(주소와 메서드가 맞은 뒤, 열쇠와 본문보다 먼저 돌아요. 그래서 404·405가 버전 403보다 먼저예요). 둘 다 ① `X-Gp-App-Version`이 없거나 `ids::version_triplet`으로 못 읽거나 `settings.min_app_version()`보다 낮으면 403 `app_too_old`(`min_app_version` 칸에 설정의 글). `Gate`는 이어서 ② 메서드가 `GET`·`HEAD`가 아니면 `mode.write_stop()`의 503. `GateRead`는 ②를 건너뛰어요(`check`용).
     `pub fn decide(header: Option<&str>, min: (u32, u32, u32), is_read: bool, stop: Option<Code>) -> Result<(), Code>`(위 판단의 순수 함수).
-    **`hello`가 아닌 `/api/v1` 처리기는 모두 `Gate`나 `GateRead`를 첫 인자로 받아요**(Task 16의 시험이 주소마다 확인해요).
-  - `db::settings`: `pub async fn rotate_epoch(st: &St) -> Result<String, ApiError>`(쓰기 트랜잭션에서 `new_epoch` → 끝난 뒤 `settings.reload`). 계획 3의 되살리기·되돌리기도 이것을 불러요.
+    본문을 받는 처리기(`POST login`·`login/wait`·`logout`·`check`·`batches`, `PUT photos`)는 `Gate`·`GateRead` 대신 `Result<Gate, ApiError>`·`Result<GateRead, ApiError>`를 첫 인자로 받고, 거절이면 본문을 `drain` 한 뒤 그 오류를 돌려줘요(Task 5의 `ApiJson`). '첫 인자'라는 규칙은 그대로예요.
+    **`hello`가 아닌 `/api/v1` 처리기는 모두 `Gate`나 `GateRead`를 첫 인자로 받아요**(Task 17의 시험이 주소마다 확인해요).
+  - `db::settings`: `pub async fn rotate_epoch(st: &St) -> Result<String, ApiError>`(`db.write`에서 `new_epoch` → 끝난 뒤 `settings.reload(&st.db).await`). 계획 3의 되살리기·되돌리기도 이것을 불러요.
   - `jobs`: `pub enum HelloOutcome { Ok, NotActive, Down }` · `pub async fn hello_once(st: &St) -> HelloOutcome` · `pub fn start(st: &St) -> JobsHandle`(`JobsHandle::stop(self)`). 계획 3은 `claim`이 된 뒤 `hello_once`를 바로 한 번 불러요.
+  - `testkit`: `Opts.wait_gate: bool`(기본 참. 참이면 `start_with`가 문이 열릴 때까지 기다렸다 돌려줘요. 거짓이면 바로 돌려줘요. 문 닫힌 동안을 보는 시험이 써요) · `Opts.jobs`가 거짓이면 `jobs::start`를 부르지 않고 `start_with`가 바로 `mode.open_gate()`를 불러요(아니면 모든 `/api/v1`이 `busy`예요) · `TestServer::hello_now(&self) -> HelloOutcome`.
 
 **`hello_once`**: `door.hello(settings.public_url())` →
 - `Ok`: `mode.not_active()`였으면 **먼저** `rotate_epoch`(이 트랜잭션이 `pc` 범위 열쇠도 끝내요) → `mode.leave_not_active()` → 새 판 번호로 `door.hello`를 한 번 더(결과는 버려요). 그다음 `mode.open_gate()`.
 - `Err(Refused{code:"not_active"})`: 상태는 `DoorClient`가 이미 바꿨어요. `open_gate()` 하고 `NotActive`.
-- 그 밖: `open_gate()` 하고 `Down`.
+- `Err(Down(Unreachable))`(답이 없음·기한 넘음. 입구의 `bad_request`·`internal` 답도 `DoorClient`가 이것으로 바꿔요): 문을 열지 **않고** `Down`. '답이 없으면 8초 뒤에 연다'는 `start`의 타이머만 맡아요(약속 3-1). **[계획에서 정함]** 약속 3-1은 '그 밖의 답이면 바로 연다'이지만, `DoorClient`가 입구의 `bad_request`·`internal` 답을 '답 없음'과 같은 `Unreachable`로 바꾸므로 그 두 답은 타이머(길어야 `startup_gate`)를 기다려 열려요.
+- 그 밖의 `Err`(`Down(BadKey|OldDeploy|AccessSetting|Quota)`, `not_active`가 아닌 `Refused`): 답이 온 것이라 `open_gate()` 하고 `Down`.
 
 **`start`**: ① 타이머 하나: `startup_gate`(8초) 뒤 `open_gate()`(답이 없어도 평소대로 열어요). ② 돌기: 바로 `hello_once` → 그 뒤 기다리는 시간은, 켠 뒤로 입구의 답(`Ok`·`NotActive`)을 한 번도 못 받았으면 `hello_retry`(30초), 한 번이라도 받았으면 `hello_every`(10분). 상태 파일에 '재고 서버 아님'이 있으면 `ModeCtl::load`가 이미 문을 열어 둔 채 그 상태로 시작해요(기다리지 않아요).
 
 - [ ] **Step 1: 시험 쓰기**
   - `gate::tests::decide_table`: (`None`, 0.1.0) → `AppTooOld` · (`"0.0.9"`, 0.1.0) → `AppTooOld` · (`"0.1.0"`, 0.1.0) → 통과 · (`"0.10.0"`, 0.9.0) → 통과 · (`"v0.1.0"`·`"0.1"`·`""`, 0.0.0) → `AppTooOld`(최소가 0.0.0이어도) · 버전이 낮으면 쓰기 멈춤보다 `AppTooOld`가 먼저 · (`"0.1.0"`, 읽기 아님, `Some(Moving)`) → `Moving` · (`"0.1.0"`, 읽기, `Some(Moving)`) → 통과.
   - `t06_gate.rs`(가짜 입구를 먼저 만들어 `Opts.door`로 넘겨요)
-    - `busy_until_first_hello`: `set_delay(Some("hello"), None, 400ms)`·`startup_gate` 5초로 시작 → 바로 `GET /api/v1/hello` 200, `GET /api/v1/nope`·`POST /api/v1/login`(버전 머리글 없이, 열쇠 없이)·`GET /api/v1/me`(엉뚱한 열쇠)가 모두 503 `busy`(404·403·401이 아니에요)이고 `X-Gp-*` 머리글이 있어요. 답이 온 뒤에는 `GET /api/v1/nope`가 404.
+    - `busy_until_first_hello`: `set_delay(Some("hello"), None, 400ms)`·`startup_gate` 5초·`wait_gate: false`로 시작 → 바로 `GET /api/v1/hello` 200, `GET /api/v1/nope`·`POST /api/v1/login`(버전 머리글 없이, 열쇠 없이)·`GET /api/v1/me`(엉뚱한 열쇠)가 모두 503 `busy`(404·403·401이 아니에요)이고 `X-Gp-*` 머리글이 있어요. 답이 온 뒤에는 `GET /api/v1/nope`가 404.
     - `not_active_at_start_starts_in_that_mode`: `set_mode(NotActive)`로 시작 → 문이 열린 뒤 `GET /api/v1/nope` 503 `not_active`, `hello`는 200, 상태 파일에 `not_active`.
-    - `no_answer_opens_after_gate_time_and_retries_fast`: `set_mode(NoAnswer)`, `startup_gate` 300ms, `hello_retry` 100ms, `hello_every` 1시간 → 100ms 때 `GET /api/v1/nope`는 503 `busy`, 600ms 때는 404. 1초 안에 `count("hello") >= 3`. `set_mode(Normal)` 뒤 답을 한 번 받으면 그 뒤 500ms 동안 `count("hello")`가 안 늘어요.
+    - `no_answer_opens_after_gate_time_and_retries_fast`: `set_mode(NoAnswer)`, `startup_gate` 300ms, `hello_retry` 100ms, `hello_every` 1시간, `wait_gate: false` → 100ms 때 `GET /api/v1/nope`는 503 `busy`, 600ms 때는 404. 돌기 횟수는 `seen()`의 `hello` 줄의 **서로 다른 `req` 수**로 세요(한 번의 호출 안에서 다시 보낸 것은 같은 `req`라서요): 1초 안에 3 이상. `set_mode(Normal)` 뒤 답을 한 번 받으면 그 뒤 500ms 동안 새 `req`가 안 생겨요.
+    - `retry_waits_hello_retry_between_rounds`: `set_mode(NoAnswer)`, `hello_retry` 30초, `hello_every` 1시간 → 1초 안에 `hello`의 서로 다른 `req`는 정확히 1개예요.
+    - `slow_answer_does_not_hold_the_gate`: `set_delay(Some("hello"), None, 1500ms)`, `startup_gate` 300ms, `wait_gate: false` → 600ms 때 `GET /api/v1/nope`는 404(타이머가 열었어요). 2초 뒤 `count("hello") >= 1`이고 여전히 404예요(늦게 온 답이 문을 닫지 않아요).
+    - `rotate_epoch_then_hello`: `ts.run(rotate_epoch(&ts.state))`(런타임 안에서 `settings.reload`) → `Ok(새 값)`, 이어서 `hello`의 `epoch`과 `X-Gp-Epoch`이 그 새 값이에요.
     - `persisted_not_active_needs_no_waiting`: 상태 파일을 `not_active`로 써 둔 데이터 폴더 + `set_mode(NoAnswer)` + `startup_gate` 5초 → 바로 `GET /api/v1/nope`가 503 `not_active`(`busy`가 아니에요).
     - `not_active_survives_restart`: `NotActive`로 들어간 뒤 가짜 입구를 `NoAnswer`로 바꾸고 `restart()` → 여전히 503 `not_active`.
     - `leaving_not_active_makes_new_epoch_ends_pc_sessions_and_hellos_again`: `not_active`인 서버의 DB에 `pc` 범위 열쇠 한 줄과 `device` 범위 열쇠 한 줄을 넣어 둬요. `set_mode(Normal)` → `ts.run(jobs::hello_once(&ts.state))` → `hello`의 `epoch`이 달라졌고, `pc` 줄만 `ended_why = 'epoch'`, 상태 파일이 `normal`, 가짜 입구가 본 마지막 두 `hello` 가운데 뒤의 것이 **새** 판 번호를 들고 있어요. `GET /api/v1/nope`는 404.
@@ -796,8 +819,8 @@ BEGIN SELECT RAISE(ABORT, 'rows are never deleted'); END;
     - `clock_wrong_follows_door`: `set_skew_ms(-2시간)` 뒤 `hello_once` → `mode.clock_wrong()` 참, `X-Gp-Now`가 PC 시각이 아니라 구글 시각(PC 시각 − 2시간... 곧 `T0 − 7_200_000`)이에요. 다시 0으로 → 거짓.
     - `hello_sends_public_url_and_version`: 설정 `public_url = "https://inv.example.com"` → 가짜 입구가 본 `hello`의 `fields.public_url`·`fields.server_version = "0.1.0"`.
 - [ ] **Step 2: 실패 확인** — `cargo test --locked --test t06_gate` → FAIL.
-- [ ] **Step 3: 구현** — `testkit::TestServer::start_with`는 `jobs`가 참이면 `jobs::start`를 부르고 **문이 열릴 때까지**(길어야 `startup_gate` + 1초) 기다렸다 돌려줘요(문 닫힌 동안을 보는 시험은 `Opts`에 `wait_gate: false`를 더해 써요). `TestServer`에 `pub fn hello_now(&self) -> HelloOutcome`도 더해요.
-- [ ] **Step 4: 통과 확인** — `cargo test --locked` → PASS, `cargo check --locked --target x86_64-pc-windows-gnu` → 오류 0.
+- [ ] **Step 3: 구현** — `testkit::TestServer::start_with`는 `jobs`가 참이면 `jobs::start`를 부르고, `wait_gate`가 참이면 **문이 열릴 때까지**(길어야 `startup_gate` + 1초) 기다렸다 돌려줘요. `jobs`가 거짓이면 바로 `open_gate()`. `hello_now`는 `run(jobs::hello_once(&state))`예요.
+- [ ] **Step 4: 통과 확인** — `cargo test --locked` → PASS, `cargo check --locked --target x86_64-pc-windows-gnu --all-targets` → 오류 0.
 - [ ] **Step 5: 커밋** — `git add inventory/server/src inventory/server/tests/t06_gate.rs` → `feat(server): 켠 뒤 첫 hello 문지기, 재고 서버 아님(파일에 남김·풀릴 때 새 판 번호), 앱 버전·쓰기 멈춤 확인`
 
 ### Task 7: 오늘 근무 저장소
@@ -811,7 +834,7 @@ BEGIN SELECT RAISE(ABORT, 'rows are never deleted'); END;
 - Consumes: Task 4 `DoorClient::today`·`TodayPerson`·`DoorToday`·`DoorPerson`·`DoorErr`, Task 3 표 `today_seen`·`places`·`place_alias`, Task 1 `kst_date`·`kst_hour`·`kst_prev_date`, `limits::WORK_MEMORY_MS`.
 - Produces(설계 4-5, 약속 2-2·3-4):
   - `pub struct Seen { pub name: String, pub kst_date: String, pub found: bool, pub dup: bool, pub gen: Option<String>, pub home_store: Option<String>, pub test: bool, pub working: bool, pub work_store: Option<String>, pub guess: bool, pub work_date: Option<String>, pub asked_at: i64 }`
-  - `pub fn save(tx: &Transaction, s: &Seen) -> rusqlite::Result<()>`((이름, 한국 날짜) 줄을 넣거나 덮어써요) · `pub fn from_login(p: &DoorPerson, t: &DoorToday, now_ms: i64) -> Seen`
+  - `pub fn save(tx: &Transaction, s: &Seen) -> rusqlite::Result<()>`((이름, 한국 날짜) 줄을 넣거나 덮어써요. `INSERT … ON CONFLICT(name, kst_date) DO UPDATE SET …`) · `pub fn from_login(p: &DoorPerson, t: &DoorToday, now_ms: i64) -> Seen`
   - `pub async fn fresh(st: &St, name: &str, at: Option<i64>) -> Result<Seen, DoorErr>` — 늘 입구에 물어요(`today {names:[name], at}`). `at`이 없을 때만 저장해요(저장하는 줄은 '그날 지금 물어서 받은 마지막 답'뿐이에요. `at`으로 물은 옛 시각의 답이 오늘 줄을 덮지 않게요). 쓰기 멈춤이면 저장을 건너뛰고, 저장 실패는 무시해요.
   - `pub enum Source { Live, Cached, None }`(`as_str()` = `live`·`cached`·`none`) · `pub struct Work { pub seen: Option<Seen>, pub source: Source }`
   - `pub async fn current(st: &St, name: &str) -> Work` — ① 오늘(서버 시계의 한국 날짜) 줄이 있고 `now − asked_at <= 10분`이면 그 줄(`Live`, 입구를 안 불러요) ② 아니면 `fresh(name, None)` → `Live` ③ 입구가 안 되면 `stored(name, now)`가 있을 때 `Cached` ④ 없으면 `None`.
@@ -838,7 +861,7 @@ BEGIN SELECT RAISE(ABORT, 'rows are never deleted'); END;
   - `write_stop_skips_saving`: `mode.set_moving(true)` → `fresh`는 답을 주지만 `today_seen`은 그대로.
 - [ ] **Step 2: 실패 확인** — `cargo test --locked --test t07_work` → FAIL.
 - [ ] **Step 3: 구현** — 위대로. 입구는 `Db` 클로저 **밖**에서 부르고, 저장은 그 뒤의 짧은 쓰기 하나예요.
-- [ ] **Step 4: 통과 확인** — `cargo test --locked` → PASS, `cargo check --locked --target x86_64-pc-windows-gnu` → 오류 0.
+- [ ] **Step 4: 통과 확인** — `cargo test --locked` → PASS, `cargo check --locked --target x86_64-pc-windows-gnu --all-targets` → 오류 0.
 - [ ] **Step 5: 커밋** — `git add inventory/server/src inventory/server/tests/t07_work.rs` → `feat(server): 오늘 근무 저장소(10분 기억·같은 날 대체·새벽 5시)와 매장 → 위치, 표시 이름`
 
 ### Task 8: 열쇠, 로그인, 폰 등록·승인, `me`·`lists`·`logout`
@@ -852,13 +875,13 @@ BEGIN SELECT RAISE(ABORT, 'rows are never deleted'); END;
 - Consumes: Task 4 `DoorClient::login`·`door_to_api`, Task 5 `ApiJson`·`Out`·`ApiResult`·`Routes`, Task 6 `Gate`, Task 7 `work::{from_login, save, current, view, display, default_place_id}`, Task 3 `events::{append, Actor, Role, DEVICE_*}`·표 `devices`·`sessions`, Task 1 `ids::{new_token, sha256_hex, is_uuid_v4}`·`limits`.
 - Produces:
   - `auth::key`: `pub struct Person { pub name: String, pub gen: String, pub home_store: String, pub test: bool }` · `pub enum Scope { Device, Batch }` ·
-    `pub struct Key { pub session_id: i64, pub scope: Scope, pub device_id: i64, pub shared: bool, pub person: Option<Person>, pub batch_id: Option<String>, pub created_at: i64, pub expires_at: i64 }` — `impl FromRequestParts<St>`: `Authorization: Bearer gp1_…`의 SHA-256으로 `sessions`(`kind = 'key'`, `scope`가 `device`·`batch`, `ended_at IS NULL`, `expires_at > now`)를 찾고 그 기기가 `approved`인지 봐요. 아니면 401 `unauthorized`(묶음 열쇠의 24시간이 지났으면 글이 "입고를 시작한 지 24시간이 지났어요. 다시 로그인해 주세요"). `device` 범위 열쇠는 `now − last_used_at >= TOUCH_EVERY_MS`(1시간)이고 쓰기 멈춤이 아닐 때 `last_used_at = now`, `expires_at = now + KEY_DEVICE_IDLE_MS`로 고쳐요(실패해도 요청은 그대로 가요).
+    `pub struct Key { pub session_id: i64, pub scope: Scope, pub device_id: i64, pub shared: bool, pub person: Option<Person>, pub batch_id: Option<String>, pub created_at: i64, pub expires_at: i64 }` — `impl FromRequestParts<St>`: `Authorization: Bearer gp1_…`의 SHA-256으로 `sessions`(`kind = 'key'`, `scope`가 `device`·`batch`, `ended_at IS NULL`, `expires_at > now`)를 찾고 그 기기가 `approved`인지 봐요. 아니면 401 `unauthorized`(묶음 열쇠의 24시간이 지났으면 글이 "입고를 시작한 지 24시간이 지났어요. 다시 로그인해 주세요"). `device` 범위 열쇠는 `now − last_used_at >= TOUCH_EVERY_MS`(1시간)이고 쓰기 멈춤이 아닐 때 짧은 쓰기 하나로 `last_used_at = now`, `expires_at = now + KEY_DEVICE_IDLE_MS`, 그리고 그 기기의 `devices.last_seen_at = now`로 고쳐요(약속 1-10의 '읽는 요청이 곁들여 하는 쓰기'. 실패해도 로그만 쓰고 요청은 그대로 가요). 본문을 받는 처리기는 `Result<Key, ApiError>`로 받아요(Task 5의 `drain`).
     `pub fn person(&self) -> Result<&Person, ApiError>`(없으면 403 `need_person`) · `pub fn register_until_at(&self) -> Option<i64>`(묶음 열쇠만: `created_at + BATCH_REGISTER_MS`) ·
     `pub fn issue(tx: &Transaction, device_id: i64, scope: Scope, person: Option<&Person>, batch_id: Option<&str>, now_ms: i64) -> rusqlite::Result<String>`(열쇠 글 `gp1_…`을 돌려주고 DB에는 해시만. 기한: `device` = `now + 60일`, `batch` = `now + 24시간`) · `pub fn issue_wait(tx, device_id, person: &Person, now_ms) -> rusqlite::Result<String>`(`gw1_…`, 24시간) ·
     `pub fn end(tx, session_id: i64, why: &str, now_ms: i64)` · `pub fn end_for_device(tx, device_id: i64, why: &str, now_ms: i64) -> rusqlite::Result<usize>` · `pub fn end_for_name(tx, name: &str, why: &str, now_ms: i64) -> rusqlite::Result<usize>`(그 이름의 `device`·`batch`·`pc` 열쇠와 대기표 모두) ·
     `pub fn role_of(settings: &SettingsCache, name: &str) -> events::Role`(`office_names`에 있으면 `Office`, 아니면 `Staff`. 앱 열쇠의 역할은 저장하지 않고 그때그때 봐요) · `pub fn actor(&self, settings: &SettingsCache, display: &str) -> Result<events::Actor, ApiError>`.
   - `auth::devices`(1B의 [설정 → 폰]이 그대로 불러요. 모두 한 트랜잭션 안에서 기록까지 남겨요):
-    `pub fn approve(tx: &Transaction, device_id: i64, by: &Actor, now_ms: i64) -> Result<Option<i64>, ApiError>`(`pending`만. 그 사람의 예전 승인된 내 폰(공용 아님)이 있으면 `released`로 바꾸고 그 열쇠를 끝내고(`released`) 그 번호를 돌려줘요. 기록 `device_approved`, 해제된 폰에는 `device_released`) ·
+    `pub fn approve(tx: &Transaction, device_id: i64, by: &Actor, now_ms: i64) -> Result<Option<i64>, ApiError>`(`pending`만. 승인한 기기가 **앱 기기(`kind = 'app'`)일 때만** 그 사람의 예전 승인된 내 폰(`kind = 'app'`, `shared = 0`)이 있으면 `released`로 바꾸고 그 열쇠를 끝내고(`released`) 그 번호를 돌려줘요. PC 브라우저(`kind = 'pc'`, 1B가 같은 함수로 승인해요)는 `approved`·`approved_by`와 기록만 바꾸고 아무것도 해제하지 않으며 `None`이에요(PC는 (브라우저, 사람) 짝이고 한 사람이 여럿 가져도 돼요, 약속 2-13). 기록 `device_approved`, 해제된 폰에는 `device_released`) ·
     `pub fn reject(tx, device_id, by, now_ms) -> Result<(), ApiError>`(`pending`만 → `rejected`, 대기표 끝, 기록 `device_rejected`) ·
     `pub fn release(tx, device_id, by, now_ms) -> Result<(), ApiError>`(`released`가 아닌 것 → `released`, `shared = 0`, 그 기기의 열쇠·대기표 모두 끝, 기록 `device_released`) ·
     `pub fn share(tx, device_id, by, now_ms) -> Result<(), ApiError>`(`approved`인 앱 기기만 → `shared = 1`. 살아 있는 `device` 열쇠는 **사람 없는 열쇠**로 바꿔요(`name`·`gen`·`home_store`를 `NULL`, `test = 0`). 기록 `device_shared`).
@@ -875,7 +898,7 @@ BEGIN SELECT RAISE(ABORT, 'rows are never deleted'); END;
 
 | 그 폰이 | 하는 일 |
 |---|---|
-| 줄이 없거나 `released` | 그 사람의 승인된 내 폰(`approved`, `shared = 0`, 다른 설치 번호)이 **없으면** `approved`·`person = 이름` → `device` 열쇠. **있으면** `pending`·`person = 이름` → 대기표 |
+| 줄이 없거나 `released` | 그 사람의 승인된 내 폰(`kind = 'app'`, `approved`, `shared = 0`, 다른 설치 번호. PC 브라우저 줄은 세지 않아요)이 **없으면** `approved`·`person = 이름` → `device` 열쇠. **있으면** `pending`·`person = 이름` → 대기표 |
 | `pending`이고 같은 사람 | 줄은 그대로, 예전 대기표를 끝내고(`replaced`) 새 대기표 |
 | `pending`이고 다른 사람 | 예전 대기표를 끝내고, 위의 '줄이 없음'처럼 다뤄요(줄의 `person`을 새 사람으로) |
 | `rejected` | 403 `device_rejected`(누가 로그인하든) |
@@ -894,8 +917,8 @@ BEGIN SELECT RAISE(ABORT, 'rows are never deleted'); END;
 
 - [ ] **Step 1: 시험 쓰기**(`tests/t08_login.rs`)
   - `first_phone_is_mine`: 처음 로그인 → `status: ok`, 열쇠가 `gp1_` + 43자, `me.person.name = "김시험"`, `me.device.shared = false`, `me.session.scope = "device"`. `devices` 줄이 `approved`.
-  - `token_is_stored_as_hash_only`: `sessions.token_hash == sha256_hex(열쇠)`. DB 파일 전체 바이트에 열쇠 글이 없어요.
-  - `second_phone_waits_until_approved_and_old_phone_is_released`: 둘째 설치 번호 → `pending` + `gw1_…` + 글 `관리자 승인을 기다리고 있어요`. `login/wait` → `pending`(여러 번). `devices::approve` → 첫 폰의 번호를 돌려주고, 첫 폰의 열쇠는 401, `login/wait`는 `ok`와 열쇠. 같은 대기표를 한 번 더 → 401. 기록 `device_approved`·`device_released`가 하나씩.
+  - `token_is_stored_as_hash_only`: `sessions.token_hash == sha256_hex(열쇠)`. 둘째 폰으로 대기표(`gw1_…`)도 받아요. `testkit::db_bytes`(`-wal`·`-shm` 포함)에 열쇠 글도 대기표 글도 없고, `sessions`의 어느 칸도 둘 가운데 하나와 같지 않아요. 검사가 실제로 `-wal`을 읽는지 보려고, 먼저 `ts.write`로 `local_kv`에 값 `"PROBE-73519046"`을 넣고 `db_bytes`에서 그 글이 **찾아지는지** 확인해요.
+  - `second_phone_waits_until_approved_and_old_phone_is_released`: 둘째 설치 번호 → `pending` + `gw1_…` + 글 `관리자 승인을 기다리고 있어요`. `login/wait` → `pending`(여러 번). `devices::approve` → 첫 폰의 번호를 돌려주고, 첫 폰의 열쇠는 401, `login/wait`는 `ok`와 열쇠. 같은 대기표를 한 번 더 → 401. 기록 `device_approved`·`device_released`가 하나씩. 승인 뒤 `login/wait` 전에 `Authorization: Bearer <gw1_ 대기표>`로 `GET me` → 401 `unauthorized`(대기표는 열쇠가 아니에요).
   - `other_person_on_my_phone_is_device_owned`: 403 `device_owned`, 글에 `김시험`.
   - `rejected_phone_stays_rejected_until_release`: `reject` 뒤 같은 사람·다른 사람의 `login`과 예전 대기표의 `login/wait`가 모두 403 `device_rejected`. `release` 뒤에는 '처음 보는 폰'처럼 돼요.
   - `pending_phone_other_person_ends_first_wait`: 대기 중인 폰에 `이시험`이 로그인(첫 폰) → `ok`. 앞사람의 대기표는 401.
@@ -903,8 +926,12 @@ BEGIN SELECT RAISE(ABORT, 'rows are never deleted'); END;
   - `release_cuts_keys_at_once`: `release` → 그 열쇠로 `GET me` 401 `unauthorized`.
   - `shared_phone_keys`: `share` 뒤 원래 열쇠로 `GET me` → `person: null`, `work: null`, `device.shared: true`. `batch_id` 없이 `이시험` 로그인 → 사람 없는 `device` 열쇠. `batch_id`와 함께 → `session.scope = "batch"`, `batch_id` 그대로, `expires_at = T0 + 86_400_000`, `register_until_at = T0 + 7_200_000`, `person.name = "이시험"`. `이시험`의 '내 폰' 자리는 비어 있어요(다른 폰에서 첫 로그인이 바로 `approved`).
   - `batch_key_ends_after_24_hours`: 시계 `+24시간 + 1` → 401이고 글에 `24시간`. `batch` 열쇠로 `logout`하면 그 열쇠만 끝나고 기기 열쇠는 살아 있어요.
-  - `device_key_lives_60_days_from_last_use`: `+59일`에 `GET me`(200, 기한이 늘어나요) → 다시 `+59일` 200 → `+60일 + 1` 401.
+  - `device_key_lives_60_days_from_last_use`: `+59일`에 `GET me`(200, 기한이 늘어나요. `devices.last_seen_at`도 그때로) → 다시 `+59일` 200 → `+60일 + 1` 401.
+  - `key_touch_rules`: 로그인(`T0`) → `+30분`에 `GET me` → `last_used_at`·`devices.last_seen_at` 그대로 · `+1시간`에 `GET me` → 둘 다 그때이고 `expires_at` = 그때 + 60일 · `set_moving(true)` 뒤 `+3시간`에 `GET me` → 200이고 둘 다 그대로 · `set_moving(false)` 뒤 `ts.write`로 `CREATE TRIGGER t BEFORE UPDATE ON sessions BEGIN SELECT RAISE(ABORT, 'x'); END` → `+5시간`에 `GET me`가 200(곁들인 쓰기가 실패해도 읽기는 돼요).
+  - `approve_pc_browser_does_not_release_phones`: `김시험`의 승인된 폰이 있을 때 `ts.write`로 `kind = 'pc'`, `state = 'pending'`, `person = '김시험'` 줄을 넣고 `approve` → `None`, 폰은 `approved`이고 그 열쇠로 `GET me` 200, `device_released` 기록 없음. 같은 사람의 PC 줄을 하나 더 승인해도 앞의 PC 줄은 `approved` 그대로예요.
+  - `pc_browser_row_does_not_count_as_a_phone`: `ts.write`로 `kind = 'pc'`, `state = 'approved'`, `person = '박시험'` 줄과 그 기기의 `scope = 'pc'` 열쇠 줄을 넣어 둬요 → `박시험`의 첫 앱 로그인은 `ok`(대기가 아니에요). 둘째 폰을 승인해도 PC 줄은 `approved`이고 PC 열쇠 줄의 `ended_at`은 `NULL`이에요.
   - `me_shape_for_staff_and_office`: 약속 2-2의 칸 이름 그대로(다섯 덩어리, 덩어리 안의 칸도). `김시험`은 `role: "staff"`·`default_place_id: null`, `박시험`은 `role: "office"`·출근 전 `default_place_id` = `본점`. `clock_in("김시험", "2026-12-04", Some("창동"))` → `display: "다산 김시험 · 창동"`, `work.place_name: "창동"`, `work.source: "live"`.
+  - `me_work_variants`: (a) 로그인 전에 `clock_in("김시험", "2026-12-04", Some("신규점"))`(짝 없음) → 로그인 → `GET me`의 `work` = `{"working":true,"place_id":null,"place_name":null,"store":"신규점","guess":false,"unmapped":true,"source":"live","as_of":T0}`, `display` = `"다산 김시험"`. (b) 로그인 → `+24시간`(오늘 줄이 없어요) → `set_mode(NoAnswer)` → `GET me` 200, `work` = `{"working":null,"place_id":null,"place_name":null,"store":null,"guess":false,"unmapped":false,"source":"none","as_of":null}`. (c) 로그인 답의 `me`와 `GET me`의 칸 이름 모음이 모든 깊이에서 같아요(정렬해서 견줘요).
   - `lists_shape_and_order`: 위치는 `본점`·`창동`·`다산`(순서 값 순), 거래처는 이름 순, 안 쓰는 위치·거래처는 없음, `default_carrier`가 목록에 없는 값이면 `null`. 거래처 줄의 칸은 정확히 셋.
   - `logout_ends_key`: `{}` → 그 열쇠 401.
   - `login_maps_every_door_reply`: 틀린 비밀번호·없는 이름·`예시직원` → 401 `bad_credentials`(세 답의 본문이 같아요) · 같은 이름 둘 → 403 `dup_name` · 비밀번호 없음 → 403 `no_pin`(글이 가짜 입구의 `msg` 그대로) · `lock_name` → 429 `login_locked`·`retry_after_s` · `NoAnswer`·`BadKey`·`NonJson(…)` 셋 → 503 `attendance_down` · `NotActive` → 503 `not_active`이고 그 뒤 `GET me`도 503 `not_active`.
@@ -912,17 +939,17 @@ BEGIN SELECT RAISE(ABORT, 'rows are never deleted'); END;
   - `version_is_checked_before_key`: 버전 머리글 없이·열쇠 없이 `GET me` → 403 `app_too_old`(`min_app_version: "0.1.0"`). `"0.0.9"`도 같아요. 설정을 `0.2.0`으로 올리면 `0.1.0` 앱의 `POST login`도 403이고 입구가 안 불려요. `hello`는 200.
   - `no_key_is_401`: 버전은 맞고 열쇠가 없거나 엉뚱하면 `GET me`·`GET lists`·`POST logout` 401 `unauthorized`.
   - `login_is_503_in_every_write_stop_state`: `set_moving(true)` → `POST login`·`POST login/wait`·`POST logout` 503 `moving`이고 입구가 안 불려요, `GET me`·`GET lists`는 200. `set_clock_wrong(true)` → 503 `clock_wrong`. `not_active` → `login`도 `me`도 503 `not_active`(401이 아니에요. 열쇠가 엉뚱해도, 버전 머리글이 없어도).
-  - `secrets_never_in_logs_events_or_door_records`: 로그인(맞음·틀림) 뒤 `ts.log.lines()`, `events`의 모든 칸, `format!("{:?}", ts.door.seen())` 어디에도 `0420`·`TEST-DOOR-KEY`·받은 열쇠 글·대기표 글이 없어요.
+  - `secrets_never_in_logs_events_or_door_records`: `door.set_pin("김시험", "73519046")` 뒤 로그인(맞음, `86420975`로 틀림, 둘째 폰의 대기) → `ts.log.lines()`, `events`의 모든 칸, `format!("{:?}", ts.door.seen())` 어디에도 `73519046`·`86420975`·`TEST-DOOR-KEY`·받은 열쇠 글·대기표 글이 없어요.
 - [ ] **Step 2: 실패 확인** — `cargo test --locked --test t08_login` → FAIL.
 - [ ] **Step 3: 구현** — 위대로. `Key`·`Person`을 담은 구조체에 열쇠 글 자체는 넣지 않아요. 응답을 만든 뒤 열쇠 글을 로그에 쓰지 않아요.
-- [ ] **Step 4: 통과 확인** — `cargo test --locked` → PASS, `cargo check --locked --target x86_64-pc-windows-gnu` → 오류 0.
+- [ ] **Step 4: 통과 확인** — `cargo test --locked` → PASS, `cargo check --locked --target x86_64-pc-windows-gnu --all-targets` → 오류 0.
 - [ ] **Step 5: 커밋** — `git add inventory/server/src inventory/server/tests/t08_login.rs` → `feat(server): 앱 로그인·대기표·폰 승인 규칙·공용 폰 열쇠, me·lists·logout`
 
 ### Task 9: 잠금, 알림 기준, 세대 값으로 열쇠 끊기
 
 **Files:**
 - Create: `inventory/server/src/auth/{lockout.rs,roster.rs}`
-- Modify: `inventory/server/src/auth/login.rs`(잠금·틀림 세기), `inventory/server/src/http/gate.rs`(`client_ip`), `inventory/server/src/api_v1.rs`(`me`에서 세대 값 보기), `inventory/server/src/jobs.rs`(하루 명단)
+- Modify: `inventory/server/src/auth/login.rs`(잠금·틀림 세기), `inventory/server/src/http/gate.rs`(`client_ip`), `inventory/server/src/api_v1.rs`(`me`에서 세대 값 보기), `inventory/server/src/jobs.rs`(하루 명단), `inventory/server/src/lib.rs`(`AppState.login_locks`), `inventory/server/src/testkit.rs`(`settle_alerts`)
 - Test: `inventory/server/tests/t09_lockout.rs`
 
 **Interfaces:**
@@ -933,37 +960,44 @@ BEGIN SELECT RAISE(ABORT, 'rows are never deleted'); END;
     `pub fn locked(conn: &Connection, who: &str, device_key: &str, ip: &str, now_ms: i64) -> rusqlite::Result<Option<u64>>`(잠겼으면 남은 초, 올림, 1 이상. 둘 다 걸리면 긴 쪽) ·
     `pub fn record_failure(tx: &Transaction, who: &str, device_key: &str, ip: &str, surface: Surface, now_ms: i64) -> rusqlite::Result<Vec<Alert>>`(한 줄을 넣고, 이 틀림으로 보내야 할 알림을 돌려줘요) ·
     `pub fn clear_pair(tx: &Transaction, who: &str, device_key: &str) -> rusqlite::Result<()>`(로그인이 되면 그 짝의 줄을 `cleared = 1`) ·
-    `pub enum Alert { LoginFailName { name: String, n: i64 }, LoginFailAll { n: i64 }, AdminFail { n: i64 } }` · `pub fn send_alerts(st: &St, alerts: Vec<Alert>)`(`tokio::spawn`으로 `door.alert`을 불러요. 실패는 로그만).
+    `pub enum Alert { LoginFailName { name: String, n: i64 }, LoginFailAll { n: i64 }, AdminFail { n: i64 } }` · `pub fn send_alerts(st: &St, alerts: Vec<Alert>)`(알림마다 `spawn_alert`) · `pub fn spawn_alert(st: &St, code: &'static str, name: Option<String>, n: Option<i64>)`(`st.pending_alerts`를 +1 하고 `tokio::spawn`으로 `door.alert`을 부른 뒤 −1 해요. 실패는 로그만. 응답 뒤에 보내는 알림은 모두 이것으로 보내요(Task 15의 `disk_low`도)) ·
+    `pub async fn login_turn(st: &St, ip: &str, who: &str) -> LoginTurn`(`LoginTurn`은 두 잠금 가드를 쥔 값이에요. 아래 '차례').
+  - `lib.rs`: `AppState`에 `pub login_locks: std::sync::Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>`(열쇠 이름 `ip:<주소>`·`who:<who_key>`).
   - `auth::roster`: `pub async fn check_gen(st: &St, person: &Person, seen: &Seen) -> Result<(), ApiError>`(`seen.found`가 거짓이거나 `seen.gen`이 열쇠의 것과 다르면 그 이름의 열쇠를 모두 끝내고(`gen`) 401 `unauthorized`. 입구에 방금 물은 답(`Source::Live`이고 `asked_at == now`)에만 불러요) ·
-    `pub async fn sweep(st: &St) -> Result<usize, DoorErr>`(입구 `roster` → 살아 있는 열쇠·대기표 가운데 이름이 명단에 없거나, `dup`이거나, 세대 값이 다른 것을 끝내요(`roster`). 이름이 `관리자`인 것과 사람 없는 열쇠는 건드리지 않아요. 받은 명단은 `local_kv`의 `roster`에 `{"at":…, "staff":[…], "stores":[…]}`로 남겨요(1B의 짝 맞춤·개통실 고르기 화면용). 끝낸 수를 돌려줘요. 입구가 안 되면 아무것도 끊지 않아요).
-  - `jobs::start`가 `sweep`을 문이 열린 뒤 한 번, 그 뒤 `roster_every`(24시간)마다 불러요(실패하면 `hello_every` 뒤에 다시).
+    `pub async fn sweep(st: &St) -> Result<usize, DoorErr>`(쓰기 멈춤(`mode.write_stop()`이 `Some`)이면 입구를 부르지 않고 `Ok(0)`. 아니면 입구 `roster` → 살아 있는 열쇠·대기표 가운데 이름이 명단에 없거나, `dup`이거나, 세대 값이 다른 것을 끝내요(`roster`). 이름이 `관리자`인 것과 사람 없는 열쇠는 건드리지 않아요. 받은 명단은 `local_kv`의 `roster`에 `{"at":…, "staff":[…], "stores":[…]}`로 남겨요(1B의 짝 맞춤·개통실 고르기 화면용). 끝낸 수를 돌려줘요. 입구가 안 되면 아무것도 끊지 않아요).
+  - `jobs::start`가 `sweep`을 문이 열린 뒤 한 번, 그 뒤 `roster_every`(24시간)마다 불러요(실패했거나 부를 때 쓰기 멈춤이었으면 `hello_every` 뒤에 다시).
 
 **정한 규칙**(설계가 '5번 → 10분' 같은 말로만 적은 것)
-- **(이름, 기기) 잠금**: 그 (`who`, `device_key`)의 지우지 않은(`cleared = 0`) 틀림이 지난 10분 안에 5개 이상이면, 그 가운데 **가장 늦은 틀림 + 10분**까지 잠겨요. 잠긴 동안의 로그인은 입구에 묻지 않고 세지도 않아요(429 `login_locked`, `retry_after_s`).
-- **주소 잠금**: 그 주소의 틀림(지웠든 아니든)이 지난 1시간 안에 20개를 **넘으면**(21번째부터) 가장 늦은 틀림 + 1시간까지 그 주소의 `POST login`만 막아요. 열쇠로 하는 요청과 `login/wait`는 안 막아요.
+- **(이름, 기기) 잠금**: 그 (`who`, `device_key`)의 `cleared = 0`이고 `at > now − 600_000`인 틀림이 5개 이상이면, 그 가운데 가장 늦은 `at`을 `last`라 할 때 `now < last + 600_000`인 동안 잠겨요. `retry_after_s = ceil((last + 600_000 − now) / 1000)`. 잠긴 동안의 로그인은 입구에 묻지 않고 세지도 않아요(429 `login_locked`, `retry_after_s`).
+- **주소 잠금**: 그 주소의 틀림(지웠든 아니든) 가운데 `at > now − 3_600_000`인 것이 21개 이상이면(20개를 **넘으면**) `now < last + 3_600_000`인 동안 그 주소의 `POST login`만 막아요(`retry_after_s`도 같은 식). 열쇠로 하는 요청과 `login/wait`는 안 막아요.
+- **차례**: 같은 주소의 로그인과 같은 `who`의 로그인은 하나씩만 돌아요. `login_turn`이 `ip:<주소>` → `who:<who>` 순서로 잠그고, `locked` → `door.login` → `record_failure`·`clear_pair`가 끝날 때까지 쥐어요(같이 보낸 틀린 비밀번호들이 모두 `locked`를 지나 입구에서 기다리는 일이 없게). 다른 사람이 쥐고 있지 않은 칸은 놓을 때 지도에서 지워요. 한 매장의 폰은 같은 주소라 그 매장의 로그인은 차례로 돌아요(로그인만이고, 열쇠로 하는 요청은 상관없어요).
 - **세는 것**: 입구의 `no_such_name`·`sample_name`·`bad_pin`(1B는 `bad_admin_pin`도)뿐이에요. `dup_name`·`no_pin`·`name_locked`·연결 안 됨은 안 세요.
 - **알림**(잠그지 않아요): 이 틀림까지 그 `who`의 오늘(한국 날짜) 틀림이 정확히 11개가 되면 `LoginFailName { name: who, n: 11 }` · 지난 1시간의 전체 틀림이 51개 이상이고 `local_kv`의 `alert_login_fail_all_at`이 없거나 1시간이 지났으면 `LoginFailAll { n }`(보낸 때를 적어요) · `who == "관리자"`의 오늘 틀림이 정확히 6개가 되면 `AdminFail { n: 6 }`. 입구가 그 이름을 모른다고 거절해도(없는 이름) 그대로 둬요.
-- `login`에 끼우는 자리: 본문 확인 뒤 `locked` → 429. 입구가 위 세 코드로 답하면 `record_failure` → `send_alerts` → 401. 로그인이 되면 `clear_pair`.
+- `login`에 끼우는 자리: 본문 확인 뒤 `login_turn` → `locked` → 429. 입구가 위 세 코드로 답하면 `record_failure` → `send_alerts` → 401. 로그인이 되면 `clear_pair`.
 
 - [ ] **Step 1: 시험 쓰기**(`tests/t09_lockout.rs`. 주소는 `with_header("CF-Connecting-IP", …)`로 바꿔요)
-  - `five_wrong_pins_lock_the_pair_for_10_minutes`: 같은 (`김시험`, 설치 번호 A)로 5번 틀림(모두 401) → 6번째는 **맞는 비밀번호여도** 429 `login_locked`, `retry_after_s == 600`, `count("login") == 5`. `+600_000` 뒤 맞는 비밀번호 → `ok`.
+  - `five_wrong_pins_lock_the_pair_for_10_minutes`: 같은 (`김시험`, 설치 번호 A)로 5번 틀림(모두 401, 시계는 그대로 `T0`) → 6번째는 **맞는 비밀번호여도** 429 `login_locked`, `retry_after_s == 600`, `count("login") == 5`. `+599_999` → 429·`retry_after_s == 1`. `+600_000` → 맞는 비밀번호로 `ok`.
+  - `parallel_wrong_pins_stop_at_the_lock`: `set_delay(Some("login"), None, 200ms)`. 주소 `203.0.113.7`에서 12개 스레드가 같은 틀린 비밀번호로 (`김시험`, A)를 같이 보내요 → 401이 정확히 5개, 429가 7개, `count("login") == 5`. 이어서 주소 `203.0.113.9`에서 30개 스레드가 서로 다른 이름(`없는사람1`…)과 설치 번호로 같이 틀려요 → `count("login")`이 21 늘고 429가 9개예요.
   - `unknown_device_has_its_own_counter`: 처음 보는 설치 번호 B는 A가 잠겨 있어도 로그인돼요(다른 주소에서).
   - `spaces_in_name_share_one_counter`: `김 시험` 3번 + `김시험` 2번 틀림 → 잠김.
   - `success_clears_the_pair`: 4번 틀림 → 맞음 → 4번 틀림 → 안 잠김.
   - `locked_attempts_are_not_counted`: 잠긴 동안 10번 더 보내도 `login_failures`는 5줄이고 `+10분` 뒤에 풀려요.
   - `ip_limit_blocks_only_login`: 한 주소(`203.0.113.9`)에서 설치 번호와 이름을 바꿔 가며 21번 틀림 → 그 주소의 22번째 `login`은 429·`retry_after_s == 3600`. 그 주소에서 **이미 받은 열쇠**의 `GET me`·`GET lists`는 200, `login/wait`도 429가 아니에요. 다른 주소의 로그인은 돼요.
-  - `alert_when_a_name_passes_10_a_day`: 주소와 설치 번호를 바꿔 가며 `김시험`으로 10번 틀림 → 알림 없음. 11번째 → 가짜 입구의 `alerts()`에 (`login_fail_name`, `Some("김시험")`, `Some(11)`) 하나. 12번째 → 그대로 하나. 한국 날짜가 바뀐 뒤(1796396400000 이후)의 첫 틀림은 1부터 다시 세요.
-  - `alert_when_all_pass_50_an_hour`: 이름·주소·설치 번호를 바꿔 가며 51번 틀림 → (`login_fail_all`, `None`, `Some(51)`) 하나. 바로 이어진 틀림에는 더 안 보내고, 1시간 뒤 다시 51개가 차면 한 번 더.
+  - `alert_when_a_name_passes_10_a_day`: 주소와 설치 번호를 바꿔 가며 `김시험`으로 10번 틀림 → 알림 없음. 11번째 → `ts.settle_alerts()` 뒤 가짜 입구의 `alerts()`에 (`login_fail_name`, `Some("김시험")`, `Some(11)`) 하나. 12번째 → 그대로 하나. 한국 날짜가 바뀐 뒤(1796396400000 이후)의 첫 틀림은 1부터 다시 세요.
+  - `alert_when_all_pass_50_an_hour`: 이름·주소·설치 번호를 바꿔 가며 51번 틀림 → `settle_alerts()` 뒤 (`login_fail_all`, `None`, `Some(51)`) 하나. 바로 이어진 틀림에는 더 안 보내고, 1시간 뒤 다시 51개가 차면 한 번 더.
   - `admin_alert_after_5_a_day`: `record_failure(…, ADMIN_WHO, …, Surface::Pc, …)`를 6번 → 여섯 번째만 `AdminFail { n: 6 }`.
+  - 알림을 보는 시험(이 Task와 Task 15)은 모두 요청 뒤 `ts.settle_alerts()`를 부른 다음에 `alerts()`를 봐요('그대로 하나' 같은 부정 단언도요).
   - `door_lock_and_door_down_are_not_counted`: `lock_name` → 429이고 `login_failures` 0줄. `NoAnswer` → 503이고 0줄. `dup_name`·`no_pin`도 0줄.
   - `client_ip_rules`: `trust_cf` 참 + 머리글 → 머리글 값 · 거짓이면 머리글이 있어도 접속한 주소.
   - `me_cuts_keys_when_gen_changes`: 로그인 → `door.set_pin("김시험", "9999")` → `+11분` → `GET me` 401. 같은 사람의 다른 열쇠(공용 폰의 묶음 열쇠)도 401. `이시험`의 열쇠는 그대로예요.
   - `me_does_not_cut_on_cached_answer`: 입구가 `NoAnswer`면 `GET me`는 200(`source: cached`)이에요.
   - `roster_sweep_cuts_changed_and_missing_people`: 세 사람 로그인 → `set_pin("김시험", …)`, `remove_person("이시험")` → `sweep` → 2를 돌려주고 두 사람의 열쇠는 401(`ended_why = 'roster'`), `박시험`은 200. `local_kv`의 `roster`에 `staff`·`stores`가 있고 비밀번호가 없어요. 사람 없는 열쇠는 그대로예요.
   - `roster_failure_cuts_nothing`: `NoAnswer` → `Err`, 모든 열쇠가 살아 있어요.
+  - `empty_roster_cuts_nothing`: `set_op_mode("roster", Raw({"ok":true,"now":T0,"staff":[],"stores":[]}))` → `sweep`이 `Err(Down(OldDeploy))`이고 모든 열쇠로 `GET me` 200.
+  - `roster_sweep_waits_in_write_stop`: `김시험` 로그인 → `set_pin("김시험", …)` 뒤 `set_moving(true)` → `sweep` = `Ok(0)`, `count("roster")` 그대로, `김시험`의 열쇠 줄은 `ended_at IS NULL`. `set_moving(false)` → `sweep` = `Ok(1)`.
 - [ ] **Step 2: 실패 확인** — `cargo test --locked --test t09_lockout` → FAIL.
 - [ ] **Step 3: 구현** — 위대로. `record_failure`와 `clear_pair`는 로그인 처리의 짧은 쓰기 트랜잭션에서, 알림 보내기는 그 트랜잭션이 끝난 뒤에 해요.
-- [ ] **Step 4: 통과 확인** — `cargo test --locked` → PASS, `cargo check --locked --target x86_64-pc-windows-gnu` → 오류 0.
+- [ ] **Step 4: 통과 확인** — `cargo test --locked` → PASS, `cargo check --locked --target x86_64-pc-windows-gnu --all-targets` → 오류 0.
 - [ ] **Step 5: 커밋** — `git add inventory/server/src inventory/server/tests/t09_lockout.rs` → `feat(server): 로그인 잠금((이름, 기기)·주소)과 알림 기준, 세대 값·하루 명단으로 열쇠 끊기`
 
 ### Task 10: 번호 규칙, 모델 찾기, 미리 검사 `check`, 관찰 기록
@@ -985,7 +1019,7 @@ BEGIN SELECT RAISE(ABORT, 'rows are never deleted'); END;
   - `intake::body`: `pub struct PhotoIn { pub sha256: String, pub kind: String }` · `pub struct UnitIn { pub brand: String, pub number: String, pub read: String, pub original_number: Option<String>, pub raw: Option<String>, pub format: Option<String>, pub carrier: Option<String>, pub defect: bool, pub note: Option<String>, pub gtin: Option<String>, pub gtin_doubt: bool, pub label_key: Option<String>, pub code: Option<String>, pub code_one_colour: bool, pub app_model: Option<serde_json::Value>, pub photos: Vec<PhotoIn> }` ·
     `pub fn parse_units(v: Option<&serde_json::Value>) -> Result<Vec<UnitIn>, ApiError>` · `pub fn text(v: Option<&Value>, field: &str, max: usize) -> Result<Option<String>, ApiError>`(글 또는 `null`. 길이는 글자 수, 제어 글자(U+0000~U+001F, U+007F)가 있으면 400) · `pub fn uuid(v: Option<&Value>, field: &str) -> Result<String, ApiError>`.
   - `intake::judge`: `pub enum Verdict { New, Blocked, BlockedOtherModel, RejectedBefore, Invalid }`(`as_str()`은 약속 1-7) · `pub struct Judged { pub verdict: Verdict, pub message: Option<String>, pub have: Option<LiveUnit>, pub model: Option<ModelHit> }` ·
-    `pub fn judge(conn: &Connection, u: &UnitIn, sender_test: bool) -> rusqlite::Result<Judged>` · `pub fn line(u: &UnitIn, j: &Judged) -> serde_json::Value`(`{brand, number, verdict, message?, where?}`. `where` = `{state, place_name, in_date}`는 막힌 번호에만) ·
+    `pub fn judge(conn: &Connection, u: &UnitIn, sender_test: bool, check_rules: bool) -> rusqlite::Result<Judged>`(`check_rules`가 거짓이면 아래 1번을 건너뛰어요. 서명이 맞는 영수증만 거짓, Task 14) · `pub fn line(u: &UnitIn, j: &Judged) -> serde_json::Value`(`{brand, number, verdict, message?, where?}`. `where` = `{state, place_name, in_date}`는 막힌 번호에만) ·
     `pub fn observe(tx: &Transaction, via: &str, batch_id: &str, u: &UnitIn, j: &Judged, actor: &events::Actor, actor_place_id: Option<i64>, now_ms: i64) -> rusqlite::Result<bool>`(판정이 `BlockedOtherModel`일 때만 써요. `obs_key = "<batch_id>|<brand>|<number>"`라 같은 (묶음, 번호)는 한 번뿐이에요).
   - 주소: `POST /check`(첫 인자 `GateRead`).
   - `testkit::seed`: `model(ts, model_name, colour, capacity: Option<&str>, pet_name: Option<&str>) -> i64` · `model_key(ts, kind, key, model_id)` · `batch(ts, place: &str, state: &str, units: &[(&str /*brand*/, &str /*number*/, Option<i64> /*model_id*/)], in_date: &str) -> String`(상태가 `rejected`면 사유 `다른 매장 박스`. 묶음·폰 줄을 바로 넣어요) · `test_batch(…)`(같지만 `test = 1`).
@@ -996,13 +1030,13 @@ BEGIN SELECT RAISE(ABORT, 'rows are never deleted'); END;
 - `read`가 `manual`·`corrected`인데 `raw`나 `format`이 있으면 400. `read`가 `auto`·`photo`인데 `raw`가 없으면 받되 `manual`로 적어요(약속 2-3: 원문이 없으면 손입력으로 표시).
 
 **판정**(`judge`. 약속 1-7, 2-4)
-1. `number_valid`가 거짓 → `Invalid`, 글 `번호 규칙에 안 맞아요`.
+1. `check_rules`이고 `number_valid`가 거짓 → `Invalid`, 글 `번호 규칙에 안 맞아요`.
 2. 보낸 사람이 시험하는 사람(`test`)이면 여기서 `New`(막지도 막히지도 않아요).
 3. `find_live`가 있으면 `Blocked`. 그 폰의 `model_id`와 지금 열쇠로 찾은 모델이 **둘 다 있고** 다르면 `BlockedOtherModel`. 글 = `"{위치 이름} {상태 글}에 이미 있어요({M/D} 입고)"`(상태 글: `stock` 재고 · `pending` 확인 대기 · `transit` 이동중 · `customer_out` 고객분출. `M/D`는 `in_date`에서, 앞 0 없이).
 4. 아니고 `last_rejected`가 있으면 `RejectedBefore`, 글 = `"{M/D} 반려: {사유}"`(`M/D` = `kst_md(rejected_at)`, 사유가 없으면 `사유 없음`).
 5. 아니면 `New`. 모델(`model`)은 판정과 상관없이 열쇠로 찾아요(`Invalid`만 `None`).
 
-**`POST check`**: `GateRead` → `Key` → `ApiJson`. 사람 없는 열쇠면 403 `need_person`. `batch` 열쇠면 본문의 `batch_id`가 그 묶음이어야 해요(아니면 403 `forbidden`). `batch_id`는 UUID v4. 읽기 연결에서 폰마다 `judge` → `{"units":[line + "model"], "counts":{"new","blocked","blocked_other_model","rejected_before","invalid","new_model"}}`(`new_model`은 `model`이 `null`인 폰의 수). 늘 200이에요(`bad_number`·`bad_carrier`는 내지 않아요). `BlockedOtherModel`이 있고 쓰기 멈춤이 아니면 짧은 쓰기 하나로 `observe`(`via = "check"`). 보낸 사람의 근무 위치는 `work::stored(오늘)` → `place_of_store`로만 알아봐요(입구를 부르지 않아요. 모르면 `null`).
+**`POST check`**: `GateRead` → `Key` → `ApiJson`. 사람 없는 열쇠면 403 `need_person`. `batch` 열쇠면 본문의 `batch_id`가 그 묶음이어야 해요(아니면 403 `forbidden`). `batch_id`는 UUID v4. 읽기 연결에서 폰마다 `judge(…, 보낸 사람의 test, true)` → `{"units":[line + "model"], "counts":{"new","blocked","blocked_other_model","rejected_before","invalid","new_model"}}`(`new_model`은 `model`이 `null`인 폰의 수). 늘 200이에요(`bad_number`·`bad_carrier`는 내지 않아요). `BlockedOtherModel`이 있고 쓰기 멈춤이 아니면 짧은 쓰기 하나로 `observe`(`via = "check"`). 보낸 사람의 근무 위치는 `work::stored(오늘)` → `place_of_store`로만 알아봐요(입구를 부르지 않아요. 모르면 `null`).
 관찰 기록의 `data`(약속 2-4 그대로): `{"via","brand","number","have":{"unit_id","model_id","batch_id","state","place_id"},"incoming":{"model_id","matched_kind","keys":{"gtin","label_key","code"}},"place_id"}`.
 
 - [ ] **Step 1: 시험 쓰기**(`tests/t10_check.rs`)
@@ -1011,7 +1045,7 @@ BEGIN SELECT RAISE(ABORT, 'rows are never deleted'); END;
   - `model_lookup_order`: `gtin`으로 모델 A, `label_key`로 모델 B가 붙어 있을 때 → A · `gtin_doubt: true`면 B · `code`는 `code_one_colour: true`일 때만 · 아무것도 없으면 `model: null`. `model`의 칸은 정확히 `model_name`·`pet_name`·`colour`·`capacity`.
   - `other_model_is_observed_once`: 모델 A로 살아 있는 번호에 모델 B의 `gtin`으로 `check` → `blocked_other_model`. `events`에 `obs_same_number_other_model` 한 줄: `batch_id` = 보낸 묶음, `actor_name = "김시험"`, `data`가 위 모양(`via: "check"`, `have.model_id` = A, `incoming.model_id` = B, `incoming.matched_kind: "gtin"`). 같은 `check`를 세 번 더 → 여전히 한 줄. 다른 `batch_id`로 보내면 두 줄.
   - `other_model_needs_both_models`: 살아 있는 폰의 모델을 모르거나 보낸 열쇠가 표에 없으면 그냥 `blocked`이고 기록이 없어요.
-  - `counts_add_up`: 여섯 칸, `new_model`은 다른 수와 겹쳐 세요.
+  - `counts_add_up`: 여섯 대를 한 번에 — u1 `new`(표에 있는 `gtin`), u2 `new`(열쇠 없음), u3 `blocked`(살아 있는 번호, 모델 모르는 폰, 보낸 열쇠도 없음), u4 `blocked_other_model`(모델 A로 살아 있는 번호에 모델 B의 `gtin`), u5 `rejected_before`(열쇠 없음), u6 `invalid`(규칙에 안 맞는 번호, 표에 있는 `gtin`을 줘도) → `counts` = `{"new":2,"blocked":1,"blocked_other_model":1,"rejected_before":1,"invalid":1,"new_model":4}`. `model`이 `null`이 아닌 것은 u1·u4뿐이에요(`invalid`도 `model: null`이에요).
   - `need_person_and_batch_key_scope`: 사람 없는 열쇠 → 403 `need_person` · 묶음 열쇠 + 다른 `batch_id` → 403 `forbidden` · 같은 `batch_id` → 200.
   - `shape_errors`: 501대 → 400(`field: "units"`) · 같은 번호 두 번 → 400 · `units: []` → 400 · `brand: "lg"` → `units[0].brand` · `photos` 5장 → `units[0].photos` · 손입력에 `raw` → `units[0].raw` · `batch_id` 없음 → `batch_id`. 통신사와 사진이 없어도 200.
   - `test_people_and_test_units`: `테스트`가 보낸 살아 있는 번호 → `new`(규칙에 안 맞으면 `invalid`). 시험 묶음에만 있는 번호를 `김시험`이 보내면 `new`.
@@ -1019,65 +1053,51 @@ BEGIN SELECT RAISE(ABORT, 'rows are never deleted'); END;
   - `check_never_calls_the_door`: `check` 앞뒤로 `door.count("today")`가 같아요.
 - [ ] **Step 2: 실패 확인** — `cargo test --locked --test t10_check` → FAIL.
 - [ ] **Step 3: 구현** — 위대로.
-- [ ] **Step 4: 통과 확인** — `cargo test --locked` → PASS, `cargo check --locked --target x86_64-pc-windows-gnu` → 오류 0.
+- [ ] **Step 4: 통과 확인** — `cargo test --locked` → PASS, `cargo check --locked --target x86_64-pc-windows-gnu --all-targets` → 오류 0.
 - [ ] **Step 5: 커밋** — `git add inventory/server/src inventory/server/tests/t10_check.rs` → `feat(server): 번호 규칙·모델 찾기·미리 검사(check)와 '같은 번호 다른 모델?' 관찰 기록`
 
-### Task 11: 상태 화살표와 등록 `POST batches`(기본 길)
+### Task 11: 등록 `POST batches`(기본 길)
 
 **Files:**
-- Create: `inventory/server/src/intake/{arrows.rs,receipt.rs,register.rs,place.rs}`
+- Create: `inventory/server/src/intake/{receipt.rs,register.rs,place.rs}`
 - Modify: `inventory/server/src/intake/{mod.rs,body.rs}`(`parse_batch`), `inventory/server/src/api_v1.rs`(주소), `inventory/server/src/testkit.rs`(본문 도우미)
 - Test: `inventory/server/tests/t11_register.rs`, `intake/receipt.rs` 안의 `#[cfg(test)] mod tests`
 
 **Interfaces:**
 - Consumes: Task 10 `UnitIn`·`parse_units`·`text`·`uuid`·`judge`·`line`·`observe`·`Verdict`·`find_live`·`find_by_keys`, Task 8 `Key`·`Person`·`role_of`, Task 9 `roster::check_gen`, Task 7 `work::{fresh, place_of_store, display, Seen}`, Task 6 `Gate`, Task 3 `events`·`SettingsCache::{receipt_key, carriers}`·표, Task 1 `jcs::to_jcs`·`ids::{sha256_hex, hmac_sha256, hex}`·`kst_date`.
 - Produces:
-  - `intake::arrows`(설계 9-2. 1B가 권한·[확인] 조건·입고가를 본 **뒤에** 이것을 불러요. 여기는 상태와 기록만 맡아요):
-    `pub enum Arrow { Confirm, RejectBatch, RemoveUnit, UndoConfirm, UndoRejectBatch, UndoRejectUnit }` ·
-    `pub fn apply(tx: &Transaction, batch_id: &str, unit_id: Option<i64>, arrow: Arrow, actor: &Actor, reason: Option<&str>, now_ms: i64) -> Result<Vec<i64>, ApiError>`(바뀐 `unit_id`들) · `pub fn recompute_batch_state(tx: &Transaction, batch_id: &str) -> rusqlite::Result<&'static str>`.
-
-    | 화살표 | 누구를 | 바뀜 | 기록(폰마다 하나) | 안 되면 |
-    |---|---|---|---|---|
-    | `Confirm` | 그 묶음의 `pending` 전부 | → `stock` | `batch_confirmed` | `pending`이 없으면 409 `bad_state` |
-    | `RejectBatch` | 그 묶음의 `pending` 전부 | → `rejected`(`rejected_via = 'batch'`, 사유) | `batch_rejected` | `pending`이 없으면 409 `bad_state` |
-    | `RemoveUnit`(`unit_id` 꼭) | 그 한 대 | `pending` → `rejected`(`'remove'`, 사유) | `unit_removed` | `pending`이 아니면 409 `bad_state` |
-    | `UndoConfirm` | 그 묶음의 `stock` 전부 | → `pending` | `undone` | `stock`이 없으면 409 `bad_state` |
-    | `UndoRejectBatch` | `rejected_via = 'batch'`인 `rejected` 전부 | → `pending` | `undone` | 없으면 409 `bad_state`. 그 번호가 다른 곳에 살아 있으면(`find_live`) 409 `number_alive`(`units[]`)이고 아무것도 안 바뀌어요 |
-    | `UndoRejectUnit`(`unit_id` 꼭) | `rejected_via = 'remove'`인 그 한 대 | → `pending` | `undone` | 아니면 409 `bad_state`, 살아 있으면 409 `number_alive` |
-
-    없는 묶음·폰은 404 `not_found`. 끝에 `batches.state`를 다시 맞춰요(`pending`이 하나라도 → `pending` · 없고 `stock`이 있으면 → `confirmed` · 모두 `rejected` → `rejected`)와 `confirmed_by/at`·`rejected_by/at/reason`. 시험 폰(`test = 1`)은 `number_alive`를 보지 않아요. `rejected_via = 'test'`인 폰은 되돌릴 수 없어요.
   - `intake::receipt`(약속 4-4, 4-5): `pub fn content_hash(body: &serde_json::Value) -> String` — 묶음의 칸 13개(`batch_id, supplier_id, supplier_name, receive_method, tracking_no, declared_count, count_reason, note, place_id, place_reason, registered_at, clock_offset_ms, seen_place_id`)와 `units`만, 폰의 칸 15개(`brand, number, read, original_number, raw, format, carrier, defect, note, gtin, gtin_doubt, label_key, code, code_one_colour, app_model`)와 `photos`만 골라요. 없는 값은 `null`, 없는 참·거짓은 `false`, 없는 `photos`는 `[]`, 값은 **받은 그대로**. `units`는 (`brand`, `number`) 순, `photos`는 `{sha256, kind}`만 `sha256` 순. `to_jcs`로 쓴 UTF-8 바이트의 SHA-256(소문자 16진수).
     `pub struct ReceiptFields { pub batch_id: String, pub name: String, pub gen: String, pub role: String, pub display: String, pub registered_at: i64, pub place_id: i64, pub flags: Vec<String>, pub content_hash: String }`(`flags`는 글자 코드 순으로 놓아요) · `pub fn sign(key: &[u8; 32], f: &ReceiptFields) -> String`(`hex(hmac_sha256(key, "gp-receipt-v1\n" + to_jcs({아홉 칸})))`) · `pub fn to_json(f: &ReceiptFields, sig: &str) -> serde_json::Value`(`{"v":1, …아홉 칸, "sig"}`).
   - `intake::body`: `pub struct BatchIn { pub batch_id: String, pub supplier_id: Option<i64>, pub supplier_name: Option<String>, pub receive_method: String, pub tracking_no: Option<String>, pub declared_count: i64, pub count_reason: Option<String>, pub note: Option<String>, pub place_id: Option<i64>, pub place_reason: Option<String>, pub registered_at: i64, pub clock_offset_ms: i64, pub seen_place_id: Option<i64>, pub units: Vec<UnitIn> }` · `pub fn parse_batch(v: &serde_json::Value) -> Result<BatchIn, ApiError>`.
-  - `intake::place`: `pub struct Placed { pub t: i64, pub place_id: i64, pub flags: Vec<&'static str>, pub seen: Option<Seen>, pub test: bool }` · `pub async fn resolve(st: &St, key: &Key, person: &Person, role: Role, b: &BatchIn, received_at: i64) -> Result<Placed, ApiError>` — **이 Task에서는 가장 흔한 길만** 만들어요: `t = registered_at + clock_offset_ms`. `work::fresh(name, None)`(8초, 트랜잭션 밖. 입구가 안 되면 503 `attendance_down`, `not_active`면 503 `not_active`) → `check_gen` → `Staff`는 근무 중이고 짝이 있으면 그 위치(없으면 409 `not_working` / 409 `place_unmapped`(`store`)), `Office`는 본문의 `place_id`. `flags`는 시험하는 사람일 때 `test`뿐. 늦은 묶음·폰 시계·[매장이 달라요]·같은 날 대체는 **Task 12가 이 함수를 약속 2-5의 표 전체로 바꿔요.**
+  - `intake::place`: `pub struct Placed { pub t: i64, pub place_id: i64, pub flags: Vec<&'static str>, pub seen: Option<Seen>, pub test: bool }` · `pub async fn resolve(st: &St, key: &Key, person: &Person, role: Role, b: &BatchIn, received_at: i64) -> Result<Placed, ApiError>` — **이 Task에서는 가장 흔한 길만** 만들어요: `t = registered_at.saturating_add(clock_offset_ms)`. `work::fresh(name, None)`(8초, 트랜잭션 밖. 입구가 안 되면 503 `attendance_down`, `not_active`면 503 `not_active`) → `check_gen` → `Staff`는 근무 중이고 짝이 있으면 그 위치(없으면 409 `not_working` / 409 `place_unmapped`(`store`)), `Office`는 본문의 `place_id`. `flags`는 시험하는 사람일 때 `test`뿐. 늦은 묶음·폰 시계·[매장이 달라요]·같은 날 대체는 **Task 13가 이 함수를 약속 2-5의 표 전체로 바꿔요.**
   - `intake::register`: `pub fn existing_reply(conn: &Connection, batch_id: &str) -> rusqlite::Result<Option<serde_json::Value>>`(`first_result`에 지금의 `state`와 `missing_photos`를 넣은 것) · `pub fn missing_photos(conn: &Connection, batch_id: &str) -> rusqlite::Result<Vec<String>>`(그 묶음의 반려되지 않은 폰이 가진 사진 가운데 `received_at IS NULL`인 것. 겹치지 않게, `unit_id`·`sha256` 순) ·
-    `pub struct NewBatch<'a> { pub b: &'a BatchIn, pub raw_body: &'a serde_json::Value, pub reg: Registrant, pub t: i64, pub received_at: i64, pub place_id: i64, pub flags: Vec<String>, pub test: bool, pub app_version: Option<String>, pub trusted: bool }`(`trusted`는 Task 13의 영수증 길에서만 참) · `pub struct Registrant { pub name: String, pub gen: String, pub role: Role, pub display: String, pub label: String, pub device_id: Option<i64> }` ·
+    `pub struct NewBatch<'a> { pub b: &'a BatchIn, pub raw_body: &'a serde_json::Value, pub reg: Registrant, pub t: i64, pub received_at: i64, pub place_id: i64, pub flags: Vec<String>, pub test: bool, pub app_version: Option<String>, pub trusted: bool }`(`trusted`는 Task 14의 영수증 길에서만 참) · `pub struct Registrant { pub name: String, pub gen: String, pub role: Role, pub display: String, pub label: String, pub device_id: Option<i64> }` ·
     `pub enum Outcome { Stored(serde_json::Value), Existing(serde_json::Value), Blocked(Vec<serde_json::Value>) }` · `pub fn insert(tx: &Transaction, settings: &SettingsCache, n: &NewBatch) -> Result<Outcome, ApiError>`.
   - 주소: `POST /batches`(첫 인자 `Gate`).
-  - `testkit`: `pub mod body` — `unit_auto(number: &str) -> serde_json::Value`(갤럭시, 원문은 번호에 맞는 `SMA175AA…` 바코드를 `goodphone_core`의 검사 글자 규칙으로 만들어요) · `unit_manual(number: &str) -> Value`(아이폰 손입력) · `batch(batch_id: &str, supplier_id: i64, units: Vec<Value>) -> Value`(`registered_at = T0`, `clock_offset_ms = 0`, `receive_method = "parcel"`, `declared_count = units.len()`). `TestServer::work_today(&self, name: &str, store: &str)`(가짜 입구에 오늘 출근을 찍어요).
+  - `testkit`: `pub mod body` — `unit_auto(number: &str) -> serde_json::Value`(갤럭시, `read: "auto"`, `format: "CODE_128"`. 원문 = `"SMA175AA" + number` 뒤에 검사 글자 하나: CODE39 글자(`0-9A-Z-. $/+%`)를 차례로 붙여 보며 `goodphone_core::number_of(&Read { raw, format: Some("CODE_128"), … })`가 `Some((Samsung, number))`를 돌려주는 첫 글자를 써요(core의 검사 글자 함수는 비공개이고 core는 고치지 않아요). 예: `0000001` → `SMA175AA00000018`) · `unit_manual(number: &str) -> Value`(아이폰 손입력) · `batch(batch_id: &str, supplier_id: i64, units: Vec<Value>) -> Value`(`registered_at = T0`, `clock_offset_ms = 0`, `receive_method = "parcel"`, `declared_count = units.len()`). `TestServer::work_today(&self, name: &str, store: &str)`(가짜 입구에 오늘 출근을 찍어요).
 
-**`parse_batch`**(틀리면 400 `bad_request` + `field`): `batch_id` UUID v4 · `supplier_id`(정수 1~2,147,483,647)와 `supplier_name`(앞뒤 빈칸을 뺀 1~60자) 가운데 **꼭 하나만**(둘 다 없으면 `field: "supplier_id"`, 둘 다 있으면 `"supplier_name"`) · `receive_method` ∈ `parcel`·`quick`·`direct`·`other` · `tracking_no` 40자 · `declared_count` 정수 0~9999(소수·글이면 400) · `units`(Task 10) · `units`의 길이와 `declared_count`가 다르면 `count_reason`(1~200자)이 꼭 · `note`·`place_reason` 200자 · `place_id`·`seen_place_id` 정수 또는 `null` · `registered_at` 0보다 큰 정수 · `clock_offset_ms` 정수. 모르는 칸은 무시해요.
+**`parse_batch`**(틀리면 400 `bad_request` + `field`): `batch_id` UUID v4 · `supplier_id`(정수 1~2,147,483,647)와 `supplier_name`(앞뒤 빈칸을 뺀 1~60자) 가운데 **꼭 하나만**(둘 다 없으면 `field: "supplier_id"`, 둘 다 있으면 `"supplier_name"`) · `receive_method` ∈ `parcel`·`quick`·`direct`·`other` · `tracking_no` 40자 · `declared_count` 정수 0~9999(소수·글이면 400) · `units`(Task 10) · `units`의 길이와 `declared_count`가 다르면 `count_reason`(1~200자)이 꼭 · `note`·`place_reason` 200자 · `place_id`·`seen_place_id` 정수 또는 `null` · `registered_at` 0보다 큰 정수(`i64`) · `clock_offset_ms` 정수(`i64`). 크기의 위아래 한도는 두지 않아요(시계가 크게 틀린 폰의 묶음이 '고칠 것 있음'에 갇히지 않게). 그래서 이 두 값으로 하는 셈은 모두 `saturating_add`·`saturating_sub`·`unsigned_abs`로 해요(넘치면 시험 빌드는 panic → 500이에요). 모르는 칸은 무시해요.
 
 **`POST batches`의 순서**(약속 2-5)
-1. `Gate` → `Key`(401) → `ApiJson`(413·400).
+1. `Result<Gate, ApiError>` → `Result<Key, ApiError>`(거절이면 본문을 `drain` 한 뒤 403·503·401) → `ApiJson::read(body)`(413·400).
 2. 본문에서 `batch_id`만 먼저 읽어요(UUID v4가 아니면 400). 읽기 연결에서 `existing_reply`가 있으면 그대로 200(본문의 나머지도, 열쇠가 누구 것인지도 안 봐요).
-3. (서명이 맞는 영수증의 길은 Task 13이 여기에 끼워요.)
+3. (서명이 맞는 영수증의 길은 Task 14이 여기에 끼워요.)
 4. 새 등록: `key.person()`(403 `need_person`) → `batch` 열쇠면 `batch_id`가 그 묶음인지(403 `forbidden`) → `parse_batch` → 역할마다의 모양(`Staff`가 `place_id`를 보냈으면 `place_reason`이 꼭(`field: "place_reason"`), `Office`는 `place_id`가 꼭(`field: "place_id"`)).
 5. `place::resolve`(입구는 여기서만, 트랜잭션 밖).
 6. 쓰기 트랜잭션 하나에서 `insert`:
    a. `batch_id`가 그사이 들어왔으면 `Existing`(아무것도 안 써요).
-   b. `supplier_id`가 없는 줄이거나 안 쓰는 거래처면 400(`field: "supplier_id"`). 정한 위치가 없거나 안 쓰는 위치면 400(`field: "place_id"`). (`trusted`면 Task 13의 규칙.)
-   c. 폰마다 `judge`. `Invalid`가 하나라도 있으면 400 `bad_number`(`units[]` = 그 폰들의 `line`). (`trusted`면 건너뛰어요.)
+   b. `supplier_id`가 없는 줄이거나 안 쓰는 거래처면 400(`field: "supplier_id"`). 정한 위치가 없거나 안 쓰는 위치면 400(`field: "place_id"`). (`trusted`면 Task 14의 규칙.)
+   c. 폰마다 `judge(conn, u, n.test, !n.trusted)`. `Invalid`가 하나라도 있으면 400 `bad_number`(`units[]` = 그 폰들의 `line`). (`trusted`면 건너뛰어요.)
    d. `carrier`가 없거나, 설정의 `carriers`에도 없고 `unknown`도 아니면 400 `bad_carrier`(`units[]` = `{brand, number, verdict: <그 폰의 판정>, message: "통신사를 골라 주세요"}`). (`trusted`면 건너뛰어요.)
    e. `Blocked`·`BlockedOtherModel`이 하나라도 있으면: `BlockedOtherModel`마다 `observe(via = "batches")`만 쓰고 `Blocked(막힌 폰들의 line)`을 돌려줘요. 이 트랜잭션은 **커밋해요**(관찰 기록만 남아요. 묶음·폰·사진 줄은 하나도 없어요).
-   f. 묶음 한 줄(`state = 'pending'`, 결제 = 거래처가 있으면 그 `default_payment`·없으면 `NULL`, `payment_own = 0`), 폰마다 한 줄(`pending`, `model_id` = 열쇠로 찾은 모델, `test`), `photos`(`INSERT OR IGNORE`, `wanted_since = 받은 때`)와 `unit_photos`, 폰마다 기록 `batch_registered`(누가 = 등록한 사람·세대 값·역할·표시 이름·기기, 어디 = 정한 위치). `content_hash`·영수증을 만들어 `first_result`에 적고 `Stored`.
+   f. 묶음 한 줄(`state = 'pending'`, 결제 = 거래처가 있으면 그 `default_payment`·없으면 `NULL`, `payment_own = 0`), 폰마다 한 줄(`pending`, `model_id` = 열쇠로 찾은 모델, `test`), `photos`(`unit_photos`보다 먼저. `INSERT INTO photos(sha256, wanted_since) VALUES(?, <받은 때>) ON CONFLICT(sha256) DO UPDATE SET wanted_since = excluded.wanted_since WHERE photos.received_at IS NULL AND NOT EXISTS (SELECT 1 FROM unit_photos up JOIN units u ON u.unit_id = up.unit_id WHERE up.sha256 = photos.sha256 AND u.state <> 'rejected')` — 아무도 기다리지 않던 옛 줄이면 기다리기 시작한 때를 지금으로 돌려요. 그래야 1B가 새 묶음의 사진을 바로 '사진 없어짐'으로 보이지 않아요)와 `unit_photos`, 폰마다 기록 `batch_registered`(누가 = 등록한 사람·세대 값·역할·표시 이름·기기, 어디 = 정한 위치). `content_hash`·영수증을 만들어 `first_result`에 적고 `Stored`.
    고유 색인에 걸리면(같은 순간의 같은 묶음·같은 번호) 500이 아니라 a·e의 답으로 바꿔요.
 7. 답: `Stored`·`Existing` → 200, `Blocked` → 409 `batch_blocked`(글 `이미 재고에 있는 번호가 {n}개 있어요. 빼고 다시 등록해 주세요.`, `units[]`).
 
 200의 본문(약속 2-5): `{"batch_id","state":"pending","unit_count","place":{"place_id","name"},"registered_by":<표시 이름>,"registered_label":<소속매장 이름>,"registered_at":<t>,"in_date":<t의 한국 날짜>,"flags":[…코드 순],"missing_photos":[…],"receipt":{"v":1,"batch_id","name","gen","role","display","registered_at","place_id","flags","content_hash","sig"}}`. `first_result`에는 `state`와 `missing_photos`를 뺀 나머지를 적어요.
 
 - [ ] **Step 1: 시험 쓰기**
-  - `receipt::tests::content_hash_known_vector`: 아래 본문(가짜 값)의 `content_hash`가 `296a1006606eab2c2f729d5efb5d2b11ee8079269044076108ae0822f68afc26`(정해진 JSON은 1,110바이트... 아니라 1,110**글자**예요). `units`의 순서를 바꿔도, 사진 순서를 바꿔도, 둘째 폰에서 `"photos":[]`를 빼도, 모르는 칸을 더해도 같아요. `note` 한 글자만 바꾸면 달라져요.
+  - `receipt::tests::content_hash_known_vector`: 아래 본문(가짜 값)의 `content_hash`가 `296a1006606eab2c2f729d5efb5d2b11ee8079269044076108ae0822f68afc26`(정해진 JSON은 1,110글자, UTF-8로 1,122바이트예요). `units`의 순서를 바꿔도, 사진 순서를 바꿔도, 둘째 폰에서 `"photos":[]`를 빼도, 모르는 칸을 더해도 같아요. `note` 한 글자만 바꾸면 달라져요.
 
 ```json
 {"batch_id":"0b6f6f0e-3c1a-4d5e-9a7b-2f1e8c9d0a11","supplier_id":4,"supplier_name":null,"receive_method":"parcel","tracking_no":"TEST-0001",
@@ -1092,13 +1112,9 @@ BEGIN SELECT RAISE(ABORT, 'rows are never deleted'); END;
 
   - `receipt::tests::sign_known_vector`: 열쇠 `[b'k'; 32]`, 칸 = (`batch_id` 위와 같음, `name: "김시험"`, `gen: "9c1f0a7b3e5d4c2a8f6e1d0b9a7c5e3f"`, `role: "staff"`, `display: "다산 김시험 · 창동"`, `registered_at: 1796360698800`, `place_id: 3`, `flags: []`, `content_hash` = 위의 값) → `86803d78ea9587456c5c1fe7875b2c4c16bfc3183e585fd51bab04dc35b5f5da`. `flags: ["no_attendance","phone_clock"]`이면 `1953c1e843d510c7cb66939179ea53d611b6109eabe89865725dd36db17c17f1`.
   - `t11_register.rs`(기본 세상. 따로 말이 없으면 `김시험`이 오늘 `창동`에 출근)
-    - `every_arrow_works`: 등록 → `Confirm`(폰 `stock`, 묶음 `confirmed`) → `UndoConfirm`(`pending`) → `RemoveUnit` 한 대(`rejected`, 묶음은 `pending`) → `UndoRejectUnit` → `RejectBatch`(모두 `rejected`, 묶음 `rejected`) → `UndoRejectBatch`(`pending`). 걸음마다 폰마다 기록이 하나씩 늘고 종류가 표와 같아요.
-    - `refused_arrows`: 확인된 묶음에 `Confirm`·`RejectBatch` → 409 `bad_state` · 반려된 묶음에 `Confirm` → 409 · `stock` 폰에 `RemoveUnit` → 409 · `pending` 묶음에 `UndoConfirm` → 409 · 묶음 반려로 반려된 폰에 `UndoRejectUnit` → 409 · 없는 묶음 → 404. 그때마다 상태와 기록 수가 그대로예요.
-    - `undo_reject_is_refused_when_number_is_alive_elsewhere`: 묶음 A를 반려 → 같은 번호를 묶음 B로 등록 → A의 `UndoRejectBatch` → 409 `number_alive`(`units[]`에 그 번호), A는 그대로.
-    - `undo_reject_batch_leaves_removed_units`: 한 대를 [빼기]한 뒤 묶음을 반려하고 되돌리면 뺀 폰은 `rejected` 그대로.
     - `register_ok_shape`: 200. 칸이 위 목록과 정확히 같고 `state: "pending"`, `place.name: "창동"`, `registered_by: "다산 김시험 · 창동"`, `registered_label: "다산 김시험"`, `in_date: "2026-12-04"`, `flags: []`, `missing_photos`가 보낸 사진들. `receipt.sig`가 DB의 영수증 열쇠로 다시 만든 값과 같고, `receipt.content_hash`가 `content_hash(본문)`과 같아요.
     - `same_batch_id_again_returns_first_result`: 같은 본문 → 같은 200(`receipt`가 글자 하나까지 같음). **다른 본문**(폰이 다름)·**다른 사람의 열쇠**·사람 없는 열쇠로 보내도 처음 결과예요. 폰과 기록 줄은 늘지 않아요.
-    - `same_batch_id_twice_at_once_both_get_200`: 두 스레드가 같은 묶음을 같이 보내기를 16번 → 늘 둘 다 200이고 영수증이 같고 묶음 한 줄.
+    - `same_batch_id_twice_at_once_both_get_200`: `door.set_delay(Some("today"), None, 200ms)`로 두 요청이 2번을 함께 지나 `resolve` 안에서 만나게 해요. 두 스레드가 같은 묶음을 같이 보내기를 16번(번마다 새 `batch_id`) → 늘 둘 다 200이고 영수증이 같고 묶음 한 줄, 번마다 `door.count("today")`가 2씩 늘어요(둘 다 새 등록의 길로 갔어요. 6의 a가 막았어요).
     - `same_number_two_connections_one_wins`: 서로 다른 `batch_id`에 같은 번호를 넣어 두 스레드가 같이 보내기를 16번 → 늘 200 하나와 409 `batch_blocked` 하나, 그 번호의 살아 있는 줄은 하나(진짜 파일 DB, WAL).
     - `blocked_number_rejects_the_whole_batch`: 3대 가운데 1대가 재고에 있음 → 409, 글 `이미 재고에 있는 번호가 1개 있어요. 빼고 다시 등록해 주세요.`, `units[]`에 그 한 대(`where` 포함). `batches`·`units`·`photos`·`unit_photos`에 그 묶음의 줄이 하나도 없어요. 그 한 대를 빼고 **같은 `batch_id`**로 다시 → 200.
     - `blocked_other_model_at_register_is_observed_once`: 409이고 관찰 기록 한 줄(`data.via: "batches"`). 두 번 보내도 한 줄.
@@ -1115,21 +1131,58 @@ BEGIN SELECT RAISE(ABORT, 'rows are never deleted'); END;
     - `model_is_bound_from_table_keys`: 표에 있는 `gtin`의 폰은 `units.model_id`가 채워지고 없는 폰은 `NULL`.
     - `test_person_makes_a_test_batch`: `테스트`의 묶음 → `flags: ["test"]`, `batches.test = 1`, 폰 `test = 1`. 재고에 살아 있는 번호도 받고, 그 번호를 `김시험`이 등록해도 안 막혀요.
     - `odd_shapes_are_400_with_field_never_500`: 표로 — `tracking_no: 12`(숫자) · 201자 `note` · 줄바꿈 든 `supplier_name` · 501대 · `declared_count: 2.5` · `registered_at: "어제"` · `units: {}` · `receive_method: "post"` · `supplier_id`와 `supplier_name` 둘 다 · `units[0].photos[0].sha256: "xyz"` → 모두 400 `bad_request`이고 `field`가 그 칸. 그 뒤 `hello`가 200.
-    - `json_over_1mb_is_413`.
+    - `json_over_1mb_is_413`: 1,048,577바이트 → 413 `too_large`(맞는 열쇠·버전과 함께. 클라이언트가 연결 오류 없이 답을 읽어요).
+    - `big_batch_with_old_version_gets_403`: 900,000바이트의 `POST batches`를 버전 머리글 없이 → 클라이언트가 403 `app_too_old`를 읽어요(10번 되풀이). 열쇠 없이(버전은 맞게) → 401 `unauthorized`도 같아요.
     - `same_batch_after_restart_returns_first_result`: 등록 → `restart()` → 같은 본문 → 같은 영수증의 200.
     - `slow_door_does_not_hold_the_writer`: `set_delay(Some("today"), Some("이시험"), 1500ms)`. 스레드 A가 `이시험`으로 등록을 보내고 100ms 뒤 `김시험`의 등록(다른 묶음)이 500ms 안에 200. A도 끝내 200.
     - `ip_login_limit_does_not_block_register`: 그 주소가 로그인 잠금(Task 9의 21번 틀림)에 걸린 뒤에도 같은 주소의 `POST batches`·`POST check`는 200.
     - `register_is_503_in_write_stop`: `set_moving(true)` → 503 `moving`, 줄이 없어요.
 - [ ] **Step 2: 실패 확인** — `cargo test --locked --test t11_register` → FAIL(없는 이름).
 - [ ] **Step 3: 구현** — 위대로. 5와 6 사이에 `await`가 있어도 6의 클로저 안에는 없어요.
-- [ ] **Step 4: 통과 확인** — `cargo test --locked` → PASS, `cargo check --locked --target x86_64-pc-windows-gnu` → 오류 0.
-- [ ] **Step 5: 커밋** — `git add inventory/server/src inventory/server/tests/t11_register.rs` → `feat(server): 상태 화살표와 묶음 등록(전부 아니면 전무·같은 묶음 번호 다시·내용 해시와 영수증 서명)`
+- [ ] **Step 4: 통과 확인** — `cargo test --locked` → PASS, `cargo check --locked --target x86_64-pc-windows-gnu --all-targets` → 오류 0.
+- [ ] **Step 5: 커밋** — `git add inventory/server/src inventory/server/tests/t11_register.rs` → `feat(server): 묶음 등록(전부 아니면 전무·같은 묶음 번호 다시·내용 해시와 영수증 서명)`
 
-### Task 12: 등록의 시각·위치·출근 규칙(약속 2-5의 표)
+### Task 12: 상태 화살표(확인·반려·빼기·되돌리기의 상태와 기록)
+
+**Files:**
+- Create: `inventory/server/src/intake/arrows.rs`
+- Modify: `inventory/server/src/intake/mod.rs`(모듈 선언)
+- Test: `inventory/server/tests/t12_arrows.rs`
+
+**Interfaces:**
+- Consumes: Task 11 `POST batches`·`testkit::body`·`TestServer::work_today`(시험의 묶음은 진짜 등록으로 만들어요), Task 10 `numbers::find_live`, Task 3 `events::{append, Actor, BATCH_CONFIRMED, BATCH_REJECTED, UNIT_REMOVED, UNDONE}`·표 `batches`·`units`, Task 5 `TestServer::write`.
+- Produces:
+  - `intake::arrows`(설계 9-2. 1B가 권한·[확인] 조건·입고가를 본 **뒤에** 이것을 불러요. 여기는 상태와 기록만 맡아요):
+    `pub enum Arrow { Confirm, RejectBatch, RemoveUnit, UndoConfirm, UndoRejectBatch, UndoRejectUnit }` ·
+    `pub fn apply(tx: &Transaction, batch_id: &str, unit_id: Option<i64>, arrow: Arrow, actor: &Actor, reason: Option<&str>, now_ms: i64) -> Result<Vec<i64>, ApiError>`(바뀐 `unit_id`들) · `pub fn recompute_batch_state(tx: &Transaction, batch_id: &str) -> rusqlite::Result<&'static str>`.
+
+    | 화살표 | 누구를 | 바뀜 | 기록(폰마다 하나) | 안 되면 |
+    |---|---|---|---|---|
+    | `Confirm` | 그 묶음의 `pending` 전부 | → `stock` | `batch_confirmed` | `pending`이 없으면 409 `bad_state` |
+    | `RejectBatch` | 그 묶음의 `pending` 전부 | → `rejected`(`rejected_via = 'batch'`, 사유) | `batch_rejected` | `pending`이 없으면 409 `bad_state` |
+    | `RemoveUnit`(`unit_id` 꼭) | 그 한 대 | `pending` → `rejected`(`'remove'`, 사유) | `unit_removed` | `pending`이 아니면 409 `bad_state` |
+    | `UndoConfirm` | 그 묶음의 `stock` 전부 | → `pending` | `undone` | `stock`이 없으면 409 `bad_state` |
+    | `UndoRejectBatch` | `rejected_via = 'batch'`인 `rejected` 전부 | → `pending` | `undone` | 없으면 409 `bad_state`. 그 번호가 다른 곳에 살아 있으면(`find_live`) 409 `number_alive`(`units[]`)이고 아무것도 안 바뀌어요 |
+    | `UndoRejectUnit`(`unit_id` 꼭) | `rejected_via = 'remove'`인 그 한 대 | → `pending` | `undone` | 아니면 409 `bad_state`, 살아 있으면 409 `number_alive` |
+
+    없는 묶음·폰은 404 `not_found`. 끝에 `recompute_batch_state`로 `batches.state`를 다시 맞춰요(`pending`이 하나라도 → `pending` · 없고 `stock`이 있으면 → `confirmed` · 모두 `rejected` → `rejected`). 그리고 `apply`가 묶음의 '가장 최근의 확인·반려'(약속 2-9의 `confirmed`·`rejected`)를 적어요. `by` = `actor.display`(없으면 `actor.name`, 그것도 없으면 `서버`): `Confirm` → `confirmed_by`·`confirmed_at = now` · 다시 맞춘 상태가 `rejected`가 되면(`RejectBatch`, 마지막 `pending`을 뺀 `RemoveUnit`) → `rejected_by`·`rejected_at = now`·`rejected_reason` = 받은 사유. 되돌리기 화살표는 묶음의 이 칸들을 건드리지 않고(가장 최근 값으로 남아요), 되돌린 폰의 `rejected_via`·`rejected_reason`·`rejected_at`을 `NULL`로 돌려요(약속 2-9의 `removed_reason`이 `null`이 되게). 시험 폰(`test = 1`)은 `number_alive`를 보지 않아요. `rejected_via = 'test'`인 폰은 되돌릴 수 없어요. 기록마다 `place_id`는 그 폰의 `place_id`, `reason`은 받은 사유예요(Task 16의 번호 찾기가 `place_name`·`reason`으로 보여 줘요).
+
+- [ ] **Step 1: 시험 쓰기**(`tests/t12_arrows.rs`. 기본 세상, `김시험`이 오늘 `창동`에 출근. 화살표는 `ts.write(|tx| arrows::apply(…))`로 불러요. 하는 사람 = `박시험`의 `Actor`(`role: Office`, `display: "사무실(왕) 박시험"`))
+  - `every_arrow_works`: 등록 → `Confirm`(폰 `stock`, 묶음 `confirmed`) → `UndoConfirm`(`pending`) → `RemoveUnit` 한 대(`rejected`, 묶음은 `pending`) → `UndoRejectUnit` → `RejectBatch`(모두 `rejected`, 묶음 `rejected`) → `UndoRejectBatch`(`pending`). 걸음마다 폰마다 기록이 하나씩 늘고 종류가 표와 같아요. 묶음 칸: `Confirm`(시계 `T1`) 뒤 `confirmed_by = "사무실(왕) 박시험"`·`confirmed_at = T1` · `RejectBatch`(시계 `T2`, 사유 `다른 매장 박스`) 뒤 `rejected_by = "사무실(왕) 박시험"`·`rejected_at = T2`·`rejected_reason = "다른 매장 박스"` · 되돌린 뒤에도 묶음의 네 칸은 그대로예요. 폰 칸: `RemoveUnit` 뒤 그 폰의 `rejected_via = 'remove'`·사유·때가 차 있고, `UndoRejectUnit`·`UndoRejectBatch` 뒤에는 되돌린 폰의 세 칸이 `NULL`이에요.
+  - `refused_arrows`: 확인된 묶음에 `Confirm`·`RejectBatch` → 409 `bad_state` · 반려된 묶음에 `Confirm` → 409 · `stock` 폰에 `RemoveUnit` → 409 · `pending` 묶음에 `UndoConfirm` → 409 · 묶음 반려로 반려된 폰에 `UndoRejectUnit` → 409 · 없는 묶음 → 404. 그때마다 상태와 기록 수가 그대로예요.
+  - `undo_reject_is_refused_when_number_is_alive_elsewhere`: 묶음 A를 반려 → 같은 번호를 묶음 B로 등록 → A의 `UndoRejectBatch` → 409 `number_alive`(`units[]`에 그 번호), A는 그대로.
+  - `undo_reject_batch_leaves_removed_units`: 한 대를 [빼기]한 뒤 묶음을 반려하고 되돌리면 뺀 폰은 `rejected` 그대로.
+  - `remove_last_pending_rejects_the_batch`: 한 대짜리 묶음에서 그 한 대를 `RemoveUnit`(사유 `박스 없음`) → 묶음 `rejected`, `rejected_by = "사무실(왕) 박시험"`, `rejected_at` = 그때, `rejected_reason = "박스 없음"`.
+- [ ] **Step 2: 실패 확인** — `cargo test --locked --test t12_arrows` → FAIL(`arrows` 없음).
+- [ ] **Step 3: 구현** — 위대로. 바꿀 폰을 먼저 모두 고르고 검사한 뒤(되돌리기의 `number_alive` 포함) 바꿔요. 그래서 409면 아무것도 안 바뀌어요.
+- [ ] **Step 4: 통과 확인** — `cargo test --locked` → PASS, `cargo check --locked --target x86_64-pc-windows-gnu --all-targets` → 오류 0.
+- [ ] **Step 5: 커밋** — `git add inventory/server/src inventory/server/tests/t12_arrows.rs` → `feat(server): 상태 화살표(확인·반려·빼기·되돌리기)와 묶음 상태·최근 확인·반려 칸`
+
+### Task 13: 등록의 시각·위치·출근 규칙(약속 2-5의 표)
 
 **Files:**
 - Modify: `inventory/server/src/intake/place.rs`(순수 함수 둘 + `resolve`를 표 전체로), `inventory/server/src/intake/register.rs`(시각·표시 넘기기)
-- Test: `inventory/server/tests/t12_time_place.rs`, `intake/place.rs` 안의 `#[cfg(test)] mod tests`
+- Test: `inventory/server/tests/t13_time_place.rs`, `intake/place.rs` 안의 `#[cfg(test)] mod tests`
 
 **Interfaces:**
 - Consumes: Task 11 `resolve`의 자리·`Placed`·`BatchIn`, Task 7 `work::{fresh, stored, place_of_store}`, Task 9 `check_gen`, Task 8 `Key::register_until_at`, `limits::{LATE_MS, PHONE_AHEAD_MS, PHONE_BEHIND_MS, OFFSET_FLAG_MS}`.
@@ -1139,7 +1192,7 @@ BEGIN SELECT RAISE(ABORT, 'rows are never deleted'); END;
   - `pub struct PlaceIn { pub role: Role, pub late: bool, pub body_place: Option<i64>, pub seen_place: Option<i64>, pub att: Att }`(`seen_place`는 아는·사용 중인 위치일 때만 `Some`) · `pub struct PlaceOut { pub place_id: i64, pub flags: Vec<&'static str> }` · `pub enum PlaceErr { NotWorking, Unmapped { store: String }, AttendanceDown }` · `pub fn decide_place(i: &PlaceIn) -> Result<PlaceOut, PlaceErr>`
   - `resolve`가 내는 `flags`는 `place_guess`·`place_changed`·`no_attendance`·`phone_clock`·`test` 가운데서, 글자 코드 순이에요.
 
-**`decide_time`**: `t0 = phone_registered_at + clock_offset_ms`. `t0 > received_at + 5분`이거나 `t0 < received_at − 15일`이면 `t = received_at`·`phone_clock`. 아니면 `t = t0`. `|clock_offset_ms| > 5분`이면 `phone_clock`(시각은 고친 `t` 그대로). `late = received_at − t > 30분`. 경계(정확히 5분·15일·30분)는 넘지 않은 쪽이에요.
+**`decide_time`**: `t0 = phone_registered_at.saturating_add(clock_offset_ms)`(셈은 모두 `saturating_*`, 크기는 `unsigned_abs`. 아무리 큰 값도 panic 하지 않아요). `t0 > received_at + 5분`이거나 `t0 < received_at − 15일`이면 `t = received_at`·`phone_clock`. 아니면 `t = t0`. `|clock_offset_ms| > 5분`이면 `phone_clock`(시각은 고친 `t` 그대로). `late = received_at − t > 30분`. 경계(정확히 5분·15일·30분)는 넘지 않은 쪽이에요.
 
 **`decide_place`**
 
@@ -1169,9 +1222,9 @@ BEGIN SELECT RAISE(ABORT, 'rows are never deleted'); END;
 5. 표시 이름은 이 답(`Seen`)으로 만들어요(`work::display`). `in_date = kst_date(t)`, `batches.registered_at = t`, `phone_registered_at` = 본문 값 그대로, `received_at` = 받은 때.
 
 - [ ] **Step 1: 시험 쓰기**
-  - `place::tests::time_table`(`R = T0`): (폰 `R − 60_000`, 차이 0) → `t = R − 60_000`, 늦지 않음, 표시 없음 · 차이 `−1200` → `t`가 1200 작아요 · `t0 = R + 300_000` → 그대로 · `R + 300_001` → `t = R`, `phone_clock` · `t0 = R − 15일` → 그대로·늦음 · `R − 15일 − 1` → `t = R`, `phone_clock`, 늦지 않음 · 차이 `300_000` → 표시 없음 · `300_001`·`−300_001` → `phone_clock`이고 `t = t0` · `R − t = 1_800_000` → 늦지 않음 · `1_800_001` → 늦음.
+  - `place::tests::time_table`(`R = T0`): (폰 `R − 60_000`, 차이 0) → `t = R − 60_000`, 늦지 않음, 표시 없음 · 차이 `−1200` → `t`가 1200 작아요 · `t0 = R + 300_000` → 그대로 · `R + 300_001` → `t = R`, `phone_clock` · `t0 = R − 15일` → 그대로·늦음 · `R − 15일 − 1` → `t = R`, `phone_clock`, 늦지 않음 · 차이 `300_000` → 표시 없음 · `300_001`·`−300_001` → `phone_clock`이고 `t = t0` · `R − t = 1_800_000` → 늦지 않음 · `1_800_001` → 늦음 · 폰 `i64::MAX`, 차이 0 → `t = R`, `phone_clock` · 폰 `R`, 차이 `i64::MIN` → `t = R`, `phone_clock` · 폰 `i64::MAX`, 차이 `i64::MAX` → `t = R`, `phone_clock`(셋 다 panic 없이).
   - `place::tests::place_table`: 위 표의 열두 줄을 한 줄씩(결과의 위치와 `flags`가 정확히 같아요).
-  - `t12_time_place.rs`
+  - `t13_time_place.rs`
     - `offset_corrects_registered_at`: `registered_at: 1796360700000`, `clock_offset_ms: -1200`, 서버 시계 1796360703000 → 답의 `registered_at == 1796360698800`, `batches.phone_registered_at == 1796360700000`, `clock_offset_ms == -1200`.
     - `in_date_is_korea_date_of_t`: 서버 시계 1796396401000, `registered_at: 1796396399000` → `in_date: "2026-12-04"`(받은 때의 한국 날짜는 12-05).
     - `phone_clock_flag_cases`: 6분 앞선 폰 시각 → `registered_at` = 받은 때, `flags: ["phone_clock"]` · 16일 전 → 같아요 · 차이 6분 → `phone_clock`이고 시각은 고친 값.
@@ -1183,32 +1236,34 @@ BEGIN SELECT RAISE(ABORT, 'rows are never deleted'); END;
     - `place_changed_needs_reason`: `place_id` = `다산`(근무는 `창동`) + 사유 → `flags: ["place_changed"]`, `batches.place_reason`이 그대로 · 사유 없이 → 400 `field: "place_reason"` · `place_id`가 근무 위치와 같으면 표시 없음.
     - `unmapped_store_paths`: 근무 매장 `신규점`(짝 없음) → 409 `place_unmapped`·`store: "신규점"` · `place_id` + 사유 → 200 `["place_changed"]` · 늦은 묶음 + `seen_place_id` → 200 `["place_guess"]` · 짝이 안 쓰는 위치를 가리켜도 짝 없는 것으로.
     - `unknown_seen_place_id_is_ignored`: 없는 번호·안 쓰는 위치의 `seen_place_id` → 400이 아니고 없는 값처럼(`batches.seen_place_id`는 `NULL`).
+    - `garbage_today_at_register_uses_same_day_value`: `GET me`로 오늘 값(`창동` 근무)을 남긴 뒤 `set_op_mode("today", Raw({"ok":true,"now":T0,"people":[]}))` → 등록 200(위치 `창동`), 그 뒤 같은 열쇠로 `GET me`도 200(엉터리 답으로 열쇠를 끊지 않아요).
+    - `huge_times_are_phone_clock_not_500`: `registered_at: 9223372036854775807` → 200, `flags: ["phone_clock"]`, 답의 `registered_at` = 받은 때 · 새 묶음에 `clock_offset_ms: -9223372036854775808` → 200, `flags: ["phone_clock"]`.
     - `door_down_uses_same_day_value`: `GET me`로 오늘 값을 남긴 뒤 `set_mode(NoAnswer)` → 등록 200(위치 = 남긴 값). 남긴 값이 없으면 503 `attendance_down`. 남긴 값이 '출근 전'이면 503 `attendance_down`(409가 아니에요). 한국 날짜가 바뀐 뒤에는 503.
     - `today_seen_survives_restart`: 값을 남김 → `restart()` → `NoAnswer` → 등록 200.
     - `office_is_accepted_when_door_is_down`.
     - `gen_change_at_register_cuts_the_key`: `set_pin` 뒤 등록 → 401 `unauthorized`, 그 뒤 `GET me`도 401, 묶음은 안 들어가요. `remove_person`도 같아요.
     - `door_not_active_at_register_is_503_and_enters_mode`.
-    - `batch_key_two_hour_rule`: 공용 폰 묶음 열쇠(준 때 `T0`). `registered_at = T0 + 2시간` → 200 · `T0 + 2시간 + 1` → 401이고 글에 `2시간`, 입구의 `today`가 안 불려요.
-- [ ] **Step 2: 실패 확인** — `cargo test --locked --test t12_time_place` → FAIL(늦은 묶음·표시가 아직 없어요).
+    - `batch_key_two_hour_rule`: `t`는 받은 때보다 5분 넘게 늦을 수 없어서(넘으면 받은 때로 고쳐요) 서버 시계를 같이 올려요. 공용 폰에서 `T0`에 `이시험`으로 세 번 로그인해 묶음 X·Y·Z의 묶음 열쇠를 받고 `ts.work_today("이시험", "창동")`. ① 시계 `T0` 그대로 Z를 `registered_at = T0 + 3시간`으로 → 200, `flags: ["phone_clock"]`, 답의 `registered_at = T0`(받은 때로 고쳐져 2시간 안이에요). ② `ts.clock.set(T0 + 7_201_000)` → X를 `registered_at = T0 + 7_200_000`으로 → 200 · Y를 `registered_at = T0 + 7_200_001`로 → 401 `unauthorized`이고 글에 `2시간`, 그 앞뒤로 `door.count("today")`가 같아요. ③ `ts.clock.set(T0 + 5시간)`(늦게 도착) → Y를 그대로 다시 → 401.
+- [ ] **Step 2: 실패 확인** — `cargo test --locked --test t13_time_place` → FAIL(늦은 묶음·표시가 아직 없어요).
 - [ ] **Step 3: 구현** — 위대로. Task 11의 시험은 그대로 통과해야 해요.
-- [ ] **Step 4: 통과 확인** — `cargo test --locked` → PASS, `cargo check --locked --target x86_64-pc-windows-gnu` → 오류 0.
-- [ ] **Step 5: 커밋** — `git add inventory/server/src inventory/server/tests/t12_time_place.rs` → `feat(server): 등록 시각 고치기(폰 시계)·늦은 묶음·근무 위치와 표시(짐작·매장 바꿈·출근 기록 없음)`
+- [ ] **Step 4: 통과 확인** — `cargo test --locked` → PASS, `cargo check --locked --target x86_64-pc-windows-gnu --all-targets` → 오류 0.
+- [ ] **Step 5: 커밋** — `git add inventory/server/src inventory/server/tests/t13_time_place.rs` → `feat(server): 등록 시각 고치기(폰 시계)·늦은 묶음·근무 위치와 표시(짐작·매장 바꿈·출근 기록 없음)`
 
-### Task 13: 영수증 다시 받기와 DB 판 번호
+### Task 14: 영수증 다시 받기와 DB 판 번호
 
 **Files:**
 - Modify: `inventory/server/src/intake/receipt.rs`(`verify`), `inventory/server/src/intake/register.rs`(영수증의 길, `trusted` 규칙), `inventory/server/src/testkit.rs`(`restored_copy`)
-- Test: `inventory/server/tests/t13_receipt.rs`
+- Test: `inventory/server/tests/t14_receipt.rs`
 
 **Interfaces:**
-- Consumes: Task 11 `content_hash`·`sign`·`ReceiptFields`·`insert`·`NewBatch`·`Registrant`·`existing_reply`, Task 6 `rotate_epoch`, Task 1 `ids::{ct_eq, unhex}`.
+- Consumes: Task 11 `content_hash`·`sign`·`ReceiptFields`·`insert`·`NewBatch`·`Registrant`·`existing_reply`, Task 10 `judge`(`check_rules`)·`seed::batch`, Task 6 `rotate_epoch`, Task 1 `ids::{ct_eq, unhex}`.
 - Produces:
   - `pub fn verify(key: &[u8; 32], body: &serde_json::Value) -> Option<ReceiptFields>` — 본문의 `receipt`가 객체이고 `v == 1`, `receipt.batch_id == body.batch_id`, `content_hash(body) == receipt.content_hash`, `sig`가 아홉 칸으로 다시 만든 값과 같을 때만(`ct_eq`). 하나라도 다르면 `None`(= 새 등록으로 다뤄요). 칸의 종류가 다르면(`flags`가 글 등) `None`.
-  - `POST batches`의 3번(약속 2-5의 3): `existing_reply`가 없고 `verify`가 되면 — **어떤 열쇠든**(사람 없는 열쇠, 다른 묶음의 묶음 열쇠도) 받아요. 입구에 묻지 않고 Task 12의 규칙(5분·15일·30분·2시간)도 보지 않아요. `parse_batch`(모양)는 그대로 봐요. `insert`에 `trusted: true`로 넘겨요: 등록한 사람 = 영수증의 `name`·`gen`·`role`·`display`(`label`은 `display`에서 처음 나오는 `" · "` 앞까지), `device_id`는 `None`, `t` = 영수증의 `registered_at`, 위치 = 영수증의 `place_id`, `flags` = 영수증의 것(`test`가 있으면 시험 묶음), `received_at` = 지금. 답의 `receipt`는 받은 것 그대로예요.
-  - `trusted`일 때 `insert`의 b~d: 모르는 `supplier_id` → 거래처 없이(`supplier_id = NULL`, 결제 `NULL`) 넣어요. 안 쓰는 거래처·위치는 그대로 받아요. 영수증의 `place_id`가 **없는 위치**면 400 `bad_request`(`field: "place_id"`). 번호 규칙과 통신사 목록은 다시 보지 않아요. **막힌 번호(e)는 다시 봐요**(409 `batch_blocked`).
+  - `POST batches`의 3번(약속 2-5의 3): `existing_reply`가 없고 `verify`가 되면 — **어떤 열쇠든**(사람 없는 열쇠, 다른 묶음의 묶음 열쇠도) 받아요. 입구에 묻지 않고 Task 13의 규칙(5분·15일·30분·2시간)도 보지 않아요. `parse_batch`(모양)는 그대로 봐요. `insert`에 `trusted: true`로 넘겨요: 등록한 사람 = 영수증의 `name`·`gen`·`role`·`display`(`label`은 `display`에서 처음 나오는 `" · "` 앞까지), `device_id`는 `None`, `t` = 영수증의 `registered_at`, 위치 = 영수증의 `place_id`, `flags` = 영수증의 것(`test`가 있으면 시험 묶음), `received_at` = 지금. 답의 `receipt`는 받은 것 그대로예요.
+  - `trusted`일 때 `insert`의 b~d: 모르는 `supplier_id` → 거래처 없이(`supplier_id = NULL`, 결제 `NULL`) 넣어요. 안 쓰는 거래처·위치는 그대로 받아요. 영수증의 `place_id`가 **없는 위치**면 400 `bad_request`(`field: "place_id"`). 번호 규칙과 통신사 목록은 다시 보지 않아요. **막힌 번호(e)는 다시 봐요**(409 `batch_blocked`): 폰마다 `judge(conn, u, n.test, false)`이고 `n.test` = 영수증의 `flags`에 `test`가 있는지예요(시험 묶음의 영수증은 살아 있는 번호에 막히지 않아요. 설계 9-2). `check_rules`가 거짓이라 오늘 규칙에 안 맞는 번호도 `find_live`까지 가서, 살아 있으면 409예요(500이 아니에요).
   - `testkit`: `TestServer::restored_copy(&self) -> TestServer` — 새 임시 폴더의 새 서버에 이 서버의 `settings`(영수증 열쇠 포함. `epoch`만 새 값)·`places`·`place_alias`·`suppliers`를 **같은 번호로** 옮겨 넣어요. 묶음·폰·기기·열쇠는 없어요(옛 백업으로 되살린 DB를 흉내 내요). 가짜 입구와 시계는 같이 써요.
 
-- [ ] **Step 1: 시험 쓰기**(`tests/t13_receipt.rs`. '되살린 서버' = `restored_copy()`. 그 서버에서는 새로 로그인해 열쇠를 받아요)
+- [ ] **Step 1: 시험 쓰기**(`tests/t14_receipt.rs`. '되살린 서버' = `restored_copy()`. 그 서버에서는 새로 로그인해 열쇠를 받아요)
   - `existing_batch_gives_the_same_result_to_any_key`: 있던 묶음에 영수증을 붙여 다른 사람의 열쇠로 → 처음과 같은 200.
   - `restored_db_takes_the_receipt_as_first_registered`: 원래 서버에서 `김시험`이 등록(위치 `창동`, 받은 영수증 보관) → 되살린 서버에 `이시험`의 열쇠로 본문 + `receipt` → 200. `registered_by`·`registered_at`·`place`·`flags`·`receipt`가 처음과 같고, `batches.reg_name = "김시험"`, 기록의 `actor_name = "김시험"`, 보내는 동안 가짜 입구의 `today`가 안 불려요. 사람 없는 열쇠로 보내도 같아요.
   - `receipt_ignores_time_rules`: 영수증의 `registered_at`이 20일 전이어도 그대로 들어가요(`phone_clock` 없음).
@@ -1218,10 +1273,185 @@ BEGIN SELECT RAISE(ABORT, 'rows are never deleted'); END;
   - `receipt_with_unknown_supplier_goes_in_without_supplier`: 되살린 서버에 그 `supplier_id`가 없음 → 200, `batches.supplier_id IS NULL`·`payment IS NULL`. 다른 거래처 줄에 붙지 않아요.
   - `receipt_with_unknown_place_is_400_field_place_id`: 그 `place_id`가 없음 → 400 `bad_request`·`field: "place_id"`, 줄이 없어요.
   - `receipt_unknown_seen_place_is_ignored`.
-  - `test_batch_receipt_stays_test`: `flags`에 `test`가 든 영수증 → `batches.test = 1`.
+  - `test_batch_receipt_stays_test`: `flags`에 `test`가 든 영수증 → `batches.test = 1`, 폰 `test = 1`. 되살린 서버에 그 번호가 이미 살아 있어도(`seed::batch`) 200이고 살아 있는 줄은 그대로예요. 같은 번호로 `test`가 없는 영수증(다른 묶음)은 409 `batch_blocked`.
+  - `receipt_rechecks_live_numbers_even_if_rules_now_reject_it`: 되살린 서버에 `apple`/`TESTSN000012`(오늘 규칙으로는 손입력이 안 되는 12자리)를 `seed::batch`로 살려 둬요. 그 번호를 손입력으로 든 본문에 되살린 서버의 `receipt_key`로 `receipt::sign`한 영수증을 붙여 보내면 409 `batch_blocked`이고 `units[]`에 그 번호(500도 200도 아니에요).
   - `epoch_header_follows_settings`: 모든 답의 `X-Gp-Epoch`이 `hello`의 `epoch`과 같아요. `ts.run(rotate_epoch(&ts.state))` 뒤 둘 다 새 값. 앱 열쇠는 그대로 돼요(`GET me` 200). 되살린 서버의 `epoch`은 원래 서버와 달라요.
   - `verify_unit_cases`: `verify`가 맞는 영수증에 `Some`, `receipt: null`·`receipt: "x"`·`flags: "a"`·`sig` 63자에 `None`.
-- [ ] **Step 2: 실패 확인** — `cargo test --locked --test t13_receipt` → FAIL.
+- [ ] **Step 2: 실패 확인** — `cargo test --locked --test t14_receipt` → FAIL.
 - [ ] **Step 3: 구현** — 위대로.
-- [ ] **Step 4: 통과 확인** — `cargo test --locked` → PASS, `cargo check --locked --target x86_64-pc-windows-gnu` → 오류 0.
-- [ ] **Step 5: 커밋** — `git add inventory/server/src inventory/server/tests/t13_receipt.rs` → `feat(server): 서명이 맞는 영수증은 처음 등록한 사람·시각 그대로 다시 받기(되살린 DB)`
+- [ ] **Step 4: 통과 확인** — `cargo test --locked` → PASS, `cargo check --locked --target x86_64-pc-windows-gnu --all-targets` → 오류 0.
+- [ ] **Step 5: 커밋** — `git add inventory/server/src inventory/server/tests/t14_receipt.rs` → `feat(server): 서명이 맞는 영수증은 처음 등록한 사람·시각 그대로 다시 받기(되살린 DB)`
+
+### Task 15: 사진 — 묶음의 사진 목록, 사진 받기, 켤 때 맞춰 보기
+
+**Files:**
+- Create: `inventory/server/src/photos.rs`
+- Modify: `inventory/server/src/api_v1.rs`(주소 둘), `inventory/server/src/lib.rs`(모듈 선언, `build_state`에서 `photos::reconcile`), `inventory/server/src/testkit.rs`(`seed::jpeg`)
+- Test: `inventory/server/tests/t15_photos.rs`
+
+**Interfaces:**
+- Consumes: Task 1 `ServerConfig::{photos_dir, photos_tmp_dir}`·`Disk`·`FakeDisk`·`ids::{sha256_hex, is_sha256_hex, is_uuid_v4, new_hex32}`·`limits::{PHOTO_MAX, DISK_MIN}`·`kst_date`, Task 3 표 `photos`·`unit_photos`·`units`·`batches`·`local_kv`·`Db`, Task 4 `DoorClient::alert`, Task 9 `spawn_alert`·`TestServer::settle_alerts`, Task 5 `Out`·`ApiResult`·`Routes`·`drain`·`StartError`·`TestServer`(`disk`, `Http::put_bytes`), Task 6 `Gate`, Task 8 `Key`, Task 11 `register::{missing_photos, existing_reply}`(사진 줄은 등록이 `received_at = NULL`, `wanted_since = 받은 때`로 넣어요), Task 12 `arrows::apply`.
+- Produces(1B의 `/pc/photos`와 사진 상태 `stored`·`waiting`·`lost`, 계획 3의 사진 백업·되살리기가 써요):
+  - `pub fn path_of(cfg: &ServerConfig, sha256: &str) -> PathBuf` — `<data>/photos/<sha256 앞 2자>/<sha256>.jpg`(사진 폴더 나누기는 여기서 정했어요. 임시 폴더 `photos/tmp`와 겹치지 않아요).
+  - `pub fn stored(cfg: &ServerConfig, conn: &Connection, sha256: &str) -> rusqlite::Result<bool>` — `photos.received_at IS NOT NULL`이고 `path_of`의 파일이 있고 그 크기가 `photos.size`와 같을 때 참.
+  - `pub fn wanted(conn: &Connection, sha256: &str) -> rusqlite::Result<bool>` — 그 사진을 가진(`unit_photos.deleted = 0`) 폰 가운데 `state != 'rejected'`인 폰이 하나라도 있으면 참. `register::missing_photos`와 같은 기준이에요.
+  - `pub enum Action { Send, Later, Skip }`(`as_str()` = `send`·`later`·`skip`) · `pub const DISK_RETRY_S: u64 = 600;`
+  - `pub fn disk_low(st: &St) -> bool` — `st.disk.free_bytes(&st.cfg.photos_dir())`가 `Some(n)`이고 `n < DISK_MIN`(2,147,483,648)일 때만 참(못 읽으면 모자라지 않은 것으로 봐요).
+  - `pub fn reconcile(cfg: &ServerConfig, db: &Db, now_ms: i64) -> Result<usize, ApiError>` — 켤 때 한 번(`build_state`가 DB를 연 뒤, 듣기 전에. 계획 3의 되살리기 뒤에도 불러요): ① `photos_tmp_dir` 안의 파일을 모두 지워요(없으면 만들어요) ② `received_at IS NOT NULL`인데 `stored`가 거짓인 줄을 한 쓰기 트랜잭션에서 `size = NULL, received_at = NULL, wanted_since = now_ms`로 돌려요. 돌린 줄 수를 돌려줘요. 폰이 아직 그 사진을 갖고 있으면 목록(`send`)을 보고 다시 보내요(설계 5-5).
+  - 주소: `GET /batches/{batch_id}/photos` · `PUT /photos/{sha256}`. 둘 다 첫 인자 `Gate`, 그다음 `Key`. 열쇠의 범위는 가리지 않아요(사람 없는 열쇠·다른 묶음의 묶음 열쇠도 돼요, 약속 2-1의 표).
+  - `testkit::seed::jpeg(tag: &str, len: usize) -> Vec<u8>` — `FF D8 FF E0`으로 시작하고 나머지를 `tag`의 바이트로 되풀이해 채운 `len`바이트(태그가 다르면 SHA-256이 달라요).
+
+**`GET batches/{batch_id}/photos`**(약속 2-6): `batch_id`가 UUID v4가 아니면 400 `bad_request`(`field: "batch_id"`), 없는 묶음은 404 `not_found`(앱은 이것을 '되살린 DB'로 읽어요). 답 `{"state": <batches.state>, "photos": [{"sha256", "action"} …]}` — 그 묶음 폰들이 가진 사진을 겹치지 않게 (`unit_id`, `sha256`) 순으로. `action`: `stored`면 `skip` · 이 묶음에서 그 사진을 가진 폰이 모두 `rejected`면 `skip` · `disk_low`면 `later`이고 그 줄에만 `retry_after_s: 600` · 그 밖은 `send`.
+
+**`PUT photos/{sha256}`의 순서**(약속 2-6). **[계획에서 정함]** 약속 2-6의 '본문을 읽지 않고'는 '본문을 저장하지도 검사하지도 않고'로 읽어요. 1~4와 5의 413처럼 본문을 다 받기 전에 답이 정해지면, 남은 본문을 `drain(body, DRAIN_MAX)`으로 읽어 버린 **뒤에** 답해요(Global Constraints). 읽지 않고 답하면 큰 사진(약 1MB 이상)을 보내던 앱이 답 대신 연결 오류를 받아 그 사진을 끝없이 다시 보내요(약속 0-3).
+1. `Result<Gate, ApiError>`(버전 → 쓰기 멈춤) → `Result<Key, ApiError>`(401) → 이름이 `is_sha256_hex`가 아니면 400(`field: "sha256"`). 거절이면 `drain` 뒤에 답해요.
+2. `stored`면 `drain` 뒤 200 `{"stored":true}`(응답을 못 받고 다시 보낸 사진).
+3. `wanted`가 거짓이면 `drain` 뒤 409 `photo_not_wanted`.
+4. `disk_low`면 `drain` 뒤 503 `disk_low`(`retry_after_s: 600`). 이때 `local_kv`의 `alert_disk_low_date`가 오늘(한국 날짜)이 아니면 오늘로 적고 알림 `disk_low`(`n` = 남은 바이트 ÷ 1,048,576의 몫, 99,999까지)를 `auth::lockout::spawn_alert`로 보내요(실패는 로그만). 하루 한 번이에요(입구의 상한도 1, 약속 1-12).
+5. `Content-Length`는 보지 않아요(약속 0-5. 없는 본문(`Transfer-Encoding: chunked`)도 같은 길이에요). `photos_tmp_dir`에 `<new_hex32()>.part`를 만들고 본문(`axum::body::Body`)을 `http_body_util::BodyExt::frame()`으로 한 조각씩 받아 쓰면서 바이트를 세요. 합이 `PHOTO_MAX`(8,388,608)를 넘는 순간 쓰기를 멈추고 임시 파일을 지운 뒤, 남은 본문을 `drain` 하고 413 `too_large`. 조각을 못 읽으면(연결 끊김) 400 `bad_request`.
+6. 다 받으면 첫 세 바이트가 `FF D8 FF`이고 받은 바이트의 SHA-256이 이름과 같아야 해요(아니면 400 `photo_bad`). `sync_all` → 파일 닫기 → `path_of`로 이름 바꾸기(폴더가 없으면 만들고, 남아 있던 같은 이름 파일은 덮어요) → 짧은 쓰기 트랜잭션 `UPDATE photos SET size = <바이트 수>, received_at = <now>` → 200 `{"stored":true}`.
+- 임시 파일은 가드 `struct TempPhoto { path: PathBuf, file: Option<File> }`가 맡아요: `Drop`에서 파일을 **먼저 닫고** 지워요(윈도우는 열린 파일을 못 지워요). 이름을 바꾼 뒤에만 가드를 풀어요. 그래서 400·413·panic·연결 끊김(처리 중인 future가 버려져도) 어느 쪽이든 임시 파일이 남지 않고 DB는 '기다리는 중' 그대로예요.
+- `Content-Type`은 보지 않아요(JPEG인지는 파일 머리로 봐요). 사진 바이트·열쇠는 로그에 쓰지 않아요(`http` 줄의 경로에 사진 이름은 남아도 돼요).
+
+- [ ] **Step 1: 시험 쓰기**(`tests/t15_photos.rs`. 기본 세상, `ts.work_today("김시험", "창동")`. 둘째 묶음부터는 `batch_id`와 번호를 새로 써요. 사진 A·B·C = `seed::jpeg("A", 3000)`·`seed::jpeg("B", 3000)`·`seed::jpeg("C", 100_000)`, 이름은 각자의 `sha256_hex`. 등록 본문은 `testkit::body`로 만들고 폰의 `photos`에 `{"sha256": …, "kind": "label"}`을 넣어요)
+  - `register_then_list_then_put`: A·B를 가진 묶음 등록 → `missing_photos == [A, B]`(폰 순). 목록 → `state: "pending"`, 둘 다 `send`이고 줄의 칸은 정확히 `sha256`·`action`. `PUT A` → 200 `{"stored":true}`, `path_of(A)` 파일의 바이트가 보낸 것과 같고, `photos.size = 3000`, `received_at = T0`. 목록의 A는 `skip`, 같은 `batch_id`·같은 본문으로 다시 보내면 `missing_photos == [B]`.
+  - `stored_photo_again_is_200_without_reading_body`: A를 받은 뒤 빈 본문으로, 또 엉뚱한 바이트로 `PUT A` → 둘 다 200 `{"stored":true}`이고 파일 바이트는 그대로예요. 4,000,000바이트의 엉뚱한 본문으로 `PUT A`를 10번 이어서 → 10번 모두 클라이언트가 연결 오류 없이 200 `{"stored":true}`를 읽어요.
+  - `unwanted_is_409_before_body_checks`: 어느 묶음에도 없는 이름(64자 16진수)에 JPEG가 아닌 본문 → 409 `photo_not_wanted`(400이 아니에요). `photos`에 그 줄이 생기지 않아요. 4,000,000바이트 본문으로 10번 → 10번 모두 409를 읽어요.
+  - `photo_bad_cases`: 이름은 A인데 본문이 B → 400 `photo_bad` · 머리가 `FF D8 FF`가 아닌 3,000바이트(그 바이트의 SHA-256을 사진 이름으로 등록해 둬요) → 400 `photo_bad`. 두 번 다 사진 폴더에 그 파일이 없고 `received_at IS NULL`, 목록은 여전히 `send`, `photos_tmp_dir`가 비어 있어요.
+  - `size_limit_counts_bytes`: 정확히 8,388,608바이트의 사진 → 200 · 8,388,609바이트의 사진 → 413 `too_large`(10번 되풀이해도 늘 413을 읽어요), 그 파일이 없고 `photos_tmp_dir`가 비어 있어요.
+  - `chunked_body_is_counted_too`: `std::net::TcpStream`으로 기다리는 사진 이름에 `PUT /api/v1/photos/<이름> HTTP/1.1`을 `Host`·`X-Gp-App-Version: 0.1.0`·`Authorization: Bearer <열쇠>`·`Transfer-Encoding: chunked` 머리글(`Content-Length` 없이)과 64KB 조각들로 모두 8,388,609바이트 보내요 → 답이 413 `too_large`, `photos_tmp_dir`가 비어 있고 `received_at IS NULL`이에요.
+  - `half_upload_leaves_nothing_and_retry_is_stored`(Review Focus 4): C를 가진 묶음을 등록하고, `std::net::TcpStream`으로 `PUT /api/v1/photos/<C> HTTP/1.1`에 `Host`·`X-Gp-App-Version: 0.1.0`·`Authorization: Bearer <열쇠>`·`Content-Length: 100000` 머리글과 본문 앞 50,000바이트만 보내요 → `photos_tmp_dir`에 파일이 하나 생길 때까지 기다려요(2초까지. 받으면서 임시 파일에 쓴다는 것도 같이 봐요) → 연결을 닫아요 → 3초 안에 `photos_tmp_dir`가 비고, `path_of(C)`가 없고, `photos.received_at IS NULL`이고, 목록의 C는 `send`예요. 이어서 C 전체를 보통으로 `PUT` → 200, 파일 바이트가 C와 같아요.
+  - `disk_low_says_later_and_503`: A·B를 가진 묶음에서 A만 받은 뒤 `ts.disk.set(DISK_MIN - 1)` → 목록의 B는 `later`·`retry_after_s: 600`(A는 `skip`이고 `retry_after_s` 칸이 없어요). `PUT B` → 503 `disk_low`·`retry_after_s: 600`, `ts.settle_alerts()` 뒤 가짜 입구의 `alerts()`에 (`"disk_low"`, `None`, `Some(2047)`) 하나. 한 번 더 `PUT B` → `settle_alerts()` 뒤에도 알림은 그대로 하나. 이미 받은 A의 `PUT`은 200. `ts.disk.set(DISK_MIN)` → `PUT B` 200.
+  - `rejected_batch_photos_are_skipped`: B를 가진 묶음을 `arrows::apply(RejectBatch)` → 목록이 모두 `skip`, `PUT B` → 409 `photo_not_wanted`. 시계를 `+60_000` 하고 같은 B를 가진 다른 묶음이 들어오면 B의 `wanted_since` = 그 묶음을 받은 때(`T0 + 60_000`)이고, 그 묶음의 목록은 `send`이고 `PUT B`가 200.
+  - `one_photo_for_many_units`: 한 묶음의 두 폰과 다른 묶음의 한 폰이 A를 가짐 → `photos`에 A 줄 하나, `unit_photos` 셋. `PUT A` 한 번으로 두 묶음의 목록이 모두 `skip`.
+  - `startup_reconcile`: A를 받은 뒤 `std::fs::remove_file(path_of(A))`, `photos_tmp_dir`에 `junk.part`를 만들고, 시계를 `+60_000` → `restart()` → A의 `received_at IS NULL`·`size IS NULL`·`wanted_since = T0 + 60_000`, `photos_tmp_dir`가 비었고, 목록의 A는 `send`, 같은 `batch_id`로 다시 보낸 등록 답의 `missing_photos`에 A가 있어요. `PUT A` → 200. 받아 둔 채 파일이 멀쩡한 B는 그대로 받은 상태예요.
+  - `photo_routes_keys_and_ids`: 열쇠 없음 → 401 `unauthorized` · 공용 폰의 사람 없는 열쇠와 다른 묶음의 묶음 열쇠 → 목록 200·`PUT` 200 · `GET /api/v1/batches/<없는 UUID v4>/photos` → 404 `not_found` · `GET /api/v1/batches/abc/photos` → 400 `field: "batch_id"` · `PUT /api/v1/photos/XYZ` → 400 `field: "sha256"` · `GET /api/v1/batches/%FF/photos`·`PUT /api/v1/photos/%FF` → 400 `bad_request` JSON(axum 추출기의 글자 답이 아니에요, Task 5의 `api_scope`)이고 `X-Gp-*` 머리글이 있어요.
+  - `photos_in_write_stop`: `set_moving(true)` → `PUT` 503 `moving`, 목록은 200.
+- [ ] **Step 2: 실패 확인** — `cargo test --locked --test t15_photos` → FAIL(`photos` 모듈 없음).
+- [ ] **Step 3: 구현** — 위대로. `build_state`는 DB를 연 바로 뒤 `photos::reconcile(&cfg, &db, clock.now_ms())`을 부르고 실패하면 `StartError::Io`로 끝내요(`reconcile`의 쓰기는 `db.write_sync`예요. `build_state`가 런타임 밖이라서요). 조각 쓰기는 `std::fs::File::write_all`로 바로 해도 돼요(조각이 작고 전체가 8MB까지예요). 사진 폴더 이름 바꾸기는 `std::fs::rename`이에요(윈도우에서도 있던 파일을 덮어요).
+- [ ] **Step 4: 통과 확인** — `cargo test --locked` → PASS, `cargo check --locked --target x86_64-pc-windows-gnu --all-targets` → 오류 0.
+- [ ] **Step 5: 커밋** — `git add inventory/server/src inventory/server/tests/t15_photos.rs` → `feat(server): 사진 목록·받기(기다리는 사진만·8MB·JPEG·SHA-256·임시 파일 → 이름 바꾸기·디스크 모자람)와 켤 때 맞춰 보기`
+
+### Task 16: 번호 찾기 `lookup`, 최근 입고 `batches/recent`, 시험 묶음 6시간 뒤 반려
+
+**Files:**
+- Create: `inventory/server/src/lookup.rs`
+- Modify: `inventory/server/src/events.rs`(`app_events`), `inventory/server/src/intake/arrows.rs`(`reject_test_batch`), `inventory/server/src/jobs.rs`(`sweep_test_batches`, `start`에 돌기 하나), `inventory/server/src/api_v1.rs`(주소 둘), `inventory/server/src/lib.rs`(모듈 선언)
+- Test: `inventory/server/tests/t16_lookup.rs`
+
+**Interfaces:**
+- Consumes: Task 10 `numbers::normalize_query`·`models::by_id`·`ModelHit::to_app_json`, Task 7 `work::{current, view, place_of_store, place_name, Source}`, Task 8 `Key::person`·`key::role_of`, Task 12 `arrows::{apply, recompute_batch_state, Arrow}`(기록의 `place_id`·`reason`), Task 3 `events::{append, Actor, Role, APP_KINDS, BATCH_REJECTED}`·표, Task 6 `Gate`·`jobs::start`, Task 1 `limits::{RECENT_MS, TEST_BATCH_MS}`·`Timing::test_sweep_every`.
+- Produces:
+  - `events::app_events(conn: &Connection, unit_id: i64) -> rusqlite::Result<Vec<serde_json::Value>>` — 그 폰의 기록 가운데 `APP_KINDS` 다섯 종류만, 최근 것부터(`at DESC, event_id DESC`). 한 줄은 정확히 `{at, kind, actor, place_name, reason}`: `actor` = `actor_display`(없으면 `actor_name`, 그것도 없으면 `"서버"`), `place_name` = 기록의 `place_id`인 위치의 이름(없으면 `null`). `data` 칸은 읽지 않아요(약속 1-8의 '앱에 가는 기록'). 1B의 PC 번호 찾기는 모든 기록을 따로 읽어요.
+  - `intake::arrows::reject_test_batch(tx: &Transaction, batch_id: &str, now_ms: i64) -> Result<Vec<i64>, ApiError>` — 시험 묶음(`batches.test = 1`)의 `pending`·`stock` 폰을 모두 `rejected`(`rejected_via = 'test'`, `rejected_reason = '시험'`, `rejected_at = now`)로 바꾸고, 폰마다 기록 `batch_rejected`(`Actor::system()`, 사유 `시험`, `place_id` = 그 폰의 위치), 끝에 `recompute_batch_state`. 묶음이 `rejected`가 되면 `rejected_by = '서버'`, `rejected_at = now`, `rejected_reason = '시험'`(Task 12의 '최근 반려' 칸). 시험 묶음이 아니면 409 `bad_state`. 바꾼 `unit_id`들을 돌려줘요(설계 9-2: 확인까지 해 본 시험 폰도 같이).
+  - `jobs::sweep_test_batches(st: &St) -> Result<usize, ApiError>` — 쓰기 멈춤(`mode.write_stop()`이 `Some`)이면 아무것도 안 하고 `Ok(0)`. 아니면 쓰기 트랜잭션 하나에서 `test = 1`이고 `received_at + TEST_BATCH_MS <= now`(6시간, 서버가 받은 때부터)이며 `pending`·`stock` 폰이 남은 묶음마다 `reject_test_batch`. 바꾼 폰 수를 돌려줘요. `jobs::start`가 문이 열린 뒤 `test_sweep_every`(5분)마다 불러요(실패는 로그만).
+  - 주소: `GET /lookup`(물음값 `n`) · `GET /batches/recent`. 둘 다 첫 인자 `Gate`, 그다음 `Key`.
+
+**`GET lookup?n=`**(약속 2-6, 설계 8): 열쇠는 무엇이든 돼요(사람 없는 열쇠·묶음 열쇠, 출근 전에도. 입구를 부르지 않아요). `n`을 `normalize_query`(빈칸·하이픈 빼고 대문자) → 비었거나 40자를 넘거나 `n`이 없으면 400 `bad_request`(`field: "n"`). 같은 `number`의 폰을 브랜드·상태·시험 여부와 상관없이 모두, 그 묶음의 `registered_at`이 늦은 것부터(같으면 `unit_id`가 큰 것부터). 답 `{"query": <맞춘 글>, "units": [...]}`(없으면 빈 목록). 한 줄은 정확히 `{brand, number, state, place_name, defect, carrier, model, in_date, supplier_name, events}`이고 시험 폰에만 `"test": true`를 더해요(보통 폰에는 칸이 없어요). `model` = `models::by_id(units.model_id)`의 `to_app_json()` 또는 `null` · `place_name` = 폰의 지금 위치 · `in_date` = 묶음의 것 · `supplier_name` = 거래처가 있으면 `suppliers.name`, 없으면 묶음에 적은 `supplier_name`(둘 다 없으면 `null`) · `events` = `app_events`. 이 줄은 `lookup.rs`의 앱 전용 구조체로만 만들어요(입고가·결제·사진·묶음 번호를 넣을 자리가 없어요).
+
+**`GET batches/recent`**(약속 2-6, 설계 5-6): `key.person()`(사람 없는 열쇠는 403 `need_person`. 묶음 열쇠는 그 사람으로). 누구의 목록인지는 이렇게 정해요.
+- `role_of`가 `Office` → 내가 등록한 묶음(`reg_name` = 내 이름, 위치와 상관없이), `place: null`.
+- `Staff` → `work::current` → `view`. 근무 중이면 근무 매장, 아니면(출근 전이거나 `Source::None`) 소속 매장을 `place_of_store`로 위치로 바꿔요. 위치가 있으면 그 위치의 묶음(누가 등록했든), `place: {"place_id", "name"}`. 위치가 없으면(짝 없는 매장) `Office`처럼 내가 등록한 묶음과 `place: null`. `me`와 달리 여기서는 세대 값으로 열쇠를 끊지 않아요.
+- 둘 다 `batches.registered_at >= now − RECENT_MS`(14일. 경계는 들어가요)인 것만, `registered_at`이 늦은 것부터. 시험 묶음도 넣어요.
+
+답 `{"place": …, "batches": [...]}`. 한 줄은 정확히 `{batch_id, registered_at, registered_by, supplier_name, unit_count, state, reason}`이고 시험 묶음에만 `"test": true`. `registered_by` = `reg_display`, `supplier_name`은 `lookup`과 같은 규칙, `reason` = 상태가 `rejected`이면 `rejected_reason`, 아니면 `null`.
+
+- [ ] **Step 1: 시험 쓰기**(`tests/t16_lookup.rs`. 기본 세상. 등록은 진짜 `POST batches`로 하고(직원은 먼저 `ts.work_today`, 나중 묶음은 본문의 `registered_at`을 그때의 서버 시계로 바꿔 넣어요), 확인·반려는 `ts.write(|tx| arrows::apply(…))`로 해요. 확인하는 사람 = `박시험`의 `Actor`(`role: Office`, `display: "사무실(왕) 박시험"`))
+  - `lookup_shape_and_app_events`: `seed::model` A와 그 `gtin` → `김시험`이 `창동` 근무 중 `0000001`(그 `gtin`)을 등록 → `Confirm` → `GET lookup?n=0000001` → 줄 하나, 칸이 위 목록과 정확히 같고 `state: "stock"`, `place_name: "창동"`, `model`의 칸이 정확히 넷, `supplier_name: "시험거래처"`, `in_date: "2026-12-04"`, `carrier: "SKT"`, `defect: false`. `events` = `[{kind: "batch_confirmed", actor: "사무실(왕) 박시험", place_name: "창동", reason: null, at: …}, {kind: "batch_registered", actor: "다산 김시험 · 창동", place_name: "창동", reason: null, at: T0}]`이고 줄마다 칸이 정확히 다섯이에요.
+  - `lookup_shows_only_app_kinds`: 그 폰에 `events::append`로 `cost_set`(`data` = `{"before":null,"after":7777777,"auto":false}`)·`payment_set`·`unit_edited`·`obs_same_number_other_model` 기록을 더해도 `events`는 그대로 둘이고, 답의 바이트에 `7777777`·`before`·`after`가 없어요.
+  - `lookup_normalizes_query`: `n=testsn-0001`과 `n=%20TESTSN%200001%20` → 둘 다 `query: "TESTSN0001"`이고 그 폰이 나와요. `n=`·`n=---`·41자·`n` 없음 → 400 `field: "n"`.
+  - `lookup_lists_every_life_newest_first`: 묶음 A를 `RejectBatch`(사유 `다른 매장 박스`) → 같은 번호를 묶음 B로 등록(시계 `+60_000`, `registered_at = T0 + 60_000`) → 두 줄이고 B(`pending`)가 먼저, A는 `rejected`이며 A의 `events` 맨 앞이 `{kind: "batch_rejected", reason: "다른 매장 박스"}`.
+  - `lookup_marks_test_units_and_typed_supplier`: `테스트`가 등록한 폰 → 그 줄에 `test: true` · 보통 폰의 줄에는 `test` 칸이 없어요 · `supplier_name: "새거래처"`로 등록한 묶음의 폰 → `supplier_name: "새거래처"`.
+  - `lookup_any_key_any_time`: 공용 폰의 사람 없는 열쇠 200 · 묶음 열쇠 200 · 출근 전 `김시험` 200 · 열쇠 없음 401 · 모르는 번호 → `units: []`. 앞뒤로 `door.count("today")`가 같아요.
+  - `recent_for_staff_is_the_work_place`: `김시험`(`registered_at = T0`)·`이시험`(`T0 + 60_000`)이 `창동` 근무로 하나씩, `박시험`이 `place_id` = `다산`으로 하나 등록 → `김시험`(소속 `다산`, 오늘 `창동` 근무)의 `recent` = `창동`의 둘(`이시험` 것이 먼저), `place: {"place_id": <창동>, "name": "창동"}`, 줄의 칸이 정확히 일곱. 경계는 `이시험`(소속 `창동`이라 출근 기록이 없는 날에도 `창동`)으로 봐요: 시계를 `T0 + 14일` → 둘 다 있어요 · `T0 + 14일 + 1` → `김시험`의 묶음이 빠져요.
+  - `recent_before_clock_in_uses_home_place`: 출근을 찍지 않은 `김시험` → `place.name: "다산"`, `다산`의 묶음(`박시험`이 넣은 것)이 보여요.
+  - `recent_for_office_and_unmapped_is_mine`: `박시험` → `place: null`, 자기가 등록한 묶음만(위치와 상관없이). `김시험`이 `신규점`(짝 없음)에 근무 → `place: null`, `김시험`이 등록한 묶음만.
+  - `recent_shows_state_reason_and_test`: 반려된 묶음 → `state: "rejected"`, `reason: "다른 매장 박스"` · 확인된 묶음 → `state: "confirmed"`, `reason: null` · `테스트`(소속 `다산`)의 묶음 → `test: true`.
+  - `recent_needs_person`: 공용 폰의 사람 없는 열쇠 → 403 `need_person` · 그 폰의 묶음 열쇠(`이시험`) → 200이고 `이시험`의 목록이에요.
+  - `test_batch_is_rejected_6_hours_after_received`: `테스트`가 3대 등록 → 1대 `RemoveUnit` → `Confirm`(2대 `stock`). 같은 때 `김시험`의 보통 묶음도 하나. 시계를 `T0 + 6시간 − 1` → `ts.run(jobs::sweep_test_batches(&ts.state))` = 0 · `T0 + 6시간` → 2. 두 폰은 `rejected`·`rejected_via = 'test'`·`rejected_reason = '시험'`, 뺀 폰은 `rejected_via = 'remove'` 그대로, 묶음은 `rejected`이고 `rejected_by = '서버'`·`rejected_at = T0 + 6시간`·`rejected_reason = '시험'`, `batch_rejected` 기록 둘(`actor_role = 'system'`), 번호 찾기의 그 기록은 `actor: "서버"`. 보통 묶음은 그대로. 한 번 더 부르면 0. 그 시험 묶음의 `UndoRejectBatch` → 409 `bad_state`.
+  - `test_sweep_waits_in_write_stop`: 6시간 뒤 `set_moving(true)` → 0이고 그대로 · `set_moving(false)` → 바꿔요.
+  - `test_sweep_runs_on_its_own`: `Opts`의 `timing.test_sweep_every` = 100ms로 시작 → `테스트`가 등록 → 시계 `+6시간` → 1초 안에 그 폰이 `rejected`예요.
+- [ ] **Step 2: 실패 확인** — `cargo test --locked --test t16_lookup` → FAIL(`lookup` 없음).
+- [ ] **Step 3: 구현** — 위대로. `recent`가 부르는 `work::current`의 입구 호출은 트랜잭션 밖이에요(읽기 연결만 써요).
+- [ ] **Step 4: 통과 확인** — `cargo test --locked` → PASS, `cargo check --locked --target x86_64-pc-windows-gnu --all-targets` → 오류 0.
+- [ ] **Step 5: 커밋** — `git add inventory/server/src inventory/server/tests/t16_lookup.rs` → `feat(server): 번호 찾기·최근 입고(앱 전용 모양, 앱에 가는 기록만)와 시험 묶음 6시간 뒤 반려`
+
+### Task 17: 값이 새지 않음 · 모든 주소의 머리글과 문지기
+
+**Files:**
+- Create: `inventory/server/tests/t17_no_leak.rs`
+- Modify: `inventory/server/src/testkit.rs`(`FORBIDDEN_APP_KEYS`·`forbidden_keys_in`)
+- Test: `inventory/server/tests/t17_no_leak.rs`
+
+**Interfaces:**
+- Consumes: Task 5 `api_v1::route_list`·`TestServer`·`testkit::db_bytes`·`Opts`(Task 6의 `wait_gate`)·`Http`·`Resp`, Task 4 `FakeDoor`·`FakeMode`·`DoorState`, Task 6 `ModeCtl`·`Gate`, Task 8 `auth::devices::{approve, share}`·`TestServer::{login, login_on}`·`seed::office`, Task 9 `roster::sweep`·`TestServer::settle_alerts`, Task 10 `seed::{model, model_key}`, Task 11 `testkit::body`, Task 12 `arrows::apply`, Task 15 `seed::jpeg`, 그리고 `/api/v1`의 모든 주소.
+- Produces(계획 1B·4가 써요):
+  - `testkit::FORBIDDEN_APP_KEYS: [&str; 17]` = `cost` `cost_auto` `cost_cleared` `cost_rule` `cost_wait` `cost_wait_count` `cost_wait_fill` `payment` `payment_own` `payment_methods` `default_payment` `release_price` `marks` `data` `auto` `before` `after`(약속 2-1) · `pub fn forbidden_keys_in(v: &serde_json::Value) -> Vec<String>`(모든 깊이의 객체 칸 이름을 보고 걸린 경로를 `units[0].cost`처럼 돌려줘요. 계획 4의 끝에서 끝 시험도 이것으로 봐요).
+
+**값이 새지 않음 시험의 등록부**(설계 13장 '새 API가 생겼는데 시험 목록에 없으면 시험이 실패해요'): `t17_no_leak.rs` 안의 `fn samples(ts: &TestServer) -> Vec<Sample>`(`struct Sample { method: &'static str, pattern: &'static str, what: &'static str, resp: Resp }`)가 주소마다 진짜 요청으로 답을 모아요. `pattern`은 `route_list()`의 글 그대로예요(`/batches/{batch_id}/photos`). 시험 전에 값이 될 만한 것을 DB에 일부러 넣어 둬요: 설정 `payment_methods = ["여신","시험결제"]`(그 뒤 `settings.reload`), 거래처 `default_payment = '시험결제'`·`cost_rule = 'cost_wait'`, 모델명 `release_price = 3333333`, 확인된 폰 `cost = 7777777`·`cost_auto = 1`·`payment = '시험결제'`, 그 묶음 `payment = '시험결제'`·`payment_own = 1`, 그 폰의 `cost_set`·`payment_set` 기록(`data`에 `before`·`after`·`auto`). 모아야 하는 답(적어도 이것):
+- `GET /hello` · `POST /login`(`ok`, `pending`, 401) · `POST /login/wait`(`pending`, `ok`) · `POST /logout`
+- `GET /me`(근무 중인 직원, 개통실, 공용 폰의 사람 없는 열쇠, 묶음 열쇠) · `GET /lists`
+- `POST /check`(`new`·`blocked`·`blocked_other_model`·`rejected_before`·`invalid`가 다 든 한 번)
+- `POST /batches`(새 200, 같은 `batch_id`의 200, 409 `batch_blocked`, 400 `bad_number`, 400 `bad_carrier`)
+- `GET /batches/{batch_id}/photos` · `PUT /photos/{sha256}`(200, 409 `photo_not_wanted`)
+- `GET /lookup`(값을 넣어 둔 그 폰) · `GET /batches/recent`(직원, 개통실)
+
+- [ ] **Step 1: 시험 쓰기**(`tests/t17_no_leak.rs`)
+  - `route_list_is_the_contract_table`: `route_list()`를 정렬한 것이 정확히 이 열두 줄이에요(약속 2-1): `GET /hello` · `POST /login` · `POST /login/wait` · `POST /logout` · `GET /me` · `GET /lists` · `POST /check` · `POST /batches` · `GET /batches/{batch_id}/photos` · `PUT /photos/{sha256}` · `GET /lookup` · `GET /batches/recent`.
+  - `every_route_has_a_sample`: `samples()`의 (`method`, `pattern`) 모음과 `route_list()`의 모음이 같아요. 다르면 빠진 주소를 실패 글에 적어요(주소를 더하고 견본을 잊으면 여기서 실패).
+  - `no_cost_or_payment_reaches_the_app`: 모든 견본의 본문이 JSON 객체이고 `forbidden_keys_in(본문) == []`이며, 본문 바이트에 `7777777`·`3333333`·`시험결제`가 없어요. 실패 글에는 `what`과 걸린 경로만 적어요(본문 전체를 찍지 않아요).
+  - `forbidden_keys_in_finds_any_depth`: `{"a":[{"b":{"cost":1}}],"data":null}` → `["a[0].b.cost", "data"]` · `{"costs":1,"payment_x":2}` → `[]`.
+  - `every_api_answer_has_the_headers`: 모든 견본 + 주소마다 틀린 메서드 하나(405 `method_not_allowed`) + `GET /api/v1/nope`(404 `not_found`) + 정확히 1,048,577바이트의 `POST /api/v1/check`(413 `too_large`) + 정확히 8,388,609바이트의 `PUT /api/v1/photos/<기다리는 사진>`(413 `too_large`. 둘 다 맞는 열쇠·버전 머리글과 함께, 보통의 `Http`로 보내요. 서버가 남은 본문을 버리고 답해서 연결 오류가 나지 않아요) — 모두 `Cache-Control: no-store`, `X-Robots-Tag: noindex, nofollow`, `X-Gp-Epoch`(= `hello`의 `epoch`), `X-Gp-Now`(정수), `Content-Type: application/json; charset=utf-8`이 있고, 200이 아닌 답의 본문은 `{"error":{"code": 글, "message": 비지 않은 글, …}}`이에요.
+  - `every_route_checks_the_version_first`: `hello`를 뺀 모든 주소에 자리 값(`{batch_id}` → 새 UUID v4, `{sha256}` → `a` 64자)을 넣고, 버전 머리글도 열쇠도 없이, 본문은 `"x"`로 → 모두 403 `app_too_old`이고 `min_app_version: "0.1.0"`(401·400·404가 아니에요). `hello`는 200.
+  - `write_routes_stop_before_the_key`: `set_moving(true)`, 버전은 맞고 열쇠는 없이 → `GET`이 아니고 `POST /check`도 아닌 주소는 모두 503 `moving`, `GET` 주소와 `POST /check`는 401 `unauthorized`예요(처리기의 첫 인자가 `Gate`·`GateRead`라는 것을 주소마다 확인해요: Task 6).
+  - `not_active_and_busy_answer_only_hello`: ① 열쇠를 받아 둔 서버를 `not_active`로 → `hello`를 뺀 모든 주소가 맞는 열쇠·버전과 함께여도 503 `not_active`, `hello`는 200 ② `wait_gate: false`, `startup_gate` 5초, `set_delay(Some("hello"), None, 2초)`로 띄운 서버 → `hello`를 뺀 모든 주소가 503 `busy`, `hello`는 200.
+  - `no_secret_anywhere_after_all_samples`: `door.set_pin("김시험", "73519046")` 뒤 `samples()`를 모으고(그 안의 `김시험` 로그인은 이 비밀번호로), `86420975`로 틀린 로그인을 11번 해서 알림을 하나 보내고(`settle_alerts`), `ts.run(roster::sweep(&ts.state))`까지 해요. 그다음 `ts.log.lines()`, `events`·`local_kv`·`login_failures`·`today_seen`의 모든 칸, `format!("{:?}", ts.door.seen())` 어디에도 `73519046`·`86420975`·`TEST-DOOR-KEY`·받은 모든 `gp1_`·`gw1_` 글·설정 `receipt_key`의 16진수 글이 없어요. 실패 글에는 어디서 찾았는지만 적어요(값을 찍지 않아요).
+- [ ] **Step 2: 실패 확인** — `cargo test --locked --test t17_no_leak` → FAIL(`FORBIDDEN_APP_KEYS` 없음). 앞 Task들이 만든 주소에서 값이 새거나 머리글이 빠졌으면 여기서 함께 드러나요. 그때는 그 주소의 앱 전용 구조체를 고쳐요(시험을 느슨하게 하지 않아요).
+- [ ] **Step 3: 구현** — `testkit.rs`에 `FORBIDDEN_APP_KEYS`·`forbidden_keys_in`을 더해요. 나머지는 시험 파일 안이에요.
+- [ ] **Step 4: 통과 확인** — `cargo test --locked` → PASS(t01~t17 모두). `cargo check --locked --target x86_64-pc-windows-gnu --all-targets` → 오류 0.
+- [ ] **Step 5: 커밋** — `git add inventory/server/src/testkit.rs inventory/server/tests/t17_no_leak.rs` → `test(server): 앱 응답에 값이 새지 않음(주소 등록부)·비밀이 남지 않음·모든 주소의 머리글과 문지기`
+
+### Task 18: 스크립트용 시험 서버와 README
+
+**Files:**
+- Create: `inventory/server/examples/testkit_server.rs`, `inventory/server/README.md`, `inventory/server/tests/t18_commands.rs`
+- Modify: `inventory/server/Cargo.toml`(`[[example]]` 하나만. 의존성은 그대로), `inventory/server/src/testkit.rs`(`TestServer::command`)
+- Test: `inventory/server/tests/t18_commands.rs`
+
+**Interfaces:**
+- Consumes: Task 5 `TestServer`·`Opts`, Task 4 `FakeDoor`·`FakeMode`·`DoorState`, Task 6 `TestServer::hello_now`·`HelloOutcome`·`ModeCtl`, Task 8 `auth::devices::{approve, reject, release, share}`·`TestServer::login`·`seed::office`, Task 10 `seed::{model, model_key}`, Task 12 `arrows::apply`, Task 16 `jobs::sweep_test_batches`.
+- Produces(계획 1B·4가 써요):
+  - `TestServer::command(&self, line: &str) -> Result<String, String>` — 빈칸으로 나눈 글 명령 하나를 해요(아래 표). 답은 `Ok("")` 또는 `Ok(<값>)`, 실패는 `Err(<까닭>)`: 모르는 명령은 `"unknown command: <첫 낱말>"`, 인자가 틀리면 `"bad arguments"`. 1B는 PC 시험에 필요한 명령을 같은 `match`에 더해요.
+  - `examples/testkit_server.rs`(`Cargo.toml`에 `[[example]] name = "testkit_server"`, `required-features = ["testkit"]`): `cargo run --locked --features testkit --example testkit_server -- [--now <ms>] [--data-dir <폴더>] [--no-world]` → `TestServer::start_with(Opts { … })` → stdout 첫 줄 `READY http://127.0.0.1:<포트>` → stdin 한 줄마다 `command` → stdout 한 줄(`OK`, `OK <값>`, `ERR <까닭>`)을 쓰고 바로 flush. `quit`이나 stdin 끝에서 서버를 끄고 0으로 끝나요. 로그는 stderr로만 가요. 다른 인자는 사용법을 stderr에 찍고 2로 끝나요.
+
+| 명령 | 하는 일 | 답 |
+|---|---|---|
+| `now` | 서버 시계 | `OK <ms>` |
+| `clock set <ms>` · `clock add <ms>` | `TestClock` | `OK` |
+| `door mode <normal\|not_active\|bad_key\|no_answer\|old_deploy\|access_setting\|quota>` | `FakeDoor::set_mode`(뒤의 셋은 `NonJson(…)`) | `OK` |
+| `door person <이름> <비밀번호> <소속>` · `door set_pin <이름> <비밀번호>` · `door remove <이름>` | `FakeDoor::{add_person, set_pin, remove_person}` | `OK`(비밀번호를 답·로그에 되풀이하지 않아요) |
+| `door clock_in <이름> <YYYY-MM-DD> [매장]` · `door clock_out <이름> <YYYY-MM-DD>` | `FakeDoor::{clock_in, clock_out}`(매장이 없으면 `None`) | `OK` |
+| `hello` | `hello_now()` | `OK ok` · `OK not_active` · `OK down` |
+| `mode moving <on\|off>` · `mode clock_wrong <on\|off>` | `ModeCtl` | `OK` |
+| `disk <바이트>` | `FakeDisk::set` | `OK` |
+| `seed office <이름>` | `seed::office` | `OK` |
+| `seed model <모델명> <색상> <gtin>` | `seed::model` + `seed::model_key("gtin", …)` | `OK <model_id>` |
+| `devices` | 기기 목록 | `OK <JSON 한 줄: [{"device_id","install_id","person","state","shared"}]>` |
+| `device <approve\|reject\|release\|share> <device_id>` | `auth::devices`의 그 함수(누가 = 관리자 `Actor`: `name: "관리자"`, `role: Admin`, `display: "관리자"`) | `OK`(실패는 `ERR <code>`) |
+| `batch <confirm\|reject> <batch_id> [사유]` | `arrows::apply`(누가 = `박시험` 개통실 `Actor`) | `OK`(실패는 `ERR <code>`) |
+| `sweep_test` | `jobs::sweep_test_batches` | `OK <n>` |
+
+- [ ] **Step 1: 시험 쓰기**(`tests/t18_commands.rs`)
+  - `testkit_commands_for_scripts`: `now` → `Ok("1796360703000")` · `clock add 5000` 뒤 `now` → `Ok("1796360708000")` · `door set_pin 김시험 86420975` → `Ok("")`이고 `김시험`이 `86420975`로 로그인돼요 · `door mode not_active` + `hello` → `Ok("not_active")` · `door mode normal` + `hello` → `Ok("ok")` · `devices`의 JSON에서 고른 앱 기기에 `device share <id>` → 그 열쇠의 `GET me`가 `person: null` · `nope` → `Err`이고 `unknown command: nope`로 시작 · `clock add x` → `Err("bad arguments")`. 모든 답과 `ts.log.lines()`에 `86420975`가 없어요.
+- [ ] **Step 2: 실패 확인** — `cargo test --locked --test t18_commands` → FAIL(`command` 없음).
+- [ ] **Step 3: 구현** — `testkit.rs`에 `command`를 더하고 `examples/testkit_server.rs`를 위대로 써요. `Cargo.toml`에는 이것만 더해요:
+
+```toml
+[[example]]
+name = "testkit_server"
+required-features = ["testkit"]
+```
+
+  `README.md`(해요체)에는 이 다섯 덩어리만 써요: ① 무엇인지(1A의 범위와, 1B·2·3·4가 맡는 것 한 줄씩) ② 돌리기(`cargo run --locked -- run --data-dir <폴더> [--listen 127.0.0.1:47180]`, 127.0.0.1에만 들어요) ③ 시험(`cargo test --locked`, 윈도우 타입 확인 `cargo check --locked --target x86_64-pc-windows-gnu --all-targets`, core는 `cd inventory && cargo test -p goodphone-core`) ④ 스크립트용 시험 서버(실행 명령, `READY` 줄, 위 명령 표) ⑤ 진짜 exe 빌드(`cargo build --release --locked`. `testkit`을 넣지 않아요. `panic = "unwind"`인 까닭 한 줄). 비밀번호·키·진짜 이름은 예시에도 쓰지 않아요.
+- [ ] **Step 4: 통과 확인** — `cargo test --locked` → PASS(t01~t18 모두). `cargo check --locked --target x86_64-pc-windows-gnu --all-targets` → 오류 0. `cargo build --locked --features testkit --example testkit_server` → `Finished`. `printf 'now\nquit\n' | cargo run -q --locked --features testkit --example testkit_server` → 두 줄 `READY http://127.0.0.1:<포트>`와 `OK 1796360703000`, 끝 상태 0.
+- [ ] **Step 5: 커밋** — `git add inventory/server/Cargo.toml inventory/server/src/testkit.rs inventory/server/examples/testkit_server.rs inventory/server/README.md inventory/server/tests/t18_commands.rs` → `test(server): 스크립트용 시험 서버(글 명령)와 README`
