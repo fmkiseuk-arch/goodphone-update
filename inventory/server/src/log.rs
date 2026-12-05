@@ -59,6 +59,11 @@ impl Log {
     }
 }
 
+/// 로그에 적는 I/O 오류의 종류(`io::ErrorKind`의 이름, 예: `PermissionDenied`). 오류 글은 적지 않아요.
+pub fn io_kind(e: &io::Error) -> String {
+    format!("{:?}", e.kind())
+}
+
 fn escape_controls(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for c in text.chars() {

@@ -56,7 +56,11 @@ fn world() -> World {
 
 fn world_with(timing: Timing, door_url: Value, door_key: Value) -> World {
     let dir = tempfile::tempdir().unwrap();
-    let db = Db::open(&dir.path().join("db").join("goodphone.sqlite")).unwrap();
+    let db = Db::open(
+        &dir.path().join("db").join("goodphone.sqlite"),
+        Log::memory(),
+    )
+    .unwrap();
     db.write_sync(move |tx| {
         settings::set_json(tx, "door_url", &door_url)?;
         settings::set_json(tx, "door_key", &door_key)?;
@@ -69,8 +73,8 @@ fn world_with(timing: Timing, door_url: Value, door_key: Value) -> World {
     let clock = Arc::new(ServerClock::new(pc.clone()));
     let fake = FakeDoor::new(pc.clone(), DOOR_KEY);
     let mode_file = dir.path().join("mode.json");
-    let mode = ModeCtl::load(mode_file.clone());
     let log = Log::memory();
+    let mode = ModeCtl::load(mode_file.clone(), log.clone());
     let door = DoorClient::new(
         fake.clone(),
         settings.clone(),
@@ -337,7 +341,7 @@ async fn not_active_reply_enters_mode_and_writes_file() {
     assert_eq!(file["since_at"], json!(T0));
 
     // 다시 켜면 파일을 보고 처음부터 그 상태이고 문도 열려 있어요.
-    let again = ModeCtl::load(w.mode_file.clone());
+    let again = ModeCtl::load(w.mode_file.clone(), Log::memory());
     assert!(again.not_active());
     assert!(again.gate_open());
 
@@ -345,7 +349,7 @@ async fn not_active_reply_enters_mode_and_writes_file() {
     assert!(!w.mode.not_active());
     let file: Value = serde_json::from_str(&fs::read_to_string(&w.mode_file).unwrap()).unwrap();
     assert_eq!(file, json!({"mode": "normal"}));
-    let third = ModeCtl::load(w.mode_file.clone());
+    let third = ModeCtl::load(w.mode_file.clone(), Log::memory());
     assert!(!third.not_active());
     assert!(!third.gate_open());
 }
@@ -353,26 +357,26 @@ async fn not_active_reply_enters_mode_and_writes_file() {
 #[test]
 fn mode_file_missing_or_broken_is_normal() {
     let dir = tempfile::tempdir().unwrap();
-    let missing = ModeCtl::load(dir.path().join("mode.json"));
+    let missing = ModeCtl::load(dir.path().join("mode.json"), Log::memory());
     assert!(!missing.not_active());
     assert!(!missing.gate_open());
     for text in ["{", "", "[]", "{\"mode\":\"normal\"}", "{\"mode\":1}"] {
         let file = dir.path().join("mode.json");
         fs::write(&file, text).unwrap();
-        let mode = ModeCtl::load(file);
+        let mode = ModeCtl::load(file, Log::memory());
         assert!(!mode.not_active(), "{text}");
         assert!(!mode.gate_open(), "{text}");
     }
     let file = dir.path().join("mode.json");
     fs::write(&file, "{\"mode\":\"not_active\"}").unwrap();
-    assert!(ModeCtl::load(file).not_active());
+    assert!(ModeCtl::load(file, Log::memory()).not_active());
 }
 
 #[test]
 fn mode_flag_rises_even_when_the_file_cannot_be_written() {
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("no-such-folder").join("mode.json");
-    let mode = ModeCtl::load(file.clone());
+    let mode = ModeCtl::load(file.clone(), Log::memory());
     assert!(mode.enter_not_active(T0));
     assert!(mode.not_active());
     assert!(!file.exists());
@@ -381,10 +385,53 @@ fn mode_flag_rises_even_when_the_file_cannot_be_written() {
 }
 
 #[test]
+fn mode_file_write_failure_is_logged() {
+    // `mode.json` 자리가 폴더라 이름 바꾸기가 실패해요(리눅스·윈도우 모두). 깃발은 그대로 바뀌고, 못 쓸 때마다
+    // 파일과 오류 종류를 적은 로그 한 줄이 남아요.
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("mode.json");
+    fs::create_dir_all(file.join("inner")).unwrap();
+    let log = Log::memory();
+    let mode = ModeCtl::load(file.clone(), log.clone());
+    let failed = |log: &Log| -> Vec<String> {
+        log.lines()
+            .into_iter()
+            .filter(|line| line.contains("mode.json"))
+            .collect()
+    };
+    let kind_of = |line: &str| -> Option<String> {
+        line.split(' ')
+            .find_map(|field| field.strip_prefix("kind="))
+            .map(str::to_string)
+    };
+
+    assert!(mode.enter_not_active(T0));
+    assert!(mode.not_active());
+    let lines = failed(&log);
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert!(
+        kind_of(&lines[0]).is_some_and(|kind| !kind.is_empty()),
+        "{}",
+        lines[0]
+    );
+
+    mode.leave_not_active();
+    assert!(!mode.not_active());
+    let lines = failed(&log);
+    assert_eq!(lines.len(), 2, "{lines:?}");
+    assert!(
+        kind_of(&lines[1]).is_some_and(|kind| !kind.is_empty()),
+        "{}",
+        lines[1]
+    );
+    assert!(file.is_dir());
+}
+
+#[test]
 fn mode_flags_and_write_stop_order() {
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("mode.json");
-    let mode = ModeCtl::load(file.clone());
+    let mode = ModeCtl::load(file.clone(), Log::memory());
     assert_eq!(
         (
             mode.not_active(),

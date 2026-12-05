@@ -130,6 +130,48 @@ fn no_value_at_all_is_none() {
 }
 
 #[test]
+fn fresh_save_failure_is_logged() {
+    // 오늘 근무를 저장하지 못해도(트리거로 막아요) 입구의 답은 그대로 주고, 무엇을 못 했는지와 SQLite 코드를
+    // 로그에 남겨요. SQL 글과 SQLite가 붙인 글은 남기지 않아요.
+    let ts = TestServer::start();
+    ts.door.clock_in(NAME, TODAY, Some("창동"));
+    ts.write(|tx| {
+        tx.execute_batch(
+            "CREATE TRIGGER no_seen BEFORE INSERT ON today_seen
+             BEGIN SELECT RAISE(ABORT, 'blocked-by-test'); END;",
+        )
+    })
+    .unwrap();
+
+    let s = ts.run(fresh(&ts.state, NAME, None)).unwrap();
+    assert!(s.working);
+    assert_eq!(row_count(&ts), 0);
+    let lines = ts.log.lines();
+    let named = |what: &str| -> Vec<String> {
+        lines
+            .iter()
+            .filter(|line| line.split(' ').nth(1) == Some(what))
+            .cloned()
+            .collect()
+    };
+    assert_eq!(named("work_save").len(), 1, "{lines:?}");
+    let db = named("db");
+    assert_eq!(db.len(), 1, "{lines:?}");
+    // RAISE(ABORT)는 SQLITE_CONSTRAINT_TRIGGER(19 + 7 × 256 = 1811)예요.
+    assert!(
+        db[0].contains("cause=sqlite:ConstraintViolation:1811"),
+        "{}",
+        db[0]
+    );
+    for line in &lines {
+        assert!(
+            !line.contains("blocked-by-test") && !line.contains("INSERT"),
+            "{line}"
+        );
+    }
+}
+
+#[test]
 fn fresh_with_at_does_not_overwrite_today() {
     let ts = TestServer::start();
     ts.door.clock_in(NAME, TODAY, Some("창동"));
