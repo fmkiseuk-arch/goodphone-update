@@ -126,7 +126,8 @@ pub fn load_or_create_server_id(cfg: &ServerConfig) -> io::Result<String> {
 }
 
 /// 임시 파일에 다 쓰고 디스크에 내린 뒤 이름을 바꿔요. 도중에 전기가 나가도 반쯤 쓴 파일이 남지 않아요.
-fn write_whole_file(path: &Path, text: &str) -> io::Result<()> {
+/// 서버 상태 깃발 파일(`mode`)도 이것으로 써요.
+pub(crate) fn write_whole_file(path: &Path, text: &str) -> io::Result<()> {
     let tmp = path.with_extension("tmp");
     let mut file = fs::File::create(&tmp)?;
     file.write_all(text.as_bytes())?;
