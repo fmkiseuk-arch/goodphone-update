@@ -1,10 +1,13 @@
-//! 뒤에서 도는 일: 켠 뒤 첫 `hello`의 문 열기와 `hello` 돌기(약속 3-1), 하루 명단(설계 4-4). 시험 묶음
-//! 반려도 나중에 같은 `start`에 더해요.
+//! 뒤에서 도는 일: 켠 뒤 첫 `hello`의 문 열기와 `hello` 돌기(약속 3-1), 하루 명단(설계 4-4), 오래된 시험 묶음
+//! 반려(설계 9-2).
 
 use crate::auth::roster;
 use crate::config::Timing;
 use crate::db::settings::rotate_epoch;
 use crate::door::{DoorErr, DoorState};
+use crate::error::ApiError;
+use crate::intake::arrows;
+use crate::limits::TEST_BATCH_MS;
 use crate::St;
 use std::sync::Arc;
 use tokio::task::JoinHandle;
@@ -107,9 +110,51 @@ pub fn start(st: &St) -> JobsHandle {
             }
         })
     };
+    // 문이 열린 뒤부터 `test_sweep_every`마다 오래된 시험 묶음을 반려해요(실패는 로그만).
+    let sweep = {
+        let st = Arc::clone(st);
+        tokio::spawn(async move {
+            tokio::time::sleep(timing.startup_gate).await;
+            loop {
+                if let Err(e) = sweep_test_batches(&st).await {
+                    st.log.line("test_sweep", &[("result", e.code.to_string())]);
+                }
+                tokio::time::sleep(timing.test_sweep_every).await;
+            }
+        })
+    };
     JobsHandle {
-        tasks: vec![gate, hello],
+        tasks: vec![gate, hello, sweep],
     }
+}
+
+/// 받은 지 6시간(`TEST_BATCH_MS`)이 된 시험 묶음의 `pending`·`stock` 폰을 모두 반려해요(한 쓰기 트랜잭션).
+/// 쓰기 멈춤이면 아무것도 하지 않아요. 바꾼 폰 수를 돌려줘요.
+pub async fn sweep_test_batches(st: &St) -> Result<usize, ApiError> {
+    if st.mode.write_stop().is_some() {
+        return Ok(0);
+    }
+    let now = st.clock.now_ms();
+    st.db
+        .write(move |tx| {
+            let ids: Vec<String> = {
+                let mut stmt = tx.prepare(
+                    "SELECT b.batch_id FROM batches b
+                     WHERE b.test = 1 AND b.deleted = 0 AND b.received_at + ?1 <= ?2
+                       AND EXISTS (SELECT 1 FROM units u WHERE u.batch_id = b.batch_id
+                                   AND u.state IN ('pending','stock'))
+                     ORDER BY b.received_at, b.batch_id",
+                )?;
+                let rows = stmt.query_map([TEST_BATCH_MS, now], |r| r.get(0))?;
+                rows.collect::<rusqlite::Result<_>>()?
+            };
+            let mut changed = 0;
+            for id in &ids {
+                changed += arrows::reject_test_batch(tx, id, now)?.len();
+            }
+            Ok(changed)
+        })
+        .await
 }
 
 /// 하루 명단(`roster::sweep`)을 바로 한 번, 그 뒤 `roster_every`마다 받아요. 입구가 안 됐거나, 쓰기 멈춤이었거나,

@@ -27,6 +27,9 @@ struct Pick {
     test: bool,
 }
 
+/// 시험 묶음을 반려할 때 적는 사유.
+const TEST_REASON: &str = "시험";
+
 fn bad_state() -> ApiError {
     ApiError::of(Code::BadState)
 }
@@ -189,6 +192,63 @@ pub fn apply(
             "UPDATE batches SET rejected_by = ?2, rejected_at = ?3, rejected_reason = ?4
              WHERE batch_id = ?1",
             params![batch_id, by, now_ms, reason],
+        )?;
+    }
+    Ok(changed)
+}
+
+/// 시험 묶음의 `pending`·`stock` 폰을 모두 반려해요(설계 9-2: 6시간 뒤 서버가 해요). 폰은 `rejected_via = 'test'`,
+/// 사유 `시험`이고, 폰마다 `batch_rejected` 기록(`Actor::system()`)이 하나 생겨요. 묶음이 모두 반려되면
+/// '최근 반려' 칸은 `서버`예요. 시험 묶음이 아니면 409 `bad_state`, 없으면 404. 바꾼 `unit_id`들을 돌려줘요.
+pub fn reject_test_batch(
+    tx: &Transaction,
+    batch_id: &str,
+    now_ms: i64,
+) -> Result<Vec<i64>, ApiError> {
+    let test: Option<i64> = tx
+        .query_row(
+            "SELECT test FROM batches WHERE batch_id = ?1 AND deleted = 0",
+            [batch_id],
+            |r| r.get(0),
+        )
+        .optional()?;
+    match test {
+        None => return Err(not_found()),
+        Some(0) => return Err(bad_state()),
+        Some(_) => {}
+    }
+    let mut picked = pick(tx, batch_id, "pending", None, None)?;
+    picked.extend(pick(tx, batch_id, "stock", None, None)?);
+    picked.sort_by_key(|p| p.unit_id);
+    let actor = Actor::system();
+    let mut changed = Vec::with_capacity(picked.len());
+    for p in &picked {
+        tx.execute(
+            "UPDATE units SET state = 'rejected', rejected_via = 'test', rejected_reason = ?2,
+                 rejected_at = ?3 WHERE unit_id = ?1",
+            params![p.unit_id, TEST_REASON, now_ms],
+        )?;
+        events::append(
+            tx,
+            &NewEvent {
+                at: now_ms,
+                kind: events::BATCH_REJECTED,
+                batch_id: Some(batch_id),
+                unit_id: Some(p.unit_id),
+                actor: &actor,
+                place_id: Some(p.place_id),
+                reason: Some(TEST_REASON),
+                data: None,
+                obs_key: None,
+            },
+        )?;
+        changed.push(p.unit_id);
+    }
+    if recompute_batch_state(tx, batch_id)? == "rejected" && !changed.is_empty() {
+        tx.execute(
+            "UPDATE batches SET rejected_by = ?2, rejected_at = ?3, rejected_reason = ?4
+             WHERE batch_id = ?1",
+            params![batch_id, by_of(&actor), now_ms, TEST_REASON],
         )?;
     }
     Ok(changed)

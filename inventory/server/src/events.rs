@@ -1,6 +1,7 @@
 //! 기록(`events`): 더하기와 기록 종류(약속 1-8). 기록은 고치거나 지울 수 없어요(트리거가 막아요).
 
-use rusqlite::{params, Transaction};
+use rusqlite::{params, Connection, Transaction};
+use serde_json::{json, Value};
 
 pub const BATCH_REGISTERED: &str = "batch_registered";
 pub const BATCH_CONFIRMED: &str = "batch_confirmed";
@@ -113,4 +114,30 @@ pub fn append(tx: &Transaction, e: &NewEvent) -> rusqlite::Result<bool> {
         ],
     )?;
     Ok(added == 1)
+}
+
+/// 그 폰의 기록 가운데 앱에 가는 종류(`APP_KINDS`)만, 최근 것부터. 한 줄은 정확히
+/// `{at, kind, actor, place_name, reason}`이에요. `data` 칸은 읽지 않아요(약속 1-8).
+pub fn app_events(conn: &Connection, unit_id: i64) -> rusqlite::Result<Vec<Value>> {
+    let kinds = APP_KINDS
+        .iter()
+        .map(|k| format!("'{k}'"))
+        .collect::<Vec<_>>()
+        .join(",");
+    let mut stmt = conn.prepare(&format!(
+        "SELECT e.at, e.kind, COALESCE(e.actor_display, e.actor_name, '서버'), p.name, e.reason
+         FROM events e LEFT JOIN places p ON p.place_id = e.place_id
+         WHERE e.unit_id = ?1 AND e.kind IN ({kinds})
+         ORDER BY e.at DESC, e.event_id DESC"
+    ))?;
+    let rows = stmt.query_map([unit_id], |r| {
+        Ok(json!({
+            "at": r.get::<_, i64>(0)?,
+            "kind": r.get::<_, String>(1)?,
+            "actor": r.get::<_, String>(2)?,
+            "place_name": r.get::<_, Option<String>>(3)?,
+            "reason": r.get::<_, Option<String>>(4)?,
+        }))
+    })?;
+    rows.collect()
 }
