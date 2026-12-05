@@ -2984,3 +2984,29 @@ test('화면: 재고 서버 연결 카드가 있어요', () => {
   const a = html.indexOf('id="staffCodeCard"'), b = html.indexOf('id="invCard"'), c = html.indexOf('id="joinLinkCard"');
   assert.ok(a > 0 && a < b && b < c);
 });
+
+test('빌드: 950,000바이트를 넘으면 멈춰요', () => {
+  const build = require('../build');
+  assert.equal(build.MAX_DIST_BYTES, 950000);
+  assert.equal(build.checkSize('a'.repeat(950000)), 950000);
+  assert.throws(() => build.checkSize('a'.repeat(950001)), /950000/);
+  assert.equal(build.checkSize('가'.repeat(316666)), 949998);
+  assert.throws(() => build.checkSize('가'.repeat(316667)), /950000/);
+});
+
+test('빌드: 지금 dist는 상한 안이고, 넘으면 파일을 쓰기 전에 멈춰요', () => {
+  const build = require('../build');
+  assert.doesNotThrow(() => build.checkSize(build.bundle()));
+  const src = fs.readFileSync(path.join(__dirname, '..', 'build.js'), 'utf8');
+  const tail = src.slice(src.indexOf('require.main === module'));
+  assert.ok(tail.indexOf('checkSize(') > 0);
+  assert.ok(tail.indexOf('checkSize(') < tail.indexOf('writeFileSync'));
+});
+
+test('빌드: 맨 위 안내에 처음 설치와 코드 바꾼 뒤(새 버전)가 있어요', () => {
+  const build = require('../build');
+  const text = build.bundle();
+  const head = text.slice(0, text.indexOf('*/'));
+  ['처음 설치', '새 배포', '코드를 바꿨을 때', '배포 관리', '새 버전', '주소가 바뀌어요'].forEach(s => assert.ok(head.includes(s), s));
+  assert.ok(!head.includes('`'));
+});
