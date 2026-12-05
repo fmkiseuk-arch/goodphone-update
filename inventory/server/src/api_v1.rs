@@ -6,6 +6,7 @@ use crate::auth::{login, roster};
 use crate::error::ApiError;
 use crate::http::gate::Gate;
 use crate::http::scope::{drain, ApiResult, Out};
+use crate::intake::check;
 use crate::limits::DRAIN_MAX;
 use crate::work::{self, Source};
 use crate::St;
@@ -81,6 +82,7 @@ pub fn build() -> (Router<St>, Vec<(&'static str, &'static str)>) {
         .post("/logout", logout)
         .get("/me", me)
         .get("/lists", lists)
+        .post("/check", check::check)
         .into_parts()
 }
 

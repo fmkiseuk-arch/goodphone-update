@@ -11,11 +11,14 @@ pub mod error;
 pub mod events;
 pub mod http;
 pub mod ids;
+pub mod intake;
 pub mod jcs;
 pub mod jobs;
 pub mod limits;
 pub mod log;
 pub mod mode;
+pub mod models;
+pub mod numbers;
 #[cfg(feature = "testkit")]
 pub mod testkit;
 pub mod work;
