@@ -36,7 +36,7 @@ const PHOTO_UPSERT: &str = "INSERT INTO photos(sha256, wanted_since) VALUES (?1,
         SELECT 1 FROM unit_photos up JOIN units u ON u.unit_id = up.unit_id
         WHERE up.sha256 = photos.sha256 AND up.deleted = 0 AND u.state <> 'rejected')";
 
-/// 등록한 사람(열쇠로 정해요. 본문의 칸은 보지 않아요).
+/// 등록한 사람(열쇠로 정해요. 본문의 칸은 보지 않아요. 서명이 맞는 영수증이면 영수증에 적힌 사람이에요).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Registrant {
     pub name: String,
@@ -48,6 +48,28 @@ pub struct Registrant {
 }
 
 impl Registrant {
+    /// 서명이 맞는 영수증에 적힌 사람(약속 2-5의 3). 폰은 모르고, `label`은 `display`에서 처음 나오는 `" · "`
+    /// 앞까지예요. 묶음에 넣을 수 없는 역할이면 `None`이에요(새 등록으로 다뤄요).
+    fn from_receipt(f: &ReceiptFields) -> Option<Registrant> {
+        let role = match f.role.as_str() {
+            "staff" => Role::Staff,
+            "office" => Role::Office,
+            _ => return None,
+        };
+        let label = f
+            .display
+            .split_once(" · ")
+            .map_or(f.display.as_str(), |(head, _)| head);
+        Some(Registrant {
+            name: f.name.clone(),
+            gen: f.gen.clone(),
+            role,
+            display: f.display.clone(),
+            label: label.to_string(),
+            device_id: None,
+        })
+    }
+
     fn actor(&self) -> Actor {
         Actor {
             name: Some(self.name.clone()),
@@ -126,12 +148,30 @@ pub fn missing_photos(conn: &Connection, batch_id: &str) -> rusqlite::Result<Vec
     rows.collect()
 }
 
-/// 사용 중인 거래처의 기본 결제. 없거나 안 쓰는 거래처면 `None`이에요.
-fn supplier_payment(conn: &Connection, supplier_id: i64) -> rusqlite::Result<Option<String>> {
+/// 거래처의 기본 결제. 없는 거래처면 `None`이고, `unused_ok`가 거짓이면 안 쓰는 거래처도 `None`이에요.
+fn supplier_payment(
+    conn: &Connection,
+    supplier_id: i64,
+    unused_ok: bool,
+) -> rusqlite::Result<Option<String>> {
     conn.query_row(
         "SELECT default_payment FROM suppliers
-         WHERE supplier_id = ?1 AND deleted = 0 AND active = 1",
-        [supplier_id],
+         WHERE supplier_id = ?1 AND deleted = 0 AND (active = 1 OR ?2)",
+        params![supplier_id, unused_ok],
+        |r| r.get(0),
+    )
+    .optional()
+}
+
+/// 위치의 이름. 없는 위치면 `None`이고, `unused_ok`가 거짓이면 안 쓰는 위치도 `None`이에요.
+fn place_name(
+    conn: &Connection,
+    place_id: i64,
+    unused_ok: bool,
+) -> rusqlite::Result<Option<String>> {
+    conn.query_row(
+        "SELECT name FROM places WHERE place_id = ?1 AND deleted = 0 AND (active = 1 OR ?2)",
+        params![place_id, unused_ok],
         |r| r.get(0),
     )
     .optional()
@@ -139,12 +179,27 @@ fn supplier_payment(conn: &Connection, supplier_id: i64) -> rusqlite::Result<Opt
 
 /// 사용 중인 위치의 이름. 없거나 안 쓰는 위치면 `None`이에요(`place::resolve`도 `seen_place_id`를 이것으로 봐요).
 pub(super) fn usable_place(conn: &Connection, place_id: i64) -> rusqlite::Result<Option<String>> {
-    conn.query_row(
-        "SELECT name FROM places WHERE place_id = ?1 AND deleted = 0 AND active = 1",
-        [place_id],
-        |r| r.get(0),
-    )
-    .optional()
+    place_name(conn, place_id, false)
+}
+
+/// 묶음에 넣는 거래처: (번호, 기본 결제).
+type Supplier = (i64, String);
+
+/// 묶음의 거래처(약속 2-5의 6). 새 등록은 사용 중인 거래처여야 해요(아니면 400 `supplier_id`). 서명이 맞는
+/// 영수증(`trusted`)은 안 쓰는 거래처도 받고, 모르는 거래처면 거래처 없이(결제도 없이) 넣어요.
+fn supplier_of(
+    conn: &Connection,
+    supplier_id: Option<i64>,
+    trusted: bool,
+) -> Result<Option<Supplier>, ApiError> {
+    let Some(id) = supplier_id else {
+        return Ok(None);
+    };
+    match supplier_payment(conn, id, trusted)? {
+        Some(payment) => Ok(Some((id, payment))),
+        None if trusted => Ok(None),
+        None => Err(bad("supplier_id")),
+    }
 }
 
 fn judge_all(conn: &Connection, n: &NewBatch) -> rusqlite::Result<Vec<Judged>> {
@@ -230,6 +285,8 @@ fn is_unique_clash(e: &rusqlite::Error) -> bool {
 
 /// 쓰기 트랜잭션 하나에서(약속 2-5의 6): 같은 묶음이 있나 → 거래처·위치 → 번호 규칙 → 통신사 → 막힌 번호
 /// → 묶음·폰·사진·기록 넣기. 400은 `Err`라서 아무것도 남지 않아요. `Blocked`는 `Ok`라서 관찰 기록만 커밋돼요.
+/// 서명이 맞는 영수증(`trusted`)은 안 쓰는 거래처·위치도 받고, 모르는 거래처는 거래처 없이 넣고, 없는 위치만
+/// 400이에요. 번호 규칙과 통신사 목록은 다시 보지 않고 막힌 번호는 다시 봐요.
 pub fn insert(
     tx: &Transaction,
     settings: &SettingsCache,
@@ -239,11 +296,8 @@ pub fn insert(
     if let Some(reply) = existing_reply(tx, &b.batch_id)? {
         return Ok(Outcome::Existing(reply));
     }
-    let payment = match b.supplier_id {
-        Some(id) => Some(supplier_payment(tx, id)?.ok_or_else(|| bad("supplier_id"))?),
-        None => None,
-    };
-    let place_name = usable_place(tx, n.place_id)?.ok_or_else(|| bad("place_id"))?;
+    let supplier = supplier_of(tx, b.supplier_id, n.trusted)?;
+    let place_name = place_name(tx, n.place_id, n.trusted)?.ok_or_else(|| bad("place_id"))?;
     let judged = judge_all(tx, n)?;
     if !n.trusted {
         check_rules(settings, b, &judged)?;
@@ -252,7 +306,7 @@ pub fn insert(
         return Ok(Outcome::Blocked(lines));
     }
     tx.execute_batch("SAVEPOINT register")?;
-    match write_rows(tx, settings, n, payment.as_deref(), &place_name, &judged) {
+    match write_rows(tx, settings, n, supplier.as_ref(), &place_name, &judged) {
         Ok(()) => tx.execute_batch("RELEASE register")?,
         Err(e) if is_unique_clash(&e) => {
             // 같은 순간의 같은 묶음·같은 번호: 넣던 줄을 되돌리고 처음 결과나 막힌 번호의 답을 줘요.
@@ -272,12 +326,13 @@ pub fn insert(
     Ok(Outcome::Stored(reply))
 }
 
-/// 묶음 한 줄 → 폰마다 한 줄·사진·기록. 처음 결과(`first_result`)와 영수증도 여기서 만들어 적어요.
+/// 묶음 한 줄 → 폰마다 한 줄·사진·기록. 처음 결과(`first_result`)와 영수증도 여기서 만들어 적어요. 서명이 맞는
+/// 영수증으로 다시 넣을 때는 사람·시각·위치·표시와 내용 해시가 처음과 같아서 영수증도 처음 것과 같아요.
 fn write_rows(
     tx: &Transaction,
     settings: &SettingsCache,
     n: &NewBatch,
-    payment: Option<&str>,
+    supplier: Option<&Supplier>,
     place_name: &str,
     judged: &[Judged],
 ) -> rusqlite::Result<()> {
@@ -328,14 +383,14 @@ fn write_rows(
         params![
             b.batch_id,
             n.place_id,
-            b.supplier_id,
+            supplier.map(|s| s.0),
             b.supplier_name,
             b.receive_method,
             b.tracking_no,
             b.declared_count,
             unit_count,
             b.count_reason,
-            payment,
+            supplier.map(|s| s.1.as_str()),
             b.note,
             b.place_reason,
             reg.name,
@@ -432,8 +487,54 @@ fn shape_for_role(role: Role, b: &BatchIn) -> Result<(), ApiError> {
     }
 }
 
+/// 쓰기 트랜잭션 하나에서 `write`(`insert`)를 돌려 답을 만들어요: 넣었거나 이미 있던 묶음은 200, 막힌 번호는 409.
+async fn finish<F>(st: &St, write: F) -> ApiResult
+where
+    F: FnOnce(&Transaction, &SettingsCache) -> Result<Outcome, ApiError> + Send + 'static,
+{
+    let settings = Arc::clone(&st.settings);
+    match st.db.write(move |tx| write(tx, &settings)).await? {
+        Outcome::Stored(v) | Outcome::Existing(v) => Ok(Out(v)),
+        Outcome::Blocked(units) => Err(blocked_error(units)),
+    }
+}
+
+/// 서명이 맞는 영수증으로 다시 넣어요(약속 2-5의 3): 모양만 보고, 입구에 묻지 않고 시각·위치 규칙도 보지 않아요.
+/// 등록한 사람·시각·위치·표시는 영수증의 것이고(`test`가 있으면 시험 묶음), 받은 때만 지금이에요.
+async fn register_again(
+    st: &St,
+    raw: Value,
+    f: ReceiptFields,
+    reg: Registrant,
+    app_version: Option<String>,
+) -> ApiResult {
+    let b = body::parse_batch(&raw)?;
+    let received_at = st.clock.now_ms();
+    let test = f.flags.iter().any(|flag| flag == "test");
+    finish(st, move |tx, settings| {
+        insert(
+            tx,
+            settings,
+            &NewBatch {
+                b: &b,
+                raw_body: &raw,
+                reg,
+                t: f.registered_at,
+                received_at,
+                place_id: f.place_id,
+                flags: f.flags,
+                test,
+                app_version,
+                trusted: true,
+            },
+        )
+    })
+    .await
+}
+
 /// `POST /api/v1/batches`(약속 2-5의 순서): 문지기·열쇠(거절이면 본문을 버린 뒤) → 본문 → 같은 `batch_id`면
-/// 처음 결과 → 사람·묶음 열쇠의 범위 → 모양 → 시각·위치(입구, 트랜잭션 밖) → 쓰기 트랜잭션 하나.
+/// 처음 결과 → 서명이 맞는 영수증이면 그대로 다시 넣기 → 사람·묶음 열쇠의 범위 → 모양 → 시각·위치(입구,
+/// 트랜잭션 밖) → 쓰기 트랜잭션 하나.
 pub async fn batches(
     gate: Result<Gate, ApiError>,
     key: Result<Key, ApiError>,
@@ -454,6 +555,16 @@ pub async fn batches(
     let id = batch_id.clone();
     if let Some(reply) = st.db.read(move |c| Ok(existing_reply(c, &id)?)).await? {
         return Ok(Out(reply));
+    }
+    let app_version = headers
+        .get(APP_VERSION_HEADER)
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_string);
+    // 서명이 맞는 영수증은 어떤 열쇠든(사람 없는 열쇠, 다른 묶음의 묶음 열쇠도) 받아요.
+    let again = receipt::verify(&st.settings.receipt_key(), &raw)
+        .and_then(|f| Registrant::from_receipt(&f).map(|reg| (f, reg)));
+    if let Some((f, reg)) = again {
+        return register_again(&st, raw, f, reg, app_version).await;
     }
     let person = key.person()?.clone();
     if key.scope == Scope::Batch && key.batch_id.as_deref() != Some(batch_id.as_str()) {
@@ -479,36 +590,25 @@ pub async fn batches(
         label,
         device_id: Some(key.device_id),
     };
-    let app_version = headers
-        .get(APP_VERSION_HEADER)
-        .and_then(|v| v.to_str().ok())
-        .map(str::to_string);
-    let settings = Arc::clone(&st.settings);
     let flags: Vec<String> = placed.flags.iter().map(|f| f.to_string()).collect();
     let (t, place_id, test) = (placed.t, placed.place_id, placed.test);
-    let outcome = st
-        .db
-        .write(move |tx| {
-            insert(
-                tx,
-                &settings,
-                &NewBatch {
-                    b: &b,
-                    raw_body: &raw,
-                    reg,
-                    t,
-                    received_at,
-                    place_id,
-                    flags,
-                    test,
-                    app_version,
-                    trusted: false,
-                },
-            )
-        })
-        .await?;
-    match outcome {
-        Outcome::Stored(v) | Outcome::Existing(v) => Ok(Out(v)),
-        Outcome::Blocked(units) => Err(blocked_error(units)),
-    }
+    finish(&st, move |tx, settings| {
+        insert(
+            tx,
+            settings,
+            &NewBatch {
+                b: &b,
+                raw_body: &raw,
+                reg,
+                t,
+                received_at,
+                place_id,
+                flags,
+                test,
+                app_version,
+                trusted: false,
+            },
+        )
+    })
+    .await
 }

@@ -4,7 +4,7 @@
 
 use crate::clock::TestClock;
 use crate::config::{ServerConfig, Timing};
-use crate::db::{self, settings};
+use crate::db::{self, settings, Db};
 use crate::disk::FakeDisk;
 use crate::door::fake::FakeDoor;
 use crate::error::ApiError;
@@ -142,10 +142,7 @@ impl TestServer {
         let (data_dir, temp) = match o.data_dir {
             Some(dir) => (dir, None),
             None => {
-                let temp = tempfile::Builder::new()
-                    .prefix("goodphone-test-")
-                    .tempdir()
-                    .unwrap_or_else(|e| panic!("임시 폴더를 만들지 못했어요: {e}"));
+                let temp = temp_dir();
                 (temp.path().to_path_buf(), Some(temp))
             }
         };
@@ -177,6 +174,33 @@ impl TestServer {
             wait_gate: self.wait_gate,
             data_dir: self.state.cfg.data_dir.clone(),
             temp: self.temp.take(),
+        };
+        launch(pieces, false)
+    }
+
+    /// 옛 백업으로 되살린 DB를 흉내 낸 새 서버: 새 임시 폴더의 새 DB에 이 서버의 `settings`(영수증 열쇠 포함.
+    /// `epoch`만 새 값)·`places`·`place_alias`·`suppliers`를 같은 번호로 옮겨 넣고 띄워요. 묶음·폰·기기·열쇠는
+    /// 없어요. 가짜 입구와 시계는 같이 쓰고, 기한·`jobs`·`wait_gate`도 이 서버의 것을 써요.
+    pub fn restored_copy(&self) -> TestServer {
+        let temp = temp_dir();
+        let data_dir = temp.path().to_path_buf();
+        let db_path = ServerConfig::new(data_dir.clone()).db_path();
+        // 표와 처음 설정을 만들고 닫은 뒤 옮겨 넣어요. 켤 때 읽는 설정 사본이 옮긴 값이 돼요.
+        Db::open(&db_path)
+            .unwrap_or_else(|e| panic!("되살릴 DB를 만들지 못했어요: {e:?}"))
+            .close();
+        copy_restored(&db_path, &self.state.cfg.db_path())
+            .unwrap_or_else(|e| panic!("되살릴 DB에 옮겨 넣지 못했어요: {e}"));
+        let pieces = Pieces {
+            clock: Arc::clone(&self.clock),
+            door: Arc::clone(&self.door),
+            disk: FakeDisk::with(DISK_START),
+            log: Log::memory(),
+            timing: self.timing,
+            jobs: self.jobs,
+            wait_gate: self.wait_gate,
+            data_dir,
+            temp: Some(temp),
         };
         launch(pieces, false)
     }
@@ -315,6 +339,42 @@ impl Drop for TestServer {
     fn drop(&mut self) {
         self.shutdown();
     }
+}
+
+/// 끝나면 지워지는 새 임시 폴더.
+fn temp_dir() -> tempfile::TempDir {
+    tempfile::Builder::new()
+        .prefix("goodphone-test-")
+        .tempdir()
+        .unwrap_or_else(|e| panic!("임시 폴더를 만들지 못했어요: {e}"))
+}
+
+/// 되살린 DB로 옮기는 것: 설정(`epoch`만 빼고)·위치·짝·거래처를 같은 번호로. `chg`는 트리거가 새로 채워요.
+const RESTORED_COPY: &str = "
+    INSERT INTO settings(key, value, deleted)
+        SELECT key, value, deleted FROM old.settings WHERE key <> 'epoch'
+        ON CONFLICT(key) DO UPDATE SET value = excluded.value, deleted = excluded.deleted;
+    INSERT INTO places(place_id, name, sort, active, deleted)
+        SELECT place_id, name, sort, active, deleted FROM old.places;
+    INSERT INTO place_alias(store, place_id, deleted)
+        SELECT store, place_id, deleted FROM old.place_alias;
+    INSERT INTO suppliers(supplier_id, name, cost_rule, default_payment, default_carrier, active,
+            deleted)
+        SELECT supplier_id, name, cost_rule, default_payment, default_carrier, active, deleted
+        FROM old.suppliers;";
+
+/// `old_db`를 붙여(`ATTACH`는 트랜잭션 밖에서만 돼요) 한 트랜잭션에서 `new_db`로 옮겨 넣어요.
+fn copy_restored(new_db: &Path, old_db: &Path) -> rusqlite::Result<()> {
+    let mut conn = Connection::open(new_db)?;
+    db::configure(&conn)?;
+    let old = old_db
+        .to_str()
+        .ok_or_else(|| rusqlite::Error::InvalidPath(old_db.to_path_buf()))?;
+    conn.execute("ATTACH DATABASE ?1 AS old", [old])?;
+    let tx = conn.transaction()?;
+    tx.execute_batch(RESTORED_COPY)?;
+    tx.commit()?;
+    conn.execute_batch("DETACH DATABASE old")
 }
 
 /// 서버 스레드를 띄우고 들을 준비가 될 때까지(`wait_gate`면 문이 열릴 때까지도) 기다려요.
