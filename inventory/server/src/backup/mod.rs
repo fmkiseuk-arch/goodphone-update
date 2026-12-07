@@ -1,6 +1,7 @@
 //! 백업(계획 3a, 약속 4-7): 백업 이름, 목록 파일(`manifest`), 4MB 조각, gzip, PC 안 사본, 입구에 올리기, 장부
 //! (`backup_runs`). 매일 전체는 `full`, 10분 바뀐 줄은 `delta`, 사진 묶음은 `photos`예요.
 
+pub mod delta;
 pub mod full;
 
 use crate::clock;
