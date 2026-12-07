@@ -574,6 +574,7 @@ impl AppCore {
         if let Some((key, batch)) = self.pick_key() {
             let _ = self.me_with(&key, batch.as_deref());
         }
+        self.ask_photo_lists();
     }
 }
 

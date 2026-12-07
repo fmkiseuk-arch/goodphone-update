@@ -315,10 +315,20 @@ impl AppCore {
                 Sort::Sending => {}
             }
         }
+        if self.store().local().update_needed.as_deref() != Some(APP_VERSION) {
+            for it in self.items() {
+                if it.state == State::Received && it.photos.iter().any(|p| !p.done) {
+                    self.photos_step(&it.batch_id);
+                }
+            }
+        }
+        self.drop_old_photos();
         let now = self.now_ms();
         for it in self.items() {
             if it.state == State::Received && it.received_at.map(|r| now - r >= RECEIPT_KEEP_MS).unwrap_or(false) {
                 let _ = self.store().remove(&item_name(&it.batch_id));
+                let shas: Vec<String> = it.photos.iter().map(|p| p.sha256.clone()).collect();
+                self.drop_orphan_photos(&shas);
             }
         }
         p.left = self.items().iter().filter(|i| i.state == State::Sending).count() as u32;
@@ -381,13 +391,8 @@ impl AppCore {
 
     /// 사진이 다른 묶음·초안에 안 쓰이면 지워요.
     fn drop_orphan_photos(&self, shas: &[String]) {
-        let items = self.items();
-        let draft = self.draft();
         for sha in shas {
-            let path = self.store().photo_path(sha).to_string_lossy().into_owned();
-            let used = items.iter().any(|i| i.photos.iter().any(|p| &p.sha256 == sha))
-                || draft.as_ref().map(|d| d.phones.iter().any(|p| p.phone.photo.as_deref() == Some(path.as_str()))).unwrap_or(false);
-            if !used {
+            if !self.photo_in_use(sha, None) {
                 self.store().drop_photo(sha);
             }
         }
@@ -501,6 +506,12 @@ impl AppCore {
                 }
                 let mut d = it.draft.clone().unwrap_or_else(|| self.draft_from_body(&it));
                 d.scanning = false;
+                // 7일 정리로 지운 사진 파일은 없는 것으로 해요.
+                for p in &mut d.phones {
+                    if p.phone.photo.as_deref().map(|f| !std::path::Path::new(f).exists()).unwrap_or(false) {
+                        p.phone.photo = None;
+                    }
+                }
                 self.store().write("draft.json", &d).map_err(store_err)?;
                 self.store().remove(&item_name(batch_id)).map_err(store_err)?;
                 return Ok(());

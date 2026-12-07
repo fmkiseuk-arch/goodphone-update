@@ -6,6 +6,7 @@ pub mod draft;
 pub mod http;
 pub mod ids;
 pub mod outbox;
+pub mod photos;
 pub mod register;
 pub mod scan;
 pub mod session;
