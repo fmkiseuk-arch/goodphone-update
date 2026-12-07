@@ -262,3 +262,20 @@ fn not_sent_when_not_active() {
     st.mode.enter_not_active(T0);
     assert_eq!(status::status_due(st, T0), None);
 }
+
+/// 오래 이어진 오류의 `n`은 입구의 칸 규칙(`INV_ST_`의 `n`: 0~99999) 안에 머물러서 상태가 거절되지 않아요.
+#[test]
+fn error_n_stays_in_door_range() {
+    let ts = server();
+    let st = &ts.state;
+    ops::mark_setup_done(&st.cfg, T0).expect("설치 끝");
+    let t = st.clock.now_ms();
+    for _ in 0..100_000 {
+        st.core.note_error("clock_off", t);
+    }
+    ts.run(status::send(st, "daily"))
+        .unwrap_or_else(|e| panic!("보내기: {e}"));
+    let sent = ts.door.drive_status().expect("상태");
+    assert_eq!(sent["errors"][0]["code"], json!("clock_off"));
+    assert_eq!(sent["errors"][0]["n"], json!(99_999));
+}

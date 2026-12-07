@@ -207,19 +207,30 @@ fn sent_record(stored: Option<Value>, today: &str) -> (bool, u32, Option<i64>) {
 
 /// 지금 보낼 상태: 설치 끝이 아니거나 '재고 서버 아님'이면 `None`. 이번에 켠 뒤 아직이면 `start` → 새 오류가
 /// 있고 그날 오류 상태가 6번 안이면 `error` → 한국 04:00 뒤이고 그날 `daily`를 안 보냈으면 `daily`.
+/// 보내지 못한 종류는 30분 쉬어요(`Core::status_resting`). 쉬는 동안에도 차례는 그대로라 `daily`는 앞의 것을 기다려요.
+/// `start`가 쉬는 동안에는 `error`만 갈 수 있고, `error`는 쉬는 중에도 새 오류 종류가 생기면 바로 가요.
 pub fn status_due(st: &St, now_ms: i64) -> Option<&'static str> {
     if setup_done_at(&st.cfg).is_none() || st.mode.not_active() {
         return None;
     }
     let stored = st.db.read_sync(|c| Ok(kv_get(c, STATUS_KEY)?)).ok()?;
     let (daily, errors, boot) = sent_record(stored, &clock::kst_date(now_ms));
-    if boot != Some(st.core.started_at) {
-        return Some("start");
+    let core = &st.core;
+    let error_waiting = core.new_errors() > 0 && errors < STATUS_ERRORS_PER_DAY;
+    let error_now = error_waiting && !core.status_resting("error", now_ms);
+    if boot != Some(core.started_at) {
+        if !core.status_resting("start", now_ms) {
+            return Some("start");
+        }
+        return error_now.then_some("error");
     }
-    if st.core.new_errors() > 0 && errors < STATUS_ERRORS_PER_DAY {
-        return Some("error");
+    if error_waiting {
+        return error_now.then_some("error");
     }
-    if super::kst_minute(now_ms) >= STATUS_DAILY_KST_MIN && !daily {
+    if super::kst_minute(now_ms) >= STATUS_DAILY_KST_MIN
+        && !daily
+        && !core.status_resting("daily", now_ms)
+    {
         return Some("daily");
     }
     None

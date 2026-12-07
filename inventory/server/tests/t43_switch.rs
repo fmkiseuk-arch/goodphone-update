@@ -2,6 +2,7 @@
 //! 시험 exe는 늘 `0.1.0`이라고 답해서, 옛 판 폴더를 `0.0.9`로 두면 `0.1.0`으로 바꾸기가 '건강'이고 `0.1.1`로
 //! 바꾸기가 '안 섬'이에요.
 
+use goodphone_server::config::synced_files;
 use goodphone_server::events::Role;
 use goodphone_server::launcher::{
     child_exe, read_current, read_state, rollback_files, write_current, LaunchOpts, LaunchTiming,
@@ -276,6 +277,8 @@ fn broken_version_rolls_back() {
         )
         .expect("사본 뒤 쓰기");
     rig.stage("0.1.1");
+    let gz = rig.p.join("staging").join("0.1.1.exe.gz");
+    fs::write(&gz, b"gz").expect("받은 것");
     rig.request("0.1.1", &pre);
     rig.wait_until(Duration::from_secs(60), "되돌리기", |r| {
         r.current().as_deref() == Some("0.1.0")
@@ -283,6 +286,11 @@ fn broken_version_rolls_back() {
             && r.log_text().contains("child_start version=0.1.1")
     });
     assert!(!rig.p.join("versions").join("0.1.1").exists());
+    assert!(
+        !rig.p.join("staging").join("0.1.1").exists(),
+        "되돌린 판의 staging 폴더가 남았어요"
+    );
+    assert!(!gz.exists(), "되돌린 판의 exe.gz가 남았어요");
     let log = rig.log_text();
     assert_eq!(
         log.matches("child_start version=0.1.1").count(),
@@ -312,6 +320,12 @@ fn broken_version_rolls_back() {
     );
     assert_eq!(rig.update_result().as_deref(), Some("rolled_back"));
     assert!(pre.exists(), "업데이트 직전 사본은 지우지 않아요");
+    // 되살릴 DB 사본은 이름을 바꾸기 전에 디스크에 내려요(전기가 나가도 빈 DB가 되지 않게).
+    let restore = rig.d.join("db").join("goodphone.sqlite.gp-restore");
+    assert!(
+        synced_files().contains(&restore),
+        "되살릴 DB 사본을 디스크에 내리지 않았어요"
+    );
     assert_eq!(rig.stop_within(Duration::from_secs(10)), Ok(()));
 }
 
@@ -348,6 +362,11 @@ fn rollback_resumes_after_each_step() {
         let new_exe = child_exe(&p, "0.1.1");
         fs::create_dir_all(new_exe.parent().expect("판")).expect("판");
         fs::write(&new_exe, b"new exe").expect("새 판");
+        let staged = staged_exe(&p, "0.1.1");
+        fs::create_dir_all(staged.parent().expect("staging")).expect("staging");
+        fs::write(&staged, b"new exe").expect("받아 둔 판");
+        let gz = p.join("staging").join("0.1.1.exe.gz");
+        fs::write(&gz, b"gz").expect("받은 것");
         write_current(&p, "0.1.1").expect("current");
         let db_dir = d.join("db");
         fs::create_dir_all(&db_dir).expect("db");
@@ -378,6 +397,8 @@ fn rollback_resumes_after_each_step() {
         assert_eq!(read_current(&p).as_deref(), Ok("0.1.0"), "n={n}");
         assert!(fs::read(&old_exe).expect("옛 판") == exe, "n={n}");
         assert!(!p.join("versions").join("0.1.1").exists(), "n={n}");
+        assert!(!p.join("staging").join("0.1.1").exists(), "n={n}");
+        assert!(!gz.exists(), "n={n}");
         assert!(!p.join("launcher-state.json").exists(), "n={n}");
         let result: Value =
             serde_json::from_str(&fs::read_to_string(d.join("update-result.json")).expect("결과"))
@@ -556,6 +577,11 @@ fn install_rules() {
     assert!(req
         .pre_update_db
         .starts_with(st.cfg.backup_dir().join("pre-update")));
+    // 되돌리기의 하나뿐인 원본이라 요청 파일을 쓰기 전에 디스크에 내려요.
+    assert!(
+        synced_files().contains(&req.pre_update_db),
+        "업데이트 직전 사본을 디스크에 내리지 않았어요"
+    );
     let check: String = Connection::open(&req.pre_update_db)
         .expect("사본")
         .query_row("PRAGMA integrity_check", [], |r| r.get(0))

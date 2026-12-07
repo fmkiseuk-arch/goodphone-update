@@ -12,6 +12,7 @@ use crate::config::{write_whole_file, ServerConfig};
 use rusqlite::{params, Connection, OptionalExtension, Transaction};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use std::collections::HashMap;
 use std::io;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -55,6 +56,10 @@ pub const STATUS_DAILY_KST_MIN: u32 = 240;
 pub const STATUS_ERRORS_PER_DAY: u32 = 6;
 /// 오류 표·재시작 표의 줄 상한.
 pub const ROWS_MAX: usize = 20;
+/// 오류 표 한 줄의 횟수 상한(입구 `INV_ST_`의 `n`: 0~99999).
+pub const ERROR_N_MAX: i64 = 99_999;
+/// 이어지는 상태(시계 틀림·스마트 앱 컨트롤·디스크·입구)를 다시 적는 가장 짧은 간격(1시간).
+pub const CONDITION_EVERY_MS: i64 = 3_600_000;
 /// 로그 파일을 남기는 날 수.
 pub const LOG_KEEP_DAYS: i64 = 30;
 /// 백업이 오래됐다고 보는 때(36시간).
@@ -174,6 +179,10 @@ pub struct Core {
     update_now: Mutex<Option<i64>>,
     /// 앞 `tick`의 한국 날짜(켠 뒤 아직 `tick`이 없으면 `None`). 날이 바뀌면 `tick`이 정리해요.
     tick_day: Mutex<Option<String>>,
+    /// 지금 이어지는 상태(코드 → 마지막으로 오류 표에 적은 때). 상태가 끝나면 지워요.
+    conditions: Mutex<HashMap<&'static str, i64>>,
+    /// 보내지 못한 상태(종류 → (실패한 때, 그때의 '그날 처음' 오류 수)). 보내기가 되면 모두 지워요.
+    status_failed: Mutex<HashMap<&'static str, (i64, usize)>>,
 }
 
 struct Errors {
@@ -207,6 +216,8 @@ impl Core {
             leaving: tokio::sync::Mutex::new(()),
             update_now: Mutex::new(None),
             tick_day: Mutex::new(None),
+            conditions: Mutex::new(HashMap::new()),
+            status_failed: Mutex::new(HashMap::new()),
         }
     }
 
@@ -264,8 +275,8 @@ impl Core {
         self.restarts.clone()
     }
 
-    /// 오류 하나를 적어요. 같은 코드는 한 줄로 합쳐 `n`을 올리고 `at`을 지금으로 해요. 그 코드가 그날(한국)
-    /// 처음이면 참이고 '처음' 수를 올려요. 줄이 20개를 넘으면 `at`이 가장 이른 것을 버려요. 코드는
+    /// 오류 하나를 적어요. 같은 코드는 한 줄로 합쳐 `n`을 올리고(99,999에서 멈춰요) `at`을 지금으로 해요. 그 코드가
+    /// 그날(한국) 처음이면 참이고 '처음' 수를 올려요. 줄이 20개를 넘으면 `at`이 가장 이른 것을 버려요. 코드는
     /// `^[a-z_]{1,40}$`만 받고 아니면 적지 않고 거짓이에요(상태 JSON에 들어가요).
     pub fn note_error(&self, code: &str, now_ms: i64) -> bool {
         let ok = !code.is_empty()
@@ -278,7 +289,7 @@ impl Core {
         let first = match errors.rows.iter_mut().find(|r| r.code == code) {
             Some(row) => {
                 let first = clock::kst_date(row.at) != clock::kst_date(now_ms);
-                row.n += 1;
+                row.n = (row.n + 1).min(ERROR_N_MAX);
                 row.at = now_ms;
                 first
             }
@@ -306,6 +317,48 @@ impl Core {
             errors.fresh += 1;
         }
         first
+    }
+
+    /// 이어지는 상태 하나를 봐요(`holds` = 지금 그런지). 시작할 때 오류 표에 적고, 이어지는 동안은 한 시간에 한 번까지만
+    /// 다시 적어요. 끝나면 잊어요(다시 시작하면 바로 적어요).
+    pub fn note_condition(&self, code: &'static str, holds: bool, now_ms: i64) {
+        {
+            let mut seen = lock(&self.conditions);
+            if !holds {
+                seen.remove(code);
+                return;
+            }
+            if seen
+                .get(code)
+                .is_some_and(|&at| now_ms - at < CONDITION_EVERY_MS)
+            {
+                return;
+            }
+            seen.insert(code, now_ms);
+        }
+        self.note_error(code, now_ms);
+    }
+
+    /// 상태 보내기(`reason`)가 실패했어요: 그 종류는 30분(`RETRY_MS`) 쉬어요.
+    pub fn status_send_failed(&self, reason: &'static str, now_ms: i64) {
+        let fresh = self.new_errors();
+        lock(&self.status_failed).insert(reason, (now_ms, fresh));
+    }
+
+    /// 상태를 보냈어요: 쉬던 종류를 모두 풀어요(입구가 다시 받아요).
+    pub fn status_send_ok(&self) {
+        lock(&self.status_failed).clear();
+    }
+
+    /// 그 종류의 상태가 보내지 못해 쉬는 중인지(실패한 뒤 30분 안). `error`는 실패한 뒤 새 오류 종류가 생겼으면 쉬지
+    /// 않아요.
+    pub fn status_resting(&self, reason: &str, now_ms: i64) -> bool {
+        let fresh = self.new_errors();
+        lock(&self.status_failed)
+            .get(reason)
+            .is_some_and(|&(at, fresh_then)| {
+                now_ms - at < RETRY_MS && !(reason == "error" && fresh > fresh_then)
+            })
     }
 
     /// 오류 표(마지막 때가 늦은 것부터, 20줄까지).

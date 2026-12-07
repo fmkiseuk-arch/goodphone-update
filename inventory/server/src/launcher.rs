@@ -9,7 +9,7 @@
 //! 상태는 `<P>/launcher-state.json`에 있어서 시작 프로그램이 다시 켜져도 이어 해요.
 
 use crate::clock::{Clock, SystemClock};
-use crate::config::write_whole_file;
+use crate::config::{sync_dir, sync_file, write_whole_file};
 use crate::ids;
 use crate::log::{io_kind, Log};
 use crate::ops::EXIT_RESTART;
@@ -102,9 +102,10 @@ fn remove_dir_if_any(path: &Path) -> io::Result<()> {
 }
 
 /// 되돌리기의 파일 일(자식은 이미 멈춘 뒤). 일곱 단계 모두 몇 번을 다시 해도 같은 결과예요: ① DB의 `-wal`·`-shm`
-/// 지움 ② `pre_update_db`를 `goodphone.sqlite.gp-restore`로 복사 → DB 자리로 이름 바꾸기 ③ `<D>/rotate-epoch`가
-/// 없으면 씀 ④ `current` = `previous` ⑤ `update-result.json` = `rolled_back` ⑥ `versions/<version>/` 지움 ⑦ 상태
-/// 파일 지움. `crash_after = Some(n)`이면 n단계 뒤에 꺼진 것처럼 `Ok(false)`예요(시험용). 다 하면 `Ok(true)`.
+/// 지움 ② `pre_update_db`를 `goodphone.sqlite.gp-restore`로 복사 → 디스크에 내림 → DB 자리로 이름 바꾸기 → 폴더도
+/// 내림(유닉스) ③ `<D>/rotate-epoch`가
+/// 없으면 씀 ④ `current` = `previous` ⑤ `update-result.json` = `rolled_back` ⑥ `versions/<version>/`과
+/// `staging/<version>/`·`staging/<version>.exe.gz` 지움 ⑦ 상태 파일 지움. `crash_after = Some(n)`이면 n단계 뒤에 꺼진 것처럼 `Ok(false)`예요(시험용). 다 하면 `Ok(true)`.
 pub fn rollback_files(
     program_dir: &Path,
     data_dir: &Path,
@@ -126,7 +127,11 @@ pub fn rollback_files(
             2 => {
                 let tmp = side(".gp-restore");
                 fs::copy(&s.pre_update_db, &tmp)?;
+                sync_file(&tmp)?;
                 fs::rename(&tmp, &db)?;
+                if let Some(dir) = db.parent() {
+                    sync_dir(dir)?;
+                }
             }
             3 => {
                 let marker = data_dir.join(ROTATE_FILE);
@@ -136,7 +141,12 @@ pub fn rollback_files(
             }
             4 => write_current(program_dir, &s.previous)?,
             5 => write_result(data_dir, "rolled_back", &s.version)?,
-            6 => remove_dir_if_any(&program_dir.join("versions").join(&s.version))?,
+            6 => {
+                remove_dir_if_any(&program_dir.join("versions").join(&s.version))?;
+                let staging = program_dir.join("staging");
+                remove_dir_if_any(&staging.join(&s.version))?;
+                remove_file_if_any(&staging.join(format!("{}.exe.gz", s.version)))?;
+            }
             _ => remove_file_if_any(&program_dir.join(STATE_FILE))?,
         }
         if crash_after == Some(step) {
