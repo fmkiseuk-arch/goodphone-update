@@ -47,6 +47,8 @@ const PEOPLE: [(&str, &str, &str); 4] = [
 ];
 /// 처음 디스크의 남은 자리(1TB). 사진 시험이 줄여요.
 const DISK_START: u64 = 1 << 40;
+/// `seed pc_demo`에서 김시험이 쓰는 폰의 설치 번호(지어낸 값).
+const PC_DEMO_INSTALL: &str = "00000000-0000-4000-8000-0000000000d0";
 /// 끌 때 처리 중인 요청을 기다리는 시간. 넘으면 연결을 그냥 끊어요.
 const STOP_GRACE: Duration = Duration::from_secs(3);
 /// 손님 요청 하나의 기한.
@@ -305,6 +307,22 @@ impl TestServer {
                 seed::model_key(self, "gtin", gtin, id);
                 Ok(id.to_string())
             }
+            ("seed", ["pc_demo"]) => self.seed_pc_demo(),
+            ("pc", ["public_url"]) => {
+                let _ = self.pc();
+                Ok(self.base.clone())
+            }
+            ("pc", ["pending"]) => match self.read(|c| {
+                c.query_row(
+                    "SELECT MAX(device_id) FROM devices WHERE kind = 'pc' AND state = 'pending'",
+                    [],
+                    |r| r.get::<_, Option<i64>>(0),
+                )
+            }) {
+                Ok(Some(id)) => Ok(id.to_string()),
+                Ok(None) => Err("none".to_string()),
+                Err(e) => Err(format!("db {e}")),
+            },
             ("devices", []) => Ok(self.devices_json()),
             ("device", [action, id]) => {
                 let id: i64 = id.parse().map_err(|_| bad_args())?;
@@ -360,11 +378,64 @@ impl TestServer {
                 .map_err(|e| e.code.to_string()),
             (
                 "clock" | "door" | "mode" | "disk" | "seed" | "device" | "batch" | "now" | "hello"
-                | "devices" | "sweep_test",
+                | "devices" | "sweep_test" | "pc",
                 _,
             ) => Err(bad_args()),
             _ => Err(format!("unknown command: {first}")),
         }
+    }
+
+    /// `seed pc_demo`(PC 끝에서 끝 시험의 세상): 모델 `SM-A175N_128G`/`그레이`(펫네임에 나쁜 글, 출고가 319000)와
+    /// 열쇠 `gtin` `8800000000015`, 나쁜 글 이름의 거래처(`release_price`), `김시험`이 오늘 `창동`에서 출근해 앱으로
+    /// 등록한 묶음 하나(비고·대수 까닭에 나쁜 글, 알린 대수 4, 폰 셋)를 넣고 묶음 번호를 돌려줘요. 나쁜 글은 화면이
+    /// 글자 그대로 그리는지 보려는 시험 값이에요.
+    fn seed_pc_demo(&self) -> Result<String, String> {
+        let model = seed::model(
+            self,
+            "SM-A175N_128G",
+            "그레이",
+            Some("128GB"),
+            Some("<b>펫</b> A17"),
+        );
+        self.write(|tx| {
+            tx.execute(
+                "UPDATE model_names SET release_price = 319000
+                 WHERE model_name_id = (SELECT model_name_id FROM models WHERE model_id = ?1)",
+                [model],
+            )
+        })
+        .map_err(|e| format!("db {e}"))?;
+        seed::model_key(self, "gtin", "8800000000015", model);
+        let supplier = seed::supplier(self, "<img src=x onerror=window.__gp_pwned=1>거래처", None);
+        self.work_today("김시험", "창동");
+        let r = self.login_on(PC_DEMO_INSTALL, "김시험", "0420", None);
+        let token = match r.json()["token"].as_str() {
+            Some(token) => token.to_string(),
+            None => return Err(format!("login {}", r.code())),
+        };
+        let gtin = |mut u: Value, g: &str| {
+            u["gtin"] = json!(g);
+            u
+        };
+        let mut second = gtin(body::unit_auto("0000002"), "8800000000022");
+        second["app_model"] =
+            json!({"model": "<b>굵게</b> 갤럭시", "colour": "그레이", "capacity": "128GB"});
+        let units = vec![
+            gtin(body::unit_auto("0000001"), "8800000000015"),
+            second,
+            gtin(body::unit_auto("0000003"), "8800000000015"),
+        ];
+        let batch_id = crate::ids::new_uuid_v4();
+        let mut b = body::batch(&batch_id, supplier, units);
+        b["registered_at"] = json!(self.state.clock.now_ms());
+        b["note"] = json!("<script>window.__gp_pwned=2</script>");
+        b["declared_count"] = json!(4);
+        b["count_reason"] = json!("<img src=x onerror=window.__gp_pwned=3>사유");
+        let r = self.http().with_token(&token).post("/api/v1/batches", &b);
+        if r.status != 200 {
+            return Err(format!("register {}", r.code()));
+        }
+        Ok(batch_id)
     }
 
     /// 기기 목록을 JSON 한 줄로(`[{"device_id","install_id","person","state","shared"}]`).

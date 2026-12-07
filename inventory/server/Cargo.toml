@@ -25,6 +25,9 @@ sha2 = "0.11.3"
 hmac = "0.13.0"
 base64 = "0.23.1"
 getrandom = "0.4.3"
+jpeg-decoder = { version = "0.3.2", default-features = false }
+jpeg-encoder = { version = "0.7.1", default-features = false, features = ["std"] }
+qrcodegen = "1.8.0"
 tempfile = { version = "3.27.0", optional = true }
 
 [target.'cfg(unix)'.dependencies]

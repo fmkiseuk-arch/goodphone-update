@@ -1,0 +1,65 @@
+// 번호 찾기: 번호마다 그 번호의 모든 폰과 기록을 보여 줘요(입고가·결제·사진까지).
+import { api } from './api.js';
+import { h, clear } from './dom.js';
+import {
+  splitNumbers, stateText, modelText, carrierText, supplierText, fmtWon, eventLine,
+} from './logic.js';
+import { photoCell } from './view-batch.js';
+
+function costText(u) {
+  if (u.cost !== null && u.cost !== undefined) return `${fmtWon(u.cost)}${u.cost_auto ? ' (저절로)' : ''}`;
+  return u.state === 'stock' ? '원가 대기' : '없음';
+}
+
+function unitBlock(u, ctx) {
+  const rows = [
+    ['상태', stateText(u.state)],
+    ['모델', modelText(u.model)],
+    ['통신사', carrierText(u.carrier)],
+    ['위치', u.place_name],
+    ['입고일', u.in_date],
+    ['거래처', supplierText(u)],
+    ['입고가', costText(u)],
+    ['결제', u.payment ?? '없음'],
+  ];
+  if (u.state === 'rejected') rows.push(['반려 까닭', u.removed_reason ?? '']);
+  const photos = photoCell(u.photos);
+  return h('div', { class: 'lookup-unit' },
+    h('table', { class: 'facts' }, h('tbody', {},
+      rows.map(([k, v]) => h('tr', {}, h('th', {}, k), h('td', {}, v))),
+      h('tr', {}, h('th', {}, '사진'), h('td', { class: 'photos' }, photos.length ? photos : '없음')))),
+    h('div', { class: 'row' },
+      h('button', { type: 'button', on: { click: () => ctx.go(`#batch/${u.batch_id}`) } }, '묶음 보기')),
+    (u.events || []).length
+      ? h('ul', { class: 'events' }, u.events.map(ev => h('li', {}, eventLine(ev))))
+      : h('p', { class: 'empty' }, '기록이 없어요'));
+}
+
+/** 번호 찾기 화면(VIEWS.lookup). */
+export async function renderLookup(root, ctx) {
+  const text = h('textarea', { id: 'lookup-text', rows: 6, placeholder: '번호를 한 줄에 하나씩(쉼표로 나눠도 돼요)' });
+  const out = h('div', { class: 'lookup-results' });
+  const find = async () => {
+    clear(out);
+    const numbers = splitNumbers(text.value);
+    if (!numbers.length) {
+      out.append(h('p', { class: 'error' }, '번호를 넣어 주세요'));
+      return;
+    }
+    try {
+      const r = await api('POST', '/lookup', { numbers });
+      for (const res of r.results || []) {
+        out.append(h('h3', {}, res.query));
+        if (!res.units.length) out.append(h('p', { class: 'empty' }, '찾지 못했어요'));
+        else out.append(...res.units.map(u => unitBlock(u, ctx)));
+      }
+    } catch (e) {
+      out.append(h('p', { class: 'error' }, e.message));
+    }
+  };
+  root.append(
+    h('label', { for: 'lookup-text' }, '번호'),
+    text,
+    h('div', { class: 'row' }, h('button', { type: 'button', class: 'primary', on: { click: find } }, '찾기')),
+    out);
+}

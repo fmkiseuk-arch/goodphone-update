@@ -68,6 +68,8 @@ pub struct AppState {
     /// 로그인 차례 지도(Task 9): `ip:<주소>`·`who:<빈칸 뺀 이름>`마다 로그인을 하나씩 돌리는 잠금이에요.
     /// 아무도 쥐거나 기다리지 않는 칸은 지워요.
     pub login_locks: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
+    /// 서버 상태 자리(1B는 '아직 몰라요', 계획 3이 진짜를 넣어요)와 켠 때.
+    pub ops: pc::ops::OpsCell,
 }
 
 /// 처리기와 층이 받는 상태.
@@ -144,6 +146,7 @@ pub fn build_state(parts: Parts) -> Result<St, StartError> {
             )));
         }
     };
+    let started_at = clock.now_ms();
     let mode = ModeCtl::load(cfg.mode_file(), Arc::clone(&log));
     let door = DoorClient::new(
         door,
@@ -167,6 +170,7 @@ pub fn build_state(parts: Parts) -> Result<St, StartError> {
         pending_alerts: AtomicUsize::new(0),
         roster_tries: AtomicUsize::new(0),
         login_locks: Mutex::new(HashMap::new()),
+        ops: pc::ops::OpsCell::new(started_at),
     }))
 }
 

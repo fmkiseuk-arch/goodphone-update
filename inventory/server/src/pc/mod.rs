@@ -1,16 +1,24 @@
 //! PC API `/pc/api`(약속 2-7~2-13)의 주소 표. 주소는 모두 `PcRoutes`로만 더해서 (메서드, 경로) 목록이
 //! 같이 생겨요(등록부 시험이 이 목록을 봐요). 뒤 Task들은 `build()`에 줄만 더해요.
 
+pub mod admin;
 pub mod batches;
+pub mod cost;
 pub mod edit;
+pub mod files;
 pub mod gate;
 pub mod input;
 pub mod login;
+pub mod lookup;
 pub mod models;
 pub mod naming;
 pub mod notices;
+pub mod ops;
+pub mod photos;
+pub mod qr;
 pub mod record;
 pub mod session;
+pub mod setup;
 pub mod view;
 
 use crate::St;
@@ -114,6 +122,32 @@ pub fn build() -> (Router<St>, Vec<(&'static str, &'static str)>) {
         .post("/model-names/{model_name_id}/fill-cost", models::fill_cost)
         .post("/models", models::add_colour)
         .post("/models/import", models::import)
+        .get("/cost-wait", cost::list)
+        .post("/cost-wait/apply", cost::apply)
+        .post("/cost-wait/paste", cost::paste)
+        .post("/lookup", lookup::lookup)
+        .get("/suppliers", setup::list_suppliers)
+        .post("/suppliers", setup::create_supplier)
+        .patch("/suppliers/{supplier_id}", setup::patch_supplier)
+        .get("/settings", setup::get_settings)
+        .patch("/settings", setup::patch_settings)
+        .get("/places", setup::list_places)
+        .post("/places", setup::create_place)
+        .patch("/places/{place_id}", setup::patch_place)
+        .get("/place-aliases", setup::list_aliases)
+        .put("/place-aliases", setup::put_alias)
+        .get("/roster", setup::get_roster)
+        .get("/devices", admin::list_devices)
+        .post("/devices/{device_id}/approve", admin::approve)
+        .post("/devices/{device_id}/reject", admin::reject)
+        .post("/devices/{device_id}/release", admin::release)
+        .post("/devices/{device_id}/share", admin::share)
+        .post("/batches/{batch_id}/undo-confirm", admin::undo_confirm)
+        .post("/batches/{batch_id}/undo-reject", admin::undo_reject_batch)
+        .post("/units/{unit_id}/undo-reject", admin::undo_reject_unit)
+        .get("/status", ops::status)
+        .post("/update-now", ops::update_now)
+        .get("/address-qr.svg", qr::address_qr)
         .into_parts()
 }
 

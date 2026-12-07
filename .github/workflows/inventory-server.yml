@@ -33,3 +33,9 @@ jobs:
         if: hashFiles('inventory/server/Cargo.toml') != ''
         working-directory: inventory/server
         run: cargo test --locked
+      - name: PC 화면 논리 시험
+        if: hashFiles('inventory/server/pc/test/logic.test.mjs') != ''
+        working-directory: inventory/server
+        run: |
+          node --version
+          node --test pc/test/logic.test.mjs
