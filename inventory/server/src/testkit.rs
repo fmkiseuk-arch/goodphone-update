@@ -828,6 +828,21 @@ pub fn update_keys() -> &'static ([u8; 32], [u8; 32]) {
     })
 }
 
+/// 끝에서 끝 판 바꾸기에 쓰는 판 셋 `[하나 아래, v, 하나 위]`. 아래는 끝 숫자에서 하나 빼고, 0이면 앞자리에서
+/// 빌려요(`0.1.0` → `0.0.9`, `2.0.0` → `1.9.9`). 위는 끝 숫자에 하나 더해요. `0.0.0`이나 판 번호가 아니면 None이에요.
+pub fn e2e_versions(v: &str) -> Option<[String; 3]> {
+    let (major, minor, patch) = ids::version_triplet(v)?;
+    let below = match (major, minor, patch) {
+        (_, _, 1..) => (major, minor, patch - 1),
+        (_, 1.., 0) => (major, minor - 1, 9),
+        (1.., 0, 0) => (major - 1, 9, 9),
+        _ => return None,
+    };
+    let above = (major, minor, patch.checked_add(1)?);
+    let text = |(a, b, c): (u32, u32, u32)| format!("{a}.{b}.{c}");
+    Some([text(below), v.to_string(), text(above)])
+}
+
 /// 끝에서 끝 시험(계획 3b Task 7)의 연결 정보 한 줄에 쓰는 지어낸 배포 주소.
 pub const E2E_DEPLOY_URL: &str = "https://script.google.com/macros/s/TESTDEPLOY/exec";
 

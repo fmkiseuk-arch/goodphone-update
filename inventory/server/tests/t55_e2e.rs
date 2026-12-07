@@ -255,7 +255,8 @@ mod win {
     use goodphone_server::launcher::E2E_KEEP_ON_EOF_ENV;
     use goodphone_server::launcher::{read_current, write_current, SERVICE_NAME};
     use goodphone_server::ops::win_real::service_state;
-    use goodphone_server::testkit::{e2e_door, fake_cloudflared_bytes};
+    use goodphone_server::server_version;
+    use goodphone_server::testkit::{e2e_door, e2e_versions, fake_cloudflared_bytes};
     use goodphone_server::update::fetch::staged_exe;
     use goodphone_server::winsvc::{process_in_job, start_service, stop_service};
     use serde_json::{json, Value};
@@ -730,47 +731,55 @@ mod win {
             .to_string();
         let server_id = fs::read_to_string(d.join("server_id")).unwrap_or_else(|e| fail(6, e));
 
-        // 7. 건강한 판 바꾸기.
+        // 7. 건강한 판 바꾸기. 판 번호는 이 exe의 판에서 셈해요(판을 올려도 그대로 맞아요): 옛 판 폴더는 하나
+        // 아래(같은 exe), 바꿀 판은 이 판, 8번의 망가진 판은 하나 위(이 exe는 이 판으로 답해서 '안 섬').
+        let [below, now, above] =
+            e2e_versions(server_version()).unwrap_or_else(|| fail(7, "판 번호를 셈하지 못했어요"));
         stop_service(SERVICE_NAME, Duration::from_secs(60)).unwrap_or_else(|e| fail(7, e));
-        let old_dir = p.join("versions").join("0.0.9");
+        let old_dir = p.join("versions").join(&below);
         fs::create_dir_all(&old_dir).unwrap_or_else(|e| fail(7, e));
         fs::copy(
-            p.join("versions")
-                .join("0.1.0")
-                .join("goodphone-server.exe"),
+            p.join("versions").join(&now).join("goodphone-server.exe"),
             old_dir.join("goodphone-server.exe"),
         )
         .unwrap_or_else(|e| fail(7, e));
-        write_current(&p, "0.0.9").unwrap_or_else(|e| fail(7, e));
+        write_current(&p, &below).unwrap_or_else(|e| fail(7, e));
         start_service(SERVICE_NAME, Duration::from_secs(60)).unwrap_or_else(|e| fail(7, e));
         wait_hello(7, Duration::from_secs(60));
-        request_switch(7, &p, &d, "0.1.0", "e2e-1.sqlite");
+        request_switch(7, &p, &d, &now, "e2e-1.sqlite");
         wait_for(
             7,
-            "0.1.0으로 바꾸고 확정",
+            &format!("{now}으로 바꾸고 확정"),
             Duration::from_secs(90),
             || {
-                (read_current(&p).ok().as_deref() == Some("0.1.0")
+                (read_current(&p).ok().as_deref() == Some(now.as_str())
                     && !p.join("launcher-state.json").exists()
                     && hello(API).is_some())
                 .then_some(())
             },
         );
+        let mut want = vec![below.clone(), now.clone()];
+        want.sort();
         ensure(
             7,
-            versions(&p) == ["0.0.9", "0.1.0"],
+            versions(&p) == want,
             format!("판 폴더: {:?}", versions(&p)),
         );
 
         // 8. 망가진 판(다른 판으로 답해요) 되돌리기.
-        request_switch(8, &p, &d, "0.1.1", "e2e-2.sqlite");
-        let e2 = wait_for(8, "0.1.0으로 되돌림", Duration::from_secs(360), || {
-            let back = read_current(&p).ok().as_deref() == Some("0.1.0")
-                && !p.join("versions").join("0.1.1").exists()
-                && !p.join("launcher-state.json").exists();
-            let epoch = hello(API)?["epoch"].as_str()?.to_string();
-            (back && epoch != e1).then_some(epoch)
-        });
+        request_switch(8, &p, &d, &above, "e2e-2.sqlite");
+        let e2 = wait_for(
+            8,
+            &format!("{now}으로 되돌림"),
+            Duration::from_secs(360),
+            || {
+                let back = read_current(&p).ok().as_deref() == Some(now.as_str())
+                    && !p.join("versions").join(&above).exists()
+                    && !p.join("launcher-state.json").exists();
+                let epoch = hello(API)?["epoch"].as_str()?.to_string();
+                (back && epoch != e1).then_some(epoch)
+            },
+        );
         let id_now = fs::read_to_string(d.join("server_id")).unwrap_or_else(|e| fail(8, e));
         ensure(8, id_now == server_id, "서버 번호가 바뀌었어요");
         wait_for(
