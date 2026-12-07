@@ -130,6 +130,70 @@ fn checks_feed_errors() {
     assert!(error_codes(&ts).contains(&"door_down".to_string()));
 }
 
+/// 입구가 상태를 거절하면 그 종류는 30분 뒤에야 다시 보내요(30초마다 되풀이하지 않아요). 쉬는 동안에도 새 오류
+/// 종류는 바로 보내요.
+#[test]
+fn refused_status_backs_off() {
+    let ts = server_at(T0);
+    ops::mark_setup_done(&ts.state.cfg, T0).expect("설치 끝");
+    run_full(&ts);
+    let refuse = json!({"ok": false, "code": "bad_status_field", "msg": "칸이 틀려요"});
+    ts.door.set_op_mode(
+        "status",
+        goodphone_server::door::fake::FakeMode::Raw(refuse),
+    );
+    ts.tick();
+    assert_eq!(ts.door.count("status"), 1);
+    ts.advance(Duration::from_secs(30));
+    ts.tick();
+    assert_eq!(ts.door.count("status"), 1, "30초 뒤에 다시 보냈어요");
+    ts.advance(Duration::from_secs(30 * 60));
+    ts.tick();
+    assert_eq!(ts.door.count("status"), 2, "30분 뒤에 다시 보내지 않았어요");
+    // 새 오류 종류(스마트 앱 컨트롤 켜짐)는 쉬는 중에도 바로 보내요. 그 뒤로는 다시 쉬어요.
+    ts.advance(Duration::from_secs(30));
+    ts.win.set_sac("on");
+    ts.tick();
+    assert_eq!(ts.door.count("status"), 3, "새 오류를 바로 보내지 않았어요");
+    ts.advance(Duration::from_secs(30));
+    ts.tick();
+    assert_eq!(ts.door.count("status"), 3, "30초 뒤에 다시 보냈어요");
+    // 오류 상태가 쉬는 중에 또 새 오류 종류가 생겨도 바로 보내요.
+    ts.advance(Duration::from_secs(30));
+    ts.state
+        .core
+        .note_error("update_check", ts.state.clock.now_ms());
+    ts.tick();
+    assert_eq!(ts.door.count("status"), 4, "새 오류를 바로 보내지 않았어요");
+    ts.advance(Duration::from_secs(30));
+    ts.tick();
+    assert_eq!(ts.door.count("status"), 4, "30초 뒤에 다시 보냈어요");
+}
+
+/// 시계 틀림처럼 이어지는 상태는 시작할 때 한 번, 이어지는 동안은 한 시간에 한 번까지만 오류 표에 적어요.
+#[test]
+fn condition_noted_once_per_hour() {
+    let ts = server_at(T0);
+    ts.door.set_skew_ms(-360_000);
+    for i in 0..240 {
+        // 진짜 서버처럼 10분마다 `hello`(시계 차이를 새로 재요).
+        if i % 20 == 0 {
+            ts.hello_now();
+        }
+        assert_eq!(ts.state.clock.pc_minus_google_ms(), Some(360_000));
+        ts.tick();
+        ts.advance(Duration::from_secs(30));
+    }
+    let row = ts
+        .state
+        .core
+        .errors()
+        .into_iter()
+        .find(|r| r.code == "clock_off")
+        .expect("clock_off");
+    assert!((2..=3).contains(&row.n), "2시간 동안 n = {}", row.n);
+}
+
 /// 받아 둔 새 판을 놓고(`versions` 아니고 `staging`) `ops_update`에 적어요.
 fn stage(ts: &TestServer, program: &Path, version: &str) {
     let exe = staged_exe(program, version);

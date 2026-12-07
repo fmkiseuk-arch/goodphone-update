@@ -79,11 +79,15 @@ pub async fn tick(st: &St) -> Vec<&'static str> {
         .await
         .flatten()
     {
-        if let Err(code) = status::send(st, reason).await {
-            st.log.line(
-                "status_send_failed",
-                &[("reason", reason.to_string()), ("code", code)],
-            );
+        match status::send(st, reason).await {
+            Ok(()) => st.core.status_send_ok(),
+            Err(code) => {
+                st.core.status_send_failed(reason, st.clock.now_ms());
+                st.log.line(
+                    "status_send_failed",
+                    &[("reason", reason.to_string()), ("code", code)],
+                );
+            }
         }
         did.push("status");
     }
@@ -253,25 +257,20 @@ fn remove_result(st: &St, path: &std::path::Path) {
 }
 
 /// 살피기: PC 시계 5분 넘게 틀림 · 스마트 앱 컨트롤 켜짐 · 디스크 모자람 · 입구가 안 됨(불러 본 적이 있을 때만).
+/// 이어지는 상태라 시작할 때 오류 표에 적고, 이어지는 동안은 한 시간에 한 번까지만 다시 적어요.
 fn look_around(st: &St, now: i64) {
     let core = &st.core;
-    if st
+    let clock_off = st
         .clock
         .pc_minus_google_ms()
-        .is_some_and(|d| d.unsigned_abs() > CLOCK_NOTICE_MS.unsigned_abs())
-    {
-        core.note_error("clock_off", now);
-    }
-    if matches!(core.win.smart_app_control(), "on" | "eval") {
-        core.note_error("sac_on", now);
-    }
-    if photos::disk_low(st) {
-        core.note_error("disk_low", now);
-    }
+        .is_some_and(|d| d.unsigned_abs() > CLOCK_NOTICE_MS.unsigned_abs());
+    core.note_condition("clock_off", clock_off, now);
+    let sac_on = matches!(core.win.smart_app_control(), "on" | "eval");
+    core.note_condition("sac_on", sac_on, now);
+    core.note_condition("disk_low", photos::disk_low(st), now);
     let door = st.door.status();
-    if door.state != DoorState::Ok && door.last_try_at.is_some() {
-        core.note_error("door_down", now);
-    }
+    let door_down = door.state != DoorState::Ok && door.last_try_at.is_some();
+    core.note_condition("door_down", door_down, now);
 }
 
 /// 받아 둔 새 판(지금보다 높고 되돌린 판보다 높고 exe가 있음)으로 바꿔 달라고 해요. 없거나 요청이 실패하면
