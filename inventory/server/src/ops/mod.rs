@@ -83,8 +83,20 @@ pub fn kst_minute(now_ms: i64) -> u32 {
     (now_ms.saturating_add(KST_OFFSET_MS).rem_euclid(DAY_MS) / MINUTE_MS) as u32
 }
 
+/// 끝에서 끝 시험(`e2e` 피처)만: `"1"`이면 `busy()`가 늘 거짓이에요(시험이 도는 시각이 바쁜 때여도 첫 전체
+/// 백업과 `cloudflared-update`가 돌게요). 피처가 없는 exe에는 이 코드가 없어요.
+#[cfg(feature = "e2e")]
+pub const E2E_NOT_BUSY_ENV: &str = "GP_E2E_NOT_BUSY";
+
 /// 바쁜 때인지(한국 09:40~11:20, 19:40~21:20, 시작 포함·끝 빼기). 전체 백업·사진·업데이트가 피해요.
 pub fn busy(now_ms: i64) -> bool {
+    #[cfg(feature = "e2e")]
+    {
+        static NOT_BUSY: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        if *NOT_BUSY.get_or_init(|| std::env::var(E2E_NOT_BUSY_ENV).as_deref() == Ok("1")) {
+            return false;
+        }
+    }
     let m = kst_minute(now_ms);
     BUSY.iter().any(|&(from, to)| (from..to).contains(&m))
 }

@@ -205,8 +205,28 @@ fn parse_launch(mut args: impl Iterator<Item = OsString>) -> Option<LaunchOpts> 
         listen: listen.unwrap_or_else(|| ServerConfig::new(data_dir.clone()).listen),
         data_dir,
         setup_listen,
-        timing: LaunchTiming::default(),
+        timing: launch_timing(),
     })
+}
+
+/// 끝에서 끝 시험(`e2e` 피처)만: 1~600 정수면 `service`·`launch`의 확정 기다림(`timing.confirm`)을 그 초로 해요.
+#[cfg(feature = "e2e")]
+const E2E_CONFIRM_ENV: &str = "GP_E2E_CONFIRM_SECS";
+
+/// 시작 프로그램의 때(`e2e` 피처면 `GP_E2E_CONFIRM_SECS`로 확정 기다림만 바꿔요).
+fn launch_timing() -> LaunchTiming {
+    #[cfg(feature = "e2e")]
+    if let Some(secs) = std::env::var(E2E_CONFIRM_ENV)
+        .ok()
+        .and_then(|v| v.parse::<u64>().ok())
+        .filter(|s| (1..=600).contains(s))
+    {
+        return LaunchTiming {
+            confirm: std::time::Duration::from_secs(secs),
+            ..LaunchTiming::default()
+        };
+    }
+    LaunchTiming::default()
 }
 
 /// 시작 프로그램을 돌려요(표준 입력이 끝나면 멈춰요).
@@ -245,7 +265,7 @@ fn service_body(stop: StopSignal) -> Result<(), String> {
         data_dir: args.data_dir.clone(),
         listen: args.listen,
         setup_listen: Some(args.setup_listen),
-        timing: LaunchTiming::default(),
+        timing: launch_timing(),
     };
     let result = Launcher::new(opts, Arc::clone(&log)).run(&stop);
     log.line("service_stop", &[("ok", result.is_ok().to_string())]);

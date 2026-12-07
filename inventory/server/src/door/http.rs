@@ -13,17 +13,46 @@ const POST_PREFIX: &str = "https://script.google.com/";
 const REDIRECT_PREFIX: &str = "https://script.googleusercontent.com/";
 const USER_AGENT: &str = concat!("goodphone-server/", env!("CARGO_PKG_VERSION"));
 
+/// 끝에서 끝 시험(`e2e` 피처)만: `http://127.0.0.1:<포트>/` 꼴이면 `https://script.google.com/` 앞머리를 이
+/// 값으로 바꿔 보내요(넘김 앞머리도 같은 값). 피처가 없는 exe에는 이 코드가 없어요.
+#[cfg(feature = "e2e")]
+pub const E2E_DOOR_ENV: &str = "GP_E2E_DOOR";
+
 /// 진짜 입구. 보낼 곳과 따라갈 곳의 앞머리를 정해 둬요(시험만 바꿔요).
 pub struct HttpDoor {
     post_prefix: String,
     redirect_prefix: String,
+    /// `e2e`: `POST_PREFIX` 대신 보낼 이 PC 안의 가짜 입구 주소.
+    #[cfg(feature = "e2e")]
+    e2e_base: Option<String>,
+}
+
+/// `GP_E2E_DOOR`가 `http://127.0.0.1:<포트>/` 꼴이면 그 값.
+#[cfg(feature = "e2e")]
+fn e2e_base() -> Option<String> {
+    let v = std::env::var(E2E_DOOR_ENV).ok()?;
+    let port = v.strip_prefix("http://127.0.0.1:")?.strip_suffix('/')?;
+    let ok = !port.is_empty()
+        && port.bytes().all(|b| b.is_ascii_digit())
+        && port.parse::<u16>().is_ok_and(|p| p > 0);
+    ok.then_some(v)
 }
 
 impl HttpDoor {
     pub fn new() -> HttpDoor {
+        #[cfg(feature = "e2e")]
+        if let Some(base) = e2e_base() {
+            return HttpDoor {
+                post_prefix: POST_PREFIX.to_string(),
+                redirect_prefix: base.clone(),
+                e2e_base: Some(base),
+            };
+        }
         HttpDoor {
             post_prefix: POST_PREFIX.to_string(),
             redirect_prefix: REDIRECT_PREFIX.to_string(),
+            #[cfg(feature = "e2e")]
+            e2e_base: None,
         }
     }
 
@@ -33,6 +62,8 @@ impl HttpDoor {
         HttpDoor {
             post_prefix: post_prefix.to_string(),
             redirect_prefix: redirect_prefix.to_string(),
+            #[cfg(feature = "e2e")]
+            e2e_base: None,
         }
     }
 }
@@ -48,6 +79,13 @@ impl Door for HttpDoor {
         if !url.starts_with(&self.post_prefix) {
             return RawReply::NoAnswer;
         }
+        #[cfg(feature = "e2e")]
+        let rewritten = self
+            .e2e_base
+            .as_ref()
+            .and_then(|base| Some(format!("{base}{}", url.strip_prefix(POST_PREFIX)?)));
+        #[cfg(feature = "e2e")]
+        let url = rewritten.as_deref().unwrap_or(url);
         let started = Instant::now();
         let agent: Agent = Agent::config_builder()
             .max_redirects(0)

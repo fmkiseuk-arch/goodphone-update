@@ -828,6 +828,91 @@ pub fn update_keys() -> &'static ([u8; 32], [u8; 32]) {
     })
 }
 
+/// 끝에서 끝 시험(계획 3b Task 7)의 연결 정보 한 줄에 쓰는 지어낸 배포 주소.
+pub const E2E_DEPLOY_URL: &str = "https://script.google.com/macros/s/TESTDEPLOY/exec";
+
+/// `E2E_DEPLOY_URL#gpinv1.` + `a` 43자(가짜 입구의 지어낸 공유 키).
+pub fn e2e_line() -> String {
+    format!("{E2E_DEPLOY_URL}#gpinv1.{}", "a".repeat(43))
+}
+
+/// 진짜 exe(`e2e` 피처)가 `GP_E2E_DOOR`로 부르는 가짜 입구 HTTP 서버. 놓으면 멈춰요.
+pub struct E2eDoor {
+    /// `http://127.0.0.1:<포트>/`
+    pub base: String,
+    pub fake: Arc<FakeDoor>,
+    stop: Option<oneshot::Sender<()>>,
+    runtime: Option<Runtime>,
+}
+
+impl Drop for E2eDoor {
+    fn drop(&mut self) {
+        if let Some(stop) = self.stop.take() {
+            let _ = stop.send(());
+        }
+        if let Some(runtime) = self.runtime.take() {
+            runtime.shutdown_timeout(Duration::from_secs(5));
+        }
+    }
+}
+
+/// `127.0.0.1:0`에서 `POST /macros/s/{id}/exec`를 받아 본문 봉투를 `fake`에 넘겨요: JSON 답이면 200 JSON,
+/// 아니면 빈 본문 502예요.
+pub fn e2e_door(fake: Arc<FakeDoor>) -> E2eDoor {
+    use axum::extract::DefaultBodyLimit;
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .thread_name("e2e-door")
+        .enable_all()
+        .build()
+        .unwrap_or_else(|e| panic!("가짜 입구 런타임: {e}"));
+    let listener = runtime
+        .block_on(TcpListener::bind((Ipv4Addr::LOCALHOST, 0)))
+        .unwrap_or_else(|e| panic!("가짜 입구 포트: {e}"));
+    let port = listener
+        .local_addr()
+        .unwrap_or_else(|e| panic!("가짜 입구 주소: {e}"))
+        .port();
+    let app = axum::Router::new()
+        .route("/macros/s/{id}/exec", axum::routing::post(e2e_exec))
+        .layer(DefaultBodyLimit::max(64 << 20))
+        .with_state(Arc::clone(&fake));
+    let (stop, stopped) = oneshot::channel::<()>();
+    runtime.spawn(async move {
+        let _ = axum::serve(listener, app)
+            .with_graceful_shutdown(async move {
+                let _ = stopped.await;
+            })
+            .await;
+    });
+    E2eDoor {
+        base: format!("http://127.0.0.1:{port}/"),
+        fake,
+        stop: Some(stop),
+        runtime: Some(runtime),
+    }
+}
+
+async fn e2e_exec(
+    axum::extract::State(fake): axum::extract::State<Arc<FakeDoor>>,
+    body: axum::body::Bytes,
+) -> axum::response::Response {
+    use crate::door::{Door, RawReply};
+    use axum::http::StatusCode;
+    use axum::response::IntoResponse;
+    let Ok(envelope) = serde_json::from_slice::<Value>(&body) else {
+        return StatusCode::BAD_REQUEST.into_response();
+    };
+    let reply = tokio::task::spawn_blocking(move || {
+        fake.send(E2E_DEPLOY_URL, &envelope, Duration::from_secs(30))
+    })
+    .await;
+    match reply {
+        Ok(RawReply::Json(v)) => (StatusCode::OK, axum::Json(v)).into_response(),
+        _ => StatusCode::BAD_GATEWAY.into_response(),
+    }
+}
+
 /// 가짜 연결 프로그램(`examples/fake_cloudflared`)의 꼬리 64바이트 `GPFAKECF:<판>:<ok|broken>`(빈칸으로 채움)를
 /// 붙이거나(없으면) 바꿔요(있으면). 윈도우 exe 뒤에 붙인 바이트는 실행에 상관없어요(계획 3b Task 6·7).
 pub fn fake_cloudflared_bytes(base: &[u8], version: &str, ok: bool) -> Vec<u8> {
