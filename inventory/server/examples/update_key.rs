@@ -5,6 +5,8 @@
 //!   (0이 아닌 열쇠가 이미 있으면 `--force` 없이는 멈춰요). 씨앗은 표준 출력에 한 번만 찍고 파일로 쓰지 않아요.
 //! - `cargo run --example update_key -- sign <exe.gz> <판> <out.json>`: 환경 변수 `UPDATE_SIGNING_KEY`로 서명해
 //!   판 정보를 써요. 실패하면 표준 오류에 까닭, 끝 코드 1.
+//! - `cargo run --example update_key -- pack <exe> <판> <out_dir>`: exe를 gzip(7MB까지)하고 `UPDATE_SIGNING_KEY`로
+//!   서명해 `out_dir`에 `goodphone-server-<판>.exe.gz`·`.json`을 써요. 실패하면 아무 파일도 남기지 않아요.
 
 use goodphone_server::{ids, update};
 use ring::rand::{SecureRandom, SystemRandom};
@@ -14,7 +16,8 @@ use std::process::ExitCode;
 const KEY_FILE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/src/update/update_key.hex");
 const SEED_WARNING: &str = "이 글이 서명 열쇠예요. GitHub 비밀값 UPDATE_SIGNING_KEY에만 붙여 넣고, 저장소·드라이브·채팅방·파일에 두지 마세요.";
 const USAGE: &str =
-    "사용법: update_key keygen [--force] | update_key sign <exe.gz> <판> <out.json>";
+    "사용법: update_key keygen [--force] | update_key sign <exe.gz> <판> <out.json> | \
+update_key pack <exe> <판> <out_dir>";
 
 fn keygen(force: bool) -> Result<(), String> {
     let current = std::fs::read_to_string(KEY_FILE).unwrap_or_default();
@@ -48,6 +51,17 @@ fn main() -> ExitCode {
             std::env::var("UPDATE_SIGNING_KEY").ok().as_deref(),
             &update::embedded_key(),
         ),
+        ["pack", exe, version, out_dir] => update::pack_cli(
+            Path::new(exe),
+            version,
+            Path::new(out_dir),
+            std::env::var("UPDATE_SIGNING_KEY").ok().as_deref(),
+            &update::embedded_key(),
+        )
+        .map(|out| {
+            println!("{}", out.exe_gz.display());
+            println!("{}", out.manifest.display());
+        }),
         _ => {
             eprintln!("{USAGE}");
             return ExitCode::from(2);

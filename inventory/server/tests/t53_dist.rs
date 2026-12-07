@@ -1,0 +1,190 @@
+//! 계획 3b Task 5: zip에 들어가는 `설치.cmd`·`지우기.cmd`(영문자만, CRLF), 메뉴·물음의 글 읽기, 서명한 꾸러미
+//! 만들기(`pack_cli`: 열쇠가 없거나 7MB를 넘으면 아무 파일도 남기지 않아요).
+
+use goodphone_server::backup::gunzip;
+use goodphone_server::install::{folder_from_input, menu_choice, yes_choice, MenuChoice};
+use goodphone_server::testkit::update_keys;
+use goodphone_server::update::{pack_cli, public_from_seed, verify_with, PACK_GZ_MAX};
+use goodphone_server::{ids, server_version};
+use std::fs;
+use std::path::{Path, PathBuf};
+
+const INSTALL_CMD: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/dist/설치.cmd");
+const UNINSTALL_CMD: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/dist/지우기.cmd");
+const ATTRS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/dist/.gitattributes");
+
+/// 같은 씨앗에서 늘 같은 바이트(압축이 거의 안 되는 글).
+fn lcg_bytes(n: usize, mut x: u64) -> Vec<u8> {
+    (0..n)
+        .map(|_| {
+            x = x
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            (x >> 33) as u8
+        })
+        .collect()
+}
+
+fn exe_file(dir: &Path, n: usize) -> PathBuf {
+    let path = dir.join("goodphone-server.exe");
+    fs::write(&path, lcg_bytes(n, 7)).expect("시험 exe");
+    path
+}
+
+fn empty(dir: &Path) -> bool {
+    fs::read_dir(dir).expect("읽기").next().is_none()
+}
+
+fn key_hex() -> String {
+    ids::hex(&update_keys().0)
+}
+
+#[test]
+fn cmd_files_ascii_crlf() {
+    for (path, want) in [
+        (INSTALL_CMD, "goodphone-server.exe\" install --from-cmd"),
+        (UNINSTALL_CMD, "goodphone-server.exe\" uninstall --from-cmd"),
+    ] {
+        let bytes = fs::read(path).expect(".cmd");
+        assert!(bytes.iter().all(|b| *b < 0x80), "{path}: 영문자만");
+        for (i, b) in bytes.iter().enumerate() {
+            if *b == b'\n' {
+                assert!(
+                    i > 0 && bytes[i - 1] == b'\r',
+                    "{path}: {i}째 줄바꿈이 CRLF가 아니에요"
+                );
+            }
+        }
+        assert!(bytes.ends_with(b"\r\n"), "{path}");
+        let text = String::from_utf8(bytes).expect("ASCII");
+        assert!(text.contains(want), "{path}");
+        assert!(text.starts_with("@echo off\r\n"), "{path}");
+        assert!(text.contains("pause\r\n"), "{path}");
+        let lower = text.to_ascii_lowercase();
+        for bad in ["powershell", "curl", "bitsadmin", "http"] {
+            assert!(!lower.contains(bad), "{path}: {bad}");
+        }
+    }
+    let attrs = fs::read_to_string(ATTRS).expect(".gitattributes");
+    assert!(attrs.lines().any(|l| l.trim() == "*.cmd -text"), "{attrs}");
+}
+
+#[test]
+fn menu_choice_rules() {
+    assert_eq!(menu_choice("1\r\n"), MenuChoice::Reinstall);
+    assert_eq!(menu_choice(" 2 "), MenuChoice::Rekey);
+    assert_eq!(menu_choice("3"), MenuChoice::Restore);
+    for other in ["", "\r\n", "4", "지우기", "12", "1 2"] {
+        assert_eq!(menu_choice(other), MenuChoice::Quit, "{other:?}");
+    }
+    for yes in ["y", "Y\r\n", "예", "네", " y "] {
+        assert!(yes_choice(yes), "{yes:?}");
+    }
+    for no in ["", "n", "yes please", "아니요", "yy"] {
+        assert!(!yes_choice(no), "{no:?}");
+    }
+    assert_eq!(
+        folder_from_input("\"C:\\Users\\x\\Downloads\\재고 백업\"\r\n"),
+        Some(PathBuf::from("C:\\Users\\x\\Downloads\\재고 백업"))
+    );
+    assert_eq!(folder_from_input("  D:\\b  "), Some(PathBuf::from("D:\\b")));
+    assert_eq!(folder_from_input(""), None);
+    assert_eq!(folder_from_input("\"\""), None);
+    assert_eq!(folder_from_input("  \r\n"), None);
+}
+
+#[test]
+fn pack_refuses_without_key() {
+    let (_, pk) = update_keys();
+    let tmp = tempfile::tempdir().expect("임시");
+    let exe = exe_file(tmp.path(), 1000);
+    let out = tmp.path().join("out");
+    fs::create_dir_all(&out).unwrap();
+    let err = pack_cli(&exe, server_version(), &out, None, pk).expect_err("열쇠 없음");
+    assert!(err.contains("UPDATE_SIGNING_KEY"), "{err}");
+    assert!(empty(&out));
+    let err = pack_cli(&exe, server_version(), &out, Some("  "), pk).expect_err("빈 열쇠");
+    assert!(err.contains("UPDATE_SIGNING_KEY"), "{err}");
+    assert!(empty(&out));
+    // 다른 짝의 공개 열쇠
+    let other = public_from_seed(&[9u8; 32]);
+    let err = pack_cli(&exe, server_version(), &out, Some(&key_hex()), &other).expect_err("짝");
+    assert!(!err.contains(&key_hex()), "열쇠 글이 오류에 있어요");
+    assert!(empty(&out));
+    // 공개 열쇠가 0
+    let err =
+        pack_cli(&exe, server_version(), &out, Some(&key_hex()), &[0u8; 32]).expect_err("0 열쇠");
+    assert!(err.contains("아직 0"), "{err}");
+    assert!(empty(&out));
+    // 없던 폴더는 만들었다가 지워요.
+    let out2 = tmp.path().join("new-out");
+    let err = pack_cli(&exe, server_version(), &out2, None, pk).expect_err("열쇠 없음");
+    assert!(err.contains("UPDATE_SIGNING_KEY"), "{err}");
+    assert!(!out2.exists(), "만든 폴더가 남았어요");
+}
+
+#[test]
+fn pack_makes_out_dir() {
+    let (_, pk) = update_keys();
+    let tmp = tempfile::tempdir().expect("임시");
+    let exe = exe_file(tmp.path(), 1000);
+    let out3 = tmp.path().join("a").join("out3");
+    let got = pack_cli(&exe, server_version(), &out3, Some(&key_hex()), pk).expect("꾸러미");
+    let v = server_version();
+    assert_eq!(
+        got.exe_gz,
+        out3.join(format!("goodphone-server-{v}.exe.gz"))
+    );
+    assert_eq!(
+        got.manifest,
+        out3.join(format!("goodphone-server-{v}.json"))
+    );
+    assert!(got.exe_gz.is_file() && got.manifest.is_file());
+    assert_eq!(fs::read_dir(&out3).unwrap().count(), 2);
+}
+
+#[test]
+fn pack_size_limit() {
+    let (_, pk) = update_keys();
+    let tmp = tempfile::tempdir().expect("임시");
+    let exe = exe_file(tmp.path(), 7_500_000);
+    let out = tmp.path().join("out");
+    fs::create_dir_all(&out).unwrap();
+    let err = pack_cli(&exe, server_version(), &out, Some(&key_hex()), pk).expect_err("7MB");
+    assert!(err.contains("7MB"), "{err}");
+    assert!(empty(&out));
+    assert_eq!(PACK_GZ_MAX, 7_340_032);
+}
+
+#[test]
+fn pack_good() {
+    let (_, pk) = update_keys();
+    let tmp = tempfile::tempdir().expect("임시");
+    let exe = exe_file(tmp.path(), 1000);
+    let out = tmp.path().join("out");
+    let got = pack_cli(&exe, server_version(), &out, Some(&key_hex()), pk).expect("꾸러미");
+    let m: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&got.manifest).unwrap()).expect("JSON");
+    let um = verify_with(pk, &m, "0.0.0").expect("서명 확인");
+    let gz = fs::read(&got.exe_gz).unwrap();
+    assert_eq!(um.size, gz.len() as u64);
+    assert_eq!(m["version"], serde_json::json!(server_version()));
+    assert_eq!(gunzip(&gz, 1 << 20).expect("풀기"), lcg_bytes(1000, 7));
+    let out9 = tmp.path().join("out9");
+    let err = pack_cli(&exe, "9.9.9", &out9, Some(&key_hex()), pk).expect_err("판");
+    assert_eq!(err, "판이 달라요");
+    assert!(!out9.exists());
+}
+
+#[cfg(not(windows))]
+#[test]
+fn from_cmd_off_windows() {
+    for cmd in ["install", "uninstall"] {
+        let out = std::process::Command::new(env!("CARGO_BIN_EXE_goodphone-server"))
+            .args([cmd, "--from-cmd"])
+            .stdin(std::process::Stdio::null())
+            .output()
+            .expect(cmd);
+        assert_eq!(out.status.code(), Some(2), "{cmd}");
+    }
+}

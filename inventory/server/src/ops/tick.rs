@@ -1,5 +1,6 @@
 //! 뒤의 일 시계(계획 3a Task 16): `TICK_EVERY`마다 한 번, 차례대로 살아 있다는 표시와 쓰기 수 → 업데이트 결과
-//! 파일 → 살피기(오류 표) → 전체 또는 사진 → 바뀐 줄 → 상태 → 업데이트 확인 → 판 바꾸기 요청 → 날이 바뀌면 정리.
+//! 파일 → 연결 프로그램 `probe` 부탁(3b Task 6) → 살피기(오류 표) → 전체 또는 사진 → 바뀐 줄 → 상태 →
+//! 업데이트 확인 → 판 바꾸기 요청 → 날이 바뀌면 정리.
 //!
 //! 한 일이 실패해도 다음 일로 가요(백업·업데이트 확인의 실패는 그 일이 오류 표에 남기고, 상태 보내기·정리의
 //! 실패는 로그 한 줄이에요). 이름은 그 일을 했을 때(성공 여부와 상관없이) 차례대로 넣어요. DB·파일·윈도우를
@@ -47,6 +48,10 @@ pub async fn tick(st: &St) -> Vec<&'static str> {
     if let Some(result) = result {
         apply_result(st, result).await;
         did.push("update_result");
+    }
+    // 연결 프로그램 업데이트(예약 작업)가 부탁한 `probe`에 답해요(계획 3b Task 6).
+    if crate::cfupdate::answer_probe_request(st).await {
+        did.push("cf_probe");
     }
 
     // 2. 살피기(오류 표에만 남겨요).

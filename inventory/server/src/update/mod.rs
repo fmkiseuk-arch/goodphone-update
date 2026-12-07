@@ -12,7 +12,7 @@ use ring::signature::{Ed25519KeyPair, KeyPair, UnparsedPublicKey, ED25519};
 use serde_json::{json, Value};
 use std::fs;
 use std::io::Read;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// 서명한 바이트의 머리.
 pub const SIGN_PREFIX: &str = "gp-update-v1\n";
@@ -221,4 +221,64 @@ pub fn sign_cli(
     verify_with(public, &m, "0.0.0").map_err(|r| format!("서명을 확인하지 못했어요({r:?})"))?;
     fs::write(out, m.to_string())
         .map_err(|e| format!("판 정보를 쓰지 못했어요: {}", crate::log::io_kind(&e)))
+}
+
+/// 꾸러미의 exe.gz 상한(7MB). 출퇴근 입구가 받는 업데이트 파일 크기 안쪽이에요.
+pub const PACK_GZ_MAX: usize = 7_340_032;
+
+/// 만든 꾸러미 파일 둘.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PackOut {
+    pub exe_gz: PathBuf,
+    pub manifest: PathBuf,
+}
+
+/// 꾸러미 만들기(`examples/update_key.rs pack`): exe → `goodphone-server-<판>.exe.gz`(7MB까지) → 서명한
+/// `goodphone-server-<판>.json`. 실패하면(열쇠 없음·짝 틀림·0 공개 열쇠·판 다름·너무 큼) 방금 쓴 파일과, 이 부르기가
+/// 만든 `out_dir`까지 지워서 반쯤 만든 파일을 남기지 않아요. 오류 글에 열쇠 글을 넣지 않아요.
+pub fn pack_cli(
+    exe: &Path,
+    version: &str,
+    out_dir: &Path,
+    key_hex: Option<&str>,
+    public: &[u8; 32],
+) -> Result<PackOut, String> {
+    let made_dir = !out_dir.exists();
+    if made_dir {
+        fs::create_dir_all(out_dir)
+            .map_err(|e| format!("폴더를 만들지 못했어요: {}", crate::log::io_kind(&e)))?;
+    }
+    let exe_gz = out_dir.join(format!("goodphone-server-{version}.exe.gz"));
+    let manifest = out_dir.join(format!("goodphone-server-{version}.json"));
+    let result = pack_into(exe, version, &exe_gz, &manifest, key_hex, public);
+    if result.is_err() {
+        let _ = fs::remove_file(&exe_gz);
+        let _ = fs::remove_file(&manifest);
+        if made_dir {
+            let _ = fs::remove_dir_all(out_dir);
+        }
+    }
+    result.map(|()| PackOut { exe_gz, manifest })
+}
+
+fn pack_into(
+    exe: &Path,
+    version: &str,
+    exe_gz: &Path,
+    manifest: &Path,
+    key_hex: Option<&str>,
+    public: &[u8; 32],
+) -> Result<(), String> {
+    if version != crate::server_version() {
+        return Err("판이 달라요".to_string());
+    }
+    let bytes =
+        fs::read(exe).map_err(|e| format!("exe를 읽지 못했어요: {}", crate::log::io_kind(&e)))?;
+    let gz = crate::backup::gzip(&bytes);
+    if gz.len() > PACK_GZ_MAX {
+        return Err(format!("exe.gz가 7MB를 넘어요({}바이트)", gz.len()));
+    }
+    fs::write(exe_gz, &gz)
+        .map_err(|e| format!("exe.gz를 쓰지 못했어요: {}", crate::log::io_kind(&e)))?;
+    sign_cli(exe_gz, version, manifest, key_hex, public)
 }

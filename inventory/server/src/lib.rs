@@ -3,6 +3,7 @@
 pub mod api_v1;
 pub mod auth;
 pub mod backup;
+pub mod cfupdate;
 pub mod clock;
 pub mod config;
 pub mod db;
@@ -12,6 +13,7 @@ pub mod error;
 pub mod events;
 pub mod http;
 pub mod ids;
+pub mod install;
 pub mod intake;
 pub mod jcs;
 pub mod jobs;
@@ -31,6 +33,8 @@ pub mod setup;
 #[cfg(feature = "testkit")]
 pub mod testkit;
 pub mod update;
+#[cfg(windows)]
+pub mod winsvc;
 pub mod work;
 
 use clock::{Clock, ServerClock};
