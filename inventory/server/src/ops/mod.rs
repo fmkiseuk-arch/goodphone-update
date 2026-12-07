@@ -4,6 +4,7 @@
 pub mod real;
 pub mod runlog;
 pub mod status;
+pub mod tick;
 pub mod win;
 
 use crate::clock;
@@ -171,6 +172,8 @@ pub struct Core {
     pub leaving: tokio::sync::Mutex<()>,
     /// [지금 업데이트]를 누른 때(`tick`이 조용할 때 판 바꾸기를 요청하고 지워요).
     update_now: Mutex<Option<i64>>,
+    /// 앞 `tick`의 한국 날짜(켠 뒤 아직 `tick`이 없으면 `None`). 날이 바뀌면 `tick`이 정리해요.
+    tick_day: Mutex<Option<String>>,
 }
 
 struct Errors {
@@ -203,7 +206,13 @@ impl Core {
             switch_requested: AtomicBool::new(false),
             leaving: tokio::sync::Mutex::new(()),
             update_now: Mutex::new(None),
+            tick_day: Mutex::new(None),
         }
+    }
+
+    /// 이번 `tick`의 한국 날짜를 적고 앞 `tick`의 날짜를 돌려줘요.
+    pub fn swap_tick_day(&self, day: String) -> Option<String> {
+        lock(&self.tick_day).replace(day)
     }
 
     /// [지금 업데이트]를 표시해요(누른 때).

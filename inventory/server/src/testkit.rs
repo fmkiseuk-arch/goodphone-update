@@ -93,6 +93,8 @@ pub struct Opts {
     pub program_dir: Option<PathBuf>,
     /// 설치 화면(47181)도 `127.0.0.1:0`에서 띄워요(`TestServer::setup_base`).
     pub setup: bool,
+    /// 뒤의 일 시계(`ops::tick::start`)도 켜요. 처음 값은 거짓이고 시험은 `TestServer::tick`을 바로 불러요.
+    pub ops_jobs: bool,
 }
 
 impl Default for Opts {
@@ -114,6 +116,7 @@ impl Default for Opts {
             win: None,
             program_dir: None,
             setup: false,
+            ops_jobs: false,
         }
     }
 }
@@ -133,6 +136,7 @@ pub struct TestServer {
     setup: bool,
     timing: Timing,
     jobs: bool,
+    ops_jobs: bool,
     wait_gate: bool,
     program_dir: Option<PathBuf>,
     runtime: Handle,
@@ -153,6 +157,7 @@ struct Pieces {
     setup: bool,
     timing: Timing,
     jobs: bool,
+    ops_jobs: bool,
     wait_gate: bool,
     data_dir: PathBuf,
     temp: Option<tempfile::TempDir>,
@@ -189,6 +194,7 @@ impl TestServer {
             setup: o.setup,
             timing: o.timing,
             jobs: o.jobs,
+            ops_jobs: o.ops_jobs,
             wait_gate: o.wait_gate,
             data_dir,
             temp,
@@ -211,6 +217,7 @@ impl TestServer {
             setup: self.setup,
             timing: self.timing,
             jobs: self.jobs,
+            ops_jobs: self.ops_jobs,
             wait_gate: self.wait_gate,
             data_dir: self.state.cfg.data_dir.clone(),
             temp: self.temp.take(),
@@ -241,6 +248,7 @@ impl TestServer {
             setup: self.setup,
             timing: self.timing,
             jobs: self.jobs,
+            ops_jobs: self.ops_jobs,
             wait_gate: self.wait_gate,
             data_dir,
             temp: Some(temp),
@@ -270,6 +278,11 @@ impl TestServer {
     /// 지금 `hello`를 한 번 해요(`jobs::hello_once`를 서버의 런타임에서).
     pub fn hello_now(&self) -> HelloOutcome {
         self.run(jobs::hello_once(&self.state))
+    }
+
+    /// 뒤의 일 시계를 한 번 돌려요(`ops::tick::tick`) → 이번에 한 일의 이름.
+    pub fn tick(&self) -> Vec<&'static str> {
+        self.run(crate::ops::tick::tick(&self.state))
     }
 
     /// 빈칸으로 나눈 글 명령 하나를 해요(스크립트용 시험 서버가 한 줄마다 불러요). 답은 `Ok("")` 또는
@@ -859,6 +872,13 @@ fn copy_restored(new_db: &Path, old_db: &Path) -> rusqlite::Result<()> {
     conn.execute_batch("DETACH DATABASE old")
 }
 
+/// 서버 스레드가 켜는 뒤의 일과 설치 화면.
+struct Work {
+    jobs: bool,
+    ops_jobs: bool,
+    setup: bool,
+}
+
 /// 서버 스레드를 띄우고 들을 준비가 될 때까지(`wait_gate`면 문이 열릴 때까지도) 기다려요.
 fn launch(p: Pieces, world: bool) -> TestServer {
     let mut cfg = ServerConfig::new(p.data_dir.clone());
@@ -875,13 +895,16 @@ fn launch(p: Pieces, world: bool) -> TestServer {
         win: p.win.clone(),
     };
     let world_door = world.then(|| Arc::clone(&p.door));
-    let with_jobs = p.jobs;
-    let with_setup = p.setup;
+    let work = Work {
+        jobs: p.jobs,
+        ops_jobs: p.ops_jobs,
+        setup: p.setup,
+    };
     let (ready_tx, ready_rx) = mpsc::channel::<Ready>();
     let (stop_tx, stop_rx) = oneshot::channel::<()>();
     let thread = thread::Builder::new()
         .name("test-server".to_string())
-        .spawn(move || run_server(parts, world_door, with_jobs, with_setup, ready_tx, stop_rx))
+        .spawn(move || run_server(parts, world_door, work, ready_tx, stop_rx))
         .unwrap_or_else(|e| panic!("시험 서버 스레드를 만들지 못했어요: {e}"));
     let (state, addr, setup_addr, runtime) = match ready_rx.recv() {
         Ok(Ok(ready)) => ready,
@@ -906,6 +929,7 @@ fn launch(p: Pieces, world: bool) -> TestServer {
         setup: p.setup,
         timing: p.timing,
         jobs: p.jobs,
+        ops_jobs: p.ops_jobs,
         wait_gate: p.wait_gate,
         program_dir: p.program_dir,
         runtime,
@@ -927,8 +951,7 @@ fn launch(p: Pieces, world: bool) -> TestServer {
 fn run_server(
     parts: Parts,
     world: Option<Arc<FakeDoor>>,
-    with_jobs: bool,
-    with_setup: bool,
+    work: Work,
     ready: mpsc::Sender<Ready>,
     stop: oneshot::Receiver<()>,
 ) {
@@ -954,7 +977,7 @@ fn run_server(
             return;
         }
     };
-    let setup = if with_setup {
+    let setup = if work.setup {
         let bound = runtime
             .block_on(TcpListener::bind((Ipv4Addr::LOCALHOST, 0)))
             .and_then(|l| Ok((l.local_addr()?, l)));
@@ -970,13 +993,17 @@ fn run_server(
         None
     };
     let setup_addr = setup.as_ref().map(|(a, _)| *a);
-    let jobs = if with_jobs {
+    let jobs = if work.jobs {
         let _in_runtime = runtime.enter();
         Some(jobs::start(&state))
     } else {
         state.mode.open_gate();
         None
     };
+    let ticker = work.ops_jobs.then(|| {
+        let _in_runtime = runtime.enter();
+        crate::ops::tick::start(&state)
+    });
     if ready
         .send(Ok((
             Arc::clone(&state),
@@ -992,6 +1019,9 @@ fn run_server(
             setup.map(|(_, l)| l),
             stop,
         ));
+    }
+    if let Some(ticker) = ticker {
+        ticker.abort();
     }
     if let Some(jobs) = jobs {
         jobs.stop();

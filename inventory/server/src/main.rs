@@ -19,7 +19,9 @@ use goodphone_server::door::http::HttpDoor;
 use goodphone_server::launcher::{self, LaunchOpts, LaunchTiming, Launcher, StopSignal};
 use goodphone_server::log::{io_kind, Log};
 use goodphone_server::ops::win::NoWin;
-use goodphone_server::{build_state, jobs, restore, selftest, serve, server_version, setup, Parts};
+use goodphone_server::{
+    build_state, jobs, ops, restore, selftest, serve, server_version, setup, Parts,
+};
 use std::ffi::OsString;
 use std::io::Read;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
@@ -309,6 +311,8 @@ fn main() -> ExitCode {
         };
         // 켠 뒤 첫 `hello`와 그 문 열기 타이머가 여기서 시작해요(그때까지 앱 API는 `hello`만 답해요).
         let jobs = jobs::start(&state);
+        // 뒤의 일 시계(백업·상태·업데이트·정리): 첫 `tick`은 바로, 그 뒤 끝날 때마다 30초 쉬고.
+        let ticker = ops::tick::start(&state);
         // 멈춤: 시작 프로그램 밑이면 표준 입력이 끝날 때, 그리고 서버 안의 일이 멈춤을 부를 때. 두 서버가 같이 멈춰요.
         let stdin_eof = supervised.then(stdin_closed);
         let stop_core = Arc::clone(&state.core);
@@ -345,6 +349,7 @@ fn main() -> ExitCode {
                 task.abort();
             }
         }
+        ticker.abort();
         jobs.stop();
         served
     });
