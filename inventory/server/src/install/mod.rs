@@ -282,7 +282,7 @@ pub fn yes_choice(line: &str) -> bool {
     matches!(line.trim(), "y" | "Y" | "예" | "네")
 }
 
-/// 창에 끌어다 놓은 폴더 한 줄: 앞뒤 빈칸과 감싼 따옴표 한 쌍을 빼요. 비면 `None`.
+/// 창에 붙여 넣은 폴더 한 줄('경로로 복사'는 따옴표로 감싸요): 앞뒤 빈칸과 감싼 따옴표 한 쌍을 빼요. 비면 `None`.
 pub fn folder_from_input(line: &str) -> Option<PathBuf> {
     let t = line.trim();
     let t = t

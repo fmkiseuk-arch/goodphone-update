@@ -2,8 +2,10 @@
 //! 만들기(`pack_cli`: 열쇠가 없거나 7MB를 넘으면 아무 파일도 남기지 않아요).
 
 use goodphone_server::backup::gunzip;
-use goodphone_server::install::run::run_plan_with;
-use goodphone_server::install::{folder_from_input, menu_choice, yes_choice, MenuChoice, Step};
+use goodphone_server::install::run::{install_flow, run_plan_with};
+use goodphone_server::install::{
+    folder_from_input, menu_choice, yes_choice, Account, Found, InstallOpts, MenuChoice, Step,
+};
 use goodphone_server::launcher::SERVICE_NAME;
 use goodphone_server::testkit::update_keys;
 use goodphone_server::update::{pack_cli, public_from_seed, verify_with, PACK_GZ_MAX};
@@ -275,4 +277,47 @@ fn run_plan_failure_restarts_service() {
     assert!(r.is_err());
     assert!(!seen.contains(&start), "{seen:?}");
     assert!(!text.contains("다시 켰어요"), "{text}");
+}
+
+/// `설치.cmd`의 몸을 리눅스에서: `input`을 읽고 계획은 `exec`로 실행해 (콘솔 글, 결과).
+fn flow(
+    data_dir: &Path,
+    found: &Found,
+    input: &str,
+    mut exec: impl FnMut(&Step) -> Result<Option<String>, String>,
+) -> (String, Result<(), String>) {
+    let opts = InstallOpts {
+        source_exe: PathBuf::from(r"C:\Users\shop\Downloads\zip\goodphone-server.exe"),
+        version: server_version().to_string(),
+        program_dir: PathBuf::from(r"C:\Program Files\GoodphoneInventory"),
+        data_dir: data_dir.to_path_buf(),
+        account: Account::Virtual,
+        open_setup: true,
+        cf_token: None,
+    };
+    let mut out = Vec::new();
+    let r = install_flow(
+        opts,
+        found,
+        &mut input.as_bytes(),
+        &mut out,
+        &mut |steps: &[Step], out: &mut dyn std::io::Write| run_plan_with(steps, out, &mut exec),
+    );
+    (String::from_utf8(out).expect("UTF-8"), r)
+}
+
+#[test]
+fn menu3_prompt_copy_path() {
+    // 마지막 검토 I4: 관리자 창에는 탐색기에서 끌어다 놓을 수 없어요. 경로로 복사 → Ctrl+V로 알려요.
+    let tmp = tempfile::tempdir().expect("임시");
+    let found = Found {
+        service: true,
+        current: Some(server_version().to_string()),
+        ..Found::default()
+    };
+    let (text, r) = flow(tmp.path(), &found, "3\r\n\r\n", |_| Ok(None));
+    assert_eq!(r, Ok(()));
+    assert!(text.contains("경로로 복사"), "{text}");
+    assert!(text.contains("Ctrl+V"), "{text}");
+    assert!(!text.contains("끌어다 놓"), "{text}");
 }

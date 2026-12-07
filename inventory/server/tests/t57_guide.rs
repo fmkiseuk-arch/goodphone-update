@@ -178,3 +178,12 @@ fn attendance_readme_step_number() {
     assert!(text.contains("③의 **[밖에서 닿는지 확인]**"));
     assert!(!text.contains("⑤의 '밖에서 열어 보기'"));
 }
+
+#[test]
+fn guide_restore_copy_path() {
+    // 마지막 검토 I4: 관리자 창에는 보통 탐색기에서 끌어다 놓을 수 없어요(UIPI). 경로를 복사해 붙여 넣어요.
+    let text = read(GUIDE);
+    assert!(text.contains("경로로 복사"));
+    assert!(text.contains("Ctrl+V"));
+    assert!(!text.contains("끌어다 놓"));
+}

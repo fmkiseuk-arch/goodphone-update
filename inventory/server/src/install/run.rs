@@ -132,11 +132,22 @@ pub fn ask_cf_token(input: &mut dyn BufRead, out: &mut dyn Write) -> Option<CfTo
 /// `설치.cmd`(`install --from-cmd`)의 몸: 이미 설치돼 있으면 메뉴(1 다시 설치 · 2 연결 다시 하기 · 3 되살리기 ·
 /// 엔터 그만), 설치로 갈 때 연결 프로그램이 없으면 설치 명령을 물은 뒤 계획을 실행해요.
 pub fn install_from_cmd(
-    mut opts: InstallOpts,
+    opts: InstallOpts,
     input: &mut dyn BufRead,
     out: &mut dyn Write,
 ) -> Result<(), String> {
     let found = found_now(&opts.program_dir);
+    install_flow(opts, &found, input, out, &mut run_plan)
+}
+
+/// `install_from_cmd`의 몸: 찾은 것(`found`)과 계획 실행(`run`)을 받아요(시험이 리눅스에서 부르게).
+pub fn install_flow(
+    mut opts: InstallOpts,
+    found: &Found,
+    input: &mut dyn BufRead,
+    out: &mut dyn Write,
+    run: &mut dyn FnMut(&[Step], &mut dyn Write) -> Result<(), String>,
+) -> Result<(), String> {
     if found.service {
         let _ = writeln!(
             out,
@@ -159,7 +170,7 @@ pub fn install_from_cmd(
             MenuChoice::Restore => {
                 let _ = write!(
                     out,
-                    "드라이브 [재고 백업]을 내려받아 압축을 푼 폴더를 이 창에 끌어다 놓고 엔터를 눌러요: "
+                    "드라이브 [재고 백업]을 내려받아 압축을 풀어요. 그 폴더를 오른쪽 클릭 → 경로로 복사 → 이 검은 창에 Ctrl+V → 엔터를 눌러요: "
                 );
                 let _ = out.flush();
                 return match folder_from_input(&read_line(input)) {
@@ -173,8 +184,8 @@ pub fn install_from_cmd(
     if !found.cloudflared_service {
         opts.cf_token = ask_cf_token(input, out);
     }
-    let steps = plan(&opts, &found)?;
-    run_plan(&steps, out)
+    let steps = plan(&opts, found)?;
+    run(&steps, out)
 }
 
 /// `지우기.cmd`(`uninstall --from-cmd`)의 물음: 연결 프로그램도 지울지.
