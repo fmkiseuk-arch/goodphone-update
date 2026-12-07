@@ -20,6 +20,7 @@ pub mod lookup;
 pub mod mode;
 pub mod models;
 pub mod numbers;
+pub mod ops;
 pub mod pc;
 pub mod photos;
 #[cfg(feature = "testkit")]
@@ -34,6 +35,7 @@ use disk::Disk;
 use door::{Door, DoorClient};
 use log::Log;
 use mode::ModeCtl;
+use ops::win::WinProbe;
 use std::collections::HashMap;
 use std::fmt;
 use std::future::Future;
@@ -70,6 +72,8 @@ pub struct AppState {
     pub login_locks: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
     /// 서버 상태 자리(1B는 '아직 몰라요', 계획 3이 진짜를 넣어요)와 켠 때.
     pub ops: pc::ops::OpsCell,
+    /// 운영 바탕(계획 3a): 윈도우 읽기, 프로그램 폴더, 재시작·오류 표, 끝 요청, 조용함.
+    pub core: Arc<ops::Core>,
 }
 
 /// 처리기와 층이 받는 상태.
@@ -82,6 +86,8 @@ pub struct Parts {
     pub door: Arc<dyn Door>,
     pub disk: Arc<dyn Disk>,
     pub log: Arc<Log>,
+    /// 윈도우 상태 읽기(리눅스 진짜 exe는 `NoWin`, 시험은 `FakeWin`).
+    pub win: Arc<dyn WinProbe>,
 }
 
 /// 서버를 켜지 못한 까닭.
@@ -105,8 +111,8 @@ impl fmt::Display for StartError {
     }
 }
 
-/// 서버 상태를 만들어요: 데이터 폴더 → 서버 번호 → DB 열기 → 사진 맞춰 보기 → 설정 사본 → 상태 깃발 →
-/// 입구 부르기. 동기 함수라 tokio 런타임 **밖에서** 불러요(`main`은 `block_on` 앞에서, 시험용 서버는 서버 스레드가
+/// 서버 상태를 만들어요: 데이터 폴더 → 서버 번호 → DB 열기 → 사진 맞춰 보기 → 만드는 중인 백업 사본 비우기 →
+/// 설정 사본 → 상태 깃발 → 입구 부르기 → 운영 바탕(켜짐 기록과 재시작 표). 동기 함수라 tokio 런타임 **밖에서** 불러요(`main`은 `block_on` 앞에서, 시험용 서버는 서버 스레드가
 /// 런타임에 들어가기 전에). 런타임 안에서는 `serve`만 돌아요.
 pub fn build_state(parts: Parts) -> Result<St, StartError> {
     let Parts {
@@ -115,6 +121,7 @@ pub fn build_state(parts: Parts) -> Result<St, StartError> {
         door,
         disk,
         log,
+        win,
     } = parts;
     std::fs::create_dir_all(&cfg.data_dir)
         .map_err(|e| StartError::Io(format!("{}: {e}", cfg.data_dir.display())))?;
@@ -137,6 +144,13 @@ pub fn build_state(parts: Parts) -> Result<St, StartError> {
         db.close();
         return Err(StartError::Io(e.message));
     }
+    // 끊긴 백업이 남긴 반쯤 만든 사본(계획 3a). 못 지워도 켜요(다음 켤 때 다시 해 봐요).
+    match std::fs::remove_dir_all(cfg.work_dir()) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+            log.line("backup_work_clear", &[("kind", log::io_kind(&e))]);
+        }
+        _ => {}
+    }
     let settings = match SettingsCache::load(&db) {
         Ok(settings) => settings,
         Err(_) => {
@@ -157,6 +171,16 @@ pub fn build_state(parts: Parts) -> Result<St, StartError> {
         cfg.timing,
         Arc::clone(&log),
     );
+    let restarts = ops::runlog::boot(&cfg.data_dir, started_at).unwrap_or_else(|e| {
+        log.line("run_record", &[("kind", log::io_kind(&e))]);
+        Vec::new()
+    });
+    let core = Arc::new(ops::Core::new(
+        win,
+        cfg.program_dir.clone(),
+        started_at,
+        restarts,
+    ));
     Ok(Arc::new(AppState {
         cfg,
         server_id,
@@ -171,6 +195,7 @@ pub fn build_state(parts: Parts) -> Result<St, StartError> {
         roster_tries: AtomicUsize::new(0),
         login_locks: Mutex::new(HashMap::new()),
         ops: pc::ops::OpsCell::new(started_at),
+        core,
     }))
 }
 

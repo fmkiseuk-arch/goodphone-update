@@ -1,41 +1,65 @@
-//! 굳폰 재고 서버 실행 파일: `run --data-dir <폴더> [--listen 127.0.0.1:47180]`으로 앱 API를 띄워요.
-//! 끄는 신호는 아직 없어요(계획 3이 윈도우 서비스의 멈춤과 이어요. 시그널은 쓰지 않아요).
+//! 굳폰 재고 서버 실행 파일: `run --data-dir <폴더> [--listen 127.0.0.1:47180] [--program-dir <폴더>]
+//! [--setup-listen 127.0.0.1:<포트>] [--supervised]`으로 앱 API를 띄워요. 끝 코드는 0 = 멈춤, 1 = 켜지 못함,
+//! 2 = 사용법 틀림, 3 = 바로 다시 켜 줘요(`ops::EXIT_RESTART`). 시그널은 쓰지 않아요: 시작 프로그램 밑에서는
+//! (`--supervised`) 표준 입력이 끝나면 멈추고, 서버 안의 일(되살리기)이 멈춤을 부르면 멈춰요.
 
 use goodphone_server::clock::SystemClock;
 use goodphone_server::config::ServerConfig;
 use goodphone_server::disk::RealDisk;
 use goodphone_server::door::http::HttpDoor;
 use goodphone_server::log::Log;
+use goodphone_server::ops::win::NoWin;
 use goodphone_server::{build_state, jobs, serve, server_version, Parts};
 use std::ffi::OsString;
+use std::io::Read;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::Arc;
+use tokio::sync::oneshot;
 
-const USAGE: &str = "사용법: goodphone-server run --data-dir <폴더> [--listen 127.0.0.1:47180]";
+const USAGE: &str = "사용법: goodphone-server run --data-dir <폴더> [--listen 127.0.0.1:47180] \
+[--program-dir <폴더>] [--setup-listen 127.0.0.1:<포트>] [--supervised]";
 
-/// `run --data-dir <폴더> [--listen <주소>]`를 읽어요. 모양이 다르거나 듣는 주소가 127.0.0.1이 아니면
-/// `None`이에요(밖에서 바로 들어오지 못하게 127.0.0.1에만 들어요, 설계 3장).
-fn parse_args(mut args: impl Iterator<Item = OsString>) -> Option<ServerConfig> {
+/// 읽은 명령.
+struct Args {
+    cfg: ServerConfig,
+    /// 시작 프로그램 밑에서 돌아요: 표준 입력이 끝나면 멈추고, 로그는 파일에만 써요.
+    supervised: bool,
+}
+
+/// 127.0.0.1의 주소만 읽어요(밖에서 바로 들어오지 못하게, 설계 3장).
+fn local_addr(value: &OsString) -> Option<SocketAddr> {
+    let addr: SocketAddr = value.to_str()?.parse().ok()?;
+    (addr.ip() == IpAddr::V4(Ipv4Addr::LOCALHOST)).then_some(addr)
+}
+
+/// `run --data-dir <폴더> [--listen <주소>] [--program-dir <폴더>] [--setup-listen <주소>] [--supervised]`를
+/// 읽어요. 모양이 다르거나 듣는 주소가 127.0.0.1이 아니면 `None`이에요.
+fn parse_args(mut args: impl Iterator<Item = OsString>) -> Option<Args> {
     if args.next()? != "run" {
         return None;
     }
     let mut data_dir: Option<PathBuf> = None;
     let mut listen: Option<SocketAddr> = None;
+    let mut program_dir: Option<PathBuf> = None;
+    let mut setup_listen: Option<SocketAddr> = None;
+    let mut supervised = false;
     while let Some(flag) = args.next() {
+        if flag == "--supervised" && !supervised {
+            supervised = true;
+            continue;
+        }
         let value = args.next()?;
         match flag.to_str()? {
             "--data-dir" if data_dir.is_none() && !value.is_empty() => {
                 data_dir = Some(PathBuf::from(value))
             }
-            "--listen" if listen.is_none() => {
-                let addr: SocketAddr = value.to_str()?.parse().ok()?;
-                if addr.ip() != IpAddr::V4(Ipv4Addr::LOCALHOST) {
-                    return None;
-                }
-                listen = Some(addr);
+            "--listen" if listen.is_none() => listen = Some(local_addr(&value)?),
+            "--program-dir" if program_dir.is_none() && !value.is_empty() => {
+                program_dir = Some(PathBuf::from(value))
             }
+            "--setup-listen" if setup_listen.is_none() => setup_listen = Some(local_addr(&value)?),
             _ => return None,
         }
     }
@@ -43,31 +67,58 @@ fn parse_args(mut args: impl Iterator<Item = OsString>) -> Option<ServerConfig> 
     if let Some(listen) = listen {
         cfg.listen = listen;
     }
-    Some(cfg)
+    cfg.program_dir = program_dir;
+    cfg.setup_listen = setup_listen;
+    Some(Args { cfg, supervised })
+}
+
+/// 표준 입력이 끝나면(EOF·읽기 실패) 알려 줘요. 읽는 것은 버려요.
+fn stdin_closed() -> oneshot::Receiver<()> {
+    let (tx, rx) = oneshot::channel();
+    let spawned = std::thread::Builder::new()
+        .name("stdin-watch".to_string())
+        .spawn(move || {
+            let mut sink = [0u8; 256];
+            let mut stdin = std::io::stdin();
+            while matches!(stdin.read(&mut sink), Ok(n) if n > 0) {}
+            let _ = tx.send(());
+        });
+    // 스레드를 못 만들면 `tx`가 사라져 받는 쪽이 바로 끝나요(멈춤으로 봐요).
+    drop(spawned);
+    rx
 }
 
 fn main() -> ExitCode {
-    let Some(cfg) = parse_args(std::env::args_os().skip(1)) else {
+    let Some(Args { cfg, supervised }) = parse_args(std::env::args_os().skip(1)) else {
         eprintln!("{USAGE}");
         return ExitCode::from(2);
     };
     let listen = cfg.listen;
-    let log = Log::stderr();
+    let logs = cfg.logs_dir();
+    let log = if supervised {
+        Log::files(logs, "server")
+    } else {
+        Log::files_and_stderr(logs, "server")
+    };
     let parts = Parts {
         cfg,
         pc_clock: Arc::new(SystemClock),
         door: Arc::new(HttpDoor::new()),
         disk: Arc::new(RealDisk),
         log: Arc::clone(&log),
+        win: Arc::new(NoWin),
     };
     // DB 열기와 설정 읽기는 런타임에 들어가기 전에 해요.
     let state = match build_state(parts) {
         Ok(state) => state,
         Err(e) => {
+            log.line("start_failed", &[]);
             eprintln!("{e}");
             return ExitCode::FAILURE;
         }
     };
+    let core = Arc::clone(&state.core);
+    let stop_log = Arc::clone(&log);
     let runtime = match tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
@@ -93,14 +144,34 @@ fn main() -> ExitCode {
         );
         // 켠 뒤 첫 `hello`와 그 문 열기 타이머가 여기서 시작해요(그때까지 앱 API는 `hello`만 답해요).
         let jobs = jobs::start(&state);
-        let served = serve(state, listener, std::future::pending())
+        // 멈춤: 시작 프로그램 밑이면 표준 입력이 끝날 때, 그리고 서버 안의 일이 멈춤을 부를 때.
+        let stdin_eof = supervised.then(stdin_closed);
+        let stop_core = Arc::clone(&state.core);
+        let shutdown = async move {
+            match stdin_eof {
+                Some(eof) => {
+                    tokio::select! {
+                        _ = eof => {}
+                        _ = stop_core.exit_wait() => {}
+                    }
+                }
+                None => {
+                    stop_core.exit_wait().await;
+                }
+            }
+        };
+        let served = serve(state, listener, shutdown)
             .await
             .map_err(|e| format!("서버가 멈췄어요: {e}"));
         jobs.stop();
         served
     });
     match served {
-        Ok(()) => ExitCode::SUCCESS,
+        Ok(()) => {
+            let code = core.exit_requested().unwrap_or(0);
+            stop_log.line("stop", &[("code", code.to_string())]);
+            ExitCode::from(code)
+        }
         Err(why) => {
             eprintln!("{why}");
             ExitCode::FAILURE
@@ -113,7 +184,7 @@ mod tests {
     use super::*;
 
     fn parse(list: &[&str]) -> Option<ServerConfig> {
-        parse_args(list.iter().map(OsString::from))
+        parse_args(list.iter().map(OsString::from)).map(|a| a.cfg)
     }
 
     #[test]

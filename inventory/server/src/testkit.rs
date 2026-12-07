@@ -14,6 +14,7 @@ use crate::events::{Actor, Role};
 use crate::intake::arrows::{self, Arrow};
 use crate::jobs::{self, HelloOutcome};
 use crate::log::Log;
+use crate::ops::win::FakeWin;
 use crate::{build_state, serve, Parts, St};
 use rusqlite::{params, Connection, OpenFlags, Transaction, TransactionBehavior};
 use serde_json::{json, Value};
@@ -85,6 +86,10 @@ pub struct Opts {
     pub clock: Option<Arc<TestClock>>,
     /// 서버 로그를 보낼 곳. `None`이면 메모리 로그(`TestServer::log`)를 만들어요.
     pub log: Option<Arc<Log>>,
+    /// 미리 만든 가짜 윈도우. `None`이면 새로 만들어요(모두 모름, 스마트 앱 컨트롤 `"unknown"`).
+    pub win: Option<Arc<FakeWin>>,
+    /// 프로그램 폴더(계획 3a의 `current`·`versions/`·`staging/`). `None`이면 없어요.
+    pub program_dir: Option<PathBuf>,
 }
 
 impl Default for Opts {
@@ -103,6 +108,8 @@ impl Default for Opts {
             door: None,
             clock: None,
             log: None,
+            win: None,
+            program_dir: None,
         }
     }
 }
@@ -116,9 +123,11 @@ pub struct TestServer {
     pub door: Arc<FakeDoor>,
     pub disk: Arc<FakeDisk>,
     pub log: Arc<Log>,
+    pub win: Arc<FakeWin>,
     timing: Timing,
     jobs: bool,
     wait_gate: bool,
+    program_dir: Option<PathBuf>,
     runtime: Handle,
     stop: Option<oneshot::Sender<()>>,
     thread: Option<JoinHandle<()>>,
@@ -132,6 +141,8 @@ struct Pieces {
     door: Arc<FakeDoor>,
     disk: Arc<FakeDisk>,
     log: Arc<Log>,
+    win: Arc<FakeWin>,
+    program_dir: Option<PathBuf>,
     timing: Timing,
     jobs: bool,
     wait_gate: bool,
@@ -165,6 +176,8 @@ impl TestServer {
             door,
             disk: FakeDisk::with(DISK_START),
             log: o.log.unwrap_or_else(Log::memory),
+            win: o.win.unwrap_or_else(FakeWin::new),
+            program_dir: o.program_dir,
             timing: o.timing,
             jobs: o.jobs,
             wait_gate: o.wait_gate,
@@ -174,7 +187,8 @@ impl TestServer {
         launch(pieces, o.world)
     }
 
-    /// 서버와 DB를 닫고 같은 데이터 폴더·시계·가짜 입구(그리고 같은 가짜 디스크·로그)로 다시 띄워요.
+    /// 서버와 DB를 닫고 같은 데이터 폴더·시계·가짜 입구(그리고 같은 가짜 디스크·로그·가짜 윈도우·프로그램
+    /// 폴더)로 다시 띄워요.
     /// 기본 세상은 다시 넣지 않아요. 포트는 새로 받아요. `jobs`·`wait_gate`는 처음 켤 때의 것을 그대로 써요.
     pub fn restart(mut self) -> TestServer {
         self.shutdown();
@@ -183,6 +197,8 @@ impl TestServer {
             door: Arc::clone(&self.door),
             disk: Arc::clone(&self.disk),
             log: Arc::clone(&self.log),
+            win: Arc::clone(&self.win),
+            program_dir: self.program_dir.clone(),
             timing: self.timing,
             jobs: self.jobs,
             wait_gate: self.wait_gate,
@@ -210,6 +226,8 @@ impl TestServer {
             door: Arc::clone(&self.door),
             disk: FakeDisk::with(DISK_START),
             log: Log::memory(),
+            win: Arc::clone(&self.win),
+            program_dir: None,
             timing: self.timing,
             jobs: self.jobs,
             wait_gate: self.wait_gate,
@@ -755,6 +773,14 @@ fn parse_on(text: &str) -> Result<bool, String> {
 }
 
 /// 끝나면 지워지는 새 임시 폴더.
+/// 비어 있는 127.0.0.1 포트 하나: `127.0.0.1:0`에 묶어 포트를 읽고 놓아요(자식 프로세스 시험용).
+pub fn free_port() -> u16 {
+    std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+        .and_then(|l| l.local_addr())
+        .map(|a| a.port())
+        .unwrap_or_else(|e| panic!("빈 포트를 찾지 못했어요: {e}"))
+}
+
 fn temp_dir() -> tempfile::TempDir {
     tempfile::Builder::new()
         .prefix("goodphone-test-")
@@ -796,12 +822,14 @@ fn launch(p: Pieces, world: bool) -> TestServer {
     cfg.listen = SocketAddr::from((Ipv4Addr::LOCALHOST, 0));
     cfg.timing = p.timing;
     cfg.trust_cf_ip = true;
+    cfg.program_dir = p.program_dir.clone();
     let parts = Parts {
         cfg,
         pc_clock: p.clock.clone(),
         door: p.door.clone(),
         disk: p.disk.clone(),
         log: Arc::clone(&p.log),
+        win: p.win.clone(),
     };
     let world_door = world.then(|| Arc::clone(&p.door));
     let with_jobs = p.jobs;
@@ -829,9 +857,11 @@ fn launch(p: Pieces, world: bool) -> TestServer {
         door: p.door,
         disk: p.disk,
         log: p.log,
+        win: p.win,
         timing: p.timing,
         jobs: p.jobs,
         wait_gate: p.wait_gate,
+        program_dir: p.program_dir,
         runtime,
         stop: Some(stop_tx),
         thread: Some(thread),
