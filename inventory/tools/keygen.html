@@ -1,0 +1,195 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>업데이트 서명 열쇠 만들기</title>
+<style>
+  :root {
+    --bg: #f6f7f9;
+    --card: #ffffff;
+    --text: #1b1d21;
+    --muted: #5b616b;
+    --line: #d5d9e0;
+    --accent: #1f5fbf;
+    --accent-text: #ffffff;
+    --warn-bg: #fff4e5;
+    --warn-line: #e0a040;
+    --warn-text: #6b3d00;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #15171a;
+      --card: #1f2226;
+      --text: #e8eaed;
+      --muted: #a3a9b2;
+      --line: #3a3f46;
+      --accent: #6ea2f2;
+      --accent-text: #0d1320;
+      --warn-bg: #2e2312;
+      --warn-line: #a8792b;
+      --warn-text: #f3d7a8;
+    }
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--text);
+    font: 16px/1.6 system-ui, -apple-system, "Segoe UI", "Malgun Gothic", sans-serif;
+  }
+  main {
+    max-width: 680px;
+    margin: 0 auto;
+    padding: 32px 16px 48px;
+  }
+  h1 { font-size: 1.5rem; margin: 0 0 8px; }
+  p { margin: 0 0 12px; }
+  .lead { color: var(--muted); }
+  .card {
+    background: var(--card);
+    border: 1px solid var(--line);
+    border-radius: 10px;
+    padding: 16px;
+    margin: 16px 0;
+  }
+  .card h2 { font-size: 1.1rem; margin: 0 0 4px; }
+  .hint { color: var(--muted); font-size: 0.95rem; }
+  textarea {
+    width: 100%;
+    font: 15px/1.5 ui-monospace, "Cascadia Mono", Consolas, monospace;
+    color: var(--text);
+    background: var(--bg);
+    border: 1px solid var(--line);
+    border-radius: 6px;
+    padding: 8px;
+    resize: none;
+    word-break: break-all;
+  }
+  button {
+    font: inherit;
+    border: 0;
+    border-radius: 8px;
+    padding: 10px 18px;
+    background: var(--accent);
+    color: var(--accent-text);
+    cursor: pointer;
+  }
+  button:disabled { opacity: 0.5; cursor: default; }
+  button:focus-visible, textarea:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
+  .row { display: flex; align-items: center; gap: 12px; margin-top: 8px; flex-wrap: wrap; }
+  .note { color: var(--muted); font-size: 0.95rem; }
+  .warn {
+    background: var(--warn-bg);
+    border: 1px solid var(--warn-line);
+    color: var(--warn-text);
+    border-radius: 10px;
+    padding: 12px 16px;
+    font-weight: 600;
+  }
+  .old { font-size: 1.2rem; font-weight: 600; }
+</style>
+</head>
+<body>
+<main>
+  <section id="page">
+    <h1>업데이트 서명 열쇠 만들기</h1>
+    <p class="lead">이 화면은 인터넷에 아무것도 보내지 않아요. 열쇠는 이 브라우저 안에서만 만들어져요.</p>
+    <div class="row">
+      <button type="button" id="make">열쇠 만들기</button>
+    </div>
+    <div id="result" hidden>
+      <div class="card">
+        <h2><label for="secret">비밀 열쇠</label></h2>
+        <p class="hint">GitHub 저장소 Settings → Secrets and variables → Actions → New repository secret, 이름 UPDATE_SIGNING_KEY에만 붙여 넣어요.</p>
+        <textarea id="secret" rows="3" readonly spellcheck="false" autocomplete="off"></textarea>
+        <div class="row">
+          <button type="button" id="copy-secret">복사</button>
+          <span class="note" id="note-secret" aria-live="polite"></span>
+        </div>
+      </div>
+      <div class="card">
+        <h2><label for="public">공개 열쇠</label></h2>
+        <p class="hint">개발자에게 보내요.</p>
+        <textarea id="public" rows="2" readonly spellcheck="false" autocomplete="off"></textarea>
+        <div class="row">
+          <button type="button" id="copy-public">복사</button>
+          <span class="note" id="note-public" aria-live="polite"></span>
+        </div>
+      </div>
+      <p class="warn">비밀 열쇠는 개발자를 포함해 누구에게도 보내지 마세요. 드라이브·카카오톡·파일에 두지 마세요. 다 붙여 넣었으면 이 창을 닫아요.</p>
+    </div>
+  </section>
+  <p class="old" id="old" hidden>크롬이나 엣지 최신 버전에서 열어 주세요</p>
+</main>
+<script>
+"use strict";
+
+// GP-KEYGEN-BEGIN
+async function gpMakeKeys(subtle) {
+  const hex = (bytes) => Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+  const pair = await subtle.generateKey({ name: "Ed25519" }, true, ["sign", "verify"]);
+  const pkcs8 = new Uint8Array(await subtle.exportKey("pkcs8", pair.privateKey));
+  // RFC 8410 v1: 앞 16바이트가 정해진 머리이고 뒤 32바이트가 씨앗이에요.
+  if (pkcs8.length !== 48 || hex(pkcs8.slice(0, 16)) !== "302e020100300506032b657004220420") {
+    throw new Error("pkcs8");
+  }
+  const raw = new Uint8Array(await subtle.exportKey("raw", pair.publicKey));
+  if (raw.length !== 32) {
+    throw new Error("raw");
+  }
+  return { seedHex: hex(pkcs8.slice(16)), publicHex: hex(raw) };
+}
+// GP-KEYGEN-END
+
+(function () {
+  const byId = (id) => document.getElementById(id);
+
+  function showOld() {
+    byId("page").hidden = true;
+    byId("old").hidden = false;
+  }
+
+  async function make() {
+    const subtle = window.crypto && window.crypto.subtle;
+    if (!subtle) {
+      showOld();
+      return;
+    }
+    let keys;
+    try {
+      keys = await gpMakeKeys(subtle);
+    } catch (e) {
+      showOld();
+      return;
+    }
+    byId("secret").value = keys.seedHex;
+    byId("public").value = keys.publicHex;
+    byId("note-secret").textContent = "";
+    byId("note-public").textContent = "";
+    byId("result").hidden = false;
+    byId("make").disabled = true;
+  }
+
+  async function copy(boxId, noteId) {
+    const box = byId(boxId);
+    const note = byId(noteId);
+    try {
+      await navigator.clipboard.writeText(box.value);
+      note.textContent = "복사했어요";
+    } catch (e) {
+      box.focus();
+      box.select();
+      note.textContent = "Ctrl+C로 복사해요";
+    }
+  }
+
+  byId("make").addEventListener("click", make);
+  byId("copy-secret").addEventListener("click", () => copy("secret", "note-secret"));
+  byId("copy-public").addEventListener("click", () => copy("public", "note-public"));
+})();
+</script>
+</body>
+</html>

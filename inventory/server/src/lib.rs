@@ -27,6 +27,7 @@ pub mod photos;
 pub mod restore;
 #[cfg(feature = "testkit")]
 pub mod testkit;
+pub mod update;
 pub mod work;
 
 use clock::{Clock, ServerClock};

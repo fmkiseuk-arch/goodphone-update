@@ -295,6 +295,7 @@ dependencies = [
  "jpeg-encoder",
  "libc",
  "qrcodegen",
+ "ring",
  "rusqlite",
  "serde",
  "serde_json",
