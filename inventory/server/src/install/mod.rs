@@ -466,8 +466,9 @@ pub fn plan(o: &InstallOpts, f: &Found) -> Result<Vec<Step>, String> {
             "이미 더 새 판({cur})이 깔려 있어서 파일은 그대로 두고 설정만 다시 걸어요"
         )));
     }
-    // 2. 시작 프로그램 exe가 잠겨 있지 않게 멈추고, 남은 업데이트 상태를 비워요.
-    if f.service_running {
+    // 2. 시작 프로그램 exe가 잠겨 있지 않게 멈추고(멈춰 있어도: 다시 시작을 되풀이하는 중일 수 있어요), 남은
+    // 업데이트 상태를 비워요.
+    if f.service {
         steps.push(Step::StopService {
             name: SERVICE_NAME.to_string(),
             wait_s: WAIT_S,

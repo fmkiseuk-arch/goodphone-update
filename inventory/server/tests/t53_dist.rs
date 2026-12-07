@@ -2,7 +2,9 @@
 //! 만들기(`pack_cli`: 열쇠가 없거나 7MB를 넘으면 아무 파일도 남기지 않아요).
 
 use goodphone_server::backup::gunzip;
-use goodphone_server::install::{folder_from_input, menu_choice, yes_choice, MenuChoice};
+use goodphone_server::install::run::run_plan_with;
+use goodphone_server::install::{folder_from_input, menu_choice, yes_choice, MenuChoice, Step};
+use goodphone_server::launcher::SERVICE_NAME;
 use goodphone_server::testkit::update_keys;
 use goodphone_server::update::{pack_cli, public_from_seed, verify_with, PACK_GZ_MAX};
 use goodphone_server::{ids, server_version};
@@ -187,4 +189,90 @@ fn from_cmd_off_windows() {
             .expect(cmd);
         assert_eq!(out.status.code(), Some(2), "{cmd}");
     }
+}
+
+/// `steps`를 `exec`로 실행해 (부른 단계들, 콘솔 글, 결과).
+fn run_steps(
+    steps: &[Step],
+    mut exec: impl FnMut(&Step) -> Result<Option<String>, String>,
+) -> (Vec<Step>, String, Result<(), String>) {
+    let mut seen = Vec::new();
+    let mut out = Vec::new();
+    let r = run_plan_with(steps, &mut out, &mut |s: &Step| {
+        seen.push(s.clone());
+        exec(s)
+    });
+    (seen, String::from_utf8(out).expect("UTF-8"), r)
+}
+
+#[test]
+fn run_plan_failure_restarts_service() {
+    // 마지막 검토 I3: 메뉴 1(다시 설치)이 서비스를 멈춘 뒤 꼭 해야 하는 단계가 실패하면 서버를 다시 켜 봐요.
+    let stop = Step::StopService {
+        name: SERVICE_NAME.to_string(),
+        wait_s: 60,
+    };
+    let start = Step::StartService {
+        name: SERVICE_NAME.to_string(),
+        wait_s: 60,
+    };
+    let icacls = Step::Run {
+        program: "icacls".to_string(),
+        args: vec!["P".to_string()],
+        must: true,
+    };
+    let steps = vec![
+        stop.clone(),
+        Step::MkDir(PathBuf::from("P")),
+        icacls.clone(),
+        Step::Say("다 됐어요.".to_string()),
+        start.clone(),
+    ];
+    let fail_icacls = |s: &Step| match s {
+        Step::Run { .. } => Err("끝 코드 5".to_string()),
+        _ => Ok(None),
+    };
+    let (seen, text, r) = run_steps(&steps, fail_icacls);
+    assert!(r.is_err());
+    assert_eq!(
+        seen,
+        [
+            stop.clone(),
+            Step::MkDir(PathBuf::from("P")),
+            icacls.clone(),
+            start.clone()
+        ]
+    );
+    assert!(text.contains("안 됐어요"), "{text}");
+    assert!(text.contains("서버는 다시 켰어요"), "{text}");
+    assert!(!text.contains("다 됐어요"), "{text}");
+    // 다시 켜기도 안 되면 그렇다고 말해요.
+    let (seen, text, r) = run_steps(&steps, |s: &Step| match s {
+        Step::Run { .. } => Err("끝 코드 5".to_string()),
+        Step::StartService { .. } => Err("서비스가 시작되지 않았어요".to_string()),
+        _ => Ok(None),
+    });
+    assert!(r.is_err());
+    assert_eq!(seen.last(), Some(&start));
+    assert!(text.contains("다시 켜지 못했어요"), "{text}");
+    assert!(!text.contains("서버는 다시 켰어요"), "{text}");
+    // 멈추기 전에 실패하면 다시 켤 일이 없어요.
+    let (seen, _, r) = run_steps(&[icacls.clone(), stop.clone(), start.clone()], fail_icacls);
+    assert!(r.is_err());
+    assert_eq!(seen, [icacls.clone()]);
+    // 지우기 계획에서 서비스를 지운 뒤의 실패는 다시 켜지 않아요.
+    let (seen, text, r) = run_steps(
+        &[
+            stop.clone(),
+            Step::DeleteService(SERVICE_NAME.to_string()),
+            Step::RemoveDir(PathBuf::from("P")),
+        ],
+        |s: &Step| match s {
+            Step::RemoveDir(_) => Err("access_denied".to_string()),
+            _ => Ok(None),
+        },
+    );
+    assert!(r.is_err());
+    assert!(!seen.contains(&start), "{seen:?}");
+    assert!(!text.contains("다시 켰어요"), "{text}");
 }

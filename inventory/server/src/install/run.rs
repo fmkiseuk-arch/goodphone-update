@@ -215,45 +215,78 @@ pub fn label(step: &Step) -> String {
     }
 }
 
-/// 계획을 실행해요. `[3/30] 서비스 등록 …`처럼 단계마다 한 줄, 꼭 해야 하는 단계가 실패하면 멈추고
-/// `Err(<단계 글>: <까닭>)`, 아니면 `(건너뜀)`을 쓰고 이어 가요.
+/// 계획을 실행해요(윈도우만. 몸은 `run_plan_with`).
 pub fn run_plan(steps: &[Step], out: &mut dyn Write) -> Result<(), String> {
     #[cfg(windows)]
     {
-        let total = steps.iter().filter(|s| !matches!(s, Step::Say(_))).count();
-        let mut n = 0;
-        for step in steps {
-            if let Step::Say(text) = step {
-                let _ = writeln!(out, "{text}");
-                continue;
-            }
-            n += 1;
-            let what = label(step);
-            let _ = write!(out, "[{n}/{total}] {what} … ");
-            let _ = out.flush();
-            match win::run_step(step) {
-                Ok(None) => {
-                    let _ = writeln!(out, "됐어요");
-                }
-                Ok(Some(note)) => {
-                    let _ = writeln!(out, "{note}");
-                }
-                Err(why) if super::must(step) => {
-                    let _ = writeln!(out, "안 됐어요");
-                    return Err(format!("{what}: {why}"));
-                }
-                Err(_) => {
-                    let _ = writeln!(out, "(건너뜀)");
-                }
-            }
-        }
-        Ok(())
+        run_plan_with(steps, out, &mut win::run_step)
     }
     #[cfg(not(windows))]
     {
         let _ = (steps, out);
         Err("윈도우에서만 돼요".to_string())
     }
+}
+
+/// 계획 실행의 몸(단계 하나는 `exec`가 해요. 윈도우는 `run_step`, 시험은 가짜). `[3/30] 서비스 등록 …`처럼 단계마다
+/// 한 줄, 꼭 해야 하는 단계가 실패하면 멈추고 `Err(<단계 글>: <까닭>)`, 아니면 `(건너뜀)`을 쓰고 이어 가요. 이 계획이
+/// 멈춘 서비스가 있으면(지우지 않았으면) 멈추기 전에 다시 켜 봐요(다시 설치가 실패해도 서버가 꺼진 채 남지 않게).
+pub fn run_plan_with(
+    steps: &[Step],
+    out: &mut dyn Write,
+    exec: &mut dyn FnMut(&Step) -> Result<Option<String>, String>,
+) -> Result<(), String> {
+    let total = steps.iter().filter(|s| !matches!(s, Step::Say(_))).count();
+    let mut n = 0;
+    // 이 계획이 멈춘 서비스(이름, 기다림).
+    let mut stopped: Option<(String, u32)> = None;
+    for step in steps {
+        if let Step::Say(text) = step {
+            let _ = writeln!(out, "{text}");
+            continue;
+        }
+        n += 1;
+        let what = label(step);
+        let _ = write!(out, "[{n}/{total}] {what} … ");
+        let _ = out.flush();
+        let done = exec(step);
+        match (step, &done) {
+            (Step::StopService { name, wait_s }, Ok(_)) => stopped = Some((name.clone(), *wait_s)),
+            (Step::DeleteService(name), _) if stopped.as_ref().is_some_and(|(n, _)| n == name) => {
+                stopped = None
+            }
+            _ => {}
+        }
+        match done {
+            Ok(None) => {
+                let _ = writeln!(out, "됐어요");
+            }
+            Ok(Some(note)) => {
+                let _ = writeln!(out, "{note}");
+            }
+            Err(why) if super::must(step) => {
+                let _ = writeln!(out, "안 됐어요");
+                if let Some((name, wait_s)) = stopped {
+                    match exec(&Step::StartService { name, wait_s }) {
+                        Ok(_) => {
+                            let _ = writeln!(out, "서버는 다시 켰어요.");
+                        }
+                        Err(e) => {
+                            let _ = writeln!(
+                                out,
+                                "서버를 다시 켜지 못했어요({e}). PC를 한 번 다시 시작해 주세요."
+                            );
+                        }
+                    }
+                }
+                return Err(format!("{what}: {why}"));
+            }
+            Err(_) => {
+                let _ = writeln!(out, "(건너뜀)");
+            }
+        }
+    }
+    Ok(())
 }
 
 #[cfg(windows)]

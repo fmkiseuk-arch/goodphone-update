@@ -337,6 +337,27 @@ fn plan_cfupdate_work_locked() {
 }
 
 #[test]
+fn plan_stops_installed_service() {
+    // 마지막 검토 I3: 서비스가 있으면(멈춰 있어도, 다시 시작을 되풀이하는 중이어도) 파일을 바꾸기 전에 멈춰요.
+    let stopped = Found {
+        service: true,
+        service_running: false,
+        current: Some("0.1.0".to_string()),
+        ..Found::default()
+    };
+    let steps = plan(&opts("0.1.1"), &stopped).expect("계획");
+    assert_eq!(
+        steps[0],
+        Step::StopService {
+            name: SERVICE_NAME.to_string(),
+            wait_s: 60,
+        }
+    );
+    let steps = plan(&opts("0.1.0"), &Found::default()).expect("계획");
+    assert!(!kinds(&steps).contains(&"StopService".to_string()));
+}
+
+#[test]
 fn install_clears_update_state() {
     let steps = plan(&opts("0.1.1"), &running("0.1.0")).expect("계획");
     assert_eq!(
