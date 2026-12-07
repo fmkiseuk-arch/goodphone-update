@@ -454,6 +454,14 @@ mod win {
             }
             let _ = cmd("sc.exe", &["delete", name]);
         }
+        // `state`는 멈추는 중도 "stopped"로 봐서, 지우기 표시만 되고 아직 남아 있을 수 있어요.
+        // 서비스 관리자가 정말 지울 때(멈춤이 끝나고 핸들이 닫힐 때)까지 기다려요.
+        for name in [SERVICE_NAME, CF] {
+            let until = Instant::now() + Duration::from_secs(60);
+            while state(name) != "missing" && Instant::now() < until {
+                std::thread::sleep(Duration::from_millis(500));
+            }
+        }
         let _ = cmd("schtasks", &["/Delete", "/TN", CF_TASK, "/F"]);
         remove_dir_retry(p);
         remove_dir_retry(d);
