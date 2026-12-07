@@ -1,0 +1,133 @@
+// 로그인 화면: [개통실](이름 + 6자리 비밀번호) 또는 [관리자](관리자 비밀번호). 대기표를 받으면 3초마다 물어요.
+// 로그인 요청은 모두 keepScreen이라 어떤 401도 이 화면을 지우지 않아요.
+import { api } from './api.js';
+import { h, clear } from './dom.js';
+import { retryText } from './logic.js';
+
+const WAIT_MS = 3000;
+const WAITING = '관리자 승인을 기다리고 있어요';
+
+/** 로그인 화면을 그려요. 세션이 열리면 onDone()을 불러요. */
+export function renderLogin(root, onDone) {
+  clear(root);
+  document.title = '굳폰 재고';
+  let role = 'office';
+  let busy = false;
+  let waitGen = 0; // 바뀌면 지금 기다리기가 멈춰요.
+  let waitTimer = null;
+
+  const message = h('p', { class: 'login-message' });
+  const form = h('form', { class: 'login', autocomplete: 'off', on: { submit: ev => { ev.preventDefault(); submit(); } } });
+  const officeBtn = h('button', { type: 'button', class: 'choice', on: { click: () => choose('office') } }, '개통실');
+  const adminBtn = h('button', { type: 'button', class: 'choice', on: { click: () => choose('admin') } }, '관리자');
+  let nameInput = null;
+  let pinInput = null;
+  let loginBtn = null;
+
+  root.append(
+    h('section', { class: 'login-box' },
+      h('h1', {}, '굳폰 재고'),
+      h('div', { class: 'choices' }, officeBtn, adminBtn),
+      form,
+      message),
+  );
+
+  // 이 화면이 아직 떠 있는지(다른 화면이 root를 지웠으면 기다리기를 멈춰요).
+  const onScreen = () => form.isConnected;
+
+  function stopWaiting() {
+    waitGen += 1;
+    if (waitTimer !== null) clearTimeout(waitTimer);
+    waitTimer = null;
+  }
+
+  function show(text) {
+    message.textContent = text;
+  }
+
+  function choose(next) {
+    stopWaiting();
+    role = next;
+    officeBtn.classList.toggle('on', role === 'office');
+    adminBtn.classList.toggle('on', role === 'admin');
+    clear(form);
+    show('');
+    nameInput = null;
+    if (role === 'office') {
+      nameInput = h('input', { id: 'login-name', type: 'text', maxlength: 40, autocomplete: 'off' });
+      pinInput = h('input', {
+        id: 'login-pin', type: 'password', inputmode: 'numeric', maxlength: 6, autocomplete: 'off',
+      });
+      form.append(
+        h('label', { for: 'login-name' }, '이름'), nameInput,
+        h('label', { for: 'login-pin' }, '비밀번호(6자리)'), pinInput,
+      );
+    } else {
+      pinInput = h('input', { id: 'login-admin-pin', type: 'password', maxlength: 64, autocomplete: 'off' });
+      form.append(h('label', { for: 'login-admin-pin' }, '관리자 비밀번호'), pinInput);
+    }
+    loginBtn = h('button', { type: 'submit', class: 'primary' }, '로그인');
+    form.append(loginBtn);
+    (nameInput || pinInput).focus();
+  }
+
+  function setBusy(on) {
+    busy = on;
+    if (loginBtn) loginBtn.disabled = on;
+  }
+
+  function fail(e) {
+    stopWaiting();
+    if (pinInput) pinInput.value = '';
+    if (e && e.status === 429) {
+      show(retryText(e.retry_after_s));
+    } else {
+      show((e && e.message) || '로그인하지 못했어요');
+    }
+  }
+
+  function answered(r, gen) {
+    if (!onScreen() || gen !== waitGen) return;
+    if (r.status === 'ok') {
+      stopWaiting();
+      onDone();
+    } else if (r.status === 'pending') {
+      show(WAITING);
+      waitTimer = setTimeout(() => poll(r.wait_ticket, gen), WAIT_MS);
+    } else {
+      fail(null);
+    }
+  }
+
+  async function poll(ticket, gen) {
+    waitTimer = null;
+    if (!onScreen() || gen !== waitGen) return;
+    try {
+      const r = await api('POST', '/login/wait', { wait_ticket: ticket }, { keepScreen: true });
+      answered({ ...r, wait_ticket: ticket }, gen);
+    } catch (e) {
+      if (onScreen() && gen === waitGen) fail(e);
+    }
+  }
+
+  async function submit() {
+    if (busy) return;
+    stopWaiting();
+    const gen = waitGen;
+    const body = role === 'office'
+      ? { as: 'office', name: nameInput.value.trim(), pin: pinInput.value }
+      : { as: 'admin', pin: pinInput.value };
+    show('');
+    setBusy(true);
+    try {
+      const r = await api('POST', '/login', body, { keepScreen: true });
+      answered(r, gen);
+    } catch (e) {
+      if (onScreen() && gen === waitGen) fail(e);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  choose('office');
+}

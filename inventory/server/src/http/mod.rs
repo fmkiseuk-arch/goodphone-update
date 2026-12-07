@@ -16,8 +16,8 @@ const X_ROBOTS_TAG: HeaderName = HeaderName::from_static("x-robots-tag");
 
 /// 47180의 길잡이. `/api/v1` 안은 API 층(`scope::api_scope`) → 문지기 층(`gate::early`) → 길 찾기
 /// 차례로 지나요(나중에 건 층이 바깥이에요). 없는 주소·틀린 메서드도 두 층을 지나고 JSON 실패로 답해요.
-/// `/pc/api`도 같은 API 층을 지나요(문지기 층은 없어요). `/pc/photos`는 API 층 밖이에요. 그 밖의 주소는 지금은
-/// 빈 404예요.
+/// `/pc/api`도 같은 API 층을 지나요(문지기 층은 없어요). `/pc/photos`와 화면 파일(`/pc`·`/pc/`·`/pc/{file}`)은
+/// API 층 밖이에요. 그 밖의 주소는 지금은 빈 404예요.
 pub fn router(state: St) -> Router {
     let (api, _routes) = api_v1::build();
     let api = api
@@ -42,6 +42,9 @@ pub fn router(state: St) -> Router {
         .route("/{sha256}", get(pc::photos::photo))
         .route("/{sha256}/thumb", get(pc::photos::photo_thumb));
     Router::new()
+        .route("/pc", get(pc::files::index))
+        .route("/pc/", get(pc::files::index))
+        .route("/pc/{file}", get(pc::files::file))
         .nest("/api/v1", api)
         .nest("/pc/api", pc_api)
         .nest("/pc/photos", pc_photos)

@@ -5,6 +5,7 @@ pub mod admin;
 pub mod batches;
 pub mod cost;
 pub mod edit;
+pub mod files;
 pub mod gate;
 pub mod input;
 pub mod login;
