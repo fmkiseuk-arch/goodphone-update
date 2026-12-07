@@ -2,6 +2,7 @@
 //! 설치 끝 표시. 시각은 늘 서버 시계(`st.clock.now_ms()`)이고 한국 날짜·시각은 UTC+9예요.
 
 pub mod runlog;
+pub mod status;
 pub mod win;
 
 use crate::clock;
