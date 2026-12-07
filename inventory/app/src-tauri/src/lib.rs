@@ -1,9 +1,15 @@
-//! 굳폰 재고 앱(지금은 0단계 시험 앱).
+//! 굳폰 재고 앱: 0단계 시험(찍기·사진에서 읽기)과 1단계 재고(로그인·입고·보내기 대기, [`inv`]).
+
+mod inv;
 
 use std::path::Path;
+use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use goodphone_client::http::{SystemClock, Timeouts};
+use goodphone_client::session::AppCore;
 use goodphone_core::{Analysis, Listed, Read};
+use tauri::Manager;
 
 /// 읽은 바코드를 라벨별로 묶고 한 대씩 추정해요(공용 번호 규칙).
 #[tauri::command]
@@ -50,7 +56,45 @@ fn save_report(dir: String, report: serde_json::Value) -> Result<String, String>
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_boxscan::init())
-        .invoke_handler(tauri::generate_handler![analyze, analyze_live, analyze_photos, share_text, save_report])
+        .setup(|app| {
+            // 1단계 재고: 앱 자료 폴더의 `inv`를 한 번 열고, 1분 보내기 고리를 켜요.
+            let dir = app.path().app_data_dir()?.join("inv");
+            let core = Arc::new(AppCore::open(&dir, None, Timeouts::default(), Arc::new(SystemClock))?);
+            app.manage(core.clone());
+            app.manage(inv::Told::default());
+            inv::start_loop(app.handle().clone(), core);
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            analyze,
+            analyze_live,
+            analyze_photos,
+            share_text,
+            save_report,
+            inv::inv_status,
+            inv::inv_login,
+            inv::inv_login_wait,
+            inv::inv_logout,
+            inv::inv_me,
+            inv::inv_lists,
+            inv::inv_draft_get,
+            inv::inv_draft_new,
+            inv::inv_draft_save,
+            inv::inv_draft_begin_scan,
+            inv::inv_draft_attach,
+            inv::inv_draft_drop,
+            inv::inv_check,
+            inv::inv_register,
+            inv::inv_take_warning,
+            inv::inv_outbox,
+            inv::inv_fix,
+            inv::inv_kakao,
+            inv::inv_lookup,
+            inv::inv_recent,
+            inv::inv_set_address,
+            inv::inv_pump,
+            inv::inv_app_opened,
+        ])
         .run(tauri::generate_context!())
         .expect("앱을 시작하지 못했어요");
 }

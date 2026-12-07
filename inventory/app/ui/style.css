@@ -38,6 +38,7 @@ h1 small { font-size: 14px; color: var(--muted); font-weight: normal; }
 
 .field { display: block; margin-bottom: 18px; }
 .field input,
+.field select,
 .field textarea {
   display: block;
   width: 100%;
@@ -124,7 +125,7 @@ button.link { display: block; margin: 0 0 6px; padding: 6px 2px; border: 0; back
 .card.naming { background: #fffaf0; border-color: #f0d58a; }
 .card.naming .title { color: var(--text); font-weight: 600; font-size: 15px; }
 .card .key-line { margin: 6px 0 2px; font-size: 14px; color: var(--muted); }
-.card .key-line b { color: var(--text); font-size: 16px; letter-spacing: 0.5px; }
+.card .key-line strong { color: var(--text); font-size: 16px; letter-spacing: 0.5px; }
 /* 이름 칸(모델·색상·용량) */
 .card.naming input,
 .fix-form input {
@@ -174,3 +175,35 @@ button.chip { padding: 6px 10px; font-size: 14px; border-radius: 16px; }
 #naming > p,
 .card.naming .title,
 .card .key-line { word-break: keep-all; overflow-wrap: anywhere; }
+
+/* ---- 1단계 재고(ui/inv) ---- */
+main > button.big { margin-bottom: 10px; }
+main > button.link.back, #btn-back-2, #btn-inv-back { margin: 0 0 4px; }
+.work-line { margin: 0 0 16px; font-size: 18px; font-weight: 600; word-break: keep-all; overflow-wrap: anywhere; }
+.row-buttons { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin: 8px 0 12px; }
+.row-buttons button { padding: 12px 6px; word-break: keep-all; }
+#login-msg, #person-msg, #register-msg, #address-msg { margin: 0 0 12px; word-break: keep-all; overflow-wrap: anywhere; }
+.msg-error { color: var(--error); }
+.msg-wait { color: var(--muted); }
+.tools { margin: 6px 0 4px; }
+.tools .field { margin-bottom: 4px; }
+/* 입고 2/3의 카드 아래 줄(고르기·통신사·판정·서버 모델·다시 치기) */
+.inv-extra { margin-top: 8px; padding-top: 8px; border-top: 1px dashed var(--line); font-size: 15px; }
+.inv-extra .pick { display: inline-flex; align-items: center; gap: 6px; margin-right: 12px; }
+.inv-extra .pick input { width: 22px; height: 22px; }
+.inv-extra .defect { margin-left: 8px; color: var(--error); font-weight: 600; }
+.inv-extra .verdict { margin-top: 4px; word-break: keep-all; overflow-wrap: anywhere; }
+.inv-extra .verdict.bad { color: var(--error); }
+.inv-extra .field { margin: 8px 0 0; }
+/* 보내기 대기 · 번호 찾기 · 최근 입고의 줄 */
+.row-card { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 12px 14px; margin-bottom: 10px; word-break: keep-all; overflow-wrap: anywhere; }
+.row-card .title { font-weight: 600; }
+.row-card .line { margin-top: 4px; font-size: 15px; }
+.row-card .events { margin: 6px 0 0; padding-left: 18px; font-size: 14px; color: var(--muted); }
+.row-card .buttons { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+.row-card .buttons button { padding: 8px 10px; font-size: 15px; }
+.row-card .error { margin-top: 4px; }
+/* 아래에서 올라오는 시트(공용 폰 이름·비밀번호, 두 번 확인) */
+.sheet { position: fixed; inset: 0; background: rgba(23, 32, 46, 0.45); display: flex; align-items: flex-end; justify-content: center; z-index: 10; }
+.sheet-box { width: 100%; max-width: 560px; background: var(--card); border-radius: 16px 16px 0 0; padding: 18px 16px max(18px, env(safe-area-inset-bottom)); }
+.sheet-text { margin: 0 0 12px; font-weight: 600; word-break: keep-all; }

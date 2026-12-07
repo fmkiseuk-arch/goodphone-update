@@ -410,6 +410,8 @@ class LiveScanActivityTest {
         assertEquals("QW3RT5YU8P", first.getString("number"))
         assertEquals("자동", first.getString("source"))
         assertEquals("SQW3RT5YU8P", first.getString("raw"))
+        assertEquals("CODE_128", first.getString("format"))
+        assertEquals(false, first.getBoolean("self_dist"))
         assertEquals("/scans/label-QW3RT5YU8P-1.jpg", first.getString("photo"))
         val second = phones.getJSONObject(1)
         assertEquals("갤럭시", second.getString("brand"))
@@ -417,6 +419,13 @@ class LiveScanActivityTest {
         assertEquals("직접", second.getString("source"))
         assertTrue(second.isNull("photo")) // 카메라가 꺼져 있어서 남긴 화면이 없어요
         assertTrue(second.isNull("raw"))
+        assertTrue(second.isNull("format"))
+        assertEquals(false, second.getBoolean("self_dist"))
+        // 덩치 큰 자료를 뺀 결과에도 폰마다의 format·self_dist는 남아요
+        val slim = ScanJson.slim(JSONObject(json.toString())).getJSONArray("phones")
+        assertEquals("CODE_128", slim.getJSONObject(0).getString("format"))
+        assertTrue(slim.getJSONObject(1).isNull("format"))
+        assertEquals(false, slim.getJSONObject(0).getBoolean("self_dist"))
         // 읽은 바코드 원문(보고서용): 값, 형식, 자리, 시각
         val reads = json.getJSONArray("reads")
         assertEquals(2, reads.length())

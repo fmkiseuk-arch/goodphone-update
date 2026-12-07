@@ -273,3 +273,18 @@ fn models_reply_carries_learned_count() {
     assert_eq!(old.learned, 0);
     assert_eq!(serde_json::to_value(&reply).unwrap()["learned"], json!(3));
 }
+
+// 1단계 앱(0.1.0)부터 폰마다 바코드 종류(format)와 자가유통 표시(self_dist)가 와요. 칸이 없는 옛 결과도 읽혀요.
+#[test]
+fn phone_format_and_self_dist_round_trip() {
+    let p: Phone =
+        serde_json::from_value(json!({"brand":"갤럭시","number":"1112223","format":"CODE_128","self_dist":true})).unwrap();
+    assert_eq!(p.format.as_deref(), Some("CODE_128"));
+    assert_eq!(p.self_dist, Some(true));
+    let back = serde_json::to_value(&p).unwrap();
+    assert_eq!(back["format"], json!("CODE_128"));
+    assert_eq!(back["self_dist"], json!(true));
+    let old: LiveScan = serde_json::from_value(live(&["1234567"])).unwrap();
+    assert!(old.phones[0].format.is_none());
+    assert!(old.phones[0].self_dist.is_none());
+}

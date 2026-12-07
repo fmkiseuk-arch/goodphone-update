@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["core", "app/src-tauri", "app/plugins/boxscan"]
+members = ["core", "app/src-tauri", "app/plugins/boxscan", "app/client"]
 
 # 앱 크기 줄이기(시험 APK를 구글 드라이브로 보내려면 10MB 아래여야 해요)
 [profile.release]

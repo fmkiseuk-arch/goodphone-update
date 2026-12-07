@@ -3,6 +3,7 @@ package kr.goodphone.boxscan
 import android.content.Context
 import android.content.Intent
 import android.os.Build
+import androidx.annotation.VisibleForTesting
 import org.json.JSONArray
 import org.json.JSONObject
 import zxingcpp.BarcodeReader
@@ -116,7 +117,8 @@ object ScanJson {
      * 결과에서 덩치 큰 확인용 자료(읽은 바코드 원문, 0.0.14 라벨 글씨 보고서 `labels`)를 뺀 것. 폰 목록과 사진 경로는 그대로예요. [json]을 바로 고쳐요.
      * 뺐다는 표시("slim")를 붙여요: 결과 화면이 모델 코드를 붙이지 못한 까닭을 알려 줘요.
      */
-    private fun slim(json: JSONObject): JSONObject {
+    @VisibleForTesting
+    internal fun slim(json: JSONObject): JSONObject {
         json.put("slim", true)
         json.put("reads", JSONArray())
         // 사진에서 읽기 결과는 사진마다 읽은 바코드가 들어 있어요(찍는 화면의 "photos"는 경로 글자라 그대로 둬요)

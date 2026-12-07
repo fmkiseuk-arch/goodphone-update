@@ -3,7 +3,8 @@ package kr.goodphone.boxscan
 /**
  * 찍는 화면 아래 목록의 폰 한 대.
  * [source]: "자동"(비춰서 읽음), "사진"(사진으로 읽기), "직접"(손으로 넣음), "고침"(읽은 번호를 손으로 고침)
- * [original]: 고친 경우 원래 읽힌 번호, [raw]: 번호를 꺼낸 바코드 원문(어떻게 읽혔는지 보여 주려고)
+ * [original]: 고친 경우 원래 읽힌 번호, [raw]: 번호를 꺼낸 바코드 원문(어떻게 읽혔는지 보여 주려고),
+ * [format]: 번호를 꺼낸 바코드의 종류(`CODE_128` 등, 0.1.0. 직접 넣기·고침은 null)
  */
 data class Phone(
     val brand: String,
@@ -11,6 +12,7 @@ data class Phone(
     val source: String,
     val original: String? = null,
     val raw: String? = null,
+    val format: String? = null,
 )
 
 /**
@@ -45,9 +47,9 @@ class PhoneList {
     fun isRemoved(number: String): Boolean = number in blocked && list.none { it.number == number }
 
     /** 읽은 번호를 넣어요. 새로 들어가면 true. */
-    fun addScanned(brand: String, number: String, source: String = "자동", raw: String? = null): Boolean {
+    fun addScanned(brand: String, number: String, source: String = "자동", raw: String? = null, format: String? = null): Boolean {
         if (number in blocked || list.any { it.number == number }) return false
-        list += Phone(brand, number, source, raw = raw)
+        list += Phone(brand, number, source, raw = raw, format = format)
         return true
     }
 
