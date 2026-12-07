@@ -8,11 +8,15 @@
 //!
 //! `self-test --data-dir <폴더> --db <DB 사본>`은 받은 새 판이 서는지 봐요(DB 사본·설정·HTTPS 준비). 진짜 DB와
 //! 포트는 건드리지 않아요. 끝 코드 0 = 통과, 1 = 실패(표준 오류에 한 줄), 2 = 사용법 틀림.
+//!
+//! `launch --program-dir <폴더> --data-dir <폴더> [--listen 127.0.0.1:47180] [--setup-listen 127.0.0.1:47181]`은
+//! 시작 프로그램이에요: `<P>/current`의 판을 자식으로 띄우고 지켜요. 표준 입력이 끝나면 자식을 멈추고 끝 코드 0이에요.
 
 use goodphone_server::clock::{Clock, SystemClock};
 use goodphone_server::config::ServerConfig;
 use goodphone_server::disk::RealDisk;
 use goodphone_server::door::http::HttpDoor;
+use goodphone_server::launcher::{self, LaunchOpts, LaunchTiming, Launcher, StopSignal};
 use goodphone_server::log::Log;
 use goodphone_server::ops::win::NoWin;
 use goodphone_server::{build_state, jobs, restore, selftest, serve, server_version, Parts};
@@ -27,7 +31,9 @@ use tokio::sync::oneshot;
 const USAGE: &str = "사용법: goodphone-server run --data-dir <폴더> [--listen 127.0.0.1:47180] \
 [--program-dir <폴더>] [--setup-listen 127.0.0.1:<포트>] [--supervised]
        goodphone-server restore <백업 폴더> --data-dir <폴더>
-       goodphone-server self-test --data-dir <폴더> --db <DB 사본>";
+       goodphone-server self-test --data-dir <폴더> --db <DB 사본>
+       goodphone-server launch --program-dir <폴더> --data-dir <폴더> [--listen 127.0.0.1:47180] \
+[--setup-listen 127.0.0.1:47181]";
 
 /// 읽은 명령.
 struct Args {
@@ -114,6 +120,50 @@ fn parse_self_test(mut args: impl Iterator<Item = OsString>) -> Option<(PathBuf,
     Some((data_dir?, db?))
 }
 
+/// `launch --program-dir <폴더> --data-dir <폴더> [--listen <주소>] [--setup-listen <주소>]`. 모양이 다르거나 주소가
+/// 127.0.0.1이 아니면 `None`.
+fn parse_launch(mut args: impl Iterator<Item = OsString>) -> Option<LaunchOpts> {
+    if args.next()? != "launch" {
+        return None;
+    }
+    let mut program_dir: Option<PathBuf> = None;
+    let mut data_dir: Option<PathBuf> = None;
+    let mut listen: Option<SocketAddr> = None;
+    let mut setup_listen: Option<SocketAddr> = None;
+    while let Some(flag) = args.next() {
+        let value = args.next().filter(|v| !v.is_empty())?;
+        match flag.to_str()? {
+            "--program-dir" if program_dir.is_none() => program_dir = Some(PathBuf::from(value)),
+            "--data-dir" if data_dir.is_none() => data_dir = Some(PathBuf::from(value)),
+            "--listen" if listen.is_none() => listen = Some(local_addr(&value)?),
+            "--setup-listen" if setup_listen.is_none() => setup_listen = Some(local_addr(&value)?),
+            _ => return None,
+        }
+    }
+    let data_dir = data_dir?;
+    Some(LaunchOpts {
+        program_dir: program_dir?,
+        listen: listen.unwrap_or_else(|| ServerConfig::new(data_dir.clone()).listen),
+        data_dir,
+        setup_listen,
+        timing: LaunchTiming::default(),
+    })
+}
+
+/// 시작 프로그램을 돌려요(표준 입력이 끝나면 멈춰요).
+fn launch_command(opts: LaunchOpts) -> ExitCode {
+    let log = Log::files_and_stderr(opts.data_dir.join("logs"), "launcher");
+    let stop = StopSignal::new();
+    launcher::stop_on_stdin_eof(&stop);
+    match Launcher::new(opts, log).run(&stop) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(why) => {
+            eprintln!("{why}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
 /// 폴더에서 되살릴 것을 맞춰요(서버가 떠 있어도 돼요: `restore/`만 써요).
 fn restore_command(folder: PathBuf, cfg: ServerConfig) -> ExitCode {
     match restore::stage_from_folder(&cfg, &folder, SystemClock.pc_now_ms()) {
@@ -148,6 +198,15 @@ fn stdin_closed() -> oneshot::Receiver<()> {
 }
 
 fn main() -> ExitCode {
+    if std::env::args_os().nth(1).is_some_and(|a| a == "launch") {
+        return match parse_launch(std::env::args_os().skip(1)) {
+            Some(opts) => launch_command(opts),
+            None => {
+                eprintln!("{USAGE}");
+                ExitCode::from(2)
+            }
+        };
+    }
     if std::env::args_os().nth(1).is_some_and(|a| a == "self-test") {
         return match parse_self_test(std::env::args_os().skip(1)) {
             Some((data_dir, db)) => match selftest::self_test(&data_dir, &db) {

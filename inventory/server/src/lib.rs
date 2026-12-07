@@ -15,6 +15,7 @@ pub mod ids;
 pub mod intake;
 pub mod jcs;
 pub mod jobs;
+pub mod launcher;
 pub mod limits;
 pub mod log;
 pub mod lookup;
