@@ -1,5 +1,6 @@
 // 묶음 보기: 머리(거래처·받은 방식·송장·결제·비고·위치) · 폰 표 · [확인]·[반려]·[번호 복사]·통신사 한꺼번에 · 기록.
-// 칸을 바꾸면 그 칸만 서버에 보내고 답으로 다시 그려요. 서버가 준 글은 모두 h(=textContent)나 value로만 넣어요.
+// 칸을 바꾸면 그 칸만 서버에 보내고 답으로 다시 그려요. 폰 한 대의 답은 그 줄만 제자리에서 고쳐서, 사람이 쓰고
+// 있는 칸의 커서와 글은 그대로예요. 서버가 준 글은 모두 h(=textContent)나 value로만 넣어요.
 import { api } from './api.js';
 import { h, clear, askText, toast } from './dom.js';
 import {
@@ -100,8 +101,62 @@ export async function renderBatch(root, ctx) {
   const patchBatch = body => change('PATCH', path, body, r => {
     if (r.cost_cleared > 0) toast(`저절로 들어간 입고가 ${r.cost_cleared}대를 지웠어요`);
   });
-  const patchUnit = (u, body) => change('PATCH', `/units/${u.unit_id}`, body);
   const admin = ctx.session.role === 'admin';
+
+  // 지금 그린 [확인] 줄과 기록 목록(폰 한 대의 답 뒤에 그 둘만 다시 그려요).
+  let actionsEl = null;
+  let eventsEl = null;
+  let asideGen = 0;
+
+  /** 폰 한 대의 답: 그 줄만 제자리에서 고쳐요. 커서가 있는 칸은 두어서 쓰던 글과 커서가 그대로예요. 줄이 없으면 false. */
+  function putUnit(r) {
+    const i = view.units.findIndex(x => x.unit_id === r.unit_id);
+    const tr = root.querySelector(`tr[data-unit="${r.unit_id}"]`);
+    if (i < 0 || !tr) return false;
+    view.units[i] = r;
+    const fresh = [...unitRow(r).children];
+    const focused = document.activeElement;
+    [...tr.children].forEach((td, k) => {
+      if (fresh[k] && !td.contains(focused)) td.replaceWith(fresh[k]);
+    });
+    return true;
+  }
+
+  /** [확인] 막힘과 기록은 묶음이 정해요: 묶음을 다시 읽어 표 밖의 그 둘만 그려요(커서가 있는 마디는 두어요). */
+  async function refreshAside() {
+    const gen = ++asideGen;
+    let v;
+    try {
+      v = await api('GET', path);
+    } catch {
+      return; // 다음에 다시 그릴 때 맞아요.
+    }
+    if (gen !== asideGen || !root.isConnected || v.batch_id !== view.batch_id) return;
+    view.confirm_blockers = v.confirm_blockers;
+    view.events = v.events;
+    if (!actionsEl.contains(document.activeElement)) {
+      const next = drawActions(view);
+      actionsEl.replaceWith(next);
+      actionsEl = next;
+    }
+    const next = drawEvents(view);
+    eventsEl.replaceWith(next);
+    eventsEl = next;
+  }
+
+  /** 폰 한 대 고치기: 답으로 그 줄만 고치고, 실패하면 글을 띄우고 묶음을 다시 그려요. */
+  async function patchUnit(u, body) {
+    let r;
+    try {
+      r = await api('PATCH', `/units/${u.unit_id}`, body);
+    } catch (e) {
+      toast(e.message);
+      await reload();
+      return;
+    }
+    if (r && r.unit_id === u.unit_id && putUnit(r)) await refreshAside();
+    else await reload();
+  }
 
   /** 관리자 되돌리기: 까닭을 묻고 보내요. 번호가 다른 곳에 살아 있으면(409 number_alive) 단추 아래에 보여 줘요. */
   async function undo(p, area) {
@@ -197,6 +252,8 @@ export async function renderBatch(root, ctx) {
   function unitRow(u) {
     const live = u.state === 'pending' || u.state === 'stock';
     const idp = `u${u.unit_id}`;
+    // 이 줄의 가장 새 값(커서가 있어 남겨 둔 칸도 바뀐 값과 견줘요).
+    const cur = () => view.units.find(x => x.unit_id === u.unit_id) || u;
     const numberCell = h('td', {},
       h('div', { class: 'number' }, u.number),
       h('div', { class: 'muted' }, BRAND_TEXT[u.brand] || u.brand),
@@ -215,7 +272,7 @@ export async function renderBatch(root, ctx) {
       const carriers = (lists.carriers || []).map(c => [c, c]);
       if (!carriers.some(([c]) => c === u.carrier)) carriers.unshift([u.carrier, carrierText(u.carrier)]);
       carrierCell = selectBox(`${idp}-carrier`, carriers, u.carrier, value => {
-        if (value !== u.carrier) patchUnit(u, { carrier: value });
+        if (value !== cur().carrier) patchUnit(u, { carrier: value });
       });
     } else {
       carrierCell = carrierText(u.carrier);
@@ -238,12 +295,13 @@ export async function renderBatch(root, ctx) {
       });
       cost.addEventListener('change', () => {
         const n = parseMoney(cost.value);
+        const now = cur();
         if (Number.isNaN(n)) {
           toast('입고가는 숫자로 넣어 주세요');
-          cost.value = u.cost === null ? '' : String(u.cost);
+          cost.value = now.cost === null ? '' : String(now.cost);
           return;
         }
-        if (n !== u.cost) patchUnit(u, { cost: n });
+        if (n !== now.cost) patchUnit(u, { cost: n });
       });
       costCell = [cost, u.cost_auto ? h('div', { class: 'muted' }, '저절로') : null];
     } else {
@@ -391,22 +449,23 @@ export async function renderBatch(root, ctx) {
       adminRow);
   }
 
+  function drawEvents(v) {
+    return v.events.length
+      ? h('ul', { class: 'events' }, v.events.map(ev => h('li', {}, eventLine(ev))))
+      : h('p', { class: 'empty' }, '기록이 없어요');
+  }
+
   function draw(v) {
     view = v;
+    asideGen += 1; // 늦게 온 표 밖 그리기는 버려요.
     clear(root);
     const table = h('table', { class: 'units' },
       h('thead', {}, h('tr', {},
         ['번호', '라벨 사진', '모델', '통신사', '상태', '입고가', '비고', '손입력', ''].map(t => h('th', {}, t)))),
       h('tbody', {}, v.units.map(unitRow)));
-    root.append(
-      drawHead(v),
-      table,
-      drawActions(v),
-      h('h2', {}, '기록'),
-      v.events.length
-        ? h('ul', { class: 'events' }, v.events.map(ev => h('li', {}, eventLine(ev))))
-        : h('p', { class: 'empty' }, '기록이 없어요'),
-    );
+    actionsEl = drawActions(v);
+    eventsEl = drawEvents(v);
+    root.append(drawHead(v), table, actionsEl, h('h2', {}, '기록'), eventsEl);
   }
 
   draw(view);

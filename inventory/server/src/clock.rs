@@ -184,6 +184,9 @@ impl TestClock {
         self.ms.store(ms, Ordering::SeqCst);
     }
 
+    /// 시계를 `ms`만큼 옮겨요. 알림을 보내는 요청(로그인 틀림, 새 브라우저 등) 바로 뒤에 시계를 옮기는 시험은
+    /// 이것 대신 `TestServer::advance`를 써요. 뒤에서 가는 알림의 답이 옮긴 뒤에 오면 서버 시계의 구글 차이가
+    /// 옮긴 만큼으로 잡혀서 가끔 저장이 멈춰요.
     pub fn add(&self, ms: i64) {
         self.ms.fetch_add(ms, Ordering::SeqCst);
     }

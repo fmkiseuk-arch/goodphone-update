@@ -202,13 +202,14 @@ pub struct PasteLine {
     pub cost: i64,
 }
 
-/// 입고가 칸: 쉼표·빈칸·끝의 `원`을 빼고 숫자여야 해요.
+/// 입고가 칸: 쉼표·빈칸·앞의 `₩`(`￦`)·끝의 `원`을 빼고 숫자여야 해요.
 fn paste_cost(cell: &str) -> Result<i64, &'static str> {
     let s: String = cell
         .chars()
         .filter(|c| *c != ',' && !c.is_whitespace())
         .collect();
-    let s = s.strip_suffix('원').unwrap_or(&s);
+    let s = s.strip_prefix(['₩', '￦']).unwrap_or(&s);
+    let s = s.strip_suffix('원').unwrap_or(s);
     if s.is_empty() || !s.bytes().all(|b| b.is_ascii_digit()) {
         return Err("입고가가 숫자가 아니에요");
     }

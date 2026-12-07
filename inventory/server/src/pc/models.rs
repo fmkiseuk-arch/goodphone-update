@@ -474,13 +474,14 @@ pub struct ImportLine {
     pub price: Option<i64>,
 }
 
-/// 출고가 칸: 쉼표·빈칸·끝의 `원`을 빼고 숫자여야 해요. 빈 칸은 `None`.
+/// 출고가 칸: 쉼표·빈칸·앞의 `₩`(`￦`)·끝의 `원`을 빼고 숫자여야 해요. 빈 칸은 `None`.
 fn import_price(cell: &str) -> Result<Option<i64>, &'static str> {
     let s: String = cell
         .chars()
         .filter(|c| *c != ',' && !c.is_whitespace())
         .collect();
-    let s = s.strip_suffix('원').unwrap_or(&s);
+    let s = s.strip_prefix(['₩', '￦']).unwrap_or(&s);
+    let s = s.strip_suffix('원').unwrap_or(s);
     if s.is_empty() {
         return Ok(None);
     }
@@ -493,11 +494,15 @@ fn import_price(cell: &str) -> Result<Option<i64>, &'static str> {
     }
 }
 
-/// 한 줄 읽기. 머리줄이면 `Ok(None)`.
+/// 한 줄 읽기. 탭이 있으면(엑셀에서 복사한 줄) 탭으로, 없으면 `|`로 나눠요. 머리줄이면 `Ok(None)`.
 fn import_line(line: usize, text: &str) -> Result<Option<ImportLine>, &'static str> {
-    let cells: Vec<&str> = text.split('|').map(str::trim).collect();
+    let sep = if text.contains('\t') { '\t' } else { '|' };
+    let cells: Vec<&str> = text.split(sep).map(str::trim).collect();
     if cells.len() > 4 {
         return Err("칸이 너무 많아요");
+    }
+    if cells.iter().any(|c| c.chars().any(char::is_control)) {
+        return Err("제어 글자가 있어요");
     }
     let cell = |i: usize| cells.get(i).copied().unwrap_or("");
     if cell(0) == "모델명" && cell(3) == "출고가" {

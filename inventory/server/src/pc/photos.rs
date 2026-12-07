@@ -19,8 +19,9 @@ use tokio::sync::Semaphore;
 pub const THUMB_SIDE: u16 = 320;
 /// 미리 보기 JPEG 품질.
 pub const THUMB_QUALITY: u8 = 70;
-/// 머리의 가로 × 세로가 이보다 크면 풀지 않아요.
-pub const THUMB_PIXELS_MAX: u64 = 40_000_000;
+/// 머리의 가로 × 세로가 이보다 크면 풀지 않아요. 앱 사진은 긴 변이 2000 픽셀 이하예요. 점진(progressive)
+/// JPEG은 줄여 풀어도 계수를 그림 전체만큼(픽셀마다 2~6바이트) 쥐어서 넉넉하게 잡지 않아요.
+pub const THUMB_PIXELS_MAX: u64 = 9_000_000;
 /// 푸는 데 쓰는 버퍼의 최대 바이트(`set_max_decoding_buffer_size`).
 pub const THUMB_DECODE_MAX: usize = 16 << 20;
 /// 한꺼번에 푸는 미리 보기 수.
@@ -122,11 +123,54 @@ pub async fn photo_thumb(
     Path(sha256): Path<String>,
 ) -> Response {
     let r = match find(g, &st, sha256).await {
-        Ok(path) => match THUMB_SLOTS.acquire().await {
-            Ok(_slot) => blocking(move || thumb(&std::fs::read(path).ok()?)).await,
-            Err(_) => Err(ApiError::of(Code::Internal)),
-        },
+        Ok(path) => in_slot(&THUMB_SLOTS, move || thumb(&std::fs::read(path).ok()?)).await,
         Err(e) => Err(e),
     };
     answer(r)
+}
+
+/// 자리(`slots`)를 받은 뒤 `f`를 막는 스레드에서 해요. 자리는 그 스레드가 쥐고 `f`가 끝날 때 놓아요(요청이
+/// 끊겨도 풀기가 끝날 때까지 자리를 차지해서, 한꺼번에 푸는 수가 한도를 넘지 않아요).
+async fn in_slot(
+    slots: &'static Semaphore,
+    f: impl FnOnce() -> Option<Vec<u8>> + Send + 'static,
+) -> Result<Vec<u8>, ApiError> {
+    let slot = slots
+        .acquire()
+        .await
+        .map_err(|_| ApiError::of(Code::Internal))?;
+    blocking(move || {
+        let _slot = slot;
+        f()
+    })
+    .await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    /// 요청이 끊겨(퓨처를 버려) 답을 기다리지 않아도, 자리는 막는 스레드의 풀기가 끝날 때까지 쥐고 있어요.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 1)]
+    async fn slot_is_held_until_decode_ends_even_if_request_is_dropped() {
+        static SLOTS: Semaphore = Semaphore::const_new(2);
+        let (started_tx, started_rx) = tokio::sync::oneshot::channel::<()>();
+        let (go_tx, go_rx) = mpsc::channel::<()>();
+        let mut req = Box::pin(in_slot(&SLOTS, move || {
+            started_tx.send(()).unwrap();
+            go_rx.recv().ok();
+            Some(vec![1])
+        }));
+        tokio::select! {
+            _ = &mut req => panic!("풀기가 시작 전에 끝났어요"),
+            r = started_rx => r.unwrap(),
+        }
+        drop(req);
+        assert_eq!(SLOTS.available_permits(), 1);
+        go_tx.send(()).unwrap();
+        let all = tokio::time::timeout(Duration::from_secs(10), SLOTS.acquire_many(2)).await;
+        assert!(all.is_ok(), "풀기가 끝난 뒤에는 자리를 놓아야 해요");
+    }
 }

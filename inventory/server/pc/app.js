@@ -10,7 +10,7 @@ const REFRESH_MS = 30_000;
 const LIST_TABS = new Set(['pending', 'confirmed', 'rejected']);
 const root = document.getElementById('app');
 
-// 지금 화면 틀: {session, notices, nav, body, timer, current}. 로그인 화면이면 null.
+// 지금 화면 틀: {session, notices, nav, body, timer, current, gen}. 로그인 화면이면 null. gen은 그리기마다 커요.
 let frame = null;
 
 function stopFrame() {
@@ -66,7 +66,7 @@ function drawFrame(session) {
       h('button', { type: 'button', class: 'logout', on: { click: logout } }, '로그아웃')),
     notices, nav, body,
   );
-  frame = { session, notices, nav, body, timer: null, current: { tab: 'pending', batchId: null } };
+  frame = { session, notices, nav, body, timer: null, current: { tab: 'pending', batchId: null }, gen: 0 };
   drawNotices(session.notices);
   for (const t of tabsFor(session.role)) {
     nav.append(h('a', { href: `#${t.id}`, class: 'tab', 'data-tab': t.id }, t.label));
@@ -87,25 +87,38 @@ function go(hash) {
   else location.hash = hash;
 }
 
-/** 주소의 '#…'대로 본문을 그려요. 그릴 때마다 새 칸에 그려서, 늦게 끝난 예전 그리기는 보이지 않아요. */
-function route() {
+/** 주소의 '#…'대로 본문을 그려요. 그릴 때마다 새 칸에 그려서, 늦게 끝난 예전 그리기는 보이지 않아요.
+ *  refresh(30초 새로 고침)면 지금 화면을 둔 채 화면 밖에서 다 그린 뒤 한 번에 바꾸고 스크롤 자리를 지켜요. 그 사이
+ *  다른 그리기가 시작됐거나 실패하면 지금 화면을 그대로 둬요. */
+function route(refresh = false) {
   const f = frame;
   if (!f) return;
   let { tab, batchId } = parseHash(location.hash);
   if (!tabsFor(f.session.role).some(t => t.id === tab)) tab = 'pending';
   f.current = { tab, batchId };
+  const gen = ++f.gen;
   for (const a of f.nav.children) a.classList.toggle('on', a.dataset.tab === tab);
   const host = h('div', { class: 'view-body' });
-  clear(f.body);
-  f.body.append(host);
+  if (!refresh) {
+    clear(f.body);
+    f.body.append(host);
+  }
   const view = batchId ? VIEWS.batch : VIEWS[tab];
   if (!view) {
     host.append(h('p', { class: 'empty' }, '준비 중이에요'));
+    if (refresh) f.body.replaceChildren(host);
     return;
   }
   const ctx = { session: f.session, tab, batchId, go, refreshTitle };
   Promise.resolve()
     .then(() => view(host, ctx))
+    .then(() => {
+      if (!refresh || frame !== f || f.gen !== gen) return;
+      const x = window.scrollX;
+      const y = window.scrollY;
+      f.body.replaceChildren(host);
+      window.scrollTo(x, y);
+    })
     .catch(e => {
       if (host.isConnected) host.append(h('p', { class: 'error' }, (e && e.message) || '화면을 그리지 못했어요'));
     });
@@ -146,7 +159,7 @@ async function tick() {
   if (frame !== f) return;
   f.session = session;
   drawNotices(session.notices);
-  if (LIST_TABS.has(f.current.tab) && f.current.batchId === null && !busyEditing()) route();
+  if (LIST_TABS.has(f.current.tab) && f.current.batchId === null && !busyEditing()) route(true);
 }
 
 window.addEventListener('hashchange', () => route());

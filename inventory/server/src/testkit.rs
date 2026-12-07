@@ -55,6 +55,8 @@ const STOP_GRACE: Duration = Duration::from_secs(3);
 const HTTP_TIMEOUT: Duration = Duration::from_secs(60);
 /// 손님이 읽는 답 본문의 한도.
 const RESP_MAX: u64 = 64 * 1024 * 1024;
+/// `seed batches <n>`의 가장 큰 n.
+const SEED_BATCHES_MAX: usize = 500;
 /// `settle_alerts`가 기다리는 가장 긴 시간.
 const SETTLE_MAX: Duration = Duration::from_secs(3);
 /// 뒤의 일이 없을 때 켤 때 문이 열리기를 `startup_gate`보다 더 기다리는 시간.
@@ -308,6 +310,13 @@ impl TestServer {
                 Ok(id.to_string())
             }
             ("seed", ["pc_demo"]) => self.seed_pc_demo(),
+            ("seed", ["batches", n]) => {
+                let n: usize = n.parse().map_err(|_| bad_args())?;
+                if !(1..=SEED_BATCHES_MAX).contains(&n) {
+                    return Err(bad_args());
+                }
+                self.seed_batches(n)
+            }
             ("pc", ["public_url"]) => {
                 let _ = self.pc();
                 Ok(self.base.clone())
@@ -383,6 +392,30 @@ impl TestServer {
             ) => Err(bad_args()),
             _ => Err(format!("unknown command: {first}")),
         }
+    }
+
+    /// `seed batches <n>`: 긴 목록을 보려고 `창동`에 폰 하나씩 든 확인 대기 묶음 n개를 넣고 n을 돌려줘요. 번호는
+    /// 지어낸 `000…`이고, 지금 폰 번호들과 겹치지 않게 가장 큰 `unit_id` 뒤로 이어요.
+    fn seed_batches(&self, n: usize) -> Result<String, String> {
+        let last: i64 = self
+            .read(|c| {
+                c.query_row("SELECT COALESCE(MAX(unit_id), 0) FROM units", [], |r| {
+                    r.get(0)
+                })
+            })
+            .map_err(|e| format!("db {e}"))?;
+        let in_date = crate::clock::kst_date(self.state.clock.now_ms());
+        for i in 0..n {
+            let number = format!("{:07}", 1000 + last + i as i64);
+            seed::batch(
+                self,
+                "창동",
+                "pending",
+                &[("samsung", &number, None)],
+                &in_date,
+            );
+        }
+        Ok(n.to_string())
     }
 
     /// `seed pc_demo`(PC 끝에서 끝 시험의 세상): 모델 `SM-A175N_128G`/`그레이`(펫네임에 나쁜 글, 출고가 319000)와
@@ -639,6 +672,15 @@ impl TestServer {
         while self.state.pending_alerts.load(Ordering::SeqCst) > 0 && Instant::now() < until {
             thread::sleep(Duration::from_millis(5));
         }
+    }
+
+    /// 보내는 중인 알림이 끝나기를 기다린 뒤(`settle_alerts`) 시계를 `d`만큼 옮겨요. 알림을 보내는 요청 바로 뒤에
+    /// 시계를 옮기는 시험은 `clock.add` 대신 이것을 써요(알림의 답이 옮긴 뒤에 오면 서버 시계의 구글 차이가
+    /// 옮긴 만큼으로 잡혀요).
+    pub fn advance(&self, d: Duration) {
+        self.settle_alerts();
+        let ms = i64::try_from(d.as_millis()).expect("옮길 시간이 너무 길어요");
+        self.clock.add(ms);
     }
 
     /// 문이 열리고, 뒤의 일을 켰으면 첫 하루 명단까지 마칠 때까지 기다려요(첫 명단이 시험 몸통과 겹쳐 시험이

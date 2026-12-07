@@ -19,6 +19,8 @@ const SERVER_DIR = path.resolve(__dirname, '..', '..');
 const READY_MS = 300_000;
 const COMMAND_MS = 60_000;
 const APPROVE_MS = 15_000;
+const REFRESH_MS = 30_000;
+const LONG_LIST = 60;
 const BAD_SUPPLIER = '<img src=x onerror=window.__gp_pwned=1>거래처';
 const BAD_NOTE = '<script>window.__gp_pwned=2</script>';
 const BAD_REASON = '<img src=x onerror=window.__gp_pwned=3>사유';
@@ -88,6 +90,42 @@ function startServer() {
   };
 }
 
+/** 새 브라우저(쿠키가 따로인 context)와 그 페이지: CSP 위반을 모으고, 화면 오류를 errors에 더해요. */
+async function openPage(browser, errors, beforePage) {
+  const context = await browser.newContext();
+  await context.addInitScript(() => {
+    window.__gp_csp = [];
+    document.addEventListener('securitypolicyviolation', e => {
+      window.__gp_csp.push({ directive: e.violatedDirective, blocked: e.blockedURI });
+    });
+  });
+  if (beforePage) await beforePage(context);
+  const page = await context.newPage();
+  page.on('pageerror', e => errors.push(`pageerror: ${e.message}`));
+  page.on('console', m => {
+    if (m.type() === 'error' && !m.text().startsWith('Failed to load resource')) errors.push(`console: ${m.text()}`);
+  });
+  return { context, page };
+}
+
+/** 개통실 로그인(이 브라우저는 처음이라 승인을 기다려요). */
+async function officeLogin(page, base) {
+  await page.goto(`${base}/pc`);
+  await page.getByRole('button', { name: '개통실' }).click();
+  await page.getByLabel('이름').fill('박시험');
+  await page.getByLabel('비밀번호(6자리)').fill('735190');
+  await page.getByRole('button', { name: '로그인' }).click();
+  await page.getByText('관리자 승인을 기다리고 있어요').waitFor();
+}
+
+/** 다른 페이지의 끼워 넣기·CSP 위반이 없는지 보고 닫아요. */
+async function closeChecked(context, page, name) {
+  check((await page.evaluate(() => window.__gp_pwned)) === undefined, `${name}: 나쁜 글이 실행됐어요`);
+  const csp = await page.evaluate(() => window.__gp_csp.length);
+  check(csp === 0, `${name}: CSP 위반 ${csp}개`);
+  await context.close();
+}
+
 async function main() {
   const server = startServer();
   let browser = null;
@@ -101,19 +139,8 @@ async function main() {
 
     step = '2. 브라우저';
     browser = await chromium.launch();
-    const context = await browser.newContext();
-    await context.addInitScript(() => {
-      window.__gp_csp = [];
-      document.addEventListener('securitypolicyviolation', e => {
-        window.__gp_csp.push({ directive: e.violatedDirective, blocked: e.blockedURI });
-      });
-    });
-    const page = await context.newPage();
     const errors = [];
-    page.on('pageerror', e => errors.push(`pageerror: ${e.message}`));
-    page.on('console', m => {
-      if (m.type() === 'error' && !m.text().startsWith('Failed to load resource')) errors.push(`console: ${m.text()}`);
-    });
+    const { page } = await openPage(browser, errors);
 
     step = '3. 로그인(틀림 → 대기)';
     await page.goto(`${base}/pc`);
@@ -169,11 +196,106 @@ async function main() {
     await page.getByRole('button', { name: '확인', exact: true }).click();
     await page.getByText('확인했어요. 재고 2대, 원가 대기 0대', { exact: true }).waitFor();
 
+    step = '8-1. batch_tab_through_costs: 입고가를 쓰고 Tab, 다음 줄도 쓰고 Tab';
+    await page.getByRole('heading', { name: '묶음 · 확인', exact: true }).waitFor();
+    const batchId = decodeURIComponent(new URL(page.url()).hash.slice('#batch/'.length));
+    const id1 = await page.locator('tr', { hasText: '0000001' }).getAttribute('data-unit');
+    const id2 = await page.locator('tr', { hasText: '0000002' }).getAttribute('data-unit');
+    // 1번 줄의 저장 답을 붙잡아 두고, 2번 줄에 쓰는 동안 답이 오게 해요.
+    let answer1;
+    const held = new Promise(resolve => { answer1 = resolve; });
+    const unitPath = id => `/pc/api/units/${id}`;
+    await page.route(`**${unitPath(id1)}`, async route => {
+      if (route.request().method() === 'PATCH') await held;
+      await route.continue();
+    });
+    const isPatch = id => r => r.request().method() === 'PATCH' && new URL(r.url()).pathname === unitPath(id);
+    const sent1 = page.waitForRequest(r => r.method() === 'PATCH' && new URL(r.url()).pathname === unitPath(id1));
+    await page.locator(`#u${id1}-cost`).fill('250000');
+    await page.keyboard.press('Tab');
+    await sent1;
+    await page.locator(`#u${id2}-cost`).fill('260000');
+    await page.evaluate(id => { document.getElementById(`u${id}-cost`).__gp_old = true; }, id1);
+    const saved1 = page.waitForResponse(isPatch(id1));
+    answer1();
+    check((await saved1).status() === 200, '1번 줄 입고가를 저장하지 못했어요');
+    // 1번 줄의 칸이 답으로 다시 그려질 때까지 기다려요.
+    await page.waitForFunction(id => {
+      const el = document.getElementById(`u${id}-cost`);
+      return el !== null && el.__gp_old !== true;
+    }, id1);
+    const focus = await page.evaluate(() => ({ id: document.activeElement.id, value: document.activeElement.value }));
+    check(focus.id === `u${id2}-cost` && focus.value === '260000',
+      `1번 줄이 저장된 뒤 2번 줄 칸이 커서나 쓴 글을 잃었어요(${focus.id || '없음'})`);
+    const saved2 = page.waitForResponse(isPatch(id2));
+    await page.keyboard.press('Tab');
+    check((await saved2).status() === 200, '2번 줄 입고가를 저장하지 못했어요');
+    await page.unroute(`**${unitPath(id1)}`);
+    const costs = await page.evaluate(async id => {
+      const r = await fetch(`/pc/api/batches/${encodeURIComponent(id)}`, { cache: 'no-store' });
+      return (await r.json()).units.map(u => [String(u.unit_id), u.cost]);
+    }, batchId);
+    const costOf = id => (costs.find(([u]) => u === id) || [])[1];
+    check(costOf(id1) === 250000 && costOf(id2) === 260000,
+      `묶음의 입고가가 ${costOf(id1)} · ${costOf(id2)}예요(250000 · 260000이어야 해요)`);
+
     step = '9. 모델 표';
     await page.getByRole('link', { name: '모델 표', exact: true }).click();
     const row = page.locator('tr', { hasText: 'SM-A175N_128G' });
     await row.locator('input[data-field="pet_name"]').waitFor();
     check((await row.locator('input[data-field="pet_name"]').inputValue()) === PET, '펫네임 칸이 글자 그대로가 아니에요');
+
+    step = '9-1. list_refresh_keeps_scroll: 30초 새로 고침이 화면을 튀게 하지 않아요';
+    check((await server.command(`seed batches ${LONG_LIST}`)) === String(LONG_LIST), '묶음을 넣지 못했어요');
+    const long = await openPage(browser, errors, c => c.clock.install());
+    await officeLogin(long.page, base);
+    await server.command(`device approve ${await server.command('pc pending')}`);
+    await long.page.getByRole('link', { name: '확인 대기', exact: true }).waitFor({ timeout: APPROVE_MS });
+    await long.page.locator('table.list tbody tr').nth(LONG_LIST - 1).waitFor();
+    const y = await long.page.evaluate(() => {
+      window.scrollTo(0, document.documentElement.scrollHeight);
+      document.querySelector('table.list').__gp_old = true;
+      return window.scrollY;
+    });
+    check(y > 0, '목록이 길지 않아서 내려가지 않아요');
+    await long.page.clock.runFor(REFRESH_MS);
+    const until = Date.now() + COMMAND_MS;
+    for (;;) {
+      const fresh = await long.page.evaluate(() => {
+        const t = document.querySelector('table.list');
+        return t !== null && t.__gp_old !== true;
+      });
+      if (fresh) break;
+      check(Date.now() < until, '30초 새로 고침이 목록을 다시 그리지 않았어요');
+      await new Promise(resolve => setTimeout(resolve, 100));
+    }
+    const after = await long.page.evaluate(() => window.scrollY);
+    check(after === y, `새로 고침 뒤 화면이 ${y} → ${after}로 튀었어요`);
+    await closeChecked(long.context, long.page, '긴 목록');
+
+    step = '9-2. 기기 [거절]은 먼저 묻고, 거절된 줄은 [해제]';
+    const waiting = await openPage(browser, errors);
+    await officeLogin(waiting.page, base);
+    const admin = await openPage(browser, errors);
+    await admin.page.goto(`${base}/pc`);
+    await admin.page.getByRole('button', { name: '관리자' }).click();
+    await admin.page.getByLabel('관리자 비밀번호').fill('735190');
+    await admin.page.getByRole('button', { name: '로그인' }).click();
+    await admin.page.getByRole('link', { name: '설정', exact: true }).click();
+    const pendingRow = admin.page.locator('tr', { hasText: '브라우저 · 대기' });
+    await pendingRow.getByRole('button', { name: '거절' }).click();
+    const askReject = admin.page.locator('dialog[open]');
+    await askReject.getByText('거절할까요?').waitFor({ timeout: 5_000 });
+    await askReject.getByRole('button', { name: '예' }).click();
+    const rejectedRow = admin.page.locator('tr', { hasText: '브라우저 · 거절됨' });
+    await rejectedRow.getByRole('button', { name: '해제' }).click({ timeout: 5_000 });
+    const askRelease = admin.page.locator('dialog[open]');
+    await askRelease.getByText('해제할까요?').waitFor();
+    await askRelease.getByRole('button', { name: '예' }).click();
+    await admin.page.getByText('바꿨어요', { exact: true }).last().waitFor();
+    await admin.page.locator('tr', { hasText: '거절됨' }).first().waitFor({ state: 'detached' });
+    await closeChecked(waiting.context, waiting.page, '승인을 기다리던 브라우저');
+    await closeChecked(admin.context, admin.page, '관리자');
 
     step = '10. 끼워 넣기·CSP·오류';
     check((await page.evaluate(() => window.__gp_pwned)) === undefined, '나쁜 글이 실행됐어요');

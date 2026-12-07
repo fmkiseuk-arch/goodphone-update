@@ -2,7 +2,7 @@
 // 마디마다 따로 읽고 따로 다시 그려요(한 마디가 실패해도 나머지는 보여요).
 import { api } from './api.js';
 import { h, clear, askText, askYes, toast } from './dom.js';
-import { linesToList, deviceText, replacesQuestion, addressText, fmtKst } from './logic.js';
+import { linesToList, deviceText, deviceActions, replacesQuestion, addressText, fmtKst } from './logic.js';
 
 /** 마디 하나: 제목 + 몸. draw(body, reload)가 그리고, 실패하면 그 글을 보여 줘요. */
 function section(title, draw) {
@@ -174,25 +174,26 @@ async function drawDevices(body, reload) {
     }
     await reload();
   };
-  const rows = (r.devices || []).map(d => {
-    const buttons = [];
-    const btn = (text, fn) => buttons.push(h('button', { type: 'button', on: { click: fn } }, text));
-    const release = async () => {
+  // 단추마다 [글, 누르면 할 일]. 승인은 예전 폰이 해제될 때만 묻고, 거절·해제는 늘 먼저 물어요.
+  const ACTIONS = {
+    approve: ['승인', async d => {
+      const q = replacesQuestion(d);
+      if (q && !(await askYes(q))) return;
+      act(d, 'approve');
+    }],
+    reject: ['거절', async d => {
+      if (await askYes('거절하면 그 기기는 해제할 때까지 로그인할 수 없어요. 거절할까요?')) act(d, 'reject');
+    }],
+    share: ['공용 폰으로', d => act(d, 'share')],
+    release: ['해제', async d => {
       if (await askYes('해제하면 그 기기는 바로 로그아웃돼요. 해제할까요?')) act(d, 'release');
-    };
-    if (d.state === 'pending') {
-      btn('승인', async () => {
-        const q = replacesQuestion(d);
-        if (q && !(await askYes(q))) return;
-        act(d, 'approve');
-      });
-      btn('거절', () => act(d, 'reject'));
-    } else if (d.state === 'approved' && d.kind === 'app' && !d.shared) {
-      btn('공용 폰으로', () => act(d, 'share'));
-      btn('해제', release);
-    } else if (d.state === 'approved') {
-      btn('해제', release);
-    }
+    }],
+  };
+  const rows = (r.devices || []).map(d => {
+    const buttons = deviceActions(d).map(a => {
+      const [text, fn] = ACTIONS[a];
+      return h('button', { type: 'button', on: { click: () => fn(d) } }, text);
+    });
     return h('tr', {},
       h('td', {}, deviceText(d)), h('td', {}, d.person ?? ''), h('td', {}, d.model ?? ''),
       h('td', {}, fmtKst(d.last_seen_at)), h('td', {}, buttons));

@@ -33,9 +33,10 @@ export function fmtWon(n) {
   return `${String(n).replace(/\B(?=(\d{3})+(?!\d))/g, ',')}원`;
 }
 
-/** 돈 칸 글 → 정수: 쉼표·빈칸·끝의 '원'을 빼요. 빈 글은 null, 숫자가 아니면 NaN. */
+/** 돈 칸 글 → 정수: 쉼표·빈칸·앞의 '₩'('￦')·끝의 '원'을 빼요. 빈 글은 null, 숫자가 아니면 NaN. */
 export function parseMoney(text) {
   let t = String(text ?? '').replace(/[,\s]/g, '');
+  if (t.startsWith('₩') || t.startsWith('￦')) t = t.slice(1);
   if (t.endsWith('원')) t = t.slice(0, -1);
   if (t === '') return null;
   if (!/^\d+$/.test(t)) return NaN;
@@ -333,6 +334,14 @@ export function deviceText(device) {
   if (device.kind === 'pc') kind = '브라우저';
   else kind = device.shared ? '공용 폰' : '폰';
   return `${kind} · ${DEVICE_STATE_TEXT[device.state] || device.state}`;
+}
+
+/** 기기 줄의 단추(차례대로): 'approve' · 'reject' · 'share' · 'release'. 거절된 줄도 해제할 수 있어요. */
+export function deviceActions(device) {
+  if (device.state === 'pending') return ['approve', 'reject'];
+  if (device.state === 'approved' && device.kind === 'app' && !device.shared) return ['share', 'release'];
+  if (device.state === 'approved' || device.state === 'rejected') return ['release'];
+  return [];
 }
 
 /** 모델 표 붙여넣기 답 → '새 모델명 1 · 새 색상 2 · 바뀜 1 · 그대로 1'. */
