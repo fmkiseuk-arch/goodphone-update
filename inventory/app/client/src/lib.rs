@@ -4,6 +4,7 @@
 pub mod address;
 pub mod http;
 pub mod ids;
+pub mod session;
 pub mod store;
 pub mod text;
 

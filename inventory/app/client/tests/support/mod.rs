@@ -1,6 +1,7 @@
 //! 시험 도우미: 임시 폴더 · 시험 원문 만들기. 값은 모두 지어낸 것이에요.
 #![allow(dead_code)]
 
+pub mod kit;
 pub mod stub;
 
 use goodphone_core::{number_of, Brand, Read};
