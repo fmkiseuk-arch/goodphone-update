@@ -530,7 +530,7 @@ async fn each_down_kind() {
     w.door.today(&who, None).await.unwrap();
     let got = w
         .door
-        .call("update_info", json!({}), CallClass::Background)
+        .call("future_op", json!({}), CallClass::Background)
         .await;
     assert_eq!(got.unwrap_err(), DoorErr::Down(DoorState::OldDeploy));
     assert_eq!(w.door.status().state, DoorState::OldDeploy);
@@ -1171,7 +1171,7 @@ fn fake_checks_envelope_like_the_real_door() {
 
     // 모르는 기능이 `not_active`보다 먼저예요.
     fake.set_mode(FakeMode::NotActive);
-    assert_eq!(code(&envelope("update_info", json!({}))), "unknown_op");
+    assert_eq!(code(&envelope("future_op", json!({}))), "unknown_op");
     assert_eq!(code(&envelope("today", json!({"names": []}))), "not_active");
     fake.set_mode(FakeMode::Normal);
 

@@ -24,6 +24,8 @@ use tokio::time::Instant;
 const MAX_SENDS: usize = 3;
 /// 입구를 동시에 부르는 수(약속 3-1).
 const AT_ONCE: usize = 2;
+/// 봉투의 `epoch`을 `null`로 보내도 되는 기능(약속 3-1). 그 밖의 기능은 늘 판 번호를 보내요.
+pub const NO_EPOCH_OPS: [&str; 5] = ["hello", "admin", "claim", "backup_list", "backup_get"];
 
 /// 입구와의 연결 상태(약속 1-9).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -245,6 +247,24 @@ impl DoorClient {
         self.ask(op, fields, class, Some).await
     }
 
+    /// 봉투의 `epoch`을 `null`로 보내요(약속 3-1. 설치 화면의 연결 확인·되살리기). `NO_EPOCH_OPS` 밖의
+    /// 기능이면 보내지 않고 `Refused{code:"bad_request"}`예요.
+    pub async fn call_without_epoch(
+        &self,
+        op: &str,
+        fields: Value,
+        class: CallClass,
+    ) -> Result<Value, DoorErr> {
+        if !NO_EPOCH_OPS.contains(&op) {
+            return Err(DoorErr::Refused {
+                code: "bad_request".to_string(),
+                msg: "판 번호 없이 보낼 수 없는 기능이에요".to_string(),
+                retry_after_s: None,
+            });
+        }
+        self.ask_with(op, fields, class, false, Some).await
+    }
+
     /// `hello`(뒤에서). 성공하면 `code_ver`·`needs_redeploy`를 `status()`에 남겨요.
     /// `public_url`은 있을 때만 보내요.
     pub async fn hello(&self, public_url: Option<&str>) -> Result<HelloReply, DoorErr> {
@@ -357,9 +377,22 @@ impl DoorClient {
         class: CallClass,
         read: impl FnOnce(Value) -> Option<T> + Send,
     ) -> Result<T, DoorErr> {
+        self.ask_with(op, fields, class, true, read).await
+    }
+
+    /// `ask`와 같고, `with_epoch`이 거짓이면 봉투의 `epoch`이 `null`이에요.
+    async fn ask_with<T>(
+        &self,
+        op: &str,
+        fields: Value,
+        class: CallClass,
+        with_epoch: bool,
+        read: impl FnOnce(Value) -> Option<T> + Send,
+    ) -> Result<T, DoorErr> {
         let req = ids::new_uuid_v4();
         let started = Instant::now();
-        let reply = self.exchange(op, &req, fields, class).await;
+        let epoch = with_epoch.then(|| self.settings.epoch());
+        let reply = self.exchange(op, &req, fields, epoch, class).await;
         let outcome = self.judge(op, reply, read);
         self.record(outcome.state);
         // 봉투와 답의 본문은 쓰지 않아요(비밀번호·공유 키가 들어 있어요).
@@ -377,11 +410,13 @@ impl DoorClient {
 
     /// 봉투를 만들어 기한 안에서 보내요. 답이 없으면 남은 시간이 `door_retry_floor` 이상일 때만
     /// 같은 봉투(같은 `req`)를 다시 보내요(모두 많아야 세 번). 자리를 기다리는 시간도 기한에 들어가요.
+    /// `epoch`이 `None`이면 봉투의 `epoch`은 JSON `null`이에요.
     async fn exchange(
         &self,
         op: &str,
         req: &str,
         fields: Value,
+        epoch: Option<String>,
         class: CallClass,
     ) -> Result<Value, DoorState> {
         let (Some(url), Some(key)) = (self.settings.door_url(), self.settings.door_key()) else {
@@ -395,7 +430,7 @@ impl DoorClient {
         envelope.insert("op".to_string(), Value::from(op));
         envelope.insert("req".to_string(), Value::from(req));
         envelope.insert("server".to_string(), Value::from(self.server_id.as_str()));
-        envelope.insert("epoch".to_string(), Value::from(self.settings.epoch()));
+        envelope.insert("epoch".to_string(), epoch.map_or(Value::Null, Value::from));
         let envelope = Arc::new(Value::Object(envelope));
         let url: Arc<str> = Arc::from(url);
 
