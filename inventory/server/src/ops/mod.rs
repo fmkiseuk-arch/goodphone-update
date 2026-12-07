@@ -6,6 +6,8 @@ pub mod runlog;
 pub mod status;
 pub mod tick;
 pub mod win;
+#[cfg(windows)]
+pub mod win_real;
 
 use crate::clock;
 use crate::config::{write_whole_file, ServerConfig};

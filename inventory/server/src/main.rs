@@ -18,7 +18,10 @@ use goodphone_server::disk::RealDisk;
 use goodphone_server::door::http::HttpDoor;
 use goodphone_server::launcher::{self, LaunchOpts, LaunchTiming, Launcher, StopSignal};
 use goodphone_server::log::{io_kind, Log};
+#[cfg(not(windows))]
 use goodphone_server::ops::win::NoWin;
+#[cfg(windows)]
+use goodphone_server::ops::win_real::WinReal;
 use goodphone_server::{
     build_state, jobs, ops, restore, selftest, serve, server_version, setup, Parts,
 };
@@ -256,6 +259,9 @@ fn main() -> ExitCode {
         door: Arc::new(HttpDoor::new()),
         disk: Arc::new(RealDisk),
         log: Arc::clone(&log),
+        #[cfg(windows)]
+        win: WinReal::new(),
+        #[cfg(not(windows))]
         win: Arc::new(NoWin),
     };
     // DB 열기와 설정 읽기는 런타임에 들어가기 전에 해요.

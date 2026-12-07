@@ -38,7 +38,15 @@ tempfile = { version = "3.27.0", optional = true }
 libc = "0.2.191"
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61.2", features = ["Win32_Storage_FileSystem"] }
+windows-sys = { version = "0.61.2", features = [
+    "Win32_Storage_FileSystem",
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_System_JobObjects",
+    "Win32_System_Threading",
+    "Win32_System_Services",
+    "Win32_System_Registry",
+] }
 
 [dev-dependencies]
 # 자기 자신을 testkit 피처와 함께: 그냥 `cargo test`만 해도 모든 시험이 testkit을 써요(CI가 피처를 따로 주지 않아요).
