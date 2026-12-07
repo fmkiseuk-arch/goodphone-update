@@ -480,17 +480,15 @@ mod win {
         let door = e2e_door(fake_door());
 
         // 2. 가짜 연결 프로그램 서비스.
+        // 시험 exe의 자리는 cargo 판마다 달라요(`target/debug/deps/` 또는
+        // `target/debug/build/<꾸러미>/<해시>/out/`). 위로 올라가며 `examples/fake_cloudflared.exe`가 있는 곳을 찾아요.
         let fake_src = std::env::current_exe()
             .ok()
             .and_then(|t| {
-                Some(
-                    t.parent()?
-                        .parent()?
-                        .join("examples")
-                        .join("fake_cloudflared.exe"),
-                )
+                t.ancestors()
+                    .map(|d| d.join("examples").join("fake_cloudflared.exe"))
+                    .find(|p| p.is_file())
             })
-            .filter(|p| p.is_file())
             .unwrap_or_else(|| {
                 fail(
                     2,
