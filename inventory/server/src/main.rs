@@ -5,6 +5,9 @@
 //!
 //! `restore <폴더> --data-dir <폴더>`는 PC의 백업 폴더에서 되살릴 것을 맞춰 둬요(서비스를 다시 시작하면 바뀌어요).
 //! 끝 코드 0 = 맞춤, 1 = 실패(표준 오류에 코드), 2 = 사용법 틀림.
+//!
+//! `self-test --data-dir <폴더> --db <DB 사본>`은 받은 새 판이 서는지 봐요(DB 사본·설정·HTTPS 준비). 진짜 DB와
+//! 포트는 건드리지 않아요. 끝 코드 0 = 통과, 1 = 실패(표준 오류에 한 줄), 2 = 사용법 틀림.
 
 use goodphone_server::clock::{Clock, SystemClock};
 use goodphone_server::config::ServerConfig;
@@ -12,7 +15,7 @@ use goodphone_server::disk::RealDisk;
 use goodphone_server::door::http::HttpDoor;
 use goodphone_server::log::Log;
 use goodphone_server::ops::win::NoWin;
-use goodphone_server::{build_state, jobs, restore, serve, server_version, Parts};
+use goodphone_server::{build_state, jobs, restore, selftest, serve, server_version, Parts};
 use std::ffi::OsString;
 use std::io::Read;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
@@ -23,7 +26,8 @@ use tokio::sync::oneshot;
 
 const USAGE: &str = "사용법: goodphone-server run --data-dir <폴더> [--listen 127.0.0.1:47180] \
 [--program-dir <폴더>] [--setup-listen 127.0.0.1:<포트>] [--supervised]
-       goodphone-server restore <백업 폴더> --data-dir <폴더>";
+       goodphone-server restore <백업 폴더> --data-dir <폴더>
+       goodphone-server self-test --data-dir <폴더> --db <DB 사본>";
 
 /// 읽은 명령.
 struct Args {
@@ -92,6 +96,24 @@ fn parse_restore(mut args: impl Iterator<Item = OsString>) -> Option<(PathBuf, S
     Some((folder, ServerConfig::new(PathBuf::from(data_dir))))
 }
 
+/// `self-test --data-dir <폴더> --db <DB 사본>` → (데이터 폴더, DB 사본). 모양이 다르면 `None`.
+fn parse_self_test(mut args: impl Iterator<Item = OsString>) -> Option<(PathBuf, PathBuf)> {
+    if args.next()? != "self-test" {
+        return None;
+    }
+    let mut data_dir: Option<PathBuf> = None;
+    let mut db: Option<PathBuf> = None;
+    while let Some(flag) = args.next() {
+        let value = args.next().filter(|v| !v.is_empty())?;
+        match flag.to_str()? {
+            "--data-dir" if data_dir.is_none() => data_dir = Some(PathBuf::from(value)),
+            "--db" if db.is_none() => db = Some(PathBuf::from(value)),
+            _ => return None,
+        }
+    }
+    Some((data_dir?, db?))
+}
+
 /// 폴더에서 되살릴 것을 맞춰요(서버가 떠 있어도 돼요: `restore/`만 써요).
 fn restore_command(folder: PathBuf, cfg: ServerConfig) -> ExitCode {
     match restore::stage_from_folder(&cfg, &folder, SystemClock.pc_now_ms()) {
@@ -126,6 +148,21 @@ fn stdin_closed() -> oneshot::Receiver<()> {
 }
 
 fn main() -> ExitCode {
+    if std::env::args_os().nth(1).is_some_and(|a| a == "self-test") {
+        return match parse_self_test(std::env::args_os().skip(1)) {
+            Some((data_dir, db)) => match selftest::self_test(&data_dir, &db) {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(why) => {
+                    eprintln!("{why}");
+                    ExitCode::FAILURE
+                }
+            },
+            None => {
+                eprintln!("{USAGE}");
+                ExitCode::from(2)
+            }
+        };
+    }
     if std::env::args_os().nth(1).is_some_and(|a| a == "restore") {
         return match parse_restore(std::env::args_os().skip(1)) {
             Some((folder, cfg)) => restore_command(folder, cfg),

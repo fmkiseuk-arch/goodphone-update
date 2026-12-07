@@ -25,6 +25,7 @@ pub mod ops;
 pub mod pc;
 pub mod photos;
 pub mod restore;
+pub mod selftest;
 #[cfg(feature = "testkit")]
 pub mod testkit;
 pub mod update;

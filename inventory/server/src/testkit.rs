@@ -15,14 +15,15 @@ use crate::intake::arrows::{self, Arrow};
 use crate::jobs::{self, HelloOutcome};
 use crate::log::Log;
 use crate::ops::win::FakeWin;
-use crate::{build_state, serve, Parts, St};
+use crate::{build_state, ids, serve, update, Parts, St};
+use ring::rand::{SecureRandom, SystemRandom};
 use rusqlite::{params, Connection, OpenFlags, Transaction, TransactionBehavior};
 use serde_json::{json, Value};
 use std::future::Future;
 use std::net::{Ipv4Addr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
-use std::sync::{mpsc, Arc};
+use std::sync::{mpsc, Arc, OnceLock};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 use tokio::net::TcpListener;
@@ -235,6 +236,16 @@ impl TestServer {
             temp: Some(temp),
         };
         launch(pieces, false)
+    }
+
+    /// `update_keys()`로 서명한 판 정보(크기·SHA-256은 `exe_gz`의 것).
+    pub fn signed_update(&self, version: &str, exe_gz: &[u8]) -> Value {
+        let (seed, public) = update_keys();
+        let size = exe_gz.len() as u64;
+        let sha256 = ids::sha256_hex(exe_gz);
+        let sig = update::sign_seed(seed, public, version, size, &sha256)
+            .unwrap_or_else(|e| panic!("시험 판 정보에 서명하지 못했어요: {e}"));
+        update::manifest_json(version, size, &sha256, &sig)
     }
 
     /// 지금 `hello`를 한 번 해요(`jobs::hello_once`를 서버의 런타임에서).
@@ -772,6 +783,19 @@ fn parse_on(text: &str) -> Result<bool, String> {
     }
 }
 
+/// 시험 업데이트 서명 열쇠 (씨앗, 공개 열쇠): 시험 프로세스에서 한 번 무작위로 만들어 같이 써요(버리는 열쇠).
+pub fn update_keys() -> &'static ([u8; 32], [u8; 32]) {
+    static KEYS: OnceLock<([u8; 32], [u8; 32])> = OnceLock::new();
+    KEYS.get_or_init(|| {
+        let mut seed = [0u8; 32];
+        SystemRandom::new()
+            .fill(&mut seed)
+            .unwrap_or_else(|_| panic!("시험 열쇠를 만들지 못했어요"));
+        let public = update::public_from_seed(&seed);
+        (seed, public)
+    })
+}
+
 /// 끝나면 지워지는 새 임시 폴더.
 /// 비어 있는 127.0.0.1 포트 하나: `127.0.0.1:0`에 묶어 포트를 읽고 놓아요(자식 프로세스 시험용).
 pub fn free_port() -> u16 {
@@ -867,6 +891,8 @@ fn launch(p: Pieces, world: bool) -> TestServer {
         thread: Some(thread),
         temp: p.temp,
     };
+    // 시험 서버는 시험 열쇠로 서명한 판 정보를 받아요(다시 켤 때도).
+    ts.state.core.set_update_key(update_keys().1);
     if ts.wait_gate {
         ts.wait_for_gate();
     }

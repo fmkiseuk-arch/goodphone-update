@@ -45,6 +45,11 @@ windows-sys = { version = "0.61.2", features = ["Win32_Storage_FileSystem"] }
 goodphone-server = { path = ".", features = ["testkit"] }
 tempfile = "3.27.0"
 
+# 개발·시험 빌드는 디버그 정보를 줄 번호만 남겨요: 리눅스 디버그 exe가 풀린 업데이트 상한(100MB, 계획 3a
+# Task 9)보다 작아야 업데이트 시험이 그 exe를 받아 self-test까지 할 수 있어요.
+[profile.dev]
+debug = "line-tables-only"
+
 # 한 요청이 panic 해도 서버가 죽지 않게 unwind예요.
 [profile.release]
 opt-level = "s"

@@ -160,6 +160,8 @@ pub struct Core {
     quiet: Mutex<(u64, i64)>,
     /// 되살리기의 진행(처음 `idle`).
     pub restore: Mutex<crate::restore::Progress>,
+    /// 업데이트 판 정보를 확인하는 공개 열쇠(처음은 박힌 열쇠, 시험만 바꿔요).
+    update_key: Mutex<[u8; 32]>,
 }
 
 struct Errors {
@@ -188,7 +190,19 @@ impl Core {
             exit_notify: Notify::new(),
             quiet: Mutex::new((0, started_at)),
             restore: Mutex::new(crate::restore::Progress::idle()),
+            update_key: Mutex::new(crate::update::embedded_key()),
         }
+    }
+
+    /// 업데이트 판 정보를 확인하는 공개 열쇠.
+    pub fn update_key(&self) -> [u8; 32] {
+        *lock(&self.update_key)
+    }
+
+    /// 시험 열쇠로 바꿔요(시험용).
+    #[cfg(any(test, feature = "testkit"))]
+    pub fn set_update_key(&self, k: [u8; 32]) {
+        *lock(&self.update_key) = k;
     }
 
     /// 켤 때 읽은 재시작 표(오래된 것부터, 20줄까지).
