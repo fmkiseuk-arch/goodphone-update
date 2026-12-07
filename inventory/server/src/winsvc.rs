@@ -258,3 +258,317 @@ pub fn run_as_service(
     }
     Ok(())
 }
+
+/// 관리자 권한(높인 토큰)으로 돌고 있는지.
+pub fn is_elevated() -> bool {
+    use windows_sys::Win32::Security::{
+        GetTokenInformation, TokenElevation, TOKEN_ELEVATION, TOKEN_QUERY,
+    };
+    use windows_sys::Win32::System::Threading::OpenProcessToken;
+    let mut token = std::ptr::null_mut();
+    // SAFETY: 지금 프로세스의 토큰을 묻기로만 열어요.
+    if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) } == 0 {
+        return false;
+    }
+    let token = Handle(token);
+    let mut elevation = TOKEN_ELEVATION { TokenIsElevated: 0 };
+    let mut len = 0u32;
+    // SAFETY: `elevation`의 크기를 그대로 줘요.
+    let ok = unsafe {
+        GetTokenInformation(
+            token.0,
+            TokenElevation,
+            &mut elevation as *mut TOKEN_ELEVATION as *mut c_void,
+            std::mem::size_of::<TOKEN_ELEVATION>() as u32,
+            &mut len,
+        )
+    };
+    ok != 0 && elevation.TokenIsElevated != 0
+}
+
+/// 윈도우 오류 번호를 글로(값은 넣지 않아요).
+fn win_err(what: &str) -> String {
+    // SAFETY: 바로 앞의 실패 번호를 읽어요.
+    let code = unsafe { GetLastError() };
+    format!("{what}(윈도우 오류 {code})")
+}
+
+/// 서비스 관리자를 열어요.
+fn open_scm(access: u32) -> Result<crate::ops::win_real::ScHandle, String> {
+    use windows_sys::Win32::System::Services::OpenSCManagerW;
+    // SAFETY: 이 PC의 서비스 관리자를 열어요.
+    let scm = unsafe { OpenSCManagerW(std::ptr::null(), std::ptr::null(), access) };
+    if scm.is_null() {
+        return Err(win_err("서비스 관리자를 열지 못했어요"));
+    }
+    Ok(crate::ops::win_real::ScHandle(scm))
+}
+
+/// 서비스를 열어요. 없으면 `Ok(None)`.
+fn open_service(
+    scm: &crate::ops::win_real::ScHandle,
+    name: &str,
+    access: u32,
+) -> Result<Option<crate::ops::win_real::ScHandle>, String> {
+    use windows_sys::Win32::Foundation::ERROR_SERVICE_DOES_NOT_EXIST;
+    use windows_sys::Win32::System::Services::OpenServiceW;
+    let wname = wide(name);
+    // SAFETY: `scm`은 열린 핸들, `wname`은 0으로 끝나요.
+    let h = unsafe { OpenServiceW(scm.0, wname.as_ptr(), access) };
+    if h.is_null() {
+        // SAFETY: 바로 앞의 실패 번호를 읽어요.
+        if unsafe { GetLastError() } == ERROR_SERVICE_DOES_NOT_EXIST {
+            return Ok(None);
+        }
+        return Err(win_err("서비스를 열지 못했어요"));
+    }
+    Ok(Some(crate::ops::win_real::ScHandle(h)))
+}
+
+/// 설정 하나(`ChangeServiceConfig2W`).
+fn config2<T>(h: &crate::ops::win_real::ScHandle, level: u32, info: &T) -> Result<(), String> {
+    use windows_sys::Win32::System::Services::ChangeServiceConfig2W;
+    // SAFETY: `info`는 `level`이 기대하는 구조체예요.
+    if unsafe { ChangeServiceConfig2W(h.0, level, info as *const T as *const c_void) } == 0 {
+        return Err(win_err("서비스 설정을 바꾸지 못했어요"));
+    }
+    Ok(())
+}
+
+/// 실패 동작(다시 시작 셋, `reset_s` 뒤 처음으로)과 '오류로 끝나도 실패로 봄'.
+fn failure_actions_on(
+    h: &crate::ops::win_real::ScHandle,
+    restart_ms: [u32; 3],
+    reset_s: u32,
+    flag: bool,
+) -> Result<(), String> {
+    use windows_sys::Win32::System::Services::{
+        SC_ACTION, SC_ACTION_RESTART, SERVICE_CONFIG_FAILURE_ACTIONS,
+        SERVICE_CONFIG_FAILURE_ACTIONS_FLAG, SERVICE_FAILURE_ACTIONSW,
+        SERVICE_FAILURE_ACTIONS_FLAG,
+    };
+    let mut actions = restart_ms.map(|ms| SC_ACTION {
+        Type: SC_ACTION_RESTART,
+        Delay: ms,
+    });
+    let info = SERVICE_FAILURE_ACTIONSW {
+        dwResetPeriod: reset_s,
+        lpRebootMsg: std::ptr::null_mut(),
+        lpCommand: std::ptr::null_mut(),
+        cActions: actions.len() as u32,
+        lpsaActions: actions.as_mut_ptr(),
+    };
+    config2(h, SERVICE_CONFIG_FAILURE_ACTIONS, &info)?;
+    if flag {
+        let info = SERVICE_FAILURE_ACTIONS_FLAG {
+            fFailureActionsOnNonCrashFailures: 1,
+        };
+        config2(h, SERVICE_CONFIG_FAILURE_ACTIONS_FLAG, &info)?;
+    }
+    Ok(())
+}
+
+/// 서비스가 없으면 만들고, 있으면 설정을 같은 값으로 맞춰요(설명·지연 시작·실패 동작·서비스 SID·끄기 전 기다림까지).
+pub fn ensure_service(s: &crate::install::ServiceSpec) -> Result<(), String> {
+    use windows_sys::Win32::System::Services::{
+        ChangeServiceConfigW, CreateServiceW, SC_MANAGER_CONNECT, SC_MANAGER_CREATE_SERVICE,
+        SERVICE_ALL_ACCESS, SERVICE_AUTO_START, SERVICE_CONFIG_DELAYED_AUTO_START_INFO,
+        SERVICE_CONFIG_DESCRIPTION, SERVICE_CONFIG_PRESHUTDOWN_INFO,
+        SERVICE_CONFIG_SERVICE_SID_INFO, SERVICE_DELAYED_AUTO_START_INFO, SERVICE_DESCRIPTIONW,
+        SERVICE_ERROR_NORMAL, SERVICE_PRESHUTDOWN_INFO, SERVICE_SID_INFO,
+        SERVICE_SID_TYPE_UNRESTRICTED,
+    };
+    let scm = open_scm(SC_MANAGER_CONNECT | SC_MANAGER_CREATE_SERVICE)?;
+    let name = wide(&s.name);
+    let display = wide(&s.display);
+    let command = wide(&s.command_line);
+    let account = wide(s.account.as_deref().unwrap_or("LocalSystem"));
+    let h = match open_service(&scm, &s.name, SERVICE_ALL_ACCESS)? {
+        Some(h) => {
+            // SAFETY: 모든 글은 0으로 끝나고, 암호는 없어요(가상 계정·LocalSystem).
+            let ok = unsafe {
+                ChangeServiceConfigW(
+                    h.0,
+                    SERVICE_WIN32_OWN_PROCESS,
+                    SERVICE_AUTO_START,
+                    SERVICE_ERROR_NORMAL,
+                    command.as_ptr(),
+                    std::ptr::null(),
+                    std::ptr::null_mut(),
+                    std::ptr::null(),
+                    account.as_ptr(),
+                    std::ptr::null(),
+                    display.as_ptr(),
+                )
+            };
+            if ok == 0 {
+                return Err(win_err("서비스 설정을 바꾸지 못했어요"));
+            }
+            h
+        }
+        None => {
+            // SAFETY: 모든 글은 0으로 끝나고, 암호는 없어요.
+            let h = unsafe {
+                CreateServiceW(
+                    scm.0,
+                    name.as_ptr(),
+                    display.as_ptr(),
+                    SERVICE_ALL_ACCESS,
+                    SERVICE_WIN32_OWN_PROCESS,
+                    SERVICE_AUTO_START,
+                    SERVICE_ERROR_NORMAL,
+                    command.as_ptr(),
+                    std::ptr::null(),
+                    std::ptr::null_mut(),
+                    std::ptr::null(),
+                    if s.account.is_some() {
+                        account.as_ptr()
+                    } else {
+                        std::ptr::null()
+                    },
+                    std::ptr::null(),
+                )
+            };
+            if h.is_null() {
+                return Err(win_err("서비스를 만들지 못했어요"));
+            }
+            crate::ops::win_real::ScHandle(h)
+        }
+    };
+    let mut description = wide(&s.description);
+    config2(
+        &h,
+        SERVICE_CONFIG_DESCRIPTION,
+        &SERVICE_DESCRIPTIONW {
+            lpDescription: description.as_mut_ptr(),
+        },
+    )?;
+    config2(
+        &h,
+        SERVICE_CONFIG_DELAYED_AUTO_START_INFO,
+        &SERVICE_DELAYED_AUTO_START_INFO {
+            fDelayedAutostart: i32::from(s.delayed_auto),
+        },
+    )?;
+    failure_actions_on(&h, s.restart_ms, s.reset_s, s.failure_flag)?;
+    if s.sid_unrestricted {
+        config2(
+            &h,
+            SERVICE_CONFIG_SERVICE_SID_INFO,
+            &SERVICE_SID_INFO {
+                dwServiceSidType: SERVICE_SID_TYPE_UNRESTRICTED,
+            },
+        )?;
+    }
+    config2(
+        &h,
+        SERVICE_CONFIG_PRESHUTDOWN_INFO,
+        &SERVICE_PRESHUTDOWN_INFO {
+            dwPreshutdownTimeout: s.preshutdown_ms,
+        },
+    )
+}
+
+/// 다른 서비스(연결 프로그램)의 실패 동작: 다시 시작 셋, `reset_s` 뒤 처음으로.
+pub fn set_failure_actions(name: &str, restart_ms: [u32; 3], reset_s: u32) -> Result<(), String> {
+    use windows_sys::Win32::System::Services::{
+        SC_MANAGER_CONNECT, SERVICE_CHANGE_CONFIG, SERVICE_START,
+    };
+    let scm = open_scm(SC_MANAGER_CONNECT)?;
+    let h = open_service(&scm, name, SERVICE_CHANGE_CONFIG | SERVICE_START)?
+        .ok_or_else(|| "서비스가 없어요".to_string())?;
+    failure_actions_on(&h, restart_ms, reset_s, true)
+}
+
+/// 서비스 상태 번호.
+fn current_state(h: &crate::ops::win_real::ScHandle) -> Result<u32, String> {
+    use windows_sys::Win32::System::Services::QueryServiceStatus;
+    // SAFETY: 모두 0인 SERVICE_STATUS는 올바른 값이에요.
+    let mut status: SERVICE_STATUS = unsafe { std::mem::zeroed() };
+    // SAFETY: `h`는 상태를 물을 수 있게 연 핸들이에요.
+    if unsafe { QueryServiceStatus(h.0, &mut status) } == 0 {
+        return Err(win_err("서비스 상태를 읽지 못했어요"));
+    }
+    Ok(status.dwCurrentState)
+}
+
+/// 서비스를 멈추고 `wait` 안에 멈춤이 되기를 기다려요. 없거나 이미 멈춤이면 `Ok`.
+pub fn stop_service(name: &str, wait: Duration) -> Result<(), String> {
+    use windows_sys::Win32::Foundation::ERROR_SERVICE_NOT_ACTIVE;
+    use windows_sys::Win32::System::Services::{
+        ControlService, SC_MANAGER_CONNECT, SERVICE_QUERY_STATUS, SERVICE_STOP,
+    };
+    let scm = open_scm(SC_MANAGER_CONNECT)?;
+    let Some(h) = open_service(&scm, name, SERVICE_STOP | SERVICE_QUERY_STATUS)? else {
+        return Ok(());
+    };
+    if current_state(&h)? == SERVICE_STOPPED {
+        return Ok(());
+    }
+    // SAFETY: 모두 0인 SERVICE_STATUS는 올바른 값이에요.
+    let mut status: SERVICE_STATUS = unsafe { std::mem::zeroed() };
+    // SAFETY: `h`는 멈출 수 있게 연 핸들이에요.
+    if unsafe { ControlService(h.0, SERVICE_CONTROL_STOP, &mut status) } == 0 {
+        // SAFETY: 바로 앞의 실패 번호를 읽어요.
+        let code = unsafe { GetLastError() };
+        if code != ERROR_SERVICE_NOT_ACTIVE && current_state(&h)? != SERVICE_STOP_PENDING {
+            return Err(format!("서비스를 멈추지 못했어요(윈도우 오류 {code})"));
+        }
+    }
+    let until = Instant::now() + wait;
+    loop {
+        if current_state(&h)? == SERVICE_STOPPED {
+            return Ok(());
+        }
+        if Instant::now() >= until {
+            return Err("서비스가 멈추지 않았어요".to_string());
+        }
+        std::thread::sleep(Duration::from_millis(250));
+    }
+}
+
+/// 서비스를 시작해 `wait` 안에 실행 중이 되고, 5초 뒤에도 실행 중이면 `Ok`.
+pub fn start_service(name: &str, wait: Duration) -> Result<(), String> {
+    use windows_sys::Win32::Foundation::ERROR_SERVICE_ALREADY_RUNNING;
+    use windows_sys::Win32::System::Services::{
+        StartServiceW, SC_MANAGER_CONNECT, SERVICE_QUERY_STATUS, SERVICE_START,
+    };
+    let scm = open_scm(SC_MANAGER_CONNECT)?;
+    let h = open_service(&scm, name, SERVICE_START | SERVICE_QUERY_STATUS)?
+        .ok_or_else(|| "서비스가 없어요".to_string())?;
+    // SAFETY: 인자 없이 시작해요.
+    if unsafe { StartServiceW(h.0, 0, std::ptr::null()) } == 0 {
+        // SAFETY: 바로 앞의 실패 번호를 읽어요.
+        let code = unsafe { GetLastError() };
+        if code != ERROR_SERVICE_ALREADY_RUNNING {
+            return Err(format!("서비스를 시작하지 못했어요(윈도우 오류 {code})"));
+        }
+    }
+    let until = Instant::now() + wait;
+    loop {
+        if current_state(&h)? == SERVICE_RUNNING {
+            break;
+        }
+        if Instant::now() >= until {
+            return Err("서비스가 시작되지 않았어요".to_string());
+        }
+        std::thread::sleep(Duration::from_millis(250));
+    }
+    std::thread::sleep(Duration::from_secs(5));
+    if current_state(&h)? != SERVICE_RUNNING {
+        return Err("서비스가 곧 멈췄어요".to_string());
+    }
+    Ok(())
+}
+
+/// 평소 브라우저로 주소를 열어요(`explorer.exe <주소>`). 프로세스가 떠지면 `Ok`예요(끝 코드는 안 봐요).
+pub fn open_browser(url: &str) -> Result<(), String> {
+    std::process::Command::new("explorer.exe")
+        .arg(url)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .map(drop)
+        .map_err(|e| format!("브라우저를 열지 못했어요({})", crate::log::io_kind(&e)))
+}

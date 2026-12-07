@@ -1,0 +1,251 @@
+//! 설치 계획 실행(윈도우)과 콘솔 글. 단계마다 한 줄을 쓰고, 꼭 해야 하는 단계가 실패하면 거기서 멈춰요. 다른
+//! OS에서는 아무것도 하지 않아요(`Err`·`Found::default()`).
+
+use super::{Found, Step};
+use std::io::Write;
+use std::path::Path;
+
+/// 이 PC에서 찾은 것(윈도우만 뜻이 있어요. 다른 OS는 `Found::default()`).
+pub fn found_now(program_dir: &Path) -> Found {
+    #[cfg(windows)]
+    {
+        win::found_now(program_dir)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = program_dir;
+        Found::default()
+    }
+}
+
+/// 단계의 콘솔 글(토큰·경로 밖의 비밀은 넣지 않아요).
+pub fn label(step: &Step) -> String {
+    match step {
+        Step::Say(text) => text.clone(),
+        Step::StopService { name, .. } => format!("서비스 멈추기({name})"),
+        Step::MkDir(dir) => format!("폴더 만들기 {}", dir.display()),
+        Step::CopyFile { to, .. } => format!("파일 복사 {}", to.display()),
+        Step::WriteCurrent { version, .. } => format!("쓸 판 정하기 {version}"),
+        Step::EnsureService(_) => "서비스 등록".to_string(),
+        Step::FailureActions { name, .. } => format!("멈추면 다시 시작하게({name})"),
+        Step::Run { program, .. } => match program.as_str() {
+            "icacls" => "폴더 권한".to_string(),
+            "powershell.exe" => "백신 검사 예외".to_string(),
+            "powercfg" => "전원 설정".to_string(),
+            "sc.exe" | "reg" | "net" | "w32tm" => "시계 맞추기 설정".to_string(),
+            "schtasks" => "연결 프로그램 업데이트 예약".to_string(),
+            other => other.to_string(),
+        },
+        Step::StartService { name, .. } => format!("서비스 시작({name})"),
+        Step::WaitHello { listen, .. } => format!("서버 답 기다리기({listen})"),
+        Step::OpenBrowser(_) => "설치 화면 열기".to_string(),
+        Step::ClearUpdateState { .. } => "남은 업데이트 정리".to_string(),
+        Step::CloudflaredInstall { .. } => "연결 프로그램 서비스 등록".to_string(),
+    }
+}
+
+/// 계획을 실행해요. `[3/30] 서비스 등록 …`처럼 단계마다 한 줄, 꼭 해야 하는 단계가 실패하면 멈추고
+/// `Err(<단계 글>: <까닭>)`, 아니면 `(건너뜀)`을 쓰고 이어 가요.
+pub fn run_plan(steps: &[Step], out: &mut dyn Write) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        let total = steps.iter().filter(|s| !matches!(s, Step::Say(_))).count();
+        let mut n = 0;
+        for step in steps {
+            if let Step::Say(text) = step {
+                let _ = writeln!(out, "{text}");
+                continue;
+            }
+            n += 1;
+            let what = label(step);
+            let _ = write!(out, "[{n}/{total}] {what} … ");
+            let _ = out.flush();
+            match win::run_step(step) {
+                Ok(()) => {
+                    let _ = writeln!(out, "됐어요");
+                }
+                Err(why) if super::must(step) => {
+                    let _ = writeln!(out, "안 됐어요");
+                    return Err(format!("{what}: {why}"));
+                }
+                Err(_) => {
+                    let _ = writeln!(out, "(건너뜀)");
+                }
+            }
+        }
+        Ok(())
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (steps, out);
+        Err("윈도우에서만 돼요".to_string())
+    }
+}
+
+#[cfg(windows)]
+mod win {
+    use super::super::{Found, Step};
+    use crate::launcher::{hello_version, read_current, write_current, SERVICE_NAME};
+    use crate::ops::win::{exe_from_image_path, CLOUDFLARED_SERVICE};
+    use crate::ops::win_real::{reg_string, service_state, CREATE_NO_WINDOW};
+    use crate::winsvc;
+    use std::fs;
+    use std::io::Read;
+    use std::os::windows::process::CommandExt;
+    use std::path::{Path, PathBuf};
+    use std::process::{Command, Stdio};
+    use std::time::{Duration, Instant};
+
+    /// 셸 도구 하나를 기다리는 가장 긴 때.
+    const RUN_WAIT: Duration = Duration::from_secs(300);
+
+    pub fn found_now(program_dir: &Path) -> Found {
+        let state = service_state(SERVICE_NAME);
+        let cf_key = format!(r"SYSTEM\CurrentControlSet\Services\{CLOUDFLARED_SERVICE}");
+        let installed = ["ProgramFiles(x86)", "ProgramFiles"]
+            .iter()
+            .filter_map(|var| std::env::var_os(var).filter(|v| !v.is_empty()))
+            .map(|base| {
+                PathBuf::from(base)
+                    .join("cloudflared")
+                    .join("cloudflared.exe")
+            })
+            .find(|exe| exe.is_file());
+        Found {
+            service: matches!(state, Some("running") | Some("stopped")),
+            service_running: state == Some("running"),
+            current: read_current(program_dir).ok(),
+            cloudflared_service: service_state(CLOUDFLARED_SERVICE) != Some("missing"),
+            cloudflared_exe: exe_from_image_path(reg_string(&cf_key, "ImagePath").as_deref()).ok(),
+            cloudflared_installed: installed,
+        }
+    }
+
+    /// 창 없이 띄워 기다려요. 표준 출력은 버리고, `keep_stderr`면 실패 때 표준 오류의 첫 줄을 붙여요.
+    pub fn run_quiet(
+        program: &Path,
+        args: &[&str],
+        keep_stderr: bool,
+        wait: Duration,
+    ) -> Result<(), String> {
+        let mut child = Command::new(program)
+            .args(args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(if keep_stderr {
+                Stdio::piped()
+            } else {
+                Stdio::null()
+            })
+            .creation_flags(CREATE_NO_WINDOW)
+            .spawn()
+            .map_err(|e| format!("띄우지 못했어요({})", crate::log::io_kind(&e)))?;
+        let reader = child.stderr.take().map(|mut err| {
+            std::thread::spawn(move || {
+                let mut bytes = Vec::new();
+                let _ = (&mut err).take(64 * 1024).read_to_end(&mut bytes);
+                bytes
+            })
+        });
+        let started = Instant::now();
+        let status = loop {
+            match child.try_wait() {
+                Ok(Some(status)) => break status,
+                Ok(None) if started.elapsed() < wait => {
+                    std::thread::sleep(Duration::from_millis(100))
+                }
+                _ => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err("시간이 넘었어요".to_string());
+                }
+            }
+        };
+        let err = reader
+            .and_then(|r| r.join().ok())
+            .map(|b| String::from_utf8_lossy(&b).to_string())
+            .unwrap_or_default();
+        if status.success() {
+            return Ok(());
+        }
+        let code = status
+            .code()
+            .map_or_else(|| "?".to_string(), |c| c.to_string());
+        match err.lines().map(str::trim).find(|l| !l.is_empty()) {
+            Some(first) => Err(format!("끝 코드 {code}: {first}")),
+            None => Err(format!("끝 코드 {code}")),
+        }
+    }
+
+    /// 임시 이름으로 복사한 뒤 이름을 바꿔요.
+    fn copy_file(from: &Path, to: &Path) -> Result<(), String> {
+        let kind = |e: std::io::Error| crate::log::io_kind(&e);
+        if let Some(dir) = to.parent() {
+            fs::create_dir_all(dir).map_err(kind)?;
+        }
+        let mut tmp = to.as_os_str().to_os_string();
+        tmp.push(".tmp");
+        let tmp = PathBuf::from(tmp);
+        fs::copy(from, &tmp).map_err(kind)?;
+        fs::rename(&tmp, to).map_err(|e| {
+            let _ = fs::remove_file(&tmp);
+            kind(e)
+        })
+    }
+
+    fn wait_hello(listen: std::net::SocketAddr, wait: Duration) -> Result<(), String> {
+        let until = Instant::now() + wait;
+        loop {
+            if hello_version(listen, Duration::from_secs(2)).is_some() {
+                return Ok(());
+            }
+            if Instant::now() >= until {
+                return Err("서버가 답하지 않아요".to_string());
+            }
+            std::thread::sleep(Duration::from_millis(500));
+        }
+    }
+
+    pub fn run_step(step: &Step) -> Result<(), String> {
+        let io = |e: std::io::Error| crate::log::io_kind(&e);
+        match step {
+            Step::Say(_) => Ok(()),
+            Step::StopService { name, wait_s } => {
+                winsvc::stop_service(name, Duration::from_secs(u64::from(*wait_s)))
+            }
+            Step::MkDir(dir) => fs::create_dir_all(dir).map_err(io),
+            Step::CopyFile { from, to } => copy_file(from, to),
+            Step::WriteCurrent {
+                program_dir,
+                version,
+            } => write_current(program_dir, version).map_err(io),
+            Step::EnsureService(spec) => winsvc::ensure_service(spec),
+            Step::FailureActions {
+                name,
+                restart_ms,
+                reset_s,
+            } => winsvc::set_failure_actions(name, *restart_ms, *reset_s),
+            Step::Run { program, args, .. } => {
+                let args: Vec<&str> = args.iter().map(String::as_str).collect();
+                run_quiet(Path::new(program), &args, true, RUN_WAIT)
+            }
+            Step::StartService { name, wait_s } => {
+                winsvc::start_service(name, Duration::from_secs(u64::from(*wait_s)))
+            }
+            Step::WaitHello { listen, wait_s } => {
+                wait_hello(*listen, Duration::from_secs(u64::from(*wait_s)))
+            }
+            Step::OpenBrowser(url) => winsvc::open_browser(url),
+            Step::ClearUpdateState { program_dir, all } => {
+                super::super::clear_update_state(program_dir, *all).map_err(io)
+            }
+            // 토큰이 섞일 수 있어서 표준 출력·오류를 모두 버리고 끝 코드만 써요.
+            Step::CloudflaredInstall { exe, token } => run_quiet(
+                exe,
+                &["service", "install", token.secret()],
+                false,
+                RUN_WAIT,
+            ),
+        }
+    }
+}

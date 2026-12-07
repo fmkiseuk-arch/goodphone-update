@@ -12,6 +12,7 @@ pub mod error;
 pub mod events;
 pub mod http;
 pub mod ids;
+pub mod install;
 pub mod intake;
 pub mod jcs;
 pub mod jobs;

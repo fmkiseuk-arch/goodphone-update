@@ -14,11 +14,15 @@
 //!
 //! `service --program-dir <폴더> --data-dir <폴더> [--listen …] [--setup-listen …]`은 윈도우 서비스가 부르는 시작
 //! 프로그램이에요(서비스 관리자가 멈추라고 하면 멈춰요). 손으로 부르거나 다른 OS면 끝 코드 2예요.
+//!
+//! `install [--program-dir <폴더>] [--data-dir <폴더>] [--account virtual|system] [--no-open]`은 이 exe를 가게 PC에
+//! 서비스로 깔아요(관리자 권한, 윈도우만). 끝 코드 0 = 됨, 1 = 실패, 2 = 사용법 틀림·권한 없음·다른 OS.
 
 use goodphone_server::clock::{Clock, SystemClock};
 use goodphone_server::config::ServerConfig;
 use goodphone_server::disk::RealDisk;
 use goodphone_server::door::http::HttpDoor;
+use goodphone_server::install::{self, Account, InstallOpts};
 use goodphone_server::launcher::{self, LaunchOpts, LaunchTiming, Launcher, StopSignal};
 #[cfg(windows)]
 use goodphone_server::launcher::{ServiceArgs, SERVICE_NAME};
@@ -45,7 +49,8 @@ const USAGE: &str = "사용법: goodphone-server run --data-dir <폴더> [--list
        goodphone-server launch --program-dir <폴더> --data-dir <폴더> [--listen 127.0.0.1:47180] \
 [--setup-listen 127.0.0.1:47181]
        goodphone-server service --program-dir <폴더> --data-dir <폴더> [--listen 127.0.0.1:47180] \
-[--setup-listen 127.0.0.1:47181]";
+[--setup-listen 127.0.0.1:47181]
+       goodphone-server install [--program-dir <폴더>] [--data-dir <폴더>] [--account virtual|system] [--no-open]";
 
 /// 읽은 명령.
 struct Args {
@@ -246,6 +251,107 @@ fn service_command(rest: Vec<OsString>) -> ExitCode {
     }
 }
 
+/// `install`의 인자.
+#[cfg_attr(not(windows), allow(dead_code))]
+struct InstallArgs {
+    program_dir: Option<PathBuf>,
+    data_dir: Option<PathBuf>,
+    account: Account,
+    open_setup: bool,
+}
+
+/// `install [--program-dir <P>] [--data-dir <D>] [--account virtual|system] [--no-open]`.
+fn parse_install(rest: Vec<OsString>) -> Option<InstallArgs> {
+    let mut a = InstallArgs {
+        program_dir: None,
+        data_dir: None,
+        account: install::DEFAULT_ACCOUNT,
+        open_setup: true,
+    };
+    let mut account_given = false;
+    let mut args = rest.into_iter();
+    while let Some(flag) = args.next() {
+        match flag.to_str()? {
+            "--no-open" if a.open_setup => a.open_setup = false,
+            "--program-dir" if a.program_dir.is_none() => {
+                a.program_dir = Some(PathBuf::from(args.next().filter(|v| !v.is_empty())?))
+            }
+            "--data-dir" if a.data_dir.is_none() => {
+                a.data_dir = Some(PathBuf::from(args.next().filter(|v| !v.is_empty())?))
+            }
+            "--account" if !account_given => {
+                account_given = true;
+                a.account = match args.next()?.to_str()? {
+                    "virtual" => Account::Virtual,
+                    "system" => Account::LocalSystem,
+                    _ => return None,
+                }
+            }
+            _ => return None,
+        }
+    }
+    Some(a)
+}
+
+/// `install` 명령: 계획을 세워 실행해요(윈도우·관리자 권한만).
+fn install_command(rest: Vec<OsString>) -> ExitCode {
+    if !cfg!(windows) {
+        eprintln!("윈도우에서만 돼요");
+        return ExitCode::from(2);
+    }
+    let Some(a) = parse_install(rest) else {
+        eprintln!("{USAGE}");
+        return ExitCode::from(2);
+    };
+    #[cfg(windows)]
+    if !goodphone_server::winsvc::is_elevated() {
+        eprintln!("관리자 권한으로 실행해 주세요(설치.cmd를 오른쪽 클릭 → 관리자 권한으로 실행)");
+        return ExitCode::from(2);
+    }
+    let dirs = match (a.program_dir, a.data_dir) {
+        (Some(p), Some(d)) => Ok((p, d)),
+        (p, d) => install::default_dirs().map(|(dp, dd)| (p.unwrap_or(dp), d.unwrap_or(dd))),
+    };
+    let (program_dir, data_dir) = match dirs {
+        Ok(dirs) => dirs,
+        Err(why) => {
+            eprintln!("{why}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let source_exe = match std::env::current_exe() {
+        Ok(exe) => exe,
+        Err(e) => {
+            eprintln!("이 exe의 자리를 모르겠어요({})", io_kind(&e));
+            return ExitCode::FAILURE;
+        }
+    };
+    let opts = InstallOpts {
+        source_exe,
+        version: server_version().to_string(),
+        program_dir: program_dir.clone(),
+        data_dir,
+        account: a.account,
+        open_setup: a.open_setup,
+        cf_token: None,
+    };
+    let found = install::run::found_now(&program_dir);
+    let steps = match install::plan(&opts, &found) {
+        Ok(steps) => steps,
+        Err(why) => {
+            eprintln!("{why}");
+            return ExitCode::FAILURE;
+        }
+    };
+    match install::run::run_plan(&steps, &mut std::io::stdout()) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(why) => {
+            eprintln!("설치를 마치지 못했어요: {why}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
 /// 폴더에서 되살릴 것을 맞춰요(서버가 떠 있어도 돼요: `restore/`만 써요).
 fn restore_command(folder: PathBuf, cfg: ServerConfig) -> ExitCode {
     match restore::stage_from_folder(&cfg, &folder, SystemClock.pc_now_ms()) {
@@ -285,6 +391,9 @@ fn stdin_closed() -> oneshot::Receiver<()> {
 }
 
 fn main() -> ExitCode {
+    if std::env::args_os().nth(1).is_some_and(|a| a == "install") {
+        return install_command(std::env::args_os().skip(2).collect());
+    }
     if std::env::args_os().nth(1).is_some_and(|a| a == "service") {
         return service_command(std::env::args_os().skip(2).collect());
     }
