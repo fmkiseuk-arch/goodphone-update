@@ -156,6 +156,90 @@ pub fn rollback_files(
     Ok(true)
 }
 
+/// 윈도우 서비스 이름(설치가 만들고 `service`가 디스패처에 알려요).
+pub const SERVICE_NAME: &str = "GoodphoneInventory";
+
+/// `service` 명령의 인자.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ServiceArgs {
+    pub program_dir: PathBuf,
+    pub data_dir: PathBuf,
+    pub listen: SocketAddr,
+    pub setup_listen: SocketAddr,
+}
+
+/// `127.0.0.1:<포트>`만 받아요.
+fn local_only(value: &str) -> Result<SocketAddr, String> {
+    let addr: SocketAddr = value
+        .parse()
+        .map_err(|_| format!("주소 모양이 틀려요: {value}"))?;
+    if addr.ip() != std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST) {
+        return Err(format!("127.0.0.1 주소만 돼요: {value}"));
+    }
+    Ok(addr)
+}
+
+/// `service` 뒤의 인자: `--program-dir <P> --data-dir <D> [--listen 127.0.0.1:47180] [--setup-listen 127.0.0.1:47181]`.
+/// 두 폴더는 꼭 있어야 하고, 모르는 플래그·두 번 준 플래그·127.0.0.1이 아닌 주소는 `Err`예요.
+pub fn parse_service_args(args: &[String]) -> Result<ServiceArgs, String> {
+    let mut program_dir: Option<PathBuf> = None;
+    let mut data_dir: Option<PathBuf> = None;
+    let mut listen: Option<SocketAddr> = None;
+    let mut setup_listen: Option<SocketAddr> = None;
+    let mut it = args.iter();
+    while let Some(flag) = it.next() {
+        let value = it
+            .next()
+            .ok_or_else(|| format!("{flag} 뒤에 값이 없어요"))?;
+        match flag.as_str() {
+            "--program-dir" if program_dir.is_none() && !value.is_empty() => {
+                program_dir = Some(PathBuf::from(value))
+            }
+            "--data-dir" if data_dir.is_none() && !value.is_empty() => {
+                data_dir = Some(PathBuf::from(value))
+            }
+            "--listen" if listen.is_none() => listen = Some(local_only(value)?),
+            "--setup-listen" if setup_listen.is_none() => setup_listen = Some(local_only(value)?),
+            _ => return Err(format!("모르는 인자예요: {flag}")),
+        }
+    }
+    Ok(ServiceArgs {
+        program_dir: program_dir.ok_or("--program-dir가 없어요")?,
+        data_dir: data_dir.ok_or("--data-dir가 없어요")?,
+        listen: listen.unwrap_or(SocketAddr::from((std::net::Ipv4Addr::LOCALHOST, 47180))),
+        setup_listen: setup_listen
+            .unwrap_or(SocketAddr::from((std::net::Ipv4Addr::LOCALHOST, 47181))),
+    })
+}
+
+/// 서비스 명령 줄 `"<exe>" service --program-dir "<P>" --data-dir "<D>"`(경로는 늘 따옴표). 값에 `"`가 있거나
+/// `\`로 끝나면(`\"`로 읽혀요) `Err`예요.
+pub fn service_command_line(
+    exe: &str,
+    program_dir: &str,
+    data_dir: &str,
+) -> Result<String, String> {
+    for value in [exe, program_dir, data_dir] {
+        if value.is_empty() || value.contains('"') || value.ends_with('\\') {
+            return Err("서비스 명령 줄에 쓸 수 없는 경로예요".to_string());
+        }
+    }
+    Ok(format!(
+        "\"{exe}\" service --program-dir \"{program_dir}\" --data-dir \"{data_dir}\""
+    ))
+}
+
+/// 첫 자식을 띄우기 전에(`launch`·`service`): 윈도우면 시작 프로그램이 끝날 때 자식도 끝나는 잡에 들어요.
+/// 안 되면 `job_failed` 로그만 남기고 이어 가요. 다른 OS는 자식의 표준 입력이 닫혀서 따로 할 일이 없어요.
+pub fn join_job(log: &Log) {
+    #[cfg(windows)]
+    if let Err(e) = crate::winsvc::join_kill_on_close_job() {
+        log.line("job_failed", &[("kind", io_kind(&e))]);
+    }
+    #[cfg(not(windows))]
+    let _ = log;
+}
+
 /// 시작 프로그램의 기한들.
 #[derive(Clone, Copy, Debug)]
 pub struct LaunchTiming {

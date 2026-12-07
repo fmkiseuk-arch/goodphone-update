@@ -11,12 +11,17 @@
 //!
 //! `launch --program-dir <폴더> --data-dir <폴더> [--listen 127.0.0.1:47180] [--setup-listen 127.0.0.1:47181]`은
 //! 시작 프로그램이에요: `<P>/current`의 판을 자식으로 띄우고 지켜요. 표준 입력이 끝나면 자식을 멈추고 끝 코드 0이에요.
+//!
+//! `service --program-dir <폴더> --data-dir <폴더> [--listen …] [--setup-listen …]`은 윈도우 서비스가 부르는 시작
+//! 프로그램이에요(서비스 관리자가 멈추라고 하면 멈춰요). 손으로 부르거나 다른 OS면 끝 코드 2예요.
 
 use goodphone_server::clock::{Clock, SystemClock};
 use goodphone_server::config::ServerConfig;
 use goodphone_server::disk::RealDisk;
 use goodphone_server::door::http::HttpDoor;
 use goodphone_server::launcher::{self, LaunchOpts, LaunchTiming, Launcher, StopSignal};
+#[cfg(windows)]
+use goodphone_server::launcher::{ServiceArgs, SERVICE_NAME};
 use goodphone_server::log::{io_kind, Log};
 #[cfg(not(windows))]
 use goodphone_server::ops::win::NoWin;
@@ -38,6 +43,8 @@ const USAGE: &str = "사용법: goodphone-server run --data-dir <폴더> [--list
        goodphone-server restore <백업 폴더> --data-dir <폴더>
        goodphone-server self-test --data-dir <폴더> --db <DB 사본>
        goodphone-server launch --program-dir <폴더> --data-dir <폴더> [--listen 127.0.0.1:47180] \
+[--setup-listen 127.0.0.1:47181]
+       goodphone-server service --program-dir <폴더> --data-dir <폴더> [--listen 127.0.0.1:47180] \
 [--setup-listen 127.0.0.1:47181]";
 
 /// 읽은 명령.
@@ -158,6 +165,7 @@ fn parse_launch(mut args: impl Iterator<Item = OsString>) -> Option<LaunchOpts> 
 /// 시작 프로그램을 돌려요(표준 입력이 끝나면 멈춰요).
 fn launch_command(opts: LaunchOpts) -> ExitCode {
     let log = Log::files_and_stderr(opts.data_dir.join("logs"), "launcher");
+    launcher::join_job(&log);
     let stop = StopSignal::new();
     launcher::stop_on_stdin_eof(&stop);
     match Launcher::new(opts, log).run(&stop) {
@@ -166,6 +174,75 @@ fn launch_command(opts: LaunchOpts) -> ExitCode {
             eprintln!("{why}");
             ExitCode::FAILURE
         }
+    }
+}
+
+/// 서비스 본체가 읽는 인자(`run_as_service`의 본체는 `fn`이라 전역에 둬요).
+#[cfg(windows)]
+static SERVICE_ARGS: std::sync::OnceLock<ServiceArgs> = std::sync::OnceLock::new();
+
+/// 서비스 본체: 시작 프로그램을 서비스 관리자의 멈춤 신호로 돌려요.
+#[cfg(windows)]
+fn service_body(stop: StopSignal) -> Result<(), String> {
+    let args = SERVICE_ARGS
+        .get()
+        .ok_or_else(|| "서비스 인자가 없어요".to_string())?;
+    let log = Log::files(args.data_dir.join("logs"), "launcher");
+    log.line(
+        "service_start",
+        &[("version", server_version().to_string())],
+    );
+    launcher::join_job(&log);
+    let opts = LaunchOpts {
+        program_dir: args.program_dir.clone(),
+        data_dir: args.data_dir.clone(),
+        listen: args.listen,
+        setup_listen: Some(args.setup_listen),
+        timing: LaunchTiming::default(),
+    };
+    let result = Launcher::new(opts, Arc::clone(&log)).run(&stop);
+    log.line("service_stop", &[("ok", result.is_ok().to_string())]);
+    result
+}
+
+/// `service` 명령: 윈도우 서비스 관리자에 붙어요. 손으로 부르면(1063) 안내하고 끝 코드 2예요.
+fn service_command(rest: Vec<OsString>) -> ExitCode {
+    let Some(rest) = rest
+        .into_iter()
+        .map(OsString::into_string)
+        .collect::<Result<Vec<String>, _>>()
+        .ok()
+    else {
+        eprintln!("{USAGE}");
+        return ExitCode::from(2);
+    };
+    let args = match launcher::parse_service_args(&rest) {
+        Ok(args) => args,
+        Err(why) => {
+            eprintln!("{why}\n{USAGE}");
+            return ExitCode::from(2);
+        }
+    };
+    #[cfg(windows)]
+    {
+        let _ = SERVICE_ARGS.set(args);
+        match goodphone_server::winsvc::run_as_service(SERVICE_NAME, service_body) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(1063) => {
+                eprintln!("이 명령은 윈도우 서비스가 써요. 손으로 띄울 때는 launch를 써요.");
+                ExitCode::from(2)
+            }
+            Err(code) => {
+                eprintln!("서비스를 시작하지 못했어요(윈도우 오류 {code})");
+                ExitCode::FAILURE
+            }
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = args;
+        eprintln!("윈도우에서만 돼요");
+        ExitCode::from(2)
     }
 }
 
@@ -208,6 +285,9 @@ fn stdin_closed() -> oneshot::Receiver<()> {
 }
 
 fn main() -> ExitCode {
+    if std::env::args_os().nth(1).is_some_and(|a| a == "service") {
+        return service_command(std::env::args_os().skip(2).collect());
+    }
     if std::env::args_os().nth(1).is_some_and(|a| a == "launch") {
         return match parse_launch(std::env::args_os().skip(1)) {
             Some(opts) => launch_command(opts),

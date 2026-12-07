@@ -31,6 +31,8 @@ pub mod setup;
 #[cfg(feature = "testkit")]
 pub mod testkit;
 pub mod update;
+#[cfg(windows)]
+pub mod winsvc;
 pub mod work;
 
 use clock::{Clock, ServerClock};
