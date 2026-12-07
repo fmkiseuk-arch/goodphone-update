@@ -19,28 +19,52 @@ function stopWaiting() {
   waitTimer = null;
 }
 
+/** 기다림을 끝내는 답(대기표가 없음·기기 거절·대기표가 끝남). 연결 끊김·알아볼 수 없는 답·바쁨 같은 것은 글만 보이고 계속 물어요. */
+const WAIT_ENDS = ['no_wait', 'device_rejected', 'unauthorized', 'forbidden'];
+const WAIT_TEXT = '관리자 승인을 기다리고 있어요';
+let asking = false;
+
+/** 승인됐는지 한 번 물어요(앞의 물음이 아직이면 건너뛰어요). */
+async function askOnce() {
+  if (asking) return;
+  asking = true;
+  try {
+    const r = await call('inv_login_wait');
+    if (r.state === 'ok') {
+      stopWaiting();
+      say($('login-msg'), '');
+      app.loggedIn();
+    } else if (r.message) {
+      say($('login-msg'), r.message, 'wait');
+    }
+  } catch (e) {
+    if (WAIT_ENDS.includes(e.code)) stopWaiting();
+    say($('login-msg'), failText(e));
+  } finally {
+    asking = false;
+  }
+}
+
 /** 관리자 승인 기다리기: 30초마다 물어요. */
 function startWaiting() {
   stopWaiting();
-  waitTimer = setInterval(async () => {
-    try {
-      const r = await call('inv_login_wait');
-      if (r.state === 'ok') {
-        stopWaiting();
-        app.loggedIn();
-      } else if (r.message) {
-        say($('login-msg'), r.message, 'wait');
-      }
-    } catch (e) {
-      stopWaiting();
-      say($('login-msg'), failText(e));
-    }
-  }, WAIT_EVERY_MS);
+  waitTimer = setInterval(askOnce, WAIT_EVERY_MS);
 }
+
+/** 앱을 다시 켰을 때 승인을 기다리던 중이면(inv_status의 waiting): 비밀번호 없이 바로 한 번 묻고 30초마다 물어요. */
+function resumeWaiting() {
+  say($('login-msg'), WAIT_TEXT, 'wait');
+  startWaiting();
+  askOnce();
+}
+
+/** 로그인을 보내는 중(엔터·[로그인]이 두 번 보내지 않게). */
+let busy = false;
 
 async function submit() {
   const msg = $('login-msg');
   const btn = $('btn-login');
+  if (busy || btn.disabled) return;
   const name = $('login-name').value.trim();
   const pin = $('login-pin').value.trim();
   if (!name || !pin) {
@@ -48,6 +72,7 @@ async function submit() {
     return;
   }
   stopWaiting();
+  busy = true;
   btn.disabled = true;
   say(msg, WAITING, 'wait');
   try {
@@ -64,12 +89,14 @@ async function submit() {
     say(msg, failText(e));
     $('login-pin').value = '';
   } finally {
+    busy = false;
     btn.disabled = false;
   }
 }
 
 export function showLogin() {
   show('inv-login');
+  if (app && app.status && app.status.waiting && !waitTimer) resumeWaiting();
 }
 
 export function initLogin(a) {

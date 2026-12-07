@@ -213,6 +213,8 @@ impl AppCore {
             "version": APP_VERSION,
             "base_url": self.base(),
             "signed_in": self.any_key().is_some(),
+            // 관리자 승인 기다림(대기표가 남아 있어요). 화면은 앱을 다시 켜도 비밀번호 없이 다시 물어요.
+            "waiting": self.store().keys().wait.is_some(),
             "me": local.me,
             "work_line": self.work_line(),
             "outbox": {

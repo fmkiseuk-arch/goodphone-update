@@ -114,6 +114,18 @@ async function main() {
     check((await count('inv_login')) === 1, '로그인을 저절로 다시 보냈어요');
     await clean(step);
 
+    step = '2b. 비밀번호 칸에서 엔터 두 번 → 로그인 한 번';
+    await open('login');
+    await visible('inv-login');
+    await page.locator('#inv-login').getByLabel('이름', { exact: true }).fill('김시험');
+    await page.locator('#login-pin').fill('0420');
+    await page.locator('#login-pin').press('Enter');
+    await page.locator('#login-pin').press('Enter');
+    await page.getByText('이름이나 비밀번호가 맞지 않아요').waitFor({ timeout: 5000 });
+    await page.waitForTimeout(2500);
+    check((await count('inv_login')) === 1, `엔터 두 번에 로그인을 ${await count('inv_login')}번 보냈어요`);
+    await clean(step);
+
     step = '3. 첫 화면';
     await open('home');
     await visible('inv-home');
@@ -294,6 +306,36 @@ async function main() {
     await confirm.getByRole('button', { name: '확인', exact: true }).click();
     await visible('inv-login');
     check((await twice()) === 1, 'confirms:2 로그아웃이 한 번이 아니에요');
+    await clean(step);
+
+    // 여기부터 페이지 시계를 가짜로 바꿔요(시간은 그대로 흐르고, 30초 묻기를 건너뛸 수 있어요).
+    await page.clock.install();
+
+    step = '12. 승인 기다림이 한 번 실패해도 계속 물어요';
+    await open('waitretry');
+    await visible('inv-login');
+    await page.locator('#inv-login').getByLabel('이름', { exact: true }).fill('김시험');
+    await page.locator('#login-pin').fill('0420');
+    await button('로그인').click();
+    await page.getByText('관리자 승인을 기다리고 있어요').waitFor();
+    const waits = (n) => page.waitForFunction((k) => window.__calls.filter((c) => c.name === 'inv_login_wait').length >= k, n, { timeout: 5000 }).catch(() => {});
+    await page.clock.fastForward(30_000);
+    await waits(1);
+    check((await count('inv_login_wait')) === 1, `30초 뒤 승인 묻기가 ${await count('inv_login_wait')}번이에요`);
+    await page.getByText('서버에 닿지 않아요. 인터넷을 확인해 주세요').waitFor();
+    await page.clock.fastForward(30_000);
+    await waits(2);
+    check((await count('inv_login_wait')) === 2, `한 번 실패한 뒤 승인을 다시 묻지 않았어요(${await count('inv_login_wait')}번)`);
+    await visible('inv-home');
+    await clean(step);
+
+    step = '13. 앱을 다시 켜도 비밀번호 없이 승인을 기다려요';
+    await open('waiting');
+    await visible('inv-login');
+    await page.waitForFunction(() => window.__calls.some((c) => c.name === 'inv_login_wait'), null, { timeout: 5000 }).catch(() => {});
+    check((await count('inv_login_wait')) >= 1, '다시 켠 뒤 승인을 묻지 않았어요');
+    check((await count('inv_login')) === 0, '비밀번호로 다시 로그인했어요');
+    await page.getByText('관리자 승인을 기다리고 있어요').waitFor();
     await clean(step);
 
     step = '11. 끝';

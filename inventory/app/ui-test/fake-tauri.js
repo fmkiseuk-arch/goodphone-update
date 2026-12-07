@@ -175,6 +175,23 @@
     fake['plugin:boxscan|scan_live'] = () => scan([phone({ number: '0000007' }), phone({ brand: '아이폰', number: 'TESTSN0007', source: '자동', raw: 'STESTSN0007', format: 'CODE_128', code: null })], 'tok-lookup');
   }
 
+  if (CASE === 'waitretry') {
+    // 승인 기다림: 처음 물을 때는 연결이 끊기고, 다음에는 승인돼요.
+    let signed = false;
+    let waits = 0;
+    fake.inv_status = () => (signed ? status() : status({ signed_in: false, me: null, work_line: '' }));
+    fake.inv_login = () => ({ state: 'pending', message: '관리자 승인을 기다리고 있어요' });
+    fake.inv_login_wait = () => {
+      waits += 1;
+      if (waits === 1) reject({ code: 'offline', message: '서버에 닿지 않아요. 인터넷을 확인해 주세요', retry_after_s: null });
+      signed = true;
+      return { state: 'ok', me };
+    };
+  }
+  if (CASE === 'waiting') {
+    fake.inv_status = () => status({ signed_in: false, me: null, work_line: '', waiting: true });
+  }
+
   window.__fake = fake;
   window.__calls = calls;
   window.__emit = (event, payload) => (listeners[event] || []).forEach((cb) => cb({ event, payload }));

@@ -358,3 +358,32 @@ fn ci_workflow_runs_client_tests() {
         }
     }
 }
+
+// ---- 최종 검토 I2: 화면이 승인 기다림을 알 수 있어요(앱을 다시 켜도) ----
+
+#[test]
+fn status_waiting_follows_the_wait_ticket() {
+    let pending = || Reply::json(200, json!({"status":"pending","wait_ticket":"gw1_test","message":"관리자 승인을 기다리고 있어요"}));
+    let s = Stub::start(vec![pending()]);
+    let t = TempDir::new();
+    let core = stub_app(&s, t.path());
+    assert_eq!(core.status()["waiting"], false);
+    assert!(matches!(core.login("김시험", "0420", None), Ok(LoginOutcome::Pending { .. })));
+    assert_eq!(core.status()["waiting"], true);
+    assert_eq!(core.status()["signed_in"], false);
+    // 앱을 다시 켜도 기다리는 중이에요.
+    drop(core);
+    let core = stub_app(&s, t.path());
+    assert_eq!(core.status()["waiting"], true);
+    s.push(Reply::json(200, json!({"status":"ok","token":"gp1_dev","me":me_json("device", None)})));
+    assert!(matches!(core.login_wait(), Ok(LoginOutcome::Ok(_))));
+    assert_eq!(core.status()["waiting"], false);
+    assert_eq!(core.status()["signed_in"], true);
+
+    s.push(pending());
+    assert!(matches!(core.login("김시험", "0420", None), Ok(LoginOutcome::Pending { .. })));
+    assert_eq!(core.status()["waiting"], true);
+    s.push(Reply::json(200, json!({})));
+    core.logout(0).unwrap();
+    assert_eq!(core.status()["waiting"], false);
+}
