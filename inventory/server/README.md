@@ -54,8 +54,26 @@ stdout 첫 줄은 `READY http://127.0.0.1:<포트>`예요. 그 뒤 stdin 한 줄
 | `device <approve\|reject\|release\|share> <device_id>` | 관리자로 기기 처리 | `OK` · `ERR <code>` |
 | `batch <confirm\|reject> <batch_id> [사유]` | 개통실 사람으로 묶음 처리 | `OK` · `ERR <code>` |
 | `sweep_test` | 6시간 지난 시험 묶음 반려 | `OK <n>` |
+| `pc public_url` | 서버의 공개 주소를 이 서버의 주소로(PC 화면의 `Origin` 검사용) | `OK <주소>` |
+| `pc pending` | 승인을 기다리는 가장 최근 PC 브라우저 | `OK <device_id>` · `ERR none` |
+| `seed pc_demo` | PC 끝에서 끝 시험의 세상(나쁜 글이 든 거래처·모델·묶음 하나) | `OK <batch_id>` |
 
 모르는 명령은 `ERR unknown command: <첫 낱말>`, 인자가 틀리면 `ERR bad arguments`예요. 비밀번호는 답에도 로그에도 되풀이하지 않아요.
+
+## PC 화면
+
+- 주소: `/pc`예요. 설치한 뒤에는 공개 주소 + `/pc`로 열어요(로그인은 `Origin`이 공개 주소와 같아야 하고 쿠키가 `__Host-`라서, 그 주소로 연 화면에서만 돼요). 화면 파일은 exe 안에 들어 있어요(`pc/` 폴더, 빌드 없이 쓰는 ES 모듈).
+- 로그인: [개통실]은 이름과 출퇴근 비밀번호 6자리, [관리자]는 관리자 비밀번호예요.
+- 처음 쓰는 브라우저는 관리자가 [설정 → 폰·브라우저]에서 [승인]해야 들어가요(그동안 화면은 '관리자 승인을 기다리고 있어요'예요).
+- 시험 명령:
+
+```
+cd inventory/server && cargo test --locked
+cd inventory/server && node --test pc/test/logic.test.mjs
+cd inventory/server && node pc/e2e/pc.e2e.cjs
+```
+
+`cargo test`는 CSP 머리글·인라인 금지·`innerHTML` 금지·내장 파일을 정적으로 보고(`t31_pc_files`), `node --test`는 화면 논리를 봐요. 둘 다 CI(리눅스·윈도우)에서 돌아요. 끝에서 끝 시험(`pc.e2e.cjs`)은 시험 서버를 띄우고 이미 깔린 Playwright Chromium으로 로그인부터 [확인]까지 해 봐요(성공 0, 실패 1, Playwright 없음 2). GitHub 러너에는 Chromium이 없고 받으려면 `playwright install`이나 바깥 내려받기가 필요해서 **로컬에서만** 돌려요. PC 화면을 고친 뒤에 돌리고, 결과를 커밋 본문에 한 줄로 적어요.
 
 ## 진짜 exe 빌드
 

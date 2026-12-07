@@ -1,0 +1,200 @@
+// PC 화면 끝에서 끝 시험(로컬에서만): 시험 서버를 띄우고 헤드리스 Chromium으로 로그인 → 승인 → 묶음 보기 →
+// [빼기] → [이름 붙이기] → [확인] → 모델 표를 해 보며, 나쁜 글이 글자 그대로만 보이고 CSP 위반·화면 오류가 없는지
+// 봐요. 끝 상태: 성공 0, 실패 1, Playwright 없음 2. Playwright를 설치하지 않아요(이미 깔린 것만 써요).
+'use strict';
+
+const path = require('node:path');
+const readline = require('node:readline');
+const { spawn } = require('node:child_process');
+
+let chromium;
+try {
+  ({ chromium } = require('playwright'));
+} catch {
+  console.log('Playwright가 없어요. 설치하지 말고 이미 깔린 것으로 돌려 주세요');
+  process.exit(2);
+}
+
+const SERVER_DIR = path.resolve(__dirname, '..', '..');
+const READY_MS = 300_000;
+const COMMAND_MS = 60_000;
+const APPROVE_MS = 15_000;
+const BAD_SUPPLIER = '<img src=x onerror=window.__gp_pwned=1>거래처';
+const BAD_NOTE = '<script>window.__gp_pwned=2</script>';
+const BAD_REASON = '<img src=x onerror=window.__gp_pwned=3>사유';
+const MODEL_TEXT = 'SM-A175N_128G · <b>펫</b> A17 · 그레이';
+const APP_MODEL_TEXT = '앱이 읽은 이름: <b>굵게</b> 갤럭시 그레이 128GB';
+const PET = '<b>펫</b> A17';
+
+/** 실패: 단계와 까닭만 가진 오류. */
+class StepError extends Error {}
+
+function check(ok, why) {
+  if (!ok) throw new StepError(why);
+}
+
+/** 시험 서버: 한 줄 명령을 보내고 한 줄 답을 받아요. */
+function startServer() {
+  const child = spawn('cargo', ['run', '-q', '--locked', '--features', 'testkit', '--example', 'testkit_server'], {
+    cwd: SERVER_DIR,
+    stdio: ['pipe', 'pipe', 'ignore'],
+  });
+  const lines = [];
+  let waiter = null;
+  readline.createInterface({ input: child.stdout }).on('line', line => {
+    if (waiter) {
+      const w = waiter;
+      waiter = null;
+      w(line);
+    } else {
+      lines.push(line);
+    }
+  });
+  let exited = false;
+  const exit = new Promise(resolve => child.on('exit', () => { exited = true; resolve(); }));
+  const nextLine = ms => new Promise((resolve, reject) => {
+    if (lines.length) {
+      resolve(lines.shift());
+      return;
+    }
+    const timer = setTimeout(() => { waiter = null; reject(new StepError('시험 서버가 제때 답하지 않았어요')); }, ms);
+    waiter = line => { clearTimeout(timer); resolve(line); };
+    exit.then(() => { if (waiter) { clearTimeout(timer); waiter = null; reject(new StepError('시험 서버가 끝났어요')); } });
+  });
+  return {
+    async ready() {
+      const line = await nextLine(READY_MS);
+      check(line.startsWith('READY '), '시험 서버가 READY를 주지 않았어요');
+      return line.slice('READY '.length).trim();
+    },
+    async command(text) {
+      child.stdin.write(`${text}\n`);
+      const line = await nextLine(COMMAND_MS);
+      check(line === 'OK' || line.startsWith('OK '), `명령 '${text.split(' ')[0]}'이 실패했어요: ${line}`);
+      return line.slice(2).trim();
+    },
+    async stop() {
+      if (exited) return;
+      try {
+        child.stdin.write('quit\n');
+        child.stdin.end();
+      } catch {
+        // 이미 닫혔어요.
+      }
+      const timer = setTimeout(() => child.kill('SIGKILL'), 10_000);
+      await exit;
+      clearTimeout(timer);
+    },
+  };
+}
+
+async function main() {
+  const server = startServer();
+  let browser = null;
+  let step = '시험 서버 켜기';
+  try {
+    const base = await server.ready();
+
+    step = '1. 공개 주소와 시험 세상';
+    await server.command('pc public_url');
+    await server.command('seed pc_demo');
+
+    step = '2. 브라우저';
+    browser = await chromium.launch();
+    const context = await browser.newContext();
+    await context.addInitScript(() => {
+      window.__gp_csp = [];
+      document.addEventListener('securitypolicyviolation', e => {
+        window.__gp_csp.push({ directive: e.violatedDirective, blocked: e.blockedURI });
+      });
+    });
+    const page = await context.newPage();
+    const errors = [];
+    page.on('pageerror', e => errors.push(`pageerror: ${e.message}`));
+    page.on('console', m => {
+      if (m.type() === 'error' && !m.text().startsWith('Failed to load resource')) errors.push(`console: ${m.text()}`);
+    });
+
+    step = '3. 로그인(틀림 → 대기)';
+    await page.goto(`${base}/pc`);
+    await page.getByRole('button', { name: '개통실' }).click();
+    await page.getByLabel('이름').fill('박시험');
+    const pin = page.getByLabel('비밀번호(6자리)');
+    await pin.fill('000000');
+    await page.getByRole('button', { name: '로그인' }).click();
+    await page.getByText('이름이나 비밀번호가 맞지 않아요').waitFor();
+    check(await page.getByRole('button', { name: '로그인' }).isVisible(), '로그인 화면이 사라졌어요');
+    check((await pin.inputValue()) === '', '틀린 뒤 비밀번호 칸이 비지 않았어요');
+    await pin.fill('735190');
+    await page.getByRole('button', { name: '로그인' }).click();
+    await page.getByText('관리자 승인을 기다리고 있어요').waitFor();
+
+    step = '4. 승인 → 화면 틀';
+    const deviceId = await server.command('pc pending');
+    await server.command(`device approve ${deviceId}`);
+    await page.getByRole('link', { name: '확인 대기', exact: true }).waitFor({ timeout: APPROVE_MS });
+    await page.waitForFunction(() => document.title === '(1) 확인 대기', null, { timeout: APPROVE_MS });
+
+    step = '5. 묶음 보기의 나쁜 글';
+    await page.getByText(BAD_SUPPLIER, { exact: true }).click();
+    await page.locator('#b-note').waitFor();
+    check((await page.locator('#b-note').inputValue()) === BAD_NOTE, '비고가 글자 그대로가 아니에요');
+    await page.locator('.batch-meta').getByText(`3/4대 (${BAD_REASON})`).waitFor();
+    await page.locator('tr', { hasText: '0000001' }).getByText(MODEL_TEXT, { exact: true }).waitFor();
+    const confirm = page.getByRole('button', { name: '확인', exact: true });
+    check(await confirm.isDisabled(), '[확인]이 눌려요');
+    await page.locator('ul.blocked').getByText('모델 이름을 붙여 주세요', { exact: true }).waitFor();
+
+    step = '6. [빼기]';
+    await page.locator('tr', { hasText: '0000003' }).getByRole('button', { name: '빼기' }).click();
+    const ask = page.locator('dialog[open]');
+    await ask.getByLabel('빼는 까닭').fill(BAD_REASON);
+    await ask.getByRole('button', { name: '확인', exact: true }).click();
+    await page.locator('ul.events').getByText(`빼기: ${BAD_REASON}`).first().waitFor();
+
+    step = '7. [이름 붙이기]';
+    await page.locator('tr', { hasText: '0000002' }).getByRole('button', { name: '이름 붙이기' }).click();
+    const naming = page.locator('dialog.naming');
+    await naming.getByText(APP_MODEL_TEXT, { exact: true }).waitFor();
+    await naming.getByLabel('찾기').fill('A175');
+    await naming.getByRole('button', { name: '찾기', exact: true }).click();
+    await naming.getByRole('button', { name: '고르기' }).click();
+    await page.getByText('1대에 이름을 붙였어요', { exact: true }).waitFor();
+
+    step = '8. [확인]';
+    await page.waitForFunction(() => {
+      const b = [...document.querySelectorAll('#app button')].find(x => x.textContent === '확인');
+      return b !== undefined && !b.disabled;
+    });
+    await page.getByRole('button', { name: '확인', exact: true }).click();
+    await page.getByText('확인했어요. 재고 2대, 원가 대기 0대', { exact: true }).waitFor();
+
+    step = '9. 모델 표';
+    await page.getByRole('link', { name: '모델 표', exact: true }).click();
+    const row = page.locator('tr', { hasText: 'SM-A175N_128G' });
+    await row.locator('input[data-field="pet_name"]').waitFor();
+    check((await row.locator('input[data-field="pet_name"]').inputValue()) === PET, '펫네임 칸이 글자 그대로가 아니에요');
+
+    step = '10. 끼워 넣기·CSP·오류';
+    check((await page.evaluate(() => window.__gp_pwned)) === undefined, '나쁜 글이 실행됐어요');
+    const csp = await page.evaluate(() => window.__gp_csp.length);
+    check(csp === 0, `CSP 위반 ${csp}개`);
+    check(errors.length === 0, `화면 오류 ${errors.length}개: ${errors.join(' | ')}`);
+    const injected = await page.evaluate(() => document.querySelector('#app b, #app img[src="x"], #app script') === null);
+    check(injected, '나쁜 글이 요소가 됐어요');
+
+    console.log('PC E2E 통과');
+    await browser.close();
+    browser = null;
+    await server.stop();
+    return 0;
+  } catch (e) {
+    const why = e instanceof StepError ? e.message : String((e && e.message) || e).split('\n')[0];
+    console.log(`실패: ${step} — ${why}`);
+    if (browser) await browser.close().catch(() => {});
+    await server.stop();
+    return 1;
+  }
+}
+
+main().then(code => process.exit(code));
