@@ -3,11 +3,11 @@
 휴대폰 박스 라벨의 바코드를 폰으로 찍어서 입고·이동·판매·재고조사를 하는 앱이에요. 폰클의 재고 관리를 대신해요.
 설계는 [`docs/superpowers/specs/2026-12-02-inventory-design.md`](../docs/superpowers/specs/2026-12-02-inventory-design.md)에 있어요.
 
-**지금 단계: 0단계 시험 앱.** 바코드가 얼마나 잘 읽히는지만 확인해요. 우리 서버와 통신하지 않아요.
-0.0.14부터 라벨의 모델·색상·용량 글씨를 구글 ML Kit(한국어 글씨 읽기)으로 **폰 안에서** 읽어요. 그림과 글씨는 폰 밖으로 안 나가요.
+**지금 단계: 1단계 앱(0.1.0).** [입고]에서 [등록]하면 번호와 라벨 사진이 우리 재고 서버(가게 PC)로 가요. [그냥 찍기(0단계 시험)]는 지금처럼 아무것도 보내지 않아요.
+0.0.14부터 라벨의 모델·색상·용량 글씨를 구글 ML Kit(한국어 글씨 읽기)으로 **폰 안에서** 읽어요. 라벨 글씨 읽기는 폰 안에서 해요. [등록]한 입고의 라벨 사진만 우리 재고 서버로 가요.
 다만 ML Kit이 구글에 사용 기록(성능·사용량)을 보내고, 글씨 읽기 부품은 처음 한 번 구글 플레이 서비스가 인터넷으로 내려받아요.
 0.0.15는 0.0.14 시험에서 "모델 모름"으로 남은 갤럭시 라벨(폴드8의 두 줄 라벨, 한 글자 다르게 읽힌 색 이름)이 읽히게 고친 판이에요(설계 문서 6장 '라벨 글씨 인식 고치기 (0.0.15)').
-사장님 시험 방법은 [`docs/0단계-시험-안내.md`](docs/0단계-시험-안내.md)에 있어요.
+1단계 앱 쓰는 법은 [`docs/1단계-앱-안내.md`](docs/1단계-앱-안내.md), 0단계 시험 방법은 [`docs/0단계-시험-안내.md`](docs/0단계-시험-안내.md)에 있어요.
 
 ## 폴더
 
@@ -15,7 +15,8 @@
 |---|---|
 | `core/` | 공용 번호 규칙(`goodphone-core`): 바코드마다 폰클 번호 찾기(`number_of`), 번호 하나 = 한 대, IMEI 등 붙이기(참고용), 갤럭시 모델 코드, 보내는 글(`share_text`: 번호 바코드에서 나온 것과 화면이 찾은 모델 이름(라벨 글씨·이름표), 모델별 대수). 앱과 나중의 서버가 같이 써요 |
 | `app/src-tauri/` | Tauri 2 안드로이드 앱(러스트) |
-| `app/ui/` | 앱 화면(HTML/JS) |
+| `app/client/` | 앱의 재고 서버 쪽(`goodphone-client`): 로그인·초안·보내기 대기·영수증 다시 보내기·번호 찾기(러스트, 폰 없이 시험해요) |
+| `app/ui/` | 앱 화면(HTML/JS). 0단계 화면은 `app.js`, 1단계 화면은 `inv/`. 화면 시험(`app/ui-test/`)은 APK에 들어가지 않아요 |
 | `app/plugins/boxscan/` | 카메라 플러그인(코틀린): 찍는 화면(가이드 네모, CameraX + zxing-cpp 3.1.1), 사진 파일에서 읽기(공유·사진첩), 그림 처리(곧게 세우기·키워 읽기), 번호가 읽힌 순간의 라벨 사진 남기기, 번호와 사진 보내기, 모델 열쇠(같은 라벨 칸의 상품 바코드·갤럭시 모델 코드) 모으기와 모델 이름표(`models.txt`), 라벨 글씨 읽기(0.0.14: ML Kit 한국어를 플레이 서비스 부품으로 — 라벨 칸 자르기·글씨 풀기·앱 안 갤럭시/아이폰 표·표 모으기·같은 열쇠 박스에 붙이기·배운 이름표 `label-models.txt`) |
 | `scripts/` | 빌드 준비·APK 빌드 |
 
@@ -23,13 +24,17 @@
 
 ```bash
 bash inventory/scripts/setup-android.sh   # 처음 한 번: Android SDK·NDK, 러스트 대상, tauri-cli
-bash inventory/scripts/build-apk.sh       # 테스트 → release 빌드 → 시험용 키로 서명
-# 결과: inventory/dist/goodphone-scan-test-<버전>.apk (저장소에 올리지 않아요)
-bash inventory/scripts/build-apk.sh --split   # 폰 종류별로 나눠요: -64bit.apk(대부분), -32bit.apk(아주 오래된 폰). 파일 하나가 7MB 안쪽
-bash inventory/scripts/build-apk.sh --arm64   # 64비트 앱 하나만(0.0.14 전달). 구형폰 32비트 앱은 요청이 있을 때 --split으로
+# 재고 서버 주소는 빌드할 때마다 넣어요(앱에 박혀요). 사장님 도메인은 공개 저장소에 적지 않아서 여기에도 시험 주소만 적어요
+GOODPHONE_INV_URL=https://inv.example.com bash inventory/scripts/build-apk.sh --arm64   # 64비트 앱 하나만(0.1.0 전달)
+# 결과: inventory/dist/goodphone-scan-test-<버전>-64bit.apk (저장소에 올리지 않아요)
+GOODPHONE_INV_URL=https://inv.example.com bash inventory/scripts/build-apk.sh           # 테스트 → release 빌드 → 시험용 키로 서명(한 파일)
+GOODPHONE_INV_URL=https://inv.example.com bash inventory/scripts/build-apk.sh --split   # 폰 종류별로 나눠요: -64bit.apk(대부분), -32bit.apk(아주 오래된 폰)
 ```
 
-- 시험용 서명 키는 `~/.goodphone/scan-test.jks`에 처음 빌드할 때 만들어져요(저장소 밖). 키가 바뀌면 폰에서 앱을 지우고 다시 깔아야 해요.
+- 주소(`GOODPHONE_INV_URL`, `https://inv…` 모양)가 없거나 모양이 다르면 테스트·빌드 전에 멈춰요. 빌드 뒤 앱의 러스트 라이브러리에 그 주소가 없어도 실패해요.
+- 시험용 서명 키는 `~/.goodphone/scan-test.jks`(저장소 밖)에 있어야 해요. **스크립트가 새로 만들지 않아요**: 없거나 저장소 안에 있으면 멈춰요.
+  0.0.x와 같은 키여야 옛 앱 위에 깔려요(키가 바뀌면 폰에서 앱을 지우고 다시 깔아야 해서 이름표·보내기 대기를 잃어요). 비밀번호는 환경 변수(`GOODPHONE_TEST_KEYSTORE_PASS`)로만 건네요.
+- 서명 뒤 `versionName`이 `tauri.conf.json`의 판과 다르면 실패해요.
 - 서명한 APK는 `scripts/check-apk.py`로 검사해요: 바코드 엔진, ML Kit 등록기의 빈 생성자, 글씨 엔진이 있으면 등록기 셋과 부품 이름(`ocr_korean`),
   플러그인 명령·인자 이름. 그리고 7,400,000바이트를 넘으면 실패해요(사장님께 보내는 구글 드라이브가 한 번에 약 7.5MB까지라서요).
 - **GitHub Release에 올리지 마세요.** 이 저장소의 Releases는 굳폰 통합문의 PC 프로그램 자동 업데이트에 쓰여요.
@@ -39,6 +44,9 @@ bash inventory/scripts/build-apk.sh --arm64   # 64비트 앱 하나만(0.0.14 �
 
 ```bash
 cd inventory && cargo test -p goodphone-core          # 번호 규칙·라벨 묶기·모델 코드·보내는 글·보고서 이름
+cd inventory && cargo test -p goodphone-client        # 로그인·초안·[등록] 본문·보내기 대기·고치기·영수증 다시 보내기(가짜 서버로)
+cd inventory/app && node --test ui-test/static.test.mjs   # 화면 코드가 글을 HTML로 넣지 않는지·인라인 스크립트 없음·안내서 글
+cd inventory/app && node ui-test/ui.e2e.cjs               # 화면 끝에서 끝(이미 깔린 Playwright·Chromium으로, 가짜 타우리. 설치하지 않아요)
 # 코틀린 테스트는 안드로이드 빌드를 한 번 한 뒤에 돼요(build-apk.sh가 순서대로 해요)
 export ANDROID_HOME=$HOME/android-sdk
 cd inventory/app/src-tauri/gen/android && ./gradlew :tauri-plugin-boxscan:testDebugUnitTest   # 그림 처리·읽는 순서·좌표·음영·라벨 사진

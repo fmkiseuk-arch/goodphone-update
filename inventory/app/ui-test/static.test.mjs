@@ -45,3 +45,15 @@ test('시험 파일은 ui/에 없어요(APK에 안 들어가게)', () => {
     assert.ok(!rel.includes('ui-test') && !rel.includes('fake-tauri'), `ui/${rel}`);
   }
 });
+
+test('docs_match_stage1: 안내서가 1단계(서버로 보냄)와 맞아요', () => {
+  const INVENTORY = join(APP, '..');
+  const read = (rel) => readFileSync(join(INVENTORY, rel), 'utf8');
+  const readme = read('README.md');
+  for (const old of ['우리 서버와 통신하지 않아요', '그림과 글씨는 폰 밖으로 안 나가요']) assert.ok(!readme.includes(old), `README.md에 ${old}`);
+  const stage0 = read('docs/0단계-시험-안내.md');
+  for (const old of ['우리 서버로는 아무것도 보내지 않아요', '시험이 끝나면 지워도 돼요', '(구글 ML Kit). 사진과 읽은 글씨는']) {
+    assert.ok(!stage0.includes(old), `0단계-시험-안내.md에 ${old}`);
+  }
+  assert.ok(read('docs/1단계-앱-안내.md').includes('보내기 대기가 남아 있으면 앱을 지우지 마세요'), '1단계-앱-안내.md의 지우지 말기');
+});
