@@ -2,6 +2,9 @@
 //! 로그인은 멱등이 아니라서(틀림을 세요) 절대 저절로 다시 보내지 않아요(약속 0-6).
 
 use crate::address::address_ok;
+use crate::draft::Draft;
+use crate::ids::{is_uuid_v4, uuid_v4};
+use crate::scan::ScanResult;
 use crate::http::{shown, Answer, Api, Key, PhoneClock, Shown, Timeouts};
 use crate::store::Store;
 use crate::text::{clean_text, NAME_MAX};
@@ -561,5 +564,98 @@ impl AppCore {
         if let Some((key, batch)) = self.pick_key() {
             let _ = self.me_with(&key, batch.as_deref());
         }
+    }
+}
+
+// ---- 입고 초안(Task 5) ----
+
+fn storage_err() -> Shown {
+    Shown::new("storage", "폰에 저장하지 못했어요. 저장 공간을 확인해 주세요")
+}
+
+impl AppCore {
+    /// 저장된 입고 초안.
+    pub fn draft(&self) -> Option<Draft> {
+        self.store.read::<Draft>("draft.json").ok().flatten()
+    }
+
+    /// 새 입고 초안(묶음 번호 = 새 UUID v4). 이미 초안이 있으면 그것을 그대로 줘요(찍은 폰을 잃지 않게).
+    pub fn draft_new(&self) -> Draft {
+        let now = self.now_ms();
+        let made = self.store.update_if::<Draft>("draft.json", |cur| match cur {
+            Some(_) => None,
+            None => Some(Draft::new(uuid_v4(), now)),
+        });
+        match made {
+            Ok(Some(d)) => d,
+            _ => self.draft().unwrap_or_else(|| Draft::new(uuid_v4(), now)),
+        }
+    }
+
+    /// 화면이 고친 초안을 저장해요. 그 묶음이 이미 보내기 대기에 있으면 거절해요(늦게 온 저장이 초안을 되살리지 않게).
+    pub fn draft_save(&self, d: &Draft) -> Result<(), Shown> {
+        if !is_uuid_v4(&d.batch_id) {
+            return Err(Shown::new("bad_request", "입고 번호가 틀려요"));
+        }
+        let outbox = self.store.dir().join(format!("outbox/{}.json", d.batch_id));
+        let mut registered = false;
+        self.store
+            .update_if::<Draft>("draft.json", |_| {
+                if outbox.exists() {
+                    registered = true;
+                    None
+                } else {
+                    Some(d.clone())
+                }
+            })
+            .map_err(|_| storage_err())?;
+        if registered {
+            return Err(Shown::new("already_registered", "이미 [등록]한 입고예요"));
+        }
+        Ok(())
+    }
+
+    /// 스캐너를 열기 전에 이번 라운드의 통신사와 `scanning`을 먼저 저장해요.
+    pub fn draft_begin_scan(&self, carrier: &str) -> Result<Draft, Shown> {
+        let now = self.now_ms();
+        self.store
+            .update_if::<Draft>("draft.json", |cur| {
+                let mut d = cur.unwrap_or_else(|| Draft::new(uuid_v4(), now));
+                d.begin_scan(carrier);
+                Some(d)
+            })
+            .map_err(|_| storage_err())?
+            .ok_or_else(storage_err)
+    }
+
+    /// 스캔 결과를 초안에 붙여요. 통신사 목록은 저장해 둔 `lists`의 것이에요.
+    pub fn draft_attach(&self, scan: Value) -> Result<Draft, Shown> {
+        let scan: ScanResult = serde_json::from_value(scan).map_err(|_| Shown::new("bad_scan", "스캔 결과를 읽지 못했어요"))?;
+        let carriers: Vec<String> = self
+            .store
+            .local()
+            .lists
+            .as_ref()
+            .and_then(|l| l.get("carriers"))
+            .and_then(Value::as_array)
+            .map(|a| a.iter().filter_map(|c| c.as_str().map(str::to_string)).collect())
+            .unwrap_or_default();
+        if let Some(model) = scan.device.as_ref().and_then(|d| d.model.as_deref()).and_then(|m| clean_text(m, NAME_MAX)) {
+            let _ = self.store.update_local(|l| l.device_model = Some(model));
+        }
+        let now = self.now_ms();
+        self.store
+            .update_if::<Draft>("draft.json", |cur| {
+                let mut d = cur.unwrap_or_else(|| Draft::new(uuid_v4(), now));
+                d.attach(&scan, &carriers);
+                Some(d)
+            })
+            .map_err(|_| storage_err())?
+            .ok_or_else(storage_err)
+    }
+
+    /// 초안을 버려요.
+    pub fn draft_drop(&self) {
+        let _ = self.store.remove("draft.json");
     }
 }

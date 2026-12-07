@@ -2,8 +2,10 @@
 //! 타우리 없는 동기 코드라서 리눅스에서 `cargo test`로 시험해요.
 
 pub mod address;
+pub mod draft;
 pub mod http;
 pub mod ids;
+pub mod scan;
 pub mod session;
 pub mod store;
 pub mod text;
