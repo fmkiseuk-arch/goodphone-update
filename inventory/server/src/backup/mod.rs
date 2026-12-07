@@ -3,6 +3,7 @@
 
 pub mod delta;
 pub mod full;
+pub mod photos;
 
 use crate::clock;
 use crate::db::schema::SCHEMA_VERSION;
