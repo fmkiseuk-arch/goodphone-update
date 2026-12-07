@@ -183,6 +183,7 @@ pub async fn state(_g: SetupOpen, State(app): State<SetupApp>, headers: HeaderMa
         "public_url": st.settings.public_url(),
         "restore": restore,
         "last_full": last_full,
+        "moving_since": st.mode.moving_since(),
     })))
 }
 
@@ -418,6 +419,29 @@ pub async fn finish(
         res.headers_mut().insert(SET_COOKIE, c);
     }
     Ok(res)
+}
+
+/// `POST /setup/api/move {on}`(PC 옮기기): `on: true` → 옮기는 중(파일에 남아요)으로 들어가고 뒤에서 마지막 백업 →
+/// `{moving:true, backup:"running"}`. '재고 서버 아님'이면 409 `bad_state`. `on: false` → 옮기는 중에서 나와요 →
+/// `{moving:false}`. `on`이 참·거짓이 아니면 400 `field: "on"`.
+pub async fn move_mode(_g: SetupGuard, State(st): State<St>, ApiJson(v): ApiJson) -> ApiResult {
+    let Some(on) = v.get("on").and_then(Value::as_bool) else {
+        return Err(ApiError::of(Code::BadRequest).field("on"));
+    };
+    if !on {
+        st.mode.leave_moving();
+        st.log.line("moving", &[("on", "false".to_string())]);
+        return Ok(Out(json!({ "moving": false })));
+    }
+    if !st.mode.enter_moving(st.clock.now_ms()) {
+        return Err(ApiError::of(Code::BadState));
+    }
+    st.log.line("moving", &[("on", "true".to_string())]);
+    let job = Arc::clone(&st);
+    tokio::spawn(async move {
+        let _ = backup::full::move_backup(&job).await;
+    });
+    Ok(Out(json!({ "moving": true, "backup": "running" })))
 }
 
 /// `GET /setup/api/status` → 1B의 서버 상태(약속 2-13의 칸 차례).

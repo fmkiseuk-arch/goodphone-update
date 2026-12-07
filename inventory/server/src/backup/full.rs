@@ -155,6 +155,63 @@ async fn full_body(st: &St, id: &str) -> Result<Manifest, BackupErr> {
     Ok(m)
 }
 
+/// PC 옮기기의 마지막 백업(계획 3a Task 14): 바쁜 때·때와 상관없이 full → 사진 묶음 → 바뀐 줄. 먼저 쓰기 줄을 한
+/// 번 비워(빈 쓰기) 옮기는 중에 들어가기 전에 받은 쓰기가 사본에 들게 해요. 그래도 사본 뒤에 끝난 쓰기(쓰기 멈춤
+/// 전에 받은 것)는 바로 뒤의 바뀐 줄이 실어 가요(10분 간격은 보지 않아요). full이 안 되면 거기서 멈추고, 사진·바뀐
+/// 줄은 둘 다 해 본 뒤 처음 실패를 돌려줘요. 결과는 로그 `move_backup` 한 줄.
+pub async fn move_backup(st: &St) -> Result<(), BackupErr> {
+    let result = move_backup_steps(st).await;
+    st.log.line(
+        "move_backup",
+        &[(
+            "result",
+            result
+                .as_ref()
+                .err()
+                .map_or("ok".to_string(), BackupErr::code),
+        )],
+    );
+    result
+}
+
+async fn move_backup_steps(st: &St) -> Result<(), BackupErr> {
+    st.db.write(|_| Ok(())).await?;
+    run_full(st).await?;
+    let photos = super::photos::run_photos(st).await.map(|_| ());
+    let delta = match last_delta_plan(st).await? {
+        Some(plan) => super::delta::run_delta(st, plan).await.map(|_| ()),
+        None => Ok(()),
+    };
+    photos.and(delta)
+}
+
+/// 방금 한 full 뒤에 바뀐 줄이 있으면 그 full을 바탕으로 하는 바뀐 줄 계획(자리는 마지막 성공한 delta의 다음).
+async fn last_delta_plan(st: &St) -> Result<Option<super::delta::DeltaPlan>, BackupErr> {
+    let epoch = st.settings.epoch();
+    let (base, last_ok, chg) = st
+        .db
+        .read(move |c| {
+            let chg: i64 = c.query_row("SELECT chg FROM meta WHERE id = 1", [], |r| r.get(0))?;
+            Ok((
+                last_run(c, "full", &epoch, true)?,
+                last_run(c, "delta", &epoch, true)?,
+                chg,
+            ))
+        })
+        .await?;
+    let Some(base) = base else {
+        return Ok(None);
+    };
+    if chg <= base.chg_max.unwrap_or(0) {
+        return Ok(None);
+    }
+    let slot = match last_ok.and_then(|d| d.slot).as_deref() {
+        Some("A") => 'B',
+        _ => 'A',
+    };
+    Ok(Some(super::delta::DeltaPlan { base, slot }))
+}
+
 /// `<D>/backup/local/<backup_id>`.
 pub(crate) fn local_dir(st: &St, backup_id: &str) -> PathBuf {
     st.cfg.backup_dir().join("local").join(backup_id)

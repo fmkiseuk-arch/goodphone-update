@@ -112,6 +112,7 @@ pub fn router(st: St, port: u16) -> Router {
         .route("/setup/api/status", get(steps::status))
         .route("/setup/api/update-now", post(steps::update_now))
         .route("/setup/api/big-part-check", post(steps::big_part_check))
+        .route("/setup/api/move", post(steps::move_mode))
         .fallback(scope::not_found)
         .method_not_allowed_fallback(scope::method_not_allowed)
         .layer(middleware::from_fn_with_state(app.clone(), gate::front))

@@ -56,6 +56,22 @@ function kst(ms) {
   }).format(new Date(ms));
 }
 
+/** 한국 시각 `M월 D일 H시 m분`. */
+function kstWords(ms) {
+  if (typeof ms !== "number") return "";
+  const parts = {};
+  const format = new Intl.DateTimeFormat("ko-KR", {
+    timeZone: "Asia/Seoul",
+    month: "numeric",
+    day: "numeric",
+    hour: "numeric",
+    minute: "numeric",
+    hourCycle: "h23",
+  });
+  for (const p of format.formatToParts(new Date(ms))) parts[p.type] = p.value;
+  return `${parts.month}월 ${parts.day}일 ${Number(parts.hour)}시 ${Number(parts.minute)}분`;
+}
+
 /** 버튼을 잠깐 막고 일을 해요. */
 async function busyWhile(button, work) {
   button.disabled = true;
@@ -71,6 +87,7 @@ function workPin() {
 }
 
 let restoreTimer = null;
+let moveTimer = null;
 
 const DOOR_WORDS = {
   ok: "연결됐어요",
@@ -137,6 +154,55 @@ function render(s) {
   if (inside && !setupDone) loadChecks();
   if (inside && setupDone && $("status-rows").childElementCount === 0) loadStatus();
   if (s.restore) renderRestore(s.restore);
+  renderMoving(inside && setupDone ? s : null);
+}
+
+/** 옮기는 중이면 [옮기기 취소]와 마지막 백업 한 줄을 보이고, 3초마다 상태를 다시 물어요. */
+function renderMoving(s) {
+  const since = s && typeof s.moving_since === "number" ? s.moving_since : null;
+  show("move-button", s !== null && since === null);
+  show("move-cancel-button", since !== null);
+  if (since === null) {
+    say("move-text", "");
+    if (moveTimer !== null) {
+      clearInterval(moveTimer);
+      moveTimer = null;
+    }
+    return;
+  }
+  const full = s.last_full;
+  if (!full || typeof full.at !== "number" || full.at < since || full.ok === null) {
+    say("move-text", "마지막 백업을 만드는 중이에요");
+  } else if (full.ok === true) {
+    say("move-text", `마지막 백업: ${kstWords(full.at)} 됨. 이제 새 PC에서 되살려요`);
+  } else {
+    say("move-text", "마지막 백업이 안 됐어요. 인터넷을 확인하고 [옮기기 취소] 뒤 다시 눌러요", true);
+  }
+  if (moveTimer === null) moveTimer = setInterval(refresh, 3000);
+}
+
+async function startMoving() {
+  const sure = window.confirm(
+    "옮기는 중에는 입고·확인이 멈춰요. 새 PC에서 되살린 뒤 이 PC의 서버와 연결 프로그램을 지워요. 옮길까요?",
+  );
+  if (!sure) return;
+  const r = await api("POST", "/setup/api/move", { on: true });
+  if (r.status !== 200) {
+    say("ops-result", errorText(r, "옮기기를 시작하지 못했어요."), true);
+    return;
+  }
+  say("ops-result", "");
+  await refresh();
+}
+
+async function stopMoving() {
+  const r = await api("POST", "/setup/api/move", { on: false });
+  if (r.status !== 200) {
+    say("ops-result", errorText(r, "옮기기를 취소하지 못했어요."), true);
+    return;
+  }
+  say("ops-result", "옮기기를 취소했어요. 입고·확인을 다시 받아요.");
+  await refresh();
 }
 
 const CONNECT_WORDS = {
@@ -418,6 +484,8 @@ const clicks = {
   "status-button": loadStatus,
   "update-button": updateNow,
   "big-part-button": bigPart,
+  "move-button": startMoving,
+  "move-cancel-button": stopMoving,
 };
 for (const [id, work] of Object.entries(clicks)) {
   const button = $(id);
