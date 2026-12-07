@@ -5,6 +5,8 @@ pub mod address;
 pub mod draft;
 pub mod http;
 pub mod ids;
+pub mod outbox;
+pub mod register;
 pub mod scan;
 pub mod session;
 pub mod store;
