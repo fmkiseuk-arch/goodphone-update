@@ -975,6 +975,22 @@ impl Drop for Launcher {
     }
 }
 
+/// 끝에서 끝 시험(`e2e` 피처)만: `"1"`이면 시작 프로그램 밑의 `run --supervised`가 표준 입력이 끝나도 멈추지
+/// 않아요. 시작 프로그램이 죽었을 때 잡 오브젝트만이 자식을 끝내는지 보려고요(마지막 검토 I2). 피처가 없는
+/// exe에는 이 코드가 없어요.
+#[cfg(feature = "e2e")]
+pub const E2E_KEEP_ON_EOF_ENV: &str = "GP_E2E_KEEP_ON_EOF";
+
+/// 시작 프로그램 밑의 `run`이 표준 입력이 끝날 때 멈추는지: 늘 참이고, `e2e` 피처에서 `GP_E2E_KEEP_ON_EOF=1`일 때만
+/// 거짓이에요.
+pub fn child_stops_on_stdin_eof() -> bool {
+    #[cfg(feature = "e2e")]
+    if std::env::var(E2E_KEEP_ON_EOF_ENV).as_deref() == Ok("1") {
+        return false;
+    }
+    true
+}
+
 /// `launch` 명령의 몸: 표준 입력이 끝나면 멈춰요(리눅스 시험용이자 3b `service`의 몸).
 pub fn stop_on_stdin_eof(stop: &StopSignal) {
     let watcher = stop.clone();

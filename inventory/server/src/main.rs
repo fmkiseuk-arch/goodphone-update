@@ -747,7 +747,7 @@ fn main() -> ExitCode {
         // 뒤의 일 시계(백업·상태·업데이트·정리): 첫 `tick`은 바로, 그 뒤 끝날 때마다 30초 쉬고.
         let ticker = ops::tick::start(&state);
         // 멈춤: 시작 프로그램 밑이면 표준 입력이 끝날 때, 그리고 서버 안의 일이 멈춤을 부를 때. 두 서버가 같이 멈춰요.
-        let stdin_eof = supervised.then(stdin_closed);
+        let stdin_eof = (supervised && launcher::child_stops_on_stdin_eof()).then(stdin_closed);
         let stop_core = Arc::clone(&state.core);
         let (stop_tx, stop_rx) = watch::channel(false);
         let stopper = tokio::spawn(async move {

@@ -108,6 +108,11 @@ fn setup_flow(setup: &Http, door: &E2eDoor, wait: Duration) {
 
 /// 진짜 exe의 `run`(가짜 입구, 바쁜 때 끔). 프록시 환경은 빼요(가짜 입구는 이 PC 안이에요).
 fn spawn_run(d: &Path, api: u16, setup: u16, door: &E2eDoor) -> Child {
+    spawn_run_with(d, api, setup, door, &[])
+}
+
+/// `spawn_run`에 환경 변수를 더해서.
+fn spawn_run_with(d: &Path, api: u16, setup: u16, door: &E2eDoor, env: &[(&str, &str)]) -> Child {
     let mut cmd = Command::new(EXE);
     cmd.arg("run")
         .arg("--data-dir")
@@ -129,6 +134,7 @@ fn spawn_run(d: &Path, api: u16, setup: u16, door: &E2eDoor) -> Child {
     ] {
         cmd.env_remove(proxy);
     }
+    cmd.envs(env.iter().copied());
     cmd.stdin(Stdio::piped())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -207,6 +213,28 @@ fn e2e_door_round_trip() {
     assert_eq!(status.code(), Some(0));
 }
 
+/// 마지막 검토 I2: `GP_E2E_KEEP_ON_EOF=1`(이 피처에서만)이면 시작 프로그램 밑의 `run`이 표준 입력이 끝나도 멈추지
+/// 않아요. 그래서 윈도우 끝에서 끝 10단계에서 자식을 끝낼 수 있는 것은 잡 오브젝트뿐이에요.
+#[test]
+fn keep_on_eof_flag_ignores_stdin_eof() {
+    use goodphone_server::launcher::E2E_KEEP_ON_EOF_ENV;
+    assert_eq!(E2E_KEEP_ON_EOF_ENV, "GP_E2E_KEEP_ON_EOF");
+    let door = e2e_door(fake_door());
+    let tmp = tempfile::tempdir().expect("임시");
+    let d = tmp.path().join("D");
+    let (api, setup_port) = (free_port(), free_port());
+    let mut child = spawn_run_with(&d, api, setup_port, &door, &[(E2E_KEEP_ON_EOF_ENV, "1")]);
+    wait_hello(&mut child, api, Duration::from_secs(20));
+    drop(child.stdin.take());
+    std::thread::sleep(Duration::from_secs(3));
+    let alive = child.try_wait().expect("기다리기").is_none();
+    let answers = hello(api).is_some();
+    let _ = child.kill();
+    let _ = child.wait();
+    assert!(alive, "표준 입력이 끝나자 멈췄어요");
+    assert!(answers, "표준 입력이 끝난 뒤 hello에 답하지 않아요");
+}
+
 /// 윈도우 서비스 등록부터 지우기까지(Review Focus 1). 깨끗한 CI 머신의 진짜 `%ProgramFiles%`·`%ProgramData%`를
 /// 써서 `GP_WINDOWS_E2E=1`일 때만 돌아요.
 #[cfg(windows)]
@@ -224,11 +252,12 @@ mod win {
     use super::{fake_door, hello, setup_flow, setup_http, status_of, EXE};
     use goodphone_server::cfupdate::{STATE_FILE, WORK_DIR};
     use goodphone_server::install::{default_dirs, CF_TASK};
+    use goodphone_server::launcher::E2E_KEEP_ON_EOF_ENV;
     use goodphone_server::launcher::{read_current, write_current, SERVICE_NAME};
     use goodphone_server::ops::win_real::service_state;
     use goodphone_server::testkit::{e2e_door, fake_cloudflared_bytes};
     use goodphone_server::update::fetch::staged_exe;
-    use goodphone_server::winsvc::{start_service, stop_service};
+    use goodphone_server::winsvc::{process_in_job, start_service, stop_service};
     use serde_json::{json, Value};
     use std::fs;
     use std::io::Write;
@@ -652,27 +681,34 @@ mod win {
             format!("{CF} 실패 동작: {cf_fail}"),
         );
 
-        // 5. 서비스에 가짜 입구 주기(reg의 줄 나눔은 글자 두 개 `\0`).
-        let env_value = format!(
-            r"GP_E2E_DOOR={}\0GP_E2E_NOT_BUSY=1\0GP_E2E_CONFIRM_SECS=20",
-            door.base
-        );
-        let key = format!(r"HKLM\SYSTEM\CurrentControlSet\Services\{SERVICE_NAME}");
-        let (code, out) = cmd(
-            "reg",
-            &[
-                "add",
-                &key,
-                "/v",
-                "Environment",
-                "/t",
-                "REG_MULTI_SZ",
-                "/d",
-                &env_value,
-                "/f",
-            ],
-        );
-        ensure(5, code == Some(0), format!("reg add: {out}"));
+        // 5. 서비스에 가짜 입구 주기(reg의 줄 나눔은 글자 두 개 `\0`). `keep_on_eof`면 자식이 표준 입력 끝을
+        // 무시해요(10단계만).
+        let set_service_env = |step: u8, keep_on_eof: bool| {
+            let mut env_value = format!(
+                r"GP_E2E_DOOR={}\0GP_E2E_NOT_BUSY=1\0GP_E2E_CONFIRM_SECS=20",
+                door.base
+            );
+            if keep_on_eof {
+                env_value.push_str(&format!(r"\0{E2E_KEEP_ON_EOF_ENV}=1"));
+            }
+            let key = format!(r"HKLM\SYSTEM\CurrentControlSet\Services\{SERVICE_NAME}");
+            let (code, out) = cmd(
+                "reg",
+                &[
+                    "add",
+                    &key,
+                    "/v",
+                    "Environment",
+                    "/t",
+                    "REG_MULTI_SZ",
+                    "/d",
+                    &env_value,
+                    "/f",
+                ],
+            );
+            ensure(step, code == Some(0), format!("reg add: {out}"));
+        };
+        set_service_env(5, false);
         stop_service(SERVICE_NAME, Duration::from_secs(60)).unwrap_or_else(|e| fail(5, e));
         start_service(SERVICE_NAME, Duration::from_secs(60)).unwrap_or_else(|e| fail(5, e));
         wait_hello(5, Duration::from_secs(60));
@@ -765,7 +801,26 @@ mod win {
             hello(API).map(|_| pid)
         });
 
-        // 10. 시작 프로그램 강제 종료 → 잡 오브젝트가 자식도 끝내고, 실패 동작이 다시 켜요.
+        // 10. 시작 프로그램 강제 종료 → 잡 오브젝트가 자식도 끝내고, 실패 동작이 다시 켜요. 자식이 표준 입력 끝에
+        // 멈추지 않게(GP_E2E_KEEP_ON_EOF=1) 다시 켜서, 자식을 끝낼 수 있는 것은 잡뿐이에요(마지막 검토 I2). 서비스
+        // 나무는 cargo의 잡 밖이라 잡 안에 있는지도 그대로 봐요.
+        set_service_env(10, true);
+        stop_service(SERVICE_NAME, Duration::from_secs(60)).unwrap_or_else(|e| fail(10, e));
+        start_service(SERVICE_NAME, Duration::from_secs(60)).unwrap_or_else(|e| fail(10, e));
+        let kept_child = wait_for(
+            10,
+            "표준 입력 끝을 무시하는 자식",
+            Duration::from_secs(60),
+            || {
+                let pid = run_pid(&d).filter(|pid| *pid != new_child)?;
+                hello(API).map(|_| pid)
+            },
+        );
+        ensure(
+            10,
+            matches!(process_in_job(kept_child), Ok(true)),
+            format!("자식이 잡 안에 없어요: {:?}", process_in_job(kept_child)),
+        );
         let (_, q) = cmd("sc.exe", &["queryex", SERVICE_NAME]);
         let launcher_pid = q
             .lines()
@@ -786,8 +841,13 @@ mod win {
             10,
             "자식도 끝나요(잡 오브젝트)",
             Duration::from_secs(10),
-            || (!pid_alive(new_child)).then_some(()),
+            || (!pid_alive(kept_child)).then_some(()),
         );
+        wait_hello(10, Duration::from_secs(60));
+        // 다음 단계의 멈춤(다시 설치·지우기)이 표준 입력으로 깔끔하게 되게 되돌려요(이번 멈춤은 30초 뒤 죽여요).
+        set_service_env(10, false);
+        stop_service(SERVICE_NAME, Duration::from_secs(90)).unwrap_or_else(|e| fail(10, e));
+        start_service(SERVICE_NAME, Duration::from_secs(60)).unwrap_or_else(|e| fail(10, e));
         wait_hello(10, Duration::from_secs(60));
 
         // 11. 연결 프로그램 업데이트가 망가지면 되돌려요. 사본·상태 파일은 작업 폴더에 있고 D에는 없어요.
