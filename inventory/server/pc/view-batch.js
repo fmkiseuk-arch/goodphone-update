@@ -101,6 +101,29 @@ export async function renderBatch(root, ctx) {
     if (r.cost_cleared > 0) toast(`저절로 들어간 입고가 ${r.cost_cleared}대를 지웠어요`);
   });
   const patchUnit = (u, body) => change('PATCH', `/units/${u.unit_id}`, body);
+  const admin = ctx.session.role === 'admin';
+
+  /** 관리자 되돌리기: 까닭을 묻고 보내요. 번호가 다른 곳에 살아 있으면(409 number_alive) 단추 아래에 보여 줘요. */
+  async function undo(p, area) {
+    const reason = await askText('되돌리는 까닭');
+    if (reason === null) return;
+    clear(area);
+    try {
+      const r = await api('POST', p, { reason });
+      if (r && Array.isArray(r.units) && r.batch_id === view.batch_id) draw(r);
+      else await reload();
+      ctx.refreshTitle();
+    } catch (e) {
+      if (e.code === 'number_alive') {
+        area.append(
+          h('p', { class: 'error' }, e.message),
+          h('ul', { class: 'blocked' }, (e.units || []).map(u => h('li', {}, `${u.number}: ${u.message}`))));
+      } else {
+        toast(e.message);
+        await reload();
+      }
+    }
+  }
 
   function drawHead(v) {
     const editable = v.state !== 'rejected';
@@ -255,6 +278,11 @@ export async function renderBatch(root, ctx) {
       },
     }, '빼기') : null;
 
+    const undoArea = h('div', { class: 'undo-area' });
+    const undoBtn = admin && u.state === 'rejected' ? h('button', {
+      type: 'button', on: { click: () => undo(`/units/${u.unit_id}/undo-reject`, undoArea) },
+    }, '빼기 취소') : null;
+
     return h('tr', { 'data-unit': u.unit_id },
       numberCell,
       h('td', { class: 'photos' }, photoCell(u.photos)),
@@ -264,7 +292,7 @@ export async function renderBatch(root, ctx) {
       h('td', {}, costCell),
       h('td', {}, noteCell),
       h('td', {}, manualCell),
-      h('td', {}, removeBtn));
+      h('td', {}, removeBtn, undoBtn, undoArea));
   }
 
   function drawActions(v) {
@@ -336,13 +364,31 @@ export async function renderBatch(root, ctx) {
         }, '통신사 넣기'));
     }
 
+    let adminRow = null;
+    if (admin) {
+      const area = h('div', { class: 'undo-area' });
+      const buttons = [];
+      if (v.units.some(u => u.state === 'stock')) {
+        buttons.push(h('button', {
+          type: 'button', on: { click: () => undo(`${path}/undo-confirm`, area) },
+        }, '확인 취소'));
+      }
+      if (v.state === 'rejected') {
+        buttons.push(h('button', {
+          type: 'button', on: { click: () => undo(`${path}/undo-reject`, area) },
+        }, '반려 취소'));
+      }
+      if (buttons.length) adminRow = h('div', { class: 'admin-undo' }, h('div', { class: 'row' }, buttons), area);
+    }
+
     const back = v.state === 'pending' ? '#pending' : `#${v.state}`;
     return h('div', { class: 'batch-actions' },
       h('div', { class: 'row' }, confirmBtn, rejectBtn, copyBtn,
         h('button', { type: 'button', on: { click: () => ctx.go(back) } }, '목록으로')),
       state.reasons.length ? h('ul', { class: 'blocked' }, state.reasons.map(r => h('li', {}, r))) : null,
       copyArea,
-      bulk);
+      bulk,
+      adminRow);
   }
 
   function draw(v) {

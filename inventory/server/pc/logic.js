@@ -255,3 +255,93 @@ export function eventLine(ev) {
   const who = actor.display || actor.name || '서버';
   return `${fmtKst(ev.at)} ${who} · ${eventText(ev)}`;
 }
+
+// ── 표 화면과 관리자 화면의 글(Task 15) ──
+
+const UNKNOWN = '아직 몰라요';
+const MODE_TEXT = {
+  normal: '정상',
+  moving: '옮기는 중(보기만 돼요)',
+  not_active: '쉬는 서버',
+  clock_wrong: '시계가 틀림',
+};
+const SAC_TEXT = { off: '꺼짐', on: '켜짐', eval: '평가 중', unknown: UNKNOWN };
+
+/** MB 글: null 아직 몰라요, 1024 이상은 GB(소수 한 자리). */
+function mbText(mb) {
+  if (mb === null || mb === undefined) return UNKNOWN;
+  return mb >= 1024 ? `${(mb / 1024).toFixed(1)}GB` : `${mb}MB`;
+}
+
+/** 서버 상태(GET /status) → [[이름, 글], …] 13줄. */
+export function statusRows(status) {
+  const s = status || {};
+  const door = s.door || {};
+  const backup = s.backup || {};
+  const update = s.update || {};
+  const windows = s.windows || {};
+  let script;
+  if (door.needs_redeploy) script = '새 버전으로 다시 배포해 주세요';
+  else script = door.code_ver ?? UNKNOWN;
+  let fullBackup = UNKNOWN;
+  if (backup.full_at !== null && backup.full_at !== undefined) {
+    fullBackup = `${fmtKst(backup.full_at)}${backup.full_ok === false ? ' · 실패' : ''}`;
+  }
+  const updateText = update.last_check_at === null || update.last_check_at === undefined
+    ? UNKNOWN
+    : `${fmtKst(update.last_check_at)} · ${update.last_result}`;
+  return [
+    ['서버 판', s.server_version ?? UNKNOWN],
+    ['상태', MODE_TEXT[s.mode] || String(s.mode ?? UNKNOWN)],
+    ['켠 때', s.started_at === null || s.started_at === undefined ? UNKNOWN : fmtKst(s.started_at)],
+    ['남은 디스크', mbText(s.disk_free_mb)],
+    ['DB 크기', mbText(s.db_size_mb)],
+    ['사진 크기', mbText(s.photos_size_mb)],
+    ['시계 차이', s.clock_offset_ms === null || s.clock_offset_ms === undefined
+      ? UNKNOWN : `${Math.round(s.clock_offset_ms / 1000)}초`],
+    ['출퇴근 연결', door.state === 'ok' ? '연결됨' : `안 돼요 (${door.state ?? UNKNOWN})`],
+    ['출퇴근 스크립트', script],
+    ['마지막 전체 백업', fullBackup],
+    ['업데이트', updateText],
+    ['스마트 앱 컨트롤', SAC_TEXT[windows.smart_app_control] || UNKNOWN],
+    ['되살린 서버', s.restored ? `${fmtKst(s.restored.at)}에 되살림` : '아니요'],
+  ];
+}
+
+/** 대기 중인 앱 기기를 승인하면 해제될 예전 폰이 있을 때의 물음, 없으면 null. */
+export function replacesQuestion(device) {
+  if (!device || !device.replaces) return null;
+  const model = device.replaces.model ?? '모델 모름';
+  return `승인하면 ${device.person} 님의 예전 폰(${model})이 해제돼요. 승인할까요?`;
+}
+
+/** 한 줄에 하나인 글 → 목록: 앞뒤 빈칸을 빼고 빈 줄·겹친 줄을 빼요. */
+export function linesToList(text) {
+  const out = [];
+  for (const line of String(text ?? '').split('\n')) {
+    const v = line.trim();
+    if (v && !out.includes(v)) out.push(v);
+  }
+  return out;
+}
+
+const DEVICE_STATE_TEXT = { pending: '대기', approved: '승인됨', rejected: '거절됨', released: '해제됨' };
+
+/** 기기 글: '브라우저 · 대기' · '공용 폰 · 승인됨'. */
+export function deviceText(device) {
+  let kind;
+  if (device.kind === 'pc') kind = '브라우저';
+  else kind = device.shared ? '공용 폰' : '폰';
+  return `${kind} · ${DEVICE_STATE_TEXT[device.state] || device.state}`;
+}
+
+/** 모델 표 붙여넣기 답 → '새 모델명 1 · 새 색상 2 · 바뀜 1 · 그대로 1'. */
+export function importText(answer) {
+  const a = answer || {};
+  return `새 모델명 ${a.add_names ?? 0} · 새 색상 ${a.add_colours ?? 0} · 바뀜 ${a.change ?? 0} · 그대로 ${a.same ?? 0}`;
+}
+
+/** 앱 주소 글: 그대로, 없으면 '설치 전이에요'. */
+export function addressText(publicUrl) {
+  return publicUrl ? String(publicUrl) : '설치 전이에요';
+}

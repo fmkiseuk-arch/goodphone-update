@@ -6,6 +6,7 @@ import {
   retryText, tabsFor, parseHash, shouldLogout,
   markText, flagText, countText, supplierText, receiveText, stateText, modelText, appModelText, eventText,
   carrierText, eventLine,
+  statusRows, replacesQuestion, linesToList, deviceText, importText, addressText,
 } from '../logic.js';
 
 test('titleFor: 확인 대기 수가 제목이 돼요', () => {
@@ -182,4 +183,70 @@ test('eventLine: 시각 · 누가 · 무엇을', () => {
   assert.equal(eventLine({
     at: 1796360703000, kind: 'batch_confirmed', reason: null, data: null, actor: { name: '박시험', display: null },
   }), '12-04 14:05 박시험 · 확인');
+});
+
+// Task 12 NoOps의 값.
+const NO_OPS = {
+  restarts: [],
+  errors: [],
+  backup: { full_at: null, full_ok: null, delta_at: null, delta_ok: null, photos_at: null, photos_ok: null },
+  update: { last_check_at: null, last_result: 'none', staged_version: null },
+  windows: { build: null, active_hours_start: null, active_hours_end: null, reboot_pending: null, smart_app_control: 'unknown' },
+  cloudflared: { version: null, service: null },
+  drive: { used_mb: null, free_mb: null },
+  restored: null,
+};
+
+test('statusRows: 서버 상태 13줄', () => {
+  const status = {
+    ...NO_OPS, server_version: '0.1.0', mode: 'normal', started_at: 1796360703000, disk_free_mb: 120000,
+    db_size_mb: 12, photos_size_mb: 0, clock_offset_ms: null,
+    door: { state: 'ok', last_ok_at: null, code_ver: '2', needs_redeploy: true }, can_update_now: false,
+  };
+  const rows = statusRows(status);
+  assert.equal(rows.length, 13);
+  assert.deepEqual(rows.map(r => r[0]), [
+    '서버 판', '상태', '켠 때', '남은 디스크', 'DB 크기', '사진 크기', '시계 차이', '출퇴근 연결', '출퇴근 스크립트',
+    '마지막 전체 백업', '업데이트', '스마트 앱 컨트롤', '되살린 서버',
+  ]);
+  for (const want of [
+    ['서버 판', '0.1.0'], ['상태', '정상'], ['켠 때', '12-04 14:05'], ['남은 디스크', '117.2GB'], ['DB 크기', '12MB'],
+    ['사진 크기', '0MB'], ['시계 차이', '아직 몰라요'], ['출퇴근 연결', '연결됨'],
+    ['출퇴근 스크립트', '새 버전으로 다시 배포해 주세요'], ['마지막 전체 백업', '아직 몰라요'], ['업데이트', '아직 몰라요'],
+    ['스마트 앱 컨트롤', '아직 몰라요'], ['되살린 서버', '아니요'],
+  ]) {
+    assert.ok(rows.some(r => r[0] === want[0] && r[1] === want[1]), `${want[0]}: ${want[1]}`);
+  }
+  const quota = statusRows({ ...status, door: { ...status.door, state: 'quota', needs_redeploy: false } });
+  assert.ok(quota.some(r => r[0] === '출퇴근 연결' && r[1] === '안 돼요 (quota)'));
+  assert.ok(quota.some(r => r[0] === '출퇴근 스크립트' && r[1] === '2'));
+  const more = statusRows({
+    ...status, mode: 'moving', disk_free_mb: null, clock_offset_ms: -1499,
+    update: { last_check_at: 1796360703000, last_result: 'ok', staged_version: null },
+    windows: { ...NO_OPS.windows, smart_app_control: 'eval' },
+    restored: { at: 1796360703000 },
+  });
+  for (const want of [
+    ['상태', '옮기는 중(보기만 돼요)'], ['남은 디스크', '아직 몰라요'], ['시계 차이', '-1초'],
+    ['업데이트', '12-04 14:05 · ok'], ['스마트 앱 컨트롤', '평가 중'], ['되살린 서버', '12-04 14:05에 되살림'],
+  ]) {
+    assert.ok(more.some(r => r[0] === want[0] && r[1] === want[1]), `${want[0]}: ${want[1]}`);
+  }
+});
+
+test('replacesQuestion·linesToList·deviceText·importText·addressText', () => {
+  assert.equal(replacesQuestion({ person: '김시험', replaces: { device_id: 7, model: 'SM-B000X' } }),
+    '승인하면 김시험 님의 예전 폰(SM-B000X)이 해제돼요. 승인할까요?');
+  assert.equal(replacesQuestion({ person: '김시험', replaces: { device_id: 7, model: null } }),
+    '승인하면 김시험 님의 예전 폰(모델 모름)이 해제돼요. 승인할까요?');
+  assert.equal(replacesQuestion({ person: '김시험', replaces: null }), null);
+  assert.deepEqual(linesToList(' 여신\r\n\n카드 \n여신'), ['여신', '카드']);
+  assert.deepEqual(linesToList(''), []);
+  assert.equal(deviceText({ kind: 'pc', state: 'pending', shared: false }), '브라우저 · 대기');
+  assert.equal(deviceText({ kind: 'app', state: 'approved', shared: true }), '공용 폰 · 승인됨');
+  assert.equal(deviceText({ kind: 'app', state: 'rejected', shared: false }), '폰 · 거절됨');
+  assert.equal(deviceText({ kind: 'app', state: 'released', shared: false }), '폰 · 해제됨');
+  assert.equal(importText({ add_names: 1, add_colours: 2, change: 1, same: 1 }), '새 모델명 1 · 새 색상 2 · 바뀜 1 · 그대로 1');
+  assert.equal(addressText('https://inv.example.test'), 'https://inv.example.test');
+  assert.equal(addressText(null), '설치 전이에요');
 });

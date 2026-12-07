@@ -116,3 +116,13 @@ ul.events li { margin: 2px 0; }
 table.facts th { width: 120px; }
 .app-model { color: var(--muted); }
 dialog.naming { min-width: 560px; }
+
+/* 표 화면과 관리자 화면 */
+table.models input[type="text"] { width: 100%; min-width: 80px; }
+table.suppliers input[type="text"] { width: 100%; }
+section.settings { border-bottom: 1px solid var(--line); padding-bottom: 12px; }
+ul.checks { list-style: none; padding: 0; columns: 3 180px; }
+ul.checks li { margin: 4px 0; }
+img.qr { width: 240px; height: 240px; display: block; margin: 8px 0; border: 1px solid var(--line); }
+.address { font-family: ui-monospace, "Cascadia Mono", Consolas, monospace; }
+.admin-undo { margin: 10px 0; padding: 8px 12px; border: 1px dashed var(--line); border-radius: 8px; }
