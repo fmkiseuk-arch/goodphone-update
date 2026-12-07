@@ -112,8 +112,8 @@
     },
     inv_kakao: () => '[입고] 창동 · 다산 김시험 · 12/4 14:04\n시험거래처 · 택배 · 2대(SKT 2)\n\n갤럭시 0000001',
     inv_outbox: () => [
-      { batch_id: 'b-1', state: 'needs_fix', hold: null, fix: { code: 'batch_blocked', message: `${BAD}막힌 번호가 있어요`, units: [], field: null, store: null }, actions: ['drop_blocked', 'back_to_draft', 'discard'], units: 2, supplier: '<b>굵게</b>', registered_at: 0, received_at: null, by: '김시험', answer: null },
-      { batch_id: 'b-2', state: 'sending', hold: 'login', fix: null, actions: ['back_to_draft', 'discard'], units: 1, supplier: null, registered_at: 0, received_at: null, by: '김시험', answer: null },
+      { batch_id: 'b-1', state: 'needs_fix', hold: null, fix: { code: 'batch_blocked', message: `${BAD}막힌 번호가 있어요`, units: [], field: null, store: null }, actions: ['drop_blocked', 'back_to_draft', 'discard'], maybe_on_pc: false, units: 2, supplier: '<b>굵게</b>', registered_at: 0, received_at: null, by: '김시험', answer: null },
+      { batch_id: 'b-2', state: 'sending', hold: 'login', fix: null, actions: ['discard'], maybe_on_pc: true, units: 1, supplier: null, registered_at: 0, received_at: null, by: '김시험', answer: null },
     ],
     inv_fix: () => null,
     inv_lookup: ({ inputs }) => inputs.map((q) => ({
@@ -175,6 +175,29 @@
     fake['plugin:boxscan|scan_live'] = () => scan([phone({ number: '0000007' }), phone({ brand: '아이폰', number: 'TESTSN0007', source: '자동', raw: 'STESTSN0007', format: 'CODE_128', code: null })], 'tok-lookup');
   }
 
+  if (CASE === 'off') {
+    // 재고 쪽을 열지 못한 앱(src-tauri가 inv_off로 답해요). 0단계 명령은 그대로예요.
+    const off = { code: 'inv_off', message: '재고 앱을 열지 못했어요. 폰 저장 공간을 비우고 앱을 다시 켜 주세요. [그냥 찍기(0단계 시험)]는 쓸 수 있어요', retry_after_s: null };
+    for (const name of Object.keys(fake)) if (name.startsWith('inv_')) fake[name] = () => reject(off);
+  }
+  if (CASE === 'waitretry') {
+    // 승인 기다림: 처음 물을 때는 연결이 끊기고, 다음에는 승인돼요.
+    let signed = false;
+    let waits = 0;
+    fake.inv_status = () => (signed ? status() : status({ signed_in: false, me: null, work_line: '' }));
+    fake.inv_login = () => ({ state: 'pending', message: '관리자 승인을 기다리고 있어요' });
+    fake.inv_login_wait = () => {
+      waits += 1;
+      if (waits === 1) reject({ code: 'offline', message: '서버에 닿지 않아요. 인터넷을 확인해 주세요', retry_after_s: null });
+      signed = true;
+      return { state: 'ok', me };
+    };
+  }
+  if (CASE === 'waiting') {
+    fake.inv_status = () => status({ signed_in: false, me: null, work_line: '', waiting: true });
+  }
+
+  window.__fakeStatus = status;
   window.__fake = fake;
   window.__calls = calls;
   window.__emit = (event, payload) => (listeners[event] || []).forEach((cb) => cb({ event, payload }));

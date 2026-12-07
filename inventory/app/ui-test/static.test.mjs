@@ -57,3 +57,27 @@ test('docs_match_stage1: 안내서가 1단계(서버로 보냄)와 맞아요', (
   }
   assert.ok(read('docs/1단계-앱-안내.md').includes('보내기 대기가 남아 있으면 앱을 지우지 마세요'), '1단계-앱-안내.md의 지우지 말기');
 });
+
+test('app_guide_matches_screens: 안내의 PC 메뉴 이름과 자급제 규칙이 화면·코드와 같아요', () => {
+  const INVENTORY = join(APP, '..');
+  const guide = readFileSync(join(INVENTORY, 'docs/1단계-앱-안내.md'), 'utf8');
+  // PC 화면: 첫 마디는 탭 이름(label: '…'), 그다음은 그 화면의 칸 제목(section('…', …))이에요.
+  const PC = join(INVENTORY, 'server/pc');
+  const pcText = readdirSync(PC).filter((f) => f.endsWith('.js')).map((f) => readFileSync(join(PC, f), 'utf8')).join('\n');
+  const paths = [...guide.matchAll(/PC(?: 화면)?\s*\**\[([^\]]*→[^\]]*)\]/g)].map((m) => m[1]);
+  assert.ok(paths.length > 0, '안내에 PC 메뉴 길([… → …])이 없어요');
+  for (const p of paths) {
+    const [tab, ...parts] = p.split('→').map((x) => x.trim());
+    assert.ok(pcText.includes(`label: '${tab}'`), `PC 화면에 '${tab}' 탭이 없어요([${p}])`);
+    for (const part of parts) assert.ok(pcText.includes(`section('${part}'`), `PC 화면에 '${part}' 칸이 없어요([${p}])`);
+  }
+  // 자급제로 미리 고르기: 라벨 규칙(selfDistOf)이 찾는 글을 안내가 말해요
+  const kt = readFileSync(join(APP, 'plugins/boxscan/android/src/main/java/LabelParse.kt'), 'utf8');
+  const at = kt.indexOf('fun selfDistOf');
+  assert.ok(at >= 0, 'LabelParse.kt에 selfDistOf가 없어요');
+  const word = /\.contains\("([^"]+)"\)/.exec(kt.slice(at));
+  assert.ok(word, 'selfDistOf가 찾는 글을 못 읽었어요');
+  const line = guide.split('\n').find((l) => l.includes('자급제로 미리 골라져'));
+  assert.ok(line, '안내에 자급제로 미리 고르는 줄이 없어요');
+  assert.ok(line.includes(word[1]), `자급제 줄이 라벨 규칙이 읽는 '${word[1]}'를 말하지 않아요: ${line.trim()}`);
+});

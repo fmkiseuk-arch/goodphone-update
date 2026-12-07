@@ -58,11 +58,18 @@ pub fn run() {
         .plugin(tauri_plugin_boxscan::init())
         .setup(|app| {
             // 1단계 재고: 앱 자료 폴더의 `inv`를 한 번 열고, 1분 보내기 고리를 켜요.
-            let dir = app.path().app_data_dir()?.join("inv");
-            let core = Arc::new(AppCore::open(&dir, None, Timeouts::default(), Arc::new(SystemClock))?);
-            app.manage(core.clone());
+            // 못 열어도 앱은 켜요(멈추면 0단계까지 못 써요): 0단계는 그대로이고, 재고 명령은 inv_off 글로 답해요.
+            let core = app
+                .path()
+                .app_data_dir()
+                .ok()
+                .and_then(|d| AppCore::open(&d.join("inv"), None, Timeouts::default(), Arc::new(SystemClock)).ok())
+                .map(Arc::new);
+            app.manage(inv::Inv(core.clone()));
             app.manage(inv::Told::default());
-            inv::start_loop(app.handle().clone(), core);
+            if let Some(core) = core {
+                inv::start_loop(app.handle().clone(), core);
+            }
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![

@@ -114,11 +114,35 @@ async function main() {
     check((await count('inv_login')) === 1, '로그인을 저절로 다시 보냈어요');
     await clean(step);
 
+    step = '2b. 비밀번호 칸에서 엔터 두 번 → 로그인 한 번';
+    await open('login');
+    await visible('inv-login');
+    await page.locator('#inv-login').getByLabel('이름', { exact: true }).fill('김시험');
+    await page.locator('#login-pin').fill('0420');
+    await page.locator('#login-pin').press('Enter');
+    await page.locator('#login-pin').press('Enter');
+    await page.getByText('이름이나 비밀번호가 맞지 않아요').waitFor({ timeout: 5000 });
+    await page.waitForTimeout(2500);
+    check((await count('inv_login')) === 1, `엔터 두 번에 로그인을 ${await count('inv_login')}번 보냈어요`);
+    await clean(step);
+
     step = '3. 첫 화면';
     await open('home');
     await visible('inv-home');
     check((await page.locator('#home-work').textContent()) === BAD, 'work_line이 글자 그대로가 아니에요');
     await button('보내기 대기 2건 ⚠').waitFor();
+    await clean(step);
+
+    step = '3b. 열쇠가 없어지면(401) 로그인 화면으로 · 0단계 화면은 그대로';
+    await page.evaluate(() => window.__emit('inv://changed', window.__fakeStatus({ signed_in: false })));
+    await visible('inv-login');
+    await open('home');
+    await visible('inv-home');
+    await button('그냥 찍기(0단계 시험)').click();
+    await visible('home');
+    await page.evaluate(() => window.__emit('inv://changed', window.__fakeStatus({ signed_in: false })));
+    await page.waitForTimeout(300);
+    check(await page.locator('#home').isVisible(), '0단계 화면에서 로그인 화면으로 끌려갔어요');
     await clean(step);
 
     step = '4. 입고 1/3 → 찍기';
@@ -247,6 +271,37 @@ async function main() {
     await page.getByText('로그인하면 보내요').waitFor();
     await clean(step);
 
+    step = '9c. 보내는 중인 입고는 [고치기] 없음 · [버리기]는 서버에 갔을 수도 있다고 물어요';
+    const cards = page.locator('#outbox-list article.row-card');
+    const sendingCard = cards.filter({ hasText: '로그인하면 보내요' });
+    const fixingCard = cards.filter({ hasText: '고칠 것이 있어요' });
+    check((await sendingCard.getByRole('button', { name: '고치기', exact: true }).count()) === 0, '보내는 중인 입고에 [고치기]가 있어요');
+    check((await fixingCard.getByRole('button', { name: '고치기', exact: true }).count()) === 1, '거절된 입고에 [고치기]가 없어요');
+    const outConfirm = page.locator('#confirm-sheet');
+    const confirmText = () => page.locator('#confirm-text').textContent();
+    await sendingCard.getByRole('button', { name: '버리기', exact: true }).click();
+    await outConfirm.waitFor({ state: 'visible' });
+    for (const stepNo of ['1', '2']) {
+      check((await page.locator('#confirm-text').getAttribute('data-step')) === stepNo, `[버리기] ${stepNo}번째 확인이 아니에요`);
+      const t = await confirmText();
+      check(t.includes('서버에 이미 갔을 수도 있어요') && t.includes('이 폰에서만 지워져요') && t.includes('PC에서 확인해 주세요'), `보내는 중 [버리기] ${stepNo}번째 글: ${t}`);
+      await outConfirm.getByRole('button', { name: stepNo === '1' ? '확인' : '취소', exact: true }).click();
+      if (stepNo === '1') await page.locator('#confirm-text[data-step="2"]').waitFor();
+    }
+    await outConfirm.waitFor({ state: 'hidden' });
+    check((await count('inv_fix')) === 0, '취소했는데 버렸어요');
+    await fixingCard.getByRole('button', { name: '버리기', exact: true }).click();
+    await outConfirm.waitFor({ state: 'visible' });
+    check(!(await confirmText()).includes('서버에 이미 갔을 수도 있어요'), '거절된 입고의 [버리기]에 서버에 갔을 수도 있다는 글이 있어요');
+    await outConfirm.getByRole('button', { name: '취소', exact: true }).click();
+    await outConfirm.waitFor({ state: 'hidden' });
+    await clean(step);
+
+    step = '9d. "로그인하면 보내요" 줄의 [로그인]';
+    await sendingCard.getByRole('button', { name: '로그인', exact: true }).click();
+    await visible('inv-login');
+    await clean(step);
+
     step = '10. 로그아웃';
     await open('settings');
     await visible('inv-home');
@@ -268,6 +323,45 @@ async function main() {
     await confirm.getByRole('button', { name: '확인', exact: true }).click();
     await visible('inv-login');
     check((await twice()) === 1, 'confirms:2 로그아웃이 한 번이 아니에요');
+    await clean(step);
+
+    step = '10b. 재고 쪽을 못 열면 까닭을 보이고 0단계는 돼요';
+    await open('off');
+    await visible('inv-login');
+    await page.getByText('재고 앱을 열지 못했어요. 폰 저장 공간을 비우고 앱을 다시 켜 주세요.', { exact: false }).waitFor({ timeout: 5000 });
+    check(await button('로그인').isDisabled(), '재고 쪽을 못 열었는데 [로그인]이 눌려요');
+    await button('그냥 찍기(0단계 시험)').click();
+    await visible('home');
+    await clean(step);
+
+    // 여기부터 페이지 시계를 가짜로 바꿔요(시간은 그대로 흐르고, 30초 묻기를 건너뛸 수 있어요).
+    await page.clock.install();
+
+    step = '12. 승인 기다림이 한 번 실패해도 계속 물어요';
+    await open('waitretry');
+    await visible('inv-login');
+    await page.locator('#inv-login').getByLabel('이름', { exact: true }).fill('김시험');
+    await page.locator('#login-pin').fill('0420');
+    await button('로그인').click();
+    await page.getByText('관리자 승인을 기다리고 있어요').waitFor();
+    const waits = (n) => page.waitForFunction((k) => window.__calls.filter((c) => c.name === 'inv_login_wait').length >= k, n, { timeout: 5000 }).catch(() => {});
+    await page.clock.fastForward(30_000);
+    await waits(1);
+    check((await count('inv_login_wait')) === 1, `30초 뒤 승인 묻기가 ${await count('inv_login_wait')}번이에요`);
+    await page.getByText('서버에 닿지 않아요. 인터넷을 확인해 주세요').waitFor();
+    await page.clock.fastForward(30_000);
+    await waits(2);
+    check((await count('inv_login_wait')) === 2, `한 번 실패한 뒤 승인을 다시 묻지 않았어요(${await count('inv_login_wait')}번)`);
+    await visible('inv-home');
+    await clean(step);
+
+    step = '13. 앱을 다시 켜도 비밀번호 없이 승인을 기다려요';
+    await open('waiting');
+    await visible('inv-login');
+    await page.waitForFunction(() => window.__calls.some((c) => c.name === 'inv_login_wait'), null, { timeout: 5000 }).catch(() => {});
+    check((await count('inv_login_wait')) >= 1, '다시 켠 뒤 승인을 묻지 않았어요');
+    check((await count('inv_login')) === 0, '비밀번호로 다시 로그인했어요');
+    await page.getByText('관리자 승인을 기다리고 있어요').waitFor();
     await clean(step);
 
     step = '11. 끝';

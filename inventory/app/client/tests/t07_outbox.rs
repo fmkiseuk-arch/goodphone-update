@@ -10,7 +10,7 @@ use std::sync::Arc;
 use std::time::Duration;
 use support::app::{draft_with, galaxy, jpeg, logged_in, me_value, place_id, received, stub_core, supplier_id};
 use support::kit::{Kit, T0};
-use support::stub::{closed_base, Reply, Stub, TestClock};
+use support::stub::{closed_base, Forward, Reply, Stub, TestClock};
 use support::TempDir;
 
 fn none() -> BTreeMap<String, String> {
@@ -31,11 +31,15 @@ fn reopen(dir: &std::path::Path, base: &str, clock: &TestClock) -> AppCore {
     AppCore::open(dir, Some(base), Timeouts::default(), Arc::new(clock.clone())).unwrap()
 }
 
-fn actions(core: &AppCore, id: &str) -> Vec<String> {
-    let v = core.outbox_view();
-    let row = v.iter().find(|r| r["batch_id"] == id).unwrap();
-    row["actions"].as_array().unwrap().iter().map(|a| a.as_str().unwrap().to_string()).collect()
+fn row(core: &AppCore, id: &str) -> Value {
+    core.outbox_view().into_iter().find(|r| r["batch_id"] == id).unwrap()
 }
+
+fn actions(core: &AppCore, id: &str) -> Vec<String> {
+    row(core, id)["actions"].as_array().unwrap().iter().map(|a| a.as_str().unwrap().to_string()).collect()
+}
+
+const NO_BUTTON: &str = "이 입고에는 그 단추가 없어요";
 
 #[test]
 fn portal_and_foreign_answers_keep_batch_sending() {
@@ -440,12 +444,12 @@ fn receipt_kept_14_days_with_signature() {
 
 #[test]
 fn discard_needs_two_confirms() {
-    let s = Stub::start(vec![]);
+    // 서버가 거절한 묶음(서버에 없는 것이 확실해요)이라 [고치기]도 있어요. 보내는 중인 묶음은 [고치기]가 없어요(C1).
+    let s = Stub::start(vec![err(409, "batch_blocked", json!({}))]);
     let t = TempDir::new();
-    let core = stub_core(&closed_base(), t.path(), TestClock::at(T0));
-    drop(s);
+    let core = stub_core(&s.base(), t.path(), TestClock::at(T0));
     let id = draft_with(&core, "SKT", vec![galaxy("0000151")], Some(7));
-    core.register(&none()).ok().unwrap();
+    assert_eq!(core.register(&none()).ok().unwrap().state, State::NeedsFix);
     assert!(core.fix(&id, FixAction::Discard { confirms: 1 }).is_err());
     assert!(core.item(&id).is_some());
     draft_with(&core, "SKT", vec![galaxy("0000152")], Some(7));
@@ -501,4 +505,95 @@ fn pump_drops_answer_if_item_changed() {
     s.push(Reply::json(200, received(&id)));
     core.pump();
     assert_eq!(core.item(&id).unwrap().state, State::Received);
+}
+
+// ---- 최종 검토 C1: 서버가 이미 받았을 수도 있는 묶음은 [고치기]가 없어요(설계 5-3) ----
+
+#[test]
+fn back_to_draft_refused_while_sending() {
+    let s = Stub::start(vec![]);
+    let t = TempDir::new();
+    let core = stub_core(&s.base(), t.path(), TestClock::at(T0));
+    let id = draft_with(&core, "SKT", vec![galaxy("0000171")], Some(7));
+    s.push(Reply::text(500, "text/plain", "x"));
+    assert_eq!(core.register(&none()).ok().unwrap().state, State::Sending);
+    assert_eq!(actions(&core, &id), vec!["discard"]);
+    assert_eq!(row(&core, &id)["maybe_on_pc"], true);
+    assert_eq!(core.fix(&id, FixAction::BackToDraft).err().unwrap().message, NO_BUTTON);
+    assert!(core.item(&id).is_some());
+    assert!(core.draft().is_none());
+}
+
+#[test]
+fn back_to_draft_refused_after_unsure_then_owner_changed() {
+    let s = Stub::start(vec![]);
+    let t = TempDir::new();
+    let clock = TestClock::at(T0);
+    let core = stub_core(&s.base(), t.path(), clock.clone());
+    let id = draft_with(&core, "SKT", vec![galaxy("0000181")], Some(7));
+    s.push(Reply::text(500, "text/plain", "x"));
+    assert_eq!(core.register(&none()).ok().unwrap().state, State::Sending);
+    // 앱을 껐다 켜도(파일에 남아) 그대로예요. 둘째 사람이 로그인해요.
+    drop(core);
+    let core = reopen(t.path(), &s.base(), &clock);
+    s.push(Reply::json(200, json!({"status":"ok","token":"gp1_dev2","me":me_value("이시험", "staff", false)})));
+    assert!(matches!(core.login("이시험", "1357", None), Ok(LoginOutcome::Ok(_))));
+    let seen = s.seen().len();
+    core.pump();
+    assert_eq!(s.seen().len(), seen, "다른 사람 열쇠로 보내지 않아요");
+    assert_eq!(core.item(&id).unwrap().fix.unwrap().code, "owner_changed");
+    assert_eq!(actions(&core, &id), vec!["as_me", "discard"]);
+    assert_eq!(row(&core, &id)["maybe_on_pc"], true);
+    assert_eq!(core.fix(&id, FixAction::BackToDraft).err().unwrap().message, NO_BUTTON);
+    assert!(core.item(&id).is_some());
+}
+
+#[test]
+fn back_to_draft_allowed_after_server_refusal() {
+    let s = Stub::start(vec![]);
+    let t = TempDir::new();
+    let core = stub_core(&s.base(), t.path(), TestClock::at(T0));
+    let id = draft_with(&core, "SKT", vec![galaxy("0000191"), galaxy("0000192")], Some(7));
+    s.push(Reply::text(500, "text/plain", "x"));
+    core.register(&none()).ok().unwrap();
+    // 서버가 이 묶음을 거절하면(처음 결과가 있었다면 그것을 줬을 거예요) 서버에 없는 것이 확실해요.
+    s.push(err(409, "batch_blocked", json!({"units":[{"brand":"samsung","number":"0000191"}]})));
+    core.pump();
+    assert_eq!(core.item(&id).unwrap().fix.unwrap().code, "batch_blocked");
+    assert_eq!(actions(&core, &id), vec!["drop_blocked", "back_to_draft", "discard"]);
+    assert_eq!(row(&core, &id)["maybe_on_pc"], false);
+    core.fix(&id, FixAction::BackToDraft).unwrap();
+    assert!(core.item(&id).is_none());
+    assert_eq!(core.draft().unwrap().batch_id, id);
+}
+
+#[test]
+fn answer_lost_batch_ends_received_as_first_sent() {
+    let mut kit = Kit::start(&[]);
+    let t = TempDir::new();
+    let (core, clock) = logged_in(&mut kit, t.path(), "김시험", "0420", true);
+    let sid = supplier_id(&core);
+    let fwd = Forward::start(&kit.base, 1);
+    drop(core);
+    let core = reopen(t.path(), &fwd.base(), &clock);
+    let id = draft_with(&core, "SKT", vec![galaxy("0000211"), galaxy("0000212")], Some(sid));
+    // 서버는 받아 저장했는데 답을 잃었어요.
+    assert_eq!(core.register(&none()).ok().unwrap().state, State::Sending);
+    assert_eq!(fwd.forwarded(), 1);
+    assert!(!actions(&core, &id).contains(&"back_to_draft".to_string()));
+    assert_eq!(core.fix(&id, FixAction::BackToDraft).err().unwrap().message, NO_BUTTON);
+    core.pump();
+    let it = core.item(&id).unwrap();
+    assert_eq!(it.state, State::Received);
+    let answer = it.answer.unwrap();
+    assert_eq!(answer["batch_id"], id.as_str());
+    assert_eq!(answer["unit_count"], 2);
+    let numbers: Vec<&str> = it.body["units"].as_array().unwrap().iter().map(|u| u["number"].as_str().unwrap()).collect();
+    assert_eq!(numbers, vec!["0000211", "0000212"]);
+    for n in ["0000211", "0000212"] {
+        let found = core.lookup(&[n.to_string()]).remove(0).ok().unwrap();
+        let units = found["units"].as_array().unwrap();
+        assert_eq!(units.len(), 1, "{n}: {found}");
+        assert_eq!(units[0]["state"], "pending", "{n}: {found}");
+    }
 }

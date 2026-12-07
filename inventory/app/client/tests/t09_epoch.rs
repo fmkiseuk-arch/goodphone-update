@@ -161,6 +161,10 @@ fn resend_needs_fix_returns_to_outbox() {
     assert_eq!(it.fix.as_ref().unwrap().code, "batch_blocked");
     assert!(it.received_at.is_none());
     assert_eq!(core.resent().0, 0);
+    // 되살린 서버가 이 묶음을 거절했으니 그 서버에는 없어요: [고치기]가 있고, [버리기]도 '서버에 갔을 수도'가 아니에요.
+    let row = core.outbox_view().into_iter().find(|r| r["batch_id"] == id.as_str()).unwrap();
+    assert_eq!(row["actions"], json!(["drop_blocked", "back_to_draft", "discard"]));
+    assert_eq!(row["maybe_on_pc"], false);
 
     s.push(me_reply(C));
     core.me().unwrap();

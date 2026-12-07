@@ -17,11 +17,14 @@ let afterLogin = null;
 
 const app = {
   status: null,
+  /** 재고 쪽을 열지 못했으면(inv_off) 그 글. 로그인 화면에 보이고 [로그인]을 막아요(0단계는 그대로 돼요). */
+  off: null,
   async refresh() {
     try {
       app.status = await call('inv_status');
-    } catch {
+    } catch (e) {
       // 상태를 못 받아도 앞의 상태로 계속 써요
+      if (e.code === 'inv_off') app.off = e.message;
     }
     renderHome(app.status);
     return app.status;
@@ -53,6 +56,11 @@ const app = {
   toStage0() {
     gp0.showHome();
   },
+  /** 로그인 화면을 열어요. 로그인하면 `then`(예: 보내기 대기)을 열어요. */
+  toLogin(then) {
+    afterLogin = then || null;
+    showLogin();
+  },
   intake: () => startIntake(),
   lookup: () => openLookup(),
   recent: () => openRecent(),
@@ -61,6 +69,17 @@ const app = {
   /** 보내기 대기의 [고치기]로 초안이 된 묶음을 2/3으로 열어요. */
   openDraft: (d) => openStep2(d),
 };
+
+/**
+ * 개인 폰에서 열쇠가 없어졌어요(관리자가 PC에서 이 폰을 해제하는 등, 401): 재고 화면에 있으면 로그인 화면으로 가요.
+ * 공용 폰은 [입고]마다 이름·비밀번호를 묻고, 0단계 화면은 로그인과 상관없어서 그대로 둬요.
+ */
+function signedOutHere(status) {
+  if (!status || status.signed_in !== false) return false;
+  const shared = !!(status.me && status.me.device && status.me.device.shared);
+  const here = showing();
+  return !shared && here.startsWith('inv-') && here !== 'inv-login';
+}
 
 function wire() {
   initLogin(app);
@@ -86,6 +105,10 @@ function wire() {
   onChanged((status) => {
     if (status && typeof status === 'object') app.status = status;
     renderHome(app.status);
+    if (signedOutHere(app.status)) {
+      showLogin();
+      return;
+    }
     // 보내기 대기를 보고 있으면 다시 그려요(고치는 칸을 열어 둔 동안은 그대로 둬요)
     if (showing() === 'inv-outbox' && !document.querySelector('#outbox-list .inv-extra:not([hidden])')) openOutbox();
   }).catch(() => {});

@@ -47,7 +47,8 @@ impl FixAction {
     }
 }
 
-/// 화면에 보일 단추들.
+/// 화면에 보일 단추들. [고치기](`back_to_draft`)는 서버가 이 묶음을 확실히 저장하지 않았을 때만이에요(설계 5-3):
+/// 고칠 것 있음이고, 앞서 보낸 것이 서버에 갔을 수도 있는 표시(`maybe_saved`)가 없을 때. [버리기]는 늘 있어요.
 pub fn actions_of(it: &Item) -> Vec<&'static str> {
     let mut out = Vec::new();
     match it.state {
@@ -66,7 +67,9 @@ pub fn actions_of(it: &Item) -> Vec<&'static str> {
             }
         }
     }
-    out.push("back_to_draft");
+    if it.state == State::NeedsFix && !it.maybe_saved {
+        out.push("back_to_draft");
+    }
     out.push("discard");
     out
 }
@@ -166,6 +169,9 @@ pub struct Item {
     pub rev: u64,
     /// [등록] 때의 초안 사본(사진은 `photos/<sha>.jpg`를 가리켜요).
     pub draft: Option<Draft>,
+    /// 서버가 이미 저장했을 수도 있어요: `POST batches`를 내보내기 전에 켜고, 서버가 이 묶음을 거절하면(그 답이 곧
+    /// 저장하지 않았다는 증거예요. 저장했다면 처음 결과를 줬을 거예요) 꺼요. 로그인 기다림·업데이트 기다림은 그대로 둬요.
+    pub maybe_saved: bool,
 }
 
 pub fn item_name(batch_id: &str) -> String {
@@ -265,6 +271,10 @@ impl AppCore {
                 }
             }
         }
+        // 내보내기 전에 '서버에 갔을 수도 있음'을 먼저 적어요. 못 적으면 보내지 않아요.
+        if !it.maybe_saved && self.write_if_same_rev(batch_id, it.rev, |x| x.maybe_saved = true).is_none() {
+            return Sort::Sending;
+        }
         let a = self.post("/api/v1/batches", Some(&key), &it.body, false);
         let sort = sort_batch(&a, batch_id);
         match &sort {
@@ -285,6 +295,7 @@ impl AppCore {
                     self.write_if_same_rev(batch_id, it.rev, |x| {
                         x.state = State::NeedsFix;
                         x.fix = Some(fix);
+                        x.maybe_saved = false;
                     });
                 }
             },
@@ -376,6 +387,8 @@ impl AppCore {
                     "hold": it.hold.as_ref().map(|h| match h { Hold::Login => "login", Hold::BatchLogin => "batch_login" }),
                     "fix": it.fix,
                     "actions": actions_of(it),
+                    // [버리기]를 물을 때 '서버에 이미 갔을 수도 있어요'를 붙여요.
+                    "maybe_on_pc": it.state == State::Sending || it.maybe_saved,
                     "units": it.body.get("units").and_then(Value::as_array).map(|a| a.len()).unwrap_or(0),
                     "supplier": supplier,
                     "registered_at": it.body.get("registered_at"),
