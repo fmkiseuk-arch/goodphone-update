@@ -47,6 +47,11 @@ pub static FILES: &[PcFile] = &[
     pc_file!("dom.js", JS),
     pc_file!("logic.js", JS),
     pc_file!("view-login.js", JS),
+    pc_file!("view-list.js", JS),
+    pc_file!("view-batch.js", JS),
+    pc_file!("view-naming.js", JS),
+    pc_file!("view-cost.js", JS),
+    pc_file!("view-lookup.js", JS),
 ];
 
 fn nosniff(mut res: Response) -> Response {

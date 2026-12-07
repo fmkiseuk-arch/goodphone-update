@@ -128,3 +128,130 @@ export function parseHash(hash) {
 export function shouldLogout(status, code, opts) {
   return status === 401 && code === 'unauthorized' && !opts?.keepScreen;
 }
+
+// ── 개통실 화면의 글(Task 14) ──
+
+/** 통신사 글: 'unknown'은 어디서나 '모름'. */
+export function carrierText(carrier) {
+  return carrier === 'unknown' ? '모름' : String(carrier ?? '');
+}
+
+/** 묶음 marks → '새 모델 1 · 손입력 1 · 통신사 모름 2대 · 사진 1/2 · 원가 대기 3'(0은 빼요). */
+export function markText(marks) {
+  const m = marks || {};
+  const out = [];
+  if (m.new_model) out.push(`새 모델 ${m.new_model}`);
+  if (m.manual) out.push(`손입력 ${m.manual}`);
+  if (m.carrier_unknown) out.push(`통신사 모름 ${m.carrier_unknown}대`);
+  if (m.photos_want > 0) out.push(`사진 ${m.photos_have ?? 0}/${m.photos_want}`);
+  if (m.cost_wait) out.push(`원가 대기 ${m.cost_wait}`);
+  return out.join(' · ');
+}
+
+const FLAG_TEXT = {
+  place_guess: '짐작',
+  place_changed: '매장 바꿈',
+  no_attendance: '출근 기록 없음',
+  phone_clock: '폰 시계',
+  test: '시험',
+};
+
+/** 묶음 flags → '짐작 · 시험'. */
+export function flagText(flags) {
+  return (flags || []).map(f => FLAG_TEXT[f] || f).join(' · ');
+}
+
+/** 대수: 찍은 수와 넣은 수가 같으면 '2대', 다르면 '2/3대 (까닭)'. */
+export function countText(row) {
+  if (row.unit_count === row.declared_count) return `${row.unit_count}대`;
+  const reason = row.count_reason ? ` (${row.count_reason})` : '';
+  return `${row.unit_count}/${row.declared_count}대${reason}`;
+}
+
+/** 거래처 글: 목록의 거래처 · 매장이 적은 이름 · 없음. */
+export function supplierText(row) {
+  if (row.supplier) return row.supplier.name;
+  if (row.supplier_name) return `${row.supplier_name} (목록에 없음)`;
+  return '거래처 없음';
+}
+
+const RECEIVE_TEXT = { parcel: '택배', quick: '퀵', direct: '직접', other: '기타' };
+
+/** 받은 방식 하나의 글. */
+export function receiveMethodText(method) {
+  return RECEIVE_TEXT[method] || String(method ?? '');
+}
+
+/** 받은 방식 + 송장: '택배 · TEST-0001'. */
+export function receiveText(row) {
+  const tracking = row.tracking_no ? ` · ${row.tracking_no}` : '';
+  return `${receiveMethodText(row.receive_method)}${tracking}`;
+}
+
+const STATE_TEXT = { pending: '확인 대기', stock: '재고', rejected: '반려' };
+
+/** 폰 상태 글. */
+export function stateText(state) {
+  return STATE_TEXT[state] || String(state ?? '');
+}
+
+/** 모델 글: '모델명 · 펫네임 · 색상'(빈 칸은 빼요), null → '모델 없음'. */
+export function modelText(model) {
+  if (!model) return '모델 없음';
+  return [model.model_name, model.pet_name, model.colour].filter(Boolean).join(' · ');
+}
+
+/** 앱이 읽은 이름: '앱이 읽은 이름: 갤럭시 A17 그레이 128GB', null → ''. */
+export function appModelText(appModel) {
+  if (!appModel) return '';
+  const parts = [appModel.model, appModel.colour, appModel.capacity].filter(Boolean);
+  return parts.length ? `앱이 읽은 이름: ${parts.join(' ')}` : '';
+}
+
+const FIELD_TEXT = {
+  carrier: '통신사',
+  defect: '상태',
+  note: '비고',
+  receive_method: '받은 방식',
+  tracking_no: '송장',
+};
+
+/** 고친 칸의 값 글: null 없음, defect 참 불량·거짓 정상, unknown 모름. */
+function editedValue(field, v) {
+  if (v === null || v === undefined) return '없음';
+  if (field === 'defect') return v ? '불량' : '정상';
+  if (field === 'receive_method') return receiveMethodText(v);
+  if (v === 'unknown') return '모름';
+  return String(v);
+}
+
+/** 기록 한 줄의 무엇을: '입고가: 원가 대기 → 300,000원' 등. */
+export function eventText(ev) {
+  const d = ev.data || {};
+  switch (ev.kind) {
+    case 'batch_registered': return '등록';
+    case 'batch_confirmed': return '확인';
+    case 'batch_rejected': return `반려: ${ev.reason ?? ''}`;
+    case 'unit_removed': return `빼기: ${ev.reason ?? ''}`;
+    case 'undone': return `되돌림: ${ev.reason ?? ''}`;
+    case 'cost_set':
+      return `입고가: ${fmtWon(d.before)} → ${fmtWon(d.after)}${d.auto ? ' (저절로)' : ''}`;
+    case 'payment_set':
+      return `결제: ${d.before ?? '없음'} → ${d.after ?? '없음'}`;
+    case 'unit_edited':
+    case 'batch_edited':
+      if (d.field === 'supplier_id') return '거래처 바뀜';
+      if (d.field === 'place_id') return `위치 바뀜: ${ev.reason ?? ''}`;
+      return `${FIELD_TEXT[d.field] || d.field}: ${editedValue(d.field, d.before)} → ${editedValue(d.field, d.after)}`;
+    case 'model_bound': return '모델 이름 붙임';
+    case 'obs_same_number_other_model': return '같은 번호 다른 모델?';
+    default: return String(ev.kind);
+  }
+}
+
+/** 기록 한 줄: '<MM-DD HH:mm> <누가> · <무엇을>'. */
+export function eventLine(ev) {
+  const actor = ev.actor || {};
+  const who = actor.display || actor.name || '서버';
+  return `${fmtKst(ev.at)} ${who} · ${eventText(ev)}`;
+}

@@ -88,3 +88,31 @@ dialog input { width: 100%; }
   position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%);
   padding: 10px 18px; border-radius: 8px; background: var(--ink); color: #fff; z-index: 10;
 }
+
+/* 개통실 화면 */
+.muted { color: var(--muted); font-size: 13px; }
+.row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 10px 0; }
+label.inline { display: inline-flex; align-items: center; gap: 4px; margin: 0; }
+.fields { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 4px 16px; }
+.fields .wide { grid-column: 1 / -1; }
+.fields input, .fields select { width: 100%; }
+.batch-meta, .marks { margin: 4px 0; }
+.marks { color: var(--warn-ink); }
+table.units input.money, input.money { width: 110px; text-align: right; }
+table.units td input[type="text"] { min-width: 90px; }
+.number { font-family: ui-monospace, "Cascadia Mono", Consolas, monospace; font-weight: 600; }
+.state { color: var(--bad); font-weight: 600; }
+img.thumb { max-width: 96px; max-height: 96px; cursor: zoom-in; border: 1px solid var(--line); border-radius: 4px; }
+img.photo-big { max-width: 80vw; max-height: 75vh; display: block; }
+.batch-actions { margin: 16px 0; }
+.bulk { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 10px 0; }
+textarea.copy { font-family: ui-monospace, "Cascadia Mono", Consolas, monospace; }
+ul.events { padding-left: 20px; color: var(--muted); }
+ul.events li { margin: 2px 0; }
+.cost-group { border-bottom: 1px solid var(--line); padding: 8px 0; }
+.cost-group h3 { font-size: 15px; margin: 4px 0; }
+.numbers { font-family: ui-monospace, "Cascadia Mono", Consolas, monospace; margin: 4px 0; }
+.lookup-unit { border: 1px solid var(--line); border-radius: 8px; padding: 8px 12px; margin: 8px 0; }
+table.facts th { width: 120px; }
+.app-model { color: var(--muted); }
+dialog.naming { min-width: 560px; }
