@@ -572,3 +572,47 @@ pub fn open_browser(url: &str) -> Result<(), String> {
         .map(drop)
         .map_err(|e| format!("브라우저를 열지 못했어요({})", crate::log::io_kind(&e)))
 }
+
+/// 서비스를 지워요(멈춘 뒤에). 없거나 이미 지우는 중이면 `Ok`.
+pub fn delete_service(name: &str) -> Result<(), String> {
+    use windows_sys::Win32::Foundation::ERROR_SERVICE_MARKED_FOR_DELETE;
+    use windows_sys::Win32::Storage::FileSystem::DELETE;
+    use windows_sys::Win32::System::Services::{DeleteService, SC_MANAGER_CONNECT};
+    let scm = open_scm(SC_MANAGER_CONNECT)?;
+    let Some(h) = open_service(&scm, name, DELETE)? else {
+        return Ok(());
+    };
+    // SAFETY: `h`는 지울 수 있게 연 핸들이에요.
+    if unsafe { DeleteService(h.0) } == 0 {
+        // SAFETY: 바로 앞의 실패 번호를 읽어요.
+        let code = unsafe { GetLastError() };
+        if code != ERROR_SERVICE_MARKED_FOR_DELETE {
+            return Err(format!("서비스를 지우지 못했어요(윈도우 오류 {code})"));
+        }
+    }
+    Ok(())
+}
+
+/// 다시 시작할 때 지우게 맡겨요(`MoveFileExW(path, null, MOVEFILE_DELAY_UNTIL_REBOOT)`, 관리자만). 폴더는 비어
+/// 있어야 해서, 안의 것부터 맡겨요.
+pub fn delete_on_reboot(path: &std::path::Path) -> Result<(), String> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Storage::FileSystem::{MoveFileExW, MOVEFILE_DELAY_UNTIL_REBOOT};
+    let wpath: Vec<u16> = path
+        .as_os_str()
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    // SAFETY: `wpath`는 0으로 끝나고, 새 이름은 null(지우기)이에요.
+    if unsafe {
+        MoveFileExW(
+            wpath.as_ptr(),
+            std::ptr::null(),
+            MOVEFILE_DELAY_UNTIL_REBOOT,
+        )
+    } == 0
+    {
+        return Err(win_err("다시 시작할 때 지우게 맡기지 못했어요"));
+    }
+    Ok(())
+}

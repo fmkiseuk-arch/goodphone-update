@@ -2,6 +2,9 @@
 //! OS에서는 아무것도 하지 않아요(`Err`·`Found::default()`).
 
 use super::{Found, Step};
+use crate::clock::{Clock, SystemClock};
+use crate::config::ServerConfig;
+use crate::restore;
 use std::io::Write;
 use std::path::Path;
 
@@ -16,6 +19,51 @@ pub fn found_now(program_dir: &Path) -> Found {
         let _ = program_dir;
         Found::default()
     }
+}
+
+/// `restore` 명령과 `설치.cmd` 메뉴 3의 몸: 폴더의 백업을 맞춰 두고, 윈도우에 서비스가 있으면 다시 켜서 바꿔 넣어요.
+pub fn restore_and_restart(
+    folder: &Path,
+    data_dir: &Path,
+    out: &mut dyn Write,
+) -> Result<(), String> {
+    let cfg = ServerConfig::new(data_dir.to_path_buf());
+    let staged = restore::stage_from_folder(&cfg, folder, SystemClock.pc_now_ms())
+        .map_err(|e| format!("되살릴 백업을 찾지 못했어요({})", e.as_str()))?;
+    let _ = writeln!(out, "되살릴 준비가 됐어요({}).", staged.backup_id);
+    #[cfg(windows)]
+    {
+        use crate::launcher::{hello_version, SERVICE_NAME};
+        use crate::ops::win_real::service_state;
+        use std::time::{Duration, Instant};
+        if matches!(
+            service_state(SERVICE_NAME),
+            Some("running") | Some("stopped")
+        ) {
+            let wait = Duration::from_secs(60);
+            let _ = writeln!(out, "서비스를 다시 켜서 바꿔 넣어요 …");
+            crate::winsvc::stop_service(SERVICE_NAME, wait)?;
+            crate::winsvc::start_service(SERVICE_NAME, wait)?;
+            let listen = std::net::SocketAddr::from((std::net::Ipv4Addr::LOCALHOST, 47180));
+            let until = Instant::now() + wait;
+            while hello_version(listen, Duration::from_secs(2)).is_none() {
+                if Instant::now() >= until {
+                    return Err("서버가 답하지 않아요. 잠시 뒤 설치 화면을 열어 봐요.".to_string());
+                }
+                std::thread::sleep(Duration::from_millis(500));
+            }
+            let _ = writeln!(
+                out,
+                "되살렸어요. 설치 화면에서 확인해요. 다른 PC의 백업이면 ②에서 [이 PC를 재고 서버로]를 눌러요."
+            );
+            return Ok(());
+        }
+    }
+    let _ = writeln!(
+        out,
+        "맞춰 뒀어요. 설치.cmd로 설치하면(또는 서비스를 다시 시작하면) 바뀌어요."
+    );
+    Ok(())
 }
 
 /// 단계의 콘솔 글(토큰·경로 밖의 비밀은 넣지 않아요).
@@ -41,6 +89,8 @@ pub fn label(step: &Step) -> String {
         Step::OpenBrowser(_) => "설치 화면 열기".to_string(),
         Step::ClearUpdateState { .. } => "남은 업데이트 정리".to_string(),
         Step::CloudflaredInstall { .. } => "연결 프로그램 서비스 등록".to_string(),
+        Step::DeleteService(name) => format!("서비스 지우기({name})"),
+        Step::RemoveDir(dir) => format!("폴더 지우기 {}", dir.display()),
     }
 }
 
@@ -61,8 +111,11 @@ pub fn run_plan(steps: &[Step], out: &mut dyn Write) -> Result<(), String> {
             let _ = write!(out, "[{n}/{total}] {what} … ");
             let _ = out.flush();
             match win::run_step(step) {
-                Ok(()) => {
+                Ok(None) => {
                     let _ = writeln!(out, "됐어요");
+                }
+                Ok(Some(note)) => {
+                    let _ = writeln!(out, "{note}");
                 }
                 Err(why) if super::must(step) => {
                     let _ = writeln!(out, "안 됐어요");
@@ -206,7 +259,41 @@ mod win {
         }
     }
 
-    pub fn run_step(step: &Step) -> Result<(), String> {
+    /// 폴더를 지워요. 못 지우는 파일·폴더(지금 도는 exe 등)는 다시 시작할 때 지우게 맡기고 참을 돌려줘요.
+    fn remove_dir(dir: &Path) -> Result<bool, String> {
+        let list = match fs::read_dir(dir) {
+            Ok(list) => list,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+            Err(e) => return Err(crate::log::io_kind(&e)),
+        };
+        let mut later = false;
+        for entry in list.flatten() {
+            let path = entry.path();
+            let is_dir = entry.file_type().is_ok_and(|t| t.is_dir());
+            if is_dir {
+                later |= remove_dir(&path)?;
+            } else if fs::remove_file(&path).is_err() {
+                winsvc::delete_on_reboot(&path)?;
+                later = true;
+            }
+        }
+        if fs::remove_dir(dir).is_err() {
+            winsvc::delete_on_reboot(dir)?;
+            later = true;
+        }
+        Ok(later)
+    }
+
+    /// 단계 하나. `Ok(Some(글))`이면 '됐어요' 대신 그 글을 써요.
+    pub fn run_step(step: &Step) -> Result<Option<String>, String> {
+        if let Step::RemoveDir(dir) = step {
+            return remove_dir(dir)
+                .map(|later| later.then(|| "다시 시작하면 마저 지워져요".to_string()));
+        }
+        run_simple(step).map(|()| None)
+    }
+
+    fn run_simple(step: &Step) -> Result<(), String> {
         let io = |e: std::io::Error| crate::log::io_kind(&e);
         match step {
             Step::Say(_) => Ok(()),
@@ -246,6 +333,8 @@ mod win {
                 false,
                 RUN_WAIT,
             ),
+            Step::DeleteService(name) => winsvc::delete_service(name),
+            Step::RemoveDir(_) => Ok(()),
         }
     }
 }

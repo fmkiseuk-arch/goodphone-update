@@ -34,7 +34,7 @@ const WAIT_S: u32 = 60;
 /// 앱 API 주소.
 const LISTEN: SocketAddr = SocketAddr::new(std::net::IpAddr::V4(Ipv4Addr::LOCALHOST), 47180);
 /// 설치 화면 주소.
-const SETUP_URL: &str = "http://127.0.0.1:47181/";
+pub const SETUP_BASE: &str = "http://127.0.0.1:47181/";
 
 /// 서비스 계정.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -196,6 +196,62 @@ pub enum Step {
         exe: PathBuf,
         token: CfToken,
     },
+    /// 서비스를 지워요(없으면 넘어가요).
+    DeleteService(String),
+    /// 폴더를 지워요(못 지우는 파일은 다시 시작할 때 지워요).
+    RemoveDir(PathBuf),
+}
+
+/// 설치 화면 주소. 한 번 열쇠가 있으면 `?k=<열쇠>`를 붙여요(그 화면이 주소에서 열쇠를 지워요).
+pub fn setup_url(key: Option<&str>) -> String {
+    match key {
+        Some(key) => format!("{SETUP_BASE}?k={key}"),
+        None => SETUP_BASE.to_string(),
+    }
+}
+
+/// 지우기 계획: 서비스 멈추고 지우기 → 예약 작업 지우기 → (고르면) 연결 프로그램 서비스 지우기 → 프로그램 폴더
+/// 지우기 → (고르면) 데이터 폴더 지우기. 데이터 폴더는 고르지 않으면 남겨요.
+pub fn uninstall_plan(
+    program_dir: &Path,
+    data_dir: &Path,
+    delete_data: bool,
+    remove_cloudflared: bool,
+    f: &Found,
+) -> Vec<Step> {
+    let mut steps = Vec::new();
+    if f.service {
+        steps.push(Step::StopService {
+            name: SERVICE_NAME.to_string(),
+            wait_s: WAIT_S,
+        });
+        steps.push(Step::DeleteService(SERVICE_NAME.to_string()));
+    }
+    steps.push(run("schtasks", &["/Delete", "/TN", CF_TASK, "/F"], false));
+    if remove_cloudflared {
+        match &f.cloudflared_exe {
+            // 클라우드플레어 문서의 지우는 명령: 서비스만 지우고 프로그램 파일은 남아요.
+            Some(exe) => steps.push(Step::Run {
+                program: text(exe),
+                args: vec!["service".to_string(), "uninstall".to_string()],
+                must: false,
+            }),
+            None => steps.push(Step::Say(
+                "연결 프로그램을 찾지 못했어요. 이미 지워졌을 수 있어요".to_string(),
+            )),
+        }
+    }
+    steps.push(Step::RemoveDir(program_dir.to_path_buf()));
+    if delete_data {
+        steps.push(Step::RemoveDir(data_dir.to_path_buf()));
+        steps.push(Step::Say("다 지웠어요.".to_string()));
+    } else {
+        steps.push(Step::Say(format!(
+            "데이터 폴더({})는 남겨 뒀어요. 다른 PC로 옮겼고 백업이 드라이브에 있으면 손으로 지워도 돼요.",
+            text(data_dir)
+        )));
+    }
+    steps
 }
 
 /// 실패하면 멈추는 단계인지(아니면 `(건너뜀)`).
@@ -568,7 +624,7 @@ pub fn plan(o: &InstallOpts, f: &Found) -> Result<Vec<Step>, String> {
         wait_s: WAIT_S,
     });
     if o.open_setup {
-        steps.push(Step::OpenBrowser(SETUP_URL.to_string()));
+        steps.push(Step::OpenBrowser(setup_url(None)));
     }
     steps.push(Step::Say(
         "다 됐어요. 설치 화면을 ⑤까지 한 뒤 PC를 한 번 다시 시작해 주세요.".to_string(),

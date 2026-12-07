@@ -3,8 +3,8 @@
 //! 2 = 사용법 틀림, 3 = 바로 다시 켜 줘요(`ops::EXIT_RESTART`). 시그널은 쓰지 않아요: 시작 프로그램 밑에서는
 //! (`--supervised`) 표준 입력이 끝나면 멈추고, 서버 안의 일(되살리기)이 멈춤을 부르면 멈춰요.
 //!
-//! `restore <폴더> --data-dir <폴더>`는 PC의 백업 폴더에서 되살릴 것을 맞춰 둬요(서비스를 다시 시작하면 바뀌어요).
-//! 끝 코드 0 = 맞춤, 1 = 실패(표준 오류에 코드), 2 = 사용법 틀림.
+//! `restore <폴더> [--data-dir <폴더>]`는 PC의 백업 폴더에서 되살릴 것을 맞춰 두고, 윈도우에 서비스가 있으면 다시
+//! 켜서 바꿔 넣어요. 끝 코드 0 = 됨, 1 = 실패(표준 오류에 코드), 2 = 사용법 틀림·권한 없음.
 //!
 //! `self-test --data-dir <폴더> --db <DB 사본>`은 받은 새 판이 서는지 봐요(DB 사본·설정·HTTPS 준비). 진짜 DB와
 //! 포트는 건드리지 않아요. 끝 코드 0 = 통과, 1 = 실패(표준 오류에 한 줄), 2 = 사용법 틀림.
@@ -17,6 +17,9 @@
 //!
 //! `install [--program-dir <폴더>] [--data-dir <폴더>] [--account virtual|system] [--no-open]`은 이 exe를 가게 PC에
 //! 서비스로 깔아요(관리자 권한, 윈도우만). 끝 코드 0 = 됨, 1 = 실패, 2 = 사용법 틀림·권한 없음·다른 OS.
+//! `uninstall [--program-dir] [--data-dir] [--delete-data] [--remove-cloudflared]`는 지워요(데이터 폴더는 고르지
+//! 않으면 남겨요). `setup-key [--data-dir]`은 설치 화면 한 번 열쇠를 만들어 브라우저로 열어요(열쇠 글은 찍지 않아요).
+//! `version`은 판 번호 한 줄이에요. `restore`·`setup-key`의 `--data-dir`은 윈도우에서 빼면 기본 데이터 폴더(관리자만)예요.
 
 use goodphone_server::clock::{Clock, SystemClock};
 use goodphone_server::config::ServerConfig;
@@ -31,9 +34,7 @@ use goodphone_server::log::{io_kind, Log};
 use goodphone_server::ops::win::NoWin;
 #[cfg(windows)]
 use goodphone_server::ops::win_real::WinReal;
-use goodphone_server::{
-    build_state, jobs, ops, restore, selftest, serve, server_version, setup, Parts,
-};
+use goodphone_server::{build_state, jobs, ops, selftest, serve, server_version, setup, Parts};
 use std::ffi::OsString;
 use std::io::Read;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
@@ -44,13 +45,16 @@ use tokio::sync::{oneshot, watch};
 
 const USAGE: &str = "사용법: goodphone-server run --data-dir <폴더> [--listen 127.0.0.1:47180] \
 [--program-dir <폴더>] [--setup-listen 127.0.0.1:<포트>] [--supervised]
-       goodphone-server restore <백업 폴더> --data-dir <폴더>
+       goodphone-server restore <백업 폴더> [--data-dir <폴더>]
        goodphone-server self-test --data-dir <폴더> --db <DB 사본>
        goodphone-server launch --program-dir <폴더> --data-dir <폴더> [--listen 127.0.0.1:47180] \
 [--setup-listen 127.0.0.1:47181]
        goodphone-server service --program-dir <폴더> --data-dir <폴더> [--listen 127.0.0.1:47180] \
 [--setup-listen 127.0.0.1:47181]
-       goodphone-server install [--program-dir <폴더>] [--data-dir <폴더>] [--account virtual|system] [--no-open]";
+       goodphone-server install [--program-dir <폴더>] [--data-dir <폴더>] [--account virtual|system] [--no-open]
+       goodphone-server uninstall [--program-dir <폴더>] [--data-dir <폴더>] [--delete-data] [--remove-cloudflared]
+       goodphone-server setup-key [--data-dir <폴더>]
+       goodphone-server version";
 
 /// 읽은 명령.
 struct Args {
@@ -103,20 +107,55 @@ fn parse_args(mut args: impl Iterator<Item = OsString>) -> Option<Args> {
     Some(Args { cfg, supervised })
 }
 
-/// `restore <백업 폴더> --data-dir <폴더>` → (백업 폴더, 설정). 모양이 다르면 `None`.
-fn parse_restore(mut args: impl Iterator<Item = OsString>) -> Option<(PathBuf, ServerConfig)> {
+/// `restore <백업 폴더> [--data-dir <폴더>]` → (백업 폴더, 데이터 폴더). 모양이 다르면 `None`.
+fn parse_restore(mut args: impl Iterator<Item = OsString>) -> Option<(PathBuf, Option<PathBuf>)> {
     if args.next()? != "restore" {
         return None;
     }
     let folder = PathBuf::from(args.next().filter(|f| !f.is_empty() && f != "--data-dir")?);
-    if args.next()? != "--data-dir" {
-        return None;
-    }
-    let data_dir = args.next().filter(|d| !d.is_empty())?;
+    let data_dir = match args.next() {
+        None => None,
+        Some(flag) if flag == "--data-dir" => {
+            Some(PathBuf::from(args.next().filter(|d| !d.is_empty())?))
+        }
+        Some(_) => return None,
+    };
     if args.next().is_some() {
         return None;
     }
-    Some((folder, ServerConfig::new(PathBuf::from(data_dir))))
+    Some((folder, data_dir))
+}
+
+/// `setup-key [--data-dir <폴더>]` → 데이터 폴더. 모양이 다르면 `None`.
+fn parse_setup_key(rest: Vec<OsString>) -> Option<Option<PathBuf>> {
+    let mut args = rest.into_iter();
+    let data_dir = match args.next() {
+        None => None,
+        Some(flag) if flag == "--data-dir" => {
+            Some(PathBuf::from(args.next().filter(|d| !d.is_empty())?))
+        }
+        Some(_) => return None,
+    };
+    if args.next().is_some() {
+        return None;
+    }
+    Some(data_dir)
+}
+
+/// 준 데이터 폴더(시험), 아니면 윈도우의 기본 데이터 폴더(관리자만: 데이터 폴더는 관리자·서비스만 열려요).
+fn data_dir_or_default(given: Option<PathBuf>) -> Result<PathBuf, ExitCode> {
+    if let Some(dir) = given {
+        return Ok(dir);
+    }
+    #[cfg(windows)]
+    if !goodphone_server::winsvc::is_elevated() {
+        eprintln!("관리자 권한으로 실행해 주세요");
+        return Err(ExitCode::from(2));
+    }
+    install::default_dirs().map(|(_, d)| d).map_err(|why| {
+        eprintln!("{why}\n{USAGE}");
+        ExitCode::from(2)
+    })
 }
 
 /// `self-test --data-dir <폴더> --db <DB 사본>` → (데이터 폴더, DB 사본). 모양이 다르면 `None`.
@@ -352,18 +391,115 @@ fn install_command(rest: Vec<OsString>) -> ExitCode {
     }
 }
 
-/// 폴더에서 되살릴 것을 맞춰요(서버가 떠 있어도 돼요: `restore/`만 써요).
-fn restore_command(folder: PathBuf, cfg: ServerConfig) -> ExitCode {
-    match restore::stage_from_folder(&cfg, &folder, SystemClock.pc_now_ms()) {
-        Ok(staged) => {
-            println!(
-                "되살릴 준비가 됐어요({}). 서비스를 다시 시작하면 바뀌어요.",
-                staged.backup_id
-            );
-            ExitCode::SUCCESS
+/// 폴더에서 되살릴 것을 맞추고(서버가 떠 있어도 돼요: `restore/`만 써요), 윈도우에 서비스가 있으면 다시 켜요.
+fn restore_command(folder: PathBuf, data_dir: Option<PathBuf>) -> ExitCode {
+    let data_dir = match data_dir_or_default(data_dir) {
+        Ok(dir) => dir,
+        Err(code) => return code,
+    };
+    match install::run::restore_and_restart(&folder, &data_dir, &mut std::io::stdout()) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(why) => {
+            eprintln!("{why}");
+            ExitCode::FAILURE
         }
+    }
+}
+
+/// `setup-key`: 한 번 열쇠(10분)를 만들어 윈도우면 그 주소로 브라우저를 열어요. 열쇠 글은 어디에도 쓰지 않아요.
+fn setup_key_command(rest: Vec<OsString>) -> ExitCode {
+    let Some(given) = parse_setup_key(rest) else {
+        eprintln!("{USAGE}");
+        return ExitCode::from(2);
+    };
+    let data_dir = match data_dir_or_default(given) {
+        Ok(dir) => dir,
+        Err(code) => return code,
+    };
+    let cfg = ServerConfig::new(data_dir);
+    let key = match goodphone_server::setup::gate::write_one_time_key(&cfg, SystemClock.pc_now_ms())
+    {
+        Ok(key) => key,
         Err(e) => {
-            eprintln!("{}", e.as_str());
+            eprintln!("열쇠를 만들지 못했어요({})", io_kind(&e));
+            return ExitCode::FAILURE;
+        }
+    };
+    #[cfg(windows)]
+    {
+        match goodphone_server::winsvc::open_browser(&install::setup_url(Some(&key))) {
+            Ok(()) => {
+                println!("설치 화면을 열었어요. 10분 안에, 한 번만 열려요.");
+                ExitCode::SUCCESS
+            }
+            Err(_) => {
+                eprintln!("브라우저를 못 열었어요. 설치.cmd를 다시 실행해 2를 골라요.");
+                ExitCode::FAILURE
+            }
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        drop(key);
+        println!("열쇠를 만들었어요(10분). 이 OS에서는 브라우저를 열지 않아요.");
+        ExitCode::SUCCESS
+    }
+}
+
+/// `uninstall`의 인자: (프로그램 폴더, 데이터 폴더, 데이터도 지우기, 연결 프로그램도 지우기).
+type UninstallArgs = (Option<PathBuf>, Option<PathBuf>, bool, bool);
+
+fn parse_uninstall(rest: Vec<OsString>) -> Option<UninstallArgs> {
+    let (mut p, mut d, mut delete_data, mut remove_cf) = (None, None, false, false);
+    let mut args = rest.into_iter();
+    while let Some(flag) = args.next() {
+        match flag.to_str()? {
+            "--program-dir" if p.is_none() => {
+                p = Some(PathBuf::from(args.next().filter(|v| !v.is_empty())?))
+            }
+            "--data-dir" if d.is_none() => {
+                d = Some(PathBuf::from(args.next().filter(|v| !v.is_empty())?))
+            }
+            "--delete-data" if !delete_data => delete_data = true,
+            "--remove-cloudflared" if !remove_cf => remove_cf = true,
+            _ => return None,
+        }
+    }
+    Some((p, d, delete_data, remove_cf))
+}
+
+/// `uninstall` 명령(윈도우·관리자 권한만).
+fn uninstall_command(rest: Vec<OsString>) -> ExitCode {
+    if !cfg!(windows) {
+        eprintln!("윈도우에서만 돼요");
+        return ExitCode::from(2);
+    }
+    let Some((p, d, delete_data, remove_cf)) = parse_uninstall(rest) else {
+        eprintln!("{USAGE}");
+        return ExitCode::from(2);
+    };
+    #[cfg(windows)]
+    if !goodphone_server::winsvc::is_elevated() {
+        eprintln!("관리자 권한으로 실행해 주세요(지우기.cmd를 오른쪽 클릭 → 관리자 권한으로 실행)");
+        return ExitCode::from(2);
+    }
+    let dirs = match (p, d) {
+        (Some(p), Some(d)) => Ok((p, d)),
+        (p, d) => install::default_dirs().map(|(dp, dd)| (p.unwrap_or(dp), d.unwrap_or(dd))),
+    };
+    let (program_dir, data_dir) = match dirs {
+        Ok(dirs) => dirs,
+        Err(why) => {
+            eprintln!("{why}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let found = install::run::found_now(&program_dir);
+    let steps = install::uninstall_plan(&program_dir, &data_dir, delete_data, remove_cf, &found);
+    match install::run::run_plan(&steps, &mut std::io::stdout()) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(why) => {
+            eprintln!("지우기를 마치지 못했어요: {why}");
             ExitCode::FAILURE
         }
     }
@@ -391,6 +527,20 @@ fn stdin_closed() -> oneshot::Receiver<()> {
 }
 
 fn main() -> ExitCode {
+    if std::env::args_os().nth(1).is_some_and(|a| a == "version") {
+        if std::env::args_os().nth(2).is_some() {
+            eprintln!("{USAGE}");
+            return ExitCode::from(2);
+        }
+        println!("{}", server_version());
+        return ExitCode::SUCCESS;
+    }
+    if std::env::args_os().nth(1).is_some_and(|a| a == "uninstall") {
+        return uninstall_command(std::env::args_os().skip(2).collect());
+    }
+    if std::env::args_os().nth(1).is_some_and(|a| a == "setup-key") {
+        return setup_key_command(std::env::args_os().skip(2).collect());
+    }
     if std::env::args_os().nth(1).is_some_and(|a| a == "install") {
         return install_command(std::env::args_os().skip(2).collect());
     }
@@ -423,7 +573,7 @@ fn main() -> ExitCode {
     }
     if std::env::args_os().nth(1).is_some_and(|a| a == "restore") {
         return match parse_restore(std::env::args_os().skip(1)) {
-            Some((folder, cfg)) => restore_command(folder, cfg),
+            Some((folder, data_dir)) => restore_command(folder, data_dir),
             None => {
                 eprintln!("{USAGE}");
                 ExitCode::from(2)
