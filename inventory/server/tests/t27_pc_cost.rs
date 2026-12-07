@@ -352,6 +352,7 @@ fn excel_paste_variants_never_500() {
             ("samsung", "0000003", Some(m)),
             ("apple", "TESTSN0002", Some(n)),
             ("samsung", "0000004", Some(m)),
+            ("samsung", "0000009", Some(m)),
         ],
         "2026-12-04",
     );
@@ -359,7 +360,7 @@ fn excel_paste_variants_never_500() {
     assert_eq!(long.chars().count(), 300);
     let text = [
         "일련번호\t입고가",
-        "0000002\t1,200,000원",
+        "0000002\t₩1,200,000",
         "",
         "0000003   250000",
         "testsn0002\t5000",
@@ -369,6 +370,7 @@ fn excel_paste_variants_never_500() {
         "0000002\t9",
         long.as_str(),
         "0000007\t100000001",
+        "0000009\t￦ 1,200,000원",
     ]
     .join("\r\n");
     let h = ts.pc_office("박시험");
@@ -393,6 +395,7 @@ fn excel_paste_variants_never_500() {
             ("0000003".to_string(), 250_000),
             ("TESTSN0002".to_string(), 5000),
             ("0000004".to_string(), 1000),
+            ("0000009".to_string(), 1_200_000),
         ]
     );
     assert_eq!(

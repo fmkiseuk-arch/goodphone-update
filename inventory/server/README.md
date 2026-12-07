@@ -57,6 +57,7 @@ stdout 첫 줄은 `READY http://127.0.0.1:<포트>`예요. 그 뒤 stdin 한 줄
 | `pc public_url` | 서버의 공개 주소를 이 서버의 주소로(PC 화면의 `Origin` 검사용) | `OK <주소>` |
 | `pc pending` | 승인을 기다리는 가장 최근 PC 브라우저 | `OK <device_id>` · `ERR none` |
 | `seed pc_demo` | PC 끝에서 끝 시험의 세상(나쁜 글이 든 거래처·모델·묶음 하나) | `OK <batch_id>` |
+| `seed batches <n>` | 긴 목록: `창동`에 폰 하나씩 든 확인 대기 묶음 n개(1~500) | `OK <n>` |
 
 모르는 명령은 `ERR unknown command: <첫 낱말>`, 인자가 틀리면 `ERR bad arguments`예요. 비밀번호는 답에도 로그에도 되풀이하지 않아요.
 

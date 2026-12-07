@@ -88,3 +88,32 @@ fn opts_log_receives_server_lines() {
     let _ = ts.hello_now();
     assert!(!log.lines().is_empty(), "서버 로그가 준 로그에 와야 해요");
 }
+
+/// `seed batches <n>`: 긴 목록을 보려고 `창동`에 폰 하나씩 든 확인 대기 묶음 n개(1~500)를 넣어요.
+#[test]
+fn seed_batches_for_long_lists() {
+    let ts = TestServer::start();
+    let pending = || -> i64 {
+        ts.read(|c| {
+            c.query_row(
+                "SELECT COUNT(*) FROM batches WHERE state = 'pending'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap()
+        })
+    };
+    let before = pending();
+    assert_eq!(ts.command("seed batches 3"), Ok("3".to_string()));
+    assert_eq!(pending(), before + 3);
+    let h = ts.pc_office("박시험");
+    let r = h.get("/pc/api/batches?state=pending");
+    assert_eq!(r.status, 200);
+    assert_eq!(
+        r.json()["batches"].as_array().unwrap().len() as i64,
+        before + 3
+    );
+    for bad in ["seed batches 0", "seed batches 501", "seed batches x"] {
+        assert_eq!(ts.command(bad), Err("bad arguments".to_string()), "{bad}");
+    }
+}

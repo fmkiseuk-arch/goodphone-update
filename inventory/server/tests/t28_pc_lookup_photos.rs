@@ -377,3 +377,33 @@ fn thumb_refuses_huge_header() {
     assert_eq!(h.get("/pc/api/session").status, 200);
     assert!(thumb(&pattern_jpeg(16, 16)).is_some());
 }
+
+/// `w`×`h` 무늬(흑백)를 점진(progressive) JPEG로. 점진 JPEG은 줄여 풀어도 계수를 그림 전체만큼 쥐어요.
+fn progressive_jpeg(w: u16, h: u16) -> Vec<u8> {
+    let px: Vec<u8> = (0..u32::from(h))
+        .flat_map(|y| (0..u32::from(w)).map(move |x| ((x / 8 + y / 8) % 256) as u8))
+        .collect();
+    let mut out = Vec::new();
+    let mut e = jpeg_encoder::Encoder::new(&mut out, 50);
+    e.set_progressive(true);
+    e.encode(&px, w, h, jpeg_encoder::ColorType::Luma).unwrap();
+    out
+}
+
+#[test]
+fn thumb_rejects_huge_progressive() {
+    let ts = TestServer::start();
+    let small = progressive_jpeg(64, 48);
+    assert!(thumb(&small).is_some());
+    let huge = progressive_jpeg(6000, 6000);
+    assert_eq!(size_of(&huge), (6000, 6000));
+    let sha = put_stored(&ts, &huge);
+    let h = ts.pc_office("박시험");
+    let r = h.get(&format!("/pc/photos/{sha}/thumb"));
+    assert_eq!(r.status, 404);
+    assert_eq!(r.code(), "not_found");
+    assert!(thumb(&huge).is_none());
+    let r = h.get(&format!("/pc/photos/{sha}"));
+    assert_eq!(r.status, 200);
+    assert_eq!(r.body, huge);
+}

@@ -503,3 +503,52 @@ fn import_line_rules() {
     assert_eq!(lines[1].colour, None);
     assert_eq!(lines[1].price, None);
 }
+
+/// 엑셀에서 복사한 줄은 칸이 탭으로 나뉘어요. 탭이 든 줄은 탭으로 나누고, 제어 글자가 든 칸은 그 줄을 `bad`로 보내요.
+#[test]
+fn import_tab_separated_excel_rows() {
+    let ts = TestServer::start();
+    let h = ts.pc_office("박시험");
+    let text = [
+        "모델명\t펫네임\t색상\t출고가",
+        "Galaxy S25\tS25\t블랙\t1,200,000",
+        "SM-T0001\t\u{7}\t\t1",
+        "SM-T0002 | 펫\u{7} | |",
+    ]
+    .join("\r\n");
+    let r = import(&h, &text, true);
+    assert_eq!(r.status, 200);
+    let v = r.json();
+    assert_eq!(v["add_names"], 1);
+    assert_eq!(v["add_colours"], 1);
+    assert_eq!(
+        v["bad"],
+        json!([{"line": 3, "why": "제어 글자가 있어요"},
+               {"line": 4, "why": "제어 글자가 있어요"}])
+    );
+    let (pet, price): (Option<String>, Option<i64>) = ts.read(|c| {
+        c.query_row(
+            "SELECT pet_name, release_price FROM model_names WHERE model_name = 'Galaxy S25'",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap()
+    });
+    assert_eq!(pet.as_deref(), Some("S25"));
+    assert_eq!(price, Some(1_200_000));
+    assert_eq!(
+        count(&ts, "SELECT COUNT(*) FROM models WHERE colour = '블랙'"),
+        1
+    );
+}
+
+/// 엑셀 돈 칸은 앞에 `₩`(또는 전각 `￦`)가 붙어 와요. 빼고 읽어요.
+#[test]
+fn import_price_with_won_sign() {
+    let text = ["M7\t\t\t₩1,200,000", "M8 | | | ￦ 299,000원"].join("\n");
+    let (lines, bad) = parse_import(&text).unwrap();
+    assert_eq!(bad, Vec::<Value>::new());
+    assert_eq!(lines.len(), 2);
+    assert_eq!(lines[0].price, Some(1_200_000));
+    assert_eq!(lines[1].price, Some(299_000));
+}

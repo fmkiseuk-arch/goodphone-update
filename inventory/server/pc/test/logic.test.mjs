@@ -6,7 +6,7 @@ import {
   retryText, tabsFor, parseHash, shouldLogout,
   markText, flagText, countText, supplierText, receiveText, stateText, modelText, appModelText, eventText,
   carrierText, eventLine,
-  statusRows, replacesQuestion, linesToList, deviceText, importText, addressText,
+  statusRows, replacesQuestion, linesToList, deviceText, importText, addressText, deviceActions,
 } from '../logic.js';
 
 test('titleFor: 확인 대기 수가 제목이 돼요', () => {
@@ -34,6 +34,13 @@ test('parseMoney: 쉼표·빈칸·끝의 원을 빼요', () => {
   assert.ok(Number.isNaN(parseMoney('12만')));
   assert.ok(Number.isNaN(parseMoney('1.5')));
   assert.ok(Number.isNaN(parseMoney('-5')));
+});
+
+test('parseMoney: 엑셀 돈 칸의 앞 ₩·￦를 빼요', () => {
+  assert.equal(parseMoney('₩1,200'), 1200);
+  assert.equal(parseMoney('￦1,200'), 1200);
+  assert.equal(parseMoney(' ₩ 1,200원 '), 1200);
+  assert.ok(Number.isNaN(parseMoney('1,200₩')));
 });
 
 test('fmtKst: 한국 시각 MM-DD HH:mm', () => {
@@ -249,4 +256,14 @@ test('replacesQuestion·linesToList·deviceText·importText·addressText', () =>
   assert.equal(importText({ add_names: 1, add_colours: 2, change: 1, same: 1 }), '새 모델명 1 · 새 색상 2 · 바뀜 1 · 그대로 1');
   assert.equal(addressText('https://inv.example.test'), 'https://inv.example.test');
   assert.equal(addressText(null), '설치 전이에요');
+});
+
+test('deviceActions: 기기 줄의 단추(거절된 줄도 해제할 수 있어요)', () => {
+  assert.deepEqual(deviceActions({ kind: 'pc', state: 'pending', shared: false }), ['approve', 'reject']);
+  assert.deepEqual(deviceActions({ kind: 'app', state: 'approved', shared: false }), ['share', 'release']);
+  assert.deepEqual(deviceActions({ kind: 'app', state: 'approved', shared: true }), ['release']);
+  assert.deepEqual(deviceActions({ kind: 'pc', state: 'approved', shared: false }), ['release']);
+  assert.deepEqual(deviceActions({ kind: 'pc', state: 'rejected', shared: false }), ['release']);
+  assert.deepEqual(deviceActions({ kind: 'app', state: 'rejected', shared: false }), ['release']);
+  assert.deepEqual(deviceActions({ kind: 'pc', state: 'released', shared: false }), []);
 });
