@@ -64,7 +64,7 @@ struct Inner {
     jobs: Mutex<Option<mpsc::Sender<Job>>>,
     writer: Mutex<Option<JoinHandle<()>>>,
     readers: Arc<ReadPool>,
-    /// 커밋된 쓰기 트랜잭션 수(업데이트의 '조용함', 계획 3a).
+    /// 바뀜 번호(`meta.chg`)를 올리고 커밋된 쓰기 트랜잭션 수(업데이트의 '조용함', 계획 3a).
     writes: Arc<AtomicU64>,
 }
 
@@ -114,7 +114,9 @@ impl Db {
         })
     }
 
-    /// 이 손잡이로 커밋된 쓰기 트랜잭션 수(연 뒤부터). 되돌린 쓰기와 다른 연결의 쓰기는 세지 않아요.
+    /// 이 손잡이로 커밋된 쓰기 트랜잭션 가운데 바뀜 번호(`meta.chg`)를 올린 것의 수(연 뒤부터): 직원이 한 일
+    /// (등록·확정·고치기·로그인)만 세요. 바뀐 줄이 없는 쓰기와 서버 자신의 기록(`local_kv`·`backup_runs`, 반려할 것
+    /// 없는 반려)은 세지 않아요. 되돌린 쓰기와 다른 연결의 쓰기도 세지 않아요.
     pub fn write_count(&self) -> u64 {
         self.inner.writes.load(Ordering::SeqCst)
     }
@@ -214,11 +216,13 @@ impl Db {
         let log = Arc::clone(&self.inner.log);
         let writes = Arc::clone(&self.inner.writes);
         let job: Job = Box::new(move |conn: &mut Connection| {
-            let result = run_in_transaction(conn, f);
-            // `Ok`는 커밋이 된 것뿐이에요. 기다리는 쪽이 답을 받기 전에 세요.
-            if result.is_ok() {
-                writes.fetch_add(1, Ordering::SeqCst);
-            }
+            let result = run_in_transaction(conn, f).map(|(value, changed)| {
+                // 커밋이 되고 바뀜 번호가 올랐을 때만이에요. 기다리는 쪽이 답을 받기 전에 세요.
+                if changed {
+                    writes.fetch_add(1, Ordering::SeqCst);
+                }
+                value
+            });
             log_failure(&log, "write", &result);
             reply.send(result)
         });
@@ -252,16 +256,23 @@ impl<T> Reply<T> {
     }
 }
 
-/// `BEGIN IMMEDIATE` 안에서 `f`를 돌려요. `Ok`면 `COMMIT`, `Err`·panic이면 `ROLLBACK`.
-fn run_in_transaction<T, F>(conn: &mut Connection, f: F) -> Result<T, ApiError>
+/// `BEGIN IMMEDIATE` 안에서 `f`를 돌려요. `Ok`면 `COMMIT`하고 (값, 바뀜 번호가 올랐는지), `Err`·panic이면
+/// `ROLLBACK`.
+fn run_in_transaction<T, F>(conn: &mut Connection, f: F) -> Result<(T, bool), ApiError>
 where
     F: FnOnce(&Transaction<'_>) -> Result<T, ApiError>,
 {
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let before = meta_chg(&tx);
     match panic::catch_unwind(AssertUnwindSafe(|| f(&tx))) {
         Ok(Ok(value)) => {
+            // 읽지 못하면 바뀐 것으로 쳐요(설치를 늦추는 쪽이 안전해요).
+            let changed = match (before, meta_chg(&tx)) {
+                (Some(a), Some(b)) => a != b,
+                _ => true,
+            };
             tx.commit()?;
-            Ok(value)
+            Ok((value, changed))
         }
         Ok(Err(e)) => {
             let _ = tx.rollback();
@@ -272,6 +283,12 @@ where
             Err(internal())
         }
     }
+}
+
+/// 바뀜 번호(`meta.chg`). 읽지 못하면 `None`.
+fn meta_chg(conn: &Connection) -> Option<i64> {
+    conn.query_row("SELECT chg FROM meta WHERE id = 1", [], |r| r.get(0))
+        .ok()
 }
 
 /// 빌린 읽기 연결. 놓을 때(panic으로 풀릴 때도) 연결을 풀에 되돌린 뒤 자리를 내줘요.

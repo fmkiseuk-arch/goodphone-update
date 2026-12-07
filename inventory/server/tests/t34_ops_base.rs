@@ -2,6 +2,7 @@
 //! 가짜 윈도우, 끝 요청, `run`의 표준 입력 멈춤).
 
 use goodphone_server::clock::{self, Clock, SystemClock};
+use goodphone_server::db::insert_with_random_id;
 use goodphone_server::ops::{self, kv_set, runlog, Restart};
 use goodphone_server::testkit::{free_port, TestServer, T0};
 use serde_json::json;
@@ -155,20 +156,39 @@ fn quiet_follows_write_count() {
     core.observe_writes(6, t + 3000);
     assert_eq!(core.quiet_ms(t + 3000), 0);
 
+    let supplier = |name: &'static str| {
+        move |tx: &rusqlite::Transaction| {
+            insert_with_random_id(
+                tx,
+                "INSERT INTO suppliers(supplier_id, name) VALUES (?1, ?2)",
+                &[&name],
+            )
+        }
+    };
     let before = ts.state.db.write_count();
+    // 바뀜 번호가 없는 서버 자신의 기록(`local_kv`)은 세지 않아요.
     ts.state
         .db
         .write_sync(move |tx| Ok(kv_set(tx, "ops_test", &json!(1), t)?))
         .expect("쓰기");
-    assert_eq!(ts.state.db.write_count(), before + 1);
+    assert_eq!(ts.state.db.write_count(), before);
     let got = ts
         .state
         .db
         .read_sync(|conn| Ok(ops::kv_get(conn, "ops_test")?))
         .expect("읽기");
     assert_eq!(got, Some(json!(1)));
-    // 실패한 쓰기는 세지 않아요.
-    let failed: Result<(), _> = ts.state.db.write_sync(|_tx| {
+    // 바뀜 번호를 올린 쓰기는 세요.
+    let add = supplier("조용함거래처1");
+    ts.state
+        .db
+        .write_sync(move |tx| Ok(add(tx)?))
+        .expect("쓰기");
+    assert_eq!(ts.state.db.write_count(), before + 1);
+    // 실패한(되돌린) 쓰기는 세지 않아요.
+    let add = supplier("조용함거래처2");
+    let failed: Result<(), _> = ts.state.db.write_sync(move |tx| {
+        add(tx)?;
         Err(goodphone_server::error::ApiError::of(
             goodphone_server::error::Code::Internal,
         ))
@@ -176,8 +196,7 @@ fn quiet_follows_write_count() {
     assert!(failed.is_err());
     assert_eq!(ts.state.db.write_count(), before + 1);
     // 시험 도구의 자기 연결로 쓴 것은 세지 않아요.
-    ts.write(|tx| kv_set(tx, "ops_test", &json!(2), t))
-        .expect("쓰기");
+    ts.write(supplier("조용함거래처3")).expect("쓰기");
     assert_eq!(ts.state.db.write_count(), before + 1);
 }
 
