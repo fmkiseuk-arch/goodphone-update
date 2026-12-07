@@ -408,13 +408,19 @@ fn open_survives_unwritable_folder() {
         std::fs::write(&file, b"x").unwrap();
         file.join("app")
     };
+    // 폴더 권한은 로그인까지 다 본 뒤에 되돌려요(먼저 되돌리면 root가 아닐 때 설치 번호가 적혀 버려요).
     let opened = AppCore::open(&dir, None, Timeouts::default(), Arc::new(TestClock::at(T0)));
+    let seen = opened.map(|core| {
+        let base = core.base();
+        let login = core.login("김시험", "0420", None).map(|_| ()).map_err(|e| e.code);
+        (base, login, core.calls("POST"))
+    });
     std::fs::set_permissions(&app, std::fs::Permissions::from_mode(0o755)).unwrap();
-    let core = opened.expect("쓰지 못해도 열려요");
-    assert_eq!(core.base(), BUILD_URL);
-    match core.login("김시험", "0420", None) {
-        Err(e) => assert_eq!(e.code, "storage"),
-        Ok(_) => panic!("설치 번호를 적지 못하면 로그인하지 않아요"),
+    let (base, login, posts) = seen.expect("쓰지 못해도 열려요");
+    assert_eq!(base, BUILD_URL);
+    match login {
+        Err(code) => assert_eq!(code, "storage"),
+        Ok(()) => panic!("설치 번호를 적지 못하면 로그인하지 않아요"),
     }
-    assert_eq!(core.calls("POST"), 0, "설치 번호를 적지 못하면 서버에 보내지 않아요");
+    assert_eq!(posts, 0, "설치 번호를 적지 못하면 서버에 보내지 않아요");
 }
