@@ -387,3 +387,34 @@ fn status_waiting_follows_the_wait_ticket() {
     core.logout(0).unwrap();
     assert_eq!(core.status()["waiting"], false);
 }
+
+// ---- 최종 검토 M1: 폰이 꽉 차도(쓰기 실패) 앱이 열려요 ----
+
+#[test]
+fn open_survives_unwritable_folder() {
+    use std::os::unix::fs::PermissionsExt;
+    let t = TempDir::new();
+    let app = t.path().join("app");
+    std::fs::create_dir_all(&app).unwrap();
+    // 우리 도메인 밖 주소가 저장돼 있으면 열 때 지우려고 써요(그 쓰기도 실패해요).
+    std::fs::write(app.join("local.json"), json!({"base_url":"https://inv.other.test"}).to_string()).unwrap();
+    std::fs::set_permissions(&app, std::fs::Permissions::from_mode(0o555)).unwrap();
+    let dir = if std::fs::write(app.join("probe"), b"x").is_err() {
+        app.clone()
+    } else {
+        println!("알림: root라서 읽기 전용(0555) 폴더에도 써져요. 부모가 보통 파일인 경로로 쓰기를 막아요");
+        let _ = std::fs::remove_file(app.join("probe"));
+        let file = t.path().join("file");
+        std::fs::write(&file, b"x").unwrap();
+        file.join("app")
+    };
+    let opened = AppCore::open(&dir, None, Timeouts::default(), Arc::new(TestClock::at(T0)));
+    std::fs::set_permissions(&app, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let core = opened.expect("쓰지 못해도 열려요");
+    assert_eq!(core.base(), BUILD_URL);
+    match core.login("김시험", "0420", None) {
+        Err(e) => assert_eq!(e.code, "storage"),
+        Ok(_) => panic!("설치 번호를 적지 못하면 로그인하지 않아요"),
+    }
+    assert_eq!(core.calls("POST"), 0, "설치 번호를 적지 못하면 서버에 보내지 않아요");
+}

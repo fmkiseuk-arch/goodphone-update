@@ -175,6 +175,11 @@
     fake['plugin:boxscan|scan_live'] = () => scan([phone({ number: '0000007' }), phone({ brand: '아이폰', number: 'TESTSN0007', source: '자동', raw: 'STESTSN0007', format: 'CODE_128', code: null })], 'tok-lookup');
   }
 
+  if (CASE === 'off') {
+    // 재고 쪽을 열지 못한 앱(src-tauri가 inv_off로 답해요). 0단계 명령은 그대로예요.
+    const off = { code: 'inv_off', message: '재고 앱을 열지 못했어요. 폰 저장 공간을 비우고 앱을 다시 켜 주세요. [그냥 찍기(0단계 시험)]는 쓸 수 있어요', retry_after_s: null };
+    for (const name of Object.keys(fake)) if (name.startsWith('inv_')) fake[name] = () => reject(off);
+  }
   if (CASE === 'waitretry') {
     // 승인 기다림: 처음 물을 때는 연결이 끊기고, 다음에는 승인돼요.
     let signed = false;

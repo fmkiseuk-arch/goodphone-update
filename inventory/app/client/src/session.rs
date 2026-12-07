@@ -166,9 +166,9 @@ fn parse_me(v: Option<&Value>) -> Option<Me> {
 
 impl AppCore {
     /// 주소: 인자(시험용, 저장하지 않아요) → 우리 도메인 안의 저장된 주소 → 빌드 주소(저장된 값은 지워요).
+    /// 쓰기가 실패해도(폰이 꽉 참) 열어요: 설치 번호는 로그인이 만들고 못 만들면 `storage`로 알려요.
     pub fn open(dir: &Path, base: Option<&str>, t: Timeouts, clock: Arc<dyn PhoneClock>) -> io::Result<AppCore> {
         let store = Store::open(dir)?;
-        store.install_id()?;
         let base = match base {
             Some(b) => b.to_string(),
             None => {
@@ -177,7 +177,7 @@ impl AppCore {
                     Some(u) => u,
                     None => {
                         if saved.is_some() {
-                            store.update_local(|l| l.base_url = None)?;
+                            let _ = store.update_local(|l| l.base_url = None);
                         }
                         BUILD_URL.to_string()
                     }

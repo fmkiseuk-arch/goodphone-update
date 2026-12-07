@@ -17,11 +17,14 @@ let afterLogin = null;
 
 const app = {
   status: null,
+  /** 재고 쪽을 열지 못했으면(inv_off) 그 글. 로그인 화면에 보이고 [로그인]을 막아요(0단계는 그대로 돼요). */
+  off: null,
   async refresh() {
     try {
       app.status = await call('inv_status');
-    } catch {
+    } catch (e) {
       // 상태를 못 받아도 앞의 상태로 계속 써요
+      if (e.code === 'inv_off') app.off = e.message;
     }
     renderHome(app.status);
     return app.status;

@@ -96,6 +96,11 @@ async function submit() {
 
 export function showLogin() {
   show('inv-login');
+  if (app && app.off) {
+    say($('login-msg'), app.off);
+    $('btn-login').disabled = true;
+    return;
+  }
   if (app && app.status && app.status.waiting && !waitTimer) resumeWaiting();
 }
 

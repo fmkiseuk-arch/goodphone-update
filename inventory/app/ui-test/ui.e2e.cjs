@@ -308,6 +308,15 @@ async function main() {
     check((await twice()) === 1, 'confirms:2 로그아웃이 한 번이 아니에요');
     await clean(step);
 
+    step = '10b. 재고 쪽을 못 열면 까닭을 보이고 0단계는 돼요';
+    await open('off');
+    await visible('inv-login');
+    await page.getByText('재고 앱을 열지 못했어요. 폰 저장 공간을 비우고 앱을 다시 켜 주세요.', { exact: false }).waitFor({ timeout: 5000 });
+    check(await button('로그인').isDisabled(), '재고 쪽을 못 열었는데 [로그인]이 눌려요');
+    await button('그냥 찍기(0단계 시험)').click();
+    await visible('home');
+    await clean(step);
+
     // 여기부터 페이지 시계를 가짜로 바꿔요(시간은 그대로 흐르고, 30초 묻기를 건너뛸 수 있어요).
     await page.clock.install();
 

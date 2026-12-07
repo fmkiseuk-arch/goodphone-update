@@ -81,9 +81,9 @@ fn remove_tmps(dir: &Path) {
 }
 
 impl Store {
-    /// 폴더를 열어요. 지난번에 남은 `*.tmp`는 지워요.
+    /// 폴더를 열어요. 지난번에 남은 `*.tmp`는 지워요. 폴더를 못 만들어도(폰이 꽉 참) 열어요: 쓰기마다 그 실패를 돌려줘요.
     pub fn open(dir: &Path) -> io::Result<Store> {
-        fs::create_dir_all(dir)?;
+        let _ = fs::create_dir_all(dir);
         remove_tmps(dir);
         Ok(Store { dir: dir.to_path_buf(), lock: Mutex::new(()), seq: AtomicU64::new(0), shape: Mutex::new(BTreeSet::new()) })
     }
