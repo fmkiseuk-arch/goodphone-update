@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>굳폰 재고 설치</title>
+<link rel="stylesheet" href="/setup.css">
+<script type="module" src="/setup.js"></script>
+</head>
+<body>
+<main id="app">
+  <h1>굳폰 재고 서버 설치</h1>
+  <p class="muted">이 화면은 가게 PC에서만 열려요.</p>
+  <section id="state-box" class="box">
+    <h2>상태</h2>
+    <p id="state-text">읽는 중이에요…</p>
+  </section>
+  <section id="login-box" class="box" hidden>
+    <h2>관리자 로그인</h2>
+    <form id="login-form" autocomplete="off">
+      <label for="admin-pin">관리자 비밀번호</label>
+      <input id="admin-pin" type="password" inputmode="numeric" maxlength="64" required>
+      <button type="submit" id="login-button">로그인</button>
+    </form>
+    <p id="login-error" class="bad" hidden></p>
+  </section>
+</main>
+</body>
+</html>

@@ -17,16 +17,16 @@ use goodphone_server::config::ServerConfig;
 use goodphone_server::disk::RealDisk;
 use goodphone_server::door::http::HttpDoor;
 use goodphone_server::launcher::{self, LaunchOpts, LaunchTiming, Launcher, StopSignal};
-use goodphone_server::log::Log;
+use goodphone_server::log::{io_kind, Log};
 use goodphone_server::ops::win::NoWin;
-use goodphone_server::{build_state, jobs, restore, selftest, serve, server_version, Parts};
+use goodphone_server::{build_state, jobs, restore, selftest, serve, server_version, setup, Parts};
 use std::ffi::OsString;
 use std::io::Read;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::Arc;
-use tokio::sync::oneshot;
+use tokio::sync::{oneshot, watch};
 
 const USAGE: &str = "사용법: goodphone-server run --data-dir <폴더> [--listen 127.0.0.1:47180] \
 [--program-dir <폴더>] [--setup-listen 127.0.0.1:<포트>] [--supervised]
@@ -181,6 +181,11 @@ fn restore_command(folder: PathBuf, cfg: ServerConfig) -> ExitCode {
     }
 }
 
+/// 멈춤 신호(`true`)가 올 때까지 기다려요(보내는 쪽이 사라져도 끝나요).
+async fn stopped(mut rx: watch::Receiver<bool>) {
+    let _ = rx.wait_for(|stop| *stop).await;
+}
+
 /// 표준 입력이 끝나면(EOF·읽기 실패) 알려 줘요. 읽는 것은 버려요.
 fn stdin_closed() -> oneshot::Receiver<()> {
     let (tx, rx) = oneshot::channel();
@@ -236,6 +241,7 @@ fn main() -> ExitCode {
         return ExitCode::from(2);
     };
     let listen = cfg.listen;
+    let setup_listen = cfg.setup_listen;
     let logs = cfg.logs_dir();
     let log = if supervised {
         Log::files(logs, "server")
@@ -284,12 +290,30 @@ fn main() -> ExitCode {
                 ("version", server_version().to_string()),
             ],
         );
+        // 설치 화면(47181): 듣지 못하면 로그만 남기고 앱 API는 그대로 켜요.
+        let setup_listener = match setup_listen {
+            Some(at) => match tokio::net::TcpListener::bind(at).await {
+                Ok(l) => {
+                    log.line("setup_start", &[("listen", at.to_string())]);
+                    Some(l)
+                }
+                Err(e) => {
+                    log.line(
+                        "setup_listen_failed",
+                        &[("listen", at.to_string()), ("kind", io_kind(&e))],
+                    );
+                    None
+                }
+            },
+            None => None,
+        };
         // 켠 뒤 첫 `hello`와 그 문 열기 타이머가 여기서 시작해요(그때까지 앱 API는 `hello`만 답해요).
         let jobs = jobs::start(&state);
-        // 멈춤: 시작 프로그램 밑이면 표준 입력이 끝날 때, 그리고 서버 안의 일이 멈춤을 부를 때.
+        // 멈춤: 시작 프로그램 밑이면 표준 입력이 끝날 때, 그리고 서버 안의 일이 멈춤을 부를 때. 두 서버가 같이 멈춰요.
         let stdin_eof = supervised.then(stdin_closed);
         let stop_core = Arc::clone(&state.core);
-        let shutdown = async move {
+        let (stop_tx, stop_rx) = watch::channel(false);
+        let stopper = tokio::spawn(async move {
             match stdin_eof {
                 Some(eof) => {
                     tokio::select! {
@@ -301,10 +325,26 @@ fn main() -> ExitCode {
                     stop_core.exit_wait().await;
                 }
             }
-        };
-        let served = serve(state, listener, shutdown)
+            let _ = stop_tx.send(true);
+        });
+        let setup_task = setup_listener.map(|l| {
+            tokio::spawn(setup::serve_setup(
+                Arc::clone(&state),
+                l,
+                stopped(stop_rx.clone()),
+            ))
+        });
+        let served = serve(state, listener, stopped(stop_rx))
             .await
             .map_err(|e| format!("서버가 멈췄어요: {e}"));
+        stopper.abort();
+        if let Some(task) = setup_task {
+            if served.is_ok() {
+                let _ = task.await;
+            } else {
+                task.abort();
+            }
+        }
         jobs.stop();
         served
     });

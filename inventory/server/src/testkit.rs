@@ -91,6 +91,8 @@ pub struct Opts {
     pub win: Option<Arc<FakeWin>>,
     /// 프로그램 폴더(계획 3a의 `current`·`versions/`·`staging/`). `None`이면 없어요.
     pub program_dir: Option<PathBuf>,
+    /// 설치 화면(47181)도 `127.0.0.1:0`에서 띄워요(`TestServer::setup_base`).
+    pub setup: bool,
 }
 
 impl Default for Opts {
@@ -111,6 +113,7 @@ impl Default for Opts {
             log: None,
             win: None,
             program_dir: None,
+            setup: false,
         }
     }
 }
@@ -125,6 +128,9 @@ pub struct TestServer {
     pub disk: Arc<FakeDisk>,
     pub log: Arc<Log>,
     pub win: Arc<FakeWin>,
+    /// 설치 화면 주소 `http://127.0.0.1:<포트>`(`Opts.setup`일 때만).
+    pub setup_base: Option<String>,
+    setup: bool,
     timing: Timing,
     jobs: bool,
     wait_gate: bool,
@@ -144,6 +150,7 @@ struct Pieces {
     log: Arc<Log>,
     win: Arc<FakeWin>,
     program_dir: Option<PathBuf>,
+    setup: bool,
     timing: Timing,
     jobs: bool,
     wait_gate: bool,
@@ -152,7 +159,7 @@ struct Pieces {
 }
 
 /// 서버 스레드가 켠 뒤 알려 주는 것(상태, 듣는 주소, 런타임 손잡이). 못 켜면 까닭 글이에요.
-type Ready = Result<(St, SocketAddr, Handle), String>;
+type Ready = Result<(St, SocketAddr, Option<SocketAddr>, Handle), String>;
 
 impl TestServer {
     /// 기본 선택으로 띄워요.
@@ -179,6 +186,7 @@ impl TestServer {
             log: o.log.unwrap_or_else(Log::memory),
             win: o.win.unwrap_or_else(FakeWin::new),
             program_dir: o.program_dir,
+            setup: o.setup,
             timing: o.timing,
             jobs: o.jobs,
             wait_gate: o.wait_gate,
@@ -200,6 +208,7 @@ impl TestServer {
             log: Arc::clone(&self.log),
             win: Arc::clone(&self.win),
             program_dir: self.program_dir.clone(),
+            setup: self.setup,
             timing: self.timing,
             jobs: self.jobs,
             wait_gate: self.wait_gate,
@@ -229,6 +238,7 @@ impl TestServer {
             log: Log::memory(),
             win: Arc::clone(&self.win),
             program_dir: None,
+            setup: self.setup,
             timing: self.timing,
             jobs: self.jobs,
             wait_gate: self.wait_gate,
@@ -236,6 +246,15 @@ impl TestServer {
             temp: Some(temp),
         };
         launch(pieces, false)
+    }
+
+    /// 설치 화면(47181) 손님: `setup_base`에 `Origin: <setup_base>`를 단 손님(`Opts.setup`이 아니면 시험이 멈춰요).
+    pub fn setup(&self) -> Http {
+        let base = self
+            .setup_base
+            .clone()
+            .unwrap_or_else(|| panic!("설치 화면 없이 띄운 시험 서버예요(Opts.setup)"));
+        Http::new(&base).with_header("Origin", &base)
     }
 
     /// `update_keys()`로 서명한 판 정보(크기·SHA-256은 `exe_gz`의 것).
@@ -857,13 +876,14 @@ fn launch(p: Pieces, world: bool) -> TestServer {
     };
     let world_door = world.then(|| Arc::clone(&p.door));
     let with_jobs = p.jobs;
+    let with_setup = p.setup;
     let (ready_tx, ready_rx) = mpsc::channel::<Ready>();
     let (stop_tx, stop_rx) = oneshot::channel::<()>();
     let thread = thread::Builder::new()
         .name("test-server".to_string())
-        .spawn(move || run_server(parts, world_door, with_jobs, ready_tx, stop_rx))
+        .spawn(move || run_server(parts, world_door, with_jobs, with_setup, ready_tx, stop_rx))
         .unwrap_or_else(|e| panic!("시험 서버 스레드를 만들지 못했어요: {e}"));
-    let (state, addr, runtime) = match ready_rx.recv() {
+    let (state, addr, setup_addr, runtime) = match ready_rx.recv() {
         Ok(Ok(ready)) => ready,
         Ok(Err(why)) => {
             let _ = thread.join();
@@ -882,6 +902,8 @@ fn launch(p: Pieces, world: bool) -> TestServer {
         disk: p.disk,
         log: p.log,
         win: p.win,
+        setup_base: setup_addr.map(|a| format!("http://{a}")),
+        setup: p.setup,
         timing: p.timing,
         jobs: p.jobs,
         wait_gate: p.wait_gate,
@@ -906,6 +928,7 @@ fn run_server(
     parts: Parts,
     world: Option<Arc<FakeDoor>>,
     with_jobs: bool,
+    with_setup: bool,
     ready: mpsc::Sender<Ready>,
     stop: oneshot::Receiver<()>,
 ) {
@@ -931,6 +954,22 @@ fn run_server(
             return;
         }
     };
+    let setup = if with_setup {
+        let bound = runtime
+            .block_on(TcpListener::bind((Ipv4Addr::LOCALHOST, 0)))
+            .and_then(|l| Ok((l.local_addr()?, l)));
+        match bound {
+            Ok(bound) => Some(bound),
+            Err(e) => {
+                state.db.clone().close();
+                let _ = ready.send(Err(format!("설치 화면 포트에서 듣지 못했어요: {e}")));
+                return;
+            }
+        }
+    } else {
+        None
+    };
+    let setup_addr = setup.as_ref().map(|(a, _)| *a);
     let jobs = if with_jobs {
         let _in_runtime = runtime.enter();
         Some(jobs::start(&state))
@@ -939,10 +978,20 @@ fn run_server(
         None
     };
     if ready
-        .send(Ok((Arc::clone(&state), addr, runtime.handle().clone())))
+        .send(Ok((
+            Arc::clone(&state),
+            addr,
+            setup_addr,
+            runtime.handle().clone(),
+        )))
         .is_ok()
     {
-        runtime.block_on(serve_until_stopped(Arc::clone(&state), listener, stop));
+        runtime.block_on(serve_until_stopped(
+            Arc::clone(&state),
+            listener,
+            setup.map(|(_, l)| l),
+            stop,
+        ));
     }
     if let Some(jobs) = jobs {
         jobs.stop();
@@ -965,10 +1014,28 @@ fn listen(state: &St) -> std::io::Result<(Runtime, TcpListener, SocketAddr)> {
 
 /// 멈춤 신호가 올 때까지(또는 `TestServer`가 사라질 때까지) 들어요. 신호 뒤에는 처리 중인 요청을
 /// `STOP_GRACE`까지만 기다려요.
-async fn serve_until_stopped(state: St, listener: TcpListener, stop: oneshot::Receiver<()>) {
+async fn serve_until_stopped(
+    state: St,
+    listener: TcpListener,
+    setup: Option<TcpListener>,
+    stop: oneshot::Receiver<()>,
+) {
     let (stopping, stopped) = oneshot::channel::<()>();
+    // 설치 화면(47181)도 같은 멈춤 신호로 멈춰요.
+    let (setup_stop, setup_wait) = tokio::sync::watch::channel(false);
+    let setup_task = setup.map(|l| {
+        let mut wait = setup_wait.clone();
+        tokio::spawn(crate::setup::serve_setup(
+            Arc::clone(&state),
+            l,
+            async move {
+                let _ = wait.wait_for(|stop| *stop).await;
+            },
+        ))
+    });
     let signal = async move {
         let _ = stop.await;
+        let _ = setup_stop.send(true);
         let _ = stopping.send(());
     };
     let grace = async move {
@@ -981,6 +1048,9 @@ async fn serve_until_stopped(state: St, listener: TcpListener, stop: oneshot::Re
     tokio::select! {
         _ = serve(state, listener, signal) => {}
         _ = grace => {}
+    }
+    if let Some(task) = setup_task {
+        let _ = tokio::time::timeout(STOP_GRACE, task).await;
     }
 }
 

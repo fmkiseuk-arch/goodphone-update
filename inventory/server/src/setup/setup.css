@@ -1,0 +1,62 @@
+/* 설치 화면 모양: 시스템 글꼴과 간단한 칸·단추. */
+:root {
+  --ink: #1d2330;
+  --muted: #5d6675;
+  --line: #d5d9e0;
+  --soft: #f3f5f8;
+  --blue: #1f5fbf;
+  --bad: #b3261e;
+}
+
+* { box-sizing: border-box; }
+
+body {
+  margin: 0;
+  font-family: system-ui, -apple-system, "Segoe UI", "Malgun Gothic", "Apple SD Gothic Neo", sans-serif;
+  font-size: 15px;
+  line-height: 1.45;
+  color: var(--ink);
+  background: #fff;
+}
+
+#app { max-width: 720px; margin: 0 auto; padding: 16px 16px 48px; }
+
+h1 { font-size: 20px; margin: 0 0 4px; }
+h2 { font-size: 17px; margin: 0 0 8px; }
+
+.muted { color: var(--muted); }
+.bad { color: var(--bad); }
+
+.box {
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 12px 16px;
+  margin: 16px 0;
+  background: var(--soft);
+}
+
+label { display: block; margin: 0 0 4px; }
+
+input {
+  font: inherit;
+  padding: 6px 8px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  width: 100%;
+  max-width: 280px;
+}
+
+button {
+  font: inherit;
+  margin-top: 8px;
+  padding: 6px 14px;
+  border: 1px solid var(--blue);
+  border-radius: 6px;
+  background: var(--blue);
+  color: #fff;
+  cursor: pointer;
+}
+
+button:disabled { opacity: 0.6; cursor: default; }
+
+[hidden] { display: none !important; }
