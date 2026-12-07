@@ -4,6 +4,8 @@
 
 가게 PC에서 도는 재고 서버예요. 이 폴더는 계획 1A, 곧 폰 앱이 쓰는 앱 API(`/api/v1`)와 그 밑의 DB·로그인·출퇴근 입구 연결·입고 받기·사진 받기·번호 찾기까지를 맡아요.
 
+사장님이 따라 하는 설치 안내서는 [`../docs/1단계-설치-안내.md`](../docs/1단계-설치-안내.md)예요. 개발자 글은 맨 아래 '개발자 메모'에 둬요.
+
 - 1B: PC 화면과 PC용 API
 - 2: 출퇴근 입구(구글 앱스 스크립트)
 - 3: 윈도우 운영(백업·업데이트)
@@ -83,3 +85,34 @@ cargo build --release --locked
 ```
 
 `testkit` 기능을 넣지 않아요. 한 요청이 panic 해도 서버가 죽지 않게 `panic = "unwind"`로 둬요.
+
+## 개발자 메모
+
+사장님 안내서: [`../docs/1단계-설치-안내.md`](../docs/1단계-설치-안내.md). 사장님 글에는 터미널 명령을 넣지 않아요. 개발자 일은 여기 적어요.
+
+**업데이트 서명 열쇠**
+
+- 모양: 씨앗은 소문자 16진수 64자(32바이트)예요. 서버와 서명 도구는 ring `Ed25519KeyPair::from_seed_and_public_key`로 씨앗과 공개 열쇠를 함께 읽어서, 짝이 틀리면 서명하지 않아요.
+- 흐름: 개발자가 Google Drive 커넥터로 `inventory/tools/keygen.html`을 사장님 드라이브에 올려요 → 사장님이 안내서 1절을 해요(비밀 열쇠는 GitHub 비밀값 `UPDATE_SIGNING_KEY`에만 들어가요) → 사장님이 보낸 공개 열쇠를 `src/update/update_key.hex`에 커밋해요. 저장소의 `update_key.hex`는 그 전까지 0 64자이고, 0이면 서버가 업데이트를 받지 않아요.
+- `cargo run --example update_key -- keygen`은 시험·예비용이에요. 사장님에게는 쓰지 않아요.
+- 열쇠 바꾸기: 사장님이 안내서 1절을 다시 해요 → 새 공개 열쇠로 `update_key.hex`를 커밋 → 새 zip → 이미 깐 PC는 그 zip으로 `설치.cmd` 메뉴 1(박힌 공개 열쇠가 바뀌어 저절로 업데이트가 안 돼요).
+
+**꾸러미 올리기**
+
+- `.github/workflows/inventory-server.yml`(이름 **재고 서버**)은 이 가지에 push 하거나 손으로 돌릴 때만 돌아요. 릴리스·태그는 만들지 않아요.
+- Actions → **재고 서버** → 마지막 실행의 Actions 꾸러미 `goodphone-server-<판>`(파일 셋: `goodphone-server-<판>.exe.gz`, `.json`, `.zip`)을 받아요.
+- 개발자(관리 세션)가 Google Drive 커넥터로 사장님 드라이브 [재고 서버 업데이트]에 exe.gz·json·zip을 올려요. 커넥터로 만든 파일이라 출퇴근 `invMine_`이 받아들여요. 사장님은 올리지 않아요.
+- 비밀값 `UPDATE_SIGNING_KEY`가 아직 없으면 `package` 작업은 알림만 남기고 꾸러미를 만들지 않아요(작업은 빨갛게 되지 않아요).
+
+**시험 명령**
+
+```
+cd inventory/server && cargo test --locked
+cd inventory/server && GP_REQUIRE_NODE=1 cargo test --locked --test t40_update_sign
+cd inventory/server && cargo build --locked --features e2e --example fake_cloudflared
+cd inventory/server && cargo test --locked --features e2e --test t55_e2e
+```
+
+- `GP_REQUIRE_NODE=1`이면 `node`가 없을 때 `keygen.html` 시험이 건너뛰지 않고 실패해요(CI는 늘 켜요).
+- `e2e` 피처는 시험 전용이에요(가짜 출퇴근 주소 바꾸기 `GP_E2E_DOOR`, 바쁜 때 끄기 `GP_E2E_NOT_BUSY`, 확정 기다림 `GP_E2E_CONFIRM_SECS`). 서명하는 빌드에는 넣지 않아요.
+- 윈도우 서비스 끝에서 끝(`windows_service_lifecycle`)은 `GP_WINDOWS_E2E=1`일 때만 돌아요. 진짜 `C:\Program Files`·`C:\ProgramData`와 서비스를 만들고 지워서, 깨끗한 CI 머신(`windows-e2e` 작업)에서만 돌려요. `fake_cloudflared` 예제를 먼저 빌드해야 해요.
