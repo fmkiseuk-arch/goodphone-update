@@ -15,13 +15,13 @@
 //! `service --program-dir <폴더> --data-dir <폴더> [--listen …] [--setup-listen …]`은 윈도우 서비스가 부르는 시작
 //! 프로그램이에요(서비스 관리자가 멈추라고 하면 멈춰요). 손으로 부르거나 다른 OS면 끝 코드 2예요.
 //!
-//! `install [--program-dir <폴더>] [--data-dir <폴더>] [--account virtual|system] [--no-open]`은 이 exe를 가게 PC에
-//! 서비스로 깔아요(관리자 권한, 윈도우만). 끝 코드 0 = 됨, 1 = 실패, 2 = 사용법 틀림·권한 없음·다른 OS.
-//! `uninstall [--program-dir] [--data-dir] [--delete-data] [--remove-cloudflared]`는 지워요(데이터 폴더는 고르지
-//! 않으면 남겨요). `setup-key [--data-dir]`은 설치 화면 한 번 열쇠를 만들어 브라우저로 열어요(열쇠 글은 찍지 않아요).
+//! `install [--program-dir <폴더>] [--data-dir <폴더>] [--account virtual|system] [--no-open] [--from-cmd]`은 이 exe를
+//! 가게 PC에 서비스로 깔아요(관리자 권한, 윈도우만. `--from-cmd`는 `설치.cmd`의 메뉴와 물음). 끝 코드 0 = 됨, 1 = 실패, 2 = 사용법 틀림·권한 없음·다른 OS.
+//! `uninstall [--program-dir] [--data-dir] [--delete-data] [--remove-cloudflared] [--from-cmd]`는 지워요(데이터 폴더는
+//! 고르지 않으면 남겨요. `--from-cmd`는 `지우기.cmd`가 연결 프로그램도 지울지 물어요). `setup-key [--data-dir]`은 설치 화면 한 번 열쇠를 만들어 브라우저로 열어요(열쇠 글은 찍지 않아요).
 //! `version`은 판 번호 한 줄이에요. `restore`·`setup-key`의 `--data-dir`은 윈도우에서 빼면 기본 데이터 폴더(관리자만)예요.
 
-use goodphone_server::clock::{Clock, SystemClock};
+use goodphone_server::clock::SystemClock;
 use goodphone_server::config::ServerConfig;
 use goodphone_server::disk::RealDisk;
 use goodphone_server::door::http::HttpDoor;
@@ -51,8 +51,10 @@ const USAGE: &str = "사용법: goodphone-server run --data-dir <폴더> [--list
 [--setup-listen 127.0.0.1:47181]
        goodphone-server service --program-dir <폴더> --data-dir <폴더> [--listen 127.0.0.1:47180] \
 [--setup-listen 127.0.0.1:47181]
-       goodphone-server install [--program-dir <폴더>] [--data-dir <폴더>] [--account virtual|system] [--no-open]
-       goodphone-server uninstall [--program-dir <폴더>] [--data-dir <폴더>] [--delete-data] [--remove-cloudflared]
+       goodphone-server install [--program-dir <폴더>] [--data-dir <폴더>] [--account virtual|system] [--no-open] \
+[--from-cmd]
+       goodphone-server uninstall [--program-dir <폴더>] [--data-dir <폴더>] [--delete-data] [--remove-cloudflared] \
+[--from-cmd]
        goodphone-server setup-key [--data-dir <폴더>]
        goodphone-server version";
 
@@ -297,6 +299,8 @@ struct InstallArgs {
     data_dir: Option<PathBuf>,
     account: Account,
     open_setup: bool,
+    /// `설치.cmd`에서 불렀어요(메뉴와 연결 프로그램 물음).
+    from_cmd: bool,
 }
 
 /// `install [--program-dir <P>] [--data-dir <D>] [--account virtual|system] [--no-open]`.
@@ -306,12 +310,14 @@ fn parse_install(rest: Vec<OsString>) -> Option<InstallArgs> {
         data_dir: None,
         account: install::DEFAULT_ACCOUNT,
         open_setup: true,
+        from_cmd: false,
     };
     let mut account_given = false;
     let mut args = rest.into_iter();
     while let Some(flag) = args.next() {
         match flag.to_str()? {
             "--no-open" if a.open_setup => a.open_setup = false,
+            "--from-cmd" if !a.from_cmd => a.from_cmd = true,
             "--program-dir" if a.program_dir.is_none() => {
                 a.program_dir = Some(PathBuf::from(args.next().filter(|v| !v.is_empty())?))
             }
@@ -374,6 +380,17 @@ fn install_command(rest: Vec<OsString>) -> ExitCode {
         open_setup: a.open_setup,
         cf_token: None,
     };
+    if a.from_cmd {
+        let stdin = std::io::stdin();
+        return match install::run::install_from_cmd(opts, &mut stdin.lock(), &mut std::io::stdout())
+        {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(why) => {
+                eprintln!("설치를 마치지 못했어요: {why}");
+                ExitCode::FAILURE
+            }
+        };
+    }
     let found = install::run::found_now(&program_dir);
     let steps = match install::plan(&opts, &found) {
         Ok(steps) => steps,
@@ -416,41 +433,21 @@ fn setup_key_command(rest: Vec<OsString>) -> ExitCode {
         Ok(dir) => dir,
         Err(code) => return code,
     };
-    let cfg = ServerConfig::new(data_dir);
-    let key = match goodphone_server::setup::gate::write_one_time_key(&cfg, SystemClock.pc_now_ms())
-    {
-        Ok(key) => key,
-        Err(e) => {
-            eprintln!("열쇠를 만들지 못했어요({})", io_kind(&e));
-            return ExitCode::FAILURE;
+    match install::run::rekey(&data_dir, &mut std::io::stdout()) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(why) => {
+            eprintln!("{why}");
+            ExitCode::FAILURE
         }
-    };
-    #[cfg(windows)]
-    {
-        match goodphone_server::winsvc::open_browser(&install::setup_url(Some(&key))) {
-            Ok(()) => {
-                println!("설치 화면을 열었어요. 10분 안에, 한 번만 열려요.");
-                ExitCode::SUCCESS
-            }
-            Err(_) => {
-                eprintln!("브라우저를 못 열었어요. 설치.cmd를 다시 실행해 2를 골라요.");
-                ExitCode::FAILURE
-            }
-        }
-    }
-    #[cfg(not(windows))]
-    {
-        drop(key);
-        println!("열쇠를 만들었어요(10분). 이 OS에서는 브라우저를 열지 않아요.");
-        ExitCode::SUCCESS
     }
 }
 
-/// `uninstall`의 인자: (프로그램 폴더, 데이터 폴더, 데이터도 지우기, 연결 프로그램도 지우기).
-type UninstallArgs = (Option<PathBuf>, Option<PathBuf>, bool, bool);
+/// `uninstall`의 인자: (프로그램 폴더, 데이터 폴더, 데이터도 지우기, 연결 프로그램도 지우기, `지우기.cmd`).
+type UninstallArgs = (Option<PathBuf>, Option<PathBuf>, bool, bool, bool);
 
 fn parse_uninstall(rest: Vec<OsString>) -> Option<UninstallArgs> {
-    let (mut p, mut d, mut delete_data, mut remove_cf) = (None, None, false, false);
+    let (mut p, mut d, mut delete_data, mut remove_cf, mut from_cmd) =
+        (None, None, false, false, false);
     let mut args = rest.into_iter();
     while let Some(flag) = args.next() {
         match flag.to_str()? {
@@ -462,10 +459,11 @@ fn parse_uninstall(rest: Vec<OsString>) -> Option<UninstallArgs> {
             }
             "--delete-data" if !delete_data => delete_data = true,
             "--remove-cloudflared" if !remove_cf => remove_cf = true,
+            "--from-cmd" if !from_cmd => from_cmd = true,
             _ => return None,
         }
     }
-    Some((p, d, delete_data, remove_cf))
+    Some((p, d, delete_data, remove_cf, from_cmd))
 }
 
 /// `uninstall` 명령(윈도우·관리자 권한만).
@@ -474,7 +472,7 @@ fn uninstall_command(rest: Vec<OsString>) -> ExitCode {
         eprintln!("윈도우에서만 돼요");
         return ExitCode::from(2);
     }
-    let Some((p, d, delete_data, remove_cf)) = parse_uninstall(rest) else {
+    let Some((p, d, delete_data, mut remove_cf, from_cmd)) = parse_uninstall(rest) else {
         eprintln!("{USAGE}");
         return ExitCode::from(2);
     };
@@ -494,6 +492,11 @@ fn uninstall_command(rest: Vec<OsString>) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    if from_cmd {
+        let stdin = std::io::stdin();
+        remove_cf |=
+            install::run::ask_remove_cloudflared(&mut stdin.lock(), &mut std::io::stdout());
+    }
     let found = install::run::found_now(&program_dir);
     let steps = install::uninstall_plan(&program_dir, &data_dir, delete_data, remove_cf, &found);
     match install::run::run_plan(&steps, &mut std::io::stdout()) {

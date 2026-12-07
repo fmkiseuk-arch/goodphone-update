@@ -254,6 +254,45 @@ pub fn uninstall_plan(
     steps
 }
 
+/// `설치.cmd` 메뉴의 고름.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MenuChoice {
+    /// 1: 다시 설치(고치기·업데이트).
+    Reinstall,
+    /// 2: 연결 다시 하기(`setup-key`).
+    Rekey,
+    /// 3: 받은 백업으로 되살리기.
+    Restore,
+    /// 엔터·그 밖: 그만.
+    Quit,
+}
+
+/// 메뉴 번호 한 줄(앞뒤 빈칸 무시): `1`·`2`·`3`, 그 밖은 그만.
+pub fn menu_choice(line: &str) -> MenuChoice {
+    match line.trim() {
+        "1" => MenuChoice::Reinstall,
+        "2" => MenuChoice::Rekey,
+        "3" => MenuChoice::Restore,
+        _ => MenuChoice::Quit,
+    }
+}
+
+/// 예/아니요 한 줄: `y`·`Y`·`예`·`네`만 예.
+pub fn yes_choice(line: &str) -> bool {
+    matches!(line.trim(), "y" | "Y" | "예" | "네")
+}
+
+/// 창에 끌어다 놓은 폴더 한 줄: 앞뒤 빈칸과 감싼 따옴표 한 쌍을 빼요. 비면 `None`.
+pub fn folder_from_input(line: &str) -> Option<PathBuf> {
+    let t = line.trim();
+    let t = t
+        .strip_prefix('"')
+        .and_then(|rest| rest.strip_suffix('"'))
+        .unwrap_or(t)
+        .trim();
+    (!t.is_empty()).then(|| PathBuf::from(t))
+}
+
 /// 실패하면 멈추는 단계인지(아니면 `(건너뜀)`).
 pub fn must(step: &Step) -> bool {
     match step {

@@ -1,11 +1,14 @@
 //! 설치 계획 실행(윈도우)과 콘솔 글. 단계마다 한 줄을 쓰고, 꼭 해야 하는 단계가 실패하면 거기서 멈춰요. 다른
 //! OS에서는 아무것도 하지 않아요(`Err`·`Found::default()`).
 
-use super::{Found, Step};
+use super::{
+    cf_token_from_paste, folder_from_input, menu_choice, plan, yes_choice, CfToken, Found,
+    InstallOpts, MenuChoice, Step,
+};
 use crate::clock::{Clock, SystemClock};
 use crate::config::ServerConfig;
 use crate::restore;
-use std::io::Write;
+use std::io::{BufRead, Write};
 use std::path::Path;
 
 /// 이 PC에서 찾은 것(윈도우만 뜻이 있어요. 다른 OS는 `Found::default()`).
@@ -64,6 +67,124 @@ pub fn restore_and_restart(
         "맞춰 뒀어요. 설치.cmd로 설치하면(또는 서비스를 다시 시작하면) 바뀌어요."
     );
     Ok(())
+}
+
+/// 연결 다시 하기(`setup-key`와 `설치.cmd` 메뉴 2): 한 번 열쇠(10분)를 만들어 윈도우면 그 주소로 브라우저를 열어요.
+/// 열쇠 글은 콘솔·로그·파일에 쓰지 않아요(파일에는 해시만).
+pub fn rekey(data_dir: &Path, out: &mut dyn Write) -> Result<(), String> {
+    let cfg = ServerConfig::new(data_dir.to_path_buf());
+    let key = crate::setup::gate::write_one_time_key(&cfg, SystemClock.pc_now_ms())
+        .map_err(|e| format!("열쇠를 만들지 못했어요({})", crate::log::io_kind(&e)))?;
+    #[cfg(windows)]
+    {
+        crate::winsvc::open_browser(&super::setup_url(Some(&key))).map_err(|_| {
+            "브라우저를 못 열었어요. 설치.cmd를 다시 실행해 2를 골라요.".to_string()
+        })?;
+        let _ = writeln!(out, "설치 화면을 열었어요. 10분 안에, 한 번만 열려요.");
+    }
+    #[cfg(not(windows))]
+    {
+        drop(key);
+        let _ = writeln!(
+            out,
+            "열쇠를 만들었어요(10분). 이 OS에서는 브라우저를 열지 않아요."
+        );
+    }
+    Ok(())
+}
+
+/// 한 줄 읽기(끝·실패면 빈 줄).
+fn read_line(input: &mut dyn BufRead) -> String {
+    let mut line = String::new();
+    let _ = input.read_line(&mut line);
+    line
+}
+
+/// 연결 프로그램 설치 명령 물음: 빈 줄이면 `None`, 모양이 틀리면 한 번 더 물어요. 붙여 넣은 글은 다시 찍지 않아요.
+pub fn ask_cf_token(input: &mut dyn BufRead, out: &mut dyn Write) -> Option<CfToken> {
+    for attempt in 0..2 {
+        let _ = write!(
+            out,
+            "클라우드플레어 터널 화면에서 복사한 설치 명령(cloudflared.exe service install …)을 붙여 넣고 엔터를 눌러요. 아직이면 그냥 엔터: "
+        );
+        let _ = out.flush();
+        let line = read_line(input);
+        if line.trim().is_empty() {
+            return None;
+        }
+        if let Some(token) = cf_token_from_paste(&line) {
+            return Some(token);
+        }
+        let _ = writeln!(
+            out,
+            "모양이 달라요. 클라우드플레어 화면의 명령을 통째로 복사해요"
+        );
+        if attempt == 1 {
+            let _ = writeln!(
+                out,
+                "연결 프로그램 등록은 건너뛰어요. 나중에 설치.cmd를 다시 실행해요."
+            );
+        }
+    }
+    None
+}
+
+/// `설치.cmd`(`install --from-cmd`)의 몸: 이미 설치돼 있으면 메뉴(1 다시 설치 · 2 연결 다시 하기 · 3 되살리기 ·
+/// 엔터 그만), 설치로 갈 때 연결 프로그램이 없으면 설치 명령을 물은 뒤 계획을 실행해요.
+pub fn install_from_cmd(
+    mut opts: InstallOpts,
+    input: &mut dyn BufRead,
+    out: &mut dyn Write,
+) -> Result<(), String> {
+    let found = found_now(&opts.program_dir);
+    if found.service {
+        let _ = writeln!(
+            out,
+            "이미 설치돼 있어요(지금 판 {}, 이 zip {}).",
+            found.current.as_deref().unwrap_or("모름"),
+            opts.version
+        );
+        let _ = writeln!(out, "  1  다시 설치(고치기·업데이트. 데이터는 그대로예요)");
+        let _ = writeln!(
+            out,
+            "  2  연결 다시 하기(설치 화면을 10분 동안 비밀번호 없이 열어요)"
+        );
+        let _ = writeln!(out, "  3  받은 백업으로 되살리기(출퇴근에 닿지 않을 때)");
+        let _ = writeln!(out, "  엔터  그만");
+        let _ = write!(out, "고를 번호: ");
+        let _ = out.flush();
+        match menu_choice(&read_line(input)) {
+            MenuChoice::Reinstall => {}
+            MenuChoice::Rekey => return rekey(&opts.data_dir, out),
+            MenuChoice::Restore => {
+                let _ = write!(
+                    out,
+                    "드라이브 [재고 백업]을 내려받아 압축을 푼 폴더를 이 창에 끌어다 놓고 엔터를 눌러요: "
+                );
+                let _ = out.flush();
+                return match folder_from_input(&read_line(input)) {
+                    Some(folder) => restore_and_restart(&folder, &opts.data_dir, out),
+                    None => Ok(()),
+                };
+            }
+            MenuChoice::Quit => return Ok(()),
+        }
+    }
+    if !found.cloudflared_service {
+        opts.cf_token = ask_cf_token(input, out);
+    }
+    let steps = plan(&opts, &found)?;
+    run_plan(&steps, out)
+}
+
+/// `지우기.cmd`(`uninstall --from-cmd`)의 물음: 연결 프로그램도 지울지.
+pub fn ask_remove_cloudflared(input: &mut dyn BufRead, out: &mut dyn Write) -> bool {
+    let _ = write!(
+        out,
+        "연결 프로그램(cloudflared)도 지울까요? 이 PC를 더는 재고 서버로 쓰지 않을 때(다른 PC로 옮겼을 때)만 지워요. 지우려면 y, 아니면 엔터: "
+    );
+    let _ = out.flush();
+    yes_choice(&read_line(input))
 }
 
 /// 단계의 콘솔 글(토큰·경로 밖의 비밀은 넣지 않아요).
