@@ -1161,23 +1161,24 @@ fn daily_roster_job_runs_after_the_gate_and_retries() {
 
 #[test]
 fn daily_roster_starts_as_soon_as_hello_opens_the_gate() {
-    // 켠 뒤 첫 `hello`가 문을 열면 하루 명단도 그때 바로 받아요(문 열기 타이머 5초를 기다리지 않아요).
-    // 시험 서버가 첫 명단을 기다리지 않게(`wait_gate: false`) 켜고, 켜기 전부터 잰 1.5초 안에 받는지 봐요.
+    // 켠 뒤 첫 `hello`가 문을 열면 하루 명단도 그때 바로 받아요(문 열기 타이머 30초를 기다리지 않아요).
+    // 시험 서버가 첫 명단을 기다리지 않게(`wait_gate: false`) 켜고, 켜기 전부터 잰 10초 안에 받는지 봐요.
+    // 타이머(30초)를 기다렸다면 10초 안에 못 받아요. 10초는 느린 윈도우 CI에서 켜는 데 걸리는 시간까지 넉넉히 넣은 값이에요.
     let started = Instant::now();
     let ts = TestServer::start_with(Opts {
         timing: goodphone_server::config::Timing {
-            startup_gate: Duration::from_secs(5),
+            startup_gate: Duration::from_secs(30),
             ..Opts::default().timing
         },
         wait_gate: false,
         ..Opts::default()
     });
-    let on_time = started + Duration::from_millis(1500);
+    let on_time = started + Duration::from_secs(10);
     assert!(
         wait_for(on_time.saturating_duration_since(Instant::now()), || {
             roster_rounds(&ts.door) >= 1
         }),
-        "켜고 1.5초 안에 명단을 받아야 해요"
+        "켜고 10초 안에(문 열기 타이머 30초보다 먼저) 명단을 받아야 해요"
     );
     assert!(ts.state.mode.gate_open());
 }
