@@ -112,8 +112,8 @@
     },
     inv_kakao: () => '[입고] 창동 · 다산 김시험 · 12/4 14:04\n시험거래처 · 택배 · 2대(SKT 2)\n\n갤럭시 0000001',
     inv_outbox: () => [
-      { batch_id: 'b-1', state: 'needs_fix', hold: null, fix: { code: 'batch_blocked', message: `${BAD}막힌 번호가 있어요`, units: [], field: null, store: null }, actions: ['drop_blocked', 'back_to_draft', 'discard'], units: 2, supplier: '<b>굵게</b>', registered_at: 0, received_at: null, by: '김시험', answer: null },
-      { batch_id: 'b-2', state: 'sending', hold: 'login', fix: null, actions: ['back_to_draft', 'discard'], units: 1, supplier: null, registered_at: 0, received_at: null, by: '김시험', answer: null },
+      { batch_id: 'b-1', state: 'needs_fix', hold: null, fix: { code: 'batch_blocked', message: `${BAD}막힌 번호가 있어요`, units: [], field: null, store: null }, actions: ['drop_blocked', 'back_to_draft', 'discard'], maybe_on_pc: false, units: 2, supplier: '<b>굵게</b>', registered_at: 0, received_at: null, by: '김시험', answer: null },
+      { batch_id: 'b-2', state: 'sending', hold: 'login', fix: null, actions: ['discard'], maybe_on_pc: true, units: 1, supplier: null, registered_at: 0, received_at: null, by: '김시험', answer: null },
     ],
     inv_fix: () => null,
     inv_lookup: ({ inputs }) => inputs.map((q) => ({

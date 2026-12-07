@@ -76,8 +76,12 @@ async function backToDraft(row, msgEl) {
   if (d) await app.openDraft(d);
 }
 
+/** 보내는 중이었거나 서버에 갔을 수도 있는 입고(inv_outbox의 maybe_on_pc)를 버릴 때 붙이는 글. */
+const MAYBE_ON_PC = '서버에 이미 갔을 수도 있어요. 버리면 이 폰에서만 지워져요. 개통실 PC에서 확인해 주세요';
+
 async function discard(row, msgEl) {
-  if (!(await confirmTwice(`이 입고(${row.units}대)를 버려요. 서버에 보내지 않아요`))) return;
+  const what = row.maybe_on_pc ? MAYBE_ON_PC : '서버에 보내지 않아요';
+  if (!(await confirmTwice(`이 입고(${row.units}대)를 버려요. ${what}`))) return;
   await run(row, { Discard: { confirms: 2 } }, msgEl);
 }
 

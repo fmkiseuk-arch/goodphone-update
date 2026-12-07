@@ -154,10 +154,12 @@ impl AppCore {
                 Special::Login | Special::TooOld => Step::Stop,
                 _ => {
                     let fix = fix_from(&a, &code, &message);
+                    // 거절은 지금 서버에 이 묶음이 없다는 증거예요(있으면 처음 결과를 줘요).
                     let _ = self.update_item(id, |x| {
                         x.state = State::NeedsFix;
                         x.fix = Some(fix);
                         x.received_at = None;
+                        x.maybe_saved = false;
                     });
                     Step::Done
                 }

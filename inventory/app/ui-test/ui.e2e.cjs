@@ -247,6 +247,32 @@ async function main() {
     await page.getByText('로그인하면 보내요').waitFor();
     await clean(step);
 
+    step = '9c. 보내는 중인 입고는 [고치기] 없음 · [버리기]는 서버에 갔을 수도 있다고 물어요';
+    const cards = page.locator('#outbox-list article.row-card');
+    const sendingCard = cards.filter({ hasText: '로그인하면 보내요' });
+    const fixingCard = cards.filter({ hasText: '고칠 것이 있어요' });
+    check((await sendingCard.getByRole('button', { name: '고치기', exact: true }).count()) === 0, '보내는 중인 입고에 [고치기]가 있어요');
+    check((await fixingCard.getByRole('button', { name: '고치기', exact: true }).count()) === 1, '거절된 입고에 [고치기]가 없어요');
+    const outConfirm = page.locator('#confirm-sheet');
+    const confirmText = () => page.locator('#confirm-text').textContent();
+    await sendingCard.getByRole('button', { name: '버리기', exact: true }).click();
+    await outConfirm.waitFor({ state: 'visible' });
+    for (const stepNo of ['1', '2']) {
+      check((await page.locator('#confirm-text').getAttribute('data-step')) === stepNo, `[버리기] ${stepNo}번째 확인이 아니에요`);
+      const t = await confirmText();
+      check(t.includes('서버에 이미 갔을 수도 있어요') && t.includes('이 폰에서만 지워져요') && t.includes('PC에서 확인해 주세요'), `보내는 중 [버리기] ${stepNo}번째 글: ${t}`);
+      await outConfirm.getByRole('button', { name: stepNo === '1' ? '확인' : '취소', exact: true }).click();
+      if (stepNo === '1') await page.locator('#confirm-text[data-step="2"]').waitFor();
+    }
+    await outConfirm.waitFor({ state: 'hidden' });
+    check((await count('inv_fix')) === 0, '취소했는데 버렸어요');
+    await fixingCard.getByRole('button', { name: '버리기', exact: true }).click();
+    await outConfirm.waitFor({ state: 'visible' });
+    check(!(await confirmText()).includes('서버에 이미 갔을 수도 있어요'), '거절된 입고의 [버리기]에 서버에 갔을 수도 있다는 글이 있어요');
+    await outConfirm.getByRole('button', { name: '취소', exact: true }).click();
+    await outConfirm.waitFor({ state: 'hidden' });
+    await clean(step);
+
     step = '10. 로그아웃';
     await open('settings');
     await visible('inv-home');

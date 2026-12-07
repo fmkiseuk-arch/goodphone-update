@@ -208,3 +208,95 @@ impl PhoneClock for TestClock {
         self.0.load(Ordering::SeqCst)
     }
 }
+
+/// 받은 요청을 `target`(진짜 시험 서버)으로 그대로 넘기는 중계. 처음 `drop_first`번은 서버가 답해도 손님에게 주지 않고
+/// 연결을 끊어요(서버는 받아 저장했는데 답을 잃은 경우). 그다음부터는 서버의 답을 그대로 돌려줘요.
+pub struct Forward {
+    port: u16,
+    forwarded: Arc<std::sync::atomic::AtomicUsize>,
+    stop: Arc<AtomicBool>,
+}
+
+impl Forward {
+    pub fn start(target: &str, drop_first: usize) -> Forward {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("중계 포트");
+        let port = listener.local_addr().unwrap().port();
+        let forwarded = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let stop = Arc::new(AtomicBool::new(false));
+        let target = target.trim_start_matches("http://").trim_end_matches('/').to_string();
+        let (f2, st2) = (forwarded.clone(), stop.clone());
+        std::thread::spawn(move || {
+            for conn in listener.incoming() {
+                if st2.load(Ordering::SeqCst) {
+                    break;
+                }
+                let Ok(conn) = conn else { continue };
+                let n = f2.fetch_add(1, Ordering::SeqCst);
+                relay(conn, &target, n < drop_first);
+            }
+        });
+        Forward { port, forwarded, stop }
+    }
+
+    pub fn base(&self) -> String {
+        format!("http://127.0.0.1:{}", self.port)
+    }
+
+    /// 서버로 넘긴 요청 수.
+    pub fn forwarded(&self) -> usize {
+        self.forwarded.load(Ordering::SeqCst)
+    }
+}
+
+impl Drop for Forward {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::SeqCst);
+        let _ = TcpStream::connect(("127.0.0.1", self.port));
+    }
+}
+
+/// 요청 하나를 서버로 넘기고 서버의 답을 끝까지 받아요. `lose`면 그 답을 버리고 연결만 끊어요.
+fn relay(conn: TcpStream, target: &str, lose: bool) {
+    let _ = conn.set_read_timeout(Some(Duration::from_secs(10)));
+    let mut r = BufReader::new(conn.try_clone().unwrap());
+    let mut line = String::new();
+    if r.read_line(&mut line).unwrap_or(0) == 0 {
+        return;
+    }
+    let mut head = format!("{}\r\nHost: {target}\r\nConnection: close\r\n", line.trim_end());
+    let mut len = 0usize;
+    loop {
+        let mut h = String::new();
+        if r.read_line(&mut h).unwrap_or(0) == 0 {
+            break;
+        }
+        let h = h.trim_end();
+        if h.is_empty() {
+            break;
+        }
+        let name = h.split(':').next().unwrap_or("").trim().to_lowercase();
+        if name == "content-length" {
+            len = h.split_once(':').and_then(|(_, v)| v.trim().parse().ok()).unwrap_or(0);
+        }
+        if name != "host" && name != "connection" {
+            head.push_str(h);
+            head.push_str("\r\n");
+        }
+    }
+    head.push_str("\r\n");
+    let mut body = vec![0u8; len];
+    if r.read_exact(&mut body).is_err() {
+        return;
+    }
+    let mut up = TcpStream::connect(target).expect("중계: 시험 서버에 닿지 않아요");
+    let _ = up.set_read_timeout(Some(Duration::from_secs(60)));
+    up.write_all(head.as_bytes()).and_then(|_| up.write_all(&body)).expect("중계: 서버로 보내지 못했어요");
+    let mut answer = Vec::new();
+    let _ = up.read_to_end(&mut answer);
+    let mut w = conn;
+    if !lose {
+        let _ = w.write_all(&answer);
+        let _ = w.flush();
+    }
+    let _ = w.shutdown(std::net::Shutdown::Both);
+}
