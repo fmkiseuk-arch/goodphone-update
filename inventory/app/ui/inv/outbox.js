@@ -110,8 +110,9 @@ function rowCard(row, status) {
   if (fixUnits.length) {
     lines.push(h('ul', { class: 'small' }, fixUnits.map((u) => h('li', {}, [u.number, u.message].filter(Boolean).join(' · ')))));
   }
-  const login = row.hold === 'batch_login'
-    ? h('button', {
+  let login = null;
+  if (row.hold === 'batch_login') {
+    login = h('button', {
       onclick: async () => {
         if (await askPerson(row.batch_id)) {
           await call('inv_pump').catch(() => {});
@@ -119,8 +120,11 @@ function rowCard(row, status) {
           await openOutbox();
         }
       },
-    }, '이름·비밀번호 넣기')
-    : null;
+    }, '이름·비밀번호 넣기');
+  } else if (row.hold === 'login') {
+    // 로그인하면 보내기 대기로 돌아와요.
+    login = h('button', { onclick: () => app.toLogin(() => openOutbox()) }, '로그인');
+  }
   return h('article', { class: 'card row-card' },
     h('div', { class: 'title' }, `${row.supplier || '거래처 모름'} · ${row.units}대`),
     h('div', { class: 'small muted' }, [when(row.registered_at), row.by].filter(Boolean).join(' · ')),

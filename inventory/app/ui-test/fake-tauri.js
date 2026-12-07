@@ -197,6 +197,7 @@
     fake.inv_status = () => status({ signed_in: false, me: null, work_line: '', waiting: true });
   }
 
+  window.__fakeStatus = status;
   window.__fake = fake;
   window.__calls = calls;
   window.__emit = (event, payload) => (listeners[event] || []).forEach((cb) => cb({ event, payload }));

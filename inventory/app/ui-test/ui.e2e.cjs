@@ -133,6 +133,18 @@ async function main() {
     await button('보내기 대기 2건 ⚠').waitFor();
     await clean(step);
 
+    step = '3b. 열쇠가 없어지면(401) 로그인 화면으로 · 0단계 화면은 그대로';
+    await page.evaluate(() => window.__emit('inv://changed', window.__fakeStatus({ signed_in: false })));
+    await visible('inv-login');
+    await open('home');
+    await visible('inv-home');
+    await button('그냥 찍기(0단계 시험)').click();
+    await visible('home');
+    await page.evaluate(() => window.__emit('inv://changed', window.__fakeStatus({ signed_in: false })));
+    await page.waitForTimeout(300);
+    check(await page.locator('#home').isVisible(), '0단계 화면에서 로그인 화면으로 끌려갔어요');
+    await clean(step);
+
     step = '4. 입고 1/3 → 찍기';
     await open('intake');
     await visible('inv-home');
@@ -283,6 +295,11 @@ async function main() {
     check(!(await confirmText()).includes('서버에 이미 갔을 수도 있어요'), '거절된 입고의 [버리기]에 서버에 갔을 수도 있다는 글이 있어요');
     await outConfirm.getByRole('button', { name: '취소', exact: true }).click();
     await outConfirm.waitFor({ state: 'hidden' });
+    await clean(step);
+
+    step = '9d. "로그인하면 보내요" 줄의 [로그인]';
+    await sendingCard.getByRole('button', { name: '로그인', exact: true }).click();
+    await visible('inv-login');
     await clean(step);
 
     step = '10. 로그아웃';
