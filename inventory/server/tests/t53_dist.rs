@@ -380,3 +380,67 @@ fn run_quiet_decodes_oem() {
         cp => eprintln!("run_quiet_decodes_oem: OEM 코드 페이지가 {cp}라서 글자 맞춤은 건너뛰어요"),
     }
 }
+
+fn last_line(text: &str) -> &str {
+    text.lines()
+        .map(str::trim)
+        .rfind(|l| !l.is_empty())
+        .unwrap_or("")
+}
+
+#[test]
+fn install_skipped_cloudflared_last_line() {
+    // 마지막 검토 M11: 연결 프로그램을 건너뛰었으면 '다 됐어요'로 끝내지 않고, 터널이 아직이라 안내서 3절 →
+    // 설치.cmd 메뉴 1로 가라고 해요. 안내서의 절은 '3단계'가 아니라 '3절'이에요.
+    let tmp = tempfile::tempdir().expect("임시");
+    let installed = Found {
+        cloudflared_installed: Some(PathBuf::from(
+            r"C:\Program Files (x86)\cloudflared\cloudflared.exe",
+        )),
+        ..Found::default()
+    };
+    let paste = format!(
+        "cloudflared.exe service install FAKE-TUNNEL-TOKEN-{}\r\n",
+        "a".repeat(40)
+    );
+    let fail_cf = |s: &Step| match s {
+        Step::CloudflaredInstall { .. } => Err("끝 코드 1".to_string()),
+        _ => Ok(None),
+    };
+    let skipped: [(
+        &str,
+        &Found,
+        &str,
+        &dyn Fn(&Step) -> Result<Option<String>, String>,
+    ); 3] = [
+        ("명령을 안 줌", &Found::default(), "\r\n", &|_| {
+            Ok(None)
+        }),
+        ("설치 파일이 없음", &Found::default(), &paste, &|_| Ok(None)),
+        ("등록이 실패함", &installed, &paste, &fail_cf),
+    ];
+    for (why, found, input, exec) in skipped {
+        let (text, r) = flow(tmp.path(), found, input, exec);
+        assert_eq!(r, Ok(()), "{why}: {text}");
+        let last = last_line(&text);
+        assert!(!last.contains("다 됐어요"), "{why}: {last}");
+        assert!(
+            last.contains("3절") && last.contains("메뉴 1"),
+            "{why}: {last}"
+        );
+        assert!(!text.contains("3단계"), "{why}: {text}");
+    }
+    // 연결 프로그램이 있거나 등록이 됐으면 그대로 '다 됐어요'예요.
+    let has_cf = Found {
+        cloudflared_service: true,
+        ..Found::default()
+    };
+    for (why, found, input) in [
+        ("등록함", &installed, paste.as_str()),
+        ("이미 있음", &has_cf, ""),
+    ] {
+        let (text, r) = flow(tmp.path(), found, input, |_| Ok(None));
+        assert_eq!(r, Ok(()), "{why}: {text}");
+        assert!(last_line(&text).contains("다 됐어요"), "{why}: {text}");
+    }
+}

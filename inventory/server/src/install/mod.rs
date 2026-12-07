@@ -21,6 +21,10 @@ pub const DISPLAY_NAME: &str = "굳폰 재고 서버";
 pub const DESCRIPTION: &str = "굳폰 재고 서버(127.0.0.1:47180). 멈추면 저절로 다시 시작해요.";
 /// `cloudflared` 업데이트 예약 작업 이름.
 pub const CF_TASK: &str = r"\GoodphoneInventory\cloudflared-update";
+/// 설치 계획의 마지막 줄(연결 프로그램까지 됐을 때).
+pub const DONE_LINE: &str = "다 됐어요. 설치 화면을 ⑤까지 한 뒤 PC를 한 번 다시 시작해 주세요.";
+/// 연결 프로그램을 건너뛰었을 때의 마지막 줄(`DONE_LINE` 대신).
+pub const NO_TUNNEL_LINE: &str = "아직 끝이 아니에요. 연결 프로그램(cloudflared)이 연결되지 않아 밖에서는 닿지 않아요. 안내서 3절을 한 뒤 설치.cmd를 다시 실행해 메뉴 1(다시 설치)을 골라요.";
 /// 가상 서비스 계정.
 const VIRTUAL_ACCOUNT: &str = r"NT SERVICE\GoodphoneInventory";
 /// 클라우드플레어가 만드는 연결 프로그램 서비스.
@@ -649,6 +653,7 @@ pub fn plan(o: &InstallOpts, f: &Found) -> Result<Vec<Step>, String> {
         must: true,
     };
     let delete = run("schtasks", &["/Delete", "/TN", CF_TASK, "/F"], false);
+    let mut tunnel = true;
     if f.cloudflared_service {
         steps.push(failure);
         steps.push(create);
@@ -664,16 +669,18 @@ pub fn plan(o: &InstallOpts, f: &Found) -> Result<Vec<Step>, String> {
             }
             (Some(_), None) => {
                 steps.push(Step::Say(
-                    "클라우드플레어 설치 파일(cloudflared)을 먼저 깔아요. 안내서 3단계".to_string(),
+                    "클라우드플레어 설치 파일(cloudflared)을 먼저 깔아요. 안내서 3절".to_string(),
                 ));
                 steps.push(delete);
+                tunnel = false;
             }
             (None, _) => {
                 steps.push(delete);
                 steps.push(Step::Say(
-                    "연결 프로그램(cloudflared)이 아직 없어요. 안내서 3단계를 한 뒤 설치.cmd를 다시 실행해요"
+                    "연결 프로그램(cloudflared)이 아직 없어요. 안내서 3절을 한 뒤 설치.cmd를 다시 실행해요"
                         .to_string(),
                 ));
+                tunnel = false;
             }
         }
     }
@@ -690,7 +697,7 @@ pub fn plan(o: &InstallOpts, f: &Found) -> Result<Vec<Step>, String> {
         steps.push(Step::OpenBrowser(setup_url(None)));
     }
     steps.push(Step::Say(
-        "다 됐어요. 설치 화면을 ⑤까지 한 뒤 PC를 한 번 다시 시작해 주세요.".to_string(),
+        if tunnel { DONE_LINE } else { NO_TUNNEL_LINE }.to_string(),
     ));
     Ok(steps)
 }

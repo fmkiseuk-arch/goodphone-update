@@ -5,7 +5,7 @@ use goodphone_server::cfupdate::WORK_DIR;
 use goodphone_server::install::{
     acl_args, cf_token_from_paste, cfupdate_acl_args, clear_update_state, defender_args, must,
     plan, service_spec, Account, Found, InstallOpts, ServiceSpec, Step, CF_TASK, DESCRIPTION,
-    DISPLAY_NAME,
+    DISPLAY_NAME, DONE_LINE, NO_TUNNEL_LINE,
 };
 use goodphone_server::launcher::SERVICE_NAME;
 use goodphone_server::ops::runlog::{read_last_version, LAST_VERSION_FILE};
@@ -215,7 +215,15 @@ fn fresh_plan_order() {
         steps[n - 2],
         Step::OpenBrowser("http://127.0.0.1:47181/".to_string())
     );
-    assert!(says(&steps).last().unwrap().contains("다시 시작"));
+    // 명령을 안 줘서 연결 프로그램을 건너뛴 계획은 '다 됐어요'가 아니라 3절 → 메뉴 1로 끝나요(검토 M11).
+    assert_eq!(says(&steps).last().copied(), Some(NO_TUNNEL_LINE));
+    let with_cf = Found {
+        cloudflared_service: true,
+        ..Found::default()
+    };
+    let done = plan(&opts("0.1.0"), &with_cf).expect("계획");
+    assert_eq!(says(&done).last().copied(), Some(DONE_LINE));
+    assert!(DONE_LINE.contains("다시 시작"));
     assert!(!kinds(&steps).contains(&"StopService".to_string()));
     // 전원과 시계는 실패해도 이어 가요.
     for s in &steps {

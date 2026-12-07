@@ -251,8 +251,15 @@ pub fn run_plan_with(
     let mut n = 0;
     // 이 계획이 멈춘 서비스(이름, 기다림).
     let mut stopped: Option<(String, u32)> = None;
+    // 연결 프로그램 등록이 실패하면 마지막 줄을 '다 됐어요' 대신 터널이 아직이라는 줄로 바꿔요.
+    let mut tunnel_failed = false;
     for step in steps {
         if let Step::Say(text) = step {
+            let text = if tunnel_failed && text == super::DONE_LINE {
+                super::NO_TUNNEL_LINE
+            } else {
+                text
+            };
             let _ = writeln!(out, "{text}");
             continue;
         }
@@ -266,6 +273,7 @@ pub fn run_plan_with(
             (Step::DeleteService(name), _) if stopped.as_ref().is_some_and(|(n, _)| n == name) => {
                 stopped = None
             }
+            (Step::CloudflaredInstall { .. }, Err(_)) => tunnel_failed = true,
             _ => {}
         }
         match done {
