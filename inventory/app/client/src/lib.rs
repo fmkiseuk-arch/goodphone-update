@@ -4,6 +4,7 @@
 pub mod address;
 pub mod http;
 pub mod ids;
+pub mod store;
 pub mod text;
 
 /// 앱 판 번호(`tauri.conf.json`·`ui/app.js`와 같아요).
