@@ -24,6 +24,7 @@ pub mod numbers;
 pub mod ops;
 pub mod pc;
 pub mod photos;
+pub mod restore;
 #[cfg(feature = "testkit")]
 pub mod testkit;
 pub mod work;
@@ -96,6 +97,8 @@ pub struct Parts {
 pub enum StartError {
     Db(DbOpenError),
     Io(String),
+    /// 맞춰 둔 되살리기를 바꿔 넣지 못했어요(코드). 다시 켜면 이어 해요.
+    Restore(String),
 }
 
 impl fmt::Display for StartError {
@@ -108,11 +111,22 @@ impl fmt::Display for StartError {
             StartError::Db(DbOpenError::Sqlite(why)) => write!(f, "DB를 열지 못했어요: {why}"),
             StartError::Db(DbOpenError::Io(why)) => write!(f, "DB 폴더를 쓰지 못했어요: {why}"),
             StartError::Io(why) => write!(f, "서버를 켜지 못했어요: {why}"),
+            StartError::Restore(code) => write!(f, "되살리기를 마치지 못했어요: {code}"),
         }
     }
 }
 
-/// 서버 상태를 만들어요: 데이터 폴더 → 서버 번호 → DB 열기 → 사진 맞춰 보기 → 만드는 중인 백업 사본 비우기 →
+/// DB를 열지 못한 까닭의 종류(로그용. 경로·SQL 글은 넣지 않아요).
+fn db_open_kind(e: &DbOpenError) -> &'static str {
+    match e {
+        DbOpenError::SchemaNewer { .. } => "schema_newer",
+        DbOpenError::Sqlite(_) => "sqlite",
+        DbOpenError::Io(_) => "io",
+    }
+}
+
+/// 서버 상태를 만들어요: 데이터 폴더 → 서버 번호 → 받다 만 되살리기 파일 비우기 → 맞춰 둔 되살리기 바꿔 넣기 →
+/// DB 열기(바꿔 넣은 DB가 안 열리면 옛 DB로 되돌려 다시) → 사진 맞춰 보기 → 만드는 중인 백업 사본 비우기 →
 /// 설정 사본 → 상태 깃발 → 입구 부르기 → 운영 바탕(켜짐 기록과 재시작 표). 동기 함수라 tokio 런타임 **밖에서** 불러요(`main`은 `block_on` 앞에서, 시험용 서버는 서버 스레드가
 /// 런타임에 들어가기 전에). 런타임 안에서는 `serve`만 돌아요.
 pub fn build_state(parts: Parts) -> Result<St, StartError> {
@@ -139,7 +153,44 @@ pub fn build_state(parts: Parts) -> Result<St, StartError> {
         StartError::Io(e.to_string())
     })?;
     let clock = Arc::new(ServerClock::new(pc_clock));
-    let db = Db::open(&cfg.db_path(), Arc::clone(&log)).map_err(StartError::Db)?;
+    // 되살리기(계획 3a): 받다 만 파일을 비우고, 맞춰 둔 것이 있으면 DB를 열기 전에 바꿔 넣어요.
+    if let Err(e) = restore::clear_download_dir(&cfg) {
+        log.line("restore_download_clear", &[("kind", log::io_kind(&e))]);
+    }
+    let had_pending = cfg.restore_dir().join("pending.json").exists();
+    let applied = restore::apply_pending(&cfg, clock.now_ms()).map_err(|code| {
+        log.line("restore_apply", &[("code", code)]);
+        StartError::Restore("restore_apply".to_string())
+    })?;
+    if had_pending && !cfg.db_path().is_file() {
+        // 이 길에서는 빈 DB를 만들지 않아요.
+        log.line(
+            "restore_apply",
+            &[("code", "restore_db_missing".to_string())],
+        );
+        return Err(StartError::Restore("restore_db_missing".to_string()));
+    }
+    let mut restore_failed = false;
+    let db = match Db::open(&cfg.db_path(), Arc::clone(&log)) {
+        Ok(db) => db,
+        Err(e) => {
+            let restore::Applied::Applied { before } = &applied else {
+                return Err(StartError::Db(e));
+            };
+            // 바꿔 넣은 DB가 열리지 않아요: 그것을 치우고 옛 DB로 켜요.
+            let failed = restore::undo_apply(&cfg, before, clock.now_ms())
+                .map_err(|e| StartError::Io(e.to_string()))?;
+            log.line(
+                "restore_failed",
+                &[
+                    ("why", db_open_kind(&e).to_string()),
+                    ("moved_to", failed.display().to_string()),
+                ],
+            );
+            restore_failed = true;
+            Db::open(&cfg.db_path(), Arc::clone(&log)).map_err(StartError::Db)?
+        }
+    };
     // 듣기 전에 한 번: 임시 사진을 지우고, 받았다는데 파일이 없거나 크기가 다른 사진을 다시 기다려요(설계 5-5).
     if let Err(e) = photos::reconcile(&cfg, &db, clock.now_ms(), &log) {
         db.close();
@@ -182,6 +233,9 @@ pub fn build_state(parts: Parts) -> Result<St, StartError> {
         started_at,
         restarts,
     ));
+    if restore_failed {
+        core.note_error("restore_failed", started_at);
+    }
     Ok(Arc::new(AppState {
         cfg,
         server_id,

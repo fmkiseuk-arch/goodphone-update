@@ -2,14 +2,17 @@
 //! [--setup-listen 127.0.0.1:<포트>] [--supervised]`으로 앱 API를 띄워요. 끝 코드는 0 = 멈춤, 1 = 켜지 못함,
 //! 2 = 사용법 틀림, 3 = 바로 다시 켜 줘요(`ops::EXIT_RESTART`). 시그널은 쓰지 않아요: 시작 프로그램 밑에서는
 //! (`--supervised`) 표준 입력이 끝나면 멈추고, 서버 안의 일(되살리기)이 멈춤을 부르면 멈춰요.
+//!
+//! `restore <폴더> --data-dir <폴더>`는 PC의 백업 폴더에서 되살릴 것을 맞춰 둬요(서비스를 다시 시작하면 바뀌어요).
+//! 끝 코드 0 = 맞춤, 1 = 실패(표준 오류에 코드), 2 = 사용법 틀림.
 
-use goodphone_server::clock::SystemClock;
+use goodphone_server::clock::{Clock, SystemClock};
 use goodphone_server::config::ServerConfig;
 use goodphone_server::disk::RealDisk;
 use goodphone_server::door::http::HttpDoor;
 use goodphone_server::log::Log;
 use goodphone_server::ops::win::NoWin;
-use goodphone_server::{build_state, jobs, serve, server_version, Parts};
+use goodphone_server::{build_state, jobs, restore, serve, server_version, Parts};
 use std::ffi::OsString;
 use std::io::Read;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
@@ -19,7 +22,8 @@ use std::sync::Arc;
 use tokio::sync::oneshot;
 
 const USAGE: &str = "사용법: goodphone-server run --data-dir <폴더> [--listen 127.0.0.1:47180] \
-[--program-dir <폴더>] [--setup-listen 127.0.0.1:<포트>] [--supervised]";
+[--program-dir <폴더>] [--setup-listen 127.0.0.1:<포트>] [--supervised]
+       goodphone-server restore <백업 폴더> --data-dir <폴더>";
 
 /// 읽은 명령.
 struct Args {
@@ -72,6 +76,39 @@ fn parse_args(mut args: impl Iterator<Item = OsString>) -> Option<Args> {
     Some(Args { cfg, supervised })
 }
 
+/// `restore <백업 폴더> --data-dir <폴더>` → (백업 폴더, 설정). 모양이 다르면 `None`.
+fn parse_restore(mut args: impl Iterator<Item = OsString>) -> Option<(PathBuf, ServerConfig)> {
+    if args.next()? != "restore" {
+        return None;
+    }
+    let folder = PathBuf::from(args.next().filter(|f| !f.is_empty() && f != "--data-dir")?);
+    if args.next()? != "--data-dir" {
+        return None;
+    }
+    let data_dir = args.next().filter(|d| !d.is_empty())?;
+    if args.next().is_some() {
+        return None;
+    }
+    Some((folder, ServerConfig::new(PathBuf::from(data_dir))))
+}
+
+/// 폴더에서 되살릴 것을 맞춰요(서버가 떠 있어도 돼요: `restore/`만 써요).
+fn restore_command(folder: PathBuf, cfg: ServerConfig) -> ExitCode {
+    match restore::stage_from_folder(&cfg, &folder, SystemClock.pc_now_ms()) {
+        Ok(staged) => {
+            println!(
+                "되살릴 준비가 됐어요({}). 서비스를 다시 시작하면 바뀌어요.",
+                staged.backup_id
+            );
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("{}", e.as_str());
+            ExitCode::FAILURE
+        }
+    }
+}
+
 /// 표준 입력이 끝나면(EOF·읽기 실패) 알려 줘요. 읽는 것은 버려요.
 fn stdin_closed() -> oneshot::Receiver<()> {
     let (tx, rx) = oneshot::channel();
@@ -89,6 +126,15 @@ fn stdin_closed() -> oneshot::Receiver<()> {
 }
 
 fn main() -> ExitCode {
+    if std::env::args_os().nth(1).is_some_and(|a| a == "restore") {
+        return match parse_restore(std::env::args_os().skip(1)) {
+            Some((folder, cfg)) => restore_command(folder, cfg),
+            None => {
+                eprintln!("{USAGE}");
+                ExitCode::from(2)
+            }
+        };
+    }
     let Some(Args { cfg, supervised }) = parse_args(std::env::args_os().skip(1)) else {
         eprintln!("{USAGE}");
         return ExitCode::from(2);

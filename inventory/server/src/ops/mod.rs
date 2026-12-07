@@ -157,6 +157,8 @@ pub struct Core {
     exit_notify: Notify,
     /// (마지막으로 본 쓰기 수, 그 수가 된 때).
     quiet: Mutex<(u64, i64)>,
+    /// 되살리기의 진행(처음 `idle`).
+    pub restore: Mutex<crate::restore::Progress>,
 }
 
 struct Errors {
@@ -184,6 +186,7 @@ impl Core {
             exit: Mutex::new(None),
             exit_notify: Notify::new(),
             quiet: Mutex::new((0, started_at)),
+            restore: Mutex::new(crate::restore::Progress::idle()),
         }
     }
 
