@@ -1,0 +1,850 @@
+//! 되살리기(설계 11-4, 약속 4-7, 계획 3a Task 6): 입구(드라이브)나 PC 폴더의 백업을 받아 `<D>/restore/staged/`에
+//! 맞춰 두고(`pending.json`), 서버를 다시 켤 때 듣기 전에 DB·사진을 바꿔 넣어요.
+//!
+//! 서버가 듣는 동안의 되살리기는 `restore/download/`·`restore/staged/`·`restore/pending.json`만 써요. 올리는 중인
+//! 사진(`photos/tmp`)과 DB는 다시 켤 때(`apply_pending` → `Db::open` → 사진 맞춰 보기)만 바뀌어요. 이 파일의 어떤
+//! 함수도 사진 맞춰 보기(`photos::reconcile`)를 부르지 않아요. 관리자 비밀번호는 어디에도 남기지 않아요.
+
+use crate::backup::{self, delta, photos as bundles, BackupErr, Manifest};
+use crate::config::{write_whole_file, ServerConfig};
+use crate::db::schema::SCHEMA_VERSION;
+use crate::db::settings;
+use crate::door::CallClass;
+use crate::error::{ApiError, Code};
+use crate::ids;
+use crate::ops::{self, EXIT_RESTART};
+use crate::photos::path_of;
+use crate::St;
+use base64::engine::general_purpose::STANDARD as BASE64;
+use base64::Engine;
+use flate2::read::GzDecoder;
+use rusqlite::{Connection, OpenFlags};
+use serde::Serialize;
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+use std::collections::HashMap;
+use std::fs::{self, File};
+use std::io::{self, BufReader, Read, Write};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, PoisonError};
+use std::time::Duration;
+
+/// 풀린 DB가 이보다 크면 `too_large`(2GB).
+pub const RESTORE_DB_MAX: u64 = 2_147_483_648;
+/// `stage_from_folder`가 받은 폴더 아래로 내려가 찾는 깊이(받은 폴더 자신이 0).
+pub const FOLDER_DEPTH: usize = 4;
+/// 맞춘 뒤 서버를 멈추기까지(화면이 `staged`를 볼 틈).
+const EXIT_AFTER: Duration = Duration::from_secs(2);
+/// 서버 DB 파일과 그 곁 파일.
+const DB_FILES: [&str; 3] = [
+    "goodphone.sqlite",
+    "goodphone.sqlite-wal",
+    "goodphone.sqlite-shm",
+];
+
+/// 되살리기의 진행(`idle`·`running`·`staged`·`failed`). `done`/`total`은 받은 조각 수/모든 백업의 조각 수예요.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Progress {
+    pub state: &'static str,
+    pub done: u32,
+    pub total: u32,
+    pub error: Option<String>,
+}
+
+impl Progress {
+    pub fn idle() -> Progress {
+        Progress {
+            state: "idle",
+            done: 0,
+            total: 0,
+            error: None,
+        }
+    }
+}
+
+/// 드라이브 목록에서 고른 것: 판 번호, 전체, (그 전체 위의) 바뀐 줄, 사진 묶음들.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Pick {
+    pub epoch: String,
+    pub full: String,
+    pub delta: Option<String>,
+    pub photos: Vec<String>,
+}
+
+/// 맞춘 결과: 쓴 마지막 백업의 이름·만든 때, 맞춘 사진 수.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Staged {
+    pub backup_id: String,
+    pub backup_at: i64,
+    pub photos: usize,
+}
+
+/// 되살리기의 실패 코드: `bad_hash`·`parts_missing`·`bad_manifest`·`bad_gzip`·`integrity`·`schema_newer`·
+/// `delta_shape`·`delta_conflict`·`no_full`·`too_large`·`door:<코드>`·`io`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RestoreErr {
+    Code(String),
+}
+
+impl RestoreErr {
+    fn code(c: &str) -> RestoreErr {
+        RestoreErr::Code(c.to_string())
+    }
+
+    pub fn as_str(&self) -> &str {
+        match self {
+            RestoreErr::Code(c) => c,
+        }
+    }
+}
+
+impl From<BackupErr> for RestoreErr {
+    fn from(e: BackupErr) -> RestoreErr {
+        match e {
+            BackupErr::Door(code) => RestoreErr::Code(format!("door:{code}")),
+            other => RestoreErr::Code(other.code()),
+        }
+    }
+}
+
+impl From<io::Error> for RestoreErr {
+    fn from(_: io::Error) -> RestoreErr {
+        RestoreErr::code("io")
+    }
+}
+
+/// 맞추는 DB(`restored.sqlite`)를 읽거나 쓰지 못함 → `integrity`.
+impl From<rusqlite::Error> for RestoreErr {
+    fn from(_: rusqlite::Error) -> RestoreErr {
+        RestoreErr::code("integrity")
+    }
+}
+
+/// 입구의 `backup_list` 답에서 고르기: 판 번호 = 준 것(목록에 없으면 `None`), 없으면 `current_epoch`(목록에 없으면
+/// 맨 앞), 그것도 없으면 `epochs[0]`. 그 판 번호의 `fulls[0]`이 전체예요(없으면 `None`). 바뀐 줄은 그 판 번호의
+/// `delta`가 있고 그 바탕이 고른 전체일 때만. 사진 묶음은 목록의 모두.
+pub fn pick_from_list(list: &Value, epoch: Option<&str>) -> Option<Pick> {
+    let epochs = list.get("epochs")?.as_array()?;
+    let by_epoch = |e: &str| epochs.iter().find(|g| g["epoch"].as_str() == Some(e));
+    let group = match epoch {
+        Some(e) => by_epoch(e)?,
+        None => list
+            .get("current_epoch")
+            .and_then(Value::as_str)
+            .and_then(by_epoch)
+            .or_else(|| epochs.first())?,
+    };
+    let epoch = group["epoch"].as_str()?.to_string();
+    let full = group["fulls"].get(0)?["backup_id"].as_str()?.to_string();
+    let delta = group
+        .get("delta")
+        .filter(|d| d["base_backup_id"].as_str() == Some(full.as_str()))
+        .and_then(|d| d["backup_id"].as_str())
+        .map(str::to_string);
+    let photos = list
+        .get("photos")
+        .and_then(Value::as_array)
+        .map(|rows| {
+            rows.iter()
+                .filter_map(|r| r["backup_id"].as_str().map(str::to_string))
+                .collect()
+        })
+        .unwrap_or_default();
+    Some(Pick {
+        epoch,
+        full,
+        delta,
+        photos,
+    })
+}
+
+/// `<D>/restore/download`(백업마다 조각을 이은 파일 하나 `<backup_id>.bin`).
+pub fn download_dir(cfg: &ServerConfig) -> PathBuf {
+    cfg.restore_dir().join("download")
+}
+
+/// `<D>/restore/staged`(맞춰 둔 `restored.sqlite`와 `photos/`).
+fn staged_dir(cfg: &ServerConfig) -> PathBuf {
+    cfg.restore_dir().join("staged")
+}
+
+/// `<D>/restore/pending.json`(이 파일이 있어야 맞춘 것이에요).
+fn pending_file(cfg: &ServerConfig) -> PathBuf {
+    cfg.restore_dir().join("pending.json")
+}
+
+/// 폴더를 지워요(없으면 그만).
+fn remove_dir(dir: &Path) -> io::Result<()> {
+    match fs::remove_dir_all(dir) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
+        _ => Ok(()),
+    }
+}
+
+/// 파일을 지워요(없으면 그만).
+fn remove_file(path: &Path) -> io::Result<()> {
+    match fs::remove_file(path) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
+        _ => Ok(()),
+    }
+}
+
+/// 받는 폴더를 비워요(켤 때·되살리기를 시작할 때·맞춘 뒤).
+pub fn clear_download_dir(cfg: &ServerConfig) -> io::Result<()> {
+    remove_dir(&download_dir(cfg))
+}
+
+/// 조각을 이어 쓰며 크기·SHA-256을 함께 세요.
+struct Joiner {
+    file: File,
+    hash: Sha256,
+    size: u64,
+}
+
+impl Joiner {
+    fn create(dest: &Path) -> io::Result<Joiner> {
+        if let Some(dir) = dest.parent() {
+            fs::create_dir_all(dir)?;
+        }
+        Ok(Joiner {
+            file: File::create(dest)?,
+            hash: Sha256::new(),
+            size: 0,
+        })
+    }
+
+    /// 조각 하나: 크기·SHA가 목록 파일과 다르면 `bad_hash`.
+    fn part(&mut self, p: &backup::PartInfo, bytes: &[u8]) -> Result<(), RestoreErr> {
+        if bytes.len() as u64 != p.size || ids::sha256_hex(bytes) != p.sha256 {
+            return Err(RestoreErr::code("bad_hash"));
+        }
+        self.file.write_all(bytes)?;
+        self.hash.update(bytes);
+        self.size += bytes.len() as u64;
+        Ok(())
+    }
+
+    /// 다 이은 전체의 크기·SHA를 봐요.
+    fn finish(mut self, m: &Manifest) -> Result<(), RestoreErr> {
+        self.file.flush()?;
+        self.file.sync_all()?;
+        if self.size != m.total_size || ids::hex(&self.hash.finalize()) != m.sha256 {
+            return Err(RestoreErr::code("bad_hash"));
+        }
+        Ok(())
+    }
+}
+
+/// 조각 파일 이름 `part-00001`(백업 쪽과 같은 꼴).
+fn part_name(seq: u32) -> String {
+    format!("part-{seq:05}")
+}
+
+/// 진행을 바꿔요.
+fn progress(st: &St, f: impl FnOnce(&mut Progress)) {
+    f(&mut st
+        .core
+        .restore
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner));
+}
+
+/// 입구에서 백업 하나를 받아 `dest`에 이어 써요(메모리에 모으지 않아요): `backup_get`(목록 파일) → 조각마다
+/// `backup_get`(`seq`) → 조각의 크기·SHA → 이은 전체의 크기·SHA. 틀리면 `bad_hash`이고 `dest`를 지워요. 진행의
+/// `total`에 조각 수를 더하고 조각마다 `done`을 올려요.
+pub async fn fetch_one(
+    st: &St,
+    admin_pin: &str,
+    backup_id: &str,
+    dest: &Path,
+) -> Result<Manifest, RestoreErr> {
+    let result = fetch_into(st, admin_pin, backup_id, dest).await;
+    if result.is_err() {
+        let _ = remove_file(dest);
+    }
+    result
+}
+
+async fn fetch_into(
+    st: &St,
+    admin_pin: &str,
+    backup_id: &str,
+    dest: &Path,
+) -> Result<Manifest, RestoreErr> {
+    let get = |fields: Value| async move {
+        st.door
+            .call_without_epoch("backup_get", fields, CallClass::Background)
+            .await
+            .map_err(|e| RestoreErr::from(backup::door_err(e)))
+    };
+    let reply = get(json!({"admin_pin": admin_pin, "backup_id": backup_id})).await?;
+    let m: Manifest = serde_json::from_value(reply["manifest"].clone())
+        .map_err(|_| RestoreErr::code("bad_manifest"))?;
+    if m.backup_id != backup_id {
+        return Err(RestoreErr::code("bad_manifest"));
+    }
+    progress(st, |p| p.total += m.parts.len() as u32);
+    let mut out = Joiner::create(dest)?;
+    for p in &m.parts {
+        let reply =
+            get(json!({"admin_pin": admin_pin, "backup_id": backup_id, "seq": p.seq})).await?;
+        let bytes = reply["data"]
+            .as_str()
+            .and_then(|d| BASE64.decode(d).ok())
+            .ok_or_else(|| RestoreErr::code("bad_hash"))?;
+        out.part(p, &bytes)?;
+        progress(st, |pr| pr.done += 1);
+    }
+    out.finish(&m)?;
+    Ok(m)
+}
+
+/// PC의 백업 폴더(`manifest.json`·`part-…`)를 `dest` 파일 하나로 이어요. 목록 파일이나 조각이 없으면
+/// `parts_missing`, 목록 파일이 깨졌으면 `bad_manifest`, 크기·SHA가 다르면 `bad_hash`이고 `dest`를 지워요.
+pub fn join_folder(folder: &Path, dest: &Path) -> Result<Manifest, RestoreErr> {
+    let result = join_into(folder, dest);
+    if result.is_err() {
+        let _ = remove_file(dest);
+    }
+    result
+}
+
+fn join_into(folder: &Path, dest: &Path) -> Result<Manifest, RestoreErr> {
+    let m = read_manifest(folder)?;
+    let mut out = Joiner::create(dest)?;
+    for p in &m.parts {
+        let bytes = match fs::read(folder.join(part_name(p.seq))) {
+            Ok(bytes) => bytes,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                return Err(RestoreErr::code("parts_missing"))
+            }
+            Err(e) => return Err(e.into()),
+        };
+        out.part(p, &bytes)?;
+    }
+    out.finish(&m)?;
+    Ok(m)
+}
+
+/// 폴더의 `manifest.json`.
+fn read_manifest(folder: &Path) -> Result<Manifest, RestoreErr> {
+    let text = match fs::read_to_string(folder.join("manifest.json")) {
+        Ok(text) => text,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            return Err(RestoreErr::code("parts_missing"))
+        }
+        Err(e) => return Err(e.into()),
+    };
+    serde_json::from_str(&text).map_err(|_| RestoreErr::code("bad_manifest"))
+}
+
+/// 입구에서 되살리기를 시작해요. 돌고 있으면 409 `bad_state`. 뒤에서 전체 → 바뀐 줄 → 사진 묶음을 받고 맞춘 뒤
+/// `staged`로 바꾸고 2초 뒤 서버 멈춤(3)을 불러요. 실패하면 `failed`와 코드를 남겨요.
+pub fn start(st: &St, admin_pin: String, pick: Pick) -> Result<(), ApiError> {
+    {
+        let mut p = st
+            .core
+            .restore
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if p.state == "running" {
+            return Err(ApiError::of(Code::BadState));
+        }
+        *p = Progress {
+            state: "running",
+            ..Progress::idle()
+        };
+    }
+    let st = Arc::clone(st);
+    tokio::spawn(async move {
+        let result = match clear_download_dir(&st.cfg) {
+            Ok(()) => from_door(&st, &admin_pin, &pick).await,
+            Err(e) => Err(e.into()),
+        };
+        drop(admin_pin);
+        let (outcome, id) = match &result {
+            Ok(staged) => ("ok".to_string(), staged.backup_id.clone()),
+            Err(e) => (e.as_str().to_string(), pick.full.clone()),
+        };
+        st.log.line(
+            "restore",
+            &[
+                ("source", "door".to_string()),
+                ("id", id),
+                ("result", outcome),
+            ],
+        );
+        match result {
+            Ok(_) => {
+                progress(&st, |p| p.state = "staged");
+                tokio::time::sleep(EXIT_AFTER).await;
+                st.core.request_exit(EXIT_RESTART);
+            }
+            Err(e) => {
+                let _ = clear_download_dir(&st.cfg);
+                progress(&st, |p| {
+                    p.state = "failed";
+                    p.error = Some(e.as_str().to_string());
+                });
+            }
+        }
+    });
+    Ok(())
+}
+
+/// 고른 것을 모두 받아(`download_dir/<backup_id>.bin`) 맞춰요.
+async fn from_door(st: &St, admin_pin: &str, pick: &Pick) -> Result<Staged, RestoreErr> {
+    let dir = download_dir(&st.cfg);
+    let bin = |id: &str| dir.join(format!("{id}.bin"));
+    let full_path = bin(&pick.full);
+    let full = fetch_one(st, admin_pin, &pick.full, &full_path).await?;
+    let delta = match &pick.delta {
+        Some(id) => {
+            let path = bin(id);
+            Some((fetch_one(st, admin_pin, id, &path).await?, path))
+        }
+        None => None,
+    };
+    let mut photo_files = Vec::new();
+    for id in &pick.photos {
+        let path = bin(id);
+        fetch_one(st, admin_pin, id, &path).await?;
+        photo_files.push(path);
+    }
+    let cfg = st.cfg.clone();
+    let now = st.clock.now_ms();
+    tokio::task::spawn_blocking(move || {
+        let keep = current_door(&cfg);
+        stage(
+            &cfg,
+            keep,
+            (full, full_path),
+            delta,
+            photo_files,
+            "door",
+            now,
+        )
+    })
+    .await
+    .map_err(|_| RestoreErr::code("io"))?
+}
+
+/// 맞추기(모두 `<D>/restore/staged/` 안): 전체를 흘려 풀어 `restored.sqlite` → 표 버전·`integrity_check` → 바뀐 줄
+/// 더하기 → DB의 `photos`에 있는 사진만 묶음에서 풀기 → 판 번호·운영 값·입구 설정·`ops_restored`·사진 커서 →
+/// 받는 폴더 비우기 → 맨 뒤에 `pending.json`. 실패하면 맞추던 것과 받은 것을 지워요.
+pub fn stage(
+    cfg: &ServerConfig,
+    keep_door: Option<(String, String)>,
+    full: (Manifest, PathBuf),
+    delta: Option<(Manifest, PathBuf)>,
+    photo_bundles: Vec<PathBuf>,
+    source: &str,
+    now_ms: i64,
+) -> Result<Staged, RestoreErr> {
+    // 앞서 맞춘 것이 있으면 먼저 지워요(다시 맞추다 끊긴 반쪽을 켤 때 바꿔 넣지 않게).
+    remove_file(&pending_file(cfg))?;
+    let result = stage_inner(cfg, keep_door, full, delta, photo_bundles, source, now_ms);
+    if result.is_err() {
+        let _ = remove_dir(&staged_dir(cfg));
+        let _ = clear_download_dir(cfg);
+    }
+    result
+}
+
+fn stage_inner(
+    cfg: &ServerConfig,
+    keep_door: Option<(String, String)>,
+    (full, full_path): (Manifest, PathBuf),
+    delta: Option<(Manifest, PathBuf)>,
+    photo_bundles: Vec<PathBuf>,
+    source: &str,
+    now_ms: i64,
+) -> Result<Staged, RestoreErr> {
+    // ① 폴더를 비우고 만들어요.
+    let staged = staged_dir(cfg);
+    remove_dir(&staged)?;
+    fs::create_dir_all(&staged)?;
+    // ② 전체를 흘려 풀어요.
+    let db_path = staged.join("restored.sqlite");
+    gunzip_to(&full_path, &db_path, RESTORE_DB_MAX)?;
+    // ③ 새 연결로 열어 표 버전·온전함을 봐요.
+    let mut conn = Connection::open(&db_path)?;
+    let version: i64 = conn.pragma_query_value(None, "user_version", |r| r.get(0))?;
+    if version > SCHEMA_VERSION {
+        return Err(RestoreErr::code("schema_newer"));
+    }
+    integrity(&conn)?;
+    crate::db::configure(&conn)?;
+    // ④ 바뀐 줄(그 전체 위의 것만).
+    let mut last = (full.backup_id.clone(), full.created_at);
+    if let Some((dm, dpath)) = delta {
+        if dm.base_backup_id.as_deref() == Some(full.backup_id.as_str()) {
+            let bytes = backup::gunzip(&fs::read(&dpath)?, RESTORE_DB_MAX as usize)?;
+            let v: Value =
+                serde_json::from_slice(&bytes).map_err(|_| RestoreErr::code("delta_shape"))?;
+            delta::apply(&mut conn, &v)?;
+            last = (dm.backup_id.clone(), dm.created_at);
+        }
+        remove_file(&dpath)?;
+    }
+    // ⑤ 사진: 되살린 DB의 `photos`에 있는 것만, 묶음을 하나씩.
+    let known: HashMap<String, Option<i64>> = {
+        let mut stmt = conn.prepare("SELECT sha256, received_at FROM photos")?;
+        let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        rows.collect::<rusqlite::Result<_>>()?
+    };
+    let photo_dir = staged.join("photos");
+    let mut put = 0usize;
+    let mut cursor: Option<i64> = None;
+    for path in &photo_bundles {
+        let bytes = fs::read(path)?;
+        bundles::unbundle(&bytes, &mut |sha, data| {
+            let Some(received_at) = known.get(sha) else {
+                return Ok(());
+            };
+            let dest = photo_dir.join(format!("{sha}.jpg"));
+            if !dest.exists() {
+                fs::create_dir_all(&photo_dir)?;
+                fs::write(&dest, data)?;
+                put += 1;
+            }
+            if let Some(at) = received_at {
+                cursor = Some(cursor.map_or(*at, |c| c.max(*at)));
+            }
+            Ok(())
+        })?;
+        drop(bytes);
+        remove_file(path)?;
+    }
+    // ⑥ 한 트랜잭션: 새 판 번호(PC 세션이 끝나요), 운영 값·장부 비우기, 입구 설정, 되살림 표시, 사진 커서.
+    {
+        let tx = conn.transaction()?;
+        settings::new_epoch(&tx, now_ms)?;
+        tx.execute(
+            "DELETE FROM local_kv WHERE key LIKE 'ops\\_%' ESCAPE '\\'",
+            [],
+        )?;
+        tx.execute("DELETE FROM backup_runs", [])?;
+        if let Some((url, key)) = &keep_door {
+            settings::set_json(&tx, "door_url", &json!(url))?;
+            settings::set_json(&tx, "door_key", &json!(key))?;
+        }
+        ops::kv_set(
+            &tx,
+            "ops_restored",
+            &json!({"backup_at": last.1, "at": now_ms}),
+            now_ms,
+        )?;
+        if let Some(cursor) = cursor {
+            ops::kv_set(&tx, "ops_photos_cursor", &json!(cursor), now_ms)?;
+        }
+        tx.commit()?;
+    }
+    // ⑦ 파일 하나로 닫고(`-wal` 없이), 받은 것을 지운 뒤 맨 뒤에 `pending.json`.
+    conn.pragma_update(None, "journal_mode", "DELETE")?;
+    conn.close().map_err(|(_, e)| RestoreErr::from(e))?;
+    clear_download_dir(cfg)?;
+    let pending = json!({
+        "v": 1, "backup_id": last.0, "backup_at": last.1, "staged_at": now_ms, "source": source
+    });
+    write_whole_file(&pending_file(cfg), &pending.to_string())?;
+    Ok(Staged {
+        backup_id: last.0,
+        backup_at: last.1,
+        photos: put,
+    })
+}
+
+/// gzip 파일을 흘려 풀어 `dest`에 써요. 풀린 것이 `max`를 넘으면 `too_large`, 깨졌으면 `bad_gzip`.
+fn gunzip_to(src: &Path, dest: &Path, max: u64) -> Result<(), RestoreErr> {
+    let mut dec = GzDecoder::new(BufReader::new(File::open(src)?));
+    let mut out = File::create(dest)?;
+    let mut buf = vec![0u8; 1 << 16];
+    let mut total = 0u64;
+    loop {
+        let n = match dec.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => n,
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(_) => return Err(RestoreErr::code("bad_gzip")),
+        };
+        total += n as u64;
+        if total > max {
+            return Err(RestoreErr::code("too_large"));
+        }
+        out.write_all(&buf[..n])?;
+    }
+    out.sync_all()?;
+    Ok(())
+}
+
+/// `PRAGMA integrity_check`가 `ok`가 아니면 `integrity`.
+fn integrity(conn: &Connection) -> Result<(), RestoreErr> {
+    let check: String = conn.query_row("PRAGMA integrity_check", [], |r| r.get(0))?;
+    if check != "ok" {
+        return Err(RestoreErr::code("integrity"));
+    }
+    Ok(())
+}
+
+/// 백업 이름의 종류(약속 4-7의 꼴): `db-YYYYMMDD-HHMMSS-<epoch>` → `full`, `delta-<epoch>-A|B` → `delta`,
+/// `photos-YYYYMMDD-HHMMSS` → `photos`.
+fn backup_kind(name: &str) -> Option<&'static str> {
+    let hex32 =
+        |s: &str| s.len() == 32 && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
+    let stamp = |s: &str| {
+        let b = s.as_bytes();
+        b.len() == 15 && b[8] == b'-' && b[..8].iter().chain(&b[9..]).all(u8::is_ascii_digit)
+    };
+    if let Some(rest) = name.strip_prefix("db-") {
+        let (s, e) = rest.split_at_checked(15)?;
+        return (stamp(s) && e.strip_prefix('-').is_some_and(hex32)).then_some("full");
+    }
+    if let Some(rest) = name.strip_prefix("delta-") {
+        let (e, slot) = rest.split_at_checked(32)?;
+        return (hex32(e) && (slot == "-A" || slot == "-B")).then_some("delta");
+    }
+    let s = name.strip_prefix("photos-")?;
+    stamp(s).then_some("photos")
+}
+
+/// `root` 아래(자신 포함) `FOLDER_DEPTH`까지에서 이름이 백업 이름 꼴이고 `manifest.json`이 있는 폴더들(이름 차례).
+/// 백업 폴더 안으로는 더 내려가지 않고, 링크는 따라가지 않아요.
+pub fn find_backup_folders(root: &Path) -> Vec<PathBuf> {
+    fn walk(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
+        let is_backup = dir
+            .file_name()
+            .and_then(|n| n.to_str())
+            .and_then(backup_kind)
+            .is_some();
+        if is_backup && dir.join("manifest.json").is_file() {
+            out.push(dir.to_path_buf());
+            return;
+        }
+        if depth >= FOLDER_DEPTH {
+            return;
+        }
+        let Ok(entries) = fs::read_dir(dir) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            if entry.file_type().is_ok_and(|t| t.is_dir()) {
+                walk(&entry.path(), depth + 1, out);
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk(root, 0, &mut out);
+    out.sort_by(|a, b| a.file_name().cmp(&b.file_name()).then(a.cmp(b)));
+    out
+}
+
+/// 받은 폴더에서 되살릴 것을 맞춰요: 이름이 가장 늦은 `db-…`부터 이어지는 것 하나, 그 이름을 바탕으로 한 `delta-…`
+/// 가운데 `created_at`이 가장 큰 것, 모든 `photos-…`. 모두 받는 폴더에 이어 `stage(…, "folder")`. 전체가 없으면
+/// `no_full`.
+pub fn stage_from_folder(
+    cfg: &ServerConfig,
+    folder: &Path,
+    now_ms: i64,
+) -> Result<Staged, RestoreErr> {
+    let result = from_folder(cfg, folder, now_ms);
+    if result.is_err() {
+        let _ = clear_download_dir(cfg);
+    }
+    result
+}
+
+fn from_folder(cfg: &ServerConfig, folder: &Path, now_ms: i64) -> Result<Staged, RestoreErr> {
+    let found = find_backup_folders(folder);
+    let of_kind = |kind: &str| -> Vec<&PathBuf> {
+        found
+            .iter()
+            .filter(|p| p.file_name().and_then(|n| n.to_str()).and_then(backup_kind) == Some(kind))
+            .collect()
+    };
+    let name = |p: &Path| {
+        p.file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or_default()
+            .to_string()
+    };
+    clear_download_dir(cfg)?;
+    let dl = download_dir(cfg);
+    let bin = |p: &Path| dl.join(format!("{}.bin", name(p)));
+    // 전체: 이름이 늦은 것부터 이어지는 첫 것. 모두 안 되면 맨 처음(가장 늦은 것)의 실패.
+    let mut fulls = of_kind("full");
+    fulls.sort_by_key(|p| std::cmp::Reverse(name(p)));
+    let mut full = None;
+    let mut first_err = None;
+    for p in fulls {
+        let dest = bin(p);
+        match join_folder(p, &dest) {
+            Ok(m) => {
+                full = Some((m, dest));
+                break;
+            }
+            Err(e) => {
+                first_err.get_or_insert(e);
+            }
+        }
+    }
+    let Some(full) = full else {
+        return Err(first_err.unwrap_or_else(|| RestoreErr::code("no_full")));
+    };
+    // 바뀐 줄: 그 전체를 바탕으로 한 것 가운데 `created_at`이 큰 것.
+    let mut deltas: Vec<(i64, &PathBuf)> = of_kind("delta")
+        .into_iter()
+        .filter_map(|p| {
+            let m = read_manifest(p).ok()?;
+            (m.base_backup_id.as_deref() == Some(full.0.backup_id.as_str()))
+                .then_some((m.created_at, p))
+        })
+        .collect();
+    deltas.sort_by_key(|(at, _)| std::cmp::Reverse(*at));
+    let delta = match deltas.first() {
+        Some((_, p)) => {
+            let dest = bin(p);
+            Some((join_folder(p, &dest)?, dest))
+        }
+        None => None,
+    };
+    let mut photo_files = Vec::new();
+    for p in of_kind("photos") {
+        let dest = bin(p);
+        join_folder(p, &dest)?;
+        photo_files.push(dest);
+    }
+    stage(
+        cfg,
+        current_door(cfg),
+        full,
+        delta,
+        photo_files,
+        "folder",
+        now_ms,
+    )
+}
+
+/// 지금 DB의 `door_url`·`door_key`(둘 다 글일 때만). DB를 읽기 전용으로 열어요(없으면 `None`).
+pub fn current_door(cfg: &ServerConfig) -> Option<(String, String)> {
+    let path = cfg.db_path();
+    if !path.is_file() {
+        return None;
+    }
+    let conn = Connection::open_with_flags(
+        &path,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )
+    .ok()?;
+    let text = |key: &str| {
+        settings::get_json(&conn, key)
+            .ok()
+            .flatten()
+            .and_then(|v| v.as_str().map(str::to_string))
+    };
+    Some((text("door_url")?, text("door_key")?))
+}
+
+/// 켤 때 바꿔 넣은 결과.
+#[derive(Debug, PartialEq)]
+pub enum Applied {
+    /// `pending.json`이 없었어요.
+    Nothing,
+    /// `pending.json`은 있었고 DB는 이미 옮겨져 있었어요(앞서 옮기다 꺼짐). 사진·정리만 했어요.
+    Resumed,
+    /// 맞춘 DB를 제자리로 옮겼어요. 옛 DB 파일들은 `before`에 있어요.
+    Applied { before: PathBuf },
+}
+
+/// 켤 때(`Db::open` 앞): `pending.json`이 있으면 맞춘 DB를 제자리로(옛 것은 `db/before-restore-<때>/`로), 맞춘
+/// 사진을 `path_of` 자리로(없을 때만) 옮기고 `staged/`를 지운 뒤 맨 뒤에 `pending.json`을 지워요. 있는지 보고
+/// 하니까 중간에 꺼져도 다시 켜면 남은 것부터 해요. 실패하면 `Err(<코드>)`이고 `pending.json`은 남아요. 끝에 DB
+/// 파일이 없으면 `pending.json`을 남겨요(부르는 쪽이 `restore_db_missing`으로 켜지 않고, 다음 켤 때도 빈 DB를
+/// 만들지 않게).
+pub fn apply_pending(cfg: &ServerConfig, now_ms: i64) -> Result<Applied, String> {
+    let pending = pending_file(cfg);
+    match fs::metadata(&pending) {
+        Ok(_) => {}
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Applied::Nothing),
+        Err(_) => return Err("pending_read".to_string()),
+    }
+    let staged = staged_dir(cfg);
+    let restored = staged.join("restored.sqlite");
+    let db_path = cfg.db_path();
+    let db_dir = db_path
+        .parent()
+        .map(Path::to_path_buf)
+        .unwrap_or_else(|| cfg.data_dir.join("db"));
+    let mut before = None;
+    if restored.is_file() {
+        let dir = db_dir.join(format!("before-restore-{}", ops::kst_stamp(now_ms)));
+        fs::create_dir_all(&dir).map_err(|_| "before_dir".to_string())?;
+        move_db_files(&db_dir, &dir).map_err(|_| "db_move".to_string())?;
+        fs::rename(&restored, &db_path).map_err(|_| "db_move".to_string())?;
+        before = Some(dir);
+    }
+    move_photos(cfg, &staged.join("photos")).map_err(|_| "photo_move".to_string())?;
+    remove_dir(&staged).map_err(|_| "staged_clear".to_string())?;
+    if db_path.is_file() {
+        remove_file(&pending).map_err(|_| "pending_clear".to_string())?;
+    }
+    Ok(match before {
+        Some(before) => Applied::Applied { before },
+        None => Applied::Resumed,
+    })
+}
+
+/// `from`의 서버 DB 파일들(있는 것만)을 `to`로 옮겨요.
+fn move_db_files(from: &Path, to: &Path) -> io::Result<()> {
+    for name in DB_FILES {
+        let src = from.join(name);
+        if src.exists() {
+            fs::rename(&src, to.join(name))?;
+        }
+    }
+    Ok(())
+}
+
+/// 맞춘 사진(`<sha>.jpg`)을 `path_of` 자리로 옮겨요(이미 있으면 그대로 둬요).
+fn move_photos(cfg: &ServerConfig, dir: &Path) -> io::Result<()> {
+    let entries = match fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e),
+    };
+    for entry in entries {
+        let entry = entry?;
+        let name = entry.file_name();
+        let Some(sha) = name
+            .to_str()
+            .and_then(|n| n.strip_suffix(".jpg"))
+            .filter(|s| ids::is_sha256_hex(s))
+        else {
+            continue;
+        };
+        let dest = path_of(cfg, sha);
+        if dest.exists() {
+            continue;
+        }
+        if let Some(parent) = dest.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        fs::rename(entry.path(), &dest)?;
+    }
+    Ok(())
+}
+
+/// 바꿔 넣은 DB가 열리지 않을 때: 그 DB 파일들을 `db/restore-failed-<때>/`로, `before`의 옛 파일들을 제자리로 →
+/// 옮긴 폴더.
+pub fn undo_apply(cfg: &ServerConfig, before: &Path, now_ms: i64) -> io::Result<PathBuf> {
+    let db_path = cfg.db_path();
+    let db_dir = db_path
+        .parent()
+        .map(Path::to_path_buf)
+        .unwrap_or_else(|| cfg.data_dir.join("db"));
+    let failed = db_dir.join(format!("restore-failed-{}", ops::kst_stamp(now_ms)));
+    fs::create_dir_all(&failed)?;
+    move_db_files(&db_dir, &failed)?;
+    move_db_files(before, &db_dir)?;
+    Ok(failed)
+}

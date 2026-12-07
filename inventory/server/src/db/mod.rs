@@ -10,6 +10,7 @@ use crate::log::Log;
 use rusqlite::{Connection, OpenFlags, ToSql, Transaction, TransactionBehavior};
 use std::panic::{self, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{mpsc, Arc, Mutex, PoisonError};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
@@ -63,6 +64,8 @@ struct Inner {
     jobs: Mutex<Option<mpsc::Sender<Job>>>,
     writer: Mutex<Option<JoinHandle<()>>>,
     readers: Arc<ReadPool>,
+    /// 커밋된 쓰기 트랜잭션 수(업데이트의 '조용함', 계획 3a).
+    writes: Arc<AtomicU64>,
 }
 
 /// 읽기 전용 연결 넷. 빌리는 수는 `slots`가 연결 수만큼으로 막아요.
@@ -106,8 +109,14 @@ impl Db {
                     conns: Mutex::new(readers),
                     slots: Arc::new(Semaphore::new(READERS)),
                 }),
+                writes: Arc::new(AtomicU64::new(0)),
             }),
         })
+    }
+
+    /// 이 손잡이로 커밋된 쓰기 트랜잭션 수(연 뒤부터). 되돌린 쓰기와 다른 연결의 쓰기는 세지 않아요.
+    pub fn write_count(&self) -> u64 {
+        self.inner.writes.load(Ordering::SeqCst)
     }
 
     /// 쓰기 스레드에서 `BEGIN IMMEDIATE` → `f` → `Ok`면 `COMMIT`, `Err`거나 panic이면 `ROLLBACK`.
@@ -203,8 +212,13 @@ impl Db {
     {
         // 기다리던 쪽이 떠나도 남게, 로그는 쓰기 스레드에서 답을 보내기 전에 써요.
         let log = Arc::clone(&self.inner.log);
+        let writes = Arc::clone(&self.inner.writes);
         let job: Job = Box::new(move |conn: &mut Connection| {
             let result = run_in_transaction(conn, f);
+            // `Ok`는 커밋이 된 것뿐이에요. 기다리는 쪽이 답을 받기 전에 세요.
+            if result.is_ok() {
+                writes.fetch_add(1, Ordering::SeqCst);
+            }
             log_failure(&log, "write", &result);
             reply.send(result)
         });

@@ -60,17 +60,48 @@ pub struct ServerConfig {
     pub timing: Timing,
     /// 접속 주소를 클라우드플레어가 주는 `CF-Connecting-IP` 머리글에서 읽을지(설계 4-2).
     pub trust_cf_ip: bool,
+    /// 프로그램 폴더(`current`·`versions/`·`staging/`, 계획 3a). 시작 프로그램 밑에서 돌 때만 있어요.
+    pub program_dir: Option<PathBuf>,
+    /// 설치 화면이 듣는 주소(127.0.0.1만, 계획 3a). 없으면 설치 화면을 띄우지 않아요.
+    pub setup_listen: Option<SocketAddr>,
 }
 
 impl ServerConfig {
-    /// 기본값으로 만들어요: 127.0.0.1:47180, 기본 기다리는 시간, `trust_cf_ip` 참.
+    /// 기본값으로 만들어요: 127.0.0.1:47180, 기본 기다리는 시간, `trust_cf_ip` 참, 프로그램 폴더·설치 화면 없음.
     pub fn new(data_dir: PathBuf) -> ServerConfig {
         ServerConfig {
             data_dir,
             listen: DEFAULT_LISTEN,
             timing: Timing::default(),
             trust_cf_ip: true,
+            program_dir: None,
+            setup_listen: None,
         }
+    }
+
+    /// `<data>/setup.json`(설치 화면을 끝낸 표시)
+    pub fn setup_file(&self) -> PathBuf {
+        self.data_dir.join("setup.json")
+    }
+
+    /// `<data>/logs`
+    pub fn logs_dir(&self) -> PathBuf {
+        self.data_dir.join("logs")
+    }
+
+    /// `<data>/backup`
+    pub fn backup_dir(&self) -> PathBuf {
+        self.data_dir.join("backup")
+    }
+
+    /// `<data>/restore`
+    pub fn restore_dir(&self) -> PathBuf {
+        self.data_dir.join("restore")
+    }
+
+    /// `<data>/backup/work`(만드는 중인 백업 사본. 켤 때 비워요)
+    pub fn work_dir(&self) -> PathBuf {
+        self.backup_dir().join("work")
     }
 
     /// `<data>/db/goodphone.sqlite`

@@ -2,19 +2,21 @@
 //! 가린 채 적어 둬요. 진짜 입구(계획 2)의 순서와 규칙을 따라요(약속 3-1~3-4, 1-12).
 //! 공유 키를 들고 있어서 `Debug`를 만들지 않아요.
 
-use super::{Door, DoorState, RawReply};
+use super::{Door, DoorState, RawReply, NO_EPOCH_OPS};
 use crate::clock::{self, Clock};
 use crate::ids;
+use base64::engine::general_purpose::STANDARD as BASE64;
+use base64::Engine;
 use serde_json::{json, Map, Value};
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
 /// 기록에서 비밀 대신 넣는 글.
 const HIDDEN: &str = "<hidden>";
-/// 기록에서 가리는 칸.
-const SECRET_FIELDS: [&str; 3] = ["key", "pin", "admin_pin"];
+/// 기록에서 가리는 칸(비밀, 그리고 커서 기록에 두지 않는 조각 `data`).
+const SECRET_FIELDS: [&str; 4] = ["key", "pin", "admin_pin", "data"];
 const SAMPLE_NAME: &str = "예시직원";
 const ADMIN_NAME: &str = "관리자";
 const TEST_NAME: &str = "테스트";
@@ -37,14 +39,44 @@ const WEAK_ADMIN_PINS: [&str; 9] = [
 ];
 /// `no_pin`의 글(설계 4-2의 문장).
 const NO_PIN_MSG: &str = "아직 출퇴근 비밀번호가 없어요. 출퇴근 앱에서 먼저 정해 주세요(첫 출근을 찍을 때나 [시작하기]에서).";
-/// 1A의 가짜 입구가 아는 기능. 나머지는 `set_op_mode(op, Raw(…))`로 시험이 답을 정해요.
-const KNOWN_OPS: [&str; 7] = [
-    "hello", "login", "today", "admin", "claim", "roster", "alert",
+/// 가짜 입구가 아는 기능(1A의 일곱 + 계획 3a의 운영 여덟). 나머지는 `set_op_mode(op, Raw(…))`로 시험이 답을 정해요.
+const KNOWN_OPS: [&str; 15] = [
+    "hello",
+    "login",
+    "today",
+    "admin",
+    "claim",
+    "roster",
+    "alert",
+    "backup_part",
+    "backup_done",
+    "backup_list",
+    "backup_get",
+    "status",
+    "update_info",
+    "update_part",
+    "probe",
 ];
 /// 재고 서버가 아니어도 `not_active`로 답하지 않는 기능(약속 3-1의 5).
 const FREE_OPS: [&str; 4] = ["admin", "claim", "backup_list", "backup_get"];
-/// `epoch`이 없어도(`null`) 되는 기능.
-const NO_EPOCH_OPS: [&str; 5] = ["hello", "admin", "claim", "backup_list", "backup_get"];
+/// 백업 조각 하나의 바이트 상한(4MB, 약속 4-7).
+const PART_MAX: usize = 4_194_304;
+/// 백업 조각 번호의 상한.
+const SEQ_MAX: u64 = 99_999;
+/// 하루(입구 시계의 한국 날짜)에 받는 백업 바이트 상한(300MB).
+const DAY_BYTES: u64 = 314_572_800;
+/// `backup_done`의 `manifest` JSON 글자 상한(256KB).
+const MANIFEST_MAX: usize = 262_144;
+/// `status`의 상태 JSON 글자 상한.
+const STATUS_MAX: usize = 16_384;
+/// 상태 표의 줄 상한(`restarts`·`errors`).
+const STATUS_ROWS_MAX: usize = 20;
+/// 상태 글 칸의 길이 상한.
+const STATUS_TEXT_MAX: usize = 40;
+/// 업데이트 조각 하나(2MB).
+const UPDATE_PART: usize = 2_097_152;
+/// 처음 드라이브 쓴 양·남은 양(MB).
+const DRIVE_START: (Option<i64>, Option<i64>) = (Some(1000), Some(14000));
 /// `today`의 `names` 한도(약속 3-6).
 const NAMES_MAX: usize = 50;
 /// 알림 `n`의 한도(약속 1-12).
@@ -75,7 +107,7 @@ pub enum FakeMode {
 }
 
 /// 가짜 입구가 받은 요청 하나. `fields`는 봉투에서 `op`·`req`·`server`·`epoch`을 뺀 나머지이고,
-/// `key`·`pin`·`admin_pin`은 `"<hidden>"`으로 바꿔 적어요.
+/// `key`·`pin`·`admin_pin`과 조각 `data`는 `"<hidden>"`으로 바꿔 적어요.
 #[derive(Clone, Debug)]
 pub struct Seen {
     pub op: String,
@@ -83,6 +115,14 @@ pub struct Seen {
     pub server: String,
     pub epoch: Option<String>,
     pub fields: Value,
+}
+
+/// 가짜 드라이브의 백업 폴더 하나(약속 4-7). `manifest`가 있어야 다 모인 백업이에요.
+#[derive(Clone, Debug)]
+pub struct DriveFolder {
+    pub backup_id: String,
+    pub parts: BTreeMap<u32, Vec<u8>>,
+    pub manifest: Option<Value>,
 }
 
 /// 가짜 출퇴근 입구.
@@ -119,6 +159,22 @@ struct Inner {
     peaks: HashMap<String, usize>,
     peak_all: usize,
     spans: Vec<Span>,
+    /// 가짜 드라이브 [재고 백업]: 백업 이름 → 폴더.
+    drive: BTreeMap<String, DriveFolder>,
+    /// 마지막 `상태.json`(입구가 더한 칸 포함).
+    status: Option<Value>,
+    /// 판 → (판 정보, `exe.gz` 바이트).
+    updates: BTreeMap<String, (Value, Vec<u8>)>,
+    /// `probe`의 답 (`reachable`, `http`, `epoch`).
+    probe: (bool, u16, Option<String>),
+    /// 드라이브 (쓴 양, 남은 양) MB.
+    drive_space: (Option<i64>, Option<i64>),
+    /// `hello`가 받아 둔 공개 주소.
+    public_url: Option<String>,
+    /// 마지막으로 판 번호를 보낸 `hello`의 그 값(`backup_list`의 `current_epoch`).
+    last_epoch: Option<String>,
+    /// (한국 날짜, 그날 받은 백업 조각 바이트).
+    bytes_day: (String, u64),
 }
 
 /// [직원]의 한 줄(재직).
@@ -179,8 +235,71 @@ impl FakeDoor {
                 peaks: HashMap::new(),
                 peak_all: 0,
                 spans: Vec::new(),
+                drive: BTreeMap::new(),
+                status: None,
+                updates: BTreeMap::new(),
+                probe: (false, 0, None),
+                drive_space: DRIVE_START,
+                public_url: None,
+                last_epoch: None,
+                bytes_day: (String::new(), 0),
             }),
         })
+    }
+
+    /// 가짜 드라이브의 백업 폴더들(이름 차례). 다 모이지 않은 것도 있어요.
+    pub fn drive_backups(&self) -> Vec<DriveFolder> {
+        self.inner().drive.values().cloned().collect()
+    }
+
+    /// 마지막으로 받은 `상태.json`(입구가 더한 `server`·`epoch`·`received_at`·`code_ver`·`drive` 포함).
+    pub fn drive_status(&self) -> Option<Value> {
+        self.inner().status.clone()
+    }
+
+    /// [재고 서버 업데이트]에 판 정보와 `exe.gz`를 넣어요(같은 판이면 바꿔요).
+    pub fn put_update(&self, version: &str, exe_gz: &[u8], manifest: Value) {
+        self.inner()
+            .updates
+            .insert(version.to_string(), (manifest, exe_gz.to_vec()));
+    }
+
+    /// `probe`의 답(처음은 `false`·0·`null`).
+    pub fn set_probe(&self, reachable: bool, http: u16, epoch: Option<&str>) {
+        self.inner().probe = (reachable, http, epoch.map(str::to_string));
+    }
+
+    /// 드라이브 쓴 양·남은 양(MB). `None`은 못 읽은 것(`null`)이에요. 처음은 1000·14000이에요.
+    pub fn set_drive_space(&self, used_mb: Option<i64>, free_mb: Option<i64>) {
+        self.inner().drive_space = (used_mb, free_mb);
+    }
+
+    /// `hello`가 받아 둔 공개 주소.
+    pub fn public_url(&self) -> Option<String> {
+        self.inner().public_url.clone()
+    }
+
+    /// 오늘(입구 시계의 한국 날짜) 받은 백업 조각 바이트.
+    pub fn day_bytes(&self) -> u64 {
+        let today = clock::kst_date(self.now());
+        let inner = self.inner();
+        if inner.bytes_day.0 == today {
+            inner.bytes_day.1
+        } else {
+            0
+        }
+    }
+
+    /// 오늘 받은 양을 미리 채워요(하루 상한 시험).
+    pub fn set_day_bytes(&self, n: u64) {
+        let today = clock::kst_date(self.now());
+        self.inner().bytes_day = (today, n);
+    }
+
+    /// 입구 시계(PC 시각 + `set_skew_ms`).
+    fn now(&self) -> i64 {
+        let skew = self.inner().skew_ms;
+        self.clock.pc_now_ms().saturating_add(skew)
     }
 
     /// 재직 직원을 넣어요(이름이 그대로 같은 사람이 있으면 그 사람을 고쳐요). `pin`이 `None`이면 비밀번호가
@@ -529,6 +648,12 @@ impl Inner {
         }
         match op {
             "hello" => {
+                if let Some(url) = body.get("public_url").and_then(Value::as_str) {
+                    self.public_url = Some(url.to_string());
+                }
+                if let Some(epoch) = body.get("epoch").and_then(Value::as_str) {
+                    self.last_epoch = Some(epoch.to_string());
+                }
                 json!({"ok": true, "code_ver": "fake", "needs_redeploy": self.needs_redeploy})
             }
             "login" => self.login(body, now),
@@ -548,8 +673,337 @@ impl Inner {
             },
             "roster" => self.roster(),
             "alert" => self.alert(body),
+            "backup_part" => self.backup_part(body, now),
+            "backup_done" => self.backup_done(body, now),
+            "backup_list" => match self.admin_pin_ok(body, "admin_pin", now) {
+                Ok(()) => self.backup_list(),
+                Err(refusal) => refusal,
+            },
+            "backup_get" => match self.admin_pin_ok(body, "admin_pin", now) {
+                Ok(()) => self.backup_get(body),
+                Err(refusal) => refusal,
+            },
+            "status" => self.status(body, now),
+            "update_info" => self.update_info(),
+            "update_part" => self.update_part(body),
+            "probe" => self.probe(),
             _ => fail("unknown_op", "모르는 기능이에요"),
         }
+    }
+
+    /// `invOpBackupPart_`의 순서: 이름(`bad_backup_id`) → 칸 모양(`bad_request`) → 바이트 1~4MB(`bad_request`)
+    /// → 해시(`bad_hash`) → 하루 300MB(`quota_day`) → 다 모인 폴더면 `manifest`부터 지우기 → 저장(같은 `seq`는
+    /// 덮어써요) → 하루 양.
+    fn backup_part(&mut self, body: &Map<String, Value>, now: i64) -> Value {
+        let Some((id, _)) = self.backup_now(body, now) else {
+            return bad_backup_id();
+        };
+        let seq = body.get("seq").and_then(Value::as_u64);
+        let sha = body.get("sha256").and_then(Value::as_str);
+        let data = body.get("data").and_then(Value::as_str);
+        let (Some(seq), Some(sha), Some(data)) = (seq, sha, data) else {
+            return bad_request();
+        };
+        if !(1..=SEQ_MAX).contains(&seq) || !ids::is_sha256_hex(sha) || data.len() % 4 != 0 {
+            return bad_request();
+        }
+        let Ok(bytes) = BASE64.decode(data) else {
+            return bad_request();
+        };
+        let size = bytes.len();
+        if !(1..=PART_MAX).contains(&size) {
+            return bad_request();
+        }
+        if ids::sha256_hex(&bytes) != sha {
+            return fail("bad_hash", "조각의 해시가 맞지 않아요");
+        }
+        let today = clock::kst_date(now);
+        let used = if self.bytes_day.0 == today {
+            self.bytes_day.1
+        } else {
+            0
+        };
+        if used + size as u64 > DAY_BYTES {
+            return fail("quota_day", "오늘 받을 수 있는 백업 양을 넘었어요");
+        }
+        let folder = self.drive.entry(id.clone()).or_insert_with(|| DriveFolder {
+            backup_id: id,
+            parts: BTreeMap::new(),
+            manifest: None,
+        });
+        folder.manifest = None;
+        // `seq`는 1~99,999라 u32에 들어가요.
+        folder.parts.insert(seq as u32, bytes);
+        self.bytes_day = (today, used + size as u64);
+        json!({"ok": true, "seq": seq, "size": size})
+    }
+
+    /// 봉투의 `backup_id`가 지금 쓸 수 있는 이름이면 (이름, 뜻)(`invBackupNow_`): full·delta는 이름의 판 번호가
+    /// 봉투의 `epoch`과 같고, full·photos는 날짜가 입구 시계로 오늘이나 어제예요.
+    fn backup_now(&self, body: &Map<String, Value>, now: i64) -> Option<(String, BackupName)> {
+        let id = body.get("backup_id").and_then(Value::as_str)?;
+        let name = backup_name(id)?;
+        let epoch = body.get("epoch").and_then(Value::as_str);
+        if name.kind != "photos" && name.epoch.as_deref() != epoch {
+            return None;
+        }
+        if let Some(date) = &name.date {
+            let today = clock::kst_date(now);
+            let yesterday = clock::kst_prev_date(&today);
+            if *date != today && Some(date) != yesterday.as_ref() {
+                return None;
+            }
+        }
+        Some((id.to_string(), name))
+    }
+
+    /// `invOpBackupDone_`의 순서: 이름과 `manifest`의 종류·이름·판 번호(`bad_backup_id`) → 열세 칸의 모양
+    /// (`bad_request`) → 조각이 다 있는지(`parts_missing` + `missing`) → 크기·해시(`bad_hash`) → `manifest`를
+    /// 남기고 목록에 없는 조각을 지워요.
+    fn backup_done(&mut self, body: &Map<String, Value>, now: i64) -> Value {
+        let epoch = body
+            .get("epoch")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        let server = body
+            .get("server")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        let m = body.get("manifest");
+        let Some((id, name)) = self.backup_now(body, now) else {
+            return bad_backup_id();
+        };
+        if let Some(m) = m.and_then(Value::as_object) {
+            let same = m.get("kind").and_then(Value::as_str) == Some(name.kind)
+                && m.get("backup_id").and_then(Value::as_str) == Some(id.as_str())
+                && m.get("epoch").and_then(Value::as_str) == Some(epoch);
+            if !same {
+                return bad_backup_id();
+            }
+        }
+        let Some(m) = m.filter(|m| manifest_ok(m, name.kind, server)) else {
+            return bad_request();
+        };
+        let parts: Vec<(u32, usize, String)> = m["parts"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|p| {
+                Some((
+                    u32::try_from(p.get("seq")?.as_u64()?).ok()?,
+                    usize::try_from(p.get("size")?.as_u64()?).ok()?,
+                    p.get("sha256")?.as_str()?.to_string(),
+                ))
+            })
+            .collect();
+        let empty = BTreeMap::new();
+        let stored = self.drive.get(&id).map_or(&empty, |f| &f.parts);
+        let missing: Vec<u32> = parts
+            .iter()
+            .filter(|(seq, _, _)| !stored.contains_key(seq))
+            .map(|(seq, _, _)| *seq)
+            .collect();
+        if !missing.is_empty() {
+            let mut reply = fail("parts_missing", "아직 받지 못한 조각이 있어요");
+            reply["missing"] = json!(missing);
+            return reply;
+        }
+        let bad = parts.iter().any(|(seq, size, sha)| {
+            stored
+                .get(seq)
+                .is_none_or(|b| b.len() != *size || ids::sha256_hex(b) != *sha)
+        });
+        if bad {
+            return fail("bad_hash", "조각의 크기나 해시가 맞지 않아요");
+        }
+        let Some(folder) = self.drive.get_mut(&id) else {
+            return bad_request();
+        };
+        folder
+            .parts
+            .retain(|seq, _| parts.iter().any(|(s, _, _)| s == seq));
+        folder.manifest = Some(m.clone());
+        json!({"ok": true, "parts": parts.len(), "total_size": m["total_size"]})
+    }
+
+    /// `invOpBackupList_`: 다 모인 폴더만. 판 번호마다 full은 새 이름부터, delta는 두 자리 가운데 `created_at`이
+    /// 큰 것 하나(없으면 `null`). 판 번호는 가장 새 `created_at`부터, photos는 새 이름부터.
+    fn backup_list(&self) -> Value {
+        struct Group {
+            epoch: String,
+            fulls: Vec<Value>,
+            delta: Option<Value>,
+            top: i64,
+        }
+        let mut groups: Vec<Group> = Vec::new();
+        let mut photos: Vec<Value> = Vec::new();
+        for (id, folder) in &self.drive {
+            let (Some(m), Some(name)) = (&folder.manifest, backup_name(id)) else {
+                continue;
+            };
+            let row = json!({
+                "backup_id": id, "created_at": m["created_at"], "total_size": m["total_size"],
+                "parts": m["parts"].as_array().map_or(0, Vec::len), "chg_max": m["chg_max"],
+                "base_backup_id": m["base_backup_id"]
+            });
+            let created_at = m["created_at"].as_i64().unwrap_or(0);
+            let Some(epoch) = name.epoch else {
+                photos.push(row);
+                continue;
+            };
+            let at = match groups.iter().position(|g| g.epoch == epoch) {
+                Some(at) => at,
+                None => {
+                    groups.push(Group {
+                        epoch,
+                        fulls: Vec::new(),
+                        delta: None,
+                        top: 0,
+                    });
+                    groups.len() - 1
+                }
+            };
+            let group = &mut groups[at];
+            if name.kind == "full" {
+                group.fulls.push(row);
+            } else if group
+                .delta
+                .as_ref()
+                .is_none_or(|d| created_at > d["created_at"].as_i64().unwrap_or(0))
+            {
+                group.delta = Some(row);
+            }
+            group.top = group.top.max(created_at);
+        }
+        // 드라이브 목록은 이름 차례라 거꾸로 하면 새 이름부터예요.
+        photos.reverse();
+        groups.sort_by(|a, b| b.top.cmp(&a.top));
+        let epochs: Vec<Value> = groups
+            .into_iter()
+            .map(|g| {
+                let mut fulls = g.fulls;
+                fulls.reverse();
+                json!({"epoch": g.epoch, "fulls": fulls, "delta": g.delta})
+            })
+            .collect();
+        json!({"ok": true, "current_epoch": self.last_epoch, "epochs": epochs, "photos": photos})
+    }
+
+    /// `invOpBackupGet_`: 이름의 꼴만 봐요(날짜·판 번호는 안 봐요). `seq`가 없으면 `{manifest}`(다 모인 것만),
+    /// 있으면 그 조각 `{seq, size, sha256, data}`.
+    fn backup_get(&self, body: &Map<String, Value>) -> Value {
+        let Some(id) = body
+            .get("backup_id")
+            .and_then(Value::as_str)
+            .filter(|id| backup_name(id).is_some())
+        else {
+            return bad_backup_id();
+        };
+        let Some(folder) = self.drive.get(id) else {
+            return no_backup();
+        };
+        let seq = match body.get("seq") {
+            None | Some(Value::Null) => {
+                return match &folder.manifest {
+                    Some(m) => json!({"ok": true, "manifest": m}),
+                    None => no_backup(),
+                };
+            }
+            Some(seq) => match seq.as_u64().filter(|s| (1..=SEQ_MAX).contains(s)) {
+                Some(seq) => seq,
+                None => return bad_request(),
+            },
+        };
+        // `seq`는 1~99,999라 u32에 들어가요.
+        match folder.parts.get(&(seq as u32)) {
+            Some(bytes) => json!({
+                "ok": true, "seq": seq, "size": bytes.len(), "sha256": ids::sha256_hex(bytes),
+                "data": BASE64.encode(bytes)
+            }),
+            None => no_backup(),
+        }
+    }
+
+    /// `invOpStatus_`: 객체이고 16,384자 안(`bad_request`) → `v`가 1이고 칸 표에 맞음(`bad_status_field`) →
+    /// 서버 번호·판 번호·받은 때·코드 버전·드라이브를 더해 `상태.json`으로 남겨요.
+    fn status(&mut self, body: &Map<String, Value>, now: i64) -> Value {
+        let Some(st) = body.get("status").and_then(Value::as_object) else {
+            return bad_request();
+        };
+        // 진짜 입구는 `JSON.stringify(st).length`(UTF-16 글자 수)로 봐요.
+        let text = Value::Object(st.clone()).to_string();
+        if text.encode_utf16().count() > STATUS_MAX {
+            return bad_request();
+        }
+        if st.get("v").and_then(Value::as_i64) != Some(1) || !fields_ok(st, STATUS_RULE) {
+            return fail("bad_status_field", "상태의 칸이 맞지 않아요");
+        }
+        let (used_mb, free_mb) = self.drive_space;
+        let drive = json!({"used_mb": used_mb, "free_mb": free_mb});
+        let mut out = st.clone();
+        out.insert(
+            "server".into(),
+            body.get("server").cloned().unwrap_or(Value::Null),
+        );
+        out.insert(
+            "epoch".into(),
+            body.get("epoch").cloned().unwrap_or(Value::Null),
+        );
+        out.insert("received_at".into(), Value::from(now));
+        out.insert("code_ver".into(), Value::from("fake"));
+        out.insert("drive".into(), drive.clone());
+        self.status = Some(Value::Object(out));
+        json!({"ok": true, "drive": drive})
+    }
+
+    /// `invOpUpdateInfo_`: 판 정보 가운데 판(숫자로 견줌)이 가장 높은 것과, `exe.gz`가 있고 크기가 같은지.
+    fn update_info(&self) -> Value {
+        let best = self
+            .updates
+            .iter()
+            .filter_map(|(v, entry)| Some((ids::version_triplet(v)?, entry)))
+            .max_by_key(|(triplet, _)| *triplet);
+        match best {
+            Some((_, (manifest, exe))) => {
+                let available = manifest.get("size").and_then(Value::as_u64)
+                    == Some(exe.len() as u64)
+                    && !exe.is_empty();
+                json!({"ok": true, "available": available, "manifest": manifest})
+            }
+            None => json!({"ok": true, "available": false, "manifest": null}),
+        }
+    }
+
+    /// `invOpUpdatePart_`: `version`이 `숫자.숫자.숫자`이고 `seq`가 1 이상(`bad_request`) → 그 판의 `exe.gz`
+    /// (`no_update`) → `seq`가 조각 수 안(`bad_request`) → 2MB 조각.
+    fn update_part(&self, body: &Map<String, Value>) -> Value {
+        let version = body.get("version").and_then(Value::as_str);
+        let seq = body.get("seq").and_then(Value::as_u64);
+        let (Some(version), Some(seq)) = (version, seq) else {
+            return bad_request();
+        };
+        if ids::version_triplet(version).is_none() || seq < 1 {
+            return bad_request();
+        }
+        let Some((_, exe)) = self.updates.get(version) else {
+            return fail("no_update", "그 판의 업데이트가 없어요");
+        };
+        let total = exe.len().div_ceil(UPDATE_PART) as u64;
+        if seq > total {
+            return bad_request();
+        }
+        let from = (seq as usize - 1) * UPDATE_PART;
+        let chunk = &exe[from..exe.len().min(from + UPDATE_PART)];
+        json!({"ok": true, "seq": seq, "total": total, "size": chunk.len(), "data": BASE64.encode(chunk)})
+    }
+
+    /// `invOpProbe_`: `hello`가 공개 주소를 준 적이 없으면 `no_public_url`, 있으면 `set_probe`의 값.
+    fn probe(&self) -> Value {
+        if self.public_url.is_none() {
+            return fail("no_public_url", "공개 주소를 아직 몰라요");
+        }
+        let (reachable, http, epoch) = &self.probe;
+        json!({"ok": true, "reachable": reachable, "http": http, "epoch": epoch, "ms": 1})
     }
 
     /// 약속 3-2의 순서: 명단(`no_such_name`·`sample_name`·`dup_name`) → `name_locked` → `no_pin` → `bad_pin`.
@@ -844,6 +1298,258 @@ fn fail(code: &str, msg: &str) -> Value {
 
 fn bad_request() -> Value {
     fail("bad_request", "보낸 내용이 맞지 않아요")
+}
+
+fn bad_backup_id() -> Value {
+    fail("bad_backup_id", "백업 이름이 맞지 않아요")
+}
+
+fn no_backup() -> Value {
+    fail("no_backup", "그 백업이 없어요")
+}
+
+/// 백업 이름의 뜻(`invBackupId_`): 종류 `full`·`delta`·`photos`, 날짜 `YYYY-MM-DD`(delta는 없음), 판 번호(photos는 없음).
+struct BackupName {
+    kind: &'static str,
+    date: Option<String>,
+    epoch: Option<String>,
+}
+
+/// 약속 4-7의 이름 꼴: `db-YYYYMMDD-HHMMSS-<epoch>`, `delta-<epoch>-A|B`, `photos-YYYYMMDD-HHMMSS`. 없는 날짜면 `None`.
+fn backup_name(id: &str) -> Option<BackupName> {
+    if let Some(rest) = id.strip_prefix("delta-") {
+        let (epoch, slot) = rest.split_at_checked(32)?;
+        return (is_hex32(epoch) && (slot == "-A" || slot == "-B")).then(|| BackupName {
+            kind: "delta",
+            date: None,
+            epoch: Some(epoch.to_string()),
+        });
+    }
+    if let Some(rest) = id.strip_prefix("db-") {
+        let (stamp, epoch) = rest.split_at_checked(15)?;
+        let epoch = epoch.strip_prefix('-').filter(|e| is_hex32(e))?;
+        return Some(BackupName {
+            kind: "full",
+            date: Some(stamp_date(stamp)?),
+            epoch: Some(epoch.to_string()),
+        });
+    }
+    let stamp = id.strip_prefix("photos-")?;
+    Some(BackupName {
+        kind: "photos",
+        date: Some(stamp_date(stamp)?),
+        epoch: None,
+    })
+}
+
+/// `YYYYMMDD-HHMMSS`(시 00~23, 분·초 00~59) → `YYYY-MM-DD`. 없는 날짜면 `None`.
+fn stamp_date(stamp: &str) -> Option<String> {
+    let b = stamp.as_bytes();
+    if b.len() != 15 || b[8] != b'-' {
+        return None;
+    }
+    let digits = b[..8].iter().chain(&b[9..]).all(u8::is_ascii_digit);
+    let two = |i: usize| (b[i] - b'0') * 10 + (b[i + 1] - b'0');
+    if !digits || two(9) > 23 || two(11) > 59 || two(13) > 59 {
+        return None;
+    }
+    let date = format!("{}-{}-{}", &stamp[0..4], &stamp[4..6], &stamp[6..8]);
+    // 전날을 셀 수 있으면 있는 날짜예요.
+    clock::kst_prev_date(&date).map(|_| date)
+}
+
+/// 정수 칸(진짜 입구의 `invInt_`).
+fn int_of(v: Option<&Value>) -> Option<i64> {
+    v?.as_i64()
+}
+
+/// `backup_done`의 `manifest` 모양(약속 4-7의 열세 칸). 이름·종류·판 번호는 앞에서 봤어요.
+fn manifest_ok(m: &Value, kind: &str, server: &str) -> bool {
+    let Some(o) = m.as_object() else {
+        return false;
+    };
+    let Some(parts) = o.get("parts").and_then(Value::as_array) else {
+        return false;
+    };
+    let base_ok = match o.get("base_backup_id") {
+        Some(Value::String(base)) => {
+            kind == "delta" && backup_name(base).is_some_and(|b| b.kind == "full")
+        }
+        Some(Value::Null) => kind != "delta",
+        _ => false,
+    };
+    let head_ok = m.to_string().encode_utf16().count() <= MANIFEST_MAX
+        && int_of(o.get("v")) == Some(1)
+        && !parts.is_empty()
+        && int_of(o.get("created_at")).is_some()
+        && o.get("chg_max")
+            .is_some_and(|c| c.is_null() || c.as_i64().is_some())
+        && base_ok
+        && o.get("server").and_then(Value::as_str) == Some(server)
+        && o.get("server_version")
+            .and_then(Value::as_str)
+            .is_some_and(|s| s.chars().count() <= 40)
+        && int_of(o.get("schema_version")).is_some()
+        && o.get("sha256")
+            .and_then(Value::as_str)
+            .is_some_and(ids::is_sha256_hex);
+    if !head_ok {
+        return false;
+    }
+    let mut seqs = BTreeSet::new();
+    let mut sum: i64 = 0;
+    for p in parts {
+        let seq = int_of(p.get("seq"));
+        let size = int_of(p.get("size"));
+        let sha_ok = p
+            .get("sha256")
+            .and_then(Value::as_str)
+            .is_some_and(ids::is_sha256_hex);
+        match (seq, size) {
+            (Some(seq), Some(size))
+                if (1..=SEQ_MAX as i64).contains(&seq)
+                    && (1..=PART_MAX as i64).contains(&size)
+                    && sha_ok
+                    && seqs.insert(seq) =>
+            {
+                sum += size;
+            }
+            _ => return false,
+        }
+    }
+    int_of(o.get("total_size")) == Some(sum)
+}
+
+/// 상태 JSON 칸 표의 규칙(`Code.gs`의 `INV_ST_`). 글자: `T` 0~9999999999999 · `M` 0~99999999 · `N` 0~99999 ·
+/// `H` 0~23 · `O` ±9999999999999 정수, `B` 참·거짓, `S` 영문·숫자·`._-` 40자까지, `OneOf` 그 가운데 하나인 글,
+/// `Obj` 안의 칸 표, `Rows` 그 칸 표의 줄 20개까지. `v`는 `status`가 따로 봐요.
+enum Rule {
+    V,
+    T,
+    M,
+    N,
+    H,
+    O,
+    B,
+    S,
+    OneOf(&'static [&'static str]),
+    Obj(&'static [(&'static str, Rule)]),
+    Rows(&'static [(&'static str, Rule)]),
+}
+
+/// 약속 4-8의 칸 표.
+const STATUS_RULE: &[(&str, Rule)] = &[
+    ("v", Rule::V),
+    ("reason", Rule::OneOf(&["daily", "error", "start"])),
+    (
+        "mode",
+        Rule::OneOf(&["normal", "moving", "not_active", "clock_wrong", "setup"]),
+    ),
+    ("sent_at", Rule::T),
+    ("server_version", Rule::S),
+    ("schema_version", Rule::N),
+    ("started_at", Rule::T),
+    (
+        "restarts",
+        Rule::Rows(&[("stopped_at", Rule::T), ("started_at", Rule::T)]),
+    ),
+    (
+        "errors",
+        Rule::Rows(&[("at", Rule::T), ("code", Rule::S), ("n", Rule::N)]),
+    ),
+    (
+        "backup",
+        Rule::Obj(&[
+            ("full_at", Rule::T),
+            ("full_ok", Rule::B),
+            ("delta_at", Rule::T),
+            ("delta_ok", Rule::B),
+            ("photos_at", Rule::T),
+            ("photos_ok", Rule::B),
+        ]),
+    ),
+    (
+        "update",
+        Rule::Obj(&[
+            ("last_check_at", Rule::T),
+            (
+                "last_result",
+                Rule::OneOf(&[
+                    "none",
+                    "staged",
+                    "installed",
+                    "rolled_back",
+                    "bad_signature",
+                    "self_test_failed",
+                    "skipped",
+                ]),
+            ),
+            ("staged_version", Rule::S),
+        ]),
+    ),
+    ("disk_free_mb", Rule::M),
+    ("db_size_mb", Rule::M),
+    ("photos_size_mb", Rule::M),
+    ("clock_offset_ms", Rule::O),
+    (
+        "windows",
+        Rule::Obj(&[
+            ("build", Rule::S),
+            ("active_hours_start", Rule::H),
+            ("active_hours_end", Rule::H),
+            ("reboot_pending", Rule::B),
+            (
+                "smart_app_control",
+                Rule::OneOf(&["off", "on", "eval", "unknown"]),
+            ),
+        ]),
+    ),
+    (
+        "cloudflared",
+        Rule::Obj(&[
+            ("version", Rule::S),
+            ("service", Rule::OneOf(&["running", "stopped", "missing"])),
+        ]),
+    ),
+];
+
+/// 객체의 칸이 모두 표에 있고 규칙에 맞는지(없는 칸·`null`은 맞아요).
+fn fields_ok(v: &Map<String, Value>, rule: &[(&str, Rule)]) -> bool {
+    v.iter().all(|(k, x)| {
+        rule.iter()
+            .find(|(name, _)| name == k)
+            .is_some_and(|(_, r)| status_ok(x, r))
+    })
+}
+
+/// 값 하나가 규칙에 맞는지(`invStatusOk_`). `null`은 늘 맞아요.
+fn status_ok(v: &Value, rule: &Rule) -> bool {
+    if v.is_null() {
+        return true;
+    }
+    let within = |lo: i64, hi: i64| v.as_i64().is_some_and(|n| (lo..=hi).contains(&n));
+    match rule {
+        Rule::V => v.as_i64() == Some(1),
+        Rule::T => within(0, 9_999_999_999_999),
+        Rule::M => within(0, 99_999_999),
+        Rule::N => within(0, 99_999),
+        Rule::H => within(0, 23),
+        Rule::O => within(-9_999_999_999_999, 9_999_999_999_999),
+        Rule::B => v.is_boolean(),
+        Rule::S => v.as_str().is_some_and(|s| {
+            s.len() <= STATUS_TEXT_MAX
+                && s.bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'_' | b'-'))
+        }),
+        Rule::OneOf(list) => v.as_str().is_some_and(|s| list.contains(&s)),
+        Rule::Obj(fields) => v.as_object().is_some_and(|o| fields_ok(o, fields)),
+        Rule::Rows(fields) => v.as_array().is_some_and(|rows| {
+            rows.len() <= STATUS_ROWS_MAX
+                && rows
+                    .iter()
+                    .all(|row| row.as_object().is_some_and(|o| fields_ok(o, fields)))
+        }),
+    }
 }
 
 /// 소문자 16진수 32자인지(서버 번호·DB 판 번호).
