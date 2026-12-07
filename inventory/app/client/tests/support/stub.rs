@@ -66,33 +66,49 @@ impl Seen {
 
 pub struct Stub {
     port: u16,
+    queue: Arc<Mutex<std::collections::VecDeque<Reply>>>,
     seen: Arc<Mutex<Vec<Seen>>>,
     stop: Arc<AtomicBool>,
 }
 
 impl Stub {
     pub fn start(replies: Vec<Reply>) -> Stub {
+        Stub::start_with(replies, None)
+    }
+
+    /// 차례로 준 답을 다 쓰면 `fallback`을 계속 줘요.
+    pub fn with_fallback(replies: Vec<Reply>, fallback: Reply) -> Stub {
+        Stub::start_with(replies, Some(fallback))
+    }
+
+    fn start_with(replies: Vec<Reply>, fallback: Option<Reply>) -> Stub {
         let listener = TcpListener::bind("127.0.0.1:0").expect("스텁 포트");
         let port = listener.local_addr().unwrap().port();
         let seen = Arc::new(Mutex::new(Vec::new()));
         let stop = Arc::new(AtomicBool::new(false));
         let queue = Arc::new(Mutex::new(replies.into_iter().collect::<std::collections::VecDeque<_>>()));
-        let (s2, st2) = (seen.clone(), stop.clone());
+        let (s2, st2, q2) = (seen.clone(), stop.clone(), queue.clone());
+        let fallback = Arc::new(fallback);
         std::thread::spawn(move || {
             for conn in listener.incoming() {
                 if st2.load(Ordering::SeqCst) {
                     break;
                 }
                 let Ok(conn) = conn else { continue };
-                let (s3, q3) = (s2.clone(), queue.clone());
-                std::thread::spawn(move || serve(conn, s3, q3));
+                let (s3, q3, f3) = (s2.clone(), q2.clone(), fallback.clone());
+                std::thread::spawn(move || serve(conn, s3, q3, f3));
             }
         });
-        Stub { port, seen, stop }
+        Stub { port, queue, seen, stop }
     }
 
     pub fn base(&self) -> String {
         format!("http://127.0.0.1:{}", self.port)
+    }
+
+    /// 줄 답을 뒤에 더해요.
+    pub fn push(&self, r: Reply) {
+        self.queue.lock().unwrap().push_back(r);
     }
 
     pub fn seen(&self) -> Vec<Seen> {
@@ -107,7 +123,12 @@ impl Drop for Stub {
     }
 }
 
-fn serve(conn: TcpStream, seen: Arc<Mutex<Vec<Seen>>>, queue: Arc<Mutex<std::collections::VecDeque<Reply>>>) {
+fn serve(
+    conn: TcpStream,
+    seen: Arc<Mutex<Vec<Seen>>>,
+    queue: Arc<Mutex<std::collections::VecDeque<Reply>>>,
+    fallback: Arc<Option<Reply>>,
+) {
     let _ = conn.set_read_timeout(Some(Duration::from_secs(10)));
     let mut r = BufReader::new(conn.try_clone().unwrap());
     let mut line = String::new();
@@ -141,6 +162,7 @@ fn serve(conn: TcpStream, seen: Arc<Mutex<Vec<Seen>>>, queue: Arc<Mutex<std::col
         .lock()
         .unwrap()
         .pop_front()
+        .or_else(|| (*fallback).clone())
         .unwrap_or_else(|| Reply::text(500, "text/plain", "스텁 답이 다 떨어졌어요"));
     if reply.delay_ms > 0 {
         std::thread::sleep(Duration::from_millis(reply.delay_ms));

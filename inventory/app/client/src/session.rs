@@ -234,6 +234,15 @@ impl AppCore {
         self.pump.lock().unwrap_or_else(|e| e.into_inner())
     }
 
+    /// 펌프 잠금을 기다리지 않고 잡아 봐요.
+    pub(crate) fn try_pump_lock(&self) -> Option<MutexGuard<'_, ()>> {
+        match self.pump.try_lock() {
+            Ok(g) => Some(g),
+            Err(std::sync::TryLockError::Poisoned(e)) => Some(e.into_inner()),
+            Err(std::sync::TryLockError::WouldBlock) => None,
+        }
+    }
+
     /// 이 AppCore가 보낸 요청 수(메서드마다, 시험용).
     #[doc(hidden)]
     pub fn calls(&self, method: &str) -> u32 {
@@ -382,6 +391,7 @@ impl AppCore {
                 self.keep_me(&me, &me_v);
             }
         }
+        self.release_holds(batch.as_deref());
         Ok(me)
     }
 
