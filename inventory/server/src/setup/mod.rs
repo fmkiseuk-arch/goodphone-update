@@ -3,20 +3,20 @@
 //! 메모리에만 있어서 다시 켜면 다시 로그인해요.
 
 pub mod gate;
+pub mod steps;
 
 use crate::door::{door_to_api, CallClass};
 use crate::error::{ApiError, Code};
 use crate::http::scope;
 use crate::ids;
-use crate::ops::setup_done_at;
 use crate::St;
 use axum::body::Bytes;
-use axum::extract::{RawQuery, State};
+use axum::extract::{FromRef, RawQuery, State};
 use axum::http::header::{
     CACHE_CONTROL, CONTENT_SECURITY_POLICY, CONTENT_TYPE, LOCATION, REFERRER_POLICY, SET_COOKIE,
     X_CONTENT_TYPE_OPTIONS,
 };
-use axum::http::{HeaderMap, HeaderValue, StatusCode};
+use axum::http::{HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{middleware, Json, Router};
@@ -37,7 +37,7 @@ const SCRIPT: &str = include_str!("setup.js");
 const STYLE: &str = include_str!("setup.css");
 
 /// 관리자 비밀번호 글자 상한(넘으면 `bad_request`).
-const PIN_MAX: usize = 64;
+pub(crate) const PIN_MAX: usize = 64;
 
 /// 47181의 함께 쓰는 값: 들은 포트와 세션(`sha256(토큰)` → 끝나는 때).
 pub struct SetupCtx {
@@ -80,6 +80,13 @@ pub struct SetupApp {
     pub ctx: Arc<SetupCtx>,
 }
 
+/// 단계 처리기는 `State<St>`로 서버 상태만 받아요.
+impl FromRef<SetupApp> for St {
+    fn from_ref(app: &SetupApp) -> St {
+        Arc::clone(&app.st)
+    }
+}
+
 /// 47181의 길잡이(`port`는 들은 포트: `Host`·`Origin`을 이것과 견줘요).
 pub fn router(st: St, port: u16) -> Router {
     let app = SetupApp {
@@ -91,8 +98,20 @@ pub fn router(st: St, port: u16) -> Router {
         .route("/setup.js", get(script))
         .route("/setup.css", get(style))
         .route("/setup/api/login", post(login))
-        .route("/setup/api/state", get(state))
+        .route("/setup/api/state", get(steps::state))
         .route("/setup/api/ping", get(ping))
+        .route("/setup/api/connect", post(steps::connect))
+        .route("/setup/api/claim", post(steps::claim))
+        .route("/setup/api/restore/list", post(steps::restore_list))
+        .route("/setup/api/restore/start", post(steps::restore_start))
+        .route("/setup/api/restore/progress", get(steps::restore_progress))
+        .route("/setup/api/public-url", post(steps::public_url))
+        .route("/setup/api/probe", post(steps::probe))
+        .route("/setup/api/checks", get(steps::checks))
+        .route("/setup/api/finish", post(steps::finish))
+        .route("/setup/api/status", get(steps::status))
+        .route("/setup/api/update-now", post(steps::update_now))
+        .route("/setup/api/big-part-check", post(steps::big_part_check))
         .fallback(scope::not_found)
         .method_not_allowed_fallback(scope::method_not_allowed)
         .layer(middleware::from_fn_with_state(app.clone(), gate::front))
@@ -134,7 +153,7 @@ fn file(content_type: &'static str, body: &'static str) -> Response {
 }
 
 /// 세션 쿠키 `gp_setup=<토큰>; HttpOnly; SameSite=Strict; Path=/`.
-fn session_cookie(token: &str) -> Option<HeaderValue> {
+pub(crate) fn session_cookie(token: &str) -> Option<HeaderValue> {
     HeaderValue::from_str(&format!(
         "{SETUP_COOKIE}={token}; HttpOnly; SameSite=Strict; Path=/"
     ))
@@ -212,17 +231,6 @@ async fn login(
         res.headers_mut().insert(SET_COOKIE, c);
     }
     Ok(res)
-}
-
-/// `GET /setup/api/state`: `{setup_done, need_login, server_version}`.
-async fn state(_g: SetupOpen, State(app): State<SetupApp>, headers: HeaderMap) -> Json<Value> {
-    let setup_done = setup_done_at(&app.st.cfg).is_some();
-    let need_login = setup_done && !gate::has_session(&headers, &app);
-    Json(json!({
-        "setup_done": setup_done,
-        "need_login": need_login,
-        "server_version": crate::server_version(),
-    }))
 }
 
 /// `GET /setup/api/ping`: 세션 확인용(`{}`).

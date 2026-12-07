@@ -165,6 +165,9 @@ pub struct Core {
     update_key: Mutex<[u8; 32]>,
     /// 이번에 켠 뒤 시작 프로그램에 판 바꾸기를 요청했는지.
     switch_requested: AtomicBool,
+    /// '재고 서버 아님'에서 나오는 차례(판 번호 새로 만들기). `hello_once`가 여러 곳에서 겹쳐 불려도(켠 뒤 `hello`
+    /// 돌기, 설치 화면 claim) 판 번호를 한 번만 새로 만들어요.
+    pub leaving: tokio::sync::Mutex<()>,
 }
 
 struct Errors {
@@ -195,6 +198,7 @@ impl Core {
             restore: Mutex::new(crate::restore::Progress::idle()),
             update_key: Mutex::new(crate::update::embedded_key()),
             switch_requested: AtomicBool::new(false),
+            leaving: tokio::sync::Mutex::new(()),
         }
     }
 

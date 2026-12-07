@@ -209,7 +209,11 @@ pub async fn status_json(st: &St) -> Result<Value, ApiError> {
 
 /// `GET /pc/api/status`(관리자): `status_json`을 `STATUS_KEYS` 차례로 써요.
 pub async fn status(_g: AdminGet, State(st): State<St>) -> Result<Response, ApiError> {
-    let v = status_json(&st).await?;
+    Ok(status_body(&status_json(&st).await?))
+}
+
+/// `status_json`의 값을 `STATUS_KEYS` 차례의 JSON 답으로 써요(설치 화면 47181의 `GET /setup/api/status`도 써요).
+pub fn status_body(v: &Value) -> Response {
     let fields: Vec<String> = STATUS_KEYS
         .iter()
         .map(|k| format!("\"{k}\":{}", v.get(*k).unwrap_or(&Value::Null)))
@@ -219,7 +223,7 @@ pub async fn status(_g: AdminGet, State(st): State<St>) -> Result<Response, ApiE
         CONTENT_TYPE,
         HeaderValue::from_static("application/json; charset=utf-8"),
     );
-    Ok(res)
+    res
 }
 
 /// `POST /pc/api/update-now`(관리자, 본문은 읽어 버려요): 지금 할 수 없으면 409 `bad_state`.

@@ -59,4 +59,34 @@ button {
 
 button:disabled { opacity: 0.6; cursor: default; }
 
+textarea, select {
+  font: inherit;
+  padding: 6px 8px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  width: 100%;
+}
+
+select { max-width: 420px; margin-bottom: 4px; }
+
+textarea { font-family: ui-monospace, "Cascadia Mono", Consolas, monospace; font-size: 13px; }
+
+.row { display: flex; flex-wrap: wrap; gap: 8px; }
+
+ul { margin: 4px 0; padding-left: 20px; }
+
+table { border-collapse: collapse; width: 100%; font-size: 13px; }
+
+th, td {
+  text-align: left;
+  vertical-align: top;
+  padding: 4px 6px;
+  border-bottom: 1px solid var(--line);
+  word-break: break-all;
+}
+
+th { width: 34%; font-weight: 600; }
+
+a { color: var(--blue); }
+
 [hidden] { display: none !important; }

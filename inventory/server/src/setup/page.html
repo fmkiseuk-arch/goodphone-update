@@ -11,10 +11,14 @@
 <main id="app">
   <h1>굳폰 재고 서버 설치</h1>
   <p class="muted">이 화면은 가게 PC에서만 열려요.</p>
+
   <section id="state-box" class="box">
     <h2>상태</h2>
     <p id="state-text">읽는 중이에요…</p>
+    <p id="door-text" class="muted"></p>
+    <p id="full-text" class="muted" hidden></p>
   </section>
+
   <section id="login-box" class="box" hidden>
     <h2>관리자 로그인</h2>
     <form id="login-form" autocomplete="off">
@@ -23,6 +27,75 @@
       <button type="submit" id="login-button">로그인</button>
     </form>
     <p id="login-error" class="bad" hidden></p>
+  </section>
+
+  <section id="connect-box" class="box" hidden>
+    <h2>① 출퇴근 연결</h2>
+    <label for="line-input">출퇴근 연결 정보</label>
+    <textarea id="line-input" rows="3" spellcheck="false" autocomplete="off"></textarea>
+    <p class="muted">출퇴근 사장님 화면 [설정] → '재고 서버 연결' → [연결 정보 보기]. 키가 없으면 [키 만들기]</p>
+    <button type="button" id="connect-button">연결 확인</button>
+    <p id="connect-result" hidden></p>
+  </section>
+
+  <section id="pin-box" class="box" hidden>
+    <h2>관리자 비밀번호</h2>
+    <label for="work-pin">재고 서버 정하기·되살리기·큰 조각 시험에 써요</label>
+    <input id="work-pin" type="password" inputmode="numeric" maxlength="64" autocomplete="off">
+  </section>
+
+  <section id="claim-box" class="box" hidden>
+    <h2>② 재고 서버 정하기</h2>
+    <p id="claim-help" class="muted"></p>
+    <button type="button" id="claim-button"></button>
+    <p id="claim-result" hidden></p>
+  </section>
+
+  <section id="restore-box" class="box" hidden>
+    <h2>백업에서 되살리기</h2>
+    <button type="button" id="restore-list-button">백업에서 되살리기</button>
+    <div id="restore-pick" hidden>
+      <label for="restore-epoch">판 번호</label>
+      <select id="restore-epoch"></select>
+      <ul id="restore-fulls" class="muted"></ul>
+      <button type="button" id="restore-start-button">되살리기 시작</button>
+    </div>
+    <p id="restore-result" hidden></p>
+  </section>
+
+  <section id="public-box" class="box" hidden>
+    <h2>③ 공개 주소</h2>
+    <label for="public-input">공개 주소</label>
+    <input id="public-input" type="url" placeholder="https://inv.example.com" autocomplete="off" spellcheck="false">
+    <div class="row">
+      <button type="button" id="public-button">저장</button>
+      <button type="button" id="probe-button">밖에서 닿는지 확인</button>
+    </div>
+    <p id="public-result" hidden></p>
+  </section>
+
+  <section id="checks-box" class="box" hidden>
+    <h2>④ 확인</h2>
+    <ul id="checks-list"></ul>
+    <p id="checks-pc" hidden>PC 화면 [설정]에서 해요: <a id="checks-link" rel="noreferrer"></a></p>
+  </section>
+
+  <section id="finish-box" class="box" hidden>
+    <h2>⑤ 끝내기</h2>
+    <p class="muted">끝내면 첫 백업을 해요.</p>
+    <button type="button" id="finish-button">끝내기</button>
+    <p id="finish-result" hidden></p>
+  </section>
+
+  <section id="ops-box" class="box" hidden>
+    <h2>서버 상태</h2>
+    <table id="status-table"><tbody id="status-rows"></tbody></table>
+    <div class="row">
+      <button type="button" id="status-button">다시 읽기</button>
+      <button type="button" id="update-button">지금 업데이트</button>
+      <button type="button" id="big-part-button">큰 조각 시험</button>
+    </div>
+    <p id="ops-result" hidden></p>
   </section>
 </main>
 </body>

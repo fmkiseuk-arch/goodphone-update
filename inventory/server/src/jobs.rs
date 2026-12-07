@@ -44,7 +44,8 @@ impl JobsHandle {
 /// `hello`를 한 번 해요. 설정의 공개 주소는 꼴이 맞을 때만 보내요(설정 실수 하나로 모든 `hello`가
 /// `bad_request`가 되어 입구가 끊긴 것처럼 되지 않게요).
 /// - 답 `ok:true`: '재고 서버 아님'이었으면 먼저 판 번호를 새로 만들고(`pc` 범위 열쇠도 끝나요) 그 상태에서
-///   나온 뒤, 새 판 번호로 `hello`를 한 번 더 해요(그 답은 보지 않아요). 그다음 문을 열어요.
+///   나온 뒤, 새 판 번호로 `hello`를 한 번 더 해요(그 답은 보지 않아요). 그다음 문을 열어요. 나오기는
+///   `core.leaving` 차례 안에서 다시 보고 해서, 겹친 `hello_once`가 판 번호를 두 번 만들지 않아요.
 ///   판 번호를 새로 만들지 못하면 '재고 서버 아님'에 남아요(다음 `hello`가 다시 해 봐요).
 /// - 답 `not_active`: 상태는 입구 부르기가 이미 바꿨어요. 문을 열어요.
 /// - 답이 없음(입구의 `bad_request`·`internal` 답도 같아요): 문은 그대로예요. 켠 뒤의 타이머가 열어요.
@@ -53,6 +54,13 @@ pub async fn hello_once(st: &St) -> HelloOutcome {
     let public_url = st.settings.public_url().filter(|u| public_url_ok(u));
     match st.door.hello(public_url.as_deref()).await {
         Ok(_) => {
+            // 겹쳐 불린 `hello_once`가 같이 나오지 않게 차례를 받고 다시 봐요(먼저 나온 쪽이 이미 새로 만들었으면
+            // 건너뛰어요).
+            let _turn = if st.mode.not_active() {
+                Some(st.core.leaving.lock().await)
+            } else {
+                None
+            };
             if st.mode.not_active() {
                 if let Err(e) = rotate_epoch(st).await {
                     st.log.line(
