@@ -1,6 +1,7 @@
 //! 운영 바탕(계획 3a): 운영 숫자, `Core`(켠 때·재시작·오류 표·끝 요청·조용함), 바쁜 때, `local_kv` 읽기·쓰기,
 //! 설치 끝 표시. 시각은 늘 서버 시계(`st.clock.now_ms()`)이고 한국 날짜·시각은 UTC+9예요.
 
+pub mod real;
 pub mod runlog;
 pub mod status;
 pub mod win;
@@ -168,6 +169,8 @@ pub struct Core {
     /// '재고 서버 아님'에서 나오는 차례(판 번호 새로 만들기). `hello_once`가 여러 곳에서 겹쳐 불려도(켠 뒤 `hello`
     /// 돌기, 설치 화면 claim) 판 번호를 한 번만 새로 만들어요.
     pub leaving: tokio::sync::Mutex<()>,
+    /// [지금 업데이트]를 누른 때(`tick`이 조용할 때 판 바꾸기를 요청하고 지워요).
+    update_now: Mutex<Option<i64>>,
 }
 
 struct Errors {
@@ -199,7 +202,32 @@ impl Core {
             update_key: Mutex::new(crate::update::embedded_key()),
             switch_requested: AtomicBool::new(false),
             leaving: tokio::sync::Mutex::new(()),
+            update_now: Mutex::new(None),
         }
+    }
+
+    /// [지금 업데이트]를 표시해요(누른 때).
+    pub fn set_update_now(&self, now_ms: i64) {
+        *self
+            .update_now
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some(now_ms);
+    }
+
+    /// [지금 업데이트]를 누른 때(아직 처리하지 않았으면).
+    pub fn update_now_since(&self) -> Option<i64> {
+        *self
+            .update_now
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// [지금 업데이트] 표시를 지워요.
+    pub fn clear_update_now(&self) {
+        *self
+            .update_now
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = None;
     }
 
     /// 이번에 켠 뒤 판 바꾸기를 요청했는지(요청 뒤에는 다시 요청하지 않아요).

@@ -453,6 +453,7 @@ pub async fn status(_g: SetupGuard, State(st): State<St>) -> Result<Response, Ap
 pub async fn update_now(_g: SetupGuard, State(st): State<St>, body: Body) -> ApiResult {
     drain(body, DRAIN_MAX).await;
     let ops = st.ops.get();
+    ops.refresh().await;
     if !ops.can_update_now() {
         return Err(ApiError::of(Code::BadState));
     }

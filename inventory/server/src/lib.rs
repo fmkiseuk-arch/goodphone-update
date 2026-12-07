@@ -243,7 +243,7 @@ pub fn build_state(parts: Parts) -> Result<St, StartError> {
     if restore_failed {
         core.note_error("restore_failed", started_at);
     }
-    Ok(Arc::new(AppState {
+    let st = Arc::new(AppState {
         cfg,
         server_id,
         clock,
@@ -258,7 +258,10 @@ pub fn build_state(parts: Parts) -> Result<St, StartError> {
         login_locks: Mutex::new(HashMap::new()),
         ops: pc::ops::OpsCell::new(started_at),
         core,
-    }))
+    });
+    // 1B 서버 상태 자리에 진짜 값(계획 3a Task 15). `RealOps`는 상태를 `Weak`로 들어요.
+    st.ops.set(Arc::new(ops::real::RealOps::new(&st)));
+    Ok(st)
 }
 
 /// 켤 때 업데이트 뒤처리(계획 3a Task 11, DB를 연 뒤·설정을 읽기 전): `<D>/rotate-epoch`가 있으면 새 판 번호를
