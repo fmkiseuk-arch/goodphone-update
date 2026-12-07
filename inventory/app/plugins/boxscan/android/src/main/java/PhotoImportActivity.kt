@@ -341,7 +341,7 @@ class PhotoImportActivity : AppCompatActivity() {
             for (r in loaded.result.reads) {
                 val (brand, number) = phoneNumberOf(r.raw, r.format) ?: continue
                 if (!seen.add(number)) continue
-                if (phones.addScanned(brand, number, "사진", r.raw)) added += phones.items.last() else already++
+                if (phones.addScanned(brand, number, "사진", r.raw, r.format)) added += phones.items.last() else already++
                 loaded.marked?.let { evidence.put(number, it) } // 번호마다 처음 읽힌 사진을 붙여요
             }
             photoJson.put(
@@ -471,6 +471,7 @@ class PhotoImportActivity : AppCompatActivity() {
                     put(
                         JSONObject().put("brand", p.brand).put("number", p.number).put("source", p.source)
                             .put("original", p.original ?: JSONObject.NULL).put("raw", p.raw ?: JSONObject.NULL)
+                            .put("format", p.format ?: JSONObject.NULL) // 0.1.0: 번호를 꺼낸 바코드 종류
                             .put("photo", evidence.pathOf(p.number) ?: JSONObject.NULL)
                             .put("code", k?.code ?: JSONObject.NULL).put("gtin", k?.gtin ?: JSONObject.NULL)
                             .put("doubt", k?.doubt ?: false)

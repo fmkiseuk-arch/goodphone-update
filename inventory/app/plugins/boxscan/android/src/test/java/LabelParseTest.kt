@@ -32,6 +32,25 @@ class LabelParseTest {
         arrayOf(at(-0.355f, -0.247f, sku), at(0.29f, -0.239f, cap), at(-0.08f, -0.165f, row2))
 
     @Test
+    fun selfDistFromColourRow() {
+        val own = galaxy("SM-S947NZVAKOD", "자가유통용 / 코발트 바이올렛", "(256GB)")!!
+        assertTrue(own.selfDist)
+        assertEquals("코발트 바이올렛", own.name.colour)
+        val spaced = galaxy("SM-A175NZKAKOC", "자 가 유 통 용/블랙", "(128GB)")!!
+        assertTrue(spaced.selfDist)
+        assertEquals("블랙", spaced.name.colour)
+        val carrier = galaxy("SM-A175NZKAKOC", "이통사용 / 블랙", "(128GB)")!!
+        assertFalse(carrier.selfDist)
+        assertEquals("블랙", carrier.name.colour)
+        // '/' 없이 자가유통용이 색 앞 나눔 글자로 읽힌 줄
+        val noSlash = galaxy("SM-S947NZVAKOD", "자가유통용 코발트 바이올렛", "(256GB)")!!
+        assertTrue(noSlash.selfDist)
+        assertEquals("코발트 바이올렛", noSlash.name.colour)
+        assertFalse(galaxy("SM-A175NZKAKOC", "/ 블랙", "(128GB)")!!.selfDist)
+        assertFalse(LabelParse.parse("아이폰", lines("iPhone 15 Pro Max, Natural Titanium, 1TB"))!!.selfDist)
+    }
+
+    @Test
     fun galaxyCarrierLabel() {
         val r = galaxy("SM-A175NZAAKOC", "이통사용 / 그레이", "제조연월 : 202606 (128GB)")!!
         assertEquals("SM-A175NZAA", r.vote)

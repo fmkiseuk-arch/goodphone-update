@@ -77,7 +77,8 @@ class LabelTracker(private val clock: () -> Long = { SystemClock.elapsedRealtime
         } else {
             reads[0].key
         }
-        return LabelText(brand, top.key, key, name, reads.any { it.sure })
+        // 0.1.0: 이긴 값의 읽기 하나라도 자가유통용 색 줄이면 자가유통(미리 고르는 데만 써요)
+        return LabelText(brand, top.key, key, name, reads.any { it.sure }, selfDist = reads.any { it.selfDist })
     }
 
     @Synchronized

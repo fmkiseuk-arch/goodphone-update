@@ -6,6 +6,18 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class PhoneListTest {
+    @Test fun formatIsKept() {
+        val list = PhoneList()
+        assertTrue(list.addScanned("갤럭시", "1112223", "자동", "SMS942EV1112223X", "CODE_128"))
+        assertEquals("CODE_128", list.items[0].format)
+        assertNull(list.addManual("4445556"))
+        assertNull(list.items[1].format)
+        // 고친 번호는 원문과 종류가 없어요
+        assertNull(list.edit(0, "1112224"))
+        assertEquals("고침", list.items[0].source)
+        assertNull(list.items[0].format)
+    }
+
     @Test fun scanned_numbers_are_added_once() {
         val list = PhoneList()
         assertTrue(list.addScanned("갤럭시", "1112223"))

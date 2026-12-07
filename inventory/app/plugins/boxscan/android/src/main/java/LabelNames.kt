@@ -30,6 +30,7 @@ fun JSONObject.putLabel(set: LabelSet, number: String, keys: Keys?): JSONObject 
     .put("label", set.own[number].json())
     .put("label_doubt", number in set.doubted)
     .put("code_one_colour", keys?.code?.let { LabelTables.codeColourSure(it) } ?: false)
+    .put("self_dist", set.own[number]?.selfDist ?: false) // 0.1.0: 자기 라벨의 갤럭시 색 줄이 자가유통용
 
 /** 결과 JSON 맨 위 `label_keys`: 열쇠(상품 바코드·모델 코드) → 옮길 이름과 그 이름을 낸 박스 번호들. */
 fun LabelSet.keysJson(): JSONObject = JSONObject().apply { byKey.forEach { (key, name) -> put(key, name.json()) } }

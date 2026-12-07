@@ -1068,7 +1068,7 @@ class LiveScanActivity : AppCompatActivity() {
             var known: Phone? = null
             for (r in found) {
                 val (brand, number) = phoneNumberOf(r.raw, r.format) ?: continue
-                if (phones.addScanned(brand, number, "자동", r.raw)) {
+                if (phones.addScanned(brand, number, "자동", r.raw, r.format)) {
                     listChanged()
                     pauseUntil = now + CONFIRM_PAUSE_MS
                     okText = "✔ $brand $number"
@@ -1431,7 +1431,7 @@ class LiveScanActivity : AppCompatActivity() {
         for (r in result.reads) {
             val (brand, number) = phoneNumberOf(r.raw, r.format) ?: continue
             if (!seen.add(number)) continue
-            if (phones.addScanned(brand, number, "사진", r.raw)) added += phones.items.last() else already++
+            if (phones.addScanned(brand, number, "사진", r.raw, r.format)) added += phones.items.last() else already++
         }
         // 이 사진에서 읽힌 번호들의 사진(읽힌 박스를 표시한 사본)은 닫을 때 만들어요: 그 뒤에 지우거나 고친 것이 사진에 그대로 남지 않게.
         if (seen.isNotEmpty()) stills += Still(file, result.reads, result.width)
@@ -1607,6 +1607,7 @@ class LiveScanActivity : AppCompatActivity() {
                 put(
                     JSONObject().put("brand", p.brand).put("number", p.number).put("source", p.source)
                         .put("original", p.original ?: JSONObject.NULL).put("raw", p.raw ?: JSONObject.NULL)
+                        .put("format", p.format ?: JSONObject.NULL) // 0.1.0: 번호를 꺼낸 바코드 종류
                         .put("photo", photo ?: JSONObject.NULL)
                         // 모델 열쇠: 갤럭시 모델 코드, 같은 라벨의 상품 바코드(표로 정한 것), 옆 박스와 헷갈려 못 정함
                         .put("code", s.keys[p.number]?.code ?: JSONObject.NULL)

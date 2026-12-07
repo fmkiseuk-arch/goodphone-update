@@ -27,6 +27,15 @@ class LabelNamesTest {
     private val a17Label = LabelText("갤럭시", "SM-A175NZAA", "SM-A175NZAA", a17, sure = true)
     private val a17Keys = Keys("갤럭시", "SMA175AA", "8806097679431", false)
 
+    @Test fun putLabelHasSelfDist() {
+        val own = a17Label.copy(selfDist = true)
+        val set = LabelSet(mapOf("1112223" to own), emptyMap(), emptySet())
+        assertEquals(true, JSONObject().putLabel(set, "1112223", a17Keys).getBoolean("self_dist"))
+        assertEquals(false, JSONObject().putLabel(set, "4445556", a17Keys).getBoolean("self_dist"))
+        val plain = LabelSet(mapOf("1112223" to a17Label), emptyMap(), emptySet())
+        assertEquals(false, JSONObject().putLabel(plain, "1112223", a17Keys).getBoolean("self_dist"))
+    }
+
     private val s25Navy = ModelName("갤럭시 S25", "네이비", "256GB")
     private val s25Label = LabelText("갤럭시", "SM-S931NDBE", "SM-S931NDBE", s25Navy, sure = true)
     private val s25Keys = Keys("갤럭시", "SMS931EB", "8806097000013", false)

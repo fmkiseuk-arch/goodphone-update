@@ -11,8 +11,17 @@ data class TextLine(val text: String, val u: Float, val v: Float)
  * [vote] = 표를 모으는 값(갤럭시 `SM-A175NZAA`, 앱 표에 없는 갤럭시는 `SM-A186NZKA|코발트바이올렛|128GB`, 아이폰 `IPHONE|18 PRO|BLACK|256GB`),
  * [key] = 라벨 열쇠(갤럭시 = `SM-A175NZAA`, 아이폰 = 부품 번호, 없으면 null), [name] = 보여 줄 이름,
  * [sure] = 아는 색(두 표), [doubt] = 앱 표나 모델 코드와 어긋난 읽기(표 대신 의심 하나: 숫자 하나를 잘못 읽었다는 뜻이에요).
+ * [selfDist] = 갤럭시 색 줄이 자가유통용으로 읽힘(0.1.0, 미리 고르는 데만 써요: 틀리게 읽혀도 돼요).
  */
-data class LabelText(val brand: String, val vote: String, val key: String?, val name: ModelName, val sure: Boolean, val doubt: Boolean = false)
+data class LabelText(
+    val brand: String,
+    val vote: String,
+    val key: String?,
+    val name: ModelName,
+    val sure: Boolean,
+    val doubt: Boolean = false,
+    val selfDist: Boolean = false,
+)
 
 /**
  * 라벨 칸 안의 줄 → [LabelText]. 모르는 모양이거나 줄이 모자라거나(앱 표에 있는 갤럭시는 모델·한글 색·용량 세 줄 다)
@@ -209,6 +218,16 @@ object LabelParse {
     private fun noSpaces(s: String) = s.filterNot { it.isWhitespace() }
 
     /**
+     * 색 줄이 자가유통용인지(0.1.0): 색 이름 앞 글(빈칸 빼고)에 `자가유통`이 있어요. `자가유통용 / 블랙`·`자 가 유 통 용/블랙`처럼 `/` 앞에 있거나,
+     * `/` 없이 `자가유통용`이 색 앞 나눔 글자로 읽힌 줄(`자가유통용 블랙`)이에요. `이통사용`·`/`만 있으면 아니에요.
+     */
+    private fun selfDistOf(text: String): Boolean {
+        val m = KO_COLOUR.find(text) ?: return false
+        val colourAt = m.groups[1]?.range?.first ?: return false
+        return noSpaces(text.substring(0, colourAt)).contains("자가유통")
+    }
+
+    /**
      * 갤럭시(0.0.15부터 줄의 순서가 아니라 자리로 봐요).
      * - 모델 줄: 칸 안의 모델 줄들의 값이 서로 다르면 표가 없어요. 값이 같은 줄이 여럿이면(같은 상품이 쌓임) 가장 아래(번호 바코드에 가장 가까운) 줄이 기준이에요.
      * - 한글 색·용량: 기준 줄보다 [ROW_ABOVE] L 위부터 아래에 있는 줄에서만 찾아요(하나씩만. 서로 다른 색이나 용량이 둘이면 표가 없어요).
@@ -229,6 +248,7 @@ object LabelParse {
         if (model == null && !sku.sm) return null
         val below = lines.filter { it.v >= anchor.v - ROW_ABOVE }
         val colours = below.mapNotNull { koreanColour(it.text) }.distinctBy { noSpaces(it) }
+        val selfDist = below.any { koreanColour(it.text) != null && selfDistOf(it.text) }
         val capacities = below.mapNotNull { capacityOf(it.text) }.distinct()
         if (colours.size > 1 || capacities.size > 1) return null
         val koColour = colours.firstOrNull()
@@ -236,11 +256,11 @@ object LabelParse {
         val tableColour = model?.colours?.get(sku.colour)
         val tableCapacity = model?.storage?.get(sku.storage)
         val name = ModelName(model?.name ?: "SM-${sku.model5}", tableColour ?: koColour ?: "", tableCapacity ?: readCapacity ?: "")
-        fun doubt() = LabelText("갤럭시", sku.vote, sku.vote, name, sure = false, doubt = true)
+        fun doubt() = LabelText("갤럭시", sku.vote, sku.vote, name, sure = false, doubt = true, selfDist = selfDist)
         if (code != null && LabelTables.codeAgrees(code, sku.vote) == false) return doubt()
         if (model == null) {
             if (koColour == null || readCapacity == null) return null
-            return LabelText("갤럭시", "${sku.vote}|${noSpaces(koColour)}|$readCapacity", sku.vote, name, sure = false)
+            return LabelText("갤럭시", "${sku.vote}|${noSpaces(koColour)}|$readCapacity", sku.vote, name, sure = false, selfDist = selfDist)
         }
         // 색 코드나 메모리 글자가 그 모델에 없으면 잘못 읽혔다는 것만 알 수 있어요: 표도 의심도 아니에요(0.0.15)
         if (tableColour == null || tableCapacity == null) return null
@@ -251,7 +271,7 @@ object LabelParse {
         // 모델 코드가 맞다고 하면 아는 색. 아니면 색이 똑같이 읽혔고 숫자 하나 차이인 표 모델과 색·용량까지 같지 않을 때만이에요(최종 검토 C1)
         val codeOk = code != null && LabelTables.codeAgrees(code, sku.vote) == true
         val sure = codeOk || (colour == Colour.SAME && !LabelTables.lookalike(sku.model5, sku.colour, sku.storage))
-        return LabelText("갤럭시", sku.vote, sku.vote, name, sure = sure)
+        return LabelText("갤럭시", sku.vote, sku.vote, name, sure = sure, selfDist = selfDist)
     }
 
     // ---- 아이폰 ----

@@ -245,11 +245,7 @@ fn scan_phone_fields_exist_in_plugin_models() {
     };
     let phone = block("Phone");
     let fields = serde_json::to_value(ScanPhone::default()).unwrap();
-    let later = ["format", "self_dist"]; // Task 11이 스캐너에 더해요
     for k in fields.as_object().unwrap().keys() {
-        if later.contains(&k.as_str()) {
-            continue;
-        }
         assert!(phone.contains(&format!("pub {k}:")), "Phone에 {k}가 없어요");
     }
     assert!(block("LiveScan").contains("pub label_keys:"));

@@ -32,6 +32,21 @@ class LabelTrackerTest {
     }
 
     @Test
+    fun settledKeepsSelfDist() {
+        val t = tracker()
+        t.see("1112223", a17.copy(selfDist = true))
+        assertTrue(t.settled("1112223")!!.selfDist)
+        val u = tracker()
+        u.see("1112223", a17.copy(sure = false))
+        now += 1_000
+        u.see("1112223", a17.copy(sure = false, selfDist = true))
+        assertTrue(u.settled("1112223")!!.selfDist)
+        val plain = tracker()
+        plain.see("1112223", a17)
+        assertFalse(plain.settled("1112223")!!.selfDist)
+    }
+
+    @Test
     fun twoPlainReadsSettle() {
         val t = tracker()
         t.see("QW3RT5YU8P", ip.copy(key = null))
