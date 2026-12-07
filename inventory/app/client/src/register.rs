@@ -211,6 +211,14 @@ impl AppCore {
 
     /// 한 번만 띄울 경고: 묶음이 보내는 중으로 남았고 오늘 출근 기록이 없으면 "출근을 찍었는지 확인해 주세요".
     pub fn take_warning(&self) -> Option<String> {
+        let w = self.pending_warning()?;
+        let today = kst_date(self.server_now_ms());
+        let _ = self.store().update_local(|l| l.warned_day = Some(today));
+        Some(w)
+    }
+
+    /// 띄울 경고가 있으면 그 글(띄웠다고 적지 않아요. 첫 화면 상태용).
+    pub fn pending_warning(&self) -> Option<String> {
         let today = kst_date(self.server_now_ms());
         let local = self.store().local();
         if local.warned_day.as_deref() == Some(today.as_str()) {
@@ -223,7 +231,6 @@ impl AppCore {
         if !self.items().iter().any(|i| i.state == State::Sending) {
             return None;
         }
-        let _ = self.store().update_local(|l| l.warned_day = Some(today));
         Some(WARN_CLOCK_IN.to_string())
     }
 }

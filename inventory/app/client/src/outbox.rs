@@ -102,7 +102,7 @@ fn phone_key(p: &DraftPhone) -> (String, String) {
     (brand_code(&p.phone.brand).unwrap_or("").to_string(), p.phone.number.to_uppercase())
 }
 
-fn source_of(read: &str) -> &'static str {
+pub(crate) fn source_of(read: &str) -> &'static str {
     match read {
         "auto" => "자동",
         "photo" => "사진",
