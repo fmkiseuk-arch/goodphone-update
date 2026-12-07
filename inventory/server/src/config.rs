@@ -166,3 +166,38 @@ pub(crate) fn write_whole_file(path: &Path, text: &str) -> io::Result<()> {
     drop(file);
     fs::rename(&tmp, path)
 }
+
+/// 다 쓴 파일을 디스크에 내려요(쓰기로 열어 `sync_all`. 윈도우는 쓰기로 연 파일만 내릴 수 있어요). 복사한 파일의
+/// 이름을 바꾸거나 그 파일을 믿고 다음 일을 하기 전에 불러요.
+pub(crate) fn sync_file(path: &Path) -> io::Result<()> {
+    fs::OpenOptions::new().write(true).open(path)?.sync_all()?;
+    #[cfg(any(test, feature = "testkit"))]
+    SYNCED
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .push(path.to_path_buf());
+    Ok(())
+}
+
+/// 폴더 안의 이름 바꾸기를 디스크에 내려요(유닉스). 윈도우는 폴더를 이렇게 열 수 없어서 건너뛰어요.
+pub(crate) fn sync_dir(dir: &Path) -> io::Result<()> {
+    #[cfg(unix)]
+    fs::File::open(dir)?.sync_all()?;
+    #[cfg(not(unix))]
+    let _ = dir;
+    Ok(())
+}
+
+/// 시험용 기록: 이 프로세스에서 디스크에 내린 파일의 길(계획 3a 마지막 검토 #4. 전기가 나가는 것은 시험할 수 없어서
+/// 내렸는지만 봐요).
+#[cfg(any(test, feature = "testkit"))]
+static SYNCED: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new(Vec::new());
+
+/// 시험용: 이 프로세스에서 디스크에 내린 파일의 길(내린 차례대로).
+#[cfg(any(test, feature = "testkit"))]
+pub fn synced_files() -> Vec<PathBuf> {
+    SYNCED
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone()
+}

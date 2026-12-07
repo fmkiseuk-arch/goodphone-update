@@ -3,7 +3,7 @@
 //! 있게 해요. 판을 실제로 바꾸는 일은 시작 프로그램(`launcher`)이 해요.
 
 use crate::backup::full;
-use crate::config::write_whole_file;
+use crate::config::{sync_file, write_whole_file};
 use crate::ids;
 use crate::ops::{
     kst_minute, kst_stamp, kv_get, kv_set, setup_done_at, INSTALL_FROM_KST_MIN, INSTALL_TO_KST_MIN,
@@ -150,7 +150,8 @@ fn prune_pre_update(dir: &Path) -> Vec<String> {
 }
 
 /// 시작 프로그램에 `version`으로 바꿔 달라고 해요: 업데이트 직전 사본
-/// `<D>/backup/pre-update/<지금 판>-to-<v>-<한국 때>.sqlite`(확인 포함) → 새 것 2개만 남김 → 장부 `pre_update` 줄 →
+/// `<D>/backup/pre-update/<지금 판>-to-<v>-<한국 때>.sqlite`(확인 포함, 되돌리기의 하나뿐인 원본이라 디스크에 내림) →
+/// 새 것 2개만 남김 → 장부 `pre_update` 줄 →
 /// `<P>/switch-request.json` → `switch_requested`. 지금보다 높은 판이 아니면 아무것도 쓰지 않고 `Err("not_newer")`.
 pub async fn request_switch(st: &St, version: &str) -> Result<SwitchRequest, String> {
     if !newer_than_running(version) {
@@ -172,6 +173,7 @@ pub async fn request_switch(st: &St, version: &str) -> Result<SwitchRequest, Str
     let snap_dir = dir.clone();
     let (chg, removed) = tokio::task::spawn_blocking(move || {
         let chg = full::snapshot(&snap_st, &snap_dest).map_err(|e| e.code())?;
+        sync_file(&snap_dest).map_err(|_| "io".to_string())?;
         Ok::<_, String>((chg, prune_pre_update(&snap_dir)))
     })
     .await

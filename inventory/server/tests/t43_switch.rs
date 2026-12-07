@@ -2,6 +2,7 @@
 //! 시험 exe는 늘 `0.1.0`이라고 답해서, 옛 판 폴더를 `0.0.9`로 두면 `0.1.0`으로 바꾸기가 '건강'이고 `0.1.1`로
 //! 바꾸기가 '안 섬'이에요.
 
+use goodphone_server::config::synced_files;
 use goodphone_server::events::Role;
 use goodphone_server::launcher::{
     child_exe, read_current, read_state, rollback_files, write_current, LaunchOpts, LaunchTiming,
@@ -319,6 +320,12 @@ fn broken_version_rolls_back() {
     );
     assert_eq!(rig.update_result().as_deref(), Some("rolled_back"));
     assert!(pre.exists(), "업데이트 직전 사본은 지우지 않아요");
+    // 되살릴 DB 사본은 이름을 바꾸기 전에 디스크에 내려요(전기가 나가도 빈 DB가 되지 않게).
+    let restore = rig.d.join("db").join("goodphone.sqlite.gp-restore");
+    assert!(
+        synced_files().contains(&restore),
+        "되살릴 DB 사본을 디스크에 내리지 않았어요"
+    );
     assert_eq!(rig.stop_within(Duration::from_secs(10)), Ok(()));
 }
 
@@ -570,6 +577,11 @@ fn install_rules() {
     assert!(req
         .pre_update_db
         .starts_with(st.cfg.backup_dir().join("pre-update")));
+    // 되돌리기의 하나뿐인 원본이라 요청 파일을 쓰기 전에 디스크에 내려요.
+    assert!(
+        synced_files().contains(&req.pre_update_db),
+        "업데이트 직전 사본을 디스크에 내리지 않았어요"
+    );
     let check: String = Connection::open(&req.pre_update_db)
         .expect("사본")
         .query_row("PRAGMA integrity_check", [], |r| r.get(0))
