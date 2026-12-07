@@ -6,10 +6,15 @@
 //!
 //! 예약 작업은 서버와 다른 프로세스라 입구 연결 정보가 없어요. 그래서 `<D>/cloudflared-probe-request.json`을 쓰면
 //! 도는 서버의 `tick`이 `probe`를 불러 `<D>/cloudflared-probe-result.json`에 답해요.
+//!
+//! `<D>`는 서비스 계정이 고칠 수 있어서(마지막 검토 I1), SYSTEM 작업은 `<D>`에 그 두 파일만 써요. 되돌림 사본·로그·
+//! 상태 파일은 SYSTEM·관리자만 고치는 작업 폴더 `<P>\cfupdate\work`(`WORK_DIR`)에 두고, 쓰거나 지우는 모든 길에서
+//! 다른 곳을 가리키는 자리(정션·심볼릭 링크)를 만나면 하지 않아요.
 
 #[cfg(windows)]
 pub mod win;
 
+use crate::clock::{Clock, SystemClock};
 use crate::door::CallClass;
 use crate::log::{io_kind, Log};
 use crate::St;
@@ -20,7 +25,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-/// `<D>`의 결과 파일 `{v:1, last_at, result, from, to}`.
+/// 작업 폴더의 결과 파일 `{v:1, last_at, result, from, to}`.
 pub const STATE_FILE: &str = "cloudflared-update.json";
 /// `<D>`의 `probe` 부탁 `{v:1, at}`.
 pub const PROBE_REQUEST: &str = "cloudflared-probe-request.json";
@@ -34,6 +39,8 @@ pub const RETRY_MS: i64 = 86_400_000;
 pub const PROBE_WAIT: Duration = Duration::from_secs(180);
 /// 이보다 오래된 부탁은 답하지 않고 지워요(10분).
 pub const REQUEST_FRESH_MS: i64 = 600_000;
+/// `<P>\cfupdate\` 안의 작업 폴더 이름.
+pub const WORK_DIR: &str = "work";
 
 /// 업데이트가 하는 바깥 일(진짜는 윈도우 서비스·레지스트리, 시험은 가짜).
 pub trait CfHost {
@@ -96,10 +103,53 @@ impl CfResult {
     }
 }
 
+/// 다른 곳을 가리키는 자리(심볼릭 링크·정션 같은 재분석 지점)인지. 없거나 못 읽으면 거짓.
+fn is_reparse(path: &Path) -> bool {
+    let Ok(meta) = fs::symlink_metadata(path) else {
+        return false;
+    };
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
+        if meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            return true;
+        }
+    }
+    meta.file_type().is_symlink()
+}
+
+/// SYSTEM 작업이 `path`를 쓰거나 지우기 전에: `base`부터 `path`까지(둘 다 넣어) 다른 곳을 가리키는 자리가
+/// 하나라도 있으면 `Err`. `path`가 `base` 밖이어도 `Err`.
+fn refuse_reparse(base: &Path, path: &Path) -> io::Result<()> {
+    let refused = || io::Error::new(io::ErrorKind::PermissionDenied, "reparse point");
+    if !path.starts_with(base) {
+        return Err(refused());
+    }
+    for at in path.ancestors() {
+        if !at.starts_with(base) {
+            break;
+        }
+        if is_reparse(at) {
+            return Err(refused());
+        }
+    }
+    Ok(())
+}
+
+/// `dir` 안의 파일 하나를 가리키는 자리 확인 뒤 통째로 써요.
+fn write_checked(dir: &Path, name: &str, text: &str) -> io::Result<()> {
+    let path = dir.join(name);
+    refuse_reparse(dir, &path)?;
+    refuse_reparse(dir, &path.with_extension("tmp"))?;
+    fs::create_dir_all(dir)?;
+    crate::config::write_whole_file(&path, text)
+}
+
 /// 상태 파일의 (마지막 때, 결과). 없거나 깨졌으면 `None`.
-fn read_state(data_dir: &Path) -> Option<(i64, String)> {
+fn read_state(work_dir: &Path) -> Option<(i64, String)> {
     let v: Value =
-        serde_json::from_str(&fs::read_to_string(data_dir.join(STATE_FILE)).ok()?).ok()?;
+        serde_json::from_str(&fs::read_to_string(work_dir.join(STATE_FILE)).ok()?).ok()?;
     Some((
         v.get("last_at")?.as_i64()?,
         v.get("result")?.as_str()?.to_string(),
@@ -107,11 +157,9 @@ fn read_state(data_dir: &Path) -> Option<(i64, String)> {
 }
 
 /// 결과를 상태 파일과 로그에 남겨요.
-fn record(log: &Log, data_dir: &Path, now: i64, r: &CfResult, from: &str, to: &str) {
+fn record(log: &Log, work_dir: &Path, now: i64, r: &CfResult, from: &str, to: &str) {
     let v = json!({"v": 1, "last_at": now, "result": r.code(), "from": from, "to": to});
-    if let Err(e) = fs::create_dir_all(data_dir)
-        .and_then(|()| crate::config::write_whole_file(&data_dir.join(STATE_FILE), &v.to_string()))
-    {
+    if let Err(e) = write_checked(work_dir, STATE_FILE, &v.to_string()) {
         log.line("cfupdate_state", &[("kind", io_kind(&e))]);
     }
     let mut fields = vec![("result", r.code().to_string())];
@@ -130,26 +178,31 @@ fn record(log: &Log, data_dir: &Path, now: i64, r: &CfResult, from: &str, to: &s
     log.line("cfupdate", &fields);
 }
 
-/// 임시 이름으로 복사한 뒤 이름 바꾸기.
-fn copy_via_tmp(from: &Path, to: &Path) -> io::Result<()> {
+/// 임시 이름으로 복사한 뒤 이름 바꾸기(`base` 아래의 길만, 가리키는 자리는 거절).
+fn copy_via_tmp(base: &Path, from: &Path, to: &Path) -> io::Result<()> {
     let mut tmp = to.as_os_str().to_os_string();
     tmp.push(".tmp");
     let tmp = PathBuf::from(tmp);
+    refuse_reparse(base, to)?;
+    refuse_reparse(base, &tmp)?;
     fs::copy(from, &tmp)?;
     fs::rename(&tmp, to).inspect_err(|_| {
         let _ = fs::remove_file(&tmp);
     })
 }
 
-/// `<D>/cloudflared/cloudflared-<from>.exe`에 사본 하나만 둬요.
-fn keep_copy(exe: &Path, data_dir: &Path, from: &str) -> io::Result<PathBuf> {
-    let dir = data_dir.join("cloudflared");
+/// 작업 폴더의 `cloudflared/cloudflared-<from>.exe`에 사본 하나만 둬요.
+fn keep_copy(exe: &Path, work_dir: &Path, from: &str) -> io::Result<PathBuf> {
+    let dir = work_dir.join("cloudflared");
     fs::create_dir_all(&dir)?;
     let name = format!("cloudflared-{from}.exe");
     let copy = dir.join(&name);
-    copy_via_tmp(exe, &copy)?;
+    copy_via_tmp(work_dir, exe, &copy)?;
     for entry in fs::read_dir(&dir)?.flatten() {
-        if entry.file_name() != name.as_str() && entry.file_type().is_ok_and(|t| t.is_file()) {
+        if entry.file_name() != name.as_str()
+            && entry.file_type().is_ok_and(|t| t.is_file())
+            && refuse_reparse(work_dir, &entry.path()).is_ok()
+        {
             let _ = fs::remove_file(entry.path());
         }
     }
@@ -164,6 +217,10 @@ fn put_back(copy: &Path, exe: &Path) -> io::Result<()> {
         PathBuf::from(p)
     };
     let (new, old) = (with(".gp-new"), with(".gp-old"));
+    let dir = exe.parent().unwrap_or(exe);
+    for path in [exe, &new, &old] {
+        refuse_reparse(dir, path)?;
+    }
     fs::copy(copy, &new)?;
     let _ = fs::remove_file(&old);
     if exe.exists() {
@@ -172,10 +229,23 @@ fn put_back(copy: &Path, exe: &Path) -> io::Result<()> {
     fs::rename(&new, exe)
 }
 
-/// 한 번 돌아요(`force`면 '때가 아님'만 건너뛰어요. 바쁜 때는 늘 안 해요).
-pub fn run(host: &dyn CfHost, data_dir: &Path, force: bool) -> CfResult {
-    let log = Log::files(data_dir.join("logs"), "cfupdate");
+/// 한 번 돌아요(`force`면 '때가 아님'만 건너뛰어요. 바쁜 때는 늘 안 해요). 사본·로그·상태 파일은 `work_dir`
+/// (`<P>\cfupdate\work`)에, `data_dir`에는 `probe` 부탁만 써요. 작업 폴더나 그 안의 `logs`·`cloudflared`·오늘
+/// 로그가 다른 곳을 가리키면 아무것도 쓰지 않고 `Failed("reparse")`예요(로그도 못 남겨요).
+pub fn run(host: &dyn CfHost, data_dir: &Path, work_dir: &Path, force: bool) -> CfResult {
+    let logs = work_dir.join("logs");
+    let today = logs.join(crate::log::file_name("cfupdate", SystemClock.pc_now_ms()));
+    for path in [work_dir, &logs, &today, &work_dir.join("cloudflared")] {
+        if refuse_reparse(work_dir, path).is_err() {
+            return CfResult::Failed("reparse");
+        }
+    }
+    let log = Log::files(logs, "cfupdate");
     let now = host.now_ms();
+    // 서버의 로그 정리가 닿지 않는 곳이라 스스로 30일 넘은 것을 지워요.
+    if let Err(e) = crate::ops::runlog::prune_logs(work_dir, now) {
+        log.line("cfupdate_prune", &[("kind", io_kind(&e))]);
+    }
     // 1. 바쁜 때.
     if crate::ops::busy(now) {
         let r = CfResult::Skipped("busy");
@@ -184,7 +254,7 @@ pub fn run(host: &dyn CfHost, data_dir: &Path, force: bool) -> CfResult {
     }
     // 2. 때가 됐는지.
     if !force {
-        if let Some((last_at, result)) = read_state(data_dir) {
+        if let Some((last_at, result)) = read_state(work_dir) {
             let every = match result.as_str() {
                 "current" | "updated" | "missing" => EVERY_MS,
                 _ => RETRY_MS,
@@ -198,22 +268,22 @@ pub fn run(host: &dyn CfHost, data_dir: &Path, force: bool) -> CfResult {
     // 3. 서비스가 없어요.
     let Some(exe) = host.exe() else {
         let r = CfResult::Skipped("missing");
-        record(&log, data_dir, now, &r, "", "");
+        record(&log, work_dir, now, &r, "", "");
         return r;
     };
     // 4. 지금 판.
     let Some(from) = host.version(&exe) else {
         let r = CfResult::Failed("no_version");
-        record(&log, data_dir, now, &r, "", "");
+        record(&log, work_dir, now, &r, "", "");
         return r;
     };
     // 5. 사본 하나.
-    let copy = match keep_copy(&exe, data_dir, &from) {
+    let copy = match keep_copy(&exe, work_dir, &from) {
         Ok(copy) => copy,
         Err(e) => {
             log.line("cfupdate_copy", &[("kind", io_kind(&e))]);
             let r = CfResult::Failed("copy");
-            record(&log, data_dir, now, &r, &from, "");
+            record(&log, work_dir, now, &r, &from, "");
             return r;
         }
     };
@@ -250,7 +320,7 @@ pub fn run(host: &dyn CfHost, data_dir: &Path, force: bool) -> CfResult {
             (r, to)
         }
     };
-    record(&log, data_dir, now, &r, &from, &to_text);
+    record(&log, work_dir, now, &r, &from, &to_text);
     r
 }
 
@@ -274,13 +344,23 @@ fn roll_back(
     }
 }
 
-/// `probe` 부탁 파일을 써요.
+/// `probe` 부탁 파일을 써요(SYSTEM 작업이 `<D>`에 쓰는 하나뿐인 파일. 가리키는 자리는 거절).
 pub fn write_probe_request(data_dir: &Path, now_ms: i64) -> io::Result<()> {
-    fs::create_dir_all(data_dir)?;
-    crate::config::write_whole_file(
-        &data_dir.join(PROBE_REQUEST),
+    write_checked(
+        data_dir,
+        PROBE_REQUEST,
         &json!({"v": 1, "at": now_ms}).to_string(),
     )
+}
+
+/// `probe` 부탁 파일을 지워요(없으면 넘어가요. 가리키는 자리는 거절).
+pub fn remove_probe_request(data_dir: &Path) -> io::Result<()> {
+    let path = data_dir.join(PROBE_REQUEST);
+    refuse_reparse(data_dir, &path)?;
+    match fs::remove_file(path) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
+        _ => Ok(()),
+    }
 }
 
 /// 그 부탁(`request_at`)의 답: `reachable && ours`. 답이 없거나 다른 부탁의 답이면 `None`.

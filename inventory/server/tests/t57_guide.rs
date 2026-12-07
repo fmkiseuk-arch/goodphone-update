@@ -178,3 +178,49 @@ fn attendance_readme_step_number() {
     assert!(text.contains("③의 **[밖에서 닿는지 확인]**"));
     assert!(!text.contains("⑤의 '밖에서 열어 보기'"));
 }
+
+#[test]
+fn guide_restore_copy_path() {
+    // 마지막 검토 I4: 관리자 창에는 보통 탐색기에서 끌어다 놓을 수 없어요(UIPI). 경로를 복사해 붙여 넣어요.
+    let text = read(GUIDE);
+    assert!(text.contains("경로로 복사"));
+    assert!(text.contains("Ctrl+V"));
+    assert!(!text.contains("끌어다 놓"));
+}
+
+#[test]
+fn guide_reinstall_newest_zip() {
+    // 마지막 검토 I5: 지운 뒤 다시 설치하려면 드라이브의 가장 새 zip이 있어야 해요(옛 zip은 더 새 데이터를 못 열어요).
+    let text = read(GUIDE);
+    let at = text.find("## 지우기").expect("지우기 절");
+    let part = &text[at..];
+    assert!(!part.contains("다시 설치하면 그대로 이어져요"), "{part}");
+    assert!(part.contains("가장 새 zip"), "{part}");
+    assert!(part.contains("재고 서버 업데이트"), "{part}");
+}
+
+/// `head` 줄 다음부터 다음 `## ` 절 앞까지.
+fn section<'a>(text: &'a str, head: &str) -> &'a str {
+    let at = text.find(head).unwrap_or_else(|| panic!("{head}"));
+    let rest = &text[at + head.len()..];
+    &rest[..rest.find("\n## ").unwrap_or(rest.len())]
+}
+
+#[test]
+fn guide_hostname_before_screen() {
+    // 마지막 검토 I6: 공개 주소(3절 4번)를 설치 화면(5절)의 [밖에서 닿는지 확인]보다 먼저 해요. 3절 3번이 4절로 보내고,
+    // 4절 끝이 3절 4번으로 돌려보내요. 누르는 길은 설계 11-2 그대로예요.
+    let text = read(GUIDE);
+    assert!(text.contains("Routes → Add route → Published application"));
+    let three = section(&text, "## 3. 클라우드플레어 연결");
+    assert!(three.contains("Published application"), "{three}");
+    let four = section(&text, "## 4. 프로그램 깔기");
+    let back = four.find("3절 4번").expect("4절이 3절 4번으로 돌려보내요");
+    let on = four.find("5절").expect("4절 다음은 5절");
+    assert!(back < on, "4절이 3절 4번보다 5절을 먼저 말해요: {four}");
+    let list = section(&text, "## 처음 설치 체크리스트 (이 순서대로)");
+    let p4 = list.find("(4절)").expect("4절");
+    let p34 = list.find("3절 4번").expect("체크리스트의 3절 4번");
+    let p5 = list.find("(5절)").expect("5절");
+    assert!(p4 < p34 && p34 < p5, "{list}");
+}

@@ -108,6 +108,11 @@ fn setup_flow(setup: &Http, door: &E2eDoor, wait: Duration) {
 
 /// 진짜 exe의 `run`(가짜 입구, 바쁜 때 끔). 프록시 환경은 빼요(가짜 입구는 이 PC 안이에요).
 fn spawn_run(d: &Path, api: u16, setup: u16, door: &E2eDoor) -> Child {
+    spawn_run_with(d, api, setup, door, &[])
+}
+
+/// `spawn_run`에 환경 변수를 더해서.
+fn spawn_run_with(d: &Path, api: u16, setup: u16, door: &E2eDoor, env: &[(&str, &str)]) -> Child {
     let mut cmd = Command::new(EXE);
     cmd.arg("run")
         .arg("--data-dir")
@@ -129,6 +134,7 @@ fn spawn_run(d: &Path, api: u16, setup: u16, door: &E2eDoor) -> Child {
     ] {
         cmd.env_remove(proxy);
     }
+    cmd.envs(env.iter().copied());
     cmd.stdin(Stdio::piped())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -207,6 +213,28 @@ fn e2e_door_round_trip() {
     assert_eq!(status.code(), Some(0));
 }
 
+/// 마지막 검토 I2: `GP_E2E_KEEP_ON_EOF=1`(이 피처에서만)이면 시작 프로그램 밑의 `run`이 표준 입력이 끝나도 멈추지
+/// 않아요. 그래서 윈도우 끝에서 끝 10단계에서 자식을 끝낼 수 있는 것은 잡 오브젝트뿐이에요.
+#[test]
+fn keep_on_eof_flag_ignores_stdin_eof() {
+    use goodphone_server::launcher::E2E_KEEP_ON_EOF_ENV;
+    assert_eq!(E2E_KEEP_ON_EOF_ENV, "GP_E2E_KEEP_ON_EOF");
+    let door = e2e_door(fake_door());
+    let tmp = tempfile::tempdir().expect("임시");
+    let d = tmp.path().join("D");
+    let (api, setup_port) = (free_port(), free_port());
+    let mut child = spawn_run_with(&d, api, setup_port, &door, &[(E2E_KEEP_ON_EOF_ENV, "1")]);
+    wait_hello(&mut child, api, Duration::from_secs(20));
+    drop(child.stdin.take());
+    std::thread::sleep(Duration::from_secs(3));
+    let alive = child.try_wait().expect("기다리기").is_none();
+    let answers = hello(api).is_some();
+    let _ = child.kill();
+    let _ = child.wait();
+    assert!(alive, "표준 입력이 끝나자 멈췄어요");
+    assert!(answers, "표준 입력이 끝난 뒤 hello에 답하지 않아요");
+}
+
 /// 윈도우 서비스 등록부터 지우기까지(Review Focus 1). 깨끗한 CI 머신의 진짜 `%ProgramFiles%`·`%ProgramData%`를
 /// 써서 `GP_WINDOWS_E2E=1`일 때만 돌아요.
 #[cfg(windows)]
@@ -222,12 +250,15 @@ fn windows_service_lifecycle() {
 #[cfg(windows)]
 mod win {
     use super::{fake_door, hello, setup_flow, setup_http, status_of, EXE};
+    use goodphone_server::cfupdate::{STATE_FILE, WORK_DIR};
     use goodphone_server::install::{default_dirs, CF_TASK};
+    use goodphone_server::launcher::E2E_KEEP_ON_EOF_ENV;
     use goodphone_server::launcher::{read_current, write_current, SERVICE_NAME};
     use goodphone_server::ops::win_real::service_state;
-    use goodphone_server::testkit::{e2e_door, fake_cloudflared_bytes};
+    use goodphone_server::server_version;
+    use goodphone_server::testkit::{e2e_door, e2e_versions, fake_cloudflared_bytes};
     use goodphone_server::update::fetch::staged_exe;
-    use goodphone_server::winsvc::{start_service, stop_service};
+    use goodphone_server::winsvc::{process_in_job, start_service, stop_service};
     use serde_json::{json, Value};
     use std::fs;
     use std::io::Write;
@@ -620,6 +651,30 @@ mod win {
             !copy_acl.iter().any(|e| e.contains("NT SERVICE")),
             format!("서비스 계정이 사본을 고칠 수 있어요: {copy_acl:?}"),
         );
+        // 예약 작업의 작업 폴더(되돌림 사본·로그·상태 파일)도 물려받지 않은 세 권한만이고 서비스 계정 몫이 없어요
+        // (마지막 검토 I1).
+        let work_acl = acl_entries(&cf_copy_dir.join(WORK_DIR));
+        ensure(
+            4,
+            !work_acl.is_empty() && !work_acl.iter().any(|e| e.contains("(I)")),
+            format!("작업 폴더가 권한을 물려받아요: {work_acl:?}"),
+        );
+        let mut work_names: Vec<&str> = work_acl
+            .iter()
+            .map(|e| e.split_once(':').map_or(e.as_str(), |(n, _)| n))
+            .collect();
+        work_names.sort_unstable();
+        work_names.dedup();
+        ensure(
+            4,
+            work_names
+                == [
+                    r"BUILTIN\Administrators",
+                    r"BUILTIN\Users",
+                    r"NT AUTHORITY\SYSTEM",
+                ],
+            format!("작업 폴더 권한: {work_acl:?}"),
+        );
         let (_, cf_fail) = cmd("sc.exe", &["qfailure", CF]);
         ensure(
             4,
@@ -627,27 +682,34 @@ mod win {
             format!("{CF} 실패 동작: {cf_fail}"),
         );
 
-        // 5. 서비스에 가짜 입구 주기(reg의 줄 나눔은 글자 두 개 `\0`).
-        let env_value = format!(
-            r"GP_E2E_DOOR={}\0GP_E2E_NOT_BUSY=1\0GP_E2E_CONFIRM_SECS=20",
-            door.base
-        );
-        let key = format!(r"HKLM\SYSTEM\CurrentControlSet\Services\{SERVICE_NAME}");
-        let (code, out) = cmd(
-            "reg",
-            &[
-                "add",
-                &key,
-                "/v",
-                "Environment",
-                "/t",
-                "REG_MULTI_SZ",
-                "/d",
-                &env_value,
-                "/f",
-            ],
-        );
-        ensure(5, code == Some(0), format!("reg add: {out}"));
+        // 5. 서비스에 가짜 입구 주기(reg의 줄 나눔은 글자 두 개 `\0`). `keep_on_eof`면 자식이 표준 입력 끝을
+        // 무시해요(10단계만).
+        let set_service_env = |step: u8, keep_on_eof: bool| {
+            let mut env_value = format!(
+                r"GP_E2E_DOOR={}\0GP_E2E_NOT_BUSY=1\0GP_E2E_CONFIRM_SECS=20",
+                door.base
+            );
+            if keep_on_eof {
+                env_value.push_str(&format!(r"\0{E2E_KEEP_ON_EOF_ENV}=1"));
+            }
+            let key = format!(r"HKLM\SYSTEM\CurrentControlSet\Services\{SERVICE_NAME}");
+            let (code, out) = cmd(
+                "reg",
+                &[
+                    "add",
+                    &key,
+                    "/v",
+                    "Environment",
+                    "/t",
+                    "REG_MULTI_SZ",
+                    "/d",
+                    &env_value,
+                    "/f",
+                ],
+            );
+            ensure(step, code == Some(0), format!("reg add: {out}"));
+        };
+        set_service_env(5, false);
         stop_service(SERVICE_NAME, Duration::from_secs(60)).unwrap_or_else(|e| fail(5, e));
         start_service(SERVICE_NAME, Duration::from_secs(60)).unwrap_or_else(|e| fail(5, e));
         wait_hello(5, Duration::from_secs(60));
@@ -669,47 +731,55 @@ mod win {
             .to_string();
         let server_id = fs::read_to_string(d.join("server_id")).unwrap_or_else(|e| fail(6, e));
 
-        // 7. 건강한 판 바꾸기.
+        // 7. 건강한 판 바꾸기. 판 번호는 이 exe의 판에서 셈해요(판을 올려도 그대로 맞아요): 옛 판 폴더는 하나
+        // 아래(같은 exe), 바꿀 판은 이 판, 8번의 망가진 판은 하나 위(이 exe는 이 판으로 답해서 '안 섬').
+        let [below, now, above] =
+            e2e_versions(server_version()).unwrap_or_else(|| fail(7, "판 번호를 셈하지 못했어요"));
         stop_service(SERVICE_NAME, Duration::from_secs(60)).unwrap_or_else(|e| fail(7, e));
-        let old_dir = p.join("versions").join("0.0.9");
+        let old_dir = p.join("versions").join(&below);
         fs::create_dir_all(&old_dir).unwrap_or_else(|e| fail(7, e));
         fs::copy(
-            p.join("versions")
-                .join("0.1.0")
-                .join("goodphone-server.exe"),
+            p.join("versions").join(&now).join("goodphone-server.exe"),
             old_dir.join("goodphone-server.exe"),
         )
         .unwrap_or_else(|e| fail(7, e));
-        write_current(&p, "0.0.9").unwrap_or_else(|e| fail(7, e));
+        write_current(&p, &below).unwrap_or_else(|e| fail(7, e));
         start_service(SERVICE_NAME, Duration::from_secs(60)).unwrap_or_else(|e| fail(7, e));
         wait_hello(7, Duration::from_secs(60));
-        request_switch(7, &p, &d, "0.1.0", "e2e-1.sqlite");
+        request_switch(7, &p, &d, &now, "e2e-1.sqlite");
         wait_for(
             7,
-            "0.1.0으로 바꾸고 확정",
+            &format!("{now}으로 바꾸고 확정"),
             Duration::from_secs(90),
             || {
-                (read_current(&p).ok().as_deref() == Some("0.1.0")
+                (read_current(&p).ok().as_deref() == Some(now.as_str())
                     && !p.join("launcher-state.json").exists()
                     && hello(API).is_some())
                 .then_some(())
             },
         );
+        let mut want = vec![below.clone(), now.clone()];
+        want.sort();
         ensure(
             7,
-            versions(&p) == ["0.0.9", "0.1.0"],
+            versions(&p) == want,
             format!("판 폴더: {:?}", versions(&p)),
         );
 
         // 8. 망가진 판(다른 판으로 답해요) 되돌리기.
-        request_switch(8, &p, &d, "0.1.1", "e2e-2.sqlite");
-        let e2 = wait_for(8, "0.1.0으로 되돌림", Duration::from_secs(360), || {
-            let back = read_current(&p).ok().as_deref() == Some("0.1.0")
-                && !p.join("versions").join("0.1.1").exists()
-                && !p.join("launcher-state.json").exists();
-            let epoch = hello(API)?["epoch"].as_str()?.to_string();
-            (back && epoch != e1).then_some(epoch)
-        });
+        request_switch(8, &p, &d, &above, "e2e-2.sqlite");
+        let e2 = wait_for(
+            8,
+            &format!("{now}으로 되돌림"),
+            Duration::from_secs(360),
+            || {
+                let back = read_current(&p).ok().as_deref() == Some(now.as_str())
+                    && !p.join("versions").join(&above).exists()
+                    && !p.join("launcher-state.json").exists();
+                let epoch = hello(API)?["epoch"].as_str()?.to_string();
+                (back && epoch != e1).then_some(epoch)
+            },
+        );
         let id_now = fs::read_to_string(d.join("server_id")).unwrap_or_else(|e| fail(8, e));
         ensure(8, id_now == server_id, "서버 번호가 바뀌었어요");
         wait_for(
@@ -740,7 +810,26 @@ mod win {
             hello(API).map(|_| pid)
         });
 
-        // 10. 시작 프로그램 강제 종료 → 잡 오브젝트가 자식도 끝내고, 실패 동작이 다시 켜요.
+        // 10. 시작 프로그램 강제 종료 → 잡 오브젝트가 자식도 끝내고, 실패 동작이 다시 켜요. 자식이 표준 입력 끝에
+        // 멈추지 않게(GP_E2E_KEEP_ON_EOF=1) 다시 켜서, 자식을 끝낼 수 있는 것은 잡뿐이에요(마지막 검토 I2). 서비스
+        // 나무는 cargo의 잡 밖이라 잡 안에 있는지도 그대로 봐요.
+        set_service_env(10, true);
+        stop_service(SERVICE_NAME, Duration::from_secs(60)).unwrap_or_else(|e| fail(10, e));
+        start_service(SERVICE_NAME, Duration::from_secs(60)).unwrap_or_else(|e| fail(10, e));
+        let kept_child = wait_for(
+            10,
+            "표준 입력 끝을 무시하는 자식",
+            Duration::from_secs(60),
+            || {
+                let pid = run_pid(&d).filter(|pid| *pid != new_child)?;
+                hello(API).map(|_| pid)
+            },
+        );
+        ensure(
+            10,
+            matches!(process_in_job(kept_child), Ok(true)),
+            format!("자식이 잡 안에 없어요: {:?}", process_in_job(kept_child)),
+        );
         let (_, q) = cmd("sc.exe", &["queryex", SERVICE_NAME]);
         let launcher_pid = q
             .lines()
@@ -761,11 +850,17 @@ mod win {
             10,
             "자식도 끝나요(잡 오브젝트)",
             Duration::from_secs(10),
-            || (!pid_alive(new_child)).then_some(()),
+            || (!pid_alive(kept_child)).then_some(()),
         );
         wait_hello(10, Duration::from_secs(60));
+        // 다음 단계의 멈춤(다시 설치·지우기)이 표준 입력으로 깔끔하게 되게 되돌려요(이번 멈춤은 30초 뒤 죽여요).
+        set_service_env(10, false);
+        stop_service(SERVICE_NAME, Duration::from_secs(90)).unwrap_or_else(|e| fail(10, e));
+        start_service(SERVICE_NAME, Duration::from_secs(60)).unwrap_or_else(|e| fail(10, e));
+        wait_hello(10, Duration::from_secs(60));
 
-        // 11. 연결 프로그램 업데이트가 망가지면 되돌려요.
+        // 11. 연결 프로그램 업데이트가 망가지면 되돌려요. 사본·상태 파일은 작업 폴더에 있고 D에는 없어요.
+        let work = p.join("cfupdate").join(WORK_DIR);
         let cf_update = |step: u8| {
             let out = Command::new(p.join("cfupdate").join("goodphone-server.exe"))
                 .args(["cloudflared-update", "--data-dir"])
@@ -781,8 +876,7 @@ mod win {
                 out.status.code() == Some(0),
                 format!("cloudflared-update: {text}"),
             );
-            read_json(&d.join("cloudflared-update.json"))
-                .unwrap_or_else(|| fail(step, "결과 파일이 없어요"))
+            read_json(&work.join(STATE_FILE)).unwrap_or_else(|| fail(step, "결과 파일이 없어요"))
         };
         let cf_version = |step: u8| {
             let (_, out) = cmd(&cf_exe.display().to_string(), &["--version"]);
@@ -802,6 +896,18 @@ mod win {
         );
         let v = cf_version(11);
         ensure(11, v.contains("2026.1.0"), format!("판: {v}"));
+        ensure(
+            11,
+            work.join("cloudflared")
+                .join("cloudflared-2026.1.0.exe")
+                .is_file(),
+            "작업 폴더에 되돌림 사본이 없어요",
+        );
+        ensure(
+            11,
+            !d.join("cloudflared").exists() && !d.join("cloudflared-update.json").exists(),
+            "D에 사본이나 상태 파일이 있어요",
+        );
         wait_state(11, CF, "running", Duration::from_secs(60));
 
         // 12. 연결 프로그램 업데이트(서버의 tick이 probe 요청에 답해요).
@@ -820,47 +926,95 @@ mod win {
         let v = cf_version(12);
         ensure(12, v.contains("2026.3.0"), format!("판: {v}"));
 
-        // 13. 설치.cmd 두 번째(다시 설치): 데이터는 그대로예요.
+        // 13. 예약 작업을 SYSTEM으로 한 번 돌려요(검토 M10): `<P>`의 빈칸과 /TR 따옴표, 작업 폴더 권한을 진짜로
+        // 거쳐요. 방금 업데이트해서 '때가 아님'(가게 시간이면 '바쁨')으로 끝나고, 그 줄을 작업 폴더 로그에 써요.
+        let task_lines = || -> usize {
+            fs::read_dir(work.join("logs"))
+                .map(|l| {
+                    l.flatten()
+                        .filter(|e| e.file_name().to_string_lossy().starts_with("cfupdate"))
+                        .filter_map(|e| fs::read_to_string(e.path()).ok())
+                        .map(|t| {
+                            t.lines()
+                                .filter(|l| {
+                                    l.contains(" cfupdate result=not_due")
+                                        || l.contains(" cfupdate result=busy")
+                                })
+                                .count()
+                        })
+                        .sum()
+                })
+                .unwrap_or(0)
+        };
+        let before = task_lines();
+        let (code, out) = cmd("schtasks", &["/Run", "/TN", CF_TASK]);
+        ensure(13, code == Some(0), format!("schtasks /Run: {out}"));
+        let until = Instant::now() + Duration::from_secs(120);
+        while task_lines() <= before {
+            if Instant::now() > until {
+                let (_, query) = cmd("schtasks", &["/Query", "/TN", CF_TASK, "/V", "/FO", "LIST"]);
+                fail(
+                    13,
+                    format!("예약 작업이 작업 폴더 로그에 쓰지 않았어요: {query}"),
+                );
+            }
+            std::thread::sleep(Duration::from_millis(500));
+        }
+        let d_logs: Vec<String> = fs::read_dir(d.join("logs"))
+            .map(|l| {
+                l.flatten()
+                    .map(|e| e.file_name().to_string_lossy().into_owned())
+                    .filter(|n| n.starts_with("cfupdate"))
+                    .collect()
+            })
+            .unwrap_or_default();
+        ensure(
+            13,
+            d_logs.is_empty(),
+            format!("D\\logs에 cfupdate 로그: {d_logs:?}"),
+        );
+
+        // 14. 설치.cmd 두 번째(다시 설치): 데이터는 그대로예요.
         let chg_before = meta_chg(&d);
         let (code, out) = run_cmd_file(&zip, "설치.cmd", "1\r\n\r\n", Duration::from_secs(600));
         ensure(
-            13,
+            14,
             code == Some(0),
             format!("설치.cmd 끝 코드 {code:?}: {out}"),
         );
-        wait_hello(13, Duration::from_secs(60));
-        let id_now = fs::read_to_string(d.join("server_id")).unwrap_or_else(|e| fail(13, e));
-        ensure(13, id_now == server_id, "서버 번호가 바뀌었어요");
+        wait_hello(14, Duration::from_secs(60));
+        let id_now = fs::read_to_string(d.join("server_id")).unwrap_or_else(|e| fail(14, e));
+        ensure(14, id_now == server_id, "서버 번호가 바뀌었어요");
         let chg_after = meta_chg(&d);
         ensure(
-            13,
+            14,
             chg_after >= chg_before,
             format!("meta.chg {chg_before} → {chg_after}"),
         );
 
-        // 14. 지우기(연결 프로그램은 남겨요).
+        // 15. 지우기(연결 프로그램은 남겨요).
         let (code, out) = run_cmd_file(&zip, "지우기.cmd", "\r\n", Duration::from_secs(300));
         ensure(
-            14,
+            15,
             code == Some(0),
             format!("지우기.cmd 끝 코드 {code:?}: {out}"),
         );
-        ensure(14, state(CF) == "running", format!("{CF}: {}", state(CF)));
+        ensure(15, state(CF) == "running", format!("{CF}: {}", state(CF)));
         let (code, out) = cmd("sc.exe", &["query", SERVICE_NAME]);
-        ensure(14, code == Some(1060), format!("서비스가 남았어요: {out}"));
-        ensure(14, !p.exists(), "프로그램 폴더가 남았어요");
-        let id_now = fs::read_to_string(d.join("server_id")).unwrap_or_else(|e| fail(14, e));
+        ensure(15, code == Some(1060), format!("서비스가 남았어요: {out}"));
+        ensure(15, !p.exists(), "프로그램 폴더가 남았어요");
+        let id_now = fs::read_to_string(d.join("server_id")).unwrap_or_else(|e| fail(15, e));
         ensure(
-            14,
+            15,
             id_now == server_id,
             "데이터 폴더의 서버 번호가 없어졌어요",
         );
         let (code, _) = cmd("schtasks", &["/Query", "/TN", CF_TASK]);
-        ensure(14, code != Some(0), "예약 작업이 남았어요");
+        ensure(15, code != Some(0), "예약 작업이 남았어요");
 
-        // 15. 치우기: 연결 프로그램 서비스와 데이터 폴더.
+        // 16. 치우기: 연결 프로그램 서비스와 데이터 폴더.
         clean(&p, &d);
-        ensure(15, state(CF) == "missing", format!("{CF}: {}", state(CF)));
-        ensure(15, !d.exists(), "데이터 폴더가 남았어요");
+        ensure(16, state(CF) == "missing", format!("{CF}: {}", state(CF)));
+        ensure(16, !d.exists(), "데이터 폴더가 남았어요");
     }
 }

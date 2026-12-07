@@ -193,6 +193,50 @@ fn service_outside_scm() {
     assert!(!err.trim().is_empty());
 }
 
+/// 마지막 검토 I2: 끝에서 끝 시험의 `GP_E2E_KEEP_ON_EOF`는 `e2e` 피처에만 있어요. 피처 없는 exe(서명하는 꾸러미)는
+/// 그 값이 있어도 표준 입력이 끝나면 멈춰요.
+#[cfg(not(feature = "e2e"))]
+#[test]
+fn keep_on_eof_flag_needs_e2e_feature() {
+    let tmp = tempfile::tempdir().expect("임시");
+    let api = free_port();
+    let mut child = Command::new(EXE)
+        .arg("run")
+        .arg("--data-dir")
+        .arg(tmp.path())
+        .arg("--listen")
+        .arg(format!("127.0.0.1:{api}"))
+        .arg("--supervised")
+        .env("GP_E2E_KEEP_ON_EOF", "1")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("run");
+    let listen = SocketAddr::from((Ipv4Addr::LOCALHOST, api));
+    let until = Instant::now() + Duration::from_secs(20);
+    while hello_version(listen, Duration::from_secs(2)).is_none() {
+        if Instant::now() >= until {
+            let _ = child.kill();
+            panic!("20초 안에 hello에 답하지 않았어요");
+        }
+        thread::sleep(Duration::from_millis(100));
+    }
+    drop(child.stdin.take());
+    let until = Instant::now() + Duration::from_secs(15);
+    let status = loop {
+        if let Some(status) = child.try_wait().expect("try_wait") {
+            break status;
+        }
+        if Instant::now() >= until {
+            let _ = child.kill();
+            panic!("피처 없는 exe가 표준 입력이 끝나도 멈추지 않아요");
+        }
+        thread::sleep(Duration::from_millis(50));
+    };
+    assert_eq!(status.code(), Some(0));
+}
+
 #[test]
 fn launcher_death_kills_child() {
     let (_tmp, p, d) = rig();
@@ -224,7 +268,8 @@ fn launcher_death_kills_child() {
     #[cfg(windows)]
     {
         use goodphone_server::winsvc::process_in_job;
-        // 시험 프로세스가 이미 잡 안이면(러너가 잡을 쓸 때) 자식도 그 잡이라 이 확인은 뜻이 없어요.
+        // 시험 프로세스가 이미 잡 안이면(윈도우의 cargo는 늘 그래요) 자식도 그 잡이라 이 확인은 뜻이 없어요. 그래서
+        // 잡이 자식을 끝내는지는 cargo 밖의 서비스 나무로 t55 10단계가 봐요(마지막 검토 I2).
         if process_in_job(std::process::id()).ok() != Some(true) {
             assert_eq!(
                 process_in_job(pid).ok(),

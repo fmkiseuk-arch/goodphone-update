@@ -12,14 +12,14 @@ use std::io::{BufRead, Write};
 use std::path::Path;
 
 /// 이 PC에서 찾은 것(윈도우만 뜻이 있어요. 다른 OS는 `Found::default()`).
-pub fn found_now(program_dir: &Path) -> Found {
+pub fn found_now(program_dir: &Path, data_dir: &Path) -> Found {
     #[cfg(windows)]
     {
-        win::found_now(program_dir)
+        win::found_now(program_dir, data_dir)
     }
     #[cfg(not(windows))]
     {
-        let _ = program_dir;
+        let _ = (program_dir, data_dir);
         Found::default()
     }
 }
@@ -132,11 +132,22 @@ pub fn ask_cf_token(input: &mut dyn BufRead, out: &mut dyn Write) -> Option<CfTo
 /// `설치.cmd`(`install --from-cmd`)의 몸: 이미 설치돼 있으면 메뉴(1 다시 설치 · 2 연결 다시 하기 · 3 되살리기 ·
 /// 엔터 그만), 설치로 갈 때 연결 프로그램이 없으면 설치 명령을 물은 뒤 계획을 실행해요.
 pub fn install_from_cmd(
-    mut opts: InstallOpts,
+    opts: InstallOpts,
     input: &mut dyn BufRead,
     out: &mut dyn Write,
 ) -> Result<(), String> {
-    let found = found_now(&opts.program_dir);
+    let found = found_now(&opts.program_dir, &opts.data_dir);
+    install_flow(opts, &found, input, out, &mut run_plan)
+}
+
+/// `install_from_cmd`의 몸: 찾은 것(`found`)과 계획 실행(`run`)을 받아요(시험이 리눅스에서 부르게).
+pub fn install_flow(
+    mut opts: InstallOpts,
+    found: &Found,
+    input: &mut dyn BufRead,
+    out: &mut dyn Write,
+    run: &mut dyn FnMut(&[Step], &mut dyn Write) -> Result<(), String>,
+) -> Result<(), String> {
     if found.service {
         let _ = writeln!(
             out,
@@ -159,7 +170,7 @@ pub fn install_from_cmd(
             MenuChoice::Restore => {
                 let _ = write!(
                     out,
-                    "드라이브 [재고 백업]을 내려받아 압축을 푼 폴더를 이 창에 끌어다 놓고 엔터를 눌러요: "
+                    "드라이브 [재고 백업]을 내려받아 압축을 풀어요. 그 폴더를 오른쪽 클릭 → 경로로 복사 → 이 검은 창에 Ctrl+V → 엔터를 눌러요: "
                 );
                 let _ = out.flush();
                 return match folder_from_input(&read_line(input)) {
@@ -173,8 +184,8 @@ pub fn install_from_cmd(
     if !found.cloudflared_service {
         opts.cf_token = ask_cf_token(input, out);
     }
-    let steps = plan(&opts, &found)?;
-    run_plan(&steps, out)
+    let steps = plan(&opts, found)?;
+    run(&steps, out)
 }
 
 /// `지우기.cmd`(`uninstall --from-cmd`)의 물음: 연결 프로그램도 지울지.
@@ -215,39 +226,11 @@ pub fn label(step: &Step) -> String {
     }
 }
 
-/// 계획을 실행해요. `[3/30] 서비스 등록 …`처럼 단계마다 한 줄, 꼭 해야 하는 단계가 실패하면 멈추고
-/// `Err(<단계 글>: <까닭>)`, 아니면 `(건너뜀)`을 쓰고 이어 가요.
+/// 계획을 실행해요(윈도우만. 몸은 `run_plan_with`).
 pub fn run_plan(steps: &[Step], out: &mut dyn Write) -> Result<(), String> {
     #[cfg(windows)]
     {
-        let total = steps.iter().filter(|s| !matches!(s, Step::Say(_))).count();
-        let mut n = 0;
-        for step in steps {
-            if let Step::Say(text) = step {
-                let _ = writeln!(out, "{text}");
-                continue;
-            }
-            n += 1;
-            let what = label(step);
-            let _ = write!(out, "[{n}/{total}] {what} … ");
-            let _ = out.flush();
-            match win::run_step(step) {
-                Ok(None) => {
-                    let _ = writeln!(out, "됐어요");
-                }
-                Ok(Some(note)) => {
-                    let _ = writeln!(out, "{note}");
-                }
-                Err(why) if super::must(step) => {
-                    let _ = writeln!(out, "안 됐어요");
-                    return Err(format!("{what}: {why}"));
-                }
-                Err(_) => {
-                    let _ = writeln!(out, "(건너뜀)");
-                }
-            }
-        }
-        Ok(())
+        run_plan_with(steps, out, &mut win::run_step)
     }
     #[cfg(not(windows))]
     {
@@ -255,6 +238,87 @@ pub fn run_plan(steps: &[Step], out: &mut dyn Write) -> Result<(), String> {
         Err("윈도우에서만 돼요".to_string())
     }
 }
+
+/// 계획 실행의 몸(단계 하나는 `exec`가 해요. 윈도우는 `run_step`, 시험은 가짜). `[3/30] 서비스 등록 …`처럼 단계마다
+/// 한 줄, 꼭 해야 하는 단계가 실패하면 멈추고 `Err(<단계 글>: <까닭>)`, 아니면 `(건너뜀)`을 쓰고 이어 가요. 이 계획이
+/// 멈춘 서비스가 있으면(지우지 않았으면) 멈추기 전에 다시 켜 봐요(다시 설치가 실패해도 서버가 꺼진 채 남지 않게).
+pub fn run_plan_with(
+    steps: &[Step],
+    out: &mut dyn Write,
+    exec: &mut dyn FnMut(&Step) -> Result<Option<String>, String>,
+) -> Result<(), String> {
+    let total = steps.iter().filter(|s| !matches!(s, Step::Say(_))).count();
+    let mut n = 0;
+    // 이 계획이 멈춘 서비스(이름, 기다림).
+    let mut stopped: Option<(String, u32)> = None;
+    // 연결 프로그램 등록이 실패하면 마지막 줄을 '다 됐어요' 대신 터널이 아직이라는 줄로 바꿔요.
+    let mut tunnel_failed = false;
+    for step in steps {
+        if let Step::Say(text) = step {
+            let text = if tunnel_failed && text == super::DONE_LINE {
+                super::NO_TUNNEL_LINE
+            } else {
+                text
+            };
+            let _ = writeln!(out, "{text}");
+            continue;
+        }
+        n += 1;
+        let what = label(step);
+        let _ = write!(out, "[{n}/{total}] {what} … ");
+        let _ = out.flush();
+        let done = exec(step);
+        match (step, &done) {
+            (Step::StopService { name, wait_s }, Ok(_)) => stopped = Some((name.clone(), *wait_s)),
+            (Step::DeleteService(name), _) if stopped.as_ref().is_some_and(|(n, _)| n == name) => {
+                stopped = None
+            }
+            (Step::CloudflaredInstall { .. }, Err(_)) => tunnel_failed = true,
+            _ => {}
+        }
+        match done {
+            Ok(None) => {
+                let _ = writeln!(out, "됐어요");
+            }
+            Ok(Some(note)) => {
+                let _ = writeln!(out, "{note}");
+            }
+            Err(why) if super::must(step) => {
+                let _ = writeln!(out, "안 됐어요");
+                if let Some((name, wait_s)) = stopped {
+                    match exec(&Step::StartService { name, wait_s }) {
+                        Ok(_) => {
+                            let _ = writeln!(out, "서버는 다시 켰어요.");
+                        }
+                        Err(e) => {
+                            let _ = writeln!(
+                                out,
+                                "서버를 다시 켜지 못했어요({e}). PC를 한 번 다시 시작해 주세요."
+                            );
+                        }
+                    }
+                }
+                return Err(format!("{what}: {why}"));
+            }
+            Err(_) => {
+                let _ = writeln!(out, "(건너뜀)");
+            }
+        }
+    }
+    Ok(())
+}
+
+/// 도구의 표준 오류 바이트를 글로 바꿔요. UTF-8이 먼저예요. 맞지 않으면 `oem`(윈도우: OEM 코드 페이지, 한국어
+/// 윈도우는 CP949)으로 풀고, 그것도 안 되면 틀린 바이트를 �로 바꿔요.
+pub fn decode_output(bytes: &[u8], oem: &dyn Fn(&[u8]) -> Option<String>) -> String {
+    match std::str::from_utf8(bytes) {
+        Ok(text) => text.to_string(),
+        Err(_) => oem(bytes).unwrap_or_else(|| String::from_utf8_lossy(bytes).to_string()),
+    }
+}
+
+#[cfg(windows)]
+pub use win::{oem_code_page, run_quiet};
 
 #[cfg(windows)]
 mod win {
@@ -269,11 +333,14 @@ mod win {
     use std::path::{Path, PathBuf};
     use std::process::{Command, Stdio};
     use std::time::{Duration, Instant};
+    use windows_sys::Win32::Globalization::{
+        GetOEMCP, MultiByteToWideChar, CP_OEMCP, MB_ERR_INVALID_CHARS,
+    };
 
     /// 셸 도구 하나를 기다리는 가장 긴 때.
     const RUN_WAIT: Duration = Duration::from_secs(300);
 
-    pub fn found_now(program_dir: &Path) -> Found {
+    pub fn found_now(program_dir: &Path, data_dir: &Path) -> Found {
         let state = service_state(SERVICE_NAME);
         let cf_key = format!(r"SYSTEM\CurrentControlSet\Services\{CLOUDFLARED_SERVICE}");
         let installed = ["ProgramFiles(x86)", "ProgramFiles"]
@@ -292,7 +359,44 @@ mod win {
             cloudflared_service: service_state(CLOUDFLARED_SERVICE) != Some("missing"),
             cloudflared_exe: exe_from_image_path(reg_string(&cf_key, "ImagePath").as_deref()).ok(),
             cloudflared_installed: installed,
+            data_version: crate::ops::runlog::read_last_version(data_dir),
         }
+    }
+
+    /// 이 PC의 OEM 코드 페이지(한국어 윈도우는 949).
+    pub fn oem_code_page() -> u32 {
+        // SAFETY: 인자 없는 읽기 전용 호출이에요.
+        unsafe { GetOEMCP() }
+    }
+
+    /// OEM 코드 페이지로 풀어요. 그 코드 페이지에 없는 바이트가 있으면 None이에요.
+    fn oem_text(bytes: &[u8]) -> Option<String> {
+        let len = i32::try_from(bytes.len()).ok().filter(|n| *n > 0)?;
+        // SAFETY: 입력은 `len` 바이트의 살아 있는 슬라이스예요. 첫 호출은 쓰지 않고 길이만 물어요.
+        let need = unsafe {
+            MultiByteToWideChar(
+                CP_OEMCP,
+                MB_ERR_INVALID_CHARS,
+                bytes.as_ptr(),
+                len,
+                std::ptr::null_mut(),
+                0,
+            )
+        };
+        let mut wide = vec![0u16; usize::try_from(need).ok().filter(|n| *n > 0)?];
+        // SAFETY: `wide`는 `need`개의 u16 자리를 가져요.
+        let got = unsafe {
+            MultiByteToWideChar(
+                CP_OEMCP,
+                MB_ERR_INVALID_CHARS,
+                bytes.as_ptr(),
+                len,
+                wide.as_mut_ptr(),
+                need,
+            )
+        };
+        wide.truncate(usize::try_from(got).ok().filter(|n| *n > 0)?);
+        String::from_utf16(&wide).ok()
     }
 
     /// 창 없이 띄워 기다려요. 표준 출력은 버리고, `keep_stderr`면 실패 때 표준 오류의 첫 줄을 붙여요.
@@ -337,7 +441,7 @@ mod win {
         };
         let err = reader
             .and_then(|r| r.join().ok())
-            .map(|b| String::from_utf8_lossy(&b).to_string())
+            .map(|b| super::decode_output(&b, &oem_text))
             .unwrap_or_default();
         if status.success() {
             return Ok(());

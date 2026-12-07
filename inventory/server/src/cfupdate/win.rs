@@ -2,7 +2,7 @@
 //! --version`·`<exe> update`를 창 없이 부르고, 서비스를 `winsvc`로 멈추고 켜요. `probe`는 도는 서버에 부탁 파일로
 //! 물어요. `ImagePath`에는 토큰이 있어서 그 글은 어디에도 남기지 않아요.
 
-use super::{read_probe_result, write_probe_request, CfHost, PROBE_WAIT};
+use super::{read_probe_result, remove_probe_request, write_probe_request, CfHost, PROBE_WAIT};
 use crate::clock::{Clock, SystemClock};
 use crate::log::{io_kind, Log};
 use crate::ops::win::{exe_from_image_path, CLOUDFLARED_SERVICE};
@@ -108,7 +108,7 @@ impl CfHost for WinCfHost {
             }
         }
         // 답이 없으면 부탁을 거둬요(늦게 답하지 않게).
-        let _ = std::fs::remove_file(data_dir.join(super::PROBE_REQUEST));
+        let _ = remove_probe_request(data_dir);
         None
     }
 }

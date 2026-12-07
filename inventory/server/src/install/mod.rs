@@ -21,6 +21,10 @@ pub const DISPLAY_NAME: &str = "굳폰 재고 서버";
 pub const DESCRIPTION: &str = "굳폰 재고 서버(127.0.0.1:47180). 멈추면 저절로 다시 시작해요.";
 /// `cloudflared` 업데이트 예약 작업 이름.
 pub const CF_TASK: &str = r"\GoodphoneInventory\cloudflared-update";
+/// 설치 계획의 마지막 줄(연결 프로그램까지 됐을 때).
+pub const DONE_LINE: &str = "다 됐어요. 설치 화면을 ⑤까지 한 뒤 PC를 한 번 다시 시작해 주세요.";
+/// 연결 프로그램을 건너뛰었을 때의 마지막 줄(`DONE_LINE` 대신).
+pub const NO_TUNNEL_LINE: &str = "아직 끝이 아니에요. 연결 프로그램(cloudflared)이 연결되지 않아 밖에서는 닿지 않아요. 안내서 3절을 한 뒤 설치.cmd를 다시 실행해 메뉴 1(다시 설치)을 골라요.";
 /// 가상 서비스 계정.
 const VIRTUAL_ACCOUNT: &str = r"NT SERVICE\GoodphoneInventory";
 /// 클라우드플레어가 만드는 연결 프로그램 서비스.
@@ -126,6 +130,8 @@ pub struct Found {
     pub cloudflared_exe: Option<PathBuf>,
     /// 클라우드플레어 설치 파일이 둔 exe.
     pub cloudflared_installed: Option<PathBuf>,
+    /// `<D>\last-version`: 데이터 폴더를 마지막으로 켠 판.
+    pub data_version: Option<String>,
 }
 
 /// 서비스 설정 값.
@@ -282,7 +288,7 @@ pub fn yes_choice(line: &str) -> bool {
     matches!(line.trim(), "y" | "Y" | "예" | "네")
 }
 
-/// 창에 끌어다 놓은 폴더 한 줄: 앞뒤 빈칸과 감싼 따옴표 한 쌍을 빼요. 비면 `None`.
+/// 창에 붙여 넣은 폴더 한 줄('경로로 복사'는 따옴표로 감싸요): 앞뒤 빈칸과 감싼 따옴표 한 쌍을 빼요. 비면 `None`.
 pub fn folder_from_input(line: &str) -> Option<PathBuf> {
     let t = line.trim();
     let t = t
@@ -461,13 +467,27 @@ pub fn plan(o: &InstallOpts, f: &Found) -> Result<Vec<Step>, String> {
         .and_then(|c| ids::version_triplet(c).map(|t| (c, t)))
         .filter(|(_, t)| *t > new);
     let upgrade = newer_installed.is_none();
+    // 지운 뒤(`current` 없음) 옛 zip으로 다시 설치: 데이터를 더 새 판이 썼으면 옛 판은 그 DB를 열지 않아요(다시
+    // 시작만 되풀이해요). 그래서 그만두고 가장 새 zip을 말해요.
+    let data_newer = f
+        .data_version
+        .as_deref()
+        .and_then(|v| ids::version_triplet(v).map(|t| (v, t)))
+        .filter(|(_, t)| *t > new);
+    if let (true, Some((dv, _))) = (upgrade, data_newer) {
+        return Err(format!(
+            "이 PC의 데이터는 더 새 판({dv})이 쓰던 것이라 이 zip({})으로는 서버가 켜지지 않아요. 드라이브의 가장 새 zip이 필요해요. 드라이브 [재고 서버 업데이트]에서 가장 새 zip을 받아 그 안의 설치.cmd를 실행해요.",
+            o.version
+        ));
+    }
     if let Some((cur, _)) = newer_installed {
         steps.push(Step::Say(format!(
             "이미 더 새 판({cur})이 깔려 있어서 파일은 그대로 두고 설정만 다시 걸어요"
         )));
     }
-    // 2. 시작 프로그램 exe가 잠겨 있지 않게 멈추고, 남은 업데이트 상태를 비워요.
-    if f.service_running {
+    // 2. 시작 프로그램 exe가 잠겨 있지 않게 멈추고(멈춰 있어도: 다시 시작을 되풀이하는 중일 수 있어요), 남은
+    // 업데이트 상태를 비워요.
+    if f.service {
         steps.push(Step::StopService {
             name: SERVICE_NAME.to_string(),
             wait_s: WAIT_S,
@@ -528,6 +548,14 @@ pub fn plan(o: &InstallOpts, f: &Found) -> Result<Vec<Step>, String> {
     steps.push(Step::CopyFile {
         from: o.source_exe.clone(),
         to: cf_dir.join(exe_file()),
+    });
+    // 예약 작업의 되돌림 사본·로그·상태 파일 자리(서비스 계정이 고치는 `<D>` 대신). 사본 폴더와 같은 권한을 따로 걸어요.
+    let work_dir = cf_dir.join(crate::cfupdate::WORK_DIR);
+    steps.push(Step::MkDir(work_dir.clone()));
+    steps.push(Step::Run {
+        program: "icacls".to_string(),
+        args: cfupdate_acl_args(&work_dir),
+        must: true,
     });
     // 6. 백신 예외.
     match defender_args(p, d) {
@@ -625,6 +653,7 @@ pub fn plan(o: &InstallOpts, f: &Found) -> Result<Vec<Step>, String> {
         must: true,
     };
     let delete = run("schtasks", &["/Delete", "/TN", CF_TASK, "/F"], false);
+    let mut tunnel = true;
     if f.cloudflared_service {
         steps.push(failure);
         steps.push(create);
@@ -640,16 +669,18 @@ pub fn plan(o: &InstallOpts, f: &Found) -> Result<Vec<Step>, String> {
             }
             (Some(_), None) => {
                 steps.push(Step::Say(
-                    "클라우드플레어 설치 파일(cloudflared)을 먼저 깔아요. 안내서 3단계".to_string(),
+                    "클라우드플레어 설치 파일(cloudflared)을 먼저 깔아요. 안내서 3절".to_string(),
                 ));
                 steps.push(delete);
+                tunnel = false;
             }
             (None, _) => {
                 steps.push(delete);
                 steps.push(Step::Say(
-                    "연결 프로그램(cloudflared)이 아직 없어요. 안내서 3단계를 한 뒤 설치.cmd를 다시 실행해요"
+                    "연결 프로그램(cloudflared)이 아직 없어요. 안내서 3절을 한 뒤 설치.cmd를 다시 실행해요"
                         .to_string(),
                 ));
+                tunnel = false;
             }
         }
     }
@@ -666,7 +697,7 @@ pub fn plan(o: &InstallOpts, f: &Found) -> Result<Vec<Step>, String> {
         steps.push(Step::OpenBrowser(setup_url(None)));
     }
     steps.push(Step::Say(
-        "다 됐어요. 설치 화면을 ⑤까지 한 뒤 PC를 한 번 다시 시작해 주세요.".to_string(),
+        if tunnel { DONE_LINE } else { NO_TUNNEL_LINE }.to_string(),
     ));
     Ok(steps)
 }

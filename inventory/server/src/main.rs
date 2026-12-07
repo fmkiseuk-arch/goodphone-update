@@ -412,7 +412,7 @@ fn install_command(rest: Vec<OsString>) -> ExitCode {
             }
         };
     }
-    let found = install::run::found_now(&program_dir);
+    let found = install::run::found_now(&program_dir, &opts.data_dir);
     let steps = match install::plan(&opts, &found) {
         Ok(steps) => steps,
         Err(why) => {
@@ -518,7 +518,7 @@ fn uninstall_command(rest: Vec<OsString>) -> ExitCode {
         remove_cf |=
             install::run::ask_remove_cloudflared(&mut stdin.lock(), &mut std::io::stdout());
     }
-    let found = install::run::found_now(&program_dir);
+    let found = install::run::found_now(&program_dir, &data_dir);
     let steps = install::uninstall_plan(&program_dir, &data_dir, delete_data, remove_cf, &found);
     match install::run::run_plan(&steps, &mut std::io::stdout()) {
         Ok(()) => ExitCode::SUCCESS,
@@ -560,10 +560,19 @@ fn cloudflared_update_command(rest: Vec<OsString>) -> ExitCode {
     };
     #[cfg(windows)]
     {
-        use goodphone_server::cfupdate::{self, win::WinCfHost, CfResult};
-        let log = Log::files(data_dir.join("logs"), "cfupdate");
+        use goodphone_server::cfupdate::{self, win::WinCfHost, CfResult, WORK_DIR};
+        // 사본·로그·상태 파일은 이 exe 옆(`<P>\cfupdate\work`, SYSTEM·관리자만 고쳐요)에 둬요. 서비스 계정이 고칠 수
+        // 있는 `<D>`에는 probe 부탁만 써요(마지막 검토 I1).
+        let Some(work_dir) = std::env::current_exe()
+            .ok()
+            .and_then(|exe| Some(exe.parent()?.join(WORK_DIR)))
+        else {
+            eprintln!("이 exe의 자리를 모르겠어요");
+            return ExitCode::FAILURE;
+        };
+        let log = Log::files(work_dir.join("logs"), "cfupdate");
         let host = WinCfHost::new(service, Some(log));
-        let r = cfupdate::run(&host, &data_dir, force);
+        let r = cfupdate::run(&host, &data_dir, &work_dir, force);
         println!("{}", r.text());
         if matches!(r, CfResult::Failed(_)) {
             ExitCode::FAILURE
@@ -738,7 +747,7 @@ fn main() -> ExitCode {
         // 뒤의 일 시계(백업·상태·업데이트·정리): 첫 `tick`은 바로, 그 뒤 끝날 때마다 30초 쉬고.
         let ticker = ops::tick::start(&state);
         // 멈춤: 시작 프로그램 밑이면 표준 입력이 끝날 때, 그리고 서버 안의 일이 멈춤을 부를 때. 두 서버가 같이 멈춰요.
-        let stdin_eof = supervised.then(stdin_closed);
+        let stdin_eof = (supervised && launcher::child_stops_on_stdin_eof()).then(stdin_closed);
         let stop_core = Arc::clone(&state.core);
         let (stop_tx, stop_rx) = watch::channel(false);
         let stopper = tokio::spawn(async move {

@@ -4,13 +4,15 @@
 
 use goodphone_server::config::synced_files;
 use goodphone_server::events::Role;
+use goodphone_server::ids::version_triplet;
 use goodphone_server::launcher::{
     child_exe, read_current, read_state, rollback_files, write_current, LaunchOpts, LaunchTiming,
     Launcher, LauncherState, StopSignal, ROLLBACK_STEPS, SWITCH_TRIES,
 };
 use goodphone_server::log::Log;
 use goodphone_server::ops;
-use goodphone_server::testkit::{free_port, Opts, TestServer};
+use goodphone_server::server_version;
+use goodphone_server::testkit::{e2e_versions, free_port, Opts, TestServer};
 use goodphone_server::update::fetch::staged_exe;
 use goodphone_server::update::install::{self, SwitchRequest};
 use rusqlite::{params, Connection, OpenFlags};
@@ -656,4 +658,22 @@ fn rotate_marker_at_boot() {
         .lines()
         .iter()
         .any(|l| l.contains("epoch_rotated") && l.contains("why=rolled_back")));
+}
+
+/// 윈도우 끝에서 끝(t55 7·8번)이 쓰는 판 셋: 이 판보다 하나 아래, 이 판, 하나 위. 판을 올려도 그대로 맞아요.
+#[test]
+fn e2e_versions_around_current() {
+    let s = |a: [&str; 3]| Some(a.map(String::from));
+    assert_eq!(e2e_versions("0.1.0"), s(["0.0.9", "0.1.0", "0.1.1"]));
+    assert_eq!(e2e_versions("1.4.7"), s(["1.4.6", "1.4.7", "1.4.8"]));
+    assert_eq!(e2e_versions("2.0.0"), s(["1.9.9", "2.0.0", "2.0.1"]));
+    assert_eq!(e2e_versions("0.0.0"), None);
+    assert_eq!(e2e_versions("v1.2.3"), None);
+    let [below, same, above] = e2e_versions(server_version()).expect("이 판");
+    assert_eq!(same, server_version());
+    let t = |v: &str| version_triplet(v).expect("판 번호");
+    assert!(
+        t(&below) < t(&same) && t(&same) < t(&above),
+        "{below} {same} {above}"
+    );
 }

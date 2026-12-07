@@ -9,6 +9,21 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 const DAY_MS: i64 = 86_400_000;
+
+/// `<D>`의 마지막으로 켠 판(`0.1.2` 한 줄). 지운 뒤 옛 zip으로 다시 설치하는 것을 막는 데 써요(마지막 검토 I5).
+pub const LAST_VERSION_FILE: &str = "last-version";
+
+/// 데이터 폴더를 마지막으로 켠 판. 없거나 판 모양이 아니면 `None`.
+pub fn read_last_version(data_dir: &Path) -> Option<String> {
+    let text = fs::read_to_string(data_dir.join(LAST_VERSION_FILE)).ok()?;
+    let v = text.trim();
+    crate::ids::version_triplet(v).map(|_| v.to_string())
+}
+
+/// 켤 때 이 판을 `<D>\last-version`에 써요(임시 이름에 쓴 뒤 바꿔치기).
+pub fn write_last_version(data_dir: &Path, version: &str) -> io::Result<()> {
+    write_whole_file(&data_dir.join(LAST_VERSION_FILE), version)
+}
 /// 정리하는 로그 파일의 앞머리.
 const LOG_PREFIXES: [&str; 3] = ["server-", "launcher-", "cfupdate-"];
 

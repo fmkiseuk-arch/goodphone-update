@@ -1,12 +1,16 @@
 //! 계획 3b Task 3: 설치 계획(`install::plan`)과 그 값들. 모두 순수 함수라 리눅스에서도 돌아요(경로는 글로 줘요).
 //! 실행(`run_plan`)과 진짜 서비스 등록은 윈도우 끝에서 끝 시험(Task 7)이 봐요.
 
+use goodphone_server::cfupdate::WORK_DIR;
 use goodphone_server::install::{
     acl_args, cf_token_from_paste, cfupdate_acl_args, clear_update_state, defender_args, must,
     plan, service_spec, Account, Found, InstallOpts, ServiceSpec, Step, CF_TASK, DESCRIPTION,
-    DISPLAY_NAME,
+    DISPLAY_NAME, DONE_LINE, NO_TUNNEL_LINE,
 };
 use goodphone_server::launcher::SERVICE_NAME;
+use goodphone_server::ops::runlog::{read_last_version, LAST_VERSION_FILE};
+use goodphone_server::server_version;
+use goodphone_server::testkit::{Opts, TestServer};
 use std::fs;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
@@ -141,6 +145,8 @@ fn fresh_plan_order() {
         "MkDir",
         "Run(icacls)",
         "CopyFile",
+        "MkDir",
+        "Run(icacls)",
         "Run(powershell.exe)",
     ]
     .map(String::from)
@@ -209,7 +215,15 @@ fn fresh_plan_order() {
         steps[n - 2],
         Step::OpenBrowser("http://127.0.0.1:47181/".to_string())
     );
-    assert!(says(&steps).last().unwrap().contains("다시 시작"));
+    // 명령을 안 줘서 연결 프로그램을 건너뛴 계획은 '다 됐어요'가 아니라 3절 → 메뉴 1로 끝나요(검토 M11).
+    assert_eq!(says(&steps).last().copied(), Some(NO_TUNNEL_LINE));
+    let with_cf = Found {
+        cloudflared_service: true,
+        ..Found::default()
+    };
+    let done = plan(&opts("0.1.0"), &with_cf).expect("계획");
+    assert_eq!(says(&done).last().copied(), Some(DONE_LINE));
+    assert!(DONE_LINE.contains("다시 시작"));
     assert!(!kinds(&steps).contains(&"StopService".to_string()));
     // 전원과 시계는 실패해도 이어 가요.
     for s in &steps {
@@ -285,6 +299,73 @@ fn cfupdate_copy_locked_down() {
     let create = create_line(&steps).expect("/Create");
     let tr = create.iter().position(|a| a == "/TR").expect("/TR");
     assert_eq!(create[tr + 1], task_command());
+}
+
+#[test]
+fn plan_cfupdate_work_locked() {
+    // 마지막 검토 I1: SYSTEM 작업의 되돌림 사본·로그·상태 파일은 `<P>\cfupdate\work`예요. 사본 폴더와 같은
+    // 권한으로 따로 걸고, 서비스 계정(`NT SERVICE\…`, `S-1-5-80-…`) 몫은 없어요.
+    let cf = p().join("cfupdate");
+    let work = cf.join(WORK_DIR);
+    for (found, version) in [
+        (Found::default(), "0.1.0"),
+        (running("0.1.2"), "0.1.1"),
+        (
+            Found {
+                cloudflared_service: true,
+                ..Found::default()
+            },
+            "0.1.0",
+        ),
+    ] {
+        let steps = plan(&opts(version), &found).expect("계획");
+        let at = position(&steps, |s| *s == Step::MkDir(work.clone()));
+        assert_eq!(
+            steps[at + 1],
+            Step::Run {
+                program: "icacls".to_string(),
+                args: cfupdate_acl_args(&work),
+                must: true,
+            }
+        );
+        let cf_acl = position(&steps, |s| is_icacls_of(s, &cf));
+        assert!(cf_acl < at, "사본 폴더를 잠근 뒤에 만들어요");
+        for s in &steps {
+            if let Step::Run { args, .. } = s {
+                if args.first() == Some(&work.display().to_string()) {
+                    for a in args {
+                        assert!(!a.contains("S-1-5-80") && !a.contains("NT SERVICE"), "{a}");
+                    }
+                }
+            }
+        }
+    }
+    let args = cfupdate_acl_args(&work);
+    assert_eq!(args[1], "/inheritance:r");
+    assert!(!args
+        .iter()
+        .any(|a| a.contains("S-1-5-80") || a.contains("NT SERVICE")));
+}
+
+#[test]
+fn plan_stops_installed_service() {
+    // 마지막 검토 I3: 서비스가 있으면(멈춰 있어도, 다시 시작을 되풀이하는 중이어도) 파일을 바꾸기 전에 멈춰요.
+    let stopped = Found {
+        service: true,
+        service_running: false,
+        current: Some("0.1.0".to_string()),
+        ..Found::default()
+    };
+    let steps = plan(&opts("0.1.1"), &stopped).expect("계획");
+    assert_eq!(
+        steps[0],
+        Step::StopService {
+            name: SERVICE_NAME.to_string(),
+            wait_s: 60,
+        }
+    );
+    let steps = plan(&opts("0.1.0"), &Found::default()).expect("계획");
+    assert!(!kinds(&steps).contains(&"StopService".to_string()));
 }
 
 #[test]
@@ -634,6 +715,63 @@ fn new_zip_upgrades_old_zip_keeps() {
 }
 
 #[test]
+fn plan_refuses_zip_older_than_data() {
+    // 마지막 검토 I5: 지운 뒤(`<P>\current` 없음) 옛 zip으로 다시 설치하면, 데이터를 더 새 판이 썼을 때 옛 판은
+    // 켜지지 않아요(더 새 DB). 그래서 그만두고 드라이브의 가장 새 zip을 말해요.
+    let data = |v: &str| Found {
+        data_version: Some(v.to_string()),
+        ..Found::default()
+    };
+    let err = plan(&opts("0.1.1"), &data("0.1.2")).expect_err("옛 zip");
+    assert!(err.contains("새 zip"), "{err}");
+    assert!(err.contains("드라이브의 가장 새 zip이 필요해요"), "{err}");
+    assert!(err.contains("0.1.2"), "{err}");
+    // 숫자로 견줘요(0.1.10 > 0.1.9).
+    assert!(plan(&opts("0.1.9"), &data("0.1.10")).is_err());
+    // 같거나 옛 데이터, 모르는 글이면 설치해요.
+    for v in ["0.1.1", "0.1.0", "x", ""] {
+        assert!(plan(&opts("0.1.1"), &data(v)).is_ok(), "{v}");
+    }
+    // 더 새 판이 깔려 있으면 파일은 그대로 두고 설정만 다시 걸어요(옛 판을 깔지 않아요).
+    let mut keep = running("0.1.2");
+    keep.data_version = Some("0.1.2".to_string());
+    let steps = plan(&opts("0.1.1"), &keep).expect("설정만");
+    assert!(!steps.iter().any(|s| matches!(s, Step::WriteCurrent { .. })));
+}
+
+#[test]
+fn server_start_writes_last_version() {
+    // 서버는 켤 때마다 데이터 폴더에 자기 판을 써요(설치가 `Found.data_version`으로 읽어요).
+    let ts = TestServer::start_with(Opts::default());
+    let d = ts.state.cfg.data_dir.clone();
+    assert_eq!(
+        fs::read_to_string(d.join(LAST_VERSION_FILE)).expect("last-version"),
+        server_version()
+    );
+    assert_eq!(read_last_version(&d).as_deref(), Some(server_version()));
+    assert!(!d.join("last-version.tmp").exists(), "한 번에 바꿔요");
+    // 다른 판이 쓴 것도 다시 켜면 이 판으로 바뀌어요.
+    fs::write(d.join(LAST_VERSION_FILE), "9.9.9").unwrap();
+    assert_eq!(read_last_version(&d).as_deref(), Some("9.9.9"));
+    let ts = ts.restart();
+    assert_eq!(read_last_version(&d).as_deref(), Some(server_version()));
+    // 못 써도 켜고 로그에 남겨요.
+    let tmp = tempfile::tempdir().unwrap();
+    fs::create_dir_all(tmp.path().join(LAST_VERSION_FILE).join("x")).unwrap();
+    let ts2 = TestServer::start_with(Opts {
+        data_dir: Some(tmp.path().to_path_buf()),
+        ..Opts::default()
+    });
+    assert!(
+        ts2.log.lines().iter().any(|l| l.contains("last_version")),
+        "{:?}",
+        ts2.log.lines()
+    );
+    assert_eq!(read_last_version(tmp.path()), None);
+    drop(ts);
+}
+
+#[test]
 fn cloudflared_task_only_when_present() {
     let found = Found {
         cloudflared_service: true,
@@ -706,4 +844,82 @@ fn install_refuses_off_windows() {
         .expect("install");
     assert_eq!(out.status.code(), Some(2));
     assert!(String::from_utf8_lossy(&out.stderr).contains("윈도우에서만"));
+}
+
+/// 윈도우 프로그램이 명령 줄을 나누는 규칙(따옴표 안의 빈칸은 나누지 않아요. 따옴표 앞 `\`는 짝으로 줄어요).
+fn split_command_line(line: &str) -> Vec<String> {
+    let (mut args, mut cur) = (Vec::new(), String::new());
+    let (mut quoted, mut started, mut slashes) = (false, false, 0usize);
+    for c in line.chars() {
+        if c == '\\' {
+            slashes += 1;
+            continue;
+        }
+        if c == '"' {
+            cur.push_str(&"\\".repeat(slashes / 2));
+            if slashes % 2 == 1 {
+                cur.push('"');
+            } else {
+                quoted = !quoted;
+            }
+            started = true;
+            slashes = 0;
+            continue;
+        }
+        cur.push_str(&"\\".repeat(slashes));
+        slashes = 0;
+        if (c == ' ' || c == '\t') && !quoted {
+            if started || !cur.is_empty() {
+                args.push(std::mem::take(&mut cur));
+            }
+            started = false;
+        } else {
+            cur.push(c);
+        }
+    }
+    cur.push_str(&"\\".repeat(slashes));
+    if started || !cur.is_empty() {
+        args.push(cur);
+    }
+    args
+}
+
+#[test]
+fn cf_task_quotes_path() {
+    // 마지막 검토 M10: `<P>`(Program Files)에 빈칸이 있어도 SYSTEM 예약 작업의 /TR이 exe 하나와 인자 셋으로
+    // 나뉘어야 해요. schtasks의 /TR은 261자까지예요.
+    let exe = p().join("cfupdate").join("goodphone-server.exe");
+    assert!(
+        exe.display().to_string().contains(' '),
+        "시험 P에 빈칸이 있어야 해요"
+    );
+    for found in [
+        Found {
+            cloudflared_service: true,
+            ..Found::default()
+        },
+        Found {
+            cloudflared_service: true,
+            ..running("0.1.0")
+        },
+    ] {
+        let steps = plan(&opts("0.1.1"), &found).expect("계획");
+        let create = create_line(&steps).expect("/Create");
+        let tr = &create[create.iter().position(|a| a == "/TR").expect("/TR") + 1];
+        assert!(
+            tr.chars().count() <= 261,
+            "/TR이 {}자예요",
+            tr.chars().count()
+        );
+        assert_eq!(
+            split_command_line(tr),
+            [
+                exe.display().to_string(),
+                "cloudflared-update".to_string(),
+                "--data-dir".to_string(),
+                d().display().to_string(),
+            ],
+            "{tr}"
+        );
+    }
 }
