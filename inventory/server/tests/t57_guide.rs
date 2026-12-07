@@ -187,3 +187,14 @@ fn guide_restore_copy_path() {
     assert!(text.contains("Ctrl+V"));
     assert!(!text.contains("끌어다 놓"));
 }
+
+#[test]
+fn guide_reinstall_newest_zip() {
+    // 마지막 검토 I5: 지운 뒤 다시 설치하려면 드라이브의 가장 새 zip이 있어야 해요(옛 zip은 더 새 데이터를 못 열어요).
+    let text = read(GUIDE);
+    let at = text.find("## 지우기").expect("지우기 절");
+    let part = &text[at..];
+    assert!(!part.contains("다시 설치하면 그대로 이어져요"), "{part}");
+    assert!(part.contains("가장 새 zip"), "{part}");
+    assert!(part.contains("재고 서버 업데이트"), "{part}");
+}

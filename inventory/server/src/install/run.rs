@@ -12,14 +12,14 @@ use std::io::{BufRead, Write};
 use std::path::Path;
 
 /// 이 PC에서 찾은 것(윈도우만 뜻이 있어요. 다른 OS는 `Found::default()`).
-pub fn found_now(program_dir: &Path) -> Found {
+pub fn found_now(program_dir: &Path, data_dir: &Path) -> Found {
     #[cfg(windows)]
     {
-        win::found_now(program_dir)
+        win::found_now(program_dir, data_dir)
     }
     #[cfg(not(windows))]
     {
-        let _ = program_dir;
+        let _ = (program_dir, data_dir);
         Found::default()
     }
 }
@@ -136,7 +136,7 @@ pub fn install_from_cmd(
     input: &mut dyn BufRead,
     out: &mut dyn Write,
 ) -> Result<(), String> {
-    let found = found_now(&opts.program_dir);
+    let found = found_now(&opts.program_dir, &opts.data_dir);
     install_flow(opts, &found, input, out, &mut run_plan)
 }
 
@@ -317,7 +317,7 @@ mod win {
     /// 셸 도구 하나를 기다리는 가장 긴 때.
     const RUN_WAIT: Duration = Duration::from_secs(300);
 
-    pub fn found_now(program_dir: &Path) -> Found {
+    pub fn found_now(program_dir: &Path, data_dir: &Path) -> Found {
         let state = service_state(SERVICE_NAME);
         let cf_key = format!(r"SYSTEM\CurrentControlSet\Services\{CLOUDFLARED_SERVICE}");
         let installed = ["ProgramFiles(x86)", "ProgramFiles"]
@@ -336,6 +336,7 @@ mod win {
             cloudflared_service: service_state(CLOUDFLARED_SERVICE) != Some("missing"),
             cloudflared_exe: exe_from_image_path(reg_string(&cf_key, "ImagePath").as_deref()).ok(),
             cloudflared_installed: installed,
+            data_version: crate::ops::runlog::read_last_version(data_dir),
         }
     }
 

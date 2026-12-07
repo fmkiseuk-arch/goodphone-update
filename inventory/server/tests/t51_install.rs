@@ -8,6 +8,9 @@ use goodphone_server::install::{
     DISPLAY_NAME,
 };
 use goodphone_server::launcher::SERVICE_NAME;
+use goodphone_server::ops::runlog::{read_last_version, LAST_VERSION_FILE};
+use goodphone_server::server_version;
+use goodphone_server::testkit::{Opts, TestServer};
 use std::fs;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
@@ -701,6 +704,63 @@ fn new_zip_upgrades_old_zip_keeps() {
     for bad in ["1.2", "", "a.b.c", "0.1.0.1"] {
         assert!(plan(&opts(bad), &Found::default()).is_err(), "{bad}");
     }
+}
+
+#[test]
+fn plan_refuses_zip_older_than_data() {
+    // 마지막 검토 I5: 지운 뒤(`<P>\current` 없음) 옛 zip으로 다시 설치하면, 데이터를 더 새 판이 썼을 때 옛 판은
+    // 켜지지 않아요(더 새 DB). 그래서 그만두고 드라이브의 가장 새 zip을 말해요.
+    let data = |v: &str| Found {
+        data_version: Some(v.to_string()),
+        ..Found::default()
+    };
+    let err = plan(&opts("0.1.1"), &data("0.1.2")).expect_err("옛 zip");
+    assert!(err.contains("새 zip"), "{err}");
+    assert!(err.contains("드라이브의 가장 새 zip이 필요해요"), "{err}");
+    assert!(err.contains("0.1.2"), "{err}");
+    // 숫자로 견줘요(0.1.10 > 0.1.9).
+    assert!(plan(&opts("0.1.9"), &data("0.1.10")).is_err());
+    // 같거나 옛 데이터, 모르는 글이면 설치해요.
+    for v in ["0.1.1", "0.1.0", "x", ""] {
+        assert!(plan(&opts("0.1.1"), &data(v)).is_ok(), "{v}");
+    }
+    // 더 새 판이 깔려 있으면 파일은 그대로 두고 설정만 다시 걸어요(옛 판을 깔지 않아요).
+    let mut keep = running("0.1.2");
+    keep.data_version = Some("0.1.2".to_string());
+    let steps = plan(&opts("0.1.1"), &keep).expect("설정만");
+    assert!(!steps.iter().any(|s| matches!(s, Step::WriteCurrent { .. })));
+}
+
+#[test]
+fn server_start_writes_last_version() {
+    // 서버는 켤 때마다 데이터 폴더에 자기 판을 써요(설치가 `Found.data_version`으로 읽어요).
+    let ts = TestServer::start_with(Opts::default());
+    let d = ts.state.cfg.data_dir.clone();
+    assert_eq!(
+        fs::read_to_string(d.join(LAST_VERSION_FILE)).expect("last-version"),
+        server_version()
+    );
+    assert_eq!(read_last_version(&d).as_deref(), Some(server_version()));
+    assert!(!d.join("last-version.tmp").exists(), "한 번에 바꿔요");
+    // 다른 판이 쓴 것도 다시 켜면 이 판으로 바뀌어요.
+    fs::write(d.join(LAST_VERSION_FILE), "9.9.9").unwrap();
+    assert_eq!(read_last_version(&d).as_deref(), Some("9.9.9"));
+    let ts = ts.restart();
+    assert_eq!(read_last_version(&d).as_deref(), Some(server_version()));
+    // 못 써도 켜고 로그에 남겨요.
+    let tmp = tempfile::tempdir().unwrap();
+    fs::create_dir_all(tmp.path().join(LAST_VERSION_FILE).join("x")).unwrap();
+    let ts2 = TestServer::start_with(Opts {
+        data_dir: Some(tmp.path().to_path_buf()),
+        ..Opts::default()
+    });
+    assert!(
+        ts2.log.lines().iter().any(|l| l.contains("last_version")),
+        "{:?}",
+        ts2.log.lines()
+    );
+    assert_eq!(read_last_version(tmp.path()), None);
+    drop(ts);
 }
 
 #[test]

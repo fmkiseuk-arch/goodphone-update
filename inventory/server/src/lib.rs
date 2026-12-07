@@ -238,6 +238,10 @@ pub fn build_state(parts: Parts) -> Result<St, StartError> {
         log.line("run_record", &[("kind", log::io_kind(&e))]);
         Vec::new()
     });
+    // 이 판이 데이터 폴더를 열었다고 남겨요(지운 뒤 옛 zip으로 다시 설치하는 것을 설치가 막아요). 못 써도 켜요.
+    if let Err(e) = ops::runlog::write_last_version(&cfg.data_dir, server_version()) {
+        log.line("last_version", &[("kind", log::io_kind(&e))]);
+    }
     let core = Arc::new(ops::Core::new(
         win,
         cfg.program_dir.clone(),

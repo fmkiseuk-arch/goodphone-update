@@ -126,6 +126,8 @@ pub struct Found {
     pub cloudflared_exe: Option<PathBuf>,
     /// 클라우드플레어 설치 파일이 둔 exe.
     pub cloudflared_installed: Option<PathBuf>,
+    /// `<D>\last-version`: 데이터 폴더를 마지막으로 켠 판.
+    pub data_version: Option<String>,
 }
 
 /// 서비스 설정 값.
@@ -461,6 +463,19 @@ pub fn plan(o: &InstallOpts, f: &Found) -> Result<Vec<Step>, String> {
         .and_then(|c| ids::version_triplet(c).map(|t| (c, t)))
         .filter(|(_, t)| *t > new);
     let upgrade = newer_installed.is_none();
+    // 지운 뒤(`current` 없음) 옛 zip으로 다시 설치: 데이터를 더 새 판이 썼으면 옛 판은 그 DB를 열지 않아요(다시
+    // 시작만 되풀이해요). 그래서 그만두고 가장 새 zip을 말해요.
+    let data_newer = f
+        .data_version
+        .as_deref()
+        .and_then(|v| ids::version_triplet(v).map(|t| (v, t)))
+        .filter(|(_, t)| *t > new);
+    if let (true, Some((dv, _))) = (upgrade, data_newer) {
+        return Err(format!(
+            "이 PC의 데이터는 더 새 판({dv})이 쓰던 것이라 이 zip({})으로는 서버가 켜지지 않아요. 드라이브의 가장 새 zip이 필요해요. 드라이브 [재고 서버 업데이트]에서 가장 새 zip을 받아 그 안의 설치.cmd를 실행해요.",
+            o.version
+        ));
+    }
     if let Some((cur, _)) = newer_installed {
         steps.push(Step::Say(format!(
             "이미 더 새 판({cur})이 깔려 있어서 파일은 그대로 두고 설정만 다시 걸어요"

@@ -412,7 +412,7 @@ fn install_command(rest: Vec<OsString>) -> ExitCode {
             }
         };
     }
-    let found = install::run::found_now(&program_dir);
+    let found = install::run::found_now(&program_dir, &opts.data_dir);
     let steps = match install::plan(&opts, &found) {
         Ok(steps) => steps,
         Err(why) => {
@@ -518,7 +518,7 @@ fn uninstall_command(rest: Vec<OsString>) -> ExitCode {
         remove_cf |=
             install::run::ask_remove_cloudflared(&mut stdin.lock(), &mut std::io::stdout());
     }
-    let found = install::run::found_now(&program_dir);
+    let found = install::run::found_now(&program_dir, &data_dir);
     let steps = install::uninstall_plan(&program_dir, &data_dir, delete_data, remove_cf, &found);
     match install::run::run_plan(&steps, &mut std::io::stdout()) {
         Ok(()) => ExitCode::SUCCESS,
