@@ -926,47 +926,95 @@ mod win {
         let v = cf_version(12);
         ensure(12, v.contains("2026.3.0"), format!("판: {v}"));
 
-        // 13. 설치.cmd 두 번째(다시 설치): 데이터는 그대로예요.
+        // 13. 예약 작업을 SYSTEM으로 한 번 돌려요(검토 M10): `<P>`의 빈칸과 /TR 따옴표, 작업 폴더 권한을 진짜로
+        // 거쳐요. 방금 업데이트해서 '때가 아님'(가게 시간이면 '바쁨')으로 끝나고, 그 줄을 작업 폴더 로그에 써요.
+        let task_lines = || -> usize {
+            fs::read_dir(work.join("logs"))
+                .map(|l| {
+                    l.flatten()
+                        .filter(|e| e.file_name().to_string_lossy().starts_with("cfupdate"))
+                        .filter_map(|e| fs::read_to_string(e.path()).ok())
+                        .map(|t| {
+                            t.lines()
+                                .filter(|l| {
+                                    l.contains(" cfupdate result=not_due")
+                                        || l.contains(" cfupdate result=busy")
+                                })
+                                .count()
+                        })
+                        .sum()
+                })
+                .unwrap_or(0)
+        };
+        let before = task_lines();
+        let (code, out) = cmd("schtasks", &["/Run", "/TN", CF_TASK]);
+        ensure(13, code == Some(0), format!("schtasks /Run: {out}"));
+        let until = Instant::now() + Duration::from_secs(120);
+        while task_lines() <= before {
+            if Instant::now() > until {
+                let (_, query) = cmd("schtasks", &["/Query", "/TN", CF_TASK, "/V", "/FO", "LIST"]);
+                fail(
+                    13,
+                    format!("예약 작업이 작업 폴더 로그에 쓰지 않았어요: {query}"),
+                );
+            }
+            std::thread::sleep(Duration::from_millis(500));
+        }
+        let d_logs: Vec<String> = fs::read_dir(d.join("logs"))
+            .map(|l| {
+                l.flatten()
+                    .map(|e| e.file_name().to_string_lossy().into_owned())
+                    .filter(|n| n.starts_with("cfupdate"))
+                    .collect()
+            })
+            .unwrap_or_default();
+        ensure(
+            13,
+            d_logs.is_empty(),
+            format!("D\\logs에 cfupdate 로그: {d_logs:?}"),
+        );
+
+        // 14. 설치.cmd 두 번째(다시 설치): 데이터는 그대로예요.
         let chg_before = meta_chg(&d);
         let (code, out) = run_cmd_file(&zip, "설치.cmd", "1\r\n\r\n", Duration::from_secs(600));
         ensure(
-            13,
+            14,
             code == Some(0),
             format!("설치.cmd 끝 코드 {code:?}: {out}"),
         );
-        wait_hello(13, Duration::from_secs(60));
-        let id_now = fs::read_to_string(d.join("server_id")).unwrap_or_else(|e| fail(13, e));
-        ensure(13, id_now == server_id, "서버 번호가 바뀌었어요");
+        wait_hello(14, Duration::from_secs(60));
+        let id_now = fs::read_to_string(d.join("server_id")).unwrap_or_else(|e| fail(14, e));
+        ensure(14, id_now == server_id, "서버 번호가 바뀌었어요");
         let chg_after = meta_chg(&d);
         ensure(
-            13,
+            14,
             chg_after >= chg_before,
             format!("meta.chg {chg_before} → {chg_after}"),
         );
 
-        // 14. 지우기(연결 프로그램은 남겨요).
+        // 15. 지우기(연결 프로그램은 남겨요).
         let (code, out) = run_cmd_file(&zip, "지우기.cmd", "\r\n", Duration::from_secs(300));
         ensure(
-            14,
+            15,
             code == Some(0),
             format!("지우기.cmd 끝 코드 {code:?}: {out}"),
         );
-        ensure(14, state(CF) == "running", format!("{CF}: {}", state(CF)));
+        ensure(15, state(CF) == "running", format!("{CF}: {}", state(CF)));
         let (code, out) = cmd("sc.exe", &["query", SERVICE_NAME]);
-        ensure(14, code == Some(1060), format!("서비스가 남았어요: {out}"));
-        ensure(14, !p.exists(), "프로그램 폴더가 남았어요");
-        let id_now = fs::read_to_string(d.join("server_id")).unwrap_or_else(|e| fail(14, e));
+        ensure(15, code == Some(1060), format!("서비스가 남았어요: {out}"));
+        ensure(15, !p.exists(), "프로그램 폴더가 남았어요");
+        let id_now = fs::read_to_string(d.join("server_id")).unwrap_or_else(|e| fail(15, e));
         ensure(
-            14,
+            15,
             id_now == server_id,
             "데이터 폴더의 서버 번호가 없어졌어요",
         );
         let (code, _) = cmd("schtasks", &["/Query", "/TN", CF_TASK]);
-        ensure(14, code != Some(0), "예약 작업이 남았어요");
+        ensure(15, code != Some(0), "예약 작업이 남았어요");
 
-        // 15. 치우기: 연결 프로그램 서비스와 데이터 폴더.
+        // 16. 치우기: 연결 프로그램 서비스와 데이터 폴더.
         clean(&p, &d);
-        ensure(15, state(CF) == "missing", format!("{CF}: {}", state(CF)));
-        ensure(15, !d.exists(), "데이터 폴더가 남았어요");
+        ensure(16, state(CF) == "missing", format!("{CF}: {}", state(CF)));
+        ensure(16, !d.exists(), "데이터 폴더가 남았어요");
     }
 }

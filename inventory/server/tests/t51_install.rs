@@ -837,3 +837,81 @@ fn install_refuses_off_windows() {
     assert_eq!(out.status.code(), Some(2));
     assert!(String::from_utf8_lossy(&out.stderr).contains("윈도우에서만"));
 }
+
+/// 윈도우 프로그램이 명령 줄을 나누는 규칙(따옴표 안의 빈칸은 나누지 않아요. 따옴표 앞 `\`는 짝으로 줄어요).
+fn split_command_line(line: &str) -> Vec<String> {
+    let (mut args, mut cur) = (Vec::new(), String::new());
+    let (mut quoted, mut started, mut slashes) = (false, false, 0usize);
+    for c in line.chars() {
+        if c == '\\' {
+            slashes += 1;
+            continue;
+        }
+        if c == '"' {
+            cur.push_str(&"\\".repeat(slashes / 2));
+            if slashes % 2 == 1 {
+                cur.push('"');
+            } else {
+                quoted = !quoted;
+            }
+            started = true;
+            slashes = 0;
+            continue;
+        }
+        cur.push_str(&"\\".repeat(slashes));
+        slashes = 0;
+        if (c == ' ' || c == '\t') && !quoted {
+            if started || !cur.is_empty() {
+                args.push(std::mem::take(&mut cur));
+            }
+            started = false;
+        } else {
+            cur.push(c);
+        }
+    }
+    cur.push_str(&"\\".repeat(slashes));
+    if started || !cur.is_empty() {
+        args.push(cur);
+    }
+    args
+}
+
+#[test]
+fn cf_task_quotes_path() {
+    // 마지막 검토 M10: `<P>`(Program Files)에 빈칸이 있어도 SYSTEM 예약 작업의 /TR이 exe 하나와 인자 셋으로
+    // 나뉘어야 해요. schtasks의 /TR은 261자까지예요.
+    let exe = p().join("cfupdate").join("goodphone-server.exe");
+    assert!(
+        exe.display().to_string().contains(' '),
+        "시험 P에 빈칸이 있어야 해요"
+    );
+    for found in [
+        Found {
+            cloudflared_service: true,
+            ..Found::default()
+        },
+        Found {
+            cloudflared_service: true,
+            ..running("0.1.0")
+        },
+    ] {
+        let steps = plan(&opts("0.1.1"), &found).expect("계획");
+        let create = create_line(&steps).expect("/Create");
+        let tr = &create[create.iter().position(|a| a == "/TR").expect("/TR") + 1];
+        assert!(
+            tr.chars().count() <= 261,
+            "/TR이 {}자예요",
+            tr.chars().count()
+        );
+        assert_eq!(
+            split_command_line(tr),
+            [
+                exe.display().to_string(),
+                "cloudflared-update".to_string(),
+                "--data-dir".to_string(),
+                d().display().to_string(),
+            ],
+            "{tr}"
+        );
+    }
+}
