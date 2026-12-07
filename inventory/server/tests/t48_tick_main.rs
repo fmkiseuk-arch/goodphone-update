@@ -1,0 +1,459 @@
+//! 계획 3a Task 16: 뒤의 일 시계(`ops::tick`)와 진짜 exe의 `run`·`launch` 묶기.
+
+use goodphone_server::backup::full;
+use goodphone_server::clock::{self, Clock, SystemClock};
+use goodphone_server::config::ServerConfig;
+use goodphone_server::launcher::{child_exe, write_current};
+use goodphone_server::ops::{self, kv_get, kv_set, status};
+use goodphone_server::testkit::{free_port, seed, Opts, TestServer, T0};
+use goodphone_server::update::fetch::staged_exe;
+use serde_json::{json, Value};
+use std::fs;
+use std::net::{Ipv4Addr, SocketAddr, TcpStream};
+use std::path::Path;
+use std::process::{Child, Command, ExitStatus, Stdio};
+use std::time::{Duration, Instant};
+
+const MIN: i64 = 60_000;
+const HOUR: i64 = 60 * MIN;
+const DAY: i64 = 24 * HOUR;
+/// 2026-12-05 00:00 한국 시간.
+const KST_1205: i64 = 1_796_396_400_000;
+
+fn server_at(now_ms: i64) -> TestServer {
+    TestServer::start_with(Opts {
+        now_ms,
+        jobs: false,
+        ..Opts::default()
+    })
+}
+
+fn error_codes(ts: &TestServer) -> Vec<String> {
+    ts.state.core.errors().into_iter().map(|r| r.code).collect()
+}
+
+fn ops_update(ts: &TestServer) -> Value {
+    ts.read(|c| kv_get(c, "ops_update").expect("읽기"))
+        .unwrap_or(Value::Null)
+}
+
+fn run_full(ts: &TestServer) {
+    ts.run(full::run_full(&ts.state))
+        .unwrap_or_else(|e| panic!("full: {}", e.code()));
+}
+
+fn send_status(ts: &TestServer, reason: &str) {
+    ts.run(status::send(&ts.state, reason))
+        .unwrap_or_else(|e| panic!("상태 {reason}: {e}"));
+}
+
+#[test]
+fn tick_order() {
+    let ts = server_at(KST_1205 + 3 * HOUR + 30 * MIN);
+    ops::mark_setup_done(&ts.state.cfg, ts.state.clock.now_ms()).expect("설치 끝");
+    assert_eq!(ts.tick(), ["full", "status"]);
+    assert_eq!(
+        ts.door.drive_status().expect("상태")["reason"],
+        json!("start")
+    );
+    seed::supplier(&ts, "틱거래처", None);
+    ts.clock.add(11 * MIN);
+    assert_eq!(ts.tick(), ["photos", "delta"]);
+    ts.clock.add(11 * MIN);
+    assert!(ts.tick().is_empty());
+    // 다음 날 04:00: 매일 전체 · 매일 상태 · 날이 바뀌어 정리(30일보다 오래된 로그가 지워져요).
+    let logs = ts.state.cfg.data_dir.join("logs");
+    fs::create_dir_all(&logs).expect("logs");
+    let old_log = logs.join("server-20261101.log");
+    fs::write(&old_log, b"old\n").expect("옛 로그");
+    ts.clock.set(KST_1205 + DAY + 4 * HOUR);
+    assert_eq!(ts.tick(), ["full", "status", "prune"]);
+    assert_eq!(
+        ts.door.drive_status().expect("상태")["reason"],
+        json!("daily")
+    );
+    assert!(!old_log.exists(), "옛 로그가 남았어요");
+    // run.json의 beat_at은 tick마다 지금이에요.
+    let run: Value = serde_json::from_str(
+        &fs::read_to_string(ts.state.cfg.data_dir.join("run.json")).expect("run.json"),
+    )
+    .expect("JSON");
+    assert_eq!(run["beat_at"], json!(KST_1205 + DAY + 4 * HOUR));
+}
+
+#[test]
+fn busy_skips_full_not_delta() {
+    // 어제(12-04) 14:05에 설치를 끝내고 full 하나.
+    let ts = server_at(T0);
+    ops::mark_setup_done(&ts.state.cfg, T0).expect("설치 끝");
+    run_full(&ts);
+    // 한국 12-05 09:45(바쁜 때): 켠 뒤 상태와 매일 상태는 이미 보냈어요.
+    ts.clock.set(KST_1205 + 9 * HOUR + 45 * MIN);
+    assert!(ops::busy(ts.state.clock.now_ms()));
+    send_status(&ts, "start");
+    send_status(&ts, "daily");
+    seed::supplier(&ts, "바쁜때거래처", None);
+    assert_eq!(ts.tick(), ["delta"]);
+}
+
+#[test]
+fn checks_feed_errors() {
+    let ts = server_at(T0);
+    ops::mark_setup_done(&ts.state.cfg, T0).expect("설치 끝");
+    run_full(&ts);
+    send_status(&ts, "start");
+    ts.tick();
+    assert!(!error_codes(&ts).contains(&"clock_off".to_string()));
+    ts.door.set_skew_ms(-360_000);
+    ts.hello_now();
+    assert_eq!(ts.state.clock.pc_minus_google_ms(), Some(360_000));
+    let did = ts.tick();
+    assert!(error_codes(&ts).contains(&"clock_off".to_string()));
+    assert!(did.contains(&"status"), "{did:?}");
+    assert_eq!(
+        ts.door.drive_status().expect("상태")["reason"],
+        json!("error")
+    );
+    // 스마트 앱 컨트롤이 켜져 있으면 `sac_on`.
+    ts.win.set_sac("eval");
+    ts.tick();
+    assert!(error_codes(&ts).contains(&"sac_on".to_string()));
+    // 입구가 안 되면 `door_down`.
+    assert!(!error_codes(&ts).contains(&"door_down".to_string()));
+    ts.door
+        .set_mode(goodphone_server::door::fake::FakeMode::NoAnswer);
+    ts.hello_now();
+    ts.tick();
+    assert!(error_codes(&ts).contains(&"door_down".to_string()));
+}
+
+/// 받아 둔 새 판을 놓고(`versions` 아니고 `staging`) `ops_update`에 적어요.
+fn stage(ts: &TestServer, program: &Path, version: &str) {
+    let exe = staged_exe(program, version);
+    fs::create_dir_all(exe.parent().expect("폴더")).expect("폴더");
+    fs::write(&exe, b"exe").expect("exe");
+    let now = ts.state.clock.now_ms();
+    let v = json!({ "last_check_at": now, "last_result": "staged", "staged_version": version });
+    ts.write(|tx| kv_set(tx, "ops_update", &v, now))
+        .expect("ops_update");
+}
+
+fn server_with_program(program: &Path) -> TestServer {
+    TestServer::start_with(Opts {
+        jobs: false,
+        program_dir: Some(program.to_path_buf()),
+        ..Opts::default()
+    })
+}
+
+/// 서버의 `Db`로 쓰기 하나(쓰기 수가 올라 조용함이 0초가 돼요).
+fn server_write(ts: &TestServer, n: i64) {
+    ts.state
+        .db
+        .write_sync(move |tx| Ok(kv_set(tx, "ops_tick_test", &json!(n), n)?))
+        .expect("쓰기");
+}
+
+#[test]
+fn update_now_then_switch() {
+    let program = tempfile::tempdir().expect("프로그램 폴더");
+    let ts = server_with_program(program.path());
+    stage(&ts, program.path(), "99.0.0");
+    let r = ts.pc_admin().post("/pc/api/update-now", &json!({}));
+    assert_eq!(r.status, 200, "{}", r.code());
+    let request = program.path().join("switch-request.json");
+    assert!(!ts.tick().contains(&"switch"));
+    ts.clock.add(61_000);
+    server_write(&ts, 1);
+    assert!(!ts.tick().contains(&"switch"));
+    assert!(!request.exists());
+    ts.clock.add(61_000);
+    assert!(ts.tick().contains(&"switch"));
+    assert!(request.exists(), "switch-request.json이 없어요");
+    let req: Value =
+        serde_json::from_str(&fs::read_to_string(&request).expect("읽기")).expect("JSON");
+    assert_eq!(req["version"], json!("99.0.0"));
+    assert!(ts.state.core.switch_requested());
+    assert_eq!(ts.state.core.update_now_since(), None);
+    // 한 번 요청한 뒤에는 다시 요청하지 않아요.
+    ts.clock.add(61_000);
+    assert!(!ts.tick().contains(&"switch"));
+}
+
+/// 새벽 설치 창(02:00~05:00)에 5분 동안 쓰기가 없으면 `tick`이 스스로 판 바꾸기를 요청해요.
+#[test]
+fn install_window_switches() {
+    let program = tempfile::tempdir().expect("프로그램 폴더");
+    let ts = TestServer::start_with(Opts {
+        now_ms: KST_1205 + 2 * HOUR + 10 * MIN,
+        jobs: false,
+        program_dir: Some(program.path().to_path_buf()),
+        ..Opts::default()
+    });
+    ops::mark_setup_done(&ts.state.cfg, ts.state.clock.now_ms()).expect("설치 끝");
+    run_full(&ts);
+    send_status(&ts, "start");
+    stage(&ts, program.path(), "99.0.0");
+    assert!(!ts.tick().contains(&"switch"));
+    ts.clock.add(MIN);
+    server_write(&ts, 1);
+    assert!(!ts.tick().contains(&"switch"));
+    ts.clock.add(5 * MIN);
+    assert_eq!(ts.tick(), ["switch"]);
+    let request = program.path().join("switch-request.json");
+    let req: Value =
+        serde_json::from_str(&fs::read_to_string(&request).expect("요청 파일")).expect("JSON");
+    assert_eq!(req["version"], json!("99.0.0"));
+    assert!(ts.state.core.switch_requested());
+}
+
+/// 10분 안에 조용해지지 않으면 [지금 업데이트]를 거두고 `update_install`을 남겨요.
+#[test]
+fn update_now_gives_up_after_ten_minutes() {
+    let program = tempfile::tempdir().expect("프로그램 폴더");
+    let ts = server_with_program(program.path());
+    stage(&ts, program.path(), "99.0.0");
+    let r = ts.pc_admin().post("/pc/api/update-now", &json!({}));
+    assert_eq!(r.status, 200, "{}", r.code());
+    let pressed = ts.state.core.update_now_since().expect("눌렀어요");
+    for i in 1..=19 {
+        ts.clock.add(30_000);
+        server_write(&ts, i);
+        assert!(!ts.tick().contains(&"switch"));
+        assert_eq!(ts.state.core.update_now_since(), Some(pressed));
+    }
+    ts.clock.add(30_000);
+    server_write(&ts, 20);
+    assert!(!ts.tick().contains(&"switch"));
+    assert_eq!(ts.state.core.update_now_since(), None);
+    assert!(error_codes(&ts).contains(&"update_install".to_string()));
+    assert!(!program.path().join("switch-request.json").exists());
+}
+
+#[test]
+fn tick_reads_update_result() {
+    let ts = server_at(T0);
+    ops::mark_setup_done(&ts.state.cfg, T0).expect("설치 끝");
+    run_full(&ts);
+    send_status(&ts, "start");
+    let file = ts.state.cfg.data_dir.join("update-result.json");
+    let now = ts.state.clock.now_ms();
+    let before =
+        json!({ "last_check_at": 123, "last_result": "staged", "staged_version": "0.1.1" });
+    ts.write(|tx| kv_set(tx, "ops_update", &before, now))
+        .expect("ops_update");
+    let result =
+        |r: &str| json!({ "v": 1, "result": r, "version": "0.1.1", "at": now }).to_string();
+    fs::write(&file, result("installed")).expect("결과 파일");
+    let did = ts.tick();
+    assert!(did.contains(&"update_result"), "{did:?}");
+    assert!(!file.exists(), "결과 파일이 남았어요");
+    assert_eq!(
+        ops_update(&ts),
+        json!({ "last_check_at": 123, "last_result": "installed", "staged_version": null })
+    );
+    assert!(!error_codes(&ts).contains(&"rolled_back".to_string()));
+    fs::write(&file, result("rolled_back")).expect("결과 파일");
+    let did = ts.tick();
+    assert!(did.contains(&"update_result"), "{did:?}");
+    assert!(did.contains(&"status"), "{did:?}");
+    assert!(!file.exists());
+    assert_eq!(ops_update(&ts)["last_result"], json!("rolled_back"));
+    assert!(error_codes(&ts).contains(&"rolled_back".to_string()));
+    assert_eq!(
+        ts.door.drive_status().expect("상태")["reason"],
+        json!("error")
+    );
+    assert!(!ts.tick().contains(&"update_result"));
+    // 모양이 틀린 결과 파일은 적지 않고 지워요.
+    fs::write(&file, r#"{"v":1,"result":"exploded"}"#).expect("결과 파일");
+    ts.tick();
+    assert!(!file.exists());
+    assert_eq!(ops_update(&ts)["last_result"], json!("rolled_back"));
+}
+
+/// `Opts.ops_jobs`면 시험 서버도 tick 돌기를 켜요(첫 tick은 바로: 설치가 끝났으니 첫 full과 켠 뒤 상태).
+#[test]
+fn ops_jobs_runs_first_tick() {
+    let dir = tempfile::tempdir().expect("데이터 폴더");
+    ops::mark_setup_done(&ServerConfig::new(dir.path().to_path_buf()), T0).expect("설치 끝");
+    let ts = TestServer::start_with(Opts {
+        jobs: false,
+        ops_jobs: true,
+        data_dir: Some(dir.path().to_path_buf()),
+        ..Opts::default()
+    });
+    let until = Instant::now() + Duration::from_secs(20);
+    while ts.door.drive_status().is_none()
+        || !ts
+            .door
+            .drive_backups()
+            .iter()
+            .any(|f| f.backup_id.starts_with("db-") && f.manifest.is_some())
+    {
+        assert!(Instant::now() < until, "20초 안에 첫 tick이 돌지 않았어요");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert_eq!(
+        ts.door.drive_status().expect("상태")["reason"],
+        json!("start")
+    );
+    drop(ts);
+}
+
+fn agent() -> ureq::Agent {
+    ureq::Agent::config_builder()
+        .http_status_as_error(false)
+        .proxy(None)
+        .timeout_global(Some(Duration::from_secs(2)))
+        .build()
+        .into()
+}
+
+/// 127.0.0.1의 `path`를 GET 해서 (상태 숫자, CSP 머리글). 연결이 안 되면 `None`.
+fn get(port: u16, path: &str) -> Option<(u16, Option<String>)> {
+    let r = agent()
+        .get(format!("http://127.0.0.1:{port}{path}"))
+        .call()
+        .ok()?;
+    let csp = r
+        .headers()
+        .get("content-security-policy")
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_string);
+    Some((r.status().as_u16(), csp))
+}
+
+fn wait_status(child: &mut Child, port: u16, path: &str, within: Duration) -> Option<String> {
+    let until = Instant::now() + within;
+    loop {
+        if let Some((200, csp)) = get(port, path) {
+            return csp;
+        }
+        if Instant::now() > until {
+            let _ = child.kill();
+            panic!("{within:?} 안에 {path}가 200이 아니에요");
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+fn wait_exit(child: &mut Child, within: Duration) -> ExitStatus {
+    let until = Instant::now() + within;
+    loop {
+        if let Some(status) = child.try_wait().expect("기다리기") {
+            return status;
+        }
+        if Instant::now() > until {
+            let _ = child.kill();
+            panic!("표준 입력을 닫은 뒤 {within:?} 안에 끝나지 않았어요");
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+#[test]
+fn run_serves_setup_and_api() {
+    let dir = tempfile::tempdir().expect("임시 폴더");
+    let (api, setup) = (free_port(), free_port());
+    let mut child = Command::new(env!("CARGO_BIN_EXE_goodphone-server"))
+        .arg("run")
+        .arg("--data-dir")
+        .arg(dir.path())
+        .arg("--listen")
+        .arg(format!("127.0.0.1:{api}"))
+        .arg("--setup-listen")
+        .arg(format!("127.0.0.1:{setup}"))
+        .arg("--supervised")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("서버를 띄워요");
+    wait_status(&mut child, api, "/api/v1/hello", Duration::from_secs(20));
+    let csp = wait_status(&mut child, setup, "/", Duration::from_secs(5));
+    assert!(
+        csp.is_some_and(|c| c.contains("default-src")),
+        "설치 화면에 CSP가 없어요"
+    );
+    drop(child.stdin.take());
+    let status = wait_exit(&mut child, Duration::from_secs(10));
+    assert_eq!(status.code(), Some(0));
+}
+
+/// 진짜 exe의 `run`이 뒤의 일 시계를 켜요: 설치가 끝난 데이터 폴더면 켠 뒤 첫 `tick`이 바로 켠 뒤 상태(`start`)를
+/// 보내요(때와 상관없어요). 입구 설정이 없어 보내기는 실패하고 로그에 한 줄이 남아요.
+#[test]
+fn run_starts_tick() {
+    let dir = tempfile::tempdir().expect("임시 폴더");
+    let cfg = ServerConfig::new(dir.path().to_path_buf());
+    ops::mark_setup_done(&cfg, SystemClock.pc_now_ms()).expect("설치 끝");
+    let api = free_port();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_goodphone-server"))
+        .arg("run")
+        .arg("--data-dir")
+        .arg(dir.path())
+        .arg("--listen")
+        .arg(format!("127.0.0.1:{api}"))
+        .arg("--supervised")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("서버를 띄워요");
+    wait_status(&mut child, api, "/api/v1/hello", Duration::from_secs(20));
+    let today = clock::kst_date(SystemClock.pc_now_ms()).replace('-', "");
+    let log = dir.path().join("logs").join(format!("server-{today}.log"));
+    let tried = || {
+        fs::read_to_string(&log)
+            .unwrap_or_default()
+            .lines()
+            .any(|l| l.contains(" status_send_failed ") && l.contains("reason=start"))
+    };
+    let until = Instant::now() + Duration::from_secs(10);
+    while !tried() {
+        if Instant::now() > until {
+            let _ = child.kill();
+            panic!("10초 안에 첫 tick이 켠 뒤 상태를 보내지 않았어요");
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    drop(child.stdin.take());
+    let status = wait_exit(&mut child, Duration::from_secs(10));
+    assert_eq!(status.code(), Some(0));
+}
+
+#[test]
+fn launch_end_to_end() {
+    let tmp = tempfile::tempdir().expect("임시");
+    let p = tmp.path().join("P");
+    let d = tmp.path().join("D");
+    fs::create_dir_all(&d).expect("D");
+    let exe = child_exe(&p, "0.1.0");
+    fs::create_dir_all(exe.parent().expect("판 폴더")).expect("판 폴더");
+    fs::copy(env!("CARGO_BIN_EXE_goodphone-server"), &exe).expect("시험 exe 복사");
+    write_current(&p, "0.1.0").expect("current");
+    let api = free_port();
+    let mut launcher = Command::new(env!("CARGO_BIN_EXE_goodphone-server"))
+        .arg("launch")
+        .arg("--program-dir")
+        .arg(&p)
+        .arg("--data-dir")
+        .arg(&d)
+        .arg("--listen")
+        .arg(format!("127.0.0.1:{api}"))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("시작 프로그램을 띄워요");
+    wait_status(&mut launcher, api, "/api/v1/hello", Duration::from_secs(20));
+    drop(launcher.stdin.take());
+    let status = wait_exit(&mut launcher, Duration::from_secs(15));
+    assert_eq!(status.code(), Some(0));
+    let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, api));
+    assert!(
+        TcpStream::connect_timeout(&addr, Duration::from_millis(500)).is_err(),
+        "시작 프로그램이 끝났는데 자식이 아직 들어요"
+    );
+}

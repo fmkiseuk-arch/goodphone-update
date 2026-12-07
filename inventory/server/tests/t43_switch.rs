@@ -1,0 +1,633 @@
+//! 계획 3a Task 11: 판 바꾸기(조용함·직전 사본·건강 확인·3번 뒤 되돌리기·새 판 번호·확정).
+//! 시험 exe는 늘 `0.1.0`이라고 답해서, 옛 판 폴더를 `0.0.9`로 두면 `0.1.0`으로 바꾸기가 '건강'이고 `0.1.1`로
+//! 바꾸기가 '안 섬'이에요.
+
+use goodphone_server::events::Role;
+use goodphone_server::launcher::{
+    child_exe, read_current, read_state, rollback_files, write_current, LaunchOpts, LaunchTiming,
+    Launcher, LauncherState, StopSignal, ROLLBACK_STEPS, SWITCH_TRIES,
+};
+use goodphone_server::log::Log;
+use goodphone_server::ops;
+use goodphone_server::testkit::{free_port, Opts, TestServer};
+use goodphone_server::update::fetch::staged_exe;
+use goodphone_server::update::install::{self, SwitchRequest};
+use rusqlite::{params, Connection, OpenFlags};
+use serde_json::{json, Value};
+use std::fs;
+use std::net::{Ipv4Addr, SocketAddr};
+use std::path::{Path, PathBuf};
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
+
+const MIN: i64 = 60_000;
+const HOUR: i64 = 3_600_000;
+/// 2026-12-05 00:00 한국 시간.
+const KST_1205: i64 = 1_796_396_400_000;
+
+fn timing() -> LaunchTiming {
+    LaunchTiming {
+        poll: Duration::from_millis(100),
+        stop_grace: Duration::from_secs(5),
+        health: Duration::from_secs(20),
+        health_poll: Duration::from_millis(200),
+        confirm: Duration::from_secs(2),
+        backoff: [
+            Duration::from_millis(200),
+            Duration::from_millis(400),
+            Duration::from_millis(800),
+            Duration::from_secs(1),
+        ],
+        calm: Duration::from_secs(3),
+    }
+}
+
+fn test_exe() -> &'static str {
+    env!("CARGO_BIN_EXE_goodphone-server")
+}
+
+/// 임시 `P`·`D`와 시험 exe를 `P/versions/<처음 판>/`에 둔 시작 프로그램 자리.
+struct Rig {
+    _tmp: tempfile::TempDir,
+    p: PathBuf,
+    d: PathBuf,
+    listen: SocketAddr,
+    stop: StopSignal,
+    thread: Option<JoinHandle<Result<(), String>>>,
+}
+
+impl Rig {
+    fn new(first: &str) -> Rig {
+        let tmp = tempfile::tempdir().expect("임시");
+        let p = tmp.path().join("P");
+        let d = tmp.path().join("D");
+        fs::create_dir_all(&d).expect("D");
+        let exe = child_exe(&p, first);
+        fs::create_dir_all(exe.parent().expect("판 폴더")).expect("판 폴더");
+        fs::copy(test_exe(), &exe).expect("시험 exe 복사");
+        Rig {
+            _tmp: tmp,
+            p,
+            d,
+            listen: SocketAddr::from((Ipv4Addr::LOCALHOST, free_port())),
+            stop: StopSignal::new(),
+            thread: None,
+        }
+    }
+
+    fn start(&mut self) {
+        let opts = LaunchOpts {
+            program_dir: self.p.clone(),
+            data_dir: self.d.clone(),
+            listen: self.listen,
+            setup_listen: None,
+            timing: timing(),
+        };
+        let log = Log::files(self.d.join("logs"), "launcher");
+        self.stop = StopSignal::new();
+        let stop = self.stop.clone();
+        self.thread = Some(thread::spawn(move || Launcher::new(opts, log).run(&stop)));
+    }
+
+    fn stop_within(&mut self, within: Duration) -> Result<(), String> {
+        self.stop.stop();
+        let thread = self.thread.take().expect("돌고 있어요");
+        let until = Instant::now() + within;
+        while !thread.is_finished() {
+            assert!(
+                Instant::now() < until,
+                "시작 프로그램이 {within:?} 안에 멈추지 않았어요"
+            );
+            thread::sleep(Duration::from_millis(20));
+        }
+        thread.join().expect("시작 프로그램 스레드")
+    }
+
+    fn hello(&self) -> Option<Value> {
+        let agent: ureq::Agent = ureq::Agent::config_builder()
+            .http_status_as_error(false)
+            .proxy(None)
+            .timeout_global(Some(Duration::from_secs(2)))
+            .build()
+            .into();
+        let mut resp = agent
+            .get(&format!("http://{}/api/v1/hello", self.listen))
+            .call()
+            .ok()?;
+        if resp.status().as_u16() != 200 {
+            return None;
+        }
+        serde_json::from_str(&resp.body_mut().read_to_string().ok()?).ok()
+    }
+
+    fn wait_hello(&self, within: Duration) -> Option<Value> {
+        let until = Instant::now() + within;
+        while Instant::now() < until {
+            if let Some(v) = self.hello() {
+                return Some(v);
+            }
+            thread::sleep(Duration::from_millis(100));
+        }
+        None
+    }
+
+    /// 시험 exe를 `P/staging/<v>/`에 둬요.
+    fn stage(&self, v: &str) {
+        let exe = staged_exe(&self.p, v);
+        fs::create_dir_all(exe.parent().expect("staging 폴더")).expect("staging 폴더");
+        fs::copy(test_exe(), &exe).expect("staging exe");
+    }
+
+    /// 지금 DB의 사본(업데이트 직전 사본처럼)을 `<D>/backup/pre-update/x.sqlite`에 만들어요.
+    fn pre_update_copy(&self) -> PathBuf {
+        let dir = self.d.join("backup").join("pre-update");
+        fs::create_dir_all(&dir).expect("pre-update");
+        let dest = dir.join("x.sqlite");
+        let conn = self.db_conn();
+        conn.execute("VACUUM INTO ?1", [dest.to_str().expect("경로")])
+            .expect("VACUUM INTO");
+        dest
+    }
+
+    fn db_conn(&self) -> Connection {
+        let conn = Connection::open(self.d.join("db").join("goodphone.sqlite")).expect("DB");
+        conn.busy_timeout(Duration::from_secs(10)).expect("busy");
+        conn
+    }
+
+    fn request(&self, v: &str, pre_update_db: &Path) {
+        let req = json!({"v": 1, "version": v, "pre_update_db": pre_update_db, "requested_at": 0});
+        fs::write(self.p.join("switch-request.json"), req.to_string()).expect("요청");
+    }
+
+    fn current(&self) -> Option<String> {
+        read_current(&self.p).ok()
+    }
+
+    fn log_text(&self) -> String {
+        let mut text = String::new();
+        if let Ok(list) = fs::read_dir(self.d.join("logs")) {
+            let mut names: Vec<PathBuf> = list.flatten().map(|e| e.path()).collect();
+            names.sort();
+            for path in names {
+                let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+                if name.starts_with("launcher-") {
+                    text.push_str(&fs::read_to_string(&path).unwrap_or_default());
+                }
+            }
+        }
+        text
+    }
+
+    fn wait_until(&self, within: Duration, what: &str, cond: impl Fn(&Rig) -> bool) {
+        let until = Instant::now() + within;
+        while !cond(self) {
+            assert!(
+                Instant::now() < until,
+                "{within:?} 안에 {what}이(가) 되지 않았어요\n{}",
+                self.log_text()
+            );
+            thread::sleep(Duration::from_millis(100));
+        }
+    }
+
+    /// `update-result.json`의 `result`, 없으면 DB(읽기 전용)의 `ops_update.last_result`.
+    fn update_result(&self) -> Option<String> {
+        if let Ok(text) = fs::read_to_string(self.d.join("update-result.json")) {
+            let v: Value = serde_json::from_str(&text).ok()?;
+            return v["result"].as_str().map(str::to_string);
+        }
+        let conn = Connection::open_with_flags(
+            self.d.join("db").join("goodphone.sqlite"),
+            OpenFlags::SQLITE_OPEN_READ_ONLY,
+        )
+        .ok()?;
+        let v = ops::kv_get(&conn, "ops_update").ok()??;
+        v["last_result"].as_str().map(str::to_string)
+    }
+}
+
+impl Drop for Rig {
+    fn drop(&mut self) {
+        self.stop.stop();
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+fn dir_names(dir: &Path) -> Vec<String> {
+    let mut names: Vec<String> = fs::read_dir(dir)
+        .map(|l| {
+            l.flatten()
+                .map(|e| e.file_name().to_string_lossy().into_owned())
+                .collect()
+        })
+        .unwrap_or_default();
+    names.sort();
+    names
+}
+
+#[test]
+fn switch_to_good_version_confirms() {
+    let mut rig = Rig::new("0.0.9");
+    write_current(&rig.p, "0.0.9").expect("current");
+    rig.start();
+    assert!(
+        rig.wait_hello(Duration::from_secs(20)).is_some(),
+        "옛 판이 서지 않았어요"
+    );
+    rig.stage("0.1.0");
+    let pre = rig.pre_update_copy();
+    rig.request("0.1.0", &pre);
+    rig.wait_until(Duration::from_secs(20), "current 0.1.0", |r| {
+        r.current().as_deref() == Some("0.1.0")
+    });
+    assert!(rig.wait_hello(Duration::from_secs(20)).is_some());
+    rig.wait_until(Duration::from_secs(20), "확정", |r| {
+        !r.p.join("launcher-state.json").exists()
+    });
+    assert_eq!(rig.update_result().as_deref(), Some("installed"));
+    assert_eq!(dir_names(&rig.p.join("versions")), ["0.0.9", "0.1.0"]);
+    assert_eq!(dir_names(&rig.p.join("staging")), Vec::<String>::new());
+    assert!(!rig.p.join("switch-request.json").exists());
+    assert_eq!(
+        rig.hello().expect("hello")["server_version"],
+        json!("0.1.0")
+    );
+    assert_eq!(rig.stop_within(Duration::from_secs(10)), Ok(()));
+    let log = rig.log_text();
+    assert!(log.contains("child_start version=0.1.0"), "{log}");
+}
+
+#[test]
+fn broken_version_rolls_back() {
+    let mut rig = Rig::new("0.1.0");
+    write_current(&rig.p, "0.1.0").expect("current");
+    rig.start();
+    let before = rig.wait_hello(Duration::from_secs(20)).expect("처음 판");
+    let epoch = before["epoch"].as_str().expect("epoch").to_string();
+    let server_id = fs::read_to_string(rig.d.join("server_id")).expect("server_id");
+    let pre = rig.pre_update_copy();
+    rig.db_conn()
+        .execute(
+            "INSERT INTO local_kv(key, value, updated_at) VALUES ('test_after_copy', '1', 0)",
+            [],
+        )
+        .expect("사본 뒤 쓰기");
+    rig.stage("0.1.1");
+    rig.request("0.1.1", &pre);
+    rig.wait_until(Duration::from_secs(60), "되돌리기", |r| {
+        r.current().as_deref() == Some("0.1.0")
+            && !r.p.join("launcher-state.json").exists()
+            && r.log_text().contains("child_start version=0.1.1")
+    });
+    assert!(!rig.p.join("versions").join("0.1.1").exists());
+    let log = rig.log_text();
+    assert_eq!(
+        log.matches("child_start version=0.1.1").count(),
+        SWITCH_TRIES as usize,
+        "{log}"
+    );
+    let after = rig.wait_hello(Duration::from_secs(20)).expect("되돌린 판");
+    assert_eq!(after["server_version"], json!("0.1.0"));
+    assert_ne!(
+        after["epoch"].as_str(),
+        Some(epoch.as_str()),
+        "판 번호가 그대로예요"
+    );
+    assert!(!rig.d.join("rotate-epoch").exists());
+    let n: i64 = rig
+        .db_conn()
+        .query_row(
+            "SELECT COUNT(*) FROM local_kv WHERE key = 'test_after_copy'",
+            [],
+            |r| r.get(0),
+        )
+        .expect("local_kv");
+    assert_eq!(n, 0, "업데이트 직전 사본으로 돌아가지 않았어요");
+    assert_eq!(
+        fs::read_to_string(rig.d.join("server_id")).expect("server_id"),
+        server_id
+    );
+    assert_eq!(rig.update_result().as_deref(), Some("rolled_back"));
+    assert!(pre.exists(), "업데이트 직전 사본은 지우지 않아요");
+    assert_eq!(rig.stop_within(Duration::from_secs(10)), Ok(()));
+}
+
+fn state(phase: &str, previous: &str, version: &str, pre: &Path) -> LauncherState {
+    LauncherState {
+        phase: phase.to_string(),
+        previous: previous.to_string(),
+        version: version.to_string(),
+        pre_update_db: pre.to_path_buf(),
+        tries: 0,
+        healthy_at: None,
+    }
+}
+
+fn write_state(p: &Path, s: &LauncherState) {
+    fs::write(
+        p.join("launcher-state.json"),
+        serde_json::to_string(s).expect("상태 JSON"),
+    )
+    .expect("상태 파일");
+}
+
+#[test]
+fn rollback_resumes_after_each_step() {
+    let exe = fs::read(test_exe()).expect("시험 exe");
+    assert_eq!(ROLLBACK_STEPS, 7);
+    for n in 1..=ROLLBACK_STEPS {
+        let tmp = tempfile::tempdir().expect("임시");
+        let p = tmp.path().join("P");
+        let d = tmp.path().join("D");
+        let old_exe = child_exe(&p, "0.1.0");
+        fs::create_dir_all(old_exe.parent().expect("판")).expect("판");
+        fs::write(&old_exe, &exe).expect("옛 판");
+        let new_exe = child_exe(&p, "0.1.1");
+        fs::create_dir_all(new_exe.parent().expect("판")).expect("판");
+        fs::write(&new_exe, b"new exe").expect("새 판");
+        write_current(&p, "0.1.1").expect("current");
+        let db_dir = d.join("db");
+        fs::create_dir_all(&db_dir).expect("db");
+        fs::write(db_dir.join("goodphone.sqlite"), b"new").expect("DB");
+        fs::write(db_dir.join("goodphone.sqlite-wal"), b"wal").expect("WAL");
+        let pre = d.join("backup").join("pre-update").join("x.sqlite");
+        fs::create_dir_all(pre.parent().expect("폴더")).expect("폴더");
+        fs::write(&pre, b"old").expect("직전 사본");
+        let s = state("rolling_back", "0.1.0", "0.1.1", &pre);
+        write_state(&p, &s);
+
+        assert!(
+            !rollback_files(&p, &d, &s, Some(n)).expect("되돌리기"),
+            "n={n}"
+        );
+        if n < ROLLBACK_STEPS {
+            let again = read_state(&p).expect("상태 파일이 남아요");
+            assert_eq!(again.phase, "rolling_back");
+            assert!(rollback_files(&p, &d, &again, None).expect("다시"), "n={n}");
+        }
+        assert_eq!(
+            fs::read(db_dir.join("goodphone.sqlite")).expect("DB"),
+            b"old",
+            "n={n}"
+        );
+        assert!(!db_dir.join("goodphone.sqlite-wal").exists(), "n={n}");
+        assert!(d.join("rotate-epoch").exists(), "n={n}");
+        assert_eq!(read_current(&p).as_deref(), Ok("0.1.0"), "n={n}");
+        assert!(fs::read(&old_exe).expect("옛 판") == exe, "n={n}");
+        assert!(!p.join("versions").join("0.1.1").exists(), "n={n}");
+        assert!(!p.join("launcher-state.json").exists(), "n={n}");
+        let result: Value =
+            serde_json::from_str(&fs::read_to_string(d.join("update-result.json")).expect("결과"))
+                .expect("결과 JSON");
+        assert_eq!(result["result"], json!("rolled_back"), "n={n}");
+        assert_eq!(result["version"], json!("0.1.1"), "n={n}");
+        assert!(pre.exists(), "n={n}");
+    }
+}
+
+#[test]
+fn launcher_refuses_old_or_busy() {
+    let mut rig = Rig::new("0.1.0");
+    write_current(&rig.p, "0.1.0").expect("current");
+    rig.start();
+    assert!(rig.wait_hello(Duration::from_secs(20)).is_some());
+    let pre = rig.pre_update_copy();
+    rig.stage("0.0.9");
+    rig.request("0.0.9", &pre);
+    rig.wait_until(Duration::from_secs(5), "옛 판 요청 거절", |r| {
+        !r.p.join("switch-request.json").exists()
+    });
+    assert_eq!(rig.current().as_deref(), Some("0.1.0"));
+    assert!(rig.log_text().contains("switch_not_newer"));
+    assert_eq!(rig.stop_within(Duration::from_secs(10)), Ok(()));
+
+    write_state(&rig.p, &state("switching", "0.0.9", "0.1.0", &pre));
+    rig.stage("0.1.1");
+    rig.request("0.1.1", &pre);
+    rig.start();
+    rig.wait_until(Duration::from_secs(10), "switch_busy", |r| {
+        r.log_text().contains("switch_busy")
+    });
+    assert!(!rig.p.join("switch-request.json").exists());
+    rig.wait_until(
+        Duration::from_secs(20),
+        "이어 한 바꾸기의 확정",
+        |r| !r.p.join("launcher-state.json").exists(),
+    );
+    assert_eq!(rig.current().as_deref(), Some("0.1.0"));
+    assert!(!rig.p.join("versions").join("0.1.1").exists());
+    assert_eq!(rig.stop_within(Duration::from_secs(10)), Ok(()));
+}
+
+/// 프로그램 폴더를 가진 시험 서버(설치 끝, 뒤의 일 없음).
+fn server_at(now_ms: i64, p: &Path) -> TestServer {
+    let ts = TestServer::start_with(Opts {
+        now_ms,
+        jobs: false,
+        program_dir: Some(p.to_path_buf()),
+        ..Opts::default()
+    });
+    ops::mark_setup_done(&ts.state.cfg, now_ms).expect("설치 끝");
+    ts
+}
+
+fn set_update(ts: &TestServer, v: Value) {
+    let now = ts.state.clock.now_ms();
+    ts.write(|tx| ops::kv_set(tx, "ops_update", &v, now))
+        .expect("ops_update");
+}
+
+fn kv_update(ts: &TestServer) -> Value {
+    ts.read(|c| ops::kv_get(c, "ops_update"))
+        .expect("local_kv")
+        .unwrap_or(Value::Null)
+}
+
+/// 판 파일을 `staging/<v>/`에 둬요(내용은 아무것).
+fn put_staged(p: &Path, v: &str) {
+    let exe = staged_exe(p, v);
+    fs::create_dir_all(exe.parent().expect("폴더")).expect("폴더");
+    fs::write(&exe, b"staged").expect("staged exe");
+}
+
+/// 조용함: 마지막 쓰기가 `ago_ms` 전이었던 것으로 해요.
+fn quiet_for(ts: &TestServer, ago_ms: i64, count: u64) {
+    let now = ts.state.clock.now_ms();
+    ts.state.core.observe_writes(count, now - ago_ms);
+}
+
+#[test]
+fn staged_must_be_newer() {
+    let tmp = tempfile::tempdir().expect("임시");
+    let p = tmp.path().join("P");
+    let ts = server_at(KST_1205 + 3 * HOUR, &p);
+    let now = ts.state.clock.now_ms();
+    quiet_for(&ts, 5 * MIN, 1);
+    for v in [goodphone_server::server_version(), "0.0.1"] {
+        put_staged(&p, v);
+        set_update(
+            &ts,
+            json!({"last_check_at": now, "last_result": "staged", "staged_version": v}),
+        );
+        assert!(!install::install_due(&ts.state, now), "{v}");
+        assert_eq!(
+            ts.run(install::request_switch(&ts.state, v)),
+            Err("not_newer".to_string()),
+            "{v}"
+        );
+        assert!(!p.join("switch-request.json").exists());
+        assert!(!install::newer_than_running(v));
+    }
+    assert!(install::newer_than_running("0.1.1"));
+    assert!(install::newer_than_running("0.10.0"));
+}
+
+#[test]
+fn boot_clears_old_staged() {
+    let tmp = tempfile::tempdir().expect("임시");
+    let p = tmp.path().join("P");
+    let ts = server_at(KST_1205, &p);
+    let current = goodphone_server::server_version();
+    set_update(
+        &ts,
+        json!({"last_check_at": 5, "last_result": "staged", "staged_version": current}),
+    );
+    let ts = ts.restart();
+    let u = kv_update(&ts);
+    assert_eq!(u["staged_version"], Value::Null);
+    assert_eq!(u["last_result"], json!("staged"));
+    assert_eq!(u["last_check_at"], json!(5));
+    set_update(
+        &ts,
+        json!({"last_check_at": 5, "last_result": "staged", "staged_version": "99.0.0"}),
+    );
+    let ts = ts.restart();
+    assert_eq!(kv_update(&ts)["staged_version"], json!("99.0.0"));
+}
+
+#[test]
+fn install_rules() {
+    let at = |h: i64, m: i64| KST_1205 + h * HOUR + m * MIN;
+    assert!(!install::in_window(at(1, 59)));
+    assert!(install::in_window(at(2, 0)));
+    assert!(install::in_window(at(4, 59)));
+    assert!(!install::in_window(at(5, 0)));
+    assert!(!install::in_window(at(14, 0)));
+
+    let tmp = tempfile::tempdir().expect("임시");
+    let p = tmp.path().join("P");
+    let ts = server_at(at(3, 0), &p);
+    let st = &ts.state;
+    put_staged(&p, "0.1.1");
+    set_update(
+        &ts,
+        json!({"last_check_at": at(2, 0), "last_result": "staged", "staged_version": "0.1.1"}),
+    );
+    let now = st.clock.now_ms();
+    quiet_for(&ts, 4 * MIN, 1);
+    assert!(!install::install_due(st, now));
+    quiet_for(&ts, 5 * MIN, 2);
+    assert!(install::install_due(st, now));
+    // 창 밖이면 안 해요.
+    assert!(!install::install_due(st, at(5, 0)));
+    // 재시작 대기면 안 하고 그날 '건너뜀'으로 적어요.
+    ts.win.set_reboot_pending(Some(true));
+    assert!(!install::install_due(st, now));
+    let u = kv_update(&ts);
+    assert_eq!(u["last_result"], json!("skipped"));
+    assert_eq!(u["staged_version"], json!("0.1.1"));
+    ts.win.set_reboot_pending(Some(false));
+    assert!(install::install_due(st, now));
+
+    let req: SwitchRequest = ts
+        .run(install::request_switch(st, "0.1.1"))
+        .expect("바꾸기 요청");
+    let written: SwitchRequest = serde_json::from_str(
+        &fs::read_to_string(p.join("switch-request.json")).expect("요청 파일"),
+    )
+    .expect("요청 JSON");
+    assert_eq!(written, req);
+    assert_eq!(req.v, 1);
+    assert_eq!(req.version, "0.1.1");
+    assert!(req.pre_update_db.is_file());
+    assert!(req
+        .pre_update_db
+        .starts_with(st.cfg.backup_dir().join("pre-update")));
+    let check: String = Connection::open(&req.pre_update_db)
+        .expect("사본")
+        .query_row("PRAGMA integrity_check", [], |r| r.get(0))
+        .expect("확인");
+    assert_eq!(check, "ok");
+    let ledger: (String, i64, String) = ts.read(|c| {
+        c.query_row(
+            "SELECT kind, ok, local_path FROM backup_runs WHERE kind = 'pre_update'",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .expect("장부")
+    });
+    assert_eq!(ledger.1, 1);
+    assert!(ledger.2.starts_with("backup/pre-update/"), "{}", ledger.2);
+    assert!(st.core.switch_requested());
+    assert!(!install::install_due(st, now));
+    // 사본을 세 번 만들면 새 것 2개만 남아요.
+    for _ in 0..2 {
+        ts.clock.add(1_000);
+        ts.run(install::request_switch(st, "0.1.1"))
+            .expect("바꾸기 요청");
+    }
+    assert_eq!(dir_names(&st.cfg.backup_dir().join("pre-update")).len(), 2);
+}
+
+#[test]
+fn rotate_marker_at_boot() {
+    let tmp = tempfile::tempdir().expect("임시");
+    let p = tmp.path().join("P");
+    let ts = server_at(KST_1205, &p);
+    let now = ts.state.clock.now_ms();
+    let bid = "00000000-0000-4000-8000-0000000000e1";
+    let token = ts
+        .write(|tx| {
+            tx.execute(
+                "INSERT INTO devices(kind, install_id, person, state, first_seen_at, last_seen_at,
+                     approved_by)
+                 VALUES ('pc', ?1, '관리자', 'approved', ?2, ?2, '관리자')",
+                params![bid, now],
+            )?;
+            let device_id = tx.last_insert_rowid();
+            goodphone_server::pc::session::issue_pc_session(
+                tx,
+                device_id,
+                Role::Admin,
+                "관리자",
+                None,
+                None,
+                false,
+                now,
+            )
+            .map(|(token, _)| token)
+        })
+        .expect("PC 세션");
+    let cookie = format!("__Host-gp_pc={token}; __Host-gp_bid={bid}");
+    assert_eq!(
+        ts.pc().with_cookie(&cookie).get("/pc/api/session").status,
+        200
+    );
+    let epoch = ts.state.settings.epoch();
+    fs::write(ts.state.cfg.data_dir.join("rotate-epoch"), now.to_string()).expect("표시");
+    let ts = ts.restart();
+    assert_ne!(ts.state.settings.epoch(), epoch);
+    assert!(!ts.state.cfg.data_dir.join("rotate-epoch").exists());
+    assert_eq!(
+        ts.pc().with_cookie(&cookie).get("/pc/api/session").status,
+        401
+    );
+    assert!(ts
+        .log
+        .lines()
+        .iter()
+        .any(|l| l.contains("epoch_rotated") && l.contains("why=rolled_back")));
+}

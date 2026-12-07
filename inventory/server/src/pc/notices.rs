@@ -1,5 +1,6 @@
 //! PC 화면 맨 위 줄 `notices[]`(약속 2-13): `{code, message}`를 이 차례로, 해당하는 것만 줘요.
 
+use crate::clock;
 use crate::door::DoorState;
 use crate::photos;
 use crate::St;
@@ -50,13 +51,32 @@ pub fn notices(st: &St) -> Vec<Value> {
     if door.state != DoorState::Ok && door.last_try_at.is_some() {
         push("door_down", "출퇴근 연결이 안 돼요".to_string());
     }
-    let ops = st.ops.get().notices();
+    let ops = st.ops.get();
+    let codes = ops.notices();
     for (code, message) in OPS_NOTICES {
-        if ops.contains(&code) {
-            push(code, message.to_string());
+        if !codes.contains(&code) {
+            continue;
+        }
+        // 되살림 줄은 `report()`의 `restored.backup_at`이 있으면 그 때를 넣은 글(설계 11-4)이에요.
+        let backup_at = (code == "restored")
+            .then(|| ops.report()["restored"]["backup_at"].as_i64())
+            .flatten();
+        match backup_at {
+            Some(at) => push(code, restored_text(at)),
+            None => push(code, message.to_string()),
         }
     }
     out
+}
+
+/// 되살림 맨 위 글(설계 11-4): 그 백업의 때를 한국 `M월 D일 H시`(앞 0 없음, 시는 0~23)로 넣어요.
+pub fn restored_text(backup_at_ms: i64) -> String {
+    let md = clock::kst_md(backup_at_ms);
+    let (month, day) = md.split_once('/').unwrap_or((md.as_str(), ""));
+    format!(
+        "{month}월 {day}일 {}시 백업에서 되살렸어요. 그 뒤 입고는 폰에서 다시 오는 중이에요. 그 뒤에 한 확인·값 넣기는 다시 해 주세요.",
+        clock::kst_hour(backup_at_ms)
+    )
 }
 
 /// 서버 PC 시계 알림 글. 차이(`PC − 구글`)가 5분을 넘거나 저장이 멈췄을 때만 있어요.

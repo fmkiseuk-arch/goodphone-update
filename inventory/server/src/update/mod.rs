@@ -3,6 +3,9 @@
 //! `update_key.hex`(소문자 16진수 64자)이고, 서명 열쇠(씨앗 32바이트의 16진수 64자)는 GitHub 비밀값
 //! `UPDATE_SIGNING_KEY`에만 있어요. 작은 위수 점이나 표준이 아닌 인코딩의 공개 열쇠는 쓰지 않아요(`weak_key`).
 
+pub mod fetch;
+pub mod install;
+
 use crate::ids;
 use crate::ops::UPDATE_MAX;
 use ring::signature::{Ed25519KeyPair, KeyPair, UnparsedPublicKey, ED25519};

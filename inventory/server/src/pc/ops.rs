@@ -13,7 +13,9 @@ use axum::http::header::CONTENT_TYPE;
 use axum::http::HeaderValue;
 use axum::response::{IntoResponse, Response};
 use serde_json::{json, Map, Value};
+use std::future::Future;
 use std::path::PathBuf;
+use std::pin::Pin;
 use std::sync::{Arc, PoisonError, RwLock};
 
 /// 바이트 → MB(내림).
@@ -66,6 +68,11 @@ pub trait Ops: Send + Sync + 'static {
     fn can_update_now(&self) -> bool;
     /// 지금 업데이트를 시작해요.
     fn update_now(&self) -> Result<(), ApiError>;
+    /// 위의 함수들이 돌려줄 값을 새로 읽어 둬요(계획 3a의 진짜 `Ops`는 DB·파일을 막는 일 자리에서 읽어 사본을
+    /// 고쳐요. 위의 함수들은 막지 않아요). 읽기 전에 부르는 쪽이 기다려요. 기본은 아무것도 안 해요.
+    fn refresh(&self) -> Pin<Box<dyn Future<Output = ()> + Send + '_>> {
+        Box::pin(std::future::ready(()))
+    }
 }
 
 /// 1B의 기본값: 아무것도 아직 몰라요.
@@ -150,6 +157,7 @@ fn file_len(path: &PathBuf) -> u64 {
 /// 서버 상태(약속 2-13). 칸은 `STATUS_KEYS`예요(`Value`는 이름 차례로 들고 있어요).
 pub async fn status_json(st: &St) -> Result<Value, ApiError> {
     let ops = st.ops.get();
+    ops.refresh().await;
     let report = ops.report();
     let defaults = NoOps.report();
     let db_path = st.cfg.db_path();
@@ -209,7 +217,11 @@ pub async fn status_json(st: &St) -> Result<Value, ApiError> {
 
 /// `GET /pc/api/status`(관리자): `status_json`을 `STATUS_KEYS` 차례로 써요.
 pub async fn status(_g: AdminGet, State(st): State<St>) -> Result<Response, ApiError> {
-    let v = status_json(&st).await?;
+    Ok(status_body(&status_json(&st).await?))
+}
+
+/// `status_json`의 값을 `STATUS_KEYS` 차례의 JSON 답으로 써요(설치 화면 47181의 `GET /setup/api/status`도 써요).
+pub fn status_body(v: &Value) -> Response {
     let fields: Vec<String> = STATUS_KEYS
         .iter()
         .map(|k| format!("\"{k}\":{}", v.get(*k).unwrap_or(&Value::Null)))
@@ -219,7 +231,7 @@ pub async fn status(_g: AdminGet, State(st): State<St>) -> Result<Response, ApiE
         CONTENT_TYPE,
         HeaderValue::from_static("application/json; charset=utf-8"),
     );
-    Ok(res)
+    res
 }
 
 /// `POST /pc/api/update-now`(관리자, 본문은 읽어 버려요): 지금 할 수 없으면 409 `bad_state`.
@@ -231,6 +243,7 @@ pub async fn update_now(
     let (_g, body) = pass(g, body).await?;
     drain(body, DRAIN_MAX).await;
     let ops = st.ops.get();
+    ops.refresh().await;
     if !ops.can_update_now() {
         return Err(ApiError::of(Code::BadState));
     }

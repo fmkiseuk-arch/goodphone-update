@@ -189,6 +189,8 @@ pub fn find_pc_session(conn: &Connection, token: &str, now_ms: i64) -> Result<Pc
 /// `GET /pc/api/session`(약속 2-7).
 pub async fn get(g: OfficeGet, State(st): State<St>) -> ApiResult {
     let s = g.s;
+    // 맨 위 줄의 `Ops` 알림이 새 값이 되게 먼저 읽어 둬요.
+    st.ops.get().refresh().await;
     Ok(Out(json!({
         "role": s.role.as_str(),
         "name": s.name,

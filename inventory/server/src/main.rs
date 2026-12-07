@@ -5,25 +5,37 @@
 //!
 //! `restore <폴더> --data-dir <폴더>`는 PC의 백업 폴더에서 되살릴 것을 맞춰 둬요(서비스를 다시 시작하면 바뀌어요).
 //! 끝 코드 0 = 맞춤, 1 = 실패(표준 오류에 코드), 2 = 사용법 틀림.
+//!
+//! `self-test --data-dir <폴더> --db <DB 사본>`은 받은 새 판이 서는지 봐요(DB 사본·설정·HTTPS 준비). 진짜 DB와
+//! 포트는 건드리지 않아요. 끝 코드 0 = 통과, 1 = 실패(표준 오류에 한 줄), 2 = 사용법 틀림.
+//!
+//! `launch --program-dir <폴더> --data-dir <폴더> [--listen 127.0.0.1:47180] [--setup-listen 127.0.0.1:47181]`은
+//! 시작 프로그램이에요: `<P>/current`의 판을 자식으로 띄우고 지켜요. 표준 입력이 끝나면 자식을 멈추고 끝 코드 0이에요.
 
 use goodphone_server::clock::{Clock, SystemClock};
 use goodphone_server::config::ServerConfig;
 use goodphone_server::disk::RealDisk;
 use goodphone_server::door::http::HttpDoor;
-use goodphone_server::log::Log;
+use goodphone_server::launcher::{self, LaunchOpts, LaunchTiming, Launcher, StopSignal};
+use goodphone_server::log::{io_kind, Log};
 use goodphone_server::ops::win::NoWin;
-use goodphone_server::{build_state, jobs, restore, serve, server_version, Parts};
+use goodphone_server::{
+    build_state, jobs, ops, restore, selftest, serve, server_version, setup, Parts,
+};
 use std::ffi::OsString;
 use std::io::Read;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::Arc;
-use tokio::sync::oneshot;
+use tokio::sync::{oneshot, watch};
 
 const USAGE: &str = "사용법: goodphone-server run --data-dir <폴더> [--listen 127.0.0.1:47180] \
 [--program-dir <폴더>] [--setup-listen 127.0.0.1:<포트>] [--supervised]
-       goodphone-server restore <백업 폴더> --data-dir <폴더>";
+       goodphone-server restore <백업 폴더> --data-dir <폴더>
+       goodphone-server self-test --data-dir <폴더> --db <DB 사본>
+       goodphone-server launch --program-dir <폴더> --data-dir <폴더> [--listen 127.0.0.1:47180] \
+[--setup-listen 127.0.0.1:47181]";
 
 /// 읽은 명령.
 struct Args {
@@ -92,6 +104,68 @@ fn parse_restore(mut args: impl Iterator<Item = OsString>) -> Option<(PathBuf, S
     Some((folder, ServerConfig::new(PathBuf::from(data_dir))))
 }
 
+/// `self-test --data-dir <폴더> --db <DB 사본>` → (데이터 폴더, DB 사본). 모양이 다르면 `None`.
+fn parse_self_test(mut args: impl Iterator<Item = OsString>) -> Option<(PathBuf, PathBuf)> {
+    if args.next()? != "self-test" {
+        return None;
+    }
+    let mut data_dir: Option<PathBuf> = None;
+    let mut db: Option<PathBuf> = None;
+    while let Some(flag) = args.next() {
+        let value = args.next().filter(|v| !v.is_empty())?;
+        match flag.to_str()? {
+            "--data-dir" if data_dir.is_none() => data_dir = Some(PathBuf::from(value)),
+            "--db" if db.is_none() => db = Some(PathBuf::from(value)),
+            _ => return None,
+        }
+    }
+    Some((data_dir?, db?))
+}
+
+/// `launch --program-dir <폴더> --data-dir <폴더> [--listen <주소>] [--setup-listen <주소>]`. 모양이 다르거나 주소가
+/// 127.0.0.1이 아니면 `None`.
+fn parse_launch(mut args: impl Iterator<Item = OsString>) -> Option<LaunchOpts> {
+    if args.next()? != "launch" {
+        return None;
+    }
+    let mut program_dir: Option<PathBuf> = None;
+    let mut data_dir: Option<PathBuf> = None;
+    let mut listen: Option<SocketAddr> = None;
+    let mut setup_listen: Option<SocketAddr> = None;
+    while let Some(flag) = args.next() {
+        let value = args.next().filter(|v| !v.is_empty())?;
+        match flag.to_str()? {
+            "--program-dir" if program_dir.is_none() => program_dir = Some(PathBuf::from(value)),
+            "--data-dir" if data_dir.is_none() => data_dir = Some(PathBuf::from(value)),
+            "--listen" if listen.is_none() => listen = Some(local_addr(&value)?),
+            "--setup-listen" if setup_listen.is_none() => setup_listen = Some(local_addr(&value)?),
+            _ => return None,
+        }
+    }
+    let data_dir = data_dir?;
+    Some(LaunchOpts {
+        program_dir: program_dir?,
+        listen: listen.unwrap_or_else(|| ServerConfig::new(data_dir.clone()).listen),
+        data_dir,
+        setup_listen,
+        timing: LaunchTiming::default(),
+    })
+}
+
+/// 시작 프로그램을 돌려요(표준 입력이 끝나면 멈춰요).
+fn launch_command(opts: LaunchOpts) -> ExitCode {
+    let log = Log::files_and_stderr(opts.data_dir.join("logs"), "launcher");
+    let stop = StopSignal::new();
+    launcher::stop_on_stdin_eof(&stop);
+    match Launcher::new(opts, log).run(&stop) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(why) => {
+            eprintln!("{why}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
 /// 폴더에서 되살릴 것을 맞춰요(서버가 떠 있어도 돼요: `restore/`만 써요).
 fn restore_command(folder: PathBuf, cfg: ServerConfig) -> ExitCode {
     match restore::stage_from_folder(&cfg, &folder, SystemClock.pc_now_ms()) {
@@ -107,6 +181,11 @@ fn restore_command(folder: PathBuf, cfg: ServerConfig) -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+/// 멈춤 신호(`true`)가 올 때까지 기다려요(보내는 쪽이 사라져도 끝나요).
+async fn stopped(mut rx: watch::Receiver<bool>) {
+    let _ = rx.wait_for(|stop| *stop).await;
 }
 
 /// 표준 입력이 끝나면(EOF·읽기 실패) 알려 줘요. 읽는 것은 버려요.
@@ -126,6 +205,30 @@ fn stdin_closed() -> oneshot::Receiver<()> {
 }
 
 fn main() -> ExitCode {
+    if std::env::args_os().nth(1).is_some_and(|a| a == "launch") {
+        return match parse_launch(std::env::args_os().skip(1)) {
+            Some(opts) => launch_command(opts),
+            None => {
+                eprintln!("{USAGE}");
+                ExitCode::from(2)
+            }
+        };
+    }
+    if std::env::args_os().nth(1).is_some_and(|a| a == "self-test") {
+        return match parse_self_test(std::env::args_os().skip(1)) {
+            Some((data_dir, db)) => match selftest::self_test(&data_dir, &db) {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(why) => {
+                    eprintln!("{why}");
+                    ExitCode::FAILURE
+                }
+            },
+            None => {
+                eprintln!("{USAGE}");
+                ExitCode::from(2)
+            }
+        };
+    }
     if std::env::args_os().nth(1).is_some_and(|a| a == "restore") {
         return match parse_restore(std::env::args_os().skip(1)) {
             Some((folder, cfg)) => restore_command(folder, cfg),
@@ -140,6 +243,7 @@ fn main() -> ExitCode {
         return ExitCode::from(2);
     };
     let listen = cfg.listen;
+    let setup_listen = cfg.setup_listen;
     let logs = cfg.logs_dir();
     let log = if supervised {
         Log::files(logs, "server")
@@ -188,12 +292,32 @@ fn main() -> ExitCode {
                 ("version", server_version().to_string()),
             ],
         );
+        // 설치 화면(47181): 듣지 못하면 로그만 남기고 앱 API는 그대로 켜요.
+        let setup_listener = match setup_listen {
+            Some(at) => match tokio::net::TcpListener::bind(at).await {
+                Ok(l) => {
+                    log.line("setup_start", &[("listen", at.to_string())]);
+                    Some(l)
+                }
+                Err(e) => {
+                    log.line(
+                        "setup_listen_failed",
+                        &[("listen", at.to_string()), ("kind", io_kind(&e))],
+                    );
+                    None
+                }
+            },
+            None => None,
+        };
         // 켠 뒤 첫 `hello`와 그 문 열기 타이머가 여기서 시작해요(그때까지 앱 API는 `hello`만 답해요).
         let jobs = jobs::start(&state);
-        // 멈춤: 시작 프로그램 밑이면 표준 입력이 끝날 때, 그리고 서버 안의 일이 멈춤을 부를 때.
+        // 뒤의 일 시계(백업·상태·업데이트·정리): 첫 `tick`은 바로, 그 뒤 끝날 때마다 30초 쉬고.
+        let ticker = ops::tick::start(&state);
+        // 멈춤: 시작 프로그램 밑이면 표준 입력이 끝날 때, 그리고 서버 안의 일이 멈춤을 부를 때. 두 서버가 같이 멈춰요.
         let stdin_eof = supervised.then(stdin_closed);
         let stop_core = Arc::clone(&state.core);
-        let shutdown = async move {
+        let (stop_tx, stop_rx) = watch::channel(false);
+        let stopper = tokio::spawn(async move {
             match stdin_eof {
                 Some(eof) => {
                     tokio::select! {
@@ -205,10 +329,27 @@ fn main() -> ExitCode {
                     stop_core.exit_wait().await;
                 }
             }
-        };
-        let served = serve(state, listener, shutdown)
+            let _ = stop_tx.send(true);
+        });
+        let setup_task = setup_listener.map(|l| {
+            tokio::spawn(setup::serve_setup(
+                Arc::clone(&state),
+                l,
+                stopped(stop_rx.clone()),
+            ))
+        });
+        let served = serve(state, listener, stopped(stop_rx))
             .await
             .map_err(|e| format!("서버가 멈췄어요: {e}"));
+        stopper.abort();
+        if let Some(task) = setup_task {
+            if served.is_ok() {
+                let _ = task.await;
+            } else {
+                task.abort();
+            }
+        }
+        ticker.abort();
         jobs.stop();
         served
     });
