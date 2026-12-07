@@ -172,7 +172,4 @@ impl AppCore {
             }
         }
     }
-
-    /// 사진 목록이 404(되살린 DB가 그 묶음을 몰라요). Task 9가 영수증 다시 보내기를 걸어요.
-    pub(crate) fn on_photos_404(&self, _batch_id: &str, _epoch: Option<&str>) {}
 }

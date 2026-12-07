@@ -89,6 +89,7 @@ pub struct AppCore {
     clock: Arc<dyn PhoneClock>,
     timeouts: Timeouts,
     pump: Mutex<()>,
+    epoch: Mutex<()>,
     calls: Mutex<HashMap<String, u32>>,
 }
 
@@ -190,6 +191,7 @@ impl AppCore {
             clock,
             timeouts: t,
             pump: Mutex::new(()),
+            epoch: Mutex::new(()),
             calls: Mutex::new(HashMap::new()),
         })
     }
@@ -232,6 +234,11 @@ impl AppCore {
     /// 보내기 펌프·고치기·로그아웃·[등록]을 하나씩 하게 하는 잠금.
     pub fn pump_lock(&self) -> MutexGuard<'_, ()> {
         self.pump.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// 판 번호 기록(`seen_epochs`·`jobs.json`)을 하나씩 고치게 하는 잠금. 통신하는 동안에는 잡지 않아요.
+    pub(crate) fn epoch_lock(&self) -> MutexGuard<'_, ()> {
+        self.epoch.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     /// 펌프 잠금을 기다리지 않고 잡아 봐요.
@@ -287,6 +294,7 @@ impl AppCore {
     /// 모든 답 뒤에 불러요: 우리 서버의 셀 수 있는 답이면 시계 차이, 2xx면 업데이트 표시 풀기,
     /// `app_too_old`면 업데이트 표시.
     pub fn observe(&self, a: &Answer, hello: bool) {
+        self.note_epoch(a, hello);
         let offset = a.offset_ms(hello);
         let ok2xx = a.counts(hello) && matches!(a.status, Some(200..=299));
         let too_old = a.code() == Some("app_too_old");

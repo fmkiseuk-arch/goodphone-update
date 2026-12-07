@@ -79,7 +79,7 @@ fn state_name(s: &State) -> &'static str {
     }
 }
 
-fn fix_from(a: &crate::http::Answer, code: &str, message: &str) -> Fix {
+pub(crate) fn fix_from(a: &crate::http::Answer, code: &str, message: &str) -> Fix {
     let e = a.json.as_ref().and_then(|j| j.get("error")).cloned().unwrap_or(Value::Null);
     Fix {
         code: code.to_string(),
@@ -314,6 +314,9 @@ impl AppCore {
                 }
                 Sort::Sending => {}
             }
+        }
+        if self.store().local().update_needed.as_deref() != Some(APP_VERSION) {
+            self.run_jobs();
         }
         if self.store().local().update_needed.as_deref() != Some(APP_VERSION) {
             for it in self.items() {
