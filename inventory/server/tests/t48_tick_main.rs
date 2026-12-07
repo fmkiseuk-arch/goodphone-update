@@ -8,9 +8,10 @@ use goodphone_server::jobs;
 use goodphone_server::launcher::{child_exe, write_current};
 use goodphone_server::ops::{self, kv_get, kv_set, status};
 use goodphone_server::testkit::{free_port, seed, Opts, TestServer, T0};
-use goodphone_server::update::fetch::staged_exe;
+use goodphone_server::update::fetch::{self, staged_exe, FetchOutcome};
 use serde_json::{json, Value};
 use std::fs;
+use std::io::Write;
 use std::net::{Ipv4Addr, SocketAddr, TcpStream};
 use std::path::Path;
 use std::process::{Child, Command, ExitStatus, Stdio};
@@ -327,6 +328,126 @@ fn login_counts_as_work() {
         ts.state.db.write_count() > before,
         "로그인이 쓰기 수를 올리지 않았어요"
     );
+}
+
+/// 빠른 gzip(시험 exe가 커서 가장 작게 누르지 않아요).
+fn gzip_fast(bytes: &[u8]) -> Vec<u8> {
+    let mut enc = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+    enc.write_all(bytes).expect("gzip");
+    enc.finish().expect("gzip")
+}
+
+fn fetch_now(ts: &TestServer) -> Result<FetchOutcome, String> {
+    ts.run(fetch::check_and_fetch(&ts.state))
+}
+
+/// 시작 프로그램이 되돌린 판(99.0.0)은 다시 받지도, 새벽 창이나 [지금 업데이트]로 바꾸지도 않아요. 상태 파일의
+/// `update`는 약속 4-8의 세 칸 그대로예요. 더 높은 판(99.0.1)은 평소처럼 받아요.
+#[test]
+fn rolled_back_version_not_restaged() {
+    let program = tempfile::tempdir().expect("프로그램 폴더");
+    let p = program.path();
+    let ts = TestServer::start_with(Opts {
+        now_ms: KST_1205 + 13 * HOUR,
+        jobs: false,
+        program_dir: Some(p.to_path_buf()),
+        ..Opts::default()
+    });
+    ops::mark_setup_done(&ts.state.cfg, ts.state.clock.now_ms()).expect("설치 끝");
+    ts.clock.add(10 * MIN);
+    let gz = gzip_fast(&fs::read(env!("CARGO_BIN_EXE_goodphone-server")).expect("시험 exe"));
+    ts.door
+        .put_update("99.0.0", &gz, ts.signed_update("99.0.0", &gz));
+    assert_eq!(
+        fetch_now(&ts),
+        Ok(FetchOutcome::Staged("99.0.0".to_string()))
+    );
+    let parts = ts.door.count("update_part");
+
+    // 시작 프로그램이 99.0.0을 되돌렸어요.
+    let result = json!({"v": 1, "result": "rolled_back", "version": "99.0.0"});
+    fs::write(
+        ts.state.cfg.data_dir.join("update-result.json"),
+        result.to_string(),
+    )
+    .expect("결과 파일");
+    assert!(ts.tick().contains(&"update_result"));
+    assert_eq!(ops_update(&ts)["staged_version"], Value::Null);
+
+    // 6시간 뒤 확인: 99.0.0은 받지 않아요.
+    ts.clock.add(6 * HOUR);
+    let did = ts.tick();
+    assert!(did.contains(&"update_check"), "{did:?}");
+    assert_eq!(
+        ops_update(&ts)["staged_version"],
+        Value::Null,
+        "되돌린 판을 다시 받아 뒀어요"
+    );
+    assert_eq!(
+        ts.door.count("update_part"),
+        parts,
+        "되돌린 판을 다시 받았어요"
+    );
+    let sent = ts.door.drive_status().expect("상태");
+    let mut keys: Vec<&str> = sent["update"]
+        .as_object()
+        .expect("update")
+        .keys()
+        .map(String::as_str)
+        .collect();
+    keys.sort_unstable();
+    assert_eq!(keys, ["last_check_at", "last_result", "staged_version"]);
+
+    // 다음 날 02:10부터 6분 조용해도 바꾸지 않아요.
+    ts.clock.set(KST_1205 + DAY + 2 * HOUR + 10 * MIN);
+    assert!(!ts.tick().contains(&"switch"));
+    ts.clock.add(6 * MIN);
+    assert!(!ts.tick().contains(&"switch"));
+    // [지금 업데이트]도 바꾸지 않아요.
+    let r = ts.pc_admin().post("/pc/api/update-now", &json!({}));
+    assert_ne!(r.status, 200);
+    ts.clock.add(61_000);
+    assert!(!ts.tick().contains(&"switch"));
+    assert!(!p.join("switch-request.json").exists());
+    assert!(!ts.state.core.switch_requested());
+
+    // 더 높은 판은 평소처럼 받아요.
+    ts.door
+        .put_update("99.0.1", &gz, ts.signed_update("99.0.1", &gz));
+    assert_eq!(
+        fetch_now(&ts),
+        Ok(FetchOutcome::Staged("99.0.1".to_string()))
+    );
+    assert!(ts.door.count("update_part") > parts);
+    assert_eq!(ops_update(&ts)["staged_version"], json!("99.0.1"));
+}
+
+/// 받아 둔 판이 되돌린 판(`ops_update.bad_version`)과 같거나 낮으면 [지금 업데이트]도, 새벽 창도 바꾸기를 요청하지
+/// 않아요.
+#[test]
+fn staged_bad_version_never_switches() {
+    let program = tempfile::tempdir().expect("프로그램 폴더");
+    let request = program.path().join("switch-request.json");
+    let ts = window_server(KST_1205 + 2 * HOUR + 10 * MIN, program.path());
+    assert!(!ts.tick().contains(&"switch"));
+    let pc = ts.pc_admin();
+    let r = pc.post("/pc/api/update-now", &json!({}));
+    assert_eq!(r.status, 200, "{}", r.code());
+    // 누른 뒤에 99.0.0이 되돌린 판이 됐어요.
+    let mut u = ops_update(&ts);
+    u["bad_version"] = json!("99.0.0");
+    let now = ts.state.clock.now_ms();
+    ts.write(|tx| kv_set(tx, "ops_update", &u, now))
+        .expect("ops_update");
+    ts.clock.add(61_000);
+    ts.tick();
+    assert!(!request.exists(), "되돌린 판으로 바꾸기를 요청했어요");
+    assert!(!ts.state.core.switch_requested());
+    let r = pc.post("/pc/api/update-now", &json!({}));
+    assert_eq!(r.status, 409, "{}", r.code());
+    ts.clock.add(6 * MIN);
+    assert!(!ts.tick().contains(&"switch"));
+    assert!(!request.exists(), "되돌린 판으로 바꾸기를 요청했어요");
 }
 
 /// 10분 안에 조용해지지 않으면 [지금 업데이트]를 거두고 `update_install`을 남겨요.

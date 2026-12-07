@@ -48,6 +48,18 @@ pub fn newer_than_running(v: &str) -> bool {
     }
 }
 
+/// `v`가 시작 프로그램이 되돌린 판(`ops_update.bad_version`)과 같거나 낮은지. 그런 판은 다시 받지도 바꾸지도
+/// 않아요. 더 높은 판이 오면 그냥 견줘서 풀려요. 되돌린 판이 없으면 거짓, `v`의 모양이 틀리면 참이에요.
+pub fn rolled_back_blocks(update: &Value, v: &str) -> bool {
+    let Some(bad) = update["bad_version"]
+        .as_str()
+        .and_then(ids::version_triplet)
+    else {
+        return false;
+    };
+    ids::version_triplet(v).is_none_or(|t| t <= bad)
+}
+
 /// `ops_update`(없으면 `null`).
 fn read_update(st: &St) -> Value {
     st.db
@@ -58,7 +70,7 @@ fn read_update(st: &St) -> Value {
 }
 
 /// 지금 설치를 요청할 때인지: 프로그램 폴더 · 설치 끝 · '재고 서버 아님' 아님 · 아직 요청 안 함 · 받아 둔 새 판(지금보다
-/// 높고 exe가 있음) · 설치 창 · 재시작 대기 아님 · 5분 동안 쓰기 없음. 창 안인데 재시작 대기면 `last_result`를
+/// 높고 되돌린 판보다 높고 exe가 있음) · 설치 창 · 재시작 대기 아님 · 5분 동안 쓰기 없음. 창 안인데 재시작 대기면 `last_result`를
 /// `"skipped"`로 적어요(이미 그렇면 다시 쓰지 않아요. `staged_version`은 그대로).
 pub fn install_due(st: &St, now_ms: i64) -> bool {
     let Some(program_dir) = st.cfg.program_dir.as_deref() else {
@@ -72,6 +84,7 @@ pub fn install_due(st: &St, now_ms: i64) -> bool {
         return false;
     };
     if !newer_than_running(staged)
+        || rolled_back_blocks(&update, staged)
         || !staged_exe(program_dir, staged).is_file()
         || !in_window(now_ms)
     {

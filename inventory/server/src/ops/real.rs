@@ -11,7 +11,7 @@ use crate::backup::last_run;
 use crate::error::{ApiError, Code};
 use crate::pc::ops::{NoOps, Ops};
 use crate::update::fetch::staged_exe;
-use crate::update::install::newer_than_running;
+use crate::update::install::{newer_than_running, rolled_back_blocks};
 use crate::{AppState, St};
 use serde_json::{json, Value};
 use std::future::Future;
@@ -22,6 +22,8 @@ use std::sync::{Arc, PoisonError, RwLock, Weak};
 const DRIVE_KEY: &str = "ops_drive";
 /// 되살린 기록(`{backup_at, at}`, 되살리기가 적어요).
 const RESTORED_KEY: &str = "ops_restored";
+/// 업데이트 기록(되돌린 판 `bad_version`을 보려고 그대로 읽어요. 보여 주는 값은 `update_part`의 세 칸).
+const UPDATE_KEY: &str = "ops_update";
 
 /// 읽어 둔 값. 읽지 못한 칸은 `NoOps`와 같은 '아직 몰라요'예요.
 #[derive(Clone)]
@@ -36,7 +38,7 @@ struct Snapshot {
     setup_done_at: Option<i64>,
     /// 지금 판 번호의 마지막 성공한 full이 끝난 때.
     last_full_ok_at: Option<i64>,
-    /// 받아 둔 새 판이 지금보다 높고 그 exe가 있는지.
+    /// 받아 둔 새 판이 지금보다 높고, 되돌린 판보다 높고, 그 exe가 있는지.
     staged_ready: bool,
     /// 윈도우가 재시작을 기다리는지.
     reboot_pending: Option<bool>,
@@ -60,10 +62,12 @@ impl Snapshot {
                     kv_get(c, DRIVE_KEY)?,
                     kv_get(c, RESTORED_KEY)?,
                     last_run(c, "full", &epoch, true)?,
+                    kv_get(c, UPDATE_KEY)?,
                 ))
             })
             .ok();
-        let (drive, restored, last_full) = kv.unwrap_or((None, None, None));
+        let (drive, restored, last_full, stored_update) = kv.unwrap_or((None, None, None, None));
+        let stored_update = stored_update.unwrap_or(Value::Null);
         let drive = drive.unwrap_or(Value::Null);
         let restored = restored
             .filter(|r| r["backup_at"].is_i64() && r["at"].is_i64())
@@ -74,7 +78,11 @@ impl Snapshot {
             st.cfg.program_dir.as_deref(),
             update["staged_version"].as_str(),
         ) {
-            (Some(dir), Some(v)) => newer_than_running(v) && staged_exe(dir, v).is_file(),
+            (Some(dir), Some(v)) => {
+                newer_than_running(v)
+                    && !rolled_back_blocks(&stored_update, v)
+                    && staged_exe(dir, v).is_file()
+            }
             _ => false,
         };
         Snapshot {

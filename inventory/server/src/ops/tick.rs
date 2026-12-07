@@ -12,9 +12,9 @@ use crate::door::DoorState;
 use crate::log::io_kind;
 use crate::pc::notices::CLOCK_NOTICE_MS;
 use crate::update::fetch::{check_and_fetch, check_due, staged_exe};
-use crate::update::install::{install_due, newer_than_running, request_switch};
-use crate::{clock, photos, St};
-use serde_json::{json, Value};
+use crate::update::install::{install_due, newer_than_running, request_switch, rolled_back_blocks};
+use crate::{clock, ids, photos, St};
+use serde_json::{json, Map, Value};
 use std::io;
 use std::sync::Arc;
 use std::time::Duration;
@@ -177,26 +177,36 @@ where
     blocking(st, f).await.unwrap_or(false)
 }
 
-/// `<D>/update-result.json`: 없거나 읽지 못하면 `None`. 있으면 `Some(Some(installed|rolled_back))`, 모양이 틀리면
-/// `Some(None)`.
-fn read_result(st: &St) -> Option<Option<&'static str>> {
+/// 업데이트 결과 파일의 값: 결과(`installed`·`rolled_back`)와 판(`숫자.숫자.숫자`일 때만).
+type UpdateResult = (&'static str, Option<String>);
+
+/// `<D>/update-result.json`: 없거나 읽지 못하면 `None`. 있으면 `Some(Some((installed|rolled_back, 판)))`, 모양이
+/// 틀리면 `Some(None)`.
+fn read_result(st: &St) -> Option<Option<UpdateResult>> {
     let text = std::fs::read_to_string(st.cfg.data_dir.join(RESULT_FILE)).ok()?;
     let v: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
     if v.get("v").and_then(Value::as_i64) != Some(1) {
         return Some(None);
     }
-    Some(match v.get("result").and_then(Value::as_str) {
-        Some("installed") => Some("installed"),
-        Some("rolled_back") => Some("rolled_back"),
-        _ => None,
-    })
+    let result = match v.get("result").and_then(Value::as_str) {
+        Some("installed") => "installed",
+        Some("rolled_back") => "rolled_back",
+        _ => return Some(None),
+    };
+    let version = v
+        .get("version")
+        .and_then(Value::as_str)
+        .filter(|s| ids::version_triplet(s).is_some())
+        .map(str::to_string);
+    Some(Some((result, version)))
 }
 
 /// 결과를 `ops_update`(`last_check_at`은 그대로, `staged_version`은 비움)에 적고 파일을 지워요. `rolled_back`이면
-/// 오류 표에 남겨요. 모양이 틀린 파일은 적지 않고 지워요. DB에 적지 못했으면 파일을 두고 다음 `tick`에 다시 해요.
-async fn apply_result(st: &St, result: Option<&'static str>) {
+/// 그 판을 `bad_version`으로 적고(그 판과 그보다 낮은 판은 다시 받지도 바꾸지도 않아요) 오류 표에 남겨요. 모양이
+/// 틀린 파일은 적지 않고 지워요. DB에 적지 못했으면 파일을 두고 다음 `tick`에 다시 해요.
+async fn apply_result(st: &St, result: Option<UpdateResult>) {
     let path = st.cfg.data_dir.join(RESULT_FILE);
-    let Some(result) = result else {
+    let Some((result, version)) = result else {
         st.log.line("update_result_bad", &[]);
         remove_result(st, &path);
         return;
@@ -205,13 +215,17 @@ async fn apply_result(st: &St, result: Option<&'static str>) {
     let written = st
         .db
         .write(move |tx| {
-            let old = kv_get(tx, UPDATE_KEY)?.unwrap_or(Value::Null);
-            let v = json!({
-                "last_check_at": old.get("last_check_at").cloned().unwrap_or(Value::Null),
-                "last_result": result,
-                "staged_version": null,
-            });
-            kv_set(tx, UPDATE_KEY, &v, now)?;
+            let mut u = match kv_get(tx, UPDATE_KEY)? {
+                Some(Value::Object(m)) => m,
+                _ => Map::new(),
+            };
+            u.entry("last_check_at").or_insert(Value::Null);
+            u.insert("last_result".to_string(), json!(result));
+            u.insert("staged_version".to_string(), Value::Null);
+            if let (Some(v), "rolled_back") = (version, result) {
+                u.insert("bad_version".to_string(), json!(v));
+            }
+            kv_set(tx, UPDATE_KEY, &Value::Object(u), now)?;
             Ok(())
         })
         .await;
@@ -260,7 +274,8 @@ fn look_around(st: &St, now: i64) {
     }
 }
 
-/// 받아 둔 새 판(지금보다 높고 exe가 있음)으로 바꿔 달라고 해요. 없거나 요청이 실패하면 `update_install`.
+/// 받아 둔 새 판(지금보다 높고 되돌린 판보다 높고 exe가 있음)으로 바꿔 달라고 해요. 없거나 요청이 실패하면
+/// `update_install`.
 async fn switch_to_staged(st: &St, why: &'static str) {
     let staged = blocking(st, |st| {
         let dir = st.cfg.program_dir.clone()?;
@@ -270,7 +285,10 @@ async fn switch_to_staged(st: &St, why: &'static str) {
             .ok()
             .flatten()?;
         let v = update.get("staged_version")?.as_str()?.to_string();
-        (newer_than_running(&v) && staged_exe(&dir, &v).is_file()).then_some(v)
+        (newer_than_running(&v)
+            && !rolled_back_blocks(&update, &v)
+            && staged_exe(&dir, &v).is_file())
+        .then_some(v)
     })
     .await
     .flatten();

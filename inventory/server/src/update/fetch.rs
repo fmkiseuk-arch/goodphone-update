@@ -8,6 +8,7 @@ use crate::door::{CallClass, DoorErr};
 use crate::ops::{
     busy, kv_get, kv_set, setup_done_at, UPDATE_CHECK_MS, UPDATE_FIRST_MS, UPDATE_PART_MAX,
 };
+use crate::update::install::rolled_back_blocks;
 use crate::update::{verify_with, Refusal, UpdateManifest};
 use crate::{server_version, St};
 use base64::engine::general_purpose::STANDARD as BASE64;
@@ -125,7 +126,8 @@ fn remove_quietly(path: &Path) {
 }
 
 /// 새 판을 확인하고, 있으면 받아 `staging`에 두고 `self-test`까지 해요. `Err`는 오류 코드 글이고(오류
-/// `update_check`도 남겨요) 그때도 지금 판 그대로예요. `last_check_at`은 시도할 때마다 지금으로 써요.
+/// `update_check`도 남겨요) 그때도 지금 판 그대로예요. `last_check_at`은 시도할 때마다 지금으로 써요. 시작 프로그램이
+/// 되돌린 판과 같거나 낮은 판은 받지 않아요(`NoUpdate`).
 pub async fn check_and_fetch(st: &St) -> Result<FetchOutcome, String> {
     let Some(program_dir) = st.cfg.program_dir.clone() else {
         return Err("no_program_dir".to_string());
@@ -161,8 +163,14 @@ pub async fn check_and_fetch(st: &St) -> Result<FetchOutcome, String> {
             return Ok(FetchOutcome::Refused("bad_signature"));
         }
     };
+    let stored = read_update(st);
+    if rolled_back_blocks(&stored, &m.version) {
+        st.log
+            .line("update_blocked", &[("version", m.version.clone())]);
+        return Ok(FetchOutcome::NoUpdate);
+    }
     let exe = staged_exe(&program_dir, &m.version);
-    if read_update(st)["staged_version"].as_str() == Some(m.version.as_str()) && exe.is_file() {
+    if stored["staged_version"].as_str() == Some(m.version.as_str()) && exe.is_file() {
         return Ok(FetchOutcome::Staged(m.version));
     }
     let staging = program_dir.join("staging");
