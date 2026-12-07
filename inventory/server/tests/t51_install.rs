@@ -1,6 +1,7 @@
 //! 계획 3b Task 3: 설치 계획(`install::plan`)과 그 값들. 모두 순수 함수라 리눅스에서도 돌아요(경로는 글로 줘요).
 //! 실행(`run_plan`)과 진짜 서비스 등록은 윈도우 끝에서 끝 시험(Task 7)이 봐요.
 
+use goodphone_server::cfupdate::WORK_DIR;
 use goodphone_server::install::{
     acl_args, cf_token_from_paste, cfupdate_acl_args, clear_update_state, defender_args, must,
     plan, service_spec, Account, Found, InstallOpts, ServiceSpec, Step, CF_TASK, DESCRIPTION,
@@ -141,6 +142,8 @@ fn fresh_plan_order() {
         "MkDir",
         "Run(icacls)",
         "CopyFile",
+        "MkDir",
+        "Run(icacls)",
         "Run(powershell.exe)",
     ]
     .map(String::from)
@@ -285,6 +288,52 @@ fn cfupdate_copy_locked_down() {
     let create = create_line(&steps).expect("/Create");
     let tr = create.iter().position(|a| a == "/TR").expect("/TR");
     assert_eq!(create[tr + 1], task_command());
+}
+
+#[test]
+fn plan_cfupdate_work_locked() {
+    // 마지막 검토 I1: SYSTEM 작업의 되돌림 사본·로그·상태 파일은 `<P>\cfupdate\work`예요. 사본 폴더와 같은
+    // 권한으로 따로 걸고, 서비스 계정(`NT SERVICE\…`, `S-1-5-80-…`) 몫은 없어요.
+    let cf = p().join("cfupdate");
+    let work = cf.join(WORK_DIR);
+    for (found, version) in [
+        (Found::default(), "0.1.0"),
+        (running("0.1.2"), "0.1.1"),
+        (
+            Found {
+                cloudflared_service: true,
+                ..Found::default()
+            },
+            "0.1.0",
+        ),
+    ] {
+        let steps = plan(&opts(version), &found).expect("계획");
+        let at = position(&steps, |s| *s == Step::MkDir(work.clone()));
+        assert_eq!(
+            steps[at + 1],
+            Step::Run {
+                program: "icacls".to_string(),
+                args: cfupdate_acl_args(&work),
+                must: true,
+            }
+        );
+        let cf_acl = position(&steps, |s| is_icacls_of(s, &cf));
+        assert!(cf_acl < at, "사본 폴더를 잠근 뒤에 만들어요");
+        for s in &steps {
+            if let Step::Run { args, .. } = s {
+                if args.first() == Some(&work.display().to_string()) {
+                    for a in args {
+                        assert!(!a.contains("S-1-5-80") && !a.contains("NT SERVICE"), "{a}");
+                    }
+                }
+            }
+        }
+    }
+    let args = cfupdate_acl_args(&work);
+    assert_eq!(args[1], "/inheritance:r");
+    assert!(!args
+        .iter()
+        .any(|a| a.contains("S-1-5-80") || a.contains("NT SERVICE")));
 }
 
 #[test]

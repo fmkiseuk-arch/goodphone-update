@@ -222,6 +222,7 @@ fn windows_service_lifecycle() {
 #[cfg(windows)]
 mod win {
     use super::{fake_door, hello, setup_flow, setup_http, status_of, EXE};
+    use goodphone_server::cfupdate::{STATE_FILE, WORK_DIR};
     use goodphone_server::install::{default_dirs, CF_TASK};
     use goodphone_server::launcher::{read_current, write_current, SERVICE_NAME};
     use goodphone_server::ops::win_real::service_state;
@@ -620,6 +621,30 @@ mod win {
             !copy_acl.iter().any(|e| e.contains("NT SERVICE")),
             format!("서비스 계정이 사본을 고칠 수 있어요: {copy_acl:?}"),
         );
+        // 예약 작업의 작업 폴더(되돌림 사본·로그·상태 파일)도 물려받지 않은 세 권한만이고 서비스 계정 몫이 없어요
+        // (마지막 검토 I1).
+        let work_acl = acl_entries(&cf_copy_dir.join(WORK_DIR));
+        ensure(
+            4,
+            !work_acl.is_empty() && !work_acl.iter().any(|e| e.contains("(I)")),
+            format!("작업 폴더가 권한을 물려받아요: {work_acl:?}"),
+        );
+        let mut work_names: Vec<&str> = work_acl
+            .iter()
+            .map(|e| e.split_once(':').map_or(e.as_str(), |(n, _)| n))
+            .collect();
+        work_names.sort_unstable();
+        work_names.dedup();
+        ensure(
+            4,
+            work_names
+                == [
+                    r"BUILTIN\Administrators",
+                    r"BUILTIN\Users",
+                    r"NT AUTHORITY\SYSTEM",
+                ],
+            format!("작업 폴더 권한: {work_acl:?}"),
+        );
         let (_, cf_fail) = cmd("sc.exe", &["qfailure", CF]);
         ensure(
             4,
@@ -765,7 +790,8 @@ mod win {
         );
         wait_hello(10, Duration::from_secs(60));
 
-        // 11. 연결 프로그램 업데이트가 망가지면 되돌려요.
+        // 11. 연결 프로그램 업데이트가 망가지면 되돌려요. 사본·상태 파일은 작업 폴더에 있고 D에는 없어요.
+        let work = p.join("cfupdate").join(WORK_DIR);
         let cf_update = |step: u8| {
             let out = Command::new(p.join("cfupdate").join("goodphone-server.exe"))
                 .args(["cloudflared-update", "--data-dir"])
@@ -781,8 +807,7 @@ mod win {
                 out.status.code() == Some(0),
                 format!("cloudflared-update: {text}"),
             );
-            read_json(&d.join("cloudflared-update.json"))
-                .unwrap_or_else(|| fail(step, "결과 파일이 없어요"))
+            read_json(&work.join(STATE_FILE)).unwrap_or_else(|| fail(step, "결과 파일이 없어요"))
         };
         let cf_version = |step: u8| {
             let (_, out) = cmd(&cf_exe.display().to_string(), &["--version"]);
@@ -802,6 +827,18 @@ mod win {
         );
         let v = cf_version(11);
         ensure(11, v.contains("2026.1.0"), format!("판: {v}"));
+        ensure(
+            11,
+            work.join("cloudflared")
+                .join("cloudflared-2026.1.0.exe")
+                .is_file(),
+            "작업 폴더에 되돌림 사본이 없어요",
+        );
+        ensure(
+            11,
+            !d.join("cloudflared").exists() && !d.join("cloudflared-update.json").exists(),
+            "D에 사본이나 상태 파일이 있어요",
+        );
         wait_state(11, CF, "running", Duration::from_secs(60));
 
         // 12. 연결 프로그램 업데이트(서버의 tick이 probe 요청에 답해요).

@@ -529,6 +529,14 @@ pub fn plan(o: &InstallOpts, f: &Found) -> Result<Vec<Step>, String> {
         from: o.source_exe.clone(),
         to: cf_dir.join(exe_file()),
     });
+    // 예약 작업의 되돌림 사본·로그·상태 파일 자리(서비스 계정이 고치는 `<D>` 대신). 사본 폴더와 같은 권한을 따로 걸어요.
+    let work_dir = cf_dir.join(crate::cfupdate::WORK_DIR);
+    steps.push(Step::MkDir(work_dir.clone()));
+    steps.push(Step::Run {
+        program: "icacls".to_string(),
+        args: cfupdate_acl_args(&work_dir),
+        must: true,
+    });
     // 6. 백신 예외.
     match defender_args(p, d) {
         Some(args) => steps.push(Step::Run {
