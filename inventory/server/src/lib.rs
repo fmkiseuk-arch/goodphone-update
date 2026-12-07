@@ -3,6 +3,7 @@
 pub mod api_v1;
 pub mod auth;
 pub mod backup;
+pub mod cfupdate;
 pub mod clock;
 pub mod config;
 pub mod db;

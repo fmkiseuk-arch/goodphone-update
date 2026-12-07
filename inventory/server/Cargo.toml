@@ -11,6 +11,8 @@ publish = false
 [features]
 # 시험용 서버·가짜 출퇴근 입구(계획 1B·4도 써요). 진짜 exe에는 넣지 않아요.
 testkit = ["dep:tempfile"]
+# 윈도우 끝에서 끝 시험(계획 3b Task 6·7): 가짜 연결 프로그램·가짜 입구. 진짜 exe에는 넣지 않아요.
+e2e = []
 
 [dependencies]
 goodphone-core = { path = "../core" }
@@ -69,3 +71,7 @@ panic = "unwind"
 [[example]]
 name = "testkit_server"
 required-features = ["testkit"]
+
+[[example]]
+name = "fake_cloudflared"
+required-features = ["e2e"]

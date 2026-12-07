@@ -56,6 +56,7 @@ const USAGE: &str = "사용법: goodphone-server run --data-dir <폴더> [--list
        goodphone-server uninstall [--program-dir <폴더>] [--data-dir <폴더>] [--delete-data] [--remove-cloudflared] \
 [--from-cmd]
        goodphone-server setup-key [--data-dir <폴더>]
+       goodphone-server cloudflared-update --data-dir <폴더> [--force] [--service <이름>]
        goodphone-server version";
 
 /// 읽은 명령.
@@ -508,6 +509,55 @@ fn uninstall_command(rest: Vec<OsString>) -> ExitCode {
     }
 }
 
+/// `cloudflared-update --data-dir <D> [--force] [--service <이름>]` → (D, force, 서비스 이름).
+fn parse_cloudflared_update(rest: Vec<OsString>) -> Option<(PathBuf, bool, Option<String>)> {
+    let (mut d, mut force, mut service) = (None, false, None);
+    let mut args = rest.into_iter();
+    while let Some(arg) = args.next() {
+        match arg.to_str()? {
+            "--data-dir" if d.is_none() => {
+                d = Some(PathBuf::from(args.next().filter(|v| !v.is_empty())?))
+            }
+            "--force" if !force => force = true,
+            "--service" if service.is_none() => {
+                service = Some(args.next()?.into_string().ok().filter(|v| !v.is_empty())?)
+            }
+            _ => return None,
+        }
+    }
+    Some((d?, force, service))
+}
+
+/// `cloudflared-update` 명령(윈도우만, 예약 작업이 시스템 권한으로 불러요): 콘솔 한 줄 → `Failed`면 1, 그 밖 0.
+fn cloudflared_update_command(rest: Vec<OsString>) -> ExitCode {
+    if !cfg!(windows) {
+        eprintln!("윈도우에서만 돼요");
+        return ExitCode::from(2);
+    }
+    let Some((data_dir, force, service)) = parse_cloudflared_update(rest) else {
+        eprintln!("{USAGE}");
+        return ExitCode::from(2);
+    };
+    #[cfg(windows)]
+    {
+        use goodphone_server::cfupdate::{self, win::WinCfHost, CfResult};
+        let log = Log::files(data_dir.join("logs"), "cfupdate");
+        let host = WinCfHost::new(service, Some(log));
+        let r = cfupdate::run(&host, &data_dir, force);
+        println!("{}", r.text());
+        if matches!(r, CfResult::Failed(_)) {
+            ExitCode::FAILURE
+        } else {
+            ExitCode::SUCCESS
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (data_dir, force, service);
+        ExitCode::from(2)
+    }
+}
+
 /// 멈춤 신호(`true`)가 올 때까지 기다려요(보내는 쪽이 사라져도 끝나요).
 async fn stopped(mut rx: watch::Receiver<bool>) {
     let _ = rx.wait_for(|stop| *stop).await;
@@ -543,6 +593,12 @@ fn main() -> ExitCode {
     }
     if std::env::args_os().nth(1).is_some_and(|a| a == "setup-key") {
         return setup_key_command(std::env::args_os().skip(2).collect());
+    }
+    if std::env::args_os()
+        .nth(1)
+        .is_some_and(|a| a == "cloudflared-update")
+    {
+        return cloudflared_update_command(std::env::args_os().skip(2).collect());
     }
     if std::env::args_os().nth(1).is_some_and(|a| a == "install") {
         return install_command(std::env::args_os().skip(2).collect());

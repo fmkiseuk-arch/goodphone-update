@@ -828,6 +828,24 @@ pub fn update_keys() -> &'static ([u8; 32], [u8; 32]) {
     })
 }
 
+/// 가짜 연결 프로그램(`examples/fake_cloudflared`)의 꼬리 64바이트 `GPFAKECF:<판>:<ok|broken>`(빈칸으로 채움)를
+/// 붙이거나(없으면) 바꿔요(있으면). 윈도우 exe 뒤에 붙인 바이트는 실행에 상관없어요(계획 3b Task 6·7).
+pub fn fake_cloudflared_bytes(base: &[u8], version: &str, ok: bool) -> Vec<u8> {
+    const TAIL: usize = 64;
+    let mut tail = format!("GPFAKECF:{version}:{}", if ok { "ok" } else { "broken" }).into_bytes();
+    assert!(tail.len() <= TAIL, "꼬리가 64바이트를 넘어요");
+    tail.resize(TAIL, b' ');
+    let has_tail = base.len() >= TAIL && base[base.len() - TAIL..].starts_with(b"GPFAKECF:");
+    let keep = if has_tail {
+        base.len() - TAIL
+    } else {
+        base.len()
+    };
+    let mut out = base[..keep].to_vec();
+    out.extend_from_slice(&tail);
+    out
+}
+
 /// 끝나면 지워지는 새 임시 폴더.
 /// 비어 있는 127.0.0.1 포트 하나: `127.0.0.1:0`에 묶어 포트를 읽고 놓아요(자식 프로세스 시험용).
 pub fn free_port() -> u16 {

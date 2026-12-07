@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 
 const DAY_MS: i64 = 86_400_000;
 /// 정리하는 로그 파일의 앞머리.
-const LOG_PREFIXES: [&str; 2] = ["server-", "launcher-"];
+const LOG_PREFIXES: [&str; 3] = ["server-", "launcher-", "cfupdate-"];
 
 /// `<D>/logs/<prefix>-YYYYMMDD.log`(PC 시각의 한국 날짜).
 pub fn log_file(data_dir: &Path, prefix: &str, pc_now_ms: i64) -> PathBuf {
@@ -19,7 +19,7 @@ pub fn log_file(data_dir: &Path, prefix: &str, pc_now_ms: i64) -> PathBuf {
         .join(crate::log::file_name(prefix, pc_now_ms))
 }
 
-/// `logs/` 안의 `server-`·`launcher-`로 시작하고 `-YYYYMMDD.log`로 끝나는 파일 가운데 날짜가 오늘 − 30일보다
+/// `logs/` 안의 `server-`·`launcher-`·`cfupdate-`로 시작하고 `-YYYYMMDD.log`로 끝나는 파일 가운데 날짜가 오늘 − 30일보다
 /// 이른 것을 지워요 → 지운 수. 폴더가 없으면 0이에요.
 pub fn prune_logs(data_dir: &Path, pc_now_ms: i64) -> io::Result<usize> {
     let dir = data_dir.join("logs");
@@ -46,7 +46,7 @@ pub fn prune_logs(data_dir: &Path, pc_now_ms: i64) -> io::Result<usize> {
     Ok(removed)
 }
 
-/// `server-YYYYMMDD.log`·`launcher-YYYYMMDD.log` → `YYYYMMDD`.
+/// `server-YYYYMMDD.log`·`launcher-YYYYMMDD.log`·`cfupdate-YYYYMMDD.log` → `YYYYMMDD`.
 fn log_date(name: &str) -> Option<&str> {
     let rest = LOG_PREFIXES.iter().find_map(|p| name.strip_prefix(p))?;
     let date = rest.strip_suffix(".log")?;
