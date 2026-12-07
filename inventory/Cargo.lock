@@ -1145,6 +1145,7 @@ dependencies = [
 name = "goodphone-inventory"
 version = "0.0.1"
 dependencies = [
+ "goodphone-client",
  "goodphone-core",
  "serde",
  "serde_json",
