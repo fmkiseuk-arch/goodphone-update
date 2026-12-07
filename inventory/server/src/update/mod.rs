@@ -4,6 +4,7 @@
 //! `UPDATE_SIGNING_KEY`에만 있어요. 작은 위수 점이나 표준이 아닌 인코딩의 공개 열쇠는 쓰지 않아요(`weak_key`).
 
 pub mod fetch;
+pub mod install;
 
 use crate::ids;
 use crate::ops::UPDATE_MAX;

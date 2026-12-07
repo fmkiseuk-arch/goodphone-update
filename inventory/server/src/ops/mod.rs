@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::io;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use tokio::sync::Notify;
 use win::WinProbe;
@@ -162,6 +163,8 @@ pub struct Core {
     pub restore: Mutex<crate::restore::Progress>,
     /// 업데이트 판 정보를 확인하는 공개 열쇠(처음은 박힌 열쇠, 시험만 바꿔요).
     update_key: Mutex<[u8; 32]>,
+    /// 이번에 켠 뒤 시작 프로그램에 판 바꾸기를 요청했는지.
+    switch_requested: AtomicBool,
 }
 
 struct Errors {
@@ -191,7 +194,17 @@ impl Core {
             quiet: Mutex::new((0, started_at)),
             restore: Mutex::new(crate::restore::Progress::idle()),
             update_key: Mutex::new(crate::update::embedded_key()),
+            switch_requested: AtomicBool::new(false),
         }
+    }
+
+    /// 이번에 켠 뒤 판 바꾸기를 요청했는지(요청 뒤에는 다시 요청하지 않아요).
+    pub fn switch_requested(&self) -> bool {
+        self.switch_requested.load(Ordering::SeqCst)
+    }
+
+    pub fn set_switch_requested(&self) {
+        self.switch_requested.store(true, Ordering::SeqCst);
     }
 
     /// 업데이트 판 정보를 확인하는 공개 열쇠.

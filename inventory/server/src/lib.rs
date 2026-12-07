@@ -194,6 +194,9 @@ pub fn build_state(parts: Parts) -> Result<St, StartError> {
             Db::open(&cfg.db_path(), Arc::clone(&log)).map_err(StartError::Db)?
         }
     };
+    // 시작 프로그램이 업데이트를 되돌렸으면(`rotate-epoch`) 판 번호를 새로 만들어요(같은 트랜잭션에서 `pc` 열쇠도
+    // 끝나요). 그리고 이미 그 판이거나 더 옛 판인 '받아 둔 판'은 잊어요.
+    after_update_boot(&cfg, &db, clock.now_ms(), &log);
     // 듣기 전에 한 번: 임시 사진을 지우고, 받았다는데 파일이 없거나 크기가 다른 사진을 다시 기다려요(설계 5-5).
     if let Err(e) = photos::reconcile(&cfg, &db, clock.now_ms(), &log) {
         db.close();
@@ -255,6 +258,44 @@ pub fn build_state(parts: Parts) -> Result<St, StartError> {
         ops: pc::ops::OpsCell::new(started_at),
         core,
     }))
+}
+
+/// 켤 때 업데이트 뒤처리(계획 3a Task 11, DB를 연 뒤·설정을 읽기 전): `<D>/rotate-epoch`가 있으면 새 판 번호를
+/// 만들고 표시를 지워요(로그 `epoch_rotated why=rolled_back`) · `ops_update.staged_version`이 지금보다 높지 않으면
+/// 그 칸만 `null`로 써요. 실패해도 켜요(로그만 남기고 다음 켤 때 다시 해요).
+fn after_update_boot(cfg: &ServerConfig, db: &Db, now_ms: i64, log: &Log) {
+    let marker = cfg.data_dir.join("rotate-epoch");
+    if marker.exists() {
+        match db.write_sync(move |tx| Ok(db::settings::new_epoch(tx, now_ms)?)) {
+            Ok(_) => {
+                if let Err(e) = std::fs::remove_file(&marker) {
+                    log.line("rotate_marker", &[("kind", log::io_kind(&e))]);
+                }
+                log.line("epoch_rotated", &[("why", "rolled_back".to_string())]);
+            }
+            Err(_) => log.line("epoch_rotate_failed", &[]),
+        }
+    }
+    let cleared = db.write_sync(move |tx| {
+        let Some(serde_json::Value::Object(mut u)) = ops::kv_get(tx, "ops_update")? else {
+            return Ok(false);
+        };
+        let old_staged = u
+            .get("staged_version")
+            .and_then(serde_json::Value::as_str)
+            .is_some_and(|v| !update::install::newer_than_running(v));
+        if !old_staged {
+            return Ok(false);
+        }
+        u.insert("staged_version".to_string(), serde_json::Value::Null);
+        ops::kv_set(tx, "ops_update", &serde_json::Value::Object(u), now_ms)?;
+        Ok(true)
+    });
+    match cleared {
+        Ok(true) => log.line("staged_cleared", &[]),
+        Ok(false) => {}
+        Err(_) => log.line("staged_clear_failed", &[]),
+    }
 }
 
 /// `listener`에서 앱 API를 받아요. `shutdown`이 끝나면 새 연결을 그만 받고, 처리 중인 요청을 마친 뒤
