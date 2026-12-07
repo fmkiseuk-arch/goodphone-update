@@ -300,6 +300,18 @@ pub fn run_plan_with(
     Ok(())
 }
 
+/// 도구의 표준 오류 바이트를 글로 바꿔요. UTF-8이 먼저예요. 맞지 않으면 `oem`(윈도우: OEM 코드 페이지, 한국어
+/// 윈도우는 CP949)으로 풀고, 그것도 안 되면 틀린 바이트를 �로 바꿔요.
+pub fn decode_output(bytes: &[u8], oem: &dyn Fn(&[u8]) -> Option<String>) -> String {
+    match std::str::from_utf8(bytes) {
+        Ok(text) => text.to_string(),
+        Err(_) => oem(bytes).unwrap_or_else(|| String::from_utf8_lossy(bytes).to_string()),
+    }
+}
+
+#[cfg(windows)]
+pub use win::{oem_code_page, run_quiet};
+
 #[cfg(windows)]
 mod win {
     use super::super::{Found, Step};
@@ -313,6 +325,9 @@ mod win {
     use std::path::{Path, PathBuf};
     use std::process::{Command, Stdio};
     use std::time::{Duration, Instant};
+    use windows_sys::Win32::Globalization::{
+        GetOEMCP, MultiByteToWideChar, CP_OEMCP, MB_ERR_INVALID_CHARS,
+    };
 
     /// 셸 도구 하나를 기다리는 가장 긴 때.
     const RUN_WAIT: Duration = Duration::from_secs(300);
@@ -338,6 +353,42 @@ mod win {
             cloudflared_installed: installed,
             data_version: crate::ops::runlog::read_last_version(data_dir),
         }
+    }
+
+    /// 이 PC의 OEM 코드 페이지(한국어 윈도우는 949).
+    pub fn oem_code_page() -> u32 {
+        // SAFETY: 인자 없는 읽기 전용 호출이에요.
+        unsafe { GetOEMCP() }
+    }
+
+    /// OEM 코드 페이지로 풀어요. 그 코드 페이지에 없는 바이트가 있으면 None이에요.
+    fn oem_text(bytes: &[u8]) -> Option<String> {
+        let len = i32::try_from(bytes.len()).ok().filter(|n| *n > 0)?;
+        // SAFETY: 입력은 `len` 바이트의 살아 있는 슬라이스예요. 첫 호출은 쓰지 않고 길이만 물어요.
+        let need = unsafe {
+            MultiByteToWideChar(
+                CP_OEMCP,
+                MB_ERR_INVALID_CHARS,
+                bytes.as_ptr(),
+                len,
+                std::ptr::null_mut(),
+                0,
+            )
+        };
+        let mut wide = vec![0u16; usize::try_from(need).ok().filter(|n| *n > 0)?];
+        // SAFETY: `wide`는 `need`개의 u16 자리를 가져요.
+        let got = unsafe {
+            MultiByteToWideChar(
+                CP_OEMCP,
+                MB_ERR_INVALID_CHARS,
+                bytes.as_ptr(),
+                len,
+                wide.as_mut_ptr(),
+                need,
+            )
+        };
+        wide.truncate(usize::try_from(got).ok().filter(|n| *n > 0)?);
+        String::from_utf16(&wide).ok()
     }
 
     /// 창 없이 띄워 기다려요. 표준 출력은 버리고, `keep_stderr`면 실패 때 표준 오류의 첫 줄을 붙여요.
@@ -382,7 +433,7 @@ mod win {
         };
         let err = reader
             .and_then(|r| r.join().ok())
-            .map(|b| String::from_utf8_lossy(&b).to_string())
+            .map(|b| super::decode_output(&b, &oem_text))
             .unwrap_or_default();
         if status.success() {
             return Ok(());

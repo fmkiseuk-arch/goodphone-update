@@ -2,7 +2,7 @@
 //! 만들기(`pack_cli`: 열쇠가 없거나 7MB를 넘으면 아무 파일도 남기지 않아요).
 
 use goodphone_server::backup::gunzip;
-use goodphone_server::install::run::{install_flow, run_plan_with};
+use goodphone_server::install::run::{decode_output, install_flow, run_plan_with};
 use goodphone_server::install::{
     folder_from_input, menu_choice, yes_choice, Account, Found, InstallOpts, MenuChoice, Step,
 };
@@ -320,4 +320,63 @@ fn menu3_prompt_copy_path() {
     assert!(text.contains("경로로 복사"), "{text}");
     assert!(text.contains("Ctrl+V"), "{text}");
     assert!(!text.contains("끌어다 놓"), "{text}");
+}
+
+/// "액세스가 거부되었습니다." 의 CP949 바이트(한국어 윈도우의 도구가 표준 오류에 쓰는 꼴). UTF-8로는 틀린 바이트예요.
+const CP949_DENIED: [u8; 24] = [
+    190, 215, 188, 188, 189, 186, 176, 161, 32, 176, 197, 186, 206, 181, 199, 190, 250, 189, 192,
+    180, 207, 180, 217, 46,
+];
+
+#[test]
+fn stderr_decode_utf8_first() {
+    assert!(
+        String::from_utf8(CP949_DENIED.to_vec()).is_err(),
+        "시험 바이트는 UTF-8이 아니어야 해요"
+    );
+    let oem = |_: &[u8]| Some("액세스가 거부되었습니다.".to_string());
+    // 맞는 UTF-8이면 OEM 풀기를 부르지 않아요.
+    assert_eq!(
+        decode_output("거부됨".as_bytes(), &|_: &[u8]| Some("틀림".to_string())),
+        "거부됨"
+    );
+    // UTF-8이 아니면 OEM 코드 페이지로 풀어요.
+    assert!(
+        decode_output(&CP949_DENIED, &oem).contains("거부"),
+        "OEM으로 풀지 않았어요"
+    );
+    // OEM으로도 못 풀면 �로 바꿔 보여요(빈 글이 아니에요).
+    let lossy = decode_output(&CP949_DENIED, &|_: &[u8]| None);
+    assert!(lossy.contains('\u{FFFD}'), "{lossy}");
+}
+
+/// [Windows CI] 진짜 `run_quiet`가 CP949 표준 오류를 풀어요. OEM 코드 페이지가 949일 때만 글자를 맞춰 볼 수 있어요.
+/// 437(영문 윈도우, CI)에서는 모든 바이트가 글자라서 �가 없어야 해요(OEM 풀기를 탔다는 증거). 다른 코드 페이지는 건너뛰어요.
+#[cfg(windows)]
+#[test]
+fn run_quiet_decodes_oem() {
+    use goodphone_server::install::run::{oem_code_page, run_quiet};
+    use std::time::Duration;
+    let tmp = tempfile::tempdir().expect("임시 폴더");
+    let file = tmp.path().join("denied.txt");
+    fs::write(&file, CP949_DENIED).expect("쓰기");
+    let path = file.to_str().expect("경로");
+    if path.contains(' ') {
+        eprintln!("run_quiet_decodes_oem: 임시 경로에 빈칸이 있어 건너뛰어요({path})");
+        return;
+    }
+    let cmd = PathBuf::from(std::env::var_os("ComSpec").unwrap_or_else(|| "cmd.exe".into()));
+    let err = run_quiet(
+        &cmd,
+        &["/d", "/c", "type", path, "1>&2", "&", "exit", "5"],
+        true,
+        Duration::from_secs(60),
+    )
+    .expect_err("끝 코드 5여야 해요");
+    assert!(err.starts_with("끝 코드 5"), "{err}");
+    match oem_code_page() {
+        949 => assert!(err.contains("거부"), "{err}"),
+        437 => assert!(!err.contains('\u{FFFD}'), "OEM 풀기를 안 탔어요: {err}"),
+        cp => eprintln!("run_quiet_decodes_oem: OEM 코드 페이지가 {cp}라서 글자 맞춤은 건너뛰어요"),
+    }
 }
