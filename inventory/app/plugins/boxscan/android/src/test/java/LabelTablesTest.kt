@@ -91,7 +91,7 @@ class LabelTablesTest {
     fun iphoneColoursKnown() {
         assertTrue("COSMIC ORANGE" in LabelTables.iphoneColours("17 PRO")!!)
         assertFalse("BLACK" in LabelTables.iphoneColours("16 PRO")!!) // 16 Pro는 블랙 티타늄
-        assertEquals(setOf("BLACK", "SILVER"), LabelTables.iphoneColours("18 PRO"))
+        assertEquals(setOf("BLACK", "SILVER", "BURGUNDY"), LabelTables.iphoneColours("18 PRO")) // 버건디: 0.1.0 시험4 매장 라벨
         assertTrue("SKY BLUE" in LabelTables.iphoneColours("AIR")!!)
         assertNull(LabelTables.iphoneColours("19 PRO"))
     }
@@ -101,6 +101,7 @@ class LabelTablesTest {
         assertEquals("블랙 티타늄", LabelTables.appleColourKo("BLACK TITANIUM"))
         assertEquals("딥 블루", LabelTables.appleColourKo("Deep Blue"))
         assertEquals("실버", LabelTables.appleColourKo("SILVER"))
+        assertEquals("버건디", LabelTables.appleColourKo("BURGUNDY"))
         // 모르는 낱말은 영어 그대로(아는 낱말만 바꿔요)
         assertEquals("Foo 블랙", LabelTables.appleColourKo("Foo Black"))
     }
@@ -153,7 +154,7 @@ class LabelTablesTest {
     @Test fun watchRowsAndNewLetters() {
         val w40 = LabelTables.galaxy("L345N")!!
         assertEquals("갤럭시 워치9 40mm LTE", w40.name)
-        assertEquals(mapOf("ZE" to "크림"), w40.colours)
+        assertEquals(mapOf("ZE" to "크림", "ZK" to "그라파이트"), w40.colours) // 그라파이트: 0.1.0 시험4 매장 라벨
         assertEquals(mapOf('A' to "32GB"), w40.storage)
         assertEquals("갤럭시 워치9 44mm LTE", LabelTables.galaxy("L355N")!!.name)
         assertEquals("256GB", LabelTables.galaxy("S942N")!!.storage['W'])
@@ -168,5 +169,16 @@ class LabelTablesTest {
         assertFalse("코발트 바이올렛" in all)   // 빈칸 뺀 것만
         assertFalse("제조연월" in all)
         assertTrue(all.size >= 60)
+    }
+
+    @Test fun iphoneColourSnapsOneLetterToTable() {
+        // 0.1.0 시험4: `Burgundy`가 한 번 `Burqundy`로 읽혀서 다른 값의 표가 됐어요(2 대 1이라 안 정해짐)
+        assertEquals("BURGUNDY", LabelTables.iphoneColour("18 PRO", "BURQUNDY"))
+        assertEquals("BURGUNDY", LabelTables.iphoneColour("18 PRO", "BURGUNDY"))
+        assertEquals("SPACE BLACK", LabelTables.iphoneColour("AIR", "SPACE BLAK"))   // 글자 하나 빠짐
+        assertEquals("WHITE", LabelTables.iphoneColour("16", "WHITTE"))              // 글자 하나 더해짐
+        assertEquals("BURQUNDY", LabelTables.iphoneColour("19 PRO", "BURQUNDY"))     // 표에 없는 모델은 그대로
+        assertEquals("BRONZE", LabelTables.iphoneColour("18 PRO", "BRONZE"))         // 표에 없는 새 색도 그대로(두 글자 넘게 달라요)
+        assertEquals("GOLD", LabelTables.iphoneColour("14 PRO", "GOLD"))
     }
 }

@@ -223,10 +223,10 @@ class LiveScanActivity : AppCompatActivity() {
     private var shownTextState: TextState? = null
 
     /**
-     * "끝" 신호를 기다리는 폰(사장님 제안, [doneSignal]): 자동으로 들어간 폰의 번호와 들어간 시각. 화면 스레드만 써요.
-     * 신호를 울리거나, 다음 폰이 들어오거나 그 폰을 지우거나 고치면(마지막 폰이 아니게 되면) 지워요. 폰마다 신호는 한 번이에요.
+     * "끝" 신호를 기다리는 폰들(사장님 제안. 0.1.0 시험4부터 잇달아 넣은 폰을 함께 기다려요, [DoneWait]): 자동으로 들어간 폰 번호와 마지막으로 넣은 시각.
+     * 화면 스레드만 써요. 울리면 비우고, 지우거나 고친 폰은 빠져요. 폰마다 신호는 한 번이에요.
      */
-    private var waiting: Pair<String, Long>? = null
+    private val waiting = DoneWait()
 
     /** 기다려도 이름이 안 나와서 짧게 두 번 울린 폰 번호: 번호 밑 줄이 [TEXT_SHOW_LABEL]이에요(읽기는 뒤에서 계속돼요). 화면 스레드만 써요. */
     private val noName = HashSet<String>()
@@ -1090,8 +1090,8 @@ class LiveScanActivity : AppCompatActivity() {
                     pauseUntil = now + CONFIRM_PAUSE_MS
                     okText = "✔ $brand $number"
                     okUntil = now + 1500
-                    // 울리지 않고 기다려요(앞 폰의 신호는 조용히 버려요). 시간이 다 되면 doneTick이 다시 그려요
-                    waiting = number to now
+                    // 울리지 않고 기다려요(앞 폰들과 함께: 모두 이름이 나오거나, 이 폰을 넣은 뒤 6초). 시간이 다 되면 doneTick이 다시 그려요
+                    waiting.add(number, now)
                     guideLayer.removeCallbacks(doneTick)
                     guideLayer.postDelayed(doneTick, DONE_WAIT_MS + 30)
                     render(flash = true)
@@ -1136,18 +1136,20 @@ class LiveScanActivity : AppCompatActivity() {
     private fun render(flash: Boolean = false) {
         val items = phones.items
         val last = items.lastOrNull()
-        // 글씨 읽기를 못 쓰는 동안(부품 내려받는 중, 플레이 서비스가 없는 폰)에는 그렇다고 한 줄 보여요
         val textState = textState()
         shownTextState = textState
+        val names = labelNames(items)
+        // 끝 신호([doneCheck]). 마지막 폰이 아닌 앞 박스가 아직 이름이 없으면 아래 칸에 그렇다고 보여요(진동 올 때까지 대고 있게)
+        val othersUnnamed = doneCheck(items, names, textState).count { it != last?.number }
+        // 글씨 읽기를 못 쓰는 동안(부품 내려받는 중, 플레이 서비스가 없는 폰)에는 그렇다고 한 줄 보여요
         textNote.text = when (textState) {
             TextState.PREPARING -> TEXT_PREPARING
             TextState.NEEDS_INTERNET -> TEXT_NEEDS_INTERNET
             TextState.UNAVAILABLE -> TEXT_UNAVAILABLE
-            TextState.READY -> ""
+            TextState.READY -> if (othersUnnamed > 0) waitingNote(othersUnnamed) else ""
         }
-        textNote.visibility = if (textState == TextState.READY) View.GONE else View.VISIBLE
+        textNote.visibility = if (textNote.text.isEmpty()) View.GONE else View.VISIBLE
         if (last == null) {
-            waiting = null // 기다리던 폰을 지웠어요: 조용히 버려요
             latestNumber.text = "아직 없어요"
             latestHow.text = "라벨을 네모 안에 맞추면 여기에 번호가 나와요"
             latestHow.setTypeface(null, Typeface.NORMAL)
@@ -1157,9 +1159,8 @@ class LiveScanActivity : AppCompatActivity() {
             latestNumber.text = "${last.brand} ${last.number}"
             // 번호 밑 줄: 모델 이름 + 어디서 왔는지(진한 글씨), 아니면 무엇을 하면 되는지. 직접 넣거나 고친 폰은 그렇다고 하고 이름만 붙여요.
             // 이름 찾는 순서(0.0.14): 자기 라벨 → 이름표의 상품 바코드 → 같은 상품 바코드 박스 → 이름표의 모델 코드 → 같은 모델 코드 박스.
-            val (model, source) = LabelNames.line(labelNames(items)[last.number], modelKeys.keysFor(last), modelBook, LineStyle.LIVE)
+            val (model, source) = LabelNames.line(names[last.number], modelKeys.keysFor(last), modelBook, LineStyle.LIVE)
             val named = model.state == ModelState.NAMED
-            doneCheck(last, named, textState)
             val name = model.text + (source?.let { " · $it" } ?: "")
             latestHow.text = when (last.source) {
                 "직접" -> "직접 넣었어요" + (if (named) " · $name" else "")
@@ -1185,26 +1186,27 @@ class LiveScanActivity : AppCompatActivity() {
     }
 
     /**
-     * 화면 스레드: 마지막 폰 [last]가 "끝" 신호를 기다리는 폰이면 [doneSignal]을 보고 울려요([render]가 이름을 정한 뒤에 불러요).
-     * NAMED는 '삑' + 진동 한 번([signal]), NO_NAME은 짧은 진동 두 번([signalNoName])이고 둘 다 기다림을 끝내요.
-     * 마지막 폰이 기다리는 폰이 아니면(다음 폰이 들어옴, 그 폰을 지우거나 고침) 조용히 버려요.
+     * 화면 스레드: "끝" 신호를 기다리는 폰들([waiting])을 보고 울려요([render]가 부르고, 폰마다 이름은 [names]로 정해요).
+     * 모두 이름이 나오면 '삑' + 진동 한 번([signal]), 마지막으로 넣은 뒤 [DONE_WAIT_MS]가 지나면 짧은 진동 두 번([signalNoName])이고
+     * 이름이 없는 폰들을 [noName]에 적어요. 지우거나 고친 폰은 조용히 빠져요. 아직 기다리면 이름이 없는 번호들을 돌려줘요(아래 칸 안내).
      */
-    private fun doneCheck(last: Phone, named: Boolean, textState: TextState) {
-        val (number, since) = waiting ?: return
-        if (last.number != number || last.source != "자동") {
-            waiting = null
-            return
-        }
-        when (doneSignal(named, textState == TextState.READY, SystemClock.elapsedRealtime() - since)) {
-            Done.WAIT -> return
+    private fun doneCheck(items: List<Phone>, names: Map<String, LabelName?>, textState: TextState): List<String> {
+        val auto = items.filter { it.source == "자동" }.associateBy { it.number }
+        val check = waiting.check(
+            { n -> auto[n]?.let { p -> LabelNames.line(names[p.number], modelKeys.keysFor(p), modelBook, LineStyle.LIVE).first.state == ModelState.NAMED } },
+            textState == TextState.READY,
+            SystemClock.elapsedRealtime(),
+        )
+        when (check.done) {
+            Done.WAIT -> return check.unnamed
             Done.NAMED -> signal()
             Done.NO_NAME -> {
-                noName += number
+                noName += check.unnamed
                 signalNoName()
             }
         }
-        waiting = null
         guideLayer.removeCallbacks(doneTick)
+        return emptyList()
     }
 
     /**

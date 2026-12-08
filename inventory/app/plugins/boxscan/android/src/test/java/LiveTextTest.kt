@@ -295,6 +295,32 @@ class LiveTextTest {
         assertTrue("${texts(root(activity))}", texts(root(activity)).contains(LiveScanActivity.TEXT_SHOW_LABEL))
     }
 
+    @Test fun sweepWaitsForEveryBox() {
+        // 0.1.0 시험4(매장 27대): 박스를 잇달아 비추면 마지막 박스만 기다려서 앞 박스는 라벨을 한두 번만 읽고 지나갔어요.
+        // 이제 앞 박스까지 이름이 나와야 '삑' + 진동 한 번이고, 그동안 아래 칸에 앞 박스를 읽는 중이라고 보여요
+        reader = FakeTextReader(TextState.READY, emptyList())
+        val activity = launch()
+        val first = galaxyNumber(FakeLabel.S947) // 모델 코드 없는 줄 바코드: 라벨 글씨로만 이름이 나와요
+        engine.next = listOf(first)
+        activity.analyze(WhiteFrame())
+        waitUntil("앞 박스 첫 읽기") { reader.reads.get() == 1 }
+        waitUntil("앞 박스 첫 읽기를 표에 넣음") { textIdle(activity) }
+        idle()
+        org.robolectric.shadows.ShadowSystemClock.advanceBy(java.time.Duration.ofMillis(1100))
+        engine.next = listOf(galaxyNumber(FakeLabel.A17B)) // 모델 코드 SMA175AA: 바로 이름이 나와요(⑥)
+        activity.analyze(WhiteFrame())
+        waitUntil("둘째 박스") { texts(root(activity)).any { it.contains("갤럭시 7778889") } }
+        waitUntil("둘째 박스 읽기를 표에 넣음") { textIdle(activity) }
+        idle()
+        assertNull("앞 박스가 아직이라 안 울려요", vibration())
+        assertTrue("${texts(root(activity))}", texts(root(activity)).contains(waitingNote(1)))
+        // 앞 박스를 다시 비추면 라벨 이름이 나오고 그때 한 번 울려요
+        reader.lines = FakeTextReader.A17_GREY
+        readUntil(activity, first, reader.reads.get() + 1)
+        waitUntil("앞 박스 이름이 나오고 울림") { vibration() == ONE_BUZZ }
+        assertFalse("${texts(root(activity))}", texts(root(activity)).contains(waitingNote(1)))
+    }
+
     @Test fun vibratesAtOnceWithoutEngine() {
         // 글씨 읽기를 못 쓰면 기다려도 소용없어서 읽히는 순간 울려요(지금 그대로). 이름이 없는 박스도요
         reader = FakeTextReader(TextState.UNAVAILABLE, emptyList())

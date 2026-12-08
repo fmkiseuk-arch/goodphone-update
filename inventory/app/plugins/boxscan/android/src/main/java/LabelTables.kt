@@ -51,7 +51,7 @@ object LabelTables {
         "F971N|갤럭시 Z 폴드8|LV 라벤더, ZK 그라파이트, ZW 크림, ZG 피스타치오|P 256GB, I 512GB, V 1TB",
         "F976N|갤럭시 Z 폴드8 울트라|ZV 바이올렛 쉐도우, ZK 그라파이트, ZW 크림, DG 그린 쉐도우|P 256GB, I 512GB, V 1TB",
         // 워치9 LTE(0.1.0): 삼성 판매 페이지(SM-L355NZSAKOO)·사장님 라벨(SM-L345NZEAKOD / ZE 크림 / 32GB)에서 확인한 색만
-        "L345N|갤럭시 워치9 40mm LTE|ZE 크림|A 32GB",
+        "L345N|갤럭시 워치9 40mm LTE|ZE 크림, ZK 그라파이트|A 32GB", // ZK: 0.1.0 시험4 매장 라벨(SM-L345NZKAKOC / ZK 그라파이트)
         "L355N|갤럭시 워치9 44mm LTE|ZS 실버|A 32GB",
     )
 
@@ -64,7 +64,7 @@ object LabelTables {
         )
     }
 
-    /** 라벨 표기 모델(대문자, 빈칸 하나) → 그 모델의 색(라벨 표기 대문자). 18 Pro는 사장님 라벨에서 본 두 색만 넣었어요. */
+    /** 라벨 표기 모델(대문자, 빈칸 하나) → 그 모델의 색(라벨 표기 대문자). 18 Pro는 사장님 라벨에서 본 세 색만 넣었어요(버건디는 0.1.0 시험4 매장 라벨). */
     private val IPHONE: Map<String, Set<String>> = listOf(
         "13, 13 MINI|MIDNIGHT, STARLIGHT, BLUE, PINK, GREEN, (PRODUCT)RED",
         "13 PRO, 13 PRO MAX|GRAPHITE, GOLD, SILVER, SIERRA BLUE, ALPINE GREEN",
@@ -78,7 +78,7 @@ object LabelTables {
         "17|BLACK, WHITE, MIST BLUE, SAGE, LAVENDER",
         "AIR|SPACE BLACK, CLOUD WHITE, LIGHT GOLD, SKY BLUE",
         "17 PRO, 17 PRO MAX|SILVER, COSMIC ORANGE, DEEP BLUE",
-        "18 PRO|BLACK, SILVER",
+        "18 PRO|BLACK, SILVER, BURGUNDY",
     ).flatMap { row ->
         val (models, colours) = row.split('|')
         val set = colours.split(',').map { it.trim() }.toSet()
@@ -96,7 +96,7 @@ object LabelTables {
         "YELLOW" to "옐로", "PURPLE" to "퍼플", "RED" to "레드", "ORANGE" to "오렌지", "MIDNIGHT" to "미드나이트", "STARLIGHT" to "스타라이트",
         "GRAPHITE" to "그래파이트", "TITANIUM" to "티타늄", "NATURAL" to "내추럴", "DESERT" to "데저트", "TEAL" to "틸", "ULTRAMARINE" to "울트라마린",
         "SAGE" to "세이지", "LAVENDER" to "라벤더", "SPACE" to "스페이스", "DEEP" to "딥", "LIGHT" to "라이트", "CLOUD" to "클라우드", "SKY" to "스카이",
-        "COSMIC" to "코스믹", "MIST" to "미스트", "SIERRA" to "시에라", "ALPINE" to "알파인", "GRAY" to "그레이", "GREY" to "그레이",
+        "COSMIC" to "코스믹", "BURGUNDY" to "버건디", "MIST" to "미스트", "SIERRA" to "시에라", "ALPINE" to "알파인", "GRAY" to "그레이", "GREY" to "그레이",
     )
 
     /** 갤럭시 모델(모델 4자 + 지역 1자, 예 `A175N`). 표에 없으면 null. */
@@ -108,6 +108,28 @@ object LabelTables {
      */
     internal val galaxyColours: Set<String> =
         GALAXY.values.flatMap { it.colours.values }.map { name -> name.filterNot { it.isWhitespace() } }.toSet()
+
+    /**
+     * 아이폰 라벨에서 읽은 색(대문자)을 표의 색으로 맞춰요(0.1.0 시험4: `Burgundy`가 한 번 `Burqundy`로 읽혀서 다른 값의 표가 됐고 2 대 1이라 안 정해졌어요).
+     * 표에 있는 모델이고 표의 색 가운데 글자 하나만 다른(바뀜·빠짐·더해짐) 색이 하나뿐이면 그 색, 아니면 읽은 그대로(표에 없는 새 색도 그대로 표가 돼요).
+     */
+    fun iphoneColour(model: String, colour: String): String {
+        val known = iphoneColours(model) ?: return colour
+        if (colour in known) return colour
+        return known.filter { oneEdit(it, colour) }.singleOrNull() ?: colour
+    }
+
+    /** [a]와 [b]가 글자 하나만 다른지(바뀜·빠짐·더해짐 하나). 같으면 아니에요. */
+    private fun oneEdit(a: String, b: String): Boolean {
+        if (a == b || kotlin.math.abs(a.length - b.length) > 1) return false
+        var i = 0
+        while (i < a.length && i < b.length && a[i] == b[i]) i++
+        return when {
+            a.length == b.length -> a.substring(i + 1) == b.substring(i + 1)
+            a.length > b.length -> a.substring(i + 1) == b.substring(i)
+            else -> a.substring(i) == b.substring(i + 1)
+        }
+    }
 
     /** 아이폰 모델(라벨 표기를 대문자·빈칸 하나로, 예 `18 PRO`)의 색들. 표에 없으면 null. */
     fun iphoneColours(model: String): Set<String>? = IPHONE[model.uppercase().trim().replace(Regex("\\s+"), " ")]
