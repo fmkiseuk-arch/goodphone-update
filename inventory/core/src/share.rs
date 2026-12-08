@@ -45,9 +45,10 @@ fn code_of<'a>(p: &'a Listed, analysis: &'a Analysis) -> Option<&'a str> {
     p.code.as_deref().or_else(|| unit_of(p, analysis).and_then(|u| u.code.as_deref()))
 }
 
-/// 보내는 글. 첫 줄은 몇 대인지, 이름이 하나라도 있으면 둘째 줄에 모델별 대수
-/// (`모델별 · 이름 n대 · … · 모델 모름 n대`, 많은 순, 같으면 먼저 나온 순), 그 아래로 한 줄에 한 대씩:
+/// 보내는 글. 첫 줄은 몇 대인지, 그 아래로 한 줄에 한 대씩:
 /// `번호. 브랜드 폰클번호 · 이름(없으면 모델 코드) (직접 넣음 / 고침)`.
+/// 이름이 하나라도 있으면 목록 끝에 빈 줄 하나, `모델별 대수`, 모델마다 한 줄 `· 이름 n대`
+/// (많은 순, 같으면 먼저 나온 순, 이름이 없는 폰은 `모델 모름`). 0.1.0 시험3 사장님: 번호 목록이 먼저, 요약은 줄을 나눠서.
 /// 이름은 사장님이 이름표에 적은 것, 모델 코드는 **그 번호의 바코드 자체에서 나온 것**("SMS942EV")만 적어요.
 /// 상품 바코드·IMEI 숫자는 적지 않아요(그 정보는 같이 보내는 라벨 사진에 찍혀 있어요).
 pub fn share_text(phones: &[Listed], analysis: &Analysis) -> String {
@@ -62,19 +63,6 @@ pub fn share_text(phones: &[Listed], analysis: &Analysis) -> String {
     } else {
         format!("굳폰 재고 {}대 ({})", phones.len(), brands.join(" · "))
     }];
-    if phones.iter().any(|p| name_of(p).is_some()) {
-        let mut models: Vec<(&str, usize)> = Vec::new();
-        for p in phones {
-            let name = name_of(p).unwrap_or("모델 모름");
-            match models.iter_mut().find(|(n, _)| *n == name) {
-                Some(found) => found.1 += 1,
-                None => models.push((name, 1)),
-            }
-        }
-        models.sort_by(|a, b| b.1.cmp(&a.1)); // 안정 정렬이라 같은 수는 먼저 나온 순서 그대로예요
-        let parts: Vec<String> = models.iter().map(|(name, n)| format!("{name} {n}대")).collect();
-        lines.push(format!("모델별 · {}", parts.join(" · ")));
-    }
     for (i, p) in phones.iter().enumerate() {
         let mut line = format!("{}. {} {}", i + 1, p.brand, p.number);
         if let Some(model) = name_of(p).or_else(|| code_of(p, analysis)) {
@@ -87,6 +75,20 @@ pub fn share_text(phones: &[Listed], analysis: &Analysis) -> String {
             _ => {}
         }
         lines.push(line);
+    }
+    if phones.iter().any(|p| name_of(p).is_some()) {
+        let mut models: Vec<(&str, usize)> = Vec::new();
+        for p in phones {
+            let name = name_of(p).unwrap_or("모델 모름");
+            match models.iter_mut().find(|(n, _)| *n == name) {
+                Some(found) => found.1 += 1,
+                None => models.push((name, 1)),
+            }
+        }
+        models.sort_by(|a, b| b.1.cmp(&a.1)); // 안정 정렬이라 같은 수는 먼저 나온 순서 그대로예요
+        lines.push(String::new());
+        lines.push("모델별 대수".to_string());
+        lines.extend(models.iter().map(|(name, n)| format!("· {name} {n}대")));
     }
     lines.join("\n")
 }

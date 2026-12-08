@@ -168,7 +168,7 @@ fn iphone(serial: &str, y: f32) -> Vec<Read> {
     assert_eq!(share_text(&[listed("갤럭시", "1234567", "고침", None)], &none), "굳폰 재고 1대 (갤럭시 1)\n1. 갤럭시 1234567 (고침)");
 }
 
-// --- 0.0.13 모델 이름: 이름표의 이름("모델 색상 용량")이 있으면 모델 코드 대신 적고, 둘째 줄에 모델별 대수를 적어요 ---
+// --- 0.0.13 모델 이름: 이름표의 이름("모델 색상 용량")이 있으면 모델 코드 대신 적고, 번호 목록 끝에 모델별 대수를 적어요(0.1.0 시험3부터) ---
 
 #[test] fn names_replace_codes_and_summary_counts_models() {
     // 모델별 대수는 많은 순, 같으면 먼저 나온 순. 이름이 없는 폰은 "모델 모름"으로 묶어요.
@@ -183,13 +183,35 @@ fn iphone(serial: &str, y: f32) -> Vec<Read> {
     assert_eq!(
         share_text(&phones, &none),
         "굳폰 재고 5대 (아이폰 2 · 갤럭시 3)\n\
-         모델별 · 모델 모름 2대 · 갤럭시 A17 128GB 2대 · 아이폰 18 Pro 실버 256GB 1대\n\
          1. 아이폰 QW3RT5YU8P · 아이폰 18 Pro 실버 256GB\n\
          2. 갤럭시 7654321 · SMS942EV\n\
          3. 갤럭시 1234567 · 갤럭시 A17 128GB\n\
          4. 아이폰 ZX9CV2BN4M\n\
-         5. 갤럭시 1112223 · 갤럭시 A17 128GB"
+         5. 갤럭시 1112223 · 갤럭시 A17 128GB\n\
+         \n\
+         모델별 대수\n\
+         · 모델 모름 2대\n\
+         · 갤럭시 A17 128GB 2대\n\
+         · 아이폰 18 Pro 실버 256GB 1대"
     );
+}
+
+#[test] fn the_numbered_list_comes_first_and_the_summary_has_one_model_per_line() {
+    // 0.1.0 시험3 사장님: "메인은 넘버링되어 있는 거 먼저 하고 요약본", 요약은 한 줄에 한 모델(한 줄로 이어 붙이면 보기 어려워요).
+    // 첫 줄(몇 대)은 그대로, 그 아래 번호 목록, 빈 줄 하나, "모델별 대수", 모델마다 `· 이름 n대`.
+    let none = Analysis { units: vec![], not_phone: vec![] };
+    let phones = vec![
+        keyed("갤럭시", "0110781", Some("갤럭시 Z 플립8 크림 256GB"), None),
+        keyed("갤럭시", "1077601", Some("갤럭시 Z 폴드8 울트라 바이올렛 쉐도우 256GB"), Some("SMF976AV")),
+        keyed("갤럭시", "0187647", Some("갤럭시 Z 플립8 크림 256GB"), Some("SMF776AW")),
+    ];
+    let text = share_text(&phones, &none);
+    let lines: Vec<&str> = text.lines().collect();
+    assert_eq!(lines[0], "굳폰 재고 3대 (갤럭시 3)");
+    assert_eq!(lines[1], "1. 갤럭시 0110781 · 갤럭시 Z 플립8 크림 256GB");
+    assert_eq!(lines[3], "3. 갤럭시 0187647 · 갤럭시 Z 플립8 크림 256GB");
+    assert_eq!(&lines[4..], ["", "모델별 대수", "· 갤럭시 Z 플립8 크림 256GB 2대", "· 갤럭시 Z 폴드8 울트라 바이올렛 쉐도우 256GB 1대"]);
+    assert!(!text.contains("모델별 ·"), "{text}");
 }
 
 #[test] fn code_from_the_phone_is_used_without_analysis() {
