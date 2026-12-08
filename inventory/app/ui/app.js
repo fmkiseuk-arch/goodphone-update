@@ -473,7 +473,7 @@ function sameLabel(label, typed) {
   return !galaxyLabelKey(label.key) || tierOf(label.model) === tierOf(typed.model);
 }
 
-/** 모델별 대수: 많은 순, 같으면 먼저 나온 순. 이름이 없는 폰은 "모델 모름"으로 묶어요(보내는 글의 둘째 줄과 같아요). */
+/** 모델별 대수: 많은 순, 같으면 먼저 나온 순. 이름이 없는 폰은 "모델 모름"으로 묶어요(보내는 글 끝의 모델별 대수와 같은 셈이에요). */
 function modelSummary(phones) {
   const counts = [];
   for (const p of phones) {
