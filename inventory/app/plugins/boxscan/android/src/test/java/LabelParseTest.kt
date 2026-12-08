@@ -509,4 +509,30 @@ class LabelParseTest {
         // `용` 없이 `7` 뒤 한글은 색 줄이 아니에요
         assertNull(galaxy("SM-F776NZWAKOD", "제조 7크림", "(256GB)"))
     }
+
+    // ---- 0.1.0 시험4(매장 27대) ----
+
+    @Test fun iphoneColourMisreadVotesForTheTableColour() {
+        // `Burgundy`가 한 번 `Burqundy`로 읽혀도 같은 값의 표예요
+        val r = LabelParse.parse("아이폰", lines("MABC4KH/A İPhone 18 Pro, Burqundy, 256GB Model A0000"))!!
+        assertEquals("IPHONE|18 PRO|BURGUNDY|256GB", r.vote)
+        assertEquals(ModelName("아이폰 18 Pro", "버건디", "256GB"), r.name)
+    }
+
+    @Test fun watch40Graphite() {
+        val w = voted(galaxy("이통사용", "SM-L345NZKAKOC", "ZK 그라파이트", "32GB"))
+        assertTrue(w.sure)
+        assertEquals(ModelName("갤럭시 워치9 40mm LTE", "그라파이트", "32GB"), w.name)
+    }
+
+    @Test fun capacityUnitLostIsBlurry() {
+        // `(256GB)`의 단위가 `0`·`G` 하나로 읽힌 것(`(2560)`): 표의 용량과 같으면 흐린 용량(한 표)
+        for (cap in listOf("제조연 202609 (2560)", "(256O)", "(256G)", "(2580)")) {
+            val r = voted(galaxy("SM-S731NDBWKOD", "자가유통용 /네이비", cap))
+            assertEquals(cap, ModelName("갤럭시 S25 FE", "네이비", "256GB"), r.name)
+            assertFalse(cap, r.sure)
+        }
+        assertNull(galaxy("SM-F971NZKPKOD", "자가유통용 / 그라파이트", "(5120)"))     // 다른 용량(표는 256GB)이면 표 없음
+        assertNull(galaxy("SM-F776NZWAKOD", "자가유통용 / 크림", "(256)"))           // 단위가 아예 없으면 지금처럼 아니에요(지킴)
+    }
 }

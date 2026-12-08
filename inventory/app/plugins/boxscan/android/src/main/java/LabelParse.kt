@@ -158,6 +158,9 @@ object LabelParse {
     /** 흐린 용량(0.1.0): 괄호 안 숫자 3자리 + GB 단위(위의 오독 모양까지). 숫자가 있는 용량이 아닐 때 [blurryCapacity]가 봐요. */
     private val CAPACITY_BLURRY = Regex("[(\\[{]\\s*(\\d{3})\\s*(?:G[B8D0OA]|6B|68)\\s*[)\\]}]")
 
+    /** 단위가 글자 하나로 읽힌 용량(0.1.0 시험4: `(256GB)` → `(2560)`·`(256G)`): 괄호 안 숫자 3자리 + `0`·`O`·`G` 하나. 흐린 용량으로만 봐요([blurryCapacity]). */
+    private val CAPACITY_UNIT_LOST = Regex("[(\\[{]\\s*(\\d{3})\\s*[0OG]\\s*[)\\]}]")
+
     /** 괄호 없는 용량(0.1.0, 워치 라벨 `32GB`): 앞뒤가 숫자·영문이 아니에요. 용량이 하나뿐인 워치 모델([oneCapacityWatch])만 받아요. */
     private val CAPACITY_BARE = Regex("(?<![0-9A-Z])(\\d{2,4})\\s*GB(?![0-9A-Z])")
 
@@ -240,14 +243,18 @@ object LabelParse {
     }
 
     /**
-     * 흐린 용량(0.1.0, 앱 표 모델에서 있는 용량이 하나도 안 읽혔을 때만): 줄들의 `(` + 숫자 3자리 + GB 단위 + `)`가 하나이고(`(258G0)`),
-     * 그 숫자가 표의 그 SKU 용량 [tableCapacity]와 숫자 하나만 다르고 그 모델의 다른 용량과는 하나 차이가 아니면 [tableCapacity].
+     * 흐린 용량(0.1.0, 앱 표 모델에서 있는 용량이 하나도 안 읽혔을 때만): 줄들의 `(` + 숫자 3자리 + GB 단위 + `)`가 하나이고(`(258G0)`,
+     * 0.1.0 시험4: 단위가 글자 하나로 읽힌 `(2560)`도 [CAPACITY_UNIT_LOST]),
+     * 그 숫자가 표의 그 SKU 용량 [tableCapacity]와 같거나 숫자 하나만 다르고 그 모델의 다른 용량과는 그렇지 않으면 [tableCapacity].
      * 아니면 null(다른 용량에 가까우면 의심이 아니라 용량이 없는 읽기예요). 흐린 용량은 표의 용량을 맞다고만 할 수 있어요.
      */
     private fun blurryCapacity(lines: List<TextLine>, model: GalaxyModel, tableCapacity: String): String? {
         if (!tableCapacity.endsWith("GB")) return null
-        val n = lines.flatMap { l -> CAPACITY_BLURRY.findAll(l.text.uppercase()).map { it.groupValues[1] }.toList() }.distinct().singleOrNull() ?: return null
-        fun oneOff(other: String) = other.endsWith("GB") && other.length - 2 == n.length && n.indices.count { n[it] != other[it] } == 1
+        val n = lines.flatMap { l ->
+            val t = l.text.uppercase()
+            (CAPACITY_BLURRY.findAll(t) + CAPACITY_UNIT_LOST.findAll(t)).map { it.groupValues[1] }.toList()
+        }.distinct().singleOrNull() ?: return null
+        fun oneOff(other: String) = other.endsWith("GB") && other.length - 2 == n.length && n.indices.count { n[it] != other[it] } <= 1
         if (!oneOff(tableCapacity)) return null
         if (model.storage.values.any { it != tableCapacity && oneOff(it) }) return null
         return tableCapacity
@@ -409,7 +416,8 @@ object LabelParse {
         val colour = m.groupValues[2].replace(Regex("\\s+"), " ").trim()
         val cap = capacity(m.groupValues[3].toIntOrNull() ?: return null, m.groupValues[4].startsWith("T")) ?: return null
         if (colour.isEmpty()) return null
-        return Triple(model, colour, cap)
+        // 표에 있는 모델이면 글자 하나 오독을 표의 색으로(0.1.0 시험4 `Burqundy`)
+        return Triple(model, LabelTables.iphoneColour(model, colour), cap)
     }
 
     /**
