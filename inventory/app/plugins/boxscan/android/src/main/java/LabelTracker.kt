@@ -125,6 +125,10 @@ class LabelTracker(private val clock: () -> Long = { SystemClock.elapsedRealtime
     @Synchronized
     fun attempts(number: String): Int = entries[number]?.attempts ?: 0
 
+    /** 다 보이는 라벨을 읽은 횟수(라벨 글씨 칸이 조금 잘린 채 읽은 것은 빼요. 후속 검토 C6: 찍는 화면이 "가까이"라고 할지 볼 때 써요). */
+    @Synchronized
+    fun whole(number: String): Int = entries[number]?.whole ?: 0
+
     /** 표와 어긋난 읽기 수. */
     @Synchronized
     fun doubts(number: String): Int = entries[number]?.doubts ?: 0

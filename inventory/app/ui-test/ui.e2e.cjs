@@ -144,6 +144,28 @@ async function main() {
     check((await shownOn(1)) === '갤럭시 Z 폴드8 울트라 / 네모 코드', `다른 박스의 이름이 바뀌었어요: ${await shownOn(1)}`);
     await clean(step);
 
+    step = '1d. 후속 검토 P1: 옮기지 않을 박스의 색 없는 이름 → 상품 바코드 칸';
+    await open('doubtcolour');
+    await visible('result');
+    await cardOf(1).locator('.model').waitFor();
+    check((await shownOn(0)) === '갤럭시 S25 네이비 256GB / 라벨 글씨', `자기 라벨 이름이 달라요: ${await shownOn(0)}`);
+    // 색이 둘일 수 있는 모델 코드라서 같은 모델 코드 박스에서 옮긴 이름에는 색이 없어요
+    check((await shownOn(1)) === '갤럭시 S25 256GB / 같은 모델 박스', `label_doubt 박스의 이름이 달라요: ${await shownOn(1)}`);
+    // 그 박스의 처음 보는 상품 바코드 칸이 있어야 색을 적을 수 있어요(완성본 전에는 이름이 없어서 칸이 있던 박스예요). 사진과 맞을 때만 저장하는 칸이에요
+    const doubtCard = page.locator('#naming-list article.naming[data-key="8800000000022"]');
+    check((await doubtCard.count()) === 1, `옮기지 않을 박스의 상품 바코드 칸이 ${await doubtCard.count()}개예요`);
+    check((await page.locator('#naming-list article.naming').count()) === 1, `이름 붙이기 칸이 ${await page.locator('#naming-list article.naming').count()}개예요`);
+    check((await doubtCard.locator('.in-colour').count()) === 1, '상품 바코드 칸에 색상 칸이 없어요');
+    check((await doubtCard.locator('button.drop').count()) === 1, '상품 바코드 칸에 [숫자가 달라요]가 없어요');
+    await doubtCard.locator('.in-model').fill('갤럭시 S25');
+    await doubtCard.locator('.in-colour').fill('아이스블루');
+    await doubtCard.locator('.in-capacity').fill('256GB');
+    await doubtCard.locator('button.save').click();
+    await page.waitForFunction(() => document.querySelectorAll('#naming-list article.naming').length === 0);
+    check((await shownOn(1)) === '갤럭시 S25 아이스블루 256GB / 이름표', `색을 적은 뒤의 이름이 달라요: ${await shownOn(1)}`);
+    check((await shownOn(0)) === '갤럭시 S25 네이비 256GB / 라벨 글씨', `다른 박스의 이름이 바뀌었어요: ${await shownOn(0)}`);
+    await clean(step);
+
     step = '2. 로그인';
     await open('login');
     await visible('inv-login');

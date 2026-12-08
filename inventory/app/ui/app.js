@@ -405,7 +405,7 @@ function copied(key, ctx = current) {
  * 상품 바코드가 옆 박스 것으로 드러난 폰은 찍는 화면이 gtin을 빼고 보내요(여기서는 상품 바코드가 없는 폰과 같아요).
  * 돌려줘요: text·state(modelLine과 같아요), name({model, colour, capacity}), source(출처 글. 0.0.13과 예전 결과는 없어요),
  * from(own·gtin·code·matrix), fixKey([이름 고치기]가 적을 열쇠. 자기 라벨이면 라벨 열쇠, 부품 번호를 못 읽은 아이폰과 네모 코드 이름은 null),
- * labelKey(이 이름을 정하는 라벨 열쇠: 그 이름을 고치면 이 폰도 바뀌어요).
+ * labelKey(이 이름을 정하는 라벨 열쇠: 그 이름을 고치면 이 폰도 바뀌어요), sameCode(⑤로 붙은 이름일 때만 true).
  * [ctx] = 맥락 {scan: {label_keys}, dropped, rejected}(기본은 지금 결과 화면 current. 입고 2/3은 그 목록의 맥락이에요).
  */
 function nameInfo(p, ctx = current) {
@@ -432,7 +432,8 @@ function nameInfo(p, ctx = current) {
   if (byGtin) return fromLabel(byGtin, byGtin.label_key, FROM.SAME, 'gtin', k.gtin);
   if (k.code && book.has(k.code)) return named(book.get(k.code), FROM.BOOK, 'code', k.code);
   const byCode = copied(k.code, ctx);
-  if (byCode) return fromLabel(byCode, byCode.label_key, FROM.SAME, 'code', k.code);
+  // sameCode = ⑤로 붙은 이름(이름 붙이기 칸을 정할 때 봐요: namingNeeds)
+  if (byCode) return { ...fromLabel(byCode, byCode.label_key, FROM.SAME, 'code', k.code), sameCode: true };
   // ⑥ [이름 고치기]는 그 모델 코드로 이름표에 적어요(그다음부터는 ④가 이겨요)
   if (labelled(p) && k.code && p.code_name && p.code_name.model) return named(p.code_name, FROM.CODE, 'code', k.code);
   // ⑦ 모델만 아는 이름이에요. 네모 코드 앞 3자는 열쇠가 아니라서 [이름 고치기]가 없어요(모델 코드가 있으면 이름 붙이기 칸에서 그 코드로 적어요)
@@ -573,7 +574,9 @@ function paintCard(card, p) {
  * 처음 보는 열쇠마다(처음 나온 폰 순서) 그 열쇠의 폰들. 0.0.14 결과는 이름이 하나도 없는 폰만 넣어요(스펙 8: 라벨 글씨·같은 모델 박스·
  * 이름표로 이름이 나온 박스는 이름을 붙이지 않아도 돼요). 다만 이름이 색 없는 모델 코드 이름뿐이고 상품 바코드가 처음 보는 것이면
  * 0.0.13처럼 상품 바코드 칸을 둬요: 라벨 글씨를 못 읽을 때(글씨 엔진을 못 쓰는 폰 등) 색을 적을 곳이에요(최종 검토 U3).
- * 옮기지 않을 박스(label_doubt: 상품 바코드가 옆 박스 것일 수 있어요)는 빼요. 0.0.13과 예전 결과는 0.0.13 그대로예요.
+ * 옮기지 않을 박스(label_doubt: 상품 바코드가 옆 박스 것일 수 있어요)는 빼요. 다만 그 색 없는 이름이 같은 모델 코드 박스에서 옮긴 것(⑤)이면
+ * 그 박스에도 칸을 둬요(후속 검토 P1): ⑤가 label_doubt 박스에 붙기 전(0.1.0-5까지)에는 이름이 없어서 칸이 있던 박스이고, 색을 적을 곳이 여기뿐이에요.
+ * 상품 바코드 칸은 사진의 숫자와 같을 때만 저장하는 칸이에요([숫자가 달라요]도 있어요). 0.0.13과 예전 결과는 0.0.13 그대로예요.
  * 완성본: 네모 코드로 모델만 아는 폰(⑦)은 이름이 다 나온 것이 아니라서 넣어요(열쇠가 있으면 그 열쇠로 이름을 붙여요. 네모 코드만 읽힌 폰은 열쇠가 없어요).
  */
 function namingNeeds(phones) {
@@ -582,7 +585,7 @@ function namingNeeds(phones) {
     const k = keysOf(p);
     if (labelled(p)) {
       const info = nameInfo(p);
-      const colourless = info.from === 'code' && !info.name.colour && !p.label_doubt && k.gtin && !book.has(k.gtin);
+      const colourless = info.from === 'code' && !info.name.colour && k.gtin && !book.has(k.gtin) && (!p.label_doubt || info.sameCode === true);
       if (info.state === 'NAMED' && !colourless && info.from !== 'matrix') continue;
     }
     const key = needsKeyOf(k);

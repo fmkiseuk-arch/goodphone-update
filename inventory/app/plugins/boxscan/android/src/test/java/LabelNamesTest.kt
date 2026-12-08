@@ -783,6 +783,16 @@ class LabelNamesTest {
         // 같은 모델이면 그대로
         val sameModel = LabelNames.collect(phones, mapOf(read.number to creamLabel), aye, null, emptySet())
         assertEquals(mapOf("AYE" to "갤럭시 Z 폴드8 울트라"), sameModel.byMatrix)
+        // 후속 검토 C3: 라벨을 못 읽은 박스도 자기 모델 코드로 그 앞 글자의 모델을 알려 줘요(씨앗이 있는 짧은 코드)
+        val watch = mapOf(read.number to Keys("갤럭시", "CTN6M", null, false, "AZZ"), far.number to square("AZZ"))
+        val byCode = LabelNames.collect(phones, emptyMap(), watch, null, emptySet())
+        assertEquals(mapOf("AZZ" to "갤럭시 워치9 44mm LTE"), byCode.byMatrix)
+        assertEquals(LabelName(ModelName("갤럭시 워치9 44mm LTE"), null, "matrix", null), LabelNames.resolve(phones, byCode, watch)[far.number])
+        // 그 모델 코드의 모델(앱 표의 SMA175AA = A17)이 앱 안 표의 앞 글자(AYE = 폴드8 울트라)와 다르면 그 앞 글자로는 말하지 않아요
+        val mixed = mapOf(read.number to Keys("갤럭시", "SMA175AA", null, false, "AYE"), far.number to square("AYE"))
+        val silent = LabelNames.collect(phones, emptyMap(), mixed, null, emptySet())
+        assertEquals(emptyMap<String, String>(), silent.byMatrix)
+        assertNull(LabelNames.resolve(phones, silent, mixed)[far.number])
     }
 
     @Test
