@@ -26,8 +26,10 @@ data class LabelText(
 /**
  * 라벨 칸 안의 줄 → [LabelText]. 모르는 모양이거나 줄이 모자라거나(앱 표에 있는 갤럭시는 모델·한글 색·용량 세 줄 다)
  * 다른 박스의 줄이 섞였으면(값이 다른 모델 줄 둘, 가장 아래 모델 줄과 그 아래에 서로 다른 색·용량 둘) null: 그 읽기는 표가 없어요(읽은 횟수만 세요).
- * 0.0.15부터 엉터리로 읽힌 글(그 모델에 없는 색 코드·메모리 글자, 표의 어느 색인지 모를 색 글)도 의심이 아니라 표가 없는 읽기예요.
+ * 0.0.15부터 엉터리로 읽힌 글(그 모델에 없는 색 코드)도 의심이 아니라 표가 없는 읽기예요.
  * 의심은 분명히 어긋날 때만이에요: 번호 바코드의 모델 코드와 다름, 읽힌 용량이 표와 다름, 한글 색이 표의 다른 색 이름.
+ * 0.1.0(0.0.15 현장 시험 27대): 용량 단위 오독(`(256GD)`)·흐린 용량(`(258G0)`, 한 표), 짧은 색 오독(`평크`, 한 표), 워치 색 줄(`ZE 크림`)·용량이 하나뿐인 모델,
+ * 모델 숫자 자리의 `T`(→ `7`), 표에 없는 메모리 글자(읽힌 용량으로 한 표), 아이폰 `İ`·부품 번호의 `J`(→ `/`)를 받아요.
  */
 object LabelParse {
     /** [code] = 그 번호의 모델 코드(번호 바코드가 `SM…`인 갤럭시, [ModelLink.samsungCode]). 라벨과 어긋나면 의심이에요. */
@@ -69,7 +71,7 @@ object LabelParse {
     }
 
     private fun digitFix(c: Char): Char = when (c) {
-        'O', 'D', 'Q' -> '0'; 'I', 'L' -> '1'; 'S' -> '5'; 'B' -> '8'; 'Z' -> '2'; 'G' -> '6'
+        'O', 'D', 'Q' -> '0'; 'I', 'L' -> '1'; 'S' -> '5'; 'B' -> '8'; 'Z' -> '2'; 'G' -> '6'; 'T' -> '7'
         else -> c
     }
 
@@ -109,7 +111,17 @@ object LabelParse {
     }
 
     private val KO_COLOUR = Regex("(?:/|통사용|유통용|급제)\\s*[|/]?\\s*([가-힣][가-힣 ]*)")
-    private val CAPACITY = Regex("[(\\[{]\\s*(\\d{1,4}?)\\s*(GB|TB|G8|6B|68|T8)\\s*[)\\]}]")
+    /**
+     * 괄호 안 용량. 단위는 `GB`가 `G8`·`6B`·`68`로, `G` 뒤 `B`가 `D`·`0`·`O`·`A`로(0.1.0: `(256GD)`·`(256G0)`·`(256Ga)`), `TB`가 `T8`로 읽힌 것도 받아요
+     * (대문자로 바꾼 글에서 찾아요). 숫자는 있는 용량일 때만이에요.
+     */
+    private val CAPACITY = Regex("[(\\[{]\\s*(\\d{1,4}?)\\s*(G[B8D0OA]|6B|68|T[B8])\\s*[)\\]}]")
+
+    /** 흐린 용량(0.1.0): 괄호 안 숫자 3자리 + GB 단위(위의 오독 모양까지). 숫자가 있는 용량이 아닐 때 [blurryCapacity]가 봐요. */
+    private val CAPACITY_BLURRY = Regex("[(\\[{]\\s*(\\d{3})\\s*(?:G[B8D0OA]|6B|68)\\s*[)\\]}]")
+
+    /** 괄호 없는 용량(0.1.0, 워치 라벨 `32GB`): 앞뒤가 숫자·영문이 아니에요. 용량이 하나뿐인 워치 모델([oneCapacityWatch])만 받아요. */
+    private val CAPACITY_BARE = Regex("(?<![0-9A-Z])(\\d{2,4})\\s*GB(?![0-9A-Z])")
 
     /**
      * 앞 괄호가 안 읽힌 용량(`256GB)`, 옆 QR이 붙은 `256GB)마`, 0.0.15): 숫자 앞이 숫자·영문이 아니고 단위가 `GB`·`TB`로 또렷하고 닫는 괄호가 있을 때만
@@ -131,7 +143,12 @@ object LabelParse {
      */
     private fun koreanColour(text: String): String? {
         val m = KO_COLOUR.find(text) ?: return null
-        val words = m.groupValues[1].trim().split(Regex("\\s+")).filter { it.isNotEmpty() }.toMutableList()
+        return colourWords(m.groupValues[1])
+    }
+
+    /** 색 글([raw])에서 끝의 '제조연월' 낱말을 떼요([koreanColour]의 규칙). 빈칸 빼고 두 글자가 안 되면 null. */
+    private fun colourWords(raw: String): String? {
+        val words = raw.trim().split(Regex("\\s+")).filter { it.isNotEmpty() }.toMutableList()
         while (words.size > 1 && dateWord(words.last())) words.removeAt(words.lastIndex)
         val last = words.lastOrNull() ?: return null
         val tail = DATE_TAIL.find(last)
@@ -141,11 +158,32 @@ object LabelParse {
         return if (c.filterNot { it == ' ' }.length >= 2) c else null
     }
 
+    /** 워치 색 줄(0.1.0): 줄 앞이나 빈칸 뒤의 영어·숫자 두 글자 + 빈칸 + 한글(`ZE 크림`, `2E 크림`). */
+    private val WATCH_COLOUR = Regex("(?:^|\\s)([A-Z0-9]{2})\\s+([가-힣][가-힣 ]*)")
+
+    /**
+     * 워치 색 줄의 한글 색(0.1.0): 두 글자를 [letterFix]로 고친 것이 모델 줄의 색 코드 [colourCode]와 같을 때만(`2E 크림` → `ZE`).
+     * 휴대폰 라벨의 다른 줄을 색으로 잡지 않게, 색 코드와 다르면 색 줄이 아니에요. '제조연월' 떼기는 [koreanColour]와 같아요.
+     */
+    private fun watchColour(text: String, colourCode: String): String? {
+        for (m in WATCH_COLOUR.findAll(text.uppercase())) {
+            val two = m.groupValues[1].map { letterFix(it) }.joinToString("")
+            if (two == colourCode) return colourWords(m.groupValues[2])
+        }
+        return null
+    }
+
+    /** 한 줄의 한글 색: [koreanColour]가 없을 때만 워치 색 줄([watchColour])을 봐요. */
+    private fun colourOf(text: String, colourCode: String): String? = koreanColour(text) ?: watchColour(text, colourCode)
+
+    /** 표에서 메모리 글자가 하나뿐인 워치(0.1.0): 용량 줄이 없어도 되고, 괄호 없는 용량(`32GB`)도 받아요. 휴대폰은 그대로 세 줄이 다 읽혀야 해요. */
+    private fun oneCapacityWatch(model: GalaxyModel): Boolean = model.storage.size == 1 && model.name.startsWith("갤럭시 워치")
+
     /**
      * 글 하나의 용량(있는 용량일 때만). 먼저 괄호 안 용량(`(128GB)`, 글씨 엔진이 GB를 68로 읽은 것도. 0.0.14 그대로)을 찾고,
      * 그 글에서 있는 용량이 하나도 안 나왔을 때만 앞 괄호가 안 읽힌 용량([CAPACITY_OPEN_LOST], 0.0.15)을 찾아요.
      */
-    private fun capacityOf(text: String): String? {
+    private fun capacityOf(text: String, bare: Boolean = false): String? {
         val upper = text.uppercase()
         for (m in CAPACITY.findAll(upper)) {
             val n = m.groupValues[1].toIntOrNull() ?: continue
@@ -156,7 +194,25 @@ object LabelParse {
             val n = m.groupValues[1].toIntOrNull() ?: continue
             capacity(n, tb = m.groupValues[2] == "TB")?.let { return it }
         }
+        if (bare) for (m in CAPACITY_BARE.findAll(upper)) {
+            val n = m.groupValues[1].toIntOrNull() ?: continue
+            capacity(n, tb = false)?.let { return it }
+        }
         return null
+    }
+
+    /**
+     * 흐린 용량(0.1.0, 앱 표 모델에서 있는 용량이 하나도 안 읽혔을 때만): 줄들의 `(` + 숫자 3자리 + GB 단위 + `)`가 하나이고(`(258G0)`),
+     * 그 숫자가 표의 그 SKU 용량 [tableCapacity]와 숫자 하나만 다르고 그 모델의 다른 용량과는 하나 차이가 아니면 [tableCapacity].
+     * 아니면 null(다른 용량에 가까우면 의심이 아니라 용량이 없는 읽기예요). 흐린 용량은 표의 용량을 맞다고만 할 수 있어요.
+     */
+    private fun blurryCapacity(lines: List<TextLine>, model: GalaxyModel, tableCapacity: String): String? {
+        if (!tableCapacity.endsWith("GB")) return null
+        val n = lines.flatMap { l -> CAPACITY_BLURRY.findAll(l.text.uppercase()).map { it.groupValues[1] }.toList() }.distinct().singleOrNull() ?: return null
+        fun oneOff(other: String) = other.endsWith("GB") && other.length - 2 == n.length && n.indices.count { n[it] != other[it] } == 1
+        if (!oneOff(tableCapacity)) return null
+        if (model.storage.values.any { it != tableCapacity && oneOff(it) }) return null
+        return tableCapacity
     }
 
     private fun capacity(n: Int, tb: Boolean): String? = when {
@@ -231,14 +287,17 @@ object LabelParse {
      * 갤럭시(0.0.15부터 줄의 순서가 아니라 자리로 봐요).
      * - 모델 줄: 칸 안의 모델 줄들의 값이 서로 다르면 표가 없어요. 값이 같은 줄이 여럿이면(같은 상품이 쌓임) 가장 아래(번호 바코드에 가장 가까운) 줄이 기준이에요.
      * - 한글 색·용량: 기준 줄보다 [ROW_ABOVE] L 위부터 아래에 있는 줄에서만 찾아요(하나씩만. 서로 다른 색이나 용량이 둘이면 표가 없어요).
-     *   모델 줄 오른쪽 끝의 용량이 조금 비스듬히 위에 읽혀도 받고, 위 박스의 색·용량 줄은 버려요.
-     * - [code]와 모델 4자·메모리 글자·색 둘째 글자가 다르면 의심(맨 먼저 봐요).
+     *   모델 줄 오른쪽 끝의 용량이 조금 비스듬히 위에 읽혀도 받고, 위 박스의 색·용량 줄은 버려요. 워치 색 줄(`ZE 크림`)도 색 줄이에요([watchColour]).
+     * - [code]와 모델 4자·색 둘째 글자·용량([LabelTables.codeAgrees])이 다르면 의심(맨 먼저 봐요).
      * - 앱 표에 없는 모델: `SM`이 읽혔고 한글 색·용량이 다 있을 때만 한 표(셋을 같이 모아요).
-     * - 앱 표에 있는 모델: 색 코드나 메모리 글자가 그 모델에 없으면 엉터리로 읽힌 모델 줄이라 표가 없어요(0.0.14는 의심이었어요).
+     * - 앱 표에 있는 모델: 색 코드가 그 모델에 없으면 엉터리로 읽힌 모델 줄이라 표가 없어요(0.0.14는 의심이었어요).
+     *   메모리 글자가 그 모델에 없으면(0.1.0) 읽힌 용량(괄호 용량)이 그 모델의 용량 가운데 하나이고 한글 색이 읽혔고 다른 색 이름이 아닐 때 한 표(이름의 용량은 읽힌 것).
      *   읽힌 용량이 표와 다르거나 한글 색이 표의 다른 색 이름이면([Colour.OTHER]) 의심.
-     *   용량이 안 읽혔거나 색이 같음·비슷함이 아니면 표가 없어요(색만으로는 S26·S26+를, 용량만으로는 같은 모델의 다른 색 코드를 가르지 못해요).
-     *   아는 색(두 표)은 [code]가 맞다고 할 때, 또는 색이 같음이고 숫자 하나 차이인 표 모델과 색·용량까지 같은 SKU([LabelTables.lookalike])가 아닐 때예요.
-     *   그 밖(색이 비슷함이거나 숫자 하나 차이 모델이 있는 SKU)은 한 표라서 두 번 같게 읽혀야 정해져요.
+     *   용량이 안 읽혔거나(흐린 용량([blurryCapacity])·용량이 하나뿐인 워치는 표의 용량) 한글 색이 안 읽혔으면 표가 없어요
+     *   (색만으로는 S26·S26+를, 용량만으로는 같은 모델의 다른 색 코드를 가르지 못해요).
+     *   아는 색(두 표)은 [code]가 맞다고 할 때, 또는 색이 같음이고 용량이 흐리지 않고 숫자 하나 차이인 표 모델과 색·용량까지 같은 SKU([LabelTables.lookalike])가 아닐 때예요.
+     *   그 밖(색이 비슷함, 0.1.0: 짧은 색 오독처럼 색이 같음·비슷함이 아닌 것, 흐린 용량, 숫자 하나 차이 모델이 있는 SKU)은 한 표라서 두 번 같게 읽혀야 정해져요.
+     *   보여 주는 색은 늘 표의 이름이에요.
      */
     private fun galaxy(lines: List<TextLine>, code: String?): LabelText? {
         val found = lines.mapNotNull { l -> skuOf(l.text)?.let { l to it } }
@@ -246,10 +305,11 @@ object LabelParse {
         val (anchor, sku) = found.maxBy { it.first.v }
         val model = LabelTables.galaxy(sku.model5)
         if (model == null && !sku.sm) return null
+        val watch = model != null && oneCapacityWatch(model)
         val below = lines.filter { it.v >= anchor.v - ROW_ABOVE }
-        val colours = below.mapNotNull { koreanColour(it.text) }.distinctBy { noSpaces(it) }
+        val colours = below.mapNotNull { colourOf(it.text, sku.colour) }.distinctBy { noSpaces(it) }
         val selfDist = below.any { koreanColour(it.text) != null && selfDistOf(it.text) }
-        val capacities = below.mapNotNull { capacityOf(it.text) }.distinct()
+        val capacities = below.mapNotNull { capacityOf(it.text, bare = watch) }.distinct()
         if (colours.size > 1 || capacities.size > 1) return null
         val koColour = colours.firstOrNull()
         val readCapacity = capacities.firstOrNull()
@@ -262,15 +322,24 @@ object LabelParse {
             if (koColour == null || readCapacity == null) return null
             return LabelText("갤럭시", "${sku.vote}|${noSpaces(koColour)}|$readCapacity", sku.vote, name, sure = false, selfDist = selfDist)
         }
-        // 색 코드나 메모리 글자가 그 모델에 없으면 잘못 읽혔다는 것만 알 수 있어요: 표도 의심도 아니에요(0.0.15)
-        if (tableColour == null || tableCapacity == null) return null
+        // 색 코드가 그 모델에 없으면 잘못 읽혔다는 것만 알 수 있어요: 표도 의심도 아니에요(0.0.15)
+        if (tableColour == null) return null
+        // 표에 없는 메모리 글자(0.1.0, S26 새 묶음 `W`처럼 표가 늦은 것): 읽힌 용량이 그 모델에 있는 용량이면 한 표
+        if (tableCapacity == null) {
+            if (koColour == null || readCapacity == null || readCapacity !in model.storage.values) return null
+            if (colourCheck(koColour, tableColour, model) == Colour.OTHER) return null
+            return LabelText("갤럭시", sku.vote, sku.vote, name, sure = false, selfDist = selfDist)
+        }
         if (readCapacity != null && readCapacity != tableCapacity) return doubt()
         val colour = koColour?.let { colourCheck(it, tableColour, model) }
         if (colour == Colour.OTHER) return doubt()
-        if (readCapacity == null || (colour != Colour.SAME && colour != Colour.NEAR)) return null
-        // 모델 코드가 맞다고 하면 아는 색. 아니면 색이 똑같이 읽혔고 숫자 하나 차이인 표 모델과 색·용량까지 같지 않을 때만이에요(최종 검토 C1)
+        if (koColour == null) return null
+        // 용량: 읽힌 용량, 아니면 흐린 용량(한 표), 아니면 용량이 하나뿐인 워치의 표 용량
+        val blurry = readCapacity == null && !watch && blurryCapacity(below, model, tableCapacity) != null
+        if (readCapacity == null && !blurry && !watch) return null
+        // 모델 코드가 맞다고 하면 아는 색. 아니면 색이 똑같이 읽혔고 용량이 흐리지 않고 숫자 하나 차이인 표 모델과 색·용량까지 같지 않을 때만이에요(최종 검토 C1)
         val codeOk = code != null && LabelTables.codeAgrees(code, sku.vote) == true
-        val sure = codeOk || (colour == Colour.SAME && !LabelTables.lookalike(sku.model5, sku.colour, sku.storage))
+        val sure = codeOk || (colour == Colour.SAME && !blurry && !LabelTables.lookalike(sku.model5, sku.colour, sku.storage))
         return LabelText("갤럭시", sku.vote, sku.vote, name, sure = sure, selfDist = selfDist)
     }
 
@@ -279,7 +348,8 @@ object LabelParse {
     private val IPHONE = Regex(
         "IPH[O0]NE\\s*((?:\\d{2}E?|AIR|SE)(?:\\s*(?:PRO\\s*MAX|PRO|PLUS|MINI))?)\\s*[,.]\\s*([A-Z(][A-Z() ]*?)\\s*[,.]\\s*(\\d{1,4})\\s*(GB|TB)",
     )
-    private val PART = Regex("\\b([A-Z0-9]{5})\\s*KH\\s*/\\s*A\\b")
+    /** 부품 번호(`MJRP4KH/A`). `/`가 `J`로 읽힌 것도 받아요(0.1.0, `…KHJA`). 열쇠는 늘 `…KH/A`로 적어요. */
+    private val PART = Regex("\\b([A-Z0-9]{5})\\s*KH\\s*[/J]\\s*A\\b")
 
     /** 라벨의 모델 표기(대문자) → 보여 줄 모양(`18 Pro`, `15 Pro Max`, `Air`, `16e`). */
     private fun modelShown(model: String): String = model.split(' ').joinToString(" ") { w ->
@@ -301,9 +371,10 @@ object LabelParse {
     /**
      * 아이폰: 칸 안의 `iPhone …` 줄(하나만. 둘이면 나란히 놓인 박스가 섞인 것). 늘 한 표예요: 세대가 달라도 색이 같고(15·16 블랙, Pro·Pro Max)
      * 숫자 하나·낱말 하나를 잘못 읽으면 다른 모델의 같은 색이 돼서, 두 번 같게 읽혀야 정해요(설계 점검 2.2). 부품 번호는 하나일 때만.
+     * 점 있는 `İ`(U+0130)·점 없는 `ı`(U+0131)는 대문자로 바꾸기 전에 `I`·`i`로 바꿔요(0.1.0: `İPhone 18 Pro`).
      */
     private fun iphone(lines: List<TextLine>): LabelText? {
-        val text = lines.joinToString(" ") { it.text }.uppercase()
+        val text = lines.joinToString(" ") { it.text }.replace('\u0130', 'I').replace('\u0131', 'i').uppercase()
         val found = IPHONE.findAll(text).mapNotNull { iphoneOf(it) }.distinct().toList()
         val (model, colour, cap) = found.singleOrNull() ?: return null
         val part = PART.findAll(text).map { it.groupValues[1] + "KH/A" }.distinct().singleOrNull()

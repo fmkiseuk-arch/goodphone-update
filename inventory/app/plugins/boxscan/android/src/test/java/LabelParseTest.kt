@@ -89,10 +89,13 @@ class LabelParseTest {
         val cut = galaxy("SM-S942NZVEKOD", "자가유통용 / 코발트 바이올", "(256GB)")!!
         assertTrue(cut.sure)
         assertEquals("코발트 바이올렛", cut.name.colour)
-        // 티타늄(3자)은 티타늄 블랙(5자)의 60%라서 맞는지 알 수 없어요(티타늄 제트블랙일 수도): 표가 없어요(어긋난 것도 아니라서 의심도 아니에요)
-        assertNull(galaxy("SM-S938NZKAKOO", "자급제 / 티타늄", "(256GB)"))
-        // 핑크 골드의 앞(핑크)만 읽혔어요. 핑크는 다른 모델의 색 이름이기도 하지만, 앞부분을 먼저 보니 의심이 아니에요(0.0.15 점검: 견주는 순서)
-        assertNull(galaxy("SM-S942NZDEKOD", "자가유통용 / 핑크", "(256GB)"))
+        // 티타늄(3자)은 티타늄 블랙(5자)의 60%라서 맞는지 알 수 없어요(티타늄 제트블랙일 수도): 아는 색이 아니에요(어긋난 것도 아니라서 의심도 아니에요).
+        // 0.1.0: 한글 색이 읽혔고 다른 색 이름이 아니면 한 표예요(색은 모델 줄의 색 코드, 0.0.15: 표 없음)
+        assertFalse(voted(galaxy("SM-S938NZKAKOO", "자급제 / 티타늄", "(256GB)")).sure)
+        // 핑크 골드의 앞(핑크)만 읽혔어요. 핑크는 다른 모델의 색 이름이기도 하지만, 앞부분을 먼저 보니 의심이 아니에요(0.0.15 점검: 견주는 순서). 0.1.0: 한 표
+        val pinkGold = voted(galaxy("SM-S942NZDEKOD", "자가유통용 / 핑크", "(256GB)"))
+        assertFalse(pinkGold.sure)
+        assertEquals("핑크 골드", pinkGold.name.colour)
     }
 
     @Test
@@ -312,16 +315,17 @@ class LabelParseTest {
     }
 
     @Test fun nearColourNeedsClearMargin() {
-        // 짧은 색 이름(자모 10개 미만)은 한 글자 차이를 받지 않아요: 표도 의심도 아니에요(0.0.14: 의심)
-        assertNull(galaxy("SM-S942NZKEKOD", "자가유통용 / 블럭", "(256GB)"))
-        // S24 울트라의 티타늄 블랙·티타늄 블루는 자모 둘 차이: 그 사이로 읽힌 글은 어느 쪽인지 몰라요(0.0.14: 의심)
-        assertNull(galaxy("SM-S928NZKEKOD", "자급제 / 티타늄 블럭", "(256GB)"))
-        // 자모 둘이 다르면 받지 않아요(0.0.14: 의심)
-        assertNull(galaxy("SM-S942NZVEKOD", "자가유통용 / 코발트 바이울랫", "(256GB)"))
-        // 티타늄 블랙과는 자모 하나지만 같은 모델의 티타늄 블루와 자모 둘(셋 미만)이라 받지 않아요(0.0.15 점검)
-        assertNull(galaxy("SM-S928NZKEKOD", "자급제 / 티타늄 플랙", "(256GB)"))
-        // 코랄레드는 자모 9개라서 한 글자 차이를 받지 않아요(0.0.15 점검)
-        assertNull(galaxy("SM-S931NZREKOD", "자급제 / 코랄래드", "(256GB)"))
+        // '비슷함'이 아닌 색 글(0.0.15: 표 없음, 0.0.14: 의심). 0.1.0: 다른 색 이름이 아니라서 한 표지만, 모델 코드 없이는 아는 색이 아니에요(의심도 아니에요)
+        // 짧은 색 이름(자모 10개 미만)은 한 글자 차이를 '비슷함'으로 받지 않아요
+        assertFalse(voted(galaxy("SM-S942NZKEKOD", "자가유통용 / 블럭", "(256GB)")).sure)
+        // S24 울트라의 티타늄 블랙·티타늄 블루는 자모 둘 차이: 그 사이로 읽힌 글은 어느 쪽인지 몰라요
+        assertFalse(voted(galaxy("SM-S928NZKEKOD", "자급제 / 티타늄 블럭", "(256GB)")).sure)
+        // 자모 둘이 다르면 '비슷함'이 아니에요
+        assertFalse(voted(galaxy("SM-S942NZVEKOD", "자가유통용 / 코발트 바이울랫", "(256GB)")).sure)
+        // 티타늄 블랙과는 자모 하나지만 같은 모델의 티타늄 블루와 자모 둘(셋 미만)이라 '비슷함'이 아니에요(0.0.15 점검)
+        assertFalse(voted(galaxy("SM-S928NZKEKOD", "자급제 / 티타늄 플랙", "(256GB)")).sure)
+        // 코랄레드는 자모 9개라서 한 글자 차이를 '비슷함'으로 받지 않아요(0.0.15 점검)
+        assertFalse(voted(galaxy("SM-S931NZREKOD", "자급제 / 코랄래드", "(256GB)")).sure)
     }
 
     @Test fun unknownTailIsOneVote() {
@@ -334,10 +338,10 @@ class LabelParseTest {
         val lavender = voted(galaxyAt(*fold8(sku = "SM-F971NLVPKOD", row2 = "자가유통용 / 라벤더 체조언월 : 202609")))
         assertEquals("SM-F971NLVP", lavender.vote)
         assertFalse(lavender.sure)
-        // 그 이름으로 시작하는 더 긴 색 이름이 표에 있으면(블루 → 블루블랙·블루 쉐도우) 뒤에 붙은 글을 받지 않아요: 표도 의심도 아니에요(0.0.14: 의심)
-        assertNull(galaxy("SM-F741NLBAKOD", "자급제 / 블루블", "(256GB)"))
-        assertNull(galaxy("SM-F741NLBAKOD", "자급제 / 블루 블럭", "(256GB)"))
-        assertNull(galaxy("SM-F741NLBAKOD", "자급제 / 블루 으", "(256GB)"))
+        // 그 이름으로 시작하는 더 긴 색 이름이 표에 있으면(블루 → 블루블랙·블루 쉐도우) 뒤에 붙은 글을 '비슷함'으로 받지 않아요: 의심도 아니에요(0.0.14: 의심).
+        // 0.1.0: 다른 색 이름이 아니라서 한 표(0.0.15: 표 없음), 모델 코드 없이는 아는 색이 아니에요
+        for (row in listOf("자급제 / 블루블", "자급제 / 블루 블럭", "자급제 / 블루 으"))
+            assertFalse(row, voted(galaxy("SM-F741NLBAKOD", row, "(256GB)")).sure)
     }
 
     @Test fun longerColourIsOther() {
@@ -351,9 +355,12 @@ class LabelParseTest {
     @Test fun garbageIsNotDoubt() {
         // 색 코드가 그 모델에 없어요(엉터리로 읽힌 모델 줄): 표도 의심도 아니에요(0.0.14: 의심)
         assertNull(galaxyAt(*fold8(sku = "SM-F97INEPKOO")))
-        // 엉터리로 읽힌 색 글(0.0.14: 의심)
-        assertNull(galaxyAt(*fold8(row2 = "차카/그리이트 2040")))
-        assertNull(galaxyAt(*fold8(row2 = "가/그이트")))
+        // 엉터리로 읽힌 색 글(0.0.14: 의심, 0.0.15: 표 없음). 0.1.0: 다른 색 이름이 아니라서 한 표(아는 색 아님), 보여 주는 색은 표의 색
+        for (row2 in listOf("차카/그리이트 2040", "가/그이트")) {
+            val r = voted(galaxyAt(*fold8(row2 = row2)))
+            assertFalse(row2, r.sure)
+            assertEquals(row2, "그라파이트", r.name.colour)
+        }
     }
 
     @Test fun newModelColourDropsDateWord() {
@@ -384,5 +391,75 @@ class LabelParseTest {
         assertNull(galaxyAt(*fold8(sku = "SM-F971NZKVKOD", cap = "1T8]")))
         // 괄호가 다 있는 용량 옆에 앞 괄호가 빠진 다른 용량이 있으면 용량이 둘이라 표가 없어요
         assertNull(galaxyAt(*fold8(), at(0.0f, -0.10f, "512GB)")))
+    }
+
+    @Test fun carrierFoldAgreesWithCode() {
+        val f976 = voted(galaxy("SM-F976NZVPKOC", "이통사용/바이올렛 쉐도우", "(256GB)", code = "SMF976AV"))
+        assertEquals("SM-F976NZVP", f976.vote); assertTrue(f976.sure)
+        assertTrue(voted(galaxy("SM-F971NZKPKOC", "이통사용/그라파이트", "(256GB)", code = "SMF971AK")).sure)
+        assertTrue(galaxy("SM-F971NZKPKOC", "이통사용/그라파이트", "(256GB)", code = "SMF971EK")!!.doubt) // 512 코드(지킴)
+    }
+
+    @Test fun s26NewBatchLetter() {
+        val r = voted(galaxy("SM-S942NZVWKOC", "이통사용/코발트 바이올렛", "(256GB)", code = "SMS942EV"))
+        assertTrue(r.sure)
+        assertEquals(ModelName("갤럭시 S26", "코발트 바이올렛", "256GB"), r.name)
+    }
+
+    @Test fun capacityUnitMisreads() {
+        for (cap in listOf("(256GD)", "(256G0)", "(256GA)", "(256Ga)", "(256GO)", "(256G8)")) {
+            assertEquals(cap, "256GB", voted(galaxy("SM-F776NZWAKOD", "자가유통용 / 크림", cap)).name.capacity)
+        }
+        assertNull(galaxy("SM-F776NZWAKOD", "자가유통용 / 크림", "(256)"))   // 단위가 없으면 아니에요
+    }
+
+    @Test fun capacityOneDigitOff() {
+        for (cap in listOf("(258G0)", "(250G8)", "(258GD)")) {
+            val r = voted(galaxy("SM-F776NZWAKOD", "자가유통용 / 크림", cap))
+            assertEquals(cap, "256GB", r.name.capacity)
+            assertFalse(cap, r.sure)                                          // 흐린 용량은 한 표
+        }
+        assertTrue(voted(galaxy("SM-F776NZWAKOC", "이통사용 / 크림", "(258G0)", code = "SMF776AW")).sure) // 코드가 맞다고 하면 아는 색
+        assertNull(galaxy("SM-S942NZVEKOC", "이통사용/코발트 바이올렛", "(516GB)"))   // 다른 용량(512)에 가까워요: 의심 아니고 표 없음
+    }
+
+    @Test fun garbledShortColourIsOneVote() {
+        val r = voted(galaxy("SM-F776NLIAKOC", "이통사용/평크", "(256GB)"))
+        assertFalse(r.sure)
+        assertEquals(ModelName("갤럭시 Z 플립8", "핑크", "256GB"), r.name)
+        assertTrue(voted(galaxy("SM-F776NLIAKOC", "이통사용/광크", "(256GB)", code = "SMF776AI")).sure)
+        assertTrue(galaxy("SM-F776NLIAKOC", "이통사용/민트", "(256GB)")!!.doubt)    // 표의 다른 색 이름(지킴)
+        assertNull(galaxy("SM-F776NLIAKOC", "이통사용/평크"))                        // 용량이 없으면 표 없음(지킴)
+    }
+
+    @Test fun watchColourCodeLine() {
+        val w = voted(galaxy("자가유통용", "SM-L355NZSAKOD", "ZS 실버", "32GB"))
+        assertTrue(w.sure)
+        assertEquals(ModelName("갤럭시 워치9 44mm LTE", "실버", "32GB"), w.name)
+        assertEquals("32GB", voted(galaxy("이통사용", "SM-L345NZEAKOC", "2E 크림", "디엠비")).name.capacity) // 용량이 하나뿐인 모델은 용량 줄이 없어도 돼요
+        assertFalse(voted(galaxy("SM-L345NZEAKOD", "ZE 크럼", "32GB")).sure)        // 색 오독은 한 표
+        assertTrue(galaxy("SM-L345NZEAKOD", "ZE 크림", "64GB")!!.doubt)             // 괄호 없는 용량도 워치는 견줘요
+        assertNull(galaxy("SM-L345NZEAKOD", "ZK 크림", "32GB"))                     // 두 글자가 색 코드와 다르면 색 줄이 아니에요
+        // 휴대폰 라벨: 괄호 없는 용량은 지금처럼 받지 않아요(지킴)
+        assertNull(galaxy("SM-S942NZVEKOC", "이통사용/코발트 바이올렛", "256GB"))
+    }
+
+    @Test fun tMisreadAsSeven() {
+        assertEquals("SM-F976NZWP", voted(galaxy("SM-F9T6NZWPKOD", "자가유통용/크림", "(256GB)")).vote)
+        assertEquals("SM-F776NLIA", voted(galaxy("SM-FT76NLIAKOC", "이통사용/핑크", "(256GB)")).vote)
+    }
+
+    @Test fun unknownStorageLetterUsesReadCapacity() {
+        val r = voted(galaxy("SM-S947NZVXKOD", "자가유통용 / 코발트 바이올렛", "(256GB)"))
+        assertFalse(r.sure)
+        assertEquals("256GB", r.name.capacity)
+        assertNull(galaxy("SM-S947NZVXKOD", "자가유통용 / 코발트 바이올렛", "(1TB)"))  // 그 모델에 없는 용량
+        assertNull(galaxy("SM-S947NZVXKOD", "자가유통용 / 코발트 바이올렛"))          // 용량이 없으면 표 없음
+    }
+
+    @Test fun iphoneDottedIAndSlashAsJ() {
+        val r = LabelParse.parse("아이폰", lines("MABC4KH/A İPhone 18 Pro, Black, 256GB Model A0000"))!!
+        assertEquals("IPHONE|18 PRO|BLACK|256GB", r.vote)
+        assertEquals("MXYZ4KH/A", LabelParse.parse("아이폰", lines("MXYZ4KHJA IPhone Air, Space Black, 512GB"))!!.key)
     }
 }
