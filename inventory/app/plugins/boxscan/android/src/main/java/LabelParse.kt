@@ -32,12 +32,15 @@ data class LabelText(
  * 모델 숫자 자리의 `T`(→ `7`), 표에 없는 메모리 글자(읽힌 용량으로 한 표), 아이폰 `İ`·부품 번호의 `J`(→ `/`)를 받아요.
  */
 object LabelParse {
-    /** [code] = 그 번호의 모델 코드(번호 바코드가 `SM…`인 갤럭시, [ModelLink.samsungCode]). 라벨과 어긋나면 의심이에요. */
-    fun parse(brand: String, lines: List<TextLine>, code: String? = null): LabelText? {
+    /**
+     * [code] = 그 번호의 모델 코드(번호 바코드가 `SM…`인 갤럭시, [ModelLink.samsungCode]). 라벨과 어긋나면 의심이에요.
+     * [partial] = 갤럭시 줄 칸이 영상 밖으로 조금 나간 읽기(0.1.0 시험5, [textTarget]): 표 모델만 받고 의심은 세지 않아요(잘린 글씨가 어긋나 보일 수 있어요).
+     */
+    fun parse(brand: String, lines: List<TextLine>, code: String? = null, partial: Boolean = false): LabelText? {
         if (lines.isEmpty()) return null
         val ordered = readingOrder(lines)
         return when (brand) {
-            "갤럭시" -> galaxy(ordered, code)
+            "갤럭시" -> galaxy(ordered, code, partial)
             "아이폰" -> iphone(ordered)
             else -> null
         }
@@ -345,12 +348,13 @@ object LabelParse {
      *   0.1.0 시험(20대): 겹친 숫자 하나가 빠져서 앱 표로 고친 모델 줄([Sku.repaired])도 [code]가 맞다고 하지 않으면 늘 한 표예요.
      *   보여 주는 색은 늘 표의 이름이에요.
      */
-    private fun galaxy(lines: List<TextLine>, code: String?): LabelText? {
+    private fun galaxy(lines: List<TextLine>, code: String?, partial: Boolean = false): LabelText? {
         val found = lines.mapNotNull { l -> skuOf(l.text)?.let { l to it } }
         if (found.isEmpty() || found.map { it.second.vote }.distinct().size > 1) return null
         val (anchor, sku) = found.maxBy { it.first.v }
         val model = LabelTables.galaxy(sku.model5)
         if (model == null && !sku.sm) return null
+        if (partial && model == null) return null // 조금 잘린 읽기는 표 모델만(색·용량을 표로 맞춰 봐요)
         val watch = model != null && oneCapacityWatch(model)
         val below = lines.filter { it.v >= anchor.v - ROW_ABOVE }
         val colours = below.mapNotNull { colourOf(it.text, sku.colour) }.distinctBy { noSpaces(it) }
@@ -362,7 +366,7 @@ object LabelParse {
         val tableColour = model?.colours?.get(sku.colour)
         val tableCapacity = model?.storage?.get(sku.storage)
         val name = ModelName(model?.name ?: "SM-${sku.model5}", tableColour ?: koColour ?: "", tableCapacity ?: readCapacity ?: "")
-        fun doubt() = LabelText("갤럭시", sku.vote, sku.vote, name, sure = false, doubt = true, selfDist = selfDist)
+        fun doubt() = if (partial) null else LabelText("갤럭시", sku.vote, sku.vote, name, sure = false, doubt = true, selfDist = selfDist)
         if (code != null && LabelTables.codeAgrees(code, sku.vote) == false) return doubt()
         if (model == null) {
             if (koColour == null || readCapacity == null) return null

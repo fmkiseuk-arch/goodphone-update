@@ -222,4 +222,64 @@ class TextLinkTest {
         assertFalse(textInFrame("갤럭시", axis, TextWindows.GALAXY, 620, 1000)) // 갤럭시는 귀퉁이 하나만 밖이어도 막혀요
         assertTrue(textInFrame("갤럭시", axis, TextWindows.GALAXY, 1000, 1000))
     }
+
+    // ---- 0.1.0 시험5(매장 20대 중 13대): 네모 코드만 읽힌 박스 4대, 가까이 대서 라벨 왼쪽이 잘린 박스 2대 ----
+
+    @Test
+    fun matrixAxisFromGalaxyDataMatrix() {
+        // 매장 라벨에서 잰 자리: 네모 코드 가운데는 번호 줄 바코드 가운데에서 u +0.84 ~ +0.85, v 0 ~ +0.22, 크기 0.092 ~ 0.098 L
+        val dm = labelBar(FakeLabel.DM, "DATA_MATRIX", 950f, 700f, len = 57f) // 너비 57px → L 600
+        val a = matrixAxis(listOf(dm), "1112223")!!
+        assertEquals(600f, a.length, 1f)
+        assertEquals(950f - 0.845f * 600f, a.cx, 1f)
+        assertEquals(700f - 0.11f * 600f, a.cy, 1f)
+        // 네모 코드가 돌아가 있으면 라벨도 같이 돌아가 있어요(아래를 향한 방향: u는 아래, v는 왼쪽)
+        val turned = matrixAxis(listOf(labelBar(FakeLabel.DM, "DATA_MATRIX", 950f, 700f, len = 57f, deg = 90f)), "1112223")!!
+        assertEquals(950f + 0.11f * 600f, turned.cx, 1f)
+        assertEquals(700f - 0.845f * 600f, turned.cy, 1f)
+        assertNull(matrixAxis(listOf(labelBar(FakeLabel.A17, "CODE_128", 500f, 600f)), "1112223")) // 줄 바코드는 아니에요
+        assertNull(matrixAxis(listOf(dm), "7778889"))
+    }
+
+    @Test
+    fun textTargetGalaxyCloserIsPartial() {
+        val full = textTarget(listOf(labelBar(FakeLabel.A17, "CODE_128", 550f, 600f, len = 300f)), "1112223", "갤럭시", 1000, 1000)!!
+        assertFalse(full.partial)
+        assertFalse(full.matrix)
+        assertEquals(TextWindows.GALAXY, full.win)
+        // 가까이 대서 줄 칸 왼쪽이 영상 밖(가운데는 안): 읽되 조금 잘린 읽기예요
+        val close = textTarget(listOf(labelBar(FakeLabel.A17, "CODE_128", 380f, 600f, len = 700f)), "1112223", "갤럭시", 1000, 1000)!!
+        assertTrue(close.partial)
+        assertFalse(close.matrix)
+        // 줄 칸 가운데도 밖이면 못 읽어요
+        assertNull(textTarget(listOf(labelBar(FakeLabel.A17, "CODE_128", 550f, 60f, len = 300f)), "1112223", "갤럭시", 1000, 1000))
+        // 아이폰은 그대로(줄 칸 가운데가 안이면 잘린 읽기가 아니에요)
+        val ip = textTarget(listOf(labelBar(FakeLabel.IPHONE_A, "CODE_128", 550f, 600f, len = 300f)), "QW3RT5YU8P", "아이폰", 700, 1000)!!
+        assertFalse(ip.partial)
+        assertEquals(TextWindows.IPHONE, ip.win)
+    }
+
+    @Test
+    fun textTargetDataMatrixOnlyUsesMatrixWindow() {
+        val dm = labelBar(FakeLabel.DM, "DATA_MATRIX", 800f, 700f, len = 57f)
+        val t = textTarget(listOf(dm), "1112223", "갤럭시", 1000, 1000)!!
+        assertTrue(t.matrix)
+        assertEquals(TextWindows.GALAXY_MATRIX, t.win)
+        // 줄 바코드도 보이면 그것을 써요
+        val both = textTarget(listOf(dm, labelBar(FakeLabel.A17, "CODE_128", 550f, 600f, len = 300f)), "1112223", "갤럭시", 1000, 1000)!!
+        assertFalse(both.matrix)
+        assertEquals(TextWindows.GALAXY, both.win)
+        // 네모 코드 칸 가운데가 영상 밖이면 못 읽어요
+        assertNull(textTarget(listOf(labelBar(FakeLabel.DM, "DATA_MATRIX", 800f, 20f, len = 57f)), "1112223", "갤럭시", 1000, 1000))
+    }
+
+    @Test
+    fun numberInTextAllowsLetterDigitMixups() {
+        fun l(t: String) = TextLine(t, 0f, -0.3f)
+        assertTrue(numberInText(listOf(l("SM-F976NZWPKOD"), l("CTKSM1125653")), "1125653"))
+        assertTrue(numberInText(listOf(l("CTKSM 1I25653")), "1125653"))  // 빈칸, 1이 I
+        assertTrue(numberInText(listOf(l("CTKSMl12S6S3")), "1125653"))    // 1이 l, 5가 S
+        assertFalse(numberInText(listOf(l("CTKSM1125654")), "1125653"))
+        assertFalse(numberInText(listOf(l("제조연월 : 202609")), "1125653"))
+    }
 }

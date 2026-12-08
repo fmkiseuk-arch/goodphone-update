@@ -20,15 +20,13 @@ object PhotoText {
             reader.prepare()
             return 0
         }
-        val todo = ArrayList<Triple<String, String, Axis>>() // 번호, 브랜드, 글씨 칸 기준 바코드 방향
+        val todo = ArrayList<Triple<String, String, TextTarget>>() // 번호, 브랜드, 글씨 칸(0.1.0 시험5: [textTarget])
         val seen = HashSet<String>()
         for (r in photo.reads) {
             val (brand, number) = phoneNumberOf(r.raw, r.format) ?: continue
             if (!seen.add(number) || !labels.wantsRead(number)) continue
-            val win = TextWindows.of(brand) ?: continue
-            val axis = textAxis(photo.reads, number) ?: continue
-            if (!textInFrame(brand, axis, win, photo.width, photo.height)) continue
-            todo += Triple(number, brand, axis)
+            val target = textTarget(photo.reads, number, brand, photo.width, photo.height) ?: continue
+            todo += Triple(number, brand, target)
         }
         if (todo.isEmpty()) return 0
         // 사진을 다시 열어요(바코드를 읽을 때와 같은 크기). 못 열면(메모리 부족 포함) 글씨는 읽지 않아요.
@@ -41,10 +39,11 @@ object PhotoText {
         val s = raw.scale
         val until = System.nanoTime() + budgetMs * 1_000_000
         var count = 0
-        for ((number, brand, a) in todo) {
+        for ((number, brand, target) in todo) {
             val left = (until - System.nanoTime()) / 1_000_000
             if (left <= 0) break
-            val win = TextWindows.of(brand) ?: continue
+            val win = target.win
+            val a = target.axis
             val crop = labelCrop(src, Axis(a.x0 * s, a.y0 * s, a.x1 * s, a.y1 * s), win)
             val lines = try {
                 reader.read(crop, minOf(TEXT_READ_CAP_MS, left)) // 한 번 읽기의 한도는 남은 시간까지
@@ -52,7 +51,7 @@ object PhotoText {
                 null
             }
             val inWindow = lines?.let { linesIn(win, it) }
-            labels.see(number, inWindow?.let { LabelParse.parse(brand, it, codeOf(photo.reads, number)) }, inWindow)
+            labels.see(number, parseTarget(brand, number, target, inWindow, codeOf(photo.reads, number)), inWindow)
             count++
         }
         return count

@@ -321,6 +321,55 @@ class LiveTextTest {
         assertFalse("${texts(root(activity))}", texts(root(activity)).contains(waitingNote(1)))
     }
 
+    /**
+     * 네모 코드(데이터매트릭스)만 보이는 갤럭시 박스: 네모 코드 자리로 찾은 라벨 칸이 [galaxyNumber]의 칸과 같게(번호 줄 바코드 가운데 (240, 420), L 200).
+     * 네모 코드 너비 0.095 L, 가운데 u +0.845 · v +0.11.
+     */
+    private fun matrixOnly() = labelBar(FakeLabel.DM, "DATA_MATRIX", 240f + 0.845f * 200f, 420f + 0.11f * 200f, len = 0.095f * 200f)
+
+    /** 네모 코드 칸 기준 A17 그레이 라벨 줄들([withNumber]면 번호 줄 `CTKSM1112223`도). */
+    private fun matrixLines(withNumber: Boolean): List<PixelLine> {
+        val w = TextWindows.GALAXY_MATRIX
+        val rows = listOf(
+            FakeTextReader.at(w, -0.27f, -0.33f, "SM-A175NZAAKOC"),
+            FakeTextReader.at(w, -0.27f, -0.25f, "이통사용 / 그레이"),
+            FakeTextReader.at(w, -0.20f, -0.18f, "제조연월 : 202606 (128GB)"),
+        )
+        return if (withNumber) listOf(FakeTextReader.at(w, -0.30f, -0.42f, "CTKSM1112223")) + rows else rows
+    }
+
+    @Test fun dataMatrixOnlyBoxReadsLabelWithOwnNumber() {
+        // 0.1.0 시험5(매장 20대 중 13대): 라벨 오른쪽 네모 코드만 읽힌 박스 4대는 라벨 글씨를 아예 안 읽었어요.
+        // 이제 네모 코드 자리로 라벨 칸을 찾아 읽어요. 글씨에 그 박스 번호가 있을 때만 받고, 늘 한 표라서 두 번 같게 읽혀야 정해져요
+        reader = FakeTextReader(TextState.READY, matrixLines(withNumber = true))
+        val activity = launch()
+        val dm = matrixOnly()
+        engine.next = listOf(dm)
+        activity.analyze(WhiteFrame())
+        waitUntil("첫 읽기") { reader.reads.get() == 1 }
+        waitUntil("첫 읽기를 표에 넣음") { textIdle(activity) }
+        idle()
+        assertTrue("${texts(root(activity))}", texts(root(activity)).contains("갤럭시 1112223"))
+        assertFalse("${texts(root(activity))}", texts(root(activity)).contains("갤럭시 A17 그레이 128GB · 라벨 글씨"))
+        readUntil(activity, dm, 2)
+        waitUntil("두 번 읽힌 뒤의 라벨 이름") { texts(root(activity)).contains("갤럭시 A17 그레이 128GB · 라벨 글씨") }
+    }
+
+    @Test fun dataMatrixOnlyIgnoresLabelWithoutOwnNumber() {
+        // 글씨에 그 박스 번호가 없으면 옆 박스 라벨일 수 있어서 받지 않아요(읽기는 해요)
+        reader = FakeTextReader(TextState.READY, matrixLines(withNumber = false))
+        val activity = launch()
+        val dm = matrixOnly()
+        engine.next = listOf(dm)
+        activity.analyze(WhiteFrame())
+        waitUntil("첫 읽기") { reader.reads.get() == 1 }
+        readUntil(activity, dm, 2)
+        waitUntil("둘째 읽기를 표에 넣음") { textIdle(activity) }
+        idle()
+        assertEquals(2, reader.reads.get())
+        assertFalse("${texts(root(activity))}", texts(root(activity)).contains("갤럭시 A17 그레이 128GB · 라벨 글씨"))
+    }
+
     @Test fun vibratesAtOnceWithoutEngine() {
         // 글씨 읽기를 못 쓰면 기다려도 소용없어서 읽히는 순간 울려요(지금 그대로). 이름이 없는 박스도요
         reader = FakeTextReader(TextState.UNAVAILABLE, emptyList())

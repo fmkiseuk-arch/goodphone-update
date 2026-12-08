@@ -535,4 +535,32 @@ class LabelParseTest {
         assertNull(galaxy("SM-F971NZKPKOD", "자가유통용 / 그라파이트", "(5120)"))     // 다른 용량(표는 256GB)이면 표 없음
         assertNull(galaxy("SM-F776NZWAKOD", "자가유통용 / 크림", "(256)"))           // 단위가 아예 없으면 지금처럼 아니에요(지킴)
     }
+
+    // ---- 0.1.0 시험5(매장 20대 중 13대) ----
+
+    @Test fun partialReadOnlyForTableModelsWithoutDoubts() {
+        // 가까이 대서 라벨 끝이 잘린 읽기: 표 모델은 색·용량을 표에서 가져오니 받아요. 표에 없는 모델은 잘린 색을 믿을 수 없어요
+        fun part(vararg t: String) = LabelParse.parse("갤럭시", lines(*t), partial = true)
+        assertEquals(LabelParse.parse("갤럭시", lines("SM-F776NZWAKOD", "자가유통용 / 크림", "(256GB)")), voted(part("SM-F776NZWAKOD", "자가유통용 / 크림", "(256GB)")))
+        assertNotNull(galaxy("SM-A186NZKAKOD", "자가유통용 / 블랙", "(128GB)"))
+        assertNull(part("SM-A186NZKAKOD", "자가유통용 / 블랙", "(128GB)"))
+        // 잘린 읽기는 의심을 세지 않아요(잘린 글씨가 표와 어긋나 보일 수 있어요)
+        assertTrue(galaxy("SM-F776NZWAKOD", "자가유통용 / 민트", "(256GB)")!!.doubt)
+        assertNull(part("SM-F776NZWAKOD", "자가유통용 / 민트", "(256GB)"))
+    }
+
+    @Test fun matrixReadNeedsOwnNumberAndIsOneVote() {
+        // 네모 코드 자리로 찾은 라벨 칸: 글씨에 그 박스 번호가 있을 때만 받고(옆 박스 라벨일 수 있어요) 늘 한 표예요
+        val t = TextTarget(Axis(0f, 0f, 600f, 0f), TextWindows.GALAXY_MATRIX, partial = false, matrix = true)
+        val withNumber = lines("CTKSM1125653", "SM-F776NZWAKOD", "자가유통용 / 크림", "(256GB)")
+        val r = voted(parseTarget("갤럭시", "1125653", t, withNumber, null))
+        assertFalse(r.sure)
+        assertEquals("SM-F776NZWA", r.vote)
+        assertNull(parseTarget("갤럭시", "1125653", t, lines("SM-F776NZWAKOD", "자가유통용 / 크림", "(256GB)"), null))
+        assertNull(parseTarget("갤럭시", "1125653", t, null, null))
+        // 줄 바코드 칸은 지금 그대로
+        val bar = t.copy(matrix = false)
+        val plain = lines("SM-F776NZWAKOD", "자가유통용 / 크림", "(256GB)")
+        assertEquals(LabelParse.parse("갤럭시", plain), parseTarget("갤럭시", "1125653", bar, plain, null))
+    }
 }

@@ -25,6 +25,12 @@ data class TextWindow(val crop: Span, val lines: Span)
 object TextWindows {
     val GALAXY = TextWindow(Span(-0.95f, 0.60f, -0.66f, 0.00f), Span(-0.80f, 0.55f, -0.52f, -0.04f))
     val IPHONE = TextWindow(Span(-1.10f, 1.70f, -0.66f, -0.24f), Span(-0.60f, 1.40f, -0.62f, -0.30f))
+
+    /**
+     * 네모 코드(데이터매트릭스)로만 읽힌 갤럭시 번호의 칸(0.1.0 시험5, [matrixAxis]): 네모 코드에서 어림한 번호 줄 바코드 자리가 라벨 종류마다
+     * v 0 ~ +0.22만큼 달라서 [GALAXY]를 위아래로 0.12 L, 옆으로 0.05 L 넓혔어요. 옆 박스 글씨가 들어올 수 있어서 글씨에 그 번호가 있어야 받아요([parseTarget]).
+     */
+    val GALAXY_MATRIX = TextWindow(Span(-1.00f, 0.65f, -0.78f, 0.12f), Span(-0.85f, 0.60f, -0.64f, 0.08f))
     fun of(brand: String): TextWindow? = when (brand) {
         "갤럭시" -> GALAXY
         "아이폰" -> IPHONE
@@ -208,3 +214,90 @@ data class PixelLine(val text: String, val cx: Float, val cy: Float)
 fun linesIn(win: TextWindow, lines: List<PixelLine>, pxPerL: Float = TEXT_PX_PER_L): List<TextLine> =
     lines.map { TextLine(it.text, win.crop.u0 + it.cx / pxPerL, win.crop.v0 + it.cy / pxPerL) }
         .filter { win.lines.contains(it.u, it.v) && it.text.isNotBlank() }
+
+/** 매장 라벨(0.1.0 시험5)에서 잰 네모 코드 자리: 가운데는 번호 줄 바코드 가운데에서 u [MATRIX_U], v [MATRIX_V](라벨 종류마다 0 ~ +0.22의 가운데), 너비는 [MATRIX_SIZE] L. */
+const val MATRIX_U = 0.845f
+const val MATRIX_V = 0.11f
+const val MATRIX_SIZE = 0.095f
+
+/**
+ * 네모 코드(데이터매트릭스)로만 읽힌 갤럭시 번호의 글씨 칸 기준(0.1.0 시험5: 매장 20대 가운데 4대가 네모 코드만 읽혀서 라벨 글씨를 아예 안 읽었어요).
+ * 엔진이 준 네모 코드의 방향(그 코드 자신의 왼쪽 → 오른쪽)이 라벨의 방향이고, 너비로 L을 어림해서 번호 줄 바코드가 있을 자리를 만들어요. 없으면 null.
+ */
+fun matrixAxis(reads: List<RawRead>, number: String): Axis? {
+    val a = reads.firstOrNull { r ->
+        r.format == "DATA_MATRIX" && (r.axis?.length ?: 0f) > 1f && phoneNumberOf(r.raw, r.format) == Pair("갤럭시", number)
+    }?.axis ?: return null
+    val d = a.length
+    val ux = (a.x1 - a.x0) / d
+    val uy = (a.y1 - a.y0) / d
+    val l = d / MATRIX_SIZE
+    // 네모 코드 가운데 = 바코드 가운데 + l × (u 방향 × MATRIX_U + v 방향 × MATRIX_V), v 방향은 (-uy, ux)
+    val cx = a.cx - l * (MATRIX_U * ux - MATRIX_V * uy)
+    val cy = a.cy - l * (MATRIX_U * uy + MATRIX_V * ux)
+    return Axis(cx - l / 2f * ux, cy - l / 2f * uy, cx + l / 2f * ux, cy + l / 2f * uy)
+}
+
+/**
+ * 번호 하나의 라벨 글씨를 읽을 칸(0.1.0 시험5): 기준 [axis], 칸 [win], 갤럭시 줄 칸이 영상 밖으로 조금 나갔는지([partial]),
+ * 네모 코드로 찾은 칸인지([matrix]).
+ */
+data class TextTarget(val axis: Axis, val win: TextWindow, val partial: Boolean, val matrix: Boolean)
+
+/** 줄 칸 가운데 점이 영상(바로 선 [w] × [h]) 안인지. */
+private fun centreInFrame(axis: Axis, win: TextWindow, w: Int, h: Int): Boolean {
+    val l = axis.length
+    val ux = (axis.x1 - axis.x0) / l
+    val uy = (axis.y1 - axis.y0) / l
+    val u = (win.lines.u0 + win.lines.u1) / 2f
+    val v = (win.lines.v0 + win.lines.v1) / 2f
+    val x = axis.cx + l * (u * ux - v * uy)
+    val y = axis.cy + l * (u * uy + v * ux)
+    return x >= 0f && y >= 0f && x < w && y < h
+}
+
+/**
+ * 그 번호의 라벨 글씨를 읽을 칸(0.1.0 시험5). 못 읽으면 null.
+ * - 번호 줄 바코드가 보이면 그 방향으로([textAxis]). 아이폰은 [textInFrame] 그대로. 갤럭시는 줄 칸 네 귀퉁이가 다 안이면 그대로,
+ *   가운데만 안이면 조금 잘린 읽기([TextTarget.partial]. 매장에서 가까이 대서 라벨 왼쪽이 화면 밖이던 2대): 표 모델만 받고 의심은 세지 않아요([LabelParse.parse]).
+ * - 갤럭시 번호가 네모 코드로만 읽혔으면 [matrixAxis]와 [TextWindows.GALAXY_MATRIX]로(줄 칸 가운데가 영상 안일 때만).
+ */
+fun textTarget(reads: List<RawRead>, number: String, brand: String, w: Int, h: Int): TextTarget? {
+    val win = TextWindows.of(brand) ?: return null
+    val axis = textAxis(reads, number)
+    if (axis != null) {
+        if (brand != "갤럭시") return if (textInFrame(brand, axis, win, w, h)) TextTarget(axis, win, partial = false, matrix = false) else null
+        if (windowInFrame(axis, win, w, h)) return TextTarget(axis, win, partial = false, matrix = false)
+        return if (centreInFrame(axis, win, w, h)) TextTarget(axis, win, partial = true, matrix = false) else null
+    }
+    if (brand != "갤럭시") return null
+    val m = matrixAxis(reads, number) ?: return null
+    val mw = TextWindows.GALAXY_MATRIX
+    if (!centreInFrame(m, mw, w, h)) return null
+    return TextTarget(m, mw, partial = !windowInFrame(m, mw, w, h), matrix = true)
+}
+
+/** 글씨 줄들에 번호 [number]가 있는지(빈칸 빼고, 글씨 엔진이 숫자와 헷갈리는 글자 O·Q → 0, I·L·| → 1, S → 5, B → 8, Z → 2). */
+fun numberInText(lines: List<TextLine>, number: String): Boolean = lines.any { l ->
+    l.text.uppercase().filterNot { it.isWhitespace() }.map { c ->
+        when (c) {
+            'O', 'Q' -> '0'
+            'I', 'L', '|' -> '1'
+            'S' -> '5'
+            'B' -> '8'
+            'Z' -> '2'
+            else -> c
+        }
+    }.joinToString("").contains(number)
+}
+
+/**
+ * 읽은 줄 [lines](줄 칸 안)을 [t]에 맞게 풀어요(0.1.0 시험5). 조금 잘린 읽기는 [LabelParse.parse]의 partial로,
+ * 네모 코드로 찾은 칸은 글씨에 그 번호가 있을 때만 받고 늘 한 표예요(옆 박스 라벨이 칸에 들어올 수 있어요).
+ */
+fun parseTarget(brand: String, number: String, t: TextTarget, lines: List<TextLine>?, code: String?): LabelText? {
+    if (lines == null) return null
+    if (t.matrix && !numberInText(lines, number)) return null
+    val r = LabelParse.parse(brand, lines, code, partial = t.partial) ?: return null
+    return if (t.matrix) r.copy(sure = false) else r
+}
