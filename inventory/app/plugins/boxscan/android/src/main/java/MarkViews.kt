@@ -12,7 +12,8 @@ import kotlin.math.max
 
 /**
  * 읽힌 바코드 자리에 음영을 칠해요(찍는 화면, 찍은 사진 보기, 사진 파일 보기가 같이 써요).
- * - 폰 번호: 초록 음영 + 테두리 + "✔ 번호" 꼬리표
+ * - 폰 번호: 초록 음영 + 테두리 + "✔ 번호" 꼬리표. 완성본(찍는 화면): 이름이 아직 다 안 나왔으면 파랑 "읽는 중 번호",
+ *   더 가까이 대야 하면 노랑 "가까이 번호", 라벨 글씨 칸이 잘렸으면 노랑 "라벨 잘림 번호"([MarkKind], [markTag])
  * - 지운 번호: 회색 음영 + "지운 번호"
  * - 그 밖의 바코드(IMEI 등): 흰 테두리만("라벨은 보이는데 번호는 아직")
  */
@@ -34,10 +35,11 @@ class MarkPainter(private val density: Float, scaledDensity: Float) {
             for (g in boxes) {
                 rect.set(g.l, g.t, g.r, g.b)
                 when (s.kind) {
-                    MarkKind.NUMBER -> {
-                        fill.color = Color.argb((95 * a).toInt(), 46, 204, 113)
+                    MarkKind.NUMBER, MarkKind.PENDING, MarkKind.CLOSER, MarkKind.CUT -> {
+                        val rgb = tint(s.kind)
+                        fill.color = Color.argb((95 * a).toInt(), Color.red(rgb), Color.green(rgb), Color.blue(rgb))
                         canvas.drawRect(rect, fill)
-                        stroke.color = Color.argb((255 * a).toInt(), 46, 204, 113)
+                        stroke.color = Color.argb((255 * a).toInt(), Color.red(rgb), Color.green(rgb), Color.blue(rgb))
                         stroke.strokeWidth = 3f * density
                         canvas.drawRect(rect, stroke)
                     }
@@ -55,9 +57,9 @@ class MarkPainter(private val density: Float, scaledDensity: Float) {
                     }
                 }
             }
-            if (s.kind == MarkKind.OTHER || s.label.isEmpty() || boxes.isEmpty()) continue
+            if (boxes.isEmpty()) continue
             // 꼬리표: 맨 위 상자 위에(자리가 없으면 맨 아래 상자 아래에)
-            val label = if (s.kind == MarkKind.NUMBER) "✔ ${s.label}" else "지운 번호 ${s.label}"
+            val label = markTag(s.kind, s.label) ?: continue
             val topBox = boxes.minByOrNull { it.t } ?: continue
             val bottomBox = boxes.maxByOrNull { it.b } ?: continue
             val tw = text.measureText(label)
@@ -69,9 +71,25 @@ class MarkPainter(private val density: Float, scaledDensity: Float) {
             tag.color = Color.argb((205 * a).toInt(), 0, 0, 0)
             rect.set(x, baseline - th - 2f * density, x + tw + 2 * padX, baseline + 5f * density)
             canvas.drawRoundRect(rect, 6f * density, 6f * density, tag)
-            text.color = if (s.kind == MarkKind.NUMBER) Color.argb((255 * a).toInt(), 140, 255, 180) else Color.argb((255 * a).toInt(), 230, 230, 230)
+            val ink = tagInk(s.kind)
+            text.color = Color.argb((255 * a).toInt(), Color.red(ink), Color.green(ink), Color.blue(ink))
             canvas.drawText(label, x + padX, baseline, text)
         }
+    }
+
+    /** 번호 표시의 음영·테두리 색: 초록(끝), 파랑(읽는 중), 노랑(가까이·라벨 잘림). */
+    private fun tint(kind: MarkKind): Int = when (kind) {
+        MarkKind.PENDING -> Color.rgb(66, 165, 245)
+        MarkKind.CLOSER, MarkKind.CUT -> Color.rgb(255, 193, 7)
+        else -> Color.rgb(46, 204, 113)
+    }
+
+    /** 꼬리표 글씨 색. */
+    private fun tagInk(kind: MarkKind): Int = when (kind) {
+        MarkKind.NUMBER -> Color.rgb(140, 255, 180)
+        MarkKind.PENDING -> Color.rgb(170, 215, 255)
+        MarkKind.CLOSER, MarkKind.CUT -> Color.rgb(255, 230, 140)
+        else -> Color.rgb(230, 230, 230)
     }
 }
 

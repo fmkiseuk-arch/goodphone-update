@@ -109,6 +109,41 @@ async function main() {
     check((await page.locator('#units article.card[data-i="1"] .model').textContent()) === '처음 보는 모델', 'code_name이 없는 폰의 모델 줄이 달라졌어요');
     await clean(step);
 
+    step = '1c. 완성본: 짧은 모델 코드 · 네모 코드 이름';
+    await open('matrix');
+    await visible('result');
+    const cardOf = (i) => page.locator(`#units article.card[data-i="${i}"]`);
+    const shownOn = async (i) => `${await cardOf(i).locator('.model').textContent()} / ${await cardOf(i).locator('.from').textContent()}`;
+    await page.locator('#naming-list article.naming').first().waitFor();
+    check((await shownOn(0)) === '갤럭시 Z 폴드8 울트라 크림 256GB / 모델 코드', `씨앗이 있는 짧은 모델 코드의 이름이 달라요: ${await shownOn(0)}`);
+    check(await cardOf(0).locator('button.fix').isVisible(), '모델 코드 이름에 [이름 고치기]가 없어요');
+    check((await shownOn(1)) === '갤럭시 Z 폴드8 울트라 / 네모 코드', `네모 코드만 읽힌 박스의 이름이 달라요: ${await shownOn(1)}`);
+    check(await cardOf(1).locator('button.fix').isHidden(), '적을 열쇠가 없는 네모 코드 이름에 [이름 고치기]가 보여요');
+    check((await shownOn(2)) === '갤럭시 S26+ / 네모 코드', `처음 보는 짧은 모델 코드 박스의 이름이 달라요: ${await shownOn(2)}`);
+    check(await cardOf(2).locator('button.fix').isHidden(), '네모 코드 이름에 [이름 고치기]가 보여요(이름 붙이기 칸에서 적어요)');
+    check((await shownOn(3)) === '갤럭시 S26 블랙 256GB / 라벨 글씨', `자기 라벨 이름이 달라요: ${await shownOn(3)}`);
+    // ⑤는 옮기지 않을 박스(label_doubt)에도 붙어요: 모델 코드는 그 박스 자기 번호 바코드의 것이라서요
+    check((await shownOn(4)) === '갤럭시 S26 블랙 256GB / 같은 모델 박스', `label_doubt 박스에 같은 모델 코드의 이름이 안 붙었어요: ${await shownOn(4)}`);
+    check((await page.locator('#sum-models').textContent()).includes('갤럭시 Z 폴드8 울트라 1대'), `모델별 요약에 네모 코드 이름이 없어요: ${await page.locator('#sum-models').textContent()}`);
+    // 이름 붙이기: 처음 보는 짧은 모델 코드 하나만(네모 코드만 읽힌 박스는 열쇠가 없어요). 코드 칸이고 색상도 적어요
+    check((await page.locator('#naming-list article.naming').count()) === 1, `이름 붙이기 칸이 ${await page.locator('#naming-list article.naming').count()}개예요`);
+    const shortCard = page.locator('#naming-list article.naming[data-key="CZ01M"]');
+    check((await shortCard.count()) === 1, '처음 보는 짧은 모델 코드의 이름 붙이기 칸이 없어요');
+    check((await shortCard.locator('.key-line').textContent()).includes('갤럭시 모델 코드'), `짧은 모델 코드를 모델 코드로 보지 않았어요: ${await shortCard.locator('.key-line').textContent()}`);
+    check((await shortCard.locator('.in-colour').count()) === 1, '짧은 모델 코드 칸에 색상 칸이 없어요');
+    check((await shortCard.locator('button.drop').count()) === 0, '모델 코드 칸에 [숫자가 달라요]가 있어요');
+    check((await shortCard.locator('.in-model').inputValue()) === '갤럭시 S26+', `네모 코드의 모델을 미리 채우지 않았어요: ${await shortCard.locator('.in-model').inputValue()}`);
+    await shortCard.locator('.in-colour').fill('블랙');
+    await shortCard.locator('.in-capacity').fill('256GB');
+    await shortCard.locator('button.save').click();
+    await page.waitForFunction(() => document.querySelectorAll('#naming-list article.naming').length === 0);
+    const namedShort = (await calls()).filter((c) => c.name === 'plugin:boxscan|set_model').pop();
+    check(JSON.stringify(namedShort.args) === JSON.stringify({ key: 'CZ01M', model: '갤럭시 S26+', colour: '블랙', capacity: '256GB' }), `짧은 모델 코드로 적지 않았어요: ${JSON.stringify(namedShort.args)}`);
+    check((await shownOn(2)) === '갤럭시 S26+ 블랙 256GB / 이름표', `이름을 붙인 뒤의 이름이 달라요: ${await shownOn(2)}`);
+    check(await cardOf(2).locator('button.fix').isVisible(), '이름표 이름에 [이름 고치기]가 없어요');
+    check((await shownOn(1)) === '갤럭시 Z 폴드8 울트라 / 네모 코드', `다른 박스의 이름이 바뀌었어요: ${await shownOn(1)}`);
+    await clean(step);
+
     step = '2. 로그인';
     await open('login');
     await visible('inv-login');

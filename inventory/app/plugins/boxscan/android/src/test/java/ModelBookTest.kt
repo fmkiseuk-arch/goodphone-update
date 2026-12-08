@@ -343,4 +343,27 @@ class ModelBookTest {
         )
         assertFalse(File(file().path + ".bad").exists())
     }
+
+    // ---- 완성본(0.1.0-6): 짧은 모델 코드 열쇠 ----
+
+    @Test fun short_code_key_keeps_colour() {
+        val ultra = ModelName("갤럭시 Z 폴드8 울트라", "크림", "256GB")
+        assertTrue(ModelBook.validKey("CTKSM"))
+        assertTrue(ModelBook.validKey("ctksm"))
+        assertTrue(ModelBook.validKey("CSB7M"))
+        assertFalse(ModelBook.validKey("CTKSN"))
+        assertFalse(ModelBook.validKey("AYE")) // 네모 코드 앞 3자는 열쇠가 아니에요
+        val book = ModelBook.load(file(), repair = true)
+        assertNull(book.put("ctksm", ultra))
+        // 색·용량까지 하나로 정하는 열쇠라서 색을 남겨요(이통사 코드는 색이 하나일 때만)
+        assertEquals(ultra, book.nameOfKey("CTKSM"))
+        assertEquals(ultra, book.nameOf(Keys("갤럭시", "CTKSM", null, false)))
+        val again = ModelBook.load(file(), repair = false)
+        assertFalse(again.bad)
+        assertEquals(ultra, again.nameOfKey("CTKSM"))
+        // 배우기도 색까지
+        val learned = ModelBook.load(File(tmp.root, "label-models.txt"), repair = true)
+        assertNull(learned.learn(Lessons(mapOf("CT03M" to ModelName("갤럭시 S25 FE", "네이비", "256GB")), emptySet())))
+        assertEquals(ModelName("갤럭시 S25 FE", "네이비", "256GB"), learned.nameOfKey("CT03M"))
+    }
 }

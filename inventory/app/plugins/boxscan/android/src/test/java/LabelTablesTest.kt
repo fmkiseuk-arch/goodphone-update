@@ -181,4 +181,148 @@ class LabelTablesTest {
         assertEquals("BRONZE", LabelTables.iphoneColour("18 PRO", "BRONZE"))         // 표에 없는 새 색도 그대로(두 글자 넘게 달라요)
         assertEquals("GOLD", LabelTables.iphoneColour("14 PRO", "GOLD"))
     }
+
+    // ---- 완성본(0.1.0-6): 짧은 모델 코드(자가유통 박스 번호 바코드 앞 5자)와 네모 코드 앞 3자 ----
+
+    @Test
+    fun shortCodeShape() {
+        assertTrue(LabelTables.shortCode("CTKSM"))
+        assertTrue(LabelTables.shortCode("ct03m")) // 소문자도
+        assertTrue(LabelTables.shortCode("CSB7M")) // 가운데 3자는 차례 번호라서 둘째 글자도 바뀌어요
+        assertFalse(LabelTables.shortCode("SMF976AV"))
+        assertFalse(LabelTables.shortCode("CTKS"))
+        assertFalse(LabelTables.shortCode("CTKSMX"))
+        assertFalse(LabelTables.shortCode("DTKSM"))
+        assertFalse(LabelTables.shortCode("CTKSN"))
+        assertFalse(LabelTables.shortCode("CT-SM"))
+        assertFalse(LabelTables.shortCode(""))
+    }
+
+    @Test
+    fun shortCodeDecidesOneColour() {
+        // 짧은 코드는 색·용량까지 하나로 정하는 열쇠예요(씨앗이 없는 코드도)
+        assertTrue(LabelTables.codeColourSure("CTKSM"))
+        assertTrue(LabelTables.codeColourSure("CT00M"))
+        // 이통사 코드의 앱 표 이름(⑥)과 용량은 그대로 `SM…` 코드에서만 나와요
+        assertNull(LabelTables.codeName("CTKSM"))
+        assertNull(LabelTables.codeCapacity("CTKSM"))
+        assertNull(LabelTables.codeAgrees("CTKSM", "SM-F976NZWP"))
+        assertNull(LabelTables.codeNameAgrees("CTKSM", ModelName("갤럭시 Z 폴드8 울트라", "크림", "256GB")))
+    }
+
+    @Test
+    fun skuNameNeedsTableColourAndStorage() {
+        assertEquals(ModelName("갤럭시 A17", "그레이", "128GB"), LabelTables.skuName("SM-A175NZAA"))
+        assertEquals(ModelName("갤럭시 A17", "그레이", "128GB"), LabelTables.skuName("sm-a175nzaa"))
+        assertNull(LabelTables.skuName("SM-A175NXXA")) // 그 모델에 없는 색 코드
+        assertNull(LabelTables.skuName("SM-A175NZAZ")) // 그 모델에 없는 메모리 글자
+        assertNull(LabelTables.skuName("SM-A186NZKA")) // 표에 없는 모델
+        assertNull(LabelTables.skuName("MJRP4KH/A"))
+        assertNull(LabelTables.skuName("SMA175AA"))
+    }
+
+    @Test
+    fun seedsAreFullTableNames() {
+        // 보고서 5개에서 라벨 글씨가 정해진 것을 본 짧은 코드 → 라벨 SKU
+        val seeds = mapOf(
+            "CT03M" to ModelName("갤럭시 S25 FE", "네이비", "256GB"),
+            "CT4ZM" to ModelName("갤럭시 S26 울트라", "블랙", "256GB"),
+            "CTJYM" to ModelName("갤럭시 Z 폴드8 울트라", "그라파이트", "256GB"),
+            "CTKCM" to ModelName("갤럭시 Z 폴드8 울트라", "바이올렛 쉐도우", "256GB"),
+            "CTKSM" to ModelName("갤럭시 Z 폴드8 울트라", "크림", "256GB"),
+            "CTLSM" to ModelName("갤럭시 Z 플립8", "그라파이트", "256GB"),
+            "CTNQM" to ModelName("갤럭시 Z 플립8", "크림", "256GB"),
+            "CTPJM" to ModelName("갤럭시 Z 폴드8", "크림", "256GB"),
+            "CTN6M" to ModelName("갤럭시 워치9 44mm LTE", "실버", "32GB"),
+        )
+        for ((code, name) in seeds) {
+            assertEquals(code, name, LabelTables.seedName(code))
+            assertEquals(code, name, LabelTables.skuName(LabelTables.codeSku(code)!!))
+        }
+        assertEquals("SM-F976NZWP", LabelTables.codeSku("ctksm"))
+        // 한 번만(한 표) 읽힌 코드, 라벨을 못 본 코드는 씨앗이 없어요
+        for (code in listOf("CTL6M", "CT4MM", "CTN0M", "CT85M", "CT5PM", "CSB7M", "SMF976AV", "")) {
+            assertNull(code, LabelTables.codeSku(code))
+            assertNull(code, LabelTables.seedName(code))
+        }
+    }
+
+    @Test
+    fun matrixModelSeeds() {
+        // 네모 코드 앞 3자 → 모델(색·용량은 몰라요)
+        assertEquals("갤럭시 S25 FE", LabelTables.matrixModel("AXD"))
+        assertEquals("갤럭시 A17", LabelTables.matrixModel("AXE"))
+        assertEquals("갤럭시 S26 울트라", LabelTables.matrixModel("AXP"))
+        assertEquals("갤럭시 S26+", LabelTables.matrixModel("AXS"))
+        assertEquals("갤럭시 S26", LabelTables.matrixModel("AXU"))
+        assertEquals("갤럭시 Z 플립8", LabelTables.matrixModel("AYC"))
+        assertEquals("갤럭시 Z 폴드8 울트라", LabelTables.matrixModel("AYE"))
+        assertEquals("갤럭시 Z 폴드8", LabelTables.matrixModel("AYH"))
+        assertEquals("갤럭시 Z 폴드8", LabelTables.matrixModel("ayh"))
+        assertNull(LabelTables.matrixModel("RFC"))
+        assertNull(LabelTables.matrixModel("AY"))
+        assertNull(LabelTables.matrixModel(""))
+    }
+
+    @Test
+    fun skuNameAgreement() {
+        val sku = "SM-F976NZWP" // 폴드8 울트라 크림 256GB
+        assertEquals(true, LabelTables.skuNameAgrees(sku, ModelName("갤럭시 Z 폴드8 울트라", "크림", "256GB")))
+        assertEquals(true, LabelTables.skuNameAgrees(sku, ModelName("갤럭시Z폴드8울트라", "크 림", "256 GB"))) // 빈칸은 상관없어요
+        assertEquals(true, LabelTables.skuNameAgrees(sku, ModelName("갤럭시 Z 폴드8 울트라"))) // 색·용량을 안 적은 이름
+        assertEquals(true, LabelTables.skuNameAgrees(sku, ModelName("갤럭시 Z 폴드8 울트라", "아이보리", "256GB"))) // 표에 없는 색 글은 견주지 않아요
+        assertEquals(false, LabelTables.skuNameAgrees(sku, ModelName("갤럭시 Z 폴드8", "크림", "256GB"))) // 다른 모델
+        assertEquals(false, LabelTables.skuNameAgrees(sku, ModelName("갤럭시 Z 폴드8 울트라", "그라파이트", "256GB"))) // 그 모델의 다른 색
+        assertEquals(false, LabelTables.skuNameAgrees(sku, ModelName("갤럭시 Z 폴드8 울트라", "크림", "512GB")))
+        assertEquals(false, LabelTables.skuNameAgrees(sku, ModelName("아이폰 18 Pro", "블랙", "256GB")))
+        assertEquals(false, LabelTables.skuNameAgrees(sku, ModelName("SM-F971N", "크림", "256GB"))) // 표에 없는 모양으로 적힌 다른 모델
+        assertEquals(true, LabelTables.skuNameAgrees(sku, ModelName("SM-F976N", "크림", "256GB")))
+        assertNull(LabelTables.skuNameAgrees(sku, ModelName("폴드8울트라 크림"))) // 사장님이 고쳐 적은 이름은 견주지 않아요
+        assertNull(LabelTables.skuNameAgrees("MJRP4KH/A", ModelName("갤럭시 Z 폴드8 울트라", "크림", "256GB")))
+    }
+
+    @Test
+    fun namesClashOnlyWhenTheTableCanTell() {
+        // 완성본: 두 이름이 앱 안 표로 보아 분명히 다른 상품인지. 못 가르면 false(견주지 않아요)
+        val cream = ModelName("갤럭시 Z 폴드8 울트라", "크림", "256GB")
+        fun clash(a: ModelName, b: ModelName) = LabelTables.namesClash(a, b).also { assertEquals(it, LabelTables.namesClash(b, a)) }
+        assertFalse(clash(cream, cream))
+        assertFalse(clash(cream, ModelName("갤럭시Z폴드8울트라", "크 림", "256 gb")))
+        assertTrue(clash(cream, ModelName("갤럭시 Z 폴드8 울트라", "그라파이트", "256GB")))
+        assertTrue(clash(cream, ModelName("갤럭시 Z 폴드8 울트라", "크림", "512GB")))
+        assertTrue(clash(cream, ModelName("갤럭시 Z 폴드8", "크림", "256GB")))
+        // 색이나 용량이 빈칸이면(색 둘이 같은 모델 코드의 이름) 있는 칸만 견줘요
+        assertFalse(clash(cream, ModelName("갤럭시 Z 폴드8 울트라", "", "256GB")))
+        assertFalse(clash(cream, ModelName("갤럭시 Z 폴드8 울트라")))
+        assertTrue(clash(cream, ModelName("갤럭시 Z 폴드8 울트라", "", "512GB")))
+        // 표에 없는 색·용량 글(사장님이 고쳐 적은 것)은 견주지 않아요
+        assertFalse(clash(cream, ModelName("갤럭시 Z 폴드8 울트라", "아이보리", "256GB")))
+        assertFalse(clash(cream, ModelName("갤럭시 Z 폴드8 울트라", "크림", "256")))
+        assertFalse(clash(cream, ModelName("폴드8U", "크림", "256GB")))
+        // 표에 없는 모델(라벨 글씨 그대로 SM-A999N)은 모델 4자만 견줘요
+        val raw = ModelName("SM-A999N", "그레이", "128GB")
+        assertTrue(clash(cream, raw))
+        assertTrue(clash(raw, ModelName("SM-A998N", "그레이", "128GB")))
+        assertFalse(clash(raw, ModelName("SM-A999N", "블랙", "256GB")))
+        assertFalse(clash(raw, ModelName("sm a999n", "", "")))
+        assertFalse(clash(ModelName("SM-F976N", "크림", "256GB"), cream))
+        assertTrue(clash(ModelName("SM-F971N", "크림", "256GB"), cream))
+        // 아이폰 이름과 갤럭시 이름은 여기서 견주지 않아요(상품 바코드 첫 세 자리로 이미 갈라요)
+        assertFalse(clash(cream, ModelName("아이폰 18 Pro", "블랙", "256GB")))
+    }
+
+    @Test
+    fun handTypedCapacityIsNotComparedWithTheCode() {
+        // 완성본 검토 N1: 사장님이 손으로 적은 용량("256", "256G", "256기가")은 앱 표의 용량 글이 아니에요. 모델 코드와 견주면 맞는 상품 바코드를 옆 박스 것으로 봐요
+        for (cap in listOf("256", "256G", "256기가")) {
+            assertEquals(cap, true, LabelTables.codeNameAgrees("SMS931EB", ModelName("갤럭시 S25", "네이비", cap)))
+            assertEquals(cap, true, LabelTables.skuNameAgrees("SM-F976NZWP", ModelName("갤럭시 Z 폴드8 울트라", "크림", cap)))
+        }
+        // 앱 표의 용량 글이면 지금처럼 견줘요(빈칸·대소문자는 상관없이)
+        assertEquals(false, LabelTables.codeNameAgrees("SMS931EB", ModelName("갤럭시 S25", "네이비", "512GB")))
+        assertEquals(false, LabelTables.codeNameAgrees("SMS931EB", ModelName("갤럭시 S25", "네이비", "512 gb")))
+        assertEquals(true, LabelTables.codeNameAgrees("SMS931EB", ModelName("갤럭시 S25", "네이비", "256 GB")))
+        assertEquals(false, LabelTables.skuNameAgrees("SM-F976NZWP", ModelName("갤럭시 Z 폴드8 울트라", "크림", "512GB")))
+        assertEquals(true, LabelTables.skuNameAgrees("SM-F976NZWP", ModelName("갤럭시 Z 폴드8 울트라", "크림", "256GB")))
+    }
 }

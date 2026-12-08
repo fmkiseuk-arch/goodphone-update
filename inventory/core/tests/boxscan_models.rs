@@ -207,6 +207,9 @@ fn label_fields_round_trip() {
     // 0.1.0: 모델 코드만으로 앱 표에서 낸 이름(⑥ 모델 코드). 코드가 없거나 표로 못 내면 null
     scan["phones"][0]["code_name"] = json!({ "model": "갤럭시 A17", "colour": "그레이", "capacity": "128GB" });
     scan["phones"][1]["code_name"] = json!(null);
+    // 완성본: 네모 코드 앞 3자의 모델(⑦ 네모 코드). 모델만 알아요(색·용량은 빈칸). 없으면 null
+    scan["phones"][0]["matrix_name"] = json!(null);
+    scan["phones"][1]["matrix_name"] = json!({ "model": "갤럭시 Z 폴드8 울트라", "colour": "", "capacity": "" });
     scan["phones"][1]["label"] = json!(null);
     scan["phones"][1]["label_doubt"] = json!(true);
     scan["label_keys"] = json!({ "8806097679431": { "model": "갤럭시 A17", "colour": "그레이", "capacity": "128GB", "label_key": "SM-A175NZAA", "sources": ["1234567"] } });
@@ -223,6 +226,8 @@ fn label_fields_round_trip() {
     assert_eq!(back["phones"][1]["label_doubt"], json!(true));
     assert_eq!(back["phones"][0]["code_name"], scan["phones"][0]["code_name"]);
     assert!(back["phones"][1]["code_name"].is_null());
+    assert!(back["phones"][0]["matrix_name"].is_null());
+    assert_eq!(back["phones"][1]["matrix_name"], scan["phones"][1]["matrix_name"]);
     assert_eq!(back["label_keys"], scan["label_keys"]);
     assert_eq!(back["labels"], scan["labels"]);
     assert_eq!(back["text"], scan["text"]);
@@ -255,6 +260,7 @@ fn results_without_label_fields_still_read() {
     // 예전 결과는 label_doubt·code_one_colour도 비어 있는 채로(null) 화면에 가요: 화면은 이 칸이 true/false인지로 0.0.14 결과를 알아요(최종 검토 U1)
     assert!(back["phones"][0]["label_doubt"].is_null() && back["phones"][0]["code_one_colour"].is_null());
     assert!(back["phones"][0]["code_name"].is_null());
+    assert!(old.phones[0].matrix_name.is_none() && back["phones"][0]["matrix_name"].is_null());
     assert!(back["label_keys"].is_null() && back["text"].is_null());
     let old_import: PhotoImport = serde_json::from_value(imported()).unwrap();
     assert!(old_import.phones[0].label.is_none() && old_import.label_keys.is_none());

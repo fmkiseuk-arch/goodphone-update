@@ -9,12 +9,14 @@ import kotlin.math.atan2
  * [codes]: 삼성 모델 코드(번호와 같은 줄 바코드에 든 것, 예: SMA175AA).
  * [gtins]: 같은 라벨 칸에 하나뿐인 상품 바코드(EAN-13, 13자리).
  * [doubts]: 칸이 헷갈린 번호(한 상품 바코드가 두 번호의 칸에 걸침, 또는 칸에 다른 상품 바코드가 둘).
+ * [matrices]: 갤럭시 네모 코드(데이터매트릭스)로 읽힌 번호 → 그 값의 앞 3자(완성본, 모델마다 달라요).
  */
 data class FrameLinks(
     val brands: Map<String, String>,
     val codes: Map<String, String>,
     val gtins: Map<String, String>,
     val doubts: Set<String>,
+    val matrices: Map<String, String> = emptyMap(),
 )
 
 /**
@@ -48,14 +50,22 @@ object ModelLink {
 
     /**
      * 갤럭시 줄 바코드(데이터매트릭스 아님)에 든 모델 코드: 끝 8자(번호 7자리 + 검사 글자)를 뺀 앞부분이
-     * SM으로 시작하고 6자 이상이면 그것. 러스트 `samsung_model_code`와 같은 규칙이에요.
+     * SM으로 시작하고 6자 이상이면 그것(이통사용 박스, 러스트 `samsung_model_code`와 같은 규칙),
+     * 또는 짧은 모델 코드 모양(`C` + 3자 + `M`, 자가유통용 박스. 완성본 [LabelTables.shortCode])이면 그것.
      */
     fun samsungCode(raw: String, format: String): String? {
         if (format == "DATA_MATRIX") return null
         if (phoneNumberOf(raw, format)?.first != "갤럭시") return null
         val v = raw.uppercase()
         val prefix = v.substring(0, v.length - 8)
-        return if (prefix.startsWith("SM") && prefix.length >= 6) prefix else null
+        return if ((prefix.startsWith("SM") && prefix.length >= 6) || LabelTables.shortCode(prefix)) prefix else null
+    }
+
+    /** 갤럭시 네모 코드(데이터매트릭스) 번호의 앞 3자(대문자, 완성본). 그 모양의 번호가 아니면 null. */
+    fun matrixOf(raw: String, format: String): String? {
+        if (format != "DATA_MATRIX") return null
+        if (phoneNumberOf(raw, format)?.first != "갤럭시") return null
+        return raw.uppercase().substring(0, 3)
     }
 
     private class Anchor(val number: String, val window: Window, val galaxy: Boolean, val axis: Axis)
@@ -81,6 +91,7 @@ object ModelLink {
     fun link(reads: List<RawRead>): FrameLinks {
         val brands = LinkedHashMap<String, String>()
         val codes = LinkedHashMap<String, String>()
+        val matrices = LinkedHashMap<String, String>()
         val anchors = ArrayList<Anchor>()
         val products = ArrayList<Product>()
         for (r in reads) {
@@ -89,6 +100,7 @@ object ModelLink {
                 val (brand, number) = found
                 brands.putIfAbsent(number, brand)
                 samsungCode(r.raw, r.format)?.let { codes.putIfAbsent(number, it) }
+                matrixOf(r.raw, r.format)?.let { matrices.putIfAbsent(number, it) }
                 val axis = r.axis
                 // 데이터매트릭스는 네모라 방향이 라벨과 상관없어서 기준으로 쓰지 않아요
                 if (r.format != "DATA_MATRIX" && axis != null && axis.length > 1f) {
@@ -118,6 +130,6 @@ object ModelLink {
             val values = mine.map { products[it].gtin }.toSet()
             if (values.size == 1) gtins[number] = values.single() else doubts += number
         }
-        return FrameLinks(brands, codes, gtins, doubts)
+        return FrameLinks(brands, codes, gtins, doubts, matrices)
     }
 }

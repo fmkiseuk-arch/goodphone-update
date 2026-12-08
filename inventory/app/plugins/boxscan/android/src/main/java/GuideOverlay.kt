@@ -14,6 +14,7 @@ import android.view.View
  * 카메라 화면 위에 그리는 안내.
  * - **가이드 네모**(라벨을 여기에 맞추세요)와 네모 밖을 살짝 어둡게: 유명 바코드 앱들의 뷰파인더와 같은 역할이에요.
  * - **읽힌 바코드에 음영**(사장님 제안): 폰 번호가 읽힌 자리는 초록으로 칠하고 "✔ 번호"를 붙여요. 1초 남짓 남아 있다가 옅어져요.
+ *   완성본: 초록 ✔는 이름이 다 나온 박스예요. 아직이면 파랑 "읽는 중", 더 가까이 대야 하면 노랑 "가까이"([MarkKind]).
  *   여러 박스를 비출 때 어느 것이 읽혔는지 바로 보여요. 번호가 아닌 바코드는 흰 테두리만 그려요.
  * - 네모 아래 한 줄 안내.
  * - **찍은 사진 잠깐 보기**([freeze]): [사진으로 읽기] 뒤에 찍힌 사진을 띄우고 읽힌 박스를 칠해요.
@@ -66,7 +67,12 @@ class GuideOverlay(context: Context) : View(context) {
 
     /** 지금 네모 아래에 보이는 안내 글과, 놓인 가이드 네모(화면 흐름 시험에서 확인하려고). */
     internal val statusText: String get() = status
+    internal val statusColor: Int get() = color
     internal val shownGuide: Box? get() = guide
+    internal val shownMarks: List<Shade> get() = board.visible(SystemClock.elapsedRealtime())
+
+    /** 지금 보이는 번호 표시 가운데 종류가 [kind]인 박스 수(안내 줄이 봐요). */
+    fun count(kind: MarkKind): Int = board.count(SystemClock.elapsedRealtime(), kind)
 
     /** 가이드 네모와, 실제로 보이는 미리보기 폭([shownWidth]: 찍은 사진도 이 폭에 맞춰 그려요). */
     fun setGuide(box: Box?, shownWidth: Float) {

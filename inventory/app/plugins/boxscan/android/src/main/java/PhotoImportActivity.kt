@@ -400,16 +400,18 @@ class PhotoImportActivity : AppCompatActivity() {
         // 이름 찾는 순서(0.0.14, 찍는 화면과 같아요): 자기 라벨 → 이름표의 상품 바코드 → 같은 상품 바코드 박스 → 이름표의 모델 코드 → 같은 모델 코드 박스
         val items = phones.items.toList()
         val keys = items.associate { it.number to modelKeys.keysFor(it) }
-        val names = LabelNames.resolve(items, LabelNames.collect(items, labels, keys, learnedBook), keys)
-        for ((p, view) in modelLines) showModel(view, names[p.number], keys[p.number])
+        val set = LabelNames.collect(items, labels, keys, learnedBook, book = modelBook)
+        val lines = LabelNames.lines(items, set, keys, modelBook, LineStyle.PHOTO)
+        // 완성본: 상품 바코드가 옆 박스 것으로 드러난 박스는 그 상품 바코드를 빼고 봐요([LabelSet.trusted])
+        for ((p, view) in modelLines) showModel(view, lines[p.number]?.first, set.trusted(p.number, keys[p.number]))
     }
 
     /**
      * 폰 한 대의 모델 줄: 이름이 있으면 진한 글씨, 없으면 상태 안내. 어디서 온 이름인지는 안 붙여요(찍는 화면 [목록]의 줄처럼. 결과 화면에서 보여요).
      * 카톡 [공유]로 열렸으면 결과 화면이 없어서, 처음 보는 모델은 "결과 화면에서 이름을 붙여 주세요" 없이 짧게 알려요.
      */
-    private fun showModel(view: TextView, label: LabelName?, keys: Keys?) {
-        val photo = LabelNames.line(label, keys, modelBook, LineStyle.PHOTO).first
+    private fun showModel(view: TextView, shown: ModelLine?, keys: Keys?) {
+        val photo = shown ?: modelBook.line(keys, LineStyle.PHOTO)
         val line = if (photo.state == ModelState.NEW && !returnsResult) modelBook.line(keys, LineStyle.SHORT) else photo
         val named = line.state == ModelState.NAMED
         view.text = line.text
@@ -456,10 +458,10 @@ class PhotoImportActivity : AppCompatActivity() {
         delivered = true
         val items = phones.items.toList()
         val keys = items.associate { it.number to modelKeys.keysFor(it) }
-        val set = LabelNames.collect(items, labels, keys, learnedBook)
+        val set = LabelNames.collect(items, labels, keys, learnedBook, book = modelBook)
         // 0.0.14: 정해진 라벨 이름을 배운 이름표에(찍는 화면과 같은 규칙). 공유로 열렸어도 이 폰의 다음 목록에 써요.
         try {
-            ModelBook.learnInto(filesDir, LabelNames.lessons(items, set, keys, modelBook))
+            ModelBook.learnInto(filesDir, LabelNames.lessons(items, set, keys, modelBook) { labels.strong(it.number) })
         } catch (e: Throwable) {
             // 못 적어도 결과는 그대로예요
         }
@@ -473,7 +475,8 @@ class PhotoImportActivity : AppCompatActivity() {
                             .put("original", p.original ?: JSONObject.NULL).put("raw", p.raw ?: JSONObject.NULL)
                             .put("format", p.format ?: JSONObject.NULL) // 0.1.0: 번호를 꺼낸 바코드 종류
                             .put("photo", evidence.pathOf(p.number) ?: JSONObject.NULL)
-                            .put("code", k?.code ?: JSONObject.NULL).put("gtin", k?.gtin ?: JSONObject.NULL)
+                            // 완성본: 옆 박스 것으로 드러난 상품 바코드는 싣지 않아요([LabelSet.trusted], 찍는 화면과 같아요)
+                            .put("code", k?.code ?: JSONObject.NULL).put("gtin", set.trusted(p.number, k)?.gtin ?: JSONObject.NULL)
                             .put("doubt", k?.doubt ?: false)
                             .putLabel(set, p.number, k), // 0.0.14: 자기 라벨·label_doubt·code_one_colour
                     )

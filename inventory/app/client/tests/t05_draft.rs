@@ -188,6 +188,25 @@ fn label_keys_and_doubt_survive_rounds() {
     assert!(d.label_keys.contains_key("SMA175AA"));
 }
 
+// 완성본: 네모 코드 앞 3자의 모델(matrix_name, 이름 찾는 순서 ⑦)은 초안의 폰에 남아서 입고 2/3 화면까지 가요.
+// 서버로 가는 폰 한 대에는 없어요(열쇠가 아니에요. 화면에 보인 이름은 app_model로 가요).
+#[test]
+fn matrix_name_stays_on_the_draft_phone() {
+    let fold = json!({"model":"갤럭시 Z 폴드8 울트라","colour":"","capacity":""});
+    let mut d = Draft::new("0b6f6f0e-3c1a-4d5e-9a7b-2f1e8c9d0a11".into(), T0);
+    d.begin_scan("SKT");
+    let mut square = galaxy("0000001");
+    square["matrix_name"] = fold.clone();
+    d.attach(&scan(vec![square, galaxy("0000002")]), &carriers());
+    let saved = serde_json::to_value(&d).unwrap();
+    assert_eq!(saved["phones"][0]["phone"]["matrix_name"], fold);
+    assert!(saved["phones"][1]["phone"]["matrix_name"].is_null());
+    let again: Draft = serde_json::from_value(saved).unwrap();
+    assert_eq!(again.phones[0].phone.matrix_name, Some(fold));
+    assert!(again.phones[1].phone.matrix_name.is_none());
+    assert!(unit_of(&d.phones[0], vec![]).get("matrix_name").is_none());
+}
+
 #[test]
 fn self_dist_preselects_jageupje() {
     let mut d = Draft::new("0b6f6f0e-3c1a-4d5e-9a7b-2f1e8c9d0a11".into(), T0);

@@ -114,8 +114,9 @@ private fun darkByHistogram(hist: IntArray, n: Int): Boolean {
 /**
  * 번호 줄 바코드의 방향([axis], 바로 선 좌표)으로 라벨 글씨 칸([win]의 crop)을 바로 세워 잘라요(1 L = [pxPerL]px, 회색조).
  * 영상 밖은 흰색(255). 바탕이 어두우면(영상 안의 칸으로 봐요) 밝기를 뒤집어 흰 바탕 검은 글씨로 넘겨요.
+ * 바코드 엔진에 넘길 그림은 뒤집지 않아요([fixDark] = false. 검은 바탕 흰 바코드는 엔진이 스스로 뒤집어 읽어요).
  */
-fun labelCrop(src: LumaSource, axis: Axis, win: TextWindow, pxPerL: Float = TEXT_PX_PER_L): Luma {
+fun labelCrop(src: LumaSource, axis: Axis, win: TextWindow, pxPerL: Float = TEXT_PX_PER_L, fixDark: Boolean = true): Luma {
     val c = win.crop
     val cw = ((c.u1 - c.u0) * pxPerL).roundToInt().coerceAtLeast(1)
     val ch = ((c.v1 - c.v0) * pxPerL).roundToInt().coerceAtLeast(1)
@@ -144,7 +145,7 @@ fun labelCrop(src: LumaSource, axis: Axis, win: TextWindow, pxPerL: Float = TEXT
             }
         }
     }
-    if (darkByHistogram(hist, n)) {
+    if (fixDark && darkByHistogram(hist, n)) {
         for (k in out.indices) if (inside[k]) out[k] = (255 - (out[k].toInt() and 0xFF)).toByte()
     }
     return Luma(cw, ch, out)
@@ -300,4 +301,134 @@ fun parseTarget(brand: String, number: String, t: TextTarget, lines: List<TextLi
     if (t.matrix && !numberInText(lines, number)) return null
     val r = LabelParse.parse(brand, lines, code, partial = t.partial) ?: return null
     return if (t.matrix) r.copy(sure = false) else r
+}
+
+/**
+ * 갤럭시 번호 줄 바코드가 이보다 짧게(영상 픽셀) 보이면 라벨 글씨를 읽지 않아요(완성본): 글씨 높이가 0.04 ~ 0.05 L이라 10픽셀도 안 돼서
+ * 틀리게 읽은 표만 쌓이고 읽을 횟수를 다 써 버려요. 화면이 더 가까이 대라고 알려요.
+ */
+const val MIN_TEXT_L = 200f
+
+// ── 완성본: 네모 코드(데이터매트릭스)로만 읽힌 갤럭시 번호의 줄 바코드 다시 읽기 ──
+
+/**
+ * 줄 바코드를 다시 찾는 칸([matrixAxis]로 어림한 번호 줄 바코드 기준): 줄 바코드가 1 L이고 양옆 빈자리와 어림 오차를 더해 옆으로 ±0.65 L,
+ * 라벨 종류마다 v 0 ~ +0.22만큼 다르고 통신사 박스는 줄 바코드가 0.14 L 위아래로 둘이라 위아래 ±0.25 L.
+ */
+val RESCUE_SPAN = Span(-0.65f, 0.65f, -0.25f, 0.25f)
+
+/** 다시 읽는 칸을 [labelCrop]에 넘길 모양(자르는 칸만 써요). */
+val RESCUE_WINDOW = TextWindow(RESCUE_SPAN, RESCUE_SPAN)
+
+/** 다시 읽을 그림의 크기 한도(1 L의 픽셀 수). */
+const val RESCUE_MAX_PX_PER_L = 640f
+
+/** 어림한 번호 줄 바코드 길이(영상 픽셀)가 이보다 짧으면 다시 읽지 않아요(줄 하나가 1픽셀도 안 돼서 키워도 안 읽혀요). */
+const val RESCUE_MIN_L = 160f
+
+/** 같은 번호는 이만큼(ms) 쉬었다가 다시 읽어 봐요. */
+const val RESCUE_GAP_MS = 250L
+
+/** 한 번호를 이만큼 다시 읽어 봐도 줄 바코드가 안 나오면 그만해요. */
+const val RESCUE_MAX_TRIES = 30
+
+/** 줄 바코드가 이만큼 읽혔으면(영상에서든 다시 읽기에서든) 그 번호는 더 하지 않아요: 모델 코드 표가 이미 있어요(한 번은 잘못 읽은 것일 수 있어서 두 번). */
+const val RESCUE_SIGHTINGS = 2
+
+/** 어림한 번호 줄 바코드의 끝이 영상 밖으로 이만큼(L)까지 나가 있어도 다시 읽어 봐요(어림이 그만큼 틀릴 수 있어요). 더 나가 있으면 안 해요(완성본 검토 S5). */
+const val RESCUE_EDGE_SLACK = 0.1f
+
+/** 어림한 번호 줄 바코드([matrixAxis])의 두 끝이 영상(바로 선 [w] × [h]) 안인지([RESCUE_EDGE_SLACK] L까지는 밖이어도 안으로 쳐요). */
+fun lineInFrame(axis: Axis, w: Int, h: Int): Boolean {
+    val slack = axis.length * RESCUE_EDGE_SLACK
+    fun inside(x: Float, y: Float) = x >= -slack && y >= -slack && x <= w + slack && y <= h + slack
+    return inside(axis.x0, axis.y0) && inside(axis.x1, axis.y1)
+}
+
+/** 다시 읽을 그림에서 1 L의 픽셀 수: 영상의 2배([readLabel]의 "2배"처럼), [RESCUE_MAX_PX_PER_L]까지. */
+fun rescuePxPerL(l: Float): Float = minOf(2f * l, RESCUE_MAX_PX_PER_L)
+
+/**
+ * 다시 읽는 칸([axis] 기준 [RESCUE_SPAN]을 1 L = [pxPerL]px로 자른 그림)에서 읽은 [reads] 가운데 번호 [number]의 줄 바코드만 골라
+ * 영상 좌표로 옮겨요([tMs] = 그 영상의 때). 다른 번호(옆 박스), 네모 코드(이미 읽힌 것), 검사 글자가 틀린 읽기는 버려요:
+ * 다시 읽기는 번호를 새로 만들지 않고, 이미 읽힌 번호의 모델 코드(줄 바코드 앞 글자)와 글씨 칸 기준만 더해요.
+ */
+fun rescued(reads: List<RawRead>, axis: Axis, number: String, pxPerL: Float, tMs: Long): List<RawRead> {
+    val l = axis.length
+    if (l <= 0f || pxPerL <= 0f) return emptyList()
+    val ux = (axis.x1 - axis.x0) / l
+    val uy = (axis.y1 - axis.y0) / l
+    val toFrame = { px: Float, py: Float ->
+        val u = RESCUE_SPAN.u0 + px / pxPerL
+        val v = RESCUE_SPAN.v0 + py / pxPerL
+        Pair(axis.cx + l * (u * ux - v * uy), axis.cy + l * (u * uy + v * ux))
+    }
+    return reads.filter { it.format != "DATA_MATRIX" && phoneNumberOf(it.raw, it.format) == Pair("갤럭시", number) }
+        .map { it.moved(toFrame).copy(tMs = tMs) }
+}
+
+/**
+ * 줄 바코드 다시 읽기의 차례(완성본, 작업 스레드만 써요). 네모 코드로만 읽힌 갤럭시 박스는 번호는 알아도 모델 코드(줄 바코드 앞 글자)를 몰라서
+ * 색·용량을 못 정해요(0.1.0 시험5: 매장 20대 가운데 4대). 영상 한 장에 한 번호만, 같은 번호는 [gapMs] 쉬었다가, [maxTries]번까지만 해요.
+ */
+class LineRescue(private val gapMs: Long = RESCUE_GAP_MS, private val maxTries: Int = RESCUE_MAX_TRIES) {
+    private class State {
+        var tries = 0
+        var lastAt = Long.MIN_VALUE
+        var sightings = 0
+    }
+
+    private val states = HashMap<String, State>()
+
+    /** 보고서·시험용 줄: 다시 읽어 본 횟수와 줄 바코드가 나온 횟수(화면 스레드가 읽어요). */
+    @Volatile var totalTries = 0
+        private set
+
+    @Volatile var totalFound = 0
+        private set
+
+    /**
+     * 이번 영상 [found]([now] = 그 영상의 때, ms)에서 줄 바코드를 다시 찾아볼 번호와 그 기준([matrixAxis]). 없으면 null.
+     * 줄 바코드가 이번 영상에 읽힌 번호는 본 횟수만 세요. 가장 덜 해 본 번호 먼저(같으면 먼저 나온 것).
+     * [w] × [h] = 바로 선 영상의 크기(모르면 0). 완성본 검토 S5: 어림한 줄 바코드가 영상 밖으로 나가 있는 번호(라벨이 잘림)는 건너뛰어요([lineInFrame]).
+     * 읽힐 수 없는데 해 보면 [maxTries]번을 다 써 버려서, 라벨이 다 보일 때 못 해요.
+     */
+    fun pick(found: List<RawRead>, now: Long, w: Int = 0, h: Int = 0): Pair<String, Axis>? {
+        val lines = HashSet<String>()
+        val squares = LinkedHashSet<String>()
+        for (r in found) {
+            val (brand, number) = phoneNumberOf(r.raw, r.format) ?: continue
+            if (brand != "갤럭시") continue
+            if (r.format == "DATA_MATRIX") squares += number else lines += number
+        }
+        for (n in lines) states.getOrPut(n) { State() }.sightings++
+        var best: Pair<String, Axis>? = null
+        var bestTries = Int.MAX_VALUE
+        for (n in squares) {
+            if (n in lines) continue
+            val s = states.getOrPut(n) { State() }
+            if (s.sightings >= RESCUE_SIGHTINGS || s.tries >= maxTries) continue
+            if (s.lastAt != Long.MIN_VALUE && now - s.lastAt < gapMs) continue
+            val axis = matrixAxis(found, n) ?: continue
+            if (axis.length < RESCUE_MIN_L) continue
+            if (w > 0 && h > 0 && !lineInFrame(axis, w, h)) continue
+            if (s.tries < bestTries) {
+                best = n to axis
+                bestTries = s.tries
+            }
+        }
+        return best
+    }
+
+    /** 번호 [number]를 [now]에 다시 읽어 봤어요([ok] = 그 번호의 줄 바코드가 나왔어요). */
+    fun tried(number: String, now: Long, ok: Boolean) {
+        val s = states.getOrPut(number) { State() }
+        s.tries++
+        s.lastAt = now
+        totalTries++
+        if (ok) {
+            s.sightings++
+            totalFound++
+        }
+    }
 }

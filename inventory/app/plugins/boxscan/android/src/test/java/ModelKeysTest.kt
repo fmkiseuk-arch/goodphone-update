@@ -60,11 +60,13 @@ class ModelKeysTest {
     @Test fun code_comes_from_any_line_barcode_of_that_number() {
         val t = KeyTracker()
         t.see(listOf(labelBar(FakeLabel.DM, "DATA_MATRIX", 900f, 600f, len = 80f)), FRAME_WEIGHT)
-        assertEquals(Keys("갤럭시", null, null, false), t.keys("1112223")) // 데이터매트릭스에는 모델 코드가 없어요
+        assertEquals(Keys("갤럭시", null, null, false, "RFC"), t.keys("1112223")) // 데이터매트릭스에는 모델 코드가 없어요(앞 3자만 있어요)
         t.see(galaxyLabel(), FRAME_WEIGHT)
         assertEquals("SMA175AA", t.keys("1112223")!!.code)
-        // 처음 본 코드를 지켜요
+        // 완성본: 처음 본 코드를 끝까지 지키지 않고 표로 정해요. 한 번 다르게 읽히면(1 대 1) 정하지 않고, 3배가 되면 다시 정해요
         t.see(listOf(labelBar(FakeLabel.galaxy("SMS942EV1112223"), "CODE_128", 500f, 600f)), FRAME_WEIGHT)
+        assertNull(t.keys("1112223")!!.code)
+        repeat(2) { t.see(galaxyLabel(), FRAME_WEIGHT) }
         assertEquals("SMA175AA", t.keys("1112223")!!.code)
     }
 
@@ -122,5 +124,43 @@ class ModelKeysTest {
         assertFalse(misreadFix("QW3RT5YU8P", "QZZRT5YU8X", "아이폰"))
         // 갤럭시: 늘 다른 박스(고친 번호의 것만)
         assertFalse(misreadFix("1112223", "1112229", "갤럭시"))
+    }
+
+    // ---- 완성본(0.1.0-6): 모델 코드도 표로 정해요, 네모 코드 앞 3자 ----
+
+    private fun line(body: String) = labelBar(FakeLabel.galaxy(body), "CODE_128", 500f, 600f)
+    private fun square(body: String) = labelBar(FakeLabel.galaxy(body), "DATA_MATRIX", 800f, 620f, len = 40f)
+
+    @Test fun code_is_voted_not_first_seen() {
+        val t = KeyTracker()
+        // 번호 7자리가 같은 다른 상품(아주 드물어요): 먼저 본 것을 지키지 않고 3배 넘게 본 값만 정해요
+        assertEquals(setOf("1234567"), t.see(listOf(line("SMF776AW1234567")), FRAME_WEIGHT))
+        assertEquals("SMF776AW", t.keys("1234567")!!.code) // 한 번만 봤어도 다른 값이 없으면 그 값
+        assertEquals(setOf("1234567"), t.see(listOf(line("CTKSM1234567")), FRAME_WEIGHT))
+        assertNull(t.keys("1234567")!!.code) // 1 대 1
+        assertEquals(emptySet<String>(), t.see(listOf(line("CTKSM1234567")), FRAME_WEIGHT))
+        assertNull(t.keys("1234567")!!.code) // 2 대 1
+        assertEquals(setOf("1234567"), t.see(listOf(line("CTKSM1234567")), FRAME_WEIGHT))
+        assertEquals("CTKSM", t.keys("1234567")!!.code) // 3 대 1
+    }
+
+    @Test fun short_code_is_the_code_key() {
+        val t = KeyTracker()
+        t.see(listOf(line("CTKSM1234567")), FRAME_WEIGHT)
+        assertEquals(Keys("갤럭시", "CTKSM", null, false), t.keys("1234567"))
+    }
+
+    @Test fun matrix_prefix_is_voted() {
+        val t = KeyTracker()
+        assertEquals(setOf("1234567"), t.see(listOf(square("AYE1234567")), FRAME_WEIGHT))
+        assertEquals(Keys("갤럭시", null, null, false, "AYE"), t.keys("1234567"))
+        assertEquals(emptySet<String>(), t.see(listOf(square("AYE1234567")), FRAME_WEIGHT)) // 그대로면 바뀐 것이 없어요
+        t.see(listOf(square("AXD1234567")), FRAME_WEIGHT)
+        assertNull(t.keys("1234567")!!.matrix) // 2 대 1은 3배가 안 돼요
+        repeat(4) { t.see(listOf(square("AYE1234567")), FRAME_WEIGHT) }
+        assertEquals("AYE", t.keys("1234567")!!.matrix) // 6 대 1
+        // 줄 바코드와 네모 코드가 같이 보이면 둘 다
+        t.see(listOf(line("CTKSM1234567"), square("AYE1234567")), FRAME_WEIGHT)
+        assertEquals(Keys("갤럭시", "CTKSM", null, false, "AYE"), t.keys("1234567"))
     }
 }

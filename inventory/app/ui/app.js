@@ -268,8 +268,11 @@ function ensureBook() {
 
 /** 이름: 사장님이 적은 그대로 "모델 색상 용량"(빈 칸은 빼요). 코틀린 ModelName.text와 같아요. */
 const nameText = (n) => [n.model, n.colour, n.capacity].filter(Boolean).join(' ');
-/** 모델 코드 열쇠(갤럭시 "SMA175AA"). 아니면 상품 바코드(13자리). */
-const isCode = (key) => /^SM[A-Z0-9]{4,10}$/.test(key);
+/**
+ * 모델 코드 열쇠: 이통사 박스의 "SMA175AA", 완성본부터 자가유통 박스의 짧은 모델 코드 "CTKSM"(C + 3자 + M. 코틀린 LabelTables.shortCode와 같아요).
+ * 아니면 상품 바코드(13자리)나 라벨 열쇠예요.
+ */
+const isCode = (key) => /^(SM[A-Z0-9]{4,10}|C[A-Z0-9]{3}M)$/.test(key);
 /** 라벨에 찍힌 숫자 모양: 아이폰 상품 바코드는 13자리(앞에 0)로 적어 두지만 라벨에는 0 없이 12자리로 찍혀 있어요. */
 const shownKey = (key) => (/^0\d{12}$/.test(key) ? key.slice(1) : key);
 
@@ -358,11 +361,11 @@ function modelLine(k) {
 // 이름표의 순서를 따라요(설계 점검 1.2: 사장님이 고친 뒤에도 같은 규칙).
 
 /** 이름 옆의 작은 출처 글(찍는 화면과 같아요). */
-const FROM = { LABEL: '라벨 글씨', SAME: '같은 모델 박스', BOOK: '이름표', CODE: '모델 코드' };
+const FROM = { LABEL: '라벨 글씨', SAME: '같은 모델 박스', BOOK: '이름표', CODE: '모델 코드', MATRIX: '네모 코드' };
 /** 열쇠 종류의 이름(이름표 목록·고치는 창). */
 const KEY_NAME = { code: '갤럭시 모델 코드', gtin: '상품 바코드', label: '라벨 열쇠' };
 
-/** 열쇠의 종류: 갤럭시 모델 코드(SMA175AA), 상품 바코드(13자리), 라벨 열쇠(갤럭시 SM-A175NZAA, 아이폰 부품 번호). */
+/** 열쇠의 종류: 갤럭시 모델 코드(SMA175AA·CTKSM), 상품 바코드(13자리), 라벨 열쇠(갤럭시 SM-A175NZAA, 아이폰 부품 번호). */
 function keyType(key) {
   if (isCode(key)) return 'code';
   if (/^\d{13}$/.test(key)) return 'gtin';
@@ -395,10 +398,13 @@ function copied(key, ctx = current) {
 /**
  * 폰 한 대의 이름과 어디서 왔는지. 이름 찾는 순서(찍는 화면과 같아요. 코틀린 LabelNames.line):
  * ① 자기 라벨(사장님이 그 라벨 열쇠의 이름을 고쳤으면 고친 이름) → ② 이름표의 상품 바코드 → ③ 같은 상품 바코드 박스의 라벨 이름
- * → ④ 이름표의 모델 코드 → ⑤ 같은 모델 코드 박스의 라벨 이름 → ⑥ 모델 코드(0.1.0: 찍는 화면이 앱 표로 모델 코드에서 바로 낸 이름 code_name)
- * → 0.0.13 줄. 옮긴 이름(③⑤)은 label_doubt인 폰에는 붙이지 않아요. ⑥은 그 폰 자기 번호 바코드의 것이라 label_doubt인 폰에도 붙여요.
+ * → ④ 이름표의 모델 코드 → ⑤ 같은 모델 코드 박스의 라벨 이름 → ⑥ 모델 코드(0.1.0: 찍는 화면이 앱 표로 모델 코드에서 바로 낸 이름 code_name.
+ * 완성본: 짧은 모델 코드는 앱 안 씨앗 이름) → ⑦ 네모 코드(완성본: 네모 코드 앞 3자의 모델 matrix_name. 모델만 알고 색·용량은 빈칸이에요) → 0.0.13 줄.
+ * 같은 상품 바코드의 이름(③)은 label_doubt인 폰에는 붙이지 않아요(상품 바코드는 옆 박스 것이 붙을 수 있어요).
+ * ⑤⑥⑦은 그 폰 자기 번호 바코드의 것이라 label_doubt인 폰에도 붙여요(완성본부터 ⑤도).
+ * 상품 바코드가 옆 박스 것으로 드러난 폰은 찍는 화면이 gtin을 빼고 보내요(여기서는 상품 바코드가 없는 폰과 같아요).
  * 돌려줘요: text·state(modelLine과 같아요), name({model, colour, capacity}), source(출처 글. 0.0.13과 예전 결과는 없어요),
- * from(own·gtin·code), fixKey([이름 고치기]가 적을 열쇠. 자기 라벨이면 라벨 열쇠, 부품 번호를 못 읽은 아이폰은 null),
+ * from(own·gtin·code·matrix), fixKey([이름 고치기]가 적을 열쇠. 자기 라벨이면 라벨 열쇠, 부품 번호를 못 읽은 아이폰과 네모 코드 이름은 null),
  * labelKey(이 이름을 정하는 라벨 열쇠: 그 이름을 고치면 이 폰도 바뀌어요).
  * [ctx] = 맥락 {scan: {label_keys}, dropped, rejected}(기본은 지금 결과 화면 current. 입고 2/3은 그 목록의 맥락이에요).
  */
@@ -425,10 +431,12 @@ function nameInfo(p, ctx = current) {
   const byGtin = sure ? copied(k.gtin, ctx) : null;
   if (byGtin) return fromLabel(byGtin, byGtin.label_key, FROM.SAME, 'gtin', k.gtin);
   if (k.code && book.has(k.code)) return named(book.get(k.code), FROM.BOOK, 'code', k.code);
-  const byCode = sure ? copied(k.code, ctx) : null;
+  const byCode = copied(k.code, ctx);
   if (byCode) return fromLabel(byCode, byCode.label_key, FROM.SAME, 'code', k.code);
   // ⑥ [이름 고치기]는 그 모델 코드로 이름표에 적어요(그다음부터는 ④가 이겨요)
   if (labelled(p) && k.code && p.code_name && p.code_name.model) return named(p.code_name, FROM.CODE, 'code', k.code);
+  // ⑦ 모델만 아는 이름이에요. 네모 코드 앞 3자는 열쇠가 아니라서 [이름 고치기]가 없어요(모델 코드가 있으면 이름 붙이기 칸에서 그 코드로 적어요)
+  if (labelled(p) && p.matrix_name && p.matrix_name.model) return named(p.matrix_name, FROM.MATRIX, 'matrix', null);
   return { ...modelLine(k), name: null, source: null, from: null, fixKey: null, labelKey: null };
 }
 
@@ -544,7 +552,10 @@ function phoneCard(p, i, unit) {
     + `<div class="keys"></div>${rows.join('')}${problems}${shot}</article>`;
 }
 
-/** 폰 카드의 모델 줄·이름 옆 작은 출처(라벨 글씨·같은 모델 박스·이름표)·열쇠 줄·[이름 고치기]. */
+/** 이름을 고칠 곳이 있는지: 자기 라벨의 이름이거나(라벨 열쇠가 없어도 빼기는 돼요) 적을 열쇠가 있는 이름. 네모 코드 이름(⑦)은 없어요. */
+const fixable = (line) => line.state === 'NAMED' && (line.from === 'own' || !!line.fixKey);
+
+/** 폰 카드의 모델 줄·이름 옆 작은 출처(라벨 글씨·같은 모델 박스·이름표·모델 코드·네모 코드)·열쇠 줄·[이름 고치기]. */
 function paintCard(card, p) {
   const ctx = ctxOf(card);
   const line = nameInfo(p, ctx);
@@ -554,7 +565,7 @@ function paintCard(card, p) {
   const from = card.querySelector('.from');
   from.textContent = line.source || '';
   from.hidden = !line.source;
-  card.querySelector('.fix').hidden = line.state !== 'NAMED' || !!card.querySelector('.fix-form');
+  card.querySelector('.fix').hidden = !fixable(line) || !!card.querySelector('.fix-form');
   card.querySelector('.keys').innerHTML = keyRows(p, unitOf(p, ctx.byNumber), ctx);
 }
 
@@ -563,6 +574,7 @@ function paintCard(card, p) {
  * 이름표로 이름이 나온 박스는 이름을 붙이지 않아도 돼요). 다만 이름이 색 없는 모델 코드 이름뿐이고 상품 바코드가 처음 보는 것이면
  * 0.0.13처럼 상품 바코드 칸을 둬요: 라벨 글씨를 못 읽을 때(글씨 엔진을 못 쓰는 폰 등) 색을 적을 곳이에요(최종 검토 U3).
  * 옮기지 않을 박스(label_doubt: 상품 바코드가 옆 박스 것일 수 있어요)는 빼요. 0.0.13과 예전 결과는 0.0.13 그대로예요.
+ * 완성본: 네모 코드로 모델만 아는 폰(⑦)은 이름이 다 나온 것이 아니라서 넣어요(열쇠가 있으면 그 열쇠로 이름을 붙여요. 네모 코드만 읽힌 폰은 열쇠가 없어요).
  */
 function namingNeeds(phones) {
   const needs = new Map();
@@ -571,7 +583,7 @@ function namingNeeds(phones) {
     if (labelled(p)) {
       const info = nameInfo(p);
       const colourless = info.from === 'code' && !info.name.colour && !p.label_doubt && k.gtin && !book.has(k.gtin);
-      if (info.state === 'NAMED' && !colourless) continue;
+      if (info.state === 'NAMED' && !colourless && info.from !== 'matrix') continue;
     }
     const key = needsKeyOf(k);
     if (!key) continue;
@@ -607,7 +619,7 @@ const PHOTO_MOVED = '사진의 폰이 바뀌어서 칸을 새로 채웠어요. �
 /**
  * 이름 붙이기 칸의 대수·사진·미리 채우기. 사진은 그 열쇠의 폰 가운데 사진이 있는 첫 폰의 것(바뀔 때만 다시 불러와요).
  * 상품 바코드 칸은 그 사진의 폰의 모델 코드 이름(모델·용량)으로 미리 채워요: 색상만 더하면 돼요. 코드 이름에 색이 있어도 색은 미리 채우지 않아요
- * (설계 점검 1.4·2.5: 사진을 보고 적게 해요).
+ * (설계 점검 1.4·2.5: 사진을 보고 적게 해요). 완성본: 그런 이름이 없고 그 폰의 네모 코드로 모델을 알면(matrix_name) 모델만 미리 채워요.
  * 사장님이 손대지 않은 칸은 지금 이름표로 맞춰요(코드의 이름을 고치면 따라 바뀌어요). 손댄 칸은 그대로 둬요.
  * [숫자가 달라요]로 사진의 폰이 바뀌면 적던 글도 지우고 새 폰 것으로 다시 채워요: 앞의 사진을 보고 적은 글이라서요.
  */
@@ -626,7 +638,7 @@ function updateNaming(el, need) {
   }
   el.querySelector('.who').textContent = `${photo ? '사진의 폰' : '폰'}: ${first.brand} ${first.number}`;
   const code = isCode(need.key) ? null : keysOf(first).code;
-  const named = code && book.get(code);
+  const named = (code && book.get(code)) || (labelled(first) && first.matrix_name && first.matrix_name.model ? { model: first.matrix_name.model, capacity: '' } : null);
   const from = named ? { model: named.model, colour: '', capacity: named.capacity } : { model: '', colour: '', capacity: '' };
   for (const [sel, value] of [['.in-model', from.model], ['.in-colour', from.colour], ['.in-capacity', from.capacity]]) {
     const input = el.querySelector(sel);
@@ -724,7 +736,7 @@ function openFix(card) {
   const phones = ctx.scan.phones || [];
   const p = phones[Number(card.dataset.i)];
   const info = nameInfo(p, ctx);
-  if (info.state !== 'NAMED') return;
+  if (!fixable(info)) return;
   const form = document.createElement('div');
   form.className = 'fix-form';
   const buttons = ['<button class="save primary">저장</button>', '<button class="cancel">그만두기</button>'];

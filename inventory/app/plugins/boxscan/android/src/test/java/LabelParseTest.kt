@@ -563,4 +563,34 @@ class LabelParseTest {
         val plain = lines("SM-F776NZWAKOD", "자가유통용 / 크림", "(256GB)")
         assertEquals(LabelParse.parse("갤럭시", plain), parseTarget("갤럭시", "1125653", bar, plain, null))
     }
+
+    // ---- 완성본(0.1.0-6): 짧은 모델 코드의 씨앗 ----
+
+    @Test
+    fun seedAgreementIsSure() {
+        // 숫자 하나 차이 모델(폴드8)과 색·용량까지 같은 SKU는 혼자서는 한 표예요
+        assertFalse(voted(galaxy("SM-F976NZWPKOD", "자가유통용 / 크림", "(256GB)")).sure)
+        // 그 박스 번호 바코드의 짧은 코드 씨앗이 같은 SKU라고 하면 아는 색(두 표, 한 번 읽기로 정해져요)
+        assertTrue(voted(galaxy("SM-F976NZWPKOD", "자가유통용 / 크림", "(256GB)", code = "CTKSM")).sure)
+        assertTrue(voted(galaxy("SM-F976NZWPKOD", "자가유통용 / 크림", "(256GB)", code = "ctksm")).sure)
+        // 겹친 숫자가 빠져 고친 모델 줄, 흐린 용량도 씨앗이 맞다고 하면 아는 색(이통사 코드가 맞다고 할 때와 같아요)
+        assertTrue(voted(galaxy("SM-F76NZWAKOD", "자가유통용 / 크림", "(256GB)", code = "CTNQM")).sure)
+        assertTrue(voted(galaxy("SM-F776NZWAKOD", "자가유통용 / 크림", "(258G0)", code = "CTNQM")).sure)
+    }
+
+    @Test
+    fun seedDisagreementIsNotADoubt() {
+        // 씨앗과 다르게 읽힌 라벨은 의심이 아니라 보통 읽기예요: 틀린 씨앗은 라벨이 두 번 같게 읽혀서 고쳐요
+        val other = voted(galaxy("SM-F971NZWPKOD", "자가유통용 / 크림", "(256GB)", code = "CTKSM"))
+        assertEquals("SM-F971NZWP", other.vote)
+        assertFalse(other.sure)
+        // 숫자 하나 차이 모델이 없는 SKU도 씨앗과 다르면 한 표예요(옆 박스 글씨가 한 번 읽혀서 바로 정해지지 않게): 두 번 같게 읽혀야 씨앗을 이겨요
+        val stray = voted(galaxy("SM-S731NDBWKOD", "자가유통용 / 네이비", "(256GB)", code = "CTKSM"))
+        assertEquals("SM-S731NDBW", stray.vote)
+        assertFalse(stray.sure)
+        assertTrue(voted(galaxy("SM-S731NDBWKOD", "자가유통용 / 네이비", "(256GB)", code = "CT03M")).sure)
+        // 씨앗이 없는 짧은 코드는 코드가 없는 것과 같아요
+        assertFalse(voted(galaxy("SM-F976NZWPKOD", "자가유통용 / 크림", "(256GB)", code = "CT00M")).sure)
+        assertTrue(voted(galaxy("SM-S731NDBWKOD", "자가유통용 / 네이비", "(256GB)", code = "CT00M")).sure)
+    }
 }

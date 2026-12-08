@@ -282,4 +282,70 @@ class TextLinkTest {
         assertFalse(numberInText(listOf(l("CTKSM1125654")), "1125653"))
         assertFalse(numberInText(listOf(l("제조연월 : 202609")), "1125653"))
     }
+
+    // ── 완성본: 네모 코드로만 읽힌 갤럭시 번호의 줄 바코드를 다시 읽기 ──
+
+    @Test
+    fun rescueScaleDoublesUpToACap() {
+        assertEquals(400f, rescuePxPerL(200f), 0.01f)
+        assertEquals(RESCUE_MAX_PX_PER_L, rescuePxPerL(500f), 0.01f)
+    }
+
+    @Test
+    fun barcodeCropKeepsADarkBackgroundAsItIs() {
+        // 검은 바탕 흰 바코드(S947N)는 바코드 엔진이 스스로 뒤집어 읽어요. 글씨용 자르기처럼 뒤집어 넘기면 안 돼요
+        val axis = Axis(100f, 150f, 300f, 150f) // L = 200
+        val white = upright(400, 300, axis, Span(-0.30f, 0.30f, -0.10f, 0.10f)) // 가운데만 검정(칸의 5분의 1쯤)
+        val dark = Luma(white.w, white.h, ByteArray(white.px.size) { i -> if ((white.px[i].toInt() and 0xFF) < 64) 235.toByte() else 20.toByte() })
+        val win = TextWindow(RESCUE_SPAN, RESCUE_SPAN)
+        val text = labelCrop(LumaSource.of(dark), axis, win, 100f)
+        val bars = labelCrop(LumaSource.of(dark), axis, win, 100f, fixDark = false)
+        assertEquals(130, bars.w)
+        assertEquals(50, bars.h)
+        assertTrue("글씨용은 뒤집어서 바탕이 밝아요", at(text, 5, 5) > 200)
+        assertEquals("바코드용은 그대로(바탕)", 20, at(bars, 5, 5))
+        assertEquals("바코드용은 그대로(가운데 밝은 칸)", 235, at(bars, bars.w / 2, bars.h / 2))
+    }
+
+    @Test
+    fun rescuedMapsCropReadsBackToTheFrame() {
+        // 다시 읽는 칸에서 읽힌 줄 바코드의 자리를 영상 좌표로: 칸 한가운데(u 0, v 0)는 기준 가운데, 칸의 가로는 기준 방향
+        val axis = Axis(300f, 400f, 300f, 600f) // 세로로 선 라벨(아래쪽이 u+), L = 200
+        val pxPerL = rescuePxPerL(axis.length) // 400
+        val line = FakeLabel.galaxy("CTKSM1112223")
+        val w = (RESCUE_SPAN.u1 - RESCUE_SPAN.u0) * pxPerL
+        val h = (RESCUE_SPAN.v1 - RESCUE_SPAN.v0) * pxPerL
+        val inCrop = labelBar(line, "CODE_128", w / 2f, h / 2f, len = pxPerL) // 자른 그림 가운데에 가로로, 길이 1 L
+        val back = rescued(listOf(inCrop), axis, "1112223", pxPerL, tMs = 77).single()
+        assertEquals(line, back.raw)
+        assertEquals("CODE_128", back.format)
+        assertEquals(77L, back.tMs)
+        val a = back.axis!!
+        assertEquals(300f, a.x0, 0.5f)
+        assertEquals(400f, a.y0, 0.5f)
+        assertEquals(300f, a.x1, 0.5f)
+        assertEquals(600f, a.y1, 0.5f)
+        // 상자는 옮긴 네 귀퉁이를 감싸요(자른 그림의 ±10px = 영상의 ±5px)
+        assertEquals(295f, back.box.l, 0.6f)
+        assertEquals(305f, back.box.r, 0.6f)
+        assertEquals(395f, back.box.t, 0.6f)
+        assertEquals(605f, back.box.b, 0.6f)
+        // 옮긴 읽기는 그 번호의 글씨 칸 기준과 모델 코드로 바로 쓸 수 있어요
+        assertEquals("CTKSM", codeOf(listOf(back), "1112223"))
+        assertNotNull(textAxis(listOf(back), "1112223"))
+    }
+
+    @Test
+    fun rescuedKeepsOnlyThatNumbersLineBarcode() {
+        val axis = Axis(100f, 300f, 500f, 300f)
+        val pxPerL = rescuePxPerL(axis.length)
+        val mine = labelBar(FakeLabel.galaxy("CTKSM1112223"), "CODE_128", 300f, 100f)
+        val other = labelBar(FakeLabel.galaxy("CTKSM7778889"), "CODE_128", 300f, 150f) // 옆 박스의 줄 바코드
+        val square = labelBar(FakeLabel.DM, "DATA_MATRIX", 600f, 120f, len = 40f) // 네모 코드는 이미 읽힌 것
+        val ean = labelBar(FakeLabel.EAN_A, "EAN_13", 300f, 50f)
+        val good = FakeLabel.check43("CTKSM1112223")
+        val broken = labelBar("CTKSM1112223" + (if (good == 'X') 'Y' else 'X'), "CODE_128", 300f, 100f) // 검사 글자가 틀린 읽기
+        assertEquals(listOf(mine.raw), rescued(listOf(other, square, ean, broken, mine), axis, "1112223", pxPerL, 0).map { it.raw })
+        assertTrue(rescued(listOf(other, square, ean, broken), axis, "1112223", pxPerL, 0).isEmpty())
+    }
 }
