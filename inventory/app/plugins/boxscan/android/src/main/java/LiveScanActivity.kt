@@ -812,7 +812,8 @@ class LiveScanActivity : AppCompatActivity() {
     /**
      * 작업 스레드(0.0.14): 이번 영상에 보이는 번호 가운데 라벨 이름이 아직 안 정해졌고 가장 덜 읽은 번호를 골라, 그 라벨 글씨 칸을
      * 바로 세워 잘라 글씨 스레드에 넘겨요(영상을 닫기 전에 불러야 해요). 읽는 중이면 넘기지 않아요(한 번에 하나).
-     * 방향을 모르는 번호(데이터매트릭스로만 읽힘)와 글씨 칸이 영상 밖인 번호는 읽지 않고 [textBlocked]에 적어요.
+     * 방향을 모르는 번호(데이터매트릭스로만 읽힘)와 글씨 칸이 영상 밖인 번호는 읽지 않고 [textBlocked]에 적어요
+     * ([textInFrame]: 갤럭시는 줄 칸 네 귀퉁이가 하나라도 밖이면, 아이폰은 줄 칸 가운데가 밖이면. 0.1.0 시험에서 가까이 찍은 아이폰이 아예 안 읽혔어요).
      * 엔진이 준비되지 않았으면 준비만 부탁해요.
      */
     private fun offerText(proxy: ImageProxy, found: List<RawRead>, rot: Int, uprightW: Int, uprightH: Int) {
@@ -828,7 +829,7 @@ class LiveScanActivity : AppCompatActivity() {
             if (!seen.add(number)) continue
             val win = TextWindows.of(brand) ?: continue
             val axis = textAxis(found, number)
-            if (axis == null || !windowInFrame(axis, win, uprightW, uprightH)) {
+            if (axis == null || !textInFrame(brand, axis, win, uprightW, uprightH)) {
                 textBlocked += number
                 continue
             }

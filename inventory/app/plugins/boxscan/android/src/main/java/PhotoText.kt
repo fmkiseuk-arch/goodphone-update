@@ -27,7 +27,7 @@ object PhotoText {
             if (!seen.add(number) || !labels.wantsRead(number)) continue
             val win = TextWindows.of(brand) ?: continue
             val axis = textAxis(photo.reads, number) ?: continue
-            if (!windowInFrame(axis, win, photo.width, photo.height)) continue
+            if (!textInFrame(brand, axis, win, photo.width, photo.height)) continue
             todo += Triple(number, brand, axis)
         }
         if (todo.isEmpty()) return 0

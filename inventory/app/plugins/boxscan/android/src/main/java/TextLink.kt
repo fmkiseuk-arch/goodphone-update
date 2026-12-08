@@ -163,6 +163,7 @@ fun textAxis(reads: List<RawRead>, number: String): Axis? {
 /**
  * 그 번호의 줄 칸 네 귀퉁이가 모두 영상(바로 선 [w] × [h]) 안인지(0.0.14 설계 점검 2.6).
  * 하나라도 밖이면 글씨가 잘려서(잘린 낱말을 더 짧은 색 이름으로 읽을 수 있어요) 읽지 않아요.
+ * 갤럭시 규칙이에요. 아이폰은 [textInFrame](줄 칸 가운데, 0.1.0).
  */
 fun windowInFrame(axis: Axis, win: TextWindow, w: Int, h: Int): Boolean {
     val l = axis.length
@@ -176,6 +177,23 @@ fun windowInFrame(axis: Axis, win: TextWindow, w: Int, h: Int): Boolean {
         }
     }
     return true
+}
+
+/**
+ * 그 번호의 라벨 글씨를 읽어도 되는지(줄 칸이 영상 안인지). 갤럭시는 [windowInFrame](네 귀퉁이 다) 그대로예요.
+ * 아이폰은 줄 칸 가운데 점이 영상 안이면 읽어요(0.1.0 시험: 아이폰 칸은 바코드 길이의 2.8배라 가까이 찍으면 귀퉁이가 나가서 아예 안 읽혔어요).
+ * 아이폰 줄은 앞(`Phone`)과 끝(용량 단위)이 다 있어야 표가 되니 잘린 줄이 다른 이름이 되지 않아요. 영상 밖은 [labelCrop]이 흰색으로 채워요.
+ */
+fun textInFrame(brand: String, axis: Axis, win: TextWindow, w: Int, h: Int): Boolean {
+    if (brand != "아이폰") return windowInFrame(axis, win, w, h)
+    val l = axis.length
+    val ux = (axis.x1 - axis.x0) / l
+    val uy = (axis.y1 - axis.y0) / l
+    val u = (win.lines.u0 + win.lines.u1) / 2f
+    val v = (win.lines.v0 + win.lines.v1) / 2f
+    val x = axis.cx + l * (u * ux - v * uy)
+    val y = axis.cy + l * (u * uy + v * ux)
+    return x >= 0f && y >= 0f && x < w && y < h
 }
 
 /** 그 번호의 갤럭시 모델 코드(번호 줄 바코드에 든 것, [ModelLink.samsungCode]). 라벨 SKU와 맞는지 보는 데 써요. 없으면 null. */
