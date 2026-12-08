@@ -462,4 +462,18 @@ class LabelParseTest {
         assertEquals("IPHONE|18 PRO|BLACK|256GB", r.vote)
         assertEquals("MXYZ4KH/A", LabelParse.parse("아이폰", lines("MXYZ4KHJA IPhone Air, Space Black, 512GB"))!!.key)
     }
+
+    @Test fun iphoneUnitMisreadsAndLostI() {
+        fun read(t: String) = LabelParse.parse("아이폰", lines(t))
+        // 0.1.0 시험: 단위 G8, 앞 I가 빠진 Phone
+        assertEquals("IPHONE|AIR|SPACE BLACK|512GB", read("MG2Q4KH/A IPhone Air, Space Black, 512G8 Model A3517")!!.vote)
+        assertEquals("IPHONE|AIR|SPACE BLACK|512GB", read("MG2Q4KH/A Phone Air, Space Black, 512GB Model A3517")!!.vote)
+        assertEquals("IPHONE|17|BLACK|256GB", read("MG6J4KH/A lPhone 17, Black, 2566B Model A3520")!!.vote)
+        assertEquals("IPHONE|17 PRO|SILVER|1TB", read("1Phone 17 Pro, Silver, 1T8")!!.vote)
+        assertEquals("IPHONE|17|BLACK|256GB", read("|Phone 17, Black, 25668")!!.vote)
+        assertFalse(read("Phone Air, Space Black, 512G8")!!.sure)   // 아이폰은 늘 한 표
+        assertNull(read("Air, Space Black, 512GB"))                   // PHONE이 없으면 아니에요
+        assertNull(read("Phone Air, Space Black, 500G8"))             // 없는 용량
+        assertNull(read("Phone Air, Space Black"))                    // 용량이 없으면 아니에요
+    }
 }

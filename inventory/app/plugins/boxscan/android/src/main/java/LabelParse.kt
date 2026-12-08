@@ -345,8 +345,13 @@ object LabelParse {
 
     // ---- 아이폰 ----
 
+    /**
+     * 아이폰 줄(대문자로 바꾼 글): `iPhone` + 모델 + `,` + 색 + `,` + 용량.
+     * 0.1.0 시험(20대): 맨 앞 `i`가 빠지거나 `l`·`1`·`|`로 읽힌 `Phone`(`Phone Air`), 용량 단위 오독(`512G8`·`2566B`·`1T8`, 갤럭시 [CAPACITY]와 같은 모양)도 받아요.
+     * 모델·색·용량·쉼표 꼴은 그대로 다 있어야 해요.
+     */
     private val IPHONE = Regex(
-        "IPH[O0]NE\\s*((?:\\d{2}E?|AIR|SE)(?:\\s*(?:PRO\\s*MAX|PRO|PLUS|MINI))?)\\s*[,.]\\s*([A-Z(][A-Z() ]*?)\\s*[,.]\\s*(\\d{1,4})\\s*(GB|TB)",
+        "(?:[IL1|]\\s*)?PH[O0]NE\\s*((?:\\d{2}E?|AIR|SE)(?:\\s*(?:PRO\\s*MAX|PRO|PLUS|MINI))?)\\s*[,.]\\s*([A-Z(][A-Z() ]*?)\\s*[,.]\\s*(\\d{1,4})\\s*(G[B8D0OA]|6B|68|T[B8])",
     )
     /** 부품 번호(`MJRP4KH/A`). `/`가 `J`로 읽힌 것도 받아요(0.1.0, `…KHJA`). 열쇠는 늘 `…KH/A`로 적어요. */
     private val PART = Regex("\\b([A-Z0-9]{5})\\s*KH\\s*[/J]\\s*A\\b")
@@ -363,7 +368,7 @@ object LabelParse {
     private fun iphoneOf(m: MatchResult): Triple<String, String, String>? {
         val model = m.groupValues[1].replace(Regex("\\s+"), " ").trim()
         val colour = m.groupValues[2].replace(Regex("\\s+"), " ").trim()
-        val cap = capacity(m.groupValues[3].toIntOrNull() ?: return null, m.groupValues[4] == "TB") ?: return null
+        val cap = capacity(m.groupValues[3].toIntOrNull() ?: return null, m.groupValues[4].startsWith("T")) ?: return null
         if (colour.isEmpty()) return null
         return Triple(model, colour, cap)
     }
