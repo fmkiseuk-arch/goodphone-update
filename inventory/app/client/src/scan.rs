@@ -20,6 +20,8 @@ pub struct ScanPhone {
     pub label: Option<ScanLabel>,
     pub label_doubt: Option<bool>,
     pub code_one_colour: Option<bool>,
+    /// 모델 코드만으로 앱 표에서 낸 이름 `{model, colour, capacity}`(0.1.0, 이름 찾는 순서 ⑥). 그대로 날라요.
+    pub code_name: Option<Value>,
     /// 자기 라벨의 갤럭시 색 줄에 `자가유통`이 있음(Task 11이 스캐너에 더해요).
     pub self_dist: Option<bool>,
 }

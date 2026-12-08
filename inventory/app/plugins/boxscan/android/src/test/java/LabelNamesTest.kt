@@ -334,6 +334,38 @@ class LabelNamesTest {
     }
 
     @Test
+    fun lineNamesFromCodeTable() {
+        // ⑥ 모델 코드(0.1.0): 라벨 글씨를 못 읽었어도 번호 바코드의 모델 코드만으로 앱 표에서 이름을 내요(색이 하나이고 용량을 알 때만)
+        val b = book()
+        val s26 = ModelName("갤럭시 S26", "코발트 바이올렛", "256GB")
+        val keys = Keys("갤럭시", "SMS942EV", null, false)
+        assertEquals(ModelLine(s26.text, ModelState.NAMED) to "모델 코드", LabelNames.line(null, keys, b, LineStyle.LIVE))
+        // ⑤ 같은 모델 코드 박스의 라벨 이름이 ⑥보다 앞
+        val sameCode = LabelName(s26, "SMS942EV", "code", null)
+        assertEquals(ModelLine(s26.text, ModelState.NAMED) to "같은 모델 박스", LabelNames.line(sameCode, keys, b, LineStyle.LIVE))
+        // ④ 이름표의 모델 코드가 ⑥보다 앞
+        val byBook = ModelName("S26 바이올렛", "", "")
+        assertNull(b.put("SMS942EV", byBook))
+        assertEquals(ModelLine(byBook.text, ModelState.NAMED) to "이름표", LabelNames.line(null, keys, b, LineStyle.LIVE))
+        // 모르는 메모리 글자의 코드는 지금처럼 0.0.13 줄(처음 보는 모델, 출처 없음)
+        val (line, source) = LabelNames.line(null, Keys("갤럭시", "SMF971XK", null, false), b, LineStyle.SHORT)
+        assertEquals(ModelState.NEW, line.state)
+        assertNull(source)
+    }
+
+    @Test
+    fun putLabelHasCodeName() {
+        // 결과 JSON 폰마다 code_name(0.1.0): 앱 표로 모델 코드에서 바로 낸 이름 {model, colour, capacity}, 없으면 null
+        val set = LabelSet(emptyMap(), emptyMap(), emptySet())
+        val j = JSONObject().putLabel(set, "1112223", Keys("갤럭시", "SMS942EV", null, false)).getJSONObject("code_name")
+        assertEquals(listOf("갤럭시 S26", "코발트 바이올렛", "256GB"), listOf("model", "colour", "capacity").map { j.getString(it) })
+        assertEquals(3, j.length())
+        for (k in listOf(Keys("갤럭시", "SMF971XK", null, false), Keys("갤럭시", "SMS931EB", null, false), Keys("아이폰", null, "0195951419190", false), null)) {
+            assertEquals(k.toString(), JSONObject.NULL, JSONObject().putLabel(set, "1112223", k).get("code_name"))
+        }
+    }
+
+    @Test
     fun jsonShape() {
         // 결과 JSON(설계 점검 1.2): 폰마다 label은 자기 라벨에서 정해진 것만, 열쇠로 옮길 이름은 맨 위 label_keys에
         val own = a17Label.json() as JSONObject

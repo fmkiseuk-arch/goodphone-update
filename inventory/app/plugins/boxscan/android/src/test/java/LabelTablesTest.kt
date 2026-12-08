@@ -42,7 +42,8 @@ class LabelTablesTest {
         assertFalse(LabelTables.codeColourSure("SMS938AK")) // S25 울트라 티타늄 블랙 ZK · 티타늄 제트블랙 AK
         assertFalse(LabelTables.codeColourSure("SMM156AB")) // 와이드7 다크 블루 DB · 라이트 블루 LB
         assertFalse(LabelTables.codeColourSure("SMA186AK")) // 표에 없는 모델
-        assertFalse(LabelTables.codeColourSure("SMF971EV")) // 폴드8: 그 모델에 없는 메모리 글자(코드 모양이 달라요)
+        assertTrue(LabelTables.codeColourSure("SMF971EV")) // 이통사 폴드8 코드 E = 512GB(라벨 I), 둘째 글자 V는 라벤더(LV) 하나
+        assertFalse(LabelTables.codeColourSure("SMF971XV")) // 모르는 메모리 글자
         assertFalse(LabelTables.codeColourSure("SMA175AX")) // 그 둘째 글자의 색이 없어요
         assertFalse(LabelTables.codeColourSure("8806097679431"))
     }
@@ -59,7 +60,8 @@ class LabelTablesTest {
         assertTrue(LabelTables.lookalike("m166s", "ZK", 'A')) // 와이드8 ↔ 와이드9(소문자도)
         assertFalse(LabelTables.lookalike("A175N", "ZA", 'A')) // A18에는 ZA가 없어요
         assertFalse(LabelTables.lookalike("A376N", "ZA", 'A')) // A36의 ZA는 어썸 화이트(A37은 어썸 차콜)
-        assertFalse(LabelTables.lookalike("S947N", "ZV", 'A')) // S26·S26 울트라에는 메모리 글자 A가 없어요
+        assertTrue(LabelTables.lookalike("S947N", "ZV", 'A')) // S26+ ↔ S26 울트라 코발트 바이올렛 256GB(울트라 자급제 라벨의 A도 256GB, 0.1.0)
+        assertFalse(LabelTables.lookalike("S948N", "ZV", 'B')) // S26·S26+에는 메모리 글자 B가 없어요
         assertFalse(LabelTables.lookalike("S942N", "ZV", 'E')) // S26+의 E는 512GB
         assertFalse(LabelTables.lookalike("A186N", "ZK", 'A')) // 표에 없는 모델
     }
@@ -101,6 +103,61 @@ class LabelTablesTest {
         assertEquals("실버", LabelTables.appleColourKo("SILVER"))
         // 모르는 낱말은 영어 그대로(아는 낱말만 바꿔요)
         assertEquals("Foo 블랙", LabelTables.appleColourKo("Foo Black"))
+    }
+
+    @Test fun codeAgreesByCapacity() {
+        assertEquals(true, LabelTables.codeAgrees("SMF971AK", "SM-F971NZKP"))   // 코드 A = 256GB = 라벨 P
+        assertEquals(true, LabelTables.codeAgrees("SMF976AV", "SM-F976NZVP"))
+        assertEquals(true, LabelTables.codeAgrees("SMF971EW", "SM-F971NZWI"))   // 512GB
+        assertEquals(false, LabelTables.codeAgrees("SMF971EK", "SM-F971NZKP"))  // 512 ↔ 256
+        assertEquals(true, LabelTables.codeAgrees("SMS942EV", "SM-S942NZVW"))   // 라벨 W = 256GB
+        assertEquals(true, LabelTables.codeAgrees("SMS942EV", "SM-S942NZVE"))   // 지킴
+        assertEquals(false, LabelTables.codeAgrees("SMS942FV", "SM-S942NZVE"))  // 512 ↔ 256
+        assertEquals(false, LabelTables.codeAgrees("SMS942EK", "SM-S942NZVE"))  // 색 둘째 글자(지킴)
+        assertEquals(false, LabelTables.codeAgrees("SMS947EV", "SM-S942NZVE"))  // 모델(지킴)
+        assertEquals(true, LabelTables.codeAgrees("SMA186AV", "SM-A186NZVX"))   // 표에 없는 모델: 모델 4자·색 둘째 글자만
+        assertEquals(null, LabelTables.codeAgrees("SMS942E", "SM-S942NZVE"))    // 모양이 아니면 견주지 않아요(지킴)
+    }
+
+    @Test fun codeCapacityLetters() {
+        assertEquals("256GB", LabelTables.codeCapacity("SMF971AK"))
+        assertEquals("512GB", LabelTables.codeCapacity("SMF976EV"))
+        assertEquals("256GB", LabelTables.codeCapacity("SMS942EV"))
+        assertEquals("256GB", LabelTables.codeCapacity("SMF776AI"))
+        assertEquals("32GB", LabelTables.codeCapacity("SML345AE"))
+        assertNull(LabelTables.codeCapacity("SMF971XK"))   // 모르는 글자
+        assertNull(LabelTables.codeCapacity("SMA999AA"))   // 모르는 모델
+    }
+
+    @Test fun codeNameOnlyWhenSure() {
+        val fold8 = LabelTables.galaxy("F971N")!!.name
+        assertEquals(ModelName("갤럭시 S26", "코발트 바이올렛", "256GB"), LabelTables.codeName("SMS942EV"))
+        assertEquals(ModelName(fold8, "크림", "512GB"), LabelTables.codeName("SMF971EW"))
+        assertEquals(ModelName(fold8, "그라파이트", "256GB"), LabelTables.codeName("SMF971AK"))
+        assertEquals(ModelName("갤럭시 Z 플립8", "핑크", "256GB"), LabelTables.codeName("SMF776AI"))
+        assertEquals(ModelName("갤럭시 워치9 40mm LTE", "크림", "32GB"), LabelTables.codeName("SML345AE"))
+        assertNull(LabelTables.codeName("SMF971XK"))   // 모르는 메모리 글자
+        assertNull(LabelTables.codeName("SMA999AA"))   // 표에 없는 모델
+        assertNull(LabelTables.codeName("SMF971AQ"))   // 그 둘째 글자의 색이 없어요
+        assertNull(LabelTables.codeName("SMS931EB"))   // 색이 둘(S25 네이비 DB · 아이스블루 LB)
+        assertTrue(LabelTables.codeColourSure("SMF971AK"))
+        assertTrue(LabelTables.codeColourSure("SML345AE"))
+    }
+
+    @Test fun codeNameAgreesUsesCodeLetters() {
+        val fold8 = LabelTables.galaxy("F971N")!!.name
+        assertEquals(true, LabelTables.codeNameAgrees("SMF971AK", ModelName(fold8, "그라파이트", "256GB")))
+        assertEquals(false, LabelTables.codeNameAgrees("SMF971AK", ModelName(fold8, "그라파이트", "512GB")))
+    }
+
+    @Test fun watchRowsAndNewLetters() {
+        val w40 = LabelTables.galaxy("L345N")!!
+        assertEquals("갤럭시 워치9 40mm LTE", w40.name)
+        assertEquals(mapOf("ZE" to "크림"), w40.colours)
+        assertEquals(mapOf('A' to "32GB"), w40.storage)
+        assertEquals("갤럭시 워치9 44mm LTE", LabelTables.galaxy("L355N")!!.name)
+        assertEquals("256GB", LabelTables.galaxy("S942N")!!.storage['W'])
+        assertEquals("256GB", LabelTables.galaxy("S948N")!!.storage['A'])
     }
 
     @Test fun galaxyColourVocabulary() {

@@ -38,9 +38,9 @@ object LabelTables {
         "S937N|갤럭시 S25 엣지|LB 티타늄 아이스블루, ZK 티타늄 제트블랙, ZS 티타늄 실버|B 256GB, W 512GB",
         "S938N|갤럭시 S25 울트라|ZB 티타늄 실버블루, ZT 티타늄 그레이, ZS 티타늄 화이트실버, ZK 티타늄 블랙, AK 티타늄 제트블랙, ZG 티타늄 제이드그린, ZD 티타늄 핑크골드|A 256GB, E 512GB, F 1TB",
         "S731N|갤럭시 S25 FE|DB 네이비, LB 아이스블루, ZK 제트블랙, ZW 화이트|W 256GB",
-        "S942N|갤럭시 S26|ZV 코발트 바이올렛, LB 스카이 블루, ZK 블랙, ZW 화이트, ZD 핑크 골드, ZS 실버 쉐도우|E 256GB, F 512GB",
+        "S942N|갤럭시 S26|ZV 코발트 바이올렛, LB 스카이 블루, ZK 블랙, ZW 화이트, ZD 핑크 골드, ZS 실버 쉐도우|E 256GB, F 512GB, W 256GB", // W: 새 묶음 라벨(SM-S942NZVWKOC, 0.1.0)
         "S947N|갤럭시 S26+|ZV 코발트 바이올렛, LB 스카이 블루, ZK 블랙, ZW 화이트, ZD 핑크 골드, ZS 실버 쉐도우|A 256GB, E 512GB",
-        "S948N|갤럭시 S26 울트라|ZV 코발트 바이올렛, LB 스카이 블루, ZK 블랙, ZW 화이트, ZD 핑크 골드, ZS 실버 쉐도우|B 256GB, W 512GB, R 1TB",
+        "S948N|갤럭시 S26 울트라|ZV 코발트 바이올렛, LB 스카이 블루, ZK 블랙, ZW 화이트, ZD 핑크 골드, ZS 실버 쉐도우|B 256GB, W 512GB, R 1TB, A 256GB", // A: 자급제 라벨(SM-S948NZKAKOD, 0.1.0)
         "S741N|갤럭시 S26 FE|LG 피스타치오, ZK 그라파이트, ZV 블루베리|W 256GB",
         "F741N|갤럭시 Z 플립6|LB 블루, ZY 옐로우, LG 민트, ZS 실버 쉐도우, AK 크래프티드 블랙, ZW 화이트, ZO 피치|A 256GB, E 512GB",
         "F766N|갤럭시 Z 플립7|DB 블루 쉐도우, ZK 제트블랙, ZR 코랄레드, LG 민트|A 256GB, E 512GB",
@@ -50,6 +50,9 @@ object LabelTables {
         "F966N|갤럭시 Z 폴드7|DB 블루 쉐도우, ZS 실버 쉐도우, ZK 제트블랙, LG 민트|P 256GB, I 512GB, V 1TB",
         "F971N|갤럭시 Z 폴드8|LV 라벤더, ZK 그라파이트, ZW 크림, ZG 피스타치오|P 256GB, I 512GB, V 1TB",
         "F976N|갤럭시 Z 폴드8 울트라|ZV 바이올렛 쉐도우, ZK 그라파이트, ZW 크림, DG 그린 쉐도우|P 256GB, I 512GB, V 1TB",
+        // 워치9 LTE(0.1.0): 삼성 판매 페이지(SM-L355NZSAKOO)·사장님 라벨(SM-L345NZEAKOD / ZE 크림 / 32GB)에서 확인한 색만
+        "L345N|갤럭시 워치9 40mm LTE|ZE 크림|A 32GB",
+        "L355N|갤럭시 워치9 44mm LTE|ZS 실버|A 32GB",
     )
 
     private val GALAXY: Map<String, GalaxyModel> = GALAXY_ROWS.associate { row ->
@@ -119,17 +122,67 @@ object LabelTables {
     private val CODE = Regex("^SM([A-Z][0-9]{3})([A-Z0-9])([A-Z0-9])$")
 
     /**
-     * 0.0.13 모델 코드 열쇠(`SM` + 모델 4자 + 메모리 글자 + 색 코드 둘째 글자, 예 `SMA175AA`)가 색 하나를 정하는지.
-     * 그 모델 4자의 표 모델(지역 글자는 상관없이) 가운데 그 메모리 글자가 있는 것의 색 코드에서 둘째 글자가 같은 색이 딱 하나일 때만 true.
-     * 표에 없는 모델·메모리 글자는 false(색이 둘일 수도 있어서 색을 옮기지 않아요).
+     * 모델 코드에만 쓰는 메모리 글자(사장님 박스에서 봄, 2026-12): 이통사 폴드는 라벨의 메모리 글자가 P(256GB)·I(512GB)인데
+     * 번호 바코드의 모델 코드는 A·E예요(`SM-F971NZKPKOC` ↔ `SMF971AK`). 1TB의 코드 글자는 몰라서 넣지 않아요.
      */
-    fun codeColourSure(code: String): Boolean {
-        val m = CODE.matchEntire(code.uppercase()) ?: return false
-        val (model4, storage, second) = m.destructured
-        val models = GALAXY.filterKeys { it.startsWith(model4) }.values.filter { storage[0] in it.storage }
-        if (models.isEmpty()) return false
-        val names = models.flatMap { g -> g.colours.filterKeys { it[1] == second[0] }.values }.toSet()
-        return names.size == 1
+    private val CODE_ONLY_STORAGE: Map<String, Map<Char, String>> =
+        listOf("F966", "F971", "F976").associateWith { mapOf('A' to "256GB", 'E' to "512GB") }
+
+    /**
+     * 모델 코드의 메모리 글자 → 용량(모델 4자별, 0.1.0). 모델 4자가 같은 표 줄들의 라벨 메모리 글자를 모두 모으고 [CODE_ONLY_STORAGE]를 더해요.
+     * 같은 글자가 줄마다 다른 용량이면 그 글자는 빼요(모르는 글자).
+     */
+    private val CODE_STORAGE: Map<String, Map<Char, String>> = run {
+        val letters = HashMap<String, HashMap<Char, MutableSet<String>>>()
+        fun add(model4: String, storage: Map<Char, String>) {
+            val m = letters.getOrPut(model4) { HashMap() }
+            for ((letter, cap) in storage) m.getOrPut(letter) { mutableSetOf() }.add(cap)
+        }
+        for ((model5, g) in GALAXY) add(model5.take(4), g.storage)
+        for ((model4, storage) in CODE_ONLY_STORAGE) add(model4, storage)
+        letters.mapValues { (_, m) -> m.filterValues { it.size == 1 }.mapValues { it.value.first() } }
+    }
+
+    /**
+     * 모델 코드(`SM` + 모델 4자 + 메모리 글자 + 색 코드 둘째 글자, 예 `SMF971AK`)의 용량(0.1.0).
+     * 코드 모양이 아니거나 그 모델 4자의 메모리 글자를 모르면 null.
+     */
+    fun codeCapacity(code: String): String? {
+        val m = CODE.matchEntire(code.uppercase()) ?: return null
+        val (model4, storage, _) = m.destructured
+        return CODE_STORAGE[model4]?.get(storage[0])
+    }
+
+    /** 모델 코드의 표 줄들(모델 4자가 같고 코드의 용량이 메모리에 있는 줄)과 색 코드 둘째 글자. 코드 모양이 아니거나 용량을 모르면 null. */
+    private fun codeRows(code: String): Pair<List<GalaxyModel>, Char>? {
+        val cap = codeCapacity(code) ?: return null
+        val (model4, _, second) = CODE.matchEntire(code.uppercase())!!.destructured
+        return GALAXY.filterKeys { it.startsWith(model4) }.values.filter { cap in it.storage.values } to second[0]
+    }
+
+    /** 모델 코드가 정하는 색 이름: [codeRows]의 색 가운데 둘째 글자가 같은 색 이름이 딱 하나일 때만. */
+    private fun codeColour(code: String): String? {
+        val (rows, second) = codeRows(code) ?: return null
+        return rows.flatMap { g -> g.colours.filterKeys { it[1] == second }.values }.toSet().singleOrNull()
+    }
+
+    /**
+     * 0.0.13 모델 코드 열쇠(`SM` + 모델 4자 + 메모리 글자 + 색 코드 둘째 글자, 예 `SMA175AA`)가 색 하나를 정하는지.
+     * 코드의 메모리 글자를 용량으로 바꿔서([codeCapacity], 0.1.0: 이통사 폴드 코드 A·E는 라벨의 P·I예요), 그 모델 4자의 표 모델(지역 글자는 상관없이)
+     * 가운데 그 용량이 있는 것의 색 코드에서 둘째 글자가 같은 색이 딱 하나일 때만 true.
+     * 표에 없는 모델·모르는 메모리 글자는 false(색이 둘일 수도 있어서 색을 옮기지 않아요).
+     */
+    fun codeColourSure(code: String): Boolean = codeColour(code) != null
+
+    /**
+     * 모델 코드만으로 낸 이름(0.1.0, 이름 찾는 순서 ⑥ "모델 코드"): [codeColourSure]이고 그 줄들의 모델 이름이 하나뿐이면
+     * 그 이름 + 그 색 + 코드의 용량. 아니면 null(색이 둘일 수 있는 코드·모르는 메모리 글자·표에 없는 모델에 색이나 용량을 지어내지 않아요).
+     */
+    fun codeName(code: String): ModelName? {
+        val colour = codeColour(code) ?: return null
+        val (rows, _) = codeRows(code) ?: return null
+        val name = rows.map { it.name }.toSet().singleOrNull() ?: return null
+        return ModelName(name, colour, codeCapacity(code) ?: return null)
     }
 
     private fun plain(s: String) = s.filterNot { it.isWhitespace() }.uppercase()
@@ -174,14 +227,14 @@ object LabelTables {
 
     /**
      * 모델 코드([code], 번호 바코드라 확실해요)와 이름([name], 라벨 열쇠가 없는 배운 이름표의 상품 바코드 이름)이 맞는지(설계 점검 2.12, 최종 검토 C2).
-     * - 이름의 모델이 앱 표의 모델 이름이면: 그 모델 4자, 코드의 메모리 글자가 그 모델에 있으면 그 용량, 이름의 색이 그 모델의 색이면 그 색 코드의 둘째 글자.
+     * - 이름의 모델이 앱 표의 모델 이름이면: 그 모델 4자, 코드의 메모리 글자의 용량([codeCapacity])을 알면 그 용량, 이름의 색이 그 모델의 색이면 그 색 코드의 둘째 글자.
      * - 앱 표에 없는 갤럭시(라벨 글씨 그대로 `SM-A186N`)면 모델 4자만.
      * - 아이폰 이름이면 늘 false(갤럭시 모델 코드예요).
      * 코드 모양이 아니거나 이름이 그 어느 것도 아니면(사장님이 고쳐 적은 이름) null: 견주지 않아요.
      */
     fun codeNameAgrees(code: String, name: ModelName): Boolean? {
         val c = CODE.matchEntire(code.uppercase()) ?: return null
-        val (model4, storage, second) = c.destructured
+        val (model4, _, second) = c.destructured
         val model = plain(name.model)
         if (model.startsWith("아이폰") || model.startsWith("IPHONE")) return false
         val row = GALAXY.entries.firstOrNull { plain(it.value.name) == model }
@@ -191,24 +244,30 @@ object LabelTables {
         }
         if (!row.key.startsWith(model4)) return false
         val g = row.value
-        val cap = g.storage[storage[0]]
+        val cap = codeCapacity(code)
         if (cap != null && name.capacity.isNotBlank() && plain(cap) != plain(name.capacity)) return false
         val codes = g.colours.filterValues { plain(it) == plain(name.colour) }.keys
         if (codes.isNotEmpty() && codes.none { it[1] == second[0] }) return false
         return true
     }
 
-    private val LABEL_KEY = Regex("^SM-([A-Z][0-9]{3})[A-Z]([A-Z])([A-Z])([A-Z])$")
+    private val LABEL_KEY = Regex("^SM-([A-Z][0-9]{3})([A-Z])([A-Z])([A-Z])([A-Z])$")
 
     /**
      * 모델 코드(`SMA175AA` = `SM` + 모델 4자 + 메모리 글자 + 색 코드 둘째 글자, 번호 바코드라 확실해요)와
      * 라벨 열쇠(`SM-A175NZAA` = `SM-` + 모델 4자 + 지역 + 색 코드 2자 + 메모리 글자)가 맞는지. 둘 중 하나가 그 모양이 아니면 null(맞춰 보지 않아요).
+     * 모델 4자와 색 코드 둘째 글자가 같아야 해요. 메모리 글자는 그대로 견주지 않고 용량으로 견줘요(0.1.0):
+     * 코드의 글자와 라벨의 글자가 다를 수 있어요(이통사 폴드 코드 A·E ↔ 라벨 P·I, S26 새 묶음 코드 E ↔ 라벨 W).
+     * 코드의 용량([codeCapacity])과 라벨 열쇠의 용량(표의 그 모델·메모리 글자)을 둘 다 알 때만 견줘요(256GB 코드 ↔ 512GB 라벨은 어긋남).
      */
     fun codeAgrees(code: String, labelKey: String): Boolean? {
         val c = CODE.matchEntire(code.uppercase()) ?: return null
         val k = LABEL_KEY.matchEntire(labelKey.uppercase()) ?: return null
-        val (model4, storage, second) = c.destructured
-        val (kModel, _, kSecond, kStorage) = k.destructured
-        return kModel == model4 && kStorage == storage && kSecond == second
+        val (model4, _, second) = c.destructured
+        val (kModel, kRegion, _, kSecond, kStorage) = k.destructured
+        if (kModel != model4 || kSecond != second) return false
+        val codeCap = codeCapacity(code) ?: return true
+        val labelCap = galaxy(kModel + kRegion)?.storage?.get(kStorage[0]) ?: return true
+        return codeCap == labelCap
     }
 }

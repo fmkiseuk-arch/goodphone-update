@@ -237,7 +237,8 @@ class LiveScanActivityTest {
 
     @Test fun new_key_asks_to_name_it_after_done() {
         val activity = launch() // 이름표가 비어 있어요
-        activity.onFrame(galaxyLabel(), 0.5f, LiveScanActivity.NUMBER)
+        // 앱 표에 없는 모델의 코드(SMA186AA): 0.1.0부터 앱 표에 있는 코드(SMA175AA)는 ⑥ 모델 코드로 이름이 나와서 묻지 않아요
+        activity.onFrame(galaxyLabel(FakeLabel.galaxy("SMA186AA1112223")), 0.5f, LiveScanActivity.NUMBER)
         val ask = shownText(activity, "처음 보는 모델 · [완료] 뒤에 이름을 한 번만 붙여 주세요")
         assertNotNull("${texts(root(activity))}", ask)
         assertFalse(ask!!.typeface?.isBold == true)
@@ -329,7 +330,8 @@ class LiveScanActivityTest {
         button(root(activity), "목록").performClick()
         val rows = texts(dialog().window!!.decorView)
         assertTrue("$rows", rows.contains("아이폰 18 Pro 실버 256GB · ${FakeLabel.IPHONE_A}에서 읽음"))
-        assertTrue("$rows", rows.contains("처음 보는 모델 · ${FakeLabel.A17}에서 읽음"))
+        // 이름표에 없는 A17 코드도 앱 표로 이름이 나와요(0.1.0 ⑥ 모델 코드)
+        assertTrue("$rows", rows.contains("갤럭시 A17 그레이 128GB · ${FakeLabel.A17}에서 읽음"))
     }
 
     @Test fun manual_phone_does_not_ask_for_the_product_barcode() {
@@ -376,7 +378,8 @@ class LiveScanActivityTest {
         typeAndSave("12-34 567") // 빈칸·하이픈은 빼고 읽어요
         val shown = texts(root(activity))
         assertTrue("$shown", shown.contains("갤럭시 1234567"))
-        assertTrue("$shown", shown.contains("직접 넣었어요"))
+        // 지우기 전에 읽힌 그 번호의 모델 코드(SMA175AA)로 앱 표 이름이 나와요(0.1.0 ⑥ 모델 코드)
+        assertTrue("$shown", shown.contains("직접 넣었어요 · 갤럭시 A17 그레이 128GB · 모델 코드"))
         assertTrue("$shown", shown.contains("1대 · 아이폰 0 · 갤럭시 1"))
     }
 

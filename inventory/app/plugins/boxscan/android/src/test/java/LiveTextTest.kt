@@ -250,8 +250,8 @@ class LiveTextTest {
             idle()
             val shown = texts(root(activity))
             assertEquals(0, reader.reads.get())
-            // 0.0.13처럼: 이름표에 없는 모델 코드는 처음 보는 모델
-            assertTrue("$shown", shown.contains("처음 보는 모델 · [완료] 뒤에 이름을 한 번만 붙여 주세요"))
+            // 글씨 읽기 없이 열쇠·이름표로 찾아요. 0.1.0: 이름표에 없는 모델 코드도 앱 표에 있으면 ⑥ 모델 코드 이름(0.0.13 줄은 표로 못 낼 때만)
+            assertTrue("$shown", shown.contains("갤럭시 A17 그레이 128GB · 모델 코드"))
             val note = if (state == TextState.UNAVAILABLE) "글씨 읽기를 못 써요 · 이름표로 찾아요" else "글씨 읽기 준비 중(처음 한 번 내려받아요)"
             assertTrue("$shown", shown.contains(note))
             val result = done(activity)
@@ -353,7 +353,7 @@ class LiveTextTest {
         val shown = texts(root(activity))
         assertEquals(0, reader.reads.get())
         assertTrue("$shown", shown.contains("글씨 읽기를 처음 한 번 내려받아야 해요 · 인터넷에 연결해 주세요"))
-        assertTrue("$shown", shown.contains("처음 보는 모델 · [완료] 뒤에 이름을 한 번만 붙여 주세요"))
+        assertTrue("$shown", shown.contains("갤럭시 A17 그레이 128GB · 모델 코드")) // 0.1.0 ⑥: 앱 표에 있는 모델 코드
         val text = done(activity).getJSONObject("text")
         assertEquals("NEEDS_INTERNET", text.getString("state"))
         assertEquals("부품 없음 · 인터넷 없음", text.getString("error"))
@@ -363,7 +363,8 @@ class LiveTextTest {
         // 이름이 없는 동안: 6번까지 "라벨 글씨 읽는 중", 그 뒤 "라벨 글씨가 보이게 비춰 주세요", 30번 읽어도 안 정해지면 그만 읽고 0.0.13 안내(설계 점검 1.9)
         reader = FakeTextReader(TextState.READY, emptyList())
         val activity = launch()
-        val bar = galaxyNumber()
+        // 앱 표에 없는 모델의 코드: 앱 표에 있는 코드는 0.1.0부터 ⑥ 모델 코드로 이름이 있어서 이 안내가 안 나와요
+        val bar = galaxyNumber(FakeLabel.galaxy("SMA186AA1112223"))
         for (i in 1..MAX_TEXT_READS) {
             readUntil(activity, bar, i)
             idle()

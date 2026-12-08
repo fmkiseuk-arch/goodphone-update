@@ -358,7 +358,7 @@ function modelLine(k) {
 // 이름표의 순서를 따라요(설계 점검 1.2: 사장님이 고친 뒤에도 같은 규칙).
 
 /** 이름 옆의 작은 출처 글(찍는 화면과 같아요). */
-const FROM = { LABEL: '라벨 글씨', SAME: '같은 모델 박스', BOOK: '이름표' };
+const FROM = { LABEL: '라벨 글씨', SAME: '같은 모델 박스', BOOK: '이름표', CODE: '모델 코드' };
 /** 열쇠 종류의 이름(이름표 목록·고치는 창). */
 const KEY_NAME = { code: '갤럭시 모델 코드', gtin: '상품 바코드', label: '라벨 열쇠' };
 
@@ -395,7 +395,8 @@ function copied(key, ctx = current) {
 /**
  * 폰 한 대의 이름과 어디서 왔는지. 이름 찾는 순서(찍는 화면과 같아요. 코틀린 LabelNames.line):
  * ① 자기 라벨(사장님이 그 라벨 열쇠의 이름을 고쳤으면 고친 이름) → ② 이름표의 상품 바코드 → ③ 같은 상품 바코드 박스의 라벨 이름
- * → ④ 이름표의 모델 코드 → ⑤ 같은 모델 코드 박스의 라벨 이름 → 0.0.13 줄. 옮긴 이름(③⑤)은 label_doubt인 폰에는 붙이지 않아요.
+ * → ④ 이름표의 모델 코드 → ⑤ 같은 모델 코드 박스의 라벨 이름 → ⑥ 모델 코드(0.1.0: 찍는 화면이 앱 표로 모델 코드에서 바로 낸 이름 code_name)
+ * → 0.0.13 줄. 옮긴 이름(③⑤)은 label_doubt인 폰에는 붙이지 않아요. ⑥은 그 폰 자기 번호 바코드의 것이라 label_doubt인 폰에도 붙여요.
  * 돌려줘요: text·state(modelLine과 같아요), name({model, colour, capacity}), source(출처 글. 0.0.13과 예전 결과는 없어요),
  * from(own·gtin·code), fixKey([이름 고치기]가 적을 열쇠. 자기 라벨이면 라벨 열쇠, 부품 번호를 못 읽은 아이폰은 null),
  * labelKey(이 이름을 정하는 라벨 열쇠: 그 이름을 고치면 이 폰도 바뀌어요).
@@ -426,6 +427,8 @@ function nameInfo(p, ctx = current) {
   if (k.code && book.has(k.code)) return named(book.get(k.code), FROM.BOOK, 'code', k.code);
   const byCode = sure ? copied(k.code, ctx) : null;
   if (byCode) return fromLabel(byCode, byCode.label_key, FROM.SAME, 'code', k.code);
+  // ⑥ [이름 고치기]는 그 모델 코드로 이름표에 적어요(그다음부터는 ④가 이겨요)
+  if (labelled(p) && k.code && p.code_name && p.code_name.model) return named(p.code_name, FROM.CODE, 'code', k.code);
   return { ...modelLine(k), name: null, source: null, from: null, fixKey: null, labelKey: null };
 }
 

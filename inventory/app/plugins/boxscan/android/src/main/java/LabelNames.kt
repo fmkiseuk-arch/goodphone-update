@@ -24,12 +24,14 @@ fun KeyName.json(): JSONObject = JSONObject()
 
 /**
  * 결과 JSON 폰 한 대에 0.0.14 칸(설계 점검 1.2)을 더해요(찍는 화면·사진에서 읽기가 같이 써요): 자기 라벨에서 정해진 이름(`label`),
- * 같은 열쇠의 이름을 옮기지 않을 박스인지(`label_doubt`), 모델 코드가 색 하나를 정하는지(`code_one_colour`, 결과 화면이 코드 이름에 색 칸을 보일지).
+ * 같은 열쇠의 이름을 옮기지 않을 박스인지(`label_doubt`), 모델 코드가 색 하나를 정하는지(`code_one_colour`, 결과 화면이 코드 이름에 색 칸을 보일지),
+ * 모델 코드만으로 앱 표에서 낸 이름(`code_name` = `{model, colour, capacity}`, 없으면 null. 0.1.0 이름 찾는 순서 ⑥, [LabelTables.codeName]).
  */
 fun JSONObject.putLabel(set: LabelSet, number: String, keys: Keys?): JSONObject = this
     .put("label", set.own[number].json())
     .put("label_doubt", number in set.doubted)
     .put("code_one_colour", keys?.code?.let { LabelTables.codeColourSure(it) } ?: false)
+    .put("code_name", keys?.code?.let { LabelTables.codeName(it) }?.let { JSONObject().put("model", it.model).put("colour", it.colour).put("capacity", it.capacity) } ?: JSONObject.NULL)
     .put("self_dist", set.own[number]?.selfDist ?: false) // 0.1.0: 자기 라벨의 갤럭시 색 줄이 자가유통용
 
 /** 결과 JSON 맨 위 `label_keys`: 열쇠(상품 바코드·모델 코드) → 옮길 이름과 그 이름을 낸 박스 번호들. */
@@ -56,7 +58,8 @@ class LabelSet(val own: Map<String, LabelText>, val byKey: Map<String, KeyName>,
 /**
  * 이름 찾는 순서(스펙 '라벨 글씨로 모델·색상·용량 자동 인식 (0.0.14)' 7):
  * ① 자기 라벨(그 라벨 열쇠의 이름표가 있으면 그것) → ② 이름표의 상품 바코드 → ③ 같은 상품 바코드 박스의 라벨 이름(이번 목록, 없으면 배운 이름표)
- * → ④ 이름표의 모델 코드 → ⑤ 같은 모델 코드 박스의 라벨 이름 → 모델 모름.
+ * → ④ 이름표의 모델 코드 → ⑤ 같은 모델 코드 박스의 라벨 이름 → ⑥ 모델 코드(0.1.0: 앱 표로 모델 코드에서 바로 낸 이름, [LabelTables.codeName]) → 모델 모름.
+ * ⑥은 옮긴 이름이 아니라 그 박스 자기 번호 바코드의 것이라서 의심 박스에도 붙여요. 배운 이름표에는 적지 않아요([lessons]는 자기 라벨만).
  * 모델 코드에 색이 둘일 수 있으면(앱 표에 없는 모델, 색 둘이 같은 코드) 코드로는 색을 옮기지 않아요. 같은 열쇠에 서로 다른 라벨 이름이 있으면 그 열쇠로는 옮기지 않아요.
  * 이름은 빈칸을 빼고 견줘요([ModelName.plain]).
  */
@@ -68,6 +71,7 @@ object LabelNames {
     const val FROM_LABEL = "라벨 글씨"
     const val FROM_SAME = "같은 모델 박스"
     const val FROM_BOOK = "이름표"
+    const val FROM_CODE = "모델 코드"
 
     /** 한 열쇠에 이번 목록에서 정해진 라벨 이름들(빈칸 뺀 모양 → 처음 이름), 그 라벨 열쇠들, 그 박스 번호들. */
     private class Seen {
@@ -203,7 +207,10 @@ object LabelNames {
         return Lessons(put, drop, single)
     }
 
-    /** 폰 한 대의 모델 줄과 어디서 왔는지(`라벨 글씨`·`같은 모델 박스`·`이름표`, 이름이 없으면 null: 0.0.13 안내). */
+    /**
+     * 폰 한 대의 모델 줄과 어디서 왔는지(`라벨 글씨`·`같은 모델 박스`·`이름표`·`모델 코드`, 이름이 없으면 null: 0.0.13 안내).
+     * 순서는 ①~⑤ 뒤에 ⑥ 모델 코드(앱 표로 코드에서 바로 낸 이름, 색이 하나이고 용량을 알 때만)예요.
+     */
     fun line(label: LabelName?, keys: Keys?, book: ModelBook, style: LineStyle): Pair<ModelLine, String?> {
         fun named(n: ModelName, source: String) = ModelLine(n.text, ModelState.NAMED) to source
         fun fixed(l: LabelName) = l.labelKey?.let { book.nameOfKey(it) }
@@ -212,6 +219,7 @@ object LabelNames {
         if (label?.from == GTIN) return fixed(label)?.let { named(it, FROM_BOOK) } ?: named(label.name, FROM_SAME)
         keys?.code?.let { book.nameOfKey(it) }?.let { return named(it, FROM_BOOK) }
         if (label?.from == CODE) return fixed(label)?.let { named(it, FROM_BOOK) } ?: named(label.name, FROM_SAME)
+        keys?.code?.let { LabelTables.codeName(it) }?.let { return named(it, FROM_CODE) }
         return book.line(keys, style) to null
     }
 }

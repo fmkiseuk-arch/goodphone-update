@@ -225,10 +225,13 @@ class PhotoImportActivityTest {
         val name = shownText(root, "아이폰 18 Pro 실버 256GB")
         assertNotNull("${texts(root)}", name)
         assertTrue("이름은 진한 글씨", name!!.typeface?.isBold == true)
-        val ask = shownText(root, "처음 보는 모델 · 결과 화면에서 이름을 붙여 주세요") // 갤럭시 A17: 이름표에 없어요
-        assertNotNull("${texts(root)}", ask)
-        assertFalse(ask!!.typeface?.isBold == true)
-        assertNotNull("${texts(root)}", shownText(root, "모델 모름(상품 바코드가 안 보여요)"))
+        // 갤럭시 A17: 이름표에 없지만 모델 코드(SMA175AA)로 앱 표 이름이 나와요(0.1.0 ⑥ 모델 코드)
+        val byCode = shownText(root, "갤럭시 A17 그레이 128GB")
+        assertNotNull("${texts(root)}", byCode)
+        assertTrue("이름은 진한 글씨", byCode!!.typeface?.isBold == true)
+        val unknown = shownText(root, "모델 모름(상품 바코드가 안 보여요)")
+        assertNotNull("${texts(root)}", unknown)
+        assertFalse("이름이 없으면 보통 글씨", unknown!!.typeface?.isBold == true)
         assertEquals("${texts(root)}", 2, texts(root).count { it == "모델을 정하지 못했어요(옆 박스 바코드와 헷갈려요)" })
     }
 
@@ -273,7 +276,8 @@ class PhotoImportActivityTest {
     // 카톡 [공유]로 열리면 결과 화면이 없어서 "결과 화면에서 이름을 붙여 주세요"라고 하지 않아요.
     @Test fun shared_photo_does_not_point_to_the_result_screen() {
         PhotoImportActivity.decoder = ::modelDecoder
-        val activity = launch(listOf(shared("b.jpg", photo(1000, 900))), fromApp = false)
+        // 이름표에 없는 아이폰 상품 바코드(갤럭시 A17 코드는 0.1.0부터 ⑥ 모델 코드로 이름이 나와요)
+        val activity = launch(listOf(shared("a.jpg", photo(1200, 900))), fromApp = false)
         settle(activity, 1)
         val root = activity.findViewById<View>(android.R.id.content)
         assertNotNull("${texts(root)}", shownText(root, "처음 보는 모델"))

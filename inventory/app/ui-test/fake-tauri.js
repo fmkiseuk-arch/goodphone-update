@@ -147,6 +147,13 @@
     fake.inv_status = () => status({ signed_in: false, me: null, work_line: '' });
     fake['plugin:boxscan|pending_result'] = () => ({ live: scan([galaxy], 'tok-stage0'), import: null, unreadable: 0 });
   }
+  if (CASE === 'codename') {
+    // 0.1.0 ⑥ 모델 코드: 라벨 글씨는 못 읽었지만 모델 코드로 앱 표에서 이름을 낸 폰(code_name)과, code_name 칸이 없는 예전 결과의 폰
+    fake.inv_status = () => status({ signed_in: false, me: null, work_line: '' });
+    const byCode = phone({ number: '0000003', raw: 'SMS942EV00000034', code: 'SMS942EV', code_name: { model: '갤럭시 S26', colour: '코발트 바이올렛', capacity: '256GB' } });
+    const old = phone({ number: '0000004', raw: 'SMS942EK00000042', code: 'SMS942EK' });
+    fake['plugin:boxscan|pending_result'] = () => ({ live: scan([byCode, old], 'tok-codename'), import: null, unreadable: 0 });
+  }
   if (CASE === 'login') {
     fake.inv_status = () => status({ signed_in: false, me: null, work_line: '' });
     fake.inv_login = () => wait(2000).then(() => reject({ code: 'bad_credentials', message: '이름이나 비밀번호가 맞지 않아요', retry_after_s: null }));
