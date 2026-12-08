@@ -1,6 +1,7 @@
 //! 계획 3a Task 13: 설치 화면 단계(연결 확인 · `claim` · 되살리기 · 공개 주소 · 밖에서 확인 · 확인 · 끝).
 
 use goodphone_server::clock::TestClock;
+use goodphone_server::config::Timing;
 use goodphone_server::door::fake::{FakeDoor, FakeMode};
 use goodphone_server::ops;
 use goodphone_server::pc::ops::STATUS_KEYS;
@@ -544,6 +545,35 @@ fn big_part_check() {
     let v = r.json();
     assert_eq!(v["ok"], json!(false), "{v}");
     assert!(v["code"].is_string(), "{v}");
+}
+
+/// 전체 점검 M5: [큰 조각 시험]이 받아 보는 `backup_get`은 실제 되살리기처럼 뒤의 일 한도(`Background`)예요.
+/// 시간은 줄여서 봐요: 사람 한도 0.5초 < 입구의 늦은 답 1초 < 뒤의 일 한도 10초(실제 8초 < 늦은 답 < 30초와
+/// 같은 사이).
+#[test]
+fn big_part_check_waits_like_restore() {
+    let ts = TestServer::start_with(Opts {
+        setup: true,
+        jobs: false,
+        timing: Timing {
+            door_deadline: Duration::from_millis(500),
+            door_background_deadline: Duration::from_secs(10),
+            ..Opts::default().timing
+        },
+        ..Opts::default()
+    });
+    ops::mark_setup_done(&ts.state.cfg, ts.state.clock.now_ms()).expect("설치 끝");
+    let admin = admin_session(&ts);
+    ts.door
+        .set_delay(Some("backup_get"), None, Duration::from_secs(1));
+    let r = admin.post(
+        "/setup/api/big-part-check",
+        &json!({ "admin_pin": ADMIN_PIN }),
+    );
+    assert_eq!(r.status, 200);
+    let v = r.json();
+    assert_eq!(v["ok"], json!(true), "사람 한도보다 늦어도 받아요: {v}");
+    assert_eq!(ts.door.count("backup_get"), 2);
 }
 
 #[test]

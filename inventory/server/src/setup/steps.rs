@@ -480,11 +480,13 @@ fn big_bundle() -> Result<Vec<u8>, ApiError> {
     Ok(out)
 }
 
-/// 올린 묶음을 `backup_get`(목록 파일 → `seq: 1`)으로 받아 SHA-256을 맞춰 봐요. 실패는 코드.
+/// 올린 묶음을 `backup_get`(목록 파일 → `seq: 1`)으로 받아 SHA-256을 맞춰 봐요. 실패는 코드. 실제
+/// 되살리기(`restore.rs`)처럼 뒤의 일 한도(`Background`, 30초)로 받아요. 4MB 조각은 사람 한도(8초)를 넘기기
+/// 쉬워서, 되살리기는 되는데 시험만 실패하는 일이 없게요.
 async fn fetch_back(st: &St, pin: &str, id: &str, sha: &str) -> Result<(), String> {
     let get = |fields: Value| async move {
         st.door
-            .call_without_epoch("backup_get", fields, CallClass::Person)
+            .call_without_epoch("backup_get", fields, CallClass::Background)
             .await
             .map_err(|e| backup::door_err(e).code())
     };
