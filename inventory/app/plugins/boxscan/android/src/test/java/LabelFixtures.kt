@@ -24,7 +24,7 @@ object FakeLabel {
     const val IPHONE_B = "SZX9CV2BN4M" // 번호 ZX9CV2BN4M
     val A17 = galaxy("SMA175AA1112223") // 번호 1112223, 모델 코드 SMA175AA
     val A17B = galaxy("SMA175AA7778889") // 번호 7778889
-    val S947 = galaxy("CT85M4445556") // 번호 4445556, 모델 코드 없는 줄 바코드
+    val S947 = galaxy("CT85M4445556") // 번호 4445556, 짧은 모델 코드 CT85M(자가유통 박스. 앱 안 표에 씨앗이 없는 코드)
     val DM = galaxy("RFC1112223") // 데이터매트릭스(번호 1112223)
     const val UPC_A = "195951419190" // 아이폰 상품 바코드(UPC-A로 읽혀요) → 0195951419190
     val UPC_B = ean("019594900001").substring(1)

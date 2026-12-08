@@ -186,13 +186,13 @@ class LabelTrackerTest {
     }
 
     @Test
-    fun readGapOneSecond() {
+    fun readGapFirstSightIsImmediate() {
         val t = tracker()
         t.see("1112223", null, at = 5_000)
-        assertNull(t.pick(listOf("1112223"), now = 5_500))
+        assertNull(t.pick(listOf("1112223"), now = 5_300))
         assertEquals("1112223", t.pick(listOf("1112223"), now = 6_000))
         // 처음 보는 번호는 바로
-        assertEquals("7778889", t.pick(listOf("1112223", "7778889"), now = 5_500))
+        assertEquals("7778889", t.pick(listOf("1112223", "7778889"), now = 5_300))
     }
 
     @Test
@@ -256,5 +256,111 @@ class LabelTrackerTest {
         val g = tracker()
         g.see("1112223", a17, listOf(TextLine("SM-A175NZAAKOC", -0.3f, -0.3f)))
         assertTrue(g.report("1112223").toString().contains("SM-A175NZAAKOC"))
+    }
+
+    // ---- 완성본(0.1.0-6): 읽는 차례·가까이 오면 다시 읽기·또렷한 라벨 ----
+
+    @Test
+    fun namedBoxesAreReadLater() {
+        val t = tracker()
+        t.see("1112223", null) // 이름 없는 박스: 한 번 읽음
+        now += 1_000
+        // 이름이 이미 다 나온 박스(모델 코드·같은 모델)는 덜 읽었어도 이름 없는 박스 다음이에요
+        assertEquals("1112223", t.pick(listOf("7778889", "1112223"), later = setOf("7778889")))
+        assertEquals("7778889", t.pick(listOf("7778889"), later = setOf("7778889")))
+        assertEquals("7778889", t.pick(listOf("7778889", "1112223"))) // 그런 것이 없으면 전처럼 덜 읽은 것 먼저
+        // 글씨가 정해진 번호는 그래도 가장 나중
+        t.see("4445556", a17)
+        now += 1_000
+        assertEquals("7778889", t.pick(listOf("4445556", "7778889"), later = setOf("7778889")))
+    }
+
+    @Test
+    fun comingCloserRevivesAGivenUpBox() {
+        val t = tracker()
+        repeat(MAX_TEXT_READS) { t.see("1112223", null, scale = 220f) }
+        assertTrue(t.givenUp("1112223"))
+        assertFalse(t.wantsRead("1112223"))
+        now += 1_000
+        // 1.25배가 안 되게 가까워진 것으로는 다시 읽지 않아요
+        assertNull(t.pick(listOf("1112223"), scales = mapOf("1112223" to 260f)))
+        assertTrue(t.givenUp("1112223"))
+        // 1.25배 넘게 가까이 오면 30번 더
+        assertEquals("1112223", t.pick(listOf("1112223"), scales = mapOf("1112223" to 280f)))
+        assertFalse(t.givenUp("1112223"))
+        repeat(MAX_TEXT_READS) { t.see("1112223", null, scale = 280f) }
+        assertTrue(t.givenUp("1112223"))
+        // 더 가까이 올 때마다 30번씩, 모두 합쳐 4배(120번)까지만
+        now += 1_000
+        assertEquals("1112223", t.pick(listOf("1112223"), scales = mapOf("1112223" to 2000f)))
+        repeat(MAX_TEXT_READS * 2) { t.see("1112223", null, scale = 2000f) }
+        assertFalse(t.wantsRead("1112223"))
+        assertEquals(MAX_TEXT_READS * 4, t.attempts("1112223"))
+        // 멀어졌다가 처음 크기로 돌아온 것은 가까이 온 것이 아니에요
+        val u = tracker()
+        repeat(MAX_TEXT_READS) { u.see("4445556", null, scale = 500f) }
+        now += 1_000
+        assertNull(u.pick(listOf("4445556"), scales = mapOf("4445556" to 250f)))
+        assertNull(u.pick(listOf("4445556"), scales = mapOf("4445556" to 500f)))
+        // 크기를 모르는 읽기(사진에서 읽기)는 전처럼 30번
+        val v = tracker()
+        repeat(MAX_TEXT_READS) { v.see("7778889", null) }
+        assertFalse(v.wantsRead("7778889"))
+    }
+
+    @Test
+    fun readGapHalfSecond() {
+        val t = tracker()
+        t.see("1112223", null, at = 5_000)
+        assertNull(t.pick(listOf("1112223"), now = 5_400))
+        assertEquals("1112223", t.pick(listOf("1112223"), now = 5_500))
+    }
+
+    @Test
+    fun strongNeedsFourVotesAndNoDissent() {
+        val t = tracker()
+        t.see("1112223", a17) // 아는 색 한 번 = 두 표
+        assertFalse(t.strong("1112223"))
+        t.see("1112223", a17) // 네 표
+        assertTrue(t.strong("1112223"))
+        t.see("1112223", a17black.copy(sure = false)) // 다른 값 한 표
+        assertFalse(t.strong("1112223"))
+        val u = tracker()
+        repeat(4) { u.see("4445556", a17.copy(sure = false)) }
+        assertTrue(u.strong("4445556"))
+        u.see("4445556", null) // 표가 없는 읽기는 상관없어요
+        assertTrue(u.strong("4445556"))
+        u.see("4445556", a17doubt)
+        assertFalse(u.strong("4445556"))
+        assertFalse(tracker().strong("7778889"))
+    }
+
+    @Test
+    fun cutOffReadsHaveTheirOwnBudget() {
+        // 완성본 검토 S1: 라벨이 화면 밖으로 조금 잘린 채 읽은 것은 따로 세요. 잘린 읽기를 다 써도, 라벨이 다 보이면 처음부터 읽어요
+        val t = tracker()
+        repeat(MAX_TEXT_READS) {
+            now += READ_GAP_MS
+            t.see("1112223", null, scale = 600f, partial = true)
+        }
+        now += READ_GAP_MS
+        assertFalse(t.wantsRead("1112223", partial = true))
+        assertTrue(t.wantsRead("1112223"))
+        assertFalse(t.givenUp("1112223"))
+        assertNull(t.pick(listOf("1112223"), now, partial = setOf("1112223")))
+        assertEquals("1112223", t.pick(listOf("1112223"), now))
+        assertEquals(MAX_TEXT_READS, t.report("1112223").optInt("partial", -1))
+        assertEquals(MAX_TEXT_READS, t.report("1112223").getInt("reads"))
+        // 다 보이는 라벨도 읽을 만큼 읽어서 안 정해지면 그만 읽어요
+        repeat(MAX_TEXT_READS) {
+            now += READ_GAP_MS
+            t.see("1112223", null, scale = 600f)
+        }
+        now += READ_GAP_MS
+        assertFalse(t.wantsRead("1112223"))
+        assertTrue(t.givenUp("1112223"))
+        assertNull(t.pick(listOf("1112223"), now))
+        assertEquals(MAX_TEXT_READS, t.report("1112223").optInt("partial", -1))
+        assertEquals(MAX_TEXT_READS * 2, t.report("1112223").getInt("reads"))
     }
 }

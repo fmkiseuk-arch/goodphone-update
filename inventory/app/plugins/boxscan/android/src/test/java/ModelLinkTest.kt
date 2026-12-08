@@ -50,7 +50,7 @@ class ModelLinkTest {
         val other = labelBar(s947, "CODE_128", 500f, 600f)
         val more = ModelLink.link(listOf(other, galaxyProduct(other, eanB, u = 0.49f, v = -0.30f, ratio = 0.53f)))
         assertEquals(eanB, more.gtins["4445556"])
-        assertNull(more.codes["4445556"])
+        assertEquals("CT85M", more.codes["4445556"]) // 통신사 박스의 앞 글자 5자도 열쇠예요(완성본)
     }
 
     @Test fun stacked_galaxy_boxes_each_get_their_own() {
@@ -240,11 +240,48 @@ class ModelLinkTest {
     @Test fun samsung_code_matches_the_rust_rule() {
         assertEquals("SMA175AA", ModelLink.samsungCode(a17, "CODE_128"))
         assertEquals("SMA175AA", ModelLink.samsungCode(a17.lowercase(), "CODE_128"))
-        assertNull(ModelLink.samsungCode(s947, "CODE_128")) // SM으로 시작하지 않아요
+        assertEquals("CT85M", ModelLink.samsungCode(s947, "CODE_128")) // 통신사 박스: C + 3자 + M (완성본)
+        assertNull(ModelLink.samsungCode(FakeLabel.galaxy("XT85M4445556"), "CODE_128")) // SM도, C…M 5자도 아니에요
         assertNull(ModelLink.samsungCode(FakeLabel.galaxy("SMA11112223"), "CODE_128")) // 앞부분이 6자보다 짧아요
         assertEquals("SMA1X2", ModelLink.samsungCode(FakeLabel.galaxy("SMA1X21112223"), "CODE_128"))
         assertNull(ModelLink.samsungCode(dm, "DATA_MATRIX"))
         assertNull(ModelLink.samsungCode(iphoneA, "CODE_128"))
         assertNull(ModelLink.samsungCode("SMA175AA1112223X", "CODE_128")) // 검사 글자가 틀리면 폰 번호가 아니에요
+    }
+
+    // ---- 완성본(0.1.0-6): 짧은 모델 코드 열쇠, 네모 코드 앞 3자 ----
+
+    @Test
+    fun shortCodeIsACodeKey() {
+        assertEquals("CTKSM", ModelLink.samsungCode(FakeLabel.galaxy("CTKSM1234567"), "CODE_128"))
+        assertEquals("CT85M", ModelLink.samsungCode(FakeLabel.S947, "CODE_128"))
+        assertEquals("CSB7M", ModelLink.samsungCode(FakeLabel.galaxy("CSB7M1234567"), "CODE_39"))
+        assertEquals("CTKSM", ModelLink.samsungCode(FakeLabel.galaxy("CTKSM1234567").lowercase(), "CODE_128")) // 소문자로 읽혀도
+        // 모양이 다른 앞 글자는 열쇠가 아니에요(무엇을 뜻하는지 몰라요)
+        assertNull(ModelLink.samsungCode(FakeLabel.galaxy("XYZAB1234567"), "CODE_128"))
+        assertNull(ModelLink.samsungCode(FakeLabel.galaxy("CTKSN1234567"), "CODE_128"))
+        assertNull(ModelLink.samsungCode(FakeLabel.galaxy("CTKSMM1234567"), "CODE_128"))
+        assertNull(ModelLink.samsungCode(FakeLabel.galaxy("AYE1234567"), "DATA_MATRIX"))
+    }
+
+    @Test
+    fun matrixPrefixOfANumber() {
+        assertEquals("AYE", ModelLink.matrixOf(FakeLabel.galaxy("AYE1234567"), "DATA_MATRIX"))
+        assertEquals("AYE", ModelLink.matrixOf(FakeLabel.galaxy("AYE1234567").lowercase(), "DATA_MATRIX"))
+        assertNull(ModelLink.matrixOf(FakeLabel.galaxy("CTKSM1234567"), "CODE_128")) // 줄 바코드
+        val wrong = if (FakeLabel.check43("AYE1234567") == 'A') 'B' else 'A'
+        assertNull(ModelLink.matrixOf("AYE1234567$wrong", "DATA_MATRIX")) // 검사 글자가 틀리면 번호가 아니에요
+        assertNull(ModelLink.matrixOf("0195951419190", "EAN_13"))
+    }
+
+    @Test
+    fun linkCollectsShortCodeAndMatrixPrefix() {
+        val line = labelBar(FakeLabel.galaxy("CTKSM1234567"), "CODE_128", 500f, 600f)
+        val square = labelBar(FakeLabel.galaxy("AYE1234567"), "DATA_MATRIX", 800f, 620f, len = 40f)
+        val other = labelBar(FakeLabel.galaxy("AXD7654321"), "DATA_MATRIX", 800f, 900f, len = 40f) // 네모 코드만 읽힌 옆 박스
+        val links = ModelLink.link(listOf(line, square, other) + iphoneLabel(cx = 500f, cy = 1500f))
+        assertEquals(mapOf("1234567" to "CTKSM"), links.codes)
+        assertEquals(mapOf("1234567" to "AYE", "7654321" to "AXD"), links.matrices)
+        assertEquals(setOf("1234567", "7654321", "QW3RT5YU8P"), links.brands.keys)
     }
 }

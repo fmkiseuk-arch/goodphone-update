@@ -16,7 +16,10 @@ enum class ModelState { NAMED, NEW, DOUBT, UNKNOWN }
 /** 모델 줄을 어디에 보이는지: 찍는 화면(무엇을 하면 되는지까지), 사진에서 읽기, 짧게(목록). */
 enum class LineStyle { LIVE, PHOTO, SHORT }
 
-data class ModelLine(val text: String, val state: ModelState)
+/**
+ * 모델 줄 하나. [colourMissing] = 색이 둘일 수 있는 모델 코드로 붙인 이름이라 색이 빠졌어요(완성본 검토 S2: 이름은 보여 주되 다 나온 것이 아니에요, [LabelNames.complete]).
+ */
+data class ModelLine(val text: String, val state: ModelState, val colourMissing: Boolean = false)
 
 /** 이름표 글 넣기 결과: 새로 넣음·바뀜·그대로·못 읽은 줄 수, 아예 못 넣었으면 그 까닭. */
 data class ImportOutcome(val added: Int, val changed: Int, val same: Int, val skipped: Int, val conflicts: Int = 0, val error: String? = null)
@@ -185,12 +188,12 @@ class ModelBook private constructor(
         private val LABEL_PART = Regex("^[A-Z0-9]{5}KH/A$")
 
         /**
-         * 열쇠인지: 대문자로 바꿔서 갤럭시 모델 코드(`SM` + 4~10자), 검사 숫자가 맞는 13자리 상품 바코드,
+         * 열쇠인지: 대문자로 바꿔서 갤럭시 모델 코드(`SM` + 4~10자, 완성본부터 짧은 모델 코드 `C` + 3자 + `M`도), 검사 숫자가 맞는 13자리 상품 바코드,
          * 또는 라벨 열쇠(0.0.14: 갤럭시 `SM-` + 모델 4자 + 지역 + 색 코드 2자 + 메모리, 아이폰 부품 번호 영어·숫자 5자 + `KH/A`).
          */
         fun validKey(key: String): Boolean {
             val k = key.uppercase()
-            return CODE.matches(k) || LABEL_GALAXY.matches(k) || LABEL_PART.matches(k) || ModelLink.gtinOf(k, "EAN_13") == k
+            return CODE.matches(k) || LabelTables.shortCode(k) || LABEL_GALAXY.matches(k) || LABEL_PART.matches(k) || ModelLink.gtinOf(k, "EAN_13") == k
         }
 
         /** 칸 글 다듬기: `|`·줄바꿈·제어 글자는 빈칸으로, 빈칸은 하나로, 앞뒤 빈칸 빼고 [max]자까지(이모지를 반쪽으로 자르지 않게). */

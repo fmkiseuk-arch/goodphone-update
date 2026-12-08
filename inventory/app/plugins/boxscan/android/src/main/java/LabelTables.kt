@@ -193,8 +193,9 @@ object LabelTables {
      * 코드의 메모리 글자를 용량으로 바꿔서([codeCapacity], 0.1.0: 이통사 폴드 코드 A·E는 라벨의 P·I예요), 그 모델 4자의 표 모델(지역 글자는 상관없이)
      * 가운데 그 용량이 있는 것의 색 코드에서 둘째 글자가 같은 색이 딱 하나일 때만 true.
      * 표에 없는 모델·모르는 메모리 글자는 false(색이 둘일 수도 있어서 색을 옮기지 않아요).
+     * 짧은 모델 코드([shortCode], 완성본)는 늘 true: 한 코드가 모델·색·용량 하나예요.
      */
-    fun codeColourSure(code: String): Boolean = codeColour(code) != null
+    fun codeColourSure(code: String): Boolean = shortCode(code) || codeColour(code) != null
 
     /**
      * 모델 코드만으로 낸 이름(0.1.0, 이름 찾는 순서 ⑥ "모델 코드"): [codeColourSure]이고 그 줄들의 모델 이름이 하나뿐이면
@@ -249,7 +250,8 @@ object LabelTables {
 
     /**
      * 모델 코드([code], 번호 바코드라 확실해요)와 이름([name], 라벨 열쇠가 없는 배운 이름표의 상품 바코드 이름)이 맞는지(설계 점검 2.12, 최종 검토 C2).
-     * - 이름의 모델이 앱 표의 모델 이름이면: 그 모델 4자, 코드의 메모리 글자의 용량([codeCapacity])을 알면 그 용량, 이름의 색이 그 모델의 색이면 그 색 코드의 둘째 글자.
+     * - 이름의 모델이 앱 표의 모델 이름이면: 그 모델 4자, 코드의 메모리 글자의 용량([codeCapacity])을 알고 이름의 용량이 그 모델의 표 용량 글이면 그 용량,
+     *   이름의 색이 그 모델의 색이면 그 색 코드의 둘째 글자. 사장님이 손으로 적은 용량(`256`·`256G`)·색은 견주지 않아요(완성본 검토 N1: 견주면 맞는 상품 바코드를 옆 박스 것으로 봐요).
      * - 앱 표에 없는 갤럭시(라벨 글씨 그대로 `SM-A186N`)면 모델 4자만.
      * - 아이폰 이름이면 늘 false(갤럭시 모델 코드예요).
      * 코드 모양이 아니거나 이름이 그 어느 것도 아니면(사장님이 고쳐 적은 이름) null: 견주지 않아요.
@@ -267,13 +269,118 @@ object LabelTables {
         if (!row.key.startsWith(model4)) return false
         val g = row.value
         val cap = codeCapacity(code)
-        if (cap != null && name.capacity.isNotBlank() && plain(cap) != plain(name.capacity)) return false
+        if (cap != null && tableCapacity(g, name.capacity) && plain(cap) != plain(name.capacity)) return false
         val codes = g.colours.filterValues { plain(it) == plain(name.colour) }.keys
         if (codes.isNotEmpty() && codes.none { it[1] == second[0] }) return false
         return true
     }
 
+    /** [capacity]가 그 모델의 표 용량 글인지(빈칸·대소문자는 상관없이). 사장님이 손으로 적은 용량(`256`·`256G`)과 빈칸은 아니에요: 그런 글은 견주지 않아요. */
+    private fun tableCapacity(g: GalaxyModel, capacity: String): Boolean = g.storage.values.any { plain(it) == plain(capacity) }
+
     private val LABEL_KEY = Regex("^SM-([A-Z][0-9]{3})([A-Z])([A-Z])([A-Z])([A-Z])$")
+
+    private val SHORT_CODE = Regex("^C[A-Z0-9]{3}M$")
+
+    /**
+     * 짧은 모델 코드(완성본 0.1.0-6): 자가유통용(`…KOD`) 박스의 번호 줄 바코드 앞 5자, `C` + 영어·숫자 3자 + `M`(예 `CTKSM`·`CT03M`, 옛 박스 `CSB7M`).
+     * 가운데 3자는 삼성이 상품마다 차례로 매긴 번호라서 글자만으로는 모델을 알 수 없지만, 한 코드는 모델·색·용량 하나예요
+     * (매장 시험 보고서 5개의 12개 코드 35대에서 어긋난 것이 없었어요. 색이 다르면 코드도 달라요).
+     */
+    fun shortCode(code: String): Boolean = SHORT_CODE.matches(code.uppercase())
+
+    /**
+     * 씨앗(완성본): 짧은 모델 코드 → 라벨 SKU. 매장 시험 보고서에서 그 코드 박스의 라벨 글씨가 정해진 것만 넣었어요
+     * (여러 박스이거나 여러 번의 시험에서 같은 SKU. 한 번만 읽힌 코드와 라벨을 못 본 코드는 넣지 않았어요).
+     * 가장 약한 증거예요: 이번 목록이나 배운 이름표에 그 코드의 라벨 이름이 있으면 그쪽을 써요([LabelNames.collect]).
+     */
+    private val CODE_SEEDS: Map<String, String> = listOf(
+        "CT03M|SM-S731NDBW",
+        "CT4ZM|SM-S948NZKA",
+        "CTJYM|SM-F976NZKP",
+        "CTKCM|SM-F976NZVP",
+        "CTKSM|SM-F976NZWP",
+        "CTLSM|SM-F776NZKA",
+        "CTNQM|SM-F776NZWA",
+        "CTPJM|SM-F971NZWP",
+        "CTN6M|SM-L355NZSA",
+    ).associate { it.substringBefore('|') to it.substringAfter('|') }
+
+    /** 짧은 모델 코드의 씨앗 SKU(라벨 열쇠 모양 `SM-F976NZWP`). 없으면 null. */
+    fun codeSku(code: String): String? = CODE_SEEDS[code.uppercase()]
+
+    /** 라벨 열쇠(`SM-F976NZWP`)의 앱 표 이름: 모델·색 코드·메모리 글자가 다 표에 있을 때만(하나라도 없으면 null: 지어내지 않아요). */
+    fun skuName(labelKey: String): ModelName? {
+        val k = LABEL_KEY.matchEntire(labelKey.uppercase()) ?: return null
+        val (model4, region, c1, c2, storage) = k.destructured
+        val g = galaxy(model4 + region) ?: return null
+        return ModelName(g.name, g.colours[c1 + c2] ?: return null, g.storage[storage[0]] ?: return null)
+    }
+
+    /** 짧은 모델 코드의 씨앗 이름(이름 찾는 순서 ⑥ "모델 코드"). 씨앗이 없으면 null. */
+    fun seedName(code: String): ModelName? = codeSku(code)?.let { skuName(it) }
+
+    /**
+     * 갤럭시 네모 코드(데이터매트릭스) 번호의 앞 3자 → 모델 5자(완성본). 모델마다 달라요(보고서 5개·옛 라벨 사진: 한 앞 글자는 늘 한 모델).
+     * 색·용량은 몰라요: 멀어서 네모 코드만 읽힌 박스에 모델만 알려 줘요(⑦).
+     */
+    private val MATRIX_SEEDS = mapOf(
+        "AXD" to "S731N", "AXE" to "A175N", "AXP" to "S948N", "AXS" to "S947N",
+        "AXU" to "S942N", "AYC" to "F776N", "AYE" to "F976N", "AYH" to "F971N",
+    )
+
+    /** 네모 코드 앞 3자의 모델 이름(앱 표). 모르는 앞 글자면 null. */
+    fun matrixModel(prefix: String): String? = MATRIX_SEEDS[prefix.uppercase()]?.let { galaxy(it)?.name }
+
+    /**
+     * 라벨 열쇠([labelKey] = `SM-F976NZWP`)와 이름([name], 라벨 열쇠가 없는 배운 이름표의 상품 바코드 이름)이 맞는지(완성본: 씨앗이 있는 박스에 옆 박스의 상품 바코드가 붙었는지 볼 때).
+     * [codeNameAgrees]와 같은 생각인데 라벨 열쇠라서 더 꼼꼼해요: 모델 5자, 그 메모리 글자의 용량(이름의 용량이 그 모델의 표 용량 글일 때만), 이름의 색이 그 모델의 색이면 색 코드까지.
+     * 앱 표에 없는 모양으로 적힌 갤럭시(`SM-F976N`)는 모델 4자만, 아이폰 이름은 늘 false. 라벨 열쇠 모양이 아니거나 사장님이 고쳐 적은 이름이면 null(견주지 않아요).
+     */
+    fun skuNameAgrees(labelKey: String, name: ModelName): Boolean? {
+        val k = LABEL_KEY.matchEntire(labelKey.uppercase()) ?: return null
+        val (kModel, kRegion, c1, c2, kStorage) = k.destructured
+        val model = plain(name.model)
+        if (model.startsWith("아이폰") || model.startsWith("IPHONE")) return false
+        val row = GALAXY.entries.firstOrNull { plain(it.value.name) == model }
+        if (row == null) {
+            val raw = RAW_MODEL.matchEntire(model) ?: return null
+            return raw.groupValues[1] == kModel
+        }
+        if (row.key != kModel + kRegion) return false
+        val g = row.value
+        val cap = g.storage[kStorage[0]]
+        if (cap != null && tableCapacity(g, name.capacity) && plain(cap) != plain(name.capacity)) return false
+        val codes = g.colours.filterValues { plain(it) == plain(name.colour) }.keys
+        if (codes.isNotEmpty() && (c1 + c2) !in codes) return false
+        return true
+    }
+
+    /**
+     * 두 이름이 앱 안 표로 보아 분명히 다른 상품인지(완성본: 한 박스의 모델 코드 이름과 그 박스에 붙은 상품 바코드의 이름을 견줘요.
+     * 다르면 그 상품 바코드는 옆 박스 것이에요, [LabelNames.collect]).
+     * - 둘 다 앱 표의 모델 이름: 다른 모델이면 true. 같은 모델이면 두 색이 모두 그 모델의 색인데 서로 다를 때, 두 용량이 모두 그 모델의 용량인데 서로 다를 때 true.
+     * - 하나라도 앱 표에 없는 갤럭시(라벨 글씨 그대로 `SM-A186N`)면 모델 4자가 다를 때만 true.
+     * - 그 밖에는(빈칸, 사장님이 고쳐 적은 이름, 아이폰 이름) false: 가를 수 없으면 견주지 않아요.
+     */
+    fun namesClash(a: ModelName, b: ModelName): Boolean {
+        val modelA = plain(a.model)
+        val modelB = plain(b.model)
+        val rowA = GALAXY.entries.firstOrNull { plain(it.value.name) == modelA }
+        val rowB = GALAXY.entries.firstOrNull { plain(it.value.name) == modelB }
+        if (rowA != null && rowB != null) {
+            if (rowA.key != rowB.key) return true
+            // 두 값이 모두 이 모델의 것([known])일 때만 견줘요
+            fun differ(x: String, y: String, known: Collection<String>): Boolean {
+                val all = known.map { plain(it) }
+                return plain(x) in all && plain(y) in all && plain(x) != plain(y)
+            }
+            return differ(a.colour, b.colour, rowA.value.colours.values) || differ(a.capacity, b.capacity, rowA.value.storage.values)
+        }
+        val fourA = rowA?.key?.take(4) ?: RAW_MODEL.matchEntire(modelA)?.groupValues?.get(1) ?: return false
+        val fourB = rowB?.key?.take(4) ?: RAW_MODEL.matchEntire(modelB)?.groupValues?.get(1) ?: return false
+        return fourA != fourB
+    }
 
     /**
      * 모델 코드(`SMA175AA` = `SM` + 모델 4자 + 메모리 글자 + 색 코드 둘째 글자, 번호 바코드라 확실해요)와

@@ -125,6 +125,20 @@ class LiveScanActivity : AppCompatActivity() {
         internal const val TEXT_READING = "라벨 글씨 읽는 중"
         internal const val TEXT_SHOW_LABEL = "모델 아직 모름 · 라벨 글씨(SM-… 줄, iPhone 줄)가 보이게 비춰 주세요"
         internal const val TEXT_PREPARING = "글씨 읽기 준비 중(처음 한 번 내려받아요)"
+
+        // 완성본: 번호 표시(파랑 "읽는 중" · 노랑 "가까이"·"라벨 잘림" · 초록 ✔)에 맞춘 안내
+        internal const val TEXT_COME_CLOSER = "라벨 글씨가 작게 보여요 · 더 가까이 비춰 주세요"
+        internal const val MODEL_ONLY_HINT = "색·용량은 더 가까이 비추면 읽어요"
+        internal const val MODEL_ONLY_CUT_HINT = "색·용량은 라벨이 다 보이게 비추면 읽어요"
+        internal const val COLOUR_HINT = "색은 라벨 글씨를 읽으면 나와요"
+        internal const val COLOUR_CUT_HINT = "색은 라벨이 다 보이게 비추면 읽어요"
+        internal const val READING_TEXT = "라벨 글씨 읽는 중 · 초록 ✔가 될 때까지 가만히 비춰 주세요"
+
+        @JvmStatic
+        internal fun closerText(n: Int) = "노란 표시 박스 ${n}대는 더 가까이 비춰 주세요"
+
+        @JvmStatic
+        internal fun cutText(n: Int) = "노란 표시 박스 ${n}대는 라벨이 다 보이게 비춰 주세요"
         internal const val TEXT_NEEDS_INTERNET = "글씨 읽기를 처음 한 번 내려받아야 해요 · 인터넷에 연결해 주세요"
         internal const val TEXT_UNAVAILABLE = "글씨 읽기를 못 써요 · 이름표로 찾아요"
 
@@ -216,6 +230,24 @@ class LiveScanActivity : AppCompatActivity() {
     /** 번호는 보이는데 라벨 글씨 칸이 영상 밖이거나 방향을 몰라서 못 읽은 번호(작업 스레드가 적고 화면 스레드가 읽어요). */
     private val textBlocked: MutableSet<String> = ConcurrentHashMap.newKeySet()
 
+    /** 멀어서 라벨이 작게 보여([MIN_TEXT_L]) 글씨를 읽지 않은 번호(완성본. 작업 스레드가 적고 화면 스레드가 읽어요). */
+    private val textSmall: MutableSet<String> = ConcurrentHashMap.newKeySet()
+
+    /**
+     * 라벨 글씨 칸이 영상 밖으로 조금 잘린 채 읽고 있는 번호([TextTarget.partial], 완성본 검토 S1. 작업 스레드가 적고 화면 스레드가 읽어요):
+     * 여러 번 읽어도 안 정해지면 "가까이"가 아니라 "라벨 잘림"이에요(더 가까이 대면 더 잘려요).
+     */
+    private val textPartial: MutableSet<String> = ConcurrentHashMap.newKeySet()
+
+    /**
+     * 이름이 다 나온 번호들(완성본, [LabelNames.complete]. 고친 폰은 읽힌 번호도). 화면 스레드가 [render]에서 통째로 바꾸고,
+     * 번호 표시(초록 ✔)와 작업 스레드(글씨 읽는 차례: 이런 번호는 가장 나중에 읽어요)가 읽어요.
+     */
+    @Volatile private var namedNumbers: Set<String> = emptySet()
+
+    /** 줄 바코드 다시 읽기의 차례(완성본, 작업 스레드만 써요). */
+    private val rescue = LineRescue()
+
     /** [사진으로 읽기] 사진에서 라벨 글씨를 읽은 횟수(보고서용). */
     private val photoTextReads = AtomicInteger(0)
 
@@ -296,6 +328,7 @@ class LiveScanActivity : AppCompatActivity() {
     private var frameAspect = 4f / 3f // 바로 선 영상의 세로/가로
     private var uiState = NOTHING
     private var okText = ""
+    private var okColour = GuideOverlay.GREEN // 완성본 검토 S3: 이름이 아직인 박스의 "번호 읽음"은 흰 글씨예요
     private var okUntil = 0L
     private var message = "" // 사진 읽기 결과 같은 잠깐 보여 줄 말
     private var messageUntil = 0L
@@ -727,6 +760,25 @@ class LiveScanActivity : AppCompatActivity() {
                 }
             }
 
+            // ③ 네모 코드로만 읽힌 갤럭시 번호(완성본): 그 옆 줄 바코드 자리를 키워서 한 번 더 읽어요. 읽히면 그 번호의 모델 코드(앞 글자)를 알아요.
+            //    번호가 같고 검사 글자까지 맞는 줄 바코드만 받아서 번호를 새로 만들지 않아요([rescued]). 영상 한 장에 한 번호만 해요([LineRescue]).
+            //    그 줄 바코드 자리가 영상 밖으로 나가 있으면(라벨이 잘림) 해 보지 않아요(횟수만 써 버려요, 완성본 검토 S5).
+            if (sawNumber && !paused) {
+                rescue.pick(found, now, uprightW, uprightH)?.let { (number, axis) ->
+                    var extra = emptyList<RawRead>()
+                    try {
+                        val plane = proxy.planes[0]
+                        val pxPerL = rescuePxPerL(axis.length)
+                        val crop = labelCrop(LumaSource(plane.buffer, plane.rowStride, w, h, rot), axis, RESCUE_WINDOW, pxPerL, fixDark = false)
+                        extra = rescued(engine.read(crop), axis, number, pxPerL, now)
+                    } catch (e: Throwable) {
+                        // 다시 읽기가 안 돼도 읽은 번호는 그대로 써요
+                    }
+                    rescue.tried(number, now, extra.isNotEmpty())
+                    found = found + extra
+                }
+            }
+
             // 번호의 라벨 사진(사장님: 사진과 일련번호를 같이 보내기). 번호가 처음 읽힌 순간에 한 번 남기고,
             // 그 사진이 가이드 네모 밖에서 찍힌 것이면(라벨이 화면에 막 들어오는 중이라 잘렸을 수 있어요) 네모 안에서 다시 읽혔을 때 한 번 더 남겨요.
             val guideFrame = if (guide != null && vw > 0f) {
@@ -793,7 +845,8 @@ class LiveScanActivity : AppCompatActivity() {
 
             if (t0 - lastDiag > 1000) {
                 lastDiag = t0
-                val text = "영상 ${w}×${h} · 바코드 ${found.size}개 · 읽기 ${fastMs}ms$lastHard"
+                val again = if (rescue.totalTries > 0) " · 줄 다시 읽기 ${rescue.totalFound}/${rescue.totalTries}" else ""
+                val text = "영상 ${w}×${h} · 바코드 ${found.size}개 · 읽기 ${fastMs}ms$lastHard$again"
                 // 글씨 읽기 부품이 아직 없으면 가끔 다시 봐요(엔진이 10초 간격으로 봐요). 내려받기가 끝나면 아래 칸이 바뀌어요.
                 textQueue?.let { if (it.state != TextState.READY) it.prepare() }
                 runOnUiThread {
@@ -824,6 +877,9 @@ class LiveScanActivity : AppCompatActivity() {
      * 바로 세워 잘라 글씨 스레드에 넘겨요(영상을 닫기 전에 불러야 해요). 읽는 중이면 넘기지 않아요(한 번에 하나).
      * 글씨 칸은 [textTarget]으로 정해요(0.1.0 시험5: 갤럭시는 조금 잘린 칸도, 네모 코드로만 읽힌 번호는 네모 코드 자리로 찾은 칸도 읽어요).
      * 칸을 못 정한 번호(줄 칸 가운데가 영상 밖)는 읽지 않고 [textBlocked]에 적어요.
+     * 조금 잘린 칸을 읽는 번호는 [textPartial]에 적고, 그 읽기는 따로 세요([LabelTracker.wantsRead], 완성본 검토 S1).
+     * 완성본: 멀어서 라벨이 작게 보이는 갤럭시 번호([MIN_TEXT_L])는 읽지 않고 [textSmall]에 적어요(틀리게 읽은 표가 쌓이지 않게).
+     * 이름이 이미 다 나온 번호([namedNumbers])는 가장 나중에 읽고, 가까이 온 번호는 다시 읽어요([LabelTracker.pick]).
      * 엔진이 준비되지 않았으면 준비만 부탁해요.
      */
     private fun offerText(proxy: ImageProxy, found: List<RawRead>, rot: Int, uprightW: Int, uprightH: Int) {
@@ -833,6 +889,7 @@ class LiveScanActivity : AppCompatActivity() {
             return
         }
         val ready = LinkedHashMap<String, Pair<String, TextTarget>>() // 번호 → (브랜드, 글씨 칸)
+        val scales = HashMap<String, Float>() // 번호 → 이번 영상에서 본 라벨 크기(번호 바코드 길이, 픽셀)
         val seen = HashSet<String>()
         for (r in found) {
             val (brand, number) = phoneNumberOf(r.raw, r.format) ?: continue
@@ -841,21 +898,33 @@ class LiveScanActivity : AppCompatActivity() {
             val target = textTarget(found, number, brand, uprightW, uprightH)
             if (target == null) {
                 textBlocked += number
+                textPartial -= number
                 continue
             }
             textBlocked -= number
+            if (brand == "갤럭시" && target.axis.length < MIN_TEXT_L) {
+                textSmall += number
+                textPartial -= number
+                continue
+            }
+            textSmall -= number
+            if (target.partial) textPartial += number else textPartial -= number
             ready[number] = brand to target
+            scales[number] = target.axis.length
         }
         if (q.busy) return
-        val number = labels.pick(ready.keys.toList()) ?: return
+        val cut = ready.filterValues { it.second.partial }.keys
+        val number = labels.pick(ready.keys.toList(), later = namedNumbers, scales = scales, partial = cut) ?: return
         val (brand, target) = ready.getValue(number)
+        val scale = target.axis.length
+        val partial = target.partial
         val code = codeOf(found, number) // 번호 바코드의 모델 코드: 라벨 SKU와 어긋나면 그 읽기는 의심 하나
         val plane = proxy.planes[0]
         val crop = labelCrop(LumaSource(plane.buffer, plane.rowStride, proxy.width, proxy.height, rot), target.axis, target.win)
         q.offer(number, crop, target.win) { n, lines ->
             // 글씨 스레드: 표에 넣고 화면 스레드에 알려요(닫힌 뒤에 끝난 읽기는 줄 세우기가 버려요)
             val before = labels.settled(n)
-            labels.see(n, parseTarget(brand, n, target, lines, code), lines)
+            labels.see(n, parseTarget(brand, n, target, lines, code), lines, scale = scale, partial = partial)
             val changed = labels.settled(n) != before
             runOnUiThread { onLabel(n, changed) }
         }
@@ -883,12 +952,21 @@ class LiveScanActivity : AppCompatActivity() {
         if (!over() && textState() != shownTextState) render()
     }
 
-    /** 화면 스레드: 폰마다 라벨 이름(이름 찾는 순서 ①③⑤, 이름표의 이름 ②④는 [LabelNames.line]에서 봐요). */
-    private fun labelNames(items: List<Phone>, keys: Map<String, Keys?> = items.associate { it.number to modelKeys.keysFor(it) }): Map<String, LabelName?> =
-        LabelNames.resolve(items, labelSet(items, keys), keys)
+    /**
+     * 화면 스레드: 폰마다 모델 줄과 출처(이름 찾는 순서 전체, [LabelNames.lines]).
+     * 완성본: 상품 바코드가 옆 박스 것으로 드러난 박스는 그 상품 바코드를 빼고 봐요([LabelSet.trusted]).
+     */
+    private fun modelLines(items: List<Phone>, style: LineStyle): Map<String, Pair<ModelLine, String?>> {
+        val keys = items.associate { it.number to modelKeys.keysFor(it) }
+        return LabelNames.lines(items, labelSet(items, keys), keys, modelBook, style)
+    }
 
-    /** 화면 스레드: 이번 목록의 라벨 이름 모음. 표와 어긋난 읽기가 있고 아직 안 정해진 박스에는 같은 열쇠의 이름을 옮기지 않아요. */
-    private fun labelSet(items: List<Phone>, keys: Map<String, Keys?>): LabelSet = LabelNames.collect(items, labels, keys, learnedBook, ::labelNumber)
+    /**
+     * 화면 스레드: 이번 목록의 라벨 이름 모음. 표와 어긋난 읽기가 있고 아직 안 정해진 박스에는 같은 상품 바코드의 이름을 옮기지 않아요.
+     * 사장님 이름표([modelBook])는 옆 박스의 상품 바코드를 가려낼 때 봐요.
+     */
+    private fun labelSet(items: List<Phone>, keys: Map<String, Keys?>): LabelSet =
+        LabelNames.collect(items, labels, keys, learnedBook, ::labelNumber, modelBook)
 
     /**
      * 작업 스레드: 이 영상에서 라벨 사진을 잘라 저장 스레드로 넘겨요(영상을 닫기 전에 불러야 해요).
@@ -1052,17 +1130,35 @@ class LiveScanActivity : AppCompatActivity() {
         if (finished || isDestroyed) return
         val now = SystemClock.elapsedRealtime()
         when {
-            now < okUntil -> guideLayer.setStatus(okText, GuideOverlay.GREEN)
+            now < okUntil -> guideLayer.setStatus(okText, okColour)
             now < messageUntil -> guideLayer.setStatus(message, GuideOverlay.WHITE)
             draftFailing -> guideLayer.setStatus(UNSAVED_TEXT, GuideOverlay.YELLOW)
             uiState == STUCK -> guideLayer.setStatus(CLOSER_TEXT, GuideOverlay.YELLOW)
-            uiState == SEEN || uiState == NUMBER -> guideLayer.setStatus(SEEN_TEXT, GuideOverlay.WHITE)
+            uiState == NUMBER -> numberStatus()
+            uiState == SEEN -> guideLayer.setStatus(SEEN_TEXT, GuideOverlay.WHITE)
             else -> guideLayer.setStatus(IDLE_TEXT, GuideOverlay.WHITE)
         }
         // 잠깐 보여 주는 말(✔ 번호, 사진 결과)은 때가 되면 내려요. 예약은 하나만 둬요(영상이 안 와도 내려가게).
         guideLayer.removeCallbacks(statusTick)
         val next = minOf(if (okUntil > now) okUntil else Long.MAX_VALUE, if (messageUntil > now) messageUntil else Long.MAX_VALUE)
         if (next != Long.MAX_VALUE) guideLayer.postDelayed(statusTick, next - now + 30)
+    }
+
+    /**
+     * 번호가 읽힌 화면의 안내(완성본): 화면의 번호 표시를 보고 무엇을 하면 되는지 알려요. 노랑 "가까이" 박스가 있으면 더 가까이,
+     * 파랑 "읽는 중" 박스가 있으면 초록이 될 때까지 기다리라고, 노랑 "라벨 잘림" 박스만 남았으면 라벨이 다 보이게 비추라고 해요
+     * (훑는 동안 화면 가장자리의 박스는 늘 잘려 보여서 맨 나중이에요).
+     */
+    private fun numberStatus() {
+        val closer = guideLayer.count(MarkKind.CLOSER)
+        val pending = guideLayer.count(MarkKind.PENDING)
+        val cut = guideLayer.count(MarkKind.CUT)
+        when {
+            closer > 0 -> guideLayer.setStatus(closerText(closer), GuideOverlay.YELLOW)
+            pending > 0 -> guideLayer.setStatus(READING_TEXT, GuideOverlay.WHITE)
+            cut > 0 -> guideLayer.setStatus(cutText(cut), GuideOverlay.YELLOW)
+            else -> guideLayer.setStatus(SEEN_TEXT, GuideOverlay.WHITE)
+        }
     }
 
     /**
@@ -1082,31 +1178,42 @@ class LiveScanActivity : AppCompatActivity() {
         if (!paused && now >= pauseUntil) {
             // 폰 번호는 프레임마다 확인해요(목록이 같은 번호를 막아 줘요). 한 번에 한 대만 넣어서 하나씩 확인하게 해요.
             var known: Phone? = null
+            var unfinished = false // 이번 영상의 목록에 있는 박스 가운데 이름이 아직 다 안 나온 것이 있어요(완성본)
+            val textReady = textState() == TextState.READY
             for (r in found) {
                 val (brand, number) = phoneNumberOf(r.raw, r.format) ?: continue
                 if (phones.addScanned(brand, number, "자동", r.raw, r.format)) {
                     listChanged()
                     pauseUntil = now + CONFIRM_PAUSE_MS
-                    okText = "✔ $brand $number"
-                    okUntil = now + 1500
                     // 울리지 않고 기다려요(앞 폰들과 함께: 모두 이름이 나오거나, 이 폰을 넣은 뒤 6초). 시간이 다 되면 doneTick이 다시 그려요
                     waiting.add(number, now)
                     guideLayer.removeCallbacks(doneTick)
                     guideLayer.postDelayed(doneTick, DONE_WAIT_MS + 30)
                     render(flash = true)
+                    // 완성본 검토 S3: 초록 "✔ 번호"는 번호 표시처럼 이름이 다 나온 박스만이에요([render]가 방금 본 [namedNumbers]).
+                    // 아직이면 흰 글씨로 번호를 읽었다고만 알려요(곧 "라벨 글씨 읽는 중"으로 바뀌어요). 글씨 읽기를 못 쓰면 기다려도 소용없어서 초록이에요
+                    val complete = !textReady || number in namedNumbers
+                    okText = if (complete) "✔ $brand $number" else "번호 읽음 · $brand $number"
+                    okColour = if (complete) GuideOverlay.GREEN else GuideOverlay.WHITE
+                    okUntil = now + 1500
                     known = null
                     break
                 }
-                known = known ?: phones.items.firstOrNull { it.number == number }
+                val listed = phones.items.firstOrNull { it.number == number }
+                if (listed != null && textReady && number !in namedNumbers) unfinished = true
+                known = known ?: listed
                 if (known == null && phones.isRemoved(number)) {
                     // 지운 번호는 다시 비춰도 안 들어가요. "읽는 중"으로 보이면 안 읽히는 줄 알아요.
                     okText = "지운 번호예요($number) · 넣으려면 [직접 넣기]"
+                    okColour = GuideOverlay.GREEN
                     okUntil = now + 1200
                 }
             }
-            // 이미 넣은 박스를 다시 비추면 그렇다고 알려 줘요(안 읽히는 줄 알고 계속 비추지 않게)
-            known?.let {
+            // 이미 넣은 박스를 다시 비추면 그렇다고 알려 줘요(안 읽히는 줄 알고 계속 비추지 않게).
+            // 완성본: 이름이 아직 다 안 나온 박스가 있으면 이 말 대신 무엇을 하면 되는지([numberStatus])를 보여요(진동 올 때까지 대고 있는 중이에요).
+            known?.takeIf { !unfinished }?.let {
                 okText = "이미 목록에 있어요 · ${it.brand} ${it.number}"
+                okColour = GuideOverlay.GREEN
                 okUntil = now + 1200
             }
         }
@@ -1115,15 +1222,25 @@ class LiveScanActivity : AppCompatActivity() {
             render()
         }
         // 읽힌 바코드에 음영(사장님 제안): 여러 박스를 비출 때 어느 것이 읽혔는지 바로 보이게.
-        // 폰 번호는 초록 + "✔ 번호", 지운 번호는 회색, 번호가 아닌 바코드(IMEI 등)는 흰 테두리만.
+        // 폰 번호는 이름이 다 나왔으면 초록 + "✔ 번호"(완성본: 아직이면 파랑 "읽는 중", 노랑 "가까이"·"라벨 잘림", [numberMark]),
+        // 지운 번호는 회색, 번호가 아닌 바코드(IMEI 등)는 흰 테두리만.
         if (k > 0f && !guideLayer.isFrozen) {
+            val ready = textState() == TextState.READY
             guideLayer.see(
                 found.map { r ->
                     val number = phoneNumberOf(r.raw, r.format)?.second
-                    val kind = when {
-                        number == null -> MarkKind.OTHER
-                        phones.isRemoved(number) -> MarkKind.REMOVED
-                        else -> MarkKind.NUMBER
+                    val kind = if (number == null) {
+                        MarkKind.OTHER
+                    } else {
+                        val closer = number in textSmall || labels.attempts(number) >= TEXT_HINT_AFTER || number in noName
+                        numberMark(
+                            removed = phones.isRemoved(number),
+                            textReady = ready,
+                            named = number in namedNumbers,
+                            // 완성본 검토 S1: 조금 잘린 채 읽는 박스가 안 정해지면 "가까이"가 아니라 "라벨 잘림"이에요(더 가까이 대면 더 잘려요)
+                            cut = number in textBlocked || (closer && number in textPartial),
+                            closer = closer,
+                        )
                     }
                     Seen(r.raw, Box(r.box.l * k, r.box.t * k, r.box.r * k, r.box.b * k), kind, number ?: "")
                 },
@@ -1137,9 +1254,17 @@ class LiveScanActivity : AppCompatActivity() {
         val last = items.lastOrNull()
         val textState = textState()
         shownTextState = textState
-        val names = labelNames(items)
+        val lines = modelLines(items, LineStyle.LIVE)
+        // 완성본: 이름이 다 나온 번호들(초록 표시, 글씨 읽는 차례). 고친 폰은 읽힌 번호도 같이 넣어요
+        namedNumbers = HashSet<String>().apply {
+            for (p in items) {
+                if (!LabelNames.complete(lines.getValue(p.number))) continue
+                add(p.number)
+                p.original?.let { add(it) }
+            }
+        }
         // 끝 신호([doneCheck]). 마지막 폰이 아닌 앞 박스가 아직 이름이 없으면 아래 칸에 그렇다고 보여요(진동 올 때까지 대고 있게)
-        val othersUnnamed = doneCheck(items, names, textState).count { it != last?.number }
+        val othersUnnamed = doneCheck(items, lines, textState).count { it != last?.number }
         // 글씨 읽기를 못 쓰는 동안(부품 내려받는 중, 플레이 서비스가 없는 폰)에는 그렇다고 한 줄 보여요
         textNote.text = when (textState) {
             TextState.PREPARING -> TEXT_PREPARING
@@ -1158,9 +1283,13 @@ class LiveScanActivity : AppCompatActivity() {
             latestNumber.text = "${last.brand} ${last.number}"
             // 번호 밑 줄: 모델 이름 + 어디서 왔는지(진한 글씨), 아니면 무엇을 하면 되는지. 직접 넣거나 고친 폰은 그렇다고 하고 이름만 붙여요.
             // 이름 찾는 순서(0.0.14): 자기 라벨 → 이름표의 상품 바코드 → 같은 상품 바코드 박스 → 이름표의 모델 코드 → 같은 모델 코드 박스.
-            val (model, source) = LabelNames.line(names[last.number], modelKeys.keysFor(last), modelBook, LineStyle.LIVE)
+            val line = lines.getValue(last.number)
+            val (model, source) = line
             val named = model.state == ModelState.NAMED
-            val name = model.text + (source?.let { " · $it" } ?: "")
+            val complete = LabelNames.complete(line)
+            // 완성본: 이름이 덜 나온 박스(네모 코드로 모델만 알거나, 색이 둘일 수 있는 모델 코드라 색이 빠진 이름)는 아는 데까지 보여 주고
+            // 무엇을 하면 나머지가 나오는지 알려요([moreHint]. 글씨 읽기를 못 쓰면 어디서 온 이름인지만)
+            val name = if (named && !complete && textState == TextState.READY) "${model.text} · ${moreHint(last, model)}" else model.text + (source?.let { " · $it" } ?: "")
             latestHow.text = when (last.source) {
                 "직접" -> "직접 넣었어요" + (if (named) " · $name" else "")
                 "고침" -> "고쳤어요 (읽힌 번호 ${last.original})" + (if (named) " · $name" else "")
@@ -1172,7 +1301,7 @@ class LiveScanActivity : AppCompatActivity() {
                     else -> model.text
                 }
             }
-            latestHow.setTypeface(null, if (named) Typeface.BOLD else Typeface.NORMAL)
+            latestHow.setTypeface(null, if (complete) Typeface.BOLD else Typeface.NORMAL)
             latestHow.setTextColor(if (named) INK else MUTED)
             latestActions.visibility = View.VISIBLE
         }
@@ -1185,14 +1314,29 @@ class LiveScanActivity : AppCompatActivity() {
     }
 
     /**
-     * 화면 스레드: "끝" 신호를 기다리는 폰들([waiting])을 보고 울려요([render]가 부르고, 폰마다 이름은 [names]로 정해요).
+     * 이름이 덜 나온 박스의 번호 밑 줄 끝에 붙이는 말(완성본 검토 S2·S4): 색이 빠진 이름이면 색, 모델만 알면 색·용량을 어떻게 하면 읽는지.
+     * 그 박스의 라벨 글씨 칸이 화면 밖으로 나가 있으면([textBlocked]·[textPartial]) "더 가까이"가 아니라 라벨이 다 보이게 비추라고 해요.
+     * 아래 칸을 그릴 때([render]) 한 번 정해요(번호 표시와 네모 아래 안내는 영상마다 다시 봐요).
+     */
+    private fun moreHint(p: Phone, line: ModelLine): String {
+        val n = labelNumber(p)
+        val cut = n in textBlocked || n in textPartial
+        return when {
+            line.colourMissing -> if (cut) COLOUR_CUT_HINT else COLOUR_HINT
+            else -> if (cut) MODEL_ONLY_CUT_HINT else MODEL_ONLY_HINT
+        }
+    }
+
+    /**
+     * 화면 스레드: "끝" 신호를 기다리는 폰들([waiting])을 보고 울려요([render]가 부르고, 폰마다 이름이 다 나왔는지는 [lines]로 봐요.
+     * 완성본: 네모 코드로 모델만 아는 것, 색이 둘일 수 있는 모델 코드라 색이 빠진 것은 다 나온 것이 아니에요, [LabelNames.complete]).
      * 모두 이름이 나오면 '삑' + 진동 한 번([signal]), 마지막으로 넣은 뒤 [DONE_WAIT_MS]가 지나면 짧은 진동 두 번([signalNoName])이고
      * 이름이 없는 폰들을 [noName]에 적어요. 지우거나 고친 폰은 조용히 빠져요. 아직 기다리면 이름이 없는 번호들을 돌려줘요(아래 칸 안내).
      */
-    private fun doneCheck(items: List<Phone>, names: Map<String, LabelName?>, textState: TextState): List<String> {
+    private fun doneCheck(items: List<Phone>, lines: Map<String, Pair<ModelLine, String?>>, textState: TextState): List<String> {
         val auto = items.filter { it.source == "자동" }.associateBy { it.number }
         val check = waiting.check(
-            { n -> auto[n]?.let { p -> LabelNames.line(names[p.number], modelKeys.keysFor(p), modelBook, LineStyle.LIVE).first.state == ModelState.NAMED } },
+            { n -> auto[n]?.let { p -> lines[p.number]?.let { LabelNames.complete(it) } ?: false } },
             textState == TextState.READY,
             SystemClock.elapsedRealtime(),
         )
@@ -1215,7 +1359,12 @@ class LiveScanActivity : AppCompatActivity() {
      */
     private fun readingText(p: Phone): String {
         val n = labelNumber(p)
-        return if (n in textBlocked || labels.attempts(n) >= TEXT_HINT_AFTER || p.number in noName) TEXT_SHOW_LABEL else TEXT_READING
+        return when {
+            n in textBlocked -> TEXT_SHOW_LABEL
+            n in textSmall -> TEXT_COME_CLOSER // 완성본: 멀어서 글씨를 안 읽고 있어요
+            labels.attempts(n) >= TEXT_HINT_AFTER || p.number in noName -> TEXT_SHOW_LABEL
+            else -> TEXT_READING
+        }
     }
 
     /** [목록]: 읽은 폰 전체(최근 것이 위). 줄을 누르면 고치기, ✕는 지우기. */
@@ -1231,8 +1380,8 @@ class LiveScanActivity : AppCompatActivity() {
             .setPositiveButton("닫기", null)
             .create()
         val items = phones.items
-        val names = labelNames(items)
-        for (i in items.indices.reversed()) box.addView(row(i, items[i], names[items[i].number]) { dialog.dismiss() })
+        val lines = modelLines(items, LineStyle.SHORT)
+        for (i in items.indices.reversed()) box.addView(row(i, items[i], lines.getValue(items[i].number).first.text) { dialog.dismiss() })
         hold(true)
         dialog.setOnDismissListener { hold(false) }
         dialog.show()
@@ -1240,14 +1389,13 @@ class LiveScanActivity : AppCompatActivity() {
 
     /**
      * 목록 한 줄: 번호(그 밑에 모델과 어느 바코드에서 읽었는지), 어떻게 들어왔는지, ✕. 누르면 고치기. [close]는 목록 창을 닫아요.
-     * [label] = 그 폰의 라벨 이름(0.0.14). 짧은 줄이라 어디서 왔는지는 안 붙여요.
+     * [model] = 그 폰의 모델 줄(0.0.14: 라벨 이름까지 본 것, [modelLines]). 짧은 줄이라 어디서 왔는지는 안 붙여요.
      */
-    private fun row(index: Int, p: Phone, label: LabelName?, close: () -> Unit): View = LinearLayout(this).apply {
+    private fun row(index: Int, p: Phone, model: String, close: () -> Unit): View = LinearLayout(this).apply {
         orientation = LinearLayout.HORIZONTAL
         gravity = Gravity.CENTER_VERTICAL
         setPadding(0, dp(6), 0, dp(6))
         addView(label("${index + 1}", 13f, MUTED).apply { minWidth = dp(28) })
-        val model = LabelNames.line(label, modelKeys.keysFor(p), modelBook, LineStyle.SHORT).first.text
         val under = if (p.raw != null) "$model · ${p.raw}에서 읽음" else model
         val middle = LinearLayout(this@LiveScanActivity).apply {
             orientation = LinearLayout.VERTICAL
@@ -1605,7 +1753,8 @@ class LiveScanActivity : AppCompatActivity() {
      */
     private fun learnLabels(s: ListSnapshot) {
         try {
-            ModelBook.learnInto(filesDir, LabelNames.lessons(s.phones, s.set, s.keys, modelBook))
+            // 완성본: 색까지 정하는 모델 코드는 라벨이 또렷하게 정해진 한 박스로도 배워요([LabelTracker.strong])
+            ModelBook.learnInto(filesDir, LabelNames.lessons(s.phones, s.set, s.keys, modelBook) { labels.strong(labelNumber(it)) })
         } catch (e: Throwable) {
             // 배운 이름표를 못 적어도(저장 공간 부족) 이번 결과에는 이름이 다 들어가요
         }
@@ -1655,6 +1804,8 @@ class LiveScanActivity : AppCompatActivity() {
         val reports = items.associate { it.number to labels.report(labelNumber(it)) }
         val q = textQueue
         val text = ScanJson.text(textState ?: TextState.UNAVAILABLE, q?.reads ?: 0, q?.avgMs ?: 0L, photoTextReads.get(), textError)
+            // 완성본: 줄 바코드 다시 읽기(해 본 횟수, 줄 바코드가 나온 횟수)
+            .put("rescue", JSONObject().put("tries", rescue.totalTries).put("found", rescue.totalFound))
         return ListSnapshot(items, reads.toList(), photos.toList(), durationMs, keys, set, reports, text)
     }
 
@@ -1672,9 +1823,10 @@ class LiveScanActivity : AppCompatActivity() {
                         .put("original", p.original ?: JSONObject.NULL).put("raw", p.raw ?: JSONObject.NULL)
                         .put("format", p.format ?: JSONObject.NULL) // 0.1.0: 번호를 꺼낸 바코드 종류
                         .put("photo", photo ?: JSONObject.NULL)
-                        // 모델 열쇠: 갤럭시 모델 코드, 같은 라벨의 상품 바코드(표로 정한 것), 옆 박스와 헷갈려 못 정함
+                        // 모델 열쇠: 갤럭시 모델 코드, 같은 라벨의 상품 바코드(표로 정한 것), 옆 박스와 헷갈려 못 정함.
+                        // 완성본: 옆 박스 것으로 드러난 상품 바코드는 싣지 않아요([LabelSet.trusted]: 이름 붙이기와 서버의 열쇠가 모델 코드가 돼요)
                         .put("code", s.keys[p.number]?.code ?: JSONObject.NULL)
-                        .put("gtin", s.keys[p.number]?.gtin ?: JSONObject.NULL)
+                        .put("gtin", s.set.trusted(p.number, s.keys[p.number])?.gtin ?: JSONObject.NULL)
                         .put("doubt", s.keys[p.number]?.doubt ?: false)
                         // 0.0.14: 자기 라벨·label_doubt·code_one_colour(같은 열쇠의 이름은 맨 위 label_keys에)
                         .putLabel(s.set, p.number, s.keys[p.number]),

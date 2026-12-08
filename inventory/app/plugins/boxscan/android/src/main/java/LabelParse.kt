@@ -34,6 +34,7 @@ data class LabelText(
 object LabelParse {
     /**
      * [code] = 그 번호의 모델 코드(번호 바코드가 `SM…`인 갤럭시, [ModelLink.samsungCode]). 라벨과 어긋나면 의심이에요.
+     * 짧은 모델 코드(`CTKSM`, 완성본)는 의심을 내지 않아요: 앱 안 씨앗과 같으면 아는 색(두 표), 다르면 한 표예요.
      * [partial] = 갤럭시 줄 칸이 영상 밖으로 조금 나간 읽기(0.1.0 시험5, [textTarget]): 표 모델만 받고 의심은 세지 않아요(잘린 글씨가 어긋나 보일 수 있어요).
      */
     fun parse(brand: String, lines: List<TextLine>, code: String? = null, partial: Boolean = false): LabelText? {
@@ -388,8 +389,12 @@ object LabelParse {
         val blurry = readCapacity == null && !watch && blurryCapacity(below, model, tableCapacity) != null
         if (readCapacity == null && !blurry && !watch) return null
         // 모델 코드가 맞다고 하면 아는 색. 아니면 색이 똑같이 읽혔고 용량이 흐리지 않고 숫자 하나 차이인 표 모델과 색·용량까지 같지 않을 때만이에요(최종 검토 C1)
-        val codeOk = code != null && LabelTables.codeAgrees(code, sku.vote) == true
-        val sure = codeOk || (!sku.repaired && colour == Colour.SAME && !blurry && !LabelTables.lookalike(sku.model5, sku.colour, sku.storage))
+        // 짧은 모델 코드(완성본)는 글자로 맞춰 볼 수 없어서 앱 안 씨앗 SKU([LabelTables.codeSku])와 같으면 맞다고 해요.
+        // 씨앗과 다르게 읽힌 라벨은 의심은 아니지만 늘 한 표예요: 옆 박스 글씨가 한 번 읽혀서 바로 정해지지 않고, 두 번 같게 읽혀야 씨앗을 이겨요.
+        val seed = code?.let { LabelTables.codeSku(it) }
+        val codeOk = code != null && (LabelTables.codeAgrees(code, sku.vote) == true || seed == sku.vote)
+        val sure = codeOk ||
+            (seed == null && !sku.repaired && colour == Colour.SAME && !blurry && !LabelTables.lookalike(sku.model5, sku.colour, sku.storage))
         return LabelText("갤럭시", sku.vote, sku.vote, name, sure = sure, selfDist = selfDist)
     }
 

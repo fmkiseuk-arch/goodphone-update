@@ -310,6 +310,30 @@ class LiveScanActivityTest {
         assertFalse(manual.getBoolean("doubt"))
     }
 
+    @Test fun product_barcode_on_two_model_codes_is_left_out() {
+        // 완성본: 한 상품 바코드가 모델 코드가 다른 두 박스에 붙었으면 한 박스에는 옆 박스 것이 붙은 거예요. 어느 박스 것인지 몰라서 두 박스 모두에서 빼요:
+        // 사장님 이름표에 그 상품 바코드의 이름(그레이)이 있어도 블랙 코드 박스에 안 붙이고, 결과에도 안 실어요(이름 붙이기·서버의 열쇠는 모델 코드예요)
+        bookOf("8806097679431 | 갤럭시 A17 | 그레이 | 128GB")
+        val activity = launch()
+        val grey = galaxyLabel()
+        val black = galaxyLabel(line = FakeLabel.galaxy("SMA175AK4445556"))
+        repeat(2) { activity.onFrame(grey, 0.5f, LiveScanActivity.NUMBER) }
+        ShadowSystemClock.advanceBy(Duration.ofMillis(1100)) // 한 대를 넣은 뒤 1초는 다음 폰을 안 넣어요
+        repeat(2) { activity.onFrame(black, 0.5f, LiveScanActivity.NUMBER) }
+        assertTrue("${texts(root(activity))}", texts(root(activity)).contains("갤럭시 A17 블랙 128GB · 모델 코드"))
+        button(root(activity), "목록").performClick()
+        val rows = texts(dialog().window!!.decorView)
+        assertTrue("$rows", rows.any { it.startsWith("갤럭시 A17 블랙 128GB") })
+        assertEquals("$rows", 1, rows.count { it.startsWith("갤럭시 A17 그레이 128GB") })
+        dialog().dismiss()
+        val phones = done(activity).getJSONArray("phones")
+        assertEquals(listOf("SMA175AA", "SMA175AK"), (0 until 2).map { phones.getJSONObject(it).getString("code") })
+        for (i in 0 until 2) {
+            assertTrue(phones.getJSONObject(i).isNull("gtin"))
+            assertFalse(phones.getJSONObject(i).getBoolean("label_doubt"))
+        }
+    }
+
     @Test fun deciding_a_model_writes_the_draft_again() {
         val activity = launch()
         activity.onFrame(iphoneLabel(), 0.5f, LiveScanActivity.NUMBER)

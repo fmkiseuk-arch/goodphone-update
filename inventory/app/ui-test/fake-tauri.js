@@ -154,6 +154,26 @@
     const old = phone({ number: '0000004', raw: 'SMS942EK00000042', code: 'SMS942EK' });
     fake['plugin:boxscan|pending_result'] = () => ({ live: scan([byCode, old], 'tok-codename'), import: null, unreadable: 0 });
   }
+  if (CASE === 'matrix') {
+    // 완성본: 짧은 모델 코드(자가유통 박스의 번호 바코드 앞 5자)와 네모 코드(데이터매트릭스) 앞 3자로 낸 이름
+    fake.inv_status = () => status({ signed_in: false, me: null, work_line: '' });
+    const fold = { model: '갤럭시 Z 폴드8 울트라', colour: '', capacity: '' };
+    const plus = { model: '갤럭시 S26+', colour: '', capacity: '' };
+    const s26 = { model: '갤럭시 S26', colour: '블랙', capacity: '256GB' };
+    const short = (o) => phone({ code_one_colour: true, matrix_name: null, ...o });
+    // ⑥ 씨앗이 있는 짧은 모델 코드: 이름이 다 나와요(네모 코드의 모델 ⑦보다 앞)
+    const seeded = short({ number: '0000005', raw: 'CTKSM0000005U', code: 'CTKSM', code_name: { model: '갤럭시 Z 폴드8 울트라', colour: '크림', capacity: '256GB' }, matrix_name: fold });
+    // ⑦ 네모 코드만 읽힌 박스: 모델만 알아요(이름을 적을 열쇠가 없어요)
+    const square = phone({ number: '0000006', raw: 'AYE0000006L', format: 'DATA_MATRIX', code: null, code_name: null, matrix_name: fold });
+    // ⑦ + 처음 보는 짧은 모델 코드: 모델만 보이고, 그 코드로 이름을 붙일 수 있어요
+    const fresh = short({ number: '0000007', raw: 'CZ01M0000007Y', code: 'CZ01M', code_name: null, matrix_name: plus });
+    // ⑤ 같은 모델 코드 박스의 라벨 이름: 상품 바코드 이름을 옮기지 않을 박스(label_doubt)에도 붙어요(모델 코드는 그 박스 자기 번호 바코드의 것)
+    const own = short({ number: '0000008', raw: 'CY02M0000008Z', code: 'CY02M', code_name: null, label: { ...s26, key: 'SM-S942NZKE' } });
+    const doubted = short({ number: '0000010', raw: 'CY02M0000010S', code: 'CY02M', code_name: null, label_doubt: true });
+    const live = scan([seeded, square, fresh, own, doubted], 'tok-matrix');
+    live.label_keys = { CY02M: { ...s26, label_key: 'SM-S942NZKE', sources: ['0000008'] } };
+    fake['plugin:boxscan|pending_result'] = () => ({ live, import: null, unreadable: 0 });
+  }
   if (CASE === 'login') {
     fake.inv_status = () => status({ signed_in: false, me: null, work_line: '' });
     fake.inv_login = () => wait(2000).then(() => reject({ code: 'bad_credentials', message: '이름이나 비밀번호가 맞지 않아요', retry_after_s: null }));

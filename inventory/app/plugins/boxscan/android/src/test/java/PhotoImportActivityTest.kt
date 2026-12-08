@@ -93,7 +93,8 @@ class PhotoImportActivityTest {
     /**
      * 가짜 엔진(모델 시험): 사진 가로 폭마다 다른 라벨을 읽어요.
      * 1200 = 아이폰 QW3RT5YU8P 라벨 전체, 1000 = 갤럭시 1112223(A17) 라벨 전체, 900 = 아이폰 QW3RT5YU8P 번호 바코드만,
-     * 800 = 아이폰 ZX9CV2BN4M 번호 바코드만, 700 = 쌓인 아이폰 두 대(위 박스의 상품 바코드가 두 번호의 칸에 다 걸려요).
+     * 800 = 아이폰 ZX9CV2BN4M 번호 바코드만, 700 = 쌓인 아이폰 두 대(위 박스의 상품 바코드가 두 번호의 칸에 다 걸려요),
+     * 600 = 갤럭시 4445556(A17 블랙 코드) 라벨에 그레이 박스의 상품 바코드(옆 박스 것이 붙음).
      */
     private fun modelDecoder(file: File): PhotoResult {
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
@@ -104,6 +105,7 @@ class PhotoImportActivityTest {
             900 -> listOf(iphoneLabel()[0])
             800 -> listOf(iphoneLabel(FakeLabel.IPHONE_B)[0])
             700 -> listOf(stackUpper, stackLower, labelPlaced(FakeLabel.UPC_A, "UPC_A", stackUpper, 1.89f, -0.21f, 0.91f))
+            600 -> galaxyLabel(line = FakeLabel.galaxy("SMA175AK4445556"))
             else -> emptyList()
         }
         return PhotoResult(bounds.outWidth, bounds.outHeight, reads, 12, listOf(reads.size, 0), listOf("그대로"), 0f)
@@ -259,6 +261,24 @@ class PhotoImportActivityTest {
             assertTrue(byNumber.getValue(number).isNull("gtin"))
             assertTrue(byNumber.getValue(number).getBoolean("doubt"))
         }
+    }
+
+    @Test fun product_barcode_on_two_model_codes_is_left_out() {
+        // 완성본: 한 상품 바코드가 모델 코드가 다른 두 박스에 붙었으면 두 박스 모두에서 빼요(찍는 화면과 같아요).
+        // 사장님 이름표에 그 상품 바코드의 이름(그레이)이 있어도 블랙 코드 박스에는 자기 모델 코드의 이름이 나와요
+        bookOf("8806097679431 | 갤럭시 A17 | 그레이 | 128GB")
+        PhotoImportActivity.decoder = ::modelDecoder
+        val activity = launch(listOf(shared("b.jpg", photo(1000, 900)), shared("e.jpg", photo(600, 500))), fromApp = true)
+        settle(activity, 2)
+        val root = activity.findViewById<View>(android.R.id.content)
+        assertNotNull("${texts(root)}", shownText(root, "갤럭시 A17 블랙 128GB"))
+        assertEquals("${texts(root)}", 1, texts(root).count { it == "갤럭시 A17 그레이 128GB" })
+        button(root, "완료")!!.performClick()
+        val phones = JSONObject(ScanJson.readResult(shadowOf(activity).resultIntent)!!.first).getJSONArray("phones")
+        val byNumber = (0 until phones.length()).map { phones.getJSONObject(it) }.associateBy { it.getString("number") }
+        assertEquals(setOf("1112223", "4445556"), byNumber.keys)
+        for (p in byNumber.values) assertTrue(p.isNull("gtin"))
+        assertEquals("SMA175AK", byNumber.getValue("4445556").getString("code"))
     }
 
     // 이미 목록에 있는 박스를 다시 찍은 사진(새 번호 없음)이어도, 앞 사진 줄의 모델이 채워져요.

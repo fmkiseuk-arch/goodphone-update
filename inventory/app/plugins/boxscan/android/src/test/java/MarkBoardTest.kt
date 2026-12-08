@@ -1,6 +1,7 @@
 package kr.goodphone.boxscan
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Test
 
 /**
@@ -59,5 +60,54 @@ class MarkBoardTest {
         assertEquals(Box(94f, 183f, 406f, 223f), g)
         // 이미 충분히 크면 여백만 더해요
         assertEquals(Box(94f, 94f, 406f, 206f), grown(Box(100f, 100f, 400f, 200f), minHeight = 40f, pad = 6f))
+    }
+
+    // ── 완성본: 번호 표시는 이름이 다 나왔을 때만 초록 ✔ ──
+
+    @Test fun number_mark_follows_the_naming_state() {
+        // 그 전에는 파랑 "읽는 중", 더 가까이 대야 하면 노랑 "가까이"
+        assertEquals(MarkKind.REMOVED, numberMark(removed = true, textReady = true, named = true, cut = true, closer = true))
+        assertEquals(MarkKind.NUMBER, numberMark(removed = false, textReady = true, named = true, cut = true, closer = true))
+        assertEquals(MarkKind.CLOSER, numberMark(removed = false, textReady = true, named = false, cut = false, closer = true))
+        assertEquals(MarkKind.PENDING, numberMark(removed = false, textReady = true, named = false, cut = false, closer = false))
+        // 라벨 글씨 칸이 화면 밖으로 잘렸으면 "가까이"가 아니라 "라벨 잘림"이에요(더 가까이 대면 더 잘려요)
+        assertEquals(MarkKind.CUT, numberMark(removed = false, textReady = true, named = false, cut = true, closer = true))
+        assertEquals(MarkKind.CUT, numberMark(removed = false, textReady = true, named = false, cut = true, closer = false))
+        // 글씨 읽기를 못 쓰면 기다려도 소용없어서 모두 초록이에요(0.1.0 그대로)
+        assertEquals(MarkKind.NUMBER, numberMark(removed = false, textReady = false, named = false, cut = true, closer = true))
+    }
+
+    @Test fun mark_tags_say_what_to_do() {
+        assertEquals("✔ 1234567", markTag(MarkKind.NUMBER, "1234567"))
+        assertEquals("읽는 중 1234567", markTag(MarkKind.PENDING, "1234567"))
+        assertEquals("가까이 1234567", markTag(MarkKind.CLOSER, "1234567"))
+        assertEquals("라벨 잘림 1234567", markTag(MarkKind.CUT, "1234567"))
+        assertEquals("지운 번호 1234567", markTag(MarkKind.REMOVED, "1234567"))
+        assertNull(markTag(MarkKind.OTHER, ""))
+        assertNull(markTag(MarkKind.NUMBER, ""))
+    }
+
+    @Test fun counts_boxes_by_mark_kind_while_they_are_shown() {
+        val board = MarkBoard(keepMs = 1200)
+        board.frame(
+            0,
+            listOf(
+                Seen("LINE-A", a, MarkKind.CLOSER, "1111111"),
+                Seen("SQUARE-A", b, MarkKind.CLOSER, "1111111"), // 같은 번호의 바코드 둘(줄 + 네모)은 한 대
+                Seen("LINE-B", b, MarkKind.PENDING, "2222222"),
+                Seen("LINE-C", a, MarkKind.NUMBER, "3333333"),
+                Seen("IMEI", a, MarkKind.OTHER, ""),
+            ),
+        )
+        assertEquals(1, board.count(100, MarkKind.CLOSER))
+        assertEquals(1, board.count(100, MarkKind.PENDING))
+        assertEquals(1, board.count(100, MarkKind.NUMBER))
+        // 그 번호의 이름이 나오면 이번에 안 읽힌 바코드의 표시도 같이 초록으로 바뀌어요(한 박스가 두 색으로 보이지 않게)
+        board.frame(500, listOf(Seen("LINE-A", a, MarkKind.NUMBER, "1111111")))
+        assertEquals(0, board.count(600, MarkKind.CLOSER))
+        assertEquals(2, board.count(600, MarkKind.NUMBER))
+        assertEquals(listOf(MarkKind.NUMBER, MarkKind.NUMBER), board.visible(600).filter { it.label == "1111111" }.map { it.kind })
+        // 사라진 표시는 세지 않아요
+        assertEquals(0, board.count(5000, MarkKind.NUMBER))
     }
 }
