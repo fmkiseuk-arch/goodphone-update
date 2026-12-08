@@ -709,6 +709,7 @@ POST <출퇴근 /exec 주소>      Content-Type: application/json
 | `probe` | 없음 | `reachable`, `http`, `epoch`, `ms` | `no_public_url` |
 
 - `hello`: 지금 재고 서버가 다녀간 때와 봉투의 `epoch`을 적어요. `epoch`이 적어 둔 것과 다르면 바로 쓰고(`backup_list`의 `current_epoch`이 묵지 않게), 같으면 5분에 한 번만 써요. `public_url`은 `https://호스트`만 받아 기억해요 **[정함]**: `^https://inv[a-z0-9-]*(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$`에 맞아야 하고(첫 마디가 `inv`로 시작, 11-2), 경로·포트·IP 주소면 `bad_request`예요. 입구가 그 주소를 직접 열어 보니까요(`probe`, 감시).
+  - 재고 서버는 설치 화면 ③에서 받은 공개 주소를 저장 전에 앞뒤 빈칸·끝의 `/` 하나를 떼고 소문자로 바꿔요(2026-12-08 전체 점검). 그래도 이 꼴이 아니면 400 `bad_request` `field: "url"`과 "공개 주소는 https://inv.도메인 꼴로 넣어 주세요(끝에 / 없이)"예요. 저장한 값(다듬은 값)을 `hello`로 보내요.
 - `login`: 이름은 빈칸을 모두 빼고 맞추고(3-3), 응답의 `name`은 명단의 이름이에요. `home_store`는 [직원]의 `매장`(그 칸이 비었으면 `null`. `today`·`roster`의 `home_store`도 같아요 **[정함]**), `manager_of`는 [매장]의 `점장` 칸에 그 이름이 있는 매장들(1단계는 안 써요, 4-1), `test`는 이름이 `테스트`인지예요. 빈 `pin`은 `bad_request`예요.
 - 서버가 입구의 답을 API 답으로 바꾸는 법이에요(`login`·`today`·`admin`·`claim` 모두 같아요).
 

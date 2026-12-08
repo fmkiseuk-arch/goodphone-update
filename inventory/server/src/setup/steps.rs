@@ -309,15 +309,28 @@ pub async fn restore_progress(_g: SetupGuard, State(st): State<St>) -> ApiResult
     Ok(Out(json!(p)))
 }
 
-/// `POST /setup/api/public-url {url}`: 꼴(약속 3-2)이 아니면 400 `field: "url"` → 저장·다시 읽기 → `hello`(판 번호
-/// 있음, 실패해도 저장은 그대로) → `{saved:true}`.
+/// 공개 주소가 꼴이 아닐 때 설치 화면에 띄우는 글.
+const PUBLIC_URL_FORM: &str = "공개 주소는 https://inv.도메인 꼴로 넣어 주세요(끝에 / 없이)";
+
+/// 받은 공개 주소를 다듬어요: 앞뒤 빈칸을 떼고, 끝의 `/` 하나를 떼고, 모두 소문자로 바꿔요.
+fn tidy_public_url(u: &str) -> String {
+    let u = u.trim();
+    u.strip_suffix('/').unwrap_or(u).to_ascii_lowercase()
+}
+
+/// `POST /setup/api/public-url {url}`: 다듬은 뒤(`tidy_public_url`) 꼴(약속 3-2)이 아니면 400 `field: "url"`과 꼴을
+/// 알려 주는 글 → 저장·다시 읽기 → `hello`(판 번호 있음, 실패해도 저장은 그대로) → `{saved:true}`.
 pub async fn public_url(_g: SetupGuard, State(st): State<St>, ApiJson(v): ApiJson) -> ApiResult {
     let url = v
         .get("url")
         .and_then(Value::as_str)
+        .map(tidy_public_url)
         .filter(|u| public_url_ok(u))
-        .ok_or_else(|| ApiError::of(Code::BadRequest).field("url"))?
-        .to_string();
+        .ok_or_else(|| {
+            ApiError::of(Code::BadRequest)
+                .field("url")
+                .msg(PUBLIC_URL_FORM)
+        })?;
     let stored = url.clone();
     st.db
         .write(move |tx| Ok(set_json(tx, "public_url", &json!(stored))?))
@@ -480,11 +493,13 @@ fn big_bundle() -> Result<Vec<u8>, ApiError> {
     Ok(out)
 }
 
-/// 올린 묶음을 `backup_get`(목록 파일 → `seq: 1`)으로 받아 SHA-256을 맞춰 봐요. 실패는 코드.
+/// 올린 묶음을 `backup_get`(목록 파일 → `seq: 1`)으로 받아 SHA-256을 맞춰 봐요. 실패는 코드. 실제
+/// 되살리기(`restore.rs`)처럼 뒤의 일 한도(`Background`, 30초)로 받아요. 4MB 조각은 사람 한도(8초)를 넘기기
+/// 쉬워서, 되살리기는 되는데 시험만 실패하는 일이 없게요.
 async fn fetch_back(st: &St, pin: &str, id: &str, sha: &str) -> Result<(), String> {
     let get = |fields: Value| async move {
         st.door
-            .call_without_epoch("backup_get", fields, CallClass::Person)
+            .call_without_epoch("backup_get", fields, CallClass::Background)
             .await
             .map_err(|e| backup::door_err(e).code())
     };

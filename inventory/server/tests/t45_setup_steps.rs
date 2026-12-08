@@ -1,6 +1,7 @@
 //! 계획 3a Task 13: 설치 화면 단계(연결 확인 · `claim` · 되살리기 · 공개 주소 · 밖에서 확인 · 확인 · 끝).
 
 use goodphone_server::clock::TestClock;
+use goodphone_server::config::Timing;
 use goodphone_server::door::fake::{FakeDoor, FakeMode};
 use goodphone_server::ops;
 use goodphone_server::pc::ops::STATUS_KEYS;
@@ -435,6 +436,47 @@ fn public_url_rules() {
     );
 }
 
+/// 전체 점검 I4: 앞뒤 빈칸·끝의 `/` 하나·대문자는 다듬어 저장하고 입구에도 다듬은 주소를 알려요. 맞는 주소는
+/// 그대로예요.
+#[test]
+fn public_url_tidied_before_saving() {
+    let ts = new_server(None);
+    let setup = ts.setup();
+    connect(&setup);
+    let r = setup.post(
+        "/setup/api/public-url",
+        &json!({ "url": "  HTTPS://INV.Example.com/ " }),
+    );
+    assert_eq!(r.status, 200);
+    assert_eq!(ts.state.settings.public_url().as_deref(), Some(PUBLIC));
+    assert_eq!(ts.door.public_url().as_deref(), Some(PUBLIC));
+    let r = setup.post("/setup/api/public-url", &json!({ "url": PUBLIC }));
+    assert_eq!(r.status, 200);
+    assert_eq!(ts.state.settings.public_url().as_deref(), Some(PUBLIC));
+}
+
+/// 전체 점검 I4: 다듬어도 꼴이 아니면 400 `field: "url"`이고, 무엇이 틀렸는지 꼴을 알려 줘요.
+#[test]
+fn public_url_wrong_form_says_form() {
+    let ts = new_server(None);
+    let setup = ts.setup();
+    for url in [
+        "http://inv.example.com",
+        "https://shop.example.com",
+        "https://inv.example.com/pc",
+    ] {
+        let r = setup.post("/setup/api/public-url", &json!({ "url": url }));
+        assert_eq!(r.status, 400, "{url}");
+        assert_eq!(error_field(&r), json!("url"), "{url}");
+        assert_eq!(
+            r.json()["error"]["message"],
+            json!("공개 주소는 https://inv.도메인 꼴로 넣어 주세요(끝에 / 없이)"),
+            "{url}"
+        );
+    }
+    assert!(ts.state.settings.public_url().is_none());
+}
+
 #[test]
 fn checks_shape() {
     let ts = TestServer::start_with(Opts {
@@ -544,6 +586,35 @@ fn big_part_check() {
     let v = r.json();
     assert_eq!(v["ok"], json!(false), "{v}");
     assert!(v["code"].is_string(), "{v}");
+}
+
+/// 전체 점검 M5: [큰 조각 시험]이 받아 보는 `backup_get`은 실제 되살리기처럼 뒤의 일 한도(`Background`)예요.
+/// 시간은 줄여서 봐요: 사람 한도 0.5초 < 입구의 늦은 답 1초 < 뒤의 일 한도 10초(실제 8초 < 늦은 답 < 30초와
+/// 같은 사이).
+#[test]
+fn big_part_check_waits_like_restore() {
+    let ts = TestServer::start_with(Opts {
+        setup: true,
+        jobs: false,
+        timing: Timing {
+            door_deadline: Duration::from_millis(500),
+            door_background_deadline: Duration::from_secs(10),
+            ..Opts::default().timing
+        },
+        ..Opts::default()
+    });
+    ops::mark_setup_done(&ts.state.cfg, ts.state.clock.now_ms()).expect("설치 끝");
+    let admin = admin_session(&ts);
+    ts.door
+        .set_delay(Some("backup_get"), None, Duration::from_secs(1));
+    let r = admin.post(
+        "/setup/api/big-part-check",
+        &json!({ "admin_pin": ADMIN_PIN }),
+    );
+    assert_eq!(r.status, 200);
+    let v = r.json();
+    assert_eq!(v["ok"], json!(true), "사람 한도보다 늦어도 받아요: {v}");
+    assert_eq!(ts.door.count("backup_get"), 2);
 }
 
 #[test]
