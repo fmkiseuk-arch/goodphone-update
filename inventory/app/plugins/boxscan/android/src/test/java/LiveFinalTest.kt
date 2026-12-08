@@ -204,12 +204,22 @@ class LiveFinalTest {
     @Test fun squareCodeAloneShowsTheModelAndKeepsAsking() {
         // 네모 코드만 읽힌 박스: 앞 3자(AYE)로 모델만 알아요. 이름이 다 나온 것이 아니라서 끝 신호 대신 더 가까이 비추라고 해요
         val activity = launch()
-        frame(activity, listOf(square("AYE1112223")))
+        val dm = square("AYE1112223")
+        frame(activity, listOf(dm))
         assertTrue("${texts(root(activity))}", texts(root(activity)).contains("갤럭시 Z 폴드8 울트라 · ${LiveScanActivity.MODEL_ONLY_HINT}"))
         assertNull("모델만 알 때는 끝 신호가 아니에요", vibration())
+        // 후속 검토 C1: 모델만 아는 박스는 초록 ✔가 아니에요(네모 아래 안내도, 번호 표시도). 파랑 "읽는 중"이다가 6초를 기다려도 안 나오면 노랑 "가까이"
+        assertEquals("번호 읽음 · 갤럭시 1112223", overlay(activity).statusText)
+        assertEquals(GuideOverlay.WHITE, overlay(activity).statusColor)
+        activity.onFrame(listOf(dm), 0.5f, LiveScanActivity.NUMBER)
+        idle()
+        assertEquals(listOf(MarkKind.PENDING), marks(activity, "1112223"))
         advance(DONE_WAIT_MS + 100)
         idle()
         assertEquals(TWO_BUZZES, vibration())
+        activity.onFrame(listOf(dm), 0.5f, LiveScanActivity.NUMBER)
+        idle()
+        assertEquals(listOf(MarkKind.CLOSER), marks(activity, "1112223"))
         val phone = done(activity).getJSONArray("phones").getJSONObject(0)
         val name = phone.getJSONObject("matrix_name")
         assertEquals(listOf("갤럭시 Z 폴드8 울트라", "", ""), listOf("model", "colour", "capacity").map { name.getString(it) })
@@ -299,18 +309,19 @@ class LiveFinalTest {
     }
 
     @Test fun rescueIsCountedInTheReport() {
+        // 다시 읽힌 줄 바코드의 길이는 네모 코드로 어림한 길이(220px)의 1.1배(242px)예요(후속 검토 C4: 어느 쪽이 글씨 칸 기준인지 갈리게)
         val line = FakeLabel.galaxy("CTKSM1112223")
-        engine.onLuma = { crop -> listOf(labelBar(line, "CODE_128", crop.w / 2f, crop.h / 2f, len = crop.w / (RESCUE_SPAN.u1 - RESCUE_SPAN.u0))) }
+        engine.onLuma = { crop -> listOf(labelBar(line, "CODE_128", crop.w / 2f, crop.h / 2f, len = 1.1f * crop.w / (RESCUE_SPAN.u1 - RESCUE_SPAN.u0))) }
         val activity = launch()
         frame(activity, listOf(square("AYE1112223")))
         val result = done(activity)
         val rescue = result.getJSONObject("text").getJSONObject("rescue")
         assertEquals(1, rescue.getInt("tries"))
         assertEquals(1, rescue.getInt("found"))
-        // 다시 읽힌 줄 바코드는 그 박스의 글씨 칸 기준이 돼요(네모 코드로 어림한 칸이 아니라): 라벨 크기가 보고서에 남아요
+        // 다시 읽힌 줄 바코드는 그 박스의 글씨 칸 기준이 돼요(네모 코드로 어림한 칸이 아니라): 그 줄 바코드의 길이가 라벨 크기로 보고서에 남아요
         val scale = result.getJSONObject("labels").getJSONObject("1112223").getJSONArray("scale")
-        assertEquals(220.0, scale.getDouble(0), 1.0)
-        assertEquals(220.0, scale.getDouble(1), 1.0)
+        assertEquals(242.0, scale.getDouble(0), 1.5)
+        assertEquals(242.0, scale.getDouble(1), 1.5)
     }
 
     @Test fun marksStayGreenWhenTextReadingIsUnavailable() {
@@ -389,12 +400,189 @@ class LiveFinalTest {
         idle()
         assertEquals(listOf(MarkKind.CUT), marks(activity, "4445556"))
         assertEquals(LiveScanActivity.cutText(1), overlay(activity).statusText)
-        // 라벨이 다 보이게 비추면 다시 "가까이"(여러 번 읽어도 안 정해진 박스)
+        // 후속 검토 C6: 물러나서 라벨이 다 보이면 바로 "가까이"가 아니에요(잘린 채 읽은 횟수는 치지 않아요. 따라 하면 다시 잘려요).
+        // 다 보이는 라벨을 읽는 동안은 파랑 "읽는 중"이고, 그 라벨을 여섯 번 읽어도 안 정해지면 그때 "가까이"
         val whole = bar("CT85M4445556")
         frame(activity, listOf(whole))
         activity.onFrame(listOf(whole), 0.5f, LiveScanActivity.NUMBER)
         idle()
+        assertEquals(listOf(MarkKind.PENDING), marks(activity, "4445556"))
+        assertTrue("${texts(root(activity))}", texts(root(activity)).contains(LiveScanActivity.TEXT_READING))
+        readUntil(activity, listOf(whole), 11) // 다 보이는 라벨은 다섯 번째(잘린 채 읽은 여섯 번은 세지 않아요)
+        activity.onFrame(listOf(whole), 0.5f, LiveScanActivity.NUMBER)
+        idle()
+        assertEquals(listOf(MarkKind.PENDING), marks(activity, "4445556"))
+        readUntil(activity, listOf(whole), 12)
+        activity.onFrame(listOf(whole), 0.5f, LiveScanActivity.NUMBER)
+        idle()
         assertEquals(listOf(MarkKind.CLOSER), marks(activity, "4445556"))
+    }
+
+    @Test fun pulledBackLabelIsReadBeforeAskingToComeCloser() {
+        // 후속 검토 C6: 조금 잘린 라벨로 6초를 기다렸으면(짧은 진동 두 번) "라벨 잘림"이에요. 물러나서 라벨이 다 보이면 그때부터 다시 봐요:
+        // 다 보이는 라벨을 읽는 동안은 "읽는 중"이고, 그 뒤로 6초가 지나도 이름이 안 나오면 "가까이"
+        val activity = launch()
+        val cut = bar("CT85M4445556", cy = 120f, len = 300f)
+        frame(activity, listOf(cut))
+        advance(DONE_WAIT_MS + 100)
+        idle()
+        assertEquals(TWO_BUZZES, vibration())
+        frame(activity, listOf(cut)) // 진동이 올 때까지 잘린 채로 대고 있었어요
+        activity.onFrame(listOf(cut), 0.5f, LiveScanActivity.NUMBER)
+        idle()
+        assertEquals(listOf(MarkKind.CUT), marks(activity, "4445556"))
+        val whole = bar("CT85M4445556")
+        frame(activity, listOf(whole))
+        activity.onFrame(listOf(whole), 0.5f, LiveScanActivity.NUMBER)
+        idle()
+        assertEquals(listOf(MarkKind.PENDING), marks(activity, "4445556"))
+        assertTrue("${texts(root(activity))}", texts(root(activity)).contains(LiveScanActivity.TEXT_READING))
+        advance(DONE_WAIT_MS + 100)
+        activity.onFrame(listOf(whole), 0.5f, LiveScanActivity.NUMBER)
+        idle()
+        assertEquals(listOf(MarkKind.CLOSER), marks(activity, "4445556"))
+        assertTrue("${texts(root(activity))}", texts(root(activity)).contains(LiveScanActivity.TEXT_SHOW_LABEL))
+    }
+
+    @Test fun labelBackInViewIsReadBeforeAskingToComeCloser() {
+        // 후속 검토 C6: 라벨 글씨 칸이 화면 밖이라 아예 못 읽던 박스도 같아요. 6초가 지난 뒤에 라벨이 다 보이게 비추면 "가까이"가 아니라 "읽는 중"부터예요
+        val activity = launch()
+        val out = bar("CT85M4445556", cy = 60f, len = 300f)
+        frame(activity, listOf(out))
+        advance(DONE_WAIT_MS + 100)
+        idle()
+        assertEquals(TWO_BUZZES, vibration())
+        frame(activity, listOf(out)) // 진동이 올 때까지 라벨이 화면 밖이었어요
+        assertEquals(0, reader.reads.get())
+        val whole = bar("CT85M4445556")
+        frame(activity, listOf(whole))
+        assertEquals(1, reader.reads.get())
+        activity.onFrame(listOf(whole), 0.5f, LiveScanActivity.NUMBER)
+        idle()
+        assertEquals(listOf(MarkKind.PENDING), marks(activity, "4445556"))
+        assertTrue("${texts(root(activity))}", texts(root(activity)).contains(LiveScanActivity.TEXT_READING))
+        // 다 보이는 라벨을 여섯 번 읽어도 안 정해지면 "가까이"
+        readUntil(activity, listOf(whole), 6)
+        activity.onFrame(listOf(whole), 0.5f, LiveScanActivity.NUMBER)
+        idle()
+        assertEquals(listOf(MarkKind.CLOSER), marks(activity, "4445556"))
+    }
+
+    @Test fun givenUpLabelAsksToComeCloserRightAfterACut() {
+        // 후속 검토 C6: 읽을 만큼 읽어서 그만 읽는 박스(다 보이는 라벨 30번)는 잠깐 잘렸다가 다 보이게 된 직후에도 "가까이"예요
+        // (더 읽지 않는데 "읽는 중"이라고 하면 안 돼요. 더 가까이 오면 다시 읽어요)
+        val activity = launch()
+        val whole = bar("CT85M4445556")
+        readUntil(activity, listOf(whole), 27)
+        frame(activity, listOf(bar("CT85M4445556", cy = 60f, len = 300f))) // 잠깐 라벨이 화면 밖으로 나갔어요
+        readUntil(activity, listOf(whole), 30)
+        activity.onFrame(listOf(whole), 0.5f, LiveScanActivity.NUMBER)
+        idle()
+        assertEquals(listOf(MarkKind.CLOSER), marks(activity, "4445556"))
+        // 그만 읽어요: 더 비춰도 읽은 횟수가 그대로예요
+        advance(READ_GAP_MS + 100)
+        frame(activity, listOf(whole))
+        assertEquals(30, reader.reads.get())
+    }
+
+    @Test fun labelThatCameCloserIsReadBeforeAskingAgain() {
+        // 후속 검토: 멀어서 작게 보이던 박스(노랑 "가까이")로 6초가 지났어도(짧은 진동 두 번), 가까이 와서 글씨를 읽을 수 있게 되면 "읽는 중"부터예요
+        // (읽기 시작한 박스에 계속 "가까이"라고 하면 더 다가가다 라벨이 잘려요). 그 뒤로 6초가 지나도 이름이 안 나오면 다시 "가까이"
+        val activity = launch()
+        val far = bar("CT85M4445556", len = MIN_TEXT_L - 50f)
+        frame(activity, listOf(far))
+        advance(DONE_WAIT_MS + 100)
+        idle()
+        assertEquals(TWO_BUZZES, vibration())
+        frame(activity, listOf(far)) // 진동이 올 때까지 멀리 있었어요
+        activity.onFrame(listOf(far), 0.5f, LiveScanActivity.NUMBER)
+        idle()
+        assertEquals(listOf(MarkKind.CLOSER), marks(activity, "4445556"))
+        val near = bar("CT85M4445556", len = MIN_TEXT_L)
+        frame(activity, listOf(near))
+        assertEquals(1, reader.reads.get())
+        activity.onFrame(listOf(near), 0.5f, LiveScanActivity.NUMBER)
+        idle()
+        assertEquals(listOf(MarkKind.PENDING), marks(activity, "4445556"))
+        assertTrue("${texts(root(activity))}", texts(root(activity)).contains(LiveScanActivity.TEXT_READING))
+        advance(DONE_WAIT_MS + 100)
+        activity.onFrame(listOf(near), 0.5f, LiveScanActivity.NUMBER)
+        idle()
+        assertEquals(listOf(MarkKind.CLOSER), marks(activity, "4445556"))
+    }
+
+    @Test fun labelHoveringAtTheSmallLimitStillTurnsAmber() {
+        // 후속 검토: 작게 보였다 크게 보였다 하는 박스(문턱에서 오락가락)는 읽은 횟수를 이어서 세요. 다 보이는 라벨을 여섯 번 읽어도 안 정해지면
+        // 방금 작게 보였어도 "가까이"예요(작게 보일 때마다 다시 세면 끝없이 "읽는 중"이에요)
+        val activity = launch()
+        val far = bar("CT85M4445556", len = MIN_TEXT_L - 50f)
+        val near = bar("CT85M4445556", len = MIN_TEXT_L)
+        frame(activity, listOf(far))
+        advance(DONE_WAIT_MS + 100)
+        idle()
+        assertEquals(TWO_BUZZES, vibration())
+        var guard = 0
+        while (reader.reads.get() < 6) {
+            if (guard++ > 50) throw AssertionError("여섯 번이 안 돼요: ${reader.reads.get()}")
+            frame(activity, listOf(far))
+            advance(READ_GAP_MS + 100)
+            frame(activity, listOf(near))
+        }
+        frame(activity, listOf(far))
+        frame(activity, listOf(near)) // 방금 작게 보였다가 다시 크게 보여요(읽은 지 얼마 안 돼서 또 읽지는 않아요)
+        assertEquals(6, reader.reads.get())
+        activity.onFrame(listOf(near), 0.5f, LiveScanActivity.NUMBER)
+        idle()
+        assertEquals(listOf(MarkKind.CLOSER), marks(activity, "4445556"))
+    }
+
+    @Test fun sixSecondsWithoutANameTurnTheMarkAmber() {
+        // 후속 검토 C2: 여섯 번을 다 못 읽었어도 6초를 기다려 이름이 안 나오면(짧은 진동 두 번) 그 박스가 노랑 "가까이"가 돼요
+        val activity = launch()
+        val plain = bar("CT85M7778889")
+        frame(activity, listOf(plain))
+        activity.onFrame(listOf(plain), 0.5f, LiveScanActivity.NUMBER)
+        idle()
+        assertEquals(listOf(MarkKind.PENDING), marks(activity, "7778889"))
+        advance(DONE_WAIT_MS + 100)
+        idle()
+        assertEquals(TWO_BUZZES, vibration())
+        assertTrue("여섯 번을 다 읽기 전이에요: ${reader.reads.get()}", reader.reads.get() < 6)
+        activity.onFrame(listOf(plain), 0.5f, LiveScanActivity.NUMBER)
+        idle()
+        assertEquals(listOf(MarkKind.CLOSER), marks(activity, "7778889"))
+        assertEquals("노란 표시 박스 1대는 더 가까이 비춰 주세요", overlay(activity).statusText)
+    }
+
+    /** 박스 둘([first] 먼저)을 목록에 넣고, 넣었다는 안내가 내려간 뒤의 화면을 만들어요(번호 표시와 네모 아래 안내를 보려고). */
+    private fun showTwo(activity: LiveScanActivity, first: RawRead, second: RawRead) {
+        val both = listOf(first, second)
+        frame(activity, both)
+        advance(LiveScanActivity.CONFIRM_PAUSE_MS + 100) // 새 폰을 넣고 쉬는 1초가 지나게
+        frame(activity, both)
+        advance(1600) // "번호 읽음" 안내가 내려간 뒤
+        activity.onFrame(both, 0.5f, LiveScanActivity.NUMBER)
+        idle()
+    }
+
+    @Test fun closerBoxComesBeforeTheReadingOne() {
+        // 후속 검토 C2: 네모 아래 안내의 차례. 노랑 "가까이" 박스가 있으면 파랑 "읽는 중" 박스가 있어도 더 가까이 비추라고 해요
+        val activity = launch()
+        showTwo(activity, bar("CT85M4445556", cy = 200f, len = MIN_TEXT_L - 50f), bar("CT85M7778889", cy = 500f))
+        assertEquals(listOf(MarkKind.CLOSER), marks(activity, "4445556"))
+        assertEquals(listOf(MarkKind.PENDING), marks(activity, "7778889"))
+        assertEquals("노란 표시 박스 1대는 더 가까이 비춰 주세요", overlay(activity).statusText)
+        assertEquals(GuideOverlay.YELLOW, overlay(activity).statusColor)
+    }
+
+    @Test fun readingBoxComesBeforeTheCutOne() {
+        // 후속 검토 C2: 파랑 "읽는 중" 박스가 있으면 노랑 "라벨 잘림" 박스가 있어도 기다리라고 해요(훑는 동안 가장자리 박스는 늘 잘려 보여요)
+        val activity = launch()
+        showTwo(activity, bar("CT85M4445556", cy = 60f, len = 300f), bar("CT85M7778889", cy = 500f))
+        assertEquals(listOf(MarkKind.CUT), marks(activity, "4445556"))
+        assertEquals(listOf(MarkKind.PENDING), marks(activity, "7778889"))
+        assertEquals("라벨 글씨 읽는 중 · 초록 ✔가 될 때까지 가만히 비춰 주세요", overlay(activity).statusText)
+        assertEquals(GuideOverlay.WHITE, overlay(activity).statusColor)
     }
 
     @Test fun cutOffReadsAreCountedApart() {
@@ -437,6 +625,27 @@ class LiveFinalTest {
         assertEquals(0, reader.reads.get())
         val shown = texts(root(activity))
         assertTrue("$shown", shown.contains("갤럭시 Z 폴드8 울트라 · ${LiveScanActivity.MODEL_ONLY_CUT_HINT}"))
+    }
+
+    @Test fun hintUnderTheNumberFollowsTheLabel() {
+        // 후속 검토 X1: 번호 밑 줄의 안내는 그 박스의 라벨이 지금 어떻게 보이는지를 따라가요(글씨를 읽은 때에만 바뀌면 번호 표시와 다른 말을 해요).
+        // 라벨이 화면 밖이던 박스가 멀리서 다 보이게 되면(멀어서 글씨는 안 읽어요) "라벨이 다 보이게"가 "더 가까이"로 바뀌어요
+        val activity = launch()
+        val l = 220f
+        frame(activity, listOf(labelBar(FakeLabel.galaxy("AYE1112223"), "DATA_MATRIX", 240f + MATRIX_U * l, 40f + MATRIX_V * l, len = MATRIX_SIZE * l)))
+        assertTrue("${texts(root(activity))}", texts(root(activity)).contains("갤럭시 Z 폴드8 울트라 · ${LiveScanActivity.MODEL_ONLY_CUT_HINT}"))
+        frame(activity, listOf(square("AYE1112223", l = MIN_TEXT_L - 50f)))
+        assertEquals(0, reader.reads.get())
+        assertTrue("${texts(root(activity))}", texts(root(activity)).contains("갤럭시 Z 폴드8 울트라 · ${LiveScanActivity.MODEL_ONLY_HINT}"))
+    }
+
+    @Test fun colourlessCodeNameWithACutLabelAsksForTheWholeLabel() {
+        // 후속 검토 C2: 색이 빠진 이름(색이 둘일 수 있는 이통사 코드)의 박스도 라벨이 잘려 있으면 라벨이 다 보이게 비추라고 해요
+        assertNull(ModelBook.load(learnedFile(), repair = false).put("SMS931EB", ModelName("갤럭시 S25", "", "256GB")))
+        val activity = launch()
+        frame(activity, listOf(bar("SMS931EB1112223", cy = 120f, len = 300f)))
+        val shown = texts(root(activity))
+        assertTrue("$shown", shown.contains("갤럭시 S25 256GB · 색은 라벨이 다 보이게 비추면 읽어요"))
     }
 
     @Test fun colourlessCodeNameKeepsReadingTheLabel() {

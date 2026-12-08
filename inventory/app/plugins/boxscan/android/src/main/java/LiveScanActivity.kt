@@ -239,6 +239,16 @@ class LiveScanActivity : AppCompatActivity() {
      */
     private val textPartial: MutableSet<String> = ConcurrentHashMap.newKeySet()
 
+    /** 라벨 글씨를 읽을 수 없게 보인 마지막 때([at], ms)와, 글씨 칸이 잘려 보인 마지막 때까지 다 보이는 라벨을 읽은 횟수([whole]). */
+    private class OffSeen(val at: Long, val whole: Int)
+
+    /**
+     * 번호 → 그 라벨 글씨를 읽을 수 없게 보인 마지막 때(후속 검토 C6. 작업 스레드가 적고 화면 스레드가 읽어요): 글씨 칸이 영상 밖으로 잘려 보였거나
+     * ([textBlocked]·[textPartial]) 멀어서 작게 보였어요([textSmall]). 그러다 읽을 수 있게 된 라벨은 그 뒤로 읽어 본 만큼만 쳐요([triedEnough]).
+     * 읽은 횟수는 잘려 보인 때에만 다시 세요. 작게 보인 때는 시간만 다시 재요(작게 보였다 크게 보였다 하는 박스가 끝없이 "읽는 중"이 되지 않게).
+     */
+    private val lastOff = ConcurrentHashMap<String, OffSeen>()
+
     /**
      * 이름이 다 나온 번호들(완성본, [LabelNames.complete]. 고친 폰은 읽힌 번호도). 화면 스레드가 [render]에서 통째로 바꾸고,
      * 번호 표시(초록 ✔)와 작업 스레드(글씨 읽는 차례: 이런 번호는 가장 나중에 읽어요)가 읽어요.
@@ -253,6 +263,9 @@ class LiveScanActivity : AppCompatActivity() {
 
     /** 아래 칸에 지금 보여 주는 글씨 읽기 상태(바뀌면 다시 그려요). */
     private var shownTextState: TextState? = null
+
+    /** 아래 칸의 번호 밑 줄을 그릴 때 본 마지막 폰의 라벨 모양([hintKey]. 바뀌면 다시 그려요, 후속 검토 X1). 화면 스레드만 써요. */
+    private var shownHint = 0
 
     /**
      * "끝" 신호를 기다리는 폰들(사장님 제안. 0.1.0 시험4부터 잇달아 넣은 폰을 함께 기다려요, [DoneWait]): 자동으로 들어간 폰 번호와 마지막으로 넣은 시각.
@@ -878,6 +891,7 @@ class LiveScanActivity : AppCompatActivity() {
      * 글씨 칸은 [textTarget]으로 정해요(0.1.0 시험5: 갤럭시는 조금 잘린 칸도, 네모 코드로만 읽힌 번호는 네모 코드 자리로 찾은 칸도 읽어요).
      * 칸을 못 정한 번호(줄 칸 가운데가 영상 밖)는 읽지 않고 [textBlocked]에 적어요.
      * 조금 잘린 칸을 읽는 번호는 [textPartial]에 적고, 그 읽기는 따로 세요([LabelTracker.wantsRead], 완성본 검토 S1).
+     * 글씨를 읽을 수 없게 보인 때(칸이 잘림·작게 보임)는 [lastOff]에 적어요(후속 검토 C6: 그러다 읽을 수 있게 된 라벨은 그때부터 다시 읽어 본 뒤에야 "가까이"예요).
      * 완성본: 멀어서 라벨이 작게 보이는 갤럭시 번호([MIN_TEXT_L])는 읽지 않고 [textSmall]에 적어요(틀리게 읽은 표가 쌓이지 않게).
      * 이름이 이미 다 나온 번호([namedNumbers])는 가장 나중에 읽고, 가까이 온 번호는 다시 읽어요([LabelTracker.pick]).
      * 엔진이 준비되지 않았으면 준비만 부탁해요.
@@ -891,6 +905,7 @@ class LiveScanActivity : AppCompatActivity() {
         val ready = LinkedHashMap<String, Pair<String, TextTarget>>() // 번호 → (브랜드, 글씨 칸)
         val scales = HashMap<String, Float>() // 번호 → 이번 영상에서 본 라벨 크기(번호 바코드 길이, 픽셀)
         val seen = HashSet<String>()
+        val now = SystemClock.elapsedRealtime()
         for (r in found) {
             val (brand, number) = phoneNumberOf(r.raw, r.format) ?: continue
             if (!seen.add(number)) continue
@@ -899,16 +914,23 @@ class LiveScanActivity : AppCompatActivity() {
             if (target == null) {
                 textBlocked += number
                 textPartial -= number
+                lastOff[number] = OffSeen(now, labels.whole(number))
                 continue
             }
             textBlocked -= number
             if (brand == "갤럭시" && target.axis.length < MIN_TEXT_L) {
                 textSmall += number
                 textPartial -= number
+                lastOff[number] = OffSeen(now, lastOff[number]?.whole ?: 0)
                 continue
             }
             textSmall -= number
-            if (target.partial) textPartial += number else textPartial -= number
+            if (target.partial) {
+                textPartial += number
+                lastOff[number] = OffSeen(now, labels.whole(number))
+            } else {
+                textPartial -= number
+            }
             ready[number] = brand to target
             scales[number] = target.axis.length
         }
@@ -1220,6 +1242,9 @@ class LiveScanActivity : AppCompatActivity() {
         if (touchesList(keysChanged)) {
             listChanged()
             render()
+        } else if (hintKey(phones.items.lastOrNull()) != shownHint) {
+            // 후속 검토 X1: 마지막 폰의 라벨이 보이는 모양이 바뀌었으면 번호 밑 줄도 다시 그려요(번호 표시·네모 아래 안내와 다른 말을 하지 않게)
+            render()
         }
         // 읽힌 바코드에 음영(사장님 제안): 여러 박스를 비출 때 어느 것이 읽혔는지 바로 보이게.
         // 폰 번호는 이름이 다 나왔으면 초록 + "✔ 번호"(완성본: 아직이면 파랑 "읽는 중", 노랑 "가까이"·"라벨 잘림", [numberMark]),
@@ -1232,7 +1257,7 @@ class LiveScanActivity : AppCompatActivity() {
                     val kind = if (number == null) {
                         MarkKind.OTHER
                     } else {
-                        val closer = number in textSmall || labels.attempts(number) >= TEXT_HINT_AFTER || number in noName
+                        val closer = number in textSmall || triedEnough(number)
                         numberMark(
                             removed = phones.isRemoved(number),
                             textReady = ready,
@@ -1265,6 +1290,7 @@ class LiveScanActivity : AppCompatActivity() {
         }
         // 끝 신호([doneCheck]). 마지막 폰이 아닌 앞 박스가 아직 이름이 없으면 아래 칸에 그렇다고 보여요(진동 올 때까지 대고 있게)
         val othersUnnamed = doneCheck(items, lines, textState).count { it != last?.number }
+        shownHint = hintKey(last) // 끝 신호를 본 뒤에 적어요(두 번 울린 폰은 번호 밑 줄이 달라져요)
         // 글씨 읽기를 못 쓰는 동안(부품 내려받는 중, 플레이 서비스가 없는 폰)에는 그렇다고 한 줄 보여요
         textNote.text = when (textState) {
             TextState.PREPARING -> TEXT_PREPARING
@@ -1316,7 +1342,7 @@ class LiveScanActivity : AppCompatActivity() {
     /**
      * 이름이 덜 나온 박스의 번호 밑 줄 끝에 붙이는 말(완성본 검토 S2·S4): 색이 빠진 이름이면 색, 모델만 알면 색·용량을 어떻게 하면 읽는지.
      * 그 박스의 라벨 글씨 칸이 화면 밖으로 나가 있으면([textBlocked]·[textPartial]) "더 가까이"가 아니라 라벨이 다 보이게 비추라고 해요.
-     * 아래 칸을 그릴 때([render]) 한 번 정해요(번호 표시와 네모 아래 안내는 영상마다 다시 봐요).
+     * 아래 칸을 그릴 때([render]) 정해요. 그 박스의 라벨이 보이는 모양이 바뀌면 다시 그려요([hintKey], 후속 검토 X1).
      */
     private fun moreHint(p: Phone, line: ModelLine): String {
         val n = labelNumber(p)
@@ -1354,17 +1380,45 @@ class LiveScanActivity : AppCompatActivity() {
 
     /**
      * 이름이 아직 없는 폰의 번호 밑 줄(글씨 읽기를 쓸 수 있을 때): 읽는 중이면 "라벨 글씨 읽는 중".
-     * 글씨 칸이 영상 밖이거나 방향을 몰라 못 읽고 있거나, [TEXT_HINT_AFTER]번 읽어도 안 정해지거나,
-     * [DONE_WAIT_MS]를 기다려도 이름이 안 나와서 짧게 두 번 울렸으면([noName]) 라벨 글씨가 보이게 비춰 달라고 해요.
+     * 글씨 칸이 영상 밖이거나 방향을 몰라 못 읽고 있거나, 읽을 만큼 읽어도 안 정해졌으면([triedEnough]: [TEXT_HINT_AFTER]번 읽었거나
+     * [DONE_WAIT_MS]를 기다려서 짧게 두 번 울렸어요) 라벨 글씨가 보이게 비춰 달라고 해요.
      */
     private fun readingText(p: Phone): String {
         val n = labelNumber(p)
         return when {
             n in textBlocked -> TEXT_SHOW_LABEL
             n in textSmall -> TEXT_COME_CLOSER // 완성본: 멀어서 글씨를 안 읽고 있어요
-            labels.attempts(n) >= TEXT_HINT_AFTER || p.number in noName -> TEXT_SHOW_LABEL
+            triedEnough(n, p.number) -> TEXT_SHOW_LABEL
             else -> TEXT_READING
         }
+    }
+
+    /**
+     * 번호 [n]의 라벨 글씨를 읽을 만큼 읽어 봤는지(화면 스레드. 번호 표시의 노랑과 번호 밑 줄이 같이 봐요). [listed] = 목록의 번호(고친 폰은 [n]과 달라요).
+     * [TEXT_HINT_AFTER]번 읽어도 안 정해졌거나, [DONE_WAIT_MS]를 기다려도 이름이 안 나와서 짧게 두 번 울렸으면([noName]) 읽을 만큼 읽은 것이에요.
+     * 후속 검토 C6: 라벨 글씨를 읽을 수 없게 보이다가([lastOff]: 칸이 잘림·작게 보임) 읽을 수 있게 된 박스는 그때부터 다시 봐요. 잘린 채 읽은 횟수나
+     * 못 읽는 채로 기다린 시간으로 "가까이"라고 하면, 너무 가까이 댔다가 물러난 사람이 다시 다가가서 라벨이 또 잘리고, 멀리 있다가 다가와서 이제 막 읽기 시작한
+     * 박스에도 계속 "가까이"예요. 그래서 그런 박스는 다 보이는 라벨을 [TEXT_HINT_AFTER]번 읽었거나(잘려 보인 마지막 때부터), 그만 읽는 박스이거나
+     * ([LabelTracker.givenUp]: 더 읽지 않는데 "읽는 중"이라고 하지 않아요), 두 번 울린 박스가 읽을 수 있게 된 뒤로 [DONE_WAIT_MS]가 지났을 때만이에요.
+     * 지금 조금 잘려 보이는 박스([textPartial])는 잘린 읽기까지 세요(완성본 검토 S1).
+     */
+    private fun triedEnough(n: String, listed: String = n): Boolean {
+        val waited = listed in noName
+        if (n in textPartial) return waited || labels.attempts(n) >= TEXT_HINT_AFTER
+        val off = lastOff[n] ?: return waited || labels.attempts(n) >= TEXT_HINT_AFTER
+        return labels.whole(n) - off.whole >= TEXT_HINT_AFTER || labels.givenUp(n) ||
+            (waited && SystemClock.elapsedRealtime() - off.at >= DONE_WAIT_MS)
+    }
+
+    /**
+     * 마지막 폰의 번호 밑 줄이 달라지는 것들(화면 스레드, 후속 검토 X1): 그 라벨 글씨 칸이 화면 밖인지·조금 잘렸는지·작게 보이는지, 읽을 만큼 읽어 봤는지.
+     * 번호 표시와 네모 아래 안내는 영상마다 다시 보는데 아래 칸은 글씨를 읽었을 때만 다시 그려서, 그 사이에는 서로 다른 말을 했어요.
+     */
+    private fun hintKey(p: Phone?): Int {
+        p ?: return 0
+        val n = labelNumber(p)
+        return (if (n in textBlocked) 1 else 0) or (if (n in textPartial) 2 else 0) or (if (n in textSmall) 4 else 0) or
+            (if (triedEnough(n, p.number)) 8 else 0)
     }
 
     /** [목록]: 읽은 폰 전체(최근 것이 위). 줄을 누르면 고치기, ✕는 지우기. */

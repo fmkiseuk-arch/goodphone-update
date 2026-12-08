@@ -174,6 +174,20 @@
     live.label_keys = { CY02M: { ...s26, label_key: 'SM-S942NZKE', sources: ['0000008'] } };
     fake['plugin:boxscan|pending_result'] = () => ({ live, import: null, unreadable: 0 });
   }
+  if (CASE === 'doubtcolour') {
+    // 후속 검토 P1: 색이 둘일 수 있는 이통사 모델 코드(SMS931EB)의 박스 둘. 같은 모델 코드 박스의 라벨에서 옮긴 이름(⑤)에는 색이 없어요.
+    // 상품 바코드 이름을 옮기지 않을 박스(label_doubt)도 그 이름뿐이면 처음 보는 상품 바코드 칸에서 색을 적을 수 있어야 해요
+    fake.inv_status = () => status({ signed_in: false, me: null, work_line: '' });
+    const navy = { model: '갤럭시 S25', colour: '네이비', capacity: '256GB' };
+    const own = phone({ number: '0000011', raw: 'SMS931EB0000011W', code: 'SMS931EB', gtin: '8800000000015', label: { ...navy, key: 'SM-S931NDBE' } });
+    const doubted = phone({ number: '0000012', raw: 'SMS931EB0000012X', code: 'SMS931EB', gtin: '8800000000022', label_doubt: true });
+    const live = scan([own, doubted], 'tok-doubtcolour');
+    live.label_keys = {
+      SMS931EB: { model: '갤럭시 S25', colour: '', capacity: '256GB', label_key: null, sources: ['0000011'] },
+      8800000000015: { ...navy, label_key: 'SM-S931NDBE', sources: ['0000011'] },
+    };
+    fake['plugin:boxscan|pending_result'] = () => ({ live, import: null, unreadable: 0 });
+  }
   if (CASE === 'login') {
     fake.inv_status = () => status({ signed_in: false, me: null, work_line: '' });
     fake.inv_login = () => wait(2000).then(() => reject({ code: 'bad_credentials', message: '이름이나 비밀번호가 맞지 않아요', retry_after_s: null }));
