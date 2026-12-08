@@ -65,7 +65,9 @@ class LabelParseTest {
         val s947 = galaxy("I-S947NZVAKOD-", "#88 / 코발트 바이올렛", "연월: (256GB)")!!
         assertEquals("SM-S947NZVA", s947.vote)
         assertEquals(ModelName("갤럭시 S26+", "코발트 바이올렛", "256GB"), s947.name)
-        assertTrue(s947.sure)
+        // S26 울트라(S948N)의 A도 256GB라서 숫자 하나 차이 모델이에요(0.1.0): 모델 코드가 없으면 두 번 같게 읽혀야 해요
+        assertFalse(s947.sure)
+        assertTrue(galaxy("I-S947NZVEKOD-", "#88 / 코발트 바이올렛", "연월: (512GB)")!!.sure)
         val spaced = galaxy("SM-A175NZAAKOC", "이 통 사 용 / 그레이 8", "제 조 연 월 : (12868)")!!
         assertTrue(spaced.sure)
         assertEquals(ModelName("갤럭시 A17", "그레이", "128GB"), spaced.name)
@@ -84,7 +86,7 @@ class LabelParseTest {
 
     @Test
     fun truncatedColourStillSure() {
-        val cut = galaxy("SM-S947NZVAKOD", "자가유통용 / 코발트 바이올", "(256GB)")!!
+        val cut = galaxy("SM-S942NZVEKOD", "자가유통용 / 코발트 바이올", "(256GB)")!!
         assertTrue(cut.sure)
         assertEquals("코발트 바이올렛", cut.name.colour)
         // 티타늄(3자)은 티타늄 블랙(5자)의 60%라서 맞는지 알 수 없어요(티타늄 제트블랙일 수도): 표가 없어요(어긋난 것도 아니라서 의심도 아니에요)
@@ -150,8 +152,10 @@ class LabelParseTest {
         assertTrue(galaxy(*a17, code = "SMA175AA")!!.sure)
         // 번호 바코드의 모델 코드(SM + 모델 4자 + 메모리 + 색 둘째 글자)와 모델 4자가 달라요
         assertTrue(galaxy(*a17, code = "SMA165AA")!!.doubt)
-        // 메모리 글자가 달라요
-        assertTrue(galaxy(*a17, code = "SMA175EA")!!.doubt)
+        // 메모리 글자의 용량이 달라요(코드 F = 512GB ↔ 라벨 E = 256GB)
+        assertTrue(galaxy("SM-S942NZVEKOD", "이통사용 / 코발트 바이올렛", "(256GB)", code = "SMS942FV")!!.doubt)
+        // 코드의 메모리 글자를 모르면 용량은 견주지 않아요(0.1.0: 코드와 라벨의 메모리 글자가 다를 수 있어요. 이통사 폴드 코드 A ↔ 라벨 P)
+        assertFalse(galaxy(*a17, code = "SMA175EA")!!.doubt)
         // 색 둘째 글자가 달라요
         assertTrue(galaxy(*a17, code = "SMA175AK")!!.doubt)
         // 표에 없는 모델도 모델 코드와 맞춰 봐요
