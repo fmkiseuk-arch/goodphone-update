@@ -167,3 +167,51 @@ fun iphoneReadsWhenLineCentreInFrame() {
 - [ ] **Step 2:** 커밋 — 메시지 `스펙: 0.1.0 시험 20대 라벨 인식 고치기`.
 - [ ] **Step 3:** 전체 시험: Kotlin 전체, `cd inventory && cargo test -p goodphone-client --locked`, `cd inventory/app && node --check ui/app.js && node --test ui-test/static.test.mjs`. Expected: 모두 PASS(숫자를 원장에 적어요).
 - [ ] **Step 4:** 시험 APK를 지난번처럼 다시 빌드해요(`GOODPHONE_INV_URL=https://inv.example.com bash inventory/scripts/build-apk.sh --arm64`, 열쇠 상자 `~/.goodphone/scan-test.jks`, 비밀번호는 출력하지 않아요). 확인: arm64-v8a만, 7,400,000바이트 아래, versionName 0.1.0, versionCode 1000, 인증서 SHA-256 `0f4ebc46c9fe372d2fc929ccba066c56ef4970e2eb7b5ad25821e7b20de8b0bb`. 숫자와 APK 경로를 원장에 적어요.
+
+## 덧붙임 (사장님 제안, 2026-12-08): 진동은 "끝났을 때"
+
+사장님: "찍히면 진동오잖아요 그걸로 완료되면 진동주는걸로해요 그럼 이 규칙을 모르는 사람도 진동 올 때까지 대고 있을 거니까요."
+지금은 번호 바코드가 읽히는 순간 '삑' + 진동이라, 사람들이 거기서 떼고 라벨 글씨가 한두 번밖에 안 읽혀요(0.1.0 시험의 한 번 읽힌 박스들).
+
+규칙(제 판단으로 정한 것 포함):
+- 바코드가 읽혀 목록에 들어가는 순간: 소리·진동 없음(화면의 ✔ 번호·반짝임은 그대로).
+- 그 폰의 이름이 나오면(찍는 화면 번호 밑 줄이 이름, `ModelState.NAMED`, 어느 길로 나온 이름이든): 지금의 '삑' + 진동(80ms) 한 번 = "끝".
+- 글씨 읽기를 못 쓰는 동안(`TextState`가 `READY`가 아님): 읽히는 순간 바로 '삑' + 진동(지금 그대로. 기다려도 소용없어요).
+- 읽힌 뒤 [DONE_WAIT_MS] = 6000ms가 지나도 이름이 안 나오면: 짧은 진동 두 번(소리 없음) = "이름은 못 읽었어요, 넘어가도 돼요". 그 폰의 번호 밑 줄은 `TEXT_SHOW_LABEL`. 읽기는 지금처럼 뒤에서 계속돼요(나중에 정해져도 다시 울리지 않아요: 폰마다 신호는 한 번).
+- 한 폰을 기다리는 중에 다음 폰이 들어오면(또는 그 폰을 지우거나 고치면) 앞 폰의 신호는 조용히 버려요.
+- 사진 찍기·사진에서 읽기의 신호(`signal()` 1453줄 근처)는 그대로예요.
+
+### Task 5: 끝났을 때 울리기 (`ScanDone.kt`, `LiveScanActivity`)
+
+**Files:**
+- Create: `inventory/app/plugins/boxscan/android/src/main/java/ScanDone.kt`
+- Modify: `inventory/app/plugins/boxscan/android/src/main/java/LiveScanActivity.kt` (`onFrame`의 자동 넣기, `render`, `signal`, 닫을 때 예약 지우기)
+- Test: `inventory/app/plugins/boxscan/android/src/test/java/ScanDoneTest.kt`(새), `LiveTextTest.kt`
+
+**Interfaces:** Produces:
+```kotlin
+enum class Done { WAIT, NAMED, NO_NAME }
+const val DONE_WAIT_MS = 6000L
+/** 읽힌 폰 하나를 [waitedMs] 기다린 지금 울릴 신호: 이름이 나왔거나 글씨 읽기를 못 쓰면 NAMED, 기다린 시간이 다 되면 NO_NAME, 아니면 WAIT. */
+fun doneSignal(named: Boolean, textReady: Boolean, waitedMs: Long): Done
+```
+
+- [ ] **Step 1: 시험 쓰기**
+  - `ScanDoneTest`: `doneSignal(true, true, 0) == NAMED`, `doneSignal(false, false, 0) == NAMED`, `doneSignal(false, true, 0) == WAIT`, `doneSignal(false, true, 5999) == WAIT`, `doneSignal(false, true, 6000) == NO_NAME`, `doneSignal(true, true, 9000) == NAMED`.
+  - `LiveTextTest`(Robolectric `ShadowVibrator`로 봐요. 한 번 진동과 두 번 진동을 가를 수 있는 값(`milliseconds`·`pattern`·효과 목록 등, 4.18.1에 있는 것)으로 단언해요):
+    - `vibratesWhenNamedNotWhenRead`: 라벨 글씨가 두 번 읽혀야 정해지는 박스(이 파일의 `settlesAfterTwoReads` 꼴)를 찍어요. 번호가 들어간 직후엔 진동 없음, 이름이 나온 뒤 진동 한 번(80ms). 그 뒤 6초를 더 지나도 진동이 더 없음.
+    - `vibratesTwiceWhenNoName`: 글씨가 안 읽히는 박스(엔진이 빈 줄을 돌려줌)를 찍고 시계를 6초 넘게 보내요(`ShadowSystemClock.advanceBy` + 메인 루퍼 `idleFor`/`idle`). 두 번 진동 한 번, 번호 밑 줄은 `TEXT_SHOW_LABEL`.
+    - `liveWithoutEngine`(있는 시험)에 단언 하나: 글씨 읽기를 못 쓰면 읽히는 순간 진동 한 번(지금 그대로).
+- [ ] **Step 2: 돌려서 틀리는 것 보기** — `--tests 'kr.goodphone.boxscan.ScanDoneTest'`(빈 몸통 `= Done.WAIT`로 컴파일되게 하고 단언 FAIL), `--tests 'kr.goodphone.boxscan.LiveTextTest'`(새 둘 FAIL: 읽히는 순간 진동함).
+- [ ] **Step 3: 고치기**
+  - `ScanDone.kt`: 위 Interfaces 그대로. KDoc에 사장님 제안 한 줄.
+  - `LiveScanActivity`: 자동 넣기(`onFrame`의 `signal()`)를 "기다리는 폰"(번호 + 들어간 시각)으로 바꾸고, `guideLayer.postDelayed(doneTick, DONE_WAIT_MS + 30)`(예약은 하나만. `statusTick`과 같은 꼴). `render()`에서 마지막 폰이 기다리는 폰이면 `doneSignal(named, textState == READY, now - since)`을 보고 NAMED → `signal()`, NO_NAME → 새 `signalNoName()`(두 번 짧은 진동, 소리 없음: API 26+ `VibrationEffect.createWaveform(longArrayOf(0, 60, 120, 60), -1)`, 아래는 `vibrate(longArrayOf(...), -1)`), 둘 다 기다리는 폰을 지워요. 마지막 폰이 기다리는 폰이 아니면 조용히 지워요. 기다림이 끝난(NO_NAME) 폰의 번호 밑 줄은 `readingText`가 `TEXT_SHOW_LABEL`을 내게 해요. `over()`이거나 닫을 때 `doneTick`을 지워요.
+  - KDoc: `onFrame`("새 폰 번호면 목록에 넣고 '삑'" → 끝났을 때 울림), `signal()`, 새 함수들.
+- [ ] **Step 4: 돌려서 통과 보기** — 두 클래스 PASS, 그다음 Kotlin 전체 PASS(진동 때를 기대하던 기존 시험이 있으면 Ruling으로 적어요).
+- [ ] **Step 5: 커밋** — 이 덧붙임을 계획 파일 끝에 붙여서 같이 커밋해요. 메시지 `찍는 화면: 진동은 바코드가 읽힐 때가 아니라 이름이 나왔을 때(6초 안에 못 읽으면 짧게 두 번)·사장님 제안`.
+
+### Task 6: 스펙 한 줄과 시험 APK
+
+- [ ] **Step 1:** Task 4에서 더한 스펙 블록에 "끝났을 때 울리기" 규칙을 3줄로 더하고 커밋(`스펙: 이름이 나왔을 때 울리기`).
+- [ ] **Step 2:** 전체 시험(Task 4 Step 3과 같은 셋) PASS.
+- [ ] **Step 3:** Task 4 Step 4의 시험 APK 빌드와 확인(이제 여기서 해요).
