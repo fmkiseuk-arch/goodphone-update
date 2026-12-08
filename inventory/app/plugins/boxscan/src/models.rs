@@ -65,6 +65,9 @@ pub struct Phone {
   pub label_doubt: Option<bool>,
   /// 0.0.14부터: 모델 코드가 색 하나를 정해요(결과 화면이 코드 열쇠 이름에 색상 칸을 보여요). 예전 결과는 비어 있어요.
   pub code_one_colour: Option<bool>,
+  /// 0.1.0부터: 모델 코드만으로 앱 표에서 낸 이름 `{model, colour, capacity}`(이름 찾는 순서 ⑥ "모델 코드"). 없으면 null, 예전 결과도 비어 있어요.
+  /// 그대로 날라요(화면이 읽어요).
+  pub code_name: Option<serde_json::Value>,
   /// 0.1.0부터: 번호를 꺼낸 바코드의 종류(`CODE_128`·`CODE_39`·`DATA_MATRIX` 등). 직접 넣기·고침과 예전 결과는 비어 있어요.
   pub format: Option<String>,
   /// 0.1.0부터: 자기 라벨의 갤럭시 색 줄이 자가유통용이에요(통신사를 미리 고르는 데만 써요). 예전 결과는 비어 있어요.

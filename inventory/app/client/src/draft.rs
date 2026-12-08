@@ -183,6 +183,7 @@ pub fn unit_of(p: &DraftPhone, photos: Vec<Value>) -> Value {
         "label_key": opt(label_key),
         "code": opt(s.code.as_deref().and_then(|c| clean_text(c, FIELD_MAX))),
         "code_one_colour": s.code_one_colour.unwrap_or(false),
+        "code_name": s.code_name.clone().unwrap_or(Value::Null),
         "app_model": app_model_of(p),
         "photos": photos,
     })

@@ -97,6 +97,18 @@ async function main() {
     check(await button('그냥 찍기(0단계 시험)').isVisible(), '로그인 화면에 [그냥 찍기(0단계 시험)]가 없어요');
     await clean(step);
 
+    step = '1b. ⑥ 모델 코드 이름(code_name)';
+    await open('codename');
+    await visible('result');
+    await page.locator('#naming-list article.naming[data-key="SMS942EK"]').waitFor();
+    const byCode = page.locator('#units article.card[data-i="0"]');
+    check((await byCode.locator('.model').textContent()) === '갤럭시 S26 코발트 바이올렛 256GB', `모델 코드 이름이 카드에 없어요: ${await byCode.locator('.model').textContent()}`);
+    check((await byCode.locator('.from').textContent()) === '모델 코드' && await byCode.locator('.from').isVisible(), '모델 코드 이름의 출처가 "모델 코드"가 아니에요');
+    check((await page.locator('#naming-list article.naming[data-key="SMS942EV"]').count()) === 0, '이름이 나온 모델 코드가 이름 붙이기에 남았어요');
+    // code_name 칸이 없는 예전 결과의 폰은 지금처럼(처음 보는 모델, 이름 붙이기)
+    check((await page.locator('#units article.card[data-i="1"] .model').textContent()) === '처음 보는 모델', 'code_name이 없는 폰의 모델 줄이 달라졌어요');
+    await clean(step);
+
     step = '2. 로그인';
     await open('login');
     await visible('inv-login');

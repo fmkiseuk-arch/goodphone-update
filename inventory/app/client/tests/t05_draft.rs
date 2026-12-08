@@ -89,7 +89,8 @@ fn unit_mapping_matches_contract() {
     };
     let u = one(json!({"brand":"갤럭시","number":"0000001","source":"자동","raw":galaxy_raw("0000001") + "\u{1d}",
                        "format":"CODE_128","photo":"/x/label-1.jpg","gtin":"8800000000015","doubt":false,
-                       "code":"SMA175AA","code_one_colour":true}));
+                       "code":"SMA175AA","code_one_colour":true,
+                       "code_name":{"model":"갤럭시 A17","colour":"그레이","capacity":"128GB"}}));
     assert_eq!(u["brand"], "samsung");
     assert_eq!(u["number"], "0000001");
     assert_eq!(u["read"], "auto");
@@ -99,6 +100,8 @@ fn unit_mapping_matches_contract() {
     assert_eq!(u["gtin_doubt"], false);
     assert_eq!(u["code"], "SMA175AA");
     assert_eq!(u["code_one_colour"], true);
+    // 0.1.0: 모델 코드만으로 앱 표에서 낸 이름(⑥)도 그대로 날라요
+    assert_eq!(u["code_name"], json!({"model":"갤럭시 A17","colour":"그레이","capacity":"128GB"}));
     assert_eq!(u["carrier"], "SKT");
     assert_eq!(u["defect"], false);
     assert_eq!(u["note"], Value::Null);
@@ -106,6 +109,7 @@ fn unit_mapping_matches_contract() {
 
     let u = one(json!({"brand":"아이폰","number":"testsn0001","source":"직접","raw":apple_raw("TESTSN0001"),"format":"CODE_128"}));
     assert_eq!(u["brand"], "apple");
+    assert_eq!(u["code_name"], Value::Null);
     assert_eq!(u["number"], "TESTSN0001");
     assert_eq!(u["read"], "manual");
     assert_eq!(u["raw"], Value::Null);
