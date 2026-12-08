@@ -462,4 +462,51 @@ class LabelParseTest {
         assertEquals("IPHONE|18 PRO|BLACK|256GB", r.vote)
         assertEquals("MXYZ4KH/A", LabelParse.parse("아이폰", lines("MXYZ4KHJA IPhone Air, Space Black, 512GB"))!!.key)
     }
+
+    @Test fun iphoneUnitMisreadsAndLostI() {
+        fun read(t: String) = LabelParse.parse("아이폰", lines(t))
+        // 0.1.0 시험: 단위 G8, 앞 I가 빠진 Phone
+        assertEquals("IPHONE|AIR|SPACE BLACK|512GB", read("MG2Q4KH/A IPhone Air, Space Black, 512G8 Model A3517")!!.vote)
+        assertEquals("IPHONE|AIR|SPACE BLACK|512GB", read("MG2Q4KH/A Phone Air, Space Black, 512GB Model A3517")!!.vote)
+        assertEquals("IPHONE|17|BLACK|256GB", read("MG6J4KH/A lPhone 17, Black, 2566B Model A3520")!!.vote)
+        assertEquals("IPHONE|17 PRO|SILVER|1TB", read("1Phone 17 Pro, Silver, 1T8")!!.vote)
+        assertEquals("IPHONE|17|BLACK|256GB", read("|Phone 17, Black, 25668")!!.vote)
+        assertFalse(read("Phone Air, Space Black, 512G8")!!.sure)   // 아이폰은 늘 한 표
+        assertNull(read("Air, Space Black, 512GB"))                   // PHONE이 없으면 아니에요
+        assertNull(read("Phone Air, Space Black, 500G8"))             // 없는 용량
+        assertNull(read("Phone Air, Space Black"))                    // 용량이 없으면 아니에요
+    }
+
+    @Test fun galaxyDroppedRepeatedDigit() {
+        // 0.1.0 시험: SM-F776NZWAKOD가 두 번 다 SM-F76NZWAKOD로(겹친 7 하나 빠짐). 숫자 하나를 겹친 표 모델 가운데 색 코드·메모리 글자가 맞는 것이 하나뿐이면 한 표
+        val r = voted(galaxy("SM-F76NZWAKOD", "자가유통용 / 크림", "(256GB)"))
+        assertEquals("SM-F776NZWA", r.vote)
+        assertEquals("SM-F776NZWA", r.key)
+        assertEquals(ModelName("갤럭시 Z 플립8", "크림", "256GB"), r.name)
+        assertFalse(r.sure)
+        // 현장 두 읽기 그대로(번호 줄은 뺐어요): 둘 다 같은 표가 돼요
+        assertEquals("SM-F776NZWA", voted(galaxy("SM-F76NZWAKOD", "자가유용용 7크림", "(258GB)", "제초면 : 202609")).vote)
+        assertEquals("SM-F776NZWA", voted(galaxy("SM-F76NZWAKOD", "자가유름용/크림", "256GB)", "제초면 : 202609")).vote)
+        // 모델 코드가 맞다고 하면 아는 색(지금 규칙 그대로)
+        assertTrue(voted(galaxy("SM-F76NZWAKOD", "자가유통용 / 크림", "(256GB)", code = "SMF776AW")).sure)
+        // ZK는 플립7(F766N)·플립8(F776N) 둘 다 있어서 어느 것인지 몰라요
+        assertNull(galaxy("SM-F76NZKAKOD", "자가유통용 / 그라파이트", "(256GB)"))
+        // 고친 모델에 없는 색 코드·메모리 글자면 아니에요
+        assertNull(galaxy("SM-F76NZXAKOD", "자가유통용 / 크림", "(256GB)"))
+        assertNull(galaxy("SM-F76NZWXKOD", "자가유통용 / 크림", "(256GB)"))
+        // SM이 안 읽힌 줄은 고치지 않아요
+        assertNull(galaxy("F76NZWAKOD", "자가유통용 / 크림", "(256GB)"))
+        // 바르게 읽힌 줄은 그대로(고치기를 거치지 않아요)
+        assertTrue(voted(galaxy("SM-F776NZWAKOD", "자가유통용 / 크림", "(256GB)")).sure)
+    }
+
+    @Test fun colourAfterSlashReadAsSeven() {
+        // 색 줄의 `/`가 `7`로 읽힘(`자가유용용 7크림`): `용` 뒤 `7`도 나눔 글자예요
+        assertEquals(ModelName("갤럭시 Z 플립8", "크림", "256GB"), voted(galaxy("SM-F776NZWAKOD", "자가유용용 7크림", "(256GB)")).name)
+        assertEquals(ModelName("갤럭시 Z 플립8", "크림", "256GB"), voted(galaxy("SM-F776NZWAKOD", "이통사용 7크림", "(256GB)")).name)
+        // `/`가 있는 줄은 그대로
+        assertTrue(voted(galaxy("SM-F776NZWAKOD", "자가유통용 / 크림", "(256GB)")).sure)
+        // `용` 없이 `7` 뒤 한글은 색 줄이 아니에요
+        assertNull(galaxy("SM-F776NZWAKOD", "제조 7크림", "(256GB)"))
+    }
 }

@@ -75,7 +75,8 @@ import kotlin.math.max
  * - 카메라는 화면 위쪽에 영상 전체로 보이고, 가운데 **가이드 네모**에 라벨을 맞춰요. 아래에는 **작은 칸**(방금 읽은 번호, 몇 대, 버튼).
  * - 읽기: ① 영상 전체를 빠르게 읽고(갤럭시·네모 바코드는 여기서 읽혀요) ② 번호가 안 나오면 가이드 네모 안을
  *   2배로 키워서(기울었으면 곧게 세우면서) 읽어요([readLabel]). 아이폰 일련번호 바코드는 3~4도만 기울어도 ①에서 안 읽혀요.
- * - 새 폰을 넣으면 '삑' + 1초 쉬어요(맞는지 볼 시간). 틀리면 [고치기]·[지우기], 안 읽히면 [직접 넣기]·[사진으로 읽기].
+ * - 새 폰을 넣으면 1초 쉬어요(맞는지 볼 시간). 틀리면 [고치기]·[지우기], 안 읽히면 [직접 넣기]·[사진으로 읽기].
+ *   '삑' + 진동은 그 폰의 이름이 나왔을 때예요(6초 안에 안 나오면 짧은 진동 두 번, 글씨 읽기를 못 쓰면 바로. 사장님 제안, [doneSignal]).
  * - 확대는 [1×][2×][3×] 버튼(처음 2배)과 두 손가락. 어두우면 [손전등]. 안 읽히면 [화면 저장]으로 그 순간 영상을 사진첩에 남겨요.
  * - 번호가 처음 읽힌 순간의 라벨 사진을 남겨요(사장님: 사진과 일련번호를 같이 보내기). 읽힌 바코드에 초록 음영과
  *   "✔ 번호"를 그려서 저장하고, 결과에 폰마다 사진 경로를 붙여요. [직접 넣기]는 누른 순간의 네모 안을 남겨요.
@@ -220,6 +221,15 @@ class LiveScanActivity : AppCompatActivity() {
 
     /** 아래 칸에 지금 보여 주는 글씨 읽기 상태(바뀌면 다시 그려요). */
     private var shownTextState: TextState? = null
+
+    /**
+     * "끝" 신호를 기다리는 폰(사장님 제안, [doneSignal]): 자동으로 들어간 폰의 번호와 들어간 시각. 화면 스레드만 써요.
+     * 신호를 울리거나, 다음 폰이 들어오거나 그 폰을 지우거나 고치면(마지막 폰이 아니게 되면) 지워요. 폰마다 신호는 한 번이에요.
+     */
+    private var waiting: Pair<String, Long>? = null
+
+    /** 기다려도 이름이 안 나와서 짧게 두 번 울린 폰 번호: 번호 밑 줄이 [TEXT_SHOW_LABEL]이에요(읽기는 뒤에서 계속돼요). 화면 스레드만 써요. */
+    private val noName = HashSet<String>()
     private val phones = PhoneList()
     private val started = SystemClock.elapsedRealtime()
     private val savedFrames = AtomicInteger(0)
@@ -812,7 +822,8 @@ class LiveScanActivity : AppCompatActivity() {
     /**
      * 작업 스레드(0.0.14): 이번 영상에 보이는 번호 가운데 라벨 이름이 아직 안 정해졌고 가장 덜 읽은 번호를 골라, 그 라벨 글씨 칸을
      * 바로 세워 잘라 글씨 스레드에 넘겨요(영상을 닫기 전에 불러야 해요). 읽는 중이면 넘기지 않아요(한 번에 하나).
-     * 방향을 모르는 번호(데이터매트릭스로만 읽힘)와 글씨 칸이 영상 밖인 번호는 읽지 않고 [textBlocked]에 적어요.
+     * 방향을 모르는 번호(데이터매트릭스로만 읽힘)와 글씨 칸이 영상 밖인 번호는 읽지 않고 [textBlocked]에 적어요
+     * ([textInFrame]: 갤럭시는 줄 칸 네 귀퉁이가 하나라도 밖이면, 아이폰은 줄 칸 가운데가 밖이면. 0.1.0 시험에서 가까이 찍은 아이폰이 아예 안 읽혔어요).
      * 엔진이 준비되지 않았으면 준비만 부탁해요.
      */
     private fun offerText(proxy: ImageProxy, found: List<RawRead>, rot: Int, uprightW: Int, uprightH: Int) {
@@ -828,7 +839,7 @@ class LiveScanActivity : AppCompatActivity() {
             if (!seen.add(number)) continue
             val win = TextWindows.of(brand) ?: continue
             val axis = textAxis(found, number)
-            if (axis == null || !windowInFrame(axis, win, uprightW, uprightH)) {
+            if (axis == null || !textInFrame(brand, axis, win, uprightW, uprightH)) {
                 textBlocked += number
                 continue
             }
@@ -1027,6 +1038,9 @@ class LiveScanActivity : AppCompatActivity() {
 
     private val statusTick = Runnable { refreshStatus() }
 
+    /** 기다리는 폰([waiting])의 시간이 다 되면 아래 칸을 다시 그려서 신호를 봐요([render]). 예약은 하나만 둬요. */
+    private val doneTick = Runnable { if (!over()) render() }
+
     /** 네모 아래 안내를 잠깐([holdMs]) 바꿔요(사진 읽기 결과 등). */
     private fun showMessage(text: String, holdMs: Long = 4000) {
         message = text
@@ -1052,7 +1066,10 @@ class LiveScanActivity : AppCompatActivity() {
         if (next != Long.MAX_VALUE) guideLayer.postDelayed(statusTick, next - now + 30)
     }
 
-    /** 화면 스레드: 읽은 바코드를 기록하고, 새 폰 번호면 목록에 넣고 '삑'. */
+    /**
+     * 화면 스레드: 읽은 바코드를 기록하고, 새 폰 번호면 목록에 넣어요. '삑' + 진동은 넣는 순간이 아니라 그 폰이 끝났을 때예요
+     * (사장님 제안: 이름이 나오면 한 번, [DONE_WAIT_MS] 안에 안 나오면 짧게 두 번, 글씨 읽기를 못 쓰면 바로. [render]가 [doneSignal]로 봐요).
+     */
     internal fun onFrame(found: List<RawRead>, k: Float, state: Int) {
         // [완료]를 누른 뒤 늦게 온 결과는 버려요(닫힌 화면에서 소리를 내다 앱이 꺼지지 않게). 목록을 이미 건넨 화면도 마찬가지예요.
         if (over()) return
@@ -1073,7 +1090,10 @@ class LiveScanActivity : AppCompatActivity() {
                     pauseUntil = now + CONFIRM_PAUSE_MS
                     okText = "✔ $brand $number"
                     okUntil = now + 1500
-                    signal()
+                    // 울리지 않고 기다려요(앞 폰의 신호는 조용히 버려요). 시간이 다 되면 doneTick이 다시 그려요
+                    waiting = number to now
+                    guideLayer.removeCallbacks(doneTick)
+                    guideLayer.postDelayed(doneTick, DONE_WAIT_MS + 30)
                     render(flash = true)
                     known = null
                     break
@@ -1127,6 +1147,7 @@ class LiveScanActivity : AppCompatActivity() {
         }
         textNote.visibility = if (textState == TextState.READY) View.GONE else View.VISIBLE
         if (last == null) {
+            waiting = null // 기다리던 폰을 지웠어요: 조용히 버려요
             latestNumber.text = "아직 없어요"
             latestHow.text = "라벨을 네모 안에 맞추면 여기에 번호가 나와요"
             latestHow.setTypeface(null, Typeface.NORMAL)
@@ -1138,6 +1159,7 @@ class LiveScanActivity : AppCompatActivity() {
             // 이름 찾는 순서(0.0.14): 자기 라벨 → 이름표의 상품 바코드 → 같은 상품 바코드 박스 → 이름표의 모델 코드 → 같은 모델 코드 박스.
             val (model, source) = LabelNames.line(labelNames(items)[last.number], modelKeys.keysFor(last), modelBook, LineStyle.LIVE)
             val named = model.state == ModelState.NAMED
+            doneCheck(last, named, textState)
             val name = model.text + (source?.let { " · $it" } ?: "")
             latestHow.text = when (last.source) {
                 "직접" -> "직접 넣었어요" + (if (named) " · $name" else "")
@@ -1163,12 +1185,36 @@ class LiveScanActivity : AppCompatActivity() {
     }
 
     /**
+     * 화면 스레드: 마지막 폰 [last]가 "끝" 신호를 기다리는 폰이면 [doneSignal]을 보고 울려요([render]가 이름을 정한 뒤에 불러요).
+     * NAMED는 '삑' + 진동 한 번([signal]), NO_NAME은 짧은 진동 두 번([signalNoName])이고 둘 다 기다림을 끝내요.
+     * 마지막 폰이 기다리는 폰이 아니면(다음 폰이 들어옴, 그 폰을 지우거나 고침) 조용히 버려요.
+     */
+    private fun doneCheck(last: Phone, named: Boolean, textState: TextState) {
+        val (number, since) = waiting ?: return
+        if (last.number != number || last.source != "자동") {
+            waiting = null
+            return
+        }
+        when (doneSignal(named, textState == TextState.READY, SystemClock.elapsedRealtime() - since)) {
+            Done.WAIT -> return
+            Done.NAMED -> signal()
+            Done.NO_NAME -> {
+                noName += number
+                signalNoName()
+            }
+        }
+        waiting = null
+        guideLayer.removeCallbacks(doneTick)
+    }
+
+    /**
      * 이름이 아직 없는 폰의 번호 밑 줄(글씨 읽기를 쓸 수 있을 때): 읽는 중이면 "라벨 글씨 읽는 중".
-     * 글씨 칸이 영상 밖이거나 방향을 몰라 못 읽고 있거나, [TEXT_HINT_AFTER]번 읽어도 안 정해지면 라벨 글씨가 보이게 비춰 달라고 해요.
+     * 글씨 칸이 영상 밖이거나 방향을 몰라 못 읽고 있거나, [TEXT_HINT_AFTER]번 읽어도 안 정해지거나,
+     * [DONE_WAIT_MS]를 기다려도 이름이 안 나와서 짧게 두 번 울렸으면([noName]) 라벨 글씨가 보이게 비춰 달라고 해요.
      */
     private fun readingText(p: Phone): String {
         val n = labelNumber(p)
-        return if (n in textBlocked || labels.attempts(n) >= TEXT_HINT_AFTER) TEXT_SHOW_LABEL else TEXT_READING
+        return if (n in textBlocked || labels.attempts(n) >= TEXT_HINT_AFTER || p.number in noName) TEXT_SHOW_LABEL else TEXT_READING
     }
 
     /** [목록]: 읽은 폰 전체(최근 것이 위). 줄을 누르면 고치기, ✕는 지우기. */
@@ -1458,11 +1504,23 @@ class LiveScanActivity : AppCompatActivity() {
         if (closing) settleAndDeliver() // [완료]를 누르고 이 사진을 기다리던 중이었어요
     }
 
+    /**
+     * '삑' + 진동 한 번(80ms) = 끝. 찍는 화면은 그 폰의 이름이 나왔을 때(또는 글씨 읽기를 못 쓰면 들어간 순간, [doneCheck]),
+     * 사진 찍기·사진에서 읽기는 새 번호가 들어왔을 때 울려요.
+     */
     private fun signal() {
         beep?.startTone(ToneGenerator.TONE_PROP_BEEP, 100)
         val vibrator = getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator ?: return
         if (Build.VERSION.SDK_INT >= 26) vibrator.vibrate(VibrationEffect.createOneShot(80, VibrationEffect.DEFAULT_AMPLITUDE))
         else @Suppress("DEPRECATION") vibrator.vibrate(80)
+    }
+
+    /** 짧은 진동 두 번(소리 없음) = 이름은 못 읽었어요, 넘어가도 돼요([DONE_WAIT_MS]를 기다려도 이름이 안 나온 폰, [doneCheck]). */
+    private fun signalNoName() {
+        val vibrator = getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator ?: return
+        val pattern = longArrayOf(0, 60, 120, 60)
+        if (Build.VERSION.SDK_INT >= 26) vibrator.vibrate(VibrationEffect.createWaveform(pattern, -1))
+        else @Suppress("DEPRECATION") vibrator.vibrate(pattern, -1)
     }
 
     /**
@@ -1521,6 +1579,7 @@ class LiveScanActivity : AppCompatActivity() {
         if (over()) return
         finished = true
         guideLayer.removeCallbacks(deliverNow)
+        guideLayer.removeCallbacks(doneTick)
         ui.removeCallbacks(saveSoon)
         drafts.close() // 줄 서 있던 임시 저장이 뒤늦게 파일을 되살리지 않게
         // 글씨 엔진의 상태는 닫기 전에 읽어요: 닫으면 '못 씀'이 돼서 보고서가 늘 UNAVAILABLE이 돼요(최종 검토 A1)
@@ -1574,7 +1633,10 @@ class LiveScanActivity : AppCompatActivity() {
         finished = true
         drafts.close()
         ui.removeCallbacks(saveSoon)
-        if (::guideLayer.isInitialized) guideLayer.removeCallbacks(deliverNow)
+        if (::guideLayer.isInitialized) {
+            guideLayer.removeCallbacks(deliverNow)
+            guideLayer.removeCallbacks(doneTick)
+        }
         dismissClosing()
         if (!isFinishing) finish()
         return true
@@ -1731,7 +1793,10 @@ class LiveScanActivity : AppCompatActivity() {
         manualShot = null
         // 마무리 창이 떠 있는 채로 화면이 사라지면(시스템이 닫음) 창과 예약을 치워요
         // (엔진을 못 켜서 화면을 만들기도 전에 닫힌 경우에는 가이드 화면이 없어요)
-        if (::guideLayer.isInitialized) guideLayer.removeCallbacks(deliverNow)
+        if (::guideLayer.isInitialized) {
+            guideLayer.removeCallbacks(deliverNow)
+            guideLayer.removeCallbacks(doneTick)
+        }
         dismissClosing()
         super.onDestroy()
     }

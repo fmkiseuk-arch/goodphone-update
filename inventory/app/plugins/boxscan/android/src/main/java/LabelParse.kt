@@ -61,7 +61,8 @@ object LabelParse {
 
     // ---- 갤럭시 ----
 
-    private class Sku(val model5: String, val colour: String, val storage: Char, val sm: Boolean) {
+    /** [repaired] = 겹친 숫자 하나가 빠진 모델 줄을 앱 표로 고친 것([repairedAt], 0.1.0). 늘 한 표예요. */
+    private class Sku(val model5: String, val colour: String, val storage: Char, val sm: Boolean, val repaired: Boolean = false) {
         val vote: String get() = "SM-$model5$colour$storage"
     }
 
@@ -95,7 +96,38 @@ object LabelParse {
         return Sku("$m0${digits.joinToString("")}$region", colour, storage, sm)
     }
 
-    /** 모델 줄 하나: `SM` 뒤(구분 글자 하나는 건너뛰어도 돼요)에서 먼저, 없으면 앱 표에 있는 모델이 나오는 곳에서. */
+    /**
+     * 겹친 숫자 하나가 빠진 모델 줄(0.1.0 시험: `SM-F776NZWAKOD`가 두 번 다 `SM-F76NZWAKOD`로): [t]의 [i]부터 7자
+     * = 모델 글자 + 숫자 2 + 지역 + 색 코드 2자 + 메모리 1자. 뒤에 숫자가 [SERIAL_DIGITS]자 넘게 이어지면 번호 글씨라서 받지 않아요([skuAt]과 같아요).
+     * 첫 숫자를 겹친 모델과 둘째 숫자를 겹친 모델 가운데 앱 표에 있고 그 색 코드·메모리 글자가 다 있는 것이 하나뿐일 때만 그 모델이에요
+     * (`ZK`처럼 플립7·플립8에 다 있으면 null). 고친 줄은 늘 한 표예요([Sku.repaired]).
+     */
+    private fun repairedAt(t: String, i: Int): Sku? {
+        if (i < 0 || i + 7 > t.length) return null
+        if (t.drop(i + 7).takeWhile { it.isDigit() }.length >= SERIAL_DIGITS) return null
+        val m0 = letterFix(t[i])
+        if (m0 !in 'A'..'Z') return null
+        val d1 = digitFix(t[i + 1])
+        val d2 = digitFix(t[i + 2])
+        if (d1 !in '0'..'9' || d2 !in '0'..'9') return null
+        val region = letterFix(t[i + 3])
+        if (region !in REGIONS) return null
+        val colour = "${letterFix(t[i + 4])}${letterFix(t[i + 5])}"
+        if (colour.any { it !in 'A'..'Z' }) return null
+        val storage = letterFix(t[i + 6])
+        if (storage !in 'A'..'Z') return null
+        val fits = listOf("$m0$d1$d1$d2$region", "$m0$d1$d2$d2$region").distinct().filter { m ->
+            val model = LabelTables.galaxy(m)
+            model != null && colour in model.colours && storage in model.storage
+        }
+        val model5 = fits.singleOrNull() ?: return null
+        return Sku(model5, colour, storage, sm = true, repaired = true)
+    }
+
+    /**
+     * 모델 줄 하나: `SM` 뒤(구분 글자 하나는 건너뛰어도 돼요)에서 먼저, 없으면 앱 표에 있는 모델이 나오는 곳에서.
+     * 둘 다 없을 때만 `SM` 뒤에서 겹친 숫자 하나가 빠진 모델 줄을 앱 표로 고쳐요([repairedAt], 0.1.0 시험 `SM-F76NZWAKOD` → `SM-F776NZWA`).
+     */
     private fun skuOf(text: String): Sku? {
         val t = text.uppercase().filterNot { it.isWhitespace() }
         var idx = t.indexOf("SM")
@@ -107,10 +139,16 @@ object LabelParse {
             val s = skuAt(t, i, sm = false) ?: continue
             if (LabelTables.galaxy(s.model5) != null) return s
         }
+        idx = t.indexOf("SM")
+        while (idx >= 0) {
+            for (skip in 0..1) repairedAt(t, idx + 2 + skip)?.let { return it }
+            idx = t.indexOf("SM", idx + 1)
+        }
         return null
     }
 
-    private val KO_COLOUR = Regex("(?:/|통사용|유통용|급제)\\s*[|/]?\\s*([가-힣][가-힣 ]*)")
+    /** 색 줄의 나눔 글자. 0.1.0 시험: `/`가 `7`로 읽힌 줄(`자가유용용 7크림`)도 받게 `용` 뒤 `7`도 나눔 글자예요(`/`가 있는 줄은 그대로). */
+    private val KO_COLOUR = Regex("(?:/|통사용|유통용|급제|용\\s*7)\\s*[|/]?\\s*([가-힣][가-힣 ]*)")
     /**
      * 괄호 안 용량. 단위는 `GB`가 `G8`·`6B`·`68`로, `G` 뒤 `B`가 `D`·`0`·`O`·`A`로(0.1.0: `(256GD)`·`(256G0)`·`(256Ga)`), `TB`가 `T8`로 읽힌 것도 받아요
      * (대문자로 바꾼 글에서 찾아요). 숫자는 있는 용량일 때만이에요.
@@ -297,6 +335,7 @@ object LabelParse {
      *   (색만으로는 S26·S26+를, 용량만으로는 같은 모델의 다른 색 코드를 가르지 못해요).
      *   아는 색(두 표)은 [code]가 맞다고 할 때, 또는 색이 같음이고 용량이 흐리지 않고 숫자 하나 차이인 표 모델과 색·용량까지 같은 SKU([LabelTables.lookalike])가 아닐 때예요.
      *   그 밖(색이 비슷함, 0.1.0: 짧은 색 오독처럼 색이 같음·비슷함이 아닌 것, 흐린 용량, 숫자 하나 차이 모델이 있는 SKU)은 한 표라서 두 번 같게 읽혀야 정해져요.
+     *   0.1.0 시험(20대): 겹친 숫자 하나가 빠져서 앱 표로 고친 모델 줄([Sku.repaired])도 [code]가 맞다고 하지 않으면 늘 한 표예요.
      *   보여 주는 색은 늘 표의 이름이에요.
      */
     private fun galaxy(lines: List<TextLine>, code: String?): LabelText? {
@@ -339,14 +378,19 @@ object LabelParse {
         if (readCapacity == null && !blurry && !watch) return null
         // 모델 코드가 맞다고 하면 아는 색. 아니면 색이 똑같이 읽혔고 용량이 흐리지 않고 숫자 하나 차이인 표 모델과 색·용량까지 같지 않을 때만이에요(최종 검토 C1)
         val codeOk = code != null && LabelTables.codeAgrees(code, sku.vote) == true
-        val sure = codeOk || (colour == Colour.SAME && !blurry && !LabelTables.lookalike(sku.model5, sku.colour, sku.storage))
+        val sure = codeOk || (!sku.repaired && colour == Colour.SAME && !blurry && !LabelTables.lookalike(sku.model5, sku.colour, sku.storage))
         return LabelText("갤럭시", sku.vote, sku.vote, name, sure = sure, selfDist = selfDist)
     }
 
     // ---- 아이폰 ----
 
+    /**
+     * 아이폰 줄(대문자로 바꾼 글): `iPhone` + 모델 + `,` + 색 + `,` + 용량.
+     * 0.1.0 시험(20대): 맨 앞 `i`가 빠지거나 `l`·`1`·`|`로 읽힌 `Phone`(`Phone Air`), 용량 단위 오독(`512G8`·`2566B`·`1T8`, 갤럭시 [CAPACITY]와 같은 모양)도 받아요.
+     * 모델·색·용량·쉼표 꼴은 그대로 다 있어야 해요.
+     */
     private val IPHONE = Regex(
-        "IPH[O0]NE\\s*((?:\\d{2}E?|AIR|SE)(?:\\s*(?:PRO\\s*MAX|PRO|PLUS|MINI))?)\\s*[,.]\\s*([A-Z(][A-Z() ]*?)\\s*[,.]\\s*(\\d{1,4})\\s*(GB|TB)",
+        "(?:[IL1|]\\s*)?PH[O0]NE\\s*((?:\\d{2}E?|AIR|SE)(?:\\s*(?:PRO\\s*MAX|PRO|PLUS|MINI))?)\\s*[,.]\\s*([A-Z(][A-Z() ]*?)\\s*[,.]\\s*(\\d{1,4})\\s*(G[B8D0OA]|6B|68|T[B8])",
     )
     /** 부품 번호(`MJRP4KH/A`). `/`가 `J`로 읽힌 것도 받아요(0.1.0, `…KHJA`). 열쇠는 늘 `…KH/A`로 적어요. */
     private val PART = Regex("\\b([A-Z0-9]{5})\\s*KH\\s*[/J]\\s*A\\b")
@@ -363,7 +407,7 @@ object LabelParse {
     private fun iphoneOf(m: MatchResult): Triple<String, String, String>? {
         val model = m.groupValues[1].replace(Regex("\\s+"), " ").trim()
         val colour = m.groupValues[2].replace(Regex("\\s+"), " ").trim()
-        val cap = capacity(m.groupValues[3].toIntOrNull() ?: return null, m.groupValues[4] == "TB") ?: return null
+        val cap = capacity(m.groupValues[3].toIntOrNull() ?: return null, m.groupValues[4].startsWith("T")) ?: return null
         if (colour.isEmpty()) return null
         return Triple(model, colour, cap)
     }

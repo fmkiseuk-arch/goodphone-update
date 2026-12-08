@@ -208,4 +208,18 @@ class TextLinkTest {
         assertTrue(windowInFrame(Axis(700f, 400f, 400f, 400f), g, 1000, 1000))
         assertFalse(windowInFrame(Axis(700f, 850f, 400f, 850f), g, 1000, 1000)) // 아래 귀퉁이가 밖
     }
+
+    @Test
+    fun iphoneReadsWhenLineCentreInFrame() {
+        // 0.1.0 시험: 아이폰 칸(바코드 길이의 2.8배)은 가까이 찍으면 귀퉁이가 나가서 아예 안 읽혔어요. 아이폰 줄은 앞(Phone)과 끝(용량 단위)이 다 있어야
+        // 표가 되니 잘린 줄이 다른 이름이 되지 않아요: 줄 칸 가운데가 영상 안이면 읽어요(밖은 흰색). 갤럭시는 그대로 네 귀퉁이 다예요.
+        val axis = Axis(400f, 600f, 700f, 600f) // 길이 300, 줄 칸 u -0.60 ~ 1.40 → x 370 ~ 970, 가운데 x 670
+        assertTrue(textInFrame("아이폰", axis, TextWindows.IPHONE, 1000, 1000))
+        assertFalse(windowInFrame(axis, TextWindows.IPHONE, 700, 1000))
+        assertTrue(textInFrame("아이폰", axis, TextWindows.IPHONE, 700, 1000))   // 오른쪽 귀퉁이만 밖
+        assertFalse(textInFrame("아이폰", axis, TextWindows.IPHONE, 600, 1000))  // 가운데도 밖
+        assertFalse(textInFrame("아이폰", Axis(400f, 100f, 700f, 100f), TextWindows.IPHONE, 1000, 1000)) // 줄이 영상 위로 나갔어요
+        assertFalse(textInFrame("갤럭시", axis, TextWindows.GALAXY, 620, 1000)) // 갤럭시는 귀퉁이 하나만 밖이어도 막혀요
+        assertTrue(textInFrame("갤럭시", axis, TextWindows.GALAXY, 1000, 1000))
+    }
 }

@@ -1,8 +1,10 @@
 package kr.goodphone.boxscan
 
+import android.content.Context
 import android.graphics.Rect
 import android.media.Image
 import android.os.Looper
+import android.os.Vibrator
 import android.view.View
 import android.view.ViewGroup
 import android.widget.Button
@@ -13,6 +15,7 @@ import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -23,6 +26,7 @@ import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
+import org.robolectric.shadows.ShadowVibrator
 import java.io.File
 import java.nio.ByteBuffer
 import java.util.concurrent.CountDownLatch
@@ -240,14 +244,78 @@ class LiveTextTest {
         settlesAfterTwoReads(FakeTextReader.S26_VIOLET_NEAR, "갤럭시 S26 코발트 바이올렛 256GB")
     }
 
+    /** 마지막 진동의 모양(Robolectric sdk 34): 한 번 진동 [ONE_BUZZ], 짧게 두 번 [TWO_BUZZES], 아직 없으면 null. 진동기 기록은 모든 화면이 같이 써요. */
+    private fun vibration(): List<Long>? =
+        shadowOf(RuntimeEnvironment.getApplication().getSystemService(Context.VIBRATOR_SERVICE) as Vibrator).pattern?.toList()
+
+    private val ONE_BUZZ = listOf(80L)
+    private val TWO_BUZZES = listOf(0L, 60L, 120L, 60L)
+
+    @Test fun vibratesWhenNamedNotWhenRead() {
+        // 사장님 제안: 진동은 번호가 읽힌 순간이 아니라 이름이 나왔을 때 한 번(80ms) = "끝". 진동 올 때까지 대고 있으면 라벨 글씨가 더 읽혀요.
+        // 두 번 같게 읽혀야 정해지는 박스(S26 코발트 바이올렛이 한 글자 다르게 읽힘)
+        reader = FakeTextReader(TextState.READY, FakeTextReader.S26_VIOLET_NEAR)
+        val activity = launch()
+        val bar = galaxyNumber(FakeLabel.S947)
+        engine.next = listOf(bar)
+        activity.analyze(WhiteFrame())
+        waitUntil("첫 읽기") { reader.reads.get() == 1 }
+        waitUntil("첫 읽기를 표에 넣음") { textIdle(activity) }
+        idle()
+        assertTrue("${texts(root(activity))}", texts(root(activity)).contains("갤럭시 4445556"))
+        assertNull("번호가 들어간 순간에는 안 울려요", vibration())
+        readUntil(activity, bar, 2)
+        waitUntil("두 번 읽힌 뒤의 라벨 이름") { texts(root(activity)).contains("갤럭시 S26 코발트 바이올렛 256GB · 라벨 글씨") }
+        assertEquals(ONE_BUZZ, vibration())
+        // 폰마다 신호는 한 번: 기다리는 시간이 지나도 더 울리지 않아요
+        ShadowVibrator.reset()
+        org.robolectric.shadows.ShadowSystemClock.advanceBy(java.time.Duration.ofMillis(DONE_WAIT_MS + 1000))
+        idle()
+        assertNull(vibration())
+    }
+
+    @Test fun vibratesTwiceWhenNoName() {
+        // 6초를 기다려도 이름이 안 나오면 짧은 진동 두 번(소리 없음) = "이름은 못 읽었어요, 넘어가도 돼요". 번호 밑 줄은 라벨 글씨가 보이게 비춰 달라고 해요
+        reader = FakeTextReader(TextState.READY, emptyList())
+        val activity = launch()
+        val bar = galaxyNumber(FakeLabel.galaxy("SMA186AA1112223")) // 앱 표에 없는 모델 코드: ⑥ 모델 코드 이름이 없어요
+        engine.next = listOf(bar)
+        activity.analyze(WhiteFrame())
+        waitUntil("첫 읽기") { reader.reads.get() == 1 }
+        waitUntil("첫 읽기를 표에 넣음") { textIdle(activity) }
+        idle()
+        assertNull("번호가 들어간 순간에는 안 울려요", vibration())
+        assertTrue("${texts(root(activity))}", texts(root(activity)).contains(LiveScanActivity.TEXT_READING))
+        org.robolectric.shadows.ShadowSystemClock.advanceBy(java.time.Duration.ofMillis(DONE_WAIT_MS - 500))
+        idle()
+        assertNull("아직 기다려요", vibration())
+        org.robolectric.shadows.ShadowSystemClock.advanceBy(java.time.Duration.ofMillis(600))
+        idle()
+        assertEquals(TWO_BUZZES, vibration())
+        assertTrue("${texts(root(activity))}", texts(root(activity)).contains(LiveScanActivity.TEXT_SHOW_LABEL))
+    }
+
+    @Test fun vibratesAtOnceWithoutEngine() {
+        // 글씨 읽기를 못 쓰면 기다려도 소용없어서 읽히는 순간 울려요(지금 그대로). 이름이 없는 박스도요
+        reader = FakeTextReader(TextState.UNAVAILABLE, emptyList())
+        val activity = launch()
+        engine.next = listOf(galaxyNumber(FakeLabel.galaxy("SMA186AA1112223")))
+        activity.analyze(WhiteFrame())
+        idle()
+        assertTrue("${texts(root(activity))}", texts(root(activity)).contains("갤럭시 1112223"))
+        assertEquals(ONE_BUZZ, vibration())
+    }
+
     @Test fun liveWithoutEngine() {
         for (state in listOf(TextState.UNAVAILABLE, TextState.PREPARING)) {
+            ShadowVibrator.reset() // 진동 기록은 화면 둘이 같이 써요
             reader = FakeTextReader(state, FakeTextReader.A17_GREY)
             val activity = launch()
             assertTrue("화면이 뜰 때 준비를 부탁해요", reader.prepares.get() >= 1)
             engine.next = listOf(galaxyNumber())
             activity.analyze(WhiteFrame())
             idle()
+            assertEquals("글씨 읽기를 못 쓰면 읽히는 순간 울려요", ONE_BUZZ, vibration())
             val shown = texts(root(activity))
             assertEquals(0, reader.reads.get())
             // 글씨 읽기 없이 열쇠·이름표로 찾아요. 0.1.0: 이름표에 없는 모델 코드도 앱 표에 있으면 ⑥ 모델 코드 이름(0.0.13 줄은 표로 못 낼 때만)
