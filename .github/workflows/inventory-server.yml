@@ -68,7 +68,7 @@ jobs:
     timeout-minutes: 30
     env:
       RUSTFLAGS: -C target-feature=+crt-static
-      HAS_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY != '' }}
+      HAS_SIGNING_KEY: ${{ secrets.YOUKEY != '' }}
     steps:
       - name: 서명 열쇠 확인
         if: env.HAS_SIGNING_KEY != 'true'
@@ -97,7 +97,7 @@ jobs:
         if: env.HAS_SIGNING_KEY == 'true'
         working-directory: inventory/server
         env:
-          UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
+          UPDATE_SIGNING_KEY: ${{ secrets.YOUKEY }}
         run: .\target\release\examples\update_key.exe pack target\release\goodphone-server.exe ${{ steps.ver.outputs.v }} out
       - name: 처음 설치용 zip
         if: env.HAS_SIGNING_KEY == 'true'

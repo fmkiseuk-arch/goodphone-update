@@ -14,7 +14,7 @@ use std::path::Path;
 use std::process::ExitCode;
 
 const KEY_FILE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/src/update/update_key.hex");
-const SEED_WARNING: &str = "이 글이 서명 열쇠예요. GitHub 비밀값 UPDATE_SIGNING_KEY에만 붙여 넣고, 저장소·드라이브·채팅방·파일에 두지 마세요.";
+const SEED_WARNING: &str = "이 글이 서명 열쇠예요. GitHub 비밀값 YOUKEY에만 붙여 넣고, 저장소·드라이브·채팅방·파일에 두지 마세요.";
 const USAGE: &str =
     "사용법: update_key keygen [--force] | update_key sign <exe.gz> <판> <out.json> | \
 update_key pack <exe> <판> <out_dir>";

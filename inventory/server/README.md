@@ -93,7 +93,7 @@ cargo build --release --locked
 **업데이트 서명 열쇠**
 
 - 모양: 씨앗은 소문자 16진수 64자(32바이트)예요. 서버와 서명 도구는 ring `Ed25519KeyPair::from_seed_and_public_key`로 씨앗과 공개 열쇠를 함께 읽어서, 짝이 틀리면 서명하지 않아요.
-- 흐름: 개발자가 Google Drive 커넥터로 `inventory/tools/keygen.html`을 사장님 드라이브에 올려요 → 사장님이 안내서 1절을 해요(비밀 열쇠는 GitHub 비밀값 `UPDATE_SIGNING_KEY`에만 들어가요) → 사장님이 보낸 공개 열쇠를 `src/update/update_key.hex`에 커밋해요. 저장소의 `update_key.hex`는 그 전까지 0 64자이고, 0이면 서버가 업데이트를 받지 않아요.
+- 흐름: 개발자가 Google Drive 커넥터로 `inventory/tools/keygen.html`을 사장님 드라이브에 올려요 → 사장님이 안내서 1절을 해요(비밀 열쇠는 GitHub 비밀값 `YOUKEY`에만 들어가요. 작업 흐름이 서명 도구에 환경 변수 `UPDATE_SIGNING_KEY`로 넘겨요) → 사장님이 보낸 공개 열쇠를 `src/update/update_key.hex`에 커밋해요. 저장소의 `update_key.hex`는 그 전까지 0 64자이고, 0이면 서버가 업데이트를 받지 않아요.
 - `cargo run --example update_key -- keygen`은 시험·예비용이에요. 사장님에게는 쓰지 않아요.
 - 열쇠 바꾸기: 사장님이 안내서 1절을 다시 해요 → 새 공개 열쇠로 `update_key.hex`를 커밋 → 새 zip → 이미 깐 PC는 그 zip으로 `설치.cmd` 메뉴 1(박힌 공개 열쇠가 바뀌어 저절로 업데이트가 안 돼요).
 
@@ -102,7 +102,7 @@ cargo build --release --locked
 - `.github/workflows/inventory-server.yml`(이름 **재고 서버**)은 이 가지에 push 하거나 손으로 돌릴 때만 돌아요. 릴리스·태그는 만들지 않아요.
 - Actions → **재고 서버** → 마지막 실행의 Actions 꾸러미 `goodphone-server-<판>`(파일 셋: `goodphone-server-<판>.exe.gz`, `.json`, `.zip`)을 받아요.
 - 개발자(관리 세션)가 Google Drive 커넥터로 사장님 드라이브 [재고 서버 업데이트]에 exe.gz·json·zip을 올려요. 커넥터로 만든 파일이라 출퇴근 `invMine_`이 받아들여요. 사장님은 올리지 않아요.
-- 비밀값 `UPDATE_SIGNING_KEY`가 아직 없으면 `package` 작업은 알림만 남기고 꾸러미를 만들지 않아요(작업은 빨갛게 되지 않아요).
+- 비밀값 `YOUKEY`가 아직 없으면 `package` 작업은 알림만 남기고 꾸러미를 만들지 않아요(작업은 빨갛게 되지 않아요).
 
 **시험 명령**
 

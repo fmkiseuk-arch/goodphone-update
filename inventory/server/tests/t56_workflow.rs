@@ -8,10 +8,18 @@ const WORKFLOW: &str = include_str!(concat!(
     "/../../.github/workflows/inventory-server.yml"
 ));
 
-/// 서명 단계의 비밀값 줄.
-const SIGN_ENV_LINE: &str = "          UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}";
+/// 사장님 안내서(1절)와 열쇠 만들기 화면이 쓰라고 하는 GitHub 비밀값 이름. 사장님이 이 이름으로 넣었어요
+/// (GitHub는 비밀값 이름을 바꾸거나 값을 보여 주지 않아서, 작업 흐름을 이 이름에 맞췄어요).
+const SECRET_NAME: &str = "YOUKEY";
+/// 서명 단계의 비밀값 줄(서명 도구는 환경 변수 `UPDATE_SIGNING_KEY`로 받아요).
+const SIGN_ENV_LINE: &str = "          UPDATE_SIGNING_KEY: ${{ secrets.YOUKEY }}";
 /// `package` 작업의 '열쇠가 있는지' 줄(값은 `true`·`false` 글뿐이에요).
-const HAS_KEY_LINE: &str = "      HAS_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY != '' }}";
+const HAS_KEY_LINE: &str = "      HAS_SIGNING_KEY: ${{ secrets.YOUKEY != '' }}";
+const GUIDE: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../docs/1단계-설치-안내.md"
+));
+const KEYGEN: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../tools/keygen.html"));
 const GATED: &str = "if: env.HAS_SIGNING_KEY == 'true'";
 const NOT_GATED: &str = "if: env.HAS_SIGNING_KEY != 'true'";
 
@@ -58,6 +66,15 @@ fn steps(job: &[&'static str]) -> Vec<Vec<&'static str>> {
 
 fn has(step: &[&str], needle: &str) -> bool {
     step.iter().any(|l| l.contains(needle))
+}
+
+/// 비밀값 이름이나 서명 도구의 환경 변수 이름이 나오는 줄이에요.
+fn names_key(l: &str) -> bool {
+    l.contains("UPDATE_SIGNING_KEY") || l.contains(SECRET_NAME)
+}
+
+fn has_key(step: &[&str]) -> bool {
+    step.iter().any(|l| names_key(l))
 }
 
 #[test]
@@ -108,11 +125,7 @@ fn secret_only_in_sign_step() {
     let all = lines();
     // `secrets.`은 정확히 두 번: 서명 단계의 env 줄과 '열쇠가 있는지' 줄.
     assert_eq!(WORKFLOW.matches("secrets.").count(), 2);
-    let named: Vec<&str> = all
-        .iter()
-        .copied()
-        .filter(|l| l.contains("UPDATE_SIGNING_KEY"))
-        .collect();
+    let named: Vec<&str> = all.iter().copied().filter(|l| names_key(l)).collect();
     assert_eq!(
         named,
         [HAS_KEY_LINE, SIGN_ENV_LINE],
@@ -127,10 +140,7 @@ fn secret_only_in_sign_step() {
     assert!(package[..first_step].contains(&HAS_KEY_LINE));
     // 비밀값이 든 단계는 하나: `update_key.exe pack`만 돌리고 `cargo`가 없어요.
     let package_steps = steps(&package);
-    let with_key: Vec<&Vec<&str>> = package_steps
-        .iter()
-        .filter(|s| has(s, "UPDATE_SIGNING_KEY"))
-        .collect();
+    let with_key: Vec<&Vec<&str>> = package_steps.iter().filter(|s| has_key(s)).collect();
     assert_eq!(with_key.len(), 1, "비밀값이 든 단계는 하나");
     let sign = with_key[0];
     assert!(sign.contains(&SIGN_ENV_LINE));
@@ -139,14 +149,12 @@ fn secret_only_in_sign_step() {
         .any(|l| l.trim_start().starts_with("run:") && l.contains("update_key.exe pack")));
     assert!(!has(sign, "cargo"), "서명 단계에서 cargo를 불러요");
     for job_name in ["test", "windows-e2e"] {
-        assert!(!job(job_name)
-            .iter()
-            .any(|l| l.contains("UPDATE_SIGNING_KEY")));
+        assert!(!job(job_name).iter().any(|l| names_key(l)));
     }
     // 그 앞에 비밀값 없이 서명 도구를 빌드해요.
     let sign_at = package_steps
         .iter()
-        .position(|s| has(s, "UPDATE_SIGNING_KEY"))
+        .position(|s| has_key(s))
         .expect("서명 단계");
     let tool = package_steps[..sign_at]
         .iter()
@@ -155,10 +163,10 @@ fn secret_only_in_sign_step() {
     assert!(tool
         .iter()
         .any(|l| l.trim() == "run: cargo build --locked --release --example update_key"));
-    assert!(!has(tool, "secrets.") && !has(tool, "UPDATE_SIGNING_KEY"));
+    assert!(!has(tool, "secrets.") && !has_key(tool));
     // 비밀값을 찍는 줄이 없어요.
     for l in &all {
-        if l.contains("UPDATE_SIGNING_KEY") || l.contains("secrets.") {
+        if names_key(l) || l.contains("secrets.") {
             let lower = l.to_ascii_lowercase();
             for bad in ["echo", "write-host", "write-output"] {
                 assert!(!lower.contains(bad), "{l}");
@@ -171,6 +179,29 @@ fn secret_only_in_sign_step() {
     assert_eq!(all[at + 2], "concurrency:");
 }
 
+/// 작업 흐름이 읽는 비밀값 이름이 사장님 안내서·열쇠 만들기 화면이 쓰라고 하는 이름과 같아요(다르면 열쇠를 넣어도
+/// 꾸러미가 "열쇠 없음"으로 건너뛰어져요. 2026-12-09에 그랬어요). 사장님 글에는 도구 안쪽 이름
+/// `UPDATE_SIGNING_KEY`가 나오지 않아요(헷갈려서 다른 이름으로 넣지 않게요).
+#[test]
+fn secret_name_matches_owner_docs() {
+    assert_eq!(
+        WORKFLOW.matches(&format!("secrets.{SECRET_NAME}")).count(),
+        2,
+        "작업 흐름이 비밀값 {SECRET_NAME}을 읽어요"
+    );
+    assert!(
+        GUIDE.contains(&format!("이름 칸에 `{SECRET_NAME}`를 쓰고")),
+        "안내서 1절의 비밀값 이름"
+    );
+    assert!(
+        KEYGEN.contains(&format!("이름 {SECRET_NAME}에만 붙여 넣어요")),
+        "열쇠 만들기 화면의 비밀값 이름"
+    );
+    for (name, text) in [("안내서", GUIDE), ("keygen.html", KEYGEN)] {
+        assert!(!text.contains("UPDATE_SIGNING_KEY"), "{name}");
+    }
+}
+
 /// 관리자 결정: 서명 열쇠가 아직 없으면 `package`는 첫 단계에서 한국어 알림만 남기고, 뒤 단계는 모두
 /// `HAS_SIGNING_KEY`가 `true`일 때만 돌아요(작업이 빨갛게 되지 않아요).
 #[test]
@@ -180,10 +211,7 @@ fn package_steps_gated_on_key() {
     let notice = &package_steps[0];
     assert!(notice.iter().any(|l| l.trim() == NOT_GATED), "{notice:?}");
     assert!(has(notice, "::notice"), "{notice:?}");
-    assert!(
-        !has(notice, "UPDATE_SIGNING_KEY") && !has(notice, "secrets."),
-        "{notice:?}"
-    );
+    assert!(!has_key(notice) && !has(notice, "secrets."), "{notice:?}");
     // 알림 글은 한국어예요.
     assert!(
         notice

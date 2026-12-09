@@ -94,7 +94,7 @@ fn guide_has_must_phrases() {
         "스마트 앱 컨트롤",
         "PC 옮기기",
         "지우기.cmd",
-        "UPDATE_SIGNING_KEY",
+        "YOUKEY",
         "재고 서버 업데이트",
         "재고 백업",
         "keygen.html",

@@ -286,7 +286,7 @@ fn keygen_page_is_offline() {
         "크롬이나 엣지 최신 버전에서 열어 주세요",
         "비밀 열쇠",
         "공개 열쇠",
-        "UPDATE_SIGNING_KEY",
+        "YOUKEY",
         "카카오톡",
         "async function gpMakeKeys(subtle)",
         "302e020100300506032b657004220420",

@@ -1,7 +1,7 @@
 //! 업데이트 판 정보의 서명(설계 11-3, 계획 3a Task 8): 판 정보 `{"v":1,"version","size","sha256","sig"}`의 `sig`는
 //! Ed25519 서명(소문자 16진수 128자)이고, 서명한 바이트는 `signed_bytes`예요. 공개 열쇠는 exe에 박힌
 //! `update_key.hex`(소문자 16진수 64자)이고, 서명 열쇠(씨앗 32바이트의 16진수 64자)는 GitHub 비밀값
-//! `UPDATE_SIGNING_KEY`에만 있어요. 작은 위수 점이나 표준이 아닌 인코딩의 공개 열쇠는 쓰지 않아요(`weak_key`).
+//! `YOUKEY`에만 있어요(서명 도구는 환경 변수 `UPDATE_SIGNING_KEY`로 받아요). 작은 위수 점이나 표준이 아닌 인코딩의 공개 열쇠는 쓰지 않아요(`weak_key`).
 
 pub mod fetch;
 pub mod install;
