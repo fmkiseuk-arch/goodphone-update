@@ -432,6 +432,7 @@ class LiveFinalTest {
         idle()
         assertEquals(listOf(MarkKind.CUT), marks(activity, "4445556"))
         val whole = bar("CT85M4445556")
+        advance(LiveScanActivity.OFF_HOLD_MS) // 나아진 모양은 0.7초 뒤에 화면에 반영해요(마지막 검토 B: 문턱에서 깜빡이지 않게)
         frame(activity, listOf(whole))
         activity.onFrame(listOf(whole), 0.5f, LiveScanActivity.NUMBER)
         idle()
@@ -455,6 +456,7 @@ class LiveFinalTest {
         frame(activity, listOf(out)) // 진동이 올 때까지 라벨이 화면 밖이었어요
         assertEquals(0, reader.reads.get())
         val whole = bar("CT85M4445556")
+        advance(LiveScanActivity.OFF_HOLD_MS) // 나아진 모양은 0.7초 뒤에 화면에 반영해요(마지막 검토 B)
         frame(activity, listOf(whole))
         assertEquals(1, reader.reads.get())
         activity.onFrame(listOf(whole), 0.5f, LiveScanActivity.NUMBER)
@@ -499,6 +501,7 @@ class LiveFinalTest {
         idle()
         assertEquals(listOf(MarkKind.CLOSER), marks(activity, "4445556"))
         val near = bar("CT85M4445556", len = MIN_TEXT_L)
+        advance(LiveScanActivity.OFF_HOLD_MS) // 나아진 모양은 0.7초 뒤에 화면에 반영해요(마지막 검토 B)
         frame(activity, listOf(near))
         assertEquals(1, reader.reads.get())
         activity.onFrame(listOf(near), 0.5f, LiveScanActivity.NUMBER)
@@ -512,8 +515,8 @@ class LiveFinalTest {
     }
 
     @Test fun labelHoveringAtTheSmallLimitStillTurnsAmber() {
-        // 후속 검토: 작게 보였다 크게 보였다 하는 박스(문턱에서 오락가락)는 읽은 횟수를 이어서 세요. 다 보이는 라벨을 여섯 번 읽어도 안 정해지면
-        // 방금 작게 보였어도 "가까이"예요(작게 보일 때마다 다시 세면 끝없이 "읽는 중"이에요)
+        // 후속 검토: 작게 보였다 크게 보였다 하는 박스(천천히 오락가락)는 읽은 횟수를 이어서 세요. 다 보이는 라벨을 여섯 번 읽어도 안 정해지면
+        // 조금 전에 작게 보였어도 "가까이"예요(작게 보일 때마다 다시 세면 끝없이 "읽는 중"이에요)
         val activity = launch()
         val far = bar("CT85M4445556", len = MIN_TEXT_L - 50f)
         val near = bar("CT85M4445556", len = MIN_TEXT_L)
@@ -525,15 +528,211 @@ class LiveFinalTest {
         while (reader.reads.get() < 6) {
             if (guard++ > 50) throw AssertionError("여섯 번이 안 돼요: ${reader.reads.get()}")
             frame(activity, listOf(far))
-            advance(READ_GAP_MS + 100)
+            advance(LiveScanActivity.OFF_HOLD_MS + 100) // 작게 보인 지 0.7초가 지나야 표시가 바뀌어요(마지막 검토 B)
             frame(activity, listOf(near))
+            activity.onFrame(listOf(near), 0.5f, LiveScanActivity.NUMBER)
+            idle()
+            if (reader.reads.get() < 6) assertEquals("${reader.reads.get()}번 읽음", listOf(MarkKind.PENDING), marks(activity, "4445556"))
         }
+        assertEquals(listOf(MarkKind.CLOSER), marks(activity, "4445556"))
+    }
+
+    @Test fun labelHoveringAtTheCutEdgeKeepsItsMark() {
+        // 마지막 검토 B: 라벨이 화면 가장자리에서 잘려 보였다 다 보였다 하면(손이 떨려서 영상마다 달라요) 번호 표시·네모 아래 안내·번호 밑 줄이
+        // 영상마다 바뀌어 깜빡였어요. 나아진 모양은 0.7초 이어져야 화면에 반영해요(읽기는 미루지 않아요): 그 전에는 "라벨 잘림" 그대로예요
+        val activity = launch()
+        val cut = bar("CT85M4445556", cy = 120f, len = 300f)
+        val whole = bar("CT85M4445556")
+        readUntil(activity, listOf(cut), 6)
+        advance(1600) // "번호 읽음" 안내가 내려간 뒤
+        frame(activity, listOf(cut))
+        activity.onFrame(listOf(cut), 0.5f, LiveScanActivity.NUMBER)
+        idle()
+        assertEquals(listOf(MarkKind.CUT), marks(activity, "4445556"))
+        assertTrue("${texts(root(activity))}", texts(root(activity)).contains(LiveScanActivity.TEXT_SHOW_LABEL))
+        repeat(3) {
+            advance(100)
+            frame(activity, listOf(whole)) // 다 보여요(잘려 보인 지 0.1초)
+            activity.onFrame(listOf(whole), 0.5f, LiveScanActivity.NUMBER)
+            idle()
+            assertEquals("${it + 1}번째", listOf(MarkKind.CUT), marks(activity, "4445556"))
+            assertEquals(LiveScanActivity.cutText(1), overlay(activity).statusText)
+            assertTrue("${texts(root(activity))}", texts(root(activity)).contains(LiveScanActivity.TEXT_SHOW_LABEL))
+            advance(100)
+            frame(activity, listOf(cut)) // 다시 잘려 보여요
+            activity.onFrame(listOf(cut), 0.5f, LiveScanActivity.NUMBER)
+            idle()
+            assertEquals("${it + 1}번째", listOf(MarkKind.CUT), marks(activity, "4445556"))
+        }
+        // 다 보이는 채로 0.7초가 지나면 그때부터 다시 봐요: 파랑 "읽는 중"
+        advance(LiveScanActivity.OFF_HOLD_MS)
+        frame(activity, listOf(whole))
+        activity.onFrame(listOf(whole), 0.5f, LiveScanActivity.NUMBER)
+        idle()
+        assertEquals(listOf(MarkKind.PENDING), marks(activity, "4445556"))
+        assertEquals(LiveScanActivity.READING_TEXT, overlay(activity).statusText)
+        assertTrue("${texts(root(activity))}", texts(root(activity)).contains(LiveScanActivity.TEXT_READING))
+        // 나빠진 모양은 바로 반영해요: 다시 잘려 보이면 그 영상에서 바로 "라벨 잘림"
+        frame(activity, listOf(cut))
+        activity.onFrame(listOf(cut), 0.5f, LiveScanActivity.NUMBER)
+        idle()
+        assertEquals(listOf(MarkKind.CUT), marks(activity, "4445556"))
+    }
+
+    @Test fun labelHoveringAtTheSmallLimitKeepsItsMark() {
+        // 마지막 검토 B: 멀어서 작게 보였다 읽을 만하게 보였다 하는 박스도 같아요. 읽을 수 있는 영상에서는 바로 읽지만(읽기는 미루지 않아요)
+        // 번호 표시·안내는 작게 보인 지 0.7초가 지나야 "읽는 중"으로 바뀌어요
+        val activity = launch()
+        val far = bar("CT85M4445556", len = MIN_TEXT_L - 50f)
+        val near = bar("CT85M4445556", len = MIN_TEXT_L)
         frame(activity, listOf(far))
-        frame(activity, listOf(near)) // 방금 작게 보였다가 다시 크게 보여요(읽은 지 얼마 안 돼서 또 읽지는 않아요)
-        assertEquals(6, reader.reads.get())
+        advance(1600) // "번호 읽음" 안내가 내려간 뒤
+        frame(activity, listOf(far))
+        activity.onFrame(listOf(far), 0.5f, LiveScanActivity.NUMBER)
+        idle()
+        assertEquals(listOf(MarkKind.CLOSER), marks(activity, "4445556"))
+        assertTrue("${texts(root(activity))}", texts(root(activity)).contains(LiveScanActivity.TEXT_COME_CLOSER))
+        advance(100)
+        frame(activity, listOf(near)) // 읽을 만하게 보여요(작게 보인 지 0.1초)
+        assertEquals("읽기는 미루지 않아요", 1, reader.reads.get())
         activity.onFrame(listOf(near), 0.5f, LiveScanActivity.NUMBER)
         idle()
         assertEquals(listOf(MarkKind.CLOSER), marks(activity, "4445556"))
+        assertEquals(LiveScanActivity.closerText(1), overlay(activity).statusText)
+        assertTrue("${texts(root(activity))}", texts(root(activity)).contains(LiveScanActivity.TEXT_COME_CLOSER))
+        advance(100)
+        frame(activity, listOf(far)) // 다시 작게 보여요
+        activity.onFrame(listOf(far), 0.5f, LiveScanActivity.NUMBER)
+        idle()
+        assertEquals(listOf(MarkKind.CLOSER), marks(activity, "4445556"))
+        // 읽을 만하게 보이는 채로 0.7초가 지나면 파랑 "읽는 중"
+        advance(LiveScanActivity.OFF_HOLD_MS)
+        frame(activity, listOf(near))
+        activity.onFrame(listOf(near), 0.5f, LiveScanActivity.NUMBER)
+        idle()
+        assertEquals(listOf(MarkKind.PENDING), marks(activity, "4445556"))
+        assertTrue("${texts(root(activity))}", texts(root(activity)).contains(LiveScanActivity.TEXT_READING))
+        // 나빠진 모양은 바로 반영해요: 다시 작게 보이면 그 영상에서 바로 "가까이"
+        frame(activity, listOf(far))
+        activity.onFrame(listOf(far), 0.5f, LiveScanActivity.NUMBER)
+        idle()
+        assertEquals(listOf(MarkKind.CLOSER), marks(activity, "4445556"))
+    }
+
+    @Test fun labelComingCloserButCutKeepsItsMarkForAMoment() {
+        // 마지막 검토 B: 멀어서 작게 보이던 라벨(노랑 "가까이")이 다가오다가 조금 잘린 모양으로 보여도 같아요. 잘린 칸은 바로 읽어 보지만
+        // 번호 표시·안내는 작게 보인 지 0.7초가 지나야 "읽는 중"으로 바뀌어요
+        val activity = launch()
+        val far = bar("CT85M4445556", len = MIN_TEXT_L - 50f)
+        val cut = bar("CT85M4445556", cy = 120f, len = 300f)
+        frame(activity, listOf(far))
+        advance(1600) // "번호 읽음" 안내가 내려간 뒤
+        frame(activity, listOf(far))
+        activity.onFrame(listOf(far), 0.5f, LiveScanActivity.NUMBER)
+        idle()
+        assertEquals(listOf(MarkKind.CLOSER), marks(activity, "4445556"))
+        advance(100)
+        frame(activity, listOf(cut)) // 가까이 왔는데 조금 잘려 보여요(작게 보인 지 0.1초)
+        assertEquals("읽기는 미루지 않아요", 1, reader.reads.get())
+        activity.onFrame(listOf(cut), 0.5f, LiveScanActivity.NUMBER)
+        idle()
+        assertEquals(listOf(MarkKind.CLOSER), marks(activity, "4445556"))
+        assertTrue("${texts(root(activity))}", texts(root(activity)).contains(LiveScanActivity.TEXT_COME_CLOSER))
+        advance(LiveScanActivity.OFF_HOLD_MS)
+        frame(activity, listOf(cut))
+        activity.onFrame(listOf(cut), 0.5f, LiveScanActivity.NUMBER)
+        idle()
+        assertEquals(listOf(MarkKind.PENDING), marks(activity, "4445556"))
+        assertTrue("${texts(root(activity))}", texts(root(activity)).contains(LiveScanActivity.TEXT_READING))
+    }
+
+    @Test fun labelMovingBackIntoViewKeepsItsMarkForAMoment() {
+        // 마지막 검토 B: 글씨 칸이 화면 밖이던 라벨(노랑 "라벨 잘림")이 조금만 잘린 모양으로 보여도 같아요. 잘린 칸은 바로 읽어 보지만
+        // 번호 표시·안내는 화면 밖으로 보인 지 0.7초가 지나야 "읽는 중"으로 바뀌어요
+        val activity = launch()
+        val out = bar("CT85M4445556", cy = 60f, len = 300f)
+        val cut = bar("CT85M4445556", cy = 120f, len = 300f)
+        frame(activity, listOf(out))
+        advance(1600) // "번호 읽음" 안내가 내려간 뒤
+        frame(activity, listOf(out))
+        activity.onFrame(listOf(out), 0.5f, LiveScanActivity.NUMBER)
+        idle()
+        assertEquals(listOf(MarkKind.CUT), marks(activity, "4445556"))
+        assertEquals(LiveScanActivity.cutText(1), overlay(activity).statusText)
+        advance(100)
+        frame(activity, listOf(cut)) // 조금만 잘려 보여요(화면 밖으로 보인 지 0.1초)
+        assertEquals("읽기는 미루지 않아요", 1, reader.reads.get())
+        activity.onFrame(listOf(cut), 0.5f, LiveScanActivity.NUMBER)
+        idle()
+        assertEquals(listOf(MarkKind.CUT), marks(activity, "4445556"))
+        assertEquals(LiveScanActivity.cutText(1), overlay(activity).statusText)
+        assertTrue("${texts(root(activity))}", texts(root(activity)).contains(LiveScanActivity.TEXT_SHOW_LABEL))
+        advance(LiveScanActivity.OFF_HOLD_MS)
+        frame(activity, listOf(cut))
+        activity.onFrame(listOf(cut), 0.5f, LiveScanActivity.NUMBER)
+        idle()
+        assertEquals(listOf(MarkKind.PENDING), marks(activity, "4445556"))
+        assertEquals(LiveScanActivity.READING_TEXT, overlay(activity).statusText)
+        assertTrue("${texts(root(activity))}", texts(root(activity)).contains(LiveScanActivity.TEXT_READING))
+    }
+
+    @Test fun settledBoxWithoutANameIsNotLeftReading() {
+        // 마지막 검토 A: 라벨은 정해졌는데 그 이름을 못 쓰는 박스(같은 상품 바코드의 두 박스가 서로 다른 이름으로 읽혀서 둘 다 버려요)는
+        // 정해진 뒤의 확인 읽기를 다 쓰면 더 읽지 않아요. 그런 박스가 잠깐 잘려 보였다고 "읽는 중"으로 돌아가면 끝없이 "읽는 중"이에요: 노랑 "가까이" 그대로여야 해요
+        reader = FakeTextReader(TextState.READY, FakeTextReader.A17_GREY)
+        val activity = launch()
+        val first = bar("CT85M4445556")
+        val firstLabel = listOf(first, labelPlaced(FakeLabel.EAN_A, "EAN_13", first, 0.65f, -0.27f, 0.53f))
+        readUntil(activity, firstLabel, 1 + CONFIRM_READS)
+        advance(READ_GAP_MS + 100)
+        frame(activity, firstLabel)
+        assertEquals("정해진 뒤의 확인 읽기를 다 썼어요", 1 + CONFIRM_READS, reader.reads.get())
+        activity.onFrame(firstLabel, 0.5f, LiveScanActivity.NUMBER)
+        idle()
+        assertEquals(listOf(MarkKind.NUMBER), marks(activity, "4445556"))
+        // 같은 상품 바코드의 둘째 박스가 다른 이름으로 정해져요: 두 박스 모두 라벨 이름을 못 써요
+        reader.lines = FakeTextReader.FOLD8_GRAPHITE
+        val second = bar("CT85M7778889")
+        val secondLabel = listOf(second, labelPlaced(FakeLabel.EAN_A, "EAN_13", second, 0.65f, -0.27f, 0.53f))
+        var guard = 0
+        do {
+            if (guard++ > 5) throw AssertionError("둘째 박스의 라벨이 안 정해져요: ${texts(root(activity))}")
+            readUntil(activity, secondLabel, reader.reads.get() + 1)
+            activity.onFrame(listOf(first), 0.5f, LiveScanActivity.NUMBER)
+            idle()
+        } while (marks(activity, "4445556") == listOf(MarkKind.NUMBER))
+        assertEquals("여섯 번 넘게 읽은 박스예요", listOf(MarkKind.CLOSER), marks(activity, "4445556"))
+        val reads = reader.reads.get()
+        // 첫 박스가 잠깐 화면 밖으로 잘려 보였다가 다시 다 보여요
+        frame(activity, listOf(bar("CT85M4445556", cy = 60f, len = 300f)))
+        advance(LiveScanActivity.OFF_HOLD_MS)
+        frame(activity, listOf(first))
+        assertEquals("더 읽지 않는 박스예요", reads, reader.reads.get())
+        activity.onFrame(listOf(first), 0.5f, LiveScanActivity.NUMBER)
+        idle()
+        assertEquals("더 읽지 않는데 읽는 중이라고 하면 안 돼요", listOf(MarkKind.CLOSER), marks(activity, "4445556"))
+    }
+
+    @Test fun hintCatchesUpWhenNothingIsInView() {
+        // 마지막 검토 C: 짧은 진동 두 번이 울릴 때 "읽는 중"이던 번호 밑 줄(조금 전에 라벨이 잘려 보였다가 다시 읽기 시작한 박스)은,
+        // 그 뒤로 화면에 바코드가 하나도 안 보여도 때가 되면(잘려 보인 뒤로 6초) 라벨 글씨가 보이게 비추라는 말로 바뀌어요
+        val activity = launch()
+        val whole = bar("CT85M4445556")
+        frame(activity, listOf(whole))
+        advance(3000)
+        frame(activity, listOf(bar("CT85M4445556", cy = 60f, len = 300f))) // 3초 뒤 잠깐 라벨이 화면 밖으로 나갔어요
+        advance(LiveScanActivity.OFF_HOLD_MS)
+        frame(activity, listOf(whole)) // 다시 다 보여서 읽는 중이에요
+        assertTrue("${texts(root(activity))}", texts(root(activity)).contains(LiveScanActivity.TEXT_READING))
+        advance(DONE_WAIT_MS - 3000 - LiveScanActivity.OFF_HOLD_MS + 100) // 넣은 지 6초
+        idle()
+        assertEquals(TWO_BUZZES, vibration())
+        assertTrue("다시 읽기 시작한 지 6초가 안 됐어요: ${texts(root(activity))}", texts(root(activity)).contains(LiveScanActivity.TEXT_READING))
+        frame(activity, emptyList()) // 박스를 치웠어요: 바코드가 하나도 안 보여요
+        advance(3000) // 잘려 보인 뒤로 6초가 지났어요
+        frame(activity, emptyList())
+        assertTrue("${texts(root(activity))}", texts(root(activity)).contains(LiveScanActivity.TEXT_SHOW_LABEL))
+        assertFalse("${texts(root(activity))}", texts(root(activity)).contains(LiveScanActivity.TEXT_READING))
     }
 
     @Test fun sixSecondsWithoutANameTurnTheMarkAmber() {

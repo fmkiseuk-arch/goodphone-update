@@ -146,6 +146,12 @@ class LiveScanActivity : AppCompatActivity() {
         private const val TEXT_HINT_AFTER = 6
 
         /**
+         * 라벨이 더 잘 보이게 된 것(화면 밖 → 조금 잘림 → 다 보임, 작게 → 읽을 만하게)을 화면에 반영하기까지 기다리는 시간(ms, 마지막 검토 B).
+         * 문턱에 걸친 라벨은 영상마다 모양이 달라서, 바로 반영하면 번호 표시·안내가 깜빡여요. 읽기는 미루지 않아요.
+         */
+        internal const val OFF_HOLD_MS = 700L
+
+        /**
          * [완료] 뒤에 기다리는 한도(ms). 사진을 읽는 중이면 길게, 아니면 만들 사진 사본 수만큼 늘려요.
          * 넘으면 지금까지의 목록을 돌려줘요(그때까지 못 만든 사본만 빠져요).
          */
@@ -227,7 +233,11 @@ class LiveScanActivity : AppCompatActivity() {
     @Volatile private var textReader: TextReader? = null
     @Volatile private var textQueue: TextQueue? = null
 
-    /** 번호는 보이는데 라벨 글씨 칸이 영상 밖이거나 방향을 몰라서 못 읽은 번호(작업 스레드가 적고 화면 스레드가 읽어요). */
+    /**
+     * 번호는 보이는데 라벨 글씨 칸이 영상 밖이거나 방향을 몰라서 못 읽은 번호(작업 스레드가 적고 화면 스레드가 읽어요).
+     * 이것과 [textSmall]·[textPartial]은 화면에 보여 주는 라벨 모양이에요([showShape]): 나빠진 모양은 바로 적고, 나아진 모양은 그렇게 보인 지
+     * [OFF_HOLD_MS]가 지나야 적어요(마지막 검토 B: 문턱에 걸친 라벨의 번호 표시·안내가 영상마다 깜빡이지 않게). 읽기는 영상마다 본 그대로 해요.
+     */
     private val textBlocked: MutableSet<String> = ConcurrentHashMap.newKeySet()
 
     /** 멀어서 라벨이 작게 보여([MIN_TEXT_L]) 글씨를 읽지 않은 번호(완성본. 작업 스레드가 적고 화면 스레드가 읽어요). */
@@ -239,12 +249,16 @@ class LiveScanActivity : AppCompatActivity() {
      */
     private val textPartial: MutableSet<String> = ConcurrentHashMap.newKeySet()
 
-    /** 라벨 글씨를 읽을 수 없게 보인 마지막 때([at], ms)와, 글씨 칸이 잘려 보인 마지막 때까지 다 보이는 라벨을 읽은 횟수([whole]). */
-    private class OffSeen(val at: Long, val whole: Int)
+    /**
+     * 라벨 글씨가 다 보이지 않은 마지막 때([at], ms: 칸이 영상 밖·조금 잘림·작게 보임)와, 글씨 칸이 잘려 보인 마지막 때까지 다 보이는 라벨을 읽은 횟수([whole]),
+     * 아예 읽지 못하게 보인 마지막 때([hardAt]: 칸 가운데까지 영상 밖이거나 작게 보임. 그런 적이 없으면 null).
+     */
+    private class OffSeen(val at: Long, val whole: Int, val hardAt: Long?)
 
     /**
-     * 번호 → 그 라벨 글씨를 읽을 수 없게 보인 마지막 때(후속 검토 C6. 작업 스레드가 적고 화면 스레드가 읽어요): 글씨 칸이 영상 밖으로 잘려 보였거나
-     * ([textBlocked]·[textPartial]) 멀어서 작게 보였어요([textSmall]). 그러다 읽을 수 있게 된 라벨은 그 뒤로 읽어 본 만큼만 쳐요([triedEnough]).
+     * 번호 → 그 라벨 글씨가 다 보이지 않은 마지막 때(후속 검토 C6. 작업 스레드가 적고 화면 스레드가 읽어요): 글씨 칸이 영상 밖으로 잘려 보였거나
+     * (칸 가운데까지 밖·조금 잘림) 멀어서 작게 보였어요. 영상마다 본 그대로 적어요(화면에 보여 주는 모양 [textBlocked]·[textSmall]·[textPartial]은
+     * 나아질 때 [OFF_HOLD_MS] 늦게 따라와요). 그러다 읽을 수 있게 된 라벨은 그 뒤로 읽어 본 만큼만 쳐요([triedEnough]).
      * 읽은 횟수는 잘려 보인 때에만 다시 세요. 작게 보인 때는 시간만 다시 재요(작게 보였다 크게 보였다 하는 박스가 끝없이 "읽는 중"이 되지 않게).
      */
     private val lastOff = ConcurrentHashMap<String, OffSeen>()
@@ -893,6 +907,8 @@ class LiveScanActivity : AppCompatActivity() {
      * 조금 잘린 칸을 읽는 번호는 [textPartial]에 적고, 그 읽기는 따로 세요([LabelTracker.wantsRead], 완성본 검토 S1).
      * 글씨를 읽을 수 없게 보인 때(칸이 잘림·작게 보임)는 [lastOff]에 적어요(후속 검토 C6: 그러다 읽을 수 있게 된 라벨은 그때부터 다시 읽어 본 뒤에야 "가까이"예요).
      * 완성본: 멀어서 라벨이 작게 보이는 갤럭시 번호([MIN_TEXT_L])는 읽지 않고 [textSmall]에 적어요(틀리게 읽은 표가 쌓이지 않게).
+     * 마지막 검토 B: 이 셋은 화면에 보여 주는 모양이라, 나아진 모양(칸 가운데까지 밖 → 조금 잘림 → 다 보임, 작게 → 읽을 만하게)은 그렇게 보인 지
+     * [OFF_HOLD_MS]가 지나야 적어요([held]. 문턱에 걸친 라벨은 영상마다 모양이 달라서 바로 적으면 번호 표시·안내가 깜빡여요). 읽기는 본 그대로 바로 해요.
      * 이름이 이미 다 나온 번호([namedNumbers])는 가장 나중에 읽고, 가까이 온 번호는 다시 읽어요([LabelTracker.pick]).
      * 엔진이 준비되지 않았으면 준비만 부탁해요.
      */
@@ -911,25 +927,23 @@ class LiveScanActivity : AppCompatActivity() {
             if (!seen.add(number)) continue
             if (TextWindows.of(brand) == null) continue
             val target = textTarget(found, number, brand, uprightW, uprightH)
+            val off = lastOff[number]
             if (target == null) {
-                textBlocked += number
-                textPartial -= number
-                lastOff[number] = OffSeen(now, labels.whole(number))
+                showShape(number, blocked = true)
+                lastOff[number] = OffSeen(now, labels.whole(number), now)
                 continue
             }
-            textBlocked -= number
             if (brand == "갤럭시" && target.axis.length < MIN_TEXT_L) {
-                textSmall += number
-                textPartial -= number
-                lastOff[number] = OffSeen(now, lastOff[number]?.whole ?: 0)
+                showShape(number, small = true)
+                lastOff[number] = OffSeen(now, off?.whole ?: 0, now)
                 continue
             }
-            textSmall -= number
+            // 읽을 수 있는 라벨: 읽기는 바로 하고, 나아진 모양은 [OFF_HOLD_MS] 이어져야 화면에 반영해요
             if (target.partial) {
-                textPartial += number
-                lastOff[number] = OffSeen(now, labels.whole(number))
-            } else {
-                textPartial -= number
+                if (!held(off?.hardAt, now)) showShape(number, partial = true)
+                lastOff[number] = OffSeen(now, labels.whole(number), off?.hardAt)
+            } else if (!held(off?.at, now)) {
+                showShape(number)
             }
             ready[number] = brand to target
             scales[number] = target.axis.length
@@ -952,6 +966,22 @@ class LiveScanActivity : AppCompatActivity() {
         }
     }
 
+    /**
+     * 작업 스레드: 번호 [number]의 라벨을 화면에 어떤 모양으로 보여 줄지 적어요(글씨 칸이 가운데까지 영상 밖 [blocked], 작게 보임 [small], 조금 잘림 [partial].
+     * 셋 다 아니면 다 보이는 라벨). 새 모양을 먼저 적고 옛 모양을 지워서, 화면 스레드가 그 사이에 봐도 "다 보이는 라벨"로 잘못 보지 않아요.
+     */
+    private fun showShape(number: String, blocked: Boolean = false, small: Boolean = false, partial: Boolean = false) {
+        if (blocked) textBlocked += number
+        if (small) textSmall += number
+        if (partial) textPartial += number
+        if (!blocked) textBlocked -= number
+        if (!small) textSmall -= number
+        if (!partial) textPartial -= number
+    }
+
+    /** [at]에 본 (더 나쁜) 모양을 아직 화면에 두는 때인지([OFF_HOLD_MS], 마지막 검토 B). */
+    private fun held(at: Long?, now: Long): Boolean = at != null && now - at < OFF_HOLD_MS
+
     /** 화면 스레드: 번호 [number]의 라벨 글씨를 한 번 읽었어요([changed] = 그 번호의 라벨 이름이 바뀜). 목록의 폰이면 아래 칸을 다시 그려요. */
     private fun onLabel(number: String, changed: Boolean) {
         if (over()) return
@@ -969,9 +999,14 @@ class LiveScanActivity : AppCompatActivity() {
     /** 글씨 읽기 상태(엔진을 못 만들었으면 못 씀). */
     private fun textState(): TextState = textQueue?.state ?: TextState.UNAVAILABLE
 
-    /** 화면 스레드: 글씨 읽기 상태가 바뀌었으면(내려받기가 끝남 등) 아래 칸을 다시 그려요. */
+    /**
+     * 화면 스레드(영상이 오는 동안 1초마다): 글씨 읽기 상태가 바뀌었거나(내려받기가 끝남 등) 마지막 폰의 번호 밑 줄이 달라질 때가 됐으면 아래 칸을 다시 그려요.
+     * 마지막 검토 C: 번호 밑 줄은 시간이 지나서도 달라지는데([triedEnough]: 두 번 울린 박스가 읽을 수 있게 된 뒤 6초), 화면에 바코드가 하나도 없으면
+     * [onFrame]이 오지 않아서 "라벨 글씨 읽는 중"이 그대로 남아 있었어요.
+     */
     private fun checkTextState() {
-        if (!over() && textState() != shownTextState) render()
+        if (over()) return
+        if (textState() != shownTextState || hintKey(phones.items.lastOrNull()) != shownHint) render()
     }
 
     /**
@@ -1398,15 +1433,16 @@ class LiveScanActivity : AppCompatActivity() {
      * [TEXT_HINT_AFTER]번 읽어도 안 정해졌거나, [DONE_WAIT_MS]를 기다려도 이름이 안 나와서 짧게 두 번 울렸으면([noName]) 읽을 만큼 읽은 것이에요.
      * 후속 검토 C6: 라벨 글씨를 읽을 수 없게 보이다가([lastOff]: 칸이 잘림·작게 보임) 읽을 수 있게 된 박스는 그때부터 다시 봐요. 잘린 채 읽은 횟수나
      * 못 읽는 채로 기다린 시간으로 "가까이"라고 하면, 너무 가까이 댔다가 물러난 사람이 다시 다가가서 라벨이 또 잘리고, 멀리 있다가 다가와서 이제 막 읽기 시작한
-     * 박스에도 계속 "가까이"예요. 그래서 그런 박스는 다 보이는 라벨을 [TEXT_HINT_AFTER]번 읽었거나(잘려 보인 마지막 때부터), 그만 읽는 박스이거나
-     * ([LabelTracker.givenUp]: 더 읽지 않는데 "읽는 중"이라고 하지 않아요), 두 번 울린 박스가 읽을 수 있게 된 뒤로 [DONE_WAIT_MS]가 지났을 때만이에요.
+     * 박스에도 계속 "가까이"예요. 그래서 그런 박스는 다 보이는 라벨을 [TEXT_HINT_AFTER]번 읽었거나(잘려 보인 마지막 때부터), 더 읽지 않는 박스이거나
+     * ([LabelTracker.wantsRead]: 읽을 만큼 읽어서 그만 읽는 박스, 그리고 마지막 검토 A: 라벨은 정해졌는데 그 이름을 못 쓰는 박스가 확인 읽기까지 다 썼을 때.
+     * 더 읽지 않는데 "읽는 중"이라고 하지 않아요), 두 번 울린 박스가 읽을 수 있게 된 뒤로 [DONE_WAIT_MS]가 지났을 때만이에요.
      * 지금 조금 잘려 보이는 박스([textPartial])는 잘린 읽기까지 세요(완성본 검토 S1).
      */
     private fun triedEnough(n: String, listed: String = n): Boolean {
         val waited = listed in noName
         if (n in textPartial) return waited || labels.attempts(n) >= TEXT_HINT_AFTER
         val off = lastOff[n] ?: return waited || labels.attempts(n) >= TEXT_HINT_AFTER
-        return labels.whole(n) - off.whole >= TEXT_HINT_AFTER || labels.givenUp(n) ||
+        return labels.whole(n) - off.whole >= TEXT_HINT_AFTER || !labels.wantsRead(n) ||
             (waited && SystemClock.elapsedRealtime() - off.at >= DONE_WAIT_MS)
     }
 
