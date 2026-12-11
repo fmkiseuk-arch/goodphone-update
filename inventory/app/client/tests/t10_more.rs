@@ -174,7 +174,7 @@ fn kakao_uses_the_shown_name() {
     core.register(&none()).ok().unwrap();
     let text = core.kakao(&id).unwrap();
     assert!(text.starts_with("[입고] 창동 · 다산 김시험 · 12/4 14:05\n시험거래처 · 택배 · 1대(SKT 1)\n\n"), "{text}");
-    assert!(text.contains("갤럭시 0000361 · 갤럭시 A17 고친 이름 블랙 128GB"), "{text}");
+    assert!(text.ends_with("\n\n1. 갤럭시 A17 고친 이름 블랙 128GB\n\n0000361\n\n모델별 대수\n· 갤럭시 A17 고친 이름 블랙 128GB 1대"), "{text}");
     assert!(!text.contains("갤럭시 A17 블랙 128GB"), "{text}");
     assert!(core.kakao("없는-묶음").is_none());
 }

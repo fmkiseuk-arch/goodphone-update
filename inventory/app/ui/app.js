@@ -1063,7 +1063,7 @@ async function sendNumbers() {
   const btn = $('btn-send');
   btn.disabled = true;
   try {
-    // 글: 한 줄에 한 대(번호 옆에 모델 이름, 이름이 없으면 그 번호 바코드의 모델 코드), 이름이 있으면 모델별 대수.
+    // 글: 폰마다 `번호. 모델` 줄, 빈 줄, 일련번호만 있는 줄(이름이 없으면 그 번호 바코드의 모델 코드), 이름이 있으면 모델별 대수.
     // 사진: 같은 사진에 여러 대가 있으면 한 번만.
     const listed = phones.map((p) => {
       const k = keysOf(p);
@@ -1074,7 +1074,8 @@ async function sendNumbers() {
       text = await invoke('share_text', { phones: listed, analysis: current.analysis });
     } catch (e) {
       // 글을 못 만들어도 번호는 보내요(이름이 있으면 이름까지)
-      text = [`굳폰 재고 ${phones.length}대`, ...listed.map((p, i) => `${i + 1}. ${p.brand} ${p.number}${p.name ? ` · ${p.name}` : ''}`)].join('\n');
+      const model = (p) => (!p.name ? p.brand : p.name.startsWith(p.brand) ? p.name : `${p.brand} ${p.name}`);
+      text = [`굳폰 재고 ${phones.length}대`, ...listed.map((p, i) => `${i + 1}. ${model(p)}\n\n${p.number}`)].join('\n\n');
     }
     const all = [...new Set(phones.map((p) => p.photo).filter(Boolean))];
     if (sendFrom >= all.length) sendFrom = 0;

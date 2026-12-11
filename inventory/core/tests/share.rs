@@ -93,9 +93,18 @@ fn iphone(serial: &str, y: f32) -> Vec<Read> {
     assert_eq!(
         share_text(&phones, &analysis),
         "굳폰 재고 3대 (아이폰 1 · 갤럭시 2)\n\
-         1. 갤럭시 1234567 · SMA175AA\n\
-         2. 갤럭시 7654321\n\
-         3. 아이폰 QW3RT5YU8P"
+         \n\
+         1. 갤럭시 SMA175AA\n\
+         \n\
+         1234567\n\
+         \n\
+         2. 갤럭시\n\
+         \n\
+         7654321\n\
+         \n\
+         3. 아이폰\n\
+         \n\
+         QW3RT5YU8P"
     );
 }
 
@@ -109,14 +118,20 @@ fn iphone(serial: &str, y: f32) -> Vec<Read> {
     assert_eq!(
         share_text(&phones, &analysis),
         "굳폰 재고 2대 (아이폰 1 · 갤럭시 1)\n\
-         1. 갤럭시 1234568 · SMA175AA (고침, 읽힌 번호 1234567)\n\
-         2. 아이폰 QW3RT5YU8P (직접 넣음)"
+         \n\
+         1. 갤럭시 SMA175AA (고침, 읽힌 번호 1234567)\n\
+         \n\
+         1234568\n\
+         \n\
+         2. 아이폰 (직접 넣음)\n\
+         \n\
+         QW3RT5YU8P"
     );
 }
 
 #[test] fn share_text_counts_only_the_brands_in_the_list() {
     let none = Analysis { units: vec![], not_phone: vec![] };
-    assert_eq!(share_text(&[listed("갤럭시", "1234567", "직접", None)], &none), "굳폰 재고 1대 (갤럭시 1)\n1. 갤럭시 1234567 (직접 넣음)");
+    assert_eq!(share_text(&[listed("갤럭시", "1234567", "직접", None)], &none), "굳폰 재고 1대 (갤럭시 1)\n\n1. 갤럭시 (직접 넣음)\n\n1234567");
     assert_eq!(share_text(&[], &none), "굳폰 재고 0대");
 }
 
@@ -151,7 +166,7 @@ fn iphone(serial: &str, y: f32) -> Vec<Read> {
     let analysis = analyze_live(&reads);
     assert!(analysis.units[0].ean.is_some(), "시험 전제: 옆 박스의 상품 바코드가 첫 번째 폰에 붙어요");
     let phones = vec![listed("갤럭시", "1111111", "자동", None), listed("갤럭시", "2222222", "자동", None)];
-    assert_eq!(share_text(&phones, &analysis), "굳폰 재고 2대 (갤럭시 2)\n1. 갤럭시 1111111\n2. 갤럭시 2222222 · SMS942EV");
+    assert_eq!(share_text(&phones, &analysis), "굳폰 재고 2대 (갤럭시 2)\n\n1. 갤럭시\n\n1111111\n\n2. 갤럭시 SMS942EV\n\n2222222");
 }
 
 #[test] fn share_text_prefers_the_barcodes_of_the_number_itself() {
@@ -160,12 +175,12 @@ fn iphone(serial: &str, y: f32) -> Vec<Read> {
     reads.extend(vec![lin(&sam("SMS942EV1234568"), [306., 3000., 1980., 3100.])]);
     let analysis = analyze(&reads);
     let text = share_text(&[listed("갤럭시", "1234568", "고침", Some("1234567"))], &analysis);
-    assert_eq!(text, "굳폰 재고 1대 (갤럭시 1)\n1. 갤럭시 1234568 · SMS942EV (고침, 읽힌 번호 1234567)");
+    assert_eq!(text, "굳폰 재고 1대 (갤럭시 1)\n\n1. 갤럭시 SMS942EV (고침, 읽힌 번호 1234567)\n\n1234568");
 }
 
 #[test] fn share_text_marks_a_correction_even_without_the_original() {
     let none = Analysis { units: vec![], not_phone: vec![] };
-    assert_eq!(share_text(&[listed("갤럭시", "1234567", "고침", None)], &none), "굳폰 재고 1대 (갤럭시 1)\n1. 갤럭시 1234567 (고침)");
+    assert_eq!(share_text(&[listed("갤럭시", "1234567", "고침", None)], &none), "굳폰 재고 1대 (갤럭시 1)\n\n1. 갤럭시 (고침)\n\n1234567");
 }
 
 // --- 0.0.13 모델 이름: 이름표의 이름("모델 색상 용량")이 있으면 모델 코드 대신 적고, 번호 목록 끝에 모델별 대수를 적어요(0.1.0 시험3부터) ---
@@ -183,11 +198,26 @@ fn iphone(serial: &str, y: f32) -> Vec<Read> {
     assert_eq!(
         share_text(&phones, &none),
         "굳폰 재고 5대 (아이폰 2 · 갤럭시 3)\n\
-         1. 아이폰 QW3RT5YU8P · 아이폰 18 Pro 실버 256GB\n\
-         2. 갤럭시 7654321 · SMS942EV\n\
-         3. 갤럭시 1234567 · 갤럭시 A17 128GB\n\
-         4. 아이폰 ZX9CV2BN4M\n\
-         5. 갤럭시 1112223 · 갤럭시 A17 128GB\n\
+         \n\
+         1. 아이폰 18 Pro 실버 256GB\n\
+         \n\
+         QW3RT5YU8P\n\
+         \n\
+         2. 갤럭시 SMS942EV\n\
+         \n\
+         7654321\n\
+         \n\
+         3. 갤럭시 A17 128GB\n\
+         \n\
+         1234567\n\
+         \n\
+         4. 아이폰\n\
+         \n\
+         ZX9CV2BN4M\n\
+         \n\
+         5. 갤럭시 A17 128GB\n\
+         \n\
+         1112223\n\
          \n\
          모델별 대수\n\
          · 모델 모름 2대\n\
@@ -208,9 +238,9 @@ fn iphone(serial: &str, y: f32) -> Vec<Read> {
     let text = share_text(&phones, &none);
     let lines: Vec<&str> = text.lines().collect();
     assert_eq!(lines[0], "굳폰 재고 3대 (갤럭시 3)");
-    assert_eq!(lines[1], "1. 갤럭시 0110781 · 갤럭시 Z 플립8 크림 256GB");
-    assert_eq!(lines[3], "3. 갤럭시 0187647 · 갤럭시 Z 플립8 크림 256GB");
-    assert_eq!(&lines[4..], ["", "모델별 대수", "· 갤럭시 Z 플립8 크림 256GB 2대", "· 갤럭시 Z 폴드8 울트라 바이올렛 쉐도우 256GB 1대"]);
+    assert_eq!(&lines[1..5], ["", "1. 갤럭시 Z 플립8 크림 256GB", "", "0110781"]);
+    assert_eq!(&lines[9..13], ["", "3. 갤럭시 Z 플립8 크림 256GB", "", "0187647"]);
+    assert_eq!(&lines[13..], ["", "모델별 대수", "· 갤럭시 Z 플립8 크림 256GB 2대", "· 갤럭시 Z 폴드8 울트라 바이올렛 쉐도우 256GB 1대"]);
     assert!(!text.contains("모델별 ·"), "{text}");
 }
 
@@ -219,7 +249,7 @@ fn iphone(serial: &str, y: f32) -> Vec<Read> {
     // 빈칸뿐인 이름은 이름이 없는 것이에요(모델별 줄도 없어요).
     let none = Analysis { units: vec![], not_phone: vec![] };
     let phones = vec![keyed("갤럭시", "1234567", None, Some("SMA175AA")), keyed("갤럭시", "7654321", Some(" "), Some("SMS942EV"))];
-    assert_eq!(share_text(&phones, &none), "굳폰 재고 2대 (갤럭시 2)\n1. 갤럭시 1234567 · SMA175AA\n2. 갤럭시 7654321 · SMS942EV");
+    assert_eq!(share_text(&phones, &none), "굳폰 재고 2대 (갤럭시 2)\n\n1. 갤럭시 SMA175AA\n\n1234567\n\n2. 갤럭시 SMS942EV\n\n7654321");
 }
 
 #[test] fn a_number_changed_to_another_box_does_not_borrow_the_read_boxs_code() {
@@ -229,11 +259,11 @@ fn iphone(serial: &str, y: f32) -> Vec<Read> {
     let mut p = keyed("갤럭시", "7650000", None, None);
     p.source = "고침".into();
     p.original = Some("1234567".into());
-    assert_eq!(share_text(&[p], &analysis), "굳폰 재고 1대 (갤럭시 1)\n1. 갤럭시 7650000 (고침, 읽힌 번호 1234567)");
+    assert_eq!(share_text(&[p], &analysis), "굳폰 재고 1대 (갤럭시 1)\n\n1. 갤럭시 (고침, 읽힌 번호 1234567)\n\n7650000");
 }
 
-#[test] fn without_names_the_0012_text_is_unchanged() {
-    // 0.0.12가 폰에 적어 둔 결과(열쇠 칸이 없어요)는 글이 0.0.12와 똑같아요: 고친 번호는 읽힌 번호의 모델 코드를 붙여요.
+#[test] fn results_saved_by_0012_still_borrow_the_read_boxs_code() {
+    // 0.0.12가 폰에 적어 둔 결과(열쇠 칸이 없어요)는 0.0.12처럼 고친 번호에 읽힌 번호의 모델 코드를 붙여요.
     let analysis = analyze(&galaxy_a17("1234567", 100.));
     let phones: Vec<Listed> = serde_json::from_str(
         r#"[{"brand":"갤럭시","number":"1234568","source":"고침","original":"1234567","raw":null,"photo":null},
@@ -243,7 +273,7 @@ fn iphone(serial: &str, y: f32) -> Vec<Read> {
     assert!(phones.iter().all(|p| p.doubt.is_none() && p.code.is_none() && p.name.is_none()));
     assert_eq!(
         share_text(&phones, &analysis),
-        "굳폰 재고 2대 (아이폰 1 · 갤럭시 1)\n1. 갤럭시 1234568 · SMA175AA (고침, 읽힌 번호 1234567)\n2. 아이폰 QW3RT5YU8P (직접 넣음)"
+        "굳폰 재고 2대 (아이폰 1 · 갤럭시 1)\n\n1. 갤럭시 SMA175AA (고침, 읽힌 번호 1234567)\n\n1234568\n\n2. 아이폰 (직접 넣음)\n\nQW3RT5YU8P"
     );
 }
 
@@ -256,4 +286,31 @@ fn iphone(serial: &str, y: f32) -> Vec<Read> {
     assert_eq!(p.code.as_deref(), Some("SMA175AA"));
     assert_eq!(p.doubt, Some(false));
     assert_eq!(p.name.as_deref(), Some("갤럭시 A17 128GB"));
+}
+
+// --- 2026-12-11 사장님: "모델 정보 다 나오고 일련번호는 줄바꿈하고 다음 칸에" — 카톡에서 길게 이어진 줄이 잘려 보이고,
+// 번호만 복사하기 어려웠어요. 이제 폰마다 `번호. 모델` 줄, 빈 줄, 일련번호만 있는 줄이에요(두 번 눌러 번호만 복사해요). ---
+
+#[test] fn each_phone_is_a_model_line_then_its_number_alone() {
+    let none = Analysis { units: vec![], not_phone: vec![] };
+    let phones = vec![
+        keyed("갤럭시", "1098238", Some("갤럭시 Z 폴드8 울트라 바이올렛 쉐도우 256GB"), Some("SMF976AV")),
+        keyed("아이폰", "QW3RT5YU8P", Some("아이폰 18 Pro 실버 256GB"), None),
+    ];
+    let text = share_text(&phones, &none);
+    // 사장님이 보내 준 모양 그대로예요.
+    assert!(text.contains("\n\n1. 갤럭시 Z 폴드8 울트라 바이올렛 쉐도우 256GB\n\n1098238\n\n"), "{text}");
+    assert!(text.contains("\n\n2. 아이폰 18 Pro 실버 256GB\n\nQW3RT5YU8P\n\n"), "{text}");
+    // 번호는 그 줄에 혼자 있어요(앞뒤에 아무 글자도 없어요). 옛 모양(`갤럭시 1098238 · 이름`)은 없어요.
+    for p in &phones {
+        assert_eq!(text.lines().filter(|l| l.contains(p.number.as_str())).collect::<Vec<_>>(), [p.number.as_str()], "{text}");
+    }
+    assert!(!text.contains("갤럭시 1098238") && !text.contains("아이폰 QW3RT5YU8P"), "{text}");
+}
+
+#[test] fn a_name_without_the_brand_gets_the_brand_in_front() {
+    // 이름표에 브랜드 없이 적은 이름("Z 폴드8 256GB")도 무슨 폰인지 보이게 브랜드를 앞에 붙여요. 브랜드로 시작하면 두 번 쓰지 않아요.
+    let none = Analysis { units: vec![], not_phone: vec![] };
+    let text = share_text(&[keyed("갤럭시", "1234567", Some("Z 폴드8 256GB"), None)], &none);
+    assert_eq!(text, "굳폰 재고 1대 (갤럭시 1)\n\n1. 갤럭시 Z 폴드8 256GB\n\n1234567\n\n모델별 대수\n· Z 폴드8 256GB 1대");
 }

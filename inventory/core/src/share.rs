@@ -45,10 +45,12 @@ fn code_of<'a>(p: &'a Listed, analysis: &'a Analysis) -> Option<&'a str> {
     p.code.as_deref().or_else(|| unit_of(p, analysis).and_then(|u| u.code.as_deref()))
 }
 
-/// 보내는 글. 첫 줄은 몇 대인지, 그 아래로 한 줄에 한 대씩:
-/// `번호. 브랜드 폰클번호 · 이름(없으면 모델 코드) (직접 넣음 / 고침)`.
+/// 보내는 글. 첫 줄은 몇 대인지, 그 아래로 한 대씩 빈 줄로 나눠서:
+/// `번호. 모델 (직접 넣음 / 고침)`, 빈 줄, 폰클번호만 있는 줄(카톡에서 두 번 눌러 번호만 바로 복사해요).
+/// 모델은 이름(브랜드로 시작하지 않으면 브랜드를 앞에 붙여요), 이름이 없으면 `브랜드 모델 코드`, 그것도 없으면 브랜드만.
 /// 이름이 하나라도 있으면 목록 끝에 빈 줄 하나, `모델별 대수`, 모델마다 한 줄 `· 이름 n대`
 /// (많은 순, 같으면 먼저 나온 순, 이름이 없는 폰은 `모델 모름`). 0.1.0 시험3 사장님: 번호 목록이 먼저, 요약은 줄을 나눠서.
+/// 2026-12-11 사장님: 한 줄에 번호와 이름을 이어 쓰면 길어서 잘려 보이고 번호만 복사하기 어려워요 → 모델 줄, 그 아래 번호 줄.
 /// 이름은 사장님이 이름표에 적은 것, 모델 코드는 **그 번호의 바코드 자체에서 나온 것**("SMS942EV")만 적어요.
 /// 상품 바코드·IMEI 숫자는 적지 않아요(그 정보는 같이 보내는 라벨 사진에 찍혀 있어요).
 pub fn share_text(phones: &[Listed], analysis: &Analysis) -> String {
@@ -58,23 +60,25 @@ pub fn share_text(phones: &[Listed], analysis: &Analysis) -> String {
         .filter(|b| count(b) > 0)
         .map(|b| format!("{b} {}", count(b)))
         .collect();
-    let mut lines = vec![if brands.is_empty() {
+    let mut blocks = vec![if brands.is_empty() {
         format!("굳폰 재고 {}대", phones.len())
     } else {
         format!("굳폰 재고 {}대 ({})", phones.len(), brands.join(" · "))
     }];
     for (i, p) in phones.iter().enumerate() {
-        let mut line = format!("{}. {} {}", i + 1, p.brand, p.number);
-        if let Some(model) = name_of(p).or_else(|| code_of(p, analysis)) {
-            line.push_str(&format!(" · {model}"));
-        }
-        match (p.source.as_str(), p.original.as_deref()) {
-            ("직접", _) => line.push_str(" (직접 넣음)"),
-            ("고침", Some(read)) => line.push_str(&format!(" (고침, 읽힌 번호 {read})")),
-            ("고침", None) => line.push_str(" (고침)"),
-            _ => {}
-        }
-        lines.push(line);
+        let model = match (name_of(p), code_of(p, analysis)) {
+            (Some(name), _) if name.starts_with(p.brand.as_str()) => name.to_string(),
+            (Some(name), _) => format!("{} {name}", p.brand),
+            (None, Some(code)) => format!("{} {code}", p.brand),
+            (None, None) => p.brand.clone(),
+        };
+        let mark = match (p.source.as_str(), p.original.as_deref()) {
+            ("직접", _) => " (직접 넣음)".to_string(),
+            ("고침", Some(read)) => format!(" (고침, 읽힌 번호 {read})"),
+            ("고침", None) => " (고침)".to_string(),
+            _ => String::new(),
+        };
+        blocks.push(format!("{}. {model}{mark}\n\n{}", i + 1, p.number));
     }
     if phones.iter().any(|p| name_of(p).is_some()) {
         let mut models: Vec<(&str, usize)> = Vec::new();
@@ -86,9 +90,9 @@ pub fn share_text(phones: &[Listed], analysis: &Analysis) -> String {
             }
         }
         models.sort_by(|a, b| b.1.cmp(&a.1)); // 안정 정렬이라 같은 수는 먼저 나온 순서 그대로예요
-        lines.push(String::new());
-        lines.push("모델별 대수".to_string());
-        lines.extend(models.iter().map(|(name, n)| format!("· {name} {n}대")));
+        let mut summary = vec!["모델별 대수".to_string()];
+        summary.extend(models.iter().map(|(name, n)| format!("· {name} {n}대")));
+        blocks.push(summary.join("\n"));
     }
-    lines.join("\n")
+    blocks.join("\n\n")
 }
