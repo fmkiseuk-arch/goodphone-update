@@ -1,0 +1,87 @@
+// 설정: 서버 주소(글 칸 또는 [QR 찍기]) · 로그인한 이름 · [로그아웃](안 보낸 입고가 있으면 두 번 확인) · 판 번호 · 다시 보낸 영수증.
+import { call, scanner } from './api.js';
+import { $, confirmTwice, say, show, when } from './dom.js';
+
+let app = null;
+
+function render(status) {
+  const s = status || {};
+  $('set-address').textContent = s.base_url || '없어요';
+  const me = s.me || {};
+  $('set-name').textContent = me.person ? me.person.display || me.person.name : s.signed_in ? '공용 폰(사람 없음)' : '로그인 안 했어요';
+  $('set-version').textContent = s.version || '';
+  const r = s.resent || {};
+  $('set-resent').textContent = `다시 보낸 영수증 ${r.count || 0}건${r.last ? ` · 마지막 ${when(r.last)}` : ''}`;
+  $('btn-logout').hidden = !s.signed_in;
+}
+
+export function openSettings() {
+  show('inv-settings');
+  $('address-box').hidden = true;
+  $('btn-logout-force').hidden = true;
+  say($('address-msg'), '');
+  say($('logout-msg'), '');
+  render(app.status);
+}
+
+async function setAddress(input) {
+  const msg = $('address-msg');
+  if (!input.trim()) {
+    say(msg, '주소를 넣어 주세요');
+    return;
+  }
+  try {
+    const url = await call('inv_set_address', { input: input.trim() });
+    say(msg, `주소를 바꿨어요: ${url}`, '');
+    $('address-box').hidden = true;
+    await app.refresh();
+    render(app.status);
+  } catch (e) {
+    say(msg, e.message);
+  }
+}
+
+async function scanAddress() {
+  const msg = $('address-msg');
+  try {
+    const r = await scanner('scan_photo');
+    const qr = ((r && r.reads) || []).find((x) => x.format === 'QR_CODE');
+    if (!qr) {
+      say(msg, 'QR을 읽지 못했어요. 다시 찍어 주세요');
+      return;
+    }
+    $('in-address').value = qr.raw;
+    await setAddress(qr.raw);
+  } catch (e) {
+    say(msg, e.message);
+  }
+}
+
+async function logout(confirms) {
+  const msg = $('logout-msg');
+  try {
+    await call('inv_logout', { confirms });
+    say(msg, '');
+    $('btn-logout-force').hidden = true;
+    await app.loggedOut();
+  } catch (e) {
+    say(msg, e.message);
+    $('btn-logout-force').hidden = e.code !== 'unsent';
+  }
+}
+
+export function initSettings(a) {
+  app = a;
+  $('btn-address').addEventListener('click', () => {
+    $('address-box').hidden = false;
+    $('in-address').value = (app.status && app.status.base_url) || '';
+    $('in-address').focus();
+  });
+  $('btn-address-save').addEventListener('click', () => setAddress($('in-address').value));
+  $('btn-address-qr').addEventListener('click', scanAddress);
+  $('btn-logout').addEventListener('click', () => logout(0));
+  $('btn-logout-force').addEventListener('click', async () => {
+    if (!(await confirmTwice('보내지 않은 입고를 버리고 로그아웃해요'))) return;
+    await logout(2);
+  });
+}

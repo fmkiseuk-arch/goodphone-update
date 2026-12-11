@@ -1,0 +1,156 @@
+//! Task 2: 통신 층 · 답 나누기(약속 0-3) · 폰 시계 차이.
+mod support;
+
+use goodphone_client::http::{shown, sort_batch, sort_photo, special, Api, Key, Sort, Special, Timeouts};
+use serde_json::json;
+use std::sync::Arc;
+use std::time::Duration;
+use support::stub::{closed_base, Reply, Stub, TestClock};
+
+const B: &str = "0b6f6f0e-3c1a-4d5e-9a7b-2f1e8c9d0a11";
+
+fn api(base: &str) -> Api {
+    Api::new(base, Timeouts::default(), Arc::new(TestClock::at(1_000_000)))
+}
+
+fn one(reply: Reply) -> (Stub, Api) {
+    let s = Stub::start(vec![reply]);
+    let a = api(&s.base());
+    (s, a)
+}
+
+fn err(status: u16, code: &str) -> Reply {
+    Reply::json(status, json!({"error":{"code":code,"message":"m"}}))
+}
+
+#[test]
+fn every_request_carries_the_three_headers() {
+    let s = Stub::start(vec![
+        Reply::json(200, json!({})),
+        Reply::json(200, json!({})),
+        Reply::json(200, json!({})),
+        Reply::json(200, json!({"stored":true})),
+    ]);
+    let a = api(&s.base());
+    let k = Key("gp1_x".into());
+    a.get("/api/v1/me", Some(&k));
+    a.get("/api/v1/hello", None);
+    a.post("/api/v1/check", Some(&k), &json!({"a":1}), false);
+    let jpeg = [0xFF, 0xD8, 0xFF, 0xE0, 1, 2, 3];
+    a.put_jpeg("/api/v1/photos/abc", &k, &jpeg);
+    let seen = s.seen();
+    assert_eq!(seen.len(), 4);
+    assert_eq!(seen[0].path, "/api/v1/me");
+    assert_eq!(seen[0].header("authorization"), Some("Bearer gp1_x"));
+    for r in &seen {
+        assert_eq!(r.header("x-gp-app-version"), Some("0.1.0"));
+        assert_eq!(r.header("user-agent"), Some("goodphone-inventory/0.1.0 (Android)"));
+    }
+    assert_eq!(seen[1].header("authorization"), None);
+    assert_eq!(seen[2].method, "POST");
+    assert!(seen[2].header("content-type").unwrap().starts_with("application/json"));
+    assert_eq!(seen[2].json(), json!({"a":1}));
+    assert_eq!(seen[3].method, "PUT");
+    assert_eq!(seen[3].header("content-type"), Some("image/jpeg"));
+    assert_eq!(seen[3].body, jpeg);
+}
+
+#[test]
+fn batch_answers_sort_in_contract_order() {
+    let body = json!({"batch_id": B});
+    let closed = api(&closed_base());
+    assert_eq!(sort_batch(&closed.post("/api/v1/batches", None, &body, false), B), Sort::Sending);
+
+    let cases: Vec<(Reply, Sort)> = vec![
+        (Reply::text(200, "text/html", "<html>wifi login</html>"), Sort::Sending),
+        (Reply::text(403, "text/html", "<html>cloudflare</html>"), Sort::Sending),
+        (Reply::json(200, json!({"batch_id":"다른 값","state":"pending","receipt":{"sig":"x"}})), Sort::Sending),
+        (Reply::json(200, json!({"batch_id":B,"state":"pending"})), Sort::Sending),
+        (Reply::json(200, json!({"batch_id":B,"state":"pending","receipt":{"sig":"s"}})), Sort::Received),
+        (err(408, "busy"), Sort::Sending),
+        (err(429, "busy"), Sort::Sending),
+        (err(500, "busy"), Sort::Sending),
+        (err(503, "busy"), Sort::Sending),
+        (err(409, "batch_blocked"), Sort::NeedsFix { code: "batch_blocked".into(), message: "m".into() }),
+    ];
+    for (i, (reply, want)) in cases.into_iter().enumerate() {
+        let (_s, a) = one(reply);
+        assert_eq!(sort_batch(&a.post("/api/v1/batches", None, &body, false), B), want, "경우 {i}");
+    }
+
+    let (s, a) = one(Reply::text(302, "text/html", "").header("Location", "https://login.example.com"));
+    assert_eq!(sort_batch(&a.post("/api/v1/batches", None, &body, false), B), Sort::Sending);
+    assert_eq!(s.seen().len(), 1, "넘겨주기를 따라가면 안 돼요");
+}
+
+#[test]
+fn photo_answers_sort() {
+    let k = Key("gp1_x".into());
+    let (_s, a) = one(Reply::json(200, json!({"stored":true})));
+    assert_eq!(sort_photo(&a.put_jpeg("/api/v1/photos/x", &k, b"\xFF\xD8\xFF")), Sort::Received);
+    let (_s, a) = one(Reply::json(200, json!({"stored":false})));
+    assert_eq!(sort_photo(&a.put_jpeg("/api/v1/photos/x", &k, b"\xFF\xD8\xFF")), Sort::Sending);
+    let (_s, a) = one(err(409, "photo_not_wanted"));
+    assert_eq!(
+        sort_photo(&a.put_jpeg("/api/v1/photos/x", &k, b"\xFF\xD8\xFF")),
+        Sort::NeedsFix { code: "photo_not_wanted".into(), message: "m".into() }
+    );
+}
+
+#[test]
+fn timeout_is_sending() {
+    let s = Stub::start(vec![Reply::json(200, json!({"batch_id":B})).delay_ms(1_000)]);
+    let t = Timeouts { request: Duration::from_millis(300), ..Timeouts::default() };
+    let a = Api::new(&s.base(), t, Arc::new(TestClock::at(0)));
+    let ans = a.post("/api/v1/batches", None, &json!({}), false);
+    assert_eq!(ans.status, None);
+    assert_eq!(sort_batch(&ans, B), Sort::Sending);
+}
+
+#[test]
+fn offset_only_from_counting_answers() {
+    let e = "5f3a9c0e1b2d4f6a8c7e9d0b1a2f3c4d";
+    let (_s, a) = one(Reply::json(200, json!({})).epoch(e).now(1_005_000));
+    let ans = a.get("/api/v1/me", None);
+    assert_eq!(ans.offset_ms(false), Some(5_000));
+    assert_eq!(ans.offset_ms(true), None);
+    assert_eq!(ans.epoch.as_deref(), Some(e));
+
+    let (_s, a) = one(err(503, "not_active").epoch(e).now(1_005_000));
+    assert_eq!(a.get("/api/v1/me", None).offset_ms(false), None);
+    let (_s, a) = one(Reply::json(200, json!({})).now(1_005_000));
+    assert_eq!(a.get("/api/v1/me", None).offset_ms(false), None);
+    let (_s, a) = one(Reply::text(200, "text/html", "<html></html>").epoch(e).now(1_005_000));
+    assert_eq!(a.get("/api/v1/me", None).offset_ms(false), None);
+}
+
+#[test]
+fn specials_and_defaults() {
+    assert_eq!(special("app_too_old"), Special::TooOld);
+    assert_eq!(special("unauthorized"), Special::Login);
+    assert_eq!(special("need_person"), Special::Login);
+    assert_eq!(special("not_working"), Special::ResendAsIs);
+    assert_eq!(special("place_unmapped"), Special::ResendAsIs);
+    for c in ["batch_blocked", "bad_number", "bad_carrier", "bad_request", "too_large"] {
+        assert_eq!(special(c), Special::MustEdit, "{c}");
+    }
+    assert_eq!(special("forbidden"), Special::Other);
+    let t = Timeouts::default();
+    assert_eq!(t.connect, Duration::from_secs(10));
+    assert_eq!(t.request, Duration::from_secs(30));
+    assert_eq!(t.photo, Duration::from_secs(120));
+    assert_eq!(t.login, Duration::from_secs(60));
+}
+
+#[test]
+fn shown_keeps_server_text() {
+    let (_s, a) = one(Reply::json(429, json!({"error":{"code":"login_locked","message":"잠겼어요","retry_after_s":540}})));
+    let sh = shown(&a.post("/api/v1/login", None, &json!({}), true));
+    assert_eq!(sh.code, "login_locked");
+    assert_eq!(sh.message, "잠겼어요");
+    assert_eq!(sh.retry_after_s, Some(540));
+    let closed = api(&closed_base());
+    assert_eq!(shown(&closed.get("/api/v1/hello", None)).code, "offline");
+    let (_s, a) = one(Reply::text(403, "text/html", "<html></html>"));
+    assert_eq!(shown(&a.get("/api/v1/me", None)).code, "not_json");
+}

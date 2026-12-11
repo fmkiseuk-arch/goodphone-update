@@ -1,0 +1,20 @@
+[package]
+name = "goodphone-inventory"
+version = "0.0.1"
+edition = "2021"
+description = "굳폰 재고 앱"
+
+[lib]
+name = "goodphone_inventory_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+goodphone-core = { path = "../../core" }
+goodphone-client = { path = "../client" }
+tauri-plugin-boxscan = { path = "../plugins/boxscan" }

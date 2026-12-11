@@ -1,0 +1,565 @@
+//! 설치 계획 실행(윈도우)과 콘솔 글. 단계마다 한 줄을 쓰고, 꼭 해야 하는 단계가 실패하면 거기서 멈춰요. 다른
+//! OS에서는 아무것도 하지 않아요(`Err`·`Found::default()`).
+
+use super::{
+    cf_token_from_paste, folder_from_input, menu_choice, plan, yes_choice, CfToken, Found,
+    InstallOpts, MenuChoice, Step,
+};
+use crate::clock::{Clock, SystemClock};
+use crate::config::ServerConfig;
+use crate::restore;
+use std::io::{BufRead, Write};
+use std::path::Path;
+
+/// 이 PC에서 찾은 것(윈도우만 뜻이 있어요. 다른 OS는 `Found::default()`).
+pub fn found_now(program_dir: &Path, data_dir: &Path) -> Found {
+    #[cfg(windows)]
+    {
+        win::found_now(program_dir, data_dir)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (program_dir, data_dir);
+        Found::default()
+    }
+}
+
+/// `restore` 명령과 `설치.cmd` 메뉴 3의 몸: 폴더의 백업을 맞춰 두고, 윈도우에 서비스가 있으면 다시 켜서 바꿔 넣어요.
+pub fn restore_and_restart(
+    folder: &Path,
+    data_dir: &Path,
+    out: &mut dyn Write,
+) -> Result<(), String> {
+    let cfg = ServerConfig::new(data_dir.to_path_buf());
+    let staged = restore::stage_from_folder(&cfg, folder, SystemClock.pc_now_ms())
+        .map_err(|e| format!("되살릴 백업을 찾지 못했어요({})", e.as_str()))?;
+    let _ = writeln!(out, "되살릴 준비가 됐어요({}).", staged.backup_id);
+    #[cfg(windows)]
+    {
+        use crate::launcher::{hello_version, SERVICE_NAME};
+        use crate::ops::win_real::service_state;
+        use std::time::{Duration, Instant};
+        if matches!(
+            service_state(SERVICE_NAME),
+            Some("running") | Some("stopped")
+        ) {
+            let wait = Duration::from_secs(60);
+            let _ = writeln!(out, "서비스를 다시 켜서 바꿔 넣어요 …");
+            crate::winsvc::stop_service(SERVICE_NAME, wait)?;
+            crate::winsvc::start_service(SERVICE_NAME, wait)?;
+            let listen = std::net::SocketAddr::from((std::net::Ipv4Addr::LOCALHOST, 47180));
+            let until = Instant::now() + wait;
+            while hello_version(listen, Duration::from_secs(2)).is_none() {
+                if Instant::now() >= until {
+                    return Err("서버가 답하지 않아요. 잠시 뒤 설치 화면을 열어 봐요.".to_string());
+                }
+                std::thread::sleep(Duration::from_millis(500));
+            }
+            let _ = writeln!(
+                out,
+                "되살렸어요. 설치 화면에서 확인해요. 다른 PC의 백업이면 ②에서 [이 PC를 재고 서버로]를 눌러요."
+            );
+            return Ok(());
+        }
+    }
+    let _ = writeln!(
+        out,
+        "맞춰 뒀어요. 설치.cmd로 설치하면(또는 서비스를 다시 시작하면) 바뀌어요."
+    );
+    Ok(())
+}
+
+/// 연결 다시 하기(`setup-key`와 `설치.cmd` 메뉴 2): 한 번 열쇠(10분)를 만들어 윈도우면 그 주소로 브라우저를 열어요.
+/// 열쇠 글은 콘솔·로그·파일에 쓰지 않아요(파일에는 해시만).
+pub fn rekey(data_dir: &Path, out: &mut dyn Write) -> Result<(), String> {
+    let cfg = ServerConfig::new(data_dir.to_path_buf());
+    let key = crate::setup::gate::write_one_time_key(&cfg, SystemClock.pc_now_ms())
+        .map_err(|e| format!("열쇠를 만들지 못했어요({})", crate::log::io_kind(&e)))?;
+    #[cfg(windows)]
+    {
+        crate::winsvc::open_browser(&super::setup_url(Some(&key))).map_err(|_| {
+            "브라우저를 못 열었어요. 설치.cmd를 다시 실행해 2를 골라요.".to_string()
+        })?;
+        let _ = writeln!(out, "설치 화면을 열었어요. 10분 안에, 한 번만 열려요.");
+    }
+    #[cfg(not(windows))]
+    {
+        drop(key);
+        let _ = writeln!(
+            out,
+            "열쇠를 만들었어요(10분). 이 OS에서는 브라우저를 열지 않아요."
+        );
+    }
+    Ok(())
+}
+
+/// 한 줄 읽기(끝·실패면 빈 줄).
+fn read_line(input: &mut dyn BufRead) -> String {
+    let mut line = String::new();
+    let _ = input.read_line(&mut line);
+    line
+}
+
+/// 연결 프로그램 설치 명령 물음: 빈 줄이면 `None`, 모양이 틀리면 한 번 더 물어요. 붙여 넣은 글은 다시 찍지 않아요.
+pub fn ask_cf_token(input: &mut dyn BufRead, out: &mut dyn Write) -> Option<CfToken> {
+    for attempt in 0..2 {
+        let _ = write!(
+            out,
+            "클라우드플레어 터널 화면에서 복사한 설치 명령(cloudflared.exe service install …)을 붙여 넣고 엔터를 눌러요. 아직이면 그냥 엔터: "
+        );
+        let _ = out.flush();
+        let line = read_line(input);
+        if line.trim().is_empty() {
+            return None;
+        }
+        if let Some(token) = cf_token_from_paste(&line) {
+            return Some(token);
+        }
+        let _ = writeln!(
+            out,
+            "모양이 달라요. 클라우드플레어 화면의 명령을 통째로 복사해요"
+        );
+        if attempt == 1 {
+            let _ = writeln!(
+                out,
+                "연결 프로그램 등록은 건너뛰어요. 나중에 설치.cmd를 다시 실행해요."
+            );
+        }
+    }
+    None
+}
+
+/// `설치.cmd`(`install --from-cmd`)의 몸: 이미 설치돼 있으면 메뉴(1 다시 설치 · 2 연결 다시 하기 · 3 되살리기 ·
+/// 엔터 그만), 설치로 갈 때 연결 프로그램이 없으면 설치 명령을 물은 뒤 계획을 실행해요.
+pub fn install_from_cmd(
+    opts: InstallOpts,
+    input: &mut dyn BufRead,
+    out: &mut dyn Write,
+) -> Result<(), String> {
+    let found = found_now(&opts.program_dir, &opts.data_dir);
+    install_flow(opts, &found, input, out, &mut run_plan)
+}
+
+/// `install_from_cmd`의 몸: 찾은 것(`found`)과 계획 실행(`run`)을 받아요(시험이 리눅스에서 부르게).
+pub fn install_flow(
+    mut opts: InstallOpts,
+    found: &Found,
+    input: &mut dyn BufRead,
+    out: &mut dyn Write,
+    run: &mut dyn FnMut(&[Step], &mut dyn Write) -> Result<(), String>,
+) -> Result<(), String> {
+    if found.service {
+        let _ = writeln!(
+            out,
+            "이미 설치돼 있어요(지금 판 {}, 이 zip {}).",
+            found.current.as_deref().unwrap_or("모름"),
+            opts.version
+        );
+        let _ = writeln!(out, "  1  다시 설치(고치기·업데이트. 데이터는 그대로예요)");
+        let _ = writeln!(
+            out,
+            "  2  연결 다시 하기(설치 화면을 10분 동안 비밀번호 없이 열어요)"
+        );
+        let _ = writeln!(out, "  3  받은 백업으로 되살리기(출퇴근에 닿지 않을 때)");
+        let _ = writeln!(out, "  엔터  그만");
+        let _ = write!(out, "고를 번호: ");
+        let _ = out.flush();
+        match menu_choice(&read_line(input)) {
+            MenuChoice::Reinstall => {}
+            MenuChoice::Rekey => return rekey(&opts.data_dir, out),
+            MenuChoice::Restore => {
+                let _ = write!(
+                    out,
+                    "드라이브 [재고 백업]을 내려받아 압축을 풀어요. 그 폴더를 오른쪽 클릭 → 경로로 복사 → 이 검은 창에 Ctrl+V → 엔터를 눌러요: "
+                );
+                let _ = out.flush();
+                return match folder_from_input(&read_line(input)) {
+                    Some(folder) => restore_and_restart(&folder, &opts.data_dir, out),
+                    None => Ok(()),
+                };
+            }
+            MenuChoice::Quit => return Ok(()),
+        }
+    }
+    if !found.cloudflared_service {
+        opts.cf_token = ask_cf_token(input, out);
+    }
+    let steps = plan(&opts, found)?;
+    run(&steps, out)
+}
+
+/// `지우기.cmd`(`uninstall --from-cmd`)의 물음: 연결 프로그램도 지울지.
+pub fn ask_remove_cloudflared(input: &mut dyn BufRead, out: &mut dyn Write) -> bool {
+    let _ = write!(
+        out,
+        "연결 프로그램(cloudflared)도 지울까요? 이 PC를 더는 재고 서버로 쓰지 않을 때(다른 PC로 옮겼을 때)만 지워요. 지우려면 y, 아니면 엔터: "
+    );
+    let _ = out.flush();
+    yes_choice(&read_line(input))
+}
+
+/// 단계의 콘솔 글(토큰·경로 밖의 비밀은 넣지 않아요).
+pub fn label(step: &Step) -> String {
+    match step {
+        Step::Say(text) => text.clone(),
+        Step::StopService { name, .. } => format!("서비스 멈추기({name})"),
+        Step::MkDir(dir) => format!("폴더 만들기 {}", dir.display()),
+        Step::CopyFile { to, .. } => format!("파일 복사 {}", to.display()),
+        Step::WriteCurrent { version, .. } => format!("쓸 판 정하기 {version}"),
+        Step::EnsureService(_) => "서비스 등록".to_string(),
+        Step::FailureActions { name, .. } => format!("멈추면 다시 시작하게({name})"),
+        Step::Run { program, .. } => match program.as_str() {
+            "icacls" => "폴더 권한".to_string(),
+            "powershell.exe" => "백신 검사 예외".to_string(),
+            "powercfg" => "전원 설정".to_string(),
+            "sc.exe" | "reg" | "net" | "w32tm" => "시계 맞추기 설정".to_string(),
+            "schtasks" => "연결 프로그램 업데이트 예약".to_string(),
+            other => other.to_string(),
+        },
+        Step::StartService { name, .. } => format!("서비스 시작({name})"),
+        Step::WaitHello { listen, .. } => format!("서버 답 기다리기({listen})"),
+        Step::OpenBrowser(_) => "설치 화면 열기".to_string(),
+        Step::ClearUpdateState { .. } => "남은 업데이트 정리".to_string(),
+        Step::CloudflaredInstall { .. } => "연결 프로그램 서비스 등록".to_string(),
+        Step::DeleteService(name) => format!("서비스 지우기({name})"),
+        Step::RemoveDir(dir) => format!("폴더 지우기 {}", dir.display()),
+    }
+}
+
+/// 계획을 실행해요(윈도우만. 몸은 `run_plan_with`).
+pub fn run_plan(steps: &[Step], out: &mut dyn Write) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        run_plan_with(steps, out, &mut win::run_step)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (steps, out);
+        Err("윈도우에서만 돼요".to_string())
+    }
+}
+
+/// 계획 실행의 몸(단계 하나는 `exec`가 해요. 윈도우는 `run_step`, 시험은 가짜). `[3/30] 서비스 등록 …`처럼 단계마다
+/// 한 줄, 꼭 해야 하는 단계가 실패하면 멈추고 `Err(<단계 글>: <까닭>)`, 아니면 `(건너뜀)`을 쓰고 이어 가요. 이 계획이
+/// 멈춘 서비스가 있으면(지우지 않았으면) 멈추기 전에 다시 켜 봐요(다시 설치가 실패해도 서버가 꺼진 채 남지 않게).
+pub fn run_plan_with(
+    steps: &[Step],
+    out: &mut dyn Write,
+    exec: &mut dyn FnMut(&Step) -> Result<Option<String>, String>,
+) -> Result<(), String> {
+    let total = steps.iter().filter(|s| !matches!(s, Step::Say(_))).count();
+    let mut n = 0;
+    // 이 계획이 멈춘 서비스(이름, 기다림).
+    let mut stopped: Option<(String, u32)> = None;
+    // 연결 프로그램 등록이 실패하면 마지막 줄을 '다 됐어요' 대신 터널이 아직이라는 줄로 바꿔요.
+    let mut tunnel_failed = false;
+    for step in steps {
+        if let Step::Say(text) = step {
+            let text = if tunnel_failed && text == super::DONE_LINE {
+                super::NO_TUNNEL_LINE
+            } else {
+                text
+            };
+            let _ = writeln!(out, "{text}");
+            continue;
+        }
+        n += 1;
+        let what = label(step);
+        let _ = write!(out, "[{n}/{total}] {what} … ");
+        let _ = out.flush();
+        let done = exec(step);
+        match (step, &done) {
+            (Step::StopService { name, wait_s }, Ok(_)) => stopped = Some((name.clone(), *wait_s)),
+            (Step::DeleteService(name), _) if stopped.as_ref().is_some_and(|(n, _)| n == name) => {
+                stopped = None
+            }
+            (Step::CloudflaredInstall { .. }, Err(_)) => tunnel_failed = true,
+            _ => {}
+        }
+        match done {
+            Ok(None) => {
+                let _ = writeln!(out, "됐어요");
+            }
+            Ok(Some(note)) => {
+                let _ = writeln!(out, "{note}");
+            }
+            Err(why) if super::must(step) => {
+                let _ = writeln!(out, "안 됐어요");
+                if let Some((name, wait_s)) = stopped {
+                    match exec(&Step::StartService { name, wait_s }) {
+                        Ok(_) => {
+                            let _ = writeln!(out, "서버는 다시 켰어요.");
+                        }
+                        Err(e) => {
+                            let _ = writeln!(
+                                out,
+                                "서버를 다시 켜지 못했어요({e}). PC를 한 번 다시 시작해 주세요."
+                            );
+                        }
+                    }
+                }
+                return Err(format!("{what}: {why}"));
+            }
+            Err(_) => {
+                let _ = writeln!(out, "(건너뜀)");
+            }
+        }
+    }
+    Ok(())
+}
+
+/// 도구의 표준 오류 바이트를 글로 바꿔요. UTF-8이 먼저예요. 맞지 않으면 `oem`(윈도우: OEM 코드 페이지, 한국어
+/// 윈도우는 CP949)으로 풀고, 그것도 안 되면 틀린 바이트를 �로 바꿔요.
+pub fn decode_output(bytes: &[u8], oem: &dyn Fn(&[u8]) -> Option<String>) -> String {
+    match std::str::from_utf8(bytes) {
+        Ok(text) => text.to_string(),
+        Err(_) => oem(bytes).unwrap_or_else(|| String::from_utf8_lossy(bytes).to_string()),
+    }
+}
+
+#[cfg(windows)]
+pub use win::{oem_code_page, run_quiet};
+
+#[cfg(windows)]
+mod win {
+    use super::super::{Found, Step};
+    use crate::launcher::{hello_version, read_current, write_current, SERVICE_NAME};
+    use crate::ops::win::{exe_from_image_path, CLOUDFLARED_SERVICE};
+    use crate::ops::win_real::{reg_string, service_state, CREATE_NO_WINDOW};
+    use crate::winsvc;
+    use std::fs;
+    use std::io::Read;
+    use std::os::windows::process::CommandExt;
+    use std::path::{Path, PathBuf};
+    use std::process::{Command, Stdio};
+    use std::time::{Duration, Instant};
+    use windows_sys::Win32::Globalization::{
+        GetOEMCP, MultiByteToWideChar, CP_OEMCP, MB_ERR_INVALID_CHARS,
+    };
+
+    /// 셸 도구 하나를 기다리는 가장 긴 때.
+    const RUN_WAIT: Duration = Duration::from_secs(300);
+
+    pub fn found_now(program_dir: &Path, data_dir: &Path) -> Found {
+        let state = service_state(SERVICE_NAME);
+        let cf_key = format!(r"SYSTEM\CurrentControlSet\Services\{CLOUDFLARED_SERVICE}");
+        let installed = ["ProgramFiles(x86)", "ProgramFiles"]
+            .iter()
+            .filter_map(|var| std::env::var_os(var).filter(|v| !v.is_empty()))
+            .map(|base| {
+                PathBuf::from(base)
+                    .join("cloudflared")
+                    .join("cloudflared.exe")
+            })
+            .find(|exe| exe.is_file());
+        Found {
+            service: matches!(state, Some("running") | Some("stopped")),
+            service_running: state == Some("running"),
+            current: read_current(program_dir).ok(),
+            cloudflared_service: service_state(CLOUDFLARED_SERVICE) != Some("missing"),
+            cloudflared_exe: exe_from_image_path(reg_string(&cf_key, "ImagePath").as_deref()).ok(),
+            cloudflared_installed: installed,
+            data_version: crate::ops::runlog::read_last_version(data_dir),
+        }
+    }
+
+    /// 이 PC의 OEM 코드 페이지(한국어 윈도우는 949).
+    pub fn oem_code_page() -> u32 {
+        // SAFETY: 인자 없는 읽기 전용 호출이에요.
+        unsafe { GetOEMCP() }
+    }
+
+    /// OEM 코드 페이지로 풀어요. 그 코드 페이지에 없는 바이트가 있으면 None이에요.
+    fn oem_text(bytes: &[u8]) -> Option<String> {
+        let len = i32::try_from(bytes.len()).ok().filter(|n| *n > 0)?;
+        // SAFETY: 입력은 `len` 바이트의 살아 있는 슬라이스예요. 첫 호출은 쓰지 않고 길이만 물어요.
+        let need = unsafe {
+            MultiByteToWideChar(
+                CP_OEMCP,
+                MB_ERR_INVALID_CHARS,
+                bytes.as_ptr(),
+                len,
+                std::ptr::null_mut(),
+                0,
+            )
+        };
+        let mut wide = vec![0u16; usize::try_from(need).ok().filter(|n| *n > 0)?];
+        // SAFETY: `wide`는 `need`개의 u16 자리를 가져요.
+        let got = unsafe {
+            MultiByteToWideChar(
+                CP_OEMCP,
+                MB_ERR_INVALID_CHARS,
+                bytes.as_ptr(),
+                len,
+                wide.as_mut_ptr(),
+                need,
+            )
+        };
+        wide.truncate(usize::try_from(got).ok().filter(|n| *n > 0)?);
+        String::from_utf16(&wide).ok()
+    }
+
+    /// 창 없이 띄워 기다려요. 표준 출력은 버리고, `keep_stderr`면 실패 때 표준 오류의 첫 줄을 붙여요.
+    pub fn run_quiet(
+        program: &Path,
+        args: &[&str],
+        keep_stderr: bool,
+        wait: Duration,
+    ) -> Result<(), String> {
+        let mut child = Command::new(program)
+            .args(args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(if keep_stderr {
+                Stdio::piped()
+            } else {
+                Stdio::null()
+            })
+            .creation_flags(CREATE_NO_WINDOW)
+            .spawn()
+            .map_err(|e| format!("띄우지 못했어요({})", crate::log::io_kind(&e)))?;
+        let reader = child.stderr.take().map(|mut err| {
+            std::thread::spawn(move || {
+                let mut bytes = Vec::new();
+                let _ = (&mut err).take(64 * 1024).read_to_end(&mut bytes);
+                bytes
+            })
+        });
+        let started = Instant::now();
+        let status = loop {
+            match child.try_wait() {
+                Ok(Some(status)) => break status,
+                Ok(None) if started.elapsed() < wait => {
+                    std::thread::sleep(Duration::from_millis(100))
+                }
+                _ => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err("시간이 넘었어요".to_string());
+                }
+            }
+        };
+        let err = reader
+            .and_then(|r| r.join().ok())
+            .map(|b| super::decode_output(&b, &oem_text))
+            .unwrap_or_default();
+        if status.success() {
+            return Ok(());
+        }
+        let code = status
+            .code()
+            .map_or_else(|| "?".to_string(), |c| c.to_string());
+        match err.lines().map(str::trim).find(|l| !l.is_empty()) {
+            Some(first) => Err(format!("끝 코드 {code}: {first}")),
+            None => Err(format!("끝 코드 {code}")),
+        }
+    }
+
+    /// 임시 이름으로 복사한 뒤 이름을 바꿔요.
+    fn copy_file(from: &Path, to: &Path) -> Result<(), String> {
+        let kind = |e: std::io::Error| crate::log::io_kind(&e);
+        if let Some(dir) = to.parent() {
+            fs::create_dir_all(dir).map_err(kind)?;
+        }
+        let mut tmp = to.as_os_str().to_os_string();
+        tmp.push(".tmp");
+        let tmp = PathBuf::from(tmp);
+        fs::copy(from, &tmp).map_err(kind)?;
+        fs::rename(&tmp, to).map_err(|e| {
+            let _ = fs::remove_file(&tmp);
+            kind(e)
+        })
+    }
+
+    fn wait_hello(listen: std::net::SocketAddr, wait: Duration) -> Result<(), String> {
+        let until = Instant::now() + wait;
+        loop {
+            if hello_version(listen, Duration::from_secs(2)).is_some() {
+                return Ok(());
+            }
+            if Instant::now() >= until {
+                return Err("서버가 답하지 않아요".to_string());
+            }
+            std::thread::sleep(Duration::from_millis(500));
+        }
+    }
+
+    /// 폴더를 지워요. 못 지우는 파일·폴더(지금 도는 exe 등)는 다시 시작할 때 지우게 맡기고 참을 돌려줘요.
+    fn remove_dir(dir: &Path) -> Result<bool, String> {
+        let list = match fs::read_dir(dir) {
+            Ok(list) => list,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+            Err(e) => return Err(crate::log::io_kind(&e)),
+        };
+        let mut later = false;
+        for entry in list.flatten() {
+            let path = entry.path();
+            let is_dir = entry.file_type().is_ok_and(|t| t.is_dir());
+            if is_dir {
+                later |= remove_dir(&path)?;
+            } else if fs::remove_file(&path).is_err() {
+                winsvc::delete_on_reboot(&path)?;
+                later = true;
+            }
+        }
+        if fs::remove_dir(dir).is_err() {
+            winsvc::delete_on_reboot(dir)?;
+            later = true;
+        }
+        Ok(later)
+    }
+
+    /// 단계 하나. `Ok(Some(글))`이면 '됐어요' 대신 그 글을 써요.
+    pub fn run_step(step: &Step) -> Result<Option<String>, String> {
+        if let Step::RemoveDir(dir) = step {
+            return remove_dir(dir)
+                .map(|later| later.then(|| "다시 시작하면 마저 지워져요".to_string()));
+        }
+        run_simple(step).map(|()| None)
+    }
+
+    fn run_simple(step: &Step) -> Result<(), String> {
+        let io = |e: std::io::Error| crate::log::io_kind(&e);
+        match step {
+            Step::Say(_) => Ok(()),
+            Step::StopService { name, wait_s } => {
+                winsvc::stop_service(name, Duration::from_secs(u64::from(*wait_s)))
+            }
+            Step::MkDir(dir) => fs::create_dir_all(dir).map_err(io),
+            Step::CopyFile { from, to } => copy_file(from, to),
+            Step::WriteCurrent {
+                program_dir,
+                version,
+            } => write_current(program_dir, version).map_err(io),
+            Step::EnsureService(spec) => winsvc::ensure_service(spec),
+            Step::FailureActions {
+                name,
+                restart_ms,
+                reset_s,
+            } => winsvc::set_failure_actions(name, *restart_ms, *reset_s),
+            Step::Run { program, args, .. } => {
+                let args: Vec<&str> = args.iter().map(String::as_str).collect();
+                run_quiet(Path::new(program), &args, true, RUN_WAIT)
+            }
+            Step::StartService { name, wait_s } => {
+                winsvc::start_service(name, Duration::from_secs(u64::from(*wait_s)))
+            }
+            Step::WaitHello { listen, wait_s } => {
+                wait_hello(*listen, Duration::from_secs(u64::from(*wait_s)))
+            }
+            Step::OpenBrowser(url) => winsvc::open_browser(url),
+            Step::ClearUpdateState { program_dir, all } => {
+                super::super::clear_update_state(program_dir, *all).map_err(io)
+            }
+            // 토큰이 섞일 수 있어서 표준 출력·오류를 모두 버리고 끝 코드만 써요.
+            Step::CloudflaredInstall { exe, token } => run_quiet(
+                exe,
+                &["service", "install", token.secret()],
+                false,
+                RUN_WAIT,
+            ),
+            Step::DeleteService(name) => winsvc::delete_service(name),
+            Step::RemoveDir(_) => Ok(()),
+        }
+    }
+}

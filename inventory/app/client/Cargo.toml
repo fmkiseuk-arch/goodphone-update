@@ -1,0 +1,16 @@
+[package]
+name = "goodphone-client"
+version = "0.1.0"
+edition = "2021"
+description = "굳폰 재고 앱이 재고 서버와 이야기하는 논리(타우리 없이 리눅스에서 시험해요)"
+
+[lib]
+name = "goodphone_client"
+
+[dependencies]
+ureq = { version = "=3.5.2", default-features = false, features = ["rustls"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.11"
+getrandom = "0.4"
+goodphone-core = { path = "../../core" }

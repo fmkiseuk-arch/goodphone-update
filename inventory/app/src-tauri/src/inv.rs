@@ -1,0 +1,301 @@
+//! 1단계 재고: 화면이 `invoke`로 부르는 명령과 1분 보내기 고리.
+//!
+//! 명령은 모두 `async`이고 일은 `spawn_blocking`에서 해요(네트워크가 화면을 멈추지 않게).
+//! 실패는 `{code, message, retry_after_s}` 모양으로 돌려줘요. 열쇠·대기표는 화면으로 보내지 않아요.
+
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use goodphone_client::draft::Draft;
+use goodphone_client::http::Shown;
+use goodphone_client::outbox::FixAction;
+use goodphone_client::session::{AppCore, LoginOutcome};
+use serde_json::{json, Value};
+use tauri::{AppHandle, Emitter, Manager, State};
+
+/// 펌프가 무엇이든 바꾸면 보내는 이벤트(값은 `inv_status`와 같아요).
+pub const CHANGED: &str = "inv://changed";
+
+/// 1분 고리의 쉬는 시간.
+const LOOP_EVERY: Duration = Duration::from_secs(60);
+
+type Core<'a> = State<'a, Inv>;
+type Answer = Result<Value, Value>;
+
+/// 재고 쪽을 열지 못했을 때 명령의 답 글(0단계는 그대로 써요).
+const INV_OFF: &str = "재고 앱을 열지 못했어요. 폰 저장 공간을 비우고 앱을 다시 켜 주세요. [그냥 찍기(0단계 시험)]는 쓸 수 있어요";
+
+/// 재고 쪽. 열지 못했으면 `None`이고, 그때 재고 명령은 모두 `{code: "inv_off", message}`로 답해요(앱은 멈추지 않아요).
+pub struct Inv(pub Option<Arc<AppCore>>);
+
+fn core_of(c: &Core<'_>) -> Result<Arc<AppCore>, Value> {
+    c.0.clone().ok_or_else(|| shown(Shown::new("inv_off", INV_OFF)))
+}
+
+/// 마지막으로 알린 `inv_status`(같으면 다시 알리지 않아요).
+#[derive(Default)]
+pub struct Told(Mutex<Option<Value>>);
+
+fn shown(e: Shown) -> Value {
+    json!(e)
+}
+
+fn to_value<T: serde::Serialize>(v: T) -> Value {
+    serde_json::to_value(v).unwrap_or(Value::Null)
+}
+
+/// `spawn_blocking`이 끝나지 못했을 때(앱 안의 문제).
+fn join_failed() -> Value {
+    shown(Shown::new("internal", "앱 안에서 문제가 생겼어요. 한 번 더 해 주세요"))
+}
+
+fn login_answer(r: Result<LoginOutcome, Shown>) -> Answer {
+    match r {
+        Ok(LoginOutcome::Ok(me)) => Ok(json!({"state": "ok", "me": me})),
+        Ok(LoginOutcome::Pending { message }) => Ok(json!({"state": "pending", "message": message})),
+        Err(e) => Err(shown(e)),
+    }
+}
+
+/// 펌프 한 번 뒤: 바뀐 것이 있으면(받음·고칠 것 있음, 또는 첫 화면 상태가 달라짐) `inv://changed`.
+fn tell(app: &AppHandle, core: &AppCore, moved: bool) {
+    let status = core.status();
+    let told = app.state::<Told>();
+    let mut last = told.0.lock().unwrap_or_else(|p| p.into_inner());
+    if moved || last.as_ref() != Some(&status) {
+        *last = Some(status.clone());
+        let _ = app.emit(CHANGED, status);
+    }
+}
+
+fn pump_and_tell(app: &AppHandle, core: &AppCore) -> Value {
+    let p = core.pump();
+    tell(app, core, p.received > 0 || p.needs_fix > 0);
+    to_value(p)
+}
+
+/// 켜자마자 `app_opened` + 펌프, 그 뒤 60초마다 펌프.
+pub fn start_loop(app: AppHandle, core: Arc<AppCore>) {
+    tauri::async_runtime::spawn(async move {
+        let (a, c) = (app.clone(), core.clone());
+        let _ = tauri::async_runtime::spawn_blocking(move || {
+            c.app_opened();
+            pump_and_tell(&a, &c);
+        })
+        .await;
+        loop {
+            let (a, c) = (app.clone(), core.clone());
+            let _ = tauri::async_runtime::spawn_blocking(move || {
+                std::thread::sleep(LOOP_EVERY);
+                pump_and_tell(&a, &c);
+            })
+            .await;
+        }
+    });
+}
+
+/// 첫 화면 상태(`status`).
+#[tauri::command]
+pub async fn inv_status(core: Core<'_>) -> Answer {
+    let core = core_of(&core)?;
+    tauri::async_runtime::spawn_blocking(move || Ok(core.status())).await.map_err(|_| join_failed())?
+}
+
+/// 로그인. 답은 `{state: "ok", me}` 또는 `{state: "pending", message}`. 공용 폰의 묶음 로그인은 `batchId`.
+#[tauri::command]
+pub async fn inv_login(core: Core<'_>, name: String, pin: String, batch_id: Option<String>) -> Answer {
+    let core = core_of(&core)?;
+    tauri::async_runtime::spawn_blocking(move || login_answer(core.login(&name, &pin, batch_id.as_deref())))
+        .await
+        .map_err(|_| join_failed())?
+}
+
+/// 관리자 승인 기다리기(30초마다).
+#[tauri::command]
+pub async fn inv_login_wait(core: Core<'_>) -> Answer {
+    let core = core_of(&core)?;
+    tauri::async_runtime::spawn_blocking(move || login_answer(core.login_wait())).await.map_err(|_| join_failed())?
+}
+
+/// 로그아웃. 보내기 대기가 남으면 `{code: "unsent", message, unsent, unreadable}`로 막혀요(`confirms: 2`면 버리고 나가요).
+#[tauri::command]
+pub async fn inv_logout(core: Core<'_>, confirms: u8) -> Answer {
+    let core = core_of(&core)?;
+    tauri::async_runtime::spawn_blocking(move || match core.logout(confirms) {
+        Ok(()) => Ok(Value::Null),
+        Err(b) => Err(json!({
+            "code": "unsent", "message": b.message, "retry_after_s": null,
+            "unsent": b.unsent, "unreadable": b.unreadable,
+        })),
+    })
+    .await
+    .map_err(|_| join_failed())?
+}
+
+#[tauri::command]
+pub async fn inv_me(core: Core<'_>) -> Answer {
+    let core = core_of(&core)?;
+    tauri::async_runtime::spawn_blocking(move || core.me().map(to_value).map_err(shown)).await.map_err(|_| join_failed())?
+}
+
+#[tauri::command]
+pub async fn inv_lists(core: Core<'_>) -> Answer {
+    let core = core_of(&core)?;
+    tauri::async_runtime::spawn_blocking(move || core.lists().map_err(shown)).await.map_err(|_| join_failed())?
+}
+
+/// 만들던 입고(없으면 `null`).
+#[tauri::command]
+pub async fn inv_draft_get(core: Core<'_>) -> Answer {
+    let core = core_of(&core)?;
+    tauri::async_runtime::spawn_blocking(move || Ok(to_value(core.draft()))).await.map_err(|_| join_failed())?
+}
+
+#[tauri::command]
+pub async fn inv_draft_new(core: Core<'_>) -> Answer {
+    let core = core_of(&core)?;
+    tauri::async_runtime::spawn_blocking(move || Ok(to_value(core.draft_new()))).await.map_err(|_| join_failed())?
+}
+
+#[tauri::command]
+pub async fn inv_draft_save(core: Core<'_>, draft: Draft) -> Answer {
+    let core = core_of(&core)?;
+    tauri::async_runtime::spawn_blocking(move || core.draft_save(&draft).map(|_| Value::Null).map_err(shown))
+        .await
+        .map_err(|_| join_failed())?
+}
+
+#[tauri::command]
+pub async fn inv_draft_begin_scan(core: Core<'_>, carrier: String) -> Answer {
+    let core = core_of(&core)?;
+    tauri::async_runtime::spawn_blocking(move || core.draft_begin_scan(&carrier).map(to_value).map_err(shown))
+        .await
+        .map_err(|_| join_failed())?
+}
+
+/// 스캐너 결과(`scan_live`·`pending_result`의 `live`)를 초안에 붙여요.
+#[tauri::command]
+pub async fn inv_draft_attach(core: Core<'_>, scan: Value) -> Answer {
+    let core = core_of(&core)?;
+    tauri::async_runtime::spawn_blocking(move || core.draft_attach(scan).map(to_value).map_err(shown))
+        .await
+        .map_err(|_| join_failed())?
+}
+
+#[tauri::command]
+pub async fn inv_draft_drop(core: Core<'_>) -> Answer {
+    let core = core_of(&core)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        core.draft_drop();
+        Ok(Value::Null)
+    })
+    .await
+    .map_err(|_| join_failed())?
+}
+
+#[tauri::command]
+pub async fn inv_check(core: Core<'_>) -> Answer {
+    let core = core_of(&core)?;
+    tauri::async_runtime::spawn_blocking(move || core.check().map_err(shown)).await.map_err(|_| join_failed())?
+}
+
+/// [등록]. 답은 보내기 대기의 그 묶음 한 줄(`inv_outbox`와 같은 모양). 거절은 `{code, message, numbers}`.
+#[tauri::command]
+pub async fn inv_register(core: Core<'_>, retyped: BTreeMap<String, String>) -> Answer {
+    let core = core_of(&core)?;
+    tauri::async_runtime::spawn_blocking(move || match core.register(&retyped) {
+        Ok(item) => Ok(core
+            .outbox_view()
+            .into_iter()
+            .find(|row| row["batch_id"] == item.batch_id.as_str())
+            .unwrap_or_else(|| json!({"batch_id": item.batch_id, "state": "sending"}))),
+        Err(r) => Err(json!({"code": r.code, "message": r.message, "numbers": r.numbers, "retry_after_s": null})),
+    })
+    .await
+    .map_err(|_| join_failed())?
+}
+
+/// 한 번 띄울 알림 글(없으면 `null`).
+#[tauri::command]
+pub async fn inv_take_warning(core: Core<'_>) -> Answer {
+    let core = core_of(&core)?;
+    tauri::async_runtime::spawn_blocking(move || Ok(to_value(core.take_warning()))).await.map_err(|_| join_failed())?
+}
+
+#[tauri::command]
+pub async fn inv_outbox(core: Core<'_>) -> Answer {
+    let core = core_of(&core)?;
+    tauri::async_runtime::spawn_blocking(move || Ok(Value::Array(core.outbox_view()))).await.map_err(|_| join_failed())?
+}
+
+/// '고칠 것 있음'의 단추. `action`: `"Resend"` · `{"ChoosePlace":{place_id, reason}}` · `{"DropBlocked":{count_reason}}` ·
+/// `"AsMe"` · `"BackToDraft"` · `{"Discard":{confirms}}`.
+#[tauri::command]
+pub async fn inv_fix(core: Core<'_>, batch_id: String, action: FixAction) -> Answer {
+    let core = core_of(&core)?;
+    tauri::async_runtime::spawn_blocking(move || core.fix(&batch_id, action).map(|_| Value::Null).map_err(shown))
+        .await
+        .map_err(|_| join_failed())?
+}
+
+/// 카톡으로 보낼 글(받은 묶음이 아니면 `null`).
+#[tauri::command]
+pub async fn inv_kakao(core: Core<'_>, batch_id: String) -> Answer {
+    let core = core_of(&core)?;
+    tauri::async_runtime::spawn_blocking(move || Ok(to_value(core.kakao(&batch_id)))).await.map_err(|_| join_failed())?
+}
+
+/// 번호 찾기: 번호마다 서버 답, 실패면 `{error: {code, message, retry_after_s}}`.
+#[tauri::command]
+pub async fn inv_lookup(core: Core<'_>, inputs: Vec<String>) -> Answer {
+    let core = core_of(&core)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        Ok(Value::Array(
+            core.lookup(&inputs)
+                .into_iter()
+                .map(|r| match r {
+                    Ok(v) => v,
+                    Err(e) => json!({ "error": e }),
+                })
+                .collect(),
+        ))
+    })
+    .await
+    .map_err(|_| join_failed())?
+}
+
+#[tauri::command]
+pub async fn inv_recent(core: Core<'_>) -> Answer {
+    let core = core_of(&core)?;
+    tauri::async_runtime::spawn_blocking(move || core.recent().map_err(shown)).await.map_err(|_| join_failed())?
+}
+
+/// 주소 바꾸기(글 칸·QR). 답은 저장한 주소.
+#[tauri::command]
+pub async fn inv_set_address(core: Core<'_>, input: String) -> Answer {
+    let core = core_of(&core)?;
+    tauri::async_runtime::spawn_blocking(move || core.set_address(&input).map(Value::String).map_err(shown))
+        .await
+        .map_err(|_| join_failed())?
+}
+
+/// 지금 펌프 한 번(화면으로 돌아올 때).
+#[tauri::command]
+pub async fn inv_pump(app: AppHandle, core: Core<'_>) -> Answer {
+    let core = core_of(&core)?;
+    tauri::async_runtime::spawn_blocking(move || Ok(pump_and_tell(&app, &core))).await.map_err(|_| join_failed())?
+}
+
+/// 앱을 열거나 화면으로 돌아왔을 때(`hello`·`me`·사진 목록 다시 묻기).
+#[tauri::command]
+pub async fn inv_app_opened(app: AppHandle, core: Core<'_>) -> Answer {
+    let core = core_of(&core)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        core.app_opened();
+        tell(&app, &core, false);
+        Ok(Value::Null)
+    })
+    .await
+    .map_err(|_| join_failed())?
+}

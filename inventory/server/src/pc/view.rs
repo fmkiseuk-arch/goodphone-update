@@ -1,0 +1,478 @@
+//! PC 화면이 보는 모양(약속 2-9): 묶음 목록 줄, 묶음 보기, 폰 한 대, 기록 한 줄, 모델. 읽기만 해요.
+//! 뒤 Task들(고치기·확인·번호 찾기)도 답을 이 모양으로 만들어요.
+
+use super::session::PcSession;
+use crate::config::ServerConfig;
+use crate::error::{ApiError, Code};
+use crate::events::{Role, OBS_SAME_NUMBER_OTHER_MODEL};
+use crate::limits::{PHOTO_LOST_MS, RECENT_MS};
+use crate::photos;
+use rusqlite::{params, Connection, OptionalExtension, Row};
+use serde_json::{json, Map, Value};
+
+/// 목록 줄의 칸들. `marks`는 묶음마다 하위 질의로 세요(`pending`·`stock` 폰만).
+const ROW_SELECT: &str = "
+    SELECT b.batch_id, b.state, b.place_id, p.name, b.reg_display, b.registered_at, b.in_date,
+           b.supplier_id, s.name, b.supplier_name, b.receive_method, b.tracking_no,
+           b.declared_count, b.unit_count, b.count_reason,
+           b.flag_place_guess, b.flag_place_changed, b.flag_no_attendance, b.flag_phone_clock, b.test,
+           b.confirmed_by, b.confirmed_at, b.rejected_by, b.rejected_at, b.rejected_reason,
+           (SELECT COUNT(*) FROM units u WHERE u.batch_id = b.batch_id AND u.deleted = 0
+               AND u.state IN ('pending','stock') AND u.model_id IS NULL),
+           (SELECT COUNT(*) FROM units u WHERE u.batch_id = b.batch_id AND u.deleted = 0
+               AND u.state IN ('pending','stock') AND u.read_how IN ('manual','corrected')),
+           (SELECT COUNT(*) FROM units u WHERE u.batch_id = b.batch_id AND u.deleted = 0
+               AND u.state IN ('pending','stock') AND u.carrier = 'unknown'),
+           (SELECT COUNT(*) FROM units u WHERE u.batch_id = b.batch_id AND u.deleted = 0
+               AND u.state = 'stock' AND u.cost IS NULL),
+           (SELECT COUNT(*) FROM unit_photos up JOIN units u ON u.unit_id = up.unit_id
+               WHERE u.batch_id = b.batch_id AND u.deleted = 0 AND up.deleted = 0
+                 AND u.state IN ('pending','stock')),
+           (SELECT COUNT(*) FROM unit_photos up JOIN units u ON u.unit_id = up.unit_id
+               JOIN photos ph ON ph.sha256 = up.sha256
+               WHERE u.batch_id = b.batch_id AND u.deleted = 0 AND up.deleted = 0
+                 AND u.state IN ('pending','stock') AND ph.received_at IS NOT NULL)
+    FROM batches b
+    JOIN places p ON p.place_id = b.place_id
+    LEFT JOIN suppliers s ON s.supplier_id = b.supplier_id";
+
+/// 기록 한 줄의 칸들.
+const EVENT_SELECT: &str = "
+    SELECT e.event_id, e.at, e.kind, e.actor_name, e.actor_display, e.actor_role, e.actor_gen,
+           e.actor_device_id, e.batch_id, e.unit_id, e.reason, e.data
+    FROM events e";
+
+/// 표시(약속 1-4)의 칸과 이름, 이 차례로 내보내요.
+const FLAGS: [&str; 5] = [
+    "place_guess",
+    "place_changed",
+    "no_attendance",
+    "phone_clock",
+    "test",
+];
+
+/// 모델 하나(`{model_id, model_name_id, model_name, pet_name, colour, capacity, kind, release_price}`).
+pub fn pc_model(conn: &Connection, model_id: i64) -> rusqlite::Result<Option<Value>> {
+    conn.query_row(
+        "SELECT m.model_id, m.model_name_id, n.model_name, n.pet_name, m.colour, n.capacity,
+                n.kind, n.release_price
+         FROM models m JOIN model_names n ON n.model_name_id = m.model_name_id
+         WHERE m.model_id = ?1",
+        [model_id],
+        |r| {
+            Ok(json!({
+                "model_id": r.get::<_, i64>(0)?,
+                "model_name_id": r.get::<_, i64>(1)?,
+                "model_name": r.get::<_, String>(2)?,
+                "pet_name": r.get::<_, Option<String>>(3)?,
+                "colour": r.get::<_, String>(4)?,
+                "capacity": r.get::<_, Option<String>>(5)?,
+                "kind": r.get::<_, String>(6)?,
+                "release_price": r.get::<_, Option<i64>>(7)?,
+            }))
+        },
+    )
+    .optional()
+}
+
+/// 사진 하나의 상태: 받아 둠 `stored`, 기다린 지 `PHOTO_LOST_MS`가 넘음 `lost`, 아니면 `waiting`.
+pub fn photo_status(
+    cfg: &ServerConfig,
+    conn: &Connection,
+    sha256: &str,
+    now_ms: i64,
+) -> rusqlite::Result<&'static str> {
+    if photos::stored(cfg, conn, sha256)? {
+        return Ok("stored");
+    }
+    let since: Option<i64> = conn
+        .query_row(
+            "SELECT wanted_since FROM photos WHERE sha256 = ?1",
+            [sha256],
+            |r| r.get(0),
+        )
+        .optional()?;
+    Ok(match since {
+        Some(since) if now_ms - since >= PHOTO_LOST_MS => "lost",
+        _ => "waiting",
+    })
+}
+
+/// 폰 한 대(약속 2-9). 없으면 `None`.
+pub fn unit_json(
+    conn: &Connection,
+    cfg: &ServerConfig,
+    unit_id: i64,
+    now_ms: i64,
+) -> rusqlite::Result<Option<Value>> {
+    let found = conn
+        .query_row(
+            "SELECT u.unit_id, u.brand, u.number, u.state, u.place_id, u.read_how, u.original_number,
+                    u.model_id, u.app_model, u.gtin, u.label_key, u.code, u.carrier, u.defect,
+                    u.cost, u.cost_auto, u.payment, b.payment, u.note, u.rejected_reason
+             FROM units u JOIN batches b ON b.batch_id = u.batch_id
+             WHERE u.unit_id = ?1 AND u.deleted = 0",
+            [unit_id],
+            |r| {
+                let state: String = r.get(3)?;
+                let model_id: Option<i64> = r.get(7)?;
+                let app_model: Option<String> = r.get(8)?;
+                let own: Option<String> = r.get(16)?;
+                let batch_payment: Option<String> = r.get(17)?;
+                let rejected_reason: Option<String> = r.get(19)?;
+                let removed_reason = if state == "rejected" {
+                    rejected_reason
+                } else {
+                    None
+                };
+                let app_model = app_model
+                    .and_then(|text| serde_json::from_str::<Value>(&text).ok())
+                    .unwrap_or(Value::Null);
+                let v = json!({
+                    "unit_id": r.get::<_, i64>(0)?,
+                    "brand": r.get::<_, String>(1)?,
+                    "number": r.get::<_, String>(2)?,
+                    "state": state,
+                    "place_id": r.get::<_, i64>(4)?,
+                    "read": r.get::<_, String>(5)?,
+                    "original_number": r.get::<_, Option<String>>(6)?,
+                    "model_source": match (model_id, app_model.is_null()) {
+                        (Some(_), _) => "table",
+                        (None, false) => "app_guess",
+                        (None, true) => "new",
+                    },
+                    "app_model": app_model,
+                    "keys": {
+                        "gtin": r.get::<_, Option<String>>(9)?,
+                        "label_key": r.get::<_, Option<String>>(10)?,
+                        "code": r.get::<_, Option<String>>(11)?,
+                    },
+                    "carrier": r.get::<_, String>(12)?,
+                    "defect": r.get::<_, bool>(13)?,
+                    "cost": r.get::<_, Option<i64>>(14)?,
+                    "cost_auto": r.get::<_, bool>(15)?,
+                    "payment_own": own.is_some(),
+                    "payment": own.or(batch_payment),
+                    "note": r.get::<_, Option<String>>(18)?,
+                    "removed_reason": removed_reason,
+                });
+                Ok((v, model_id))
+            },
+        )
+        .optional()?;
+    let Some((mut v, model_id)) = found else {
+        return Ok(None);
+    };
+    v["model"] = match model_id {
+        Some(id) => pc_model(conn, id)?.unwrap_or(Value::Null),
+        None => Value::Null,
+    };
+    v["photos"] = Value::Array(unit_photos(conn, cfg, unit_id, now_ms)?);
+    Ok(Some(v))
+}
+
+/// 그 폰의 사진들(`deleted = 0`)을 `kind`, `sha256` 차례로 `{sha256, kind, status}`.
+fn unit_photos(
+    conn: &Connection,
+    cfg: &ServerConfig,
+    unit_id: i64,
+    now_ms: i64,
+) -> rusqlite::Result<Vec<Value>> {
+    let pairs: Vec<(String, String)> = {
+        let mut stmt = conn.prepare(
+            "SELECT sha256, kind FROM unit_photos WHERE unit_id = ?1 AND deleted = 0
+             ORDER BY kind, sha256",
+        )?;
+        let rows = stmt.query_map([unit_id], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        rows.collect::<rusqlite::Result<_>>()?
+    };
+    pairs
+        .into_iter()
+        .map(|(sha256, kind)| {
+            let status = photo_status(cfg, conn, &sha256, now_ms)?;
+            Ok(json!({ "sha256": sha256, "kind": kind, "status": status }))
+        })
+        .collect()
+}
+
+/// `ROW_SELECT`의 한 줄 → 목록 줄.
+fn row_of(r: &Row) -> rusqlite::Result<Value> {
+    let state: String = r.get(1)?;
+    let supplier_id: Option<i64> = r.get(7)?;
+    let supplier_name: Option<String> = r.get(8)?;
+    let supplier = match (supplier_id, supplier_name) {
+        (Some(id), Some(name)) => json!({ "supplier_id": id, "name": name }),
+        _ => Value::Null,
+    };
+    let mut flags = Vec::new();
+    for (i, flag) in FLAGS.iter().enumerate() {
+        if r.get::<_, bool>(15 + i)? {
+            flags.push(*flag);
+        }
+    }
+    let confirmed = if state == "confirmed" {
+        json!({
+            "by": r.get::<_, Option<String>>(20)?,
+            "at": r.get::<_, Option<i64>>(21)?,
+            "reason": null,
+        })
+    } else {
+        Value::Null
+    };
+    let rejected = if state == "rejected" {
+        json!({
+            "by": r.get::<_, Option<String>>(22)?,
+            "at": r.get::<_, Option<i64>>(23)?,
+            "reason": r.get::<_, Option<String>>(24)?,
+        })
+    } else {
+        Value::Null
+    };
+    Ok(json!({
+        "batch_id": r.get::<_, String>(0)?,
+        "state": state,
+        "place": { "place_id": r.get::<_, i64>(2)?, "name": r.get::<_, String>(3)? },
+        "registered_by": r.get::<_, String>(4)?,
+        "registered_at": r.get::<_, i64>(5)?,
+        "in_date": r.get::<_, String>(6)?,
+        "supplier": supplier,
+        "supplier_name": r.get::<_, Option<String>>(9)?,
+        "receive_method": r.get::<_, String>(10)?,
+        "tracking_no": r.get::<_, Option<String>>(11)?,
+        "declared_count": r.get::<_, i64>(12)?,
+        "unit_count": r.get::<_, i64>(13)?,
+        "count_reason": r.get::<_, Option<String>>(14)?,
+        "flags": flags,
+        "marks": {
+            "new_model": r.get::<_, i64>(25)?,
+            "manual": r.get::<_, i64>(26)?,
+            "carrier_unknown": r.get::<_, i64>(27)?,
+            "cost_wait": r.get::<_, i64>(28)?,
+            "photos_want": r.get::<_, i64>(29)?,
+            "photos_have": r.get::<_, i64>(30)?,
+        },
+        "confirmed": confirmed,
+        "rejected": rejected,
+    }))
+}
+
+/// 묶음 목록의 한 줄(약속 2-9). 없으면 `None`.
+pub fn batch_row(conn: &Connection, batch_id: &str) -> rusqlite::Result<Option<Value>> {
+    let sql = format!("{ROW_SELECT} WHERE b.batch_id = ?1 AND b.deleted = 0");
+    conn.query_row(&sql, [batch_id], row_of).optional()
+}
+
+/// [확인]을 막는 것들(이 차례, 걸린 것만): `own_batch` · `not_pending` · `supplier_missing` ·
+/// `model_missing` · `carrier_unknown`. 없는 묶음이면 빈 목록이에요.
+pub fn confirm_blockers(
+    conn: &Connection,
+    batch_id: &str,
+    viewer: &PcSession,
+) -> rusqlite::Result<Vec<&'static str>> {
+    let found = conn
+        .query_row(
+            "SELECT b.reg_name, b.supplier_id IS NULL,
+                    EXISTS(SELECT 1 FROM units u WHERE u.batch_id = b.batch_id AND u.deleted = 0
+                           AND u.state = 'pending'),
+                    EXISTS(SELECT 1 FROM units u WHERE u.batch_id = b.batch_id AND u.deleted = 0
+                           AND u.state = 'pending' AND u.model_id IS NULL),
+                    EXISTS(SELECT 1 FROM units u WHERE u.batch_id = b.batch_id AND u.deleted = 0
+                           AND u.state = 'pending' AND u.carrier = 'unknown')
+             FROM batches b WHERE b.batch_id = ?1 AND b.deleted = 0",
+            [batch_id],
+            |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, bool>(1)?,
+                    r.get::<_, bool>(2)?,
+                    r.get::<_, bool>(3)?,
+                    r.get::<_, bool>(4)?,
+                ))
+            },
+        )
+        .optional()?;
+    let Some((reg_name, no_supplier, has_pending, no_model, unknown)) = found else {
+        return Ok(Vec::new());
+    };
+    let mut out = Vec::new();
+    if viewer.role == Role::Office && reg_name == viewer.name {
+        out.push("own_batch");
+    }
+    if !has_pending {
+        out.push("not_pending");
+    }
+    if no_supplier {
+        out.push("supplier_missing");
+    }
+    if no_model {
+        out.push("model_missing");
+    }
+    if unknown {
+        out.push("carrier_unknown");
+    }
+    Ok(out)
+}
+
+/// 묶음 보기(약속 2-9) = 목록 줄 + 결제·메모·시각·막는 것·폰(`unit_id` 차례)·기록. 없으면 404.
+pub fn batch_view(
+    conn: &Connection,
+    cfg: &ServerConfig,
+    batch_id: &str,
+    viewer: &PcSession,
+    now_ms: i64,
+) -> Result<Value, ApiError> {
+    let Some(mut row) = batch_row(conn, batch_id)? else {
+        return Err(ApiError::of(Code::NotFound));
+    };
+    let extra = conn.query_row(
+        "SELECT payment, payment_own, note, place_reason, received_at, clock_offset_ms, app_version
+         FROM batches WHERE batch_id = ?1",
+        [batch_id],
+        |r| {
+            Ok(json!({
+                "payment": r.get::<_, Option<String>>(0)?,
+                "payment_own": r.get::<_, bool>(1)?,
+                "note": r.get::<_, Option<String>>(2)?,
+                "place_reason": r.get::<_, Option<String>>(3)?,
+                "received_at": r.get::<_, i64>(4)?,
+                "clock_offset_ms": r.get::<_, i64>(5)?,
+                "app_version": r.get::<_, Option<String>>(6)?,
+            }))
+        },
+    )?;
+    let unit_ids: Vec<i64> = {
+        let mut stmt = conn.prepare(
+            "SELECT unit_id FROM units WHERE batch_id = ?1 AND deleted = 0 ORDER BY unit_id",
+        )?;
+        let rows = stmt.query_map([batch_id], |r| r.get(0))?;
+        rows.collect::<rusqlite::Result<_>>()?
+    };
+    let mut units = Vec::with_capacity(unit_ids.len());
+    for unit_id in unit_ids {
+        if let Some(u) = unit_json(conn, cfg, unit_id, now_ms)? {
+            units.push(u);
+        }
+    }
+    let (Value::Object(map), Value::Object(more)) = (&mut row, extra) else {
+        return Err(ApiError::of(Code::Internal));
+    };
+    map.extend(more);
+    map.insert(
+        "confirm_blockers".to_string(),
+        json!(confirm_blockers(conn, batch_id, viewer)?),
+    );
+    map.insert("units".to_string(), Value::Array(units));
+    map.insert(
+        "events".to_string(),
+        Value::Array(events_of_batch(conn, batch_id)?),
+    );
+    Ok(row)
+}
+
+/// `EVENT_SELECT`의 한 줄 → 기록 한 줄(약속 2-9).
+fn event_of(r: &Row) -> rusqlite::Result<Value> {
+    let data: Option<String> = r.get(11)?;
+    let data = data
+        .and_then(|text| serde_json::from_str::<Value>(&text).ok())
+        .unwrap_or(Value::Null);
+    let mut actor = Map::new();
+    actor.insert("name".into(), json!(r.get::<_, Option<String>>(3)?));
+    actor.insert("display".into(), json!(r.get::<_, Option<String>>(4)?));
+    actor.insert("role".into(), json!(r.get::<_, String>(5)?));
+    actor.insert("gen".into(), json!(r.get::<_, Option<String>>(6)?));
+    actor.insert("device_id".into(), json!(r.get::<_, Option<i64>>(7)?));
+    Ok(json!({
+        "event_id": r.get::<_, i64>(0)?,
+        "at": r.get::<_, i64>(1)?,
+        "kind": r.get::<_, String>(2)?,
+        "actor": actor,
+        "batch_id": r.get::<_, Option<String>>(8)?,
+        "unit_id": r.get::<_, Option<i64>>(9)?,
+        "reason": r.get::<_, Option<String>>(10)?,
+        "data": data,
+    }))
+}
+
+/// 기록 한 줄. 없으면 `None`.
+pub fn event_json(conn: &Connection, event_id: i64) -> rusqlite::Result<Option<Value>> {
+    let sql = format!("{EVENT_SELECT} WHERE e.event_id = ?1");
+    conn.query_row(&sql, [event_id], event_of).optional()
+}
+
+/// 그 묶음의 모든 기록, 최근 것부터.
+pub fn events_of_batch(conn: &Connection, batch_id: &str) -> rusqlite::Result<Vec<Value>> {
+    let sql = format!("{EVENT_SELECT} WHERE e.batch_id = ?1 ORDER BY e.at DESC, e.event_id DESC");
+    let mut stmt = conn.prepare(&sql)?;
+    let rows = stmt.query_map([batch_id], event_of)?;
+    rows.collect()
+}
+
+/// 그 폰의 기록: 그 폰의 기록 + 그 묶음의 폰 없는 기록(관찰 기록 빼고) + 그 번호의 관찰 기록. 최근 것부터.
+/// 없는 폰이면 빈 목록이에요.
+pub fn events_of_unit(conn: &Connection, unit_id: i64) -> rusqlite::Result<Vec<Value>> {
+    let unit: Option<(String, String, String)> = conn
+        .query_row(
+            "SELECT batch_id, brand, number FROM units WHERE unit_id = ?1",
+            [unit_id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .optional()?;
+    let Some((batch_id, brand, number)) = unit else {
+        return Ok(Vec::new());
+    };
+    let sql = format!(
+        "{EVENT_SELECT}
+         WHERE e.unit_id = ?1
+            OR (e.batch_id = ?2 AND e.unit_id IS NULL AND e.kind <> ?3)
+            OR (e.kind = ?3 AND json_extract(e.data, '$.brand') = ?4
+                AND json_extract(e.data, '$.number') = ?5)
+         ORDER BY e.at DESC, e.event_id DESC"
+    );
+    let mut stmt = conn.prepare(&sql)?;
+    let rows = stmt.query_map(
+        params![
+            unit_id,
+            batch_id,
+            OBS_SAME_NUMBER_OTHER_MODEL,
+            brand,
+            number
+        ],
+        event_of,
+    )?;
+    rows.collect()
+}
+
+/// 묶음 목록 `{pending_count, batches}`. `pending`은 모두 오래된 것부터, `confirmed`·`rejected`는 그때가
+/// `RECENT_MS` 안인 것을 최근 것부터. `pending_count`는 시험이 아닌 `pending` 묶음 수예요.
+pub fn list(conn: &Connection, state: &str, now_ms: i64) -> rusqlite::Result<Value> {
+    let since = now_ms - RECENT_MS;
+    let filter = match state {
+        "pending" => "b.state = 'pending' ORDER BY b.registered_at, b.received_at, b.batch_id",
+        "confirmed" => {
+            "b.state = 'confirmed' AND b.confirmed_at > ?1
+             ORDER BY b.confirmed_at DESC, b.batch_id"
+        }
+        "rejected" => {
+            "b.state = 'rejected' AND b.rejected_at > ?1 ORDER BY b.rejected_at DESC, b.batch_id"
+        }
+        other => return Err(rusqlite::Error::InvalidParameterName(other.to_string())),
+    };
+    let sql = format!("{ROW_SELECT} WHERE b.deleted = 0 AND {filter}");
+    let batches: Vec<Value> = {
+        let mut stmt = conn.prepare(&sql)?;
+        let rows = if state == "pending" {
+            stmt.query_map([], row_of)?
+                .collect::<rusqlite::Result<_>>()?
+        } else {
+            stmt.query_map([since], row_of)?
+                .collect::<rusqlite::Result<_>>()?
+        };
+        rows
+    };
+    let pending_count: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM batches WHERE state = 'pending' AND test = 0 AND deleted = 0",
+        [],
+        |r| r.get(0),
+    )?;
+    Ok(json!({ "pending_count": pending_count, "batches": batches }))
+}

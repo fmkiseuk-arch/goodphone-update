@@ -1,0 +1,163 @@
+// 로그인 화면과 공용 폰의 이름·비밀번호 시트(askPerson). 실패하면 그 글을 보이고 비밀번호 칸을 비워요. 저절로 다시 보내지 않아요.
+import { call } from './api.js';
+import { $, say, show } from './dom.js';
+
+export const WAITING = '로그인하는 중이에요. 같은 매장 폰이 같이 로그인하면 차례로 해서 1분까지 걸릴 수 있어요.';
+const WAIT_EVERY_MS = 30_000;
+
+/** 실패 글: 잠겼으면 몇 분 뒤에 하라고 붙여요(올림). */
+export function failText(e) {
+  if (e.code === 'login_locked' && e.retry_after_s) return `${e.message} (${Math.ceil(e.retry_after_s / 60)}분 뒤에 다시 해 주세요)`;
+  return e.message;
+}
+
+let app = null;
+let waitTimer = null;
+
+function stopWaiting() {
+  if (waitTimer) clearInterval(waitTimer);
+  waitTimer = null;
+}
+
+/** 기다림을 끝내는 답(대기표가 없음·기기 거절·대기표가 끝남). 연결 끊김·알아볼 수 없는 답·바쁨 같은 것은 글만 보이고 계속 물어요. */
+const WAIT_ENDS = ['no_wait', 'device_rejected', 'unauthorized', 'forbidden'];
+const WAIT_TEXT = '관리자 승인을 기다리고 있어요';
+let asking = false;
+
+/** 승인됐는지 한 번 물어요(앞의 물음이 아직이면 건너뛰어요). */
+async function askOnce() {
+  if (asking) return;
+  asking = true;
+  try {
+    const r = await call('inv_login_wait');
+    if (r.state === 'ok') {
+      stopWaiting();
+      say($('login-msg'), '');
+      app.loggedIn();
+    } else if (r.message) {
+      say($('login-msg'), r.message, 'wait');
+    }
+  } catch (e) {
+    if (WAIT_ENDS.includes(e.code)) stopWaiting();
+    say($('login-msg'), failText(e));
+  } finally {
+    asking = false;
+  }
+}
+
+/** 관리자 승인 기다리기: 30초마다 물어요. */
+function startWaiting() {
+  stopWaiting();
+  waitTimer = setInterval(askOnce, WAIT_EVERY_MS);
+}
+
+/** 앱을 다시 켰을 때 승인을 기다리던 중이면(inv_status의 waiting): 비밀번호 없이 바로 한 번 묻고 30초마다 물어요. */
+function resumeWaiting() {
+  say($('login-msg'), WAIT_TEXT, 'wait');
+  startWaiting();
+  askOnce();
+}
+
+/** 로그인을 보내는 중(엔터·[로그인]이 두 번 보내지 않게). */
+let busy = false;
+
+async function submit() {
+  const msg = $('login-msg');
+  const btn = $('btn-login');
+  if (busy || btn.disabled) return;
+  const name = $('login-name').value.trim();
+  const pin = $('login-pin').value.trim();
+  if (!name || !pin) {
+    say(msg, '이름과 비밀번호를 넣어 주세요');
+    return;
+  }
+  stopWaiting();
+  busy = true;
+  btn.disabled = true;
+  say(msg, WAITING, 'wait');
+  try {
+    const r = await call('inv_login', { name, pin, batchId: null });
+    $('login-pin').value = '';
+    if (r.state === 'pending') {
+      say(msg, r.message, 'wait');
+      startWaiting();
+      return;
+    }
+    say(msg, '');
+    app.loggedIn();
+  } catch (e) {
+    say(msg, failText(e));
+    $('login-pin').value = '';
+  } finally {
+    busy = false;
+    btn.disabled = false;
+  }
+}
+
+export function showLogin() {
+  show('inv-login');
+  if (app && app.off) {
+    say($('login-msg'), app.off);
+    $('btn-login').disabled = true;
+    return;
+  }
+  if (app && app.status && app.status.waiting && !waitTimer) resumeWaiting();
+}
+
+export function initLogin(a) {
+  app = a;
+  $('btn-login').addEventListener('click', submit);
+  $('login-pin').addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') submit();
+  });
+  $('btn-login-stage0').addEventListener('click', () => app.toStage0());
+}
+
+/**
+ * 공용 폰: 이 입고를 [등록]할 사람의 이름·비밀번호를 물어 그 묶음 하나의 열쇠를 받아요(inv_login의 batchId).
+ * 됐으면 그 사람의 me, [취소]면 null.
+ */
+export function askPerson(batchId) {
+  const sheet = $('person-sheet');
+  const msg = $('person-msg');
+  const ok = $('btn-person-ok');
+  const cancel = $('btn-person-cancel');
+  $('person-name').value = '';
+  $('person-pin').value = '';
+  say(msg, '');
+  sheet.hidden = false;
+  return new Promise((resolve) => {
+    const close = (v) => {
+      sheet.hidden = true;
+      ok.removeEventListener('click', go);
+      cancel.removeEventListener('click', stop);
+      resolve(v);
+    };
+    async function go() {
+      const name = $('person-name').value.trim();
+      const pin = $('person-pin').value.trim();
+      if (!name || !pin) {
+        say(msg, '이름과 비밀번호를 넣어 주세요');
+        return;
+      }
+      ok.disabled = true;
+      say(msg, WAITING, 'wait');
+      try {
+        const r = await call('inv_login', { name, pin, batchId });
+        $('person-pin').value = '';
+        if (r.state === 'ok') close(r.me);
+        else say(msg, r.message, 'wait');
+      } catch (e) {
+        say(msg, failText(e));
+        $('person-pin').value = '';
+      } finally {
+        ok.disabled = false;
+      }
+    }
+    function stop() {
+      close(null);
+    }
+    ok.addEventListener('click', go);
+    cancel.addEventListener('click', stop);
+  });
+}

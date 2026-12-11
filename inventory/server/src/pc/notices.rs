@@ -1,0 +1,116 @@
+//! PC 화면 맨 위 줄 `notices[]`(약속 2-13): `{code, message}`를 이 차례로, 해당하는 것만 줘요.
+
+use crate::clock;
+use crate::door::DoorState;
+use crate::photos;
+use crate::St;
+use serde_json::{json, Value};
+
+/// 서버 PC 시계가 구글 시각과 이만큼 넘게 다르면 알려요(5분, 설계 11-5).
+pub const CLOCK_NOTICE_MS: i64 = 300_000;
+/// `Ops`가 주는 알림(계획 3): 이 차례로, 이 글로 더해요. 모르는 코드는 버려요.
+const OPS_NOTICES: [(&str, &str); 3] = [
+    ("backup_stale", "백업이 하루 넘게 안 됐어요"),
+    (
+        "restored",
+        "백업에서 되살린 서버예요. 서버 상태를 확인해 주세요",
+    ),
+    (
+        "sac_on",
+        "스마트 앱 컨트롤이 켜져 있어요. 업데이트가 막힐 수 있어요",
+    ),
+];
+/// 저장이 멈춘 시계 알림 뒤에 붙는 글.
+const CLOCK_STOP: &str = ". 고칠 때까지 저장이 멈춰요";
+
+/// 화면 맨 위 줄: 재고 서버 아님 → 옮기는 중 → 서버 PC 시계 → 디스크 → 출퇴근 연결 → `Ops`의 것(백업 → 되살림 →
+/// 스마트 앱 컨트롤).
+pub fn notices(st: &St) -> Vec<Value> {
+    let mut out = Vec::new();
+    let mut push =
+        |code: &str, message: String| out.push(json!({"code": code, "message": message}));
+    if st.mode.not_active() {
+        push(
+            "not_active",
+            "이 PC는 더 이상 재고 서버가 아니에요".to_string(),
+        );
+    }
+    if st.mode.moving() {
+        push("moving", "서버를 옮기는 중이에요. 보기만 돼요".to_string());
+    }
+    if let Some(message) = clock_message(st.clock.pc_minus_google_ms(), st.mode.clock_wrong()) {
+        push("clock_off", message);
+    }
+    if photos::disk_low(st) {
+        push(
+            "disk_low",
+            "디스크 공간이 모자라요. 새 사진을 미루고 있어요".to_string(),
+        );
+    }
+    let door = st.door.status();
+    if door.state != DoorState::Ok && door.last_try_at.is_some() {
+        push("door_down", "출퇴근 연결이 안 돼요".to_string());
+    }
+    let ops = st.ops.get();
+    let codes = ops.notices();
+    for (code, message) in OPS_NOTICES {
+        if !codes.contains(&code) {
+            continue;
+        }
+        // 되살림 줄은 `report()`의 `restored.backup_at`이 있으면 그 때를 넣은 글(설계 11-4)이에요.
+        let backup_at = (code == "restored")
+            .then(|| ops.report()["restored"]["backup_at"].as_i64())
+            .flatten();
+        match backup_at {
+            Some(at) => push(code, restored_text(at)),
+            None => push(code, message.to_string()),
+        }
+    }
+    out
+}
+
+/// 되살림 맨 위 글(설계 11-4): 그 백업의 때를 한국 `M월 D일 H시`(앞 0 없음, 시는 0~23)로 넣어요.
+pub fn restored_text(backup_at_ms: i64) -> String {
+    let md = clock::kst_md(backup_at_ms);
+    let (month, day) = md.split_once('/').unwrap_or((md.as_str(), ""));
+    format!(
+        "{month}월 {day}일 {}시 백업에서 되살렸어요. 그 뒤 입고는 폰에서 다시 오는 중이에요. 그 뒤에 한 확인·값 넣기는 다시 해 주세요.",
+        clock::kst_hour(backup_at_ms)
+    )
+}
+
+/// 서버 PC 시계 알림 글. 차이(`PC − 구글`)가 5분을 넘거나 저장이 멈췄을 때만 있어요.
+fn clock_message(diff: Option<i64>, clock_wrong: bool) -> Option<String> {
+    let stop = if clock_wrong { CLOCK_STOP } else { "" };
+    match diff {
+        Some(diff) if diff.unsigned_abs() > CLOCK_NOTICE_MS as u64 || clock_wrong => Some(format!(
+            "서버 PC 시계가 {}분 틀려요{stop}",
+            diff.unsigned_abs() / 60_000
+        )),
+        None if clock_wrong => Some(format!("서버 PC 시계가 틀려요{stop}")),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::clock_message;
+
+    #[test]
+    fn clock_message_table() {
+        assert_eq!(clock_message(None, false), None);
+        assert_eq!(clock_message(Some(300_000), false), None);
+        assert_eq!(
+            clock_message(Some(300_001), false).as_deref(),
+            Some("서버 PC 시계가 5분 틀려요")
+        );
+        assert_eq!(
+            clock_message(Some(-3_659_999), true).as_deref(),
+            Some("서버 PC 시계가 60분 틀려요. 고칠 때까지 저장이 멈춰요")
+        );
+        assert_eq!(
+            clock_message(None, true).as_deref(),
+            Some("서버 PC 시계가 틀려요. 고칠 때까지 저장이 멈춰요")
+        );
+    }
+}

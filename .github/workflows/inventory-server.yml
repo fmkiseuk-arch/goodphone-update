@@ -1,0 +1,132 @@
+# 재고 서버: 시험과 서명한 꾸러미
+# 이 가지에 push 하거나 손으로 돌릴 때만 돌아요. 릴리스·태그는 만들지 않아요
+# (굳폰 통합문의 PC 프로그램이 이 저장소의 최신 릴리스로 스스로 업데이트해서, 섞이면 안 돼요).
+# 서명 열쇠(비밀값)가 아직 없으면 package 작업은 알림만 남기고 꾸러미를 만들지 않아요(빨갛게 되지 않아요).
+name: 재고 서버
+on:
+  push:
+    branches: [ccr-880a1e86-rwmdpf]
+    paths:
+      - 'inventory/server/**'
+      - 'inventory/core/**'
+      - 'inventory/app/client/**'
+      - 'inventory/Cargo.lock'
+      - 'inventory/docs/**'
+      - '.github/workflows/inventory-server.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: inventory-server-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  test:
+    name: 시험 (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v6
+      - name: 러스트 판
+        run: |
+          rustc --version
+          cargo --version
+      - name: 빌드와 시험
+        working-directory: inventory/server
+        env:
+          GP_REQUIRE_NODE: '1'
+        run: cargo test --locked
+      - name: PC 화면 논리 시험
+        working-directory: inventory/server
+        run: |
+          node --version
+          node --test pc/test/logic.test.mjs
+      - name: 가짜 출퇴근 끝에서 끝
+        working-directory: inventory/server
+        run: cargo test --locked --features e2e --test t55_e2e
+  windows-e2e:
+    name: 윈도우 서비스 끝에서 끝
+    needs: test
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v6
+      - name: 가짜 연결 프로그램 빌드
+        working-directory: inventory/server
+        run: cargo build --locked --features e2e --example fake_cloudflared
+      - name: 서비스 등록부터 지우기까지
+        working-directory: inventory/server
+        env:
+          GP_WINDOWS_E2E: '1'
+        run: cargo test --locked --features e2e --test t55_e2e -- --test-threads=1 --nocapture
+  package:
+    name: 서명한 꾸러미
+    needs: [test, windows-e2e]
+    runs-on: windows-latest
+    timeout-minutes: 30
+    env:
+      RUSTFLAGS: -C target-feature=+crt-static
+      HAS_SIGNING_KEY: ${{ secrets.YOUKEY != '' }}
+    steps:
+      - name: 서명 열쇠 확인
+        if: env.HAS_SIGNING_KEY != 'true'
+        shell: bash
+        run: echo "::notice title=꾸러미 없음::서명 열쇠가 아직 없어서 꾸러미를 만들지 않았어요. 열쇠를 넣은 뒤 이 작업을 다시 돌려요."
+      - uses: actions/checkout@v6
+        if: env.HAS_SIGNING_KEY == 'true'
+      - name: 빌드(MSVC, CRT 정적)
+        if: env.HAS_SIGNING_KEY == 'true'
+        working-directory: inventory/server
+        run: cargo build --locked --release
+      - name: 판 읽기
+        id: ver
+        if: env.HAS_SIGNING_KEY == 'true'
+        working-directory: inventory/server
+        shell: pwsh
+        run: |
+          $v = (& .\target\release\goodphone-server.exe version).Trim()
+          if ($v -notmatch '^\d+\.\d+\.\d+$') { throw 'bad version' }
+          "v=$v" >> $env:GITHUB_OUTPUT
+      - name: 서명 도구 빌드
+        if: env.HAS_SIGNING_KEY == 'true'
+        working-directory: inventory/server
+        run: cargo build --locked --release --example update_key
+      - name: gzip, 7MB 확인, 서명
+        if: env.HAS_SIGNING_KEY == 'true'
+        working-directory: inventory/server
+        env:
+          UPDATE_SIGNING_KEY: ${{ secrets.YOUKEY }}
+        run: .\target\release\examples\update_key.exe pack target\release\goodphone-server.exe ${{ steps.ver.outputs.v }} out
+      - name: 처음 설치용 zip
+        if: env.HAS_SIGNING_KEY == 'true'
+        working-directory: inventory/server
+        shell: pwsh
+        run: |
+          $v = '${{ steps.ver.outputs.v }}'
+          New-Item -ItemType Directory -Force zip | Out-Null
+          Copy-Item target\release\goodphone-server.exe zip\goodphone-server.exe
+          Copy-Item dist\*.cmd zip\
+          Compress-Archive -Path zip\* -DestinationPath "out\goodphone-server-$v.zip"
+          Expand-Archive "out\goodphone-server-$v.zip" check
+          if ((Get-ChildItem check -Filter *.cmd).Count -ne 2) { throw 'cmd files missing in zip' }
+          if (-not (Test-Path check\goodphone-server.exe)) { throw 'exe missing in zip' }
+      - uses: actions/upload-artifact@v6
+        if: env.HAS_SIGNING_KEY == 'true'
+        with:
+          name: goodphone-server-${{ steps.ver.outputs.v }}
+          path: inventory/server/out/
+          if-no-files-found: error
+          retention-days: 30
+  client:
+    name: 앱 논리 시험 (ubuntu)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - name: 시험 서버 빌드
+        working-directory: inventory/server
+        run: cargo build --locked --features testkit --example testkit_server
+      - name: 앱 논리 시험
+        working-directory: inventory
+        run: cargo test -p goodphone-client --locked

@@ -1,0 +1,190 @@
+//! 입고 초안(한 폰에 하나): 라운드마다 고른 통신사, 화면이 정한 보이는 이름, 약속 2-3의 한 대.
+
+use crate::scan::{brand_code, read_code, ScanPhone, ScanResult};
+use crate::text::{clean_raw, clean_text, FIELD_MAX, NUMBER_MAX, RAW_MAX};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Map, Value};
+
+/// 화면이 정한 라벨 표시(0단계 `current.dropped`·`rejected`의 번호들).
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+#[serde(default)]
+pub struct LabelMarks {
+    pub dropped: Vec<String>,
+    pub rejected: Vec<String>,
+}
+
+/// 화면에 보인 이름.
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+#[serde(default)]
+pub struct AppModel {
+    pub model: String,
+    pub colour: String,
+    pub capacity: String,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
+#[serde(default)]
+pub struct DraftPhone {
+    pub phone: ScanPhone,
+    pub carrier: String,
+    pub defect: bool,
+    /// 손으로 넣은 번호를 한 번 더 친 값.
+    pub retyped: Option<String>,
+    /// 화면이 `gp0.nameOf`로 정해 둔 보이는 이름([이름 고치기] 뒤의 이름).
+    pub shown: Option<AppModel>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
+#[serde(default)]
+pub struct Draft {
+    pub batch_id: String,
+    pub supplier_id: Option<i64>,
+    pub supplier_name: Option<String>,
+    pub receive_method: String,
+    pub tracking_no: Option<String>,
+    pub declared_count: Option<u32>,
+    pub count_reason: Option<String>,
+    pub note: Option<String>,
+    pub place_id: Option<i64>,
+    pub place_reason: Option<String>,
+    /// 이번 라운드([더 찍기])에 고른 통신사.
+    pub carrier: String,
+    pub phones: Vec<DraftPhone>,
+    pub label_keys: Map<String, Value>,
+    pub label_blocked: Vec<String>,
+    pub label_marks: LabelMarks,
+    pub scanning: bool,
+    pub created_at: i64,
+}
+
+fn same_name(a: &Value, b: &Value) -> bool {
+    ["model", "colour", "capacity"].iter().all(|k| a.get(*k) == b.get(*k))
+}
+
+impl Draft {
+    pub fn new(batch_id: String, now: i64) -> Draft {
+        Draft {
+            batch_id,
+            receive_method: "parcel".into(),
+            carrier: "unknown".into(),
+            created_at: now,
+            ..Draft::default()
+        }
+    }
+
+    /// 스캐너를 열기 전: 이번 라운드의 통신사를 적어요.
+    pub fn begin_scan(&mut self, carrier: &str) {
+        self.carrier = carrier.to_string();
+        self.scanning = true;
+    }
+
+    fn has(&self, brand: &str, number: &str) -> bool {
+        self.phones.iter().any(|p| brand_code(&p.phone.brand) == Some(brand) && p.phone.number == number)
+    }
+
+    /// 스캔 결과를 붙여요. 이미 있는 폰은 건너뛰어요(먼저 찍은 라운드의 통신사가 남아요). 더한 대수를 돌려줘요.
+    pub fn attach(&mut self, scan: &ScanResult, carriers: &[String]) -> usize {
+        let jageup = carriers.iter().any(|c| c == "자급제");
+        let mut added = 0;
+        for p in &scan.phones {
+            let Some(brand) = brand_code(&p.brand) else { continue };
+            if p.number.is_empty() || self.has(brand, &p.number) {
+                continue;
+            }
+            let carrier = if p.self_dist == Some(true) && jageup { "자급제".to_string() } else { self.carrier.clone() };
+            self.phones.push(DraftPhone { phone: p.clone(), carrier, defect: false, retyped: None, shown: None });
+            added += 1;
+        }
+        if let Some(keys) = &scan.label_keys {
+            for (k, v) in keys {
+                if self.label_blocked.contains(k) {
+                    continue;
+                }
+                match self.label_keys.get(k) {
+                    Some(old) if !same_name(old, v) => {
+                        self.label_keys.remove(k);
+                        self.label_blocked.push(k.clone());
+                    }
+                    Some(_) => {}
+                    None => {
+                        self.label_keys.insert(k.clone(), v.clone());
+                    }
+                }
+            }
+        }
+        self.scanning = false;
+        added
+    }
+
+    /// 고른 폰들((브랜드, 번호))의 통신사를 바꿔요.
+    pub fn set_carrier(&mut self, which: &[(String, String)], carrier: &str) {
+        for p in &mut self.phones {
+            let b = brand_code(&p.phone.brand).unwrap_or("");
+            if which.iter().any(|(wb, wn)| wb == b && *wn == p.phone.number) {
+                p.carrier = carrier.to_string();
+            }
+        }
+    }
+
+    /// 폰 한 대를 빼요(라벨 표시에서도).
+    pub fn drop_phone(&mut self, brand: &str, number: &str) {
+        self.phones.retain(|p| !(brand_code(&p.phone.brand) == Some(brand) && p.phone.number == number));
+        self.label_marks.dropped.retain(|n| n != number);
+        self.label_marks.rejected.retain(|n| n != number);
+    }
+}
+
+fn opt(s: Option<String>) -> Value {
+    s.map(Value::String).unwrap_or(Value::Null)
+}
+
+fn app_model_of(p: &DraftPhone) -> Value {
+    let (m, c, k) = match (&p.shown, &p.phone.label) {
+        (Some(s), _) => (Some(s.model.clone()), Some(s.colour.clone()), Some(s.capacity.clone())),
+        (None, Some(l)) => (l.model.clone(), l.colour.clone(), l.capacity.clone()),
+        (None, None) => return Value::Null,
+    };
+    let f = |v: Option<String>| v.and_then(|s| clean_text(&s, FIELD_MAX));
+    let (m, c, k) = (f(m), f(c), f(k));
+    if m.is_none() && c.is_none() && k.is_none() {
+        return Value::Null;
+    }
+    json!({"model": opt(m), "colour": opt(c), "capacity": opt(k)})
+}
+
+/// 약속 2-3의 폰 한 대.
+pub fn unit_of(p: &DraftPhone, photos: Vec<Value>) -> Value {
+    let s = &p.phone;
+    let read = read_code(&s.source).unwrap_or("manual");
+    let number = clean_text(&s.number.to_uppercase(), NUMBER_MAX).unwrap_or_default();
+    let (mut raw, mut format) = (None, None);
+    if read == "auto" || read == "photo" {
+        let r = s.raw.as_deref().map(clean_raw).unwrap_or_default();
+        if !r.is_empty() && r.chars().count() <= RAW_MAX {
+            raw = Some(r);
+            format = s.format.clone().filter(|f| f.chars().count() <= NUMBER_MAX && !f.chars().any(char::is_control));
+        }
+    }
+    let original = if read == "corrected" { s.original.as_deref().and_then(|o| clean_text(o, NUMBER_MAX)) } else { None };
+    let gtin = s.gtin.clone().filter(|g| g.len() == 13 && g.bytes().all(|c| c.is_ascii_digit()));
+    let label_key = s.label.as_ref().and_then(|l| l.key.as_deref()).and_then(|k| clean_text(k, FIELD_MAX));
+    json!({
+        "brand": brand_code(&s.brand),
+        "number": number,
+        "read": read,
+        "original_number": opt(original),
+        "raw": opt(raw),
+        "format": opt(format),
+        "carrier": p.carrier,
+        "defect": p.defect,
+        "note": null,
+        "gtin": opt(gtin),
+        "gtin_doubt": s.doubt.unwrap_or(false),
+        "label_key": opt(label_key),
+        "code": opt(s.code.as_deref().and_then(|c| clean_text(c, FIELD_MAX))),
+        "code_one_colour": s.code_one_colour.unwrap_or(false),
+        "code_name": s.code_name.clone().unwrap_or(Value::Null),
+        "app_model": app_model_of(p),
+        "photos": photos,
+    })
+}

@@ -1,0 +1,263 @@
+// 화면 끝에서 끝 시험의 가짜 타우리(ui.e2e.cjs가 addInitScript로 넣어요. APK에 들어가는 ui/에는 두지 않아요).
+// window.__TAURI__ = {core: {invoke}, event: {listen}}. invoke는 부른 이름·인자를 window.__calls에 넣고 window.__fake[name]의 답을 줘요.
+// 답은 주소의 ?case=… 마다 달라요. 값은 모두 시험용으로 지어낸 것이에요.
+(() => {
+  const CASE = new URLSearchParams(location.search).get('case') || 'home';
+  const calls = [];
+  const listeners = {};
+  const clone = (v) => (v === undefined ? null : JSON.parse(JSON.stringify(v)));
+  const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+  const reject = (error) => {
+    throw error;
+  };
+
+  const BAD = '<img src=x onerror=window.__gp_pwned=1>';
+  const BATCH = '0b6f6f0e-3c1a-4d5e-9a7b-2f1e8c9d0a11';
+  const session = { scope: 'device', batch_id: null, expires_at: 0, register_until_at: null };
+  const person = { name: '김시험', gen: 'g1', role: 'staff', home_store: '다산', display: '다산 김시험 · 창동', test: false };
+  const work = { working: true, place_id: 3, place_name: '창동', store: '창동', guess: false, unmapped: false, source: 'live', as_of: 0 };
+  const me = { person, device: { device_id: 1, shared: false }, session, work, default_place_id: null };
+  const sharedMe = { person: null, device: { device_id: 2, shared: true }, session, work: null, default_place_id: null };
+  const lists = {
+    suppliers: [
+      { supplier_id: 4, name: '<b>굵게</b>', default_carrier: 'SKT' },
+      { supplier_id: 5, name: '시험거래처', default_carrier: null },
+    ],
+    receive_methods: ['parcel', 'quick', 'direct', 'other'],
+    carriers: ['SKT', 'KT', 'LG U+', '자급제'],
+    places: [{ place_id: 1, name: '본점' }, { place_id: 3, name: '창동' }],
+  };
+  const phone = (o) => ({
+    brand: '갤럭시', number: '0000001', source: '자동', original: null, raw: 'SMA175AA00000018', format: 'CODE_128', photo: null,
+    code: 'SMA175AA', gtin: null, doubt: false, label: null, label_doubt: false, code_one_colour: false, self_dist: false, ...o,
+  });
+  const galaxy = phone({ label: { model: '갤럭시 A17', colour: '블랙', capacity: '128GB', key: 'SM-A175NZKA' } });
+  const iphone = phone({ brand: '아이폰', number: 'TESTSN0001', source: '직접', raw: null, format: null, code: null });
+  const scan = (phones, ack) => ({
+    duration_ms: 1000, scans_dir: '/scans', device: { model: 'SM-TEST', sdk: 34 }, reads: [], phones, photos: [],
+    draft: false, ack, unreadable: 0, slim: false, label_keys: {},
+  });
+  const draft = (o = {}) => ({
+    batch_id: BATCH, supplier_id: null, supplier_name: null, receive_method: 'parcel', tracking_no: null, declared_count: null,
+    count_reason: null, note: null, place_id: null, place_reason: null, carrier: '', phones: [], label_keys: {}, label_blocked: [],
+    label_marks: { dropped: [], rejected: [] }, scanning: false, created_at: 0, ...o,
+  });
+  const status = (o = {}) => ({
+    version: '0.1.0', base_url: 'https://inv.example.com', signed_in: true, me, work_line: '다산 김시험 · 창동',
+    outbox: { sending: 0, needs_fix: 0, held: 0, unreadable: 0 }, update_needed: false, warning: null, resent: { count: 0, last: null },
+    ...o,
+  });
+  const brandCode = (b) => ({ 갤럭시: 'samsung', 아이폰: 'apple' }[b] || b);
+
+  // 가짜의 상태(초안·이름표)
+  const state = {
+    draft: null,
+    book: [],
+    registers: 0,
+  };
+  window.__fakeState = state;
+
+  const attach = (s) => {
+    const d = state.draft || draft();
+    for (const p of s.phones || []) {
+      if (d.phones.some((q) => q.phone.number === p.number)) continue;
+      d.phones.push({ phone: clone(p), carrier: d.carrier || 'unknown', defect: false, retyped: null, shown: null });
+    }
+    d.label_keys = { ...d.label_keys, ...(s.label_keys || {}) };
+    d.scanning = false;
+    state.draft = d;
+    return d;
+  };
+
+  const fake = {
+    inv_status: () => status(),
+    inv_me: () => me,
+    inv_lists: () => lists,
+    inv_app_opened: () => null,
+    inv_pump: () => ({ sent: 0, received: 0, needs_fix: 0, left: 0 }),
+    inv_take_warning: () => null,
+    inv_draft_get: () => state.draft,
+    inv_draft_new: () => {
+      state.draft = state.draft || draft();
+      return state.draft;
+    },
+    inv_draft_save: ({ draft: d }) => {
+      state.draft = clone(d);
+      return null;
+    },
+    inv_draft_begin_scan: ({ carrier }) => {
+      state.draft = { ...(state.draft || draft()), carrier, scanning: true };
+      return state.draft;
+    },
+    inv_draft_attach: ({ scan: s }) => attach(s),
+    inv_draft_drop: () => {
+      state.draft = null;
+      return null;
+    },
+    inv_check: () => {
+      const units = (state.draft ? state.draft.phones : []).map(({ phone: p }) => (p.number === '0000001'
+        ? { brand: 'samsung', number: p.number, verdict: 'new', model: { model_name: 'SM-A175N_128G', pet_name: '갤럭시 A17', colour: '블랙', capacity: '128GB' } }
+        : { brand: brandCode(p.brand), number: p.number, verdict: 'blocked', message: `${BAD}창동 재고`, where: { state: 'stock', place_name: '창동', in_date: '2026-12-01' }, model: null }));
+      const counts = { new: 0, blocked: 0, blocked_other_model: 0, rejected_before: 0, invalid: 0, new_model: 0 };
+      for (const u of units) {
+        counts[u.verdict] += 1;
+        if (!u.model) counts.new_model += 1;
+      }
+      return { units, counts };
+    },
+    inv_register: () => {
+      state.registers += 1;
+      const d = state.draft;
+      return { batch_id: d.batch_id, state: 'received', hold: null, fix: null, actions: [], units: d.phones.length, supplier: '시험거래처', registered_at: 0, received_at: 0, by: '김시험', answer: { registered_label: '다산 김시험', registered_at: 0, place: { place_id: 3, name: '창동' }, flags: [] } };
+    },
+    inv_kakao: () => '[입고] 창동 · 다산 김시험 · 12/4 14:04\n시험거래처 · 택배 · 2대(SKT 2)\n\n갤럭시 0000001',
+    inv_outbox: () => [
+      { batch_id: 'b-1', state: 'needs_fix', hold: null, fix: { code: 'batch_blocked', message: `${BAD}막힌 번호가 있어요`, units: [], field: null, store: null }, actions: ['drop_blocked', 'back_to_draft', 'discard'], maybe_on_pc: false, units: 2, supplier: '<b>굵게</b>', registered_at: 0, received_at: null, by: '김시험', answer: null },
+      { batch_id: 'b-2', state: 'sending', hold: 'login', fix: null, actions: ['discard'], maybe_on_pc: true, units: 1, supplier: null, registered_at: 0, received_at: null, by: '김시험', answer: null },
+    ],
+    inv_fix: () => null,
+    inv_lookup: ({ inputs }) => inputs.map((q) => ({
+      query: q,
+      units: [{ brand: 'samsung', number: q, state: 'pending', place_name: `${BAD}창동`, defect: false, carrier: 'SKT', model: null, in_date: '2026-12-04', supplier_name: '<b>굵게</b>', events: [{ at: 0, kind: 'batch_registered', actor: '다산 김시험 · 창동', place_name: '창동', reason: null }] }],
+    })),
+    inv_recent: () => ({ place: { place_id: 3, name: '창동' }, batches: [{ batch_id: 'b-1', registered_at: 0, registered_by: '다산 김시험 · 창동', supplier_name: '<b>굵게</b>', unit_count: 2, state: 'rejected', reason: `${BAD}사유`, test: true }] }),
+    inv_set_address: ({ input }) => input,
+    inv_login: () => ({ state: 'ok', me }),
+    inv_login_wait: () => ({ state: 'pending', message: '관리자 승인을 기다리고 있어요' }),
+    inv_logout: ({ confirms }) => (confirms === 2
+      ? null
+      : reject({ code: 'unsent', message: '아직 안 보낸 입고 2건이 있어요', retry_after_s: null, unsent: 2, unreadable: 0 })),
+    analyze_live: () => ({ units: [], not_phone: [] }),
+    'plugin:boxscan|pending_result': () => ({ live: null, import: null, unreadable: 0 }),
+    'plugin:boxscan|ack_result': () => ({ removed: true }),
+    'plugin:boxscan|scan_live': () => scan([galaxy, iphone], 'tok-live'),
+    'plugin:boxscan|scan_photo': () => ({ reads: [{ raw: 'https://inv2.example.com', format: 'QR_CODE' }] }),
+    'plugin:boxscan|models': () => ({ entries: clone(state.book), learned: 0, bad: false, locked: false, text: '' }),
+    'plugin:boxscan|set_model': ({ key, model, colour, capacity }) => {
+      state.book = state.book.filter((e) => e.key !== key);
+      if (model) state.book.push({ key, model, colour, capacity });
+      return { entries: clone(state.book), learned: 0, bad: false, locked: false, text: '' };
+    },
+    'plugin:boxscan|share': () => ({ files: 0 }),
+    'plugin:boxscan|thumb': () => reject('사진 없음'),
+  };
+
+  // 경우마다 바꾸는 답
+  if (CASE === 'recover') {
+    fake.inv_status = () => status({ signed_in: false, me: null, work_line: '' });
+    fake['plugin:boxscan|pending_result'] = () => ({ live: scan([galaxy], 'tok-stage0'), import: null, unreadable: 0 });
+  }
+  if (CASE === 'codename') {
+    // 0.1.0 ⑥ 모델 코드: 라벨 글씨는 못 읽었지만 모델 코드로 앱 표에서 이름을 낸 폰(code_name)과, code_name 칸이 없는 예전 결과의 폰
+    fake.inv_status = () => status({ signed_in: false, me: null, work_line: '' });
+    const byCode = phone({ number: '0000003', raw: 'SMS942EV00000034', code: 'SMS942EV', code_name: { model: '갤럭시 S26', colour: '코발트 바이올렛', capacity: '256GB' } });
+    const old = phone({ number: '0000004', raw: 'SMS942EK00000042', code: 'SMS942EK' });
+    fake['plugin:boxscan|pending_result'] = () => ({ live: scan([byCode, old], 'tok-codename'), import: null, unreadable: 0 });
+  }
+  if (CASE === 'matrix') {
+    // 완성본: 짧은 모델 코드(자가유통 박스의 번호 바코드 앞 5자)와 네모 코드(데이터매트릭스) 앞 3자로 낸 이름
+    fake.inv_status = () => status({ signed_in: false, me: null, work_line: '' });
+    const fold = { model: '갤럭시 Z 폴드8 울트라', colour: '', capacity: '' };
+    const plus = { model: '갤럭시 S26+', colour: '', capacity: '' };
+    const s26 = { model: '갤럭시 S26', colour: '블랙', capacity: '256GB' };
+    const short = (o) => phone({ code_one_colour: true, matrix_name: null, ...o });
+    // ⑥ 씨앗이 있는 짧은 모델 코드: 이름이 다 나와요(네모 코드의 모델 ⑦보다 앞)
+    const seeded = short({ number: '0000005', raw: 'CTKSM0000005U', code: 'CTKSM', code_name: { model: '갤럭시 Z 폴드8 울트라', colour: '크림', capacity: '256GB' }, matrix_name: fold });
+    // ⑦ 네모 코드만 읽힌 박스: 모델만 알아요(이름을 적을 열쇠가 없어요)
+    const square = phone({ number: '0000006', raw: 'AYE0000006L', format: 'DATA_MATRIX', code: null, code_name: null, matrix_name: fold });
+    // ⑦ + 처음 보는 짧은 모델 코드: 모델만 보이고, 그 코드로 이름을 붙일 수 있어요
+    const fresh = short({ number: '0000007', raw: 'CZ01M0000007Y', code: 'CZ01M', code_name: null, matrix_name: plus });
+    // ⑤ 같은 모델 코드 박스의 라벨 이름: 상품 바코드 이름을 옮기지 않을 박스(label_doubt)에도 붙어요(모델 코드는 그 박스 자기 번호 바코드의 것)
+    const own = short({ number: '0000008', raw: 'CY02M0000008Z', code: 'CY02M', code_name: null, label: { ...s26, key: 'SM-S942NZKE' } });
+    const doubted = short({ number: '0000010', raw: 'CY02M0000010S', code: 'CY02M', code_name: null, label_doubt: true });
+    const live = scan([seeded, square, fresh, own, doubted], 'tok-matrix');
+    live.label_keys = { CY02M: { ...s26, label_key: 'SM-S942NZKE', sources: ['0000008'] } };
+    fake['plugin:boxscan|pending_result'] = () => ({ live, import: null, unreadable: 0 });
+  }
+  if (CASE === 'doubtcolour') {
+    // 후속 검토 P1: 색이 둘일 수 있는 이통사 모델 코드(SMS931EB)의 박스 둘. 같은 모델 코드 박스의 라벨에서 옮긴 이름(⑤)에는 색이 없어요.
+    // 상품 바코드 이름을 옮기지 않을 박스(label_doubt)도 그 이름뿐이면 처음 보는 상품 바코드 칸에서 색을 적을 수 있어야 해요
+    fake.inv_status = () => status({ signed_in: false, me: null, work_line: '' });
+    const navy = { model: '갤럭시 S25', colour: '네이비', capacity: '256GB' };
+    const own = phone({ number: '0000011', raw: 'SMS931EB0000011W', code: 'SMS931EB', gtin: '8800000000015', label: { ...navy, key: 'SM-S931NDBE' } });
+    const doubted = phone({ number: '0000012', raw: 'SMS931EB0000012X', code: 'SMS931EB', gtin: '8800000000022', label_doubt: true });
+    const live = scan([own, doubted], 'tok-doubtcolour');
+    live.label_keys = {
+      SMS931EB: { model: '갤럭시 S25', colour: '', capacity: '256GB', label_key: null, sources: ['0000011'] },
+      8800000000015: { ...navy, label_key: 'SM-S931NDBE', sources: ['0000011'] },
+    };
+    fake['plugin:boxscan|pending_result'] = () => ({ live, import: null, unreadable: 0 });
+  }
+  if (CASE === 'login') {
+    fake.inv_status = () => status({ signed_in: false, me: null, work_line: '' });
+    fake.inv_login = () => wait(2000).then(() => reject({ code: 'bad_credentials', message: '이름이나 비밀번호가 맞지 않아요', retry_after_s: null }));
+  }
+  if (CASE === 'home') {
+    fake.inv_status = () => status({ work_line: BAD, outbox: { sending: 1, needs_fix: 1, held: 0, unreadable: 0 } });
+  }
+  if (CASE === 'checkfail') {
+    state.draft = draft({ supplier_id: 4, carrier: 'SKT', declared_count: 2, phones: [galaxy, iphone].map((p) => ({ phone: clone(p), carrier: 'SKT', defect: false, retyped: null, shown: null })) });
+    fake.inv_check = () => reject({ code: 'unreachable', message: '서버에 닿지 않아요', retry_after_s: null });
+  }
+  if (CASE === 'crash') {
+    state.draft = draft({ supplier_id: 4, carrier: 'SKT', scanning: true });
+    fake['plugin:boxscan|pending_result'] = () => ({ live: scan([galaxy, phone({ number: '0000002', raw: 'SMA175AA00000026' })], 'tok-crash'), import: null, unreadable: 0 });
+  }
+  if (CASE === 'shared') {
+    fake.inv_status = () => status({ me: sharedMe, work_line: '공용 폰' });
+    fake.inv_me = () => sharedMe;
+    fake.inv_login = ({ batchId }) => ({ state: 'ok', me: { ...sharedMe, person, session: { ...session, scope: 'batch', batch_id: batchId } } });
+    const registered = fake.inv_register;
+    fake.inv_register = () => (state.registers++ === 0
+      ? reject({ code: 'register_window', message: '입고를 시작한 지 2시간이 지났어요. 이름과 비밀번호를 다시 넣어 주세요', numbers: [], retry_after_s: null })
+      : registered());
+  }
+  if (CASE === 'lookup') {
+    fake['plugin:boxscan|scan_live'] = () => scan([phone({ number: '0000007' }), phone({ brand: '아이폰', number: 'TESTSN0007', source: '자동', raw: 'STESTSN0007', format: 'CODE_128', code: null })], 'tok-lookup');
+  }
+
+  if (CASE === 'off') {
+    // 재고 쪽을 열지 못한 앱(src-tauri가 inv_off로 답해요). 0단계 명령은 그대로예요.
+    const off = { code: 'inv_off', message: '재고 앱을 열지 못했어요. 폰 저장 공간을 비우고 앱을 다시 켜 주세요. [그냥 찍기(0단계 시험)]는 쓸 수 있어요', retry_after_s: null };
+    for (const name of Object.keys(fake)) if (name.startsWith('inv_')) fake[name] = () => reject(off);
+  }
+  if (CASE === 'waitretry') {
+    // 승인 기다림: 처음 물을 때는 연결이 끊기고, 다음에는 승인돼요.
+    let signed = false;
+    let waits = 0;
+    fake.inv_status = () => (signed ? status() : status({ signed_in: false, me: null, work_line: '' }));
+    fake.inv_login = () => ({ state: 'pending', message: '관리자 승인을 기다리고 있어요' });
+    fake.inv_login_wait = () => {
+      waits += 1;
+      if (waits === 1) reject({ code: 'offline', message: '서버에 닿지 않아요. 인터넷을 확인해 주세요', retry_after_s: null });
+      signed = true;
+      return { state: 'ok', me };
+    };
+  }
+  if (CASE === 'waiting') {
+    fake.inv_status = () => status({ signed_in: false, me: null, work_line: '', waiting: true });
+  }
+
+  window.__fakeStatus = status;
+  window.__fake = fake;
+  window.__calls = calls;
+  window.__emit = (event, payload) => (listeners[event] || []).forEach((cb) => cb({ event, payload }));
+  window.__TAURI__ = {
+    core: {
+      invoke(name, args) {
+        calls.push({ name, args: clone(args || {}) });
+        const f = window.__fake[name];
+        if (typeof f !== 'function') return Promise.reject({ code: 'unknown', message: `가짜에 없는 명령: ${name}` });
+        return Promise.resolve().then(() => f(clone(args || {}))).then(clone);
+      },
+    },
+    event: {
+      listen(event, cb) {
+        (listeners[event] = listeners[event] || []).push(cb);
+        return Promise.resolve(() => {
+          listeners[event] = (listeners[event] || []).filter((x) => x !== cb);
+        });
+      },
+    },
+  };
+})();
