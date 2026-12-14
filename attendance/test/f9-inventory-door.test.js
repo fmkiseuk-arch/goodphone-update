@@ -3294,3 +3294,24 @@ test('README: 설치 전날 점검(12-14) — 처음 설치 날에 막히지 않
   assert.ok(admin.includes('아직 연결한 재고 서버가 없어요.') && s.includes('아직 연결한 재고 서버가 없어요.'));
   assert.ok(code.includes("'재고 서버 PC가 꺼졌거나 인터넷이 끊긴 것 같아요'") && s.includes('재고 서버 PC가 꺼졌거나 인터넷이 끊긴 것 같아요'));
 });
+
+test('README: 새 눈 확인(12-14) — 사장님 화면 단추 이름과 실제 동작에 맞춰 적어요', () => {
+  const s = readmeSection('## 재고 서버 연결 (재고 서버를 쓸 때만)');
+  const code = fs.readFileSync(path.join(__dirname, '..', 'Code.gs'), 'utf8');
+  const admin = fs.readFileSync(path.join(__dirname, '..', 'Admin.html'), 'utf8');
+  // 화면 안 [새로고침] 단추는 자료만 다시 불러요. 새 배포 화면은 키보드 F5로 열어요.
+  assert.ok(admin.includes('id="refresh">새로고침</button>'));
+  assert.ok(s.includes('**F5**'), 'F5');
+  // 한 줄 칸은 [설정]이 아닌 탭으로 가야 지워져요.
+  assert.ok(/if \(t !== 'set'\) \{ \$\('invLink'\)\.value = ''/.test(admin));
+  assert.ok(s.includes('**[오늘]** 탭'), '[오늘] 탭');
+  // setup은 실행 로그와 시트 알림에 '설정 완료!'를 보여요. 끝의 '웹 앱으로 배포하세요'는 3번(새 버전)으로 해요.
+  assert.ok(code.includes('console.log(msg);') && code.includes('웹 앱으로 배포하세요'));
+  assert.ok(s.includes('실행 로그') && s.includes('웹 앱으로 배포하세요'), '실행 로그');
+  // 사장님 화면 주소 찾는 곳(시트 메뉴)
+  assert.ok(code.includes("addItem('사장님 화면·직원 화면 주소 보기'"));
+  assert.ok(s.includes('사장님 화면·직원 화면 주소 보기'), '메뉴');
+  // 서버 PC에서는 '이 폰에서 기억하기'를 체크하지 않아요.
+  assert.ok(admin.includes('이 폰에서 기억하기'));
+  assert.ok(s.includes("'이 폰에서 기억하기'는 체크하지 않아요"), '기억하기');
+});

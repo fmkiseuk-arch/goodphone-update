@@ -333,3 +333,28 @@ fn guide_install_day_review() {
         "0.1.0은 설치를 마친 뒤 ①이 다시 안 보여요"
     );
 }
+
+#[test]
+fn guide_install_day_review_second_pass() {
+    // 새 눈 확인(12-14): 한 줄이 화면에 남지 않게, 처음 설치 때 ②에서 누를 것, 검은 창 맨 아래 줄, 관리자 로그아웃.
+    let text = read(GUIDE);
+    let five = section(&text, "## 5. 설치 화면");
+    // 출퇴근 사장님 화면의 한 줄 칸은 다른 탭으로 가야 지워져요(화면 안 [새로고침] 단추로는 안 지워져요).
+    assert!(five.contains("**[오늘]** 탭"), "{five}");
+    // ②에는 [백업에서 되살리기]와 관리자 비밀번호 칸도 같이 보여요. 처음 설치 때는 [새로 시작]만 눌러요.
+    assert!(five.contains("처음 설치 때는 누르지 않아요"), "{five}");
+    assert!(code_has("setup/setup.js", "\"새로 시작\""));
+    // 설치.cmd는 끝에 pause가 있어서 맨 아래 줄은 윈도우의 '계속하려면 아무 키나 누르십시오'예요.
+    let four = section(&text, "## 4. 프로그램 깔기");
+    assert!(four.contains("계속하려면 아무 키나 누르십시오"), "{four}");
+    let cmd = std::fs::read_to_string(format!("{}/dist/설치.cmd", env!("CARGO_MANIFEST_DIR")))
+        .expect("설치.cmd");
+    assert!(cmd.contains("pause"));
+    // zip은 C:\gp-setup에 둬요(PC 클로드 확인이 이 폴더를 봐요).
+    assert!(!four.contains("(보기: `C:\\gp-setup`)"), "{four}");
+    // 서버 PC는 직원도 써요. 설치를 마치면 PC 화면에서 [로그아웃]을 눌러요.
+    assert!(text.contains("**[로그아웃]**"));
+    let pc = std::fs::read_to_string(format!("{}/pc/app.js", env!("CARGO_MANIFEST_DIR")))
+        .expect("pc/app.js");
+    assert!(pc.contains("'로그아웃'"));
+}
