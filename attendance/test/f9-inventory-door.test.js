@@ -3327,3 +3327,13 @@ test('README: 마지막 확인(12-14) — 권한 체크 칸, 로그아웃, [설�
   // 시트의 [설정] 탭에는 관리자PIN이 그대로 보여요. 사진을 찍지 않아요.
   assert.ok(s.includes('[설정] 탭') && s.includes('사진을 찍지 않아요'), '[설정] 탭 사진');
 });
+
+test('README: 세 번째 확인(12-14) — 시트는 [매장] 탭에서만 찍어요', () => {
+  const s = readmeSection('## 재고 서버 연결 (재고 서버를 쓸 때만)');
+  const code = fs.readFileSync(path.join(__dirname, '..', 'Code.gs'), 'utf8');
+  // [직원] 탭의 PIN은 재고 앱 비밀번호이고, [인사] 탭에는 주민번호·계좌번호가 보여요.
+  assert.ok(code.includes("staff: '직원'") && code.includes("hr: '인사'") && code.includes("store: '매장'"));
+  assert.ok(code.includes("var STAFF_HEAD = ['이름', '매장', 'PIN'"));
+  assert.ok(s.includes('**[직원] 탭**') && s.includes('**[인사] 탭**'), '[직원]·[인사] 탭 사진');
+  assert.ok(s.includes('**[매장]**'), '[매장] 탭에서 찍어요');
+});

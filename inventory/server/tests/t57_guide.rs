@@ -419,3 +419,28 @@ fn guide_install_day_review_final_check() {
     let help = section(&text, "## 문제 해결");
     assert!(help.contains("칸을 비운 뒤"), "{help}");
 }
+
+#[test]
+fn guide_install_day_review_round3() {
+    // 세 번째 확인(12-14): 시트는 [매장] 탭에서만 찍고, 거래처는 진짜 이름으로, 모델명은 폰클 모델명으로,
+    // 첫 [확인] 뒤 '원가 대기'는 오류가 아니에요.
+    let text = read(GUIDE);
+    let top = &text[..text.find("## 처음 설치 체크리스트").expect("체크리스트")];
+    // [직원] 탭에는 직원 비밀번호(재고 앱 비밀번호), [인사] 탭에는 개인 정보가 그대로 보여요.
+    for words in ["**[직원]**", "**[인사]**", "**[매장]**"] {
+        assert!(top.contains(words), "{words}: {top}");
+    }
+    let five = section(&text, "## 5. 설치 화면");
+    assert!(five.contains("진짜 거래처 이름"), "{five}");
+    assert!(five.contains("'없음'"), "{five}");
+    assert!(pc_has("['', '없음']"), "기본 통신사 '없음'");
+    let six = section(&text, "## 6. 설치하는 날 확인 (이 순서대로)");
+    assert!(six.contains("폰클 모델명"), "{six}");
+    assert!(six.contains("용량이 다르면 모델명도 달라요"), "{six}");
+    assert!(six.contains("원가 대기"), "{six}");
+    assert!(
+        pc_has("원가 대기 ${r.cost_wait_count}대"),
+        "첫 [확인] 뒤 글"
+    );
+    assert!(pc_has("이 모델의 원가 대기"), "[모델 표] 출고가로 채우기");
+}

@@ -91,3 +91,16 @@ test('app_guide_wait_text: 승인을 기다리는 글은 화면 글 그대로이
   assert.ok(!guide.includes('승인 대기'), '앱 화면에 없는 말');
   assert.ok(guide.includes('같은 사람'), '같은 사람의 둘째 폰');
 });
+
+test('app_guide_second_phone_release: 둘째 폰을 승인하면 PC가 묻고 첫 폰은 풀려요(한 사람 한 폰)', () => {
+  const INVENTORY = join(APP, '..');
+  const guide = readFileSync(join(INVENTORY, 'docs/1단계-앱-안내.md'), 'utf8');
+  const logic = readFileSync(join(INVENTORY, 'server/pc/logic.js'), 'utf8');
+  const settings = readFileSync(join(INVENTORY, 'server/pc/view-settings.js'), 'utf8');
+  assert.ok(logic.includes('님의 예전 폰(') && logic.includes('이 해제돼요. 승인할까요?'));
+  assert.ok(settings.includes("'공용 폰으로'"));
+  assert.ok(guide.includes('예전 폰') && guide.includes('해제돼요. 승인할까요?'), 'PC가 묻는 글');
+  assert.ok(guide.includes('**[공용 폰으로]**'), '매장 공용 폰');
+  assert.ok(guide.includes('둘째 폰으로'), '그 뒤 시험은 둘째 폰으로');
+  assert.ok(guide.includes('첫 폰에는 다시 로그인하지 않아요'), '주고받기 막기');
+});
