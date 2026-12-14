@@ -520,3 +520,22 @@ fn guide_antivirus_row_order() {
     assert!(except < unzip, "{row}");
     assert!(row.contains("3절 3번까지"), "{row}");
 }
+
+#[test]
+fn guide_antivirus_section_matches_row() {
+    // 열 번째 확인(12-14): 'V3·알약을 쓰면' 절도 문제 해결 줄과 같은 차례여야 해요.
+    // 처음 설치 전에는 메뉴 1이 없어요. 푼 폴더를 예외에 넣고, 지워졌으면 다시 풀어요.
+    let text = read(GUIDE);
+    let av = section(&text, "## V3·알약을 쓰면");
+    assert!(av.contains("설치를 마친 뒤에 생겨요"), "{av}");
+    let line = av
+        .lines()
+        .find(|l| l.contains("지웠거나 막았다고"))
+        .expect("백신 줄");
+    let except = line.find("예외에 넣어요").expect(line);
+    let unzip = line.find("다시 풀어요").expect(line);
+    assert!(except < unzip, "{line}");
+    assert!(line.contains("goodphone-server-<판>"), "{line}");
+    assert!(line.contains("처음 설치 전이면"), "{line}");
+    assert!(code_has("install/run.rs", "다시 설치"));
+}
