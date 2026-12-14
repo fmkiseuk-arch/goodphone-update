@@ -444,3 +444,23 @@ fn guide_install_day_review_round3() {
     );
     assert!(pc_has("이 모델의 원가 대기"), "[모델 표] 출고가로 채우기");
 }
+
+#[test]
+fn guide_install_day_review_round4() {
+    // 네 번째 확인(12-14): [새 거래처]만으로 앱 목록에 나와요([저장]은 기본 통신사를 고를 때만).
+    // 첫 [확인]의 글은 4초만 떠요. [모델 표]는 그 줄의 [저장]을 눌러야 물어요.
+    let text = read(GUIDE);
+    let five = section(&text, "## 5. 설치 화면");
+    assert!(five.contains("바로 앱의 거래처 목록에 나와요"), "{five}");
+    assert!(code_has(
+        "db/schema_v1.sql",
+        "active          INTEGER NOT NULL DEFAULT 1"
+    ));
+    assert!(pc_has("'바뀐 것이 없어요'"));
+    let six = section(&text, "## 6. 설치하는 날 확인 (이 순서대로)");
+    assert!(six.contains("4초"), "{six}");
+    assert!(pc_has("setTimeout(() => el.remove(), 4000)"));
+    assert!(six.contains("**[최근 확인]**"), "{six}");
+    assert!(pc_has("label: '최근 확인'"));
+    assert!(six.contains("그 줄의 **[저장]**"), "{six}");
+}

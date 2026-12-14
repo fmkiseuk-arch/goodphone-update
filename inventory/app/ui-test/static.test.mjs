@@ -101,6 +101,23 @@ test('app_guide_second_phone_release: 둘째 폰을 승인하면 PC가 묻고 �
   assert.ok(settings.includes("'공용 폰으로'"));
   assert.ok(guide.includes('예전 폰') && guide.includes('해제돼요. 승인할까요?'), 'PC가 묻는 글');
   assert.ok(guide.includes('**[공용 폰으로]**'), '매장 공용 폰');
-  assert.ok(guide.includes('둘째 폰으로'), '그 뒤 시험은 둘째 폰으로');
-  assert.ok(guide.includes('첫 폰에는 다시 로그인하지 않아요'), '주고받기 막기');
+  // 그 뒤 시험은 승인한 폰(직원 자기 폰)으로 하고, 풀린 폰에는 다시 로그인하지 않아요(주고받기 막기).
+  assert.ok(guide.includes('3~5번은 직원 폰으로 해요'), '그 뒤 시험은 승인한 폰으로');
+  assert.ok(guide.includes('사장님 폰에는 다시 로그인하지 않아요'), '주고받기 막기');
+});
+
+test('app_guide_round4: 시험은 사장님 폰 먼저, 직원 자기 폰을 승인해요. 풀린 폰은 다음에 앱을 열 때 알아요', () => {
+  const INVENTORY = join(APP, '..');
+  const guide = readFileSync(join(INVENTORY, 'docs/1단계-앱-안내.md'), 'utf8');
+  const login = readFileSync(join(INVENTORY, 'server/src/auth/login.rs'), 'utf8');
+  // 풀린 폰은 누구든 처음 보는 폰처럼 다시 로그인해요.
+  assert.ok(login.includes('("released", _) => fresh('));
+  const seven = guide.slice(guide.indexOf('## 7.'));
+  assert.ok(seven.includes('먼저 **사장님 폰**'), '사장님 폰 먼저');
+  assert.ok(seven.includes('사장님 폰에는 다시 로그인하지 않아요'), '사장님 폰 다시 로그인 안 함');
+  assert.ok(guide.includes('다음에 앱을 열거나 앱으로 돌아올 때'), '풀린 폰이 알게 되는 때');
+  // 승인 줄의 이어지는 글은 아래 작은 줄들보다 먼저 와요(공용 폰 줄에 붙지 않게).
+  const wait = guide.split('\n').find(l => l.includes('30초 안에 저절로 이어져요'));
+  assert.ok(wait && wait.includes('인터넷이 잠깐 끊겨도 계속 기다려요'), '이어지는 글');
+  assert.ok(guide.includes('[설정 → ⑥ 폰 · 브라우저]**에서 그 폰 줄의 **[공용 폰으로]**'), '공용 폰 단추 자리');
 });
