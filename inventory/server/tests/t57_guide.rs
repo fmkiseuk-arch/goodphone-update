@@ -480,3 +480,15 @@ fn guide_device_list_needs_f5() {
         "const LIST_TABS = new Set(['pending', 'confirmed', 'rejected']);"
     ));
 }
+
+#[test]
+fn guide_checklist_has_supplier() {
+    // 마지막 확인(12-14): 체크리스트에도 [거래처]가 있어야 첫 입고가 막히지 않아요(지시서 순서와 같아요).
+    let text = read(GUIDE);
+    let list = section(&text, "## 처음 설치 체크리스트 (이 순서대로)");
+    let line = list
+        .lines()
+        .find(|l| l.contains("PC 화면 [설정]"))
+        .expect("PC 화면 [설정] 줄");
+    assert!(line.contains("[거래처]"), "{line}");
+}

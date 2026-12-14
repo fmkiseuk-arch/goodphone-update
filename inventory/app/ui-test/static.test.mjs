@@ -148,3 +148,17 @@ test('app_guide_round6: ⑥ 목록은 저절로 바뀌지 않아서 F5를 눌러
   assert.ok(seven.includes('**F5**'), '7절 두 번째 승인 전 F5');
   assert.ok(seven.includes('닫았다가 다시 열면'), '풀린 폰에서 로그인 화면 보기');
 });
+
+test('app_guide_round7: 비행기 모드 시험은 첫 묶음과 다른 박스로, 되돌릴 때 새 줄은 생기지 않아요', () => {
+  const INVENTORY = join(APP, '..');
+  const guide = readFileSync(join(INVENTORY, 'docs/1단계-앱-안내.md'), 'utf8');
+  const judge = readFileSync(join(INVENTORY, 'server/src/intake/judge.rs'), 'utf8');
+  const login = readFileSync(join(INVENTORY, 'server/src/auth/login.rs'), 'utf8');
+  // 이미 확인 대기·재고에 있는 번호는 막혀요. 풀린 폰은 같은 줄을 다시 써요.
+  assert.ok(judge.includes('Verdict::Blocked'));
+  assert.ok(login.includes('UPDATE devices SET state = ?1, person = ?2, shared = 0, approved_by = NULL'));
+  const seven = guide.slice(guide.indexOf('## 7.'));
+  const five = seven.split('\n').find(l => l.startsWith('5. '));
+  assert.ok(five.includes('다른 폰 박스'), five);
+  assert.ok(seven.includes('새 줄은 생기지 않아요'), '같은 줄이 대기로 바뀌어요');
+});
