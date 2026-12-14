@@ -162,3 +162,14 @@ test('app_guide_round7: 비행기 모드 시험은 첫 묶음과 다른 박스�
   assert.ok(five.includes('다른 폰 박스'), five);
   assert.ok(seven.includes('새 줄은 생기지 않아요'), '같은 줄이 대기로 바뀌어요');
 });
+
+test('app_guide_round8: 둘째 박스가 모델·용량·색상이 다르면 [이름 붙이기]부터 해요', () => {
+  const INVENTORY = join(APP, '..');
+  const guide = readFileSync(join(INVENTORY, 'docs/1단계-앱-안내.md'), 'utf8');
+  const models = readFileSync(join(INVENTORY, 'server/src/models.rs'), 'utf8');
+  assert.ok(models.includes('fn find_by_keys'), '모델은 붙여 둔 열쇠로만 찾아요');
+  const seven = guide.slice(guide.indexOf('## 7.'));
+  const five = seven.split('\n').find(l => l.startsWith('5. '));
+  assert.ok(five.includes('[이름 붙이기]'), five);
+  assert.ok(five.includes('모델·용량·색상'), five);
+});

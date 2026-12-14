@@ -492,3 +492,16 @@ fn guide_checklist_has_supplier() {
         .expect("PC 화면 [설정] 줄");
     assert!(line.contains("[거래처]"), "{line}");
 }
+
+#[test]
+fn guide_two_test_boxes() {
+    // 여덟 번째 확인(12-14): 시험 박스가 둘이라 거래처가 다르면 둘 다 만들어요(비행기 모드에서는
+    // 앱이 전에 받아 둔 목록만 보여요). 목록에 없는 거래처를 대신 고르지 않아요.
+    let text = read(GUIDE);
+    let five = section(&text, "## 5. 설치 화면");
+    assert!(five.contains("둘 다 만들어요"), "{five}");
+    let six = section(&text, "## 6. 설치하는 날 확인 (이 순서대로)");
+    assert!(six.contains("목록에 없으면"), "{six}");
+    assert!(six.contains("다른 거래처를 대신 고르지 않아요"), "{six}");
+    assert!(pc_has("(목록에 없음)"));
+}
