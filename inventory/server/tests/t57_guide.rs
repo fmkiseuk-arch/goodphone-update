@@ -225,3 +225,111 @@ fn guide_hostname_before_screen() {
     let p5 = list.find("(5절)").expect("5절");
     assert!(p4 < p34 && p34 < p5, "{list}");
 }
+
+/// 코드(설치 프로그램·설치 화면)에 그 글이 정말 있는지. 안내서가 화면 글을 그대로 옮겼는지 볼 때 써요.
+fn code_has(file: &str, words: &str) -> bool {
+    let path = format!("{}/src/{file}", env!("CARGO_MANIFEST_DIR"));
+    read(&path).contains(words)
+}
+
+#[test]
+fn guide_install_day_review() {
+    // 설치 전날 점검(12-14): 비밀 값이 사진에 찍히는 길을 막고, 바뀐 클라우드플레어 화면과
+    // 검은 창·설치 화면에 실제로 나오는 글을 안내서에 적어요.
+    let text = read(GUIDE);
+
+    // 비밀 값이 보이는 화면은 사진을 찍지 않아요(3절 설치 명령 화면, 4절 검은 창).
+    let three = section(&text, "## 3. 클라우드플레어 연결");
+    let four = section(&text, "## 4. 프로그램 깔기");
+    assert!(three.contains("사진을 찍지 않아요"), "{three}");
+    assert!(four.contains("사진을 찍지 않아요"), "{four}");
+    let top = &text[..text.find("## 처음 설치 체크리스트").expect("체크리스트")];
+    assert!(top.contains("사진을 찍지 않아요"), "{top}");
+
+    // 클라우드플레어: 지금 화면 이름(Service URL 한 칸, Bot traffic 필터, Analytics의 Events 탭, Add a replica).
+    for words in [
+        "Service URL",
+        "`http://127.0.0.1:47180`",
+        "Bot traffic",
+        "Add a replica",
+        "Configuration Rule",
+        "Bypass cache",
+        "Hostname",
+    ] {
+        assert!(three.contains(words), "{words}");
+    }
+    assert!(text.contains("**Security → Analytics**의 **Events** 탭"));
+    assert!(!text.contains("**Security → Events**"));
+
+    // 2절: 홈 에디션의 장치 암호화, 복구 키, BIOS 들어가는 길, 오전/오후를 헷갈리지 않는 사용 시간.
+    let two = section(&text, "## 2. PC 준비");
+    for words in [
+        "장치 암호화",
+        "aka.ms/myrecoverykey",
+        "UEFI 펌웨어 설정",
+        "오전 2:00",
+        "Windows 보안",
+        "26H1",
+    ] {
+        assert!(two.contains(words), "{words}");
+    }
+
+    // 4절: 압축은 '모두 압축 풀기'로, 검은 창 줄의 뜻, 설치 화면이 안 열릴 때.
+    for words in [
+        "모두 압축 풀기",
+        "(건너뜀)",
+        "연결 프로그램 서비스 등록",
+        "설치를 마치지 못했어요",
+        "http://127.0.0.1:47181",
+    ] {
+        assert!(four.contains(words), "{words}");
+    }
+    let done = "다 됐어요. 설치 화면을 ⑤까지";
+    assert!(four.contains(done) && code_has("install/mod.rs", done));
+    let no_tunnel = "아직 끝이 아니에요";
+    assert!(four.contains(no_tunnel) && code_has("install/mod.rs", no_tunnel));
+
+    // 5절: 설치 화면에 나오는 글을 코드와 똑같이 적어요.
+    let five = section(&text, "## 5. 설치 화면");
+    for words in [
+        "연결 정보가 맞아요. 아직 이 PC는 재고 서버가 아니에요. ②로 가요.",
+        "이 PC가 재고 서버가 됐어요.",
+        "설치를 마쳤어요. 첫 백업을 하는 중이에요.",
+        "설치를 마쳤어요. 바쁜 때라 첫 백업은 조금 뒤에 해요.",
+    ] {
+        assert!(five.contains(words), "{words}");
+        assert!(code_has("setup/setup.js", words), "코드에 없는 글: {words}");
+    }
+    assert!(five.contains("밖에서 열려요") && code_has("setup/setup.js", "밖에서 열려요("));
+    assert!(five.contains("F5"), "첫 백업 결과는 새로 고침해야 보여요");
+
+    // 6절: pc_down은 보통 20~40분 뒤에 와요. 사용 시간은 [서버 상태]에 없어요. 백업 파일 이름은 두 안내서가 같아요.
+    let six = section(&text, "## 6. 설치하는 날 확인 (이 순서대로)");
+    assert!(six.contains("보통 20~40분"), "{six}");
+    assert!(
+        six.contains("manifest.json") && six.contains("상태.json"),
+        "{six}"
+    );
+    assert!(!six.contains("사용 시간이 맞아요"), "{six}");
+
+    // 문제 해결: 검은 창과 설치 화면의 오류 글, 0.1.0에서 연결 키를 바꾸면 안 되는 까닭.
+    let help = section(&text, "## 문제 해결");
+    for (words, file) in [
+        ("모양이 달라요", "install/run.rs"),
+        (
+            "클라우드플레어 설치 파일(cloudflared)을 먼저 깔아요",
+            "install/mod.rs",
+        ),
+        ("연결 프로그램(cloudflared)이 아직 없어요", "install/mod.rs"),
+    ] {
+        assert!(help.contains(words), "{words}");
+        assert!(code_has(file, words), "코드에 없는 글: {words}");
+    }
+    assert!(help.contains("보낸 내용이 맞지 않아요"));
+    assert!(code_has("error.rs", "보낸 내용이 맞지 않아요"));
+    assert!(help.contains("개발자에게 먼저 알려요"), "{help}");
+    assert!(
+        !help.contains("키를 바꾸는 순서는"),
+        "0.1.0은 설치를 마친 뒤 ①이 다시 안 보여요"
+    );
+}

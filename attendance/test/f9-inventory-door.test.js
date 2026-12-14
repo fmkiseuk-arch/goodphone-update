@@ -3271,3 +3271,26 @@ test('README: 진짜 키나 주소가 없어요', () => {
   const text = fs.readFileSync(path.join(__dirname, '..', 'README.md'), 'utf8');
   assert.ok(!/#gpinv1\.[A-Za-z0-9_-]{43}/.test(text));
 });
+
+test('README: 설치 전날 점검(12-14) — 처음 설치 날에 막히지 않게 적어요', () => {
+  const s = readmeSection('## 재고 서버 연결 (재고 서버를 쓸 때만)');
+  // 1번: Apps Script 여는 길, 통째로 바꾸기, 맨 아래 줄로 다 붙었는지 보기
+  ['확장 프로그램 → Apps Script', 'Ctrl+A', '여기가 끝이에요'].forEach(w => assert.ok(s.includes(w), w));
+  // 2번: 확인하지 않은 앱 화면 넘어가기
+  ['setup', '고급', '설정 완료!'].forEach(w => assert.ok(s.includes(w), w));
+  // 3번: 배포한 뒤 사장님 화면 새로고침
+  assert.ok(s.includes('새로고침'), '새로고침');
+  // 4번: 처음 설치 때는 한 줄을 미리 복사해 두지 않아요
+  assert.ok(s.includes('처음 설치할 때는'), '처음 설치할 때는');
+  assert.ok(s.includes('카톡'), '한 줄을 카톡·메모로 옮기지 않아요');
+  // 확인 뒤 볼 것: pc_down은 보통 20~40분 뒤, 상태.json·manifest.json, 달마다 첫 백업은 12달
+  ['보통 20~40분', '상태.json', 'manifest.json', '12달'].forEach(w => assert.ok(s.includes(w), w));
+  assert.ok(!s.includes('가짜 구글'), '사장님이 모르는 개발자 말');
+  // 안내에 적은 글이 코드에 그대로 있어요
+  const code = fs.readFileSync(path.join(__dirname, '..', 'Code.gs'), 'utf8');
+  const admin = fs.readFileSync(path.join(__dirname, '..', 'Admin.html'), 'utf8');
+  assert.ok(code.includes('설정 완료!'));
+  assert.ok(code.includes('처음 보는 폰에서 사장님 화면에 들어왔어요') && s.includes('처음 보는 폰에서 사장님 화면에 들어왔어요'));
+  assert.ok(admin.includes('아직 연결한 재고 서버가 없어요.') && s.includes('아직 연결한 재고 서버가 없어요.'));
+  assert.ok(code.includes("'재고 서버 PC가 꺼졌거나 인터넷이 끊긴 것 같아요'") && s.includes('재고 서버 PC가 꺼졌거나 인터넷이 끊긴 것 같아요'));
+});
