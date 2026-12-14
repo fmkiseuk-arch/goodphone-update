@@ -121,3 +121,15 @@ test('app_guide_round4: 시험은 사장님 폰 먼저, 직원 자기 폰을 승
   assert.ok(wait && wait.includes('인터넷이 잠깐 끊겨도 계속 기다려요'), '이어지는 글');
   assert.ok(guide.includes('[설정 → ⑥ 폰 · 브라우저]**에서 그 폰 줄의 **[공용 폰으로]**'), '공용 폰 단추 자리');
 });
+
+test('app_guide_round5: 직원이 자기 폰에 먼저 로그인했으면 두 번 승인해서 직원 폰으로 돌려놓아요', () => {
+  const INVENTORY = join(APP, '..');
+  const guide = readFileSync(join(INVENTORY, 'docs/1단계-앱-안내.md'), 'utf8');
+  const logic = readFileSync(join(INVENTORY, 'server/pc/logic.js'), 'utf8');
+  // 풀린 줄에는 단추가 없어요. 그래서 '사장님 폰 줄 [해제]'로는 되돌릴 수 없어요.
+  assert.ok(logic.includes("if (device.state === 'approved' || device.state === 'rejected') return ['release'];"));
+  const seven = guide.slice(guide.indexOf('## 7.'));
+  assert.ok(!seven.includes('사장님 폰 줄의 **[해제]**'), '해제로 되돌리기는 안 돼요');
+  assert.ok(seven.includes('직원이 자기 폰에 먼저 로그인'), '순서가 바뀐 경우');
+  assert.ok(seven.includes('한 번 더'), '두 번째 승인');
+});
