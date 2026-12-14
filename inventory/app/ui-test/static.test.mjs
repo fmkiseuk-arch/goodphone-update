@@ -81,3 +81,13 @@ test('app_guide_matches_screens: 안내의 PC 메뉴 이름과 자급제 규칙�
   assert.ok(line, '안내에 자급제로 미리 고르는 줄이 없어요');
   assert.ok(line.includes(word[1]), `자급제 줄이 라벨 규칙이 읽는 '${word[1]}'를 말하지 않아요: ${line.trim()}`);
 });
+
+test('app_guide_wait_text: 승인을 기다리는 글은 화면 글 그대로이고, 같은 사람의 둘째 폰만 기다려요', () => {
+  const INVENTORY = join(APP, '..');
+  const guide = readFileSync(join(INVENTORY, 'docs/1단계-앱-안내.md'), 'utf8');
+  const login = readFileSync(join(APP, 'ui/inv/login.js'), 'utf8');
+  assert.ok(login.includes("'관리자 승인을 기다리고 있어요'"));
+  assert.ok(guide.includes('관리자 승인을 기다리고 있어요'), '화면 글');
+  assert.ok(!guide.includes('승인 대기'), '앱 화면에 없는 말');
+  assert.ok(guide.includes('같은 사람'), '같은 사람의 둘째 폰');
+});

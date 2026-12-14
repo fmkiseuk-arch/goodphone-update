@@ -358,3 +358,64 @@ fn guide_install_day_review_second_pass() {
         .expect("pc/app.js");
     assert!(pc.contains("'로그아웃'"));
 }
+
+fn pc_has(words: &str) -> bool {
+    let dir = format!("{}/pc", env!("CARGO_MANIFEST_DIR"));
+    std::fs::read_dir(&dir)
+        .expect("pc 폴더")
+        .filter_map(|e| e.ok())
+        .filter(|e| e.path().extension().is_some_and(|x| x == "js"))
+        .any(|e| {
+            std::fs::read_to_string(e.path())
+                .unwrap_or_default()
+                .contains(words)
+        })
+}
+
+#[test]
+fn guide_install_day_review_final_check() {
+    // 마지막 네 방향 확인(12-14): 새 재고 서버는 거래처·모델 표가 비어 있어서 첫 묶음 [확인]이 막혀요.
+    let text = read(GUIDE);
+    let five = section(&text, "## 5. 설치 화면");
+    assert!(five.contains("**[거래처]** 탭"), "{five}");
+    assert!(five.contains("**[새 거래처]**"), "{five}");
+    assert!(pc_has("label: '거래처'") && pc_has("'새 거래처'"));
+    let six = section(&text, "## 6. 설치하는 날 확인 (이 순서대로)");
+    for words in [
+        "거래처를 골라 주세요",
+        "모델 이름을 붙여 주세요",
+        "통신사 '모름'을 채워 주세요",
+    ] {
+        assert!(six.contains(words), "{words}");
+        assert!(pc_has(words), "PC 화면에 없는 글: {words}");
+    }
+    for words in ["이름 붙이기", "새로 만들기", "만들고 붙이기"] {
+        assert!(six.contains(words), "{words}");
+        assert!(
+            pc_has(&format!("'{words}'")),
+            "PC 화면에 없는 단추: {words}"
+        );
+    }
+    // V3·알약을 쓰면 검은 창의 (건너뜀)과 상관없이 예외를 넣어요.
+    let four = section(&text, "## 4. 프로그램 깔기");
+    assert!(four.contains("이 줄과 상관없이"), "{four}");
+    // 탐색기는 확장자를 숨겨요. 크롬은 '의심스러운 파일 다운로드'로 받아요.
+    assert!(four.contains("'설치'로 보여도 맞아요"), "{four}");
+    assert!(four.contains("의심스러운 파일 다운로드"), "{four}");
+    // ⑤ 뒤 F5에서 '하는 중'이 보일 수 있어요.
+    assert!(five.contains("하는 중"), "{five}");
+    assert!(code_has("setup/setup.js", "\"하는 중\""));
+    // 클라우드플레어 지금 화면: Create a tunnel, 경로는 Subdomain·Domain 칸이에요.
+    let three = section(&text, "## 3. 클라우드플레어 연결");
+    assert!(three.contains("**Create a tunnel**"), "{three}");
+    assert!(three.contains("**Subdomain**"), "{three}");
+    assert!(!three.contains("Setup Environment"), "{three}");
+    // 엣지도 비밀번호를 저장하자고 해요.
+    let top = &text[..text.find("## 처음 설치 체크리스트").expect("체크리스트")];
+    assert!(top.contains("엣지"), "{top}");
+    // 출퇴근 사장님 화면은 탭을 닫기 전에 [이 폰에서 로그아웃]을 눌러요(닫은 탭 다시 열기로 열려요).
+    assert!(text.contains("**[이 폰에서 로그아웃]**"));
+    // ①에 다시 붙일 때는 칸을 먼저 비워요(남은 글과 합쳐지면 또 안 돼요).
+    let help = section(&text, "## 문제 해결");
+    assert!(help.contains("칸을 비운 뒤"), "{help}");
+}

@@ -3315,3 +3315,15 @@ test('README: 새 눈 확인(12-14) — 사장님 화면 단추 이름과 실제
   assert.ok(admin.includes('이 폰에서 기억하기'));
   assert.ok(s.includes("'이 폰에서 기억하기'는 체크하지 않아요"), '기억하기');
 });
+
+test('README: 마지막 확인(12-14) — 권한 체크 칸, 로그아웃, [설정] 탭 사진', () => {
+  const s = readmeSection('## 재고 서버 연결 (재고 서버를 쓸 때만)');
+  const admin = fs.readFileSync(path.join(__dirname, '..', 'Admin.html'), 'utf8');
+  // 2025년부터 권한 창은 권한마다 체크 칸이 있어요. 모두 선택 → 계속.
+  assert.ok(s.includes('**모두 선택**') && s.includes('**계속**'), '모두 선택');
+  // 탭만 닫으면 '닫은 탭 다시 열기'로 비밀번호 없이 열려요. [이 폰에서 로그아웃]을 눌러요.
+  assert.ok(admin.includes('id="logout"') && admin.includes('이 폰에서 로그아웃</button>'));
+  assert.ok(s.includes('**[이 폰에서 로그아웃]**'), '로그아웃');
+  // 시트의 [설정] 탭에는 관리자PIN이 그대로 보여요. 사진을 찍지 않아요.
+  assert.ok(s.includes('[설정] 탭') && s.includes('사진을 찍지 않아요'), '[설정] 탭 사진');
+});
