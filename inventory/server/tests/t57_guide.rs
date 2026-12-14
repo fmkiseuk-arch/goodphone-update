@@ -464,3 +464,19 @@ fn guide_install_day_review_round4() {
     assert!(pc_has("label: '최근 확인'"));
     assert!(six.contains("그 줄의 **[저장]**"), "{six}");
 }
+
+#[test]
+fn guide_device_list_needs_f5() {
+    // 여섯 번째 확인(12-14): [설정]의 ⑥ 목록은 저절로 바뀌지 않아요(30초 새로 보기는 목록 탭만).
+    // 승인을 기다리는 줄이 안 보이면 F5를 눌러요.
+    let text = read(GUIDE);
+    let five = section(&text, "## 5. 설치 화면");
+    let seven = five
+        .lines()
+        .find(|l| l.contains("**[설정 → ⑥ 폰 · 브라우저]**"))
+        .expect("⑥ 승인 줄");
+    assert!(seven.contains("**F5**"), "{seven}");
+    assert!(pc_has(
+        "const LIST_TABS = new Set(['pending', 'confirmed', 'rejected']);"
+    ));
+}

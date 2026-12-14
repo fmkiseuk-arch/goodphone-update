@@ -133,3 +133,18 @@ test('app_guide_round5: 직원이 자기 폰에 먼저 로그인했으면 두 �
   assert.ok(seven.includes('직원이 자기 폰에 먼저 로그인'), '순서가 바뀐 경우');
   assert.ok(seven.includes('한 번 더'), '두 번째 승인');
 });
+
+test('app_guide_round6: ⑥ 목록은 저절로 바뀌지 않아서 F5를 눌러요. 대기 줄은 화면 글 그대로', () => {
+  const INVENTORY = join(APP, '..');
+  const guide = readFileSync(join(INVENTORY, 'docs/1단계-앱-안내.md'), 'utf8');
+  const logic = readFileSync(join(INVENTORY, 'server/pc/logic.js'), 'utf8');
+  const app = readFileSync(join(INVENTORY, 'server/pc/app.js'), 'utf8');
+  assert.ok(app.includes("const LIST_TABS = new Set(['pending', 'confirmed', 'rejected']);"), '설정은 30초 새로 보기 밖');
+  assert.ok(logic.includes("pending: '대기'") && logic.includes("'폰'"), "'폰 · 대기'");
+  const login = guide.split('\n').find(l => l.includes('30초 안에 저절로 이어져요'));
+  assert.ok(login.includes('**F5**'), '2절 승인 줄의 F5');
+  const seven = guide.slice(guide.indexOf('## 7.'));
+  assert.ok(seven.includes("'폰 · 대기' 줄"), '대기 줄 이름');
+  assert.ok(seven.includes('**F5**'), '7절 두 번째 승인 전 F5');
+  assert.ok(seven.includes('닫았다가 다시 열면'), '풀린 폰에서 로그인 화면 보기');
+});
