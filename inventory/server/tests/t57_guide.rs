@@ -505,3 +505,18 @@ fn guide_two_test_boxes() {
     assert!(six.contains("다른 거래처를 대신 고르지 않아요"), "{six}");
     assert!(pc_has("(목록에 없음)"));
 }
+
+#[test]
+fn guide_antivirus_row_order() {
+    // 아홉 번째 확인(12-14): 백신이 exe를 지웠으면 예외부터 넣고 다시 풀어요(거꾸로 하면 또 지워요).
+    // 설치.cmd는 3절 3번까지 마친 뒤에만 실행해요(클라우드플레어 명령이 아직 없으면 멈춰요).
+    let text = read(GUIDE);
+    let row = text
+        .lines()
+        .find(|l| l.contains("내부 또는 외부 명령"))
+        .expect("문제 해결 줄");
+    let except = row.find("예외에 넣어요").expect(row);
+    let unzip = row.find("다시 풀어요").expect(row);
+    assert!(except < unzip, "{row}");
+    assert!(row.contains("3절 3번까지"), "{row}");
+}

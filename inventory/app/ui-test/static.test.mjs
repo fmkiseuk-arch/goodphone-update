@@ -173,3 +173,13 @@ test('app_guide_round8: 둘째 박스가 모델·용량·색상이 다르면 [�
   assert.ok(five.includes('[이름 붙이기]'), five);
   assert.ok(five.includes('모델·용량·색상'), five);
 });
+
+test('app_guide_round9: 비행기 모드 묶음은 PC [확인 대기] 탭을 눌러 봐요', () => {
+  const INVENTORY = join(APP, '..');
+  const guide = readFileSync(join(INVENTORY, 'docs/1단계-앱-안내.md'), 'utf8');
+  const pcApp = readFileSync(join(INVENTORY, 'server/pc/app.js'), 'utf8');
+  assert.ok(pcApp.includes('f.current.batchId === null'), '묶음을 연 화면은 저절로 바뀌지 않아요');
+  const seven = guide.slice(guide.indexOf('## 7.'));
+  const five = seven.split('\n').find(l => l.startsWith('5. '));
+  assert.ok(five.includes('**[확인 대기]** 탭'), five);
+});
