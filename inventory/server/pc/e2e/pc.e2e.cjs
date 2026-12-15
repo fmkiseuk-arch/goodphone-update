@@ -1,6 +1,6 @@
 // PC 화면 끝에서 끝 시험(로컬에서만): 시험 서버를 띄우고 헤드리스 Chromium으로 로그인 → 승인 → 묶음 보기 →
-// [빼기] → [이름 붙이기] → [확인] → 모델 표를 해 보며, 나쁜 글이 글자 그대로만 보이고 CSP 위반·화면 오류가 없는지
-// 봐요. 끝 상태: 성공 0, 실패 1, Playwright 없음 2. Playwright를 설치하지 않아요(이미 깔린 것만 써요).
+// [빼기] → [이름 붙이기] → [확인] → 모델 표 → 2단계 탭(재고 현황·이동·재고조사·한 대 버튼)을 해 보며, 나쁜 글이
+// 글자 그대로만 보이고 CSP 위반·화면 오류가 없는지 봐요. 끝 상태: 성공 0, 실패 1, Playwright 없음 2. Playwright를 설치하지 않아요(이미 깔린 것만 써요).
 'use strict';
 
 const path = require('node:path');
@@ -24,6 +24,8 @@ const LONG_LIST = 60;
 const BAD_SUPPLIER = '<img src=x onerror=window.__gp_pwned=1>거래처';
 const BAD_NOTE = '<script>window.__gp_pwned=2</script>';
 const BAD_REASON = '<img src=x onerror=window.__gp_pwned=3>사유';
+const BAD_MOVE_NOTE = '<img src=x onerror=window.__gp_pwned=4>비고';
+const BAD_TAKE = '<img src=x onerror=window.__gp_pwned=5>이관';
 const MODEL_TEXT = 'SM-A175N_128G · <b>펫</b> A17 · 그레이';
 const APP_MODEL_TEXT = '앱이 읽은 이름: <b>굵게</b> 갤럭시 그레이 128GB';
 const PET = '<b>펫</b> A17';
@@ -296,6 +298,41 @@ async function main() {
     await admin.page.locator('tr', { hasText: '거절됨' }).first().waitFor({ state: 'detached' });
     await closeChecked(waiting.context, waiting.page, '승인을 기다리던 브라우저');
     await closeChecked(admin.context, admin.page, '관리자');
+
+    // 11은 2단계에 더한 단계라 번호가 뒤지만, 화면 전체를 보는 10보다 먼저 해요.
+    step = '11. 2단계 탭의 나쁜 글';
+    await server.command('seed stage2_demo');
+    await page.getByRole('link', { name: '재고 현황', exact: true }).click();
+    const smRow = page.locator('table.stock tbody tr', { hasText: 'SM-A175N_128G' });
+    await smRow.locator('td').last().getByRole('button', { name: '1', exact: true }).click();
+    await page.locator('table.stock-unit-list tr', { hasText: '0000001' })
+      .getByText('이동중(창동→다산)', { exact: true }).waitFor();
+
+    await page.getByRole('link', { name: '이동', exact: true }).click();
+    await page.getByRole('button', { name: '새로 고침', exact: true }).click();
+    await page.waitForFunction(() => document.title.includes('확인할 것 1'));
+    const takeRow = page.locator('.check-row', { hasText: '0000002' });
+    await takeRow.getByText(`사유: ${BAD_TAKE}`, { exact: true }).waitFor();
+    const moveRow = page.locator('table.moves tbody tr', { hasText: '창동→다산' });
+    await moveRow.getByText(BAD_MOVE_NOTE, { exact: true }).waitFor();
+    await takeRow.getByRole('button', { name: '확인했어요' }).click();
+    await page.locator('dialog[open]').getByRole('button', { name: '확인', exact: true }).click();
+    await page.getByText('확인할 것이 없어요', { exact: true }).waitFor();
+    await page.waitForFunction(() => !document.title.includes('확인할 것'));
+
+    await page.getByRole('link', { name: '재고조사', exact: true }).click();
+    await page.locator('table.stocktakes tbody tr', { hasText: '다산' }).getByRole('button', { name: '보기' }).click();
+    await page.getByText('기록 1대 중 찍힘 1 · 없는 것 0 · 남는 것 1', { exact: true }).waitFor();
+    await page.locator('.stocktake-group', { hasText: '오는 중 1' }).locator('tr', { hasText: '0000001' }).waitFor();
+    await page.locator('.stocktake-group', { hasText: '남는 것 1' }).locator('tr', { hasText: '0000009' })
+      .getByText('등록 안 됨', { exact: true }).waitFor();
+
+    await page.getByRole('link', { name: '이동', exact: true }).click();
+    await page.locator('table.moves tbody tr', { hasText: '창동→다산' }).getByRole('button', { name: '보기' }).click();
+    await page.getByText(`비고: ${BAD_MOVE_NOTE}`, { exact: true }).waitFor();
+    await page.locator('table.move-units tr', { hasText: '0000001' }).getByRole('button', { name: '번호 찾기' }).click();
+    await page.locator('.lookup-unit', { hasText: '이동중(창동→다산)' })
+      .getByRole('button', { name: '보내기 취소', exact: true }).waitFor();
 
     step = '10. 끼워 넣기·CSP·오류';
     check((await page.evaluate(() => window.__gp_pwned)) === undefined, '나쁜 글이 실행됐어요');

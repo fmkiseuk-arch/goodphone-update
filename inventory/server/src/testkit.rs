@@ -51,6 +51,8 @@ const PEOPLE: [(&str, &str, &str); 4] = [
 const DISK_START: u64 = 1 << 40;
 /// `seed pc_demo`에서 김시험이 쓰는 폰의 설치 번호(지어낸 값).
 const PC_DEMO_INSTALL: &str = "00000000-0000-4000-8000-0000000000d0";
+/// `seed stage2_demo`에서 이시험이 쓰는 폰의 설치 번호(지어낸 값).
+const STAGE2_DEMO_INSTALL: &str = "00000000-0000-4000-8000-0000000000d1";
 /// 끌 때 처리 중인 요청을 기다리는 시간. 넘으면 연결을 그냥 끊어요.
 const STOP_GRACE: Duration = Duration::from_secs(3);
 /// 손님 요청 하나의 기한.
@@ -371,6 +373,7 @@ impl TestServer {
                 Ok(id.to_string())
             }
             ("seed", ["pc_demo"]) => self.seed_pc_demo(),
+            ("seed", ["stage2_demo"]) => self.seed_stage2_demo(),
             ("seed", ["batches", n]) => {
                 let n: usize = n.parse().map_err(|_| bad_args())?;
                 if !(1..=SEED_BATCHES_MAX).contains(&n) {
@@ -530,6 +533,64 @@ impl TestServer {
             return Err(format!("register {}", r.code()));
         }
         Ok(batch_id)
+    }
+
+    /// 그 설치 번호로 로그인해 열쇠를 돌려줘요(시험 세상 넣기용: 안 되면 `Err("login <코드>")`).
+    fn demo_token(&self, install_id: &str, name: &str, pin: &str) -> Result<String, String> {
+        let r = self.login_on(install_id, name, pin, None);
+        match (r.status, r.json()["token"].as_str()) {
+            (200, Some(token)) => Ok(token.to_string()),
+            _ => Err(format!("login {}", r.code())),
+        }
+    }
+
+    /// `seed stage2_demo`(PC 끝에서 끝 시험의 2단계 세상, `seed pc_demo`의 묶음을 확인한 뒤): 앱 주소로만 만들어요.
+    /// 김시험(오늘 창동)이 `0000001`을 다산으로 보내고(비고에 나쁜 글), 이시험이 오늘 다산에서 `0000002`를
+    /// 이관하고(사유에 나쁜 글), 다산 재고조사를 끝내요(찍은 번호 `0000002`·`0000009`: 찍힘 1 · 남는 것 1 ·
+    /// 오는 중 1). 이동 번호를 돌려줘요.
+    fn seed_stage2_demo(&self) -> Result<String, String> {
+        let dasan = seed::place_id(self, "다산");
+        self.work_today("김시험", "창동");
+        let kim = self.demo_token(PC_DEMO_INSTALL, "김시험", "0420")?;
+        let r = self.app_action(
+            &kim,
+            "send",
+            &["0000001"],
+            json!({ "to_place_id": dasan, "note": "<img src=x onerror=window.__gp_pwned=4>비고" }),
+        );
+        let move_id = match (r.status, r.json()["move_id"].as_str()) {
+            (200, Some(id)) => id.to_string(),
+            _ => return Err(format!("send {}", r.code())),
+        };
+        self.work_today("이시험", "다산");
+        let lee = self.demo_token(STAGE2_DEMO_INSTALL, "이시험", "1357")?;
+        let r = self.app_action(
+            &lee,
+            "take_over",
+            &["0000002"],
+            json!({ "reason": "<img src=x onerror=window.__gp_pwned=5>이관" }),
+        );
+        if r.status != 200 {
+            return Err(format!("take_over {}", r.code()));
+        }
+        let take = json!({
+            "stocktake_id": crate::ids::new_uuid_v4(),
+            "place_id": dasan,
+            "supplier_id": null,
+            "started_at": self.state.clock.now_ms(),
+            "units": [
+                { "brand": "samsung", "number": "0000002" },
+                { "brand": "samsung", "number": "0000009" },
+            ],
+        });
+        let r = self
+            .http()
+            .with_token(&lee)
+            .post("/api/v1/stocktakes", &take);
+        if r.status != 200 {
+            return Err(format!("stocktake {}", r.code()));
+        }
+        Ok(move_id)
     }
 
     /// 기기 목록을 JSON 한 줄로(`[{"device_id","install_id","person","state","shared"}]`).
