@@ -221,3 +221,8 @@ button.warn { border-color: #e0a100; }
 #act-msg { margin: 0 0 12px; word-break: keep-all; overflow-wrap: anywhere; }
 .move-row .act-title { display: block; width: 100%; margin: 0; padding: 0; text-align: left; color: var(--text); font-size: 17px; font-weight: 600; text-decoration: none; }
 .move-row .act-units { margin: 6px 0 0; padding-left: 18px; }
+/* 2단계 재고조사 결과 */
+#stocktake-result h2 { margin: 16px 0 4px; font-size: 17px; }
+.stocktake-group .title { font-weight: 600; }
+.stocktake-group ul { margin: 6px 0 0; padding-left: 18px; }
+.stocktake-group button { margin-top: 8px; }

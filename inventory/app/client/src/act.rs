@@ -99,7 +99,7 @@ fn unit_name(u: &Value) -> Option<String> {
 }
 
 /// `YYYY-MM-DD` → `M/D`.
-fn month_day(date: &str) -> Option<String> {
+pub(crate) fn month_day(date: &str) -> Option<String> {
     let mut it = date.split('-');
     let (_, m, d) = (it.next()?, it.next()?.parse::<u32>().ok()?, it.next()?.parse::<u32>().ok()?);
     Some(format!("{m}/{d}"))

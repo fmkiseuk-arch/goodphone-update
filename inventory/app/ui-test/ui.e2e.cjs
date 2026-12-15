@@ -612,6 +612,67 @@ async function main() {
     check(JSON.stringify(stockQs) === '["7","17"]', `찾은 글: ${stockQs}`);
     await clean(step);
 
+    step = '27. 재고조사';
+    await open('home');
+    await visible('inv-home');
+    const homeIds = await page.locator('#inv-home button').evaluateAll((bs) => bs.map((b) => b.id));
+    const at = (id) => homeIds.indexOf(id);
+    check(at('btn-moves') !== -1 && at('btn-moves') < at('btn-stocktake') && at('btn-stocktake') < at('btn-stock'), `첫 화면 단추 차례: ${homeIds}`);
+    await button('재고조사').click();
+    await visible('inv-stocktake');
+    check((await page.locator('#stocktake-place').inputValue()) === '3', '위치 기본이 근무 매장(창동)이 아니에요');
+    check((await page.locator('#stocktake-supplier').inputValue()) === '', '거래처 기본이 전체가 아니에요');
+    await page.locator('#inv-stocktake').getByRole('button', { name: '찍기', exact: true }).click();
+    await page.getByText('찍은 수 2').waitFor();
+    n = await names();
+    const s1 = n.indexOf('inv_stocktake_new');
+    const s2 = n.indexOf('inv_stocktake_begin_scan');
+    const s3 = n.indexOf('plugin:boxscan|scan_live');
+    const s4 = n.indexOf('inv_stocktake_attach');
+    check(s1 !== -1 && s1 < s2 && s2 < s3 && s3 < s4 && n.includes('plugin:boxscan|ack_result'), `조사 찍기 부름 차례: ${n}`);
+    const stNew = (await calls()).find((c) => c.name === 'inv_stocktake_new');
+    check(stNew.args.placeId === 3 && stNew.args.supplierId === null, `조사 만들기: ${JSON.stringify(stNew.args)}`);
+    check(await page.locator('#inv-stocktake').getByRole('button', { name: '더 찍기', exact: true }).isVisible(), '찍은 뒤에 [더 찍기]가 없어요');
+    check(await page.locator('#stocktake-place').isDisabled(), '조사 중에 위치를 바꿀 수 있어요');
+    await button('끝내기').click();
+    const stConfirm = page.locator('#confirm-sheet');
+    await stConfirm.waitFor({ state: 'visible' });
+    check((await page.locator('#confirm-text').textContent()) === '찍은 2대로 재고조사를 끝낼까요?', `끝내기 확인 글: ${await page.locator('#confirm-text').textContent()}`);
+    await stConfirm.getByRole('button', { name: '확인', exact: true }).click();
+    await page.getByText('기록 190대 중 찍힘 183 · 없는 것 7 · 남는 것 2').waitFor();
+    await page.getByText(`${BAD}창동 재고조사 · 12/4 14:05`).waitFor();
+    await page.getByText('확인 대기 찍힘 4 · 안 찍힘 1').waitFor();
+    await page.getByText('조사 중에 바뀐 폰 1대(찍기를 시작한 뒤 판매·이동됨)').waitFor();
+    await page.getByText(`0000009 · ${BAD}갤럭시 A17 그레이 128GB · 재고 · 입고 12/1`).waitFor();
+    await page.getByText('고객분출은 매장에 없어도 돼요').waitFor();
+    check((await page.locator('#stocktake-result article.stocktake-group').count()) === 3, '결과 묶음 수가 달라요');
+    check(await page.locator('#stocktake-count').isHidden(), '끝낸 뒤에도 찍은 수가 보여요');
+    await button('남는 것 처리').click();
+    await visible('inv-act');
+    const actSets = (await calls()).filter((c) => c.name === 'inv_act_set');
+    const lastSet = actSets[actSets.length - 1];
+    check(lastSet && JSON.stringify(lastSet.args.draft.units) === JSON.stringify([{ brand: 'apple', number: 'TESTSN0002' }]), `남는 것 처리 번호: ${JSON.stringify(lastSet)}`);
+    await clean(step);
+
+    step = '27b. 재고조사를 찍다가 꺼짐 · 버리기';
+    await open('stocktake-resume');
+    await visible('inv-stocktake');
+    await page.getByText('찍은 수 2').waitFor();
+    n = await names();
+    check(n.includes('inv_stocktake_attach') && !n.includes('inv_act_attach') && !n.includes('inv_draft_attach'), `되살린 찍기가 다른 초안에 붙었어요: ${n}`);
+    check(n.includes('plugin:boxscan|ack_result'), '붙인 찍기 결과를 받았다고 알리지 않았어요');
+    await button('버리기').click();
+    await stConfirm.waitFor({ state: 'visible' });
+    for (const stepNo of ['1', '2']) {
+      check((await page.locator('#confirm-text').getAttribute('data-step')) === stepNo, `[버리기] ${stepNo}번째 확인이 아니에요`);
+      await stConfirm.getByRole('button', { name: '확인', exact: true }).click();
+      if (stepNo === '1') await page.locator('#confirm-text[data-step="2"]').waitFor();
+    }
+    await page.getByText('찍은 수', { exact: false }).waitFor({ state: 'hidden' });
+    check((await count('inv_stocktake_drop')) === 1, '[버리기]가 조사를 지우지 않았어요');
+    check(await page.locator('#stocktake-place').isEnabled(), '버린 뒤에도 위치를 못 바꿔요');
+    await clean(step);
+
     // 여기부터 페이지 시계를 가짜로 바꿔요(시간은 그대로 흐르고, 30초 묻기를 건너뛸 수 있어요).
     await page.clock.install();
 

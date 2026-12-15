@@ -14,6 +14,7 @@ pub mod photos;
 pub mod register;
 pub mod scan;
 pub mod session;
+pub mod stocktake;
 pub mod store;
 pub mod text;
 

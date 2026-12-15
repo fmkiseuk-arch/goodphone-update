@@ -11,6 +11,7 @@ import { initLogin, showLogin } from './login.js';
 import { initLookup, openLookup, openRecent } from './lookup.js';
 import { initMoves, openMoves } from './moves.js';
 import { initStock, openStock } from './stock.js';
+import { initStocktake, openStocktake, resumeStocktakeScan } from './stocktake.js';
 import { initOutbox, openOutbox } from './outbox.js';
 import { initSettings, openSettings } from './settings.js';
 
@@ -70,6 +71,7 @@ const app = {
   act: () => openAct({ scan: true }),
   moves: () => openMoves(),
   stock: () => openStock(),
+  stocktake: () => openStocktake(),
   lookup: () => openLookup(),
   recent: () => openRecent(),
   outbox: () => openOutbox(),
@@ -96,6 +98,7 @@ function wire() {
   initAct(app);
   initMoves(app);
   initStock();
+  initStocktake(app);
   initOutbox(app);
   initLookup(app);
   initSettings(app);
@@ -138,6 +141,7 @@ async function boot() {
   let open = null;
   if (draft && draft.scanning) open = await resumeScan(draft);
   else if (app.status && app.status.scan_for === 'act') open = await resumeActScan();
+  else if (app.status && app.status.scan_for === 'stocktake') open = await resumeStocktakeScan();
   if (open) {
     if (app.signedIn()) await open();
     else {

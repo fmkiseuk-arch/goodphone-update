@@ -56,6 +56,7 @@
     registers: 0,
     act: { units: [], place_id: null, place_reason: null },
     scanFor: null,
+    stocktake: null,
     ids: [],
   };
   window.__fakeState = state;
@@ -101,6 +102,20 @@
     };
     return { row, answer: sending ? null : { action_id: req.action_id, receipt: { sig: '1'.repeat(64) }, done_label: '창동 김시험', done_at: 0, to_place: null, move_id: null } };
   };
+
+  // 재고조사 결과: Rust(stocktake_lines)가 만든 모양 그대로(모델 펫네임에 나쁜 글).
+  const ST_ID = '00000000-0000-4000-8000-0000000000c1';
+  const stocktakeResult = () => ({
+    head: `${BAD}창동 재고조사 · 12/4 14:05`,
+    counts: '기록 190대 중 찍힘 183 · 없는 것 7 · 남는 것 2',
+    pending: '확인 대기 찍힘 4 · 안 찍힘 1',
+    changed: '조사 중에 바뀐 폰 1대(찍기를 시작한 뒤 판매·이동됨)',
+    groups: [
+      { kind: 'missing', title: '없는 것 1', note: null, lines: [`0000009 · ${BAD}갤럭시 A17 그레이 128GB · 재고 · 입고 12/1`], numbers: [{ brand: 'samsung', number: '0000009' }] },
+      { kind: 'customer_out', title: '고객분출 1', note: '고객분출은 매장에 없어도 돼요', lines: [`0000011 · ${BAD}갤럭시 A17 그레이 128GB · 안 찍힘 · 2일째`], numbers: [{ brand: 'samsung', number: '0000011' }] },
+      { kind: 'extra', title: '남는 것 1', note: null, lines: [`TESTSN0002 · ${BAD}다산 재고`], numbers: [{ brand: 'apple', number: 'TESTSN0002' }] },
+    ],
+  });
 
   const fake = {
     inv_status: () => status(),
@@ -165,6 +180,34 @@
       ? reject({ code: 'bad_query', message: '두 글자에서 40글자까지 넣어 주세요', retry_after_s: null })
       : { place: { place_id: 3, name: '창동' }, more_note: '50줄까지만 보여요. 더 자세히 넣어 주세요',
         rows: [{ title: `${BAD}아이폰 17 블랙 256GB`, places: '창동 3(+1) · 다산 1', extra: '고객분출 1' }, { title: 'SM-A175N 128GB', places: '다산 0(+2)', extra: null }] }),
+    inv_stocktake_get: () => state.stocktake,
+    inv_stocktake_new: ({ placeId, supplierId }) => {
+      if (state.stocktake) return reject({ code: 'stocktake_exists', message: '하던 재고조사가 있어요. [끝내기]하거나 버려 주세요', retry_after_s: null });
+      state.stocktake = { stocktake_id: ST_ID, place_id: placeId, supplier_id: supplierId, started_at: 0, units: [] };
+      return state.stocktake;
+    },
+    inv_stocktake_begin_scan: () => {
+      state.scanFor = 'stocktake';
+      return null;
+    },
+    inv_stocktake_attach: ({ scan: s }) => {
+      state.scanFor = null;
+      const st = state.stocktake;
+      for (const p of s.phones || []) {
+        const u = { brand: brandCode(p.brand), number: p.number };
+        if (!st.units.some((x) => x.brand === u.brand && x.number === u.number)) st.units.push(u);
+      }
+      return st;
+    },
+    inv_stocktake_finish: () => {
+      state.stocktake = null;
+      return stocktakeResult();
+    },
+    inv_stocktake_drop: () => {
+      state.stocktake = null;
+      return null;
+    },
+    inv_stocktake_last: () => null,
     inv_act_draft: () => state.act,
     inv_act_set: ({ draft: d }) => {
       state.act = clone(d);
@@ -309,6 +352,13 @@
     state.scanFor = 'act';
     fake.inv_status = () => status({ scan_for: state.scanFor });
     fake['plugin:boxscan|pending_result'] = () => ({ live: scan([galaxy], 'tok-act'), import: null, unreadable: 0 });
+  }
+  if (CASE === 'stocktake-resume') {
+    // 재고조사를 찍다가 앱이 꺼졌어요: 켜면 남은 찍기 결과를 조사 초안에 붙이고 그 화면을 열어요.
+    state.scanFor = 'stocktake';
+    state.stocktake = { stocktake_id: ST_ID, place_id: 3, supplier_id: null, started_at: 0, units: [{ brand: 'samsung', number: '0000005' }] };
+    fake.inv_status = () => status({ scan_for: state.scanFor });
+    fake['plugin:boxscan|pending_result'] = () => ({ live: scan([galaxy], 'tok-st'), import: null, unreadable: 0 });
   }
   if (CASE === 'moves') {
     // 받을 이동 한 건(보낸 사람·위치 이름에 나쁜 글). 줄 글은 Rust(move_lines)가 만든 모양 그대로예요.

@@ -12,6 +12,7 @@ use goodphone_client::draft::Draft;
 use goodphone_client::http::Shown;
 use goodphone_client::outbox::FixAction;
 use goodphone_client::session::{AppCore, LoginOutcome};
+use goodphone_client::stocktake::stocktake_lines;
 use serde_json::{json, Value};
 use tauri::{AppHandle, Emitter, Manager, State};
 
@@ -391,4 +392,65 @@ pub async fn inv_stock(core: Core<'_>, q: String) -> Answer {
 pub async fn inv_kakao_move(core: Core<'_>, action_id: String) -> Answer {
     let core = core_of(&core)?;
     tauri::async_runtime::spawn_blocking(move || Ok(to_value(core.kakao_move(&action_id)))).await.map_err(|_| join_failed())?
+}
+
+/// 하던 재고조사 초안(없으면 `null`).
+#[tauri::command]
+pub async fn inv_stocktake_get(core: Core<'_>) -> Answer {
+    let core = core_of(&core)?;
+    tauri::async_runtime::spawn_blocking(move || Ok(to_value(core.stocktake_get()))).await.map_err(|_| join_failed())?
+}
+
+/// 새 재고조사(하던 조사가 있으면 `stocktake_exists`).
+#[tauri::command]
+pub async fn inv_stocktake_new(core: Core<'_>, place_id: i64, supplier_id: Option<i64>) -> Answer {
+    let core = core_of(&core)?;
+    tauri::async_runtime::spawn_blocking(move || core.stocktake_new(place_id, supplier_id).map(to_value).map_err(shown))
+        .await
+        .map_err(|_| join_failed())?
+}
+
+/// 재고조사 찍기 전에 불러요(앱이 꺼졌다 켜지면 남은 찍기 결과를 조사 초안에 붙여요).
+#[tauri::command]
+pub async fn inv_stocktake_begin_scan(core: Core<'_>) -> Answer {
+    let core = core_of(&core)?;
+    tauri::async_runtime::spawn_blocking(move || core.stocktake_begin_scan().map(|_| Value::Null).map_err(shown))
+        .await
+        .map_err(|_| join_failed())?
+}
+
+/// 찍기 결과를 조사 초안에 붙여요.
+#[tauri::command]
+pub async fn inv_stocktake_attach(core: Core<'_>, scan: Value) -> Answer {
+    let core = core_of(&core)?;
+    tauri::async_runtime::spawn_blocking(move || core.stocktake_attach(scan).map(to_value).map_err(shown))
+        .await
+        .map_err(|_| join_failed())?
+}
+
+/// [끝내기]: 결과 글 `{counts, pending, changed, groups}`.
+#[tauri::command]
+pub async fn inv_stocktake_finish(core: Core<'_>) -> Answer {
+    let core = core_of(&core)?;
+    tauri::async_runtime::spawn_blocking(move || core.stocktake_finish().map(|v| stocktake_lines(&v)).map_err(shown))
+        .await
+        .map_err(|_| join_failed())?
+}
+
+/// [버리기]: 조사 초안을 지워요.
+#[tauri::command]
+pub async fn inv_stocktake_drop(core: Core<'_>) -> Answer {
+    let core = core_of(&core)?;
+    tauri::async_runtime::spawn_blocking(move || core.stocktake_drop().map(|_| Value::Null).map_err(shown))
+        .await
+        .map_err(|_| join_failed())?
+}
+
+/// 마지막으로 끝낸 조사의 결과 글(없으면 `null`).
+#[tauri::command]
+pub async fn inv_stocktake_last(core: Core<'_>) -> Answer {
+    let core = core_of(&core)?;
+    tauri::async_runtime::spawn_blocking(move || Ok(core.stocktake_last().map(|v| stocktake_lines(&v)).unwrap_or(Value::Null)))
+        .await
+        .map_err(|_| join_failed())?
 }

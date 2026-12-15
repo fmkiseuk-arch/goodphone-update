@@ -116,6 +116,7 @@
     <button id="btn-intake" class="big primary">입고</button>
     <button id="btn-act" class="big">찍어서 처리</button>
     <button id="btn-moves" class="big">받을 이동</button>
+    <button id="btn-stocktake" class="big">재고조사</button>
     <button id="btn-stock" class="big">모델 찾기</button>
     <button id="btn-lookup" class="big">번호 찾기</button>
     <button id="btn-recent" class="big">우리 매장 최근 입고</button>
@@ -218,6 +219,22 @@
     <p id="moves-note" class="notice" hidden></p>
     <p id="moves-msg" class="small" hidden></p>
     <section id="moves-list"></section>
+  </main>
+
+  <!-- 2단계 재고조사(ui/inv/stocktake.js) -->
+  <main id="inv-stocktake" hidden>
+    <button class="link back">← 첫 화면</button>
+    <h1>재고조사</h1>
+    <label class="field">위치<select id="stocktake-place"></select></label>
+    <label class="field">거래처로 좁히기<select id="stocktake-supplier"></select></label>
+    <p id="stocktake-count" class="work-line" hidden></p>
+    <div class="row-buttons">
+      <button id="btn-stocktake-scan" class="big primary">찍기</button>
+      <button id="btn-stocktake-finish" class="big" hidden>끝내기</button>
+      <button id="btn-stocktake-drop" hidden>버리기</button>
+    </div>
+    <p id="stocktake-msg" class="small" hidden></p>
+    <section id="stocktake-result"></section>
   </main>
 
   <!-- 2단계 모델 찾기(ui/inv/stock.js) -->
