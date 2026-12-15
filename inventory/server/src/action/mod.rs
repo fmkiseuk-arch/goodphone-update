@@ -2,6 +2,7 @@
 
 pub mod apply;
 pub mod body;
+pub mod checks;
 pub mod handler;
 pub mod kind;
 pub mod receipt;

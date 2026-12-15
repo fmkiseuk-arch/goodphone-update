@@ -3,6 +3,7 @@
 //! 막힌 줄들을 돌려줘요. 다 되면 상태·기록(`action_id`)·`last_action_id`·`state_at`·일 줄과 영수증을 남겨요.
 
 use super::body::ActionIn;
+use super::checks;
 use super::receipt::{self, ActionReceipt};
 use super::rules::{self, UnitNow, Viewer, Who};
 use super::{Doer, Kind};
@@ -314,7 +315,9 @@ fn place_json(place: Option<i64>, names: &HashMap<i64, String>) -> Value {
 }
 
 /// 일 하나를 적용해요(Interfaces: 계획 2A Task 5). 같은 트랜잭션에서 `action_id`를 다시 보고, 쓰지 않는 위치면
-/// 400 `place_id`예요. `place`는 일하는 곳(개통실이 위치 없이 보내면 `None`: 폰마다 그 폰의 위치).
+/// 400 `place_id`예요(영수증으로 다시 온 일, 곧 `flags`에 `replayed`가 있으면 위치를 덜 봐요). `place`는 일하는
+/// 곳(개통실이 위치 없이 보내면 `None`: 폰마다 그 폰의 위치). 들어가면 그 일의 늦은·되살린 확인할 것을 저절로
+/// 확인해요.
 #[allow(clippy::too_many_arguments)]
 pub fn run(
     tx: &Transaction,
@@ -331,7 +334,8 @@ pub fn run(
     if let Some(v) = existing(tx, &a.action_id)? {
         return Ok(Outcome::Existing(v));
     }
-    if let Some(p) = place {
+    let replayed = flags.iter().any(|f| f == "replayed");
+    if let (Some(p), false) = (place, replayed) {
         if usable_place(tx, p)?.is_none() {
             return Err(ApiError::of(Code::BadRequest).field("place_id"));
         }
@@ -451,5 +455,6 @@ pub fn run(
             reply.to_string(),
         ],
     )?;
+    checks::resolve_by_action(tx, &a.action_id, at.received_at)?;
     Ok(Outcome::Done(reply))
 }
