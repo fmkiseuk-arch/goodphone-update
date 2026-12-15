@@ -126,3 +126,9 @@ ul.checks li { margin: 4px 0; }
 img.qr { width: 240px; height: 240px; display: block; margin: 8px 0; border: 1px solid var(--line); }
 .address { font-family: ui-monospace, "Cascadia Mono", Consolas, monospace; }
 .admin-undo { margin: 10px 0; padding: 8px 12px; border: 1px dashed var(--line); border-radius: 8px; }
+
+/* 2단계: 재고 현황 표 */
+table.stock td.num, table.stock th.num { text-align: right; white-space: nowrap; }
+table.stock tr.totals th { border-top: 2px solid var(--line); }
+button.link { border: none; background: none; padding: 0 2px; color: var(--blue); font-weight: 600; cursor: pointer; text-decoration: underline; }
+.stock-units { margin-top: 16px; }

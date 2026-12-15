@@ -108,6 +108,9 @@ export function retryText(seconds) {
 }
 
 const OFFICE_TABS = [
+  { id: 'stock', label: '재고 현황' },
+  { id: 'moves', label: '이동' },
+  { id: 'stocktakes', label: '재고조사' },
   { id: 'pending', label: '확인 대기' },
   { id: 'confirmed', label: '최근 확인' },
   { id: 'rejected', label: '최근 반려' },
@@ -121,7 +124,7 @@ const ADMIN_TABS = [
   { id: 'settings', label: '설정' },
 ];
 
-/** 역할마다 탭: 개통실 일곱, 관리자는 뒤에 둘 더. */
+/** 역할마다 탭: 개통실 열(2단계 탭 셋이 앞), 관리자는 뒤에 둘 더. */
 export function tabsFor(role) {
   const tabs = OFFICE_TABS.map(t => ({ ...t }));
   if (role === 'admin') tabs.push(...ADMIN_TABS.map(t => ({ ...t })));
@@ -130,13 +133,33 @@ export function tabsFor(role) {
 
 const TAB_IDS = new Set([...OFFICE_TABS, ...ADMIN_TABS].map(t => t.id));
 
-/** 주소의 '#…' → {tab, batchId}. 모르는 값은 확인 대기예요. */
+// '#<탭>/<값>'을 받는 탭: 번호 찾기(번호들), 이동 보기, 재고조사 보기.
+const SUB_TABS = new Set(['lookup', 'moves', 'stocktakes']);
+
+/** 주소의 '#…' → {tab, batchId, sub}. 모르는 탭은 확인 대기, 값은 풀어서(못 풀면 null) 줘요. */
 export function parseHash(hash) {
   const h = String(hash || '').replace(/^#/, '');
   if (h.startsWith('batch/') && h.length > 'batch/'.length) {
-    return { tab: 'pending', batchId: h.slice('batch/'.length) };
+    return { tab: 'pending', batchId: h.slice('batch/'.length), sub: null };
   }
-  return { tab: TAB_IDS.has(h) ? h : 'pending', batchId: null };
+  const slash = h.indexOf('/');
+  const tab = slash < 0 ? h : h.slice(0, slash);
+  if (!TAB_IDS.has(tab)) return { tab: 'pending', batchId: null, sub: null };
+  let sub = null;
+  const raw = slash < 0 ? '' : h.slice(slash + 1);
+  if (raw !== '' && SUB_TABS.has(tab)) {
+    try {
+      sub = decodeURIComponent(raw);
+    } catch {
+      sub = null;
+    }
+  }
+  return { tab, batchId: null, sub };
+}
+
+/** [번호 찾기] 바로 가기 주소: '#lookup/0000001,TESTSN0001'. */
+export function lookupHash(numbers) {
+  return `#lookup/${numbers.map(n => encodeURIComponent(n)).join(',')}`;
 }
 
 /** 이 실패 답이면 화면을 로그인으로 돌리는지: 세션이 끝난 401만이에요(로그인 화면의 요청은 빼요). */
@@ -429,4 +452,47 @@ export function importText(answer) {
 /** 앱 주소 글: 그대로, 없으면 '설치 전이에요'. */
 export function addressText(publicUrl) {
   return publicUrl ? String(publicUrl) : '설치 전이에요';
+}
+
+// ── 재고 현황(2단계 계획 2B Task 3) ──
+
+const STOCK_Q_MIN = 2;
+const STOCK_Q_MAX = 40;
+
+/** 모델명 찾기 글: 빈칸만이면 거르지 않고({q:''}), 빈칸 뺀 글자가 2~40이면 {q}, 아니면 {error}. 서버 한도와 같아요. */
+export function stockQuery(text) {
+  const t = String(text ?? '').trim();
+  const n = [...t].filter(c => !/\s/u.test(c)).length;
+  if (n === 0) return { q: '' };
+  if (n < STOCK_Q_MIN || n > STOCK_Q_MAX) return { error: '두 글자에서 40글자까지 넣어 주세요' };
+  return { q: t };
+}
+
+/** 위치 칸 글: 재고(확인 대기는 괄호) '3(+1)', 둘 다 0이거나 없으면 ''. */
+export function stockCellText(cell) {
+  const stock = cell?.stock ?? 0;
+  const pending = cell?.pending ?? 0;
+  if (stock === 0 && pending === 0) return '';
+  return pending > 0 ? `${stock}(+${pending})` : String(stock);
+}
+
+/** 숫자 하나 칸: 0이거나 없으면 ''. */
+export function countCell(n) {
+  return n ? String(n) : '';
+}
+
+/** 현황 줄의 모델·색상 글: '모델명(펫네임)', 모델 없음 줄은 '모델 없음'. */
+export function stockModelText(row) {
+  if (row.model_id === null || row.model_id === undefined) return { model: '모델 없음', colour: '' };
+  const model = row.pet_name ? `${row.model_name}(${row.pet_name})` : String(row.model_name ?? '');
+  return { model, colour: row.colour ?? '' };
+}
+
+/** 칸의 번호 목록 주소. model_id null은 'none', 위치·거래처는 있을 때만. */
+export function stockUnitsPath({ model_id, column, place_id, supplier_id }) {
+  const q = [`model_id=${model_id === null || model_id === undefined ? 'none' : encodeURIComponent(model_id)}`,
+    `column=${encodeURIComponent(column)}`];
+  if (place_id !== null && place_id !== undefined) q.push(`place_id=${encodeURIComponent(place_id)}`);
+  if (supplier_id !== null && supplier_id !== undefined) q.push(`supplier_id=${encodeURIComponent(supplier_id)}`);
+  return `/stock/units?${q.join('&')}`;
 }

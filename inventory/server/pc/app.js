@@ -93,8 +93,11 @@ function go(hash) {
 function route(refresh = false) {
   const f = frame;
   if (!f) return;
-  let { tab, batchId } = parseHash(location.hash);
-  if (!tabsFor(f.session.role).some(t => t.id === tab)) tab = 'pending';
+  let { tab, batchId, sub } = parseHash(location.hash);
+  if (!tabsFor(f.session.role).some(t => t.id === tab)) {
+    tab = 'pending';
+    sub = null;
+  }
   f.current = { tab, batchId };
   const gen = ++f.gen;
   for (const a of f.nav.children) a.classList.toggle('on', a.dataset.tab === tab);
@@ -109,7 +112,7 @@ function route(refresh = false) {
     if (refresh) f.body.replaceChildren(host);
     return;
   }
-  const ctx = { session: f.session, tab, batchId, go, refreshTitle };
+  const ctx = { session: f.session, tab, batchId, sub, go, refreshTitle };
   Promise.resolve()
     .then(() => view(host, ctx))
     .then(() => {

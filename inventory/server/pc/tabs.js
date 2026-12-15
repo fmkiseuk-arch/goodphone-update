@@ -7,8 +7,12 @@ import { renderModels } from './view-models.js';
 import { renderSuppliers } from './view-suppliers.js';
 import { renderSettings } from './view-settings.js';
 import { renderStatus } from './view-status.js';
+import { renderStock } from './view-stock.js';
 
 export const VIEWS = {
+  stock: renderStock,
+  moves: null,
+  stocktakes: null,
   pending: renderList,
   confirmed: renderList,
   rejected: renderList,

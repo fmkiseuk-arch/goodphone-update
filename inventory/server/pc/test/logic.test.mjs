@@ -6,6 +6,7 @@ import {
   retryText, tabsFor, parseHash, shouldLogout,
   markText, flagText, countText, supplierText, receiveText, stateText, modelText, appModelText, eventText,
   carrierText, eventLine, unitStateText, actionKindText, confirmDoneText, undoConfirmText,
+  lookupHash, stockQuery, stockCellText, countCell, stockModelText, stockUnitsPath,
   statusRows, replacesQuestion, linesToList, deviceText, importText, addressText, deviceActions,
 } from '../logic.js';
 
@@ -86,24 +87,41 @@ test('retryText: 올림 분', () => {
   assert.equal(retryText(600), '10분 뒤에 다시 해 주세요');
 });
 
-test('tabsFor: 역할마다 탭', () => {
-  const office = ['확인 대기', '최근 확인', '최근 반려', '원가 대기', '번호 찾기', '모델 표', '거래처'];
+test('tabsFor: 역할마다 탭(2단계 탭이 앞에)', () => {
+  const office = ['재고 현황', '이동', '재고조사', '확인 대기', '최근 확인', '최근 반려', '원가 대기', '번호 찾기', '모델 표', '거래처'];
   assert.deepEqual(tabsFor('office').map(t => t.label), office);
   assert.deepEqual(tabsFor('office').map(t => t.id),
-    ['pending', 'confirmed', 'rejected', 'cost', 'lookup', 'models', 'suppliers']);
+    ['stock', 'moves', 'stocktakes', 'pending', 'confirmed', 'rejected', 'cost', 'lookup', 'models', 'suppliers']);
   const admin = tabsFor('admin');
-  assert.equal(admin.length, 9);
+  assert.equal(admin.length, 12);
   assert.deepEqual(admin.map(t => t.label), [...office, '서버 상태', '설정']);
-  assert.deepEqual(admin.slice(7).map(t => t.id), ['status', 'settings']);
+  assert.deepEqual(admin.slice(10).map(t => t.id), ['status', 'settings']);
 });
 
 test('parseHash: 탭과 묶음 번호', () => {
-  assert.deepEqual(parseHash(''), { tab: 'pending', batchId: null });
-  assert.deepEqual(parseHash('#'), { tab: 'pending', batchId: null });
-  assert.deepEqual(parseHash('#nope'), { tab: 'pending', batchId: null });
-  assert.deepEqual(parseHash('#cost'), { tab: 'cost', batchId: null });
+  assert.deepEqual(parseHash(''), { tab: 'pending', batchId: null, sub: null });
+  assert.deepEqual(parseHash('#'), { tab: 'pending', batchId: null, sub: null });
+  assert.deepEqual(parseHash('#nope'), { tab: 'pending', batchId: null, sub: null });
+  assert.deepEqual(parseHash('#cost'), { tab: 'cost', batchId: null, sub: null });
   assert.deepEqual(parseHash('#batch/0b2f6a52-1c7b-4e8a-9f10-aa00bb11cc22'),
-    { tab: 'pending', batchId: '0b2f6a52-1c7b-4e8a-9f10-aa00bb11cc22' });
+    { tab: 'pending', batchId: '0b2f6a52-1c7b-4e8a-9f10-aa00bb11cc22', sub: null });
+});
+
+test('parseHash: 탭/값', () => {
+  assert.deepEqual(parseHash('#lookup/0000001,0000002'), { tab: 'lookup', batchId: null, sub: '0000001,0000002' });
+  assert.deepEqual(parseHash('#moves/7d0c1a2b-0000-4000-8000-000000000001'),
+    { tab: 'moves', batchId: null, sub: '7d0c1a2b-0000-4000-8000-000000000001' });
+  assert.deepEqual(parseHash('#stocktakes/abc'), { tab: 'stocktakes', batchId: null, sub: 'abc' });
+  assert.deepEqual(parseHash('#lookup/TESTSN%200001'), { tab: 'lookup', batchId: null, sub: 'TESTSN 0001' });
+  assert.deepEqual(parseHash('#lookup/%E0%A4%A'), { tab: 'lookup', batchId: null, sub: null });
+  assert.deepEqual(parseHash('#lookup/'), { tab: 'lookup', batchId: null, sub: null });
+  assert.deepEqual(parseHash('#zzz/1'), { tab: 'pending', batchId: null, sub: null });
+});
+
+test('lookupHash: 번호 찾기 바로 가기', () => {
+  assert.equal(lookupHash(['0000001', 'TESTSN0001']), '#lookup/0000001,TESTSN0001');
+  assert.equal(lookupHash(['A B']), '#lookup/A%20B');
+  assert.equal(parseHash(lookupHash(['0000001', 'A B'])).sub, '0000001,A B');
 });
 
 test('shouldLogout: 세션이 끝난 401만', () => {
@@ -323,4 +341,43 @@ test('confirmDoneText·undoConfirmText', () => {
   assert.equal(confirmDoneText({ stock_count: 5, sold_count: 0, cost_wait_count: 0 }), '확인했어요. 재고 5대, 원가 대기 0대');
   assert.equal(undoConfirmText({ kept: 2 }), '확인을 취소했어요. 판매·이동된 2대는 그대로 뒀어요');
   assert.equal(undoConfirmText({ kept: 0 }), '확인을 취소했어요');
+});
+
+test('stockQuery: 두 글자에서 40글자까지', () => {
+  const err = { error: '두 글자에서 40글자까지 넣어 주세요' };
+  assert.deepEqual(stockQuery('  '), { q: '' });
+  assert.deepEqual(stockQuery(''), { q: '' });
+  assert.deepEqual(stockQuery('1'), err);
+  assert.deepEqual(stockQuery(' 1 '), err);
+  assert.deepEqual(stockQuery(' 17 256 '), { q: '17 256' });
+  assert.deepEqual(stockQuery('a'.repeat(41)), err);
+  const forty = `${'a'.repeat(20)} ${'b'.repeat(20)}`;
+  assert.deepEqual(stockQuery(forty), { q: forty });
+});
+
+test('stockCellText·countCell: 0은 비워요', () => {
+  assert.equal(stockCellText({ stock: 3, pending: 1 }), '3(+1)');
+  assert.equal(stockCellText({ stock: 3, pending: 0 }), '3');
+  assert.equal(stockCellText({ stock: 0, pending: 2 }), '0(+2)');
+  assert.equal(stockCellText({ stock: 0, pending: 0 }), '');
+  assert.equal(stockCellText(undefined), '');
+  assert.equal(countCell(0), '');
+  assert.equal(countCell(undefined), '');
+  assert.equal(countCell(12), '12');
+});
+
+test('stockModelText: 모델명(펫네임)·색상, 모델 없음', () => {
+  assert.deepEqual(stockModelText({ model_id: 12, model_name: 'UIP17-256', pet_name: '아이폰 17', colour: '블랙' }),
+    { model: 'UIP17-256(아이폰 17)', colour: '블랙' });
+  assert.deepEqual(stockModelText({ model_id: 13, model_name: 'SM-A175N_128G', pet_name: null, colour: null }),
+    { model: 'SM-A175N_128G', colour: '' });
+  assert.deepEqual(stockModelText({ model_id: null, model_name: null }), { model: '모델 없음', colour: '' });
+});
+
+test('stockUnitsPath: 칸의 번호 목록 주소', () => {
+  assert.equal(stockUnitsPath({ model_id: null, column: 'total' }), '/stock/units?model_id=none&column=total');
+  assert.equal(stockUnitsPath({ model_id: 12, column: 'stock', place_id: 3, supplier_id: 5 }),
+    '/stock/units?model_id=12&column=stock&place_id=3&supplier_id=5');
+  assert.equal(stockUnitsPath({ model_id: 12, column: 'transit', place_id: null, supplier_id: null }),
+    '/stock/units?model_id=12&column=transit');
 });

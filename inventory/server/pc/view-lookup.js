@@ -62,4 +62,9 @@ export async function renderLookup(root, ctx) {
     text,
     h('div', { class: 'row' }, h('button', { type: 'button', class: 'primary', on: { click: find } }, '찾기')),
     out);
+  // '#lookup/번호,번호'로 왔으면 그 번호를 넣고 바로 찾아요.
+  if (ctx.sub) {
+    text.value = ctx.sub.split(',').join('\n');
+    await find();
+  }
 }
