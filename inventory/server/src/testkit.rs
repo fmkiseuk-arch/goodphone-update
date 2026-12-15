@@ -649,6 +649,42 @@ impl TestServer {
         batch_id
     }
 
+    /// 일 본문(`POST /api/v1/actions`, 2단계 약속 2-3): 새 일 번호, `done_at` = 서버 시계의 지금, 차이 0, 갤럭시
+    /// 번호들. 나머지 칸은 `null`이고 `extra`(객체)의 칸이 덮어써요.
+    pub fn action_body(&self, kind: &str, numbers: &[&str], extra: Value) -> Value {
+        let units: Vec<Value> = numbers
+            .iter()
+            .map(|n| json!({ "brand": "samsung", "number": n }))
+            .collect();
+        let mut b = json!({
+            "action_id": crate::ids::new_uuid_v4(),
+            "kind": kind,
+            "units": units,
+            "to_place_id": null,
+            "reason": null,
+            "note": null,
+            "place_id": null,
+            "place_reason": null,
+            "done_at": self.state.clock.now_ms(),
+            "clock_offset_ms": 0,
+            "seen_place_id": null,
+            "receipt": null,
+        });
+        if let (Some(o), Value::Object(e)) = (b.as_object_mut(), extra) {
+            for (k, v) in e {
+                o.insert(k, v);
+            }
+        }
+        b
+    }
+
+    /// 그 열쇠로 `action_body`를 보내요.
+    pub fn app_action(&self, token: &str, kind: &str, numbers: &[&str], extra: Value) -> Resp {
+        self.http()
+            .with_token(token)
+            .post("/api/v1/actions", &self.action_body(kind, numbers, extra))
+    }
+
     /// 그 설치 번호로 `POST /api/v1/login`을 보내요(`device_model`은 `null`).
     pub fn login_on(
         &self,

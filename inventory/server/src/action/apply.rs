@@ -1,0 +1,455 @@
+//! 일 하나를 한 트랜잭션 안에서 적용해요(2단계 약속 2-3의 7). 같은 일 번호를 다시 보고 → 위치 번호 → 번호마다
+//! 그 사람에게 보이는 폰(약속 1-6)을 찾아 규칙(`rules::can`)으로 되는지 보고 → 하나라도 안 되면 아무것도 안 바꾸고
+//! 막힌 줄들을 돌려줘요. 다 되면 상태·기록(`action_id`)·`last_action_id`·`state_at`·일 줄과 영수증을 남겨요.
+
+use super::body::ActionIn;
+use super::receipt::{self, ActionReceipt};
+use super::rules::{self, UnitNow, Viewer, Who};
+use super::{Doer, Kind};
+use crate::clock::kst_md;
+use crate::db::settings::SettingsCache;
+use crate::error::{ApiError, Code};
+use crate::events::{self, NewEvent, Role};
+use crate::intake::arrows::recompute_batch_state;
+use crate::intake::judge::ro;
+use crate::intake::register::usable_place;
+use rusqlite::types::Type;
+use rusqlite::{params, Connection, OptionalExtension, Transaction};
+use serde_json::{json, Map, Value};
+use std::collections::{BTreeSet, HashMap};
+
+/// '방금' 나갔다고 말하는 길이(1시간).
+const JUST_NOW_MS: i64 = 60 * 60 * 1000;
+
+/// 고친 [처리] 시각과 받은 때.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Timing {
+    pub t: i64,
+    pub received_at: i64,
+}
+
+/// 일이 온 곳.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Source {
+    App,
+    Pc,
+}
+
+impl Source {
+    fn as_str(self) -> &'static str {
+        match self {
+            Source::App => "app",
+            Source::Pc => "pc",
+        }
+    }
+}
+
+/// 안 되는 폰들의 줄(`{brand, number, state, group, message, can}`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Blocked {
+    pub units: Vec<Value>,
+}
+
+/// `run`의 결과.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Outcome {
+    /// 새로 적용했어요(200의 본문).
+    Done(Value),
+    /// 그사이 같은 일 번호가 들어와 있었어요(처음 결과).
+    Existing(Value),
+    /// 안 되는 폰이 있어요(409). 아무것도 안 바꿨어요.
+    Blocked(Blocked),
+}
+
+/// 찾은 폰.
+struct Found {
+    unit_id: i64,
+    batch_id: String,
+    now: UnitNow,
+    /// 나간 때(나감일 때만).
+    out_at: Option<i64>,
+}
+
+const FOUND_SELECT: &str = "SELECT unit_id, batch_id, state, place_id, to_place_id, out_kind,
+        confirmed_at IS NOT NULL, defect, CASE WHEN state = 'out' THEN COALESCE(out_at, state_at) END
+    FROM units
+    WHERE brand = ?1 AND number = ?2 AND test = ?3 AND deleted = 0";
+
+fn find(
+    conn: &Connection,
+    brand: &str,
+    number: &str,
+    test: bool,
+) -> rusqlite::Result<Option<Found>> {
+    for which in [
+        " AND state IN ('pending','stock','transit','customer_out')",
+        " AND state = 'out'",
+    ] {
+        let sql = format!("{FOUND_SELECT}{which} ORDER BY unit_id DESC LIMIT 1");
+        let found = conn
+            .query_row(&sql, params![brand, number, test], |r| {
+                Ok(Found {
+                    unit_id: r.get(0)?,
+                    batch_id: r.get(1)?,
+                    now: UnitNow {
+                        state: r.get(2)?,
+                        place_id: r.get(3)?,
+                        to_place_id: r.get(4)?,
+                        out_kind: r.get(5)?,
+                        confirmed: r.get(6)?,
+                        defect: r.get(7)?,
+                    },
+                    out_at: r.get(8)?,
+                })
+            })
+            .optional()?;
+        if found.is_some() {
+            return Ok(found);
+        }
+    }
+    Ok(None)
+}
+
+/// 그 사람에게 보이는 폰(약속 1-6): 같은 시험 표시의 살아 있는 폰 가운데 `unit_id`가 가장 큰 것, 없으면 마지막
+/// 나간 폰. 반려만 있거나 없으면 `None`이에요.
+pub fn visible_unit(
+    conn: &Connection,
+    brand: &str,
+    number: &str,
+    test: bool,
+) -> rusqlite::Result<Option<(i64, UnitNow)>> {
+    Ok(find(conn, brand, number, test)?.map(|f| (f.unit_id, f.now)))
+}
+
+/// 처음 준 200 답. 없는 일이면 `None`이에요.
+pub fn existing(conn: &Connection, action_id: &str) -> rusqlite::Result<Option<Value>> {
+    let first: Option<String> = conn
+        .query_row(
+            "SELECT first_result FROM actions WHERE action_id = ?1",
+            [action_id],
+            |r| r.get(0),
+        )
+        .optional()?;
+    first
+        .map(|text| {
+            serde_json::from_str(&text).map_err(|_| {
+                rusqlite::Error::InvalidColumnType(0, "first_result".to_string(), Type::Text)
+            })
+        })
+        .transpose()
+}
+
+/// 모든 위치의 이름(안 쓰는 위치도).
+fn place_names(conn: &Connection) -> rusqlite::Result<HashMap<i64, String>> {
+    let mut stmt = conn.prepare("SELECT place_id, name FROM places")?;
+    let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+    rows.collect()
+}
+
+fn viewer_of(doer: &Doer, place: Option<i64>) -> Viewer {
+    Viewer {
+        who: match doer.role {
+            Role::Staff => Who::Staff,
+            _ => Who::Office,
+        },
+        here: place,
+    }
+}
+
+/// 막힌 폰에 보여 줄 까닭.
+fn blocked_message(
+    v: &Viewer,
+    kind: Kind,
+    f: Option<&Found>,
+    names: &dyn Fn(i64) -> String,
+    now_ms: i64,
+) -> String {
+    if let Some(m) = rules::message(v, f.map(|f| &f.now), names) {
+        return m;
+    }
+    let Some(f) = f else {
+        return "입고 화면에서 찍어 주세요".to_string();
+    };
+    let u = &f.now;
+    let place = names(u.place_id);
+    let when = |at: Option<i64>| match at {
+        Some(at) if now_ms.saturating_sub(at) <= JUST_NOW_MS => "방금 ".to_string(),
+        Some(at) => format!("{} ", kst_md(at)),
+        None => String::new(),
+    };
+    match u.state.as_str() {
+        "out" if u.out_kind.as_deref() == Some("lost") => {
+            format!("{}{place}에서 분실 처리됐어요", when(f.out_at))
+        }
+        "out" => format!("{}{place}에서 판매(개통)됐어요", when(f.out_at)),
+        "stock" if kind == Kind::DefectOn && u.defect => "이미 불량이에요".to_string(),
+        "stock" if kind == Kind::DefectOff && !u.defect => "이미 정상이에요".to_string(),
+        "stock" => format!("{place} 재고예요"),
+        "pending" => format!("{place} 확인대기예요"),
+        "transit" => {
+            let to = names(u.to_place_id.unwrap_or(u.place_id));
+            format!("{to}{} 이동 중이에요({place}에서)", ro(&to))
+        }
+        "customer_out" => format!("{place} 고객분출이에요"),
+        _ => "지금 상태에서는 할 수 없어요".to_string(),
+    }
+}
+
+/// 막힌 폰의 줄.
+fn blocked_row(
+    v: &Viewer,
+    kind: Kind,
+    brand: &str,
+    number: &str,
+    f: Option<&Found>,
+    names: &dyn Fn(i64) -> String,
+    now_ms: i64,
+) -> Value {
+    let u = f.map(|f| &f.now);
+    let can: Vec<&str> = rules::can(v, u).into_iter().map(Kind::as_str).collect();
+    json!({
+        "brand": brand,
+        "number": number,
+        "state": u.map_or("unknown", |u| u.state.as_str()),
+        "group": rules::group(v, u),
+        "message": blocked_message(v, kind, f, names, now_ms),
+        "can": can,
+    })
+}
+
+/// 이 단계에서 만든 일인지(나머지 종류는 다음 Task에서 더해요).
+fn built(kind: Kind, u: &UnitNow) -> bool {
+    match kind {
+        Kind::Sell => u.state != "transit",
+        Kind::CustomerOut | Kind::CustomerBack | Kind::DefectOn | Kind::DefectOff => true,
+        _ => false,
+    }
+}
+
+/// 한 폰의 상태를 바꾸고 기록 한 줄을 남겨요. 돌려주는 값은 바뀐 뒤 상태예요.
+fn change_unit(
+    tx: &Transaction,
+    a: &ActionIn,
+    doer: &Doer,
+    t: i64,
+    place: Option<i64>,
+    f: &Found,
+) -> rusqlite::Result<String> {
+    let id = a.action_id.as_str();
+    let (event, after, reason) = match a.kind {
+        Kind::Sell => {
+            tx.execute(
+                "UPDATE units SET prev_state = state, prev_place_id = place_id, state = 'out',
+                     out_kind = 'sale', out_at = ?2, state_at = ?2, last_action_id = ?3
+                 WHERE unit_id = ?1",
+                params![f.unit_id, t, id],
+            )?;
+            (events::UNIT_SOLD, "out", a.reason.clone())
+        }
+        Kind::CustomerOut => {
+            tx.execute(
+                "UPDATE units SET state = 'customer_out', state_at = ?2, last_action_id = ?3
+                 WHERE unit_id = ?1",
+                params![f.unit_id, t, id],
+            )?;
+            (events::UNIT_CUSTOMER_OUT, "customer_out", a.reason.clone())
+        }
+        Kind::CustomerBack => {
+            tx.execute(
+                "UPDATE units SET state = 'stock', state_at = ?2, last_action_id = ?3
+                 WHERE unit_id = ?1",
+                params![f.unit_id, t, id],
+            )?;
+            (events::UNIT_CUSTOMER_BACK, "stock", a.reason.clone())
+        }
+        Kind::DefectOn | Kind::DefectOff => {
+            let on = a.kind == Kind::DefectOn;
+            tx.execute(
+                "UPDATE units SET defect = ?2, last_action_id = ?3 WHERE unit_id = ?1",
+                params![f.unit_id, on, id],
+            )?;
+            let text = if on { "불량" } else { "정상" };
+            (
+                events::UNIT_DEFECT,
+                f.now.state.as_str(),
+                Some(text.to_string()),
+            )
+        }
+        _ => unreachable!("built()가 막아요"),
+    };
+    // 사유 칸을 다른 글이 쓰면 보낸 사유는 비고와 함께 data에 남겨요(PC만 봐요).
+    let mut data = Map::new();
+    if let Some(note) = &a.note {
+        data.insert("note".to_string(), json!(note));
+    }
+    if reason != a.reason {
+        if let Some(r) = &a.reason {
+            data.insert("reason".to_string(), json!(r));
+        }
+    }
+    let data = (!data.is_empty()).then_some(Value::Object(data));
+    events::append_action(
+        tx,
+        &NewEvent {
+            at: t,
+            kind: event,
+            batch_id: Some(&f.batch_id),
+            unit_id: Some(f.unit_id),
+            actor: &doer.actor(),
+            place_id: place.or(Some(f.now.place_id)),
+            reason: reason.as_deref(),
+            data: data.as_ref(),
+            obs_key: None,
+        },
+        id,
+    )?;
+    Ok(after.to_string())
+}
+
+fn place_json(place: Option<i64>, names: &HashMap<i64, String>) -> Value {
+    match place {
+        Some(id) => json!({ "place_id": id, "name": names.get(&id).cloned().unwrap_or_default() }),
+        None => Value::Null,
+    }
+}
+
+/// 일 하나를 적용해요(Interfaces: 계획 2A Task 5). 같은 트랜잭션에서 `action_id`를 다시 보고, 쓰지 않는 위치면
+/// 400 `place_id`예요. `place`는 일하는 곳(개통실이 위치 없이 보내면 `None`: 폰마다 그 폰의 위치).
+#[allow(clippy::too_many_arguments)]
+pub fn run(
+    tx: &Transaction,
+    settings: &SettingsCache,
+    a: &ActionIn,
+    doer: &Doer,
+    at: Timing,
+    place: Option<i64>,
+    flags: Vec<String>,
+    source: Source,
+    raw_body: &Value,
+    app_version: Option<String>,
+) -> Result<Outcome, ApiError> {
+    if let Some(v) = existing(tx, &a.action_id)? {
+        return Ok(Outcome::Existing(v));
+    }
+    if let Some(p) = place {
+        if usable_place(tx, p)?.is_none() {
+            return Err(ApiError::of(Code::BadRequest).field("place_id"));
+        }
+    }
+    let names = place_names(tx)?;
+    let name_of = |id: i64| names.get(&id).cloned().unwrap_or_default();
+    let viewer = viewer_of(doer, place);
+    let mut found = Vec::with_capacity(a.units.len());
+    let mut blocked = Vec::new();
+    for (brand, number) in &a.units {
+        let f = find(tx, brand, number, doer.test)?;
+        let u = f.as_ref().map(|f| &f.now);
+        if !rules::can(&viewer, u).contains(&a.kind) {
+            blocked.push(blocked_row(
+                &viewer,
+                a.kind,
+                brand,
+                number,
+                f.as_ref(),
+                &name_of,
+                at.received_at,
+            ));
+            continue;
+        }
+        if let Some(f) = f {
+            if !built(a.kind, &f.now) {
+                return Err(ApiError::of(Code::BadRequest).field("kind"));
+            }
+            found.push((brand, number, f));
+        }
+    }
+    if !blocked.is_empty() {
+        return Ok(Outcome::Blocked(Blocked { units: blocked }));
+    }
+
+    let mut units = Vec::with_capacity(found.len());
+    let mut batches = BTreeSet::new();
+    for (brand, number, f) in &found {
+        let after = change_unit(tx, a, doer, at.t, place, f)?;
+        batches.insert(f.batch_id.clone());
+        units.push(json!({ "brand": brand, "number": number, "state": after }));
+    }
+    for batch_id in &batches {
+        recompute_batch_state(tx, batch_id)?;
+    }
+
+    let mut flags = flags;
+    flags.sort();
+    flags.dedup();
+    let has = |f: &str| flags.iter().any(|x| x == f);
+    let mut reply = json!({
+        "action_id": a.action_id,
+        "kind": a.kind.as_str(),
+        "count": units.len(),
+        "place": place_json(place, &names),
+        "to_place": place_json(a.to_place_id, &names),
+        "done_by": doer.display,
+        "done_label": doer.label,
+        "done_at": at.t,
+        "flags": flags,
+        "units": units,
+    });
+    let content_hash = (source == Source::App).then(|| receipt::content_hash(raw_body));
+    if let Some(hash) = &content_hash {
+        let r = ActionReceipt {
+            action_id: a.action_id.clone(),
+            kind: a.kind.as_str().to_string(),
+            name: doer.name.clone(),
+            gen: doer.gen.clone(),
+            role: doer.role.as_str().to_string(),
+            display: doer.display.clone(),
+            done_at: at.t,
+            place_id: place,
+            to_place_id: a.to_place_id,
+            flags: flags.iter().filter(|f| *f != "replayed").cloned().collect(),
+            content_hash: hash.clone(),
+        };
+        let sig = receipt::sign(&settings.receipt_key(), &r);
+        reply["receipt"] = receipt::to_json(&r, &sig);
+    }
+    tx.execute(
+        "INSERT INTO actions(action_id, kind, source, actor_name, actor_gen, actor_role, actor_display,
+             actor_device_id, done_at, phone_done_at, clock_offset_ms, received_at, place_id, to_place_id,
+             reason, note, place_reason, unit_count, flag_place_guess, flag_place_changed,
+             flag_no_attendance, flag_phone_clock, flag_late, flag_replayed, test, app_version,
+             content_hash, first_result)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18,
+             ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28)",
+        params![
+            a.action_id,
+            a.kind.as_str(),
+            source.as_str(),
+            doer.name,
+            doer.gen,
+            doer.role.as_str(),
+            doer.display,
+            doer.device_id,
+            at.t,
+            (source == Source::App).then_some(a.done_at),
+            (source == Source::App).then_some(a.clock_offset_ms),
+            at.received_at,
+            place,
+            a.to_place_id,
+            a.reason,
+            a.note,
+            a.place_reason,
+            units.len() as i64,
+            has("place_guess"),
+            has("place_changed"),
+            has("no_attendance"),
+            has("phone_clock"),
+            has("late"),
+            has("replayed"),
+            doer.test,
+            app_version,
+            content_hash,
+            reply.to_string(),
+        ],
+    )?;
+    Ok(Outcome::Done(reply))
+}

@@ -19,6 +19,29 @@ const REGISTER_EXPIRED: &str = "입고를 시작한 지 2시간이 지났어요.
 /// 정한 매장이 아예 없을 때(출퇴근 앱에 소속도 찍은 매장도 없음) 409 `place_unmapped`의 글(약속 1-10).
 const NO_STORE: &str = "출퇴근 앱에 소속 매장이 없어요. 관리자에게 말해 주세요";
 
+/// 위치를 정할 때 보는 본문의 칸(묶음의 `registered_at`, 일의 `done_at`이 `phone_at`이에요).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PlaceAsk {
+    pub phone_at: i64,
+    pub clock_offset_ms: i64,
+    pub seen_place_id: Option<i64>,
+    pub place_id: Option<i64>,
+    pub place_reason: Option<String>,
+}
+
+impl PlaceAsk {
+    /// 묶음 본문의 칸으로.
+    pub fn of_batch(b: &BatchIn) -> PlaceAsk {
+        PlaceAsk {
+            phone_at: b.registered_at,
+            clock_offset_ms: b.clock_offset_ms,
+            seen_place_id: b.seen_place_id,
+            place_id: b.place_id,
+            place_reason: b.place_reason.clone(),
+        }
+    }
+}
+
 /// 정한 시각·위치와 표시.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Placed {
@@ -235,10 +258,10 @@ pub async fn resolve(
     key: &Key,
     person: &Person,
     role: Role,
-    b: &BatchIn,
+    b: &PlaceAsk,
     received_at: i64,
 ) -> Result<Placed, ApiError> {
-    let time = decide_time(b.registered_at, b.clock_offset_ms, received_at);
+    let time = decide_time(b.phone_at, b.clock_offset_ms, received_at);
     if key.register_until_at().is_some_and(|until| time.t > until) {
         return Err(ApiError::of(Code::Unauthorized).msg(REGISTER_EXPIRED));
     }

@@ -178,7 +178,7 @@ fn place_name(
 }
 
 /// 사용 중인 위치의 이름. 없거나 안 쓰는 위치면 `None`이에요(`place::resolve`도 `seen_place_id`를 이것으로 봐요).
-pub(super) fn usable_place(conn: &Connection, place_id: i64) -> rusqlite::Result<Option<String>> {
+pub fn usable_place(conn: &Connection, place_id: i64) -> rusqlite::Result<Option<String>> {
     place_name(conn, place_id, false)
 }
 
@@ -574,7 +574,8 @@ pub async fn batches(
     let role = key::role_of(&st.settings, &person.name);
     shape_for_role(role, &b)?;
     let received_at = st.clock.now_ms();
-    let placed = place::resolve(&st, &key, &person, role, &b, received_at).await?;
+    let ask = place::PlaceAsk::of_batch(&b);
+    let placed = place::resolve(&st, &key, &person, role, &ask, received_at).await?;
     let home = person.home_store.clone();
     let name = person.name.clone();
     let seen = placed.seen.clone();

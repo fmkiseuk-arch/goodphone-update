@@ -1351,7 +1351,7 @@ fn new_epoch_ends_pc_sessions_only() {
 }
 
 /// 약속 1-10의 표를 한 번 더 적었어요: (코드, `code` 글, HTTP 상태, 기본 글).
-const TABLE: [(Code, &str, u16, &str); 37] = [
+const TABLE: [(Code, &str, u16, &str); 38] = [
     (Code::BadRequest, "bad_request", 400, "보낸 내용이 맞지 않아요"),
     (Code::BadNumber, "bad_number", 400, "번호 규칙에 안 맞는 번호가 있어요"),
     (Code::BadCarrier, "bad_carrier", 400, "통신사를 골라 주세요"),
@@ -1428,6 +1428,12 @@ const TABLE: [(Code, &str, u16, &str); 37] = [
         "batch_blocked",
         409,
         "이미 재고에 있는 번호가 {n}개 있어요. 빼고 다시 등록해 주세요.",
+    ),
+    (
+        Code::ActionBlocked,
+        "action_blocked",
+        409,
+        "안 되는 폰이 {n}대 있어요. 빼고 다시 해 주세요.",
     ),
     (Code::BadState, "bad_state", 409, "지금 상태에서는 할 수 없어요"),
     (Code::ConfirmBlocked, "confirm_blocked", 409, "아직 확인할 수 없어요"),
@@ -1516,6 +1522,7 @@ fn in_table(code: Code) -> bool {
         | Code::NotWorking
         | Code::PlaceUnmapped
         | Code::BatchBlocked
+        | Code::ActionBlocked
         | Code::BadState
         | Code::ConfirmBlocked
         | Code::Duplicate
@@ -1586,5 +1593,6 @@ fn api_error_body_shape() {
         assert!(e.extra.is_empty(), "{name}");
         assert!(names.insert(name), "{name}이 두 번 있어요");
     }
-    assert_eq!(names.len(), 37);
+    // 2단계에서 `action_blocked`가 더해졌어요(2단계 약속 1-10).
+    assert_eq!(names.len(), 38);
 }

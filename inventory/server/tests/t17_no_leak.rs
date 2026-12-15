@@ -50,7 +50,7 @@ const VERSION: (&str, &str) = ("X-Gp-App-Version", "0.1.0");
 const BATCHES: &str = "/api/v1/batches";
 const OK: (u16, &str) = (200, "");
 /// 약속 2-1의 앱 주소 표.
-const CONTRACT_ROUTES: [(&str, &str); 12] = [
+const CONTRACT_ROUTES: [(&str, &str); 13] = [
     ("GET", "/hello"),
     ("POST", "/login"),
     ("POST", "/login/wait"),
@@ -63,6 +63,8 @@ const CONTRACT_ROUTES: [(&str, &str); 12] = [
     ("PUT", "/photos/{sha256}"),
     ("GET", "/lookup"),
     ("GET", "/batches/recent"),
+    // 2단계 약속 2-1.
+    ("POST", "/actions"),
 ];
 
 /// 주소 하나의 견본 답. `pattern`은 `route_list()`의 글 그대로예요.
@@ -610,6 +612,26 @@ fn samples(ts: &TestServer) -> Vec<Sample> {
         "recent(개통실)",
         OK,
         office.get("/api/v1/batches/recent"),
+    );
+    // 2단계 일: 값을 넣어 둔 창동 재고를 팔아요(답과 영수증에 금지 칸이 없어야 해요). 다산 재고는 막혀요.
+    let mut sell = ts.action_body("sell", &[PRICED], json!({}));
+    keep(
+        &mut out,
+        "POST",
+        "/actions",
+        "actions 판매(값을 넣어 둔 폰)",
+        OK,
+        staff.post("/api/v1/actions", &sell),
+    );
+    sell["units"] = json!([{"brand": "samsung", "number": "0000002"}]);
+    sell["action_id"] = json!(ids::new_uuid_v4());
+    keep(
+        &mut out,
+        "POST",
+        "/actions",
+        "actions 409(다른 위치 재고)",
+        (409, "action_blocked"),
+        staff.post("/api/v1/actions", &sell),
     );
     keep(
         &mut out,

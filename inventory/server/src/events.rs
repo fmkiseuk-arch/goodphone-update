@@ -124,11 +124,20 @@ pub struct NewEvent<'a> {
 
 /// 기록 한 줄을 더해요. 같은 `obs_key`가 이미 있으면 더하지 않고 `false`예요.
 pub fn append(tx: &Transaction, e: &NewEvent) -> rusqlite::Result<bool> {
+    insert(tx, e, None)
+}
+
+/// 2단계 일의 기록 한 줄: 그 일 번호(`action_id`)가 붙어요(2단계 약속 1-9).
+pub fn append_action(tx: &Transaction, e: &NewEvent, action_id: &str) -> rusqlite::Result<bool> {
+    insert(tx, e, Some(action_id))
+}
+
+fn insert(tx: &Transaction, e: &NewEvent, action_id: Option<&str>) -> rusqlite::Result<bool> {
     let data = e.data.map(|v| v.to_string());
     let added = tx.execute(
         "INSERT OR IGNORE INTO events(at, kind, batch_id, unit_id, actor_name, actor_gen,
-             actor_role, actor_display, actor_device_id, place_id, reason, data, obs_key)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+             actor_role, actor_display, actor_device_id, place_id, reason, data, obs_key, action_id)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
         params![
             e.at,
             e.kind,
@@ -143,6 +152,7 @@ pub fn append(tx: &Transaction, e: &NewEvent) -> rusqlite::Result<bool> {
             e.reason,
             data,
             e.obs_key,
+            action_id,
         ],
     )?;
     Ok(added == 1)
