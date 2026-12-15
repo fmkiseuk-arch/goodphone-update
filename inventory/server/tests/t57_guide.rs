@@ -108,6 +108,7 @@ fn guide_has_must_phrases() {
         "출퇴근 쪽 준비",
         "받은 백업으로 되살리기",
         "연결이 둘",
+        "2단계-안내.md",
     ] {
         assert!(text.contains(phrase), "{phrase}");
     }

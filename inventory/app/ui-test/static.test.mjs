@@ -183,3 +183,102 @@ test('app_guide_round9: 비행기 모드 묶음은 PC [확인 대기] 탭을 눌
   const five = seven.split('\n').find(l => l.startsWith('5. '));
   assert.ok(five.includes('**[확인 대기]** 탭'), five);
 });
+
+// ── 2단계 안내서(계획 2D Task 2) ──
+
+/** 2단계 안내서와 화면 글 모음(앱 HTML·앱 화면 JS·앱 Rust·PC 화면 JS). */
+function stage2Texts() {
+  const INVENTORY = join(APP, '..');
+  const guide = readFileSync(join(INVENTORY, 'docs/2단계-안내.md'), 'utf8');
+  const dirs = [[join(APP, 'ui'), '.html'], [join(APP, 'ui/inv'), '.js'], [join(APP, 'client/src'), '.rs'], [join(INVENTORY, 'server/pc'), '.js']];
+  const screens = dirs
+    .flatMap(([dir, ext]) => readdirSync(dir).filter((f) => f.endsWith(ext)).map((f) => readFileSync(join(dir, f), 'utf8')))
+    .join('\n');
+  return { INVENTORY, guide, screens };
+}
+
+test('stage2_guide_buttons_exist: 안내서의 **[단추]**는 화면 글에 그대로 있어요', () => {
+  const { guide, screens } = stage2Texts();
+  // '[이렇게]'는 안내 첫머리의 표기 설명이에요.
+  const labels = [...guide.matchAll(/\*\*\[([^\]]+)\]\*\*/g)].map((m) => m[1]).filter((l) => l !== '이렇게');
+  assert.ok(labels.length > 30, `단추가 너무 적어요: ${labels.length}`);
+  for (const label of labels) {
+    for (const part of label.split('→').map((x) => x.trim())) {
+      assert.ok(screens.includes(part), `화면에 없는 단추: [${label}]`);
+    }
+  }
+});
+
+test('stage2_guide_pc_paths: PC 메뉴 길은 탭 이름과 칸 제목 그대로예요', () => {
+  const { INVENTORY, guide } = stage2Texts();
+  const PC = join(INVENTORY, 'server/pc');
+  const pcText = readdirSync(PC).filter((f) => f.endsWith('.js')).map((f) => readFileSync(join(PC, f), 'utf8')).join('\n');
+  const paths = [...guide.matchAll(/PC(?: 화면)?\s*\**\[([^\]]*→[^\]]*)\]/g)].map((m) => m[1]);
+  assert.ok(paths.length > 0, '안내에 PC 메뉴 길이 없어요');
+  for (const p of paths) {
+    const [tab, ...parts] = p.split('→').map((x) => x.trim());
+    assert.ok(pcText.includes(`label: '${tab}'`), `PC 화면에 '${tab}' 탭이 없어요([${p}])`);
+    for (const part of parts) assert.ok(pcText.includes(`section('${part}'`), `PC 화면에 '${part}' 칸이 없어요([${p}])`);
+  }
+  for (const tab of ['재고 현황', '이동', '재고조사', '서버 상태']) {
+    assert.ok(pcText.includes(`label: '${tab}'`), tab);
+    assert.ok(guide.includes(`**[${tab}]**`), `안내에 [${tab}]`);
+  }
+});
+
+test('stage2_guide_order: 서버 먼저, 앱 다음, 최소 앱 버전은 맨 끝. 앱은 지우지 않아요', () => {
+  const { guide } = stage2Texts();
+  const at = guide.indexOf('## 1. 2단계로 올리기');
+  assert.ok(at >= 0, '올리기 절');
+  const one = guide.slice(at, guide.indexOf('\n## ', at + 1));
+  const server = one.indexOf('**[지금 업데이트]**');
+  const app = one.indexOf('0.2.0.apk') >= 0 ? one.indexOf('0.2.0.apk') : one.indexOf('-0.2.0-');
+  const min = one.indexOf('③ 최소 앱 버전');
+  assert.ok(server >= 0 && app > server && min > app, `차례: 서버 ${server} · 앱 ${app} · 최소 ${min}`);
+  assert.ok(guide.includes('지우지 말고 그 위에'), '그 위에 깔기');
+  for (const bad of ['앱을 지우고', '삭제 후', '지운 뒤 다시 깔']) assert.ok(!guide.includes(bad), bad);
+});
+
+test('stage2_guide_promises: 화면이 하는 것만 말해요', () => {
+  const { INVENTORY, guide } = stage2Texts();
+  const read = (rel) => readFileSync(join(INVENTORY, rel), 'utf8');
+  const pairs = [
+    ['서버에 못 닿았어요. 판매(개통)만 할 수 있어요', 'app/client/src/act.rs'],
+    ['보내기·고객분출은 개통실 확인 뒤에 할 수 있어요', 'app/client/src/act.rs'],
+    ['앱을 업데이트해 주세요', 'app/ui/index.html'],
+    ['고객분출은 매장에 없어도 돼요', 'app/client/src/stocktake.rs'],
+    ['앞의 일이 끝나면 보내요', 'app/ui/inv/outbox.js'],
+    ['늦게 도착해서 다시 보내는 중이에요', 'app/ui/inv/outbox.js'],
+    ['개통실에도 이 기록이 남아 있어요', 'app/ui/inv/outbox.js'],
+    ['24시간 넘음', 'server/pc/view-moves.js'],
+    ['매장 바꿔서 처리', 'server/pc/logic.js'],
+    ['고객분출 4일 넘음', 'server/pc/logic.js'],
+    ['판매됨', 'server/pc/logic.js'],
+    ['예전에 나감', 'server/pc/logic.js'],
+  ];
+  for (const [words, file] of pairs) {
+    assert.ok(guide.includes(words), `안내에 '${words}'`);
+    assert.ok(read(file).includes(words), `${file}에 '${words}'`);
+  }
+  // 계산하는 확인할 것에는 [확인했어요]가 없고, 매장 바꿈은 14일 동안 남아요(서버 RECENT_MS).
+  assert.ok(guide.includes('[확인했어요]가 없어요'), '계산하는 줄');
+  assert.ok(guide.includes('14일 동안'), '매장 바꿈 14일');
+  assert.ok(read('server/src/action/checks.rs').includes('최근 14일, 매장을 바꾸거나'), '서버의 14일');
+  // 재고조사는 보내기 대기에 넣지 않아요.
+  assert.ok(guide.includes('**[끝내기]**를 다시'), '재고조사 다시 끝내기');
+});
+
+test('stage2_guide_clean: 지어낸 주소만, 긴 숫자·설치 금지 말 없음', () => {
+  const { guide } = stage2Texts();
+  for (const bad of ['cargo', '터미널', '명령 프롬프트', 'update_key']) assert.ok(!guide.includes(bad), bad);
+  assert.ok(!guide.toLowerCase().includes('powershell'));
+  for (const m of guide.matchAll(/https?:\/\/([^\s/)\]`'":]+)/g)) {
+    assert.ok(['127.0.0.1', 'inv.example.com', 'example.com'].includes(m[1]), m[0]);
+  }
+  assert.ok(!/\d{15}/.test(guide), '15자리 넘는 숫자');
+  // 1단계 안내서에서 이 안내서로 가는 길
+  const INVENTORY = join(APP, '..');
+  for (const rel of ['README.md', 'docs/1단계-앱-안내.md', 'docs/1단계-설치-안내.md']) {
+    assert.ok(readFileSync(join(INVENTORY, rel), 'utf8').includes('2단계-안내.md'), `${rel}의 링크`);
+  }
+});
