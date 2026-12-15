@@ -232,6 +232,9 @@ async function main() {
 
     step = '5. 입고 2/3 판정';
     await page.getByText(`${BAD}창동 재고`).waitFor();
+    await page.waitForFunction(() => document.querySelector('#check-line').textContent.startsWith('새로 들어옴'));
+    const checkLine = await page.locator('#check-line').textContent();
+    check(checkLine.includes('막힘 1대') && checkLine.includes('예전에 나감 1대'), `미리 검사 요약: ${checkLine}`);
     await clean(step);
 
     step = '6. 2/3 이름 고치기 → 등록';

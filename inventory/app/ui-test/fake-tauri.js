@@ -43,7 +43,7 @@
     label_marks: { dropped: [], rejected: [] }, scanning: false, created_at: 0, ...o,
   });
   const status = (o = {}) => ({
-    version: '0.1.0', base_url: 'https://inv.example.com', signed_in: true, me, work_line: '다산 김시험 · 창동',
+    version: '0.2.0', base_url: 'https://inv.example.com', signed_in: true, me, work_line: '다산 김시험 · 창동',
     outbox: { sending: 0, needs_fix: 0, held: 0, unreadable: 0 }, update_needed: false, warning: null, resent: { count: 0, last: null },
     ...o,
   });
@@ -146,7 +146,8 @@
       const units = (state.draft ? state.draft.phones : []).map(({ phone: p }) => (p.number === '0000001'
         ? { brand: 'samsung', number: p.number, verdict: 'new', model: { model_name: 'SM-A175N_128G', pet_name: '갤럭시 A17', colour: '블랙', capacity: '128GB' } }
         : { brand: brandCode(p.brand), number: p.number, verdict: 'blocked', message: `${BAD}창동 재고`, where: { state: 'stock', place_name: '창동', in_date: '2026-12-01' }, model: null }));
-      const counts = { new: 0, blocked: 0, blocked_other_model: 0, rejected_before: 0, invalid: 0, new_model: 0 };
+      // out_before: 예전에 나간 번호(약속 2-6). 판정 줄은 없고 셈만 있어요.
+      const counts = { new: 0, blocked: 0, blocked_other_model: 0, rejected_before: 0, out_before: 1, invalid: 0, new_model: 0 };
       for (const u of units) {
         counts[u.verdict] += 1;
         if (!u.model) counts.new_model += 1;

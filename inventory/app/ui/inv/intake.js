@@ -236,6 +236,7 @@ async function runCheck() {
   if (c.blocked) parts.push(`막힘 ${c.blocked}대`);
   if (c.blocked_other_model) parts.push(`같은 번호 다른 모델? ${c.blocked_other_model}대`);
   if (c.rejected_before) parts.push(`예전에 반려 ${c.rejected_before}대`);
+  if (c.out_before) parts.push(`예전에 나감 ${c.out_before}대`);
   if (c.invalid) parts.push(`번호 규칙에 안 맞음 ${c.invalid}대`);
   if (c.new_model) parts.push(`새 모델 ${c.new_model}대`);
   say(line, parts.join(' · '), c.blocked || c.blocked_other_model || c.invalid ? 'error' : '');

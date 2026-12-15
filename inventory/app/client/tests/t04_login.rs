@@ -195,7 +195,7 @@ fn app_opened_asks_hello_then_me() {
     let t = TempDir::new();
     let core = stub_app(&s, t.path());
     core.store().update_keys(|k| k.device = Some("gp1_dev".into())).unwrap();
-    core.store().update_local(|l| l.update_needed = Some("0.1.0".into())).unwrap();
+    core.store().update_local(|l| l.update_needed = Some("0.2.0".into())).unwrap();
     core.app_opened();
     let seen = s.seen();
     assert_eq!(seen.len(), 2);
