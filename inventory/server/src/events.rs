@@ -22,14 +22,46 @@ pub const PC_LOGIN: &str = "pc_login";
 pub const SETTINGS_CHANGED: &str = "settings_changed";
 /// 관찰 기록: 같은 번호 다른 모델?(설계 5-2)
 pub const OBS_SAME_NUMBER_OTHER_MODEL: &str = "obs_same_number_other_model";
+// 2단계(2단계 약속 1-9). 폰 기록은 모두 `action_id`가 붙어요.
+pub const UNIT_SOLD: &str = "unit_sold";
+pub const UNIT_CUSTOMER_OUT: &str = "unit_customer_out";
+pub const UNIT_CUSTOMER_BACK: &str = "unit_customer_back";
+pub const UNIT_SENT: &str = "unit_sent";
+pub const UNIT_RECEIVED: &str = "unit_received";
+pub const UNIT_RECEIVED_OTHER: &str = "unit_received_other";
+pub const SEND_CANCELLED: &str = "send_cancelled";
+pub const UNIT_TAKEN_OVER: &str = "unit_taken_over";
+pub const UNIT_PLACE_FIXED: &str = "unit_place_fixed";
+pub const UNIT_REVIVED: &str = "unit_revived";
+pub const UNIT_RETURNED: &str = "unit_returned";
+pub const UNIT_LOST: &str = "unit_lost";
+pub const OUT_CANCELLED: &str = "out_cancelled";
+/// 불량·정상(`reason`에 "불량"/"정상"). 앱과 PC 모두 이 종류로 남겨요.
+pub const UNIT_DEFECT: &str = "unit_defect";
+pub const CHECK_DONE: &str = "check_done";
+pub const STOCKTAKE_DONE: &str = "stocktake_done";
 
-/// 앱에 가는 기록 종류(약속 1-8). 나머지는 PC만 봐요.
-pub const APP_KINDS: [&str; 5] = [
+/// 앱에 가는 기록 종류(1약속 1-8 + 2단계 약속 1-9의 '가요'). 나머지는 PC만 봐요.
+pub const APP_KINDS: [&str; 19] = [
     BATCH_REGISTERED,
     BATCH_CONFIRMED,
     UNIT_REMOVED,
     BATCH_REJECTED,
     UNDONE,
+    UNIT_SOLD,
+    UNIT_CUSTOMER_OUT,
+    UNIT_CUSTOMER_BACK,
+    UNIT_SENT,
+    UNIT_RECEIVED,
+    UNIT_RECEIVED_OTHER,
+    SEND_CANCELLED,
+    UNIT_TAKEN_OVER,
+    UNIT_PLACE_FIXED,
+    UNIT_REVIVED,
+    UNIT_RETURNED,
+    UNIT_LOST,
+    OUT_CANCELLED,
+    UNIT_DEFECT,
 ];
 
 /// 그 일을 한 사람의 역할. 서버 스스로 한 일은 `System`이에요.

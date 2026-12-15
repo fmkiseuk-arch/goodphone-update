@@ -145,7 +145,8 @@ pub fn start(st: &St) -> JobsHandle {
     }
 }
 
-/// 받은 지 6시간(`TEST_BATCH_MS`)이 된 시험 묶음의 `pending`·`stock` 폰을 모두 반려해요(한 쓰기 트랜잭션).
+/// 받은 지 6시간(`TEST_BATCH_MS`)이 된 시험 묶음의 살아 있는 폰을 모두 반려하고 시험 이동을 닫아요(한 쓰기
+/// 트랜잭션, 2단계 설계 3-3).
 /// 쓰기 멈춤이면 아무것도 하지 않아요. 바꾼 폰 수를 돌려줘요.
 pub async fn sweep_test_batches(st: &St) -> Result<usize, ApiError> {
     if st.mode.write_stop().is_some() {
@@ -159,7 +160,7 @@ pub async fn sweep_test_batches(st: &St) -> Result<usize, ApiError> {
                     "SELECT b.batch_id FROM batches b
                      WHERE b.test = 1 AND b.deleted = 0 AND b.received_at + ?1 <= ?2
                        AND EXISTS (SELECT 1 FROM units u WHERE u.batch_id = b.batch_id
-                                   AND u.state IN ('pending','stock'))
+                                   AND u.state IN ('pending','stock','transit','customer_out'))
                      ORDER BY b.received_at, b.batch_id",
                 )?;
                 let rows = stmt.query_map([TEST_BATCH_MS, now], |r| r.get(0))?;

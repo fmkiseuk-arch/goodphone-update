@@ -1,5 +1,5 @@
 //! PC 원가 대기(약속 2-12, 설계 7장): 묶음·모델별 목록, 골라서 넣기, 엑셀 붙여넣기. 넣기는 원가 대기인 폰
-//! (`stock`이고 입고가가 없음)에만 하고, 넣은 값은 사람이 넣은 값(`cost_auto = 0`)이에요. 폰마다 같은
+//! (반려가 아니고 입고가가 없음, 2단계 설계 7장)에만 하고, 넣은 값은 사람이 넣은 값(`cost_auto = 0`)이에요. 폰마다 같은
 //! 트랜잭션에서 `cost_set` 기록을 남겨요.
 
 use super::gate::{pass, write_ok, OfficeGet, OfficeRead, OfficeWrite};
@@ -46,7 +46,7 @@ pub fn cost_wait_groups(conn: &Connection) -> rusqlite::Result<Value> {
              LEFT JOIN suppliers s ON s.supplier_id = b.supplier_id
              LEFT JOIN models m ON m.model_id = u.model_id
              LEFT JOIN model_names n ON n.model_name_id = m.model_name_id
-             WHERE u.state = 'stock' AND u.cost IS NULL AND u.test = 0 AND u.deleted = 0
+             WHERE u.state <> 'rejected' AND u.cost IS NULL AND u.test = 0 AND u.deleted = 0
              ORDER BY b.in_date, s.name IS NULL, s.name, b.batch_id,
                       n.model_name IS NULL, n.model_name, m.colour, u.model_id, u.unit_id",
         )?;
@@ -180,7 +180,8 @@ pub async fn apply(
                     [id],
                     |r| Ok((r.get(0)?, r.get(1)?)),
                 )?;
-                if state != "stock" {
+                // 원가 대기는 '원가 없음 + 반려 아님'이에요(2단계 설계 7장). 코드 글은 1단계 그대로예요.
+                if state == "rejected" {
                     skipped.push(json!({ "unit_id": id, "why": "not_stock" }));
                 } else if now_cost.is_some() {
                     skipped.push(json!({ "unit_id": id, "why": "has_value" }));
@@ -286,7 +287,7 @@ struct Matches {
     not_found: Vec<String>,
 }
 
-/// 읽은 줄마다 그 번호의 시험 아닌 `stock` 폰(브랜드 상관없이 모두, `unit_id` 차례)을 찾아요.
+/// 읽은 줄마다 그 번호의 시험 아니고 반려 아닌 폰(브랜드 상관없이 모두, `unit_id` 차례)을 찾아요.
 fn match_lines(conn: &Connection, lines: &[PasteLine]) -> rusqlite::Result<Matches> {
     let mut out = Matches {
         matched: Vec::new(),
@@ -295,7 +296,7 @@ fn match_lines(conn: &Connection, lines: &[PasteLine]) -> rusqlite::Result<Match
     };
     let mut stmt = conn.prepare(
         "SELECT unit_id, number, cost FROM units
-         WHERE number = ?1 AND state = 'stock' AND test = 0 AND deleted = 0
+         WHERE number = ?1 AND state <> 'rejected' AND test = 0 AND deleted = 0
          ORDER BY unit_id",
     )?;
     for line in lines {

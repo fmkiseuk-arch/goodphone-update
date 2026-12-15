@@ -7,7 +7,7 @@ use super::record::record;
 use super::session::PcSession;
 use super::view;
 use crate::error::{ApiError, Code};
-use crate::events::{Actor, BATCH_EDITED, COST_SET, PAYMENT_SET, UNIT_EDITED};
+use crate::events::{Actor, BATCH_EDITED, COST_SET, PAYMENT_SET, UNIT_DEFECT, UNIT_EDITED};
 use crate::http::scope::{ApiJson, ApiResult, Out};
 use crate::intake::body::RECEIVE_METHODS;
 use crate::limits::{TEXT_MAX, TRACKING_MAX};
@@ -371,7 +371,7 @@ fn read_unit_patch(st: &St, m: &Map<String, Value>) -> Result<UnitPatch, ApiErro
     })
 }
 
-/// `PATCH /pc/api/units/{unit_id}`: 한 대 고치기(`pending`·`stock`일 때) → 폰 한 대.
+/// `PATCH /pc/api/units/{unit_id}`: 한 대 고치기(반려가 아닐 때, 불량은 살아 있는 폰만) → 폰 한 대.
 pub async fn patch_unit(
     g: Result<OfficeWrite, ApiError>,
     State(st): State<St>,
@@ -436,7 +436,15 @@ fn apply_unit_patch(
         )
         .optional()?
         .ok_or_else(|| ApiError::of(Code::NotFound))?;
-    if !matches!(cur.state.as_str(), "pending" | "stock") {
+    // 원가·통신사·비고·결제는 반려 말고 어느 상태든, 불량 표시는 살아 있는 폰만 바꿔요(2단계 설계 7장).
+    if cur.state == "rejected" {
+        return Err(ApiError::of(Code::BadState));
+    }
+    let live = matches!(
+        cur.state.as_str(),
+        "pending" | "stock" | "transit" | "customer_out"
+    );
+    if matches!(p.defect, Patch::Set(_)) && !live {
         return Err(ApiError::of(Code::BadState));
     }
     let rec = |kind: &str, data: Value| {
@@ -467,13 +475,24 @@ fn apply_unit_patch(
             edited("carrier", json!(cur.carrier), json!(v))?;
         }
     }
+    // 불량은 앱과 같은 종류(`unit_defect`)로 남겨서 앱의 기록 보기에도 보여요(2단계 약속 1-9).
     if let Patch::Set(v) = p.defect {
         if v != cur.defect {
             tx.execute(
                 "UPDATE units SET defect = ?2 WHERE unit_id = ?1",
                 params![unit_id, v],
             )?;
-            edited("defect", json!(cur.defect), json!(v))?;
+            record(
+                tx,
+                UNIT_DEFECT,
+                actor,
+                Some(&cur.batch_id),
+                Some(unit_id),
+                Some(cur.place_id),
+                Some(if v { "불량" } else { "정상" }),
+                &json!({}),
+                now,
+            )?;
         }
     }
     if let Some(v) = new_text(p.note) {

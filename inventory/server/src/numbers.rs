@@ -31,6 +31,8 @@ pub struct LiveUnit {
     pub place_name: String,
     pub in_date: String,
     pub model_id: Option<i64>,
+    /// 이동중이면 받을 곳 이름(`place_*`는 보낸 곳 그대로예요).
+    pub to_place_name: Option<String>,
 }
 
 /// 같은 번호가 살아 있는 폰. `check`·등록·되돌리기가 모두 이 함수로 판단해요.
@@ -40,10 +42,12 @@ pub fn find_live(
     number: &str,
 ) -> rusqlite::Result<Option<LiveUnit>> {
     conn.query_row(
-        "SELECT u.unit_id, u.batch_id, u.state, u.place_id, p.name, b.in_date, u.model_id
+        "SELECT u.unit_id, u.batch_id, u.state, u.place_id, p.name, b.in_date, u.model_id,
+                CASE WHEN u.state = 'transit' THEN tp.name END
          FROM units u
          JOIN batches b ON b.batch_id = u.batch_id
          JOIN places p ON p.place_id = u.place_id
+         LEFT JOIN places tp ON tp.place_id = u.to_place_id
          WHERE u.brand = ?1 AND u.number = ?2 AND u.test = 0
            AND u.state IN ('pending','stock','transit','customer_out')",
         params![brand, number],
@@ -56,8 +60,26 @@ pub fn find_live(
                 place_name: r.get(4)?,
                 in_date: r.get(5)?,
                 model_id: r.get(6)?,
+                to_place_name: r.get(7)?,
             })
         },
+    )
+    .optional()
+}
+
+/// 같은 번호·같은 시험 표시의 나간(`out`) 폰 가운데 마지막 것의 (나감 종류, 나간 때).
+pub fn last_out(
+    conn: &Connection,
+    brand: &str,
+    number: &str,
+    test: bool,
+) -> rusqlite::Result<Option<(String, i64)>> {
+    conn.query_row(
+        "SELECT COALESCE(out_kind, 'sale'), COALESCE(out_at, state_at, 0) FROM units
+         WHERE brand = ?1 AND number = ?2 AND test = ?3 AND state = 'out' AND deleted = 0
+         ORDER BY COALESCE(out_at, state_at, 0) DESC, unit_id DESC LIMIT 1",
+        params![brand, number, test],
+        |r| Ok((r.get(0)?, r.get(1)?)),
     )
     .optional()
 }

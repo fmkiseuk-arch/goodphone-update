@@ -161,7 +161,8 @@ fn blocked_and_rejected_before_messages() {
     );
     assert_eq!(u[1]["message"], "창동 확인 대기에 이미 있어요(12/1 입고)");
     assert_eq!(u[2]["message"], "다산 이동중에 이미 있어요(12/1 입고)");
-    assert_eq!(u[3]["message"], "다산 고객분출에 이미 있어요(12/1 입고)");
+    // 2단계(설계 11-4): 고객분출은 '어디 고객분출'로만 알려요.
+    assert_eq!(u[3]["message"], "다산 고객분출이에요");
     assert_eq!(u[4]["verdict"], "rejected_before");
     assert_eq!(u[4]["message"], format!("{T0_MD} 반려: 다른 매장 박스"));
     assert!(u[4].get("where").is_none());
@@ -363,8 +364,9 @@ fn counts_add_up() {
     );
     assert_eq!(
         v["counts"],
+        // 2단계(계획 2A Task 3): `out_before`(예전에 나감) 칸이 늘었어요.
         json!({ "new": 2, "blocked": 1, "blocked_other_model": 1,
-                "rejected_before": 1, "invalid": 1, "new_model": 4 })
+                "rejected_before": 1, "out_before": 0, "invalid": 1, "new_model": 4 })
     );
     let models: Vec<bool> = v["units"]
         .as_array()

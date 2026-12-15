@@ -1,4 +1,5 @@
-//! 폰 한 대의 판정(약속 1-7, 2-4): 번호 규칙 → 시험하는 사람 → 살아 있는 같은 번호 → 예전 반려 → 새 폰.
+//! 폰 한 대의 판정(약속 1-7, 2-4): 번호 규칙 → 시험하는 사람 → 살아 있는 같은 번호 → 예전에 나감(2단계 약속 2-6)
+//! → 예전 반려 → 새 폰.
 //! 판정은 읽기 연결로 해요. 관찰 기록(`observe`)만 쓰기 트랜잭션 안에서 불러요.
 
 use super::body::UnitIn;
@@ -16,10 +17,15 @@ pub enum Verdict {
     BlockedOtherModel,
     RejectedBefore,
     Invalid,
+    /// 같은 번호가 예전에 나갔어요(막지 않아요). 종류·날은 `Judged.message`에 있어요.
+    OutBefore,
 }
 
 impl Verdict {
-    /// 약속 1-7의 `verdict` 글.
+    /// 판정 종류 수(`check`의 `counts` 칸).
+    pub const COUNT: usize = 6;
+
+    /// 약속 1-7(+ 2단계 약속 2-6)의 `verdict` 글.
     pub fn as_str(self) -> &'static str {
         match self {
             Verdict::New => "new",
@@ -27,6 +33,7 @@ impl Verdict {
             Verdict::BlockedOtherModel => "blocked_other_model",
             Verdict::RejectedBefore => "rejected_before",
             Verdict::Invalid => "invalid",
+            Verdict::OutBefore => "out_before",
         }
     }
 }
@@ -64,14 +71,44 @@ fn state_text(state: &str) -> &str {
     }
 }
 
-/// 막힌 번호의 안내 글: `창동 재고에 이미 있어요(12/4 입고)`.
+/// 이름 뒤의 '으로/로'(받침이 없거나 ㄹ 받침이면 '로').
+pub fn ro(name: &str) -> &'static str {
+    match name.chars().last() {
+        Some(c @ '가'..='힣') => {
+            let jong = (c as u32 - '가' as u32) % 28;
+            if jong == 0 || jong == 8 {
+                "로"
+            } else {
+                "으로"
+            }
+        }
+        _ => "로",
+    }
+}
+
+/// 나감 종류의 화면 글.
+pub fn out_kind_text(kind: &str) -> &str {
+    match kind {
+        "sale" => "판매",
+        "return" => "반품",
+        "lost" => "분실",
+        other => other,
+    }
+}
+
+/// 막힌 번호의 안내 글: `창동 재고에 이미 있어요(12/4 입고)`. 이동중이면 `다산으로 이동 중이에요(창동에서)`,
+/// 고객분출이면 `창동 고객분출이에요`(2단계 설계 11-4).
 pub fn blocked_message(live: &LiveUnit) -> String {
-    format!(
-        "{} {}에 이미 있어요({} 입고)",
-        live.place_name,
-        state_text(&live.state),
-        md_of(&live.in_date)
-    )
+    match (live.state.as_str(), &live.to_place_name) {
+        ("transit", Some(to)) => format!("{to}{} 이동 중이에요({}에서)", ro(to), live.place_name),
+        ("customer_out", _) => format!("{} 고객분출이에요", live.place_name),
+        _ => format!(
+            "{} {}에 이미 있어요({} 입고)",
+            live.place_name,
+            state_text(&live.state),
+            md_of(&live.in_date)
+        ),
+    }
 }
 
 /// 판정. `check_rules`가 거짓이면 번호 규칙은 건너뛰어요(서명이 맞는 영수증만, Task 14).
@@ -125,6 +162,10 @@ pub fn judge(
             Verdict::Blocked
         };
         return Ok(judged(verdict, Some(message), Some(live)));
+    }
+    if let Some((kind, at)) = numbers::last_out(conn, &u.brand, &u.number, false)? {
+        let message = format!("예전에 나감: {} {}", kst_md(at), out_kind_text(&kind));
+        return Ok(judged(Verdict::OutBefore, Some(message), None));
     }
     if let Some(r) = numbers::last_rejected(conn, &u.brand, &u.number)? {
         let message = format!(

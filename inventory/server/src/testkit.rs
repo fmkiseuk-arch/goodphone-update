@@ -1461,6 +1461,16 @@ pub mod seed {
         .unwrap_or_else(|e: rusqlite::Error| panic!("{number}을(를) 나감으로 바꾸지 못했어요: {e}"));
     }
 
+    /// 그 번호의 마지막 폰에 `UPDATE units SET <sql_set>`을 해요(시험 전용: 상태를 바로 만들 때).
+    pub fn set_unit(ts: &TestServer, number: &str, sql_set: &str) {
+        let sql = format!(
+            "UPDATE units SET {sql_set} WHERE unit_id =
+                 (SELECT unit_id FROM units WHERE number = ?1 ORDER BY unit_id DESC LIMIT 1)"
+        );
+        ts.write(|tx| tx.execute(&sql, [number]))
+            .unwrap_or_else(|e| panic!("{number}을(를) 바꾸지 못했어요: {e}"));
+    }
+
     /// 그 번호의 마지막 폰에 2단계 일이 있었던 것처럼 `last_action_id`만 채워요.
     pub fn touch_action(ts: &TestServer, number: &str, action_id: &str) {
         ts.write(|tx| {

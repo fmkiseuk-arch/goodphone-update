@@ -207,10 +207,9 @@ fn unit_cost_and_payment() {
 
     let v = patch_unit(&h, unit, &json!({"defect": true})).json();
     assert_eq!(v["defect"], true);
-    assert_eq!(
-        datas(&ts, "unit_edited"),
-        vec![json!({"field": "defect", "before": false, "after": true})]
-    );
+    // 2단계(설계 11-4): 불량은 `unit_edited`가 아니라 앱에도 가는 `unit_defect`로 남아요.
+    assert!(datas(&ts, "unit_edited").is_empty());
+    assert_eq!(datas(&ts, "unit_defect"), vec![json!({})]);
     let r = patch_unit(&h, unit, &json!({"note": "  "}));
     assert_eq!(r.status, 400);
     assert_eq!(r.json()["error"]["field"], "note");

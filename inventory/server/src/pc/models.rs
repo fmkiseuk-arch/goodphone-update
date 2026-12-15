@@ -72,7 +72,7 @@ pub fn name_row(conn: &Connection, model_name_id: i64) -> rusqlite::Result<Optio
     Ok(Some(row))
 }
 
-/// 출고가를 채울 수 있는 폰 수: 그 모델명의 모델이고, `stock`이고, 입고가가 없고, 시험이 아니고, 묶음 거래처가
+/// 출고가를 채울 수 있는 폰 수: 그 모델명의 모델이고, 반려가 아니고, 입고가가 없고, 시험이 아니고, 묶음 거래처가
 /// `release_price`인 폰.
 pub fn cost_wait_fill(conn: &Connection, model_name_id: i64) -> rusqlite::Result<i64> {
     conn.query_row(
@@ -88,7 +88,7 @@ const FILL_FROM: &str = "
     JOIN models m ON m.model_id = u.model_id
     JOIN batches b ON b.batch_id = u.batch_id
     JOIN suppliers s ON s.supplier_id = b.supplier_id
-    WHERE m.model_name_id = ?1 AND u.state = 'stock' AND u.cost IS NULL AND u.test = 0
+    WHERE m.model_name_id = ?1 AND u.state <> 'rejected' AND u.cost IS NULL AND u.test = 0
       AND u.deleted = 0 AND s.cost_rule = 'release_price'";
 
 /// `GET /pc/api/models?q=`: `q`가 없거나 비었으면 전부, 아니면 모델명·펫네임·색상에 `q`가 든 모델명 줄

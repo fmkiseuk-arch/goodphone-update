@@ -41,6 +41,9 @@ pub struct Applied {
 /// 시험 묶음을 반려할 때 적는 사유.
 const TEST_REASON: &str = "시험";
 
+/// 살아 있는 상태들.
+pub const LIVE: [&str; 4] = ["pending", "stock", "transit", "customer_out"];
+
 /// 고르는 폰의 덧붙인 조건(이 파일 안의 고정 글만 써요).
 const ANY: &str = "";
 /// 확인 표시가 없는 나간 폰(확인 전 판매).
@@ -298,9 +301,11 @@ pub fn apply(
     })
 }
 
-/// 시험 묶음의 `pending`·`stock` 폰을 모두 반려해요(설계 9-2: 6시간 뒤 서버가 해요). 폰은 `rejected_via = 'test'`,
-/// 사유 `시험`이고, 폰마다 `batch_rejected` 기록(`Actor::system()`)이 하나 생겨요. 묶음이 모두 반려되면
-/// '최근 반려' 칸은 `서버`예요. 시험 묶음이 아니면 409 `bad_state`, 없으면 404. 바꾼 `unit_id`들을 돌려줘요.
+/// 시험 묶음의 살아 있는 폰(`pending`·`stock`·`transit`·`customer_out`)을 모두 반려해요(설계 9-2: 6시간 뒤 서버가
+/// 해요. 2단계 설계 3-3: 이동중·고객분출 시험 폰도). 폰은 `rejected_via = 'test'`, 사유 `시험`이고, 폰마다
+/// `batch_rejected` 기록(`Actor::system()`)이 하나 생겨요. 그 폰들의 열린 이동 줄은 `cancelled`로 닫아요. 묶음이
+/// 모두 반려되면 '최근 반려' 칸은 `서버`예요. 시험 묶음이 아니면 409 `bad_state`, 없으면 404. 바꾼 `unit_id`들을
+/// 돌려줘요.
 pub fn reject_test_batch(
     tx: &Transaction,
     batch_id: &str,
@@ -318,16 +323,23 @@ pub fn reject_test_batch(
         Some(0) => return Err(bad_state()),
         Some(_) => {}
     }
-    let mut picked = pick(tx, batch_id, "pending", None, None, ANY)?;
-    picked.extend(pick(tx, batch_id, "stock", None, None, ANY)?);
+    let mut picked = Vec::new();
+    for state in LIVE {
+        picked.extend(pick(tx, batch_id, state, None, None, ANY)?);
+    }
     picked.sort_by_key(|p| p.unit_id);
     let actor = Actor::system();
     let mut changed = Vec::with_capacity(picked.len());
     for p in &picked {
         tx.execute(
             "UPDATE units SET state = 'rejected', rejected_via = 'test', rejected_reason = ?2,
-                 rejected_at = ?3, state_at = ?3 WHERE unit_id = ?1",
+                 rejected_at = ?3, state_at = ?3, to_place_id = NULL WHERE unit_id = ?1",
             params![p.unit_id, TEST_REASON, now_ms],
+        )?;
+        tx.execute(
+            "UPDATE move_units SET result = 'cancelled', result_at = ?2
+             WHERE unit_id = ?1 AND result IS NULL",
+            params![p.unit_id, now_ms],
         )?;
         events::append(
             tx,

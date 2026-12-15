@@ -938,6 +938,7 @@ fn event_kinds_match_the_contract() {
             "obs_same_number_other_model",
         ]
     );
+    // 2단계(약속 1-9): 앱에 가는 기록이 19가지로 늘었어요.
     assert_eq!(
         events::APP_KINDS,
         [
@@ -945,7 +946,21 @@ fn event_kinds_match_the_contract() {
             "batch_confirmed",
             "unit_removed",
             "batch_rejected",
-            "undone"
+            "undone",
+            "unit_sold",
+            "unit_customer_out",
+            "unit_customer_back",
+            "unit_sent",
+            "unit_received",
+            "unit_received_other",
+            "send_cancelled",
+            "unit_taken_over",
+            "unit_place_fixed",
+            "unit_revived",
+            "unit_returned",
+            "unit_lost",
+            "out_cancelled",
+            "unit_defect"
         ]
     );
 }

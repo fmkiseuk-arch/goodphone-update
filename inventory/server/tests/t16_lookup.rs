@@ -202,7 +202,11 @@ fn lookup_shape_and_app_events() {
             "model",
             "in_date",
             "supplier_name",
-            "events"
+            "events",
+            // 2단계(약속 2-1): 이동중 받을 곳, 나감 종류·날. `confirmed`는 나감일 때만 와요.
+            "to_place_name",
+            "out_kind",
+            "out_date"
         ])
     );
     assert_eq!(u["brand"], "samsung");
@@ -344,11 +348,12 @@ fn lookup_marks_test_units_and_typed_supplier() {
     let v = lookup_ok(&ts, &kim, "0000001");
     let u = &v["units"][0];
     assert_eq!(u["test"], true);
-    assert_eq!(keys(u).len(), 11);
+    // 2단계(약속 2-1)에서 칸 셋이 늘었어요(`to_place_name`·`out_kind`·`out_date`).
+    assert_eq!(keys(u).len(), 14);
     let v = lookup_ok(&ts, &kim, "0000002");
     let u = &v["units"][0];
     assert!(u.get("test").is_none());
-    assert_eq!(keys(u).len(), 10);
+    assert_eq!(keys(u).len(), 13);
     assert_eq!(u["supplier_name"], "새거래처");
 }
 

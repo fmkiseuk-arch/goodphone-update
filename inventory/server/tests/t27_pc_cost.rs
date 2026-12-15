@@ -126,9 +126,10 @@ fn cost_wait_groups_shape() {
         &ts,
         &format!("UPDATE batches SET supplier_id = {wait} WHERE batch_id = '{t}'"),
     );
+    // 2단계 원가 대기 = 원가 없음 + 반려 아님: 반려 폰만 빠져요.
     batch(
         &ts,
-        "pending",
+        "rejected",
         wait,
         &[("samsung", "0000004", Some(m))],
         "2026-12-04",
@@ -227,9 +228,10 @@ fn apply_skips_and_refuses() {
         ],
         "2026-12-04",
     );
+    // 2단계 원가 대기 = 원가 없음 + 반려 아님: 반려 폰만 빠져요.
     batch(
         &ts,
-        "pending",
+        "rejected",
         wait,
         &[("samsung", "0000004", Some(m))],
         "2026-12-04",
@@ -299,10 +301,10 @@ fn paste_preview_then_apply() {
         ],
         "2026-12-04",
     );
-    // 확인 대기에만 있는 번호도 `not_found`예요.
+    // 반려된 폰에만 있는 번호는 `not_found`예요(2단계: 확인 대기 폰은 원가를 받아요).
     batch(
         &ts,
-        "pending",
+        "rejected",
         wait,
         &[("samsung", "9999999", Some(m))],
         "2026-12-04",

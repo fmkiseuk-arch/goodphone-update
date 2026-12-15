@@ -36,6 +36,14 @@ struct UnitLine {
     events: Vec<Value>,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     test: bool,
+    /// 이동중일 때 받을 곳(2단계 약속 2-1).
+    to_place_name: Option<String>,
+    /// 나감일 때 종류(`sale`·`return`·`lost`)와 날(한국 날짜).
+    out_kind: Option<String>,
+    out_date: Option<String>,
+    /// 나감일 때만: 개통실이 확인했는지(확인 전이면 `false`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    confirmed: Option<bool>,
 }
 
 /// 최근 입고 답의 한 줄. 시험 묶음에만 `test`가 붙어요.
@@ -87,22 +95,34 @@ fn lines_of(conn: &Connection, number: &str) -> Result<Vec<Value>, ApiError> {
     let rows = {
         let mut stmt = conn.prepare(
             "SELECT u.unit_id, u.brand, u.number, u.state, p.name, u.defect, u.carrier,
-                    u.model_id, b.in_date, COALESCE(s.name, b.supplier_name), u.test
+                    u.model_id, b.in_date, COALESCE(s.name, b.supplier_name), u.test,
+                    CASE WHEN u.state = 'transit' THEN tp.name END,
+                    CASE WHEN u.state = 'out' THEN u.out_kind END,
+                    CASE WHEN u.state = 'out' THEN COALESCE(u.out_at, u.state_at) END,
+                    u.confirmed_at IS NOT NULL
              FROM units u
              JOIN batches b ON b.batch_id = u.batch_id
              JOIN places p ON p.place_id = u.place_id
+             LEFT JOIN places tp ON tp.place_id = u.to_place_id
              LEFT JOIN suppliers s ON s.supplier_id = b.supplier_id
              WHERE u.number = ?1 AND u.deleted = 0
              ORDER BY b.registered_at DESC, u.unit_id DESC",
         )?;
         let rows = stmt.query_map([number], |r| {
+            let state: String = r.get(3)?;
+            let out_at: Option<i64> = r.get(13)?;
+            let confirmed = if state == "out" {
+                Some(r.get::<_, bool>(14)?)
+            } else {
+                None
+            };
             Ok(Row {
                 unit_id: r.get(0)?,
                 model_id: r.get(7)?,
                 line: UnitLine {
                     brand: r.get(1)?,
                     number: r.get(2)?,
-                    state: r.get(3)?,
+                    state,
                     place_name: r.get(4)?,
                     defect: r.get(5)?,
                     carrier: r.get(6)?,
@@ -111,6 +131,10 @@ fn lines_of(conn: &Connection, number: &str) -> Result<Vec<Value>, ApiError> {
                     supplier_name: r.get(9)?,
                     events: Vec::new(),
                     test: r.get(10)?,
+                    to_place_name: r.get(11)?,
+                    out_kind: r.get(12)?,
+                    out_date: out_at.map(crate::clock::kst_date),
+                    confirmed,
                 },
             })
         })?;

@@ -107,7 +107,7 @@ pub async fn check(
         }
     }
 
-    let mut counts = [0usize; 5];
+    let mut counts = [0usize; Verdict::COUNT];
     let mut new_model = 0usize;
     let lines: Vec<Value> = checked
         .judged
@@ -133,6 +133,7 @@ pub async fn check(
             "blocked_other_model": counts[Verdict::BlockedOtherModel as usize],
             "rejected_before": counts[Verdict::RejectedBefore as usize],
             "invalid": counts[Verdict::Invalid as usize],
+            "out_before": counts[Verdict::OutBefore as usize],
             "new_model": new_model,
         },
     })))

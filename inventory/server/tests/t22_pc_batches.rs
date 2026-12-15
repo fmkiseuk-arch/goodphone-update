@@ -56,7 +56,7 @@ const VIEW_EXTRA: [&str; 10] = [
     "events",
 ];
 
-const UNIT_KEYS: [&str; 20] = [
+const UNIT_KEYS: [&str; 23] = [
     "unit_id",
     "brand",
     "number",
@@ -77,6 +77,10 @@ const UNIT_KEYS: [&str; 20] = [
     "note",
     "removed_reason",
     "photos",
+    // 2단계(계획 2A Task 3): 나감 종류·확인 여부·이동중 받을 곳.
+    "out_kind",
+    "confirmed",
+    "to_place_name",
 ];
 
 /// 모델 표의 갤럭시 A17 그레이와 그 바코드.
@@ -210,8 +214,9 @@ fn row_shape() {
     assert_eq!(
         row["marks"],
         // 판 2에서 `sold_unconfirmed`(확인 전 판매 수)를 더했어요(계획 2A Task 2).
+        // 2단계 원가 대기 = 원가 없음 + 반려 아님이라 확인 대기 폰 둘도 세요. `out_before`는 Task 3.
         json!({"new_model": 1, "manual": 1, "carrier_unknown": 0, "photos_have": 0,
-               "photos_want": 0, "cost_wait": 0, "sold_unconfirmed": 0})
+               "photos_want": 0, "cost_wait": 2, "sold_unconfirmed": 0, "out_before": 0})
     );
     assert_eq!(row["confirmed"], Value::Null);
     assert_eq!(row["rejected"], Value::Null);

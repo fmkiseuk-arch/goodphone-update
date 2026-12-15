@@ -10,7 +10,8 @@ use crate::photos;
 use rusqlite::{params, Connection, OptionalExtension, Row};
 use serde_json::{json, Map, Value};
 
-/// 목록 줄의 칸들. `marks`는 묶음마다 하위 질의로 세요(`pending`·`stock` 폰만).
+/// 목록 줄의 칸들. `marks`는 묶음마다 하위 질의로 세요(원가 대기는 '원가 없음 + 반려 아님', 예전에 나감은 같은
+/// 번호·같은 시험 표시의 나간 폰이 앞서 있는 폰, 나머지는 `pending`·`stock` 폰만).
 const ROW_SELECT: &str = "
     SELECT b.batch_id, b.state, b.place_id, p.name, b.reg_display, b.registered_at, b.in_date,
            b.supplier_id, s.name, b.supplier_name, b.receive_method, b.tracking_no,
@@ -24,7 +25,7 @@ const ROW_SELECT: &str = "
            (SELECT COUNT(*) FROM units u WHERE u.batch_id = b.batch_id AND u.deleted = 0
                AND u.state IN ('pending','stock') AND u.carrier = 'unknown'),
            (SELECT COUNT(*) FROM units u WHERE u.batch_id = b.batch_id AND u.deleted = 0
-               AND u.state = 'stock' AND u.cost IS NULL),
+               AND u.state <> 'rejected' AND u.cost IS NULL),
            (SELECT COUNT(*) FROM unit_photos up JOIN units u ON u.unit_id = up.unit_id
                WHERE u.batch_id = b.batch_id AND u.deleted = 0 AND up.deleted = 0
                  AND u.state IN ('pending','stock')),
@@ -33,7 +34,11 @@ const ROW_SELECT: &str = "
                WHERE u.batch_id = b.batch_id AND u.deleted = 0 AND up.deleted = 0
                  AND u.state IN ('pending','stock') AND ph.received_at IS NOT NULL),
            (SELECT COUNT(*) FROM units u WHERE u.batch_id = b.batch_id AND u.deleted = 0
-               AND u.state = 'out' AND u.confirmed_at IS NULL)
+               AND u.state = 'out' AND u.confirmed_at IS NULL),
+           (SELECT COUNT(*) FROM units u WHERE u.batch_id = b.batch_id AND u.deleted = 0
+               AND EXISTS (SELECT 1 FROM units o WHERE o.number = u.number AND o.brand = u.brand
+                           AND o.test = u.test AND o.state = 'out' AND o.deleted = 0
+                           AND o.unit_id < u.unit_id))
     FROM batches b
     JOIN places p ON p.place_id = b.place_id
     LEFT JOIN suppliers s ON s.supplier_id = b.supplier_id";
@@ -111,8 +116,11 @@ pub fn unit_json(
         .query_row(
             "SELECT u.unit_id, u.brand, u.number, u.state, u.place_id, u.read_how, u.original_number,
                     u.model_id, u.app_model, u.gtin, u.label_key, u.code, u.carrier, u.defect,
-                    u.cost, u.cost_auto, u.payment, b.payment, u.note, u.rejected_reason
+                    u.cost, u.cost_auto, u.payment, b.payment, u.note, u.rejected_reason,
+                    CASE WHEN u.state = 'out' THEN u.out_kind END, u.confirmed_at IS NOT NULL,
+                    CASE WHEN u.state = 'transit' THEN tp.name END
              FROM units u JOIN batches b ON b.batch_id = u.batch_id
+             LEFT JOIN places tp ON tp.place_id = u.to_place_id
              WHERE u.unit_id = ?1 AND u.deleted = 0",
             [unit_id],
             |r| {
@@ -157,6 +165,9 @@ pub fn unit_json(
                     "payment": own.or(batch_payment),
                     "note": r.get::<_, Option<String>>(18)?,
                     "removed_reason": removed_reason,
+                    "out_kind": r.get::<_, Option<String>>(20)?,
+                    "confirmed": r.get::<_, bool>(21)?,
+                    "to_place_name": r.get::<_, Option<String>>(22)?,
                 });
                 Ok((v, model_id))
             },
@@ -253,6 +264,7 @@ fn row_of(r: &Row) -> rusqlite::Result<Value> {
             "photos_want": r.get::<_, i64>(29)?,
             "photos_have": r.get::<_, i64>(30)?,
             "sold_unconfirmed": r.get::<_, i64>(31)?,
+            "out_before": r.get::<_, i64>(32)?,
         },
         "confirmed": confirmed,
         "rejected": rejected,
