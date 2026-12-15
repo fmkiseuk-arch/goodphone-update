@@ -1,10 +1,12 @@
 //! 받을 이동(설계 6장, 약속 1-7·2-4): 우리 매장으로 오는 이동과 폰마다의 결과 글.
 
 use crate::act::model_text;
+use crate::extra::pct;
 use crate::http::{shown, Shown};
 use crate::session::{kst_md_hm, AppCore};
 use serde_json::{json, Value};
 
+const MORE_NOTE: &str = "50줄까지만 보여요. 더 자세히 넣어 주세요";
 const NO_PLACE: &str = "근무 매장을 몰라서 받을 이동을 못 찾았어요. 출근을 찍었는지 확인해 주세요";
 
 /// 이동 상태 글(약속 1-7).
@@ -80,7 +82,65 @@ pub fn move_lines(m: &Value) -> Value {
     out
 }
 
+/// 모델 찾기 글: 앞뒤 빈칸을 빼요. 빈칸을 뺀 글자가 2~40자가 아니면 서버를 부르지 않아요.
+pub fn stock_query(text: &str) -> Result<String, Shown> {
+    let q = text.trim();
+    let n = q.chars().filter(|c| !c.is_whitespace()).count();
+    if !(2..=40).contains(&n) {
+        return Err(Shown::new("bad_query", "두 글자에서 40글자까지 넣어 주세요"));
+    }
+    Ok(q.to_string())
+}
+
+/// 모델 찾기 답의 줄 글: 제목 = 모델, 위치마다 `{이름} {stock}(+{pending})`, `고객분출 n · 이동중 n`(0은 빼요).
+pub fn stock_lines(answer: &Value) -> Value {
+    let rows: Vec<Value> = answer
+        .get("rows")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .map(|r| {
+            let title = model_text(r.get("model").unwrap_or(&Value::Null)).unwrap_or_else(|| "모델 모름".into());
+            let places: Vec<String> = r
+                .get("places")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .map(|p| {
+                    let stock = p.get("stock").and_then(Value::as_i64).unwrap_or(0);
+                    let pending = p.get("pending").and_then(Value::as_i64).unwrap_or(0);
+                    let more = if pending > 0 { format!("(+{pending})") } else { String::new() };
+                    format!("{} {stock}{more}", place_name(p))
+                })
+                .collect();
+            let count = |k: &str, label: &str| {
+                let n = r.get(k).and_then(Value::as_i64).unwrap_or(0);
+                if n > 0 {
+                    format!("{label} {n}")
+                } else {
+                    String::new()
+                }
+            };
+            let extra = join(vec![count("customer_out", "고객분출"), count("transit", "이동중")]);
+            json!({"title": title, "places": places.join(" · "), "extra": (!extra.is_empty()).then_some(extra)})
+        })
+        .collect();
+    let more = answer.get("more").and_then(Value::as_bool).unwrap_or(false);
+    json!({"place": answer.get("place"), "rows": rows, "more_note": more.then_some(MORE_NOTE)})
+}
+
 impl AppCore {
+    /// 모델 찾기(`GET stock?q=`). 짧거나 긴 글은 서버를 부르지 않아요.
+    pub fn stock_search(&self, text: &str) -> Result<Value, Shown> {
+        let q = stock_query(text)?;
+        let Some(key) = self.any_key() else { return Err(Shown::new("unauthorized", "로그인해 주세요")) };
+        let a = self.get(&format!("/api/v1/stock?q={}", pct(&q)), Some(&key));
+        if !a.ok() {
+            return Err(shown(&a));
+        }
+        Ok(stock_lines(&Value::Object(a.json.unwrap_or_default())))
+    }
+
     /// 받을 이동(기기 열쇠). 받은 수를 첫 화면 단추용으로 `local.incoming`에 적어요.
     pub fn incoming(&self) -> Result<Value, Shown> {
         let Some(key) = self.key_for(None) else { return Err(Shown::new("unauthorized", "로그인해 주세요")) };

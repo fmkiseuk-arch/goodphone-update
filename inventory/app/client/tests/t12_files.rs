@@ -3,7 +3,7 @@ use std::path::PathBuf;
 
 const CSP: &str = "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src ipc: http://ipc.localhost; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
 
-const COMMANDS: [&str; 31] = [
+const COMMANDS: [&str; 32] = [
     "inv_status",
     "inv_login",
     "inv_login_wait",
@@ -35,6 +35,7 @@ const COMMANDS: [&str; 31] = [
     "inv_act_begin_scan",
     "inv_act_attach",
     "inv_incoming",
+    "inv_stock",
 ];
 
 const DOMAINS: [&str; 5] = ["root", "file", "database", "sharedpref", "external"];

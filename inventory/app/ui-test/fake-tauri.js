@@ -157,6 +157,11 @@
     inv_look: () => actView(),
     inv_act: ({ req }) => actAnswer(req, false),
     inv_incoming: () => ({ place: { place_id: 3, name: '창동' }, note: null, moves: [] }),
+    // 모델 찾기: Rust(stock_query)처럼 빈칸 뺀 두 글자가 안 되면 거절해요. 줄 글은 stock_lines가 만든 모양 그대로예요.
+    inv_stock: ({ q }) => (String(q).replace(/\s/g, '').length < 2
+      ? reject({ code: 'bad_query', message: '두 글자에서 40글자까지 넣어 주세요', retry_after_s: null })
+      : { place: { place_id: 3, name: '창동' }, more_note: '50줄까지만 보여요. 더 자세히 넣어 주세요',
+        rows: [{ title: `${BAD}아이폰 17 블랙 256GB`, places: '창동 3(+1) · 다산 1', extra: '고객분출 1' }, { title: 'SM-A175N 128GB', places: '다산 0(+2)', extra: null }] }),
     inv_act_draft: () => state.act,
     inv_act_set: ({ draft: d }) => {
       state.act = clone(d);

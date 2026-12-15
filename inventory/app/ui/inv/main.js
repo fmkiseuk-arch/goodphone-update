@@ -10,6 +10,7 @@ import { initIntake, openStep2, resumeScan, startIntake } from './intake.js';
 import { initLogin, showLogin } from './login.js';
 import { initLookup, openLookup, openRecent } from './lookup.js';
 import { initMoves, openMoves } from './moves.js';
+import { initStock, openStock } from './stock.js';
 import { initOutbox, openOutbox } from './outbox.js';
 import { initSettings, openSettings } from './settings.js';
 
@@ -68,6 +69,7 @@ const app = {
   /** [찍어서 처리]: 바로 찍어요. */
   act: () => openAct({ scan: true }),
   moves: () => openMoves(),
+  stock: () => openStock(),
   lookup: () => openLookup(),
   recent: () => openRecent(),
   outbox: () => openOutbox(),
@@ -93,6 +95,7 @@ function wire() {
   initIntake(app);
   initAct(app);
   initMoves(app);
+  initStock();
   initOutbox(app);
   initLookup(app);
   initSettings(app);

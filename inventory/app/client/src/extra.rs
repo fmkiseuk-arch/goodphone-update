@@ -12,7 +12,7 @@ use serde_json::{json, Value};
 const NO_TODAY: &str = "오늘 근무 위치를 아직 못 받았어요";
 
 /// URL 쿼리 값의 퍼센트 인코딩(영문·숫자·`-_.~`만 그대로).
-fn pct(s: &str) -> String {
+pub(crate) fn pct(s: &str) -> String {
     let mut out = String::new();
     for b in s.bytes() {
         if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) {

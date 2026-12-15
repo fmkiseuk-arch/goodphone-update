@@ -562,6 +562,25 @@ async function main() {
     check(n.includes('inv_act_begin_scan') && n.indexOf('inv_incoming') < n.indexOf('inv_act_begin_scan'), `[찍어서 받기]가 찍기를 열지 않았어요: ${n}`);
     await clean(step);
 
+    step = '26. 모델 찾기';
+    await open('home');
+    await visible('inv-home');
+    await button('모델 찾기').click();
+    await visible('inv-stock');
+    await page.locator('#stock-q').fill('7');
+    await button('찾기').click();
+    await page.getByText('두 글자에서 40글자까지 넣어 주세요').waitFor();
+    await page.locator('#stock-q').fill('17');
+    await page.locator('#stock-q').press('Enter');
+    await page.getByText(`${BAD}아이폰 17 블랙 256GB`).waitFor();
+    check(await page.locator('#stock-msg').isHidden(), '찾은 뒤에도 글자 수 글이 남았어요');
+    const stockLines = await page.locator('#stock-list article.stock-row').allTextContents();
+    check(stockLines.length === 2 && stockLines[0].includes('창동 3(+1) · 다산 1') && stockLines[0].includes('고객분출 1'), `모델 찾기 줄: ${JSON.stringify(stockLines)}`);
+    await page.getByText('50줄까지만 보여요. 더 자세히 넣어 주세요').waitFor();
+    const stockQs = (await calls()).filter((c) => c.name === 'inv_stock').map((c) => c.args.q);
+    check(JSON.stringify(stockQs) === '["7","17"]', `찾은 글: ${stockQs}`);
+    await clean(step);
+
     // 여기부터 페이지 시계를 가짜로 바꿔요(시간은 그대로 흐르고, 30초 묻기를 건너뛸 수 있어요).
     await page.clock.install();
 

@@ -378,3 +378,10 @@ pub async fn inv_incoming(core: Core<'_>) -> Answer {
     let core = core_of(&core)?;
     tauri::async_runtime::spawn_blocking(move || core.incoming().map_err(shown)).await.map_err(|_| join_failed())?
 }
+
+/// 모델 찾기 `{place, rows:[{title, places, extra}], more_note}`. 글이 짧거나 길면 서버를 부르지 않고 `bad_query`.
+#[tauri::command]
+pub async fn inv_stock(core: Core<'_>, q: String) -> Answer {
+    let core = core_of(&core)?;
+    tauri::async_runtime::spawn_blocking(move || core.stock_search(&q).map_err(shown)).await.map_err(|_| join_failed())?
+}

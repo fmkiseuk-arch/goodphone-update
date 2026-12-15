@@ -1,4 +1,4 @@
-// 첫 화면: 근무 줄, 업데이트 알림, [입고] [찍어서 처리] [받을 이동 n건] [번호 찾기] [우리 매장 최근 입고], 보내기 대기 n건(고칠 것이 있으면 ⚠),
+// 첫 화면: 근무 줄, 업데이트 알림, [입고] [찍어서 처리] [받을 이동 n건] [모델 찾기] [번호 찾기] [우리 매장 최근 입고], 보내기 대기 n건(고칠 것이 있으면 ⚠),
 // [그냥 찍기(0단계 시험)], [설정].
 import { $ } from './dom.js';
 
@@ -22,6 +22,7 @@ export function initHome(app) {
   $('btn-intake').addEventListener('click', () => app.intake());
   $('btn-act').addEventListener('click', () => app.act());
   $('btn-moves').addEventListener('click', () => app.moves());
+  $('btn-stock').addEventListener('click', () => app.stock());
   $('btn-lookup').addEventListener('click', () => app.lookup());
   $('btn-recent').addEventListener('click', () => app.recent());
   $('btn-outbox').addEventListener('click', () => app.outbox());

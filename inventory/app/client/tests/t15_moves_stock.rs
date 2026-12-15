@@ -3,7 +3,7 @@ mod support;
 
 use goodphone_client::act::{ActRequest, ActUnit};
 use goodphone_client::ids::uuid_v4;
-use goodphone_client::moves::move_lines;
+use goodphone_client::moves::{move_lines, stock_lines, stock_query};
 use goodphone_client::outbox::State;
 use goodphone_client::session::LoginOutcome;
 use serde_json::{json, Value};
@@ -117,4 +117,56 @@ fn send_then_incoming() {
     let row = look["rows"].as_array().unwrap().iter().find(|r| r["group"] == "incoming_here").expect("incoming_here 줄");
     let kinds: Vec<&str> = row["buttons"].as_array().unwrap().iter().map(|b| b["kind"].as_str().unwrap()).collect();
     assert_eq!(kinds, vec!["receive", "sell"]);
+}
+
+#[test]
+fn stock_query_length() {
+    let s = Stub::start(vec![]);
+    let t = TempDir::new();
+    let core = stub_core(&s.base(), t.path(), TestClock::at(T0));
+    let e = stock_query("7").unwrap_err();
+    assert_eq!((e.code.as_str(), e.message.as_str()), ("bad_query", "두 글자에서 40글자까지 넣어 주세요"));
+    assert_eq!(stock_query(&"가".repeat(41)).unwrap_err().code, "bad_query");
+    assert_eq!(stock_query("  7  ").unwrap_err().code, "bad_query");
+    assert_eq!(stock_query(&format!("{} {}", "가".repeat(20), "나".repeat(20))).unwrap(), format!("{} {}", "가".repeat(20), "나".repeat(20)));
+    assert_eq!(stock_query(" 1 7 ").unwrap(), "1 7");
+    assert_eq!(core.stock_search("7").unwrap_err().code, "bad_query");
+    assert!(s.seen().is_empty(), "짧은 글은 서버를 부르지 않아요");
+}
+
+#[test]
+fn stock_query_encoded() {
+    let s = Stub::start(vec![Reply::json(200, json!({"place":null,"more":false,"rows":[]}))]);
+    let t = TempDir::new();
+    let core = stub_core(&s.base(), t.path(), TestClock::at(T0));
+    let v = core.stock_search(" 17 256 ").unwrap();
+    assert_eq!(s.seen()[0].path, "/api/v1/stock?q=17%20256");
+    assert!(v["rows"].as_array().unwrap().is_empty());
+    assert!(v["more_note"].is_null());
+}
+
+#[test]
+fn stock_line_texts() {
+    let answer = json!({"place":{"place_id":3,"name":"창동"},"more":false,"rows":[
+        {"model":{"model_name":"UIP17-256","pet_name":"아이폰 17","colour":"블랙","capacity":"256GB"},
+         "places":[{"place_id":3,"name":"창동","stock":3,"pending":1},{"place_id":5,"name":"다산","stock":1,"pending":0}],
+         "customer_out":1,"transit":0},
+        {"model":{"model_name":"SM-A175N","pet_name":null,"colour":"","capacity":"128GB"},
+         "places":[{"place_id":5,"name":"다산","stock":0,"pending":2}],"customer_out":0,"transit":0},
+        {"model":{"model_name":"SM-S942N","pet_name":"갤럭시 S26","colour":"블랙","capacity":"256GB"},
+         "places":[],"customer_out":2,"transit":3}]});
+    let v = stock_lines(&answer);
+    let rows = v["rows"].as_array().unwrap();
+    assert_eq!(rows[0]["title"], "아이폰 17 블랙 256GB");
+    assert_eq!(rows[0]["places"], "창동 3(+1) · 다산 1");
+    assert_eq!(rows[0]["extra"], "고객분출 1");
+    assert_eq!(rows[1]["title"], "SM-A175N 128GB");
+    assert_eq!(rows[1]["places"], "다산 0(+2)");
+    assert!(rows[1]["extra"].is_null());
+    assert_eq!(rows[2]["places"], "");
+    assert_eq!(rows[2]["extra"], "고객분출 2 · 이동중 3");
+    assert!(v["more_note"].is_null());
+    let mut more = answer.clone();
+    more["more"] = json!(true);
+    assert_eq!(stock_lines(&more)["more_note"], "50줄까지만 보여요. 더 자세히 넣어 주세요");
 }
