@@ -101,6 +101,13 @@ pub fn run() {
             inv::inv_set_address,
             inv::inv_pump,
             inv::inv_app_opened,
+            inv::inv_new_id,
+            inv::inv_look,
+            inv::inv_act,
+            inv::inv_act_draft,
+            inv::inv_act_set,
+            inv::inv_act_begin_scan,
+            inv::inv_act_attach,
         ])
         .run(tauri::generate_context!())
         .expect("앱을 시작하지 못했어요");

@@ -69,10 +69,15 @@ function ask(text, step) {
   });
 }
 
-/** 두 번 물어요(지우거나 버리는 일). 두 번 다 [확인]이어야 참이에요. */
-export async function confirmTwice(text) {
+/** 두 번 물어요(지우거나 버리는 일). 두 번 다 [확인]이어야 참이에요. `more`는 둘째 물음에만 붙여요. */
+export async function confirmTwice(text, more = '') {
   if (!(await ask(text, '1'))) return false;
-  return ask(`한 번 더 확인해요. ${text}`, '2');
+  return ask(`한 번 더 확인해요. ${text}${more ? ` ${more}` : ''}`, '2');
+}
+
+/** 한 번 물어요([찍어서 처리]의 단추). [확인]이면 참이에요. */
+export function confirmOnce(text) {
+  return ask(text, '1');
 }
 
 const pad = (n) => String(n).padStart(2, '0');

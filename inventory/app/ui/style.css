@@ -207,3 +207,15 @@ main > button.link.back, #btn-back-2, #btn-inv-back { margin: 0 0 4px; }
 .sheet { position: fixed; inset: 0; background: rgba(23, 32, 46, 0.45); display: flex; align-items: flex-end; justify-content: center; z-index: 10; }
 .sheet-box { width: 100%; max-width: 560px; background: var(--card); border-radius: 16px 16px 0 0; padding: 18px 16px max(18px, env(safe-area-inset-bottom)); }
 .sheet-text { margin: 0 0 12px; font-weight: 600; word-break: keep-all; }
+/* 2단계 [찍어서 처리]의 줄 묶음 · 보내기 대기의 넘긴 일 */
+.act-row .act-title { display: block; width: 100%; margin: 0; padding: 0; text-align: left; color: var(--text); font-size: 17px; font-weight: 600; text-decoration: none; }
+.act-row .act-units { margin: 6px 0 0; padding-left: 18px; }
+.act-row .act-units li { margin: 2px 0; }
+.act-row .act-units button.link { display: inline; margin: 0; padding: 2px 6px; font-size: 14px; }
+.act-row .act-note { margin-top: 4px; }
+.act-row .act-result .error { margin-top: 4px; }
+.act-row .act-msg { margin: 6px 0 0; }
+button.warn { border-color: #e0a100; }
+.row-card.passed { background: #eef1f6; color: var(--muted); }
+#act-place-box { margin-bottom: 12px; }
+#act-msg { margin: 0 0 12px; word-break: keep-all; overflow-wrap: anywhere; }

@@ -54,6 +54,9 @@
     draft: null,
     book: [],
     registers: 0,
+    act: { units: [], place_id: null, place_reason: null },
+    scanFor: null,
+    ids: [],
   };
   window.__fakeState = state;
 
@@ -67,6 +70,36 @@
     d.scanning = false;
     state.draft = d;
     return d;
+  };
+
+  // [찍어서 처리]: Rust(group_rows)가 만든 줄 모양 그대로(번호 0000001~0000011). 펫네임·위치 이름·서버 글에 나쁜 글.
+  const SM = 'SM-A175N 그레이';
+  const actUnit = (number, extra = '') => ({ brand: 'samsung', number, line: `${number} · ${BAD}갤럭시 A17 그레이 128GB · SKT${extra}`, name: SM });
+  const btn = (kind, label, number, o = {}) => ({ kind, label, reason: false, warn: false, units: [{ brand: 'samsung', number, name: SM }], ...o });
+  const actRow = (group, title, number, buttons, note = null) => ({ group, title, count: 1, units: [actUnit(number)], buttons, note });
+  const actRows = () => [
+    actRow('stock_here', '우리 매장 재고 1대', '0000001', [btn('sell', '판매(개통)', '0000001'), btn('customer_out', '고객분출', '0000001'), btn('send', '다른 매장으로 보내기', '0000001'), btn('defect_on', '불량', '0000001')]),
+    actRow('incoming_here', `우리 매장으로 오는 중 1대(${BAD}왕십리에서)`, '0000002', [btn('receive', '받기', '0000002'), btn('sell', '판매(개통)', '0000002')]),
+    actRow('outgoing_here', '우리 매장에서 보낸 박스 1대(→다산)', '0000003', [btn('cancel_send', '보내기 취소', '0000003', { reason: true })]),
+    actRow('customer_out_here', '고객분출 1대', '0000004', [btn('sell', '판매(개통)', '0000004'), btn('customer_back', '되돌림', '0000004')]),
+    actRow('pending_here', '확인 대기 1대', '0000005', [btn('sell', '판매(개통)', '0000005')], '보내기·고객분출은 개통실 확인 뒤에 할 수 있어요'),
+    actRow('elsewhere', `다른 매장 재고·확인 대기 1대(${BAD}다산)`, '0000006', [btn('take_over', '우리 매장으로 옮기기', '0000006', { reason: true, warn: true })]),
+    actRow('transit_elsewhere', '다른 곳으로 가는 박스 1대(→다산)', '0000007', [btn('receive_other', '우리 매장으로 받기', '0000007', { reason: true, warn: true })]),
+    actRow('customer_out_elsewhere', '다른 매장 고객분출 1대(다산)', '0000008', [], `${BAD}다산이나 개통실에 알려 주세요`),
+    actRow('out_revivable', '이미 나간 폰 1대', '0000009', [btn('revive', '철회 재입고', '0000009', { reason: true, warn: true })]),
+    actRow('out_returned', '반품으로 나간 폰 1대', '0000010', [], '다시 들어왔으면 입고 화면에서 찍어 주세요'),
+    actRow('unknown', '등록 안 됨 1대', '0000011', [], '입고 화면에서 찍어 주세요'),
+  ];
+  const actView = () => ({ place: { place_id: 3, name: '창동' }, offline: false, shared: false, note: null, rows: actRows() });
+  const ACT_LABEL = { sell: '판매(개통)', receive: '받기', customer_out: '고객분출', customer_back: '되돌림', send: '보내기', cancel_send: '보내기 취소', defect_on: '불량', defect_off: '정상', take_over: '이관', receive_other: '수령 변경', revive: '철회 재입고' };
+  const actAnswer = (req, sending) => {
+    const n = req.units.length;
+    const row = {
+      batch_id: req.action_id, kind: 'action', action: req.kind, title: `${ACT_LABEL[req.kind] || '일'} ${n}대`, retrying: false, behind: false, late: false,
+      state: sending ? 'sending' : 'received', hold: null, fix: null, actions: sending ? ['discard'] : [], maybe_on_pc: !!sending, units: n,
+      supplier: null, registered_at: null, received_at: sending ? null : 0, by: '김시험', answer: null,
+    };
+    return { row, answer: sending ? null : { action_id: req.action_id, receipt: { sig: '1'.repeat(64) }, done_label: '창동 김시험', done_at: 0, to_place: null, move_id: null } };
   };
 
   const fake = {
@@ -116,6 +149,30 @@
       { batch_id: 'b-2', state: 'sending', hold: 'login', fix: null, actions: ['discard'], maybe_on_pc: true, units: 1, supplier: null, registered_at: 0, received_at: null, by: '김시험', answer: null },
     ],
     inv_fix: () => null,
+    inv_new_id: () => {
+      const id = `00000000-0000-4000-8000-${String(state.ids.length + 1).padStart(12, '0')}`;
+      state.ids.push(id);
+      return id;
+    },
+    inv_look: () => actView(),
+    inv_act: ({ req }) => actAnswer(req, false),
+    inv_act_draft: () => state.act,
+    inv_act_set: ({ draft: d }) => {
+      state.act = clone(d);
+      return null;
+    },
+    inv_act_begin_scan: () => {
+      state.scanFor = 'act';
+      return null;
+    },
+    inv_act_attach: ({ scan: s }) => {
+      for (const p of s.phones || []) {
+        const u = { brand: brandCode(p.brand), number: String(p.number).trim().toUpperCase() };
+        if (!state.act.units.some((x) => x.brand === u.brand && x.number === u.number)) state.act.units.push(u);
+      }
+      state.scanFor = null;
+      return state.act;
+    },
     inv_lookup: ({ inputs }) => inputs.map((q) => ({
       query: q,
       units: [{ brand: 'samsung', number: q, state: 'pending', place_name: `${BAD}창동`, defect: false, carrier: 'SKT', model: null, in_date: '2026-12-04', supplier_name: '<b>굵게</b>', events: [{ at: 0, kind: 'batch_registered', actor: '다산 김시험 · 창동', place_name: '창동', reason: null }] }],
@@ -214,6 +271,50 @@
   }
   if (CASE === 'lookup') {
     fake['plugin:boxscan|scan_live'] = () => scan([phone({ number: '0000007' }), phone({ brand: '아이폰', number: 'TESTSN0007', source: '자동', raw: 'STESTSN0007', format: 'CODE_128', code: null })], 'tok-lookup');
+  }
+
+  if (CASE === 'act-offline') {
+    fake.inv_look = ({ units }) => ({
+      place: null, offline: true, shared: false, note: null,
+      rows: [{ group: 'offline', title: '서버에 못 닿았어요. 판매(개통)만 할 수 있어요', count: units.length,
+        units: units.map((u) => ({ ...u, line: u.number, name: null })),
+        buttons: [{ kind: 'sell', label: '판매(개통)', reason: false, warn: false, units: units.map((u) => ({ ...u, name: null })) }], note: null }],
+    });
+    fake.inv_act = ({ req }) => actAnswer(req, true);
+  }
+  if (CASE === 'act-shared') {
+    // 공용 폰: 기기 열쇠의 look은 단추가 없고, [이름 넣고 처리]로 받은 일 열쇠(actionId)의 look은 그 번호의 줄만 단추와 함께 와요.
+    fake.inv_status = () => status({ me: sharedMe, work_line: '공용 폰' });
+    fake.inv_me = () => sharedMe;
+    fake.inv_login = ({ batchId }) => ({ state: 'ok', me: { ...sharedMe, person, session: { ...session, scope: 'batch', batch_id: batchId } } });
+    fake.inv_look = ({ units, actionId }) => {
+      if (!actionId) {
+        return { place: null, offline: false, shared: true, note: '공용 폰이에요. 줄마다 [이름 넣고 처리]를 눌러 주세요', rows: actRows().map((r) => ({ ...r, buttons: [] })) };
+      }
+      const want = new Set(units.map((u) => u.number));
+      return { ...actView(), rows: actRows().filter((r) => r.units.some((u) => want.has(u.number))) };
+    };
+  }
+  if (CASE === 'act-resume') {
+    // 찍어서 처리를 찍다가 앱이 꺼졌어요: 켜면 남은 찍기 결과를 그 초안에 붙이고 그 화면을 열어요.
+    state.scanFor = 'act';
+    fake.inv_status = () => status({ scan_for: state.scanFor });
+    fake['plugin:boxscan|pending_result'] = () => ({ live: scan([galaxy], 'tok-act'), import: null, unreadable: 0 });
+  }
+  if (CASE === 'outbox-actions') {
+    const actionRow = (o) => ({
+      kind: 'action', retrying: false, behind: false, late: false, hold: null, fix: null, actions: ['discard'], maybe_on_pc: true, units: 1,
+      supplier: null, registered_at: null, received_at: null, by: '김시험', answer: null, ...o,
+    });
+    fake.inv_outbox = () => [
+      actionRow({ batch_id: 'a-1', action: 'sell', title: '판매(개통) 1대', state: 'sending', retrying: true, late: true,
+        fix: { code: 'action_blocked', message: `${BAD}늦게 왔어요`, late: true, units: [], field: null, store: null } }),
+      actionRow({ batch_id: 'a-2', action: 'send', title: `보내기 1대 → ${BAD}다산`, state: 'sending', behind: true }),
+      actionRow({ batch_id: 'a-3', action: 'customer_out', title: '고객분출 1대', state: 'passed', actions: [], maybe_on_pc: false }),
+      actionRow({ batch_id: 'a-4', action: 'sell', title: '판매(개통) 2대', state: 'needs_fix', late: true, units: 2, maybe_on_pc: false,
+        actions: ['drop_blocked', 'resend', 'discard'],
+        fix: { code: 'action_blocked', message: `${BAD}이미 나간 폰이 있어요`, late: true, units: [{ brand: 'samsung', number: '0000001', message: `${BAD}12/3 판매` }], field: null, store: null } }),
+    ];
   }
 
   if (CASE === 'off') {

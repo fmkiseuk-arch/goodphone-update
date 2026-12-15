@@ -1,6 +1,8 @@
 // 1단계 재고 앱의 시작과 화면 사이 길(설계 5-1).
-// 시작: 이름표 읽기 → 상태·초안 → 찍다가 꺼진 초안이면 남은 결과를 붙이고 받았다고 알려요 · 아니면 0단계 되살리기(남은 0단계 결과가 있으면
-// 로그인과 상관없이 그 결과 화면) → 그다음 로그인 안 했으면 로그인(로그인 뒤 되살린 입고로 돌아가요), 했으면 첫 화면.
+// 시작: 이름표 읽기 → 상태·초안 → 찍다가 꺼진 초안이면 남은 결과를 붙이고 받았다고 알려요(입고, 그다음 [찍어서 처리]의 scan_for)
+// · 아니면 0단계 되살리기(남은 0단계 결과가 있으면 로그인과 상관없이 그 결과 화면) → 그다음 로그인 안 했으면 로그인(로그인 뒤 되살린
+// 화면으로 돌아가요), 했으면 첫 화면.
+import { initAct, openAct, resumeActScan } from './act.js';
 import { call, onChanged } from './api.js';
 import { $, show, showing } from './dom.js';
 import { initHome, renderHome } from './home.js';
@@ -62,6 +64,8 @@ const app = {
     showLogin();
   },
   intake: () => startIntake(),
+  /** [찍어서 처리]: 바로 찍어요. */
+  act: () => openAct({ scan: true }),
   lookup: () => openLookup(),
   recent: () => openRecent(),
   outbox: () => openOutbox(),
@@ -85,6 +89,7 @@ function wire() {
   initLogin(app);
   initHome(app);
   initIntake(app);
+  initAct(app);
   initOutbox(app);
   initLookup(app);
   initSettings(app);
@@ -124,8 +129,10 @@ async function boot() {
   } catch {
     draft = null;
   }
-  if (draft && draft.scanning) {
-    const open = await resumeScan(draft);
+  let open = null;
+  if (draft && draft.scanning) open = await resumeScan(draft);
+  else if (app.status && app.status.scan_for === 'act') open = await resumeActScan();
+  if (open) {
     if (app.signedIn()) await open();
     else {
       afterLogin = open;

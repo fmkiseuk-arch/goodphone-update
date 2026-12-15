@@ -21,7 +21,7 @@ function walk(dir) {
 
 test('ui/inv의 화면 코드는 글을 HTML로 넣지 않아요', () => {
   const files = readdirSync(INV).filter((f) => f.endsWith('.js'));
-  for (const want of ['main.js', 'api.js', 'dom.js', 'login.js', 'home.js', 'intake.js', 'outbox.js', 'lookup.js', 'settings.js']) {
+  for (const want of ['main.js', 'api.js', 'dom.js', 'login.js', 'home.js', 'intake.js', 'outbox.js', 'lookup.js', 'settings.js', 'act.js']) {
     assert.ok(files.includes(want), `ui/inv/${want}이 없어요`);
   }
   for (const f of files) {

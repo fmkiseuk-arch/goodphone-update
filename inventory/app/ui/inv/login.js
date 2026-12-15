@@ -113,12 +113,15 @@ export function initLogin(a) {
   $('btn-login-stage0').addEventListener('click', () => app.toStage0());
 }
 
+const PERSON_TEXT = '이 입고를 [등록]할 사람의 이름과 비밀번호를 넣어 주세요';
+
 /**
- * 공용 폰: 이 입고를 [등록]할 사람의 이름·비밀번호를 물어 그 묶음 하나의 열쇠를 받아요(inv_login의 batchId).
- * 됐으면 그 사람의 me, [취소]면 null.
+ * 공용 폰: 이 입고를 [등록]할 사람(또는 [찍어서 처리]의 일 하나를 할 사람)의 이름·비밀번호를 물어
+ * 그 묶음(일) 하나의 열쇠를 받아요(inv_login의 batchId). 됐으면 그 사람의 me, [취소]면 null.
  */
-export function askPerson(batchId) {
+export function askPerson(batchId, text = PERSON_TEXT) {
   const sheet = $('person-sheet');
+  sheet.querySelector('.sheet-text').textContent = text;
   const msg = $('person-msg');
   const ok = $('btn-person-ok');
   const cancel = $('btn-person-cancel');

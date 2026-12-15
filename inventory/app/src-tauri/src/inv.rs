@@ -7,6 +7,7 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use goodphone_client::act::{ActDraft, ActRequest};
 use goodphone_client::draft::Draft;
 use goodphone_client::http::Shown;
 use goodphone_client::outbox::FixAction;
@@ -126,7 +127,7 @@ pub async fn inv_logout(core: Core<'_>, confirms: u8) -> Answer {
         Ok(()) => Ok(Value::Null),
         Err(b) => Err(json!({
             "code": "unsent", "message": b.message, "retry_after_s": null,
-            "unsent": b.unsent, "unreadable": b.unreadable,
+            "unsent": b.unsent, "actions": b.actions, "unreadable": b.unreadable,
         })),
     })
     .await
@@ -298,4 +299,65 @@ pub async fn inv_app_opened(app: AppHandle, core: Core<'_>) -> Answer {
     })
     .await
     .map_err(|_| join_failed())?
+}
+
+/// 새 일 번호(UUID v4). [찍어서 처리]는 단추를 누를 때(공용 폰은 [이름 넣고 처리] 때) 받아요.
+#[tauri::command]
+pub async fn inv_new_id() -> Answer {
+    tauri::async_runtime::spawn_blocking(|| Ok(json!(goodphone_client::ids::uuid_v4()))).await.map_err(|_| join_failed())?
+}
+
+/// 찍은 번호를 `look`해서 줄로 묶은 보기 `{place, offline, shared, note, rows}`.
+#[tauri::command]
+pub async fn inv_look(core: Core<'_>, units: Vec<Value>, place_id: Option<i64>, action_id: Option<String>) -> Answer {
+    let core = core_of(&core)?;
+    tauri::async_runtime::spawn_blocking(move || core.look_view(&units, place_id, action_id.as_deref()).map_err(shown))
+        .await
+        .map_err(|_| join_failed())?
+}
+
+/// 일 하나를 보내기 대기에 넣고 한 번 보내요. 답은 `{row, answer}`.
+#[tauri::command]
+pub async fn inv_act(app: AppHandle, core: Core<'_>, req: ActRequest) -> Answer {
+    let core = core_of(&core)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let r = core.act(req).map_err(shown);
+        tell(&app, &core, true);
+        r
+    })
+    .await
+    .map_err(|_| join_failed())?
+}
+
+/// [찍어서 처리]의 찍기 초안.
+#[tauri::command]
+pub async fn inv_act_draft(core: Core<'_>) -> Answer {
+    let core = core_of(&core)?;
+    tauri::async_runtime::spawn_blocking(move || Ok(to_value(core.act_draft()))).await.map_err(|_| join_failed())?
+}
+
+#[tauri::command]
+pub async fn inv_act_set(core: Core<'_>, draft: ActDraft) -> Answer {
+    let core = core_of(&core)?;
+    tauri::async_runtime::spawn_blocking(move || core.act_set(&draft).map(|_| Value::Null).map_err(shown))
+        .await
+        .map_err(|_| join_failed())?
+}
+
+/// 카메라를 열기 전에 불러요(앱이 꺼졌다 켜지면 남은 찍기 결과를 이 초안에 붙여요).
+#[tauri::command]
+pub async fn inv_act_begin_scan(core: Core<'_>) -> Answer {
+    let core = core_of(&core)?;
+    tauri::async_runtime::spawn_blocking(move || core.act_begin_scan().map(|_| Value::Null).map_err(shown))
+        .await
+        .map_err(|_| join_failed())?
+}
+
+/// 찍기 결과를 [찍어서 처리] 초안에 붙여요.
+#[tauri::command]
+pub async fn inv_act_attach(core: Core<'_>, scan: Value) -> Answer {
+    let core = core_of(&core)?;
+    tauri::async_runtime::spawn_blocking(move || core.act_attach(scan).map(to_value).map_err(shown))
+        .await
+        .map_err(|_| join_failed())?
 }
