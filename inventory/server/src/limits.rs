@@ -61,6 +61,10 @@ pub const OFFSET_FLAG_MS: i64 = 5 * MINUTE_MS;
 pub const RECENT_MS: i64 = 14 * DAY_MS;
 /// 시험 묶음은 6시간 뒤에 반려해요.
 pub const TEST_BATCH_MS: i64 = 6 * HOUR_MS;
+/// 고객분출이 이만큼 넘게 이어지면 확인할 것에 나와요(4일, 2단계 약속 0-3).
+pub const CUSTOMER_OUT_CHECK_MS: i64 = 4 * DAY_MS;
+/// 보낸 지 이만큼 넘었는데 남은 폰이 있으면 늦은 이동이에요(24시간, 2단계 약속 0-3).
+pub const MOVE_LATE_MS: i64 = 24 * HOUR_MS;
 
 /// 남은 디스크가 이보다 적으면 사진을 받지 않아요(2GB).
 pub const DISK_MIN: u64 = 2_147_483_648;

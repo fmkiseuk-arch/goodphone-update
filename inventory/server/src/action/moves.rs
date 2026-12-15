@@ -1,4 +1,4 @@
-//! 이동(설계 6장 · 2단계 약속 1-5·1-7·2-4): 폰클 이름, 이동 상태 계산, 앱의 받을 이동 목록.
+//! 이동(설계 6장 · 2단계 약속 1-5·1-7·2-4·3-3): 폰클 이름, 이동 상태 계산, 앱의 받을 이동 목록, PC 이동 목록·보기.
 
 use super::look::{kst_day, stored_place};
 use crate::auth::key::{self, Key, Person};
@@ -6,11 +6,13 @@ use crate::error::ApiError;
 use crate::events::Role;
 use crate::http::gate::Gate;
 use crate::http::scope::{ApiResult, Out};
+use crate::limits::{MOVE_LATE_MS, RECENT_MS};
 use crate::models;
+use crate::pc::view::pc_model;
 use crate::work;
 use crate::St;
 use axum::extract::State;
-use rusqlite::{params, Connection};
+use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::{json, Value};
 
 /// 이동의 폰클 이름(약속 1-5): 보낸 곳이 본점이면 `출고`, 받을 곳이 본점이면 `회수`(아직 남은 폰이 있으면
@@ -164,4 +166,159 @@ pub async fn incoming(_: Gate, key: Key, State(st): State<St>) -> ApiResult {
         .read(move |c| incoming_of(c, &person, role, now))
         .await?;
     Ok(Out(v))
+}
+
+/// PC 이동 줄의 이동 칸.
+struct PcMove {
+    move_id: String,
+    from: i64,
+    to: i64,
+    sent_at: i64,
+    sent_by: String,
+    note: Option<String>,
+    test: bool,
+}
+
+/// 이동에 든 폰 한 대와 결과.
+struct PcUnit {
+    unit_id: i64,
+    brand: String,
+    number: String,
+    model_id: Option<i64>,
+    result: Option<String>,
+    result_at: Option<i64>,
+}
+
+const PC_MOVE_COLUMNS: &str =
+    "m.move_id, m.from_place_id, m.to_place_id, m.sent_at, m.sent_by, m.note, m.test";
+
+fn pc_move(r: &rusqlite::Row) -> rusqlite::Result<PcMove> {
+    Ok(PcMove {
+        move_id: r.get(0)?,
+        from: r.get(1)?,
+        to: r.get(2)?,
+        sent_at: r.get(3)?,
+        sent_by: r.get(4)?,
+        note: r.get(5)?,
+        test: r.get(6)?,
+    })
+}
+
+fn pc_units(conn: &Connection, move_id: &str) -> rusqlite::Result<Vec<PcUnit>> {
+    let mut stmt = conn.prepare(
+        "SELECT mu.unit_id, u.brand, u.number, u.model_id, mu.result, mu.result_at FROM move_units mu
+         JOIN units u ON u.unit_id = mu.unit_id
+         WHERE mu.move_id = ?1 AND mu.deleted = 0 ORDER BY u.unit_id",
+    )?;
+    let rows = stmt.query_map([move_id], |r| {
+        Ok(PcUnit {
+            unit_id: r.get(0)?,
+            brand: r.get(1)?,
+            number: r.get(2)?,
+            model_id: r.get(3)?,
+            result: r.get(4)?,
+            result_at: r.get(5)?,
+        })
+    })?;
+    rows.collect()
+}
+
+/// PC 이동 한 줄(약속 3-3): 받음(받기·수령 변경·판매)·취소·분실(반품 포함)·남음 수와 상태, 24시간 넘게 남았으면 `late`.
+fn pc_line(conn: &Connection, m: &PcMove, units: &[PcUnit], now: i64) -> rusqlite::Result<Value> {
+    let results: Vec<Option<&str>> = units.iter().map(|u| u.result.as_deref()).collect();
+    let count_of = |want: &[&str]| {
+        results
+            .iter()
+            .filter(|r| r.is_some_and(|r| want.contains(&r)))
+            .count()
+    };
+    let left = results.iter().filter(|r| r.is_none()).count();
+    Ok(json!({
+        "move_id": m.move_id,
+        "phoneclick": phoneclick(conn, m.from, m.to, left > 0)?,
+        "from": place_json(conn, m.from)?,
+        "to": place_json(conn, m.to)?,
+        "sent_at": m.sent_at,
+        "sent_by": m.sent_by,
+        "note": m.note,
+        "count": units.len(),
+        "received": count_of(&["received", "received_other", "sold"]),
+        "cancelled": count_of(&["cancelled"]),
+        "lost": count_of(&["lost", "returned"]),
+        "left": left,
+        "state": state_of(&results),
+        "late": left > 0 && m.sent_at < now - MOVE_LATE_MS,
+        "test": m.test,
+    }))
+}
+
+/// `GET /pc/api/moves?state=`의 답 `{moves}`: 열린 것(남은 폰 있음)은 오래된 것부터, 끝난 것은 마지막 결과가 최근
+/// 14일 안인 것을 최근 것부터. 시험 이동도 `test: true`로 나와요.
+pub fn pc_list(conn: &Connection, done: bool, now: i64) -> rusqlite::Result<Value> {
+    let open = "EXISTS (SELECT 1 FROM move_units mu
+                        WHERE mu.move_id = m.move_id AND mu.result IS NULL AND mu.deleted = 0)";
+    let last = "(SELECT MAX(mu.result_at) FROM move_units mu
+                 WHERE mu.move_id = m.move_id AND mu.deleted = 0)";
+    let sql = if done {
+        format!(
+            "SELECT {PC_MOVE_COLUMNS} FROM moves m WHERE m.deleted = 0 AND NOT {open}
+               AND {last} >= ?1 ORDER BY {last} DESC, m.move_id"
+        )
+    } else {
+        format!(
+            "SELECT {PC_MOVE_COLUMNS} FROM moves m WHERE m.deleted = 0 AND {open}
+             ORDER BY m.sent_at, m.move_id"
+        )
+    };
+    let rows = {
+        let mut stmt = conn.prepare(&sql)?;
+        if done {
+            let rows = stmt.query_map([now - RECENT_MS], pc_move)?;
+            rows.collect::<rusqlite::Result<Vec<_>>>()?
+        } else {
+            let rows = stmt.query_map([], pc_move)?;
+            rows.collect::<rusqlite::Result<Vec<_>>>()?
+        }
+    };
+    let mut moves = Vec::with_capacity(rows.len());
+    for m in &rows {
+        let units = pc_units(conn, &m.move_id)?;
+        moves.push(pc_line(conn, m, &units, now)?);
+    }
+    Ok(json!({ "moves": moves }))
+}
+
+/// `GET /pc/api/moves/{move_id}`: 이동 줄 + `units[{unit_id, brand, number, model, result, result_at}]`. 없으면 `None`.
+pub fn pc_one(conn: &Connection, move_id: &str, now: i64) -> rusqlite::Result<Option<Value>> {
+    let m = conn
+        .query_row(
+            &format!(
+                "SELECT {PC_MOVE_COLUMNS} FROM moves m WHERE m.move_id = ?1 AND m.deleted = 0"
+            ),
+            [move_id],
+            pc_move,
+        )
+        .optional()?;
+    let Some(m) = m else {
+        return Ok(None);
+    };
+    let units = pc_units(conn, &m.move_id)?;
+    let mut v = pc_line(conn, &m, &units, now)?;
+    let mut list = Vec::with_capacity(units.len());
+    for u in &units {
+        let model = match u.model_id {
+            Some(id) => pc_model(conn, id)?,
+            None => None,
+        };
+        list.push(json!({
+            "unit_id": u.unit_id,
+            "brand": u.brand,
+            "number": u.number,
+            "model": model,
+            "result": u.result,
+            "result_at": u.result_at,
+        }));
+    }
+    v["units"] = json!(list);
+    Ok(Some(v))
 }

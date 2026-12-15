@@ -3,6 +3,7 @@
 
 pub mod admin;
 pub mod batches;
+pub mod checks;
 pub mod cost;
 pub mod edit;
 pub mod files;
@@ -11,6 +12,7 @@ pub mod input;
 pub mod login;
 pub mod lookup;
 pub mod models;
+pub mod moves;
 pub mod naming;
 pub mod notices;
 pub mod ops;
@@ -151,6 +153,10 @@ pub fn build() -> (Router<St>, Vec<(&'static str, &'static str)>) {
         .post("/units/{unit_id}/cancel-send", units_out::cancel_send)
         .post("/units/{unit_id}/cancel-out", units_out::cancel_out)
         .post("/units/{unit_id}/place", units_out::fix_place)
+        .get("/moves", moves::list)
+        .get("/moves/{move_id}", moves::get)
+        .get("/checks", checks::list)
+        .post("/checks/{check_id}/done", checks::done)
         .get("/status", ops::status)
         .post("/update-now", ops::update_now)
         .get("/address-qr.svg", qr::address_qr)
