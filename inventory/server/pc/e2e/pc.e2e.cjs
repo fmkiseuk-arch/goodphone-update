@@ -334,6 +334,31 @@ async function main() {
     await page.locator('.lookup-unit', { hasText: '이동중(창동→다산)' })
       .getByRole('button', { name: '보내기 취소', exact: true }).waitFor();
 
+    step = '11-1. 묶음 보기의 한 대 버튼은 누른 뒤 새 상태의 버튼으로';
+    await page.evaluate(id => { location.hash = `#batch/${encodeURIComponent(id)}`; }, batchId);
+    const transitRow = () => page.locator('tr', { hasText: '0000001' });
+    await transitRow().getByRole('button', { name: '불량으로', exact: true }).click();
+    await transitRow().getByRole('button', { name: '정상으로', exact: true }).waitFor({ timeout: 5_000 });
+    await transitRow().getByRole('button', { name: '정상으로', exact: true }).click();
+    await transitRow().getByRole('button', { name: '불량으로', exact: true }).waitFor({ timeout: 5_000 });
+
+    step = '11-2. 번호 찾기의 한 대 버튼 뒤 화면 자리와 찾은 번호가 그대로';
+    await page.evaluate(() => { location.hash = '#lookup/0000002,0000001'; });
+    const movingBlock = page.locator('.lookup-unit', { hasText: '이동중(창동→다산)' });
+    const toDefect = movingBlock.getByRole('button', { name: '불량으로', exact: true });
+    await toDefect.scrollIntoViewIfNeeded();
+    // 찾은 뒤 글 칸을 바꿔도, 버튼 뒤 다시 그리기는 처음 찾은 번호로 해요.
+    const atY = await page.evaluate(() => {
+      document.getElementById('lookup-text').value = '0000009';
+      return window.scrollY;
+    });
+    check(atY > 0, '번호 찾기 결과가 길지 않아서 내려가지 않아요');
+    await toDefect.click();
+    await page.locator('.lookup-results h3', { hasText: '0000002' }).waitFor({ timeout: 5_000 });
+    await movingBlock.getByRole('button', { name: '정상으로', exact: true }).waitFor({ timeout: 5_000 });
+    const afterY = await page.evaluate(() => window.scrollY);
+    check(afterY === atY, `한 대 버튼 뒤 화면이 ${atY} → ${afterY}로 튀었어요`);
+
     step = '10. 끼워 넣기·CSP·오류';
     check((await page.evaluate(() => window.__gp_pwned)) === undefined, '나쁜 글이 실행됐어요');
     const csp = await page.evaluate(() => window.__gp_csp.length);

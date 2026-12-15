@@ -1,6 +1,6 @@
 // 번호 찾기: 번호마다 그 번호의 모든 폰과 기록을 보여 줘요(입고가·결제·사진까지).
 import { api } from './api.js';
-import { h, clear } from './dom.js';
+import { h } from './dom.js';
 import {
   splitNumbers, unitStateText, modelText, carrierText, supplierText, fmtWon, eventLine,
 } from './logic.js';
@@ -12,7 +12,7 @@ function costText(u) {
   return u.state === 'stock' ? '원가 대기' : '없음';
 }
 
-function unitBlock(u, ctx, find) {
+function unitBlock(u, ctx, again) {
   const rows = [
     ['상태', unitStateText(u)],
     ['모델', modelText(u.model)],
@@ -31,8 +31,8 @@ function unitBlock(u, ctx, find) {
       h('tr', {}, h('th', {}, '사진'), h('td', { class: 'photos' }, photos.length ? photos : '없음')))),
     h('div', { class: 'row' },
       h('button', { type: 'button', on: { click: () => ctx.go(`#batch/${u.batch_id}`) } }, '묶음 보기')),
-    // 한 대 버튼: 누른 뒤엔 성공이든 실패든 같은 번호로 다시 찾아 새 상태를 보여 줘요.
-    unitActionBar(u, ctx, { onDone: () => find() }),
+    // 한 대 버튼: 누른 뒤엔 성공이든 실패든 지난번에 찾은 번호로 다시 찾아 새 상태를 보여 줘요(화면 자리는 그대로).
+    unitActionBar(u, ctx, { onDone: () => again() }),
     (u.events || []).length
       ? h('ul', { class: 'events' }, u.events.map(ev => h('li', {}, eventLine(ev))))
       : h('p', { class: 'empty' }, '기록이 없어요'));
@@ -42,23 +42,39 @@ function unitBlock(u, ctx, find) {
 export async function renderLookup(root, ctx) {
   const text = h('textarea', { id: 'lookup-text', rows: 6, placeholder: '번호를 한 줄에 하나씩(쉼표로 나눠도 돼요)' });
   const out = h('div', { class: 'lookup-results' });
-  const find = async () => {
-    clear(out);
-    const numbers = splitNumbers(text.value);
-    if (!numbers.length) {
-      out.append(h('p', { class: 'error' }, '번호를 넣어 주세요'));
-      return;
-    }
+  let searched = [];
+  let gen = 0;
+  /** 번호들을 찾아 결과를 한 번에 바꿔요(다 받은 뒤 바꿔서 그 사이 화면이 줄지 않아요). 늦게 온 예전 답은 버려요. */
+  const show = async (numbers, keepScroll) => {
+    const my = ++gen;
+    const y = window.scrollY;
+    let nodes;
     try {
       const r = await api('POST', '/lookup', { numbers });
+      nodes = [];
       for (const res of r.results || []) {
-        out.append(h('h3', {}, res.query));
-        if (!res.units.length) out.append(h('p', { class: 'empty' }, '찾지 못했어요'));
-        else out.append(...res.units.map(u => unitBlock(u, ctx, find)));
+        nodes.push(h('h3', {}, res.query));
+        if (!res.units.length) nodes.push(h('p', { class: 'empty' }, '찾지 못했어요'));
+        else nodes.push(...res.units.map(u => unitBlock(u, ctx, again)));
       }
     } catch (e) {
-      out.append(h('p', { class: 'error' }, e.message));
+      nodes = [h('p', { class: 'error' }, e.message)];
     }
+    if (my !== gen) return;
+    out.replaceChildren(...nodes);
+    if (keepScroll) window.scrollTo(0, y);
+  };
+  // 한 대 버튼 뒤: 글 칸이 아니라 지난번에 찾은 번호로 다시 찾고 화면 자리를 지켜요.
+  const again = () => show(searched, true);
+  const find = async () => {
+    const numbers = splitNumbers(text.value);
+    if (!numbers.length) {
+      gen += 1;
+      out.replaceChildren(h('p', { class: 'error' }, '번호를 넣어 주세요'));
+      return;
+    }
+    searched = numbers;
+    await show(numbers, false);
   };
   root.append(
     h('label', { for: 'lookup-text' }, '번호'),

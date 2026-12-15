@@ -357,12 +357,13 @@ export async function renderBatch(root, ctx) {
       h('td', {}, manualCell),
       h('td', {}, removeBtn, undoBtn, undoArea,
         // 한 대 버튼. 확인 대기·재고의 불량은 위 칸의 표시로 바꿔요. 반품 거래처의 처음 값은 이 묶음의 거래처예요.
+        // 누른 뒤엔 묶음을 다시 그려요: 누른 버튼에 커서가 남아 putUnit이 이 칸을 건너뛰면 옛 버튼이 남고,
+        // 판매됨·예전에 나감 같은 머리 표시도 바뀔 수 있어서요.
         unitActionBar(u, ctx, {
           skip: live ? ['defect'] : [],
           supplierId: view.supplier ? view.supplier.supplier_id : null,
-          onDone: async r => {
-            if (r && r.unit_id === u.unit_id && putUnit(r)) await refreshAside();
-            else await reload();
+          onDone: async () => {
+            await reload();
             ctx.refreshTitle();
           },
         })));
