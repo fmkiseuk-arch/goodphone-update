@@ -21,6 +21,7 @@ pub mod qr;
 pub mod record;
 pub mod session;
 pub mod setup;
+pub mod stock;
 pub mod units_out;
 pub mod view;
 
@@ -157,6 +158,8 @@ pub fn build() -> (Router<St>, Vec<(&'static str, &'static str)>) {
         .get("/moves/{move_id}", moves::get)
         .get("/checks", checks::list)
         .post("/checks/{check_id}/done", checks::done)
+        .get("/stock", stock::table)
+        .get("/stock/units", stock::units)
         .get("/status", ops::status)
         .post("/update-now", ops::update_now)
         .get("/address-qr.svg", qr::address_qr)

@@ -8,7 +8,7 @@ use goodphone_server::pc;
 use goodphone_server::testkit::{body, seed, Http, Resp, TestServer};
 use serde_json::{json, Value};
 
-const ROUTES: [&str; 58] = [
+const ROUTES: [&str; 60] = [
     "POST /login",
     "POST /login/wait",
     "POST /logout",
@@ -69,6 +69,9 @@ const ROUTES: [&str; 58] = [
     "GET /moves/{move_id}",
     "GET /checks",
     "POST /checks/{check_id}/done",
+    // 2단계 약속 3-1·3-2: 모델별 현황.
+    "GET /stock",
+    "GET /stock/units",
 ];
 
 /// 관리자만 되는 19줄.

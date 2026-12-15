@@ -50,7 +50,7 @@ const VERSION: (&str, &str) = ("X-Gp-App-Version", "0.1.0");
 const BATCHES: &str = "/api/v1/batches";
 const OK: (u16, &str) = (200, "");
 /// 약속 2-1의 앱 주소 표.
-const CONTRACT_ROUTES: [(&str, &str); 15] = [
+const CONTRACT_ROUTES: [(&str, &str); 16] = [
     ("GET", "/hello"),
     ("POST", "/login"),
     ("POST", "/login/wait"),
@@ -67,6 +67,7 @@ const CONTRACT_ROUTES: [(&str, &str); 15] = [
     ("POST", "/actions"),
     ("POST", "/look"),
     ("GET", "/moves/incoming"),
+    ("GET", "/stock"),
 ];
 
 /// 주소 하나의 견본 답. `pattern`은 `route_list()`의 글 그대로예요.
@@ -661,6 +662,23 @@ fn samples(ts: &TestServer) -> Vec<Sample> {
         "moves/incoming(개통실)",
         OK,
         office.get("/api/v1/moves/incoming"),
+    );
+    // 2단계 모델 찾기: 값을 넣어 둔 폰의 모델(줄에 입고가·결제가 없어야 해요).
+    keep(
+        &mut out,
+        "GET",
+        "/stock",
+        "stock(직원)",
+        OK,
+        staff.get("/api/v1/stock?q=T017%20%EB%B8%94%EB%9E%99"),
+    );
+    keep(
+        &mut out,
+        "GET",
+        "/stock",
+        "stock(개통실)",
+        OK,
+        office.get("/api/v1/stock?q=SM-T017"),
     );
     // 2단계 일: 값을 넣어 둔 창동 재고를 팔아요(답과 영수증에 금지 칸이 없어야 해요). 다산 재고는 막혀요.
     let mut sell = ts.action_body("sell", &[PRICED], json!({}));

@@ -31,6 +31,7 @@ pub mod photos;
 pub mod restore;
 pub mod selftest;
 pub mod setup;
+pub mod stock;
 #[cfg(feature = "testkit")]
 pub mod testkit;
 pub mod update;

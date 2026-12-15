@@ -65,6 +65,11 @@ pub const TEST_BATCH_MS: i64 = 6 * HOUR_MS;
 pub const CUSTOMER_OUT_CHECK_MS: i64 = 4 * DAY_MS;
 /// 보낸 지 이만큼 넘었는데 남은 폰이 있으면 늦은 이동이에요(24시간, 2단계 약속 0-3).
 pub const MOVE_LATE_MS: i64 = 24 * HOUR_MS;
+/// 모델 찾기 `q`: 빈칸을 뺀 글자 수 2~40(2단계 약속 0-2).
+pub const STOCK_Q_MIN: usize = 2;
+pub const STOCK_Q_MAX: usize = 40;
+/// 모델 찾기 답의 줄 수(넘으면 `more: true`, 2단계 약속 0-2).
+pub const STOCK_ROWS_MAX: usize = 50;
 
 /// 남은 디스크가 이보다 적으면 사진을 받지 않아요(2GB).
 pub const DISK_MIN: u64 = 2_147_483_648;
