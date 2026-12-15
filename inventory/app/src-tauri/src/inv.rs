@@ -385,3 +385,10 @@ pub async fn inv_stock(core: Core<'_>, q: String) -> Answer {
     let core = core_of(&core)?;
     tauri::async_runtime::spawn_blocking(move || core.stock_search(&q).map_err(shown)).await.map_err(|_| join_failed())?
 }
+
+/// 받은 보내기 일의 카톡 글(받은 `send` 줄이 아니면 `null`).
+#[tauri::command]
+pub async fn inv_kakao_move(core: Core<'_>, action_id: String) -> Answer {
+    let core = core_of(&core)?;
+    tauri::async_runtime::spawn_blocking(move || Ok(to_value(core.kakao_move(&action_id)))).await.map_err(|_| join_failed())?
+}

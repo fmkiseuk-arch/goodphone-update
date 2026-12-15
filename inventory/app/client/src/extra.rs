@@ -2,7 +2,7 @@
 
 use crate::address::address_ok;
 use crate::http::{shown, Api, Key, Shown};
-use crate::outbox::{source_of, State};
+use crate::outbox::{source_of, RowKind, State};
 use crate::session::{hello_ok, kst_date, kst_md_hm, AppCore, Work};
 use crate::text::normalize_number;
 use crate::{build_domain, APP_VERSION};
@@ -153,6 +153,39 @@ impl AppCore {
         let header = kakao_header(answer, &it.body, &lists);
         let listed: Vec<Listed> =
             it.body.get("units").and_then(Value::as_array).map(|a| a.iter().map(listed_of).collect()).unwrap_or_default();
+        Some(format!("{header}\n\n{}", share_text(&listed, &analyze_live(&[]))))
+    }
+
+    /// 받은 보내기 일의 카톡 글(설계 4-4): 머리 한 줄 + 빈 줄 + 0단계와 같은 번호 목록. 받은 `send` 줄이 아니면 `None`.
+    pub fn kakao_move(&self, action_id: &str) -> Option<String> {
+        let it = self.item(action_id)?;
+        if it.kind != RowKind::Action || it.state != State::Received || it.body.get("kind").and_then(Value::as_str) != Some("send") {
+            return None;
+        }
+        let answer = it.answer.as_ref()?;
+        let name_of = |k: &str, none: &str| {
+            answer.get(k).and_then(|p| p.get("name")).and_then(Value::as_str).filter(|n| !n.is_empty()).unwrap_or(none).to_string()
+        };
+        let units: Vec<Value> = it.body.get("units").and_then(Value::as_array).cloned().unwrap_or_default();
+        let count = answer.get("count").and_then(Value::as_u64).unwrap_or(units.len() as u64);
+        let label = answer.get("done_label").and_then(Value::as_str).unwrap_or("");
+        let at = answer.get("done_at").and_then(Value::as_i64).map(kst_md_hm).unwrap_or_default();
+        let header = format!("[이동] {} → {} · {label} · {at} · {count}대", name_of("place", "보낸 곳"), name_of("to_place", "받을 곳"));
+        let listed: Vec<Listed> = units
+            .iter()
+            .map(|u| {
+                let number = u.get("number").and_then(Value::as_str).unwrap_or("").to_string();
+                Listed {
+                    brand: if u.get("brand").and_then(Value::as_str) == Some("apple") { "아이폰" } else { "갤럭시" }.into(),
+                    name: it.names.get(&number).cloned(),
+                    number,
+                    source: "자동".into(),
+                    original: None,
+                    code: None,
+                    doubt: None,
+                }
+            })
+            .collect();
         Some(format!("{header}\n\n{}", share_text(&listed, &analyze_live(&[]))))
     }
 

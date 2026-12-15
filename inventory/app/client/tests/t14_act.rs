@@ -5,6 +5,7 @@ use goodphone_client::act::{group_rows, offline_rows, units_from_scan, ActReques
 use goodphone_client::ids::uuid_v4;
 use goodphone_client::outbox::{item_name, State};
 use goodphone_client::session::{AppCore, LoginOutcome};
+use goodphone_core::{analyze_live, share_text, Listed};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use support::app::{action_ok, draft_with, galaxy, logged_in, me_value, stub_core, supplier_id};
@@ -401,4 +402,54 @@ fn shared_phone_action_key() {
     let out = core.act(req(&other, "customer_back", &["0000002"])).unwrap();
     assert_eq!(out["row"]["state"], "needs_fix");
     assert_eq!(core.item(&other).unwrap().fix.unwrap().code, "forbidden");
+}
+
+const A2: &str = "00000000-0000-4000-8000-0000000000a2";
+
+/// 받은 `send` 줄(창동 → 다산, 2대: 이름 있는 아이폰 · 이름 없는 갤럭시).
+fn send_req(id: &str) -> ActRequest {
+    let mut r = req(id, "send", &[]);
+    r.units = vec![
+        ActUnit { brand: "apple".into(), number: "testsn0001".into(), name: Some("아이폰 17 블랙 256GB".into()) },
+        ActUnit { brand: "samsung".into(), number: "0000002".into(), name: None },
+    ];
+    r.to_place_id = Some(5);
+    r
+}
+
+#[test]
+fn kakao_move_text() {
+    let mut ok = action_ok(A1, "send");
+    ok["count"] = json!(2);
+    ok["to_place"] = json!({"place_id":5,"name":"다산"});
+    ok["move_id"] = json!(A1);
+    ok["phoneclick"] = json!("이동");
+    let s = Stub::start(vec![Reply::json(200, ok), Reply::json(200, action_ok(A2, "sell"))]);
+    let t = TempDir::new();
+    let core = stub_core(&s.base(), t.path(), TestClock::at(T0));
+    assert_eq!(core.act(send_req(A1)).unwrap()["row"]["state"], "received");
+    let listed = |brand: &str, number: &str, name: Option<&str>| Listed {
+        brand: brand.into(),
+        number: number.into(),
+        source: "자동".into(),
+        original: None,
+        name: name.map(str::to_string),
+        code: None,
+        doubt: None,
+    };
+    let want_list = vec![listed("아이폰", "TESTSN0001", Some("아이폰 17 블랙 256GB")), listed("갤럭시", "0000002", None)];
+    let want = format!("[이동] 창동 → 다산 · 다산 김시험 · 12/4 14:05 · 2대\n\n{}", share_text(&want_list, &analyze_live(&[])));
+    assert_eq!(core.kakao_move(A1).as_deref(), Some(want.as_str()));
+    // 받은 판매 줄 · 없는 줄은 글이 없어요.
+    assert_eq!(core.act(req(A2, "sell", &["0000003"])).unwrap()["row"]["state"], "received");
+    assert!(core.kakao_move(A2).is_none());
+    assert!(core.kakao_move("없는-일").is_none());
+}
+
+#[test]
+fn kakao_move_none_while_sending() {
+    let t = TempDir::new();
+    let core = stub_core(&closed_base(), t.path(), TestClock::at(T0));
+    assert_eq!(core.act(send_req(A1)).unwrap()["row"]["state"], "sending");
+    assert!(core.kakao_move(A1).is_none());
 }

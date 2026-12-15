@@ -155,8 +155,11 @@ function showResult(b, r, ctx) {
   ctx.box.hidden = true;
   fill(ctx.result);
   if (row.state === 'received') {
-    fill(ctx.buttons);
     say(ctx.msgEl, `${baseLabel(b)} ${n}대 했어요`, '');
+    // 받은 보내기만: 받는 매장에 보낼 카톡 글(설계 4-4).
+    fill(ctx.buttons, b.kind === 'send' && row.batch_id
+      ? h('button', { onclick: () => kakaoMove(row.batch_id, ctx) }, '카톡으로 보내기')
+      : null);
   } else if (row.state === 'needs_fix') {
     const fix = row.fix || {};
     const units = Array.isArray(fix.units) ? fix.units.filter((u) => u && typeof u === 'object') : [];
@@ -171,6 +174,23 @@ function showResult(b, r, ctx) {
   } else {
     fill(ctx.buttons);
     say(ctx.msgEl, b.kind === 'send' ? QUEUED_SEND : QUEUED, '');
+  }
+}
+
+/** 받은 보내기의 [카톡으로 보내기]: Rust가 만든 글을 공유 창으로 보내고 복사도 해 둬요. 알림 글은 결과 칸에 써요. */
+async function kakaoMove(actionId, ctx) {
+  const note = h('p', { class: 'small' });
+  fill(ctx.result, note);
+  try {
+    const text = await call('inv_kakao_move', { actionId });
+    if (!text) {
+      say(note, '보낼 글을 만들지 못했어요');
+      return;
+    }
+    await scanner('share', { text, paths: [], title: '이동 카톡으로 보내기', copy: true });
+    say(note, '보낼 곳을 골라 주세요. 글은 복사도 해 뒀어요', '');
+  } catch (e) {
+    say(note, e.message);
   }
 }
 

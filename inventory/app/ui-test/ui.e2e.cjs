@@ -456,6 +456,37 @@ async function main() {
     acts = (await calls()).filter((c) => c.name === 'inv_act');
     check(acts.length === 2 && acts[1].args.req.kind === 'take_over' && acts[1].args.req.reason === '손님이 이 매장에서 삼', `옮기기 일이 달라요: ${JSON.stringify(acts[1])}`);
     await clean(step);
+    // 보내기 뒤 [카톡으로 보내기](설계 4-4): 받은 보내기만 단추가 나와요
+    const sendTo = async (sending) => {
+      await open('act');
+      await visible('inv-home');
+      if (sending) await page.evaluate(() => { window.__fakeState.actSending = true; });
+      await button('찍어서 처리').click();
+      await actRows.nth(10).waitFor();
+      const row = page.locator('#act-rows article.act-row[data-group="stock_here"]');
+      await row.getByRole('button', { name: '다른 매장으로 보내기', exact: true }).click();
+      await row.locator('select').selectOption({ label: '본점' });
+      await row.getByRole('button', { name: '보내기', exact: true }).click();
+      await actConfirm.waitFor({ state: 'visible' });
+      await actConfirm.getByRole('button', { name: '확인', exact: true }).click();
+      return row;
+    };
+    let sendRow = await sendTo(false);
+    await sendRow.getByText('다른 매장으로 보내기 1대 했어요').waitFor();
+    await sendRow.getByRole('button', { name: '카톡으로 보내기', exact: true }).click();
+    await sendRow.getByText('보낼 곳을 골라 주세요. 글은 복사도 해 뒀어요').waitFor();
+    const sendAct = (await calls()).find((c) => c.name === 'inv_act');
+    check(sendAct && sendAct.args.req.kind === 'send' && sendAct.args.req.to_place_id === 1, `보내기 일이 달라요: ${JSON.stringify(sendAct)}`);
+    const moveKakao = (await calls()).filter((c) => c.name === 'inv_kakao_move');
+    check(moveKakao.length === 1 && moveKakao[0].args.actionId === sendAct.args.req.action_id, `inv_kakao_move 부름: ${JSON.stringify(moveKakao)}`);
+    const shares = (await calls()).filter((c) => c.name === 'plugin:boxscan|share');
+    check(shares.length === 1 && String(shares[0].args.text).startsWith('[이동]') && shares[0].args.copy === true, `이동 카톡 글: ${JSON.stringify(shares)}`);
+    await clean(step);
+    // 보내는 중이면 단추 없이 직접 알리라는 글
+    sendRow = await sendTo(true);
+    await sendRow.getByText('보내기 대기에 넣었어요(연결되면 보내요). 카톡은 받는 매장에 직접 알려 주세요').waitFor();
+    check((await sendRow.getByRole('button', { name: '카톡으로 보내기', exact: true }).count()) === 0, '보내는 중인데 [카톡으로 보내기]가 있어요');
+    await clean(step);
 
     step = '21. 못 닿으면 판매만';
     await open('act-offline');

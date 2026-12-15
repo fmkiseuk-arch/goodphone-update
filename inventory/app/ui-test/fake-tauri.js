@@ -155,7 +155,10 @@
       return id;
     },
     inv_look: () => actView(),
-    inv_act: ({ req }) => actAnswer(req, false),
+    // state.actSending을 켜면 일이 보내는 중으로 남아요(서버에 못 닿음).
+    inv_act: ({ req }) => actAnswer(req, !!state.actSending),
+    // 받은 보내기 일의 카톡 글(Rust kakao_move 모양).
+    inv_kakao_move: () => `[이동] 창동 → 다산 · 창동 김시험 · 12/4 14:05 · 1대\n\n1. ${SM}\n\n0000001\n\n모델별 대수\n· ${SM} 1대`,
     inv_incoming: () => ({ place: { place_id: 3, name: '창동' }, note: null, moves: [] }),
     // 모델 찾기: Rust(stock_query)처럼 빈칸 뺀 두 글자가 안 되면 거절해요. 줄 글은 stock_lines가 만든 모양 그대로예요.
     inv_stock: ({ q }) => (String(q).replace(/\s/g, '').length < 2
