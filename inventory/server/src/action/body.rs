@@ -25,6 +25,8 @@ pub struct ActionIn {
     pub done_at: i64,
     pub clock_offset_ms: i64,
     pub seen_place_id: Option<i64>,
+    /// PC 반품의 거래처(앱 본문에는 없어요).
+    pub supplier_id: Option<i64>,
 }
 
 fn bad(field: &str) -> ApiError {
@@ -114,5 +116,6 @@ pub fn parse(raw: &Value) -> Result<ActionIn, ApiError> {
         done_at,
         clock_offset_ms,
         seen_place_id,
+        supplier_id: None,
     })
 }

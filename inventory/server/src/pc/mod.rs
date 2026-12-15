@@ -19,6 +19,7 @@ pub mod qr;
 pub mod record;
 pub mod session;
 pub mod setup;
+pub mod units_out;
 pub mod view;
 
 use crate::St;
@@ -145,6 +146,11 @@ pub fn build() -> (Router<St>, Vec<(&'static str, &'static str)>) {
         .post("/batches/{batch_id}/undo-confirm", admin::undo_confirm)
         .post("/batches/{batch_id}/undo-reject", admin::undo_reject_batch)
         .post("/units/{unit_id}/undo-reject", admin::undo_reject_unit)
+        .post("/units/{unit_id}/return", units_out::return_unit)
+        .post("/units/{unit_id}/lost", units_out::lost)
+        .post("/units/{unit_id}/cancel-send", units_out::cancel_send)
+        .post("/units/{unit_id}/cancel-out", units_out::cancel_out)
+        .post("/units/{unit_id}/place", units_out::fix_place)
         .get("/status", ops::status)
         .post("/update-now", ops::update_now)
         .get("/address-qr.svg", qr::address_qr)

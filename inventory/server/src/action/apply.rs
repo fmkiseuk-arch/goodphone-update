@@ -11,10 +11,12 @@ use super::{Doer, Kind};
 use crate::clock::kst_md;
 use crate::db::settings::SettingsCache;
 use crate::error::{ApiError, Code};
-use crate::events::{self, NewEvent, Role};
+use crate::events::{self, Actor, NewEvent, Role};
 use crate::intake::arrows::recompute_batch_state;
+use crate::intake::judge;
 use crate::intake::judge::ro;
 use crate::intake::register::usable_place;
+use crate::numbers;
 use rusqlite::types::Type;
 use rusqlite::{params, Connection, OptionalExtension, Transaction};
 use serde_json::{json, Map, Value};
@@ -72,13 +74,37 @@ struct Found {
     out_at: Option<i64>,
     /// 이동중이면 그 이동 번호.
     move_id: Option<String>,
+    /// 나가기 전 상태·위치(나감 취소에 써요).
+    prev_state: Option<String>,
+    prev_place_id: Option<i64>,
+    /// 이 폰을 마지막으로 바꾼 일.
+    last_action_id: Option<String>,
 }
 
-const FOUND_SELECT: &str = "SELECT unit_id, batch_id, state, place_id, to_place_id, out_kind,
+const FOUND_COLUMNS: &str = "SELECT unit_id, batch_id, state, place_id, to_place_id, out_kind,
         confirmed_at IS NOT NULL, defect, CASE WHEN state = 'out' THEN COALESCE(out_at, state_at) END,
-        move_id
-    FROM units
-    WHERE brand = ?1 AND number = ?2 AND test = ?3 AND deleted = 0";
+        move_id, prev_state, prev_place_id, last_action_id
+    FROM units";
+
+fn found_row(r: &rusqlite::Row) -> rusqlite::Result<Found> {
+    Ok(Found {
+        unit_id: r.get(0)?,
+        batch_id: r.get(1)?,
+        now: UnitNow {
+            state: r.get(2)?,
+            place_id: r.get(3)?,
+            to_place_id: r.get(4)?,
+            out_kind: r.get(5)?,
+            confirmed: r.get(6)?,
+            defect: r.get(7)?,
+        },
+        out_at: r.get(8)?,
+        move_id: r.get(9)?,
+        prev_state: r.get(10)?,
+        prev_place_id: r.get(11)?,
+        last_action_id: r.get(12)?,
+    })
+}
 
 fn find(
     conn: &Connection,
@@ -90,24 +116,12 @@ fn find(
         " AND state IN ('pending','stock','transit','customer_out')",
         " AND state = 'out'",
     ] {
-        let sql = format!("{FOUND_SELECT}{which} ORDER BY unit_id DESC LIMIT 1");
+        let sql = format!(
+            "{FOUND_COLUMNS} WHERE brand = ?1 AND number = ?2 AND test = ?3 AND deleted = 0{which}
+             ORDER BY unit_id DESC LIMIT 1"
+        );
         let found = conn
-            .query_row(&sql, params![brand, number, test], |r| {
-                Ok(Found {
-                    unit_id: r.get(0)?,
-                    batch_id: r.get(1)?,
-                    now: UnitNow {
-                        state: r.get(2)?,
-                        place_id: r.get(3)?,
-                        to_place_id: r.get(4)?,
-                        out_kind: r.get(5)?,
-                        confirmed: r.get(6)?,
-                        defect: r.get(7)?,
-                    },
-                    out_at: r.get(8)?,
-                    move_id: r.get(9)?,
-                })
-            })
+            .query_row(&sql, params![brand, number, test], found_row)
             .optional()?;
         if found.is_some() {
             return Ok(found);
@@ -176,6 +190,10 @@ fn blocked_message(
     let Some(f) = f else {
         return "입고 화면에서 찍어 주세요".to_string();
     };
+    // 철회 재입고는 같은 번호가 살아 있으면 안 돼요(설계 3-1).
+    if kind == Kind::Revive && f.now.state != "out" {
+        return "이 번호는 다른 곳에 살아 있어요".to_string();
+    }
     let u = &f.now;
     let place = names(u.place_id);
     let when = |at: Option<i64>| match at {
@@ -221,14 +239,6 @@ fn blocked_row(
         "message": blocked_message(v, kind, f, names, now_ms),
         "can": can,
     })
-}
-
-/// 이 단계에서 만든 일인지(나머지 종류는 다음 Task에서 더해요).
-fn built(kind: Kind) -> bool {
-    !matches!(
-        kind,
-        Kind::Revive | Kind::Return | Kind::Lost | Kind::CancelOut | Kind::FixPlace
-    )
 }
 
 fn bad(field: &str) -> ApiError {
@@ -279,7 +289,7 @@ struct Ev {
 fn change_unit(
     tx: &Transaction,
     a: &ActionIn,
-    doer: &Doer,
+    actor: &Actor,
     t: i64,
     place: Option<i64>,
     f: &Found,
@@ -476,7 +486,94 @@ fn change_unit(
                 "stock",
             )
         }
-        _ => unreachable!("built()가 막아요"),
+        Kind::Revive => {
+            // 확인 전에 나간 폰은 확인대기로 돌아가요(설계 3-1). 마지막 나감 기록(종류·때)은 그대로 둬요.
+            let back = if u.confirmed { "stock" } else { "pending" };
+            tx.execute(
+                "UPDATE units SET state = ?2, place_id = ?3, state_at = ?4, last_action_id = ?5
+                 WHERE unit_id = ?1",
+                params![f.unit_id, back, here, t, id],
+            )?;
+            (
+                vec![ev(
+                    events::UNIT_REVIVED,
+                    here,
+                    a.reason.clone(),
+                    move_data(Some(u.place_id), None, None),
+                )],
+                back,
+            )
+        }
+        Kind::Return | Kind::Lost => {
+            let (out_kind, kind, result) = if a.kind == Kind::Return {
+                ("return", events::UNIT_RETURNED, "returned")
+            } else {
+                ("lost", events::UNIT_LOST, "lost")
+            };
+            let transit = u.state == "transit";
+            tx.execute(
+                "UPDATE units SET prev_state = state, prev_place_id = place_id, state = 'out', out_kind = ?2,
+                     out_at = ?3, state_at = ?3, to_place_id = NULL, move_id = NULL, last_action_id = ?4
+                 WHERE unit_id = ?1",
+                params![f.unit_id, out_kind, t, id],
+            )?;
+            if transit {
+                close_move_unit(tx, f.unit_id, result, t, id)?;
+            }
+            let mut data = move_data(None, u.to_place_id.filter(|_| transit), mid);
+            if let Some(s) = a.supplier_id {
+                data.insert("supplier_id".to_string(), json!(s));
+            }
+            (vec![ev(kind, u.place_id, a.reason.clone(), data)], "out")
+        }
+        Kind::CancelOut => {
+            // 설계 7장: 확인 전 → 확인대기, 고객분출에서 나갔으면 고객분출, 그 밖 → 재고. 위치는 나가기 전 위치.
+            let back = if !u.confirmed {
+                "pending"
+            } else if f.prev_state.as_deref() == Some("customer_out") {
+                "customer_out"
+            } else {
+                "stock"
+            };
+            let to = f.prev_place_id.unwrap_or(u.place_id);
+            if let Some(out_action) = &f.last_action_id {
+                tx.execute(
+                    "UPDATE move_units SET result = 'cancelled', result_at = ?3, result_action_id = ?4
+                     WHERE unit_id = ?1 AND result IN ('returned','lost') AND result_action_id = ?2",
+                    params![f.unit_id, out_action, t, id],
+                )?;
+            }
+            tx.execute(
+                "UPDATE units SET state = ?2, place_id = ?3, prev_state = NULL, prev_place_id = NULL,
+                     out_kind = NULL, out_at = NULL, state_at = ?4, last_action_id = ?5
+                 WHERE unit_id = ?1",
+                params![f.unit_id, back, to, t, id],
+            )?;
+            let mut data = Map::new();
+            data.insert("prev_state".to_string(), json!(f.prev_state));
+            if let Some(k) = &u.out_kind {
+                data.insert("out_kind".to_string(), json!(k));
+            }
+            (
+                vec![ev(events::OUT_CANCELLED, to, a.reason.clone(), data)],
+                back,
+            )
+        }
+        Kind::FixPlace => {
+            tx.execute(
+                "UPDATE units SET place_id = ?2, state_at = ?3, last_action_id = ?4 WHERE unit_id = ?1",
+                params![f.unit_id, here, t, id],
+            )?;
+            (
+                vec![ev(
+                    events::UNIT_PLACE_FIXED,
+                    here,
+                    a.reason.clone(),
+                    move_data(Some(u.place_id), None, None),
+                )],
+                u.state.as_str(),
+            )
+        }
     };
     for e in evs {
         // 사유 칸을 다른 글이 쓰면 보낸 사유는 비고와 함께 data에 남겨요(PC만 봐요).
@@ -497,7 +594,7 @@ fn change_unit(
                 kind: e.kind,
                 batch_id: Some(&f.batch_id),
                 unit_id: Some(f.unit_id),
-                actor: &doer.actor(),
+                actor,
                 place_id: Some(e.place_id),
                 reason: e.reason.as_deref(),
                 data: data.as_ref(),
@@ -570,9 +667,6 @@ pub fn run(
             continue;
         }
         if let Some(f) = f {
-            if !built(a.kind) {
-                return Err(ApiError::of(Code::BadRequest).field("kind"));
-            }
             found.push((brand, number, f));
         }
     }
@@ -611,7 +705,7 @@ pub fn run(
     let mut units = Vec::with_capacity(found.len());
     let mut batches = BTreeSet::new();
     for (brand, number, f) in &found {
-        let after = change_unit(tx, a, doer, at.t, place, f)?;
+        let after = change_unit(tx, a, &doer.actor(), at.t, place, f)?;
         batches.insert(f.batch_id.clone());
         units.push(json!({ "brand": brand, "number": number, "state": after }));
     }
@@ -622,6 +716,7 @@ pub fn run(
     let check_kind = match a.kind {
         Kind::TakeOver => Some("take_over"),
         Kind::ReceiveOther => Some("receive_other"),
+        Kind::Revive => Some("revive"),
         _ => None,
     };
     if let Some(kind) = check_kind {
@@ -717,4 +812,128 @@ pub fn run(
     )?;
     checks::resolve_by_action(tx, &a.action_id, at.received_at)?;
     Ok(Outcome::Done(reply))
+}
+
+/// PC 한 대 버튼의 요청(약속 3-1).
+pub struct PcAsk {
+    pub kind: Kind,
+    pub unit_id: i64,
+    pub reason: String,
+    /// 반품의 거래처(없으면 그 폰의 입고 거래처).
+    pub supplier_id: Option<i64>,
+    /// 위치 고치기의 고른 위치.
+    pub place_id: Option<i64>,
+}
+
+/// PC 한 대 버튼 하나를 한 트랜잭션 안에서 적용하고 일 번호를 돌려줘요(약속 3-1). 없는 폰은 404, 지금 상태로
+/// 안 되면 409 `bad_state`, 나감 취소인데 그 번호가 살아 있으면 409 `number_alive`예요. 일 줄은 출처 `pc`,
+/// 영수증 없이 남겨요.
+pub fn run_pc(tx: &Transaction, actor: &Actor, ask: &PcAsk, now: i64) -> Result<String, ApiError> {
+    let sql = format!("{FOUND_COLUMNS} WHERE unit_id = ?1 AND deleted = 0");
+    let f = tx
+        .query_row(&sql, [ask.unit_id], found_row)
+        .optional()?
+        .ok_or_else(|| ApiError::of(Code::NotFound))?;
+    let (brand, number, test, batch_supplier): (String, String, bool, Option<i64>) = tx.query_row(
+        "SELECT u.brand, u.number, u.test, b.supplier_id FROM units u
+         JOIN batches b ON b.batch_id = u.batch_id WHERE u.unit_id = ?1",
+        [ask.unit_id],
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+    )?;
+    let state = f.now.state.as_str();
+    let allowed = match ask.kind {
+        Kind::Return | Kind::Lost => matches!(state, "stock" | "customer_out" | "transit"),
+        Kind::CancelSend => state == "transit",
+        Kind::CancelOut => state == "out",
+        Kind::FixPlace => matches!(state, "stock" | "pending"),
+        _ => false,
+    };
+    if !allowed {
+        return Err(ApiError::of(Code::BadState));
+    }
+    let mut place = None;
+    if ask.kind == Kind::FixPlace {
+        let target = ask.place_id.ok_or_else(|| bad("place_id"))?;
+        if usable_place(tx, target)?.is_none() {
+            return Err(bad("place_id"));
+        }
+        if target == f.now.place_id {
+            return Err(ApiError::of(Code::BadState).msg("이미 그 위치예요"));
+        }
+        place = Some(target);
+    }
+    let mut supplier_id = None;
+    if ask.kind == Kind::Return {
+        supplier_id = match ask.supplier_id {
+            Some(id) => {
+                let known: Option<i64> = tx
+                    .query_row(
+                        "SELECT supplier_id FROM suppliers WHERE supplier_id = ?1 AND deleted = 0",
+                        [id],
+                        |r| r.get(0),
+                    )
+                    .optional()?;
+                Some(known.ok_or_else(|| bad("supplier_id"))?)
+            }
+            None => batch_supplier,
+        };
+    }
+    if ask.kind == Kind::CancelOut && !test {
+        if let Some(live) = numbers::find_live(tx, &brand, &number)? {
+            let line = json!({
+                "brand": brand,
+                "number": number,
+                "verdict": "blocked",
+                "message": judge::blocked_message(&live),
+                "where": {
+                    "state": live.state,
+                    "place_name": live.place_name,
+                    "in_date": live.in_date,
+                },
+            });
+            return Err(ApiError::of(Code::NumberAlive).with("units", json!([line])));
+        }
+    }
+    let a = ActionIn {
+        action_id: crate::ids::new_uuid_v4(),
+        kind: ask.kind,
+        units: vec![(brand, number)],
+        to_place_id: None,
+        reason: Some(ask.reason.clone()),
+        note: None,
+        place_id: place,
+        place_reason: None,
+        done_at: now,
+        clock_offset_ms: 0,
+        seen_place_id: None,
+        supplier_id,
+    };
+    change_unit(tx, &a, actor, now, place, &f)?;
+    recompute_batch_state(tx, &f.batch_id)?;
+    let first = json!({
+        "action_id": a.action_id,
+        "kind": a.kind.as_str(),
+        "unit_id": ask.unit_id,
+        "done_at": now,
+    });
+    tx.execute(
+        "INSERT INTO actions(action_id, kind, source, actor_name, actor_gen, actor_role, actor_display,
+             actor_device_id, done_at, received_at, place_id, reason, unit_count, test, first_result)
+         VALUES (?1, ?2, 'pc', ?3, ?4, ?5, ?6, ?7, ?8, ?8, ?9, ?10, 1, ?11, ?12)",
+        params![
+            a.action_id,
+            a.kind.as_str(),
+            actor.name,
+            actor.gen,
+            actor.role.as_str(),
+            actor.display,
+            actor.device_id,
+            now,
+            place.unwrap_or(f.now.place_id),
+            a.reason,
+            test,
+            first.to_string(),
+        ],
+    )?;
+    Ok(a.action_id)
 }
