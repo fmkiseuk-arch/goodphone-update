@@ -161,7 +161,9 @@ pub fn apply(
         Arrow::UndoRejectBatch => ("rejected", Some("batch"), "pending", events::UNDONE),
         Arrow::UndoRejectUnit => ("rejected", Some("remove"), "pending", events::UNDONE),
     };
-    if matches!(arrow, Arrow::RejectBatch | Arrow::RemoveUnit) {
+    // 설계 3-1: 확인 전에 판 폰이 있으면 묶음 [반려]만 막아요. [빼기]는 확인 대기 폰에만 되니 판 폰은 뺄 수 없고,
+    // 같은 묶음의 다른 확인 대기 폰은 잘못 들어왔으면 뺄 수 있어요(최종 검토 Important 2).
+    if arrow == Arrow::RejectBatch {
         let sold = sold_unconfirmed(tx, batch_id)?;
         if sold > 0 {
             return Err(sold_blocks_reject(sold));
@@ -304,7 +306,9 @@ pub fn apply(
 /// 시험 묶음의 살아 있는 폰(`pending`·`stock`·`transit`·`customer_out`)을 모두 반려해요(설계 9-2: 6시간 뒤 서버가
 /// 해요. 2단계 설계 3-3: 이동중·고객분출 시험 폰도). 폰은 `rejected_via = 'test'`, 사유 `시험`이고, 폰마다
 /// `batch_rejected` 기록(`Actor::system()`)이 하나 생겨요. 그 폰들의 열린 이동 줄은 `cancelled`로 닫아요. 묶음이
-/// 모두 반려되면 '최근 반려' 칸은 `서버`예요. 시험 묶음이 아니면 409 `bad_state`, 없으면 404. 바꾼 `unit_id`들을
+/// 모두 반려되면 '최근 반려' 칸은 `서버`예요. 확인 전에 팔린 시험 폰은 판매를 두고 확인 표시만 붙여요(기록
+/// `batch_confirmed`, 사유 `시험`). 안 그러면 묶음이 영영 확인 대기로 남아요(최종 검토 Important 1). 그때 묶음이
+/// 확인됨이 되면 '최근 확인' 칸도 `서버`예요. 시험 묶음이 아니면 409 `bad_state`, 없으면 404. 바꾼 `unit_id`들을
 /// 돌려줘요.
 pub fn reject_test_batch(
     tx: &Transaction,
@@ -357,11 +361,39 @@ pub fn reject_test_batch(
         )?;
         changed.push(p.unit_id);
     }
-    if recompute_batch_state(tx, batch_id)? == "rejected" && !changed.is_empty() {
+    let sold = pick(tx, batch_id, "out", None, None, SOLD_UNCONFIRMED)?;
+    for p in &sold {
+        tx.execute(
+            "UPDATE units SET confirmed_at = ?2 WHERE unit_id = ?1",
+            params![p.unit_id, now_ms],
+        )?;
+        events::append(
+            tx,
+            &NewEvent {
+                at: now_ms,
+                kind: events::BATCH_CONFIRMED,
+                batch_id: Some(batch_id),
+                unit_id: Some(p.unit_id),
+                actor: &actor,
+                place_id: Some(p.place_id),
+                reason: Some(TEST_REASON),
+                data: None,
+                obs_key: None,
+            },
+        )?;
+        changed.push(p.unit_id);
+    }
+    let state = recompute_batch_state(tx, batch_id)?;
+    if state == "rejected" && !changed.is_empty() {
         tx.execute(
             "UPDATE batches SET rejected_by = ?2, rejected_at = ?3, rejected_reason = ?4
              WHERE batch_id = ?1",
             params![batch_id, by_of(&actor), now_ms, TEST_REASON],
+        )?;
+    } else if state == "confirmed" && !sold.is_empty() {
+        tx.execute(
+            "UPDATE batches SET confirmed_by = ?2, confirmed_at = ?3 WHERE batch_id = ?1",
+            params![batch_id, by_of(&actor), now_ms],
         )?;
     }
     Ok(changed)

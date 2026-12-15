@@ -125,7 +125,7 @@ fn confirm_blocks_on_sold_unit_without_model() {
 }
 
 #[test]
-fn reject_and_remove_refuse_when_sold_unconfirmed() {
+fn reject_refuses_when_sold_unconfirmed() {
     let ts = TestServer::start();
     seed_a17(&ts);
     let id = ts.app_batch("김시험", "0420", vec![g("0000001"), g("0000002")]);
@@ -138,16 +138,29 @@ fn reject_and_remove_refuse_when_sold_unconfirmed() {
     assert_err(&r, 409, "bad_state");
     let msg = r.json()["error"]["message"].as_str().unwrap().to_string();
     assert!(msg.contains("판매(개통)된 폰이 1대"), "{msg}");
+    assert_eq!(unit(&ts, "0000001").1, "out");
+    assert_eq!(unit(&ts, "0000002").1, "pending");
+    assert_eq!(batch_state(&ts, &id), "pending");
+}
+
+/// 최종 검토 Important 2: 설계 3-1은 묶음 [반려]와 '그 폰'의 [빼기]만 막아요. 같은 묶음의 다른 확인 대기 폰은
+/// 잘못 들어왔으면 뺄 수 있어야 해요(안 그러면 틀린 폰을 재고로 확인하거나 판매를 취소해야 해요).
+#[test]
+fn remove_other_pending_allowed_when_sold_unconfirmed() {
+    let ts = TestServer::start();
+    seed_a17(&ts);
+    let id = ts.app_batch("김시험", "0420", vec![g("0000001"), g("0000002")]);
+    seed::mark_out(&ts, "0000001", "sale", false);
+    let office = ts.pc_office("박시험");
     let other = unit(&ts, "0000002").0;
     let r = office.post(
         &format!("/pc/api/units/{other}/remove"),
-        &json!({"reason": "다른 매장 박스"}),
+        &json!({"reason": "번호를 잘못 찍음"}),
     );
-    assert_err(&r, 409, "bad_state");
-    let msg = r.json()["error"]["message"].as_str().unwrap().to_string();
-    assert!(msg.contains("판매(개통)된 폰이 1대"), "{msg}");
+    assert_eq!(r.status, 200, "{}", r.code());
+    assert_eq!(unit(&ts, "0000002").1, "rejected");
     assert_eq!(unit(&ts, "0000001").1, "out");
-    assert_eq!(unit(&ts, "0000002").1, "pending");
+    // 판매된 폰이 확인 전이라 묶음은 그대로 확인 대기예요.
     assert_eq!(batch_state(&ts, &id), "pending");
 }
 

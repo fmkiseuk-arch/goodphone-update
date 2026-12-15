@@ -322,7 +322,8 @@ pub fn run(tx: &Transaction, a: &StocktakeIn, doer: &Doer, now: i64) -> Result<V
     Ok(result)
 }
 
-/// `POST /api/v1/stocktakes`: 사람이 있는 열쇠만(사람 없는 열쇠 403 `need_person`, 묶음 열쇠 403 `forbidden`).
+/// `POST /api/v1/stocktakes`: 사람이 있는 열쇠만(사람 없는 열쇠 403 `need_person`). 공용 폰의 묶음 열쇠는 그 조사
+/// 번호로 받은 것만 되고, 다른 번호면 403 `forbidden`이에요.
 /// 쓰기라 쓰기 멈춤 중엔 503이에요. 입구에 묻지 않고 저장된 출근 값으로 표시 이름만 정해요.
 pub async fn post(
     gate: Result<Gate, ApiError>,
@@ -344,12 +345,12 @@ pub async fn post(
             return Err(e);
         }
     };
-    if key.scope == Scope::Batch {
-        drain(body, DRAIN_MAX).await;
-        return Err(ApiError::of(Code::Forbidden));
-    }
     let raw = ApiJson::read(body).await?;
     let a = parse(&raw)?;
+    // 공용 폰의 일 하나짜리 열쇠(설계 5-4)는 그 조사 번호로 받은 것만 돼요(최종 검토로 Task 12 R4를 다시 정함).
+    if key.scope == Scope::Batch && key.batch_id.as_deref() != Some(a.stocktake_id.as_str()) {
+        return Err(ApiError::of(Code::Forbidden));
+    }
     let role = key::role_of(&st.settings, &person.name);
     let device_id = key.device_id;
     let now = st.clock.now_ms();

@@ -299,6 +299,62 @@ fn test_cleanup_rejects_every_live_test_unit_and_closes_moves() {
     assert_eq!(at, Some(ts.state.clock.now_ms()));
 }
 
+/// 최종 검토 Important 1: 설치 날 시험(테스트가 시험 폰을 확인 전에 판매)에서 6시간 정리가 묶음을 닫아요.
+/// 팔린 시험 폰에는 확인 표시를 붙여요(판매는 그대로). 살아 있는 폰이 없는 묶음(다 팔림)도 정리 대상이에요.
+#[test]
+fn test_cleanup_closes_batch_with_sold_unconfirmed_test_unit() {
+    let ts = TestServer::start();
+    let mixed = seed::test_batch(
+        &ts,
+        "창동",
+        "pending",
+        &[("samsung", "0000001", None), ("samsung", "0000002", None)],
+        "2026-12-01",
+    );
+    let sold_only = seed::test_batch(
+        &ts,
+        "창동",
+        "pending",
+        &[("samsung", "0000003", None)],
+        "2026-12-01",
+    );
+    seed::mark_out(&ts, "0000001", "sale", false);
+    seed::mark_out(&ts, "0000003", "sale", false);
+    ts.advance(Duration::from_secs(6 * 3600 + 60));
+    let changed = ts
+        .run(jobs::sweep_test_batches(&ts.state))
+        .unwrap_or_else(|e| panic!("{}", e.code));
+    assert_eq!(changed, 3);
+    assert_eq!(state_of(&ts, "0000002"), "rejected");
+    let now = ts.state.clock.now_ms();
+    for number in ["0000001", "0000003"] {
+        let (state, confirmed_at): (String, Option<i64>) = ts.read(|c| {
+            c.query_row(
+                "SELECT state, confirmed_at FROM units WHERE number = ?1",
+                [number],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap()
+        });
+        assert_eq!(state, "out", "{number}");
+        assert_eq!(confirmed_at, Some(now), "{number}");
+    }
+    for id in [&mixed, &sold_only] {
+        let state: String = ts.read(|c| {
+            c.query_row("SELECT state FROM batches WHERE batch_id = ?1", [id], |r| {
+                r.get(0)
+            })
+            .unwrap()
+        });
+        assert_eq!(state, "confirmed", "{id}");
+    }
+    // 두 번 돌려도 더 바뀌지 않아요.
+    let again = ts
+        .run(jobs::sweep_test_batches(&ts.state))
+        .unwrap_or_else(|e| panic!("{}", e.code));
+    assert_eq!(again, 0);
+}
+
 #[test]
 fn lookup_shows_to_place_out_kind_confirmed() {
     let ts = TestServer::start();

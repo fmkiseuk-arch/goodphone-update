@@ -438,3 +438,44 @@ fn needs_person_and_stops_while_moving() {
     let r = post(&ts, &kim, &take(&ts, "창동", &[]));
     assert_eq!((r.status, r.code().as_str()), (503, "moving"));
 }
+
+/// 최종 검토(Task 12 R4 다시 정함): 공용 폰 매장도 재고조사를 해요. 설계 5-4처럼 일 하나짜리 열쇠(로그인의
+/// `batch_id`에 조사 번호)로 그 조사만 보낼 수 있어요. 다른 조사 번호면 403 `forbidden`.
+#[test]
+fn shared_phone_stocktake_key_only_for_that_stocktake() {
+    let ts = TestServer::start();
+    put(&ts, "창동", "stock", "0000001");
+    let r = ts.login_on(INSTALL_A, "김시험", "0420", None);
+    assert_eq!(r.status, 200, "{}", r.code());
+    let device_id: i64 = ts.read(|c| {
+        c.query_row(
+            "SELECT device_id FROM devices WHERE install_id = ?1",
+            [INSTALL_A],
+            |r| r.get(0),
+        )
+        .unwrap()
+    });
+    let admin = Actor {
+        name: Some("관리자".to_string()),
+        gen: None,
+        role: Role::Admin,
+        display: Some("관리자".to_string()),
+        device_id: None,
+    };
+    let now = ts.state.clock.now_ms();
+    ts.write(|tx| goodphone_server::auth::devices::share(tx, device_id, &admin, now))
+        .unwrap();
+    ts.work_today("이시험", "창동");
+    let body = take(&ts, "창동", &["0000001"]);
+    let stocktake_id = body["stocktake_id"].as_str().unwrap().to_string();
+    let r = ts.login_on(INSTALL_A, "이시험", "1357", Some(&stocktake_id));
+    assert_eq!(r.status, 200, "{}", r.code());
+    let key = r.json()["token"].as_str().unwrap().to_string();
+
+    let other = take(&ts, "창동", &["0000001"]);
+    let r = post(&ts, &key, &other);
+    assert_eq!((r.status, r.code().as_str()), (403, "forbidden"));
+    let v = ok(&post(&ts, &key, &body));
+    assert_eq!(v["counts"]["seen"], 1);
+    assert_eq!(count_events(&ts, "stocktake_done"), 1);
+}

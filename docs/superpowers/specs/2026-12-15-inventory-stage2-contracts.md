@@ -179,7 +179,7 @@
   - `bad_request`(`field`): 모양·한도, 사유가 꼭 있는 일에 사유 없음(`field: "reason"`), 같은 번호 두 번, 없는 위치, `send`의 받을 곳이 보낸 곳과 같음, 번호들의 위치가 섞인 `send`(`field: "units"`).
   - `need_person` · `forbidden` · `unauthorized`: 1약속 2-1의 열쇠 규칙(이 문서 2-3).
   - `not_working` · `place_unmapped` · `attendance_down`: 1약속 2-5의 표와 같아요(일하는 곳 정하기).
-  - `bad_state`: PC 한 대 버튼이 지금 상태로 안 됨. [반려]·[빼기]가 확인 전 판매 때문에 안 됨(글 "판매(개통)된 폰이 n대 있어요. [확인]하거나, 잘못 판 거면 관리자가 [나감 취소]한 뒤 반려해 주세요"). 확인 취소로 돌릴 폰이 없음(글 "모두 이미 판매·이동돼서 돌릴 폰이 없어요").
+  - `bad_state`: PC 한 대 버튼이 지금 상태로 안 됨. [반려]가 확인 전 판매 때문에 안 됨(설계 3-1. [빼기]는 확인 대기 폰에만 되니 같은 묶음의 다른 폰은 뺄 수 있어요)(글 "판매(개통)된 폰이 n대 있어요. [확인]하거나, 잘못 판 거면 관리자가 [나감 취소]한 뒤 반려해 주세요"). 확인 취소로 돌릴 폰이 없음(글 "모두 이미 판매·이동돼서 돌릴 폰이 없어요").
   - `number_alive`: 나감 취소에서 그 번호가 다른 곳에 살아 있음(`units[]`).
   - `not_found`: 그런 폰·이동·확인할 것·조사가 없음.
 
@@ -359,7 +359,7 @@ GET /pc/api/stock?supplier_id=&q=
 ### 3-4. 1단계 PC 주소의 바뀜
 - `GET batches`·`GET batches/{id}`: 묶음 `marks`에 `out_before`·`sold_unconfirmed`. 폰 줄에 `out_kind`·`confirmed`·`to_place_name`.
 - `POST batches/{id}/confirm`: `pending` 폰과 '확인 전으로 나간' 폰을 함께 봐요. 막힘(`model_missing`·`carrier_unknown`)도 둘 다에서 봐요. 답의 `stock_count` 옆에 `sold_count`(확인 표시만 붙은 나간 폰 수)를 더해요.
-- `POST batches/{id}/reject` · `POST units/{id}/remove`: 확인 전 판매가 있으면 409 `bad_state`(1-10).
+- `POST batches/{id}/reject`: 확인 전 판매가 있으면 409 `bad_state`(1-10). `POST units/{id}/remove`는 확인 대기 폰만 빼서 그대로예요(2A 최종 검토).
 - `POST batches/{id}/undo-confirm`: `stock`이고 `last_action_id`가 빈 폰만 돌려요. 답에 `kept`(그대로 둔 수)를 더해요. 돌릴 폰이 없으면 409 `bad_state`.
 - `GET cost-wait` · `POST cost-wait/apply|paste` · `fill-cost` · 원가 대기 표시: '원가 없음 + 반려 아님'(설계 7장).
 - `PATCH units/{id}`: `carrier`·`note`·`cost`·`payment`는 반려가 아니면 돼요. `defect`는 살아 있는 상태만이고 기록은 `unit_defect`예요.
@@ -391,6 +391,7 @@ GET /pc/api/stock?supplier_id=&q=
 ### 5-4. 공용 폰의 일 열쇠
 - 로그인(1약속 2-2)의 `batch_id` 칸에 **새 `action_id`**를 넣어 `batch` 범위 열쇠를 받아요. 그 열쇠로 그 줄만 `look`을 다시 불러 `can`을 받고, 고른 일을 같은 `action_id`로 보내요.
 - 그 열쇠는 그 일 하나에만 써요(2시간 규칙, 이 문서 2-3의 4). 열쇠 목록은 1단계처럼 `batch_id`(여기서는 `action_id`) → 열쇠로 들고 있어요.
+- 재고조사도 같아요: 로그인의 `batch_id`에 **조사 번호**(`stocktake_id`)를 넣어 받은 열쇠로 그 조사만 보내요. 다른 조사 번호면 403 `forbidden`이에요(2A 최종 검토).
 
 ### 5-5. 되살린 뒤 다시 보내기
 - 처음 보는 판 번호(1약속 2-5)를 보면 남아 있는 입고 영수증과 일 영수증 모두로 '다시 보낼 일'을 만들어요.
