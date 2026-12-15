@@ -226,6 +226,7 @@ impl AppCore {
             "update_needed": local.update_needed.as_deref() == Some(APP_VERSION),
             "warning": self.pending_warning(),
             "resent": {"count": local.resent.0, "last": local.resent.1},
+            "scan_for": local.scan_for,
         })
     }
 }

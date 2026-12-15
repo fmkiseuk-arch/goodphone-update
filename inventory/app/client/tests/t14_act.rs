@@ -1,0 +1,404 @@
+//! 2C Task 2: [찍어서 처리] 논리 — look 줄 묶음(약속 1-3) · 일 만들기(약속 2-3) · 찍기 초안 · 공용 폰 일 열쇠(약속 5-4).
+mod support;
+
+use goodphone_client::act::{group_rows, offline_rows, units_from_scan, ActRequest, ActUnit};
+use goodphone_client::ids::uuid_v4;
+use goodphone_client::outbox::{item_name, State};
+use goodphone_client::session::{AppCore, LoginOutcome};
+use serde_json::{json, Value};
+use std::collections::BTreeMap;
+use support::app::{action_ok, draft_with, galaxy, logged_in, me_value, stub_core, supplier_id};
+use support::kit::{Kit, T0};
+use support::stub::{closed_base, Reply, Stub, TestClock};
+use support::TempDir;
+
+const A1: &str = "00000000-0000-4000-8000-0000000000a1";
+
+fn model() -> Value {
+    json!({"model_name":"SM-A175N","pet_name":"갤럭시 A17","colour":"그레이","capacity":"128GB"})
+}
+
+fn line(number: &str, state: &str, group: &str, can: &[&str]) -> Value {
+    json!({"brand":"samsung","number":number,"state":state,"group":group,"place":{"place_id":3,"name":"창동"},"to_place":null,
+           "days":null,"out_kind":null,"out_date":null,"confirmed":true,"defect":false,"carrier":"SKT","model":model(),
+           "phoneclick":null,"message":null,"can":can})
+}
+
+/// 묶음마다 한 대씩 11대(뒤섞인 차례).
+fn eleven() -> Value {
+    let mut incoming = line("0000002", "transit", "incoming_here", &["receive", "sell"]);
+    incoming["place"] = json!({"place_id":7,"name":"왕십리"});
+    incoming["to_place"] = json!({"place_id":3,"name":"창동"});
+    let mut outgoing = line("0000003", "transit", "outgoing_here", &["cancel_send"]);
+    outgoing["to_place"] = json!({"place_id":5,"name":"다산"});
+    let mut elsewhere = line("0000006", "stock", "elsewhere", &["take_over"]);
+    elsewhere["place"] = json!({"place_id":5,"name":"다산"});
+    let mut transit_else = line("0000007", "transit", "transit_elsewhere", &["receive_other"]);
+    transit_else["to_place"] = json!({"place_id":5,"name":"다산"});
+    let mut co_else = line("0000008", "customer_out", "customer_out_elsewhere", &[]);
+    co_else["place"] = json!({"place_id":5,"name":"다산"});
+    co_else["message"] = json!("다산이나 개통실에 알려 주세요");
+    let mut returned = line("0000010", "out", "out_returned", &[]);
+    returned["message"] = json!("다시 들어왔으면 입고 화면에서 찍어 주세요");
+    let mut unknown = line("0000011", "unknown", "unknown", &[]);
+    unknown["model"] = Value::Null;
+    unknown["place"] = Value::Null;
+    unknown["message"] = json!("입고 화면에서 찍어 주세요");
+    json!({"place":{"place_id":3,"name":"창동"},"units":[
+        unknown,
+        line("0000009", "out", "out_revivable", &["revive"]),
+        returned, co_else, transit_else, elsewhere,
+        line("0000005", "pending", "pending_here", &["sell"]),
+        line("0000004", "customer_out", "customer_out_here", &["sell", "customer_back"]),
+        outgoing, incoming,
+        line("0000001", "stock", "stock_here", &["sell", "customer_out", "send", "defect_on"]),
+    ]})
+}
+
+fn kinds(row: &Value) -> Vec<String> {
+    row["buttons"].as_array().unwrap().iter().map(|b| b["kind"].as_str().unwrap().to_string()).collect()
+}
+
+fn row<'a>(rows: &'a [Value], group: &str) -> &'a Value {
+    rows.iter().find(|r| r["group"] == group).unwrap_or_else(|| panic!("{group} 줄이 없어요"))
+}
+
+#[test]
+fn group_rows_order_titles_buttons() {
+    let rows = group_rows(&eleven());
+    let titles: Vec<&str> = rows.iter().map(|r| r["title"].as_str().unwrap()).collect();
+    assert_eq!(
+        titles,
+        vec![
+            "우리 매장 재고 1대",
+            "우리 매장으로 오는 중 1대(왕십리에서)",
+            "우리 매장에서 보낸 박스 1대(→다산)",
+            "고객분출 1대",
+            "확인 대기 1대",
+            "다른 매장 재고·확인 대기 1대(다산)",
+            "다른 곳으로 가는 박스 1대(→다산)",
+            "다른 매장 고객분출 1대(다산)",
+            "이미 나간 폰 1대",
+            "반품으로 나간 폰 1대",
+            "등록 안 됨 1대",
+        ]
+    );
+    assert_eq!(kinds(row(&rows, "stock_here")), vec!["sell", "customer_out", "send", "defect_on"]);
+    let labels: Vec<&str> = row(&rows, "stock_here")["buttons"].as_array().unwrap().iter().map(|b| b["label"].as_str().unwrap()).collect();
+    assert_eq!(labels, vec!["판매(개통)", "고객분출", "다른 매장으로 보내기", "불량"]);
+    assert_eq!(kinds(row(&rows, "incoming_here")), vec!["receive", "sell"]);
+    assert_eq!(kinds(row(&rows, "outgoing_here")), vec!["cancel_send"]);
+    assert_eq!(row(&rows, "outgoing_here")["buttons"][0]["reason"], true);
+    assert_eq!(kinds(row(&rows, "customer_out_here")), vec!["sell", "customer_back"]);
+    assert_eq!(kinds(row(&rows, "pending_here")), vec!["sell"]);
+    assert_eq!(row(&rows, "pending_here")["note"], "보내기·고객분출은 개통실 확인 뒤에 할 수 있어요");
+    let take = &row(&rows, "elsewhere")["buttons"][0];
+    assert_eq!((take["kind"].as_str(), take["label"].as_str()), (Some("take_over"), Some("우리 매장으로 옮기기")));
+    assert_eq!((take["warn"].as_bool(), take["reason"].as_bool()), (Some(true), Some(true)));
+    assert_eq!(row(&rows, "transit_elsewhere")["buttons"][0]["label"], "우리 매장으로 받기");
+    assert_eq!(row(&rows, "out_revivable")["buttons"][0]["label"], "철회 재입고");
+    for (g, msg) in [
+        ("customer_out_elsewhere", "다산이나 개통실에 알려 주세요"),
+        ("out_returned", "다시 들어왔으면 입고 화면에서 찍어 주세요"),
+        ("unknown", "입고 화면에서 찍어 주세요"),
+    ] {
+        assert!(row(&rows, g)["buttons"].as_array().unwrap().is_empty());
+        assert_eq!(row(&rows, g)["note"], msg);
+    }
+    assert!(row(&rows, "stock_here")["note"].is_null());
+    assert_eq!(row(&rows, "stock_here")["units"][0]["name"], "SM-A175N 그레이");
+    assert_eq!(row(&rows, "stock_here")["buttons"][0]["units"][0]["name"], "SM-A175N 그레이");
+}
+
+#[test]
+fn defect_buttons_follow_can() {
+    let a = line("0000001", "stock", "stock_here", &["sell", "customer_out", "send", "defect_on"]);
+    let mut b = line("0000002", "stock", "stock_here", &["sell", "customer_out", "send", "defect_off"]);
+    b["defect"] = json!(true);
+    let rows = group_rows(&json!({"place":null,"units":[a, b]}));
+    let stock = row(&rows, "stock_here");
+    assert_eq!(stock["title"], "우리 매장 재고 2대");
+    assert_eq!(kinds(stock), vec!["sell", "customer_out", "send", "defect_on", "defect_off"]);
+    let on = &stock["buttons"][3];
+    assert_eq!(on["label"], "불량 1대");
+    assert_eq!(on["units"].as_array().unwrap().len(), 1);
+    assert_eq!(on["units"][0]["number"], "0000001");
+    let off = &stock["buttons"][4];
+    assert_eq!(off["label"], "정상 1대");
+    assert_eq!(off["units"][0]["number"], "0000002");
+    assert_eq!(stock["buttons"][0]["label"], "판매(개통)");
+}
+
+#[test]
+fn office_extra_kinds_appended() {
+    let rows = group_rows(&json!({"place":null,"units":[line("0000002", "transit", "incoming_here", &["receive", "sell", "cancel_send"])]}));
+    let labels: Vec<&str> = row(&rows, "incoming_here")["buttons"].as_array().unwrap().iter().map(|b| b["label"].as_str().unwrap()).collect();
+    assert_eq!(labels, vec!["받기", "판매(개통)", "보내기 취소"]);
+}
+
+#[test]
+fn unit_line_texts() {
+    let mut co = line("0000001", "customer_out", "customer_out_here", &["sell", "customer_back"]);
+    co["days"] = json!(3);
+    let mut out = line("0000002", "out", "out_revivable", &["revive"]);
+    out["out_kind"] = json!("sale");
+    out["out_date"] = json!("2026-12-03");
+    out["confirmed"] = json!(false);
+    out["carrier"] = json!("unknown");
+    let mut bare = line("0000009", "unknown", "unknown", &[]);
+    bare["model"] = Value::Null;
+    bare["carrier"] = Value::Null;
+    let mut bad = line("0000003", "stock", "stock_here", &["sell"]);
+    bad["defect"] = json!(true);
+    bad["model"] = json!({"model_name":"SM-A175N","pet_name":null,"colour":"","capacity":"128GB"});
+    let rows = group_rows(&json!({"place":null,"units":[co, out, bare, bad]}));
+    assert_eq!(row(&rows, "customer_out_here")["units"][0]["line"], "0000001 · 갤럭시 A17 그레이 128GB · SKT · 3일째");
+    assert_eq!(row(&rows, "out_revivable")["units"][0]["line"], "0000002 · 갤럭시 A17 그레이 128GB · 12/3 판매 · 확인 전");
+    assert_eq!(row(&rows, "unknown")["units"][0]["line"], "0000009 · 모델 모름");
+    assert_eq!(row(&rows, "unknown")["units"][0]["name"], Value::Null);
+    assert_eq!(row(&rows, "stock_here")["units"][0]["line"], "0000003 · SM-A175N 128GB · SKT · 불량");
+}
+
+#[test]
+fn offline_rows_sell_everything() {
+    let units = vec![json!({"brand":"samsung","number":"0000001"}), json!({"brand":"apple","number":"TESTSN0001"})];
+    let rows = offline_rows(&units);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["title"], "서버에 못 닿았어요. 판매(개통)만 할 수 있어요");
+    assert_eq!(kinds(&rows[0]), vec!["sell"]);
+    assert_eq!(rows[0]["buttons"][0]["units"].as_array().unwrap().len(), 2);
+}
+
+fn units2() -> Vec<Value> {
+    vec![json!({"brand":"samsung","number":"0000001"}), json!({"brand":"samsung","number":"0000002"})]
+}
+
+#[test]
+fn look_view_notes() {
+    let s = Stub::start(vec![
+        Reply::json(200, json!({"place":null,"units":[line("0000001", "stock", "elsewhere", &["take_over"])]})),
+        Reply::json(200, json!({"place":null,"units":[line("0000001", "stock", "elsewhere", &["take_over"])]})),
+    ]);
+    let t = TempDir::new();
+    let core = stub_core(&s.base(), t.path(), TestClock::at(T0));
+    let v = core.look_view(&units2()[..1], None, None).unwrap();
+    assert_eq!(v["offline"], false);
+    assert_eq!(v["shared"], false);
+    assert_eq!(v["note"], "출근을 찍었는지 확인해 주세요");
+    let body = s.seen()[0].json();
+    assert_eq!(s.seen()[0].path, "/api/v1/look");
+    assert_eq!(body, json!({"units":[{"brand":"samsung","number":"0000001"}],"place_id":null}));
+    core.store().update_local(|l| l.me = Some(me_value("박시험", "office", false))).unwrap();
+    assert!(core.look_view(&units2()[..1], None, None).unwrap()["note"].is_null());
+}
+
+#[test]
+fn offline_look_gives_sell_only() {
+    let t = TempDir::new();
+    let core = stub_core(&closed_base(), t.path(), TestClock::at(T0));
+    let v = core.look_view(&units2(), None, None).unwrap();
+    assert_eq!(v["offline"], true);
+    assert_eq!(v["rows"], json!(offline_rows(&units2())));
+}
+
+fn req(id: &str, kind: &str, numbers: &[&str]) -> ActRequest {
+    ActRequest {
+        action_id: id.into(),
+        kind: kind.into(),
+        units: numbers
+            .iter()
+            .map(|n| ActUnit { brand: "samsung".into(), number: n.to_string(), name: Some("SM-A175N 그레이".into()) })
+            .collect(),
+        to_place_id: None,
+        reason: None,
+        note: None,
+        place_id: None,
+        place_reason: None,
+    }
+}
+
+#[test]
+fn act_body_exact_and_sent_once() {
+    let s = Stub::start(vec![Reply::json(200, action_ok(A1, "sell"))]);
+    let t = TempDir::new();
+    let clock = TestClock::at(T0 + 5_000);
+    let core = stub_core(&s.base(), t.path(), clock);
+    let mut r = req(A1, "sell", &["0000001", "0000001"]);
+    r.note = Some("  손님 요청  ".into());
+    let out = core.act(r.clone()).unwrap();
+    assert_eq!(out["row"]["state"], "received");
+    assert_eq!(out["answer"]["receipt"]["sig"], "1".repeat(64));
+    let seen = s.seen();
+    assert_eq!(seen.len(), 1);
+    assert_eq!(seen[0].path, "/api/v1/actions");
+    let body = seen[0].json();
+    let mut keys: Vec<&str> = body.as_object().unwrap().keys().map(String::as_str).collect();
+    keys.sort();
+    assert_eq!(
+        keys,
+        vec!["action_id", "clock_offset_ms", "done_at", "kind", "note", "place_id", "place_reason", "reason", "receipt", "seen_place_id", "to_place_id", "units"]
+    );
+    assert_eq!(body["units"], json!([{"brand":"samsung","number":"0000001"}]));
+    assert_eq!(body["done_at"], T0 + 5_000);
+    assert_eq!(body["seen_place_id"], 3);
+    assert_eq!(body["note"], "손님 요청");
+    assert!(body["receipt"].is_null());
+    // 같은 일 번호는 다시 보내지 않아요.
+    let again = core.act(r).unwrap();
+    assert_eq!(again["row"]["state"], "received");
+    assert_eq!(s.seen().len(), 1);
+    let it = core.item(A1).unwrap();
+    assert_eq!(it.names.get("0000001").map(String::as_str), Some("SM-A175N 그레이"));
+}
+
+#[test]
+fn act_refuses() {
+    let s = Stub::start(vec![]);
+    let t = TempDir::new();
+    let core = stub_core(&s.base(), t.path(), TestClock::at(T0));
+    let code = |r: ActRequest| core.act(r).unwrap_err().code;
+    assert_eq!(code(req(A1, "take_over", &["0000001"])), "reason");
+    assert_eq!(code(req(A1, "send", &["0000001"])), "to_place");
+    let many: Vec<String> = (0..501).map(|i| format!("{:07}", i + 1)).collect();
+    let many: Vec<&str> = many.iter().map(String::as_str).collect();
+    assert_eq!(code(req(A1, "sell", &many)), "too_many");
+    let mut p = req(A1, "sell", &["0000001"]);
+    p.place_id = Some(5);
+    assert_eq!(code(p), "place_reason");
+    assert_eq!(code(req(A1, "return", &["0000001"])), "bad_kind");
+    assert_eq!(code(req(&A1.to_uppercase(), "sell", &["0000001"])), "bad_request");
+    assert_eq!(code(req(A1, "sell", &[])), "empty");
+    assert!(core.item(A1).is_none());
+    assert!(s.seen().is_empty());
+    let e = core.act(req(A1, "take_over", &["0000001"])).unwrap_err();
+    assert_eq!(e.message, "사유를 넣어 주세요");
+}
+
+#[test]
+fn act_offline_stays_in_outbox() {
+    let t = TempDir::new();
+    let core = stub_core(&closed_base(), t.path(), TestClock::at(T0));
+    let out = core.act(req(A1, "sell", &["0000001"])).unwrap();
+    assert_eq!(out["row"]["state"], "sending");
+    assert!(out["answer"].is_null());
+    assert!(core.store().dir().join(item_name(A1)).exists());
+}
+
+#[test]
+fn units_from_scan_maps_and_dedupes() {
+    let scan = json!({"phones":[
+        {"brand":"갤럭시","number":" 0000001 "},
+        {"brand":"갤럭시","number":"0000001"},
+        {"brand":"아이폰","number":"testsn0001"},
+        {"brand":"모름","number":"0000002"},
+    ]});
+    assert_eq!(
+        units_from_scan(&scan),
+        vec![json!({"brand":"samsung","number":"0000001"}), json!({"brand":"apple","number":"TESTSN0001"})]
+    );
+}
+
+#[test]
+fn scan_for_marker_routes_resume() {
+    let t = TempDir::new();
+    let base = closed_base();
+    {
+        let core = stub_core(&base, t.path(), TestClock::at(T0));
+        core.act_begin_scan().unwrap();
+        assert_eq!(core.status()["scan_for"], "act");
+        let d = core.act_attach(json!({"phones":[{"brand":"갤럭시","number":"0000001"}]})).unwrap();
+        assert_eq!(d.units.len(), 1);
+        assert!(core.status()["scan_for"].is_null());
+    }
+    let core = stub_core(&base, t.path(), TestClock::at(T0));
+    assert_eq!(core.act_draft().units, vec![json!({"brand":"samsung","number":"0000001"})]);
+    let phones: Vec<Value> = (0..500).map(|i| json!({"brand":"갤럭시","number":format!("{:07}", i + 2)})).collect();
+    core.act_begin_scan().unwrap();
+    let e = core.act_attach(json!({ "phones": phones })).unwrap_err();
+    assert_eq!(e.code, "too_many");
+    assert_eq!(e.message, "한 번에 500대까지예요");
+    assert_eq!(core.act_draft().units.len(), 1);
+    assert!(core.status()["scan_for"].is_null());
+}
+
+fn none() -> BTreeMap<String, String> {
+    BTreeMap::new()
+}
+
+/// 김시험(창동 출근)이 두 대를 입고하고 개통실이 확인해요.
+fn stock_two(kit: &mut Kit, dir: &std::path::Path) -> AppCore {
+    let (core, _c) = logged_in(kit, dir, "김시험", "0420", true);
+    let sid = supplier_id(&core);
+    let bid = draft_with(&core, "SKT", vec![galaxy("0000001"), galaxy("0000002")], Some(sid));
+    assert_eq!(core.register(&none()).ok().unwrap().state, State::Received);
+    kit.cmd(&format!("batch confirm {bid}"));
+    core
+}
+
+#[test]
+fn sell_then_blocked() {
+    let mut kit = Kit::start(&[]);
+    let t = TempDir::new();
+    let core = stock_two(&mut kit, t.path());
+    let v = core.look_view(&units2(), None, None).unwrap();
+    assert_eq!(v["place"]["name"], "창동");
+    let rows = v["rows"].as_array().unwrap();
+    assert!(kinds(row(rows, "stock_here")).contains(&"sell".to_string()));
+    let id = uuid_v4();
+    let out = core.act(req(&id, "sell", &["0000001"])).unwrap();
+    assert_eq!(out["row"]["state"], "received");
+    assert!(out["answer"]["receipt"]["sig"].is_string());
+    let v = core.look_view(&units2(), None, None).unwrap();
+    let rows = v["rows"].as_array().unwrap();
+    assert_eq!(row(rows, "out_revivable")["units"][0]["number"], "0000001");
+    let id2 = uuid_v4();
+    let out = core.act(req(&id2, "sell", &["0000001"])).unwrap();
+    assert_eq!(out["row"]["state"], "needs_fix");
+    let fix = core.item(&id2).unwrap().fix.unwrap();
+    assert_eq!(fix.code, "action_blocked");
+    assert!(!fix.late);
+    assert_eq!(fix.units[0]["number"], "0000001");
+}
+
+#[test]
+fn shared_phone_action_key() {
+    let mut kit = Kit::start(&[]);
+    kit.cmd("door clock_in 이시험 2026-12-04 창동");
+    let t = TempDir::new();
+    let core = stock_two(&mut kit, t.path());
+    // 개통실이 이 폰을 공용으로 바꿔요(기기 열쇠에서 사람이 빠져요).
+    let dev = kit.device_id(&core.store().install_id().unwrap());
+    kit.cmd(&format!("device share {dev}"));
+    assert!(core.me().ok().unwrap().person.is_none());
+    let v = core.look_view(&units2(), None, None).unwrap();
+    assert_eq!(v["shared"], true);
+    assert_eq!(v["note"], "공용 폰이에요. 줄마다 [이름 넣고 처리]를 눌러 주세요");
+    for r in v["rows"].as_array().unwrap() {
+        assert!(r["buttons"].as_array().unwrap().is_empty(), "사람 없는 열쇠는 단추가 없어요");
+    }
+    let id = uuid_v4();
+    assert!(matches!(core.login("이시험", "1357", Some(&id)), Ok(LoginOutcome::Ok(_))));
+    let v = core.look_view(&units2(), None, Some(&id)).unwrap();
+    assert_eq!(v["shared"], false);
+    assert!(kinds(row(v["rows"].as_array().unwrap(), "stock_here")).contains(&"customer_out".to_string()));
+    let out = core.act(req(&id, "customer_out", &["0000002"])).unwrap();
+    assert_eq!(out["row"]["state"], "received", "{:?}", core.item(&id).unwrap().fix);
+    assert!(core.item(&id).unwrap().shared);
+    // 그 열쇠를 다른 일 번호에 쓰면 서버가 막아요(forbidden).
+    let other = uuid_v4();
+    let token = core.store().keys().batch.get(&id).cloned().unwrap();
+    let me_v = core.store().local().batch_me.get(&id).cloned().unwrap();
+    core.store()
+        .update_keys(|k| {
+            k.batch.insert(other.clone(), token.clone());
+        })
+        .unwrap();
+    core.store()
+        .update_local(|l| {
+            l.batch_me.insert(other.clone(), me_v.clone());
+        })
+        .unwrap();
+    let out = core.act(req(&other, "customer_back", &["0000002"])).unwrap();
+    assert_eq!(out["row"]["state"], "needs_fix");
+    assert_eq!(core.item(&other).unwrap().fix.unwrap().code, "forbidden");
+}

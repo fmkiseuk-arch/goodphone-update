@@ -1,6 +1,7 @@
 //! 굳폰 재고 앱 0.1.0이 재고 서버와 이야기하는 논리예요.
 //! 타우리 없는 동기 코드라서 리눅스에서 `cargo test`로 시험해요.
 
+pub mod act;
 pub mod address;
 pub mod draft;
 pub mod epoch;

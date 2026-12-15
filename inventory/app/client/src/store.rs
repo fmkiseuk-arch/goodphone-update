@@ -57,6 +57,8 @@ pub struct Local {
     pub resent: (u32, Option<i64>),
     /// 공용 폰: batch_id → 그 묶음 로그인의 me.
     pub batch_me: BTreeMap<String, Value>,
+    /// 찍는 중인 화면(`act`·`stocktake`). 카메라 사이 앱이 꺼지면 켤 때 그 화면의 초안에 붙여요.
+    pub scan_for: Option<String>,
 }
 
 #[derive(Serialize, Deserialize)]
