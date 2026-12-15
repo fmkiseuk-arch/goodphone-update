@@ -520,7 +520,7 @@ fn hello_sends_public_url_and_version() {
     let seen = hellos(&ts.door);
     let last = seen.last().unwrap();
     assert_eq!(last.fields["public_url"], "https://inv.example.com");
-    assert_eq!(last.fields["server_version"], "0.1.0");
+    assert_eq!(last.fields["server_version"], goodphone_server::server_version());
 }
 
 #[test]
@@ -531,7 +531,7 @@ fn hello_leaves_out_a_bad_public_url() {
     let seen = hellos(&ts.door);
     let last = seen.last().unwrap();
     assert!(last.fields.get("public_url").is_none());
-    assert_eq!(last.fields["server_version"], "0.1.0");
+    assert_eq!(last.fields["server_version"], goodphone_server::server_version());
 }
 
 #[test]

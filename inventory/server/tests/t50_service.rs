@@ -19,16 +19,16 @@ fn strings(list: &[&str]) -> Vec<String> {
     list.iter().map(|s| s.to_string()).collect()
 }
 
-/// 임시 `P`·`D`와 시험 exe를 `P/versions/0.1.0/`에 두고 `current = 0.1.0`.
+/// 임시 `P`·`D`와 시험 exe를 `P/versions/<지금 판>/`에 두고 `current = <지금 판>`.
 fn rig() -> (tempfile::TempDir, PathBuf, PathBuf) {
     let tmp = tempfile::tempdir().expect("임시");
     let p = tmp.path().join("P");
     let d = tmp.path().join("D");
     fs::create_dir_all(&d).expect("D");
-    let exe = child_exe(&p, "0.1.0");
+    let exe = child_exe(&p, goodphone_server::server_version());
     fs::create_dir_all(exe.parent().expect("판 폴더")).expect("판 폴더");
     fs::copy(EXE, &exe).expect("시험 exe 복사");
-    write_current(&p, "0.1.0").expect("current");
+    write_current(&p, goodphone_server::server_version()).expect("current");
     (tmp, p, d)
 }
 
@@ -259,7 +259,7 @@ fn launcher_death_kills_child() {
         child: None,
     };
     let until = Instant::now() + Duration::from_secs(20);
-    while hello_version(listen, Duration::from_secs(2)).as_deref() != Some("0.1.0") {
+    while hello_version(listen, Duration::from_secs(2)).as_deref() != Some(goodphone_server::server_version()) {
         assert!(Instant::now() < until, "자식이 20초 안에 답하지 않았어요");
         thread::sleep(Duration::from_millis(100));
     }

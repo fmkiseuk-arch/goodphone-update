@@ -1,5 +1,5 @@
 //! 계획 3a Task 11: 판 바꾸기(조용함·직전 사본·건강 확인·3번 뒤 되돌리기·새 판 번호·확정).
-//! 시험 exe는 늘 `0.1.0`이라고 답해서, 옛 판 폴더를 `0.0.9`로 두면 `0.1.0`으로 바꾸기가 '건강'이고 `0.1.1`로
+//! 시험 exe는 늘 `0.2.0`이라고 답해서, 옛 판 폴더를 `0.1.9`로 두면 `0.2.0`으로 바꾸기가 '건강'이고 `0.2.1`로
 //! 바꾸기가 '안 섬'이에요.
 
 use goodphone_server::config::synced_files;
@@ -233,40 +233,40 @@ fn dir_names(dir: &Path) -> Vec<String> {
 
 #[test]
 fn switch_to_good_version_confirms() {
-    let mut rig = Rig::new("0.0.9");
-    write_current(&rig.p, "0.0.9").expect("current");
+    let mut rig = Rig::new("0.1.9");
+    write_current(&rig.p, "0.1.9").expect("current");
     rig.start();
     assert!(
         rig.wait_hello(Duration::from_secs(20)).is_some(),
         "옛 판이 서지 않았어요"
     );
-    rig.stage("0.1.0");
+    rig.stage("0.2.0");
     let pre = rig.pre_update_copy();
-    rig.request("0.1.0", &pre);
-    rig.wait_until(Duration::from_secs(20), "current 0.1.0", |r| {
-        r.current().as_deref() == Some("0.1.0")
+    rig.request("0.2.0", &pre);
+    rig.wait_until(Duration::from_secs(20), "current 0.2.0", |r| {
+        r.current().as_deref() == Some("0.2.0")
     });
     assert!(rig.wait_hello(Duration::from_secs(20)).is_some());
     rig.wait_until(Duration::from_secs(20), "확정", |r| {
         !r.p.join("launcher-state.json").exists()
     });
     assert_eq!(rig.update_result().as_deref(), Some("installed"));
-    assert_eq!(dir_names(&rig.p.join("versions")), ["0.0.9", "0.1.0"]);
+    assert_eq!(dir_names(&rig.p.join("versions")), ["0.1.9", "0.2.0"]);
     assert_eq!(dir_names(&rig.p.join("staging")), Vec::<String>::new());
     assert!(!rig.p.join("switch-request.json").exists());
     assert_eq!(
         rig.hello().expect("hello")["server_version"],
-        json!("0.1.0")
+        json!("0.2.0")
     );
     assert_eq!(rig.stop_within(Duration::from_secs(10)), Ok(()));
     let log = rig.log_text();
-    assert!(log.contains("child_start version=0.1.0"), "{log}");
+    assert!(log.contains("child_start version=0.2.0"), "{log}");
 }
 
 #[test]
 fn broken_version_rolls_back() {
-    let mut rig = Rig::new("0.1.0");
-    write_current(&rig.p, "0.1.0").expect("current");
+    let mut rig = Rig::new("0.2.0");
+    write_current(&rig.p, "0.2.0").expect("current");
     rig.start();
     let before = rig.wait_hello(Duration::from_secs(20)).expect("처음 판");
     let epoch = before["epoch"].as_str().expect("epoch").to_string();
@@ -278,29 +278,29 @@ fn broken_version_rolls_back() {
             [],
         )
         .expect("사본 뒤 쓰기");
-    rig.stage("0.1.1");
-    let gz = rig.p.join("staging").join("0.1.1.exe.gz");
+    rig.stage("0.2.1");
+    let gz = rig.p.join("staging").join("0.2.1.exe.gz");
     fs::write(&gz, b"gz").expect("받은 것");
-    rig.request("0.1.1", &pre);
+    rig.request("0.2.1", &pre);
     rig.wait_until(Duration::from_secs(60), "되돌리기", |r| {
-        r.current().as_deref() == Some("0.1.0")
+        r.current().as_deref() == Some("0.2.0")
             && !r.p.join("launcher-state.json").exists()
-            && r.log_text().contains("child_start version=0.1.1")
+            && r.log_text().contains("child_start version=0.2.1")
     });
-    assert!(!rig.p.join("versions").join("0.1.1").exists());
+    assert!(!rig.p.join("versions").join("0.2.1").exists());
     assert!(
-        !rig.p.join("staging").join("0.1.1").exists(),
+        !rig.p.join("staging").join("0.2.1").exists(),
         "되돌린 판의 staging 폴더가 남았어요"
     );
     assert!(!gz.exists(), "되돌린 판의 exe.gz가 남았어요");
     let log = rig.log_text();
     assert_eq!(
-        log.matches("child_start version=0.1.1").count(),
+        log.matches("child_start version=0.2.1").count(),
         SWITCH_TRIES as usize,
         "{log}"
     );
     let after = rig.wait_hello(Duration::from_secs(20)).expect("되돌린 판");
-    assert_eq!(after["server_version"], json!("0.1.0"));
+    assert_eq!(after["server_version"], json!("0.2.0"));
     assert_ne!(
         after["epoch"].as_str(),
         Some(epoch.as_str()),
@@ -358,18 +358,18 @@ fn rollback_resumes_after_each_step() {
         let tmp = tempfile::tempdir().expect("임시");
         let p = tmp.path().join("P");
         let d = tmp.path().join("D");
-        let old_exe = child_exe(&p, "0.1.0");
+        let old_exe = child_exe(&p, "0.2.0");
         fs::create_dir_all(old_exe.parent().expect("판")).expect("판");
         fs::write(&old_exe, &exe).expect("옛 판");
-        let new_exe = child_exe(&p, "0.1.1");
+        let new_exe = child_exe(&p, "0.2.1");
         fs::create_dir_all(new_exe.parent().expect("판")).expect("판");
         fs::write(&new_exe, b"new exe").expect("새 판");
-        let staged = staged_exe(&p, "0.1.1");
+        let staged = staged_exe(&p, "0.2.1");
         fs::create_dir_all(staged.parent().expect("staging")).expect("staging");
         fs::write(&staged, b"new exe").expect("받아 둔 판");
-        let gz = p.join("staging").join("0.1.1.exe.gz");
+        let gz = p.join("staging").join("0.2.1.exe.gz");
         fs::write(&gz, b"gz").expect("받은 것");
-        write_current(&p, "0.1.1").expect("current");
+        write_current(&p, "0.2.1").expect("current");
         let db_dir = d.join("db");
         fs::create_dir_all(&db_dir).expect("db");
         fs::write(db_dir.join("goodphone.sqlite"), b"new").expect("DB");
@@ -377,7 +377,7 @@ fn rollback_resumes_after_each_step() {
         let pre = d.join("backup").join("pre-update").join("x.sqlite");
         fs::create_dir_all(pre.parent().expect("폴더")).expect("폴더");
         fs::write(&pre, b"old").expect("직전 사본");
-        let s = state("rolling_back", "0.1.0", "0.1.1", &pre);
+        let s = state("rolling_back", "0.2.0", "0.2.1", &pre);
         write_state(&p, &s);
 
         assert!(
@@ -396,40 +396,40 @@ fn rollback_resumes_after_each_step() {
         );
         assert!(!db_dir.join("goodphone.sqlite-wal").exists(), "n={n}");
         assert!(d.join("rotate-epoch").exists(), "n={n}");
-        assert_eq!(read_current(&p).as_deref(), Ok("0.1.0"), "n={n}");
+        assert_eq!(read_current(&p).as_deref(), Ok("0.2.0"), "n={n}");
         assert!(fs::read(&old_exe).expect("옛 판") == exe, "n={n}");
-        assert!(!p.join("versions").join("0.1.1").exists(), "n={n}");
-        assert!(!p.join("staging").join("0.1.1").exists(), "n={n}");
+        assert!(!p.join("versions").join("0.2.1").exists(), "n={n}");
+        assert!(!p.join("staging").join("0.2.1").exists(), "n={n}");
         assert!(!gz.exists(), "n={n}");
         assert!(!p.join("launcher-state.json").exists(), "n={n}");
         let result: Value =
             serde_json::from_str(&fs::read_to_string(d.join("update-result.json")).expect("결과"))
                 .expect("결과 JSON");
         assert_eq!(result["result"], json!("rolled_back"), "n={n}");
-        assert_eq!(result["version"], json!("0.1.1"), "n={n}");
+        assert_eq!(result["version"], json!("0.2.1"), "n={n}");
         assert!(pre.exists(), "n={n}");
     }
 }
 
 #[test]
 fn launcher_refuses_old_or_busy() {
-    let mut rig = Rig::new("0.1.0");
-    write_current(&rig.p, "0.1.0").expect("current");
+    let mut rig = Rig::new("0.2.0");
+    write_current(&rig.p, "0.2.0").expect("current");
     rig.start();
     assert!(rig.wait_hello(Duration::from_secs(20)).is_some());
     let pre = rig.pre_update_copy();
-    rig.stage("0.0.9");
-    rig.request("0.0.9", &pre);
+    rig.stage("0.1.9");
+    rig.request("0.1.9", &pre);
     rig.wait_until(Duration::from_secs(5), "옛 판 요청 거절", |r| {
         !r.p.join("switch-request.json").exists()
     });
-    assert_eq!(rig.current().as_deref(), Some("0.1.0"));
+    assert_eq!(rig.current().as_deref(), Some("0.2.0"));
     assert!(rig.log_text().contains("switch_not_newer"));
     assert_eq!(rig.stop_within(Duration::from_secs(10)), Ok(()));
 
-    write_state(&rig.p, &state("switching", "0.0.9", "0.1.0", &pre));
-    rig.stage("0.1.1");
-    rig.request("0.1.1", &pre);
+    write_state(&rig.p, &state("switching", "0.1.9", "0.2.0", &pre));
+    rig.stage("0.2.1");
+    rig.request("0.2.1", &pre);
     rig.start();
     rig.wait_until(Duration::from_secs(10), "switch_busy", |r| {
         r.log_text().contains("switch_busy")
@@ -440,8 +440,8 @@ fn launcher_refuses_old_or_busy() {
         "이어 한 바꾸기의 확정",
         |r| !r.p.join("launcher-state.json").exists(),
     );
-    assert_eq!(rig.current().as_deref(), Some("0.1.0"));
-    assert!(!rig.p.join("versions").join("0.1.1").exists());
+    assert_eq!(rig.current().as_deref(), Some("0.2.0"));
+    assert!(!rig.p.join("versions").join("0.2.1").exists());
     assert_eq!(rig.stop_within(Duration::from_secs(10)), Ok(()));
 }
 
@@ -504,7 +504,7 @@ fn staged_must_be_newer() {
         assert!(!p.join("switch-request.json").exists());
         assert!(!install::newer_than_running(v));
     }
-    assert!(install::newer_than_running("0.1.1"));
+    assert!(install::newer_than_running("0.2.1"));
     assert!(install::newer_than_running("0.10.0"));
 }
 
@@ -544,10 +544,10 @@ fn install_rules() {
     let p = tmp.path().join("P");
     let ts = server_at(at(3, 0), &p);
     let st = &ts.state;
-    put_staged(&p, "0.1.1");
+    put_staged(&p, "0.2.1");
     set_update(
         &ts,
-        json!({"last_check_at": at(2, 0), "last_result": "staged", "staged_version": "0.1.1"}),
+        json!({"last_check_at": at(2, 0), "last_result": "staged", "staged_version": "0.2.1"}),
     );
     let now = st.clock.now_ms();
     quiet_for(&ts, 4 * MIN, 1);
@@ -561,12 +561,12 @@ fn install_rules() {
     assert!(!install::install_due(st, now));
     let u = kv_update(&ts);
     assert_eq!(u["last_result"], json!("skipped"));
-    assert_eq!(u["staged_version"], json!("0.1.1"));
+    assert_eq!(u["staged_version"], json!("0.2.1"));
     ts.win.set_reboot_pending(Some(false));
     assert!(install::install_due(st, now));
 
     let req: SwitchRequest = ts
-        .run(install::request_switch(st, "0.1.1"))
+        .run(install::request_switch(st, "0.2.1"))
         .expect("바꾸기 요청");
     let written: SwitchRequest = serde_json::from_str(
         &fs::read_to_string(p.join("switch-request.json")).expect("요청 파일"),
@@ -574,7 +574,7 @@ fn install_rules() {
     .expect("요청 JSON");
     assert_eq!(written, req);
     assert_eq!(req.v, 1);
-    assert_eq!(req.version, "0.1.1");
+    assert_eq!(req.version, "0.2.1");
     assert!(req.pre_update_db.is_file());
     assert!(req
         .pre_update_db
@@ -604,7 +604,7 @@ fn install_rules() {
     // 사본을 세 번 만들면 새 것 2개만 남아요.
     for _ in 0..2 {
         ts.clock.add(1_000);
-        ts.run(install::request_switch(st, "0.1.1"))
+        ts.run(install::request_switch(st, "0.2.1"))
             .expect("바꾸기 요청");
     }
     assert_eq!(dir_names(&st.cfg.backup_dir().join("pre-update")).len(), 2);

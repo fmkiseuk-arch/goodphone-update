@@ -83,7 +83,7 @@ fn hello_shape() {
     let v = r.json();
     let keys: Vec<&String> = v.as_object().unwrap().keys().collect();
     assert_eq!(keys, ["epoch", "min_app_version", "now", "server_version"]);
-    assert_eq!(v["server_version"], "0.1.0");
+    assert_eq!(v["server_version"], goodphone_server::server_version());
     assert_eq!(v["min_app_version"], "0.1.0");
     assert_eq!(v["now"], T0);
     let epoch = v["epoch"].as_str().unwrap();

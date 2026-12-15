@@ -1741,7 +1741,7 @@ fn http_door_follows_one_redirect_then_get() {
         let posted: Value = serde_json::from_slice(&got[0].body).unwrap();
         assert!(posted == env, "POST 본문이 봉투와 달라요");
         assert_eq!(got[0].header_all("content-type"), vec!["application/json"]);
-        assert_eq!(got[0].header("user-agent"), Some("goodphone-server/0.1.0"));
+        assert_eq!(got[0].header("user-agent"), Some(format!("goodphone-server/{}", goodphone_server::server_version()).as_str()));
         assert_eq!(
             (got[1].method.as_str(), got[1].path.as_str()),
             ("GET", "/out")
