@@ -110,9 +110,10 @@ pub async fn confirm(
                 return Err(ApiError::of(Code::ConfirmBlocked).with("blockers", json!(blockers)));
             }
             let actor = viewer.actor();
-            let moved = arrows::apply(tx, &batch_id, None, Arrow::Confirm, &actor, None, now)?;
+            let applied = arrows::apply(tx, &batch_id, None, Arrow::Confirm, &actor, None, now)?;
+            // 재고가 된 폰과 확인 표시만 붙은 나간 폰 모두 원가를 채워요(2단계 설계 3-1).
             let mut cost_wait = 0;
-            for unit_id in &moved {
+            for unit_id in applied.moved.iter().chain(&applied.stamped_sold) {
                 if !fill_release_price(tx, &batch_id, *unit_id, &actor, now)? {
                     cost_wait += 1;
                 }
@@ -124,7 +125,8 @@ pub async fn confirm(
             )?;
             Ok(json!({
                 "state": state,
-                "stock_count": moved.len(),
+                "stock_count": applied.moved.len(),
+                "sold_count": applied.stamped_sold.len(),
                 "cost_wait_count": cost_wait,
             }))
         })

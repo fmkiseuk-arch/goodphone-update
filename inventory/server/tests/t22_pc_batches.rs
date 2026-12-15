@@ -209,8 +209,9 @@ fn row_shape() {
     assert_eq!(row["flags"], json!([]));
     assert_eq!(
         row["marks"],
+        // 판 2에서 `sold_unconfirmed`(확인 전 판매 수)를 더했어요(계획 2A Task 2).
         json!({"new_model": 1, "manual": 1, "carrier_unknown": 0, "photos_have": 0,
-               "photos_want": 0, "cost_wait": 0})
+               "photos_want": 0, "cost_wait": 0, "sold_unconfirmed": 0})
     );
     assert_eq!(row["confirmed"], Value::Null);
     assert_eq!(row["rejected"], Value::Null);

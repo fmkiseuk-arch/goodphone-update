@@ -204,15 +204,21 @@ async fn undo_batch(
         .db
         .write(move |tx| {
             let actor = viewer.actor();
-            arrows::apply(tx, &batch_id, None, arrow, &actor, Some(&reason), now)?;
-            view::batch_view(tx, &st2.cfg, &batch_id, &viewer, now)
+            let applied = arrows::apply(tx, &batch_id, None, arrow, &actor, Some(&reason), now)?;
+            let mut v = view::batch_view(tx, &st2.cfg, &batch_id, &viewer, now)?;
+            // 확인 취소는 그대로 둔 폰 수를 같이 줘요(2단계 약속 3-4).
+            if arrow == Arrow::UndoConfirm {
+                v["kept"] = Value::from(applied.kept);
+            }
+            Ok(v)
         })
         .await?;
     Ok(Out(v))
 }
 
-/// `POST /pc/api/batches/{batch_id}/undo-confirm` `{reason}`(관리자): `stock` 폰 → `pending`. 입고가·`cost_auto`·
-/// 폰의 결제는 그대로예요.
+/// `POST /pc/api/batches/{batch_id}/undo-confirm` `{reason}`(관리자): 2단계 일이 없었던 `stock` 폰만 → `pending`
+/// (확인 표시를 지워요). 입고가·`cost_auto`·폰의 결제는 그대로예요. 답은 묶음 보기 + `kept`(그대로 둔 수).
+/// 돌릴 폰이 없으면 409 `bad_state`.
 pub async fn undo_confirm(
     g: Result<AdminWrite, ApiError>,
     State(st): State<St>,

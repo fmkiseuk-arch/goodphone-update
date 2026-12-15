@@ -27,8 +27,26 @@ struct Pick {
     test: bool,
 }
 
+/// 화살표 하나를 적용한 결과.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Applied {
+    /// 상태가 바뀐 폰(확인이면 `pending` → `stock`).
+    pub moved: Vec<i64>,
+    /// 확인 때 '확인 전으로 나간' 폰 가운데 확인 표시만 붙인 것(상태는 `out` 그대로).
+    pub stamped_sold: Vec<i64>,
+    /// 확인 취소 때 그대로 둔 폰 수(2단계 일이 있었던 재고, 이동중·고객분출·나감).
+    pub kept: i64,
+}
+
 /// 시험 묶음을 반려할 때 적는 사유.
 const TEST_REASON: &str = "시험";
+
+/// 고르는 폰의 덧붙인 조건(이 파일 안의 고정 글만 써요).
+const ANY: &str = "";
+/// 확인 표시가 없는 나간 폰(확인 전 판매).
+const SOLD_UNCONFIRMED: &str = " AND confirmed_at IS NULL";
+/// 2단계 일이 한 번도 없었던 폰.
+const UNTOUCHED: &str = " AND last_action_id IS NULL";
 
 fn bad_state() -> ApiError {
     ApiError::of(Code::BadState)
@@ -47,21 +65,22 @@ fn by_of(actor: &Actor) -> String {
         .unwrap_or_else(|| "서버".to_string())
 }
 
-/// 그 묶음의 폰 가운데 조건에 맞는 것을 모두 골라요.
+/// 그 묶음의 폰 가운데 조건에 맞는 것을 모두 골라요(`extra`는 위의 고정 조건 하나).
 fn pick(
     tx: &Transaction,
     batch_id: &str,
     state: &str,
     via: Option<&str>,
     only: Option<i64>,
+    extra: &str,
 ) -> rusqlite::Result<Vec<Pick>> {
-    let mut st = tx.prepare(
+    let mut st = tx.prepare(&format!(
         "SELECT unit_id, brand, number, place_id, test FROM units
          WHERE batch_id = ?1 AND state = ?2
            AND (?3 IS NULL OR rejected_via = ?3)
-           AND (?4 IS NULL OR unit_id = ?4)
-         ORDER BY unit_id",
-    )?;
+           AND (?4 IS NULL OR unit_id = ?4){extra}
+         ORDER BY unit_id"
+    ))?;
     let rows = st.query_map(params![batch_id, state, via, only], |r| {
         Ok(Pick {
             unit_id: r.get(0)?,
@@ -74,8 +93,27 @@ fn pick(
     rows.collect()
 }
 
-/// 화살표를 적용해요. 바뀐 `unit_id`들을 돌려줘요. 안 되면 아무것도 바꾸지 않아요(바꿀 폰을 먼저
-/// 모두 고르고 검사한 뒤에 바꿔요).
+/// 그 묶음에서 확인 전으로 나간 폰 수.
+pub fn sold_unconfirmed(tx: &Transaction, batch_id: &str) -> rusqlite::Result<i64> {
+    tx.query_row(
+        "SELECT COUNT(*) FROM units WHERE batch_id = ?1 AND state = 'out' AND confirmed_at IS NULL",
+        [batch_id],
+        |r| r.get(0),
+    )
+}
+
+/// [반려]·[빼기]가 확인 전 판매 때문에 안 될 때의 글(2단계 약속 1-10).
+fn sold_blocks_reject(n: i64) -> ApiError {
+    bad_state().msg(format!(
+        "판매(개통)된 폰이 {n}대 있어요. [확인]하거나, 잘못 판 거면 관리자가 [나감 취소]한 뒤 반려해 주세요"
+    ))
+}
+
+/// 화살표를 적용해요. 안 되면 아무것도 바꾸지 않아요(바꿀 폰을 먼저 모두 고르고 검사한 뒤에 바꿔요).
+/// - 확인: `pending` 폰은 `stock`으로, 확인 전으로 나간 폰은 나감 그대로 확인 표시만. 둘 다 없으면 `bad_state`.
+/// - 반려·빼기: 그 묶음에 확인 전으로 나간 폰이 있으면 `bad_state`(글에 그 수).
+/// - 확인 취소: 2단계 일이 없었던 `stock` 폰만 `pending`으로. 돌릴 폰이 없으면 `bad_state`.
+/// - 상태가 바뀐 폰은 모두 `state_at`이 지금이에요.
 pub fn apply(
     tx: &Transaction,
     batch_id: &str,
@@ -84,7 +122,7 @@ pub fn apply(
     actor: &Actor,
     reason: Option<&str>,
     now_ms: i64,
-) -> Result<Vec<i64>, ApiError> {
+) -> Result<Applied, ApiError> {
     let exists: Option<i64> = tx
         .query_row(
             "SELECT 1 FROM batches WHERE batch_id = ?1 AND deleted = 0",
@@ -120,8 +158,38 @@ pub fn apply(
         Arrow::UndoRejectBatch => ("rejected", Some("batch"), "pending", events::UNDONE),
         Arrow::UndoRejectUnit => ("rejected", Some("remove"), "pending", events::UNDONE),
     };
-    let picked = pick(tx, batch_id, from, via, only)?;
-    if picked.is_empty() {
+    if matches!(arrow, Arrow::RejectBatch | Arrow::RemoveUnit) {
+        let sold = sold_unconfirmed(tx, batch_id)?;
+        if sold > 0 {
+            return Err(sold_blocks_reject(sold));
+        }
+    }
+    let extra = if arrow == Arrow::UndoConfirm {
+        UNTOUCHED
+    } else {
+        ANY
+    };
+    let picked = pick(tx, batch_id, from, via, only, extra)?;
+    let sold = if arrow == Arrow::Confirm {
+        pick(tx, batch_id, "out", None, None, SOLD_UNCONFIRMED)?
+    } else {
+        Vec::new()
+    };
+    let kept = if arrow == Arrow::UndoConfirm {
+        let live: i64 = tx.query_row(
+            "SELECT COUNT(*) FROM units WHERE batch_id = ?1
+               AND state IN ('stock','transit','customer_out','out')",
+            [batch_id],
+            |r| r.get(0),
+        )?;
+        live - picked.len() as i64
+    } else {
+        0
+    };
+    if picked.is_empty() && sold.is_empty() {
+        if arrow == Arrow::UndoConfirm && kept > 0 {
+            return Err(bad_state().msg("모두 이미 판매·이동돼서 돌릴 폰이 없어요"));
+        }
         return Err(bad_state());
     }
     // 반려를 되돌리면 그 번호가 다른 곳에 살아 있는지 먼저 모두 봐요(시험 폰은 보지 않아요).
@@ -148,19 +216,25 @@ pub fn apply(
         if rejecting {
             tx.execute(
                 "UPDATE units SET state = ?2, rejected_via = ?3, rejected_reason = ?4,
-                     rejected_at = ?5 WHERE unit_id = ?1",
+                     rejected_at = ?5, state_at = ?5 WHERE unit_id = ?1",
                 params![p.unit_id, to, via_now, reason, now_ms],
             )?;
         } else if to == "pending" && from == "rejected" {
             tx.execute(
                 "UPDATE units SET state = ?2, rejected_via = NULL, rejected_reason = NULL,
-                     rejected_at = NULL WHERE unit_id = ?1",
-                params![p.unit_id, to],
+                     rejected_at = NULL, state_at = ?3 WHERE unit_id = ?1",
+                params![p.unit_id, to, now_ms],
+            )?;
+        } else if arrow == Arrow::Confirm {
+            tx.execute(
+                "UPDATE units SET state = ?2, confirmed_at = ?3, state_at = ?3 WHERE unit_id = ?1",
+                params![p.unit_id, to, now_ms],
             )?;
         } else {
+            // 확인 취소: 확인 표시도 지워요.
             tx.execute(
-                "UPDATE units SET state = ?2 WHERE unit_id = ?1",
-                params![p.unit_id, to],
+                "UPDATE units SET state = ?2, confirmed_at = NULL, state_at = ?3 WHERE unit_id = ?1",
+                params![p.unit_id, to, now_ms],
             )?;
         }
         events::append(
@@ -179,6 +253,29 @@ pub fn apply(
         )?;
         changed.push(p.unit_id);
     }
+    // 확인 전으로 나간 폰은 상태를 두고 확인 표시만 붙여요(기록은 같은 '확인').
+    let mut stamped = Vec::with_capacity(sold.len());
+    for p in &sold {
+        tx.execute(
+            "UPDATE units SET confirmed_at = ?2 WHERE unit_id = ?1",
+            params![p.unit_id, now_ms],
+        )?;
+        events::append(
+            tx,
+            &NewEvent {
+                at: now_ms,
+                kind,
+                batch_id: Some(batch_id),
+                unit_id: Some(p.unit_id),
+                actor,
+                place_id: Some(p.place_id),
+                reason,
+                data: None,
+                obs_key: None,
+            },
+        )?;
+        stamped.push(p.unit_id);
+    }
 
     let state = recompute_batch_state(tx, batch_id)?;
     let by = by_of(actor);
@@ -194,7 +291,11 @@ pub fn apply(
             params![batch_id, by, now_ms, reason],
         )?;
     }
-    Ok(changed)
+    Ok(Applied {
+        moved: changed,
+        stamped_sold: stamped,
+        kept,
+    })
 }
 
 /// 시험 묶음의 `pending`·`stock` 폰을 모두 반려해요(설계 9-2: 6시간 뒤 서버가 해요). 폰은 `rejected_via = 'test'`,
@@ -217,15 +318,15 @@ pub fn reject_test_batch(
         Some(0) => return Err(bad_state()),
         Some(_) => {}
     }
-    let mut picked = pick(tx, batch_id, "pending", None, None)?;
-    picked.extend(pick(tx, batch_id, "stock", None, None)?);
+    let mut picked = pick(tx, batch_id, "pending", None, None, ANY)?;
+    picked.extend(pick(tx, batch_id, "stock", None, None, ANY)?);
     picked.sort_by_key(|p| p.unit_id);
     let actor = Actor::system();
     let mut changed = Vec::with_capacity(picked.len());
     for p in &picked {
         tx.execute(
             "UPDATE units SET state = 'rejected', rejected_via = 'test', rejected_reason = ?2,
-                 rejected_at = ?3 WHERE unit_id = ?1",
+                 rejected_at = ?3, state_at = ?3 WHERE unit_id = ?1",
             params![p.unit_id, TEST_REASON, now_ms],
         )?;
         events::append(
@@ -269,11 +370,12 @@ fn alive_line(p: &Pick, live: &LiveUnit) -> Value {
     })
 }
 
-/// 묶음의 상태를 안의 폰으로 다시 맞춰요: `pending`이 하나라도 → `pending` · 없고 `stock` 등이
-/// 있으면 → `confirmed` · 모두 `rejected` → `rejected`.
+/// 묶음의 상태를 안의 폰으로 다시 맞춰요: `pending`이 하나라도 있거나 확인 전으로 나간 폰이 있으면 → `pending` ·
+/// 모두 `rejected` → `rejected` · 그 밖에는 → `confirmed`(2단계 설계 3-1).
 pub fn recompute_batch_state(tx: &Transaction, batch_id: &str) -> rusqlite::Result<&'static str> {
     let (pending, rejected, all): (i64, i64, i64) = tx.query_row(
-        "SELECT COALESCE(SUM(state = 'pending'), 0), COALESCE(SUM(state = 'rejected'), 0), COUNT(*)
+        "SELECT COALESCE(SUM(state = 'pending' OR (state = 'out' AND confirmed_at IS NULL)), 0),
+                COALESCE(SUM(state = 'rejected'), 0), COUNT(*)
          FROM units WHERE batch_id = ?1",
         [batch_id],
         |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),

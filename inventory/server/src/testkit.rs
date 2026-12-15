@@ -1427,7 +1427,7 @@ pub mod seed {
     }
 
     /// 묶음과 폰 줄을 바로 넣고 묶음 번호를 돌려줘요. `state`는 폰의 상태예요(`rejected`면 사유는
-    /// `다른 매장 박스`, 반려한 때는 넣을 때의 서버 시계). `units`는 (브랜드, 번호, 모델 번호)예요.
+    /// `다른 매장 박스`, 반려한 때는 넣을 때의 서버 시계. `pending`·`rejected`가 아니면 확인 표시가 붙어요). `units`는 (브랜드, 번호, 모델 번호)예요.
     pub fn batch(
         ts: &TestServer,
         place: &str,
@@ -1436,6 +1436,41 @@ pub mod seed {
         in_date: &str,
     ) -> String {
         insert_batch(ts, place, state, units, in_date, false)
+    }
+
+    /// 그 번호의 마지막 폰을 나감(`out`, `out_kind` = `kind`)으로 바꿔요(판매 흉내). `confirmed`면 확인 표시도
+    /// 붙여요. 나간 때·지금 상태가 된 때는 서버 시계예요. 묶음 상태도 다시 맞춰요.
+    pub fn mark_out(ts: &TestServer, number: &str, kind: &str, confirmed: bool) {
+        let now = ts.state.clock.now_ms();
+        ts.write(|tx| {
+            let (unit_id, batch_id): (i64, String) = tx.query_row(
+                "SELECT unit_id, batch_id FROM units WHERE number = ?1 ORDER BY unit_id DESC LIMIT 1",
+                [number],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )?;
+            tx.execute(
+                "UPDATE units SET prev_state = state, prev_place_id = place_id, state = 'out',
+                     out_kind = ?2, out_at = ?3, state_at = ?3,
+                     confirmed_at = CASE WHEN ?4 THEN COALESCE(confirmed_at, ?3) ELSE confirmed_at END
+                 WHERE unit_id = ?1",
+                params![unit_id, kind, now, confirmed],
+            )?;
+            crate::intake::arrows::recompute_batch_state(tx, &batch_id)?;
+            Ok(())
+        })
+        .unwrap_or_else(|e: rusqlite::Error| panic!("{number}을(를) 나감으로 바꾸지 못했어요: {e}"));
+    }
+
+    /// 그 번호의 마지막 폰에 2단계 일이 있었던 것처럼 `last_action_id`만 채워요.
+    pub fn touch_action(ts: &TestServer, number: &str, action_id: &str) {
+        ts.write(|tx| {
+            tx.execute(
+                "UPDATE units SET last_action_id = ?2 WHERE unit_id =
+                     (SELECT unit_id FROM units WHERE number = ?1 ORDER BY unit_id DESC LIMIT 1)",
+                params![number, action_id],
+            )
+        })
+        .unwrap_or_else(|e| panic!("{number}에 일 번호를 넣지 못했어요: {e}"));
     }
 
     /// `batch`와 같지만 시험 묶음(`test = 1`)이에요.
@@ -1491,10 +1526,13 @@ pub mod seed {
                 ],
             )?;
             for (brand, number, model_id) in units {
+                // 확인 대기·반려가 아닌 폰은 개통실이 확인한 폰이에요(판 2의 확인 표시).
+                let confirmed_at = (batch_state == "confirmed").then_some(at);
                 tx.execute(
                     "INSERT INTO units(batch_id, brand, number, state, place_id, test, carrier,
-                         model_id, read_how, rejected_via, rejected_reason, rejected_at)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'unknown', ?7, 'manual', ?8, ?9, ?10)",
+                         model_id, read_how, rejected_via, rejected_reason, rejected_at,
+                         confirmed_at, state_at)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'unknown', ?7, 'manual', ?8, ?9, ?10, ?11, ?12)",
                     params![
                         id,
                         brand,
@@ -1505,7 +1543,9 @@ pub mod seed {
                         model_id,
                         rejected.then_some("batch"),
                         reason,
-                        rejected_at
+                        rejected_at,
+                        confirmed_at,
+                        at
                     ],
                 )?;
             }

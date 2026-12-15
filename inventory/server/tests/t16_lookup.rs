@@ -88,7 +88,9 @@ fn apply(
     reason: Option<&str>,
 ) -> Result<Vec<i64>, ApiError> {
     let now = ts.state.clock.now_ms();
+    // 판 2부터 `apply`가 `Applied`를 돌려줘요(계획 2A Task 2). 1단계 시험은 바뀐 폰만 봐요.
     ts.write(|tx| arrows::apply(tx, batch_id, unit, arrow, &office(), reason, now))
+        .map(|a| a.moved)
 }
 
 fn lookup(ts: &TestServer, token: &str, n: &str) -> Resp {

@@ -31,7 +31,9 @@ const ROW_SELECT: &str = "
            (SELECT COUNT(*) FROM unit_photos up JOIN units u ON u.unit_id = up.unit_id
                JOIN photos ph ON ph.sha256 = up.sha256
                WHERE u.batch_id = b.batch_id AND u.deleted = 0 AND up.deleted = 0
-                 AND u.state IN ('pending','stock') AND ph.received_at IS NOT NULL)
+                 AND u.state IN ('pending','stock') AND ph.received_at IS NOT NULL),
+           (SELECT COUNT(*) FROM units u WHERE u.batch_id = b.batch_id AND u.deleted = 0
+               AND u.state = 'out' AND u.confirmed_at IS NULL)
     FROM batches b
     JOIN places p ON p.place_id = b.place_id
     LEFT JOIN suppliers s ON s.supplier_id = b.supplier_id";
@@ -250,6 +252,7 @@ fn row_of(r: &Row) -> rusqlite::Result<Value> {
             "cost_wait": r.get::<_, i64>(28)?,
             "photos_want": r.get::<_, i64>(29)?,
             "photos_have": r.get::<_, i64>(30)?,
+            "sold_unconfirmed": r.get::<_, i64>(31)?,
         },
         "confirmed": confirmed,
         "rejected": rejected,
@@ -262,8 +265,12 @@ pub fn batch_row(conn: &Connection, batch_id: &str) -> rusqlite::Result<Option<V
     conn.query_row(&sql, [batch_id], row_of).optional()
 }
 
+/// [확인]이 보는 폰: `pending` 폰과 확인 전으로 나간 폰(2단계 설계 3-1).
+const TO_CONFIRM: &str = "(u.state = 'pending' OR (u.state = 'out' AND u.confirmed_at IS NULL))";
+
 /// [확인]을 막는 것들(이 차례, 걸린 것만): `own_batch` · `not_pending` · `supplier_missing` ·
-/// `model_missing` · `carrier_unknown`. 없는 묶음이면 빈 목록이에요.
+/// `model_missing` · `carrier_unknown`. 모델·통신사는 `pending` 폰과 확인 전으로 나간 폰 모두에서 봐요.
+/// 없는 묶음이면 빈 목록이에요.
 pub fn confirm_blockers(
     conn: &Connection,
     batch_id: &str,
@@ -271,14 +278,16 @@ pub fn confirm_blockers(
 ) -> rusqlite::Result<Vec<&'static str>> {
     let found = conn
         .query_row(
-            "SELECT b.reg_name, b.supplier_id IS NULL,
+            &format!(
+                "SELECT b.reg_name, b.supplier_id IS NULL,
                     EXISTS(SELECT 1 FROM units u WHERE u.batch_id = b.batch_id AND u.deleted = 0
-                           AND u.state = 'pending'),
+                           AND {TO_CONFIRM}),
                     EXISTS(SELECT 1 FROM units u WHERE u.batch_id = b.batch_id AND u.deleted = 0
-                           AND u.state = 'pending' AND u.model_id IS NULL),
+                           AND {TO_CONFIRM} AND u.model_id IS NULL),
                     EXISTS(SELECT 1 FROM units u WHERE u.batch_id = b.batch_id AND u.deleted = 0
-                           AND u.state = 'pending' AND u.carrier = 'unknown')
-             FROM batches b WHERE b.batch_id = ?1 AND b.deleted = 0",
+                           AND {TO_CONFIRM} AND u.carrier = 'unknown')
+             FROM batches b WHERE b.batch_id = ?1 AND b.deleted = 0"
+            ),
             [batch_id],
             |r| {
                 Ok((

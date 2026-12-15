@@ -79,9 +79,10 @@ fn confirm_moves_pending_to_stock_and_fills_release_price() {
     let id = ts.app_batch("김시험", "0420", vec![g("0000001"), g("0000002")]);
     let r = confirm(&ts, "박시험", &id);
     assert_eq!(r.status, 200);
+    // 판 2에서 답에 `sold_count`를 더했어요(계획 2A Task 2).
     assert_eq!(
         r.json(),
-        json!({"state": "confirmed", "stock_count": 2, "cost_wait_count": 0})
+        json!({"state": "confirmed", "stock_count": 2, "sold_count": 0, "cost_wait_count": 0})
     );
     for number in ["0000001", "0000002"] {
         assert_eq!(
@@ -149,7 +150,7 @@ fn confirm_leaves_cost_wait_and_kept_costs() {
     let r = confirm(&ts, "박시험", &b);
     assert_eq!(
         r.json(),
-        json!({"state": "confirmed", "stock_count": 2, "cost_wait_count": 0})
+        json!({"state": "confirmed", "stock_count": 2, "sold_count": 0, "cost_wait_count": 0})
     );
     assert_eq!(
         unit_cost(&ts, "0000003"),
