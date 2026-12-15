@@ -139,3 +139,5 @@ button.link { border: none; background: none; padding: 0 2px; color: var(--blue)
 .check-head { font-weight: 600; }
 .tag { margin-left: 8px; padding: 0 6px; border-radius: 4px; background: var(--warn-bg); color: var(--warn-ink); font-size: 12px; font-weight: 600; }
 .checks, .moves { margin: 12px 0 20px; }
+.stocktake-group { margin: 16px 0; }
+.stocktake-counts { font-weight: 600; }

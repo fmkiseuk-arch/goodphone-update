@@ -579,3 +579,31 @@ export function unitButtons(u, role) {
   if (u.state === 'stock' || u.state === 'pending') out.push({ id: 'fix_place', label: '위치 고치기' });
   return out;
 }
+
+/** 재고조사 결과 한 줄: '기록 190대 중 찍힘 183 · 없는 것 7 · 남는 것 2'. */
+export function stocktakeCountsText(counts) {
+  const c = counts || {};
+  return `기록 ${c.expected ?? 0}대 중 찍힘 ${c.seen ?? 0} · 없는 것 ${c.missing ?? 0} · 남는 것 ${c.extra ?? 0}`;
+}
+
+/** 재고조사의 확인 대기: '확인 대기 찍힘 4 · 안 찍힘 1'(둘 다 0이면 ''). */
+export function stocktakePendingText(counts) {
+  const seen = counts?.pending_seen ?? 0;
+  const missing = counts?.pending_missing ?? 0;
+  if (!seen && !missing) return '';
+  return `확인 대기 찍힘 ${seen} · 안 찍힘 ${missing}`;
+}
+
+/** 남는 것(이 위치 기록에 없는데 찍힌 폰)의 지금 기록. 줄 모양은 찍으면 할 일의 줄(약속 2-2)이에요. */
+export function extraNowText(line) {
+  const where = line.place?.name ?? '';
+  switch (line.state) {
+    case 'unknown': return '등록 안 됨';
+    case 'stock': return `${where} 재고`;
+    case 'pending': return `${where} 확인 대기`;
+    case 'transit': return `${where}→${line.to_place?.name ?? ''} 이동중`;
+    case 'customer_out': return `${where} 고객분출`;
+    case 'out': return [unitStateText(line), line.out_date].filter(Boolean).join(' · ');
+    default: return unitStateText(line);
+  }
+}

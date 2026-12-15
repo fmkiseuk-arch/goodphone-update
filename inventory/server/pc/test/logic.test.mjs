@@ -8,7 +8,7 @@ import {
   carrierText, eventLine, unitStateText, actionKindText, confirmDoneText, undoConfirmText,
   lookupHash, stockQuery, stockCellText, countCell, stockModelText, stockUnitsPath,
   moveStateText, moveCountText, resultText, checkKindText, checkCanDone, checkDetailText, checkUnitsText,
-  unitButtons,
+  unitButtons, stocktakeCountsText, stocktakePendingText, extraNowText,
   statusRows, replacesQuestion, linesToList, deviceText, importText, addressText, deviceActions,
 } from '../logic.js';
 
@@ -445,4 +445,34 @@ test('unitButtons: 상태마다 버튼', () => {
   assert.deepEqual(labels({ state: 'stock', defect: true }), ['반품', '분실', '정상으로', '위치 고치기']);
   assert.deepEqual(labels({ state: 'transit', defect: false }), ['반품', '분실', '불량으로', '보내기 취소']);
   assert.deepEqual(unitButtons({ state: 'out' }, 'admin').map(b => b.label), ['나감 취소']);
+});
+
+test('stocktakeCountsText: 조사 결과 한 줄', () => {
+  assert.equal(stocktakeCountsText({ expected: 190, seen: 183, missing: 7, extra: 2 }),
+    '기록 190대 중 찍힘 183 · 없는 것 7 · 남는 것 2');
+  assert.equal(stocktakeCountsText({ expected: 0, seen: 0, missing: 0, extra: 0 }),
+    '기록 0대 중 찍힘 0 · 없는 것 0 · 남는 것 0');
+  assert.equal(stocktakeCountsText(undefined), '기록 0대 중 찍힘 0 · 없는 것 0 · 남는 것 0');
+});
+
+test('stocktakePendingText: 확인 대기 찍힘·안 찍힘', () => {
+  assert.equal(stocktakePendingText({ pending_seen: 4, pending_missing: 1 }), '확인 대기 찍힘 4 · 안 찍힘 1');
+  assert.equal(stocktakePendingText({ pending_seen: 0, pending_missing: 3 }), '확인 대기 찍힘 0 · 안 찍힘 3');
+  assert.equal(stocktakePendingText({ pending_seen: 0, pending_missing: 0 }), '');
+  assert.equal(stocktakePendingText({}), '');
+});
+
+test('extraNowText: 남는 것의 지금 기록(여섯 상태)', () => {
+  const cd = { place_id: 1, name: '창동' };
+  const ds = { place_id: 2, name: '다산' };
+  assert.equal(extraNowText({ state: 'unknown', place: null }), '등록 안 됨');
+  assert.equal(extraNowText({ state: 'stock', place: cd }), '창동 재고');
+  assert.equal(extraNowText({ state: 'pending', place: cd }), '창동 확인 대기');
+  assert.equal(extraNowText({ state: 'transit', place: cd, to_place: ds }), '창동→다산 이동중');
+  assert.equal(extraNowText({ state: 'customer_out', place: cd }), '창동 고객분출');
+  assert.equal(extraNowText({ state: 'out', place: cd, out_kind: 'sale', confirmed: true, out_date: '2026-12-14' }),
+    '나감(판매) · 2026-12-14');
+  assert.equal(extraNowText({ state: 'out', place: cd, out_kind: 'sale', confirmed: false, out_date: '2026-12-14' }),
+    '나감(판매) · 확인 전 · 2026-12-14');
+  assert.equal(extraNowText({ state: 'out', place: cd, out_kind: 'return', confirmed: true, out_date: null }), '나감(반품)');
 });

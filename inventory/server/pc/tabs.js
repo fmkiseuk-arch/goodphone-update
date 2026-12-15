@@ -9,11 +9,12 @@ import { renderSettings } from './view-settings.js';
 import { renderStatus } from './view-status.js';
 import { renderStock } from './view-stock.js';
 import { renderMoves } from './view-moves.js';
+import { renderStocktakes } from './view-stocktakes.js';
 
 export const VIEWS = {
   stock: renderStock,
   moves: renderMoves,
-  stocktakes: null,
+  stocktakes: renderStocktakes,
   pending: renderList,
   confirmed: renderList,
   rejected: renderList,
