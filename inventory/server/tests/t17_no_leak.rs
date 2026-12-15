@@ -50,7 +50,7 @@ const VERSION: (&str, &str) = ("X-Gp-App-Version", "0.1.0");
 const BATCHES: &str = "/api/v1/batches";
 const OK: (u16, &str) = (200, "");
 /// 약속 2-1의 앱 주소 표.
-const CONTRACT_ROUTES: [(&str, &str); 16] = [
+const CONTRACT_ROUTES: [(&str, &str); 17] = [
     ("GET", "/hello"),
     ("POST", "/login"),
     ("POST", "/login/wait"),
@@ -68,6 +68,7 @@ const CONTRACT_ROUTES: [(&str, &str); 16] = [
     ("POST", "/look"),
     ("GET", "/moves/incoming"),
     ("GET", "/stock"),
+    ("POST", "/stocktakes"),
 ];
 
 /// 주소 하나의 견본 답. `pattern`은 `route_list()`의 글 그대로예요.
@@ -679,6 +680,26 @@ fn samples(ts: &TestServer) -> Vec<Sample> {
         "stock(개통실)",
         OK,
         office.get("/api/v1/stock?q=SM-T017"),
+    );
+    // 2단계 재고조사: 창동에서 값을 넣어 둔 폰과 다른 매장 폰·모르는 번호를 찍어요(줄에 금지 칸이 없어야 해요).
+    let take = json!({
+        "stocktake_id": ids::new_uuid_v4(),
+        "place_id": seed::place_id(ts, "창동"),
+        "supplier_id": null,
+        "started_at": ts.state.clock.now_ms(),
+        "units": [
+            {"brand": "samsung", "number": PRICED},
+            {"brand": "samsung", "number": "0000002"},
+            {"brand": "samsung", "number": "9999999"}
+        ]
+    });
+    keep(
+        &mut out,
+        "POST",
+        "/stocktakes",
+        "stocktakes(직원)",
+        OK,
+        staff.post("/api/v1/stocktakes", &take),
     );
     // 2단계 일: 값을 넣어 둔 창동 재고를 팔아요(답과 영수증에 금지 칸이 없어야 해요). 다산 재고는 막혀요.
     let mut sell = ts.action_body("sell", &[PRICED], json!({}));

@@ -3,7 +3,7 @@
 use super::Kind;
 use crate::error::{ApiError, Code};
 use crate::intake::body::{text, uuid};
-use crate::limits::{TEXT_MAX, UNITS_MAX};
+use crate::limits::{STOCKTAKE_MAX, TEXT_MAX, UNITS_MAX};
 use serde_json::Value;
 use std::collections::HashSet;
 
@@ -34,7 +34,7 @@ fn bad(field: &str) -> ApiError {
 }
 
 /// 정수(꼭 있어야 해요). 소수·글·`null`이면 400.
-fn int(v: Option<&Value>, field: &str) -> Result<i64, ApiError> {
+pub fn int(v: Option<&Value>, field: &str) -> Result<i64, ApiError> {
     v.and_then(Value::as_i64).ok_or_else(|| bad(field))
 }
 
@@ -53,8 +53,23 @@ fn filled(t: Option<String>) -> Option<String> {
 
 /// `units`(1~500대, `{brand, number}`)를 읽어요. 같은 (`brand`, `number`)가 두 번이면 `units`가 틀린 칸이에요.
 pub fn parse_units(v: Option<&Value>) -> Result<Vec<(String, String)>, ApiError> {
+    unit_list(v, 1, UNITS_MAX, false)
+}
+
+/// 재고조사의 번호(약속 2-7): 0~2,000대, 같은 번호는 한 번으로 세요(여러 번 이어 찍기 때문이에요).
+pub fn parse_scanned(v: Option<&Value>) -> Result<Vec<(String, String)>, ApiError> {
+    unit_list(v, 0, STOCKTAKE_MAX, true)
+}
+
+/// `{brand, number}` 목록: `min`~`max`개. 같은 번호가 또 오면 `merge`면 한 번으로, 아니면 400 `units`예요.
+fn unit_list(
+    v: Option<&Value>,
+    min: usize,
+    max: usize,
+    merge: bool,
+) -> Result<Vec<(String, String)>, ApiError> {
     let list = match v {
-        Some(Value::Array(list)) if !list.is_empty() && list.len() <= UNITS_MAX => list,
+        Some(Value::Array(list)) if (min..=max).contains(&list.len()) => list,
         _ => return Err(bad("units")),
     };
     let mut seen: HashSet<(String, String)> = HashSet::new();
@@ -73,6 +88,9 @@ pub fn parse_units(v: Option<&Value>) -> Result<Vec<(String, String)>, ApiError>
             _ => return Err(bad(&field)),
         };
         if !seen.insert((brand.clone(), number.clone())) {
+            if merge {
+                continue;
+            }
             return Err(bad("units"));
         }
         out.push((brand, number));

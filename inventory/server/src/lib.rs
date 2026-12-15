@@ -32,6 +32,7 @@ pub mod restore;
 pub mod selftest;
 pub mod setup;
 pub mod stock;
+pub mod stocktake;
 #[cfg(feature = "testkit")]
 pub mod testkit;
 pub mod update;

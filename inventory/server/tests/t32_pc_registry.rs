@@ -8,7 +8,7 @@ use goodphone_server::pc;
 use goodphone_server::testkit::{body, seed, Http, Resp, TestServer};
 use serde_json::{json, Value};
 
-const ROUTES: [&str; 60] = [
+const ROUTES: [&str; 62] = [
     "POST /login",
     "POST /login/wait",
     "POST /logout",
@@ -72,6 +72,9 @@ const ROUTES: [&str; 60] = [
     // 2단계 약속 3-1·3-2: 모델별 현황.
     "GET /stock",
     "GET /stock/units",
+    // 2단계 약속 3-1: 재고조사.
+    "GET /stocktakes",
+    "GET /stocktakes/{stocktake_id}",
 ];
 
 /// 관리자만 되는 19줄.
@@ -205,7 +208,7 @@ fn every_pc_route_guards_in_order() {
             checked += 1;
         }
     }
-    assert_eq!(checked, 2 * 27);
+    assert_eq!(checked, 2 * 28);
 }
 
 fn assert_api_headers(ts: &TestServer, r: &Resp, status: u16) {

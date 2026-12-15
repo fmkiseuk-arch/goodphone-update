@@ -137,6 +137,96 @@ pub(crate) fn stored_place(
     Ok(work::place_of_store(conn, store)?.map(|(id, _)| id))
 }
 
+/// 번호 하나의 줄(약속 2-2). `with_can`이 거짓이면(사람 없는 열쇠) `can`이 비어요. 재고조사의 남는 것 줄
+/// (약속 2-7)도 이것을 써요.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn line_of(
+    conn: &Connection,
+    v: &Viewer,
+    with_can: bool,
+    test: bool,
+    brand: &str,
+    number: &str,
+    names: &HashMap<i64, String>,
+    now: i64,
+) -> Result<Value, ApiError> {
+    let name_of = |id: i64| names.get(&id).cloned().unwrap_or_default();
+    let today = kst_day(now);
+    let found = visible_unit(conn, brand, number, test)?;
+    let line = match found {
+        Some((unit_id, u)) => {
+            let m = more_of(conn, unit_id)?;
+            let transit = u.state == "transit";
+            let days = (transit || u.state == "customer_out")
+                .then(|| today - kst_day(m.state_at.unwrap_or(now)));
+            let phoneclick = match (transit, u.to_place_id) {
+                (true, Some(to)) => Some(moves::phoneclick(conn, u.place_id, to, true)?),
+                _ => None,
+            };
+            let model = match m.model_id {
+                Some(id) => models::by_id(conn, id)?.map(|hit| hit.to_app_json()),
+                None => None,
+            };
+            let can = if with_can {
+                rules::can(v, Some(&u)).iter().map(|k| k.as_str()).collect()
+            } else {
+                Vec::new()
+            };
+            LookLine {
+                brand: brand.to_string(),
+                number: number.to_string(),
+                group: rules::group(v, Some(&u)),
+                place: Some(place_json(u.place_id, names)),
+                to_place: u
+                    .to_place_id
+                    .filter(|_| transit)
+                    .map(|id| place_json(id, names)),
+                days,
+                out_kind: u.out_kind.clone().filter(|_| u.state == "out"),
+                out_date: m.out_at.map(crate::clock::kst_date),
+                confirmed: Some(u.confirmed),
+                defect: u.defect,
+                carrier: Some(m.carrier),
+                model,
+                phoneclick,
+                message: rules::message(v, Some(&u), &name_of),
+                can,
+                state: u.state,
+            }
+        }
+        None => {
+            // 반려만 된 번호는 안내 글만 달라요(규칙은 모르는 번호와 같아요).
+            let rejected = rejected_only(conn, brand, number, test)?.then(|| UnitNow {
+                state: "rejected".to_string(),
+                place_id: 0,
+                to_place_id: None,
+                out_kind: None,
+                confirmed: false,
+                defect: false,
+            });
+            LookLine {
+                brand: brand.to_string(),
+                number: number.to_string(),
+                state: "unknown".to_string(),
+                group: "unknown",
+                place: None,
+                to_place: None,
+                days: None,
+                out_kind: None,
+                out_date: None,
+                confirmed: None,
+                defect: false,
+                carrier: None,
+                model: None,
+                phoneclick: None,
+                message: rules::message(v, rejected.as_ref(), &name_of),
+                can: Vec::new(),
+            }
+        }
+    };
+    serde_json::to_value(&line).map_err(|_| ApiError::of(Code::Internal))
+}
+
 fn lines(
     conn: &Connection,
     person: Option<&Person>,
@@ -161,86 +251,18 @@ fn lines(
         let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
         rows.collect::<rusqlite::Result<_>>()?
     };
-    let name_of = |id: i64| names.get(&id).cloned().unwrap_or_default();
-    let today = kst_day(now);
     let mut out = Vec::with_capacity(units.len());
     for (brand, number) in units {
-        let found = visible_unit(conn, brand, number, test)?;
-        let line = match found {
-            Some((unit_id, u)) => {
-                let m = more_of(conn, unit_id)?;
-                let transit = u.state == "transit";
-                let days = (transit || u.state == "customer_out")
-                    .then(|| today - kst_day(m.state_at.unwrap_or(now)));
-                let phoneclick = match (transit, u.to_place_id) {
-                    (true, Some(to)) => Some(moves::phoneclick(conn, u.place_id, to, true)?),
-                    _ => None,
-                };
-                let model = match m.model_id {
-                    Some(id) => models::by_id(conn, id)?.map(|hit| hit.to_app_json()),
-                    None => None,
-                };
-                let can = if person.is_some() {
-                    rules::can(&v, Some(&u))
-                        .iter()
-                        .map(|k| k.as_str())
-                        .collect()
-                } else {
-                    Vec::new()
-                };
-                LookLine {
-                    brand: brand.clone(),
-                    number: number.clone(),
-                    group: rules::group(&v, Some(&u)),
-                    place: Some(place_json(u.place_id, &names)),
-                    to_place: u
-                        .to_place_id
-                        .filter(|_| transit)
-                        .map(|id| place_json(id, &names)),
-                    days,
-                    out_kind: u.out_kind.clone().filter(|_| u.state == "out"),
-                    out_date: m.out_at.map(crate::clock::kst_date),
-                    confirmed: Some(u.confirmed),
-                    defect: u.defect,
-                    carrier: Some(m.carrier),
-                    model,
-                    phoneclick,
-                    message: rules::message(&v, Some(&u), &name_of),
-                    can,
-                    state: u.state,
-                }
-            }
-            None => {
-                // 반려만 된 번호는 안내 글만 달라요(규칙은 모르는 번호와 같아요).
-                let rejected = rejected_only(conn, brand, number, test)?.then(|| UnitNow {
-                    state: "rejected".to_string(),
-                    place_id: 0,
-                    to_place_id: None,
-                    out_kind: None,
-                    confirmed: false,
-                    defect: false,
-                });
-                LookLine {
-                    brand: brand.clone(),
-                    number: number.clone(),
-                    state: "unknown".to_string(),
-                    group: "unknown",
-                    place: None,
-                    to_place: None,
-                    days: None,
-                    out_kind: None,
-                    out_date: None,
-                    confirmed: None,
-                    defect: false,
-                    carrier: None,
-                    model: None,
-                    phoneclick: None,
-                    message: rules::message(&v, rejected.as_ref(), &name_of),
-                    can: Vec::new(),
-                }
-            }
-        };
-        out.push(serde_json::to_value(&line).map_err(|_| ApiError::of(Code::Internal))?);
+        out.push(line_of(
+            conn,
+            &v,
+            person.is_some(),
+            test,
+            brand,
+            number,
+            &names,
+            now,
+        )?);
     }
     let place = match (person, role, here) {
         (Some(_), _, Some(id)) if role == Role::Staff || place_id.is_some() => {
