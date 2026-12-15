@@ -7,6 +7,7 @@ import {
   markText, flagText, countText, supplierText, receiveText, stateText, modelText, appModelText, eventText,
   carrierText, eventLine, unitStateText, actionKindText, confirmDoneText, undoConfirmText,
   lookupHash, stockQuery, stockCellText, countCell, stockModelText, stockUnitsPath,
+  moveStateText, moveCountText, resultText, checkKindText, checkCanDone, checkDetailText, checkUnitsText,
   statusRows, replacesQuestion, linesToList, deviceText, importText, addressText, deviceActions,
 } from '../logic.js';
 
@@ -380,4 +381,52 @@ test('stockUnitsPath: 칸의 번호 목록 주소', () => {
     '/stock/units?model_id=12&column=stock&place_id=3&supplier_id=5');
   assert.equal(stockUnitsPath({ model_id: 12, column: 'transit', place_id: null, supplier_id: null }),
     '/stock/units?model_id=12&column=transit');
+});
+
+test('moveStateText·resultText: 이동 상태와 폰 결과', () => {
+  assert.equal(moveStateText('open'), '이동중');
+  assert.equal(moveStateText('partial'), '일부 받음');
+  assert.equal(moveStateText('done'), '다 받음');
+  assert.equal(moveStateText('cancelled'), '취소');
+  assert.equal(moveStateText('done_diff'), '끝남(차이 있음)');
+  assert.equal(resultText(null), '아직');
+  assert.equal(resultText('received'), '받음');
+  assert.equal(resultText('received_other'), '수령 변경');
+  assert.equal(resultText('sold'), '받고 판매');
+  assert.equal(resultText('cancelled'), '취소');
+  assert.equal(resultText('returned'), '반품');
+  assert.equal(resultText('lost'), '분실');
+});
+
+test('moveCountText: 0은 빼요', () => {
+  assert.equal(moveCountText({ count: 3, received: 1, cancelled: 0, lost: 0, left: 2 }), '3대 · 받음 1 · 남음 2');
+  assert.equal(moveCountText({ count: 2, received: 0, cancelled: 1, lost: 1, left: 0 }), '2대 · 취소 1 · 분실 1');
+  assert.equal(moveCountText({ count: 1, received: 0, cancelled: 0, lost: 0, left: 1 }), '1대 · 남음 1');
+});
+
+test('checkKindText·checkCanDone: 확인할 것', () => {
+  assert.equal(checkKindText('take_over'), '이관');
+  assert.equal(checkKindText('receive_other'), '수령 변경');
+  assert.equal(checkKindText('revive'), '철회 재입고');
+  assert.equal(checkKindText('late_conflict'), '늦게 와서 안 들어간 일');
+  assert.equal(checkKindText('replay_failed'), '되살린 뒤 안 들어간 일');
+  assert.equal(checkKindText('customer_out_long'), '고객분출 4일 넘음');
+  assert.equal(checkKindText('move_late'), '이동 24시간 넘음');
+  assert.equal(checkKindText('place_changed'), '매장 바꿔서 처리');
+  assert.equal(checkCanDone({ check_id: 31, done_at: null }), true);
+  assert.equal(checkCanDone({ check_id: 31, done_at: 1796360703000 }), false);
+  assert.equal(checkCanDone({ check_id: null, done_at: null }), false);
+});
+
+test('checkDetailText·checkUnitsText: 확인할 것 줄의 내용', () => {
+  assert.equal(checkDetailText({ kind: 'late_conflict', body: { request: { kind: 'receive', units: [{}, {}] } } }), '받기 2대');
+  assert.equal(checkDetailText({ kind: 'replay_failed', body: { request: { kind: 'sell', units: [{}] } } }), '판매(개통) 1대');
+  assert.equal(checkDetailText({ kind: 'late_conflict', body: null }), '');
+  assert.equal(checkDetailText({ kind: 'late_conflict', body: { request: 'x' } }), '');
+  assert.equal(checkDetailText({ kind: 'place_changed', count: 3, flags: ['place_changed', 'no_attendance'] }),
+    '3번 · 매장 바꿈 · 출근 기록 없음');
+  assert.equal(checkDetailText({ kind: 'take_over' }), '');
+  assert.deepEqual(checkUnitsText([{ number: '0000001', from_place_name: '다산' }, { number: '0000002', from_place_name: null }]),
+    ['0000001 (다산에서)', '0000002']);
+  assert.deepEqual(checkUnitsText(undefined), []);
 });

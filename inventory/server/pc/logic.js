@@ -496,3 +496,70 @@ export function stockUnitsPath({ model_id, column, place_id, supplier_id }) {
   if (supplier_id !== null && supplier_id !== undefined) q.push(`supplier_id=${encodeURIComponent(supplier_id)}`);
   return `/stock/units?${q.join('&')}`;
 }
+
+// ── 이동 · 확인할 것(2단계 계획 2B Task 4) ──
+
+const MOVE_STATE_TEXT = {
+  open: '이동중', partial: '일부 받음', done: '다 받음', cancelled: '취소', done_diff: '끝남(차이 있음)',
+};
+
+/** 이동 상태 글(약속 1-7). */
+export function moveStateText(state) {
+  return MOVE_STATE_TEXT[state] || String(state ?? '');
+}
+
+/** 이동 대수 글: '3대 · 받음 1 · 남음 2'(0은 빼요). */
+export function moveCountText(m) {
+  const parts = [`${m.count}대`];
+  for (const [key, label] of [['received', '받음'], ['cancelled', '취소'], ['lost', '분실'], ['left', '남음']]) {
+    if (m[key] > 0) parts.push(`${label} ${m[key]}`);
+  }
+  return parts.join(' · ');
+}
+
+const RESULT_TEXT = {
+  received: '받음', received_other: '수령 변경', sold: '받고 판매', cancelled: '취소', returned: '반품', lost: '분실',
+};
+
+/** 이동 안 폰 한 대의 결과 글(null은 아직). */
+export function resultText(result) {
+  if (result === null || result === undefined) return '아직';
+  return RESULT_TEXT[result] || String(result);
+}
+
+const CHECK_KIND_TEXT = {
+  take_over: '이관',
+  receive_other: '수령 변경',
+  revive: '철회 재입고',
+  late_conflict: '늦게 와서 안 들어간 일',
+  replay_failed: '되살린 뒤 안 들어간 일',
+  customer_out_long: '고객분출 4일 넘음',
+  move_late: '이동 24시간 넘음',
+  place_changed: '매장 바꿔서 처리',
+};
+
+/** 확인할 것 종류 글(약속 1-8). */
+export function checkKindText(kind) {
+  return CHECK_KIND_TEXT[kind] || String(kind ?? '');
+}
+
+/** [확인했어요]가 되는 줄: 저장한 줄(번호 있음)이고 아직 확인 안 함. */
+export function checkCanDone(c) {
+  return c.check_id !== null && c.check_id !== undefined && (c.done_at === null || c.done_at === undefined);
+}
+
+/** 확인할 것 줄의 내용 글: 매장 바꿈은 '3번 · 표시', 늦게 온 일·되살린 일은 '받기 2대', 그 밖은 ''. */
+export function checkDetailText(c) {
+  if (c.kind === 'place_changed') return `${c.count ?? 0}번 · ${flagText(c.flags)}`;
+  if (c.kind === 'late_conflict' || c.kind === 'replay_failed') {
+    const req = c.body && typeof c.body === 'object' ? c.body.request : null;
+    if (!req || typeof req !== 'object' || !Array.isArray(req.units)) return '';
+    return `${actionKindText(req.kind)} ${req.units.length}대`;
+  }
+  return '';
+}
+
+/** 확인할 것 줄의 번호들: '0000001 (다산에서)'. */
+export function checkUnitsText(units) {
+  return (units || []).map(u => (u.from_place_name ? `${u.number} (${u.from_place_name}에서)` : String(u.number)));
+}

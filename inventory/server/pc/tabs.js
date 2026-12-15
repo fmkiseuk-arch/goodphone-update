@@ -8,10 +8,11 @@ import { renderSuppliers } from './view-suppliers.js';
 import { renderSettings } from './view-settings.js';
 import { renderStatus } from './view-status.js';
 import { renderStock } from './view-stock.js';
+import { renderMoves } from './view-moves.js';
 
 export const VIEWS = {
   stock: renderStock,
-  moves: null,
+  moves: renderMoves,
   stocktakes: null,
   pending: renderList,
   confirmed: renderList,

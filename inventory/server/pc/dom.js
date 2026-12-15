@@ -80,7 +80,7 @@ function modal(build) {
   });
 }
 
-/** 글 한 줄을 물어요: [확인]이면 앞뒤 빈칸을 뺀 글, [취소]면 null. 빈 글이면 [확인]이 안 눌려요. */
+/** 글 한 줄을 물어요: [확인]이면 앞뒤 빈칸을 뺀 글, [취소]면 null. 빈 글이면 [확인]이 안 눌려요(opts.optional이면 돼요). */
 export function askText(title, opts = {}) {
   const max = opts.max ?? 200;
   return modal((dlg, done) => {
@@ -88,10 +88,11 @@ export function askText(title, opts = {}) {
       id: 'ask-text', type: 'text', maxlength: max, autocomplete: 'off', value: opts.value ?? '',
     });
     const ok = h('button', { type: 'button', class: 'primary' }, '확인');
-    const sync = () => { ok.disabled = input.value.trim() === ''; };
+    // optional이면 빈 글로도 [확인]이 되고 ''를 돌려줘요.
+    const sync = () => { ok.disabled = !opts.optional && input.value.trim() === ''; };
     const submit = () => {
       const v = input.value.trim();
-      if (v !== '') done(v);
+      if (v !== '' || opts.optional) done(v);
     };
     input.addEventListener('input', sync);
     input.addEventListener('keydown', ev => {

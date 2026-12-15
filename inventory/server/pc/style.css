@@ -132,3 +132,10 @@ table.stock td.num, table.stock th.num { text-align: right; white-space: nowrap;
 table.stock tr.totals th { border-top: 2px solid var(--line); }
 button.link { border: none; background: none; padding: 0 2px; color: var(--blue); font-weight: 600; cursor: pointer; text-decoration: underline; }
 .stock-units { margin-top: 16px; }
+
+/* 2단계: 이동 탭 */
+.check-row { border-bottom: 1px solid var(--line); padding: 8px 0; }
+.check-row p { margin: 4px 0; }
+.check-head { font-weight: 600; }
+.tag { margin-left: 8px; padding: 0 6px; border-radius: 4px; background: var(--warn-bg); color: var(--warn-ink); font-size: 12px; font-weight: 600; }
+.checks, .moves { margin: 12px 0 20px; }
