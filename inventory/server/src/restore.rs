@@ -7,8 +7,9 @@
 
 use crate::backup::{self, delta, photos as bundles, BackupErr, Manifest};
 use crate::config::{write_whole_file, ServerConfig};
-use crate::db::schema::SCHEMA_VERSION;
+use crate::db::schema::{self, SCHEMA_VERSION};
 use crate::db::settings;
+use crate::db::DbOpenError;
 use crate::door::CallClass;
 use crate::error::{ApiError, Code};
 use crate::ids;
@@ -429,9 +430,9 @@ async fn from_door(st: &St, admin_pin: &str, pick: &Pick) -> Result<Staged, Rest
     .map_err(|_| RestoreErr::code("io"))?
 }
 
-/// 맞추기(모두 `<D>/restore/staged/` 안): 전체를 흘려 풀어 `restored.sqlite` → 표 버전·`integrity_check` → 바뀐 줄
-/// 더하기 → DB의 `photos`에 있는 사진만 묶음에서 풀기 → 판 번호·운영 값·입구 설정·`ops_restored`·사진 커서 →
-/// 받는 폴더 비우기 → 맨 뒤에 `pending.json`. 실패하면 맞추던 것과 받은 것을 지워요.
+/// 맞추기(모두 `<D>/restore/staged/` 안): 전체를 흘려 풀어 `restored.sqlite` → 표 버전·`integrity_check` → 지금 판으로
+/// 올리기 → 바뀐 줄 더하기 → DB의 `photos`에 있는 사진만 묶음에서 풀기 → 판 번호·운영 값·입구 설정·`ops_restored`·
+/// 사진 커서 → 받는 폴더 비우기 → 맨 뒤에 `pending.json`. 실패하면 맞추던 것과 받은 것을 지워요.
 pub fn stage(
     cfg: &ServerConfig,
     keep_door: Option<(String, String)>,
@@ -474,7 +475,8 @@ fn stage_inner(
         return Err(RestoreErr::code("schema_newer"));
     }
     integrity(&conn)?;
-    crate::db::configure(&conn)?;
+    // 판 1 전체 위에 판 2 바뀐 줄을 더할 수 있게, 바뀐 줄보다 먼저 지금 판으로 올려요(2단계 설계 11-1).
+    prepare_staged(&mut conn)?;
     // ④ 바뀐 줄(그 전체 위의 것만).
     let mut last = (full.backup_id.clone(), full.created_at);
     if let Some((dm, dpath)) = delta {
@@ -552,6 +554,16 @@ fn stage_inner(
         backup_id: last.0,
         backup_at: last.1,
         photos: put,
+    })
+}
+
+/// 되살릴 DB를 서버와 같게 맞춰요: 연결 설정(`configure`) 뒤 표를 지금 판으로 올려요. 더 새 판이면 `schema_newer`,
+/// 못 올리면 `integrity`예요. 판을 올리면 그 DB에 전체 백업 표시가 남아서 켠 뒤 바로 전체를 받아요.
+pub fn prepare_staged(conn: &mut Connection) -> Result<(), RestoreErr> {
+    crate::db::configure(conn)?;
+    schema::migrate(conn).map_err(|e| match e {
+        DbOpenError::SchemaNewer { .. } => RestoreErr::code("schema_newer"),
+        _ => RestoreErr::code("integrity"),
     })
 }
 

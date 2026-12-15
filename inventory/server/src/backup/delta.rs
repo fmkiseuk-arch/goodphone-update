@@ -1,7 +1,7 @@
 //! 10분 바뀐 줄 백업(설계 11-4, 약속 4-7): 판 번호의 마지막 성공한 전체 뒤에 바뀐 줄을 모두 모아 `delta-<epoch>-A`·
 //! `-B`에 번갈아 올려요(쓰다 끊겨도 다른 자리가 온전해요). 바쁜 때도 보내요. 되살릴 때는 전체에 `apply`로 더해요.
 //!
-//! 묶음 = gzip한 JSON `{"v":1,"from_chg","chg_max","tables":[{"name","columns","rows"}]}`. 표는 `TRACKED_V1` 차례 +
+//! 묶음 = gzip한 JSON `{"v":1,"from_chg","chg_max","tables":[{"name","columns","rows"}]}`. 표는 `schema::tracked()` 차례 +
 //! `events` 맨 뒤, 칸은 `PRAGMA table_info` 차례, 줄은 `chg` 차례예요.
 
 use super::full::local_dir;
@@ -9,7 +9,7 @@ use super::{
     gzip, last_run, ledger_finish, ledger_start, make_manifest, upload, write_local, BackupErr,
     Manifest, Run,
 };
-use crate::db::schema::TRACKED_V1;
+use crate::db::schema;
 use crate::ops::{self, DELTA_EVERY_MS};
 use crate::St;
 use rusqlite::types::{Type, Value as SqlValue, ValueRef};
@@ -25,7 +25,7 @@ const EVENTS: &str = "events";
 
 /// 묶음에 드는 표들의 차례.
 fn tables() -> impl Iterator<Item = &'static str> {
-    TRACKED_V1.iter().copied().chain([EVENTS])
+    schema::tracked().chain([EVENTS])
 }
 
 /// 표의 칸 (이름, 기본 키 차례 `pk`) — `PRAGMA table_info` 차례.

@@ -2,7 +2,7 @@
 //! DB가 지금 DB와 같아요.
 
 use goodphone_server::backup::{self, delta, full, Manifest};
-use goodphone_server::db::schema::TRACKED_V1;
+use goodphone_server::db::schema;
 use goodphone_server::db::settings;
 use goodphone_server::door::CallClass;
 use goodphone_server::ids;
@@ -45,10 +45,10 @@ fn cell(v: rusqlite::types::ValueRef<'_>) -> Value {
     }
 }
 
-/// `TRACKED_V1` + `events`의 모든 줄(기본 키 차례)과 `meta.chg`.
+/// `schema::tracked()` + `events`의 모든 줄(기본 키 차례)과 `meta.chg`. 판 2의 표도 들어가요(계획 2A Task 1).
 fn dump(conn: &Connection) -> Value {
     let mut out = Map::new();
-    for table in TRACKED_V1.iter().copied().chain(["events"]) {
+    for table in schema::tracked().chain(["events"]) {
         let mut pk: Vec<(i64, String)> = conn
             .prepare(&format!("PRAGMA table_info(\"{table}\")"))
             .expect("표")
@@ -283,7 +283,8 @@ fn full_plus_delta_equals_live() {
         .iter()
         .map(|t| t["name"].as_str().expect("이름"))
         .collect();
-    let mut want: Vec<&str> = TRACKED_V1.to_vec();
+    // 판 2에서 더한 표가 판 1 표 뒤, `events` 앞에 와요(계획 2A Task 1).
+    let mut want: Vec<&str> = schema::tracked().collect();
     want.push("events");
     assert_eq!(names, want);
 

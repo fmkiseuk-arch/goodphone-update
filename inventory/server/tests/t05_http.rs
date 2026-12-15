@@ -406,7 +406,8 @@ fn exe_refuses_a_newer_db() {
     let db_dir = dir.path().join("db");
     std::fs::create_dir_all(&db_dir).unwrap();
     let conn = rusqlite::Connection::open(db_dir.join("goodphone.sqlite")).unwrap();
-    conn.pragma_update(None, "user_version", 2).unwrap();
+    // 표 판이 2가 돼서(계획 2A Task 1) '더 새 판'은 3이에요.
+    conn.pragma_update(None, "user_version", 3).unwrap();
     drop(conn);
 
     let mut child = Command::new(env!("CARGO_BIN_EXE_goodphone-server"))

@@ -1,10 +1,10 @@
-//! 표 버전 올리기(`PRAGMA user_version`)와 1단계 전체 표, 바뀜 번호·지우기 금지 트리거.
+//! 표 버전 올리기(`PRAGMA user_version`)와 1·2단계 전체 표, 바뀜 번호·지우기 금지 트리거.
 
 use super::{settings, DbOpenError};
 use rusqlite::{Connection, Transaction, TransactionBehavior};
 
 /// 이 서버가 아는 표 버전.
-pub const SCHEMA_VERSION: i64 = 1;
+pub const SCHEMA_VERSION: i64 = 2;
 
 /// 바뀜 번호(`chg`)와 지우기 금지 트리거를 다는 표(버전 1). `meta`·`local_kv`·`backup_runs`는
 /// 바뀜 번호가 없는 표이고, `events`는 `schema_v1.sql`에 자기 트리거가 따로 있어요.
@@ -26,8 +26,21 @@ pub const TRACKED_V1: [&str; 15] = [
     "unit_photos",
 ];
 
+/// 버전 2에서 더한, 바뀜 번호와 지우기 금지 트리거를 다는 표(2단계 설계 11-1).
+pub const TRACKED_V2: [&str; 5] = ["actions", "moves", "move_units", "checks", "stocktakes"];
+
+/// 바뀜 번호를 다는 표 전부(버전 1 차례 + 버전 2 차례). 10분 백업이 이 차례로 모아요.
+pub fn tracked() -> impl Iterator<Item = &'static str> {
+    TRACKED_V1.iter().chain(TRACKED_V2.iter()).copied()
+}
+
 /// 버전 1의 표(설계 9-3).
 const V1_SQL: &str = include_str!("schema_v1.sql");
+/// 버전 2에서 더한 칸·표·채우기(2단계 설계 11-1).
+const V2_SQL: &str = include_str!("schema_v2.sql");
+
+/// 버전을 올린 뒤 전체 백업을 한 번 받으라는 `local_kv` 표시(빈 글이 아니면 받아야 해요).
+pub const FULL_AFTER_SCHEMA: &str = "full_after_schema";
 
 /// 표마다 다는 트리거의 틀(`{t}` = 표 이름). `chg`를 들고 넣은 줄(되살리기)은 도장을 다시 찍지 않고
 /// `meta.chg`를 그 값까지만 올려요. 줄은 지울 수 없어요.
@@ -51,27 +64,34 @@ BEGIN SELECT RAISE(ABORT, 'rows are never deleted'); END;
 ";
 
 /// 버전마다 올리는 일. `STEPS[n]`이 버전 n을 n + 1로 올려요. 뒤 버전은 더하기만 해요.
-const STEPS: [fn(&Transaction) -> rusqlite::Result<()>; SCHEMA_VERSION as usize] = [to_v1];
+const STEPS: [fn(&Transaction) -> rusqlite::Result<()>; SCHEMA_VERSION as usize] = [to_v1, to_v2];
 
 /// 표 버전을 이 서버의 버전까지 올려요. 더 새 버전이면 아무것도 건드리지 않고 `SchemaNewer`예요.
 /// 올리는 일은 모두 한 트랜잭션이에요(중간에 멈추면 아무것도 안 바뀌어요).
 pub fn migrate(conn: &mut Connection) -> Result<(), DbOpenError> {
+    migrate_to(conn, SCHEMA_VERSION)
+}
+
+/// 표 버전을 `target`까지 올려요(시험이 옛 버전 DB를 만들 때도 써요). `target`이 이 서버의 버전보다 크거나 DB가
+/// `target`보다 새 버전이면 아무것도 건드리지 않고 `SchemaNewer`예요.
+pub fn migrate_to(conn: &mut Connection, target: i64) -> Result<(), DbOpenError> {
     let found: i64 = conn.pragma_query_value(None, "user_version", |r| r.get(0))?;
-    if found > SCHEMA_VERSION {
+    if found > SCHEMA_VERSION || found > target || target > SCHEMA_VERSION {
         return Err(DbOpenError::SchemaNewer {
-            found,
+            found: found.max(target),
             known: SCHEMA_VERSION,
         });
     }
-    if found == SCHEMA_VERSION {
+    if found == target {
         return Ok(());
     }
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let from = usize::try_from(found).unwrap_or(0);
-    for step in &STEPS[from..] {
+    let to = usize::try_from(target).unwrap_or(0);
+    for step in &STEPS[from..to] {
         step(&tx)?;
     }
-    tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+    tx.pragma_update(None, "user_version", target)?;
     tx.commit()?;
     Ok(())
 }
@@ -88,4 +108,19 @@ fn to_v1(tx: &Transaction) -> rusqlite::Result<()> {
         tx.execute_batch(&chg_triggers_sql(table))?;
     }
     settings::insert_first_values(tx)
+}
+
+/// 1 → 2: 판매·이동·나감·확인할 것·재고조사의 칸과 표, 새 표의 트리거, 채우기. 끝에 전체 백업 표시를 남겨요
+/// (`local_kv`는 10분 백업에 들지 않아요).
+fn to_v2(tx: &Transaction) -> rusqlite::Result<()> {
+    tx.execute_batch(V2_SQL)?;
+    for table in TRACKED_V2 {
+        tx.execute_batch(&chg_triggers_sql(table))?;
+    }
+    tx.execute(
+        "INSERT INTO local_kv(key, value, updated_at) VALUES (?1, '2', 0)
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        [FULL_AFTER_SCHEMA],
+    )?;
+    Ok(())
 }

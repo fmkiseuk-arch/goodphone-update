@@ -1,7 +1,7 @@
 //! DB 층 시험: 표 버전, PRAGMA, 바뀜 번호, 지우기 금지, 기록은 더하기만, 고유 색인, 무작위 번호,
 //! 쓰기 스레드·읽기 연결, 판 번호, 설정 사본, 실패 모양. 모두 임시 폴더의 진짜 파일 DB예요.
 
-use goodphone_server::db::schema::TRACKED_V1;
+use goodphone_server::db::schema::{self, TRACKED_V1};
 use goodphone_server::db::settings::{self, SettingsCache};
 use goodphone_server::db::{insert_with_random_id, Db, DbOpenError};
 use goodphone_server::error::{ApiError, Code};
@@ -146,13 +146,14 @@ fn pragmas(c: &Connection) -> rusqlite::Result<Pragmas> {
     ))
 }
 
+/// 2단계에서 표 판이 2가 돼서(계획 2A Task 1) 기대하는 판을 2로 고쳤어요.
 #[tokio::test]
-async fn fresh_db_is_wal_version_1() {
+async fn fresh_db_is_wal_version_2() {
     let (dir, db) = fresh_db();
     assert!(dir.path().join("db").join("goodphone.sqlite").is_file());
 
     // 쓰기 연결, 읽기 연결, 그리고 런타임 안에서 부른 동기 판의 연결이 모두 같아요.
-    let want: Pragmas = (1, "wal".to_string(), 2, 1, 1, 5000);
+    let want: Pragmas = (2, "wal".to_string(), 2, 1, 1, 5000);
     assert_eq!(db.write(|tx| Ok(pragmas(tx)?)).await.unwrap(), want);
     assert_eq!(db.read(|c| Ok(pragmas(c)?)).await.unwrap(), want);
     assert_eq!(db.write_sync(|tx| Ok(pragmas(tx)?)).unwrap(), want);
@@ -382,6 +383,7 @@ fn reopen_keeps_epoch_and_data() {
     db.close();
 }
 
+/// 표 판이 2가 돼서(계획 2A Task 1) '더 새 판'을 3으로 고쳤어요.
 #[test]
 fn refuses_newer_schema() {
     let dir = tempfile::tempdir().unwrap();
@@ -389,19 +391,19 @@ fn refuses_newer_schema() {
     Db::open(&path, Log::memory()).unwrap().close();
     Connection::open(&path)
         .unwrap()
-        .pragma_update(None, "user_version", 2)
+        .pragma_update(None, "user_version", 3)
         .unwrap();
 
     assert_eq!(
         Db::open(&path, Log::memory()).err(),
-        Some(DbOpenError::SchemaNewer { found: 2, known: 1 })
+        Some(DbOpenError::SchemaNewer { found: 3, known: 2 })
     );
 
     let raw = Connection::open(&path).unwrap();
     let version: i64 = raw
         .pragma_query_value(None, "user_version", |r| r.get(0))
         .unwrap();
-    assert_eq!(version, 2);
+    assert_eq!(version, 3);
     let meta: i64 = raw
         .query_row("SELECT chg FROM meta WHERE id = 1", [], |r| r.get(0))
         .unwrap();
@@ -447,7 +449,8 @@ fn every_table_except_local_ones_has_chg() {
         }
     }
     tracked.sort_unstable();
-    let mut listed = TRACKED_V1;
+    // 판 2에서 더한 표도 같은 규칙이에요(계획 2A Task 1).
+    let mut listed: Vec<&str> = schema::tracked().collect();
     listed.sort_unstable();
     assert_eq!(tracked, listed);
 }

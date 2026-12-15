@@ -1,11 +1,13 @@
 //! 매일 전체 백업(설계 11-4): DB 사본(`VACUUM INTO`)과 확인 → gzip → PC 안 사본 → 입구에 올리기. 때는 한국
-//! 03:00부터 그날 그 판 번호의 성공한 전체가 없을 때(판 번호의 첫 전체는 바로), 실패하면 30분 뒤, 바쁜 때는 건너뛰어요.
+//! 03:00부터 그날 그 판 번호의 성공한 전체가 없을 때(판 번호의 첫 전체와 표 판을 올린 뒤의 전체는 바로), 실패하면
+//! 30분 뒤, 바쁜 때는 건너뛰어요.
 
 use super::{
     gzip, kst_day8, last_run, ledger_finish, ledger_start, make_manifest, upload, write_local,
     BackupErr, Manifest,
 };
 use crate::clock;
+use crate::db::schema::FULL_AFTER_SCHEMA;
 use crate::ops::{self, FULL_FROM_KST_MIN, LOCAL_KEEP_DAYS, RETRY_MS};
 use crate::St;
 use rusqlite::Connection;
@@ -54,9 +56,14 @@ fn remove_db_files(path: &Path) {
     }
 }
 
+/// 표 판을 올린 뒤 아직 전체를 받지 않았는지(`local_kv`의 `full_after_schema`가 빈 글이 아님).
+fn schema_bumped(c: &Connection) -> rusqlite::Result<bool> {
+    Ok(ops::kv_get(c, FULL_AFTER_SCHEMA)?.is_some_and(|v| v != Value::from("")))
+}
+
 /// 지금 전체를 할 때인지: 설치 끝 · '재고 서버 아님' 아님 · 바쁜 때 아님 · 그 판 번호의 마지막 시도(성공 여부
-/// 상관없이)가 30분보다 전 · 그리고 (그 판 번호에 성공한 전체가 없음, 또는 한국 03:00 뒤이고 오늘(한국) 시작한
-/// 성공한 전체가 없음).
+/// 상관없이)가 30분보다 전 · 그리고 (표 판을 올린 뒤 아직 전체가 없음, 또는 그 판 번호에 성공한 전체가 없음, 또는
+/// 한국 03:00 뒤이고 오늘(한국) 시작한 성공한 전체가 없음).
 pub fn full_due(st: &St, now_ms: i64) -> bool {
     if ops::setup_done_at(&st.cfg).is_none() || st.mode.not_active() || ops::busy(now_ms) {
         return false;
@@ -66,13 +73,17 @@ pub fn full_due(st: &St, now_ms: i64) -> bool {
         Ok((
             last_run(c, "full", &epoch, false)?,
             last_run(c, "full", &epoch, true)?,
+            schema_bumped(c)?,
         ))
     });
-    let Ok((last, last_ok)) = runs else {
+    let Ok((last, last_ok, after_schema)) = runs else {
         return false;
     };
     if last.is_some_and(|r| now_ms - r.started_at < RETRY_MS) {
         return false;
+    }
+    if after_schema {
+        return true;
     }
     match last_ok {
         None => true,
@@ -106,7 +117,12 @@ pub async fn run_full(st: &St) -> Result<Manifest, BackupErr> {
                 (Some(m), _) => Ok(m),
                 (None, code) => Err(code.as_deref().unwrap_or("internal")),
             };
-            Ok(ledger_finish(tx, run_id, outcome, now)?)
+            ledger_finish(tx, run_id, outcome, now)?;
+            // 판 올린 뒤 받을 전체를 받았어요(지우지 않고 빈 글로 덮어써요).
+            if done.is_some() {
+                ops::kv_set(tx, FULL_AFTER_SCHEMA, &Value::from(""), now)?;
+            }
+            Ok(())
         })
         .await;
     st.log.line(
