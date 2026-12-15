@@ -5,6 +5,7 @@ use super::galaxy_raw;
 use super::kit::{kit_app, Kit, T0};
 use super::stub::TestClock;
 use goodphone_client::http::{Api, Key, Timeouts};
+use goodphone_client::outbox::{item_name, Fix, Item, RowKind, State};
 use goodphone_client::session::{AppCore, LoginOutcome};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
@@ -94,4 +95,61 @@ pub fn direct(kit: &Kit) -> Api {
 
 pub fn device_key(core: &AppCore) -> Key {
     Key(core.store().keys().device.unwrap())
+}
+
+/// 일의 200 답(영수증 있음).
+pub fn action_ok(action_id: &str, kind: &str) -> Value {
+    json!({"action_id":action_id,"kind":kind,"count":1,"place":{"place_id":3,"name":"창동"},"to_place":null,
+           "done_by":"다산 김시험 · 창동","done_label":"다산 김시험","done_at":T0,"flags":[],"units":[],
+           "receipt":{"v":1,"action_id":action_id,"kind":kind,"name":"김시험","gen":"g1","role":"staff","display":"다산 김시험 · 창동",
+                      "done_at":T0,"place_id":3,"to_place_id":null,"flags":[],"content_hash":"0".repeat(64),"sig":"1".repeat(64)}})
+}
+
+/// 409 `action_blocked`(번호마다 '방금 판매됨').
+pub fn blocked(late: bool, numbers: &[&str]) -> Value {
+    let units: Vec<Value> = numbers
+        .iter()
+        .map(|n| json!({"brand":"samsung","number":n,"state":"out","group":"out_revivable","message":"방금 다산에서 판매(개통)됐어요","can":["revive"]}))
+        .collect();
+    json!({"error":{"code":"action_blocked","message":"안 되는 폰이 1대 있어요. 빼고 다시 해 주세요.","late":late,"units":units}})
+}
+
+/// 약속 2-3 모양의 일 몸.
+pub fn action_body(action_id: &str, kind: &str, numbers: &[&str], done_at: i64) -> Value {
+    let units: Vec<Value> = numbers.iter().map(|n| json!({"brand":"samsung","number":n})).collect();
+    json!({"action_id":action_id,"kind":kind,"units":units,"to_place_id":null,"reason":null,"note":null,
+           "place_id":null,"place_reason":null,"done_at":done_at,"clock_offset_ms":0,"seen_place_id":3,"receipt":null})
+}
+
+/// 일 줄을 보내기 대기에 바로 써요(김시험, 보내는 중).
+pub fn put_action(core: &AppCore, action_id: &str, kind: &str, numbers: &[&str], created_at: i64) -> Item {
+    let it = Item {
+        batch_id: action_id.into(),
+        kind: RowKind::Action,
+        body: action_body(action_id, kind, numbers, created_at),
+        by: Some(("김시험".into(), "g1".into())),
+        state: State::Sending,
+        created_at,
+        ..Item::default()
+    };
+    core.store().write(&item_name(action_id), &it).unwrap();
+    it
+}
+
+/// 입고 줄을 보내기 대기에 바로 써요(김시험).
+pub fn put_batch(core: &AppCore, batch_id: &str, numbers: &[&str], state: State, created_at: i64) -> Item {
+    let units: Vec<Value> = numbers.iter().map(|n| json!({"brand":"samsung","number":n,"carrier":"SKT"})).collect();
+    let fix = (state == State::NeedsFix).then(|| Fix { code: "batch_blocked".into(), message: "막힌 번호가 있어요".into(), ..Fix::default() });
+    let it = Item {
+        batch_id: batch_id.into(),
+        body: json!({"batch_id":batch_id,"supplier_id":7,"receive_method":"parcel","declared_count":units.len(),"units":units,
+                     "registered_at":created_at,"clock_offset_ms":0,"seen_place_id":3,"receipt":null}),
+        by: Some(("김시험".into(), "g1".into())),
+        state,
+        fix,
+        created_at,
+        ..Item::default()
+    };
+    core.store().write(&item_name(batch_id), &it).unwrap();
+    it
 }

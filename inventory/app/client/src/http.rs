@@ -241,6 +241,23 @@ pub fn sort_batch(a: &Answer, batch_id: &str) -> Sort {
     sort_error(a)
 }
 
+/// `POST actions`의 답(약속 5-1): 200이고 `action_id`가 같고 `receipt.sig`가 있을 때만 받음.
+pub fn sort_action(a: &Answer, action_id: &str) -> Sort {
+    let Some(json) = &a.json else { return Sort::Sending };
+    if a.status == Some(200) {
+        let same = json.get("action_id").and_then(Value::as_str) == Some(action_id);
+        let sig = json.get("receipt").and_then(|r| r.get("sig")).map(Value::is_string).unwrap_or(false);
+        return if same && sig { Sort::Received } else { Sort::Sending };
+    }
+    sort_error(a)
+}
+
+/// 늦게 와서 거절된 일인가(409 `action_blocked` + `late: true`, 약속 1-10).
+pub fn blocked_late(a: &Answer) -> bool {
+    let e = a.json.as_ref().and_then(|j| j.get("error"));
+    a.code() == Some("action_blocked") && e.and_then(|e| e.get("late")).and_then(Value::as_bool) == Some(true)
+}
+
 /// `PUT photos`의 답: 200 `{"stored":true}`만 받음.
 pub fn sort_photo(a: &Answer) -> Sort {
     let Some(json) = &a.json else { return Sort::Sending };

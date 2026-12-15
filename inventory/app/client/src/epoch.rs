@@ -2,8 +2,8 @@
 //! 묶음)을 한 번씩 다시 보내요. 할 일은 `jobs.json`에 적어 두고, 앱이 끊겨도 거기서 이어서 해요. 일이 다 끝난
 //! 판 번호만 `seen_epochs`에 넣어요(두 번호가 번갈아 와도 한 번만 보내요).
 
-use crate::http::{sort_batch, special, Answer, Key, Sort, Special};
-use crate::outbox::{fix_from, State, RECEIPT_KEEP_MS};
+use crate::http::{sort_action, sort_batch, special, Answer, Key, Sort, Special};
+use crate::outbox::{fix_from, retry_gap_ms, Item, RowKind, State, LATE_RETRY_MS, RECEIPT_KEEP_MS};
 use crate::session::AppCore;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -49,7 +49,7 @@ impl AppCore {
             return;
         }
         let now = self.now_ms();
-        let ids: Vec<String> = self
+        let mut rows: Vec<Item> = self
             .items()
             .into_iter()
             .filter(|i| {
@@ -57,8 +57,10 @@ impl AppCore {
                     && i.received_at.map(|r| now - r < RECEIPT_KEEP_MS).unwrap_or(false)
                     && i.answer.as_ref().and_then(|a| a.get("receipt")).map(Value::is_object).unwrap_or(false)
             })
-            .map(|i| i.batch_id)
             .collect();
+        // 입고 묶음을 모두 먼저(등록 시각 순), 그다음 일을 [처리] 시각 순(약속 5-5).
+        rows.sort_by_key(|i| replay_key(i));
+        let ids: Vec<String> = rows.into_iter().map(|i| i.batch_id).collect();
         if ids.is_empty() {
             let _ = self.store().update_local(|l| {
                 if !l.seen_epochs.contains(&epoch) {
@@ -135,6 +137,9 @@ impl AppCore {
         let Some(it) = self.item(id) else { return Step::Done };
         let receipt = it.answer.as_ref().and_then(|a| a.get("receipt")).filter(|r| r.is_object()).cloned();
         let Some(receipt) = receipt.filter(|_| it.state == State::Received) else { return Step::Done };
+        if it.kind == RowKind::Action {
+            return self.resend_action(&it, receipt);
+        }
         let keys = self.store().keys();
         let Some(key) = keys.device.clone().or_else(|| keys.batch.get(id).cloned()) else { return Step::Stop };
         let mut body = it.body.clone();
@@ -165,5 +170,63 @@ impl AppCore {
                 }
             },
         }
+    }
+
+    /// 일 영수증 다시 보내기(약속 5-5): 기기 열쇠 → 그 일의 batch 열쇠 → 아무 열쇠. 안 되면 처음 거절 + 2시간까지
+    /// 간격을 두고 다시 보내고, 그 뒤에도 안 되면 '넘김'으로 끝내요(직원에게 '고칠 것 있음'을 띄우지 않아요).
+    fn resend_action(&self, it: &Item, receipt: Value) -> Step {
+        let now = self.now_ms();
+        if it.next_at > now {
+            return Step::Keep;
+        }
+        let keys = self.store().keys();
+        let key = keys.device.clone().or_else(|| keys.batch.get(&it.batch_id).cloned()).map(Key).or_else(|| self.any_key());
+        let Some(key) = key else { return Step::Stop };
+        let mut body = it.body.clone();
+        body["receipt"] = receipt;
+        let a = self.post("/api/v1/actions", Some(&key), &body, false);
+        match sort_action(&a, &it.batch_id) {
+            Sort::Received => {
+                let answer = Value::Object(a.json.clone().unwrap_or_default());
+                let _ = self.update_item(&it.batch_id, |x| {
+                    x.answer = Some(answer);
+                    x.next_at = 0;
+                    x.retry_until = None;
+                });
+                let _ = self.store().update_local(|l| l.resent = (l.resent.0 + 1, Some(now)));
+                Step::Done
+            }
+            Sort::Sending if a.status.is_none() => Step::Stop,
+            Sort::Sending => Step::Keep,
+            Sort::NeedsFix { code, .. } => match special(&code) {
+                Special::Login | Special::TooOld => Step::Stop,
+                _ => {
+                    let until = it.retry_until.unwrap_or(now + LATE_RETRY_MS);
+                    if it.retry_until.is_some() && now >= until {
+                        let _ = self.update_item(&it.batch_id, |x| {
+                            x.state = State::Passed;
+                            x.passed_at = Some(now);
+                            x.next_at = 0;
+                        });
+                        Step::Done
+                    } else {
+                        let _ = self.update_item(&it.batch_id, |x| {
+                            x.tries += 1;
+                            x.retry_until = Some(until);
+                            x.next_at = now + retry_gap_ms(x.tries);
+                        });
+                        Step::Keep
+                    }
+                }
+            },
+        }
+    }
+}
+
+/// 되살린 뒤 다시 보내는 차례의 열쇠: 입고(본문 `registered_at`) 먼저, 그다음 일(본문 `done_at`).
+fn replay_key(it: &Item) -> (u8, i64) {
+    match it.kind {
+        RowKind::Batch => (0, it.body.get("registered_at").and_then(Value::as_i64).unwrap_or(it.created_at)),
+        RowKind::Action => (1, it.body.get("done_at").and_then(Value::as_i64).unwrap_or(it.created_at)),
     }
 }

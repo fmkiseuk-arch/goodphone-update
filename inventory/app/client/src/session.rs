@@ -76,7 +76,10 @@ pub enum LoginOutcome {
 /// 보내기 대기가 남아 로그아웃을 막았어요.
 #[derive(Debug)]
 pub struct LogoutBlocked {
+    /// 안 보낸 입고 줄 수.
     pub unsent: usize,
+    /// 안 보낸 일(판매·이동) 줄 수.
+    pub actions: usize,
     pub unreadable: usize,
     pub message: String,
 }
@@ -527,24 +530,38 @@ impl AppCore {
         let _g = self.pump_lock();
         let mut unsent = Vec::new();
         let mut unreadable = Vec::new();
+        let mut actions = 0;
         for n in self.store.names("outbox") {
             let name = format!("outbox/{n}.json");
             match self.store.read::<Value>(&name) {
                 Ok(Some(v)) => match v.get("state").and_then(Value::as_str) {
-                    Some("Sending") | Some("NeedsFix") => unsent.push(name),
-                    Some("Received") => {}
+                    Some("Sending") | Some("NeedsFix") => {
+                        if v.get("kind").and_then(Value::as_str) == Some("Action") {
+                            actions += 1;
+                        }
+                        unsent.push(name)
+                    }
+                    Some("Received") | Some("Passed") => {}
                     _ => unreadable.push(name),
                 },
                 Ok(None) | Err(_) => {}
             }
         }
-        let (n, m) = (unsent.len(), unreadable.len());
-        if n + m > 0 && discard_confirms < 2 {
-            let mut message = format!("아직 안 보낸 입고 {n}건이 있어요");
+        let (n, m) = (unsent.len() - actions, unreadable.len());
+        if n + actions + m > 0 && discard_confirms < 2 {
+            // 0인 쪽은 빼요(입고만이면 1단계 글 그대로).
+            let mut parts = Vec::new();
+            if n > 0 || actions == 0 {
+                parts.push(format!("입고 {n}건"));
+            }
+            if actions > 0 {
+                parts.push(format!("판매·이동 {actions}건"));
+            }
+            let mut message = format!("아직 안 보낸 {}이 있어요", parts.join(" · "));
             if m > 0 {
                 message.push_str(&format!(" · 읽지 못한 입고 {m}건"));
             }
-            return Err(LogoutBlocked { unsent: n, unreadable: m, message });
+            return Err(LogoutBlocked { unsent: n, actions, unreadable: m, message });
         }
         for name in &unsent {
             let _ = self.store.remove(name);

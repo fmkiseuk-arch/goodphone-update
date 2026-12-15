@@ -1,18 +1,53 @@
-//! 보내기 대기: 묶음 하나가 `outbox/<batch_id>.json` 하나예요.
+//! 보내기 대기: 한 줄(입고 묶음 하나 또는 일 하나, 약속 5-1)이 `outbox/<id>.json` 하나예요. 일 줄은 `batch_id` 칸에 `action_id`를 넣어요.
 //! 펌프 밖에서 고칠 때마다 `rev`를 올리고, 펌프는 보낼 때의 `rev`가 그대로일 때만 답을 적어요.
 
 use crate::draft::{AppModel, Draft, DraftPhone};
-use crate::http::{sort_batch, special, Key, Shown, Sort, Special};
+use crate::http::{blocked_late, sort_action, sort_batch, special, Key, Shown, Sort, Special};
 use crate::scan::{brand_code, ScanLabel, ScanPhone};
 use crate::session::AppCore;
 use crate::text::{clean_text, TEXT_MAX};
 use crate::APP_VERSION;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use std::collections::BTreeMap;
 use std::io;
 
 /// 받은 영수증을 남겨 두는 기간(200을 받은 때부터).
 pub const RECEIPT_KEEP_MS: i64 = 14 * 86_400_000;
+
+/// 늦게 와서 거절된 일·되살린 뒤 안 되는 일을 다시 보내는 시간(약속 0-3).
+pub const LATE_RETRY_MS: i64 = 2 * 3_600_000;
+
+/// 다시 보내기 간격: 5분 → 10분 → 20분 → 20분…(`tries`는 지금까지 거절된 수).
+pub fn retry_gap_ms(tries: u32) -> i64 {
+    match tries {
+        0 | 1 => 5 * 60_000,
+        2 => 10 * 60_000,
+        _ => 20 * 60_000,
+    }
+}
+
+/// 일 종류의 화면 글(약속 1-2).
+pub fn kind_label(kind: &str) -> &'static str {
+    match kind {
+        "sell" => "판매(개통)",
+        "customer_out" => "고객분출",
+        "customer_back" => "되돌림",
+        "send" => "보내기",
+        "receive" => "받기",
+        "receive_other" => "수령 변경",
+        "take_over" => "이관",
+        "revive" => "철회 재입고",
+        "defect_on" => "불량",
+        "defect_off" => "정상",
+        "cancel_send" => "보내기 취소",
+        "return" => "반품",
+        "lost" => "분실",
+        "cancel_out" => "나감 취소",
+        "fix_place" => "위치 고치기",
+        _ => "일",
+    }
+}
 
 /// 펌프 한 번의 결과.
 #[derive(Default, Debug, Serialize)]
@@ -51,8 +86,29 @@ impl FixAction {
 /// 고칠 것 있음이고, 앞서 보낸 것이 서버에 갔을 수도 있는 표시(`maybe_saved`)가 없을 때. [버리기]는 늘 있어요.
 pub fn actions_of(it: &Item) -> Vec<&'static str> {
     let mut out = Vec::new();
+    if it.kind == RowKind::Action {
+        // 일 줄(정해 둔 것): [안 되는 번호 빼고 다시 보내기] · [내 이름으로] · [위치 고르기] · [다시 보내기] · [버리기]. [고치기]는 없어요.
+        match it.state {
+            State::Received | State::Passed => return out,
+            State::Sending => {}
+            State::NeedsFix => {
+                if let Some(f) = &it.fix {
+                    match f.code.as_str() {
+                        "action_blocked" if f.units.as_array().map(|a| !a.is_empty()).unwrap_or(false) => out.push("drop_blocked"),
+                        "owner_changed" => out.push("as_me"),
+                        "place_unmapped" => out.push("choose_place"),
+                        "bad_request" if f.field.as_deref() == Some("place_id") => out.push("choose_place"),
+                        _ => {}
+                    }
+                }
+                out.push("resend");
+            }
+        }
+        out.push("discard");
+        return out;
+    }
     match it.state {
-        State::Received => return out,
+        State::Received | State::Passed => return out,
         State::Sending => {}
         State::NeedsFix => {
             if let Some(f) = &it.fix {
@@ -79,6 +135,7 @@ fn state_name(s: &State) -> &'static str {
         State::Sending => "sending",
         State::NeedsFix => "needs_fix",
         State::Received => "received",
+        State::Passed => "passed",
     }
 }
 
@@ -90,6 +147,7 @@ pub(crate) fn fix_from(a: &crate::http::Answer, code: &str, message: &str) -> Fi
         units: e.get("units").cloned().unwrap_or(Value::Null),
         field: e.get("field").and_then(Value::as_str).map(str::to_string),
         store: e.get("store").and_then(Value::as_str).map(str::to_string),
+        late: e.get("late").and_then(Value::as_bool).unwrap_or(false),
     }
 }
 
@@ -120,6 +178,16 @@ pub enum State {
     Sending,
     NeedsFix,
     Received,
+    /// 넘김: 되살린 뒤 다시 보낸 일이 끝내 안 됐어요. 서버의 `replay_failed`로 개통실이 봐요(약속 5-5).
+    Passed,
+}
+
+/// 한 줄의 종류(약속 5-1). 0.1.0이 남긴 줄은 칸이 없어서 입고예요.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
+pub enum RowKind {
+    #[default]
+    Batch,
+    Action,
 }
 
 /// 로그인을 기다리는 묶음(업데이트 기다림은 `local.update_needed` 하나예요).
@@ -138,6 +206,8 @@ pub struct Fix {
     pub units: Value,
     pub field: Option<String>,
     pub store: Option<String>,
+    /// 일이 늦게 와서 거절됐어요(`action_blocked`의 `late`).
+    pub late: bool,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default)]
@@ -152,7 +222,9 @@ pub struct HeldPhoto {
 #[derive(Serialize, Deserialize, Clone, Debug, Default)]
 #[serde(default)]
 pub struct Item {
+    /// 입고면 묶음 번호, 일이면 일 번호.
     pub batch_id: String,
+    pub kind: RowKind,
     pub body: Value,
     /// 등록한 사람(이름, 세대 값).
     pub by: Option<(String, String)>,
@@ -172,6 +244,32 @@ pub struct Item {
     /// 서버가 이미 저장했을 수도 있어요: `POST batches`를 내보내기 전에 켜고, 서버가 이 묶음을 거절하면(그 답이 곧
     /// 저장하지 않았다는 증거예요. 저장했다면 처음 결과를 줬을 거예요) 꺼요. 로그인 기다림·업데이트 기다림은 그대로 둬요.
     pub maybe_saved: bool,
+    /// 이 때(폰 시각) 전에는 보내지 않아요(늦은 거절·되살린 뒤 다시 보내기의 간격).
+    pub next_at: i64,
+    /// 늦은 거절·되살린 뒤 거절이 온 수.
+    pub tries: u32,
+    /// 되살린 뒤 다시 보내기를 그만두는 때(처음 거절 + 2시간).
+    pub retry_until: Option<i64>,
+    /// 넘긴 때(이때부터 14일 뒤 지워요).
+    pub passed_at: Option<i64>,
+    /// 일 줄: 번호 → `모델명 색상`(카톡에만 써요. 서버로 보내지 않아요).
+    pub names: BTreeMap<String, String>,
+}
+
+/// 본문 `units`의 (브랜드, 대문자 번호).
+pub fn row_numbers(it: &Item) -> Vec<(String, String)> {
+    it.body.get("units").and_then(Value::as_array).map(|a| a.iter().map(unit_key).collect()).unwrap_or_default()
+}
+
+/// 일 줄이 앞의 줄을 기다리나: 앞에서 받음·넘김이 아닌 줄(입고 줄 포함)과 번호가 하나라도 겹치면(약속 5-2).
+pub fn waits_behind(it: &Item, earlier: &[Item]) -> bool {
+    if it.kind != RowKind::Action {
+        return false;
+    }
+    let mine = row_numbers(it);
+    earlier.iter().filter(|e| e.batch_id != it.batch_id && !matches!(e.state, State::Received | State::Passed)).any(|e| {
+        row_numbers(e).iter().any(|n| mine.contains(n))
+    })
 }
 
 pub fn item_name(batch_id: &str) -> String {
@@ -261,7 +359,11 @@ impl AppCore {
         if !it.shared {
             if let (Some(now), Some(by)) = (self.current_person(), it.by.as_ref()) {
                 if &now != by {
-                    let message = format!("{} 님이 [등록]한 입고예요. 실물을 보고 내 이름으로 [등록]하거나 버려 주세요", by.0);
+                    let message = if it.kind == RowKind::Action {
+                        format!("{} 님이 한 일이에요. 내 이름으로 보내거나 버려 주세요", by.0)
+                    } else {
+                        format!("{} 님이 [등록]한 입고예요. 실물을 보고 내 이름으로 [등록]하거나 버려 주세요", by.0)
+                    };
                     let fix = Fix { code: "owner_changed".into(), message: message.clone(), ..Fix::default() };
                     self.write_if_same_rev(batch_id, it.rev, |x| {
                         x.state = State::NeedsFix;
@@ -275,8 +377,28 @@ impl AppCore {
         if !it.maybe_saved && self.write_if_same_rev(batch_id, it.rev, |x| x.maybe_saved = true).is_none() {
             return Sort::Sending;
         }
-        let a = self.post("/api/v1/batches", Some(&key), &it.body, false);
-        let sort = sort_batch(&a, batch_id);
+        let (path, action) = match it.kind {
+            RowKind::Batch => ("/api/v1/batches", false),
+            RowKind::Action => ("/api/v1/actions", true),
+        };
+        let a = self.post(path, Some(&key), &it.body, false);
+        let sort = if action { sort_action(&a, batch_id) } else { sort_batch(&a, batch_id) };
+        // 늦게 와서 거절된 일: 만든 때 + 2시간까지는 '고칠 것 있음'으로 가지 않고 간격을 두고 다시 보내요(약속 5-3).
+        if action && blocked_late(&a) && self.now_ms() < it.created_at + LATE_RETRY_MS {
+            let (code, message) = match &sort {
+                Sort::NeedsFix { code, message } => (code.clone(), message.clone()),
+                _ => ("action_blocked".to_string(), String::new()),
+            };
+            let fix = fix_from(&a, &code, &message);
+            let now = self.now_ms();
+            self.write_if_same_rev(batch_id, it.rev, |x| {
+                x.tries += 1;
+                x.next_at = now + retry_gap_ms(x.tries);
+                x.fix = Some(fix);
+                x.maybe_saved = false;
+            });
+            return Sort::Sending;
+        }
         match &sort {
             Sort::Received => {
                 let answer = Value::Object(a.json.clone().unwrap_or_default());
@@ -315,6 +437,9 @@ impl AppCore {
             if it.state != State::Sending || it.hold.is_some() {
                 continue;
             }
+            if it.next_at > self.now_ms() || self.is_behind(&it) {
+                continue;
+            }
             p.sent += 1;
             match self.send_one(&it.batch_id) {
                 Sort::Received => p.received += 1,
@@ -339,7 +464,12 @@ impl AppCore {
         self.drop_old_photos();
         let now = self.now_ms();
         for it in self.items() {
-            if it.state == State::Received && it.received_at.map(|r| now - r >= RECEIPT_KEEP_MS).unwrap_or(false) {
+            let ended = match it.state {
+                State::Received => it.received_at,
+                State::Passed => it.passed_at,
+                _ => None,
+            };
+            if ended.map(|r| now - r >= RECEIPT_KEEP_MS).unwrap_or(false) {
                 let _ = self.store().remove(&item_name(&it.batch_id));
                 let shas: Vec<String> = it.photos.iter().map(|p| p.sha256.clone()).collect();
                 self.drop_orphan_photos(&shas);
@@ -347,6 +477,15 @@ impl AppCore {
         }
         p.left = self.items().iter().filter(|i| i.state == State::Sending).count() as u32;
         p
+    }
+
+    /// 일 줄이 앞의 줄을 기다리나(앞 줄 상태는 새로 읽어요).
+    pub(crate) fn is_behind(&self, it: &Item) -> bool {
+        if it.kind != RowKind::Action {
+            return false;
+        }
+        let earlier: Vec<Item> = self.items().into_iter().take_while(|x| x.batch_id != it.batch_id).collect();
+        waits_behind(it, &earlier)
     }
 
     /// 로그인이 되면 그 열쇠로 풀리는 기다림을 지워요(기기 열쇠 → `Login`, 그 묶음의 열쇠 → `BatchLogin`).
@@ -365,44 +504,66 @@ impl AppCore {
 
     /// 화면용 보내기 대기 목록.
     pub fn outbox_view(&self) -> Vec<Value> {
+        self.items().iter().map(|it| self.row_view(it)).collect()
+    }
+
+    /// 보내기 대기의 한 줄(화면용).
+    pub fn row_view(&self, it: &Item) -> Value {
         let lists = self.store().local().lists;
-        let supplier_of = |id: Option<i64>| -> Option<String> {
+        let named = |key: &str, idk: &str, id: Option<i64>| -> Option<String> {
             let id = id?;
-            lists.as_ref()?.get("suppliers")?.as_array()?.iter().find(|s| s["supplier_id"].as_i64() == Some(id))?["name"]
-                .as_str()
-                .map(str::to_string)
+            lists.as_ref()?.get(key)?.as_array()?.iter().find(|s| s[idk].as_i64() == Some(id))?["name"].as_str().map(str::to_string)
         };
-        self.items()
-            .iter()
-            .map(|it| {
-                let supplier = it
-                    .body
-                    .get("supplier_name")
-                    .and_then(Value::as_str)
-                    .map(str::to_string)
-                    .or_else(|| supplier_of(it.body.get("supplier_id").and_then(Value::as_i64)));
-                json!({
-                    "batch_id": it.batch_id,
-                    "state": state_name(&it.state),
-                    "hold": it.hold.as_ref().map(|h| match h { Hold::Login => "login", Hold::BatchLogin => "batch_login" }),
-                    "fix": it.fix,
-                    "actions": actions_of(it),
-                    // [버리기]를 물을 때 '서버에 이미 갔을 수도 있어요'를 붙여요.
-                    "maybe_on_pc": it.state == State::Sending || it.maybe_saved,
-                    "units": it.body.get("units").and_then(Value::as_array).map(|a| a.len()).unwrap_or(0),
-                    "supplier": supplier,
-                    "registered_at": it.body.get("registered_at"),
-                    "received_at": it.received_at,
-                    "by": it.by.as_ref().map(|b| b.0.clone()),
-                    "answer": it.answer.as_ref().map(|a| json!({
-                        "registered_label": a.get("registered_label"),
-                        "registered_at": a.get("registered_at"),
-                        "place": a.get("place"),
-                        "flags": a.get("flags"),
-                    })),
-                })
-            })
-            .collect()
+        let supplier_of = |id: Option<i64>| named("suppliers", "supplier_id", id);
+        let now = self.now_ms();
+        let action = it.kind == RowKind::Action;
+        let kind = it.body.get("kind").and_then(Value::as_str).unwrap_or("");
+        let count = it.body.get("units").and_then(Value::as_array).map(|a| a.len()).unwrap_or(0);
+        let title = action.then(|| {
+            if kind == "send" {
+                let to = named("places", "place_id", it.body.get("to_place_id").and_then(Value::as_i64)).unwrap_or_else(|| "받을 곳".into());
+                format!("보내기 {count}대 → {to}")
+            } else {
+                format!("{} {count}대", kind_label(kind))
+            }
+        });
+        let sending = it.state == State::Sending;
+        let supplier = it
+            .body
+            .get("supplier_name")
+            .and_then(Value::as_str)
+            .map(str::to_string)
+            .or_else(|| supplier_of(it.body.get("supplier_id").and_then(Value::as_i64)));
+        json!({
+            "batch_id": it.batch_id,
+            "kind": if action { "action" } else { "batch" },
+            "action": action.then_some(kind),
+            "title": title,
+            "retrying": sending && it.next_at > now,
+            "behind": sending && self.is_behind(it),
+            "late": it.fix.as_ref().map(|f| f.late).unwrap_or(false),
+            "state": state_name(&it.state),
+            "hold": it.hold.as_ref().map(|h| match h { Hold::Login => "login", Hold::BatchLogin => "batch_login" }),
+            "fix": it.fix,
+            "actions": actions_of(it),
+            // [버리기]를 물을 때 '서버에 이미 갔을 수도 있어요'를 붙여요.
+            "maybe_on_pc": it.state == State::Sending || it.maybe_saved,
+            "units": it.body.get("units").and_then(Value::as_array).map(|a| a.len()).unwrap_or(0),
+            "supplier": supplier,
+            "registered_at": it.body.get("registered_at"),
+            "received_at": it.received_at,
+            "by": it.by.as_ref().map(|b| b.0.clone()),
+            "answer": it.answer.as_ref().map(|a| json!({
+                "registered_label": a.get("registered_label"),
+                "registered_at": a.get("registered_at"),
+                "place": a.get("place"),
+                "flags": a.get("flags"),
+                "done_label": a.get("done_label"),
+                "done_at": a.get("done_at"),
+                "to_place": a.get("to_place"),
+                "move_id": a.get("move_id"),
+            })),
+        })
     }
 
     /// 사진이 다른 묶음·초안에 안 쓰이면 지워요.
@@ -427,6 +588,7 @@ impl AppCore {
                 self.update_item(batch_id, |x| {
                     x.state = State::Sending;
                     x.fix = None;
+                    x.next_at = 0;
                 })
                 .map_err(store_err)?;
             }
@@ -443,6 +605,23 @@ impl AppCore {
                     }
                     x.state = State::Sending;
                     x.fix = None;
+                })
+                .map_err(store_err)?;
+            }
+            FixAction::DropBlocked { .. } if it.kind == RowKind::Action => {
+                // 일: 안 되는 번호만 빼고 같은 action_id로 다시 보내요(거절된 일은 서버에 남지 않아요, 약속 5-3).
+                let listed: Vec<(String, String)> =
+                    it.fix.as_ref().and_then(|f| f.units.as_array()).map(|a| a.iter().map(unit_key).collect()).unwrap_or_default();
+                let units: Vec<Value> = it.body.get("units").and_then(Value::as_array).cloned().unwrap_or_default();
+                let kept: Vec<Value> = units.into_iter().filter(|u| !listed.contains(&unit_key(u))).collect();
+                if kept.is_empty() {
+                    return Err(Shown::new("all_blocked", "안 되는 번호를 빼면 남는 폰이 없어요. 이 일은 [버리기] 해 주세요"));
+                }
+                self.update_item(batch_id, |x| {
+                    x.body["units"] = Value::Array(kept);
+                    x.state = State::Sending;
+                    x.fix = None;
+                    x.next_at = 0;
                 })
                 .map_err(store_err)?;
             }
@@ -513,6 +692,7 @@ impl AppCore {
                     x.by = Some(me);
                     x.state = State::Sending;
                     x.fix = None;
+                    x.next_at = 0;
                 })
                 .map_err(store_err)?;
             }
@@ -542,7 +722,12 @@ impl AppCore {
                 return Ok(());
             }
         }
-        self.send_one(batch_id);
+        // 일 줄은 앞의 같은 번호 줄이 끝날 때까지 펌프가 보내요(약속 5-2).
+        if let Some(cur) = self.item(batch_id) {
+            if !self.is_behind(&cur) {
+                self.send_one(batch_id);
+            }
+        }
         Ok(())
     }
 
