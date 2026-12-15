@@ -50,7 +50,7 @@ const VERSION: (&str, &str) = ("X-Gp-App-Version", "0.1.0");
 const BATCHES: &str = "/api/v1/batches";
 const OK: (u16, &str) = (200, "");
 /// 약속 2-1의 앱 주소 표.
-const CONTRACT_ROUTES: [(&str, &str); 13] = [
+const CONTRACT_ROUTES: [(&str, &str); 14] = [
     ("GET", "/hello"),
     ("POST", "/login"),
     ("POST", "/login/wait"),
@@ -65,6 +65,7 @@ const CONTRACT_ROUTES: [(&str, &str); 13] = [
     ("GET", "/batches/recent"),
     // 2단계 약속 2-1.
     ("POST", "/actions"),
+    ("POST", "/look"),
 ];
 
 /// 주소 하나의 견본 답. `pattern`은 `route_list()`의 글 그대로예요.
@@ -613,6 +614,29 @@ fn samples(ts: &TestServer) -> Vec<Sample> {
         OK,
         office.get("/api/v1/batches/recent"),
     );
+    // 2단계 찍으면 할 일: 값을 넣어 둔 폰·모델 있는 폰·반려·모르는 번호(줄에 금지 칸이 없어야 해요).
+    let look_units = json!({"units": [
+        {"brand": "samsung", "number": PRICED},
+        {"brand": "samsung", "number": "0000003"},
+        {"brand": "samsung", "number": "0000004"},
+        {"brand": "samsung", "number": "9999999"}
+    ]});
+    keep(
+        &mut out,
+        "POST",
+        "/look",
+        "look(직원)",
+        OK,
+        staff.post("/api/v1/look", &look_units),
+    );
+    keep(
+        &mut out,
+        "POST",
+        "/look",
+        "look(개통실)",
+        OK,
+        office.post("/api/v1/look", &look_units),
+    );
     // 2단계 일: 값을 넣어 둔 창동 재고를 팔아요(답과 영수증에 금지 칸이 없어야 해요). 다산 재고는 막혀요.
     let mut sell = ts.action_body("sell", &[PRICED], json!({}));
     keep(
@@ -963,7 +987,11 @@ fn write_routes_stop_before_the_key() {
         let r = send(&ts, method, &filled(pattern), &[VERSION], b"x");
         let want = if is_hello(method, pattern) {
             OK
-        } else if method == "GET" || (method, pattern) == ("POST", "/check") {
+        } else if method == "GET"
+            || (method, pattern) == ("POST", "/check")
+            // 2단계 약속 2-2: `look`은 읽기라 쓰기 멈춤 중에도 돼요.
+            || (method, pattern) == ("POST", "/look")
+        {
             (401, "unauthorized")
         } else {
             (503, "moving")

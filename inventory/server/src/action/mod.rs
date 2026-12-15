@@ -5,6 +5,8 @@ pub mod body;
 pub mod checks;
 pub mod handler;
 pub mod kind;
+pub mod look;
+pub mod moves;
 pub mod receipt;
 pub mod rules;
 

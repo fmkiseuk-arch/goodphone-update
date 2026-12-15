@@ -37,7 +37,7 @@ fn int(v: Option<&Value>, field: &str) -> Result<i64, ApiError> {
 }
 
 /// 정수 또는 `null`(없는 것도 `null`).
-fn int_or_null(v: Option<&Value>, field: &str) -> Result<Option<i64>, ApiError> {
+pub fn int_or_null(v: Option<&Value>, field: &str) -> Result<Option<i64>, ApiError> {
     match v {
         None | Some(Value::Null) => Ok(None),
         Some(x) => x.as_i64().map(Some).ok_or_else(|| bad(field)),
@@ -50,7 +50,7 @@ fn filled(t: Option<String>) -> Option<String> {
 }
 
 /// `units`(1~500대, `{brand, number}`)를 읽어요. 같은 (`brand`, `number`)가 두 번이면 `units`가 틀린 칸이에요.
-fn parse_units(v: Option<&Value>) -> Result<Vec<(String, String)>, ApiError> {
+pub fn parse_units(v: Option<&Value>) -> Result<Vec<(String, String)>, ApiError> {
     let list = match v {
         Some(Value::Array(list)) if !list.is_empty() && list.len() <= UNITS_MAX => list,
         _ => return Err(bad("units")),
