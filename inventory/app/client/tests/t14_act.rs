@@ -202,6 +202,58 @@ fn offline_look_gives_sell_only() {
     assert_eq!(v["rows"], json!(offline_rows(&units2())));
 }
 
+/// 서버 PC가 꺼져 터널이 HTML 오류 쪽을 주거나(502), 우리 서버가 잠깐 멈췄거나(503), 와이파이 로그인 쪽(200 HTML)이면
+/// 연결 실패와 같이 [판매(개통)]만. 우리 서버의 4xx 오류는 그 글 그대로예요.
+#[test]
+fn look_offline_when_server_not_reached() {
+    let s = Stub::start(vec![
+        Reply::text(502, "text/html", "<html>bad gateway</html>"),
+        Reply::json(503, json!({"error":{"code":"maintenance","message":"잠시 멈췄어요"}})),
+        Reply::text(200, "text/html", "<html>wifi login</html>"),
+        Reply::json(429, json!({"error":{"code":"rate_limited","message":"잠시 뒤에"}})),
+        Reply::json(403, json!({"error":{"code":"forbidden","message":"그 일은 할 수 없어요"}})),
+    ]);
+    let t = TempDir::new();
+    let core = stub_core(&s.base(), t.path(), TestClock::at(T0));
+    for _ in 0..4 {
+        let v = core.look_view(&units2(), None, None).unwrap();
+        assert_eq!(v["offline"], true);
+        assert_eq!(v["rows"], json!(offline_rows(&units2())));
+    }
+    let e = core.look_view(&units2(), None, None).unwrap_err();
+    assert_eq!((e.code.as_str(), e.message.as_str()), ("forbidden", "그 일은 할 수 없어요"));
+}
+
+/// 펌프가 사진을 올리느라 잠금을 오래 잡고 있어도 [처리]는 바로 폰에 남고 바로 돌아와요. 그 줄은 펌프가 보내요.
+#[test]
+fn act_saves_while_pump_busy() {
+    let s = Stub::start(vec![]);
+    let t = TempDir::new();
+    let core = stub_core(&s.base(), t.path(), TestClock::at(T0));
+    let wait = |f: &dyn Fn() -> bool| {
+        let t0 = std::time::Instant::now();
+        while !f() && t0.elapsed() < std::time::Duration::from_secs(5) {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        f()
+    };
+    std::thread::scope(|sc| {
+        let g = core.pump_lock();
+        let h = sc.spawn(|| core.act(req(A1, "sell", &["0000001"])));
+        let saved = wait(&|| core.item(A1).is_some());
+        let returned = wait(&|| h.is_finished());
+        drop(g);
+        let out = h.join().unwrap().unwrap();
+        assert!(saved, "펌프가 잠금을 잡은 동안 일이 폰에 남지 않았어요");
+        assert!(returned, "펌프가 잠금을 잡은 동안 [처리]가 돌아오지 않았어요");
+        assert_eq!(out["row"]["state"], "sending");
+    });
+    assert!(s.seen().is_empty());
+    s.push(Reply::json(200, action_ok(A1, "sell")));
+    core.pump();
+    assert_eq!(core.item(A1).unwrap().state, State::Received);
+}
+
 fn req(id: &str, kind: &str, numbers: &[&str]) -> ActRequest {
     ActRequest {
         action_id: id.into(),

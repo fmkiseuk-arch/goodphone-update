@@ -219,7 +219,7 @@ pub enum Sort {
 }
 
 /// 약속 0-3의 4: `{"error":…}`의 408·429·5xx는 보내는 중, 나머지 4xx는 고칠 것 있음.
-fn sort_error(a: &Answer) -> Sort {
+pub(crate) fn sort_error(a: &Answer) -> Sort {
     let status = a.status.unwrap_or(0);
     match (a.code(), a.message()) {
         (Some(code), Some(message)) if (400..500).contains(&status) && status != 408 && status != 429 => {

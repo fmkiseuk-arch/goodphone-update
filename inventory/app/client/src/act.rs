@@ -1,7 +1,7 @@
 //! [찍어서 처리]: 찍은 번호를 `look`해서 줄로 묶고(약속 1-3), 단추를 누르면 일을 보내기 대기에 넣고 한 번 보내요(약속 2-3).
 //! 찍기 초안 `act.json`은 찍다가 앱이 꺼져도 이어요(`local.scan_for = "act"`).
 
-use crate::http::{shown, Shown};
+use crate::http::{shown, sort_error, Shown, Sort};
 use crate::ids::is_uuid_v4;
 use crate::outbox::{item_name, Item, RowKind, State};
 use crate::register::UNITS_MAX;
@@ -327,14 +327,16 @@ impl AppCore {
         (v.and_then(|v| serde_json::from_value(v).ok()), batch)
     }
 
-    /// 찍은 번호를 `look`해서 줄로 묶어요. 연결 실패면 [판매(개통)]만 있는 줄 하나.
+    /// 찍은 번호를 `look`해서 줄로 묶어요. 서버에 못 닿으면 [판매(개통)]만 있는 줄 하나.
+    /// '못 닿음'은 보내기 대기가 '보내는 중'으로 두는 답과 같아요: 연결 실패, 우리 서버가 아닌 답(서버 PC가 꺼져 터널이 주는
+    /// HTML 오류 쪽·와이파이 로그인 쪽), 5xx·408·429. 우리 서버의 다른 4xx 오류는 그 글 그대로 보여요.
     pub fn look_view(&self, units: &[Value], place_id: Option<i64>, action_id: Option<&str>) -> Result<Value, Shown> {
         let Some(key) = self.key_for(action_id) else { return Err(Shown::new("unauthorized", "로그인해 주세요")) };
         let (me, _) = self.me_for(action_id);
         let person = me.and_then(|m| m.person);
         let shared = person.is_none();
         let a = self.post("/api/v1/look", Some(&key), &json!({"units": strip(units), "place_id": place_id}), false);
-        if a.status.is_none() {
+        if !a.ok() && sort_error(&a) == Sort::Sending {
             return Ok(json!({"place": Value::Null, "offline": true, "shared": shared, "note": Value::Null, "rows": offline_rows(units)}));
         }
         if !a.ok() {
@@ -352,9 +354,8 @@ impl AppCore {
         Ok(json!({"place": place, "offline": false, "shared": shared, "note": note, "rows": group_rows(&look)}))
     }
 
-    /// 일을 보내기 대기에 넣고 한 번 보내 봐요. 같은 일 번호 줄이 있으면 그 줄을 그대로 돌려줘요.
+    /// 일을 보내기 대기에 넣고(먼저 폰에 남겨요) 펌프가 쉬고 있으면 한 번 보내 봐요. 같은 일 번호 줄이 있으면 그 줄을 그대로 돌려줘요.
     pub fn act(&self, req: ActRequest) -> Result<Value, Shown> {
-        let _g = self.pump_lock();
         if !is_uuid_v4(&req.action_id) {
             return Err(Shown::new("bad_request", "일 번호가 잘못됐어요"));
         }
@@ -442,8 +443,12 @@ impl AppCore {
                 None => Some(item.clone()),
             })
             .map_err(|_| Shown::new("storage", STORAGE))?;
-        if !self.is_behind(&item) {
-            self.send_one(&req.action_id);
+        // 저장한 뒤에만 잠금을 봐요: 펌프가 사진을 올리느라 잠금을 오래 잡고 있어도 [처리]는 바로 폰에 남아요(설계 5-1).
+        // 잠금을 못 잡으면 그 줄은 펌프가 보내요(같은 줄을 둘이 함께 보내지 않게).
+        if let Some(_g) = self.try_pump_lock() {
+            if !self.is_behind(&item) {
+                self.send_one(&req.action_id);
+            }
         }
         Ok(self.act_out(&self.item(&req.action_id).unwrap_or(item)))
     }
