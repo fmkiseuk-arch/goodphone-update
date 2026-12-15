@@ -2,7 +2,7 @@
 import { api } from './api.js';
 import { h, clear } from './dom.js';
 import {
-  splitNumbers, stateText, modelText, carrierText, supplierText, fmtWon, eventLine,
+  splitNumbers, unitStateText, modelText, carrierText, supplierText, fmtWon, eventLine,
 } from './logic.js';
 import { photoCell } from './view-batch.js';
 
@@ -13,7 +13,7 @@ function costText(u) {
 
 function unitBlock(u, ctx) {
   const rows = [
-    ['상태', stateText(u.state)],
+    ['상태', unitStateText(u)],
     ['모델', modelText(u.model)],
     ['통신사', carrierText(u.carrier)],
     ['위치', u.place_name],

@@ -196,6 +196,63 @@ export function stateText(state) {
   return STATE_TEXT[state] || String(state ?? '');
 }
 
+const OUT_KIND_TEXT = { sale: '판매', return: '반품', lost: '분실' };
+
+/** 한 대의 상태 글(약속 1-1): '이동중(창동→다산)' · '나감(판매) · 확인 전' 등. fromName은 이동중일 때 보낸 곳이에요. */
+export function unitStateText(u, fromName = u.place_name) {
+  switch (u.state) {
+    case 'transit': return `이동중(${fromName ?? ''}→${u.to_place_name ?? ''})`;
+    case 'customer_out': return '고객분출';
+    case 'unknown': return '등록 안 됨';
+    case 'out':
+      if (u.confirmed === false) return '나감(판매) · 확인 전';
+      return `나감(${OUT_KIND_TEXT[u.out_kind] || u.out_kind || ''})`;
+    default: return stateText(u.state);
+  }
+}
+
+const ACTION_KIND_TEXT = {
+  sell: '판매(개통)',
+  customer_out: '고객분출',
+  customer_back: '되돌림',
+  send: '보내기',
+  receive: '받기',
+  receive_other: '수령 변경',
+  take_over: '이관',
+  revive: '철회 재입고',
+  defect_on: '불량',
+  defect_off: '정상',
+  cancel_send: '보내기 취소',
+  return: '반품',
+  lost: '분실',
+  cancel_out: '나감 취소',
+  fix_place: '위치 고치기',
+};
+
+/** 일의 종류 글(약속 1-2). */
+export function actionKindText(kind) {
+  return ACTION_KIND_TEXT[kind] || String(kind ?? '');
+}
+
+// 2단계 기록 글(약속 1-9). 사유가 있으면 '글: 사유'예요.
+const EVENT2_TEXT = {
+  unit_sold: '판매(개통)',
+  unit_customer_out: '고객분출',
+  unit_customer_back: '되돌림',
+  unit_sent: '보내기',
+  unit_received: '받기',
+  unit_received_other: '수령 변경',
+  send_cancelled: '보내기 취소',
+  unit_taken_over: '이관',
+  unit_place_fixed: '위치 고치기',
+  unit_revived: '철회 재입고',
+  unit_returned: '반품',
+  unit_lost: '분실',
+  out_cancelled: '나감 취소',
+  check_done: '확인했어요',
+  stocktake_done: '재고조사',
+};
+
 /** 모델 글: '모델명 · 펫네임 · 색상'(빈 칸은 빼요), null → '모델 없음'. */
 export function modelText(model) {
   if (!model) return '모델 없음';
@@ -246,7 +303,10 @@ export function eventText(ev) {
       return `${FIELD_TEXT[d.field] || d.field}: ${editedValue(d.field, d.before)} → ${editedValue(d.field, d.after)}`;
     case 'model_bound': return '모델 이름 붙임';
     case 'obs_same_number_other_model': return '같은 번호 다른 모델?';
-    default: return String(ev.kind);
+    case 'unit_defect': return String(ev.reason ?? '불량');
+    default:
+      if (EVENT2_TEXT[ev.kind]) return ev.reason ? `${EVENT2_TEXT[ev.kind]}: ${ev.reason}` : EVENT2_TEXT[ev.kind];
+      return String(ev.kind);
   }
 }
 

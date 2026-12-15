@@ -5,7 +5,7 @@ import {
   titleFor, splitNumbers, fmtWon, parseMoney, fmtKst, fmtAgo, copyNumbers, confirmState,
   retryText, tabsFor, parseHash, shouldLogout,
   markText, flagText, countText, supplierText, receiveText, stateText, modelText, appModelText, eventText,
-  carrierText, eventLine,
+  carrierText, eventLine, unitStateText, actionKindText,
   statusRows, replacesQuestion, linesToList, deviceText, importText, addressText, deviceActions,
 } from '../logic.js';
 
@@ -266,4 +266,42 @@ test('deviceActions: 기기 줄의 단추(거절된 줄도 해제할 수 있어�
   assert.deepEqual(deviceActions({ kind: 'pc', state: 'rejected', shared: false }), ['release']);
   assert.deepEqual(deviceActions({ kind: 'app', state: 'rejected', shared: false }), ['release']);
   assert.deepEqual(deviceActions({ kind: 'pc', state: 'released', shared: false }), []);
+});
+
+// ── 2단계(계획 2B) ──
+
+test('unitStateText: 2단계 상태 글', () => {
+  assert.equal(unitStateText({ state: 'transit', place_name: '본점', to_place_name: '다산' }, '창동'), '이동중(창동→다산)');
+  assert.equal(unitStateText({ state: 'transit', place_name: '본점', to_place_name: '창동' }), '이동중(본점→창동)');
+  assert.equal(unitStateText({ state: 'out', out_kind: 'sale', confirmed: false }), '나감(판매) · 확인 전');
+  assert.equal(unitStateText({ state: 'out', out_kind: 'sale', confirmed: true }), '나감(판매)');
+  assert.equal(unitStateText({ state: 'out', out_kind: 'return', confirmed: true }), '나감(반품)');
+  assert.equal(unitStateText({ state: 'out', out_kind: 'lost', confirmed: true }), '나감(분실)');
+  assert.equal(unitStateText({ state: 'customer_out' }), '고객분출');
+  assert.equal(unitStateText({ state: 'unknown' }), '등록 안 됨');
+  assert.equal(unitStateText({ state: 'stock' }), '재고');
+  assert.equal(unitStateText({ state: 'pending' }), '확인 대기');
+  assert.equal(unitStateText({ state: 'rejected' }), '반려');
+});
+
+test('actionKindText: 일 글', () => {
+  assert.equal(actionKindText('sell'), '판매(개통)');
+  assert.equal(actionKindText('receive_other'), '수령 변경');
+  assert.equal(actionKindText('defect_on'), '불량');
+  assert.equal(actionKindText('defect_off'), '정상');
+  assert.equal(actionKindText('fix_place'), '위치 고치기');
+  assert.equal(actionKindText('zzz'), 'zzz');
+});
+
+test('eventText: 2단계 기록', () => {
+  assert.equal(eventText({ kind: 'unit_sold', reason: null }), '판매(개통)');
+  assert.equal(eventText({ kind: 'unit_returned', reason: '초기 불량' }), '반품: 초기 불량');
+  assert.equal(eventText({ kind: 'unit_defect', reason: '불량' }), '불량');
+  assert.equal(eventText({ kind: 'unit_defect', reason: '정상' }), '정상');
+  assert.equal(eventText({ kind: 'check_done', reason: null }), '확인했어요');
+  assert.equal(eventText({ kind: 'check_done', reason: '전화함' }), '확인했어요: 전화함');
+  assert.equal(eventText({ kind: 'stocktake_done' }), '재고조사');
+  assert.equal(eventText({ kind: 'unit_taken_over', reason: '박스가 옴' }), '이관: 박스가 옴');
+  assert.equal(eventText({ kind: 'send_cancelled', reason: '잘못 보냄' }), '보내기 취소: 잘못 보냄');
+  assert.equal(eventText({ kind: 'out_cancelled', reason: '잘못 팜' }), '나감 취소: 잘못 팜');
 });

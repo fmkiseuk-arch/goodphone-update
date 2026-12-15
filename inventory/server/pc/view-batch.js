@@ -5,7 +5,7 @@ import { api } from './api.js';
 import { h, clear, askText, toast } from './dom.js';
 import {
   fmtKst, fmtWon, parseMoney, copyNumbers, confirmState, countText, markText, flagText, receiveMethodText,
-  stateText, modelText, carrierText, eventLine,
+  unitStateText, modelText, carrierText, eventLine,
 } from './logic.js';
 import { openNaming } from './view-naming.js';
 
@@ -102,6 +102,9 @@ export async function renderBatch(root, ctx) {
     if (r.cost_cleared > 0) toast(`저절로 들어간 입고가 ${r.cost_cleared}대를 지웠어요`);
   });
   const admin = ctx.session.role === 'admin';
+
+  /** 위치 번호 → 이름(쓰는 위치 목록에 없으면 ''). */
+  const placeName = id => ((lists.places || []).find(p => p.place_id === id) || {}).name ?? '';
 
   // 지금 그린 [확인] 줄과 기록 목록(폰 한 대의 답 뒤에 그 둘만 다시 그려요).
   let actionsEl = null;
@@ -257,7 +260,7 @@ export async function renderBatch(root, ctx) {
     const numberCell = h('td', {},
       h('div', { class: 'number' }, u.number),
       h('div', { class: 'muted' }, BRAND_TEXT[u.brand] || u.brand),
-      u.state !== 'pending' ? h('div', { class: 'state' }, stateText(u.state)) : null,
+      u.state !== 'pending' ? h('div', { class: 'state' }, unitStateText(u, placeName(u.place_id))) : null,
       u.removed_reason ? h('div', { class: 'muted' }, `까닭: ${u.removed_reason}`) : null);
 
     const modelCell = h('td', {},
