@@ -4,6 +4,7 @@
 
 use super::body::ActionIn;
 use super::checks;
+use super::moves;
 use super::receipt::{self, ActionReceipt};
 use super::rules::{self, UnitNow, Viewer, Who};
 use super::{Doer, Kind};
@@ -69,10 +70,13 @@ struct Found {
     now: UnitNow,
     /// 나간 때(나감일 때만).
     out_at: Option<i64>,
+    /// 이동중이면 그 이동 번호.
+    move_id: Option<String>,
 }
 
 const FOUND_SELECT: &str = "SELECT unit_id, batch_id, state, place_id, to_place_id, out_kind,
-        confirmed_at IS NOT NULL, defect, CASE WHEN state = 'out' THEN COALESCE(out_at, state_at) END
+        confirmed_at IS NOT NULL, defect, CASE WHEN state = 'out' THEN COALESCE(out_at, state_at) END,
+        move_id
     FROM units
     WHERE brand = ?1 AND number = ?2 AND test = ?3 AND deleted = 0";
 
@@ -101,6 +105,7 @@ fn find(
                         defect: r.get(7)?,
                     },
                     out_at: r.get(8)?,
+                    move_id: r.get(9)?,
                 })
             })
             .optional()?;
@@ -219,15 +224,58 @@ fn blocked_row(
 }
 
 /// 이 단계에서 만든 일인지(나머지 종류는 다음 Task에서 더해요).
-fn built(kind: Kind, u: &UnitNow) -> bool {
-    match kind {
-        Kind::Sell => u.state != "transit",
-        Kind::CustomerOut | Kind::CustomerBack | Kind::DefectOn | Kind::DefectOff => true,
-        _ => false,
-    }
+fn built(kind: Kind) -> bool {
+    !matches!(
+        kind,
+        Kind::Revive | Kind::Return | Kind::Lost | Kind::CancelOut | Kind::FixPlace
+    )
 }
 
-/// 한 폰의 상태를 바꾸고 기록 한 줄을 남겨요. 돌려주는 값은 바뀐 뒤 상태예요.
+fn bad(field: &str) -> ApiError {
+    ApiError::of(Code::BadRequest).field(field)
+}
+
+/// 이동 폰 한 대의 결과를 적어요(아직 오는 중인 줄만).
+fn close_move_unit(
+    tx: &Transaction,
+    unit_id: i64,
+    result: &str,
+    t: i64,
+    action_id: &str,
+) -> rusqlite::Result<()> {
+    tx.execute(
+        "UPDATE move_units SET result = ?2, result_at = ?3, result_action_id = ?4
+         WHERE unit_id = ?1 AND result IS NULL AND deleted = 0",
+        params![unit_id, result, t, action_id],
+    )?;
+    Ok(())
+}
+
+/// 이동 기록의 `data`: 보낸 곳·받을 곳·이동 번호 가운데 있는 것.
+fn move_data(from: Option<i64>, to: Option<i64>, move_id: Option<&str>) -> Map<String, Value> {
+    let mut m = Map::new();
+    if let Some(from) = from {
+        m.insert("from".to_string(), json!(from));
+    }
+    if let Some(to) = to {
+        m.insert("to".to_string(), json!(to));
+    }
+    if let Some(id) = move_id {
+        m.insert("move_id".to_string(), json!(id));
+    }
+    m
+}
+
+/// 남길 기록 한 줄.
+struct Ev {
+    kind: &'static str,
+    place_id: i64,
+    reason: Option<String>,
+    data: Map<String, Value>,
+}
+
+/// 한 폰의 상태를 바꾸고 기록을 남겨요(오는 중인 폰의 판매는 받기·판매 두 줄). 돌려주는 값은 바뀐 뒤 상태예요.
+/// 기록의 위치(약속 1-9): 보내기·보내기 취소는 보낸 곳, 받기·수령 변경·이관은 새 위치, 그 밖은 그 폰의 위치.
 fn change_unit(
     tx: &Transaction,
     a: &ActionIn,
@@ -237,7 +285,40 @@ fn change_unit(
     f: &Found,
 ) -> rusqlite::Result<String> {
     let id = a.action_id.as_str();
-    let (event, after, reason) = match a.kind {
+    let u = &f.now;
+    let here = place.unwrap_or(u.place_id);
+    let mid = f.move_id.as_deref();
+    let ev = |kind, place_id, reason: Option<String>, data| Ev {
+        kind,
+        place_id,
+        reason,
+        data,
+    };
+    let (evs, after): (Vec<Ev>, &str) = match a.kind {
+        Kind::Sell if u.state == "transit" => {
+            // 오는 중인 폰의 판매: 같은 트랜잭션에서 받기 + 판매(약속 1-9).
+            let to = u.to_place_id.unwrap_or(u.place_id);
+            tx.execute(
+                "UPDATE units SET prev_state = 'stock', prev_place_id = ?2, place_id = ?2,
+                     to_place_id = NULL, move_id = NULL, state = 'out', out_kind = 'sale', out_at = ?3,
+                     state_at = ?3, last_action_id = ?4
+                 WHERE unit_id = ?1",
+                params![f.unit_id, to, t, id],
+            )?;
+            close_move_unit(tx, f.unit_id, "sold", t, id)?;
+            (
+                vec![
+                    ev(
+                        events::UNIT_RECEIVED,
+                        to,
+                        None,
+                        move_data(Some(u.place_id), None, mid),
+                    ),
+                    ev(events::UNIT_SOLD, to, a.reason.clone(), Map::new()),
+                ],
+                "out",
+            )
+        }
         Kind::Sell => {
             tx.execute(
                 "UPDATE units SET prev_state = state, prev_place_id = place_id, state = 'out',
@@ -245,7 +326,11 @@ fn change_unit(
                  WHERE unit_id = ?1",
                 params![f.unit_id, t, id],
             )?;
-            (events::UNIT_SOLD, "out", a.reason.clone())
+            let at = place.unwrap_or(u.place_id);
+            (
+                vec![ev(events::UNIT_SOLD, at, a.reason.clone(), Map::new())],
+                "out",
+            )
         }
         Kind::CustomerOut => {
             tx.execute(
@@ -253,7 +338,16 @@ fn change_unit(
                  WHERE unit_id = ?1",
                 params![f.unit_id, t, id],
             )?;
-            (events::UNIT_CUSTOMER_OUT, "customer_out", a.reason.clone())
+            let at = place.unwrap_or(u.place_id);
+            (
+                vec![ev(
+                    events::UNIT_CUSTOMER_OUT,
+                    at,
+                    a.reason.clone(),
+                    Map::new(),
+                )],
+                "customer_out",
+            )
         }
         Kind::CustomerBack => {
             tx.execute(
@@ -261,7 +355,16 @@ fn change_unit(
                  WHERE unit_id = ?1",
                 params![f.unit_id, t, id],
             )?;
-            (events::UNIT_CUSTOMER_BACK, "stock", a.reason.clone())
+            let at = place.unwrap_or(u.place_id);
+            (
+                vec![ev(
+                    events::UNIT_CUSTOMER_BACK,
+                    at,
+                    a.reason.clone(),
+                    Map::new(),
+                )],
+                "stock",
+            )
         }
         Kind::DefectOn | Kind::DefectOff => {
             let on = a.kind == Kind::DefectOn;
@@ -270,40 +373,139 @@ fn change_unit(
                 params![f.unit_id, on, id],
             )?;
             let text = if on { "불량" } else { "정상" };
+            let at = place.unwrap_or(u.place_id);
             (
-                events::UNIT_DEFECT,
-                f.now.state.as_str(),
-                Some(text.to_string()),
+                vec![ev(
+                    events::UNIT_DEFECT,
+                    at,
+                    Some(text.to_string()),
+                    Map::new(),
+                )],
+                u.state.as_str(),
+            )
+        }
+        Kind::Send => {
+            let to = a.to_place_id.unwrap_or(u.place_id);
+            tx.execute(
+                "UPDATE units SET state = 'transit', to_place_id = ?2, move_id = ?3, state_at = ?4,
+                     last_action_id = ?3
+                 WHERE unit_id = ?1",
+                params![f.unit_id, to, id, t],
+            )?;
+            tx.execute(
+                "INSERT INTO move_units(move_id, unit_id) VALUES (?1, ?2)",
+                params![id, f.unit_id],
+            )?;
+            (
+                vec![ev(
+                    events::UNIT_SENT,
+                    u.place_id,
+                    a.reason.clone(),
+                    move_data(None, Some(to), Some(id)),
+                )],
+                "transit",
+            )
+        }
+        Kind::Receive => {
+            let to = u.to_place_id.unwrap_or(u.place_id);
+            tx.execute(
+                "UPDATE units SET state = 'stock', place_id = ?2, to_place_id = NULL, move_id = NULL,
+                     state_at = ?3, last_action_id = ?4
+                 WHERE unit_id = ?1",
+                params![f.unit_id, to, t, id],
+            )?;
+            close_move_unit(tx, f.unit_id, "received", t, id)?;
+            (
+                vec![ev(
+                    events::UNIT_RECEIVED,
+                    to,
+                    a.reason.clone(),
+                    move_data(Some(u.place_id), None, mid),
+                )],
+                "stock",
+            )
+        }
+        Kind::ReceiveOther => {
+            tx.execute(
+                "UPDATE units SET state = 'stock', place_id = ?2, to_place_id = NULL, move_id = NULL,
+                     state_at = ?3, last_action_id = ?4
+                 WHERE unit_id = ?1",
+                params![f.unit_id, here, t, id],
+            )?;
+            close_move_unit(tx, f.unit_id, "received_other", t, id)?;
+            (
+                vec![ev(
+                    events::UNIT_RECEIVED_OTHER,
+                    here,
+                    a.reason.clone(),
+                    move_data(Some(u.place_id), u.to_place_id, mid),
+                )],
+                "stock",
+            )
+        }
+        Kind::TakeOver => {
+            tx.execute(
+                "UPDATE units SET place_id = ?2, state_at = ?3, last_action_id = ?4 WHERE unit_id = ?1",
+                params![f.unit_id, here, t, id],
+            )?;
+            (
+                vec![ev(
+                    events::UNIT_TAKEN_OVER,
+                    here,
+                    a.reason.clone(),
+                    move_data(Some(u.place_id), None, None),
+                )],
+                u.state.as_str(),
+            )
+        }
+        Kind::CancelSend => {
+            tx.execute(
+                "UPDATE units SET state = 'stock', to_place_id = NULL, move_id = NULL, state_at = ?2,
+                     last_action_id = ?3
+                 WHERE unit_id = ?1",
+                params![f.unit_id, t, id],
+            )?;
+            close_move_unit(tx, f.unit_id, "cancelled", t, id)?;
+            (
+                vec![ev(
+                    events::SEND_CANCELLED,
+                    u.place_id,
+                    a.reason.clone(),
+                    move_data(None, u.to_place_id, mid),
+                )],
+                "stock",
             )
         }
         _ => unreachable!("built()가 막아요"),
     };
-    // 사유 칸을 다른 글이 쓰면 보낸 사유는 비고와 함께 data에 남겨요(PC만 봐요).
-    let mut data = Map::new();
-    if let Some(note) = &a.note {
-        data.insert("note".to_string(), json!(note));
-    }
-    if reason != a.reason {
-        if let Some(r) = &a.reason {
-            data.insert("reason".to_string(), json!(r));
+    for e in evs {
+        // 사유 칸을 다른 글이 쓰면 보낸 사유는 비고와 함께 data에 남겨요(PC만 봐요).
+        let mut data = e.data;
+        if let Some(note) = &a.note {
+            data.insert("note".to_string(), json!(note));
         }
+        if e.reason != a.reason && e.kind != events::UNIT_RECEIVED {
+            if let Some(r) = &a.reason {
+                data.insert("reason".to_string(), json!(r));
+            }
+        }
+        let data = (!data.is_empty()).then_some(Value::Object(data));
+        events::append_action(
+            tx,
+            &NewEvent {
+                at: t,
+                kind: e.kind,
+                batch_id: Some(&f.batch_id),
+                unit_id: Some(f.unit_id),
+                actor: &doer.actor(),
+                place_id: Some(e.place_id),
+                reason: e.reason.as_deref(),
+                data: data.as_ref(),
+                obs_key: None,
+            },
+            id,
+        )?;
     }
-    let data = (!data.is_empty()).then_some(Value::Object(data));
-    events::append_action(
-        tx,
-        &NewEvent {
-            at: t,
-            kind: event,
-            batch_id: Some(&f.batch_id),
-            unit_id: Some(f.unit_id),
-            actor: &doer.actor(),
-            place_id: place.or(Some(f.now.place_id)),
-            reason: reason.as_deref(),
-            data: data.as_ref(),
-            obs_key: None,
-        },
-        id,
-    )?;
     Ok(after.to_string())
 }
 
@@ -340,6 +542,13 @@ pub fn run(
             return Err(ApiError::of(Code::BadRequest).field("place_id"));
         }
     }
+    // 보내기는 받을 곳이 꼭 있고 쓰는 위치예요(400 `to_place_id`).
+    if a.kind == Kind::Send {
+        let to = a.to_place_id.ok_or_else(|| bad("to_place_id"))?;
+        if !replayed && usable_place(tx, to)?.is_none() {
+            return Err(bad("to_place_id"));
+        }
+    }
     let names = place_names(tx)?;
     let name_of = |id: i64| names.get(&id).cloned().unwrap_or_default();
     let viewer = viewer_of(doer, place);
@@ -361,7 +570,7 @@ pub fn run(
             continue;
         }
         if let Some(f) = f {
-            if !built(a.kind, &f.now) {
+            if !built(a.kind) {
                 return Err(ApiError::of(Code::BadRequest).field("kind"));
             }
             found.push((brand, number, f));
@@ -369,6 +578,34 @@ pub fn run(
     }
     if !blocked.is_empty() {
         return Ok(Outcome::Blocked(Blocked { units: blocked }));
+    }
+    // 보내기: 모든 폰이 한 위치에 있고(400 `units`) 받을 곳은 보낸 곳과 달라요(400 `to_place_id`). 이동 줄을
+    // 폰보다 먼저 넣어요.
+    let mut sent = None;
+    if a.kind == Kind::Send {
+        let froms: BTreeSet<i64> = found.iter().map(|(_, _, f)| f.now.place_id).collect();
+        let (Some(&from), 1) = (froms.iter().next(), froms.len()) else {
+            return Err(bad("units"));
+        };
+        let to = a.to_place_id.unwrap_or(from);
+        if to == from {
+            return Err(bad("to_place_id"));
+        }
+        tx.execute(
+            "INSERT INTO moves(move_id, from_place_id, to_place_id, unit_count, sent_at, sent_by, note, test)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            params![
+                a.action_id,
+                from,
+                to,
+                found.len() as i64,
+                at.t,
+                doer.display,
+                a.note,
+                doer.test
+            ],
+        )?;
+        sent = Some((from, to));
     }
 
     let mut units = Vec::with_capacity(found.len());
@@ -380,6 +617,24 @@ pub fn run(
     }
     for batch_id in &batches {
         recompute_batch_state(tx, batch_id)?;
+    }
+    // 이관·수령 변경은 개통실 확인할 것 한 줄(약속 1-8).
+    let check_kind = match a.kind {
+        Kind::TakeOver => Some("take_over"),
+        Kind::ReceiveOther => Some("receive_other"),
+        _ => None,
+    };
+    if let Some(kind) = check_kind {
+        checks::add(
+            tx,
+            kind,
+            &a.action_id,
+            place,
+            Some(&doer.display),
+            a.reason.as_deref(),
+            doer.test,
+            at.received_at,
+        )?;
     }
 
     let mut flags = flags;
@@ -398,6 +653,11 @@ pub fn run(
         "flags": flags,
         "units": units,
     });
+    // 보내기만 이동 번호와 폰클 이름(폰클에 할 일의 이름이라 본점으로 보내면 `회수`)이 와요.
+    if let Some((from, to)) = sent {
+        reply["move_id"] = json!(a.action_id);
+        reply["phoneclick"] = json!(moves::phoneclick(tx, from, to, false)?);
+    }
     let content_hash = (source == Source::App).then(|| receipt::content_hash(raw_body));
     if let Some(hash) = &content_hash {
         let r = ActionReceipt {

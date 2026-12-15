@@ -91,6 +91,7 @@ pub fn build() -> (Router<St>, Vec<(&'static str, &'static str)>) {
         .get("/batches/{batch_id}/photos", photos::list)
         .put("/photos/{sha256}", photos::put)
         .post("/look", crate::action::look::look)
+        .get("/moves/incoming", crate::action::moves::incoming)
         .post("/actions", crate::action::handler::actions)
         .into_parts()
 }

@@ -55,7 +55,8 @@ struct More {
     out_at: Option<i64>,
 }
 
-fn kst_day(ms: i64) -> i64 {
+/// 한국 날짜의 날 번호(날 수 빼기에 써요).
+pub(crate) fn kst_day(ms: i64) -> i64 {
     (ms + KST_MS).div_euclid(DAY_MS)
 }
 
@@ -115,7 +116,16 @@ fn here_of(
     if role != Role::Staff {
         return Ok(None);
     }
-    let Some(seen) = work::stored(conn, &person.name, now)? else {
+    Ok(stored_place(conn, &person.name, now)?)
+}
+
+/// 저장된 출근 값(`work::stored`)의 근무 위치. 출근 안 했거나 짝 없는 매장이면 `None`이에요(입구에 묻지 않아요).
+pub(crate) fn stored_place(
+    conn: &Connection,
+    name: &str,
+    now: i64,
+) -> rusqlite::Result<Option<i64>> {
+    let Some(seen) = work::stored(conn, name, now)? else {
         return Ok(None);
     };
     if !seen.working {
