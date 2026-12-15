@@ -5,7 +5,7 @@ import { api } from './api.js';
 import { h, clear, askText, toast } from './dom.js';
 import {
   fmtKst, fmtWon, parseMoney, copyNumbers, confirmState, countText, markText, flagText, receiveMethodText,
-  unitStateText, modelText, carrierText, eventLine,
+  unitStateText, modelText, carrierText, eventLine, confirmDoneText, undoConfirmText,
 } from './logic.js';
 import { openNaming } from './view-naming.js';
 
@@ -168,6 +168,7 @@ export async function renderBatch(root, ctx) {
     clear(area);
     try {
       const r = await api('POST', p, { reason });
+      if (p.endsWith('/undo-confirm')) toast(undoConfirmText(r));
       if (r && Array.isArray(r.units) && r.batch_id === view.batch_id) draw(r);
       else await reload();
       ctx.refreshTitle();
@@ -365,7 +366,7 @@ export async function renderBatch(root, ctx) {
           confirmBtn.disabled = true;
           try {
             const r = await api('POST', `${path}/confirm`, {});
-            toast(`확인했어요. 재고 ${r.stock_count}대, 원가 대기 ${r.cost_wait_count}대`);
+            toast(confirmDoneText(r));
           } catch (e) {
             toast(e.message);
           }

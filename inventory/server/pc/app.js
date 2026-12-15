@@ -124,13 +124,16 @@ function route(refresh = false) {
     });
 }
 
-/** 제목 = 확인 대기 묶음 수. */
+/** 제목 = 확인 대기 묶음 수 · 확인할 것 수(확인할 것을 못 읽으면 0으로 봐요). */
 async function refreshTitle() {
   const f = frame;
   if (!f) return;
   try {
-    const r = await api('GET', '/batches?state=pending');
-    if (frame === f) document.title = titleFor(r.pending_count);
+    const [r, checks] = await Promise.all([
+      api('GET', '/batches?state=pending'),
+      api('GET', '/checks').catch(() => ({ open_count: 0 })),
+    ]);
+    if (frame === f) document.title = titleFor(r.pending_count, checks.open_count);
   } catch {
     // 다음 차례에 다시 해요.
   }

@@ -5,7 +5,7 @@ import {
   titleFor, splitNumbers, fmtWon, parseMoney, fmtKst, fmtAgo, copyNumbers, confirmState,
   retryText, tabsFor, parseHash, shouldLogout,
   markText, flagText, countText, supplierText, receiveText, stateText, modelText, appModelText, eventText,
-  carrierText, eventLine, unitStateText, actionKindText,
+  carrierText, eventLine, unitStateText, actionKindText, confirmDoneText, undoConfirmText,
   statusRows, replacesQuestion, linesToList, deviceText, importText, addressText, deviceActions,
 } from '../logic.js';
 
@@ -304,4 +304,23 @@ test('eventText: 2단계 기록', () => {
   assert.equal(eventText({ kind: 'unit_taken_over', reason: '박스가 옴' }), '이관: 박스가 옴');
   assert.equal(eventText({ kind: 'send_cancelled', reason: '잘못 보냄' }), '보내기 취소: 잘못 보냄');
   assert.equal(eventText({ kind: 'out_cancelled', reason: '잘못 팜' }), '나감 취소: 잘못 팜');
+});
+
+test('markText: 판매됨·예전에 나감', () => {
+  assert.equal(markText({ sold_unconfirmed: 1, out_before: 2, manual: 1 }), '판매됨 1대(확인 전) · 예전에 나감 2대 · 손입력 1');
+  assert.equal(markText({ sold_unconfirmed: 0, out_before: 0 }), '');
+});
+
+test('titleFor: 확인할 것 수', () => {
+  assert.equal(titleFor(3, 2), '(3) 확인 대기 · 확인할 것 2');
+  assert.equal(titleFor(3, 0), '(3) 확인 대기');
+  assert.equal(titleFor(0, 2), '확인할 것 2');
+  assert.equal(titleFor(0, 0), '굳폰 재고');
+});
+
+test('confirmDoneText·undoConfirmText', () => {
+  assert.equal(confirmDoneText({ stock_count: 5, sold_count: 1, cost_wait_count: 2 }), '확인했어요. 재고 5대, 판매됨 1대, 원가 대기 2대');
+  assert.equal(confirmDoneText({ stock_count: 5, sold_count: 0, cost_wait_count: 0 }), '확인했어요. 재고 5대, 원가 대기 0대');
+  assert.equal(undoConfirmText({ kept: 2 }), '확인을 취소했어요. 판매·이동된 2대는 그대로 뒀어요');
+  assert.equal(undoConfirmText({ kept: 0 }), '확인을 취소했어요');
 });

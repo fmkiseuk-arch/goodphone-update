@@ -1,8 +1,11 @@
 // PC 화면의 글·값 바꾸기. DOM을 쓰지 않아서 노드가 바로 시험해요(pc/test/logic.test.mjs).
 
-/** 확인 대기 수 → 창 제목. */
-export function titleFor(pendingCount) {
-  return pendingCount > 0 ? `(${pendingCount}) 확인 대기` : '굳폰 재고';
+/** 확인 대기 수 · 확인할 것 수 → 창 제목: '(3) 확인 대기 · 확인할 것 2', 둘 다 0이면 '굳폰 재고'. */
+export function titleFor(pendingCount, checkCount = 0) {
+  const parts = [];
+  if (pendingCount > 0) parts.push(`(${pendingCount}) 확인 대기`);
+  if (checkCount > 0) parts.push(`확인할 것 ${checkCount}`);
+  return parts.length ? parts.join(' · ') : '굳폰 재고';
 }
 
 // 서버 normalize_query와 같은 빈칸(러스트 char::is_whitespace = 유니코드 White_Space)과 '-'를 빼요.
@@ -87,6 +90,17 @@ export function confirmState(view) {
   };
 }
 
+/** [확인] 뒤 글: '확인했어요. 재고 5대, 판매됨 1대, 원가 대기 2대'(판매됨 0이면 빼요). */
+export function confirmDoneText(r) {
+  const sold = r.sold_count > 0 ? `, 판매됨 ${r.sold_count}대` : '';
+  return `확인했어요. 재고 ${r.stock_count}대${sold}, 원가 대기 ${r.cost_wait_count}대`;
+}
+
+/** [확인 취소] 뒤 글: 판매·이동돼서 그대로 둔 폰이 있으면 그 수를 말해요. */
+export function undoConfirmText(r) {
+  return r.kept > 0 ? `확인을 취소했어요. 판매·이동된 ${r.kept}대는 그대로 뒀어요` : '확인을 취소했어요';
+}
+
 /** 잠금(429)의 남은 초 → 올림 분 글. */
 export function retryText(seconds) {
   const min = Math.max(1, Math.ceil(Number(seconds) / 60) || 1);
@@ -137,10 +151,12 @@ export function carrierText(carrier) {
   return carrier === 'unknown' ? '모름' : String(carrier ?? '');
 }
 
-/** 묶음 marks → '새 모델 1 · 손입력 1 · 통신사 모름 2대 · 사진 1/2 · 원가 대기 3'(0은 빼요). */
+/** 묶음 marks → '판매됨 1대(확인 전) · 예전에 나감 1대 · 새 모델 1 · 손입력 1 · 통신사 모름 2대 · 사진 1/2 · 원가 대기 3'(0은 빼요). */
 export function markText(marks) {
   const m = marks || {};
   const out = [];
+  if (m.sold_unconfirmed) out.push(`판매됨 ${m.sold_unconfirmed}대(확인 전)`);
+  if (m.out_before) out.push(`예전에 나감 ${m.out_before}대`);
   if (m.new_model) out.push(`새 모델 ${m.new_model}`);
   if (m.manual) out.push(`손입력 ${m.manual}`);
   if (m.carrier_unknown) out.push(`통신사 모름 ${m.carrier_unknown}대`);
