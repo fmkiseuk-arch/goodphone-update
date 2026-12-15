@@ -5,13 +5,14 @@ import {
   splitNumbers, unitStateText, modelText, carrierText, supplierText, fmtWon, eventLine,
 } from './logic.js';
 import { photoCell } from './view-batch.js';
+import { unitActionBar } from './unit-actions.js';
 
 function costText(u) {
   if (u.cost !== null && u.cost !== undefined) return `${fmtWon(u.cost)}${u.cost_auto ? ' (저절로)' : ''}`;
   return u.state === 'stock' ? '원가 대기' : '없음';
 }
 
-function unitBlock(u, ctx) {
+function unitBlock(u, ctx, find) {
   const rows = [
     ['상태', unitStateText(u)],
     ['모델', modelText(u.model)],
@@ -30,6 +31,8 @@ function unitBlock(u, ctx) {
       h('tr', {}, h('th', {}, '사진'), h('td', { class: 'photos' }, photos.length ? photos : '없음')))),
     h('div', { class: 'row' },
       h('button', { type: 'button', on: { click: () => ctx.go(`#batch/${u.batch_id}`) } }, '묶음 보기')),
+    // 한 대 버튼: 누른 뒤엔 성공이든 실패든 같은 번호로 다시 찾아 새 상태를 보여 줘요.
+    unitActionBar(u, ctx, { onDone: () => find() }),
     (u.events || []).length
       ? h('ul', { class: 'events' }, u.events.map(ev => h('li', {}, eventLine(ev))))
       : h('p', { class: 'empty' }, '기록이 없어요'));
@@ -51,7 +54,7 @@ export async function renderLookup(root, ctx) {
       for (const res of r.results || []) {
         out.append(h('h3', {}, res.query));
         if (!res.units.length) out.append(h('p', { class: 'empty' }, '찾지 못했어요'));
-        else out.append(...res.units.map(u => unitBlock(u, ctx)));
+        else out.append(...res.units.map(u => unitBlock(u, ctx, find)));
       }
     } catch (e) {
       out.append(h('p', { class: 'error' }, e.message));

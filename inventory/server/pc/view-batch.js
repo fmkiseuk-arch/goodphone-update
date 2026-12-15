@@ -8,6 +8,7 @@ import {
   unitStateText, modelText, carrierText, eventLine, confirmDoneText, undoConfirmText,
 } from './logic.js';
 import { openNaming } from './view-naming.js';
+import { unitActionBar } from './unit-actions.js';
 
 const BATCH_STATE_TEXT = { pending: '확인 대기', confirmed: '확인', rejected: '반려' };
 const SOURCE_TEXT = { table: '서버 표', app_guess: '앱 추측', new: '새 모델' };
@@ -354,7 +355,17 @@ export async function renderBatch(root, ctx) {
       h('td', {}, costCell),
       h('td', {}, noteCell),
       h('td', {}, manualCell),
-      h('td', {}, removeBtn, undoBtn, undoArea));
+      h('td', {}, removeBtn, undoBtn, undoArea,
+        // 한 대 버튼. 확인 대기·재고의 불량은 위 칸의 표시로 바꿔요. 반품 거래처의 처음 값은 이 묶음의 거래처예요.
+        unitActionBar(u, ctx, {
+          skip: live ? ['defect'] : [],
+          supplierId: view.supplier ? view.supplier.supplier_id : null,
+          onDone: async r => {
+            if (r && r.unit_id === u.unit_id && putUnit(r)) await refreshAside();
+            else await reload();
+            ctx.refreshTitle();
+          },
+        })));
   }
 
   function drawActions(v) {

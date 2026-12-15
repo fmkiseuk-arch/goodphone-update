@@ -127,6 +127,23 @@ export function askYes(question) {
   }).then(v => v === true);
 }
 
+/** 목록에서 하나를 골라요: [확인]이면 고른 값, [취소]면 null. options는 [값, 글] 줄들이에요. */
+export function askPick(title, options, current) {
+  return modal((dlg, done) => {
+    const sel = h('select', { id: 'ask-pick' }, options.map(([value, text]) => h('option', { value }, text)));
+    if (current !== undefined && current !== null) sel.value = String(current);
+    dlg.append(
+      h('p', { class: 'ask-title' }, title),
+      h('label', { for: 'ask-pick' }, title),
+      sel,
+      h('div', { class: 'buttons' },
+        h('button', { type: 'button', on: { click: () => done(null) } }, '취소'),
+        h('button', { type: 'button', class: 'primary', on: { click: () => done(sel.value) } }, '확인')),
+    );
+    queueMicrotask(() => sel.focus());
+  });
+}
+
 /** 화면 아래에 잠깐(4초) 띄우는 글. */
 export function toast(text) {
   const el = h('div', { class: 'toast' }, text);

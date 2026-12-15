@@ -8,6 +8,7 @@ import {
   carrierText, eventLine, unitStateText, actionKindText, confirmDoneText, undoConfirmText,
   lookupHash, stockQuery, stockCellText, countCell, stockModelText, stockUnitsPath,
   moveStateText, moveCountText, resultText, checkKindText, checkCanDone, checkDetailText, checkUnitsText,
+  unitButtons,
   statusRows, replacesQuestion, linesToList, deviceText, importText, addressText, deviceActions,
 } from '../logic.js';
 
@@ -429,4 +430,19 @@ test('checkDetailText·checkUnitsText: 확인할 것 줄의 내용', () => {
   assert.deepEqual(checkUnitsText([{ number: '0000001', from_place_name: '다산' }, { number: '0000002', from_place_name: null }]),
     ['0000001 (다산에서)', '0000002']);
   assert.deepEqual(checkUnitsText(undefined), []);
+});
+
+test('unitButtons: 상태마다 버튼', () => {
+  const ids = (u, role = 'office') => unitButtons(u, role).map(b => b.id);
+  assert.deepEqual(ids({ state: 'pending', defect: false }), ['defect', 'fix_place']);
+  assert.deepEqual(ids({ state: 'stock', defect: true }), ['return', 'lost', 'defect', 'fix_place']);
+  assert.deepEqual(ids({ state: 'transit', defect: false }), ['return', 'lost', 'defect', 'cancel_send']);
+  assert.deepEqual(ids({ state: 'customer_out', defect: false }), ['return', 'lost', 'defect']);
+  assert.deepEqual(ids({ state: 'out', out_kind: 'sale' }), []);
+  assert.deepEqual(ids({ state: 'out', out_kind: 'sale' }, 'admin'), ['cancel_out']);
+  assert.deepEqual(ids({ state: 'rejected' }, 'admin'), []);
+  const labels = u => unitButtons(u, 'office').map(b => b.label);
+  assert.deepEqual(labels({ state: 'stock', defect: true }), ['반품', '분실', '정상으로', '위치 고치기']);
+  assert.deepEqual(labels({ state: 'transit', defect: false }), ['반품', '분실', '불량으로', '보내기 취소']);
+  assert.deepEqual(unitButtons({ state: 'out' }, 'admin').map(b => b.label), ['나감 취소']);
 });

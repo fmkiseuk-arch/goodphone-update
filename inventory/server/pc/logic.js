@@ -563,3 +563,19 @@ export function checkDetailText(c) {
 export function checkUnitsText(units) {
   return (units || []).map(u => (u.from_place_name ? `${u.number} (${u.from_place_name}에서)` : String(u.number)));
 }
+
+// ── 한 대 버튼(2단계 계획 2B Task 5) ──
+
+const OUT_FROM = new Set(['stock', 'customer_out', 'transit']);
+const LIVE_STATES = new Set(['pending', 'stock', 'transit', 'customer_out']);
+
+/** 한 대 줄의 버튼(차례 고정): 반품·분실 · 불량/정상 · 보내기 취소 · 나감 취소(관리자) · 위치 고치기(약속 1-2·3-1). */
+export function unitButtons(u, role) {
+  const out = [];
+  if (OUT_FROM.has(u.state)) out.push({ id: 'return', label: '반품' }, { id: 'lost', label: '분실' });
+  if (LIVE_STATES.has(u.state)) out.push({ id: 'defect', label: u.defect ? '정상으로' : '불량으로' });
+  if (u.state === 'transit') out.push({ id: 'cancel_send', label: '보내기 취소' });
+  if (u.state === 'out' && role === 'admin') out.push({ id: 'cancel_out', label: '나감 취소' });
+  if (u.state === 'stock' || u.state === 'pending') out.push({ id: 'fix_place', label: '위치 고치기' });
+  return out;
+}
