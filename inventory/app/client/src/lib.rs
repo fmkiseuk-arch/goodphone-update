@@ -8,6 +8,7 @@ pub mod epoch;
 pub mod extra;
 pub mod http;
 pub mod ids;
+pub mod moves;
 pub mod outbox;
 pub mod photos;
 pub mod register;

@@ -115,6 +115,7 @@
     <p id="home-update" class="notice" hidden>앱을 업데이트해 주세요</p>
     <button id="btn-intake" class="big primary">입고</button>
     <button id="btn-act" class="big">찍어서 처리</button>
+    <button id="btn-moves" class="big">받을 이동</button>
     <button id="btn-lookup" class="big">번호 찾기</button>
     <button id="btn-recent" class="big">우리 매장 최근 입고</button>
     <button id="btn-outbox" class="big">보내기 대기 0건</button>
@@ -207,6 +208,15 @@
     <p id="act-msg" class="small" hidden></p>
     <section id="act-rows"></section>
     <button id="btn-act-more" class="big">더 찍기</button>
+  </main>
+
+  <!-- 2단계 받을 이동(ui/inv/moves.js) -->
+  <main id="inv-moves" hidden>
+    <button class="link back">← 첫 화면</button>
+    <h1>받을 이동</h1>
+    <p id="moves-note" class="notice" hidden></p>
+    <p id="moves-msg" class="small" hidden></p>
+    <section id="moves-list"></section>
   </main>
 
   <main id="inv-lookup" hidden>

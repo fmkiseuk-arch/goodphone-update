@@ -545,6 +545,23 @@ async function main() {
     check((await count('inv_fix')) === 0, '취소했는데 버렸어요');
     await clean(step);
 
+    step = '25. 받을 이동';
+    await open('moves');
+    await visible('inv-home');
+    await button('받을 이동 1건').click();
+    await visible('inv-moves');
+    await page.getByText(`이동중 · ${BAD}다산 이시험 · 12/4 14:05`).waitFor();
+    const moveCard = page.locator('#moves-list article.move-row').first();
+    check((await moveCard.locator('.act-title').textContent()) === `${BAD}다산 → 창동 · 2대 · 0일째 · 이동`, `이동 제목: ${await moveCard.locator('.act-title').textContent()}`);
+    await moveCard.locator('.act-title').click();
+    await moveCard.getByText(`0000001 · ${BAD}갤럭시 A17 · 아직`).waitFor();
+    await moveCard.getByRole('button', { name: '찍어서 받기', exact: true }).click();
+    await visible('inv-act');
+    await page.locator('#act-rows article.act-row').first().waitFor();
+    n = await names();
+    check(n.includes('inv_act_begin_scan') && n.indexOf('inv_incoming') < n.indexOf('inv_act_begin_scan'), `[찍어서 받기]가 찍기를 열지 않았어요: ${n}`);
+    await clean(step);
+
     // 여기부터 페이지 시계를 가짜로 바꿔요(시간은 그대로 흐르고, 30초 묻기를 건너뛸 수 있어요).
     await page.clock.install();
 

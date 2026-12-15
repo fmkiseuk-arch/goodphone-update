@@ -227,6 +227,7 @@ impl AppCore {
             "warning": self.pending_warning(),
             "resent": {"count": local.resent.0, "last": local.resent.1},
             "scan_for": local.scan_for,
+            "incoming": local.incoming,
         })
     }
 }

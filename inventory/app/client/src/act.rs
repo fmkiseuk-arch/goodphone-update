@@ -82,7 +82,7 @@ fn s<'a>(v: &'a Value, k: &str) -> Option<&'a str> {
 }
 
 /// 모델 글: `pet_name`(없으면 `model_name`) + 색상 + 용량, 빈 것 빼고. 모델이 없으면 `None`.
-fn model_text(m: &Value) -> Option<String> {
+pub(crate) fn model_text(m: &Value) -> Option<String> {
     if !m.is_object() {
         return None;
     }

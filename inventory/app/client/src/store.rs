@@ -59,6 +59,8 @@ pub struct Local {
     pub batch_me: BTreeMap<String, Value>,
     /// 찍는 중인 화면(`act`·`stocktake`). 카메라 사이 앱이 꺼지면 켤 때 그 화면의 초안에 붙여요.
     pub scan_for: Option<String>,
+    /// 마지막으로 받은 받을 이동 수(첫 화면 `받을 이동 n건`). 모르면 `None`.
+    pub incoming: Option<u32>,
 }
 
 #[derive(Serialize, Deserialize)]

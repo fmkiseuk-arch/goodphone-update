@@ -70,18 +70,27 @@ fn tell(app: &AppHandle, core: &AppCore, moved: bool) {
     }
 }
 
+/// 받을 이동 수를 고쳐요(사람 있는 기기 열쇠일 때만, 실패는 무시). 첫 화면 단추가 `status.incoming`을 써요.
+fn refresh_incoming(core: &AppCore) {
+    let person = core.store().local().me.map(|m| !m["person"].is_null()).unwrap_or(false);
+    if person && core.store().keys().device.is_some() {
+        let _ = core.incoming();
+    }
+}
+
 fn pump_and_tell(app: &AppHandle, core: &AppCore) -> Value {
     let p = core.pump();
     tell(app, core, p.received > 0 || p.needs_fix > 0);
     to_value(p)
 }
 
-/// 켜자마자 `app_opened` + 펌프, 그 뒤 60초마다 펌프.
+/// 켜자마자 `app_opened` + 받을 이동 수 + 펌프, 그 뒤 60초마다 받을 이동 수 + 펌프.
 pub fn start_loop(app: AppHandle, core: Arc<AppCore>) {
     tauri::async_runtime::spawn(async move {
         let (a, c) = (app.clone(), core.clone());
         let _ = tauri::async_runtime::spawn_blocking(move || {
             c.app_opened();
+            refresh_incoming(&c);
             pump_and_tell(&a, &c);
         })
         .await;
@@ -89,6 +98,7 @@ pub fn start_loop(app: AppHandle, core: Arc<AppCore>) {
             let (a, c) = (app.clone(), core.clone());
             let _ = tauri::async_runtime::spawn_blocking(move || {
                 std::thread::sleep(LOOP_EVERY);
+                refresh_incoming(&c);
                 pump_and_tell(&a, &c);
             })
             .await;
@@ -360,4 +370,11 @@ pub async fn inv_act_attach(core: Core<'_>, scan: Value) -> Answer {
     tauri::async_runtime::spawn_blocking(move || core.act_attach(scan).map(to_value).map_err(shown))
         .await
         .map_err(|_| join_failed())?
+}
+
+/// 받을 이동 `{place, note, moves}`(이동마다 `title`·`sub`·폰마다 `line`).
+#[tauri::command]
+pub async fn inv_incoming(core: Core<'_>) -> Answer {
+    let core = core_of(&core)?;
+    tauri::async_runtime::spawn_blocking(move || core.incoming().map_err(shown)).await.map_err(|_| join_failed())?
 }

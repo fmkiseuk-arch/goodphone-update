@@ -156,6 +156,7 @@
     },
     inv_look: () => actView(),
     inv_act: ({ req }) => actAnswer(req, false),
+    inv_incoming: () => ({ place: { place_id: 3, name: '창동' }, note: null, moves: [] }),
     inv_act_draft: () => state.act,
     inv_act_set: ({ draft: d }) => {
       state.act = clone(d);
@@ -300,6 +301,19 @@
     state.scanFor = 'act';
     fake.inv_status = () => status({ scan_for: state.scanFor });
     fake['plugin:boxscan|pending_result'] = () => ({ live: scan([galaxy], 'tok-act'), import: null, unreadable: 0 });
+  }
+  if (CASE === 'moves') {
+    // 받을 이동 한 건(보낸 사람·위치 이름에 나쁜 글). 줄 글은 Rust(move_lines)가 만든 모양 그대로예요.
+    fake.inv_status = () => status({ incoming: 1 });
+    fake.inv_incoming = () => ({
+      place: { place_id: 3, name: '창동' }, note: null,
+      moves: [{
+        move_id: '00000000-0000-4000-8000-0000000000b1', phoneclick: '이동', from: { place_id: 5, name: `${BAD}다산` }, to: { place_id: 3, name: '창동' },
+        sent_at: 0, sent_by: `${BAD}다산 이시험`, count: 2, left: 2, days: 0, state: 'open',
+        title: `${BAD}다산 → 창동 · 2대 · 0일째 · 이동`, sub: `이동중 · ${BAD}다산 이시험 · 12/4 14:05`,
+        units: [{ brand: 'samsung', number: '0000001', line: `0000001 · ${BAD}갤럭시 A17 · 아직` }, { brand: 'samsung', number: '0000002', line: '0000002 · 모델 모름 · 아직' }],
+      }],
+    });
   }
   if (CASE === 'outbox-actions') {
     const actionRow = (o) => ({
