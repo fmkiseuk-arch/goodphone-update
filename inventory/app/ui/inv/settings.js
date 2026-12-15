@@ -81,7 +81,7 @@ export function initSettings(a) {
   $('btn-address-qr').addEventListener('click', scanAddress);
   $('btn-logout').addEventListener('click', () => logout(0));
   $('btn-logout-force').addEventListener('click', async () => {
-    if (!(await confirmTwice('보내지 않은 입고를 버리고 로그아웃해요'))) return;
+    if (!(await confirmTwice('보내지 않은 입고·판매·이동을 모두 버리고 로그아웃해요'))) return;
     await logout(2);
   });
 }

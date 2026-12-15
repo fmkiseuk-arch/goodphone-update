@@ -383,6 +383,8 @@ async function main() {
     await page.getByText('아직 안 보낸 입고 2건이 있어요').waitFor();
     const confirm = page.locator('#confirm-sheet');
     await button('그래도 로그아웃(입고를 버려요)').click();
+    // 판매·이동도 같이 사라져요(2D 최종 검토 I5): 확인 글이 입고만 말하지 않아요.
+    await confirm.getByText('보내지 않은 입고·판매·이동을 모두 버리고 로그아웃해요').waitFor({ timeout: 3000 });
     await confirm.getByRole('button', { name: '확인', exact: true }).click();
     await confirm.locator('[data-step="2"]').waitFor();
     await confirm.getByRole('button', { name: '취소', exact: true }).click();

@@ -268,6 +268,26 @@ test('stage2_guide_promises: 화면이 하는 것만 말해요', () => {
   assert.ok(guide.includes('**[끝내기]**를 다시'), '재고조사 다시 끝내기');
 });
 
+test('stage2_guide_review: 최종 검토(2D) — 업데이트 때·우리 매장 뜻·제자리로·확인 막힘·그래도 로그아웃', () => {
+  const { INVENTORY, guide } = stage2Texts();
+  const read = (rel) => readFileSync(join(INVENTORY, rel), 'utf8');
+  // I3: 서버는 6시간마다 보고 받아 둔 뒤에만 [지금 업데이트]가 눌려요.
+  assert.ok(read('server/src/ops/mod.rs').includes('pub const UPDATE_CHECK_MS: i64 = 21_600_000;'), '6시간');
+  assert.ok(guide.includes('6시간마다') && guide.includes('`staged`') && guide.includes('받아 두기 전에는'), 'I3');
+  // I1: '우리 매장'은 오늘 출근한 매장이에요. 켜는 날 폰은 두 매장에 출근한 다른 직원.
+  assert.ok(guide.includes('오늘 출근한 매장') && guide.includes('출근을 찍었는지 확인해 주세요'), 'I1 뜻');
+  const seven = guide.slice(guide.indexOf('## 7.'));
+  assert.ok(seven.includes('**오늘 출근한**') && seven.includes('**다른** 직원'), 'I1 켜는 날');
+  // I2: 시험한 폰을 제자리로.
+  assert.ok(seven.includes('**[위치 고치기]**') && seven.includes("'없는 것'이 많이 나와도 괜찮아요"), 'I2');
+  // I4: [확인]을 막는 것은 거래처·모델·통신사(원가는 막지 않아요).
+  assert.ok(read('server/src/pc/view.rs').includes('`model_missing` · `carrier_unknown`'), '막는 것');
+  assert.ok(!guide.includes('원가·통신사를 똑같이') && guide.includes('모델·통신사가 비어 있으면'), 'I4');
+  // I5: [그래도 로그아웃]은 판매·이동도 버려요. 앱 확인 글도 그렇게 말해요.
+  assert.ok(guide.includes('**[그래도 로그아웃(입고를 버려요)]**은 누르지 마세요') && guide.includes('판매·이동도 사라져요'), 'I5 안내');
+  assert.ok(read('app/ui/inv/settings.js').includes('보내지 않은 입고·판매·이동을 모두 버리고 로그아웃해요'), 'I5 앱');
+});
+
 test('stage2_guide_clean: 지어낸 주소만, 긴 숫자·설치 금지 말 없음', () => {
   const { guide } = stage2Texts();
   for (const bad of ['cargo', '터미널', '명령 프롬프트', 'update_key']) assert.ok(!guide.includes(bad), bad);
