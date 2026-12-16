@@ -43,7 +43,7 @@
     label_marks: { dropped: [], rejected: [] }, scanning: false, created_at: 0, ...o,
   });
   const status = (o = {}) => ({
-    version: '0.2.0', base_url: 'https://inv.example.com', signed_in: true, me, work_line: '다산 김시험 · 창동',
+    version: '0.3.0', base_url: 'https://inv.example.com', signed_in: true, me, work_line: '다산 김시험 · 창동',
     outbox: { sending: 0, needs_fix: 0, held: 0, unreadable: 0 }, update_needed: false, warning: null, resent: { count: 0, last: null },
     ...o,
   });
