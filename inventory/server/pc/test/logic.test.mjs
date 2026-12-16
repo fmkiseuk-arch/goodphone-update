@@ -10,6 +10,7 @@ import {
   moveStateText, moveCountText, resultText, checkKindText, checkCanDone, checkDetailText, checkUnitsText,
   unitButtons, stocktakeCountsText, stocktakePendingText, extraNowText,
   statusRows, replacesQuestion, linesToList, deviceText, importText, addressText, deviceActions,
+  runText, changeText,
 } from '../logic.js';
 
 test('titleFor: 확인 대기 수가 제목이 돼요', () => {
@@ -504,4 +505,35 @@ test('extraNowText: 남는 것의 지금 기록(여섯 상태)', () => {
   assert.equal(extraNowText({ state: 'out', place: cd, out_kind: 'sale', confirmed: false, out_date: '2026-12-14' }),
     '나감(판매) · 확인 전 · 2026-12-14');
   assert.equal(extraNowText({ state: 'out', place: cd, out_kind: 'return', confirmed: true, out_date: null }), '나감(반품)');
+});
+
+test('runText: 받기 기록 한 줄(누가 · 결과 · 걸린 시간 · 부름)', () => {
+  const r = runText({ run: 4, by: 'auto', started_at: 0, ended_at: 200000, result: 'partial', calls: 612, failed_calls: 3 }, 300000);
+  assert.equal(r.who, '매일 자동');
+  assert.equal(r.result, '일부 어제 자료');
+  assert.equal(r.took, '3분 20초');
+  assert.equal(r.calls, '부름 612 · 실패 3');
+  assert.equal(r.when, fmtKst(0));
+  const run = runText({ run: 5, by: '김개통', started_at: 0, ended_at: null, result: 'running', calls: 10, failed_calls: 0 }, 300000);
+  assert.equal(run.who, '김개통');
+  assert.equal(run.result, '받는 중');
+  assert.equal(run.took, '5분째');
+  assert.equal(runText({ by: 'auto', started_at: 0, ended_at: 45000, result: 'ok', calls: 1200, failed_calls: 0 }, 0).took, '45초');
+  assert.equal(runText({ by: 'auto', started_at: 0, ended_at: 120000, result: 'ok', calls: 1200, failed_calls: 0 }, 0).calls, '부름 1,200 · 실패 0');
+  assert.equal(runText({ by: 'auto', started_at: 0, ended_at: 120000, result: 'failed', calls: 0, failed_calls: 0 }, 0).result, '실패');
+  assert.equal(runText({ by: 'auto', started_at: 0, ended_at: 120000, result: 'ok', calls: 0, failed_calls: 0 }, 0).took, '2분');
+});
+
+test('changeText: 달라진 것 한 줄(통신사 · 종류 글)', () => {
+  const c = changeText({ car: 'SKT', what: 'sup', name: '갤럭시', text: '번호이동 270,000→300,000' });
+  assert.deepEqual(c, { car: 'SK', what: '공시', name: '갤럭시', text: '번호이동 270,000→300,000' });
+  assert.equal(changeText({ car: 'SKB', what: 'wired', name: '인터넷', text: 'x' }).car, 'SK 유선');
+  assert.equal(changeText({ car: 'LGUPLUS', what: 'plan_fee', name: 'p', text: 'x' }).car, 'LG');
+  assert.equal(changeText({ car: 'KT', what: 'wired', name: 'p', text: 'x' }).car, 'KT 유선');
+  assert.equal(changeText({ car: 'LGUPLUS', what: 'wired', name: 'p', text: 'x' }).car, 'LG 유선');
+  const names = ['dev_add', 'dev_del', 'dev_price', 'sup', 'plan_add', 'plan_del', 'plan_fee', 'sup_fee', 'ins_fee', 'card', 'wired', 'more']
+    .map(w => changeText({ car: 'KT', what: w, name: '', text: '' }).what);
+  assert.deepEqual(names, ['새 단말', '빠진 단말', '출고가', '공시', '새 요금제', '빠진 요금제', '요금제 월요금', '부가 월요금', '보험 월요금', '카드', '유선', '']);
+  const more = changeText({ what: 'more', text: '외 12건' });
+  assert.deepEqual(more, { car: '', what: '', name: '', text: '외 12건' });
 });

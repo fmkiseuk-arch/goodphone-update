@@ -11,6 +11,7 @@ import { renderStock } from './view-stock.js';
 import { renderMoves } from './view-moves.js';
 import { renderStocktakes } from './view-stocktakes.js';
 import { renderConsult } from './view-consult.js';
+import { renderSalesData } from './view-salesdata.js';
 
 export const VIEWS = {
   stock: renderStock,
@@ -27,6 +28,5 @@ export const VIEWS = {
   settings: renderSettings,
   batch: renderBatch,
   consult: renderConsult,
-  // 판매 ①: [자료](3C Task 7)를 만들기 전까지 '준비 중이에요'.
-  salesdata: null,
+  salesdata: renderSalesData,
 };

@@ -1,5 +1,5 @@
 // PC 화면 끝에서 끝 시험(로컬에서만): 시험 서버를 띄우고 헤드리스 Chromium으로 로그인 → 승인 → 묶음 보기 →
-// [빼기] → [이름 붙이기] → [확인] → 모델 표 → 2단계 탭(재고 현황·이동·재고조사·한 대 버튼) → 판매 ① [상담] 입력 칸·결과(금액·3사 비교·변경 계획·견적 문구)·정보(사진·요금제·카드)·새 자료 알림·즐겨찾기·직원 로그인을 해 보며, 나쁜 글이
+// [빼기] → [이름 붙이기] → [확인] → 모델 표 → 2단계 탭(재고 현황·이동·재고조사·한 대 버튼) → 판매 ① [상담] 입력 칸·결과(금액·3사 비교·변경 계획·견적 문구)·정보(사진·요금제·카드)·새 자료 알림·즐겨찾기·[자료] 탭·직원 로그인을 해 보며, 나쁜 글이
 // 글자 그대로만 보이고 CSP 위반·화면 오류가 없는지 봐요. 끝 상태: 성공 0, 실패 1, Playwright 없음 2. Playwright를 설치하지 않아요(이미 깔린 것만 써요).
 'use strict';
 
@@ -545,6 +545,49 @@ async function main() {
     check((await devq.inputValue()) === devKt, `즐겨찾기를 불러도 단말이 '${await devq.inputValue()}'예요`);
     check((await page.locator('#favMsg').textContent()) === '즐겨찾기 불러옴 · 시험 즐겨찾기', '불러옴 글이 달라요');
     check((await page.locator('#app .error').count()) === 0, '[상담]에 오류 글이 보여요');
+
+    step = '17. sales data tab: [자료] 받기 기록 · 지금 받기 · 달라진 것 · 주소(관리자만)';
+    await page.getByRole('link', { name: '자료', exact: true }).click();
+    const runRows = page.locator('#sdRuns table.sd-runs tbody tr[data-run]');
+    await runRows.first().waitFor();
+    const firstRes = await page.locator('#sdRuns td.sd-res').first().textContent();
+    check(['성공', '일부 어제 자료'].includes(firstRes), `받기 결과 글이 '${firstRes}'예요`);
+    check((await page.locator('#sdSource').count()) === 0, '개통실에게 제로노트 주소 칸이 보여요');
+    check((await page.locator('#sdBase').count()) === 0, '개통실에게 주소 입력 칸이 보여요');
+    const runsBefore = await runRows.count();
+    await page.getByRole('button', { name: '지금 받기' }).click();
+    await page.waitForFunction(() => ['받기를 시작했어요', '이미 받는 중이에요', '받기가 끝났어요'].includes(document.getElementById('sdRunsMsg').textContent));
+    await page.waitForFunction(n => document.querySelectorAll('#sdRuns table.sd-runs tbody tr[data-run]').length > n
+      && !document.querySelector('#sdRuns .row .sub'), runsBefore, { timeout: 30_000 });
+    check((await page.locator('#sdRunsMsg').textContent()) === '받기가 끝났어요', '받기가 끝난 글이 없어요');
+    await server.command('sales bump KT 777700');
+    await page.getByRole('link', { name: '상담', exact: true }).click();
+    await page.getByRole('link', { name: '자료', exact: true }).click();
+    await page.locator('#sdRun').waitFor();
+    const latestRun = await page.locator('#sdRuns tbody tr[data-run]').first().getAttribute('data-run');
+    check((await page.locator('#sdRun').inputValue()) === latestRun, '달라진 것이 가장 최근 받기를 고르지 않았어요');
+    const supRow = page.locator('#sdChanges table.sd-chg tbody tr', { hasText: '공시' }).first();
+    await supRow.waitFor();
+    check((await supRow.locator('td').first().textContent()) === 'KT', '공시 줄의 통신사가 KT가 아니에요');
+    const sdAdmin = await openPage(browser, errors);
+    await sdAdmin.page.goto(`${base}/pc`);
+    await sdAdmin.page.getByRole('button', { name: '관리자' }).click();
+    await sdAdmin.page.getByLabel('관리자 비밀번호').fill('735190');
+    await sdAdmin.page.getByRole('button', { name: '로그인' }).click();
+    await sdAdmin.page.getByRole('link', { name: '자료', exact: true }).click();
+    const baseInput = sdAdmin.page.locator('#sdBase');
+    await baseInput.waitFor();
+    await baseInput.fill('ftp://x');
+    await sdAdmin.page.locator('#sdSource').getByRole('button', { name: '저장' }).click();
+    await sdAdmin.page.waitForFunction(() => document.getElementById('sdSourceMsg').textContent !== '');
+    check((await sdAdmin.page.locator('#sdSourceMsg').textContent()).startsWith('주소 모양이 맞지 않아요'), '나쁜 주소에 오류 글이 없어요');
+    await baseInput.fill('https://zn.example.com');
+    await sdAdmin.page.locator('#sdSource').getByRole('button', { name: '저장' }).click();
+    await sdAdmin.page.waitForFunction(() => document.getElementById('sdSourceMsg').textContent === '저장했어요');
+    await sdAdmin.page.locator('#sdSource .sd-now', { hasText: 'zn.example.com' }).waitFor();
+    check((await sdAdmin.page.locator('#app .error').count()) === 0, '관리자 [자료]에 오류 글이 보여요');
+    await closeChecked(sdAdmin.context, sdAdmin.page, '자료 관리자');
+    check((await page.locator('#app .error').count()) === 0, '[자료]에 오류 글이 보여요');
 
     step = '12. staff login: 직원은 승인 뒤 [상담] 탭 하나';
     await server.command('door person 직원가 246813 다산');

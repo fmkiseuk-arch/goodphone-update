@@ -626,3 +626,59 @@ export function extraNowText(line) {
     default: return unitStateText(line);
   }
 }
+
+// ── 판매 ① [자료] 탭(3C Task 7) ──
+
+const commas = n => String(Number(n) || 0).replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+const RUN_RESULT = { running: '받는 중', ok: '성공', partial: '일부 어제 자료', failed: '실패' };
+
+/** 걸린 시간 글: 45초 · 2분 · 3분 20초 · 1시간 5분. */
+function tookText(ms) {
+  const s = Math.max(0, Math.round(ms / 1000));
+  if (s < 60) return `${s}초`;
+  const h = Math.floor(s / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  const sec = s % 60;
+  if (h > 0) return m > 0 ? `${h}시간 ${m}분` : `${h}시간`;
+  return sec > 0 ? `${m}분 ${sec}초` : `${m}분`;
+}
+
+/** 받기 기록(약속 1-6) 한 줄 → { when, who, result, took, calls }. 받는 중이면 took은 지금까지 'n분째'. */
+export function runText(run, nowMs) {
+  const running = run.result === 'running';
+  let took;
+  if (running) {
+    const min = Math.floor(Math.max(0, nowMs - run.started_at) / 60000);
+    took = min < 1 ? '방금 시작' : `${min}분째`;
+  } else {
+    took = run.ended_at === null || run.ended_at === undefined ? '' : tookText(run.ended_at - run.started_at);
+  }
+  return {
+    when: fmtKst(run.started_at),
+    who: run.by === 'auto' ? '매일 자동' : String(run.by ?? ''),
+    result: RUN_RESULT[run.result] || String(run.result ?? ''),
+    took,
+    calls: `부름 ${commas(run.calls)} · 실패 ${commas(run.failed_calls)}`,
+  };
+}
+
+const CHANGE_WHAT = {
+  dev_add: '새 단말', dev_del: '빠진 단말', dev_price: '출고가', sup: '공시', plan_add: '새 요금제', plan_del: '빠진 요금제',
+  plan_fee: '요금제 월요금', sup_fee: '부가 월요금', ins_fee: '보험 월요금', card: '카드', wired: '유선', more: '',
+};
+const CHANGE_CAR = { SKT: 'SK', KT: 'KT', LGUPLUS: 'LG' };
+const CHANGE_WCAR = { SKB: 'SK 유선', KT: 'KT 유선', LGUPLUS: 'LG 유선', ETC: '기타 유선' };
+
+/** 달라진 것(약속 1-7) 한 줄 → { car, what, name, text }. 유선 줄의 car는 wcar예요. */
+export function changeText(line) {
+  const what = line.what;
+  const car = what === 'more' ? ''
+    : what === 'wired' ? (CHANGE_WCAR[line.car] || String(line.car ?? ''))
+      : (CHANGE_CAR[line.car] || String(line.car ?? ''));
+  return {
+    car,
+    what: what in CHANGE_WHAT ? CHANGE_WHAT[what] : String(what ?? ''),
+    name: what === 'more' ? '' : String(line.name ?? ''),
+    text: String(line.text ?? ''),
+  };
+}

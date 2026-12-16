@@ -64,6 +64,7 @@ pub static FILES: &[PcFile] = &[
     pc_file!("sales-data.js", JS),
     pc_file!("sales-text.js", JS),
     pc_file!("view-consult.js", JS),
+    pc_file!("view-salesdata.js", JS),
     pc_file!("consult-fields.js", JS),
 ];
 

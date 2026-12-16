@@ -259,3 +259,15 @@ button.toggle.on { background: var(--blue); border-color: var(--blue); color: #f
 .cs-qr img { width: 96px; height: 96px; object-fit: contain; display: block; }
 .cs-more { margin-top: 6px; }
 .cs-more summary { cursor: pointer; color: var(--blue); }
+
+/* 판매 ① [자료] 탭 */
+.sd-title { margin: 4px 0 8px; }
+section.sd { margin-bottom: 12px; }
+section.sd > p[role="status"]:empty { display: none; }
+table.sd-runs td, table.sd-chg td { white-space: nowrap; }
+table.sd-chg td:last-child { white-space: normal; }
+table.sd-runs tr.sd-bad td.sd-res { color: var(--warn-ink); font-weight: 600; }
+table.sd-runs tr.sd-prob td { border-bottom: 1px solid var(--line); padding-top: 0; color: var(--muted); font-size: 13px; }
+.sd-chgbox { max-height: 60vh; overflow-y: auto; }
+#sdBase { min-width: 320px; }
+.sd-now { font-family: ui-monospace, Consolas, monospace; word-break: break-all; }
