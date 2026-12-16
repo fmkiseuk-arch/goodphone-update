@@ -451,7 +451,26 @@ function devSrc(q){const d0=curDev();q=String(q||'').trim();if(d0&&q==devLabel(d
   function prodLabel(){if(S.mode=='x')return '기타 ';
     if(S.mode=='w'){const p=wprod('inet');return `${WCAR[S.wcar]||''} 유선${p?' · '+p[1]:''}${S.tv?' +TV':''}`;}
     const d=curDev();const cn=(CARS.find(x=>x[0]==S.car)||[0,S.car])[1];return [`${cn} ${MODE_NAME[S.mode]}`,d?shortPet(d.name):'',planName()].filter(Boolean).join(' · ');}
-  return {index,setv,nv,devs,curDev,avail,bases,defPlan,insList,insDefault,insFam0,addRows,cardList,cardRow,W,wprod,combList,combRows,combRow,combAmt,stbDef,devSrc,
+  /* ---------- 통신사 3곳 비교 (사본 tables·closestPlan) ---------- */
+  /* typ = 공시를 볼 유형(사본은 늘 S.typ. 약속 5-4의 1 때문에 인자로) */
+  function closestPlan(C,fee,dev,c,typ){if(typ===undefined)typ=S.typ;const df=i=>c&&benOk(C.plans[i][1],c)?-501:c&&C.plans[i][0]==DEF_PLAN[c]?-1:0;const ok=(p,i)=>p[5]=='S'&&dev.vec[i]!=null&&!C.phid.has(i)&&!BAD.test(p[1])&&(sup(dev,i,typ)||0)>0;
+    /* 같은 거리면 혜택이 안 붙은 요금제(초이스110 가전구독보다 초이스 스페셜 같은 기본형)를 먼저 */
+    let b=-1,bd=1e9;C.plans.forEach((p,i)=>{if(!ok(p,i))return;const d=Math.abs(p[2]-fee)+(splitPlan(p[1])[1]||QUAL.test(p[1])?500:0)+df(i);if(d<bd){bd=d;b=i;}});
+    if(b<0)C.plans.forEach((p,i)=>{if(dev.vec[i]==null||C.phid.has(i)||p[5]=='N')return;const d=Math.abs(p[2]-fee)+(splitPlan(p[1])[1]||QUAL.test(p[1])||BAD.test(p[1])?500:0)+df(i);if(d<bd){bd=d;b=i;}});return b;}
+  /* 사본 render0이 모바일일 때 그리던 비교 표의 줄. S는 고치지 않아요(제휴카드를 잠깐 빼는 사본 방식은 S를 복사해서) */
+  function compare3(Q){if(S.mode!='m'||!Q)return [];const dev=Q.dev,pi=Q.pi,plan=Q.pl;const out=[];
+    for(const [c] of CARS){const K=D.car[c];if(!K)continue;const d=c==S.car?dev:K.list.find(x=>GRP.m.includes(x.grp)&&x.fam==dev.fam&&x.cap==dev.cap);
+      if(!d){out.push({car:c,none:true});continue;}
+      const own=c==S.car;
+      /* 제휴카드는 지금 통신사 줄에만. 기변이면 다른 통신사 줄은 번호이동 요금제·공시(약속 5-4의 1) */
+      const S2=Object.assign({},S);if(!own){S2.card='없음';if(S.typ=='chg')S2.typ='mnp';}const X=box(D,S2);
+      const qi=own?pi:X.closestPlan(K,plan[2],d,c,S2.typ);if(qi<0)continue;const p=K.plans[qi];
+      /* 위쪽과 같은 계산(추가지원금·선납금 포함). 부가·보험은 통신사마다 달라서 뺌 */
+      const a=X.calc(d,qi,p,'공시'),b=X.calc(d,qi,p,'선');
+      const n=+S.mon,H=n||(S.dc=='선12'?12:24);const sum=x=>(n?x.m*n+x.cash:x.cash)+x.card+x.f*H;const df=sum(b)-sum(a);const w=Math.abs(df)<1000?'비슷':df>0?'공시':'선약';const dd=w=='비슷'?0:Math.abs(df);
+      out.push({car:c,dev:d.code,plan:p[0],planName:p[1],price:d.price,sup:a.s,mA:a.m+a.f,mB:b.m+b.f,w,dd,own});}
+    return out;}
+  return {index,setv,nv,devs,curDev,avail,bases,defPlan,insList,insDefault,insFam0,addRows,cardList,cardRow,W,wprod,combList,combRows,combRow,combAmt,stbDef,devSrc,closestPlan,compare3,
     fillDevList,fillPlan,fillIns,fillAdds,fillCard,fillWired,syncComb,fillAll,
     supOk,supKey,supNow,calc,insFee,addFee,cardTierNow,cardDiscNow,cardMeta,quote,
     apply,choices,applyLoaded,prodLabel,a3Src};
@@ -525,3 +544,9 @@ export function favPick(S){const o={};FAV_KEYS.forEach(k=>o[k]=S[k]);return o;}
 /* 사본 loadFav의 S 부분: applyLoaded(o, false) → 유선이면 syncComb */
 export function favApply(D,S,o){const b=box(D,S);b.applyLoaded(o,false);if(S.mode=='w')b.syncComb();return S;}
 export function prodLabel(D,S){return box(D,S).prodLabel();}
+
+/* 통신사 3곳 비교(모바일만): 사본 tables의 줄. S는 고치지 않아요 */
+export function compare3(D,S,Q){return box(D,S).compare3(Q);}
+export function closestPlan(D,S,C,fee,dev,c,typ){return box(D,S).closestPlan(C,fee,dev,c,typ);}
+/* 비교 줄을 눌렀을 때(사본 tables의 누름) → settle */
+export function plan3(D,S,row){S.car=row.car;S.devc=row.dev;S.plan=+row.plan;S.planAuto=false;S.extAuto=S.insAuto=S.cardAuto=S.addAuto=true;S.wcar=CAR2W[S.car];return settle(D,S);}

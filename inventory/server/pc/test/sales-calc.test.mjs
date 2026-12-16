@@ -404,3 +404,66 @@ describe('즐겨찾기', () => {
     for (const n of ['fav_mobile', 'fav_lg_noadds']) assert.ok(FX.cases.some(c => c.name === n && c.fav), n);
   });
 });
+
+/* ---------- Task 6: 통신사 3곳 비교 ---------- */
+const noOwn = rows => rows.map(({ own, ...r }) => r);
+describe('compare3', () => {
+  for (const c of FX.cases.filter(x => !(x.steps || []).length || t5Cases.includes(x))) {
+    const g = one(c.name);
+    if (g.S.mode !== 'm' || g.S.typ === 'chg') continue;
+    test(c.name, () => {
+      const { D, S, Q } = play(c);
+      const before = structuredClone(S);
+      const rows = calc.compare3(D, S, Q);
+      assert.deepEqual(S, before, 'S를 고치지 않아요');
+      if (!g.cmp) { assert.deepEqual(rows, []); return; }
+      assert.deepEqual(noOwn(rows), g.cmp);
+      for (const r of rows) if (!r.none) assert.equal(r.own, r.car === S.car, r.car);
+    });
+  }
+  test('모바일이 아니거나 금액이 없으면 []', () => {
+    const { D, S, Q } = play(caseIn('s_tablet'));
+    assert.deepEqual(calc.compare3(D, S, Q), []);
+    const e = play(caseIn('empty_car_kt'));
+    assert.deepEqual(calc.compare3(e.D, e.S, e.Q), []);
+  });
+  test('일부러 다른 것 1: 기변이면 다른 통신사 줄은 번호이동 요금제·공시', () => {
+    const c = caseIn('m_type_chg');
+    const { D, S, Q, g } = play(c);
+    assert.equal(S.typ, 'chg');
+    const before = structuredClone(S);
+    const rows = calc.compare3(D, S, Q);
+    assert.deepEqual(S, before);
+    const own = rows.filter(r => r.own), other = rows.filter(r => !r.own && !r.none);
+    assert.deepEqual(noOwn(own), g.cmp.filter(r => r.car === S.car), '지금 통신사 줄은 사본 그대로');
+    const want = calc.compare3(D, Object.assign({}, S, { typ: 'mnp' }), Q).filter(r => !r.own);
+    assert.deepEqual(other, want);
+    assert.ok(other.length >= 1);
+    for (const r of other) {
+      const K = D.car[r.car], d = K.list.find(x => x.code === r.dev);
+      const qi = calc.closestPlan(D, S, K, Q.pl[2], d, r.car, 'mnp');
+      assert.equal(r.plan, K.plans[qi][0], r.car);
+      assert.equal(r.sup, calc.sup(d, qi, 'mnp') || 0, r.car);
+    }
+    assert.notDeepEqual(noOwn(other), g.cmp.filter(r => r.car !== S.car), '사본(기변 그대로)과 달라야 이 예시가 뭔가를 봐요');
+  });
+});
+describe('plan3', () => {
+  test('m_cmp_tie의 KT 줄을 누르면 KT · 그 요금제 · KT 기본 보험', () => {
+    const { D, S, Q } = play(caseIn('m_cmp_tie'));
+    const insSk = S.ins;
+    calc.apply(D, S, 'ins', insSk);
+    assert.equal(S.insAuto, false, '손님이 보험을 고른 뒤에 눌러도');
+    const row = calc.compare3(D, S, Q).find(r => r.car === 'KT');
+    assert.equal(calc.plan3(D, S, row), S);
+    assert.equal(S.car, 'KT');
+    assert.equal(S.wcar, 'KT');
+    assert.equal(S.devc, row.dev);
+    assert.equal(S.plan, row.plan);
+    assert.equal(S.planAuto, false);
+    const kins = calc.insDefault(D, S, calc.insList(D, S));
+    assert.ok(kins, 'KT 기본 보험이 있어야 이 시험이 뭔가를 봐요');
+    assert.equal(S.ins, kins);
+    assert.notEqual(S.ins, insSk);
+  });
+});
