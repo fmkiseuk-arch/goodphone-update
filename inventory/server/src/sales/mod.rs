@@ -1,6 +1,7 @@
 //! 판매 ①: 제로노트 자료를 매일 받아 자료 묶음(약속 1-1)으로 두고, 관리 값·상세·그림과 함께 앱·PC에 줘요
 //! (판매 ① 설계 5장, 약속 0~4장). 받기 규칙의 정본은 사본 `refreshData_`·`diffData_`예요(저장소 밖).
 
+pub mod diff;
 pub mod fake;
 pub mod parse;
 pub mod text;
