@@ -4108,6 +4108,46 @@
       ]
     },
     {
+      "name": "cs_plan_gone",
+      "S": {
+        "devc": "SM-S931N"
+      },
+      "cs": true,
+      "dom": {},
+      "steps": [
+        [
+          "chPlan",
+          "5GX 레귤러"
+        ],
+        [
+          "car",
+          "KT"
+        ]
+      ]
+    },
+    {
+      "name": "cs_plan_reset_ben",
+      "S": {
+        "devc": "SM-S931N"
+      },
+      "cs": true,
+      "dom": {},
+      "steps": [
+        [
+          "chPlan",
+          "5GX 레귤러"
+        ],
+        [
+          "chBen",
+          "2918"
+        ],
+        [
+          "chPlan",
+          "5GX 슬림"
+        ]
+      ]
+    },
+    {
       "name": "s_watch",
       "S": {
         "mode": "s",

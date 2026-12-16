@@ -300,8 +300,9 @@ describe('quote', () => {
 /* ---------- Task 5: 칸 바뀜(apply) · 고르기 목록(choices) · 즐겨찾기 (모바일·세컨) ---------- */
 /* 화면이 apply 뒤에 부르는 것(사본 render의 상태 부분). 유선 quoteWired·변경 계획 consult는 Task 7·8이 더해요 */
 function renderLike(D, S, today, cs) {
-  if (S.mode === 'w') return null;
-  return calc.quote(D, S);
+  if (S.mode === 'w') return { Q: null, C: null };
+  const Q = calc.quote(D, S);
+  return { Q, C: cs ? calc.consult(D, S, Q, today) : null };
 }
 const T5_IDS = new Set(['csClr', 'sk', 'car', 'typ', 'devq', 'plan', 'benefit', 'ins', 'a1', 'a2', 'a3', 'supX', 'dcT', 'dcM',
   'pay', 'mons', 'ext', 'extOn', 'pre', 'cardAmt', 'card', 'cardSel', 'cardTier']);
@@ -313,17 +314,20 @@ function play(c) {
   const { snap, admin } = dataFor(c);
   const D = calc.prepare(snap, admin);
   const S = calc.settle(D, startS(c));
-  let Q = renderLike(D, S, g.today, c.cs);
+  let { Q, C } = renderLike(D, S, g.today, c.cs);
   const says = [];
   for (const [id, v] of c.steps || []) {
     const r = calc.apply(D, S, id, v);
     assert.equal(r.S, S, 'apply는 받은 S를 고쳐 돌려줘요');
     says.push(r.say);
-    Q = renderLike(D, S, g.today, c.cs);
+    ({ Q, C } = renderLike(D, S, g.today, c.cs));
   }
-  return { D, S, Q, says, g };
+  return { D, S, Q, C, says, g };
 }
-const t5Cases = FX.cases.filter(c => (c.steps || []).length && c.steps.every(([id]) => T5_IDS.has(id)));
+/* 변경 계획 무리(Task 7) */
+const T7_IDS = new Set(['csComb', 'csLines', 'csCombC', 'csCombAmt', 'chPlan', 'chBen', 'chPlan2', 'chBen2', 'chPlanD', 'chPlanD2', 'chOff', 'chOffD']);
+const STEP_IDS = new Set([...T5_IDS, ...T7_IDS]);
+const t5Cases = FX.cases.filter(c => (c.steps || []).length && c.steps.every(([id]) => STEP_IDS.has(id)));
 
 describe('apply', () => {
   for (const c of t5Cases) {
@@ -465,5 +469,114 @@ describe('plan3', () => {
     assert.ok(kins, 'KT 기본 보험이 있어야 이 시험이 뭔가를 봐요');
     assert.equal(S.ins, kins);
     assert.notEqual(S.ins, insSk);
+  });
+});
+
+/* ---------- Task 7: 요금 변경 계획(모바일) ---------- */
+const CS_KEYS = ['csComb', 'csLines', 'csCombC', 'csCombMan', 'chPlan', 'chBen', 'chPlan2', 'chBen2', 'chPlanD', 'chPlanD2', 'chOff', 'chOffD'];
+const CH7 = ['csComb', 'csLines', 'csCombC', 'chPlan', 'chBen', 'chPlan2', 'chBen2'];
+/* 사본이 숨기는 칸(2차 줄은 1차를 고를 때만, 회선 칸은 회선 조건이 있는 결합만)과 혜택 '-' 자리는 [] */
+function want7(D, g, k) {
+  const S = g.S, o = g.opts[k];
+  if ((k === 'chPlan2' || k === 'chBen2') && !S.chPlan) return [];
+  if ((k === 'chBen' || k === 'chBen2') && o.length === 1 && o[0][0] === '') return [];
+  if (k === 'csLines') {
+    const R0 = D.adm.combos.filter(x => x[0] === calc.CAR_GRP[S.car] && x[1] === S.csComb);
+    if (!calc.hasLines(R0)) return [];
+  }
+  if (k === 'chPlan' || k === 'chPlan2') {
+    assert.deepEqual(o.slice(1), g.opts.plan, '사본은 요금제 칸 항목을 그대로 붙여요');
+    return [o[0], ...want5(g, 'plan')];
+  }
+  return o;
+}
+const csCases = FX.cases.filter(c => c.cs && (!(c.steps || []).length || t5Cases.includes(c)) && one(c.name).S.mode !== 'w');
+describe('consult', () => {
+  for (const c of csCases) {
+    test(c.name, () => {
+      const { D, S, C, g } = play(c);
+      if (g.cs.tot === null && !g.cs.rows.length) assert.equal(C, null);
+      else {
+        const { head, rows, tot, dates } = C;
+        assert.deepEqual({ head, rows, tot, dates }, g.cs);
+        assert.ok(Array.isArray(C.warn));
+      }
+      for (const k of CS_KEYS) assert.deepEqual(S[k], g.S[k], k);
+      const ch = calc.choices(D, S);
+      for (const k of CH7) assert.deepEqual(ch[k], want7(D, g, k), k);
+    });
+  }
+  test('변경 계획 예시가 다 있어요', () => {
+    const names = csCases.map(c => c.name);
+    for (const n of ['cs_plan1', 'cs_plan2', 'cs_plan2_before_1', 'cs_off', 'cs_sun_plan', 'cs_month_end', 'cs_leap', 'cs_comb_gone', 'm_comb_amt_lines', 'm_comb_manual', 'st_new_consult', 'cs_plan_gone', 'cs_plan_reset_ben'])
+      assert.ok(names.includes(n), n);
+  });
+  test('cs_comb_gone: 관리 값에서 사라진 결합은 비워요', () => {
+    assert.equal(play(caseIn('cs_comb_gone')).S.csComb, '');
+  });
+  test('해지일 묶음이 없으면 상담 계산 때 빈 묶음으로 채워요', () => {
+    const c = caseIn('cs_off'), g = one(c.name);
+    const { snap, admin } = dataFor(c);
+    const D = calc.prepare(snap, admin);
+    const S = calc.settle(D, startS(c));
+    delete S.chOffD;
+    renderLike(D, S, g.today, true);
+    assert.deepEqual(S.chOffD, {});
+  });
+  test('cs_plan2_before_1: 2차가 1차보다 빠르면 알림', () => {
+    assert.ok(play(caseIn('cs_plan2_before_1')).C.warn.includes('2차 변경일이 1차 변경일보다 빠르거나 같아요'));
+    assert.ok(!play(caseIn('cs_plan2')).C.warn.includes('2차 변경일이 1차 변경일보다 빠르거나 같아요'));
+  });
+});
+
+/* 일부러 다른 것 2(약속 5-4): 유지일보다 이른 변경일은 warn. 금액은 날짜만 바뀌고 같아요 */
+const W_PLAN = '요금제 변경일이 유지일(185일)보다 빨라요', W_ADD = '부가·보험 해지일이 해지 가능일(93일)보다 빨라요';
+function early(c, fix, noteless) {
+  const g = one(c.name);
+  const { snap, admin } = dataFor(c);
+  if (noteless) { admin.note = structuredClone(admin.note); delete admin.note['요금제 유지일']; delete admin.note['부가 해지 가능일']; }
+  const D = calc.prepare(snap, admin);
+  const S = calc.settle(D, startS(c));
+  renderLike(D, S, g.today, true);
+  for (const [id, v] of c.steps || []) { calc.apply(D, S, id, v); renderLike(D, S, g.today, true); }
+  fix(D, S, g.today);
+  return { g, ...renderLike(D, S, g.today, true) };
+}
+describe('consult warn', () => {
+  test('cs_plan1: 1차 변경일이 유지일 전이면 알림, 금액은 같음', () => {
+    const { g, C } = early(caseIn('cs_plan1'), (D, S, t) => calc.apply(D, S, 'chPlanD', calc.addDays(t, 100)));
+    assert.ok(C.warn.includes(W_PLAN), JSON.stringify(C.warn));
+    assert.ok(!C.warn.includes(W_ADD));
+    assert.deepEqual(C.rows, g.cs.rows);
+    assert.deepEqual(C.tot, g.cs.tot);
+    assert.equal(C.head[1], calc.addDays(g.today, 100).slice(2).replace(/-/g, '.') + ' 요금제 변경');
+    const ok = play(caseIn('cs_plan1')).C;
+    assert.ok(!ok.warn.includes(W_PLAN), '유지일 뒤면 알림 없음');
+  });
+  test('cs_off: 부가 해지일이 해지 가능일 전이면 알림', () => {
+    const { C } = early(caseIn('cs_off'), (D, S, t) => calc.apply(D, S, 'chOffD', ['a1', calc.addDays(t, 10)]));
+    assert.ok(C.warn.includes(W_ADD), JSON.stringify(C.warn));
+    assert.ok(!play(caseIn('cs_off')).C.warn.includes(W_ADD));
+  });
+  test('유지일이 비었으면 두 알림 다 없음', () => {
+    const a = early(caseIn('cs_plan1'), (D, S, t) => calc.apply(D, S, 'chPlanD', calc.addDays(t, 100)), true).C;
+    const b = early(caseIn('cs_off'), (D, S, t) => calc.apply(D, S, 'chOffD', ['a1', calc.addDays(t, 10)]), true).C;
+    for (const C of [a, b]) { assert.ok(!C.warn.includes(W_PLAN)); assert.ok(!C.warn.includes(W_ADD)); }
+  });
+});
+
+describe('변경 계획 도우미', () => {
+  test('csPlanVars · csNewPlan · csCombL · csCombCalc', () => {
+    const { D, S, Q } = play(caseIn('cs_plan1'));
+    const V = calc.csPlanVars(D, S, '');
+    assert.ok(V.length >= 2 && V.every(p => calc.splitPlan(p[1])[0] === S.chPlan));
+    const np = calc.csNewPlan(D, S, Q, '');
+    assert.equal(String(np[0]), S.chBen);
+    assert.equal(calc.csNewPlan(D, S, Q, '2'), null, '2차 요금제가 없으면 null');
+    assert.ok(calc.csCombL(D, S).every(r => r[0] === calc.CAR_GRP[S.car]));
+    const m = play(caseIn('m_comb_pct'));
+    const K = calc.csCombCalc(m.D, m.S, m.Q.cur.fee);
+    assert.equal(K.pct, 10);
+    assert.equal(K.amt, Math.floor(m.Q.cur.fee * 10 / 1000) * 10);
   });
 });
