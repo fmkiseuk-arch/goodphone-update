@@ -148,7 +148,7 @@ fn insert_v2_rows(tx: &Transaction, place_id: i64, unit_id: i64) -> rusqlite::Re
 
 #[test]
 fn fresh_db_is_v2_with_new_tables_and_columns() {
-    assert_eq!(SCHEMA_VERSION, 2);
+    assert_eq!(SCHEMA_VERSION, 3);
     let ts = TestServer::start();
     let place_id = seed::place_id(&ts, "창동");
     seed::batch(
@@ -163,7 +163,7 @@ fn fresh_db_is_v2_with_new_tables_and_columns() {
             .unwrap()
     });
     ts.read(|c| {
-        assert_eq!(user_version(c), 2);
+        assert_eq!(user_version(c), 3);
         let units = columns(c, "units");
         for col in NINE_UNIT_COLUMNS {
             assert!(units.iter().any(|u| u == col), "units에 {col}이 없어요");
@@ -203,8 +203,8 @@ fn v1_db_migrates_and_backfills() {
     let path = dir.path().join("v1.sqlite");
     make_v1_db(&path);
     let mut conn = Connection::open(&path).unwrap();
-    schema::migrate(&mut conn).expect("판 2로 올리기");
-    assert_eq!(user_version(&conn), 2);
+    schema::migrate(&mut conn).expect("지금 판(3)으로 올리기");
+    assert_eq!(user_version(&conn), 3);
     let row = |id: i64| -> (String, Option<i64>, Option<i64>) {
         conn.query_row(
             "SELECT state, confirmed_at, state_at FROM units WHERE unit_id = ?1",
@@ -221,7 +221,7 @@ fn v1_db_migrates_and_backfills() {
     assert_eq!(row(4), ("rejected".to_string(), None, Some(800)));
     assert_eq!(
         ops::kv_get(&conn, "full_after_schema").unwrap(),
-        Some(json!(2))
+        Some(json!(3))
     );
 }
 
@@ -259,7 +259,7 @@ fn v2_delta_applies_on_v1_full_after_staged_migrate() {
     ));
 
     restore::prepare_staged(&mut old).expect("되살릴 DB 판 올리기");
-    assert_eq!(user_version(&old), 2);
+    assert_eq!(user_version(&old), 3);
     if let Err(e) = delta::apply(&mut old, &bundle) {
         panic!("차이분 더하기: {}", e.code());
     }
@@ -296,8 +296,8 @@ fn full_backup_due_after_schema_bump() {
     let st = &ts.state;
     ops::mark_setup_done(&st.cfg, T0).expect("설치 끝");
     let marker = || ts.read(|c| ops::kv_get(c, "full_after_schema").unwrap());
-    // 새 DB도 판 2로 올라오며 표시가 남아요.
-    assert_eq!(marker(), Some(json!(2)));
+    // 새 DB도 지금 판(3)으로 올라오며 표시가 남아요.
+    assert_eq!(marker(), Some(json!(3)));
 
     ts.clock.set(KST_1205 + 30 * MIN);
     ts.run(full::run_full(st))
@@ -307,7 +307,7 @@ fn full_backup_due_after_schema_bump() {
     assert!(!full::full_due(st, KST_1205 + 2 * HOUR));
 
     // 판을 올리면(표시가 있으면) 03:00·오늘 규칙 없이 바로 때예요.
-    ts.write(|tx| ops::kv_set(tx, "full_after_schema", &json!(2), KST_1205))
+    ts.write(|tx| ops::kv_set(tx, "full_after_schema", &json!(3), KST_1205))
         .unwrap();
     assert!(full::full_due(st, KST_1205 + 2 * HOUR));
     // 다른 막힘(바쁜 때·30분 안 다시 하기)은 그대로예요.
@@ -341,5 +341,5 @@ fn delta_tables_include_v2() {
     }
     assert_eq!(names.last().map(String::as_str), Some("events"));
     let tracked: Vec<&str> = schema::tracked().collect();
-    assert_eq!(tracked.len(), 20);
+    assert_eq!(tracked.len(), 22);
 }

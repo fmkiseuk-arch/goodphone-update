@@ -153,14 +153,15 @@ async fn fresh_db_is_wal_version_2() {
     assert!(dir.path().join("db").join("goodphone.sqlite").is_file());
 
     // 쓰기 연결, 읽기 연결, 그리고 런타임 안에서 부른 동기 판의 연결이 모두 같아요.
-    let want: Pragmas = (2, "wal".to_string(), 2, 1, 1, 5000);
+    let want: Pragmas = (3, "wal".to_string(), 2, 1, 1, 5000);
     assert_eq!(db.write(|tx| Ok(pragmas(tx)?)).await.unwrap(), want);
     assert_eq!(db.read(|c| Ok(pragmas(c)?)).await.unwrap(), want);
     assert_eq!(db.write_sync(|tx| Ok(pragmas(tx)?)).unwrap(), want);
     assert_eq!(db.read_sync(|c| Ok(pragmas(c)?)).unwrap(), want);
 
     // 처음 설정 아홉 줄은 트리거가 있는 상태에서 들어가 바뀜 번호 1~9를 받았어요.
-    assert_eq!(meta_chg(&db), 9);
+    // 판 3에서 판매 주소 한 줄과 처음 관리 값 아홉 줄이 10~19를 받았어요.
+    assert_eq!(meta_chg(&db), 19);
     let rows: Vec<(String, i64)> = db
         .read(|c| {
             let mut st = c.prepare("SELECT key, chg FROM settings")?;
@@ -259,7 +260,7 @@ async fn settings_cache_follows_set_json() {
 
     // 덮어쓰기라서 줄은 그대로 아홉이고, 바꾼 일곱 줄은 새 바뀜 번호를 받았어요.
     assert_eq!(count(&db, "settings"), 9);
-    assert_eq!(meta_chg(&db), 16);
+    assert_eq!(meta_chg(&db), 26);
     let door_url_chg: i64 = db
         .read(|c| {
             Ok(
@@ -379,11 +380,11 @@ fn reopen_keeps_epoch_and_data() {
         .unwrap();
     assert_eq!(name, "본점");
     // 다시 열 때 처음 설정을 또 넣지 않았어요(9 + 위치 한 줄).
-    assert_eq!(meta_chg(&db), 10);
+    assert_eq!(meta_chg(&db), 20);
     db.close();
 }
 
-/// 표 판이 2가 돼서(계획 2A Task 1) '더 새 판'을 3으로 고쳤어요.
+/// 표 판이 3이 돼서(계획 3B Task 1) '더 새 판'을 4로 고쳤어요.
 #[test]
 fn refuses_newer_schema() {
     let dir = tempfile::tempdir().unwrap();
@@ -391,23 +392,23 @@ fn refuses_newer_schema() {
     Db::open(&path, Log::memory()).unwrap().close();
     Connection::open(&path)
         .unwrap()
-        .pragma_update(None, "user_version", 3)
+        .pragma_update(None, "user_version", 4)
         .unwrap();
 
     assert_eq!(
         Db::open(&path, Log::memory()).err(),
-        Some(DbOpenError::SchemaNewer { found: 3, known: 2 })
+        Some(DbOpenError::SchemaNewer { found: 4, known: 3 })
     );
 
     let raw = Connection::open(&path).unwrap();
     let version: i64 = raw
         .pragma_query_value(None, "user_version", |r| r.get(0))
         .unwrap();
-    assert_eq!(version, 3);
+    assert_eq!(version, 4);
     let meta: i64 = raw
         .query_row("SELECT chg FROM meta WHERE id = 1", [], |r| r.get(0))
         .unwrap();
-    assert_eq!(meta, 9);
+    assert_eq!(meta, 19);
 }
 
 #[test]
@@ -436,7 +437,18 @@ fn every_table_except_local_ones_has_chg() {
 
     let mut tracked = Vec::new();
     for (table, cols) in &tables {
-        if ["meta", "local_kv", "backup_runs"].contains(&table.as_str()) {
+        if [
+            "meta",
+            "local_kv",
+            "backup_runs",
+            "sales_runs",
+            "sales_changes",
+            "sales_images",
+            "sales_devinfo",
+            "sales_devidx",
+        ]
+        .contains(&table.as_str())
+        {
             continue;
         }
         assert!(cols.iter().any(|c| c == "chg"), "{table}에 chg가 없어요");
@@ -459,7 +471,7 @@ fn every_table_except_local_ones_has_chg() {
 fn chg_goes_up_on_insert_and_update() {
     let (_dir, db) = fresh_db();
     let b = meta_chg(&db);
-    assert_eq!(b, 9);
+    assert_eq!(b, 19);
 
     exec(
         &db,
@@ -1351,7 +1363,7 @@ fn new_epoch_ends_pc_sessions_only() {
 }
 
 /// 약속 1-10의 표를 한 번 더 적었어요: (코드, `code` 글, HTTP 상태, 기본 글).
-const TABLE: [(Code, &str, u16, &str); 38] = [
+const TABLE: [(Code, &str, u16, &str); 42] = [
     (Code::BadRequest, "bad_request", 400, "보낸 내용이 맞지 않아요"),
     (Code::BadNumber, "bad_number", 400, "번호 규칙에 안 맞는 번호가 있어요"),
     (Code::BadCarrier, "bad_carrier", 400, "통신사를 골라 주세요"),
@@ -1495,6 +1507,30 @@ const TABLE: [(Code, &str, u16, &str); 38] = [
         "서버 디스크가 모자라요. 사진은 나중에 다시 보내요",
     ),
     (Code::Busy, "busy", 503, "잠깐 뒤 다시 해 주세요"),
+    (
+        Code::SalesOff,
+        "sales_off",
+        409,
+        "제로노트 주소가 비어 있어요. [자료]에서 주소를 넣어 주세요",
+    ),
+    (
+        Code::SalesNoData,
+        "sales_no_data",
+        404,
+        "아직 받은 판매 자료가 없어요. 잠시 뒤 다시 해 주세요",
+    ),
+    (
+        Code::SalesDetailDown,
+        "sales_detail_down",
+        503,
+        "상세를 지금 받을 수 없어요. 잠시 뒤 다시 해 주세요",
+    ),
+    (
+        Code::BadAdminValue,
+        "bad_admin_value",
+        400,
+        "관리 값 모양이 맞지 않아요",
+    ),
 ];
 
 /// `Code`에 값을 더하고 위 표에 적지 않으면 여기서 컴파일이 안 돼요(`_`가 없어요).
@@ -1537,7 +1573,11 @@ fn in_table(code: Code) -> bool {
         | Code::Moving
         | Code::ClockWrong
         | Code::DiskLow
-        | Code::Busy => true,
+        | Code::Busy
+        | Code::SalesOff
+        | Code::SalesNoData
+        | Code::SalesDetailDown
+        | Code::BadAdminValue => true,
     }
 }
 
@@ -1593,6 +1633,6 @@ fn api_error_body_shape() {
         assert!(e.extra.is_empty(), "{name}");
         assert!(names.insert(name), "{name}이 두 번 있어요");
     }
-    // 2단계에서 `action_blocked`가 더해졌어요(2단계 약속 1-10).
-    assert_eq!(names.len(), 38);
+    // 2단계에서 `action_blocked`가, 판매 ①(3B Task 1)에서 판매 코드 넷이 더해졌어요.
+    assert_eq!(names.len(), 42);
 }

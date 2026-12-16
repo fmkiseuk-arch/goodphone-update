@@ -43,6 +43,10 @@ pub enum Code {
     ClockWrong,
     DiskLow,
     Busy,
+    SalesOff,
+    SalesNoData,
+    SalesDetailDown,
+    BadAdminValue,
 }
 
 impl Code {
@@ -160,6 +164,22 @@ impl Code {
                 "서버 디스크가 모자라요. 사진은 나중에 다시 보내요",
             ),
             Code::Busy => ("busy", 503, "잠깐 뒤 다시 해 주세요"),
+            Code::SalesOff => (
+                "sales_off",
+                409,
+                "제로노트 주소가 비어 있어요. [자료]에서 주소를 넣어 주세요",
+            ),
+            Code::SalesNoData => (
+                "sales_no_data",
+                404,
+                "아직 받은 판매 자료가 없어요. 잠시 뒤 다시 해 주세요",
+            ),
+            Code::SalesDetailDown => (
+                "sales_detail_down",
+                503,
+                "상세를 지금 받을 수 없어요. 잠시 뒤 다시 해 주세요",
+            ),
+            Code::BadAdminValue => ("bad_admin_value", 400, "관리 값 모양이 맞지 않아요"),
         }
     }
 }

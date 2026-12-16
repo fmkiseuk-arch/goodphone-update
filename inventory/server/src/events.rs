@@ -40,6 +40,8 @@ pub const OUT_CANCELLED: &str = "out_cancelled";
 pub const UNIT_DEFECT: &str = "unit_defect";
 pub const CHECK_DONE: &str = "check_done";
 pub const STOCKTAKE_DONE: &str = "stocktake_done";
+/// [지금 받기]를 누름(판매 ① 약속 1-8, `run`). PC만 봐요.
+pub const SALES_FETCH: &str = "sales_fetch";
 
 /// 앱에 가는 기록 종류(1약속 1-8 + 2단계 약속 1-9의 '가요'). 나머지는 PC만 봐요.
 pub const APP_KINDS: [&str; 19] = [

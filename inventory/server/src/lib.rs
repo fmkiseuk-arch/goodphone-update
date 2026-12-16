@@ -29,6 +29,7 @@ pub mod ops;
 pub mod pc;
 pub mod photos;
 pub mod restore;
+pub mod sales;
 pub mod selftest;
 pub mod setup;
 pub mod stock;

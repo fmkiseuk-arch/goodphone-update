@@ -89,3 +89,39 @@ pub const DRAIN_MAX: usize = 67_108_864;
 /// 출퇴근 입구의 답을 읽는 한도(8MB). 약속 3-6의 가장 큰 답인 `backup_get` 조각 4MB의
 /// base64(약 5.6MB)와 봉투가 들어가요.
 pub const DOOR_REPLY_MAX: u64 = 8_388_608;
+
+// ── 판매 ①(계획 3B, 약속 0장) ──
+/// 제로노트 답 하나의 한도(8MB).
+pub const SALES_REPLY_MAX: u64 = 8_388_608;
+/// 자료 묶음 하나의 한도(6MB, 압축 전 JSON).
+pub const SALES_SNAP_MAX: usize = 6_291_456;
+/// 그림 하나의 한도(2MB).
+pub const SALES_IMG_MAX: u64 = 2_097_152;
+/// 받기 한 번에 적는 달라진 것의 줄 수.
+pub const SALES_CHANGES_MAX: usize = 500;
+/// 받기 한 번에 새로 부르는 단말 색상 수.
+pub const SALES_COLORS_PER_RUN: usize = 200;
+/// 상세를 기억하는 시간(6시간).
+pub const SALES_DETAIL_TTL_MS: i64 = 21_600_000;
+/// 제로노트에 없는 상세(빈 답)를 기억하는 시간(1시간).
+pub const SALES_DETAIL_NONE_MS: i64 = 3_600_000;
+/// 기억하는 상세 수.
+pub const SALES_DETAIL_MAX: usize = 2000;
+/// 매일 받기를 시작하는 KST 시각(09:15 = 555분).
+pub const SALES_AT_KST_MIN: i64 = 555;
+/// 자료 묶음 파일이 없어서 받은 뒤 다시 받기까지(60분).
+pub const SALES_MISSING_GAP_MS: i64 = 3_600_000;
+/// 그림 받기 실패를 기억하는 시간(10분).
+pub const SALES_IMG_FAIL_MS: i64 = 600_000;
+/// 제로노트 부름 하나의 시간 한도(20초).
+pub const SALES_CALL_TIMEOUT_MS: u64 = 20_000;
+/// 제로노트를 같이 부르는 일꾼 수.
+pub const SALES_AT_ONCE: usize = 4;
+/// 부름 하나를 다시 하는 횟수.
+pub const SALES_RETRIES: u32 = 3;
+/// 다시 해도 안 된 부름이 연달아 이만큼이면 받기를 멈춰요.
+pub const SALES_STOP_AFTER: u32 = 5;
+/// 공시 목록을 부를 때 넣는 시작 날(사본 그대로).
+pub const SALES_SINCE: &str = "2024-06-01";
+/// 관리 값 목록 하나의 줄 수 한도.
+pub const SALES_ROWS_MAX: usize = 5000;

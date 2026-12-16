@@ -1,0 +1,11 @@
+{
+  "set": {"새 항목 보이기": {"SKT": "", "KT": "", "LGUPLUS": ""}},
+  "note": {},
+  "hide": {},
+  "adds": [["SK", "부가1", "시험부가", 3300, false, true]],
+  "insfix": {},
+  "combos": [["SK", "시험결합", "", null, null, null, null, null, 0, "", "", false]],
+  "cardx": {},
+  "xdev": [],
+  "xsup": []
+}

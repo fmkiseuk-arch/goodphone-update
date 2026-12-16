@@ -1,10 +1,10 @@
-//! 표 버전 올리기(`PRAGMA user_version`)와 1·2단계 전체 표, 바뀜 번호·지우기 금지 트리거.
+//! 표 버전 올리기(`PRAGMA user_version`)와 1·2단계·판매 ① 전체 표, 바뀜 번호·지우기 금지 트리거.
 
 use super::{settings, DbOpenError};
 use rusqlite::{Connection, Transaction, TransactionBehavior};
 
 /// 이 서버가 아는 표 버전.
-pub const SCHEMA_VERSION: i64 = 2;
+pub const SCHEMA_VERSION: i64 = 3;
 
 /// 바뀜 번호(`chg`)와 지우기 금지 트리거를 다는 표(버전 1). `meta`·`local_kv`·`backup_runs`는
 /// 바뀜 번호가 없는 표이고, `events`는 `schema_v1.sql`에 자기 트리거가 따로 있어요.
@@ -29,15 +29,27 @@ pub const TRACKED_V1: [&str; 15] = [
 /// 버전 2에서 더한, 바뀜 번호와 지우기 금지 트리거를 다는 표(2단계 설계 11-1).
 pub const TRACKED_V2: [&str; 5] = ["actions", "moves", "move_units", "checks", "stocktakes"];
 
-/// 바뀜 번호를 다는 표 전부(버전 1 차례 + 버전 2 차례). 10분 백업이 이 차례로 모아요.
+/// 버전 3에서 더한, 바뀜 번호와 지우기 금지 트리거를 다는 판매 표(계획 3B '정한 것'). 받기 기록·그림·색상 표는
+/// 바뀜 번호 없이 전체 백업에만 들어가요.
+pub const TRACKED_V3: [&str; 2] = ["sales_source", "sales_admin"];
+
+/// 바뀜 번호를 다는 표 전부(버전 1 → 2 → 3 차례). 10분 백업이 이 차례로 모아요.
 pub fn tracked() -> impl Iterator<Item = &'static str> {
-    TRACKED_V1.iter().chain(TRACKED_V2.iter()).copied()
+    TRACKED_V1
+        .iter()
+        .chain(TRACKED_V2.iter())
+        .chain(TRACKED_V3.iter())
+        .copied()
 }
 
 /// 버전 1의 표(설계 9-3).
 const V1_SQL: &str = include_str!("schema_v1.sql");
 /// 버전 2에서 더한 칸·표·채우기(2단계 설계 11-1).
 const V2_SQL: &str = include_str!("schema_v2.sql");
+/// 버전 3에서 더한 판매 표(판매 ① 계획 3B).
+const V3_SQL: &str = include_str!("schema_v3.sql");
+/// 처음 관리 값(지어낸 최소 값, 약속 1-2). 가게 값은 PC [자료] → [파일로 넣기]로 넣어요.
+const SALES_SEED: &str = include_str!("../sales/seed.json");
 
 /// 버전을 올린 뒤 전체 백업을 한 번 받으라는 `local_kv` 표시(빈 글이 아니면 받아야 해요).
 pub const FULL_AFTER_SCHEMA: &str = "full_after_schema";
@@ -64,7 +76,8 @@ BEGIN SELECT RAISE(ABORT, 'rows are never deleted'); END;
 ";
 
 /// 버전마다 올리는 일. `STEPS[n]`이 버전 n을 n + 1로 올려요. 뒤 버전은 더하기만 해요.
-const STEPS: [fn(&Transaction) -> rusqlite::Result<()>; SCHEMA_VERSION as usize] = [to_v1, to_v2];
+const STEPS: [fn(&Transaction) -> rusqlite::Result<()>; SCHEMA_VERSION as usize] =
+    [to_v1, to_v2, to_v3];
 
 /// 표 버전을 이 서버의 버전까지 올려요. 더 새 버전이면 아무것도 건드리지 않고 `SchemaNewer`예요.
 /// 올리는 일은 모두 한 트랜잭션이에요(중간에 멈추면 아무것도 안 바뀌어요).
@@ -119,6 +132,34 @@ fn to_v2(tx: &Transaction) -> rusqlite::Result<()> {
     }
     tx.execute(
         "INSERT INTO local_kv(key, value, updated_at) VALUES (?1, '2', 0)
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        [FULL_AFTER_SCHEMA],
+    )?;
+    Ok(())
+}
+
+/// 2 → 3: 판매 표, 바뀜 번호 표의 트리거, 빈 제로노트 주소 한 줄, 처음 관리 값 아홉 키(`rev` 1). 트리거가 선 뒤에
+/// 넣어서 처음 값도 바뀜 번호를 받아요. 끝에 전체 백업 표시를 남겨요.
+fn to_v3(tx: &Transaction) -> rusqlite::Result<()> {
+    tx.execute_batch(V3_SQL)?;
+    for table in TRACKED_V3 {
+        tx.execute_batch(&chg_triggers_sql(table))?;
+    }
+    tx.execute(
+        "INSERT INTO sales_source(id, base, updated_at) VALUES (1, '', 0)",
+        [],
+    )?;
+    let seed: serde_json::Value = serde_json::from_str(SALES_SEED)
+        .map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))?;
+    for key in crate::sales::ADMIN_KEYS {
+        let v = seed.get(key).cloned().unwrap_or(serde_json::Value::Null);
+        tx.execute(
+            "INSERT INTO sales_admin(key, value, rev, updated_at) VALUES (?1, ?2, 1, 0)",
+            rusqlite::params![key, v.to_string()],
+        )?;
+    }
+    tx.execute(
+        "INSERT INTO local_kv(key, value, updated_at) VALUES (?1, '3', 0)
          ON CONFLICT(key) DO UPDATE SET value = excluded.value",
         [FULL_AFTER_SCHEMA],
     )?;
