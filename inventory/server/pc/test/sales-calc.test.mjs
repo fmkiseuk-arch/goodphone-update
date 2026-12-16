@@ -300,7 +300,10 @@ describe('quote', () => {
 /* ---------- Task 5: 칸 바뀜(apply) · 고르기 목록(choices) · 즐겨찾기 (모바일·세컨) ---------- */
 /* 화면이 apply 뒤에 부르는 것(사본 render의 상태 부분). 유선 quoteWired·변경 계획 consult는 Task 7·8이 더해요 */
 function renderLike(D, S, today, cs) {
-  if (S.mode === 'w') return { Q: null, C: null };
+  if (S.mode === 'w') {
+    const W = calc.quoteWired(D, S);
+    return { Q: W, C: cs ? calc.consultWired(D, S, W, today) : null };
+  }
   const Q = calc.quote(D, S);
   return { Q, C: cs ? calc.consult(D, S, Q, today) : null };
 }
@@ -326,7 +329,10 @@ function play(c) {
 }
 /* 변경 계획 무리(Task 7) */
 const T7_IDS = new Set(['csComb', 'csLines', 'csCombC', 'csCombAmt', 'chPlan', 'chBen', 'chPlan2', 'chBen2', 'chPlanD', 'chPlanD2', 'chOff', 'chOffD']);
-const STEP_IDS = new Set([...T5_IDS, ...T7_IDS]);
+/* 유선 무리(Task 8) */
+const T8_IDS = new Set(['wcar', 'inet', 'tv', 'stb', 'tv2', 'stb2', 'comb', 'combC', 'onestop', 'chInet', 'chTv', 'chTv2', 'chComb', 'chCombC',
+  'chWx', 'chWxFee', 'chWdI', 'chWdT', 'chWdT2', 'chWdX', 'chWdC']);
+const STEP_IDS = new Set([...T5_IDS, ...T7_IDS, ...T8_IDS]);
 const t5Cases = FX.cases.filter(c => (c.steps || []).length && c.steps.every(([id]) => STEP_IDS.has(id)));
 
 describe('apply', () => {
@@ -578,5 +584,159 @@ describe('변경 계획 도우미', () => {
     const K = calc.csCombCalc(m.D, m.S, m.Q.cur.fee);
     assert.equal(K.pct, 10);
     assert.equal(K.amt, Math.floor(m.Q.cur.fee * 10 / 1000) * 10);
+  });
+});
+
+/* ---------- Task 8: 유선 금액(quoteWired) · 유선 변경 계획(consultWired) · 유선 칸 바뀜 ---------- */
+const W_KEYS = ['combDisc', 'combC', 'comb', 'inet', 'tv', 'stb', 'tv2', 'stb2', 'onestop', 'wcar', 'wtyp', 'mode', 'card', 'cardIdx'];
+const CH8 = ['wcar', 'inet', 'tv', 'stb', 'tv2', 'stb2', 'comb', 'combC'];
+const CH8_CS = ['chInet', 'chTv', 'chTv2', 'chComb', 'chCombC'];
+const WCS_KEYS = ['chInet', 'chTv', 'chTv2', 'chComb', 'chCombC', 'chWx', 'chWxFee', 'chWdI', 'chWdT', 'chWdT2', 'chWdX', 'chWdC'];
+/* 사본이 숨기는 칸: 유선 칸은 유선일 때만, 기타 통신사면 목록 칸(인터넷·TV·셋톱·결합·조건) 숨김. 바꿀 결합 조건은 줄이 둘 이상일 때만 */
+function want8(g, k) {
+  const S = g.S, o = g.opts[k];
+  if (S.mode !== 'w') return [];
+  if (k !== 'wcar' && CH8.includes(k) && S.wcar === 'ETC') return [];
+  return o;
+}
+const wCases = FX.cases.filter(c => one(c.name).S.mode === 'w');
+describe('quoteWired', () => {
+  for (const c of wCases) {
+    test(c.name, () => {
+      const { D, S, Q: W, C, says, g } = play(c);
+      if (!g.cur) assert.equal(W, null);
+      else {
+        assert.deepEqual(W.cur, g.cur);
+        assert.deepEqual(calc.estimateText(D, S, W), g.copy);
+        assert.equal(W.cur.total, Math.max(0, W.sum - W.disc - W.bunM));
+        assert.equal(W.inst, W.inst0 - W.instDc);
+      }
+      for (const k of W_KEYS) assert.deepEqual(S[k], g.S[k], k);
+      if (g.says) assert.deepEqual(says, g.says);
+      const ch = calc.choices(D, S);
+      for (const k of CH8) assert.deepEqual(ch[k], want8(g, k), k);
+      for (const k of CH5) assert.deepEqual(ch[k], want5(g, k), k);
+      if (c.cs) {
+        if (g.cs.tot === null && !g.cs.rows.length) assert.equal(C, null);
+        else {
+          const { head, rows, tot, dates } = C;
+          assert.deepEqual({ head, rows, tot, dates }, g.cs);
+        }
+        for (const k of WCS_KEYS) assert.deepEqual(S[k], g.S[k], k);
+        for (const k of CH8_CS) assert.deepEqual(ch[k], g.opts[k], k);
+      }
+    });
+  }
+  test('유선 예시가 다 있어요', () => {
+    const names = wCases.map(c => c.name);
+    for (const n of ['w_inet_only', 'w_bundle', 'w_reyak', 'w_comb_pct_speed', 'w_comb_tvpop', 'w_comb_mobfee', 'w_etc', 'w_stb_default', 'w_card_dc',
+      'w_onestop', 'w_comb_change', 'w_wcar', 'w_lg_bundle', 'cs_w_change', 'cs_w_comb_change', 'cs_w_lg_nodays', 'fav_wired', 'empty_car_kt_wired',
+      'w_stb_no_tv', 'w_tv2_clear', 'w_comb_switch', 'w_comb_same_inet', 'w_wcar_card', 'cs_w_wcar_reset', 'cs_w_chcomb_mobfee', 'cs_w_comb_inet',
+      'cs_w_chcomb_single', 'cs_w_card', 'cs_w_car_mismatch'])
+      assert.ok(names.includes(n), n);
+  });
+  test('w_comb_mobfee: 연계 모바일 요금이 없으면 조건을 고르지 않아 결합할인 0', () => {
+    const c = structuredClone(caseIn('w_comb_mobfee'));
+    delete c.mobFee;
+    const { snap, admin } = dataFor(c);
+    const D = calc.prepare(snap, admin);
+    const S = calc.settle(D, startS(c));
+    assert.equal(S.combC, '');
+    assert.equal(calc.quoteWired(D, S).cur.benefitFee, 0);
+    assert.equal(play(caseIn('w_comb_mobfee')).S.combC, one('w_comb_mobfee').S.combC);
+  });
+  test('w_stb_default: TV를 고르면 빈 셋톱에 기본 셋톱, TV를 비우면 셋톱도 비움', () => {
+    const c = caseIn('w_stb_default');
+    const { snap, admin } = dataFor(c);
+    const D = calc.prepare(snap, admin);
+    const S = calc.settle(D, startS(c));
+    calc.apply(D, S, 'tv', 'lg-t1');
+    assert.equal(S.stb, calc.stbDef(D, S));
+    assert.ok(S.stb);
+    calc.apply(D, S, 'tv', '');
+    assert.equal(S.stb, '');
+  });
+  test('인터넷+TV 설치비 할인은 표준 설치비까지만', () => {
+    const c = caseIn('w_bundle');
+    const { snap, admin } = dataFor(c);
+    snap.wired.SKB.INTERNET = snap.wired.SKB.INTERNET.map(x => x[0] === 'skb-i500' ? [x[0], x[1], x[2], 1000, x[4]] : x);
+    snap.wired.SKB.TV = snap.wired.SKB.TV.map(x => [x[0], x[1], x[2], 0, x[4]]);
+    const D = calc.prepare(snap, admin);
+    const S = calc.settle(D, startS(c));
+    const W = calc.quoteWired(D, S);
+    assert.equal(W.inst0, 1000);
+    assert.equal(W.instDc, 1000);
+    assert.equal(W.inst, 0);
+  });
+  test('기타 통신사 칸도 apply로 적어요(돈 칸은 숫자)', () => {
+    const c = caseIn('w_etc');
+    const { snap, admin } = dataFor(c);
+    const D = calc.prepare(snap, admin);
+    const S = calc.settle(D, calc.newState());
+    S.mode = 'w';
+    for (const [k, v] of Object.entries(c.dom)) calc.apply(D, S, k, v);
+    calc.apply(D, S, 'wcar', 'ETC');
+    calc.apply(D, S, 'wx', ' 공유기 ');
+    assert.equal(S.inetXFee, 25000);
+    assert.equal(S.tvXFee, 11000);
+    assert.equal(S.wcarX, '헬로비전');
+    const W = calc.quoteWired(D, S);
+    assert.equal(W.cur.car, '헬로비전');
+    assert.equal(W.cur.total, 36000);
+    assert.equal(W.cur.wextra, '공유기');
+    assert.equal(W.cur.dev, '인터넷+TV+기타');
+  });
+  test('아무것도 안 골랐으면 null, 모바일이면 null', () => {
+    const e = play(caseIn('w_wcar'));
+    assert.equal(calc.quoteWired(e.D, e.S), null);
+    assert.equal(calc.consultWired(e.D, e.S, null, e.g.today), null);
+    const m = play(caseIn('m_cash_gongsi'));
+    assert.equal(calc.quoteWired(m.D, m.S), null);
+  });
+});
+
+describe('즐겨찾기 (유선)', () => {
+  test('fav_wired: 꺼내기 · 기본 이름 · 새 상담에 불러오기', () => {
+    const c = caseIn('fav_wired');
+    const { D, S, g } = play(c);
+    const o = calc.favPick(S);
+    assert.deepEqual(o, g.fav.o);
+    assert.equal(calc.prodLabel(D, S), g.fav.label);
+    const S2 = calc.newState();
+    calc.favApply(D, S2, structuredClone(o));
+    renderLike(D, S2, g.today, c.cs);
+    for (const k of new Set([...Object.keys(o), ...APPLY_KEYS, ...W_KEYS, 'combAuto'])) assert.deepEqual(S2[k], g.fav.S[k], k);
+  });
+});
+
+/* 일부러 다른 것 2(약속 5-4): 인터넷TV 유지일보다 이른 변경일은 warn. 금액은 같아요 */
+const W_WIRED = '인터넷·TV 변경일이 유지일(370일)보다 빨라요';
+describe('consultWired warn', () => {
+  test('cs_w_change: 인터넷 변경일이 유지일 전이면 알림', () => {
+    assert.ok(play(caseIn('cs_w_change')).C.warn.includes(W_WIRED));
+  });
+  test('기본 날짜만 쓰거나 유지일이 비었으면 알림 없음', () => {
+    assert.deepEqual(play(caseIn('cs_w_comb_change')).C.warn, []);
+    assert.deepEqual(play(caseIn('cs_w_lg_nodays')).C.warn, []);
+  });
+  test('바꾸지 않는 칸의 날짜는 보지 않아요', () => {
+    const c = caseIn('cs_w_comb_change');
+    const { D, S, g } = play(c);
+    calc.apply(D, S, 'chWdI', calc.addDays(g.today, 10));
+    assert.deepEqual(renderLike(D, S, g.today, true).C.warn, []);
+    calc.apply(D, S, 'chWdC', calc.addDays(g.today, 10));
+    assert.ok(renderLike(D, S, g.today, true).C.warn.includes(W_WIRED));
+  });
+});
+
+describe('유선 도우미', () => {
+  test('wBun · combAmt · combAmtR', () => {
+    assert.deepEqual(calc.wBun('ETC', { inet: 'x', tv: 'y' }), { i: 0, t: 0, inst: 0 });
+    const r = calc.wBun('KT', { inet: '인터넷 베이직', tv: '지니 TV 베이직', tv2: '', comb: '' });
+    assert.equal(r.i + r.t, 8140);
+    assert.equal(r.inst, 13900);
+    const { D, S } = play(caseIn('w_comb_pct_speed'));
+    assert.equal(calc.combAmt(D, S), S.combDisc);
+    assert.equal(calc.combAmt(D, S), 11550);
   });
 });

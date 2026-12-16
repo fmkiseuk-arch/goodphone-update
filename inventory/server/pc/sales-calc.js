@@ -218,6 +218,11 @@ function bootCombos_(admin){
     .map(r=>r.slice(0,10).map((x,k)=>{if(k>=3&&k<=7){const s=combAmt_(x);return s===''?null:/%$/.test(s)?s:Number(s);}return String(x).trim();}));}
 
 /* ---------- 유선 결합 금액 (사본 그대로) ---------- */
+/* 인터넷+TV 번들 할인(월)·같이 신규 설치비 할인 (사본 wBun 그대로) */
+export function wBun(car,o){const B=WBUN[car],r={i:0,t:0,inst:0};if(!B)return r;const nz=s=>String(s||'').toLowerCase().replace(/\s+/g,'');const n=nz(o.inet);
+  if(n&&o.tv&&!(B.iOff&&B.iOff.test(o.comb||''))){const h=B.i.find(x=>x[0].test(n));r.i=h?h[1]:0;}
+  [o.tv,o.tv2].forEach(t=>{const h=t&&B.t.find(x=>x[0].test(nz(t)));if(h&&(n||h[3]))r.t+=h[1]+(h[2]||0);});
+  if(n&&o.tv)r.inst=B.inst[0]+B.inst[1];return r;}
 export function combAmtR(r,i,tv){if(!r||!i)return 0;const sp=i[4]||0;
   let k=sp<=100?3:sp<=200?4:sp<=500?5:sp<10000?6:7,v=null;for(;k>=3&&v==null;k--)v=r[k];if(v==null)return 0;
   v=/%$/.test(String(v))?Math.round((+i[2]||0)*parseFloat(v)/100):(+v||0);
@@ -301,6 +306,7 @@ function combList(){const cs=COMB_CAR[S.wcar]||[];return COMBOS.filter(r=>cs.inc
 function combRows(){return combList().filter(r=>r[1]==S.comb);}
 function combRow(){const L=combRows();if(L.length==1)return L[0];if(S.combC!==''&&L[+S.combC])return L[+S.combC];const k=r=>JSON.stringify(r.slice(3,8));return L.length&&L.every(r=>k(r)==k(L[0]))?L[0]:null;}
 function combAmt(){return combAmtR(combRow(),wprod('inet'),wprod('tv'));}
+function wpOf(k,v){const p=WPARTS.find(x=>x[0]==k);return (W()[p[1]]||[]).find(x=>String(x[0])==String(v))||null;}
 function stbDef(){const A=W().SETTOP||[],nz=s=>String(s||'').toLowerCase().replace(/\s+/g,''),re=STB_DEF[S.wcar],hit=re&&A.find(x=>re.test(nz(x[1])));if(hit)return hit[0];
   const L=A.filter(x=>!/사운드|sound/i.test(x[1]));return L.length?L.slice().sort((a,b)=>a[2]-b[2])[0][0]:'';}
 function devSrc(q){const d0=curDev();q=String(q||'').trim();if(d0&&q==devLabel(d0))q='';const rank=m=>m=='삼성'?0:m=='애플'?1:2;
@@ -342,6 +348,27 @@ function devSrc(q){const d0=curDev();q=String(q||'').trim();if(d0&&q==devLabel(d
   return {s,sd,base,card,cash,P,fee,disc,m,f:fee-disc};}
   function cardMeta(r){const x=CARDX[CAR_GRP[cardCar()]+'|'+S.card+'|'+r[1]]||[],at=String(r[18]||'');return {url:x[0]||r[14]||'',qr:x[1]||r[15]||'',qe:r[16]||'',min:+r[17]||0,auto:/^(Y|1|필요)$/i.test(at)?'자동이체 필요':/^(N|0)?$/i.test(at)?'자동이체 불필요':at,fee:r[8]||r[9]?'국내 '+won(r[8]||0)+'원 / 해외 '+won(r[9]||0)+'원':''};}
   /* render0의 계산 부분(모바일·세컨): 화면 칸 줄은 빼고 S를 고치는 줄과 CUR·읽기판 값만. 세컨 혜택·전통신사 글은 S 칸 */
+  /* 사본 renderWired의 계산 부분(화면 줄 빼기). 기타 통신사 칸은 S.inetX·S.inetXFee·S.tvX·S.tvXFee·S.wcarX·S.combX, 추가판매는 S.wx (사본 WFREE는 빈 표) */
+  function quoteWired(){if(S.mode!='w')return null;
+    const etc=S.wcar=='ETC';
+    const items=etc?[['inet','인터넷'],['tv','TV']].map(([k,nm])=>{const v=String(S[k+'X']||'').trim();return v?{k,nm,name:v,fee:unum(S[k+'XFee']),inst:0}:null;}).filter(Boolean)
+      :WPARTS.map(([k,t,nm])=>{const p=(k=='stb2'&&!S.tv2)||(k=='stb'&&!S.tv)?null:wprod(k);return p?{k,nm,name:p[1],fee:p[2],inst:p[3]}:null;}).filter(Boolean);
+    const it=k=>items.find(x=>x.k==k)||{name:'',fee:0};
+    const bun=etc?{i:0,t:0,inst:0}:wBun(S.wcar,{inet:it('inet').name,tv:it('tv').name,tv2:it('tv2').name,comb:S.comb||''}),bunM=bun.i+bun.t;
+    const sum=items.reduce((a,x)=>a+x.fee,0);const disc=+S.combDisc||0;const tot=Math.max(0,sum-disc-bunM);const re=S.wtyp=='재약정';const inst0=re?0:items.reduce((a,x)=>a+(x.inst||0),0);/* 재약정은 설치비 없음 */
+    const instDc=re?0:Math.min(inst0,bun.inst),inst=inst0-instDc;
+    const wn=etc?(String(S.wcarX||'').trim()||'기타'):(WCAR[S.wcar]||S.wcar);const r=cardRow();
+    const wx=String(S.wx||'').trim();if(!items.length&&!wx)return null;
+    /* 시트 단말 칸: 인터넷 / 인터넷+TV / 인터넷+TV+TV+기타 처럼 가입한 것만 */
+    const wdev=[it('inet').name&&'인터넷',it('tv').name&&'TV',it('tv2').name&&'TV',wx&&'기타'].filter(Boolean).join('+')||'유선';
+    const cur={sk:'유선',car:wn,typ:S.wtyp,dev:wdev,code:'',plan:it('inet').name,fee:it('inet').fee,benefit:etc?String(S.combX||'').trim():(S.comb||''),benefitFee:disc,chg:S.onestop=='ON'?'원스톱':'',
+      ins:it('tv').name,insFee:it('tv').fee,a1:it('stb').name,a1Fee:it('stb').fee,a2:it('tv2').name,a2Fee:it('tv2').fee,a3:it('stb2').name,a3Fee:it('stb2').fee,
+      addSum:it('stb').fee+it('tv2').fee+it('stb2').fee,wextra:wx,install:inst,bunI:bun.i,bunT:bun.t,instDc,
+      price:0,dc:'유선',pay:'유선',cardType:S.card=='없음'?'':S.card,cardName:r?r[1]:'',cardDisc:cardDiscNow(),total:tot,asof:D.v};
+    return {cur,items,sum,disc,bunM,inst0,instDc,inst};}
+  /* 사본 renderWired [견적 문구 복사]의 줄 */
+  function wiredCopy(Wq){const {cur,items,disc,bunM,inst,instDc}=Wq;
+    return [`[${cur.car} 유선 · ${S.wtyp}]`,...items.map(x=>`${x.nm}: ${x.name} 월 ${won(x.fee)}원`),S.comb?`결합: ${S.comb}${combRow()&&combRows().length>1?' · '+combRow()[2]:''} (월 ${won(disc)}원 할인)`:'',bunM?`인터넷+TV 번들 할인 월 ${won(bunM)}원`:'',`월 요금 합계 ${won(cur.total)}원 / 설치비 ${won(inst)}원${instDc?` (인터넷+TV 할인 ${won(instDc)}원 반영, 주중)`:''}`,`${D.v} 기준`];}
   function quote(){if(S.mode=='w'||S.mode=='x')return null;
     const C=D.car[S.car];const dev=curDev();const pi=dev?C.plans.findIndex(p=>p[0]==S.plan):-1;const pl=pi>=0?C.plans[pi]:null;
     if(!dev||!pl)return null;
@@ -429,6 +456,23 @@ function devSrc(q){const d0=curDev();q=String(q||'').trim();if(d0&&q==devLabel(d
       /* 해지 체크 [키, 참/거짓] · 해지일 [키, 'YYYY-MM-DD'] */
       case 'chOff':{const [k,on]=v;const L=(S.chOff||[]).filter(x=>x!=k);if(on)L.push(k);S.chOff=L;break;}
       case 'chOffD':{const [k,d]=v;(S.chOffD||(S.chOffD={}))[k]=d;break;}
+      /* 유선 무리 (사본 wcar·WPARTS·comb·combC·onestop 처리기). TV를 고르면 빈 셋톱에 기본 셋톱, TV를 비우면 그 셋톱도 비움 */
+      case 'wcar':S.wcar=v;S.combAuto=true;fillWired();fillCard();break;
+      case 'inet':case 'tv':case 'stb':case 'tv2':case 'stb2':S[id]=v==null?'':v;if(id=='tv2'&&!S.tv2)S.stb2='';if(id=='tv'&&!S.tv)S.stb='';
+        if((id=='tv'||id=='tv2')&&S[id]){const sk=id=='tv'?'stb':'stb2';if(!S[sk])S[sk]=stbDef();}S.combAuto=true;syncComb();break;
+      case 'comb':S.comb=v;S.combC='';S.combAuto=true;syncComb();break;
+      case 'combC':S.combC=v;S.combAuto=true;syncComb();break;
+      case 'onestop':S.onestop=v===true||v=='ON'?'ON':'OFF';break;
+      /* 기타 통신사·추가판매 적는 칸(사본은 화면 칸을 읽음). 돈 칸은 숫자로 */
+      case 'inetX':case 'tvX':case 'wcarX':case 'combX':case 'wx':S[id]=String(v==null?'':v);break;
+      case 'inetXFee':case 'tvXFee':S[id]=unum(v);break;
+      /* 유선 변경 계획 무리 (사본 chInet·chTv·chTv2·chComb·chCombC·chWx·chWxFee·날짜 칸 처리기). 바꾸지 않음 = '-' */
+      case 'chInet':case 'chTv':case 'chTv2':S[id]=v;break;
+      case 'chComb':S.chComb=v;S.chCombC='';break;
+      case 'chCombC':S.chCombC=v;break;
+      case 'chWx':S.chWx=!!v;break;
+      case 'chWxFee':S.chWxFee=unum(v);break;
+      case 'chWdI':case 'chWdT':case 'chWdT2':case 'chWdX':case 'chWdC':S[id]=v;break;
       default:return {S,say:''};}
     return {S,say};}
   /* ---------- 고르기 목록 (사본 fill*가 넣던 <option>의 [값, 글]. 숨긴 칸·빈 칸 안내는 []) ---------- */
@@ -463,6 +507,18 @@ function devSrc(q){const d0=curDev();q=String(q||'').trim();if(d0&&q==devLabel(d
       const ben=k=>csPlanVars(k).map(p=>[String(p[0]),(splitPlan(p[1])[1]||'혜택 없음')+' ['+won(p[2])+']']);
       o.chPlan=[['','바꾸지 않음']].concat(o.plan);o.chBen=ben('');
       if(S.chPlan){o.chPlan2=[['','2차 변경 없음']].concat(o.plan);o.chBen2=ben('2');}}
+    /* 유선(사본 fillWired·syncComb·csFill 유선 갈래): 기타 통신사면 목록 칸은 숨김, 조건 칸은 줄이 둘 이상일 때만. 셋톱은 TV가 없어도 목록은 줘요(화면이 막음) */
+    for(const k of ['wcar','inet','tv','stb','tv2','stb2','comb','combC','chInet','chTv','chTv2','chComb','chCombC'])o[k]=[];
+    if(m=='w'){const etc=S.wcar=='ETC',sp=x=>x[4]?' ('+(x[4]>=1000?(x[4]/1000)+'G':x[4]+'M')+')':'',wl={};
+      o.wcar=[['SKB','SK'],['KT','KT'],['LGUPLUS','LG'],['ETC','기타']];
+      for(const [k,t] of WPARTS)wl[k]=[['','미가입']].concat((W()[t]||[]).map(x=>[String(x[0]),`${x[1]} · ${won(x[2])}${sp(x)}`]));
+      const cl=[...new Set(combList().map(r=>r[1]))].map(n=>[String(n),String(n)]);
+      if(!etc){for(const [k] of WPARTS)o[k]=wl[k];o.comb=[['','안 함']].concat(cl);const L=combRows();
+        if(L.length>1)o.combC=[['',S.combC===''&&combRow()?'조건 (인터넷 할인 같음)':'조건 고르기']].concat(L.map((r,i)=>[String(i),String(r[2]||'조건 '+(i+1))]));}
+      for(const [k,id] of [['inet','chInet'],['tv','chTv'],['tv2','chTv2']])o[id]=[['-','바꾸지 않음']].concat(wl[k]);
+      o.chComb=[['-','바꾸지 않음'],['','결합 안 함']].concat(cl);
+      const CR=S.chComb&&S.chComb!='-'?combList().filter(x=>x[1]==S.chComb):[];
+      if(CR.length>1)o.chCombC=[['','조건 고르기']].concat(CR.map((x,i)=>[String(i),String(x[2]||'조건 '+(i+1))]));}
     return o;}
   /* ---------- 요금 변경 계획 (사본 csCombL·csCombCalc·csPlanVars·csNewPlan·csFill·csRender 모바일 갈래·csTot) ---------- */
   function csCombL(){const g=CAR_GRP[S.car];return COMBOS.filter(x=>x[0]==g);}
@@ -479,9 +535,37 @@ function devSrc(q){const d0=curDev();q=String(q||'').trim();if(d0&&q==devLabel(d
   /* 사본 csFill의 S 부분(모바일·세컨): 사라진 결합 이름, 요금제 칸에 없는 바꿀 요금제 비우기, 해지일 묶음 처음 값 */
   function csFillS(){if(ms()){const nms=[...new Set(csCombL().map(x=>x[1]))];if(S.csComb&&!nms.includes(S.csComb))S.csComb='';
       const dev=curDev(),pv=dev?bases(avail(dev)).map(o=>o.b):[];for(const id of ['chPlan','chPlan2']){const cur=String(S[id]||'');if(cur&&!pv.includes(cur))S[id]='';}
-      if(!S.chOffD)S.chOffD={};}}
+      if(!S.chOffD)S.chOffD={};}
+    /* 유선: 바꿀 인터넷·TV·결합이 목록에 없으면 '바꾸지 않음'(사본은 비어 있으면 그대로 둬요) */
+    if(S.mode=='w'){for(const [k,id] of [['inet','chInet'],['tv','chTv'],['tv2','chTv2']]){if(S[id]==null)continue;const cur=String(S[id]),t=WPARTS.find(x=>x[0]==k)[1];
+        if(cur!='-'&&cur!==''&&!(W()[t]||[]).some(x=>String(x[0])==cur))S[id]='-';}
+      if(S.chComb!=null){const cc=String(S.chComb);if(cc!='-'&&cc!==''&&!combList().some(x=>x[1]==cc))S.chComb='-';}}}
   const num=v=>Math.round(+v||0);
   /* 날짜별 표(사본 csRender 모바일 갈래의 칸 모양). 날짜는 today 기준 */
+  /* 사본 csRender 유선 갈래: 개통 시 → 변경 후. 날짜 기본 = 오늘 + 인터넷TV 유지일(유선 통신사 기준) */
+  function consultWired(Wq,today){csFillS();if(S.mode!='w'||!Wq||!Wq.cur)return null;const CUR=Wq.cur,dAfter=n=>addDays(today,n);
+    const g=k=>S[k]==null?'-':String(S[k]),cI=g('chInet'),cT=g('chTv'),cT2=g('chTv2'),cC=g('chComb');
+    const i0=wprod('inet'),t0=S.tv?wprod('tv'):null,s0=S.tv?wprod('stb'):null,v0=S.tv2?wprod('tv2'):null,s20=S.tv2&&S.stb2?wprod('stb2'):null;
+    const i1=cI=='-'?i0:wpOf('inet',cI),t1=cT=='-'?t0:(cT?wpOf('tv',cT):null),s1=t1?s0:null,v1=cT2=='-'?v0:(cT2?wpOf('tv',cT2):null),s21=v1?s20:null;
+    const fe=p=>p?p[2]:0,nm=p=>p?p[1]:'',wx=String(S.wx||'').trim(),xf=wx?(+S.chWxFee||0):0,xf2=S.chWx?0:xf;
+    const rows=[],csRow=(t,a,an,b,bn)=>rows.push([t,[num(a),num(b)],[an?an:null,bn!=null&&bn!==an?(bn||'없음'):null]]);
+    csRow('인터넷',fe(i0),nm(i0),fe(i1),nm(i1));if(t0||t1)csRow('TV1',fe(t0),nm(t0),fe(t1),nm(t1));if(s0)csRow('TV1 셋톱',fe(s0),nm(s0),fe(s1),s1?nm(s1):'해지');
+    if(v0||v1)csRow('TV2',fe(v0),nm(v0),fe(v1),nm(v1));if(s20)csRow('TV2 셋톱',fe(s20),nm(s20),fe(s21),s21?nm(s21):'해지');
+    if(wx)csRow('추가판매',xf,wx,xf2,S.chWx?'해지':wx);
+    const disc=+S.combDisc||0;let cn2=S.comb||'',disc2=disc;
+    if(cC!='-'){cn2=cC;const L=combList().filter(x=>x[1]==cC);let ci=S.chCombC;if((ci==null||ci==='')&&L.length>1&&S.mobFee){const p=combPick(L,S.mobFee);if(p!=='')ci=p;}const cr=L.length==1?L[0]:(ci!==''&&ci!=null&&L[+ci])||null;disc2=cC?combAmtR(cr,i1,t1):0;}
+    else if(S.comb&&(cI!='-'||cT!='-'))disc2=combAmtR(combRow(),i1,t1);
+    const b0=(CUR.bunI||0)+(CUR.bunT||0),bn=S.wcar=='ETC'?{i:0,t:0}:wBun(S.wcar,{inet:nm(i1),tv:nm(t1),tv2:nm(v1),comb:cn2}),b1=bn.i+bn.t;
+    if(disc||disc2||cC!='-')csRow('결합할인',-disc,S.comb||'안 함',-disc2,cC!='-'?(cn2||'안 함'):null);
+    if(b0||b1)csRow('인터넷+TV 번들 할인',-b0,'',-b1,null);
+    const cd=cardRow()?cardDiscNow():0;if(cd)csRow('카드할인 (실적 채우면)',-cd,'',-cd,null);
+    const T1=CUR.total+xf-cd,T2=Math.max(0,fe(i1)+fe(t1)+fe(s1)+fe(v1)+fe(s21)-disc2-b1)+xf2-cd;
+    const wd=+nv('인터넷TV 유지일',W2CAR[S.wcar]||'SKT')||0,def=wd?dAfter(wd):'',dd=id=>S[id]||def,ds=[];
+    [[cI!='-','chWdI','인터넷 변경'],[cT!='-','chWdT','TV1 변경'],[cT2!='-','chWdT2','TV2 변경'],[!!(wx&&S.chWx),'chWdX','추가판매 해지'],[cC!='-','chWdC','결합 변경']].forEach(([on,id,t])=>{const d=dd(id);if(on&&d)ds.push(t+' '+ymdS(d)+'부터');});
+    const Gd={},O=[];ds.forEach(x=>{const m=String(x).match(/^(.*?) (\d{4}년 \d+월 \d+일)부터$/),k=m?m[2]:'',t=m?m[1]:String(x);if(!(k in Gd)){Gd[k]=[];O.push(k);}Gd[k].push(t);});
+    /* 약속 5-4의 2: 사본 csFill이 '유지일보다 빠른 날짜'로 보던 칸(바꾸는 칸만) */
+    const warn=[];if(def&&[[cI!='-','chWdI'],[cT!='-','chWdT'],[cT2!='-','chWdT2'],[!!S.chWx,'chWdX'],[cC!='-','chWdC']].some(([on,id])=>on&&S[id]&&S[id]<def))warn.push('인터넷·TV 변경일이 유지일('+wd+'일)보다 빨라요');
+    return {head:['개통 시','변경 후'],rows,tot:[num(Math.max(0,T1)),num(Math.max(0,T2))],dates:O.map(k=>[k,Gd[k]]),warn};}
   function consult(Q,today){csFillS();if(!ms()||!Q||!Q.cur)return null;const CUR=Q.cur,dAfter=n=>addDays(today,n);
     const np1=csNewPlan(Q),np2=np1?csNewPlan(Q,'2'):null,np=np2||np1,off=S.chOff||[];
     const f1=CUR.fee-(CUR.disc||0),f2=np?np[2]-(S.dc=='공시'?0:Math.floor(np[2]*0.25/10)*10):f1;
@@ -551,7 +635,7 @@ function devSrc(q){const d0=curDev();q=String(q||'').trim();if(d0&&q==devLabel(d
   return {index,setv,nv,devs,curDev,avail,bases,defPlan,insList,insDefault,insFam0,addRows,cardList,cardRow,W,wprod,combList,combRows,combRow,combAmt,stbDef,devSrc,closestPlan,compare3,
     fillDevList,fillPlan,fillIns,fillAdds,fillCard,fillWired,syncComb,fillAll,
     supOk,supKey,supNow,calc,insFee,addFee,cardTierNow,cardDiscNow,cardMeta,quote,
-    apply,choices,applyLoaded,prodLabel,a3Src,csCombL,csCombCalc,csPlanVars,csNewPlan,csFillS,consult};
+    apply,choices,applyLoaded,prodLabel,a3Src,csCombL,csCombCalc,csPlanVars,csNewPlan,csFillS,consult,quoteWired,wiredCopy,consultWired};
 }
 
 /* ---------- 상태 ---------- */
@@ -595,7 +679,7 @@ export function stbDef(D,S){return box(D,S).stbDef();}
 /* 모바일·세컨 금액(사본 render0): 단말이나 요금제가 없으면 null. S.ext·S.cardAmt·S.supOv를 사본처럼 고쳐요 */
 export function quote(D,S){return box(D,S).quote();}
 /* [견적 문구 복사]의 줄(사본 copyText에 넘기던 줄 그대로, 빈 글 줄도 그대로) */
-export function estimateText(D,S,Q){if(!Q||!Q.cur)return [];
+export function estimateText(D,S,Q){if(!Q||!Q.cur)return [];if(S.mode=='w')return box(D,S).wiredCopy(Q);
   const {A,B,sel,n,sf,inf,dev,pl,carName,typ}=Q,r=Q.card;
   return [`[${carName} ${typ}] ${dev.name}`,`요금제: ${pl[1]} (월 ${won(pl[2])}원)`,`출고가 ${won(dev.price)}원 / 공시지원금 ${won(A.s)}원 / 추가지원금 ${won(S.ext)}원`,
     `① 공시지원금: 할부원금 ${won(A.P)}원, 월 ${won(Q.tA)}원`,`② 선택약정: 할부원금 ${won(B.P)}원, 월 ${won(Q.tB)}원`,
@@ -635,3 +719,7 @@ export function csPlanVars(D,S,k){return box(D,S).csPlanVars(k);}
 export function csNewPlan(D,S,Q,k){return box(D,S).csNewPlan(Q,k);}
 export function csCombL(D,S){return box(D,S).csCombL();}
 export function csCombCalc(D,S,fee){return box(D,S).csCombCalc(fee);}
+/* ---------- 유선 ---------- */
+export function quoteWired(D,S){return box(D,S).quoteWired();}
+export function consultWired(D,S,W,today){return box(D,S).consultWired(W,today);}
+export function combAmt(D,S){return box(D,S).combAmt();}

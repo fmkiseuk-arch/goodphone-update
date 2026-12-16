@@ -4463,6 +4463,206 @@
       ]
     },
     {
+      "name": "w_stb_no_tv",
+      "S": {
+        "mode": "w",
+        "wcar": "SKB",
+        "inet": "skb-i500",
+        "stb": "skb-s1"
+      },
+      "cs": false,
+      "dom": {}
+    },
+    {
+      "name": "w_tv2_clear",
+      "S": {
+        "mode": "w",
+        "wcar": "SKB",
+        "inet": "skb-i500"
+      },
+      "cs": false,
+      "dom": {},
+      "steps": [
+        [
+          "tv2",
+          "skb-t2"
+        ],
+        [
+          "tv2",
+          ""
+        ]
+      ]
+    },
+    {
+      "name": "w_comb_switch",
+      "S": {
+        "mode": "w",
+        "car": "KT",
+        "wcar": "KT",
+        "inet": "kt-i500",
+        "comb": "총액결합할인",
+        "combC": "1"
+      },
+      "cs": false,
+      "dom": {},
+      "steps": [
+        [
+          "comb",
+          "프리미엄가족"
+        ]
+      ]
+    },
+    {
+      "name": "w_comb_same_inet",
+      "S": {
+        "mode": "w",
+        "wcar": "SKB",
+        "inet": "skb-i500",
+        "comb": "요즘가족결합"
+      },
+      "cs": false,
+      "dom": {}
+    },
+    {
+      "name": "w_wcar_card",
+      "S": {
+        "mode": "w",
+        "wcar": "SKB",
+        "inet": "skb-i500",
+        "card": "DC카드",
+        "cardIdx": "201"
+      },
+      "cs": false,
+      "dom": {},
+      "steps": [
+        [
+          "wcar",
+          "KT"
+        ]
+      ]
+    },
+    {
+      "name": "cs_w_wcar_reset",
+      "S": {
+        "mode": "w",
+        "wcar": "SKB",
+        "inet": "skb-i500"
+      },
+      "cs": true,
+      "dom": {},
+      "steps": [
+        [
+          "chInet",
+          "skb-i1g"
+        ],
+        [
+          "chComb",
+          "요즘가족결합"
+        ],
+        [
+          "wcar",
+          "KT"
+        ]
+      ]
+    },
+    {
+      "name": "cs_w_chcomb_mobfee",
+      "S": {
+        "mode": "w",
+        "car": "KT",
+        "wcar": "KT",
+        "inet": "kt-i1g"
+      },
+      "cs": true,
+      "mob": "SM-S931N",
+      "mobFee": 89000,
+      "dom": {},
+      "steps": [
+        [
+          "chComb",
+          "프리미엄가족"
+        ]
+      ]
+    },
+    {
+      "name": "cs_w_comb_inet",
+      "S": {
+        "mode": "w",
+        "wcar": "SKB",
+        "inet": "skb-i500",
+        "comb": "인터넷 30%결합"
+      },
+      "cs": true,
+      "dom": {},
+      "steps": [
+        [
+          "chInet",
+          "skb-i1g"
+        ]
+      ]
+    },
+    {
+      "name": "cs_w_chcomb_single",
+      "S": {
+        "mode": "w",
+        "wcar": "SKB",
+        "inet": "skb-i500"
+      },
+      "cs": true,
+      "dom": {},
+      "steps": [
+        [
+          "chComb",
+          "요즘가족결합"
+        ],
+        [
+          "chCombC",
+          "1"
+        ],
+        [
+          "chComb",
+          "인터넷 30%결합"
+        ]
+      ]
+    },
+    {
+      "name": "cs_w_card",
+      "S": {
+        "mode": "w",
+        "wcar": "SKB",
+        "inet": "skb-i500",
+        "card": "DC카드",
+        "cardIdx": "201"
+      },
+      "cs": true,
+      "dom": {},
+      "steps": [
+        [
+          "chInet",
+          "skb-i1g"
+        ]
+      ]
+    },
+    {
+      "name": "cs_w_car_mismatch",
+      "S": {
+        "mode": "w",
+        "car": "SKT",
+        "wcar": "LGUPLUS",
+        "inet": "lg-i500",
+        "tv": "lg-t1",
+        "stb": "lg-s1"
+      },
+      "cs": true,
+      "dom": {},
+      "steps": [
+        [
+          "chTv",
+          ""
+        ]
+      ]
+    },
+    {
       "name": "fav_mobile",
       "S": {
         "devc": "SM-S931N",
