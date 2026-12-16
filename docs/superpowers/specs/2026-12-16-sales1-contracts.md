@@ -298,6 +298,8 @@
 | `estimateText(D, S, Q \| W) → 글[]` | [견적 문구 복사]의 줄 | `render0`·`renderWired`의 `copyText` 줄 |
 | `choices(D, S) → { <id>: [[값, 글], …] }` | 고르기 칸마다 지금 고를 수 있는 항목(차례 그대로). 화면은 이 목록으로 칸을 그려요 | 그 칸을 채우는 `fill*`·`syncComb`·`csFill`의 `<option>` 목록 |
 | `favPick(S) → o` · `favApply(D, S, o) → S` · `prodLabel(D, S) → 글` | 즐겨찾기: 상품 칸만 꺼내기 · 불러오기 · 기본 이름 | `FAV_KEYS`, `applyLoaded(o, false)`, `prodLabel` |
+| `form(D, S, Q \| W \| null, today) → F` | 입력 칸마다 보일지·못 고칠지·보일 값·안내 글(아래). PC·앱 화면은 이것만 보고 칸을 그려요 | `applyMode`(`data-m`), `fill*`·`syncComb`·`csFill`·`render0`이 칸에 넣던 `hidden`·`disabled`·`readOnly`·`value`·안내 글 |
+| `nextSale(D, S, Q, next) → S` | 모바일 상담 뒤 같은 손님의 세컨·유선 상담으로 이어 가기(`next`는 `s`·`w`) | `doSave`의 이어서 접수 갈래(`clearSale(true)` → 모드 → `autoAll` → `MOB`·`MOBFEE` → `pbenefit`·`color` → `fillAll`)의 상태 부분 |
 | `findDevices(D, S, q) → [{ g, v, t, s }]` | 단말 칸 아래 목록(제조사 묶음 `g`, 고를 때 넣을 글 `v`, 보일 이름 `t`, 작은 글 `s`, 150개까지) | `devSrc` |
 
 - `choices`의 `id`는 아래 표의 고르기 칸(`car`·`typ`·`plan`·`benefit`·`ins`·`a1`·`a2`·`card`·`cardSel`·`cardTier`·`pay`·`mons`·`wcar`·`inet`·`tv`·`stb`·`tv2`·`stb2`·`comb`·`combC`·`csComb`·`csLines`·`csCombC`·`chPlan`·`chBen`·`chPlan2`·`chBen2`·`chInet`·`chTv`·`chTv2`·`chComb`·`chCombC`, 사본에 그 칸이 있는 것만)이에요. 값은 `apply`에 그대로 넘겨요. `a3`(글로 고르기)는 사본 `a3Src` 목록을 `choices.a3`로 줘요(`[[이름, 부가 칸 + ' · ' + 월요금 글], …]`).
@@ -305,10 +307,17 @@
 
 | 무리 | `id` |
 |---|---|
+| 공통 | `csClr`([새 상담], 사본 `clearSale(false)` + `clearProducts()`의 상태 부분) |
 | 모바일·세컨 | `sk`(모드 `m`·`s`·`w`) · `car` · `typ` · `devq`(단말 글, 사본 `pickDev(글, true)`) · `plan`(요금제 바탕 이름) · `benefit`(요금제 번호) · `ins` · `a1` · `a2` · `a3` · `supX` · `dcT` · `dcM` · `pay` · `mons` · `ext` · `extOn` · `pre` · `cardAmt` · `card` · `cardSel` · `cardTier` |
 | 유선 | `wcar` · `inet` · `tv` · `stb` · `tv2` · `stb2` · `comb` · `combC` · `onestop`(`true`/`false`) |
 | 변경 계획 | `csComb` · `csLines` · `csCombC` · `csCombAmt` · `chPlan` · `chBen` · `chPlan2` · `chBen2` · `chPlanD` · `chPlanD2` · `chOff`(`[키, true/false]`) · `chOffD`(`[키, 'YYYY-MM-DD']`) · `chInet` · `chTv` · `chTv2` · `chComb` · `chCombC` · `chWx` · `chWxFee` · `chWdI` · `chWdT` · `chWdT2` · `chWdX` · `chWdC`(날짜 칸은 `'YYYY-MM-DD'`) |
 
+- `form`의 답 `F`:
+  - `F.show[id]`·`F.off[id]`: 칸(과 그 이름표)을 보일지, 못 고치게 할지(사본 `disabled`·`readOnly`). `F.value[id]`: 칸에 보일 값(돈 칸은 `won` 글, 날짜 칸은 사본 `csDate`가 채우던 기본 날짜, 체크 칸은 `true`/`false`). `F.opts` = `choices(D, S)`.
+  - `F.note`: 사본 안내 칸의 글 — `supNote`·`insNote`·`combNote`·`csCombNote`·`chPlanNote`·`chPlanNote2`·`chAddNote`·`chWNote`(빈 글이면 숨겨요). `devNote`·`preNote`는 `apply`의 `say`예요.
+  - `F.chAdd`: 사본 `csFill`의 부가·보험 해지 줄 `[[키, 이름표, 상품 이름, 월요금, 해지(true/false), 날짜], …]`. `F.chWxName`: 추가판매 이름. `F.extOn`: 추가지원금 켜짐. `F.supOv`: 공시를 고친 값인지(빨간 표시).
+  - 칸 `id`는 사본 이름 그대로예요: `sk`·`car`·`wcar`·`wcarX`·`typ`·`devq`·`color`·`plan`·`benefit`·`pbenefit`·`chg`·`ins`·`a1`·`a2`·`a3`·`inet`·`onestop`·`inetX`·`inetXFee`·`tvX`·`tvXFee`·`comb`·`combC`·`combX`·`tv`·`stb`·`tv2`·`stb2`·`wx`·`card`·`cardSel`·`cardTier`·`cardAmt`·`dcT`·`supX`·`dcM`·`extOn`·`ext`·`pay`·`pre`·`rest`·`mons`·`csComb`·`csLines`·`csCombC`·`csCombAmt`·`chPlan`·`chBen`·`chPlanD`·`chPlan2`·`chBen2`·`chPlanD2`·`chInet`·`chWdI`·`chTv`·`chWdT`·`chTv2`·`chWdT2`·`chWxFee`·`chWx`·`chWdX`·`chComb`·`chCombC`·`chWdC`. 접수에만 쓰는 칸(전통신사·대리점·일련번호·유심·고객 칸)과 판매구분 '기타'는 ①에 없어요(②).
+- 사본이 그릴 때 칸에서 읽기만 하던 칸(5-3의 `pbenefit`·`chg`·`wx`·`color`·`inetX`·`inetXFee`·`tvX`·`tvXFee`·`wcarX`·`combX`)은 `apply`를 거치지 않고 화면이 `S`에 바로 넣어요(돈 칸은 사본 `unum`으로 숫자).
 - 도우미도 내보내요(시험용, 사본 이름 그대로): `splitPlan`, `famOf`, `capOf`, `kindOf`, `inst`, `avail`, `defPlan`, `closestPlan`, `insList`, `insDefault`, `cardTxt_`, `cardTiers_`, `cardPm_`, `insFam_`, `insCov_`, `insKind_`, `insPrice_`, `combAmtR`, `combPick`, `csCombCalc`, `linesOk`, `wBun`, `stbDef`, `planMatch`, `benOk`, `badM`. 끝에 `_`가 붙은 것은 사본 서버 파일의 함수, 없는 것은 사본 화면 파일의 함수예요.
 
 ### 5-3. `S`의 칸
