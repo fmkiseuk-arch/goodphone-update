@@ -1,12 +1,12 @@
-//! 판매 ① 계획 3B Task 8: 상세(6시간 기억, 빈 답은 1시간, 실패는 기억 안 함)와 그림(등록된 번호만, 처음
-//! 달라고 할 때 받아 보관, 실패 10분 기억, 같은 번호는 한 번만 받기).
+//! 판매 ① 계획 3B Task 8·9: 상세(6시간 기억, 빈 답은 1시간, 실패는 기억 안 함)와 그림(등록된 번호만, 처음
+//! 달라고 할 때 받아 보관, 실패 10분 기억, 같은 번호는 한 번만 받기), 앱·PC 판매 주소(약속 2·3장).
 
 use goodphone_server::sales::detail::{self, req_plan_info, req_wired_info, DetailKey};
 use goodphone_server::sales::fetch::{self, req_cards, req_device_info, Why};
 use goodphone_server::sales::img;
 use goodphone_server::sales::store;
 use goodphone_server::sales::web::{img_id, WebErr};
-use goodphone_server::testkit::{zn, TestServer};
+use goodphone_server::testkit::{zn, Http, Resp, TestServer};
 use serde_json::{json, Value};
 use std::time::{Duration, Instant};
 
@@ -285,4 +285,380 @@ fn register_rejects_http_and_ports() {
             "{bad}는 등록하지 않아요"
         );
     }
+}
+
+// ---------- 앱 · PC 주소(Task 9) ----------
+
+fn app(ts: &TestServer) -> Http {
+    let token = ts.login("김시험", "0420");
+    ts.http().with_token(&token)
+}
+
+fn code_of(r: &Resp) -> (u16, String) {
+    (r.status, r.code())
+}
+
+fn field_of(r: &Resp) -> Value {
+    r.json()["error"]["field"].clone()
+}
+
+#[test]
+fn no_data_404() {
+    let ts = server(3);
+    let r = app(&ts).get("/api/v1/sales/data");
+    assert_eq!(code_of(&r), (404, "sales_no_data".to_string()));
+    let r = ts.pc_office("박시험").get("/pc/api/sales/data");
+    assert_eq!(code_of(&r), (404, "sales_no_data".to_string()));
+}
+
+#[test]
+fn app_data_same_and_new() {
+    let (ts, run) = ready(3);
+    let a = app(&ts);
+    let v = a.get("/api/v1/sales/data").json();
+    assert_eq!(v["id"], run);
+    assert_eq!(v["same"], false);
+    assert_eq!(v["snap"]["id"], run);
+    assert!(v["snap"]["car"]["SKT"]["devs"].is_array());
+    let v = a.get(&format!("/api/v1/sales/data?have={run}")).json();
+    assert_eq!(v, json!({"id": run, "same": true}));
+    let v = a.get("/api/v1/sales/data?have=1").json();
+    assert_eq!(v["same"], false);
+    for bad in ["x", "", "-1", "1.5"] {
+        let r = a.get(&format!("/api/v1/sales/data?have={bad}"));
+        assert_eq!(code_of(&r), (400, "bad_request".to_string()), "{bad}");
+        assert_eq!(field_of(&r), "have");
+    }
+    // PC도 같은 답이에요.
+    let v = ts.pc_office("박시험").get("/pc/api/sales/data").json();
+    assert_eq!(v["id"], run);
+    assert_eq!(v["snap"]["id"], run);
+}
+
+#[test]
+fn data_file_missing_404() {
+    let (ts, run) = ready(3);
+    let token = ts.login("김시험", "0420");
+    assert_eq!(
+        ts.http()
+            .with_token(&token)
+            .get("/api/v1/sales/data")
+            .status,
+        200
+    );
+    // 새로 켜면 기억이 비어요. 같은 폰의 열쇠로 다시 물어요.
+    let ts = ts.restart();
+    std::fs::remove_file(store::snap_path(ts.data_dir(), run)).unwrap();
+    let a = ts.http().with_token(&token);
+    for path in [
+        "/api/v1/sales/data".to_string(),
+        format!("/api/v1/sales/data?have={run}"),
+    ] {
+        let r = a.get(&path);
+        assert_eq!(code_of(&r), (404, "sales_no_data".to_string()), "{path}");
+    }
+}
+
+#[test]
+fn admin_put_and_get() {
+    let ts = server(3);
+    let admin = ts.pc_admin();
+    let a = app(&ts);
+    let v0 = a.get("/api/v1/sales/admin").json();
+    assert_eq!(v0["same"], false);
+    let seed_adds = v0["values"]["adds"].clone();
+    assert!(seed_adds.is_array(), "처음 값(seed)이 있어요");
+    let adds = json!([["SK", "부가1", "새시험부가", 5500, false, true]]);
+    assert_ne!(seed_adds, adds);
+    let r = admin.put("/pc/api/sales/admin/adds", &json!({ "value": adds }));
+    assert_eq!(r.status, 200, "{:?}", r.code());
+    let rev = r.json()["rev"].as_i64().unwrap();
+    assert_eq!(rev, store::next_id(1, ts.state.clock.now_ms()));
+    assert!(rev > 1);
+    let v = a.get("/api/v1/sales/admin?have=1").json();
+    assert_eq!(v["rev"], rev);
+    assert_eq!(v["values"]["adds"], adds);
+    assert_eq!(
+        a.get(&format!("/api/v1/sales/admin?have={rev}")).json(),
+        json!({"rev": rev, "same": true})
+    );
+    // 같은 값을 다시 보내면 rev도 기록도 그대로예요.
+    let r = admin.put("/pc/api/sales/admin/adds", &json!({ "value": adds }));
+    assert_eq!(r.json(), json!({ "rev": rev }));
+    let records: Vec<String> = ts.read(|c| {
+        c.prepare(
+            "SELECT data FROM events WHERE kind = 'settings_changed'
+             AND json_extract(data, '$.what') = 'sales_admin'",
+        )
+        .unwrap()
+        .query_map([], |r| r.get(0))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect()
+    });
+    assert_eq!(records.len(), 1, "{records:?}");
+    let rec: Value = serde_json::from_str(&records[0]).unwrap();
+    assert_eq!(rec["field"], "adds");
+    assert_eq!(rec["before"], seed_adds.to_string());
+    assert_eq!(rec["after"], adds.to_string());
+    // 틀린 모양 · 모르는 키 · 몸 모양.
+    let r = admin.put(
+        "/pc/api/sales/admin/adds",
+        &json!({ "value": [["SK", "부가9", "x", 1, false, true]] }),
+    );
+    assert_eq!(code_of(&r), (400, "bad_admin_value".to_string()));
+    assert_eq!(field_of(&r), "adds");
+    let r = admin.put("/pc/api/sales/admin/nope", &json!({ "value": {} }));
+    assert_eq!(code_of(&r), (404, "not_found".to_string()));
+    let r = admin.put("/pc/api/sales/admin/adds", &json!({}));
+    assert_eq!(code_of(&r), (400, "bad_request".to_string()));
+    let r = admin.put("/pc/api/sales/admin/adds", &json!({ "value": [], "x": 1 }));
+    assert_eq!(code_of(&r), (400, "bad_request".to_string()));
+    // 개통실은 고칠 수 없어요.
+    let r = ts
+        .pc_office("박시험")
+        .put("/pc/api/sales/admin/adds", &json!({ "value": [] }));
+    assert_eq!(code_of(&r), (403, "forbidden".to_string()));
+    // PC 읽기도 같은 답이에요.
+    let v = ts.pc_office("박시험").get("/pc/api/sales/admin").json();
+    assert_eq!(v["values"]["adds"], adds);
+}
+
+#[test]
+fn detail_routes() {
+    let (ts, _) = ready(3);
+    ts.sales_web
+        .answer(&req_plan_info(BASE, 101).url, &plan_answer());
+    let a = app(&ts);
+    let v = a.get("/api/v1/sales/detail?kind=plan&id=101").json();
+    assert_eq!(v["detail"]["data_text"], "무제한");
+    let v = a
+        .get(&format!(
+            "/api/v1/sales/detail?kind=device&car=KT&code={}",
+            zn::code(1)
+        ))
+        .json();
+    assert_eq!(v["detail"]["colors"][0][0], "블랙");
+    let v = a
+        .get("/api/v1/sales/detail?kind=device&car=KT&code=NO-SUCH")
+        .json();
+    assert_eq!(v, json!({ "detail": null }));
+    for bad in [
+        "kind=nope&id=1",
+        "kind=plan",
+        "kind=plan&id=x",
+        "kind=plan&id=0",
+        "kind=device&car=SKB&code=A",
+        "kind=device&car=KT&code=",
+        "kind=wired&wcar=SKT&key=k",
+        "kind=wired&wcar=SKB",
+        "",
+    ] {
+        let r = a.get(&format!("/api/v1/sales/detail?{bad}"));
+        assert_eq!(code_of(&r), (400, "bad_request".to_string()), "{bad}");
+    }
+    let v = ts
+        .pc_office("박시험")
+        .get("/pc/api/sales/detail?kind=plan&id=101")
+        .json();
+    assert_eq!(v["detail"]["voice"], "기본제공");
+}
+
+#[test]
+fn img_headers() {
+    let (ts, _) = ready(3);
+    let url = card_img_url(11);
+    ts.sales_web.answer_bytes(&url, PNG.to_vec());
+    let id = img_id(&url);
+    for (who, path) in [
+        (app(&ts), format!("/api/v1/sales/img/{id}")),
+        (ts.pc_office("박시험"), format!("/pc/sales/img/{id}")),
+    ] {
+        let r = who.get(&path);
+        assert_eq!(r.status, 200, "{path}");
+        assert_eq!(r.body, PNG);
+        assert_eq!(r.header("content-type").as_deref(), Some("image/png"));
+        assert_eq!(
+            r.header("x-content-type-options").as_deref(),
+            Some("nosniff")
+        );
+        assert_eq!(r.header("cache-control").as_deref(), Some("no-store"));
+        let r = who.get(&path.replace(&id, &"a".repeat(64)));
+        assert_eq!(code_of(&r), (404, "not_found".to_string()));
+        assert_eq!(
+            r.header("x-content-type-options").as_deref(),
+            Some("nosniff")
+        );
+        let r = who.get(&path.replace(&id, "abc"));
+        assert_eq!(code_of(&r), (400, "bad_request".to_string()));
+    }
+    // 세션 없는 PC 손님은 401이에요.
+    let r = ts.pc().get(&format!("/pc/sales/img/{id}"));
+    assert_eq!(r.status, 401);
+}
+
+#[test]
+fn source_put_rules() {
+    let ts = TestServer::start();
+    let admin = ts.pc_admin();
+    assert_eq!(
+        admin.get("/pc/api/sales/source").json(),
+        json!({ "base": "" })
+    );
+    let long = format!("https://{}.example.com", "a".repeat(181));
+    assert_eq!(long.chars().count(), 201);
+    for bad in [
+        json!("http://zn.example.com"),
+        json!("https://zn.example.com/?a=1"),
+        json!("https://zn.example.com/#x"),
+        json!("https://u:p@zn.example.com"),
+        json!("https://"),
+        json!("ftp://zn.example.com"),
+        json!(long),
+        json!(5),
+    ] {
+        let r = admin.put("/pc/api/sales/source", &json!({ "base": bad }));
+        assert_eq!(code_of(&r), (400, "bad_request".to_string()), "{bad}");
+        assert_eq!(field_of(&r), "base", "{bad}");
+    }
+    let r = admin.put(
+        "/pc/api/sales/source",
+        &json!({ "base": "https://zn.example.com/" }),
+    );
+    assert_eq!(r.status, 200);
+    assert_eq!(r.json(), json!({}));
+    assert_eq!(
+        admin.get("/pc/api/sales/source").json(),
+        json!({ "base": "https://zn.example.com" })
+    );
+    // 개통실은 주소를 볼 수도 고칠 수도 없어요.
+    let office = ts.pc_office("박시험");
+    assert_eq!(
+        code_of(&office.get("/pc/api/sales/source")),
+        (403, "forbidden".to_string())
+    );
+    assert_eq!(
+        code_of(&office.put("/pc/api/sales/source", &json!({ "base": "" }))),
+        (403, "forbidden".to_string())
+    );
+    // 기록은 `(바뀜)`만, 주소 글은 기록 어디에도 없어요.
+    let datas: Vec<String> = ts.read(|c| {
+        c.prepare("SELECT COALESCE(data, '') || COALESCE(reason, '') FROM events")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect()
+    });
+    assert!(datas.iter().all(|d| !d.contains("zn.example.com")));
+    let rec: Vec<Value> = datas
+        .iter()
+        .filter_map(|d| serde_json::from_str::<Value>(d).ok())
+        .filter(|d| d["what"] == "sales_source")
+        .collect();
+    assert_eq!(rec.len(), 1);
+    assert_eq!(rec[0]["before"], "(바뀜)");
+    assert_eq!(rec[0]["after"], "(바뀜)");
+    // 끄기(빈 글)도 돼요.
+    let r = admin.put("/pc/api/sales/source", &json!({ "base": "" }));
+    assert_eq!(r.status, 200);
+    assert_eq!(
+        admin.get("/pc/api/sales/source").json(),
+        json!({ "base": "" })
+    );
+}
+
+#[test]
+fn fetch_button() {
+    let ts = server(3);
+    ts.sales_web.delay(&req_cards(BASE, "SKT", "PRE").url, 400);
+    let office = ts.pc_office("박시험");
+    let v = office.post("/pc/api/sales/fetch", &json!({})).json();
+    assert_eq!(v["started"], true);
+    let run = v["run"].as_i64().unwrap();
+    let v = office.post("/pc/api/sales/fetch", &json!({})).json();
+    assert_eq!(v, json!({ "run": run, "started": false }));
+    let until = Instant::now() + Duration::from_secs(30);
+    while ts.state.sales.running.lock().unwrap().is_some() {
+        assert!(Instant::now() < until);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let by: String = ts.read(move |c| {
+        c.query_row(
+            "SELECT by_name FROM sales_runs WHERE run = ?1",
+            [run],
+            |r| r.get(0),
+        )
+        .unwrap()
+    });
+    assert_eq!(by, "박시험");
+    let recs: Vec<String> = ts.read(|c| {
+        c.prepare("SELECT data FROM events WHERE kind = 'sales_fetch'")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect()
+    });
+    assert_eq!(recs.len(), 1);
+    assert_eq!(serde_json::from_str::<Value>(&recs[0]).unwrap()["run"], run);
+    // 주소가 비면 409.
+    ts.write(|tx| store::source_put(tx, "", 0)).unwrap();
+    let r = office.post("/pc/api/sales/fetch", &json!({}));
+    assert_eq!(code_of(&r), (409, "sales_off".to_string()));
+}
+
+#[test]
+fn runs_and_changes_shape() {
+    let ts = server(3);
+    let office = ts.pc_office("박시험");
+    let v = office.get("/pc/api/sales/runs").json();
+    assert_eq!(
+        v,
+        json!({ "running": null, "source_set": true, "latest_id": null, "runs": [] })
+    );
+    assert_eq!(
+        code_of(&office.get("/pc/api/sales/changes")),
+        (404, "not_found".to_string())
+    );
+    let r1 = fetch_once(&ts);
+    zn::bump_support(&ts.sales_web, BASE, "KT", 10_000);
+    ts.clock.add(HOUR);
+    let r2 = fetch_once(&ts);
+    let v = office.get("/pc/api/sales/runs").json();
+    assert_eq!(v["running"], Value::Null);
+    assert_eq!(v["latest_id"], r2);
+    let runs = v["runs"].as_array().unwrap();
+    assert_eq!(runs.len(), 2);
+    assert_eq!(runs[0]["run"], r2);
+    assert_eq!(runs[0]["result"], "ok");
+    assert_eq!(runs[0]["id"], r2);
+    for k in [
+        "by",
+        "started_at",
+        "ended_at",
+        "calls",
+        "failed_calls",
+        "problems",
+        "changes",
+    ] {
+        assert!(runs[0].get(k).is_some(), "{k}");
+    }
+    let v = office.get("/pc/api/sales/changes").json();
+    assert_eq!(v["run"], r2);
+    assert_eq!(v["against"], r1);
+    let lines = v["lines"].as_array().unwrap();
+    assert!(!lines.is_empty());
+    assert!(lines.iter().all(|l| l["car"] == "KT" && l["what"] == "sup"));
+    let v = office
+        .get(&format!("/pc/api/sales/changes?run={r1}"))
+        .json();
+    assert_eq!(v, json!({ "run": r1, "against": null, "lines": [] }));
+    assert_eq!(
+        code_of(&office.get("/pc/api/sales/changes?run=999999999")),
+        (404, "not_found".to_string())
+    );
+    let r = office.get("/pc/api/sales/changes?run=x");
+    assert_eq!(code_of(&r), (400, "bad_request".to_string()));
+    assert_eq!(field_of(&r), "run");
 }

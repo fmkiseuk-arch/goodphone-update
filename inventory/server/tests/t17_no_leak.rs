@@ -12,9 +12,10 @@ use goodphone_server::door::fake::FakeDoor;
 use goodphone_server::events::{self, Actor, NewEvent, Role};
 use goodphone_server::ids;
 use goodphone_server::intake::arrows::{self, Arrow};
+use goodphone_server::sales;
 use goodphone_server::testkit::body::{batch, unit_auto, unit_manual};
 use goodphone_server::testkit::{
-    forbidden_keys_in, seed, Opts, Resp, TestServer, DOOR_KEY, FORBIDDEN_APP_KEYS, T0,
+    forbidden_keys_in, seed, zn, Opts, Resp, TestServer, DOOR_KEY, FORBIDDEN_APP_KEYS, T0,
 };
 use rusqlite::params;
 use rusqlite::types::ValueRef;
@@ -50,7 +51,7 @@ const VERSION: (&str, &str) = ("X-Gp-App-Version", "0.1.0");
 const BATCHES: &str = "/api/v1/batches";
 const OK: (u16, &str) = (200, "");
 /// 약속 2-1의 앱 주소 표.
-const CONTRACT_ROUTES: [(&str, &str); 17] = [
+const CONTRACT_ROUTES: [(&str, &str); 21] = [
     ("GET", "/hello"),
     ("POST", "/login"),
     ("POST", "/login/wait"),
@@ -69,6 +70,11 @@ const CONTRACT_ROUTES: [(&str, &str); 17] = [
     ("GET", "/moves/incoming"),
     ("GET", "/stock"),
     ("POST", "/stocktakes"),
+    // 판매 ① 약속 2-1.
+    ("GET", "/sales/data"),
+    ("GET", "/sales/admin"),
+    ("GET", "/sales/detail"),
+    ("GET", "/sales/img/{img}"),
 ];
 
 /// 주소 하나의 견본 답. `pattern`은 `route_list()`의 글 그대로예요.
@@ -721,6 +727,41 @@ fn samples(ts: &TestServer) -> Vec<Sample> {
         (409, "action_blocked"),
         staff.post("/api/v1/actions", &sell),
     );
+    // 판매 ①(약속 2-1): 한 번 받은 뒤의 자료·관리 값·요금제 상세(사람 없는 공용 폰 열쇠로), 그리고 등록 안 된
+    // 그림 번호의 JSON 404(그림 바이트 답은 t72 `img_headers`가 봐요).
+    sales_ready(ts);
+    keep(
+        &mut out,
+        "GET",
+        "/sales/data",
+        "sales/data(공용 폰)",
+        OK,
+        nobody.get("/api/v1/sales/data"),
+    );
+    keep(
+        &mut out,
+        "GET",
+        "/sales/admin",
+        "sales/admin(공용 폰)",
+        OK,
+        nobody.get("/api/v1/sales/admin"),
+    );
+    keep(
+        &mut out,
+        "GET",
+        "/sales/detail",
+        "sales/detail 요금제(직원)",
+        OK,
+        staff.get("/api/v1/sales/detail?kind=plan&id=101"),
+    );
+    keep(
+        &mut out,
+        "GET",
+        "/sales/img/{img}",
+        "sales/img 404(등록 안 된 번호)",
+        (404, "not_found"),
+        staff.get(&format!("/api/v1/sales/img/{}", "a".repeat(64))),
+    );
     keep(
         &mut out,
         "POST",
@@ -732,11 +773,36 @@ fn samples(ts: &TestServer) -> Vec<Sample> {
     out
 }
 
-/// 주소 꼴의 자리 값을 채운 `/api/v1` 경로(`{batch_id}` → 새 UUID v4, `{sha256}` → `a` 64자).
+/// 지어낸 제로노트 세상에서 받기 한 번을 끝내고 요금제 101의 상세 답을 넣어 둬요.
+fn sales_ready(ts: &TestServer) {
+    const ZN: &str = "https://zn.example.com";
+    zn::world(&ts.sales_web, ZN, 3);
+    ts.write(|tx| sales::store::source_put(tx, ZN, 0)).unwrap();
+    let (_, fresh) = ts
+        .run(async { sales::fetch::start(&ts.state, "auto", sales::fetch::Why::Daily) })
+        .unwrap();
+    assert!(fresh);
+    let until = std::time::Instant::now() + Duration::from_secs(30);
+    while ts.state.sales.running.lock().unwrap().is_some() {
+        assert!(std::time::Instant::now() < until, "받기가 끝나지 않아요");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let plan = json!({"data": {
+        "plan_name": "시험요금제", "voice": "기본제공", "sms": "기본제공", "data": "무제한",
+        "video": "", "plan_contents": "안내"
+    }});
+    ts.sales_web.answer(
+        &sales::detail::req_plan_info(ZN, 101).url,
+        &plan.to_string(),
+    );
+}
+
+/// 주소 꼴의 자리 값을 채운 `/api/v1` 경로(`{batch_id}` → 새 UUID v4, `{sha256}`·`{img}` → `a` 64자).
 fn filled(pattern: &str) -> String {
     let path = pattern
         .replace("{batch_id}", &ids::new_uuid_v4())
-        .replace("{sha256}", &"a".repeat(64));
+        .replace("{sha256}", &"a".repeat(64))
+        .replace("{img}", &"a".repeat(64));
     format!("/api/v1{path}")
 }
 

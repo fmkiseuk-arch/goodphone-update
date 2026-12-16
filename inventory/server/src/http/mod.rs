@@ -1,5 +1,5 @@
 //! 길잡이 조립: `/api/v1`을 끼우고, 맨 바깥 층 하나가 모든 답에 저장 금지·검색 금지 머리글을 붙여요
-//! (약속 0-2, 설계 11-6). 1B가 같은 함수에 `/pc`·`/pc/api`·`/pc/photos`를 끼워요.
+//! (약속 0-2, 설계 11-6). 1B가 같은 함수에 `/pc`·`/pc/api`·`/pc/photos`를, 판매 ①이 `/pc/sales/img`를 끼워요.
 
 pub mod gate;
 pub mod scope;
@@ -41,6 +41,8 @@ pub fn router(state: St) -> Router {
     let pc_photos = Router::new()
         .route("/{sha256}", get(pc::photos::photo))
         .route("/{sha256}/thumb", get(pc::photos::photo_thumb));
+    // `/pc/sales/img`: 판매 그림(약속 1-5·3-1). `/pc/photos`와 같은 자리(API 층 밖)예요.
+    let pc_sales = Router::new().route("/img/{img}", get(crate::sales::api::pc_img));
     Router::new()
         .route("/pc", get(pc::files::index))
         .route("/pc/", get(pc::files::index))
@@ -48,6 +50,7 @@ pub fn router(state: St) -> Router {
         .nest("/api/v1", api)
         .nest("/pc/api", pc_api)
         .nest("/pc/photos", pc_photos)
+        .nest("/pc/sales", pc_sales)
         .layer(middleware::map_response(no_store))
         .with_state(state)
 }

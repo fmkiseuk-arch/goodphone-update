@@ -166,6 +166,15 @@ pub fn build() -> (Router<St>, Vec<(&'static str, &'static str)>) {
         .get("/status", ops::status)
         .post("/update-now", ops::update_now)
         .get("/address-qr.svg", qr::address_qr)
+        .get("/sales/data", crate::sales::api::pc_data)
+        .get("/sales/admin", crate::sales::api::pc_admin)
+        .get("/sales/detail", crate::sales::api::pc_detail)
+        .get("/sales/runs", crate::sales::api::runs)
+        .get("/sales/changes", crate::sales::api::changes)
+        .post("/sales/fetch", crate::sales::api::fetch_now)
+        .put("/sales/admin/{key}", crate::sales::api::put_admin)
+        .get("/sales/source", crate::sales::api::get_source)
+        .put("/sales/source", crate::sales::api::put_source)
         .into_parts()
 }
 

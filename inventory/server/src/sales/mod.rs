@@ -2,6 +2,7 @@
 //! (판매 ① 설계 5장, 약속 0~4장). 받기 규칙의 정본은 사본 `refreshData_`·`diffData_`예요(저장소 밖).
 
 pub mod admin_vals;
+pub mod api;
 pub mod detail;
 pub mod diff;
 pub mod due;
