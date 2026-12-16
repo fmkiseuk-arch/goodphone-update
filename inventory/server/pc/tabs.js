@@ -25,4 +25,7 @@ export const VIEWS = {
   status: renderStatus,
   settings: renderSettings,
   batch: renderBatch,
+  // 판매 ①: [상담](3C Task 3)·[자료](3C Task 7)를 만들기 전까지 '준비 중이에요'.
+  consult: null,
+  salesdata: null,
 };

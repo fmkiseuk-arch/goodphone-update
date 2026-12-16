@@ -1,5 +1,5 @@
 // PC 화면 끝에서 끝 시험(로컬에서만): 시험 서버를 띄우고 헤드리스 Chromium으로 로그인 → 승인 → 묶음 보기 →
-// [빼기] → [이름 붙이기] → [확인] → 모델 표 → 2단계 탭(재고 현황·이동·재고조사·한 대 버튼)을 해 보며, 나쁜 글이
+// [빼기] → [이름 붙이기] → [확인] → 모델 표 → 2단계 탭(재고 현황·이동·재고조사·한 대 버튼) → 판매 ① 직원 로그인을 해 보며, 나쁜 글이
 // 글자 그대로만 보이고 CSP 위반·화면 오류가 없는지 봐요. 끝 상태: 성공 0, 실패 1, Playwright 없음 2. Playwright를 설치하지 않아요(이미 깔린 것만 써요).
 'use strict';
 
@@ -358,6 +358,33 @@ async function main() {
     await movingBlock.getByRole('button', { name: '정상으로', exact: true }).waitFor({ timeout: 5_000 });
     const afterY = await page.evaluate(() => window.scrollY);
     check(afterY === atY, `한 대 버튼 뒤 화면이 ${atY} → ${afterY}로 튀었어요`);
+
+    step = '12. staff login: 직원은 승인 뒤 [상담] 탭 하나';
+    await server.command('door person 직원가 246813 다산');
+    const staff = await openPage(browser, errors);
+    await staff.page.goto(`${base}/pc`);
+    await staff.page.getByRole('button', { name: '직원', exact: true }).click();
+    await staff.page.getByLabel('이름').fill('직원가');
+    await staff.page.getByLabel('비밀번호(6자리)').fill('246813');
+    await staff.page.getByRole('button', { name: '로그인' }).click();
+    await staff.page.getByText('관리자 승인을 기다리고 있어요').waitFor();
+    const staffAdmin = await openPage(browser, errors);
+    await staffAdmin.page.goto(`${base}/pc`);
+    await staffAdmin.page.getByRole('button', { name: '관리자' }).click();
+    await staffAdmin.page.getByLabel('관리자 비밀번호').fill('735190');
+    await staffAdmin.page.getByRole('button', { name: '로그인' }).click();
+    await staffAdmin.page.getByRole('link', { name: '설정', exact: true }).click();
+    await staffAdmin.page.locator('tr', { hasText: '브라우저 · 대기 · 직원으로' }).waitFor();
+    await closeChecked(staffAdmin.context, staffAdmin.page, '직원 승인 관리자');
+    await server.command(`device approve ${await server.command('pc pending')}`);
+    await staff.page.getByRole('link', { name: '상담', exact: true }).waitFor({ timeout: APPROVE_MS });
+    check((await staff.page.locator('nav.tabs a').count()) === 1, '직원 탭이 하나가 아니에요');
+    check((await staff.page.locator('header.top h1').textContent()) === '굳폰 상담', '직원 머리 제목이 굳폰 상담이 아니에요');
+    await staff.page.waitForFunction(() => document.title === '굳폰 상담');
+    await staff.page.goto(`${base}/pc/#stock`);
+    await staff.page.locator('nav.tabs a.on[data-tab="consult"]').waitFor();
+    check((await staff.page.locator('#app .error').count()) === 0, '직원이 #stock을 쳤을 때 오류 글이 보여요');
+    await closeChecked(staff.context, staff.page, '직원');
 
     step = '10. 끼워 넣기·CSP·오류';
     check((await page.evaluate(() => window.__gp_pwned)) === undefined, '나쁜 글이 실행됐어요');

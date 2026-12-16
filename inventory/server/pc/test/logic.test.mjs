@@ -3,7 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   titleFor, splitNumbers, fmtWon, parseMoney, fmtKst, fmtAgo, copyNumbers, confirmState,
-  retryText, tabsFor, parseHash, shouldLogout,
+  retryText, tabsFor, parseHash, shouldLogout, defaultTab, headTitle,
   markText, flagText, countText, supplierText, receiveText, stateText, modelText, appModelText, eventText,
   carrierText, eventLine, unitStateText, actionKindText, confirmDoneText, undoConfirmText,
   lookupHash, stockQuery, stockCellText, countCell, stockModelText, stockUnitsPath,
@@ -89,15 +89,40 @@ test('retryText: 올림 분', () => {
   assert.equal(retryText(600), '10분 뒤에 다시 해 주세요');
 });
 
-test('tabsFor: 역할마다 탭(2단계 탭이 앞에)', () => {
-  const office = ['재고 현황', '이동', '재고조사', '확인 대기', '최근 확인', '최근 반려', '원가 대기', '번호 찾기', '모델 표', '거래처'];
+test('tabsFor: 역할마다 탭(판매 ① 상담이 맨 앞, 자료는 거래처 뒤)', () => {
+  const office = ['상담', '재고 현황', '이동', '재고조사', '확인 대기', '최근 확인', '최근 반려', '원가 대기', '번호 찾기', '모델 표', '거래처', '자료'];
   assert.deepEqual(tabsFor('office').map(t => t.label), office);
   assert.deepEqual(tabsFor('office').map(t => t.id),
-    ['stock', 'moves', 'stocktakes', 'pending', 'confirmed', 'rejected', 'cost', 'lookup', 'models', 'suppliers']);
+    ['consult', 'stock', 'moves', 'stocktakes', 'pending', 'confirmed', 'rejected', 'cost', 'lookup', 'models', 'suppliers', 'salesdata']);
   const admin = tabsFor('admin');
-  assert.equal(admin.length, 12);
+  assert.equal(admin.length, 14);
   assert.deepEqual(admin.map(t => t.label), [...office, '서버 상태', '설정']);
-  assert.deepEqual(admin.slice(10).map(t => t.id), ['status', 'settings']);
+  assert.deepEqual(admin.slice(12).map(t => t.id), ['status', 'settings']);
+});
+
+test('판매 ①: 직원은 상담 탭 하나 · 기본 탭 · 머리 제목', () => {
+  assert.deepEqual(tabsFor('staff'), [{ id: 'consult', label: '상담' }]);
+  assert.equal(defaultTab('staff'), 'consult');
+  assert.equal(defaultTab('office'), 'pending');
+  assert.equal(defaultTab('admin'), 'pending');
+  assert.equal(headTitle('staff'), '굳폰 상담');
+  assert.equal(headTitle('office'), '굳폰 재고');
+  assert.equal(headTitle('admin'), '굳폰 재고');
+});
+
+test('판매 ①: parseHash는 그 역할에 없는 탭을 기본 탭으로', () => {
+  assert.deepEqual(parseHash('#stock', 'staff'), { tab: 'consult', batchId: null, sub: null });
+  assert.deepEqual(parseHash('#batch/abc', 'staff'), { tab: 'consult', batchId: null, sub: null });
+  assert.deepEqual(parseHash('#settings', 'staff'), { tab: 'consult', batchId: null, sub: null });
+  assert.deepEqual(parseHash('', 'staff'), { tab: 'consult', batchId: null, sub: null });
+  assert.deepEqual(parseHash('#consult', 'staff'), { tab: 'consult', batchId: null, sub: null });
+  assert.equal(parseHash('#zzz', 'office').tab, 'pending');
+  assert.equal(parseHash('#salesdata', 'office').tab, 'salesdata');
+  assert.equal(parseHash('#consult', 'office').tab, 'consult');
+  assert.equal(parseHash('#settings', 'office').tab, 'pending');
+  assert.equal(parseHash('#settings', 'admin').tab, 'settings');
+  assert.equal(parseHash('#lookup/A1', 'admin').sub, 'A1');
+  assert.equal(parseHash('#batch/abc', 'office').batchId, 'abc');
 });
 
 test('parseHash: 탭과 묶음 번호', () => {
@@ -273,6 +298,10 @@ test('replacesQuestion·linesToList·deviceText·importText·addressText', () =>
   assert.equal(deviceText({ kind: 'app', state: 'approved', shared: true }), '공용 폰 · 승인됨');
   assert.equal(deviceText({ kind: 'app', state: 'rejected', shared: false }), '폰 · 거절됨');
   assert.equal(deviceText({ kind: 'app', state: 'released', shared: false }), '폰 · 해제됨');
+  assert.equal(deviceText({ kind: 'pc', state: 'pending', shared: false, as: 'staff' }), '브라우저 · 대기 · 직원으로');
+  assert.equal(deviceText({ kind: 'pc', state: 'approved', shared: false, as: 'office' }), '브라우저 · 승인됨 · 개통실로');
+  assert.equal(deviceText({ kind: 'pc', state: 'approved', shared: false, as: 'admin' }), '브라우저 · 승인됨 · 관리자로');
+  assert.equal(deviceText({ kind: 'pc', state: 'pending', shared: false, as: null }), '브라우저 · 대기');
   assert.equal(importText({ add_names: 1, add_colours: 2, change: 1, same: 1 }), '새 모델명 1 · 새 색상 2 · 바뀜 1 · 그대로 1');
   assert.equal(addressText('https://inv.example.test'), 'https://inv.example.test');
   assert.equal(addressText(null), '설치 전이에요');

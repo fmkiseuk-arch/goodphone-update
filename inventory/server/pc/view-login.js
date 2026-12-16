@@ -1,4 +1,5 @@
-// 로그인 화면: [개통실](이름 + 6자리 비밀번호) 또는 [관리자](관리자 비밀번호). 대기표를 받으면 3초마다 물어요.
+// 로그인 화면: [개통실]·[직원](이름 + 6자리 비밀번호) 또는 [관리자](관리자 비밀번호). 대기표를 받으면 3초마다 물어요.
+// 직원은 판매 ① [상담]만 써요(약속 4-1).
 // 로그인 요청은 모두 keepScreen이라 어떤 401도 이 화면을 지우지 않아요.
 import { api } from './api.js';
 import { h, clear } from './dom.js';
@@ -10,7 +11,7 @@ const WAITING = '관리자 승인을 기다리고 있어요';
 /** 로그인 화면을 그려요. 세션이 열리면 onDone()을 불러요. */
 export function renderLogin(root, onDone) {
   clear(root);
-  document.title = '굳폰 재고';
+  document.title = '굳폰';
   let role = 'office';
   let busy = false;
   let waitGen = 0; // 바뀌면 지금 기다리기가 멈춰요.
@@ -19,6 +20,7 @@ export function renderLogin(root, onDone) {
   const message = h('p', { class: 'login-message' });
   const form = h('form', { class: 'login', autocomplete: 'off', on: { submit: ev => { ev.preventDefault(); submit(); } } });
   const officeBtn = h('button', { type: 'button', class: 'choice', on: { click: () => choose('office') } }, '개통실');
+  const staffBtn = h('button', { type: 'button', class: 'choice', on: { click: () => choose('staff') } }, '직원');
   const adminBtn = h('button', { type: 'button', class: 'choice', on: { click: () => choose('admin') } }, '관리자');
   let nameInput = null;
   let pinInput = null;
@@ -26,8 +28,8 @@ export function renderLogin(root, onDone) {
 
   root.append(
     h('section', { class: 'login-box' },
-      h('h1', {}, '굳폰 재고'),
-      h('div', { class: 'choices' }, officeBtn, adminBtn),
+      h('h1', {}, '굳폰'),
+      h('div', { class: 'choices' }, officeBtn, staffBtn, adminBtn),
       form,
       message),
   );
@@ -49,11 +51,12 @@ export function renderLogin(root, onDone) {
     stopWaiting();
     role = next;
     officeBtn.classList.toggle('on', role === 'office');
+    staffBtn.classList.toggle('on', role === 'staff');
     adminBtn.classList.toggle('on', role === 'admin');
     clear(form);
     show('');
     nameInput = null;
-    if (role === 'office') {
+    if (role === 'office' || role === 'staff') {
       nameInput = h('input', { id: 'login-name', type: 'text', maxlength: 40, autocomplete: 'off' });
       pinInput = h('input', {
         id: 'login-pin', type: 'password', inputmode: 'numeric', maxlength: 6, autocomplete: 'off',
@@ -114,9 +117,9 @@ export function renderLogin(root, onDone) {
     if (busy) return;
     stopWaiting();
     const gen = waitGen;
-    const body = role === 'office'
-      ? { as: 'office', name: nameInput.value.trim(), pin: pinInput.value }
-      : { as: 'admin', pin: pinInput.value };
+    const body = role === 'admin'
+      ? { as: 'admin', pin: pinInput.value }
+      : { as: role, name: nameInput.value.trim(), pin: pinInput.value };
     show('');
     setBusy(true);
     try {

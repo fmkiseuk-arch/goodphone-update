@@ -2,7 +2,7 @@
 // 틀을 그리면 제목을 바로 한 번 고치고, 그 뒤 30초마다 제목·알림 줄과 (조용할 때) 목록 탭을 새로 그려요.
 import { api } from './api.js';
 import { h, clear } from './dom.js';
-import { titleFor, tabsFor, parseHash } from './logic.js';
+import { titleFor, tabsFor, parseHash, defaultTab, headTitle } from './logic.js';
 import { VIEWS } from './tabs.js';
 import { renderLogin } from './view-login.js';
 
@@ -61,12 +61,12 @@ function drawFrame(session) {
   const body = h('section', { class: 'view' });
   root.append(
     h('header', { class: 'top' },
-      h('h1', {}, '굳폰 재고'),
+      h('h1', {}, headTitle(session.role)),
       h('span', { class: 'who' }, session.display),
       h('button', { type: 'button', class: 'logout', on: { click: logout } }, '로그아웃')),
     notices, nav, body,
   );
-  frame = { session, notices, nav, body, timer: null, current: { tab: 'pending', batchId: null }, gen: 0 };
+  frame = { session, notices, nav, body, timer: null, current: { tab: defaultTab(session.role), batchId: null }, gen: 0 };
   drawNotices(session.notices);
   for (const t of tabsFor(session.role)) {
     nav.append(h('a', { href: `#${t.id}`, class: 'tab', 'data-tab': t.id }, t.label));
@@ -93,11 +93,8 @@ function go(hash) {
 function route(refresh = false) {
   const f = frame;
   if (!f) return;
-  let { tab, batchId, sub } = parseHash(location.hash);
-  if (!tabsFor(f.session.role).some(t => t.id === tab)) {
-    tab = 'pending';
-    sub = null;
-  }
+  // 그 역할에 없는 탭(직원이 '#stock'을 친 것 등)은 parseHash가 기본 탭으로 돌려줘요.
+  const { tab, batchId, sub } = parseHash(location.hash, f.session.role);
   f.current = { tab, batchId };
   const gen = ++f.gen;
   for (const a of f.nav.children) a.classList.toggle('on', a.dataset.tab === tab);
@@ -127,10 +124,14 @@ function route(refresh = false) {
     });
 }
 
-/** 제목 = 확인 대기 묶음 수 · 확인할 것 수(확인할 것을 못 읽으면 0으로 봐요). */
+/** 제목 = 확인 대기 묶음 수 · 확인할 것 수(확인할 것을 못 읽으면 0으로 봐요). 직원은 늘 '굳폰 상담'이고 서버를 부르지 않아요. */
 async function refreshTitle() {
   const f = frame;
   if (!f) return;
+  if (f.session.role === 'staff') {
+    document.title = headTitle('staff');
+    return;
+  }
   try {
     const [r, checks] = await Promise.all([
       api('GET', '/batches?state=pending'),

@@ -108,6 +108,7 @@ export function retryText(seconds) {
 }
 
 const OFFICE_TABS = [
+  { id: 'consult', label: '상담' },
   { id: 'stock', label: '재고 현황' },
   { id: 'moves', label: '이동' },
   { id: 'stocktakes', label: '재고조사' },
@@ -118,33 +119,49 @@ const OFFICE_TABS = [
   { id: 'lookup', label: '번호 찾기' },
   { id: 'models', label: '모델 표' },
   { id: 'suppliers', label: '거래처' },
+  { id: 'salesdata', label: '자료' },
 ];
 const ADMIN_TABS = [
   { id: 'status', label: '서버 상태' },
   { id: 'settings', label: '설정' },
 ];
 
-/** 역할마다 탭: 개통실 열(2단계 탭 셋이 앞), 관리자는 뒤에 둘 더. */
+/** 역할마다 탭: 직원은 [상담] 하나(판매 ① 약속 3-7), 개통실 열([상담]이 맨 앞, [자료]는 [거래처] 뒤), 관리자는 뒤에 둘 더. */
 export function tabsFor(role) {
+  if (role === 'staff') return [{ id: 'consult', label: '상담' }];
   const tabs = OFFICE_TABS.map(t => ({ ...t }));
   if (role === 'admin') tabs.push(...ADMIN_TABS.map(t => ({ ...t })));
   return tabs;
 }
 
-const TAB_IDS = new Set([...OFFICE_TABS, ...ADMIN_TABS].map(t => t.id));
+/** 역할의 기본 탭: 직원 [상담], 그 밖 [확인 대기]. */
+export function defaultTab(role) {
+  return role === 'staff' ? 'consult' : 'pending';
+}
+
+/** 머리 제목(창 제목도 같아요): 직원 '굳폰 상담', 그 밖 '굳폰 재고'. */
+export function headTitle(role) {
+  return role === 'staff' ? '굳폰 상담' : '굳폰 재고';
+}
 
 // '#<탭>/<값>'을 받는 탭: 번호 찾기(번호들), 이동 보기, 재고조사 보기.
 const SUB_TABS = new Set(['lookup', 'moves', 'stocktakes']);
 
-/** 주소의 '#…' → {tab, batchId, sub}. 모르는 탭은 확인 대기, 값은 풀어서(못 풀면 null) 줘요. */
-export function parseHash(hash) {
+/**
+ * 주소의 '#…' → {tab, batchId, sub}. 모르는 탭·그 역할에 없는 탭은 그 역할의 기본 탭이고(직원이 '#stock'을 쳐도
+ * [상담]), 값은 풀어서(못 풀면 null) 줘요. 역할이 없으면 개통실로 봐요.
+ */
+export function parseHash(hash, role = 'office') {
   const h = String(hash || '').replace(/^#/, '');
+  const ids = new Set(tabsFor(role).map(t => t.id));
+  const fallback = { tab: defaultTab(role), batchId: null, sub: null };
   if (h.startsWith('batch/') && h.length > 'batch/'.length) {
+    if (!ids.has('pending')) return fallback;
     return { tab: 'pending', batchId: h.slice('batch/'.length), sub: null };
   }
   const slash = h.indexOf('/');
   const tab = slash < 0 ? h : h.slice(0, slash);
-  if (!TAB_IDS.has(tab)) return { tab: 'pending', batchId: null, sub: null };
+  if (!ids.has(tab)) return fallback;
   let sub = null;
   const raw = slash < 0 ? '' : h.slice(slash + 1);
   if (raw !== '' && SUB_TABS.has(tab)) {
@@ -426,13 +443,15 @@ export function linesToList(text) {
 }
 
 const DEVICE_STATE_TEXT = { pending: '대기', approved: '승인됨', rejected: '거절됨', released: '해제됨' };
+const DEVICE_AS_TEXT = { staff: '직원으로', office: '개통실로', admin: '관리자로' };
 
-/** 기기 글: '브라우저 · 대기' · '공용 폰 · 승인됨'. */
+/** 기기 글: '브라우저 · 대기' · '공용 폰 · 승인됨'. PC 줄의 `as`(가장 최근 역할)가 있으면 ' · 직원으로' 꼴을 붙여요. */
 export function deviceText(device) {
   let kind;
   if (device.kind === 'pc') kind = '브라우저';
   else kind = device.shared ? '공용 폰' : '폰';
-  return `${kind} · ${DEVICE_STATE_TEXT[device.state] || device.state}`;
+  const tail = DEVICE_AS_TEXT[device.as] ? ` · ${DEVICE_AS_TEXT[device.as]}` : '';
+  return `${kind} · ${DEVICE_STATE_TEXT[device.state] || device.state}${tail}`;
 }
 
 /** 기기 줄의 단추(차례대로): 'approve' · 'reject' · 'share' · 'release'. 거절된 줄도 해제할 수 있어요. */
