@@ -346,3 +346,52 @@ test('ui_calls_are_known: ui/inv의 call(\'inv_…\') 이름이 모두 등록돼
     assert.ok(new RegExp(`\\b${name}:`).test(fake), `${name}: fake-tauri.js에 없어요`);
   }
 });
+
+// ── 판매 ① 안내서(켜는 날 · 직원 로그인 · 폰 [상담]) ──
+
+function sales1Texts() {
+  const { INVENTORY, screens } = stage2Texts();
+  const guide = readFileSync(join(INVENTORY, 'docs/판매1-안내.md'), 'utf8');
+  return { INVENTORY, guide, screens };
+}
+
+test('sales1_guide_buttons_exist: 판매 ① 안내서의 **[단추]**·칸 제목은 화면 글에 그대로 있어요', () => {
+  const { guide, screens } = sales1Texts();
+  const labels = [...guide.matchAll(/\*\*\[([^\]]+)\]\*\*/g)].map((m) => m[1]).filter((l) => l !== '이렇게');
+  assert.ok(labels.length > 15, `단추가 너무 적어요: ${labels.length}`);
+  for (const label of labels) {
+    for (const part of label.split('→').map((x) => x.trim())) {
+      assert.ok(screens.includes(part), `화면에 없는 단추: [${label}]`);
+    }
+  }
+  // [자료] 탭 칸 제목(① 받기 · ② 달라진 것 · ③ 제로노트 주소 · ⑬ 파일로 넣기)
+  for (const m of guide.matchAll(/\*\*([①②③⑬] [^*]+)\*\*/g)) {
+    assert.ok(screens.includes(m[1]), `화면에 없는 칸 제목: ${m[1]}`);
+  }
+});
+
+test('sales1_guide_facts: 안내서의 글은 화면·서버·출퇴근 글과 같아요', () => {
+  const { INVENTORY, guide, screens } = sales1Texts();
+  const attendance = readFileSync(join(INVENTORY, '../attendance/Code.gs'), 'utf8');
+  const alert = attendance.match(/sales_fail: \{ t: '([^']+)'/)[1];
+  assert.ok(guide.includes(`'${alert}'`), '받기 실패 알림 글');
+  for (const said of ['성공', '일부 어제 자료', '받는 중이에요 · 3초마다 다시 봐요', '관리자 승인을 기다리고 있어요', '아직 받은 자료가 없어요', '매일 오전 9시 15분']) {
+    assert.ok(guide.includes(said), `안내서에 없음: ${said}`);
+    assert.ok(screens.includes(said), `화면에 없음: ${said}`);
+  }
+  assert.ok(screens.includes('브라우저 · 대기') && screens.includes('직원으로'), '승인 줄 글');
+  assert.ok(guide.includes("'브라우저 · 대기 · 직원으로'"), '승인 줄 글(안내서)');
+});
+
+test('sales1_guide_safe: 판매 ① 안내서에 진짜 주소·긴 숫자·개발 낱말이 없고 1단계 안내서에서 가요', () => {
+  const { INVENTORY, guide } = sales1Texts();
+  for (const bad of ['cargo', '터미널', '명령 프롬프트', 'update_key']) assert.ok(!guide.includes(bad), bad);
+  assert.ok(!guide.toLowerCase().includes('powershell'));
+  for (const m of guide.matchAll(/https?:\/\/([^\s/)\]`'":]+)/g)) {
+    assert.ok(['127.0.0.1', 'inv.example.com', 'example.com'].includes(m[1]), m[0]);
+  }
+  assert.ok(!/\d{15}/.test(guide), '15자리 넘는 숫자');
+  for (const rel of ['README.md', 'docs/1단계-앱-안내.md', 'docs/1단계-설치-안내.md', 'docs/2단계-안내.md']) {
+    assert.ok(readFileSync(join(INVENTORY, rel), 'utf8').includes('판매1-안내.md'), `${rel}의 링크`);
+  }
+});
