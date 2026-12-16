@@ -682,3 +682,193 @@ export function changeText(line) {
     text: String(line.text ?? ''),
   };
 }
+
+// ── 판매 ① [자료] 관리 값 고치기(3C Task 8) ──
+
+const ROW_CARS = ['SK', 'KT', 'LG'];
+/** 약속 1-2 `set`·`note`의 이름(서버 admin_vals.rs와 같은 차례). */
+export const SET_NAMES = ['주요요금제 5G', '주요요금제 LTE', '주요요금제 키즈', '주요요금제 워치', '주요요금제 태블릿',
+  '추가지원금 모바일', '추가지원금 세컨', '보험 기본', '새 항목 보이기'];
+export const NOTE_NAMES = ['요금제 유지일', '부가 해지 가능일', '인터넷TV 유지일'];
+/** 약속 1-2의 아홉 키(이 차례로 넣어요). */
+export const ADMIN_KEYS = ['set', 'note', 'hide', 'adds', 'insfix', 'combos', 'cardx', 'xdev', 'xsup'];
+
+const col = (n, t = 'text', extra = {}) => ({ n, t, ...extra });
+const carCol = () => col('통신사', 'pick', { o: ROW_CARS });
+const named = () => [col('이름', 'fixed'), col('SK'), col('KT'), col('LG')];
+
+/**
+ * 표마다 칸: n 이름, t 종류(text 글 · fixed 고정 글 · pick 고르기(o) · int 정수 · intOrNull 빈 칸 = null ·
+ * bool 체크 · speed 빈 칸 = null/숫자/글 · money 빈 칸 = ''/숫자), def는 새 줄의 처음 값.
+ */
+export const GRID_COLS = {
+  adds: [carCol(), col('칸', 'pick', { o: ['부가1', '부가2', '부가3'] }), col('이름'), col('월요금', 'int'),
+    col('기본', 'bool', { def: 'false' }), col('보이기', 'bool', { def: 'true' })],
+  combos: [carCol(), col('결합명'), col('조건'), col('100M', 'speed'), col('200M', 'speed'), col('500M', 'speed'),
+    col('1G', 'speed'), col('10G', 'speed'), col('기타 할인'), col('비고'), col('확인일'), col('사용', 'bool', { def: 'true' })],
+  xdev: [carCol(), col('구분', 'pick', { o: ['5G', 'LTE', '키즈', '워치', '태블릿'] }), col('제조사'), col('펫네임'),
+    col('모델명'), col('출고가', 'int'), col('출시일')],
+  xsup: [carCol(), col('단말'), col('요금제 칸'), col('번호이동', 'int'), col('기변', 'intOrNull'), col('신규', 'intOrNull'),
+    col('정확한 이름', 'bool', { def: 'false' })],
+  cardx: [col('카드'), col('신청 주소')],
+  insfix: [col('보험', 'fixed'), col('계열'), col('보장'), col('기종'), col('출고가 아래', 'money'), col('출고가 위', 'money')],
+  set: named(),
+  note: named(),
+};
+
+const NAMED_CARS = ['SKT', 'KT', 'LGUPLUS'];
+
+function cellText(v) {
+  if (v === null || v === undefined) return '';
+  if (typeof v === 'boolean') return v ? 'true' : 'false';
+  return String(v);
+}
+
+/**
+ * 관리 값 → 표 줄(모두 글). `insfix`는 `keys`(보험 `통신사|이름` 전부)가 있으면 그 줄 모두를 만들고 고친 칸만 채워요.
+ * `set`·`note`는 약속 1-2의 이름 전부(값이 없는 이름은 빈 칸).
+ */
+export function gridRows(key, value, keys) {
+  const v = value ?? (key === 'set' || key === 'note' || key === 'insfix' || key === 'cardx' ? {} : []);
+  if (key === 'set' || key === 'note') {
+    return (key === 'set' ? SET_NAMES : NOTE_NAMES).map(n => [n, ...NAMED_CARS.map(c => cellText(v[n] && v[n][c]))]);
+  }
+  if (key === 'cardx') return Object.entries(v).map(([k, urls]) => [k, cellText(Array.isArray(urls) ? urls[0] : urls)]);
+  if (key === 'insfix') {
+    const list = keys ? [...keys, ...Object.keys(v).filter(k => !keys.includes(k))] : Object.keys(v);
+    return list.map(k => [k, ...Array.from({ length: 5 }, (_, i) => cellText(v[k] ? v[k][i] : ''))]);
+  }
+  const cols = GRID_COLS[key];
+  return v.map(r => cols.map((_, i) => cellText(r[i])));
+}
+
+/** 받침이 있으면 '이', 없으면 '가'(한글이 아닌 끝 글자는 '이(가)'). */
+function iga(word) {
+  const c = word.charCodeAt(word.length - 1);
+  if (c < 0xac00 || c > 0xd7a3) return '이(가)';
+  return (c - 0xac00) % 28 ? '이' : '가';
+}
+
+/** 칸 하나 글 → 값. 틀리면 { error }. */
+function cellValue(c, text, line) {
+  const t = String(text ?? '').trim();
+  const bad = what => ({ error: `${line}번째 줄 ${c.n}${iga(c.n)} ${what}` });
+  switch (c.t) {
+    case 'pick':
+      return c.o.includes(t) ? { v: t } : bad(`${c.o.join('·')} 중 하나가 아니에요`);
+    case 'int': {
+      const n = parseMoney(t);
+      if (n === null) return bad('비었어요');
+      return Number.isNaN(n) ? bad('숫자가 아니에요') : { v: n };
+    }
+    case 'intOrNull': {
+      const n = parseMoney(t);
+      return Number.isNaN(n) ? bad('숫자가 아니에요') : { v: n };
+    }
+    case 'money': {
+      const n = parseMoney(t);
+      if (n === null) return { v: '' };
+      return Number.isNaN(n) ? bad('숫자가 아니에요') : { v: n };
+    }
+    case 'speed': {
+      const n = parseMoney(t);
+      if (n === null) return { v: null };
+      return { v: Number.isNaN(n) ? t : n };
+    }
+    case 'bool':
+      return { v: t === 'true' };
+    default:
+      return { v: t };
+  }
+}
+
+/** 고칠 수 있는 칸이 모두 빈 줄인지(bool 칸·고정 칸은 보지 않아요). */
+function blankRow(cols, r) {
+  return cols.every((c, i) => c.t === 'fixed' || c.t === 'bool' || (c.t === 'pick' && !r[i]) || String(r[i] ?? '').trim() === '');
+}
+
+/** 표 줄 → 관리 값 { value } 또는 첫 틀린 칸의 { error }. 빈 줄은 빼요. */
+export function gridValue(key, rows) {
+  const cols = GRID_COLS[key];
+  const out = [];
+  for (let i = 0; i < rows.length; i += 1) {
+    const r = rows[i];
+    if (blankRow(cols, r)) continue;
+    const vals = [];
+    for (let j = 0; j < cols.length; j += 1) {
+      const got = cellValue(cols[j], r[j], i + 1);
+      if (got.error) return { error: got.error };
+      vals.push(got.v);
+    }
+    out.push([i + 1, vals]);
+  }
+  if (key === 'set' || key === 'note') {
+    const value = {};
+    for (const [, [n, ...cars]] of out) value[n] = Object.fromEntries(NAMED_CARS.map((c, k) => [c, cars[k]]));
+    return { value };
+  }
+  if (key === 'cardx') {
+    const value = {};
+    for (const [line, [k, url]] of out) {
+      if (!k) return { error: `${line}번째 줄 카드가 비었어요` };
+      if (url) value[k] = [url];
+    }
+    return { value };
+  }
+  if (key === 'insfix') return { value: Object.fromEntries(out.map(([, [k, ...cells]]) => [k, cells])) };
+  return { value: out.map(([, vals]) => vals) };
+}
+
+const HIDE_CAR = { SKT: 'SK', KT: 'KT', LGUPLUS: 'LG' };
+const HIDE_WCAR = { SKB: 'SKT', KT: 'KT', LGUPLUS: 'LG U+' };
+const WIRED_TYPE = { INTERNET: '인터넷', WIFI: '와이파이', TV: 'TV', SETTOP: '셋톱', PHONE: '집전화' };
+
+/**
+ * 보이기·숨기기 목록: 자료 묶음의 그 종류·통신사 항목을 숨김 키(약속 1-2 `hide`)와 글로.
+ * `car`는 SKT·KT·LGUPLUS, 유선은 SKB·KT·LGUPLUS(키 앞은 사본 WCAR 이름).
+ */
+export function hideItems(snap, kind, car) {
+  const out = [];
+  const seen = new Set();
+  const put = (key, label) => {
+    if (seen.has(key)) return;
+    seen.add(key);
+    out.push({ key, label });
+  };
+  if (!snap) return out;
+  if (kind === '유선') {
+    const w = (snap.wired || {})[car] || {};
+    const pre = HIDE_WCAR[car] || car;
+    for (const [type, list] of Object.entries(w)) {
+      for (const p of list || []) put(`${pre}|${p[0]}`, `${WIRED_TYPE[type] || type} · ${p[1]}`);
+    }
+    return out;
+  }
+  const C = (snap.car || {})[car] || {};
+  const cs = HIDE_CAR[car] || car;
+  if (kind === '단말') for (const d of C.devs || []) put(`${cs}|${d[0]}`, `${d[1]} (${d[0]})`);
+  if (kind === '요금제') for (const p of C.plans || []) put(`${cs}|${p[1]}`, p[1]);
+  if (kind === '보험') for (const x of C.ins || []) put(`${cs}|${x[0]}`, x[0]);
+  if (kind === '부가') for (const x of C.sups || []) put(`${cs}|${x[0]}`, x[0]);
+  if (kind === '카드') {
+    const cards = C.cards || {};
+    for (const r of cards.pre || []) put(`${cs}|제휴카드|${r[1]}`, `제휴카드 · ${r[1]}`);
+    for (const r of cards.post || []) put(`${cs}|DC카드|${r[1]}`, `DC카드 · ${r[1]}`);
+  }
+  return out;
+}
+
+/** [파일로 넣기]: JSON 글 → 키 차례(약속 1-2 표)대로 { puts: [[키, 값]] } 또는 { error }. 값 검사는 서버가 해요. */
+export function importAdmin(text) {
+  let v;
+  try {
+    v = JSON.parse(text);
+  } catch {
+    return { error: 'JSON 파일이 아니에요' };
+  }
+  if (v === null || typeof v !== 'object' || Array.isArray(v)) return { error: 'JSON 파일이 아니에요' };
+  for (const k of Object.keys(v)) if (!ADMIN_KEYS.includes(k)) return { error: `모르는 항목이 있어요: ${k}` };
+  const puts = ADMIN_KEYS.filter(k => Object.prototype.hasOwnProperty.call(v, k)).map(k => [k, v[k]]);
+  if (!puts.length) return { error: '넣을 항목이 없어요' };
+  return { puts };
+}

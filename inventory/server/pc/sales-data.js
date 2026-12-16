@@ -4,8 +4,9 @@ import { api } from './api.js';
 import { prepare } from './sales-calc.js';
 import { needCheck } from './sales-text.js';
 
-/** 지금 자료. `D`는 `prepare` 결과, `id`·`rev`는 받은 자료 판·관리 값 판, `lastError`는 마지막 실패. */
-export const sales = { D: null, id: null, rev: null, checkedAt: 0, lastError: null };
+/** 지금 자료. `D`는 `prepare` 결과, `snap`은 받은 자료 묶음(1-1, [자료] 관리 값 고치기가 읽어요), `id`·`rev`는 받은 자료 판·관리 값 판,
+ *  `lastError`는 마지막 실패. */
+export const sales = { D: null, snap: null, id: null, rev: null, checkedAt: 0, lastError: null };
 
 let snap = null;
 let values = null;
@@ -35,6 +36,7 @@ async function fetchBoth() {
     if (changed) D = prepare(nextSnap, nextValues);
     snap = nextSnap;
     values = nextValues;
+    sales.snap = nextSnap;
     sales.id = d.id;
     sales.rev = a.rev;
     sales.D = D;

@@ -1,9 +1,11 @@
 // PC 화면 끝에서 끝 시험(로컬에서만): 시험 서버를 띄우고 헤드리스 Chromium으로 로그인 → 승인 → 묶음 보기 →
-// [빼기] → [이름 붙이기] → [확인] → 모델 표 → 2단계 탭(재고 현황·이동·재고조사·한 대 버튼) → 판매 ① [상담] 입력 칸·결과(금액·3사 비교·변경 계획·견적 문구)·정보(사진·요금제·카드)·새 자료 알림·즐겨찾기·[자료] 탭·직원 로그인을 해 보며, 나쁜 글이
+// [빼기] → [이름 붙이기] → [확인] → 모델 표 → 2단계 탭(재고 현황·이동·재고조사·한 대 버튼) → 판매 ① [상담] 입력 칸·결과(금액·3사 비교·변경 계획·견적 문구)·정보(사진·요금제·카드)·새 자료 알림·즐겨찾기·[자료] 탭(관리 값 고치기)·직원 로그인을 해 보며, 나쁜 글이
 // 글자 그대로만 보이고 CSP 위반·화면 오류가 없는지 봐요. 끝 상태: 성공 0, 실패 1, Playwright 없음 2. Playwright를 설치하지 않아요(이미 깔린 것만 써요).
 'use strict';
 
 const path = require('node:path');
+const fs = require('node:fs');
+const os = require('node:os');
 const readline = require('node:readline');
 const { spawn } = require('node:child_process');
 
@@ -588,6 +590,81 @@ async function main() {
     check((await sdAdmin.page.locator('#app .error').count()) === 0, '관리자 [자료]에 오류 글이 보여요');
     await closeChecked(sdAdmin.context, sdAdmin.page, '자료 관리자');
     check((await page.locator('#app .error').count()) === 0, '[자료]에 오류 글이 보여요');
+
+    step = '18. sales admin: [자료] 관리 값 고치기(숨기기 · 숫자 칸 · 직접 단말 · 파일로 넣기)';
+    const sa = await openPage(browser, errors);
+    let addsPuts = 0;
+    sa.page.on('request', r => {
+      if (r.method() === 'PUT' && r.url().includes('/pc/api/sales/admin/adds')) addsPuts += 1;
+    });
+    await sa.page.goto(`${base}/pc`);
+    await sa.page.getByRole('button', { name: '관리자' }).click();
+    await sa.page.getByLabel('관리자 비밀번호').fill('735190');
+    await sa.page.getByRole('button', { name: '로그인' }).click();
+    await sa.page.getByRole('link', { name: '자료', exact: true }).click();
+    const hideFirst = sa.page.locator('#sdHide ul.sd-hide li label').first();
+    await hideFirst.waitFor();
+    const hideLabel = (await hideFirst.textContent()).trim();
+    const hideCode = (hideLabel.match(/\(([^)]+)\)$/) || [])[1];
+    check(Boolean(hideCode), `숨기기 첫 줄 글이 '${hideLabel}'예요`);
+    const saDevq = sa.page.locator('#devq');
+    const devCount = async q => {
+      await sa.page.getByRole('link', { name: '상담', exact: true }).click();
+      await saDevq.waitFor();
+      await saDevq.fill('');
+      await saDevq.pressSequentially(q);
+      return sa.page.locator('.cs-list .cs-list-item').count();
+    };
+    check((await devCount(hideCode)) > 0, '숨기기 전에 그 단말이 상담 목록에 없어요');
+    await sa.page.getByRole('link', { name: '자료', exact: true }).click();
+    await hideFirst.waitFor();
+    await sa.page.locator('#sdHide ul.sd-hide li input[type="checkbox"]').first().uncheck();
+    await sa.page.locator('#sdHide').getByRole('button', { name: '저장' }).click();
+    await sa.page.waitForFunction(() => document.getElementById('sdHideMsg').textContent === '저장했어요');
+    check((await sa.page.locator('#sdHide .row .sub').textContent()).endsWith('1개 숨김'), '숨김 수 글이 1개가 아니에요');
+    check((await devCount(hideCode)) === 0, '숨긴 단말이 상담 목록에 보여요');
+    await sa.page.getByRole('link', { name: '자료', exact: true }).click();
+    const addsGrid = sa.page.locator('#sdAdds table.grid tbody tr');
+    await sa.page.locator('#sdAdds').getByRole('button', { name: '줄 더하기' }).waitFor();
+    await sa.page.locator('#sdAdds').getByRole('button', { name: '줄 더하기' }).click();
+    const addRow = addsGrid.last();
+    await addRow.locator('select').nth(0).selectOption('SK');
+    await addRow.locator('select').nth(1).selectOption('부가1');
+    await addRow.getByLabel('이름', { exact: true }).fill('시험 부가');
+    await addRow.getByLabel('월요금', { exact: true }).fill('abc');
+    await sa.page.locator('#sdAdds').getByRole('button', { name: '저장' }).click();
+    await sa.page.waitForFunction(() => document.getElementById('sdAddsMsg').textContent !== '');
+    check((await sa.page.locator('#sdAddsMsg').textContent()).endsWith('월요금이 숫자가 아니에요'), '숫자가 아닌 월요금에 오류 글이 없어요');
+    check(addsPuts === 0, '틀린 표인데 서버를 불렀어요');
+    const xdevRows = sa.page.locator('#sdXdev table.grid tbody tr');
+    check((await xdevRows.first().getByLabel('펫네임', { exact: true }).inputValue()) === '<img src=x onerror=window.__gp_pwned=6>폰',
+      '나쁜 펫네임이 글자 그대로가 아니에요');
+    await sa.page.locator('#sdXdev').getByRole('button', { name: '줄 더하기' }).click();
+    const xRow = xdevRows.last();
+    await xRow.locator('select').nth(0).selectOption('SK');
+    await xRow.locator('select').nth(1).selectOption('5G');
+    await xRow.getByLabel('제조사', { exact: true }).fill('삼성');
+    await xRow.getByLabel('펫네임', { exact: true }).fill('시험폰');
+    await xRow.getByLabel('모델명', { exact: true }).fill('SM-T000N');
+    await xRow.getByLabel('출고가', { exact: true }).fill('990,000');
+    await xRow.getByLabel('출시일', { exact: true }).fill('2026-12-01');
+    await sa.page.locator('#sdXdev').getByRole('button', { name: '저장' }).click();
+    await sa.page.waitForFunction(() => document.getElementById('sdXdevMsg').textContent !== '');
+    check((await sa.page.locator('#sdXdevMsg').textContent()) === '저장했어요', `직접 단말 저장 글이 '${await sa.page.locator('#sdXdevMsg').textContent()}'예요`);
+    check((await devCount('SM-T000N')) > 0, '직접 넣은 단말이 상담 목록에 없어요');
+    await sa.page.getByRole('link', { name: '자료', exact: true }).click();
+    const importFile = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'gp-sales-')), 'admin.json');
+    fs.writeFileSync(importFile, JSON.stringify({ adds: [['SK', '부가1', '파일 부가', 1000, true, true]] }));
+    await sa.page.locator('#sdFile').waitFor({ state: 'attached' });
+    await sa.page.locator('#sdFile').setInputFiles(importFile);
+    const askImport = sa.page.locator('dialog[open]');
+    await askImport.getByText('관리 값 1가지를 파일 값으로 바꿀까요?').waitFor();
+    await askImport.getByRole('button', { name: '예' }).click();
+    await sa.page.waitForFunction(() => document.getElementById('sdImportMsg').textContent === '1가지를 넣었어요');
+    await sa.page.waitForFunction(() => document.querySelectorAll('#sdAdds table.grid tbody tr').length === 1);
+    check((await addsGrid.first().getByLabel('이름', { exact: true }).inputValue()) === '파일 부가', '파일로 넣은 부가가 표에 없어요');
+    check((await sa.page.locator('#app .error').count()) === 0, '관리 값 화면에 오류 글이 보여요');
+    await closeChecked(sa.context, sa.page, '관리 값 관리자');
 
     step = '12. staff login: 직원은 승인 뒤 [상담] 탭 하나';
     await server.command('door person 직원가 246813 다산');

@@ -1,8 +1,11 @@
-// [자료] 탭(판매 ①, 개통실·관리자): ① 받기 ② 달라진 것 ③ 제로노트 주소(관리자만).
+// [자료] 탭(판매 ①, 개통실·관리자): ① 받기 ② 달라진 것, 관리자만 ③ 제로노트 주소 ④~⑫ 관리 값 고치기 ⑬ 파일로 넣기.
 // 마디마다 따로 읽고 따로 다시 그려요(한 마디가 실패해도 나머지는 보여요). 서버 글은 모두 글 마디로만 넣어요.
 import { api } from './api.js';
-import { h, clear } from './dom.js';
-import { runText, changeText } from './logic.js';
+import { h, clear, askYes } from './dom.js';
+import { runText, changeText, GRID_COLS, gridRows, gridValue, hideItems, importAdmin } from './logic.js';
+import { gridEditor } from './sales-grid.js';
+import { sales, load } from './sales-data.js';
+import { prepare } from './sales-calc.js';
 
 /** 받는 중이면 받기 기록을 다시 보는 간격. */
 const POLL_MS = 3000;
@@ -63,6 +66,214 @@ function changesTable(lines) {
 function runOption(r) {
   const t = runText(r, 0);
   return `${t.when} · ${t.result} · 달라진 것 ${r.changes ?? 0}줄`;
+}
+
+/** ④~⑫ 표 마디: [id, 제목, 키, 설명]. ⑥ 보이기·숨기기와 ⑬ 파일로 넣기는 따로 그려요. */
+const GRID_SECTIONS = [
+  ['sdSet', '④ 통신사별 기본값', 'set', '주요 요금제는 요금제 이름 일부나 월요금, 추가지원금은 금액(예: 15만), 보험 기본은 보험 계열, 새 항목 보이기는 Y·N(빈 칸은 Y)이에요.'],
+  ['sdNote', '⑤ 날 수', 'note', '고객 안내에 쓰는 날 수예요. 숫자만 적어요.'],
+  ['sdAdds', '⑦ 부가서비스 칸', 'adds', '자료에 있는 부가는 월요금을 자료 값으로 맞춰요. 보이기를 끄면 상담에서 빠져요.'],
+  ['sdIns', '⑧ 보험 분류', 'insfix', '흐린 글은 자동으로 정한 값이에요. 바꿀 칸만 적고, 비우면 자동 값을 써요.'],
+  ['sdCombos', '⑨ 결합 할인 표', 'combos', '속도 칸은 금액(원) 또는 30% 꼴, 없으면 비워요. 사용을 끄면 상담에서 빠져요.'],
+  ['sdCardx', '⑩ 카드 신청 주소', 'cardx', '카드는 통신사|제휴카드|이름(또는 DC카드) 꼴이에요. 주소를 비우면 자료의 주소를 써요.'],
+  ['sdXdev', '⑪ 직접 넣는 단말', 'xdev', '제로노트에 없는 단말을 직접 넣어요. 출고가는 원이에요.'],
+  ['sdXsup', '⑫ 직접 넣는 공시', 'xsup', '단말은 모델명이나 펫네임, 요금제 칸은 이름 일부나 월요금(비우면 모든 요금제)이에요.'],
+];
+
+const HIDE_KINDS = ['단말', '요금제', '카드', '보험', '부가', '유선'];
+const HIDE_CARS = [['SKT', 'SK'], ['KT', 'KT'], ['LGUPLUS', 'LG']];
+const HIDE_WCARS = [['SKB', 'SK 유선'], ['KT', 'KT 유선'], ['LGUPLUS', 'LG 유선']];
+
+const cellText = v => (v === null || v === undefined ? '' : String(v));
+
+/** ⑧ 보험 줄: 자료의 보험 전부(insfix·숨김 없이 계산한 자동 값을 흐린 글로) + 자료에 없는 고친 줄. */
+function insRows(vals) {
+  let auto = [];
+  if (sales.snap) {
+    try {
+      auto = prepare(sales.snap, { ...vals, insfix: {}, hide: { ...(vals.hide || {}), 보험: [] } }).adm.ins;
+    } catch {
+      auto = [];
+    }
+  }
+  const keyOf = r => `${r[0]}|${r[2]}`;
+  const phOf = new Map(auto.map(r => [keyOf(r), ['', cellText(r[1]), cellText(r[3]), cellText(r[4]), cellText(r[5]), cellText(r[6])]]));
+  const rows = gridRows('insfix', vals.insfix, auto.map(keyOf));
+  return { rows, ph: rows.map(r => phOf.get(r[0]) || null) };
+}
+
+/** 관리자만: ④~⑬. 관리 값은 GET sales/admin으로 한 번 읽고, 저장한 키만 바꿔 그 마디를 다시 그려요. */
+function adminSections() {
+  let vals = {};
+  const saveKey = async (key, value, msg) => {
+    try {
+      await api('PUT', `/sales/admin/${key}`, { value });
+    } catch (e) {
+      msg.textContent = e.message;
+      return false;
+    }
+    vals[key] = value;
+    // 상담 화면이 새 값으로 계산하도록 자료를 다시 받은 뒤에 '저장했어요'를 보여요.
+    await load({ force: true });
+    msg.textContent = '저장했어요';
+    return true;
+  };
+
+  const grids = GRID_SECTIONS.map(([id, title, key, note]) => {
+    const sec = section(id, title, async (body, msg) => {
+      let rows = gridRows(key, vals[key]);
+      let ph = null;
+      if (key === 'insfix') ({ rows, ph } = insRows(vals));
+      const fixedRows = key === 'set' || key === 'note' || key === 'insfix';
+      body.append(h('p', { class: 'sub' }, note));
+      if (key === 'insfix' && !rows.length) {
+        body.append(h('p', { class: 'empty' }, '자료를 아직 받지 않아서 보험 줄이 없어요'));
+        return;
+      }
+      body.append(gridEditor({
+        cols: GRID_COLS[key], rows, ph, fixedRows,
+        onSave: async r => {
+          const g = gridValue(key, r);
+          if (g.error) {
+            msg.textContent = g.error;
+            return;
+          }
+          if (await saveKey(key, g.value, msg)) sec.reload();
+        },
+      }));
+    });
+    return sec;
+  });
+
+  const hide = section('sdHide', '⑥ 보이기·숨기기', async (body, msg) => {
+    const kind = h('select', { id: 'sdHideKind', 'aria-label': '종류' }, HIDE_KINDS.map(k => h('option', { value: k }, k)));
+    const car = h('select', { id: 'sdHideCar', 'aria-label': '통신사' });
+    const find = h('input', { id: 'sdHideFind', type: 'text', autocomplete: 'off', placeholder: '찾기', 'aria-label': '찾기' });
+    const list = h('ul', { class: 'checks sd-hide' });
+    const count = h('span', { class: 'sub' });
+    let items = [];
+    const pending = new Map();
+    const hiddenNow = () => new Set(((vals.hide || {})[kind.value]) || []);
+    const fillCars = () => {
+      clear(car);
+      for (const [v, t] of kind.value === '유선' ? HIDE_WCARS : HIDE_CARS) car.append(h('option', { value: v }, t));
+    };
+    const draw = () => {
+      clear(list);
+      const hid = hiddenNow();
+      const q = find.value.trim().toLowerCase();
+      const visible = it => (pending.has(it.key) ? pending.get(it.key) : !hid.has(it.key));
+      for (const it of items) {
+        if (q && !it.label.toLowerCase().includes(q)) continue;
+        const box = h('input', { type: 'checkbox', checked: visible(it), 'aria-label': `보이기 ${it.label}` });
+        box.addEventListener('change', () => {
+          pending.set(it.key, box.checked);
+          countText();
+        });
+        list.append(h('li', {}, h('label', { class: 'inline' }, box, ` ${it.label}`)));
+      }
+      if (!items.length) list.append(h('li', { class: 'empty' }, sales.snap ? '이 종류·통신사 항목이 없어요' : '자료를 아직 받지 않아서 목록이 없어요'));
+      countText();
+    };
+    const countText = () => {
+      const hid = hiddenNow();
+      const n = items.filter(it => !(pending.has(it.key) ? pending.get(it.key) : !hid.has(it.key))).length;
+      count.textContent = `${items.length}개 중 ${n}개 숨김`;
+    };
+    const pick = () => {
+      pending.clear();
+      items = hideItems(sales.snap, kind.value, car.value);
+      draw();
+    };
+    kind.addEventListener('change', () => {
+      fillCars();
+      pick();
+    });
+    car.addEventListener('change', pick);
+    find.addEventListener('input', draw);
+    const save = async () => {
+      const set = hiddenNow();
+      for (const it of items) {
+        const show = pending.has(it.key) ? pending.get(it.key) : !set.has(it.key);
+        if (show) set.delete(it.key);
+        else set.add(it.key);
+      }
+      const value = { ...(vals.hide || {}), [kind.value]: [...set] };
+      if (await saveKey('hide', value, msg)) {
+        pending.clear();
+        draw();
+      }
+    };
+    fillCars();
+    body.append(
+      h('p', { class: 'sub' }, '끄면 상담 화면에서 빠져요. 다른 종류·통신사로 바꾸기 전에 [저장]을 눌러요.'),
+      h('div', { class: 'row' }, kind, car, find, count),
+      list,
+      h('div', { class: 'row' }, h('button', { type: 'button', class: 'primary', on: { click: save } }, '저장')));
+    pick();
+  });
+
+  const reloadAll = async () => {
+    vals = (await api('GET', '/sales/admin')).values || {};
+    await Promise.all([hide.reload(), ...grids.map(g => g.reload())]);
+  };
+
+  const importer = section('sdImport', '⑬ 파일로 넣기', async (body, msg) => {
+    const file = h('input', { id: 'sdFile', type: 'file', 'aria-label': '관리 값 파일' });
+    file.accept = '.json,application/json';
+    file.addEventListener('change', async () => {
+      const f = file.files && file.files[0];
+      if (!f) return;
+      let text = '';
+      try {
+        text = await f.text();
+      } catch {
+        msg.textContent = '파일을 읽지 못했어요';
+        return;
+      } finally {
+        file.value = '';
+      }
+      const got = importAdmin(text);
+      if (got.error) {
+        msg.textContent = got.error;
+        return;
+      }
+      if (!(await askYes(`관리 값 ${got.puts.length}가지를 파일 값으로 바꿀까요?`))) return;
+      let done = 0;
+      for (const [key, value] of got.puts) {
+        try {
+          await api('PUT', `/sales/admin/${key}`, { value });
+        } catch (e) {
+          msg.textContent = `${key}에서 멈췄어요: ${e.message}${done ? ` (앞의 ${done}가지는 넣었어요)` : ''}`;
+          if (done) await reloadAll().catch(() => {});
+          load({ force: true });
+          return;
+        }
+        done += 1;
+      }
+      await load({ force: true });
+      msg.textContent = `${done}가지를 넣었어요`;
+      await reloadAll().catch(e => {
+        msg.textContent = e.message;
+      });
+    });
+    body.append(
+      h('p', { class: 'sub' }, '가게 처음 값 파일(.json)을 골라 한 번에 넣어요. 파일에 있는 항목만 바뀌어요.'),
+      h('div', { class: 'row' }, h('label', { for: 'sdFile', class: 'inline' }, '파일 고르기'), file));
+  });
+
+  return {
+    els: [grids[0].el, grids[1].el, hide.el, ...grids.slice(2).map(g => g.el), importer.el],
+    reload: async () => {
+      importer.reload();
+      try {
+        await load();
+      } catch {
+        // 자료가 없어도 관리 값은 고칠 수 있어요.
+      }
+      await reloadAll();
+    },
+  };
 }
 
 export async function renderSalesData(root, ctx) {
@@ -170,8 +381,11 @@ export async function renderSalesData(root, ctx) {
           h('button', { type: 'button', class: 'primary', on: { click: save } }, '저장')),
         h('p', { class: 'sub' }, '사이트 주소만 적어요. 이 주소는 서버에만 저장돼요. 비우고 저장하면 받기를 꺼요.'));
     });
-    root.append(source.el);
-    await Promise.all([runs.reload(), changes.reload(), source.reload()]);
+    const parts = adminSections();
+    root.append(source.el, h('h2', { class: 'sd-title' }, '관리 값 고치기(관리자)'), ...parts.els);
+    await Promise.all([runs.reload(), changes.reload(), source.reload(), parts.reload().catch(e => {
+      root.append(h('p', { class: 'error' }, e.message));
+    })]);
   } else {
     await Promise.all([runs.reload(), changes.reload()]);
   }

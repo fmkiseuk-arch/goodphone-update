@@ -1,6 +1,7 @@
 // PC 화면 논리 시험(노드 내장 `node:test`). DOM을 쓰지 않는 `logic.js`만 봐요. 시험 값은 모두 지어낸 것이에요.
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import {
   titleFor, splitNumbers, fmtWon, parseMoney, fmtKst, fmtAgo, copyNumbers, confirmState,
   retryText, tabsFor, parseHash, shouldLogout, defaultTab, headTitle,
@@ -10,7 +11,7 @@ import {
   moveStateText, moveCountText, resultText, checkKindText, checkCanDone, checkDetailText, checkUnitsText,
   unitButtons, stocktakeCountsText, stocktakePendingText, extraNowText,
   statusRows, replacesQuestion, linesToList, deviceText, importText, addressText, deviceActions,
-  runText, changeText,
+  runText, changeText, GRID_COLS, gridRows, gridValue, hideItems, importAdmin,
 } from '../logic.js';
 
 test('titleFor: 확인 대기 수가 제목이 돼요', () => {
@@ -536,4 +537,81 @@ test('changeText: 달라진 것 한 줄(통신사 · 종류 글)', () => {
   assert.deepEqual(names, ['새 단말', '빠진 단말', '출고가', '공시', '새 요금제', '빠진 요금제', '요금제 월요금', '부가 월요금', '보험 월요금', '카드', '유선', '']);
   const more = changeText({ what: 'more', text: '외 12건' });
   assert.deepEqual(more, { car: '', what: '', name: '', text: '외 12건' });
+});
+
+const FX = JSON.parse(fs.readFileSync(new URL('./sales-fixture.json', import.meta.url), 'utf8'));
+
+test('gridValue(gridRows(v)): 표 줄로 바꿨다 되돌리면 같은 값', () => {
+  for (const key of ['adds', 'combos', 'xdev', 'xsup', 'cardx', 'insfix']) {
+    const v = FX.admin[key];
+    const rows = gridRows(key, v);
+    assert.ok(rows.every(r => r.length === GRID_COLS[key].length && r.every(c => typeof c === 'string')), key);
+    assert.deepEqual(gridValue(key, rows), { value: v }, key);
+  }
+  for (const key of ['set', 'note']) {
+    const v = FX.admin[key];
+    const want = Object.fromEntries(Object.entries(v).filter(([, o]) => ['SKT', 'KT', 'LGUPLUS'].some(c => (o[c] ?? '') !== '')));
+    assert.deepEqual(gridValue(key, gridRows(key, v)), { value: want }, key);
+  }
+});
+
+test('gridValue: 숫자 칸 · 속도 칸 · 빈 줄', () => {
+  assert.equal(gridValue('adds', [['SK', '부가1', 'x', '12a', 'true', 'true']]).error, '1번째 줄 월요금이 숫자가 아니에요');
+  assert.deepEqual(gridValue('adds', [['SK', '부가1', 'x', '1,200', 'true', 'false'], ['', '', '', '', '', '']]).value,
+    [['SK', '부가1', 'x', 1200, true, false]]);
+  const combo = sp => ['SK', '결합', '', sp, '', '', '', '', '', '', '', 'true'];
+  assert.equal(gridValue('combos', [combo('')]).value[0][3], null);
+  assert.equal(gridValue('combos', [combo('5,500')]).value[0][3], 5500);
+  assert.equal(gridValue('combos', [combo('30%')]).value[0][3], '30%');
+  assert.equal(gridValue('xdev', [['SK', '5G', '삼성', '시험폰', 'SM-T000N', '', '']]).error, '1번째 줄 출고가가 비었어요');
+  assert.deepEqual(gridValue('xsup', [['SK', 'SM-T000N', '', '300000', '', '', 'false']]).value,
+    [['SK', 'SM-T000N', '', 300000, null, null, false]]);
+  assert.equal(gridValue('xsup', [['SK', 'SM-T000N', '', '300000', 'x', '', 'false']]).error, '1번째 줄 기변이 숫자가 아니에요');
+  assert.deepEqual(gridValue('cardx', [['SK|제휴카드|카', ''], ['SK|제휴카드|드', 'https://example.com/a']]).value,
+    { 'SK|제휴카드|드': ['https://example.com/a'] });
+});
+
+test('gridRows: set은 약속 1-2의 이름 아홉 줄, 세 칸이 빈 줄은 저장할 때 빠져요', () => {
+  const v = { '새 항목 보이기': { SKT: 'N', KT: '', LGUPLUS: '' } };
+  const rows = gridRows('set', v);
+  assert.equal(rows.length, 9);
+  assert.deepEqual(rows[8], ['새 항목 보이기', 'N', '', '']);
+  assert.deepEqual(rows[0], ['주요요금제 5G', '', '', '']);
+  assert.deepEqual(gridValue('set', rows), { value: v });
+  assert.equal(gridRows('note', {}).length, 3);
+});
+
+test('gridRows(insfix, v, keys): 보험 줄 전부, 고친 칸만 채워요', () => {
+  const rows = gridRows('insfix', { 'LG|가': ['', '파손', '', '', 1000] }, ['SK|나', 'LG|가']);
+  assert.deepEqual(rows, [['SK|나', '', '', '', '', ''], ['LG|가', '', '파손', '', '', '1000']]);
+  assert.deepEqual(gridValue('insfix', rows), { value: { 'LG|가': ['', '파손', '', '', 1000] } });
+});
+
+test('hideItems: 숨김 키 모양(약속 1-2)', () => {
+  const snap = FX.snap;
+  const dev = hideItems(snap, '단말', 'SKT');
+  assert.ok(dev.length > 0 && dev.every(x => x.key.startsWith('SK|')));
+  assert.deepEqual(dev[0], { key: 'SK|SM-S931N', label: '갤럭시 S25 256GB (SM-S931N)' });
+  const cards = hideItems(snap, '카드', 'SKT');
+  assert.ok(cards.some(x => x.key.startsWith('SK|제휴카드|')));
+  assert.ok(cards.every(x => x.key.startsWith('SK|제휴카드|') || x.key.startsWith('SK|DC카드|')));
+  const wired = hideItems(snap, '유선', 'SKB');
+  assert.ok(wired.length > 0 && wired.every(x => x.key.startsWith('SKT|')));
+  assert.ok(wired.some(x => x.key === 'SKT|skb-i100' && x.label.includes('광랜 100M')));
+  assert.ok(hideItems(snap, '유선', 'LGUPLUS').every(x => x.key.startsWith('LG U+|')));
+  for (const kind of ['요금제', '보험', '부가']) {
+    const list = hideItems(snap, kind, 'LGUPLUS');
+    assert.ok(list.length > 0 && list.every(x => x.key.startsWith('LG|')), kind);
+    assert.equal(new Set(list.map(x => x.key)).size, list.length, kind);
+  }
+});
+
+test('importAdmin: 파일 글 → 키 차례대로 넣을 것', () => {
+  assert.equal(importAdmin('[]').error, 'JSON 파일이 아니에요');
+  assert.equal(importAdmin('x').error, 'JSON 파일이 아니에요');
+  assert.equal(importAdmin('null').error, 'JSON 파일이 아니에요');
+  assert.equal(importAdmin('{"zz":1}').error, '모르는 항목이 있어요: zz');
+  assert.deepEqual(importAdmin('{"adds":[],"set":{}}').puts.map(p => p[0]), ['set', 'adds']);
+  assert.deepEqual(importAdmin('{"adds":[["SK","부가1","a",1,true,true]]}').puts, [['adds', [['SK', '부가1', 'a', 1, true, true]]]]);
+  assert.equal(importAdmin('{}').error, '넣을 항목이 없어요');
 });
