@@ -3,6 +3,7 @@
 import { describe, test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import * as calc from '../sales-calc.js';
 
 const G = JSON.parse(fs.readFileSync(new URL('./sales-golden.json', import.meta.url), 'utf8'));
 const one = name => {
@@ -82,5 +83,65 @@ describe('golden sanity', () => {
       'cardTxt_', 'cardTiers_', 'cardPm_', 'combPick', 'linesOk', 'inst', 'planMatch', 'benOk', 'badM']) {
       assert.ok(Array.isArray(G.helpers[k]) && G.helpers[k].length >= 8, `도우미 ${k}`);
     }
+  });
+});
+
+/* 도우미: 정답 파일의 입력마다 사본 함수의 답과 같아야 해요(입력이 배열이면 인자로 펼쳐요) */
+describe('helpers', () => {
+  for (const [name, list] of Object.entries(G.helpers)) {
+    test(name, () => {
+      assert.equal(typeof calc[name], 'function', `${name}이 계산 파일에 없어요`);
+      for (const [input, want] of list) assert.deepEqual(calc[name](...[].concat(input)), want, JSON.stringify(input));
+    });
+  }
+
+  test('addDays: 날짜만 세요(해 넘김 · 윤년)', () => {
+    assert.equal(calc.addDays('2026-12-16', 185), '2027-06-19');
+    assert.equal(calc.addDays('2026-12-31', 1), '2027-01-01');
+    assert.equal(calc.addDays('2028-02-28', 1), '2028-02-29');
+    assert.equal(calc.addDays('2027-08-28', 185), '2028-02-29');
+  });
+
+  test('금액 글 읽기: won · unum · wonSet', () => {
+    assert.equal(calc.won(1234.5), '1,235');
+    assert.equal(calc.won('x'), '0');
+    assert.equal(calc.unum('1,234원'), 1234);
+    assert.equal(calc.unum(''), 0);
+    assert.equal(calc.wonSet('15만'), 150000);
+    assert.equal(calc.wonSet('1.5만원'), 15000);
+    assert.equal(calc.wonSet('20,000'), 20000);
+    assert.equal(calc.wonSet(''), 0);
+  });
+
+  test('글 도우미: ymdS · devNz · hasLines · kidMob · baseOf', () => {
+    assert.equal(calc.ymdS('2027-06-19'), '2027년 6월 19일');
+    assert.equal(calc.ymdS(''), '');
+    assert.equal(calc.devNz('아이폰 16 [Pro]'), 'iphone16pro');
+    assert.equal(calc.devNz('갤럭시 워치'), 'galaxywatch');
+    assert.equal(calc.hasLines([['SK', 'x', '2회선'], ['SK', 'x', '']]), true);
+    assert.equal(calc.hasLines([['SK', 'x', '모바일 월 22,000 미만']]), false);
+    assert.equal(calc.kidMob('ZEM플랜 스마트'), true);
+    assert.equal(calc.kidMob('ZEM플랜 워치'), false);
+    assert.equal(calc.baseOf('베스트 109(T 우주)(청년)'), '베스트 109');
+  });
+
+  test('단말 이름: shortPet · modelLabel · devLabel', () => {
+    assert.equal(calc.shortPet('갤럭시 S25 256GB 5G (NEW)'), '갤럭시 S25 256G');
+    assert.equal(calc.modelLabel({ code: 'SM-S931N', cap: '256GB' }), 'SM-S931N 256GB');
+    assert.equal(calc.modelLabel({ code: 'SM-S931N_256G', cap: '256GB' }), 'SM-S931N_256G');
+    assert.equal(calc.modelLabel({ code: 'SM-S931N256', cap: '256GB' }), 'SM-S931N256');
+    assert.equal(calc.modelLabel({ code: 'SM-S931N', cap: '' }), 'SM-S931N');
+    assert.equal(calc.devLabel({ code: 'SM-S931N', name: '갤럭시 S25 256GB', cap: '256GB' }), 'SM-S931N 256GB [갤럭시 S25 256G]');
+    assert.equal(calc.devLabel({ code: '아이폰 16', name: '아이폰 16', cap: '' }), '아이폰 16');
+  });
+
+  test('사본 목록 몇 개', () => {
+    assert.deepEqual(calc.DEF_PLAN, { SKT: 2901, KT: 2578, LGUPLUS: 1097 });
+    assert.equal(calc.RATE, 0.059);
+    assert.deepEqual(calc.CARS, [['SKT', 'SK'], ['KT', 'KT'], ['LGUPLUS', 'LG']]);
+    assert.equal(calc.BADM.test('키즈 39'), false);
+    assert.equal(calc.BAD.test('키즈 39'), true);
+    assert.equal(calc.insOrd('파손'), 1);
+    assert.equal(calc.insOrd('없는 보장'), 9);
   });
 });
