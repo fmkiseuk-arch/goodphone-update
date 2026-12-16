@@ -302,3 +302,12 @@ test('stage2_guide_clean: 지어낸 주소만, 긴 숫자·설치 금지 말 없
     assert.ok(readFileSync(join(INVENTORY, rel), 'utf8').includes('2단계-안내.md'), `${rel}의 링크`);
   }
 });
+
+// 판매 ① 계획 3A Task 10: 상담 계산 파일은 PC(server/pc)가 정본이고 앱(ui/inv)은 같은 바이트 복사본이에요.
+test('sales_calc_copy_matches: 앱 계산 파일이 PC 정본과 같아요', () => {
+  const main = readFileSync(join(APP, '..', 'server/pc/sales-calc.js'));
+  const p = join(INV, 'sales-calc.js');
+  let copy = Buffer.alloc(0);
+  try { copy = readFileSync(p); } catch { /* 없으면 빈 값 → 다름 */ }
+  assert.ok(main.equals(copy), 'bash inventory/scripts/sync-sales-calc.sh를 돌려 주세요');
+});

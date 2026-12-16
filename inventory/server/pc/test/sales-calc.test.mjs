@@ -1048,3 +1048,11 @@ describe('판매구분 바꾸기의 색상 칸 (사본 applyMode)', () => {
     assert.equal(S.color, '', '연계 모델명과 같으면 색상 이름이어도 비움');
   });
 });
+
+/* ---------- Task 10: 앱 쪽 복사본(3D가 씀)이 정본과 같은 바이트인지. 다르면 맞추는 스크립트를 돌려요 ---------- */
+test('app copy is byte-equal', () => {
+  const main = fs.readFileSync(new URL('../sales-calc.js', import.meta.url));
+  const appUrl = new URL('../../../app/ui/inv/sales-calc.js', import.meta.url);
+  const copy = fs.existsSync(appUrl) ? fs.readFileSync(appUrl) : Buffer.alloc(0);
+  assert.ok(main.equals(copy), 'bash inventory/scripts/sync-sales-calc.sh를 돌려 주세요');
+});
