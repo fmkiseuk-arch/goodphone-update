@@ -12,6 +12,12 @@ import {
   cmpVerdict,
   csCell,
   estimateClip,
+  planInfoRows,
+  speedText,
+  wiredSub,
+  pickColor,
+  cardFmt,
+  tierText,
 } from '../sales-text.js';
 import { FIELDS, PLAIN, GROUPS } from '../consult-fields.js';
 
@@ -168,4 +174,54 @@ test('estimateClip: 빈 줄 빼고 줄바꿈으로 이어요(사본 copyText)', 
   assert.equal(estimateClip(['a', '', 'b']), 'a\nb');
   assert.equal(estimateClip([]), '');
   assert.equal(estimateClip(['a', null, undefined, 'c']), 'a\nc');
+});
+
+test('planInfoRows: 요금제 정보 줄(사본 piOf, 빈 것 빼고)', () => {
+  assert.deepEqual(planInfoRows({ voice: '무제한', sms: '', data_text: '110GB', video: '', txt: 'x' }), [
+    ['통화', '무제한'],
+    ['데이터', '110GB'],
+  ]);
+  assert.deepEqual(planInfoRows({ voice: 'a', sms: 'b', data_text: 'c', video: 'd' }), [
+    ['통화', 'a'],
+    ['문자', 'b'],
+    ['데이터', 'c'],
+    ['영상/부가', 'd'],
+  ]);
+  assert.deepEqual(planInfoRows(null), []);
+});
+
+test('speedText: 인터넷 속도(사본 sp)', () => {
+  assert.equal(speedText(1000), '1G');
+  assert.equal(speedText(2500), '2.5G');
+  assert.equal(speedText(100), '100M');
+  assert.equal(speedText(500), '500M');
+  assert.equal(speedText(0), '');
+  assert.equal(speedText(undefined), '');
+});
+
+test('wiredSub: 유선 상품 작은 글(사본 it)', () => {
+  assert.equal(wiredSub(['k', '기가 1G', 38500, 36000, 1000]), '속도 1G · 월 38,500원 · 설치비 36,000원');
+  assert.equal(wiredSub(['k', '셋톱', 4400, 0, 0]), '월 4,400원');
+  assert.equal(wiredSub(null), '');
+});
+
+test('pickColor: 이름이 같은 색, 없으면 첫째(사본 pk)', () => {
+  assert.deepEqual(pickColor([['블루', 'a'], ['실버', null]], '실버'), ['실버', null]);
+  assert.deepEqual(pickColor([['블루', 'a'], ['실버', null]], '없는 색'), ['블루', 'a']);
+  assert.deepEqual(pickColor([['블루', 'a']], ''), ['블루', 'a']);
+  assert.equal(pickColor([], '블루'), null);
+  assert.equal(pickColor(undefined, '블루'), null);
+});
+
+test('cardFmt: 카드 혜택 글 줄 나누기(사본 cardFmt, 글자 그대로)', () => {
+  assert.equal(cardFmt('혜택 ■ 하나 ■ 둘 ※ 주의'), '혜택\n■ 하나\n■ 둘\n※ 주의');
+  assert.equal(cardFmt('■ 첫줄'), '■ 첫줄');
+  assert.equal(cardFmt('a - b 1) c 전월 실적 30만'), 'a\n- b\n1) c\n전월 실적 30만');
+  assert.equal(cardFmt('<img src=x>'), '<img src=x>');
+  assert.equal(cardFmt(null), '');
+});
+
+test('tierText: 실적 구간 한 줄([만 원, 기본, 추가])', () => {
+  assert.equal(tierText([30, 10000, 5000]), '전월 실적 30만 원 이상 · 월 15,000원 (기본 10,000 + 추가 5,000)');
+  assert.equal(tierText([70, 18000, 0]), '전월 실적 70만 원 이상 · 월 18,000원');
 });

@@ -173,7 +173,8 @@ button.toggle.on { background: var(--blue); border-color: var(--blue); color: #f
 .cs-chrow .chk { display: flex; align-items: center; gap: 4px; margin: 0; color: var(--ink); }
 .cs-chrow .t { flex: 1; }
 .sub { color: var(--muted); font-size: 13px; }
-.cs-result { border: 1px solid var(--line); border-radius: 8px; padding: 12px; position: sticky; top: 8px; }
+.cs-side { display: grid; gap: 12px; align-content: start; }
+.cs-result, .cs-info { border: 1px solid var(--line); border-radius: 8px; padding: 12px; }
 .cs-result > section { margin-bottom: 14px; }
 .cs-result .dev { font-size: 17px; font-weight: 700; }
 .cs-empty { margin: 4px 0 10px; }
@@ -211,3 +212,30 @@ button.toggle.on { background: var(--blue); border-color: var(--blue); color: #f
 .cs-date { margin-top: 6px; display: grid; gap: 2px; font-size: 13px; }
 .cs-hint { margin: 6px 0 0; }
 .cs-foot { color: var(--muted); font-size: 12px; margin: 8px 0 0; }
+.cs-info > section { margin-bottom: 14px; }
+.cs-info h4 { margin: 0 0 6px; }
+.cs-dev { display: flex; gap: 12px; align-items: flex-start; }
+.cs-pic { flex: 0 0 96px; }
+.cs-pic img { width: 96px; height: 96px; object-fit: contain; display: block; }
+.cs-pic .noimg { width: 96px; height: 96px; display: flex; align-items: center; justify-content: center; background: var(--soft);
+  color: var(--muted); font-size: 12px; border-radius: 6px; text-align: center; }
+.cs-dev .dev { font-weight: 700; }
+.cs-col { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 6px; }
+.cs-col button.on { border-color: var(--blue); color: var(--blue); font-weight: 600; }
+.cs-pi .pi { border-top: 1px solid var(--line); padding: 6px 0; }
+.cs-pi .pt { font-weight: 600; margin-bottom: 4px; }
+.cs-pi .pch { display: flex; flex-wrap: wrap; gap: 4px 12px; }
+.ptx, .cs-ben { white-space: pre-line; font-size: 13px; margin-top: 4px; }
+.wit { padding: 4px 0; }
+.wl { display: flex; flex-wrap: wrap; gap: 6px; align-items: baseline; }
+.wt { color: var(--muted); font-size: 12px; }
+.wch { color: var(--blue); font-size: 12px; }
+.cs-cardb { display: flex; gap: 10px; align-items: center; margin-bottom: 6px; }
+.cs-cardb img { width: 72px; height: auto; display: block; }
+.cs-online { text-align: left; }
+.cs-url { word-break: break-all; }
+.cs-qr { display: flex; gap: 12px; margin: 8px 0; }
+.cs-qr figure { margin: 0; text-align: center; }
+.cs-qr img { width: 96px; height: 96px; object-fit: contain; display: block; }
+.cs-more { margin-top: 6px; }
+.cs-more summary { cursor: pointer; color: var(--blue); }

@@ -1,9 +1,9 @@
 // [상담] 탭(판매 ① 계획 3C). 계산 파일의 form·apply·quote·quoteWired·compare3·consult·consultWired·estimateText만
-// 보고 그려요(계산·자동 값 규칙을 다시 쓰지 않아요). 입력 칸은 처음 한 번 만들고 바뀔 때마다 값만 바꿔 끼워요: 커서가 있는 칸은 건드리지 않아요.
+// 보고 그려요(계산·자동 값 규칙을 다시 쓰지 않아요). 정보 칸(사진·요금제·유선·카드)은 sales-data의 상세·그림 마디로. 입력 칸은 처음 한 번 만들고 바뀔 때마다 값만 바꿔 끼워요: 커서가 있는 칸은 건드리지 않아요.
 // 자료·사람이 준 글(단말·요금제·카드·부가 이름)은 모두 h(=textContent)로만 넣어요.
 import { h, clear } from './dom.js';
 import * as calc from './sales-calc.js';
-import { sales, load } from './sales-data.js';
+import { sales, load, detail, imgNode } from './sales-data.js';
 import {
   asofText,
   salesErrorText,
@@ -12,6 +12,11 @@ import {
   cmpVerdict,
   csCell,
   estimateClip,
+  planInfoRows,
+  wiredSub,
+  pickColor,
+  cardFmt,
+  tierText,
 } from './sales-text.js';
 import { FIELDS, PLAIN, GROUPS, NOTES } from './consult-fields.js';
 
@@ -567,6 +572,201 @@ function build(root, ctx, D) {
       : `단말·요금제·공시지원금·부가서비스·보험·카드는 ${when} 기준이에요. 월납은 할부 수수료 연 5.9%(원리금균등)로 계산했어요.`));
   }
 
+  // ---------- 정보 칸: 단말 사진·색상 · 요금제 · 유선 · 카드 (사본 csRender의 csDev·h2) ----------
+  const info = h('div', { class: 'cs-info', id: 'csInfo' });
+  /** 이 화면에서 받은 상세. 못 받음('down')도 기억해 다시 부르기를 되풀이하지 않아요(탭을 다시 열면 다시 불러요). */
+  const got = new Map();
+  const asked = new Set();
+  /** 상세 하나: 받았으면 값(객체·null·'down'), 받는 중이면 undefined. 처음이면 부르고 오면 정보 칸만 다시 그려요. */
+  function want(kind, params) {
+    const k = `${kind}|${JSON.stringify(params)}`;
+    if (!asked.has(k)) {
+      asked.add(k);
+      detail(kind, params).then(v => {
+        got.set(k, v);
+        if (info.isConnected) drawInfo();
+      });
+    }
+    return got.get(k);
+  }
+  const subNote = t => h('div', { class: 'sub' }, t);
+
+  /** 단말: 사진 · 이름 · 통신사·유형·모델명 · 색상 단추. */
+  function devBox(Q) {
+    const dev = Q.dev;
+    const own = D.colorImg && Object.prototype.hasOwnProperty.call(D.colorImg, dev.code);
+    let colors = own ? D.colorImg[dev.code] : null;
+    let loading = false;
+    if (!own) {
+      const d = want('device', { car: S.car, code: dev.code });
+      if (d === undefined) loading = true;
+      else colors = d && d !== 'down' && Array.isArray(d.colors) ? d.colors : [];
+    }
+    const pk = pickColor(colors, String(S.color || '').trim());
+    const pic = pk && pk[1]
+      ? imgNode(pk[1], 'dev')
+      : h('div', { class: 'noimg' }, loading ? '사진 불러오는 중…' : '사진 없음');
+    const cols = colors && colors.length
+      ? h('div', { class: 'cs-col' }, colors.map(x => h('button', {
+        type: 'button',
+        class: x[0] === pk[0] ? 'ghost on' : 'ghost',
+        'data-col': x[0],
+        'aria-pressed': x[0] === pk[0] ? 'true' : 'false',
+        on: { click: () => change('color', x[0]) },
+      }, x[0])))
+      : null;
+    return h('section', { class: 'cs-dev' }, h('div', { class: 'cs-pic' }, pic),
+      h('div', null,
+        h('div', { class: 'dev' }, dev.name),
+        h('div', { class: 'sub' }, `${Q.carName} · ${Q.typ} · ${Q.cur.code}`),
+        cols));
+  }
+
+  /** 요금제 기본 정보: 지금 요금제와 변경 계획의 새 요금제마다(사본 piOf). */
+  function planInfoBox(Q) {
+    const np1 = calc.csNewPlan(D, S, Q);
+    const np2 = np1 ? calc.csNewPlan(D, S, Q, '2') : null;
+    const list = [[S.plan, Q.cur.planFull, np2 || np1 ? '지금' : '요금제']];
+    if (np1 && String(np1[0]) !== String(S.plan)) list.push([np1[0], np1[1], np2 ? '1차 변경 후' : '변경 후']);
+    if (np2 && String(np2[0]) !== String(np1[0])) list.push([np2[0], np2[1], '2차 변경 후']);
+    return h('section', { class: 'cs-pi' }, h('h4', null, '요금제 기본 정보'), list.map(([id, nm, tag]) => {
+      const x = want('plan', { id: String(id) });
+      let body;
+      if (x === undefined) body = subNote('요금제 정보 불러오는 중…');
+      else if (x === 'down') body = subNote('지금은 정보를 못 불러와요');
+      else if (!x) body = subNote('요금제 정보가 없어요');
+      else {
+        body = [
+          h('div', { class: 'pch' }, planInfoRows(x).map(([k, v]) => h('span', null, h('strong', null, k), ' ', v))),
+          x.txt ? h('div', { class: 'ptx' }, String(x.txt)) : null,
+        ];
+      }
+      return h('div', { class: 'pi' }, h('div', { class: 'pt' }, `${tag} · ${nm}`), body);
+    }));
+  }
+
+  /** 유선 상품 줄 [키, 이름, 월 요금, 설치비, 속도] 찾기(자료 찾기만, 사본 wprod·wpOf). */
+  function wp(k, v) {
+    const part = calc.WPARTS.find(x => x[0] === k);
+    const L = (D.wiredV && D.wiredV[S.wcar] && D.wiredV[S.wcar][part[1]]) || [];
+    return L.find(x => String(x[0]) === String(v)) || null;
+  }
+
+  /** 인터넷·TV 상품 정보: 지금 / 변경 후(사본 csRender 유선 갈래). */
+  function wiredInfoBox(W) {
+    const g = k => (S[k] == null ? '-' : String(S[k]));
+    const cI = g('chInet');
+    const cT = g('chTv');
+    const cT2 = g('chTv2');
+    const i0 = wp('inet', S.inet);
+    const t0 = S.tv ? wp('tv', S.tv) : null;
+    const s0 = S.tv ? wp('stb', S.stb) : null;
+    const v0 = S.tv2 ? wp('tv2', S.tv2) : null;
+    const s20 = S.tv2 && S.stb2 ? wp('stb2', S.stb2) : null;
+    const i1 = cI === '-' ? i0 : wp('inet', cI);
+    const t1 = cT === '-' ? t0 : cT ? wp('tv', cT) : null;
+    const s1 = t1 ? s0 : null;
+    const v1 = cT2 === '-' ? v0 : cT2 ? wp('tv', cT2) : null;
+    const s21 = v1 ? s20 : null;
+    if (![i0, t0, s0, v0, s20, i1, t1, v1].some(Boolean)) return null;
+    const it = (t, p) => {
+      if (!p) return null;
+      const x = want('wired', { wcar: S.wcar, key: String(p[0]) });
+      const ok = x && x !== 'down';
+      return h('div', { class: 'wit' },
+        h('div', { class: 'wl' }, h('span', { class: 'wt' }, t), h('strong', null, p[1]),
+          ok && x.ch ? h('span', { class: 'wch' }, `채널 ${x.ch}개`) : null),
+        h('div', { class: 'sub' }, wiredSub(p)),
+        ok && x.txt ? h('div', { class: 'ptx' }, String(x.txt))
+          : x === undefined ? subNote('상품 설명 불러오는 중…')
+            : x === 'down' ? subNote('지금은 정보를 못 불러와요') : null);
+    };
+    const blk = (tag, i, t, st, v, s2) => h('div', { class: 'pi' }, h('div', { class: 'pt' }, tag),
+      it('인터넷', i), it('TV1', t), it('TV1 셋톱', st), it('TV2', v), it('TV2 셋톱', s2));
+    const same = i0 === i1 && t0 === t1 && v0 === v1;
+    const wn = S.wcar === 'SKB' ? 'SK T' : W.cur.car;
+    return h('section', { class: 'cs-pi' }, h('h4', null, '인터넷·TV 상품 정보'),
+      blk(same ? `${wn} 유선` : '지금', i0, t0, s0, v0, s20),
+      same ? null : blk('변경 후', i1, t1, s1, v1, s21));
+  }
+
+  /** 카드 신청 주소 복사(주소는 링크로 열지 않아요). */
+  function copyUrl(url, status) {
+    const fail = () => {
+      status.textContent = '복사가 막혔어요. 주소 글을 끌어 골라 복사해 주세요';
+    };
+    try {
+      navigator.clipboard.writeText(url).then(() => {
+        status.textContent = '복사했어요';
+      }, fail);
+    } catch {
+      fail();
+    }
+  }
+
+  /** 카드(카드를 골랐을 때): 그림 · 할인 · 연회비 · 결제 · 발급 · 온라인 신청 · QR · 혜택. */
+  function cardBox() {
+    const r = calc.cardRow(D, S);
+    if (!r) return null;
+    const I = calc.cardMeta(D, S, r);
+    const ct = calc.cardTierNow(S, r);
+    const disc = calc.cardDiscNow(D, S);
+    const url = String(I.url || '');
+    let https = false;
+    try {
+      https = new URL(url).protocol === 'https:';
+    } catch {
+      https = false;
+    }
+    const status = h('span', { class: 'sub', role: 'status' });
+    const online = https
+      ? [h('span', { class: 'cs-url' }, url), ' ',
+        h('button', { type: 'button', class: 'ghost', on: { click: () => copyUrl(url, status) } }, '주소 복사'), ' ', status]
+      : '-';
+    const qrs = [[I.qr, 'qr', '발급 QR'], [I.qe, 'qe', '이벤트 응모 QR']].filter(x => x[0]).map(([img, slot, cap]) => {
+      const n = imgNode(img, slot);
+      n.alt = cap;
+      return h('figure', null, n, h('figcaption', { class: 'sub' }, cap));
+    });
+    const tiers = Array.isArray(r[5]) ? r[5] : [];
+    return h('section', { class: 'cs-card' },
+      h('h4', null, `카드 · ${S.card}`),
+      h('div', { class: 'cs-cardb' }, r[10] ? imgNode(r[10], 'card') : null,
+        h('div', null, h('strong', null, String(r[1])),
+          h('div', { class: 'sub' },
+            `월 할인 ${wonText(disc)}원 (전월 실적 ${ct ? `${ct[0]}만 원 ` : ''}채우면)` +
+            (S.card === '제휴카드' && disc ? ` · 24개월 총 ${wonText(disc * 24)}원` : '')))),
+      h('div', { class: 'brk' },
+        brk('연회비', I.fee || '자료 없음'),
+        brk('결제 구분', I.auto),
+        I.min ? brk('최소 결제 금액', `${wonText(I.min)}원`) : null,
+        brk('발급 방법', r[12] || '-'),
+        brk('카드 신청 전화', r[11] || '-'),
+        h('span', null, '온라인 신청'), h('span', { class: 'n cs-online' }, online)),
+      qrs.length ? h('div', { class: 'cs-qr' }, qrs) : null,
+      h('div', { class: 'cs-ben sub' }, cardFmt(String(r[4] || '').slice(0, 700))),
+      h('details', { class: 'cs-more' }, h('summary', null, '혜택 자세히 보기'),
+        tiers.length ? h('ul', null, tiers.map(t => h('li', null, tierText(t)))) : null,
+        h('div', { class: 'cs-ben' }, cardFmt(r[4] || ''))));
+  }
+
+  function drawInfo() {
+    clear(info);
+    const QW = lastQW;
+    if (!QW) {
+      info.append(h('p', { class: 'sub' }, '요금제 정보·상품 정보·카드가 여기에 보여요.'));
+      return;
+    }
+    if (S.mode === 'w') {
+      const b = wiredInfoBox(QW);
+      if (b) info.append(b);
+    } else {
+      info.append(devBox(QW), planInfoBox(QW));
+    }
+    const c = cardBox();
+    if (c) info.append(c);
+  }
+
   /** 묶음 안 칸이 모두 숨었으면 묶음도 숨겨요('부가서비스 변경'은 모드로). */
   function syncSets() {
     for (const fs of fieldsets) {
@@ -589,6 +789,7 @@ function build(root, ctx, D) {
     if (els.devq !== document.activeElement) devqApplied = els.devq.value;
     syncSets();
     drawResult(QW, C);
+    drawInfo();
   }
 
   // ---------- 짜기 ----------
@@ -605,6 +806,6 @@ function build(root, ctx, D) {
   }
   fieldsets = [...form.querySelectorAll('fieldset')];
 
-  root.append(head, h('div', { class: 'consult' }, form, result));
+  root.append(head, h('div', { class: 'consult' }, form, h('div', { class: 'cs-side' }, result, info)));
   return { draw };
 }

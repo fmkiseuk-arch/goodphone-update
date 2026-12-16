@@ -1,5 +1,5 @@
 // PC 화면 끝에서 끝 시험(로컬에서만): 시험 서버를 띄우고 헤드리스 Chromium으로 로그인 → 승인 → 묶음 보기 →
-// [빼기] → [이름 붙이기] → [확인] → 모델 표 → 2단계 탭(재고 현황·이동·재고조사·한 대 버튼) → 판매 ① [상담] 입력 칸·결과(금액·3사 비교·변경 계획·견적 문구)·직원 로그인을 해 보며, 나쁜 글이
+// [빼기] → [이름 붙이기] → [확인] → 모델 표 → 2단계 탭(재고 현황·이동·재고조사·한 대 버튼) → 판매 ① [상담] 입력 칸·결과(금액·3사 비교·변경 계획·견적 문구)·정보(사진·요금제·카드)·직원 로그인을 해 보며, 나쁜 글이
 // 글자 그대로만 보이고 CSP 위반·화면 오류가 없는지 봐요. 끝 상태: 성공 0, 실패 1, Playwright 없음 2. Playwright를 설치하지 않아요(이미 깔린 것만 써요).
 'use strict';
 
@@ -454,6 +454,53 @@ async function main() {
     check((await page.locator('#csResult .cs-empty').textContent()) === '단말을 검색해서 골라 주세요.', '새 상담 결과 글이 달라요');
     check((await page.evaluate(() => window.__gp_pwned)) === undefined, '나쁜 글이 실행됐어요');
     check((await page.locator('#app .error').count()) === 0, '[상담]에 오류 글이 보여요');
+
+    step = '15. consult info: [상담] 단말 사진 · 색상 · 요금제 정보 · 카드';
+    // 새로 고침으로 그림 기억을 비우고, 그 뒤 /pc/sales/img/ 요청을 세요(같은 사진은 한 번만 받아야 해요).
+    let imgReq = 0;
+    const onImgReq = r => {
+      if (r.url().includes('/pc/sales/img/')) imgReq += 1;
+    };
+    page.on('request', onImgReq);
+    await page.reload();
+    await page.getByRole('link', { name: '상담', exact: true }).click();
+    await page.locator('#sk').selectOption('m');
+    await page.locator('#car').selectOption('SKT');
+    await devq.click();
+    await devq.pressSequentially('시험');
+    await page.locator('.cs-list .cs-list-item').first().click();
+    await page.waitForFunction(() => {
+      const i = document.querySelector('#csInfo .cs-pic img');
+      return i && i.complete && i.naturalWidth > 0;
+    });
+    const pic = page.locator('#csInfo .cs-pic img');
+    const src1 = await pic.getAttribute('src');
+    check(src1.startsWith('/pc/sales/img/'), `단말 사진 주소가 ${src1}예요`);
+    const colBtns = page.locator('#csInfo .cs-col button');
+    check((await colBtns.count()) === 2, '색상 단추가 둘이 아니에요');
+    await colBtns.nth(1).click();
+    await page.waitForFunction(() =>
+      document.querySelectorAll('#csInfo .cs-col button')[1].getAttribute('aria-pressed') === 'true');
+    // 지어낸 세상의 둘째 색은 그림이 없어서 '사진 없음'으로 바뀌어요.
+    const src2 = (await pic.count()) ? await pic.getAttribute('src') : null;
+    check(src2 !== src1, '색을 바꿔도 사진이 그대로예요');
+    check((await page.locator('#csInfo .cs-pic').textContent()).includes('사진 없음'), '그림 없는 색인데 사진 없음이 아니에요');
+    await colBtns.nth(0).click();
+    await pic.waitFor();
+    check((await pic.getAttribute('src')) === src1, '첫 색으로 돌아와도 사진이 달라요');
+    await page.locator('#pay').selectOption('할부');
+    await page.locator('#pay').selectOption('현금');
+    await pic.waitFor();
+    check(imgReq === 1, `같은 단말 사진을 ${imgReq}번 받았어요`);
+    await page.locator('#csInfo .cs-pi .pch').first().waitFor();
+    check((await page.locator('#csInfo .cs-pi').first().textContent()).includes('통화'), '요금제 정보에 통화가 없어요');
+    await page.locator('#card').selectOption('제휴카드');
+    await page.locator('#csInfo .cs-card').waitFor();
+    check((await page.locator('#csInfo .cs-card').getByRole('button', { name: '주소 복사' }).count()) === 1, '카드 칸에 [주소 복사]가 없어요');
+    check((await page.locator('#csInfo .cs-card a').count()) === 0, '카드 신청 주소가 링크예요');
+    page.off('request', onImgReq);
+    check((await page.evaluate(() => window.__gp_csp.length)) === 0, '[상담] 정보 칸에서 CSP 위반이 났어요');
+    check((await page.evaluate(() => window.__gp_pwned)) === undefined, '나쁜 글이 실행됐어요');
 
     step = '12. staff login: 직원은 승인 뒤 [상담] 탭 하나';
     await server.command('door person 직원가 246813 다산');

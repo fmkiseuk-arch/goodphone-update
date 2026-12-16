@@ -157,6 +157,20 @@ fn seed_sales_demo_and_bump() {
     assert_eq!(r.status, 200, "{}", r.code());
     assert_eq!(r.header("content-type").as_deref(), Some("image/png"));
 
+    // 상세(약속 1-3): 지어낸 요금제·유선 상품 설명이 있어요(PC [상담] 정보 칸 e2e, 3C Task 5).
+    let r = h.get("/pc/api/sales/detail?kind=plan&id=100");
+    assert_eq!(r.status, 200, "{}", r.code());
+    let d = r.json();
+    assert_eq!(d["detail"]["voice"], "무제한");
+    assert!(
+        d["detail"]["txt"].as_str().unwrap().contains('\n'),
+        "줄바꿈"
+    );
+    let r = h.get("/pc/api/sales/detail?kind=wired&wcar=SKB&key=SKB-INTERNET-1");
+    assert_eq!(r.status, 200, "{}", r.code());
+    let d = r.json();
+    assert_eq!(d["detail"]["ch"], 230);
+
     let bumped: i64 = match ts.command("sales bump KT 777700") {
         Ok(s) => s.parse().expect("OK <숫자>"),
         Err(e) => panic!("sales bump: {e}"),

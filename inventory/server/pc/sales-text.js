@@ -91,3 +91,57 @@ export function csCell(v) {
 export function estimateClip(lines) {
   return (Array.isArray(lines) ? lines : []).filter(Boolean).join('\n');
 }
+
+/** 요금제 정보 줄(사본 `piOf`): 상세(약속 1-3 `plan`)의 통화·문자·데이터·영상/부가 중 빈 것 빼고 `[이름, 글]`. */
+export function planInfoRows(detail) {
+  if (!detail || typeof detail !== 'object') return [];
+  return [
+    ['통화', detail.voice],
+    ['문자', detail.sms],
+    ['데이터', detail.data_text],
+    ['영상/부가', detail.video],
+  ]
+    .filter(([, v]) => v !== undefined && v !== null && String(v) !== '')
+    .map(([k, v]) => [k, String(v)]);
+}
+
+/** 인터넷 속도(사본 `sp`): Mbps 숫자 → '1G'·'500M', 0이면 빈 글. */
+export function speedText(m) {
+  const v = Number(m) || 0;
+  if (!v) return '';
+  return v >= 1000 ? `${v / 1000}G` : `${v}M`;
+}
+
+/** 유선 상품 줄 `[키, 이름, 월 요금, 설치비, 속도]`의 작은 글(사본 `it`): '속도 1G · 월 38,500원 · 설치비 36,000원'. */
+export function wiredSub(p) {
+  if (!Array.isArray(p)) return '';
+  return [
+    p[4] ? `속도 ${speedText(p[4])}` : '',
+    p[2] ? `월 ${wonText(p[2])}원` : '',
+    p[3] ? `설치비 ${wonText(p[3])}원` : '',
+  ]
+    .filter(Boolean)
+    .join(' · ');
+}
+
+/** 색 목록 `[[이름, 그림]]`에서 이름이 같은 색, 없으면 첫째(사본 `pk`). 빈 목록이면 null. */
+export function pickColor(colors, name) {
+  if (!Array.isArray(colors) || !colors.length) return null;
+  return colors.find(x => x[0] === name) || colors[0];
+}
+
+/** 카드 혜택 글의 줄 나누기(사본 `cardFmt`에서 HTML 바꾸기를 뺀 것): ■·※·'- '·'1) '·'전월 실적' 앞에서 줄을 바꿔요. */
+export function cardFmt(s) {
+  return String(s == null ? '' : s)
+    .replace(/\s*(■|※)/g, '\n$1')
+    .replace(/\s+(-\s|\*\s?|\d\)\s)/g, '\n$1')
+    .replace(/\s+(전월\s*실적)/g, '\n$1')
+    .replace(/^\n+/, '');
+}
+
+/** 실적 구간 `[만 원, 기본 할인, 추가 할인]`(계산 파일 `cardTiers_`) 한 줄. */
+export function tierText(t) {
+  const [th, base, add] = Array.isArray(t) ? t : [0, 0, 0];
+  const sum = (Number(base) || 0) + (Number(add) || 0);
+  return `전월 실적 ${th}만 원 이상 · 월 ${wonText(sum)}원${add ? ` (기본 ${wonText(base)} + 추가 ${wonText(add)})` : ''}`;
+}

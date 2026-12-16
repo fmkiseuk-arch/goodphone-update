@@ -512,10 +512,11 @@ impl TestServer {
     }
 
     /// `seed sales_demo`(판매 ① 계획 3C): 제로노트 주소를 지어낸 `https://zn.example.com`으로 두고 `zn::world(…, 4)`,
-    /// 관리 값 `xdev`에 나쁜 펫네임 한 줄(화면이 글자로만 그리는지 보려는 시험 값)과 `set`의 `새 항목 보이기`를 모두
-    /// `Y`로 넣은 뒤 받기 한 번을 끝까지 기다려 자료 판 번호를 돌려줘요.
+    /// 상세 답(`zn::details`), 관리 값 `xdev`에 나쁜 펫네임 한 줄(화면이 글자로만 그리는지 보려는 시험 값)과 `set`의
+    /// `새 항목 보이기`를 모두 `Y`로 넣은 뒤 받기 한 번을 끝까지 기다려 자료 판 번호를 돌려줘요.
     fn seed_sales_demo(&self) -> Result<String, String> {
         zn::world(&self.sales_web, SALES_DEMO_BASE, 4);
+        zn::details(&self.sales_web, SALES_DEMO_BASE);
         let now = self.state.clock.now_ms();
         let (_, admin) = self
             .read(crate::sales::store::admin_all)
@@ -2232,6 +2233,31 @@ pub mod zn {
     pub fn world(fake: &FakeWeb, base: &str, devs_per_car: usize) {
         for car in CARS {
             world_car(fake, base, car, devs_per_car);
+        }
+    }
+
+    /// 상세(약속 1-3)의 지어낸 답: 요금제 번호마다 설명, 유선 상품마다 채널 수가 든 설명(PC [상담] 정보 칸 e2e).
+    /// `world`에는 넣지 않아요(상세가 없는 경우를 보는 시험이 있어서요).
+    pub fn details(fake: &FakeWeb, base: &str) {
+        use crate::sales::detail::{req_plan_info, req_wired_info};
+        for c in 0..CARS.len() {
+            for k in 0..5 {
+                let idx = 100 * (c as i64 + 1) + k;
+                let body = json!({ "data": {
+                    "plan_name": format!("요금제{k}"), "voice": "무제한", "sms": "기본 제공", "data": "10GB",
+                    "video": "", "plan_contents": "시험 요금제 설명<br>둘째 줄",
+                }});
+                fake.answer(&req_plan_info(base, idx).url, &body.to_string());
+            }
+            let wcar = WIRED[c].0;
+            for t in WTYPES {
+                for j in 1..=2 {
+                    let key = format!("{wcar}-{t}-{j}");
+                    let body =
+                        json!({ "data": { "contents": "<p>시험 상품 설명</p><p>채널 230개</p>" } });
+                    fake.answer(&req_wired_info(base, wcar, &key).url, &body.to_string());
+                }
+            }
         }
     }
 
