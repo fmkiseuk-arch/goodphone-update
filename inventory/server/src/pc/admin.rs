@@ -16,8 +16,9 @@ use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::{json, Value};
 
 /// 기기 줄(약속 2-13) `{device_id, kind, person, state, shared, model, first_seen_at, last_seen_at, approved_by,
-/// replaces}`. `replaces`는 대기 중인 앱 기기면 승인할 때 해제될 그 사람의 지금 폰(`approved`·공용 아님 가운데
-/// `device_id`가 가장 작은 것)의 `{device_id, model}`, 없거나 PC면 `null`. 없으면 `None`.
+/// replaces, as}`. `replaces`는 대기 중인 앱 기기면 승인할 때 해제될 그 사람의 지금 폰(`approved`·공용 아님 가운데
+/// `device_id`가 가장 작은 것)의 `{device_id, model}`, 없거나 PC면 `null`. `as`는 PC 줄이면 그 기기의 가장 최근
+/// PC 세션·대기표의 역할(`office`·`staff`·`admin`), 없거나 앱 줄이면 `null`(판매 ① 약속 3-7). 없으면 `None`.
 pub fn device_row(conn: &Connection, device_id: i64) -> rusqlite::Result<Option<Value>> {
     let row = conn
         .query_row(
@@ -63,6 +64,20 @@ pub fn device_row(conn: &Connection, device_id: i64) -> rusqlite::Result<Option<
         Value::Null
     };
     row["replaces"] = replaces;
+    row["as"] = if row["kind"] == "pc" {
+        conn.query_row(
+            "SELECT role FROM sessions
+             WHERE device_id = ?1 AND scope = 'pc' AND kind IN ('key', 'wait')
+             ORDER BY created_at DESC, session_id DESC LIMIT 1",
+            [device_id],
+            |r| r.get::<_, Option<String>>(0),
+        )
+        .optional()?
+        .flatten()
+        .map_or(Value::Null, Value::from)
+    } else {
+        Value::Null
+    };
     Ok(Some(row))
 }
 

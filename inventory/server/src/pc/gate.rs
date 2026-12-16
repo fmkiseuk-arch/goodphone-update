@@ -17,25 +17,29 @@ use axum::http::header::ORIGIN;
 use axum::http::request::Parts;
 use axum::http::HeaderMap;
 
-/// PC 문지기. `ORIGIN`이면 `Origin`을, `WRITE`면 쓰기 멈춤을 보고, 늘 쿠키 세션을 찾고, `ADMIN`이면 관리자만
-/// 들여보내요.
-pub struct Guard<const ORIGIN: bool, const WRITE: bool, const ADMIN: bool> {
+/// PC 문지기. `ORIGIN`이면 `Origin`을, `WRITE`면 쓰기 멈춤을 보고, 늘 쿠키 세션을 찾고, `STAFF`가 아니면 직원
+/// 세션을 막고(판매 ① 약속 4-2), `ADMIN`이면 관리자만 들여보내요.
+pub struct Guard<const ORIGIN: bool, const WRITE: bool, const ADMIN: bool, const STAFF: bool> {
     pub s: PcSession,
 }
 
 /// 읽기(개통실·관리자): 세션만.
-pub type OfficeGet = Guard<false, false, false>;
+pub type OfficeGet = Guard<false, false, false, false>;
 /// 읽기(관리자만).
-pub type AdminGet = Guard<false, false, true>;
+pub type AdminGet = Guard<false, false, true, false>;
 /// 바꾸는 요청(개통실·관리자): `Origin` → 쓰기 멈춤 → 세션.
-pub type OfficeWrite = Guard<true, true, false>;
+pub type OfficeWrite = Guard<true, true, false, false>;
 /// 바꾸는 요청(관리자만).
-pub type AdminWrite = Guard<true, true, true>;
+pub type AdminWrite = Guard<true, true, true, false>;
 /// 읽기로 치는 `POST`(`lookup`, 미리 보기): `Origin` → 세션. 쓰기 멈춤 중에도 돼요.
-pub type OfficeRead = Guard<true, false, false>;
+pub type OfficeRead = Guard<true, false, false, false>;
+/// 판매 읽기(직원·개통실·관리자, 판매 ① 약속 3-1).
+pub type SalesGet = Guard<false, false, false, true>;
+/// 누구나 되는 읽기(`GET session`): 판매 읽기와 같은 문지기예요.
+pub type AnyGet = SalesGet;
 
-impl<const ORIGIN: bool, const WRITE: bool, const ADMIN: bool> FromRequestParts<St>
-    for Guard<ORIGIN, WRITE, ADMIN>
+impl<const ORIGIN: bool, const WRITE: bool, const ADMIN: bool, const STAFF: bool>
+    FromRequestParts<St> for Guard<ORIGIN, WRITE, ADMIN, STAFF>
 {
     type Rejection = ApiError;
 
@@ -52,6 +56,9 @@ impl<const ORIGIN: bool, const WRITE: bool, const ADMIN: bool> FromRequestParts<
         if s.role == Role::Office && role_of(&st.settings, &s.name) != Role::Office {
             end_for_role(st, s.session_id, now).await;
             return Err(unauthorized());
+        }
+        if !STAFF && s.role == Role::Staff {
+            return Err(ApiError::of(Code::Forbidden));
         }
         if ADMIN && !s.is_admin() {
             return Err(ApiError::of(Code::Forbidden));

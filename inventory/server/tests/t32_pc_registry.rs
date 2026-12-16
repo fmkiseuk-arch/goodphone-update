@@ -224,6 +224,47 @@ fn every_pc_route_guards_in_order() {
     assert_eq!(checked, 2 * 29);
 }
 
+/// 직원 세션이 되는 주소(약속 3-1·4-2): 세션·나가기·로그인 둘과 판매 읽기 셋.
+const STAFF_OK: [&str; 7] = [
+    "POST /login",
+    "POST /login/wait",
+    "POST /logout",
+    "GET /session",
+    "GET /sales/data",
+    "GET /sales/admin",
+    "GET /sales/detail",
+];
+
+#[test]
+fn staff_cookie_forbidden_everywhere_but_sales() {
+    let ts = TestServer::start();
+    let uuid = ids::new_uuid_v4();
+    let staff = ts.pc_staff("김시험");
+    for route in ROUTES.iter().filter(|r| !STAFF_OK.contains(r)) {
+        let (m, p) = split(route);
+        let r = send(&staff, m, &fill(p, &uuid, "1"));
+        assert_code(&r, 403, "forbidden", route);
+    }
+    // 직원 주소는 문지기를 지나요(나가기는 세션을 끝내니 맨 끝에).
+    for route in [
+        "GET /session",
+        "GET /sales/data",
+        "GET /sales/admin",
+        "GET /sales/detail",
+    ] {
+        let (m, p) = split(route);
+        let r = send(&staff, m, &fill(p, &uuid, "1"));
+        assert!(
+            r.status != 401 && r.status != 403,
+            "{route}: {} {}",
+            r.status,
+            r.code()
+        );
+    }
+    assert_eq!(send(&staff, "POST", "/pc/api/logout").status, 200);
+    assert_eq!(send(&staff, "GET", "/pc/api/session").status, 401);
+}
+
 fn assert_api_headers(ts: &TestServer, r: &Resp, status: u16) {
     assert_eq!(r.status, status);
     assert_eq!(

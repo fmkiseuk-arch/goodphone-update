@@ -1,7 +1,7 @@
 //! PC 쿠키 세션(약속 0-2, 2-7, 2-8): 쿠키 이름과 `Set-Cookie` 글, 세션 만들기·찾기, `GET session`·`POST logout`.
 //! 쿠키 글은 돌려주기만 하고 DB에는 SHA-256만 둬요. `PcSession`에는 쿠키 글이 없어요.
 
-use super::gate::{pass, OfficeGet, PcOpen};
+use super::gate::{pass, AnyGet, PcOpen};
 use super::notices::notices;
 use crate::auth::key;
 use crate::error::{ApiError, Code};
@@ -165,6 +165,7 @@ pub fn find_pc_session(conn: &Connection, token: &str, now_ms: i64) -> Result<Pc
     };
     let role = match role.as_deref() {
         Some("office") => Role::Office,
+        Some("staff") => Role::Staff,
         Some("admin") => Role::Admin,
         _ => return Err(unauthorized()),
     };
@@ -186,9 +187,18 @@ pub fn find_pc_session(conn: &Connection, token: &str, now_ms: i64) -> Result<Pc
     })
 }
 
-/// `GET /pc/api/session`(약속 2-7).
-pub async fn get(g: OfficeGet, State(st): State<St>) -> ApiResult {
+/// `GET /pc/api/session`(약속 2-7). 직원 답에는 공개 주소·운영 알림이 없어요(판매 ① 약속 4-2).
+pub async fn get(g: AnyGet, State(st): State<St>) -> ApiResult {
     let s = g.s;
+    if s.role == Role::Staff {
+        return Ok(Out(json!({
+            "role": s.role.as_str(),
+            "name": s.name,
+            "display": s.display,
+            "expires_at": s.expires_at,
+            "server_version": crate::server_version(),
+        })));
+    }
     // 맨 위 줄의 `Ops` 알림이 새 값이 되게 먼저 읽어 둬요.
     st.ops.get().refresh().await;
     Ok(Out(json!({

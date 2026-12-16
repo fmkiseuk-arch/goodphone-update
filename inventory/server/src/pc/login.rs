@@ -115,7 +115,8 @@ async fn login_answer(
     let ip = client_ip(headers, peer, st.cfg.trust_cf_ip);
     let label = browser_label(headers.get(USER_AGENT).and_then(|v| v.to_str().ok()));
     match v.get("as").and_then(Value::as_str) {
-        Some("office") => office(st, &v, ip, bid, label).await,
+        Some("office") => person_login(st, &v, ip, bid, label, Role::Office).await,
+        Some("staff") => person_login(st, &v, ip, bid, label, Role::Staff).await,
         Some("admin") => admin(st, &v, ip, bid, label).await,
         _ => Err(bad("as")),
     }
@@ -224,13 +225,15 @@ pub fn admin_ip_locked(conn: &Connection, ip: &str, now_ms: i64) -> rusqlite::Re
         .map(|ms| ms.div_ceil(1000)))
 }
 
-/// 개통실 로그인의 차례(약속 2-8): 잠금 → 6자리 → 입구 → (맞은 뒤) 개통실 이름 → 브라우저 짝.
-async fn office(
+/// 개통실·직원 로그인의 차례(약속 2-8, 판매 ① 약속 4-1): 잠금 → 6자리 → 입구 → (맞은 뒤, 개통실만) 개통실
+/// 이름 → 브라우저 짝. 짝은 역할과 상관없이 (브라우저, 사람) 하나예요. 직원은 개통실 명단을 보지 않아요.
+async fn person_login(
     st: &St,
     v: &Value,
     ip: String,
     bid: String,
     label: Option<String>,
+    want: Role,
 ) -> Result<Answer, ApiError> {
     let name = read_name(v)?;
     let pin = read_pin(v)?;
@@ -272,41 +275,43 @@ async fn office(
             return Err(door_to_api(&e));
         }
     };
-    let is_office = role_of(&st.settings, &reply.person.name) == Role::Office;
+    let refused = want == Role::Office && role_of(&st.settings, &reply.person.name) != Role::Office;
     let person = reply.person;
     let now = st.clock.now_ms();
     let decided = st
         .db
         .write(move |tx| {
             lockout::clear_pair(tx, &who, &bid)?;
-            if !is_office {
+            if refused {
                 return Ok(Decided::Refused(ApiError::of(Code::Forbidden)));
             }
-            pair(tx, &bid, &person, label.as_deref(), now)
+            pair(tx, &bid, &person, want, label.as_deref(), now)
         })
         .await?;
     drop(turn);
     answer(st, decided)
 }
 
-/// 맞은 개통실 사람의 (브라우저, 사람) 짝: 승인됨 → 세션, 대기 → 새 대기표(옛것은 끝), 해제됨 → 대기로 바꾸고
-/// 새 대기표, 거절됨 → 403 `device_rejected`.
+/// 맞은 사람의 (브라우저, 사람) 짝: 승인됨 → 그 역할(`office`·`staff`) 세션, 대기 → 그 역할의 새 대기표(옛것은
+/// 끝), 해제됨 → 대기로 바꾸고 새 대기표, 거절됨 → 403 `device_rejected`.
 fn pair(
     tx: &Transaction,
     bid: &str,
     person: &DoorPerson,
+    role: Role,
     label: Option<&str>,
     now: i64,
 ) -> Result<Decided, ApiError> {
     let (device_id, state) = pc_device(tx, bid, &person.name, label, now)?;
     match state.as_str() {
         "approved" => {
-            let actor = office_actor(
+            let actor = person_actor(
                 tx,
                 &person.name,
                 &person.gen,
                 person.home_store.as_deref(),
                 device_id,
+                role,
             )?;
             let started = start_session(
                 tx,
@@ -318,13 +323,13 @@ fn pair(
             )?;
             Ok(Decided::Started {
                 started,
-                role: Role::Office,
+                role,
                 name: person.name.clone(),
             })
         }
         "pending" => {
             key::end_waits(tx, device_id, "replaced", now)?;
-            Ok(Decided::Wait(issue_wait(tx, device_id, person, now)?))
+            Ok(Decided::Wait(issue_wait(tx, device_id, person, role, now)?))
         }
         "released" => {
             tx.execute(
@@ -332,7 +337,7 @@ fn pair(
                 [device_id],
             )?;
             key::end_waits(tx, device_id, "replaced", now)?;
-            Ok(Decided::Wait(issue_wait(tx, device_id, person, now)?))
+            Ok(Decided::Wait(issue_wait(tx, device_id, person, role, now)?))
         }
         "rejected" => Ok(Decided::Refused(ApiError::of(Code::DeviceRejected))),
         _ => Err(ApiError::of(Code::Internal)),
@@ -356,7 +361,8 @@ async fn wait_answer(g: Result<PcOpen, ApiError>, st: &St, body: Body) -> Result
     answer(st, decided)
 }
 
-/// PC 대기표로 물어요(앱 대기표는 여기서 찾지 않아요).
+/// PC 대기표로 물어요(앱 대기표는 여기서 찾지 않아요). 세션은 대기표의 역할로 열고, `office` 대기표만 개통실
+/// 명단을 봐요(판매 ① 약속 4-1).
 fn collect(
     tx: &Transaction,
     hash: &str,
@@ -374,11 +380,12 @@ fn collect(
         bool,
         Option<String>,
         String,
+        Option<String>,
     );
     let row: Option<Row> = tx
         .query_row(
             "SELECT s.session_id, s.device_id, s.name, s.gen, s.home_store, s.test, s.expires_at,
-                    s.ended_at IS NOT NULL, s.ended_why, d.state
+                    s.ended_at IS NOT NULL, s.ended_why, d.state, s.role
              FROM sessions s JOIN devices d ON d.device_id = s.device_id
              WHERE s.token_hash = ?1 AND s.kind = 'wait' AND s.scope = 'pc' AND d.kind = 'pc'",
             [hash],
@@ -394,14 +401,31 @@ fn collect(
                     r.get(7)?,
                     r.get(8)?,
                     r.get(9)?,
+                    r.get(10)?,
                 ))
             },
         )
         .optional()?;
-    let Some((session_id, device_id, name, gen, home_store, test, expires_at, ended, why, state)) =
-        row
+    let Some((
+        session_id,
+        device_id,
+        name,
+        gen,
+        home_store,
+        test,
+        expires_at,
+        ended,
+        why,
+        state,
+        role,
+    )) = row
     else {
         return Err(unauthorized());
+    };
+    let role = match role.as_deref() {
+        Some("office") => Role::Office,
+        Some("staff") => Role::Staff,
+        _ => return Err(unauthorized()),
     };
     if expires_at <= now {
         return Err(unauthorized());
@@ -421,17 +445,17 @@ fn collect(
     match state.as_str() {
         "pending" => Ok(Decided::Pending),
         "rejected" => Err(ApiError::of(Code::DeviceRejected)),
-        "approved" if !office_names.contains(&name) => {
+        "approved" if role == Role::Office && !office_names.contains(&name) => {
             key::end(tx, session_id, "role", now)?;
             Ok(Decided::Refused(ApiError::of(Code::Forbidden)))
         }
         "approved" => {
             key::end(tx, session_id, "used", now)?;
-            let actor = office_actor(tx, &name, &gen, home_store.as_deref(), device_id)?;
+            let actor = person_actor(tx, &name, &gen, home_store.as_deref(), device_id, role)?;
             let started = start_session(tx, device_id, &actor, home_store.as_deref(), test, now)?;
             Ok(Decided::Started {
                 started,
-                role: Role::Office,
+                role,
                 name,
             })
         }
@@ -583,36 +607,38 @@ pub fn start_session(
     })
 }
 
-/// 개통실 사람의 '누가'(표시 이름은 소속 + 이름).
-fn office_actor(
+/// 개통실·직원 사람의 '누가'(표시 이름은 소속 + 이름).
+fn person_actor(
     tx: &Transaction,
     name: &str,
     gen: &str,
     home_store: Option<&str>,
     device_id: i64,
+    role: Role,
 ) -> rusqlite::Result<Actor> {
     let (display, _) = work::display(tx, home_store, name, None)?;
     Ok(Actor {
         name: Some(name.to_string()),
         gen: Some(gen.to_string()),
-        role: Role::Office,
+        role,
         display: Some(display),
         device_id: Some(device_id),
     })
 }
 
-/// PC 대기표(`gw1_…`, 24시간, 역할 `office`). 글은 돌려주고 DB에는 해시만 둬요.
+/// PC 대기표(`gw1_…`, 24시간, 역할 `office`·`staff`). 글은 돌려주고 DB에는 해시만 둬요.
 fn issue_wait(
     tx: &Transaction,
     device_id: i64,
     person: &DoorPerson,
+    role: Role,
     now_ms: i64,
 ) -> rusqlite::Result<String> {
     let ticket = ids::new_token(WAIT_PREFIX);
     tx.execute(
         "INSERT INTO sessions(token_hash, kind, scope, device_id, name, gen, role, home_store, test,
              created_at, last_used_at, expires_at)
-         VALUES (?1, 'wait', 'pc', ?2, ?3, ?4, 'office', ?5, ?6, ?7, ?7, ?8)",
+         VALUES (?1, 'wait', 'pc', ?2, ?3, ?4, ?9, ?5, ?6, ?7, ?7, ?8)",
         params![
             ids::sha256_hex(ticket.as_bytes()),
             device_id,
@@ -622,6 +648,7 @@ fn issue_wait(
             person.test,
             now_ms,
             now_ms + WAIT_TICKET_MS,
+            role.as_str(),
         ],
     )?;
     Ok(ticket)

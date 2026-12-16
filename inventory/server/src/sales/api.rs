@@ -10,7 +10,7 @@ use crate::events::{Actor, SALES_FETCH};
 use crate::http::gate::Gate;
 use crate::http::scope::{drain, ApiJson, ApiResult, Out};
 use crate::limits::DRAIN_MAX;
-use crate::pc::gate::{pass, AdminGet, AdminWrite, OfficeGet, OfficeWrite};
+use crate::pc::gate::{pass, AdminGet, AdminWrite, OfficeGet, OfficeWrite, SalesGet};
 use crate::pc::input;
 use crate::pc::record;
 use crate::St;
@@ -174,25 +174,26 @@ pub async fn app_img(
 }
 
 // ---------- PC ----------
+// 판매 읽기 넷(data·admin·detail·img)은 직원도 돼요(`SalesGet`, 약속 3-1). 나머지는 지금 PC 문지기예요.
 
 /// `GET /pc/api/sales/data`.
-pub async fn pc_data(_: OfficeGet, State(st): State<St>, q: Q) -> ApiResult {
+pub async fn pc_data(_: SalesGet, State(st): State<St>, q: Q) -> ApiResult {
     Ok(Out(data_json(&st, q).await?))
 }
 
 /// `GET /pc/api/sales/admin`.
-pub async fn pc_admin(_: OfficeGet, State(st): State<St>, q: Q) -> ApiResult {
+pub async fn pc_admin(_: SalesGet, State(st): State<St>, q: Q) -> ApiResult {
     Ok(Out(admin_json(&st, q).await?))
 }
 
 /// `GET /pc/api/sales/detail`.
-pub async fn pc_detail(_: OfficeGet, State(st): State<St>, q: Q) -> ApiResult {
+pub async fn pc_detail(_: SalesGet, State(st): State<St>, q: Q) -> ApiResult {
     Ok(Out(detail_json(&st, q).await?))
 }
 
 /// `GET /pc/sales/img/{img}`(API 층 밖).
 pub async fn pc_img(
-    g: Result<OfficeGet, ApiError>,
+    g: Result<SalesGet, ApiError>,
     State(st): State<St>,
     Path(id): Path<String>,
 ) -> Response {

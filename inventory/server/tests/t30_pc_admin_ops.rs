@@ -120,7 +120,8 @@ fn devices_list_and_replaces() {
             "first_seen_at",
             "last_seen_at",
             "approved_by",
-            "replaces"
+            "replaces",
+            "as"
         ])
     );
     assert_eq!(row(b)["kind"], "app");

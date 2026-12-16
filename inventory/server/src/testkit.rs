@@ -801,6 +801,15 @@ impl TestServer {
         self.pc_session(name, Role::Office, Some(&gen), home_store.as_deref())
     }
 
+    /// 직원으로 로그인한 PC 손님(역할 `staff`, 판매 ① 약속 4장). 길은 `pc_office`와 같아요.
+    pub fn pc_staff(&self, name: &str) -> Http {
+        let (home_store, gen) = self
+            .door
+            .who(name)
+            .unwrap_or_else(|| panic!("가짜 입구에 {name}이(가) 한 사람으로 없어요"));
+        self.pc_session(name, Role::Staff, Some(&gen), home_store.as_deref())
+    }
+
     /// 관리자로 로그인한 PC 손님(이름 `관리자`, 세대 값 없음). 길은 `pc_office`와 같아요.
     pub fn pc_admin(&self) -> Http {
         self.pc_session("관리자", Role::Admin, None, None)
