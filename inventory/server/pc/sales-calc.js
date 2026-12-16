@@ -171,3 +171,202 @@ export function insPrice_(target) {
   }
   return [lo, hi];
 }
+
+/* ---------- 사본 서버 쪽 작은 도우미 (그대로) ---------- */
+const CAR_LONG={SK:'SKT',SKT:'SKT',KT:'KT',LG:'LGUPLUS','LG U+':'LGUPLUS'};
+function num_(s){if(s===null||s===undefined||String(s)==='')return 0;return Number(String(s).replace(/,/g,''))||0;}
+function str_(s){return s===null||s===undefined?'':String(s).replace(/[\t\r\n]/g,' ').trim();}
+function yn_(s){return String(s).trim().toUpperCase()==='N'?'N':'Y';}
+function combAmt_(x){
+  if(typeof x==='number')return x>0&&x<1?String(Math.round(x*100))+'%':String(Math.round(x));
+  const s=String(x===null||x===undefined?'':x).replace(/[,\s원]/g,'');
+  if(s==='')return '';
+  if(/^\d+(\.\d+)?%$/.test(s))return s;
+  return String(Number(s)||0);}
+
+/* ---------- 관리 값 → 사본 boot 꼴 (사본 서버가 시트 탭으로 하던 일을 시트 없이 같은 차례로) ---------- */
+/* 부가: 관리 줄 → syncTabs_(자료에 있는 부가는 월요금을 자료 값으로, 없던 부가는 A_KEY 칸에 '기본 아님'으로 붙임)
+   → hide.부가는 '보이기 N' → getAdds_. 새 항목 숨기기는 서버가 hide에 넣어 줘요(약속 1-2) */
+function bootAdds_(car,admin){
+  const v=(admin.adds||[]).map(r=>[r[0],r[1],r[2],r[3],r[4]?'Y':'N',r[5]?'Y':'N']);
+  const have={},add=[];v.forEach((r,i)=>{have[String(r[0]).trim()+'|'+String(r[2]).trim()]=i;});
+  CARS.forEach(([c,cs])=>{const key=A_KEY[c];((car[c]||{}).sups||[]).forEach(s=>{const k=cs+'|'+s[0];
+    if(Object.prototype.hasOwnProperty.call(have,k)){if(have[k]>=0&&Number(v[have[k]][3])!==s[1])v[have[k]][3]=s[1];return;}
+    have[k]=-1;add.push([cs,key[0].test(s[0])?'부가1':key[1].test(s[0])?'부가2':'부가3',s[0],s[1],'N','Y']);});});
+  const rows=v.concat(add),hb=new Set((admin.hide||{})['부가']||[]);
+  rows.forEach(r=>{if(hb.has(String(r[0]).trim()+'|'+String(r[2]).trim()))r[5]='N';});
+  return rows.filter(r=>String(r[2]).trim()&&String(r[5]).trim().toUpperCase()!=='N')
+    .map(r=>[String(r[0]).trim(),String(r[1]).trim()||'부가3',String(r[2]).trim(),Number(String(r[3]).replace(/,/g,''))||0,String(r[4]).trim().toUpperCase()==='Y']);}
+/* 보험: prodRows_('보험')(자동 분류 + 통신사·계열·보장·월요금 차례) → 같은 통신사|이름은 첫 줄 → insfix의 빈 글 아닌 칸만 덮기
+   → hide.보험은 '보이기 N' → getIns_ */
+function bootIns_(car,admin){
+  const out=[];
+  CARS.forEach(([c,cs])=>{const C=car[c];if(!C)return;(C.ins||[]).forEach(x=>{const pr=insPrice_(x[2]);
+    out.push([cs,insFam_(x[0]),x[0],insCov_(x[0],x[3]),insKind_(x[0],x[2]),pr[0],pr[1],x[1],'',x[2],x[3]]);});});
+  const ord={'분실·파손':0,'파손':1,'교체':2,'중고':3},ci=s=>CARS.findIndex(x=>x[0]==CAR_LONG[s]);
+  out.sort((a,b)=>ci(a[0])-ci(b[0])||(a[1]<b[1]?-1:a[1]>b[1]?1:0)||ord[a[3]]-ord[b[3]]||a[7]-b[7]);
+  const seen=new Set(),fix=admin.insfix||{},hi=new Set((admin.hide||{})['보험']||[]);
+  const rows=out.filter(r=>{const k=r[0]+'|'+r[2];if(seen.has(k))return false;seen.add(k);return true;});
+  rows.forEach(r=>{const k=r[0]+'|'+r[2],f=Object.prototype.hasOwnProperty.call(fix,k)?fix[k]:null;
+    if(f)[1,3,4,5,6].forEach((col,i)=>{if(f[i]!==''&&f[i]!==null&&f[i]!==undefined)r[col]=f[i];});r[8]=hi.has(k)?'N':'Y';});
+  return rows.filter(r=>str_(r[2])&&yn_(r[8])==='Y').map(r=>{const n=x=>String(x).trim()===''?'':num_(x);
+    return [str_(r[0]),str_(r[1]),str_(r[2]),str_(r[3]),str_(r[4])||'전체',n(r[5]),n(r[6]),num_(r[7])];});}
+/* 결합: 결합 탭 줄(빈 칸은 '', 사용 Y/N) → getCombos_(이름 없는 줄·사용 N 줄은 빼고, 속도 칸은 빈 칸 null · '30%' 글 · 숫자) */
+function bootCombos_(admin){
+  return (admin.combos||[]).map(r=>Array.from({length:11},(_,i)=>r[i]===null||r[i]===undefined?'':r[i]).concat([r[11]?'Y':'N']))
+    .filter(r=>String(r[1]).trim()&&String(r[11]).trim().toUpperCase()!=='N')
+    .map(r=>r.slice(0,10).map((x,k)=>{if(k>=3&&k<=7){const s=combAmt_(x);return s===''?null:/%$/.test(s)?s:Number(s);}return String(x).trim();}));}
+
+/* ---------- 유선 결합 금액 (사본 그대로) ---------- */
+export function combAmtR(r,i,tv){if(!r||!i)return 0;const sp=i[4]||0;
+  let k=sp<=100?3:sp<=200?4:sp<=500?5:sp<10000?6:7,v=null;for(;k>=3&&v==null;k--)v=r[k];if(v==null)return 0;
+  v=/%$/.test(String(v))?Math.round((+i[2]||0)*parseFloat(v)/100):(+v||0);
+  const nt=String(r[8]||'');const num=s=>+s.replace(/−/g,'-').replace(/[\s,]/g,'');let m;
+  if(tv){if((m=nt.match(/인터넷\s*\+\s*TV[^/]*?([+\-−]\s*[\d,]+)/)))v+=num(m[1]);
+    if(/pop/i.test(tv[1])&&(m=nt.match(/TV\s*POP[^/]*?([+\-−]\s*[\d,]+)/i)))v+=num(m[1]);}
+  return Math.max(0,v);}
+
+/* ---------- 사본 화면 함수 상자 ----------
+   사본 화면 함수들은 바깥 값(D·S·SET·HID…)을 직접 읽어요. 글을 그대로 두려고 한 상자 안에 D·S를 묶어 옮겨요.
+   화면 칸을 고치던 줄은 빼고 S를 고치는 줄만 남겨요(이름 뒤 '// S 부분'). MOBFEE·MOB는 S.mobFee·S.mob이에요(약속 5-3). */
+function box(D,S){
+  const A=D.adm||{},SET=A.set||{},NOTE=A.notice||{},HID=A.hide||{},ADDSET=A.adds||[],INS=A.ins||[],COMBOS=A.combos||[],XDEV=A.xdev||[],XSUP=A.xsup||[];
+  const ms=()=>S.mode=='m'||S.mode=='s';
+function hid(cat,k){const s=HID[cat];return !!s&&s.has(k);}
+function index(){for(const [c,cs] of CARS){const C=D.car[c];if(!C)continue;
+  C.sups=C.sups||[];C.ins=C.ins||[];C.cards=C.cards||{pre:[],post:[]};
+  const L=C.devs.filter(d=>!hid('단말',cs+'|'+d[0])).map(d=>{const grp=d[6]||'PHONE';return {code:d[0],name:d[1],rel:d[2],price:d[3],maker:d[4],vec:C.vecs[d[5]],grp,kind:kindOf(grp,d[1]),fam:famOf(d[1]),cap:capOf(d[1])};});
+  const have=new Set(C.devs.map(d=>d[0])),pets=new Set(C.devs.map(d=>d[1]));
+  for(const x of XDEV){if(x[0]!=cs||have.has(x[4])||pets.has(x[3]))continue;have.add(x[4]);const grp=XGRP[x[1]]||'PHONE';const nm=x[3]||x[4];
+    L.push({code:x[4],name:nm,rel:x[6]||'',price:+x[5]||0,maker:x[2]||'',vec:C.plans.map(()=>0),grp,kind:XGRP[x[1]]?x[1]:kindOf(grp,nm),fam:famOf(nm),cap:capOf(nm),x:1});}
+  for(const d of L){const pr=r=>r[6]?2:r[2]?1:0;const R=XSUP.filter(r=>r[0]==cs&&(r[1]==d.code||r[1]==d.name)).sort((a,b)=>pr(a)-pr(b));if(!R.length)continue;d.vec=d.vec.slice();
+    for(const r of R){const v=[r[3],r[4]==null?r[3]:r[4],r[5]==null?r[3]:r[5]].map(x=>x/100);C.plans.forEach((p,i)=>{if(r[6]?p[1]==r[2]:(p[5]!='N'&&planMatch(p,r[2])))d.vec[i]=v;});}}
+  C.list=L;
+  C.phid=new Set();C.plans.forEach((p,i)=>{if(hid('요금제',cs+'|'+p[1]))C.phid.add(i);});
+  C.cardsV={pre:C.cards.pre.filter(x=>!hid('카드',cs+'|제휴카드|'+x[1])),post:C.cards.post.filter(x=>!hid('카드',cs+'|DC카드|'+x[1]))};}
+ D.wiredV={};for(const b in (D.wired||{})){const nm=WCAR[b];D.wiredV[b]={};for(const t in D.wired[b])D.wiredV[b][t]=D.wired[b][t].filter(x=>!hid('유선',nm+'|'+x[0]));}}
+function sup(dev,pi,typ){const v=dev.vec[pi];if(v==null)return null;if(typeof v==='number')return v*100;return v[(TYPES.find(t=>t[0]==typ)||TYPES[0])[2]]*100;}
+function setv(k,c){const r=SET[k];if(!r)return SET_DEF[k]||'';return String(r[c||S.car]||'').trim();}
+function nv(k,c){const r=NOTE[k];return r?String(r[c||S.car]||''):'';}
+function devs(){const C=D.car[S.car];return C?C.list.filter(d=>(GRP[S.mode]||GRP.m).includes(d.grp)):[];}
+function curDev(){const C=D&&D.car[S.car];return C&&ms()?devs().find(d=>d.code==S.devc)||null:null;}
+function avail(dev){const C=D.car[S.car];const ph=dev.kind=='5G'||dev.kind=='LTE';const a=C.plans.map((p,i)=>({p,i})).filter(x=>dev.vec[x.i]!=null&&!C.phid.has(x.i)&&(ph?!badM(x.p[1]):dev.kind=='키즈'||!kidMob(x.p[1])));
+  const cur=a.filter(x=>x.p[5]!='N');return cur.length?cur:a;}
+function bases(av){const m=new Map();for(const x of av){const [,s0,b,q]=splitPlan(x.p[1]);const s=[s0,q?'('+q+')':''].filter(Boolean).join(' ');if(!m.has(b))m.set(b,{b,min:x.p[2],v:[]});const o=m.get(b);o.min=Math.min(o.min,x.p[2]);o.v.push(Object.assign({s,q},x));}
+  for(const o of m.values())o.v.sort((a,c)=>(!!a.q-!!c.q)||(!!a.s-!!c.s)||a.s.localeCompare(c.s,'ko'));
+  return [...m.values()].sort((a,b)=>a.min-b.min||a.b.localeCompare(b.b,'ko'));}
+function defPlan(dev,av){const v=setv('주요요금제 '+dev.kind)||(dev.kind=='워치'?WATCH_DEF[S.car]||'':'');const ph=dev.kind=='5G'||dev.kind=='LTE';
+  if(!v){if(!ph)return null;const d=av.find(x=>x.p[0]==DEF_PLAN[S.car]);return (d||av[Math.floor(av.length*.7)]||{p:[null]}).p[0];}
+  let c;const num=v.replace(/[,\s원]/g,'');
+  if(/^\d+$/.test(num)){let n=+num;if(n<1000)n*=1000;c=av.filter(x=>x.p[2]==n);
+    if(!c.length){const kp=av.filter(x=>/키즈|ZEM|주니어/i.test(x.p[1]));const pool=dev.kind=='키즈'&&kp.length?kp:av.filter(x=>!/틴|0\s?플랜|청년|시니어|청소년/.test(x.p[1]));
+      let bd=1e9;pool.forEach(x=>{const d=Math.abs(x.p[2]-n);if(d<bd)bd=d;});c=pool.filter(x=>Math.abs(x.p[2]-n)==bd);}}else{const k=v.replace(/\s/g,'');c=av.filter(x=>x.p[1].replace(/\s/g,'').includes(k));const ex=c.filter(x=>baseOf(x.p[1]).replace(/\s/g,'')==k);if(ex.length)c=ex;}
+  const kid=dev.kind=='키즈';const sc=x=>(/틴|0\s?플랜|청춘|만\d+세/.test(x.p[1])?8:0)+(QUAL.test(x.p[1])&&!(kid&&/키즈|주니어/.test(x.p[1]))?10:0)+(kid&&!/키즈|주니어|ZEM|팅|아이/i.test(x.p[1])?5:0)+(/^\(|태블릿|스마트기기/.test(x.p[1])?3:0)+(dev.kind=='LTE'&&/5G/.test(x.p[1])?4:0);
+  const tb=x=>(benOk(x.p[1],S.car)?0:2)+(x.p[0]==DEF_PLAN[S.car]?0:1)+(splitPlan(x.p[1])[1]?1:0);
+  c.sort((a,b)=>sc(a)-sc(b)||tb(a)-tb(b));return c.length?c[0].p[0]:null;}
+function insNorm(n){return String(n).toLowerCase().replace(/아이폰/g,'iphone').replace(/갤럭시\s*z?|galaxy\s*z?/g,'').replace(/\(new\)/g,'').replace(/(\d+)\s*(gb|tb)/g,'').replace(/\b5g\b/g,'').replace(/프로/g,'pro').replace(/맥스/g,'max').replace(/플러스/g,'plus').replace(/에어/g,'air').replace(/듀오/g,'duo').replace(/\s+/g,'');}
+function insTok(tok,d){const n=insNorm(d.name),ios=d.maker=='애플',fold=/폴드|fold/.test(n),flip=/플립|flip/.test(n),duo=ios&&/duo/.test(n);
+  const wear=d.grp=='SMARTWATCH',pad=d.grp=='TABLET',phone=!wear&&!pad;tok=tok.trim();
+  switch(tok){case '워치':return wear?4:-1;case '패드':return pad?4:-1;
+    case '전체':return phone?0:-1;case '갤럭시 전체':return phone&&!ios?1:-1;case '아이폰 전체':return phone&&ios?1:-1;
+    case '갤럭시':return phone&&!ios&&!fold&&!flip?2:-1;case '아이폰':return phone&&ios&&!duo?2:-1;
+    case '폴드':return fold&&!ios?4:-1;case '플립':return flip&&!ios?4:-1;case '듀오':return duo?4:-1;
+    case '갤럭시 S':return phone&&!ios&&/^s\d/.test(n)?3:-1;}
+  const m=insNorm(tok);if(!m||!phone)return -1;const i=n.indexOf(m);if(i<0)return -1;
+  return /^(pro|plus|max|air|e|울트라|ultra|\d)/.test(n.slice(i+m.length))?-1:5;}
+function insFit(r,d){const p=+d.price||0;if(r[5]!==''&&r[5]!=null&&p&&p<+r[5])return -1;if(r[6]!==''&&r[6]!=null&&p&&p>+r[6])return -1;
+  let best=-1;for(const t of String(r[4]||'전체').split(/[,·]/))if(t.trim())best=Math.max(best,insTok(t,d));return best;}
+function insList(){const d=curDev();if(!d)return [];const cs=CAR_GRP[S.car];const seen=new Set();
+  return INS.filter(r=>r[0]==cs).map(r=>({r,sc:insFit(r,d)})).filter(x=>x.sc>=0).map(({r,sc})=>({n:r[2],fee:+r[7]||0,cov:r[3],fam:r[1],sc,lo:+r[5]||0}))
+    .filter(x=>{if(seen.has(x.n))return false;seen.add(x.n);return true;}).sort((a,b)=>insOrd(a.cov)-insOrd(b.cov)||a.fam.localeCompare(b.fam,'ko')||a.fee-b.fee);}
+function insFam0(){return setv('보험 기본')||setv('보험 분실·파손')||INS_DEF[S.car]||'';}
+function insDefault(L){const fam=insFam0(),F=L.filter(x=>x.fam==fam);
+  const top=A=>A.length?A.slice().sort((a,b)=>b.sc-a.sc||b.lo-a.lo||a.fee-b.fee)[0].n:'';
+  const cheap=A=>A.length?A.slice().sort((a,b)=>b.sc-a.sc||a.fee-b.fee)[0].n:'';
+  return top(F.filter(x=>x.cov=='분실·파손'))||top(F.filter(x=>x.cov=='파손'))||top(F.filter(x=>x.cov=='교체'))||cheap(L.filter(x=>x.cov=='분실·파손'))||cheap(L.filter(x=>x.cov=='파손'))||'';}
+function addRows(){const cs=CAR_GRP[S.car];const r=ADDSET.filter(x=>x[0]==cs);if(r.length)return r;
+  const C=D.car[S.car];const k=A_KEY[S.car];return (C?C.sups:[]).map(x=>[cs,k[0].test(x[0])?'부가1':k[1].test(x[0])?'부가2':'부가3',x[0],x[1],false]);}
+function cardCar(){return S.mode=='w'?W2CAR[S.wcar]:S.car;}
+function cardList(){const c=cardCar();const K=c&&D.car[c]?D.car[c].cardsV:null;if(!K)return [];return S.card=='제휴카드'?K.pre:S.card=='DC카드'?K.post:[];}
+function cardRow(){return S.card=='없음'?null:cardList().find(x=>String(x[0])==String(S.cardIdx))||null;}
+function cardTiers(r){return r&&Array.isArray(r[5])?r[5]:[];}
+function cardTierNow(r){const T=cardTiers(r);return T.length?T[Math.max(0,Math.min(+S.cardTier||0,T.length-1))]:null;}
+function cardDiscNow(){const r=cardRow();if(!r)return 0;const t=cardTierNow(r);return t?t[1]+t[2]:(r[2]||0);}
+function cardMin(x){const T=cardTiers(x);return T.length?T[0][1]+T[0][2]:(x[2]||0);}
+function W(){return (D&&D.wiredV&&D.wiredV[S.wcar])||{};}
+function wprod(k){const p=WPARTS.find(x=>x[0]==k);return (W()[p[1]]||[]).find(x=>x[0]==S[k])||null;}
+function combList(){const cs=COMB_CAR[S.wcar]||[];return COMBOS.filter(r=>cs.includes(r[0]));}
+function combRows(){return combList().filter(r=>r[1]==S.comb);}
+function combRow(){const L=combRows();if(L.length==1)return L[0];if(S.combC!==''&&L[+S.combC])return L[+S.combC];const k=r=>JSON.stringify(r.slice(3,8));return L.length&&L.every(r=>k(r)==k(L[0]))?L[0]:null;}
+function combAmt(){return combAmtR(combRow(),wprod('inet'),wprod('tv'));}
+function stbDef(){const A=W().SETTOP||[],nz=s=>String(s||'').toLowerCase().replace(/\s+/g,''),re=STB_DEF[S.wcar],hit=re&&A.find(x=>re.test(nz(x[1])));if(hit)return hit[0];
+  const L=A.filter(x=>!/사운드|sound/i.test(x[1]));return L.length?L.slice().sort((a,b)=>a[2]-b[2])[0][0]:'';}
+function devSrc(q){const d0=curDev();q=String(q||'').trim();if(d0&&q==devLabel(d0))q='';const rank=m=>m=='삼성'?0:m=='애플'?1:2;
+  const L=devs().slice().sort((a,b)=>rank(a.maker)-rank(b.maker)||String(a.maker).localeCompare(String(b.maker),'ko')||b.rel.localeCompare(a.rel,'ko')||a.name.localeCompare(b.name,'ko'));
+  const nq=devNz(q),ws=q.split(/\s+/).map(devNz).filter(Boolean);
+  const R=q?L.filter(x=>{const h=devNz(x.name+' '+x.code+' '+devLabel(x));return h.includes(nq)||ws.every(w=>h.includes(w));}):L;
+  return R.slice(0,150).map(d=>({g:d.maker||'기타',v:devLabel(d),t:shortPet(d.name),s:modelLabel(d)+(d.price?' · '+won(d.price)+'원':'')}));}
+  function fillDevList(){const L=devs().slice();if(S.devc&&!L.some(d=>d.code==S.devc))S.devc='';}// S 부분
+  function fillPlan(){const dev=curDev();// S 부분
+    if(!dev){S.plan=null;return;}
+    const av=avail(dev);if(S.planAuto||!av.some(x=>x.p[0]==S.plan))S.plan=defPlan(dev,av);}
+  function fillIns(){const L=insList();// S 부분
+    if(S.insAuto)S.ins=S.mode=='s'?'':insDefault(L);else if(S.ins&&!L.some(x=>x.n==S.ins))S.ins='';}
+  function fillAdds(){const R=addRows();// S 부분
+    if(S.addAuto){if(S.mode=='m'&&!S.devc){S.a1=S.a2=S.a3='';}else{const pick=sl=>S.mode=='m'?((R.find(x=>x[1]==sl&&x[4])||[])[2]||''):'';S.a1=pick('부가1');S.a2=pick('부가2');S.a3=pick('부가3');S.addAuto=false;}}
+    for(const [k] of [['a1','부가1'],['a2','부가2']]){if(S[k]&&!R.some(x=>x[2]==S[k]))S[k]='';}}
+  function fillCard(){const opts=S.mode=='w'?['없음','DC카드']:S.mode=='m'?['없음','제휴카드','DC카드']:['없음'];if(!opts.includes(S.card))S.card='없음';// S 부분
+    const L=cardList();if(!L.some(x=>String(x[0])==String(S.cardIdx)))S.cardIdx=L.length?String(L[0][0]):'';
+    const r=cardRow(),T=cardTiers(r);
+    if(T.length){S.cardTier=Math.max(0,Math.min(+S.cardTier||0,T.length-1));}}
+  function fillWired(){if(!S.wcar||!WCAR[S.wcar])S.wcar=CAR2W[S.car]||'SKB';// S 부분
+    for(const [k,t] of WPARTS){const L=W()[t]||[];if(S[k]&&!L.some(x=>x[0]==S[k]))S[k]='';}
+    const cl=[...new Set(combList().map(r=>r[1]))];if(S.comb&&!cl.includes(S.comb))S.comb='';
+    syncComb();}
+  /* S 부분 + 안내 칸에 붙일 '자동' 글을 돌려줘요 */
+  function syncComb(){const L=combRows();if(L.length<2||+S.combC>=L.length)S.combC='';
+    let autoT='';if(L.length>1&&S.combC===''&&S.mobFee&&!combRow()){const p=combPick(L,S.mobFee);if(p!==''){S.combC=p;autoT=` (연계 모바일 월 ${won(S.mobFee)}원 기준 자동)`;}}
+    S.combDisc=combAmt();return autoT;}
+  function fillAll(){if(!D)return;fillDevList();fillPlan();fillIns();fillAdds();fillCard();fillWired();}// S 부분(applyMode·fillMobPlans는 화면만)
+  return {index,setv,nv,devs,curDev,avail,bases,defPlan,insList,insDefault,insFam0,addRows,cardList,cardRow,W,wprod,combList,combRows,combRow,combAmt,stbDef,devSrc,
+    fillDevList,fillPlan,fillIns,fillAdds,fillCard,fillWired,syncComb,fillAll,sup};
+}
+
+/* ---------- 상태 ---------- */
+/* 새 상담은 늘 기본값에서 시작: 공시 · 현금 · 카드 없음 (사본 그대로) */
+export function saleDefaults(S){S.supOv=null;S.dc='공시';S.pay='현금';S.mon=0;S.mons=24;S.card='없음';S.cardIdx='';S.cardTier=0;S.cardAmt=0;S.cardAuto=true;S.pre=0;S.extMan=false;S.extOff=false;}
+/* 사본 처음 S + saleDefaults + 원스톱 꺼짐 + 사본이 나중에 붙이는 칸 + 화면 칸(약속 5-3) + 앞 모바일 상담 값 */
+export function newState(){
+  const S={mode:'m',car:'SKT',typ:'mnp',wtyp:'단품',devc:'',plan:null,planAuto:true,mon:0,pay:'현금',mons:24,ext:0,extAuto:true,pre:0,dc:'공시',ins:'',insC:'',insAuto:true,
+  a1:'',a2:'',a3:'',addAuto:true,card:'없음',cardIdx:'',cardTier:0,cardAmt:0,cardAuto:true,
+  wcar:'',inet:'',comb:'',combC:'',combDisc:0,combAuto:true,onestop:'OFF',tv:'',stb:'',tv2:'',stb2:''};
+  saleDefaults(S);S.onestop='OFF';
+  return Object.assign(S,{supK:'',csComb:'',csLines:2,csCombC:null,csCombMan:null,
+    chPlan:'',chBen:'',chPlan2:'',chBen2:'',chPlanD:'',chPlanD2:'',chOff:[],chOffD:{},chInet:'-',chTv:'-',chTv2:'-',chComb:'-',chCombC:null,
+    chWx:false,chWxFee:0,chWdI:'',chWdT:'',chWdT2:'',chWdX:'',chWdC:'',
+    pbenefit:'',chg:'',wx:'',color:'',inetX:'',inetXFee:0,tvX:'',tvXFee:0,wcarX:'',combX:'',mob:'',mobFee:0});}
+
+/* ---------- 내보내는 일 ---------- */
+/* 자료 묶음 + 관리 값 → 계산용 자료(사본 D + index가 붙인 것 + 관리 값). 받은 값은 고치지 않아요 */
+export function prepare(snap,admin){
+  const D=JSON.parse(JSON.stringify(snap||{}));admin=JSON.parse(JSON.stringify(admin||{}));
+  const colorImg=D.colors||{};delete D.colors;D.car=D.car||{};
+  /* 카드 줄 [5]·[6]: 서버가 준 [혜택 글, 프로모션 글]·프로모션 이름 → 사본 실적 구간·프로모션 요약(약속 1-1) */
+  for(const c in D.car){const K=D.car[c].cards||{};for(const t of ['pre','post'])if(K[t])K[t].forEach(r=>{const raw=r[5]||['',''];r[5]=cardTiers_(raw[0],raw[1]);r[6]=cardPm_(r[6],raw[1]);});}
+  const hide={};for(const [k,v] of Object.entries(admin.hide||{}))if(k!=='부가')hide[k]=new Set(v);
+  const colors={};for(const [k,v] of Object.entries(colorImg))colors[k]=(v||[]).map(x=>x[0]);
+  const cardx={};for(const [k,v] of Object.entries(admin.cardx||{}))cardx[k]=[(v&&v[0])||'',''];
+  D.adm={set:admin.set||{},notice:admin.note||{},hide,adds:bootAdds_(D.car,admin),ins:bootIns_(D.car,admin),combos:bootCombos_(admin),cardx,xdev:admin.xdev||[],xsup:admin.xsup||[],colors};
+  D.colorImg=colorImg;
+  box(D,null).index();
+  return D;}
+/* 자료를 받은 뒤(처음·다시 받기) 사본이 하는 일의 S 부분: 없는 통신사·모드는 기본으로 → fillAll */
+export function settle(D,S){if(!D.car[S.car])S.car='SKT';if(!MODE_NAME[S.mode])S.mode='m';box(D,S).fillAll();return S;}
+/* 단말 칸 아래 목록(사본 devSrc) */
+export function findDevices(D,S,q){return box(D,S).devSrc(q);}
+/* 시험용 도우미(사본 이름 그대로, 바깥 값은 인자로) */
+export function avail(D,S,dev){return box(D,S).avail(dev);}
+export function defPlan(D,S,dev,av){return box(D,S).defPlan(dev,av);}
+export function insList(D,S){return box(D,S).insList();}
+export function insDefault(D,S,L){return box(D,S).insDefault(L);}
+export function stbDef(D,S){return box(D,S).stbDef();}

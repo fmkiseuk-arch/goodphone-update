@@ -6,6 +6,24 @@ import fs from 'node:fs';
 import * as calc from '../sales-calc.js';
 
 const G = JSON.parse(fs.readFileSync(new URL('./sales-golden.json', import.meta.url), 'utf8'));
+const FX = JSON.parse(fs.readFileSync(new URL('./sales-fixture.json', import.meta.url), 'utf8'));
+const caseIn = name => FX.cases.find(x => x.name === name);
+/* 예시마다 정답 도구와 같은 자료: 관리 값은 예시 adminPatch를 얕게 덮고, drop 통신사는 자료에서 빼요 */
+function dataFor(c) {
+  const admin = Object.assign({}, FX.admin, c.adminPatch || {});
+  const snap = structuredClone(FX.snap);
+  for (const k of c.drop || []) delete snap.car[k];
+  return { snap, admin };
+}
+/* 정답 도구가 화면에 넣던 순서 그대로: 새 상태 → 예시 S → 화면 칸 → 앞 모바일 상담 값 */
+const MONEY_DOM = new Set(['inetXFee', 'tvXFee']);
+function startS(c) {
+  const S = Object.assign(calc.newState(), structuredClone(c.S || {}));
+  for (const [k, v] of Object.entries(c.dom || {})) S[k] = MONEY_DOM.has(k) ? calc.unum(v) : v;
+  S.mob = c.mob || '';
+  S.mobFee = c.mobFee || 0;
+  return S;
+}
 const one = name => {
   const c = G.cases.find(x => x.name === name);
   assert.ok(c, `예시 ${name}이 정답에 없어요`);
@@ -144,4 +162,91 @@ describe('helpers', () => {
     assert.equal(calc.insOrd('파손'), 1);
     assert.equal(calc.insOrd('없는 보장'), 9);
   });
+});
+
+describe('prepare', () => {
+  const c = caseIn('m_cash_gongsi');
+  test('순수: 두 번 불러도 같고 받은 값을 고치지 않아요', () => {
+    const { snap, admin } = dataFor(c);
+    const s0 = structuredClone(snap), a0 = structuredClone(admin);
+    const D1 = calc.prepare(snap, admin), D2 = calc.prepare(snap, admin);
+    assert.deepEqual(D1, D2);
+    assert.deepEqual(snap, s0);
+    assert.deepEqual(admin, a0);
+    assert.notEqual(D1.car.SKT.cards.pre[0], snap.car.SKT.cards.pre[0], '카드 줄은 새 배열');
+  });
+  test('관리 값 → 사본 boot 꼴(보험·부가·결합)', () => {
+    const { snap, admin } = dataFor(c);
+    const D = calc.prepare(snap, admin);
+    assert.deepEqual(D.adm.ins, G.boot.ins);
+    assert.deepEqual(D.adm.adds, G.boot.adds);
+    assert.deepEqual(D.adm.combos, G.boot.combos);
+  });
+  test('prepare_keeps_snap_head', () => {
+    const { snap, admin } = dataFor(c);
+    const D = calc.prepare(snap, admin);
+    for (const k of ['id', 'v', 'cv', 'notes']) assert.deepEqual(D[k], snap[k], k);
+  });
+  test('색상: 이름 목록과 그림 붙은 원래 목록', () => {
+    const { snap, admin } = dataFor(c);
+    const D = calc.prepare(snap, admin);
+    assert.deepEqual(D.colorImg, snap.colors);
+    for (const [k, v] of Object.entries(snap.colors)) assert.deepEqual(D.adm.colors[k], v.map(x => x[0]));
+  });
+  test('카드 줄 [5]·[6]은 사본 cardTiers_·cardPm_ 꼴', () => {
+    const { snap, admin } = dataFor(c);
+    const D = calc.prepare(snap, admin);
+    const raw = snap.car.SKT.cards.pre[0], got = D.car.SKT.cards.pre[0];
+    assert.deepEqual(got[5], calc.cardTiers_(raw[5][0], raw[5][1]));
+    assert.equal(got[6], calc.cardPm_(raw[6], raw[5][1]));
+  });
+});
+
+describe('newState', () => {
+  test('정답 S의 칸 이름을 모두 가져요', () => {
+    const have = new Set(Object.keys(calc.newState()));
+    for (const g of G.cases) for (const k of Object.keys(g.S)) assert.ok(have.has(k), `${g.name}: ${k}`);
+  });
+  test('새 상태끼리 공유하지 않아요', () => {
+    const a = calc.newState(), b = calc.newState();
+    a.chOff.push('x');
+    assert.deepEqual(b.chOff, []);
+  });
+});
+
+/* steps 없는 예시: 사본이 자료를 받은 뒤 하는 일(fillAll의 S 부분)과 같은 자동 값 */
+const SETTLE_KEYS = ['plan', 'ins', 'a1', 'a2', 'a3', 'cardIdx', 'cardTier', 'inet', 'tv', 'stb', 'tv2', 'stb2', 'comb', 'wcar', 'devc', 'car', 'mode'];
+describe('settle', () => {
+  for (const c of FX.cases.filter(x => !x.steps)) {
+    test(c.name, () => {
+      const { snap, admin } = dataFor(c);
+      const D = calc.prepare(snap, admin);
+      const S = calc.settle(D, startS(c));
+      const want = one(c.name).S;
+      for (const k of SETTLE_KEYS) assert.deepEqual(S[k], want[k], k);
+    });
+  }
+  test('empty_car_kt: 빈 통신사로도 멈추지 않아요', () => {
+    for (const name of ['empty_car_kt', 'empty_car_kt_wired']) {
+      const c = caseIn(name);
+      const { snap, admin } = dataFor(c);
+      const D = calc.prepare(snap, admin);
+      const S = startS(c);
+      S.car = 'KT';
+      assert.doesNotThrow(() => calc.settle(D, S));
+      assert.equal(S.car, 'SKT', '자료에 없는 통신사면 사본처럼 SKT로');
+    }
+  });
+});
+
+describe('findDevices', () => {
+  for (const g of G.cases.filter(x => x.find && !caseIn(x.name).steps)) {
+    test(g.name, () => {
+      const c = caseIn(g.name);
+      const { snap, admin } = dataFor(c);
+      const D = calc.prepare(snap, admin);
+      const S = calc.settle(D, startS(c));
+      for (const [q, want] of g.find) assert.deepEqual(calc.findDevices(D, S, q), want, q);
+    });
+  }
 });
