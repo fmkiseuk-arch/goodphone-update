@@ -13,6 +13,8 @@ on:
       - 'inventory/Cargo.lock'
       - 'inventory/docs/**'
       - 'inventory/app/ui/inv/sales-calc.js'
+      - 'inventory/app/ui/inv/sales-text.js'
+      - 'inventory/app/ui/inv/consult-fields.js'
       - 'inventory/scripts/sync-sales-calc.sh'
       - '.github/workflows/inventory-server.yml'
   workflow_dispatch:

@@ -303,11 +303,28 @@ test('stage2_guide_clean: 지어낸 주소만, 긴 숫자·설치 금지 말 없
   }
 });
 
-// 판매 ① 계획 3A Task 10: 상담 계산 파일은 PC(server/pc)가 정본이고 앱(ui/inv)은 같은 바이트 복사본이에요.
-test('sales_calc_copy_matches: 앱 계산 파일이 PC 정본과 같아요', () => {
-  const main = readFileSync(join(APP, '..', 'server/pc/sales-calc.js'));
-  const p = join(INV, 'sales-calc.js');
-  let copy = Buffer.alloc(0);
-  try { copy = readFileSync(p); } catch { /* 없으면 빈 값 → 다름 */ }
-  assert.ok(main.equals(copy), 'bash inventory/scripts/sync-sales-calc.sh를 돌려 주세요');
+// 판매 ① 계획 3A Task 10 · 3D Task 1: 상담 파일 셋(계산·글 도우미·입력 칸 표)은 PC(server/pc)가 정본이고
+// 앱(ui/inv)은 같은 바이트 복사본이에요.
+const SHARED = ['sales-calc.js', 'sales-text.js', 'consult-fields.js'];
+
+test('sales_calc_copy_matches: 앱 상담 파일 셋이 PC 정본과 같아요', () => {
+  for (const f of SHARED) {
+    const main = readFileSync(join(APP, '..', 'server/pc', f));
+    let copy = Buffer.alloc(0);
+    try { copy = readFileSync(join(INV, f)); } catch { /* 없으면 빈 값 → 다름 */ }
+    assert.ok(main.equals(copy), `${f}: bash inventory/scripts/sync-sales-calc.sh를 돌려 주세요`);
+  }
+});
+
+// 같은 바이트 셋은 화면·저장소·시계를 만지지 않는 순수 파일이에요(주석은 빼고 코드만 봐요 — 첫 줄 설명 주석에
+// 그 낱말들이 있어요).
+test('shared files stay pure: 상담 파일 셋은 document·window·localStorage·지금 시각을 쓰지 않아요', () => {
+  for (const f of SHARED) {
+    let src = '';
+    try { src = readFileSync(join(INV, f), 'utf8'); } catch { assert.fail(`ui/inv/${f}이 없어요`); }
+    const code = src.replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|[^:])\/\/.*$/gm, '$1');
+    for (const bad of [/\bdocument\b/, /\bwindow\b/, /\blocalStorage\b/, /new Date\(\)/, /Date\.now\(\)/]) {
+      assert.ok(!bad.test(code), `${f}에 ${bad}가 있어요`);
+    }
+  }
 });
