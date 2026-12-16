@@ -145,3 +145,34 @@ export function tierText(t) {
   const sum = (Number(base) || 0) + (Number(add) || 0);
   return `전월 실적 ${th}만 원 이상 · 월 ${wonText(sum)}원${add ? ` (기본 ${wonText(base)} + 추가 ${wonText(add)})` : ''}`;
 }
+
+/** 즐겨찾기 넣기(사본과 같아요): 같은 이름이면 그 자리의 `o`만 바꾸고(id 그대로), 아니면 끝에 `{ id, name, o }`. */
+export function favPut(list, name, o, id) {
+  const L = Array.isArray(list) ? list.slice() : [];
+  const i = L.findIndex(x => x && x.name === name);
+  if (i >= 0) L[i] = { id: L[i].id, name, o };
+  else L.push({ id, name, o });
+  return L;
+}
+
+/** 즐겨찾기 빼기(받은 목록은 그대로). */
+export function favDrop(list, id) {
+  return (Array.isArray(list) ? list : []).filter(x => x && x.id !== id);
+}
+
+/**
+ * 새 자료 알림 글. `S`는 `settle` 앞의 상태예요(`settle`이 없어진 단말의 `devc`를 비워서). 모바일·세컨에서 고른
+ * 단말이 앞 자료엔 있고 새 자료엔 없으면 끝에 ' · 고른 단말이 자료에서 빠졌어요'를 붙여요.
+ */
+export function changedText(oldD, newD, S) {
+  const when = asofText(newD).line.replace(/ 기준$/, '');
+  let t = `새 자료가 들어왔어요 · ${when} 기준으로 다시 계산했어요`;
+  const has = (D, car, code) => {
+    const C = D && D.car && D.car[car];
+    return !!(C && Array.isArray(C.list) && C.list.some(d => d && d.code === code));
+  };
+  if (S && (S.mode === 'm' || S.mode === 's') && S.devc && has(oldD, S.car, S.devc) && !has(newD, S.car, S.devc)) {
+    t += ' · 고른 단말이 자료에서 빠졌어요';
+  }
+  return t;
+}

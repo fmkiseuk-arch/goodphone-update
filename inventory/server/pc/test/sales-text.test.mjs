@@ -18,6 +18,9 @@ import {
   pickColor,
   cardFmt,
   tierText,
+  favPut,
+  favDrop,
+  changedText,
 } from '../sales-text.js';
 import { FIELDS, PLAIN, GROUPS } from '../consult-fields.js';
 
@@ -224,4 +227,45 @@ test('cardFmt: 카드 혜택 글 줄 나누기(사본 cardFmt, 글자 그대로)
 test('tierText: 실적 구간 한 줄([만 원, 기본, 추가])', () => {
   assert.equal(tierText([30, 10000, 5000]), '전월 실적 30만 원 이상 · 월 15,000원 (기본 10,000 + 추가 5,000)');
   assert.equal(tierText([70, 18000, 0]), '전월 실적 70만 원 이상 · 월 18,000원');
+});
+
+test('favPut: 같은 이름이면 그 자리 바꿈(id 그대로), 아니면 끝에 더함', () => {
+  const a = favPut([], '갤럭시 기본', { car: 'SKT' }, 'a');
+  assert.deepEqual(a, [{ id: 'a', name: '갤럭시 기본', o: { car: 'SKT' } }]);
+  const b = favPut(a, '갤럭시 기본', { car: 'KT' }, 'b');
+  assert.equal(b.length, 1);
+  assert.equal(b[0].id, 'a');
+  assert.deepEqual(b[0].o, { car: 'KT' });
+  assert.equal(a[0].o.car, 'SKT', '받은 목록은 고치지 않아요');
+  const c = favPut(b, '아이폰', { car: 'LGUPLUS' }, 'c');
+  assert.deepEqual(c.map(x => x.id), ['a', 'c']);
+  assert.equal(favPut(null, 'x', {}, 'z').length, 1);
+});
+
+test('favDrop: id로 빼요(받은 목록은 그대로)', () => {
+  const L = [{ id: 'a', name: 'A', o: {} }, { id: 'b', name: 'B', o: {} }];
+  assert.deepEqual(favDrop(L, 'a').map(x => x.id), ['b']);
+  assert.equal(L.length, 2);
+  assert.deepEqual(favDrop(L, 'zz').map(x => x.id), ['a', 'b']);
+});
+
+const oldD = { v: '2026-12-16 09:15', car: { SKT: { list: [{ code: 'SM-A' }, { code: 'SM-B' }] } } };
+const newD = { v: '2026-12-17 09:15', car: { SKT: { list: [{ code: 'SM-B' }] } } };
+
+test('changedText: 새 자료 기준으로 다시 계산했다는 글', () => {
+  assert.equal(
+    changedText(oldD, newD, { mode: 'm', car: 'SKT', devc: 'SM-B' }),
+    '새 자료가 들어왔어요 · 12월 17일 09:15 기준으로 다시 계산했어요',
+  );
+  assert.equal(
+    changedText(oldD, newD, { mode: 'w', car: 'SKT', devc: '' }),
+    '새 자료가 들어왔어요 · 12월 17일 09:15 기준으로 다시 계산했어요',
+  );
+});
+
+test('changedText: selected_device_removed — 고른 단말이 새 자료에서 빠졌어요', () => {
+  const t = changedText(oldD, newD, { mode: 'm', car: 'SKT', devc: 'SM-A' });
+  assert.ok(t.endsWith(' · 고른 단말이 자료에서 빠졌어요'), t);
+  const none = { v: '2026-12-17 09:15', car: {} };
+  assert.ok(changedText(oldD, none, { mode: 's', car: 'SKT', devc: 'SM-B' }).endsWith('빠졌어요'));
 });

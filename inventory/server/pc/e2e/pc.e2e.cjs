@@ -1,5 +1,5 @@
 // PC 화면 끝에서 끝 시험(로컬에서만): 시험 서버를 띄우고 헤드리스 Chromium으로 로그인 → 승인 → 묶음 보기 →
-// [빼기] → [이름 붙이기] → [확인] → 모델 표 → 2단계 탭(재고 현황·이동·재고조사·한 대 버튼) → 판매 ① [상담] 입력 칸·결과(금액·3사 비교·변경 계획·견적 문구)·정보(사진·요금제·카드)·직원 로그인을 해 보며, 나쁜 글이
+// [빼기] → [이름 붙이기] → [확인] → 모델 표 → 2단계 탭(재고 현황·이동·재고조사·한 대 버튼) → 판매 ① [상담] 입력 칸·결과(금액·3사 비교·변경 계획·견적 문구)·정보(사진·요금제·카드)·새 자료 알림·즐겨찾기·직원 로그인을 해 보며, 나쁜 글이
 // 글자 그대로만 보이고 CSP 위반·화면 오류가 없는지 봐요. 끝 상태: 성공 0, 실패 1, Playwright 없음 2. Playwright를 설치하지 않아요(이미 깔린 것만 써요).
 'use strict';
 
@@ -501,6 +501,50 @@ async function main() {
     page.off('request', onImgReq);
     check((await page.evaluate(() => window.__gp_csp.length)) === 0, '[상담] 정보 칸에서 CSP 위반이 났어요');
     check((await page.evaluate(() => window.__gp_pwned)) === undefined, '나쁜 글이 실행됐어요');
+
+    step = '16. consult refresh: [다시 확인] 새 자료 알림 · 즐겨찾기';
+    await page.locator('#card').selectOption('없음');
+    await page.locator('#car').selectOption('SKT');
+    await devq.fill('');
+    await devq.pressSequentially('시험');
+    await page.locator('.cs-list .cs-list-item').first().click();
+    await page.locator('#pay').selectOption('할부');
+    await opts.first().waitFor();
+    const devBefore = await devq.inputValue();
+    const planBefore = await page.locator('#plan').inputValue();
+    const optBefore = await page.locator('#csResult .cs-opt').textContent();
+    await server.command('sales bump SKT 1234500');
+    await page.locator('.cs-head').getByRole('button', { name: '다시 확인' }).click();
+    await page.locator('.cs-banner').waitFor();
+    check((await page.locator('.cs-banner').textContent()).includes('새 자료가 들어왔어요'), '새 자료 띠 글이 달라요');
+    const optAfter = await page.locator('#csResult .cs-opt').textContent();
+    check(optAfter !== optBefore, '새 자료인데 금액이 그대로예요');
+    check((await devq.inputValue()) === devBefore, '새 자료 뒤 단말 칸이 바뀌었어요');
+    check((await page.locator('#plan').inputValue()) === planBefore, '새 자료 뒤 요금제 칸이 바뀌었어요');
+    await page.locator('.cs-banner').getByRole('button', { name: '닫기' }).click();
+    check((await page.locator('.cs-banner').count()) === 0, '띠가 닫히지 않아요');
+    await page.locator('.cs-head').getByRole('button', { name: '다시 확인' }).click();
+    await page.waitForFunction(() => document.getElementById('csCheck').textContent !== '');
+    check((await page.locator('#csCheck').textContent()) === '자료가 그대로예요', '바뀐 게 없는데 글이 달라요');
+    await page.locator('#car').selectOption('KT');
+    await devq.fill('');
+    await devq.pressSequentially('시험');
+    await page.locator('.cs-list .cs-list-item').first().click();
+    await opts.first().waitFor();
+    const devKt = await devq.inputValue();
+    await page.locator('#favName').fill('시험 즐겨찾기');
+    await page.getByRole('button', { name: '즐겨찾기 저장' }).click();
+    check((await page.locator('#favMsg').textContent()) === '즐겨찾기 저장 · 시험 즐겨찾기', '즐겨찾기 저장 글이 달라요');
+    await page.reload();
+    await page.getByRole('link', { name: '상담', exact: true }).click();
+    const favRow = page.locator('.cs-favs li', { hasText: '시험 즐겨찾기' });
+    await favRow.waitFor();
+    check((await page.locator('#car').inputValue()) === 'SKT', '새로 고침 뒤에도 앞 상담이 남았어요');
+    await favRow.getByRole('button', { name: '불러오기' }).click();
+    await page.waitForFunction(() => document.getElementById('car').value === 'KT');
+    check((await devq.inputValue()) === devKt, `즐겨찾기를 불러도 단말이 '${await devq.inputValue()}'예요`);
+    check((await page.locator('#favMsg').textContent()) === '즐겨찾기 불러옴 · 시험 즐겨찾기', '불러옴 글이 달라요');
+    check((await page.locator('#app .error').count()) === 0, '[상담]에 오류 글이 보여요');
 
     step = '12. staff login: 직원은 승인 뒤 [상담] 탭 하나';
     await server.command('door person 직원가 246813 다산');

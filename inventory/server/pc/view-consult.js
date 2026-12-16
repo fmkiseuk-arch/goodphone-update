@@ -3,7 +3,7 @@
 // 자료·사람이 준 글(단말·요금제·카드·부가 이름)은 모두 h(=textContent)로만 넣어요.
 import { h, clear } from './dom.js';
 import * as calc from './sales-calc.js';
-import { sales, load, detail, imgNode } from './sales-data.js';
+import { sales, load, onChange, detail, imgNode } from './sales-data.js';
 import {
   asofText,
   salesErrorText,
@@ -17,6 +17,9 @@ import {
   pickColor,
   cardFmt,
   tierText,
+  favPut,
+  favDrop,
+  changedText,
 } from './sales-text.js';
 import { FIELDS, PLAIN, GROUPS, NOTES } from './consult-fields.js';
 
@@ -59,7 +62,23 @@ function noData(root, ctx) {
     h('p', { class: 'error' }, salesErrorText(sales.lastError, false, null)), again));
 }
 
+/** 지금 그려 둔 [상담] 화면 마디(다른 탭으로 가면 문서에서 빠져요). */
+let current = null;
+/** 새 자료 알림 풀기. */
+let unsub = null;
+
+/** [상담]이 보이는 동안 창으로 돌아오면 자료를 확인해요(60초 규칙은 sales-data가 지켜요). */
+function onShow() {
+  if (current && current.isConnected && document.visibilityState !== 'hidden') load();
+}
+window.addEventListener('focus', onShow);
+document.addEventListener('visibilitychange', onShow);
+
 export async function renderConsult(root, ctx) {
+  if (unsub) {
+    unsub();
+    unsub = null;
+  }
   await load();
   const D = sales.D;
   if (!D) {
@@ -70,11 +89,47 @@ export async function renderConsult(root, ctx) {
     S = calc.settle(D, S || calc.newState());
     SD = D;
   }
-  build(root, ctx, D).draw();
+  const wrap = h('div', { class: 'cs-wrap' });
+  root.append(wrap);
+  current = wrap;
+  build(wrap, ctx, D, '').draw();
+  // 새 자료: 같은 단말·요금제로 다시 맞춰(settle) 다시 그리고 알림 띠를 보여요. S는 settle 앞을 따로 둬요.
+  unsub = onChange(newD => {
+    if (!wrap.isConnected) {
+      if (unsub) unsub();
+      unsub = null;
+      return;
+    }
+    const before = { ...S };
+    const oldD = SD;
+    S = calc.settle(newD, S);
+    SD = newD;
+    clear(wrap);
+    build(wrap, ctx, newD, changedText(oldD, newD, before)).draw();
+  });
 }
 
-/** 화면 한 벌: 머리(자료 기준) · 입력 칸 · 결과. */
-function build(root, ctx, D) {
+const FAV_KEY = 'gp_sales_fav';
+/** 즐겨찾기 목록(이 브라우저에만). 막힌 브라우저·깨진 값이면 빈 목록이에요. */
+function favRead() {
+  try {
+    const v = JSON.parse(localStorage.getItem(FAV_KEY) || '[]');
+    return Array.isArray(v) ? v.filter(x => x && typeof x.name === 'string' && x.o && typeof x.o === 'object') : [];
+  } catch {
+    return [];
+  }
+}
+function favWrite(list) {
+  try {
+    localStorage.setItem(FAV_KEY, JSON.stringify(list));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** 화면 한 벌: 머리(자료 기준·새 자료 띠) · 입력 칸 · 결과 · 정보·즐겨찾기. */
+function build(root, ctx, D, banner) {
   const els = {};
   const wraps = {};
   const notes = {};
@@ -85,6 +140,7 @@ function build(root, ctx, D) {
 
   // ---------- 머리: 자료 기준 · 다시 확인 ----------
   const asof = asofText(D);
+  const checkMsg = h('span', { class: 'sub', id: 'csCheck', role: 'status' });
   const head = h('div', { class: 'cs-head' },
     h('span', { class: 'cs-asof' }, asof.line),
     h('button', {
@@ -92,11 +148,18 @@ function build(root, ctx, D) {
       class: 'ghost',
       on: {
         click: async () => {
-          await load({ force: true });
-          ctx.go('consult');
+          checkMsg.textContent = '';
+          const r = await load({ force: true });
+          // 바뀌었으면 새 자료 알림이 화면을 다시 그려요.
+          if (r.changed || !checkMsg.isConnected) return;
+          checkMsg.textContent = sales.lastError ? salesErrorText(sales.lastError, true, D) : '자료가 그대로예요';
         },
       },
     }, '다시 확인'),
+    checkMsg,
+    banner ? h('div', { class: 'cs-banner', role: 'status' }, h('span', null, banner),
+      h('button', { type: 'button', class: 'ghost', on: { click: e => e.currentTarget.parentElement.remove() } }, '닫기'))
+      : null,
     asof.notes.map(n => h('p', { class: 'cs-asof-note' }, n)),
     sales.lastError ? h('p', { class: 'error' }, salesErrorText(sales.lastError, true, D)) : null);
 
@@ -767,6 +830,76 @@ function build(root, ctx, D) {
     if (c) info.append(c);
   }
 
+  // ---------- 즐겨찾기(사본 hold의 즐겨찾기 쪽만: 상품 구성만, 이 브라우저에만) ----------
+  const favName = h('input', {
+    type: 'text', id: 'favName', placeholder: '즐겨찾기 이름 (비우면 자동)', maxlength: 40,
+    autocomplete: 'off', 'aria-label': '즐겨찾기 이름',
+  });
+  const favMsg = h('p', { class: 'sub', id: 'favMsg', role: 'status' });
+  const favList = h('ul', { class: 'cs-favs' });
+  function favDraw() {
+    clear(favList);
+    const L = favRead();
+    if (!L.length) favList.append(h('li', { class: 'sub' }, '저장한 즐겨찾기가 없어요.'));
+    for (const f of L) {
+      favList.append(h('li', null,
+        h('span', { class: 't' }, f.name),
+        h('button', {
+          type: 'button',
+          class: 'ghost',
+          on: {
+            click: () => {
+              S = calc.favApply(D, S, f.o);
+              setNote('devNote', '');
+              setNote('preNote', '');
+              draw();
+              favMsg.textContent = `즐겨찾기 불러옴 · ${f.name}`;
+            },
+          },
+        }, '불러오기'),
+        h('button', {
+          type: 'button',
+          class: 'ghost',
+          on: {
+            click: () => {
+              favWrite(favDrop(favRead(), f.id));
+              favDraw();
+              favMsg.textContent = `즐겨찾기 지움 · ${f.name}`;
+            },
+          },
+        }, '삭제')));
+    }
+  }
+  function favSave() {
+    if (!lastQW) {
+      favMsg.textContent = '즐겨찾기로 둘 상품(단말·요금제 또는 유선 상품)을 먼저 골라 주세요';
+      return;
+    }
+    const name = favName.value.trim() || calc.prodLabel(D, S);
+    const id = `f${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
+    if (!favWrite(favPut(favRead(), name, calc.favPick(S), id))) {
+      favMsg.textContent = '이 브라우저는 즐겨찾기를 저장할 수 없어요';
+      return;
+    }
+    favName.value = '';
+    favDraw();
+    favMsg.textContent = `즐겨찾기 저장 · ${name}`;
+  }
+  favName.addEventListener('keydown', e => {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      favSave();
+    }
+  });
+  const favBox = h('section', { class: 'cs-fav', 'aria-label': '즐겨찾기' },
+    h('h4', null, '즐겨찾기'),
+    h('div', { class: 'cs-favrow' }, favName,
+      h('button', { type: 'button', on: { click: favSave } }, '즐겨찾기 저장')),
+    favMsg,
+    favList,
+    h('p', { class: 'sub' }, '즐겨찾기는 상품 구성만 저장해요(고객 정보 X). 이 브라우저에만 남아요.'));
+  favDraw();
+
   /** 묶음 안 칸이 모두 숨었으면 묶음도 숨겨요('부가서비스 변경'은 모드로). */
   function syncSets() {
     for (const fs of fieldsets) {
@@ -806,6 +939,6 @@ function build(root, ctx, D) {
   }
   fieldsets = [...form.querySelectorAll('fieldset')];
 
-  root.append(head, h('div', { class: 'consult' }, form, h('div', { class: 'cs-side' }, result, info)));
+  root.append(head, h('div', { class: 'consult' }, form, result, h('div', { class: 'cs-aside' }, info, favBox)));
   return { draw };
 }
