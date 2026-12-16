@@ -7052,6 +7052,7 @@ var INV_ALERT_ = {
   clock_off: { t: '재고 서버 PC 시계가 {n}분 틀려요', cap: 1, srv: false, need: ['n'] },
   not_active: { t: '재고 서버가 아닌 PC가 연결하고 있어요. 새 PC를 설치하는 중이 아니면 확인해 주세요', cap: 2, srv: false, need: [] },
   admin_locked: { t: '재고용 관리자 비밀번호를 1시간에 10번 넘게 틀려서 1시간 동안 막았어요', cap: 3, srv: false, need: [] },
+  sales_fail: { t: '판매 자료: 오늘 제로노트 자료를 못 받았어요. 어제 자료로 상담해요.', cap: 1, srv: true, need: [] },
 };
 
 /**
