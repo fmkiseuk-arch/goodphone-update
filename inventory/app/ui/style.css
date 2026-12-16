@@ -370,3 +370,16 @@ button.toggle.on { background: var(--primary); color: var(--primary-text); borde
 .cs-qr img { width: 96px; height: 96px; object-fit: contain; display: block; }
 .cs-more { margin-top: 8px; }
 .cs-more summary { color: var(--primary); padding: 6px 0; }
+/* 상담 새 자료 알림 · 즐겨찾기(판매 ① 3D Task 8). */
+.cs-banner { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: 8px 0; padding: 10px 12px; background: #fff8db; border: 1px solid #f0d36b; border-radius: 10px; font-size: 15px; word-break: keep-all; overflow-wrap: anywhere; }
+.cs-banner button { flex: 0 0 auto; padding: 6px 12px; font-size: 14px; }
+.cs-fav { margin: 0 0 12px; padding: 12px 14px; background: var(--card); border: 1px solid var(--line); border-radius: 12px; word-break: keep-all; overflow-wrap: anywhere; }
+.cs-fav h4 { margin: 0 0 8px; font-size: 16px; }
+.cs-favrow { display: flex; gap: 8px; }
+.cs-favrow input { flex: 1 1 auto; min-width: 0; padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px; font-size: 16px; }
+.cs-favrow button { flex: 0 0 auto; padding: 10px 12px; }
+.cs-fav #favMsg:empty { display: none; }
+.cs-favs { margin: 8px 0; padding: 0; list-style: none; }
+.cs-favs li { display: flex; align-items: center; gap: 6px; padding: 8px 0; border-top: 1px solid var(--line); }
+.cs-favs li .t { flex: 1 1 auto; min-width: 0; }
+.cs-favs li button { flex: 0 0 auto; padding: 6px 10px; font-size: 14px; }

@@ -3,7 +3,7 @@
 // · 아니면 0단계 되살리기(남은 0단계 결과가 있으면 로그인과 상관없이 그 결과 화면) → 그다음 로그인 안 했으면 로그인(로그인 뒤 되살린
 // 화면으로 돌아가요), 했으면 첫 화면.
 import { initAct, openAct, resumeActScan } from './act.js';
-import { initConsult, openConsult } from './consult.js';
+import { initConsult, openConsult, recheck } from './consult.js';
 import { call, onChanged } from './api.js';
 import { $, show, showing } from './dom.js';
 import { initHome, renderHome } from './home.js';
@@ -112,6 +112,9 @@ function wire() {
   });
   document.addEventListener('visibilitychange', async () => {
     if (document.visibilityState !== 'visible') return;
+    // 상담 화면이 보이면 자료를 확인해요(60초 규칙은 consult.js가 지켜요).
+    const again = recheck();
+    if (again) again.catch(() => {});
     try {
       await call('inv_app_opened');
       await call('inv_pump');

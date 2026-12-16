@@ -258,7 +258,13 @@
     inv_sales_img: ({ img }) => (/^[0-9a-f]{64}$/.test(String(img)) ? PNG : reject({ code: 'bad_request', message: '그림 번호가 이상해요', retry_after_s: null })),
     inv_sales_favs: () => state.favs,
     inv_sales_favs_put: ({ list }) => {
-      if (!Array.isArray(list) || list.length > 100) return reject({ code: 'bad_request', message: '즐겨찾기를 저장하지 못했어요', retry_after_s: null });
+      // Rust favs_ok와 같아요: 100개까지, id 0~40자·이름 1~40자 글, o는 객체, 통째로 64KB까지.
+      const len = (v) => (typeof v === 'string' ? [...v].length : -1);
+      const ok = Array.isArray(list) && list.length <= 100
+        && list.every((r) => r && len(r.id) >= 0 && len(r.id) <= 40 && len(r.name) >= 1 && len(r.name) <= 40
+          && r.o && typeof r.o === 'object' && !Array.isArray(r.o))
+        && new TextEncoder().encode(JSON.stringify(list)).length <= 64 * 1024;
+      if (!ok) return reject({ code: 'bad_request', message: '즐겨찾기를 저장하지 못했어요', retry_after_s: null });
       state.favs = clone(list);
       return state.favs;
     },

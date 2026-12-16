@@ -2,11 +2,11 @@
 // 한 줄로 쌓아 그려요(계산·자동 값 규칙을 다시 쓰지 않아요). 입력 칸은 처음 한 번 만들고 바뀔 때마다 값만 바꿔 끼워요:
 // 손가락이 있는 칸은 건드리지 않아요. 자료·사람이 준 글(단말·요금제·카드·부가 이름)은 모두 h(…)의 글 마디로만 넣어요.
 import { call, scanner } from './api.js';
-import { $, h, fill, show } from './dom.js';
+import { $, h, fill, show, showing } from './dom.js';
 import * as calc from './sales-calc.js';
 import {
   asofText, needCheck, salesErrorText, todayKst, wonText, cmpVerdict, csCell, estimateClip,
-  planInfoRows, wiredSub, pickColor, cardFmt, tierText,
+  planInfoRows, wiredSub, pickColor, cardFmt, tierText, favPut, favDrop, changedText,
 } from './sales-text.js';
 import { FIELDS, PLAIN, GROUPS, NOTES } from './consult-fields.js';
 
@@ -23,6 +23,29 @@ let lastError = null;
 /** 지금 그려 둔 화면 한 벌(D가 바뀌면 다시 만들어요). */
 let ui = null;
 let syncing = null;
+/** 새 자료 알림 글(다음에 화면을 새로 만들 때 한 번 보여요). */
+let banner = '';
+
+/** 즐겨찾기(상품 구성만, 이 폰에만 — Rust가 `sales/fav.json`에 둬요). 처음 그릴 때 한 번 읽어요. */
+let favs = null;
+let favsLoading = null;
+const cleanFavs = (v) => (Array.isArray(v) ? v.filter((x) => x && typeof x.name === 'string' && x.o && typeof x.o === 'object') : []);
+function loadFavs() {
+  if (favs) return Promise.resolve(favs);
+  if (!favsLoading) {
+    favsLoading = call('inv_sales_favs').then(
+      (v) => {
+        favs = cleanFavs(v);
+        return favs;
+      },
+      () => {
+        favsLoading = null;
+        return null;
+      },
+    );
+  }
+  return favsLoading;
+}
 
 /**
  * 상세(요금제·단말·유선): 앱이 켜져 있는 동안만 기억해요(폰에 두지 않아요). 같은 것을 동시에 부르면 한 번만 불러요.
@@ -143,6 +166,8 @@ function sync() {
     if (fresh && snap) {
       D = calc.prepare(snap, values);
       S = calc.settle(D, S || calc.newState());
+      // 보던 자료가 바뀌었으면 알려요. before는 settle 앞(없어진 단말을 settle이 비워서).
+      if (old) banner = changedText(old, D, before);
     }
     return { changed: fresh && !!snap, old, before };
   })().finally(() => {
@@ -171,7 +196,8 @@ function render() {
   retryImgs();
   if (!ui || ui.D !== D) {
     fill(root);
-    ui = build(root, D);
+    ui = build(root, D, banner);
+    banner = '';
   } else ui.retry();
   ui.notice();
   ui.draw();
@@ -184,12 +210,21 @@ export async function openConsult() {
   render();
 }
 
+/** 앱이 다시 앞으로 왔을 때(main.js visibilitychange): 상담 화면이 보이고 앞 확인에서 60초가 지났으면 확인해요. */
+export function recheck() {
+  if (showing() !== 'inv-consult' || !needCheck(checkedAt, Date.now())) return null;
+  return sync().then(render);
+}
+
 export function initConsult(app) {
   $('btn-consult').addEventListener('click', () => app.consult());
 }
 
-/** 화면 한 벌(정한 배치): 기준 줄·알림 → 입력 묶음 → 견적 칸 → 월 납부 표 → 3사 비교 → 단추 줄, 맨 아래 월 합계 띠. */
-function build(root, D) {
+/**
+ * 화면 한 벌(정한 배치): 기준 줄·알림 → 입력 묶음 → 견적 칸 → 월 납부 표 → 3사 비교 → 정보 → 즐겨찾기 → 단추 줄,
+ * 맨 아래 월 합계 띠. bannerText가 있으면 기준 줄 아래 새 자료 띠(닫기 단추).
+ */
+function build(root, D, bannerText) {
   const els = {};
   const wraps = {};
   const notes = {};
@@ -218,6 +253,10 @@ function build(root, D) {
         },
       }, '다시 확인')),
     checkMsg,
+    bannerText
+      ? h('div', { class: 'cs-banner', role: 'status' }, h('span', null, bannerText),
+        h('button', { type: 'button', class: 'ghost', onclick: (e) => e.currentTarget.parentElement.remove() }, '닫기'))
+      : null,
     asof.notes.map((n) => h('p', { class: 'cs-asof-note small' }, n)),
     errLine);
 
@@ -923,6 +962,99 @@ function build(root, D) {
     }
   }
 
+  // ---------- 즐겨찾기(PC 3C와 같은 글·차례, 상품 구성만, 이 폰에만) ----------
+  const favName = h('input', {
+    type: 'text', id: 'favName', placeholder: '즐겨찾기 이름 (비우면 자동)', maxlength: 40,
+    autocomplete: 'off', 'aria-label': '즐겨찾기 이름',
+  });
+  const favMsg = h('p', { class: 'sub', id: 'favMsg', role: 'status' });
+  const favList = h('ul', { class: 'cs-favs' });
+  let favBusy = false;
+  /** 목록을 통째로 저장(Rust가 검사해요). 실패하면 그 글을 보여요. */
+  async function favStore(list) {
+    try {
+      favs = cleanFavs(await call('inv_sales_favs_put', { list }));
+      return true;
+    } catch (e) {
+      favMsg.textContent = (e && e.message) || '즐겨찾기를 저장하지 못했어요';
+      return false;
+    }
+  }
+  function favDraw() {
+    const L = favs || [];
+    favList.replaceChildren();
+    if (!L.length) favList.append(h('li', { class: 'sub' }, '저장한 즐겨찾기가 없어요.'));
+    for (const f of L) {
+      favList.append(h('li', null,
+        h('span', { class: 't' }, f.name),
+        h('button', {
+          type: 'button',
+          class: 'ghost',
+          onclick: () => {
+            S = calc.favApply(D, S, f.o);
+            setNote('devNote', '');
+            setNote('preNote', '');
+            draw();
+            favMsg.textContent = `즐겨찾기 불러옴 · ${f.name}`;
+          },
+        }, '불러오기'),
+        h('button', {
+          type: 'button',
+          class: 'ghost',
+          onclick: async () => {
+            if (favBusy) return;
+            favBusy = true;
+            const ok = await favStore(favDrop(favs, f.id));
+            favBusy = false;
+            if (!ok) return;
+            favDraw();
+            favMsg.textContent = `즐겨찾기 지움 · ${f.name}`;
+          },
+        }, '삭제')));
+    }
+  }
+  async function favSave() {
+    if (!lastQW) {
+      favMsg.textContent = '즐겨찾기로 둘 상품(단말·요금제 또는 유선 상품)을 먼저 골라 주세요';
+      return;
+    }
+    if (favBusy) return;
+    favBusy = true;
+    try {
+      // 목록을 못 읽었으면 저장하지 않아요(있던 목록을 덮지 않게).
+      if (!(await loadFavs())) {
+        favMsg.textContent = '즐겨찾기 목록을 읽지 못했어요. 다시 해 주세요';
+        return;
+      }
+      // 이름은 40자까지(Rust 검사와 같아요). 자동 이름(상품 이름)이 길면 잘라요.
+      const name = [...(favName.value.trim() || calc.prodLabel(D, S))].slice(0, 40).join('');
+      const fid = `f${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
+      if (!(await favStore(favPut(favs, name, calc.favPick(S), fid)))) return;
+      favName.value = '';
+      favDraw();
+      favMsg.textContent = `즐겨찾기 저장 · ${name}`;
+    } finally {
+      favBusy = false;
+    }
+  }
+  favName.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      favSave();
+    }
+  });
+  const favBox = h('section', { class: 'cs-fav', 'aria-label': '즐겨찾기' },
+    h('h4', null, '즐겨찾기'),
+    h('div', { class: 'cs-favrow' }, favName,
+      h('button', { type: 'button', onclick: favSave }, '즐겨찾기 저장')),
+    favMsg,
+    favList,
+    h('p', { class: 'sub' }, '즐겨찾기는 상품 구성만 저장해요(고객 정보 X). 이 폰에만 남아요.'));
+  favDraw();
+  loadFavs().then((L) => {
+    if (L) favDraw();
+  });
+
   // ---------- 짜기 ----------
   const form = h('form', { class: 'cs-form', autocomplete: 'off' });
   form.addEventListener('submit', (e) => e.preventDefault());
@@ -938,6 +1070,6 @@ function build(root, D) {
     form.append(box);
   }
 
-  root.append(head, form, result, info, btnBox);
+  root.append(head, form, result, info, favBox, btnBox);
   return { D, draw, notice, retry };
 }
