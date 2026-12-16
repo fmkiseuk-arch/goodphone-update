@@ -3,7 +3,16 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { asofText, needCheck, salesErrorText, todayKst } from '../sales-text.js';
+import {
+  asofText,
+  needCheck,
+  salesErrorText,
+  todayKst,
+  wonText,
+  cmpVerdict,
+  csCell,
+  estimateClip,
+} from '../sales-text.js';
 import { FIELDS, PLAIN, GROUPS } from '../consult-fields.js';
 
 const D = {
@@ -129,4 +138,34 @@ test('consult-fields: 순수 파일(DOM·window·localStorage·바깥 주소 없
   for (const bad of ['document', 'window', 'localStorage', 'http://', 'https://']) {
     assert.ok(!text.includes(bad), bad);
   }
+});
+
+test('wonText: 사본 won 꼴(쉼표, 음수는 앞에 -)', () => {
+  assert.equal(wonText(0), '0');
+  assert.equal(wonText(1234567), '1,234,567');
+  assert.equal(wonText(-5500), '-5,500');
+  assert.equal(wonText(1234.6), '1,235');
+  assert.equal(wonText(undefined), '0');
+});
+
+test('cmpVerdict: 3사 비교 유리 칸 글(사본 tables)', () => {
+  assert.equal(cmpVerdict({ w: '공시', dd: 12000 }), '공시 유리 12,000원');
+  assert.equal(cmpVerdict({ w: '선약', dd: 3000 }), '선약 유리 3,000원');
+  assert.equal(cmpVerdict({ w: '비슷' }), '비슷');
+  assert.equal(cmpVerdict({ w: '비슷', dd: 0 }), '비슷');
+});
+
+test('csCell: 월 납부 표 칸(정수는 금액, 글은 그대로, 빈 글은 없음)', () => {
+  assert.equal(csCell(66750), '66,750');
+  assert.equal(csCell(-3000), '-3,000');
+  assert.equal(csCell(0), '0');
+  assert.equal(csCell(''), '없음');
+  assert.equal(csCell(null), '없음');
+  assert.equal(csCell('5GX 프라임'), '5GX 프라임');
+});
+
+test('estimateClip: 빈 줄 빼고 줄바꿈으로 이어요(사본 copyText)', () => {
+  assert.equal(estimateClip(['a', '', 'b']), 'a\nb');
+  assert.equal(estimateClip([]), '');
+  assert.equal(estimateClip(['a', null, undefined, 'c']), 'a\nc');
 });

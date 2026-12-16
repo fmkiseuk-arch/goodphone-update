@@ -174,4 +174,40 @@ button.toggle.on { background: var(--blue); border-color: var(--blue); color: #f
 .cs-chrow .t { flex: 1; }
 .sub { color: var(--muted); font-size: 13px; }
 .cs-result { border: 1px solid var(--line); border-radius: 8px; padding: 12px; position: sticky; top: 8px; }
-.cs-total { font-size: 20px; font-weight: 700; margin: 4px 0; }
+.cs-result > section { margin-bottom: 14px; }
+.cs-result .dev { font-size: 17px; font-weight: 700; }
+.cs-empty { margin: 4px 0 10px; }
+.cs-opt { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin: 10px 0 6px; }
+.cs-opt > div { border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; display: grid; gap: 2px; }
+.cs-opt > div.win { border-color: var(--blue); background: #eef4ff; }
+.cs-opt .k { color: var(--muted); font-size: 13px; display: flex; gap: 6px; align-items: center; }
+.cs-opt .pick { background: var(--blue); color: #fff; border-radius: 4px; padding: 0 5px; font-size: 11px; }
+.cs-opt strong { font-size: 20px; }
+.cs-opt .d { color: var(--muted); font-size: 12px; }
+.cs-verdict { font-weight: 600; margin: 4px 0 8px; }
+.brk { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 3px 12px; border-top: 1px solid var(--line); padding-top: 6px; }
+.brk .n, .cs-result td.n, .cs-result th.n { text-align: right; font-variant-numeric: tabular-nums; }
+.cs-btns { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 10px 0 14px; }
+.cs-copybox { display: block; width: 100%; margin-top: 6px; }
+.cs-result h4 { margin: 0 0 6px; }
+.cs-result table { width: 100%; border-collapse: collapse; }
+.cs-result th, .cs-result td { padding: 4px 6px; border-bottom: 1px solid var(--line); vertical-align: top; }
+.cs-result .l { text-align: left; }
+.cs-cmp tbody.click tr[data-c] { cursor: pointer; }
+.cs-cmp tbody.click tr:hover { background: var(--soft); }
+.cs-cmp tr.on { font-weight: 700; }
+.cs-cmp td.w { color: var(--blue); font-weight: 700; }
+.cs-car { border: none; background: none; padding: 0; font: inherit; color: inherit; cursor: pointer; }
+.cs-plan small { display: block; color: var(--muted); font-weight: 400; font-size: 11px; }
+.cs-plan td.chg { color: var(--blue); font-weight: 600; }
+.cs-plan .nm { display: block; color: var(--muted); font-size: 11px; font-weight: 400; }
+.cs-plan tr.tt th, .cs-plan tr.tt td { font-weight: 700; border-top: 2px solid var(--line); }
+.cs-warn { background: var(--warn-bg); color: var(--warn-ink); border-radius: 6px; padding: 6px 10px; margin-bottom: 6px; }
+.cs-tot { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 6px; margin-top: 8px; }
+.cs-tot .l { color: var(--muted); margin-right: 8px; }
+.cs-tot .v strong { font-size: 18px; }
+.cs-tot .dl.dn { color: var(--blue); font-weight: 600; }
+.cs-tot .dl.up { color: var(--bad); font-weight: 600; }
+.cs-date { margin-top: 6px; display: grid; gap: 2px; font-size: 13px; }
+.cs-hint { margin: 6px 0 0; }
+.cs-foot { color: var(--muted); font-size: 12px; margin: 8px 0 0; }

@@ -1,5 +1,5 @@
 // PC 화면 끝에서 끝 시험(로컬에서만): 시험 서버를 띄우고 헤드리스 Chromium으로 로그인 → 승인 → 묶음 보기 →
-// [빼기] → [이름 붙이기] → [확인] → 모델 표 → 2단계 탭(재고 현황·이동·재고조사·한 대 버튼) → 판매 ① [상담] 입력 칸·직원 로그인을 해 보며, 나쁜 글이
+// [빼기] → [이름 붙이기] → [확인] → 모델 표 → 2단계 탭(재고 현황·이동·재고조사·한 대 버튼) → 판매 ① [상담] 입력 칸·결과(금액·3사 비교·변경 계획·견적 문구)·직원 로그인을 해 보며, 나쁜 글이
 // 글자 그대로만 보이고 CSP 위반·화면 오류가 없는지 봐요. 끝 상태: 성공 0, 실패 1, Playwright 없음 2. Playwright를 설치하지 않아요(이미 깔린 것만 써요).
 'use strict';
 
@@ -142,7 +142,9 @@ async function main() {
     step = '2. 브라우저';
     browser = await chromium.launch();
     const errors = [];
-    const { page } = await openPage(browser, errors);
+    // [견적 문구 복사](14)가 클립보드를 읽어 보게 권한을 줘요.
+    const { page } = await openPage(browser, errors, c =>
+      c.grantPermissions(['clipboard-read', 'clipboard-write'], { origin: base }));
 
     step = '3. 로그인(틀림 → 대기)';
     await page.goto(`${base}/pc`);
@@ -371,8 +373,8 @@ async function main() {
     const firstDev = page.locator('.cs-list .cs-list-item').first();
     await firstDev.waitFor();
     await firstDev.click();
-    await page.locator('#csResult .cs-total').waitFor();
-    check(/^월 [\d,]+원$/.test(await page.locator('#csResult .cs-total').textContent()), '결과 칸에 금액이 없어요');
+    await page.locator('#csResult .cs-opt strong').first().waitFor();
+    check(/^[\d,]+원$/.test(await page.locator('#csResult .cs-opt strong').first().textContent()), '결과 칸에 금액이 없어요');
     check((await page.locator('#plan option').count()) > 0, '요금제 칸이 비었어요');
     await page.locator('#pay').selectOption('할부');
     const pre = page.locator('#pre');
@@ -400,6 +402,57 @@ async function main() {
     await badDev.click();
     await page.waitForFunction(() => document.getElementById('devq').value.includes('onerror'));
     check((await page.evaluate(() => window.__gp_pwned)) === undefined, '나쁜 펫네임이 실행됐어요');
+    check((await page.locator('#app .error').count()) === 0, '[상담]에 오류 글이 보여요');
+
+    step = '14. consult result: [상담] 금액 · 3사 비교 · 변경 계획 · 견적 문구';
+    await page.locator('#car').selectOption('SKT');
+    await devq.fill('');
+    await devq.pressSequentially('시험');
+    await page.locator('.cs-list .cs-list-item').first().click();
+    const opts = page.locator('#csResult .cs-opt strong');
+    await opts.nth(1).waitFor();
+    for (const i of [0, 1]) {
+      const t = await opts.nth(i).textContent();
+      check(/^[\d,]+원$/.test(t), `견적 칸 ${i + 1}의 금액이 ${t}예요`);
+    }
+    const cmpRows = page.locator('#csResult .cs-cmp tbody tr');
+    const cmpText = await page.locator('#csResult .cs-cmp').textContent();
+    check((await cmpRows.count()) === 3 || cmpText.includes('이 기종이 없어요'), '3사 비교 표에 줄이 셋이 아니에요');
+    await page.locator('#csResult .cs-cmp tr[data-c="KT"] .cs-car').click();
+    await page.waitForFunction(() => document.getElementById('car').value === 'KT');
+    check((await page.locator('#csResult .cs-cmp tr.on').getAttribute('data-c')) === 'KT', '누른 KT 줄이 굵지 않아요');
+    await page.locator('#csResult .cs-cmp tr[data-c="SKT"] .cs-car').click();
+    await page.waitForFunction(() => document.getElementById('car').value === 'SKT');
+    const brkBefore = await page.locator('#csResult .brk').textContent();
+    await page.locator('#pay').selectOption('할부');
+    await page.locator('#dcT').selectOption('선');
+    await page.locator('#csResult .cs-opt > div:nth-child(2) .pick').waitFor();
+    const brkAfter = await page.locator('#csResult .brk').textContent();
+    check(brkAfter !== brkBefore && brkAfter.includes('월 할부금 (24개월)'), '할부 24 · 선약을 골라도 내역이 그대로예요');
+    const chPlan = await page.locator('#chPlan option').evaluateAll(os => os.map(o => o.value).filter(Boolean));
+    check(chPlan.length > 0, '바꿀 요금제 칸이 비었어요');
+    await page.locator('#chPlan').selectOption(chPlan[chPlan.length - 1]);
+    await page.locator('#csResult .cs-planbox .cs-tot').waitFor();
+    check((await page.locator('#csResult table.cs-plan thead th').count()) > 2, '월 납부 표 머리 칸이 둘뿐이에요');
+    check((await page.locator('#csResult .cs-planbox').textContent()).includes('월 합계'), '월 납부 표에 월 합계가 없어요');
+    await page.getByRole('button', { name: '견적 문구 복사' }).click();
+    await page.waitForFunction(() => document.getElementById('csCopied').textContent !== '');
+    const copied = await page.locator('#csCopied').textContent();
+    check(copied === '복사했어요', `견적 문구 복사가 '${copied}'예요`);
+    const clip = await page.evaluate(() => navigator.clipboard.readText());
+    check(clip.split('\n')[0].startsWith('[SK '), `견적 문구 첫 줄이 '${clip.split('\n')[0]}'예요`);
+    await page.getByRole('button', { name: '이어서 유선 상담' }).click();
+    await page.waitForFunction(() => document.getElementById('sk').value === 'w');
+    await page.locator('#sk').selectOption('m');
+    await devq.fill('');
+    await devq.pressSequentially('시험');
+    await page.locator('.cs-list .cs-list-item').first().click();
+    await opts.first().waitFor();
+    await page.getByRole('button', { name: '새 상담' }).click();
+    await page.locator('#csResult .cs-empty').waitFor();
+    check((await devq.inputValue()) === '', `새 상담인데 단말 칸이 '${await devq.inputValue()}'예요`);
+    check((await page.locator('#csResult .cs-empty').textContent()) === '단말을 검색해서 골라 주세요.', '새 상담 결과 글이 달라요');
+    check((await page.evaluate(() => window.__gp_pwned)) === undefined, '나쁜 글이 실행됐어요');
     check((await page.locator('#app .error').count()) === 0, '[상담]에 오류 글이 보여요');
 
     step = '12. staff login: 직원은 승인 뒤 [상담] 탭 하나';

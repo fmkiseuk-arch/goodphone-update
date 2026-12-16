@@ -66,3 +66,28 @@ export function salesErrorText(e, hasData, D) {
 export function todayKst(nowMs) {
   return new Date(nowMs + 9 * 3600 * 1000).toISOString().slice(0, 10);
 }
+
+/** 금액 글(사본 `won`): 반올림, 세 자리마다 쉼표, 음수는 앞에 `-`. 숫자가 아니면 0이에요. */
+export function wonText(n) {
+  const r = Math.round(Number(n) || 0);
+  const s = String(Math.abs(r)).replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+  return r < 0 ? `-${s}` : s;
+}
+
+/** 3사 비교 줄의 유리 칸 글(사본 `tables`): `{ w, dd }` → '공시 유리 12,000원' · '비슷'. */
+export function cmpVerdict(row) {
+  const w = row && row.w;
+  if (w !== '공시' && w !== '선약') return '비슷';
+  return row.dd ? `${w} 유리 ${wonText(row.dd)}원` : w;
+}
+
+/** 월 납부 표 칸(사본 `csRender`의 `row`): 정수는 금액 글, 글은 그대로, 빈 글·없음은 '없음'. */
+export function csCell(v) {
+  if (typeof v === 'number') return wonText(v);
+  return v == null || v === '' ? '없음' : String(v);
+}
+
+/** [견적 문구 복사]의 글(사본 `copyText`): 빈 줄은 빼고 줄바꿈으로 이어요. */
+export function estimateClip(lines) {
+  return (Array.isArray(lines) ? lines : []).filter(Boolean).join('\n');
+}
