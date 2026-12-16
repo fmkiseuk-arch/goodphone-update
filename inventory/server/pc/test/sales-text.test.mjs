@@ -1,0 +1,71 @@
+// 상담 화면 글 도우미(`sales-text.js`) 시험(노드 내장 `node:test`). DOM을 쓰지 않는 순수 함수만 봐요.
+// 시험 값은 모두 지어낸 것이에요.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { asofText, needCheck, salesErrorText } from '../sales-text.js';
+
+const D = {
+  v: '2026-12-16 09:15',
+  cv: { SKT: '2026-12-16 09:15', KT: '2026-12-16 09:15', LGUPLUS: '2026-12-15 09:15' },
+  notes: ['LG 단말 공시를 못 받아 …'],
+};
+
+test('asofText: 기준 줄과 통신사마다 다른 기준 · 자료 묶음의 notes', () => {
+  assert.deepEqual(asofText(D), {
+    line: '12월 16일 09:15 기준',
+    notes: ['LG는 12월 15일 09:15 자료예요', 'LG 단말 공시를 못 받아 …'],
+  });
+});
+
+test('asofText: 기준이 모두 같으면 notes는 자료 묶음 것만, 앞 0은 빼요', () => {
+  const same = { v: '2027-01-05 09:15', cv: { SKT: '2027-01-05 09:15', KT: '2027-01-05 09:15', LGUPLUS: '2027-01-05 09:15' }, notes: [] };
+  assert.deepEqual(asofText(same), { line: '1월 5일 09:15 기준', notes: [] });
+  const skt = { v: '2027-01-05 09:15', cv: { SKT: '2027-01-04 09:15' } };
+  assert.deepEqual(asofText(skt), { line: '1월 5일 09:15 기준', notes: ['SKT는 1월 4일 09:15 자료예요'] });
+});
+
+test('asofText: 자료가 없으면 빈 글', () => {
+  assert.deepEqual(asofText(null), { line: '', notes: [] });
+  assert.deepEqual(asofText({}), { line: '', notes: [] });
+});
+
+test('needCheck: 앞 확인에서 60초가 지나면 참', () => {
+  assert.equal(needCheck(0, 60_000), true);
+  assert.equal(needCheck(1_000, 60_000), false);
+  assert.equal(needCheck(1_000, 61_000), true);
+});
+
+test('salesErrorText: 받은 자료가 없음 → 관리자 안내', () => {
+  const e = { status: 404, code: 'sales_no_data', message: '없어요' };
+  assert.equal(
+    salesErrorText(e, false, null),
+    '아직 받은 자료가 없어요. 관리자가 [자료] 탭에서 [지금 받기]를 눌러 주세요',
+  );
+});
+
+test('salesErrorText: 서버에 닿지 않음 + 자료 있음 → 그 자료로 계산', () => {
+  const want = '서버에 닿지 않아요 · 12월 16일 09:15 자료로 계산해요';
+  assert.equal(salesErrorText({ status: 0, code: 'network', message: 'x' }, true, D), want);
+  assert.equal(salesErrorText({ status: null, code: 'offline', message: 'x' }, true, D), want);
+  assert.equal(salesErrorText({ code: 'not_json', message: 'x' }, true, D), want);
+  assert.equal(salesErrorText({ status: 502, code: 'unknown', message: 'x' }, true, D), want);
+});
+
+test('salesErrorText: 그 밖에는 서버 글(자료가 없어도 닿지 않음은 까닭 글)', () => {
+  assert.equal(salesErrorText({ status: 403, code: 'forbidden', message: '못 해요' }, true, D), '못 해요');
+  assert.equal(salesErrorText({ status: 500, code: 'internal', message: '문제' }, true, D), '문제');
+  assert.equal(
+    salesErrorText({ status: 0, code: 'network', message: '서버에 닿지 않아요. 잠깐 뒤 다시 해 주세요' }, false, null),
+    '서버에 닿지 않아요. 잠깐 뒤 다시 해 주세요',
+  );
+  assert.ok(salesErrorText({}, false, null).length > 0);
+});
+
+test('pc_files_have_no_urls: 판매 자료 · 글 파일에 바깥 주소가 없어요', () => {
+  for (const f of ['sales-data.js', 'sales-text.js']) {
+    const text = readFileSync(new URL('../' + f, import.meta.url), 'utf8');
+    assert.ok(!text.includes('http://'), f);
+    assert.ok(!text.includes('https://'), f);
+  }
+});

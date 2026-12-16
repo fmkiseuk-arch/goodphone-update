@@ -117,3 +117,59 @@ fn seed_batches_for_long_lists() {
         assert_eq!(ts.command(bad), Err("bad arguments".to_string()), "{bad}");
     }
 }
+
+/// `seed sales_demo`·`sales bump`(판매 ① 계획 3C Task 2): 지어낸 제로노트 세상(`https://zn.example.com`)에서
+/// 받기를 끝까지 하고 자료 판 번호를 돌려줘요. 관리 값 `xdev`에 나쁜 펫네임 한 줄, 그림은 1×1 PNG예요.
+#[test]
+fn seed_sales_demo_and_bump() {
+    let ts = TestServer::start();
+    let id: i64 = match ts.command("seed sales_demo") {
+        Ok(s) => s.parse().expect("OK <숫자>"),
+        Err(e) => panic!("seed sales_demo: {e}"),
+    };
+    let h = ts.pc_admin();
+    let r = h.get("/pc/api/sales/data");
+    assert_eq!(r.status, 200, "{}", r.code());
+    let v = r.json();
+    assert_eq!(v["id"].as_i64(), Some(id));
+    let cars = v["snap"]["car"].as_object().expect("snap.car");
+    assert_eq!(cars.len(), 3);
+    let r = h.get("/pc/api/sales/admin");
+    assert_eq!(r.status, 200, "{}", r.code());
+    let a = r.json();
+    assert_eq!(a["values"]["xdev"].as_array().map(Vec::len), Some(1));
+    assert!(a["values"]["xdev"][0][3]
+        .as_str()
+        .unwrap()
+        .contains("onerror"));
+    for car in ["SKT", "KT", "LGUPLUS"] {
+        assert_eq!(a["values"]["set"]["새 항목 보이기"][car], "Y", "{car}");
+    }
+
+    let colors = v["snap"]["colors"].as_object().expect("colors");
+    let img = colors
+        .values()
+        .flat_map(|c| c.as_array().unwrap().iter())
+        .find_map(|c| c[1].as_str())
+        .expect("색상 그림 번호")
+        .to_string();
+    let r = h.get(&format!("/pc/sales/img/{img}"));
+    assert_eq!(r.status, 200, "{}", r.code());
+    assert_eq!(r.header("content-type").as_deref(), Some("image/png"));
+
+    let bumped: i64 = match ts.command("sales bump KT 777700") {
+        Ok(s) => s.parse().expect("OK <숫자>"),
+        Err(e) => panic!("sales bump: {e}"),
+    };
+    assert!(bumped > id, "{bumped} > {id}");
+    let r = h.get(&format!("/pc/api/sales/data?have={id}"));
+    assert_eq!(r.json()["id"].as_i64(), Some(bumped));
+    for bad in [
+        "sales bump XX 1",
+        "sales bump KT x",
+        "sales",
+        "sales bump KT",
+    ] {
+        assert_eq!(ts.command(bad), Err("bad arguments".to_string()), "{bad}");
+    }
+}

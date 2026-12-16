@@ -62,6 +62,16 @@ const HTTP_TIMEOUT: Duration = Duration::from_secs(60);
 const RESP_MAX: u64 = 64 * 1024 * 1024;
 /// `seed batches <n>`의 가장 큰 n.
 const SEED_BATCHES_MAX: usize = 500;
+/// `seed sales_demo`의 지어낸 제로노트 주소(진짜 주소는 저장소에 넣지 않아요).
+const SALES_DEMO_BASE: &str = "https://zn.example.com";
+/// `seed sales_demo`가 지어낸 그림 주소에 주는 1×1 투명 PNG.
+const PNG_1X1: [u8; 68] = [
+    0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
+    0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00, 0x00, 0x1f, 0x15, 0xc4,
+    0x89, 0x00, 0x00, 0x00, 0x0b, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9c, 0x63, 0x60, 0x00, 0x02, 0x00,
+    0x00, 0x05, 0x00, 0x01, 0x7a, 0x5e, 0xab, 0x3f, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4e, 0x44,
+    0xae, 0x42, 0x60, 0x82,
+];
 /// `settle_alerts`가 기다리는 가장 긴 시간.
 const SETTLE_MAX: Duration = Duration::from_secs(3);
 /// 뒤의 일이 없을 때 켤 때 문이 열리기를 `startup_gate`보다 더 기다리는 시간.
@@ -384,6 +394,15 @@ impl TestServer {
             }
             ("seed", ["pc_demo"]) => self.seed_pc_demo(),
             ("seed", ["stage2_demo"]) => self.seed_stage2_demo(),
+            ("seed", ["sales_demo"]) => self.seed_sales_demo(),
+            ("sales", ["bump", car, won]) => {
+                if !crate::sales::CARS.contains(car) {
+                    return Err(bad_args());
+                }
+                let won: i64 = won.parse().map_err(|_| bad_args())?;
+                zn::bump_support(&self.sales_web, SALES_DEMO_BASE, car, won);
+                self.sales_fetch_wait()
+            }
             ("seed", ["batches", n]) => {
                 let n: usize = n.parse().map_err(|_| bad_args())?;
                 if !(1..=SEED_BATCHES_MAX).contains(&n) {
@@ -461,7 +480,7 @@ impl TestServer {
                 .map_err(|e| e.code.to_string()),
             (
                 "clock" | "door" | "mode" | "disk" | "seed" | "device" | "batch" | "now" | "hello"
-                | "devices" | "sweep_test" | "pc",
+                | "devices" | "sweep_test" | "pc" | "sales",
                 _,
             ) => Err(bad_args()),
             _ => Err(format!("unknown command: {first}")),
@@ -490,6 +509,76 @@ impl TestServer {
             );
         }
         Ok(n.to_string())
+    }
+
+    /// `seed sales_demo`(판매 ① 계획 3C): 제로노트 주소를 지어낸 `https://zn.example.com`으로 두고 `zn::world(…, 4)`,
+    /// 관리 값 `xdev`에 나쁜 펫네임 한 줄(화면이 글자로만 그리는지 보려는 시험 값)과 `set`의 `새 항목 보이기`를 모두
+    /// `Y`로 넣은 뒤 받기 한 번을 끝까지 기다려 자료 판 번호를 돌려줘요.
+    fn seed_sales_demo(&self) -> Result<String, String> {
+        zn::world(&self.sales_web, SALES_DEMO_BASE, 4);
+        let now = self.state.clock.now_ms();
+        let (_, admin) = self
+            .read(crate::sales::store::admin_all)
+            .map_err(|e| format!("db {e}"))?;
+        let mut set = admin.get("set").cloned().unwrap_or_else(|| json!({}));
+        set["새 항목 보이기"] = json!({ "SKT": "Y", "KT": "Y", "LGUPLUS": "Y" });
+        let xdev = json!([[
+            "KT",
+            "5G",
+            "삼성",
+            "<img src=x onerror=window.__gp_pwned=6>폰",
+            "SM-X999N",
+            990000,
+            "2026-01-02"
+        ]]);
+        self.write(|tx| crate::sales::store::source_put(tx, SALES_DEMO_BASE, now))
+            .map_err(|e| format!("db {e}"))?;
+        self.write(|tx| {
+            crate::sales::store::admin_put(tx, "set", &set, now)?;
+            crate::sales::store::admin_put(tx, "xdev", &xdev, now)
+        })
+        .map_err(|e| e.code.to_string())?;
+        self.sales_fetch_wait()
+    }
+
+    /// 받기 한 번을 시작해 끝까지 기다리고(30초까지), 지어낸 세상의 그림 주소에 1×1 PNG를 등록한 뒤 지금 자료 판
+    /// 번호를 돌려줘요. 시험 서버는 뒤의 일 시계가 꺼져 있어 받기는 이 명령들만 시작해요.
+    fn sales_fetch_wait(&self) -> Result<String, String> {
+        use crate::sales::fetch::{self, Why};
+        let (run, _) = self
+            .run(async { fetch::start(&self.state, "auto", Why::Daily) })
+            .map_err(|e| e.code.to_string())?;
+        let until = Instant::now() + Duration::from_secs(30);
+        while self
+            .state
+            .sales
+            .running
+            .lock()
+            .map(|r| r.is_some())
+            .unwrap_or(false)
+        {
+            if Instant::now() > until {
+                return Err(format!("sales fetch {run} still running"));
+            }
+            thread::sleep(Duration::from_millis(5));
+        }
+        let urls: Vec<String> = self
+            .read(|c| -> rusqlite::Result<Vec<String>> {
+                let mut st = c.prepare("SELECT url FROM sales_images")?;
+                let rows = st.query_map([], |r| r.get::<_, String>(0))?;
+                rows.collect()
+            })
+            .map_err(|e| format!("db {e}"))?;
+        for url in urls {
+            if self.sales_web.answer_of(&url).is_none() {
+                self.sales_web.answer_bytes(&url, PNG_1X1.to_vec());
+            }
+        }
+        match self.read(crate::sales::store::latest_ok) {
+            Ok(Some(id)) => Ok(id.to_string()),
+            Ok(None) => Err(format!("sales fetch {run} failed")),
+            Err(e) => Err(format!("db {e}")),
+        }
     }
 
     /// `seed pc_demo`(PC 끝에서 끝 시험의 세상): 모델 `SM-A175N_128G`/`그레이`(펫네임에 나쁜 글, 출고가 319000)와
