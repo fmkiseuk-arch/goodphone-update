@@ -3,6 +3,7 @@
 
 pub mod admin_vals;
 pub mod diff;
+pub mod due;
 pub mod fake;
 pub mod fetch;
 pub mod newitems;

@@ -104,6 +104,18 @@ pub async fn tick(st: &St) -> Vec<&'static str> {
         did.push("update_check");
     }
 
+    // 6½. 판매 받기(약속 0-3): 매일 09:15, 되살린 뒤 파일이 없으면 바로. 받기는 뒤에서 돌고 기다리지 않아요.
+    let now = st.clock.now_ms();
+    let started = blocking(st, move |st| {
+        let why = crate::sales::due::due(&crate::sales::due::due_in(st, now)?)?;
+        crate::sales::fetch::start(st, "auto", why).ok()
+    })
+    .await
+    .flatten();
+    if matches!(started, Some((_, true))) {
+        did.push("sales");
+    }
+
     // 7. 판 바꾸기 요청: [지금 업데이트]를 눌렀으면 그것만(60초 조용하면), 아니면 새벽 설치 창.
     let now = st.clock.now_ms();
     match st.core.update_now_since() {

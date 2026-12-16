@@ -1,12 +1,12 @@
-//! 판매 ① 계획 3B Task 6: 받기 한 번(지어낸 제로노트 세상, 시험 시계). 다시 하기 · 멈춤 · 앞 판 쓰기 · 색상 ·
-//! 그림 등록 · 새 항목 숨기기 · 켤 때 정리.
+//! 판매 ① 계획 3B Task 6·7: 받기 한 번(지어낸 제로노트 세상, 시험 시계). 다시 하기 · 멈춤 · 앞 판 쓰기 · 색상 ·
+//! 그림 등록 · 새 항목 숨기기 · 켤 때 정리 · 매일 09:15 받기.
 
 use goodphone_server::sales::fetch::{
-    self, req_cards, req_device_info, req_devices, req_plans, req_sups, Why,
+    self, req_cards, req_device_info, req_devices, req_plans, req_sups, req_wired, Why,
 };
-use goodphone_server::sales::store;
 use goodphone_server::sales::web::WebErr;
-use goodphone_server::testkit::{zn, TestServer};
+use goodphone_server::sales::{store, CARS, WIRED, WTYPES};
+use goodphone_server::testkit::{zn, TestServer, T0};
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
 use std::time::{Duration, Instant};
@@ -562,4 +562,97 @@ fn secret_url_not_in_logs() {
     assert!(texts.iter().all(|t| !t.contains("zn.example.com")));
     let row = run_row(&ts, run).to_string();
     assert!(!row.contains("zn.example.com"), "{row}");
+}
+
+const DAY: i64 = 86_400_000;
+
+/// 시험 시계 날에서 `days`일 뒤 KST `h:m`.
+fn kst(days: i64, h: i64, m: i64) -> i64 {
+    let midnight = (T0 + 9 * HOUR).div_euclid(DAY) * DAY - 9 * HOUR;
+    midnight + days * DAY + (h * 60 + m) * 60_000
+}
+
+fn last_run(ts: &TestServer) -> i64 {
+    ts.read(|c| {
+        c.query_row("SELECT MAX(run) FROM sales_runs", [], |r| r.get(0))
+            .unwrap()
+    })
+}
+
+fn has_sales(ts: &TestServer) -> bool {
+    ts.tick().contains(&"sales")
+}
+
+#[test]
+fn tick_starts_sales_at_915() {
+    // 주소가 비면 받지 않아요.
+    let empty = TestServer::start();
+    empty.clock.set(kst(1, 9, 15));
+    assert!(!has_sales(&empty));
+
+    let ts = server(3);
+    ts.clock.set(kst(1, 9, 14));
+    assert!(!has_sales(&ts), "09:14는 아직이에요");
+    ts.clock.set(kst(1, 9, 15));
+    assert!(has_sales(&ts));
+    wait(&ts);
+    let r1 = last_run(&ts);
+    assert_eq!(run_row(&ts, r1)["result"], "ok");
+    ts.clock.set(kst(1, 9, 20));
+    assert!(!has_sales(&ts), "그날 자동은 한 번이에요");
+
+    // 다음 날 자동 받기가 실패하면 그날은 다시 안 해요.
+    for car in CARS {
+        ts.sales_web
+            .fail(&req_devices(BASE, car).url, WebErr::Timeout);
+    }
+    for (wcar, _) in WIRED {
+        for t in WTYPES {
+            ts.sales_web
+                .fail(&req_wired(BASE, wcar, t).url, WebErr::Timeout);
+        }
+    }
+    ts.clock.set(kst(2, 9, 15));
+    assert!(has_sales(&ts));
+    wait(&ts);
+    let r2 = last_run(&ts);
+    assert!(r2 > r1);
+    assert_eq!(run_row(&ts, r2)["result"], "failed");
+    for (h, m) in [(11, 0), (20, 0)] {
+        ts.clock.set(kst(2, h, m));
+        assert!(!has_sales(&ts), "{h}:{m}에 다시 하면 안 돼요");
+    }
+    // 사람이 [지금 받기]를 누르면 그날도 받아요(주소 `POST sales/fetch`는 Task 9).
+    let (_, fresh) = start(&ts, "김직원", Why::Manual);
+    assert!(fresh);
+    wait(&ts);
+    // 그다음 날은 다시 자동이에요.
+    ts.clock.set(kst(3, 9, 15));
+    assert!(has_sales(&ts));
+    wait(&ts);
+}
+
+#[test]
+fn tick_fetches_when_latest_file_missing() {
+    let ts = server(3);
+    ts.clock.set(kst(1, 9, 15));
+    assert!(has_sales(&ts));
+    wait(&ts);
+    let r1 = last_run(&ts);
+    // 되살린 뒤처럼 성공 판의 파일이 없으면 새벽에도 바로 받아요(60분에 한 번까지).
+    std::fs::remove_file(store::snap_path(ts.data_dir(), r1)).unwrap();
+    ts.clock.set(kst(2, 3, 0));
+    assert!(has_sales(&ts));
+    wait(&ts);
+    let r2 = last_run(&ts);
+    assert_eq!(run_row(&ts, r2)["result"], "ok");
+    let why: String = ts.read(move |c| {
+        c.query_row("SELECT why FROM sales_runs WHERE run = ?1", [r2], |r| {
+            r.get(0)
+        })
+        .unwrap()
+    });
+    assert_eq!(why, "missing");
+    ts.clock.set(kst(2, 3, 30));
+    assert!(!has_sales(&ts), "새 판 파일이 있어요");
 }
