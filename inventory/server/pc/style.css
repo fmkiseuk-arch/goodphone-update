@@ -155,7 +155,7 @@ button.ghost { background: transparent; }
 .consult > .cs-result { grid-area: result; }
 .consult > .cs-aside { grid-area: aside; }
 @media (min-width: 1200px) {
-  .consult { grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); grid-template-areas: "form result" "form aside";
+  .consult { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); grid-template-areas: "form result" "form aside";
     grid-template-rows: auto 1fr; }
 }
 @media (min-width: 1600px) {
@@ -278,3 +278,11 @@ table.grid input[type="text"] { width: 100%; min-width: 72px; }
 table.grid input.money { width: 100px; }
 table.grid .g-fixed { white-space: nowrap; }
 ul.sd-hide { max-height: 50vh; overflow-y: auto; }
+/* 넓은 화면: [상담]은 1280px 틀보다 넓게 써요(세 칸). 한국어 낱말은 글자마다 쪼개지 않아요. */
+#app:has(.consult) { max-width: 1880px; }
+.cs-result, .cs-info { word-break: keep-all; }
+table.sd-runs th, table.sd-chg th, table.grid th, table.grid .g-del { white-space: nowrap; }
+/* 카드 정보: 칸 이름은 줄지 않고 한 줄, 긴 주소는 오른쪽 칸 안에서 줄바꿈해요. */
+.cs-card .brk { grid-template-columns: max-content minmax(0, 1fr); }
+/* 결과 판의 넓은 표(3사 비교·월 납부)는 판 밖으로 넘치지 않고 제 상자 안에서 가로로 밀어요. */
+.cs-result .scroll { overflow-x: auto; }

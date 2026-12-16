@@ -130,6 +130,17 @@ async function closeChecked(context, page, name) {
   await context.close();
 }
 
+/** PC_E2E_SHOTS(저장소 밖 폴더)가 있으면 그 폴더에 화면 사진을 남겨요(눈으로 배치를 보는 용도, 시험 판정에는 안 써요). */
+const SHOTS = process.env.PC_E2E_SHOTS || null;
+async function shot(page, name, width) {
+  if (!SHOTS) return;
+  const before = page.viewportSize();
+  if (width) await page.setViewportSize({ width, height: 1000 });
+  await page.evaluate(() => window.scrollTo(0, 0));
+  await page.screenshot({ path: path.join(SHOTS, `${name}.png`), fullPage: true });
+  if (width && before) await page.setViewportSize(before);
+}
+
 async function main() {
   const server = startServer();
   let browser = null;
@@ -504,6 +515,42 @@ async function main() {
     check((await page.evaluate(() => window.__gp_csp.length)) === 0, '[상담] 정보 칸에서 CSP 위반이 났어요');
     check((await page.evaluate(() => window.__gp_pwned)) === undefined, '나쁜 글이 실행됐어요');
 
+    step = '15-2. consult layout: 넓으면 세 칸 · 가운데 두 칸 · 좁으면 한 줄, 표 머리 글·카드 칸 이름이 쪼개지지 않음 · 판 밖으로 넘치지 않음';
+    const layout = async width => {
+      await page.setViewportSize({ width, height: 1000 });
+      return page.evaluate(() => {
+        const cols = getComputedStyle(document.querySelector('.consult')).gridTemplateColumns.split(' ').length;
+        const th = document.querySelector('#csResult .cs-cmp thead th');
+        const r = document.createRange();
+        r.selectNodeContents(th);
+        const lines = el => {
+          const rr = document.createRange();
+          rr.selectNodeContents(el);
+          return rr.getClientRects().length;
+        };
+        const label = [...document.querySelectorAll('.cs-card .brk > span')].find(x => x.textContent === '온라인 신청');
+        // 판(입력·결과·정보·즐겨찾기) 밖으로 넘치는 글·표가 없어야 해요(넓은 표는 제 상자 안에서 가로로 밀어요).
+        const over = [...document.querySelectorAll('.consult > *, .cs-aside > *')]
+          .filter(el => el.scrollWidth > el.clientWidth + 1).map(el => el.id || el.className).join(',');
+        return {
+          cols, aside: document.querySelector('.cs-aside').getBoundingClientRect().width,
+          thLines: r.getClientRects().length, labelLines: label ? lines(label) : 0, over,
+          // 3사 비교 표는 옆으로 밀지 않아도 '유리' 칸까지 다 보여야 해요.
+          cmpFits: (b => b.scrollWidth <= b.clientWidth + 1)(document.querySelector('#csResult .cs-cmp .scroll')),
+        };
+      });
+    };
+    const wideView = page.viewportSize();
+    for (const [width, cols, aside] of [[1700, 3, 380], [1300, 2, 400], [900, 1, 600]]) {
+      const got = await layout(width);
+      check(got.cols === cols && got.aside >= aside && got.thLines === 1 && got.labelLines === 1 && got.over === '' && got.cmpFits,
+        `${width}px 배치: 칸 ${got.cols}개 · 오른쪽 폭 ${Math.round(got.aside)}px · '통신사' 머리 글 ${got.thLines}줄 · '온라인 신청' ${got.labelLines}줄 · 넘친 판 [${got.over}] · 비교 표 다 보임 ${got.cmpFits}`);
+    }
+    await page.setViewportSize(wideView);
+    await shot(page, 'consult-1700', 1700);
+    await shot(page, 'consult-1300', 1300);
+    await shot(page, 'consult-900', 900);
+
     step = '16. consult refresh: [다시 확인] 새 자료 알림 · 즐겨찾기';
     await page.locator('#card').selectOption('없음');
     await page.locator('#car').selectOption('SKT');
@@ -588,6 +635,7 @@ async function main() {
     await sdAdmin.page.waitForFunction(() => document.getElementById('sdSourceMsg').textContent === '저장했어요');
     await sdAdmin.page.locator('#sdSource .sd-now', { hasText: 'zn.example.com' }).waitFor();
     check((await sdAdmin.page.locator('#app .error').count()) === 0, '관리자 [자료]에 오류 글이 보여요');
+    await shot(page, 'salesdata-office');
     await closeChecked(sdAdmin.context, sdAdmin.page, '자료 관리자');
     check((await page.locator('#app .error').count()) === 0, '[자료]에 오류 글이 보여요');
 
@@ -664,6 +712,7 @@ async function main() {
     await sa.page.waitForFunction(() => document.querySelectorAll('#sdAdds table.grid tbody tr').length === 1);
     check((await addsGrid.first().getByLabel('이름', { exact: true }).inputValue()) === '파일 부가', '파일로 넣은 부가가 표에 없어요');
     check((await sa.page.locator('#app .error').count()) === 0, '관리 값 화면에 오류 글이 보여요');
+    await shot(sa.page, 'salesdata-admin', 1400);
     await closeChecked(sa.context, sa.page, '관리 값 관리자');
 
     step = '12. staff login: 직원은 승인 뒤 [상담] 탭 하나';

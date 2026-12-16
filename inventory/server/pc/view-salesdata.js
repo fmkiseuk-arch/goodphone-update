@@ -221,6 +221,8 @@ function adminSections() {
   const importer = section('sdImport', '⑬ 파일로 넣기', async (body, msg) => {
     const file = h('input', { id: 'sdFile', type: 'file', 'aria-label': '관리 값 파일' });
     file.accept = '.json,application/json';
+    // 브라우저 기본 파일 칸 글(영어)은 숨기고 한국어 버튼으로 열어요.
+    file.hidden = true;
     file.addEventListener('change', async () => {
       const f = file.files && file.files[0];
       if (!f) return;
@@ -259,7 +261,7 @@ function adminSections() {
     });
     body.append(
       h('p', { class: 'sub' }, '가게 처음 값 파일(.json)을 골라 한 번에 넣어요. 파일에 있는 항목만 바뀌어요.'),
-      h('div', { class: 'row' }, h('label', { for: 'sdFile', class: 'inline' }, '파일 고르기'), file));
+      h('div', { class: 'row' }, h('button', { type: 'button', class: 'primary', on: { click: () => file.click() } }, '파일로 넣기'), file));
   });
 
   return {
