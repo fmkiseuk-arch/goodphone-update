@@ -132,6 +132,8 @@ async function boot() {
   wire();
   gp0.ensureBook().then(gp0.renderBookLine).catch(() => {});
   await app.refresh();
+  // 상담 자료를 미리 받아 폰에 둬요(기다리지 않아요. 못 받아도 [상담]을 열 때 다시 받아요).
+  if (app.signedIn()) call('inv_sales_prefetch').catch(() => {});
   let draft = null;
   try {
     draft = await call('inv_draft_get');

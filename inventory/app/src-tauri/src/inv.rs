@@ -454,3 +454,51 @@ pub async fn inv_stocktake_last(core: Core<'_>) -> Answer {
         .await
         .map_err(|_| join_failed())?
 }
+
+/// 상담 자료 `{id, rev, snap?, values?, error}`. 화면이 가진 판(`have_id`·`have_rev`)과 같으면 큰 값은 빼요. 늘 `Ok`
+/// (서버에 닿지 않으면 폰에 둔 자료와 `error`).
+#[tauri::command]
+pub async fn inv_sales_sync(core: Core<'_>, have_id: Option<i64>, have_rev: Option<i64>) -> Answer {
+    let core = core_of(&core)?;
+    tauri::async_runtime::spawn_blocking(move || Ok(core.sales_sync(have_id, have_rev))).await.map_err(|_| join_failed())?
+}
+
+/// 앱을 켤 때 상담 자료를 미리 받아 폰에 둬요(늘 `Ok(null)`).
+#[tauri::command]
+pub async fn inv_sales_prefetch(core: Core<'_>) -> Answer {
+    let core = core_of(&core)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        core.sales_prefetch();
+        Ok(Value::Null)
+    })
+    .await
+    .map_err(|_| join_failed())?
+}
+
+/// 상세(요금제·단말·유선). 없으면 `null`.
+#[tauri::command]
+pub async fn inv_sales_detail(core: Core<'_>, kind: String, params: BTreeMap<String, String>) -> Answer {
+    let core = core_of(&core)?;
+    tauri::async_runtime::spawn_blocking(move || core.sales_detail(&kind, &params).map_err(shown)).await.map_err(|_| join_failed())?
+}
+
+/// 그림 하나의 `data:image/…` 주소(없으면 `null`).
+#[tauri::command]
+pub async fn inv_sales_img(core: Core<'_>, img: String) -> Answer {
+    let core = core_of(&core)?;
+    tauri::async_runtime::spawn_blocking(move || core.sales_img(&img).map(to_value).map_err(shown)).await.map_err(|_| join_failed())?
+}
+
+/// 이 폰의 즐겨찾기 목록.
+#[tauri::command]
+pub async fn inv_sales_favs(core: Core<'_>) -> Answer {
+    let core = core_of(&core)?;
+    tauri::async_runtime::spawn_blocking(move || Ok(core.sales_favs())).await.map_err(|_| join_failed())?
+}
+
+/// 즐겨찾기 목록을 통째로 저장해요.
+#[tauri::command]
+pub async fn inv_sales_favs_put(core: Core<'_>, list: Value) -> Answer {
+    let core = core_of(&core)?;
+    tauri::async_runtime::spawn_blocking(move || core.sales_favs_put(&list).map_err(shown)).await.map_err(|_| join_failed())?
+}

@@ -328,3 +328,21 @@ test('shared files stay pure: 상담 파일 셋은 document·window·localStorag
     }
   }
 });
+
+// 판매 ① 계획 3D Task 4: 화면이 부르는 명령은 모두 src-tauri의 generate_handler!와 가짜 타우리에 있어요.
+test('ui_calls_are_known: ui/inv의 call(\'inv_…\') 이름이 모두 등록돼 있어요', () => {
+  const lib = readFileSync(join(APP, 'src-tauri/src/lib.rs'), 'utf8');
+  const at = lib.indexOf('generate_handler![');
+  assert.ok(at >= 0, 'generate_handler![');
+  const handlers = lib.slice(at, lib.indexOf(']', at));
+  const fake = readFileSync(join(APP, 'ui-test/fake-tauri.js'), 'utf8');
+  const used = new Set();
+  for (const f of readdirSync(INV).filter((x) => x.endsWith('.js'))) {
+    for (const m of readFileSync(join(INV, f), 'utf8').matchAll(/call\('(inv_[a-z_]+)'/g)) used.add(m[1]);
+  }
+  assert.ok(used.size >= 40, `찾은 이름이 너무 적어요: ${used.size}`);
+  for (const name of used) {
+    assert.ok(new RegExp(`\\b${name}\\b`).test(handlers), `${name}: generate_handler!에 없어요`);
+    assert.ok(new RegExp(`\\b${name}:`).test(fake), `${name}: fake-tauri.js에 없어요`);
+  }
+});

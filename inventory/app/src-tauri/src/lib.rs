@@ -118,6 +118,12 @@ pub fn run() {
             inv::inv_stocktake_finish,
             inv::inv_stocktake_drop,
             inv::inv_stocktake_last,
+            inv::inv_sales_sync,
+            inv::inv_sales_prefetch,
+            inv::inv_sales_detail,
+            inv::inv_sales_img,
+            inv::inv_sales_favs,
+            inv::inv_sales_favs_put,
         ])
         .run(tauri::generate_context!())
         .expect("앱을 시작하지 못했어요");

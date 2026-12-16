@@ -58,8 +58,49 @@
     scanFor: null,
     stocktake: null,
     ids: [],
+    favs: [],
+    salesBumped: false,
   };
   window.__fakeState = state;
+
+  // 상담 자료(판매 ①). 관리 값의 xdev에 나쁜 펫네임 줄을 더해요(약속 1-2 꼴).
+  const PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=';
+  const BAD_XDEV = ['SK', '5G', '삼성', `${BAD}폰`, 'SM-XBAD', 990000, '2026-01-01'];
+  const OFFLINE = { status: null, code: 'offline', message: '서버에 닿지 않아요. 인터넷을 확인해 주세요' };
+  const salesNow = () => {
+    const src = window.__gp_sales;
+    if (!src || !src.snap || CASE === 'sales-none') return null;
+    const snap = clone(src.snap);
+    snap.id = 41;
+    if (state.salesBumped) {
+      // __gp_sales_bump 뒤: 새 판 42, SKT 단말 출고가마다 100,000원 올림(약속 1-1 devs의 [3]).
+      snap.id = 42;
+      snap.v = '2026-12-17 09:15';
+      for (const row of (snap.car && snap.car.SKT && snap.car.SKT.devs) || []) row[3] = Number(row[3]) + 100000;
+    }
+    const admin = clone(src.admin || {});
+    admin.xdev = [...(admin.xdev || []), BAD_XDEV];
+    return { id: snap.id, rev: 7, snap, values: admin };
+  };
+  const salesSync = (haveId, haveRev) => {
+    const now = salesNow();
+    if (!now) return { id: null, rev: null, error: { status: 404, code: 'sales_no_data', message: '아직 받은 자료가 없어요' } };
+    const out = { id: now.id, rev: now.rev, error: CASE === 'sales-offline' ? OFFLINE : null };
+    if (haveId !== now.id) out.snap = now.snap;
+    if (haveRev !== now.rev) out.values = now.values;
+    return out;
+  };
+  window.__gp_sales_bump = () => {
+    state.salesBumped = true;
+  };
+  const salesDetail = (kind, params) => {
+    if (kind === 'plan' && params.id) return { voice: '집·이동전화 무제한', sms: '기본제공', data_text: '110GB + 다 쓰면 5Mbps', video: '', txt: `${BAD}요금제 안내 첫 줄\n둘째 줄` };
+    if (kind === 'device' && params.car && params.code) {
+      return { name: `${params.code} 시험 단말`, maker: '삼성', net: '5G', spec: [['CPU', '시험 칩'], ['화면', '6.7인치']], colors: [['블랙', 'a'.repeat(64)], ['화이트', '']] };
+    }
+    if (kind === 'wired' && params.wcar && params.key) return { txt: `${params.key} 안내`, ch: '' };
+    return reject({ code: 'bad_request', message: '물어볼 값이 이상해요', retry_after_s: null });
+  };
 
   const attach = (s) => {
     const d = state.draft || draft();
@@ -209,6 +250,18 @@
       return null;
     },
     inv_stocktake_last: () => null,
+    // 상담(판매 ①): 자료는 window.__gp_sales({snap, admin}, e2e가 넣어요). 가진 판이 같으면 큰 값을 빼요(Rust sales_sync).
+    inv_sales_sync: ({ haveId, haveRev }) => salesSync(haveId, haveRev),
+    inv_sales_prefetch: () => null,
+    inv_sales_detail: ({ kind, params }) => salesDetail(kind, params || {}),
+    // 그림은 늘 1×1 PNG(부른 수는 window.__calls로 세요). 번호 꼴이 아니면 Rust처럼 bad_request.
+    inv_sales_img: ({ img }) => (/^[0-9a-f]{64}$/.test(String(img)) ? PNG : reject({ code: 'bad_request', message: '그림 번호가 이상해요', retry_after_s: null })),
+    inv_sales_favs: () => state.favs,
+    inv_sales_favs_put: ({ list }) => {
+      if (!Array.isArray(list) || list.length > 100) return reject({ code: 'bad_request', message: '즐겨찾기를 저장하지 못했어요', retry_after_s: null });
+      state.favs = clone(list);
+      return state.favs;
+    },
     inv_act_draft: () => state.act,
     inv_act_set: ({ draft: d }) => {
       state.act = clone(d);
