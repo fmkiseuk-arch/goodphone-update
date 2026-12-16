@@ -276,3 +276,64 @@ button.toggle.on { background: var(--primary); color: var(--primary-text); borde
 .cs-chrow .chk { display: flex; align-items: center; gap: 4px; }
 .cs-chrow .t { flex: 1 1 60%; }
 .cs-chrow input[type="date"] { padding: 6px 8px; border: 1px solid var(--line); border-radius: 8px; }
+/* 결과: 견적 칸 · 월 납부 표 · 3사 비교 · 단추 줄 · 맨 아래 월 합계 띠 */
+#inv-consult .sub { color: var(--muted); font-size: 14px; }
+.cs-result { display: grid; gap: 12px; margin: 0 0 12px; word-break: keep-all; overflow-wrap: anywhere; }
+.cs-result > section { padding: 12px 14px; background: var(--card); border: 1px solid var(--line); border-radius: 12px; }
+.cs-result h3 { margin: 0 0 6px; font-size: 16px; }
+.cs-result .dev { font-size: 18px; font-weight: 700; }
+.cs-empty { margin: 0; padding: 12px 14px; background: var(--card); border: 1px dashed var(--line); border-radius: 12px; }
+.cs-opt { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin: 10px 0 6px; }
+.cs-opt > div { display: grid; gap: 2px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 10px; }
+.cs-opt > div.win { border-color: var(--primary); background: #eef4ff; }
+.cs-opt .k { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; color: var(--muted); font-size: 13px; }
+.cs-opt .pick { padding: 0 5px; border-radius: 4px; background: var(--primary); color: var(--primary-text); font-size: 11px; }
+.cs-opt strong { font-size: 20px; }
+.cs-opt .d { color: var(--muted); font-size: 12px; }
+.cs-verdict { margin: 4px 0 8px; font-weight: 600; }
+.brk { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 4px 10px; font-size: 15px; }
+.brk .n { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.brk .sub { font-size: 13px; }
+.cs-result .scroll { overflow-x: auto; -webkit-overflow-scrolling: touch; }
+.cs-plan { border-collapse: collapse; font-size: 14px; }
+.cs-plan th, .cs-plan td { padding: 4px 8px; border-bottom: 1px solid var(--line); vertical-align: top; white-space: nowrap; }
+.cs-plan .l { text-align: left; }
+.cs-plan .n { text-align: right; font-variant-numeric: tabular-nums; }
+.cs-plan small { display: block; color: var(--muted); font-size: 11px; font-weight: 400; }
+.cs-plan td.chg { color: var(--primary); font-weight: 600; }
+.cs-plan .nm { display: block; color: var(--muted); font-size: 11px; font-weight: 400; }
+.cs-plan tr.tt th, .cs-plan tr.tt td { border-top: 2px solid var(--line); font-weight: 700; }
+.cs-warn { margin-bottom: 6px; padding: 6px 10px; border-radius: 8px; background: #fff4d6; color: #8a5a00; font-size: 14px; }
+.cs-tot { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px; margin-top: 8px; }
+.cs-tot .l { margin-right: 8px; color: var(--muted); }
+.cs-tot .v strong { font-size: 18px; }
+.cs-tot .dl.dn { color: var(--primary); font-weight: 600; }
+.cs-tot .dl.up { color: var(--error); font-weight: 600; }
+.cs-date { display: grid; gap: 2px; margin-top: 6px; font-size: 13px; }
+.cs-hint { margin: 6px 0 0; }
+.cs-cmp > .cs-cmpcard { display: grid; gap: 2px; width: 100%; margin: 0 0 8px; padding: 10px 12px; text-align: left; border: 1px solid var(--line); border-radius: 10px; background: var(--card); }
+.cs-cmp > button.cs-cmpcard.on { border-color: var(--primary); background: #eef4ff; }
+.cs-cmpcard .t { font-weight: 700; }
+.cs-cmpcard .m .w { color: var(--primary); font-weight: 700; }
+.cs-cmpcard.none { color: var(--muted); }
+.cs-foot { margin: 0; color: var(--muted); font-size: 12px; }
+.cs-btns { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin: 0 0 12px; }
+.cs-btns button { padding: 12px 6px; word-break: keep-all; }
+.cs-btns button.primary { grid-column: 1 / -1; font-weight: 600; }
+.cs-btns #csCopied { grid-column: 1 / -1; }
+.cs-btns #csCopied:empty { display: none; }
+.cs-band {
+  position: fixed;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 8;
+  padding: 12px 16px max(12px, env(safe-area-inset-bottom));
+  background: var(--text);
+  color: #ffffff;
+  font-size: 17px;
+  text-align: center;
+  word-break: keep-all;
+  box-shadow: 0 -4px 14px rgba(23, 32, 46, 0.2);
+}
+.cs-band strong { color: #ffe27a; }
