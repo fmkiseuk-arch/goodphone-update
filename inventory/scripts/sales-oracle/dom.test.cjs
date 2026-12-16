@@ -30,6 +30,29 @@ test('select_value_rules', () => {
   assert.equal(document.getElementById('a1'), el, 'id마다 같은 요소');
 });
 
+test('select_empty_and_added_rules', () => {
+  // 진짜 브라우저처럼: 화면에 빈 <select>로 적힌 칸도 고르기 칸, 항목이 없으면 어떤 값도 빈 값
+  const dom = makeDom('2026-12-16');
+  const el = dom.seedSelect('e1', '');
+  el.value = 'a';
+  assert.equal(el.value, '', '항목 없는 고르기 칸은 빈 값');
+  el.insertAdjacentHTML('beforeend', '<option value="x">x</option><option value="y">y</option>');
+  assert.equal(el.value, 'x', '빈 고르기 칸에 붙이면 첫 항목');
+  el.value = 'y';
+  el.insertAdjacentHTML('beforeend', '<option value="z">z</option>');
+  assert.equal(el.value, 'y', '고른 값이 있으면 붙여도 그대로');
+  el.insertAdjacentHTML('beforeend', '<option value="w" selected>w</option>');
+  assert.equal(el.value, 'w', 'selected 붙은 항목을 붙이면 그 항목');
+  el.innerHTML = '<option value="1" selected>1</option><option value="2" selected>2</option>';
+  assert.equal(el.value, '2', 'selected가 여럿이면 마지막');
+  el.innerHTML = '';
+  el.value = '1';
+  assert.equal(el.value, '', '목록을 비우면 빈 값');
+  const made = dom.document.createElement('select');
+  made.value = 'q';
+  assert.equal(made.value, '', '만든 select도 고르기 칸');
+});
+
 test('date_is_fixed', () => {
   const { globals } = makeDom('2026-12-16');
   const noon = Date.parse('2026-12-16T12:00:00+09:00');

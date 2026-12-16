@@ -197,7 +197,7 @@ function bootAdds_(car,admin){
   rows.forEach(r=>{if(hb.has(String(r[0]).trim()+'|'+String(r[2]).trim()))r[5]='N';});
   return rows.filter(r=>String(r[2]).trim()&&String(r[5]).trim().toUpperCase()!=='N')
     .map(r=>[String(r[0]).trim(),String(r[1]).trim()||'부가3',String(r[2]).trim(),Number(String(r[3]).replace(/,/g,''))||0,String(r[4]).trim().toUpperCase()==='Y']);}
-/* 보험: prodRows_('보험')(자동 분류 + 통신사·계열·보장·월요금 차례) → 같은 통신사|이름은 첫 줄 → insfix의 빈 글 아닌 칸만 덮기
+/* 보험: prodRows_('보험')(자동 분류 + 통신사·계열·보장·월요금 차례) → 같은 통신사|이름|가입 대상은 첫 줄 → insfix의 빈 글 아닌 칸만 덮기(insfix·hide 키는 통신사|이름: 그 이름의 줄 모두)
    → hide.보험은 '보이기 N' → getIns_ */
 function bootIns_(car,admin){
   const out=[];
@@ -206,7 +206,7 @@ function bootIns_(car,admin){
   const ord={'분실·파손':0,'파손':1,'교체':2,'중고':3},ci=s=>CARS.findIndex(x=>x[0]==CAR_LONG[s]);
   out.sort((a,b)=>ci(a[0])-ci(b[0])||(a[1]<b[1]?-1:a[1]>b[1]?1:0)||ord[a[3]]-ord[b[3]]||a[7]-b[7]);
   const seen=new Set(),fix=admin.insfix||{},hi=new Set((admin.hide||{})['보험']||[]);
-  const rows=out.filter(r=>{const k=r[0]+'|'+r[2];if(seen.has(k))return false;seen.add(k);return true;});
+  const rows=out.filter(r=>{const k=r[0]+'|'+r[2]+'|'+r[9];if(seen.has(k))return false;seen.add(k);return true;});  // 사본 PT 보험 key: 통신사|이름|가입 대상
   rows.forEach(r=>{const k=r[0]+'|'+r[2],f=Object.prototype.hasOwnProperty.call(fix,k)?fix[k]:null;
     if(f)[1,3,4,5,6].forEach((col,i)=>{if(f[i]!==''&&f[i]!==null&&f[i]!==undefined)r[col]=f[i];});r[8]=hi.has(k)?'N':'Y';});
   return rows.filter(r=>str_(r[2])&&yn_(r[8])==='Y').map(r=>{const n=x=>String(x).trim()===''?'':num_(x);

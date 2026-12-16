@@ -1,7 +1,7 @@
 'use strict';
 // 사본 화면 스크립트를 node:vm 안에서 돌리려고 만든 가짜 화면(DOM 흉내).
 // 사본이 화면 칸에 넣고 읽는 값만 진짜 브라우저처럼 다뤄요. 그리는 일(모양·위치)은 아무것도 안 해요.
-// 고르기 칸(select) 규칙: <option>이 든 글을 넣으면 고르기 칸이 되고, 넣는 순간 값은 selected 붙은 항목(없으면 첫 항목),
+// 고르기 칸(select) 규칙: 화면에 <select>로 적힌 칸·만든 select·<option>이 든 글을 넣은 칸이 고르기 칸이고, 넣는 순간 값은 selected 붙은 마지막 항목(없으면 첫 항목),
 // 뒤에 넣는 값이 항목에 없으면 빈 값('')이에요(진짜 브라우저와 같아요).
 
 const ENT = { '&amp;': '&', '&lt;': '<', '&gt;': '>', '&quot;': '"', '&#39;': "'" };
@@ -22,6 +22,9 @@ function parseOptions(html) {
   return out;
 }
 
+// selected 붙은 항목이 여럿이면 진짜 브라우저처럼 마지막 항목
+const lastSel = (list) => { for (let i = list.length - 1; i >= 0; i--) if (list[i].selected) return list[i]; return null; };
+
 function makeDom(todayIso) {
   const NOW = Date.parse(todayIso + 'T12:00:00+09:00');
   if (Number.isNaN(NOW)) throw new Error('날짜가 이상해요: ' + todayIso);
@@ -29,7 +32,7 @@ function makeDom(todayIso) {
 
   function makeEl(id, tag) {
     const cls = new Set();
-    let opts = null; // null = 고르기 칸 아님
+    let opts = String(tag || '').toLowerCase() === 'select' ? [] : null; // null = 고르기 칸 아님
     let sel = ''; // 고르기 칸의 지금 값
     const st = {
       id: id || '', tagName: (tag || 'div').toUpperCase(), value: '', textContent: '', innerHTML: '', hidden: false, disabled: false,
@@ -46,7 +49,7 @@ function makeDom(todayIso) {
     const setOpts = (list, keep) => {
       opts = list;
       if (keep) return;
-      const s = opts.find((o) => o.selected) || opts[0];
+      const s = lastSel(opts) || opts[0];
       sel = s ? s.value : '';
     };
     const optObj = (o) => ({ value: o.value, text: o.text, label: o.text, disabled: false, selected: o.value === sel, dataset: o.pm ? { pm: '1' } : {} });
@@ -56,8 +59,15 @@ function makeDom(todayIso) {
       dispatchEvent(ev) { const h = st['on' + (ev && ev.type)]; if (typeof h === 'function') h({ target: p, preventDefault() {} }); return true; },
       insertAdjacentHTML(where, html) {
         st.innerHTML += String(html);
-        if (/<option\b/i.test(html)) setOpts((opts || []).concat(parseOptions(html)), true);
+        if (!/<option\b/i.test(html)) return;
+        // 진짜 브라우저: 붙인 항목에 selected가 있으면 그 항목(여럿이면 마지막), 아니면 고른 항목이 없을 때만 첫 항목
+        const add = parseOptions(html);
+        const had = !!opts && opts.some((o) => o.value === sel);
+        setOpts((opts || []).concat(add), true);
+        const s = lastSel(add) || (had ? null : lastSel(opts) || opts[0]);
+        if (s) sel = s.value;
       },
+      __asSelect() { if (!opts) setOpts([], false); },
       closest() { return makeEl(); },
       querySelector() { return makeEl(); },
       querySelectorAll() { return []; },
@@ -159,7 +169,14 @@ function makeDom(todayIso) {
   };
   globals.window = globals;
   globals.self = globals;
-  return { document, window: globals, els, globals };
+  // 화면 파일에 <select id=…>로 적힌 칸: 항목이 없어도 고르기 칸으로 시작해요
+  const seedSelect = (id, html) => {
+    const el = document.getElementById(id);
+    el.__asSelect();
+    el.innerHTML = html;
+    return el;
+  };
+  return { document, window: globals, els, globals, seedSelect };
 }
 
 module.exports = { makeDom, parseOptions, unesc };

@@ -48,13 +48,13 @@ function screenScript(html) {
   return best.slice(0, at) + ';globalThis.__ev=c=>eval(c);' + best.slice(at);
 }
 
-// 화면 파일에 처음부터 적혀 있는 고르기 칸(<select id=…>…</select>)의 항목
+// 화면 파일에 처음부터 적혀 있는 고르기 칸(<select id=…>…</select>)과 그 항목(빈 칸도)
 function staticSelects(html) {
   const body = html.replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, '');
   const out = [];
   const re = /<select\b[^>]*\bid="([^"]+)"[^>]*>([\s\S]*?)<\/select>/gi;
   let m;
-  while ((m = re.exec(body))) if (/<option\b/i.test(m[2])) out.push([m[1], m[2]]);
+  while ((m = re.exec(body))) out.push([m[1], m[2]]); // 항목이 없는 칸도 고르기 칸
   return out;
 }
 
@@ -112,10 +112,10 @@ function __boot(carJ, adminJ) {
   var hb = {}; (hide['부가'] || []).forEach(function (k) { hb[k] = 1; });
   ad.__data.forEach(function (r, i) { if (i && hb[String(r[0]).trim() + '|' + String(r[2]).trim()]) r[5] = 'N'; });
   var adds = getAdds_();
-  // 보험: 사본 prodRows_ → 같은 통신사|이름은 첫 줄 → insfix의 빈 글 아닌 칸 → hide.보험은 보이기 N → 사본 getIns_
+  // 보험: 사본 prodRows_ → 같은 통신사|이름|가입 대상은 첫 줄(사본 PT 보험 key) → insfix의 빈 글 아닌 칸 → hide.보험은 보이기 N → 사본 getIns_
   var seen = {}, fix = admin.insfix || {}, hi = {};
   (hide['보험'] || []).forEach(function (k) { hi[k] = 1; });
-  var rows = prodRows_('보험', car).filter(function (r) { var k = r[0] + '|' + r[2]; if (seen[k]) return false; seen[k] = 1; return true; });
+  var rows = prodRows_('보험', car).filter(function (r) { var k = r[0] + '|' + r[2] + '|' + r[9]; if (seen[k]) return false; seen[k] = 1; return true; });
   rows.forEach(function (r) {
     var f = fix[r[0] + '|' + r[2]];
     if (f) [1, 3, 4, 5, 6].forEach(function (col, i) { if (f[i] !== '' && f[i] !== null && f[i] !== undefined) r[col] = f[i]; });
@@ -287,7 +287,7 @@ function runCase(c, fx, P) {
   };
   // 화면 쪽: 예시마다 새 vm
   const dom = makeDom(today);
-  for (const [id, h] of P.selects) dom.document.getElementById(id).innerHTML = h;
+  for (const [id, h] of P.selects) dom.seedSelect(id, h);
   const ctx = vm.createContext(dom.globals);
   vm.runInContext(KO, ctx);
   vm.runInContext(P.screen, ctx, { filename: 'copy-screen' });
@@ -351,7 +351,7 @@ function runCase(c, fx, P) {
 function helpers(fx, P) {
   const sv = serverCtx(P.server);
   const dom = makeDom(fx.today);
-  for (const [id, h] of P.selects) dom.document.getElementById(id).innerHTML = h;
+  for (const [id, h] of P.selects) dom.seedSelect(id, h);
   const ctx = vm.createContext(dom.globals);
   vm.runInContext(KO, ctx);
   vm.runInContext(P.screen, ctx, { filename: 'copy-screen' });
@@ -389,7 +389,9 @@ function main() {
     if (out.error) { bad++; process.stderr.write(`[알림] ${c.name}: 사본이 멈췄어요 → ${out.error}\n`); }
     golden.cases.push(out);
   }
-  fs.writeFileSync(o.out, JSON.stringify(golden, null, 2) + '\n');
+  // 사본 안내 글의 '시트 메뉴 <메뉴 이름> ›'에서 메뉴(제품) 이름은 빼요 — 공개 저장소(계산 비교에는 안 쓰는 글)
+  const text = JSON.stringify(golden, null, 2).replace(/시트 메뉴 [^ ›"]+ ›/g, '시트 메뉴 ›');
+  fs.writeFileSync(o.out, text + '\n');
   process.stdout.write(`정답 ${golden.cases.length}개 예시를 썼어요${bad ? ` (사본이 멈춘 예시 ${bad}개, error 칸에 적음)` : ''}: ${o.out}\n`);
 }
 

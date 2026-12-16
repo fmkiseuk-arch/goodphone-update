@@ -2261,6 +2261,12 @@
             "파손 보상"
           ],
           [
+            "폰교체 슬림 (I 파손)",
+            7700,
+            "아이폰 16 Pro",
+            "파손 보상"
+          ],
+          [
             "폰분실파손 플러스",
             9900,
             "갤럭시 S 시리즈",
@@ -3270,6 +3276,16 @@
       "name": "m_ins_dup_name",
       "S": {
         "devc": "SM-A165N"
+      },
+      "cs": false,
+      "dom": {}
+    },
+    {
+      "name": "m_ins_same_name_target",
+      "S": {
+        "car": "LGUPLUS",
+        "wcar": "LGUPLUS",
+        "devc": "AIP16P-256"
       },
       "cs": false,
       "dom": {}

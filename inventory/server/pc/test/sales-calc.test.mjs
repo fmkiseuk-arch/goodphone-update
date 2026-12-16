@@ -1059,3 +1059,20 @@ test('app copy is byte-equal', () => {
     assert.ok(main.equals(copy), `${f}: bash inventory/scripts/sync-sales-calc.sh를 돌려 주세요`);
   }
 });
+
+test('정답 파일: 사본 시트 메뉴 글에 메뉴(제품) 이름을 남기지 않아요 — 공개 저장소', () => {
+  const text = fs.readFileSync(new URL('./sales-golden.json', import.meta.url), 'utf8');
+  assert.doesNotMatch(text, /시트 메뉴 [^ ›"]+ ›/);
+});
+
+test('판단(사본과 다른 점 ④): 유선 견적의 카드 할인 줄은 고른 실적 구간 금액 — 모바일 칸·월 납부 표와 같아요(사본은 카드 기본 금액)', () => {
+  const D = calc.prepare(FX.snap, FX.admin);
+  let S = calc.settle(D, Object.assign(calc.newState(), { mode: 'w', wcar: 'KT' }));
+  for (const [k, v] of [['inet', 'kt-i500'], ['card', 'DC카드'], ['cardSel', '211'], ['cardTier', '1']]) S = calc.apply(D, S, k, v).S;
+  const W = calc.quoteWired(D, S);
+  assert.equal(W.cur.cardName, '[하나] KT 하나 청구할인');
+  assert.equal(W.cur.cardDisc, 15000, '70만원 이상 구간 금액');
+  assert.equal(W.cur.cardDisc, calc.cardDiscNow(D, S));
+  const base = D.car.KT.cardsV.post.find(r => String(r[0]) === '211');
+  assert.equal(base[2], 11000, '사본 유선 줄이 보이는 카드 기본 금액은 다름');
+});
