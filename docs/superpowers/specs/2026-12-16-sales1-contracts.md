@@ -13,10 +13,10 @@
 |---|---|
 | 통신사 `car` | `SKT` · `KT` · `LGUPLUS` (사본 `CARS`). 화면 이름은 SK · KT · LG |
 | 유선 통신사 `wcar` | `SKB` · `KT` · `LGUPLUS` · `ETC`(기타, 손으로 적음) (사본 `WCAR`) |
-| 받기 번호 `run` | 서버 안 정수(차례로 매겨요). 받기를 시작할 때 정해요 |
+| 받기 번호 `run` | 서버 안 정수. 받기를 시작할 때 `max(지금 가장 큰 run + 1, 지금 시각(ms) ÷ 60,000 내림)`으로 정해요. 다른 PC로 되살린 뒤에도 화면이 가진 옛 번호와 겹치지 않게요 **[정함]** |
 | 자료 판 `id` | 성공한 받기의 `run`이에요. 자료 묶음마다 하나 **[정함]** |
 | 자료 기준 글 `v` · `cv` | KST `YYYY-MM-DD HH:mm`(사본 `D.v`와 같은 꼴). 화면 표시용이고, 같은지 볼 때는 `id`를 써요 **[정함]** |
-| 관리 값 판 `rev` | 서버 안 정수. 관리 값을 하나 고칠 때마다 1 올라요 |
+| 관리 값 판 `rev` | 서버 안 정수. 처음 값은 1이고, 관리 값을 하나 고칠 때마다 `max(지금 rev + 1, 지금 시각(ms) ÷ 60,000 내림)`이 돼요(`run`과 같은 까닭) **[정함]** |
 | 그림 번호 `img` | 그림 주소(서버가 받은 그대로의 글)의 SHA-256 소문자 16진 64자 **[정함]** |
 | 금액 | 원 단위 정수(사본과 같아요). 제로노트의 "451,000" 꼴 글은 서버가 숫자로 바꿔요 |
 
@@ -37,7 +37,7 @@
 - 자동 받기가 실패한 날은 **그날 다시 자동으로 하지 않아요**(설계 5-1 "그날 받기를 멈춰요"). 어제 자료로 상담하고, 사람이 [지금 받기]를 누르면 언제든 받아요.
 - 빼는 것 둘: (1) 자동 받기가 **서버가 꺼져서** 멈췄으면(1-6 `서버가 다시 켜져서 멈췄어요`) 그날 시작한 것으로 세지 않아요. (2) 마지막 성공 판의 **자료 묶음 파일이 없으면**(다른 PC로 되살린 뒤) 시각·그날 시작과 상관없이 받아요. 단, 그 일로 시작한 받기에서 **60분**(`SALES_MISSING_GAP_MS`) 안에는 다시 하지 않아요.
 - 부름 하나: 기한 **20초**(`SALES_CALL_TIMEOUT_MS`), 동시에 **4개**(`SALES_AT_ONCE`), 실패하면 **3번** 더(`SALES_RETRIES`, 쉬는 시간 1초 → 2초 → 4초).
-- 다시 해도 안 된 부름이 **연달아 5개**(`SALES_STOP_AFTER`)면 그 받기를 멈춰요(결과 '실패', 설계 5-1).
+- 다시 해도 안 된 부름이 **연달아 5개**(`SALES_STOP_AFTER`)면 그 받기를 멈춰요(결과 '실패', 설계 5-1). '연달아'는 일꾼 넷을 합쳐 **끝난 차례**로 세요: 다시 해도 안 된 부름이 끝날 때마다 1 올리고, 성공한 부름이 끝나면 0이에요 **[정함]**.
 - 단말 출시일 기준: **2024-06-01**(`SALES_SINCE`, 사본과 같아요).
 
 ### 0-4. 두 번 보내도 되는 것 (1약속 0-6에 더해요)
@@ -103,11 +103,11 @@
 | `xdev` | `[[SK|KT|LG, 5G|LTE|키즈|워치|태블릿, 제조사, 펫네임, 모델명, 출고가, 출시일]]` | `XDEV` |
 | `xsup` | `[[SK|KT|LG, 단말(모델명 또는 펫네임), 요금제 칸, 번호이동, 기변 또는 null, 신규 또는 null, 정확한 이름(true/false)]]` | `XSUP` |
 
-- 처음 값은 사본 시트의 탭(설정·결합·부가 등, 상품 정보만)에서 옮겨 서버 DB 바꿈(v3)에 넣어요(계획 3B).
+- 서버 DB 바꿈(v3)이 넣는 처음 값은 **지어낸 최소 값**이에요(공개 저장소라서 가게 값을 넣지 않아요). 가게의 진짜 처음 값은 사본 시트의 탭(설정·결합·부가, 상품 정보만)에서 만든 파일을 사장님 드라이브(비공개)로 받아, 관리자가 PC [자료] → [파일로 넣기]로 넣어요(계획 3B·3C) **[정함]**.
 - 계산 파일은 `adds`를 사본 `syncTabs_`가 한 일과 같게 읽어요: 자료에 있는 부가는 **월요금을 자료 값으로**(관리 값의 숨긴 줄도 맞춰 봐요, 자료에 같은 이름이 둘이면 뒤의 값), 관리 값에 없는 새 부가는 사본 `A_KEY` 규칙의 칸에 '기본 아님'으로 붙여요. `보이기`가 false인 줄은 그다음에 빼요(사본 `getAdds_`).
 - 보험 줄은 계산 파일이 자료(`ins`) + `insfix` + `hide.보험`으로 만들어요(사본 `prodRows_('보험')` → `insFam_`·`insCov_`·`insKind_`·`insPrice_`). 차례: 자동 값으로 줄 만들기 → 사본 `prodRows_` 정렬(통신사, 계열, 보장, 월요금) → 같은 `통신사|이름`은 첫 줄만 → `insfix`의 빈 글 아닌 칸만 덮기 → `hide.보험` 빼기. 출고가 칸은 아래 = '이상', 위 = '이하'예요.
 - `hide.부가`에 있는 이름의 부가는 `adds`의 `보이기=false`와 같아요(사본 부가 탭의 '보이기 N').
-- **새 항목 보이기**(설계 5-2, 사본 `newShow_`) **[정함]**: 받기가 `ok`·`partial`로 끝나고 앞 판이 있으면, `set['새 항목 보이기']`가 `N`인 통신사의 **앞 판에 없던** 부가(이름)·보험(이름)·카드(`제휴카드|이름`·`DC카드|이름`)·유선 상품(키, 유선 통신사는 사본 `CAR2W`를 거꾸로 써서 통신사로)을 서버가 `hide`의 `부가`·`보험`·`카드`·`유선`에 더해요. 단말·요금제는 늘 보여요. 바뀌면 `rev`가 1 오르고 기록(1-8)을 남겨요. 앞 판이 없으면(첫 받기) 숨기지 않아요. 관리자는 [자료] 탭에서 숨김을 풀어요.
+- **새 항목 보이기**(설계 5-2, 사본 `newShow_`) **[정함]**: 받기가 `ok`·`partial`로 끝나고 앞 판이 있으면, `set['새 항목 보이기']`가 `N`인 통신사의 **앞 판에 없던** 부가(이름)·보험(이름)·카드(`제휴카드|이름`·`DC카드|이름`)·유선 상품(키, 유선 통신사는 사본 `CAR2W`를 거꾸로 써서 통신사로)을 서버가 `hide`의 `부가`·`보험`·`카드`·`유선`에 더해요. 단말·요금제는 늘 보여요. 바뀌면 `rev`가 새 번호(0-1)가 되고 기록(1-8)을 남겨요. 앞 판이 없으면(첫 받기) 숨기지 않아요. 관리자는 [자료] 탭에서 숨김을 풀어요.
 
 ### 1-3. 상세 `detail` **[정함]**
 `GET sales/detail?kind=…`의 답이에요. 서버가 쓸 때 받아 6시간 기억해요(0-2). 받기에 실패하면 기억하지 않고 503 `sales_detail_down`이에요.
@@ -127,7 +127,7 @@
 
 ### 1-5. 그림 `img` **[정함]**
 - 서버는 자료·상세를 만들 때 그림 주소를 `sales_images` 표에 **등록만** 해요(번호 = 주소의 SHA-256). 실제로 받는 건 화면이 처음 달라고 할 때예요. 받은 그림은 `<data>/sales/img/<번호 앞 2자>/<번호>`에 두고 지우지 않아요.
-- 등록된 번호만 받아요(화면이 아무 주소나 받게 할 수 없어요). 등록하는 주소: `https`, 기본 포트, 사용자 정보 없음, 호스트가 **이름**(점이 하나 넘게 있고, IP 숫자 주소·`localhost`·`.local`·`.internal`·`.lan`으로 끝나는 이름이 아님)이에요. 아니면 그 칸은 `""`예요.
+- 등록된 번호만 받아요(화면이 아무 주소나 받게 할 수 없어요). 등록하는 주소: `https`, 기본 포트, 사용자 정보 없음, 호스트가 **이름**(점이 하나 이상 있고, 점으로 끝나지 않고, IP 숫자 주소(`[…]` 포함)·`localhost`·`.local`·`.internal`·`.lan`으로 끝나는 이름이 아님)이에요. 아니면 그 칸은 `""`예요.
 - 제로노트가 `/`로 시작하는 경로만 주면(카드 그림·카드 QR) 사이트 주소(0-5)를 앞에 붙인 뒤 번호를 매겨요(사본 `host + 경로`와 같아요). 단말 사진처럼 온전한 주소로 주면 그대로예요(사본 `getDevCard`).
 - 받은 바이트의 앞부분으로 종류를 정하고(JPEG·PNG·GIF·WEBP) 그 `Content-Type`으로 줘요. 다른 종류·2MB 넘음·받기 실패는 404 `not_found`예요. 실패는 10분 기억하고(0-2), 그 뒤에는 다시 받아요. 같은 번호를 동시에 여럿이 달라고 하면 한 번만 받아요.
 - 답 머리글: 서버의 모든 답처럼 `Cache-Control: no-store`예요(1약속 층이 붙여요). 그래서 **화면이 한 번 받은 그림을 스스로 기억**해요(PC는 그 탭이 열려 있는 동안, 앱은 앱 저장 공간에, 계획 3C·3D). `X-Content-Type-Options: nosniff`도 붙여요.
@@ -143,6 +143,7 @@
 ```
 - `ok`: 모두 받음. `partial`: 자료 판은 생겼지만 어제 것을 쓴 부분이 있음. `failed`: 자료 판이 안 생김(멈춤·묶음이 너무 큼·모든 통신사 실패).
 - 서버를 다시 켰을 때 `running`으로 남은 기록은 `failed`(problems: "서버가 다시 켜져서 멈췄어요")로 바꿔요.
+- 자동 받기가 `failed`로 끝나면 서버 상태 파일(1약속 4-8)의 `errors`에 코드 `sales_fetch` 줄을 적어요(설계 5-1 '상태 파일에도'). 상태 칸 표는 바꾸지 않아요(출퇴근 입구가 모르는 칸을 거절해서요) **[정함]**.
 
 ### 1-7. 달라진 것 `change` **[정함]**
 ```jsonc
@@ -164,7 +165,7 @@
 | `code` | HTTP | 언제 |
 |---|---|---|
 | `sales_off` | 409 | 제로노트 주소가 비어서 받을 수 없음([지금 받기]) |
-| `sales_no_data` | 404 | 아직 성공한 받기가 한 번도 없음(`sales/data`) |
+| `sales_no_data` | 404 | 아직 성공한 받기가 없거나, 마지막 성공 판의 파일이 없음(다른 PC로 되살린 뒤. 서버가 다음 tick에 받아요)(`sales/data`) |
 | `sales_detail_down` | 503 | 상세를 지금 못 받음(제로노트가 안 되거나 주소가 비었음) |
 | `bad_admin_value` | 400 | 관리 값 모양이 틀림. `field`에 키, 글에 무엇이 틀렸는지 |
 
@@ -249,7 +250,7 @@
   - `hide`의 줄·`insfix`·`cardx` 값은 글 200자까지(`cardx` 주소는 `https://`로 시작, 500자까지).
   - 줄 수: 한 키에 5,000줄까지.
   - 사람이 적는 이름 키(`insfix`·`cardx`의 키)가 2-1의 금지 키 열일곱 개 중 하나와 같으면 틀림이에요(앱 답에 금지 키가 생기지 않게).
-- 바뀌면 `rev`를 1 올리고 기록(1-8)을 남겨요. 같으면 그대로(0-4).
+- 바뀌면 `rev`가 새 번호(0-1)가 되고 기록(1-8)을 남겨요. 같으면 그대로(0-4).
 
 ### 3-6. `sales/source`
 - `GET` → `{ "base": "https://…" }` 또는 `{ "base": "" }`.
@@ -263,7 +264,7 @@
 ## 4. 매장 PC 직원 로그인 (설계 5-5) **[정함]**
 
 ### 4-1. 로그인
-- `POST /pc/api/login { "as": "staff", "name", "pin" }`. 차례는 `as: "office"`와 같아요: 6자리 확인(`pin_too_short`) → 잠금 확인 → 출퇴근 입구에 이름·비밀번호 확인 → (브라우저, 사람) 짝 승인 대기(`login/wait`) → 세션.
+- `POST /pc/api/login { "as": "staff", "name", "pin" }`. 차례는 `as: "office"`와 같아요: 잠금 확인 → 6자리 확인(`pin_too_short`) → 출퇴근 입구에 이름·비밀번호 확인 → (브라우저, 사람) 짝 승인 대기(`login/wait`) → 세션.
 - 다른 점: 개통실 명단(`office_names`)에 없어도 돼요. 출퇴근 입구가 받아 주는 직원이면 돼요. 개통실 명단에 있는 사람도 `staff`로 들어올 수 있고, 그때 세션은 `staff`예요.
 - 짝 승인은 개통실과 같은 표·같은 [승인]이에요. 짝은 지금처럼 (브라우저, 사람) 하나예요(설계 5-5 "짝마다 한 번"): 같은 브라우저·같은 사람이 `office`로 승인받았으면 `staff`로도 대기 없이 들어오고, 반대도 같아요. 무엇이 될 수 있는지는 짝이 아니라 로그인 때 확인(개통실 명단)이 정해요.
 - 새 짝 알림은 지금 `new_browser` 알림 그대로예요.
@@ -302,6 +303,7 @@
 | `nextSale(D, S, Q, next) → S` | 모바일 상담 뒤 같은 손님의 세컨·유선 상담으로 이어 가기(`next`는 `s`·`w`) | `doSave`의 이어서 접수 갈래(`clearSale(true)` → 모드 → `autoAll` → `MOB`·`MOBFEE` → `pbenefit`·`color` → `fillAll`)의 상태 부분 |
 | `findDevices(D, S, q) → [{ g, v, t, s }]` | 단말 칸 아래 목록(제조사 묶음 `g`, 고를 때 넣을 글 `v`, 보일 이름 `t`, 작은 글 `s`, 150개까지) | `devSrc` |
 
+- `prepare`의 `D`는 자료 묶음의 `id`·`v`·`cv`·`notes`를 그대로 가져요(화면의 자료 기준 표시와 새 자료 알림이 써요).
 - `choices`의 `id`는 아래 표의 고르기 칸(`car`·`typ`·`plan`·`benefit`·`ins`·`a1`·`a2`·`card`·`cardSel`·`cardTier`·`pay`·`mons`·`wcar`·`inet`·`tv`·`stb`·`tv2`·`stb2`·`comb`·`combC`·`csComb`·`csLines`·`csCombC`·`chPlan`·`chBen`·`chPlan2`·`chBen2`·`chInet`·`chTv`·`chTv2`·`chComb`·`chCombC`, 사본에 그 칸이 있는 것만)이에요. 값은 `apply`에 그대로 넘겨요. `a3`(글로 고르기)는 사본 `a3Src` 목록을 `choices.a3`로 줘요(`[[이름, 부가 칸 + ' · ' + 월요금 글], …]`).
 - `apply`의 `id`는 사본 화면 칸 이름이에요. `value`는 그 칸의 값(글, 체크 칸은 `true`/`false`, 누름 단추는 무시)이에요. `say`는 사본이 칸 옆에 띄운 안내 글(`devSay`·`preNote`, 없으면 `''`)이에요. 사본에 없는 `id`는 `S`를 그대로 두고 `say`도 `''`예요.
 
@@ -316,7 +318,7 @@
   - `F.show[id]`·`F.off[id]`: 칸(과 그 이름표)을 보일지, 못 고치게 할지(사본 `disabled`·`readOnly`). `F.value[id]`: 칸에 보일 값(돈 칸은 `won` 글, 날짜 칸은 사본 `csDate`가 채우던 기본 날짜, 체크 칸은 `true`/`false`). `F.opts` = `choices(D, S)`.
   - `F.note`: 사본 안내 칸의 글 — `supNote`·`insNote`·`combNote`·`csCombNote`·`chPlanNote`·`chPlanNote2`·`chAddNote`·`chWNote`(빈 글이면 숨겨요). `devNote`·`preNote`는 `apply`의 `say`예요.
   - `F.chAdd`: 사본 `csFill`의 부가·보험 해지 줄 `[[키, 이름표, 상품 이름, 월요금, 해지(true/false), 날짜], …]`. `F.chWxName`: 추가판매 이름. `F.extOn`: 추가지원금 켜짐. `F.supOv`: 공시를 고친 값인지(빨간 표시).
-  - 칸 `id`는 사본 이름 그대로예요: `sk`·`car`·`wcar`·`wcarX`·`typ`·`devq`·`color`·`plan`·`benefit`·`pbenefit`·`chg`·`ins`·`a1`·`a2`·`a3`·`inet`·`onestop`·`inetX`·`inetXFee`·`tvX`·`tvXFee`·`comb`·`combC`·`combX`·`tv`·`stb`·`tv2`·`stb2`·`wx`·`card`·`cardSel`·`cardTier`·`cardAmt`·`dcT`·`supX`·`dcM`·`extOn`·`ext`·`pay`·`pre`·`rest`·`mons`·`csComb`·`csLines`·`csCombC`·`csCombAmt`·`chPlan`·`chBen`·`chPlanD`·`chPlan2`·`chBen2`·`chPlanD2`·`chInet`·`chWdI`·`chTv`·`chWdT`·`chTv2`·`chWdT2`·`chWxFee`·`chWx`·`chWdX`·`chComb`·`chCombC`·`chWdC`. 접수에만 쓰는 칸(전통신사·대리점·일련번호·유심·고객 칸)과 판매구분 '기타'는 ①에 없어요(②).
+  - 칸 `id`는 사본 이름 그대로예요: `sk`·`car`·`wcar`·`wcarX`·`typ`·`devq`·`color`·`plan`·`benefit`·`pbenefit`·`chg`·`ins`·`a1`·`a2`·`a3`·`inet`·`onestop`·`inetX`·`inetXFee`·`tvX`·`tvXFee`·`comb`·`combC`·`combX`·`tv`·`stb`·`tv2`·`stb2`·`wx`·`card`·`cardSel`·`cardTier`·`cardAmt`·`dcT`·`supX`·`dcM`·`extOn`·`ext`·`pay`·`pre`·`rest`·`mons`·`csComb`·`csLines`·`csCombC`·`csCombAmt`·`chPlan`·`chBen`·`chPlanD`·`chPlan2`·`chBen2`·`chPlanD2`·`chInet`·`chWdI`·`chTv`·`chWdT`·`chTv2`·`chWdT2`·`chWxFee`·`chWx`·`chWdX`·`chComb`·`chCombC`·`chWdC`. 접수에만 쓰는 칸(대리점·일련번호·유심·고객 칸)과 판매구분 '기타'는 ①에 없어요(②). 전통신사 칸 `chg`는 견적 문구에 들어가서 ①에 있어요.
 - 사본이 그릴 때 칸에서 읽기만 하던 칸(5-3의 `pbenefit`·`chg`·`wx`·`color`·`inetX`·`inetXFee`·`tvX`·`tvXFee`·`wcarX`·`combX`)은 `apply`를 거치지 않고 화면이 `S`에 바로 넣어요(돈 칸은 사본 `unum`으로 숫자).
 - 도우미도 내보내요(시험용, 사본 이름 그대로): `splitPlan`, `famOf`, `capOf`, `kindOf`, `inst`, `avail`, `defPlan`, `closestPlan`, `insList`, `insDefault`, `cardTxt_`, `cardTiers_`, `cardPm_`, `insFam_`, `insCov_`, `insKind_`, `insPrice_`, `combAmtR`, `combPick`, `csCombCalc`, `linesOk`, `wBun`, `stbDef`, `planMatch`, `benOk`, `badM`. 끝에 `_`가 붙은 것은 사본 서버 파일의 함수, 없는 것은 사본 화면 파일의 함수예요.
 
