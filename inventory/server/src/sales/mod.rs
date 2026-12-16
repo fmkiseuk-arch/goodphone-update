@@ -2,10 +2,12 @@
 //! (판매 ① 설계 5장, 약속 0~4장). 받기 규칙의 정본은 사본 `refreshData_`·`diffData_`예요(저장소 밖).
 
 pub mod admin_vals;
+pub mod detail;
 pub mod diff;
 pub mod due;
 pub mod fake;
 pub mod fetch;
+pub mod img;
 pub mod newitems;
 pub mod parse;
 pub mod store;
@@ -24,6 +26,10 @@ pub struct SalesCtx {
     pub running: Mutex<Option<i64>>,
     /// 마지막 성공 판 기억(번호, 자료 묶음). 받기가 끝나면 비워서 다음에 파일에서 다시 읽어요.
     pub latest: Mutex<Option<(i64, Arc<Value>)>>,
+    /// 상세 기억(약속 1-3).
+    pub detail: Mutex<detail::DetailCache>,
+    /// 그림 실패 기억 · 받는 중 자물쇠(약속 1-5).
+    pub img: img::ImgState,
 }
 
 impl SalesCtx {
@@ -32,6 +38,8 @@ impl SalesCtx {
             web,
             running: Mutex::new(None),
             latest: Mutex::new(None),
+            detail: Mutex::new(detail::DetailCache::default()),
+            img: img::ImgState::default(),
         }
     }
 }
