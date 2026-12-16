@@ -3585,6 +3585,103 @@
       ]
     },
     {
+      "name": "st_plan_only",
+      "S": {
+        "devc": "SM-S931N"
+      },
+      "cs": false,
+      "dom": {},
+      "steps": [
+        [
+          "plan",
+          "5GX 레귤러"
+        ]
+      ]
+    },
+    {
+      "name": "st_typ_after_ext",
+      "S": {
+        "devc": "SM-S931N"
+      },
+      "cs": false,
+      "dom": {},
+      "steps": [
+        [
+          "ext",
+          "150,000"
+        ],
+        [
+          "typ",
+          "chg"
+        ]
+      ]
+    },
+    {
+      "name": "st_dc_sun_reset",
+      "S": {
+        "devc": "SM-S931N",
+        "dc": "선12"
+      },
+      "cs": false,
+      "dom": {},
+      "steps": [
+        [
+          "dcT",
+          "선"
+        ]
+      ]
+    },
+    {
+      "name": "st_cardsel_tier",
+      "S": {
+        "devc": "SM-S931N"
+      },
+      "cs": false,
+      "dom": {},
+      "steps": [
+        [
+          "card",
+          "DC카드"
+        ],
+        [
+          "cardTier",
+          "1"
+        ],
+        [
+          "cardSel",
+          "202"
+        ]
+      ]
+    },
+    {
+      "name": "st_clear_mob",
+      "S": {
+        "mode": "s",
+        "devc": "SM-L705N"
+      },
+      "cs": false,
+      "mob": "SM-S931N",
+      "mobFee": 69000,
+      "dom": {
+        "pbenefit": "T 우주",
+        "chg": "KT",
+        "color": "실버",
+        "wx": "추가 상품",
+        "inetX": "동네 인터넷",
+        "inetXFee": "22,000",
+        "tvX": "동네 TV",
+        "tvXFee": "11,000",
+        "wcarX": "동네 케이블",
+        "combX": "기타 결합"
+      },
+      "steps": [
+        [
+          "csClr",
+          null
+        ]
+      ]
+    },
+    {
       "name": "st_pay_mons",
       "S": {
         "devc": "SM-S931N"
@@ -4338,6 +4435,31 @@
       },
       "cs": false,
       "dom": {},
+      "fav": true
+    },
+    {
+      "name": "fav_lg_noadds",
+      "S": {
+        "car": "LGUPLUS",
+        "wcar": "LGUPLUS",
+        "devc": "SM-S931N-L"
+      },
+      "cs": false,
+      "dom": {},
+      "steps": [
+        [
+          "a1",
+          ""
+        ],
+        [
+          "a2",
+          ""
+        ],
+        [
+          "a3",
+          ""
+        ]
+      ],
       "fav": true
     },
     {

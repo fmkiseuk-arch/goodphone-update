@@ -363,9 +363,98 @@ function devSrc(q){const d0=curDev();q=String(q||'').trim();if(d0&&q==devLabel(d
     const tA=A.m+A.f+sf+inf,tB=B.m+B.f+sf+inf;
     /* diff는 판정 글에 보이는 금액(비슷이면 0), d는 선약 − 공시 총액 그대로 */
     return {cur,A,B,sel,tA,tB,bw,diff:bw=='비슷'?0:Math.abs(d),d,H,sf,inf,cardDisc,cardM,card:r,dev,pi,pl,typ,carName,n};}
+  /* ---------- 칸 바뀜 (사본 처리기의 S 부분. 화면 칸에 다시 써 넣는 줄·render는 빼요) ---------- */
+  const autoAll=()=>{S.planAuto=S.extAuto=S.insAuto=S.cardAuto=S.addAuto=S.combAuto=true;};
+  /* 사본 setDevice: 재고 미리 받기(stkRow·stkSer·stkPre)는 접수(②) 칸이라 빼요 */
+  function setDevice(code){S.devc=code;S.planAuto=true;S.extAuto=true;S.extMan=false;S.insAuto=true;S.cardAuto=true;fillPlan();fillIns();if(S.addAuto)fillAdds();}
+  /* 사본 pickDev: devSay 글을 돌려줘요 */
+  function pickDev(t,fuzzy){let say='';const devSay=x=>{say=x;};t=String(t||'').trim();if(!t){if(fuzzy&&curDev()){devSay('');}return say;}const L=devs();let d=L.find(x=>devLabel(x)==t);
+    if(!d&&fuzzy){/* 일부만 적어도 찾기: 모델명이 같으면 그것, 여러 개면 같은 기종·용량 중 최신, 아니면 목록에서 고르라고 알림 */
+      const KO=[[/아이폰/g,'iphone'],[/갤럭시/g,'galaxy'],[/프로/g,'pro'],[/맥스/g,'max'],[/플러스/g,'plus'],[/울트라/g,'ultra'],[/에어/g,'air'],[/미니/g,'mini'],[/폴드/g,'fold'],[/플립/g,'flip'],[/워치/g,'watch'],[/패드/g,'pad']];
+      const nz=s=>KO.reduce((a,[r,w])=>a.replace(r,w),String(s).toLowerCase()).replace(/\[|\]|\s/g,'');const q=nz(t);
+      const ws=t.split(/\s+/).map(nz).filter(Boolean);
+      const c=L.filter(x=>{const h=nz(x.name+' '+x.code+' '+devLabel(x));return h.includes(q)||ws.every(w=>h.includes(w));});
+      d=c.find(x=>nz(x.code)==q)||(c.length==1?c[0]:null);
+      if(!d&&c.length>1&&c.every(x=>x.fam==c[0].fam&&x.cap==c[0].cap))d=c.slice().sort((a,b)=>b.rel.localeCompare(a.rel,'ko'))[0];
+      if(!d){const o=curDev();devSay((c.length?`'${t}'에 맞는 단말이 ${c.length}개예요. 칸을 눌러 목록에서 골라 주세요`:`'${t}'에 맞는 단말이 없어요`)+(o?` (지금 계산은 ${devLabel(o)} 그대로)`:''));return say;}}
+    devSay('');
+    if(!d)return say;if(d.code===S.devc){return say;}setDevice(d.code);return say;}
+  function a3Src(q){const nz=s=>String(s).toLowerCase().replace(/\s/g,''),n=nz(q||'');const R=addRows().slice().sort((a,b)=>String(a[1]).localeCompare(String(b[1]),'ko')||String(a[2]).localeCompare(String(b[2]),'ko'));if(S.a3&&q==S.a3)return R.map(x=>({g:x[1],v:x[2],t:x[2],s:won(x[3])+'원'}));
+    return R.filter(x=>!n||nz(x[2]).includes(n)).slice(0,150).map(x=>({g:x[1],v:x[2],t:x[2],s:won(x[3])+'원'}));}
+  /* 사본 clearSale(false)의 S 부분 + 화면 칸(약속 5-3) 비우기 + 앞 모바일 상담 값 비우기 */
+  function clearSale(){S.chPlan='';S.chOff=[];S.chInet=S.chTv='-';S.csComb='';S.csCombC='';S.csCombMan=null;S.csLines=2;S.chPlanD='';S.chBen='';S.chPlan2='';S.chBen2='';S.chPlanD2='';S.chOffD={};S.chTv2=S.chComb='-';S.chCombC='';S.chWx=false;S.chWxFee=0;S.chWdI=S.chWdT=S.chWdT2=S.chWdX=S.chWdC='';
+    for(const k of ['color','pbenefit','chg','wcarX','combX','wx','inetX','tvX'])S[k]='';S.inetXFee=S.tvXFee=0;
+    S.pre=0;saleDefaults(S);S.onestop='OFF';S.mob='';S.mobFee=0;fillCard();}
+  function clearProducts(){S.devc='';S.plan=null;S.ins='';S.a1=S.a2=S.a3='';S.ext=0;WPARTS.forEach(([k])=>S[k]='');S.comb='';S.combC='';S.combDisc=0;autoAll();fillAll();}
+  const digits=v=>String(v==null?'':v).replace(/[^\d]/g,'');
+  function apply(id,v){let say='';
+    switch(id){
+      case 'csClr':clearSale();clearProducts();break;
+      case 'sk':S.mode=v;autoAll();fillAll();break;
+      case 'car':{const old=curDev();S.car=v;S.wcar=CAR2W[S.car];
+        if(old){const L=devs();const d=L.find(x=>x.code==old.code)||L.find(x=>x.fam==old.fam&&x.cap==old.cap);S.devc=d?d.code:'';}
+        autoAll();fillAll();break;}
+      case 'typ':if(S.mode=='w')S.wtyp=v;else S.typ=v;S.extAuto=true;break;
+      case 'devq':say=pickDev(v,true);break;
+      case 'plan':{const dev=curDev();if(!dev)break;const o=bases(avail(dev)).find(x=>x.b==v);if(!o)break;
+        const p=o.v.find(x=>!x.q&&benOk(x.p[1],S.car))||o.v.find(x=>!x.s)||o.v.slice().sort((a,b)=>a.p[2]-b.p[2])[0];S.plan=p.p[0];S.planAuto=false;S.extAuto=true;fillPlan();break;}
+      case 'benefit':S.plan=+v;S.planAuto=false;S.extAuto=true;break;
+      case 'ins':S.ins=v;S.insAuto=false;fillIns();break;
+      case 'a1':case 'a2':S[id]=v;break;
+      case 'a3':S.a3=String(v==null?'':v).trim();break;
+      /* 공시지원금 고치기: 이번 판매(지금 통신사·단말·요금제·유형)에만. 비우면 자동 값으로 */
+      case 'supX':{const d=digits(v);if(d===''){S.supOv=null;}else{S.supOv=+d;S.supK=supKey();}S.extAuto=true;break;}
+      case 'dcT':S.dc=v=='공시'?'공시':'선24';S.extAuto=true;break;
+      case 'dcM':S.dc='선'+v;S.extAuto=true;break;
+      case 'pay':S.pay=v;S.mon=S.pay=='할부'?+S.mons:0;break;
+      case 'mons':S.mons=+v;if(S.pay=='할부')S.mon=S.mons;break;
+      case 'ext':{const d=digits(v);S.ext=+d||0;S.extAuto=false;S.extOff=false;S.extMan=d!=='';break;}
+      case 'extOn':S.extOff=!S.extOff;if(!S.extOff){S.extAuto=true;S.extMan=false;}break;
+      /* 선납금은 출고가까지만 (넘으면 그대로 두고 안내) */
+      case 'pre':{const n=unum(v),d=curDev(),mx=d?+d.price||0:0;if(mx&&n>mx){say=`현금가는 출고가 ${won(mx)}원까지예요`;break;}S.pre=n;break;}
+      case 'cardAmt':S.cardAmt=+digits(v)||0;S.cardAuto=false;break;
+      case 'card':S.card=v;S.cardAuto=true;fillCard();break;
+      case 'cardSel':S.cardIdx=v;S.cardTier=0;fillCard();break;
+      case 'cardTier':S.cardTier=+v||0;break;
+      default:return {S,say:''};}
+    return {S,say};}
+  /* ---------- 고르기 목록 (사본 fill*가 넣던 <option>의 [값, 글]. 숨긴 칸·빈 칸 안내는 []) ---------- */
+  function choices(){const m=S.mode,mw=m=='m'||m=='w',o={};
+    o.car=ms()?CARS.map(x=>[x[0],x[1]]):[];
+    o.typ=m=='w'?WTYPS.map(x=>[x,x]):m=='x'?[]:[['new','신규'],['mnp','이동'],['chg','기변']];
+    o.plan=[];o.benefit=[];const dev=ms()?curDev():null;
+    if(dev){const av=avail(dev);const bs=bases(av);const cur=av.find(x=>x.p[0]==S.plan);const cb=cur?baseOf(cur.p[1]):'';
+      if(bs.length)o.plan=(cur?[]:[['','요금제 선택']]).concat(bs.map(b=>[b.b,`${b.b} [${won(b.min)}]`]));
+      const ob=bs.find(x=>x.b==cb);if(m=='m'&&ob)o.benefit=ob.v.map(x=>[String(x.p[0]),`${x.s||'혜택 없음'} [${won(x.p[2])}]`]);}
+    o.ins=[];if(ms()){const L=insList();const f0=insFam0(),fams=[...new Set(L.map(x=>x.fam))].sort((a,b)=>(b==f0)-(a==f0));
+      o.ins=[['','미가입']];for(const fm of fams)for(const x of L.filter(y=>y.fam==fm))o.ins.push([String(x.n),`${x.n} · ${won(x.fee)}원${x.cov=='분실·파손'?'':' ('+x.cov+')'}`]);}
+    for(const [k,sl] of [['a1','부가1'],['a2','부가2']]){o[k]=[];if(!ms())continue;const L=addRows().filter(x=>x[1]==sl);
+      o[k]=[['','없음']].concat(L.map(x=>[String(x[2]),`${x[2]} · ${won(x[3])}`]));if(S[k]&&!L.some(x=>x[2]==S[k]))o[k].push([String(S[k]),String(S[k])]);}
+    o.a3=ms()?a3Src('').map(x=>[String(x.v),x.g+' · '+x.s]):[];
+    const copts=m=='w'?['없음','DC카드']:m=='m'?['없음','제휴카드','DC카드']:['없음'];
+    o.card=mw?copts.map(x=>[x,x]):[];o.cardSel=[];o.cardTier=[];
+    if(mw&&S.card!='없음'){const L=cardList();
+      /* 카드사별 묶음: 이름 앞 [삼성]·[현대]… (묶음 이름표는 화면 몫, 차례만 같게) */
+      const co=x=>{const r=String(x[1]).match(/^\s*\[([^\]]+)\]/);return r?r[1].trim():'기타';},nm=x=>String(x[1]).replace(/^\s*\[[^\]]+\]\s*/,'');
+      for(const c of new Set(L.map(co)))for(const x of L.filter(y=>co(y)==c))o.cardSel.push([String(x[0]),`${nm(x)} · 월 ${won(cardMin(x))}원~`]);
+      o.cardTier=cardTiers(cardRow()).map((t,i)=>[String(i),`${t[0]}만원 이상 · 월 ${won(t[1]+t[2])}원${t[2]?` (기본 ${won(t[1])} + 프로모션 ${won(t[2])})`:''}`]);}
+    o.pay=ms()?[['현금','현금'],['할부','할부']]:[];
+    o.mons=ms()&&S.pay=='할부'?[['12','12'],['24','24'],['30','30'],['36','36']]:[];
+    return o;}
+  /* ---------- 즐겨찾기 ---------- */
+  function applyLoaded(o,keep){Object.assign(S,o);
+    /* 불러온 선택이 자동 기본값으로 바뀌지 않게 */
+    S.planAuto=S.insAuto=S.combAuto=false;S.addAuto=false;if(keep){S.extAuto=S.cardAuto=false;}else{S.extAuto=S.cardAuto=true;}
+    const cb=S.combDisc;fillAll();if(keep)S.combDisc=cb;}
+  function planName(){const C=D&&D.car[S.car];const p=C&&C.plans.find(x=>x[0]==S.plan);return p?splitPlan(p[1])[0]:'';}
+  /* 목록에 보일 짧은 설명: 통신사 · 단말 · 요금제 (유선은 인터넷). 기타 판매는 ①에 없어요(사본은 xcar 칸 글을 붙여요) */
+  function prodLabel(){if(S.mode=='x')return '기타 ';
+    if(S.mode=='w'){const p=wprod('inet');return `${WCAR[S.wcar]||''} 유선${p?' · '+p[1]:''}${S.tv?' +TV':''}`;}
+    const d=curDev();const cn=(CARS.find(x=>x[0]==S.car)||[0,S.car])[1];return [`${cn} ${MODE_NAME[S.mode]}`,d?shortPet(d.name):'',planName()].filter(Boolean).join(' · ');}
   return {index,setv,nv,devs,curDev,avail,bases,defPlan,insList,insDefault,insFam0,addRows,cardList,cardRow,W,wprod,combList,combRows,combRow,combAmt,stbDef,devSrc,
     fillDevList,fillPlan,fillIns,fillAdds,fillCard,fillWired,syncComb,fillAll,
-    supOk,supKey,supNow,calc,insFee,addFee,cardTierNow,cardDiscNow,cardMeta,quote};
+    supOk,supKey,supNow,calc,insFee,addFee,cardTierNow,cardDiscNow,cardMeta,quote,
+    apply,choices,applyLoaded,prodLabel,a3Src};
 }
 
 /* ---------- 상태 ---------- */
@@ -426,3 +515,13 @@ export function cardRow(D,S){return box(D,S).cardRow();}
 export function cardTierNow(S,r){return box({},S).cardTierNow(r);}
 export function cardDiscNow(D,S){return box(D,S).cardDiscNow();}
 export function cardMeta(D,S,r){return box(D,S).cardMeta(r);}
+
+/* 칸 하나가 바뀌었을 때(약속 5-2). 받은 S를 고쳐 돌려주고, 사본이 칸 옆에 띄우던 안내 글을 say로 */
+export function apply(D,S,id,value){return box(D,S).apply(id,value);}
+export function choices(D,S){return box(D,S).choices();}
+/* 즐겨찾기: 상품 칸만 (고객 칸 없음) */
+export const FAV_KEYS=['mode','car','typ','wtyp','devc','plan','pay','mons','mon','dc','ins','insC','a1','a2','a3','card','cardIdx','cardTier','wcar','inet','tv','stb','tv2','stb2','comb','combC','onestop'];
+export function favPick(S){const o={};FAV_KEYS.forEach(k=>o[k]=S[k]);return o;}
+/* 사본 loadFav의 S 부분: applyLoaded(o, false) → 유선이면 syncComb */
+export function favApply(D,S,o){const b=box(D,S);b.applyLoaded(o,false);if(S.mode=='w')b.syncComb();return S;}
+export function prodLabel(D,S){return box(D,S).prodLabel();}

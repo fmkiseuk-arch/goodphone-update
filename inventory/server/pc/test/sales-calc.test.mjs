@@ -296,3 +296,111 @@ describe('quote', () => {
     assert.equal(calc.supOk(S), false);
   });
 });
+
+/* ---------- Task 5: 칸 바뀜(apply) · 고르기 목록(choices) · 즐겨찾기 (모바일·세컨) ---------- */
+/* 화면이 apply 뒤에 부르는 것(사본 render의 상태 부분). 유선 quoteWired·변경 계획 consult는 Task 7·8이 더해요 */
+function renderLike(D, S, today, cs) {
+  if (S.mode === 'w') return null;
+  return calc.quote(D, S);
+}
+const T5_IDS = new Set(['csClr', 'sk', 'car', 'typ', 'devq', 'plan', 'benefit', 'ins', 'a1', 'a2', 'a3', 'supX', 'dcT', 'dcM',
+  'pay', 'mons', 'ext', 'extOn', 'pre', 'cardAmt', 'card', 'cardSel', 'cardTier']);
+const APPLY_KEYS = ['car', 'wcar', 'typ', 'devc', 'plan', 'planAuto', 'dc', 'pay', 'mon', 'mons', 'pre', 'ext', 'extAuto', 'extOff',
+  'extMan', 'card', 'cardIdx', 'cardTier', 'cardAmt', 'cardAuto', 'ins', 'insAuto', 'a1', 'a2', 'a3', 'addAuto', 'supOv', 'supK', 'mode'];
+/* 사본처럼: 자료를 받고(settle) 한 번 그린 뒤 걸음마다 처리기 → 다시 그리기 */
+function play(c) {
+  const g = one(c.name);
+  const { snap, admin } = dataFor(c);
+  const D = calc.prepare(snap, admin);
+  const S = calc.settle(D, startS(c));
+  let Q = renderLike(D, S, g.today, c.cs);
+  const says = [];
+  for (const [id, v] of c.steps || []) {
+    const r = calc.apply(D, S, id, v);
+    assert.equal(r.S, S, 'apply는 받은 S를 고쳐 돌려줘요');
+    says.push(r.say);
+    Q = renderLike(D, S, g.today, c.cs);
+  }
+  return { D, S, Q, says, g };
+}
+const t5Cases = FX.cases.filter(c => (c.steps || []).length && c.steps.every(([id]) => T5_IDS.has(id)));
+
+describe('apply', () => {
+  for (const c of t5Cases) {
+    test(c.name, () => {
+      const { S, Q, says, g } = play(c);
+      for (const k of APPLY_KEYS) assert.deepEqual(S[k], g.S[k], k);
+      assert.deepEqual(says, g.says);
+      if (!g.cur) assert.equal(Q, null);
+      else assert.deepEqual(Q.cur, g.cur);
+    });
+  }
+  test('Task 5 걸음 예시가 다 있어요', () => {
+    const names = t5Cases.map(c => c.name);
+    for (const n of ['m_sup_override_other_dev', 'st_new_consult', 'st_clear_mob', 'st_car_keep_dev', 'st_plan_only', 'st_typ_after_ext', 'st_dc_sun_reset', 'st_cardsel_tier', 'st_devq_fuzzy', 'st_pre_cap', 'st_card', 'st_mode', 'empty_car_kt'])
+      assert.ok(names.includes(n), n);
+  });
+  for (const name of ['st_new_consult', 'st_clear_mob']) test(`csClr: 사본 비우기 뒤 S 칸 전부 (${name})`, () => {
+    const { S, g } = play(caseIn(name));
+    for (const k of Object.keys(g.S)) assert.deepEqual(S[k], g.S[k], k);
+  });
+  test('csClr: 사본 PER_SALE 화면 칸도 비워요(돈 칸은 0)', () => {
+    const { S } = play(caseIn('st_clear_mob'));
+    for (const k of ['color', 'pbenefit', 'chg', 'wx', 'inetX', 'tvX', 'wcarX', 'combX']) assert.equal(S[k], '', k);
+    for (const k of ['inetXFee', 'tvXFee']) assert.equal(S[k], 0, k);
+  });
+  test('모르는 칸은 S를 그대로 두고 안내 글도 없어요', () => {
+    const { D, S } = play(caseIn('m_cash_gongsi'));
+    const before = structuredClone(S);
+    const r = calc.apply(D, S, 'zzz', '1');
+    assert.deepEqual(S, before);
+    assert.equal(r.S, S);
+    assert.equal(r.say, '');
+  });
+  test('pre: 출고가를 넘으면 S를 바꾸지 않아요', () => {
+    const { D, S } = play(caseIn('m_cash_gongsi'));
+    const before = structuredClone(S);
+    const r = calc.apply(D, S, 'pre', '99,999,999');
+    assert.deepEqual(S, before);
+    assert.match(r.say, /^현금가는 출고가 [\d,]+원까지예요$/);
+  });
+});
+
+/* 고르기 목록: 사본이 숨기는 칸·빈 칸 안내(값 '' 하나뿐)는 [] */
+const CH5 = ['car', 'typ', 'plan', 'benefit', 'ins', 'a1', 'a2', 'a3', 'card', 'cardSel', 'cardTier', 'pay', 'mons'];
+function want5(g, k) {
+  const S = g.S, m = S.mode, ms = m === 'm' || m === 's', mw = m === 'm' || m === 'w';
+  const hidden = { car: !ms, typ: m === 'x', plan: !ms, benefit: m !== 'm', ins: !ms, a1: !ms, a2: !ms, a3: !ms, card: !mw,
+    cardSel: !mw || S.card === '없음', cardTier: !mw || S.card === '없음', pay: !ms, mons: !ms || S.pay !== '할부' }[k];
+  if (hidden) return [];
+  const o = g.opts[k];
+  if (['plan', 'benefit', 'cardSel'].includes(k) && o.length === 1 && o[0][0] === '') return [];
+  return o;
+}
+describe('choices', () => {
+  for (const c of FX.cases.filter(x => !(x.steps || []).length || t5Cases.includes(x))) {
+    const g = one(c.name);
+    if (g.S.mode === 'w') continue;
+    test(c.name, () => {
+      const { D, S } = play(c);
+      const ch = calc.choices(D, S);
+      for (const k of CH5) assert.deepEqual(ch[k], want5(g, k), k);
+    });
+  }
+});
+
+describe('즐겨찾기', () => {
+  for (const c of FX.cases.filter(x => x.fav && one(x.name).S.mode !== 'w')) test(`${c.name}: 꺼내기 · 기본 이름 · 새 상담에 불러오기`, () => {
+    const { D, S, g } = play(c);
+    const o = calc.favPick(S);
+    assert.deepEqual(o, g.fav.o);
+    assert.equal(calc.prodLabel(D, S), g.fav.label);
+    const S2 = calc.newState();
+    assert.equal(calc.favApply(D, S2, structuredClone(o)), S2);
+    renderLike(D, S2, g.today, c.cs);
+    for (const k of new Set([...Object.keys(o), ...APPLY_KEYS, 'combAuto'])) assert.deepEqual(S2[k], g.fav.S[k], k);
+  });
+  test('모바일 즐겨찾기 예시가 다 있어요', () => {
+    for (const n of ['fav_mobile', 'fav_lg_noadds']) assert.ok(FX.cases.some(c => c.name === n && c.fav), n);
+  });
+});
