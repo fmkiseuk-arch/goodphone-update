@@ -250,3 +250,49 @@ describe('findDevices', () => {
     });
   }
 });
+
+/* 모바일·세컨 금액: steps 없는 예시마다 settle → quote가 사본 render0과 같아요 */
+describe('quote', () => {
+  for (const c of FX.cases.filter(x => !x.steps)) {
+    const g = one(c.name);
+    if (g.S.mode === 'w') continue;
+    test(c.name, () => {
+      const { snap, admin } = dataFor(c);
+      const D = calc.prepare(snap, admin);
+      const S = calc.settle(D, startS(c));
+      const Q = calc.quote(D, S);
+      if (!g.cur) { assert.equal(Q, null); return; }
+      assert.deepEqual(Q.cur, g.cur);
+      const { tA, tB, bw, diff, H, cardM } = Q;
+      assert.deepEqual({ tA, tB, bw, diff, H, cardM }, g.read);
+      for (const k of ['ext', 'cardAmt', 'supOv']) assert.deepEqual(S[k], g.S[k], k);
+      assert.deepEqual(calc.estimateText(D, S, Q), g.copy);
+    });
+  }
+  test('empty_car_kt: 자료에 없는 통신사로도 던지지 않고 null', () => {
+    const c = caseIn('empty_car_kt');
+    const { snap, admin } = dataFor(c);
+    const D = calc.prepare(snap, admin);
+    const S = startS(c);
+    S.car = 'KT';
+    assert.equal(calc.quote(D, S), null);
+    calc.settle(D, S);
+    assert.doesNotThrow(() => calc.quote(D, S));
+  });
+  test('카드 도우미: cardRow · cardTierNow · cardDiscNow · cardMeta', () => {
+    const c = caseIn('m_card_post_tier');
+    const { snap, admin } = dataFor(c);
+    const D = calc.prepare(snap, admin);
+    const S = calc.settle(D, startS(c));
+    const r = calc.cardRow(D, S);
+    assert.ok(r, 'DC카드 줄');
+    const t = calc.cardTierNow(S, r);
+    assert.deepEqual(t, r[5][Math.min(S.cardTier, r[5].length - 1)]);
+    assert.equal(calc.cardDiscNow(D, S), t[1] + t[2]);
+    const m = calc.cardMeta(D, S, r);
+    assert.equal(typeof m.url, 'string');
+    assert.ok(m.url === '' || m.url.startsWith('https://example.com/'), m.url);
+    assert.equal(calc.supKey(S), [S.car, S.devc, S.plan, S.typ].join('|'));
+    assert.equal(calc.supOk(S), false);
+  });
+});

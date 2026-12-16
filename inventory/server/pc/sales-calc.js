@@ -226,11 +226,14 @@ export function combAmtR(r,i,tv){if(!r||!i)return 0;const sp=i[4]||0;
     if(/pop/i.test(tv[1])&&(m=nt.match(/TV\s*POP[^/]*?([+\-−]\s*[\d,]+)/i)))v+=num(m[1]);}
   return Math.max(0,v);}
 
+/* ---------- 공시 (사본 그대로): 요금제 자리의 공시 = null | n | [번호이동, 기변, 신규], 원 ÷ 100 ---------- */
+export function sup(dev,pi,typ){const v=dev.vec[pi];if(v==null)return null;if(typeof v==='number')return v*100;return v[(TYPES.find(t=>t[0]==typ)||TYPES[0])[2]]*100;}
+
 /* ---------- 사본 화면 함수 상자 ----------
    사본 화면 함수들은 바깥 값(D·S·SET·HID…)을 직접 읽어요. 글을 그대로 두려고 한 상자 안에 D·S를 묶어 옮겨요.
    화면 칸을 고치던 줄은 빼고 S를 고치는 줄만 남겨요(이름 뒤 '// S 부분'). MOBFEE·MOB는 S.mobFee·S.mob이에요(약속 5-3). */
 function box(D,S){
-  const A=D.adm||{},SET=A.set||{},NOTE=A.notice||{},HID=A.hide||{},ADDSET=A.adds||[],INS=A.ins||[],COMBOS=A.combos||[],XDEV=A.xdev||[],XSUP=A.xsup||[];
+  const A=D.adm||{},SET=A.set||{},NOTE=A.notice||{},HID=A.hide||{},ADDSET=A.adds||[],INS=A.ins||[],COMBOS=A.combos||[],XDEV=A.xdev||[],XSUP=A.xsup||[],CARDX=A.cardx||{};
   const ms=()=>S.mode=='m'||S.mode=='s';
 function hid(cat,k){const s=HID[cat];return !!s&&s.has(k);}
 function index(){for(const [c,cs] of CARS){const C=D.car[c];if(!C)continue;
@@ -245,7 +248,6 @@ function index(){for(const [c,cs] of CARS){const C=D.car[c];if(!C)continue;
   C.phid=new Set();C.plans.forEach((p,i)=>{if(hid('요금제',cs+'|'+p[1]))C.phid.add(i);});
   C.cardsV={pre:C.cards.pre.filter(x=>!hid('카드',cs+'|제휴카드|'+x[1])),post:C.cards.post.filter(x=>!hid('카드',cs+'|DC카드|'+x[1]))};}
  D.wiredV={};for(const b in (D.wired||{})){const nm=WCAR[b];D.wiredV[b]={};for(const t in D.wired[b])D.wiredV[b][t]=D.wired[b][t].filter(x=>!hid('유선',nm+'|'+x[0]));}}
-function sup(dev,pi,typ){const v=dev.vec[pi];if(v==null)return null;if(typeof v==='number')return v*100;return v[(TYPES.find(t=>t[0]==typ)||TYPES[0])[2]]*100;}
 function setv(k,c){const r=SET[k];if(!r)return SET_DEF[k]||'';return String(r[c||S.car]||'').trim();}
 function nv(k,c){const r=NOTE[k];return r?String(r[c||S.car]||''):'';}
 function devs(){const C=D.car[S.car];return C?C.list.filter(d=>(GRP[S.mode]||GRP.m).includes(d.grp)):[];}
@@ -328,8 +330,42 @@ function devSrc(q){const d0=curDev();q=String(q||'').trim();if(d0&&q==devLabel(d
     let autoT='';if(L.length>1&&S.combC===''&&S.mobFee&&!combRow()){const p=combPick(L,S.mobFee);if(p!==''){S.combC=p;autoT=` (연계 모바일 월 ${won(S.mobFee)}원 기준 자동)`;}}
     S.combDisc=combAmt();return autoT;}
   function fillAll(){if(!D)return;fillDevList();fillPlan();fillIns();fillAdds();fillCard();fillWired();}// S 부분(applyMode·fillMobPlans는 화면만)
+  function insFee(){return S.ins?((insList().find(x=>x.n==S.ins)||{fee:0}).fee):0;}
+  function addFee(k){if(!S[k])return 0;const r=addRows().find(x=>x[2]==S[k]);return r?r[3]:0;}
+  function supOk(){return S.supOv!=null&&S.supK==supKey();}
+  function supKey(){return [S.car,S.devc,S.plan,S.typ].join('|');}
+  function supNow(dev,pi){const a=sup(dev,pi,S.typ)||0;return supOk()&&dev===curDev()&&D.car[S.car].plans[pi]&&D.car[S.car].plans[pi][0]==S.plan?S.supOv:a;}
+  function calc(dev,pi,pl,dc){const s=supNow(dev,pi);const sd=dc=='공시'?s:0;const n=+S.mon;const ext=+S.ext||0;
+  const base=Math.max(0,dev.price-sd-ext);const card=S.card=='제휴카드'?Math.min(+S.cardAmt||0,base):0;
+  const cash=n?Math.min(+S.pre||0,base-card):Math.max(0,base-card);const P=n?Math.max(0,base-cash-card):0;
+  const fee=pl[2];const disc=dc=='공시'?0:Math.floor(fee*0.25/10)*10;const m=Math.round(inst(P,n)/10)*10;
+  return {s,sd,base,card,cash,P,fee,disc,m,f:fee-disc};}
+  function cardMeta(r){const x=CARDX[CAR_GRP[cardCar()]+'|'+S.card+'|'+r[1]]||[],at=String(r[18]||'');return {url:x[0]||r[14]||'',qr:x[1]||r[15]||'',qe:r[16]||'',min:+r[17]||0,auto:/^(Y|1|필요)$/i.test(at)?'자동이체 필요':/^(N|0)?$/i.test(at)?'자동이체 불필요':at,fee:r[8]||r[9]?'국내 '+won(r[8]||0)+'원 / 해외 '+won(r[9]||0)+'원':''};}
+  /* render0의 계산 부분(모바일·세컨): 화면 칸 줄은 빼고 S를 고치는 줄과 CUR·읽기판 값만. 세컨 혜택·전통신사 글은 S 칸 */
+  function quote(){if(S.mode=='w'||S.mode=='x')return null;
+    const C=D.car[S.car];const dev=curDev();const pi=dev?C.plans.findIndex(p=>p[0]==S.plan):-1;const pl=pi>=0?C.plans[pi]:null;
+    if(!dev||!pl)return null;
+    const typ=TYPES.find(t=>t[0]==S.typ)[1];const carName=CAR_GRP[S.car];const n=+S.mon;
+    if(S.extOff){S.ext=0;}else if(S.extAuto&&!S.extMan){const s=supNow(dev,pi);const sd=S.dc=='공시'?s:0;const lim=wonSet(setv(S.mode=='s'?'추가지원금 세컨':'추가지원금 모바일'));S.ext=Math.min(lim,Math.max(0,dev.price-sd));}
+    if(S.card=='제휴카드'&&S.cardAuto){const s=supNow(dev,pi);const sd=S.dc=='공시'?s:0;S.cardAmt=Math.max(0,dev.price-sd-S.ext-(n?(+S.pre||0):0));}
+    const A=calc(dev,pi,pl,'공시'),B=calc(dev,pi,pl,'선');const sel=S.dc=='공시'?A:B;
+    {const ov=supOk();if(!ov)S.supOv=null;}
+    const sf=addFee('a1')+addFee('a2')+addFee('a3'),inf=insFee();const tot=sel.m+sel.f+sf+inf;
+    const H=n||(S.dc=='선12'?12:24);const sumOf=x=>(n?x.m*n+x.cash:x.cash)+x.card+x.f*H;const d=sumOf(B)-sumOf(A);const bw=Math.abs(d)<1000?'비슷':d>0?'공시':'선약';
+    const r=cardRow();const cardDisc=cardDiscNow();const cardM=sel.card&&r?Math.round(inst(sel.card,24,(parseFloat(r[3])||0)/100)/10)*10:0;
+    const [base,suffix]=splitPlan(pl[1]);
+    const cur={sk:MODE_NAME[S.mode],car:carName,typ,dev:dev.name,code:modelLabel(dev),plan:base,planFull:pl[1],fee:pl[2],
+      benefit:S.mode=='m'?suffix:String(S.pbenefit||'').trim(),benefitFee:0,chg:String(S.chg||'').trim(),ins:S.ins,insFee:inf,
+      a1:S.a1,a1Fee:addFee('a1'),a2:S.a2,a2Fee:addFee('a2'),a3:S.a3,a3Fee:addFee('a3'),addSum:sf,
+      cardType:S.card=='없음'?'':S.card,cardName:r?r[1]:'',cardDisc,
+      price:dev.price,dc:S.dc=='공시'?'공시':'선약'+S.dc.slice(1),sup:sel.sd,ext:+S.ext||0,pay:n?'할부'+n:'현금',cash:sel.cash,cardAmt:sel.card,P:sel.P,
+      m:sel.m,disc:sel.disc,total:tot,asof:D.v,gsAmt:A.s,syDisc:B.disc};
+    const tA=A.m+A.f+sf+inf,tB=B.m+B.f+sf+inf;
+    /* diff는 판정 글에 보이는 금액(비슷이면 0), d는 선약 − 공시 총액 그대로 */
+    return {cur,A,B,sel,tA,tB,bw,diff:bw=='비슷'?0:Math.abs(d),d,H,sf,inf,cardDisc,cardM,card:r,dev,pi,pl,typ,carName,n};}
   return {index,setv,nv,devs,curDev,avail,bases,defPlan,insList,insDefault,insFam0,addRows,cardList,cardRow,W,wprod,combList,combRows,combRow,combAmt,stbDef,devSrc,
-    fillDevList,fillPlan,fillIns,fillAdds,fillCard,fillWired,syncComb,fillAll,sup};
+    fillDevList,fillPlan,fillIns,fillAdds,fillCard,fillWired,syncComb,fillAll,
+    supOk,supKey,supNow,calc,insFee,addFee,cardTierNow,cardDiscNow,cardMeta,quote};
 }
 
 /* ---------- 상태 ---------- */
@@ -370,3 +406,23 @@ export function defPlan(D,S,dev,av){return box(D,S).defPlan(dev,av);}
 export function insList(D,S){return box(D,S).insList();}
 export function insDefault(D,S,L){return box(D,S).insDefault(L);}
 export function stbDef(D,S){return box(D,S).stbDef();}
+/* 모바일·세컨 금액(사본 render0): 단말이나 요금제가 없으면 null. S.ext·S.cardAmt·S.supOv를 사본처럼 고쳐요 */
+export function quote(D,S){return box(D,S).quote();}
+/* [견적 문구 복사]의 줄(사본 copyText에 넘기던 줄 그대로, 빈 글 줄도 그대로) */
+export function estimateText(D,S,Q){if(!Q||!Q.cur)return [];
+  const {A,B,sel,n,sf,inf,dev,pl,carName,typ}=Q,r=Q.card;
+  return [`[${carName} ${typ}] ${dev.name}`,`요금제: ${pl[1]} (월 ${won(pl[2])}원)`,`출고가 ${won(dev.price)}원 / 공시지원금 ${won(A.s)}원 / 추가지원금 ${won(S.ext)}원`,
+    `① 공시지원금: 할부원금 ${won(A.P)}원, 월 ${won(Q.tA)}원`,`② 선택약정: 할부원금 ${won(B.P)}원, 월 ${won(Q.tB)}원`,
+    n&&(A.cash||B.cash)?`선납금 ${won(S.dc=='공시'?A.cash:B.cash)}원 빼고 계산`:'',sel.card?`제휴카드 ${r?r[1]+' ':''}카드가 ${won(sel.card)}원 빼고 계산`:'',sf||inf?`(부가서비스·보험 월 ${won(sf+inf)}원 포함)`:'',
+    `${n?n+'개월 할부, 수수료 연 5.9% 기준':'기기값 현금 기준'} / 공시 ${D.v} 기준`];}
+export function supKey(S){return box({},S).supKey();}
+export function supOk(S){return box({},S).supOk();}
+export function supNow(D,S,dev,pi){return box(D,S).supNow(dev,pi);}
+export function calc(D,S,dev,pi,pl,dc){return box(D,S).calc(dev,pi,pl,dc);}
+export function addFee(D,S,k){return box(D,S).addFee(k);}
+export function insFee(D,S){return box(D,S).insFee();}
+/* 지금 고른 카드 줄(없으면 null) · 고른 실적 구간 · 월 할인 · 신청 주소 등(사본 그대로) */
+export function cardRow(D,S){return box(D,S).cardRow();}
+export function cardTierNow(S,r){return box({},S).cardTierNow(r);}
+export function cardDiscNow(D,S){return box(D,S).cardDiscNow();}
+export function cardMeta(D,S,r){return box(D,S).cardMeta(r);}
