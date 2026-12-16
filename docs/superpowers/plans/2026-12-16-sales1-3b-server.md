@@ -38,7 +38,7 @@
 2. **서버를 받기 도중에 끄면**: `running` 기록이 남아 다시는 받지 않거나, 겹쳐 받으면 안 돼요 → 켤 때 `failed`로 바꾸고(Task 6 `restart_marks_running_failed`), 메모리 표시로 한 번에 하나만(Task 6 `fetch_twice_gives_same_run`).
 3. **제로노트가 일부만 빈 답**(한 통신사 단말 0개, 카드 0개, 유선 종류 하나 0개): 상담 화면에서 통신사가 통째로 사라지면 안 돼요 → 그 부분만 앞 판 것을 쓰고 `notes`·`cv`로 알려요(Task 6 `empty_list_uses_previous`).
 4. **직원 세션으로 재고 주소 두드리기**: 직원 쿠키로 지금 있는 PC 주소가 하나라도 열리면 안 돼요 → t32에 직원 줄을 더해 모든 주소를 돌려 봐요(Task 10 `staff_cookie_forbidden_everywhere_but_sales`).
-5. **그림 주소로 서버를 아무 데나 부르게 하기**: 화면이 준 글로 바깥을 부르면 안 돼요 → 등록된 번호만, `https`·기본 포트만(Task 8 `img_unknown_id_404`·`register_rejects_http_and_ports`).
+5. **그림 주소로 서버를 아무 데나 부르게 하기**: 화면이 준 글로 바깥을 부르면 안 돼요 → 등록된 번호만, `https`·기본 포트·이름 호스트만(IP 숫자·`localhost`·안쪽 이름 막기), 실패는 10분 기억, 같은 번호는 한 번만(Task 2 `img_url_rules`, Task 8 `img_unknown_id_404`·`register_rejects_http_and_ports`·`img_same_id_fetched_once`).
 
 ---
 
@@ -73,14 +73,16 @@
 
 ## 정한 것 **[이 계획이 정함]**
 
-- **DB 표**(`schema_v3.sql`). 바뀜 번호 표(`TRACKED_V3`, 10분 백업에 들어가요): `sales_source(id=1, base, updated_at, chg)`, `sales_admin(key PK, value JSON 글, rev, updated_at, chg)`. 바뀜 번호 없는 표(전체 백업에만): `sales_runs(run PK, by_name, started_at, ended_at, result, calls, failed_calls, problems JSON 글, changes, against)`, `sales_changes(run, seq, car, what, name, text, PK(run, seq))`, `sales_images(img PK, url, first_run)`, `sales_devinfo(code PK, colors JSON 글, fetched_at)`, `sales_devidx(car, code, device_idx, PK(car, code))`. 줄은 지우지 않아요.
+- **DB 표**(`schema_v3.sql`). 바뀜 번호 표(`TRACKED_V3`, 10분 백업에 들어가요): `sales_source(id=1, base, updated_at, chg)`, `sales_admin(key PK, value JSON 글, rev, updated_at, chg)`. 바뀜 번호 없는 표(전체 백업에만): `sales_runs(run PK, by_name, started_at, ended_at, result, calls, failed_calls, problems JSON 글, changes, against, why /* 'daily' | 'missing' | 'manual' */, restarted 0|1)`, `sales_changes(run, seq, car, what, name, text, PK(run, seq))`, `sales_images(img PK, url, first_run)`, `sales_devinfo(code PK, colors JSON 글, fetched_at)`, `sales_devidx(car, code, device_idx, PK(car, code))`. 줄은 지우지 않아요.
 - **자료 묶음 파일**: `<data>/sales/snap/<id>.json.gz`(임시 파일에 쓰고 이름 바꾸기). DB에는 넣지 않아요(전체 백업이 커지지 않게). 되살린 PC에는 없을 수 있어요 → 다음 받기가 바로 돌아요(Review Focus 1).
 - **관리 값 판 `rev`** = `SELECT MAX(rev) FROM sales_admin`. 처음 값은 모두 `rev` 1. 고치면 그 줄의 `rev` = 지금 최대 + 1.
 - **받기 번호 `run`** = `sales_runs.run`(INTEGER PRIMARY KEY 차례). 자료 판 `id` = 성공(`ok`·`partial`)한 받기의 `run`.
-- **색상 키는 단말 코드만**(사본 `fetchColors_`와 같아요): 자료 묶음 `colors`는 `{ "<단말 코드>": [[색 이름, <img> 또는 null]] }`. 약속 1-1·1-4를 이렇게 고쳐요(Task 1에서 약속 문서도 같이 고쳐요).
-- **상세 `plan`의 데이터 칸 이름은 `data_text`**예요(t17 금지 키 `data`). 약속 1-3을 고쳐요.
-- **그림 답 머리글**: 서버 바깥 층이 모든 답에 `Cache-Control: no-store`를 붙여요(1약속). 그림도 그대로예요. 화면이 한 번 받은 그림을 스스로 기억해요(3C·3D). 약속 1-5를 고쳐요.
-- **직원 짝**: 기기 줄은 지금처럼 (브라우저, 사람) 하나예요(설계 5-5 "짝마다 한 번"). 같은 브라우저에서 개통실로 승인받았으면 직원으로도 되고 반대도 돼요. 기기 목록 줄에 그 짝의 마지막 PC 세션·대기표의 역할을 `as`(`office`·`staff`·`admin`·없으면 `null`)로 보여요. 약속 3-7·4-1을 고쳐요. PC 세션 주소는 `GET /pc/api/session`이에요(약속 3-7의 `me`를 고쳐요).
+- **색상 키는 단말 코드만**(사본 `fetchColors_`와 같아요): 자료 묶음 `colors`는 `{ "<단말 코드>": [[색 이름, <img> 또는 null]] }`(약속 1-1·1-4).
+- **상세 `plan`의 데이터 칸 이름은 `data_text`**예요(t17 금지 키 `data`, 약속 1-3).
+- **그림 답 머리글**: 서버 바깥 층이 모든 답에 `Cache-Control: no-store`를 붙여요(1약속). 그림도 그대로예요. 화면이 한 번 받은 그림을 스스로 기억해요(3C·3D, 약속 1-5).
+- **그림 주소 고르기**(약속 1-5): `https`·기본 포트·사용자 정보 없음·호스트가 이름(점 하나 넘게, IP 숫자 주소·`localhost`·`.local`·`.internal`·`.lan` 아님)인 것만 등록해요. 받기 실패는 10분 기억, 같은 번호를 동시에 달라면 한 번만 받아요. 등록된 주소는 모두 제로노트 답에서 나온 것이라 화면이 고를 수 없어요. 이름이 안쪽 IP로 풀리는 것까지는 막지 않아요(ureq 이름 풀기를 바꾸지 않음) — 제로노트 답이 나쁜 주소를 줄 때만 생기는 일이에요.
+- **매일 받기 규칙**(약속 0-3, 설계 5-1): 09:15 뒤 그날 자동 받기를 시작하지 않았으면 시작해요. 자동 받기가 실패하면 그날은 다시 자동으로 하지 않아요([지금 받기]는 돼요). 서버가 꺼져서 멈춘 자동 받기는 '그날 시작'으로 세지 않아요. 마지막 성공 판의 파일이 없으면 시각과 상관없이 받되, 그 일로 시작한 뒤 60분 안에는 다시 하지 않아요.
+- **직원 짝**: 기기 줄은 지금처럼 (브라우저, 사람) 하나예요(설계 5-5 "짝마다 한 번", 약속 4-1). 같은 브라우저에서 개통실로 승인받았으면 직원으로도 되고 반대도 돼요. 기기 목록 줄에 그 짝의 마지막 PC 세션·대기표의 역할을 `as`(`office`·`staff`·`admin`·없으면 `null`)로 보여요(약속 3-7). PC 세션 주소는 `GET /pc/api/session`이에요.
 - **알림**: 자동 받기가 `failed`로 끝나면 출퇴근 입구 알림 `sales_fail`(글: `판매 자료: 오늘 제로노트 자료를 못 받았어요. 어제 자료로 상담해요.`, 하루 1번, 서버가 보냄, 칸 없음)을 보내요. [지금 받기] 실패는 화면이 보여 줘서 알림을 보내지 않아요.
 
 ---
@@ -89,10 +91,10 @@
 
 **Files:**
 - Create: `inventory/server/src/db/schema_v3.sql`, `inventory/server/src/sales/mod.rs`(빈 뿌리와 상수만), `inventory/server/src/sales/seed.json`, `inventory/server/tests/t70_sales_store.rs`
-- Modify: `inventory/server/src/db/schema.rs`, `src/limits.rs`, `src/error.rs`, `src/events.rs`, `src/lib.rs`(`pub mod sales;`), `tests/t58_schema_v2.rs`, `tests/t39_status.rs`, `tests/t30_pc_admin_ops.rs`, `docs/superpowers/specs/2026-12-16-sales1-contracts.md`
+- Modify: `inventory/server/src/db/schema.rs`, `src/limits.rs`, `src/error.rs`, `src/events.rs`, `src/lib.rs`(`pub mod sales;`), `tests/t58_schema_v2.rs`, `tests/t39_status.rs`, `tests/t30_pc_admin_ops.rs`
 
 **Interfaces:**
-- Produces: `schema::SCHEMA_VERSION = 3`, `schema::TRACKED_V3: [&str; 2] = ["sales_source", "sales_admin"]`, `schema::tracked()`가 V1 → V2 → V3 차례. `limits::{SALES_REPLY_MAX: u64 = 8_388_608, SALES_SNAP_MAX: usize = 6_291_456, SALES_IMG_MAX: u64 = 2_097_152, SALES_CHANGES_MAX: usize = 500, SALES_COLORS_PER_RUN: usize = 200, SALES_DETAIL_TTL_MS: i64 = 21_600_000, SALES_DETAIL_NONE_MS: i64 = 3_600_000, SALES_DETAIL_MAX: usize = 2000, SALES_AT_KST_MIN: i64 = 555, SALES_RETRY_GAP_MS: i64 = 3_600_000, SALES_LAST_KST_MIN: i64 = 1260, SALES_CALL_TIMEOUT_MS: u64 = 20_000, SALES_AT_ONCE: usize = 4, SALES_RETRIES: u32 = 3, SALES_STOP_AFTER: u32 = 5, SALES_SINCE: &str = "2024-06-01", SALES_ROWS_MAX: usize = 5000}`. `Code::{SalesOff (409 "sales_off"), SalesNoData (404 "sales_no_data"), SalesDetailDown (503 "sales_detail_down"), BadAdminValue (400 "bad_admin_value")}`. `events::SALES_FETCH = "sales_fetch"`. `sales::{CARS: [&str;3] = ["SKT","KT","LGUPLUS"], CAR_SHORT: fn(&str)->&str ("SK"/"KT"/"LG"), WIRED: [(&str,&str);3] = [("SKB","SKT"),("KT","KT"),("LGUPLUS","LG U+")], WTYPES: [&str;5] = ["INTERNET","WIFI","TV","SETTOP","PHONE"], DEV_GROUPS: [&str;4] = ["PHONE","KIDSPHONE","SMARTWATCH","TABLET"], DEF_PLAN: fn(&str)->i64 (SKT 2901, KT 2578, LGUPLUS 1097), ADMIN_KEYS: [&str;9] = ["set","note","hide","adds","insfix","combos","cardx","xdev","xsup"]}`.
+- Produces: `schema::SCHEMA_VERSION = 3`, `schema::TRACKED_V3: [&str; 2] = ["sales_source", "sales_admin"]`, `schema::tracked()`가 V1 → V2 → V3 차례. `limits::{SALES_REPLY_MAX: u64 = 8_388_608, SALES_SNAP_MAX: usize = 6_291_456, SALES_IMG_MAX: u64 = 2_097_152, SALES_CHANGES_MAX: usize = 500, SALES_COLORS_PER_RUN: usize = 200, SALES_DETAIL_TTL_MS: i64 = 21_600_000, SALES_DETAIL_NONE_MS: i64 = 3_600_000, SALES_DETAIL_MAX: usize = 2000, SALES_AT_KST_MIN: i64 = 555, SALES_MISSING_GAP_MS: i64 = 3_600_000, SALES_IMG_FAIL_MS: i64 = 600_000, SALES_CALL_TIMEOUT_MS: u64 = 20_000, SALES_AT_ONCE: usize = 4, SALES_RETRIES: u32 = 3, SALES_STOP_AFTER: u32 = 5, SALES_SINCE: &str = "2024-06-01", SALES_ROWS_MAX: usize = 5000}`. `Code::{SalesOff (409 "sales_off"), SalesNoData (404 "sales_no_data"), SalesDetailDown (503 "sales_detail_down"), BadAdminValue (400 "bad_admin_value")}`. `events::SALES_FETCH = "sales_fetch"`. `sales::{CARS: [&str;3] = ["SKT","KT","LGUPLUS"], CAR_SHORT: fn(&str)->&str ("SK"/"KT"/"LG"), WIRED: [(&str,&str);3] = [("SKB","SKT"),("KT","KT"),("LGUPLUS","LG U+")], WTYPES: [&str;5] = ["INTERNET","WIFI","TV","SETTOP","PHONE"], DEV_GROUPS: [&str;4] = ["PHONE","KIDSPHONE","SMARTWATCH","TABLET"], DEF_PLAN: fn(&str)->i64 (SKT 2901, KT 2578, LGUPLUS 1097), ADMIN_KEYS: [&str;9] = ["set","note","hide","adds","insfix","combos","cardx","xdev","xsup"]}`.
 
 - [ ] **Step 1: 실패 시험** — `tests/t70_sales_store.rs`
   - `schema_is_v3`: `assert_eq!(SCHEMA_VERSION, 3)`; 새 DB의 `PRAGMA user_version` 3; 일곱 표가 있음; `sales_source` 줄 하나(`base = ''`); `sales_admin` 줄 아홉 개(키 = `ADMIN_KEYS`, 모두 `rev` 1, `value`가 JSON으로 읽힘).
@@ -102,7 +104,7 @@
   - 판 번호를 보는 옛 시험 셋의 기대값을 3으로: `t58`의 `assert_eq!(SCHEMA_VERSION, 2)` → `3`(옛 판 2 시험은 `migrate_to(…, 2)`로 그대로), `t39`·`t30`의 `schema_version` 2 → 3.
 - [ ] **Step 2: 실패 확인** — `cargo test --locked --offline --test t70_sales_store` → 컴파일 실패(`sales` 없음).
 - [ ] **Step 3: 처음 관리 값 만들기** — 사장님 사본 시트(사본 관리 시트)의 `설정`·`결합`·`부가` 탭만 Sheets 연결로 읽어 `seed.json`을 손으로 만들어요. **넣는 것**: `set`의 `주요요금제 5G`·`주요요금제 LTE`·`주요요금제 키즈`·`주요요금제 워치`·`주요요금제 태블릿`·`보험 기본` 줄(통신사별 글), `note`의 세 줄, `combos`(결합 표 전부, 확인일은 빈 글, 사용 = 시트의 '사용' 칸), `adds`(부가 탭 전부, 기본 = 'Y', 보이기 = 'Y'). **넣지 않는 것**: `추가지원금 *`(가게 정책이라 빈 값으로 두고 계산 파일 기본값 `SET_DEF`를 써요), 설정 탭의 다른 줄(비밀번호·마지막 갱신 등), 사람·매장 이름. `hide`·`insfix`·`cardx`·`xdev`·`xsup`은 빈 값이에요.
-- [ ] **Step 4: 만들기** — `schema_v3.sql`(위 '정한 것'의 표; 바뀜 번호 표는 `chg INTEGER NOT NULL DEFAULT 0` 칸, `TRACKED_V2` 표와 같은 꼴; 되살리기 코드가 `deleted` 칸을 보면 같이 둬요), `to_v3`(SQL → `TRACKED_V3` 트리거 → `sales_source` 한 줄 → `seed.json`의 아홉 키를 `rev` 1로 → `FULL_AFTER_SCHEMA` = `'3'`), 상수·코드·기록 종류. 약속 문서를 '정한 것'대로 고쳐요(1-1·1-3·1-4·1-5·3-7·4-1·4-2: 색상 키, `data_text`, `no-store`, `session`, 짝 하나).
+- [ ] **Step 4: 만들기** — `schema_v3.sql`(위 '정한 것'의 표; 바뀜 번호 표는 `chg INTEGER NOT NULL DEFAULT 0` 칸, `TRACKED_V2` 표와 같은 꼴; 되살리기 코드가 `deleted` 칸을 보면 같이 둬요), `to_v3`(SQL → `TRACKED_V3` 트리거 → `sales_source` 한 줄 → `seed.json`의 아홉 키를 `rev` 1로 → `FULL_AFTER_SCHEMA` = `'3'`), 상수·코드·기록 종류.
 - [ ] **Step 5: 통과 확인** — `t70`·`t58`·`t39`·`t30`·`t35_backup_full`·`t36_backup_delta`·`t38_restore` 통과.
 - [ ] **Step 6: 커밋** — `feat(판매): DB 판 3 — 판매 표 · 처음 관리 값 · 상수`
 
@@ -118,14 +120,14 @@
   - `pub trait SalesWeb: Send + Sync { fn get(&self, url: &str, limit: u64) -> Result<Vec<u8>, WebErr>; }`(막는 함수).
   - `pub struct HttpWeb` — `HttpWeb::new(version: &str)`: `ureq` `Agent`를 `max_redirects(0)`·`max_redirects_will_error(false)`·`timeout_global(20초)`·`user_agent("goodphone-inventory/<판>")`로; `https://`가 아니면 `NotHttps`; 200이 아니면 `Status`; 본문은 `limit`까지(`with_config().limit(limit).read_to_vec()`), 넘으면 `TooBig`.
   - `pub fn zn_url(base: &str, name: &str, query: &[(&str, &str)]) -> String` — `<base>/api/data/<name>.php?<k=v&…>`, 값은 퍼센트 부호화(사본 `encodeURIComponent`와 같은 안전 글자 `A-Za-z0-9-_.!~*'()`). 빈 값도 `k=`로 넣어요(사본 주소와 같은 꼴).
-  - `pub fn img_url(base: &str, raw: &str) -> Option<String>` — 앞뒤 빈칸·줄바꿈을 뺀 뒤 빈 글 → `None`; `/`로 시작 → `base + raw`; `https://`로 시작하고 호스트에 `@`·`:` 없음 → 그대로; 그 밖(`http://` 등) → `None`.
+  - `pub fn img_url(base: &str, raw: &str) -> Option<String>` — 앞뒤 빈칸·줄바꿈을 뺀 뒤 빈 글 → `None`; `/`로 시작 → `base + raw`; `https://`로 시작 → 그대로; 그 밖(`http://`, 앞 `/` 없는 경로 등) → `None`. 그다음 호스트 검사(약속 1-5): 호스트(`https://` 뒤 첫 `/`·`?`·`#` 앞)에 `@`·`:`·`[`가 없고, 점이 하나 넘게 있고, 마지막 조각이 숫자만이 아니고(IPv4 숫자 주소 막기), `localhost`가 아니고 `.local`·`.internal`·`.lan`으로 끝나지 않아야 해요(대소문자 무관). 아니면 `None`.
   - `pub fn img_id(url: &str) -> String` — `ids::sha256_hex(url.as_bytes())`.
   - `pub struct FakeWeb` — `new()`, `answer(url, body: &str)`, `answer_bytes(url, Vec<u8>)`, `fail(url, WebErr)`(늘 실패), `fail_times(url, n)`(앞 n번만 실패), `calls(url) -> usize`, `total() -> usize`, `clear()`. 등록 안 된 주소는 `Status(404)`.
   - `pub struct SalesCtx { pub web: Arc<dyn SalesWeb>, … }` — `SalesCtx::new(web)`. 뒤 Task가 칸을 더해요(`running`, `latest`, `detail`).
 
 - [ ] **Step 1: 실패 시험** — `web.rs` 안 단위 시험
   - `zn_url_shape`: `zn_url("https://zn.example.com", "get_card_list", &[("telecom_id","SKT"),("card_type","LIGHT"),("sort_type",""),("category","PRE")])` = `"https://zn.example.com/api/data/get_card_list.php?telecom_id=SKT&card_type=LIGHT&sort_type=&category=PRE"`; 상품 키 `"A B/한"` → `A%20B%2F%ED%95%9C`.
-  - `img_url_rules`: `("/upload/a.png")` → `https://zn.example.com/upload/a.png`; `"https://cdn.example.com/x.jpg"` → 그대로; `"http://cdn.example.com/x.jpg"`·`"https://u:p@cdn.example.com/x"`·`"https://cdn.example.com:8443/x"`·`""`·`"  "` → `None`.
+  - `img_url_rules`: `("/upload/a.png")` → `https://zn.example.com/upload/a.png`; `"https://cdn.example.com/x.jpg"` → 그대로; `"http://cdn.example.com/x.jpg"`·`"https://u:p@cdn.example.com/x"`·`"https://cdn.example.com:8443/x"`·`"https://10.0.0.5/x"`·`"https://[::1]/x"`·`"https://localhost/x"`·`"https://nas.local/x"`·`"https://intranet/x"`·`"upload/a.png"`·`""`·`"  "` → `None`.
   - `fake_counts_and_fails`: `fail_times(u, 2)` 뒤 세 번 부르면 실패·실패·성공, `calls(u)` = 3.
   - `HttpWeb`은 바깥에 나가지 않는 시험만: `http://127.0.0.1:1/x` → `NotHttps`.
 - [ ] **Step 2: 실패 확인** — `cargo test --locked --offline --lib sales::web` → 컴파일 실패.
@@ -163,6 +165,7 @@
 - [ ] **Step 1: 실패 시험** — `text.rs`·`parse.rs` 안 단위 시험(지어낸 JSON)
   - `num_and_str`: `"451,000"` → 451000; `""`·`null`·`"abc"` → 0; `" 1.5 "` → 1.5; `str_("a\tb\n")` = `"a b"`; `jnum(2934.0)`이 `"2934"`로, `jnum(2934.5)`가 `"2934.5"`로 써져요.
   - `card_txt_rules`: `"<b>최대</b>&nbsp;10,000원<br/>실적&amp;30만"` → `"최대 10,000원 실적&30만"`.
+  - `card_txt_matches_copy_golden`: 계획 3A의 정답 파일(`include_str!("../../pc/test/sales-golden.json")`)의 `helpers.cardTxt_` 줄마다 `card_txt(입력) == 답`(사본 `cardTxt_`를 직접 돌린 값이라, 서버와 계산 파일이 같은 규칙인지 한 곳에서 봐요).
   - `detail_txt_rules`: `"A<br>B<br><br><br>C \n"`(2) → `"A\nB\n\nC"`; 같은 글(1) → `"A\nB\nC"`.
   - `channels_rules`: `"인기 채널 236개 … 실시간 120개 채널"` → 236; 없음 → 0.
   - `build_car_matches_rules`: 단말 3대(하나는 `TABLET`, 하나는 출시일 2024-05-31이라 빠짐), 요금제 목록 둘(한 단말은 셋이 같은 공시, 한 단말은 다른 공시, 월요금 0 요금제 하나는 빠짐, 같은 월요금 두 요금제는 이름 차례) → `plans`·`devs`·`vecs`가 손으로 쓴 기대 JSON과 같음; 공시 293,450원 → `2934.5`.
@@ -203,7 +206,7 @@
 - Produces (`store.rs`, 모두 `&Connection`/`&Transaction`을 받는 동기 함수):
   - `source_get(c) -> String`, `source_put(tx, base: &str, now) -> bool /* 바뀌었나 */`.
   - `admin_all(c) -> (i64 /* rev */, Map<String, Value>)`, `admin_put(tx, key, value: &Value, now) -> Result<Option<i64> /* 바뀌면 새 rev */, ApiError>`(같은 JSON 글이면 `None`; JSON 글은 `serde_json::to_string`).
-  - `run_start(tx, by: &str, now) -> i64`, `run_finish(tx, run, &RunEnd)`, `pub struct RunEnd { result: &'static str, calls: i64, failed_calls: i64, problems: Vec<String> /* 20줄까지 */, changes: Vec<Value>, against: Option<i64>, ended_at: i64 }`(달라진 것 줄을 `sales_changes`에 `seq` 0부터), `runs_recent(c, n) -> Vec<Value>`(약속 1-6 모양, 최근 차례), `run_get(c, run) -> Option<Value>`, `changes_of(c, run) -> Vec<Value>`, `latest_ok(c) -> Option<i64>`, `running_to_failed(tx, now) -> usize`(문제 글 `"서버가 다시 켜져서 멈췄어요"`).
+  - `run_start(tx, by: &str, why: &str /* daily|missing|manual */, now) -> i64`, `run_finish(tx, run, &RunEnd)`, `pub struct RunEnd { result: &'static str, calls: i64, failed_calls: i64, problems: Vec<String> /* 20줄까지 */, changes: Vec<Value>, against: Option<i64>, ended_at: i64 }`(달라진 것 줄을 `sales_changes`에 `seq` 0부터), `runs_recent(c, n) -> Vec<Value>`(약속 1-6 모양, 최근 차례), `run_get(c, run) -> Option<Value>`, `changes_of(c, run) -> Vec<Value>`, `latest_ok(c) -> Option<i64>`, `running_to_failed(tx, now) -> usize`(문제 글 `"서버가 다시 켜져서 멈췄어요"`, `restarted` = 1), `due_facts(c, today_kst: &str) -> (bool /* daily_started_today */, Option<i64> /* last_missing_start */)`.
   - `img_register(tx, url, run)`, `img_url_of(c, img) -> Option<String>`.
   - `devinfo_codes(c) -> HashSet<String>`, `devinfo_put(tx, code, colors: &Value, now)`, `devinfo_for(c, codes) -> Map<String, Value>`, `devidx_put(tx, car, code, idx)`, `devidx_get(c, car, code) -> Option<String>`.
   - `snap_path(data_dir, id) -> PathBuf`, `snap_write(data_dir, id, &Value) -> io::Result<()>`(JSON → 6MB 넘으면 `Err(InvalidData)` → gzip → `<path>.tmp` → 이름 바꾸기), `snap_read(data_dir, id) -> io::Result<Value>`.
@@ -211,8 +214,8 @@
 
 - [ ] **Step 1: 실패 시험** — `t70`에 더해요
   - `admin_put_same_value_keeps_rev`: `adds`를 새 값으로 → `Some(2)`, 같은 값 다시 → `None`, `admin_all`의 `rev` 2.
-  - `admin_check_rules`: `set`에 모르는 이름 → `Err`; `note` 값 `"3651"` → `Err`, `"185"`·`""` → 통과; `adds` 칸 `"부가4"` → `Err`; `combos` 속도 `"30%"`·`5500`·`null` 통과, `"30퍼"` → `Err`; `xdev` 출시일 `"2026-13-01"`은 꼴만 보므로 통과, `"2026/12/01"` → `Err`; `cardx` 주소 `http://…` → `Err`; 5,001줄 → `Err`; 줄 첫 칸 `"SKT"`(줄 모양에서) → `Err`.
-  - `runs_and_changes`: `run_start` 둘 → 1, 2; `run_finish`(ok, 달라진 것 3줄) → `runs_recent` 첫 줄 모양이 약속 1-6, `changes_of` 3줄; `latest_ok` = 그 번호; `running_to_failed` → 남은 `running`이 `failed`.
+  - `admin_check_rules`: `set`에 모르는 이름 → `Err`; `note` 값 `"3651"` → `Err`, `"185"`·`""` → 통과; `adds` 칸 `"부가4"` → `Err`; `combos` 속도 `"30%"`·`5500`·`null` 통과, `"30퍼"` → `Err`; `xdev` 출시일 `"2026-13-01"`은 꼴만 보므로 통과, `"2026/12/01"` → `Err`; `cardx` 주소 `http://…` → `Err`; 5,001줄 → `Err`; 줄 첫 칸 `"SKT"`(줄 모양에서) → `Err`; `insfix`·`cardx` 키가 `"data"`·`"auto"`·`"before"`(금지 키) → `Err`.
+  - `runs_and_changes`: `run_start` 둘 → 1, 2(`why` 저장); `run_finish`(ok, 달라진 것 3줄) → `runs_recent` 첫 줄 모양이 약속 1-6, `changes_of` 3줄; `latest_ok` = 그 번호; `running_to_failed` → 남은 `running`이 `failed`.
   - `snap_file_round_trip`: 쓰고 읽으면 같은 값; 7MB 값 → `Err`, 파일 없음.
 - [ ] **Step 2: 실패 확인** — `cargo test --locked --offline --test t70_sales_store` → 실패.
 - [ ] **Step 3: 만들기** — 위 Interfaces 그대로.
@@ -228,7 +231,7 @@
 **Interfaces:**
 - Consumes: Task 2~5 전부. 시험은 Task 2의 `FakeWeb`에 `delay(url, ms)`(그 주소 답을 늦게)를 더해 써요.
 - Produces:
-  - `pub fn start(st: &St, by: &str) -> Result<(i64, bool /* 새로 시작 */), ApiError>` — 주소가 비면 `SalesOff`; `running`이 있으면 `(그 번호, false)`; 아니면 `run_start` → `running` = 번호 → `tokio::task::spawn_blocking(run_blocking)` → `(번호, true)`. `by`는 `"auto"` 또는 사람 이름.
+  - `pub enum Why { Daily, Missing, Manual }`, `pub fn start(st: &St, by: &str, why: Why) -> Result<(i64, bool /* 새로 시작 */), ApiError>` — 주소가 비면 `SalesOff`; `running`이 있으면 `(그 번호, false)`; 아니면 `run_start`(`why`를 기록) → `running` = 번호 → `tokio::task::spawn_blocking(run_blocking)` → `(번호, true)`. `by`는 `"auto"`(`Daily`·`Missing`) 또는 사람 이름(`Manual`).
   - `fn run_blocking(st: St, run: i64, by_auto: bool)` — 아래 차례. 끝나면 언제나(멈춤·잘못 포함) `run_finish` → `running` = `None` → `latest` 비우기. 자동 받기가 `failed`면 `lockout::spawn_alert(st, "sales_fail", None, None)`(런타임 손잡이로).
   - `testkit::zn::world(fake: &FakeWeb, base: &str, devs_per_car: usize)` — 통신사 셋 × 단말 `devs_per_car`대(보통 3: 폰 둘·워치 하나, 넷째부터 폰) × 요금제 다섯, 부가·보험·유심·카드 pre/post 둘씩·카드 상세·유선 세 곳 × 다섯 종류·단말 상세(색 둘)를 지어낸 JSON으로 등록해요. `testkit::zn::bump_support(fake, base, car, won)` — 그 통신사 공시를 바꿔 다시 등록.
 - 받기 차례(사본 `refreshData_` + 약속 0-3):
@@ -244,7 +247,7 @@
 - 부르기: 동시에 `SALES_AT_ONCE`(4)개(`std::thread::scope` 일꾼 넷이 주소 목록을 나눠 받음), 실패하면 1초·2초·4초 쉬고 `SALES_RETRIES`번 더(시험은 쉬는 시간을 `cfg(test)`가 아닌 `SalesCtx.pause: fn(u32)`로 0으로), 다시 해도 안 된 부름이 **연달아** `SALES_STOP_AFTER`개면 그 받기 멈춤(결과 `failed`, 문제 `"제로노트가 계속 안 돼요(사이트 점검 중일 수 있어요)"`). 답이 JSON이 아니면 실패로 셉니다. `calls` = 부른 수(다시 한 것 포함), `failed_calls` = 다시 해도 안 된 수.
 
 - [ ] **Step 1: 실패 시험** — `tests/t71_sales_fetch.rs`(가짜 세상, 시험 시계)
-  - `first_fetch_builds_snap`: 주소를 넣고 `start("auto")` → 끝날 때까지 기다림(`running`이 `None`이 될 때까지 짧게 돌기) → 기록 `ok`, 파일의 `snap`이 약속 1-1 모양(통신사 셋, `plans` 월요금 차례, 워치 단말 포함, 카드 19칸, `colors` 키가 단말 코드), `changes` 0.
+  - `first_fetch_builds_snap`: 주소를 넣고 `start("auto", Why::Daily)` → 끝날 때까지 기다림(`running`이 `None`이 될 때까지 짧게 돌기) → 기록 `ok`, 파일의 `snap`이 약속 1-1 모양(통신사 셋, `plans` 월요금 차례, 워치 단말 포함, 카드 19칸, `colors` 키가 단말 코드), `changes` 0.
   - `fetch_twice_gives_same_run`: 가짜 답 하나를 느리게(가짜의 `delay(url, ms)`) → 받는 중에 `start` → `(같은 번호, false)`.
   - `second_fetch_diffs`: `bump_support` 뒤 다시 → `changes_of`에 `sup` 줄, `against` = 앞 번호.
   - `empty_list_uses_previous`: 둘째 받기에서 KT 카드 PRE를 빈 목록으로 → 결과 `partial`, KT `cards.pre`가 앞 판과 같음, `notes`에 KT 줄, `cv.KT`는 이번 시각(통신사 전체가 아니라 목록 하나라서).
@@ -253,7 +256,7 @@
   - `retries_then_ok`: 한 주소 `fail_times(2)` → 결과 `ok`, `calls`에 다시 한 수 포함, `failed_calls` 0.
   - `stop_after_five_in_a_row`: 모든 요금제 목록 실패 → 결과 `failed`, 가짜 부른 수가 단말 목록 부름 + 40을 넘지 않고 다른 통신사 요금제 목록은 부르지 않음(멈춤 확인), 앞 판 파일 그대로, 알림 `sales_fail` 하나(가짜 입구).
   - `colors_once`: 두 번 받아도 `get_device_info` 부른 수는 단말 코드 수만큼.
-  - `restart_marks_running_failed`: `running` 줄을 넣고 서버를 켜면 `failed`.
+  - `restart_marks_running_failed`: `running` 줄을 넣고 서버를 켜면 `failed`이고 `problems`가 `["서버가 다시 켜져서 멈췄어요"]`, `sales_runs.restarted` = 1.
   - `no_source_no_fetch`: 주소가 비면 `start` → `sales_off`, 가짜 부른 수 0.
   - `secret_url_not_in_logs`: 받기 뒤 서버 로그·`events` 어디에도 `zn.example.com`이 없음.
 - [ ] **Step 2: 실패 확인** — `cargo test --locked --offline --test t71_sales_fetch` → 실패.
@@ -268,17 +271,17 @@
 - Modify: `inventory/server/src/ops/tick.rs`, `inventory/server/tests/t71_sales_fetch.rs`
 
 **Interfaces:**
-- Produces: `pub struct DueIn { pub now_ms: i64, pub source_set: bool, pub running: bool, pub write_stop: bool, pub ok_today: bool, pub last_start_today: Option<i64>, pub latest_file_missing: bool, pub last_start_any: Option<i64> }`, `pub fn due(x: &DueIn) -> bool`:
-  - 주소 없음·받는 중·쓰기 멈춤 → 거짓.
-  - 마지막 성공 판의 파일이 없음 → `last_start_any`가 없거나 60분 지났으면 참(시각 상관없이).
-  - KST 분 < 555 → 거짓. 오늘 성공 있음 → 거짓. 오늘 시작 없음 → 참. 오늘 마지막 시작 + 60분 ≤ 지금이고 KST 분 < 1260 → 참. 아니면 거짓.
-- `tick`: 업데이트 확인 다음, 판 바꾸기 앞에 `sales` 일을 더해요: `due`면 `fetch::start(st, "auto")`가 `Ok((_, true))`일 때 이름 `"sales"`를 넣어요(받기는 뒤에서 돌고 tick은 기다리지 않아요).
+- Produces: `pub struct DueIn { pub now_ms: i64, pub source_set: bool, pub running: bool, pub write_stop: bool, pub daily_started_today: bool /* 오늘(KST) why='daily'로 시작했고 restarted=0인 받기가 있음 */, pub latest_file_missing: bool /* 성공 판이 있는데 그 파일이 없음 */, pub last_missing_start: Option<i64> /* why='missing' 받기의 마지막 시작 */ }`, `pub fn due(x: &DueIn) -> Option<Why>` (약속 0-3):
+  - 주소 없음·받는 중·쓰기 멈춤 → `None`.
+  - `latest_file_missing`이고 (`last_missing_start`가 없거나 그로부터 `SALES_MISSING_GAP_MS`(60분) 지남) → `Some(Missing)`(시각 상관없이).
+  - KST 분 < 555 → `None`. `daily_started_today` → `None`(성공이든 실패든 그날 자동은 한 번). 아니면 `Some(Daily)`.
+- `tick`: 업데이트 확인 다음, 판 바꾸기 앞에 `sales` 일을 더해요: `due`가 `Some(why)`면 `fetch::start(st, "auto", why)`가 `Ok((_, true))`일 때 이름 `"sales"`를 넣어요(받기는 뒤에서 돌고 tick은 기다리지 않아요).
 
-- [ ] **Step 1: 실패 시험** — `due.rs` 단위 시험 표: 09:14 거짓, 09:15 참, 오늘 성공 뒤 거짓, 10:00 실패 뒤 10:59 거짓·11:00 참, 21:00 뒤 실패 다시 거짓, 22:00 첫 시작(서버가 늦게 켜짐) 참, 주소 없음 거짓, 쓰기 멈춤 거짓, `due_restored_file_missing`: 오늘 성공했어도 파일이 없으면 참, 시작 후 30분이면 거짓. `t71`에 `tick_starts_sales_at_915`: 시계를 09:15 KST로 → `ts.tick()`에 `"sales"`, 받기가 끝난 뒤 다음 tick에는 없음; 주소가 비면 이름 없음.
+- [ ] **Step 1: 실패 시험** — `due.rs` 단위 시험 표: 09:14 `None`, 09:15 `Daily`, 오늘 자동 받기 뒤(성공) `None`, 오늘 자동 받기 실패 뒤 11:00·20:00 `None`(그날 다시 안 함), 어제만 받음 → 오늘 09:15 `Daily`, 22:00 첫 시작(서버가 늦게 켜짐) `Daily`, 오늘 자동 받기가 서버 꺼짐으로 멈춤(`restarted`=1이라 `daily_started_today` 거짓) → `Daily`, 주소 없음 `None`, 받는 중 `None`, 쓰기 멈춤 `None`, `due_restored_file_missing`: 오늘 성공했어도 파일이 없으면 03:00에도 `Missing`, `missing` 시작 후 30분이면 `None`, 61분이면 `Missing`. `t71`에 `tick_starts_sales_at_915`: 시계를 09:15 KST로 → `ts.tick()`에 `"sales"`, 받기가 끝난 뒤 다음 tick에는 없음; 받기를 실패시킨 날 시계를 11:00으로 → 이름 없음, 그날 `POST sales/fetch`는 `started:true`; 주소가 비면 이름 없음.
 - [ ] **Step 2: 실패 확인** — `cargo test --locked --offline --lib sales::due` → 실패.
-- [ ] **Step 3: 만들기** — `DueIn`은 막는 일 자리에서 DB·파일로 채워요(tick의 `due` 도우미).
+- [ ] **Step 3: 만들기** — `DueIn`은 막는 일 자리에서 DB(`sales_runs`의 `why`·`restarted`·`started_at`)·파일로 채워요(tick의 `due` 도우미). `restarted` 줄은 `build_state`의 `running_to_failed`가 1로 써요(Task 6).
 - [ ] **Step 4: 통과 확인** — `sales::due`·`t71`·`t48_tick_main` 통과.
-- [ ] **Step 5: 커밋** — `feat(판매): 매일 09:15 받기 — 실패하면 60분마다 21시까지`
+- [ ] **Step 5: 커밋** — `feat(판매): 매일 09:15 받기 — 실패한 날은 그날 다시 안 함 · 되살린 뒤 바로`
 
 ### Task 8: 상세 · 그림
 
@@ -289,7 +292,7 @@
 **Interfaces:**
 - Produces:
   - `pub enum DetailKey { Plan(i64), Device(String /* car */, String /* code */), Wired(String /* wcar */, String /* key */) }`, `pub async fn detail(st: &St, key: DetailKey) -> Result<Value /* 답 또는 Null */, ApiError>` — 기억(값 6시간, `null` 1시간, 2,000개 넘으면 가장 오래된 것부터 버림)에 있으면 그것; 없으면 막는 일 자리에서 부르기(다시 하기 없음, 한 번): 실패·주소 없음 → `SalesDetailDown`(기억하지 않음). 단말은 `devidx_get`(없으면 `null`을 1시간 기억). 답의 그림 주소는 등록하고 번호로.
-  - `pub async fn image(st: &St, img: &str) -> Result<(Vec<u8>, &'static str /* Content-Type */), ApiError>` — 64자 16진이 아니면 `BadRequest`; 파일 `<data>/sales/img/<앞 2자>/<번호>`가 있으면 읽어 종류 보기; 없으면 `img_url_of`(없으면 `NotFound`) → 부르기(`SALES_IMG_MAX`) → 앞 바이트로 종류(JPEG `FF D8 FF`, PNG `89 50 4E 47 0D 0A 1A 0A`, GIF `GIF87a`/`GIF89a`, WEBP `RIFF????WEBP`), 아니면 `NotFound`(저장 안 함) → 임시 파일 → 이름 바꾸기 → 답. 받기 실패 → `NotFound`.
+  - `pub async fn image(st: &St, img: &str) -> Result<(Vec<u8>, &'static str /* Content-Type */), ApiError>` — 64자 16진이 아니면 `BadRequest`; 파일 `<data>/sales/img/<앞 2자>/<번호>`가 있으면 읽어 종류 보기; 없으면 `img_url_of`(없으면 `NotFound`) → 실패 기억(`SalesCtx.img_fail: Mutex<HashMap<String, i64>>`)에 `SALES_IMG_FAIL_MS`(10분) 안의 실패가 있으면 바로 `NotFound` → 같은 번호를 받는 중이면 그 받기가 끝나길 기다렸다가 파일을 읽음(`SalesCtx.img_busy: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>`, 번호마다 자물쇠 하나) → 부르기(`SALES_IMG_MAX`) → 앞 바이트로 종류(JPEG `FF D8 FF`, PNG `89 50 4E 47 0D 0A 1A 0A`, GIF `GIF87a`/`GIF89a`, WEBP `RIFF????WEBP`), 아니면 `NotFound`(저장 안 함, 실패 기억) → 임시 파일 → 이름 바꾸기 → 답. 받기 실패 → `NotFound`(실패 기억). 실패 기억은 1,000개를 넘으면 오래된 것부터 버려요.
 - [ ] **Step 1: 실패 시험** — `t72`(가짜 세상·한 번 받은 뒤)
   - `plan_detail_cached`: 같은 요금제 두 번 → 가짜 부른 수 1; 시계를 6시간 + 1초 넘기면 다시 부름.
   - `detail_none_cached_one_hour`: 빈 답 → `null`, 59분 뒤 다시 물어도 부르지 않음, 61분 뒤 부름.
@@ -297,7 +300,8 @@
   - `device_detail_uses_saved_idx`: 단말 상세가 그 통신사의 `device_idx`로 부름, 색상 그림 칸이 64자 번호.
   - `img_fetch_once_then_file`: 카드 그림 번호로 두 번 → 가짜 부른 수 1, `Content-Type: image/png`.
   - `img_unknown_id_404`: 등록 안 된 64자 → 404; `abc` → 400.
-  - `img_wrong_type_404_not_saved`: HTML 바이트 → 404, 파일 없음; 가짜를 PNG로 고치면 다음에 200.
+  - `img_wrong_type_404_not_saved`: HTML 바이트 → 404, 파일 없음; 가짜를 PNG로 고쳐도 9분 뒤에는 404이고 가짜 부른 수 그대로(실패 기억), 11분 뒤에는 200.
+  - `img_same_id_fetched_once`: 가짜 그림 답을 늦게(`delay`) 해 두고 같은 번호를 동시에 셋 → 모두 200, 가짜 부른 수 1.
   - `register_rejects_http_and_ports`: 세상의 그림 주소에 `http://`·`:8443`을 넣고 받으면 그 칸은 `""`이고 `sales_images`에 없음.
 - [ ] **Step 2: 실패 확인** — `cargo test --locked --offline --test t72_sales_api` → 실패.
 - [ ] **Step 3: 만들기** — 위 Interfaces 그대로.
@@ -314,7 +318,7 @@
 - Consumes: Task 5·6·8.
 - Produces(처리기, 약속 2·3장 모양 그대로):
   - 앱(`_: Gate, _key: Key`): `GET /api/v1/sales/data?have=`, `GET /api/v1/sales/admin?have=`, `GET /api/v1/sales/detail?kind=&id=&car=&code=&wcar=&key=`, `GET /api/v1/sales/img/{img}`.
-  - PC: `GET /pc/api/sales/data|admin|detail`(직원·개통실·관리자), `GET /pc/api/sales/runs`·`GET /pc/api/sales/changes?run=`(개통실·관리자), `POST /pc/api/sales/fetch`(`OfficeWrite`, 기록 `sales_fetch {run}`), `PUT /pc/api/sales/admin/{key}`(`AdminWrite`, 기록 `settings_changed {what:"sales_admin", field, before, after}` 앞 200자), `GET|PUT /pc/api/sales/source`(`AdminGet`/`AdminWrite`, 기록 `settings_changed {what:"sales_source", before:"(바뀜)", after:"(바뀜)"}`), `GET /pc/sales/img/{img}`(API 층 밖, `/pc/photos`와 같은 자리).
+  - PC: `GET /pc/api/sales/data|admin|detail`(직원·개통실·관리자), `GET /pc/api/sales/runs`·`GET /pc/api/sales/changes?run=`(개통실·관리자), `POST /pc/api/sales/fetch`(`OfficeWrite`, `fetch::start(st, 사람 이름, Why::Manual)`, 기록 `sales_fetch {run}`), `PUT /pc/api/sales/admin/{key}`(`AdminWrite`, 기록 `settings_changed {what:"sales_admin", field, before, after}` 앞 200자), `GET|PUT /pc/api/sales/source`(`AdminGet`/`AdminWrite`, 기록 `settings_changed {what:"sales_source", before:"(바뀜)", after:"(바뀜)"}`), `GET /pc/sales/img/{img}`(API 층 밖, `/pc/photos`와 같은 자리).
   - `sales/data`: `latest` 기억(번호가 같으면 다시 풀지 않음) → `{id, same, snap?}`. `have`가 정수 글이 아니면 400 `bad_request`(`field: "have"`).
   - `sales/runs`: `{running, source_set, latest_id, runs}`(30개).
 - [ ] **Step 1: 실패 시험**
