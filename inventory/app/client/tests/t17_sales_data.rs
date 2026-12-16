@@ -265,3 +265,51 @@ fn real_server_sync() {
     assert_eq!(v["values"]["xdev"].as_array().map(Vec::len), Some(1));
     kit.quit();
 }
+
+/// 마지막 점검 B1: 처음 [상담]을 열 때 받기가 오래 걸려도(받기가 자물쇠를 쥐고 서버 답을 기다리는 동안에도) 폰에 둔
+/// 자료를 바로 줘요. 서버는 부르지 않아요.
+#[test]
+fn stored_answers_at_once_while_sync_waits() {
+    let t = TempDir::new();
+    let (core, s) = seeded(t.path());
+    s.push(same_data(41).delay_ms(1500));
+    s.push(same_admin(7));
+    std::thread::scope(|sc| {
+        let slow = sc.spawn(|| core.sales_sync(Some(41), Some(7)));
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while s.seen().len() < 3 {
+            assert!(std::time::Instant::now() < until, "받기가 서버에 닿지 않았어요");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let t0 = std::time::Instant::now();
+        let v = core.sales_stored();
+        assert!(t0.elapsed() < std::time::Duration::from_millis(500), "받기를 기다렸어요({:?})", t0.elapsed());
+        assert_eq!(v["id"], 41);
+        assert_eq!(v["rev"], 7);
+        assert_eq!(v["snap"]["v"], "2026-12-16 09:15");
+        assert_eq!(v["values"]["set"], json!({}));
+        assert!(v["error"].is_null(), "{v}");
+        let w = slow.join().unwrap();
+        assert!(w["error"].is_null(), "{w}");
+    });
+    assert_eq!(s.seen().len(), 4, "폰에 둔 자료 읽기는 서버를 부르지 않아요");
+}
+
+/// 폰에 둔 것이 없거나 다른 서버 것이면 빈 답(id·rev null, snap·values 없음, error null)이고 서버를 부르지 않아요.
+#[test]
+fn stored_empty_or_other_server() {
+    let t = TempDir::new();
+    let core = core_at(&closed_base(), t.path());
+    let v = core.sales_stored();
+    assert!(v["id"].is_null() && v["rev"].is_null(), "{v}");
+    assert!(v.get("snap").is_none() && v.get("values").is_none(), "{v}");
+    assert!(v["error"].is_null(), "{v}");
+    put_stored(&core, "https://other.example.com");
+    let v = core.sales_stored();
+    assert!(v.get("snap").is_none(), "다른 서버 자료는 주지 않아요: {v}");
+    put_stored(&core, &core.base());
+    let v = core.sales_stored();
+    assert_eq!(v["id"], 41);
+    assert_eq!(v["snap"]["v"], "2026-12-16 09:15");
+    assert_eq!(core.calls("GET"), 0, "서버를 부르지 않아요");
+}

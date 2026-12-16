@@ -237,6 +237,27 @@ impl AppCore {
         out.insert("error".into(), r.err.map(|e| e.to_value()).unwrap_or(Value::Null));
         Value::Object(out)
     }
+
+    /// 폰에 둔 자료만 `{ id, rev, snap?, values?, error: null }`: 인터넷도 받기 자물쇠도 쓰지 않아요(받기가 서버 답을
+    /// 기다리는 동안에도 바로). 처음 [상담]을 열 때 먼저 그리게(마지막 점검 B1). 큰 파일은 지금 서버 주소·판 파일과
+    /// 맞을 때만 줘요(파일 쓰기는 임시 파일 → 이름 바꾸기라 반쯤 쓴 파일을 읽지 않아요).
+    pub fn sales_stored(&self) -> Value {
+        let base = self.base();
+        let ver = self.sales_ver(&base);
+        let snap = ver.id.and_then(|id| self.stored_snap(&base, id).map(|v| (id, v)));
+        let admin = ver.rev.and_then(|rev| self.stored_admin(&base, rev).map(|v| (rev, v)));
+        let mut out = Map::new();
+        out.insert("id".into(), json!(snap.as_ref().map(|s| s.0)));
+        out.insert("rev".into(), json!(admin.as_ref().map(|a| a.0)));
+        if let Some((_, v)) = snap {
+            out.insert("snap".into(), v);
+        }
+        if let Some((_, v)) = admin {
+            out.insert("values".into(), v);
+        }
+        out.insert("error".into(), Value::Null);
+        Value::Object(out)
+    }
 }
 
 /// 표준 base64(`A–Z a–z 0–9 + /`, `=` 채움).

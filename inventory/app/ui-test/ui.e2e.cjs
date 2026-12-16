@@ -741,6 +741,18 @@ async function main() {
     await csOpts.first().waitFor();
     const optTexts = await csOpts.allTextContents();
     check(optTexts.length === 2 && optTexts.every((t) => /^[\d,]+원$/.test(t)), `견적 칸 금액: ${JSON.stringify(optTexts)}`);
+    // 공시지원금을 고치면 칸이 빨갛고, 자동 값 안내는 그 칸 바로 아래에 나와요(마지막 점검 B2). 비우면 되돌아가요.
+    const supX = page.locator('#supX');
+    await supX.fill('123000');
+    await supX.press('Tab');
+    await page.waitForFunction(() => document.getElementById('supX').classList.contains('ov'));
+    const supNote = page.locator('#inv-consult .cs-f[data-f="supX"] #supNote');
+    check(await supNote.isVisible(), '고친 공시 안내가 공시지원금 칸 바로 아래에 없어요');
+    check((await supNote.textContent()).startsWith('고친 값 · 자동 '), `고친 공시 안내: ${await supNote.textContent()}`);
+    await supX.fill('');
+    await supX.press('Tab');
+    await page.waitForFunction(() => !document.getElementById('supX').classList.contains('ov'));
+    check(!(await page.locator('#supNote').isVisible()), '공시를 되돌려도 고친 값 안내가 남았어요');
     const csBand = page.locator('#consult-band');
     await csBand.waitFor({ state: 'visible' });
     check((await csBand.textContent()).startsWith('월 합계 · 공시'), `월 합계 띠: ${await csBand.textContent()}`);
@@ -932,8 +944,45 @@ async function main() {
     check((await page.locator('#inv-consult #sk').count()) === 0, '자료가 없는데 입력 칸이 있어요');
     await clean(step);
 
+    step = '28c. consult first open: 받기가 늦어도 폰에 둔 자료로 바로 그려요';
+    await open('sales-slow');
+    await visible('inv-home');
+    await button('상담').click();
+    await visible('inv-consult');
+    // 받기는 3초 걸려요. 1초 안에 기준 줄·입력 칸이 보여야 해요(빈 화면으로 기다리지 않게).
+    await page.locator('#inv-consult .cs-asof').waitFor({ timeout: 1000 });
+    check((await page.locator('#inv-consult #devq').count()) === 1, '폰에 둔 자료인데 단말 칸이 없어요');
+    await page.waitForFunction(() => window.__calls.some((c) => c.name === 'inv_sales_stored'));
+    await devq.click();
+    await devq.pressSequentially('S25');
+    await page.locator('#inv-consult .cs-list .cs-list-item', { hasText: '갤럭시 S25 256G' }).first().click();
+    await csOpts.first().waitFor();
+    // 늦은 받기가 끝나도(같은 자료) 고른 단말이 그대로예요.
+    await page.waitForFunction(() => window.__calls.filter((c) => c.name === 'inv_sales_sync').length >= 1);
+    await page.waitForTimeout(3500);
+    check((await devq.inputValue()).includes('S25'), `받기가 끝난 뒤 단말 칸이 '${await devq.inputValue()}'예요`);
+    check((await page.locator('#inv-consult .cs-banner').count()) === 0, '같은 자료인데 새 자료 띠가 떴어요');
+    await clean(step);
+
     // 여기부터 페이지 시계를 가짜로 바꿔요(시간은 그대로 흐르고, 30초 묻기를 건너뛸 수 있어요).
     await page.clock.install();
+
+    step = '31b. consult auto check: 켜 둔 [상담]이 누르지 않아도 1분쯤마다 확인해요';
+    await open('home');
+    await visible('inv-home');
+    await button('상담').click();
+    await visible('inv-consult');
+    await devq.click();
+    await devq.pressSequentially('폴드7');
+    await page.locator('#inv-consult .cs-list .cs-list-item', { hasText: '갤럭시 Z 폴드7' }).first().click();
+    await csOpts.first().waitFor();
+    const syncsBefore = await count('inv_sales_sync');
+    await page.evaluate(() => window.__gp_sales_bump());
+    await page.clock.runFor(2 * 60_000);
+    await page.locator('#inv-consult .cs-banner').waitFor({ timeout: 5000 });
+    check((await count('inv_sales_sync')) > syncsBefore, '켜 둔 상담 화면이 확인하지 않았어요');
+    check((await page.locator('#inv-consult .cs-banner').textContent()).includes('새 자료가 들어왔어요'), '새 자료 띠 글이 달라요');
+    await clean(step);
 
     step = '12. 승인 기다림이 한 번 실패해도 계속 물어요';
     await open('waitretry');

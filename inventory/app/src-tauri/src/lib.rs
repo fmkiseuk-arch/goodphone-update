@@ -119,6 +119,7 @@ pub fn run() {
             inv::inv_stocktake_drop,
             inv::inv_stocktake_last,
             inv::inv_sales_sync,
+            inv::inv_sales_stored,
             inv::inv_sales_prefetch,
             inv::inv_sales_detail,
             inv::inv_sales_img,

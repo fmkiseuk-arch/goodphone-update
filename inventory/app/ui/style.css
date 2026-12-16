@@ -240,6 +240,7 @@ button.cs-again { flex: 0 0 auto; padding: 8px 12px; font-size: 15px; }
 .cs-nodata .error { word-break: keep-all; overflow-wrap: anywhere; }
 /* 입력 묶음: 카드 한 장씩, 칸은 두 줄(이름표 위, 칸 아래) */
 .cs-form { display: grid; gap: 10px; margin: 0 0 14px; }
+.cs-form input.ov { color: var(--error); border-color: var(--error); font-weight: 600; }
 .cs-g { margin: 0; padding: 10px 14px 12px; background: var(--card); border: 1px solid var(--line); border-radius: 12px; color: var(--text); font-size: 17px; }
 .cs-g > h2 { margin: 0; font-size: 16px; }
 details.cs-g > summary { padding: 2px 0; font-size: 16px; font-weight: 600; cursor: pointer; }

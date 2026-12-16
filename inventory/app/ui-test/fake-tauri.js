@@ -252,6 +252,11 @@
     inv_stocktake_last: () => null,
     // 상담(판매 ①): 자료는 window.__gp_sales({snap, admin}, e2e가 넣어요). 가진 판이 같으면 큰 값을 빼요(Rust sales_sync).
     inv_sales_sync: ({ haveId, haveRev }) => salesSync(haveId, haveRev),
+    // 폰에 둔 자료(Rust는 인터넷 없이 파일만 읽어요). 가짜에서는 받을 수 있는 자료가 있으면 늘 폰에도 있어요.
+    inv_sales_stored: () => {
+      const now = salesNow();
+      return now ? { id: now.id, rev: now.rev, snap: now.snap, values: now.values, error: null } : { id: null, rev: null, error: null };
+    },
     inv_sales_prefetch: () => null,
     inv_sales_detail: ({ kind, params }) => salesDetail(kind, params || {}),
     // 그림은 늘 1×1 PNG(부른 수는 window.__calls로 세요). 번호 꼴이 아니면 Rust처럼 bad_request.
@@ -449,6 +454,11 @@
     ];
   }
 
+  if (CASE === 'sales-slow') {
+    // 받기가 3초 걸려요(처음 [상담]은 폰에 둔 자료로 먼저 그려야 해요, 마지막 점검 B1).
+    const quick = fake.inv_sales_sync;
+    fake.inv_sales_sync = (a) => new Promise((ok) => setTimeout(() => ok(quick(a)), 3000));
+  }
   if (CASE === 'off') {
     // 재고 쪽을 열지 못한 앱(src-tauri가 inv_off로 답해요). 0단계 명령은 그대로예요.
     const off = { code: 'inv_off', message: '재고 앱을 열지 못했어요. 폰 저장 공간을 비우고 앱을 다시 켜 주세요. [그냥 찍기(0단계 시험)]는 쓸 수 있어요', retry_after_s: null };

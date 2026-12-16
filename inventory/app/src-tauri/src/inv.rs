@@ -463,6 +463,14 @@ pub async fn inv_sales_sync(core: Core<'_>, have_id: Option<i64>, have_rev: Opti
     tauri::async_runtime::spawn_blocking(move || Ok(core.sales_sync(have_id, have_rev))).await.map_err(|_| join_failed())?
 }
 
+/// 폰에 둔 상담 자료만 `{id, rev, snap?, values?, error: null}`(인터넷·받기를 기다리지 않아요, 처음 [상담]을 열 때
+/// 먼저 그리게). 늘 `Ok`.
+#[tauri::command]
+pub async fn inv_sales_stored(core: Core<'_>) -> Answer {
+    let core = core_of(&core)?;
+    tauri::async_runtime::spawn_blocking(move || Ok(core.sales_stored())).await.map_err(|_| join_failed())?
+}
+
 /// 앱을 켤 때 상담 자료를 미리 받아 폰에 둬요(늘 `Ok(null)`).
 #[tauri::command]
 pub async fn inv_sales_prefetch(core: Core<'_>) -> Answer {

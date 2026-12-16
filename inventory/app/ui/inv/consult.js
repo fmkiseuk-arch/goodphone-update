@@ -176,6 +176,31 @@ function sync() {
   return syncing;
 }
 
+/**
+ * 폰에 둔 자료로 먼저 맞춰요(Rust `inv_sales_stored`: 인터넷·받기를 기다리지 않아요). 처음 열 때 받기가 늦어도 빈 화면으로
+ * 기다리지 않게(마지막 점검 B1). 확인한 때(`checkedAt`)는 그대로라 바로 뒤에 확인해요. 못 읽거나 자료가 이상하면 그냥 받기를 기다려요.
+ */
+async function loadStored() {
+  let r = null;
+  try {
+    r = await call('inv_sales_stored');
+  } catch {
+    r = null;
+  }
+  if (D || !r || !r.snap) return;
+  try {
+    const nextD = calc.prepare(r.snap, r.values || null);
+    snap = r.snap;
+    id = r.id;
+    values = r.values || null;
+    rev = r.values ? r.rev : null;
+    D = nextD;
+    S = calc.settle(D, S || calc.newState());
+  } catch {
+    // 폰에 둔 자료가 깨졌으면 받기에 맡겨요(받기는 have 없이 다시 받아요).
+  }
+}
+
 /** 화면을 지금 자료로: 자료가 없으면 까닭 글만, 자료가 바뀌었으면 새로 만들고, 아니면 알림 줄만 고쳐요. */
 function render() {
   const root = $('consult-root');
@@ -206,6 +231,15 @@ function render() {
 /** [상담]을 열어요. 앞 확인에서 60초가 지났으면 먼저 확인해요. */
 export async function openConsult() {
   show('inv-consult');
+  if (!D) {
+    await loadStored();
+    if (D) render();
+    else {
+      ui = null;
+      $('consult-band').hidden = true;
+      fill($('consult-root'), h('p', { class: 'muted cs-loading', role: 'status' }, '자료를 확인하는 중이에요…'));
+    }
+  }
   if (!D || needCheck(checkedAt, Date.now())) await sync();
   render();
 }
@@ -218,6 +252,10 @@ export function recheck() {
 
 export function initConsult(app) {
   $('btn-consult').addEventListener('click', () => app.consult());
+  // 상담 화면이 보이는 동안 30초마다: 앞 확인에서 60초가 지났으면 확인해요(켜 둔 폰도 1분쯤마다 새 자료를 알아요).
+  setInterval(() => {
+    if (document.visibilityState !== 'hidden') recheck();
+  }, 30_000);
 }
 
 /**
@@ -480,6 +518,8 @@ function build(root, D, bannerText) {
         }
       }
       syncValue(f, F);
+      // 공시지원금을 고쳤으면 칸을 빨갛게(약속 5-3: 고친 값은 빨갛게, 자동 값은 칸 아래 안내에)
+      if (f.id === 'supX') el.classList.toggle('ov', !!F.supOv);
     }
     for (const nid of ['supNote', 'insNote', 'combNote', 'csCombNote', 'chPlanNote', 'chPlanNote2', 'chAddNote', 'chWNote']) {
       setNote(nid, F.note[nid]);
