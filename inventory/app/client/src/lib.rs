@@ -12,6 +12,7 @@ pub mod moves;
 pub mod outbox;
 pub mod photos;
 pub mod register;
+pub mod sales;
 pub mod scan;
 pub mod session;
 pub mod stocktake;

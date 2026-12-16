@@ -93,6 +93,7 @@ pub struct AppCore {
     timeouts: Timeouts,
     pump: Mutex<()>,
     epoch: Mutex<()>,
+    sales: Mutex<()>,
     calls: Mutex<HashMap<String, u32>>,
 }
 
@@ -195,6 +196,7 @@ impl AppCore {
             timeouts: t,
             pump: Mutex::new(()),
             epoch: Mutex::new(()),
+            sales: Mutex::new(()),
             calls: Mutex::new(HashMap::new()),
         })
     }
@@ -244,6 +246,11 @@ impl AppCore {
         self.epoch.lock().unwrap_or_else(|e| e.into_inner())
     }
 
+    /// 상담 자료 확인(받기·폰에 쓰기)을 하나씩 하게 하는 잠금(앱을 켤 때 미리 받기와 [상담] 확인이 겹치지 않게).
+    pub(crate) fn sales_lock(&self) -> MutexGuard<'_, ()> {
+        self.sales.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
     /// 펌프 잠금을 기다리지 않고 잡아 봐요.
     pub(crate) fn try_pump_lock(&self) -> Option<MutexGuard<'_, ()>> {
         match self.pump.try_lock() {
@@ -277,6 +284,14 @@ impl AppCore {
         self.count("GET");
         let a = self.api().get(path, key);
         self.after(&a, key, path == "/api/v1/hello");
+        a
+    }
+
+    /// 큰 JSON 답(상담 자료)을 읽는 `get`(세기·`after`는 같아요).
+    pub fn get_big(&self, path: &str, key: Option<&Key>) -> Answer {
+        self.count("GET");
+        let a = self.api().get_big(path, key);
+        self.after(&a, key, false);
         a
     }
 

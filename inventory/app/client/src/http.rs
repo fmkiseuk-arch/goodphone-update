@@ -51,6 +51,8 @@ impl Default for Timeouts {
 
 /// 본문 읽기 한도(넘으면 JSON 아님으로 쳐요).
 const BODY_MAX: u64 = 1_048_576;
+/// 상담 자료 답의 본문 한도: 자료 묶음 6MB(약속 0-2) + 겉 칸 여유.
+pub const SALES_BODY_MAX: u64 = 6 * 1024 * 1024 + 65_536;
 
 pub struct Api {
     base: String,
@@ -157,6 +159,15 @@ impl Api {
         self.finish(req.call())
     }
 
+    /// 큰 JSON 답(상담 자료): 사진과 같은 긴 시간(120초), 본문 한도 `SALES_BODY_MAX`. 나머지는 `get`과 같아요.
+    pub fn get_big(&self, path: &str, key: Option<&Key>) -> Answer {
+        let mut req = self.photo_agent.get(&self.url(path)).header("X-Gp-App-Version", APP_VERSION);
+        if let Some(k) = key {
+            req = req.header("Authorization", format!("Bearer {}", k.0));
+        }
+        self.finish_with(req.call(), SALES_BODY_MAX)
+    }
+
     /// `login: true`면 요청 시간을 로그인 시간(60초)으로 늘려요.
     pub fn post(&self, path: &str, key: Option<&Key>, body: &Value, login: bool) -> Answer {
         let mut req = self
@@ -184,6 +195,10 @@ impl Api {
     }
 
     fn finish(&self, res: Result<ureq::http::Response<ureq::Body>, ureq::Error>) -> Answer {
+        self.finish_with(res, BODY_MAX)
+    }
+
+    fn finish_with(&self, res: Result<ureq::http::Response<ureq::Body>, ureq::Error>, limit: u64) -> Answer {
         let mut resp = match res {
             Ok(r) => r,
             Err(_) => {
@@ -198,7 +213,7 @@ impl Api {
         let json = resp
             .body_mut()
             .with_config()
-            .limit(BODY_MAX)
+            .limit(limit)
             .read_to_vec()
             .ok()
             .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
