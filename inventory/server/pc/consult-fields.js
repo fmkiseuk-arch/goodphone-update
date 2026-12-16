@@ -99,6 +99,6 @@ export const PLAIN = ['pbenefit', 'chg', 'wx', 'color', 'inetX', 'inetXFee', 'tv
 
 /** 안내 칸: 칸 id → 그 칸 아래에 붙는 안내 칸 id(`F.note`·`apply`의 `say`). */
 export const NOTES = {
-  devq: 'devNote', ins: 'insNote', combX: 'combNote', ext: 'supNote', pre: 'preNote', csCombAmt: 'csCombNote',
+  devq: 'devNote', ins: 'insNote', combX: 'combNote', supX: 'supNote', pre: 'preNote', csCombAmt: 'csCombNote',
   chPlanD: 'chPlanNote', chPlanD2: 'chPlanNote2', chWdC: 'chWNote',
 };

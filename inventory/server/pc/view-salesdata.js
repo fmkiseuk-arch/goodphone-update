@@ -340,7 +340,7 @@ export async function renderSalesData(root, ctx) {
     }, '지금 받기');
     body.append(
       h('div', { class: 'row' }, now, running ? h('span', { class: 'sub' }, '받는 중이에요 · 3초마다 다시 봐요') : null),
-      h('p', { class: 'sub' }, '매일 새벽에 자동으로 받아요. 최근 30번까지 보여요.'),
+      h('p', { class: 'sub' }, '매일 오전 9시 15분에 자동으로 받아요. 최근 30번까지 보여요.'),
       runsTable(r.runs || [], Date.now()));
     if (running) {
       wasRunning = true;

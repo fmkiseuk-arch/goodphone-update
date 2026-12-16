@@ -269,3 +269,15 @@ test('changedText: selected_device_removed — 고른 단말이 새 자료에서
   const none = { v: '2026-12-17 09:15', car: {} };
   assert.ok(changedText(oldD, none, { mode: 's', car: 'SKT', devc: 'SM-B' }).endsWith('빠졌어요'));
 });
+
+test('consult-fields: 공시 고친 값 안내(supNote)는 공시지원금 칸(supX) 바로 아래 — 추가지원금 칸 아래가 아니에요', async () => {
+  const { NOTES } = await import('../consult-fields.js');
+  assert.equal(NOTES.supX, 'supNote');
+  assert.equal(NOTES.ext, undefined);
+});
+
+test('[자료] 받기 기록 안내는 실제 받는 시각(매일 09:15, 약속 0-3)을 말해요', () => {
+  const src = readFileSync(new URL('../view-salesdata.js', import.meta.url), 'utf8');
+  assert.match(src, /매일 오전 9시 15분에 자동으로 받아요/);
+  assert.doesNotMatch(src, /새벽/);
+});

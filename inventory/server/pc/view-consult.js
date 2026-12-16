@@ -3,7 +3,7 @@
 // 자료·사람이 준 글(단말·요금제·카드·부가 이름)은 모두 h(=textContent)로만 넣어요.
 import { h, clear } from './dom.js';
 import * as calc from './sales-calc.js';
-import { sales, load, onChange, detail, imgNode } from './sales-data.js';
+import { sales, load, onChange, detail, imgNode, forgetDownImgs } from './sales-data.js';
 import {
   asofText,
   salesErrorText,
@@ -66,13 +66,22 @@ function noData(root, ctx) {
 let current = null;
 /** 새 자료 알림 풀기. */
 let unsub = null;
+/** 지금 그려 둔 화면 한 벌(`draw`·`status`). */
+let view = null;
 
-/** [상담]이 보이는 동안 창으로 돌아오면 자료를 확인해요(60초 규칙은 sales-data가 지켜요). */
+/**
+ * [상담]이 보이는 동안 창으로 돌아오거나 30초마다 자료를 확인해요(60초 규칙은 sales-data가 지켜요: 켜 둔 PC도 1분쯤마다
+ * 새 자료를 알아요). 확인했는데 그대로면 머리의 '서버에 닿지 않아요' 줄을 새로 쓰고, 닿으면 못 받은 정보·사진을 다시 불러요.
+ */
 function onShow() {
-  if (current && current.isConnected && document.visibilityState !== 'hidden') load();
+  if (!current || !current.isConnected || document.visibilityState === 'hidden') return;
+  load().then(r => {
+    if (!r.skipped && !r.changed && view && current && current.isConnected) view.status();
+  });
 }
 window.addEventListener('focus', onShow);
 document.addEventListener('visibilitychange', onShow);
+setInterval(onShow, 30_000);
 
 export async function renderConsult(root, ctx) {
   if (unsub) {
@@ -92,7 +101,8 @@ export async function renderConsult(root, ctx) {
   const wrap = h('div', { class: 'cs-wrap' });
   root.append(wrap);
   current = wrap;
-  build(wrap, ctx, D, '').draw();
+  view = build(wrap, ctx, D, '');
+  view.draw();
   // 새 자료: 같은 단말·요금제로 다시 맞춰(settle) 다시 그리고 알림 띠를 보여요. S는 settle 앞을 따로 둬요.
   unsub = onChange(newD => {
     if (!wrap.isConnected) {
@@ -105,7 +115,8 @@ export async function renderConsult(root, ctx) {
     S = calc.settle(newD, S);
     SD = newD;
     clear(wrap);
-    build(wrap, ctx, newD, changedText(oldD, newD, before)).draw();
+    view = build(wrap, ctx, newD, changedText(oldD, newD, before));
+    view.draw();
   });
 }
 
@@ -141,6 +152,15 @@ function build(root, ctx, D, banner) {
   // ---------- 머리: 자료 기준 · 다시 확인 ----------
   const asof = asofText(D);
   const checkMsg = h('span', { class: 'sub', id: 'csCheck', role: 'status' });
+  /** '서버에 닿지 않아요' 줄: 확인할 때마다 `status()`가 새로 써요. */
+  const errLine = h('p', { class: 'cs-err', role: 'status' });
+  function errRefresh() {
+    errLine.textContent = sales.lastError ? salesErrorText(sales.lastError, true, D) : '';
+    errLine.hidden = !sales.lastError;
+    // 오류가 없을 때는 'error' 꼴을 빼요(오류 글 세기에 빈 줄이 잡히지 않게).
+    errLine.classList.toggle('error', !!sales.lastError);
+  }
+  errRefresh();
   const head = h('div', { class: 'cs-head' },
     h('span', { class: 'cs-asof' }, asof.line),
     h('button', {
@@ -152,7 +172,8 @@ function build(root, ctx, D, banner) {
           const r = await load({ force: true });
           // 바뀌었으면 새 자료 알림이 화면을 다시 그려요.
           if (r.changed || !checkMsg.isConnected) return;
-          checkMsg.textContent = sales.lastError ? salesErrorText(sales.lastError, true, D) : '자료가 그대로예요';
+          checkMsg.textContent = sales.lastError ? '' : '자료가 그대로예요';
+          status();
         },
       },
     }, '다시 확인'),
@@ -161,7 +182,7 @@ function build(root, ctx, D, banner) {
       h('button', { type: 'button', class: 'ghost', on: { click: e => e.currentTarget.parentElement.remove() } }, '닫기'))
       : null,
     asof.notes.map(n => h('p', { class: 'cs-asof-note' }, n)),
-    sales.lastError ? h('p', { class: 'error' }, salesErrorText(sales.lastError, true, D)) : null);
+    errLine);
 
   // ---------- 칸 하나 ----------
   function change(id, value) {
@@ -379,6 +400,8 @@ function build(root, ctx, D, banner) {
         }
       }
       syncValue(f, F);
+      // 공시지원금을 고쳤으면 칸을 빨갛게(약속 5-3: 고친 값은 빨갛게, 자동 값은 칸 아래 안내에)
+      if (f.id === 'supX') el.classList.toggle('ov', !!F.supOv);
     }
     for (const nid of ['supNote', 'insNote', 'combNote', 'csCombNote', 'chPlanNote', 'chPlanNote2', 'chAddNote', 'chWNote']) {
       setNote(nid, F.note[nid]);
@@ -940,5 +963,23 @@ function build(root, ctx, D, banner) {
   fieldsets = [...form.querySelectorAll('fieldset')];
 
   root.append(head, h('div', { class: 'consult' }, form, result, h('div', { class: 'cs-aside' }, info, favBox)));
-  return { draw };
+  /**
+   * 확인이 끝났는데 자료가 그대로일 때: 머리 줄을 새로 쓰고, 서버에 닿으면 못 받은 상세('down')·사진을 잊어 다시 불러요
+   * (서버는 실패를 기억하지 않아요, 약속 5-6).
+   */
+  function status() {
+    errRefresh();
+    if (sales.lastError) return;
+    let again = forgetDownImgs();
+    for (const [k, v] of got) {
+      if (v === 'down') {
+        got.delete(k);
+        asked.delete(k);
+        again = true;
+      }
+    }
+    if (again && info.isConnected) drawInfo();
+  }
+
+  return { draw, status };
 }

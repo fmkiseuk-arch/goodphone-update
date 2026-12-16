@@ -164,6 +164,7 @@ button.ghost { background: transparent; }
   .consult > .cs-result, .consult > .cs-aside { position: sticky; top: 8px; max-height: calc(100vh - 16px); overflow-y: auto; }
 }
 .cs-form { display: grid; gap: 10px; }
+.cs-form input.ov { color: var(--bad); border-color: var(--bad); font-weight: 600; }
 .cs-fs { border: 1px solid var(--line); border-radius: 8px; padding: 6px 12px 10px; margin: 0; display: grid;
   grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 0 12px; }
 .cs-fs legend { font-weight: 600; padding: 0 4px; }

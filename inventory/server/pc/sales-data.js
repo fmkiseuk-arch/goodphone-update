@@ -61,11 +61,11 @@ async function fetchBoth() {
 
 /**
  * 자료·관리 값을 같이 확인해요. 앞 확인에서 60초 안이고 `force`가 아니면 부르지 않아요. 처음 받기 전에는
- * `have`를 빼요. 둘 다 그대로면 `changed:false`, 하나라도 새것이면 기억한 것과 합쳐 `prepare`해요.
+ * `have`를 빼요. 둘 다 그대로면 `changed:false`, 하나라도 새것이면 기억한 것과 합쳐 `prepare`해요. 부르지 않았으면 `skipped:true`.
  */
 export function load({ force = false } = {}) {
   if (loading) return loading;
-  if (!force && !needCheck(sales.checkedAt, Date.now())) return Promise.resolve({ changed: false });
+  if (!force && !needCheck(sales.checkedAt, Date.now())) return Promise.resolve({ changed: false, skipped: true });
   loading = fetchBoth().finally(() => {
     loading = null;
   });
@@ -113,10 +113,23 @@ export function imgNode(img, slot) {
   node.alt = '';
   node.addEventListener('error', () => {
     node.hidden = true;
+    node.dataset.down = '1';
   });
   if (/^[0-9a-f]{64}$/.test(String(img))) node.src = '/pc/sales/img/' + img;
   else node.hidden = true;
   imgs.set(key, node);
   if (imgs.size > IMG_MAX) imgs.delete(imgs.keys().next().value);
   return node;
+}
+
+/** 못 불러온 그림 마디를 잊어요(다음에 그릴 때 다시 받아요). 잊은 것이 있으면 `true`. */
+export function forgetDownImgs() {
+  let any = false;
+  for (const [k, node] of imgs) {
+    if (node.dataset.down) {
+      imgs.delete(k);
+      any = true;
+    }
+  }
+  return any;
 }

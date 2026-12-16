@@ -428,6 +428,18 @@ async function main() {
       const t = await opts.nth(i).textContent();
       check(/^[\d,]+원$/.test(t), `견적 칸 ${i + 1}의 금액이 ${t}예요`);
     }
+    // 공시지원금을 고치면 칸이 빨갛고, 자동 값 안내는 그 칸 바로 아래에 나와요(마지막 점검 B2). 비우면 되돌아가요.
+    const supX = page.locator('#supX');
+    await supX.fill('123000');
+    await supX.press('Tab');
+    await page.waitForFunction(() => document.getElementById('supX').classList.contains('ov'));
+    const supNote = page.locator('.cs-f[data-f="supX"] #supNote');
+    check(await supNote.isVisible(), '고친 공시 안내가 공시지원금 칸 바로 아래에 없어요');
+    check((await supNote.textContent()).startsWith('고친 값 · 자동 '), `고친 공시 안내가 '${await supNote.textContent()}'예요`);
+    await supX.fill('');
+    await supX.press('Tab');
+    await page.waitForFunction(() => !document.getElementById('supX').classList.contains('ov'));
+    check(!(await page.locator('#supNote').isVisible()), '공시를 되돌려도 고친 값 안내가 남았어요');
     const cmpRows = page.locator('#csResult .cs-cmp tbody tr');
     const cmpText = await page.locator('#csResult .cs-cmp').textContent();
     check((await cmpRows.count()) === 3 || cmpText.includes('이 기종이 없어요'), '3사 비교 표에 줄이 셋이 아니에요');
@@ -594,6 +606,55 @@ async function main() {
     check((await devq.inputValue()) === devKt, `즐겨찾기를 불러도 단말이 '${await devq.inputValue()}'예요`);
     check((await page.locator('#favMsg').textContent()) === '즐겨찾기 불러옴 · 시험 즐겨찾기', '불러옴 글이 달라요');
     check((await page.locator('#app .error').count()) === 0, '[상담]에 오류 글이 보여요');
+
+    step = '16-2. consult auto check: 못 받은 정보 다시 받기 · 켜 둔 화면의 새 자료 알림 · 서버에 닿지 않아요 줄';
+    // 시계를 빨리 돌리는 창(관리자)에서 해요. 정보 칸은 처음 한 번 503이면 '못 불러와요', [다시 확인]으로 서버에 닿으면 다시 받아요.
+    const ck = await openPage(browser, errors, c => c.clock.install());
+    await ck.page.goto(`${base}/pc`);
+    await ck.page.getByRole('button', { name: '관리자' }).click();
+    await ck.page.getByLabel('관리자 비밀번호').fill('735190');
+    await ck.page.getByRole('button', { name: '로그인' }).click();
+    const detailDown = '**/pc/api/sales/detail*';
+    await ck.page.route(detailDown, r => r.fulfill({
+      status: 503, contentType: 'application/json',
+      body: JSON.stringify({ error: { code: 'sales_detail_down', message: '지금은 못 받아요' } }),
+    }));
+    await ck.page.getByRole('link', { name: '상담', exact: true }).click();
+    await ck.page.locator('#sk').selectOption('m');
+    // SK 공시는 16에서 크게 올려 금액이 0원에 붙어 있어요: 아직 안 건드린 LG로 해요.
+    await ck.page.locator('#car').selectOption('LGUPLUS');
+    await ck.page.locator('#devq').click();
+    await ck.page.locator('#devq').pressSequentially('시험');
+    await ck.page.locator('.cs-list .cs-list-item').first().click();
+    await ck.page.locator('#csInfo .cs-pi .sub', { hasText: '지금은 정보를 못 불러와요' }).waitFor();
+    await ck.page.unroute(detailDown);
+    await ck.page.locator('.cs-head').getByRole('button', { name: '다시 확인' }).click();
+    await ck.page.locator('#csInfo .cs-pi .pch').first().waitFor({ timeout: COMMAND_MS });
+    check((await ck.page.locator('#csInfo .cs-pi', { hasText: '지금은 정보를 못 불러와요' }).count()) === 0,
+      '서버에 닿았는데도 요금제 정보가 못 불러와요예요');
+    // 아무것도 누르지 않아도 1분쯤마다 확인해서 새 자료 띠가 떠요(창으로 돌아오기 없이).
+    await ck.page.locator('#pay').selectOption('할부');
+    await ck.page.locator('#csResult .cs-opt strong').first().waitFor();
+    const ckOpt = await ck.page.locator('#csResult .cs-opt').textContent();
+    await server.command('sales bump LGUPLUS 50000');
+    await ck.page.clock.runFor(2 * 60_000);
+    await ck.page.locator('.cs-banner').waitFor({ timeout: COMMAND_MS });
+    const ckOpt2 = await ck.page.locator('#csResult .cs-opt').textContent();
+    check(ckOpt2 !== ckOpt, `저절로 받은 새 자료인데 금액이 그대로예요(${ckOpt2})`);
+    // 서버에 닿지 않으면 머리에 줄이 저절로 생기고, 다시 닿으면 저절로 사라져요.
+    const salesApi = /\/pc\/api\/sales\/(data|admin)/;
+    await ck.page.route(salesApi, r => r.abort());
+    await ck.page.clock.runFor(2 * 60_000);
+    const ckErr = ck.page.locator('.cs-head .error');
+    await ckErr.waitFor({ timeout: COMMAND_MS });
+    check((await ckErr.textContent()).startsWith('서버에 닿지 않아요'), `닿지 않을 때 머리 줄이 '${await ckErr.textContent()}'예요`);
+    await ck.page.locator('.cs-head').getByRole('button', { name: '다시 확인' }).click();
+    await ck.page.waitForFunction(() => document.getElementById('csCheck').textContent === '');
+    check((await ck.page.locator('.cs-head .error').count()) === 1, '[다시 확인]이 실패했는데 머리 줄이 하나가 아니에요');
+    await ck.page.unroute(salesApi);
+    await ck.page.clock.runFor(2 * 60_000);
+    await ck.page.waitForFunction(() => document.querySelectorAll('.cs-head .error').length === 0, null, { timeout: COMMAND_MS });
+    await closeChecked(ck.context, ck.page, '시계 상담');
 
     step = '17. sales data tab: [자료] 받기 기록 · 지금 받기 · 달라진 것 · 주소(관리자만)';
     await page.getByRole('link', { name: '자료', exact: true }).click();
