@@ -139,15 +139,20 @@ impl Store {
     }
 
     fn write_unlocked<T: Serialize>(&self, name: &str, v: &T) -> io::Result<()> {
+        let bytes = serde_json::to_vec(v).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+        self.write_raw_unlocked(name, &bytes)
+    }
+
+    /// 임시 파일에 다 쓴 뒤 이름을 바꿔요(반쯤 쓴 파일이 남지 않게).
+    fn write_raw_unlocked(&self, name: &str, bytes: &[u8]) -> io::Result<()> {
         let path = self.path(name);
         let parent = path.parent().unwrap_or(&self.dir).to_path_buf();
         fs::create_dir_all(&parent)?;
         let file = path.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default();
         let tmp = parent.join(format!("{file}.{}-{}.tmp", std::process::id(), self.seq.fetch_add(1, Ordering::SeqCst)));
-        let bytes = serde_json::to_vec(v).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
         let res = (|| {
             let mut f = fs::File::create(&tmp)?;
-            f.write_all(&bytes)?;
+            f.write_all(bytes)?;
             f.sync_all()?;
             fs::rename(&tmp, &path)?;
             if let Ok(d) = fs::File::open(&parent) {
@@ -201,6 +206,18 @@ impl Store {
     pub fn write<T: Serialize>(&self, name: &str, v: &T) -> io::Result<()> {
         let _g = self.guard();
         self.write_unlocked(name, v)
+    }
+
+    /// 바이트 파일 쓰기(상담 그림). `write`와 같이 임시 파일 → 이름 바꾸기예요.
+    pub fn write_bytes(&self, name: &str, bytes: &[u8]) -> io::Result<()> {
+        let _g = self.guard();
+        self.write_raw_unlocked(name, bytes)
+    }
+
+    /// 바이트 파일 읽기(없거나 못 읽으면 `None`).
+    pub fn read_bytes(&self, name: &str) -> Option<Vec<u8>> {
+        let _g = self.guard();
+        fs::read(self.path(name)).ok()
     }
 
     fn reread<T: DeserializeOwned>(&self, name: &str) -> io::Result<Option<T>> {

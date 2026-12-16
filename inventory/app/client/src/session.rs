@@ -295,6 +295,14 @@ impl AppCore {
         a
     }
 
+    /// 바이트 답(상담 그림)을 읽는 `get`(세기·`after`는 같아요: 401이면 열쇠 버리기, `app_too_old`면 업데이트 표시).
+    pub fn get_bytes(&self, path: &str, key: Option<&Key>, limit: u64) -> (Answer, Option<Vec<u8>>) {
+        self.count("GET");
+        let (a, bytes) = self.api().get_bytes(path, key, limit);
+        self.after(&a, key, false);
+        (a, bytes)
+    }
+
     pub fn post(&self, path: &str, key: Option<&Key>, body: &Value, login: bool) -> Answer {
         self.count("POST");
         let a = self.api().post(path, key, body, login);

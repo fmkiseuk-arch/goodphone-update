@@ -6,16 +6,30 @@
 //! - `sales/snap.json` = `{ base, id, snap }`, `sales/admin.json` = `{ base, rev, values }`.
 //! - 큰 파일의 `base`·판이 `ver.json`과 다르거나 지금 서버 주소와 다르면 그 쪽은 없는 것으로 봐요.
 
-use crate::http::{shown, Answer, NOT_JSON_MESSAGE};
+use crate::extra::pct;
+use crate::http::{shown, Answer, Shown, NOT_JSON_MESSAGE};
 use crate::session::AppCore;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
+use std::collections::BTreeMap;
+use std::path::PathBuf;
 
 const VER: &str = "sales/ver.json";
 const SNAP: &str = "sales/snap.json";
 const ADMIN: &str = "sales/admin.json";
 const DATA_PATH: &str = "/api/v1/sales/data";
 const ADMIN_PATH: &str = "/api/v1/sales/admin";
+const FAV: &str = "sales/fav.json";
+/// 그림 하나의 한도(약속 0-2 `SALES_IMG_MAX`).
+const IMG_MAX: u64 = 2 * 1024 * 1024;
+/// 폰에 두는 그림 수. 넘으면 고친 때가 가장 오래된 것부터 지워요.
+const IMG_KEEP: usize = 300;
+const FAV_MAX: usize = 100;
+const FAV_TEXT_MAX: usize = 40;
+const FAV_BYTES_MAX: usize = 64 * 1024;
+const BAD_ASK: &str = "물어볼 값이 이상해요";
+const BAD_FAV: &str = "즐겨찾기를 저장하지 못했어요";
+const LOGIN_FIRST: &str = "로그인해 주세요";
 
 /// 받기 문제 하나. `status == None`은 서버에 닿지 않음(화면의 `salesErrorText`가 읽는 꼴).
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -148,7 +162,7 @@ impl AppCore {
         snap.num = file.id;
         admin.num = file.rev;
         let Some(key) = self.any_key() else {
-            return Synced { err: Some(SalesErr::new(Some(401), "unauthorized", "로그인해 주세요")), snap, admin };
+            return Synced { err: Some(SalesErr::new(Some(401), "unauthorized", LOGIN_FIRST)), snap, admin };
         };
         let mut err: Option<SalesErr> = None;
         let mut wrote = false;
@@ -222,5 +236,151 @@ impl AppCore {
         }
         out.insert("error".into(), r.err.map(|e| e.to_value()).unwrap_or(Value::Null));
         Value::Object(out)
+    }
+}
+
+/// 표준 base64(`A–Z a–z 0–9 + /`, `=` 채움).
+pub fn base64(bytes: &[u8]) -> String {
+    const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for c in bytes.chunks(3) {
+        let n = (u32::from(c[0]) << 16) | (u32::from(*c.get(1).unwrap_or(&0)) << 8) | u32::from(*c.get(2).unwrap_or(&0));
+        out.push(T[(n >> 18) as usize & 63] as char);
+        out.push(T[(n >> 12) as usize & 63] as char);
+        out.push(if c.len() > 1 { T[(n >> 6) as usize & 63] as char } else { '=' });
+        out.push(if c.len() > 2 { T[n as usize & 63] as char } else { '=' });
+    }
+    out
+}
+
+/// 앞 바이트로 본 그림 종류(JPEG·PNG·GIF·WEBP, 약속 1-5). 아니면 `None`.
+fn img_kind(b: &[u8]) -> Option<&'static str> {
+    if b.starts_with(&[0xFF, 0xD8, 0xFF]) {
+        Some("jpeg")
+    } else if b.starts_with(&[0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]) {
+        Some("png")
+    } else if b.starts_with(b"GIF87a") || b.starts_with(b"GIF89a") {
+        Some("gif")
+    } else if b.len() >= 12 && b.starts_with(b"RIFF") && &b[8..12] == b"WEBP" {
+        Some("webp")
+    } else {
+        None
+    }
+}
+
+fn data_url(b: &[u8]) -> Option<String> {
+    img_kind(b).map(|k| format!("data:image/{k};base64,{}", base64(b)))
+}
+
+/// 그림 번호: 소문자 16진 64자.
+fn img_ok(img: &str) -> bool {
+    img.len() == 64 && img.bytes().all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
+}
+
+/// 상세 종류마다 묻는 값 이름(약속 1-3, 이름 차례).
+fn detail_names(kind: &str) -> Option<&'static [&'static str]> {
+    match kind {
+        "plan" => Some(&["id"]),
+        "device" => Some(&["car", "code"]),
+        "wired" => Some(&["key", "wcar"]),
+        _ => None,
+    }
+}
+
+/// 즐겨찾기 목록 꼴: 배열 100개까지, 줄마다 `id` 글 40자까지 · `name` 글 1~40자 · `o` 객체, 전체 64KB까지.
+fn favs_ok(list: &Value) -> bool {
+    let Some(rows) = list.as_array() else { return false };
+    let text_ok = |v: Option<&Value>, min: usize| {
+        v.and_then(Value::as_str).is_some_and(|s| (min..=FAV_TEXT_MAX).contains(&s.chars().count()))
+    };
+    rows.len() <= FAV_MAX
+        && rows.iter().all(|r| text_ok(r.get("id"), 0) && text_ok(r.get("name"), 1) && r.get("o").is_some_and(Value::is_object))
+        && list.to_string().len() <= FAV_BYTES_MAX
+}
+
+impl AppCore {
+    /// 상세(요금제·단말·유선, 약속 1-3). 종류·묻는 값 이름이 약속 밖이거나 값이 비면 서버를 부르지 않고
+    /// `bad_request`. 답의 `detail`(없으면 `null`)을 줘요.
+    pub fn sales_detail(&self, kind: &str, params: &BTreeMap<String, String>) -> Result<Value, Shown> {
+        let names = detail_names(kind).ok_or_else(|| Shown::new("bad_request", BAD_ASK))?;
+        if params.len() != names.len() || names.iter().any(|n| params.get(*n).is_none_or(|v| v.is_empty())) {
+            return Err(Shown::new("bad_request", BAD_ASK));
+        }
+        let key = self.any_key().ok_or_else(|| Shown::new("unauthorized", LOGIN_FIRST))?;
+        let mut path = format!("/api/v1/sales/detail?kind={kind}");
+        for (k, v) in params {
+            path.push_str(&format!("&{k}={}", pct(v)));
+        }
+        let a = self.get(&path, Some(&key));
+        if a.ok() {
+            Ok(a.json.as_ref().and_then(|j| j.get("detail")).cloned().unwrap_or(Value::Null))
+        } else {
+            Err(shown(&a))
+        }
+    }
+
+    /// 그림 하나를 `data:image/…;base64,…` 주소로(화면의 CSP `img-src 'self' data:`를 바꾸지 않게). 폰에 있으면
+    /// 읽어서, 없으면 서버에서 받아 폰에 둬요. 404·그림이 아닌 답은 `None`, 닿지 않음은 `offline`.
+    pub fn sales_img(&self, img: &str) -> Result<Option<String>, Shown> {
+        if !img_ok(img) {
+            return Err(Shown::new("bad_request", "그림 번호가 이상해요"));
+        }
+        let name = format!("sales/img/{}/{img}", &img[..2]);
+        if let Some(url) = self.store().read_bytes(&name).as_deref().and_then(data_url) {
+            return Ok(Some(url));
+        }
+        let key = self.any_key().ok_or_else(|| Shown::new("unauthorized", LOGIN_FIRST))?;
+        let (a, bytes) = self.get_bytes(&format!("/api/v1/sales/img/{img}"), Some(&key), IMG_MAX);
+        match a.status {
+            Some(200) => {
+                let Some(b) = bytes.filter(|b| img_kind(b).is_some()) else { return Ok(None) };
+                if self.store().write_bytes(&name, &b).is_ok() {
+                    self.img_prune();
+                }
+                Ok(data_url(&b))
+            }
+            Some(404) => Ok(None),
+            _ => Err(shown(&a)),
+        }
+    }
+
+    /// 폰의 그림이 `IMG_KEEP`개를 넘으면 고친 때가 가장 오래된 것부터 지워요.
+    fn img_prune(&self) {
+        let root = self.store().dir().join("sales/img");
+        let mut files: Vec<(std::time::SystemTime, PathBuf)> = std::fs::read_dir(&root)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .flat_map(|d| std::fs::read_dir(d.path()).into_iter().flatten().flatten())
+            .filter(|f| img_ok(&f.file_name().to_string_lossy()))
+            .filter_map(|f| Some((f.metadata().ok()?.modified().ok()?, f.path())))
+            .collect();
+        if files.len() <= IMG_KEEP {
+            return;
+        }
+        files.sort();
+        let extra = files.len() - IMG_KEEP;
+        for (_, p) in files.into_iter().take(extra) {
+            let _ = std::fs::remove_file(p);
+        }
+    }
+
+    /// 이 폰의 즐겨찾기(없거나 깨졌으면 `[]`).
+    pub fn sales_favs(&self) -> Value {
+        match self.store().read::<Value>(FAV) {
+            Ok(Some(v)) if v.is_array() => v,
+            _ => json!([]),
+        }
+    }
+
+    /// 즐겨찾기 목록을 통째로 저장하고 저장한 목록을 돌려줘요.
+    pub fn sales_favs_put(&self, list: &Value) -> Result<Value, Shown> {
+        if !favs_ok(list) {
+            return Err(Shown::new("bad_request", BAD_FAV));
+        }
+        self.store()
+            .write(FAV, list)
+            .map_err(|_| Shown::new("storage", "폰에 저장하지 못했어요. 저장 공간을 확인해 주세요"))?;
+        Ok(list.clone())
     }
 }

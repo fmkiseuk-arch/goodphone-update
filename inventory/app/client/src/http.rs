@@ -168,6 +168,24 @@ impl Api {
         self.finish_with(req.call(), SALES_BODY_MAX)
     }
 
+    /// 바이트 답(상담 그림): 사진 쪽 시간(120초). 200이면 몸을 `limit`까지 바이트로 읽어요(넘거나 못 읽으면 `None`,
+    /// `Answer.json`은 `None`). 200이 아니면 `get`처럼 몸을 JSON으로 읽고 바이트는 `None`.
+    pub fn get_bytes(&self, path: &str, key: Option<&Key>, limit: u64) -> (Answer, Option<Vec<u8>>) {
+        let mut req = self.photo_agent.get(&self.url(path)).header("X-Gp-App-Version", APP_VERSION);
+        if let Some(k) = key {
+            req = req.header("Authorization", format!("Bearer {}", k.0));
+        }
+        match req.call() {
+            Ok(mut resp) if resp.status().as_u16() == 200 => {
+                let at_phone_ms = self.clock.now_ms();
+                let (epoch, now_ms) = gp_heads(&resp);
+                let bytes = resp.body_mut().with_config().limit(limit).read_to_vec().ok();
+                (Answer { status: Some(200), json: None, epoch, now_ms, at_phone_ms }, bytes)
+            }
+            other => (self.finish(other), None),
+        }
+    }
+
     /// `login: true`면 요청 시간을 로그인 시간(60초)으로 늘려요.
     pub fn post(&self, path: &str, key: Option<&Key>, body: &Value, login: bool) -> Answer {
         let mut req = self
@@ -207,9 +225,7 @@ impl Api {
         };
         let at_phone_ms = self.clock.now_ms();
         let status = resp.status().as_u16();
-        let head = |name: &str| resp.headers().get(name).and_then(|v| v.to_str().ok()).map(|s| s.trim().to_string());
-        let epoch = head("x-gp-epoch").filter(|s| !s.is_empty());
-        let now_ms = head("x-gp-now").and_then(|s| s.parse::<i64>().ok());
+        let (epoch, now_ms) = gp_heads(&resp);
         let json = resp
             .body_mut()
             .with_config()
@@ -223,6 +239,12 @@ impl Api {
             });
         Answer { status: Some(status), json, epoch, now_ms, at_phone_ms }
     }
+}
+
+/// 우리 서버의 두 머리글 `X-Gp-Epoch`·`X-Gp-Now`.
+fn gp_heads(resp: &ureq::http::Response<ureq::Body>) -> (Option<String>, Option<i64>) {
+    let head = |name: &str| resp.headers().get(name).and_then(|v| v.to_str().ok()).map(|s| s.trim().to_string());
+    (head("x-gp-epoch").filter(|s| !s.is_empty()), head("x-gp-now").and_then(|s| s.parse::<i64>().ok()))
 }
 
 /// 보내기 대기의 답 나누기 결과.

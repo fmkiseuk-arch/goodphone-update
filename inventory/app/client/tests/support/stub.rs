@@ -30,6 +30,10 @@ impl Reply {
     pub fn text(status: u16, ctype: &str, body: &str) -> Reply {
         Reply { status, headers: vec![("Content-Type".into(), ctype.into())], body: body.as_bytes().to_vec(), delay_ms: 0 }
     }
+    /// 바이트 그대로의 답(그림 등).
+    pub fn bytes(status: u16, ctype: &str, bytes: Vec<u8>) -> Reply {
+        Reply { status, headers: vec![("Content-Type".into(), ctype.into())], body: bytes, delay_ms: 0 }
+    }
     pub fn epoch(self, e: &str) -> Reply {
         self.header("X-Gp-Epoch", e)
     }
