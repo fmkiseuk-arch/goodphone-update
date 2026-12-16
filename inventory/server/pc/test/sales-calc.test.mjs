@@ -740,3 +740,311 @@ describe('유선 도우미', () => {
     assert.equal(calc.combAmt(D, S), 11550);
   });
 });
+
+/* ---------- Task 9: 화면 칸 상태(form) · 이어서 상담(nextSale). 기대 글은 사본 csFill·render0·syncComb의 글 그대로 ---------- */
+const TODAY = '2026-12-16';
+const F_IDS = ['sk', 'car', 'wcar', 'wcarX', 'typ', 'devq', 'color', 'plan', 'benefit', 'pbenefit', 'chg', 'ins', 'a1', 'a2', 'a3', 'inet', 'onestop',
+  'inetX', 'inetXFee', 'tvX', 'tvXFee', 'comb', 'combC', 'combX', 'tv', 'stb', 'tv2', 'stb2', 'wx', 'card', 'cardSel', 'cardTier', 'cardAmt', 'dcT',
+  'supX', 'dcM', 'extOn', 'ext', 'pay', 'pre', 'rest', 'mons', 'csComb', 'csLines', 'csCombC', 'csCombAmt', 'chPlan', 'chBen', 'chPlanD', 'chPlan2',
+  'chBen2', 'chPlanD2', 'chInet', 'chWdI', 'chTv', 'chWdT', 'chTv2', 'chWdT2', 'chWxFee', 'chWx', 'chWdX', 'chComb', 'chCombC', 'chWdC'];
+const NOTE_IDS = ['supNote', 'insNote', 'combNote', 'csCombNote', 'chPlanNote', 'chPlanNote2', 'chAddNote', 'chWNote'];
+/* 지어낸 자료 + 새 상태에서 시작해 걸음마다 apply → 그리기(quote·consult) 차례 그대로 */
+function fresh(over, steps, admin) {
+  const D = calc.prepare(structuredClone(FX.snap), admin || FX.admin);
+  const S = calc.settle(D, Object.assign(calc.newState(), over || {}));
+  const draw = () => {
+    if (S.mode === 'w') { const W = calc.quoteWired(D, S); calc.consultWired(D, S, W, TODAY); return W; }
+    const Q = calc.quote(D, S); calc.consult(D, S, Q, TODAY); return Q;
+  };
+  let QW = draw();
+  for (const [id, v] of steps || []) { calc.apply(D, S, id, v); QW = draw(); }
+  return { D, S, QW, F: calc.form(D, S, QW, TODAY) };
+}
+const MOB = { devc: 'SM-S931N' };
+describe('form', () => {
+  test('모양: 칸마다 show·off는 참/거짓, value가 있고, opts = choices, note 여덟 칸은 글', () => {
+    const { D, S, QW } = fresh(MOB);
+    const before = JSON.stringify(S);
+    const F = calc.form(D, S, QW, TODAY);
+    assert.equal(JSON.stringify(S), before, 'form은 S를 고치지 않아요');
+    for (const k of F_IDS) {
+      assert.equal(typeof F.show[k], 'boolean', 'show.' + k);
+      assert.equal(typeof F.off[k], 'boolean', 'off.' + k);
+      assert.ok(k in F.value, 'value.' + k);
+    }
+    for (const k of NOTE_IDS) assert.equal(typeof F.note[k], 'string', 'note.' + k);
+    assert.deepEqual(F.opts, calc.choices(D, S));
+    assert.ok(Array.isArray(F.chAdd));
+    assert.equal(typeof F.chWxName, 'string');
+    assert.equal(F.extOn, true);
+    assert.equal(F.supOv, false);
+  });
+  test('모드별 칸 (사본 data-m)', () => {
+    const m = fresh(MOB).F;
+    assert.equal(m.show.benefit, true);
+    for (const k of ['pbenefit', 'inet', 'wcar']) assert.equal(m.show[k], false, k);
+    const s = fresh({ mode: 's' }).F;
+    assert.equal(s.show.pbenefit, true);
+    for (const k of ['benefit', 'card']) assert.equal(s.show[k], false, k);
+    const w = fresh({ mode: 'w', wcar: 'SKB', inet: 'skb-i500' }).F;
+    for (const k of ['inet', 'wcar', 'wx']) assert.equal(w.show[k], true, k);
+    for (const k of ['plan', 'dcT']) assert.equal(w.show[k], false, k);
+  });
+  test('공시/선약: 공시지원금 칸 ↔ 선약 개월 칸', () => {
+    const g = fresh(MOB).F;
+    assert.equal(g.show.supX, true);
+    assert.equal(g.show.dcM, false);
+    assert.equal(g.value.dcT, '공시');
+    const s = fresh(MOB, [['dcT', '선']]).F;
+    assert.equal(s.show.supX, false);
+    assert.equal(s.show.dcM, true);
+    assert.equal(s.value.dcT, '선');
+    assert.equal(s.value.dcM, '24');
+  });
+  test('현금이면 선납 칸은 현금가로 막고 잔여 0, 할부면 직접 적고 잔여 = 할부원금', () => {
+    const c = fresh(MOB);
+    assert.equal(c.F.off.pre, true);
+    assert.equal(c.F.value.pre, calc.won(c.QW.sel.cash));
+    assert.equal(c.F.value.rest, '0');
+    assert.equal(c.F.show.mons, false);
+    assert.equal(c.F.off.rest, true);
+    const h = fresh(MOB, [['pay', '할부']]);
+    assert.equal(h.F.off.pre, false);
+    assert.equal(h.F.value.rest, calc.won(h.QW.sel.P));
+    assert.equal(h.F.show.mons, true);
+    assert.equal(h.F.value.mons, '24');
+  });
+  test('카드: 없음이면 카드 칸 숨김, 제휴카드면 카드·금액 칸', () => {
+    const n = fresh(MOB).F;
+    for (const k of ['cardSel', 'cardTier', 'cardAmt']) assert.equal(n.show[k], false, k);
+    const p = fresh(MOB, [['card', '제휴카드']]);
+    assert.equal(p.F.show.cardSel, true);
+    assert.equal(p.F.show.cardAmt, true);
+    assert.equal(p.F.value.cardAmt, calc.won(p.S.cardAmt));
+    assert.equal(p.F.value.cardSel, p.S.cardIdx);
+    assert.equal(p.F.show.cardTier, true, '실적 구간이 있는 카드');
+    const q = fresh(MOB, [['card', '제휴카드'], ['cardSel', '102']]).F;
+    assert.equal(q.show.cardTier, false, '실적 구간이 없는 카드');
+    assert.deepEqual(q.opts.cardTier, []);
+  });
+  test('공시를 고치면 빨간 표시 + 자동 값 안내', () => {
+    const { F } = fresh(MOB, [['supX', '300000']]);
+    assert.equal(F.supOv, true);
+    assert.equal(F.value.supX, '300,000');
+    assert.ok(F.note.supNote.startsWith('고친 값 · 자동 '), F.note.supNote);
+    assert.ok(F.note.supNote.endsWith('원 (칸을 비우면 되돌아가요)'));
+    assert.equal(fresh(MOB).F.note.supNote, '');
+    const hid = fresh(MOB, [['supX', '300000'], ['dcT', '선']]).F;
+    assert.equal(hid.supOv, true);
+    assert.equal(hid.note.supNote, '', '선약이면 공시 안내 칸은 숨어요');
+  });
+  test('추가지원금을 끄면 0', () => {
+    const { F } = fresh(MOB, [['extOn', null]]);
+    assert.equal(F.extOn, false);
+    assert.equal(F.value.ext, '0');
+    const { D, S } = fresh(MOB, [['extOn', null]]);
+    S.ext = 12345;
+    assert.equal(calc.form(D, S, null, TODAY).value.ext, '0', '꺼져 있으면 늘 0');
+  });
+  test('단말·요금제 칸 값', () => {
+    const { D, S, F } = fresh(MOB);
+    const hit = calc.findDevices(D, S, '').find(x => x.v === F.value.devq);
+    assert.ok(hit && hit.v.includes('SM-S931N'), F.value.devq);
+    assert.equal(F.value.benefit, String(S.plan));
+    assert.ok(F.opts.plan.some(o => o[0] === F.value.plan), F.value.plan);
+    assert.equal(F.off.ins, false);
+    const e = fresh({}).F;
+    assert.equal(e.off.ins, true, '단말이 없으면 보험 칸은 막혀요');
+    assert.equal(e.value.devq, '');
+    assert.equal(e.value.plan, '');
+    assert.equal(e.value.supX, '');
+  });
+  test('변경 계획(모바일): 안내 글 · 2차 줄 · 해지 줄', () => {
+    const a = fresh(MOB);
+    assert.equal(a.F.note.chPlanNote, '안내장 기준 요금제 185일 유지 → 2027년 6월 19일 이후 변경 가능');
+    assert.equal(a.F.value.chPlanD, '2027-06-19');
+    assert.equal(a.F.show.chPlan2, false);
+    assert.equal(a.F.off.chBen, true);
+    assert.equal(a.F.note.chPlanNote2, '');
+    const base = a.F.opts.chPlan[1][0];
+    const b = fresh(MOB, [['chPlan', base]]).F;
+    assert.equal(b.show.chPlan2, true);
+    assert.equal(b.off.chBen, false);
+    assert.equal(b.off.chPlanD2, true);
+    assert.equal(b.note.chPlanNote2, '두 번 바꿀 때만 고르세요 (예: 유지일 뒤 중간 요금제 → 나중에 더 낮은 요금제)');
+    assert.ok(b.value.chBen !== '' && b.opts.chBen.some(o => o[0] === b.value.chBen), b.value.chBen);
+    const c = fresh(MOB, [['chPlan', base], ['chPlan2', base]]).F;
+    assert.equal(c.off.chPlanD2, false);
+    assert.equal(c.note.chPlanNote2, '2차 변경일을 골라 주세요');
+    const early = fresh(MOB, [['chPlanD', '2027-01-01']]).F;
+    assert.ok(early.note.chPlanNote.endsWith(' · 고른 날짜가 유지일보다 빨라요'));
+    const a1 = a.F.opts.a1.find(o => o[0])[0];
+    const { S, F } = fresh(MOB, [['a1', a1], ['a2', ''], ['a3', '']]);
+    assert.ok(S.a1 && S.ins, '부가1·보험이 있어야 이 시험이 봐요');
+    assert.equal(F.chAdd.length, 2);
+    assert.deepEqual(F.chAdd.map(r => [r[0], r[1], r[2], r[4], r[5]]), [['a1', '부가1', S.a1, false, '2027-03-19'], ['ins', '보험', S.ins, false, '2027-03-19']]);
+    assert.equal(F.note.chAddNote, '해지일 기본 = 안내장 기준 93일 → 2027년 3월 19일 · 줄마다 바꿀 수 있어요');
+    const off = fresh(MOB, [['a1', a1], ['a2', ''], ['a3', ''], ['chOff', ['a1', true]], ['chOffD', ['a1', '2027-01-05']]]).F;
+    assert.deepEqual(off.chAdd[0].slice(4), [true, '2027-01-05']);
+    assert.ok(off.note.chAddNote.endsWith(' · 유지일보다 빠른 날짜가 있어요'));
+  });
+  test('결합 상담 칸: 회선 칸은 회선 조건이 있는 결합만, 조건 칸은 줄이 둘 이상일 때만', () => {
+    const n = fresh(MOB).F;
+    assert.equal(n.show.csLines, false);
+    assert.equal(n.show.csCombC, false);
+    assert.equal(n.note.csCombNote, '');
+    const y = fresh(MOB, [['csComb', '요즘가족결합']]).F;
+    assert.equal(y.show.csLines, true);
+    assert.equal(y.value.csLines, '2');
+    assert.ok(y.note.csCombNote.includes(' — '), y.note.csCombNote);
+  });
+  test('유선: 기타 통신사 칸 · 조건 칸 · 추가판매 줄 · 변경일 칸', () => {
+    const e = fresh({ mode: 'w', wcar: 'ETC' }).F;
+    for (const k of ['inetX', 'tvX', 'wcarX', 'combX', 'inetXFee', 'tvXFee']) assert.equal(e.show[k], true, k);
+    for (const k of ['inet', 'tv', 'stb', 'comb', 'combC']) assert.equal(e.show[k], false, k);
+    const one = fresh({ mode: 'w', wcar: 'SKB', inet: 'skb-i1g', comb: '인터넷 30%결합' }).F;
+    assert.equal(one.show.combC, false);
+    assert.equal(one.show.inetX, false);
+    const two = fresh({ mode: 'w', wcar: 'SKB', inet: 'skb-i500', comb: '온가족할인' }).F;
+    assert.equal(two.show.combC, true);
+    assert.equal(two.note.combNote, '조건을 골라야 할인이 계산되고 접수돼요 (2가지)');
+    const w = fresh({ mode: 'w', wcar: 'SKB', inet: 'skb-i500' });
+    assert.equal(w.F.value.typ, '단품');
+    for (const k of ['chWxFee', 'chWx', 'chWdX']) assert.equal(w.F.show[k], false, k);
+    const lateOff = fresh({ mode: 'w', wcar: 'SKB', inet: 'skb-i500' }, [['chWdT', '2027-01-02']]).F;
+    assert.ok(!lateOff.note.chWNote.includes('빠른'), '바꾸지 않는 칸의 날짜는 보지 않아요');
+    assert.equal(fresh({ mode: 'w', wcar: 'SKB', inet: 'skb-i500' }, [['chComb', '온가족할인']]).F.show.chCombC, true);
+    assert.equal(fresh({ mode: 'w', wcar: 'SKB', inet: 'skb-i500' }, [['chComb', '인터넷 30%결합']]).F.show.chCombC, false);
+    assert.equal(w.F.off.chWdI, true);
+    assert.equal(w.F.value.chWdI, '2027-12-21');
+    assert.equal(w.F.off.stb, true);
+    assert.equal(w.F.note.chWNote, '변경일 기본 = 안내장 기준 370일 → 2027년 12월 21일 · 항목마다 바꿀 수 있어요');
+    const x = fresh({ mode: 'w', wcar: 'SKB', inet: 'skb-i500', wx: '공유기' }, [['chInet', 'skb-i1g'], ['chWdI', '2027-02-01']]).F;
+    for (const k of ['chWxFee', 'chWx', 'chWdX']) assert.equal(x.show[k], true, k);
+    assert.equal(x.chWxName, '공유기');
+    assert.equal(x.off.chWdI, false);
+    assert.equal(x.off.chWdX, true);
+    assert.ok(x.note.chWNote.endsWith(' · 유지일보다 빠른 날짜가 있어요'));
+    const lg = fresh({ mode: 'w', wcar: 'LGUPLUS', inet: 'lg-i500' }).F;
+    assert.equal(lg.note.chWNote, '안내장 탭 인터넷TV 유지일이 비어 있어요. 변경일을 직접 골라 주세요');
+    assert.equal(lg.value.chWdI, '');
+  });
+  test('결합 안내: 연계 모바일 요금으로 자동 고른 조건이면 그 말을 붙이고, 직접 고르면 떼요', () => {
+    const a = fresh({ mode: 'w', wcar: 'SKB', inet: 'skb-i500', comb: '온가족할인', mobFee: 50000 });
+    assert.equal(a.S.combC, '1');
+    assert.equal(a.F.note.combNote, '모바일 월 22,000 이상 / 모바일 3300 (연계 모바일 월 50,000원 기준 자동)');
+    const b = fresh({ mode: 'w', wcar: 'SKB', inet: 'skb-i500', comb: '온가족할인', mobFee: 50000 }, [['combC', '0']]).F;
+    assert.equal(b.note.combNote, '모바일 월 22,000 미만');
+  });
+  test('결합 목록이 비면 안내 (기타 통신사는 빼고)', () => {
+    const none = Object.assign({}, FX.admin, { combos: [] });
+    assert.equal(fresh({ mode: 'w', wcar: 'SKB', inet: 'skb-i500' }, [], none).F.note.combNote, '결합 목록이 비어 있어요. 관리 화면 [결합]이나 관리 시트 결합 탭에 넣어 주세요');
+    assert.equal(fresh({ mode: 'w', wcar: 'ETC' }, [], none).F.note.combNote, '');
+    assert.equal(fresh(MOB, [], none).F.note.csCombNote, '결합 목록이 비어 있어요 (관리 시트 결합 탭)');
+  });
+  test('보험 안내 칸은 사본처럼 늘 숨김(빈 글)', () => {
+    const { S, F } = fresh(MOB);
+    assert.ok(S.ins);
+    assert.equal(F.note.insNote, '');
+    assert.equal(fresh({}).F.note.insNote, '');
+  });
+  test('draw_cycle_is_fast: 단말·요금제를 바꿔 가며 한 바퀴 200번 평균 100ms 아래', () => {
+    const D = calc.prepare(structuredClone(FX.snap), FX.admin);
+    const S = calc.settle(D, calc.newState());
+    const devs = calc.findDevices(D, S, '').slice(0, 12).map(x => x.v);
+    assert.ok(devs.length >= 3);
+    const t0 = performance.now();
+    for (let i = 0; i < 200; i++) {
+      calc.apply(D, S, 'devq', devs[i % devs.length]);
+      const ch = calc.choices(D, S);
+      if (i % 3 === 1 && ch.plan.length > 1) calc.apply(D, S, 'plan', ch.plan[ch.plan.length - 1][0]);
+      calc.settle(D, S);
+      const Q = calc.quote(D, S);
+      calc.compare3(D, S, Q);
+      calc.consult(D, S, Q, TODAY);
+      calc.form(D, S, Q, TODAY);
+    }
+    const avg = (performance.now() - t0) / 200;
+    assert.ok(avg < 100, `한 바퀴 평균 ${avg.toFixed(1)}ms`);
+  });
+});
+
+describe('nextSale', () => {
+  test('모바일 → 유선: 앞 단말·요금을 연계 값으로, 색상 칸에 모델명, 상담 칸은 비움', () => {
+    const { D, S, Q } = play(caseIn('m_cash_gongsi'));
+    S.chPlan = 'x'; S.pre = 5;
+    assert.equal(calc.nextSale(D, S, Q, 'w'), S);
+    assert.equal(S.mode, 'w');
+    assert.equal(S.mob, Q.cur.code);
+    assert.equal(S.mobFee, Q.cur.fee);
+    assert.equal(S.color, S.mob);
+    assert.equal(S.devc, '');
+    assert.equal(S.chPlan, '');
+    assert.equal(S.pre, 0);
+    assert.equal(S.plan, null);
+  });
+  test('모바일 → 세컨: 모단말 요금제를 세컨 혜택 칸에, 색상은 비움', () => {
+    const { D, S, Q } = play(caseIn('m_cash_gongsi'));
+    S.color = '블랙';
+    calc.nextSale(D, S, Q, 's');
+    assert.equal(S.mode, 's');
+    assert.equal(S.pbenefit, Q.cur.plan);
+    assert.equal(S.color, '');
+    assert.equal(S.mob, Q.cur.code);
+  });
+  test('세컨 혜택 칸은 모바일에서 넘어올 때만', () => {
+    const { D, S } = play(caseIn('m_cash_gongsi'));
+    S.mode = 's';
+    calc.nextSale(D, S, { cur: { plan: '앞 요금제', code: 'X', fee: 1 } }, 's');
+    assert.equal(S.pbenefit, '');
+    assert.equal(S.mob, '', '세컨에서 넘어오면 연계 값을 새로 잡지 않아요(clearSale은 두고)');
+  });
+  test('Q가 없으면 연계 값은 빈 값', () => {
+    const { D, S } = play(caseIn('m_cash_gongsi'));
+    S.mob = 'OLD'; S.mobFee = 1;
+    calc.nextSale(D, S, null, 'w');
+    assert.equal(S.mob, '');
+    assert.equal(S.mobFee, 0);
+  });
+  test('세컨에서 이어 가면 앞 연계 값은 그대로', () => {
+    const { D, S, Q } = play(caseIn('m_cash_gongsi'));
+    calc.nextSale(D, S, Q, 's');
+    const mob = S.mob;
+    calc.nextSale(D, S, calc.quote(D, S), 'w');
+    assert.equal(S.mob, mob);
+    assert.equal(S.color, mob);
+  });
+});
+
+describe('판매구분 바꾸기의 색상 칸 (사본 applyMode)', () => {
+  test('유선으로 가면 빈 색상 칸에 연계 모델명, 돌아오면 비움. 색상 이름은 유선에서 모델명으로 바뀌어요', () => {
+    const { D, S } = fresh(MOB);
+    S.mob = 'SM-X';
+    calc.apply(D, S, 'sk', 'w');
+    assert.equal(S.color, 'SM-X');
+    calc.apply(D, S, 'sk', 'm');
+    assert.equal(S.color, '');
+    S.color = '직접 적은 글';
+    calc.apply(D, S, 'sk', 'w');
+    assert.equal(S.color, '직접 적은 글');
+    calc.apply(D, S, 'sk', 's');
+    assert.equal(S.color, '');
+    const name = Object.values(D.adm.colors).flat()[0];
+    assert.ok(name, '지어낸 자료에 색상 이름이 있어야 해요');
+    S.color = name;
+    calc.apply(D, S, 'sk', 'w');
+    assert.equal(S.color, 'SM-X');
+    S.color = name;
+    calc.apply(D, S, 'sk', 'm');
+    assert.equal(S.color, name);
+    S.color = '직접 적은 글';
+    calc.apply(D, S, 'sk', 's');
+    assert.equal(S.color, '직접 적은 글', '유선이 끼지 않으면 그대로');
+    S.mob = name;
+    calc.apply(D, S, 'sk', 'w');
+    assert.equal(S.color, '직접 적은 글');
+    S.color = name;
+    calc.apply(D, S, 'sk', 'm');
+    assert.equal(S.color, '', '연계 모델명과 같으면 색상 이름이어도 비움');
+  });
+});
