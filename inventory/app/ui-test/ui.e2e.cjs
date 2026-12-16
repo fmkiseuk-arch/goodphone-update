@@ -22,6 +22,11 @@ const FAKE = fs.readFileSync(path.join(__dirname, 'fake-tauri.js'), 'utf8');
 const SALES = JSON.parse(fs.readFileSync(path.join(__dirname, '..', '..', 'server', 'pc', 'test', 'sales-fixture.json'), 'utf8'));
 const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8' };
 const BAD = '<img src=x onerror=window.__gp_pwned=1>';
+// 지어낸 자료의 색상 그림 번호('img-1')는 64자 번호 꼴이 아니라 Rust(와 가짜 타우리)가 거절해요. 앱 시험에서만 번호 꼴로 바꿔요.
+const SNAP = JSON.parse(JSON.stringify(SALES.snap));
+for (const list of Object.values(SNAP.colors || {})) {
+  for (const c of list) if (c[1]) c[1] = String(c[1]).replace(/\D/g, '').repeat(64).slice(0, 64);
+}
 const WAITING = '로그인하는 중이에요. 같은 매장 폰이 같이 로그인하면 차례로 해서 1분까지 걸릴 수 있어요.';
 
 class StepError extends Error {}
@@ -66,7 +71,7 @@ async function main() {
     // 상담 자료(판매 ①): PC 시험과 같은 지어낸 자료 묶음·관리 값을 가짜 타우리가 줘요.
     await context.addInitScript((d) => {
       window.__gp_sales = d;
-    }, { snap: SALES.snap, admin: SALES.admin });
+    }, { snap: SNAP, admin: SALES.admin });
     const page = await context.newPage();
     page.on('pageerror', (e) => errors.push(`pageerror: ${e.message}`));
 
@@ -770,6 +775,68 @@ async function main() {
     check((await devq.inputValue()) === '', `새 상담인데 단말 칸이 '${await devq.inputValue()}'예요`);
     check((await page.locator('#csResult .cs-empty').textContent()) === '단말을 검색해서 골라 주세요.', '새 상담 결과 글이 달라요');
     check(await csBand.isHidden(), '새 상담인데 월 합계 띠가 보여요');
+    await clean(step);
+
+    step = '30. consult info: 단말 사진 · 요금제 · 유선 · 카드 정보';
+    await open('home');
+    await visible('inv-home');
+    await button('상담').click();
+    await visible('inv-consult');
+    await page.locator('#car').selectOption('SKT');
+    await devq.click();
+    await devq.pressSequentially('S25');
+    await page.locator('#inv-consult .cs-list .cs-list-item', { hasText: '갤럭시 S25 256G' }).first().click();
+    const IMG1 = '1'.repeat(64);
+    const imgCalls = async (img) => (await calls()).filter((c) => c.name === 'inv_sales_img' && c.args.img === img).length;
+    const pic = page.locator('#csInfo .cs-dev .cs-pic img');
+    await page.waitForFunction(() => {
+      const i = document.querySelector('#csInfo .cs-dev .cs-pic img');
+      return !!i && !i.hidden && i.src.startsWith('data:image/png;base64,') && i.complete && i.naturalWidth > 0;
+    });
+    check((await imgCalls(IMG1)) === 1, `단말 사진을 ${await imgCalls(IMG1)}번 불렀어요`);
+    const colBtns = page.locator('#csInfo .cs-col button');
+    check((await colBtns.count()) === 2, `색상 단추가 ${await colBtns.count()}개예요`);
+    check((await colBtns.nth(0).getAttribute('aria-pressed')) === 'true', '첫째 색이 골라져 있지 않아요');
+    await colBtns.nth(1).click();
+    await page.locator('#csInfo .cs-dev .noimg').waitFor();
+    check((await pic.count()) === 0, '둘째 색(사진 없음)인데 첫째 사진이 남았어요');
+    check((await colBtns.nth(1).getAttribute('aria-pressed')) === 'true', '둘째 색이 골라지지 않았어요');
+    await colBtns.nth(0).click();
+    await pic.waitFor();
+    await page.locator('#pay').selectOption('할부');
+    await page.locator('#pay').selectOption('현금');
+    await pic.waitFor();
+    check((await imgCalls(IMG1)) === 1, `현금↔할부 뒤 같은 사진을 ${await imgCalls(IMG1)}번 불렀어요`);
+    const csPi = page.locator('#csInfo .cs-pi');
+    await csPi.locator('.pch').first().waitFor();
+    check((await csPi.locator('.pch strong').first().textContent()) === '통화', '요금제 정보 첫 줄이 통화가 아니에요');
+    check((await csPi.locator('.ptx').first().textContent()).startsWith(`${BAD}요금제 안내 첫 줄`), '요금제 설명 글이 글자 그대로가 아니에요');
+    await page.locator('#card').selectOption('제휴카드');
+    if (!(await page.locator('#cardSel').inputValue())) {
+      const cardVals = await page.locator('#cardSel option').evaluateAll((os) => os.map((o) => o.value).filter(Boolean));
+      await page.locator('#cardSel').selectOption(cardVals[0]);
+    }
+    const csCard = page.locator('#csInfo .cs-card');
+    await csCard.waitFor();
+    const cardUrl = await csCard.locator('.cs-url').textContent();
+    check(cardUrl.startsWith('https://example.com/'), `카드 신청 주소: ${cardUrl}`);
+    check((await csCard.locator('a').count()) === 0, '카드 주소가 링크예요');
+    await csCard.getByRole('button', { name: '주소 복사', exact: true }).click();
+    await csCard.locator('[role="status"]', { hasText: '복사했어요' }).waitFor();
+    const urlShare = (await calls()).filter((c) => c.name === 'plugin:boxscan|share').pop();
+    check(urlShare && urlShare.args.text === cardUrl && urlShare.args.copy === true, `주소 복사: ${urlShare && JSON.stringify(urlShare.args)}`);
+    // 폰 너비(390)에서 카드 줄이 붙은 월 납부 표가 화면을 옆으로 밀지 않아요(표만 옆으로 밀려요).
+    const wide = page.viewportSize();
+    await page.setViewportSize({ width: 390, height: 844 });
+    const hOver = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+    await page.setViewportSize(wide);
+    check(hOver <= 0, `폰 너비에서 화면이 옆으로 ${hOver}px 넘쳐요`);
+    await page.locator('#sk').selectOption('w');
+    const inetVals = await page.locator('#inet option').evaluateAll((os) => os.map((o) => o.value).filter(Boolean));
+    await page.locator('#inet').selectOption(inetVals[0]);
+    await page.locator('#csInfo .cs-pi .wit .ptx').first().waitFor();
+    check((await page.locator('#csInfo .cs-pi h4').first().textContent()) === '인터넷·TV 상품 정보', '유선 정보 제목이 달라요');
+    check((await page.locator('#csInfo .cs-pi .wit .ptx').first().textContent()).endsWith(' 안내'), '인터넷 상품 설명이 없어요');
     await clean(step);
 
     step = '28b. consult inputs: 받은 자료가 없으면 까닭 글만';

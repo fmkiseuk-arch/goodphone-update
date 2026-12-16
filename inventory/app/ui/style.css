@@ -278,7 +278,7 @@ button.toggle.on { background: var(--primary); color: var(--primary-text); borde
 .cs-chrow input[type="date"] { padding: 6px 8px; border: 1px solid var(--line); border-radius: 8px; }
 /* 결과: 견적 칸 · 월 납부 표 · 3사 비교 · 단추 줄 · 맨 아래 월 합계 띠 */
 #inv-consult .sub { color: var(--muted); font-size: 14px; }
-.cs-result { display: grid; gap: 12px; margin: 0 0 12px; word-break: keep-all; overflow-wrap: anywhere; }
+.cs-result { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; margin: 0 0 12px; word-break: keep-all; overflow-wrap: anywhere; }
 .cs-result > section { padding: 12px 14px; background: var(--card); border: 1px solid var(--line); border-radius: 12px; }
 .cs-result h3 { margin: 0 0 6px; font-size: 16px; }
 .cs-result .dev { font-size: 18px; font-weight: 700; }
@@ -337,3 +337,36 @@ button.toggle.on { background: var(--primary); color: var(--primary-text); borde
   box-shadow: 0 -4px 14px rgba(23, 32, 46, 0.2);
 }
 .cs-band strong { color: #ffe27a; }
+/* 상담 정보 칸(판매 ① 3D Task 7): 단말 사진·색상 · 요금제 · 유선 · 카드. 폰 너비에서 한 줄로 쌓아요. */
+.cs-info { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; margin: 0 0 12px; word-break: keep-all; overflow-wrap: anywhere; }
+.cs-info > section, .cs-info > p { margin: 0; padding: 12px 14px; background: var(--card); border: 1px solid var(--line); border-radius: 12px; }
+.cs-info h4 { margin: 0 0 6px; font-size: 16px; }
+.cs-dev { display: flex; gap: 12px; align-items: flex-start; }
+.cs-dev > div:last-child { min-width: 0; }
+.cs-pic { flex: 0 0 96px; }
+.cs-pic img { width: 96px; height: 96px; object-fit: contain; display: block; }
+.cs-pic .noimg { width: 96px; height: 96px; display: flex; align-items: center; justify-content: center; background: var(--bg); color: var(--muted); font-size: 13px; border-radius: 8px; text-align: center; }
+.cs-dev .dev { font-size: 18px; font-weight: 700; }
+.cs-col { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+.cs-col button { padding: 8px 12px; font-size: 15px; }
+.cs-col button.on { border-color: var(--primary); color: var(--primary); font-weight: 600; }
+.cs-pi .pi { border-top: 1px solid var(--line); padding: 8px 0; }
+.cs-pi .pt { font-weight: 600; margin-bottom: 4px; }
+.cs-pi .pch { display: flex; flex-wrap: wrap; gap: 4px 12px; font-size: 15px; }
+.ptx, .cs-ben { white-space: pre-line; font-size: 14px; margin-top: 4px; }
+.wit { padding: 4px 0; }
+.wl { display: flex; flex-wrap: wrap; gap: 6px; align-items: baseline; }
+.wt { color: var(--muted); font-size: 13px; }
+.wch { color: var(--primary); font-size: 13px; }
+.cs-cardb { display: flex; gap: 10px; align-items: center; margin-bottom: 8px; }
+.cs-cardb img { width: 72px; height: auto; display: block; }
+.cs-card .brk { grid-template-columns: max-content minmax(0, 1fr); }
+.cs-card .brk .n { white-space: normal; }
+.cs-online { text-align: left; }
+.cs-online button { padding: 6px 10px; font-size: 14px; }
+.cs-url { word-break: break-all; }
+.cs-qr { display: flex; flex-wrap: wrap; gap: 12px; margin: 8px 0; }
+.cs-qr figure { margin: 0; text-align: center; }
+.cs-qr img { width: 96px; height: 96px; object-fit: contain; display: block; }
+.cs-more { margin-top: 8px; }
+.cs-more summary { color: var(--primary); padding: 6px 0; }
