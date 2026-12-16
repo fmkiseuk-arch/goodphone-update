@@ -12,6 +12,8 @@ struct Inner {
     /// 앞으로 실패할 남은 수(`fail_times`, 실패는 `Net`).
     fail_left: HashMap<String, usize>,
     calls: HashMap<String, usize>,
+    /// 답을 늦게 주는 주소(밀리초).
+    delays: HashMap<String, u64>,
     total: usize,
 }
 
@@ -56,6 +58,27 @@ impl FakeWeb {
         });
     }
 
+    /// 그 주소의 답을 `ms`만큼 늦게 줘요(잠금 밖에서 기다려요).
+    pub fn delay(&self, url: &str, ms: u64) {
+        self.with(|i| {
+            i.delays.insert(url.to_string(), ms);
+        });
+    }
+
+    /// `fail`·`fail_times`·`delay`를 거둬요(그 주소는 다시 정한 답을 줘요).
+    pub fn pass(&self, url: &str) {
+        self.with(|i| {
+            i.fails.remove(url);
+            i.fail_left.remove(url);
+            i.delays.remove(url);
+        });
+    }
+
+    /// 그 주소에 정해 둔 답(없으면 `None`).
+    pub fn answer_of(&self, url: &str) -> Option<Vec<u8>> {
+        self.with(|i| i.answers.get(url).cloned())
+    }
+
     /// 그 주소를 부른 수(실패 포함).
     pub fn calls(&self, url: &str) -> usize {
         self.with(|i| i.calls.get(url).copied().unwrap_or(0))
@@ -74,9 +97,15 @@ impl FakeWeb {
 
 impl SalesWeb for FakeWeb {
     fn get(&self, url: &str, limit: u64) -> Result<Vec<u8>, WebErr> {
-        self.with(|i| {
+        let wait = self.with(|i| {
             *i.calls.entry(url.to_string()).or_insert(0) += 1;
             i.total += 1;
+            i.delays.get(url).copied()
+        });
+        if let Some(ms) = wait {
+            std::thread::sleep(std::time::Duration::from_millis(ms));
+        }
+        self.with(|i| {
             if let Some(err) = i.fails.get(url) {
                 return Err(err.clone());
             }
@@ -93,4 +122,7 @@ impl SalesWeb for FakeWeb {
             Ok(body.clone())
         })
     }
+
+    /// 시험은 다시 하기 전에 쉬지 않아요.
+    fn pause(&self, _n: u32) {}
 }

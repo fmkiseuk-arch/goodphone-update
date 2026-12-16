@@ -1974,3 +1974,235 @@ impl Resp {
         })
     }
 }
+
+/// 지어낸 제로노트 세상(판매 ① 계획 3B Task 6). 답은 모두 지어낸 JSON이고 주소는 시험 주소(`https://zn.example.com`)예요.
+pub mod zn {
+    use crate::sales::fake::FakeWeb;
+    use crate::sales::fetch::{
+        req_card_info, req_cards, req_device_info, req_devices, req_ins, req_plans, req_sups,
+        req_usim, req_wired,
+    };
+    use crate::sales::{CARS, WIRED, WTYPES};
+    use serde_json::{json, Value};
+
+    fn ci(car: &str) -> usize {
+        CARS.iter().position(|c| *c == car).expect("통신사")
+    }
+
+    fn put(fake: &FakeWeb, url: &str, data: Value) {
+        fake.answer(url, &json!({ "data": data }).to_string());
+    }
+
+    /// 단말 코드(통신사가 달라도 같아요). 셋째(2번)는 워치예요.
+    pub fn code(i: usize) -> String {
+        format!("SM-T{i:02}")
+    }
+
+    /// 그 통신사의 단말 번호(통신사마다 달라요).
+    pub fn idx(car: &str, i: usize) -> String {
+        (1000 * (ci(car) + 1) + i).to_string()
+    }
+
+    fn plan_rows(car: &str, i: usize) -> Value {
+        let watch = i == 2;
+        let rows: Vec<Value> = (0..5)
+            .map(|k| {
+                let base = 200_000 + i as i64 * 10_000 + k as i64 * 1_000;
+                let (mnp, chg, new) = if watch {
+                    (base, base, base)
+                } else {
+                    (base, base - 50_000, base - 100_000)
+                };
+                json!({
+                    "plan_idx": 100 * (ci(car) + 1) + k,
+                    "plan_name": format!("요금제{k}"),
+                    "price": if k % 2 == 0 { json!(30_000 + k * 10_000) } else { json!(format!("{},000", 30 + k * 10)) },
+                    "data": "10GB", "voice": "무제한", "join_yn": "Y",
+                    "support_money_mnp": mnp, "support_money_change": chg, "support_money": new,
+                })
+            })
+            .collect();
+        Value::from(rows)
+    }
+
+    fn card(idx: i64, name: &str) -> Value {
+        json!({
+            "card_idx": idx, "card_name": name, "monthly_discount": 15000, "interest": "",
+            "benefit": "<p>전월 30만원 이상 15,000원</p>", "promotion_name": null, "promotion_contents": "",
+            "annual_fee_dom": 10000, "annual_fee_int": 12000, "card_image": format!("/img/card/{idx}.png"),
+            "issue_contact": "1588-0000", "issue_method": "온라인", "contents": "상세 글",
+        })
+    }
+
+    fn card_info(fake: &FakeWeb, base: &str, idx: i64) {
+        put(
+            fake,
+            &req_card_info(base, idx).url,
+            json!({
+                "issue_url": format!("https://card.example.com/apply/{idx}"),
+                "qr_image": format!("/img/qr/{idx}.png"), "qr_event_image": "",
+                "min_charge": 0, "auto_transfer": "자동이체", "issue_contact": "",
+            }),
+        );
+    }
+
+    /// 통신사 하나의 세상: 단말 `n`대(셋째는 워치, 나머지는 폰) + 걸러질 단말 둘, 단말마다 요금제 다섯,
+    /// 부가·보험·유심·카드 pre·post 둘씩과 카드 상세, 그 통신사 자리의 유선(다섯 종류 × 둘), 단말 상세(색 둘).
+    pub fn world_car(fake: &FakeWeb, base: &str, car: &str, n: usize) {
+        let c = ci(car);
+        let mut devs: Vec<Value> = (0..n)
+            .map(|i| {
+                json!({
+                    "device_idx": idx(car, i), "device_name": code(i),
+                    "model_name": if i == 2 { format!("시험워치 {i}") } else { format!("시험폰 {i}") },
+                    "release_dt": "2025-03-01", "factory_price": 1_000_000 + i as i64 * 10_000,
+                    "manufacturer_name": "삼성", "product_group": if i == 2 { "SMARTWATCH" } else { "PHONE" },
+                })
+            })
+            .collect();
+        devs.push(json!({"device_idx": "9001", "device_name": "OLD-1", "model_name": "옛폰",
+            "release_dt": "2023-01-01", "factory_price": 1, "manufacturer_name": "삼성", "product_group": "PHONE"}));
+        devs.push(json!({"device_idx": "9002", "device_name": "ACC-1", "model_name": "부속",
+            "release_dt": "2025-01-01", "factory_price": 1, "manufacturer_name": "삼성", "product_group": "ACCESSORY"}));
+        put(fake, &req_devices(base, car).url, Value::from(devs));
+        for i in 0..n {
+            put(
+                fake,
+                &req_plans(base, car, &idx(car, i)).url,
+                plan_rows(car, i),
+            );
+            put(
+                fake,
+                &req_device_info(base, &idx(car, i)).url,
+                json!({"color": [
+                    {"color_name": "블랙", "device_image": format!("https://img.example.com/{}-black.png", code(i))},
+                    {"color_name": "화이트", "device_image": ""},
+                ]}),
+            );
+        }
+        put(
+            fake,
+            &req_sups(base, car).url,
+            json!([
+                {"service_name": "부가A", "service_fee": 3300, "service_type": "부가"},
+                {"service_name": "부가B", "service_fee": "5,500", "service_type": "부가"},
+            ]),
+        );
+        put(
+            fake,
+            &req_ins(base, car).url,
+            json!([
+                {"insurance_name": "보험A", "insurance_fee": 5000, "target_device": "전체", "compensation_type": "분실·파손"},
+                {"insurance_name": "보험B", "insurance_fee": 7000, "target_device": "아이폰", "compensation_type": "파손"},
+            ]),
+        );
+        put(
+            fake,
+            &req_usim(base, car).url,
+            json!([
+                {"usim_type": "일반 유심", "usim_fee": 7700}, {"usim_type": "eSIM", "usim_fee": 2750},
+            ]),
+        );
+        let k = 10 * (c as i64 + 1);
+        put(
+            fake,
+            &req_cards(base, car, "PRE").url,
+            json!([card(k + 1, "제휴카드A"), card(k + 2, "제휴카드B")]),
+        );
+        put(
+            fake,
+            &req_cards(base, car, "POST").url,
+            json!([card(k + 3, "DC카드A"), card(k + 4, "DC카드B")]),
+        );
+        for i in 1..=4 {
+            card_info(fake, base, k + i);
+        }
+        let wcar = WIRED[c].0;
+        for t in WTYPES {
+            let rows: Vec<Value> = (1..=2)
+                .map(|j| json!({
+                    "product_key": format!("{wcar}-{t}-{j}"), "product_name": format!("{t} 상품{j}"),
+                    "product_price": 30_000 + j * 3_300, "product_install": 36_000,
+                    "internet_speed": if t == "INTERNET" { 500 * j } else { 0 },
+                }))
+                .collect();
+            put(fake, &req_wired(base, wcar, t).url, Value::from(rows));
+        }
+    }
+
+    /// 통신사 셋 × 단말 `devs_per_car`대의 세상.
+    pub fn world(fake: &FakeWeb, base: &str, devs_per_car: usize) {
+        for car in CARS {
+            world_car(fake, base, car, devs_per_car);
+        }
+    }
+
+    /// 정해 둔 답의 `data` 목록을 고쳐 다시 등록해요.
+    fn edit(fake: &FakeWeb, url: &str, f: impl FnOnce(&mut Vec<Value>)) {
+        let body = fake.answer_of(url).expect("정해 둔 답");
+        let mut v: Value = serde_json::from_slice(&body).expect("JSON");
+        f(v["data"].as_array_mut().expect("data 목록"));
+        fake.answer(url, &v.to_string());
+    }
+
+    /// 단말 목록 답의 단말 번호(걸러질 단말 빼고, 요금제 목록이 있는 것).
+    fn dev_idxs(fake: &FakeWeb, base: &str, car: &str) -> Vec<String> {
+        let body = fake
+            .answer_of(&req_devices(base, car).url)
+            .expect("단말 목록");
+        let v: Value = serde_json::from_slice(&body).expect("JSON");
+        v["data"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|d| d["device_idx"].as_str().map(str::to_string))
+            .filter(|i| fake.answer_of(&req_plans(base, car, i).url).is_some())
+            .collect()
+    }
+
+    /// 그 통신사 공시(세 유형 모두)에 `won`원을 더해 다시 등록해요.
+    pub fn bump_support(fake: &FakeWeb, base: &str, car: &str, won: i64) {
+        for i in dev_idxs(fake, base, car) {
+            edit(fake, &req_plans(base, car, &i).url, |rows| {
+                for p in rows {
+                    for k in ["support_money_mnp", "support_money_change", "support_money"] {
+                        p[k] = json!(p[k].as_i64().unwrap_or(0) + won);
+                    }
+                }
+            });
+        }
+    }
+
+    /// 그 통신사에 새 부가·보험·제휴카드(상세 포함)·유선 인터넷 상품·요금제를 하나씩 더해요.
+    pub fn add_items(fake: &FakeWeb, base: &str, car: &str) {
+        let c = ci(car);
+        edit(fake, &req_sups(base, car).url, |r| {
+            r.push(json!({"service_name": format!("새부가-{car}"), "service_fee": 9900, "service_type": "부가"}));
+        });
+        edit(fake, &req_ins(base, car).url, |r| {
+            r.push(
+                json!({"insurance_name": format!("새보험-{car}"), "insurance_fee": 8000,
+                "target_device": "전체", "compensation_type": "파손"}),
+            );
+        });
+        let idx = 10 * (c as i64 + 1) + 5;
+        edit(fake, &req_cards(base, car, "PRE").url, |r| {
+            r.push(card(idx, &format!("새카드-{car}")));
+        });
+        card_info(fake, base, idx);
+        let wcar = WIRED[c].0;
+        edit(fake, &req_wired(base, wcar, "INTERNET").url, |r| {
+            r.push(
+                json!({"product_key": format!("new-{wcar}"), "product_name": "새 인터넷",
+                "product_price": 44_000, "product_install": 36_000, "internet_speed": 1000}),
+            );
+        });
+        for i in dev_idxs(fake, base, car) {
+            edit(fake, &req_plans(base, car, &i).url, |r| {
+                r.push(json!({"plan_idx": 100 * (c + 1) + 9, "plan_name": "새요금제", "price": 99_000,
+                    "data": "무제한", "voice": "무제한", "join_yn": "Y",
+                    "support_money_mnp": 1000, "support_money_change": 1000, "support_money": 1000}));
+            });
+        }
+    }
+}

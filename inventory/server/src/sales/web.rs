@@ -37,6 +37,12 @@ impl fmt::Display for WebErr {
 pub trait SalesWeb: Send + Sync {
     /// 200 답의 본문을 `limit` 바이트까지 돌려줘요.
     fn get(&self, url: &str, limit: u64) -> Result<Vec<u8>, WebErr>;
+
+    /// 실패한 부름을 다시 하기 전에 쉬어요(약속 0-3: `n`번째 다시 하기 앞에 1초 → 2초 → 4초).
+    /// 시험용 가짜는 쉬지 않아요.
+    fn pause(&self, n: u32) {
+        std::thread::sleep(std::time::Duration::from_secs(1 << n.min(4)));
+    }
 }
 
 /// 진짜 바깥 HTTP: `https`만, 넘겨주기 따라가지 않음, 쿠키 없음, 부름 하나 20초.

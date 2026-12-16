@@ -4,23 +4,34 @@
 pub mod admin_vals;
 pub mod diff;
 pub mod fake;
+pub mod fetch;
+pub mod newitems;
 pub mod parse;
 pub mod store;
 pub mod text;
 pub mod web;
 
-use std::sync::Arc;
+use serde_json::Value;
+use std::sync::{Arc, Mutex};
 use web::SalesWeb;
 
 /// 판매 일의 상태(서버 하나에 하나). 뒤 Task가 칸을 더해요(받는 중 표시·자료 기억·상세 기억).
 pub struct SalesCtx {
     /// 바깥 HTTP(진짜는 `HttpWeb`, 시험은 `FakeWeb`).
     pub web: Arc<dyn SalesWeb>,
+    /// 받는 중인 받기 번호(하나만 돌아요).
+    pub running: Mutex<Option<i64>>,
+    /// 마지막 성공 판 기억(번호, 자료 묶음). 받기가 끝나면 비워서 다음에 파일에서 다시 읽어요.
+    pub latest: Mutex<Option<(i64, Arc<Value>)>>,
 }
 
 impl SalesCtx {
     pub fn new(web: Arc<dyn SalesWeb>) -> SalesCtx {
-        SalesCtx { web }
+        SalesCtx {
+            web,
+            running: Mutex::new(None),
+            latest: Mutex::new(None),
+        }
     }
 }
 

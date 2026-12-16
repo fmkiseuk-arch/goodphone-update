@@ -260,6 +260,15 @@ pub fn build_state(parts: Parts) -> Result<St, StartError> {
     if restore_failed {
         core.note_error("restore_failed", started_at);
     }
+    // 서버가 꺼질 때 받던 판매 받기는 끝내 멈춘 것으로 남겨요(약속 0-3). 못 써도 켜요.
+    if db
+        .write_sync(move |tx| {
+            sales::store::running_to_failed(tx, started_at).map_err(error::ApiError::from)
+        })
+        .is_err()
+    {
+        log.line("sales_restart_mark", &[("result", "failed".to_string())]);
+    }
     let st = Arc::new(AppState {
         cfg,
         server_id,
