@@ -10,6 +10,7 @@ import { renderStatus } from './view-status.js';
 import { renderStock } from './view-stock.js';
 import { renderMoves } from './view-moves.js';
 import { renderStocktakes } from './view-stocktakes.js';
+import { renderConsult } from './view-consult.js';
 
 export const VIEWS = {
   stock: renderStock,
@@ -25,7 +26,7 @@ export const VIEWS = {
   status: renderStatus,
   settings: renderSettings,
   batch: renderBatch,
-  // 판매 ①: [상담](3C Task 3)·[자료](3C Task 7)를 만들기 전까지 '준비 중이에요'.
-  consult: null,
+  consult: renderConsult,
+  // 판매 ①: [자료](3C Task 7)를 만들기 전까지 '준비 중이에요'.
   salesdata: null,
 };

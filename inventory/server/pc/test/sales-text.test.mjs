@@ -3,7 +3,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { asofText, needCheck, salesErrorText } from '../sales-text.js';
+import { asofText, needCheck, salesErrorText, todayKst } from '../sales-text.js';
+import { FIELDS, PLAIN, GROUPS } from '../consult-fields.js';
 
 const D = {
   v: '2026-12-16 09:15',
@@ -67,5 +68,65 @@ test('pc_files_have_no_urls: 판매 자료 · 글 파일에 바깥 주소가 없
     const text = readFileSync(new URL('../' + f, import.meta.url), 'utf8');
     assert.ok(!text.includes('http://'), f);
     assert.ok(!text.includes('https://'), f);
+  }
+});
+
+test('todayKst: 브라우저 시각을 KST 날짜로(자정 넘음)', () => {
+  assert.equal(todayKst(Date.UTC(2026, 11, 16, 15, 30)), '2026-12-17');
+  assert.equal(todayKst(Date.UTC(2026, 11, 16, 14, 59)), '2026-12-16');
+});
+
+// 약속 5-2 `form`의 칸 목록과 `choices`가 주는 고르기 칸.
+const FORM_IDS = ['sk', 'car', 'wcar', 'wcarX', 'typ', 'devq', 'color', 'plan', 'benefit', 'pbenefit', 'chg', 'ins',
+  'a1', 'a2', 'a3', 'inet', 'onestop', 'inetX', 'inetXFee', 'tvX', 'tvXFee', 'comb', 'combC', 'combX', 'tv', 'stb',
+  'tv2', 'stb2', 'wx', 'card', 'cardSel', 'cardTier', 'cardAmt', 'dcT', 'supX', 'dcM', 'extOn', 'ext', 'pay', 'pre',
+  'rest', 'mons', 'csComb', 'csLines', 'csCombC', 'csCombAmt', 'chPlan', 'chBen', 'chPlanD', 'chPlan2', 'chBen2',
+  'chPlanD2', 'chInet', 'chWdI', 'chTv', 'chWdT', 'chTv2', 'chWdT2', 'chWxFee', 'chWx', 'chWdX', 'chComb', 'chCombC',
+  'chWdC'];
+const CHOICE_IDS = ['car', 'typ', 'plan', 'benefit', 'ins', 'a1', 'a2', 'card', 'cardSel', 'cardTier', 'pay', 'mons',
+  'wcar', 'inet', 'tv', 'stb', 'tv2', 'stb2', 'comb', 'combC', 'csComb', 'csLines', 'csCombC', 'chPlan', 'chBen',
+  'chPlan2', 'chBen2', 'chInet', 'chTv', 'chTv2', 'chComb', 'chCombC'];
+const KINDS = ['select', 'text', 'money', 'date', 'check', 'toggle', 'search', 'readonly'];
+const EVS = ['change', 'input', 'click'];
+
+test('consult-fields: 칸은 약속 5-2 form의 칸만, 빠짐없이, 겹치지 않게', () => {
+  const ids = FIELDS.map(f => f.id);
+  assert.equal(new Set(ids).size, ids.length, '겹치는 id');
+  for (const id of ids) assert.ok(FORM_IDS.includes(id), `form에 없는 칸 ${id}`);
+  for (const id of FORM_IDS) assert.ok(ids.includes(id) || PLAIN.includes(id), `빠진 칸 ${id}`);
+  assert.deepEqual(PLAIN, ['pbenefit', 'chg', 'wx', 'color', 'inetX', 'inetXFee', 'tvX', 'tvXFee', 'wcarX', 'combX']);
+  assert.ok(!ids.includes('color'), 'color는 정보 칸의 색 단추가 넣어요');
+});
+
+test('consult-fields: 종류 · 이벤트 · 묶음 · 이름표', () => {
+  for (const f of FIELDS) {
+    assert.ok(KINDS.includes(f.kind), `${f.id} kind ${f.kind}`);
+    assert.ok(GROUPS.includes(f.group), `${f.id} group ${f.group}`);
+    assert.ok(typeof f.label === 'string' && f.label.length > 0, `${f.id} label`);
+    if (f.kind === 'readonly') {
+      assert.equal(f.ev, undefined, `${f.id} ev`);
+    } else {
+      assert.ok(EVS.includes(f.ev), `${f.id} ev ${f.ev}`);
+    }
+    if (PLAIN.includes(f.id)) assert.equal(f.ev, 'input', `${f.id}는 input`);
+    if (f.kind === 'select') {
+      assert.ok(CHOICE_IDS.includes(f.id) || (Array.isArray(f.opts) && f.opts.length > 0), `${f.id} 항목`);
+    }
+  }
+  const rest = FIELDS.find(f => f.id === 'rest');
+  assert.equal(rest.kind, 'readonly');
+  assert.equal(FIELDS.find(f => f.id === 'devq').kind, 'search');
+  assert.equal(FIELDS.find(f => f.id === 'extOn').kind, 'toggle');
+  assert.deepEqual(FIELDS.find(f => f.id === 'sk').opts, [['m', '모바일'], ['s', '세컨'], ['w', '유선']]);
+  assert.deepEqual(FIELDS.find(f => f.id === 'dcT').opts, [['공시', '공시'], ['선', '선약']]);
+  assert.deepEqual(FIELDS.find(f => f.id === 'dcM').opts, [['24', '24개월'], ['12', '12개월']]);
+  assert.deepEqual(GROUPS, ['판매 정보', '단말', '요금제·혜택·부가', '유선 상품', '카드', '단말 대금', '결합할인',
+    '요금제 변경 시', '부가서비스 변경', '유선 변경 시']);
+});
+
+test('consult-fields: 순수 파일(DOM·window·localStorage·바깥 주소 없음)', () => {
+  const text = readFileSync(new URL('../consult-fields.js', import.meta.url), 'utf8');
+  for (const bad of ['document', 'window', 'localStorage', 'http://', 'https://']) {
+    assert.ok(!text.includes(bad), bad);
   }
 });

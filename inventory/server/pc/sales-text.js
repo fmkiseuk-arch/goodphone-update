@@ -61,3 +61,8 @@ export function salesErrorText(e, hasData, D) {
     ? err.message
     : '서버가 답하지 못했어요. 잠깐 뒤 다시 해 주세요';
 }
+
+/** 브라우저 시각(ms)의 KST 날짜 'YYYY-MM-DD'(변경 계획의 오늘). */
+export function todayKst(nowMs) {
+  return new Date(nowMs + 9 * 3600 * 1000).toISOString().slice(0, 10);
+}

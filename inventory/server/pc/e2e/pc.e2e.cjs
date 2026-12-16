@@ -1,5 +1,5 @@
 // PC 화면 끝에서 끝 시험(로컬에서만): 시험 서버를 띄우고 헤드리스 Chromium으로 로그인 → 승인 → 묶음 보기 →
-// [빼기] → [이름 붙이기] → [확인] → 모델 표 → 2단계 탭(재고 현황·이동·재고조사·한 대 버튼) → 판매 ① 직원 로그인을 해 보며, 나쁜 글이
+// [빼기] → [이름 붙이기] → [확인] → 모델 표 → 2단계 탭(재고 현황·이동·재고조사·한 대 버튼) → 판매 ① [상담] 입력 칸·직원 로그인을 해 보며, 나쁜 글이
 // 글자 그대로만 보이고 CSP 위반·화면 오류가 없는지 봐요. 끝 상태: 성공 0, 실패 1, Playwright 없음 2. Playwright를 설치하지 않아요(이미 깔린 것만 써요).
 'use strict';
 
@@ -358,6 +358,49 @@ async function main() {
     await movingBlock.getByRole('button', { name: '정상으로', exact: true }).waitFor({ timeout: 5_000 });
     const afterY = await page.evaluate(() => window.scrollY);
     check(afterY === atY, `한 대 버튼 뒤 화면이 ${atY} → ${afterY}로 튀었어요`);
+
+    // 13은 판매 ①에 더한 단계예요. 직원(12)이 자료가 있는 [상담]을 보게 먼저 해요.
+    step = '13. consult inputs: [상담] 입력 칸';
+    await server.command('seed sales_demo');
+    await page.getByRole('link', { name: '상담', exact: true }).click();
+    await page.locator('#sk').selectOption('m');
+    await page.locator('#car').selectOption('SKT');
+    const devq = page.locator('#devq');
+    await devq.click();
+    await devq.pressSequentially('시험');
+    const firstDev = page.locator('.cs-list .cs-list-item').first();
+    await firstDev.waitFor();
+    await firstDev.click();
+    await page.locator('#csResult .cs-total').waitFor();
+    check(/^월 [\d,]+원$/.test(await page.locator('#csResult .cs-total').textContent()), '결과 칸에 금액이 없어요');
+    check((await page.locator('#plan option').count()) > 0, '요금제 칸이 비었어요');
+    await page.locator('#pay').selectOption('할부');
+    const pre = page.locator('#pre');
+    await pre.click();
+    await pre.fill('');
+    let typed = '';
+    for (const d of ['5', '0', '0', '0', '0']) {
+      await pre.press(d);
+      typed += d;
+      const now = await pre.inputValue();
+      check(now === typed, `현금가 칸이 치는 동안 ${typed}가 아니라 ${now}예요`);
+    }
+    await page.locator('#rest').click();
+    const preShown = await pre.inputValue();
+    check(preShown === '50,000' || preShown === '50000', `현금가 칸이 ${preShown}예요`);
+    await page.locator('#sk').selectOption('w');
+    await page.locator('#inet').waitFor({ state: 'visible' });
+    check(!(await page.locator('#plan').isVisible()), '유선인데 요금제 칸이 보여요');
+    await page.locator('#sk').selectOption('m');
+    await page.locator('#car').selectOption('KT');
+    await devq.fill('');
+    await devq.pressSequentially('img');
+    const badDev = page.locator('.cs-list .cs-list-item', { hasText: 'onerror=window.__gp_pwned=6' });
+    await badDev.waitFor();
+    await badDev.click();
+    await page.waitForFunction(() => document.getElementById('devq').value.includes('onerror'));
+    check((await page.evaluate(() => window.__gp_pwned)) === undefined, '나쁜 펫네임이 실행됐어요');
+    check((await page.locator('#app .error').count()) === 0, '[상담]에 오류 글이 보여요');
 
     step = '12. staff login: 직원은 승인 뒤 [상담] 탭 하나';
     await server.command('door person 직원가 246813 다산');
