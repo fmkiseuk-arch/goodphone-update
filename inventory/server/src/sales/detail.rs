@@ -9,7 +9,7 @@ use crate::limits::{SALES_DETAIL_MAX, SALES_DETAIL_NONE_MS, SALES_DETAIL_TTL_MS,
 use crate::St;
 use serde_json::Value;
 use std::collections::HashMap;
-use std::sync::{Arc, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use super::fetch::Req;
 
@@ -103,8 +103,54 @@ impl DetailCache {
     }
 }
 
+/// 지금 받는 상세의 키별 자물쇠. 받기가 끝나면 아무도 쥐지 않은 자물쇠는 버려요.
+#[derive(Default)]
+pub struct DetailWait {
+    map: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
+}
+
+impl DetailWait {
+    fn of(&self, key: &str) -> Arc<tokio::sync::Mutex<()>> {
+        let mut m = self.map.lock().unwrap_or_else(PoisonError::into_inner);
+        Arc::clone(m.entry(key.to_string()).or_default())
+    }
+
+    fn done(&self, key: &str, mine: &Arc<tokio::sync::Mutex<()>>) {
+        let mut m = self.map.lock().unwrap_or_else(PoisonError::into_inner);
+        // 지도와 나만 쥐고 있으면 버려요(기다리는 다른 요청이 있으면 그대로 둬요).
+        if Arc::strong_count(mine) <= 2 {
+            m.remove(key);
+        }
+    }
+}
+
 fn down() -> ApiError {
     ApiError::of(Code::SalesDetailDown)
+}
+
+/// 묻는 것이 마지막 자료 묶음에 있나요(마지막 점검 A4: 아무 번호로나 서버가 제로노트를 부르게 하지 않아요).
+/// 요금제는 어느 통신사든 `plans`의 번호, 유선은 그 유선 통신사 다섯 종류 목록의 상품 키예요. 단말은 받기가 둔
+/// 단말 번호(`devidx`)로 따로 걸러요.
+fn in_snap(snap: &Value, key: &DetailKey) -> bool {
+    let rows_any = |v: &Value, hit: &dyn Fn(&Value) -> bool| {
+        v.as_array().is_some_and(|rows| rows.iter().any(hit))
+    };
+    match key {
+        DetailKey::Plan(i) => snap["car"].as_object().is_some_and(|cars| {
+            cars.values()
+                .any(|c| rows_any(&c["plans"], &|p| p[0].as_i64() == Some(*i)))
+        }),
+        DetailKey::Wired(wcar, k) => {
+            snap["wired"][wcar.as_str()]
+                .as_object()
+                .is_some_and(|kinds| {
+                    kinds
+                        .values()
+                        .any(|l| rows_any(l, &|r| r[0].as_str() == Some(k.as_str())))
+                })
+        }
+        DetailKey::Device(..) => true,
+    }
 }
 
 /// 상세 하나(약속 1-3): 답 또는 `null`.
@@ -113,27 +159,51 @@ pub async fn detail(st: &St, key: DetailKey) -> Result<Value, ApiError> {
         return Err(ApiError::of(Code::BadRequest));
     }
     let ck = key.cache_key();
-    let now = st.clock.now_ms();
-    if let Some(v) = st
-        .sales
-        .detail
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .get(&ck, now)
-    {
+    let cached = |st: &St| {
+        let now = st.clock.now_ms();
+        st.sales
+            .detail
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&ck, now)
+    };
+    if let Some(v) = cached(st) {
         return Ok(v);
     }
-    let st2 = Arc::clone(st);
-    let got = tokio::task::spawn_blocking(move || fetch_detail(&st2, &key))
-        .await
-        .map_err(|_| down())??;
-    let now = st.clock.now_ms();
-    st.sales
-        .detail
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .put(ck, got.clone(), now);
-    Ok(got)
+    // 마지막 자료 묶음에 없으면 부르지 않고 '없음'이에요(자료가 아직 없어도 같아요).
+    let known = match super::api::latest_snap(st).await {
+        Ok((_, snap)) => in_snap(&snap, &key),
+        Err(_) => false,
+    };
+    if !known {
+        return Ok(Value::Null);
+    }
+    // 같은 것을 받는 중이면 끝나기를 기다렸다가 기억에서 읽어요.
+    let gate = st.sales.detail_wait.of(&ck);
+    let got = {
+        let _held = gate.lock().await;
+        match cached(st) {
+            Some(v) => Ok(v),
+            None => {
+                let st2 = Arc::clone(st);
+                let r = tokio::task::spawn_blocking(move || fetch_detail(&st2, &key))
+                    .await
+                    .map_err(|_| down())
+                    .and_then(|r| r);
+                if let Ok(v) = &r {
+                    let now = st.clock.now_ms();
+                    st.sales
+                        .detail
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .put(ck.clone(), v.clone(), now);
+                }
+                r
+            }
+        }
+    };
+    st.sales.detail_wait.done(&ck, &gate);
+    got
 }
 
 /// 막는 일: 부르고 바꾸기. 기억할 답(`null` 포함) 또는 `sales_detail_down`.

@@ -23,6 +23,13 @@ use tokio::runtime::Handle;
 
 /// 멈췄을 때의 문제 글(약속 0-3).
 pub const STOPPED: &str = "제로노트가 계속 안 돼요(사이트 점검 중일 수 있어요)";
+/// 고를 수 있는 단계(카드 상세·유선·색상)에서 멈췄을 때의 문제 글: 받기는 버리지 않고 못 받은 것을 앞 판으로 채워요.
+pub const STOPPED_PART: &str =
+    "제로노트가 계속 안 돼 중간에 멈췄어요 · 못 받은 것은 앞 자료를 써요";
+/// 서버를 끄느라 받기를 멈췄을 때의 문제 글(알림은 보내지 않아요).
+pub const EXITING: &str = "서버를 끄느라 받기를 멈췄어요";
+/// 새로 받은 통신사가 하나도 없을 때의 문제 글(받기는 실패예요).
+pub const NO_FRESH: &str = "통신사 셋 모두 새 자료를 못 받았어요";
 /// 자료 묶음이 6MB를 넘을 때의 문제 글.
 pub const TOO_BIG: &str = "자료가 너무 커요";
 
@@ -180,10 +187,11 @@ impl Streak {
     }
 }
 
-/// 받기 하나의 부르는 사람: 다시 하기 · 연달아 세기 · 멈춤 · 부른 수.
+/// 받기 하나의 부르는 사람: 다시 하기 · 연달아 세기 · 멈춤 · 부른 수. 서버를 끄라는 요청도 멈춤이에요(마지막 점검 A3).
 struct Caller<'a> {
     web: &'a dyn SalesWeb,
     log: &'a Log,
+    core: &'a crate::ops::Core,
     streak: Mutex<Streak>,
     calls: AtomicI64,
     failed: AtomicI64,
@@ -191,10 +199,11 @@ struct Caller<'a> {
 }
 
 impl<'a> Caller<'a> {
-    fn new(web: &'a dyn SalesWeb, log: &'a Log) -> Caller<'a> {
+    fn new(web: &'a dyn SalesWeb, log: &'a Log, core: &'a crate::ops::Core) -> Caller<'a> {
         Caller {
             web,
             log,
+            core,
             streak: Mutex::new(Streak::default()),
             calls: AtomicI64::new(0),
             failed: AtomicI64::new(0),
@@ -203,7 +212,21 @@ impl<'a> Caller<'a> {
     }
 
     fn stopped(&self) -> bool {
-        self.stopped.load(Ordering::SeqCst)
+        self.stopped.load(Ordering::SeqCst) || self.exiting()
+    }
+
+    /// 서버를 끄라는 요청이 왔나요(남은 부름을 하지 않고 받기를 끝내요).
+    fn exiting(&self) -> bool {
+        self.core.exit_requested().is_some()
+    }
+
+    /// 멈춘 까닭 글: 서버를 끄는 중이면 `EXITING`, 아니면 `STOPPED`.
+    fn stop_why(&self) -> &'static str {
+        if self.exiting() {
+            EXITING
+        } else {
+            STOPPED
+        }
     }
 
     /// 부름 하나(실패하면 `SALES_RETRIES`번 더). 답이 JSON이 아니어도 실패예요. 멈췄으면 부르지 않고 `None`.
@@ -329,7 +352,7 @@ fn is_empty_list(v: Option<&Value>) -> bool {
 
 /// 막는 일: 받기 한 번을 돌리고, 무슨 일이 있어도 기록을 끝내고 받는 중 표시를 풀어요.
 fn run_blocking(st: St, run: i64, by_auto: bool, base: String, rt: Handle) {
-    let caller = Caller::new(st.sales.web.as_ref(), &st.log);
+    let caller = Caller::new(st.sales.web.as_ref(), &st.log, &st.core);
     let done =
         catch_unwind(AssertUnwindSafe(|| go(&st, run, &base, &caller))).unwrap_or_else(|_| {
             st.log
@@ -363,7 +386,8 @@ fn run_blocking(st: St, run: i64, by_auto: bool, base: String, rt: Handle) {
         st.log.line("sales_fetch_save", &[("run", run.to_string())]);
     }
     *lock(&st.sales.latest) = None;
-    if by_auto && result == "failed" {
+    // 서버를 끄느라 멈춘 받기는 실패 알림을 보내지 않아요(다시 켜면 다음 받기가 해요).
+    if by_auto && result == "failed" && st.core.exit_requested().is_none() {
         let _in_rt = rt.enter();
         lockout::spawn_alert(&st, "sales_fail", None, None);
         st.core.note_error("sales_fetch", now);
@@ -548,8 +572,21 @@ fn go(st: &St, run: i64, base: &str, caller: &Caller) -> Done {
         built.push(Built { car, val, failed });
     }
     if caller.stopped() {
-        return Done::failed(problems, STOPPED);
+        return Done::failed(problems, caller.stop_why());
     }
+    // 여기부터는 고를 수 있는 단계(카드 상세·유선·색상): 연달아 실패해 멈춰도 받기를 버리지 않고 못 받은 것을
+    // 앞 판으로 채워요(마지막 점검 A2). 서버를 끄는 중이면 끝내요.
+    let mut part_noted = false;
+    let mut part_stop = |problems: &mut Vec<String>, caller: &Caller| -> bool {
+        if caller.exiting() {
+            return true;
+        }
+        if caller.stopped() && !part_noted {
+            part_noted = true;
+            problems.push(STOPPED_PART.to_string());
+        }
+        false
+    };
 
     // 카드 상세: 새로 만든 통신사의 카드 번호(겹침 빼고).
     let mut ids: Vec<i64> = Vec::new();
@@ -567,8 +604,8 @@ fn go(st: &St, run: i64, base: &str, caller: &Caller) -> Done {
     }
     let reqs: Vec<Req> = ids.iter().map(|i| req_card_info(base, *i)).collect();
     let answers = caller.many(&reqs);
-    if caller.stopped() {
-        return Done::failed(problems, STOPPED);
+    if part_stop(&mut problems, caller) {
+        return Done::failed(problems, EXITING);
     }
     let mut infos = std::collections::HashMap::new();
     let mut nf = 0;
@@ -588,6 +625,7 @@ fn go(st: &St, run: i64, base: &str, caller: &Caller) -> Done {
     }
 
     // 앞 판 쓰기(사본 규칙): 단말 수가 크게 줄면 통신사 전부 → 못 받았거나 빈 목록은 그 목록만.
+    let mut fresh_n = 0;
     for b in built {
         let (car, mut val) = (b.car, b.val);
         let s = CAR_SHORT(car);
@@ -619,6 +657,17 @@ fn go(st: &St, run: i64, base: &str, caller: &Caller) -> Done {
             problems.push(format!("{s} 단말 0개"));
             continue;
         }
+        // 요금제가 0개면 단말 공시 줄도 비어요: 앞 요금제만 끼우면 공시가 0원으로 보여서 통신사를 통째로 앞 판으로
+        // 써요. 앞 판이 없으면 그 통신사는 빼요(마지막 점검 A1).
+        if val["plans"].as_array().is_none_or(Vec::is_empty) {
+            if pc.is_some() {
+                problems.push(format!("{s} 요금제 0개 → 앞 자료를 써요"));
+                take_prev(car, "요금제가 0개라", &mut cars, &mut cv, &mut notes);
+            } else {
+                problems.push(format!("{s} 요금제 0개"));
+            }
+            continue;
+        }
         for k in LISTS {
             let failed = b.failed.contains(&k);
             if !(failed || (k != "usim" && is_empty_list(list_of(&val, k)))) {
@@ -638,6 +687,12 @@ fn go(st: &St, run: i64, base: &str, caller: &Caller) -> Done {
         }
         cars.insert(car.to_string(), val);
         cv.insert(car.to_string(), json!(v));
+        fresh_n += 1;
+    }
+    // 새로 받은 통신사가 하나도 없으면(모두 앞 판이거나 빠짐) 실패예요: 뒤 단계가 멈춰도 받기를 살리는 규칙(A2)이
+    // 사이트가 내려간 날을 '일부 어제 자료'로 감추지 않게요.
+    if fresh_n == 0 {
+        return Done::failed(problems, NO_FRESH);
     }
 
     // 유선 15목록: 못 받았거나 빈 목록은 앞 판 것.
@@ -648,8 +703,8 @@ fn go(st: &St, run: i64, base: &str, caller: &Caller) -> Done {
         }
     }
     let wres = caller.many(&wreqs);
-    if caller.stopped() {
-        return Done::failed(problems, STOPPED);
+    if part_stop(&mut problems, caller) {
+        return Done::failed(problems, EXITING);
     }
     let mut grid: [[Option<Value>; 5]; 3] = Default::default();
     let mut wfail = [[false; 5]; 3];
@@ -714,8 +769,8 @@ fn go(st: &St, run: i64, base: &str, caller: &Caller) -> Done {
         .map(|(_, idx)| req_device_info(base, idx))
         .collect();
     let answers = caller.many(&reqs);
-    if caller.stopped() {
-        return Done::failed(problems, STOPPED);
+    if part_stop(&mut problems, caller) {
+        return Done::failed(problems, EXITING);
     }
     let mut colors_put: Vec<(String, Value)> = Vec::new();
     for ((code, _), a) in todo.into_iter().zip(answers) {
@@ -811,8 +866,8 @@ fn go(st: &St, run: i64, base: &str, caller: &Caller) -> Done {
     }
 }
 
-/// 앞 판 쓰기를 보는 목록(유심은 비어도 괜찮아서 못 받았을 때만).
-const LISTS: [&str; 6] = ["plans", "sups", "ins", "usim", "pre", "post"];
+/// 앞 판 쓰기를 보는 목록(유심은 비어도 괜찮아서 못 받았을 때만). 요금제 0개는 통신사를 통째로 앞 판으로 써요.
+const LISTS: [&str; 5] = ["sups", "ins", "usim", "pre", "post"];
 
 fn label(k: &str) -> &'static str {
     match k {

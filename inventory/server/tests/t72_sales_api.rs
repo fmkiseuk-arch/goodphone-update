@@ -86,9 +86,10 @@ fn plan_detail_cached() {
 #[test]
 fn detail_none_cached_one_hour() {
     let (ts, _) = ready(3);
-    let url = req_wired_info(BASE, "SKB", "없는-키").url;
+    // 자료 묶음에 있는 키인데 제로노트 답이 비었어요.
+    let url = req_wired_info(BASE, "SKB", "SKB-TV-1").url;
     ts.sales_web.answer(&url, r#"{"data":{}}"#);
-    let key = || DetailKey::Wired("SKB".into(), "없는-키".into());
+    let key = || DetailKey::Wired("SKB".into(), "SKB-TV-1".into());
     assert_eq!(ask(&ts, key()).unwrap(), Value::Null);
     ts.clock.add(59 * MIN);
     assert_eq!(ask(&ts, key()).unwrap(), Value::Null);
@@ -98,12 +99,12 @@ fn detail_none_cached_one_hour() {
     assert_eq!(ts.sales_web.calls(&url), 2);
 
     // 유선 상세는 채널 수를 세요.
-    let url = req_wired_info(BASE, "KT", "tv-1").url;
+    let url = req_wired_info(BASE, "KT", "KT-TV-1").url;
     ts.sales_web.answer(
         &url,
         &json!({"data": {"contents": "<p>실시간 채널 236개</p><br>안내"}}).to_string(),
     );
-    let d = ask(&ts, DetailKey::Wired("KT".into(), "tv-1".into())).unwrap();
+    let d = ask(&ts, DetailKey::Wired("KT".into(), "KT-TV-1".into())).unwrap();
     assert_eq!(d["ch"], 236);
 }
 
@@ -661,4 +662,52 @@ fn runs_and_changes_shape() {
     let r = office.get("/pc/api/sales/changes?run=x");
     assert_eq!(code_of(&r), (400, "bad_request".to_string()));
     assert_eq!(field_of(&r), "run");
+}
+
+/// 마지막 점검 A4: 마지막 자료 묶음에 없는 요금제 번호·유선 상품 키는 제로노트를 부르지 않고 `null`이에요
+/// (아무 번호로나 서버가 제로노트를 부르게 하지 않아요).
+#[test]
+fn detail_only_for_snapshot_keys() {
+    let (ts, _) = ready(3);
+    let before = ts.sales_web.total();
+    assert_eq!(ask(&ts, DetailKey::Plan(999_999)).unwrap(), Value::Null);
+    assert_eq!(
+        ask(&ts, DetailKey::Wired("SKB".into(), "없는-키".into())).unwrap(),
+        Value::Null
+    );
+    assert_eq!(
+        ask(&ts, DetailKey::Wired("KT".into(), "SKB-TV-1".into())).unwrap(),
+        Value::Null,
+        "다른 유선 통신사의 키"
+    );
+    assert_eq!(ts.sales_web.total(), before, "제로노트를 부르지 않아요");
+    ts.sales_web
+        .answer(&req_plan_info(BASE, 101).url, &plan_answer());
+    assert_eq!(ask(&ts, DetailKey::Plan(101)).unwrap()["voice"], "기본제공");
+    let a = app(&ts);
+    let v = a.get("/api/v1/sales/detail?kind=plan&id=999999").json();
+    assert_eq!(v, json!({ "detail": null }));
+    assert_eq!(ts.sales_web.total(), before + 1);
+}
+
+/// 같은 상세를 동시에 둘이 물어도 제로노트는 한 번만 불러요.
+#[test]
+fn detail_same_key_at_once_calls_once() {
+    let (ts, _) = ready(3);
+    let url = req_plan_info(BASE, 101).url;
+    ts.sales_web.answer(&url, &plan_answer());
+    ts.sales_web.delay(&url, 300);
+    let (a, b) = ts.run(async {
+        tokio::join!(
+            detail::detail(&ts.state, DetailKey::Plan(101)),
+            detail::detail(&ts.state, DetailKey::Plan(101))
+        )
+    });
+    assert_eq!(a.unwrap()["voice"], "기본제공");
+    assert_eq!(b.unwrap()["voice"], "기본제공");
+    assert_eq!(
+        ts.sales_web.calls(&url),
+        1,
+        "같은 것을 동시에 물으면 한 번만"
+    );
 }

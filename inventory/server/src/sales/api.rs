@@ -55,7 +55,7 @@ fn num(q: &HashMap<String, String>, field: &str) -> Result<Option<i64>, ApiError
 
 /// 마지막 성공 판(번호, 자료 묶음). 기억에 있으면 그것, 없으면 파일을 읽어 기억해요. 성공 판이 없거나 파일을
 /// 못 읽으면 404 `sales_no_data`.
-async fn latest_snap(st: &St) -> Result<(i64, Arc<Value>), ApiError> {
+pub(crate) async fn latest_snap(st: &St) -> Result<(i64, Arc<Value>), ApiError> {
     let id = st
         .db
         .read(|c| store::latest_ok(c).map_err(ApiError::from))

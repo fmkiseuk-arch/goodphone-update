@@ -656,3 +656,149 @@ fn tick_fetches_when_latest_file_missing() {
     ts.clock.set(kst(2, 3, 30));
     assert!(!has_sales(&ts), "새 판 파일이 있어요");
 }
+
+/// 마지막 점검 A1: 요금제 목록이 모두 비어 오면(단말은 있는데 요금제 0개) 그 통신사는 앞 판을 통째로 써요
+/// (앞 요금제만 끼우면 단말 공시 줄과 어긋나 공시가 0원으로 보여요).
+#[test]
+fn empty_plan_lists_take_whole_previous_carrier() {
+    let ts = server(3);
+    let fake = &ts.sales_web;
+    let r1 = fetch(&ts, Why::Daily);
+    let s1 = snap(&ts, r1);
+    for i in 0..3 {
+        fake.answer(
+            &req_plans(BASE, "SKT", &zn::idx("SKT", i)).url,
+            r#"{"data":[]}"#,
+        );
+    }
+    ts.clock.add(HOUR);
+    let r2 = fetch(&ts, Why::Manual);
+    let row = run_row(&ts, r2);
+    assert_eq!(row["result"], "partial");
+    let s2 = snap(&ts, r2);
+    assert_eq!(s2["car"]["SKT"], s1["car"]["SKT"], "SK는 앞 판 그대로");
+    assert_eq!(s2["cv"]["SKT"], s1["v"]);
+    assert_eq!(s2["cv"]["KT"], s2["v"]);
+    assert!(
+        problems(&row).contains(&"SK 요금제 0개 → 앞 자료를 써요".to_string()),
+        "{:?}",
+        problems(&row)
+    );
+    assert!(
+        notes(&s2)
+            .iter()
+            .any(|n| n.starts_with("SK 요금제가 0개라 ")),
+        "{:?}",
+        notes(&s2)
+    );
+}
+
+/// 앞 판이 없을 때 요금제 0개인 통신사는 빼요(요금제 없는 통신사를 새 자료처럼 보이지 않게).
+#[test]
+fn empty_plan_lists_without_previous_drop_carrier() {
+    let ts = server(3);
+    for i in 0..3 {
+        ts.sales_web.answer(
+            &req_plans(BASE, "SKT", &zn::idx("SKT", i)).url,
+            r#"{"data":[]}"#,
+        );
+    }
+    let r1 = fetch(&ts, Why::Daily);
+    let row = run_row(&ts, r1);
+    assert_eq!(row["result"], "partial");
+    let s1 = snap(&ts, r1);
+    assert!(
+        s1["car"].get("SKT").is_none(),
+        "요금제 없는 SK는 빼요: {}",
+        s1["car"]
+    );
+    assert!(s1["car"].get("KT").is_some());
+    assert!(
+        problems(&row).contains(&"SK 요금제 0개".to_string()),
+        "{:?}",
+        problems(&row)
+    );
+}
+
+/// 마지막 점검 A2: 통신사 자료를 다 받은 뒤 고를 수 있는 단계(유선 15목록)가 연달아 실패해 멈춰도 받기를 버리지
+/// 않아요: 못 받은 것은 앞 판으로 채운 새 묶음이고 결과는 '일부 어제 자료'(알림 없음)예요.
+#[test]
+fn optional_phase_stop_keeps_run() {
+    let ts = server(3);
+    let fake = &ts.sales_web;
+    let r1 = fetch(&ts, Why::Daily);
+    let s1 = snap(&ts, r1);
+    for (wcar, _) in WIRED {
+        for t in WTYPES {
+            fake.fail(&req_wired(BASE, wcar, t).url, WebErr::Net);
+        }
+    }
+    ts.clock.add(HOUR);
+    let r2 = fetch(&ts, Why::Daily);
+    let row = run_row(&ts, r2);
+    assert_eq!(row["result"], "partial", "{:?}", problems(&row));
+    let s2 = snap(&ts, r2);
+    assert_eq!(s2["id"], r2);
+    assert_eq!(s2["wired"], s1["wired"], "유선은 앞 판");
+    assert_eq!(s2["cv"]["SKT"], s2["v"], "통신사 자료는 새것");
+    assert!(
+        problems(&row).contains(&fetch::STOPPED_PART.to_string()),
+        "{:?}",
+        problems(&row)
+    );
+    ts.settle_alerts();
+    assert_eq!(
+        ts.door
+            .alerts()
+            .iter()
+            .filter(|a| a.0 == "sales_fail")
+            .count(),
+        0,
+        "일부 어제 자료는 실패 알림이 아니에요"
+    );
+}
+
+/// 마지막 점검 A3: 서버를 끄라는 요청이 오면 받기가 남은 부름을 하지 않고 끝나요(꺼질 때 붙잡지 않게). 실패 알림은
+/// 보내지 않아요.
+#[test]
+fn exit_request_stops_fetch() {
+    let ts = server(3);
+    let fake = &ts.sales_web;
+    for car in CARS {
+        for i in 0..3 {
+            fake.delay(&req_plans(BASE, car, &zn::idx(car, i)).url, 700);
+        }
+    }
+    let (run, fresh) = start(&ts, "auto", Why::Daily);
+    assert!(fresh);
+    let until = Instant::now() + Duration::from_secs(5);
+    while fake.calls(&req_plans(BASE, "SKT", &zn::idx("SKT", 0)).url) == 0 {
+        assert!(Instant::now() < until, "SK 요금제를 부르지 않았어요");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    ts.state.core.request_exit(0);
+    wait(&ts);
+    let later: usize = ["KT", "LGUPLUS"]
+        .iter()
+        .flat_map(|car| (0..3).map(move |i| req_plans(BASE, car, &zn::idx(car, i)).url))
+        .map(|u| fake.calls(&u))
+        .sum();
+    assert_eq!(later, 0, "끄라는 요청 뒤에는 부르지 않아요");
+    let row = run_row(&ts, run);
+    assert_eq!(row["result"], "failed");
+    assert!(
+        problems(&row).contains(&fetch::EXITING.to_string()),
+        "{:?}",
+        problems(&row)
+    );
+    ts.settle_alerts();
+    assert_eq!(
+        ts.door
+            .alerts()
+            .iter()
+            .filter(|a| a.0 == "sales_fail")
+            .count(),
+        0,
+        "끄느라 멈춘 받기는 알림을 보내지 않아요"
+    );
+}

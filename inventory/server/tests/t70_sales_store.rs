@@ -157,13 +157,10 @@ fn seed_is_small_and_made_up() {
     for name in obj["set"].as_object().unwrap().keys() {
         assert!(SET_NAMES.contains(&name.as_str()), "set 이름 {name}");
     }
+    // 처음 설치한 서버의 [상담]에 지어낸 부가·결합이 손님 앞에 보이지 않게 비워 둬요(마지막 점검: 시험부가).
+    // 진짜 목록은 사장님이 [자료]에서 파일로 넣어요.
     for k in ["combos", "adds"] {
-        let rows = obj[k].as_array().unwrap();
-        assert!(rows.len() <= 2, "{k} 줄이 너무 많아요");
-        for r in rows {
-            let name = r[if k == "combos" { 1 } else { 2 }].as_str().unwrap();
-            assert!(name.starts_with("시험"), "{k}의 이름 {name}");
-        }
+        assert_eq!(obj[k], json!([]), "{k}은 비워 둬요");
     }
     assert!(!SEED.contains('@'));
     assert!(!SEED.contains("http"));

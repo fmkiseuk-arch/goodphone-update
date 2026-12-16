@@ -29,6 +29,8 @@ pub struct SalesCtx {
     pub latest: Mutex<Option<(i64, Arc<Value>)>>,
     /// 상세 기억(약속 1-3).
     pub detail: Mutex<detail::DetailCache>,
+    /// 지금 받는 상세의 키별 자물쇠(같은 것을 동시에 물으면 제로노트는 한 번만 불러요).
+    pub detail_wait: detail::DetailWait,
     /// 그림 실패 기억 · 받는 중 자물쇠(약속 1-5).
     pub img: img::ImgState,
 }
@@ -40,6 +42,7 @@ impl SalesCtx {
             running: Mutex::new(None),
             latest: Mutex::new(None),
             detail: Mutex::new(detail::DetailCache::default()),
+            detail_wait: detail::DetailWait::default(),
             img: img::ImgState::default(),
         }
     }
