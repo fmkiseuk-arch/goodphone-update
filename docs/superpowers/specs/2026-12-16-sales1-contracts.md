@@ -277,7 +277,7 @@
 ## 5. 계산 파일 `sales-calc.js` **[정함]**
 
 ### 5-1. 한 파일, 두 곳
-- 정본: `inventory/server/pc/sales-calc.js`(PC 화면 파일, ES 모듈). 앱은 `inventory/app/ui/inv/sales-calc.js`에 **똑같은 바이트**로 둬요. 시험(`static.test.mjs`)이 두 파일이 같은지 봐요. 고칠 때는 정본만 고치고 `inventory/scripts/sync-sales-calc.sh`로 옮겨요.
+- 정본: `inventory/server/pc/sales-calc.js`(PC 화면 파일, ES 모듈). 앱은 `inventory/app/ui/inv/sales-calc.js`에 **똑같은 바이트**로 둬요. 시험(`static.test.mjs`)이 두 파일이 같은지 봐요. 고칠 때는 정본만 고치고 `inventory/scripts/sync-sales-calc.sh`로 옮겨요. 상담 화면의 순수 도우미 두 파일(`sales-text.js` 글 도우미, `consult-fields.js` 입력 칸 표, 계획 3C)도 같은 방법으로 앱에 같은 바이트로 둬요(계획 3D).
 - 화면(DOM)을 만지지 않아요. 날짜는 `today`(`YYYY-MM-DD`)를 받아요. 그래서 node 시험이 바로 돌아요.
 - 사본 함수를 **글자 그대로** 옮기되, 바깥 값(`D`·`S`·`SET`·`NOTE`·`COMBOS`…)은 인자로 받아요. 사본에서 화면 칸을 읽던 값은 `S`의 칸으로 바꿔요(5-3).
 - 글 차례 비교는 `a.localeCompare(b, 'ko')`예요(사본은 브라우저 언어를 따라요. 매장 브라우저는 한국어라 같은 차례예요, 5-4의 3).
