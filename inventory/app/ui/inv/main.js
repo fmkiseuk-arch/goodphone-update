@@ -3,6 +3,7 @@
 // · 아니면 0단계 되살리기(남은 0단계 결과가 있으면 로그인과 상관없이 그 결과 화면) → 그다음 로그인 안 했으면 로그인(로그인 뒤 되살린
 // 화면으로 돌아가요), 했으면 첫 화면.
 import { initAct, openAct, resumeActScan } from './act.js';
+import { initConsult, openConsult } from './consult.js';
 import { call, onChanged } from './api.js';
 import { $, show, showing } from './dom.js';
 import { initHome, renderHome } from './home.js';
@@ -71,6 +72,7 @@ const app = {
   act: () => openAct({ scan: true }),
   moves: () => openMoves(),
   stock: () => openStock(),
+  consult: () => openConsult(),
   stocktake: () => openStocktake(),
   lookup: () => openLookup(),
   recent: () => openRecent(),
@@ -98,6 +100,7 @@ function wire() {
   initAct(app);
   initMoves(app);
   initStock();
+  initConsult(app);
   initStocktake(app);
   initOutbox(app);
   initLookup(app);

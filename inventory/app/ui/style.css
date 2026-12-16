@@ -226,3 +226,53 @@ button.warn { border-color: #e0a100; }
 .stocktake-group .title { font-weight: 600; }
 .stocktake-group ul { margin: 6px 0 0; padding-left: 18px; }
 .stocktake-group button { margin-top: 8px; }
+
+/* ---- 판매 ① [상담](ui/inv/consult.js): 한 줄로 쌓기, 맨 아래 고정 띠 자리만큼 아래 여백 ---- */
+#inv-consult { padding-bottom: calc(96px + env(safe-area-inset-bottom)); }
+.cs-head { margin: 0 0 12px; }
+.cs-asof-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.cs-asof { font-weight: 600; word-break: keep-all; }
+button.cs-again { flex: 0 0 auto; padding: 8px 12px; font-size: 15px; }
+#cs-check { display: block; margin-top: 4px; word-break: keep-all; overflow-wrap: anywhere; }
+#cs-check:empty { display: none; }
+.cs-asof-note { margin: 4px 0 0; color: #8a5a00; word-break: keep-all; overflow-wrap: anywhere; }
+.cs-err { margin: 6px 0 0; word-break: keep-all; overflow-wrap: anywhere; }
+.cs-nodata .error { word-break: keep-all; overflow-wrap: anywhere; }
+/* 입력 묶음: 카드 한 장씩, 칸은 두 줄(이름표 위, 칸 아래) */
+.cs-form { display: grid; gap: 10px; margin: 0 0 14px; }
+.cs-g { margin: 0; padding: 10px 14px 12px; background: var(--card); border: 1px solid var(--line); border-radius: 12px; color: var(--text); font-size: 17px; }
+.cs-g > h2 { margin: 0; font-size: 16px; }
+details.cs-g > summary { padding: 2px 0; font-size: 16px; font-weight: 600; cursor: pointer; }
+.cs-f { margin-top: 10px; }
+.cs-f > label:not(.chk) { display: block; margin: 0 0 4px; color: var(--muted); font-size: 14px; word-break: keep-all; }
+.cs-f select,
+.cs-f input:not([type="checkbox"]) {
+  display: block;
+  width: 100%;
+  padding: 10px 12px;
+  font-size: 17px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--card);
+  color: var(--text);
+}
+.cs-f input[readonly] { background: #f1f3f7; }
+.cs-f select:disabled { background: #f1f3f7; color: var(--muted); }
+.cs-f label.chk { display: flex; align-items: center; gap: 8px; word-break: keep-all; }
+.cs-f input[type="checkbox"],
+.cs-chrow input[type="checkbox"] { width: 22px; height: 22px; }
+button.toggle { width: 100%; padding: 10px; }
+button.toggle.on { background: var(--primary); color: var(--primary-text); border-color: var(--primary); }
+.cs-f .note { margin-top: 4px; color: var(--muted); font-size: 14px; word-break: keep-all; overflow-wrap: anywhere; }
+.cs-f .note.error { color: var(--error); }
+/* 단말 검색·부가3: 칸 바로 아래 목록 */
+.cs-search { position: relative; }
+.cs-list { position: absolute; z-index: 5; left: 0; right: 0; max-height: 50vh; overflow-y: auto; background: var(--card); border: 1px solid var(--line); border-radius: 10px; box-shadow: 0 6px 18px rgba(23, 32, 46, 0.15); }
+.cs-list-g { padding: 4px 10px; background: #eef1f6; color: var(--muted); font-size: 13px; font-weight: 600; }
+.cs-list-item { display: block; width: 100%; padding: 10px 12px; text-align: left; border: 0; border-bottom: 1px solid var(--line); border-radius: 0; font-size: 16px; word-break: keep-all; overflow-wrap: anywhere; }
+.cs-list-item .s { display: block; color: var(--muted); font-size: 13px; }
+/* 부가서비스 변경 줄 */
+.cs-chrow { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 8px 0; border-bottom: 1px solid var(--line); font-size: 15px; word-break: keep-all; overflow-wrap: anywhere; }
+.cs-chrow .chk { display: flex; align-items: center; gap: 4px; }
+.cs-chrow .t { flex: 1 1 60%; }
+.cs-chrow input[type="date"] { padding: 6px 8px; border: 1px solid var(--line); border-radius: 8px; }

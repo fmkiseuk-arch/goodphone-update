@@ -19,6 +19,7 @@ const APP = path.resolve(__dirname, '..');
 const UI = path.join(APP, 'ui');
 const CSP = JSON.parse(fs.readFileSync(path.join(APP, 'src-tauri', 'tauri.conf.json'), 'utf8')).app.security.csp;
 const FAKE = fs.readFileSync(path.join(__dirname, 'fake-tauri.js'), 'utf8');
+const SALES = JSON.parse(fs.readFileSync(path.join(__dirname, '..', '..', 'server', 'pc', 'test', 'sales-fixture.json'), 'utf8'));
 const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8' };
 const BAD = '<img src=x onerror=window.__gp_pwned=1>';
 const WAITING = '로그인하는 중이에요. 같은 매장 폰이 같이 로그인하면 차례로 해서 1분까지 걸릴 수 있어요.';
@@ -62,6 +63,10 @@ async function main() {
       });
     });
     await context.addInitScript(FAKE);
+    // 상담 자료(판매 ①): PC 시험과 같은 지어낸 자료 묶음·관리 값을 가짜 타우리가 줘요.
+    await context.addInitScript((d) => {
+      window.__gp_sales = d;
+    }, { snap: SALES.snap, admin: SALES.admin });
     const page = await context.newPage();
     page.on('pageerror', (e) => errors.push(`pageerror: ${e.message}`));
 
@@ -676,6 +681,55 @@ async function main() {
     await page.getByText('찍은 수', { exact: false }).waitFor({ state: 'hidden' });
     check((await count('inv_stocktake_drop')) === 1, '[버리기]가 조사를 지우지 않았어요');
     check(await page.locator('#stocktake-place').isEnabled(), '버린 뒤에도 위치를 못 바꿔요');
+    await clean(step);
+
+    step = '28. consult inputs: [상담] 입력 칸';
+    await open('home');
+    await visible('inv-home');
+    await button('상담').click();
+    await visible('inv-consult');
+    const asofLine = page.locator('#inv-consult .cs-asof');
+    await asofLine.waitFor();
+    check((await asofLine.textContent()).includes('기준'), `기준 줄: ${await asofLine.textContent()}`);
+    check((await page.locator('#sk option:checked').textContent()) === '모바일', '판매구분이 모바일이 아니에요');
+    const devq = page.locator('#devq');
+    await devq.click();
+    await devq.pressSequentially('S25');
+    const s25 = page.locator('#inv-consult .cs-list .cs-list-item', { hasText: '갤럭시 S25' }).first();
+    await s25.waitFor();
+    await s25.click();
+    await page.waitForFunction(() => document.getElementById('plan').value !== '');
+    check((await page.locator('#plan option').count()) > 0, '요금제 칸이 비었어요');
+    await page.locator('#pay').selectOption('할부');
+    const pre = page.locator('#pre');
+    await pre.waitFor({ state: 'visible' });
+    await pre.click();
+    await pre.fill('');
+    let typedPre = '';
+    for (const d of ['1', '2', '3']) {
+      await pre.press(d);
+      typedPre += d;
+      const now = await pre.inputValue();
+      check(now === typedPre, `현금가 칸이 치는 동안 ${typedPre}가 아니라 ${now}예요`);
+    }
+    const caret = await pre.evaluate((el) => [el.selectionStart, el.value.length]);
+    check(caret[0] === caret[1], `현금가 칸의 커서가 끝이 아니에요: ${caret}`);
+    await page.locator('#sk').selectOption('w');
+    await page.locator('#inv-consult [data-g="유선 상품"]').waitFor({ state: 'visible' });
+    check(await page.locator('#inv-consult [data-g="단말"]').isHidden(), '유선인데 단말 묶음이 보여요');
+    await page.locator('#sk').selectOption('m');
+    await devq.fill('');
+    await devq.pressSequentially('폰');
+    await page.locator('#inv-consult .cs-list .cs-list-item', { hasText: `${BAD}폰` }).first().waitFor();
+    await clean(step);
+
+    step = '28b. consult inputs: 받은 자료가 없으면 까닭 글만';
+    await open('sales-none');
+    await visible('inv-home');
+    await button('상담').click();
+    await visible('inv-consult');
+    await page.locator('#inv-consult').getByText('아직 받은 자료가 없어요', { exact: false }).waitFor();
+    check((await page.locator('#inv-consult #sk').count()) === 0, '자료가 없는데 입력 칸이 있어요');
     await clean(step);
 
     // 여기부터 페이지 시계를 가짜로 바꿔요(시간은 그대로 흐르고, 30초 묻기를 건너뛸 수 있어요).
