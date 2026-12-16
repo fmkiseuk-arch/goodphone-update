@@ -54,6 +54,7 @@
 | `inventory/server/src/sales/text.rs` (새) | 사본 `str_`·`num_`·`cardTxt_`와 상세 글 바꾸기(손으로 쓴 정규식 대신) |
 | `inventory/server/src/sales/parse.rs` (새) | 제로노트 답 → 자료 묶음 조각(통신사·유선·카드 상세·색상·상세 셋) |
 | `inventory/server/src/sales/diff.rs` (새) | 앞 판과 새 판 비교 → 달라진 것(약속 1-7) |
+| `inventory/server/src/sales/newitems.rs` (새) | 새 항목 보이기 = N인 통신사의 새 부가·보험·카드·유선을 `hide`에 더하기(약속 1-2) |
 | `inventory/server/src/sales/store.rs` (새) | 받기 기록·달라진 것·관리 값·주소·그림 등록·색상·단말 번호 표와 자료 묶음 파일 |
 | `inventory/server/src/sales/admin_vals.rs` (새) | 관리 값 아홉 키의 모양 검사(약속 3-5) |
 | `inventory/server/src/sales/fetch.rs` (새) | 받기 한 번(부르기·다시 하기·멈추기·앞 판 쓰기·색상·그림 등록·저장·알림) |
@@ -100,10 +101,10 @@
   - `schema_is_v3`: `assert_eq!(SCHEMA_VERSION, 3)`; 새 DB의 `PRAGMA user_version` 3; 일곱 표가 있음; `sales_source` 줄 하나(`base = ''`); `sales_admin` 줄 아홉 개(키 = `ADMIN_KEYS`, 모두 `rev` 1, `value`가 JSON으로 읽힘).
   - `v2_db_moves_to_v3`: `migrate_to(conn, 2)`로 만든 DB에 줄을 넣고 `migrate`하면 판 3, 옛 줄 그대로, `local_kv.full_after_schema` = `"3"`.
   - `tracked_v3_rows_get_chg_and_never_delete`: `sales_admin` 줄을 고치면 `chg`가 올라요; `DELETE FROM sales_admin`은 `rows are never deleted`로 실패.
-  - `seed_has_only_product_info`: `seed.json`을 읽어 `set`의 이름이 약속 1-2 표의 여덟 이름 안, `combos`·`adds` 줄 모양이 약속 1-2와 같음, 글 전체에 `@`·`https?://`·15자리 넘는 숫자가 없음.
+  - `seed_has_only_product_info`: `seed.json`을 읽어 `set`의 이름이 약속 1-2 표의 아홉 이름 안, `combos`·`adds` 줄 모양이 약속 1-2와 같음, 글 전체에 `@`·`https?://`·15자리 넘는 숫자가 없음.
   - 판 번호를 보는 옛 시험 셋의 기대값을 3으로: `t58`의 `assert_eq!(SCHEMA_VERSION, 2)` → `3`(옛 판 2 시험은 `migrate_to(…, 2)`로 그대로), `t39`·`t30`의 `schema_version` 2 → 3.
 - [ ] **Step 2: 실패 확인** — `cargo test --locked --offline --test t70_sales_store` → 컴파일 실패(`sales` 없음).
-- [ ] **Step 3: 처음 관리 값 만들기** — 사장님 사본 시트(사본 관리 시트)의 `설정`·`결합`·`부가` 탭만 Sheets 연결로 읽어 `seed.json`을 손으로 만들어요. **넣는 것**: `set`의 `주요요금제 5G`·`주요요금제 LTE`·`주요요금제 키즈`·`주요요금제 워치`·`주요요금제 태블릿`·`보험 기본` 줄(통신사별 글), `note`의 세 줄, `combos`(결합 표 전부, 확인일은 빈 글, 사용 = 시트의 '사용' 칸), `adds`(부가 탭 전부, 기본 = 'Y', 보이기 = 'Y'). **넣지 않는 것**: `추가지원금 *`(가게 정책이라 빈 값으로 두고 계산 파일 기본값 `SET_DEF`를 써요), 설정 탭의 다른 줄(비밀번호·마지막 갱신 등), 사람·매장 이름. `hide`·`insfix`·`cardx`·`xdev`·`xsup`은 빈 값이에요.
+- [ ] **Step 3: 처음 관리 값 만들기** — 사장님 사본 시트(사본 관리 시트)의 `설정`·`결합`·`부가` 탭만 Sheets 연결로 읽어 `seed.json`을 손으로 만들어요. **넣는 것**: `set`의 `주요요금제 5G`·`주요요금제 LTE`·`주요요금제 키즈`·`주요요금제 워치`·`주요요금제 태블릿`·`보험 기본`·`새 항목 보이기` 줄(통신사별 글), `note`의 세 줄, `combos`(결합 표 전부, 확인일은 빈 글, 사용 = 시트의 '사용' 칸), `adds`(부가 탭 전부, 기본 = 'Y', 보이기 = 'Y'). **넣지 않는 것**: `추가지원금 *`(가게 정책이라 빈 값으로 두고 계산 파일 기본값 `SET_DEF`를 써요), 설정 탭의 다른 줄(비밀번호·마지막 갱신 등), 사람·매장 이름. `hide`·`insfix`·`cardx`·`xdev`·`xsup`은 빈 값이에요.
 - [ ] **Step 4: 만들기** — `schema_v3.sql`(위 '정한 것'의 표; 바뀜 번호 표는 `chg INTEGER NOT NULL DEFAULT 0` 칸, `TRACKED_V2` 표와 같은 꼴; 되살리기 코드가 `deleted` 칸을 보면 같이 둬요), `to_v3`(SQL → `TRACKED_V3` 트리거 → `sales_source` 한 줄 → `seed.json`의 아홉 키를 `rev` 1로 → `FULL_AFTER_SCHEMA` = `'3'`), 상수·코드·기록 종류.
 - [ ] **Step 5: 통과 확인** — `t70`·`t58`·`t39`·`t30`·`t35_backup_full`·`t36_backup_delta`·`t38_restore` 통과.
 - [ ] **Step 6: 커밋** — `feat(판매): DB 판 3 — 판매 표 · 처음 관리 값 · 상수`
@@ -225,7 +226,7 @@
 ### Task 6: 받기 한 번
 
 **Files:**
-- Create: `inventory/server/src/sales/fetch.rs`, `inventory/server/tests/t71_sales_fetch.rs`, `inventory/server/src/testkit.rs`에 `pub mod zn`(지어낸 제로노트 세상)
+- Create: `inventory/server/src/sales/fetch.rs`, `inventory/server/src/sales/newitems.rs`, `inventory/server/tests/t71_sales_fetch.rs`, `inventory/server/src/testkit.rs`에 `pub mod zn`(지어낸 제로노트 세상)
 - Modify: `inventory/server/src/sales/mod.rs`(`SalesCtx.running: Mutex<Option<i64>>`, `latest: Mutex<Option<(i64, Arc<Value>)>>`), `src/lib.rs`(`build_state`에서 `running_to_failed`)
 
 **Interfaces:**
@@ -244,6 +245,7 @@
   7. 그림 주소를 모두 `img_register`.
   8. `snap` = 약속 1-1(`id` = `run`, `v`·`cv`·`notes`·`car`·`wired`·`colors` = 이번 단말 코드의 `devinfo_for`) → `snap_write`(6MB 넘으면 결과 `failed`, 문제 `"자료가 너무 커요"`).
   9. `changes(앞 판, snap)` → 결과 `ok`(문제 없음)·`partial`(문제 있음)·`failed`(통신사 셋 모두 빠짐/멈춤/너무 큼).
+  10. 새 항목 숨기기(약속 1-2 '새 항목 보이기'): `ok`·`partial`이고 앞 판이 있으면 `sales::newitems::hide_new(prev: &Value, snap: &Value, set: &Value, hide: &Value) -> Option<Value /* 새 hide */>`(순수 함수, `sales/newitems.rs`)로 새 `hide`를 만들고, 바뀌었으면 `admin_put(tx, "hide", …)` + 기록 `settings_changed {what:"sales_admin", field:"hide", by:"auto", before, after}`(앞 200자).
 - 부르기: 동시에 `SALES_AT_ONCE`(4)개(`std::thread::scope` 일꾼 넷이 주소 목록을 나눠 받음), 실패하면 1초·2초·4초 쉬고 `SALES_RETRIES`번 더(시험은 쉬는 시간을 `cfg(test)`가 아닌 `SalesCtx.pause: fn(u32)`로 0으로), 다시 해도 안 된 부름이 **연달아** `SALES_STOP_AFTER`개면 그 받기 멈춤(결과 `failed`, 문제 `"제로노트가 계속 안 돼요(사이트 점검 중일 수 있어요)"`). 답이 JSON이 아니면 실패로 셉니다. `calls` = 부른 수(다시 한 것 포함), `failed_calls` = 다시 해도 안 된 수.
 
 - [ ] **Step 1: 실패 시험** — `tests/t71_sales_fetch.rs`(가짜 세상, 시험 시계)
@@ -256,6 +258,7 @@
   - `retries_then_ok`: 한 주소 `fail_times(2)` → 결과 `ok`, `calls`에 다시 한 수 포함, `failed_calls` 0.
   - `stop_after_five_in_a_row`: 모든 요금제 목록 실패 → 결과 `failed`, 가짜 부른 수가 단말 목록 부름 + 40을 넘지 않고 다른 통신사 요금제 목록은 부르지 않음(멈춤 확인), 앞 판 파일 그대로, 알림 `sales_fail` 하나(가짜 입구).
   - `colors_once`: 두 번 받아도 `get_device_info` 부른 수는 단말 코드 수만큼.
+  - `new_items_hidden_when_set_n`: `set['새 항목 보이기']`를 `{SKT:'N', KT:'Y', LGUPLUS:''}`로 두고 둘째 받기에 SK·KT 부가·보험·카드·유선 하나씩 새로 → `hide`에 SK 넷만 더해짐(유선은 `SKT|키`), 관리 값 `rev` 1 오름, 기록 하나(`by:"auto"`); 단말·요금제가 새로 생겨도 `hide`에 없음; 첫 받기에는 아무것도 숨기지 않음; 셋째 받기(새 것 없음)는 `rev` 그대로.
   - `restart_marks_running_failed`: `running` 줄을 넣고 서버를 켜면 `failed`이고 `problems`가 `["서버가 다시 켜져서 멈췄어요"]`, `sales_runs.restarted` = 1.
   - `no_source_no_fetch`: 주소가 비면 `start` → `sales_off`, 가짜 부른 수 0.
   - `secret_url_not_in_logs`: 받기 뒤 서버 로그·`events` 어디에도 `zn.example.com`이 없음.
