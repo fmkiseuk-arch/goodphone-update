@@ -34,6 +34,7 @@ use goodphone_server::log::{io_kind, Log};
 use goodphone_server::ops::win::NoWin;
 #[cfg(windows)]
 use goodphone_server::ops::win_real::WinReal;
+use goodphone_server::sales::web::HttpWeb;
 use goodphone_server::{build_state, jobs, ops, selftest, serve, server_version, setup, Parts};
 use std::ffi::OsString;
 use std::io::Read;
@@ -690,6 +691,7 @@ fn main() -> ExitCode {
         win: WinReal::new(),
         #[cfg(not(windows))]
         win: Arc::new(NoWin),
+        sales_web: Arc::new(HttpWeb::new(env!("CARGO_PKG_VERSION"))),
     };
     // DB 열기와 설정 읽기는 런타임에 들어가기 전에 해요.
     let state = match build_state(parts) {

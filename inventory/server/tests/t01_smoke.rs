@@ -81,6 +81,7 @@ fn start_stops_and_logs_when_server_id_cannot_be_read() {
         disk: FakeDisk::with(1 << 40),
         log: Arc::clone(&log),
         win: goodphone_server::ops::win::FakeWin::new(),
+        sales_web: goodphone_server::sales::fake::FakeWeb::new(),
     };
     assert!(build_state(parts).is_err(), "켜지면 안 돼요");
     assert!(

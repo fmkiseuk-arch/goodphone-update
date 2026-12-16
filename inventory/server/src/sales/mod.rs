@@ -1,6 +1,24 @@
 //! 판매 ①: 제로노트 자료를 매일 받아 자료 묶음(약속 1-1)으로 두고, 관리 값·상세·그림과 함께 앱·PC에 줘요
 //! (판매 ① 설계 5장, 약속 0~4장). 받기 규칙의 정본은 사본 `refreshData_`·`diffData_`예요(저장소 밖).
 
+pub mod fake;
+pub mod web;
+
+use std::sync::Arc;
+use web::SalesWeb;
+
+/// 판매 일의 상태(서버 하나에 하나). 뒤 Task가 칸을 더해요(받는 중 표시·자료 기억·상세 기억).
+pub struct SalesCtx {
+    /// 바깥 HTTP(진짜는 `HttpWeb`, 시험은 `FakeWeb`).
+    pub web: Arc<dyn SalesWeb>,
+}
+
+impl SalesCtx {
+    pub fn new(web: Arc<dyn SalesWeb>) -> SalesCtx {
+        SalesCtx { web }
+    }
+}
+
 /// 통신사 셋(자료 묶음 `car`의 키, 차례 그대로).
 pub const CARS: [&str; 3] = ["SKT", "KT", "LGUPLUS"];
 

@@ -88,6 +88,8 @@ pub struct AppState {
     pub ops: pc::ops::OpsCell,
     /// 운영 바탕(계획 3a): 윈도우 읽기, 프로그램 폴더, 재시작·오류 표, 끝 요청, 조용함.
     pub core: Arc<ops::Core>,
+    /// 판매 ①: 제로노트 부르기와 받기 상태.
+    pub sales: Arc<sales::SalesCtx>,
 }
 
 /// 처리기와 층이 받는 상태.
@@ -102,6 +104,8 @@ pub struct Parts {
     pub log: Arc<Log>,
     /// 윈도우 상태 읽기(리눅스 진짜 exe는 `NoWin`, 시험은 `FakeWin`).
     pub win: Arc<dyn WinProbe>,
+    /// 바깥 HTTP(판매 ①: 진짜 exe는 `HttpWeb`, 시험은 `FakeWeb`).
+    pub sales_web: Arc<dyn sales::web::SalesWeb>,
 }
 
 /// 서버를 켜지 못한 까닭.
@@ -149,6 +153,7 @@ pub fn build_state(parts: Parts) -> Result<St, StartError> {
         disk,
         log,
         win,
+        sales_web,
     } = parts;
     std::fs::create_dir_all(&cfg.data_dir)
         .map_err(|e| StartError::Io(format!("{}: {e}", cfg.data_dir.display())))?;
@@ -270,6 +275,7 @@ pub fn build_state(parts: Parts) -> Result<St, StartError> {
         login_locks: Mutex::new(HashMap::new()),
         ops: pc::ops::OpsCell::new(started_at),
         core,
+        sales: Arc::new(sales::SalesCtx::new(sales_web)),
     });
     // 1B 서버 상태 자리에 진짜 값(계획 3a Task 15). `RealOps`는 상태를 `Weak`로 들어요.
     st.ops.set(Arc::new(ops::real::RealOps::new(&st)));

@@ -15,6 +15,7 @@ use crate::intake::arrows::{self, Arrow};
 use crate::jobs::{self, HelloOutcome};
 use crate::log::Log;
 use crate::ops::win::FakeWin;
+use crate::sales::fake::FakeWeb;
 use crate::{build_state, ids, serve, update, Parts, St};
 use ring::rand::{SecureRandom, SystemRandom};
 use rusqlite::{params, Connection, OpenFlags, Transaction, TransactionBehavior};
@@ -91,6 +92,8 @@ pub struct Opts {
     pub log: Option<Arc<Log>>,
     /// 미리 만든 가짜 윈도우. `None`이면 새로 만들어요(모두 모름, 스마트 앱 컨트롤 `"unknown"`).
     pub win: Option<Arc<FakeWin>>,
+    /// 미리 만든 가짜 바깥 HTTP(판매 ①). `None`이면 빈 것을 만들어요(모든 주소 404).
+    pub sales_web: Option<Arc<FakeWeb>>,
     /// 프로그램 폴더(계획 3a의 `current`·`versions/`·`staging/`). `None`이면 없어요.
     pub program_dir: Option<PathBuf>,
     /// 설치 화면(47181)도 `127.0.0.1:0`에서 띄워요(`TestServer::setup_base`).
@@ -116,6 +119,7 @@ impl Default for Opts {
             clock: None,
             log: None,
             win: None,
+            sales_web: None,
             program_dir: None,
             setup: false,
             ops_jobs: false,
@@ -133,6 +137,8 @@ pub struct TestServer {
     pub disk: Arc<FakeDisk>,
     pub log: Arc<Log>,
     pub win: Arc<FakeWin>,
+    /// 가짜 바깥 HTTP(판매 ①: 제로노트·그림).
+    pub sales_web: Arc<FakeWeb>,
     /// 설치 화면 주소 `http://127.0.0.1:<포트>`(`Opts.setup`일 때만).
     pub setup_base: Option<String>,
     setup: bool,
@@ -155,6 +161,7 @@ struct Pieces {
     disk: Arc<FakeDisk>,
     log: Arc<Log>,
     win: Arc<FakeWin>,
+    sales_web: Arc<FakeWeb>,
     program_dir: Option<PathBuf>,
     setup: bool,
     timing: Timing,
@@ -192,6 +199,7 @@ impl TestServer {
             disk: FakeDisk::with(DISK_START),
             log: o.log.unwrap_or_else(Log::memory),
             win: o.win.unwrap_or_else(FakeWin::new),
+            sales_web: o.sales_web.unwrap_or_else(FakeWeb::new),
             program_dir: o.program_dir,
             setup: o.setup,
             timing: o.timing,
@@ -215,6 +223,7 @@ impl TestServer {
             disk: Arc::clone(&self.disk),
             log: Arc::clone(&self.log),
             win: Arc::clone(&self.win),
+            sales_web: Arc::clone(&self.sales_web),
             program_dir: self.program_dir.clone(),
             setup: self.setup,
             timing: self.timing,
@@ -246,6 +255,7 @@ impl TestServer {
             disk: FakeDisk::with(DISK_START),
             log: Log::memory(),
             win: Arc::clone(&self.win),
+            sales_web: Arc::clone(&self.sales_web),
             program_dir: None,
             setup: self.setup,
             timing: self.timing,
@@ -1108,6 +1118,7 @@ fn launch(p: Pieces, world: bool) -> TestServer {
         disk: p.disk.clone(),
         log: Arc::clone(&p.log),
         win: p.win.clone(),
+        sales_web: p.sales_web.clone(),
     };
     let world_door = world.then(|| Arc::clone(&p.door));
     let work = Work {
@@ -1140,6 +1151,7 @@ fn launch(p: Pieces, world: bool) -> TestServer {
         disk: p.disk,
         log: p.log,
         win: p.win,
+        sales_web: p.sales_web,
         setup_base: setup_addr.map(|a| format!("http://{a}")),
         setup: p.setup,
         timing: p.timing,
