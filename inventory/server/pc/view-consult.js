@@ -37,6 +37,16 @@ import {
   segOk,
   capsFor,
   listStep,
+  snapOf,
+  recentClean,
+  recentPut,
+  recentDiff,
+  recentState,
+  cartClean,
+  cartAdd,
+  cartDrop,
+  cartTotal,
+  cartText,
 } from './consult-extra.js';
 
 /** 상담 상태: 모듈 안에 둬서 다른 탭에 갔다 와도 이어져요. 새로 고침(F5)하면 새 상담이에요. */
@@ -155,7 +165,44 @@ function favWrite(list) {
   }
 }
 
-/** 화면 한 벌: 머리(자료 기준·새 자료 띠) · 입력 카드 · 오른쪽(월 납부 띠 · 결과 · 자세히 · 즐겨찾기). */
+const RECENT_KEY = 'gp_sales_recent';
+const CART_KEY = 'gp_sales_cart';
+/**
+ * 최근 견적(localStorage, 이 브라우저)·담기(sessionStorage, 이 탭) 읽기·쓰기(화면 U2). 사생활 창·꽉 참처럼 막히면
+ * 읽기는 빈 목록, 쓰기는 false예요. 손님 정보는 넣지 않아요(상담 칸 값·이름·월 납부·때·견적 글만).
+ */
+function store(kind) {
+  const area = () => (kind === 'session' ? window.sessionStorage : window.localStorage);
+  return {
+    read(key) {
+      try {
+        const v = JSON.parse(area().getItem(key) || '[]');
+        return Array.isArray(v) ? v : [];
+      } catch {
+        return [];
+      }
+    },
+    write(key, v) {
+      try {
+        area().setItem(key, JSON.stringify(v));
+        return true;
+      } catch {
+        return false;
+      }
+    },
+  };
+}
+const localStore = store('local');
+const tabStore = store('session');
+const pad2 = n => String(n).padStart(2, '0');
+/** 최근 견적의 때: 한국 시각 'M월 D일 HH:MM'. */
+function atText(ms) {
+  const d = new Date(ms + 9 * 3_600_000);
+  return `${d.getUTCMonth() + 1}월 ${d.getUTCDate()}일 ${pad2(d.getUTCHours())}:${pad2(d.getUTCMinutes())}`;
+}
+const newId = p => `${p}${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
+
+/** 화면 한 벌: 머리(자료 기준·새 자료 띠) · 입력 카드(맨 위 불러오기) · 오른쪽(월 납부 띠 · 담은 견적 · 결과 · 자세히). */
 function build(root, ctx, D, banner) {
   const els = {};
   const wraps = {};
@@ -740,9 +787,13 @@ function build(root, ctx, D, banner) {
       setNote('preNote', '');
       draw();
     }));
-    if (S.mode === 'm' && QW) {
-      for (const [next, label] of [['s', '이어서 세컨 상담'], ['w', '이어서 유선 상담']]) {
+    // [이어서 …]: 지금 견적을 먼저 담고(방금 담은 것과 같으면 건너뜀) 다음 상담으로. 세컨 다음은 유선만이에요.
+    const nexts = S.mode === 'm' ? [['s', '이어서 세컨 상담'], ['w', '이어서 유선 상담']]
+      : S.mode === 's' ? [['w', '이어서 유선 상담']] : [];
+    if (QW) {
+      for (const [next, label] of nexts) {
         list.push(btn(label, null, () => {
+          cartPut(true);
           S = calc.nextSale(D, S, lastQW, next);
           setNote('devNote', '');
           setNote('preNote', '');
@@ -761,12 +812,83 @@ function build(root, ctx, D, banner) {
     class: 'primary',
     on: {
       click: () => {
-        if (lastQW) copyEstimate(estimateClip(estimateCash(calc.estimateText(D, S, lastQW), lastQW, S.mode)), barStatus);
+        if (!lastQW) return;
+        copyEstimate(copyText(), barStatus);
+        remember();
       },
     },
   }, '견적 문구 복사');
+  const cartBtn = h('button', {
+    type: 'button',
+    on: {
+      click: () => {
+        if (!cartPut(false)) return;
+        barStatus.textContent = '담았어요';
+        setTimeout(() => {
+          if (barStatus.isConnected && barStatus.textContent === '담았어요') barStatus.textContent = '';
+        }, 2000);
+      },
+    },
+  }, '담기');
   const bar = h('div', { class: 'cs-bar', role: 'group', 'aria-label': '월 납부' },
-    barMain, h('div', { class: 'cs-bar-b' }, copyBtn, barStatus));
+    barMain, h('div', { class: 'cs-bar-b' }, copyBtn, cartBtn, barStatus));
+  /** [견적 문구 복사]·[담기]의 글(현금이면 ①·②에 현금가). */
+  function copyText() {
+    return estimateClip(estimateCash(calc.estimateText(D, S, lastQW), lastQW, S.mode));
+  }
+
+  // ---------- [담기] 묶음(화면 U2): 이 탭에만, 20줄까지 ----------
+  const cartBox = h('section', { class: 'cs-cart', 'aria-label': '담은 견적' });
+  const cartMsg = h('span', { class: 'sub', role: 'status' });
+  function cartDraw() {
+    clear(cartBox);
+    const L = cartClean(tabStore.read(CART_KEY));
+    cartBox.hidden = !L.length;
+    if (!L.length) return;
+    const drop = id => {
+      tabStore.write(CART_KEY, cartDrop(tabStore.read(CART_KEY), id));
+      cartDraw();
+    };
+    cartBox.append(
+      h('h4', null, `담은 견적 ${L.length}`),
+      h('ul', null, L.map(x => h('li', null,
+        h('span', { class: 't' }, x.label),
+        h('span', { class: 'n' }, `월 ${wonText(x.total)}원`),
+        h('button', { type: 'button', class: 'ghost', on: { click: () => drop(x.id) } }, '빼기')))),
+      h('div', { class: 'cs-cart-sum' }, h('span', null, '합계'), h('strong', null, `월 ${wonText(cartTotal(L))}원`)),
+      h('div', { class: 'cs-cart-b' },
+        h('button', { type: 'button', on: { click: () => copyEstimate(cartText(tabStore.read(CART_KEY)), cartMsg) } }, '한 번에 복사'),
+        h('button', {
+          type: 'button',
+          class: 'ghost',
+          on: {
+            click: () => {
+              tabStore.write(CART_KEY, []);
+              cartDraw();
+            },
+          },
+        }, '비우기'),
+        cartMsg));
+  }
+  /** 지금 견적을 묶음 끝에 담아요. `sameSkip`이면 마지막 줄과 같은 글일 때 건너뛰어요([이어서]). 담았거나 건너뛰면 true. */
+  function cartPut(sameSkip) {
+    if (!lastQW) return false;
+    remember();
+    const text = copyText();
+    const L = cartClean(tabStore.read(CART_KEY));
+    if (sameSkip && L.length && L[L.length - 1].text === text) return true;
+    const next = cartAdd(L, { id: newId('c'), label: calc.prodLabel(D, S), total: lastQW.cur.total, text });
+    if (!next) {
+      barStatus.textContent = '더 담을 수 없어요(20줄)';
+      return false;
+    }
+    if (!tabStore.write(CART_KEY, next)) {
+      barStatus.textContent = '이 브라우저는 담기를 할 수 없어요';
+      return false;
+    }
+    cartDraw();
+    return true;
+  }
   bar.hidden = true;
   /** 띠: 월 납부(유선은 월 요금) 금액 · 기기값(현금가/할부원금, 유선은 설치비). 견적이 없으면 숨어요. */
   function drawBar(QW) {
@@ -1037,6 +1159,52 @@ function build(root, ctx, D, banner) {
     if (c) info.append(c);
   }
 
+  // ---------- 최근 견적(화면 U2): 이 브라우저에 10개, [견적 문구 복사]·[담기]·[이어서]가 남겨요 ----------
+  const recentList = h('ul', { class: 'cs-recent' });
+  const recentMsg = h('p', { class: 'sub', id: 'recentMsg', role: 'status' });
+  const loadSum = h('summary', null, '');
+  function loadSumDraw() {
+    loadSum.textContent = `최근 견적 ${recentClean(localStore.read(RECENT_KEY)).length} · 즐겨찾기 ${favRead().length}`;
+  }
+  function remember() {
+    if (!lastQW) return;
+    localStore.write(RECENT_KEY, recentPut(localStore.read(RECENT_KEY),
+      { o: snapOf(S), label: calc.prodLabel(D, S), total: lastQW.cur.total, at: Date.now() }));
+    recentDraw();
+  }
+  function recentLoad(it) {
+    S = recentState(D, it.o);
+    setNote('devNote', '');
+    setNote('preNote', '');
+    draw();
+    if (!lastQW) recentMsg.textContent = S.mode === 'w' ? '그때 상품이 오늘 자료에 없어요' : '그때 단말이 오늘 자료에 없어요';
+    else recentMsg.textContent = recentDiff(it.total, lastQW.cur.total) || `불러왔어요 · ${it.label}`;
+  }
+  function recentDraw() {
+    clear(recentList);
+    const L = recentClean(localStore.read(RECENT_KEY));
+    if (!L.length) recentList.append(h('li', { class: 'sub' }, '[견적 문구 복사]·[담기]를 하면 여기에 남아요(10개까지).'));
+    for (const it of L) {
+      const sig = JSON.stringify(it.o);
+      recentList.append(h('li', null,
+        h('span', { class: 't' }, it.label),
+        h('span', { class: 'n' }, `월 ${wonText(it.total)}원`),
+        h('span', { class: 'sub' }, atText(it.at)),
+        h('button', { type: 'button', class: 'ghost', on: { click: () => recentLoad(it) } }, '불러오기'),
+        h('button', {
+          type: 'button',
+          class: 'ghost',
+          on: {
+            click: () => {
+              localStore.write(RECENT_KEY, recentClean(localStore.read(RECENT_KEY)).filter(x => JSON.stringify(x.o) !== sig));
+              recentDraw();
+            },
+          },
+        }, '지우기')));
+    }
+    loadSumDraw();
+  }
+
   // ---------- 즐겨찾기(사본 hold의 즐겨찾기 쪽만: 상품 구성만, 이 브라우저에만) ----------
   const favName = h('input', {
     type: 'text', id: 'favName', placeholder: '즐겨찾기 이름 (비우면 자동)', maxlength: 40,
@@ -1076,6 +1244,7 @@ function build(root, ctx, D, banner) {
           },
         }, '삭제')));
     }
+    loadSumDraw();
   }
   function favSave() {
     if (!lastQW) {
@@ -1106,6 +1275,13 @@ function build(root, ctx, D, banner) {
     favList,
     h('p', { class: 'sub' }, '즐겨찾기는 상품 구성만 저장해요(고객 정보 X). 이 브라우저에만 남아요.'));
   favDraw();
+  // 불러오기 카드: 입력 칸 맨 위, 처음엔 접혀 있어요.
+  const loadBox = h('details', { class: 'cs-load' }, loadSum,
+    h('div', { class: 'cs-load-b' },
+      h('section', { class: 'cs-recent-s', 'aria-label': '최근 견적' }, h('h4', null, '최근 견적'), recentList, recentMsg),
+      favBox));
+  recentDraw();
+  cartDraw();
 
   /**
    * 묶음 카드: 안 칸이 모두 숨었으면 카드도 숨겨요('부가서비스 변경'은 모드로). 보이는 카드에 1부터 번호를 다시 매기고,
@@ -1146,7 +1322,7 @@ function build(root, ctx, D, banner) {
   }
 
   // ---------- 짜기 ----------
-  const form = h('form', { class: 'cs-form', autocomplete: 'off' });
+  const form = h('form', { class: 'cs-form', autocomplete: 'off' }, loadBox);
   form.addEventListener('submit', e => e.preventDefault());
   for (const g of CARD_ORDER) {
     const hd = [h('span', { class: 'num' }, ''), h('span', { class: 't' }, CARD_TITLE[g] || g)];
@@ -1165,7 +1341,7 @@ function build(root, ctx, D, banner) {
   fieldsets = [...form.querySelectorAll('.cs-fs')];
 
   const detailBox = h('section', { class: 'cs-detail', 'aria-label': '자세히' }, h('h3', null, '자세히'), info);
-  root.append(head, h('div', { class: 'consult' }, form, h('div', { class: 'cs-side' }, bar, result, detailBox, favBox)));
+  root.append(head, h('div', { class: 'consult' }, form, h('div', { class: 'cs-side' }, bar, cartBox, result, detailBox)));
   /**
    * 확인이 끝났는데 자료가 그대로일 때: 머리 줄을 새로 쓰고, 서버에 닿으면 못 받은 상세('down')·사진을 잊어 다시 불러요
    * (서버는 실패를 기억하지 않아요, 약속 5-6).

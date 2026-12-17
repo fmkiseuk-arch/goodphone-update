@@ -128,6 +128,22 @@ async function openFold(page, title) {
   if (!(await d.evaluate(e => e.open))) await d.locator('summary').click();
 }
 
+/** 불러오기 카드(details.cs-load: 최근 견적 · 즐겨찾기, 화면 U2)를 열어요. */
+async function openLoad(page) {
+  const d = page.locator('details.cs-load');
+  if (!(await d.evaluate(e => e.open))) await d.locator('summary').click();
+}
+
+/** 클립보드 글이 `old`와 달라질 때까지 읽어요(복사는 비동기예요). 5초 안에 안 바뀌면 그대로 돌려줘요. */
+async function clipAfter(page, old) {
+  for (let i = 0; i < 50; i += 1) {
+    const t = await page.evaluate(() => navigator.clipboard.readText());
+    if (t !== old) return t;
+    await page.waitForTimeout(100);
+  }
+  return old;
+}
+
 /** 다른 페이지의 끼워 넣기·CSP 위반이 없는지 보고 닫아요. */
 async function closeChecked(context, page, name) {
   check((await page.evaluate(() => window.__gp_pwned)) === undefined, `${name}: 나쁜 글이 실행됐어요`);
@@ -568,8 +584,12 @@ async function main() {
     check(pickD === `현금가 ${ownDev}`, `3사 비교 기기값(${ownDev})이 고른 쪽(${pickD})과 달라요`);
     await page.getByRole('button', { name: '견적 문구 복사' }).click();
     await page.waitForFunction(() => document.getElementById('csCopied').textContent === '복사했어요');
-    const cashLine = (await page.evaluate(() => navigator.clipboard.readText())).split('\n').find(l => l.startsWith('①')) || '';
+    const cashClip = await page.evaluate(() => navigator.clipboard.readText());
+    const cashLine = cashClip.split('\n').find(l => l.startsWith('①')) || '';
     check(cashLine.startsWith('① 공시지원금: 현금가 '), `현금 견적 문구 ① 줄이 '${cashLine}'예요`);
+    // 화면 U2: [견적 문구 복사]를 하면 최근 견적에 남아요.
+    const loadSum = await page.locator('details.cs-load > summary').textContent();
+    check(loadSum.includes('최근 견적 1'), `불러오기 카드 요약이 '${loadSum}'예요`);
     const brkBefore = await page.locator('#csResult .brk').textContent();
     await page.locator('#pay').selectOption('할부');
     await page.locator('#dcT').selectOption('선');
@@ -588,10 +608,46 @@ async function main() {
     await page.waitForFunction(() => document.getElementById('csCopied').textContent !== '');
     const copied = await page.locator('#csCopied').textContent();
     check(copied === '복사했어요', `견적 문구 복사가 '${copied}'예요`);
-    const clip = await page.evaluate(() => navigator.clipboard.readText());
+    const clip = await clipAfter(page, cashClip);
     check(clip.split('\n')[0].startsWith('[SK '), `견적 문구 첫 줄이 '${clip.split('\n')[0]}'예요`);
+    // 화면 U2: [담기] → 결과판 위 묶음 한 줄. [이어서]는 방금 담은 견적이면 다시 담지 않아요.
+    const won = t => Number(String(t).replace(/[^\d]/g, ''));
+    await page.locator('.cs-bar').getByRole('button', { name: '담기', exact: true }).click();
+    const cartRows = page.locator('.cs-cart li');
+    await cartRows.first().waitFor();
+    check((await cartRows.count()) === 1, `[담기] 뒤 묶음 줄이 ${await cartRows.count()}개예요`);
+    const mTotal = await page.locator('.cs-bar-v').textContent();
+    const cartSum = page.locator('.cs-cart .cs-cart-sum strong');
+    check((await cartSum.textContent()) === `월 ${mTotal}`, `묶음 합계가 '${await cartSum.textContent()}'예요(월 ${mTotal})`);
     await page.getByRole('button', { name: '이어서 유선 상담' }).click();
     await page.waitForFunction(() => document.getElementById('sk').value === 'w');
+    check((await cartRows.count()) === 1, '[이어서]가 방금 담은 견적을 또 담았어요');
+    const inetV = (await page.locator('#inet option').evaluateAll(os => os.map(o => o.value).filter(Boolean)))[0];
+    await page.locator('#inet').selectOption(inetV);
+    await page.locator('.cs-bar:not([hidden])').waitFor();
+    const wTotal = await page.locator('.cs-bar-v').textContent();
+    await page.getByRole('button', { name: '견적 문구 복사' }).click();
+    const wClip = await clipAfter(page, clip);
+    await page.locator('.cs-bar').getByRole('button', { name: '담기', exact: true }).click();
+    await page.waitForFunction(() => document.querySelectorAll('.cs-cart li').length === 2);
+    check(won(await cartSum.textContent()) === won(mTotal) + won(wTotal),
+      `묶음 합계 ${await cartSum.textContent()}가 ${mTotal} + ${wTotal}이 아니에요`);
+    await page.locator('.cs-cart').getByRole('button', { name: '한 번에 복사' }).click();
+    const cartClip = await clipAfter(page, wClip);
+    check(cartClip === `${clip}\n\n${wClip}`, '[한 번에 복사] 글이 두 견적을 빈 줄로 이은 것이 아니에요');
+    await cartRows.first().getByRole('button', { name: '빼기' }).click();
+    await page.waitForFunction(() => document.querySelectorAll('.cs-cart li').length === 1);
+    await page.locator('.cs-cart').getByRole('button', { name: '비우기' }).click();
+    await page.waitForFunction(() => document.querySelector('.cs-cart').hidden);
+    // 세컨에서도 [이어서 유선 상담]이 있어요(세컨 다음 세컨은 없어요).
+    await page.locator('#sk').selectOption('s');
+    await devq.fill('');
+    await devq.pressSequentially('시험');
+    await page.locator('.cs-list .cs-list-item').first().click();
+    const planS = (await page.locator('#plan option').evaluateAll(os => os.map(o => o.value).filter(Boolean)))[0];
+    await page.locator('#plan').selectOption(planS);
+    await page.locator('.cs-btns').getByRole('button', { name: '이어서 유선 상담' }).waitFor();
+    check((await page.locator('.cs-btns').getByRole('button', { name: '이어서 세컨 상담' }).count()) === 0, '세컨에 [이어서 세컨 상담]이 있어요');
     await page.locator('#sk').selectOption('m');
     await devq.fill('');
     await devq.pressSequentially('시험');
@@ -773,11 +829,17 @@ async function main() {
     await page.locator('.cs-list .cs-list-item').first().click();
     await opts.first().waitFor();
     const devKt = await devq.inputValue();
+    // 화면 U2: 이 견적을 복사해 최근 견적 맨 위에 두고(아래에서 불러와요), 즐겨찾기는 불러오기 카드 안에 있어요.
+    const ktTotal = await page.locator('.cs-bar-v').textContent();
+    await page.getByRole('button', { name: '견적 문구 복사' }).click();
+    await page.waitForFunction(() => /^최근 견적 [1-9]/.test(document.querySelector('details.cs-load > summary').textContent));
+    await openLoad(page);
     await page.locator('#favName').fill('시험 즐겨찾기');
     await page.getByRole('button', { name: '즐겨찾기 저장' }).click();
     check((await page.locator('#favMsg').textContent()) === '즐겨찾기 저장 · 시험 즐겨찾기', '즐겨찾기 저장 글이 달라요');
     await page.reload();
     await page.getByRole('link', { name: '상담', exact: true }).click();
+    await openLoad(page);
     const favRow = page.locator('.cs-favs li', { hasText: '시험 즐겨찾기' });
     await favRow.waitFor();
     check((await page.locator('#car').inputValue()) === 'SKT', '새로 고침 뒤에도 앞 상담이 남았어요');
@@ -785,6 +847,27 @@ async function main() {
     await page.waitForFunction(() => document.getElementById('car').value === 'KT');
     check((await devq.inputValue()) === devKt, `즐겨찾기를 불러도 단말이 '${await devq.inputValue()}'예요`);
     check((await page.locator('#favMsg').textContent()) === '즐겨찾기 불러옴 · 시험 즐겨찾기', '불러옴 글이 달라요');
+    // 화면 U2: 최근 견적은 새로 고침해도 남고, [불러오기]하면 같은 단말·월 납부예요.
+    await page.getByRole('button', { name: '새 상담' }).click();
+    await page.locator('.cs-recent li').first().getByRole('button', { name: '불러오기' }).click();
+    await page.waitForFunction(d => document.getElementById('devq').value === d, devKt);
+    check((await page.locator('.cs-bar-v').textContent()) === ktTotal, `불러온 견적 월 납부가 ${await page.locator('.cs-bar-v').textContent()}예요(${ktTotal})`);
+    const rMsg = await page.locator('#recentMsg').textContent();
+    check(rMsg.startsWith('불러왔어요 · ') || rMsg.startsWith('그때 '), `최근 견적 불러온 글이 '${rMsg}'예요`);
+    // 그때 단말이 오늘 자료에 없으면 깨지지 않고 알려 줘요.
+    await page.evaluate(() => {
+      const L = JSON.parse(localStorage.getItem('gp_sales_recent') || '[]');
+      const x = JSON.parse(JSON.stringify(L[0]));
+      x.o.devc = '없는코드';
+      x.label = '없는 단말';
+      x.at = Date.now();
+      localStorage.setItem('gp_sales_recent', JSON.stringify([x, ...L]));
+    });
+    await page.reload();
+    await page.getByRole('link', { name: '상담', exact: true }).click();
+    await openLoad(page);
+    await page.locator('.cs-recent li', { hasText: '없는 단말' }).getByRole('button', { name: '불러오기' }).click();
+    await page.waitForFunction(() => document.getElementById('recentMsg').textContent === '그때 단말이 오늘 자료에 없어요');
     check((await page.locator('#app .error').count()) === 0, '[상담]에 오류 글이 보여요');
 
     step = '16-2. consult auto check: 못 받은 정보 다시 받기 · 켜 둔 화면의 새 자료 알림 · 서버에 닿지 않아요 줄';
