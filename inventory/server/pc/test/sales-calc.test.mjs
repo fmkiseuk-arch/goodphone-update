@@ -416,7 +416,8 @@ describe('즐겨찾기', () => {
 });
 
 /* ---------- Task 6: 통신사 3곳 비교 ---------- */
-const noOwn = rows => rows.map(({ own, ...r }) => r);
+/* 정답(사본)에 없는 칸은 빼고 비교해요: own(Task 6) · PA·PB·cashA·cashB(화면 U2 기기값 칸, 아래 따로 시험) */
+const noOwn = rows => rows.map(({ own, PA, PB, cashA, cashB, ...r }) => r);
 describe('compare3', () => {
   for (const c of FX.cases.filter(x => !(x.steps || []).length || t5Cases.includes(x))) {
     const g = one(c.name);
@@ -436,6 +437,22 @@ describe('compare3', () => {
     assert.deepEqual(calc.compare3(D, S, Q), []);
     const e = play(caseIn('empty_car_kt'));
     assert.deepEqual(calc.compare3(e.D, e.S, e.Q), []);
+  });
+  test('3사 비교 기기값 칸(화면 U2): 지금 통신사 줄은 위쪽 계산 그대로, 다른 줄도 넷 다 숫자', () => {
+    for (const [name, paid] of [['m_cash_gongsi', 'cashA'], ['m_inst24_gongsi', 'PA']]) {
+      const { D, S, Q } = play(caseIn(name));
+      const rows = calc.compare3(D, S, Q);
+      const own = rows.find(r => r.own);
+      assert.equal(own.PA, Q.A.P, `${name} PA`);
+      assert.equal(own.PB, Q.B.P, `${name} PB`);
+      assert.equal(own.cashA, Q.A.cash, `${name} cashA`);
+      assert.equal(own.cashB, Q.B.cash, `${name} cashB`);
+      assert.ok(own[paid] > 0, `${name}: ${paid}가 0이면 이 예시가 뭔가를 못 봐요`);
+      const other = rows.filter(r => !r.none && !r.own);
+      assert.ok(other.length >= 1, name);
+      for (const r of other) for (const k of ['PA', 'PB', 'cashA', 'cashB']) assert.ok(Number.isFinite(r[k]), `${name} ${r.car} ${k}`);
+      for (const r of rows.filter(x => x.none)) assert.equal(r.PA, undefined, '없는 기종 줄은 칸이 없어요');
+    }
   });
   test('일부러 다른 것 1: 기변이면 다른 통신사 줄은 번호이동 요금제·공시', () => {
     const c = caseIn('m_type_chg');

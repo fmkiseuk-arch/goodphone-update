@@ -691,10 +691,10 @@ function devSrc(q){const d0=curDev();q=String(q||'').trim();if(d0&&q==devLabel(d
       /* 제휴카드는 지금 통신사 줄에만. 기변이면 다른 통신사 줄은 번호이동 요금제·공시(약속 5-4의 1) */
       const S2=Object.assign({},S);if(!own){S2.card='없음';if(S.typ=='chg')S2.typ='mnp';}const X=box(D,S2);
       const qi=own?pi:X.closestPlan(K,plan[2],d,c,S2.typ);if(qi<0)continue;const p=K.plans[qi];
-      /* 위쪽과 같은 계산(추가지원금·선납금 포함). 부가·보험은 통신사마다 달라서 뺌 */
+      /* 위쪽과 같은 계산(추가지원금·선납금 포함). 부가·보험은 통신사마다 달라서 뺌. PA·PB·cashA·cashB는 화면 U2 '기기값' 칸(사본에 없음) */
       const a=X.calc(d,qi,p,'공시'),b=X.calc(d,qi,p,'선');
       const n=+S.mon,H=n||(S.dc=='선12'?12:24);const sum=x=>(n?x.m*n+x.cash:x.cash)+x.card+x.f*H;const df=sum(b)-sum(a);const w=Math.abs(df)<1000?'비슷':df>0?'공시':'선약';const dd=w=='비슷'?0:Math.abs(df);
-      out.push({car:c,dev:d.code,plan:p[0],planName:p[1],price:d.price,sup:a.s,mA:a.m+a.f,mB:b.m+b.f,w,dd,own});}
+      out.push({car:c,dev:d.code,plan:p[0],planName:p[1],price:d.price,sup:a.s,mA:a.m+a.f,mB:b.m+b.f,w,dd,own,PA:a.P,PB:b.P,cashA:a.cash,cashB:b.cash});}
     return out;}
   return {index,setv,nv,devs,curDev,avail,bases,defPlan,insList,insDefault,insFam0,addRows,cardList,cardRow,W,wprod,combList,combRows,combRow,combAmt,stbDef,devSrc,closestPlan,compare3,
     fillDevList,fillPlan,fillIns,fillAdds,fillCard,fillWired,syncComb,fillAll,

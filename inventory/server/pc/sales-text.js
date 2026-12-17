@@ -176,3 +176,17 @@ export function changedText(oldD, newD, S) {
   }
   return t;
 }
+
+/**
+ * 현금(`Q.n`이 0)일 때 견적 문구(`estimateText`의 줄)의 ①·② 줄에서 '할부원금 0원'을 '현금가 ○원'으로 바꾼
+ * 복사본(사본과 다른 점 ⑤, 화면 U2). 할부·유선·견적 없음은 그대로 복사본만 돌려줘요. 받은 배열은 고치지 않아요.
+ */
+export function estimateCash(lines, Q, mode) {
+  const out = Array.isArray(lines) ? lines.slice() : [];
+  if (mode === 'w' || !Q || Q.n || !Q.A || !Q.B) return out;
+  return out.map(l => {
+    if (typeof l !== 'string') return l;
+    const cash = l.startsWith('①') ? Q.A.cash : l.startsWith('②') ? Q.B.cash : null;
+    return cash == null ? l : l.replace('할부원금 0원', `현금가 ${wonText(cash)}원`);
+  });
+}

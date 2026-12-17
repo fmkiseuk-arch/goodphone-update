@@ -21,7 +21,9 @@ import {
   favPut,
   favDrop,
   changedText,
+  estimateCash,
 } from '../sales-text.js';
+import * as calc from '../sales-calc.js';
 import { FIELDS, PLAIN, GROUPS } from '../consult-fields.js';
 
 const D = {
@@ -280,4 +282,40 @@ test('[자료] 받기 기록 안내는 실제 받는 시각(매일 09:15, 약속
   const src = readFileSync(new URL('../view-salesdata.js', import.meta.url), 'utf8');
   assert.match(src, /매일 오전 9시 15분에 자동으로 받아요/);
   assert.doesNotMatch(src, /새벽/);
+});
+
+/* ---------- 화면 U2: 현금이면 견적 문구 ①·② 줄에 현금가(사본과 다른 점 ⑤) ---------- */
+const FX = JSON.parse(readFileSync(new URL('./sales-fixture.json', import.meta.url), 'utf8'));
+const quoteFor = o => {
+  const D2 = calc.prepare(structuredClone(FX.snap), structuredClone(FX.admin));
+  const S = calc.settle(D2, Object.assign(calc.newState(), o));
+  const Q = S.mode === 'w' ? calc.quoteWired(D2, S) : calc.quote(D2, S);
+  return { D2, S, Q, lines: calc.estimateText(D2, S, Q) };
+};
+
+test('estimateCash: 현금이면 ①·② 줄의 할부원금 0원 대신 현금가, 다른 줄은 그대로', () => {
+  const { S, Q, lines } = quoteFor({ devc: 'SM-S931N' });
+  assert.equal(Q.n, 0);
+  assert.ok(Q.A.cash > 0 && Q.B.cash > 0, '현금가가 0이면 이 시험이 뭔가를 못 봐요');
+  const before = lines.slice();
+  const out = estimateCash(lines, Q, S.mode);
+  assert.deepEqual(lines, before, '받은 배열은 그대로');
+  assert.equal(out.length, lines.length);
+  const i1 = lines.findIndex(l => l.startsWith('①')), i2 = lines.findIndex(l => l.startsWith('②'));
+  assert.ok(lines[i1].includes('할부원금 0원'), lines[i1]);
+  assert.equal(out[i1], `① 공시지원금: 현금가 ${wonText(Q.A.cash)}원, 월 ${wonText(Q.tA)}원`);
+  assert.equal(out[i2], `② 선택약정: 현금가 ${wonText(Q.B.cash)}원, 월 ${wonText(Q.tB)}원`);
+  for (let i = 0; i < lines.length; i++) if (i !== i1 && i !== i2) assert.equal(out[i], lines[i], i);
+});
+
+test('estimateCash: 할부·유선·견적 없음은 그대로(복사본)', () => {
+  const inst = quoteFor({ devc: 'SM-S931N', pay: '할부', mon: 24, mons: 24 });
+  assert.ok(inst.Q.n > 0);
+  const out = estimateCash(inst.lines, inst.Q, inst.S.mode);
+  assert.deepEqual(out, inst.lines);
+  assert.notEqual(out, inst.lines, '복사본');
+  const w = quoteFor({ mode: 'w', wcar: 'SKB', wtyp: '번들', inet: 'skb-i500', tv: 'skb-t3', stb: 'skb-s1' });
+  assert.ok(w.lines.length > 0);
+  assert.deepEqual(estimateCash(w.lines, w.Q, 'w'), w.lines);
+  assert.deepEqual(estimateCash([], null, 'm'), []);
 });
