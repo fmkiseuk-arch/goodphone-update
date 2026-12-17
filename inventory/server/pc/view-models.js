@@ -1,7 +1,8 @@
 // 모델 표: 모델명 줄마다 펫네임·용량·종류·출고가를 고치고, 색상을 더하고, 새 모델명을 만들고, 여러 줄을 붙여 넣어요.
-// 출고가를 넣은 답에 채울 수 있는 원가 대기가 있으면 채울지 물어요.
+// 저장하면 그 줄만 답으로 바꿔요(다른 줄에 고친 값이 그대로예요, 화면 U3). 저장 안 한 줄은 칸·줄 표시와 표 위 글로
+// 보여 주고, 표를 다시 읽기 전에 먼저 물어요. 출고가를 넣은 답에 채울 수 있는 원가 대기가 있으면 채울지 물어요.
 import { api } from './api.js';
-import { h, clear, askText, askYes, toast } from './dom.js';
+import { h, clear, askText, askYes, toast, rowDirty, dirtyNote } from './dom.js';
 import { parseMoney, importText } from './logic.js';
 
 const DEFAULT_KIND = '휴대폰';
@@ -30,10 +31,56 @@ const FIELD_TITLE = {
   pet_name: '펫네임', capacity: '용량', kind: '종류', release_price: '출고가',
 };
 
+/** 원가 대기 가운데 출고가로 채울 수 있는 폰(모델·출고가 있음, 거래처가 '출고가')을 세어 묻고, 모델명마다 채워요. */
+async function fillOffer() {
+  let cw;
+  let sup;
+  try {
+    [cw, sup] = await Promise.all([api('GET', '/cost-wait'), api('GET', '/suppliers')]);
+  } catch {
+    return; // 못 읽으면 묻지 않아요(원가 대기 화면에서 채울 수 있어요).
+  }
+  const rule = new Map((sup.suppliers || []).map(x => [x.supplier_id, x.cost_rule]));
+  const names = new Set();
+  let n = 0;
+  for (const g of cw.groups || []) {
+    const priced = g.model && g.model.release_price !== null && g.model.release_price !== undefined;
+    if (!priced || !g.supplier || rule.get(g.supplier.supplier_id) !== 'release_price') continue;
+    n += g.units.length;
+    names.add(g.model.model_name_id);
+  }
+  if (!n || !(await askYes(`원가 대기 ${n}대를 출고가로 채울까요?`))) return;
+  let sum = 0;
+  for (const id of names) {
+    try {
+      sum += (await api('POST', `/model-names/${id}/fill-cost`, {})).updated;
+    } catch (e) {
+      toast(e.message);
+    }
+  }
+  toast(`${sum}대에 넣었어요`);
+}
+
 /** 모델 표 화면(VIEWS.models). */
 export async function renderModels(root, ctx) {
   const query = h('input', { id: 'models-q', type: 'text', maxlength: 60, autocomplete: 'off' });
   const table = h('div', { class: 'models-table' });
+  const note = h('p', { class: 'dirty-note' });
+  const noPrice = h('input', { id: 'models-noprice', type: 'checkbox' });
+  const syncNote = () => dirtyNote(table, note);
+  table.addEventListener('gp-dirty', syncNote);
+
+  /** 저장 안 한 줄이 있으면 사라진다고 먼저 물어요. 계속해도 되면 true. */
+  async function okToDrop() {
+    const n = syncNote();
+    return n === 0 || askYes(`저장 안 한 줄 ${n}개의 고친 값이 사라져요. 계속할까요?`);
+  }
+
+  /** '출고가 없는 것만': 저장된 출고가가 있는 줄을 숨겨요(다시 그리지 않아요). */
+  function applyNoPrice(tr) {
+    tr.classList.toggle('gone', noPrice.checked && tr.dataset.priced === '1');
+  }
+  noPrice.addEventListener('change', () => table.querySelectorAll('tr[data-model-name]').forEach(applyNoPrice));
 
   async function load() {
     clear(table);
@@ -44,6 +91,82 @@ export async function renderModels(root, ctx) {
     } catch (e) {
       table.append(h('p', { class: 'error' }, e.message));
     }
+    syncNote();
+  }
+
+  /** 모델명 줄 하나. 저장·색상 더하기의 답으로 이 줄만 바꿔요. */
+  function rowOf(n) {
+    const pet = textInput('pet_name', n.pet_name, 60);
+    const cap = textInput('capacity', n.capacity, 60);
+    const kind = textInput('kind', n.kind, 60);
+    const price = textInput('release_price', n.release_price === null ? '' : String(n.release_price), 20);
+    price.classList.add('money');
+    price.inputMode = 'numeric';
+    const textOf = input => input.value.trim() || null;
+    let tr = null;
+    const swap = fresh => {
+      const next = rowOf(fresh);
+      tr.replaceWith(next);
+      syncNote();
+    };
+    const save = async () => {
+      const body = {};
+      const text = (input, field) => {
+        const v = textOf(input);
+        if (v !== (n[field] ?? null)) body[field] = v;
+      };
+      text(pet, 'pet_name');
+      text(cap, 'capacity');
+      text(kind, 'kind');
+      const p = parseMoney(price.value);
+      if (Number.isNaN(p)) {
+        toast('출고가는 숫자로 넣어 주세요');
+        return;
+      }
+      if (p !== n.release_price) body.release_price = p;
+      if (!Object.keys(body).length) {
+        toast('바뀐 것이 없어요');
+        return;
+      }
+      let row;
+      try {
+        row = await api('PATCH', `/model-names/${n.model_name_id}`, body);
+      } catch (e) {
+        toast(e.message);
+        return;
+      }
+      toast('저장했어요');
+      swap(row);
+      await offerFill(row);
+    };
+    const addColour = async () => {
+      const colour = await askText('색상', { max: 60 });
+      if (colour === null) return;
+      try {
+        await api('POST', '/models', { model_name_id: n.model_name_id, colour });
+        toast('색상을 더했어요');
+        // 그 줄만 다시 읽어요(모델명으로 찾아 같은 번호의 줄).
+        const r = await api('GET', `/models?q=${encodeURIComponent(n.model_name)}`);
+        const fresh = (r.model_names || []).find(x => x.model_name_id === n.model_name_id);
+        if (fresh) swap(fresh);
+      } catch (e) {
+        toast(e.message);
+      }
+    };
+    tr = h('tr', { 'data-model-name': n.model_name_id, 'data-priced': n.release_price === null ? '0' : '1' },
+      h('td', { class: 'number' }, n.model_name),
+      h('td', {}, pet), h('td', {}, cap), h('td', {}, kind), h('td', {}, price),
+      h('td', {}, (n.colours || []).map(c => c.colour).join(', '),
+        h('div', {}, h('button', { type: 'button', on: { click: addColour } }, '색상 더하기'))),
+      h('td', {}, h('button', { type: 'button', class: 'primary', on: { click: save } }, '저장')));
+    rowDirty(tr, [
+      [pet, () => textOf(pet) !== (n.pet_name ?? null)],
+      [cap, () => textOf(cap) !== (n.capacity ?? null)],
+      [kind, () => textOf(kind) !== (n.kind ?? null)],
+      [price, () => parseMoney(price.value) !== n.release_price],
+    ]);
+    applyNoPrice(tr);
+    return tr;
   }
 
   function drawTable(names) {
@@ -51,62 +174,9 @@ export async function renderModels(root, ctx) {
       table.append(h('p', { class: 'empty' }, '모델이 없어요'));
       return;
     }
-    const rows = names.map(n => {
-      const pet = textInput('pet_name', n.pet_name, 60);
-      const cap = textInput('capacity', n.capacity, 60);
-      const kind = textInput('kind', n.kind, 60);
-      const price = textInput('release_price', n.release_price === null ? '' : String(n.release_price), 20);
-      price.classList.add('money');
-      price.inputMode = 'numeric';
-      const save = async () => {
-        const body = {};
-        const text = (input, field) => {
-          const v = input.value.trim() || null;
-          if (v !== (n[field] ?? null)) body[field] = v;
-        };
-        text(pet, 'pet_name');
-        text(cap, 'capacity');
-        text(kind, 'kind');
-        const p = parseMoney(price.value);
-        if (Number.isNaN(p)) {
-          toast('출고가는 숫자로 넣어 주세요');
-          return;
-        }
-        if (p !== n.release_price) body.release_price = p;
-        if (!Object.keys(body).length) {
-          toast('바뀐 것이 없어요');
-          return;
-        }
-        try {
-          const row = await api('PATCH', `/model-names/${n.model_name_id}`, body);
-          toast('저장했어요');
-          await offerFill(row);
-        } catch (e) {
-          toast(e.message);
-        }
-        await load();
-      };
-      const addColour = async () => {
-        const colour = await askText('색상', { max: 60 });
-        if (colour === null) return;
-        try {
-          await api('POST', '/models', { model_name_id: n.model_name_id, colour });
-          toast('색상을 더했어요');
-        } catch (e) {
-          toast(e.message);
-        }
-        await load();
-      };
-      return h('tr', { 'data-model-name': n.model_name_id },
-        h('td', { class: 'number' }, n.model_name),
-        h('td', {}, pet), h('td', {}, cap), h('td', {}, kind), h('td', {}, price),
-        h('td', {}, (n.colours || []).map(c => c.colour).join(', '),
-          h('div', {}, h('button', { type: 'button', on: { click: addColour } }, '색상 더하기'))),
-        h('td', {}, h('button', { type: 'button', class: 'primary', on: { click: save } }, '저장')));
-    });
     table.append(h('div', { class: 'scroll' }, h('table', { class: 'models' },
       h('thead', {}, h('tr', {}, ['모델명', '펫네임', '용량', '종류', '출고가', '색상', ''].map(t => h('th', {}, t)))),
-      h('tbody', {}, rows))));
+      h('tbody', {}, names.map(rowOf)))));
   }
 
   // 새 모델명.
@@ -130,16 +200,21 @@ export async function renderModels(root, ctx) {
       kind: fresh.kind.value.trim(),
       release_price: price,
     };
+    let row;
     try {
-      const row = await api('POST', '/model-names', body);
-      toast('새 모델명을 만들었어요');
-      for (const input of [fresh.model_name, fresh.pet_name, fresh.capacity, fresh.release_price]) input.value = '';
-      fresh.kind.value = DEFAULT_KIND;
-      await offerFill(row);
+      row = await api('POST', '/model-names', body);
     } catch (e) {
       toast(e.message);
+      return;
     }
-    await load();
+    toast('새 모델명을 만들었어요');
+    for (const input of [fresh.model_name, fresh.pet_name, fresh.capacity, fresh.release_price]) input.value = '';
+    fresh.kind.value = DEFAULT_KIND;
+    // 표를 다시 읽지 않고 맨 위에 그 줄만 더해요(다른 줄의 고친 값이 그대로예요).
+    const tbody = table.querySelector('tbody');
+    if (tbody) tbody.prepend(rowOf({ colours: [], ...row }));
+    else await load();
+    await offerFill(row);
   };
   const label = (input, text) => h('div', {}, h('label', { for: input.id }, text), input);
 
@@ -157,11 +232,13 @@ export async function renderModels(root, ctx) {
         type: 'button', class: 'primary',
         on: {
           click: async () => {
+            if (!(await okToDrop())) return;
             try {
               await api('POST', '/models/import', { text: paste.value, apply: true });
               toast('넣었어요');
               clear(pasteOut);
               paste.value = '';
+              await fillOffer();
             } catch (e) {
               toast(e.message);
             }
@@ -174,16 +251,21 @@ export async function renderModels(root, ctx) {
     }
   };
 
+  const find = async () => {
+    if (await okToDrop()) await load();
+  };
   query.addEventListener('keydown', ev => {
     if (ev.key === 'Enter') {
       ev.preventDefault();
-      load();
+      find();
     }
   });
   root.append(
     h('div', { class: 'row' },
       h('label', { for: 'models-q', class: 'inline' }, '모델 찾기'), query,
-      h('button', { type: 'button', on: { click: load } }, '찾기')),
+      h('button', { type: 'button', on: { click: find } }, '찾기'),
+      h('label', { for: 'models-noprice', class: 'inline' }, noPrice, ' 출고가 없는 것만')),
+    note,
     table,
     h('h2', {}, '새 모델명'),
     h('div', { class: 'fields' },

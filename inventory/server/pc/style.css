@@ -257,6 +257,7 @@ input.changed, select.changed, input.need { border-color: var(--warn-line); back
 tr.dirty > td:first-child { box-shadow: inset 3px 0 0 var(--warn-line); }
 p.dirty-note { margin: 6px 0; color: var(--warn-ink); font-weight: 600; }
 p.dirty-note:empty { display: none; }
+tr.gone { display: none; }
 section.sd { scroll-margin-top: 8px; }
 button.link { border: none; background: none; padding: 0 2px; color: var(--blue); font-weight: 600; cursor: pointer; text-decoration: underline; }
 .stock-units { margin-top: 16px; }

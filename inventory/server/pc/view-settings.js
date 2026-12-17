@@ -1,7 +1,7 @@
 // 설정(관리자): 맨 위 '승인 기다림' 칸, ① 개통실 사람 ② 결제 방식·통신사 ③ 최소 앱 버전 ④ 위치 ⑤ 매장 짝
 // ⑥ 폰·브라우저 ⑦ 앱 주소. 마디마다 따로 읽고 따로 다시 그려요(한 마디가 실패해도 나머지는 보여요).
 import { api } from './api.js';
-import { h, askText, askYes, toast } from './dom.js';
+import { h, askText, askYes, toast, rowDirty, dirtyNote } from './dom.js';
 import {
   linesToList, deviceText, deviceActions, replacesQuestion, addressText, fmtKst, pendingDevices, waitKindText,
 } from './logic.js';
@@ -86,12 +86,18 @@ async function drawVersion(body, reload) {
     }, '저장')));
 }
 
+/** ④ 위치: 저장하면 그 줄만 답으로 바꿔요(다른 줄의 고친 값이 그대로예요, 화면 U3). */
 async function drawPlaces(body, reload) {
   const r = await api('GET', '/places');
-  const rows = (r.places || []).map(p => {
+  const note = h('p', { class: 'dirty-note' });
+  const box = h('div', { class: 'scroll' });
+  const syncNote = () => dirtyNote(box, note);
+  box.addEventListener('gp-dirty', syncNote);
+  const rowOf = p => {
     const name = h('input', { type: 'text', maxlength: 60, autocomplete: 'off', value: p.name, 'data-field': 'name' });
     const sort = h('input', { type: 'text', inputmode: 'numeric', maxlength: 6, value: String(p.sort), class: 'money' });
     const active = h('input', { type: 'checkbox', checked: p.active });
+    let tr = null;
     const save = async () => {
       const patch = {};
       if (name.value.trim() !== p.name) patch.name = name.value.trim();
@@ -106,19 +112,30 @@ async function drawPlaces(body, reload) {
         toast('바뀐 것이 없어요');
         return;
       }
+      let row;
       try {
-        await api('PATCH', `/places/${p.place_id}`, patch);
-        toast('저장했어요');
+        row = await api('PATCH', `/places/${p.place_id}`, patch);
       } catch (e) {
         toast(e.message);
+        return;
       }
-      await reload();
+      toast('저장했어요');
+      tr.replaceWith(rowOf(row));
+      syncNote();
     };
-    return h('tr', {},
+    tr = h('tr', { 'data-place': p.place_id },
       h('td', {}, name), h('td', {}, sort), h('td', {}, h('label', { class: 'inline' }, active, ' 쓰기')),
       h('td', {}, h('button', { type: 'button', class: 'primary', on: { click: save } }, '저장')));
-  });
+    rowDirty(tr, [
+      [name, () => name.value.trim() !== p.name],
+      [sort, () => sort.value.trim() !== String(p.sort)],
+      [active, () => active.checked !== p.active],
+    ]);
+    return tr;
+  };
   const create = async () => {
+    const n = syncNote();
+    if (n && !(await askYes(`저장 안 한 줄 ${n}개의 고친 값이 사라져요. 계속할까요?`))) return;
     const name = await askText('위치 이름', { max: 60 });
     if (name === null) return;
     try {
@@ -129,9 +146,9 @@ async function drawPlaces(body, reload) {
     }
     await reload();
   };
-  body.append(
-    h('div', { class: 'scroll' }, h('table', {}, h('thead', {}, h('tr', {}, ['이름', '순서', '쓰기', ''].map(t => h('th', {}, t)))), h('tbody', {}, rows))),
-    h('button', { type: 'button', on: { click: create } }, '새 위치'));
+  box.append(h('table', {}, h('thead', {}, h('tr', {}, ['이름', '순서', '쓰기', ''].map(t => h('th', {}, t)))),
+    h('tbody', {}, (r.places || []).map(rowOf))));
+  body.append(note, box, h('button', { type: 'button', on: { click: create } }, '새 위치'));
 }
 
 async function drawAliases(body, reload) {

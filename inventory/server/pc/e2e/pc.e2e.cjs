@@ -573,6 +573,81 @@ async function main() {
       check(after === before - n, `원가 대기 숫자가 ${before} → ${after}예요(${n}만큼 줄어야 해요)`);
     }
 
+    step = '9-4. 표에서 그 줄만 저장: 모델 표 · 거래처 · 출고가 없는 것만 · 붙여넣기 뒤 채우기';
+    {
+      await page.getByRole('link', { name: '모델 표', exact: true }).click();
+      await page.locator('#new-model-name').fill('SM-T998N');
+      await page.getByRole('button', { name: '새 모델명', exact: true }).click();
+      const t998 = page.locator('table.models tbody tr', { hasText: 'SM-T998N' });
+      await t998.waitFor();
+      const t999 = page.locator('table.models tbody tr', { hasText: 'SM-T999N' });
+      const pet999 = t999.locator('input[data-field="pet_name"]');
+      await pet999.fill('고친펫');
+      const note = page.locator('p.dirty-note');
+      await note.getByText('저장 안 한 줄 1개', { exact: true }).waitFor();
+      check(await pet999.evaluate(e => e.classList.contains('changed')), '고친 칸에 표시가 없어요');
+      const a175 = page.locator('table.models tbody tr', { hasText: 'SM-A175N_128G' });
+      await a175.locator('input[data-field="capacity"]').fill('128G');
+      await a175.getByRole('button', { name: '저장', exact: true }).click();
+      await page.getByText('저장했어요', { exact: true }).first().waitFor();
+      await page.waitForFunction(() => {
+        const tr = [...document.querySelectorAll('table.models tbody tr')].find(x => x.textContent.includes('SM-A175N_128G'));
+        return tr && !tr.classList.contains('dirty');
+      });
+      check((await pet999.inputValue()) === '고친펫', '다른 줄을 저장하자 고친 펫네임이 사라졌어요');
+      check((await note.innerText()) === '저장 안 한 줄 1개', `저장 뒤 알림 줄이 '${await note.innerText()}'예요`);
+      await shot(page, 'models-dirty');
+      // [찾기]는 먼저 물어요. '아니요'면 고친 값이 그대로예요.
+      await page.getByRole('button', { name: '찾기', exact: true }).click();
+      const ask4 = page.locator('dialog[open]');
+      await ask4.getByText('저장 안 한 줄 1개의 고친 값이 사라져요. 계속할까요?', { exact: true }).waitFor();
+      await ask4.getByRole('button', { name: '아니요', exact: true }).click();
+      check((await pet999.inputValue()) === '고친펫', "'아니요' 뒤 고친 펫네임이 사라졌어요");
+      // 출고가 없는 것만.
+      await page.locator('#models-noprice').check();
+      const shown = await page.evaluate(() => [...document.querySelectorAll('table.models tbody tr')]
+        .filter(tr => getComputedStyle(tr).display !== 'none').map(tr => tr.querySelector('td').textContent));
+      check(shown.length === 1 && shown[0] === 'SM-T998N', `출고가 없는 것만: ${shown.join(', ')}`);
+      await page.locator('#models-noprice').uncheck();
+
+      // 거래처: 둘째 줄을 저장해도 첫 줄의 고른 값이 그대로예요.
+      await page.getByRole('link', { name: '거래처', exact: true }).click();
+      const srows = page.locator('table.suppliers tbody tr');
+      await srows.nth(1).waitFor();
+      const carrier0 = srows.nth(0).locator('select[data-field="default_carrier"]');
+      const picked = await carrier0.evaluate(sel => {
+        const o = [...sel.options].find(x => x.value !== sel.value);
+        return o ? o.value : null;
+      });
+      await carrier0.selectOption(picked);
+      const name1 = srows.nth(1).locator('input[data-field="name"]');
+      const original = await name1.inputValue();
+      await name1.fill(`${original} 2`);
+      await srows.nth(1).getByRole('button', { name: '저장', exact: true }).click();
+      await page.waitForFunction(name => [...document.querySelectorAll('table.suppliers input[data-field="name"]')]
+        .some(i => i.value === name && !i.classList.contains('changed')), `${original} 2`);
+      check((await carrier0.inputValue()) === picked, '다른 거래처를 저장하자 첫 줄의 고른 통신사가 돌아갔어요');
+      await page.locator('p.dirty-note').getByText('저장 안 한 줄 1개', { exact: true }).waitFor();
+      // 이름을 되돌려요(뒤 단계가 이 거래처 이름을 써요).
+      await srows.nth(1).locator('input[data-field="name"]').fill(original);
+      await srows.nth(1).getByRole('button', { name: '저장', exact: true }).click();
+      await page.waitForFunction(name => [...document.querySelectorAll('table.suppliers input[data-field="name"]')]
+        .some(i => i.value === name && !i.classList.contains('changed')), original);
+
+      // 붙여넣기 [넣기]: 고친 줄이 있으면 먼저 물어요('예'). 채울 원가 대기가 없으면 더 묻지 않아요.
+      await page.getByRole('link', { name: '모델 표', exact: true }).click();
+      await page.locator('table.models tbody tr', { hasText: 'SM-T999N' }).locator('input[data-field="pet_name"]').fill('고친펫');
+      await page.locator('#models-paste').fill('SM-T998N | | 실버 | 400000');
+      await page.getByRole('button', { name: '미리 보기', exact: true }).click();
+      await page.locator('.paste-result').getByRole('button', { name: '넣기', exact: true }).click();
+      const ask5 = page.locator('dialog[open]');
+      await ask5.getByText('저장 안 한 줄 1개의 고친 값이 사라져요. 계속할까요?', { exact: true }).waitFor();
+      await ask5.getByRole('button', { name: '예', exact: true }).click();
+      await page.getByText('넣었어요', { exact: true }).waitFor();
+      await page.locator('table.models tbody tr', { hasText: 'SM-T998N' }).waitFor();
+      check((await page.locator('dialog[open]').count()) === 0, '채울 원가 대기가 없는데 또 물어요');
+    }
+
     step = '9-2. 기기 [거절]은 먼저 묻고, 거절된 줄은 [해제]';
     const waiting = await openPage(browser, errors);
     await officeLogin(waiting.page, base);

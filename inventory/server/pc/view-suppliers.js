@@ -1,6 +1,7 @@
 // 거래처: 줄마다 이름·입고가 정하는 법·기본 결제·기본 통신사·쓰기를 고치고 [저장](바뀐 칸만), [새 거래처].
+// 저장하면 그 줄만 답으로 바꿔요(다른 줄의 고친 값이 그대로예요, 화면 U3). 저장 안 한 줄은 표 위에 세어 보여요.
 import { api } from './api.js';
-import { h, clear, askText, toast } from './dom.js';
+import { h, clear, askText, askYes, toast, rowDirty, dirtyNote } from './dom.js';
 
 const RULE_TEXT = { release_price: '출고가', cost_wait: '원가 대기' };
 
@@ -22,8 +23,13 @@ export async function renderSuppliers(root, ctx) {
     }
   };
   const suppliers = r.suppliers || [];
+  const note = h('p', { class: 'dirty-note' });
+  const box = h('div', { class: 'scroll' });
+  const syncNote = () => dirtyNote(box, note);
+  box.addEventListener('gp-dirty', syncNote);
 
-  const rows = suppliers.map(s => {
+  /** 거래처 줄 하나. 저장 답(그 줄)으로 이 줄만 바꿔요. */
+  function rowOf(s) {
     const name = h('input', { type: 'text', maxlength: 60, autocomplete: 'off', 'data-field': 'name', value: s.name });
     const rule = selectOf('cost_rule', Object.entries(RULE_TEXT), s.cost_rule);
     const pays = (lists.payment_methods || []).map(m => [m, m]);
@@ -37,6 +43,7 @@ export async function renderSuppliers(root, ctx) {
     }
     const carrier = selectOf('default_carrier', carriers, s.default_carrier ?? '');
     const active = h('input', { type: 'checkbox', checked: s.active, 'data-field': 'active' });
+    let tr = null;
     const save = async () => {
       const body = {};
       const n = name.value.trim();
@@ -50,21 +57,34 @@ export async function renderSuppliers(root, ctx) {
         toast('바뀐 것이 없어요');
         return;
       }
+      let row;
       try {
-        await api('PATCH', `/suppliers/${s.supplier_id}`, body);
-        toast('저장했어요');
+        row = await api('PATCH', `/suppliers/${s.supplier_id}`, body);
       } catch (e) {
         toast(e.message);
+        return;
       }
-      await redraw();
+      toast('저장했어요');
+      tr.replaceWith(rowOf(row));
+      syncNote();
     };
-    return h('tr', {},
+    tr = h('tr', { 'data-supplier': s.supplier_id },
       h('td', {}, name), h('td', {}, rule), h('td', {}, pay), h('td', {}, carrier),
       h('td', {}, h('label', { class: 'inline' }, active, ' 쓰기')),
       h('td', {}, h('button', { type: 'button', class: 'primary', on: { click: save } }, '저장')));
-  });
+    rowDirty(tr, [
+      [name, () => name.value.trim() !== s.name],
+      [rule, () => rule.value !== s.cost_rule],
+      [pay, () => Boolean(pay.value) && pay.value !== s.default_payment],
+      [carrier, () => (carrier.value || null) !== s.default_carrier],
+      [active, () => active.checked !== s.active],
+    ]);
+    return tr;
+  }
 
   const create = async () => {
+    const n = syncNote();
+    if (n && !(await askYes(`저장 안 한 줄 ${n}개의 고친 값이 사라져요. 계속할까요?`))) return;
     const name = await askText('거래처 이름', { max: 60 });
     if (name === null) return;
     try {
@@ -76,12 +96,14 @@ export async function renderSuppliers(root, ctx) {
     await redraw();
   };
 
+  if (suppliers.length) {
+    box.append(h('table', { class: 'suppliers' },
+      h('thead', {}, h('tr', {},
+        ['이름', '입고가 정하는 법', '기본 결제', '기본 통신사', '쓰기', ''].map(t => h('th', {}, t)))),
+      h('tbody', {}, suppliers.map(rowOf))));
+  }
   root.append(
     h('div', { class: 'row' }, h('button', { type: 'button', class: 'primary', on: { click: create } }, '새 거래처')),
-    suppliers.length
-      ? h('div', { class: 'scroll' }, h('table', { class: 'suppliers' },
-        h('thead', {}, h('tr', {},
-          ['이름', '입고가 정하는 법', '기본 결제', '기본 통신사', '쓰기', ''].map(t => h('th', {}, t)))),
-        h('tbody', {}, rows)))
-      : h('p', { class: 'empty' }, '거래처가 없어요'));
+    note,
+    suppliers.length ? box : h('p', { class: 'empty' }, '거래처가 없어요'));
 }
