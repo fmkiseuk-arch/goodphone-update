@@ -512,10 +512,11 @@ impl TestServer {
     }
 
     /// `seed sales_demo`(판매 ① 계획 3C): 제로노트 주소를 지어낸 `https://zn.example.com`으로 두고 `zn::world(…, 4)`,
-    /// 상세 답(`zn::details`), 관리 값 `xdev`에 나쁜 펫네임 한 줄(화면이 글자로만 그리는지 보려는 시험 값)과 `set`의
+    /// SKT 같은 기종 두 용량(`zn::cap_pair`, 화면 U2), 상세 답(`zn::details`), 관리 값 `xdev`에 나쁜 펫네임 한 줄(화면이 글자로만 그리는지 보려는 시험 값)과 `set`의
     /// `새 항목 보이기`를 모두 `Y`로 넣은 뒤 받기 한 번을 끝까지 기다려 자료 판 번호를 돌려줘요.
     fn seed_sales_demo(&self) -> Result<String, String> {
         zn::world(&self.sales_web, SALES_DEMO_BASE, 4);
+        zn::cap_pair(&self.sales_web, SALES_DEMO_BASE);
         zn::details(&self.sales_web, SALES_DEMO_BASE);
         let now = self.state.clock.now_ms();
         let (_, admin) = self
@@ -2226,6 +2227,36 @@ pub mod zn {
                 }))
                 .collect();
             put(fake, &req_wired(base, wcar, t).url, Value::from(rows));
+        }
+    }
+
+    /// 화면 U2(용량 단추): SKT 단말 목록에 같은 기종 두 용량 `용량폰 256GB`(`SM-C256`)·`용량폰 512GB`(`SM-C512`)를
+    /// 더해요. 요금제·상세(색 둘)는 0번 단말 것과 같은 모양이에요. `world` 다음에 불러요.
+    pub fn cap_pair(fake: &FakeWeb, base: &str) {
+        let car = "SKT";
+        let pair = [
+            ("1090", "SM-C256", "용량폰 256GB", 1_200_000),
+            ("1091", "SM-C512", "용량폰 512GB", 1_400_000),
+        ];
+        edit(fake, &req_devices(base, car).url, |devs| {
+            for (i, code, name, price) in pair {
+                devs.push(json!({
+                    "device_idx": i, "device_name": code, "model_name": name,
+                    "release_dt": "2025-03-01", "factory_price": price,
+                    "manufacturer_name": "삼성", "product_group": "PHONE",
+                }));
+            }
+        });
+        for (i, code, _, _) in pair {
+            put(fake, &req_plans(base, car, i).url, plan_rows(car, 0));
+            put(
+                fake,
+                &req_device_info(base, i).url,
+                json!({"color": [
+                    {"color_name": "블랙", "device_image": format!("https://img.example.com/{code}-black.png")},
+                    {"color_name": "화이트", "device_image": ""},
+                ]}),
+            );
         }
     }
 

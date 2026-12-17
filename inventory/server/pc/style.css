@@ -280,6 +280,20 @@ details.cs-fs:not([open]) { padding-bottom: 10px; }
 .cs-f select, .cs-f input:not([type="checkbox"]) { width: 100%; }
 .cs-f .lb { display: block; height: 30px; }
 button.toggle.on { background: var(--blue); border-color: var(--blue); color: #fff; }
+/* 누름 단추 묶음(화면 U2, 설계 5-0): 고르기 칸은 1px로 남아 값만 들고, 단추가 그 값을 바꿔요. 고른 단추는 주 색이에요. */
+.cs-f select.seg-src { position: absolute; width: 1px; height: 1px; padding: 0; border: 0; opacity: 0; pointer-events: none; }
+.seg { display: flex; }
+.seg button { flex: 1 1 0; min-width: 0; padding: 6px 2px; margin-left: -1px; border-radius: 0; white-space: nowrap;
+  overflow: hidden; text-overflow: ellipsis; }
+.seg button:first-child { margin-left: 0; border-radius: 8px 0 0 8px; }
+.seg button:last-child { border-radius: 0 8px 8px 0; }
+.seg button.on { position: relative; background: var(--primary); border-color: var(--primary); color: #fff; font-weight: 700; }
+.seg button.on:hover:not(:disabled) { background: var(--primary-press); }
+.seg button:focus-visible { position: relative; z-index: 1; }
+/* 단말 카드: 같은 기종 다른 용량 · 색상(화면 U2) */
+.cs-caps, .cs-col { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+.cs-caps button, .cs-col button { padding: 4px 12px; font-size: 14px; }
+.cs-caps button.on, .cs-col button.on { background: var(--primary-soft); border-color: var(--primary); color: var(--primary); font-weight: 700; }
 .note { margin-top: 4px; font-size: 13px; color: var(--muted); }
 .note.err { color: var(--bad); }
 .cs-search { position: relative; }
@@ -288,6 +302,7 @@ button.toggle.on { background: var(--blue); border-color: var(--blue); color: #f
 .cs-list-g { padding: 4px 8px; background: var(--soft); color: var(--muted); font-size: 12px; font-weight: 600; }
 .cs-list-item { display: block; width: 100%; text-align: left; border: none; border-radius: 0; padding: 6px 8px; }
 .cs-list-item .s { display: block; color: var(--muted); font-size: 12px; }
+.cs-list-item.act { background: var(--primary-soft); box-shadow: inset 3px 0 0 var(--primary); }
 .cs-chadd { grid-column: 1 / -1; }
 .cs-chrow { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 4px 0; border-bottom: 1px solid var(--line); }
 .cs-chrow .chk { display: flex; align-items: center; gap: 4px; margin: 0; color: var(--ink); }
@@ -349,8 +364,6 @@ button.toggle.on { background: var(--blue); border-color: var(--blue); color: #f
 .cs-pic .noimg { width: 96px; height: 96px; display: flex; align-items: center; justify-content: center; background: var(--soft);
   color: var(--muted); font-size: 12px; border-radius: 6px; text-align: center; }
 .cs-dev .dev { font-weight: 700; }
-.cs-col { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 6px; }
-.cs-col button.on { border-color: var(--blue); color: var(--blue); font-weight: 600; }
 .cs-pi .pi { border-top: 1px solid var(--line); padding: 6px 0; }
 .cs-pi .pt { font-weight: 600; margin-bottom: 4px; }
 .cs-pi .pch { display: flex; flex-wrap: wrap; gap: 4px 12px; }

@@ -23,7 +23,17 @@ import {
   estimateCash,
 } from './sales-text.js';
 import { FIELDS, PLAIN, NOTES } from './consult-fields.js';
-import { CARD_ORDER, CARD_TITLE, FOLD, groupUsed, payShow } from './consult-extra.js';
+import {
+  CARD_ORDER,
+  CARD_TITLE,
+  FOLD,
+  groupUsed,
+  payShow,
+  SEG_IDS,
+  segOk,
+  capsFor,
+  listStep,
+} from './consult-extra.js';
 
 /** 상담 상태: 모듈 안에 둬서 다른 탭에 갔다 와도 이어져요. 새로 고침(F5)하면 새 상담이에요. */
 let S = null;
@@ -147,6 +157,9 @@ function build(root, ctx, D, banner) {
   const wraps = {};
   const notes = {};
   const sigs = {};
+  /** 누름 단추 묶음(화면 U2): 칸 id → div.seg, 그 단추를 만든 항목 글. */
+  const segs = {};
+  const segSigs = {};
   let lastF = null;
   let fieldsets = [];
   let devqApplied = null;
@@ -206,21 +219,26 @@ function build(root, ctx, D, banner) {
     n.hidden = !text;
   }
 
+  /** 목록마다 줄 단추와 ↓·↑로 고른 줄 번호(화면 U2: 목록 키보드). */
+  const listState = new WeakMap();
   function listUnder(input, box, items, onPick) {
     clear(box);
     if (!items.length) {
       closeList();
       return;
     }
+    const rows = [];
     let g = null;
     for (const it of items.slice(0, LIST_MAX)) {
       if (it.g !== undefined && it.g !== g) {
         g = it.g;
         box.append(h('div', { class: 'cs-list-g' }, g));
       }
-      box.append(h('button', {
+      const row = h('button', {
         type: 'button',
         class: 'cs-list-item',
+        role: 'option',
+        'aria-selected': 'false',
         on: {
           mousedown: e => e.preventDefault(),
           click: () => {
@@ -229,11 +247,32 @@ function build(root, ctx, D, banner) {
             onPick(it.v);
           },
         },
-      }, h('span', { class: 't' }, it.t), it.s ? h('span', { class: 's' }, it.s) : null));
+      }, h('span', { class: 't' }, it.t), it.s ? h('span', { class: 's' }, it.s) : null);
+      rows.push(row);
+      box.append(row);
     }
+    listState.set(box, { act: -1, rows });
     if (openList && openList !== box) closeList();
     box.hidden = false;
     openList = box;
+  }
+
+  /** 글 칸에서 ↓·↑는 목록 줄을 옮기고(끝에서 처음으로), 고른 줄이 있으면 Enter가 그 줄을 눌러요. */
+  function listKey(e, box) {
+    const st = listState.get(box);
+    if (!st || box.hidden || !st.rows.length) return;
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      e.preventDefault();
+      st.act = listStep(st.act, st.rows.length, e.key);
+      st.rows.forEach((r, i) => {
+        r.classList.toggle('act', i === st.act);
+        r.setAttribute('aria-selected', i === st.act ? 'true' : 'false');
+      });
+      st.rows[st.act].scrollIntoView({ block: 'nearest' });
+    } else if (e.key === 'Enter' && st.act >= 0) {
+      e.preventDefault();
+      st.rows[st.act].click();
+    }
   }
 
   function control(f) {
@@ -241,6 +280,7 @@ function build(root, ctx, D, banner) {
     let el;
     if (f.kind === 'select') {
       el = h('select', { id, name: id });
+      if (SEG_IDS.includes(id)) segs[id] = h('div', { class: 'seg', role: 'group', 'aria-label': f.label });
     } else if (f.kind === 'check') {
       el = h('input', { id, name: id, type: 'checkbox' });
     } else if (f.kind === 'toggle') {
@@ -277,6 +317,7 @@ function build(root, ctx, D, banner) {
         change(id, v);
       };
       el.addEventListener('input', () => listUnder(el, box, calc.findDevices(D, S, el.value), pick));
+      el.addEventListener('keydown', e => listKey(e, box));
       el.addEventListener('change', () => {
         if (el.value !== devqApplied) pick(el.value);
       });
@@ -294,6 +335,7 @@ function build(root, ctx, D, banner) {
         change(id, el.value);
         listUnder(el, box, a3Items(), v => change(id, v));
       });
+      el.addEventListener('keydown', e => listKey(e, box));
       return h('div', { class: 'cs-search' }, el, box);
     } else {
       el.addEventListener(f.ev, () => change(id, el.value));
@@ -317,6 +359,7 @@ function build(root, ctx, D, banner) {
     } else {
       parts.push(h('label', { for: f.id }, f.label), ctl);
     }
+    if (segs[f.id]) parts.push(segs[f.id]);
     const nid = NOTES[f.id];
     if (nid) {
       const n = h('div', { class: nid === 'preNote' ? 'note err' : 'note', id: nid });
@@ -384,6 +427,45 @@ function build(root, ctx, D, banner) {
     }
   }
 
+  /**
+   * 누름 단추(화면 U2): 항목이 2~5개면 고르기 칸을 숨기고(1px로 남아 값을 들고 있어요) 단추로 보여요. 항목 글이 바뀌면
+   * 단추를 다시 만들고, 늘 고른 값·꺼짐을 고르기 칸에 맞춰요. 단추는 고르기 칸 값을 바꾸고 `change`를 보내요.
+   */
+  function syncSeg(id, list) {
+    const box = segs[id];
+    const el = els[id];
+    const ok = segOk(id, list);
+    box.hidden = !ok;
+    el.classList.toggle('seg-src', ok);
+    if (ok) el.tabIndex = -1;
+    else el.removeAttribute('tabindex');
+    if (!ok) return;
+    const sig = JSON.stringify(list);
+    if (segSigs[id] !== sig) {
+      segSigs[id] = sig;
+      clear(box);
+      for (const [v, t] of list) {
+        box.append(h('button', {
+          type: 'button',
+          'data-v': v,
+          on: {
+            click: () => {
+              if (el.disabled || el.value === v) return;
+              el.value = v;
+              el.dispatchEvent(new Event('change'));
+            },
+          },
+        }, t));
+      }
+    }
+    for (const b of box.children) {
+      const on = b.dataset.v === el.value;
+      b.classList.toggle('on', on);
+      b.setAttribute('aria-pressed', on ? 'true' : 'false');
+      b.disabled = el.disabled;
+    }
+  }
+
   function syncFields(F) {
     for (const f of FIELDS) {
       const el = els[f.id];
@@ -402,6 +484,7 @@ function build(root, ctx, D, banner) {
         }
       }
       syncValue(f, F);
+      if (segs[f.id]) syncSeg(f.id, (F.opts && F.opts[f.id]) || f.opts || []);
       // 공시지원금을 고쳤으면 칸을 빨갛게(약속 5-3: 고친 값은 빨갛게, 자동 값은 칸 아래 안내에)
       if (f.id === 'supX') el.classList.toggle('ov', !!F.supOv);
     }
@@ -703,16 +786,18 @@ function build(root, ctx, D, banner) {
       asked.add(k);
       detail(kind, params).then(v => {
         got.set(k, v);
-        if (info.isConnected) drawInfo();
+        if (info.isConnected) {
+          drawInfo();
+          drawDevCard();
+        }
       });
     }
     return got.get(k);
   }
   const subNote = t => h('div', { class: 'sub' }, t);
 
-  /** 단말: 사진 · 이름 · 통신사·유형·모델명 · 색상 단추. */
-  function devBox(Q) {
-    const dev = Q.dev;
+  /** 단말의 색상 목록(자료에 있으면 그것, 없으면 상세를 받아요)과 지금 색: `{ colors, loading, pk }`. */
+  function devColors(dev) {
     const own = D.colorImg && Object.prototype.hasOwnProperty.call(D.colorImg, dev.code);
     let colors = own ? D.colorImg[dev.code] : null;
     let loading = false;
@@ -721,24 +806,54 @@ function build(root, ctx, D, banner) {
       if (d === undefined) loading = true;
       else colors = d && d !== 'down' && Array.isArray(d.colors) ? d.colors : [];
     }
-    const pk = pickColor(colors, String(S.color || '').trim());
+    return { colors, loading, pk: pickColor(colors, String(S.color || '').trim()) };
+  }
+
+  /** 단말: 사진 · 이름 · 통신사·유형·모델명(색상 단추는 단말 카드에 있어요, 화면 U2). */
+  function devBox(Q) {
+    const dev = Q.dev;
+    const { loading, pk } = devColors(dev);
     const pic = pk && pk[1]
       ? imgNode(pk[1], 'dev')
       : h('div', { class: 'noimg' }, loading ? '사진 불러오는 중…' : '사진 없음');
-    const cols = colors && colors.length
-      ? h('div', { class: 'cs-col' }, colors.map(x => h('button', {
-        type: 'button',
-        class: x[0] === pk[0] ? 'ghost on' : 'ghost',
-        'data-col': x[0],
-        'aria-pressed': x[0] === pk[0] ? 'true' : 'false',
-        on: { click: () => change('color', x[0]) },
-      }, x[0])))
-      : null;
     return h('section', { class: 'cs-dev' }, h('div', { class: 'cs-pic' }, pic),
       h('div', null,
         h('div', { class: 'dev' }, dev.name),
-        h('div', { class: 'sub' }, `${Q.carName} · ${Q.typ} · ${Q.cur.code}`),
-        cols));
+        h('div', { class: 'sub' }, `${Q.carName} · ${Q.typ} · ${Q.cur.code}`)));
+  }
+
+  // ---------- 단말 카드: 용량 단추 · 색상 단추(화면 U2) ----------
+  const capBox = h('div', { class: 'cs-caps', role: 'group', 'aria-label': '용량' });
+  const colBox = h('div', { class: 'cs-col', role: 'group', 'aria-label': '색상' });
+  capBox.hidden = true;
+  colBox.hidden = true;
+  function drawDevCard() {
+    clear(capBox);
+    clear(colBox);
+    const Q = lastQW && S.mode !== 'w' ? lastQW : null;
+    const caps = Q ? capsFor(D, S) : [];
+    for (const c of caps) {
+      capBox.append(h('button', {
+        type: 'button',
+        class: c.on ? 'ghost on' : 'ghost',
+        'data-code': c.code,
+        'aria-pressed': c.on ? 'true' : 'false',
+        on: { click: () => { if (!c.on) change('devq', c.v); } },
+      }, c.cap));
+    }
+    capBox.hidden = !caps.length;
+    const { colors, pk } = Q && Q.dev ? devColors(Q.dev) : { colors: null, pk: null };
+    for (const x of colors || []) {
+      const on = !!pk && x[0] === pk[0];
+      colBox.append(h('button', {
+        type: 'button',
+        class: on ? 'ghost on' : 'ghost',
+        'data-col': x[0],
+        'aria-pressed': on ? 'true' : 'false',
+        on: { click: () => change('color', x[0]) },
+      }, x[0]));
+    }
+    colBox.hidden = !(colors && colors.length);
   }
 
   /** 요금제 기본 정보: 지금 요금제와 변경 계획의 새 요금제마다(사본 piOf). */
@@ -991,6 +1106,7 @@ function build(root, ctx, D, banner) {
     drawResult(QW, C);
     drawBar(QW);
     drawInfo();
+    drawDevCard();
   }
 
   // ---------- 짜기 ----------
@@ -1000,7 +1116,10 @@ function build(root, ctx, D, banner) {
     const hd = [h('span', { class: 'num' }, ''), h('span', { class: 't' }, CARD_TITLE[g] || g)];
     const body = h('div', { class: 'cs-fsb' });
     if (g === '부가서비스 변경') body.append(chAddBox, chAddNote);
-    for (const f of FIELDS.filter(x => x.group === g)) body.append(field(f));
+    for (const f of FIELDS.filter(x => x.group === g)) {
+      body.append(field(f));
+      if (f.id === 'devq') body.append(capBox, colBox);
+    }
     const card = FOLD.includes(g)
       ? h('details', { class: 'cs-fs', 'data-g': g }, h('summary', { class: 'cs-fsh' }, hd), body)
       : h('fieldset', { class: 'cs-fs', 'data-g': g }, h('legend', { class: 'cs-fsh' }, hd), body);

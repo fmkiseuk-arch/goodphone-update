@@ -134,6 +134,16 @@ fn seed_sales_demo_and_bump() {
     assert_eq!(v["id"].as_i64(), Some(id));
     let cars = v["snap"]["car"].as_object().expect("snap.car");
     assert_eq!(cars.len(), 3);
+    // 화면 U2 Task 5: SKT에 같은 기종 두 용량이 있어 [상담] 용량 단추를 볼 수 있어요.
+    let skt: Vec<&str> = v["snap"]["car"]["SKT"]["devs"]
+        .as_array()
+        .expect("SKT devs")
+        .iter()
+        .filter_map(|d| d[0].as_str())
+        .collect();
+    for code in ["SM-C256", "SM-C512"] {
+        assert!(skt.contains(&code), "{code}: {skt:?}");
+    }
     let r = h.get("/pc/api/sales/admin");
     assert_eq!(r.status, 200, "{}", r.code());
     let a = r.json();

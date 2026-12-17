@@ -468,7 +468,16 @@ async function main() {
     await page.locator('#csResult .cs-opt strong').first().waitFor();
     check(/^[\d,]+원$/.test(await page.locator('#csResult .cs-opt strong').first().textContent()), '결과 칸에 금액이 없어요');
     check((await page.locator('#plan option').count()) > 0, '요금제 칸이 비었어요');
-    await page.locator('#pay').selectOption('할부');
+    // 화면 U2: 항목이 2~5개인 고르기 칸은 누름 단추로 보이고, 숨긴 고르기 칸의 값을 바꿔요.
+    check(await page.locator('#pay').evaluate(e => e.classList.contains('seg-src')), '현금/할부 고르기 칸이 숨지 않았어요');
+    const skSeg = await page.locator('.cs-f[data-f="sk"] .seg button').allTextContents();
+    check(skSeg.join('/') === '모바일/세컨/유선', `판매구분 단추가 '${skSeg.join('/')}'예요`);
+    const instBtn = page.locator('.cs-f[data-f="pay"] .seg button', { hasText: '할부' });
+    await instBtn.click();
+    await page.waitForFunction(() => document.getElementById('pay').value === '할부');
+    check((await instBtn.getAttribute('aria-pressed')) === 'true', '누른 [할부] 단추가 눌린 모양이 아니에요');
+    check((await page.locator('.cs-f[data-f="pay"] .seg button', { hasText: '현금' }).getAttribute('aria-pressed')) === 'false',
+      '[현금] 단추가 아직 눌린 모양이에요');
     const pre = page.locator('#pre');
     await pre.click();
     await pre.fill('');
@@ -482,6 +491,24 @@ async function main() {
     await page.locator('#rest').click();
     const preShown = await pre.inputValue();
     check(preShown === '50,000' || preShown === '50000', `현금가 칸이 ${preShown}예요`);
+    // 화면 U2: 단말 목록은 ↓·↑로 옮기고 Enter로 골라요. Esc는 목록만 닫아요.
+    await devq.fill('');
+    await devq.pressSequentially('시험');
+    const devRows = page.locator('.cs-list .cs-list-item');
+    await devRows.nth(1).waitFor();
+    const secondT = await devRows.nth(1).locator('.t').textContent();
+    await devq.press('ArrowDown');
+    await devq.press('ArrowDown');
+    check((await devRows.nth(1).getAttribute('aria-selected')) === 'true', '↓ 두 번에 둘째 줄이 골라진 모양이 아니에요');
+    check((await devRows.nth(0).getAttribute('aria-selected')) === 'false', '↓ 두 번인데 첫째 줄이 아직 골라진 모양이에요');
+    await devq.press('Enter');
+    await page.waitForFunction(t => document.getElementById('devq').value.includes(t), secondT);
+    check((await page.locator('.cs-list:not([hidden])').count()) === 0, 'Enter로 고른 뒤에도 목록이 열려 있어요');
+    await devq.fill('');
+    await devq.pressSequentially('시험');
+    await devRows.first().waitFor();
+    await devq.press('Escape');
+    await page.waitForFunction(() => !document.querySelector('.cs-list:not([hidden])'));
     await page.locator('#sk').selectOption('w');
     await page.locator('#inet').waitFor({ state: 'visible' });
     check(!(await page.locator('#plan').isVisible()), '유선인데 요금제 칸이 보여요');
@@ -581,11 +608,14 @@ async function main() {
     const pic = page.locator('#csInfo .cs-pic img');
     const src1 = await pic.getAttribute('src');
     check(src1.startsWith('/pc/sales/img/'), `단말 사진 주소가 ${src1}예요`);
-    const colBtns = page.locator('#csInfo .cs-col button');
+    // 화면 U2: 색상 단추는 단말 카드(단말 칸 아래)에 있어요. 사진은 '자세히'에 그대로예요.
+    const colBtns = page.locator('.cs-f[data-f="devq"] ~ .cs-col button');
+    await colBtns.nth(1).waitFor();
     check((await colBtns.count()) === 2, '색상 단추가 둘이 아니에요');
+    check((await page.locator('#csInfo .cs-col').count()) === 0, "색상 단추가 '자세히'에도 남았어요");
     await colBtns.nth(1).click();
     await page.waitForFunction(() =>
-      document.querySelectorAll('#csInfo .cs-col button')[1].getAttribute('aria-pressed') === 'true');
+      document.querySelectorAll('.cs-f[data-f="devq"] ~ .cs-col button')[1].getAttribute('aria-pressed') === 'true');
     // 지어낸 세상의 둘째 색은 그림이 없어서 '사진 없음'으로 바뀌어요.
     const src2 = (await pic.count()) ? await pic.getAttribute('src') : null;
     check(src2 !== src1, '색을 바꿔도 사진이 그대로예요');
@@ -605,6 +635,20 @@ async function main() {
     await page.locator('#csInfo .cs-card').waitFor();
     check((await page.locator('#csInfo .cs-card').getByRole('button', { name: '주소 복사' }).count()) === 1, '카드 칸에 [주소 복사]가 없어요');
     check((await page.locator('#csInfo .cs-card a').count()) === 0, '카드 신청 주소가 링크예요');
+    // 화면 U2: 같은 기종의 다른 용량은 단말 카드의 용량 단추로 바꿔요.
+    await devq.fill('');
+    await devq.pressSequentially('용량');
+    await page.locator('.cs-list .cs-list-item', { hasText: '용량폰 256G' }).click();
+    const caps = page.locator('.cs-f[data-f="devq"] ~ .cs-caps button');
+    await caps.nth(1).waitFor();
+    const capTexts = await caps.allTextContents();
+    check(capTexts.join('/') === '256GB/512GB', `용량 단추가 '${capTexts.join('/')}'예요`);
+    check((await caps.nth(0).getAttribute('aria-pressed')) === 'true', '고른 256GB 단추가 눌린 모양이 아니에요');
+    await caps.nth(1).click();
+    await page.waitForFunction(() => document.getElementById('devq').value.includes('SM-C512'));
+    await page.waitForFunction(() =>
+      document.querySelectorAll('.cs-f[data-f="devq"] ~ .cs-caps button')[1].getAttribute('aria-pressed') === 'true');
+    check((await caps.nth(0).getAttribute('aria-pressed')) === 'false', '256GB 단추가 아직 눌린 모양이에요');
     page.off('request', onImgReq);
     check((await page.evaluate(() => window.__gp_csp.length)) === 0, '[상담] 정보 칸에서 CSP 위반이 났어요');
     check((await page.evaluate(() => window.__gp_pwned)) === undefined, '나쁜 글이 실행됐어요');
