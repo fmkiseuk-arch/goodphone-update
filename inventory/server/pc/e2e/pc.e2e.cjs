@@ -245,6 +245,12 @@ async function main() {
     await page.locator('nav.side a.on[data-tab="pending"]').waitFor();
 
     step = '5. 묶음 보기의 나쁜 글';
+    // 화면 U3: 목록 줄의 첫 칸은 묶음 링크예요.
+    {
+      const link = page.locator('table.list tbody tr').first().locator('a.row-link');
+      check((await link.count()) === 1 && ((await link.getAttribute('href')) || '').startsWith('#batch/'),
+        '목록 줄에 묶음 링크가 없어요');
+    }
     await page.getByText(BAD_SUPPLIER, { exact: true }).click();
     await page.locator('#b-note').waitFor();
     check((await page.locator('#b-note').inputValue()) === BAD_NOTE, '비고가 글자 그대로가 아니에요');
@@ -412,6 +418,39 @@ async function main() {
     }
     await page.locator('ul.events').getByText('폰클에 넣음').first().waitFor();
 
+    step = '8-2. 최근 확인: 폰클 칸 · 합계 · 폰클·날짜·거래처 거르기 · 링크로 열기';
+    await page.getByRole('link', { name: '최근 확인', exact: true }).click();
+    {
+      const rows = page.locator('table.list tbody tr');
+      await rows.first().waitFor();
+      check((await rows.count()) === 1, `최근 확인 줄이 ${await rows.count()}개예요`);
+      const head = await page.locator('table.list thead th').allInnerTexts();
+      const pkCol = head.indexOf('폰클');
+      check(pkCol >= 0, '최근 확인에 폰클 칸이 없어요');
+      check((await rows.first().locator('td').nth(pkCol).innerText()) === '넣음', '폰클 칸이 넣음이 아니에요');
+      await page.locator('p.list-total', { hasText: '1묶음 · 2대 · 입고가 합계 510,000원' }).waitFor();
+      await shot(page, 'list-confirmed');
+      const empty = page.getByText('고른 조건에 맞는 묶음이 없어요', { exact: true });
+      await page.locator('#lf-pk').check();
+      await empty.waitFor();
+      await page.locator('#lf-pk').uncheck();
+      await rows.first().waitFor();
+      await page.locator('.list-filter').getByRole('button', { name: '직접', exact: true }).click();
+      await page.locator('#lf-from').fill('2026-12-04');
+      await page.locator('#lf-to').fill('2026-12-04');
+      await page.locator('.list-filter').getByRole('button', { name: '보기', exact: true }).click();
+      await rows.first().waitFor();
+      check((await rows.count()) === 1, `2026-12-04 하루 줄이 ${await rows.count()}개예요`);
+      await page.locator('#lf-supplier').selectOption({ label: '시험거래처' });
+      await empty.waitFor();
+      await page.locator('#lf-supplier').selectOption('');
+      await rows.first().waitFor();
+      // 링크에 초점을 두고 Enter로 열어요.
+      await rows.first().locator('a.row-link').focus();
+      await page.keyboard.press('Enter');
+      await page.locator('table.units').waitFor();
+    }
+
     step = '9. 모델 표';
     await page.getByRole('link', { name: '모델 표', exact: true }).click();
     const row = page.locator('tr', { hasText: 'SM-A175N_128G' });
@@ -455,6 +494,30 @@ async function main() {
       await next.waitFor();
       await next.click();
       await long.page.waitForFunction(old => location.hash.startsWith('#batch/') && location.hash !== old, first);
+    }
+    // 화면 U3: 최근 확인에서 고른 '직접' 날짜는 30초 새로 고침 뒤에도 그대로예요.
+    {
+      await long.page.getByRole('link', { name: '최근 확인', exact: true }).click();
+      const custom = long.page.locator('.list-filter').getByRole('button', { name: '직접', exact: true });
+      await custom.click();
+      await long.page.locator('#lf-from').fill('2026-12-04');
+      await long.page.locator('#lf-to').fill('2026-12-04');
+      await long.page.locator('.list-filter').getByRole('button', { name: '보기', exact: true }).click();
+      await long.page.locator('table.list tbody tr').first().waitFor();
+      await long.page.evaluate(() => { document.querySelector('table.list').__gp_old = true; });
+      await long.page.clock.runFor(REFRESH_MS);
+      const until2 = Date.now() + COMMAND_MS;
+      for (;;) {
+        const fresh = await long.page.evaluate(() => {
+          const t = document.querySelector('table.list');
+          return t !== null && t.__gp_old !== true;
+        });
+        if (fresh) break;
+        check(Date.now() < until2, '30초 새로 고침이 최근 확인을 다시 그리지 않았어요');
+        await new Promise(resolve => setTimeout(resolve, 100));
+      }
+      check(await custom.evaluate(e => e.classList.contains('on')), '새로 고침 뒤 직접 단추가 꺼졌어요');
+      check((await long.page.locator('#lf-from').inputValue()) === '2026-12-04', '새로 고침 뒤 시작 날짜가 바뀌었어요');
     }
     await closeChecked(long.context, long.page, '긴 목록');
 
