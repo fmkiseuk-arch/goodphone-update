@@ -10,11 +10,14 @@ on:
       - 'inventory/server/**'
       - 'inventory/core/**'
       - 'inventory/app/client/**'
+      - 'inventory/app/ui/**'
+      - 'inventory/app/ui-test/**'
       - 'inventory/Cargo.lock'
       - 'inventory/docs/**'
       - 'inventory/app/ui/inv/sales-calc.js'
       - 'inventory/app/ui/inv/sales-text.js'
       - 'inventory/app/ui/inv/consult-fields.js'
+      - 'inventory/app/ui/inv/consult-extra.js'
       - 'inventory/scripts/sync-sales-calc.sh'
       - '.github/workflows/inventory-server.yml'
   workflow_dispatch:
@@ -134,3 +137,8 @@ jobs:
       - name: 앱 논리 시험
         working-directory: inventory
         run: cargo test -p goodphone-client --locked
+      - name: 앱 화면 글 시험
+        working-directory: inventory
+        run: |
+          node --version
+          node --test app/ui-test/static.test.mjs

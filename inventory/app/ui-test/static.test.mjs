@@ -134,18 +134,21 @@ test('app_guide_round5: 직원이 자기 폰에 먼저 로그인했으면 두 �
   assert.ok(seven.includes('한 번 더'), '두 번째 승인');
 });
 
-test('app_guide_round6: ⑥ 목록은 저절로 바뀌지 않아서 F5를 눌러요. 대기 줄은 화면 글 그대로', () => {
+test('app_guide_round6: 승인은 [설정] 맨 위 \'승인 기다림\' 칸에서 해요. 그 칸은 10초마다 저절로 새로 봐요', () => {
   const INVENTORY = join(APP, '..');
   const guide = readFileSync(join(INVENTORY, 'docs/1단계-앱-안내.md'), 'utf8');
   const logic = readFileSync(join(INVENTORY, 'server/pc/logic.js'), 'utf8');
   const app = readFileSync(join(INVENTORY, 'server/pc/app.js'), 'utf8');
-  assert.ok(app.includes("const LIST_TABS = new Set(['pending', 'confirmed', 'rejected']);"), '설정은 30초 새로 보기 밖');
-  assert.ok(logic.includes("pending: '대기'") && logic.includes("'폰'"), "'폰 · 대기'");
+  const settings = readFileSync(join(INVENTORY, 'server/pc/view-settings.js'), 'utf8');
+  assert.ok(app.includes("const LIST_TABS = new Set(['pending', 'confirmed', 'rejected', 'today']);"), '설정은 30초 새로 보기 밖');
+  assert.ok(settings.includes('const WAIT_EVERY_MS = 10_000;'), "'승인 기다림' 칸은 10초마다");
+  assert.ok(logic.includes("const kind = device.kind === 'pc' ? '브라우저' : '폰';"), "기다림 줄의 '폰'");
   const login = guide.split('\n').find(l => l.includes('30초 안에 저절로 이어져요'));
-  assert.ok(login.includes('**F5**'), '2절 승인 줄의 F5');
+  assert.ok(login.includes("'승인 기다림'") && login.includes('10초마다'), '2절 승인 줄');
+  assert.ok(!login.includes('**F5**'), '2절에서 F5는 필요 없어요');
   const seven = guide.slice(guide.indexOf('## 7.'));
-  assert.ok(seven.includes("'폰 · 대기' 줄"), '대기 줄 이름');
-  assert.ok(seven.includes('**F5**'), '7절 두 번째 승인 전 F5');
+  assert.ok(seven.includes("'승인 기다림' 칸에 직원 폰 줄"), '7절 두 번째 승인 줄 자리');
+  assert.ok(seven.includes('10초쯤 뒤'), '7절 두 번째 승인 전 기다림');
   assert.ok(seven.includes('닫았다가 다시 열면'), '풀린 폰에서 로그인 화면 보기');
 });
 
@@ -379,8 +382,8 @@ test('sales1_guide_facts: 안내서의 글은 화면·서버·출퇴근 글과 �
     assert.ok(guide.includes(said), `안내서에 없음: ${said}`);
     assert.ok(screens.includes(said), `화면에 없음: ${said}`);
   }
-  assert.ok(screens.includes('브라우저 · 대기') && screens.includes('직원으로'), '승인 줄 글');
-  assert.ok(guide.includes("'브라우저 · 대기 · 직원으로'"), '승인 줄 글(안내서)');
+  assert.ok(screens.includes("const kind = device.kind === 'pc' ? '브라우저' : '폰';") && screens.includes("staff: '직원으로'"), '승인 줄 글');
+  assert.ok(guide.includes("'브라우저 · 직원으로' 줄"), '승인 줄 글(안내서)');
 });
 
 test('sales1_guide_safe: 판매 ① 안내서에 진짜 주소·긴 숫자·개발 낱말이 없고 1단계 안내서에서 가요', () => {
