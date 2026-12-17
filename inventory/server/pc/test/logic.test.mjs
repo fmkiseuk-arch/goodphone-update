@@ -1,10 +1,11 @@
 // PC 화면 논리 시험(노드 내장 `node:test`). DOM을 쓰지 않는 `logic.js`만 봐요. 시험 값은 모두 지어낸 것이에요.
-import test from 'node:test';
+import test, { describe } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import {
   titleFor, splitNumbers, fmtWon, parseMoney, fmtKst, fmtAgo, copyNumbers, confirmState,
   retryText, tabsFor, parseHash, shouldLogout, defaultTab, headTitle,
+  menuFor, noticeLevel, badgeText, savedRole, IDLE_MS, idleOver, loginRefusalText,
   markText, flagText, countText, supplierText, receiveText, stateText, modelText, appModelText, eventText,
   carrierText, eventLine, unitStateText, actionKindText, confirmDoneText, undoConfirmText,
   lookupHash, stockQuery, stockCellText, countCell, stockModelText, stockUnitsPath,
@@ -91,22 +92,68 @@ test('retryText: 올림 분', () => {
   assert.equal(retryText(600), '10분 뒤에 다시 해 주세요');
 });
 
-test('tabsFor: 역할마다 탭(판매 ① 상담이 맨 앞, 자료는 거래처 뒤)', () => {
-  const office = ['상담', '재고 현황', '이동', '재고조사', '확인 대기', '최근 확인', '최근 반려', '원가 대기', '번호 찾기', '모델 표', '거래처', '자료'];
+test('tabsFor: 메뉴를 편 것(오늘 → 판매 → 입고 → 재고 → 관리, 화면 U1)', () => {
+  const office = ['오늘', '상담', '확인 대기', '최근 확인', '최근 반려', '원가 대기', '재고 현황', '이동', '재고조사', '번호 찾기', '모델 표', '거래처', '자료'];
   assert.deepEqual(tabsFor('office').map(t => t.label), office);
   assert.deepEqual(tabsFor('office').map(t => t.id),
-    ['consult', 'stock', 'moves', 'stocktakes', 'pending', 'confirmed', 'rejected', 'cost', 'lookup', 'models', 'suppliers', 'salesdata']);
+    ['today', 'consult', 'pending', 'confirmed', 'rejected', 'cost', 'stock', 'moves', 'stocktakes', 'lookup', 'models', 'suppliers', 'salesdata']);
+  assert.deepEqual(tabsFor('office')[0], { id: 'today', label: '오늘' });
   const admin = tabsFor('admin');
-  assert.equal(admin.length, 14);
+  assert.equal(admin.length, 15);
   assert.deepEqual(admin.map(t => t.label), [...office, '서버 상태', '설정']);
-  assert.deepEqual(admin.slice(12).map(t => t.id), ['status', 'settings']);
+  assert.deepEqual(admin.slice(13).map(t => t.id), ['status', 'settings']);
+});
+
+describe('메뉴와 틀(화면 U1)', () => {
+  test('menuFor: 직원은 상담 하나, 개통실은 묶음 다섯, 관리자는 관리에 둘 더', () => {
+    assert.deepEqual(menuFor('staff'), [{ group: null, items: [{ id: 'consult', label: '상담' }] }]);
+    const o = menuFor('office');
+    assert.deepEqual(o.map(g => g.group), [null, '판매', '입고', '재고', '관리']);
+    assert.deepEqual(o.flatMap(g => g.items.map(i => i.id)), tabsFor('office').map(t => t.id));
+    assert.equal(o[2].items[0].badge, 'pending');
+    assert.equal(o[2].items[3].badge, 'cost');
+    assert.equal(o[3].items[1].badge, 'checks');
+    assert.equal(o[0].items[0].badge, undefined);
+    const a = menuFor('admin');
+    assert.deepEqual(a[4].items.map(i => i.id), ['models', 'suppliers', 'salesdata', 'status', 'settings']);
+    assert.equal(a[4].items[4].badge, 'devices');
+    // 돌려받은 메뉴를 고쳐도 다음 답은 그대로예요.
+    a[4].items.pop();
+    assert.equal(menuFor('admin')[4].items.length, 5);
+  });
+  test('noticeLevel: 멈추는 일은 문제, 나머지는 주의', () => {
+    for (const c of ['not_active', 'clock_off', 'disk_low', 'door_down']) assert.equal(noticeLevel(c), 'bad');
+    for (const c of ['moving', 'backup_stale', 'restored', 'sac_on', 'zzz', undefined]) assert.equal(noticeLevel(c), 'warn');
+  });
+  test('badgeText: 0·음수·숫자 아님은 빈 글, 100부터 99+', () => {
+    assert.deepEqual([0, -1, null, undefined, 'x', 1, 99, 100, 2.5].map(badgeText), ['', '', '', '', '', '1', '99', '99+', '2']);
+  });
+  test('savedRole: 모르는 값은 개통실', () => {
+    assert.deepEqual(['staff', 'office', 'admin', 'x', '', null, undefined].map(savedRole),
+      ['staff', 'office', 'admin', 'office', 'office', 'office', 'office']);
+  });
+  test('idleOver: 30분이 지나면 참, 모르는 때는 거짓', () => {
+    assert.equal(IDLE_MS, 1_800_000);
+    assert.equal(idleOver(0, IDLE_MS), true);
+    assert.equal(idleOver(1, IDLE_MS), false);
+    assert.equal(idleOver(NaN, 5), false);
+    assert.equal(idleOver(null, 5), false);
+    assert.equal(idleOver(undefined, 5), false);
+  });
+  test('loginRefusalText: 개통실 거절이면 직원 안내', () => {
+    assert.equal(loginRefusalText('office', { code: 'forbidden', message: 'm' }),
+      '개통실 사람이 아니에요. 직원이면 [직원]을 골라 주세요');
+    assert.equal(loginRefusalText('staff', { code: 'forbidden', message: 'm' }), 'm');
+    assert.equal(loginRefusalText('office', { code: 'bad_login', message: '틀려요' }), '틀려요');
+    assert.equal(loginRefusalText('office', null), '로그인하지 못했어요');
+  });
 });
 
 test('판매 ①: 직원은 상담 탭 하나 · 기본 탭 · 머리 제목', () => {
   assert.deepEqual(tabsFor('staff'), [{ id: 'consult', label: '상담' }]);
   assert.equal(defaultTab('staff'), 'consult');
-  assert.equal(defaultTab('office'), 'pending');
-  assert.equal(defaultTab('admin'), 'pending');
+  assert.equal(defaultTab('office'), 'today');
+  assert.equal(defaultTab('admin'), 'today');
   assert.equal(headTitle('staff'), '굳폰 상담');
   assert.equal(headTitle('office'), '굳폰 재고');
   assert.equal(headTitle('admin'), '굳폰 재고');
@@ -118,19 +165,21 @@ test('판매 ①: parseHash는 그 역할에 없는 탭을 기본 탭으로', ()
   assert.deepEqual(parseHash('#settings', 'staff'), { tab: 'consult', batchId: null, sub: null });
   assert.deepEqual(parseHash('', 'staff'), { tab: 'consult', batchId: null, sub: null });
   assert.deepEqual(parseHash('#consult', 'staff'), { tab: 'consult', batchId: null, sub: null });
-  assert.equal(parseHash('#zzz', 'office').tab, 'pending');
+  assert.equal(parseHash('#zzz', 'office').tab, 'today');
+  assert.equal(parseHash('#today', 'office').tab, 'today');
+  assert.equal(parseHash('#today', 'staff').tab, 'consult');
   assert.equal(parseHash('#salesdata', 'office').tab, 'salesdata');
   assert.equal(parseHash('#consult', 'office').tab, 'consult');
-  assert.equal(parseHash('#settings', 'office').tab, 'pending');
+  assert.equal(parseHash('#settings', 'office').tab, 'today');
   assert.equal(parseHash('#settings', 'admin').tab, 'settings');
   assert.equal(parseHash('#lookup/A1', 'admin').sub, 'A1');
   assert.equal(parseHash('#batch/abc', 'office').batchId, 'abc');
 });
 
 test('parseHash: 탭과 묶음 번호', () => {
-  assert.deepEqual(parseHash(''), { tab: 'pending', batchId: null, sub: null });
-  assert.deepEqual(parseHash('#'), { tab: 'pending', batchId: null, sub: null });
-  assert.deepEqual(parseHash('#nope'), { tab: 'pending', batchId: null, sub: null });
+  assert.deepEqual(parseHash(''), { tab: 'today', batchId: null, sub: null });
+  assert.deepEqual(parseHash('#'), { tab: 'today', batchId: null, sub: null });
+  assert.deepEqual(parseHash('#nope'), { tab: 'today', batchId: null, sub: null });
   assert.deepEqual(parseHash('#cost'), { tab: 'cost', batchId: null, sub: null });
   assert.deepEqual(parseHash('#batch/0b2f6a52-1c7b-4e8a-9f10-aa00bb11cc22'),
     { tab: 'pending', batchId: '0b2f6a52-1c7b-4e8a-9f10-aa00bb11cc22', sub: null });
@@ -144,7 +193,7 @@ test('parseHash: 탭/값', () => {
   assert.deepEqual(parseHash('#lookup/TESTSN%200001'), { tab: 'lookup', batchId: null, sub: 'TESTSN 0001' });
   assert.deepEqual(parseHash('#lookup/%E0%A4%A'), { tab: 'lookup', batchId: null, sub: null });
   assert.deepEqual(parseHash('#lookup/'), { tab: 'lookup', batchId: null, sub: null });
-  assert.deepEqual(parseHash('#zzz/1'), { tab: 'pending', batchId: null, sub: null });
+  assert.deepEqual(parseHash('#zzz/1'), { tab: 'today', batchId: null, sub: null });
 });
 
 test('lookupHash: 번호 찾기 바로 가기', () => {

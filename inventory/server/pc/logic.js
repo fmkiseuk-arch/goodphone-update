@@ -107,36 +107,94 @@ export function retryText(seconds) {
   return `${min}분 뒤에 다시 해 주세요`;
 }
 
-const OFFICE_TABS = [
-  { id: 'consult', label: '상담' },
-  { id: 'stock', label: '재고 현황' },
-  { id: 'moves', label: '이동' },
-  { id: 'stocktakes', label: '재고조사' },
-  { id: 'pending', label: '확인 대기' },
-  { id: 'confirmed', label: '최근 확인' },
-  { id: 'rejected', label: '최근 반려' },
-  { id: 'cost', label: '원가 대기' },
-  { id: 'lookup', label: '번호 찾기' },
-  { id: 'models', label: '모델 표' },
-  { id: 'suppliers', label: '거래처' },
-  { id: 'salesdata', label: '자료' },
+// 왼쪽 메뉴(화면 U1): 오늘 → 판매 → 입고 → 재고 → 관리. badge는 숫자 표시의 열쇠예요
+// (pending 확인 대기 · cost 원가 대기 · checks 할 일 · devices 기기 기다림).
+const MENU_OFFICE = [
+  { group: null, items: [{ id: 'today', label: '오늘' }] },
+  { group: '판매', items: [{ id: 'consult', label: '상담' }] },
+  {
+    group: '입고',
+    items: [
+      { id: 'pending', label: '확인 대기', badge: 'pending' },
+      { id: 'confirmed', label: '최근 확인' },
+      { id: 'rejected', label: '최근 반려' },
+      { id: 'cost', label: '원가 대기', badge: 'cost' },
+    ],
+  },
+  {
+    group: '재고',
+    items: [
+      { id: 'stock', label: '재고 현황' },
+      { id: 'moves', label: '이동', badge: 'checks' },
+      { id: 'stocktakes', label: '재고조사' },
+      { id: 'lookup', label: '번호 찾기' },
+    ],
+  },
+  {
+    group: '관리',
+    items: [
+      { id: 'models', label: '모델 표' },
+      { id: 'suppliers', label: '거래처' },
+      { id: 'salesdata', label: '자료' },
+    ],
+  },
 ];
-const ADMIN_TABS = [
+// 관리자만 [관리] 묶음 뒤에 더 보는 것.
+const MENU_ADMIN_MORE = [
   { id: 'status', label: '서버 상태' },
-  { id: 'settings', label: '설정' },
+  { id: 'settings', label: '설정', badge: 'devices' },
 ];
 
-/** 역할마다 탭: 직원은 [상담] 하나(판매 ① 약속 3-7), 개통실 열([상담]이 맨 앞, [자료]는 [거래처] 뒤), 관리자는 뒤에 둘 더. */
-export function tabsFor(role) {
-  if (role === 'staff') return [{ id: 'consult', label: '상담' }];
-  const tabs = OFFICE_TABS.map(t => ({ ...t }));
-  if (role === 'admin') tabs.push(...ADMIN_TABS.map(t => ({ ...t })));
-  return tabs;
+/** 역할마다 왼쪽 메뉴: 직원은 [상담] 하나(판매 ① 약속 3-7), 개통실은 묶음 다섯, 관리자는 [관리]에 둘 더. 늘 새 사본이에요. */
+export function menuFor(role) {
+  if (role === 'staff') return [{ group: null, items: [{ id: 'consult', label: '상담' }] }];
+  const menu = MENU_OFFICE.map(g => ({ group: g.group, items: g.items.map(i => ({ ...i })) }));
+  if (role === 'admin') menu[menu.length - 1].items.push(...MENU_ADMIN_MORE.map(i => ({ ...i })));
+  return menu;
 }
 
-/** 역할의 기본 탭: 직원 [상담], 그 밖 [확인 대기]. */
+/** 역할마다 탭 = 메뉴를 차례대로 편 것({id, label}만). */
+export function tabsFor(role) {
+  return menuFor(role).flatMap(g => g.items.map(i => ({ id: i.id, label: i.label })));
+}
+
+/** 역할의 기본 탭: 직원 [상담], 그 밖 [오늘]. */
 export function defaultTab(role) {
-  return role === 'staff' ? 'consult' : 'pending';
+  return role === 'staff' ? 'consult' : 'today';
+}
+
+// 일이 멈추는 알림(빨강). 나머지는 주의(노랑)예요.
+const BAD_NOTICES = new Set(['not_active', 'clock_off', 'disk_low', 'door_down']);
+
+/** 알림 코드 → 단계: 'bad'(일이 멈춰요) 또는 'warn'(알아 두세요). */
+export function noticeLevel(code) {
+  return BAD_NOTICES.has(code) ? 'bad' : 'warn';
+}
+
+/** 메뉴 옆 숫자: 0·음수·숫자 아님은 빈 글(안 보임), 100부터 '99+'. */
+export function badgeText(n) {
+  if (typeof n !== 'number' || !Number.isFinite(n) || n < 1) return '';
+  return n >= 100 ? '99+' : String(Math.floor(n));
+}
+
+/** 기억해 둔 로그인 역할: 모르는 값은 개통실. */
+export function savedRole(v) {
+  return v === 'staff' || v === 'admin' ? v : 'office';
+}
+
+/** 관리자 자동 로그아웃까지 손 놓은 시간(30분). */
+export const IDLE_MS = 1_800_000;
+
+/** 마지막 손댄 때(ms)부터 30분이 지났나요? 모르는 때(숫자 아님)는 거짓이에요. */
+export function idleOver(lastMs, nowMs) {
+  return typeof lastMs === 'number' && Number.isFinite(lastMs) && nowMs - lastMs >= IDLE_MS;
+}
+
+/** 로그인 거절 글: 개통실로 골랐는데 개통실 사람이 아니면(forbidden) 직원 안내, 그 밖은 받은 글. */
+export function loginRefusalText(role, err) {
+  if (!err) return '로그인하지 못했어요';
+  if (role === 'office' && err.code === 'forbidden') return '개통실 사람이 아니에요. 직원이면 [직원]을 골라 주세요';
+  return err.message || '로그인하지 못했어요';
 }
 
 /** 머리 제목(창 제목도 같아요): 직원 '굳폰 상담', 그 밖 '굳폰 재고'. */
