@@ -61,6 +61,8 @@ pub struct Local {
     pub scan_for: Option<String>,
     /// 마지막으로 받은 받을 이동 수(첫 화면 `받을 이동 n건`). 모르면 `None`.
     pub incoming: Option<u32>,
+    /// 공용 폰에서 [이름 넣고 처리] 로그인에 성공한 이름(최근 것부터 5개, 화면 U4). 비밀번호는 남기지 않아요.
+    pub recent_names: Vec<String>,
 }
 
 #[derive(Serialize, Deserialize)]

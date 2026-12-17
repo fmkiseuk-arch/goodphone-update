@@ -16,6 +16,9 @@ use std::io;
 use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard, RwLock};
 
+/// 공용 폰 최근 이름 단추 수(화면 U4).
+pub const RECENT_NAMES_MAX: usize = 5;
+
 /// 서버가 주는 `me`(약속 2-2).
 #[derive(Deserialize, Serialize, Clone, Debug)]
 pub struct Me {
@@ -458,7 +461,15 @@ impl AppCore {
             "batch_id": batch_id,
         });
         let a = self.post("/api/v1/login", None, &body, true);
-        self.login_answer(&a, batch_id)
+        let out = self.login_answer(&a, batch_id)?;
+        if let (LoginOutcome::Ok(_), Some(_)) = (&out, batch_id) {
+            let _ = self.store.update_local(|l| {
+                l.recent_names.retain(|n| n != &name);
+                l.recent_names.insert(0, name.clone());
+                l.recent_names.truncate(RECENT_NAMES_MAX);
+            });
+        }
+        Ok(out)
     }
 
     fn login_answer(&self, a: &Answer, batch_id: Option<&str>) -> Result<LoginOutcome, Shown> {

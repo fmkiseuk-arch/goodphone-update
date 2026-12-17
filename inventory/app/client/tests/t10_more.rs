@@ -191,3 +191,19 @@ fn status_counts_unreadable() {
     assert_eq!(st["version"], "0.3.0");
     assert_eq!(st["signed_in"], true);
 }
+
+// ---- 화면 U4 Task 2: 첫 화면 '하던 일' 수(입고 초안 폰 · 처리 초안 번호 · 조사 초안 번호) ----
+
+#[test]
+fn status_counts_drafts() {
+    let t = TempDir::new();
+    let core = stub_core(&closed_base(), t.path(), TestClock::at(T0));
+    assert_eq!(core.status()["doing"], json!({"intake": null, "act": 0, "stocktake": null}));
+    draft_with(&core, "SKT", vec![galaxy("0000001"), galaxy("0000002"), galaxy("0000003")], None);
+    let mut d = core.act_draft();
+    d.units = vec![json!({"brand":"samsung","number":"0000011"}), json!({"brand":"samsung","number":"0000012"})];
+    core.act_set(&d).unwrap();
+    assert_eq!(core.status()["doing"], json!({"intake": 3, "act": 2, "stocktake": null}));
+    core.stocktake_new(3, None).unwrap();
+    assert_eq!(core.status()["doing"]["stocktake"], 0);
+}

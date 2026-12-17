@@ -327,3 +327,36 @@ fn replay_blocked_then_passed() {
     core.pump();
     assert!(core.item(A1).is_none());
 }
+
+// ---- 화면 U4 Task 2: 보내기 대기 줄의 시각·모델(일은 done_at, 묶음은 registered_at) ----
+
+#[test]
+fn action_row_shows_done_at_and_models() {
+    let s = Stub::start(vec![]);
+    let t = TempDir::new();
+    let core = stub_core(&s.base(), t.path(), TestClock::at(T0));
+    let mut it = put_action(&core, A1, "sell", &["0000001", "0000002", "0000003"], T0 - 5 * MIN);
+    it.names.insert("0000001".into(), "갤럭시 A17 블랙".into());
+    it.names.insert("0000002".into(), "아이폰 16 화이트".into());
+    it.names.insert("0000003".into(), "갤럭시 A17 블랙".into());
+    core.store().write(&item_name(A1), &it).unwrap();
+    let v = view(&core, A1);
+    assert_eq!(v["at"], T0 - 5 * MIN);
+    assert_eq!(v["models"], "갤럭시 A17 블랙 2 · 아이폰 16 화이트 1");
+    put_action(&core, A2, "send", &["0000004"], T0 - MIN);
+    let v = view(&core, A2);
+    assert_eq!(v["at"], T0 - MIN);
+    assert_eq!(v["models"], "");
+}
+
+#[test]
+fn batch_row_at_is_registered_at() {
+    let s = Stub::start(vec![]);
+    let t = TempDir::new();
+    let core = stub_core(&s.base(), t.path(), TestClock::at(T0));
+    put_batch(&core, B1, &["0000001"], State::Sending, T0 - MIN);
+    let v = view(&core, B1);
+    assert_eq!(v["at"], T0 - MIN);
+    assert_eq!(v["registered_at"], T0 - MIN);
+    assert_eq!(v["models"], "");
+}

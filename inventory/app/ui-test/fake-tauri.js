@@ -45,6 +45,13 @@
   const status = (o = {}) => ({
     version: '0.3.0', base_url: 'https://inv.example.com', signed_in: true, me, work_line: '다산 김시험 · 창동',
     outbox: { sending: 0, needs_fix: 0, held: 0, unreadable: 0 }, update_needed: false, warning: null, resent: { count: 0, last: null },
+    // 화면 U4: 하던 일 수(초안이 없으면 null, 처리는 0)와 공용 폰 최근 이름.
+    doing: {
+      intake: state.draft ? state.draft.phones.length : null,
+      act: state.act.units.length,
+      stocktake: state.stocktake ? state.stocktake.units.length : null,
+    },
+    recent_names: [],
     ...o,
   });
   const brandCode = (b) => ({ 갤럭시: 'samsung', 아이폰: 'apple' }[b] || b);
@@ -139,7 +146,7 @@
     const row = {
       batch_id: req.action_id, kind: 'action', action: req.kind, title: `${ACT_LABEL[req.kind] || '일'} ${n}대`, retrying: false, behind: false, late: false,
       state: sending ? 'sending' : 'received', hold: null, fix: null, actions: sending ? ['discard'] : [], maybe_on_pc: !!sending, units: n,
-      supplier: null, registered_at: null, received_at: sending ? null : 0, by: '김시험', answer: null,
+      supplier: null, registered_at: null, at: 0, models: '', received_at: sending ? null : 0, by: '김시험', answer: null,
     };
     return { row, answer: sending ? null : { action_id: req.action_id, receipt: { sig: '1'.repeat(64) }, done_label: '창동 김시험', done_at: 0, to_place: null, move_id: null } };
   };
@@ -202,8 +209,8 @@
     },
     inv_kakao: () => '[입고] 창동 · 다산 김시험 · 12/4 14:04\n시험거래처 · 택배 · 2대(SKT 2)\n\n갤럭시 0000001',
     inv_outbox: () => [
-      { batch_id: 'b-1', state: 'needs_fix', hold: null, fix: { code: 'batch_blocked', message: `${BAD}막힌 번호가 있어요`, units: [], field: null, store: null }, actions: ['drop_blocked', 'back_to_draft', 'discard'], maybe_on_pc: false, units: 2, supplier: '<b>굵게</b>', registered_at: 0, received_at: null, by: '김시험', answer: null },
-      { batch_id: 'b-2', state: 'sending', hold: 'login', fix: null, actions: ['discard'], maybe_on_pc: true, units: 1, supplier: null, registered_at: 0, received_at: null, by: '김시험', answer: null },
+      { batch_id: 'b-1', state: 'needs_fix', hold: null, fix: { code: 'batch_blocked', message: `${BAD}막힌 번호가 있어요`, units: [], field: null, store: null }, actions: ['drop_blocked', 'back_to_draft', 'discard'], maybe_on_pc: false, units: 2, supplier: '<b>굵게</b>', registered_at: 0, at: 0, models: '', received_at: null, by: '김시험', answer: null },
+      { batch_id: 'b-2', state: 'sending', hold: 'login', fix: null, actions: ['discard'], maybe_on_pc: true, units: 1, supplier: null, registered_at: 0, at: 0, models: '', received_at: null, by: '김시험', answer: null },
     ],
     inv_fix: () => null,
     inv_new_id: () => {
@@ -441,7 +448,7 @@
   if (CASE === 'outbox-actions') {
     const actionRow = (o) => ({
       kind: 'action', retrying: false, behind: false, late: false, hold: null, fix: null, actions: ['discard'], maybe_on_pc: true, units: 1,
-      supplier: null, registered_at: null, received_at: null, by: '김시험', answer: null, ...o,
+      supplier: null, registered_at: null, at: 0, models: '갤럭시 A17 블랙 1', received_at: null, by: '김시험', answer: null, ...o,
     });
     fake.inv_outbox = () => [
       actionRow({ batch_id: 'a-1', action: 'sell', title: '판매(개통) 1대', state: 'sending', retrying: true, late: true,

@@ -424,3 +424,30 @@ fn open_survives_unwritable_folder() {
     }
     assert_eq!(posts, 0, "설치 번호를 적지 못하면 서버에 보내지 않아요");
 }
+
+// ---- 화면 U4 Task 2: 공용 폰의 최근 이름(이 폰에서 로그인에 성공한 이름 5개) ----
+
+#[test]
+fn recent_names_only_after_shared_login_success() {
+    let ok_batch = |b: &str| Reply::json(200, json!({"status":"ok","token":"gp1_b","me":me_json("batch", Some(b))}));
+    let bad = || Reply::json(401, json!({"error":{"code":"bad_credentials","message":"x"}}));
+    let s = Stub::start(vec![ok_batch(B), ok_batch(B), ok_batch(B), bad()]);
+    let t = TempDir::new();
+    let core = stub_app(&s, t.path());
+    assert_eq!(core.status()["recent_names"], json!([]));
+    for name in ["가시험", "나시험", "가시험"] {
+        assert!(matches!(core.login(name, "0420", Some(B)), Ok(LoginOutcome::Ok(_))));
+    }
+    assert_eq!(core.status()["recent_names"], json!(["가시험", "나시험"]));
+    assert!(core.login("다시험", "9999", Some(B)).is_err(), "틀린 비밀번호");
+    assert_eq!(core.status()["recent_names"], json!(["가시험", "나시험"]));
+    // 기기 로그인(묶음 없음)은 최근 이름에 넣지 않아요.
+    s.push(Reply::json(200, json!({"status":"ok","token":"gp1_dev","me":me_json("device", None)})));
+    assert!(matches!(core.login("라시험", "0420", None), Ok(LoginOutcome::Ok(_))));
+    assert_eq!(core.status()["recent_names"], json!(["가시험", "나시험"]));
+    for name in ["마시험", "바시험", "사시험", "아시험"] {
+        s.push(ok_batch(B));
+        assert!(matches!(core.login(name, "0420", Some(B)), Ok(LoginOutcome::Ok(_))));
+    }
+    assert_eq!(core.status()["recent_names"], json!(["아시험", "사시험", "바시험", "마시험", "가시험"]));
+}

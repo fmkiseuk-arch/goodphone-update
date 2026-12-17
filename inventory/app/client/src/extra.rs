@@ -261,6 +261,13 @@ impl AppCore {
             "resent": {"count": local.resent.0, "last": local.resent.1},
             "scan_for": local.scan_for,
             "incoming": local.incoming,
+            // 화면 U4: 첫 화면 '하던 일'(입고 초안 폰 · 처리 초안 번호 · 조사 초안 번호). 초안이 없으면 null(처리는 0).
+            "doing": {
+                "intake": self.draft().map(|d| d.phones.len()),
+                "act": self.act_draft().units.len(),
+                "stocktake": self.stocktake_get().map(|d| d.units.len()),
+            },
+            "recent_names": local.recent_names,
         })
     }
 }

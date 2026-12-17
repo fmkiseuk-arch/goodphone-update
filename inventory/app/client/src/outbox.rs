@@ -256,6 +256,20 @@ pub struct Item {
     pub names: BTreeMap<String, String>,
 }
 
+/// 일 줄의 모델 요약(번호 차례로 처음 나온 이름부터): `"갤럭시 A17 블랙 2 · 아이폰 16 1"`. 이름을 모르면 `""`.
+pub fn models_of(it: &Item) -> String {
+    let mut counts: Vec<(String, usize)> = Vec::new();
+    let units = it.body.get("units").and_then(Value::as_array).cloned().unwrap_or_default();
+    for u in &units {
+        let Some(name) = u.get("number").and_then(Value::as_str).and_then(|n| it.names.get(n)) else { continue };
+        match counts.iter_mut().find(|(k, _)| k == name) {
+            Some((_, c)) => *c += 1,
+            None => counts.push((name.clone(), 1)),
+        }
+    }
+    counts.iter().map(|(k, c)| format!("{k} {c}")).collect::<Vec<_>>().join(" · ")
+}
+
 /// 본문 `units`의 (브랜드, 대문자 번호).
 pub fn row_numbers(it: &Item) -> Vec<(String, String)> {
     it.body.get("units").and_then(Value::as_array).map(|a| a.iter().map(unit_key).collect()).unwrap_or_default()
@@ -551,6 +565,9 @@ impl AppCore {
             "units": it.body.get("units").and_then(Value::as_array).map(|a| a.len()).unwrap_or(0),
             "supplier": supplier,
             "registered_at": it.body.get("registered_at"),
+            // 화면 U4: 그 줄의 때(입고는 등록한 때, 일은 처리한 때)와 모델 요약.
+            "at": it.body.get(if action { "done_at" } else { "registered_at" }).and_then(Value::as_i64),
+            "models": models_of(it),
             "received_at": it.received_at,
             "by": it.by.as_ref().map(|b| b.0.clone()),
             "answer": it.answer.as_ref().map(|a| json!({
