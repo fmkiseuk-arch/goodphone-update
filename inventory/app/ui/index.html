@@ -269,7 +269,8 @@
   <main id="inv-consult" hidden>
     <h1>상담</h1>
     <div id="consult-root"></div>
-    <div class="bar"><div id="consult-band" class="cs-band" role="status" hidden></div><button class="back">처음</button></div>
+    <!-- 아래 띠(화면 U4): '월 납부 ○원'(현금이면 현금가도) · [견적 복사] · [처음]. 복사 결과 글은 띠 위 한 줄이에요. -->
+    <div class="bar cs-bar"><p id="csCopied" class="cs-bar-msg small" role="status"></p><div id="consult-band" class="cs-band" hidden><p class="cs-band-sum" role="status"></p><button id="btn-band-copy" type="button" class="primary">견적 복사</button></div><button class="back">처음</button></div>
   </main>
 
   <main id="inv-lookup" hidden>

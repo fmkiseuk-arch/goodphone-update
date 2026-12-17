@@ -1039,6 +1039,37 @@ async function main() {
     await csOpts.first().waitFor();
     const optTexts = await csOpts.allTextContents();
     check(optTexts.length === 2 && optTexts.every((t) => /^[\d,]+원$/.test(t)), `견적 칸 금액: ${JSON.stringify(optTexts)}`);
+    // 화면 U4: 단말을 고르면 결과 칸으로 내려가요(맨 위 0~80px).
+    const resTop = await page.evaluate(() => Math.round(document.getElementById('csResult').getBoundingClientRect().top));
+    check(resTop >= 0 && resTop <= 80, `단말을 골라도 결과로 가지 않았어요(top ${resTop})`);
+    // 오늘 자료면 노란 줄이 없어요.
+    check((await page.locator('#inv-consult .cs-stale:visible').count()) === 0, '오늘 자료인데 노란 줄이 있어요');
+    // 현금이면 큰 칸 작은 글은 현금가, 아래 띠는 '월 납부 ○원 · 현금가 ○원'
+    check((await page.locator('#pay').inputValue()) === '현금', `처음 결제가 현금이 아니에요: ${await page.locator('#pay').inputValue()}`);
+    const optSmall = page.locator('#csResult .cs-opt .d');
+    check((await optSmall.allTextContents()).every((t) => t.startsWith('현금가 ')), `현금인데 큰 칸 글: ${JSON.stringify(await optSmall.allTextContents())}`);
+    const bandSum = page.locator('#consult-band .cs-band-sum');
+    check(/^월 납부 [\d,]+원 · 현금가 [\d,]+원$/.test(await bandSum.textContent()), `현금 띠: ${await bandSum.textContent()}`);
+    check(await page.locator('#btn-band-copy').isVisible(), '아래 띠에 [견적 복사]가 없어요');
+    await shot('consult');
+    // 폰 너비(390)에서 아래 띠가 옆으로 밀지 않아요.
+    const vpBand = page.viewportSize();
+    await page.setViewportSize({ width: 390, height: 800 });
+    const bandOver = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+    await page.setViewportSize(vpBand);
+    check(bandOver <= 0, `폰 너비에서 상담 화면이 옆으로 ${bandOver}px 넘쳐요`);
+    check((await page.getByRole('button', { name: '견적 문구 복사', exact: true }).count()) === 0, '결과 칸에 [견적 문구 복사]가 또 있어요');
+    // 누름 단추: 통신사 단추를 누르면 숨은 고르기 칸 값이 바뀌고 결과가 다시 그려져요.
+    const carSeg = page.locator('#inv-consult .cs-f[data-f="car"] .seg button');
+    check(JSON.stringify(await carSeg.allTextContents()) === JSON.stringify(await page.locator('#car option').allTextContents()), `통신사 단추: ${JSON.stringify(await carSeg.allTextContents())}`);
+    const subBefore = await page.locator('#csResult .cs-quote .sub').textContent();
+    const lgSeg = page.locator('#inv-consult .cs-f[data-f="car"] .seg button[data-v="LGUPLUS"]');
+    await lgSeg.click();
+    await page.waitForFunction(() => document.getElementById('car').value === 'LGUPLUS');
+    await page.waitForFunction((t) => document.querySelector('#csResult .cs-quote .sub').textContent !== t, subBefore);
+    check((await lgSeg.getAttribute('aria-pressed')) === 'true', 'LG 단추가 눌려 있지 않아요');
+    await page.locator('#inv-consult .cs-f[data-f="car"] .seg button[data-v="SKT"]').click();
+    await page.waitForFunction(() => document.getElementById('car').value === 'SKT');
     // 공시지원금을 고치면 칸이 빨갛고, 자동 값 안내는 그 칸 바로 아래에 나와요(마지막 점검 B2). 비우면 되돌아가요.
     const supX = page.locator('#supX');
     await supX.fill('123000');
@@ -1053,7 +1084,7 @@ async function main() {
     check(!(await page.locator('#supNote').isVisible()), '공시를 되돌려도 고친 값 안내가 남았어요');
     const csBand = page.locator('#consult-band');
     await csBand.waitFor({ state: 'visible' });
-    check((await csBand.textContent()).startsWith('월 합계 · 공시'), `월 합계 띠: ${await csBand.textContent()}`);
+    check((await bandSum.textContent()).startsWith('월 납부 '), `월 납부 띠: ${await bandSum.textContent()}`);
     const cmpCards = page.locator('#csResult .cs-cmpcard');
     check((await cmpCards.count()) === 3, `3사 비교 카드가 ${await cmpCards.count()}장이에요`);
     await page.locator('#csResult button.cs-cmpcard[data-c="KT"]').click();
@@ -1061,6 +1092,8 @@ async function main() {
     const bandCash = await csBand.textContent();
     await page.locator('#pay').selectOption('할부');
     await page.waitForFunction((t) => document.getElementById('consult-band').textContent !== t, bandCash);
+    check(!(await bandSum.textContent()).includes('현금가'), `할부인데 띠에 현금가: ${await bandSum.textContent()}`);
+    check((await optSmall.allTextContents()).every((t) => t.startsWith('할부원금 ')), `할부인데 큰 칸 글: ${JSON.stringify(await optSmall.allTextContents())}`);
     await page.locator('#inv-consult details[data-g="요금제 변경 시"] > summary').click();
     const chPlanVals = await page.locator('#chPlan option').evaluateAll((os) => os.map((o) => o.value).filter(Boolean));
     check(chPlanVals.length > 0, '바꿀 요금제 칸이 비었어요');
@@ -1068,7 +1101,7 @@ async function main() {
     await page.locator('#csResult .cs-planbox .cs-tot').waitFor();
     check((await page.locator('#csResult table.cs-plan thead th').count()) > 2, '월 납부 표 머리 칸이 둘뿐이에요');
     check((await page.locator('#csResult .cs-planbox').textContent()).includes('월 합계'), '월 납부 표에 월 합계가 없어요');
-    await button('견적 문구 복사').click();
+    await page.locator('#btn-band-copy').click();
     await page.locator('#csCopied', { hasText: '복사했어요' }).waitFor();
     const shared = (await calls()).filter((c) => c.name === 'plugin:boxscan|share').pop();
     check(shared && shared.args.copy === true && shared.args.text.split('\n')[0].startsWith('[KT '), `견적 문구 보내기: ${shared && JSON.stringify(shared.args).slice(0, 80)}`);
@@ -1078,13 +1111,31 @@ async function main() {
     await page.locator('#sk').selectOption('m');
     await devq.fill('');
     await devq.pressSequentially('S25');
-    await page.locator('#inv-consult .cs-list .cs-list-item', { hasText: '갤럭시 S25' }).first().click();
+    await page.locator('#inv-consult .cs-list .cs-list-item', { hasText: '갤럭시 S25 256G' }).first().click();
     await csOpts.first().waitFor();
+    // 용량 단추: 단말 칸 바로 아래, 누르면 같은 기종 다른 용량으로 바뀌어요.
+    const caps = page.locator('#inv-consult .cs-f[data-f="devq"] .cs-caps button');
+    check(JSON.stringify(await caps.allTextContents()) === JSON.stringify(['256GB', '512GB']), `용량 단추: ${JSON.stringify(await caps.allTextContents())}`);
+    check((await caps.nth(0).getAttribute('aria-pressed')) === 'true', '지금 용량이 눌려 있지 않아요');
+    await caps.nth(1).click();
+    await page.waitForFunction(() => document.getElementById('devq').value.includes('512'));
+    check((await caps.nth(1).getAttribute('aria-pressed')) === 'true', '고른 용량이 눌려 있지 않아요');
+    check((await page.locator('#csResult .cs-quote .dev').textContent()).includes('512GB'), '용량을 바꿨는데 결과 단말이 그대로예요');
     await button('새 상담').click();
     await page.locator('#csResult .cs-empty').waitFor();
     check((await devq.inputValue()) === '', `새 상담인데 단말 칸이 '${await devq.inputValue()}'예요`);
     check((await page.locator('#csResult .cs-empty').textContent()) === '단말을 검색해서 골라 주세요.', '새 상담 결과 글이 달라요');
     check(await csBand.isHidden(), '새 상담인데 월 합계 띠가 보여요');
+    await clean(step);
+
+    step = '29b. consult stale: 오늘 자료가 아니면 머리에 노란 줄';
+    await open('stale-sales');
+    await visible('inv-home');
+    await button('상담').click();
+    await visible('inv-consult');
+    const staleLine = page.locator('#inv-consult .cs-head .cs-stale');
+    await staleLine.waitFor();
+    check(/^오늘 자료가 아니에요 \(\d+월 \d+일 09:15 기준\)$/.test(await staleLine.textContent()), `노란 줄: ${await staleLine.textContent()}`);
     await clean(step);
 
     step = '30. consult info: 단말 사진 · 요금제 · 유선 · 카드 정보';
@@ -1104,7 +1155,9 @@ async function main() {
       return !!i && !i.hidden && i.src.startsWith('data:image/png;base64,') && i.complete && i.naturalWidth > 0;
     });
     check((await imgCalls(IMG1)) === 1, `단말 사진을 ${await imgCalls(IMG1)}번 불렀어요`);
-    const colBtns = page.locator('#csInfo .cs-col button');
+    // 색상 단추는 단말 칸 바로 아래(화면 U4), 사진은 정보 칸에 그대로
+    check((await page.locator('#csInfo .cs-col').count()) === 0, '정보 칸에 색상 단추가 남았어요');
+    const colBtns = page.locator('#inv-consult .cs-f[data-f="devq"] .cs-col button');
     check((await colBtns.count()) === 2, `색상 단추가 ${await colBtns.count()}개예요`);
     check((await colBtns.nth(0).getAttribute('aria-pressed')) === 'true', '첫째 색이 골라져 있지 않아요');
     await colBtns.nth(1).click();

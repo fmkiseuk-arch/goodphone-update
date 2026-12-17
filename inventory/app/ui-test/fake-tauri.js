@@ -82,6 +82,9 @@
     if (!src || !src.snap || CASE === 'sales-none') return null;
     const snap = clone(src.snap);
     snap.id = 41;
+    // 기준 날짜는 한국 오늘(화면 U4 노란 줄): 'stale-sales'만 어제 자료예요.
+    const kstDay = (ms) => new Date(ms + 9 * 3_600_000).toISOString().slice(0, 10);
+    snap.v = `${kstDay(Date.now() - (CASE === 'stale-sales' ? 86_400_000 : 0))} 09:15`;
     if (state.salesBumped) {
       // __gp_sales_bump 뒤: 새 판 42, SKT 단말 출고가마다 100,000원 올림(약속 1-1 devs의 [3]).
       snap.id = 42;
