@@ -360,8 +360,27 @@ button.toggle.on { background: var(--primary); color: var(--primary-text); borde
 .cs-btns { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin: 0 0 12px; }
 .cs-btns button { padding: 12px 6px; word-break: keep-all; }
 .cs-btns button.primary { grid-column: 1 / -1; font-weight: 600; }
-.cs-btns #csCopied { grid-column: 1 / -1; }
-.cs-btns #csCopied:empty { display: none; }
+/* 담은 견적 · 최근 견적(화면 U4): 줄마다 이름 · 월 납부 · 단추 */
+.cs-cart, .cs-recentbox { margin: 0 0 12px; padding: 12px 14px; background: var(--card); border: 1px solid var(--line); border-radius: 12px; word-break: keep-all; overflow-wrap: anywhere; }
+.cs-cart h4 { margin: 0 0 6px; font-size: 16px; }
+.cs-cart ul, .cs-recent { margin: 0; padding: 0; list-style: none; }
+.cs-cart li { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; padding: 8px 0; border-bottom: 1px solid var(--line); }
+.cs-cart li .t, .cs-recent li .t { flex: 1 1 60%; min-width: 0; }
+.cs-cart li .n, .cs-recent li .n { font-weight: 600; font-variant-numeric: tabular-nums; }
+.cs-cart li button { padding: 6px 10px; font-size: 14px; }
+.cs-cart-sum { display: flex; justify-content: space-between; align-items: baseline; padding: 8px 0 4px; }
+.cs-cart-sum strong { font-size: 18px; color: var(--primary); font-variant-numeric: tabular-nums; }
+.cs-cart-b { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 6px; }
+.cs-cart-b button { flex: 1 1 auto; padding: 10px 12px; }
+.cs-cart > .sub:empty { display: none; }
+details.cs-recentbox > summary { font-size: 16px; font-weight: 600; cursor: pointer; }
+.cs-recentbox #recentMsg { margin: 6px 0 0; }
+.cs-recentbox #recentMsg:empty { display: none; }
+.cs-recent li { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; padding: 8px 0; border-bottom: 1px solid var(--line); }
+.cs-recent li.sub { display: block; color: var(--muted); border-bottom: 0; }
+.cs-recent-b { flex: 1 0 100%; display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.cs-recent-b .sub { flex: 1 1 auto; color: var(--muted); font-size: 13px; }
+.cs-recent-b button { padding: 6px 10px; font-size: 14px; }
 /* 월 납부 띠: 아래 띠(.bar) 안에서 [처음] 옆을 채워요(화면 U4). 금액 칸 · [견적 복사], 복사 결과 글은 띠 위 한 줄. */
 .bar.cs-bar { flex-wrap: wrap; row-gap: 6px; }
 .cs-bar-msg { flex: 1 0 100%; margin: 0; color: var(--text); font-weight: 600; word-break: keep-all; overflow-wrap: anywhere; }

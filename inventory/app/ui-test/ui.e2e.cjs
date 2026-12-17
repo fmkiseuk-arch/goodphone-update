@@ -1138,6 +1138,87 @@ async function main() {
     check(/^오늘 자료가 아니에요 \(\d+월 \d+일 09:15 기준\)$/.test(await staleLine.textContent()), `노란 줄: ${await staleLine.textContent()}`);
     await clean(step);
 
+    step = '29c. consult recent · cart: 최근 견적 10개 · 담기 · 한 번에 복사';
+    await open('home');
+    await visible('inv-home');
+    await page.evaluate(() => {
+      localStorage.clear();
+      sessionStorage.clear();
+    });
+    await button('상담').click();
+    await visible('inv-consult');
+    await page.locator('#inv-consult .cs-f[data-f="car"] .seg button[data-v="SKT"]').click();
+    await devq.click();
+    await devq.pressSequentially('S25');
+    await page.locator('#inv-consult .cs-list .cs-list-item', { hasText: '갤럭시 S25 256G' }).first().click();
+    await csOpts.first().waitFor();
+    const planWas = await page.locator('#plan').inputValue();
+    const devWas = await devq.inputValue();
+    // 최근 견적: [견적 복사]를 하면 한 줄(이 폰 localStorage 'gp_sales_recent')
+    const recentBox = page.locator('#inv-consult details.cs-recentbox');
+    check((await recentBox.locator('summary').textContent()) === '최근 견적 0', `최근 견적 머리: ${await recentBox.locator('summary').textContent()}`);
+    await page.locator('#btn-band-copy').click();
+    await page.locator('#csCopied', { hasText: '복사했어요' }).waitFor();
+    check((await recentBox.locator('summary').textContent()) === '최근 견적 1', `복사 뒤 최근 견적 머리: ${await recentBox.locator('summary').textContent()}`);
+    check(await page.evaluate(() => JSON.parse(localStorage.getItem('gp_sales_recent')).length === 1), '최근 견적이 localStorage에 없어요');
+    await button('새 상담').click();
+    await page.locator('#csResult .cs-empty').waitFor();
+    await recentBox.locator('summary').click();
+    const recentItems = recentBox.locator('.cs-recent li');
+    check((await recentItems.count()) === 1 && (await recentItems.first().textContent()).includes('S25'), `최근 견적 줄: ${await recentItems.allTextContents()}`);
+    await recentItems.first().getByRole('button', { name: '불러오기', exact: true }).click();
+    await csOpts.first().waitFor();
+    check((await devq.inputValue()) === devWas, `불러온 단말: ${await devq.inputValue()}`);
+    check((await page.locator('#plan').inputValue()) === planWas, `불러온 요금제: ${await page.locator('#plan').inputValue()}`);
+    check((await page.locator('#recentMsg').textContent()).startsWith('불러왔어요 · '), `불러오기 글: ${await page.locator('#recentMsg').textContent()}`);
+    // 담기: 모바일 한 줄 → [이어서 세컨 상담](같은 견적은 또 담지 않아요) → 세컨 한 줄
+    await button('담기').click();
+    const cart = page.locator('#inv-consult .cs-cart');
+    await cart.waitFor();
+    check((await cart.locator('li').count()) === 1, `담은 견적 ${await cart.locator('li').count()}줄`);
+    await button('이어서 세컨 상담').click();
+    await page.waitForFunction(() => document.getElementById('sk').value === 's');
+    check((await cart.locator('li').count()) === 1, `[이어서]가 같은 견적을 또 담았어요(${await cart.locator('li').count()}줄)`);
+    await devq.click();
+    await devq.pressSequentially('워치8');
+    await page.locator('#inv-consult .cs-list .cs-list-item', { hasText: '워치8' }).first().click();
+    await csOpts.first().waitFor();
+    await button('담기').click();
+    await page.waitForFunction(() => document.querySelectorAll('#inv-consult .cs-cart li').length === 2);
+    check((await cart.locator('h4').textContent()) === '담은 견적 2', `담은 견적 머리: ${await cart.locator('h4').textContent()}`);
+    const lineTotals = (await cart.locator('li .n').allTextContents()).map((t) => Number(t.replace(/[^\d]/g, '')));
+    const sumText = await cart.locator('.cs-cart-sum strong').textContent();
+    check(Number(sumText.replace(/[^\d]/g, '')) === lineTotals[0] + lineTotals[1], `담은 견적 합계: ${sumText} / ${lineTotals}`);
+    await cart.getByRole('button', { name: '한 번에 복사', exact: true }).click();
+    await cart.locator('[role="status"]', { hasText: '복사했어요' }).waitFor();
+    const cartShare = (await calls()).filter((c) => c.name === 'plugin:boxscan|share').pop();
+    const heads = cartShare.args.text.split('\n').filter((l) => l.startsWith('['));
+    check(heads.length === 2 && cartShare.args.text.includes('\n\n['), `한 번에 복사 글: ${JSON.stringify(heads)}`);
+    check(await page.evaluate(() => JSON.parse(sessionStorage.getItem('gp_sales_cart')).length === 2), '담기가 sessionStorage에 없어요');
+    await cart.locator('li').first().getByRole('button', { name: '빼기', exact: true }).click();
+    await page.waitForFunction(() => document.querySelectorAll('#inv-consult .cs-cart li').length === 1);
+    // 복사 1 + 불러와 담은 것 1(불러오면 자동 요금제 표시가 꺼져 칸 값이 달라요, PC와 같은 규칙) + 세컨 1
+    check((await recentBox.locator('summary').textContent()) === '최근 견적 3', `담은 뒤 최근 견적 머리: ${await recentBox.locator('summary').textContent()}`);
+    await cart.getByRole('button', { name: '비우기', exact: true }).click();
+    check(await cart.isHidden(), '비웠는데 담은 견적이 보여요');
+    await clean(step);
+
+    step = '29d. consult no storage: 저장소가 막혀도 상담은 돼요';
+    await open('no-storage');
+    await visible('inv-home');
+    await button('상담').click();
+    await visible('inv-consult');
+    await devq.click();
+    await devq.pressSequentially('S25');
+    await page.locator('#inv-consult .cs-list .cs-list-item', { hasText: '갤럭시 S25 256G' }).first().click();
+    await csOpts.first().waitFor();
+    await page.locator('#btn-band-copy').click();
+    await page.locator('#csCopied', { hasText: '복사했어요' }).waitFor();
+    await button('담기').click();
+    await page.locator('#csCopied', { hasText: '이 폰은 담기를 할 수 없어요' }).waitFor();
+    check((await page.locator('#inv-consult .cs-recentbox summary').textContent()) === '최근 견적 0', '막힌 저장소인데 최근 견적이 있어요');
+    await clean(step);
+
     step = '30. consult info: 단말 사진 · 요금제 · 유선 · 카드 정보';
     await open('home');
     await visible('inv-home');

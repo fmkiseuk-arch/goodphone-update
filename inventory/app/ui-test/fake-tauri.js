@@ -610,6 +610,12 @@
   if (CASE === 'waiting') {
     fake.inv_status = () => status({ signed_in: false, me: null, work_line: '', waiting: true });
   }
+  if (CASE === 'no-storage') {
+    // 막힌 저장소(사생활 창·꽉 참 같은 것): localStorage·sessionStorage를 만지면 던져요(화면 U4 상담 ②).
+    for (const k of ['localStorage', 'sessionStorage']) {
+      Object.defineProperty(window, k, { configurable: true, get() { throw new DOMException('저장소가 막혔어요', 'SecurityError'); } });
+    }
+  }
   if (CASE === 'wait-rejected') {
     // 다시 켰는데 관리자가 이 기기를 거절했어요: 기다림이 끝나요.
     fake.inv_status = () => status({ signed_in: false, me: null, work_line: '', waiting: true });

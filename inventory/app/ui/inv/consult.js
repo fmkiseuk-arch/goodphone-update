@@ -2,15 +2,18 @@
 // 한 줄로 쌓아 그려요(계산·자동 값 규칙을 다시 쓰지 않아요). 입력 칸은 처음 한 번 만들고 바뀔 때마다 값만 바꿔 끼워요:
 // 손가락이 있는 칸은 건드리지 않아요. 자료·사람이 준 글(단말·요금제·카드·부가 이름)은 모두 h(…)의 글 마디로만 넣어요.
 import { call, scanner } from './api.js';
-import { $, h, fill, show, showing } from './dom.js';
+import { $, h, fill, show, showing, when } from './dom.js';
 import * as calc from './sales-calc.js';
 import {
   asofText, needCheck, salesErrorText, todayKst, wonText, cmpVerdict, csCell, estimateClip,
-  planInfoRows, wiredSub, pickColor, cardFmt, tierText, favPut, favDrop, changedText,
+  planInfoRows, wiredSub, pickColor, cardFmt, tierText, favPut, favDrop, changedText, estimateCash,
 } from './sales-text.js';
 import { FIELDS, PLAIN, GROUPS, NOTES } from './consult-fields.js';
 // PC [상담](화면 U2)과 같은 바이트의 덧 규칙: 누름 단추 · 용량 단추 · 기기값 글 · 오늘 자료 아님(화면 U4).
-import { SEG_IDS, segOk, capsFor, payShow, staleText } from './consult-extra.js';
+import {
+  SEG_IDS, segOk, capsFor, payShow, staleText, snapOf, recentClean, recentPut, recentDiff, recentState,
+  cartClean, cartAdd, cartDrop, cartTotal, cartText,
+} from './consult-extra.js';
 
 /** 앱이 켜져 있는 동안 이어지는 상태(다른 화면에 갔다 와도). 앱을 다시 켜면 새 상담이에요. */
 let D = null;
@@ -27,6 +30,38 @@ let ui = null;
 let syncing = null;
 /** 새 자료 알림 글(다음에 화면을 새로 만들 때 한 번 보여요). */
 let banner = '';
+
+/** 최근 견적(이 폰 localStorage, 10개)·[담기] 묶음(sessionStorage, 앱이 켜져 있는 동안). 열쇠 이름은 PC와 같아요(화면 U4). */
+const RECENT_KEY = 'gp_sales_recent';
+const CART_KEY = 'gp_sales_cart';
+/**
+ * 저장소 읽기·쓰기: 막히면(꽉 참·막힌 저장소) 읽기는 빈 목록, 쓰기는 false예요. 손님 정보는 넣지 않아요
+ * (상담 칸 값·이름·월 납부·때·견적 글만).
+ */
+function store(kind) {
+  const area = () => (kind === 'session' ? window.sessionStorage : window.localStorage);
+  return {
+    read(key) {
+      try {
+        const v = JSON.parse(area().getItem(key) || '[]');
+        return Array.isArray(v) ? v : [];
+      } catch {
+        return [];
+      }
+    },
+    write(key, v) {
+      try {
+        area().setItem(key, JSON.stringify(v));
+        return true;
+      } catch {
+        return false;
+      }
+    },
+  };
+}
+const localStore = store('local');
+const tabStore = store('session');
+const newId = (p) => `${p}${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
 
 /** 즐겨찾기(상품 구성만, 이 폰에만 — Rust가 `sales/fav.json`에 둬요). 처음 그릴 때 한 번 읽어요. */
 let favs = null;
@@ -774,24 +809,49 @@ function build(root, D, bannerText) {
     return h('section', { class: 'cs-planbox' }, parts);
   }
 
-  /** 아래 띠 [견적 복사](화면 U4): 카톡 보내기와 같은 길로 견적 글을 복사해요. */
-  async function copy() {
-    if (!lastQW) return;
-    copied.textContent = '';
-    const text = estimateClip(calc.estimateText(D, S, lastQW));
+  /** [견적 복사]·[담기]의 글(현금이면 ①·②에 현금가, PC U2와 같음). */
+  function copyText() {
+    return estimateClip(estimateCash(calc.estimateText(D, S, lastQW), lastQW, S.mode));
+  }
+
+  /** 카톡 보내기와 같은 길로 글을 복사해요(결과 글은 status에). */
+  async function share(text, status) {
+    status.textContent = '';
     try {
       await scanner('share', { text, paths: [], title: '견적 문구 보내기', copy: true });
-      copied.textContent = '복사했어요';
+      status.textContent = '복사했어요';
     } catch (e) {
-      copied.textContent = (e && e.message) || '복사하지 못했어요';
+      status.textContent = (e && e.message) || '복사하지 못했어요';
     }
   }
 
-  /** 단추 줄: [새 상담] [이어서 세컨 상담] [이어서 유선 상담]. [견적 복사]는 늘 보이는 아래 띠에 있어요(화면 U4). */
+  /** 아래 띠 [견적 복사](화면 U4): 지금 견적을 복사하고 최근 견적에 남겨요. */
+  async function copy() {
+    if (!lastQW) return;
+    const text = copyText();
+    remember();
+    await share(text, copied);
+  }
+
+  /**
+   * 단추 줄: [담기] [새 상담] [이어서 세컨 상담] [이어서 유선 상담]. [견적 복사]는 늘 보이는 아래 띠에 있어요(화면 U4).
+   * [새 상담]은 다음 손님이라 담은 견적도 비워요(하나하나는 최근 견적에 남아요). [이어서 …]는 지금 견적을 먼저 담아요.
+   */
   function drawButtons(QW) {
     const btn = (label, cls, fn) => h('button', { type: 'button', class: cls || null, onclick: fn }, label);
     const list = [];
+    if (QW) {
+      list.push(btn('담기', 'primary', () => {
+        if (cartPut(false) !== 'ok') return;
+        copied.textContent = '담았어요';
+        setTimeout(() => {
+          if (copied.textContent === '담았어요') copied.textContent = '';
+        }, 2000);
+      }));
+    }
     list.push(btn('새 상담', null, () => {
+      tabStore.write(CART_KEY, []);
+      cartDraw();
       S = calc.apply(D, S, 'csClr').S;
       setNote('devNote', '');
       setNote('preNote', '');
@@ -800,6 +860,8 @@ function build(root, D, bannerText) {
     if (S.mode === 'm' && QW) {
       for (const [next, label] of [['s', '이어서 세컨 상담'], ['w', '이어서 유선 상담']]) {
         list.push(btn(label, null, () => {
+          // 묶음이 꽉 찼으면 넘어가지 않아요(앞 견적이 사라지지 않게). 담기가 막힌 폰은 그냥 넘어가요.
+          if (cartPut(true) === 'full') return;
           S = calc.nextSale(D, S, lastQW, next);
           setNote('devNote', '');
           setNote('preNote', '');
@@ -1184,6 +1246,108 @@ function build(root, D, bannerText) {
       favSave();
     }
   });
+  // ---------- [담기] 묶음(화면 U4, PC U2와 같은 규칙): 앱이 켜져 있는 동안, 20줄까지 ----------
+  const CART_FULL = '더 담을 수 없어요(20줄)';
+  const cartBox = h('section', { class: 'cs-cart', 'aria-label': '담은 견적' });
+  const cartMsg = h('span', { class: 'sub', role: 'status' });
+  function cartDraw() {
+    const L = cartClean(tabStore.read(CART_KEY));
+    cartBox.hidden = !L.length;
+    if (!L.length) {
+      cartBox.replaceChildren();
+      return;
+    }
+    const drop = (cid) => {
+      tabStore.write(CART_KEY, cartDrop(tabStore.read(CART_KEY), cid));
+      cartDraw();
+    };
+    cartMsg.textContent = '';
+    cartBox.replaceChildren(
+      h('h4', null, `담은 견적 ${L.length}`),
+      h('ul', null, L.map((x) => h('li', null,
+        h('span', { class: 't' }, x.label),
+        h('span', { class: 'n' }, `월 ${wonText(x.total)}원`),
+        h('button', { type: 'button', class: 'ghost', onclick: () => drop(x.id) }, '빼기')))),
+      h('div', { class: 'cs-cart-sum' }, h('span', null, '합계'), h('strong', null, `월 ${wonText(cartTotal(L))}원`)),
+      h('div', { class: 'cs-cart-b' },
+        h('button', { type: 'button', onclick: () => share(cartText(tabStore.read(CART_KEY)), cartMsg) }, '한 번에 복사'),
+        h('button', {
+          type: 'button',
+          class: 'ghost',
+          onclick: () => {
+            tabStore.write(CART_KEY, []);
+            cartDraw();
+          },
+        }, '비우기')),
+      cartMsg);
+  }
+  /**
+   * 지금 견적을 묶음 끝에 담아요(최근 견적에도 남겨요). `sameSkip`이면 마지막 줄과 같은 글일 때 건너뛰어요([이어서]).
+   * 'ok' 담음 · 'skip' 건너뜀 · 'full' 20줄이 꽉 참 · 'blocked' 저장이 막힘 · 'none' 견적 없음.
+   */
+  function cartPut(sameSkip) {
+    if (!lastQW) return 'none';
+    remember();
+    const text = copyText();
+    const L = cartClean(tabStore.read(CART_KEY));
+    if (sameSkip && L.length && L[L.length - 1].text === text) return 'skip';
+    const next = cartAdd(L, { id: newId('c'), label: calc.prodLabel(D, S), total: lastQW.cur.total, text });
+    if (!next) {
+      copied.textContent = CART_FULL;
+      return 'full';
+    }
+    if (!tabStore.write(CART_KEY, next)) {
+      copied.textContent = '이 폰은 담기를 할 수 없어요';
+      return 'blocked';
+    }
+    cartDraw();
+    return 'ok';
+  }
+
+  // ---------- 최근 견적(화면 U4, PC U2와 같은 규칙): 이 폰에 10개, [견적 복사]·[담기]·[이어서]가 남겨요 ----------
+  const recentSum = h('summary', null, '');
+  const recentMsg = h('p', { class: 'sub', id: 'recentMsg', role: 'status' });
+  const recentList = h('ul', { class: 'cs-recent' });
+  const recentBox = h('details', { class: 'cs-recentbox' }, recentSum, recentMsg, recentList);
+  function remember() {
+    if (!lastQW) return;
+    localStore.write(RECENT_KEY, recentPut(localStore.read(RECENT_KEY),
+      { o: snapOf(S), label: calc.prodLabel(D, S), total: lastQW.cur.total, at: Date.now() }));
+    recentDraw();
+  }
+  /** 그때 칸 값으로 다시 채우고 오늘 자료로 다시 계산해요. 월 납부가 다르면 '그때 ○원 → 지금 ○원'. */
+  function recentLoad(it) {
+    S = recentState(D, it.o);
+    setNote('devNote', '');
+    setNote('preNote', '');
+    draw();
+    if (!lastQW) recentMsg.textContent = S.mode === 'w' ? '그때 상품이 오늘 자료에 없어요' : '그때 단말이 오늘 자료에 없어요';
+    else recentMsg.textContent = recentDiff(it.total, lastQW.cur.total) || `불러왔어요 · ${it.label}`;
+  }
+  function recentDraw() {
+    const L = recentClean(localStore.read(RECENT_KEY));
+    recentSum.textContent = `최근 견적 ${L.length}`;
+    recentList.replaceChildren(...(L.length ? L.map((it) => {
+      const sig = JSON.stringify(it.o);
+      return h('li', null,
+        h('span', { class: 't' }, it.label),
+        h('span', { class: 'n' }, `월 ${wonText(it.total)}원`),
+        h('div', { class: 'cs-recent-b' },
+          h('span', { class: 'sub' }, when(it.at)),
+          h('button', { type: 'button', class: 'ghost', onclick: () => recentLoad(it) }, '불러오기'),
+          h('button', {
+            type: 'button',
+            class: 'ghost',
+            onclick: () => {
+              localStore.write(RECENT_KEY, recentClean(localStore.read(RECENT_KEY)).filter((x) => JSON.stringify(x.o) !== sig));
+              recentDraw();
+            },
+          }, '지우기')));
+    }) : [h('li', { class: 'sub' }, '[견적 복사]·[담기]를 하면 여기에 남아요(10개까지).')]));
+  }
+  recentDraw();
+  cartDraw();
+
   const favBox = h('section', { class: 'cs-fav', 'aria-label': '즐겨찾기' },
     h('h4', null, '즐겨찾기'),
     h('div', { class: 'cs-favrow' }, favName,
@@ -1211,6 +1375,7 @@ function build(root, D, bannerText) {
     form.append(box);
   }
 
-  root.append(head, form, result, info, favBox, btnBox);
+  // 차례(화면 U4): 머리 → 최근 견적 → 입력 → 결과 → 단추 줄([담기]·[새 상담]·[이어서]) → 담은 견적 → 정보 → 즐겨찾기
+  root.append(head, recentBox, form, result, btnBox, cartBox, info, favBox);
   return { D, draw, notice, retry, copy };
 }
