@@ -4,7 +4,9 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { REASONS, expectProgress, homeDoing, homeTodo, modelSummary, navStep, openCount, sellConfirmText, sendConfirmText } from '../ui/inv/app-extra.js';
+import {
+  REASONS, byModel, expectProgress, homeDoing, homeTodo, missingSorted, modelSummary, navStep, openCount, roundText, sellConfirmText, sendConfirmText,
+} from '../ui/inv/app-extra.js';
 
 const FILE = join(dirname(fileURLToPath(import.meta.url)), '..', 'ui', 'inv', 'app-extra.js');
 
@@ -56,6 +58,30 @@ test('expectProgress: 받기 전 찍음·안 찍힘, 받은 뒤 받음·남음, 
     { text: '이 이동 3대 중 받음 3 · 남음 0', missing: [] });
   assert.equal(expectProgress(null, [N('0000001')]), null);
   assert.equal(expectProgress({ ...expect, units: [] }, []), null);
+});
+
+test('byModel: 모델 글 가나다 차례, 모델 모름은 맨 뒤, 묶음 안은 찍은 차례', () => {
+  const U = (number, name) => (name === undefined ? { brand: 'samsung', number } : { brand: 'samsung', number, name });
+  const out = byModel([U('1', '아이폰 16 블랙'), U('2'), U('3', '갤럭시 A17 블랙'), U('4', '아이폰 16 블랙'), U('5', '  ')]);
+  assert.deepEqual(out.map((g) => [g.name, g.units.map((u) => u.number)]), [
+    ['갤럭시 A17 블랙', ['3']], ['아이폰 16 블랙', ['1', '4']], ['모델 모름', ['2', '5']],
+  ]);
+  assert.deepEqual(byModel([]), []);
+  assert.deepEqual(byModel(null), []);
+});
+
+test('roundText: 이번 찍기의 새로 · 이미 찍음', () => {
+  assert.equal(roundText({ added: 3, dup: 2 }), '새로 3 · 이미 찍음 2');
+  assert.equal(roundText({ added: 0, dup: 4 }), '새로 0 · 이미 찍음 4');
+});
+
+test('missingSorted: 없는 것 줄을 모델 글(둘째 조각) 차례로, 모델 모름은 맨 뒤', () => {
+  const lines = ['0000003 · 아이폰 16 블랙 · 재고', '0000001 · 모델 모름 · 재고', '0000002 · 갤럭시 A17 그레이 128GB · 재고 · 입고 12/1', '0000004 · 갤럭시 A17 그레이 128GB · 재고'];
+  assert.deepEqual(missingSorted(lines), [
+    '0000002 · 갤럭시 A17 그레이 128GB · 재고 · 입고 12/1', '0000004 · 갤럭시 A17 그레이 128GB · 재고', '0000003 · 아이폰 16 블랙 · 재고', '0000001 · 모델 모름 · 재고',
+  ]);
+  assert.deepEqual(lines[0], '0000003 · 아이폰 16 블랙 · 재고', '받은 배열은 그대로예요');
+  assert.deepEqual(missingSorted(null), []);
 });
 
 test('homeTodo: 받을 이동 n건 · 보내기 대기 n건(고칠 것이 있으면 ⚠)', () => {

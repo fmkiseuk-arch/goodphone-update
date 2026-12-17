@@ -172,12 +172,16 @@
     pending: '확인 대기 찍힘 4 · 안 찍힘 1',
     changed: '조사 중에 바뀐 폰 1대(찍기를 시작한 뒤 판매·이동됨)',
     groups: [
-      { kind: 'missing', title: '없는 것 1', note: null, lines: [`0000009 · ${BAD}갤럭시 A17 그레이 128GB · 재고 · 입고 12/1`], numbers: [{ brand: 'samsung', number: '0000009' }] },
+      { kind: 'missing', title: '없는 것 2', note: null, lines: ['0000008 · 모델 모름 · 재고', `0000009 · ${BAD}갤럭시 A17 그레이 128GB · 재고 · 입고 12/1`], numbers: [{ brand: 'samsung', number: '0000008' }, { brand: 'samsung', number: '0000009' }] },
       { kind: 'customer_out', title: '고객분출 1', note: '고객분출은 매장에 없어도 돼요', lines: [`0000011 · ${BAD}갤럭시 A17 그레이 128GB · 안 찍힘 · 2일째`], numbers: [{ brand: 'samsung', number: '0000011' }] },
       { kind: 'extra', title: '남는 것 1', note: null, lines: [`TESTSN0002 · ${BAD}다산 재고`], numbers: [{ brand: 'apple', number: 'TESTSN0002' }] },
     ],
   });
 
+  const LAST_MISSING = () => [
+    { brand: 'samsung', number: '0000009', line: `0000009 · ${BAD}갤럭시 A17 그레이 128GB · 재고 · 입고 12/1` },
+    { brand: 'samsung', number: '0000008', line: '0000008 · 모델 모름 · 재고' },
+  ];
   // 다시 찾기: 마지막 조사의 없는 것과 맞춰요(Rust stocktake_refind_*와 같은 규칙).
   const sameUnit = (a, b) => a.brand === b.brand && String(a.number).trim().toUpperCase() === String(b.number).trim().toUpperCase();
   const refindView = () => {
@@ -189,7 +193,7 @@
       if (f) found.push({ ...m, sent: f.sent });
       else still.push({ ...m });
     }
-    return { found, still, sent: found.length > 0 && found.every((f) => f.sent) };
+    return { stocktake_id: ST_ID, found, still, sent: found.length > 0 && found.every((f) => f.sent) };
   };
 
   const fake = {
@@ -271,13 +275,22 @@
       const st = state.stocktake;
       for (const p of s.phones || []) {
         const u = { brand: brandCode(p.brand), number: p.number };
-        if (!st.units.some((x) => x.brand === u.brand && x.number === u.number)) st.units.push(u);
+        const name = typeof p.shown_text === 'string' && p.shown_text.trim() ? p.shown_text.trim() : null;
+        const had = st.units.find((x) => x.brand === u.brand && x.number === u.number);
+        if (!had) st.units.push(name ? { ...u, name } : u);
+        else if (name && !had.name) had.name = name;
       }
+      return st;
+    },
+    inv_stocktake_remove: ({ brand, number }) => {
+      const st = state.stocktake;
+      if (!st) return reject({ code: 'no_stocktake', message: '하던 재고조사가 없어요. 다시 시작해 주세요', retry_after_s: null });
+      st.units = st.units.filter((x) => !(x.brand === brand && x.number === String(number).trim().toUpperCase()));
       return st;
     },
     inv_stocktake_finish: () => {
       state.stocktake = null;
-      state.lastMissing = [{ brand: 'samsung', number: '0000009', line: `0000009 · ${BAD}갤럭시 A17 그레이 128GB · 재고 · 입고 12/1` }];
+      state.lastMissing = LAST_MISSING();
       state.refound = [];
       return stocktakeResult();
     },
@@ -363,7 +376,12 @@
     analyze_live: () => ({ units: [], not_phone: [] }),
     'plugin:boxscan|pending_result': () => ({ live: null, import: null, unreadable: 0 }),
     'plugin:boxscan|ack_result': () => ({ removed: true }),
-    'plugin:boxscan|scan_live': () => scan([galaxy, iphone], 'tok-live'),
+    // e2e가 window.__fakeState.nextScan에 폰(phone() 모양의 일부)을 넣으면 다음 찍기 한 번은 그 폰들이에요.
+    'plugin:boxscan|scan_live': () => {
+      const next = state.nextScan;
+      state.nextScan = null;
+      return next ? scan(next.map((o) => phone(o)), 'tok-next') : scan([galaxy, iphone], 'tok-live');
+    },
     'plugin:boxscan|scan_photo': () => ({ reads: [{ raw: 'https://inv2.example.com', format: 'QR_CODE' }] }),
     'plugin:boxscan|models': () => ({ entries: clone(state.book), learned: 0, bad: false, locked: false, text: '' }),
     'plugin:boxscan|set_model': ({ key, model, colour, capacity }) => {
@@ -492,6 +510,28 @@
     state.stocktake = { stocktake_id: ST_ID, place_id: 3, supplier_id: null, started_at: 0, units: [{ brand: 'samsung', number: '0000005' }] };
     fake.inv_status = () => status({ scan_for: state.scanFor });
     fake['plugin:boxscan|pending_result'] = () => ({ live: scan([galaxy], 'tok-st'), import: null, unreadable: 0 });
+  }
+  if (CASE === 'shared-found') {
+    // 공용 폰: 끝낸 조사의 찾은 폰을 알리려면 조사 번호로 이름을 받아야 해요(서버 need_person → Rust no_person).
+    state.lastMissing = LAST_MISSING();
+    state.refound = [{ brand: 'samsung', number: '0000009', sent: false }];
+    fake.inv_stocktake_last = () => stocktakeResult();
+    fake.inv_status = () => status({ me: sharedMe, work_line: '공용 폰' });
+    fake.inv_me = () => sharedMe;
+    fake.inv_login = ({ batchId }) => {
+      if (batchId === ST_ID) state.foundLogin = true;
+      return { state: 'ok', me: { ...sharedMe, person, session: { ...session, scope: 'batch', batch_id: batchId } } };
+    };
+    const send = fake.inv_stocktake_found_send;
+    fake.inv_stocktake_found_send = () => (state.foundLogin ? send() : reject({ code: 'no_person', message: '이름·비밀번호를 넣어 주세요', retry_after_s: null }));
+  }
+  if (CASE === 'refind-resume') {
+    // 없는 것을 다시 찾다가 앱이 꺼졌어요: 켜면 남은 찍기 결과를 찾음 표시에 붙이고 재고조사 화면을 열어요.
+    state.scanFor = 'refind';
+    state.lastMissing = LAST_MISSING();
+    fake.inv_stocktake_last = () => stocktakeResult();
+    fake.inv_status = () => status({ scan_for: state.scanFor });
+    fake['plugin:boxscan|pending_result'] = () => ({ live: scan([phone({ number: '0000009' })], 'tok-refind'), import: null, unreadable: 0 });
   }
   if (CASE === 'moves' || CASE === 'move-taken') {
     // 받을 이동 한 건(보낸 사람·위치 이름에 나쁜 글). 줄 글은 Rust(move_lines)가 만든 모양 그대로예요.

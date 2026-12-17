@@ -248,6 +248,17 @@ button.warn { border-color: #e0a100; }
 .stocktake-group .title { font-weight: 600; }
 .stocktake-group ul { margin: 6px 0 0; padding-left: 18px; }
 .stocktake-group button { margin-top: 8px; }
+/* 화면 U4 재고조사: 이번 찍기 수 · 찍은 목록(모델별, 번호마다 [빼기]) · 다시 찾기 표시 */
+#stocktake-round { margin: -4px 0 10px; color: var(--muted); }
+.stocktake-model { padding: 10px 14px; }
+.stocktake-model summary.title { color: var(--text); font-size: 16px; font-weight: 600; cursor: pointer; overflow-wrap: anywhere; }
+.stocktake-model summary .model-count { color: var(--primary); }
+.stocktake-units { list-style: none; margin: 6px 0 0; padding: 0; }
+.stocktake-units li { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 4px 0; border-top: 1px solid var(--line); font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.stocktake-units li button.link { display: inline; flex: none; margin: 0; padding: 6px 4px; font-size: 14px; }
+#refind-list li[data-state="found"] { color: var(--ok); }
+.refind-mark { display: inline-block; margin-left: 6px; padding: 0 7px; border-radius: 999px; background: var(--soft); color: var(--muted); font-size: 12px; white-space: nowrap; }
+.refind-mark.found { background: var(--ok-bg); color: var(--ok); font-weight: 600; }
 
 /* ---- 판매 ① [상담](ui/inv/consult.js): 한 줄로 쌓기, 맨 아래 고정 띠 자리만큼 아래 여백 ---- */
 .cs-head { margin: 0 0 12px; }

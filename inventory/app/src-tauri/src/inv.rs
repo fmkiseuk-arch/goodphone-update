@@ -446,6 +446,15 @@ pub async fn inv_stocktake_drop(core: Core<'_>) -> Answer {
         .map_err(|_| join_failed())?
 }
 
+/// [빼기]: 찍은 목록에서 번호 하나를 빼고 초안을 돌려줘요(조사가 없으면 `no_stocktake`).
+#[tauri::command]
+pub async fn inv_stocktake_remove(core: Core<'_>, brand: String, number: String) -> Answer {
+    let core = core_of(&core)?;
+    tauri::async_runtime::spawn_blocking(move || core.stocktake_remove(&brand, &number).map(to_value).map_err(shown))
+        .await
+        .map_err(|_| join_failed())?
+}
+
 /// 마지막으로 끝낸 조사의 결과 글(없으면 `null`).
 #[tauri::command]
 pub async fn inv_stocktake_last(core: Core<'_>) -> Answer {

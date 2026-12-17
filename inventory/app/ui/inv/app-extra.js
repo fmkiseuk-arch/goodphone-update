@@ -91,3 +91,33 @@ export function expectProgress(expect, draftUnits) {
   const seen = units.filter((u) => drafted.some((d) => sameNum(d, u)));
   return { text: `이 이동 ${n}대 중 찍음 ${seen.length} · 안 찍힘 ${n - seen.length}`, missing: units.filter((u) => !seen.includes(u)).map((u) => u.line) };
 }
+
+const UNKNOWN = '모델 모름';
+const modelName = (s) => (typeof s === 'string' && s.trim() ? s.trim() : UNKNOWN);
+/** 모델 글 가나다 차례, 모델 모름은 맨 뒤. */
+const koOrder = (a, b) => (a === UNKNOWN) - (b === UNKNOWN) || (a === b ? 0 : a.localeCompare(b, 'ko'));
+
+/** 재고조사 찍은 목록을 모델(`name`)별로 묶어요: `[{name, units}]`(모델 글 차례, 모델 모름은 맨 뒤, 묶음 안은 찍은 차례). */
+export function byModel(units) {
+  const groups = new Map();
+  for (const u of Array.isArray(units) ? units : []) {
+    const k = modelName(u && u.name);
+    if (!groups.has(k)) groups.set(k, []);
+    groups.get(k).push(u);
+  }
+  return [...groups].map(([name, us]) => ({ name, units: us })).sort((a, b) => koOrder(a.name, b.name));
+}
+
+/** 이번 찍기에서 새로 붙은 수와 이미 찍었던 수. */
+export function roundText({ added, dup }) {
+  return `새로 ${added} · 이미 찍음 ${dup}`;
+}
+
+/** 없는 것 줄(`번호 · 모델 · …`)을 모델 글 차례로(모델 모름은 맨 뒤, 같은 모델은 받은 차례). 받은 배열은 그대로 둬요. */
+export function missingSorted(lines) {
+  const list = Array.isArray(lines) ? lines : [];
+  return list
+    .map((l, i) => ({ l, i, m: modelName(String(l).split(' · ')[1]) }))
+    .sort((a, b) => koOrder(a.m, b.m) || a.i - b.i)
+    .map((x) => x.l);
+}

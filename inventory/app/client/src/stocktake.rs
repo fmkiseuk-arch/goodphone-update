@@ -5,7 +5,9 @@
 use crate::act::{model_text, month_day, units_from_scan};
 use crate::http::{shown, Shown};
 use crate::ids::uuid_v4;
+use crate::scan::brand_code;
 use crate::session::{kst_md_hm, AppCore};
+use crate::text::{clean_text, TEXT_MAX};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
@@ -45,6 +47,10 @@ pub struct RefoundUnit {
     pub brand: String,
     pub number: String,
     pub sent: bool,
+}
+
+fn no_stocktake() -> Shown {
+    Shown::new("no_stocktake", "하던 재고조사가 없어요. 다시 시작해 주세요")
 }
 
 fn no_result() -> Shown {
@@ -133,7 +139,29 @@ fn same_unit(u: &Value, brand: &str, number: &str) -> bool {
         && u.get("number").and_then(Value::as_str).map(|n| n.trim().to_uppercase()) == Some(number.trim().to_uppercase())
 }
 
-/// 다시 찾기 화면 `{found:[{brand, number, line, sent}], still:[{brand, number, line}], sent}`(없는 것 순서).
+/// 찍기 결과의 번호(`units_from_scan`)에 화면이 붙인 모델 글(`shown_text`, 화면 U4)을 `name`으로 더해요. 이름이 없으면 `name`을 빼요.
+/// 이름은 찍은 목록을 모델별로 묶는 데만 써요(서버에는 보내지 않아요).
+fn named_units(scan: &Value) -> Vec<Value> {
+    let phones: Vec<&Value> = scan.get("phones").and_then(Value::as_array).into_iter().flatten().collect();
+    units_from_scan(scan)
+        .into_iter()
+        .map(|mut u| {
+            let (b, n) = (u["brand"].as_str().unwrap_or("").to_string(), u["number"].as_str().unwrap_or("").to_string());
+            let name = phones
+                .iter()
+                .filter(|p| p.get("brand").and_then(Value::as_str).and_then(brand_code) == Some(b.as_str()))
+                .filter(|p| p.get("number").and_then(Value::as_str).map(|x| x.trim().to_uppercase()).as_deref() == Some(n.as_str()))
+                .find_map(|p| p.get("shown_text").and_then(Value::as_str).and_then(|x| clean_text(x, TEXT_MAX)));
+            if let Some(name) = name {
+                u["name"] = json!(name);
+            }
+            u
+        })
+        .collect()
+}
+
+/// 다시 찾기 화면 `{stocktake_id, found:[{brand, number, line, sent}], still:[{brand, number, line}], sent}`(없는 것 순서).
+/// `stocktake_id`는 공용 폰이 [찾은 것 알리기] 전에 이름을 받을 때 써요.
 /// `sent`는 찾은 것이 있고 모두 알렸을 때만 참이에요.
 fn refind_answer(last: &Value, r: &Refound) -> Value {
     let (mut found, mut still) = (Vec::new(), Vec::new());
@@ -145,7 +173,7 @@ fn refind_answer(last: &Value, r: &Refound) -> Value {
         }
     }
     let sent = !found.is_empty() && found.iter().all(|f| f["sent"] == true);
-    json!({"found": found, "still": still, "sent": sent})
+    json!({"stocktake_id": last.get("stocktake_id"), "found": found, "still": still, "sent": sent})
 }
 
 fn group(kind: &str, title: &str, note: Option<&str>, units: &[&Value], line: impl Fn(&Value) -> String) -> Option<Value> {
@@ -210,14 +238,22 @@ impl AppCore {
         self.store().update_local(|l| l.scan_for = Some("stocktake".into())).map(|_| ()).map_err(storage)
     }
 
-    /// 찍기 결과를 조사 초안에 붙여요(같은 번호는 한 번). 합이 2,000을 넘으면 초안은 그대로예요. 어느 쪽이든 표시를 지워요.
+    /// 찍기 결과를 조사 초안에 붙여요(같은 번호는 한 번, 모델 이름이 없던 번호는 이름을 채워요).
+    /// 합이 2,000을 넘으면 초안은 그대로예요. 어느 쪽이든 표시를 지워요.
     pub fn stocktake_attach(&self, scan: Value) -> Result<StocktakeDraft, Shown> {
         let out = match self.stocktake_get() {
-            None => Err(Shown::new("no_stocktake", "하던 재고조사가 없어요. 다시 시작해 주세요")),
+            None => Err(no_stocktake()),
             Some(mut d) => {
-                for u in units_from_scan(&scan) {
-                    if !d.units.contains(&u) {
-                        d.units.push(u);
+                for u in named_units(&scan) {
+                    match d.units.iter_mut().find(|x| x.get("brand") == u.get("brand") && x.get("number") == u.get("number")) {
+                        Some(had) => {
+                            if had.get("name").is_none() {
+                                if let Some(name) = u.get("name") {
+                                    had["name"] = name.clone();
+                                }
+                            }
+                        }
+                        None => d.units.push(u),
                     }
                 }
                 if d.units.len() > UNITS_MAX {
@@ -240,7 +276,7 @@ impl AppCore {
             "place_id": d.place_id,
             "supplier_id": d.supplier_id,
             "started_at": d.started_at,
-            "units": d.units,
+            "units": d.units.iter().map(|u| json!({"brand": u.get("brand"), "number": u.get("number")})).collect::<Vec<_>>(),
         });
         let a = self.post("/api/v1/stocktakes", Some(&key), &body, false);
         if !a.ok() {
@@ -251,6 +287,17 @@ impl AppCore {
         let _ = self.store().remove(REFOUND);
         self.store().remove(DRAFT).map_err(storage)?;
         Ok(v)
+    }
+
+    /// [빼기]: 찍은 목록에서 번호 하나를 빼요(번호는 대문자로 맞춰요). 없는 번호면 그대로예요.
+    pub fn stocktake_remove(&self, brand: &str, number: &str) -> Result<StocktakeDraft, Shown> {
+        let Some(mut d) = self.stocktake_get() else { return Err(no_stocktake()) };
+        let before = d.units.len();
+        d.units.retain(|u| !same_unit(u, brand, number));
+        if d.units.len() != before {
+            self.store().write(DRAFT, &d).map_err(storage)?;
+        }
+        Ok(d)
     }
 
     /// [버리기]: 조사 초안을 지워요.

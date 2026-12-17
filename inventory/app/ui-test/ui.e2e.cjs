@@ -829,6 +829,30 @@ async function main() {
     check(stNew.args.placeId === 3 && stNew.args.supplierId === null, `조사 만들기: ${JSON.stringify(stNew.args)}`);
     check(await page.locator('#inv-stocktake').getByRole('button', { name: '더 찍기', exact: true }).isVisible(), '찍은 뒤에 [더 찍기]가 없어요');
     check(await page.locator('#stocktake-place').isDisabled(), '조사 중에 위치를 바꿀 수 있어요');
+    const roundText = () => page.locator('#stocktake-round').textContent();
+    check((await roundText()) === '새로 2 · 이미 찍음 0', `첫 찍기 수: ${await roundText()}`);
+    // 두 번째 찍기(겹치는 번호 하나 + 새 번호 하나): 이번 찍기의 새로·이미 찍음, 모델별 목록
+    await page.evaluate(() => {
+      window.__fakeState.nextScan = [
+        { number: '0000001', label: { model: '갤럭시 A17', colour: '블랙', capacity: '128GB', key: 'SM-A175NZKA' } },
+        { brand: '아이폰', number: 'TESTSN0005', source: '직접', raw: null, format: null, code: null },
+      ];
+    });
+    await page.locator('#inv-stocktake').getByRole('button', { name: '더 찍기', exact: true }).click();
+    await page.getByText('찍은 수 3').waitFor();
+    check((await roundText()) === '새로 1 · 이미 찍음 1', `두 번째 찍기 수: ${await roundText()}`);
+    const stModels = async () => page.locator('#stocktake-list .stocktake-model').evaluateAll((as) => as.map((a) => [
+      a.querySelector('.title').textContent, [...a.querySelectorAll('li .num')].map((x) => x.textContent)]));
+    check(JSON.stringify(await stModels()) === JSON.stringify([['갤럭시 A17 블랙 128GB 1', ['0000001']], ['모델 모름 2', ['TESTSN0001', 'TESTSN0005']]]),
+      `모델별 목록: ${JSON.stringify(await stModels())}`);
+    await shot('stocktake');
+    // [빼기]로 한 대를 빼면 수가 줄어요
+    await page.locator('#stocktake-list li').filter({ hasText: 'TESTSN0005' }).getByRole('button', { name: '빼기', exact: true }).click();
+    await page.getByText('찍은 수 2').waitFor();
+    const stRemove = (await calls()).filter((c) => c.name === 'inv_stocktake_remove');
+    check(stRemove.length === 1 && stRemove[0].args.brand === 'apple' && stRemove[0].args.number === 'TESTSN0005', `[빼기] 부름: ${JSON.stringify(stRemove)}`);
+    check(JSON.stringify(await stModels()) === JSON.stringify([['갤럭시 A17 블랙 128GB 1', ['0000001']], ['모델 모름 1', ['TESTSN0001']]]),
+      `뺀 뒤 모델별 목록: ${JSON.stringify(await stModels())}`);
     await button('끝내기').click();
     const stConfirm = page.locator('#confirm-sheet');
     await stConfirm.waitFor({ state: 'visible' });
@@ -842,11 +866,60 @@ async function main() {
     await page.getByText('고객분출은 매장에 없어도 돼요').waitFor();
     check((await page.locator('#stocktake-result article.stocktake-group').count()) === 3, '결과 묶음 수가 달라요');
     check(await page.locator('#stocktake-count').isHidden(), '끝낸 뒤에도 찍은 수가 보여요');
+    check((await page.locator('#stocktake-list .stocktake-model').count()) === 0 && await page.locator('#stocktake-round').isHidden(), '끝낸 뒤에도 찍은 목록이 보여요');
+    // 없는 것은 모델 순(모델 모름은 맨 뒤)
+    const missLines = await page.locator('#stocktake-result article.stocktake-group[data-kind="missing"] li').allTextContents();
+    check(JSON.stringify(missLines) === JSON.stringify([`0000009 · ${BAD}갤럭시 A17 그레이 128GB · 재고 · 입고 12/1`, '0000008 · 모델 모름 · 재고']), `없는 것 차례: ${JSON.stringify(missLines)}`);
+    // [없는 것 다시 찾기]: 한 대 찍기 → 그 줄 '찾음', 나머지 '아직'. [찾은 것 알리기] → '알렸어요'
+    await page.evaluate(() => { window.__fakeState.nextScan = [{ number: '0000009' }]; });
+    await button('없는 것 다시 찾기').click();
+    const refindRow = (state) => page.locator(`#refind-list li[data-state="${state}"]`);
+    await refindRow('found').first().waitFor();
+    n = await names();
+    const r1 = n.lastIndexOf('inv_stocktake_refind_begin');
+    check(r1 !== -1 && r1 < n.lastIndexOf('plugin:boxscan|scan_live') && n.lastIndexOf('plugin:boxscan|scan_live') < n.lastIndexOf('inv_stocktake_refind_attach'), `다시 찾기 부름 차례: ${n}`);
+    check((await refindRow('found').count()) === 1 && (await refindRow('found').textContent()).includes('0000009') && (await refindRow('found').locator('.refind-mark').textContent()) === '찾음',
+      `찾음 줄: ${await refindRow('found').allTextContents()}`);
+    check((await refindRow('still').count()) === 1 && (await refindRow('still').textContent()).includes('0000008') && (await refindRow('still').locator('.refind-mark').textContent()) === '아직',
+      `아직 줄: ${await refindRow('still').allTextContents()}`);
+    await shot('stocktake-refind');
+    await button('찾은 것 알리기').click();
+    await page.locator('#refind-msg').getByText('알렸어요(1대)').waitFor();
+    check((await refindRow('found').locator('.refind-mark').textContent()) === '찾음 · 알림', `알린 뒤 표시: ${await refindRow('found').locator('.refind-mark').textContent()}`);
+    check((await page.locator('#btn-found-send').count()) === 0 || await page.locator('#btn-found-send').isHidden(), '다 알린 뒤에도 [찾은 것 알리기]가 보여요');
     await button('남는 것 처리').click();
     await visible('inv-act');
     const actSets = (await calls()).filter((c) => c.name === 'inv_act_set');
     const lastSet = actSets[actSets.length - 1];
     check(lastSet && JSON.stringify(lastSet.args.draft.units) === JSON.stringify([{ brand: 'apple', number: 'TESTSN0002' }]), `남는 것 처리 번호: ${JSON.stringify(lastSet)}`);
+    await clean(step);
+
+    step = '27c. 공용 폰의 [찾은 것 알리기] · 다시 찾다가 꺼짐';
+    await open('shared-found');
+    await visible('inv-home');
+    await button('재고조사').click();
+    await visible('inv-stocktake');
+    await page.locator('#refind-list li[data-state="found"]').first().waitFor();
+    await button('찾은 것 알리기').click();
+    const foundSheet = page.locator('#person-sheet');
+    await foundSheet.waitFor({ state: 'visible' });
+    check((await foundSheet.locator('.sheet-text').textContent()) === '찾은 폰을 알릴 사람의 이름과 비밀번호를 넣어 주세요', `찾음 이름표 글: ${await foundSheet.locator('.sheet-text').textContent()}`);
+    await foundSheet.getByLabel('이름', { exact: true }).fill('김시험');
+    await foundSheet.getByLabel('비밀번호', { exact: true }).fill('0420');
+    await foundSheet.getByRole('button', { name: '확인', exact: true }).click();
+    await page.locator('#refind-msg').getByText('알렸어요(1대)').waitFor();
+    const foundCalls = await calls();
+    const foundLogin = foundCalls.filter((c) => c.name === 'inv_login').pop();
+    check(foundLogin && foundLogin.args.batchId === '00000000-0000-4000-8000-0000000000c1', `찾음 이름표의 batchId가 조사 번호가 아니에요: ${JSON.stringify(foundLogin && foundLogin.args)}`);
+    check(foundCalls.filter((c) => c.name === 'inv_stocktake_found_send').length === 2, '이름을 받은 뒤 다시 보내지 않았어요');
+    await clean(step);
+    await open('refind-resume');
+    await visible('inv-stocktake');
+    await page.locator('#refind-list li[data-state="found"]').first().waitFor();
+    n = await names();
+    check(n.includes('inv_stocktake_refind_attach') && !n.includes('inv_stocktake_attach') && !n.includes('inv_act_attach') && n.includes('plugin:boxscan|ack_result'),
+      `다시 찾다가 꺼진 찍기를 붙이지 않았어요: ${n}`);
+    check((await page.locator('#refind-list li[data-state="found"]').textContent()).includes('0000009'), '되살린 찍기가 찾음 줄에 없어요');
     await clean(step);
 
     step = '27b. 재고조사를 찍다가 꺼짐 · 버리기';

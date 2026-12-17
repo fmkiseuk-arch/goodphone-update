@@ -75,6 +75,42 @@ fn new_attach_dedupes_and_caps() {
     assert!(s.seen().is_empty());
 }
 
+/// 화면 U4: 찍은 목록의 [빼기] — 그 번호만 빼요(없는 번호는 그대로, 초안이 없으면 no_stocktake).
+#[test]
+fn remove_drops_one_number() {
+    let s = Stub::start(vec![]);
+    let t = TempDir::new();
+    let core = stub_core(&s.base(), t.path(), TestClock::at(T0));
+    assert_eq!(core.stocktake_remove("samsung", "0000001").unwrap_err().code, "no_stocktake");
+    core.stocktake_new(3, None).unwrap();
+    core.stocktake_attach(scan(&["0000001", "0000002", "0000003"])).unwrap();
+    let d = core.stocktake_remove("samsung", " 0000002 ").unwrap();
+    assert_eq!(d.units, vec![json!({"brand":"samsung","number":"0000001"}), json!({"brand":"samsung","number":"0000003"})]);
+    assert_eq!(core.stocktake_get().unwrap().units.len(), 2);
+    assert_eq!(core.stocktake_remove("apple", "0000001").unwrap().units.len(), 2);
+    assert_eq!(core.stocktake_remove("samsung", "0000009").unwrap().units.len(), 2);
+    assert!(s.seen().is_empty());
+}
+
+/// 화면 U4: 모델별 목록에 쓰는 이름 — 화면이 찍기 결과에 붙인 `shown_text`를 번호 옆 `name`으로 남겨요. 서버에는 번호만 보내요.
+#[test]
+fn attach_keeps_scan_name() {
+    let s = Stub::start(vec![]);
+    let t = TempDir::new();
+    let core = stub_core(&s.base(), t.path(), TestClock::at(T0));
+    core.stocktake_new(3, None).unwrap();
+    let named = json!({"phones":[{"brand":"갤럭시","number":"0000001","shown_text":"  갤럭시 A17 블랙 128GB "},{"brand":"갤럭시","number":"0000002","shown_text":null}]});
+    let d = core.stocktake_attach(named).unwrap();
+    assert_eq!(d.units, vec![json!({"brand":"samsung","number":"0000001","name":"갤럭시 A17 블랙 128GB"}), json!({"brand":"samsung","number":"0000002"})]);
+    // 이름 없이 찍혔던 번호가 다시 이름과 함께 찍히면 이름을 채워요(번호는 한 번).
+    let d = core.stocktake_attach(json!({"phones":[{"brand":"갤럭시","number":"0000002","shown_text":"갤럭시 A17 그레이 128GB"}]})).unwrap();
+    assert_eq!(d.units.len(), 2);
+    assert_eq!(d.units[1]["name"], "갤럭시 A17 그레이 128GB");
+    s.push(Reply::json(200, sample()));
+    core.stocktake_finish().unwrap();
+    assert_eq!(s.seen()[0].json()["units"], json!([{"brand":"samsung","number":"0000001"},{"brand":"samsung","number":"0000002"}]));
+}
+
 #[test]
 fn finish_body_exact() {
     let s = Stub::start(vec![]);
@@ -239,6 +275,9 @@ fn refind_marks_found_against_last_result() {
     s.push(Reply::json(200, r.clone()));
     core.stocktake_finish().unwrap();
     let v = core.stocktake_refind_view().unwrap();
+    // 화면 U4: 공용 폰의 [찾은 것 알리기]가 이 조사 번호로 이름을 받아요.
+    assert_eq!(v["stocktake_id"], core.stocktake_last().unwrap()["stocktake_id"]);
+    assert_eq!(v["stocktake_id"].as_str().map(str::len), Some(36));
     assert!(nums(&v["found"]).is_empty());
     assert_eq!(nums(&v["still"]), vec!["0000009", "0000008"]);
     assert_eq!(v["sent"], false);

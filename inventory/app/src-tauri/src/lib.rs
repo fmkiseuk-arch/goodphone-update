@@ -122,6 +122,7 @@ pub fn run() {
             inv::inv_stocktake_refind_attach,
             inv::inv_stocktake_refind_view,
             inv::inv_stocktake_found_send,
+            inv::inv_stocktake_remove,
             inv::inv_sales_sync,
             inv::inv_sales_stored,
             inv::inv_sales_prefetch,
