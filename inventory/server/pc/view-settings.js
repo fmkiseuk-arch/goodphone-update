@@ -1,19 +1,28 @@
-// 설정(관리자): ① 개통실 사람 ② 결제 방식·통신사 ③ 최소 앱 버전 ④ 위치 ⑤ 매장 짝 ⑥ 폰·브라우저 ⑦ 앱 주소.
-// 마디마다 따로 읽고 따로 다시 그려요(한 마디가 실패해도 나머지는 보여요).
+// 설정(관리자): 맨 위 '승인 기다림' 칸, ① 개통실 사람 ② 결제 방식·통신사 ③ 최소 앱 버전 ④ 위치 ⑤ 매장 짝
+// ⑥ 폰·브라우저 ⑦ 앱 주소. 마디마다 따로 읽고 따로 다시 그려요(한 마디가 실패해도 나머지는 보여요).
 import { api } from './api.js';
-import { h, clear, askText, askYes, toast } from './dom.js';
-import { linesToList, deviceText, deviceActions, replacesQuestion, addressText, fmtKst } from './logic.js';
+import { h, askText, askYes, toast } from './dom.js';
+import {
+  linesToList, deviceText, deviceActions, replacesQuestion, addressText, fmtKst, pendingDevices, waitKindText,
+} from './logic.js';
 
-/** 마디 하나: 제목 + 몸. draw(body, reload)가 그리고, 실패하면 그 글을 보여 줘요. */
+/** 이 화면에 있는 동안 '승인 기다림' 칸만 다시 읽는 간격. */
+const WAIT_EVERY_MS = 10_000;
+
+/** 마디 하나: 제목 + 몸. draw(몸, reload)가 새 칸에 다 그린 뒤 한 번에 바꾸고, 실패하면 그 글을 보여 줘요.
+ *  다시 그리기가 겹치면 가장 나중 것만 남아요(같은 표가 두 번 그려지지 않게). */
 function section(title, draw) {
   const body = h('div', { class: 'section-body' });
+  let gen = 0;
   const reload = async () => {
-    clear(body);
+    const mine = ++gen;
+    const next = h('div');
     try {
-      await draw(body, reload);
+      await draw(next, reload);
     } catch (e) {
-      body.append(h('p', { class: 'error' }, e.message));
+      next.append(h('p', { class: 'error' }, e.message));
     }
+    if (mine === gen) body.replaceChildren(...next.childNodes);
   };
   return { el: h('section', { class: 'settings' }, h('h2', {}, title), body), reload };
 }
@@ -163,45 +172,104 @@ async function drawAliases(body, reload) {
     : h('p', { class: 'empty' }, '맞출 매장이 없어요'));
 }
 
-async function drawDevices(body, reload) {
-  const r = await api('GET', '/devices');
-  const act = async (d, action) => {
+/** 기기 줄의 단추들(승인·거절·공용·해제). 누른 뒤 done()으로 다시 그려요. */
+function deviceButtons(d, done) {
+  const act = async action => {
     try {
       await api('POST', `/devices/${d.device_id}/${action}`, {});
       toast('바꿨어요');
     } catch (e) {
       toast(e.message);
     }
-    await reload();
+    await done();
   };
   // 단추마다 [글, 누르면 할 일]. 승인은 예전 폰이 해제될 때만 묻고, 거절·해제는 늘 먼저 물어요.
   const ACTIONS = {
-    approve: ['승인', async d => {
+    approve: ['승인', async () => {
       const q = replacesQuestion(d);
       if (q && !(await askYes(q))) return;
-      act(d, 'approve');
+      act('approve');
     }],
-    reject: ['거절', async d => {
-      if (await askYes('거절하면 그 기기는 해제할 때까지 로그인할 수 없어요. 거절할까요?')) act(d, 'reject');
+    reject: ['거절', async () => {
+      if (await askYes('거절하면 그 기기는 해제할 때까지 로그인할 수 없어요. 거절할까요?')) act('reject');
     }],
-    share: ['공용 폰으로', d => act(d, 'share')],
-    release: ['해제', async d => {
-      if (await askYes('해제하면 그 기기는 바로 로그아웃돼요. 해제할까요?')) act(d, 'release');
+    share: ['공용 폰으로', () => act('share')],
+    release: ['해제', async () => {
+      if (await askYes('해제하면 그 기기는 바로 로그아웃돼요. 해제할까요?')) act('release');
     }],
   };
-  const rows = (r.devices || []).map(d => {
-    const buttons = deviceActions(d).map(a => {
-      const [text, fn] = ACTIONS[a];
-      return h('button', { type: 'button', on: { click: () => fn(d) } }, text);
-    });
-    return h('tr', {},
-      h('td', {}, deviceText(d)), h('td', {}, d.person ?? ''), h('td', {}, d.model ?? ''),
-      h('td', {}, fmtKst(d.last_seen_at)), h('td', {}, buttons));
+  return deviceActions(d).map(a => {
+    const [text, fn] = ACTIONS[a];
+    return h('button', { type: 'button', class: a === 'approve' ? 'primary' : null, on: { click: fn } }, text);
   });
-  body.append(rows.length
-    ? h('table', {}, h('thead', {}, h('tr', {}, ['기기', '사람', '모델', '마지막으로 본 때', ''].map(t => h('th', {}, t)))),
-      h('tbody', {}, rows))
-    : h('p', { class: 'empty' }, '기기가 없어요'));
+}
+
+function deviceTable(list, done) {
+  const rows = list.map(d => h('tr', {},
+    h('td', {}, deviceText(d)), h('td', {}, d.person ?? ''), h('td', {}, d.model ?? ''),
+    h('td', {}, fmtKst(d.last_seen_at)), h('td', {}, deviceButtons(d, done))));
+  return h('div', { class: 'scroll' },
+    h('table', {}, h('thead', {}, h('tr', {}, ['기기', '사람', '모델', '마지막으로 본 때', ''].map(t => h('th', {}, t)))),
+      h('tbody', {}, rows)));
+}
+
+/** ⑥ 표: 대기·승인된 기기는 바로 보이고, 해제·거절된 기기는 접어 둬요. */
+async function drawDevices(body, done) {
+  const r = await api('GET', '/devices');
+  const all = r.devices || [];
+  if (!all.length) {
+    body.append(h('p', { class: 'empty' }, '기기가 없어요'));
+    return;
+  }
+  const live = all.filter(d => d.state === 'pending' || d.state === 'approved');
+  const gone = all.filter(d => d.state !== 'pending' && d.state !== 'approved');
+  body.append(live.length ? deviceTable(live, done) : h('p', { class: 'empty' }, '쓰는 기기가 없어요'));
+  if (gone.length) {
+    body.append(h('details', { class: 'gone' },
+      h('summary', {}, `해제·거절된 기기 ${gone.length}`), deviceTable(gone, done)));
+  }
+}
+
+/** 기다리는 기기 칸(주의 색 카드). */
+function waitCard(list, done) {
+  const rows = list.map(d => h('tr', {},
+    h('td', {}, d.person ?? ''), h('td', {}, waitKindText(d)), h('td', {}, d.model ?? ''),
+    h('td', {}, fmtKst(d.requested_at)), h('td', {}, deviceButtons(d, done))));
+  return h('section', { class: 'settings wait-box' },
+    h('h2', {}, `승인 기다림 ${list.length}`),
+    h('div', { class: 'scroll' },
+      h('table', {}, h('thead', {}, h('tr', {}, ['사람', '기기', '모델', '요청 시각', ''].map(t => h('th', {}, t)))),
+        h('tbody', {}, rows))));
+}
+
+/** 맨 위 '승인 기다림' 자리. 기다리는 기기가 없으면 비어 있어요. 화면에 있는 동안(root가 문서에 붙어 있는 동안)
+ *  10초마다 이 자리만 다시 읽고, 기다리는 기기가 바뀌면 changed()를 불러요(⑥ 표·메뉴 숫자). */
+function waitSlot(root, done, changed) {
+  const el = h('div', { class: 'wait-slot' });
+  let seen = null;
+  let timer = null;
+  let gen = 0;
+  const reload = async () => {
+    clearTimeout(timer);
+    const mine = ++gen;
+    let list = null;
+    try {
+      list = pendingDevices((await api('GET', '/devices')).devices);
+    } catch {
+      // 못 읽으면 지난 그림을 그대로 두고 다음에 다시 읽어요.
+    }
+    if (mine !== gen) return; // 더 늦게 시작한 읽기가 그려요.
+    if (list) {
+      const key = list.map(d => `${d.device_id}:${d.requested_at}`).join(',');
+      const moved = seen !== null && key !== seen;
+      seen = key;
+      el.replaceChildren(...(list.length ? [waitCard(list, done)] : []));
+      if (moved) changed();
+    }
+    clearTimeout(timer);
+    if (root.isConnected) timer = setTimeout(reload, WAIT_EVERY_MS);
+  };
+  return { el, reload };
 }
 
 function drawAddress(body, ctx) {
@@ -216,15 +284,26 @@ function drawAddress(body, ctx) {
 
 /** 설정 화면(VIEWS.settings, 관리자). */
 export async function renderSettings(root, ctx) {
+  const counts = () => ctx.refreshTitle && ctx.refreshTitle();
+  // 기기 단추를 누른 뒤: 기다림 칸과 ⑥ 표를 같이 다시 그리고 메뉴 숫자도 고쳐요.
+  const done = async () => {
+    await Promise.all([wait.reload(), devices.reload()]);
+    counts();
+  };
+  const devices = section('⑥ 폰 · 브라우저', body => drawDevices(body, done));
+  const wait = waitSlot(root, done, () => {
+    devices.reload();
+    counts();
+  });
   const parts = [
     section('① 개통실 사람', drawOffice),
     section('② 결제 방식 · 통신사', drawLists),
     section('③ 최소 앱 버전', drawVersion),
     section('④ 위치', drawPlaces),
     section('⑤ 매장 짝', drawAliases),
-    section('⑥ 폰 · 브라우저', drawDevices),
+    devices,
     section('⑦ 앱 주소', async body => drawAddress(body, ctx)),
   ];
-  root.append(...parts.map(p => p.el));
-  await Promise.all(parts.map(p => p.reload()));
+  root.append(wait.el, ...parts.map(p => p.el));
+  await Promise.all([wait.reload(), ...parts.map(p => p.reload())]);
 }

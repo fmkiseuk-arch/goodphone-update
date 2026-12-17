@@ -333,12 +333,21 @@ async function main() {
       return b !== null && b.textContent === '1';
     });
     await admin.page.getByRole('link', { name: '설정', exact: true }).click();
+    // 맨 위 '승인 기다림' 칸에 기다리는 사람이 보여요(화면 U1).
+    const waitBox = admin.page.locator('section.wait-box');
+    await waitBox.getByText('승인 기다림 1', { exact: true }).waitFor();
+    await waitBox.getByText('박시험', { exact: true }).waitFor();
     const pendingRow = admin.page.locator('tr', { hasText: '브라우저 · 대기' });
     await pendingRow.getByRole('button', { name: '거절' }).click();
     const askReject = admin.page.locator('dialog[open]');
     await askReject.getByText('거절할까요?').waitFor({ timeout: 5_000 });
     await askReject.getByRole('button', { name: '예' }).click();
+    // 거절하면 기다림 칸이 사라지고, 거절된 줄은 '해제·거절된 기기' 안에 접혀요.
+    await waitBox.waitFor({ state: 'detached', timeout: 5_000 });
     const rejectedRow = admin.page.locator('tr', { hasText: '브라우저 · 거절됨' });
+    await rejectedRow.waitFor({ state: 'attached', timeout: 5_000 });
+    check(!(await rejectedRow.isVisible()), '거절된 줄이 접히지 않았어요');
+    await admin.page.locator('details.gone summary').click();
     await rejectedRow.getByRole('button', { name: '해제' }).click({ timeout: 5_000 });
     const askRelease = admin.page.locator('dialog[open]');
     await askRelease.getByText('해제할까요?').waitFor();
@@ -827,8 +836,11 @@ async function main() {
     await staffAdmin.page.getByRole('button', { name: '로그인' }).click();
     await staffAdmin.page.getByRole('link', { name: '설정', exact: true }).click();
     await staffAdmin.page.locator('tr', { hasText: '브라우저 · 대기 · 직원으로' }).waitFor();
+    // 맨 위 기다림 칸의 [승인]으로 승인하면 그 칸이 사라져요(화면 U1).
+    const staffWait = staffAdmin.page.locator('section.wait-box');
+    await staffWait.locator('tr', { hasText: '직원가' }).getByRole('button', { name: '승인' }).click();
+    await staffWait.waitFor({ state: 'detached', timeout: 5_000 });
     await closeChecked(staffAdmin.context, staffAdmin.page, '직원 승인 관리자');
-    await server.command(`device approve ${await server.command('pc pending')}`);
     await staff.page.getByRole('link', { name: '상담', exact: true }).waitFor({ timeout: APPROVE_MS });
     check((await staff.page.locator('nav.tabs a').count()) === 1, '직원 탭이 하나가 아니에요');
     check((await staff.page.locator('header.top h1').textContent()) === '굳폰 상담', '직원 머리 제목이 굳폰 상담이 아니에요');

@@ -509,7 +509,20 @@ export function deviceText(device) {
   if (device.kind === 'pc') kind = '브라우저';
   else kind = device.shared ? '공용 폰' : '폰';
   const tail = DEVICE_AS_TEXT[device.as] ? ` · ${DEVICE_AS_TEXT[device.as]}` : '';
-  return `${kind} · ${DEVICE_STATE_TEXT[device.state] || device.state}${tail}`;
+  const app = device.app_version ? ` · 앱 ${device.app_version}` : '';
+  return `${kind} · ${DEVICE_STATE_TEXT[device.state] || device.state}${tail}${app}`;
+}
+
+/** 기다리는 기기의 종류와 역할: '브라우저 · 직원으로' · '폰'. */
+export function waitKindText(device) {
+  const kind = device.kind === 'pc' ? '브라우저' : '폰';
+  return DEVICE_AS_TEXT[device.as] ? `${kind} · ${DEVICE_AS_TEXT[device.as]}` : kind;
+}
+
+/** 기기 목록 → 승인을 기다리는 줄만, 요청 시각(`requested_at`) 늦은 것부터(없으면 맨 뒤). */
+export function pendingDevices(list) {
+  const at = d => (Number.isFinite(d.requested_at) ? d.requested_at : -Infinity);
+  return (Array.isArray(list) ? list : []).filter(d => d.state === 'pending').sort((a, b) => at(b) - at(a));
 }
 
 /** 기기 줄의 단추(차례대로): 'approve' · 'reject' · 'share' · 'release'. 거절된 줄도 해제할 수 있어요. */
@@ -1016,7 +1029,7 @@ export function todayCards(input, role, nowMs) {
   }
   if (input.devices === null) failed('devices', '승인 기다림', '#settings');
   else if (input.devices !== undefined) {
-    const n = (input.devices.devices || []).filter(d => d.state === 'pending').length;
+    const n = pendingDevices(input.devices.devices).length;
     add('devices', '승인 기다림', '#settings', `${n}대`, n > 0 ? '[설정]에서 승인해 주세요' : '', n > 0 ? 'warn' : 'none');
   }
   if (input.status === null) failed('status', '서버', '#status');

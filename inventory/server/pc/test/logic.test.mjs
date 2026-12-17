@@ -11,7 +11,7 @@ import {
   lookupHash, stockQuery, stockCellText, countCell, stockModelText, stockUnitsPath,
   moveStateText, moveCountText, resultText, checkKindText, checkCanDone, checkDetailText, checkUnitsText,
   unitButtons, stocktakeCountsText, stocktakePendingText, extraNowText,
-  statusRows, replacesQuestion, linesToList, deviceText, importText, addressText, deviceActions,
+  statusRows, replacesQuestion, linesToList, deviceText, importText, addressText, deviceActions, pendingDevices, waitKindText,
   runText, changeText, GRID_COLS, gridRows, gridValue, hideItems, importAdmin,
 } from '../logic.js';
 
@@ -353,6 +353,8 @@ test('replacesQuestion·linesToList·deviceText·importText·addressText', () =>
   assert.equal(deviceText({ kind: 'pc', state: 'approved', shared: false, as: 'office' }), '브라우저 · 승인됨 · 개통실로');
   assert.equal(deviceText({ kind: 'pc', state: 'approved', shared: false, as: 'admin' }), '브라우저 · 승인됨 · 관리자로');
   assert.equal(deviceText({ kind: 'pc', state: 'pending', shared: false, as: null }), '브라우저 · 대기');
+  assert.equal(deviceText({ kind: 'app', state: 'approved', shared: false, app_version: '0.3.0' }), '폰 · 승인됨 · 앱 0.3.0');
+  assert.equal(deviceText({ kind: 'app', state: 'approved', shared: false, app_version: null }), '폰 · 승인됨');
   assert.equal(importText({ add_names: 1, add_colours: 2, change: 1, same: 1 }), '새 모델명 1 · 새 색상 2 · 바뀜 1 · 그대로 1');
   assert.equal(addressText('https://inv.example.test'), 'https://inv.example.test');
   assert.equal(addressText(null), '설치 전이에요');
@@ -783,4 +785,24 @@ describe('todayCards(화면 U1 [오늘])', () => {
     assert.deepEqual(monthMissingPlaces(places, [{ place: { place_id: 1 }, done_at: thisMonth }], NOW), ['나']);
     assert.deepEqual(monthMissingPlaces(places, [], NOW), ['가', '나']);
   });
+});
+
+test('pendingDevices: 대기 줄만, 요청 시각 늦은 것부터', () => {
+  const list = [
+    { device_id: 1, state: 'approved', requested_at: 900 },
+    { device_id: 2, state: 'pending', requested_at: 100 },
+    { device_id: 3, state: 'pending', requested_at: 300 },
+    { device_id: 4, state: 'released', requested_at: 500 },
+    { device_id: 5, state: 'pending', requested_at: null },
+  ];
+  assert.deepEqual(pendingDevices(list).map(d => d.device_id), [3, 2, 5]);
+  assert.deepEqual(pendingDevices(null), []);
+  assert.deepEqual(pendingDevices([]), []);
+});
+
+test('waitKindText: 기다리는 기기의 종류와 역할', () => {
+  assert.equal(waitKindText({ kind: 'pc', as: 'staff' }), '브라우저 · 직원으로');
+  assert.equal(waitKindText({ kind: 'pc', as: 'office' }), '브라우저 · 개통실로');
+  assert.equal(waitKindText({ kind: 'pc', as: null }), '브라우저');
+  assert.equal(waitKindText({ kind: 'app', shared: false }), '폰');
 });

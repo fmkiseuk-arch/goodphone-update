@@ -200,6 +200,12 @@ dialog.naming { min-width: 560px; }
 table.models input[type="text"] { width: 100%; min-width: 80px; }
 table.suppliers input[type="text"] { width: 100%; }
 section.settings { border-bottom: 1px solid var(--line); padding-bottom: 12px; }
+section.settings.wait-box { margin-top: 16px; padding: 4px 16px 14px; border: 1px solid var(--warn-line);
+  border-left-width: 4px; border-radius: 10px; background: var(--warn-bg); }
+section.settings.wait-box h2 { color: var(--warn-ink); }
+section.settings.wait-box table { background: #fff; }
+details.gone { margin-top: 10px; }
+details.gone summary { cursor: pointer; color: var(--muted); padding: 4px 0; }
 ul.checks { list-style: none; padding: 0; columns: 3 180px; }
 ul.checks li { margin: 4px 0; }
 img.qr { width: 240px; height: 240px; display: block; margin: 8px 0; border: 1px solid var(--line); }

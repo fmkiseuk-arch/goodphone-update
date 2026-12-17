@@ -5,7 +5,7 @@
 use goodphone_server::db::settings;
 use goodphone_server::error::{ApiError, Code};
 use goodphone_server::pc::ops::Ops;
-use goodphone_server::testkit::{body, Http, Resp, TestServer};
+use goodphone_server::testkit::{body, seed, Http, Resp, TestServer};
 use qrcodegen::{QrCode, QrCodeEcc};
 use serde::de::{Deserialize, Deserializer, IgnoredAny, MapAccess, Visitor};
 use serde_json::{json, Value};
@@ -121,9 +121,16 @@ fn devices_list_and_replaces() {
             "last_seen_at",
             "approved_by",
             "replaces",
-            "as"
+            "as",
+            "requested_at",
+            "app_version"
         ])
     );
+    // 대기 줄의 요청 시각은 마지막 대기표의 때(처음 본 때 이상)예요. 아무 일도 안 한 기기의 앱 판은 null이에요.
+    assert!(row(c)["requested_at"].as_i64().unwrap() >= row(c)["first_seen_at"].as_i64().unwrap());
+    assert_eq!(row(a)["requested_at"], row(a)["first_seen_at"]);
+    assert_eq!(row(a)["app_version"], Value::Null);
+    assert_eq!(row(c)["app_version"], Value::Null);
     assert_eq!(row(b)["kind"], "app");
     assert_eq!(row(b)["person"], "김시험");
     assert_eq!(row(b)["shared"], false);
@@ -635,4 +642,88 @@ fn address_qr_svg() {
         .unwrap();
     ts.state.settings.reload_sync(&ts.state.db).unwrap();
     assert_err(&h.get("/pc/api/address-qr.svg"), 404, "not_found");
+}
+
+/// 기기 줄의 앱 판(화면 U1): 그 기기가 한 일과 등록한 묶음 가운데 가장 늦게 받은 것의 판이에요.
+#[test]
+fn device_app_version_is_latest_work() {
+    let ts = TestServer::start();
+    let (token, a, _, _) = three_devices(&ts);
+    let h = ts.pc_admin();
+    let version_of = |id: i64| {
+        let v = h.get("/pc/api/devices").json();
+        v["devices"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|d| d["device_id"] == id)
+            .unwrap()["app_version"]
+            .clone()
+    };
+    assert_eq!(version_of(a), Value::Null);
+    // 앱이 판 일(시험 손님의 기본 머리글은 0.1.0)이면 그 판이에요.
+    seed::batch(
+        &ts,
+        "창동",
+        "stock",
+        &[("samsung", "0000001", None)],
+        "2026-12-01",
+    );
+    ts.work_today("김시험", "창동");
+    let body = ts.action_body("sell", &["0000001"], json!({}));
+    let r = ts.http().with_token(&token).post("/api/v1/actions", &body);
+    assert_eq!(r.status, 200, "{}", r.code());
+    assert_eq!(version_of(a), json!("0.1.0"));
+    // 그 뒤에 받은 그 기기의 묶음 판이 더 늦으면 그것이에요.
+    let batch = seed::batch(
+        &ts,
+        "창동",
+        "pending",
+        &[("samsung", "0000002", None)],
+        "2026-12-01",
+    );
+    let later = ts.state.clock.now_ms() + 60_000;
+    ts.write(|tx| {
+        tx.execute(
+            "UPDATE batches SET reg_device_id = ?1, app_version = '0.3.0', received_at = ?2 WHERE batch_id = ?3",
+            rusqlite::params![a, later, batch],
+        )
+    })
+    .unwrap();
+    assert_eq!(version_of(a), json!("0.3.0"));
+}
+
+/// 해제한 브라우저가 다시 로그인을 기다리면 요청 시각은 새 대기 때이고, 처음 본 때는 그대로예요(화면 U1).
+#[test]
+fn device_requested_at_after_release() {
+    let ts = TestServer::start();
+    let login = json!({"as": "office", "name": "박시험", "pin": "735190"});
+    let r = ts.pc().post("/pc/api/login", &login);
+    assert_eq!(r.json()["status"], "pending");
+    // 같은 브라우저: 손님은 쿠키를 들고 있지 않아서 브라우저 번호를 손으로 붙여요.
+    let bid = r.cookie("__Host-gp_bid").unwrap();
+    let pc = ts.pc().with_cookie(&format!("__Host-gp_bid={bid}"));
+    let c = device_of(&ts, "kind = 'pc' AND state = 'pending'");
+    let h = ts.pc_admin();
+    let row = || {
+        let v = h.get("/pc/api/devices").json();
+        v["devices"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|d| d["device_id"] == c)
+            .unwrap()
+            .clone()
+    };
+    let first = row();
+    assert_eq!(first["requested_at"], first["first_seen_at"]);
+    ts.advance(std::time::Duration::from_secs(600));
+    assert_eq!(device_action(&h, c, "release").status, 200);
+    ts.advance(std::time::Duration::from_secs(600));
+    let again_at = ts.state.clock.now_ms();
+    assert_eq!(pc.post("/pc/api/login", &login).json()["status"], "pending");
+    let again = row();
+    assert_eq!(again["state"], "pending");
+    assert_eq!(again["first_seen_at"], first["first_seen_at"]);
+    assert_eq!(again["requested_at"], json!(again_at));
 }

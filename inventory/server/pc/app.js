@@ -4,7 +4,7 @@
 import { api } from './api.js';
 import { h, clear } from './dom.js';
 import {
-  titleFor, menuFor, tabsFor, parseHash, defaultTab, headTitle, badgeText, noticeLevel, idleOver,
+  titleFor, menuFor, tabsFor, parseHash, defaultTab, headTitle, badgeText, noticeLevel, idleOver, pendingDevices,
 } from './logic.js';
 import { VIEWS } from './tabs.js';
 import { renderLogin } from './view-login.js';
@@ -276,7 +276,7 @@ async function refreshCounts() {
   if (ok(pending)) set('pending', pending.value.pending_count);
   if (ok(cost)) set('cost', cost.value.total);
   if (ok(checks)) set('checks', checks.value.open_count);
-  if (admin && ok(devices)) set('devices', (devices.value.devices || []).filter(d => d.state === 'pending').length);
+  if (admin && ok(devices)) set('devices', pendingDevices(devices.value.devices).length);
   if (ok(pending)) document.title = titleFor(pending.value.pending_count, ok(checks) ? checks.value.open_count : 0);
 }
 

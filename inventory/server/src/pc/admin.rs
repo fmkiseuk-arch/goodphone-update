@@ -78,6 +78,34 @@ pub fn device_row(conn: &Connection, device_id: i64) -> rusqlite::Result<Option<
     } else {
         Value::Null
     };
+    // 요청 시각(화면 U1): 대기 줄은 그 기기의 마지막 대기표 때(해제 뒤 다시 기다리면 새 때), 그 밖은 처음 본 때.
+    let first_seen = row["first_seen_at"].as_i64().unwrap_or(0);
+    let requested_at = if row["state"] == "pending" {
+        conn.query_row(
+            "SELECT MAX(created_at) FROM sessions WHERE device_id = ?1 AND kind = 'wait'",
+            [device_id],
+            |r| r.get::<_, Option<i64>>(0),
+        )?
+        .unwrap_or(first_seen)
+    } else {
+        first_seen
+    };
+    row["requested_at"] = json!(requested_at);
+    // 마지막 앱 판(화면 U1): 그 기기가 등록한 묶음과 한 일 가운데 가장 늦게 받은 것의 판. 없으면 null.
+    let app_version = conn
+        .query_row(
+            "SELECT app_version FROM (
+                 SELECT app_version, received_at AS at FROM batches
+                  WHERE reg_device_id = ?1 AND app_version IS NOT NULL
+                 UNION ALL
+                 SELECT app_version, received_at AS at FROM actions
+                  WHERE actor_device_id = ?1 AND app_version IS NOT NULL)
+             ORDER BY at DESC LIMIT 1",
+            [device_id],
+            |r| r.get::<_, String>(0),
+        )
+        .optional()?;
+    row["app_version"] = json!(app_version);
     Ok(Some(row))
 }
 
