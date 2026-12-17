@@ -11,7 +11,7 @@ import {
 import { openNaming } from './view-naming.js';
 import {
   batchSummary, summaryText, costHint, bulkCarrier, REASONS, modelGroups, lastCostOf, lastText, copyTable, nextPending,
-  pkText,
+  pkText, staleAutoCost,
 } from './intake-extra.js';
 import { unitActionBar } from './unit-actions.js';
 
@@ -125,6 +125,8 @@ export async function renderBatch(root, ctx) {
   let nextId = null;
   let nextGen = 0;
   let focusNext = false;
+  // 모델별 입고가 상자에 적어 둔 값(모델 번호 → 글). 상자를 다시 그려도 남고, [넣기]가 되면 지워요(점검).
+  const typedCosts = new Map();
 
   /** 폰 한 대의 답: 그 줄만 제자리에서 고쳐요. 커서가 있는 칸은 두어서 쓰던 글과 커서가 그대로예요. 줄이 없으면 false. */
   function putUnit(r) {
@@ -189,20 +191,24 @@ export async function renderBatch(root, ctx) {
   async function named(u, price) {
     await reload();
     ctx.refreshTitle();
-    if (price === null || price === undefined) return;
-    const m = (view.units.find(x => x.unit_id === u.unit_id) || {}).model;
-    if (!m) return;
-    if (m.release_price === null || m.release_price === undefined) {
-      try {
-        await api('PATCH', `/model-names/${m.model_name_id}`, { release_price: price });
-        toast(`출고가 ${fmtWon(price)}을 넣었어요`);
-      } catch (e) {
-        toast(e.message);
+    const now = () => view.units.find(x => x.unit_id === u.unit_id) || null;
+    const m = (now() || {}).model;
+    if (price !== null && price !== undefined && m) {
+      if (m.release_price === null || m.release_price === undefined) {
+        try {
+          await api('PATCH', `/model-names/${m.model_name_id}`, { release_price: price });
+          toast(`출고가 ${fmtWon(price)}을 넣었어요`);
+        } catch (e) {
+          toast(e.message);
+        }
+        await reload();
+      } else if (m.release_price !== price) {
+        toast(`이 모델은 출고가가 이미 ${fmtWon(m.release_price)}이에요. 모델 표에서 고쳐 주세요`);
       }
-      await reload();
-    } else if (m.release_price !== price) {
-      toast(`이 모델은 출고가가 이미 ${fmtWon(m.release_price)}이에요. 모델 표에서 고쳐 주세요`);
     }
+    // 이름을 바꿔도 저절로 들어간 입고가는 그대로예요. 새 모델 출고가와 다르면 알려요(점검).
+    const stale = staleAutoCost(now());
+    if (stale) toast(stale);
   }
 
   /** 관리자 되돌리기: 까닭을 묻고 보내요. 번호가 다른 곳에 살아 있으면(409 number_alive) 단추 아래에 보여 줘요. */
@@ -450,7 +456,7 @@ export async function renderBatch(root, ctx) {
       return; // 다음에 그릴 때 다시 읽어요.
     }
     if (gen !== nextGen || !root.isConnected) return;
-    nextId = nextPending(rows, view.batch_id);
+    nextId = nextPending(rows, view.batch_id, view.registered_at);
     const slot = barEl.querySelector('.next-slot');
     clear(slot);
     const btn = nextButton();
@@ -528,12 +534,15 @@ export async function renderBatch(root, ctx) {
     if (!groups.length) return h('section', { class: 'model-costs' });
     const area = h('div', { class: 'copy-area' });
     const rows = groups.map((g, i) => {
+      const key = g.model.model_id;
       const input = h('input', {
         id: `mc-${i}`, type: 'text', inputmode: 'numeric', autocomplete: 'off', class: 'money',
-        'aria-label': `${modelText(g.model)} 입고가`,
+        'aria-label': `${modelText(g.model)} 입고가`, value: typedCosts.get(key) ?? '',
+        on: { input: () => typedCosts.set(key, input.value) },
       });
       const fill = n => {
         input.value = String(n);
+        typedCosts.set(key, input.value);
         input.focus();
       };
       const price = g.model.release_price;
@@ -555,6 +564,7 @@ export async function renderBatch(root, ctx) {
             applyBtn.disabled = true;
             try {
               const r = await api('POST', '/cost-wait/apply', { unit_ids: g.empty, cost });
+              typedCosts.delete(key);
               const skipped = (r.skipped || []).length;
               toast(`${r.updated}대에 넣었어요${skipped ? ` · 건너뜀 ${skipped}대` : ''}`);
             } catch (e) {

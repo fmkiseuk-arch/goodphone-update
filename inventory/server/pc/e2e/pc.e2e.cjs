@@ -313,10 +313,14 @@ async function main() {
       await box.locator('.mc-row', { hasText: `${MODEL_TEXT} · 2대 · 빈 2` }).waitFor();
       const one = await page.locator('tr', { hasText: '0000001' }).getAttribute('data-unit');
       const two = await page.locator('tr', { hasText: '0000002' }).getAttribute('data-unit');
+      // 상자 칸에 적어 둔 값은 상자를 다시 그려도 남아요(점검: 다른 칸·[넣기] 뒤 다시 그려도 지워지지 않게).
+      await page.locator('#mc-0').fill('111000');
       // 다른 PC가 먼저 넣은 것처럼 한 칸을 넣어요. 상자는 '빈 1'로 다시 그려져요.
       await page.locator(`#u${one}-cost`).fill('290000');
       await page.keyboard.press('Tab');
       await box.locator('.mc-row', { hasText: `${MODEL_TEXT} · 2대 · 빈 1` }).waitFor();
+      check((await page.locator('#mc-0').inputValue()) === '111000',
+        `상자를 다시 그리자 적어 둔 입고가가 '${await page.locator('#mc-0').inputValue()}'가 됐어요`);
       await shot(page, 'batch-model-costs');
       await shot(page, 'batch-model-costs-390', 390);
       await box.getByRole('button', { name: '출고가로', exact: true }).click();
@@ -337,6 +341,9 @@ async function main() {
       const dlg = page.locator('dialog.naming');
       await dlg.locator('h2', { hasText: '이름 바꾸기 · 0000001' }).waitFor();
       await dlg.getByRole('button', { name: '고르기' }).first().waitFor();
+      // 앱이 읽은 이름이 없는 폰이에요. 창에 'null' 글이 보이면 안 돼요(점검).
+      const dlgText = await dlg.innerText();
+      check(!/(^|[^A-Za-z])null(?![A-Za-z])/.test(dlgText), "이름 바꾸기 창에 'null' 글이 보여요");
       await dlg.getByRole('button', { name: '닫기', exact: true }).click();
       await dlg.waitFor({ state: 'detached' });
     }

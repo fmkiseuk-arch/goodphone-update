@@ -119,7 +119,8 @@ export function openNaming(unit, onDone, opts = {}) {
   const appText = appModelText(unit.app_model);
   dlg.append(
     h('h2', {}, `${opts.rename ? '이름 바꾸기' : '이름 붙이기'} · ${unit.number}`),
-    appText ? h('p', { class: 'app-model' }, appText) : null,
+    // dlg.append는 진짜 append라 null을 'null' 글로 넣어요. 앱 이름이 없으면 아예 넣지 않아요(점검).
+    ...(appText ? [h('p', { class: 'app-model' }, appText)] : []),
     h('div', { class: 'row' },
       h('label', { for: 'naming-q', class: 'inline' }, '찾기'), query,
       h('button', { type: 'button', on: { click: search } }, '찾기')),

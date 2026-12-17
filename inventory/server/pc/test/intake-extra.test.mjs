@@ -105,6 +105,31 @@ describe('통신사 한꺼번에 · 다음 묶음 · 폰클', () => {
     assert.equal(X.nextPending(rows.slice(0, 2), 'b'), null);
     assert.equal(X.nextPending([], 'b'), null);
   });
+  test('[다음 묶음]은 지금 묶음 다음에 등록된 묶음부터, 끝이면 처음으로(점검: 막힌 옛 묶음만 계속 가지 않게)', () => {
+    // 'a'는 막혀서 남은 가장 오래된 묶음. 지금 묶음('now', 등록 25)은 확인해서 목록에 없어요.
+    const rows = [
+      { batch_id: 'a', mine: false, registered_at: 10 },
+      { batch_id: 'b', mine: false, registered_at: 20 },
+      { batch_id: 'm', mine: true, registered_at: 30 },
+      { batch_id: 'c', mine: false, registered_at: 40 },
+    ];
+    assert.equal(X.nextPending(rows, 'now', 25), 'c');
+    assert.equal(X.nextPending(rows, 'now', 15), 'b');
+    assert.equal(X.nextPending(rows, 'now', 50), 'a');
+    assert.equal(X.nextPending(rows, 'b', 20), 'c');
+    assert.equal(X.nextPending(rows, 'c', 40), 'a');
+  });
+  test('이름을 바꾼 뒤 저절로 들어간 입고가가 새 모델 출고가와 다르면 알려요(점검)', () => {
+    const unit = (cost, auto, price) => ({ cost, cost_auto: auto, model: { release_price: price } });
+    assert.equal(X.staleAutoCost(unit(319000, true, 500000)),
+      '입고가 319,000원은 바꾸기 전 모델 출고가로 저절로 들어간 값이에요. 맞는지 봐 주세요');
+    assert.equal(X.staleAutoCost(unit(319000, true, null)),
+      '입고가 319,000원은 바꾸기 전 모델 출고가로 저절로 들어간 값이에요. 맞는지 봐 주세요');
+    assert.equal(X.staleAutoCost(unit(500000, true, 500000)), '');
+    assert.equal(X.staleAutoCost(unit(290000, false, 500000)), '');
+    assert.equal(X.staleAutoCost(unit(null, false, 500000)), '');
+    assert.equal(X.staleAutoCost(null), '');
+  });
   test('폰클 넣음 글', () => {
     assert.equal(X.pkText({ pk_done_at: null, pk_done_by: null }), '');
     assert.equal(X.pkText({ pk_done_at: at(2026, 12, 17, 15), pk_done_by: '사무실(왕) 박시험' }),

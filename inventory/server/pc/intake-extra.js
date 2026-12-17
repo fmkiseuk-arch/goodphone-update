@@ -123,10 +123,24 @@ export function bulkCarrier(supplier, carriers) {
   return list.length ? list[0] : '';
 }
 
-/** [다음 묶음]: 대기 목록에서 내 묶음도 지금 묶음도 아닌 첫 묶음 번호, 없으면 null. */
-export function nextPending(rows, currentId) {
-  const hit = (rows || []).find(r => !r.mine && r.batch_id !== currentId);
+/**
+ * [다음 묶음]: 대기 목록(오래된 것부터)에서 내 묶음도 지금 묶음도 아닌 묶음 번호, 없으면 null.
+ * currentAt(지금 묶음을 등록한 때)을 주면 그때나 그 뒤에 등록된 첫 묶음부터 찾고, 없으면 처음으로 돌아가요
+ * (막혀서 남은 옛 묶음으로만 계속 가지 않게, 점검).
+ */
+export function nextPending(rows, currentId, currentAt) {
+  const open = (rows || []).filter(r => !r.mine && r.batch_id !== currentId);
+  const after = currentAt === null || currentAt === undefined ? null : open.find(r => r.registered_at >= currentAt);
+  const hit = after || open[0];
   return hit ? hit.batch_id : null;
+}
+
+/** 이름을 바꾼 뒤: 저절로 들어간 입고가가 지금 모델 출고가와 다르면 알릴 글, 아니면 ''. */
+export function staleAutoCost(u) {
+  if (!u || !u.cost_auto || u.cost === null || u.cost === undefined) return '';
+  const price = u.model ? u.model.release_price : null;
+  if (price === u.cost) return '';
+  return `입고가 ${fmtWon(u.cost)}은 바꾸기 전 모델 출고가로 저절로 들어간 값이에요. 맞는지 봐 주세요`;
 }
 
 /** 폰클 넣음 글: '폰클 넣음 · 누가 · MM-DD HH:mm', 표시가 없으면 ''. */
