@@ -288,8 +288,12 @@ async function main() {
     await page.locator('tr', { hasText: '0000002' }).getByRole('button', { name: '이름 붙이기' }).click();
     const naming = page.locator('dialog.naming');
     await naming.getByText(APP_MODEL_TEXT, { exact: true }).waitFor();
+    // 화면 U3: 열자마자 앱이 읽은 이름으로 찾아요(나쁜 이름이라 못 찾아요).
+    await naming.locator('.naming-results').getByText('찾지 못했어요', { exact: true }).waitFor();
     await naming.getByLabel('찾기').fill('A175');
     await naming.getByRole('button', { name: '찾기', exact: true }).click();
+    await naming.getByRole('button', { name: '고르기' }).first().waitFor();
+    check((await naming.getByRole('button', { name: '고르기' }).count()) === 1, '[찾기] 뒤 고르기가 하나가 아니에요');
     await naming.getByRole('button', { name: '고르기' }).click();
     await page.getByText('1대에 이름을 붙였어요', { exact: true }).waitFor();
 
@@ -314,6 +318,16 @@ async function main() {
         return el !== null && el.value === '300000';
       }, two);
       check((await page.locator(`#u${one}-cost`).inputValue()) === '290000', '[넣기]가 먼저 넣은 칸을 바꿨어요');
+    }
+
+    step = '7-2. [이름 바꾸기]: 제목 · 지금 모델명으로 열자마자 찾기';
+    await page.locator('tr', { hasText: '0000001' }).getByRole('button', { name: '이름 바꾸기', exact: true }).click();
+    {
+      const dlg = page.locator('dialog.naming');
+      await dlg.locator('h2', { hasText: '이름 바꾸기 · 0000001' }).waitFor();
+      await dlg.getByRole('button', { name: '고르기' }).first().waitFor();
+      await dlg.getByRole('button', { name: '닫기', exact: true }).click();
+      await dlg.waitFor({ state: 'detached' });
     }
 
     step = '8. [확인]';
@@ -443,6 +457,26 @@ async function main() {
       await long.page.waitForFunction(old => location.hash.startsWith('#batch/') && location.hash !== old, first);
     }
     await closeChecked(long.context, long.page, '긴 목록');
+
+    step = '9-1b. 새 모델로 이름 붙이기 + 출고가';
+    await page.getByRole('link', { name: '확인 대기', exact: true }).click();
+    await page.locator('table.list tbody tr').first().click();
+    await page.locator('table.units').waitFor();
+    await page.getByRole('button', { name: '이름 붙이기', exact: true }).first().click();
+    {
+      const dlg = page.locator('dialog.naming');
+      await dlg.getByLabel('모델명').fill('SM-T999N');
+      await dlg.getByLabel('색상').fill('블루');
+      await dlg.getByLabel('출고가').fill('500000');
+      await dlg.getByRole('button', { name: '만들고 붙이기', exact: true }).click();
+      await page.getByText('출고가 500,000원을 넣었어요', { exact: true }).waitFor();
+      const price = await page.evaluate(async () => {
+        const r = await fetch('/pc/api/models?q=SM-T999N', { cache: 'no-store' });
+        const names = (await r.json()).model_names || [];
+        return names.length ? names[0].release_price : null;
+      });
+      check(price === 500000, `새 모델 출고가가 ${price}예요`);
+    }
 
     step = '9-2. 기기 [거절]은 먼저 묻고, 거절된 줄은 [해제]';
     const waiting = await openPage(browser, errors);

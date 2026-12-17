@@ -182,6 +182,29 @@ export async function renderBatch(root, ctx) {
     else await reload();
   }
 
+  /**
+   * 이름을 붙인 뒤: 묶음을 다시 읽어요. 새로 만들며 넣은 출고가는 붙은 모델에 출고가가 없을 때만 넣고(모델명마다 하나),
+   * 이미 다른 값이면 모델 표에서 고치라고 알려요.
+   */
+  async function named(u, price) {
+    await reload();
+    ctx.refreshTitle();
+    if (price === null || price === undefined) return;
+    const m = (view.units.find(x => x.unit_id === u.unit_id) || {}).model;
+    if (!m) return;
+    if (m.release_price === null || m.release_price === undefined) {
+      try {
+        await api('PATCH', `/model-names/${m.model_name_id}`, { release_price: price });
+        toast(`출고가 ${fmtWon(price)}을 넣었어요`);
+      } catch (e) {
+        toast(e.message);
+      }
+      await reload();
+    } else if (m.release_price !== price) {
+      toast(`이 모델은 출고가가 이미 ${fmtWon(m.release_price)}이에요. 모델 표에서 고쳐 주세요`);
+    }
+  }
+
   /** 관리자 되돌리기: 까닭을 묻고 보내요. 번호가 다른 곳에 살아 있으면(409 number_alive) 단추 아래에 보여 줘요. */
   async function undo(p, area) {
     const reason = await askText('되돌리는 까닭');
@@ -300,9 +323,10 @@ export async function renderBatch(root, ctx) {
     const modelCell = h('td', {},
       h('div', {}, modelText(u.model)),
       h('div', { class: 'muted' }, SOURCE_TEXT[u.model_source] || u.model_source),
-      !u.model && live ? h('button', {
-        type: 'button', on: { click: () => openNaming(u, () => { reload(); ctx.refreshTitle(); }) },
-      }, '이름 붙이기') : null);
+      live ? h('button', {
+        type: 'button',
+        on: { click: () => openNaming(u, ({ price }) => named(u, price), { rename: Boolean(u.model) }) },
+      }, u.model ? '이름 바꾸기' : '이름 붙이기') : null);
 
     let carrierCell;
     if (live) {
