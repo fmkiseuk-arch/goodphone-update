@@ -14,6 +14,8 @@ pub const MODEL_BOUND: &str = "model_bound";
 pub const PRICE_SET: &str = "price_set";
 pub const COST_SET: &str = "cost_set";
 pub const PAYMENT_SET: &str = "payment_set";
+/// 개통실이 그 묶음을 폰클에 넣었다고 표시하거나 지움(화면 U3). PC만 봐요.
+pub const PK_DONE: &str = "pk_done";
 pub const DEVICE_APPROVED: &str = "device_approved";
 pub const DEVICE_REJECTED: &str = "device_rejected";
 pub const DEVICE_RELEASED: &str = "device_released";

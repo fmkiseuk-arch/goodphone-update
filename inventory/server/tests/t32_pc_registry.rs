@@ -8,7 +8,7 @@ use goodphone_server::pc;
 use goodphone_server::testkit::{body, seed, Http, Resp, TestServer};
 use serde_json::{json, Value};
 
-const ROUTES: [&str; 71] = [
+const ROUTES: [&str; 72] = [
     "POST /login",
     "POST /login/wait",
     "POST /logout",
@@ -20,6 +20,7 @@ const ROUTES: [&str; 71] = [
     "POST /batches/{batch_id}/confirm",
     "POST /batches/{batch_id}/reject",
     "POST /batches/{batch_id}/carrier",
+    "POST /batches/{batch_id}/pk-done",
     "POST /units/{unit_id}/remove",
     "PATCH /units/{unit_id}",
     "POST /units/{unit_id}/model",
@@ -221,7 +222,7 @@ fn every_pc_route_guards_in_order() {
             checked += 1;
         }
     }
-    assert_eq!(checked, 2 * 29);
+    assert_eq!(checked, 2 * 30);
 }
 
 /// 직원 세션이 되는 주소(약속 3-1·4-2): 세션·나가기·로그인 둘과 판매 읽기 넷(바뀐 것은 화면 U2).

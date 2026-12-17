@@ -23,7 +23,7 @@ fn sorted(list: &[&str]) -> Vec<String> {
     v
 }
 
-const ROW_KEYS: [&str; 17] = [
+const ROW_KEYS: [&str; 20] = [
     "batch_id",
     "state",
     "place",
@@ -41,6 +41,10 @@ const ROW_KEYS: [&str; 17] = [
     "marks",
     "confirmed",
     "rejected",
+    // 화면 U3: 폰클 넣음 표시와 내 묶음.
+    "pk_done_at",
+    "pk_done_by",
+    "mine",
 ];
 
 const VIEW_EXTRA: [&str; 10] = [
@@ -374,6 +378,76 @@ fn own_batch_blocker() {
     let v = ts.pc_admin().get(&format!("/pc/api/batches/{id}")).json();
     let blockers = v["confirm_blockers"].as_array().unwrap();
     assert!(!blockers.iter().any(|b| b == "own_batch"));
+}
+
+/// 화면 U3: 내 묶음(개통실 본인이 앱으로 등록한 묶음)과 '폰클 넣음' 표시(확인한 묶음만, 같은 값이면 기록 없음).
+#[test]
+fn pk_done_mark_and_mine() {
+    let ts = TestServer::start();
+    seed_a17(&ts);
+    let own = ts.app_batch("박시험", "735190", vec![g("0000002")]);
+    let kim = ts.app_batch("김시험", "0420", vec![g("0000001")]);
+    let office = ts.pc_office("박시험");
+    let v = office.get("/pc/api/batches?state=pending").json();
+    assert_eq!(row_of(&v, &own).unwrap()["mine"], true);
+    assert_eq!(row_of(&v, &kim).unwrap()["mine"], false);
+    assert_eq!(row_of(&v, &kim).unwrap()["pk_done_at"], Value::Null);
+    let v = ts.pc_admin().get("/pc/api/batches?state=pending").json();
+    assert_eq!(row_of(&v, &own).unwrap()["mine"], false);
+    let view = office.get(&format!("/pc/api/batches/{own}")).json();
+    assert_eq!(view["mine"], true);
+
+    let path = format!("/pc/api/batches/{kim}/pk-done");
+    let r = office.post(&path, &json!({"done": true}));
+    assert_eq!(r.status, 409);
+    assert_eq!(r.code(), "bad_state");
+    let now = ts.state.clock.now_ms();
+    ts.write(|tx| arrows::apply(tx, &kim, None, Arrow::Confirm, &office_actor(), None, now))
+        .unwrap();
+    let r = office.post(&path, &json!({"done": "x"}));
+    assert_eq!(r.status, 400);
+    assert_eq!(r.json()["error"]["field"], "done");
+    let pk_events = |v: &Value| {
+        v["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|e| e["kind"] == "pk_done")
+            .cloned()
+            .collect::<Vec<Value>>()
+    };
+    ts.clock.add(1000);
+    let at = ts.state.clock.now_ms();
+    let r = office.post(&path, &json!({"done": true}));
+    assert_eq!(r.status, 200, "{}", r.code());
+    let v = r.json();
+    assert_eq!(v["pk_done_by"], "사무실(왕) 박시험");
+    assert_eq!(v["pk_done_at"], at);
+    let marks = pk_events(&v);
+    assert_eq!(marks.len(), 1);
+    assert_eq!(marks[0]["data"], json!({"done": true}));
+    assert_eq!(marks[0]["unit_id"], Value::Null);
+    let list = office.get("/pc/api/batches?state=confirmed").json();
+    assert_eq!(row_of(&list, &kim).unwrap()["pk_done_at"], at);
+    // 같은 값은 바꾸지 않고 기록도 남기지 않아요.
+    ts.clock.add(1000);
+    let v = office.post(&path, &json!({"done": true})).json();
+    assert_eq!(v["pk_done_at"], at);
+    assert_eq!(pk_events(&v).len(), 1);
+    let v = office.post(&path, &json!({"done": false})).json();
+    assert_eq!(v["pk_done_at"], Value::Null);
+    assert_eq!(v["pk_done_by"], Value::Null);
+    let marks = pk_events(&v);
+    assert_eq!(marks.len(), 2);
+    assert!(marks.iter().any(|e| e["data"] == json!({"done": false})));
+    let r = office.post(
+        &format!(
+            "/pc/api/batches/{}/pk-done",
+            goodphone_server::ids::new_uuid_v4()
+        ),
+        &json!({"done": true}),
+    );
+    assert_eq!(r.status, 404);
 }
 
 #[test]

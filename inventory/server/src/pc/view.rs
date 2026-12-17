@@ -38,7 +38,8 @@ const ROW_SELECT: &str = "
            (SELECT COUNT(*) FROM units u WHERE u.batch_id = b.batch_id AND u.deleted = 0
                AND EXISTS (SELECT 1 FROM units o WHERE o.number = u.number AND o.brand = u.brand
                            AND o.test = u.test AND o.state = 'out' AND o.deleted = 0
-                           AND o.unit_id < u.unit_id))
+                           AND o.unit_id < u.unit_id)),
+           b.reg_name, b.pk_done_at, b.pk_done_by
     FROM batches b
     JOIN places p ON p.place_id = b.place_id
     LEFT JOIN suppliers s ON s.supplier_id = b.supplier_id";
@@ -208,8 +209,8 @@ fn unit_photos(
         .collect()
 }
 
-/// `ROW_SELECT`의 한 줄 → 목록 줄.
-fn row_of(r: &Row) -> rusqlite::Result<Value> {
+/// `ROW_SELECT`의 한 줄 → 목록 줄. `mine`은 보는 사람이 사무실이고 그 묶음을 직접 올렸을 때예요(화면 U3).
+fn row_of(r: &Row, viewer: &PcSession) -> rusqlite::Result<Value> {
     let state: String = r.get(1)?;
     let supplier_id: Option<i64> = r.get(7)?;
     let supplier_name: Option<String> = r.get(8)?;
@@ -241,6 +242,8 @@ fn row_of(r: &Row) -> rusqlite::Result<Value> {
     } else {
         Value::Null
     };
+    let reg_name: String = r.get(33)?;
+    let mine = viewer.role == Role::Office && reg_name == viewer.name;
     Ok(json!({
         "batch_id": r.get::<_, String>(0)?,
         "state": state,
@@ -268,13 +271,21 @@ fn row_of(r: &Row) -> rusqlite::Result<Value> {
         },
         "confirmed": confirmed,
         "rejected": rejected,
+        "pk_done_at": r.get::<_, Option<i64>>(34)?,
+        "pk_done_by": r.get::<_, Option<String>>(35)?,
+        "mine": mine,
     }))
 }
 
 /// 묶음 목록의 한 줄(약속 2-9). 없으면 `None`.
-pub fn batch_row(conn: &Connection, batch_id: &str) -> rusqlite::Result<Option<Value>> {
+pub fn batch_row(
+    conn: &Connection,
+    batch_id: &str,
+    viewer: &PcSession,
+) -> rusqlite::Result<Option<Value>> {
     let sql = format!("{ROW_SELECT} WHERE b.batch_id = ?1 AND b.deleted = 0");
-    conn.query_row(&sql, [batch_id], row_of).optional()
+    conn.query_row(&sql, [batch_id], |r| row_of(r, viewer))
+        .optional()
 }
 
 /// [확인]이 보는 폰: `pending` 폰과 확인 전으로 나간 폰(2단계 설계 3-1).
@@ -342,7 +353,7 @@ pub fn batch_view(
     viewer: &PcSession,
     now_ms: i64,
 ) -> Result<Value, ApiError> {
-    let Some(mut row) = batch_row(conn, batch_id)? else {
+    let Some(mut row) = batch_row(conn, batch_id, viewer)? else {
         return Err(ApiError::of(Code::NotFound));
     };
     let extra = conn.query_row(
@@ -465,7 +476,12 @@ pub fn events_of_unit(conn: &Connection, unit_id: i64) -> rusqlite::Result<Vec<V
 
 /// 묶음 목록 `{pending_count, batches}`. `pending`은 모두 오래된 것부터, `confirmed`·`rejected`는 그때가
 /// `RECENT_MS` 안인 것을 최근 것부터. `pending_count`는 시험이 아닌 `pending` 묶음 수예요.
-pub fn list(conn: &Connection, state: &str, now_ms: i64) -> rusqlite::Result<Value> {
+pub fn list(
+    conn: &Connection,
+    state: &str,
+    now_ms: i64,
+    viewer: &PcSession,
+) -> rusqlite::Result<Value> {
     let since = now_ms - RECENT_MS;
     let filter = match state {
         "pending" => "b.state = 'pending' ORDER BY b.registered_at, b.received_at, b.batch_id",
@@ -482,10 +498,10 @@ pub fn list(conn: &Connection, state: &str, now_ms: i64) -> rusqlite::Result<Val
     let batches: Vec<Value> = {
         let mut stmt = conn.prepare(&sql)?;
         let rows = if state == "pending" {
-            stmt.query_map([], row_of)?
+            stmt.query_map([], |r| row_of(r, viewer))?
                 .collect::<rusqlite::Result<_>>()?
         } else {
-            stmt.query_map([since], row_of)?
+            stmt.query_map([since], |r| row_of(r, viewer))?
                 .collect::<rusqlite::Result<_>>()?
         };
         rows

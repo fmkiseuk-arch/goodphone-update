@@ -3,3 +3,8 @@
 
 CREATE INDEX batches_reg_device ON batches(reg_device_id, received_at);
 CREATE INDEX actions_actor_device ON actions(actor_device_id, received_at);
+
+-- 화면 U3: 개통실이 확인한 묶음을 폰클에 넣었다는 표시(누가·언제), 같은 거래처의 지난 입고가를 찾는 찾아보기.
+ALTER TABLE batches ADD COLUMN pk_done_at INTEGER;
+ALTER TABLE batches ADD COLUMN pk_done_by TEXT;
+CREATE INDEX batches_supplier ON batches(supplier_id, confirmed_at);

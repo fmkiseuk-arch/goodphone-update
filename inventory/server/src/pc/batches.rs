@@ -6,7 +6,7 @@ use super::input;
 use super::record::record;
 use super::view;
 use crate::error::{ApiError, Code};
-use crate::events::{COST_SET, UNIT_EDITED};
+use crate::events::{COST_SET, PK_DONE, UNIT_EDITED};
 use crate::http::scope::{drain, ApiJson, ApiResult, Out};
 use crate::intake::arrows::{self, Arrow};
 use crate::intake::body::RECEIVE_METHODS;
@@ -42,7 +42,7 @@ fn active_places(conn: &Connection) -> rusqlite::Result<Vec<Value>> {
 
 /// `GET /pc/api/batches?state=`: `state`가 없으면 `pending`, `pending`·`confirmed`·`rejected`가 아니면 400.
 pub async fn list(
-    _g: OfficeGet,
+    g: OfficeGet,
     State(st): State<St>,
     query: Result<Query<HashMap<String, String>>, QueryRejection>,
 ) -> ApiResult {
@@ -55,7 +55,11 @@ pub async fn list(
         return Err(bad());
     }
     let now = st.clock.now_ms();
-    let v = st.db.read(move |c| Ok(view::list(c, &state, now)?)).await?;
+    let viewer = g.s;
+    let v = st
+        .db
+        .read(move |c| Ok(view::list(c, &state, now, &viewer)?))
+        .await?;
     Ok(Out(v))
 }
 
@@ -207,6 +211,70 @@ pub async fn reject(
                 Some(&reason),
                 now,
             )?;
+            view::batch_view(tx, &st2.cfg, &batch_id, &viewer, now)
+        })
+        .await?;
+    Ok(Out(v))
+}
+
+/// `POST /pc/api/batches/{batch_id}/pk-done` `{done}`(화면 U3): 확인된 묶음에 '폰클 넣음' 표시를 하거나 지워요.
+/// 없음 404 → 확인 전 409 `bad_state` → `done`이 참/거짓이 아님 400 `done` → 같은 값이면 그대로(기록 없음) →
+/// 표시 `pk_done_at`·`pk_done_by` 또는 둘 다 지움 + `pk_done` 기록 → 묶음 보기.
+pub async fn pk_done(
+    g: Result<OfficeWrite, ApiError>,
+    State(st): State<St>,
+    Path(raw): Path<String>,
+    body: Body,
+) -> ApiResult {
+    let (g, body) = pass(g, body).await?;
+    let (batch_id, body) = pass(path_uuid(&raw), body).await?;
+    let v = ApiJson::read(body).await?;
+    let done = input::obj(&v)?.get("done").cloned();
+    let now = st.clock.now_ms();
+    let viewer = g.s;
+    let st2 = st.clone();
+    let v = st
+        .db
+        .write(move |tx| {
+            let found: Option<(String, Option<i64>)> = tx
+                .query_row(
+                    "SELECT state, pk_done_at FROM batches WHERE batch_id = ?1 AND deleted = 0",
+                    [&batch_id],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .optional()?;
+            let (state, at) = found.ok_or_else(|| ApiError::of(Code::NotFound))?;
+            if state != "confirmed" {
+                return Err(ApiError::of(Code::BadState));
+            }
+            let Some(Value::Bool(done)) = done else {
+                return Err(ApiError::of(Code::BadRequest).field("done"));
+            };
+            if done != at.is_some() {
+                let actor = viewer.actor();
+                if done {
+                    tx.execute(
+                        "UPDATE batches SET pk_done_at = ?2, pk_done_by = ?3 WHERE batch_id = ?1",
+                        params![batch_id, now, viewer.display],
+                    )?;
+                } else {
+                    tx.execute(
+                        "UPDATE batches SET pk_done_at = NULL, pk_done_by = NULL WHERE batch_id = ?1",
+                        [&batch_id],
+                    )?;
+                }
+                record(
+                    tx,
+                    PK_DONE,
+                    &actor,
+                    Some(batch_id.as_str()),
+                    None,
+                    None,
+                    None,
+                    &json!({ "done": done }),
+                    now,
+                )?;
+            }
             view::batch_view(tx, &st2.cfg, &batch_id, &viewer, now)
         })
         .await?;

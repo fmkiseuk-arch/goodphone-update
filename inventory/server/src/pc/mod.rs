@@ -115,6 +115,7 @@ pub fn build() -> (Router<St>, Vec<(&'static str, &'static str)>) {
         .post("/batches/{batch_id}/reject", batches::reject)
         .post("/units/{unit_id}/remove", batches::remove)
         .post("/batches/{batch_id}/carrier", batches::carrier)
+        .post("/batches/{batch_id}/pk-done", batches::pk_done)
         .patch("/batches/{batch_id}", edit::patch_batch)
         .patch("/units/{unit_id}", edit::patch_unit)
         .post("/units/{unit_id}/model", naming::name_unit)

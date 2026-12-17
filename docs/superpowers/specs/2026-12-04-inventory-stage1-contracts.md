@@ -528,6 +528,7 @@ GET /api/v1/batches/recent
 | `POST batches/{batch_id}/confirm` | `office`·`admin` | [확인](2-10) | 6-2, 7 |
 | `POST batches/{batch_id}/reject` | `office`·`admin` | [반려] `{reason}` → `pending` 폰 모두 `rejected` | 6-2 |
 | `POST batches/{batch_id}/carrier` | `office`·`admin` | 통신사 한꺼번에 `{carrier, only_unknown}` → `{updated}`. 그 묶음의 `pending`·`stock` 폰에 넣어요(`only_unknown`이면 `unknown`인 폰만) | 6-3 |
+| `POST batches/{batch_id}/pk-done` | `office`·`admin` | '폰클 넣음' 표시 `{done}` → 묶음 보기(2-9). 확인된 묶음만(아니면 409 `bad_state`), `done`이 참/거짓이 아니면 400 `done`. 지금과 같으면 그대로이고 기록도 없어요. 넣으면 `pk_done_at`·`pk_done_by`(누른 사람 표시 이름), 지우면 둘 다 `null`, 기록 `pk_done` `{done}` **[화면 U3]** | 화면 U3 |
 | `POST units/{unit_id}/remove` | `office`·`admin` | [빼기] `{reason}` → 그 폰만 `rejected`(`pending`일 때만) | 6-2 |
 | `PATCH units/{unit_id}` | `office`·`admin` | 한 대 고치기: `carrier`·`defect`·`note`·`cost`·`payment`. `pending`·`stock`일 때 돼요(확인한 뒤에도, 6-3·7장). `cost`에 숫자를 넣으면 사람이 넣은 값이 되고(`cost_auto: false`), `null`을 넣으면 입고가를 지워요(재고면 원가 대기). `payment`에 값을 넣으면 그 폰만의 결제가 되고(`payment_own: true`), `null`을 넣으면 다시 묶음의 결제를 따라가요(2-9) | 6-2, 6-3, 7 |
 | `POST units/{unit_id}/model` | `office`·`admin` | [이름 붙이기](2-11) | 6-3 |
@@ -579,7 +580,8 @@ POST /pc/api/login  {"as":"office","name":"박시험","pin":"123456"}     또는
 {"batch_id":"0b6f6f0e-…","state":"pending","place":{"place_id":3,"name":"창동"},"registered_by":"다산 김시험 · 창동","registered_at":1796360698800,"in_date":"2026-12-04",
  "supplier":{"supplier_id":4,"name":"시험거래처"},"supplier_name":null,"receive_method":"parcel","tracking_no":"TEST-0001",
  "declared_count":2,"unit_count":2,"count_reason":null,"flags":[],
- "marks":{"new_model":1,"manual":1,"carrier_unknown":1,"photos_have":1,"photos_want":2,"cost_wait":0},"confirmed":null,"rejected":null}
+ "marks":{"new_model":1,"manual":1,"carrier_unknown":1,"photos_have":1,"photos_want":2,"cost_wait":0},"confirmed":null,"rejected":null,
+ "pk_done_at":null,"pk_done_by":null,"mine":false}
 // 묶음 보기 = 목록 한 줄 + 아래
 {"payment":"여신","payment_own":false,"note":null,"place_reason":null,"received_at":1796360703000,"clock_offset_ms":-1200,"app_version":"0.1.0",
  "confirm_blockers":["model_missing","carrier_unknown"],"units":[ …폰… ],"events":[ …기록… ]}
@@ -602,6 +604,7 @@ POST /pc/api/login  {"as":"office","name":"박시험","pin":"123456"}     또는
 - `payment_set` 기록의 `data`는 `{before, after, auto}`예요. 폰의 기록이면 그 폰에 따로 넣은 값이고(`null` = 묶음을 따라감. `auto`는 늘 거짓), 묶음의 기록이면(`unit_id` 없이 `batch_id`만) 묶음의 결제예요(`auto`는 새 값이 거래처의 기본 결제에서 왔으면 참, 사람이 넣었으면 거짓). 묶음의 결제가 바뀔 때 폰마다의 기록은 남기지 않아요(2-7의 '바뀐 폰마다 하나씩'의 예외예요). 묶음의 기록은 그 묶음 폰들의 기록에 같이 보여요.
 - `cost_auto`는 그 입고가가 출고가에서 저절로 들어간 값인지예요. [확인]과 `fill-cost`가 넣으면 참, 사람이 넣으면(`PATCH units`, 원가 대기의 넣기·붙여넣기) 거짓, 입고가가 없으면 거짓이에요. `cost_set` 기록의 `data.auto`는 그 바뀜을 규칙이 했는지예요: [확인]·`fill-cost`가 넣었거나 거래처 바꿈이 지웠으면(2-7. `after`는 `null`, `reason`은 `거래처 바꿈`) 참이고, 사람이 넣거나 지웠으면 거짓이에요. 거래처 바꿈으로 지운 기록의 `actor`는 거래처를 바꾼 사람이에요.
 - `confirmed`·`rejected`는 `{by, at, reason}`이고 가장 최근의 확인·반려예요(없으면 `null`). 목록 줄에도 있어서 [최근 확인]·[최근 반려] 탭이 누가·언제를 보여 주고 그 `at`으로 줄을 세워요(2-7).
+- `pk_done_at`·`pk_done_by`는 개통실이 그 묶음을 폰클에 넣었다는 표시예요(없으면 `null`, 2-7 `pk-done`). `mine`은 보는 사람이 `office`이고 그 묶음을 직접 등록했을 때 참이에요(관리자는 늘 거짓). [다음 묶음]과 '내 묶음' 표시에 써요 **[화면 U3]**.
 
 ### 2-10. [확인] (6-2, 7)
 `POST /pc/api/batches/{batch_id}/confirm` `{}` → `{"state":"confirmed","stock_count":2,"cost_wait_count":1}`
