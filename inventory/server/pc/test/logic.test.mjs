@@ -12,7 +12,7 @@ import {
   moveStateText, moveCountText, resultText, checkKindText, checkCanDone, checkDetailText, checkUnitsText,
   unitButtons, stocktakeCountsText, stocktakePendingText, extraNowText,
   statusRows, statusSummary, updateResultText, replacesQuestion, linesToList, deviceText, importText, addressText, deviceActions, pendingDevices, waitKindText,
-  runText, runSummary, changeKindOf, changeText, GRID_COLS, gridRows, gridValue, hideItems, importAdmin,
+  runText, runSummary, changeKindOf, changeText, changeCount, GRID_COLS, gridRows, gridValue, hideItems, importAdmin,
 } from '../logic.js';
 
 test('titleFor: 확인 대기 수가 제목이 돼요', () => {
@@ -635,6 +635,16 @@ test('runText: 받기 기록 한 줄(누가 · 결과 · 걸린 시간 · 받기
   assert.equal(runText({ by: 'auto', started_at: 0, ended_at: 120000, result: 'ok', calls: 1200, failed_calls: 0 }, 0).calls, '받기 1,200 · 실패 0');
   assert.equal(runText({ by: 'auto', started_at: 0, ended_at: 120000, result: 'failed', calls: 0, failed_calls: 0 }, 0).result, '실패');
   assert.equal(runText({ by: 'auto', started_at: 0, ended_at: 120000, result: 'ok', calls: 0, failed_calls: 0 }, 0).took, '2분');
+});
+
+test('changeCount: 바뀐 것 수(외 N건 줄은 N을 더해요) · 깨진 값은 0', () => {
+  assert.equal(changeCount([]), 0);
+  assert.equal(changeCount([{ what: 'sup' }, { what: 'more', text: '외 100건' }]), 101);
+  assert.equal(changeCount([{ what: 'sup' }, { what: 'plan_fee' }]), 2);
+  assert.equal(changeCount([{ what: 'more', text: '이상한 글' }]), 0);
+  assert.equal(changeCount(null), 0);
+  assert.equal(changeCount('x'), 0);
+  assert.equal(changeCount([null, 3, { what: 'sup' }]), 1);
 });
 
 test('changeText: 달라진 것 한 줄(통신사 · 종류 글)', () => {

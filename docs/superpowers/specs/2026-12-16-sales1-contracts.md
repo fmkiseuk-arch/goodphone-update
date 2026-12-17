@@ -217,7 +217,7 @@
 | `GET sales/detail?kind=…` | 직원·개통실·관리자 | 5-6 |
 | `GET /pc/sales/img/{img}` (API 층 밖, `/pc/photos`와 같은 자리) | 직원·개통실·관리자 | 5-6 |
 | `GET sales/runs` | 개통실·관리자 | 5-2 |
-| `GET sales/changes?run=<run>` | 개통실·관리자 | 5-2 |
+| `GET sales/changes?run=<run>` | 직원·개통실·관리자 (화면 U2) | 5-2 |
 | `POST sales/fetch` | 개통실·관리자 | 5-1 |
 | `PUT sales/admin/{key}` | 관리자 | 5-2 |
 | `GET sales/source` · `PUT sales/source` | 관리자 | 이 문서 0-5 |

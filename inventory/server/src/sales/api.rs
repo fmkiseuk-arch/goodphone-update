@@ -174,7 +174,7 @@ pub async fn app_img(
 }
 
 // ---------- PC ----------
-// 판매 읽기 넷(data·admin·detail·img)은 직원도 돼요(`SalesGet`, 약속 3-1). 나머지는 지금 PC 문지기예요.
+// 판매 읽기 다섯(data·admin·detail·img, 화면 U2부터 changes)은 직원도 돼요(`SalesGet`, 약속 3-1). 나머지는 지금 PC 문지기예요.
 
 /// `GET /pc/api/sales/data`.
 pub async fn pc_data(_: SalesGet, State(st): State<St>, q: Q) -> ApiResult {
@@ -228,8 +228,8 @@ pub async fn runs(_: OfficeGet, State(st): State<St>) -> ApiResult {
     })))
 }
 
-/// `GET /pc/api/sales/changes?run=`(약속 3-3): `run`이 없으면 가장 최근 성공한 받기.
-pub async fn changes(_: OfficeGet, State(st): State<St>, q: Q) -> ApiResult {
+/// `GET /pc/api/sales/changes?run=`(약속 3-3): `run`이 없으면 가장 최근 성공한 받기. 직원도 읽어요(화면 U2).
+pub async fn changes(_: SalesGet, State(st): State<St>, q: Q) -> ApiResult {
     let run = num(&query(q)?, "run")?;
     let v = st
         .db

@@ -224,8 +224,8 @@ fn every_pc_route_guards_in_order() {
     assert_eq!(checked, 2 * 29);
 }
 
-/// 직원 세션이 되는 주소(약속 3-1·4-2): 세션·나가기·로그인 둘과 판매 읽기 셋.
-const STAFF_OK: [&str; 7] = [
+/// 직원 세션이 되는 주소(약속 3-1·4-2): 세션·나가기·로그인 둘과 판매 읽기 넷(바뀐 것은 화면 U2).
+const STAFF_OK: [&str; 8] = [
     "POST /login",
     "POST /login/wait",
     "POST /logout",
@@ -233,6 +233,7 @@ const STAFF_OK: [&str; 7] = [
     "GET /sales/data",
     "GET /sales/admin",
     "GET /sales/detail",
+    "GET /sales/changes",
 ];
 
 #[test]
@@ -251,6 +252,7 @@ fn staff_cookie_forbidden_everywhere_but_sales() {
         "GET /sales/data",
         "GET /sales/admin",
         "GET /sales/detail",
+        "GET /sales/changes",
     ] {
         let (m, p) = split(route);
         let r = send(&staff, m, &fill(p, &uuid, "1"));

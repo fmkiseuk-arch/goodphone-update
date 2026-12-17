@@ -297,11 +297,11 @@ fn staff_reads_sales() {
     ] {
         assert_eq!(staff.get(&path).status, 200, "{path}");
     }
-    for path in [
-        "/pc/api/sales/runs",
-        "/pc/api/sales/changes",
-        "/pc/api/sales/source",
-    ] {
+    // 화면 U2: 직원도 '오늘 바뀐 것'을 봐요.
+    let r = staff.get("/pc/api/sales/changes");
+    assert_eq!(r.status, 200);
+    assert!(r.json()["lines"].is_array(), "{}", r.json());
+    for path in ["/pc/api/sales/runs", "/pc/api/sales/source"] {
         assert_eq!(
             code_of(&staff.get(path)),
             (403, "forbidden".to_string()),

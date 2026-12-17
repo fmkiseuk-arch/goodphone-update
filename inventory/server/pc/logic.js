@@ -836,6 +836,20 @@ const CHANGE_CAR = { SKT: 'SK', KT: 'KT', LGUPLUS: 'LG' };
 const CHANGE_WCAR = { SKB: 'SK 유선', KT: 'KT 유선', LGUPLUS: 'LG 유선', ETC: '기타 유선' };
 
 /** 달라진 것(약속 1-7) 한 줄 → { car, what, name, text }. 유선 줄의 car는 wcar예요. */
+/** 바뀐 것 수: 줄마다 1, `what:'more'` 줄은 글 '외 N건'의 N(못 읽으면 0). 배열이 아니면 0. */
+export function changeCount(lines) {
+  if (!Array.isArray(lines)) return 0;
+  let n = 0;
+  for (const l of lines) {
+    if (!l || typeof l !== 'object') continue;
+    if (l.what === 'more') {
+      const m = String(l.text ?? '').match(/^외 (\d+)건$/);
+      n += m ? Number(m[1]) : 0;
+    } else n += 1;
+  }
+  return n;
+}
+
 export function changeText(line) {
   const what = line.what;
   const car = what === 'more' ? ''
