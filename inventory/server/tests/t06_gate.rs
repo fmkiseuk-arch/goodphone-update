@@ -3,6 +3,7 @@
 //! `hello`가 보내는 칸, 공개 주소의 꼴, 앱 버전·쓰기 멈춤(`Gate`·`GateRead`).
 //! 켜자마자 첫 `hello`가 나가서, 가짜 입구를 먼저 만들어 `Opts.door`로 넘겨요. 시험 값은 모두 지어낸 것이에요.
 
+use axum::body::Body;
 use axum::routing::{get, post};
 use axum::Router;
 use goodphone_server::clock::TestClock;
@@ -10,8 +11,10 @@ use goodphone_server::config::{ServerConfig, Timing};
 use goodphone_server::db::settings::{self, rotate_epoch};
 use goodphone_server::door::fake::{FakeDoor, FakeMode, Seen};
 use goodphone_server::door::DoorState;
+use goodphone_server::error::ApiError;
 use goodphone_server::http::gate::{Gate, GateRead};
-use goodphone_server::http::scope::Out;
+use goodphone_server::http::scope::{drain, Out};
+use goodphone_server::limits::DRAIN_MAX;
 use goodphone_server::jobs::{self, public_url_ok, HelloOutcome};
 use goodphone_server::testkit::{Http, Opts, Resp, TestServer, DOOR_KEY, T0};
 use serde_json::{json, Value};
@@ -563,14 +566,31 @@ async fn gated_ok() -> Out {
     Out(json!({"ok": true}))
 }
 
+/// 본문을 받는 서버 처리기처럼 `Result<Gate, _>`로 받아, 본문을 읽어 버린 뒤 거절이면 그 오류예요.
+async fn gated_body(gate: Result<Gate, ApiError>, body: Body) -> Result<Out, ApiError> {
+    drain(body, DRAIN_MAX).await;
+    gate.map(|_| Out(json!({"ok": true})))
+}
+
+/// `GateRead` 쪽도 같아요.
+async fn gated_read_body(gate: Result<GateRead, ApiError>, body: Body) -> Result<Out, ApiError> {
+    drain(body, DRAIN_MAX).await;
+    gate.map(|_| Out(json!({"ok": true})))
+}
+
 /// `Gate`·`GateRead`를 첫 인자로 받는 시험용 처리기를 서버의 런타임에서 빈 포트로 띄워요.
 fn serve_gated(ts: &TestServer) -> Http {
+    Http::new(&serve_gated_base(ts))
+}
+
+/// `serve_gated`의 주소(`http://127.0.0.1:<포트>`).
+fn serve_gated_base(ts: &TestServer) -> String {
     let app: Router = Router::new()
         .route(
             "/write",
-            get(|_: Gate| gated_ok()).post(|_: Gate| gated_ok()),
+            get(|_: Gate| gated_ok()).post(gated_body),
         )
-        .route("/read", post(|_: GateRead| gated_ok()))
+        .route("/read", post(gated_read_body))
         .with_state(ts.state.clone());
     let base = ts.run(async move {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -578,7 +598,23 @@ fn serve_gated(ts: &TestServer) -> Http {
         tokio::spawn(async move { axum::serve(listener, app).await });
         format!("http://{addr}")
     });
-    Http::new(&base)
+    base
+}
+
+#[test]
+fn gated_answers_come_after_reading_the_body() {
+    // 본문을 받는 서버 처리기처럼 거절이어도 본문을 읽어 버린 뒤에 답해요. 본문을 남긴 채 답하고 닫으면
+    // 연결이 끊겨(RST) 손님은 답 대신 연결 오류를 받아요(윈도우는 작은 본문이어도 그래요).
+    let big = vec![b'x'; 4_000_000];
+    let ts = TestServer::start();
+    let http = serve_gated(&ts);
+    let old = http.with_version(Some("0.0.9"));
+    for path in ["/write", "/read"] {
+        assert_api_error(&old.post_raw(path, &big), 403, "app_too_old");
+    }
+    assert_eq!(http.post_raw("/write", &big).status, 200);
+    ts.state.mode.set_moving(true);
+    assert_api_error(&http.post_raw("/write", &big), 503, "moving");
 }
 
 #[test]
