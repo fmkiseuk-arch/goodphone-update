@@ -212,12 +212,14 @@ a.row-link:hover, a.row-link:focus-visible { color: var(--primary); text-decorat
 .list-filter .row { margin: 0; gap: 6px; }
 .lf-custom { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 .list-total { font-weight: 600; margin: 0 0 8px; }
+.list-filter select { max-width: 260px; }
 .bulk { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 10px 0; }
 textarea.copy { font-family: ui-monospace, "Cascadia Mono", Consolas, monospace; }
 ul.events { padding-left: 20px; color: var(--muted); }
 ul.events li { margin: 2px 0; }
 .cost-group { border-bottom: 1px solid var(--line); padding: 8px 0; }
 .cost-group h3 { font-size: 15px; margin: 4px 0; }
+.cost-meta { display: flex; flex-wrap: wrap; gap: 4px 10px; margin: 2px 0; font-size: 13px; color: var(--muted); }
 .numbers { font-family: ui-monospace, "Cascadia Mono", Consolas, monospace; margin: 4px 0; }
 .lookup-unit { border: 1px solid var(--line); border-radius: 8px; padding: 8px 12px; margin: 8px 0; }
 table.facts th { width: 120px; }

@@ -541,6 +541,38 @@ async function main() {
       check(price === 500000, `새 모델 출고가가 ${price}예요`);
     }
 
+    step = '9-1c. 원가 대기: 거래처·입고일·모델로 합친 무리 · 묶음 링크 · 넣은 무리만 빼기';
+    {
+      // 기대 수: 거래처도 모델도 없는 원가 대기 폰(넣은 긴 목록 중 9-1b가 이름 붙인 하나는 따로 무리예요).
+      const loose = await page.evaluate(async () => {
+        const r = await fetch('/pc/api/cost-wait', { cache: 'no-store' });
+        const units = [];
+        for (const g of (await r.json()).groups) {
+          if (!g.supplier && !g.model) units.push(...g.units.map(u => g.in_date));
+        }
+        return { n: units.length, dates: [...new Set(units)] };
+      });
+      check(loose.dates.length === 1 && loose.n > 5, `거래처·모델 없는 원가 대기가 ${loose.n}대 · 날짜 ${loose.dates.length}개예요`);
+      const n = loose.n;
+      await page.getByRole('link', { name: '원가 대기', exact: true }).click();
+      const group = page.locator('section.cost-group', { hasText: `거래처 없음 · ${loose.dates[0]} · 모델 없음 · ${n}대` });
+      await group.waitFor();
+      check((await group.count()) === 1, '거래처·모델 없는 무리가 하나로 합쳐지지 않았어요');
+      check((await group.locator('p.cost-meta a').count()) === 5, '묶음 링크가 5개가 아니에요');
+      check((await group.locator('p.cost-meta').innerText()).includes('외 '), "묶음 링크 뒤 '외 ○묶음'이 없어요");
+      await shot(page, 'cost-groups');
+      const head = page.locator('.view-body h2').first();
+      const before = Number(((await head.innerText()).match(/(\d+)대/) || [])[1]);
+      await head.evaluate(e => { e.__gp_old = true; });
+      await group.locator('input.money').fill('1000');
+      await group.getByRole('button', { name: '넣기', exact: true }).click();
+      await page.getByText(`${n}대에 넣었어요`, { exact: true }).waitFor();
+      await group.waitFor({ state: 'detached' });
+      check(await head.evaluate(e => e.__gp_old === true), '원가 대기 화면을 다시 그렸어요');
+      const after = Number(((await head.innerText()).match(/(\d+)대/) || [])[1]);
+      check(after === before - n, `원가 대기 숫자가 ${before} → ${after}예요(${n}만큼 줄어야 해요)`);
+    }
+
     step = '9-2. 기기 [거절]은 먼저 묻고, 거절된 줄은 [해제]';
     const waiting = await openPage(browser, errors);
     await officeLogin(waiting.page, base);

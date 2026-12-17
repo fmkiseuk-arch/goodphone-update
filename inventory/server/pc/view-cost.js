@@ -1,7 +1,12 @@
-// 원가 대기: 무리(묶음 × 모델)마다 입고가를 한 번에 넣고, 엑셀에서 '일련번호 ⇥ 입고가'를 붙여 넣어요.
+// 원가 대기: 무리(거래처 × 입고일 × 모델, 화면 U3)마다 입고가를 한 번에 넣고, 엑셀에서 '일련번호 ⇥ 입고가'를 붙여
+// 넣어요. 무리 하나에 넣으면 그 무리만 빼고 숫자를 줄여요(화면을 다시 그리지 않아 쓰던 자리가 그대로예요).
 import { api } from './api.js';
 import { h, clear, toast } from './dom.js';
 import { fmtWon, parseMoney, modelText, carrierText } from './logic.js';
+import { mergeCostGroups } from './intake-extra.js';
+
+/** 무리의 묶음 링크는 5개까지 보여요. */
+const LINKS = 5;
 
 /** 원가 대기 화면(VIEWS.cost). */
 export async function renderCost(root, ctx) {
@@ -15,23 +20,41 @@ export async function renderCost(root, ctx) {
     }
   };
 
-  const groups = (r.groups || []).map((g, i) => {
+  let total = r.total;
+  const head = h('h2', {}, `원가 대기 ${total}대`);
+  const groups = mergeCostGroups(r.groups).map((g, i) => {
     const id = `cost-g${i}`;
     const input = h('input', { id, type: 'text', inputmode: 'numeric', autocomplete: 'off', class: 'money' });
+    let section = null;
+    let busy = false;
     const put = async () => {
+      if (busy) return;
       const cost = parseMoney(input.value);
       if (cost === null || Number.isNaN(cost)) {
         toast('입고가는 숫자로 넣어 주세요');
         return;
       }
+      busy = true;
+      let a;
       try {
-        const a = await api('POST', '/cost-wait/apply', { unit_ids: g.units.map(u => u.unit_id), cost });
-        const skipped = (a.skipped || []).length;
-        toast(`${a.updated}대에 넣었어요${skipped ? ` · 건너뜀 ${skipped}대` : ''}`);
+        a = await api('POST', '/cost-wait/apply', { unit_ids: g.units.map(u => u.unit_id), cost });
       } catch (e) {
         toast(e.message);
+        busy = false;
+        return;
       }
-      await redraw();
+      const skipped = (a.skipped || []).length;
+      toast(`${a.updated}대에 넣었어요${skipped ? ` · 건너뜀 ${skipped}대` : ''}`);
+      // 넣은 폰도 건너뛴 폰(이미 값이 있음·반려)도 이제 원가 대기가 아니라 무리째 빼요. 다음 무리 칸에 초점을 줘요.
+      const all = [...root.querySelectorAll('section.cost-group')];
+      const k = all.indexOf(section);
+      const next = all[k + 1] || all[k - 1] || null;
+      section.remove();
+      total = Math.max(0, total - g.units.length);
+      head.textContent = `원가 대기 ${total}대`;
+      if (next) next.querySelector('input.money').focus();
+      else head.after(h('p', { class: 'empty' }, '원가 대기 폰이 없어요'));
+      ctx.refreshTitle();
     };
     input.addEventListener('keydown', ev => {
       if (ev.key === 'Enter') {
@@ -40,15 +63,30 @@ export async function renderCost(root, ctx) {
       }
     });
     const supplier = g.supplier ? g.supplier.name : '거래처 없음';
-    return h('section', { class: 'cost-group' },
+    const price = g.model && g.model.release_price !== null && g.model.release_price !== undefined
+      ? g.model.release_price : null;
+    const links = g.batch_ids.slice(0, LINKS).map((b, k) => h('a', { href: `#batch/${b}` }, `묶음 ${k + 1}`));
+    const more = g.batch_ids.length > LINKS ? h('span', {}, `외 ${g.batch_ids.length - LINKS}묶음`) : null;
+    section = h('section', { class: 'cost-group' },
       h('h3', {}, `${supplier} · ${g.in_date} · ${modelText(g.model)} · ${g.units.length}대`),
+      h('p', { class: 'cost-meta' }, price !== null ? h('span', {}, `출고가 ${fmtWon(price)}`) : null, links, more),
       h('p', { class: 'numbers' }, g.units.map(u => `${u.number} (${carrierText(u.carrier)})`).join(', ')),
       h('div', { class: 'row' },
         h('label', { for: id, class: 'inline' }, '입고가'), input,
+        price !== null ? h('button', {
+          type: 'button',
+          on: {
+            click: () => {
+              input.value = String(price);
+              input.focus();
+            },
+          },
+        }, '출고가로') : null,
         h('button', { type: 'button', class: 'primary', on: { click: put } }, '넣기')));
+    return section;
   });
 
-  root.append(h('h2', {}, `원가 대기 ${r.total}대`));
+  root.append(head);
   if (groups.length) root.append(...groups);
   else root.append(h('p', { class: 'empty' }, '원가 대기 폰이 없어요'));
 
