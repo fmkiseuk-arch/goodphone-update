@@ -88,6 +88,21 @@ export function confirmOnce(text) {
   return ask(text, '1');
 }
 
+/** 두 갈래로 물어요: [yes]면 참, [no]나 뒤로 가기면 거짓(지우지 않는 쪽을 `no`에 둬요). 물은 뒤 단추 글은 [확인]·[취소]로 돌아와요. */
+export async function choose(text, yes, no) {
+  const ok = $('btn-confirm-ok');
+  const cancel = $('btn-confirm-cancel');
+  const before = [ok.textContent, cancel.textContent];
+  ok.textContent = yes;
+  cancel.textContent = no;
+  try {
+    return await ask(text, '1');
+  } finally {
+    ok.textContent = before[0];
+    cancel.textContent = before[1];
+  }
+}
+
 const pad = (n) => String(n).padStart(2, '0');
 
 /** 한국 시간(UTC+9) `M/D HH:mm`. 폰의 시간대와 상관없어요. */

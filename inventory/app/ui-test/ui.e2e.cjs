@@ -300,6 +300,30 @@ async function main() {
     await page.locator('#inv-act .bar').getByRole('button', { name: '처음', exact: true }).click();
     await visible('inv-home');
     await doingBox.getByText('처리 2대').waitFor();
+    // 하던 처리가 있으면 큰 [찍어서 처리]가 초안을 말없이 지우지 않고 먼저 물어요(마지막 점검). [이어서 하기]는 찍기 없이 그 초안을 열어요.
+    const actScans = async () => (await calls()).filter((c) => c.name === 'inv_act_begin_scan').length;
+    const actScans0 = await actScans();
+    await button('찍어서 처리').click();
+    const keepSheet = page.locator('#confirm-sheet');
+    await keepSheet.waitFor({ state: 'visible' });
+    check((await page.locator('#confirm-text').textContent()) === '하던 처리 2대가 있어요. 지우고 새로 찍을까요?', `물음 글: ${await page.locator('#confirm-text').textContent()}`);
+    await keepSheet.getByRole('button', { name: '이어서 하기', exact: true }).click();
+    await visible('inv-act');
+    await page.locator('#act-rows article.act-row').first().waitFor();
+    check((await actScans()) === actScans0, '[이어서 하기]가 새로 찍기를 열었어요');
+    check((await page.evaluate(() => window.__fakeState.act.units.length)) === 2, '[이어서 하기]가 하던 처리를 지웠어요');
+    await page.locator('#inv-act .bar').getByRole('button', { name: '처음', exact: true }).click();
+    await visible('inv-home');
+    // [새로 찍기]면 새 초안으로 찍어요. 물음 단추 글은 원래대로(확인·취소) 돌아와요.
+    await button('찍어서 처리').click();
+    await keepSheet.getByRole('button', { name: '새로 찍기', exact: true }).click();
+    await visible('inv-act');
+    await page.locator('#act-rows article.act-row').first().waitFor();
+    check((await actScans()) === actScans0 + 1, '[새로 찍기]가 찍기를 열지 않았어요');
+    check((await page.locator('#btn-confirm-ok').textContent()) === '확인' && (await page.locator('#btn-confirm-cancel').textContent()) === '취소',
+      '물음 단추 글이 원래대로 돌아오지 않았어요');
+    await page.locator('#inv-act .bar').getByRole('button', { name: '처음', exact: true }).click();
+    await visible('inv-home');
     // 첫 화면에서 뒤로 가기 기록이 남지 않아요(한 칸만): 다시 열고 [처음] 뒤 기록 길이가 처음과 같아요
     const len0 = await page.evaluate(() => history.length);
     await button('모델 찾기').click();

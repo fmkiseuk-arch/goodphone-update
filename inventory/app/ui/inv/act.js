@@ -2,7 +2,7 @@
 // 찍기 초안(inv_act_*)은 찍다가 앱이 꺼져도 이어요. 일 번호는 Rust가 만들어요(inv_new_id). 글은 늘 textContent로만 넣어요.
 import { call, scanner } from './api.js';
 import { REASONS, expectProgress, openCount, sellConfirmText, sendConfirmText } from './app-extra.js';
-import { $, confirmOnce, fill, h, say, show } from './dom.js';
+import { $, choose, confirmOnce, fill, h, say, show } from './dom.js';
 import { askPerson } from './login.js';
 
 const gp0 = () => window.gp0;
@@ -415,6 +415,22 @@ async function choosePlace() {
  * 둘 다 없으면 남은 초안을 봐요.
  */
 export async function openAct({ scan = false, units = null, expect = null } = {}) {
+  // 하던 처리(찍은 번호)가 남아 있으면 말없이 지우지 않고 먼저 물어요. [이어서 하기]·뒤로 가기는 그 초안을 열어요.
+  if (scan || units) {
+    let kept = 0;
+    try {
+      const cur = await call('inv_act_draft');
+      kept = cur && Array.isArray(cur.units) ? cur.units.length : 0;
+    } catch {
+      kept = 0;
+    }
+    if (kept) {
+      const fresh = units
+        ? await choose(`하던 처리 ${kept}대가 있어요. 지우고 이 번호로 새로 할까요?`, '새로 하기', '이어서 하기')
+        : await choose(`하던 처리 ${kept}대가 있어요. 지우고 새로 찍을까요?`, '새로 찍기', '이어서 하기');
+      if (!fresh) return openAct();
+    }
+  }
   show('inv-act');
   doneAny = false;
   say($('act-msg'), '');
