@@ -38,13 +38,16 @@ const app = {
   signedIn() {
     return !!(app.status && app.status.signed_in);
   },
+  /** 첫 화면([처음]·폰 뒤로 가기): 열린 시트는 취소로 닫고, 초안은 그대로 둬요. 하던 일 수를 새로 받아요. */
   goHome() {
+    closeSheets();
     if (!app.signedIn()) {
       showLogin();
       return;
     }
     show('inv-home');
     renderHome(app.status);
+    app.refresh().catch(() => {});
   },
   async loggedIn() {
     await app.refresh();
@@ -70,6 +73,8 @@ const app = {
   intake: () => startIntake(),
   /** [찍어서 처리]: 바로 찍어요. */
   act: () => openAct({ scan: true }),
+  /** 하던 일의 [이어 하기]: 남은 처리 초안을 봐요. */
+  actResume: () => openAct(),
   moves: () => openMoves(),
   stock: () => openStock(),
   consult: () => openConsult(),
@@ -81,6 +86,12 @@ const app = {
   /** 보내기 대기의 [고치기]로 초안이 된 묶음을 2/3으로 열어요. */
   openDraft: (d) => openStep2(d),
 };
+
+/** 이름 넣기·두 번 확인 시트가 열려 있으면 [취소]로 닫아요(기다리던 쪽은 취소로 받아요). */
+function closeSheets() {
+  if (!$('person-sheet').hidden) $('btn-person-cancel').click();
+  if (!$('confirm-sheet').hidden) $('btn-confirm-cancel').click();
+}
 
 /**
  * 개인 폰에서 열쇠가 없어졌어요(관리자가 PC에서 이 폰을 해제하는 등, 401): 재고 화면에 있으면 로그인 화면으로 가요.
@@ -106,6 +117,8 @@ function wire() {
   initLookup(app);
   initSettings(app);
   for (const b of document.querySelectorAll('main[id^="inv-"] .back')) b.addEventListener('click', () => app.goHome());
+  // 폰 뒤로 가기(화면 U4): 기록은 첫 화면 위에 한 칸이라 늘 첫 화면으로 와요(앱이 닫히지 않아요).
+  window.addEventListener('popstate', () => app.goHome());
   $('btn-inv-back').addEventListener('click', async () => {
     await app.refresh();
     app.goHome();

@@ -98,7 +98,7 @@
   <datalist id="dl-models"></datalist>
   <datalist id="dl-colours"></datalist>
 
-  <!-- ==== 1단계 재고(ui/inv): 로그인 · 첫 화면 · 입고 1~3 · 보내기 대기 · 번호 찾기 · 최근 입고 · 설정 ==== -->
+  <!-- ==== 1단계 재고(ui/inv): 로그인 · 첫 화면 · 입고 1~3 · 보내기 대기 · 번호 찾기 · 최근 입고 · 설정. 화면마다 맨 아래에 붙는 띠(.bar: 주 단추 · [처음]) ==== -->
   <main id="inv-login" hidden>
     <h1>굳폰 재고</h1>
     <p class="lead">출퇴근 앱의 이름과 비밀번호로 로그인해요.</p>
@@ -109,28 +109,35 @@
     <button id="btn-login-stage0" class="big">그냥 찍기(0단계 시험)</button>
   </main>
 
+  <!-- 첫 화면(화면 U4, 설계 5-6): 근무 줄 → 할 일 띠 → 하던 일 → [찍어서 처리] → 2열 타일 → 설정 · 최근 입고. 390×800에서 한 화면이에요. -->
   <main id="inv-home" hidden>
-    <h1>굳폰 재고</h1>
-    <p id="home-work" class="work-line"></p>
+    <header class="home-top">
+      <h1>굳폰 재고</h1>
+      <p id="home-work" class="home-work"></p>
+    </header>
     <p id="home-update" class="notice" hidden>앱을 업데이트해 주세요</p>
-    <button id="btn-intake" class="big primary">입고</button>
-    <button id="btn-act" class="big">찍어서 처리</button>
-    <button id="btn-moves" class="big">받을 이동</button>
-    <button id="btn-stocktake" class="big">재고조사</button>
-    <button id="btn-stock" class="big">모델 찾기</button>
-    <button id="btn-consult" class="big">상담</button>
-    <button id="btn-lookup" class="big">번호 찾기</button>
-    <button id="btn-recent" class="big">우리 매장 최근 입고</button>
-    <button id="btn-outbox" class="big">보내기 대기 0건</button>
-    <div class="row-buttons">
-      <button id="btn-stage0">그냥 찍기(0단계 시험)</button>
-      <button id="btn-settings">설정</button>
+    <section class="todo" aria-label="할 일">
+      <span class="todo-k">할 일</span>
+      <div class="todo-row">
+        <button id="btn-home-moves" class="todo-btn">받을 이동</button>
+        <button id="btn-outbox" class="todo-btn">보내기 대기 0건</button>
+      </div>
+    </section>
+    <section id="home-doing" class="doing" aria-label="하던 일" hidden></section>
+    <button id="btn-act" class="big primary act-big">찍어서 처리</button>
+    <div class="tiles">
+      <button id="btn-intake" class="tile">입고</button>
+      <button id="btn-moves" class="tile">받을 이동<span id="home-moves-badge" class="badge"></span></button>
+      <button id="btn-stocktake" class="tile">재고조사</button>
+      <button id="btn-stock" class="tile">모델 찾기</button>
+      <button id="btn-consult" class="tile">상담</button>
+      <button id="btn-lookup" class="tile">번호 찾기</button>
     </div>
+    <p class="home-small"><button id="btn-settings" class="link">설정</button><span aria-hidden="true">·</span><button id="btn-recent" class="link">최근 입고</button></p>
     <p id="home-msg" class="error small" hidden></p>
   </main>
 
   <main id="inv-intake1" hidden>
-    <button class="link back">← 첫 화면</button>
     <h1>입고 1/3</h1>
     <label class="field">거래처<select id="in-supplier"></select></label>
     <button id="btn-supplier-other" class="link">목록에 없어요</button>
@@ -149,12 +156,11 @@
     <label class="field">비고<input id="in-note" maxlength="200" autocomplete="off"></label>
     <label class="field">통신사<select id="in-carrier"></select></label>
     <p id="intake1-msg" class="error small" hidden></p>
-    <button id="btn-scan" class="big primary">찍기</button>
     <button id="btn-intake-drop" class="link">이 입고 버리기</button>
+    <div class="bar"><button id="btn-scan" class="big primary">찍기</button><button class="back">처음</button></div>
   </main>
 
   <main id="inv-intake2" hidden>
-    <button class="link back">← 첫 화면</button>
     <h1>입고 2/3</h1>
     <p id="check-line" class="small"></p>
     <p id="carrier-line" class="small"></p>
@@ -173,7 +179,7 @@
     <label class="field" id="count-reason-box" hidden>대수가 다른 사유<input id="in-count-reason" maxlength="200" autocomplete="off"></label>
     <p id="intake2-msg" class="error small" hidden></p>
     <section id="intake-phones"></section>
-    <button id="btn-to-register" class="big primary">등록 단계로</button>
+    <div class="bar"><button id="btn-to-register" class="big primary">등록 단계로</button><button class="back">처음</button></div>
   </main>
 
   <main id="inv-intake3" hidden>
@@ -190,19 +196,19 @@
       <p id="kakao-msg" class="small muted" hidden></p>
       <button id="btn-done-home" class="big">첫 화면으로</button>
     </div>
+    <div class="bar"><button class="back">처음</button></div>
   </main>
 
   <main id="inv-outbox" hidden>
-    <button class="link back">← 첫 화면</button>
     <h1>보내기 대기</h1>
     <p id="outbox-msg" class="error small" hidden></p>
     <section id="outbox-list"></section>
     <p id="outbox-unreadable" class="error small" hidden></p>
+    <div class="bar"><button class="back">처음</button></div>
   </main>
 
   <!-- 2단계 [찍어서 처리]: 찍은 번호를 서버가 알려 준 할 일 줄로 묶어 보여요(ui/inv/act.js) -->
   <main id="inv-act" hidden>
-    <button class="link back">← 처음으로</button>
     <h1>찍어서 처리</h1>
     <p id="act-head" class="work-line"></p>
     <button id="btn-act-place" class="link" hidden>매장이 달라요</button>
@@ -210,21 +216,20 @@
     <p id="act-note" class="notice" hidden></p>
     <p id="act-msg" class="small" hidden></p>
     <section id="act-rows"></section>
-    <button id="btn-act-more" class="big">더 찍기</button>
+    <div class="bar"><button id="btn-act-more" class="big primary">더 찍기</button><button class="back">처음</button></div>
   </main>
 
   <!-- 2단계 받을 이동(ui/inv/moves.js) -->
   <main id="inv-moves" hidden>
-    <button class="link back">← 첫 화면</button>
     <h1>받을 이동</h1>
     <p id="moves-note" class="notice" hidden></p>
     <p id="moves-msg" class="small" hidden></p>
     <section id="moves-list"></section>
+    <div class="bar"><button class="back">처음</button></div>
   </main>
 
   <!-- 2단계 재고조사(ui/inv/stocktake.js) -->
   <main id="inv-stocktake" hidden>
-    <button class="link back">← 첫 화면</button>
     <h1>재고조사</h1>
     <label class="field">위치<select id="stocktake-place"></select></label>
     <label class="field">거래처로 좁히기<select id="stocktake-supplier"></select></label>
@@ -236,28 +241,27 @@
     </div>
     <p id="stocktake-msg" class="small" hidden></p>
     <section id="stocktake-result"></section>
+    <div class="bar"><button class="back">처음</button></div>
   </main>
 
   <!-- 2단계 모델 찾기(ui/inv/stock.js) -->
   <main id="inv-stock" hidden>
-    <button class="link back">← 첫 화면</button>
     <h1>모델 찾기</h1>
     <label class="field">모델(예: 17 256, A17 그레이)<input id="stock-q" autocomplete="off" maxlength="60"></label>
     <button id="btn-stock-go" class="big primary">찾기</button>
     <p id="stock-msg" class="small" hidden></p>
     <section id="stock-list"></section>
+    <div class="bar"><button class="back">처음</button></div>
   </main>
 
   <!-- 판매 ① 상담(ui/inv/consult.js) -->
   <main id="inv-consult" hidden>
-    <button class="link back">← 첫 화면</button>
     <h1>상담</h1>
     <div id="consult-root"></div>
-    <div id="consult-band" class="cs-band" role="status" hidden></div>
+    <div class="bar"><div id="consult-band" class="cs-band" role="status" hidden></div><button class="back">처음</button></div>
   </main>
 
   <main id="inv-lookup" hidden>
-    <button class="link back">← 첫 화면</button>
     <h1>번호 찾기</h1>
     <label class="field">번호(한 줄에 하나)<textarea id="lookup-text" rows="3" autocomplete="off"></textarea></label>
     <div class="row-buttons">
@@ -266,18 +270,18 @@
     </div>
     <p id="lookup-msg" class="error small" hidden></p>
     <section id="lookup-results"></section>
+    <div class="bar"><button class="back">처음</button></div>
   </main>
 
   <main id="inv-recent" hidden>
-    <button class="link back">← 첫 화면</button>
     <h1>우리 매장 최근 입고</h1>
     <p id="recent-place" class="small muted"></p>
     <p id="recent-msg" class="error small" hidden></p>
     <section id="recent-list"></section>
+    <div class="bar"><button class="back">처음</button></div>
   </main>
 
   <main id="inv-settings" hidden>
-    <button class="link back">← 첫 화면</button>
     <h1>설정</h1>
     <div class="card">
       <div><span class="k">서버 주소</span> <span id="set-address"></span></div>
@@ -297,8 +301,13 @@
       <p id="logout-msg" class="error small" hidden></p>
       <button id="btn-logout-force" hidden>그래도 로그아웃(입고를 버려요)</button>
     </div>
+    <div class="card">
+      <div><span class="k">시험</span> <span class="small muted">0단계(서버 없이 찍어 보기)</span></div>
+      <button id="btn-stage0">그냥 찍기(0단계 시험)</button>
+    </div>
     <p class="small muted">판 번호 <span id="set-version"></span></p>
     <p id="set-resent" class="small muted"></p>
+    <div class="bar"><button class="back">처음</button></div>
   </main>
 
   <!-- 공용 폰: 이 입고를 [등록]할 사람(askPerson) -->

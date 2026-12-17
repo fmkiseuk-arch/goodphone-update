@@ -1,4 +1,5 @@
 // 화면 조각 만들기. 글은 늘 textContent로만 넣어요(HTML로 넣지 않아요: 서버·거래처·바코드 글에 < 같은 글자가 있어도 글자 그대로).
+import { navStep } from './app-extra.js';
 
 export const $ = (id) => document.getElementById(id);
 
@@ -35,10 +36,17 @@ export function say(el, text, kind = 'error') {
   el.classList.toggle('msg-wait', kind === 'wait');
 }
 
-/** 화면 하나만 보여요(0단계 화면도 가려요). */
+/**
+ * 화면 하나만 보여요(0단계 화면도 가려요). 폰 뒤로 가기가 첫 화면으로 오게 기록을 한 칸만 둬요(화면 U4):
+ * 다른 화면은 첫 화면 위에 한 칸(push, 이미 있으면 replace), 첫 화면으로 갈 때는 그 칸을 걷어요(back → popstate는 main.js).
+ */
 export function show(id) {
   for (const m of document.querySelectorAll('main')) m.hidden = m.id !== id;
   window.scrollTo(0, 0);
+  const step = navStep(history.state && history.state.s, id);
+  if (step === 'push') history.pushState({ s: id }, '');
+  else if (step === 'replace') history.replaceState({ s: id }, '');
+  else if (step === 'back') history.back();
 }
 
 /** 지금 보이는 화면의 id. */

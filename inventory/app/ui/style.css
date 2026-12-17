@@ -1,12 +1,26 @@
 :root {
-  --bg: #f4f6fa;
-  --card: #ffffff;
-  --text: #17202e;
-  --muted: #5b6577;
-  --primary: #105ed6;
-  --primary-text: #ffffff;
-  --error: #c62828;
-  --line: #d9dee8;
+  /* PC 견본 모양 체계(설계 5-0)와 같은 이름·값이에요. 예전 이름(--text·--error·--primary-text)은 그 값을 가리켜요. */
+  --ink: #0f172a;
+  --muted: #64748b;
+  --line: #e2e7ee;
+  --bg: #f5f7fa;
+  --card: #fff;
+  --soft: #f1f5f9;
+  --primary: #1a56db;
+  --primary-press: #1648b8;
+  --primary-soft: #eef4ff;
+  --ok: #0e7a4f;
+  --ok-bg: #e7f6ef;
+  --warn-ink: #92400e;
+  --warn-bg: #fffbeb;
+  --warn-line: #f59e0b;
+  --bad: #b91c1c;
+  --bad-bg: #fef2f2;
+  --minus: #c2410c;
+  --badge: #ef4444;
+  --text: var(--ink);
+  --error: var(--bad);
+  --primary-text: #fff;
 }
 
 * { box-sizing: border-box; }
@@ -17,7 +31,7 @@ body {
   margin: 0;
   background: var(--bg);
   color: var(--text);
-  font-family: -apple-system, "Noto Sans KR", "Malgun Gothic", sans-serif;
+  font-family: "Noto Sans KR", "Malgun Gothic", "Apple SD Gothic Neo", system-ui, -apple-system, sans-serif;
   font-size: 17px;
   line-height: 1.5;
 }
@@ -61,6 +75,7 @@ button {
 }
 button.big { display: block; width: 100%; padding: 18px; font-size: 20px; font-weight: 600; }
 button.primary { background: var(--primary); color: var(--primary-text); border-color: var(--primary); }
+button.primary:active { background: var(--primary-press); border-color: var(--primary-press); }
 
 .summary { margin-bottom: 14px; }
 .count { font-size: 26px; font-weight: 700; }
@@ -228,7 +243,6 @@ button.warn { border-color: #e0a100; }
 .stocktake-group button { margin-top: 8px; }
 
 /* ---- 판매 ① [상담](ui/inv/consult.js): 한 줄로 쌓기, 맨 아래 고정 띠 자리만큼 아래 여백 ---- */
-#inv-consult { padding-bottom: calc(96px + env(safe-area-inset-bottom)); }
 .cs-head { margin: 0 0 12px; }
 .cs-asof-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .cs-asof { font-weight: 600; word-break: keep-all; }
@@ -323,19 +337,18 @@ button.toggle.on { background: var(--primary); color: var(--primary-text); borde
 .cs-btns button.primary { grid-column: 1 / -1; font-weight: 600; }
 .cs-btns #csCopied { grid-column: 1 / -1; }
 .cs-btns #csCopied:empty { display: none; }
+/* 월 합계 띠: 아래 띠(.bar) 안에서 [처음] 옆을 채워요(화면 U4). */
 .cs-band {
-  position: fixed;
-  left: 0;
-  right: 0;
-  bottom: 0;
-  z-index: 8;
-  padding: 12px 16px max(12px, env(safe-area-inset-bottom));
-  background: var(--text);
-  color: #ffffff;
-  font-size: 17px;
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: var(--ink);
+  color: #fff;
+  font-size: 16px;
   text-align: center;
   word-break: keep-all;
-  box-shadow: 0 -4px 14px rgba(23, 32, 46, 0.2);
+  overflow-wrap: anywhere;
 }
 .cs-band strong { color: #ffe27a; }
 /* 상담 정보 칸(판매 ① 3D Task 7): 단말 사진·색상 · 요금제 · 유선 · 카드. 폰 너비에서 한 줄로 쌓아요. */
@@ -384,3 +397,36 @@ button.toggle.on { background: var(--primary); color: var(--primary-text); borde
 .cs-favs li { display: flex; align-items: center; gap: 6px; padding: 8px 0; border-top: 1px solid var(--line); }
 .cs-favs li .t { flex: 1 1 auto; min-width: 0; }
 .cs-favs li button { flex: 0 0 auto; padding: 6px 10px; font-size: 14px; }
+
+/* ---- 화면 U4: 첫 화면 한 화면 · 화면마다 아래 띠 ---- */
+/* 첫 화면: 제목과 근무 줄(한 줄, 넘치면 …) */
+.home-top { margin: 0 0 10px; }
+.home-top h1 { margin: 0; font-size: 22px; }
+.home-work { margin: 2px 0 0; font-size: 16px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+/* 할 일 띠: 받을 이동 · 보내기 대기 */
+.todo { margin: 0 0 10px; padding: 8px 10px 10px; background: var(--card); border: 1px solid var(--line); border-radius: 10px; }
+.todo-k { display: block; margin: 0 0 6px; color: var(--muted); font-size: 13px; }
+.todo-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 8px; }
+button.todo-btn { min-width: 0; padding: 10px 6px; font-size: 15px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+/* 하던 일: 줄마다 [이어 하기] */
+.doing { margin: 0 0 10px; padding: 6px 10px; background: var(--warn-bg); border: 1px solid var(--warn-line); border-left-width: 4px; border-radius: 10px; }
+.doing-k { display: block; color: var(--warn-ink); font-size: 13px; }
+.doing-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 2px 0; }
+.doing-row .doing-t { min-width: 0; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.doing-row button { flex: 0 0 auto; padding: 6px 12px; font-size: 15px; }
+/* 엄지 자리의 큰 [찍어서 처리] */
+#inv-home > button.act-big { margin: 0 0 12px; padding: 20px; font-size: 22px; }
+/* 2열 타일 */
+.tiles { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 10px; margin: 0 0 8px; }
+button.tile { display: flex; align-items: center; justify-content: center; gap: 6px; min-width: 0; min-height: 64px; padding: 10px 8px; font-size: 18px; font-weight: 600; word-break: keep-all; }
+.badge { min-width: 22px; padding: 1px 7px; border-radius: 99px; background: var(--badge); color: #fff; font-size: 13px; font-weight: 700; line-height: 1.4; }
+.badge:empty { display: none; }
+/* 작은 줄: 설정 · 최근 입고 */
+.home-small { display: flex; justify-content: center; align-items: center; gap: 4px; margin: 4px 0 0; color: var(--muted); }
+.home-small button.link { display: inline; margin: 0; padding: 8px 10px; color: var(--muted); }
+/* 화면마다 맨 아래에 붙는 띠: 주 단추 · [처음] */
+.bar { position: sticky; bottom: 0; z-index: 6; display: flex; align-items: stretch; gap: 8px; margin: 16px -16px 0; padding: 10px 16px max(10px, env(safe-area-inset-bottom)); background: var(--bg); border-top: 1px solid var(--line); }
+.bar > button { margin: 0; }
+.bar > button.big { flex: 1 1 auto; width: auto; min-width: 0; padding: 14px; font-size: 19px; }
+.bar > button.back { flex: 0 0 auto; min-width: 84px; padding: 12px 16px; font-weight: 600; }
+.bar > button.back:only-child { margin-left: auto; }

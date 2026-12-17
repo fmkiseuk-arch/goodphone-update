@@ -418,6 +418,15 @@
   if (CASE === 'home') {
     fake.inv_status = () => status({ work_line: BAD, outbox: { sending: 1, needs_fix: 1, held: 0, unreadable: 0 } });
   }
+  if (CASE === 'longname') {
+    // 화면 U4: 긴 근무 줄(40자) · 보내기 대기 120건(고칠 것 있음) · 받을 이동 12건 · 하던 일 셋
+    fake.inv_status = () => status({
+      work_line: `${'가나다라마바사아자차'.repeat(3)} 김시험 · 창동창동창동`,
+      outbox: { sending: 117, needs_fix: 3, held: 0, unreadable: 0 },
+      incoming: 12,
+      doing: { intake: 12, act: 3, stocktake: 140 },
+    });
+  }
   if (CASE === 'checkfail') {
     state.draft = draft({ supplier_id: 4, carrier: 'SKT', declared_count: 2, phones: [galaxy, iphone].map((p) => ({ phone: clone(p), carrier: 'SKT', defect: false, retyped: null, shown: null })) });
     fake.inv_check = () => reject({ code: 'unreachable', message: '서버에 닿지 않아요', retry_after_s: null });

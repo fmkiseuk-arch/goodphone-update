@@ -1,0 +1,44 @@
+// 앱 화면 규칙(ui/inv/app-extra.js) 시험(node --test, 패키지 없음): 첫 화면 글 · 하던 일 · 뒤로 가기 단계.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { homeDoing, homeTodo, navStep } from '../ui/inv/app-extra.js';
+
+const FILE = join(dirname(fileURLToPath(import.meta.url)), '..', 'ui', 'inv', 'app-extra.js');
+
+test('homeTodo: 받을 이동 n건 · 보내기 대기 n건(고칠 것이 있으면 ⚠)', () => {
+  assert.deepEqual(homeTodo({ incoming: 2, outbox: { sending: 0, needs_fix: 0 } }), { moves: '받을 이동 2건', outbox: '보내기 대기 0건' });
+  assert.deepEqual(homeTodo({ incoming: 0, outbox: { sending: 1, needs_fix: 1 } }), { moves: '받을 이동 0건', outbox: '보내기 대기 2건 ⚠' });
+  // 받을 이동 수를 모르면(아직 못 물어봄) 수를 빼요
+  assert.deepEqual(homeTodo({ incoming: null }), { moves: '받을 이동', outbox: '보내기 대기 0건' });
+  assert.deepEqual(homeTodo(null), { moves: '받을 이동', outbox: '보내기 대기 0건' });
+});
+
+test('homeDoing: 재고조사·처리·입고 차례, 0이나 없으면 빼요', () => {
+  assert.deepEqual(homeDoing({ intake: null, act: 0, stocktake: 140 }), [{ key: 'stocktake', text: '재고조사 140대' }]);
+  assert.deepEqual(homeDoing({ intake: 12, act: 3, stocktake: 140 }), [
+    { key: 'stocktake', text: '재고조사 140대' },
+    { key: 'act', text: '처리 3대' },
+    { key: 'intake', text: '입고 초안 12대' },
+  ]);
+  assert.deepEqual(homeDoing({ intake: 0, act: 0, stocktake: 0 }), []);
+  assert.deepEqual(homeDoing(null), []);
+  assert.deepEqual(homeDoing(undefined), []);
+});
+
+test('navStep: 기록은 늘 한 칸(첫 화면 위에 화면 하나)', () => {
+  assert.equal(navStep(null, 'inv-act'), 'push');
+  assert.equal(navStep('inv-act', 'inv-moves'), 'replace');
+  assert.equal(navStep('inv-act', 'inv-home'), 'back');
+  assert.equal(navStep(null, 'inv-home'), 'none');
+  assert.equal(navStep(undefined, 'inv-home'), 'none');
+});
+
+test('app-extra.js는 화면·저장소·시계를 쓰지 않아요(순수 규칙)', () => {
+  const text = readFileSync(FILE, 'utf8');
+  for (const bad of ['document', 'window', 'localStorage', 'sessionStorage', 'Date.now', 'new Date()']) {
+    assert.ok(!text.includes(bad), `app-extra.js에 ${bad}`);
+  }
+});

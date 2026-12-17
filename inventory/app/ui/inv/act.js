@@ -414,9 +414,5 @@ export function initAct(a) {
     btn.disabled = false;
   });
   $('btn-act-place').addEventListener('click', choosePlace);
-  // [← 처음으로]는 초안을 비워요(첫 화면으로 가는 일은 main.js가 해요).
-  $('inv-act').querySelector('.back').addEventListener('click', () => {
-    draft = emptyDraft();
-    call('inv_act_set', { draft }).catch(() => {});
-  });
+  // [처음]·폰 뒤로 가기는 초안을 지우지 않아요(첫 화면 '하던 일'에 남아요, 화면 U4). 첫 화면으로 가는 일은 main.js가 해요.
 }

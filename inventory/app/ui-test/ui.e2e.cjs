@@ -28,6 +28,8 @@ for (const list of Object.values(SNAP.colors || {})) {
   for (const c of list) if (c[1]) c[1] = String(c[1]).replace(/\D/g, '').repeat(64).slice(0, 64);
 }
 const WAITING = '로그인하는 중이에요. 같은 매장 폰이 같이 로그인하면 차례로 해서 1분까지 걸릴 수 있어요.';
+// 화면 사진 폴더(마무리 점검): 있으면 shot(name)이 390×800 사진을 찍어요. 없으면 아무것도 안 해요.
+const SHOTS = process.env.APP_E2E_SHOTS || '';
 
 class StepError extends Error {}
 
@@ -92,6 +94,25 @@ async function main() {
       check(await page.evaluate(() => document.querySelector('main b, main img[src="x"]') === null), `${name}: 글이 HTML로 들어갔어요`);
       check(errors.length === 0, `${name}: ${errors.join(' / ')}`);
     };
+    /** 390×800 화면 사진(APP_E2E_SHOTS가 있을 때만). */
+    const shot = async (name) => {
+      if (!SHOTS) return;
+      const vp = page.viewportSize();
+      await page.setViewportSize({ width: 390, height: 800 });
+      await page.screenshot({ path: path.join(SHOTS, `app-${name}.png`) });
+      await page.setViewportSize(vp);
+    };
+    /** 요소 글이 몇 줄로 그려졌는지(글 줄의 서로 다른 top 수). */
+    const lines = (id) => page.evaluate((i) => {
+      const r = document.createRange();
+      r.selectNodeContents(document.getElementById(i));
+      return new Set([...r.getClientRects()].map((x) => Math.round(x.top))).size;
+    }, id);
+    /** 세로·가로로 화면 밖에 넘친 px. */
+    const overflow = () => page.evaluate(() => {
+      const e = document.scrollingElement;
+      return { down: e.scrollHeight - window.innerHeight, side: e.scrollWidth - window.innerWidth };
+    });
     const lastSaveBefore = (all, name) => {
       const at = all.findIndex((c) => c.name === name);
       return all.slice(0, at).filter((c) => c.name === 'inv_draft_save').pop();
@@ -212,16 +233,94 @@ async function main() {
     await button('보내기 대기 2건 ⚠').waitFor();
     await clean(step);
 
+    step = '3a. 첫 화면 한 화면(390×800)';
+    const wide0 = page.viewportSize();
+    await page.setViewportSize({ width: 390, height: 800 });
+    await open('home');
+    await visible('inv-home');
+    let over = await overflow();
+    check(over.down <= 0 && over.side <= 0, `390×800 첫 화면이 넘쳐요: ${JSON.stringify(over)}`);
+    const boxOf = (id) => page.locator(`#${id}`).boundingBox();
+    const bAct = await boxOf('btn-act');
+    const bIntake = await boxOf('btn-intake');
+    const bMoves = await boxOf('btn-moves');
+    const bLookup = await boxOf('btn-lookup');
+    const bTodo = await boxOf('btn-home-moves');
+    check(bTodo.y + bTodo.height <= bAct.y, '할 일 띠가 [찍어서 처리]보다 위가 아니에요');
+    check(bAct.y + bAct.height <= bIntake.y, '[찍어서 처리]가 타일보다 위가 아니에요');
+    check(Math.abs(bIntake.y - bMoves.y) < 1 && bIntake.x < bMoves.x, `타일이 2열이 아니에요: ${JSON.stringify([bIntake, bMoves])}`);
+    check(bLookup.y > bIntake.y, '번호 찾기 타일이 아래 줄이 아니에요');
+    check((await button('설정').isVisible()) && (await button('최근 입고').isVisible()), '작은 줄에 [설정]·[최근 입고]가 없어요');
+    check(await page.locator('#home-doing').isHidden(), '하던 일이 없는데 칸이 보여요');
+    check((await page.locator('#inv-home').getByRole('button', { name: '그냥 찍기(0단계 시험)' }).count()) === 0, '첫 화면에 0단계 단추가 남았어요');
+    await shot('home');
+    // 긴 매장 이름 · 보내기 대기 120건 · 하던 일 셋에도 가로로 밀리지 않고 띠 글이 한 줄이에요
+    await open('longname');
+    await visible('inv-home');
+    await page.locator('#home-doing').getByText('입고 초안 12대').waitFor();
+    over = await overflow();
+    check(over.side <= 0, `긴 이름에 화면이 옆으로 ${over.side}px 밀려요`);
+    for (const id of ['home-work', 'btn-home-moves', 'btn-outbox']) check((await lines(id)) === 1, `${id} 글이 한 줄이 아니에요(${await lines(id)}줄)`);
+    check((await page.locator('#btn-outbox').textContent()) === '보내기 대기 120건 ⚠', `큰 수 글: ${await page.locator('#btn-outbox').textContent()}`);
+    await shot('home-longname');
+    await page.setViewportSize(wide0);
+    await clean(step);
+
     step = '3b. 열쇠가 없어지면(401) 로그인 화면으로 · 0단계 화면은 그대로';
     await page.evaluate(() => window.__emit('inv://changed', window.__fakeStatus({ signed_in: false })));
     await visible('inv-login');
     await open('home');
     await visible('inv-home');
+    await button('설정').click();
+    await visible('inv-settings');
     await button('그냥 찍기(0단계 시험)').click();
     await visible('home');
     await page.evaluate(() => window.__emit('inv://changed', window.__fakeStatus({ signed_in: false })));
     await page.waitForTimeout(300);
     check(await page.locator('#home').isVisible(), '0단계 화면에서 로그인 화면으로 끌려갔어요');
+    await clean(step);
+
+    step = '3c. 폰 뒤로 가기·[처음]은 처리 초안을 남겨요';
+    await open('home');
+    await visible('inv-home');
+    await button('찍어서 처리').click();
+    await visible('inv-act');
+    await page.locator('#act-rows article.act-row').first().waitFor();
+    await page.goBack();
+    await visible('inv-home');
+    const doingBox = page.locator('#home-doing');
+    await doingBox.getByText('처리 2대').waitFor();
+    check((await page.evaluate(() => window.__fakeState.act.units.length)) === 2, '뒤로 가기가 처리 초안을 지웠어요');
+    await doingBox.getByRole('button', { name: '이어 하기', exact: true }).click();
+    await visible('inv-act');
+    await page.locator('#act-rows article.act-row').first().waitFor();
+    const resumed = (await calls()).filter((c) => c.name === 'inv_look').pop();
+    check(resumed && resumed.args.units.length === 2, `이어 한 처리의 번호: ${resumed && JSON.stringify(resumed.args.units)}`);
+    await shot('act');
+    await page.locator('#inv-act .bar').getByRole('button', { name: '처음', exact: true }).click();
+    await visible('inv-home');
+    await doingBox.getByText('처리 2대').waitFor();
+    // 첫 화면에서 뒤로 가기 기록이 남지 않아요(한 칸만): 다시 열고 [처음] 뒤 기록 길이가 처음과 같아요
+    const len0 = await page.evaluate(() => history.length);
+    await button('모델 찾기').click();
+    await visible('inv-stock');
+    await button('처음').click();
+    await visible('inv-home');
+    await page.waitForFunction(() => !history.state);
+    check((await page.evaluate(() => history.length)) <= len0 + 1, '화면을 열 때마다 기록이 쌓여요');
+    await clean(step);
+
+    step = '3d. 시트를 연 채 뒤로 가기 → 시트가 닫히고 첫 화면';
+    await open('act-shared');
+    await visible('inv-home');
+    await button('찍어서 처리').click();
+    await visible('inv-act');
+    await page.locator('#act-rows article.act-row[data-group="stock_here"]').getByRole('button', { name: '이름 넣고 처리', exact: true }).click();
+    await page.locator('#person-sheet').waitFor({ state: 'visible' });
+    await page.goBack();
+    await visible('inv-home');
+    await page.locator('#person-sheet').waitFor({ state: 'hidden' });
+    check((await count('inv_login')) === 0, '시트를 닫았는데 로그인했어요');
     await clean(step);
 
     step = '4. 입고 1/3 → 찍기';
@@ -341,11 +440,11 @@ async function main() {
     await clean(step);
 
     step = '9b. 최근 입고 · 보내기 대기';
-    await button('← 첫 화면').click();
-    await button('우리 매장 최근 입고').click();
+    await button('처음').click();
+    await button('최근 입고').click();
     await visible('inv-recent');
     await page.getByText(`반려 · ${BAD}사유`).waitFor();
-    await button('← 첫 화면').click();
+    await button('처음').click();
     await page.getByRole('button', { name: /^보내기 대기/ }).click();
     await visible('inv-outbox');
     await page.getByText(`${BAD}막힌 번호가 있어요`).waitFor();
