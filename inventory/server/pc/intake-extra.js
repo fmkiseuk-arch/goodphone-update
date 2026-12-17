@@ -99,6 +99,13 @@ export function lastCostOf(lastCosts, model) {
   return hit ? { cost: hit.cost, at: hit.at } : null;
 }
 
+/** 지난 입고가 글: '지난번 290,000원 (12월 3일)'(한국 날짜), 없으면 ''. */
+export function lastText(last) {
+  if (!last) return '';
+  const d = new Date(last.at + 9 * 3600 * 1000);
+  return `지난번 ${fmtWon(last.cost)} (${d.getUTCMonth() + 1}월 ${d.getUTCDate()}일)`;
+}
+
 /** [표 복사] 글: 살아 있는 폰 줄마다 '번호⇥모델명⇥색상⇥통신사⇥입고가⇥결제'(없는 칸은 빈칸), 머리 줄 없이. */
 export function copyTable(units) {
   const cell = v => (v === null || v === undefined ? '' : String(v));

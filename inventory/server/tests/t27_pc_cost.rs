@@ -286,6 +286,40 @@ fn apply_skips_and_refuses() {
     assert_eq!(datas(&ts, "cost_set").len(), 2);
 }
 
+/// 화면 U3 묶음 보기의 모델별 [넣기]는 확인 전 묶음의 빈 칸도 이 주소로 채워요(원가 대기 = 원가 없음 + 반려 아님).
+#[test]
+fn apply_fills_pending_batch() {
+    let ts = TestServer::start();
+    let (m, _) = models(&ts);
+    let wait = wait_supplier(&ts);
+    batch(
+        &ts,
+        "pending",
+        wait,
+        &[
+            ("samsung", "0000001", Some(m)),
+            ("samsung", "0000002", Some(m)),
+        ],
+        "2026-12-04",
+    );
+    sql(
+        &ts,
+        "UPDATE units SET cost = 290000 WHERE number = '0000001'",
+    );
+    let [a, b] = ["0000001", "0000002"].map(|n| unit_id(&ts, n));
+    let r = ts.pc_office("박시험").post(
+        "/pc/api/cost-wait/apply",
+        &json!({"unit_ids": [a, b], "cost": 300000}),
+    );
+    assert_eq!(r.status, 200);
+    assert_eq!(
+        r.json(),
+        json!({"updated": 1, "skipped": [{"unit_id": a, "why": "has_value"}]})
+    );
+    assert_eq!(cost_of(&ts, "0000001"), (Some(290_000), 0));
+    assert_eq!(cost_of(&ts, "0000002"), (Some(300_000), 0));
+}
+
 #[test]
 fn paste_preview_then_apply() {
     let ts = TestServer::start();

@@ -1,15 +1,18 @@
-// 묶음 보기: 머리(거래처·받은 방식·송장·결제·비고·위치) · 늘 위에 붙는 작업 줄([확인]·[반려]·요약·막힘) · 폰 표 ·
-// [번호 복사]·통신사 한꺼번에 · 기록.
+// 묶음 보기: 머리(거래처·받은 방식·송장·결제·비고·위치) · 늘 위에 붙는 작업 줄([확인]·[반려]·[다음 묶음]·요약·막힘) ·
+// 모델별 입고가 · 폰 표 · [번호 복사]·[표 복사]·통신사 한꺼번에·폰클 넣음 · 기록.
 // 칸을 바꾸면 그 칸만 서버에 보내고 답으로 다시 그려요. 폰 한 대의 답은 그 줄만 제자리에서 고쳐서, 사람이 쓰고
 // 있는 칸의 커서와 글은 그대로예요. 서버가 준 글은 모두 h(=textContent)나 value로만 넣어요.
 import { api } from './api.js';
-import { h, clear, askText, toast } from './dom.js';
+import { h, clear, askText, askYes, toast } from './dom.js';
 import {
   fmtKst, fmtWon, parseMoney, copyNumbers, confirmState, countText, markText, flagText, receiveMethodText,
   unitStateText, modelText, carrierText, eventLine, confirmDoneText, undoConfirmText,
 } from './logic.js';
 import { openNaming } from './view-naming.js';
-import { batchSummary, summaryText, costHint, bulkCarrier, REASONS } from './intake-extra.js';
+import {
+  batchSummary, summaryText, costHint, bulkCarrier, REASONS, modelGroups, lastCostOf, lastText, copyTable, nextPending,
+  pkText,
+} from './intake-extra.js';
 import { unitActionBar } from './unit-actions.js';
 
 const BATCH_STATE_TEXT = { pending: '확인 대기', confirmed: '확인', rejected: '반려' };
@@ -113,10 +116,15 @@ export async function renderBatch(root, ctx) {
   /** 위치 번호 → 이름(쓰는 위치 목록에 없으면 ''). */
   const placeName = id => ((lists.places || []).find(p => p.place_id === id) || {}).name ?? '';
 
-  // 지금 그린 작업 줄과 기록 목록(폰 한 대의 답 뒤에 그 둘만 다시 그려요).
+  // 지금 그린 작업 줄·모델별 입고가·기록 목록(폰 한 대의 답 뒤에 그 셋만 다시 그려요).
   let barEl = null;
+  let costsEl = null;
   let eventsEl = null;
   let asideGen = 0;
+  // [다음 묶음]: 그릴 때마다 확인 대기 목록을 읽어 정해요. focusNext는 [확인] 뒤 그 단추에 초점을 줄지예요.
+  let nextId = null;
+  let nextGen = 0;
+  let focusNext = false;
 
   /** 폰 한 대의 답: 그 줄만 제자리에서 고쳐요. 커서가 있는 칸은 두어서 쓰던 글과 커서가 그대로예요. 줄이 없으면 false. */
   function putUnit(r) {
@@ -144,10 +152,16 @@ export async function renderBatch(root, ctx) {
     if (gen !== asideGen || !root.isConnected || v.batch_id !== view.batch_id) return;
     view.confirm_blockers = v.confirm_blockers;
     view.events = v.events;
+    view.last_costs = v.last_costs;
     if (!barEl.contains(document.activeElement)) {
       const next = drawBar(view);
       barEl.replaceWith(next);
       barEl = next;
+    }
+    if (!costsEl.contains(document.activeElement)) {
+      const next = drawModelCosts(view);
+      costsEl.replaceWith(next);
+      costsEl = next;
     }
     const next = drawEvents(view);
     eventsEl.replaceWith(next);
@@ -393,7 +407,35 @@ export async function renderBatch(root, ctx) {
         })));
   }
 
-  /** 늘 위에 붙는 작업 줄: [확인]·[반려] · 요약(모델·통신사·입고가) · [확인]을 막는 것. */
+  /** [다음 묶음] 단추(정한 묶음이 없으면 null). */
+  function nextButton() {
+    if (nextId === null) return null;
+    const id = nextId;
+    return h('button', {
+      type: 'button', class: 'next-batch', on: { click: () => ctx.go(`#batch/${encodeURIComponent(id)}`) },
+    }, '다음 묶음');
+  }
+
+  /** 확인 대기 목록을 읽어 [다음 묶음]을 정하고 작업 줄의 자리에 넣어요(그리기를 막지 않아요). */
+  async function loadNext() {
+    const gen = ++nextGen;
+    let rows;
+    try {
+      rows = (await api('GET', '/batches?state=pending')).batches;
+    } catch {
+      return; // 다음에 그릴 때 다시 읽어요.
+    }
+    if (gen !== nextGen || !root.isConnected) return;
+    nextId = nextPending(rows, view.batch_id);
+    const slot = barEl.querySelector('.next-slot');
+    clear(slot);
+    const btn = nextButton();
+    if (btn) slot.append(btn);
+    if (focusNext && btn) btn.focus();
+    focusNext = false;
+  }
+
+  /** 늘 위에 붙는 작업 줄: [확인]·[반려]·[다음 묶음] · 요약(모델·통신사·입고가) · [확인]을 막는 것. */
   function drawBar(v) {
     const state = confirmState(v);
     const confirmBtn = h('button', {
@@ -404,6 +446,7 @@ export async function renderBatch(root, ctx) {
           try {
             const r = await api('POST', `${path}/confirm`, {});
             toast(confirmDoneText(r));
+            focusNext = true;
           } catch (e) {
             toast(e.message);
           }
@@ -426,7 +469,7 @@ export async function renderBatch(root, ctx) {
     }, '반려') : null;
     const sum = summaryText(batchSummary(v.units, ruleOf(v)));
     return h('div', { class: 'batch-bar' },
-      h('div', { class: 'row' }, confirmBtn, rejectBtn),
+      h('div', { class: 'row' }, confirmBtn, rejectBtn, h('span', { class: 'next-slot' }, nextButton())),
       h('p', { class: 'bar-sum' },
         sum.models ? h('span', { class: 'bar-models' }, sum.models) : null,
         sum.carriers ? h('span', { class: 'bar-carriers' }, sum.carriers) : null,
@@ -434,28 +477,123 @@ export async function renderBatch(root, ctx) {
       state.reasons.length ? h('ul', { class: 'blocked' }, state.reasons.map(r => h('li', {}, r))) : null);
   }
 
-  /** 표 아래 단추 줄: [번호 복사]·[목록으로] · 통신사 한꺼번에 · 관리자 되돌리기. 누를 때의 묶음(view)을 써요. */
+  /**
+   * 글을 클립보드에 넣고 `done(n)`을 알려요(n = 줄 수). 안 되면 area에 고를 수 있는 글 칸을 보여요.
+   * what은 '번호'·'표' 같은 글이에요.
+   */
+  async function copyOut(text, area, what, done) {
+    const n = text === '' ? 0 : text.split('\n').length;
+    clear(area);
+    try {
+      await navigator.clipboard.writeText(text);
+      toast(done(n));
+    } catch {
+      const ta = h('textarea', { rows: Math.min(10, Math.max(2, n)), class: 'copy', value: text });
+      ta.readOnly = true;
+      area.append(h('p', { class: 'error' }, `복사가 안 됐어요. 아래 ${what}를 직접 골라 주세요`), ta);
+      ta.select();
+    }
+  }
+
+  /**
+   * 모델별 입고가: 모델 붙은 살아 있는 폰을 모델마다 한 줄로 보여 주고, 그 모델의 빈 칸에만 한 번에 넣어요.
+   * [출고가로]·지난번 [같게]는 칸만 채워요. 반려 묶음이나 무리가 없으면 빈 상자(숨김)예요.
+   */
+  function drawModelCosts(v) {
+    const groups = v.state === 'rejected' ? [] : modelGroups(v.units);
+    if (!groups.length) return h('section', { class: 'model-costs' });
+    const area = h('div', { class: 'copy-area' });
+    const rows = groups.map((g, i) => {
+      const input = h('input', {
+        id: `mc-${i}`, type: 'text', inputmode: 'numeric', autocomplete: 'off', class: 'money',
+        'aria-label': `${modelText(g.model)} 입고가`,
+      });
+      const fill = n => {
+        input.value = String(n);
+        input.focus();
+      };
+      const price = g.model.release_price;
+      const last = lastCostOf(v.last_costs, g.model);
+      const applyBtn = h('button', {
+        type: 'button',
+        on: {
+          click: async () => {
+            if (!g.empty.length) {
+              toast('빈 입고가가 없어요');
+              return;
+            }
+            const cost = parseMoney(input.value);
+            if (cost === null || Number.isNaN(cost)) {
+              toast('입고가는 숫자로 넣어 주세요');
+              input.focus();
+              return;
+            }
+            applyBtn.disabled = true;
+            try {
+              const r = await api('POST', '/cost-wait/apply', { unit_ids: g.empty, cost });
+              const skipped = (r.skipped || []).length;
+              toast(`${r.updated}대에 넣었어요${skipped ? ` · 건너뜀 ${skipped}대` : ''}`);
+            } catch (e) {
+              toast(e.message);
+            }
+            await reload();
+            const next = root.querySelector(`#mc-${i + 1}`);
+            if (next) next.focus();
+          },
+        },
+      }, '넣기');
+      const numbersBtn = h('button', {
+        type: 'button',
+        on: {
+          click: () => copyOut(copyNumbers(g.units), area, '번호', n => `번호 ${n}개를 복사했어요`),
+        },
+      }, '번호 복사');
+      return h('div', { class: 'mc-row' },
+        h('span', { class: 'mc-name' }, `${modelText(g.model)} · ${g.units.length}대 · 빈 ${g.empty.length}`),
+        input,
+        price !== null && price !== undefined
+          ? h('button', { type: 'button', on: { click: () => fill(price) } }, '출고가로') : null,
+        last ? h('span', { class: 'mc-last' }, lastText(last)) : null,
+        last ? h('button', { type: 'button', on: { click: () => fill(last.cost) } }, '같게') : null,
+        applyBtn,
+        numbersBtn);
+    });
+    return h('section', { class: 'model-costs' }, h('h3', {}, '모델별 입고가'), rows, area);
+  }
+
+  /** 폰클 줄(확인한 묶음만): 안 넣었으면 [폰클에 넣었어요], 넣었으면 누가·언제와 [표시 지우기]. */
+  function drawPk(v) {
+    if (v.state !== 'confirmed') return null;
+    const text = pkText(v);
+    if (!text) {
+      return h('div', { class: 'row pk-row' }, h('button', {
+        type: 'button', on: { click: () => change('POST', `${path}/pk-done`, { done: true }) },
+      }, '폰클에 넣었어요'));
+    }
+    return h('div', { class: 'row pk-row' },
+      h('span', { class: 'pk-done' }, text),
+      h('button', {
+        type: 'button',
+        on: {
+          click: async () => {
+            if (!(await askYes('폰클 넣음 표시를 지울까요?'))) return;
+            await change('POST', `${path}/pk-done`, { done: false });
+          },
+        },
+      }, '표시 지우기'));
+  }
+
+  /** 표 아래 단추 줄: [번호 복사]·[표 복사]·[목록으로] · 통신사 한꺼번에 · 폰클 줄 · 관리자 되돌리기. 누를 때의 묶음(view)을 써요. */
   function drawActions(v) {
     const copyArea = h('div', { class: 'copy-area' });
     const copyBtn = h('button', {
       type: 'button',
-      on: {
-        click: async () => {
-          const text = copyNumbers(view.units);
-          const n = text === '' ? 0 : text.split('\n').length;
-          clear(copyArea);
-          try {
-            await navigator.clipboard.writeText(text);
-            toast(`번호 ${n}개를 복사했어요`);
-          } catch {
-            const ta = h('textarea', { rows: Math.min(10, Math.max(2, n)), class: 'copy', value: text });
-            ta.readOnly = true;
-            copyArea.append(h('p', { class: 'error' }, '복사가 안 됐어요. 아래 번호를 직접 골라 주세요'), ta);
-            ta.select();
-          }
-        },
-      },
+      on: { click: () => copyOut(copyNumbers(view.units), copyArea, '번호', n => `번호 ${n}개를 복사했어요`) },
     }, '번호 복사');
+    const tableBtn = h('button', {
+      type: 'button',
+      on: { click: () => copyOut(copyTable(view.units), copyArea, '표', n => `표 ${n}줄을 복사했어요`) },
+    }, '표 복사');
 
     const live = v.units.some(u => u.state === 'pending' || u.state === 'stock');
     let bulk = null;
@@ -493,10 +631,11 @@ export async function renderBatch(root, ctx) {
 
     const back = v.state === 'pending' ? '#pending' : `#${v.state}`;
     return h('div', { class: 'batch-actions' },
-      h('div', { class: 'row' }, copyBtn,
+      h('div', { class: 'row' }, copyBtn, tableBtn,
         h('button', { type: 'button', on: { click: () => ctx.go(back) } }, '목록으로')),
       copyArea,
       bulk,
+      drawPk(v),
       adminRow);
   }
 
@@ -515,9 +654,12 @@ export async function renderBatch(root, ctx) {
         ['번호', '라벨 사진', '모델', '통신사', '상태', '입고가', '비고', '손입력', ''].map(t => h('th', {}, t)))),
       h('tbody', {}, v.units.map(unitRow)));
     barEl = drawBar(v);
+    costsEl = drawModelCosts(v);
     eventsEl = drawEvents(v);
     // 넓은 표는 제 상자 안에서만 옆으로 넘겨요(390px 폰에서 페이지가 밀리지 않게).
-    root.append(drawHead(v), barEl, h('div', { class: 'scroll' }, table), drawActions(v), h('h2', {}, '기록'), eventsEl);
+    root.append(drawHead(v), barEl, costsEl, h('div', { class: 'scroll' }, table), drawActions(v), h('h2', {}, '기록'),
+      eventsEl);
+    loadNext();
   }
 
   draw(view);

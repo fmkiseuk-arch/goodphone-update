@@ -194,6 +194,17 @@ img.photo-big { max-width: 80vw; max-height: 75vh; display: block; }
 .bar-sum span + span::before { content: ' | '; color: var(--field); }
 .bar-cost { color: var(--ink); font-weight: 600; }
 .batch-bar ul.blocked { margin: 6px 0 0; }
+.next-slot:empty { display: none; }
+.batch-bar .next-slot { margin-left: auto; }
+/* 화면 U3: 모델별 입고가 상자 · 폰클 줄 */
+.model-costs { margin: 12px 0; padding: 8px 12px; border: 1px solid var(--line); border-radius: 8px; background: #fff; }
+.model-costs:empty { display: none; }
+.model-costs h3 { margin: 0 0 4px; font-size: 14px; }
+.mc-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 6px 0; }
+.mc-row + .mc-row { border-top: 1px solid var(--line); }
+.mc-name { flex: 1 1 280px; min-width: 0; overflow-wrap: anywhere; }
+.mc-last { font-size: 13px; color: var(--muted); }
+.pk-done { color: var(--ok); font-weight: 600; }
 .bulk { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 10px 0; }
 textarea.copy { font-family: ui-monospace, "Cascadia Mono", Consolas, monospace; }
 ul.events { padding-left: 20px; color: var(--muted); }

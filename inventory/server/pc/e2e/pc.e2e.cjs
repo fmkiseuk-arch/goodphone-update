@@ -293,6 +293,29 @@ async function main() {
     await naming.getByRole('button', { name: '고르기' }).click();
     await page.getByText('1대에 이름을 붙였어요', { exact: true }).waitFor();
 
+    step = '7-1. 모델별 입고가: 한 칸을 먼저 넣은 뒤 [출고가로] · [넣기]는 남은 빈 칸만';
+    {
+      const box = page.locator('section.model-costs');
+      await box.locator('.mc-row', { hasText: `${MODEL_TEXT} · 2대 · 빈 2` }).waitFor();
+      const one = await page.locator('tr', { hasText: '0000001' }).getAttribute('data-unit');
+      const two = await page.locator('tr', { hasText: '0000002' }).getAttribute('data-unit');
+      // 다른 PC가 먼저 넣은 것처럼 한 칸을 넣어요. 상자는 '빈 1'로 다시 그려져요.
+      await page.locator(`#u${one}-cost`).fill('290000');
+      await page.keyboard.press('Tab');
+      await box.locator('.mc-row', { hasText: `${MODEL_TEXT} · 2대 · 빈 1` }).waitFor();
+      await shot(page, 'batch-model-costs');
+      await box.getByRole('button', { name: '출고가로', exact: true }).click();
+      check((await page.locator('#mc-0').inputValue()) === '319000', '[출고가로]가 칸을 출고가로 채우지 않아요');
+      await page.locator('#mc-0').fill('300000');
+      await box.getByRole('button', { name: '넣기', exact: true }).click();
+      await page.getByText('1대에 넣었어요', { exact: true }).waitFor();
+      await page.waitForFunction(id => {
+        const el = document.getElementById(`u${id}-cost`);
+        return el !== null && el.value === '300000';
+      }, two);
+      check((await page.locator(`#u${one}-cost`).inputValue()) === '290000', '[넣기]가 먼저 넣은 칸을 바꿨어요');
+    }
+
     step = '8. [확인]';
     await page.waitForFunction(() => {
       const b = [...document.querySelectorAll('#app button')].find(x => x.textContent === '확인');
@@ -357,6 +380,23 @@ async function main() {
       check(box !== null && box.y >= 0 && box.y + box.height <= vh, '맨 아래로 내리면 [확인]이 안 보여요');
     }
     await page.evaluate(() => window.scrollTo(0, 0));
+    // 화면 U3: [표 복사]는 살아 있는 폰 줄마다 '번호⇥모델명⇥색상⇥통신사⇥입고가⇥결제'예요.
+    {
+      const before = await page.evaluate(() => navigator.clipboard.readText());
+      await page.locator('.batch-actions').getByRole('button', { name: '표 복사', exact: true }).click();
+      const table = await clipAfter(page, before);
+      const lines = table.split('\n');
+      check(lines.length === 2 && lines[0].startsWith('0000001\tSM-A175N_128G\t그레이\tSKT\t250000\t'),
+        `[표 복사] 글이 달라요(${lines.length}줄)`);
+    }
+    // 화면 U3: 폰클 넣음 표시.
+    await page.getByRole('button', { name: '폰클에 넣었어요', exact: true }).click();
+    {
+      const pk = page.locator('.pk-done');
+      await pk.waitFor();
+      check((await pk.innerText()).startsWith('폰클 넣음 · '), '폰클 넣음 표시 글이 달라요');
+    }
+    await page.locator('ul.events').getByText('폰클에 넣음').first().waitFor();
 
     step = '9. 모델 표';
     await page.getByRole('link', { name: '모델 표', exact: true }).click();
@@ -390,6 +430,18 @@ async function main() {
     }
     const after = await long.page.evaluate(() => window.scrollY);
     check(after === y, `새로 고침 뒤 화면이 ${y} → ${after}로 튀었어요`);
+    // 화면 U3: 묶음을 열면 작업 줄에 [다음 묶음]이 있고, 누르면 다른 묶음으로 가요.
+    {
+      await long.page.evaluate(() => window.scrollTo(0, 0));
+      await long.page.locator('table.list tbody tr').first().click();
+      await long.page.locator('.batch-bar').waitFor();
+      const first = new URL(long.page.url()).hash;
+      check(first.startsWith('#batch/'), `첫 줄을 눌러도 묶음이 열리지 않아요(${first})`);
+      const next = long.page.locator('.batch-bar').getByRole('button', { name: '다음 묶음', exact: true });
+      await next.waitFor();
+      await next.click();
+      await long.page.waitForFunction(old => location.hash.startsWith('#batch/') && location.hash !== old, first);
+    }
     await closeChecked(long.context, long.page, '긴 목록');
 
     step = '9-2. 기기 [거절]은 먼저 묻고, 거절된 줄은 [해제]';

@@ -69,6 +69,11 @@ describe('모델별 입고가', () => {
     assert.equal(X.lastCostOf(lc, null), null);
     assert.equal(X.lastCostOf(undefined, M1), null);
   });
+  test('지난 입고가 글은 한국 날짜(자정 직후도)', () => {
+    assert.equal(X.lastText({ cost: 290000, at: at(2026, 12, 3) }), '지난번 290,000원 (12월 3일)');
+    assert.equal(X.lastText({ cost: 0, at: at(2027, 1, 1, 0) }), '지난번 0원 (1월 1일)');
+    assert.equal(X.lastText(null), '');
+  });
 });
 
 describe('표 복사', () => {
