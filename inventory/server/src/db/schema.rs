@@ -4,7 +4,7 @@ use super::{settings, DbOpenError};
 use rusqlite::{Connection, Transaction, TransactionBehavior};
 
 /// 이 서버가 아는 표 버전.
-pub const SCHEMA_VERSION: i64 = 3;
+pub const SCHEMA_VERSION: i64 = 4;
 
 /// 바뀜 번호(`chg`)와 지우기 금지 트리거를 다는 표(버전 1). `meta`·`local_kv`·`backup_runs`는
 /// 바뀜 번호가 없는 표이고, `events`는 `schema_v1.sql`에 자기 트리거가 따로 있어요.
@@ -48,6 +48,8 @@ const V1_SQL: &str = include_str!("schema_v1.sql");
 const V2_SQL: &str = include_str!("schema_v2.sql");
 /// 버전 3에서 더한 판매 표(판매 ① 계획 3B).
 const V3_SQL: &str = include_str!("schema_v3.sql");
+/// 버전 4에서 더한 찾아보기(화면 U1 마지막 점검: 기기 목록의 마지막 앱 판).
+const V4_SQL: &str = include_str!("schema_v4.sql");
 /// 처음 관리 값(지어낸 최소 값, 약속 1-2). 가게 값은 PC [자료] → [파일로 넣기]로 넣어요.
 const SALES_SEED: &str = include_str!("../sales/seed.json");
 
@@ -77,7 +79,7 @@ BEGIN SELECT RAISE(ABORT, 'rows are never deleted'); END;
 
 /// 버전마다 올리는 일. `STEPS[n]`이 버전 n을 n + 1로 올려요. 뒤 버전은 더하기만 해요.
 const STEPS: [fn(&Transaction) -> rusqlite::Result<()>; SCHEMA_VERSION as usize] =
-    [to_v1, to_v2, to_v3];
+    [to_v1, to_v2, to_v3, to_v4];
 
 /// 표 버전을 이 서버의 버전까지 올려요. 더 새 버전이면 아무것도 건드리지 않고 `SchemaNewer`예요.
 /// 올리는 일은 모두 한 트랜잭션이에요(중간에 멈추면 아무것도 안 바뀌어요).
@@ -160,6 +162,17 @@ fn to_v3(tx: &Transaction) -> rusqlite::Result<()> {
     }
     tx.execute(
         "INSERT INTO local_kv(key, value, updated_at) VALUES (?1, '3', 0)
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        [FULL_AFTER_SCHEMA],
+    )?;
+    Ok(())
+}
+
+/// 3 → 4: 기기 번호 찾아보기 둘(묶음의 등록 기기 · 일의 한 기기). 표와 줄은 그대로예요. 끝에 전체 백업 표시를 남겨요.
+fn to_v4(tx: &Transaction) -> rusqlite::Result<()> {
+    tx.execute_batch(V4_SQL)?;
+    tx.execute(
+        "INSERT INTO local_kv(key, value, updated_at) VALUES (?1, '4', 0)
          ON CONFLICT(key) DO UPDATE SET value = excluded.value",
         [FULL_AFTER_SCHEMA],
     )?;

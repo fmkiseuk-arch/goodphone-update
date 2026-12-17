@@ -5,6 +5,7 @@ import { api } from './api.js';
 import { h, clear } from './dom.js';
 import {
   titleFor, menuFor, tabsFor, parseHash, defaultTab, headTitle, badgeText, noticeLevel, idleOver, pendingDevices,
+  activityStep,
 } from './logic.js';
 import { VIEWS } from './tabs.js';
 import { renderLogin } from './view-login.js';
@@ -72,8 +73,19 @@ function adminIdle(session) {
   return session.role === 'admin' && idleOver(lastActive(), Date.now());
 }
 
-function onActivity() {
-  if (frame && frame.session.role === 'admin') markActive();
+// 손대면: 관리자가 30분 넘게 손 놓았으면(PC가 잠들어 tick이 멈췄어도) 이 손으로 이어 가지 않고 바로 로그아웃해요.
+// 이 손은 아래로 보내지 않고(stopImmediatePropagation) 화면도 먼저 비워서 그 아래 단추에 닿지 않아요.
+function onActivity(e) {
+  if (!frame) return;
+  const step = activityStep(frame.session.role, lastActive(), Date.now());
+  if (step === 'logout') {
+    e.stopImmediatePropagation();
+    stopFrame();
+    clear(root);
+    logout();
+  } else if (step === 'mark') {
+    markActive();
+  }
 }
 for (const type of ['pointerdown', 'keydown', 'wheel', 'input']) {
   window.addEventListener(type, onActivity, { capture: true, passive: true });

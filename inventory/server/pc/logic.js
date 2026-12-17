@@ -190,6 +190,13 @@ export function idleOver(lastMs, nowMs) {
   return typeof lastMs === 'number' && Number.isFinite(lastMs) && nowMs - lastMs >= IDLE_MS;
 }
 
+/** 손댈 때 할 일: 관리자가 30분 넘게 손 놓았으면 'logout'(PC가 잠들어 멈춘 타이머보다 손이 먼저 와도), 관리자면
+ *  'mark'(지금을 적어요), 그 밖은 'none'. */
+export function activityStep(role, lastMs, nowMs) {
+  if (role !== 'admin') return 'none';
+  return idleOver(lastMs, nowMs) ? 'logout' : 'mark';
+}
+
 /** 로그인 거절 글: 개통실로 골랐는데 개통실 사람이 아니면(forbidden) 직원 안내, 그 밖은 받은 글. */
 export function loginRefusalText(role, err) {
   if (!err) return '로그인하지 못했어요';
@@ -1065,6 +1072,9 @@ function namesText(names) {
   return names.length > 3 ? `${head} 외 ${names.length - 3}곳` : head;
 }
 
+/** [오늘] 자료 카드: 마지막 성공 받기가 이보다 오래면 주의(매일 KST 9:15 받기 + 1시간 여유). */
+const RUNS_STALE_MS = 25 * 3_600_000;
+
 /**
  * [오늘] 카드들(화면 U1, 설계 5-2). input의 칸은 주소마다의 답이에요: 못 읽은 주소는 null(그 카드는
  * '읽지 못했어요'), 그 역할이 부르지 않는 주소는 undefined(카드 없음). 카드는
@@ -1107,8 +1117,14 @@ export function todayCards(input, role, nowMs) {
     const runs = input.runs.runs || [];
     const last = runs.find(r => r.result !== 'running');
     if (last) {
-      const level = last.result === 'ok' ? 'ok' : last.result === 'failed' ? 'bad' : 'warn';
-      add('runs', '자료', '#salesdata', fmtKst(last.started_at), `제로노트 받기 ${RUN_RESULT[last.result] || last.result}`, level);
+      let level = last.result === 'ok' ? 'ok' : last.result === 'failed' ? 'bad' : 'warn';
+      let sub = `제로노트 받기 ${RUN_RESULT[last.result] || last.result}`;
+      // 매일 9:15에 받아서, 마지막 성공이 25시간보다 오래면 오늘 받기가 안 된 것이에요.
+      if (level === 'ok' && nowMs - last.started_at > RUNS_STALE_MS) {
+        level = 'warn';
+        sub = '하루 넘게 안 받았어요 · 마지막 성공';
+      }
+      add('runs', '자료', '#salesdata', fmtKst(last.started_at), sub, level);
     } else if (runs.length) {
       add('runs', '자료', '#salesdata', '받는 중', '제로노트 받기');
     } else {

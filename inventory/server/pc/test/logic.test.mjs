@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import {
   titleFor, splitNumbers, fmtWon, parseMoney, fmtKst, fmtAgo, copyNumbers, confirmState,
   retryText, tabsFor, parseHash, shouldLogout, defaultTab, headTitle,
-  menuFor, noticeLevel, badgeText, savedRole, IDLE_MS, idleOver, loginRefusalText, todayCards, monthMissingPlaces,
+  menuFor, noticeLevel, badgeText, savedRole, IDLE_MS, idleOver, activityStep, loginRefusalText, todayCards, monthMissingPlaces,
   markText, flagText, countText, supplierText, receiveText, stateText, modelText, appModelText, eventText,
   carrierText, eventLine, unitStateText, actionKindText, confirmDoneText, undoConfirmText,
   lookupHash, stockQuery, stockCellText, countCell, stockModelText, stockUnitsPath,
@@ -139,6 +139,17 @@ describe('메뉴와 틀(화면 U1)', () => {
     assert.equal(idleOver(NaN, 5), false);
     assert.equal(idleOver(null, 5), false);
     assert.equal(idleOver(undefined, 5), false);
+  });
+  test('activityStep: 관리자가 30분 넘게 손 놓은 뒤 처음 손대면 로그아웃(멈춘 타이머보다 먼저 와도)', () => {
+    const now = 10 * IDLE_MS;
+    assert.equal(activityStep('admin', now - IDLE_MS, now), 'logout');
+    assert.equal(activityStep('admin', now - IDLE_MS - 3_600_000, now), 'logout');
+    assert.equal(activityStep('admin', now - IDLE_MS + 1, now), 'mark');
+    assert.equal(activityStep('admin', null, now), 'mark');
+    assert.equal(activityStep('admin', NaN, now), 'mark');
+    assert.equal(activityStep('office', now - 5 * IDLE_MS, now), 'none');
+    assert.equal(activityStep('staff', now - 5 * IDLE_MS, now), 'none');
+    assert.equal(activityStep(undefined, now - 5 * IDLE_MS, now), 'none');
   });
   test('loginRefusalText: 개통실 거절이면 직원 안내', () => {
     assert.equal(loginRefusalText('office', { code: 'forbidden', message: 'm' }),
@@ -781,6 +792,19 @@ describe('todayCards(화면 U1 [오늘])', () => {
     assert.equal(card(todayCards(i, 'office', NOW), 'runs').level, 'warn');
     i.runs = { runs: [run('running', NOW - H)] };
     assert.equal(card(todayCards(i, 'office', NOW), 'runs').value, '받는 중');
+  });
+  test('자료: 마지막 성공이 25시간보다 오래되면 주의(매일 9:15 받기가 안 됨), 그 안이면 초록', () => {
+    const run = (result, at) => ({ id: 1, result, started_at: at, ended_at: at + 1000, by: 'auto' });
+    const i = empty();
+    i.runs = { runs: [run('ok', NOW - 26 * H)] };
+    let r = todayCards(i, 'office', NOW);
+    assert.equal(card(r, 'runs').level, 'warn');
+    assert.equal(card(r, 'runs').sub, '하루 넘게 안 받았어요 · 마지막 성공');
+    assert.equal(r.allClear, false);
+    i.runs = { runs: [run('ok', NOW - 24 * H)] }; // 어제 받은 것, 오늘 받을 때(9:15) 전
+    assert.equal(card(todayCards(i, 'office', NOW), 'runs').level, 'ok');
+    i.runs = { runs: [run('failed', NOW - 30 * H)] }; // 실패는 오래돼도 빨강 그대로
+    assert.equal(card(todayCards(i, 'office', NOW), 'runs').level, 'bad');
   });
   test('관리자: 승인 기다림 · 서버 · 짝 없는 매장 · 재고조사', () => {
     const i = empty();

@@ -44,9 +44,9 @@ function group(title, lines, cols, extra) {
     h('h3', {}, `${title} ${lines.length}`),
     extra || null,
     lines.length
-      ? h('table', { class: 'stocktake-lines' },
+      ? h('div', { class: 'scroll' }, h('table', { class: 'stocktake-lines' },
         h('thead', {}, h('tr', {}, cols.map(([head]) => h('th', {}, head)))),
-        h('tbody', {}, lines.map(line => h('tr', {}, cols.map(([, cell]) => h('td', {}, cell(line)))))))
+        h('tbody', {}, lines.map(line => h('tr', {}, cols.map(([, cell]) => h('td', {}, cell(line))))))))
       : h('p', { class: 'empty' }, '없음'));
 }
 
@@ -143,7 +143,7 @@ export async function renderStocktakes(root, ctx) {
     monthLine,
     h('p', { class: 'muted' }, '매장에서 앱으로 한 재고조사예요(최근 30일). 누르면 없는 것·남는 것이 나와요.'),
     list.length
-      ? h('table', { class: 'stocktakes' },
+      ? h('div', { class: 'scroll' }, h('table', { class: 'stocktakes' },
         h('thead', {}, h('tr', {}, ['끝낸 때', '위치', '거래처', '누가', '결과', ''].map(t => h('th', {}, t)))),
         h('tbody', {}, list.map(s => h('tr', {},
           h('td', {}, fmtKst(s.done_at)),
@@ -153,7 +153,7 @@ export async function renderStocktakes(root, ctx) {
           h('td', {}, stocktakeCountsText(s.counts), s.test ? h('span', { class: 'tag' }, '시험') : null),
           h('td', {}, h('button', {
             type: 'button', on: { click: () => ctx.go(`#stocktakes/${encodeURIComponent(s.stocktake_id)}`) },
-          }, '보기'))))))
+          }, '보기')))))))
       : h('p', { class: 'empty' }, '최근 30일에 한 재고조사가 없어요'),
     h('div', { class: 'row' },
       h('button', { type: 'button', on: { click: () => ctx.go('#stocktakes') } }, '새로 고침'))));

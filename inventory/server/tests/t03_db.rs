@@ -153,7 +153,8 @@ async fn fresh_db_is_wal_version_2() {
     assert!(dir.path().join("db").join("goodphone.sqlite").is_file());
 
     // 쓰기 연결, 읽기 연결, 그리고 런타임 안에서 부른 동기 판의 연결이 모두 같아요.
-    let want: Pragmas = (3, "wal".to_string(), 2, 1, 1, 5000);
+    // 화면 U1 마지막 점검에서 판 4(기기 번호 찾아보기)가 됐어요.
+    let want: Pragmas = (4, "wal".to_string(), 2, 1, 1, 5000);
     assert_eq!(db.write(|tx| Ok(pragmas(tx)?)).await.unwrap(), want);
     assert_eq!(db.read(|c| Ok(pragmas(c)?)).await.unwrap(), want);
     assert_eq!(db.write_sync(|tx| Ok(pragmas(tx)?)).unwrap(), want);
@@ -384,7 +385,7 @@ fn reopen_keeps_epoch_and_data() {
     db.close();
 }
 
-/// 표 판이 3이 돼서(계획 3B Task 1) '더 새 판'을 4로 고쳤어요.
+/// 표 판이 4가 돼서(화면 U1 마지막 점검) '더 새 판'을 5로 고쳤어요.
 #[test]
 fn refuses_newer_schema() {
     let dir = tempfile::tempdir().unwrap();
@@ -392,19 +393,19 @@ fn refuses_newer_schema() {
     Db::open(&path, Log::memory()).unwrap().close();
     Connection::open(&path)
         .unwrap()
-        .pragma_update(None, "user_version", 4)
+        .pragma_update(None, "user_version", 5)
         .unwrap();
 
     assert_eq!(
         Db::open(&path, Log::memory()).err(),
-        Some(DbOpenError::SchemaNewer { found: 4, known: 3 })
+        Some(DbOpenError::SchemaNewer { found: 5, known: 4 })
     );
 
     let raw = Connection::open(&path).unwrap();
     let version: i64 = raw
         .pragma_query_value(None, "user_version", |r| r.get(0))
         .unwrap();
-    assert_eq!(version, 4);
+    assert_eq!(version, 5);
     let meta: i64 = raw
         .query_row("SELECT chg FROM meta WHERE id = 1", [], |r| r.get(0))
         .unwrap();

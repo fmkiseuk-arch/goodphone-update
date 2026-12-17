@@ -141,6 +141,21 @@ async function shot(page, name, width) {
   if (width && before) await page.setViewportSize(before);
 }
 
+/** 390px 검사 하나: 페이지가 가로로 밀리면 wide에, 본문에 'null'·'undefined'·'NaN' 글이 보이면 junk에 적어요. */
+async function narrowCheck(page, name, wide, junk) {
+  const over = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+  if (over > 1) {
+    await shot(page, `narrow-${name}`, 390);
+    wide.push(`${name}(+${over}px)`);
+  }
+  const bad = await page.evaluate(() => {
+    const text = (document.querySelector('section.view') || document.body).innerText;
+    const m = text.match(/(^|[^A-Za-z])(null|undefined|NaN)(?![A-Za-z])/);
+    return m ? m[2] : null;
+  });
+  if (bad) junk.push(`${name}(${bad})`);
+}
+
 async function main() {
   const server = startServer();
   let browser = null;
@@ -856,6 +871,7 @@ async function main() {
       'lookup', 'models', 'suppliers', 'salesdata', 'status', 'settings'];
     await sa.page.setViewportSize({ width: 390, height: 800 });
     const wideTabs = [];
+    const junkTabs = [];
     for (const tab of ADMIN_TAB_IDS) {
       await sa.page.evaluate(t => { location.hash = `#${t}`; }, tab);
       await sa.page.locator(`nav.side a.on[data-tab="${tab}"]`).waitFor({ state: 'attached' });
@@ -864,13 +880,23 @@ async function main() {
         return v !== null && v.childElementCount > 0;
       });
       await sa.page.waitForLoadState('networkidle');
-      const over = await sa.page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
-      if (over > 1) {
-        await shot(sa.page, `narrow-${tab}`, 390);
-        wideTabs.push(`${tab}(+${over}px)`);
-      }
+      await narrowCheck(sa.page, tab, wideTabs, junkTabs);
     }
-    check(wideTabs.length === 0, `390px에서 가로로 밀리는 탭: ${wideTabs.join(', ')}`);
+    // 들어가 보는 화면(묶음 보기 · 재고조사 보기 · 이동 보기)도 390px에서 밀리지 않아요(점검 뒤 더함).
+    const openSub = async (hash, opener, ready) => {
+      await sa.page.evaluate(t => { location.hash = t; }, hash);
+      await sa.page.locator(opener).first().click();
+      await sa.page.locator(ready).first().waitFor();
+      await sa.page.waitForLoadState('networkidle');
+    };
+    await openSub('#pending', 'table.list tbody tr.click', 'table.units');
+    await narrowCheck(sa.page, 'batch', wideTabs, junkTabs);
+    await openSub('#stocktakes', 'table.stocktakes tbody button', '.stocktake-group');
+    await narrowCheck(sa.page, 'stocktake', wideTabs, junkTabs);
+    await openSub('#moves', 'table.moves tbody button', 'table.move-units');
+    await narrowCheck(sa.page, 'move', wideTabs, junkTabs);
+    check(wideTabs.length === 0 && junkTabs.length === 0,
+      `390px에서 가로로 밀리는 탭: ${wideTabs.join(', ') || '없음'} · null·undefined·NaN 글이 보이는 탭: ${junkTabs.join(', ') || '없음'}`);
     await sa.page.locator('button.menu-btn').click();
     await sa.page.locator('aside.side').waitFor({ state: 'visible' });
     await sa.page.locator('nav.side a[data-tab="stock"]').click();

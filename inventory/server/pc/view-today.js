@@ -30,8 +30,9 @@ export async function renderToday(root, ctx) {
     input[k] = a.status === 'fulfilled' && a.value ? a.value : null;
   });
   const { cards, allClear } = todayCards(input, ctx.session.role, Date.now());
+  // root.append(null)은 'null' 글을 넣어서, 다 끝난 날의 줄은 있을 때만 붙여요.
+  if (allClear) root.append(h('p', { class: 'notice ok' }, '오늘 남은 일이 없어요'));
   root.append(
-    allClear ? h('p', { class: 'notice ok' }, '오늘 남은 일이 없어요') : null,
     h('div', { class: 'today' }, cards.map(c => h('a', {
       href: c.go,
       class: `card today-card lv-${c.level}${c.failed ? ' failed' : ''}`,

@@ -452,8 +452,8 @@ fn status_has_not_yet_defaults() {
     assert_eq!(v["mode"], "normal");
     assert_eq!(v["sent_at"], ts.state.clock.now_ms());
     assert_eq!(v["server_version"], goodphone_server::server_version());
-    // 표 판이 2가 됐어요(계획 2A Task 1).
-    assert_eq!(v["schema_version"], 3);
+    // 표 판이 4가 됐어요(화면 U1 마지막 점검).
+    assert_eq!(v["schema_version"], 4);
     assert_eq!(v["started_at"], ts.state.ops.started_at());
     assert_eq!(v["disk_free_mb"], 102_400);
     assert!(v["db_size_mb"].as_i64().unwrap() >= 0);
@@ -726,4 +726,34 @@ fn device_requested_at_after_release() {
     assert_eq!(again["state"], "pending");
     assert_eq!(again["first_seen_at"], first["first_seen_at"]);
     assert_eq!(again["requested_at"], json!(again_at));
+}
+
+#[test]
+fn device_app_version_query_uses_indexes() {
+    // 마지막 점검(12-17): /devices는 [설정]에서 10초마다 불리고 기기마다 앱 판을 찾아요. 묶음·일 표를 기기마다
+    // 처음부터 끝까지 훑으면 기록이 쌓일수록 느려져서, 두 표 모두 기기 번호 찾아보기(index)로 찾아야 해요.
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("goodphone.sqlite");
+    goodphone_server::db::Db::open(&path, goodphone_server::log::Log::memory())
+        .unwrap()
+        .close();
+    let conn = rusqlite::Connection::open(&path).unwrap();
+    let sql = format!(
+        "EXPLAIN QUERY PLAN {}",
+        goodphone_server::pc::admin::APP_VERSION_SQL
+    );
+    let mut stmt = conn.prepare(&sql).unwrap();
+    let plan: Vec<String> = stmt
+        .query_map([7_i64], |r| r.get::<_, String>(3))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    for table in ["batches", "actions"] {
+        let lines: Vec<&String> = plan.iter().filter(|l| l.contains(table)).collect();
+        assert!(!lines.is_empty(), "{plan:?}");
+        assert!(
+            lines.iter().all(|l| l.starts_with("SEARCH")),
+            "{table}: {plan:?}"
+        );
+    }
 }

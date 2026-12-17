@@ -15,6 +15,18 @@ use axum::extract::{Path, State};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::{json, Value};
 
+/// 기기 하나(`?1`)의 마지막 앱 판: 그 기기가 등록한 묶음과 한 일 가운데 가장 늦게 받은 것의 판(화면 U1).
+/// 표마다 기기 번호 찾아보기(판 4)로 가장 늦은 한 줄만 읽고 둘 가운데 늦은 것을 골라요(표 전체를 훑지 않아요).
+pub const APP_VERSION_SQL: &str = "SELECT app_version FROM (
+     SELECT * FROM (SELECT app_version, received_at AS at FROM batches
+                     WHERE reg_device_id = ?1 AND app_version IS NOT NULL
+                     ORDER BY received_at DESC LIMIT 1)
+     UNION ALL
+     SELECT * FROM (SELECT app_version, received_at AS at FROM actions
+                     WHERE actor_device_id = ?1 AND app_version IS NOT NULL
+                     ORDER BY received_at DESC LIMIT 1))
+ ORDER BY at DESC LIMIT 1";
+
 /// 기기 줄(약속 2-13) `{device_id, kind, person, state, shared, model, first_seen_at, last_seen_at, approved_by,
 /// replaces, as}`. `replaces`는 대기 중인 앱 기기면 승인할 때 해제될 그 사람의 지금 폰(`approved`·공용 아님 가운데
 /// `device_id`가 가장 작은 것)의 `{device_id, model}`, 없거나 PC면 `null`. `as`는 PC 줄이면 그 기기의 가장 최근
@@ -93,17 +105,7 @@ pub fn device_row(conn: &Connection, device_id: i64) -> rusqlite::Result<Option<
     row["requested_at"] = json!(requested_at);
     // 마지막 앱 판(화면 U1): 그 기기가 등록한 묶음과 한 일 가운데 가장 늦게 받은 것의 판. 없으면 null.
     let app_version = conn
-        .query_row(
-            "SELECT app_version FROM (
-                 SELECT app_version, received_at AS at FROM batches
-                  WHERE reg_device_id = ?1 AND app_version IS NOT NULL
-                 UNION ALL
-                 SELECT app_version, received_at AS at FROM actions
-                  WHERE actor_device_id = ?1 AND app_version IS NOT NULL)
-             ORDER BY at DESC LIMIT 1",
-            [device_id],
-            |r| r.get::<_, String>(0),
-        )
+        .query_row(APP_VERSION_SQL, [device_id], |r| r.get::<_, String>(0))
         .optional()?;
     row["app_version"] = json!(app_version);
     Ok(Some(row))

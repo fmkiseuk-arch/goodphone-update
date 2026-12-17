@@ -481,7 +481,8 @@ export async function renderBatch(root, ctx) {
       h('tbody', {}, v.units.map(unitRow)));
     actionsEl = drawActions(v);
     eventsEl = drawEvents(v);
-    root.append(drawHead(v), table, actionsEl, h('h2', {}, '기록'), eventsEl);
+    // 넓은 표는 제 상자 안에서만 옆으로 넘겨요(390px 폰에서 페이지가 밀리지 않게).
+    root.append(drawHead(v), h('div', { class: 'scroll' }, table), actionsEl, h('h2', {}, '기록'), eventsEl);
   }
 
   draw(view);

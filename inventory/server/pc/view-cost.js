@@ -66,9 +66,9 @@ export async function renderCost(root, ctx) {
       ...a.not_found.map(n => [n, '', '못 찾음']),
     ];
     if (rows.length) {
-      result.append(h('table', {},
+      result.append(h('div', { class: 'scroll' }, h('table', {},
         h('thead', {}, h('tr', {}, ['번호', '입고가', ''].map(t => h('th', {}, t)))),
-        h('tbody', {}, rows.map(cells => h('tr', {}, cells.map(c => h('td', {}, c)))))));
+        h('tbody', {}, rows.map(cells => h('tr', {}, cells.map(c => h('td', {}, c))))))));
     }
     if (bad.length) {
       result.append(h('ul', { class: 'blocked' }, bad.map(b => h('li', {}, `${b.line}번째 줄: ${b.why}`))));
