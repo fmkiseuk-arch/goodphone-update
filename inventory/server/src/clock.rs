@@ -110,6 +110,12 @@ pub fn kst_prev_date(date: &str) -> Option<String> {
     Some(format!("{y:04}-{m:02}-{d:02}"))
 }
 
+/// 한국 날짜 `YYYY-MM-DD`가 시작하는 시각(그날 0시 KST, ms). 모양이 틀렸거나 없는 날짜면 `None`이에요.
+pub fn kst_day_start_ms(date: &str) -> Option<i64> {
+    let (y, m, d) = parse_date(date)?;
+    Some(days_from_civil(i64::from(y), m, d) * DAY_MS - KST_OFFSET_MS)
+}
+
 /// UTC ISO 시각(예: `2026-12-04T05:05:03.000Z`). 로그 줄의 시각이에요.
 pub fn utc_iso(ms: i64) -> String {
     let (y, mo, d) = civil_from_days(ms.div_euclid(DAY_MS));
@@ -139,6 +145,17 @@ fn civil_from_days(days: i64) -> (i64, u32, u32) {
     let month = (if mp < 10 { mp + 3 } else { mp - 9 }) as u32; // 1..=12
     let year = yoe + era * 400 + i64::from(month <= 2);
     (year, month, day)
+}
+
+/// (년, 월, 일) → 1970-01-01부터 센 날 수. `civil_from_days`의 거꾸로예요(H. Hinnant의 `days_from_civil`).
+fn days_from_civil(y: i64, m: u32, d: u32) -> i64 {
+    let y = if m <= 2 { y - 1 } else { y };
+    let era = y.div_euclid(400);
+    let yoe = y.rem_euclid(400); // 0..=399
+    let mp = i64::from((m + 9) % 12); // 3월이 0
+    let doy = (153 * mp + 2) / 5 + i64::from(d) - 1; // 0..=365
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy; // 0..=146_096
+    era * 146_097 + doe - 719_468
 }
 
 /// `YYYY-MM-DD`(ASCII 숫자만, 있는 날짜만)를 읽어요.
@@ -207,6 +224,20 @@ mod tests {
     fn kst_date_rolls_at_15_utc() {
         assert_eq!(kst_date(1_796_396_399_999), "2026-12-04");
         assert_eq!(kst_date(1_796_396_400_000), "2026-12-05");
+    }
+
+    #[test]
+    fn kst_day_start_is_15_utc_the_day_before() {
+        assert_eq!(kst_day_start_ms("2026-12-04"), Some(1_796_310_000_000));
+        assert_eq!(kst_day_start_ms("2026-02-30"), None);
+        assert_eq!(kst_day_start_ms("x"), None);
+        for d in ["2026-12-04", "2028-02-29", "2027-01-01", "2000-03-01"] {
+            assert_eq!(kst_date(kst_day_start_ms(d).unwrap()), d);
+            assert_eq!(
+                kst_date(kst_day_start_ms(d).unwrap() - 1),
+                kst_prev_date(d).unwrap()
+            );
+        }
     }
 
     #[test]

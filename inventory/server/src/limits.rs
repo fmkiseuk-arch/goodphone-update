@@ -59,6 +59,8 @@ pub const PHONE_BEHIND_MS: i64 = 15 * DAY_MS;
 pub const OFFSET_FLAG_MS: i64 = 5 * MINUTE_MS;
 /// 최근 입고 14일.
 pub const RECENT_MS: i64 = 14 * DAY_MS;
+/// [최근 확인]의 날짜 거르기는 서버 오늘부터 이만큼 앞의 날까지만 받아요(92일, 화면 U3).
+pub const RECENT_MAX_DAYS: i64 = 92;
 /// 시험 묶음은 6시간 뒤에 반려해요.
 pub const TEST_BATCH_MS: i64 = 6 * HOUR_MS;
 /// 고객분출이 이만큼 넘게 이어지면 확인할 것에 나와요(4일, 2단계 약속 0-3).

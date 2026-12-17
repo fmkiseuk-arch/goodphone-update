@@ -5,12 +5,13 @@ use super::gate::{pass, path_id, path_uuid, OfficeGet, OfficeWrite};
 use super::input;
 use super::record::record;
 use super::view;
+use crate::clock::{kst_date, kst_day_start_ms};
 use crate::error::{ApiError, Code};
 use crate::events::{COST_SET, PK_DONE, UNIT_EDITED};
 use crate::http::scope::{drain, ApiJson, ApiResult, Out};
 use crate::intake::arrows::{self, Arrow};
 use crate::intake::body::RECEIVE_METHODS;
-use crate::limits::DRAIN_MAX;
+use crate::limits::{DRAIN_MAX, RECENT_MAX_DAYS};
 use crate::St;
 use axum::body::Body;
 use axum::extract::rejection::QueryRejection;
@@ -40,7 +41,48 @@ fn active_places(conn: &Connection) -> rusqlite::Result<Vec<Value>> {
     rows.collect()
 }
 
+const DAY_MS: i64 = 86_400_000;
+
+/// [최근 확인]의 거르기(화면 U3). `from`·`to`(한국 날짜)는 둘 다 있거나 둘 다 없어요: 하나만 오면 없는 쪽 400,
+/// 모양이 틀리면 그 칸 400, `to`가 `from`보다 앞이면 `to` 400, `from`이 서버 오늘보다 `RECENT_MAX_DAYS`일 넘게
+/// 앞이면 `from` 400. `supplier_id`는 정수, `pk`는 `todo`만 받아요.
+fn list_filter(q: &mut HashMap<String, String>, now_ms: i64) -> Result<view::ListFilter, ApiError> {
+    let bad = |field: &str| ApiError::of(Code::BadRequest).field(field);
+    let from_ms = match (q.remove("from"), q.remove("to")) {
+        (None, None) => None,
+        (Some(_), None) => return Err(bad("to")),
+        (None, Some(_)) => return Err(bad("from")),
+        (Some(from), Some(to)) => {
+            let start = kst_day_start_ms(&from).ok_or_else(|| bad("from"))?;
+            let last = kst_day_start_ms(&to).ok_or_else(|| bad("to"))?;
+            if last < start {
+                return Err(bad("to"));
+            }
+            let today = kst_day_start_ms(&kst_date(now_ms)).ok_or_else(|| bad("from"))?;
+            if start < today - RECENT_MAX_DAYS * DAY_MS {
+                return Err(bad("from"));
+            }
+            Some((start, last + DAY_MS))
+        }
+    };
+    let supplier_id = match q.remove("supplier_id") {
+        None => None,
+        Some(raw) => Some(raw.parse::<i64>().map_err(|_| bad("supplier_id"))?),
+    };
+    let pk_todo = match q.remove("pk").as_deref() {
+        None => false,
+        Some("todo") => true,
+        Some(_) => return Err(bad("pk")),
+    };
+    Ok(view::ListFilter {
+        from_ms,
+        supplier_id,
+        pk_todo,
+    })
+}
+
 /// `GET /pc/api/batches?state=`: `state`가 없으면 `pending`, `pending`·`confirmed`·`rejected`가 아니면 400.
+/// `confirmed`이면 `list_filter`의 거르기를 받아요.
 pub async fn list(
     g: OfficeGet,
     State(st): State<St>,
@@ -55,10 +97,15 @@ pub async fn list(
         return Err(bad());
     }
     let now = st.clock.now_ms();
+    let filter = if state == "confirmed" {
+        list_filter(&mut q, now)?
+    } else {
+        view::ListFilter::default()
+    };
     let viewer = g.s;
     let v = st
         .db
-        .read(move |c| Ok(view::list(c, &state, now, &viewer)?))
+        .read(move |c| Ok(view::list(c, &state, now, &viewer, &filter)?))
         .await?;
     Ok(Out(v))
 }

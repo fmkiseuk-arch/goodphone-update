@@ -522,7 +522,7 @@ GET /api/v1/batches/recent
 | `POST login` · `POST login/wait` · `POST logout` | 누구나 / 대기표 / 쿠키 | 아래 2-8 | 4-4 |
 | `GET session` | 쿠키 | `{role, name, display, expires_at, server_version, public_url, notices[]}`. 없으면 401. `public_url`은 서버의 공개 주소예요(주소 QR에 써요, 이 문서 4-2) | 4-4 |
 | `GET lists` | `office`·`admin` | 화면의 고르기 목록 `{places[{place_id, name}], carriers[], payment_methods[], receive_methods[]}`. 사용 중인 것만 줘요 **[정함]**(개통실이 위치·통신사·결제를 고칠 때 써요. `settings`·`places`는 관리자만 보니까요) | 6-2, 6-3, 7 |
-| `GET batches?state=` | `office`·`admin` | 묶음 목록 `{pending_count, batches[]}`. `pending`은 오래된 것부터 전부, `confirmed`·`rejected`는 마지막 확인·반려가 14일 안인 것 **[정함]**을 그때가 최근인 것부터. 화면이 30초마다 불러요 | 6-1 |
+| `GET batches?state=` | `office`·`admin` | 묶음 목록 `{pending_count, batches[]}`. `pending`은 오래된 것부터 전부, `confirmed`·`rejected`는 마지막 확인·반려가 14일 안인 것 **[정함]**을 그때가 최근인 것부터. 화면이 30초마다 불러요. **[화면 U3]** `confirmed`은 거르기를 받아요: `from`·`to`(한국 날짜 `YYYY-MM-DD`, 둘 다 있거나 둘 다 없음. 하나만 오면 없는 쪽, 모양이 틀리면 그 칸, `to`가 `from`보다 앞이면 `to`, `from`이 서버 오늘보다 92일 넘게 앞이면 `from`으로 400) → 그 날들에 확인한 것(14일 대신), `supplier_id`(정수) → 그 거래처, `pk=todo` → 폰클 표시가 없는 것. 답에 `totals{batch_count, unit_count, cost_sum, cost_wait}`이 더해져요(고른 묶음의 지우지 않고 반려되지 않은 폰. `cost_sum`은 입고가 합, `cost_wait`는 입고가 없는 수) | 6-1 |
 | `GET batches/{batch_id}` | `office`·`admin` | 묶음 보기(2-9) | 6-2 |
 | `PATCH batches/{batch_id}` | `office`·`admin` | 머리 고치기: `supplier_id`·`receive_method`·`tracking_no`·`payment`·`note`, 그리고 `place_id` + `reason`(위치는 `pending` 묶음만, 사유 꼭. 나머지는 반려된 묶음이 아니면 확인한 뒤에도, 6장 10번). 결제와 거래처를 바꿀 때 같이 일어나는 일은 표 아래 '묶음의 결제'·'거래처를 바꿀 때'에 있어요. 답은 묶음 보기(2-9)에 `cost_cleared`를 더한 것이에요 | 6-2, 7 |
 | `POST batches/{batch_id}/confirm` | `office`·`admin` | [확인](2-10) | 6-2, 7 |

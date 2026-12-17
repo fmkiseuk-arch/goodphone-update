@@ -7,7 +7,7 @@ use crate::error::{ApiError, Code};
 use crate::events::{Role, OBS_SAME_NUMBER_OTHER_MODEL};
 use crate::limits::{PHOTO_LOST_MS, RECENT_MS};
 use crate::photos;
-use rusqlite::{params, Connection, OptionalExtension, Row};
+use rusqlite::{params, params_from_iter, Connection, OptionalExtension, Row};
 use serde_json::{json, Map, Value};
 
 /// 목록 줄의 칸들. `marks`는 묶음마다 하위 질의로 세요(원가 대기는 '원가 없음 + 반려 아님', 예전에 나감은 같은
@@ -474,42 +474,94 @@ pub fn events_of_unit(conn: &Connection, unit_id: i64) -> rusqlite::Result<Vec<V
     rows.collect()
 }
 
+/// [최근 확인]의 거르기(화면 U3): 확인 시각 `[시작, 끝)`(없으면 `RECENT_MS`), 거래처, 폰클 안 넣음만.
+#[derive(Debug, Default, Clone)]
+pub struct ListFilter {
+    pub from_ms: Option<(i64, i64)>,
+    pub supplier_id: Option<i64>,
+    pub pk_todo: bool,
+}
+
 /// 묶음 목록 `{pending_count, batches}`. `pending`은 모두 오래된 것부터, `confirmed`·`rejected`는 그때가
 /// `RECENT_MS` 안인 것을 최근 것부터. `pending_count`는 시험이 아닌 `pending` 묶음 수예요.
+/// `confirmed`은 `filter`로 거르고, 고른 묶음의 폰(지움·반려 빼고)을 센 `totals`가 더해져요(화면 U3).
 pub fn list(
     conn: &Connection,
     state: &str,
     now_ms: i64,
     viewer: &PcSession,
+    filter: &ListFilter,
 ) -> rusqlite::Result<Value> {
     let since = now_ms - RECENT_MS;
-    let filter = match state {
-        "pending" => "b.state = 'pending' ORDER BY b.registered_at, b.received_at, b.batch_id",
+    let mut args: Vec<i64> = Vec::new();
+    let (cond, order) = match state {
+        "pending" => (
+            "b.state = 'pending'".to_string(),
+            "b.registered_at, b.received_at, b.batch_id",
+        ),
         "confirmed" => {
-            "b.state = 'confirmed' AND b.confirmed_at > ?1
-             ORDER BY b.confirmed_at DESC, b.batch_id"
+            let mut cond = "b.state = 'confirmed'".to_string();
+            match filter.from_ms {
+                Some((start, end)) => {
+                    cond.push_str(" AND b.confirmed_at >= ? AND b.confirmed_at < ?");
+                    args.extend([start, end]);
+                }
+                None => {
+                    cond.push_str(" AND b.confirmed_at > ?");
+                    args.push(since);
+                }
+            }
+            if let Some(id) = filter.supplier_id {
+                cond.push_str(" AND b.supplier_id = ?");
+                args.push(id);
+            }
+            if filter.pk_todo {
+                cond.push_str(" AND b.pk_done_at IS NULL");
+            }
+            (cond, "b.confirmed_at DESC, b.batch_id")
         }
         "rejected" => {
-            "b.state = 'rejected' AND b.rejected_at > ?1 ORDER BY b.rejected_at DESC, b.batch_id"
+            args.push(since);
+            (
+                "b.state = 'rejected' AND b.rejected_at > ?".to_string(),
+                "b.rejected_at DESC, b.batch_id",
+            )
         }
         other => return Err(rusqlite::Error::InvalidParameterName(other.to_string())),
     };
-    let sql = format!("{ROW_SELECT} WHERE b.deleted = 0 AND {filter}");
+    let sql = format!("{ROW_SELECT} WHERE b.deleted = 0 AND {cond} ORDER BY {order}");
     let batches: Vec<Value> = {
         let mut stmt = conn.prepare(&sql)?;
-        let rows = if state == "pending" {
-            stmt.query_map([], |r| row_of(r, viewer))?
-                .collect::<rusqlite::Result<_>>()?
-        } else {
-            stmt.query_map([since], |r| row_of(r, viewer))?
-                .collect::<rusqlite::Result<_>>()?
-        };
-        rows
+        let rows = stmt.query_map(params_from_iter(args.iter()), |r| row_of(r, viewer))?;
+        rows.collect::<rusqlite::Result<_>>()?
     };
     let pending_count: i64 = conn.query_row(
         "SELECT COUNT(*) FROM batches WHERE state = 'pending' AND test = 0 AND deleted = 0",
         [],
         |r| r.get(0),
     )?;
-    Ok(json!({ "pending_count": pending_count, "batches": batches }))
+    let mut out = json!({ "pending_count": pending_count, "batches": batches });
+    if state == "confirmed" {
+        let (unit_count, cost_sum, cost_wait) = conn.query_row(
+            &format!(
+                "SELECT COUNT(*), COALESCE(SUM(u.cost), 0), COALESCE(SUM(u.cost IS NULL), 0)
+                 FROM units u
+                 WHERE u.deleted = 0 AND u.state <> 'rejected'
+                   AND u.batch_id IN (SELECT b.batch_id FROM batches b WHERE b.deleted = 0 AND {cond})"
+            ),
+            params_from_iter(args.iter()),
+            |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?, r.get::<_, i64>(2)?)),
+        )?;
+        out["totals"] = json!({
+            "batch_count": batches_len(&out),
+            "unit_count": unit_count,
+            "cost_sum": cost_sum,
+            "cost_wait": cost_wait,
+        });
+    }
+    Ok(out)
+}
+
+fn batches_len(out: &Value) -> usize {
+    out["batches"].as_array().map_or(0, Vec::len)
 }

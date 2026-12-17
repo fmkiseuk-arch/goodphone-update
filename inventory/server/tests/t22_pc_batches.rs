@@ -2,6 +2,7 @@
 //! 시험 묶음은 수에서 빠짐, 목록 줄·묶음 보기·폰·기록의 모양, 최근 확인·반려 14일, 내 묶음 막힘, 사진 상태,
 //! 틀린 주소 자리. 시험 값은 모두 지어낸 것이에요.
 
+use goodphone_server::clock::{kst_date, kst_day_start_ms, kst_prev_date};
 use goodphone_server::events::{Actor, Role};
 use goodphone_server::intake::arrows::{self, Arrow};
 use goodphone_server::photos;
@@ -448,6 +449,131 @@ fn pk_done_mark_and_mine() {
         &json!({"done": true}),
     );
     assert_eq!(r.status, 404);
+}
+
+/// 최근 확인 목록의 줄 번호들(차례 그대로).
+fn ids_of(list: &Value) -> Vec<String> {
+    list["batches"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|b| b["batch_id"].as_str().unwrap().to_string())
+        .collect()
+}
+
+#[test]
+fn confirmed_filters_and_totals() {
+    let ts = TestServer::start();
+    seed_a17(&ts);
+    let s1 = seed::supplier(&ts, "거래처일", None);
+    let s2 = seed::supplier(&ts, "거래처이", None);
+    // 같은 사람이 새 설치로 다시 로그인하면 기기 승인 대기가 걸려서, 한 번 로그인한 열쇠로 넷을 올려요.
+    ts.work_today("김시험", "창동");
+    let token = ts.login("김시험", "0420");
+    let supplier = seed::supplier_id(&ts, "시험거래처");
+    let upload = |units: Vec<Value>| {
+        let batch_id = goodphone_server::ids::new_uuid_v4();
+        let mut b = body::batch(&batch_id, supplier, units);
+        b["registered_at"] = json!(ts.state.clock.now_ms());
+        let r = ts.http().with_token(&token).post("/api/v1/batches", &b);
+        assert_eq!(r.status, 200, "{}", r.code());
+        batch_id
+    };
+    let a = upload(vec![g("0000001"), g("0000002")]);
+    let b = upload(vec![g("0000003")]);
+    let c = upload(vec![g("0000004")]);
+    let d = upload(vec![g("0000005")]);
+    let confirm = |batch: &str, supplier: i64| {
+        let now = ts.state.clock.now_ms();
+        ts.write(|tx| {
+            tx.execute(
+                "UPDATE batches SET supplier_id = ?2 WHERE batch_id = ?1",
+                params![batch, supplier],
+            )
+        })
+        .unwrap();
+        ts.write(|tx| arrows::apply(tx, batch, None, Arrow::Confirm, &office_actor(), None, now))
+            .unwrap();
+        now
+    };
+    confirm(&a, s1);
+    ts.clock.add(DAY_MS);
+    let tb = confirm(&b, s2);
+    ts.clock.add(DAY_MS);
+    confirm(&c, s1);
+    ts.write(|tx| {
+        for (number, cost) in [
+            ("0000001", Some(300_000)),
+            ("0000002", None),
+            ("0000003", Some(200_000)),
+            ("0000004", Some(100_000)),
+        ] {
+            tx.execute(
+                "UPDATE units SET cost = ?2 WHERE number = ?1",
+                params![number, cost],
+            )?;
+        }
+        tx.execute(
+            "UPDATE batches SET pk_done_at = 1, pk_done_by = '사무실(왕) 박시험' WHERE batch_id = ?1",
+            [&a],
+        )
+    })
+    .unwrap();
+    let office = ts.pc_office("박시험");
+    let get = |q: &str| office.get(&format!("/pc/api/batches?state=confirmed{q}"));
+
+    let v = get("").json();
+    assert_eq!(ids_of(&v), vec![c.clone(), b.clone(), a.clone()]);
+    assert_eq!(
+        v["totals"],
+        json!({"batch_count": 3, "unit_count": 4, "cost_sum": 600_000, "cost_wait": 1})
+    );
+    let day_b = kst_date(tb);
+    let v = get(&format!("&from={day_b}&to={day_b}")).json();
+    assert_eq!(ids_of(&v), vec![b.clone()]);
+    assert_eq!(
+        v["totals"],
+        json!({"batch_count": 1, "unit_count": 1, "cost_sum": 200_000, "cost_wait": 0})
+    );
+    let v = get(&format!("&supplier_id={s1}")).json();
+    assert_eq!(ids_of(&v), vec![c.clone(), a.clone()]);
+    let v = get("&pk=todo").json();
+    assert_eq!(ids_of(&v), vec![c.clone(), b.clone()]);
+
+    // 한국 자정 경계: 그날 0시 1ms 전에 확인한 묶음은 그 전날 묶음이에요.
+    let day_c = kst_date(ts.state.clock.now_ms());
+    let edge = kst_day_start_ms(&day_c).unwrap() - 1;
+    ts.write(|tx| arrows::apply(tx, &d, None, Arrow::Confirm, &office_actor(), None, edge))
+        .unwrap();
+    let v = get(&format!("&from={day_c}&to={day_c}")).json();
+    assert!(!ids_of(&v).contains(&d));
+    assert!(ids_of(&v).contains(&c));
+    let prev = kst_prev_date(&day_c).unwrap();
+    // 그 전날은 B를 확인한 날이고, D는 그날 끝(23:59:59.999)이라 B보다 위예요.
+    let v = get(&format!("&from={prev}&to={prev}")).json();
+    assert_eq!(ids_of(&v), vec![d.clone(), b.clone()]);
+
+    let now = ts.state.clock.now_ms();
+    let today = kst_date(now);
+    let far = kst_date(now - 93 * DAY_MS);
+    let edge92 = kst_date(now - 92 * DAY_MS);
+    for (q, field) in [
+        (format!("&from={today}"), "to"),
+        (format!("&to={today}"), "from"),
+        (format!("&from=2026-13-01&to={today}"), "from"),
+        (format!("&from={today}&to=2026-12-1"), "to"),
+        (format!("&from={today}&to={prev}"), "to"),
+        (format!("&from={far}&to={today}"), "from"),
+        ("&supplier_id=a".to_string(), "supplier_id"),
+        ("&pk=done".to_string(), "pk"),
+    ] {
+        let r = get(&q);
+        assert_eq!(r.status, 400, "{q}");
+        assert_eq!(r.json()["error"]["field"], field, "{q}");
+    }
+    assert_eq!(get(&format!("&from={edge92}&to={today}")).status, 200);
+    let v = office.get("/pc/api/batches?state=pending").json();
+    assert!(v.get("totals").is_none());
 }
 
 #[test]
