@@ -1052,7 +1052,7 @@ describe('판매구분 바꾸기의 색상 칸 (사본 applyMode)', () => {
 /* ---------- Task 10: 앱 쪽 복사본(3D가 씀)이 정본과 같은 바이트인지. 다르면 맞추는 스크립트를 돌려요 ---------- */
 test('app copy is byte-equal', () => {
   // 계획 3D Task 1: 계산 파일·글 도우미·입력 칸 표 셋 모두 앱이 같은 바이트로 써요.
-  for (const f of ['sales-calc.js', 'sales-text.js', 'consult-fields.js']) {
+  for (const f of ['sales-calc.js', 'sales-text.js', 'consult-fields.js', 'consult-extra.js']) {
     const main = fs.readFileSync(new URL(`../${f}`, import.meta.url));
     const appUrl = new URL(`../../../app/ui/inv/${f}`, import.meta.url);
     const copy = fs.existsSync(appUrl) ? fs.readFileSync(appUrl) : Buffer.alloc(0);

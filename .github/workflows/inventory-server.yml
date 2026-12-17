@@ -49,7 +49,7 @@ jobs:
         working-directory: inventory/server
         run: |
           node --version
-          node --test pc/test/logic.test.mjs pc/test/sales-calc.test.mjs pc/test/sales-text.test.mjs
+          node --test pc/test/logic.test.mjs pc/test/sales-calc.test.mjs pc/test/sales-text.test.mjs pc/test/consult-extra.test.mjs
       - name: 가짜 출퇴근 끝에서 끝
         working-directory: inventory/server
         run: cargo test --locked --features e2e --test t55_e2e
