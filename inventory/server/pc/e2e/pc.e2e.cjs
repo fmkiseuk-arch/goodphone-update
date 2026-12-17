@@ -554,12 +554,29 @@ async function main() {
     check((await page.locator('#csResult .cs-cmp tr.on').getAttribute('data-c')) === 'KT', '누른 KT 줄이 굵지 않아요');
     await page.locator('#csResult .cs-cmp tr[data-c="SKT"] .cs-car').click();
     await page.waitForFunction(() => document.getElementById('car').value === 'SKT');
+    // 화면 U2: 현금이면 견적 칸·띠에 현금가, 3사 비교 기기값 칸은 고른 쪽 금액, 견적 문구 ①·②도 현금가예요.
+    await page.locator('#pay').selectOption('현금');
+    await page.waitForFunction(() => {
+      const d = [...document.querySelectorAll('#csResult .cs-opt .d')];
+      return d.length === 2 && d.every(x => x.textContent.startsWith('현금가 '));
+    });
+    const barD = await page.locator('.cs-bar-d').textContent();
+    check(barD.startsWith('현금가 '), `현금인데 띠의 기기값이 '${barD}'예요`);
+    check((await page.locator('#csResult .cs-cmp thead').textContent()).includes('기기값'), '3사 비교에 기기값 칸이 없어요');
+    const pickD = await page.locator('#csResult .cs-opt > div', { has: page.locator('.pick') }).locator('.d').textContent();
+    const ownDev = await page.locator('#csResult .cs-cmp tr.on td.cs-cmp-dev').textContent();
+    check(pickD === `현금가 ${ownDev}`, `3사 비교 기기값(${ownDev})이 고른 쪽(${pickD})과 달라요`);
+    await page.getByRole('button', { name: '견적 문구 복사' }).click();
+    await page.waitForFunction(() => document.getElementById('csCopied').textContent === '복사했어요');
+    const cashLine = (await page.evaluate(() => navigator.clipboard.readText())).split('\n').find(l => l.startsWith('①')) || '';
+    check(cashLine.startsWith('① 공시지원금: 현금가 '), `현금 견적 문구 ① 줄이 '${cashLine}'예요`);
     const brkBefore = await page.locator('#csResult .brk').textContent();
     await page.locator('#pay').selectOption('할부');
     await page.locator('#dcT').selectOption('선');
     await page.locator('#csResult .cs-opt > div:nth-child(2) .pick').waitFor();
     const brkAfter = await page.locator('#csResult .brk').textContent();
     check(brkAfter !== brkBefore && brkAfter.includes('월 할부금 (24개월)'), '할부 24 · 선약을 골라도 내역이 그대로예요');
+    for (const d of await page.locator('#csResult .cs-opt .d').allTextContents()) check(d.startsWith('할부원금 '), `할부인데 견적 칸 작은 글이 '${d}'예요`);
     await openFold(page, '요금제 변경 시');
     const chPlan = await page.locator('#chPlan option').evaluateAll(os => os.map(o => o.value).filter(Boolean));
     check(chPlan.length > 0, '바꿀 요금제 칸이 비었어요');
@@ -735,6 +752,12 @@ async function main() {
     await page.locator('.cs-head').getByRole('button', { name: '다시 확인' }).click();
     await page.locator('.cs-banner').waitFor();
     check((await page.locator('.cs-banner').textContent()).includes('새 자료가 들어왔어요'), '새 자료 띠 글이 달라요');
+    // 화면 U2: 받기에서 바뀐 것이 있으면 머리에 접어 둬요(누르면 줄이 보여요).
+    const chgSum = page.locator('.cs-head details.cs-chg > summary');
+    await chgSum.waitFor();
+    check((await chgSum.textContent()).includes('바뀐 것 '), `바뀐 것 요약이 '${await chgSum.textContent()}'예요`);
+    await chgSum.click();
+    check((await page.locator('.cs-head details.cs-chg li').count()) > 0, '바뀐 것을 열어도 줄이 없어요');
     const optAfter = await page.locator('#csResult .cs-opt').textContent();
     check(optAfter !== optBefore, '새 자료인데 금액이 그대로예요');
     check((await devq.inputValue()) === devBefore, '새 자료 뒤 단말 칸이 바뀌었어요');
@@ -812,6 +835,32 @@ async function main() {
     await ck.page.clock.runFor(2 * 60_000);
     await ck.page.waitForFunction(() => document.querySelectorAll('.cs-head .error').length === 0, null, { timeout: COMMAND_MS });
     await closeChecked(ck.context, ck.page, '시계 상담');
+
+    step = '16-3. consult stale: 오늘 자료가 아니면 노란 줄(관리자는 받기 요약까지)';
+    // 시험 서버 시계(T0 기준)와 브라우저 시계가 달라서, 두 창 모두 자료 기준 때에 맞춰 브라우저 시계를 고정해요.
+    const asofV = await page.evaluate(async () =>
+      (await (await fetch('/pc/api/sales/data', { cache: 'no-store' })).json()).snap.v);
+    const asofMs = Date.parse(`${String(asofV).replace(' ', 'T')}:00+09:00`);
+    check(Number.isFinite(asofMs), `자료 기준 때 '${asofV}'를 못 읽었어요`);
+    for (const [later, stale] of [[60_000, false], [2 * 86_400_000, true]]) {
+      const sp = await openPage(browser, errors, c => c.clock.setFixedTime(asofMs + later));
+      await sp.page.goto(`${base}/pc`);
+      await sp.page.getByRole('button', { name: '관리자' }).click();
+      await sp.page.getByLabel('관리자 비밀번호').fill('735190');
+      await sp.page.getByRole('button', { name: '로그인' }).click();
+      await sp.page.getByRole('link', { name: '상담', exact: true }).click();
+      await sp.page.locator('.cs-head .cs-asof').waitFor();
+      if (stale) {
+        await sp.page.locator('.cs-head .cs-stale').waitFor();
+        await sp.page.waitForFunction(() => document.querySelector('.cs-head .cs-stale').textContent.includes(' · '));
+        const t = await sp.page.locator('.cs-head .cs-stale').textContent();
+        check(t.startsWith('오늘 자료가 아니에요 ('), `오늘 자료 아님 줄이 '${t}'예요`);
+      } else {
+        await sp.page.locator('#sk').waitFor();
+        check((await sp.page.locator('.cs-stale').count()) === 0, '오늘 자료인데 오늘 자료가 아니라고 해요');
+      }
+      await closeChecked(sp.context, sp.page, stale ? '이틀 뒤 상담' : '오늘 상담');
+    }
 
     step = '17. sales data tab: [자료] 받기 기록 · 지금 받기 · 달라진 것 · 주소(관리자만)';
     await page.getByRole('link', { name: '자료', exact: true }).click();
@@ -1013,6 +1062,11 @@ async function main() {
     check((await staff.page.locator('nav.tabs a').count()) === 1, '직원 탭이 하나가 아니에요');
     check((await staff.page.locator('header.top h1').textContent()) === '굳폰 상담', '직원 머리 제목이 굳폰 상담이 아니에요');
     await staff.page.waitForFunction(() => document.title === '굳폰 상담');
+    // 화면 U2: 직원도 받기에서 바뀐 것을 봐요.
+    const staffChg = staff.page.locator('.cs-head details.cs-chg > summary');
+    await staffChg.waitFor();
+    await staffChg.click();
+    check((await staff.page.locator('.cs-head details.cs-chg li').count()) > 0, '직원 [상담]의 바뀐 것에 줄이 없어요');
     await staff.page.goto(`${base}/pc/#stock`);
     await staff.page.locator('nav.tabs a.on[data-tab="consult"]').waitFor();
     check((await staff.page.locator('#app .error').count()) === 0, '직원이 #stock을 쳤을 때 오류 글이 보여요');

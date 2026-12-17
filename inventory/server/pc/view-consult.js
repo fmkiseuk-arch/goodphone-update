@@ -4,6 +4,8 @@
 import { h, clear } from './dom.js';
 import * as calc from './sales-calc.js';
 import { sales, load, onChange, detail, imgNode, forgetDownImgs } from './sales-data.js';
+import { api } from './api.js';
+import { runSummary, changeCount, changeText } from './logic.js';
 import {
   asofText,
   salesErrorText,
@@ -29,6 +31,8 @@ import {
   FOLD,
   groupUsed,
   payShow,
+  cmpDevice,
+  staleText,
   SEG_IDS,
   segOk,
   capsFor,
@@ -198,6 +202,32 @@ function build(root, ctx, D, banner) {
       : null,
     asof.notes.map(n => h('p', { class: 'cs-asof-note' }, n)),
     errLine);
+
+  // ---------- 오늘 자료 아님 · 바뀐 것(화면 U2): 둘 다 그리기를 막지 않고, 오기 전에 다시 그렸으면 버려요 ----------
+  const stale = staleText(D, Date.now());
+  if (stale) {
+    const line = h('p', { class: 'notice cs-stale', role: 'status' }, stale);
+    head.append(line);
+    // 받기 기록은 개통실·관리자만 읽어요(직원은 403).
+    if (ctx.session && ctx.session.role !== 'staff') {
+      api('GET', '/sales/runs').then(r => {
+        if (line.isConnected) line.textContent = `${stale} · ${runSummary(r.runs || [], Date.now())}`;
+      }, () => {});
+    }
+  }
+  api('GET', '/sales/changes').then(c => {
+    const lines = c && Array.isArray(c.lines) ? c.lines : [];
+    const n = changeCount(lines);
+    if (!n || !head.isConnected) return;
+    head.append(h('details', { class: 'cs-chg' },
+      h('summary', null, `${stale ? '' : '오늘 '}바뀐 것 ${n}`),
+      h('ul', null, lines.map(l => {
+        const t = changeText(l);
+        const k = [t.car, t.what].filter(Boolean).join(' ');
+        const v = [t.name, t.text].filter(Boolean).join(' ');
+        return h('li', null, k && v ? `${k} · ${v}` : k || v);
+      }))));
+  }, () => {});
 
   // ---------- 칸 하나 ----------
   function change(id, value) {
@@ -507,10 +537,14 @@ function build(root, ctx, D, banner) {
     const { A, B, sel, n, H, bw, dev, pl } = Q;
     const cur = Q.cur;
     const gs = S.dc === '공시';
-    const opt = (title, tot, P, win, pick) => h('div', { class: win ? 'win' : null },
-      h('span', { class: 'k' }, title, pick ? h('span', { class: 'pick' }, '고름') : null),
-      h('strong', null, `${wonText(tot)}원`),
-      h('span', { class: 'd' }, `할부원금 ${wonText(P)}`));
+    // 작은 글: 할부면 할부원금, 현금이면 현금가(화면 U2, 할부원금 0 대신).
+    const opt = (title, tot, x, win, pick) => {
+      const p = payShow(x, n);
+      return h('div', { class: win ? 'win' : null },
+        h('span', { class: 'k' }, title, pick ? h('span', { class: 'pick' }, '고름') : null),
+        h('strong', null, `${wonText(tot)}원`),
+        h('span', { class: 'd' }, `${p.k} ${wonText(p.v)}`));
+    };
     const r = Q.card;
     const rows = [
       ...brk('출고가', wonText(dev.price)),
@@ -534,8 +568,8 @@ function build(root, ctx, D, banner) {
       h('div', { class: 'sub' },
         `${calc.MODE_NAME[S.mode]} · ${Q.carName} · ${Q.typ} · ${pl[1]} (${wonText(pl[2])}원) · ${cur.code}`),
       h('div', { class: 'cs-opt' },
-        opt('공시지원금 · 월', Q.tA, A.P, bw === '공시', gs),
-        opt('선택약정 25% · 월', Q.tB, B.P, bw === '선약', !gs)),
+        opt('공시지원금 · 월', Q.tA, A, bw === '공시', gs),
+        opt('선택약정 25% · 월', Q.tB, B, bw === '선약', !gs)),
       h('div', { class: 'cs-verdict' },
         bw === '비슷'
           ? `${H}개월 총액이 거의 같아요`
@@ -582,7 +616,7 @@ function build(root, ctx, D, banner) {
     for (const row of rows) {
       if (row.none) {
         const td = h('td', { class: 'sub l' }, '이 기종이 없어요');
-        td.colSpan = 4;
+        td.colSpan = 5;
         body.append(h('tr', { 'data-c': row.car }, h('td', { class: 'l' }, name(row.car)), td));
         continue;
       }
@@ -591,6 +625,7 @@ function build(root, ctx, D, banner) {
         h('td', { class: 'l' }, h('button', { type: 'button', class: 'cs-car' }, name(row.car)),
           h('span', { class: 'cs-cmp-s' }, row.planName)),
         h('td', { class: 'n' }, wonText(row.price), h('span', { class: 'cs-cmp-s' }, `공시 ${wonText(row.sup)}`)),
+        h('td', { class: 'n cs-cmp-dev' }, wonText(cmpDevice(row, S).v)),
         h('td', { class: row.w === '공시' ? 'n w' : 'n' }, wonText(row.mA)),
         h('td', { class: row.w === '선약' ? 'n w' : 'n' }, wonText(row.mB)),
         h('td', { class: 'l' }, cmpVerdict(row)));
@@ -605,9 +640,10 @@ function build(root, ctx, D, banner) {
       h('h4', null, '통신사 3곳 비교 ', h('span', { class: 'sub' }, `${Q.dev.fam} ${Q.dev.cap}`)),
       h('div', { class: 'scroll' }, h('table', null,
         h('thead', null, h('tr', null,
-          th('통신사', 1), th('출고가'), th('공시 월납'), th('선약 월납'), th('유리', 1))),
+          th('통신사', 1), th('출고가'), th('기기값'), th('공시 월납'), th('선약 월납'), th('유리', 1))),
         body)),
       h('p', { class: 'sub' },
+        '기기값은 지금 고른 쪽(공시/선약)의 할부원금(현금이면 현금가)이에요. ' +
         '월납은 단말 할부금 + 요금이에요(부가·보험 빼고). 추가지원금·현금가는 위와 같게 넣었고, 제휴카드는 지금 통신사 줄에만 들어가요. ' +
         '다른 통신사는 월 요금이 가장 가까운 기본 요금제(혜택이 안 붙은 것 먼저)로 맞췄어요. 기변이면 다른 통신사는 번호이동으로 계산했어요. ' +
         '행을 누르면 그 통신사로 바뀌어요.'));

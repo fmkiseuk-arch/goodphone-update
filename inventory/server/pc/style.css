@@ -243,6 +243,11 @@ button.ghost { background: transparent; }
 .cs-asof { font-weight: 600; }
 .cs-asof-note { flex-basis: 100%; margin: 0; color: var(--warn-ink); }
 .cs-head .error, .cs-nodata .error { flex-basis: 100%; margin: 4px 0; }
+/* 오늘 자료 아님 · 바뀐 것(화면 U2) */
+.cs-head .cs-stale { flex-basis: 100%; margin: 4px 0 0; }
+.cs-chg { flex-basis: 100%; border: 1px solid var(--line); border-radius: 8px; background: #fff; padding: 6px 12px; }
+.cs-chg > summary { cursor: pointer; font-weight: 600; color: var(--primary); }
+.cs-chg ul { margin: 6px 0 2px; padding-left: 18px; max-height: 200px; overflow-y: auto; font-size: 13px; }
 /* 상담 판(화면 U2): 좁으면 한 줄(입력 카드 → 띠 → 결과 → 자세히 → 즐겨찾기, 띠는 화면 아래에 붙어요),
    본문(.view)이 넓으면 두 칸(왼쪽 입력 카드 · 오른쪽 결과판, 띠는 오른쪽 위에 붙어요). 개통실은 왼쪽 메뉴만큼 좁아요. */
 .consult { display: flex; flex-direction: column; gap: 16px; }
