@@ -658,8 +658,13 @@ async function main() {
     const show = page.locator('.cs-show');
     await showBtn.click();
     await show.waitFor();
-    check((await show.getAttribute('role')) === 'dialog' && (await show.getAttribute('aria-modal')) === 'true',
-      '손님 보기가 대화 창(role=dialog · aria-modal)이 아니에요');
+    check(await show.evaluate(d => d.tagName === 'DIALOG' && d.matches(':modal')), '손님 보기가 모달 대화 창(dialog · showModal)이 아니에요');
+    const sr = await show.evaluate(d => {
+      const r = d.getBoundingClientRect();
+      const e = document.documentElement;
+      return [r.left, r.top, r.width, r.height, e.clientWidth, e.clientHeight].map(Math.round);
+    });
+    check(sr[0] === 0 && sr[1] === 0 && sr[2] === sr[4] && sr[3] === sr[5], `손님 보기가 화면 전체를 덮지 않아요 ${JSON.stringify(sr)}`);
     const bigTxt = await show.locator('.cs-show-big').textContent();
     check(bigTxt === (await page.locator('.cs-bar-v').textContent()), `손님 보기 큰 금액 '${bigTxt}'이 띠 금액과 달라요`);
     const showTitle = await show.locator('h2').textContent();
@@ -674,7 +679,21 @@ async function main() {
     await showBtn.click();
     await show.getByRole('button', { name: '닫기' }).click();
     await show.waitFor({ state: 'detached' });
+    // 묶음이 꽉 차면(20줄) [이어서]는 다음 상담으로 넘어가지 않고 알려요(앞 견적이 사라지지 않게). [빼기]하면 알림이 지워져요.
+    await page.evaluate(() => sessionStorage.setItem('gp_sales_cart', JSON.stringify(
+      Array.from({ length: 20 }, (_, i) => ({ id: `z${i}`, label: `시험 줄 ${i}`, total: 1000, text: `시험 글 ${i}` })))));
+    await page.getByRole('button', { name: '이어서 유선 상담' }).click();
+    await page.waitForFunction(() => document.getElementById('csCopied').textContent !== '');
+    check((await page.locator('#csCopied').textContent()) === '더 담을 수 없어요(20줄)', `꽉 찬 묶음 알림이 '${await page.locator('#csCopied').textContent()}'예요`);
+    check((await page.locator('#sk').inputValue()) === 'm', '묶음이 꽉 찼는데 [이어서]가 다음 상담으로 넘어갔어요');
+    check((await cartRows.count()) === 20, `꽉 찬 묶음이 ${await cartRows.count()}줄만 보여요`);
+    await cartRows.first().getByRole('button', { name: '빼기' }).click();
+    await page.waitForFunction(() => document.querySelectorAll('.cs-cart li').length === 19);
+    check((await page.locator('#csCopied').textContent()) === '', '[빼기] 뒤에도 꽉 찼다는 알림이 남았어요');
+    // [새 상담](다음 손님)은 담은 견적도 비워요. 하나하나는 최근 견적에 남아 있어요.
     await page.getByRole('button', { name: '새 상담' }).click();
+    await page.waitForFunction(() => document.querySelector('.cs-cart').hidden);
+    check((await page.evaluate(() => sessionStorage.getItem('gp_sales_cart'))) === '[]', '[새 상담] 뒤에도 묶음이 남았어요');
     await page.locator('#csResult .cs-empty').waitFor();
     check((await devq.inputValue()) === '', `새 상담인데 단말 칸이 '${await devq.inputValue()}'예요`);
     check((await page.locator('#csResult .cs-empty').textContent()) === '단말을 검색해서 골라 주세요.', '새 상담 결과 글이 달라요');
@@ -974,6 +993,17 @@ async function main() {
       } else {
         await sp.page.locator('#sk').waitFor();
         check((await sp.page.locator('.cs-stale').count()) === 0, '오늘 자료인데 오늘 자료가 아니라고 해요');
+        // 밤새 켜 둔 PC: 날이 바뀐 뒤 확인(자료 그대로)하면 노란 줄이 생기고 '오늘 바뀐 것'의 '오늘'이 빠져요.
+        const chg = sp.page.locator('.cs-head details.cs-chg > summary');
+        await chg.waitFor({ timeout: 5000 }).catch(() => {});
+        // 관리자 30분 자동 로그아웃에 걸리지 않게 마지막으로 손댄 때도 같이 옮겨요(개통실·직원 PC는 자동 로그아웃이 없어요).
+        await sp.page.evaluate(t => localStorage.setItem('gp.pc.active', String(t)), asofMs + 2 * 86_400_000);
+        await sp.page.clock.setFixedTime(asofMs + 2 * 86_400_000);
+        await sp.page.locator('.cs-head').getByRole('button', { name: '다시 확인' }).click();
+        await sp.page.locator('.cs-head .cs-stale').waitFor({ timeout: 10_000 });
+        const t2 = await sp.page.locator('.cs-head .cs-stale').textContent();
+        check(t2.startsWith('오늘 자료가 아니에요 ('), `날이 바뀐 뒤 오늘 자료 아님 줄이 '${t2}'예요`);
+        if (await chg.count()) check(!(await chg.textContent()).startsWith('오늘 '), '날이 바뀌었는데 아직 오늘 바뀐 것이라고 해요');
       }
       await closeChecked(sp.context, sp.page, stale ? '이틀 뒤 상담' : '오늘 상담');
     }

@@ -67,13 +67,6 @@ function closeList() {
     openList = null;
   }
 }
-/** 열린 [손님 보기]를 닫는 함수(한 번에 하나). Esc는 단말 목록 닫기보다 먼저(잡는 단계) 받아요. */
-let showClose = null;
-document.addEventListener('keydown', e => {
-  if (e.key !== 'Escape' || !showClose || !document.querySelector('.cs-show')) return;
-  e.stopPropagation();
-  showClose();
-}, true);
 document.addEventListener('keydown', e => {
   if (e.key === 'Escape') closeList();
 });
@@ -259,10 +252,24 @@ function build(root, ctx, D, banner) {
     errLine);
 
   // ---------- 오늘 자료 아님 · 바뀐 것(화면 U2): 둘 다 그리기를 막지 않고, 오기 전에 다시 그렸으면 버려요 ----------
-  const stale = staleText(D, Date.now());
-  if (stale) {
+  // 밤새 켜 둔 PC에서도 맞게: 확인할 때마다(`status()`) 다시 재요. 자료가 그대로면 판을 다시 그리지 않거든요.
+  let staleNow = null;
+  let staleLine = null;
+  let chgSum = null;
+  let chgN = 0;
+  function staleDraw() {
+    const stale = staleText(D, Date.now());
+    if (stale === staleNow) return;
+    staleNow = stale;
+    if (staleLine) staleLine.remove();
+    staleLine = null;
+    if (chgSum) chgSum.textContent = `${stale ? '' : '오늘 '}바뀐 것 ${chgN}`;
+    if (!stale) return;
     const line = h('p', { class: 'notice cs-stale', role: 'status' }, stale);
-    head.append(line);
+    staleLine = line;
+    const chgBox = head.querySelector('.cs-chg');
+    if (chgBox) chgBox.before(line);
+    else head.append(line);
     // 받기 기록은 개통실·관리자만 읽어요(직원은 403).
     if (ctx.session && ctx.session.role !== 'staff') {
       api('GET', '/sales/runs').then(r => {
@@ -270,12 +277,15 @@ function build(root, ctx, D, banner) {
       }, () => {});
     }
   }
+  staleDraw();
   api('GET', '/sales/changes').then(c => {
     const lines = c && Array.isArray(c.lines) ? c.lines : [];
     const n = changeCount(lines);
     if (!n || !head.isConnected) return;
+    chgN = n;
+    chgSum = h('summary', null, `${staleNow ? '' : '오늘 '}바뀐 것 ${n}`);
     head.append(h('details', { class: 'cs-chg' },
-      h('summary', null, `${stale ? '' : '오늘 '}바뀐 것 ${n}`),
+      chgSum,
       h('ul', null, lines.map(l => {
         const t = changeText(l);
         const k = [t.car, t.what].filter(Boolean).join(' ');
@@ -789,7 +799,11 @@ function build(root, ctx, D, banner) {
   function buttons(QW) {
     const btn = (label, cls, onClick) => h('button', { type: 'button', class: cls || null, on: { click: onClick } }, label);
     const list = [];
+    // [새 상담]은 다음 손님이라 담은 견적도 비워요(앞 손님 견적이 합계·한 번에 복사에 섞이지 않게). 하나하나는 최근 견적에 남아요.
     list.push(btn('새 상담', 'ghost', () => {
+      tabStore.write(CART_KEY, []);
+      cartDraw();
+      if (barStatus.textContent === CART_FULL) barStatus.textContent = '';
       S = calc.apply(D, S, 'csClr').S;
       setNote('devNote', '');
       setNote('preNote', '');
@@ -801,7 +815,8 @@ function build(root, ctx, D, banner) {
     if (QW) {
       for (const [next, label] of nexts) {
         list.push(btn(label, null, () => {
-          cartPut(true);
+          // 묶음이 꽉 찼으면 넘어가지 않아요(앞 견적이 사라지지 않게, 띠에 알림). 담기가 막힌 브라우저는 그냥 넘어가요.
+          if (cartPut(true) === 'full') return;
           S = calc.nextSale(D, S, lastQW, next);
           setNote('devNote', '');
           setNote('preNote', '');
@@ -830,7 +845,7 @@ function build(root, ctx, D, banner) {
     type: 'button',
     on: {
       click: () => {
-        if (!cartPut(false)) return;
+        if (cartPut(false) !== 'ok') return;
         barStatus.textContent = '담았어요';
         setTimeout(() => {
           if (barStatus.isConnected && barStatus.textContent === '담았어요') barStatus.textContent = '';
@@ -843,12 +858,15 @@ function build(root, ctx, D, banner) {
     barMain, h('div', { class: 'cs-bar-b' }, copyBtn, cartBtn, showBtn, barStatus));
 
   // ---------- [손님 보기](화면 U2): 화면을 손님 쪽으로 돌려 보여 주는 큰 글씨 ----------
-  /** 지금 견적을 화면 가득 크게 보여요. Esc·[닫기]로 닫고 초점은 [손님 보기]로. 새 자료가 오면 판을 다시 그려 없어져요. */
+  /**
+   * 지금 견적을 화면 가득 크게 보여요. 진짜 모달(`<dialog>`·showModal: 맨 위 층이라 칸 담기(container)에 갇히지 않고
+   * 뒤 화면은 눌리지 않아요). Esc·[닫기]로 닫고 초점은 [손님 보기]로. 새 자료가 오면 판을 다시 그려 없어져요.
+   */
   function showOpen() {
     if (!lastQW || root.querySelector('.cs-show')) return;
     const v = showView(S, lastQW);
     const closeBtn = h('button', { type: 'button' }, '닫기');
-    const box = h('div', { class: 'cs-show', role: 'dialog', 'aria-modal': 'true', 'aria-label': '손님 보기' },
+    const box = h('dialog', { class: 'cs-show', 'aria-label': '손님 보기' },
       h('div', { class: 'cs-show-in' },
         h('h2', null, v.title),
         h('p', { class: 'cs-show-sub' }, v.sub),
@@ -856,12 +874,12 @@ function build(root, ctx, D, banner) {
         h('p', { class: 'cs-show-big' }, `${wonText(v.big)}원`),
         h('ul', null, v.lines.map(x => h('li', null, x))),
         closeBtn));
-    const close = () => {
+    // 닫히면(Esc는 브라우저가 닫아요 · [닫기]) 판에서 빼고 초점은 [손님 보기]로.
+    box.addEventListener('close', () => {
       box.remove();
-      showClose = null;
       if (showBtn.isConnected) showBtn.focus();
-    };
-    closeBtn.addEventListener('click', close);
+    });
+    closeBtn.addEventListener('click', () => box.close());
     // 단추가 [닫기] 하나라 Tab은 그 자리에 머물러요(뒤 화면으로 초점이 새지 않게).
     box.addEventListener('keydown', e => {
       if (e.key === 'Tab') {
@@ -869,8 +887,8 @@ function build(root, ctx, D, banner) {
         closeBtn.focus();
       }
     });
-    showClose = close;
     root.append(box);
+    box.showModal();
     closeBtn.focus();
   }
   /** [견적 문구 복사]·[담기]의 글(현금이면 ①·②에 현금가). */
@@ -879,6 +897,7 @@ function build(root, ctx, D, banner) {
   }
 
   // ---------- [담기] 묶음(화면 U2): 이 탭에만, 20줄까지 ----------
+  const CART_FULL = '더 담을 수 없어요(20줄)';
   const cartBox = h('section', { class: 'cs-cart', 'aria-label': '담은 견적' });
   const cartMsg = h('span', { class: 'sub', role: 'status' });
   function cartDraw() {
@@ -888,6 +907,7 @@ function build(root, ctx, D, banner) {
     if (!L.length) return;
     const drop = id => {
       tabStore.write(CART_KEY, cartDrop(tabStore.read(CART_KEY), id));
+      if (barStatus.textContent === CART_FULL) barStatus.textContent = '';
       cartDraw();
     };
     cartBox.append(
@@ -905,30 +925,35 @@ function build(root, ctx, D, banner) {
           on: {
             click: () => {
               tabStore.write(CART_KEY, []);
+              if (barStatus.textContent === CART_FULL) barStatus.textContent = '';
               cartDraw();
             },
           },
         }, '비우기'),
         cartMsg));
   }
-  /** 지금 견적을 묶음 끝에 담아요. `sameSkip`이면 마지막 줄과 같은 글일 때 건너뛰어요([이어서]). 담았거나 건너뛰면 true. */
+  /**
+   * 지금 견적을 묶음 끝에 담아요. `sameSkip`이면 마지막 줄과 같은 글일 때 건너뛰어요([이어서]).
+   * 'ok' 담음 · 'skip' 건너뜀 · 'full' 20줄이 꽉 참(묶음을 보여 줘요) · 'blocked' 저장이 막힘 · 'none' 견적 없음.
+   */
   function cartPut(sameSkip) {
-    if (!lastQW) return false;
+    if (!lastQW) return 'none';
     remember();
     const text = copyText();
     const L = cartClean(tabStore.read(CART_KEY));
-    if (sameSkip && L.length && L[L.length - 1].text === text) return true;
+    if (sameSkip && L.length && L[L.length - 1].text === text) return 'skip';
     const next = cartAdd(L, { id: newId('c'), label: calc.prodLabel(D, S), total: lastQW.cur.total, text });
     if (!next) {
-      barStatus.textContent = '더 담을 수 없어요(20줄)';
-      return false;
+      barStatus.textContent = CART_FULL;
+      cartDraw();
+      return 'full';
     }
     if (!tabStore.write(CART_KEY, next)) {
       barStatus.textContent = '이 브라우저는 담기를 할 수 없어요';
-      return false;
+      return 'blocked';
     }
     cartDraw();
-    return true;
+    return 'ok';
   }
   bar.hidden = true;
   /** 띠: 월 납부(유선은 월 요금) 금액 · 기기값(현금가/할부원금, 유선은 설치비). 견적이 없으면 숨어요. */
@@ -1389,6 +1414,7 @@ function build(root, ctx, D, banner) {
    * (서버는 실패를 기억하지 않아요, 약속 5-6).
    */
   function status() {
+    staleDraw();
     errRefresh();
     if (sales.lastError) return;
     let again = forgetDownImgs();
