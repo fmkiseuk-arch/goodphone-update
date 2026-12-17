@@ -61,6 +61,11 @@ pub fn parse_scanned(v: Option<&Value>) -> Result<Vec<(String, String)>, ApiErro
     unit_list(v, 0, STOCKTAKE_MAX, true)
 }
 
+/// 재고조사 나중에 찾음(화면 U4)의 번호들: 1~500개, 같은 번호는 한 번으로. 틀리면 400 `numbers`예요.
+pub fn parse_found(v: Option<&Value>) -> Result<Vec<(String, String)>, ApiError> {
+    unit_list(v, 1, UNITS_MAX, true).map_err(|_| bad("numbers"))
+}
+
 /// `{brand, number}` 목록: `min`~`max`개. 같은 번호가 또 오면 `merge`면 한 번으로, 아니면 400 `units`예요.
 fn unit_list(
     v: Option<&Value>,

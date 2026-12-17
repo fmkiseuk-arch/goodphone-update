@@ -51,7 +51,7 @@ const VERSION: (&str, &str) = ("X-Gp-App-Version", "0.1.0");
 const BATCHES: &str = "/api/v1/batches";
 const OK: (u16, &str) = (200, "");
 /// 약속 2-1의 앱 주소 표.
-const CONTRACT_ROUTES: [(&str, &str); 21] = [
+const CONTRACT_ROUTES: [(&str, &str); 22] = [
     ("GET", "/hello"),
     ("POST", "/login"),
     ("POST", "/login/wait"),
@@ -70,6 +70,8 @@ const CONTRACT_ROUTES: [(&str, &str); 21] = [
     ("GET", "/moves/incoming"),
     ("GET", "/stock"),
     ("POST", "/stocktakes"),
+    // 화면 U4: 재고조사 나중에 찾음.
+    ("POST", "/stocktakes/found"),
     // 판매 ① 약속 2-1.
     ("GET", "/sales/data"),
     ("GET", "/sales/admin"),
@@ -706,6 +708,22 @@ fn samples(ts: &TestServer) -> Vec<Sample> {
         "stocktakes(직원)",
         OK,
         staff.post("/api/v1/stocktakes", &take),
+    );
+    // 화면 U4: 그 조사의 나중에 찾음(답에 번호·수만 있어야 해요).
+    let found = json!({
+        "stocktake_id": take["stocktake_id"],
+        "numbers": [
+            {"brand": "samsung", "number": PRICED},
+            {"brand": "samsung", "number": "9999999"}
+        ]
+    });
+    keep(
+        &mut out,
+        "POST",
+        "/stocktakes/found",
+        "stocktakes/found(직원)",
+        OK,
+        staff.post("/api/v1/stocktakes/found", &found),
     );
     // 2단계 일: 값을 넣어 둔 창동 재고를 팔아요(답과 영수증에 금지 칸이 없어야 해요). 다산 재고는 막혀요.
     let mut sell = ts.action_body("sell", &[PRICED], json!({}));

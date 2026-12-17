@@ -5,7 +5,7 @@ import { api } from './api.js';
 import { h } from './dom.js';
 import {
   fmtKst, modelText, lookupHash, stocktakeCountsText, stocktakePendingText, extraNowText, monthMissingPlaces,
-  unitStateText,
+  unitStateText, foundText,
 } from './logic.js';
 
 /** 없는 것의 지금 상태를 한 번에 볼 수 있는 번호 수(번호 찾기 한도와 같아요). */
@@ -88,6 +88,7 @@ async function renderOne(root, ctx, id) {
       ['모델', line => modelText(line.model)],
       ['상태', line => (line.defect ? '불량' : '재고')],
       ['입고일', line => line.in_date ?? ''],
+      ['찾음', line => foundText(line.found)],
       ['지금 상태', nowCell],
       ['', findOne],
     ], [missingNote, missing.length > 1 ? h('div', { class: 'row' }, h('button', {

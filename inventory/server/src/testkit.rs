@@ -648,11 +648,42 @@ impl TestServer {
     /// `seed stage2_demo`(PC 끝에서 끝 시험의 2단계 세상, `seed pc_demo`의 묶음을 확인한 뒤): 앱 주소로만 만들어요.
     /// 김시험(오늘 창동)이 `0000001`을 다산으로 보내고(비고에 나쁜 글), 이시험이 오늘 다산에서 `0000002`를
     /// 이관하고(사유에 나쁜 글), 다산 재고조사를 끝내요(찍은 번호 `0000002`·`0000009`: 찍힘 1 · 남는 것 1 ·
-    /// 오는 중 1). 이동 번호를 돌려줘요.
+    /// 오는 중 1). 그보다 먼저 김시험이 창동 재고조사를 빈 찍기로 끝내고 없는 것 첫 번호를 나중에 찾았다고 알려요(화면 U4).
+    /// 이동 번호를 돌려줘요.
     fn seed_stage2_demo(&self) -> Result<String, String> {
         let dasan = seed::place_id(self, "다산");
         self.work_today("김시험", "창동");
         let kim = self.demo_token(PC_DEMO_INSTALL, "김시험", "0420")?;
+        // 화면 U4: 보내기 전에 김시험이 창동 재고조사를 아무것도 안 찍고 끝낸 뒤, 없는 것 첫 번호를 나중에 찾았다고 알려요.
+        let chang = json!({
+            "stocktake_id": crate::ids::new_uuid_v4(),
+            "place_id": seed::place_id(self, "창동"),
+            "supplier_id": null,
+            "started_at": self.state.clock.now_ms(),
+            "units": [],
+        });
+        let r = self
+            .http()
+            .with_token(&kim)
+            .post("/api/v1/stocktakes", &chang);
+        if r.status != 200 {
+            return Err(format!("stocktake 창동 {}", r.code()));
+        }
+        let first = r.json()["missing"][0].clone();
+        if first.is_null() {
+            return Err("stocktake 창동: 없는 것이 없어요".to_string());
+        }
+        let found = json!({
+            "stocktake_id": chang["stocktake_id"],
+            "numbers": [{ "brand": first["brand"], "number": first["number"] }],
+        });
+        let r = self
+            .http()
+            .with_token(&kim)
+            .post("/api/v1/stocktakes/found", &found);
+        if r.status != 200 {
+            return Err(format!("stocktake found {}", r.code()));
+        }
         let r = self.app_action(
             &kim,
             "send",

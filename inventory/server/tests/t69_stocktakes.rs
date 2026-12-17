@@ -479,3 +479,164 @@ fn shared_phone_stocktake_key_only_for_that_stocktake() {
     assert_eq!(v["counts"]["seen"], 1);
     assert_eq!(count_events(&ts, "stocktake_done"), 1);
 }
+
+// ---- 나중에 찾음(화면 U4 Task 1 · 설계 5-6·5-7): 끝낸 조사의 없는 것 중 찾은 번호를 알려요 ----
+
+const FOUND: &str = "/api/v1/stocktakes/found";
+
+fn found_body(stocktake_id: &str, numbers: &[&str]) -> Value {
+    let list: Vec<Value> = numbers
+        .iter()
+        .map(|n| json!({ "brand": "samsung", "number": n }))
+        .collect();
+    json!({ "stocktake_id": stocktake_id, "numbers": list })
+}
+
+fn stored_result(ts: &TestServer, id: &str) -> String {
+    let id = id.to_string();
+    ts.read(move |c| {
+        c.query_row(
+            "SELECT result FROM stocktakes WHERE stocktake_id = ?1",
+            [id],
+            |r| r.get(0),
+        )
+        .unwrap()
+    })
+}
+
+#[test]
+fn found_marks_missing_numbers_once() {
+    let ts = TestServer::start();
+    put(&ts, "창동", "stock", "0000001");
+    put(&ts, "창동", "stock", "0000002");
+    put(&ts, "창동", "stock", "0000003");
+    let kim = at(&ts, "김시험", "0420", "창동");
+    let body = take(&ts, "창동", &["0000003"]);
+    let first = ok(&post(&ts, &kim, &body));
+    assert_eq!(numbers(&first["missing"]), ["0000001", "0000002"]);
+    let id = body["stocktake_id"].as_str().unwrap();
+    let before = stored_result(&ts, id);
+
+    let lee = at(&ts, "이시험", "1357", "창동");
+    let v = ok(&ts
+        .http()
+        .with_token(&lee)
+        .post(FOUND, &found_body(id, &["0000001", "0000009"])));
+    assert_eq!(v["stocktake_id"], id);
+    assert_eq!(numbers(&v["found"]), ["0000001"]);
+    assert_eq!(v["already"], 0);
+    assert_eq!(numbers(&v["not_missing"]), ["0000009"]);
+    assert_eq!(count_events(&ts, "stocktake_found"), 1);
+
+    // 같은 본문을 다시 보내도(끊겨서 다시 누름) 새로 찾은 것은 없고 기록도 그대로예요.
+    let v = ok(&ts
+        .http()
+        .with_token(&lee)
+        .post(FOUND, &found_body(id, &["0000001"])));
+    assert!(v["found"].as_array().unwrap().is_empty(), "{v}");
+    assert_eq!(v["already"], 1);
+    assert_eq!(count_events(&ts, "stocktake_found"), 1);
+
+    // 조사 기록 자체는 고치지 않아요.
+    assert_eq!(stored_result(&ts, id), before);
+
+    let pc = ts.pc_office("박시험");
+    let one = ok(&pc.get(&format!("{PC_TAKES}/{id}")));
+    let missing = one["missing"].as_array().unwrap();
+    assert_eq!(missing[0]["number"], "0000001");
+    assert!(
+        missing[0]["found"]["by"]
+            .as_str()
+            .unwrap()
+            .contains("이시험"),
+        "{one}"
+    );
+    assert!(missing[0]["found"]["at"].as_i64().unwrap() > 0);
+    assert!(missing[1].get("found").is_none(), "{one}");
+}
+
+#[test]
+fn found_needs_person_and_shared_key_for_that_stocktake() {
+    let ts = TestServer::start();
+    put(&ts, "창동", "stock", "0000001");
+    let r = ts.login_on(INSTALL_A, "김시험", "0420", None);
+    assert_eq!(r.status, 200, "{}", r.code());
+    let device_token = r.json()["token"].as_str().unwrap().to_string();
+    let kim = at(&ts, "박시험", "735190", "창동");
+    let body = take(&ts, "창동", &[]);
+    ok(&post(&ts, &kim, &body));
+    let id = body["stocktake_id"].as_str().unwrap().to_string();
+
+    let device_id: i64 = ts.read(|c| {
+        c.query_row(
+            "SELECT device_id FROM devices WHERE install_id = ?1",
+            [INSTALL_A],
+            |r| r.get(0),
+        )
+        .unwrap()
+    });
+    let admin = Actor {
+        name: Some("관리자".to_string()),
+        gen: None,
+        role: Role::Admin,
+        display: Some("관리자".to_string()),
+        device_id: None,
+    };
+    let now = ts.state.clock.now_ms();
+    ts.write(|tx| goodphone_server::auth::devices::share(tx, device_id, &admin, now))
+        .unwrap();
+    let r = ts
+        .http()
+        .with_token(&device_token)
+        .post(FOUND, &found_body(&id, &["0000001"]));
+    assert_eq!((r.status, r.code().as_str()), (403, "need_person"));
+
+    ts.work_today("이시험", "창동");
+    let other = goodphone_server::ids::new_uuid_v4();
+    let r = ts.login_on(INSTALL_A, "이시험", "1357", Some(&other));
+    let other_key = r.json()["token"].as_str().unwrap().to_string();
+    let r = ts
+        .http()
+        .with_token(&other_key)
+        .post(FOUND, &found_body(&id, &["0000001"]));
+    assert_eq!((r.status, r.code().as_str()), (403, "forbidden"));
+
+    let r = ts.login_on(INSTALL_A, "이시험", "1357", Some(&id));
+    let key = r.json()["token"].as_str().unwrap().to_string();
+    let v = ok(&ts
+        .http()
+        .with_token(&key)
+        .post(FOUND, &found_body(&id, &["0000001"])));
+    assert_eq!(numbers(&v["found"]), ["0000001"]);
+}
+
+#[test]
+fn found_unknown_stocktake_404() {
+    let ts = TestServer::start();
+    let kim = at(&ts, "김시험", "0420", "창동");
+    let r = ts.http().with_token(&kim).post(
+        FOUND,
+        &found_body("00000000-0000-4000-8000-0000000000ff", &["0000001"]),
+    );
+    assert_eq!((r.status, r.code().as_str()), (404, "not_found"));
+}
+
+#[test]
+fn found_bad_body_400() {
+    let ts = TestServer::start();
+    let kim = at(&ts, "김시험", "0420", "창동");
+    let id = goodphone_server::ids::new_uuid_v4();
+    let send = |b: &Value| ts.http().with_token(&kim).post(FOUND, b);
+    bad(
+        &send(&json!({ "stocktake_id": id, "numbers": [] })),
+        "numbers",
+    );
+    let many: Vec<String> = (0..501).map(|i| format!("{i:07}")).collect();
+    let many: Vec<&str> = many.iter().map(String::as_str).collect();
+    bad(&send(&found_body(&id, &many)), "numbers");
+    bad(&send(&found_body(&id, &[""])), "numbers");
+    bad(
+        &send(&found_body("not-a-uuid", &["0000001"])),
+        "stocktake_id",
+    );
+}

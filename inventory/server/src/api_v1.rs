@@ -94,6 +94,7 @@ pub fn build() -> (Router<St>, Vec<(&'static str, &'static str)>) {
         .get("/moves/incoming", crate::action::moves::incoming)
         .get("/stock", crate::stock::app_stock)
         .post("/stocktakes", crate::stocktake::post)
+        .post("/stocktakes/found", crate::stocktake::found_post)
         .post("/actions", crate::action::handler::actions)
         .get("/sales/data", crate::sales::api::app_data)
         .get("/sales/admin", crate::sales::api::app_admin)

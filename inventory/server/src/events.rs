@@ -42,6 +42,8 @@ pub const OUT_CANCELLED: &str = "out_cancelled";
 pub const UNIT_DEFECT: &str = "unit_defect";
 pub const CHECK_DONE: &str = "check_done";
 pub const STOCKTAKE_DONE: &str = "stocktake_done";
+/// 끝낸 재고조사의 없는 것 중 나중에 찾은 번호들(화면 U4, 폰 없음). `data = {stocktake_id, numbers}`. 앱 기록에는 안 보여요.
+pub const STOCKTAKE_FOUND: &str = "stocktake_found";
 /// [지금 받기]를 누름(판매 ① 약속 1-8, `run`). PC만 봐요.
 pub const SALES_FETCH: &str = "sales_fetch";
 

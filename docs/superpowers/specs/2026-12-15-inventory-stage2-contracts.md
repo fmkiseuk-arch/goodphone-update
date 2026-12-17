@@ -162,6 +162,7 @@
 | `unit_defect` | 불량 · 정상(`reason`에 "불량"/"정상") | 가요 |
 | `check_done` | 확인했어요 | 안 가요 |
 | `stocktake_done` | 재고조사 | 안 가요 |
+| `stocktake_found` | 재고조사 나중에 찾음 | 안 가요 |
 
 - 2단계의 폰 기록은 모두 `action_id`가 붙어요(`events.action_id`). 오는 중인 폰의 판매는 `unit_received`와 `unit_sold` 두 줄이에요.
 - 기록의 `place_id`: 보내기·보내기 취소는 보낸 곳, 받기·수령 변경·이관·철회·위치 고치기는 새 위치, 판매·고객분출·되돌림·반품·분실·불량은 그 폰의 위치, 나감 취소는 돌아간 위치.
@@ -193,6 +194,7 @@
 | `GET moves/incoming` | 사람이 있는 열쇠 | 읽기 | 6 |
 | `GET stock?q=` | 열쇠가 있으면 | 읽기 | 9 |
 | `POST stocktakes` | 사람이 있는 열쇠 | 됨 | 8 |
+| `POST stocktakes/found` | 사람이 있는 열쇠. `batch` 범위 열쇠는 그 `stocktake_id`만 | 됨 | 화면 U4 |
 
 - 앱 응답에 절대 없는 칸 이름(1약속 2-1)은 새 주소에도 똑같아요. 시험(`t17`)이 새 주소마다 본보기를 불러 봐요.
 - `GET lookup`의 폰 줄에 칸을 더해요: `to_place_name`(이동중일 때), `out_kind`·`out_date`(나감일 때), `confirmed`(`out`일 때만, 확인 전이면 `false`). 기록(`events`)에는 이 문서 1-9의 '가요' 종류가 더 나와요.
@@ -305,6 +307,20 @@ POST /api/v1/stocktakes
 - 결과는 저장하고 기록 `stocktake_done`(폰 없음)을 남겨요. 재고를 바꾸지 않아요.
 - 쓰기예요(쓰기 멈춤 중엔 503).
 
+### 2-8. `stocktakes/found` (화면 U4: 재고조사 나중에 찾음)
+```jsonc
+POST /api/v1/stocktakes/found
+{"stocktake_id":"2a7f…","numbers":[{"brand":"samsung","number":"0000009"}, …]}
+→ 200 {"stocktake_id":"2a7f…","found":[{"brand":"samsung","number":"0000009"}],"already":0,
+       "not_missing":[{"brand":"samsung","number":"0000099"}]}
+```
+- 끝낸 조사의 없는 것(`missing`) 중 나중에 찾은 번호를 알려요. `numbers`는 1~500개, 같은 번호는 한 번으로 세요. 틀리면 400 `numbers`(또는 `stocktake_id`).
+- `found` = 이번에 새로 찾은 것, `already` = 전에 이미 알린 수, `not_missing` = 그 조사의 없는 것이 아닌 번호(아무것도 안 해요).
+- 없는 조사면 404 `not_found`. 열쇠는 2-7과 같아요(사람 없는 열쇠 403 `need_person`, 다른 조사 번호의 일 열쇠 403 `forbidden`).
+- 조사 줄(2-7의 결과)은 고치지 않아요. 새로 찾은 것이 있을 때만 기록 `stocktake_found`(폰 없음, `data = {stocktake_id, numbers}`)를 하나 남겨요. 같은 본문을 다시 보내도 결과가 같아요(서명 영수증은 없어요).
+- PC 조사 보기(`GET /pc/api/stocktakes/{id}`)의 `missing` 줄에 `found: {at, by}`(처음 찾은 때·사람 표시 이름)가 붙어요. 안 찾은 줄에는 칸이 없어요.
+- 쓰기예요(쓰기 멈춤 중엔 503).
+
 ## 3. PC `/pc/api`에 더하는 것
 
 ### 3-1. 한눈에 (모두 `office`·`admin`, `cancel-out`만 `admin`)
@@ -322,7 +338,7 @@ POST /api/v1/stocktakes
 | `POST units/{unit_id}/cancel-out` | [나감 취소] `{reason}` (관리자) | 7 |
 | `POST units/{unit_id}/place` | [위치 고치기] `{place_id, reason}` | 7 |
 | `GET stocktakes` | 조사 목록(최근 30일) | 8 |
-| `GET stocktakes/{stocktake_id}` | 조사 보기(2-7의 답과 같은 모양 + 사람·때) | 8 |
+| `GET stocktakes/{stocktake_id}` | 조사 보기(2-7의 답과 같은 모양 + 사람·때, 없는 것 줄에 2-8의 `found`) | 8 |
 
 - 한 대 버튼의 답은 그 폰의 PC 모양(1약속 2-9의 한 대 줄)이에요. 버튼마다 `actions` 줄(출처 `pc`, 서버가 정한 `action_id`)과 기록을 남겨요.
 - 1단계 주소는 그대로 두고 칸만 더해요. PC 주소 수(`t32`)는 49에서 62가 돼요.

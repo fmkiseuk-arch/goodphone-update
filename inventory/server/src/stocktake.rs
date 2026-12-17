@@ -11,9 +11,9 @@ use crate::action::body;
 use crate::action::look::{kst_day, line_of};
 use crate::action::rules::{self, UnitNow, Viewer, Who};
 use crate::action::Doer;
-use crate::auth::key::{self, Key, Scope};
+use crate::auth::key::{self, Key, Person, Scope};
 use crate::error::{ApiError, Code};
-use crate::events::{self, NewEvent, Role, STOCKTAKE_DONE};
+use crate::events::{self, NewEvent, Role, STOCKTAKE_DONE, STOCKTAKE_FOUND};
 use crate::http::gate::Gate;
 use crate::http::scope::{drain, ApiJson, ApiResult, Out};
 use crate::intake::body::uuid;
@@ -357,23 +357,183 @@ pub async fn post(
     let v = st
         .db
         .write(move |tx| {
-            let seen = work::stored(tx, &person.name, now)?;
-            let (display, label) = work::display(
-                tx,
-                person.home_store.as_deref(),
-                &person.name,
-                seen.as_ref(),
-            )?;
-            let doer = Doer {
-                name: person.name.clone(),
-                gen: person.gen.clone(),
-                role,
-                display,
-                label,
-                device_id: Some(device_id),
-                test: person.test,
-            };
+            let doer = doer_now(tx, &person, role, device_id, now)?;
             run(tx, &a, &doer, now)
+        })
+        .await?;
+    Ok(Out(v))
+}
+
+/// 열쇠의 사람으로 일한 사람을 만들어요. 입구에 묻지 않고 저장된 출근 값으로 표시 이름만 정해요.
+fn doer_now(
+    tx: &Transaction,
+    person: &Person,
+    role: Role,
+    device_id: i64,
+    now: i64,
+) -> Result<Doer, ApiError> {
+    let seen = work::stored(tx, &person.name, now)?;
+    let (display, label) = work::display(
+        tx,
+        person.home_store.as_deref(),
+        &person.name,
+        seen.as_ref(),
+    )?;
+    Ok(Doer {
+        name: person.name.clone(),
+        gen: person.gen.clone(),
+        role,
+        display,
+        label,
+        device_id: Some(device_id),
+        test: person.test,
+    })
+}
+
+/// 그 조사에서 나중에 찾은 번호마다 처음 찾은 때와 사람(`stocktake_found` 기록들, 먼저 남은 것이 이겨요).
+fn found_marks(
+    conn: &Connection,
+    stocktake_id: &str,
+) -> Result<HashMap<(String, String), (i64, Option<String>)>, ApiError> {
+    let mut stmt = conn.prepare(
+        "SELECT at, actor_display, data FROM events
+         WHERE kind = ?1 AND json_extract(data, '$.stocktake_id') = ?2 ORDER BY event_id",
+    )?;
+    let rows = stmt.query_map(params![STOCKTAKE_FOUND, stocktake_id], |r| {
+        Ok((
+            r.get::<_, i64>(0)?,
+            r.get::<_, Option<String>>(1)?,
+            r.get::<_, Option<String>>(2)?,
+        ))
+    })?;
+    let mut out = HashMap::new();
+    for row in rows {
+        let (at, by, data) = row?;
+        let data: Value = data
+            .as_deref()
+            .and_then(|d| serde_json::from_str(d).ok())
+            .unwrap_or(Value::Null);
+        for k in data["numbers"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(pair_of)
+        {
+            out.entry(k).or_insert_with(|| (at, by.clone()));
+        }
+    }
+    Ok(out)
+}
+
+/// `{brand, number}` → 짝.
+fn pair_of(v: &Value) -> Option<(String, String)> {
+    Some((
+        v["brand"].as_str()?.to_string(),
+        v["number"].as_str()?.to_string(),
+    ))
+}
+
+/// 나중에 찾음(화면 U4 · 설계 5-6): 그 조사의 없는 것 중 맞는 번호에 '찾음'을 더해요. 조사 줄은 고치지 않고 기록
+/// `stocktake_found`(새로 찾은 것이 있을 때만 하나)만 남겨요. 같은 본문이 다시 와도 결과가 같아요(이미 찾은 것은 `already`).
+pub fn found_run(
+    tx: &Transaction,
+    stocktake_id: &str,
+    numbers: &[(String, String)],
+    doer: &Doer,
+    now: i64,
+) -> Result<Value, ApiError> {
+    let row: Option<(i64, String)> = tx
+        .query_row(
+            "SELECT place_id, result FROM stocktakes WHERE stocktake_id = ?1 AND deleted = 0",
+            [stocktake_id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?;
+    let Some((place_id, result)) = row else {
+        return Err(ApiError::of(Code::NotFound));
+    };
+    let result: Value = serde_json::from_str(&result).map_err(|_| ApiError::of(Code::Internal))?;
+    let missing: HashSet<(String, String)> = result["missing"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(pair_of)
+        .collect();
+    let before = found_marks(tx, stocktake_id)?;
+    let mut found = Vec::new();
+    let mut already = 0;
+    let mut not_missing = Vec::new();
+    for (brand, number) in numbers {
+        let k = (brand.clone(), number.clone());
+        let item = json!({ "brand": brand, "number": number });
+        if !missing.contains(&k) {
+            not_missing.push(item);
+        } else if before.contains_key(&k) {
+            already += 1;
+        } else {
+            found.push(item);
+        }
+    }
+    if !found.is_empty() {
+        let data = json!({ "stocktake_id": stocktake_id, "numbers": found });
+        events::append(
+            tx,
+            &NewEvent {
+                at: now,
+                kind: STOCKTAKE_FOUND,
+                batch_id: None,
+                unit_id: None,
+                actor: &doer.actor(),
+                place_id: Some(place_id),
+                reason: None,
+                data: Some(&data),
+                obs_key: None,
+            },
+        )?;
+    }
+    Ok(json!({
+        "stocktake_id": stocktake_id,
+        "found": found,
+        "already": already,
+        "not_missing": not_missing,
+    }))
+}
+
+/// `POST /api/v1/stocktakes/found`: `post`와 같은 열쇠 규칙(사람 있는 열쇠, 공용 폰은 그 조사 번호의 열쇠만).
+pub async fn found_post(
+    gate: Result<Gate, ApiError>,
+    key: Result<Key, ApiError>,
+    State(st): State<St>,
+    body: Body,
+) -> ApiResult {
+    let key = match (gate, key) {
+        (Ok(_), Ok(key)) => key,
+        (Err(e), _) | (_, Err(e)) => {
+            drain(body, DRAIN_MAX).await;
+            return Err(e);
+        }
+    };
+    let person = match key.person() {
+        Ok(p) => p.clone(),
+        Err(e) => {
+            drain(body, DRAIN_MAX).await;
+            return Err(e);
+        }
+    };
+    let raw = ApiJson::read(body).await?;
+    let stocktake_id = uuid(raw.get("stocktake_id"), "stocktake_id")?;
+    let numbers = body::parse_found(raw.get("numbers"))?;
+    if key.scope == Scope::Batch && key.batch_id.as_deref() != Some(stocktake_id.as_str()) {
+        return Err(ApiError::of(Code::Forbidden));
+    }
+    let role = key::role_of(&st.settings, &person.name);
+    let device_id = key.device_id;
+    let now = st.clock.now_ms();
+    let v = st
+        .db
+        .write(move |tx| {
+            let doer = doer_now(tx, &person, role, device_id, now)?;
+            found_run(tx, &stocktake_id, &numbers, &doer, now)
         })
         .await?;
     Ok(Out(v))
@@ -427,6 +587,14 @@ pub fn pc_one(conn: &Connection, stocktake_id: &str) -> Result<Option<Value>, Ap
         return Ok(None);
     };
     let mut v: Value = serde_json::from_str(&result).map_err(|_| ApiError::of(Code::Internal))?;
+    let marks = found_marks(conn, stocktake_id)?;
+    if let Some(lines) = v["missing"].as_array_mut() {
+        for line in lines {
+            if let Some((at, by)) = pair_of(line).and_then(|k| marks.get(&k)) {
+                line["found"] = json!({ "at": at, "by": by });
+            }
+        }
+    }
     v["actor"] = json!(actor);
     v["started_at"] = json!(started_at);
     v["test"] = json!(test);

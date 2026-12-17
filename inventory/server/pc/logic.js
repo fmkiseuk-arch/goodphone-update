@@ -372,7 +372,14 @@ const EVENT2_TEXT = {
   out_cancelled: '나감 취소',
   check_done: '확인했어요',
   stocktake_done: '재고조사',
+  stocktake_found: '재고조사 나중에 찾음',
 };
+
+/** 재고조사 없는 것 줄의 '나중에 찾음' 칸(화면 U4): '찾음 · 12-18 10:05 · 김시험', 없으면 ''. */
+export function foundText(found) {
+  if (!found) return '';
+  return ['찾음', fmtKst(found.at), found.by].filter(Boolean).join(' · ');
+}
 
 /** 모델 글: '모델명 · 펫네임 · 색상'(빈 칸은 빼요), null → '모델 없음'. */
 export function modelText(model) {

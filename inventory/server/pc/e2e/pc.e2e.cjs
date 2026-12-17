@@ -739,11 +739,18 @@ async function main() {
     await page.waitForFunction(() => !document.title.includes('확인할 것'));
 
     await page.getByRole('link', { name: '재고조사', exact: true }).click();
-    await page.locator('table.stocktakes tbody tr', { hasText: '다산' }).getByRole('button', { name: '보기' }).click();
+    // 위치 칸이 딱 '다산'인 줄이에요(누가 칸에도 매장 이름이 들어가요. 화면 U4에서 창동 조사가 하나 더 생겼어요).
+    const takeOf = place => page.locator('table.stocktakes tbody tr', { has: page.locator('td', { hasText: new RegExp(`^${place}$`) }) });
+    await takeOf('다산').getByRole('button', { name: '보기' }).click();
     await page.getByText('기록 1대 중 찍힘 1 · 없는 것 0 · 남는 것 1', { exact: true }).waitFor();
     await page.locator('.stocktake-group', { hasText: '오는 중 1' }).locator('tr', { hasText: '0000001' }).waitFor();
     await page.locator('.stocktake-group', { hasText: '남는 것 1' }).locator('tr', { hasText: '0000009' })
       .getByText('등록 안 됨', { exact: true }).waitFor();
+    // 화면 U4: 창동 조사의 없는 것 중 나중에 찾은 번호에 '찾음 · 때 · 사람'이 보여요.
+    await page.getByRole('link', { name: '재고조사', exact: true }).click();
+    await takeOf('창동').getByRole('button', { name: '보기' }).click();
+    await page.locator('.stocktake-group', { hasText: '없는 것' }).locator('td', { hasText: /^찾음 · \d\d-\d\d \d\d:\d\d · .*김시험/ })
+      .first().waitFor();
 
     await page.getByRole('link', { name: '이동', exact: true }).click();
     await page.locator('table.moves tbody tr', { hasText: '창동→다산' }).getByRole('button', { name: '보기' }).click();

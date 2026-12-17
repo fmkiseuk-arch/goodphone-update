@@ -10,7 +10,7 @@ import {
   carrierText, eventLine, unitStateText, actionKindText, confirmDoneText, undoConfirmText,
   lookupHash, stockQuery, stockCellText, countCell, stockModelText, stockUnitsPath,
   moveStateText, moveCountText, resultText, checkKindText, checkCanDone, checkDetailText, checkUnitsText,
-  unitButtons, stocktakeCountsText, stocktakePendingText, extraNowText,
+  unitButtons, stocktakeCountsText, stocktakePendingText, extraNowText, foundText,
   statusRows, statusSummary, updateResultText, replacesQuestion, linesToList, deviceText, importText, addressText, deviceActions, pendingDevices, waitKindText,
   runText, runSummary, changeKindOf, changeText, changeCount, GRID_COLS, gridRows, gridValue, hideItems, importAdmin,
 } from '../logic.js';
@@ -925,4 +925,13 @@ test('changeKindOf: 달라진 것 줄의 묶음', () => {
   for (const what of ['plan_add', 'plan_fee', 'sup_fee', 'ins_fee', 'card', 'wired', 'more', 'what']) {
     assert.equal(changeKindOf({ what }), '그 밖', what);
   }
+});
+
+test('foundText: 재고조사 나중에 찾음 칸(화면 U4)', () => {
+  assert.equal(foundText({ at: 1797555903000, by: '김시험' }), '찾음 · 12-18 10:05 · 김시험');
+  assert.equal(foundText({ at: 1797555903000, by: null }), '찾음 · 12-18 10:05');
+  assert.equal(foundText(null), '');
+  assert.equal(foundText(undefined), '');
+  assert.equal(eventText({ kind: 'stocktake_found', reason: null, data: { stocktake_id: 'x', numbers: [] } }),
+    '재고조사 나중에 찾음');
 });
