@@ -437,6 +437,23 @@ async function main() {
     const asked = (await calls()).find((c) => c.name === 'inv_lookup').args.inputs;
     check(JSON.stringify(asked) === JSON.stringify(['0000007', 'TESTSN0007']), `찾은 번호가 달라요: ${asked}`);
     await page.getByText(`${BAD}창동`).first().waitFor();
+    // 나간 번호 카드: 상태 줄에 나감 종류·날짜·확인 전, 기록 줄은 PC와 같은 글
+    const outCard = page.locator('#lookup-results .unit').filter({ hasText: '0000007' });
+    const outTitle = await outCard.locator('.title').textContent();
+    check(outTitle === '0000007 · 나감 · 판매 · 12-16 · 확인 전', `나간 번호 상태 줄: ${outTitle}`);
+    const outEvents = await outCard.locator('.events li').allTextContents();
+    check(outEvents.length === 2 && outEvents[0].endsWith('다산 김시험 · 창동 · 판매(개통)') && outEvents[1].endsWith('· 등록'), `나간 번호 기록 줄: ${JSON.stringify(outEvents)}`);
+    const pendTitle = await page.locator('#lookup-results .unit').filter({ hasText: 'TESTSN0007' }).locator('.title').textContent();
+    check(pendTitle === 'TESTSN0007 · 확인대기', `확인 대기 번호 상태 줄: ${pendTitle}`);
+    // [이 번호 처리] → 찍어서 처리 화면에 그 번호만
+    await outCard.getByRole('button', { name: '이 번호 처리', exact: true }).click();
+    await visible('inv-act');
+    const lkSets = (await calls()).filter((c) => c.name === 'inv_act_set');
+    const lkSet = lkSets[lkSets.length - 1];
+    check(lkSet && JSON.stringify(lkSet.args.draft.units) === JSON.stringify([{ brand: 'samsung', number: '0000007' }]), `이 번호 처리 번호: ${JSON.stringify(lkSet)}`);
+    const lkLook = (await calls()).filter((c) => c.name === 'inv_look').pop();
+    check(lkLook && JSON.stringify(lkLook.args.units) === JSON.stringify([{ brand: 'samsung', number: '0000007' }]), `이 번호 처리 알아보기: ${JSON.stringify(lkLook && lkLook.args)}`);
+    await page.locator('#act-rows').getByText('0000007', { exact: false }).first().waitFor();
     await clean(step);
 
     step = '9b. 최근 입고 · 보내기 대기';

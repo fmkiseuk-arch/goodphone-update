@@ -121,3 +121,50 @@ export function missingSorted(lines) {
     .sort((a, b) => koOrder(a.m, b.m) || a.i - b.i)
     .map((x) => x.l);
 }
+
+// 번호 찾기 기록 글(화면 U4): PC logic.js의 eventText와 같은 글이에요(앱은 PC 파일을 못 읽어서 표를 여기 둬요).
+// 앱에 오는 기록은 서버 APP_KINDS 종류뿐이고 data 칸이 없어요. 시험이 종류마다 PC 글과 견줘요.
+const EVENT_TEXT = {
+  unit_sold: '판매(개통)',
+  unit_customer_out: '고객분출',
+  unit_customer_back: '되돌림',
+  unit_sent: '보내기',
+  unit_received: '받기',
+  unit_received_other: '수령 변경',
+  send_cancelled: '보내기 취소',
+  unit_taken_over: '이관',
+  unit_place_fixed: '위치 고치기',
+  unit_revived: '철회 재입고',
+  unit_returned: '반품',
+  unit_lost: '분실',
+  out_cancelled: '나감 취소',
+};
+
+/** 기록 한 줄의 무엇을(PC eventText와 같은 글): 사유가 있으면 '글: 사유'. */
+export function eventLine(ev) {
+  const reason = ev.reason ?? '';
+  switch (ev.kind) {
+    case 'batch_registered': return '등록';
+    case 'batch_confirmed': return '확인';
+    case 'batch_rejected': return `반려: ${reason}`;
+    case 'unit_removed': return `빼기: ${reason}`;
+    case 'undone': return `되돌림: ${reason}`;
+    case 'unit_defect': return String(ev.reason ?? '불량');
+    default:
+      if (EVENT_TEXT[ev.kind]) return ev.reason ? `${EVENT_TEXT[ev.kind]}: ${ev.reason}` : EVENT_TEXT[ev.kind];
+      return String(ev.kind);
+  }
+}
+
+/** 폰 상태(약속 1-3). */
+const UNIT_STATE = { pending: '확인대기', stock: '재고', transit: '이동중', customer_out: '고객분출', out: '나감', rejected: '반려' };
+const OUT_KIND = { sale: '판매', return: '반품', lost: '분실' };
+
+/** 번호 찾기 상태 줄: 나감은 '나감 · 판매 · 12-16 · 확인 전', 이동중은 '이동중 → 노원', 나머지는 상태 글. */
+export function stateLine(u) {
+  const state = UNIT_STATE[u.state] || String(u.state ?? '');
+  if (u.state === 'transit') return u.to_place_name ? `${state} → ${u.to_place_name}` : state;
+  if (u.state !== 'out') return state;
+  const date = typeof u.out_date === 'string' && u.out_date.length >= 10 ? u.out_date.slice(5, 10) : null;
+  return [state, OUT_KIND[u.out_kind] || u.out_kind, date, u.confirmed === false ? '확인 전' : null].filter(Boolean).join(' · ');
+}

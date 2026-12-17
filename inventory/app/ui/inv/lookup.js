@@ -1,26 +1,12 @@
 // 번호 찾기(여러 줄 또는 [찍기]) · 우리 매장 최근 입고.
+// 화면 U4: 상태 줄은 나감 종류·날짜·확인 전/이동중 받을 곳(stateLine), 기록 줄은 PC와 같은 글(eventLine), 카드마다 [이 번호 처리].
 import { call, scanner } from './api.js';
 import { $, carrierName, fill, h, say, show, when } from './dom.js';
+import { openAct } from './act.js';
+import { eventLine, stateLine } from './app-extra.js';
 
-/** 폰 상태(약속 1-3). */
-const UNIT_STATE = {
-  pending: '확인대기',
-  stock: '재고',
-  transit: '이동중',
-  customer_out: '고객분출',
-  out: '나감',
-  rejected: '반려',
-};
 /** 묶음 상태(약속 1-4). */
 const BATCH_STATE = { pending: '확인 대기', confirmed: '확인', rejected: '반려' };
-/** 기록 종류(약속 1-8). */
-const EVENT = {
-  batch_registered: '등록',
-  batch_confirmed: '확인',
-  unit_removed: '빼기',
-  batch_rejected: '반려',
-  undone: '되돌림',
-};
 
 const gp0 = () => window.gp0;
 
@@ -30,12 +16,15 @@ function modelText(m) {
 }
 
 function unitCard(u) {
-  const events = (u.events || []).map((e) => h('li', {}, [when(e.at), EVENT[e.kind] || e.kind, e.actor, e.reason].filter(Boolean).join(' · ')));
+  const events = (u.events || []).map((e) => h('li', {}, [when(e.at), e.actor, eventLine(e)].filter(Boolean).join(' · ')));
   return h('article', { class: 'card unit' },
-    h('div', { class: 'title' }, `${u.number} · ${UNIT_STATE[u.state] || u.state}${u.test ? ' · 시험' : ''}`),
+    h('div', { class: 'title' }, `${u.number} · ${stateLine(u)}${u.test ? ' · 시험' : ''}`),
     h('div', {}, [u.place_name, modelText(u.model), `통신사 ${carrierName(u.carrier)}`, u.defect ? '불량' : null].filter(Boolean).join(' · ')),
     h('div', { class: 'small muted' }, [u.in_date ? `입고 ${u.in_date}` : null, u.supplier_name].filter(Boolean).join(' · ')),
-    events.length ? h('ul', { class: 'small events' }, events) : null);
+    events.length ? h('ul', { class: 'small events' }, events) : null,
+    u.brand && u.number
+      ? h('div', { class: 'buttons' }, h('button', { onclick: () => openAct({ units: [{ brand: u.brand, number: u.number }] }) }, '이 번호 처리'))
+      : null);
 }
 
 function answerBlock(a) {

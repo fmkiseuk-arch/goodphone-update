@@ -474,6 +474,13 @@
   }
   if (CASE === 'lookup') {
     fake['plugin:boxscan|scan_live'] = () => scan([phone({ number: '0000007' }), phone({ brand: '아이폰', number: 'TESTSN0007', source: '자동', raw: 'STESTSN0007', format: 'CODE_128', code: null })], 'tok-lookup');
+    // 0000007은 판매로 나간 폰(개통실 확인 전). 기록은 서버 app_events 모양(최근 것부터).
+    const look = fake.inv_lookup;
+    fake.inv_lookup = ({ inputs }) => look({ inputs }).map((a) => (a.query !== '0000007' ? a : {
+      query: a.query,
+      units: [{ ...a.units[0], state: 'out', out_kind: 'sale', out_date: '2026-12-16', confirmed: false, to_place_name: null,
+        events: [{ at: 0, kind: 'unit_sold', actor: '다산 김시험 · 창동', place_name: '창동', reason: null }, ...a.units[0].events] }],
+    }));
   }
 
   if (CASE === 'act-offline') {

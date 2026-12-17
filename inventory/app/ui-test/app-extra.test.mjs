@@ -5,8 +5,10 @@ import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
-  REASONS, byModel, expectProgress, homeDoing, homeTodo, missingSorted, modelSummary, navStep, openCount, roundText, sellConfirmText, sendConfirmText,
+  REASONS, byModel, eventLine, expectProgress, homeDoing, homeTodo, missingSorted, modelSummary, navStep, openCount, roundText, sellConfirmText, sendConfirmText,
+  stateLine,
 } from '../ui/inv/app-extra.js';
+import { eventText } from '../../server/pc/logic.js';
 
 const FILE = join(dirname(fileURLToPath(import.meta.url)), '..', 'ui', 'inv', 'app-extra.js');
 
@@ -82,6 +84,43 @@ test('missingSorted: 없는 것 줄을 모델 글(둘째 조각) 차례로, 모�
   ]);
   assert.deepEqual(lines[0], '0000003 · 아이폰 16 블랙 · 재고', '받은 배열은 그대로예요');
   assert.deepEqual(missingSorted(null), []);
+});
+
+/** 서버 events.rs의 APP_KINDS(앱에 가는 기록 종류) 차례대로 종류 글을 꺼내요. */
+function appKinds() {
+  const src = readFileSync(join(dirname(fileURLToPath(import.meta.url)), '..', '..', 'server', 'src', 'events.rs'), 'utf8');
+  const consts = Object.fromEntries([...src.matchAll(/pub const ([A-Z_0-9]+): &str = "([a-z_0-9]+)";/g)].map((m) => [m[1], m[2]]));
+  const block = src.match(/pub const APP_KINDS: \[&str; (\d+)\] = \[([^\]]*)\]/);
+  const kinds = block[2].split(',').map((s) => s.trim()).filter(Boolean).map((name) => consts[name]);
+  assert.equal(kinds.length, Number(block[1]));
+  assert.ok(kinds.every(Boolean), `APP_KINDS 이름을 못 찾았어요: ${kinds}`);
+  return kinds;
+}
+
+test('eventLine: 앱 기록 종류마다 PC eventText와 같은 글(사유 있음·없음)', () => {
+  const kinds = appKinds();
+  assert.equal(kinds.length, 19);
+  for (const kind of kinds) {
+    for (const reason of ['다른 매장 박스였어요', null]) {
+      const ev = { at: 0, kind, actor: '다산 김시험 · 창동', place_name: '창동', reason };
+      assert.equal(eventLine(ev), eventText(ev), `${kind} / ${reason}`);
+    }
+  }
+  assert.equal(eventLine({ kind: 'unit_sold', reason: null }), '판매(개통)');
+  assert.equal(eventLine({ kind: 'unit_sold', reason: '개통 철회' }), '판매(개통): 개통 철회');
+  assert.equal(eventLine({ kind: 'new_kind_x', reason: null }), 'new_kind_x');
+});
+
+test('stateLine: 나감은 종류·날짜·확인 전, 이동중은 받을 곳, 나머지는 상태 글', () => {
+  assert.equal(stateLine({ state: 'out', out_kind: 'sale', out_date: '2026-12-16', confirmed: false }), '나감 · 판매 · 12-16 · 확인 전');
+  assert.equal(stateLine({ state: 'out', out_kind: 'return', out_date: '2026-12-02', confirmed: true }), '나감 · 반품 · 12-02');
+  assert.equal(stateLine({ state: 'out', out_kind: 'lost', out_date: null }), '나감 · 분실');
+  assert.equal(stateLine({ state: 'transit', to_place_name: '노원' }), '이동중 → 노원');
+  assert.equal(stateLine({ state: 'transit', to_place_name: null }), '이동중');
+  assert.equal(stateLine({ state: 'stock' }), '재고');
+  assert.equal(stateLine({ state: 'pending' }), '확인대기');
+  assert.equal(stateLine({ state: 'customer_out' }), '고객분출');
+  assert.equal(stateLine({ state: 'weird' }), 'weird');
 });
 
 test('homeTodo: 받을 이동 n건 · 보내기 대기 n건(고칠 것이 있으면 ⚠)', () => {
