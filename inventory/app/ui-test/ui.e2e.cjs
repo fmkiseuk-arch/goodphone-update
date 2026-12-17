@@ -539,9 +539,15 @@ async function main() {
     check((await page.locator('#act-head').textContent()) === '창동에서 처리해요', `머리 글: ${await page.locator('#act-head').textContent()}`);
     await page.getByText(`${BAD}다산이나 개통실에 알려 주세요`).waitFor();
     const stockRow = page.locator('#act-rows article.act-row[data-group="stock_here"]');
-    // 줄을 누르면 번호가 펼쳐져요(펫네임의 나쁜 글은 글자 그대로)
-    await stockRow.locator('.act-title').click();
+    // 3대까지는 번호가 펼쳐져 있어요(펫네임의 나쁜 글은 글자 그대로). 제목 옆 [번호 ▴]로 접고 펴요
     await stockRow.getByText(`0000001 · ${BAD}갤럭시 A17 그레이 128GB · SKT`).waitFor();
+    const actToggle = stockRow.locator('button.act-toggle');
+    check((await actToggle.getAttribute('aria-expanded')) === 'true', '1대 줄의 번호가 접혀 있어요');
+    await actToggle.click();
+    check(await stockRow.locator('.act-units').isHidden(), '[번호]를 눌러도 안 접혀요');
+    check((await actToggle.textContent()) === '번호 ▾', `접은 [번호] 글: ${await actToggle.textContent()}`);
+    await actToggle.click();
+    check(await stockRow.locator('.act-units').isVisible(), '[번호]를 다시 눌러도 안 펴져요');
     // [다른 매장으로 보내기]: 받을 곳 목록에 일하는 곳(창동)이 없어요
     await stockRow.getByRole('button', { name: '다른 매장으로 보내기', exact: true }).click();
     const toPlaces = await stockRow.locator('select option').allTextContents();
@@ -558,9 +564,27 @@ async function main() {
       `판매 일이 달라요: ${JSON.stringify(acts)}`);
     const newIds = await page.evaluate(() => window.__fakeState.ids);
     check(acts[0].args.req.action_id === newIds[0], `일 번호가 inv_new_id 값이 아니에요: ${acts[0].args.req.action_id}`);
+    // '오는 중' 줄: [받기]가 줄 너비 파란 단추, [판매(개통)]은 그 아래 작은 단추. 판매 확인 글에 모델과 '받기가 아니라 판매예요'
+    const inRow = page.locator('#act-rows article.act-row[data-group="incoming_here"]');
+    const inRecv = inRow.getByRole('button', { name: '받기', exact: true });
+    const inSell = inRow.getByRole('button', { name: '판매(개통)', exact: true });
+    const [rb, sb, bb] = [await inRecv.boundingBox(), await inSell.boundingBox(), await inRow.locator('.act-buttons').boundingBox()];
+    check(await inRecv.evaluate((e) => e.classList.contains('primary')), '[받기]가 파란 단추가 아니에요');
+    check(rb.width >= bb.width - 2 && sb.y >= rb.y + rb.height - 1 && sb.height < rb.height, `오는 중 줄 단추 모양: ${JSON.stringify([rb, sb, bb])}`);
+    await inSell.click();
+    await actConfirm.waitFor({ state: 'visible' });
+    check((await page.locator('#confirm-text').textContent()) === `판매(개통) 1대를 처리할까요?\n${BAD}갤럭시 A17 그레이 128GB 1 · 받기가 아니라 판매예요`,
+      `오는 중 판매 확인 글: ${await page.locator('#confirm-text').textContent()}`);
+    await actConfirm.getByRole('button', { name: '취소', exact: true }).click();
+    check((await calls()).filter((c) => c.name === 'inv_act').length === 1, '판매 확인을 취소했는데 일을 보냈어요');
     // ⚠ [우리 매장으로 옮기기]는 사유를 물어요
     const elseRow = page.locator('#act-rows article.act-row[data-group="elsewhere"]');
     await elseRow.getByRole('button', { name: '우리 매장으로 옮기기', exact: true }).click();
+    // 사유 칸 위 자주 쓰는 사유 단추: 누르면 칸을 채우고, 고칠 수 있어요
+    const reasonChips = await elseRow.locator('.chips button.chip').allTextContents();
+    check(JSON.stringify(reasonChips) === JSON.stringify(['다른 매장 재고를 가져왔어요', '매장끼리 옮겼어요']), `사유 단추: ${reasonChips}`);
+    await elseRow.getByRole('button', { name: '매장끼리 옮겼어요', exact: true }).click();
+    check((await elseRow.getByLabel('사유', { exact: true }).inputValue()) === '매장끼리 옮겼어요', '사유 단추가 칸을 채우지 않아요');
     await elseRow.getByLabel('사유', { exact: true }).fill('손님이 이 매장에서 삼');
     await elseRow.getByRole('button', { name: '처리하기', exact: true }).click();
     await actConfirm.waitFor({ state: 'visible' });
@@ -569,6 +593,15 @@ async function main() {
     await elseRow.getByText('우리 매장으로 옮기기 1대 했어요').waitFor();
     acts = (await calls()).filter((c) => c.name === 'inv_act');
     check(acts.length === 2 && acts[1].args.req.kind === 'take_over' && acts[1].args.req.reason === '손님이 이 매장에서 삼', `옮기기 일이 달라요: ${JSON.stringify(acts[1])}`);
+    // 판 번호(0000001)는 초안에서 빠져요: 다른 번호를 빼고 다시 볼 때 그 번호를 다시 묻지 않아요('⚠ 철회 재입고'로 다시 뜨지 않게)
+    const looksBefore = (await calls()).filter((c) => c.name === 'inv_look').length;
+    await inRow.locator('.act-units').getByRole('button', { name: '빼기', exact: true }).click();
+    await page.waitForFunction((k) => window.__calls.filter((c) => c.name === 'inv_look').length > k, looksBefore);
+    const actSetAfter = (await calls()).filter((c) => c.name === 'inv_act_set').pop();
+    const lookAfter = (await calls()).filter((c) => c.name === 'inv_look').pop();
+    check(JSON.stringify(actSetAfter.args.draft.units.map((u) => u.number)) === '["TESTSN0001"]', `처리 뒤 초안: ${JSON.stringify(actSetAfter.args.draft)}`);
+    check(JSON.stringify(lookAfter.args.units.map((u) => u.number)) === '["TESTSN0001"]', `처리 뒤 다시 본 번호: ${JSON.stringify(lookAfter.args.units)}`);
+    check((await page.locator('#btn-act-more').textContent()) === '더 찍기', `남은 번호가 있는데 주 단추: ${await page.locator('#btn-act-more').textContent()}`);
     await clean(step);
     // 보내기 뒤 [카톡으로 보내기](설계 4-4): 받은 보내기만 단추가 나와요
     const sendTo = async (sending) => {
@@ -582,6 +615,8 @@ async function main() {
       await row.locator('select').selectOption({ label: '본점' });
       await row.getByRole('button', { name: '보내기', exact: true }).click();
       await actConfirm.waitFor({ state: 'visible' });
+      check((await page.locator('#confirm-text').textContent()) === `다른 매장으로 보내기 1대를 처리할까요?\n${BAD}갤럭시 A17 그레이 128GB 1 → 본점`,
+        `보내기 확인 글: ${await page.locator('#confirm-text').textContent()}`);
       await actConfirm.getByRole('button', { name: '확인', exact: true }).click();
       return row;
     };
@@ -612,11 +647,28 @@ async function main() {
     const offButtons = await page.locator('#act-rows button.act-do').allTextContents();
     check(JSON.stringify(offButtons) === JSON.stringify(['판매(개통)']), `못 닿을 때 단추: ${offButtons}`);
     check(await page.locator('#btn-act-place').isHidden(), '못 닿았는데 [매장이 달라요]가 보여요');
+    // [다시 알아보기]: 같은 번호로 다시 물어보고 줄을 다시 그려요
+    const looks0 = (await calls()).filter((c) => c.name === 'inv_look');
+    await button('다시 알아보기').click();
+    await page.waitForFunction((k) => window.__calls.filter((c) => c.name === 'inv_look').length > k, looks0.length);
+    await page.locator('#act-rows article.act-row').first().waitFor();
+    const looks1 = (await calls()).filter((c) => c.name === 'inv_look');
+    check(JSON.stringify(looks1.pop().args.units) === JSON.stringify(looks0.pop().args.units), '[다시 알아보기]가 다른 번호로 물어봐요');
     await page.locator('#act-rows button.act-do').click();
     await page.locator('#confirm-text').waitFor({ state: 'visible' });
     check((await page.locator('#confirm-text').textContent()) === '판매(개통) 2대를 처리할까요?', `못 닿을 때 확인 글: ${await page.locator('#confirm-text').textContent()}`);
     await page.locator('#confirm-sheet').getByRole('button', { name: '확인', exact: true }).click();
     await page.getByText('보내기 대기에 넣었어요(연결되면 보내요)').waitFor();
+    // 줄을 다 처리하면 초안이 비고 주 단추가 [다음 손님 찍기]: 누르면 새 초안으로 바로 찍어요
+    check((await page.locator('#btn-act-more').textContent()) === '다음 손님 찍기', `다 처리한 뒤 주 단추: ${await page.locator('#btn-act-more').textContent()}`);
+    check(await page.locator('#btn-act-relook').isHidden(), '초안이 비었는데 [다시 알아보기]가 보여요');
+    check((await page.evaluate(() => window.__fakeState.act.units.length)) === 0, '다 처리했는데 초안에 번호가 남았어요');
+    const scans0 = (await names()).filter((x) => x === 'plugin:boxscan|scan_live').length;
+    await page.locator('#btn-act-more').click();
+    await page.waitForFunction(() => document.getElementById('btn-act-more').textContent === '더 찍기');
+    check((await names()).filter((x) => x === 'plugin:boxscan|scan_live').length === scans0 + 1, '[다음 손님 찍기]가 찍지 않았어요');
+    check((await page.locator('#act-rows button.act-do').textContent()) === '판매(개통)' && (await page.locator('#act-rows .act-result').textContent()) === '',
+      '[다음 손님 찍기] 뒤 줄이 새로 그려지지 않았어요');
     await clean(step);
 
     step = '22. 공용 폰';

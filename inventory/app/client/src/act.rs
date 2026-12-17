@@ -179,8 +179,9 @@ fn title(group: &str, n: usize, units: &[&Value]) -> String {
     }
 }
 
+/// 단추가 보내는 번호. `model`은 확인 글의 모델 요약에만 써요(화면 U4).
 fn button_unit(u: &Value) -> Value {
-    json!({"brand": u.get("brand"), "number": u.get("number"), "name": unit_name(u)})
+    json!({"brand": u.get("brand"), "number": u.get("number"), "name": unit_name(u), "model": model_text(u.get("model").unwrap_or(&Value::Null))})
 }
 
 fn can_do(u: &Value, kind: &str) -> bool {
@@ -226,7 +227,10 @@ pub fn group_rows(look: &Value) -> Vec<Value> {
         };
         let shown_units: Vec<Value> = units
             .iter()
-            .map(|u| json!({"brand": u.get("brand"), "number": u.get("number"), "line": unit_line(u), "name": unit_name(u)}))
+            .map(|u| {
+                let model = model_text(u.get("model").unwrap_or(&Value::Null));
+                json!({"brand": u.get("brand"), "number": u.get("number"), "line": unit_line(u), "name": unit_name(u), "model": model})
+            })
             .collect();
         rows.push(json!({
             "group": group,
@@ -308,6 +312,12 @@ pub struct ActDraft {
     pub units: Vec<Value>,
     pub place_id: Option<i64>,
     pub place_reason: Option<String>,
+}
+
+/// 같은 폰(브랜드 같고 번호는 앞뒤 빈칸 빼고 대문자로 같음).
+fn same_unit(a: &Value, b: &Value) -> bool {
+    let num = |v: &Value| v.get("number").and_then(Value::as_str).map(|n| n.trim().to_uppercase());
+    a.get("brand") == b.get("brand") && num(a).is_some() && num(a) == num(b)
 }
 
 fn strip(units: &[Value]) -> Vec<Value> {
@@ -443,6 +453,14 @@ impl AppCore {
                 None => Some(item.clone()),
             })
             .map_err(|_| Shown::new("storage", STORAGE))?;
+        // 처리한 번호는 찍기 초안에서 빼요(화면 U4): 판 폰이 '⚠ 철회 재입고'로, 보낸 폰이 '우리 매장 재고'로 다시 뜨지 않게.
+        // 일은 이미 폰에 남았으니 초안을 못 고쳐도 일은 그대로예요(화면도 같은 번호를 빼요).
+        let mut d = self.act_draft();
+        let before = d.units.len();
+        d.units.retain(|x| !units.iter().any(|u| same_unit(u, x)));
+        if d.units.len() != before {
+            let _ = self.act_set(&d);
+        }
         // 저장한 뒤에만 잠금을 봐요: 펌프가 사진을 올리느라 잠금을 오래 잡고 있어도 [처리]는 바로 폰에 남아요(설계 5-1).
         // 잠금을 못 잡으면 그 줄은 펌프가 보내요(같은 줄을 둘이 함께 보내지 않게).
         if let Some(_g) = self.try_pump_lock() {

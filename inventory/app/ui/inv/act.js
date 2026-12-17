@@ -1,6 +1,7 @@
 // [찍어서 처리](설계 4장): 박스를 찍으면 서버가 알려 준 할 일을 줄마다 눌러 처리해요. 줄 묶음·제목·번호 글은 Rust(look_view)가 만들어요.
 // 찍기 초안(inv_act_*)은 찍다가 앱이 꺼져도 이어요. 일 번호는 Rust가 만들어요(inv_new_id). 글은 늘 textContent로만 넣어요.
 import { call, scanner } from './api.js';
+import { REASONS, openCount, sellConfirmText, sendConfirmText } from './app-extra.js';
 import { $, confirmOnce, fill, h, say, show } from './dom.js';
 import { askPerson } from './login.js';
 
@@ -18,6 +19,10 @@ let app = null;
 let draft = emptyDraft();
 /** 지금 보이는 look 보기 `{place, offline, shared, note, rows}`. */
 let view = null;
+/** 이 화면을 연 뒤 처리한 일이 있어요(초안이 비면 주 단추가 [다음 손님 찍기]). */
+let doneAny = false;
+/** [다시 알아보기]를 보여요: 못 닿았거나 출근 확인 글이 있거나 물어보기에 실패했을 때. */
+let relookable = false;
 
 /** 단추 글에서 ` k대`(줄의 일부)를 뺀 글. */
 const baseLabel = (b) => b.label.replace(/ \d+대$/, '');
@@ -54,11 +59,18 @@ function renderHead() {
   $('btn-act-place').hidden = !!view.offline;
 }
 
+/** 아래 띠 주 단추: 남은 번호가 있으면 [더 찍기], 다 처리했으면 [다음 손님 찍기](새 초안), 아직 안 찍었으면 [찍기]. */
+function setMore() {
+  $('btn-act-more').textContent = draft.units.length ? '더 찍기' : doneAny ? '다음 손님 찍기' : '찍기';
+  $('btn-act-relook').hidden = !(relookable && draft.units.length);
+}
+
 /** 초안의 번호로 다시 look해서 줄을 그려요. */
 async function refreshLook() {
   const msg = $('act-msg');
   $('act-place-box').hidden = true;
-  $('btn-act-more').textContent = draft.units.length ? '더 찍기' : '찍기';
+  relookable = false;
+  setMore();
   if (!draft.units.length) {
     view = null;
     $('act-head').textContent = '';
@@ -73,9 +85,14 @@ async function refreshLook() {
     view = await call('inv_look', { units: draft.units.map(bare), placeId: draft.place_id, actionId: null });
   } catch (e) {
     say(msg, e.message);
+    relookable = true;
+    setMore();
     return;
   }
   say(msg, '');
+  // 끊겼을 때·출근 확인 글이 있을 때 [다시 알아보기]: 같은 번호로 다시 물어봐요(설계 5-6).
+  relookable = !!view.offline || (!view.shared && !!view.note);
+  setMore();
   renderHead();
   fill($('act-rows'), (view.rows || []).map((r) => rowCard(r, null)));
 }
@@ -92,8 +109,8 @@ async function dropUnit(u) {
   await refreshLook();
 }
 
-/** 줄 안의 칸에 고르기·사유를 열고 [취소]면 null. */
-function askInBox(box, msgEl, field, input, goText, read) {
+/** 줄 안의 칸에 고르기·사유를 열고 [취소]면 null. `above`는 칸 위에 두는 것(사유 단추). */
+function askInBox(box, msgEl, field, input, goText, read, above = null) {
   return new Promise((resolve) => {
     const done = (v) => {
       box.hidden = true;
@@ -110,12 +127,12 @@ function askInBox(box, msgEl, field, input, goText, read) {
       },
     }, goText);
     const cancel = h('button', { onclick: () => done(null) }, '취소');
-    fill(box, h('label', { class: 'field' }, field, input), h('div', { class: 'row-buttons' }, go, cancel));
+    fill(box, above, h('label', { class: 'field' }, field, input), h('div', { class: 'row-buttons' }, go, cancel));
     box.hidden = false;
   });
 }
 
-/** [다른 매장으로 보내기]의 받을 곳(위치 목록에서 일하는 곳을 뺀 것). */
+/** [다른 매장으로 보내기]의 받을 곳(위치 목록에서 일하는 곳을 뺀 것): `{id, name}`, [취소]면 null. */
 async function pickPlace(box, msgEl) {
   let lists;
   try {
@@ -128,16 +145,25 @@ async function pickPlace(box, msgEl) {
   const places = (lists.places || []).filter((p) => p.place_id !== here);
   const sel = h('select', {}, h('option', { value: '' }, '받을 곳을 골라 주세요'), places.map((p) => h('option', { value: p.place_id }, p.name)));
   return askInBox(box, msgEl, '받을 곳', sel, '보내기', () => {
-    if (!sel.value) {
+    const p = places.find((x) => String(x.place_id) === sel.value);
+    if (!p) {
       say(msgEl, '받을 곳을 골라 주세요');
       return null;
     }
-    return Number(sel.value);
+    return { id: p.place_id, name: p.name };
   });
 }
 
-function askReason(box, msgEl) {
+/** 사유 칸. 칸 위 자주 쓰는 사유 단추(REASONS)를 누르면 칸을 채워요(고칠 수 있어요). */
+function askReason(box, msgEl, kind) {
   const input = h('input', { maxlength: 200, autocomplete: 'off' });
+  const chips = (REASONS[kind] || []).map((t) => h('button', {
+    class: 'chip',
+    onclick: () => {
+      input.value = t;
+      input.focus();
+    },
+  }, t));
   return askInBox(box, msgEl, '사유', input, '처리하기', () => {
     const r = input.value.trim();
     if (!r) {
@@ -145,7 +171,7 @@ function askReason(box, msgEl) {
       return null;
     }
     return r;
-  });
+  }, chips.length ? h('div', { class: 'chips' }, chips) : null);
 }
 
 /** 처리한 줄: 그 자리에서 글이 바뀌어요. */
@@ -219,19 +245,27 @@ async function press(b, ctx) {
     if (to === null) return;
   }
   if (b.reason) {
-    reason = await askReason(ctx.box, ctx.msgEl);
+    reason = await askReason(ctx.box, ctx.msgEl, b.kind);
     if (reason === null) return;
   }
-  if (!(await confirmOnce(`${baseLabel(b)} ${b.units.length}대를 처리할까요?`))) return;
+  // 확인 글 둘째 줄: 보내기는 모델과 받을 매장, '오는 중' 줄의 판매는 받기와 헷갈리지 않게(설계 5-6).
+  const question = `${baseLabel(b)} ${b.units.length}대를 처리할까요?`;
+  const detail = b.kind === 'send' ? sendConfirmText(b.units, to.name)
+    : b.kind === 'sell' && ctx.row.group === 'incoming_here' ? sellConfirmText(b.units) : null;
+  if (!(await confirmOnce(detail ? `${question}\n${detail}` : question))) return;
   for (const x of ctx.buttons.querySelectorAll('button')) x.disabled = true;
   say(ctx.msgEl, '보내는 중이에요…', 'wait');
   try {
     const id = ctx.bound ? ctx.bound.id : await call('inv_new_id');
     const req = {
-      action_id: id, kind: b.kind, units: b.units, to_place_id: to, reason, note: null,
+      action_id: id, kind: b.kind, units: b.units, to_place_id: to ? to.id : null, reason, note: null,
       place_id: draft.place_id, place_reason: draft.place_reason,
     };
     const r = await call('inv_act', { req });
+    // 처리한 번호는 초안에서 빠져요(Rust act()와 같은 규칙): 다시 볼 때 판 폰이 '⚠ 철회 재입고'로 뜨지 않아요.
+    draft.units = draft.units.filter((x) => !b.units.some((u) => sameUnit(u, x)));
+    doneAny = true;
+    setMore();
     showResult(b, r, ctx);
     // 공용 폰: 그 일 열쇠는 이 일 하나에만 써요. 같이 받은 다른 줄은 다시 물어요.
     if (ctx.bound) for (const c of ctx.bound.cards) if (c.card !== ctx.card) rearm(c);
@@ -242,8 +276,12 @@ async function press(b, ctx) {
   }
 }
 
+/** 처리 단추. '오는 중' 줄은 [받기]가 줄 너비 파란 단추, 나머지는 그 아래 작은 단추(설계 5-6). */
 function actButton(b, ctx) {
-  return h('button', { class: b.warn ? 'act-do warn' : 'act-do', onclick: () => press(b, ctx) },
+  const cls = ['act-do'];
+  if (b.warn) cls.push('warn');
+  if (ctx.row.group === 'incoming_here') cls.push(b.kind === 'receive' ? 'primary act-main' : 'act-sub');
+  return h('button', { class: cls.join(' '), onclick: () => press(b, ctx) },
     b.warn ? h('span', { 'aria-hidden': 'true' }, '⚠ ') : null,
     b.label);
 }
@@ -276,24 +314,26 @@ function rearm(c) {
   else fill(c.buttons, h('button', { onclick: () => named(c.row, c.card, c.msgEl) }, '이름 넣고 처리'));
 }
 
-/** 한 줄: 제목(누르면 번호마다 [빼기]가 펼쳐져요) · 아래 글 · 단추 · 결과. `bound`는 공용 폰에서 받은 일 열쇠의 줄. */
+/** 한 줄: 제목과 [번호 ▾](번호마다 [빼기], 3대까지는 펼쳐 둬요) · 아래 글 · 단추 · 결과. `bound`는 공용 폰에서 받은 일 열쇠의 줄. */
 function rowCard(row, bound) {
   const msgEl = h('p', { class: 'small act-msg', hidden: true });
   const box = h('div', { class: 'inv-extra', hidden: true });
   const result = h('div', { class: 'act-result' });
-  const list = h('ul', { class: 'small act-units', hidden: true },
+  const open = openCount((row.units || []).length);
+  const list = h('ul', { class: 'small act-units', hidden: !open },
     (row.units || []).map((u) => h('li', {}, h('span', {}, u.line), ' ', h('button', { class: 'link', onclick: () => dropUnit(u) }, '빼기'))));
-  const title = h('button', {
-    class: 'link act-title',
-    'aria-expanded': 'false',
+  const toggle = h('button', {
+    class: 'link act-toggle',
+    'aria-expanded': open ? 'true' : 'false',
     onclick: () => {
       list.hidden = !list.hidden;
-      title.setAttribute('aria-expanded', list.hidden ? 'false' : 'true');
+      toggle.setAttribute('aria-expanded', list.hidden ? 'false' : 'true');
+      toggle.textContent = list.hidden ? '번호 ▾' : '번호 ▴';
     },
-  }, row.title);
+  }, open ? '번호 ▴' : '번호 ▾');
   const buttons = h('div', { class: 'row-buttons act-buttons' });
   const card = h('article', { class: 'card row-card act-row', 'data-group': row.group },
-    title,
+    h('div', { class: 'act-head-row' }, h('span', { class: 'act-title' }, row.title), toggle),
     list,
     row.note ? h('div', { class: 'small muted act-note' }, row.note) : null,
     buttons,
@@ -351,6 +391,7 @@ async function choosePlace() {
  */
 export async function openAct({ scan = false, units = null } = {}) {
   show('inv-act');
+  doneAny = false;
   say($('act-msg'), '');
   fill($('act-rows'));
   let err = null;
@@ -405,6 +446,11 @@ export function initAct(a) {
     btn.disabled = true;
     let err = null;
     try {
+      // [다음 손님 찍기]: 다 처리한 초안은 새 초안으로(다른 위치·사유도 지워요).
+      if (!draft.units.length) {
+        draft = emptyDraft();
+        await saveDraft();
+      }
       await scanRound();
     } catch (e) {
       err = e;
@@ -414,5 +460,6 @@ export function initAct(a) {
     btn.disabled = false;
   });
   $('btn-act-place').addEventListener('click', choosePlace);
+  $('btn-act-relook').addEventListener('click', () => refreshLook());
   // [처음]·폰 뒤로 가기는 초안을 지우지 않아요(첫 화면 '하던 일'에 남아요, 화면 U4). 첫 화면으로 가는 일은 main.js가 해요.
 }

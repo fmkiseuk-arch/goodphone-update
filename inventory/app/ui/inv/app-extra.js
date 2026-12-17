@@ -1,4 +1,4 @@
-// 앱 화면 규칙(화면 U4, 설계 5-6): 첫 화면 '할 일'·'하던 일' 글, 폰 뒤로 가기 단계 ….
+// 앱 화면 규칙(화면 U4, 설계 5-6): 첫 화면 '할 일'·'하던 일' 글, 폰 뒤로 가기 단계, 찍어서 처리의 확인 글·사유 단추 ….
 // 순수 규칙이에요: 화면·저장소·시계를 쓰지 않아요(시각이 필요하면 인자로 받아요). 노드 시험(ui-test/app-extra.test.mjs)이 봐요.
 
 /** 보내기 대기 건수(보내는 중 + 고칠 것 있음). */
@@ -36,4 +36,37 @@ export function homeDoing(doing) {
 export function navStep(stateScreen, id) {
   if (id === 'inv-home') return stateScreen ? 'back' : 'none';
   return stateScreen ? 'replace' : 'push';
+}
+
+/** [찍어서 처리] 사유 칸 위의 자주 쓰는 사유 단추(설계 5-6, 9장: 글은 만드는 사람 몫). 누르면 칸을 채우고 고칠 수 있어요. */
+export const REASONS = {
+  receive_other: ['다른 매장 박스였어요', '받을 매장이 바뀌었어요'],
+  take_over: ['다른 매장 재고를 가져왔어요', '매장끼리 옮겼어요'],
+  revive: ['개통 철회', '손님이 돌려줬어요'],
+  cancel_send: ['잘못 보냈어요', '보낼 일이 취소됐어요'],
+};
+
+/** 단추 번호들의 모델 요약: `'갤럭시 A17 블랙 2 · 아이폰 16 1'`(나온 차례). 모델 글(`model`)이 없으면 '모델 모름'으로 세요. */
+export function modelSummary(units) {
+  const counts = new Map();
+  for (const u of Array.isArray(units) ? units : []) {
+    const m = u && typeof u.model === 'string' && u.model.trim() ? u.model.trim() : '모델 모름';
+    counts.set(m, (counts.get(m) || 0) + 1);
+  }
+  return [...counts].map(([m, n]) => `${m} ${n}`).join(' · ');
+}
+
+/** '오는 중' 줄의 [판매(개통)] 확인 글(받기와 헷갈리지 않게). */
+export function sellConfirmText(units) {
+  return `${modelSummary(units)} · 받기가 아니라 판매예요`;
+}
+
+/** [다른 매장으로 보내기] 확인 글. */
+export function sendConfirmText(units, toName) {
+  return `${modelSummary(units)} → ${toName}`;
+}
+
+/** 줄의 번호 목록을 처음부터 펼쳐 둘지(3대까지). */
+export function openCount(n) {
+  return n >= 1 && n <= 3;
 }

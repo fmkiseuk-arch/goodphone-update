@@ -1,12 +1,47 @@
-// 앱 화면 규칙(ui/inv/app-extra.js) 시험(node --test, 패키지 없음): 첫 화면 글 · 하던 일 · 뒤로 가기 단계.
+// 앱 화면 규칙(ui/inv/app-extra.js) 시험(node --test, 패키지 없음): 첫 화면 글 · 하던 일 · 뒤로 가기 단계 · 찍어서 처리.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { homeDoing, homeTodo, navStep } from '../ui/inv/app-extra.js';
+import { REASONS, homeDoing, homeTodo, modelSummary, navStep, openCount, sellConfirmText, sendConfirmText } from '../ui/inv/app-extra.js';
 
 const FILE = join(dirname(fileURLToPath(import.meta.url)), '..', 'ui', 'inv', 'app-extra.js');
+
+const u = (model) => ({ brand: 'samsung', number: '0000001', name: null, model });
+
+test('modelSummary: 같은 모델끼리 세고 나온 차례, 모델이 없으면 모델 모름', () => {
+  assert.equal(modelSummary([u('갤럭시 A17 블랙'), u('아이폰 16'), u('갤럭시 A17 블랙')]), '갤럭시 A17 블랙 2 · 아이폰 16 1');
+  assert.equal(modelSummary([u(null), { brand: 'apple', number: 'TESTSN0001' }]), '모델 모름 2');
+  assert.equal(modelSummary([u('  '), u('아이폰 16')]), '모델 모름 1 · 아이폰 16 1');
+  assert.equal(modelSummary([]), '');
+  assert.equal(modelSummary(null), '');
+});
+
+test('판매·보내기 확인 글: 모델 요약 + 받기가 아니라 판매 / → 받을 매장', () => {
+  const two = [u('갤럭시 A17 블랙'), u('갤럭시 A17 블랙')];
+  assert.equal(sellConfirmText(two), '갤럭시 A17 블랙 2 · 받기가 아니라 판매예요');
+  assert.equal(sendConfirmText([u('아이폰 16')], '다산'), '아이폰 16 1 → 다산');
+});
+
+test('openCount: 3대까지는 펼쳐 둬요', () => {
+  assert.equal(openCount(1), true);
+  assert.equal(openCount(3), true);
+  assert.equal(openCount(4), false);
+  assert.equal(openCount(0), false);
+});
+
+test('REASONS: 사유가 필요한 일 넷, 글은 1~40자이고 확인이 아니에요', () => {
+  assert.deepEqual(Object.keys(REASONS).sort(), ['cancel_send', 'receive_other', 'revive', 'take_over']);
+  assert.deepEqual(REASONS.revive, ['개통 철회', '손님이 돌려줬어요']);
+  for (const list of Object.values(REASONS)) {
+    assert.ok(list.length >= 2);
+    for (const t of list) {
+      assert.ok(t.length >= 1 && t.length <= 40, t);
+      assert.notEqual(t.trim(), '확인');
+    }
+  }
+});
 
 test('homeTodo: 받을 이동 n건 · 보내기 대기 n건(고칠 것이 있으면 ⚠)', () => {
   assert.deepEqual(homeTodo({ incoming: 2, outbox: { sending: 0, needs_fix: 0 } }), { moves: '받을 이동 2건', outbox: '보내기 대기 0건' });

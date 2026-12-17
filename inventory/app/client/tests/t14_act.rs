@@ -1,7 +1,7 @@
 //! 2C Task 2: [찍어서 처리] 논리 — look 줄 묶음(약속 1-3) · 일 만들기(약속 2-3) · 찍기 초안 · 공용 폰 일 열쇠(약속 5-4).
 mod support;
 
-use goodphone_client::act::{group_rows, offline_rows, units_from_scan, ActRequest, ActUnit};
+use goodphone_client::act::{group_rows, offline_rows, units_from_scan, ActDraft, ActRequest, ActUnit};
 use goodphone_client::ids::uuid_v4;
 use goodphone_client::outbox::{item_name, State};
 use goodphone_client::session::{AppCore, LoginOutcome};
@@ -109,6 +109,10 @@ fn group_rows_order_titles_buttons() {
     assert!(row(&rows, "stock_here")["note"].is_null());
     assert_eq!(row(&rows, "stock_here")["units"][0]["name"], "SM-A175N 그레이");
     assert_eq!(row(&rows, "stock_here")["buttons"][0]["units"][0]["name"], "SM-A175N 그레이");
+    // 확인 글의 모델 요약(화면 U4)에 쓰는 모델 글: 줄 번호와 단추 번호 둘 다.
+    assert_eq!(row(&rows, "stock_here")["units"][0]["model"], "갤럭시 A17 그레이 128GB");
+    assert_eq!(row(&rows, "stock_here")["buttons"][0]["units"][0]["model"], "갤럭시 A17 그레이 128GB");
+    assert!(row(&rows, "unknown")["units"][0]["model"].is_null());
 }
 
 #[test]
@@ -168,6 +172,7 @@ fn offline_rows_sell_everything() {
     assert_eq!(rows[0]["title"], "서버에 못 닿았어요. 판매(개통)만 할 수 있어요");
     assert_eq!(kinds(&rows[0]), vec!["sell"]);
     assert_eq!(rows[0]["buttons"][0]["units"].as_array().unwrap().len(), 2);
+    assert!(rows[0]["buttons"][0]["units"][0]["model"].is_null());
 }
 
 fn units2() -> Vec<Value> {
@@ -335,6 +340,40 @@ fn act_offline_stays_in_outbox() {
     assert_eq!(out["row"]["state"], "sending");
     assert!(out["answer"].is_null());
     assert!(core.store().dir().join(item_name(A1)).exists());
+}
+
+fn three_draft(core: &AppCore) {
+    let units = vec![
+        json!({"brand":"samsung","number":"0000001"}),
+        json!({"brand":"samsung","number":"0000002"}),
+        json!({"brand":"apple","number":"TESTSN0001"}),
+    ];
+    core.act_set(&ActDraft { units, place_id: Some(5), place_reason: Some("지원 나옴".into()) }).unwrap();
+}
+
+/// 화면 U4: 처리한 번호는 초안에서 빼요(판 폰이 '⚠ 철회 재입고'로 다시 뜨지 않게). 끊긴 채 큐에만 넣어도 같아요.
+#[test]
+fn act_removes_done_units_from_draft() {
+    let left = vec![json!({"brand":"apple","number":"TESTSN0001"})];
+    let s = Stub::start(vec![Reply::json(200, action_ok(A1, "sell"))]);
+    let t = TempDir::new();
+    let core = stub_core(&s.base(), t.path(), TestClock::at(T0));
+    three_draft(&core);
+    let out = core.act(req(A1, "sell", &["0000001", "0000002"])).unwrap();
+    assert_eq!(out["row"]["state"], "received");
+    let d = core.act_draft();
+    assert_eq!(d.units, left);
+    assert_eq!((d.place_id, d.place_reason.as_deref()), (Some(5), Some("지원 나옴")));
+
+    let t2 = TempDir::new();
+    let off = stub_core(&closed_base(), t2.path(), TestClock::at(T0));
+    three_draft(&off);
+    // 못 넣은 일(사유 없음)은 초안을 그대로 둬요.
+    assert_eq!(off.act(req(A1, "take_over", &["0000001"])).unwrap_err().code, "reason");
+    assert_eq!(off.act_draft().units.len(), 3);
+    let out = off.act(req(A1, "sell", &["0000001", "0000002"])).unwrap();
+    assert_eq!(out["row"]["state"], "sending");
+    assert_eq!(off.act_draft().units, left);
 }
 
 #[test]

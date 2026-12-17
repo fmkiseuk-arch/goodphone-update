@@ -126,8 +126,9 @@
 
   // [찍어서 처리]: Rust(group_rows)가 만든 줄 모양 그대로(번호 0000001~0000011). 펫네임·위치 이름·서버 글에 나쁜 글.
   const SM = 'SM-A175N 그레이';
-  const actUnit = (number, extra = '') => ({ brand: 'samsung', number, line: `${number} · ${BAD}갤럭시 A17 그레이 128GB · SKT${extra}`, name: SM });
-  const btn = (kind, label, number, o = {}) => ({ kind, label, reason: false, warn: false, units: [{ brand: 'samsung', number, name: SM }], ...o });
+  const MODEL = `${BAD}갤럭시 A17 그레이 128GB`;
+  const actUnit = (number, extra = '') => ({ brand: 'samsung', number, line: `${number} · ${MODEL} · SKT${extra}`, name: SM, model: MODEL });
+  const btn = (kind, label, number, o = {}) => ({ kind, label, reason: false, warn: false, units: [{ brand: 'samsung', number, name: SM, model: MODEL }], ...o });
   const actRow = (group, title, number, buttons, note = null) => ({ group, title, count: 1, units: [actUnit(number)], buttons, note });
   const actRows = () => [
     actRow('stock_here', '우리 매장 재고 1대', '0000001', [btn('sell', '판매(개통)', '0000001'), btn('customer_out', '고객분출', '0000001'), btn('send', '다른 매장으로 보내기', '0000001'), btn('defect_on', '불량', '0000001')]),
@@ -146,6 +147,8 @@
   const ACT_LABEL = { sell: '판매(개통)', receive: '받기', customer_out: '고객분출', customer_back: '되돌림', send: '보내기', cancel_send: '보내기 취소', defect_on: '불량', defect_off: '정상', take_over: '이관', receive_other: '수령 변경', revive: '철회 재입고' };
   const actAnswer = (req, sending) => {
     const n = req.units.length;
+    // Rust act()처럼 처리한 번호는 찍기 초안에서 빼요.
+    state.act.units = state.act.units.filter((x) => !req.units.some((u) => u.brand === x.brand && u.number === x.number));
     const row = {
       batch_id: req.action_id, kind: 'action', action: req.kind, title: `${ACT_LABEL[req.kind] || '일'} ${n}대`, retrying: false, behind: false, late: false,
       state: sending ? 'sending' : 'received', hold: null, fix: null, actions: sending ? ['discard'] : [], maybe_on_pc: !!sending, units: n,
