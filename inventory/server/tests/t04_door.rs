@@ -1337,6 +1337,28 @@ async fn fake_alert_checks_fields_like_the_real_door() {
     assert_eq!(w.fake.count("alert"), 14);
 }
 
+/// 화면 U5: 새 기기 승인 기다림(`device_wait`)은 명단 이름이 꼭 있어요(`관리자`는 안 돼요).
+#[tokio::test]
+async fn fake_alert_device_wait_needs_a_roster_name() {
+    let w = world();
+    w.fake.add_person("김시험", Some("0420"), Some("다산"));
+    assert_eq!(
+        w.door.alert("device_wait", Some("김시험"), None).await,
+        Ok(true)
+    );
+    for name in [None, Some("없는사람"), Some("관리자")] {
+        assert_eq!(
+            w.door.alert("device_wait", name, None).await,
+            Err(DoorErr::Down(DoorState::Unreachable)),
+            "{name:?}"
+        );
+    }
+    assert_eq!(
+        w.fake.alerts(),
+        vec![("device_wait".to_string(), Some("김시험".to_string()), None)]
+    );
+}
+
 #[tokio::test]
 async fn fake_door_hides_secrets_in_records() {
     let w = world();

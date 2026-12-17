@@ -44,8 +44,10 @@ enum Decided {
         token: String,
         key: Key,
     },
+    /// `alert`: 폰이 이번에 새로 승인 대기에 들어갔으면 그 사람 이름(답 뒤에 `device_wait`으로 알려요).
     Wait {
         ticket: String,
+        alert: Option<String>,
     },
     /// `login/wait`: 아직 승인 전이에요.
     Pending,
@@ -244,7 +246,10 @@ fn decide(
         ("pending", _) if same_person => {
             key::end_waits(tx, id, "replaced", now)?;
             let ticket = key::issue_wait(tx, id, &person, now)?;
-            Ok(Decided::Wait { ticket })
+            Ok(Decided::Wait {
+                ticket,
+                alert: None,
+            })
         }
         // 대기 중인 폰은 아직 누구 것도 아니에요: 앞사람의 대기를 끝내고 처음 보는 폰처럼 다뤄요.
         ("pending", _) => {
@@ -318,7 +323,10 @@ fn fresh(
     };
     if has_phone {
         let ticket = key::issue_wait(tx, device_id, person, now)?;
-        Ok(Decided::Wait { ticket })
+        Ok(Decided::Wait {
+            ticket,
+            alert: Some(person.name.clone()),
+        })
     } else {
         give_key(tx, device_id, Scope::Device, Some(person), None, now)
     }
@@ -435,11 +443,16 @@ async fn answer(st: &St, decided: Decided) -> ApiResult {
             let me = me_json(st, &key).await?;
             Ok(Out(json!({ "status": "ok", "token": token, "me": me })))
         }
-        Decided::Wait { ticket } => Ok(Out(json!({
-            "status": "pending",
-            "wait_ticket": ticket,
-            "message": WAIT_MESSAGE,
-        }))),
+        Decided::Wait { ticket, alert } => {
+            if let Some(name) = alert {
+                lockout::spawn_alert(st, "device_wait", Some(name), None);
+            }
+            Ok(Out(json!({
+                "status": "pending",
+                "wait_ticket": ticket,
+                "message": WAIT_MESSAGE,
+            })))
+        }
         Decided::Pending => Ok(Out(json!({ "status": "pending" }))),
         Decided::Refused(error) => Err(error),
     }

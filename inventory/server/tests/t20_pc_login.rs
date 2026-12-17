@@ -295,6 +295,57 @@ fn pending_rejected_released_pairs() {
     assert_eq!(state, "pending");
 }
 
+/// 화면 U5: 새 PC 브라우저가 승인 대기에 들어갈 때(처음·해제 뒤)만 `device_wait`을 보내요.
+#[test]
+fn new_pc_browser_wait_tells_the_owner() {
+    let ts = TestServer::start();
+    let waits = |ts: &TestServer| -> Vec<Option<String>> {
+        ts.settle_alerts();
+        ts.door
+            .alerts()
+            .into_iter()
+            .filter(|a| a.0 == "device_wait")
+            .map(|a| a.1)
+            .collect()
+    };
+    let bid = ids::new_uuid_v4();
+    let pc = with_bid(&client(&ts), &bid);
+    assert_eq!(
+        office_login(&pc, "박시험", "735190").json()["status"],
+        "pending"
+    );
+    assert_eq!(waits(&ts), vec![Some("박시험".to_string())]);
+    assert_eq!(
+        office_login(&pc, "박시험", "735190").json()["status"],
+        "pending"
+    );
+    assert_eq!(waits(&ts).len(), 1, "같은 대기는 한 번만");
+
+    let (device_id, _, _, _) = pc_device(&ts, &bid).unwrap();
+    let now = ts.state.clock.now_ms();
+    ts.write(|tx| devices::approve(tx, device_id, &admin_actor(), now))
+        .unwrap();
+    assert_eq!(office_login(&pc, "박시험", "735190").json()["status"], "ok");
+    assert_eq!(waits(&ts).len(), 1, "승인된 브라우저는 알리지 않아요");
+    assert_eq!(new_browser_alerts(&ts).len(), 1);
+
+    ts.write(|tx| devices::release(tx, device_id, &admin_actor(), now))
+        .unwrap();
+    assert_eq!(
+        office_login(&pc, "박시험", "735190").json()["status"],
+        "pending"
+    );
+    assert_eq!(
+        waits(&ts),
+        vec![Some("박시험".to_string()), Some("박시험".to_string())]
+    );
+
+    // 관리자는 승인 대기가 없어요.
+    let r = client(&ts).post("/pc/api/login", &json!({"as": "admin", "pin": "735190"}));
+    assert_eq!(r.status, 200);
+    assert_eq!(waits(&ts).len(), 2);
+}
+
 #[test]
 fn pc_ticket_is_not_an_app_ticket() {
     let ts = TestServer::start();

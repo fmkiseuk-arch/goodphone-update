@@ -1237,7 +1237,7 @@ impl Inner {
         json!({"ok": true, "staff": staff, "stores": stores.into_iter().collect::<Vec<_>>()})
     }
 
-    /// 약속 1-12: 여섯 코드만 받고, 코드마다 꼭 있어야 하는 칸이 있어요. `name`은 명단의 이름 그대로
+    /// 약속 1-12: 정한 코드만 받고, 코드마다 꼭 있어야 하는 칸이 있어요. `name`은 명단의 이름 그대로
     /// (`관리자`는 `new_browser`에서만), `n`은 0~99999의 정수예요. 틀리면 `bad_request`이고 적지 않아요.
     fn alert(&mut self, body: &Map<String, Value>) -> Value {
         let Some(code) = body.get("code").and_then(Value::as_str) else {
@@ -1246,7 +1246,7 @@ impl Inner {
         let (needs_name, needs_n) = match code {
             "login_fail_name" => (true, true),
             "login_fail_all" | "admin_fail" | "disk_low" => (false, true),
-            "new_browser" => (true, false),
+            "new_browser" | "device_wait" => (true, false),
             "sales_fail" => (false, false),
             _ => return fail("bad_alert_code", "모르는 알림이에요"),
         };

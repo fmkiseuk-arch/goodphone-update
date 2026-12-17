@@ -47,7 +47,11 @@ enum Decided {
         role: Role,
         name: String,
     },
-    Wait(String),
+    /// `alert`: 브라우저가 이번에 새로 승인 대기에 들어갔으면 그 사람 이름(답 뒤에 `device_wait`).
+    Wait {
+        ticket: String,
+        alert: Option<String>,
+    },
     Pending,
     Refused(ApiError),
 }
@@ -177,7 +181,7 @@ async fn admin(
         .db
         .write(move |tx| {
             lockout::clear_pair(tx, lockout::ADMIN_WHO, &bid)?;
-            let (device_id, _) = pc_device(tx, &bid, ADMIN_NAME, label.as_deref(), now)?;
+            let (device_id, _, _) = pc_device(tx, &bid, ADMIN_NAME, label.as_deref(), now)?;
             tx.execute(
                 "UPDATE devices SET state = 'approved', approved_by = ?1 WHERE device_id = ?2",
                 params![ADMIN_NAME, device_id],
@@ -302,7 +306,7 @@ fn pair(
     label: Option<&str>,
     now: i64,
 ) -> Result<Decided, ApiError> {
-    let (device_id, state) = pc_device(tx, bid, &person.name, label, now)?;
+    let (device_id, state, created) = pc_device(tx, bid, &person.name, label, now)?;
     match state.as_str() {
         "approved" => {
             let actor = person_actor(
@@ -329,7 +333,10 @@ fn pair(
         }
         "pending" => {
             key::end_waits(tx, device_id, "replaced", now)?;
-            Ok(Decided::Wait(issue_wait(tx, device_id, person, role, now)?))
+            Ok(Decided::Wait {
+                ticket: issue_wait(tx, device_id, person, role, now)?,
+                alert: created.then(|| person.name.clone()),
+            })
         }
         "released" => {
             tx.execute(
@@ -337,7 +344,10 @@ fn pair(
                 [device_id],
             )?;
             key::end_waits(tx, device_id, "replaced", now)?;
-            Ok(Decided::Wait(issue_wait(tx, device_id, person, role, now)?))
+            Ok(Decided::Wait {
+                ticket: issue_wait(tx, device_id, person, role, now)?,
+                alert: Some(person.name.clone()),
+            })
         }
         "rejected" => Ok(Decided::Refused(ApiError::of(Code::DeviceRejected))),
         _ => Err(ApiError::of(Code::Internal)),
@@ -484,11 +494,16 @@ fn answer(st: &St, decided: Decided) -> Result<Answer, ApiError> {
                 token: started.token,
             })
         }
-        Decided::Wait(ticket) => Ok(Answer::Plain(json!({
-            "status": "pending",
-            "wait_ticket": ticket,
-            "message": WAIT_MESSAGE,
-        }))),
+        Decided::Wait { ticket, alert } => {
+            if let Some(name) = alert {
+                lockout::spawn_alert(st, "device_wait", Some(name), None);
+            }
+            Ok(Answer::Plain(json!({
+                "status": "pending",
+                "wait_ticket": ticket,
+                "message": WAIT_MESSAGE,
+            })))
+        }
         Decided::Pending => Ok(Answer::Plain(json!({ "status": "pending" }))),
         Decided::Refused(e) => Err(e),
     }
@@ -534,15 +549,15 @@ pub fn browser_label(user_agent: Option<&str>) -> Option<String> {
     }
 }
 
-/// (브라우저, 사람) 짝의 기기 줄: (device_id, state). 없으면 `pending`으로 넣고, 있으면 마지막으로 본 때와
-/// 브라우저 이름만 고쳐요.
+/// (브라우저, 사람) 짝의 기기 줄: (device_id, state, 이번에 새로 넣었는지). 없으면 `pending`으로 넣고, 있으면
+/// 마지막으로 본 때와 브라우저 이름만 고쳐요.
 pub fn pc_device(
     tx: &Transaction,
     bid: &str,
     person: &str,
     model: Option<&str>,
     now_ms: i64,
-) -> rusqlite::Result<(i64, String)> {
+) -> rusqlite::Result<(i64, String, bool)> {
     let found: Option<(i64, String)> = tx
         .query_row(
             "SELECT device_id, state FROM devices
@@ -558,7 +573,7 @@ pub fn pc_device(
                  WHERE device_id = ?3",
                 params![now_ms, model, device_id],
             )?;
-            Ok((device_id, state))
+            Ok((device_id, state, false))
         }
         None => {
             tx.execute(
@@ -567,7 +582,7 @@ pub fn pc_device(
                  VALUES ('pc', ?1, ?2, 'pending', ?3, ?4, ?4)",
                 params![bid, person, model, now_ms],
             )?;
-            Ok((tx.last_insert_rowid(), "pending".to_string()))
+            Ok((tx.last_insert_rowid(), "pending".to_string(), true))
         }
     }
 }

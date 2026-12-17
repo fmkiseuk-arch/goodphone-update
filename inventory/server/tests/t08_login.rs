@@ -533,6 +533,77 @@ fn pending_phone_other_person_ends_first_wait() {
     assert_eq!(me(&ts, &lee).json()["person"]["name"], "이시험");
 }
 
+/// 보낸 `device_wait` 알림의 이름들(보낸 차례대로).
+fn device_waits(ts: &TestServer) -> Vec<Option<String>> {
+    ts.settle_alerts();
+    ts.door
+        .alerts()
+        .into_iter()
+        .filter(|a| a.0 == "device_wait")
+        .map(|a| a.1)
+        .collect()
+}
+
+/// 화면 U5: 폰이 새로 승인 대기에 들어갈 때만 사장님께 알려요(같은 폰으로 다시 눌러도 한 번).
+#[test]
+fn second_phone_wait_tells_the_owner_once() {
+    let ts = TestServer::start();
+    login_ok(&ts, INSTALL_A, "김시험", "0420");
+    assert_eq!(
+        device_waits(&ts),
+        Vec::<Option<String>>::new(),
+        "첫 폰은 바로 내 폰"
+    );
+    login_pending(&ts, INSTALL_B, "김시험", "0420");
+    assert_eq!(device_waits(&ts), vec![Some("김시험".to_string())]);
+    login_pending(&ts, INSTALL_B, "김시험", "0420");
+    login_ok(&ts, INSTALL_A, "김시험", "0420");
+    assert_eq!(
+        device_waits(&ts).len(),
+        1,
+        "같은 대기·승인된 내 폰은 알리지 않아요"
+    );
+
+    // 대기 중인 그 폰에 (내 폰이 있는) 다른 사람이 로그인: 그 사람의 새 대기예요.
+    login_ok(&ts, INSTALL_C, "이시험", "1357");
+    login_pending(&ts, INSTALL_B, "이시험", "1357");
+    assert_eq!(
+        device_waits(&ts),
+        vec![Some("김시험".to_string()), Some("이시험".to_string())]
+    );
+
+    // 해제된 폰으로 다시 로그인해서 대기로 돌아가요.
+    let b = device_id_of(&ts, INSTALL_B);
+    let c = device_id_of(&ts, INSTALL_C);
+    assert_eq!(approve(&ts, b), Some(c));
+    assert_eq!(state_of(&ts, c), "released");
+    login_pending(&ts, INSTALL_C, "이시험", "1357");
+    assert_eq!(device_waits(&ts).len(), 3);
+    assert_eq!(device_waits(&ts)[2].as_deref(), Some("이시험"));
+
+    // 공용 폰은 대기가 없어요.
+    let a = device_id_of(&ts, INSTALL_A);
+    share(&ts, a);
+    let r = ts.login_on(INSTALL_A, "이시험", "1357", None);
+    assert_eq!(r.json()["status"], "ok");
+    assert_eq!(device_waits(&ts).len(), 3);
+}
+
+/// 출퇴근 코드가 아직 `device_wait`을 몰라 거절해도 로그인 답은 그대로 `pending`이에요.
+#[test]
+fn wait_answer_does_not_depend_on_the_alert() {
+    let ts = TestServer::start();
+    login_ok(&ts, INSTALL_A, "김시험", "0420");
+    ts.door.set_op_mode(
+        "alert",
+        FakeMode::Raw(json!({"ok": false, "code": "bad_alert_code", "msg": "모르는 알림이에요"})),
+    );
+    let ticket = login_pending(&ts, INSTALL_B, "김시험", "0420");
+    ts.settle_alerts();
+    assert_pending(&wait(&ts, &ticket));
+    assert_eq!(ts.door.count("alert"), 1, "한 번 보내 보고 말아요");
+}
+
 #[test]
 fn pending_same_person_gets_new_ticket() {
     let ts = TestServer::start();
