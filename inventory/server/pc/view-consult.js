@@ -20,8 +20,10 @@ import {
   favPut,
   favDrop,
   changedText,
+  estimateCash,
 } from './sales-text.js';
-import { FIELDS, PLAIN, GROUPS, NOTES } from './consult-fields.js';
+import { FIELDS, PLAIN, NOTES } from './consult-fields.js';
+import { CARD_ORDER, CARD_TITLE, FOLD, groupUsed, payShow } from './consult-extra.js';
 
 /** 상담 상태: 모듈 안에 둬서 다른 탭에 갔다 와도 이어져요. 새로 고침(F5)하면 새 상담이에요. */
 let S = null;
@@ -139,7 +141,7 @@ function favWrite(list) {
   }
 }
 
-/** 화면 한 벌: 머리(자료 기준·새 자료 띠) · 입력 칸 · 결과 · 정보·즐겨찾기. */
+/** 화면 한 벌: 머리(자료 기준·새 자료 띠) · 입력 카드 · 오른쪽(월 납부 띠 · 결과 · 자세히 · 즐겨찾기). */
 function build(root, ctx, D, banner) {
   const els = {};
   const wraps = {};
@@ -497,15 +499,15 @@ function build(root, ctx, D, banner) {
     for (const row of rows) {
       if (row.none) {
         const td = h('td', { class: 'sub l' }, '이 기종이 없어요');
-        td.colSpan = 6;
+        td.colSpan = 4;
         body.append(h('tr', { 'data-c': row.car }, h('td', { class: 'l' }, name(row.car)), td));
         continue;
       }
+      // 좁은 결과판(화면 U2)에서도 옆으로 밀지 않게 통신사 아래에 요금제, 출고가 아래에 공시를 작게 둬요.
       const tr = h('tr', { 'data-c': row.car, class: row.own ? 'on' : null },
-        h('td', { class: 'l' }, h('button', { type: 'button', class: 'cs-car' }, name(row.car))),
-        h('td', { class: 'l' }, row.planName),
-        h('td', { class: 'n' }, wonText(row.price)),
-        h('td', { class: 'n' }, wonText(row.sup)),
+        h('td', { class: 'l' }, h('button', { type: 'button', class: 'cs-car' }, name(row.car)),
+          h('span', { class: 'cs-cmp-s' }, row.planName)),
+        h('td', { class: 'n' }, wonText(row.price), h('span', { class: 'cs-cmp-s' }, `공시 ${wonText(row.sup)}`)),
         h('td', { class: row.w === '공시' ? 'n w' : 'n' }, wonText(row.mA)),
         h('td', { class: row.w === '선약' ? 'n w' : 'n' }, wonText(row.mB)),
         h('td', { class: 'l' }, cmpVerdict(row)));
@@ -520,7 +522,7 @@ function build(root, ctx, D, banner) {
       h('h4', null, '통신사 3곳 비교 ', h('span', { class: 'sub' }, `${Q.dev.fam} ${Q.dev.cap}`)),
       h('div', { class: 'scroll' }, h('table', null,
         h('thead', null, h('tr', null,
-          th('통신사', 1), th('요금제', 1), th('출고가'), th('공시'), th('공시 월납'), th('선약 월납'), th('유리', 1))),
+          th('통신사', 1), th('출고가'), th('공시 월납'), th('선약 월납'), th('유리', 1))),
         body)),
       h('p', { class: 'sub' },
         '월납은 단말 할부금 + 요금이에요(부가·보험 빼고). 추가지원금·현금가는 위와 같게 넣었고, 제휴카드는 지금 통신사 줄에만 들어가요. ' +
@@ -609,13 +611,10 @@ function build(root, ctx, D, banner) {
     }
   }
 
+  /** 결과 단추 줄: [새 상담] · [이어서 …]. [견적 문구 복사]는 늘 보이는 띠에 있어요(화면 U2). */
   function buttons(QW) {
-    const status = h('span', { class: 'sub', id: 'csCopied', role: 'status' });
     const btn = (label, cls, onClick) => h('button', { type: 'button', class: cls || null, on: { click: onClick } }, label);
     const list = [];
-    if (QW) {
-      list.push(btn('견적 문구 복사', 'ghost', () => copyEstimate(estimateClip(calc.estimateText(D, S, lastQW)), status)));
-    }
     list.push(btn('새 상담', 'ghost', () => {
       S = calc.apply(D, S, 'csClr').S;
       setNote('devNote', '');
@@ -632,7 +631,41 @@ function build(root, ctx, D, banner) {
         }));
       }
     }
-    return h('div', { class: 'btns cs-btns' }, list, status);
+    return h('div', { class: 'btns cs-btns' }, list);
+  }
+
+  // ---------- 늘 보이는 월 납부 띠(화면 U2): 넓으면 오른쪽 칸 위, 좁으면 화면 아래에 붙어요 ----------
+  const barStatus = h('span', { class: 'sub', id: 'csCopied', role: 'status' });
+  const barMain = h('div', { class: 'cs-bar-m' });
+  const copyBtn = h('button', {
+    type: 'button',
+    class: 'primary',
+    on: {
+      click: () => {
+        if (lastQW) copyEstimate(estimateClip(estimateCash(calc.estimateText(D, S, lastQW), lastQW, S.mode)), barStatus);
+      },
+    },
+  }, '견적 문구 복사');
+  const bar = h('div', { class: 'cs-bar', role: 'group', 'aria-label': '월 납부' },
+    barMain, h('div', { class: 'cs-bar-b' }, copyBtn, barStatus));
+  bar.hidden = true;
+  /** 띠: 월 납부(유선은 월 요금) 금액 · 기기값(현금가/할부원금, 유선은 설치비). 견적이 없으면 숨어요. */
+  function drawBar(QW) {
+    bar.hidden = !QW;
+    clear(barMain);
+    // 복사가 막혀 보여 준 글 상자는 칸을 바꾸면 치워요(전에는 단추 줄을 다시 그리며 치웠어요).
+    const box = bar.querySelector('textarea.cs-copybox');
+    if (box) {
+      box.remove();
+      barStatus.textContent = '';
+    }
+    if (!QW) return;
+    const wired = S.mode === 'w';
+    const p = wired ? { k: '설치비', v: QW.inst } : payShow(QW.sel, QW.n);
+    barMain.append(
+      h('span', { class: 'cs-bar-l' }, wired ? '월 요금' : '월 납부'),
+      h('strong', { class: 'cs-bar-v' }, `${wonText(QW.cur.total)}원`),
+      h('span', { class: 'cs-bar-d' }, `${p.k} ${wonText(p.v)}원`));
   }
 
   function drawResult(QW, C) {
@@ -923,12 +956,23 @@ function build(root, ctx, D, banner) {
     h('p', { class: 'sub' }, '즐겨찾기는 상품 구성만 저장해요(고객 정보 X). 이 브라우저에만 남아요.'));
   favDraw();
 
-  /** 묶음 안 칸이 모두 숨었으면 묶음도 숨겨요('부가서비스 변경'은 모드로). */
+  /**
+   * 묶음 카드: 안 칸이 모두 숨었으면 카드도 숨겨요('부가서비스 변경'은 모드로). 보이는 카드에 1부터 번호를 다시 매기고,
+   * 접는 묶음(FOLD)은 쓰지 않던 묶음을 쓰기 시작한 때(처음 그릴 때 포함)에만 열어요. 사람이 닫은 것은 다시 열지 않아요.
+   */
+  const usedBefore = new Map();
   function syncSets() {
+    let n = 0;
     for (const fs of fieldsets) {
       const kids = [...fs.querySelectorAll('.cs-f')];
       if (fs.dataset.m) fs.hidden = !fs.dataset.m.includes(S.mode);
       else fs.hidden = kids.length > 0 && kids.every(k => k.hidden);
+      if (fs.tagName === 'DETAILS') {
+        const used = groupUsed(fs.dataset.g, S);
+        if (used && !usedBefore.get(fs)) fs.open = true;
+        usedBefore.set(fs, used);
+      }
+      fs.querySelector('.cs-fsh .num').textContent = fs.hidden ? '' : String(++n);
     }
   }
 
@@ -945,24 +989,28 @@ function build(root, ctx, D, banner) {
     if (els.devq !== document.activeElement) devqApplied = els.devq.value;
     syncSets();
     drawResult(QW, C);
+    drawBar(QW);
     drawInfo();
   }
 
   // ---------- 짜기 ----------
   const form = h('form', { class: 'cs-form', autocomplete: 'off' });
   form.addEventListener('submit', e => e.preventDefault());
-  for (const g of GROUPS) {
-    const fs = h('fieldset', { class: 'cs-fs' }, h('legend', null, g));
-    if (g === '부가서비스 변경') {
-      fs.append(chAddBox, chAddNote);
-      fs.dataset.m = 'ms';
-    }
-    for (const f of FIELDS.filter(x => x.group === g)) fs.append(field(f));
-    form.append(fs);
+  for (const g of CARD_ORDER) {
+    const hd = [h('span', { class: 'num' }, ''), h('span', { class: 't' }, CARD_TITLE[g] || g)];
+    const body = h('div', { class: 'cs-fsb' });
+    if (g === '부가서비스 변경') body.append(chAddBox, chAddNote);
+    for (const f of FIELDS.filter(x => x.group === g)) body.append(field(f));
+    const card = FOLD.includes(g)
+      ? h('details', { class: 'cs-fs', 'data-g': g }, h('summary', { class: 'cs-fsh' }, hd), body)
+      : h('fieldset', { class: 'cs-fs', 'data-g': g }, h('legend', { class: 'cs-fsh' }, hd), body);
+    if (g === '부가서비스 변경') card.dataset.m = 'ms';
+    form.append(card);
   }
-  fieldsets = [...form.querySelectorAll('fieldset')];
+  fieldsets = [...form.querySelectorAll('.cs-fs')];
 
-  root.append(head, h('div', { class: 'consult' }, form, result, h('div', { class: 'cs-aside' }, info, favBox)));
+  const detailBox = h('section', { class: 'cs-detail', 'aria-label': '자세히' }, h('h3', null, '자세히'), info);
+  root.append(head, h('div', { class: 'consult' }, form, h('div', { class: 'cs-side' }, bar, result, detailBox, favBox)));
   /**
    * 확인이 끝났는데 자료가 그대로일 때: 머리 줄을 새로 쓰고, 서버에 닿으면 못 받은 상세('down')·사진을 잊어 다시 불러요
    * (서버는 실패를 기억하지 않아요, 약속 5-6).

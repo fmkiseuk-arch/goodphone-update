@@ -122,6 +122,12 @@ async function officeLogin(page, base) {
   await page.getByText('관리자 승인을 기다리고 있어요').waitFor();
 }
 
+/** 접힌 상담 묶음(details.cs-fs, 화면 U2)을 열어요. 이미 열렸으면 그대로예요. */
+async function openFold(page, title) {
+  const d = page.locator('details.cs-fs', { has: page.locator('summary', { hasText: title }) });
+  if (!(await d.evaluate(e => e.open))) await d.locator('summary').click();
+}
+
 /** 다른 페이지의 끼워 넣기·CSP 위반이 없는지 보고 닫아요. */
 async function closeChecked(context, page, name) {
   check((await page.evaluate(() => window.__gp_pwned)) === undefined, `${name}: 나쁜 글이 실행됐어요`);
@@ -527,6 +533,7 @@ async function main() {
     await page.locator('#csResult .cs-opt > div:nth-child(2) .pick').waitFor();
     const brkAfter = await page.locator('#csResult .brk').textContent();
     check(brkAfter !== brkBefore && brkAfter.includes('월 할부금 (24개월)'), '할부 24 · 선약을 골라도 내역이 그대로예요');
+    await openFold(page, '요금제 변경 시');
     const chPlan = await page.locator('#chPlan option').evaluateAll(os => os.map(o => o.value).filter(Boolean));
     check(chPlan.length > 0, '바꿀 요금제 칸이 비었어요');
     await page.locator('#chPlan').selectOption(chPlan[chPlan.length - 1]);
@@ -592,6 +599,8 @@ async function main() {
     check(imgReq === 1, `같은 단말 사진을 ${imgReq}번 받았어요`);
     await page.locator('#csInfo .cs-pi .pch').first().waitFor();
     check((await page.locator('#csInfo .cs-pi').first().textContent()).includes('통화'), '요금제 정보에 통화가 없어요');
+    check((await page.locator('.cs-detail > h3').textContent()) === '자세히', "정보 칸 머리가 '자세히'가 아니에요");
+    await openFold(page, '카드');
     await page.locator('#card').selectOption('제휴카드');
     await page.locator('#csInfo .cs-card').waitFor();
     check((await page.locator('#csInfo .cs-card').getByRole('button', { name: '주소 복사' }).count()) === 1, '카드 칸에 [주소 복사]가 없어요');
@@ -600,7 +609,7 @@ async function main() {
     check((await page.evaluate(() => window.__gp_csp.length)) === 0, '[상담] 정보 칸에서 CSP 위반이 났어요');
     check((await page.evaluate(() => window.__gp_pwned)) === undefined, '나쁜 글이 실행됐어요');
 
-    step = '15-2. consult layout: 넓으면 세 칸 · 가운데 두 칸 · 좁으면 한 줄, 표 머리 글·카드 칸 이름이 쪼개지지 않음 · 판 밖으로 넘치지 않음';
+    step = '15-2. consult layout: 넓으면 두 칸(입력 · 결과판) · 좁으면 한 줄, 표 머리 글·카드 칸 이름이 쪼개지지 않음 · 판 밖으로 넘치지 않음';
     const layout = async width => {
       await page.setViewportSize({ width, height: 1000 });
       return page.evaluate(() => {
@@ -615,10 +624,10 @@ async function main() {
         };
         const label = [...document.querySelectorAll('.cs-card .brk > span')].find(x => x.textContent === '온라인 신청');
         // 판(입력·결과·정보·즐겨찾기) 밖으로 넘치는 글·표가 없어야 해요(넓은 표는 제 상자 안에서 가로로 밀어요).
-        const over = [...document.querySelectorAll('.consult > *, .cs-aside > *')]
+        const over = [...document.querySelectorAll('.consult > *, .cs-side > *')]
           .filter(el => el.scrollWidth > el.clientWidth + 1).map(el => el.id || el.className).join(',');
         return {
-          cols, aside: document.querySelector('.cs-aside').getBoundingClientRect().width,
+          cols, aside: document.querySelector('#csResult').getBoundingClientRect().width,
           thLines: r.getClientRects().length, labelLines: label ? lines(label) : 0, over,
           // 3사 비교 표는 옆으로 밀지 않아도 '유리' 칸까지 다 보여야 해요.
           cmpFits: (b => b.scrollWidth <= b.clientWidth + 1)(document.querySelector('#csResult .cs-cmp .scroll')),
@@ -627,7 +636,7 @@ async function main() {
     };
     const wideView = page.viewportSize();
     // 개통실은 왼쪽 메뉴(220px)가 있어서 [상담] 칸 수는 화면 넓이가 아니라 본문 넓이로 정해요(화면 U1).
-    for (const [width, cols, aside] of [[1900, 3, 380], [1366, 2, 400], [900, 1, 600]]) {
+    for (const [width, cols, aside] of [[1900, 2, 360], [1366, 2, 360], [900, 1, 600]]) {
       const got = await layout(width);
       check(got.cols === cols && got.aside >= aside && got.thLines === 1 && got.labelLines === 1 && got.over === '' && got.cmpFits,
         `${width}px 배치: 칸 ${got.cols}개 · 오른쪽 폭 ${Math.round(got.aside)}px · '통신사' 머리 글 ${got.thLines}줄 · '온라인 신청' ${got.labelLines}줄 · 넘친 판 [${got.over}] · 비교 표 다 보임 ${got.cmpFits}`);
@@ -637,7 +646,37 @@ async function main() {
     await shot(page, 'consult-1300', 1300);
     await shot(page, 'consult-900', 900);
 
+    step = '15-3. consult bar: 늘 보이는 월 납부 띠(넓으면 오른쪽 위 · 좁으면 아래) · 단말 목록이 띠보다 위 · 견적이 없으면 숨음';
+    const barBox = () => page.evaluate(() => {
+      const r = document.querySelector('.cs-bar').getBoundingClientRect();
+      return { top: r.top, bottom: r.bottom, h: window.innerHeight };
+    });
+    await page.setViewportSize({ width: 1280, height: 800 });
+    // 단말·요금제는 15에서 골라 둔 그대로예요. 입력 칸 맨 끝까지 내려도 띠가 보여야 해요.
+    await page.locator('.cs-form > .cs-fs:not([hidden])').last().scrollIntoViewIfNeeded();
+    let bar = await barBox();
+    check(bar.top >= 0 && bar.bottom <= bar.h, `1280px: 띠가 창 밖이에요(${Math.round(bar.top)}~${Math.round(bar.bottom)} / ${bar.h})`);
+    check(await page.locator('.cs-bar').getByRole('button', { name: '견적 문구 복사' }).isVisible(), '띠에 [견적 문구 복사]가 안 보여요');
+    await page.setViewportSize({ width: 390, height: 800 });
+    await page.evaluate(() => window.scrollTo(0, 0));
+    bar = await barBox();
+    check(Math.abs(bar.bottom - bar.h) <= 2, `390px: 띠가 아래에 붙지 않았어요(${Math.round(bar.bottom)} / ${bar.h})`);
+    await devq.click();
+    await devq.fill('');
+    await devq.pressSequentially('시험');
+    await page.locator('.cs-list .cs-list-item').first().waitFor();
+    const zs = await page.evaluate(() => [document.querySelector('.cs-list:not([hidden])'), document.querySelector('.cs-bar')]
+      .map(e => Number(getComputedStyle(e).zIndex)));
+    check(zs[0] > zs[1], `단말 목록(z ${zs[0]})이 띠(z ${zs[1]})보다 아래예요`);
+    await page.locator('.cs-list .cs-list-item').first().click();
+    await opts.first().waitFor();
+    await page.setViewportSize(wideView);
+    await page.getByRole('button', { name: '새 상담' }).click();
+    await page.locator('#csResult .cs-empty').waitFor();
+    check(!(await page.locator('.cs-bar').isVisible()), '견적이 없는데 띠가 보여요');
+
     step = '16. consult refresh: [다시 확인] 새 자료 알림 · 즐겨찾기';
+    await openFold(page, '카드');
     await page.locator('#card').selectOption('없음');
     await page.locator('#car').selectOption('SKT');
     await devq.fill('');
