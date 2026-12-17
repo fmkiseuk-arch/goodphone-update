@@ -3,11 +3,17 @@
 // 그 뒤 30초마다 숫자·제목·알림 줄과 (조용할 때) 목록 탭을 새로 그려요.
 import { api } from './api.js';
 import { h, clear } from './dom.js';
-import { titleFor, menuFor, tabsFor, parseHash, defaultTab, headTitle, badgeText, noticeLevel } from './logic.js';
+import {
+  titleFor, menuFor, tabsFor, parseHash, defaultTab, headTitle, badgeText, noticeLevel, idleOver,
+} from './logic.js';
 import { VIEWS } from './tabs.js';
 import { renderLogin } from './view-login.js';
 
 const REFRESH_MS = 30_000;
+// 관리자 30분 자동 로그아웃(화면 U1): 마지막으로 손댄 때를 이 브라우저에 적어서 탭끼리 나눠 써요.
+// 손댄 것은 15초에 한 번까지만 적어요. 30초 새로 고침은 손댄 것으로 치지 않아요.
+const ACTIVE_KEY = 'gp.pc.active';
+const ACTIVE_EVERY_MS = 15_000;
 // 30초마다 (조용할 때) 새로 그리는 탭: 목록 셋과 [오늘].
 const LIST_TABS = new Set(['pending', 'confirmed', 'rejected', 'today']);
 const root = document.getElementById('app');
@@ -24,7 +30,53 @@ function stopFrame() {
 
 function showLogin() {
   stopFrame();
-  renderLogin(root, start);
+  // 로그인 화면에서 막 로그인했으면 지금을 마지막으로 손댄 때로 적어요(예전 때가 남아 바로 로그아웃되지 않게).
+  renderLogin(root, () => {
+    markActive(true);
+    start();
+  });
+}
+
+// 브라우저 기억이 막힌 PC에서는 이 탭 안에서만 세요.
+let memActive = null;
+let lastMark = 0;
+
+/** 마지막으로 손댄 때를 적어요. force가 아니면 15초에 한 번까지. */
+function markActive(force = false) {
+  const now = Date.now();
+  if (!force && now - lastMark < ACTIVE_EVERY_MS) return;
+  lastMark = now;
+  memActive = now;
+  try {
+    localStorage.setItem(ACTIVE_KEY, String(now));
+  } catch {
+    // 기억이 막혔으면 memActive만 써요.
+  }
+}
+
+/** 마지막으로 손댄 때(ms). 모르면 null. */
+function lastActive() {
+  let stored = null;
+  try {
+    const v = Number(localStorage.getItem(ACTIVE_KEY));
+    if (Number.isFinite(v) && v > 0) stored = v;
+  } catch {
+    stored = null;
+  }
+  if (stored === null) return memActive;
+  return memActive === null ? stored : Math.max(stored, memActive);
+}
+
+/** 관리자 세션이 30분 손대지 않았나요? 관리자가 아니면 늘 거짓이에요. */
+function adminIdle(session) {
+  return session.role === 'admin' && idleOver(lastActive(), Date.now());
+}
+
+function onActivity() {
+  if (frame && frame.session.role === 'admin') markActive();
+}
+for (const type of ['pointerdown', 'keydown', 'wheel', 'input']) {
+  window.addEventListener(type, onActivity, { capture: true, passive: true });
 }
 
 /** 켤 때와 로그인한 뒤: 세션이 있으면 틀, 401이면 로그인 화면. */
@@ -44,6 +96,13 @@ async function start() {
       h('button', { type: 'button', on: { click: start } }, '다시 해 보기'),
     );
     return;
+  }
+  if (session.role === 'admin') {
+    if (lastActive() === null) markActive(true);
+    if (adminIdle(session)) {
+      logout();
+      return;
+    }
   }
   drawFrame(session);
 }
@@ -234,6 +293,10 @@ function busyEditing() {
 async function tick() {
   const f = frame;
   if (!f) return;
+  if (adminIdle(f.session)) {
+    logout();
+    return;
+  }
   await refreshCounts();
   let session;
   try {

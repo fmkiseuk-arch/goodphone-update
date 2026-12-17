@@ -838,6 +838,36 @@ async function main() {
     check((await staff.page.locator('#app .error').count()) === 0, '직원이 #stock을 쳤을 때 오류 글이 보여요');
     await closeChecked(staff.context, staff.page, '직원');
 
+    step = '12-1. 개통실 거절 글 · 로그인 역할 기억 · 관리자 30분 로그아웃';
+    const wrong = await openPage(browser, errors);
+    await wrong.page.goto(`${base}/pc`);
+    await wrong.page.getByRole('button', { name: '로그인' }).waitFor();
+    check((await wrong.page.locator('.choices button.on').textContent()) === '개통실', '처음 연 로그인 화면이 [개통실]이 아니에요');
+    await wrong.page.getByLabel('이름').fill('직원가');
+    await wrong.page.getByLabel('비밀번호(6자리)').fill('246813');
+    await wrong.page.getByRole('button', { name: '로그인' }).click();
+    await wrong.page.getByText('개통실 사람이 아니에요. 직원이면 [직원]을 골라 주세요', { exact: true }).waitFor();
+    await closeChecked(wrong.context, wrong.page, '개통실 거절');
+    const idle = await openPage(browser, errors);
+    await idle.page.goto(`${base}/pc`);
+    await idle.page.getByRole('button', { name: '관리자' }).click();
+    await idle.page.getByLabel('관리자 비밀번호').fill('735190');
+    await idle.page.getByRole('button', { name: '로그인' }).click();
+    await idle.page.locator('nav.side a.on[data-tab="today"]').waitFor();
+    await idle.page.getByRole('button', { name: '로그아웃' }).click();
+    await idle.page.getByLabel('관리자 비밀번호').waitFor();
+    check((await idle.page.locator('.choices button.on').textContent()) === '관리자', '로그아웃 뒤 로그인 화면이 [관리자]를 기억하지 않아요');
+    await idle.page.getByLabel('관리자 비밀번호').fill('735190');
+    await idle.page.getByRole('button', { name: '로그인' }).click();
+    await idle.page.locator('nav.side a.on[data-tab="today"]').waitFor();
+    // 31분 전에 마지막으로 손댄 것으로 적고 다시 열면, 화면을 그리기 전에 로그아웃해요(서버 세션도 끝나요).
+    await idle.page.evaluate(() => localStorage.setItem('gp.pc.active', String(Date.now() - 31 * 60 * 1000)));
+    await idle.page.reload();
+    await idle.page.getByLabel('관리자 비밀번호').waitFor();
+    const idleSession = await idle.page.evaluate(() => fetch('/pc/api/session', { cache: 'no-store' }).then(r => r.status));
+    check(idleSession === 401, `30분 로그아웃 뒤 세션 답이 ${idleSession}이에요(401이어야 해요)`);
+    await closeChecked(idle.context, idle.page, '관리자 30분');
+
     step = '10. 끼워 넣기·CSP·오류';
     check((await page.evaluate(() => window.__gp_pwned)) === undefined, '나쁜 글이 실행됐어요');
     const csp = await page.evaluate(() => window.__gp_csp.length);

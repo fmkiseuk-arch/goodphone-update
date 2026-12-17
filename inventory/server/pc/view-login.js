@@ -1,12 +1,30 @@
 // 로그인 화면: [개통실]·[직원](이름 + 6자리 비밀번호) 또는 [관리자](관리자 비밀번호). 대기표를 받으면 3초마다 물어요.
 // 직원은 판매 ① [상담]만 써요(약속 4-1).
 // 로그인 요청은 모두 keepScreen이라 어떤 401도 이 화면을 지우지 않아요.
+// 마지막으로 로그인한 역할을 이 브라우저에 기억해서 다음에 그 역할로 열어요(화면 U1). 기억을 못 읽으면 [개통실].
 import { api } from './api.js';
 import { h, clear } from './dom.js';
-import { retryText } from './logic.js';
+import { retryText, savedRole, loginRefusalText } from './logic.js';
 
 const WAIT_MS = 3000;
 const WAITING = '관리자 승인을 기다리고 있어요';
+const ROLE_KEY = 'gp.pc.role';
+
+function readRole() {
+  try {
+    return localStorage.getItem(ROLE_KEY);
+  } catch {
+    return null;
+  }
+}
+
+function saveRole(role) {
+  try {
+    localStorage.setItem(ROLE_KEY, role);
+  } catch {
+    // 브라우저 기억이 막혔으면 다음에도 [개통실]로 열려요.
+  }
+}
 
 /** 로그인 화면을 그려요. 세션이 열리면 onDone()을 불러요. */
 export function renderLogin(root, onDone) {
@@ -85,7 +103,7 @@ export function renderLogin(root, onDone) {
     if (e && e.status === 429) {
       show(retryText(e.retry_after_s));
     } else {
-      show((e && e.message) || '로그인하지 못했어요');
+      show(loginRefusalText(role, e));
     }
   }
 
@@ -93,6 +111,7 @@ export function renderLogin(root, onDone) {
     if (!onScreen() || gen !== waitGen) return;
     if (r.status === 'ok') {
       stopWaiting();
+      saveRole(role);
       onDone();
     } else if (r.status === 'pending') {
       show(WAITING);
@@ -132,5 +151,5 @@ export function renderLogin(root, onDone) {
     }
   }
 
-  choose('office');
+  choose(savedRole(readRole()));
 }
