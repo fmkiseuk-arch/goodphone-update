@@ -149,6 +149,13 @@
     const n = req.units.length;
     // Rust act()처럼 처리한 번호는 찍기 초안에서 빼요.
     state.act.units = state.act.units.filter((x) => !req.units.some((u) => u.brand === x.brand && u.number === x.number));
+    const exp = state.act.expect;
+    if (exp && ['receive', 'receive_other'].includes(req.kind)) {
+      for (const u of req.units) {
+        const inMove = exp.units.some((w) => w.brand === u.brand && w.number === u.number);
+        if (inMove && !exp.done.some((x) => x.brand === u.brand && x.number === u.number)) exp.done.push({ brand: u.brand, number: u.number });
+      }
+    }
     const row = {
       batch_id: req.action_id, kind: 'action', action: req.kind, title: `${ACT_LABEL[req.kind] || '일'} ${n}대`, retrying: false, behind: false, late: false,
       state: sending ? 'sending' : 'received', hold: null, fix: null, actions: sending ? ['discard'] : [], maybe_on_pc: !!sending, units: n,
@@ -486,7 +493,7 @@
     fake.inv_status = () => status({ scan_for: state.scanFor });
     fake['plugin:boxscan|pending_result'] = () => ({ live: scan([galaxy], 'tok-st'), import: null, unreadable: 0 });
   }
-  if (CASE === 'moves') {
+  if (CASE === 'moves' || CASE === 'move-taken') {
     // 받을 이동 한 건(보낸 사람·위치 이름에 나쁜 글). 줄 글은 Rust(move_lines)가 만든 모양 그대로예요.
     fake.inv_status = () => status({ incoming: 1 });
     fake.inv_incoming = () => ({
@@ -495,9 +502,19 @@
         move_id: '00000000-0000-4000-8000-0000000000b1', phoneclick: '이동', from: { place_id: 5, name: `${BAD}다산` }, to: { place_id: 3, name: '창동' },
         sent_at: 0, sent_by: `${BAD}다산 이시험`, count: 2, left: 2, days: 0, state: 'open',
         title: `${BAD}다산 → 창동 · 2대 · 0일째 · 이동`, sub: `이동중 · ${BAD}다산 이시험 · 12/4 14:05`,
-        units: [{ brand: 'samsung', number: '0000001', line: `0000001 · ${BAD}갤럭시 A17 · 아직` }, { brand: 'samsung', number: '0000002', line: '0000002 · 모델 모름 · 아직' }],
+        units: [{ brand: 'samsung', number: '0000001', line: `0000001 · ${BAD}갤럭시 A17 · 아직`, open: true }, { brand: 'samsung', number: '0000002', line: '0000002 · 모델 모름 · 아직', open: true }],
       }],
     });
+  }
+  if (CASE === 'move-taken') {
+    // 받을 이동을 찍는 사이 다른 폰이 0000002를 먼저 받았어요: 받기 일은 막힘(고칠 것 있음)으로 와요.
+    fake.inv_act = ({ req }) => {
+      const out = actAnswer(req, false);
+      out.row = { ...out.row, state: 'needs_fix', received_at: null, actions: ['drop_blocked', 'discard'],
+        fix: { code: 'blocked', message: '이미 받은 폰이 있어요', units: [{ number: '0000002', message: '다른 폰이 먼저 받았어요' }], field: null, store: null } };
+      out.answer = null;
+      return out;
+    };
   }
   if (CASE === 'outbox-actions') {
     const actionRow = (o) => ({

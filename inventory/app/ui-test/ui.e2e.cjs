@@ -757,6 +757,35 @@ async function main() {
     await page.locator('#act-rows article.act-row').first().waitFor();
     n = await names();
     check(n.includes('inv_act_begin_scan') && n.indexOf('inv_incoming') < n.indexOf('inv_act_begin_scan'), `[찍어서 받기]가 찍기를 열지 않았어요: ${n}`);
+    // 그 이동 번호로 맞춰 봐요: 2대 중 1대만 찍었어요(찍기는 0000001과 이동에 없는 아이폰)
+    const moveSet = (await calls()).find((c) => c.name === 'inv_act_set');
+    check(moveSet && moveSet.args.draft.expect && moveSet.args.draft.expect.move_id === '00000000-0000-4000-8000-0000000000b1' && moveSet.args.draft.units.length === 0,
+      `[찍어서 받기]가 그 이동을 기억하지 않았어요: ${JSON.stringify(moveSet && moveSet.args)}`);
+    const expectText = () => page.locator('#act-expect').textContent();
+    check((await expectText()) === '이 이동 2대 중 찍음 1 · 안 찍힘 1', `이동 맞춰 보기 글: ${await expectText()}`);
+    check(JSON.stringify(await page.locator('#act-expect-missing li').allTextContents()) === JSON.stringify(['0000002 · 모델 모름 · 아직']),
+      `안 찍힌 번호: ${await page.locator('#act-expect-missing li').allTextContents()}`);
+    // [받기] 뒤에는 받음·남음
+    const moveIn = page.locator('#act-rows article.act-row[data-group="incoming_here"]');
+    await moveIn.getByRole('button', { name: '받기', exact: true }).click();
+    await page.locator('#confirm-sheet').getByRole('button', { name: '확인', exact: true }).click();
+    await moveIn.getByText('받기 1대 했어요').waitFor();
+    check((await expectText()) === '이 이동 2대 중 받음 1 · 남음 1', `받은 뒤 글: ${await expectText()}`);
+    check(JSON.stringify(await page.locator('#act-expect-missing li').allTextContents()) === JSON.stringify([`0000001 · ${BAD}갤럭시 A17 · 아직`]),
+      `받은 뒤 남은 번호: ${await page.locator('#act-expect-missing li').allTextContents()}`);
+    await clean(step);
+    // 다른 폰이 먼저 받은 번호는 '안 찍힘'이 아니라 처리 결과의 막힘 줄로 보여요
+    await open('move-taken');
+    await visible('inv-home');
+    await button('받을 이동 1건').click();
+    await page.locator('#moves-list article.move-row').first().getByRole('button', { name: '찍어서 받기', exact: true }).click();
+    await visible('inv-act');
+    const takenIn = page.locator('#act-rows article.act-row[data-group="incoming_here"]');
+    await takenIn.getByRole('button', { name: '받기', exact: true }).click();
+    await page.locator('#confirm-sheet').getByRole('button', { name: '확인', exact: true }).click();
+    await takenIn.getByText('0000002 · 다른 폰이 먼저 받았어요').waitFor();
+    check((await takenIn.locator('.act-result .error').textContent()) === '이미 받은 폰이 있어요', `막힘 글: ${await takenIn.locator('.act-result .error').textContent()}`);
+    check(!(await page.locator('#act-expect-missing li').allTextContents()).some((t) => t.startsWith('0000002')), '먼저 받힌 번호가 안 찍힘에 남았어요');
     await clean(step);
 
     step = '26. 모델 찾기';

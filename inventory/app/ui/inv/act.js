@@ -1,7 +1,7 @@
 // [찍어서 처리](설계 4장): 박스를 찍으면 서버가 알려 준 할 일을 줄마다 눌러 처리해요. 줄 묶음·제목·번호 글은 Rust(look_view)가 만들어요.
 // 찍기 초안(inv_act_*)은 찍다가 앱이 꺼져도 이어요. 일 번호는 Rust가 만들어요(inv_new_id). 글은 늘 textContent로만 넣어요.
 import { call, scanner } from './api.js';
-import { REASONS, openCount, sellConfirmText, sendConfirmText } from './app-extra.js';
+import { REASONS, expectProgress, openCount, sellConfirmText, sendConfirmText } from './app-extra.js';
 import { $, confirmOnce, fill, h, say, show } from './dom.js';
 import { askPerson } from './login.js';
 
@@ -13,7 +13,7 @@ const OFFLINE_HEAD = '서버에 못 닿았어요. 판매(개통)만 할 수 있�
 const QUEUED = '보내기 대기에 넣었어요(연결되면 보내요)';
 const QUEUED_SEND = '보내기 대기에 넣었어요(연결되면 보내요). 카톡은 받는 매장에 직접 알려 주세요';
 const PERSON_TEXT = '이 일을 처리할 사람의 이름과 비밀번호를 넣어 주세요';
-const emptyDraft = () => ({ units: [], place_id: null, place_reason: null });
+const emptyDraft = () => ({ units: [], place_id: null, place_reason: null, expect: null });
 
 let app = null;
 let draft = emptyDraft();
@@ -65,12 +65,32 @@ function setMore() {
   $('btn-act-relook').hidden = !(relookable && draft.units.length);
 }
 
+/** 받을 이동을 맞춰 보는 중이면(초안의 expect) 찍음·안 찍힘 또는 받음·남음과 그 번호 줄(설계 5-6). */
+function renderExpect() {
+  const p = expectProgress(draft.expect, draft.units);
+  $('act-expect-box').hidden = !p;
+  $('act-expect').textContent = p ? p.text : '';
+  fill($('act-expect-missing'), p ? p.missing.map((t) => h('li', {}, t)) : null);
+}
+
+/** 받기를 처리했으면 그 이동 번호를 done에 더해요(Rust act()와 같은 규칙). */
+function markDone(b) {
+  const exp = draft.expect;
+  if (!exp || !Array.isArray(exp.units) || !['receive', 'receive_other'].includes(b.kind)) return;
+  const done = Array.isArray(exp.done) ? exp.done : [];
+  for (const u of b.units) {
+    if (exp.units.some((w) => sameUnit(w, u)) && !done.some((x) => sameUnit(x, u))) done.push(bare(u));
+  }
+  exp.done = done;
+}
+
 /** 초안의 번호로 다시 look해서 줄을 그려요. */
 async function refreshLook() {
   const msg = $('act-msg');
   $('act-place-box').hidden = true;
   relookable = false;
   setMore();
+  renderExpect();
   if (!draft.units.length) {
     view = null;
     $('act-head').textContent = '';
@@ -264,8 +284,10 @@ async function press(b, ctx) {
     const r = await call('inv_act', { req });
     // 처리한 번호는 초안에서 빠져요(Rust act()와 같은 규칙): 다시 볼 때 판 폰이 '⚠ 철회 재입고'로 뜨지 않아요.
     draft.units = draft.units.filter((x) => !b.units.some((u) => sameUnit(u, x)));
+    markDone(b);
     doneAny = true;
     setMore();
+    renderExpect();
     showResult(b, r, ctx);
     // 공용 폰: 그 일 열쇠는 이 일 하나에만 써요. 같이 받은 다른 줄은 다시 물어요.
     if (ctx.bound) for (const c of ctx.bound.cards) if (c.card !== ctx.card) rearm(c);
@@ -387,9 +409,10 @@ async function choosePlace() {
 }
 
 /**
- * [찍어서 처리]를 열어요. `scan: true`면 새 초안으로 바로 찍고, `units`면 그 번호로 초안을 채워요. 둘 다 없으면 남은 초안을 봐요.
+ * [찍어서 처리]를 열어요. `scan: true`면 새 초안으로 바로 찍고(`expect`면 그 받을 이동과 맞춰 봐요), `units`면 그 번호로 초안을 채워요.
+ * 둘 다 없으면 남은 초안을 봐요.
  */
-export async function openAct({ scan = false, units = null } = {}) {
+export async function openAct({ scan = false, units = null, expect = null } = {}) {
   show('inv-act');
   doneAny = false;
   say($('act-msg'), '');
@@ -400,7 +423,7 @@ export async function openAct({ scan = false, units = null } = {}) {
       draft = { ...emptyDraft(), units: units.map(bare) };
       await saveDraft();
     } else if (scan) {
-      draft = emptyDraft();
+      draft = { ...emptyDraft(), expect };
       await saveDraft();
       await scanRound();
     } else {

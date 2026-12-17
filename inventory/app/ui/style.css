@@ -237,6 +237,9 @@ main > button.link.back, #btn-back-2, #btn-inv-back { margin: 0 0 4px; }
 button.warn { border-color: #e0a100; }
 .row-card.passed { background: #eef1f6; color: var(--muted); }
 #act-place-box { margin-bottom: 12px; }
+.act-expect #act-expect { margin: 0; font-weight: 600; }
+.act-expect #act-expect-missing { margin: 6px 0 0; padding-left: 18px; overflow-wrap: anywhere; }
+.act-expect #act-expect-missing:empty { display: none; }
 #act-msg { margin: 0 0 12px; word-break: keep-all; overflow-wrap: anywhere; }
 .move-row .act-title { display: block; width: 100%; margin: 0; padding: 0; text-align: left; color: var(--text); font-size: 17px; font-weight: 600; text-decoration: none; }
 .move-row .act-units { margin: 6px 0 0; padding-left: 18px; }

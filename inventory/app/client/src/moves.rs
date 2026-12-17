@@ -72,7 +72,9 @@ pub fn move_lines(m: &Value) -> Value {
             let number = u.get("number").and_then(Value::as_str).unwrap_or("");
             let model = model_text(u.get("model").unwrap_or(&Value::Null)).unwrap_or_else(|| "모델 모름".into());
             let line = join(vec![number.to_string(), model, result_text(u.get("result").and_then(Value::as_str)).to_string()]);
-            json!({"brand": u.get("brand"), "number": number, "line": line})
+            // open: 아직 안 받은 번호(결과 없음) — [찍어서 받기]가 맞춰 볼 번호예요(화면 U4).
+            let open = u.get("result").map_or(true, Value::is_null);
+            json!({"brand": u.get("brand"), "number": number, "line": line, "open": open})
         })
         .collect();
     let mut out = m.clone();

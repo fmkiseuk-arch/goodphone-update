@@ -312,6 +312,9 @@ pub struct ActDraft {
     pub units: Vec<Value>,
     pub place_id: Option<i64>,
     pub place_reason: Option<String>,
+    /// [찍어서 받기]로 연 받을 이동(화면 U4): `{move_id, title, units: [{brand, number, line}], done: [{brand, number}]}`.
+    /// 받기(`receive`·`receive_other`)를 처리하면 그 이동의 번호를 `done`에 더해요. 옛 파일은 없음.
+    pub expect: Option<Value>,
 }
 
 /// 같은 폰(브랜드 같고 번호는 앞뒤 빈칸 빼고 대문자로 같음).
@@ -454,11 +457,26 @@ impl AppCore {
             })
             .map_err(|_| Shown::new("storage", STORAGE))?;
         // 처리한 번호는 찍기 초안에서 빼요(화면 U4): 판 폰이 '⚠ 철회 재입고'로, 보낸 폰이 '우리 매장 재고'로 다시 뜨지 않게.
+        // 받을 이동을 맞춰 보는 중이면 받은 번호를 그 이동의 `done`에 더해요(받음·남음).
         // 일은 이미 폰에 남았으니 초안을 못 고쳐도 일은 그대로예요(화면도 같은 번호를 빼요).
         let mut d = self.act_draft();
         let before = d.units.len();
         d.units.retain(|x| !units.iter().any(|u| same_unit(u, x)));
-        if d.units.len() != before {
+        let mut changed = d.units.len() != before;
+        if matches!(req.kind.as_str(), "receive" | "receive_other") {
+            if let Some(exp) = d.expect.as_mut().filter(|e| e.is_object()) {
+                let wanted: Vec<Value> = exp.get("units").and_then(Value::as_array).cloned().unwrap_or_default();
+                let mut done: Vec<Value> = exp.get("done").and_then(Value::as_array).cloned().unwrap_or_default();
+                for u in units.iter().filter(|u| wanted.iter().any(|w| same_unit(w, u))) {
+                    if !done.iter().any(|x| same_unit(x, u)) {
+                        done.push(u.clone());
+                        changed = true;
+                    }
+                }
+                exp["done"] = Value::Array(done);
+            }
+        }
+        if changed {
             let _ = self.act_set(&d);
         }
         // 저장한 뒤에만 잠금을 봐요: 펌프가 사진을 올리느라 잠금을 오래 잡고 있어도 [처리]는 바로 폰에 남아요(설계 5-1).

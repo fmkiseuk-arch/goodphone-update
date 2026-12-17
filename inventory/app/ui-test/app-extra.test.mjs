@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { REASONS, homeDoing, homeTodo, modelSummary, navStep, openCount, sellConfirmText, sendConfirmText } from '../ui/inv/app-extra.js';
+import { REASONS, expectProgress, homeDoing, homeTodo, modelSummary, navStep, openCount, sellConfirmText, sendConfirmText } from '../ui/inv/app-extra.js';
 
 const FILE = join(dirname(fileURLToPath(import.meta.url)), '..', 'ui', 'inv', 'app-extra.js');
 
@@ -41,6 +41,21 @@ test('REASONS: 사유가 필요한 일 넷, 글은 1~40자이고 확인이 아�
       assert.notEqual(t.trim(), '확인');
     }
   }
+});
+
+test('expectProgress: 받기 전 찍음·안 찍힘, 받은 뒤 받음·남음, 안 찍힌(안 받은) 줄', () => {
+  const L = (number) => ({ brand: 'samsung', number, line: `${number} · 모델 모름 · 아직` });
+  const N = (number) => ({ brand: 'samsung', number });
+  const expect = { move_id: 'm', title: 't', units: [L('0000001'), L('0000002'), L('0000003')], done: [] };
+  // 이동에 없는 번호(TESTSN0001)는 세지 않아요
+  assert.deepEqual(expectProgress(expect, [N('0000001'), N('0000003'), { brand: 'apple', number: 'TESTSN0001' }]),
+    { text: '이 이동 3대 중 찍음 2 · 안 찍힘 1', missing: ['0000002 · 모델 모름 · 아직'] });
+  assert.deepEqual(expectProgress({ ...expect, done: [N('0000002')] }, [N('0000001')]),
+    { text: '이 이동 3대 중 받음 1 · 남음 2', missing: ['0000001 · 모델 모름 · 아직', '0000003 · 모델 모름 · 아직'] });
+  assert.deepEqual(expectProgress({ ...expect, done: [N('0000001'), N('0000002'), N('0000003')] }, []),
+    { text: '이 이동 3대 중 받음 3 · 남음 0', missing: [] });
+  assert.equal(expectProgress(null, [N('0000001')]), null);
+  assert.equal(expectProgress({ ...expect, units: [] }, []), null);
 });
 
 test('homeTodo: 받을 이동 n건 · 보내기 대기 n건(고칠 것이 있으면 ⚠)', () => {

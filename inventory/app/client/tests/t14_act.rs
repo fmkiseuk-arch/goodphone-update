@@ -348,7 +348,7 @@ fn three_draft(core: &AppCore) {
         json!({"brand":"samsung","number":"0000002"}),
         json!({"brand":"apple","number":"TESTSN0001"}),
     ];
-    core.act_set(&ActDraft { units, place_id: Some(5), place_reason: Some("지원 나옴".into()) }).unwrap();
+    core.act_set(&ActDraft { units, place_id: Some(5), place_reason: Some("지원 나옴".into()), ..ActDraft::default() }).unwrap();
 }
 
 /// 화면 U4: 처리한 번호는 초안에서 빼요(판 폰이 '⚠ 철회 재입고'로 다시 뜨지 않게). 끊긴 채 큐에만 넣어도 같아요.
@@ -374,6 +374,36 @@ fn act_removes_done_units_from_draft() {
     let out = off.act(req(A1, "sell", &["0000001", "0000002"])).unwrap();
     assert_eq!(out["row"]["state"], "sending");
     assert_eq!(off.act_draft().units, left);
+}
+
+/// 화면 U4: 받을 이동을 그 이동 번호로 맞춰 봐요. 받기(receive·receive_other)를 처리하면 그 번호를 `expect.done`에 더해요.
+#[test]
+fn receive_marks_expect_done() {
+    let s = Stub::start(vec![Reply::json(200, action_ok(A1, "receive")), Reply::json(200, action_ok(A2, "sell"))]);
+    let t = TempDir::new();
+    let core = stub_core(&s.base(), t.path(), TestClock::at(T0));
+    let n = |x: &str| json!({"brand":"samsung","number":x});
+    let line = |x: &str| json!({"brand":"samsung","number":x,"line":format!("{x} · 모델 모름 · 아직")});
+    let expect = json!({"move_id":"00000000-0000-4000-8000-0000000000b1","title":"다산 → 창동 · 3대",
+                        "units":[line("0000001"), line("0000002"), line("0000003")],"done":[]});
+    let units = vec![n("0000001"), n("0000002"), n("0000003")];
+    core.act_set(&ActDraft { units, expect: Some(expect), ..ActDraft::default() }).unwrap();
+    core.act(req(A1, "receive", &["0000001", "0000002"])).unwrap();
+    let d = core.act_draft();
+    assert_eq!(d.expect.as_ref().unwrap()["done"], json!([n("0000001"), n("0000002")]));
+    assert_eq!(d.units, vec![n("0000003")]);
+    assert_eq!(d.expect.as_ref().unwrap()["units"].as_array().unwrap().len(), 3);
+    // 판매는 받기가 아니라 done에 넣지 않아요.
+    core.act(req(A2, "sell", &["0000003"])).unwrap();
+    let d = core.act_draft();
+    assert_eq!(d.expect.as_ref().unwrap()["done"], json!([n("0000001"), n("0000002")]));
+    assert!(d.units.is_empty());
+    // 옛 파일(expect 없음)도 그대로 읽혀요.
+    std::fs::write(core.store().dir().join("act.json"), r#"{"units":[{"brand":"samsung","number":"0000009"}],"place_id":null,"place_reason":null}"#)
+        .unwrap();
+    let old = core.act_draft();
+    assert!(old.expect.is_none());
+    assert_eq!(old.units, vec![n("0000009")]);
 }
 
 #[test]

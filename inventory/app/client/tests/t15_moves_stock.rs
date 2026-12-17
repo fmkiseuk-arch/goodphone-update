@@ -33,6 +33,8 @@ fn move_line_texts() {
     assert_eq!(v["sub"], "일부 받음, 남은 1대 · 다산 김시험 · 창동 · 12/4 14:05");
     assert_eq!(v["units"][0]["line"], "0000001 · 갤럭시 A17 그레이 128GB · 받음");
     assert_eq!(v["units"][1]["line"], "0000002 · 모델 모름 · 아직");
+    // 화면 U4: 아직 안 받은 번호만 [찍어서 받기]의 맞춰 볼 번호예요.
+    assert_eq!((v["units"][0]["open"].as_bool(), v["units"][1]["open"].as_bool()), (Some(false), Some(true)));
     let mut all_left = sample_move();
     all_left["left"] = json!(2);
     all_left["state"] = json!("open");

@@ -70,3 +70,24 @@ export function sendConfirmText(units, toName) {
 export function openCount(n) {
   return n >= 1 && n <= 3;
 }
+
+const sameNum = (a, b) => !!a && !!b && a.brand === b.brand && String(a.number).trim().toUpperCase() === String(b.number).trim().toUpperCase();
+
+/**
+ * 받을 이동 맞춰 보기(설계 5-6): `expect = {units: [{brand, number, line}], done: [{brand, number}]}`, `draftUnits`는 찍기 초안 번호.
+ * 그 이동 번호를 하나라도 받았으면 `'이 이동 n대 중 받음 a · 남음 b'`(missing = 안 받은 줄), 아니면 `'… 찍음 a · 안 찍힘 b'`(missing = 안 찍힌 줄).
+ * 이동에 없는 번호는 세지 않아요. 맞춰 볼 번호가 없으면 null.
+ */
+export function expectProgress(expect, draftUnits) {
+  const units = expect && Array.isArray(expect.units) ? expect.units : [];
+  if (!units.length) return null;
+  const done = Array.isArray(expect.done) ? expect.done : [];
+  const drafted = Array.isArray(draftUnits) ? draftUnits : [];
+  const got = units.filter((u) => done.some((d) => sameNum(d, u)));
+  const n = units.length;
+  if (got.length) {
+    return { text: `이 이동 ${n}대 중 받음 ${got.length} · 남음 ${n - got.length}`, missing: units.filter((u) => !got.includes(u)).map((u) => u.line) };
+  }
+  const seen = units.filter((u) => drafted.some((d) => sameNum(d, u)));
+  return { text: `이 이동 ${n}대 중 찍음 ${seen.length} · 안 찍힘 ${n - seen.length}`, missing: units.filter((u) => !seen.includes(u)).map((u) => u.line) };
+}
