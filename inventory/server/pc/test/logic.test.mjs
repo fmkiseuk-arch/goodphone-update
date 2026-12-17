@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import {
   titleFor, splitNumbers, fmtWon, parseMoney, fmtKst, fmtAgo, copyNumbers, confirmState,
   retryText, tabsFor, parseHash, shouldLogout, defaultTab, headTitle,
-  menuFor, noticeLevel, badgeText, savedRole, IDLE_MS, idleOver, loginRefusalText,
+  menuFor, noticeLevel, badgeText, savedRole, IDLE_MS, idleOver, loginRefusalText, todayCards, monthMissingPlaces,
   markText, flagText, countText, supplierText, receiveText, stateText, modelText, appModelText, eventText,
   carrierText, eventLine, unitStateText, actionKindText, confirmDoneText, undoConfirmText,
   lookupHash, stockQuery, stockCellText, countCell, stockModelText, stockUnitsPath,
@@ -663,4 +663,124 @@ test('importAdmin: 파일 글 → 키 차례대로 넣을 것', () => {
   assert.deepEqual(importAdmin('{"adds":[],"set":{}}').puts.map(p => p[0]), ['set', 'adds']);
   assert.deepEqual(importAdmin('{"adds":[["SK","부가1","a",1,true,true]]}').puts, [['adds', [['SK', '부가1', 'a', 1, true, true]]]]);
   assert.equal(importAdmin('{}').error, '넣을 항목이 없어요');
+});
+
+describe('todayCards(화면 U1 [오늘])', () => {
+  // 지어낸 때: 한국 시각 12월 17일 낮 12시.
+  const NOW = Date.UTC(2026, 11, 17, 3, 0);
+  const H = 3_600_000;
+  const empty = () => ({
+    pending: { pending_count: 0, batches: [] }, cost: { total: 0, groups: [] }, checks: { open_count: 0, checks: [] },
+    moves: { moves: [] }, runs: { runs: [] },
+  });
+  const card = (r, id) => r.cards.find(c => c.id === id);
+
+  test('개통실, 다 비었을 때: 이동은 숨기고 남은 일 없음', () => {
+    const r = todayCards(empty(), 'office', NOW);
+    assert.deepEqual(r.cards.map(c => c.id), ['pending', 'cost', 'checks', 'runs']);
+    assert.ok(r.cards.every(c => c.level === 'none' && c.failed === false));
+    assert.equal(card(r, 'runs').value, '아직 없음');
+    assert.equal(r.allClear, true);
+  });
+  test('확인 대기 · 원가 대기 · 확인할 것', () => {
+    const i = empty();
+    i.pending = { pending_count: 3, batches: [{ registered_at: NOW - H }, { registered_at: NOW - 5 * H }, { registered_at: NOW - 2 * H }] };
+    i.cost = { total: 12, groups: [] };
+    i.checks = { open_count: 2, checks: [] };
+    const r = todayCards(i, 'office', NOW);
+    assert.deepEqual(card(r, 'pending'), {
+      id: 'pending', title: '확인 대기', value: '3묶음', sub: '가장 오래된 것 5시간 전', level: 'warn', go: '#pending', failed: false,
+    });
+    assert.equal(card(r, 'cost').value, '12대');
+    assert.equal(card(r, 'cost').go, '#cost');
+    assert.equal(card(r, 'cost').level, 'warn');
+    assert.equal(card(r, 'checks').value, '2건');
+    assert.equal(card(r, 'checks').go, '#moves');
+    assert.equal(r.allClear, false);
+  });
+  test('열린 이동: 24시간 넘은 것이 있으면 주의', () => {
+    const i = empty();
+    i.moves = { moves: [{ late: true }, { late: false }] };
+    const r = todayCards(i, 'office', NOW);
+    assert.deepEqual(r.cards.map(c => c.id), ['pending', 'cost', 'checks', 'moves', 'runs']);
+    assert.equal(card(r, 'moves').value, '2건');
+    assert.equal(card(r, 'moves').sub, '24시간 넘음 1건');
+    assert.equal(card(r, 'moves').level, 'warn');
+    i.moves = { moves: [{ late: false }] };
+    const quiet = todayCards(i, 'office', NOW);
+    assert.equal(card(quiet, 'moves').level, 'none');
+    assert.equal(card(quiet, 'moves').sub, '오는 중');
+    assert.equal(quiet.allClear, true);
+  });
+  test('자료: 마지막 끝난 받기의 결과', () => {
+    const run = (result, at) => ({ id: 1, result, started_at: at, ended_at: at + 1000, by: 'auto' });
+    const i = empty();
+    i.runs = { runs: [run('running', NOW - H), run('ok', NOW - 3 * H)] };
+    let r = todayCards(i, 'office', NOW);
+    assert.equal(card(r, 'runs').level, 'ok');
+    assert.equal(card(r, 'runs').value, '12-17 09:00');
+    assert.ok(card(r, 'runs').sub.includes('성공'));
+    assert.equal(card(r, 'runs').go, '#salesdata');
+    i.runs = { runs: [run('failed', NOW - H)] };
+    r = todayCards(i, 'office', NOW);
+    assert.equal(card(r, 'runs').level, 'bad');
+    assert.equal(r.allClear, false);
+    i.runs = { runs: [run('partial', NOW - H)] };
+    assert.equal(card(todayCards(i, 'office', NOW), 'runs').level, 'warn');
+    i.runs = { runs: [run('running', NOW - H)] };
+    assert.equal(card(todayCards(i, 'office', NOW), 'runs').value, '받는 중');
+  });
+  test('관리자: 승인 기다림 · 서버 · 짝 없는 매장 · 재고조사', () => {
+    const i = empty();
+    i.devices = { devices: [{ state: 'pending' }, { state: 'approved' }] };
+    i.status = { mode: 'normal' };
+    i.aliases = { aliases: [], unmapped: ['가매장', '나매장'] };
+    i.stocktakes = { stocktakes: [{ place: { place_id: 1, name: '가' }, done_at: NOW - 24 * H }] };
+    i.places = { places: [{ place_id: 1, name: '가', active: true }, { place_id: 2, name: '나', active: true },
+      { place_id: 3, name: '다', active: false }] };
+    const r = todayCards(i, 'admin', NOW);
+    assert.deepEqual(r.cards.map(c => c.id), ['pending', 'cost', 'checks', 'runs', 'devices', 'status', 'aliases', 'stocktakes']);
+    assert.equal(card(r, 'devices').value, '1대');
+    assert.equal(card(r, 'devices').go, '#settings');
+    assert.equal(card(r, 'status').value, '서버 정상');
+    assert.equal(card(r, 'status').level, 'ok');
+    assert.equal(card(r, 'status').go, '#status');
+    assert.equal(card(r, 'aliases').value, '2곳');
+    assert.equal(card(r, 'aliases').go, '#settings');
+    assert.equal(card(r, 'stocktakes').value, '1곳');
+    assert.equal(card(r, 'stocktakes').sub, '이번 달 안 함: 나');
+    assert.equal(card(r, 'stocktakes').go, '#stocktakes');
+    i.aliases = { aliases: [], unmapped: [] };
+    i.stocktakes = { stocktakes: [] };
+    i.status = { mode: 'moving' };
+    const r2 = todayCards(i, 'admin', NOW);
+    assert.deepEqual(r2.cards.map(c => c.id), ['pending', 'cost', 'checks', 'runs', 'devices', 'status']);
+    assert.equal(card(r2, 'status').level, 'warn');
+  });
+  test('못 읽은 주소의 카드만 읽지 못했어요', () => {
+    const i = empty();
+    i.cost = null;
+    i.pending = { pending_count: 1, batches: [{ registered_at: NOW - 30 * 60_000 }] };
+    const r = todayCards(i, 'office', NOW);
+    assert.equal(card(r, 'cost').failed, true);
+    assert.equal(card(r, 'cost').value, '읽지 못했어요');
+    assert.equal(card(r, 'cost').level, 'none');
+    assert.equal(card(r, 'pending').value, '1묶음');
+    assert.equal(card(r, 'pending').sub, '가장 오래된 것 30분 전');
+    assert.equal(r.allClear, false);
+    // 이동을 못 읽으면 이동 카드를 숨기지 않고 못 읽었다고 보여요.
+    const j = empty();
+    j.moves = null;
+    assert.equal(card(todayCards(j, 'office', NOW), 'moves').failed, true);
+  });
+  test('monthMissingPlaces: 쓰는 위치 가운데 이번 달(한국 시각) 조사가 없는 곳', () => {
+    const places = [{ place_id: 1, name: '가', active: true }, { place_id: 2, name: '나', active: true },
+      { place_id: 3, name: '다', active: false }];
+    // 11월 30일 23시 30분(한국)은 지난달이에요.
+    const lastMonth = Date.UTC(2026, 10, 30, 14, 30);
+    const thisMonth = Date.UTC(2026, 10, 30, 15, 30); // 한국 12월 1일 0시 30분
+    assert.deepEqual(monthMissingPlaces(places, [{ place: { place_id: 1 }, done_at: lastMonth }], NOW), ['가', '나']);
+    assert.deepEqual(monthMissingPlaces(places, [{ place: { place_id: 1 }, done_at: thisMonth }], NOW), ['나']);
+    assert.deepEqual(monthMissingPlaces(places, [], NOW), ['가', '나']);
+  });
 });

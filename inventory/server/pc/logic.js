@@ -930,3 +930,114 @@ export function importAdmin(text) {
   if (!puts.length) return { error: '넣을 항목이 없어요' };
   return { puts };
 }
+
+/** 지난 때를 '…전' 글로: 1분 안 '방금 전', 그 뒤 'n분 전' · 'n시간 전' · 'n일 전'(내림). */
+function agoText(nowMs, atMs) {
+  const s = Math.floor((nowMs - atMs) / 1000);
+  if (s < 60) return '방금 전';
+  if (s < 3600) return `${Math.floor(s / 60)}분 전`;
+  if (s < 86400) return `${Math.floor(s / 3600)}시간 전`;
+  return `${Math.floor(s / 86400)}일 전`;
+}
+
+/** 한국 시각의 해·달 열쇠(예: 2026*12+11). */
+function kstMonthKey(ms) {
+  const d = new Date(ms + KST_MS);
+  return d.getUTCFullYear() * 12 + d.getUTCMonth();
+}
+
+/**
+ * 이번 달(한국 시각) 재고조사를 안 한 곳의 이름들: places({place_id, name, active}) 가운데 쓰는 중(active)이고,
+ * stocktakes({place:{place_id}, done_at})에 이번 달 조사가 없는 곳이에요. places 차례 그대로예요.
+ */
+export function monthMissingPlaces(places, stocktakes, nowMs) {
+  const month = kstMonthKey(nowMs);
+  const done = new Set((stocktakes || [])
+    .filter(s => s && s.place && typeof s.done_at === 'number' && kstMonthKey(s.done_at) === month)
+    .map(s => s.place.place_id));
+  return (places || []).filter(p => p.active !== false && !done.has(p.place_id)).map(p => String(p.name ?? ''));
+}
+
+/** 이름 여러 개를 셋까지 쓰고 나머지는 '외 n곳'. */
+function namesText(names) {
+  const head = names.slice(0, 3).join(', ');
+  return names.length > 3 ? `${head} 외 ${names.length - 3}곳` : head;
+}
+
+/**
+ * [오늘] 카드들(화면 U1, 설계 5-2). input의 칸은 주소마다의 답이에요: 못 읽은 주소는 null(그 카드는
+ * '읽지 못했어요'), 그 역할이 부르지 않는 주소는 undefined(카드 없음). 카드는
+ * {id, title, value, sub, level('ok'|'warn'|'bad'|'none'), go('#탭'), failed}이고, allClear는 주의·문제·못 읽은
+ * 카드가 하나도 없을 때예요. 이동은 열린 것이 없으면, 짝 없는 매장은 0곳이면, 재고조사는 조사 기록이 없으면 숨겨요.
+ */
+export function todayCards(input, role, nowMs) {
+  const cards = [];
+  const add = (id, title, go, value, sub = '', level = 'none') =>
+    cards.push({ id, title, value, sub, level, go, failed: false });
+  const failed = (id, title, go) => cards.push({ id, title, value: '읽지 못했어요', sub: '', level: 'none', go, failed: true });
+
+  if (input.pending === null) failed('pending', '확인 대기', '#pending');
+  else if (input.pending !== undefined) {
+    const n = Number(input.pending.pending_count) || 0;
+    const times = (input.pending.batches || []).map(b => b.registered_at).filter(t => typeof t === 'number');
+    const sub = n > 0 && times.length ? `가장 오래된 것 ${agoText(nowMs, Math.min(...times))}` : '';
+    add('pending', '확인 대기', '#pending', `${n}묶음`, sub, n > 0 ? 'warn' : 'none');
+  }
+  if (input.cost === null) failed('cost', '원가 대기', '#cost');
+  else if (input.cost !== undefined) {
+    const n = Number(input.cost.total) || 0;
+    add('cost', '원가 대기', '#cost', `${n}대`, n > 0 ? '입고가를 써 주세요' : '', n > 0 ? 'warn' : 'none');
+  }
+  if (input.checks === null) failed('checks', '확인할 것', '#moves');
+  else if (input.checks !== undefined) {
+    const n = Number(input.checks.open_count) || 0;
+    add('checks', '확인할 것', '#moves', `${n}건`, n > 0 ? '이동·재고조사에서 생긴 것' : '', n > 0 ? 'warn' : 'none');
+  }
+  if (input.moves === null) failed('moves', '이동', '#moves');
+  else if (input.moves !== undefined) {
+    const list = input.moves.moves || [];
+    if (list.length) {
+      const late = list.filter(m => m.late).length;
+      add('moves', '이동', '#moves', `${list.length}건`, late ? `24시간 넘음 ${late}건` : '오는 중', late ? 'warn' : 'none');
+    }
+  }
+  if (input.runs === null) failed('runs', '자료', '#salesdata');
+  else if (input.runs !== undefined) {
+    const runs = input.runs.runs || [];
+    const last = runs.find(r => r.result !== 'running');
+    if (last) {
+      const level = last.result === 'ok' ? 'ok' : last.result === 'failed' ? 'bad' : 'warn';
+      add('runs', '자료', '#salesdata', fmtKst(last.started_at), `제로노트 받기 ${RUN_RESULT[last.result] || last.result}`, level);
+    } else if (runs.length) {
+      add('runs', '자료', '#salesdata', '받는 중', '제로노트 받기');
+    } else {
+      add('runs', '자료', '#salesdata', '아직 없음', '제로노트 받기');
+    }
+  }
+  if (input.devices === null) failed('devices', '승인 기다림', '#settings');
+  else if (input.devices !== undefined) {
+    const n = (input.devices.devices || []).filter(d => d.state === 'pending').length;
+    add('devices', '승인 기다림', '#settings', `${n}대`, n > 0 ? '[설정]에서 승인해 주세요' : '', n > 0 ? 'warn' : 'none');
+  }
+  if (input.status === null) failed('status', '서버', '#status');
+  else if (input.status !== undefined) {
+    const mode = input.status.mode;
+    if (mode === 'normal') add('status', '서버', '#status', '서버 정상', '', 'ok');
+    else add('status', '서버', '#status', MODE_TEXT[mode] || String(mode ?? '모름'), '서버 상태를 봐 주세요', 'warn');
+  }
+  if (input.aliases === null) failed('aliases', '짝 없는 매장', '#settings');
+  else if (input.aliases !== undefined) {
+    const n = (input.aliases.unmapped || []).length;
+    if (n > 0) add('aliases', '짝 없는 매장', '#settings', `${n}곳`, '출퇴근 매장과 재고 위치를 이어 주세요', 'warn');
+  }
+  if (input.stocktakes !== undefined) {
+    if (input.stocktakes === null || input.places === null) failed('stocktakes', '재고조사', '#stocktakes');
+    else if ((input.stocktakes.stocktakes || []).length && input.places) {
+      const missing = monthMissingPlaces(input.places.places, input.stocktakes.stocktakes, nowMs);
+      if (missing.length) add('stocktakes', '재고조사', '#stocktakes', `${missing.length}곳`, `이번 달 안 함: ${namesText(missing)}`);
+      else add('stocktakes', '재고조사', '#stocktakes', '모두 함', '이번 달 조사를 다 했어요', 'ok');
+    }
+  }
+  const allClear = !cards.some(c => c.failed || c.level === 'warn' || c.level === 'bad');
+  return { cards, allClear };
+}

@@ -185,6 +185,12 @@ async function main() {
     }, null, { timeout: APPROVE_MS });
     check((await page.locator('nav.tabs').count()) === 0, '개통실 화면에 위 줄 탭(nav.tabs)이 있어요');
 
+    step = '4-0. [오늘] 카드: 확인 대기 1묶음';
+    await page.locator('a.today-card[data-card="pending"]').getByText('1묶음', { exact: true }).waitFor();
+    check((await page.locator('a.today-card[data-card="pending"]').getAttribute('href')) === '#pending',
+      '[오늘]의 확인 대기 카드가 [확인 대기]로 가지 않아요');
+    check((await page.locator('a.today-card').count()) >= 4, '[오늘] 카드가 넷보다 적어요');
+
     step = '4-1. 알림 단계: 옮기는 중은 주의(노랑), 시계 틀림은 문제(빨강)';
     await server.command('mode moving on');
     await server.command('mode clock_wrong on');
@@ -196,7 +202,10 @@ async function main() {
     await page.reload();
     await page.locator('nav.side a.on[data-tab="today"]').waitFor();
     check((await page.locator('.notices .notice').count()) === 0, '알림을 끈 뒤에도 알림 줄이 남아요');
-    await page.getByRole('link', { name: '확인 대기', exact: true }).click();
+    // [오늘]의 확인 대기 카드를 눌러 [확인 대기]로 가요.
+    await page.locator('a.today-card[data-card="pending"]').click();
+    await page.waitForFunction(() => location.hash === '#pending');
+    await page.locator('nav.side a.on[data-tab="pending"]').waitFor();
 
     step = '5. 묶음 보기의 나쁜 글';
     await page.getByText(BAD_SUPPLIER, { exact: true }).click();
@@ -317,6 +326,12 @@ async function main() {
     await admin.page.getByRole('button', { name: '관리자' }).click();
     await admin.page.getByLabel('관리자 비밀번호').fill('735190');
     await admin.page.getByRole('button', { name: '로그인' }).click();
+    // 관리자의 [오늘]과 [설정] 숫자 표시에 승인 기다리는 기기 1대가 보여요(화면 U1).
+    await admin.page.locator('a.today-card[data-card="devices"]').getByText('1대', { exact: true }).waitFor();
+    await admin.page.waitForFunction(() => {
+      const b = document.querySelector('nav.side a[data-tab="settings"] .badge');
+      return b !== null && b.textContent === '1';
+    });
     await admin.page.getByRole('link', { name: '설정', exact: true }).click();
     const pendingRow = admin.page.locator('tr', { hasText: '브라우저 · 대기' });
     await pendingRow.getByRole('button', { name: '거절' }).click();

@@ -8,7 +8,8 @@ import { VIEWS } from './tabs.js';
 import { renderLogin } from './view-login.js';
 
 const REFRESH_MS = 30_000;
-const LIST_TABS = new Set(['pending', 'confirmed', 'rejected']);
+// 30초마다 (조용할 때) 새로 그리는 탭: 목록 셋과 [오늘].
+const LIST_TABS = new Set(['pending', 'confirmed', 'rejected', 'today']);
 const root = document.getElementById('app');
 
 // 지금 화면 틀: {session, notices, links, badges, title, body, timer, current, gen}. 로그인 화면이면 null.

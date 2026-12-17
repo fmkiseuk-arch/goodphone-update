@@ -12,8 +12,10 @@ import { renderMoves } from './view-moves.js';
 import { renderStocktakes } from './view-stocktakes.js';
 import { renderConsult } from './view-consult.js';
 import { renderSalesData } from './view-salesdata.js';
+import { renderToday } from './view-today.js';
 
 export const VIEWS = {
+  today: renderToday,
   stock: renderStock,
   moves: renderMoves,
   stocktakes: renderStocktakes,
