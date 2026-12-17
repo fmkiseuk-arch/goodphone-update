@@ -529,7 +529,8 @@ function keyRows(p, unit, ctx = current) {
   return rows.join('');
 }
 
-function phoneCard(p, i, unit) {
+/** 폰 카드. `fold`(입고 2/3, 화면 U4)면 기술 줄(열쇠·읽은 바코드·근처 바코드)과 사진을 접어 둬요. 0단계는 그대로예요. */
+function phoneCard(p, i, unit, fold = false) {
   const rows = [];
   if (p.raw) rows.push(`<div><span class="k">읽은 바코드</span> ${esc(p.raw)}</div>`);
   if (p.original) rows.push(`<div><span class="k">원래 읽힌 번호</span> ${esc(p.original)}</div>`);
@@ -547,10 +548,14 @@ function phoneCard(p, i, unit) {
     ? `<img class="shot" alt="" data-photo="${esc(p.photo)}">`
     : '<div class="muted small">라벨 사진 없음</div>';
   // 모델 줄과 열쇠 줄은 renderModels가 채워요(이름을 붙이거나 고치면 그것만 다시 그려요)
+  const tech = `<div class="keys"></div>${rows.join('')}`;
+  const body = fold
+    ? `${problems}<details class="tech"><summary>바코드·사진 자세히</summary>${tech}${shot}</details>`
+    : `${tech}${problems}${shot}`;
   return `<article class="card" data-i="${i}"><div class="title">${i + 1}. ${esc(p.brand)} · ${esc(SOURCE_TAG[p.source] || p.source)}</div>`
     + `<div class="rep">${esc(p.number)}</div>`
     + '<div class="model-row"><span class="model"></span><span class="from" hidden></span><button class="link fix" hidden>이름 고치기</button></div>'
-    + `<div class="keys"></div>${rows.join('')}${problems}${shot}</article>`;
+    + `${body}</article>`;
 }
 
 /** 이름을 고칠 곳이 있는지: 자기 라벨의 이름이거나(라벨 열쇠가 없어도 빼기는 돼요) 적을 열쇠가 있는 이름. 네모 코드 이름(⑦)은 없어요. */
@@ -1414,7 +1419,10 @@ function refreshCtx(ctx) {
   if (ctx.onChange) ctx.onChange(marksOf(ctx));
 }
 
-/** [el]에 폰 카드들을 0단계 결과 화면처럼 그려요([이름 고치기]·[이 폰은 모델 모름]도). 이름표에 적거나 표시를 바꾸면 onChange(marks). */
+/**
+ * [el]에 폰 카드들을 0단계 결과 화면처럼 그려요([이름 고치기]·[이 폰은 모델 모름]도). 이름표에 적거나 표시를 바꾸면 onChange(marks).
+ * `data.fold`(입고 2/3)면 카드의 기술 줄과 사진을 접어 둬요.
+ */
 function renderPhones(el, data, onChange) {
   const ctx = ctxFrom(data.phones, data.label_keys, data.marks);
   ctx.el = el;
@@ -1422,7 +1430,7 @@ function renderPhones(el, data, onChange) {
   phoneLists.set(el, ctx);
   el.dataset.gp0List = '1';
   const phones = ctx.scan.phones;
-  el.innerHTML = phones.length ? phones.map((p, i) => phoneCard(p, i, undefined)).join('') : '<p class="muted">목록이 비어 있어요.</p>';
+  el.innerHTML = phones.length ? phones.map((p, i) => phoneCard(p, i, undefined, !!data.fold)).join('') : '<p class="muted">목록이 비어 있어요.</p>';
   repaintList(ctx);
   if (!el.dataset.gp0Wired) {
     el.dataset.gp0Wired = '1';

@@ -344,16 +344,31 @@ async function main() {
     await page.waitForFunction(() => document.querySelector('#check-line').textContent.startsWith('새로 들어옴'));
     const checkLine = await page.locator('#check-line').textContent();
     check(checkLine.includes('막힘 1대') && checkLine.includes('예전에 나감 1대'), `미리 검사 요약: ${checkLine}`);
+    // 고칠 카드(막힘)가 맨 위, 아래 줄은 찍은/넣은/막힘
+    const firstCard = page.locator('#intake-phones article.card').first();
+    await firstCard.locator('.verdict.bad').waitFor();
+    check((await firstCard.locator('.rep').textContent()) === 'TESTSN0001', `맨 위 카드가 막힌 폰이 아니에요: ${await firstCard.locator('.rep').textContent()}`);
+    check((await page.locator('#count-bar').textContent()) === '찍은 2 / 넣은 2 · 막힘 1', `아래 줄: ${await page.locator('#count-bar').textContent()}`);
+    await shot('intake2');
+    // 기술 줄(읽은 바코드·모델 코드)과 사진은 접혀 있다가 펼치면 보여요
+    const galaxyCard = page.locator('#intake-phones article.card').filter({ hasText: '0000001' });
+    const tech = galaxyCard.locator('details.tech');
+    check((await tech.count()) === 1 && !(await tech.evaluate((d) => d.open)), '기술 줄이 접혀 있지 않아요');
+    check(!(await galaxyCard.getByText('읽은 바코드', { exact: true }).isVisible()), '접힌 기술 줄이 보여요');
+    await tech.locator('summary').click();
+    await galaxyCard.getByText('읽은 바코드', { exact: true }).waitFor();
+    check(await galaxyCard.locator('.keys').isVisible(), '펼쳐도 열쇠 줄이 안 보여요');
     await clean(step);
 
     step = '6. 2/3 이름 고치기 → 등록';
-    const card = page.locator('#intake-phones article.card').first();
-    check((await card.locator('.model').textContent()) === '갤럭시 A17 블랙 128GB', '첫 카드의 라벨 이름이 달라요');
+    const card = page.locator('#intake-phones article.card').filter({ hasText: '0000001' });
+    check((await card.locator('.model').textContent()) === '갤럭시 A17 블랙 128GB', '갤럭시 카드의 라벨 이름이 달라요');
     check((await card.textContent()).includes('서버: 갤럭시 A17 블랙 128GB'), '서버 모델 이름이 카드에 없어요');
     await card.getByRole('button', { name: '이름 고치기' }).click();
     await card.locator('.fix-form .in-model').fill('갤럭시 A17 고친 이름');
     await card.locator('.fix-form').getByRole('button', { name: '저장' }).click();
-    await page.waitForFunction(() => document.querySelector('#intake-phones article.card .model').textContent === '갤럭시 A17 고친 이름 블랙 128GB');
+    await page.waitForFunction(() => [...document.querySelectorAll('#intake-phones article.card')]
+      .some((c) => c.querySelector('.rep').textContent === '0000001' && c.querySelector('.model').textContent === '갤럭시 A17 고친 이름 블랙 128GB'));
     check((await count('plugin:boxscan|set_model')) === 1, '[이름 고치기]가 set_model을 한 번 부르지 않았어요');
     await page.waitForFunction(() => {
       const saves = window.__calls.filter((c) => c.name === 'inv_draft_save');

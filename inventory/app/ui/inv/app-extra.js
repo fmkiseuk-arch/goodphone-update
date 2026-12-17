@@ -168,3 +168,15 @@ export function stateLine(u) {
   const date = typeof u.out_date === 'string' && u.out_date.length >= 10 ? u.out_date.slice(5, 10) : null;
   return [state, OUT_KIND[u.out_kind] || u.out_kind, date, u.confirmed === false ? '확인 전' : null].filter(Boolean).join(' · ');
 }
+
+/** 입고 2/3 아래 줄: '찍은 12 / 넣은 12 · 막힘 1'(막힘 0이면 그 조각을 빼요, 넣은 대수가 없으면 -). */
+export function intakeBar({ scanned, put, blocked }) {
+  const head = `찍은 ${scanned} / 넣은 ${put != null ? put : '-'}`;
+  return blocked ? `${head} · 막힘 ${blocked}` : head;
+}
+
+/** 입고 2/3 카드 차례: 고칠 카드(`blocked` → `unnamed`)가 앞, 같은 묶음 안은 받은 차례. 받은 배열은 그대로 둬요. */
+export function fixFirst(phones) {
+  const rank = (p) => (p && p.blocked ? 0 : p && p.unnamed ? 1 : 2);
+  return (Array.isArray(phones) ? phones : []).map((p, i) => ({ p, i })).sort((a, b) => rank(a.p) - rank(b.p) || a.i - b.i).map((x) => x.p);
+}

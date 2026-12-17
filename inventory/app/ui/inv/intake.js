@@ -3,6 +3,7 @@
 import { call, scanner } from './api.js';
 import { $, brandCode, carrierName, confirmTwice, fill, h, say, show } from './dom.js';
 import { askPerson } from './login.js';
+import { fixFirst, intakeBar } from './app-extra.js';
 
 /** 미리 검사 판정의 화면 글(약속 1-7). */
 const VERDICT = {
@@ -29,6 +30,8 @@ let checked = null;
 let placeNeed = 'work';
 /** 고른 폰(brand|number). */
 const picked = new Set();
+/** 2/3 카드 차례(카드 data-i → 초안 phones 번호): 고칠 카드(막힘·번호 규칙·모델 모름)가 앞이에요(화면 U4). */
+let order = [];
 
 const gp0 = () => window.gp0;
 const keyOf = (dp) => `${dp.phone.brand}|${dp.phone.number}`;
@@ -173,11 +176,14 @@ async function onMarks(marks) {
   await saveShown();
 }
 
-/** 카드 아래 줄: 고르기·통신사·불량·판정·서버 모델·다시 치기. */
+const checkedUnits = () => new Map(((checked && checked.units) || []).map((u) => [`${u.brand}|${u.number}`, u]));
+const badVerdict = (u) => !!u && (BLOCKING.has(u.verdict) || u.verdict === 'invalid');
+
+/** 카드 아래 줄: 고르기·통신사·불량·판정·서버 모델·다시 치기. 입력의 data-i는 초안 phones 번호예요. */
 function decorate() {
-  const units = new Map(((checked && checked.units) || []).map((u) => [`${u.brand}|${u.number}`, u]));
+  const units = checkedUnits();
   for (const card of $('intake-phones').querySelectorAll('article.card[data-i]')) {
-    const i = Number(card.dataset.i);
+    const i = order[Number(card.dataset.i)] ?? Number(card.dataset.i);
     const dp = draft.phones[i];
     if (!dp) continue;
     const old = card.querySelector('.inv-extra');
@@ -208,14 +214,28 @@ function counts() {
   const n = draft.phones.length;
   const m = draft.declared_count;
   $('count-line').textContent = `찍은 ${n} / 넣은 ${m != null ? m : '-'}`;
+  const units = checkedUnits();
+  const blocked = draft.phones.filter((dp) => { const u = units.get(unitKey(dp)); return !!u && BLOCKING.has(u.verdict); }).length;
+  $('count-bar').textContent = intakeBar({ scanned: n, put: m, blocked });
   $('count-reason-box').hidden = !(m != null && m !== n);
   $('in-count-reason').value = draft.count_reason || '';
 }
 
+/** 카드를 고칠 것 먼저(fixFirst) 그려요. 기술 줄·사진은 접어 둬요(fold). */
+function renderList() {
+  const units = checkedUnits();
+  order = fixFirst(draft.phones.map((dp, i) => ({
+    i,
+    blocked: badVerdict(units.get(unitKey(dp))),
+    unnamed: gp0().nameOf(dp.phone, draft.label_keys, draft.label_marks).state !== 'NAMED',
+  }))).map((x) => x.i);
+  gp0().renderPhones($('intake-phones'), { phones: order.map((i) => draft.phones[i].phone), label_keys: draft.label_keys, marks: draft.label_marks, fold: true }, onMarks);
+  decorate();
+}
+
 async function drawPhones() {
   await gp0().ensureBook(); // 이름표를 읽어야 보이는 이름이 정해져요
-  gp0().renderPhones($('intake-phones'), { phones: draft.phones.map((dp) => dp.phone), label_keys: draft.label_keys, marks: draft.label_marks }, onMarks);
-  decorate();
+  renderList();
   counts();
   await saveShown();
 }
@@ -240,7 +260,8 @@ async function runCheck() {
   if (c.invalid) parts.push(`번호 규칙에 안 맞음 ${c.invalid}대`);
   if (c.new_model) parts.push(`새 모델 ${c.new_model}대`);
   say(line, parts.join(' · '), c.blocked || c.blocked_other_model || c.invalid ? 'error' : '');
-  decorate();
+  renderList(); // 막힌 카드를 맨 위로
+  counts();
 }
 
 /** 2/3을 열어요([d]가 있으면 그 초안으로). */

@@ -5,8 +5,8 @@ import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
-  REASONS, byModel, eventLine, expectProgress, homeDoing, homeTodo, missingSorted, modelSummary, navStep, openCount, roundText, sellConfirmText, sendConfirmText,
-  stateLine,
+  REASONS, byModel, eventLine, expectProgress, fixFirst, homeDoing, homeTodo, intakeBar, missingSorted, modelSummary, navStep, openCount, roundText,
+  sellConfirmText, sendConfirmText, stateLine,
 } from '../ui/inv/app-extra.js';
 import { eventText } from '../../server/pc/logic.js';
 
@@ -121,6 +121,22 @@ test('stateLine: 나감은 종류·날짜·확인 전, 이동중은 받을 곳, 
   assert.equal(stateLine({ state: 'pending' }), '확인대기');
   assert.equal(stateLine({ state: 'customer_out' }), '고객분출');
   assert.equal(stateLine({ state: 'weird' }), 'weird');
+});
+
+test('intakeBar: 찍은 n / 넣은 m · 막힘 k(막힘 0은 빼요, 넣은 대수가 없으면 -)', () => {
+  assert.equal(intakeBar({ scanned: 12, put: 12, blocked: 1 }), '찍은 12 / 넣은 12 · 막힘 1');
+  assert.equal(intakeBar({ scanned: 3, put: null, blocked: 0 }), '찍은 3 / 넣은 -');
+  assert.equal(intakeBar({ scanned: 0, put: 5, blocked: 0 }), '찍은 0 / 넣은 5');
+});
+
+test('fixFirst: 막힘 → 모델 모름 → 나머지, 같은 묶음 안은 받은 차례', () => {
+  const P = (n, o = {}) => ({ n, ...o });
+  const out = fixFirst([P(1), P(2, { unnamed: true }), P(3, { blocked: true }), P(4), P(5, { blocked: true, unnamed: true }), P(6, { unnamed: true })]);
+  assert.deepEqual(out.map((x) => x.n), [3, 5, 2, 6, 1, 4]);
+  const input = [P(1), P(2, { blocked: true })];
+  fixFirst(input);
+  assert.deepEqual(input.map((x) => x.n), [1, 2], '받은 배열은 그대로예요');
+  assert.deepEqual(fixFirst(null), []);
 });
 
 test('homeTodo: 받을 이동 n건 · 보내기 대기 n건(고칠 것이 있으면 ⚠)', () => {
