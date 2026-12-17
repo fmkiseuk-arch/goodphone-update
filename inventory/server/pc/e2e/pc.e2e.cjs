@@ -253,10 +253,33 @@ async function main() {
     const confirm = page.getByRole('button', { name: '확인', exact: true });
     check(await confirm.isDisabled(), '[확인]이 눌려요');
     await page.locator('ul.blocked').getByText('모델 이름을 붙여 주세요', { exact: true }).waitFor();
+    // 화면 U3: 늘 위에 붙는 작업 줄에 [확인]·막힘·요약이 있어요.
+    const batchBar = page.locator('.batch-bar');
+    check((await batchBar.evaluate(e => getComputedStyle(e).position)) === 'sticky', '작업 줄이 위에 붙지 않아요');
+    check((await batchBar.getByRole('button', { name: '확인', exact: true }).count()) === 1, '작업 줄에 [확인]이 없어요');
+    check((await batchBar.locator('ul.blocked').count()) === 1, '작업 줄에 막힘 목록이 없어요');
+    await batchBar.locator('.bar-models', { hasText: `${MODEL_TEXT} 2대` }).waitFor();
+    await batchBar.locator('.bar-models', { hasText: '이름 없음 1대' }).waitFor();
+    await batchBar.locator('.bar-carriers', { hasText: 'SKT 3대' }).waitFor();
+    await batchBar.locator('.bar-cost', { hasText: '확인하면 출고가 2' }).waitFor();
+    {
+      const one = await page.locator('tr', { hasText: '0000001' }).getAttribute('data-unit');
+      const two = await page.locator('tr', { hasText: '0000002' }).getAttribute('data-unit');
+      const hint = await page.locator(`#u${one}-cost`).getAttribute('placeholder');
+      check(hint === '확인하면 319,000원', `0000001 입고가 안내가 '${hint}'예요`);
+      check(await page.locator(`#u${two}-cost`).evaluate(e => e.classList.contains('need')),
+        '이름 없는 0000002 입고가 칸이 채울 칸 표시가 아니에요');
+    }
 
     step = '6. [빼기]';
     await page.locator('tr', { hasText: '0000003' }).getByRole('button', { name: '빼기' }).click();
     const ask = page.locator('dialog[open]');
+    // 화면 U3: 자주 쓰는 사유 단추 넷, 누르면 칸만 채워요.
+    const chips = ask.locator('.ask-choices button');
+    check((await chips.count()) === 4, `빼기 사유 단추가 ${await chips.count()}개예요`);
+    await chips.first().click();
+    check((await ask.getByLabel('빼는 까닭').inputValue()) === '중복으로 찍음', '사유 단추가 칸을 채우지 않아요');
+    check((await ask.count()) === 1, '사유 단추를 누르자 대화 상자가 닫혔어요');
     await ask.getByLabel('빼는 까닭').fill(BAD_REASON);
     await ask.getByRole('button', { name: '확인', exact: true }).click();
     await page.locator('ul.events').getByText(`빼기: ${BAD_REASON}`).first().waitFor();
@@ -320,6 +343,20 @@ async function main() {
     const costOf = id => (costs.find(([u]) => u === id) || [])[1];
     check(costOf(id1) === 250000 && costOf(id2) === 260000,
       `묶음의 입고가가 ${costOf(id1)} · ${costOf(id2)}예요(250000 · 260000이어야 해요)`);
+    // 화면 U3: 입고가 칸은 Enter·↓로 다음 줄, ↑로 윗줄이에요.
+    await page.locator(`#u${id1}-cost`).focus();
+    await page.keyboard.press('Enter');
+    check((await page.evaluate(() => document.activeElement.id)) === `u${id2}-cost`, 'Enter가 다음 줄 입고가로 가지 않아요');
+    await page.keyboard.press('ArrowUp');
+    check((await page.evaluate(() => document.activeElement.id)) === `u${id1}-cost`, '↑가 윗줄 입고가로 가지 않아요');
+    // 1280×720에서 맨 아래로 내려도 작업 줄의 [확인]이 보여요.
+    await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
+    {
+      const box = await page.locator('.batch-bar').getByRole('button', { name: '확인', exact: true }).boundingBox();
+      const vh = page.viewportSize().height;
+      check(box !== null && box.y >= 0 && box.y + box.height <= vh, '맨 아래로 내리면 [확인]이 안 보여요');
+    }
+    await page.evaluate(() => window.scrollTo(0, 0));
 
     step = '9. 모델 표';
     await page.getByRole('link', { name: '모델 표', exact: true }).click();

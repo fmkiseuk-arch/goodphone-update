@@ -186,6 +186,14 @@ table.units td input[type="text"] { min-width: 90px; }
 img.thumb { max-width: 96px; max-height: 96px; cursor: zoom-in; border: 1px solid var(--line); border-radius: 4px; }
 img.photo-big { max-width: 80vw; max-height: 75vh; display: block; }
 .batch-actions { margin: 16px 0; }
+/* 화면 U3: 늘 위에 붙는 작업 줄([확인]·[반려]·요약·막힘) */
+.batch-bar { position: sticky; top: 0; z-index: 4; background: #fff; border-bottom: 1px solid var(--line);
+  padding: 8px 12px; margin: 12px -12px; box-shadow: 0 2px 4px rgba(15, 23, 42, 0.04); }
+.batch-bar .row { margin: 0; }
+.bar-sum { margin: 6px 0 0; font-size: 13px; color: var(--muted); }
+.bar-sum span + span::before { content: ' | '; color: var(--field); }
+.bar-cost { color: var(--ink); font-weight: 600; }
+.batch-bar ul.blocked { margin: 6px 0 0; }
 .bulk { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 10px 0; }
 textarea.copy { font-family: ui-monospace, "Cascadia Mono", Consolas, monospace; }
 ul.events { padding-left: 20px; color: var(--muted); }

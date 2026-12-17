@@ -1,4 +1,5 @@
-// 묶음 보기: 머리(거래처·받은 방식·송장·결제·비고·위치) · 폰 표 · [확인]·[반려]·[번호 복사]·통신사 한꺼번에 · 기록.
+// 묶음 보기: 머리(거래처·받은 방식·송장·결제·비고·위치) · 늘 위에 붙는 작업 줄([확인]·[반려]·요약·막힘) · 폰 표 ·
+// [번호 복사]·통신사 한꺼번에 · 기록.
 // 칸을 바꾸면 그 칸만 서버에 보내고 답으로 다시 그려요. 폰 한 대의 답은 그 줄만 제자리에서 고쳐서, 사람이 쓰고
 // 있는 칸의 커서와 글은 그대로예요. 서버가 준 글은 모두 h(=textContent)나 value로만 넣어요.
 import { api } from './api.js';
@@ -8,6 +9,7 @@ import {
   unitStateText, modelText, carrierText, eventLine, confirmDoneText, undoConfirmText,
 } from './logic.js';
 import { openNaming } from './view-naming.js';
+import { batchSummary, summaryText, costHint, bulkCarrier, REASONS } from './intake-extra.js';
 import { unitActionBar } from './unit-actions.js';
 
 const BATCH_STATE_TEXT = { pending: '확인 대기', confirmed: '확인', rejected: '반려' };
@@ -104,11 +106,15 @@ export async function renderBatch(root, ctx) {
   });
   const admin = ctx.session.role === 'admin';
 
+  /** 이 묶음 거래처의 줄(`/suppliers`), 없으면 null. 입고가 안내와 통신사 처음 값에 써요. */
+  const supplierOf = v => (v.supplier ? suppliers.find(x => x.supplier_id === v.supplier.supplier_id) || null : null);
+  const ruleOf = v => (supplierOf(v) || {}).cost_rule ?? null;
+
   /** 위치 번호 → 이름(쓰는 위치 목록에 없으면 ''). */
   const placeName = id => ((lists.places || []).find(p => p.place_id === id) || {}).name ?? '';
 
-  // 지금 그린 [확인] 줄과 기록 목록(폰 한 대의 답 뒤에 그 둘만 다시 그려요).
-  let actionsEl = null;
+  // 지금 그린 작업 줄과 기록 목록(폰 한 대의 답 뒤에 그 둘만 다시 그려요).
+  let barEl = null;
   let eventsEl = null;
   let asideGen = 0;
 
@@ -126,7 +132,7 @@ export async function renderBatch(root, ctx) {
     return true;
   }
 
-  /** [확인] 막힘과 기록은 묶음이 정해요: 묶음을 다시 읽어 표 밖의 그 둘만 그려요(커서가 있는 마디는 두어요). */
+  /** [확인] 막힘·요약과 기록은 묶음이 정해요: 묶음을 다시 읽어 표 밖의 그 둘만 그려요(커서가 있는 마디는 두어요). */
   async function refreshAside() {
     const gen = ++asideGen;
     let v;
@@ -138,10 +144,10 @@ export async function renderBatch(root, ctx) {
     if (gen !== asideGen || !root.isConnected || v.batch_id !== view.batch_id) return;
     view.confirm_blockers = v.confirm_blockers;
     view.events = v.events;
-    if (!actionsEl.contains(document.activeElement)) {
-      const next = drawActions(view);
-      actionsEl.replaceWith(next);
-      actionsEl = next;
+    if (!barEl.contains(document.activeElement)) {
+      const next = drawBar(view);
+      barEl.replaceWith(next);
+      barEl = next;
     }
     const next = drawEvents(view);
     eventsEl.replaceWith(next);
@@ -225,7 +231,7 @@ export async function renderBatch(root, ctx) {
         places.push([String(v.place.place_id), v.place.name]);
       }
       place = selectBox('b-place', places, String(v.place.place_id), async (value, sel) => {
-        const reason = await askText('위치를 바꾸는 까닭');
+        const reason = await askText('위치를 바꾸는 까닭', { choices: REASONS.place });
         if (reason === null) {
           sel.value = String(v.place.place_id);
           return;
@@ -252,6 +258,18 @@ export async function renderBatch(root, ctx) {
         h('div', { class: 'wide' }, h('label', { for: 'b-note' }, '묶음 비고'), note)),
       v.place_reason ? h('p', { class: 'muted' }, `위치를 고른 까닭: ${v.place_reason}`) : null,
     );
+  }
+
+  /** 입고가 칸 키보드: Enter·↓는 다음 줄, ↑는 윗줄 칸으로 가요(끝에서는 그대로). */
+  function moveCost(ev) {
+    const step = ev.key === 'Enter' || ev.key === 'ArrowDown' ? 1 : ev.key === 'ArrowUp' ? -1 : 0;
+    if (!step || ev.isComposing) return;
+    const all = [...root.querySelectorAll('table.units input.money')];
+    const next = all[all.indexOf(ev.currentTarget) + step];
+    if (!next) return;
+    ev.preventDefault();
+    next.focus();
+    next.select();
   }
 
   function unitRow(u) {
@@ -294,10 +312,16 @@ export async function renderBatch(root, ctx) {
 
     let costCell;
     if (live) {
+      const hint = costHint(u, ruleOf(view));
       const cost = h('input', {
         id: `${idp}-cost`, type: 'text', inputmode: 'numeric', autocomplete: 'off', class: 'money',
-        value: u.cost === null ? '' : String(u.cost), placeholder: u.state === 'stock' ? '원가 대기' : '',
+        value: u.cost === null ? '' : String(u.cost), placeholder: hint,
       });
+      // 안내 없는 빈 칸은 '채울 칸' 표시예요.
+      const need = () => cost.classList.toggle('need', cost.value.trim() === '' && hint === '');
+      need();
+      cost.addEventListener('input', need);
+      cost.addEventListener('keydown', moveCost);
       cost.addEventListener('change', () => {
         const n = parseMoney(cost.value);
         const now = cur();
@@ -333,7 +357,7 @@ export async function renderBatch(root, ctx) {
       type: 'button',
       on: {
         click: async () => {
-          const reason = await askText('빼는 까닭');
+          const reason = await askText('빼는 까닭', { choices: REASONS.remove });
           if (reason === null) return;
           await change('POST', `/units/${u.unit_id}/remove`, { reason });
           ctx.refreshTitle();
@@ -369,7 +393,8 @@ export async function renderBatch(root, ctx) {
         })));
   }
 
-  function drawActions(v) {
+  /** 늘 위에 붙는 작업 줄: [확인]·[반려] · 요약(모델·통신사·입고가) · [확인]을 막는 것. */
+  function drawBar(v) {
     const state = confirmState(v);
     const confirmBtn = h('button', {
       type: 'button', class: 'primary', disabled: !state.enabled,
@@ -392,20 +417,31 @@ export async function renderBatch(root, ctx) {
       type: 'button',
       on: {
         click: async () => {
-          const reason = await askText('반려하는 까닭');
+          const reason = await askText('반려하는 까닭', { choices: REASONS.reject });
           if (reason === null) return;
           await change('POST', `${path}/reject`, { reason });
           ctx.refreshTitle();
         },
       },
     }, '반려') : null;
+    const sum = summaryText(batchSummary(v.units, ruleOf(v)));
+    return h('div', { class: 'batch-bar' },
+      h('div', { class: 'row' }, confirmBtn, rejectBtn),
+      h('p', { class: 'bar-sum' },
+        sum.models ? h('span', { class: 'bar-models' }, sum.models) : null,
+        sum.carriers ? h('span', { class: 'bar-carriers' }, sum.carriers) : null,
+        h('span', { class: 'bar-cost' }, sum.cost)),
+      state.reasons.length ? h('ul', { class: 'blocked' }, state.reasons.map(r => h('li', {}, r))) : null);
+  }
 
+  /** 표 아래 단추 줄: [번호 복사]·[목록으로] · 통신사 한꺼번에 · 관리자 되돌리기. 누를 때의 묶음(view)을 써요. */
+  function drawActions(v) {
     const copyArea = h('div', { class: 'copy-area' });
     const copyBtn = h('button', {
       type: 'button',
       on: {
         click: async () => {
-          const text = copyNumbers(v.units);
+          const text = copyNumbers(view.units);
           const n = text === '' ? 0 : text.split('\n').length;
           clear(copyArea);
           try {
@@ -424,7 +460,7 @@ export async function renderBatch(root, ctx) {
     const live = v.units.some(u => u.state === 'pending' || u.state === 'stock');
     let bulk = null;
     if (live && (lists.carriers || []).length) {
-      const sel = selectBox('b-bulk-carrier', lists.carriers.map(c => [c, c]), lists.carriers[0]);
+      const sel = selectBox('b-bulk-carrier', lists.carriers.map(c => [c, c]), bulkCarrier(supplierOf(v), lists.carriers));
       const only = h('input', { id: 'b-bulk-only', type: 'checkbox', checked: true });
       bulk = h('div', { class: 'bulk' },
         h('label', { for: 'b-bulk-carrier', class: 'inline' }, '통신사 한꺼번에'), sel,
@@ -457,9 +493,8 @@ export async function renderBatch(root, ctx) {
 
     const back = v.state === 'pending' ? '#pending' : `#${v.state}`;
     return h('div', { class: 'batch-actions' },
-      h('div', { class: 'row' }, confirmBtn, rejectBtn, copyBtn,
+      h('div', { class: 'row' }, copyBtn,
         h('button', { type: 'button', on: { click: () => ctx.go(back) } }, '목록으로')),
-      state.reasons.length ? h('ul', { class: 'blocked' }, state.reasons.map(r => h('li', {}, r))) : null,
       copyArea,
       bulk,
       adminRow);
@@ -479,10 +514,10 @@ export async function renderBatch(root, ctx) {
       h('thead', {}, h('tr', {},
         ['번호', '라벨 사진', '모델', '통신사', '상태', '입고가', '비고', '손입력', ''].map(t => h('th', {}, t)))),
       h('tbody', {}, v.units.map(unitRow)));
-    actionsEl = drawActions(v);
+    barEl = drawBar(v);
     eventsEl = drawEvents(v);
     // 넓은 표는 제 상자 안에서만 옆으로 넘겨요(390px 폰에서 페이지가 밀리지 않게).
-    root.append(drawHead(v), h('div', { class: 'scroll' }, table), actionsEl, h('h2', {}, '기록'), eventsEl);
+    root.append(drawHead(v), barEl, h('div', { class: 'scroll' }, table), drawActions(v), h('h2', {}, '기록'), eventsEl);
   }
 
   draw(view);
