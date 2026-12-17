@@ -461,6 +461,9 @@ test('eventText: 2단계 기록', () => {
   assert.equal(eventText({ kind: 'unit_returned', reason: '초기 불량' }), '반품: 초기 불량');
   assert.equal(eventText({ kind: 'unit_defect', reason: '불량' }), '불량');
   assert.equal(eventText({ kind: 'unit_defect', reason: '정상' }), '정상');
+  // 화면 U3: 폰클 넣음 표시
+  assert.equal(eventText({ kind: 'pk_done', reason: null, data: { done: true } }), '폰클에 넣음');
+  assert.equal(eventText({ kind: 'pk_done', reason: null, data: { done: false } }), '폰클 넣음 표시 지움');
   assert.equal(eventText({ kind: 'check_done', reason: null }), '확인했어요');
   assert.equal(eventText({ kind: 'check_done', reason: '전화함' }), '확인했어요: 전화함');
   assert.equal(eventText({ kind: 'stocktake_done' }), '재고조사');

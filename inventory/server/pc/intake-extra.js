@@ -1,0 +1,178 @@
+// 입고 화면 규칙(화면 U3, 설계 5-4): 작업 줄 요약, 입고가 안내, 모델별 입고가 무리, [표 복사] 글, 통신사 한꺼번에의
+// 처음 값, [다음 묶음], 폰클 넣음 글, 최근 확인의 날짜 단추, 원가 대기 합치기, 사유 단추.
+// 화면·저장소·지금 시각을 쓰지 않아요(지금 시각은 화면 파일이 넘겨요). 받은 값은 고치지 않아요.
+import { fmtWon, fmtKst, modelText, carrierText } from './logic.js';
+
+/** 사유 단추 글(누르면 사유 칸을 채우기만 해요). '확인'이라는 글은 쓰지 않아요. */
+export const REASONS = Object.freeze({
+  remove: Object.freeze(['중복으로 찍음', '다른 묶음 폰', '불량으로 돌려보냄', '수량 착오']),
+  reject: Object.freeze(['명세서와 다름', '다른 매장 폰', '중복 등록', '잘못 등록']),
+  place: Object.freeze(['다른 매장으로 감', '매장을 잘못 고름']),
+});
+
+/** 요약·무리·[표 복사]가 세는 폰: 확인 전이거나 재고인 폰. */
+const live = u => u.state === 'pending' || u.state === 'stock';
+
+/** 입고가 빈 칸의 안내: 확인 전 + 거래처 '출고가' + 출고가를 알면 '확인하면 319,000원', 재고면 '원가 대기', 아니면 ''. */
+export function costHint(u, rule) {
+  if (u.cost !== null && u.cost !== undefined) return '';
+  const price = u.model ? u.model.release_price : null;
+  if (u.state === 'pending' && rule === 'release_price' && price !== null && price !== undefined) {
+    return `확인하면 ${fmtWon(price)}`;
+  }
+  if (u.state === 'stock') return '원가 대기';
+  return '';
+}
+
+/** 차례를 지키며 세요: [{label, n}]. */
+function countBy(items, labelOf) {
+  const out = [];
+  const at = new Map();
+  for (const it of items) {
+    const label = labelOf(it);
+    if (!at.has(label)) {
+      at.set(label, out.length);
+      out.push({ label, n: 0 });
+    }
+    out[at.get(label)].n += 1;
+  }
+  return out;
+}
+
+/**
+ * 작업 줄 요약: 모델(처음 나온 차례, 이름 없는 폰은 끝에 '이름 없음'), 통신사, 빈 입고가(손으로 넣어야 하는 칸),
+ * 확인하면 출고가가 들어갈 칸, 넣은 입고가 합계.
+ */
+export function batchSummary(units, rule) {
+  const alive = (units || []).filter(live);
+  const named = alive.filter(u => u.model);
+  const models = countBy(named, u => u.model.model_id).map(m => ({
+    label: modelText(named.find(u => u.model.model_id === m.label).model), n: m.n,
+  }));
+  const unnamed = alive.length - named.length;
+  if (unnamed) models.push({ label: '이름 없음', n: unnamed });
+  const carriers = countBy(alive, u => carrierText(u.carrier));
+  let empty = 0;
+  let auto = 0;
+  let sum = 0;
+  for (const u of alive) {
+    if (u.cost === null || u.cost === undefined) {
+      if (costHint(u, rule).startsWith('확인하면')) auto += 1;
+      else empty += 1;
+    } else {
+      sum += u.cost;
+    }
+  }
+  return { models, carriers, empty, auto, sum };
+}
+
+/** 요약 글 셋: 모델 · 통신사 · 입고가. */
+export function summaryText(s) {
+  const list = items => items.map(x => `${x.label} ${x.n}대`).join(' · ');
+  const cost = [`빈 입고가 ${s.empty}`];
+  if (s.auto > 0) cost.push(`확인하면 출고가 ${s.auto}`);
+  cost.push(`합계 ${fmtWon(s.sum)}`);
+  return { models: list(s.models), carriers: list(s.carriers), cost: cost.join(' · ') };
+}
+
+/** 모델별 입고가 무리: 모델 있는 살아 있는 폰을 모델마다(처음 나온 차례). `empty`는 빈 칸 폰 번호예요. */
+export function modelGroups(units) {
+  const out = [];
+  const at = new Map();
+  for (const u of (units || []).filter(x => live(x) && x.model)) {
+    const id = u.model.model_id;
+    if (!at.has(id)) {
+      at.set(id, out.length);
+      out.push({ model: u.model, units: [], empty: [] });
+    }
+    const g = out[at.get(id)];
+    g.units.push(u);
+    if (u.cost === null || u.cost === undefined) g.empty.push(u.unit_id);
+  }
+  return out;
+}
+
+/** 그 모델의 지난 입고가 `{cost, at}`(모델명으로 찾아요), 없으면 null. */
+export function lastCostOf(lastCosts, model) {
+  if (!model || !Array.isArray(lastCosts)) return null;
+  const hit = lastCosts.find(x => x.model_name_id === model.model_name_id);
+  return hit ? { cost: hit.cost, at: hit.at } : null;
+}
+
+/** [표 복사] 글: 살아 있는 폰 줄마다 '번호⇥모델명⇥색상⇥통신사⇥입고가⇥결제'(없는 칸은 빈칸), 머리 줄 없이. */
+export function copyTable(units) {
+  const cell = v => (v === null || v === undefined ? '' : String(v));
+  return (units || []).filter(live).map(u => [
+    u.number, cell(u.model && u.model.model_name), cell(u.model && u.model.colour), carrierText(u.carrier),
+    cell(u.cost), cell(u.payment),
+  ].join('\t')).join('\n');
+}
+
+/** 통신사 한꺼번에의 처음 값: 거래처 기본 통신사가 목록에 있으면 그것, 아니면 목록 첫 값(빈 목록이면 ''). */
+export function bulkCarrier(supplier, carriers) {
+  const list = carriers || [];
+  const own = supplier ? supplier.default_carrier : null;
+  if (own && list.includes(own)) return own;
+  return list.length ? list[0] : '';
+}
+
+/** [다음 묶음]: 대기 목록에서 내 묶음도 지금 묶음도 아닌 첫 묶음 번호, 없으면 null. */
+export function nextPending(rows, currentId) {
+  const hit = (rows || []).find(r => !r.mine && r.batch_id !== currentId);
+  return hit ? hit.batch_id : null;
+}
+
+/** 폰클 넣음 글: '폰클 넣음 · 누가 · MM-DD HH:mm', 표시가 없으면 ''. */
+export function pkText(v) {
+  if (!v || v.pk_done_at === null || v.pk_done_at === undefined) return '';
+  return `폰클 넣음 · ${v.pk_done_by ?? ''} · ${fmtKst(v.pk_done_at)}`;
+}
+
+const DAY_MS = 86_400_000;
+const KST_MS = 9 * 3600 * 1000;
+const pad2 = n => String(n).padStart(2, '0');
+
+/** 1970-01-01(한국 날짜)부터 센 날 수. */
+const kstDay = ms => Math.floor((ms + KST_MS) / DAY_MS);
+
+/** 날 수 → 'YYYY-MM-DD'. */
+function dayText(day) {
+  const d = new Date(day * DAY_MS);
+  return `${d.getUTCFullYear()}-${pad2(d.getUTCMonth() + 1)}-${pad2(d.getUTCDate())}`;
+}
+
+/** 최근 확인의 날짜 단추 → {from, to}(한국 날짜): today · yesterday · week(이번 주 월요일부터 오늘), 그 밖(recent)은 null. */
+export function rangeDates(range, nowMs) {
+  const today = kstDay(nowMs);
+  switch (range) {
+    case 'today': return { from: dayText(today), to: dayText(today) };
+    case 'yesterday': return { from: dayText(today - 1), to: dayText(today - 1) };
+    case 'week': {
+      const monday = today - ((today + 3) % 7); // 1970-01-01은 목요일이라 +3이면 월요일이 0이에요.
+      return { from: dayText(monday), to: dayText(today) };
+    }
+    default: return null;
+  }
+}
+
+/** 날짜 칸에서 고를 수 있는 가장 앞 날(오늘 − 92일, 서버 RECENT_MAX_DAYS와 같아요). */
+export function minDate(nowMs) {
+  return dayText(kstDay(nowMs) - 92);
+}
+
+/** 원가 대기 무리를 거래처·입고일·모델로 합쳐요(처음 나온 차례). 열쇠는 'supplier_id|in_date|model_id', 없는 값은 '-'. */
+export function mergeCostGroups(groups) {
+  const out = [];
+  const at = new Map();
+  for (const g of groups || []) {
+    const key = [g.supplier ? g.supplier.supplier_id : '-', g.in_date, g.model ? g.model.model_id : '-'].join('|');
+    if (!at.has(key)) {
+      at.set(key, out.length);
+      out.push({ key, supplier: g.supplier || null, in_date: g.in_date, model: g.model || null, units: [], batch_ids: [] });
+    }
+    const m = out[at.get(key)];
+    m.units.push(...g.units);
+    if (!m.batch_ids.includes(g.batch_id)) m.batch_ids.push(g.batch_id);
+  }
+  return out;
+}

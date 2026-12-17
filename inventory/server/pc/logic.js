@@ -423,6 +423,7 @@ export function eventText(ev) {
       if (d.field === 'place_id') return `위치 바뀜: ${ev.reason ?? ''}`;
       return `${FIELD_TEXT[d.field] || d.field}: ${editedValue(d.field, d.before)} → ${editedValue(d.field, d.after)}`;
     case 'model_bound': return '모델 이름 붙임';
+    case 'pk_done': return d.done ? '폰클에 넣음' : '폰클 넣음 표시 지움';
     case 'obs_same_number_other_model': return '같은 번호 다른 모델?';
     case 'unit_defect': return String(ev.reason ?? '불량');
     default:

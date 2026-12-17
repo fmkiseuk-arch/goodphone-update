@@ -223,6 +223,12 @@ table.stock thead th { position: sticky; top: 0; z-index: 1; background: var(--h
 .sd-jumps, .sd-kinds { flex-wrap: wrap; gap: 6px; }
 button.chip { padding: 4px 10px; border-radius: 999px; font-size: 13px; }
 button.chip.on { background: var(--primary); border-color: var(--primary); color: #fff; }
+/* 화면 U3: 사유 단추 · 고친 칸 · 저장 안 한 줄 */
+.ask-choices { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0 4px; }
+input.changed, select.changed, input.need { border-color: var(--warn-line); background: var(--warn-bg); }
+tr.dirty > td:first-child { box-shadow: inset 3px 0 0 var(--warn-line); }
+p.dirty-note { margin: 6px 0; color: var(--warn-ink); font-weight: 600; }
+p.dirty-note:empty { display: none; }
 section.sd { scroll-margin-top: 8px; }
 button.link { border: none; background: none; padding: 0 2px; color: var(--blue); font-weight: 600; cursor: pointer; text-decoration: underline; }
 .stock-units { margin-top: 16px; }

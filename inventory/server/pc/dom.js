@@ -2,7 +2,7 @@
 
 const PLAIN_ATTRS = new Set([
   'class', 'id', 'type', 'name', 'placeholder', 'title', 'alt', 'for', 'maxlength',
-  'inputmode', 'autocomplete', 'rows', 'aria-label', 'aria-pressed', 'aria-hidden', 'aria-expanded', 'aria-selected', 'aria-modal', 'role',
+  'inputmode', 'autocomplete', 'rows', 'min', 'max', 'aria-label', 'aria-pressed', 'aria-hidden', 'aria-expanded', 'aria-selected', 'aria-modal', 'role',
 ]);
 const BOOL_ATTRS = new Set(['disabled', 'checked', 'selected']);
 
@@ -80,7 +80,10 @@ function modal(build) {
   });
 }
 
-/** 글 한 줄을 물어요: [확인]이면 앞뒤 빈칸을 뺀 글, [취소]면 null. 빈 글이면 [확인]이 안 눌려요(opts.optional이면 돼요). */
+/**
+ * 글 한 줄을 물어요: [확인]이면 앞뒤 빈칸을 뺀 글, [취소]면 null. 빈 글이면 [확인]이 안 눌려요(opts.optional이면 돼요).
+ * opts.choices(글 목록)가 있으면 칸 아래에 사유 단추를 둬요: 누르면 칸을 그 글로 채우기만 하고(보내지 않아요) 칸에 초점을 줘요.
+ */
 export function askText(title, opts = {}) {
   const max = opts.max ?? 200;
   return modal((dlg, done) => {
@@ -103,10 +106,23 @@ export function askText(title, opts = {}) {
     });
     ok.addEventListener('click', submit);
     sync();
+    const choices = (opts.choices || []).length
+      ? h('div', { class: 'ask-choices' }, opts.choices.map(text => h('button', {
+        type: 'button', class: 'chip',
+        on: {
+          click: () => {
+            input.value = text;
+            sync();
+            input.focus();
+          },
+        },
+      }, text)))
+      : null;
     dlg.append(
       h('p', { class: 'ask-title' }, title),
       h('label', { for: 'ask-text' }, opts.label ?? title),
       input,
+      ...(choices ? [choices] : []),
       h('div', { class: 'buttons' },
         h('button', { type: 'button', on: { click: () => done(null) } }, '취소'),
         ok),
@@ -149,4 +165,33 @@ export function toast(text) {
   const el = h('div', { class: 'toast' }, text);
   document.body.appendChild(el);
   setTimeout(() => el.remove(), 4000);
+}
+
+/**
+ * 표 한 줄의 '고친 칸' 표시: pairs는 [칸, 저장한 값과 다른지] 짝이에요. 칸이 바뀔 때마다 그 칸에 `changed`, 줄에 `dirty`를
+ * 맞추고 거품 이벤트 `gp-dirty`를 보내요. 돌려주는 함수를 부르면 지금 값으로 다시 맞춰요.
+ */
+export function rowDirty(tr, pairs) {
+  const sync = () => {
+    let any = false;
+    for (const [input, isChanged] of pairs) {
+      const on = Boolean(isChanged());
+      input.classList.toggle('changed', on);
+      any = any || on;
+    }
+    tr.classList.toggle('dirty', any);
+    tr.dispatchEvent(new CustomEvent('gp-dirty', { bubbles: true }));
+  };
+  for (const [input] of pairs) {
+    input.addEventListener('input', sync);
+    input.addEventListener('change', sync);
+  }
+  return sync;
+}
+
+/** box 안 고친 줄(`tr.dirty`) 수로 note 글을 맞춰요: '저장 안 한 줄 n개', 없으면 ''. 수를 돌려줘요. */
+export function dirtyNote(box, note) {
+  const n = box.querySelectorAll('tr.dirty').length;
+  note.textContent = n ? `저장 안 한 줄 ${n}개` : '';
+  return n;
 }
