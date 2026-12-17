@@ -1452,7 +1452,7 @@ async function main() {
     // 화면 U4: 기다리는 동안 이름·비밀번호·[로그인]을 숨기고 어디서 승인하는지 보여요.
     check(await page.locator('#login-name').isHidden(), '기다리는 동안 이름 칸이 보여요');
     check(await page.locator('#btn-login').isHidden(), '기다리는 동안 [로그인]이 보여요');
-    await page.getByText('PC [설정 → 기기 승인]에서 승인해 주세요').waitFor();
+    await page.getByText("PC [설정]의 '승인 기다림'에서 승인해 주세요").waitFor();
     const waits = (n) => page.waitForFunction((k) => window.__calls.filter((c) => c.name === 'inv_login_wait').length >= k, n, { timeout: 5000 }).catch(() => {});
     await page.clock.fastForward(30_000);
     await waits(1);
@@ -1472,7 +1472,7 @@ async function main() {
     check((await count('inv_login')) === 0, '비밀번호로 다시 로그인했어요');
     await page.getByText('관리자 승인을 기다리고 있어요').waitFor();
     check(await page.locator('#login-name').isHidden(), '다시 켠 뒤 기다리는데 이름 칸이 보여요');
-    await page.getByText('PC [설정 → 기기 승인]에서 승인해 주세요').waitFor();
+    await page.getByText("PC [설정]의 '승인 기다림'에서 승인해 주세요").waitFor();
     // 기다림을 그만두고 다른 이름으로 로그인할 수 있어요(칸이 다시 보이고 더 묻지 않아요).
     await button('다른 이름으로 로그인').click();
     check(await page.locator('#login-name').isVisible(), '[다른 이름으로 로그인] 뒤에 이름 칸이 안 보여요');

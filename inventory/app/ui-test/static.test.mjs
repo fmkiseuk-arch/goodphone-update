@@ -237,7 +237,8 @@ test('stage2_guide_order: 서버 먼저, 앱 다음, 최소 앱 버전은 맨 �
   assert.ok(at >= 0, '올리기 절');
   const one = guide.slice(at, guide.indexOf('\n## ', at + 1));
   const server = one.indexOf('**[지금 업데이트]**');
-  const app = one.indexOf('0.2.0.apk') >= 0 ? one.indexOf('0.2.0.apk') : one.indexOf('-0.2.0-');
+  // 0.4.0부터 앱 파일 이름은 `굳폰재고-0.4.0-64비트(가게용).apk`예요(화면 U5).
+  const app = one.indexOf('-0.4.0-');
   const min = one.indexOf('③ 최소 앱 버전');
   assert.ok(server >= 0 && app > server && min > app, `차례: 서버 ${server} · 앱 ${app} · 최소 ${min}`);
   assert.ok(guide.includes('지우지 말고 그 위에'), '그 위에 깔기');
@@ -278,7 +279,7 @@ test('stage2_guide_review: 최종 검토(2D) — 업데이트 때·우리 매장
   const read = (rel) => readFileSync(join(INVENTORY, rel), 'utf8');
   // I3: 서버는 6시간마다 보고 받아 둔 뒤에만 [지금 업데이트]가 눌려요.
   assert.ok(read('server/src/ops/mod.rs').includes('pub const UPDATE_CHECK_MS: i64 = 21_600_000;'), '6시간');
-  assert.ok(guide.includes('6시간마다') && guide.includes('`staged`') && guide.includes('받아 두기 전에는'), 'I3');
+  assert.ok(guide.includes('6시간마다') && guide.includes("'새 판 받아 둠(다시 켤 때 바뀌어요)'") && guide.includes('받아 두기 전에는'), 'I3');
   // I1: '우리 매장'은 오늘 출근한 매장이에요. 켜는 날 폰은 두 매장에 출근한 다른 직원.
   assert.ok(guide.includes('오늘 출근한 매장') && guide.includes('출근을 찍었는지 확인해 주세요'), 'I1 뜻');
   const seven = guide.slice(guide.indexOf('## 7.'));
@@ -403,4 +404,34 @@ test('sales1_guide_safe: 판매 ① 안내서에 진짜 주소·긴 숫자·개�
   for (const rel of ['README.md', 'docs/1단계-앱-안내.md', 'docs/1단계-설치-안내.md', 'docs/2단계-안내.md']) {
     assert.ok(readFileSync(join(INVENTORY, rel), 'utf8').includes('판매1-안내.md'), `${rel}의 링크`);
   }
+});
+
+test('ui_guides_match_u4_screens: 안내서는 0.4.0 화면과 승인 기다림 알림을 말해요(화면 U5)', () => {
+  const { INVENTORY, screens } = stage2Texts();
+  const read = (rel) => readFileSync(join(INVENTORY, rel), 'utf8');
+  const names = ['1단계-앱-안내.md', '2단계-안내.md', '판매1-안내.md', '1단계-설치-안내.md'];
+  const guides = Object.fromEntries(names.map((n) => [n, read(`docs/${n}`)]));
+  const all = Object.values(guides).join('\n');
+  // 새 기기 승인 기다림 알림(출퇴근 device_wait)의 글을 1단계 앱 안내가 그대로 말해요.
+  const t = read('../attendance/Code.gs').match(/device_wait: \{ t: '([^']+)'/)[1];
+  assert.ok(guides['1단계-앱-안내.md'].includes(`'${t.replace('({name})', '(이름)')}'`), '승인 기다림 알림 글');
+  // 앱 승인 기다림 화면이 말하는 PC 자리는 PC에 정말 있어요('기기 승인' 칸은 없어요).
+  const html = read('app/ui/index.html');
+  assert.ok(html.includes("PC [설정]의 '승인 기다림'에서 승인해 주세요"), '앱 승인 기다림 글');
+  assert.ok(read('server/pc/view-settings.js').includes('`승인 기다림 ${list.length}`'), 'PC 승인 기다림 칸');
+  assert.ok(!html.includes('기기 승인') && !all.includes('기기 승인'), "PC에 없는 '기기 승인'");
+  // 화면 U1~U4의 단추는 안내서와 화면에 다 있어요.
+  for (const label of ['이어 하기', '이어서 하기', '없는 것 다시 찾기', '찾은 것 알리기', '담기', '한 번에 복사', '다른 이름으로 로그인', '이 번호 처리', '최근 입고', '오늘', '견적 복사']) {
+    assert.ok(all.includes(`**[${label}]**`), `안내서에 [${label}]`);
+    assert.ok(screens.includes(label), `화면에 ${label}`);
+  }
+  // 판 번호: 깔 앱은 0.4.0이에요.
+  assert.ok(guides['1단계-앱-안내.md'].includes('`굳폰재고-0.4.0-64비트(가게용).apk`'), '1단계 앱 설치 파일');
+  assert.ok(guides['2단계-안내.md'].includes('`굳폰재고-0.4.0-64비트(가게용).apk`'), '2단계 앱 설치 파일');
+  for (const old of ['굳폰재고-0.1.0-', '굳폰재고-0.2.0-', '판 번호(0.1.0)', '(1단계, 0.1.0)', '(서버 0.3.0 · 앱 0.3.0)']) assert.ok(!all.includes(old), `옛 판: ${old}`);
+  // 위쪽 탭은 이제 왼쪽 메뉴예요. 옛 PC 글이 남아 있지 않아요.
+  for (const old of ['PC 위쪽', '위쪽 **[거래처]**', '위쪽 [거래처]', '위쪽 **[최근 확인]**', '위쪽 탭', '위쪽 **[자료]**', '위쪽 **[상담]**', 'PC 화면 위쪽', '`staged`', '[우리 매장 최근 입고]', '줄 제목을 누르면 번호 목록이 펼쳐져요', '사본과 다른 점 넷', '한동안 관리자로 열려 있어요']) {
+    assert.ok(!all.includes(old), `옛 글: ${old}`);
+  }
+  assert.ok(guides['2단계-안내.md'].includes("'새 판 받아 둠(다시 켤 때 바뀌어요)'") && read('server/pc/logic.js').includes("staged: '새 판 받아 둠(다시 켤 때 바뀌어요)'"), '업데이트 줄 글');
 });
