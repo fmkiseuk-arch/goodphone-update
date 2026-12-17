@@ -455,6 +455,42 @@ pub async fn inv_stocktake_last(core: Core<'_>) -> Answer {
         .map_err(|_| join_failed())?
 }
 
+/// [없는 것 다시 찾기] 찍기 전에 불러요(앱이 꺼졌다 켜지면 남은 찍기 결과를 찾음 표시에 붙여요).
+#[tauri::command]
+pub async fn inv_stocktake_refind_begin(core: Core<'_>) -> Answer {
+    let core = core_of(&core)?;
+    tauri::async_runtime::spawn_blocking(move || core.stocktake_refind_begin().map(|_| Value::Null).map_err(shown))
+        .await
+        .map_err(|_| join_failed())?
+}
+
+/// 찍은 번호 중 마지막 조사의 없는 것을 '찾음'으로: `{found, still, sent}`.
+#[tauri::command]
+pub async fn inv_stocktake_refind_attach(core: Core<'_>, scan: Value) -> Answer {
+    let core = core_of(&core)?;
+    tauri::async_runtime::spawn_blocking(move || core.stocktake_refind_attach(scan).map_err(shown))
+        .await
+        .map_err(|_| join_failed())?
+}
+
+/// 다시 찾기 화면 `{found, still, sent}`(끝낸 조사가 없으면 `no_result`).
+#[tauri::command]
+pub async fn inv_stocktake_refind_view(core: Core<'_>) -> Answer {
+    let core = core_of(&core)?;
+    tauri::async_runtime::spawn_blocking(move || core.stocktake_refind_view().map_err(shown))
+        .await
+        .map_err(|_| join_failed())?
+}
+
+/// [찾은 것 알리기]: 서버 답 `{stocktake_id, found, already, not_missing}`. 사람이 필요하면 `no_person`.
+#[tauri::command]
+pub async fn inv_stocktake_found_send(core: Core<'_>) -> Answer {
+    let core = core_of(&core)?;
+    tauri::async_runtime::spawn_blocking(move || core.stocktake_found_send().map_err(shown))
+        .await
+        .map_err(|_| join_failed())?
+}
+
 /// 상담 자료 `{id, rev, snap?, values?, error}`. 화면이 가진 판(`have_id`·`have_rev`)과 같으면 큰 값은 빼요. 늘 `Ok`
 /// (서버에 닿지 않으면 폰에 둔 자료와 `error`).
 #[tauri::command]

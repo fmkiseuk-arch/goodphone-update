@@ -64,6 +64,9 @@
     act: { units: [], place_id: null, place_reason: null },
     scanFor: null,
     stocktake: null,
+    // 마지막 조사의 없는 것과 나중에 찾은 번호(다시 찾기)
+    lastMissing: null,
+    refound: [],
     ids: [],
     favs: [],
     salesBumped: false,
@@ -165,6 +168,20 @@
     ],
   });
 
+  // 다시 찾기: 마지막 조사의 없는 것과 맞춰요(Rust stocktake_refind_*와 같은 규칙).
+  const sameUnit = (a, b) => a.brand === b.brand && String(a.number).trim().toUpperCase() === String(b.number).trim().toUpperCase();
+  const refindView = () => {
+    if (!state.lastMissing) return reject({ code: 'no_result', message: '끝낸 재고조사가 없어요', retry_after_s: null });
+    const found = [];
+    const still = [];
+    for (const m of state.lastMissing) {
+      const f = state.refound.find((x) => sameUnit(x, m));
+      if (f) found.push({ ...m, sent: f.sent });
+      else still.push({ ...m });
+    }
+    return { found, still, sent: found.length > 0 && found.every((f) => f.sent) };
+  };
+
   const fake = {
     inv_status: () => status(),
     inv_me: () => me,
@@ -250,6 +267,8 @@
     },
     inv_stocktake_finish: () => {
       state.stocktake = null;
+      state.lastMissing = [{ brand: 'samsung', number: '0000009', line: `0000009 · ${BAD}갤럭시 A17 그레이 128GB · 재고 · 입고 12/1` }];
+      state.refound = [];
       return stocktakeResult();
     },
     inv_stocktake_drop: () => {
@@ -257,6 +276,29 @@
       return null;
     },
     inv_stocktake_last: () => null,
+    inv_stocktake_refind_begin: () => {
+      state.scanFor = 'refind';
+      return null;
+    },
+    inv_stocktake_refind_attach: ({ scan: s }) => {
+      state.scanFor = null;
+      refindView(); // 끝낸 조사가 없으면 no_result
+      for (const p of s.phones || []) {
+        const u = { brand: brandCode(p.brand), number: String(p.number).trim().toUpperCase() };
+        const m = state.lastMissing.find((x) => sameUnit(x, u));
+        if (m && !state.refound.some((x) => sameUnit(x, m))) state.refound.push({ brand: m.brand, number: m.number, sent: false });
+      }
+      return refindView();
+    },
+    inv_stocktake_refind_view: () => refindView(),
+    inv_stocktake_found_send: () => {
+      refindView(); // 끝낸 조사가 없으면 no_result
+      if (!state.refound.length) return reject({ code: 'empty', message: '찾은 폰이 없어요', retry_after_s: null });
+      const fresh = state.refound.filter((x) => !x.sent);
+      const already = state.refound.length - fresh.length;
+      for (const x of state.refound) x.sent = true;
+      return { stocktake_id: ST_ID, found: fresh.map(({ brand, number }) => ({ brand, number })), already, not_missing: [] };
+    },
     // 상담(판매 ①): 자료는 window.__gp_sales({snap, admin}, e2e가 넣어요). 가진 판이 같으면 큰 값을 빼요(Rust sales_sync).
     inv_sales_sync: ({ haveId, haveRev }) => salesSync(haveId, haveRev),
     // 폰에 둔 자료(Rust는 인터넷 없이 파일만 읽어요). 가짜에서는 받을 수 있는 자료가 있으면 늘 폰에도 있어요.

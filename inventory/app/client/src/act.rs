@@ -316,7 +316,7 @@ fn strip(units: &[Value]) -> Vec<Value> {
 
 impl AppCore {
     /// 이 일 번호(없으면 기기)의 열쇠로 들어온 사람의 `me`.
-    fn me_for(&self, action_id: Option<&str>) -> (Option<Me>, bool) {
+    pub(crate) fn me_for(&self, action_id: Option<&str>) -> (Option<Me>, bool) {
         let keys = self.store().keys();
         let local = self.store().local();
         let (v, batch) = match action_id {

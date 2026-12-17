@@ -2,6 +2,7 @@
 mod support;
 
 use goodphone_client::outbox::State;
+use goodphone_client::session::{AppCore, LoginOutcome};
 use goodphone_client::stocktake::stocktake_lines;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -211,4 +212,155 @@ fn stocktake_against_server() {
     assert_eq!(v["missing"][0]["number"], "0000002");
     assert_eq!(v["extra"][0]["number"], "0000009");
     assert!(core.stocktake_get().is_none());
+}
+
+/// 줄 목록의 번호만.
+fn nums(v: &Value) -> Vec<String> {
+    v.as_array().unwrap().iter().map(|u| u["number"].as_str().unwrap().to_string()).collect()
+}
+
+fn missing_unit(number: &str) -> Value {
+    json!({"brand":"samsung","number":number,"model":model(),"defect":false,"in_date":"2026-12-01","changed":false})
+}
+
+#[test]
+fn refind_marks_found_against_last_result() {
+    let s = Stub::start(vec![]);
+    let t = TempDir::new();
+    let core = stub_core(&s.base(), t.path(), TestClock::at(T0));
+    // 끝낸 조사가 없으면 다시 찾을 것도 없어요
+    let e = core.stocktake_refind_attach(scan(&["0000009"])).unwrap_err();
+    assert_eq!((e.code.as_str(), e.message.as_str()), ("no_result", "끝낸 재고조사가 없어요"));
+    assert_eq!(core.stocktake_refind_view().unwrap_err().code, "no_result");
+    core.stocktake_new(3, None).unwrap();
+    core.stocktake_attach(scan(&["0000001"])).unwrap();
+    let mut r = sample();
+    r["missing"] = json!([missing_unit("0000009"), missing_unit("0000008")]);
+    s.push(Reply::json(200, r.clone()));
+    core.stocktake_finish().unwrap();
+    let v = core.stocktake_refind_view().unwrap();
+    assert!(nums(&v["found"]).is_empty());
+    assert_eq!(nums(&v["still"]), vec!["0000009", "0000008"]);
+    assert_eq!(v["sent"], false);
+    // 찾은 것이 없으면 보낼 것도 없어요(서버에 가지 않아요)
+    let e = core.stocktake_found_send().unwrap_err();
+    assert_eq!((e.code.as_str(), e.message.as_str()), ("empty", "찾은 폰이 없어요"));
+
+    core.stocktake_refind_begin().unwrap();
+    assert_eq!(core.status()["scan_for"], "refind");
+    let v = core.stocktake_refind_attach(scan(&["0000009"])).unwrap();
+    assert!(core.status()["scan_for"].is_null());
+    assert_eq!(
+        v["found"],
+        json!([{"brand":"samsung","number":"0000009","line":"0000009 · 갤럭시 A17 그레이 128GB · 재고 · 입고 12/1","sent":false}])
+    );
+    assert_eq!(v["still"], json!([{"brand":"samsung","number":"0000008","line":"0000008 · 갤럭시 A17 그레이 128GB · 재고 · 입고 12/1"}]));
+    assert_eq!(v["sent"], false);
+    // 없는 것이 아닌 번호(남는 것 C)·이미 찾은 번호를 찍어도 바뀌지 않아요
+    core.stocktake_refind_begin().unwrap();
+    assert_eq!(core.stocktake_refind_attach(scan(&["0000077", " 0000009 "])).unwrap(), v);
+    assert!(core.status()["scan_for"].is_null());
+    assert_eq!(core.stocktake_refind_view().unwrap(), v);
+
+    // 새 조사를 끝내면 찾음 표시는 새로 시작해요
+    core.stocktake_new(3, None).unwrap();
+    core.stocktake_attach(scan(&["0000001"])).unwrap();
+    r["stocktake_id"] = json!("00000000-0000-4000-8000-0000000000b2");
+    s.push(Reply::json(200, r));
+    core.stocktake_finish().unwrap();
+    let v = core.stocktake_refind_view().unwrap();
+    assert!(nums(&v["found"]).is_empty());
+    assert_eq!(nums(&v["still"]), vec!["0000009", "0000008"]);
+    assert_eq!(s.seen().len(), 2, "조사 [끝내기] 두 번만 서버에 가요");
+}
+
+/// 김시험이 창동에 3대를 입고·확인하고, 1대만 찍어 조사를 끝내요(없는 것 0000002·0000003).
+fn finished_with_two_missing(kit: &mut Kit, dir: &std::path::Path, batch_person: bool) -> (AppCore, String) {
+    let (core, _c) = logged_in(kit, dir, "김시험", "0420", true);
+    let sid = supplier_id(&core);
+    let bid = draft_with(&core, "SKT", vec![galaxy("0000001"), galaxy("0000002"), galaxy("0000003")], Some(sid));
+    assert_eq!(core.register(&none()).ok().unwrap().state, State::Received);
+    kit.cmd(&format!("batch confirm {bid}"));
+    let d = core.stocktake_new(place_id(&core, "창동"), None).unwrap();
+    if batch_person {
+        // 개통실이 이 폰을 공용으로 바꾸고, 조사는 조사 번호로 이름을 넣어 해요.
+        let dev = kit.device_id(&core.store().install_id().unwrap());
+        kit.cmd(&format!("device share {dev}"));
+        assert!(core.me().ok().unwrap().person.is_none());
+        assert!(matches!(core.login("김시험", "0420", Some(&d.stocktake_id)), Ok(LoginOutcome::Ok(_))));
+    }
+    core.stocktake_attach(scan(&["0000001"])).unwrap();
+    let v = core.stocktake_finish().unwrap();
+    assert_eq!(nums(&v["missing"]), vec!["0000002", "0000003"], "{v}");
+    (core, d.stocktake_id)
+}
+
+#[test]
+fn found_send_posts_and_marks_sent() {
+    let mut kit = Kit::start(&[]);
+    let t = TempDir::new();
+    let (core, sid) = finished_with_two_missing(&mut kit, t.path(), false);
+    let v = core.stocktake_refind_attach(scan(&["0000002"])).unwrap();
+    assert_eq!((nums(&v["found"]), nums(&v["still"]), v["sent"].clone()), (vec!["0000002".to_string()], vec!["0000003".to_string()], json!(false)));
+    let a = core.stocktake_found_send().unwrap();
+    assert_eq!(a["stocktake_id"], sid.as_str());
+    assert_eq!(nums(&a["found"]), vec!["0000002"], "{a}");
+    assert_eq!(a["already"], 0);
+    let v = core.stocktake_refind_view().unwrap();
+    assert_eq!(v["sent"], true);
+    assert_eq!(v["found"][0]["sent"], true);
+    // 다시 보내도 서버는 이미 찾은 것으로 세요(기록을 겹쳐 남기지 않아요)
+    let a = core.stocktake_found_send().unwrap();
+    assert!(nums(&a["found"]).is_empty());
+    assert_eq!(a["already"], 1);
+    // 하나 더 찾으면 다시 '안 보냄'이고, 보내면 새 것만 새로 찾음이에요
+    let v = core.stocktake_refind_attach(scan(&["0000003"])).unwrap();
+    assert_eq!(v["sent"], false);
+    assert_eq!(v["found"][0]["sent"], true);
+    assert_eq!(v["found"][1]["sent"], false);
+    let a = core.stocktake_found_send().unwrap();
+    assert_eq!((nums(&a["found"]), a["already"].clone()), (vec!["0000003".to_string()], json!(1)));
+    assert_eq!(core.stocktake_refind_view().unwrap()["sent"], true);
+}
+
+#[test]
+fn found_send_offline_keeps_marks() {
+    let mut kit = Kit::start(&[]);
+    let t = TempDir::new();
+    let (core, _sid) = finished_with_two_missing(&mut kit, t.path(), false);
+    let before = core.stocktake_refind_attach(scan(&["0000002"])).unwrap();
+    kit.quit();
+    let e = core.stocktake_found_send().unwrap_err();
+    assert_eq!(e.code, "offline");
+    let v = core.stocktake_refind_view().unwrap();
+    assert_eq!(v, before);
+    assert_eq!(nums(&v["found"]), vec!["0000002"]);
+    assert_eq!(v["sent"], false);
+}
+
+#[test]
+fn found_send_needs_person_on_shared_phone() {
+    let mut kit = Kit::start(&[]);
+    let t = TempDir::new();
+    let (core, sid) = finished_with_two_missing(&mut kit, t.path(), true);
+    core.stocktake_refind_attach(scan(&["0000002"])).unwrap();
+    // 조사 열쇠가 지워진 공용 폰: 기기 열쇠에는 사람이 없어요
+    core.store()
+        .update_keys(|k| {
+            k.batch.remove(&sid);
+        })
+        .unwrap();
+    let e = core.stocktake_found_send().unwrap_err();
+    assert_eq!((e.code.as_str(), e.message.as_str()), ("no_person", "이름·비밀번호를 넣어 주세요"));
+    assert_eq!(core.stocktake_refind_view().unwrap()["sent"], false);
+    // 폰이 아는 '나'가 낡아 사람이 있다고 믿어도 서버가 need_person이면 같은 no_person이에요
+    let stale = core.store().local().batch_me.get(&sid).cloned().unwrap();
+    core.store().update_local(|l| l.me = Some(stale.clone())).unwrap();
+    let e = core.stocktake_found_send().unwrap_err();
+    assert_eq!(e.code, "no_person");
+    // 조사 번호로 이름을 넣으면 보내져요
+    assert!(matches!(core.login("김시험", "0420", Some(&sid)), Ok(LoginOutcome::Ok(_))));
+    let a = core.stocktake_found_send().unwrap();
+    assert_eq!(nums(&a["found"]), vec!["0000002"]);
+    assert_eq!(core.stocktake_refind_view().unwrap()["sent"], true);
 }

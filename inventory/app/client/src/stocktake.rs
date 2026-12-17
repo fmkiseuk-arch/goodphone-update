@@ -1,5 +1,6 @@
 //! 재고조사(설계 8장, 약속 2-7·5-4): 조사 초안(찍은 번호 모음) · [끝내기] · 결과 글.
 //! 조사는 결과를 그 자리에서 봐야 해서 보내기 대기에 넣지 않아요. 못 보내면 초안을 그대로 두고 다시 [끝내기]해요.
+//! 끝낸 뒤 없는 것을 나중에 찾으면(화면 U4) 찍어서 '찾음'을 남기고 [찾은 것 알리기]로 서버에 알려요(약속 2-8).
 
 use crate::act::{model_text, month_day, units_from_scan};
 use crate::http::{shown, Shown};
@@ -10,10 +11,13 @@ use serde_json::{json, Value};
 
 const DRAFT: &str = "stocktake.json";
 const LAST: &str = "stocktake-last.json";
+/// 마지막 조사에서 나중에 찾은 번호.
+const REFOUND: &str = "stocktake-refound.json";
 /// 한 조사에 찍을 수 있는 수.
 const UNITS_MAX: usize = 2000;
 const STORAGE: &str = "폰에 저장하지 못했어요. 저장 공간을 확인해 주세요";
 const EMPTY: &str = "찍은 폰이 없어요";
+const NO_PERSON: &str = "이름·비밀번호를 넣어 주세요";
 
 /// 폰에 남는 조사 초안. 앱이 꺼져도 이어 찍어요.
 #[derive(Serialize, Deserialize, Clone, Default, Debug, PartialEq)]
@@ -25,6 +29,26 @@ pub struct StocktakeDraft {
     /// 조사를 만든 때(서버 시각). 그 뒤에 바뀐 폰은 결과에 표시돼요.
     pub started_at: i64,
     pub units: Vec<Value>,
+}
+
+/// 마지막 조사(`stocktake_id`)의 없는 것 중 나중에 찾은 번호. `sent`는 서버에 알린 번호예요.
+#[derive(Serialize, Deserialize, Clone, Default, Debug, PartialEq)]
+#[serde(default)]
+pub struct Refound {
+    pub stocktake_id: String,
+    pub numbers: Vec<RefoundUnit>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Default, Debug, PartialEq)]
+#[serde(default)]
+pub struct RefoundUnit {
+    pub brand: String,
+    pub number: String,
+    pub sent: bool,
+}
+
+fn no_result() -> Shown {
+    Shown::new("no_result", "끝낸 재고조사가 없어요")
 }
 
 fn storage<E>(_: E) -> Shown {
@@ -95,6 +119,35 @@ fn now_text(u: &Value) -> String {
     join(parts)
 }
 
+/// 없는 것 한 줄: `0000009 · 갤럭시 A17 그레이 128GB · 재고 · 입고 12/1`(불량·조사 중에 바뀜도 붙여요).
+fn missing_line(u: &Value) -> String {
+    let state = if u.get("defect").and_then(Value::as_bool) == Some(true) { "불량" } else { "재고" };
+    let date = u.get("in_date").and_then(Value::as_str).and_then(month_day).map(|d| format!("입고 {d}")).unwrap_or_default();
+    let changed = if u.get("changed").and_then(Value::as_bool) == Some(true) { "조사 중에 바뀜" } else { "" };
+    join(vec![number(u), model_of(u), state.into(), date, changed.into()])
+}
+
+/// 찍은 번호(`units_from_scan` 모양)가 서버 줄과 같은 폰인가요(번호는 대문자로 맞춰요).
+fn same_unit(u: &Value, brand: &str, number: &str) -> bool {
+    u.get("brand").and_then(Value::as_str) == Some(brand)
+        && u.get("number").and_then(Value::as_str).map(|n| n.trim().to_uppercase()) == Some(number.trim().to_uppercase())
+}
+
+/// 다시 찾기 화면 `{found:[{brand, number, line, sent}], still:[{brand, number, line}], sent}`(없는 것 순서).
+/// `sent`는 찾은 것이 있고 모두 알렸을 때만 참이에요.
+fn refind_answer(last: &Value, r: &Refound) -> Value {
+    let (mut found, mut still) = (Vec::new(), Vec::new());
+    for u in list(last, "missing") {
+        let (b, n) = (s(u, "brand").unwrap_or(""), s(u, "number").unwrap_or(""));
+        match r.numbers.iter().find(|x| x.brand == b && x.number == n) {
+            Some(x) => found.push(json!({"brand": b, "number": n, "line": missing_line(u), "sent": x.sent})),
+            None => still.push(json!({"brand": b, "number": n, "line": missing_line(u)})),
+        }
+    }
+    let sent = !found.is_empty() && found.iter().all(|f| f["sent"] == true);
+    json!({"found": found, "still": still, "sent": sent})
+}
+
 fn group(kind: &str, title: &str, note: Option<&str>, units: &[&Value], line: impl Fn(&Value) -> String) -> Option<Value> {
     if units.is_empty() {
         return None;
@@ -119,12 +172,7 @@ pub fn stocktake_lines(r: &Value) -> Value {
     let pending = (ps + pm > 0).then(|| format!("확인 대기 찍힘 {ps} · 안 찍힘 {pm}"));
     let changed = (n(r, "changed") > 0).then(|| format!("조사 중에 바뀐 폰 {}대(찍기를 시작한 뒤 판매·이동됨)", n(r, "changed")));
     let groups: Vec<Value> = [
-        group("missing", "없는 것", None, &list(r, "missing"), |u| {
-            let state = if u.get("defect").and_then(Value::as_bool) == Some(true) { "불량" } else { "재고" };
-            let date = u.get("in_date").and_then(Value::as_str).and_then(month_day).map(|d| format!("입고 {d}")).unwrap_or_default();
-            let changed = if u.get("changed").and_then(Value::as_bool) == Some(true) { "조사 중에 바뀜" } else { "" };
-            join(vec![number(u), model_of(u), state.into(), date, changed.into()])
-        }),
+        group("missing", "없는 것", None, &list(r, "missing"), missing_line),
         group("pending", "확인 대기", None, &list(r, "pending"), |u| join(vec![number(u), model_of(u), seen_text(u).into()])),
         group("customer_out", "고객분출", Some("고객분출은 매장에 없어도 돼요"), &list(r, "customer_out"), |u| {
             let days = u.get("days").and_then(Value::as_i64).map(|d| format!("{d}일째")).unwrap_or_default();
@@ -200,6 +248,7 @@ impl AppCore {
         }
         let v = Value::Object(a.json.unwrap_or_default());
         self.store().write(LAST, &v).map_err(storage)?;
+        let _ = self.store().remove(REFOUND);
         self.store().remove(DRAFT).map_err(storage)?;
         Ok(v)
     }
@@ -212,5 +261,87 @@ impl AppCore {
     /// 마지막으로 끝낸 조사의 답.
     pub fn stocktake_last(&self) -> Option<Value> {
         self.store().read::<Value>(LAST).ok().flatten()
+    }
+
+    /// 마지막 조사의 찾음 표시(다른 조사 것이면 빈 것).
+    fn refound(&self, last: &Value) -> Refound {
+        let id = last.get("stocktake_id").and_then(Value::as_str).unwrap_or("");
+        self.store()
+            .read::<Refound>(REFOUND)
+            .ok()
+            .flatten()
+            .filter(|r| r.stocktake_id == id)
+            .unwrap_or_else(|| Refound { stocktake_id: id.to_string(), numbers: Vec::new() })
+    }
+
+    /// [없는 것 다시 찾기] 카메라를 열기 전에 적어요: 앱이 꺼졌다 켜지면 남은 찍기 결과를 찾음 표시에 붙여요.
+    pub fn stocktake_refind_begin(&self) -> Result<(), Shown> {
+        self.store().update_local(|l| l.scan_for = Some("refind".into())).map(|_| ()).map_err(storage)
+    }
+
+    /// 찍은 번호 중 마지막 조사의 없는 것만 '찾음'으로 남겨요(남는 것·이미 찾은 것은 그대로). 어느 쪽이든 표시를 지워요.
+    pub fn stocktake_refind_attach(&self, scan: Value) -> Result<Value, Shown> {
+        let out = self.refind_attach(&scan);
+        let _ = self.store().update_local(|l| l.scan_for = None);
+        out
+    }
+
+    fn refind_attach(&self, scan: &Value) -> Result<Value, Shown> {
+        let Some(last) = self.stocktake_last() else { return Err(no_result()) };
+        let mut r = self.refound(&last);
+        let before = r.numbers.len();
+        let missing = list(&last, "missing");
+        for u in units_from_scan(scan) {
+            let (b, n) = (u["brand"].as_str().unwrap_or(""), u["number"].as_str().unwrap_or(""));
+            let Some(m) = missing.iter().find(|m| same_unit(m, b, n)) else { continue };
+            let (mb, mn) = (s(m, "brand").unwrap_or(""), s(m, "number").unwrap_or(""));
+            if !r.numbers.iter().any(|x| x.brand == mb && x.number == mn) {
+                r.numbers.push(RefoundUnit { brand: mb.into(), number: mn.into(), sent: false });
+            }
+        }
+        if r.numbers.len() != before {
+            self.store().write(REFOUND, &r).map_err(storage)?;
+        }
+        Ok(refind_answer(&last, &r))
+    }
+
+    /// 다시 찾기 화면(앱을 다시 열었을 때).
+    pub fn stocktake_refind_view(&self) -> Result<Value, Shown> {
+        let Some(last) = self.stocktake_last() else { return Err(no_result()) };
+        Ok(refind_answer(&last, &self.refound(&last)))
+    }
+
+    /// [찾은 것 알리기]: 찾은 번호를 모두 보내요(서버는 이미 알린 번호를 `already`로 세요). 200이면 보낸 번호에 `sent`.
+    /// 사람이 필요하면(공용 폰의 조사 열쇠가 없거나 끝남) `no_person`: 화면이 조사 번호로 이름을 받은 뒤 다시 불러요.
+    /// 못 보내면 표시는 그대로예요.
+    pub fn stocktake_found_send(&self) -> Result<Value, Shown> {
+        let Some(last) = self.stocktake_last() else { return Err(no_result()) };
+        let r = self.refound(&last);
+        if r.numbers.is_empty() {
+            return Err(Shown::new("empty", "찾은 폰이 없어요"));
+        }
+        let sid = r.stocktake_id.clone();
+        let Some(key) = self.key_for(Some(&sid)) else { return Err(Shown::new("unauthorized", "로그인해 주세요")) };
+        let (me, batch) = self.me_for(Some(&sid));
+        if me.and_then(|m| m.person).is_none() {
+            return Err(Shown::new("no_person", NO_PERSON));
+        }
+        let numbers: Vec<Value> = r.numbers.iter().map(|x| json!({"brand": x.brand, "number": x.number})).collect();
+        let a = self.post("/api/v1/stocktakes/found", Some(&key), &json!({"stocktake_id": sid, "numbers": numbers}), false);
+        if !a.ok() {
+            return Err(match a.code() {
+                Some("need_person") => Shown::new("no_person", NO_PERSON),
+                Some("unauthorized") if batch => Shown::new("no_person", NO_PERSON),
+                _ => shown(&a),
+            });
+        }
+        let mut now = self.refound(&last);
+        for x in now.numbers.iter_mut() {
+            if r.numbers.iter().any(|p| p.brand == x.brand && p.number == x.number) {
+                x.sent = true;
+            }
+        }
+        self.store().write(REFOUND, &now).map_err(storage)?;
+        Ok(Value::Object(a.json.unwrap_or_default()))
     }
 }
