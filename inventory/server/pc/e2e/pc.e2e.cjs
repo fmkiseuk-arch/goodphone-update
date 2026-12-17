@@ -158,6 +158,10 @@ async function shot(page, name, width) {
   if (!SHOTS) return;
   const before = page.viewportSize();
   if (width) await page.setViewportSize({ width, height: 1000 });
+  // 폭을 바꾸면 옆 메뉴가 0.15초 동안 숨어요. 움직임이 끝난 뒤 찍어요(반쯤 보이는 메뉴가 찍히지 않게).
+  await page.evaluate(() => Promise.all(document.getAnimations()
+    .filter(a => a.effect && a.effect.getTiming().iterations !== Infinity)
+    .map(a => a.finished.catch(() => null))));
   await page.evaluate(() => window.scrollTo(0, 0));
   await page.screenshot({ path: path.join(SHOTS, `${name}.png`), fullPage: true });
   if (width && before) await page.setViewportSize(before);
@@ -314,6 +318,7 @@ async function main() {
       await page.keyboard.press('Tab');
       await box.locator('.mc-row', { hasText: `${MODEL_TEXT} · 2대 · 빈 1` }).waitFor();
       await shot(page, 'batch-model-costs');
+      await shot(page, 'batch-model-costs-390', 390);
       await box.getByRole('button', { name: '출고가로', exact: true }).click();
       check((await page.locator('#mc-0').inputValue()) === '319000', '[출고가로]가 칸을 출고가로 채우지 않아요');
       await page.locator('#mc-0').fill('300000');
@@ -430,6 +435,7 @@ async function main() {
       check((await rows.first().locator('td').nth(pkCol).innerText()) === '넣음', '폰클 칸이 넣음이 아니에요');
       await page.locator('p.list-total', { hasText: '1묶음 · 2대 · 입고가 합계 510,000원' }).waitFor();
       await shot(page, 'list-confirmed');
+      await shot(page, 'list-confirmed-390', 390);
       const empty = page.getByText('고른 조건에 맞는 묶음이 없어요', { exact: true });
       await page.locator('#lf-pk').check();
       await empty.waitFor();
@@ -561,6 +567,7 @@ async function main() {
       check((await group.locator('p.cost-meta a').count()) === 5, '묶음 링크가 5개가 아니에요');
       check((await group.locator('p.cost-meta').innerText()).includes('외 '), "묶음 링크 뒤 '외 ○묶음'이 없어요");
       await shot(page, 'cost-groups');
+      await shot(page, 'cost-groups-390', 390);
       const head = page.locator('.view-body h2').first();
       const before = Number(((await head.innerText()).match(/(\d+)대/) || [])[1]);
       await head.evaluate(e => { e.__gp_old = true; });
@@ -597,6 +604,7 @@ async function main() {
       check((await pet999.inputValue()) === '고친펫', '다른 줄을 저장하자 고친 펫네임이 사라졌어요');
       check((await note.innerText()) === '저장 안 한 줄 1개', `저장 뒤 알림 줄이 '${await note.innerText()}'예요`);
       await shot(page, 'models-dirty');
+      await shot(page, 'models-dirty-390', 390);
       // [찾기]는 먼저 물어요. '아니요'면 고친 값이 그대로예요.
       await page.getByRole('button', { name: '찾기', exact: true }).click();
       const ask4 = page.locator('dialog[open]');
