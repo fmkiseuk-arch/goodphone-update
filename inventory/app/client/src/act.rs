@@ -312,8 +312,9 @@ pub struct ActDraft {
     pub units: Vec<Value>,
     pub place_id: Option<i64>,
     pub place_reason: Option<String>,
-    /// [찍어서 받기]로 연 받을 이동(화면 U4): `{move_id, title, units: [{brand, number, line}], done: [{brand, number}]}`.
-    /// 받기(`receive`·`receive_other`)를 처리하면 그 이동의 번호를 `done`에 더해요. 옛 파일은 없음.
+    /// [찍어서 받기]로 연 받을 이동(화면 U4): `{move_id, title, units: [{brand, number, line}], acts: [action_id]}`.
+    /// 받기(`receive`·`receive_other`)를 처리하면 그 일 번호를 `acts`에 더해요. 화면에 줄 때
+    /// `act_draft_view`가 `done`·`wait`(`[{brand, number}]`)을 채워요. 옛 파일은 없음.
     pub expect: Option<Value>,
 }
 
@@ -457,7 +458,8 @@ impl AppCore {
             })
             .map_err(|_| Shown::new("storage", STORAGE))?;
         // 처리한 번호는 찍기 초안에서 빼요(화면 U4): 판 폰이 '⚠ 철회 재입고'로, 보낸 폰이 '우리 매장 재고'로 다시 뜨지 않게.
-        // 받을 이동을 맞춰 보는 중이면 받은 번호를 그 이동의 `done`에 더해요(받음·남음).
+        // 받을 이동을 맞춰 보는 중이면 이 받기의 일 번호를 그 이동의 `acts`에 남겨요. 받음·보내기 대기는
+        // `act_draft_view`가 그 일 줄의 상태로 세요(서버가 막은 받기를 받음으로 세지 않게).
         // 일은 이미 폰에 남았으니 초안을 못 고쳐도 일은 그대로예요(화면도 같은 번호를 빼요).
         let mut d = self.act_draft();
         let before = d.units.len();
@@ -466,14 +468,12 @@ impl AppCore {
         if matches!(req.kind.as_str(), "receive" | "receive_other") {
             if let Some(exp) = d.expect.as_mut().filter(|e| e.is_object()) {
                 let wanted: Vec<Value> = exp.get("units").and_then(Value::as_array).cloned().unwrap_or_default();
-                let mut done: Vec<Value> = exp.get("done").and_then(Value::as_array).cloned().unwrap_or_default();
-                for u in units.iter().filter(|u| wanted.iter().any(|w| same_unit(w, u))) {
-                    if !done.iter().any(|x| same_unit(x, u)) {
-                        done.push(u.clone());
-                        changed = true;
-                    }
+                let mut acts = acts_of(exp);
+                if units.iter().any(|u| wanted.iter().any(|w| same_unit(w, u))) && !acts.contains(&req.action_id) {
+                    acts.push(req.action_id.clone());
+                    exp["acts"] = json!(acts);
+                    changed = true;
                 }
-                exp["done"] = Value::Array(done);
             }
         }
         if changed {
@@ -493,13 +493,59 @@ impl AppCore {
         json!({"row": self.row_view(it), "answer": it.answer.clone()})
     }
 
-    /// 찍기 초안(없거나 깨졌으면 빈 초안).
+    /// 찍기 초안(없거나 깨졌으면 빈 초안). 화면에는 `act_draft_view`를 줘요.
     pub fn act_draft(&self) -> ActDraft {
         self.store().read::<ActDraft>(ACT_DRAFT).ok().flatten().unwrap_or_default()
     }
 
     pub fn act_set(&self, d: &ActDraft) -> Result<(), Shown> {
-        self.store().write(ACT_DRAFT, d).map_err(|_| Shown::new("storage", STORAGE))
+        // 화면이 가진 초안에는 방금 처리한 받기의 일 번호가 없을 수 있어요: 같은 이동이면 폰에 남은 `acts`를 이어 받아요.
+        let mut d = d.clone();
+        let cur = self.act_draft();
+        if let (Some(new), Some(old)) = (d.expect.as_mut().filter(|e| e.is_object()), cur.expect.as_ref()) {
+            if new.get("move_id").is_some() && new.get("move_id") == old.get("move_id") {
+                let mut acts = acts_of(new);
+                for a in acts_of(old) {
+                    if !acts.contains(&a) {
+                        acts.push(a);
+                    }
+                }
+                new["acts"] = json!(acts);
+            }
+        }
+        self.store().write(ACT_DRAFT, &d).map_err(|_| Shown::new("storage", STORAGE))
+    }
+
+    /// 화면에 주는 찍기 초안: 받을 이동을 맞춰 보는 중이면 `expect.done`(서버가 받은 그 이동 번호)과
+    /// `expect.wait`(보내는 중·고칠 것인 받기의 그 이동 번호)를 그 일 줄들의 지금 상태로 채워요(이동 번호 차례).
+    /// 버린 일, 넘김, 빼고 다시 보내며 뺀 번호는 어디에도 없어 다시 남음이에요.
+    pub fn act_draft_view(&self) -> ActDraft {
+        let mut d = self.act_draft();
+        if let Some(exp) = d.expect.as_mut().filter(|e| e.is_object()) {
+            let wanted: Vec<Value> = exp.get("units").and_then(Value::as_array).cloned().unwrap_or_default();
+            let (mut got, mut wait): (Vec<Value>, Vec<Value>) = (Vec::new(), Vec::new());
+            for id in acts_of(exp) {
+                let Some(it) = self.item(&id) else { continue };
+                let target = match it.state {
+                    State::Received => &mut got,
+                    State::Sending | State::NeedsFix => &mut wait,
+                    State::Passed => continue,
+                };
+                target.extend(it.body.get("units").and_then(Value::as_array).cloned().unwrap_or_default());
+            }
+            let pick = |list: &[Value]| -> Value {
+                wanted
+                    .iter()
+                    .filter(|w| list.iter().any(|u| same_unit(w, u)))
+                    .map(|w| json!({"brand": w.get("brand").cloned().unwrap_or(Value::Null), "number": w.get("number").cloned().unwrap_or(Value::Null)}))
+                    .collect()
+            };
+            let done = pick(&got);
+            let waiting: Vec<Value> = wait.into_iter().filter(|u| !got.iter().any(|g| same_unit(g, u))).collect();
+            exp["done"] = done;
+            exp["wait"] = pick(&waiting);
+        }
+        d
     }
 
     /// 카메라를 열기 전에 적어요: 앱이 꺼졌다 켜지면 남은 찍기 결과를 이 초안에 붙여요.
@@ -508,6 +554,7 @@ impl AppCore {
     }
 
     /// 찍기 결과를 초안에 붙여요(같은 번호는 한 번). 합이 500을 넘으면 초안은 그대로예요. 어느 쪽이든 표시를 지워요.
+    /// 돌려주는 초안은 화면용(`act_draft_view`)이에요.
     pub fn act_attach(&self, scan: Value) -> Result<ActDraft, Shown> {
         let mut d = self.act_draft();
         for u in units_from_scan(&scan) {
@@ -518,9 +565,14 @@ impl AppCore {
         let out = if d.units.len() > UNITS_MAX {
             Err(Shown::new("too_many", "한 번에 500대까지예요"))
         } else {
-            self.act_set(&d).map(|_| d)
+            self.act_set(&d).map(|_| self.act_draft_view())
         };
         let _ = self.store().update_local(|l| l.scan_for = None);
         out
     }
+}
+
+/// 받을 이동(`expect`)에 남긴 받기의 일 번호들.
+fn acts_of(exp: &Value) -> Vec<String> {
+    exp.get("acts").and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_str).map(str::to_string).collect()).unwrap_or_default()
 }

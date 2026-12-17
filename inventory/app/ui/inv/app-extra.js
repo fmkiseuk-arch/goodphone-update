@@ -74,19 +74,26 @@ export function openCount(n) {
 const sameNum = (a, b) => !!a && !!b && a.brand === b.brand && String(a.number).trim().toUpperCase() === String(b.number).trim().toUpperCase();
 
 /**
- * 받을 이동 맞춰 보기(설계 5-6): `expect = {units: [{brand, number, line}], done: [{brand, number}]}`, `draftUnits`는 찍기 초안 번호.
- * 그 이동 번호를 하나라도 받았으면 `'이 이동 n대 중 받음 a · 남음 b'`(missing = 안 받은 줄), 아니면 `'… 찍음 a · 안 찍힘 b'`(missing = 안 찍힌 줄).
+ * 받을 이동 맞춰 보기(설계 5-6): `expect = {units: [{brand, number, line}], done: [{brand, number}], wait: [{brand, number}]}`
+ * (`done`·`wait`은 Rust `act_draft_view`가 채워요), `draftUnits`는 찍기 초안 번호.
+ * 그 이동 번호를 하나라도 받기 처리했으면 `'이 이동 n대 중 받음 a · 보내기 대기 w · 남음 b'`(w가 0이면 그 칸 없음, missing = 남은 줄),
+ * 아니면 `'… 찍음 a · 안 찍힘 b'`(missing = 안 찍힌 줄).
  * 이동에 없는 번호는 세지 않아요. 맞춰 볼 번호가 없으면 null.
  */
 export function expectProgress(expect, draftUnits) {
   const units = expect && Array.isArray(expect.units) ? expect.units : [];
   if (!units.length) return null;
   const done = Array.isArray(expect.done) ? expect.done : [];
+  const wait = Array.isArray(expect.wait) ? expect.wait : [];
   const drafted = Array.isArray(draftUnits) ? draftUnits : [];
   const got = units.filter((u) => done.some((d) => sameNum(d, u)));
+  // 보내기 대기: 받기를 처리했지만 서버가 아직 안 받았거나 막은 번호(받음으로 세지 않아요).
+  const held = units.filter((u) => !got.includes(u) && wait.some((d) => sameNum(d, u)));
   const n = units.length;
-  if (got.length) {
-    return { text: `이 이동 ${n}대 중 받음 ${got.length} · 남음 ${n - got.length}`, missing: units.filter((u) => !got.includes(u)).map((u) => u.line) };
+  if (got.length || held.length) {
+    const mid = held.length ? ` · 보내기 대기 ${held.length}` : '';
+    const left = units.filter((u) => !got.includes(u) && !held.includes(u));
+    return { text: `이 이동 ${n}대 중 받음 ${got.length}${mid} · 남음 ${left.length}`, missing: left.map((u) => u.line) };
   }
   const seen = units.filter((u) => drafted.some((d) => sameNum(d, u)));
   return { text: `이 이동 ${n}대 중 찍음 ${seen.length} · 안 찍힘 ${n - seen.length}`, missing: units.filter((u) => !seen.includes(u)).map((u) => u.line) };

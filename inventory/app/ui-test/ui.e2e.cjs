@@ -831,6 +831,8 @@ async function main() {
     await takenIn.getByText('0000002 · 다른 폰이 먼저 받았어요').waitFor();
     check((await takenIn.locator('.act-result .error').textContent()) === '이미 받은 폰이 있어요', `막힘 글: ${await takenIn.locator('.act-result .error').textContent()}`);
     check(!(await page.locator('#act-expect-missing li').allTextContents()).some((t) => t.startsWith('0000002')), '먼저 받힌 번호가 안 찍힘에 남았어요');
+    // 서버가 막은 받기는 받음이 아니라 보내기 대기예요(마지막 점검): '받음 1 · 남음 1'이 아니에요.
+    check((await expectText()) === '이 이동 2대 중 받음 0 · 보내기 대기 1 · 남음 1', `막힌 받기 뒤 글: ${await expectText()}`);
     await clean(step);
 
     step = '26. 모델 찾기';

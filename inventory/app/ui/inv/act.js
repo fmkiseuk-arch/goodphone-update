@@ -73,15 +73,15 @@ function renderExpect() {
   fill($('act-expect-missing'), p ? p.missing.map((t) => h('li', {}, t)) : null);
 }
 
-/** 받기를 처리했으면 그 이동 번호를 done에 더해요(Rust act()와 같은 규칙). */
-function markDone(b) {
-  const exp = draft.expect;
-  if (!exp || !Array.isArray(exp.units) || !['receive', 'receive_other'].includes(b.kind)) return;
-  const done = Array.isArray(exp.done) ? exp.done : [];
-  for (const u of b.units) {
-    if (exp.units.some((w) => sameUnit(w, u)) && !done.some((x) => sameUnit(x, u))) done.push(bare(u));
+/** 받기를 처리했으면 받음·보내기 대기를 Rust(act_draft_view)에서 다시 받아요: 서버가 막은 받기는 받음이 아니에요. */
+async function reloadExpect(b) {
+  if (!draft.expect || !['receive', 'receive_other'].includes(b.kind)) return;
+  try {
+    const fresh = await call('inv_act_draft');
+    if (fresh && fresh.expect) draft.expect = fresh.expect;
+  } catch {
+    // 못 읽으면 전 글을 그대로 둬요(다음에 열 때 맞춰져요).
   }
-  exp.done = done;
 }
 
 /** 초안의 번호로 다시 look해서 줄을 그려요. */
@@ -248,6 +248,8 @@ async function dropBlocked(b, row, ctx) {
     const rows = await call('inv_outbox');
     const now = rows.find((x) => x.batch_id === row.batch_id) || { state: 'sending' };
     const left = b.units.filter((u) => !((row.fix && row.fix.units) || []).some((x) => x && sameUnit(x, u)));
+    await reloadExpect(b);
+    renderExpect();
     showResult({ ...b, units: left }, { row: now }, ctx);
     await app.refresh();
   } catch (e) {
@@ -284,7 +286,7 @@ async function press(b, ctx) {
     const r = await call('inv_act', { req });
     // 처리한 번호는 초안에서 빠져요(Rust act()와 같은 규칙): 다시 볼 때 판 폰이 '⚠ 철회 재입고'로 뜨지 않아요.
     draft.units = draft.units.filter((x) => !b.units.some((u) => sameUnit(u, x)));
-    markDone(b);
+    await reloadExpect(b);
     doneAny = true;
     setMore();
     renderExpect();

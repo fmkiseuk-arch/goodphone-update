@@ -3,7 +3,7 @@ mod support;
 
 use goodphone_client::act::{group_rows, offline_rows, units_from_scan, ActDraft, ActRequest, ActUnit};
 use goodphone_client::ids::uuid_v4;
-use goodphone_client::outbox::{item_name, State};
+use goodphone_client::outbox::{item_name, FixAction, State};
 use goodphone_client::session::{AppCore, LoginOutcome};
 use goodphone_core::{analyze_live, share_text, Listed};
 use serde_json::{json, Value};
@@ -376,32 +376,65 @@ fn act_removes_done_units_from_draft() {
     assert_eq!(off.act_draft().units, left);
 }
 
-/// 화면 U4: 받을 이동을 그 이동 번호로 맞춰 봐요. 받기(receive·receive_other)를 처리하면 그 번호를 `expect.done`에 더해요.
+/// 화면 U4: 받을 이동을 그 이동 번호로 맞춰 봐요. 받기(receive·receive_other)를 처리하면 그 일 번호를 `expect.acts`에
+/// 남기고, `act_draft_view`가 보내기 대기 줄의 상태로 `done`(서버가 받음)·`wait`(보내는 중·고칠 것)을 채워요.
+/// 막힌 받기는 받음이 아니에요(마지막 점검): 빼고 다시 보낸 번호만 받음, 뺀 번호와 버린 일의 번호는 다시 남음이에요.
 #[test]
-fn receive_marks_expect_done() {
-    let s = Stub::start(vec![Reply::json(200, action_ok(A1, "receive")), Reply::json(200, action_ok(A2, "sell"))]);
+fn receive_counts_only_what_the_server_took() {
+    let blocked = |x: &str| {
+        Reply::json(409, json!({"error":{"code":"action_blocked","message":"안 되는 폰이 1대 있어요. 빼고 다시 해 주세요.",
+                                         "units":[{"brand":"samsung","number":x,"message":"다른 폰이 먼저 받았어요"}]}}))
+    };
+    let (a3, a4) = (uuid_v4(), uuid_v4());
+    let s = Stub::start(vec![
+        blocked("0000002"),
+        Reply::json(200, action_ok(A2, "receive")),
+        Reply::json(200, action_ok(A1, "receive")),
+        blocked("0000002"),
+        Reply::json(200, action_ok(&a4, "sell")),
+    ]);
     let t = TempDir::new();
     let core = stub_core(&s.base(), t.path(), TestClock::at(T0));
     let n = |x: &str| json!({"brand":"samsung","number":x});
     let line = |x: &str| json!({"brand":"samsung","number":x,"line":format!("{x} · 모델 모름 · 아직")});
     let expect = json!({"move_id":"00000000-0000-4000-8000-0000000000b1","title":"다산 → 창동 · 3대",
-                        "units":[line("0000001"), line("0000002"), line("0000003")],"done":[]});
+                        "units":[line("0000001"), line("0000002"), line("0000003")]});
     let units = vec![n("0000001"), n("0000002"), n("0000003")];
-    core.act_set(&ActDraft { units, expect: Some(expect), ..ActDraft::default() }).unwrap();
-    core.act(req(A1, "receive", &["0000001", "0000002"])).unwrap();
-    let d = core.act_draft();
-    assert_eq!(d.expect.as_ref().unwrap()["done"], json!([n("0000001"), n("0000002")]));
-    assert_eq!(d.units, vec![n("0000003")]);
-    assert_eq!(d.expect.as_ref().unwrap()["units"].as_array().unwrap().len(), 3);
-    // 판매는 받기가 아니라 done에 넣지 않아요.
-    core.act(req(A2, "sell", &["0000003"])).unwrap();
-    let d = core.act_draft();
-    assert_eq!(d.expect.as_ref().unwrap()["done"], json!([n("0000001"), n("0000002")]));
-    assert!(d.units.is_empty());
+    core.act_set(&ActDraft { units, expect: Some(expect.clone()), ..ActDraft::default() }).unwrap();
+    let got = |core: &AppCore| {
+        let e = core.act_draft_view().expect.unwrap();
+        (e["done"].clone(), e["wait"].clone())
+    };
+    // 서버가 막은 받기: 받음 0, 보내기 대기 2
+    assert_eq!(core.act(req(A1, "receive", &["0000001", "0000002"])).unwrap()["row"]["state"], "needs_fix");
+    assert_eq!(got(&core), (json!([]), json!([n("0000001"), n("0000002")])));
+    assert_eq!(core.act_draft().units, vec![n("0000003")]);
+    // 받아진 받기는 받음
+    assert_eq!(core.act(req(A2, "receive", &["0000003"])).unwrap()["row"]["state"], "received");
+    assert_eq!(got(&core), (json!([n("0000003")]), json!([n("0000001"), n("0000002")])));
+    // 화면이 초안을 다시 저장해도(expect에 acts가 없어도) 같은 이동이면 처리한 일을 잊지 않아요.
+    core.act_set(&ActDraft { units: vec![], expect: Some(expect), ..ActDraft::default() }).unwrap();
+    assert_eq!(got(&core).0, json!([n("0000003")]));
+    // [안 되는 번호 빼고 다시 보내기]: 남긴 번호만 받음, 뺀 번호는 다시 남음
+    core.fix(A1, FixAction::DropBlocked { count_reason: None }).unwrap();
+    assert_eq!(core.item(A1).unwrap().state, State::Received);
+    assert_eq!(got(&core), (json!([n("0000001"), n("0000003")]), json!([])));
+    // 다시 막힌 받기를 [버리기]하면 그 번호는 다시 남음
+    assert_eq!(core.act(req(&a3, "receive", &["0000002"])).unwrap()["row"]["state"], "needs_fix");
+    assert_eq!(got(&core).1, json!([n("0000002")]));
+    core.fix(&a3, FixAction::Discard { confirms: 2 }).unwrap();
+    assert_eq!(got(&core), (json!([n("0000001"), n("0000003")]), json!([])));
+    // 판매는 받기가 아니라 세지 않아요.
+    core.act_set(&ActDraft { units: vec![n("0000002")], ..core.act_draft() }).unwrap();
+    assert_eq!(core.act(req(&a4, "sell", &["0000002"])).unwrap()["row"]["state"], "received");
+    assert_eq!(got(&core), (json!([n("0000001"), n("0000003")]), json!([])));
+    // 찍기 결과를 붙인 뒤 화면에 주는 초안도 같은 받음·보내기 대기를 가져요.
+    let after = core.act_attach(json!({"phones": []})).unwrap().expect.unwrap();
+    assert_eq!((after["done"].clone(), after["wait"].clone()), (json!([n("0000001"), n("0000003")]), json!([])));
     // 옛 파일(expect 없음)도 그대로 읽혀요.
     std::fs::write(core.store().dir().join("act.json"), r#"{"units":[{"brand":"samsung","number":"0000009"}],"place_id":null,"place_reason":null}"#)
         .unwrap();
-    let old = core.act_draft();
+    let old = core.act_draft_view();
     assert!(old.expect.is_none());
     assert_eq!(old.units, vec![n("0000009")]);
 }

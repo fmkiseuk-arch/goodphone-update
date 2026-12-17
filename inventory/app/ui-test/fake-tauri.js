@@ -62,6 +62,8 @@
     book: [],
     registers: 0,
     act: { units: [], place_id: null, place_reason: null },
+    // 처리한 일: action_id → { units, state }(받음·보내기 대기를 셀 때)
+    acted: {},
     scanFor: null,
     stocktake: null,
     // 마지막 조사의 없는 것과 나중에 찾은 번호(다시 찾기)
@@ -148,16 +150,31 @@
   ];
   const actView = () => ({ place: { place_id: 3, name: '창동' }, offline: false, shared: false, note: null, rows: actRows() });
   const ACT_LABEL = { sell: '판매(개통)', receive: '받기', customer_out: '고객분출', customer_back: '되돌림', send: '보내기', cancel_send: '보내기 취소', defect_on: '불량', defect_off: '정상', take_over: '이관', receive_other: '수령 변경', revive: '철회 재입고' };
+  const same = (a, b) => a.brand === b.brand && a.number === b.number;
+  // Rust act_draft_view처럼: 받은 일의 이동 번호는 done, 보내는 중·고칠 것은 wait(이동 번호 차례).
+  const actDraftView = () => {
+    const exp = state.act.expect;
+    if (!exp || !Array.isArray(exp.units)) return state.act;
+    const got = [];
+    const wait = [];
+    for (const id of exp.acts || []) {
+      const a = state.acted[id];
+      if (!a) continue;
+      if (a.state === 'received') got.push(...a.units);
+      else if (a.state === 'sending' || a.state === 'needs_fix') wait.push(...a.units);
+    }
+    const pick = (list) => exp.units.filter((w) => list.some((u) => same(w, u))).map((w) => ({ brand: w.brand, number: w.number }));
+    return { ...state.act, expect: { ...exp, done: pick(got), wait: pick(wait.filter((u) => !got.some((g) => same(g, u)))) } };
+  };
   const actAnswer = (req, sending) => {
     const n = req.units.length;
     // Rust act()처럼 처리한 번호는 찍기 초안에서 빼요.
     state.act.units = state.act.units.filter((x) => !req.units.some((u) => u.brand === x.brand && u.number === x.number));
+    // Rust act()처럼 받을 이동의 번호가 든 받기는 그 일 번호를 expect.acts에 남겨요(받음·보내기 대기는 actDraftView가 세요).
+    state.acted[req.action_id] = { units: req.units, state: sending ? 'sending' : 'received' };
     const exp = state.act.expect;
-    if (exp && ['receive', 'receive_other'].includes(req.kind)) {
-      for (const u of req.units) {
-        const inMove = exp.units.some((w) => w.brand === u.brand && w.number === u.number);
-        if (inMove && !exp.done.some((x) => x.brand === u.brand && x.number === u.number)) exp.done.push({ brand: u.brand, number: u.number });
-      }
+    if (exp && ['receive', 'receive_other'].includes(req.kind) && req.units.some((u) => exp.units.some((w) => same(w, u)))) {
+      exp.acts = [...(exp.acts || []), req.action_id];
     }
     const row = {
       batch_id: req.action_id, kind: 'action', action: req.kind, title: `${ACT_LABEL[req.kind] || '일'} ${n}대`, retrying: false, behind: false, late: false,
@@ -348,9 +365,15 @@
       state.favs = clone(list);
       return state.favs;
     },
-    inv_act_draft: () => state.act,
+    inv_act_draft: () => actDraftView(),
     inv_act_set: ({ draft: d }) => {
-      state.act = clone(d);
+      // Rust act_set처럼 같은 이동이면 폰에 남은 acts를 이어 받아요.
+      const old = state.act.expect;
+      const next = clone(d);
+      if (next.expect && old && next.expect.move_id && next.expect.move_id === old.move_id) {
+        next.expect.acts = [...new Set([...(next.expect.acts || []), ...(old.acts || [])])];
+      }
+      state.act = next;
       return null;
     },
     inv_act_begin_scan: () => {
@@ -363,7 +386,7 @@
         if (!state.act.units.some((x) => x.brand === u.brand && x.number === u.number)) state.act.units.push(u);
       }
       state.scanFor = null;
-      return state.act;
+      return actDraftView();
     },
     inv_lookup: ({ inputs }) => inputs.map((q) => ({
       query: q,
@@ -561,6 +584,7 @@
     // 받을 이동을 찍는 사이 다른 폰이 0000002를 먼저 받았어요: 받기 일은 막힘(고칠 것 있음)으로 와요.
     fake.inv_act = ({ req }) => {
       const out = actAnswer(req, false);
+      state.acted[req.action_id].state = 'needs_fix';
       out.row = { ...out.row, state: 'needs_fix', received_at: null, actions: ['drop_blocked', 'discard'],
         fix: { code: 'blocked', message: '이미 받은 폰이 있어요', units: [{ number: '0000002', message: '다른 폰이 먼저 받았어요' }], field: null, store: null } };
       out.answer = null;

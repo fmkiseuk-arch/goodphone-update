@@ -344,7 +344,7 @@ pub async fn inv_act(app: AppHandle, core: Core<'_>, req: ActRequest) -> Answer 
 #[tauri::command]
 pub async fn inv_act_draft(core: Core<'_>) -> Answer {
     let core = core_of(&core)?;
-    tauri::async_runtime::spawn_blocking(move || Ok(to_value(core.act_draft()))).await.map_err(|_| join_failed())?
+    tauri::async_runtime::spawn_blocking(move || Ok(to_value(core.act_draft_view()))).await.map_err(|_| join_failed())?
 }
 
 #[tauri::command]

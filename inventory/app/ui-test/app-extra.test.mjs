@@ -47,7 +47,7 @@ test('REASONS: 사유가 필요한 일 넷, 글은 1~40자이고 확인이 아�
   }
 });
 
-test('expectProgress: 받기 전 찍음·안 찍힘, 받은 뒤 받음·남음, 안 찍힌(안 받은) 줄', () => {
+test('expectProgress: 받기 전 찍음·안 찍힘, 받은 뒤 받음·보내기 대기·남음, 안 찍힌(안 받은) 줄', () => {
   const L = (number) => ({ brand: 'samsung', number, line: `${number} · 모델 모름 · 아직` });
   const N = (number) => ({ brand: 'samsung', number });
   const expect = { move_id: 'm', title: 't', units: [L('0000001'), L('0000002'), L('0000003')], done: [] };
@@ -58,6 +58,11 @@ test('expectProgress: 받기 전 찍음·안 찍힘, 받은 뒤 받음·남음, 
     { text: '이 이동 3대 중 받음 1 · 남음 2', missing: ['0000001 · 모델 모름 · 아직', '0000003 · 모델 모름 · 아직'] });
   assert.deepEqual(expectProgress({ ...expect, done: [N('0000001'), N('0000002'), N('0000003')] }, []),
     { text: '이 이동 3대 중 받음 3 · 남음 0', missing: [] });
+  // 서버가 아직 안 받았거나 막은 받기(wait)는 받음이 아니라 보내기 대기예요(마지막 점검).
+  assert.deepEqual(expectProgress({ ...expect, done: [], wait: [N('0000001'), N('0000002')] }, [N('0000003')]),
+    { text: '이 이동 3대 중 받음 0 · 보내기 대기 2 · 남음 1', missing: ['0000003 · 모델 모름 · 아직'] });
+  assert.deepEqual(expectProgress({ ...expect, done: [N('0000003')], wait: [N('0000001')] }, []),
+    { text: '이 이동 3대 중 받음 1 · 보내기 대기 1 · 남음 1', missing: ['0000002 · 모델 모름 · 아직'] });
   assert.equal(expectProgress(null, [N('0000001')]), null);
   assert.equal(expectProgress({ ...expect, units: [] }, []), null);
 });
