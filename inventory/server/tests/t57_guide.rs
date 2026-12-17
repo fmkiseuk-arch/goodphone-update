@@ -467,19 +467,19 @@ fn guide_install_day_review_round4() {
 }
 
 #[test]
-fn guide_device_list_needs_f5() {
-    // 여섯 번째 확인(12-14): [설정]의 ⑥ 목록은 저절로 바뀌지 않아요(30초 새로 보기는 목록 탭만).
-    // 승인을 기다리는 줄이 안 보이면 F5를 눌러요.
+fn guide_device_wait_box_refreshes() {
+    // 화면 U1(12-17): [설정] 맨 위 '승인 기다림' 칸은 이 화면에 있는 동안 10초마다 저절로 새로 봐요.
+    // 안내서도 그 칸에서 [승인]하라고 하고, 새로 고침(F5)을 시키지 않아요.
     let text = read(GUIDE);
     let five = section(&text, "## 5. 설치 화면");
-    let seven = five
+    let line = five
         .lines()
-        .find(|l| l.contains("**[설정 → ⑥ 폰 · 브라우저]**"))
-        .expect("⑥ 승인 줄");
-    assert!(seven.contains("**F5**"), "{seven}");
-    assert!(pc_has(
-        "const LIST_TABS = new Set(['pending', 'confirmed', 'rejected']);"
-    ));
+        .find(|l| l.contains("**[설정]**") && l.contains("승인 기다림"))
+        .expect("승인 기다림 줄");
+    assert!(line.contains("10초"), "{line}");
+    assert!(!line.contains("F5"), "{line}");
+    assert!(pc_has("const WAIT_EVERY_MS = 10_000;"));
+    assert!(pc_has("h('h2', {}, `승인 기다림 ${list.length}`)"));
 }
 
 #[test]
