@@ -365,6 +365,9 @@ async function main() {
     check(await admin.page.locator('.view-body > *').first().evaluate(e => e.classList.contains('status-sum')),
       '종합 줄이 서버 상태 맨 위가 아니에요');
     await admin.page.locator('table.facts th', { hasText: '터널' }).waitFor();
+    // 관리자의 재고조사 목록 위에 이번 달 안 한 매장 줄이 있어요(화면 U1).
+    await admin.page.getByRole('link', { name: '재고조사', exact: true }).click();
+    await admin.page.locator('p.month-missing').waitFor();
     await closeChecked(admin.context, admin.page, '관리자');
 
     // 11은 2단계에 더한 단계라 번호가 뒤지만, 화면 전체를 보는 10보다 먼저 해요.
@@ -375,6 +378,8 @@ async function main() {
     await smRow.locator('td').last().getByRole('button', { name: '1', exact: true }).click();
     await page.locator('table.stock-unit-list tr', { hasText: '0000001' })
       .getByText('이동중(창동→다산)', { exact: true }).waitFor();
+    check(await page.locator('table.stock tbody tr').first().evaluate(e => e.classList.contains('totals')),
+      '재고 현황의 첫 줄이 합계가 아니에요(화면 U1)');
 
     await page.getByRole('link', { name: '이동', exact: true }).click();
     await page.getByRole('button', { name: '새로 고침', exact: true }).click();
@@ -733,6 +738,22 @@ async function main() {
     const supRow = page.locator('#sdChanges table.sd-chg tbody tr', { hasText: '공시' }).first();
     await supRow.waitFor();
     check((await supRow.locator('td').first().textContent()) === 'KT', '공시 줄의 통신사가 KT가 아니에요');
+    // 자료 맨 위 요약 줄 · 종류 단추 · 바로가기(화면 U1).
+    const sdSum = (await page.locator('p.sd-summary').textContent()) || '';
+    check(/받기 성공|받기 일부|받기 실패|안 받았어요|받는 중/.test(sdSum), `자료 요약 줄이 이상해요: ${sdSum}`);
+    check(!(await page.locator('#sdRuns thead').textContent()).includes('부름'), '받기 표 머리에 아직 부름이 있어요');
+    const chgRows = page.locator('#sdChanges table.sd-chg tbody tr');
+    const allCount = await chgRows.count();
+    await page.locator('#sdChanges button[data-kind="공시"]').click();
+    await page.locator('#sdChanges button[data-kind="공시"][aria-pressed="true"]').waitFor();
+    const supCount = await chgRows.count();
+    check(supCount >= 1 && supCount <= allCount, `공시 단추 뒤 줄 수가 ${allCount} → ${supCount}이에요`);
+    for (const t of await chgRows.locator('td:nth-child(2)').allTextContents()) check(t === '공시', `공시만 보기에 ${t} 줄이 있어요`);
+    await page.locator('#sdChanges button[data-kind="all"]').click();
+    await page.waitForFunction(n => document.querySelectorAll('#sdChanges table.sd-chg tbody tr').length === n, allCount);
+    const hashBefore = await page.evaluate(() => location.hash);
+    await page.locator('nav.sd-jumps button[data-jump="sdChanges"]').click();
+    check((await page.evaluate(() => location.hash)) === hashBefore, '바로가기가 주소를 바꿨어요');
     const sdAdmin = await openPage(browser, errors);
     await sdAdmin.page.goto(`${base}/pc`);
     await sdAdmin.page.getByRole('button', { name: '관리자' }).click();

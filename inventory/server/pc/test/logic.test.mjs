@@ -12,7 +12,7 @@ import {
   moveStateText, moveCountText, resultText, checkKindText, checkCanDone, checkDetailText, checkUnitsText,
   unitButtons, stocktakeCountsText, stocktakePendingText, extraNowText,
   statusRows, statusSummary, updateResultText, replacesQuestion, linesToList, deviceText, importText, addressText, deviceActions, pendingDevices, waitKindText,
-  runText, changeText, GRID_COLS, gridRows, gridValue, hideItems, importAdmin,
+  runText, runSummary, changeKindOf, changeText, GRID_COLS, gridRows, gridValue, hideItems, importAdmin,
 } from '../logic.js';
 
 test('titleFor: 확인 대기 수가 제목이 돼요', () => {
@@ -609,19 +609,19 @@ test('extraNowText: 남는 것의 지금 기록(여섯 상태)', () => {
   assert.equal(extraNowText({ state: 'out', place: cd, out_kind: 'return', confirmed: true, out_date: null }), '나감(반품)');
 });
 
-test('runText: 받기 기록 한 줄(누가 · 결과 · 걸린 시간 · 부름)', () => {
+test('runText: 받기 기록 한 줄(누가 · 결과 · 걸린 시간 · 받기 수)', () => {
   const r = runText({ run: 4, by: 'auto', started_at: 0, ended_at: 200000, result: 'partial', calls: 612, failed_calls: 3 }, 300000);
   assert.equal(r.who, '매일 자동');
   assert.equal(r.result, '일부 어제 자료');
   assert.equal(r.took, '3분 20초');
-  assert.equal(r.calls, '부름 612 · 실패 3');
+  assert.equal(r.calls, '받기 612 · 실패 3');
   assert.equal(r.when, fmtKst(0));
   const run = runText({ run: 5, by: '김개통', started_at: 0, ended_at: null, result: 'running', calls: 10, failed_calls: 0 }, 300000);
   assert.equal(run.who, '김개통');
   assert.equal(run.result, '받는 중');
   assert.equal(run.took, '5분째');
   assert.equal(runText({ by: 'auto', started_at: 0, ended_at: 45000, result: 'ok', calls: 1200, failed_calls: 0 }, 0).took, '45초');
-  assert.equal(runText({ by: 'auto', started_at: 0, ended_at: 120000, result: 'ok', calls: 1200, failed_calls: 0 }, 0).calls, '부름 1,200 · 실패 0');
+  assert.equal(runText({ by: 'auto', started_at: 0, ended_at: 120000, result: 'ok', calls: 1200, failed_calls: 0 }, 0).calls, '받기 1,200 · 실패 0');
   assert.equal(runText({ by: 'auto', started_at: 0, ended_at: 120000, result: 'failed', calls: 0, failed_calls: 0 }, 0).result, '실패');
   assert.equal(runText({ by: 'auto', started_at: 0, ended_at: 120000, result: 'ok', calls: 0, failed_calls: 0 }, 0).took, '2분');
 });
@@ -859,4 +859,33 @@ test('waitKindText: 기다리는 기기의 종류와 역할', () => {
   assert.equal(waitKindText({ kind: 'pc', as: 'office' }), '브라우저 · 개통실로');
   assert.equal(waitKindText({ kind: 'pc', as: null }), '브라우저');
   assert.equal(waitKindText({ kind: 'app', shared: false }), '폰');
+});
+
+test('runSummary: 자료 맨 위 한 줄(오늘 받았는지)', () => {
+  const NOW = Date.UTC(2026, 11, 17, 3, 0); // 한국 12월 17일 12시
+  const run = (result, at, changes) => ({ run: 1, id: 1, by: 'auto', started_at: at, ended_at: at + 60_000, result, changes });
+  const today = Date.UTC(2026, 11, 17, 0, 15); // 한국 9시 15분
+  const yesterday = Date.UTC(2026, 11, 16, 0, 15);
+  assert.equal(runSummary([run('ok', today, 12)], NOW), '오늘 9:15 받기 성공 · 달라진 것 12개');
+  assert.equal(runSummary([run('partial', today, 3)], NOW), '오늘 9:15 받기 일부 어제 자료 · 달라진 것 3개');
+  assert.equal(runSummary([run('failed', today, null)], NOW), '오늘 9:15 받기 실패');
+  assert.equal(runSummary([run('ok', yesterday, 5)], NOW), '오늘은 아직 안 받았어요 · 마지막: 12월 16일 9:15 성공');
+  assert.equal(runSummary([run('failed', yesterday, null), run('ok', yesterday - 86_400_000, 1)], NOW),
+    '오늘은 아직 안 받았어요 · 마지막: 12월 16일 9:15 실패');
+  // 한국 자정이 날을 나눠요(UTC 16일 15시 30분 = 한국 17일 0시 30분).
+  assert.equal(runSummary([run('ok', Date.UTC(2026, 11, 16, 15, 30), 0)], NOW), '오늘 0:30 받기 성공 · 달라진 것 0개');
+  assert.equal(runSummary([run('running', NOW - 60_000, null), run('ok', today, 2)], NOW), '받는 중이에요');
+  assert.equal(runSummary([], NOW), '아직 받은 기록이 없어요');
+  assert.equal(runSummary(null, NOW), '아직 받은 기록이 없어요');
+});
+
+test('changeKindOf: 달라진 것 줄의 묶음', () => {
+  assert.equal(changeKindOf({ what: 'sup' }), '공시');
+  assert.equal(changeKindOf({ what: 'dev_price' }), '출고가');
+  assert.equal(changeKindOf({ what: 'dev_add' }), '새 단말');
+  assert.equal(changeKindOf({ what: 'dev_del' }), '빠진 것');
+  assert.equal(changeKindOf({ what: 'plan_del' }), '빠진 것');
+  for (const what of ['plan_add', 'plan_fee', 'sup_fee', 'ins_fee', 'card', 'wired', 'more', 'what']) {
+    assert.equal(changeKindOf({ what }), '그 밖', what);
+  }
 });

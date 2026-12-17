@@ -781,8 +781,44 @@ export function runText(run, nowMs) {
     who: run.by === 'auto' ? '매일 자동' : String(run.by ?? ''),
     result: RUN_RESULT[run.result] || String(run.result ?? ''),
     took,
-    calls: `부름 ${commas(run.calls)} · 실패 ${commas(run.failed_calls)}`,
+    calls: `받기 ${commas(run.calls)} · 실패 ${commas(run.failed_calls)}`,
   };
+}
+
+/** 한국 시각의 날짜 조각 {y, m, d, hh, mm}. */
+function kstParts(ms) {
+  const d = new Date(ms + 9 * 3_600_000);
+  return { y: d.getUTCFullYear(), m: d.getUTCMonth() + 1, d: d.getUTCDate(), hh: d.getUTCHours(), mm: d.getUTCMinutes() };
+}
+
+/** [자료] 맨 위 한 줄: 받는 중 → '받는 중이에요', 마지막으로 끝난 받기가 오늘(한국)이면 '오늘 9:15 받기 성공 ·
+ *  달라진 것 12개'(실패는 달라진 것 없이), 아니면 '오늘은 아직 안 받았어요 · 마지막: 12월 16일 9:15 성공'. */
+export function runSummary(runs, nowMs) {
+  const list = Array.isArray(runs) ? runs : [];
+  if (list.some(r => r.result === 'running')) return '받는 중이에요';
+  const last = list.find(r => r.result !== 'running');
+  if (!last) return '아직 받은 기록이 없어요';
+  const at = kstParts(last.started_at);
+  const now = kstParts(nowMs);
+  const time = `${at.hh}:${String(at.mm).padStart(2, '0')}`;
+  const result = RUN_RESULT[last.result] || String(last.result ?? '');
+  if (at.y === now.y && at.m === now.m && at.d === now.d) {
+    const tail = last.result === 'failed' ? '' : ` · 달라진 것 ${last.changes ?? 0}개`;
+    return `오늘 ${time} 받기 ${result}${tail}`;
+  }
+  return `오늘은 아직 안 받았어요 · 마지막: ${at.m}월 ${at.d}일 ${time} ${result}`;
+}
+
+/** 달라진 것 줄 → 묶음: '공시' · '출고가' · '새 단말' · '빠진 것' · '그 밖'. */
+export function changeKindOf(line) {
+  switch (line && line.what) {
+    case 'sup': return '공시';
+    case 'dev_price': return '출고가';
+    case 'dev_add': return '새 단말';
+    case 'dev_del':
+    case 'plan_del': return '빠진 것';
+    default: return '그 밖';
+  }
 }
 
 const CHANGE_WHAT = {

@@ -4,8 +4,28 @@
 import { api } from './api.js';
 import { h } from './dom.js';
 import {
-  fmtKst, modelText, lookupHash, stocktakeCountsText, stocktakePendingText, extraNowText,
+  fmtKst, modelText, lookupHash, stocktakeCountsText, stocktakePendingText, extraNowText, monthMissingPlaces,
+  unitStateText,
 } from './logic.js';
+
+/** 없는 것의 지금 상태를 한 번에 볼 수 있는 번호 수(번호 찾기 한도와 같아요). */
+const NOW_MAX = 500;
+
+/** 없는 것 번호들의 지금 상태 Map(번호 → 글). 못 읽으면 null이에요. */
+async function nowStates(numbers) {
+  if (!numbers.length) return new Map();
+  try {
+    const r = await api('POST', '/lookup', { numbers: numbers.slice(0, NOW_MAX) });
+    const out = new Map();
+    for (const res of r.results || []) {
+      const units = res.units || [];
+      out.set(res.query, units.length ? units.map(u => unitStateText(u)).join(' · ') : '찾지 못했어요');
+    }
+    return out;
+  } catch {
+    return null;
+  }
+}
 
 const seenText = line => (line.seen ? '찍힘' : '안 찍힘');
 
@@ -51,6 +71,11 @@ async function renderOne(root, ctx, id) {
   }, '번호 찾기');
   const number = line => [line.number, changedTag(line)];
   const pendingText = stocktakePendingText(counts);
+  const states = await nowStates(missing.map(l => l.number));
+  const nowCell = line => (states ? states.get(line.number) ?? '' : '');
+  let missingNote = null;
+  if (states === null && missing.length) missingNote = h('p', { class: 'muted' }, '지금 상태를 읽지 못했어요');
+  else if (missing.length > NOW_MAX) missingNote = h('p', { class: 'muted' }, `앞 ${NOW_MAX}대만 지금 상태를 봤어요`);
   root.append(h('div', {},
     h('h2', {}, stocktakeHead(s), s.test ? h('span', { class: 'tag' }, '시험') : null),
     h('p', { class: 'muted' }, `찍기 시작 ${fmtKst(s.started_at)} · 끝낸 때 ${fmtKst(s.done_at)}`),
@@ -63,10 +88,11 @@ async function renderOne(root, ctx, id) {
       ['모델', line => modelText(line.model)],
       ['상태', line => (line.defect ? '불량' : '재고')],
       ['입고일', line => line.in_date ?? ''],
+      ['지금 상태', nowCell],
       ['', findOne],
-    ], missing.length > 1 ? h('div', { class: 'row' }, h('button', {
+    ], [missingNote, missing.length > 1 ? h('div', { class: 'row' }, h('button', {
       type: 'button', on: { click: () => ctx.go(lookupHash(missing.map(l => l.number))) },
-    }, '모두 번호 찾기')) : null),
+    }, '모두 번호 찾기')) : null]),
     group('확인 대기', s.pending || [], [
       ['번호', number],
       ['모델', line => modelText(line.model)],
@@ -98,10 +124,23 @@ export async function renderStocktakes(root, ctx) {
     await renderOne(root, ctx, ctx.sub);
     return;
   }
-  const r = await api('GET', '/stocktakes');
+  // 위치 목록은 관리자만 읽을 수 있어요. 관리자가 아니거나 못 읽으면 '이번 달 안 한 매장' 줄을 빼요.
+  const admin = ctx.session && ctx.session.role === 'admin';
+  const [r, places] = await Promise.all([
+    api('GET', '/stocktakes'),
+    admin ? api('GET', '/places').catch(() => null) : Promise.resolve(null),
+  ]);
   const list = r.stocktakes || [];
+  let monthLine = null;
+  if (places) {
+    const missing = monthMissingPlaces(places.places || [], list, Date.now());
+    monthLine = missing.length
+      ? h('p', { class: 'notice month-missing' }, `이번 달 조사 안 한 매장: ${missing.join(' · ')}`)
+      : h('p', { class: 'notice ok month-missing' }, '이번 달은 모든 매장에서 조사했어요');
+  }
   root.append(h('div', {},
     h('h2', {}, '재고조사'),
+    monthLine,
     h('p', { class: 'muted' }, '매장에서 앱으로 한 재고조사예요(최근 30일). 누르면 없는 것·남는 것이 나와요.'),
     list.length
       ? h('table', { class: 'stocktakes' },

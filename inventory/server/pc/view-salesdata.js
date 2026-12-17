@@ -2,7 +2,9 @@
 // 마디마다 따로 읽고 따로 다시 그려요(한 마디가 실패해도 나머지는 보여요). 서버 글은 모두 글 마디로만 넣어요.
 import { api } from './api.js';
 import { h, clear, askYes } from './dom.js';
-import { runText, changeText, GRID_COLS, gridRows, gridValue, hideItems, importAdmin } from './logic.js';
+import {
+  runText, runSummary, changeKindOf, changeText, GRID_COLS, gridRows, gridValue, hideItems, importAdmin,
+} from './logic.js';
 import { gridEditor } from './sales-grid.js';
 import { sales, load } from './sales-data.js';
 import { prepare } from './sales-calc.js';
@@ -25,7 +27,7 @@ function section(id, title, draw) {
   return { el: h('section', { class: 'settings sd', id }, h('h2', {}, title), msg, body), body, msg, reload };
 }
 
-/** 받기 기록 표: 줄마다 시작 · 누가 · 결과 · 걸린 시간 · 부름 · 달라진 것, 문제 글은 그 줄 아래 작은 글. */
+/** 받기 기록 표: 줄마다 시작 · 누가 · 결과 · 걸린 시간 · 받기 수 · 달라진 것, 문제 글은 그 줄 아래 작은 글. */
 function runsTable(runs, now) {
   if (!runs.length) return h('p', { class: 'empty' }, '아직 받은 기록이 없어요');
   const rows = [];
@@ -47,7 +49,7 @@ function runsTable(runs, now) {
     }
   }
   return h('table', { class: 'sd-runs' },
-    h('thead', {}, h('tr', {}, ['시작', '누가', '결과', '걸린 시간', '부름', '달라진 것'].map(x => h('th', {}, x)))),
+    h('thead', {}, h('tr', {}, ['시작', '누가', '결과', '걸린 시간', '받기', '달라진 것'].map(x => h('th', {}, x)))),
     h('tbody', {}, rows));
 }
 
@@ -60,6 +62,27 @@ function changesTable(lines) {
       const c = changeText(l);
       return h('tr', {}, h('td', {}, c.car), h('td', {}, c.what), h('td', {}, c.name), h('td', {}, c.text));
     })));
+}
+
+/** 달라진 것의 종류 단추(전체 다음 차례). '그 밖'은 전체에서만 보여요. */
+const CHANGE_KINDS = ['공시', '출고가', '새 단말', '빠진 것'];
+
+/** 종류 단추 줄 + 표. 고른 종류(kind, null = 전체)는 onPick으로 알려 다음 받기에도 지켜요. */
+function changesView(lines, kind, onPick) {
+  const area = h('div', {});
+  const draw = k => {
+    const shown = k ? lines.filter(l => changeKindOf(l) === k) : lines;
+    const button = (label, value) => h('button', {
+      type: 'button', class: value === k ? 'chip on' : 'chip', 'aria-pressed': value === k ? 'true' : 'false',
+      'data-kind': value ?? 'all',
+      on: { click: () => { onPick(value); draw(value); } },
+    }, `${label} ${value ? lines.filter(l => changeKindOf(l) === value).length : lines.length}`);
+    area.replaceChildren(
+      lines.length ? h('div', { class: 'row sd-kinds' }, button('전체', null), CHANGE_KINDS.map(x => button(x, x))) : '',
+      lines.length && !shown.length ? h('p', { class: 'empty' }, '이 종류는 달라진 것이 없어요') : changesTable(shown));
+  };
+  draw(kind);
+  return area;
 }
 
 /** 받기를 고르는 칸의 글. */
@@ -283,6 +306,8 @@ export async function renderSalesData(root, ctx) {
   let pollTimer = null;
   let wasRunning = false;
   let chosenRun = null;
+  let chosenKind = null;
+  const summary = h('p', { class: 'sd-summary' });
 
   const changes = section('sdChanges', '② 달라진 것', async body => {
     const r = await api('GET', '/sales/runs');
@@ -301,7 +326,7 @@ export async function renderSalesData(root, ctx) {
         const c = await api('GET', `/sales/changes?run=${encodeURIComponent(chosenRun)}`);
         if (!table.isConnected) return;
         clear(table);
-        table.append(changesTable(c.lines || []));
+        table.append(changesView(c.lines || [], chosenKind, k => { chosenKind = k; }));
       } catch (e) {
         if (table.isConnected) table.append(h('p', { class: 'error' }, e.message));
       }
@@ -318,6 +343,7 @@ export async function renderSalesData(root, ctx) {
     clearTimeout(pollTimer);
     const r = await api('GET', '/sales/runs');
     const running = r.running !== null && r.running !== undefined;
+    summary.textContent = runSummary(r.runs || [], Date.now());
     if (!r.source_set) {
       body.append(h('p', { class: 'notice' }, '제로노트 주소가 비어 있어서 받지 않아요(관리자가 아래 ③에서 적어요)'));
     }
@@ -354,7 +380,19 @@ export async function renderSalesData(root, ctx) {
     }
   });
 
-  root.append(h('h2', { class: 'sd-title' }, '자료 · 제로노트 받기'), runs.el, changes.el);
+  // 맨 위 바로가기: 누르면 그 마디로 내려가요(주소 '#'은 그대로라 화면을 다시 그리지 않아요).
+  const jumps = h('nav', { class: 'row sd-jumps', 'aria-label': '마디 바로가기' });
+  const addJumps = els => {
+    for (const el of els) {
+      const title = el.querySelector('h2');
+      jumps.append(h('button', {
+        type: 'button', class: 'chip', 'data-jump': el.id,
+        on: { click: () => el.scrollIntoView({ block: 'start' }) },
+      }, title ? title.textContent : el.id));
+    }
+  };
+  addJumps([runs.el, changes.el]);
+  root.append(h('h2', { class: 'sd-title' }, '자료 · 제로노트 받기'), summary, jumps, runs.el, changes.el);
 
   if (admin) {
     const source = section('sdSource', '③ 제로노트 주소', async (body, msg) => {
@@ -384,6 +422,7 @@ export async function renderSalesData(root, ctx) {
         h('p', { class: 'sub' }, '사이트 주소만 적어요. 이 주소는 서버에만 저장돼요. 비우고 저장하면 받기를 꺼요.'));
     });
     const parts = adminSections();
+    addJumps([source.el, ...parts.els]);
     root.append(source.el, h('h2', { class: 'sd-title' }, '관리 값 고치기(관리자)'), ...parts.els);
     await Promise.all([runs.reload(), changes.reload(), source.reload(), parts.reload().catch(e => {
       root.append(h('p', { class: 'error' }, e.message));

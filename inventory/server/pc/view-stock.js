@@ -118,12 +118,13 @@ export async function renderStock(root, ctx) {
       places.map(p => h('th', { class: 'num' }, stockCellText(tby[String(p.place_id)]))),
       h('th', { class: 'num' }, countCell(t.customer_out)),
       h('th', { class: 'num' }, countCell(t.transit)));
-    return h('table', { class: 'stock' },
+    // 합계는 맨 위 줄, 머리 줄은 표 상자 안에서 위에 붙어 있어요(긴 표를 내려도 칸 이름이 보여요).
+    return h('div', { class: 'scroll stock-scroll' }, h('table', { class: 'stock' },
       h('thead', {}, h('tr', {},
         ['모델', '색상', '전체', '불량'].map(x => h('th', {}, x)),
         places.map(p => h('th', {}, p.name)),
         ['고객분출', '이동중'].map(x => h('th', {}, x)))),
-      h('tbody', {}, body, total));
+      h('tbody', {}, total, body)));
   }
 
   supplierSel.addEventListener('change', load);
