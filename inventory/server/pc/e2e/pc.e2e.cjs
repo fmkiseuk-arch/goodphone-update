@@ -176,8 +176,27 @@ async function main() {
     step = '4. 승인 → 화면 틀';
     const deviceId = await server.command('pc pending');
     await server.command(`device approve ${deviceId}`);
-    await page.getByRole('link', { name: '확인 대기', exact: true }).waitFor({ timeout: APPROVE_MS });
+    // 개통실은 왼쪽 메뉴(nav.side)의 [오늘]로 열리고, [확인 대기] 옆 숫자 표시가 1이에요(화면 U1).
+    await page.locator('nav.side a.on[data-tab="today"]').waitFor({ timeout: APPROVE_MS });
     await page.waitForFunction(() => document.title === '(1) 확인 대기', null, { timeout: APPROVE_MS });
+    await page.waitForFunction(() => {
+      const b = document.querySelector('nav.side a[data-tab="pending"] .badge');
+      return b !== null && b.textContent === '1';
+    }, null, { timeout: APPROVE_MS });
+    check((await page.locator('nav.tabs').count()) === 0, '개통실 화면에 위 줄 탭(nav.tabs)이 있어요');
+
+    step = '4-1. 알림 단계: 옮기는 중은 주의(노랑), 시계 틀림은 문제(빨강)';
+    await server.command('mode moving on');
+    await server.command('mode clock_wrong on');
+    await page.reload();
+    await page.locator('.notices .notice.warn').first().waitFor();
+    await page.locator('.notices .notice.bad').first().waitFor();
+    await server.command('mode moving off');
+    await server.command('mode clock_wrong off');
+    await page.reload();
+    await page.locator('nav.side a.on[data-tab="today"]').waitFor();
+    check((await page.locator('.notices .notice').count()) === 0, '알림을 끈 뒤에도 알림 줄이 남아요');
+    await page.getByRole('link', { name: '확인 대기', exact: true }).click();
 
     step = '5. 묶음 보기의 나쁜 글';
     await page.getByText(BAD_SUPPLIER, { exact: true }).click();
@@ -267,7 +286,7 @@ async function main() {
     const long = await openPage(browser, errors, c => c.clock.install());
     await officeLogin(long.page, base);
     await server.command(`device approve ${await server.command('pc pending')}`);
-    await long.page.getByRole('link', { name: '확인 대기', exact: true }).waitFor({ timeout: APPROVE_MS });
+    await long.page.getByRole('link', { name: '확인 대기', exact: true }).click({ timeout: APPROVE_MS });
     await long.page.locator('table.list tbody tr').nth(LONG_LIST - 1).waitFor();
     const y = await long.page.evaluate(() => {
       window.scrollTo(0, document.documentElement.scrollHeight);
@@ -553,7 +572,8 @@ async function main() {
       });
     };
     const wideView = page.viewportSize();
-    for (const [width, cols, aside] of [[1700, 3, 380], [1300, 2, 400], [900, 1, 600]]) {
+    // 개통실은 왼쪽 메뉴(220px)가 있어서 [상담] 칸 수는 화면 넓이가 아니라 본문 넓이로 정해요(화면 U1).
+    for (const [width, cols, aside] of [[1900, 3, 380], [1366, 2, 400], [900, 1, 600]]) {
       const got = await layout(width);
       check(got.cols === cols && got.aside >= aside && got.thLines === 1 && got.labelLines === 1 && got.over === '' && got.cmpFits,
         `${width}px 배치: 칸 ${got.cols}개 · 오른쪽 폭 ${Math.round(got.aside)}px · '통신사' 머리 글 ${got.thLines}줄 · '온라인 신청' ${got.labelLines}줄 · 넘친 판 [${got.over}] · 비교 표 다 보임 ${got.cmpFits}`);

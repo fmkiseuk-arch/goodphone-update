@@ -2,7 +2,7 @@
 
 const PLAIN_ATTRS = new Set([
   'class', 'id', 'type', 'name', 'placeholder', 'title', 'alt', 'for', 'maxlength',
-  'inputmode', 'autocomplete', 'rows', 'aria-label', 'aria-pressed', 'role',
+  'inputmode', 'autocomplete', 'rows', 'aria-label', 'aria-pressed', 'aria-hidden', 'aria-expanded', 'role',
 ]);
 const BOOL_ATTRS = new Set(['disabled', 'checked', 'selected']);
 

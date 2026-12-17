@@ -1,8 +1,9 @@
-// PC 화면의 시작: 세션을 보고 화면 틀(머리 · 알림 줄 · 탭 · 본문) 또는 로그인 화면을 그려요.
-// 틀을 그리면 제목을 바로 한 번 고치고, 그 뒤 30초마다 제목·알림 줄과 (조용할 때) 목록 탭을 새로 그려요.
+// PC 화면의 시작: 세션을 보고 화면 틀(왼쪽 메뉴 · 위 줄 · 알림 줄 · 본문) 또는 로그인 화면을 그려요.
+// 직원은 왼쪽 메뉴 없이 위 줄에 [상담] 링크 하나예요. 틀을 그리면 메뉴 숫자·창 제목을 바로 한 번 고치고,
+// 그 뒤 30초마다 숫자·제목·알림 줄과 (조용할 때) 목록 탭을 새로 그려요.
 import { api } from './api.js';
 import { h, clear } from './dom.js';
-import { titleFor, tabsFor, parseHash, defaultTab, headTitle } from './logic.js';
+import { titleFor, menuFor, tabsFor, parseHash, defaultTab, headTitle, badgeText, noticeLevel } from './logic.js';
 import { VIEWS } from './tabs.js';
 import { renderLogin } from './view-login.js';
 
@@ -10,12 +11,14 @@ const REFRESH_MS = 30_000;
 const LIST_TABS = new Set(['pending', 'confirmed', 'rejected']);
 const root = document.getElementById('app');
 
-// 지금 화면 틀: {session, notices, nav, body, timer, current, gen}. 로그인 화면이면 null. gen은 그리기마다 커요.
+// 지금 화면 틀: {session, notices, links, badges, title, body, timer, current, gen}. 로그인 화면이면 null.
+// links는 메뉴 링크들, badges는 숫자 표시 열쇠('pending'·'cost'·'checks'·'devices') → 그 span. gen은 그리기마다 커요.
 let frame = null;
 
 function stopFrame() {
   if (frame && frame.timer !== null) clearInterval(frame.timer);
   frame = null;
+  root.className = '';
 }
 
 function showLogin() {
@@ -56,30 +59,81 @@ async function logout() {
 
 function drawFrame(session) {
   clear(root);
+  const staff = session.role === 'staff';
   const notices = h('div', { class: 'notices' });
-  const nav = h('nav', { class: 'tabs' });
   const body = h('section', { class: 'view' });
-  root.append(
-    h('header', { class: 'top' },
-      h('h1', {}, headTitle(session.role)),
-      h('span', { class: 'who' }, session.display),
-      h('button', { type: 'button', class: 'logout', on: { click: logout } }, '로그아웃')),
-    notices, nav, body,
-  );
-  frame = { session, notices, nav, body, timer: null, current: { tab: defaultTab(session.role), batchId: null }, gen: 0 };
-  drawNotices(session.notices);
-  for (const t of tabsFor(session.role)) {
-    nav.append(h('a', { href: `#${t.id}`, class: 'tab', 'data-tab': t.id }, t.label));
+  const title = h('h1', {}, headTitle(session.role));
+  const links = [];
+  const badges = new Map();
+  const link = item => {
+    const badge = item.badge ? h('span', { class: 'badge', 'aria-hidden': 'true' }) : null;
+    if (badge) badges.set(item.badge, badge);
+    const a = h('a', { href: `#${item.id}`, class: 'tab', 'data-tab': item.id, on: { click: closeMenu } },
+      h('span', { class: 'label' }, item.label), badge);
+    links.push(a);
+    return a;
+  };
+  const who = h('span', { class: 'who' }, session.display);
+  const out = h('button', { type: 'button', class: 'logout', on: { click: logout } }, '로그아웃');
+  if (staff) {
+    // 직원: 왼쪽 메뉴 없이 위 줄에 [상담] 하나(판매 ① 약속 3-7).
+    const nav = h('nav', { class: 'tabs' }, menuFor('staff').flatMap(g => g.items.map(link)));
+    root.className = 'shell staff';
+    root.append(h('div', { class: 'main' }, h('header', { class: 'top' }, title, nav, who, out), notices, body));
+  } else {
+    const side = h('nav', { class: 'side', 'aria-label': '메뉴' });
+    for (const g of menuFor(session.role)) {
+      if (g.group) side.append(h('p', { class: 'group' }, g.group));
+      for (const item of g.items) side.append(link(item));
+    }
+    const menuBtn = h('button', {
+      type: 'button', class: 'menu-btn', 'aria-label': '메뉴 열기', 'aria-expanded': 'false',
+      on: { click: toggleMenu },
+    }, '☰');
+    const main = h('div', { class: 'main' }, h('header', { class: 'top' }, menuBtn, title, who, out), notices, body);
+    // 좁은 화면에서 메뉴가 열린 채 본문을 누르면 닫아요.
+    main.addEventListener('click', e => {
+      if (root.classList.contains('menu-open') && !menuBtn.contains(e.target)) closeMenu();
+    });
+    root.className = 'shell';
+    root.append(
+      h('aside', { class: 'side' },
+        h('div', { class: 'brand' }, h('span', { class: 'mark', 'aria-hidden': 'true' }, '굳'),
+          h('div', {}, h('span', { class: 'brand-name' }, '굳폰'),
+            h('small', {}, session.role === 'admin' ? '재고 · 관리자' : '재고 · 개통실'))),
+        side),
+      main);
   }
+  frame = {
+    session, notices, links, badges, title, body, timer: null,
+    current: { tab: defaultTab(session.role), batchId: null }, gen: 0,
+  };
+  drawNotices(session.notices);
   route();
-  refreshTitle();
+  refreshCounts();
   frame.timer = setInterval(tick, REFRESH_MS);
 }
 
+/** 좁은 화면(900px 아래)의 메뉴 열고 닫기. */
+function toggleMenu() {
+  const open = !root.classList.contains('menu-open');
+  root.classList.toggle('menu-open', open);
+  const btn = root.querySelector('.menu-btn');
+  if (btn) btn.setAttribute('aria-expanded', String(open));
+}
+
+function closeMenu() {
+  if (!root.classList.contains('menu-open')) return;
+  root.classList.remove('menu-open');
+  const btn = root.querySelector('.menu-btn');
+  if (btn) btn.setAttribute('aria-expanded', 'false');
+}
+
+/** 알림 줄: 일이 멈추는 것은 빨강(bad), 나머지는 노랑(warn)이에요. */
 function drawNotices(list) {
   if (!frame) return;
   clear(frame.notices);
-  for (const n of list || []) frame.notices.append(h('p', { class: 'notice' }, n.message));
+  for (const n of list || []) frame.notices.append(h('p', { class: `notice ${noticeLevel(n.code)}` }, n.message));
 }
 
 function go(hash) {
@@ -97,7 +151,16 @@ function route(refresh = false) {
   const { tab, batchId, sub } = parseHash(location.hash, f.session.role);
   f.current = { tab, batchId };
   const gen = ++f.gen;
-  for (const a of f.nav.children) a.classList.toggle('on', a.dataset.tab === tab);
+  for (const a of f.links) {
+    const on = a.dataset.tab === tab;
+    a.classList.toggle('on', on);
+    if (on) a.setAttribute('aria-current', 'page');
+    else a.removeAttribute('aria-current');
+  }
+  if (f.session.role !== 'staff') {
+    const t = tabsFor(f.session.role).find(x => x.id === tab);
+    f.title.textContent = t ? t.label : headTitle(f.session.role);
+  }
   const host = h('div', { class: 'view-body' });
   if (!refresh) {
     clear(f.body);
@@ -109,7 +172,8 @@ function route(refresh = false) {
     if (refresh) f.body.replaceChildren(host);
     return;
   }
-  const ctx = { session: f.session, tab, batchId, sub, go, refreshTitle };
+  // 화면들은 일을 한 뒤 ctx.refreshTitle()로 메뉴 숫자·창 제목을 바로 고쳐요.
+  const ctx = { session: f.session, tab, batchId, sub, go, refreshTitle: refreshCounts };
   Promise.resolve()
     .then(() => view(host, ctx))
     .then(() => {
@@ -124,23 +188,36 @@ function route(refresh = false) {
     });
 }
 
-/** 제목 = 확인 대기 묶음 수 · 확인할 것 수(확인할 것을 못 읽으면 0으로 봐요). 직원은 늘 '굳폰 상담'이고 서버를 부르지 않아요. */
-async function refreshTitle() {
+/**
+ * 메뉴 숫자(확인 대기 · 원가 대기 · 확인할 것 · 관리자의 승인 기다림)와 창 제목을 한 번에 고쳐요. 네 주소를 같이
+ * 부르고, 읽은 것만 고쳐요(못 읽은 숫자는 그대로 둬요). 창 제목은 확인 대기를 읽었을 때만 고쳐요(확인할 것을 못
+ * 읽으면 0으로 봐요). 직원은 늘 '굳폰 상담'이고 서버를 부르지 않아요.
+ */
+async function refreshCounts() {
   const f = frame;
   if (!f) return;
   if (f.session.role === 'staff') {
     document.title = headTitle('staff');
     return;
   }
-  try {
-    const [r, checks] = await Promise.all([
-      api('GET', '/batches?state=pending'),
-      api('GET', '/checks').catch(() => ({ open_count: 0 })),
-    ]);
-    if (frame === f) document.title = titleFor(r.pending_count, checks.open_count);
-  } catch {
-    // 다음 차례에 다시 해요.
-  }
+  const admin = f.session.role === 'admin';
+  const [pending, cost, checks, devices] = await Promise.allSettled([
+    api('GET', '/batches?state=pending'),
+    api('GET', '/cost-wait'),
+    api('GET', '/checks'),
+    admin ? api('GET', '/devices') : Promise.resolve(null),
+  ]);
+  if (frame !== f) return;
+  const set = (key, n) => {
+    const el = f.badges.get(key);
+    if (el) el.textContent = badgeText(n);
+  };
+  const ok = r => r.status === 'fulfilled' && r.value;
+  if (ok(pending)) set('pending', pending.value.pending_count);
+  if (ok(cost)) set('cost', cost.value.total);
+  if (ok(checks)) set('checks', checks.value.open_count);
+  if (admin && ok(devices)) set('devices', (devices.value.devices || []).filter(d => d.state === 'pending').length);
+  if (ok(pending)) document.title = titleFor(pending.value.pending_count, ok(checks) ? checks.value.open_count : 0);
 }
 
 /** 사람이 무언가를 고치고 있는지: 열린 대화 상자나 커서가 있는 글 칸. */
@@ -156,7 +233,7 @@ function busyEditing() {
 async function tick() {
   const f = frame;
   if (!f) return;
-  await refreshTitle();
+  await refreshCounts();
   let session;
   try {
     session = await api('GET', '/session');
