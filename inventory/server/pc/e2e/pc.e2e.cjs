@@ -859,6 +859,14 @@ async function main() {
     await page.getByRole('button', { name: '견적 문구 복사' }).click();
     await page.waitForFunction(() => /^최근 견적 [1-9]/.test(document.querySelector('details.cs-load > summary').textContent));
     await openLoad(page);
+    // 최근 견적 줄: 위에 이름 · 월 납부, 아래에 때 · [불러오기] · [지우기]가 한 줄(좁은 칸에서도 단추가 따로 떨어지지 않게).
+    const rTop = await page.locator('.cs-recent li').first().evaluate(li => {
+      const top = s => Math.round(li.querySelector(s).getBoundingClientRect().top);
+      const b = [...li.querySelectorAll('button')].map(x => Math.round(x.getBoundingClientRect().top));
+      return { t: top('.t'), n: top('.n'), b };
+    });
+    check(rTop.b.length === 2 && rTop.b[0] === rTop.b[1] && rTop.b[0] > rTop.t && Math.abs(rTop.n - rTop.t) < 4,
+      `최근 견적 줄 모양이 흐트러졌어요 ${JSON.stringify(rTop)}`);
     await page.locator('#favName').fill('시험 즐겨찾기');
     await page.getByRole('button', { name: '즐겨찾기 저장' }).click();
     check((await page.locator('#favMsg').textContent()) === '즐겨찾기 저장 · 시험 즐겨찾기', '즐겨찾기 저장 글이 달라요');

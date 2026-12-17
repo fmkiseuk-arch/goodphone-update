@@ -1230,18 +1230,19 @@ function build(root, ctx, D, banner) {
       recentList.append(h('li', null,
         h('span', { class: 't' }, it.label),
         h('span', { class: 'n' }, `월 ${wonText(it.total)}원`),
-        h('span', { class: 'sub' }, atText(it.at)),
-        h('button', { type: 'button', class: 'ghost', on: { click: () => recentLoad(it) } }, '불러오기'),
-        h('button', {
-          type: 'button',
-          class: 'ghost',
-          on: {
-            click: () => {
-              localStore.write(RECENT_KEY, recentClean(localStore.read(RECENT_KEY)).filter(x => JSON.stringify(x.o) !== sig));
-              recentDraw();
+        h('div', { class: 'cs-recent-b' },
+          h('span', { class: 'sub' }, atText(it.at)),
+          h('button', { type: 'button', class: 'ghost', on: { click: () => recentLoad(it) } }, '불러오기'),
+          h('button', {
+            type: 'button',
+            class: 'ghost',
+            on: {
+              click: () => {
+                localStore.write(RECENT_KEY, recentClean(localStore.read(RECENT_KEY)).filter(x => JSON.stringify(x.o) !== sig));
+                recentDraw();
+              },
             },
-          },
-        }, '지우기')));
+          }, '지우기'))));
     }
     loadSumDraw();
   }
