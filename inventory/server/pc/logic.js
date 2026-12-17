@@ -441,6 +441,26 @@ const MODE_TEXT = {
   clock_wrong: '시계가 틀림',
 };
 const SAC_TEXT = { off: '꺼짐', on: '켜짐', eval: '평가 중', unknown: UNKNOWN };
+const TUNNEL_TEXT = { running: '돌아가요', stopped: '멈춤', missing: '없음', unknown: UNKNOWN };
+const UPDATE_TEXT = {
+  none: '아직 없음',
+  staged: '새 판 받아 둠(다시 켤 때 바뀌어요)',
+  installed: '새 판으로 바꿈',
+  rolled_back: '새 판이 안 돼서 이전 판으로 되돌림',
+  bad_signature: '서명이 맞지 않아 받지 않음',
+  self_test_failed: '새 판 점검 실패',
+  skipped: '이번에는 건너뜀',
+};
+/** 문제(빨강)로 보는 업데이트 결과. */
+const UPDATE_BAD = new Set(['rolled_back', 'bad_signature', 'self_test_failed']);
+/** 남은 디스크가 이보다 적으면 주의(MB). */
+const DISK_LOW_MB = 2048;
+const DAY_MS = 86_400_000;
+
+/** 업데이트 결과 코드 → 쉬운 말(모르는 코드는 '알 수 없음'). */
+export function updateResultText(code) {
+  return UPDATE_TEXT[code] || '알 수 없음';
+}
 
 /** MB 글: null 아직 몰라요, 1024 이상은 GB(소수 한 자리). */
 function mbText(mb) {
@@ -448,13 +468,39 @@ function mbText(mb) {
   return mb >= 1024 ? `${(mb / 1024).toFixed(1)}GB` : `${mb}MB`;
 }
 
-/** 서버 상태(GET /status) → [[이름, 글], …] 13줄. */
+/** 서버 상태 → 가장 급한 것 한 줄 {level, text}. 차례: 모드 → 출퇴근 연결 → 업데이트 실패(문제) → 남은 디스크
+ *  → 전체 백업(실패·하루 넘음) → 스마트 앱 컨트롤(주의) → '서버 정상'. '하루'는 상태의 sent_at(서버 시각) 기준이에요. */
+export function statusSummary(status) {
+  const s = status || {};
+  const door = s.door || {};
+  const update = s.update || {};
+  const backup = s.backup || {};
+  const sac = (s.windows || {}).smart_app_control;
+  if (s.mode !== 'normal') return { level: 'bad', text: `서버 상태: ${MODE_TEXT[s.mode] || UNKNOWN}` };
+  if (door.state !== 'ok') return { level: 'bad', text: '출퇴근 연결이 안 돼요' };
+  if (UPDATE_BAD.has(update.last_result)) {
+    return { level: 'bad', text: `업데이트: ${updateResultText(update.last_result)}` };
+  }
+  if (Number.isFinite(s.disk_free_mb) && s.disk_free_mb < DISK_LOW_MB) {
+    return { level: 'warn', text: `남은 디스크가 적어요 (${mbText(s.disk_free_mb)})` };
+  }
+  if (backup.full_ok === false) return { level: 'warn', text: '마지막 전체 백업이 실패했어요' };
+  if (Number.isFinite(backup.full_at) && Number.isFinite(s.sent_at) && s.sent_at - backup.full_at > DAY_MS) {
+    return { level: 'warn', text: '전체 백업이 하루 넘게 없어요' };
+  }
+  if (sac === 'on' || sac === 'eval') return { level: 'warn', text: `스마트 앱 컨트롤: ${SAC_TEXT[sac]}` };
+  return { level: 'ok', text: '서버 정상' };
+}
+
+/** 서버 상태(GET /status) → [[이름, 글], …] 15줄. */
 export function statusRows(status) {
   const s = status || {};
   const door = s.door || {};
   const backup = s.backup || {};
   const update = s.update || {};
   const windows = s.windows || {};
+  const tunnel = s.cloudflared || {};
+  const drive = s.drive || {};
   let script;
   if (door.needs_redeploy) script = '새 버전으로 다시 배포해 주세요';
   else script = door.code_ver ?? UNKNOWN;
@@ -464,7 +510,11 @@ export function statusRows(status) {
   }
   const updateText = update.last_check_at === null || update.last_check_at === undefined
     ? UNKNOWN
-    : `${fmtKst(update.last_check_at)} · ${update.last_result}`;
+    : `${fmtKst(update.last_check_at)} · ${updateResultText(update.last_result)}`;
+  const tunnelText = `${TUNNEL_TEXT[tunnel.service] || UNKNOWN}${tunnel.version ? ` · ${tunnel.version}` : ''}`;
+  const driveParts = [];
+  if (Number.isFinite(drive.free_mb)) driveParts.push(`${mbText(drive.free_mb)} 남음`);
+  if (Number.isFinite(drive.used_mb)) driveParts.push(`${mbText(drive.used_mb)} 씀`);
   return [
     ['서버 판', s.server_version ?? UNKNOWN],
     ['상태', MODE_TEXT[s.mode] || String(s.mode ?? UNKNOWN)],
@@ -474,9 +524,11 @@ export function statusRows(status) {
     ['사진 크기', mbText(s.photos_size_mb)],
     ['시계 차이', s.clock_offset_ms === null || s.clock_offset_ms === undefined
       ? UNKNOWN : `${Math.round(s.clock_offset_ms / 1000)}초`],
-    ['출퇴근 연결', door.state === 'ok' ? '연결됨' : `안 돼요 (${door.state ?? UNKNOWN})`],
+    ['출퇴근 연결', door.state === 'ok' ? '연결됨' : '안 돼요'],
     ['출퇴근 스크립트', script],
+    ['터널', tunnelText],
     ['마지막 전체 백업', fullBackup],
+    ['드라이브', driveParts.length ? driveParts.join(' · ') : UNKNOWN],
     ['업데이트', updateText],
     ['스마트 앱 컨트롤', SAC_TEXT[windows.smart_app_control] || UNKNOWN],
     ['되살린 서버', s.restored ? `${fmtKst(s.restored.at)}에 되살림` : '아니요'],
@@ -1034,9 +1086,8 @@ export function todayCards(input, role, nowMs) {
   }
   if (input.status === null) failed('status', '서버', '#status');
   else if (input.status !== undefined) {
-    const mode = input.status.mode;
-    if (mode === 'normal') add('status', '서버', '#status', '서버 정상', '', 'ok');
-    else add('status', '서버', '#status', MODE_TEXT[mode] || String(mode ?? '모름'), '서버 상태를 봐 주세요', 'warn');
+    const sum = statusSummary(input.status);
+    add('status', '서버', '#status', sum.text, sum.level === 'ok' ? '' : '서버 상태를 봐 주세요', sum.level);
   }
   if (input.aliases === null) failed('aliases', '짝 없는 매장', '#settings');
   else if (input.aliases !== undefined) {

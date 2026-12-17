@@ -1,7 +1,7 @@
-// 서버 상태(관리자): statusRows를 표로 보여 주고 [지금 업데이트]를 둬요.
+// 서버 상태(관리자): 맨 위에 가장 급한 것 한 줄(statusSummary), statusRows 표, [지금 업데이트].
 import { api } from './api.js';
 import { h, clear, askYes, toast } from './dom.js';
-import { statusRows } from './logic.js';
+import { statusRows, statusSummary } from './logic.js';
 
 /** 서버 상태 화면(VIEWS.status). */
 export async function renderStatus(root, ctx) {
@@ -29,7 +29,9 @@ export async function renderStatus(root, ctx) {
       },
     },
   }, '지금 업데이트');
+  const sum = statusSummary(s);
   root.append(
+    h('p', { class: `notice ${sum.level} status-sum` }, sum.text),
     h('table', { class: 'facts' }, h('tbody', {},
       statusRows(s).map(([k, v]) => h('tr', {}, h('th', {}, k), h('td', {}, v))))),
     h('div', { class: 'row' }, update,

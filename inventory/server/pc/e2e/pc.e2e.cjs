@@ -355,6 +355,16 @@ async function main() {
     await admin.page.getByText('바꿨어요', { exact: true }).last().waitFor();
     await admin.page.locator('tr', { hasText: '거절됨' }).first().waitFor({ state: 'detached' });
     await closeChecked(waiting.context, waiting.page, '승인을 기다리던 브라우저');
+
+    step = '9-3. 서버 상태 맨 위 종합 한 줄(화면 U1)';
+    await admin.page.getByRole('link', { name: '서버 상태', exact: true }).click();
+    const statusSum = admin.page.locator('.view-body > p.status-sum');
+    await statusSum.waitFor();
+    const sumClass = await statusSum.getAttribute('class');
+    check(/\bnotice (ok|warn)\b/.test(sumClass), `서버 상태 맨 위 줄이 ${sumClass}이에요`);
+    check(await admin.page.locator('.view-body > *').first().evaluate(e => e.classList.contains('status-sum')),
+      '종합 줄이 서버 상태 맨 위가 아니에요');
+    await admin.page.locator('table.facts th', { hasText: '터널' }).waitFor();
     await closeChecked(admin.context, admin.page, '관리자');
 
     // 11은 2단계에 더한 단계라 번호가 뒤지만, 화면 전체를 보는 10보다 먼저 해요.

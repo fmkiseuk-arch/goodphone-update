@@ -11,7 +11,7 @@ import {
   lookupHash, stockQuery, stockCellText, countCell, stockModelText, stockUnitsPath,
   moveStateText, moveCountText, resultText, checkKindText, checkCanDone, checkDetailText, checkUnitsText,
   unitButtons, stocktakeCountsText, stocktakePendingText, extraNowText,
-  statusRows, replacesQuestion, linesToList, deviceText, importText, addressText, deviceActions, pendingDevices, waitKindText,
+  statusRows, statusSummary, updateResultText, replacesQuestion, linesToList, deviceText, importText, addressText, deviceActions, pendingDevices, waitKindText,
   runText, changeText, GRID_COLS, gridRows, gridValue, hideItems, importAdmin,
 } from '../logic.js';
 
@@ -300,41 +300,91 @@ const NO_OPS = {
   restored: null,
 };
 
-test('statusRows: 서버 상태 13줄', () => {
+test('statusRows: 서버 상태 15줄', () => {
   const status = {
     ...NO_OPS, server_version: '0.1.0', mode: 'normal', started_at: 1796360703000, disk_free_mb: 120000,
     db_size_mb: 12, photos_size_mb: 0, clock_offset_ms: null,
     door: { state: 'ok', last_ok_at: null, code_ver: '2', needs_redeploy: true }, can_update_now: false,
   };
   const rows = statusRows(status);
-  assert.equal(rows.length, 13);
+  assert.equal(rows.length, 15);
   assert.deepEqual(rows.map(r => r[0]), [
     '서버 판', '상태', '켠 때', '남은 디스크', 'DB 크기', '사진 크기', '시계 차이', '출퇴근 연결', '출퇴근 스크립트',
-    '마지막 전체 백업', '업데이트', '스마트 앱 컨트롤', '되살린 서버',
+    '터널', '마지막 전체 백업', '드라이브', '업데이트', '스마트 앱 컨트롤', '되살린 서버',
   ]);
   for (const want of [
     ['서버 판', '0.1.0'], ['상태', '정상'], ['켠 때', '12-04 14:05'], ['남은 디스크', '117.2GB'], ['DB 크기', '12MB'],
     ['사진 크기', '0MB'], ['시계 차이', '아직 몰라요'], ['출퇴근 연결', '연결됨'],
     ['출퇴근 스크립트', '새 버전으로 다시 배포해 주세요'], ['마지막 전체 백업', '아직 몰라요'], ['업데이트', '아직 몰라요'],
-    ['스마트 앱 컨트롤', '아직 몰라요'], ['되살린 서버', '아니요'],
+    ['스마트 앱 컨트롤', '아직 몰라요'], ['되살린 서버', '아니요'], ['터널', '아직 몰라요'], ['드라이브', '아직 몰라요'],
   ]) {
     assert.ok(rows.some(r => r[0] === want[0] && r[1] === want[1]), `${want[0]}: ${want[1]}`);
   }
   const quota = statusRows({ ...status, door: { ...status.door, state: 'quota', needs_redeploy: false } });
-  assert.ok(quota.some(r => r[0] === '출퇴근 연결' && r[1] === '안 돼요 (quota)'));
+  assert.ok(quota.some(r => r[0] === '출퇴근 연결' && r[1] === '안 돼요'));
   assert.ok(quota.some(r => r[0] === '출퇴근 스크립트' && r[1] === '2'));
   const more = statusRows({
     ...status, mode: 'moving', disk_free_mb: null, clock_offset_ms: -1499,
-    update: { last_check_at: 1796360703000, last_result: 'ok', staged_version: null },
+    update: { last_check_at: 1796360703000, last_result: 'rolled_back', staged_version: null },
     windows: { ...NO_OPS.windows, smart_app_control: 'eval' },
     restored: { at: 1796360703000 },
+    cloudflared: { version: '2026.11.0', service: 'running' },
+    drive: { used_mb: 300, free_mb: 15000 },
   });
   for (const want of [
     ['상태', '옮기는 중(보기만 돼요)'], ['남은 디스크', '아직 몰라요'], ['시계 차이', '-1초'],
-    ['업데이트', '12-04 14:05 · ok'], ['스마트 앱 컨트롤', '평가 중'], ['되살린 서버', '12-04 14:05에 되살림'],
+    ['업데이트', '12-04 14:05 · 새 판이 안 돼서 이전 판으로 되돌림'], ['스마트 앱 컨트롤', '평가 중'],
+    ['되살린 서버', '12-04 14:05에 되살림'], ['터널', '돌아가요 · 2026.11.0'], ['드라이브', '14.6GB 남음 · 300MB 씀'],
   ]) {
     assert.ok(more.some(r => r[0] === want[0] && r[1] === want[1]), `${want[0]}: ${want[1]}`);
   }
+  const cf = svc => statusRows({ ...status, cloudflared: { version: null, service: svc } }).find(r => r[0] === '터널')[1];
+  assert.equal(cf('stopped'), '멈춤');
+  assert.equal(cf('missing'), '없음');
+  assert.equal(cf('unknown'), '아직 몰라요');
+  const drive = statusRows({ ...status, drive: { used_mb: null, free_mb: 512 } }).find(r => r[0] === '드라이브')[1];
+  assert.equal(drive, '512MB 남음');
+});
+
+test('updateResultText: 업데이트 결과 코드 → 쉬운 말', () => {
+  for (const [code, text] of [
+    ['none', '아직 없음'], ['staged', '새 판 받아 둠(다시 켤 때 바뀌어요)'], ['installed', '새 판으로 바꿈'],
+    ['rolled_back', '새 판이 안 돼서 이전 판으로 되돌림'], ['bad_signature', '서명이 맞지 않아 받지 않음'],
+    ['self_test_failed', '새 판 점검 실패'], ['skipped', '이번에는 건너뜀'], ['what', '알 수 없음'], [null, '알 수 없음'],
+  ]) assert.equal(updateResultText(code), text, String(code));
+});
+
+test('statusSummary: 가장 급한 것 한 줄', () => {
+  const T = 1796360703000;
+  const ok = {
+    ...NO_OPS, mode: 'normal', sent_at: T, disk_free_mb: 120000, door: { state: 'ok' },
+    backup: { ...NO_OPS.backup, full_at: T - 3_600_000, full_ok: true },
+    update: { last_check_at: T, last_result: 'installed', staged_version: null },
+    windows: { ...NO_OPS.windows, smart_app_control: 'off' },
+  };
+  assert.deepEqual(statusSummary(ok), { level: 'ok', text: '서버 정상' });
+  assert.deepEqual(statusSummary({ ...ok, mode: 'moving' }), { level: 'bad', text: '서버 상태: 옮기는 중(보기만 돼요)' });
+  // 둘 다 나쁘면 앞 차례(모드)가 이겨요.
+  assert.equal(statusSummary({ ...ok, mode: 'not_active', door: { state: 'quota' } }).text, '서버 상태: 쉬는 서버');
+  assert.deepEqual(statusSummary({ ...ok, door: { state: 'quota' } }), { level: 'bad', text: '출퇴근 연결이 안 돼요' });
+  for (const code of ['rolled_back', 'bad_signature', 'self_test_failed']) {
+    const r = statusSummary({ ...ok, update: { ...ok.update, last_result: code } });
+    assert.deepEqual(r, { level: 'bad', text: `업데이트: ${updateResultText(code)}` });
+  }
+  assert.deepEqual(statusSummary({ ...ok, disk_free_mb: 2047 }), { level: 'warn', text: '남은 디스크가 적어요 (2.0GB)' });
+  assert.equal(statusSummary({ ...ok, disk_free_mb: 2048 }).level, 'ok');
+  assert.equal(statusSummary({ ...ok, disk_free_mb: null }).level, 'ok');
+  assert.deepEqual(statusSummary({ ...ok, backup: { ...ok.backup, full_ok: false } }),
+    { level: 'warn', text: '마지막 전체 백업이 실패했어요' });
+  assert.deepEqual(statusSummary({ ...ok, backup: { ...ok.backup, full_at: T - 86_400_001 } }),
+    { level: 'warn', text: '전체 백업이 하루 넘게 없어요' });
+  assert.equal(statusSummary({ ...ok, backup: { ...ok.backup, full_at: T - 86_400_000 } }).level, 'ok');
+  assert.equal(statusSummary({ ...ok, backup: { ...NO_OPS.backup } }).level, 'ok');
+  assert.deepEqual(statusSummary({ ...ok, windows: { ...ok.windows, smart_app_control: 'on' } }),
+    { level: 'warn', text: '스마트 앱 컨트롤: 켜짐' });
+  assert.deepEqual(statusSummary({ ...ok, windows: { ...ok.windows, smart_app_control: 'eval' } }),
+    { level: 'warn', text: '스마트 앱 컨트롤: 평가 중' });
+  assert.equal(statusSummary(null).level, 'bad');
 });
 
 test('replacesQuestion·linesToList·deviceText·importText·addressText', () => {
@@ -735,7 +785,7 @@ describe('todayCards(화면 U1 [오늘])', () => {
   test('관리자: 승인 기다림 · 서버 · 짝 없는 매장 · 재고조사', () => {
     const i = empty();
     i.devices = { devices: [{ state: 'pending' }, { state: 'approved' }] };
-    i.status = { mode: 'normal' };
+    i.status = { mode: 'normal', door: { state: 'ok' } };
     i.aliases = { aliases: [], unmapped: ['가매장', '나매장'] };
     i.stocktakes = { stocktakes: [{ place: { place_id: 1, name: '가' }, done_at: NOW - 24 * H }] };
     i.places = { places: [{ place_id: 1, name: '가', active: true }, { place_id: 2, name: '나', active: true },
@@ -754,10 +804,14 @@ describe('todayCards(화면 U1 [오늘])', () => {
     assert.equal(card(r, 'stocktakes').go, '#stocktakes');
     i.aliases = { aliases: [], unmapped: [] };
     i.stocktakes = { stocktakes: [] };
-    i.status = { mode: 'moving' };
+    i.status = { mode: 'moving', door: { state: 'ok' } };
     const r2 = todayCards(i, 'admin', NOW);
     assert.deepEqual(r2.cards.map(c => c.id), ['pending', 'cost', 'checks', 'runs', 'devices', 'status']);
-    assert.equal(card(r2, 'status').level, 'warn');
+    assert.equal(card(r2, 'status').level, 'bad');
+    assert.equal(card(r2, 'status').value, '서버 상태: 옮기는 중(보기만 돼요)');
+    assert.equal(card(r2, 'status').sub, '서버 상태를 봐 주세요');
+    i.status = { mode: 'normal', door: { state: 'ok' }, disk_free_mb: 100 };
+    assert.equal(card(todayCards(i, 'admin', NOW), 'status').level, 'warn');
   });
   test('못 읽은 주소의 카드만 읽지 못했어요', () => {
     const i = empty();
