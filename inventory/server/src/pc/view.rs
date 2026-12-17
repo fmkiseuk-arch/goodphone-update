@@ -345,7 +345,7 @@ pub fn confirm_blockers(
     Ok(out)
 }
 
-/// 묶음 보기(약속 2-9) = 목록 줄 + 결제·메모·시각·막는 것·폰(`unit_id` 차례)·기록. 없으면 404.
+/// 묶음 보기(약속 2-9) = 목록 줄 + 결제·메모·시각·막는 것·폰(`unit_id` 차례)·기록·지난 입고가. 없으면 404.
 pub fn batch_view(
     conn: &Connection,
     cfg: &ServerConfig,
@@ -395,10 +395,61 @@ pub fn batch_view(
     );
     map.insert("units".to_string(), Value::Array(units));
     map.insert(
+        "last_costs".to_string(),
+        Value::Array(last_costs(conn, batch_id)?),
+    );
+    map.insert(
         "events".to_string(),
         Value::Array(events_of_batch(conn, batch_id)?),
     );
     Ok(row)
+}
+
+/// 지난 입고가(화면 U3): 그 묶음 폰들의 모델명(색상과 상관없이)마다, 같은 거래처의 다른 묶음에서 입고가가
+/// 있고 확인된 폰(시험·지움·반려 빼고) 가운데 가장 늦게 확인된 것 `{model_name_id, cost, at}`. 모델명 차례이고,
+/// 거래처가 없거나 찾은 것이 없는 모델명은 빠져요.
+fn last_costs(conn: &Connection, batch_id: &str) -> rusqlite::Result<Vec<Value>> {
+    let supplier_id: Option<i64> = conn
+        .query_row(
+            "SELECT supplier_id FROM batches WHERE batch_id = ?1",
+            [batch_id],
+            |r| r.get(0),
+        )
+        .optional()?
+        .flatten();
+    let Some(supplier_id) = supplier_id else {
+        return Ok(Vec::new());
+    };
+    let name_ids: Vec<i64> = {
+        let mut stmt = conn.prepare(
+            "SELECT DISTINCT m.model_name_id FROM units u JOIN models m ON m.model_id = u.model_id
+             WHERE u.batch_id = ?1 AND u.deleted = 0 AND u.state <> 'rejected'
+             ORDER BY m.model_name_id",
+        )?;
+        let rows = stmt.query_map([batch_id], |r| r.get(0))?;
+        rows.collect::<rusqlite::Result<_>>()?
+    };
+    let mut stmt = conn.prepare(
+        "SELECT u.cost, u.confirmed_at FROM units u
+         JOIN models m ON m.model_id = u.model_id
+         JOIN batches b ON b.batch_id = u.batch_id
+         WHERE b.supplier_id = ?1 AND b.batch_id <> ?2 AND b.deleted = 0 AND m.model_name_id = ?3
+           AND u.cost IS NOT NULL AND u.confirmed_at IS NOT NULL AND u.test = 0 AND u.deleted = 0
+           AND u.state <> 'rejected'
+         ORDER BY u.confirmed_at DESC, u.unit_id DESC LIMIT 1",
+    )?;
+    let mut out = Vec::new();
+    for name_id in name_ids {
+        let found = stmt
+            .query_row(params![supplier_id, batch_id, name_id], |r| {
+                Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?))
+            })
+            .optional()?;
+        if let Some((cost, at)) = found {
+            out.push(json!({ "model_name_id": name_id, "cost": cost, "at": at }));
+        }
+    }
+    Ok(out)
 }
 
 /// `EVENT_SELECT`의 한 줄 → 기록 한 줄(약속 2-9).

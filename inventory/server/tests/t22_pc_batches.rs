@@ -48,7 +48,7 @@ const ROW_KEYS: [&str; 20] = [
     "mine",
 ];
 
-const VIEW_EXTRA: [&str; 10] = [
+const VIEW_EXTRA: [&str; 11] = [
     "payment",
     "payment_own",
     "note",
@@ -59,6 +59,7 @@ const VIEW_EXTRA: [&str; 10] = [
     "confirm_blockers",
     "units",
     "events",
+    "last_costs",
 ];
 
 const UNIT_KEYS: [&str; 23] = [
@@ -574,6 +575,112 @@ fn confirmed_filters_and_totals() {
     assert_eq!(get(&format!("&from={edge92}&to={today}")).status, 200);
     let v = office.get("/pc/api/batches?state=pending").json();
     assert!(v.get("totals").is_none());
+}
+
+#[test]
+fn last_costs_per_model_name() {
+    let ts = TestServer::start();
+    let grey = seed_a17(&ts);
+    let black = seed::model(
+        &ts,
+        "SM-A175N_128G",
+        "블랙",
+        Some("128GB"),
+        Some("갤럭시 A17"),
+    );
+    let name_id: i64 = ts.read(|c| {
+        c.query_row(
+            "SELECT model_name_id FROM models WHERE model_id = ?1",
+            [grey],
+            |r| r.get(0),
+        )
+        .unwrap()
+    });
+    let other = seed::supplier(&ts, "다른거래처", None);
+    ts.work_today("김시험", "창동");
+    let token = ts.login("김시험", "0420");
+    let supplier = seed::supplier_id(&ts, "시험거래처");
+    let upload = |units: Vec<Value>| {
+        let batch_id = goodphone_server::ids::new_uuid_v4();
+        let mut b = body::batch(&batch_id, supplier, units);
+        b["registered_at"] = json!(ts.state.clock.now_ms());
+        let r = ts.http().with_token(&token).post("/api/v1/batches", &b);
+        assert_eq!(r.status, 200, "{}", r.code());
+        batch_id
+    };
+    let a = upload(vec![g("0000001")]);
+    let b = upload(vec![g("0000002")]);
+    let d = upload(vec![g("0000003")]);
+    let c = upload(vec![g("0000004")]);
+    let e = upload(vec![g("0000005")]);
+    let confirm = |batch: &str, number: &str, cost: i64| {
+        let now = ts.state.clock.now_ms();
+        ts.write(|tx| arrows::apply(tx, batch, None, Arrow::Confirm, &office_actor(), None, now))
+            .unwrap();
+        ts.write(|tx| {
+            tx.execute(
+                "UPDATE units SET cost = ?2 WHERE number = ?1",
+                params![number, cost],
+            )
+        })
+        .unwrap();
+    };
+    confirm(&a, "0000001", 300_000);
+    ts.clock.add(3_600_000);
+    ts.write(|tx| {
+        tx.execute(
+            "UPDATE units SET model_id = ?1 WHERE number = '0000002'",
+            [black],
+        )
+    })
+    .unwrap();
+    confirm(&b, "0000002", 310_000);
+    ts.clock.add(3_600_000);
+    ts.write(|tx| {
+        tx.execute(
+            "UPDATE batches SET supplier_id = ?2 WHERE batch_id = ?1",
+            params![d, other],
+        )
+    })
+    .unwrap();
+    confirm(&d, "0000003", 999_000);
+    let at_of = |number: &str| -> i64 {
+        ts.read(|c| {
+            c.query_row(
+                "SELECT confirmed_at FROM units WHERE number = ?1",
+                [number],
+                |r| r.get(0),
+            )
+            .unwrap()
+        })
+    };
+    let office = ts.pc_office("박시험");
+    let view = |batch: &str| office.get(&format!("/pc/api/batches/{batch}")).json();
+    assert_eq!(
+        view(&c)["last_costs"],
+        json!([{"model_name_id": name_id, "cost": 310_000, "at": at_of("0000002")}])
+    );
+    // 반려된 폰의 값은 보지 않아요.
+    ts.write(|tx| {
+        tx.execute(
+            "UPDATE units SET state = 'rejected', rejected_reason = '시험' WHERE number = '0000002'",
+            [],
+        )
+    })
+    .unwrap();
+    assert_eq!(
+        view(&c)["last_costs"],
+        json!([{"model_name_id": name_id, "cost": 300_000, "at": at_of("0000001")}])
+    );
+    // 거래처가 없으면 비어 있어요.
+    ts.write(|tx| {
+        tx.execute(
+            "UPDATE batches SET supplier_id = NULL, supplier_name = '모르는곳' WHERE batch_id = ?1",
+            [&e],
+        )
+    })
+    .unwrap();
+    assert_eq!(view(&e)["last_costs"], json!([]));
 }
 
 #[test]

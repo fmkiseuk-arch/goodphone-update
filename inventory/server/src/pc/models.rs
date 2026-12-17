@@ -12,7 +12,7 @@ use crate::St;
 use axum::body::Body;
 use axum::extract::rejection::QueryRejection;
 use axum::extract::{Path, Query, State};
-use rusqlite::{params, Connection, OptionalExtension, Transaction};
+use rusqlite::{params, params_from_iter, Connection, OptionalExtension, Transaction};
 use serde_json::{json, Map, Value};
 use std::collections::HashMap;
 
@@ -91,8 +91,8 @@ const FILL_FROM: &str = "
     WHERE m.model_name_id = ?1 AND u.state <> 'rejected' AND u.cost IS NULL AND u.test = 0
       AND u.deleted = 0 AND s.cost_rule = 'release_price'";
 
-/// `GET /pc/api/models?q=`: `q`가 없거나 비었으면 전부, 아니면 모델명·펫네임·색상에 `q`가 든 모델명 줄
-/// (`model_name` 차례).
+/// `GET /pc/api/models?q=`: `q`가 없거나 비었으면 전부, 아니면 `q`의 낱말이 모두 모델명·펫네임·용량·색상
+/// 어딘가에 든 모델명 줄(`model_name` 차례, `search`).
 pub async fn list(
     _g: OfficeGet,
     State(st): State<St>,
@@ -118,18 +118,32 @@ fn like_escape(q: &str) -> String {
     out
 }
 
+/// 모델 찾기에서 보는 낱말 수(앞에서부터, 화면 U3).
+const SEARCH_WORDS: usize = 8;
+
+/// `q`를 빈칸으로 나눈 낱말(앞 `SEARCH_WORDS`개)이 모두 모델명·펫네임·용량·(어느) 색상 가운데 하나에 든
+/// 모델명 줄. 낱말이 없으면 전부예요.
 fn search(conn: &Connection, q: &str) -> rusqlite::Result<Vec<Value>> {
+    let words: Vec<String> = q
+        .split_whitespace()
+        .take(SEARCH_WORDS)
+        .map(like_escape)
+        .collect();
+    let mut sql = String::from("SELECT n.model_name_id FROM model_names n WHERE n.deleted = 0");
+    for _ in &words {
+        sql.push_str(
+            " AND (n.model_name LIKE '%' || ? || '%' ESCAPE '\\'
+               OR n.pet_name LIKE '%' || ? || '%' ESCAPE '\\'
+               OR n.capacity LIKE '%' || ? || '%' ESCAPE '\\'
+               OR EXISTS(SELECT 1 FROM models m WHERE m.model_name_id = n.model_name_id
+                         AND m.deleted = 0 AND m.colour LIKE '%' || ? || '%' ESCAPE '\\'))",
+        );
+    }
+    sql.push_str(" ORDER BY n.model_name");
+    let args: Vec<&String> = words.iter().flat_map(|w| [w, w, w, w]).collect();
     let ids: Vec<i64> = {
-        let mut stmt = conn.prepare(
-            "SELECT n.model_name_id FROM model_names n
-             WHERE n.deleted = 0 AND (?1 = ''
-                OR n.model_name LIKE '%' || ?2 || '%' ESCAPE '\\'
-                OR n.pet_name LIKE '%' || ?2 || '%' ESCAPE '\\'
-                OR EXISTS(SELECT 1 FROM models m WHERE m.model_name_id = n.model_name_id
-                          AND m.deleted = 0 AND m.colour LIKE '%' || ?2 || '%' ESCAPE '\\'))
-             ORDER BY n.model_name",
-        )?;
-        let rows = stmt.query_map(params![q, like_escape(q)], |r| r.get(0))?;
+        let mut stmt = conn.prepare(&sql)?;
+        let rows = stmt.query_map(params_from_iter(args), |r| r.get(0))?;
         rows.collect::<rusqlite::Result<_>>()?
     };
     let mut out = Vec::with_capacity(ids.len());

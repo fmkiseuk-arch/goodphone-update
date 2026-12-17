@@ -110,6 +110,34 @@ fn model_table_search() {
 }
 
 #[test]
+fn model_search_words() {
+    let ts = TestServer::start();
+    seed::model(
+        &ts,
+        "SM-A175N_128G",
+        "그레이",
+        Some("128GB"),
+        Some("갤럭시 A17"),
+    );
+    seed::model(
+        &ts,
+        "SM-A175N_128G",
+        "블랙",
+        Some("128GB"),
+        Some("갤럭시 A17"),
+    );
+    seed::model(&ts, "UIP17-256-NP", "화이트", Some("256GB"), None);
+    let h = ts.pc_office("박시험");
+    let find = |q: &str| names(&h.get(&format!("/pc/api/models?q={}", enc(q))).json());
+    // 빈칸으로 나눈 낱말이 모두 모델명·펫네임·용량·색상 어딘가에 들어 있어야 해요.
+    assert_eq!(find("갤럭시 블랙"), ["SM-A175N_128G"]);
+    assert_eq!(find("a17 128"), ["SM-A175N_128G"]);
+    assert!(find("갤럭시 화이트").is_empty());
+    assert_eq!(find("uip17  화이트"), ["UIP17-256-NP"]);
+    assert_eq!(find("256gb"), ["UIP17-256-NP"]);
+}
+
+#[test]
 fn model_name_create_and_patch() {
     let ts = TestServer::start();
     let h = ts.pc_office("박시험");

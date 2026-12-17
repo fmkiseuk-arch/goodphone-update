@@ -532,7 +532,7 @@ GET /api/v1/batches/recent
 | `POST units/{unit_id}/remove` | `office`·`admin` | [빼기] `{reason}` → 그 폰만 `rejected`(`pending`일 때만) | 6-2 |
 | `PATCH units/{unit_id}` | `office`·`admin` | 한 대 고치기: `carrier`·`defect`·`note`·`cost`·`payment`. `pending`·`stock`일 때 돼요(확인한 뒤에도, 6-3·7장). `cost`에 숫자를 넣으면 사람이 넣은 값이 되고(`cost_auto: false`), `null`을 넣으면 입고가를 지워요(재고면 원가 대기). `payment`에 값을 넣으면 그 폰만의 결제가 되고(`payment_own: true`), `null`을 넣으면 다시 묶음의 결제를 따라가요(2-9) | 6-2, 6-3, 7 |
 | `POST units/{unit_id}/model` | `office`·`admin` | [이름 붙이기](2-11) | 6-3 |
-| `GET models?q=` | `office`·`admin` | 모델 표·찾기(모델명·펫네임·색상 일부. `q`가 없으면 전부) → `{model_names[{model_name_id, model_name, pet_name, capacity, kind, release_price, colours[{model_id, colour}]}]}` | 6-3 |
+| `GET models?q=` | `office`·`admin` | 모델 표·찾기(모델명·펫네임·색상 일부. `q`가 없으면 전부. **[화면 U3]** 빈칸으로 나눈 낱말 모두(앞 8개)가 모델명·펫네임·용량·색상 어딘가에 들어 있어야 해요) → `{model_names[{model_name_id, model_name, pet_name, capacity, kind, release_price, colours[{model_id, colour}]}]}` | 6-3 |
 | `POST model-names` · `PATCH model-names/{id}` | `office`·`admin` | 모델명 줄 `{model_name, pet_name, capacity, kind, release_price}`(`model_name`·`kind`는 꼭 있어야 하고 `pet_name`·`capacity`·`release_price`는 값이 없어도 돼요). 출고가를 넣은 응답에는 `cost_wait_fill`(채울 수 있는 대수)이 와요 | 6-3, 7 |
 | `POST model-names/{id}/fill-cost` | `office`·`admin` | 그 모델의 원가 대기 폰(거래처가 `release_price`인 것)에 출고가를 넣어요 → `{updated}` | 7 |
 | `POST models` | `office`·`admin` | 색상 더하기 `{model_name_id, colour}` | 6-3 |
@@ -584,7 +584,8 @@ POST /pc/api/login  {"as":"office","name":"박시험","pin":"123456"}     또는
  "pk_done_at":null,"pk_done_by":null,"mine":false}
 // 묶음 보기 = 목록 한 줄 + 아래
 {"payment":"여신","payment_own":false,"note":null,"place_reason":null,"received_at":1796360703000,"clock_offset_ms":-1200,"app_version":"0.1.0",
- "confirm_blockers":["model_missing","carrier_unknown"],"units":[ …폰… ],"events":[ …기록… ]}
+ "confirm_blockers":["model_missing","carrier_unknown"],"units":[ …폰… ],"events":[ …기록… ],
+ "last_costs":[{"model_name_id":7,"cost":300000,"at":1796274298800}]}
 // 폰
 {"unit_id":101,"brand":"samsung","number":"0000001","state":"pending","place_id":3,"read":"auto","original_number":null,
  "model":{"model_id":7,"model_name_id":2,"model_name":"SM-A175N_128G","pet_name":"갤럭시 A17","colour":"그레이","capacity":"128GB","kind":"휴대폰","release_price":319000},
@@ -605,6 +606,7 @@ POST /pc/api/login  {"as":"office","name":"박시험","pin":"123456"}     또는
 - `cost_auto`는 그 입고가가 출고가에서 저절로 들어간 값인지예요. [확인]과 `fill-cost`가 넣으면 참, 사람이 넣으면(`PATCH units`, 원가 대기의 넣기·붙여넣기) 거짓, 입고가가 없으면 거짓이에요. `cost_set` 기록의 `data.auto`는 그 바뀜을 규칙이 했는지예요: [확인]·`fill-cost`가 넣었거나 거래처 바꿈이 지웠으면(2-7. `after`는 `null`, `reason`은 `거래처 바꿈`) 참이고, 사람이 넣거나 지웠으면 거짓이에요. 거래처 바꿈으로 지운 기록의 `actor`는 거래처를 바꾼 사람이에요.
 - `confirmed`·`rejected`는 `{by, at, reason}`이고 가장 최근의 확인·반려예요(없으면 `null`). 목록 줄에도 있어서 [최근 확인]·[최근 반려] 탭이 누가·언제를 보여 주고 그 `at`으로 줄을 세워요(2-7).
 - `pk_done_at`·`pk_done_by`는 개통실이 그 묶음을 폰클에 넣었다는 표시예요(없으면 `null`, 2-7 `pk-done`). `mine`은 보는 사람이 `office`이고 그 묶음을 직접 등록했을 때 참이에요(관리자는 늘 거짓). [다음 묶음]과 '내 묶음' 표시에 써요 **[화면 U3]**.
+- 묶음 보기의 `last_costs[{model_name_id, cost, at}]`는 지난 입고가예요 **[화면 U3]**. 그 묶음 폰(반려 빼고)의 모델명(색상과 상관없이)마다, 같은 거래처의 다른 묶음에서 입고가가 있고 확인된 폰(시험·지움·반려 빼고) 가운데 가장 늦게 확인된 것 하나(`at` = 그 폰의 확인 시각)예요. 모델명 차례이고, 거래처가 없거나 찾은 것이 없으면 그 모델명은 빠져요(비면 `[]`).
 
 ### 2-10. [확인] (6-2, 7)
 `POST /pc/api/batches/{batch_id}/confirm` `{}` → `{"state":"confirmed","stock_count":2,"cost_wait_count":1}`
