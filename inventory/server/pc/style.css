@@ -337,6 +337,20 @@ button.toggle.on { background: var(--blue); border-color: var(--blue); color: #f
 .cs-load[open] > summary::after { content: "접기"; }
 .cs-load-b { display: grid; gap: 12px; margin-top: 8px; }
 .cs-load .cs-fav { border: 0; border-radius: 0; padding: 0; }
+/* [손님 보기]: 손님 쪽으로 돌려 보여 주는 큰 글씨 화면(화면 U2) */
+.cs-show { position: fixed; inset: 0; z-index: 50; background: #fff; display: grid; place-items: center; padding: 24px 16px; overflow-y: auto; }
+.cs-show-in { width: min(640px, 100%); display: grid; gap: 10px; text-align: center; }
+.cs-show h2 { margin: 0; font-size: 32px; line-height: 1.25; word-break: keep-all; }
+.cs-show-sub { margin: 0; color: var(--muted); font-size: 18px; word-break: keep-all; }
+.cs-show-l { margin: 16px 0 0; font-size: 18px; font-weight: 600; }
+.cs-show-big { margin: 0; font-size: 48px; font-weight: 800; line-height: 1.1; color: var(--primary); font-variant-numeric: tabular-nums; }
+.cs-show ul { list-style: none; margin: 8px 0 0; padding: 0; display: grid; gap: 6px; font-size: 20px; word-break: keep-all; }
+.cs-show button { justify-self: center; margin-top: 20px; min-width: 160px; padding: 12px 24px; font-size: 18px; }
+@media (max-width: 600px) {
+  .cs-show h2 { font-size: 24px; }
+  .cs-show-big { font-size: 40px; }
+  .cs-show ul { font-size: 17px; }
+}
 .cs-favrow { display: flex; gap: 6px; }
 .cs-favrow input { flex: 1; min-width: 0; }
 .cs-favs { list-style: none; padding: 0; margin: 6px 0; }

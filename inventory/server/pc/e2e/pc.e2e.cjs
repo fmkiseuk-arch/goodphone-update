@@ -653,6 +653,27 @@ async function main() {
     await devq.pressSequentially('시험');
     await page.locator('.cs-list .cs-list-item').first().click();
     await opts.first().waitFor();
+    // 화면 U2: [손님 보기] — 큰 글씨 화면(띠와 같은 큰 금액 · 단말 이름). Esc·[닫기]로 닫고 초점은 [손님 보기]로 돌아가요.
+    const showBtn = page.locator('.cs-bar').getByRole('button', { name: '손님 보기' });
+    const show = page.locator('.cs-show');
+    await showBtn.click();
+    await show.waitFor();
+    check((await show.getAttribute('role')) === 'dialog' && (await show.getAttribute('aria-modal')) === 'true',
+      '손님 보기가 대화 창(role=dialog · aria-modal)이 아니에요');
+    const bigTxt = await show.locator('.cs-show-big').textContent();
+    check(bigTxt === (await page.locator('.cs-bar-v').textContent()), `손님 보기 큰 금액 '${bigTxt}'이 띠 금액과 달라요`);
+    const showTitle = await show.locator('h2').textContent();
+    const devName = await page.locator('#csResult .dev').first().textContent();
+    check(showTitle === devName, `손님 보기 제목 '${showTitle}'이 단말 '${devName}'이 아니에요`);
+    check(await page.evaluate(() => document.activeElement.textContent === '닫기'), '손님 보기를 열었는데 초점이 [닫기]가 아니에요');
+    await page.keyboard.press('Tab');
+    check(await page.evaluate(() => !!document.activeElement.closest('.cs-show')), '손님 보기에서 Tab을 누르니 초점이 뒤 화면으로 나갔어요');
+    await page.keyboard.press('Escape');
+    await show.waitFor({ state: 'detached' });
+    check(await page.evaluate(() => document.activeElement.textContent === '손님 보기'), 'Esc로 닫았는데 초점이 [손님 보기]가 아니에요');
+    await showBtn.click();
+    await show.getByRole('button', { name: '닫기' }).click();
+    await show.waitFor({ state: 'detached' });
     await page.getByRole('button', { name: '새 상담' }).click();
     await page.locator('#csResult .cs-empty').waitFor();
     check((await devq.inputValue()) === '', `새 상담인데 단말 칸이 '${await devq.inputValue()}'예요`);
@@ -804,9 +825,13 @@ async function main() {
     const devBefore = await devq.inputValue();
     const planBefore = await page.locator('#plan').inputValue();
     const optBefore = await page.locator('#csResult .cs-opt').textContent();
+    // 손님 보기를 연 채 새 자료가 들어오면 다시 그려서 닫혀요(옛 금액을 손님에게 보이지 않게).
+    await page.locator('.cs-bar').getByRole('button', { name: '손님 보기' }).click();
+    await page.locator('.cs-show').waitFor();
     await server.command('sales bump SKT 1234500');
-    await page.locator('.cs-head').getByRole('button', { name: '다시 확인' }).click();
+    await page.locator('.cs-head').getByRole('button', { name: '다시 확인' }).dispatchEvent('click');
     await page.locator('.cs-banner').waitFor();
+    check((await page.locator('.cs-show').count()) === 0, '새 자료가 들어왔는데 손님 보기가 그대로예요');
     check((await page.locator('.cs-banner').textContent()).includes('새 자료가 들어왔어요'), '새 자료 띠 글이 달라요');
     // 화면 U2: 받기에서 바뀐 것이 있으면 머리에 접어 둬요(누르면 줄이 보여요).
     const chgSum = page.locator('.cs-head details.cs-chg > summary');

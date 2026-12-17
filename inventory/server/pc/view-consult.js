@@ -47,6 +47,7 @@ import {
   cartDrop,
   cartTotal,
   cartText,
+  showView,
 } from './consult-extra.js';
 
 /** 상담 상태: 모듈 안에 둬서 다른 탭에 갔다 와도 이어져요. 새로 고침(F5)하면 새 상담이에요. */
@@ -66,6 +67,13 @@ function closeList() {
     openList = null;
   }
 }
+/** 열린 [손님 보기]를 닫는 함수(한 번에 하나). Esc는 단말 목록 닫기보다 먼저(잡는 단계) 받아요. */
+let showClose = null;
+document.addEventListener('keydown', e => {
+  if (e.key !== 'Escape' || !showClose || !document.querySelector('.cs-show')) return;
+  e.stopPropagation();
+  showClose();
+}, true);
 document.addEventListener('keydown', e => {
   if (e.key === 'Escape') closeList();
 });
@@ -830,8 +838,41 @@ function build(root, ctx, D, banner) {
       },
     },
   }, '담기');
+  const showBtn = h('button', { type: 'button', class: 'ghost', on: { click: () => showOpen() } }, '손님 보기');
   const bar = h('div', { class: 'cs-bar', role: 'group', 'aria-label': '월 납부' },
-    barMain, h('div', { class: 'cs-bar-b' }, copyBtn, cartBtn, barStatus));
+    barMain, h('div', { class: 'cs-bar-b' }, copyBtn, cartBtn, showBtn, barStatus));
+
+  // ---------- [손님 보기](화면 U2): 화면을 손님 쪽으로 돌려 보여 주는 큰 글씨 ----------
+  /** 지금 견적을 화면 가득 크게 보여요. Esc·[닫기]로 닫고 초점은 [손님 보기]로. 새 자료가 오면 판을 다시 그려 없어져요. */
+  function showOpen() {
+    if (!lastQW || root.querySelector('.cs-show')) return;
+    const v = showView(S, lastQW);
+    const closeBtn = h('button', { type: 'button' }, '닫기');
+    const box = h('div', { class: 'cs-show', role: 'dialog', 'aria-modal': 'true', 'aria-label': '손님 보기' },
+      h('div', { class: 'cs-show-in' },
+        h('h2', null, v.title),
+        h('p', { class: 'cs-show-sub' }, v.sub),
+        h('p', { class: 'cs-show-l' }, v.label),
+        h('p', { class: 'cs-show-big' }, `${wonText(v.big)}원`),
+        h('ul', null, v.lines.map(x => h('li', null, x))),
+        closeBtn));
+    const close = () => {
+      box.remove();
+      showClose = null;
+      if (showBtn.isConnected) showBtn.focus();
+    };
+    closeBtn.addEventListener('click', close);
+    // 단추가 [닫기] 하나라 Tab은 그 자리에 머물러요(뒤 화면으로 초점이 새지 않게).
+    box.addEventListener('keydown', e => {
+      if (e.key === 'Tab') {
+        e.preventDefault();
+        closeBtn.focus();
+      }
+    });
+    showClose = close;
+    root.append(box);
+    closeBtn.focus();
+  }
   /** [견적 문구 복사]·[담기]의 글(현금이면 ①·②에 현금가). */
   function copyText() {
     return estimateClip(estimateCash(calc.estimateText(D, S, lastQW), lastQW, S.mode));
