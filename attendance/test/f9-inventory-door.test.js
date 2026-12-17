@@ -1116,6 +1116,7 @@ const ALERTS = [
   ['not_active', '재고 서버가 아닌 PC가 연결하고 있어요. 새 PC를 설치하는 중이 아니면 확인해 주세요', 2, false, []],
   ['admin_locked', '재고용 관리자 비밀번호를 1시간에 10번 넘게 틀려서 1시간 동안 막았어요', 3, false, []],
   ['sales_fail', '판매 자료: 오늘 제로노트 자료를 못 받았어요. 어제 자료로 상담해요.', 1, true, []],
+  ['device_wait', '재고: 새 기기가 승인을 기다려요({name})', 10, true, ['name']],
 ];
 const NEXT_DAY = T0 + 10 * 3600000 + 60000; // 2026-12-05 00:01(한국)
 
@@ -1130,8 +1131,8 @@ test('alert: 글은 입구가 code로 만들어요', () => {
   assert.equal(invTexts(g)[1], '재고 서버 PC의 디스크가 1500MB밖에 안 남았어요. (코드: disk_low)');
 });
 
-test('alert: 열다섯 코드의 글과 상한이 약속 표 그대로예요', () => {
-  assert.equal(ALERTS.length, 15);
+test('alert: 열여섯 코드의 글과 상한이 약속 표 그대로예요', () => {
+  assert.equal(ALERTS.length, 16);
   const g = world(); tgOn(g);
   assert.deepEqual(Object.keys(g.gs.INV_ALERT_).sort(), ALERTS.map((a) => a[0]).sort());
   const fill = (t) => t.replace('{name}', '김시험').replace('{n}', '7');
@@ -1190,6 +1191,20 @@ test('alert: 칸이 빠지거나 규칙에 안 맞으면 bad_request이고 안 �
   bad({ code: 'login_fail_name', name: '김시험' });
   for (const n of [-1, 100000, 1.5, '3', undefined]) bad({ code: 'login_fail_all', n });
   assert.equal(g.tg.sent.length, 0);
+});
+
+test('alert: device_wait은 명단 이름만, 하루 10번(화면 U5)', () => {
+  const g = world(); tgOn(g);
+  for (const name of ['관리자', '누군가', undefined]) {
+    assert.equal(post(g, 'alert', { code: 'device_wait', name }).code, 'bad_request', String(name));
+  }
+  for (let i = 0; i < 10; i++) assert.equal(post(g, 'alert', { code: 'device_wait', name: i % 2 ? '박시험' : '김시험' }).sent, true, String(i));
+  assert.equal(post(g, 'alert', { code: 'device_wait', name: '이시험' }).sent, false, '하루 상한은 이름을 가리지 않아요');
+  assert.equal(invTexts(g).length, 10);
+  assert.equal(invTexts(g)[0], '재고: 새 기기가 승인을 기다려요(김시험) (코드: device_wait)');
+  g.setNow(NEXT_DAY);
+  assert.equal(post(g, 'alert', { code: 'device_wait', name: '이시험' }).sent, true);
+  assert.equal(invTexts(g)[10], '재고: 새 기기가 승인을 기다려요(이시험) (코드: device_wait)');
 });
 
 test('alert: new_browser의 name은 명단 이름이나 관리자', () => {

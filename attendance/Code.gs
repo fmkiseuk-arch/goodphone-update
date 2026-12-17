@@ -7053,6 +7053,7 @@ var INV_ALERT_ = {
   not_active: { t: '재고 서버가 아닌 PC가 연결하고 있어요. 새 PC를 설치하는 중이 아니면 확인해 주세요', cap: 2, srv: false, need: [] },
   admin_locked: { t: '재고용 관리자 비밀번호를 1시간에 10번 넘게 틀려서 1시간 동안 막았어요', cap: 3, srv: false, need: [] },
   sales_fail: { t: '판매 자료: 오늘 제로노트 자료를 못 받았어요. 어제 자료로 상담해요.', cap: 1, srv: true, need: [] },
+  device_wait: { t: '재고: 새 기기가 승인을 기다려요({name})', cap: 10, srv: true, need: ['name'] }, // 화면 U5: 새 가게 폰·PC 브라우저가 승인 대기에 들어감
 };
 
 /**
