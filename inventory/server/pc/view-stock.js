@@ -72,7 +72,7 @@ export async function renderStock(root, ctx) {
     unitsArea.append(
       h('h3', {}, `${[m.model, m.colour].filter(Boolean).join(' · ')} · ${title} ${units.length}대`),
       units.length
-        ? h('table', { class: 'stock-unit-list' },
+        ? h('div', { class: 'scroll' }, h('table', { class: 'stock-unit-list' },
           h('thead', {}, h('tr', {}, ['번호', '상태', '위치', '모델', ''].map(t => h('th', {}, t)))),
           h('tbody', {}, units.map(u => {
             const from = names.get(u.place_id) ?? '';
@@ -82,7 +82,7 @@ export async function renderStock(root, ctx) {
               h('td', {}, from),
               h('td', {}, modelText(u.model)),
               h('td', {}, h('button', { type: 'button', on: { click: () => ctx.go(lookupHash([u.number])) } }, '번호 찾기')));
-          })))
+          }))))
         : h('p', { class: 'empty' }, '번호가 없어요'),
       h('div', { class: 'row' },
         h('button', { type: 'button', on: { click: () => ctx.go(lookupHash(units.map(u => u.number))) } },

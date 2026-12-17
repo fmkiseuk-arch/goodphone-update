@@ -130,7 +130,7 @@ async function drawPlaces(body, reload) {
     await reload();
   };
   body.append(
-    h('table', {}, h('thead', {}, h('tr', {}, ['이름', '순서', '쓰기', ''].map(t => h('th', {}, t)))), h('tbody', {}, rows)),
+    h('div', { class: 'scroll' }, h('table', {}, h('thead', {}, h('tr', {}, ['이름', '순서', '쓰기', ''].map(t => h('th', {}, t)))), h('tbody', {}, rows))),
     h('button', { type: 'button', on: { click: create } }, '새 위치'));
 }
 
@@ -168,7 +168,7 @@ async function drawAliases(body, reload) {
       h('td', {}, store), h('td', {}, picker(store, null)), h('td', { class: 'muted' }, '짝 없음'))),
   ];
   body.append(rows.length
-    ? h('table', {}, h('thead', {}, h('tr', {}, ['출퇴근 매장', '재고 위치', ''].map(t => h('th', {}, t)))), h('tbody', {}, rows))
+    ? h('div', { class: 'scroll' }, h('table', {}, h('thead', {}, h('tr', {}, ['출퇴근 매장', '재고 위치', ''].map(t => h('th', {}, t)))), h('tbody', {}, rows)))
     : h('p', { class: 'empty' }, '맞출 매장이 없어요'));
 }
 

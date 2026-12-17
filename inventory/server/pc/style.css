@@ -70,6 +70,8 @@ input, select, textarea {
   color: var(--ink);
 }
 textarea { width: 100%; }
+/* 폰 너비에서도 칸이 화면 밖으로 나가지 않아요(화면 U1). */
+input, select, textarea { max-width: 100%; }
 label { display: block; margin: 10px 0 4px; color: var(--muted); }
 
 table { border-collapse: collapse; width: 100%; margin: 8px 0; background: #fff; font-size: 14px; }
@@ -194,7 +196,7 @@ ul.events li { margin: 2px 0; }
 .lookup-unit { border: 1px solid var(--line); border-radius: 8px; padding: 8px 12px; margin: 8px 0; }
 table.facts th { width: 120px; }
 .app-model { color: var(--muted); }
-dialog.naming { min-width: 560px; }
+dialog.naming { min-width: min(560px, 92vw); }
 
 /* 표 화면과 관리자 화면 */
 table.models input[type="text"] { width: 100%; min-width: 80px; }
@@ -363,7 +365,7 @@ table.sd-chg td:last-child { white-space: normal; }
 table.sd-runs tr.sd-bad td.sd-res { color: var(--warn-ink); font-weight: 600; }
 table.sd-runs tr.sd-prob td { border-bottom: 1px solid var(--line); padding-top: 0; color: var(--muted); font-size: 13px; }
 .sd-chgbox { max-height: 60vh; overflow-y: auto; }
-#sdBase { min-width: 320px; }
+#sdBase { min-width: min(320px, 100%); }
 .sd-now { font-family: ui-monospace, Consolas, monospace; word-break: break-all; }
 .grid-wrap { overflow: auto; max-height: 70vh; }
 table.grid { width: auto; min-width: 100%; }

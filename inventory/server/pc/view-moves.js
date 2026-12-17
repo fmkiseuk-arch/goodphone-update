@@ -86,14 +86,14 @@ async function renderMove(root, ctx, moveId) {
     h('h2', {}, moveHead(m)),
     h('p', {}, `${moveCountText(m)} · ${moveMarks(m)}`),
     m.note ? h('p', {}, `비고: ${m.note}`) : null,
-    h('table', { class: 'move-units' },
+    h('div', { class: 'scroll' }, h('table', { class: 'move-units' },
       h('thead', {}, h('tr', {}, ['번호', '모델', '결과', '결과 때', ''].map(t => h('th', {}, t)))),
       h('tbody', {}, units.map(u => h('tr', {},
         h('td', { class: 'number' }, u.number),
         h('td', {}, modelText(u.model)),
         h('td', {}, resultText(u.result)),
         h('td', {}, u.result_at ? fmtKst(u.result_at) : ''),
-        h('td', {}, h('button', { type: 'button', on: { click: () => ctx.go(lookupHash([u.number])) } }, '번호 찾기')))))),
+        h('td', {}, h('button', { type: 'button', on: { click: () => ctx.go(lookupHash([u.number])) } }, '번호 찾기'))))))),
     h('div', { class: 'row' },
       units.length ? h('button', {
         type: 'button', on: { click: () => ctx.go(lookupHash(units.map(u => u.number))) },
@@ -149,7 +149,7 @@ export async function renderMoves(root, ctx) {
         loadMoves();
       }),
       list.length
-        ? h('table', { class: 'moves' },
+        ? h('div', { class: 'scroll' }, h('table', { class: 'moves' },
           h('thead', {}, h('tr', {}, ['', '보낸 곳→받을 곳', '보낸 때', '보낸 사람', '대수', '상태', '비고', ''].map(t => h('th', {}, t)))),
           h('tbody', {}, list.map(m => h('tr', {},
             h('td', {}, m.phoneclick ?? ''),
@@ -161,7 +161,7 @@ export async function renderMoves(root, ctx) {
             h('td', {}, m.note ?? ''),
             h('td', {}, h('button', {
               type: 'button', on: { click: () => ctx.go(`#moves/${encodeURIComponent(m.move_id)}`) },
-            }, '보기'))))))
+            }, '보기')))))))
         : h('p', { class: 'empty' }, movesDone ? '최근 14일에 끝난 이동이 없어요' : '이동중인 폰이 없어요')));
   }
 

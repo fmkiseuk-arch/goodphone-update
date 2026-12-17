@@ -79,9 +79,9 @@ export async function renderSuppliers(root, ctx) {
   root.append(
     h('div', { class: 'row' }, h('button', { type: 'button', class: 'primary', on: { click: create } }, '새 거래처')),
     suppliers.length
-      ? h('table', { class: 'suppliers' },
+      ? h('div', { class: 'scroll' }, h('table', { class: 'suppliers' },
         h('thead', {}, h('tr', {},
           ['이름', '입고가 정하는 법', '기본 결제', '기본 통신사', '쓰기', ''].map(t => h('th', {}, t)))),
-        h('tbody', {}, rows))
+        h('tbody', {}, rows)))
       : h('p', { class: 'empty' }, '거래처가 없어요'));
 }

@@ -104,9 +104,9 @@ export async function renderModels(root, ctx) {
           h('div', {}, h('button', { type: 'button', on: { click: addColour } }, '색상 더하기'))),
         h('td', {}, h('button', { type: 'button', class: 'primary', on: { click: save } }, '저장')));
     });
-    table.append(h('table', { class: 'models' },
+    table.append(h('div', { class: 'scroll' }, h('table', { class: 'models' },
       h('thead', {}, h('tr', {}, ['모델명', '펫네임', '용량', '종류', '출고가', '색상', ''].map(t => h('th', {}, t)))),
-      h('tbody', {}, rows)));
+      h('tbody', {}, rows))));
   }
 
   // 새 모델명.

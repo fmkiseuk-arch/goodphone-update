@@ -48,9 +48,9 @@ function runsTable(runs, now) {
       rows.push(h('tr', { class: 'sd-prob' }, td));
     }
   }
-  return h('table', { class: 'sd-runs' },
+  return h('div', { class: 'scroll' }, h('table', { class: 'sd-runs' },
     h('thead', {}, h('tr', {}, ['시작', '누가', '결과', '걸린 시간', '받기', '달라진 것'].map(x => h('th', {}, x)))),
-    h('tbody', {}, rows));
+    h('tbody', {}, rows)));
 }
 
 /** 달라진 것 표: 통신사 · 종류 · 이름 · 내용. */

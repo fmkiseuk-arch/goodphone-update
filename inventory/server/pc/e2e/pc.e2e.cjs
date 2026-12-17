@@ -849,6 +849,34 @@ async function main() {
     check((await addsGrid.first().getByLabel('이름', { exact: true }).inputValue()) === '파일 부가', '파일로 넣은 부가가 표에 없어요');
     check((await sa.page.locator('#app .error').count()) === 0, '관리 값 화면에 오류 글이 보여요');
     await shot(sa.page, 'salesdata-admin', 1400);
+
+    step = '18-1. 390px 폰 너비: 관리자 탭 15개 모두 가로 밀림 없음 · [☰] 메뉴(화면 U1)';
+    // tabsFor('admin')의 id 15개(메뉴가 바뀌면 여기도 같이 고쳐요).
+    const ADMIN_TAB_IDS = ['today', 'consult', 'pending', 'confirmed', 'rejected', 'cost', 'stock', 'moves', 'stocktakes',
+      'lookup', 'models', 'suppliers', 'salesdata', 'status', 'settings'];
+    await sa.page.setViewportSize({ width: 390, height: 800 });
+    const wideTabs = [];
+    for (const tab of ADMIN_TAB_IDS) {
+      await sa.page.evaluate(t => { location.hash = `#${t}`; }, tab);
+      await sa.page.locator(`nav.side a.on[data-tab="${tab}"]`).waitFor({ state: 'attached' });
+      await sa.page.waitForFunction(() => {
+        const v = document.querySelector('section.view .view-body');
+        return v !== null && v.childElementCount > 0;
+      });
+      await sa.page.waitForLoadState('networkidle');
+      const over = await sa.page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+      if (over > 1) {
+        await shot(sa.page, `narrow-${tab}`, 390);
+        wideTabs.push(`${tab}(+${over}px)`);
+      }
+    }
+    check(wideTabs.length === 0, `390px에서 가로로 밀리는 탭: ${wideTabs.join(', ')}`);
+    await sa.page.locator('button.menu-btn').click();
+    await sa.page.locator('aside.side').waitFor({ state: 'visible' });
+    await sa.page.locator('nav.side a[data-tab="stock"]').click();
+    await sa.page.locator('aside.side').waitFor({ state: 'hidden' });
+    await sa.page.locator('nav.side a.on[data-tab="stock"]').waitFor({ state: 'attached' });
+    await sa.page.setViewportSize({ width: 1280, height: 800 });
     await closeChecked(sa.context, sa.page, '관리 값 관리자');
 
     step = '12. staff login: 직원은 승인 뒤 [상담] 탭 하나';

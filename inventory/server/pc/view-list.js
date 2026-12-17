@@ -38,8 +38,8 @@ export async function renderList(root, ctx) {
     return h('tr', { class: 'click', on: { click: () => ctx.go(`#batch/${b.batch_id}`) } },
       cells.map(c => h('td', {}, c)));
   });
-  root.append(h('table', { class: 'list' },
+  root.append(h('div', { class: 'scroll' }, h('table', { class: 'list' },
     h('thead', {}, h('tr', {}, head.map(t => h('th', {}, t)))),
-    h('tbody', {}, body)));
+    h('tbody', {}, body))));
   ctx.refreshTitle();
 }
