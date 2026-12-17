@@ -464,7 +464,8 @@
     fake['plugin:boxscan|pending_result'] = () => ({ live: scan([galaxy, phone({ number: '0000002', raw: 'SMA175AA00000026' })], 'tok-crash'), import: null, unreadable: 0 });
   }
   if (CASE === 'shared') {
-    fake.inv_status = () => status({ me: sharedMe, work_line: '공용 폰' });
+    // 화면 U4: 이 폰에서 로그인한 최근 이름(최근 것부터).
+    fake.inv_status = () => status({ me: sharedMe, work_line: '공용 폰', recent_names: ['김시험', `${BAD}이시험`] });
     fake.inv_me = () => sharedMe;
     fake.inv_login = ({ batchId }) => ({ state: 'ok', me: { ...sharedMe, person, session: { ...session, scope: 'batch', batch_id: batchId } } });
     const registered = fake.inv_register;
@@ -569,7 +570,8 @@
       supplier: null, registered_at: null, at: 0, models: '갤럭시 A17 블랙 1', received_at: null, by: '김시험', answer: null, ...o,
     });
     fake.inv_outbox = () => [
-      actionRow({ batch_id: 'a-1', action: 'sell', title: '판매(개통) 1대', state: 'sending', retrying: true, late: true,
+      // 12/16 14:30(한국 시각)에 한 판매
+      actionRow({ batch_id: 'a-1', action: 'sell', title: '판매(개통) 1대', state: 'sending', retrying: true, late: true, at: Date.UTC(2026, 11, 16, 5, 30),
         fix: { code: 'action_blocked', message: `${BAD}늦게 왔어요`, late: true, units: [], field: null, store: null } }),
       actionRow({ batch_id: 'a-2', action: 'send', title: `보내기 1대 → ${BAD}다산`, state: 'sending', behind: true }),
       actionRow({ batch_id: 'a-3', action: 'customer_out', title: '고객분출 1대', state: 'passed', actions: [], maybe_on_pc: false }),
@@ -604,6 +606,11 @@
   }
   if (CASE === 'waiting') {
     fake.inv_status = () => status({ signed_in: false, me: null, work_line: '', waiting: true });
+  }
+  if (CASE === 'wait-rejected') {
+    // 다시 켰는데 관리자가 이 기기를 거절했어요: 기다림이 끝나요.
+    fake.inv_status = () => status({ signed_in: false, me: null, work_line: '', waiting: true });
+    fake.inv_login_wait = () => reject({ code: 'device_rejected', message: '이 기기는 승인되지 않았어요', retry_after_s: null });
   }
 
   window.__fakeStatus = status;

@@ -1,6 +1,7 @@
 // 로그인 화면과 공용 폰의 이름·비밀번호 시트(askPerson). 실패하면 그 글을 보이고 비밀번호 칸을 비워요. 저절로 다시 보내지 않아요.
+// 관리자 승인을 기다리는 동안은 이름·비밀번호 칸을 숨기고 어디서 승인하는지 보여요(화면 U4).
 import { call } from './api.js';
-import { $, say, show } from './dom.js';
+import { $, fill, h, say, show } from './dom.js';
 
 export const WAITING = '로그인하는 중이에요. 같은 매장 폰이 같이 로그인하면 차례로 해서 1분까지 걸릴 수 있어요.';
 const WAIT_EVERY_MS = 30_000;
@@ -14,9 +15,16 @@ export function failText(e) {
 let app = null;
 let waitTimer = null;
 
+/** 기다리는 중이면 칸과 [로그인]을 숨기고 승인 안내를, 아니면 그 반대를 보여요. */
+function setWaiting(on) {
+  $('login-fields').hidden = on;
+  $('login-approve').hidden = !on;
+}
+
 function stopWaiting() {
   if (waitTimer) clearInterval(waitTimer);
   waitTimer = null;
+  setWaiting(false);
 }
 
 /** 기다림을 끝내는 답(대기표가 없음·기기 거절·대기표가 끝남). 연결 끊김·알아볼 수 없는 답·바쁨 같은 것은 글만 보이고 계속 물어요. */
@@ -48,6 +56,7 @@ async function askOnce() {
 /** 관리자 승인 기다리기: 30초마다 물어요. */
 function startWaiting() {
   stopWaiting();
+  setWaiting(true);
   waitTimer = setInterval(askOnce, WAIT_EVERY_MS);
 }
 
@@ -111,6 +120,29 @@ export function initLogin(a) {
     if (e.key === 'Enter') submit();
   });
   $('btn-login-stage0').addEventListener('click', () => app.toStage0());
+  // 기다림을 그만두고 다른 이름으로 로그인해요(칸이 다시 보여요).
+  $('btn-login-other').addEventListener('click', () => {
+    stopWaiting();
+    say($('login-msg'), '');
+    $('login-name').focus();
+  });
+}
+
+/** 이 폰에서 로그인한 최근 이름 단추: 누르면 이름 칸만 채우고 비밀번호 칸으로 가요(비밀번호는 비워 둬요). */
+function recentNames() {
+  const box = $('person-recent');
+  const names = (app && app.status && Array.isArray(app.status.recent_names) ? app.status.recent_names : [])
+    .filter((n) => typeof n === 'string' && n);
+  fill(box, names.map((n) => h('button', {
+    class: 'chip',
+    type: 'button',
+    onclick: () => {
+      $('person-name').value = n;
+      $('person-pin').value = '';
+      $('person-pin').focus();
+    },
+  }, n)));
+  box.hidden = names.length === 0;
 }
 
 const PERSON_TEXT = '이 입고를 [등록]할 사람의 이름과 비밀번호를 넣어 주세요';
@@ -127,6 +159,7 @@ export function askPerson(batchId, text = PERSON_TEXT) {
   const cancel = $('btn-person-cancel');
   $('person-name').value = '';
   $('person-pin').value = '';
+  recentNames();
   say(msg, '');
   sheet.hidden = false;
   return new Promise((resolve) => {

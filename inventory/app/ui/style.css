@@ -76,6 +76,8 @@ button {
 button.big { display: block; width: 100%; padding: 18px; font-size: 20px; font-weight: 600; }
 button.primary { background: var(--primary); color: var(--primary-text); border-color: var(--primary); }
 button.primary:active { background: var(--primary-press); border-color: var(--primary-press); }
+/* 되돌릴 수 없는 일(안 보낸 것 버리기): 빨강(화면 U4) */
+button.danger { background: var(--bad-bg); color: var(--bad); border-color: var(--bad); font-weight: 600; }
 
 .summary { margin-bottom: 14px; }
 .count { font-size: 26px; font-weight: 700; }
@@ -197,6 +199,10 @@ main > button.link.back, #btn-back-2, #btn-inv-back { margin: 0 0 4px; }
 .work-line { margin: 0 0 16px; font-size: 18px; font-weight: 600; word-break: keep-all; overflow-wrap: anywhere; }
 .row-buttons { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin: 8px 0 12px; }
 .row-buttons button { padding: 12px 6px; word-break: keep-all; }
+/* 승인 기다림: 안내와 [다른 이름으로 로그인](화면 U4) */
+#login-approve { margin: 0 0 12px; }
+#login-approve button.link { margin: 0; }
+#person-recent { margin: 0 0 10px; }
 #login-msg, #person-msg, #register-msg, #address-msg { margin: 0 0 12px; word-break: keep-all; overflow-wrap: anywhere; }
 .msg-error { color: var(--error); }
 .msg-wait { color: var(--muted); }
@@ -218,6 +224,7 @@ main > button.link.back, #btn-back-2, #btn-inv-back { margin: 0 0 4px; }
 .row-card .buttons { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
 .row-card .buttons button { padding: 8px 10px; font-size: 15px; }
 .row-card .error { margin-top: 4px; }
+.row-card .row-models { margin-top: 2px; color: var(--ink); }
 /* 아래에서 올라오는 시트(공용 폰 이름·비밀번호, 두 번 확인) */
 .sheet { position: fixed; inset: 0; background: rgba(23, 32, 46, 0.45); display: flex; align-items: flex-end; justify-content: center; z-index: 10; }
 .sheet-box { width: 100%; max-width: 560px; background: var(--card); border-radius: 16px 16px 0 0; padding: 18px 16px max(18px, env(safe-area-inset-bottom)); }

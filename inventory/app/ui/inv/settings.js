@@ -1,4 +1,4 @@
-// 설정: 서버 주소(글 칸 또는 [QR 찍기]) · 로그인한 이름 · [로그아웃](안 보낸 입고가 있으면 두 번 확인) · 판 번호 · 다시 보낸 영수증.
+// 설정: 서버 주소(글 칸 또는 [QR 찍기]) · 로그인한 이름 · [로그아웃](안 보낸 입고·판매·이동이 있으면 빨간 단추 + 두 번 확인) · 판 번호 · 다시 보낸 영수증.
 import { call, scanner } from './api.js';
 import { $, confirmTwice, say, show, when } from './dom.js';
 
@@ -66,7 +66,11 @@ async function logout(confirms) {
     await app.loggedOut();
   } catch (e) {
     say(msg, e.message);
-    $('btn-logout-force').hidden = e.code !== 'unsent';
+    const force = $('btn-logout-force');
+    force.hidden = e.code !== 'unsent';
+    // 버릴 것 수: 입고 + 판매·이동 + 읽지 못한 입고(두 번 확인하면 모두 지워요).
+    const n = (Number(e.unsent) || 0) + (Number(e.actions) || 0) + (Number(e.unreadable) || 0);
+    force.textContent = `안 보낸 입고·판매·이동 ${n}건을 버려요`;
   }
 }
 

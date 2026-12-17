@@ -102,10 +102,17 @@
   <main id="inv-login" hidden>
     <h1>굳폰 재고</h1>
     <p class="lead">출퇴근 앱의 이름과 비밀번호로 로그인해요.</p>
-    <label class="field">이름<input id="login-name" autocomplete="off" maxlength="60"></label>
-    <label class="field">비밀번호<input id="login-pin" type="password" inputmode="numeric" autocomplete="off" maxlength="20"></label>
-    <button id="btn-login" class="big primary">로그인</button>
+    <!-- 관리자 승인을 기다리는 동안 이 칸들은 숨기고 #login-approve를 보여요(화면 U4). -->
+    <div id="login-fields">
+      <label class="field">이름<input id="login-name" autocomplete="off" maxlength="60"></label>
+      <label class="field">비밀번호<input id="login-pin" type="password" inputmode="numeric" autocomplete="off" maxlength="20"></label>
+      <button id="btn-login" class="big primary">로그인</button>
+    </div>
     <p id="login-msg" class="small" hidden></p>
+    <div id="login-approve" hidden>
+      <p class="notice">PC [설정 → 기기 승인]에서 승인해 주세요</p>
+      <button id="btn-login-other" class="link">다른 이름으로 로그인</button>
+    </div>
     <button id="btn-login-stage0" class="big">그냥 찍기(0단계 시험)</button>
   </main>
 
@@ -303,7 +310,7 @@
       <div><span class="k">로그인</span> <span id="set-name"></span></div>
       <button id="btn-logout">로그아웃</button>
       <p id="logout-msg" class="error small" hidden></p>
-      <button id="btn-logout-force" hidden>그래도 로그아웃(입고를 버려요)</button>
+      <button id="btn-logout-force" class="danger" hidden>안 보낸 입고·판매·이동을 버려요</button>
     </div>
     <div class="card">
       <div><span class="k">시험</span> <span class="small muted">0단계(서버 없이 찍어 보기)</span></div>
@@ -318,6 +325,8 @@
   <div id="person-sheet" class="sheet" hidden>
     <div class="sheet-box">
       <p class="sheet-text">이 입고를 [등록]할 사람의 이름과 비밀번호를 넣어 주세요</p>
+      <!-- 이 폰에서 로그인한 최근 이름(누르면 이름 칸만 채워요) -->
+      <div id="person-recent" class="chips" hidden></div>
       <label class="field">이름<input id="person-name" autocomplete="off" maxlength="60"></label>
       <label class="field">비밀번호<input id="person-pin" type="password" inputmode="numeric" autocomplete="off" maxlength="20"></label>
       <p id="person-msg" class="small" hidden></p>

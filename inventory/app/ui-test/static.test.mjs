@@ -207,7 +207,9 @@ test('stage2_guide_buttons_exist: 안내서의 **[단추]**는 화면 글에 그
   assert.ok(labels.length > 30, `단추가 너무 적어요: ${labels.length}`);
   for (const label of labels) {
     for (const part of label.split('→').map((x) => x.trim())) {
-      assert.ok(screens.includes(part), `화면에 없는 단추: [${label}]`);
+      // 안내의 'n건'은 화면 코드에서 수가 들어가는 자리(`${n}건`)예요(화면 U4 강제 로그아웃 단추).
+      const coded = part.replace(/(^|\s)n(?=건)/g, '$1${n}');
+      assert.ok(screens.includes(part) || (coded !== part && screens.includes(coded)), `화면에 없는 단추: [${label}]`);
     }
   }
 });
@@ -286,9 +288,13 @@ test('stage2_guide_review: 최종 검토(2D) — 업데이트 때·우리 매장
   // I4: [확인]을 막는 것은 거래처·모델·통신사(원가는 막지 않아요).
   assert.ok(read('server/src/pc/view.rs').includes('`model_missing` · `carrier_unknown`'), '막는 것');
   assert.ok(!guide.includes('원가·통신사를 똑같이') && guide.includes('모델·통신사가 비어 있으면'), 'I4');
-  // I5: [그래도 로그아웃]은 판매·이동도 버려요. 앱 확인 글도 그렇게 말해요.
-  assert.ok(guide.includes('**[그래도 로그아웃(입고를 버려요)]**은 누르지 마세요') && guide.includes('판매·이동도 사라져요'), 'I5 안내');
-  assert.ok(read('app/ui/inv/settings.js').includes('보내지 않은 입고·판매·이동을 모두 버리고 로그아웃해요'), 'I5 앱');
+  // I5: 강제 로그아웃은 판매·이동도 버려요. 앱 확인 글도 그렇게 말해요.
+  // 화면 U4: 단추 글은 '안 보낸 입고·판매·이동 n건을 버려요'(앱 settings.js와 안내 줄이 같아요).
+  assert.ok(guide.includes('**[안 보낸 입고·판매·이동 n건을 버려요]**는 누르지 마세요') && guide.includes('판매·이동도 사라져요'), 'I5 안내');
+  assert.ok(!guide.includes('그래도 로그아웃(입고를 버려요)'), 'I5 안내: 옛 단추 글');
+  const settingsJs = read('app/ui/inv/settings.js');
+  assert.ok(settingsJs.includes('보내지 않은 입고·판매·이동을 모두 버리고 로그아웃해요'), 'I5 앱');
+  assert.ok(settingsJs.includes('안 보낸 입고·판매·이동') && settingsJs.includes('건을 버려요'), 'I5 앱 단추 글');
 });
 
 test('stage2_guide_clean: 지어낸 주소만, 긴 숫자·설치 금지 말 없음', () => {

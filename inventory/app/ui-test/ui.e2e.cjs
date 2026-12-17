@@ -415,7 +415,13 @@ async function main() {
     const sheet = page.locator('#person-sheet');
     await sheet.waitFor({ state: 'visible' });
     check((await sheet.textContent()).includes('이 입고를 [등록]할 사람의 이름과 비밀번호를 넣어 주세요'), '시트 글이 달라요');
-    await sheet.getByLabel('이름', { exact: true }).fill('김시험');
+    // 화면 U4: 최근 이름 단추 — 누르면 이름 칸만 채우고 비밀번호 칸으로 가요(비밀번호는 비어 있어요).
+    const recent = sheet.locator('#person-recent button');
+    check(JSON.stringify(await recent.allTextContents()) === JSON.stringify(['김시험', `${BAD}이시험`]), `최근 이름 단추: ${JSON.stringify(await recent.allTextContents())}`);
+    await recent.first().click();
+    check((await page.locator('#person-name').inputValue()) === '김시험', '최근 이름 단추가 이름 칸을 채우지 않았어요');
+    check((await page.locator('#person-pin').inputValue()) === '', '최근 이름 단추가 비밀번호 칸을 채웠어요');
+    check(await page.evaluate(() => document.activeElement && document.activeElement.id === 'person-pin'), '최근 이름 단추 뒤에 비밀번호 칸으로 가지 않았어요');
     await sheet.getByLabel('비밀번호', { exact: true }).fill('0420');
     await sheet.getByRole('button', { name: '확인', exact: true }).click();
     await visible('inv-intake1');
@@ -523,7 +529,10 @@ async function main() {
     await button('로그아웃').click();
     await page.getByText('아직 안 보낸 입고 2건이 있어요').waitFor();
     const confirm = page.locator('#confirm-sheet');
-    await button('그래도 로그아웃(입고를 버려요)').click();
+    // 화면 U4: 단추 글이 버릴 수를 말하고 빨강이에요.
+    const force = button('안 보낸 입고·판매·이동 2건을 버려요');
+    check((await force.getAttribute('class') || '').includes('danger'), '강제 로그아웃 단추가 빨강이 아니에요');
+    await force.click();
     // 판매·이동도 같이 사라져요(2D 최종 검토 I5): 확인 글이 입고만 말하지 않아요.
     await confirm.getByText('보내지 않은 입고·판매·이동을 모두 버리고 로그아웃해요').waitFor({ timeout: 3000 });
     await confirm.getByRole('button', { name: '확인', exact: true }).click();
@@ -532,7 +541,7 @@ async function main() {
     await confirm.waitFor({ state: 'hidden' });
     const twice = async () => (await calls()).filter((c) => c.name === 'inv_logout' && c.args.confirms === 2).length;
     check((await twice()) === 0, '한 번만 확인했는데 로그아웃했어요');
-    await button('그래도 로그아웃(입고를 버려요)').click();
+    await force.click();
     await confirm.getByRole('button', { name: '확인', exact: true }).click();
     await confirm.locator('[data-step="2"]').waitFor();
     await confirm.getByRole('button', { name: '확인', exact: true }).click();
@@ -756,6 +765,10 @@ async function main() {
     await page.getByText('앞의 일이 끝나면 보내요').waitFor();
     await page.getByText(`보내기 1대 → ${BAD}다산`).waitFor();
     const actCards = page.locator('#outbox-list article.row-card');
+    // 화면 U4: 줄 시각은 그 일을 한 때(at), 둘째 줄은 모델.
+    const saleCard = actCards.filter({ hasText: '판매(개통) 1대' });
+    check((await saleCard.locator('.row-when').textContent()) === '12/16 14:30 · 김시험', `판매 줄 시각: ${await saleCard.locator('.row-when').textContent()}`);
+    check((await saleCard.locator('.row-models').textContent()) === '갤럭시 A17 블랙 1', `판매 줄 모델: ${await saleCard.locator('.row-models').textContent()}`);
     const passedCard = actCards.filter({ hasText: '개통실로 넘겼어요' });
     check((await passedCard.count()) === 1 && (await passedCard.getAttribute('class')).includes('passed'), '넘긴 일이 회색 줄로 없어요');
     check((await passedCard.getByRole('button').count()) === 0, '넘긴 일에 단추가 있어요');
@@ -1276,6 +1289,10 @@ async function main() {
     await page.locator('#login-pin').fill('0420');
     await button('로그인').click();
     await page.getByText('관리자 승인을 기다리고 있어요').waitFor();
+    // 화면 U4: 기다리는 동안 이름·비밀번호·[로그인]을 숨기고 어디서 승인하는지 보여요.
+    check(await page.locator('#login-name').isHidden(), '기다리는 동안 이름 칸이 보여요');
+    check(await page.locator('#btn-login').isHidden(), '기다리는 동안 [로그인]이 보여요');
+    await page.getByText('PC [설정 → 기기 승인]에서 승인해 주세요').waitFor();
     const waits = (n) => page.waitForFunction((k) => window.__calls.filter((c) => c.name === 'inv_login_wait').length >= k, n, { timeout: 5000 }).catch(() => {});
     await page.clock.fastForward(30_000);
     await waits(1);
@@ -1294,6 +1311,23 @@ async function main() {
     check((await count('inv_login_wait')) >= 1, '다시 켠 뒤 승인을 묻지 않았어요');
     check((await count('inv_login')) === 0, '비밀번호로 다시 로그인했어요');
     await page.getByText('관리자 승인을 기다리고 있어요').waitFor();
+    check(await page.locator('#login-name').isHidden(), '다시 켠 뒤 기다리는데 이름 칸이 보여요');
+    await page.getByText('PC [설정 → 기기 승인]에서 승인해 주세요').waitFor();
+    // 기다림을 그만두고 다른 이름으로 로그인할 수 있어요(칸이 다시 보이고 더 묻지 않아요).
+    await button('다른 이름으로 로그인').click();
+    check(await page.locator('#login-name').isVisible(), '[다른 이름으로 로그인] 뒤에 이름 칸이 안 보여요');
+    const waitsBefore = await count('inv_login_wait');
+    await page.clock.fastForward(60_000);
+    check((await count('inv_login_wait')) === waitsBefore, '[다른 이름으로 로그인] 뒤에도 승인을 물어요');
+    await clean(step);
+
+    step = '13b. 승인 기다림이 끝나면(거절) 이름·비밀번호 칸이 다시 보여요';
+    await open('wait-rejected');
+    await visible('inv-login');
+    await page.getByText('이 기기는 승인되지 않았어요').waitFor();
+    check(await page.locator('#login-name').isVisible(), '기다림이 끝났는데 이름 칸이 안 보여요');
+    check(await page.locator('#btn-login').isVisible(), '기다림이 끝났는데 [로그인]이 안 보여요');
+    check(await page.locator('#login-approve').isHidden(), '기다림이 끝났는데 승인 안내가 보여요');
     await clean(step);
 
     step = '11. 끝';

@@ -152,7 +152,9 @@ function rowCard(row, status) {
   }
   return h('article', { class: 'card row-card' },
     h('div', { class: 'title' }, action ? row.title || '' : `${row.supplier || '거래처 모름'} · ${row.units}대`),
-    h('div', { class: 'small muted' }, [when(row.registered_at), row.by].filter(Boolean).join(' · ')),
+    // 시각은 그 일을 한 때(at: 판매·이동은 한 때, 입고는 등록한 때), 둘째 줄은 모델(화면 U4).
+    h('div', { class: 'small muted row-when' }, [when(row.at ?? row.registered_at), row.by].filter(Boolean).join(' · ')),
+    row.models ? h('div', { class: 'small row-models' }, row.models) : null,
     lines,
     h('div', { class: 'row-buttons' }, actionButtons(row, box, msgEl), login),
     box,
