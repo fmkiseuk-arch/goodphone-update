@@ -2,3 +2,5 @@
 //! 몸을 검사하고, 장부 줄을 만들어 잠가 저장한 뒤, 출퇴근 입구로 '굳폰' 탭에 한 줄을 넣어요.
 
 pub mod body;
+pub mod lock;
+pub mod mask;
