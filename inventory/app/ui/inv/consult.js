@@ -14,6 +14,9 @@ import {
   SEG_IDS, segOk, capsFor, payShow, staleText, snapOf, recentClean, recentPut, recentDiff, recentState,
   cartClean, cartAdd, cartDrop, cartTotal, cartText,
 } from './consult-extra.js';
+// 판매 ② [상담] 아래 접수 칸(계획 D Task 3): PC와 같은 바이트의 칸 표(slip-fields.js)와 PC view-slip.js와 같은 규칙.
+import { saleOf as slipSaleOf } from './slip-fields.js';
+import { slipPanel, slipClear, slipSaleChanged, slipAlive } from './slip.js';
 
 /** 앱이 켜져 있는 동안 이어지는 상태(다른 화면에 갔다 와도). 앱을 다시 켜면 새 상담이에요. */
 let D = null;
@@ -27,6 +30,8 @@ let checkedAt = 0;
 let lastError = null;
 /** 지금 그려 둔 화면 한 벌(D가 바뀌면 다시 만들어요). */
 let ui = null;
+/** main.js의 app(지금 상태 app.status.me로 직원·개통실·공용 폰을 나눠요). */
+let appRef = null;
 let syncing = null;
 /** 새 자료 알림 글(다음에 화면을 새로 만들 때 한 번 보여요). */
 let banner = '';
@@ -288,7 +293,10 @@ export function recheck() {
 }
 
 export function initConsult(app) {
+  appRef = app;
   $('btn-consult').addEventListener('click', () => app.consult());
+  // 사람이 [상담]을 만지면(누름·입력) 접수 칸의 30분 지우기를 미뤄요(켜 둔 화면의 1분 확인은 치지 않아요).
+  for (const t of ['click', 'input', 'change']) $('consult-root').addEventListener(t, slipAlive);
   // 아래 띠의 [견적 복사](화면 U4): 지금 그려 둔 화면 한 벌의 견적을 복사해요.
   $('btn-band-copy').addEventListener('click', () => {
     if (ui) ui.copy();
@@ -849,28 +857,40 @@ function build(root, D, bannerText) {
         }, 2000);
       }));
     }
-    list.push(btn('새 상담', null, () => {
-      tabStore.write(CART_KEY, []);
-      cartDraw();
-      S = calc.apply(D, S, 'csClr').S;
-      setNote('devNote', '');
-      setNote('preNote', '');
-      draw();
-    }));
-    if (S.mode === 'm' && QW) {
-      for (const [next, label] of [['s', '이어서 세컨 상담'], ['w', '이어서 유선 상담']]) {
-        list.push(btn(label, null, () => {
-          // 묶음이 꽉 찼으면 넘어가지 않아요(앞 견적이 사라지지 않게). 담기가 막힌 폰은 그냥 넘어가요.
-          if (cartPut(true) === 'full') return;
-          S = calc.nextSale(D, S, lastQW, next);
-          setNote('devNote', '');
-          setNote('preNote', '');
-          draw();
-          window.scrollTo(0, 0);
-        }));
-      }
-    }
+    list.push(btn('새 상담', null, newConsult));
+    if (QW) for (const [next, label] of nexts()) list.push(btn(label, null, () => goNext(next)));
     btnBox.replaceChildren(...list);
+  }
+
+  /** [새 상담]: 다음 손님이라 담은 견적도 비우고, 판매 접수 칸도 손님까지 비우고 접어요(판매 ② 약속 6-2). */
+  function newConsult() {
+    tabStore.write(CART_KEY, []);
+    cartDraw();
+    S = calc.apply(D, S, 'csClr').S;
+    setNote('devNote', '');
+    setNote('preNote', '');
+    draw();
+    slipClear('all');
+  }
+
+  /** 지금 갈 수 있는 [이어서 …]: [[mode, 글]…]. 모바일 견적이 있을 때만이에요(앱 상담 규칙 그대로). */
+  function nexts() {
+    return S.mode === 'm' && lastQW ? [['s', '이어서 세컨 상담'], ['w', '이어서 유선 상담']] : [];
+  }
+
+  /**
+   * [이어서 …]: 지금 견적을 먼저 담고 다음 상담으로. 접수 칸은 손님만 남겨요. 묶음이 꽉 찼으면 넘어가지 않고 false예요
+   * (앞 견적이 사라지지 않게). 담기가 막힌 폰은 그냥 넘어가요.
+   */
+  function goNext(next) {
+    if (cartPut(true) === 'full') return false;
+    S = calc.nextSale(D, S, lastQW, next);
+    setNote('devNote', '');
+    setNote('preNote', '');
+    draw();
+    window.scrollTo(0, 0);
+    slipClear('deal');
+    return true;
   }
 
   function drawResult(QW, C) {
@@ -930,6 +950,7 @@ function build(root, D, bannerText) {
     drawDevCard();
     drawInfo();
     drawBand(QW);
+    slipSaleChanged();
   }
 
   // ---------- 정보 칸: 단말 사진·색상 · 요금제 · 유선 · 카드 (PC 3C와 같은 글·차례) ----------
@@ -1375,7 +1396,10 @@ function build(root, D, bannerText) {
     form.append(box);
   }
 
-  // 차례(화면 U4): 머리 → 최근 견적 → 입력 → 결과 → 단추 줄([담기]·[새 상담]·[이어서]) → 담은 견적 → 정보 → 즐겨찾기
-  root.append(head, recentBox, form, result, btnBox, cartBox, info, favBox);
+  // 차례(화면 U4): 머리 → 최근 견적 → 입력 → 결과 → 단추 줄([담기]·[새 상담]·[이어서]) → 담은 견적 → 판매 접수(판매 ②)
+  // → 정보 → 즐겨찾기. 접수 칸은 견적 바로 아래라 폰에서 사진·요금제 정보를 지나 내려가지 않아요.
+  const me = () => (appRef && appRef.status && appRef.status.me) || null;
+  const slipBox = slipPanel(() => slipSaleOf(D, S, lastQW, lastQW), { nexts, goNext, newConsult, me });
+  root.append(head, recentBox, form, result, btnBox, cartBox, slipBox, info, favBox);
   return { D, draw, notice, retry, copy };
 }

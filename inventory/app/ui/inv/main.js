@@ -15,6 +15,7 @@ import { initStock, openStock } from './stock.js';
 import { initStocktake, openStocktake, resumeRefindScan, resumeStocktakeScan } from './stocktake.js';
 import { initOutbox, openOutbox } from './outbox.js';
 import { initSettings, openSettings } from './settings.js';
+import { slipClear } from './slip.js';
 
 const gp0 = window.gp0;
 
@@ -59,6 +60,8 @@ const app = {
   },
   async loggedOut() {
     afterLogin = null;
+    // 판매 ② 접수 칸의 손님 값은 로그아웃하면 지워요(약속 6-2).
+    slipClear('all');
     await app.refresh();
     showLogin();
   },
@@ -139,6 +142,7 @@ function wire() {
     if (status && typeof status === 'object') app.status = status;
     renderHome(app.status);
     if (signedOutHere(app.status)) {
+      slipClear('all');
       showLogin();
       return;
     }

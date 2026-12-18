@@ -463,6 +463,32 @@ details.cs-recentbox > summary { font-size: 16px; font-weight: 600; cursor: poin
 .cs-favs li .t { flex: 1 1 auto; min-width: 0; }
 .cs-favs li button { flex: 0 0 auto; padding: 6px 10px; font-size: 14px; }
 
+/* ---- 판매 ② 접수 칸(ui/inv/slip.js): [상담] 담은 견적 아래, 상담 카드와 같은 모양 ---- */
+.slip { display: grid; gap: 10px; margin: 0 0 14px; padding: 12px 14px; background: var(--card); border: 1px solid var(--line); border-radius: 12px; word-break: keep-all; overflow-wrap: anywhere; }
+.slip-h { margin: 0; font-size: 17px; }
+.slip p { margin: 0; }
+.slip-closed { display: grid; gap: 8px; }
+.slip-closed button, .slip-btns button { width: 100%; }
+.slip-btns { display: grid; gap: 8px; }
+.slip fieldset.cs-g { min-width: 0; margin: 0; }
+.slip fieldset.cs-g > legend { padding: 0 4px; font-size: 16px; font-weight: 600; }
+.slip fieldset:disabled { opacity: 0.7; }
+.slip .cs-f input:disabled { background: #f1f3f7; color: var(--muted); }
+.slip textarea { display: block; width: 100%; padding: 10px 12px; font: inherit; font-size: 17px; border: 1px solid var(--line); border-radius: 10px; background: var(--card); color: var(--text); resize: vertical; }
+button.slip-scan { display: block; width: 100%; margin-top: 6px; }
+.slip-serial-note:empty { display: none; }
+.slip-err { margin-top: 8px; color: var(--error); font-weight: 600; }
+.slip .notice { margin: 0; }
+.slip .notice.ok { background: var(--ok-bg); border-color: var(--ok); color: var(--ok); }
+.slip .notice.bad { background: var(--bad-bg); border-color: var(--bad); color: var(--bad); }
+.slip-sum { display: grid; gap: 10px; }
+.slip-sum h3 { margin: 0; font-size: 16px; }
+.slip-sum-t { width: 100%; border-collapse: collapse; table-layout: fixed; font-size: 15px; }
+.slip-sum-t th { width: 7.5em; padding: 5px 8px 5px 0; color: var(--muted); font-weight: 500; text-align: left; vertical-align: top; }
+.slip-sum-t td { padding: 5px 0; border-top: 1px solid var(--line); }
+.slip-sum-t tr:first-child td { border-top: 0; }
+.slip-done { display: grid; gap: 10px; }
+
 /* ---- 화면 U4: 첫 화면 한 화면 · 화면마다 아래 띠 ---- */
 /* 첫 화면: 제목과 근무 줄(한 줄, 넘치면 …) */
 .home-top { margin: 0 0 10px; }
