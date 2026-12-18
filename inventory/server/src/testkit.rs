@@ -408,6 +408,18 @@ impl TestServer {
                 self.door.ledger_fail(code, n);
                 done()
             }
+            ("ledger", ["heads", "full"]) => {
+                self.door.set_ledger(&demo_ledger_heads(None), &[]);
+                done()
+            }
+            ("ledger", ["heads", "drop", name]) => {
+                self.door.set_ledger(&demo_ledger_heads(Some(*name)), &[]);
+                done()
+            }
+            ("ledger", ["lists", "demo"]) => {
+                self.door.set_ledger_lists(demo_ledger_lists());
+                done()
+            }
             ("slips", ["count"]) => self
                 .read(|c| c.query_row("SELECT COUNT(*) FROM slips", [], |r| r.get::<_, i64>(0)))
                 .map(|n| n.to_string())
@@ -603,9 +615,7 @@ impl TestServer {
     /// 판매 ② 접수 e2e: 가짜 장부 연결(순번·줄 + 약속 1-3 칸), 대리점 SK|AB·KT|CD·LG|EF, 판매루트 둘, 명단 사본
     /// (직원가·김시험, 소속은 가짜 입구와 같은 다산), 창동 재고 한 대(0000777, 다른 매장 재고 줄을 보려고).
     fn seed_slips_demo(&self) -> Result<String, String> {
-        let mut heads = vec!["순번", "줄"];
-        heads.extend(crate::slip::row::COLS);
-        self.door.set_ledger(&heads, &[]);
+        self.door.set_ledger(&demo_ledger_heads(None), &[]);
         let now = self.state.clock.now_ms();
         let roster = json!({
             "at": now,
@@ -2455,4 +2465,28 @@ pub mod zn {
             });
         }
     }
+}
+
+/// 가짜 장부 머리글: 순번·줄 + 약속 1-3 칸. `drop`이 있으면 그 칸을 빼요(빠진 칸·꼭 칸 없음 시험).
+fn demo_ledger_heads(drop: Option<&str>) -> Vec<&'static str> {
+    let mut heads = vec!["순번", "줄"];
+    heads.extend(
+        crate::slip::row::COLS
+            .iter()
+            .copied()
+            .filter(|c| Some(*c) != drop),
+    );
+    heads
+}
+
+/// 가짜 장부 목록(약속 4-3 모양, 지어낸 값): 요금제 칸 일곱 · 단말 열쇠 · 대리점(SK에 아직 안 켠 GH).
+fn demo_ledger_lists() -> Value {
+    json!({
+        "plans": {
+            "heads": ["요금제", "기타", "보험", "부가1", "부가2", "부가3", "구간"],
+            "cols": [["프라임", "라이트"], ["카드할인"], ["폰교체패스"], ["필수팩L"], [], [], ["A", "B"]]
+        },
+        "devices": [["SKS942_256", "S942_256"], ["SKF776_512", "F776_512"]],
+        "agencies": [["SK", "AB"], ["SK", "GH"], ["KT", "CD"], ["LG", "EF"]]
+    })
 }

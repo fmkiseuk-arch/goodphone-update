@@ -14,6 +14,7 @@ import {
   statusRows, statusSummary, updateResultText, replacesQuestion, linesToList, deviceText, importText, addressText, deviceActions, pendingDevices, waitKindText,
   runText, runSummary, changeKindOf, changeText, changeCount, GRID_COLS, gridRows, gridValue, hideItems, importAdmin,
 } from '../logic.js';
+import { ledgerErrText, ledgerKeyText, ledgerFailText, ledgerStatusRows, agencyCar, nameChoices, agencyRows } from '../logic.js';
 
 test('titleFor: 확인 대기 수가 제목이 돼요', () => {
   assert.equal(titleFor(3), '(3) 확인 대기');
@@ -954,4 +955,89 @@ test('판매 ②: office_menu_has_slips — 개통실·관리자 판매 묶음�
 test('판매 ②: staff_cannot_open_slips_tab — 직원이 #slips를 쳐도 기본 탭 [상담]', () => {
   assert.deepEqual(parseHash('#slips', 'staff'), { tab: 'consult', batchId: null, sub: null });
   assert.deepEqual(parseHash('#slips/x', 'staff'), { tab: 'consult', batchId: null, sub: null });
+});
+
+test('판매 ②: ledger_err_text — 장부 연결 실패 글(약속 4-5, 3장)', () => {
+  assert.equal(ledgerErrText({ code: 'bad_state', door_code: 'ledger_access', missing: [] }),
+    '판매 장부를 열 수 없어요. 출퇴근 스크립트 계정에 장부 편집 권한이 있어야 해요.');
+  assert.equal(ledgerErrText({ code: 'bad_state', door_code: 'ledger_no_tab', missing: [] }), '판매 장부에 그 탭이 없어요.');
+  assert.equal(ledgerErrText({ code: 'bad_state', door_code: 'ledger_shape', missing: ['고객명', '매장'] }),
+    '판매 장부의 칸이 약속과 달라요. 꼭 있어야 할 칸: 고객명, 매장');
+  assert.equal(ledgerErrText({ code: 'bad_state', door_code: 'ledger_shape', missing: ['줄 번호'] }),
+    '판매 장부의 칸이 약속과 달라요. B칸(줄 번호)을 확인해 주세요.');
+  assert.equal(ledgerErrText({ code: 'bad_request', field: 'link', message: 'x' }),
+    '링크 모양이 맞지 않아요. 판매 장부 주소창의 링크를 그대로 붙여 넣어 주세요.');
+  assert.equal(ledgerErrText({ code: 'bad_request', field: 'tab', message: 'x' }), '탭 이름을 1~50자로 적어 주세요.');
+  assert.equal(ledgerErrText({ code: 'bad_request', field: 'admin_pin', message: 'x' }), '관리자 비밀번호를 적어 주세요.');
+  assert.equal(ledgerErrText({ code: 'bad_admin_pin', message: '관리자 비밀번호가 틀렸어요' }), '관리자 비밀번호가 틀렸어요');
+  assert.equal(ledgerErrText({}), '연결하지 못했어요');
+});
+
+test('판매 ②: ledger_key_text · ledger_fail_text — 열쇠 상태와 못 넣은 까닭', () => {
+  assert.equal(ledgerKeyText('ok'), '맞아요');
+  assert.match(ledgerKeyText('missing'), /^열쇠 파일이 없어요/);
+  assert.match(ledgerKeyText('wrong'), /^열쇠가 지금 접수와 맞지 않아요/);
+  assert.match(ledgerKeyText('unescrowed'), /맡기지 못했어요/);
+  assert.equal(ledgerKeyText('???'), '');
+  assert.equal(ledgerFailText('ledger_busy'), '판매 장부가 바빠요. 잠깐 뒤 다시 넣어요.');
+  assert.equal(ledgerFailText('ledger_unset'), '아직 판매 장부가 연결되지 않았어요.');
+  assert.equal(ledgerFailText('key_missing'), '접수 열쇠가 없어서 못 넣었어요.');
+  assert.equal(ledgerFailText('odd_code'), '실패 코드 odd_code');
+});
+
+test('판매 ②: ledger_status_rows — [설정] 판매 장부 연결 상태 표', () => {
+  const at = Date.UTC(2026, 11, 18, 1, 5);
+  const set = ledgerStatusRows({
+    set: true, tab: '굳폰', title: '가짜 판매 장부', set_at: at, missing: ['택배주소'], lists_at: null,
+    wait: 1, stuck: 2, last_ok_at: at, last_err: 'ledger_busy', key: 'ok',
+  });
+  const m = Object.fromEntries(set);
+  assert.equal(m['연결'], "연결됐어요 · '굳폰' 탭 · 가짜 판매 장부");
+  assert.equal(m['연결한 때'], '12-18 10:05');
+  assert.equal(m['장부에 없는 칸'], '택배주소');
+  assert.equal(m['넣는 중'], '1건');
+  assert.equal(m['못 넣음(10분 넘음)'], '2건');
+  assert.equal(m['마지막으로 넣은 때'], '12-18 10:05');
+  assert.equal(m['마지막 실패'], '판매 장부가 바빠요. 잠깐 뒤 다시 넣어요.');
+  assert.equal(m['장부 목록 받은 때'], '아직 안 받았어요');
+  assert.equal(m['접수 열쇠'], '맞아요');
+  const unset = Object.fromEntries(ledgerStatusRows({ set: false, missing: [], wait: 0, stuck: 0, key: 'ok' }));
+  assert.equal(unset['연결'], '아직 연결하지 않았어요');
+  assert.equal(unset['연결한 때'], undefined);
+  assert.equal(unset['장부에 없는 칸'], '없어요');
+  assert.equal(unset['마지막 실패'], undefined);
+  assert.equal(unset['마지막으로 넣은 때'], '-');
+});
+
+test('판매 ②: name_choices — 이름표 종류마다 장부 목록에서 고를 이름', () => {
+  const lists = {
+    plans: { heads: ['요금제', '기타', '보험', '부가1', '부가2', '부가3', '구간'],
+      cols: [['프라임', '라이트', '프라임'], ['카드할인'], ['폰교체패스'], ['필수팩L'], ['필수팩M'], [], ['A']] },
+    devices: [['SKS942_256', 'S942_256'], ['KTS942_256', 'S942_256'], ['SKF776_512', 'F776_512']],
+    agencies: [['SK', 'AB'], ['SKT', 'GH'], ['KT', 'CD']],
+  };
+  assert.deepEqual(nameChoices('plan', lists), ['프라임', '라이트']);
+  assert.deepEqual(nameChoices('benefit', lists), ['카드할인']);
+  assert.deepEqual(nameChoices('ins', lists), ['폰교체패스']);
+  assert.deepEqual(nameChoices('add', lists), ['필수팩L', '필수팩M']);
+  assert.deepEqual(nameChoices('device', lists), ['S942_256', 'F776_512']);
+  assert.deepEqual(nameChoices('agency', lists), ['AB', 'GH', 'CD']);
+  assert.deepEqual(nameChoices('store', lists), []);
+  assert.deepEqual(nameChoices('plan', null), []);
+  assert.deepEqual(nameChoices('plan', { plans: { heads: ['x'], cols: 'bad' } }), []);
+});
+
+test('판매 ②: agency_rows — 대리점 켜기 표(장부 목록 + 켠 이름표, 통신사 짧은 글)', () => {
+  assert.equal(agencyCar('SKT'), 'SK');
+  assert.equal(agencyCar(' sk '), 'SK');
+  assert.equal(agencyCar('KT'), 'KT');
+  assert.equal(agencyCar('LGU+'), 'LG');
+  assert.equal(agencyCar('헬로'), '헬로');
+  const rows = agencyRows({ agencies: [['SKT', 'GH'], ['SK', 'AB'], ['LG U+', 'EF'], ['KT', 'CD'], ['', 'ZZ']] },
+    [['SK|AB', 'AB'], ['KT|XY', 'XY']]);
+  assert.deepEqual(rows.map(r => [r.key, r.on]), [
+    ['SK|AB', true], ['SK|GH', false], ['KT|CD', false], ['KT|XY', true], ['LG|EF', false],
+  ]);
+  assert.deepEqual(rows[1], { car: 'SK', agency: 'GH', key: 'SK|GH', on: false });
+  assert.deepEqual(agencyRows(null, []), []);
 });

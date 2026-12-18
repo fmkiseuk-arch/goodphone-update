@@ -1,9 +1,11 @@
-// [자료] 탭(판매 ①, 개통실·관리자): ① 받기 ② 달라진 것, 관리자만 ③ 제로노트 주소 ④~⑫ 관리 값 고치기 ⑬ 파일로 넣기.
+// [자료] 탭(판매 ①, 개통실·관리자): ① 받기 ② 달라진 것, 관리자만 ③ 제로노트 주소 ④~⑫ 관리 값 고치기 ⑬ 파일로 넣기
+// ⑭ 장부 이름표(판매 ②).
 // 마디마다 따로 읽고 따로 다시 그려요(한 마디가 실패해도 나머지는 보여요). 서버 글은 모두 글 마디로만 넣어요.
 import { api } from './api.js';
 import { h, clear, askYes } from './dom.js';
 import {
   runText, runSummary, changeKindOf, changeText, GRID_COLS, gridRows, gridValue, hideItems, importAdmin,
+  fmtKst, nameChoices, agencyRows,
 } from './logic.js';
 import { gridEditor } from './sales-grid.js';
 import { sales, load } from './sales-data.js';
@@ -301,6 +303,237 @@ function adminSections() {
   };
 }
 
+/** 장부 이름표 종류(약속 1-4 표 차례)와 단추 글. */
+const NAME_KINDS = [
+  ['store', '매장'], ['agency', '대리점'], ['device', '단말'], ['plan', '요금제'], ['benefit', '혜택'], ['ins', '보험'],
+  ['add', '부가'], ['wired', '유선'], ['wtype', '유선 유형'], ['route', '판매루트'],
+];
+const NAME_NOTES = {
+  store: '우리 매장마다 장부의 매장 글을 적어요. 장부의 권역 식이 이 글로 찾아요.',
+  agency: '통신사마다 쓰는 대리점을 켜요. 켠 대리점만 접수 칸에서 고를 수 있어요.',
+  device: "우리 이름은 '통신사|단말 코드'예요. 장부 이름은 요금제 탭의 짧은 이름(예: S942_256)이에요.",
+  plan: "우리 이름은 '통신사|요금제'예요. 장부 요금제 탭과 똑같은 이름이어야 장부 식이 찾아요.",
+  benefit: "우리 이름은 '통신사|혜택'이에요. 장부의 짧은 이름을 적어요.",
+  ins: "우리 이름은 '통신사|보험'이에요. 장부의 짧은 이름을 적어요.",
+  add: "우리 이름은 '통신사|부가'예요. 장부의 짧은 이름을 적어요.",
+  wired: "우리 이름은 '유선 통신사|상품'(SKB·KT·LGUPLUS·ETC)이에요.",
+  wtype: '동판 · 재약정 · 단품 · 번들의 장부 글을 적어요.',
+  route: '판매루트 목록이에요. 접수 칸에 이 차례로 보여요.',
+};
+
+/** ⑭ 장부 이름표(판매 ② 설계 5-5 · 약속 1-4, 관리자): 종류를 골라 [우리 이름 | 장부 이름] 표를 고쳐 [저장].
+ *  장부 이름은 직접 적거나 장부 목록에서 골라요. 위의 '장부 이름이 없는 값'을 누르면 그 값으로 줄이 생겨요.
+ *  대리점은 장부 목록의 대리점을 통신사마다 켜고 꺼요. */
+function namesSection() {
+  let kind = 'store';
+  let data = null;
+  let places = [];
+  let rows = null;
+  let agencyOn = null;
+  let dirty = false;
+
+  const placeName = id => {
+    const p = places.find(x => String(x.place_id) === String(id));
+    return p ? String(p.name) : String(id);
+  };
+  const startKind = () => {
+    rows = ((data && data.names && data.names[kind]) || []).map(r => [String(r[0]), String(r[1])]);
+    agencyOn = new Set(agencyRows(data && data.lists, (data && data.names && data.names.agency) || [])
+      .filter(r => r.on).map(r => r.key));
+    dirty = false;
+  };
+
+  const sec = section('sdNames', '⑭ 장부 이름표', async (body, msg) => {
+    data = await api('GET', '/ledger/names');
+    try {
+      const l = await api('GET', '/slips/lists');
+      places = (l && l.as && Array.isArray(l.as.places)) ? l.as.places : [];
+    } catch {
+      places = [];
+    }
+    startKind();
+    const head = h('div', { class: 'row ln-head' });
+    const kinds = h('div', { class: 'choices ln-kinds', role: 'group', 'aria-label': '이름표 종류' });
+    const area = h('div', { class: 'ln-area' });
+
+    const paintHead = () => {
+      const fetchNow = h('button', {
+        type: 'button',
+        on: {
+          click: async () => {
+            fetchNow.disabled = true;
+            try {
+              const r = await api('POST', '/ledger/lists/fetch', {});
+              data.lists = r.lists;
+              data.lists_at = r.lists_at;
+              msg.textContent = '장부 목록을 받았어요';
+            } catch (e) {
+              msg.textContent = e.message;
+            }
+            paintHead();
+            paintArea();
+          },
+        },
+      }, '장부 목록 지금 받기');
+      clear(head).append(
+        h('span', { class: 'sub ln-lists-at' },
+          data.lists_at ? `장부 목록 받은 때: ${fmtKst(data.lists_at)}` : '장부 목록을 아직 받지 않았어요'),
+        fetchNow);
+    };
+    const paintKinds = () => {
+      clear(kinds).append(...NAME_KINDS.map(([k, label]) => h('button', {
+        type: 'button', class: k === kind ? 'on' : null, 'aria-pressed': k === kind ? 'true' : 'false',
+        on: {
+          click: async () => {
+            if (k === kind) return;
+            if (dirty && !(await askYes('저장하지 않은 줄이 있어요. 버리고 다른 종류를 볼까요?'))) return;
+            kind = k;
+            startKind();
+            msg.textContent = '';
+            paintKinds();
+            paintArea();
+          },
+        },
+      }, label)));
+    };
+
+    const save = async () => {
+      let out;
+      if (kind === 'agency') {
+        out = agencyRows(data.lists, data.names.agency || []).filter(r => agencyOn.has(r.key)).map(r => [r.key, r.agency]);
+      } else {
+        const filled = rows.map(([a, b]) => [a.trim(), b.trim()]).filter(([a, b]) => a || b);
+        if (filled.some(([a, b]) => !a || !b)) {
+          msg.textContent = '우리 이름과 장부 이름을 둘 다 적어 주세요';
+          return;
+        }
+        out = filled;
+      }
+      try {
+        const r = await api('PUT', `/ledger/names/${encodeURIComponent(kind)}`, { rows: out });
+        msg.textContent = `저장했어요(${r.n}줄)`;
+      } catch (e) {
+        msg.textContent = e.message;
+        return;
+      }
+      dirty = false;
+      await sec.reload();
+    };
+
+    const agencyArea = () => {
+      const list = agencyRows(data.lists, data.names.agency || []);
+      if (!list.length) return h('p', { class: 'empty' }, '장부 목록을 받으면 대리점이 보여요');
+      return h('div', { class: 'scroll' }, h('table', { class: 'ln-agency' },
+        h('thead', {}, h('tr', {}, ['통신사', '대리점', '켜기'].map(t => h('th', {}, t)))),
+        h('tbody', {}, list.map(r => h('tr', {},
+          h('td', {}, r.car),
+          h('td', {}, r.agency),
+          h('td', {}, h('input', {
+            type: 'checkbox', checked: agencyOn.has(r.key), 'aria-label': `${r.car} ${r.agency} 켜기`,
+            on: {
+              change: ev => {
+                if (ev.target.checked) agencyOn.add(r.key);
+                else agencyOn.delete(r.key);
+                dirty = true;
+              },
+            },
+          })))))));
+    };
+
+    const rowsArea = () => {
+      const tbody = h('tbody');
+      const choices = nameChoices(kind, data.lists);
+      const paintRows = () => {
+        clear(tbody).append(...rows.map((row, i) => {
+          const ours = kind === 'store'
+            ? h('select', {
+              class: 'ln-ours-store', 'aria-label': '우리 매장',
+              on: { change: ev => { row[0] = ev.target.value; dirty = true; } },
+            },
+            h('option', { value: '', selected: row[0] === '' }, '매장 고르기'),
+            places.map(p => h('option', { value: String(p.place_id), selected: String(p.place_id) === row[0] }, String(p.name))),
+            row[0] && !places.some(p => String(p.place_id) === row[0])
+              ? h('option', { value: row[0], selected: true }, row[0]) : null)
+            : h('input', {
+              type: 'text', class: 'ln-ours', maxlength: 100, autocomplete: 'off', value: row[0], 'aria-label': '우리 이름',
+              on: { input: ev => { row[0] = ev.target.value; dirty = true; } },
+            });
+          const ledger = h('input', {
+            type: 'text', class: 'ln-ledger', maxlength: 100, autocomplete: 'off', value: row[1], 'aria-label': '장부 이름',
+            on: { input: ev => { row[1] = ev.target.value; dirty = true; } },
+          });
+          const pick = choices.length ? h('select', {
+            class: 'ln-pick', 'aria-label': '장부 목록에서 고르기',
+            on: {
+              change: ev => {
+                if (!ev.target.value) return;
+                ledger.value = ev.target.value;
+                row[1] = ev.target.value;
+                dirty = true;
+              },
+            },
+          }, h('option', { value: '' }, '장부 목록에서'), choices.map(c => h('option', { value: c }, c))) : null;
+          return h('tr', {},
+            h('td', {}, ours),
+            h('td', {}, h('div', { class: 'row ln-ledger-cell' }, ledger, pick)),
+            h('td', {}, h('button', {
+              type: 'button',
+              on: { click: () => { rows.splice(i, 1); dirty = true; paintRows(); } },
+            }, '빼기')));
+        }));
+      };
+      paintRows();
+      const have = new Set(rows.map(r => r[0]));
+      const needed = ((data.needed && data.needed[kind]) || []).filter(v => !have.has(v));
+      const neededBox = needed.length ? h('div', { class: 'row ln-needed' },
+        h('span', { class: 'sub' }, '장부 이름이 없는 값:'),
+        needed.map(v => h('button', {
+          type: 'button', class: 'chip',
+          on: {
+            click: ev => {
+              rows.push([v, '']);
+              dirty = true;
+              ev.target.remove();
+              paintRows();
+              const last = tbody.querySelector('tr:last-child input.ln-ledger');
+              if (last) last.focus();
+            },
+          },
+        }, kind === 'store' ? placeName(v) : v))) : null;
+      return h('div', {},
+        neededBox,
+        h('div', { class: 'scroll' }, h('table', { class: 'ln-rows' },
+          h('thead', {}, h('tr', {}, ['우리 이름', '장부 이름', ''].map(t => h('th', {}, t)))),
+          tbody)),
+        h('button', {
+          type: 'button',
+          on: {
+            click: () => {
+              rows.push(['', '']);
+              dirty = true;
+              paintRows();
+            },
+          },
+        }, '줄 더하기'));
+    };
+
+    const paintArea = () => {
+      clear(area).append(
+        h('p', { class: 'sub' }, NAME_NOTES[kind]),
+        kind === 'agency' ? agencyArea() : rowsArea(),
+        h('div', { class: 'row' }, h('button', { type: 'button', class: 'primary', on: { click: save } }, '저장')));
+    };
+
+    paintHead();
+    paintKinds();
+    paintArea();
+    body.append(
+      h('p', { class: 'sub' }, '장부의 식은 장부가 쓰는 짧은 이름으로 찾아요. 이름표가 비어도 접수는 되고, 그 칸에는 우리 이름이 그대로 들어가요.'),
+      head, kinds, area);
+  });
+  return sec;
+}
+
 export async function renderSalesData(root, ctx) {
   const admin = ctx.session.role === 'admin';
   let pollTimer = null;
@@ -422,9 +655,11 @@ export async function renderSalesData(root, ctx) {
         h('p', { class: 'sub' }, '사이트 주소만 적어요. 이 주소는 서버에만 저장돼요. 비우고 저장하면 받기를 꺼요.'));
     });
     const parts = adminSections();
-    addJumps([source.el, ...parts.els]);
-    root.append(source.el, h('h2', { class: 'sd-title' }, '관리 값 고치기(관리자)'), ...parts.els);
-    await Promise.all([runs.reload(), changes.reload(), source.reload(), parts.reload().catch(e => {
+    const names = namesSection();
+    addJumps([source.el, ...parts.els, names.el]);
+    root.append(source.el, h('h2', { class: 'sd-title' }, '관리 값 고치기(관리자)'), ...parts.els,
+      h('h2', { class: 'sd-title' }, '판매 장부(관리자)'), names.el);
+    await Promise.all([runs.reload(), changes.reload(), source.reload(), names.reload(), parts.reload().catch(e => {
       root.append(h('p', { class: 'error' }, e.message));
     })]);
   } else {

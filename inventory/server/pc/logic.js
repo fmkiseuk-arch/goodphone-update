@@ -1180,3 +1180,140 @@ export function todayCards(input, role, nowMs) {
   const allClear = !cards.some(c => c.failed || c.level === 'warn' || c.level === 'bad');
   return { cards, allClear };
 }
+
+// ── 판매 ② 판매 장부 연결 · 장부 이름표(관리자, 계획 C Task 5) ──
+
+/** 입구 실패 코드 → 글(약속 4-5). key_missing은 서버가 열쇠 없이 못 보낸 것이에요. */
+const LEDGER_TEXT = {
+  ledger_access: '판매 장부를 열 수 없어요. 출퇴근 스크립트 계정에 장부 편집 권한이 있어야 해요.',
+  ledger_no_tab: '판매 장부에 그 탭이 없어요.',
+  ledger_shape: '판매 장부의 칸이 약속과 달라요.',
+  ledger_busy: '판매 장부가 바빠요. 잠깐 뒤 다시 넣어요.',
+  ledger_unset: '아직 판매 장부가 연결되지 않았어요.',
+  key_missing: '접수 열쇠가 없어서 못 넣었어요.',
+};
+
+/** [연결] 실패 글: 입구 거절(`door_code`)은 약속 4-5 글, 칸이 모자라면 그 칸 이름까지. 장부 번호는 글에 넣지 않아요. */
+export function ledgerErrText(e) {
+  const err = e || {};
+  const code = err.door_code;
+  if (code === 'ledger_shape') {
+    const missing = Array.isArray(err.missing) ? err.missing.map(String) : [];
+    if (missing.includes('줄 번호')) return `${LEDGER_TEXT.ledger_shape} B칸(줄 번호)을 확인해 주세요.`;
+    return missing.length ? `${LEDGER_TEXT.ledger_shape} 꼭 있어야 할 칸: ${missing.join(', ')}` : LEDGER_TEXT.ledger_shape;
+  }
+  if (code === 'ledger_access' || code === 'ledger_no_tab') return LEDGER_TEXT[code];
+  if (err.code === 'bad_request' && err.field === 'link') {
+    return '링크 모양이 맞지 않아요. 판매 장부 주소창의 링크를 그대로 붙여 넣어 주세요.';
+  }
+  if (err.code === 'bad_request' && err.field === 'tab') return '탭 이름을 1~50자로 적어 주세요.';
+  if (err.code === 'bad_request' && err.field === 'admin_pin') return '관리자 비밀번호를 적어 주세요.';
+  return err.message || '연결하지 못했어요';
+}
+
+/** 접수 열쇠 상태 글(GET /ledger `key`). */
+export function ledgerKeyText(key) {
+  switch (key) {
+    case 'ok': return '맞아요';
+    case 'missing': return '열쇠 파일이 없어요. [열쇠 다시 받기]로 입구에 맡긴 열쇠를 받아요';
+    case 'wrong': return '열쇠가 지금 접수와 맞지 않아요. [열쇠 다시 받기]로 입구에 맡긴 열쇠를 받아요';
+    case 'unescrowed': return '아직 입구에 맡기지 못했어요(서버가 다시 맡겨요)';
+    default: return '';
+  }
+}
+
+/** 장부에 못 넣은 까닭(`last_err` 코드) 글. */
+export function ledgerFailText(code) {
+  return LEDGER_TEXT[code] || `실패 코드 ${code}`;
+}
+
+/** [설정] 판매 장부 연결 상태 표의 줄 [[칸, 값]…](GET /ledger). */
+export function ledgerStatusRows(s) {
+  const v = s || {};
+  const missing = Array.isArray(v.missing) ? v.missing.map(String) : [];
+  const rows = [['연결', v.set ? `연결됐어요 · '${v.tab ?? ''}' 탭${v.title ? ` · ${v.title}` : ''}` : '아직 연결하지 않았어요']];
+  if (v.set) rows.push(['연결한 때', v.set_at ? fmtKst(v.set_at) : '-']);
+  rows.push(
+    ['장부에 없는 칸', missing.length ? missing.join(', ') : '없어요'],
+    ['넣는 중', `${Number(v.wait) || 0}건`],
+    ['못 넣음(10분 넘음)', `${Number(v.stuck) || 0}건`],
+    ['마지막으로 넣은 때', v.last_ok_at ? fmtKst(v.last_ok_at) : '-'],
+  );
+  if (v.last_err) rows.push(['마지막 실패', ledgerFailText(v.last_err)]);
+  rows.push(
+    ['장부 목록 받은 때', v.lists_at ? fmtKst(v.lists_at) : '아직 안 받았어요'],
+    ['접수 열쇠', ledgerKeyText(v.key)],
+  );
+  return rows;
+}
+
+/** 장부 목록 '계산' 탭의 통신사 글 → 대리점 이름표의 통신사 짧은 글(SK·KT·LG로 시작하면 그것, 아니면 그대로). */
+export function agencyCar(text) {
+  const t = String(text ?? '').trim();
+  const up = t.toUpperCase();
+  for (const car of ['SK', 'KT', 'LG']) if (up.startsWith(car)) return car;
+  return t;
+}
+
+/** 같은 값은 처음 것만, 빈 글은 빼요. */
+function uniqText(list) {
+  const out = [];
+  for (const x of list) {
+    const t = typeof x === 'string' ? x.trim() : '';
+    if (t && !out.includes(t)) out.push(t);
+  }
+  return out;
+}
+
+/** 요금제 목록(약속 4-3 `plans`)에서 머리글에 그 글이 든 칸의 값들. */
+function planCols(lists, words) {
+  const p = lists && lists.plans;
+  if (!p || !Array.isArray(p.heads) || !Array.isArray(p.cols)) return [];
+  const vals = [];
+  p.heads.forEach((head, i) => {
+    if (words.some(w => String(head ?? '').includes(w)) && Array.isArray(p.cols[i])) vals.push(...p.cols[i]);
+  });
+  return uniqText(vals);
+}
+
+/** 이름표 종류마다 장부 목록에서 고를 이름들(목록이 없거나 그 종류의 목록이 없으면 빈 배열). */
+export function nameChoices(kind, lists) {
+  const l = lists || {};
+  const pairs = v => (Array.isArray(v) ? v.filter(Array.isArray) : []);
+  switch (kind) {
+    case 'plan': return planCols(l, ['요금제']);
+    case 'benefit': return planCols(l, ['기타', '혜택']);
+    case 'ins': return planCols(l, ['보험']);
+    case 'add': return planCols(l, ['부가']);
+    case 'device': return uniqText(pairs(l.devices).map(p => p[1]));
+    case 'agency': return uniqText(pairs(l.agencies).map(p => p[1]));
+    default: return [];
+  }
+}
+
+/** 대리점 켜기 표의 줄 [{car, agency, key, on}]: 장부 목록의 대리점과 이미 켠 이름표(`SK|AB`)를 합쳐요.
+ *  차례는 SK · KT · LG · 그 밖, 그 안에서는 대리점 글 차례. */
+export function agencyRows(lists, rows) {
+  const on = new Set((rows || []).map(r => String(r[0])));
+  const seen = new Map();
+  const add = (car, agency) => {
+    const c = String(car ?? '').trim();
+    const a = String(agency ?? '').trim();
+    if (!c || !a) return;
+    const key = `${c}|${a}`;
+    if (!seen.has(key)) seen.set(key, { car: c, agency: a, key, on: on.has(key) });
+  };
+  const pairs = lists && Array.isArray(lists.agencies) ? lists.agencies.filter(Array.isArray) : [];
+  for (const [car, agency] of pairs) add(agencyCar(car), agency);
+  for (const r of rows || []) {
+    const ours = String(r[0] ?? '');
+    const bar = ours.indexOf('|');
+    if (bar > 0) add(ours.slice(0, bar), ours.slice(bar + 1));
+  }
+  const rank = c => {
+    const i = ['SK', 'KT', 'LG'].indexOf(c);
+    return i < 0 ? 3 : i;
+  };
+  return [...seen.values()].sort((x, y) => rank(x.car) - rank(y.car) || x.car.localeCompare(y.car)
+    || x.agency.localeCompare(y.agency));
+}

@@ -1779,6 +1779,99 @@ async function main() {
     await closeChecked(adm.context, adm.page, '접수 관리자');
     await closeChecked(staff.context, staff.page, '직원');
 
+    // 판매 ② 장부 연결 · 장부 이름표(관리자, 설계 5-5 · 약속 3장): 연결 실패 글 → 연결(빠진 칸) → 이름표 저장 →
+    // 필요한 값 → 대리점 켜기가 접수 칸에 보여요. 개통실에는 두 칸이 없어요.
+    step = '12-7. 판매 ② 장부 연결·이름표: ledger_connect_shape_error_text · ledger_connect_flow · names_edit_and_save · needed_click_adds_row · agency_toggle_on_shows_in_slip_panel · office_sees_no_ledger_sections';
+    await server.command('ledger lists demo');
+    await server.command('ledger heads drop 고객명');
+    const lg = await openPage(browser, errors);
+    const lp = lg.page;
+    await lp.goto(`${base}/pc`);
+    await lp.getByRole('button', { name: '관리자' }).click();
+    await lp.getByLabel('관리자 비밀번호').fill('735190');
+    await lp.getByRole('button', { name: '로그인' }).click();
+    await lp.locator('nav.side').waitFor();
+    await lp.goto(`${base}/pc/#settings`);
+    const led = lp.locator('section.settings', { has: lp.locator('h2', { hasText: '판매 장부 연결' }) });
+    await led.locator('#ledger-link').waitFor();
+    // 지어낸 장부 번호(영문만). 연결한 뒤에는 화면 어디에도 다시 보이면 안 돼요.
+    const BOOK = 'SyntheticBookIdForTestOnlyAbcde';
+    const LINK = `https://docs.google.com/spreadsheets/d/${BOOK}/edit#gid=0`;
+    // ledger_connect_shape_error_text: 꼭 칸(고객명)이 없는 장부 → 약속 4-5 글 + 그 칸 이름.
+    await led.locator('#ledger-link').fill(LINK);
+    check((await led.locator('#ledger-tab').inputValue()) === '굳폰', '탭 칸의 기본값이 굳폰이 아니에요');
+    await led.locator('#ledger-pin').fill('735190');
+    await led.getByRole('button', { name: '연결', exact: true }).click();
+    await led.getByText('판매 장부의 칸이 약속과 달라요. 꼭 있어야 할 칸: 고객명', { exact: true }).waitFor();
+    check((await led.locator('#ledger-pin').inputValue()) === '', '연결 실패 뒤에도 관리자 비밀번호가 칸에 남아 있어요');
+    // ledger_connect_flow: 꼭 칸은 있고 택배주소만 없는 장부 → 연결됐어요 + 장부에 없는 칸, 링크 칸은 비워요.
+    await server.command('ledger heads drop 택배주소');
+    await led.locator('#ledger-link').fill(LINK);
+    await led.locator('#ledger-pin').fill('735190');
+    await led.getByRole('button', { name: '연결', exact: true }).click();
+    await led.locator('.ledger-note', { hasText: '연결됐어요' }).waitFor();
+    const ledText = await led.textContent();
+    check(ledText.includes("연결됐어요 · '굳폰' 탭") && ledText.includes('택배주소'), `연결 상태에 탭·빠진 칸이 없어요: ${ledText}`);
+    const leak = await lp.evaluate(b => document.body.innerText.includes(b)
+      || [...document.querySelectorAll('input, textarea')].some(i => i.value.includes(b)), BOOK);
+    check(!leak, '연결한 뒤 장부 번호가 화면에 다시 보여요');
+    // [자료] → 장부 이름표. 장부 목록을 지금 받아요.
+    await lp.goto(`${base}/pc/#salesdata`);
+    const nm = lp.locator('#sdNames');
+    await nm.locator('.ln-kinds').waitFor();
+    await nm.getByRole('button', { name: '장부 목록 지금 받기' }).click();
+    await lp.locator('#sdNamesMsg', { hasText: '장부 목록을 받았어요' }).waitFor();
+    // names_edit_and_save: 요금제 줄 더하기 → 장부 목록에서 고르기 → 저장.
+    await nm.locator('.ln-kinds').getByRole('button', { name: '요금제', exact: true }).click();
+    await nm.locator('.ln-kinds button[aria-pressed="true"]', { hasText: '요금제' }).waitFor();
+    const planRows = nm.locator('table.ln-rows tbody tr');
+    const lnBefore = await planRows.count();
+    await nm.getByRole('button', { name: '줄 더하기' }).click();
+    const newRow = planRows.nth(lnBefore);
+    await newRow.locator('input.ln-ours').fill('SK|시험요금제');
+    await newRow.locator('select.ln-pick').selectOption('프라임');
+    check((await newRow.locator('input.ln-ledger').inputValue()) === '프라임', '장부 목록에서 고른 이름이 장부 이름 칸에 들어가지 않아요');
+    await nm.getByRole('button', { name: '저장', exact: true }).click();
+    await lp.locator('#sdNamesMsg', { hasText: '저장했어요' }).waitFor();
+    const named = await lp.evaluate(() => fetch('/pc/api/ledger/names', { cache: 'no-store' }).then(r => r.json()));
+    check((named.names.plan || []).some(r => r[0] === 'SK|시험요금제' && r[1] === '프라임'), '요금제 이름표가 저장되지 않았어요');
+    // needed_click_adds_row: 30일 안 접수 경고에 있고 아직 이름표에 없는 값을 누르면 그 값으로 줄이 생겨요.
+    const kindLabel = { device: '단말', plan: '요금제', benefit: '혜택', ins: '보험', add: '부가', wired: '유선', route: '판매루트' };
+    const needKind = Object.keys(kindLabel).find(k => (named.needed[k] || []).length > 0);
+    check(Boolean(needKind), '장부 이름이 필요한 값이 없어요(시험 접수의 경고)');
+    await nm.locator('.ln-kinds').getByRole('button', { name: kindLabel[needKind], exact: true }).click();
+    const needBtn = nm.locator('.ln-needed button').first();
+    await needBtn.waitFor();
+    const needText = (await needBtn.textContent()).trim();
+    const n0 = await planRows.count();
+    await needBtn.click();
+    check((await planRows.count()) === n0 + 1, '필요한 값을 눌러도 줄이 더해지지 않아요');
+    check((await planRows.last().locator('input.ln-ours').inputValue()) === needText, '더한 줄의 우리 이름이 누른 값이 아니에요');
+    // 저장하지 않은 줄이 있으면 다른 종류로 갈 때 물어요.
+    await nm.locator('.ln-kinds').getByRole('button', { name: '대리점', exact: true }).click();
+    await lp.locator('dialog').getByRole('button', { name: '예' }).click();
+    // agency_toggle_on_shows_in_slip_panel: 장부 목록의 SK GH를 켜면 접수 칸 대리점에 보여요.
+    const gh = nm.locator('table.ln-agency tbody tr', { hasText: 'GH' });
+    await gh.waitFor();
+    check(!(await gh.locator('input[type="checkbox"]').isChecked()), 'GH가 처음부터 켜져 있어요');
+    await gh.locator('input[type="checkbox"]').check();
+    await nm.getByRole('button', { name: '저장', exact: true }).click();
+    await lp.locator('#sdNamesMsg', { hasText: '저장했어요' }).waitFor();
+    await lp.goto(`${base}/pc/#consult`);
+    await lp.locator('nav.side a.on[data-tab="consult"]').waitFor();
+    await pickQuote(lp);
+    await lp.locator('section.slip').getByRole('button', { name: '접수', exact: true }).click();
+    await lp.locator('#slip-deal-agency').waitFor();
+    const ags = await lp.locator('#slip-deal-agency option').allTextContents();
+    check(ags.includes('GH') && ags.includes('AB'), `접수 칸 대리점에 켠 GH가 없어요: ${ags.join('/')}`);
+    await closeChecked(lg.context, lp, '장부 관리자');
+    // office_sees_no_ledger_sections: 개통실 [자료]에는 장부 이름표가 없고, [설정]은 메뉴에 없어요.
+    await page.goto(`${base}/pc/#salesdata`);
+    await page.locator('#sdRuns').waitFor();
+    check((await page.locator('#sdNames').count()) === 0, '개통실 [자료]에 장부 이름표가 보여요');
+    check((await page.locator('nav.side a[data-tab="settings"]').count()) === 0, '개통실 메뉴에 [설정]이 있어요');
+    await server.command('ledger heads full');
+
     step = '12-1. 개통실 거절 글 · 로그인 역할 기억 · 관리자 30분 로그아웃';
     const wrong = await openPage(browser, errors);
     await wrong.page.goto(`${base}/pc`);

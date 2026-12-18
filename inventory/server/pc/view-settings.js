@@ -1,9 +1,10 @@
 // 설정(관리자): 맨 위 '승인 기다림' 칸, ① 개통실 사람 ② 결제 방식·통신사 ③ 최소 앱 버전 ④ 위치 ⑤ 매장 짝
-// ⑥ 폰·브라우저 ⑦ 앱 주소. 마디마다 따로 읽고 따로 다시 그려요(한 마디가 실패해도 나머지는 보여요).
+// ⑥ 폰·브라우저 ⑦ 앱 주소 ⑧ 판매 장부 연결. 마디마다 따로 읽고 따로 다시 그려요(한 마디가 실패해도 나머지는 보여요).
 import { api } from './api.js';
 import { h, askText, askYes, toast, rowDirty, dirtyNote } from './dom.js';
 import {
   linesToList, deviceText, deviceActions, replacesQuestion, addressText, fmtKst, pendingDevices, waitKindText,
+  ledgerErrText, ledgerStatusRows,
 } from './logic.js';
 
 /** 이 화면에 있는 동안 '승인 기다림' 칸만 다시 읽는 간격. */
@@ -299,6 +300,71 @@ function drawAddress(body, ctx) {
   }
 }
 
+/** ⑧ 판매 장부 연결(판매 ② 설계 5-6 · 약속 3장): 상태 표 · 링크·탭·관리자 비밀번호로 [연결] · 열쇠가 없거나
+ *  틀리면 [열쇠 다시 받기]. 링크의 장부 번호는 출퇴근 스크립트만 갖고 서버는 저장하지 않아요. 연결되면 링크 칸을
+ *  비워 화면에도 다시 보이지 않아요. 비밀번호 칸은 누를 때마다 비워요. */
+function ledgerDraw() {
+  let note = null;
+  let keepLink = '';
+  return async (body, reload) => {
+    const s = await api('GET', '/ledger');
+    const link = h('input', {
+      id: 'ledger-link', type: 'text', autocomplete: 'off', maxlength: 300, placeholder: '판매 장부 링크', value: keepLink,
+    });
+    const tab = h('input', { id: 'ledger-tab', type: 'text', autocomplete: 'off', maxlength: 50, value: s.tab || '굳폰' });
+    const pin = h('input', { id: 'ledger-pin', type: 'password', autocomplete: 'off', inputmode: 'numeric', maxlength: 20 });
+    const go = h('button', { type: 'button', class: 'primary' }, '연결');
+    go.addEventListener('click', async () => {
+      go.disabled = true;
+      const sent = { link: link.value.trim(), tab: tab.value.trim(), admin_pin: pin.value };
+      pin.value = '';
+      try {
+        const r = await api('PUT', '/ledger', sent);
+        keepLink = '';
+        const miss = Array.isArray(r.missing) && r.missing.length
+          ? ` 장부에 없는 칸은 넣지 않아요: ${r.missing.join(', ')}` : '';
+        note = { ok: true, text: `연결됐어요. 장부 목록도 받아요.${miss}` };
+      } catch (e) {
+        keepLink = sent.link;
+        note = { ok: false, text: ledgerErrText(e) };
+      }
+      await reload();
+    });
+    let keyBox = null;
+    if (s.key === 'missing' || s.key === 'wrong') {
+      const kpin = h('input', {
+        id: 'ledger-key-pin', type: 'password', autocomplete: 'off', inputmode: 'numeric', maxlength: 20,
+      });
+      const fetchKey = h('button', { type: 'button' }, '열쇠 다시 받기');
+      fetchKey.addEventListener('click', async () => {
+        fetchKey.disabled = true;
+        const admin_pin = kpin.value;
+        kpin.value = '';
+        try {
+          await api('POST', '/ledger/key', { admin_pin });
+          note = { ok: true, text: '입구에 맡긴 열쇠를 받았어요. 못 넣은 접수를 다시 넣어요.' };
+        } catch (e) {
+          note = { ok: false, text: e.message };
+        }
+        await reload();
+      });
+      keyBox = h('div', { class: 'row ledger-key' },
+        h('label', { for: 'ledger-key-pin', class: 'inline' }, '관리자 비밀번호'), kpin, fetchKey);
+    }
+    body.append(h('div', { class: 'ledger' },
+      note ? h('p', { class: `notice ${note.ok ? 'ok' : 'bad'} ledger-note`, role: 'status' }, note.text) : null,
+      h('table', { class: 'facts ledger-status' },
+        h('tbody', {}, ledgerStatusRows(s).map(([k, v]) => h('tr', {}, h('th', {}, k), h('td', {}, v))))),
+      keyBox,
+      h('p', { class: 'muted' },
+        "판매 장부 주소창의 링크를 붙여 넣고 관리자 비밀번호로 연결해요. 탭은 '굳폰'이에요. 링크의 장부 번호는 출퇴근 스크립트만 갖고 있어요."),
+      h('div', { class: 'row ledger-form' },
+        h('label', { for: 'ledger-link', class: 'inline' }, '장부 링크'), link,
+        h('label', { for: 'ledger-tab', class: 'inline' }, '탭'), tab,
+        h('label', { for: 'ledger-pin', class: 'inline' }, '관리자 비밀번호'), pin, go)));
+  };
+}
+
 /** 설정 화면(VIEWS.settings, 관리자). */
 export async function renderSettings(root, ctx) {
   const counts = () => ctx.refreshTitle && ctx.refreshTitle();
@@ -320,6 +386,7 @@ export async function renderSettings(root, ctx) {
     section('⑤ 매장 짝', drawAliases),
     devices,
     section('⑦ 앱 주소', async body => drawAddress(body, ctx)),
+    section('⑧ 판매 장부 연결', ledgerDraw()),
   ];
   root.append(wait.el, ...parts.map(p => p.el));
   await Promise.all([wait.reload(), ...parts.map(p => p.reload())]);
