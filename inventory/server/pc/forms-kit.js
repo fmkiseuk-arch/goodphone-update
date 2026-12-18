@@ -25,7 +25,7 @@ const DOC_KEYS = ['n', 'car', 'youth', 'only', 'p'];
 const PAGE_SET_KEYS = ['top', 'if'];
 const LIM = {
   docs: 300, docPages: 20, pages: 1000, pageItems: 300, items: 20000, rules: 500,
-  only: 10, v: 40, name: 80, k: 200, col: 40, path: 200, fmt: 40,
+  only: 10, v: 40, name: 80, k: 200, col: 80, path: 200, fmt: 40,
 };
 const RE_WORDS = ['ins:', 'dev:', 'comb:'];
 

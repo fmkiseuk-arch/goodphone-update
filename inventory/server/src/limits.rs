@@ -182,8 +182,8 @@ pub const FORMS_V_MAX: usize = 40;
 pub const FORMS_NAME_MAX: usize = 80;
 /// 칸 값·조건 글자 수.
 pub const FORMS_K_MAX: usize = 200;
-/// 칸 색 글자 수.
-pub const FORMS_COL_MAX: usize = 40;
+/// 칸 색 글자 수(그림 칠 `#ng`의 '바탕색>바꿀 색>글씨색>바꿀 글씨색'은 45자쯤이라 넉넉히).
+pub const FORMS_COL_MAX: usize = 80;
 /// 그림 경로 글자 수.
 pub const FORMS_PATH_MAX: usize = 200;
 /// `store_fmt` 글자 수.
