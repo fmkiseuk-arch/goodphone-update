@@ -138,7 +138,8 @@ pub async fn slip_notices(st: &St) -> Vec<Value> {
         "wrong" => Some(
             "접수 열쇠가 맞지 않아요. 관리자가 [설정] ⑧ 판매 장부 연결에서 [열쇠 다시 받기]를 눌러 주세요",
         ),
-        "unescrowed" if st.slip.escrow_failed() => Some(
+        // 입구에 다른 열쇠가 있을 때만(잠깐 안 닿은 것은 서버가 10분 뒤 다시 맡겨요, 새 눈 I2).
+        "unescrowed" if st.slip.escrow_clash() => Some(
             "접수 열쇠를 입구에 맡기지 못했어요. 관리자가 [설정] ⑧ 판매 장부 연결에서 [이 PC 열쇠 맡기기]를 눌러 주세요",
         ),
         _ => None,

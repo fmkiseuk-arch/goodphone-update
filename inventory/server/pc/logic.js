@@ -1237,14 +1237,14 @@ export function ledgerErrText(e) {
   return err.message || '연결하지 못했어요';
 }
 
-/** 접수 열쇠 상태 글(GET /ledger `key`, 맡기기가 실패한 채면 `escrowFailed`). */
-export function ledgerKeyText(key, escrowFailed = false) {
+/** 접수 열쇠 상태 글(GET /ledger `key`, 입구에 다른 열쇠가 있어 맡기지 못한 채면 `clash`, 새 눈 I2). */
+export function ledgerKeyText(key, clash = false) {
   switch (key) {
     case 'ok': return '맞아요';
     case 'missing': return '열쇠 파일이 없어요. [열쇠 다시 받기]로 입구에 맡긴 열쇠를 받아요';
     case 'wrong': return '열쇠가 지금 접수와 맞지 않아요. [열쇠 다시 받기]로 입구에 맡긴 열쇠를 받아요';
-    case 'unescrowed': return escrowFailed
-      ? '입구에 맡기지 못했어요. 입구에 옛 열쇠가 남아 있으면 [이 PC 열쇠 맡기기]로 바꿔 맡겨요'
+    case 'unescrowed': return clash
+      ? '입구에 다른 열쇠가 맡겨져 있어 맡기지 못했어요. [이 PC 열쇠 맡기기]로 바꿔 맡겨요(옛 열쇠도 입구에 남아요)'
       : '아직 입구에 맡기지 못했어요(서버가 다시 맡겨요)';
     default: return '';
   }
@@ -1280,7 +1280,7 @@ export function ledgerStatusRows(s) {
   if (v.last_err) rows.push(['마지막 실패', ledgerFailText(v.last_err)]);
   rows.push(
     ['장부 목록 받은 때', v.lists_at ? fmtKst(v.lists_at) : '아직 안 받았어요'],
-    ['접수 열쇠', ledgerKeyText(v.key, v.escrow_failed === true)],
+    ['접수 열쇠', ledgerKeyText(v.key, v.escrow_clash === true)],
   );
   return rows;
 }

@@ -594,12 +594,44 @@ test('vault_put: vault_put_replace_with_admin — 다른 열쇠도 관리자 비
   assert.equal(g.props.has('inv:vault_old'), false);
   assert.deepEqual(plain(post(g, 'vault_put', { k: K2, admin_pin: ADMIN })), { ok: true, stored: true, replaced: true, now: T0 });
   assert.equal(g.props.get('inv:vault'), K2);
-  assert.equal(g.props.get('inv:vault_old'), K1);
+  assert.equal(g.props.get('inv:vault_old'), JSON.stringify([K1]));
   // 같은 열쇠는 비밀번호와 상관없이 그대로예요.
   assert.deepEqual(plain(post(g, 'vault_put', { k: K2, admin_pin: ADMIN })), { ok: true, stored: true, now: T0 });
   assert.deepEqual(plain(vput(g, K2)), { ok: true, stored: true, now: T0 });
   assert.equal(vput(g, K1).code, 'vault_exists');
   assert.equal(vget(g).k, K2);
+});
+
+const KN = (n) => Buffer.alloc(32, n).toString('base64');
+
+test('vault_put: vault_old_keeps_every_key — 바꿔 맡길 때마다 옛 열쇠를 쌓아요(새것 먼저, 같은 것은 한 번, 10벌까지). 처음 열쇠를 잃지 않아요(새 눈 I2)', () => {
+  const g = world();
+  vput(g, K1);
+  const swap = (k) => post(g, 'vault_put', { k, admin_pin: ADMIN });
+  assert.equal(swap(K2).replaced, true);
+  assert.equal(swap(KN(3)).replaced, true);
+  assert.equal(g.props.get('inv:vault_old'), JSON.stringify([K2, K1]));
+  assert.deepEqual(plain(vget(g)), { ok: true, k: KN(3), old: [K2, K1], now: T0 });
+  // 옛 열쇠로 다시 바꾸면 그 열쇠는 옛 목록에서 빠지고, 밀려난 것이 맨 앞이에요.
+  assert.equal(swap(K1).replaced, true);
+  assert.equal(g.props.get('inv:vault'), K1);
+  assert.equal(g.props.get('inv:vault_old'), JSON.stringify([KN(3), K2]));
+  for (let n = 4; n <= 16; n += 1) swap(KN(n));
+  const old = JSON.parse(g.props.get('inv:vault_old'));
+  assert.equal(old.length, 10);
+  assert.equal(old[0], KN(15));
+  assert.equal(g.props.get('inv:vault'), KN(16));
+});
+
+test('vault_put: vault_old_reads_one_key_text — 예전 모양(열쇠 한 벌 글)도 읽고 목록으로 바꿔 둬요', () => {
+  const g = world();
+  vput(g, K2);
+  g.props.set('inv:vault_old', K1);
+  assert.deepEqual(plain(vget(g)), { ok: true, k: K2, old: [K1], now: T0 });
+  assert.equal(post(g, 'vault_put', { k: KN(3), admin_pin: ADMIN }).replaced, true);
+  assert.equal(g.props.get('inv:vault_old'), JSON.stringify([K2, K1]));
+  g.props.set('inv:vault_old', '{깨진');
+  assert.deepEqual(plain(vget(g)), { ok: true, k: KN(3), now: T0 });
 });
 
 test('vault_put: vault_put_bad_size — 32바이트 base64(44자)가 아니면 bad_request', () => {

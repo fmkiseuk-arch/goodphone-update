@@ -350,13 +350,15 @@ function ledgerDraw() {
       });
       keyBox = h('div', { class: 'row ledger-key' },
         h('label', { for: 'ledger-key-pin', class: 'inline' }, '관리자 비밀번호'), kpin, fetchKey);
-    } else if (s.key === 'unescrowed' && s.escrow_failed === true) {
+    } else if (s.key === 'unescrowed' && s.escrow_clash === true) {
       // 입구에 옛 설치·시험이 남긴 다른 열쇠가 있으면 서버 혼자서는 영영 못 맡겨요. 관리자 비밀번호로 이 PC 열쇠로 바꿔 맡겨요.
+      // 잠깐 안 닿은 것(서버가 10분 뒤 다시 맡겨요)에는 보이지 않고, 누르면 한 번 물어요(새 눈 I2).
       const kpin = h('input', {
         id: 'ledger-key-pin', type: 'password', autocomplete: 'off', inputmode: 'numeric', maxlength: 20,
       });
       const putKey = h('button', { type: 'button' }, '이 PC 열쇠 맡기기');
       putKey.addEventListener('click', async () => {
+        if (!(await askYes('입구에 맡긴 열쇠를 이 PC 열쇠로 바꿔요. 옛 열쇠도 입구에 남아 [열쇠 다시 받기]가 맞는 것을 찾아요. 바꿀까요?'))) return;
         putKey.disabled = true;
         const admin_pin = kpin.value;
         kpin.value = '';

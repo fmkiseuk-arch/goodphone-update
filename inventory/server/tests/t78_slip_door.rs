@@ -222,13 +222,30 @@ fn vault_put_then_get() {
     let other = "WllZWVlZWVlZWVlZWVlZWVlZWVlZWVlZWVlZWVlZWVk=";
     let e = ts.run(ts.state.door.vault_put(other)).unwrap_err();
     assert_eq!(code(e), "vault_exists");
-    assert_eq!(ts.run(ts.state.door.vault_get(PIN)).unwrap(), k);
+    let got = ts.run(ts.state.door.vault_get(PIN)).unwrap();
+    assert_eq!((got.k.as_str(), got.old.is_empty()), (k, true));
     let e = ts.run(ts.state.door.vault_get("000000")).unwrap_err();
     assert_eq!(code(e), "bad_admin_pin");
     // 맡긴 열쇠가 없으면 no_vault
     let ts2 = server();
     let e = ts2.run(ts2.state.door.vault_get(PIN)).unwrap_err();
     assert_eq!(code(e), "no_vault");
+}
+
+/// 바꿔 맡기면 밀려난 열쇠를 입구가 옛 목록(새것 먼저)으로 줘요(새 눈 I2).
+#[test]
+fn vault_get_gives_old_keys() {
+    let ts = server();
+    let k1 = "QUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVowMTIzNDU=";
+    let k2 = "WllZWVlZWVlZWVlZWVlZWVlZWVlZWVlZWVlZWVlZWVk=";
+    ts.run(ts.state.door.vault_put(k1)).unwrap();
+    assert!(ts.run(ts.state.door.vault_replace(k2, PIN)).unwrap());
+    let got = ts.run(ts.state.door.vault_get(PIN)).unwrap();
+    assert_eq!(
+        (got.k.as_str(), got.old.clone()),
+        (k2, vec![k1.to_string()])
+    );
+    assert_eq!(ts.door.vault_old(), vec![k1.to_string()]);
 }
 
 #[test]

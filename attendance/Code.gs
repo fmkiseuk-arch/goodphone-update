@@ -6638,7 +6638,7 @@ function backupPrune_(folder, id) {
 //     inv:d:로 시작하는 칸은 하루 횟수예요(다음 날 감시가 의심기록 한 줄씩 적고 지워요)
 //   · inv:w(JSON {down, down_at, probe_at, tun_at}: 감시 상태) · inv:st(감시가 보는 서버 상태 값). 다른 서버 번호가 claim하면 이 둘은 옛 PC의 값이라 지워요
 //   · inv:dir:backup·inv:dir:update(드라이브 [재고 백업]·[재고 서버 업데이트] 폴더 번호) · inv:full(마지막으로 다 모인 전체 백업의 때, ms)
-//   · inv:ledger(판매 장부 {book, tab, at}. 관리자 비밀번호로만 바꿔요, 약속 판매② 4-1) · inv:vault(맡긴 접수 열쇠 base64, 4-4) · inv:vault_old(관리자 비밀번호로 바꿔 맡길 때 남기는 옛 열쇠 한 벌)
+//   · inv:ledger(판매 장부 {book, tab, at}. 관리자 비밀번호로만 바꿔요, 약속 판매② 4-1) · inv:vault(맡긴 접수 열쇠 base64, 4-4) · inv:vault_old(관리자 비밀번호로 바꿔 맡길 때 밀려난 옛 열쇠 목록 JSON, 새것 먼저 10벌까지)
 // 캐시: inv:r:<req>(같은 요청 표시 '기능:뜻', 10분) · inv:bk(틀린 키 '날짜|횟수', 6시간)
 // max: 가장 큰 본문(backup_part 조각 4MB의 base64 5,592,408글자 + 64KB), opMax: 기능마다의 기본 상한
 // names: today가 한 번에 묻는 이름 수 상한 · atPast·atAhead: today의 at이 될 수 있는 범위(지금 − 16일 ~ 지금 + 5분)
@@ -7969,7 +7969,7 @@ function invOpLedgerLists_(c) {
 
 /**
  * vault_put {k, admin_pin?}: 접수 열쇠(base64 32바이트 = 44자)를 맡겨요(약속 4-4). 없으면 속성 inv:vault에 쓰고, 같으면 그대로.
- * 다르면 vault_exists예요. 다만 admin_pin이 오면 관리자 비밀번호를 확인하고 바꿔 맡겨요(옛 열쇠는 inv:vault_old에 한 벌 둬요, replaced:true).
+ * 다르면 vault_exists예요. 다만 admin_pin이 오면 관리자 비밀번호를 확인하고 바꿔 맡겨요(옛 열쇠는 inv:vault_old 목록에 쌓아요, replaced:true).
  * 옛 설치·시험이 남긴 열쇠 때문에 새 재고 서버가 영영 못 맡기는 막다른 길을 푸는 문이에요.
  */
 function invOpVaultPut_(c) {
@@ -7978,7 +7978,9 @@ function invOpVaultPut_(c) {
   if (had && had !== k) {
     if (c.b.admin_pin === undefined) throw invErr_('vault_exists');
     invAdmin_(c, c.b.admin_pin);
-    c.sp.setProperty(INV_.vaultOld, had);
+    // 밀려난 열쇠를 옛 목록 맨 앞에 쌓아요. 새로 맡기는 열쇠는 옛 목록에서 빼요(새 눈 I2: 처음 열쇠를 잃지 않게).
+    var old = [had].concat(invVaultOld_(c.all[INV_.vaultOld]).filter(function (x) { return x !== had && x !== k; }));
+    c.sp.setProperty(INV_.vaultOld, JSON.stringify(old.slice(0, INV_VAULT_OLD_MAX_)));
     c.sp.setProperty(INV_.vault, k);
     return { stored: true, replaced: true };
   }
@@ -7986,12 +7988,32 @@ function invOpVaultPut_(c) {
   return { stored: true };
 }
 
-/** vault_get {admin_pin}: 관리자 비밀번호를 확인하고 맡긴 열쇠를 줘요(되살리기. 판 번호 없이, 지금 재고 서버가 아닌 PC도). 없으면 no_vault. */
+/** 옛 열쇠를 몇 벌까지 둘지(바꿔 맡기기는 관리자만 하고 드물어요). */
+var INV_VAULT_OLD_MAX_ = 10;
+
+/** inv:vault_old 읽기: 열쇠 목록 JSON(새것 먼저). 예전 모양(열쇠 한 벌 글)은 한 벌 목록으로. 열쇠 모양이 아닌 것은 버려요. */
+function invVaultOld_(raw) {
+  var isKey = function (x) { return typeof x === 'string' && /^[A-Za-z0-9+\/]{43}=$/.test(x); };
+  if (!raw) return [];
+  if (raw.charAt(0) !== '[') return isKey(raw) ? [raw] : [];
+  try {
+    var a = JSON.parse(raw);
+    return Array.isArray(a) ? a.filter(isKey) : [];
+  } catch (err) {
+    return [];
+  }
+}
+
+/**
+ * vault_get {admin_pin}: 관리자 비밀번호를 확인하고 맡긴 열쇠를 줘요(되살리기. 판 번호 없이, 지금 재고 서버가 아닌 PC도). 없으면 no_vault.
+ * 바꿔 맡길 때 밀려난 옛 열쇠가 있으면 old(새것 먼저)도 줘요: 서버가 지금 접수에 맞는 것을 골라요(새 눈 I2).
+ */
 function invOpVaultGet_(c) {
   invAdmin_(c, c.b.admin_pin);
   var k = c.all[INV_.vault];
   if (!k) throw invErr_('no_vault');
-  return { k: k };
+  var old = invVaultOld_(c.all[INV_.vaultOld]);
+  return old.length ? { k: k, old: old } : { k: k };
 }
 
 /**

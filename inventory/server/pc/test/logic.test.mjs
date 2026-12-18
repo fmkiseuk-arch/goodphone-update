@@ -1009,8 +1009,9 @@ test('판매 ②: ledger_key_text · ledger_fail_text — 열쇠 상태와 못 �
   assert.match(ledgerKeyText('wrong'), /^열쇠가 지금 접수와 맞지 않아요/);
   assert.match(ledgerKeyText('unescrowed'), /맡기지 못했어요/);
   assert.equal(ledgerKeyText('unescrowed', false), '아직 입구에 맡기지 못했어요(서버가 다시 맡겨요)');
+  // 입구에 다른 열쇠가 있을 때만 [이 PC 열쇠 맡기기]를 말해요(새 눈 I2).
   assert.equal(ledgerKeyText('unescrowed', true),
-    '입구에 맡기지 못했어요. 입구에 옛 열쇠가 남아 있으면 [이 PC 열쇠 맡기기]로 바꿔 맡겨요');
+    '입구에 다른 열쇠가 맡겨져 있어 맡기지 못했어요. [이 PC 열쇠 맡기기]로 바꿔 맡겨요(옛 열쇠도 입구에 남아요)');
   assert.equal(ledgerKeyText('???'), '');
   assert.equal(ledgerFailText('ledger_busy'), '판매 장부가 바빠요. 잠깐 뒤 다시 넣어요.');
   assert.equal(ledgerFailText('ledger_unset'), '아직 판매 장부가 연결되지 않았어요.');
@@ -1049,8 +1050,11 @@ test('판매 ②: ledger_status_rows — [설정] 판매 장부 연결 상태 �
   assert.equal(unset['장부에 없는 칸'], '없어요');
   assert.equal(unset['마지막 실패'], undefined);
   assert.equal(unset['마지막으로 넣은 때'], '-');
-  const stuck = Object.fromEntries(ledgerStatusRows({ set: true, key: 'unescrowed', escrow_failed: true }));
+  const stuck = Object.fromEntries(ledgerStatusRows({ set: true, key: 'unescrowed', escrow_failed: true, escrow_clash: true }));
   assert.match(stuck['접수 열쇠'], /\[이 PC 열쇠 맡기기\]/);
+  // 입구가 잠깐 안 닿아 실패한 것은 서버가 다시 맡겨요: 단추를 말하지 않아요.
+  const down = Object.fromEntries(ledgerStatusRows({ set: true, key: 'unescrowed', escrow_failed: true, escrow_clash: false }));
+  assert.equal(down['접수 열쇠'], '아직 입구에 맡기지 못했어요(서버가 다시 맡겨요)');
 });
 
 test('판매 ②: name_choices — 이름표 종류마다 장부 목록에서 고를 이름', () => {

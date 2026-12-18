@@ -202,6 +202,8 @@ struct FakeLedger {
     lists: Value,
     /// `inv:vault`.
     vault: Option<String>,
+    /// `inv:vault_old`: 바꿔 맡길 때 밀려난 열쇠들(새것 먼저, 10벌까지).
+    vault_old: Vec<String>,
     /// 같은 `req`의 처음 답(약속 4-2 ①).
     done: HashMap<String, Value>,
 }
@@ -316,6 +318,11 @@ impl FakeDoor {
     /// 맡긴 열쇠(`inv:vault`).
     pub fn vault(&self) -> Option<String> {
         self.inner().ledger.vault.clone()
+    }
+
+    /// 입구의 옛 열쇠 목록(새것 먼저).
+    pub fn vault_old(&self) -> Vec<String> {
+        self.inner().ledger.vault_old.clone()
     }
 
     /// 가짜 드라이브의 백업 폴더들(이름 차례). 다 모이지 않은 것도 있어요.
@@ -764,7 +771,8 @@ impl Inner {
             "vault_put" => self.vault_put(body, now),
             "vault_get" => match self.admin_pin_ok(body, "admin_pin", now) {
                 Ok(()) => match &self.ledger.vault {
-                    Some(k) => json!({"ok": true, "k": k}),
+                    Some(k) if self.ledger.vault_old.is_empty() => json!({"ok": true, "k": k}),
+                    Some(k) => json!({"ok": true, "k": k, "old": self.ledger.vault_old}),
                     None => fail("no_vault", ledger_msg("no_vault")),
                 },
                 Err(refusal) => refusal,
@@ -918,14 +926,18 @@ impl Inner {
         else {
             return bad_request();
         };
-        match &self.ledger.vault {
-            Some(old) if old != k => {
+        match self.ledger.vault.clone() {
+            Some(had) if had != k => {
                 if !body.contains_key("admin_pin") {
                     return fail("vault_exists", ledger_msg("vault_exists"));
                 }
                 if let Err(refusal) = self.admin_pin_ok(body, "admin_pin", now) {
                     return refusal;
                 }
+                // 입구 스크립트처럼 밀려난 열쇠를 옛 목록 맨 앞에 쌓아요(새로 맡기는 것은 빼요, 10벌까지).
+                self.ledger.vault_old.retain(|x| x != &had && x != k);
+                self.ledger.vault_old.insert(0, had);
+                self.ledger.vault_old.truncate(10);
                 self.ledger.vault = Some(k.to_string());
                 json!({"ok": true, "stored": true, "replaced": true})
             }

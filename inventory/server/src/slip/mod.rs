@@ -56,6 +56,8 @@ pub struct SlipCtx {
     lists_try: Mutex<Option<i64>>,
     /// 열쇠 맡기기가 마지막으로 실패한 때(메모리에만, 10분 뒤 다시 해요).
     escrow_fail: Mutex<Option<i64>>,
+    /// 마지막 실패가 입구에 다른 열쇠가 있어서(`vault_exists`)인지. 관리자 [이 PC 열쇠 맡기기]는 이때만 보여요(새 눈 I2).
+    escrow_clash: Mutex<bool>,
 }
 
 impl Default for SlipCtx {
@@ -71,6 +73,7 @@ impl SlipCtx {
             send: tokio::sync::Mutex::new(()),
             lists_try: Mutex::new(None),
             escrow_fail: Mutex::new(None),
+            escrow_clash: Mutex::new(false),
         }
     }
 
@@ -81,6 +84,18 @@ impl SlipCtx {
             .escrow_fail
             .lock()
             .unwrap_or_else(PoisonError::into_inner) = None;
+        *self
+            .escrow_clash
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = false;
+    }
+
+    /// 열쇠 맡기기가 입구에 다른 열쇠가 있어 실패한 채인지(잠깐 안 닿은 것은 아니에요).
+    pub fn escrow_clash(&self) -> bool {
+        *self
+            .escrow_clash
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
     }
 
     /// 열쇠 맡기기가 실패한 채인지(다음 시도 전까지).
@@ -165,6 +180,10 @@ pub async fn escrow(st: &St) -> bool {
                 .escrow_fail
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner) = None;
+            *st.slip
+                .escrow_clash
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner) = false;
             let outcome = if saved.is_ok() { "ok" } else { "mark_failed" };
             st.log
                 .line("slip_key_escrow", &[("result", outcome.to_string())]);
@@ -174,6 +193,13 @@ pub async fn escrow(st: &St) -> bool {
                 .escrow_fail
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner) = Some(now);
+            *st.slip
+                .escrow_clash
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner) = matches!(
+                &e,
+                crate::door::DoorErr::Refused { code, .. } if code == "vault_exists"
+            );
             st.core.note_error("slip_key_escrow", now);
             let code = match &e {
                 crate::door::DoorErr::Refused { code, .. } => code.clone(),

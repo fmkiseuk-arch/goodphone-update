@@ -479,14 +479,24 @@ impl DoorClient {
         .await
     }
 
-    /// `vault_get`(판 번호 없이, 약속 4-4): 맡긴 열쇠를 받아요(되살리기).
-    pub async fn vault_get(&self, admin_pin: &str) -> Result<String, DoorErr> {
+    /// `vault_get`(판 번호 없이, 약속 4-4): 맡긴 열쇠와 바꿔 맡길 때 밀려난 옛 열쇠들을 받아요(되살리기).
+    /// 옛 입구 스크립트처럼 `old`가 없으면 빈 목록이에요.
+    pub async fn vault_get(&self, admin_pin: &str) -> Result<VaultKeys, DoorErr> {
         self.ask_with(
             "vault_get",
             json!({ "admin_pin": admin_pin }),
             CallClass::Background,
             false,
-            |reply| text(&reply, "k"),
+            |reply| {
+                let old = match reply.get("old") {
+                    None => Vec::new(),
+                    Some(v) => texts(v)?,
+                };
+                Some(VaultKeys {
+                    k: text(&reply, "k")?,
+                    old,
+                })
+            },
         )
         .await
     }
@@ -737,6 +747,14 @@ pub fn door_to_api(e: &DoorErr) -> ApiError {
         "not_active" => ApiError::of(Code::NotActive),
         _ => ApiError::of(Code::AttendanceDown),
     }
+}
+
+/// `vault_get`의 답(약속 4-4): 맡긴 열쇠(`k`)와 관리자가 바꿔 맡길 때 밀려난 옛 열쇠들(`old`, 새것 먼저). 되살리기와
+/// [열쇠 다시 받기]는 지금 접수에 맞는 것을 `k` → `old` 차례로 골라요(새 눈 I2).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct VaultKeys {
+    pub k: String,
+    pub old: Vec<String>,
 }
 
 // ---- 엄격한 읽기: 약속 3-2의 칸이 모두 있고 종류가 맞아야 해요. `null`은 정한 칸만 받아요. ----

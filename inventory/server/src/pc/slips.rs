@@ -238,6 +238,7 @@ async fn ledger_status(st: &St) -> Result<Value, ApiError> {
     let since = st.clock.now_ms() - LEDGER_STUCK_MS;
     let dir = st.cfg.data_dir.clone();
     let escrow_failed = st.slip.escrow_failed();
+    let escrow_clash = st.slip.escrow_clash();
     st.db
         .read(move |c| {
             let set = settings::get_json(c, lists::SET_KEY)?.filter(Value::is_object);
@@ -276,6 +277,7 @@ async fn ledger_status(st: &St) -> Result<Value, ApiError> {
                 "last_err": last_err,
                 "key": lock::state(c, &dir)?,
                 "escrow_failed": escrow_failed,
+                "escrow_clash": escrow_clash,
             });
             Ok(out)
         })
@@ -289,10 +291,11 @@ fn vault_refused(code: &str, msg: &str) -> ApiError {
         .with("door_code", json!(code))
 }
 
-/// `POST /pc/api/ledger/key`(관리자, 약속 3): 몸 `{admin_pin}` → 입구 `vault_get` → 맡긴 열쇠가 지금 접수에 맞으면
-/// `slip.key`를 그것으로(다른 것은 `slip.key.bak-<ms>`로 남겨요) → 맡긴 표시 → 열쇠가 없어 못 보낸 접수는 바로
-/// 보낼 차례로 → `GET /ledger`의 답. 맡긴 열쇠가 없거나(`no_vault`) 모양이 틀리거나(`bad_vault`) 지금 접수에
-/// 맞지 않으면(`vault_wrong`) 409 `bad_state`이고 아무것도 바꾸지 않아요.
+/// `POST /pc/api/ledger/key`(관리자, 약속 3): 몸 `{admin_pin}` → 입구 `vault_get` → 맡긴 열쇠, 그다음 바꿔 맡길 때
+/// 밀려난 옛 열쇠들 차례로 지금 접수에 맞는 첫 열쇠를 골라(새 눈 I2) `slip.key`를 그것으로(다른 것은
+/// `slip.key.bak-<ms>`로 남겨요) → 맡긴 표시 → 열쇠가 없어 못 보낸 접수는 바로 보낼 차례로 → `GET /ledger`의 답.
+/// 맡긴 열쇠가 없거나(`no_vault`) 모양이 틀리거나(`bad_vault`) 맞는 것이 없으면(`vault_wrong`) 409 `bad_state`이고
+/// 아무것도 바꾸지 않아요.
 pub async fn ledger_key(
     g: Result<AdminWrite, ApiError>,
     State(st): State<St>,
@@ -308,26 +311,39 @@ pub async fn ledger_key(
         .filter(|p| !p.is_empty() && p.len() <= PIN_MAX)
         .ok_or_else(|| bad("admin_pin"))?
         .to_string();
-    let k = match st.door.vault_get(&pin).await {
+    let keys = match st.door.vault_get(&pin).await {
         Ok(k) => k,
         Err(DoorErr::Refused { code, .. }) if code == "no_vault" => {
             return Err(vault_refused("no_vault", "입구에 맡긴 접수 열쇠가 없어요"));
         }
         Err(e) => return Err(door_to_api(&e)),
     };
-    let key: [u8; 32] = BASE64
-        .decode(k.trim())
-        .ok()
-        .and_then(|b| b.try_into().ok())
+    let decode = |k: &str| -> Option<[u8; 32]> {
+        BASE64.decode(k.trim()).ok().and_then(|b| b.try_into().ok())
+    };
+    let now_key = decode(&keys.k)
         .ok_or_else(|| vault_refused("bad_vault", "입구에 맡긴 접수 열쇠 모양이 맞지 않아요"))?;
-    if !st.db.read(move |c| Ok(lock::fits(c, &key)?)).await? {
+    let mut cands = vec![now_key];
+    cands.extend(keys.old.iter().filter_map(|k| decode(k)));
+    let picked = st
+        .db
+        .read(move |c| {
+            for (i, k) in cands.iter().enumerate() {
+                if lock::fits(c, k)? {
+                    return Ok(Some((i, *k)));
+                }
+            }
+            Ok(None)
+        })
+        .await?;
+    let Some((from_old, key)) = picked.map(|(i, k)| (i > 0, k)) else {
         st.log
             .line("slip_key_fetch", &[("result", "vault_wrong".to_string())]);
         return Err(vault_refused(
             "vault_wrong",
             "입구에 맡긴 접수 열쇠가 지금 접수와 맞지 않아요",
         ));
-    }
+    };
     let now = st.clock.now_ms();
     let replaced =
         lock::replace_key(&st.cfg.data_dir, &key, now).map_err(|_| ApiError::of(Code::Internal))?;
@@ -340,8 +356,11 @@ pub async fn ledger_key(
         })
         .await?;
     let result = if replaced { "replaced" } else { "same" };
-    st.log
-        .line("slip_key_fetch", &[("result", result.to_string())]);
+    let from = if from_old { "old" } else { "now" };
+    st.log.line(
+        "slip_key_fetch",
+        &[("result", result.to_string()), ("from", from.to_string())],
+    );
     Ok(Out(ledger_status(&st).await?))
 }
 

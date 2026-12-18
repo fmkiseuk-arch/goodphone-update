@@ -448,6 +448,17 @@ impl TestServer {
                 }
                 .to_string())
             }
+            ("ledger", ["vault_conflict_left"]) => {
+                // `vault_conflict`가 둔 다른 열쇠가 입구에 그대로 있는지(바꿔 맡기기 물음에 [아니요]를 눌렀을 때).
+                use base64::Engine as _;
+                let other = base64::engine::general_purpose::STANDARD.encode([7u8; 32]);
+                Ok(if self.door.vault().as_deref() == Some(other.as_str()) {
+                    "yes"
+                } else {
+                    "no"
+                }
+                .to_string())
+            }
             ("ledger", ["lists", "demo"]) => {
                 self.door.set_ledger_lists(demo_ledger_lists());
                 done()

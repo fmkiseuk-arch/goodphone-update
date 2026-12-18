@@ -2529,6 +2529,16 @@ async function main() {
     await lp.locator('.notice', { hasText: '[이 PC 열쇠 맡기기]를 눌러 주세요' }).first().waitFor();
     await led.locator('#ledger-key-pin').fill('735190');
     await led.getByRole('button', { name: '이 PC 열쇠 맡기기', exact: true }).click();
+    // key_put_asks_first: 입구의 열쇠를 바꾸기 전에 한 번 물어요. [아니요]면 아무것도 안 바꿔요(새 눈 I2).
+    const putAsk = lp.locator('dialog[open]');
+    await putAsk.waitFor();
+    check((await putAsk.textContent()).includes('입구에 맡긴 열쇠를 이 PC 열쇠로 바꿔요'), `맡기기 물음 글: ${await putAsk.textContent()}`);
+    await putAsk.getByRole('button', { name: '아니요', exact: true }).click();
+    check((await server.command('ledger vault_conflict_left')) === 'yes', '[아니요]인데 입구 열쇠를 바꿨어요');
+    await led.locator('#ledger-key-pin').fill('735190');
+    await led.getByRole('button', { name: '이 PC 열쇠 맡기기', exact: true }).click();
+    await putAsk.waitFor();
+    await putAsk.getByRole('button', { name: '예', exact: true }).click();
     await led.locator('.ledger-note', { hasText: '이 PC의 접수 열쇠를 입구에 맡겼어요.' }).waitFor();
     check((await keyRow.textContent()).includes('맞아요'), `맡긴 뒤 열쇠 줄이 '맞아요'가 아니에요: ${await keyRow.textContent()}`);
     check((await led.getByRole('button', { name: '이 PC 열쇠 맡기기', exact: true }).count()) === 0, '맡긴 뒤에도 [이 PC 열쇠 맡기기]가 남아 있어요');

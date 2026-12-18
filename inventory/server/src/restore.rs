@@ -439,30 +439,40 @@ async fn from_door(st: &St, admin_pin: &str, pick: &Pick) -> Result<Staged, Rest
 async fn take_slip_key(st: &St, admin_pin: &str) {
     use crate::slip::lock;
     let dir = st.cfg.data_dir.clone();
-    let result = match st.door.vault_get(admin_pin).await {
-        Ok(k) => match BASE64
+    let decode = |k: &str| -> Option<[u8; 32]> {
+        BASE64
             .decode(k.trim())
             .ok()
             .and_then(|b| <[u8; 32]>::try_from(b).ok())
-        {
-            Some(key) => match lock::read_key(&dir) {
-                None if !dir.join(lock::KEY_FILE).exists() => match lock::write_key(&dir, &key) {
-                    Ok(()) => "ok".to_string(),
-                    Err(_) => "io".to_string(),
-                },
-                Some(had) if had == key => "exists".to_string(),
-                had => {
-                    let db = staged_dir(&st.cfg).join("restored.sqlite");
-                    if vault_wins(&db, had.as_ref(), &key) {
-                        match lock::replace_key(&dir, &key, st.clock.now_ms()) {
-                            Ok(_) => "replaced".to_string(),
+    };
+    let db = staged_dir(&st.cfg).join("restored.sqlite");
+    let result = match st.door.vault_get(admin_pin).await {
+        Ok(keys) => match decode(&keys.k) {
+            Some(key) => {
+                // 맡긴 열쇠, 그다음 바꿔 맡길 때 밀려난 옛 열쇠들 차례로 되살린 접수에 맞는 첫 열쇠(새 눈 I2).
+                let mut cands = vec![key];
+                cands.extend(keys.old.iter().filter_map(|k| decode(k)));
+                let pick = |had: Option<&[u8; 32]>| {
+                    cands.iter().copied().find(|c| vault_wins(&db, had, c))
+                };
+                match lock::read_key(&dir) {
+                    None if !dir.join(lock::KEY_FILE).exists() => {
+                        match lock::write_key(&dir, &pick(None).unwrap_or(key)) {
+                            Ok(()) => "ok".to_string(),
                             Err(_) => "io".to_string(),
                         }
-                    } else {
-                        "exists".to_string()
                     }
+                    had => match pick(had.as_ref()) {
+                        Some(p) if Some(p) != had => {
+                            match lock::replace_key(&dir, &p, st.clock.now_ms()) {
+                                Ok(_) => "replaced".to_string(),
+                                Err(_) => "io".to_string(),
+                            }
+                        }
+                        _ => "exists".to_string(),
+                    },
                 }
-            },
+            }
             None => "bad_vault".to_string(),
         },
         Err(crate::door::DoorErr::Refused { code, .. }) => code,
