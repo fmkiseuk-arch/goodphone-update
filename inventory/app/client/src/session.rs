@@ -313,6 +313,14 @@ impl AppCore {
         a
     }
 
+    /// 기한을 정한 `post`(세기·`after`는 같아요).
+    pub fn post_within(&self, path: &str, key: Option<&Key>, body: &Value, within: std::time::Duration) -> Answer {
+        self.count("POST");
+        let a = self.api().post_within(path, key, body, within);
+        self.after(&a, key, false);
+        a
+    }
+
     pub fn put_jpeg(&self, path: &str, key: &Key, bytes: &[u8]) -> Answer {
         self.count("PUT");
         let a = self.api().put_jpeg(path, key, bytes);

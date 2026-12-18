@@ -15,6 +15,7 @@ pub mod register;
 pub mod sales;
 pub mod scan;
 pub mod session;
+pub mod slip;
 pub mod stocktake;
 pub mod store;
 pub mod text;

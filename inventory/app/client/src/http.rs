@@ -202,6 +202,20 @@ impl Api {
         self.finish(req.send(body.to_string().as_bytes()))
     }
 
+    /// 요청 전체 기한을 `within`으로 정한 POST(접수: 서버가 장부 넣기를 기다려요). 나머지는 `post`와 같아요.
+    pub fn post_within(&self, path: &str, key: Option<&Key>, body: &Value, within: Duration) -> Answer {
+        let mut req = self
+            .agent
+            .post(&self.url(path))
+            .header("X-Gp-App-Version", APP_VERSION)
+            .header("Content-Type", "application/json");
+        if let Some(k) = key {
+            req = req.header("Authorization", format!("Bearer {}", k.0));
+        }
+        let req = req.config().timeout_global(Some(within)).build();
+        self.finish(req.send(body.to_string().as_bytes()))
+    }
+
     pub fn put_jpeg(&self, path: &str, key: &Key, bytes: &[u8]) -> Answer {
         let req = self
             .photo_agent

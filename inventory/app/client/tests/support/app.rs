@@ -45,6 +45,13 @@ pub fn logged_in(kit: &mut Kit, dir: &Path, name: &str, pin: &str, clock_in: boo
     (core, clock)
 }
 
+/// 이미 출근을 찍은 사람으로 로그인한 앱(새 폴더 = 새 기기, 폰 시계 T0).
+pub fn kit_app_login(kit: &Kit, dir: &Path, name: &str, pin: &str) -> AppCore {
+    let (core, _) = kit_app(kit, dir);
+    assert!(matches!(core.login(name, pin, None), Ok(LoginOutcome::Ok(_))), "{name} 로그인");
+    core
+}
+
 /// 초안을 만들어 폰을 붙이고 거래처·대수를 넣어요.
 pub fn draft_with(core: &AppCore, carrier: &str, phones: Vec<Value>, sid: Option<i64>) -> String {
     core.draft_new();
