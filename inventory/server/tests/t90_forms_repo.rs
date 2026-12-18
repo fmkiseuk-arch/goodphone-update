@@ -118,6 +118,7 @@ fn bg_drop_makes_404() {
         ts.command("forms bg_drop x"),
         Err("bad arguments".to_string())
     );
+    assert_eq!(ts.command("forms nope"), Err("bad arguments".to_string()));
 }
 
 #[test]

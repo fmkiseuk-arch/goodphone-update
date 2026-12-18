@@ -521,7 +521,7 @@ impl TestServer {
                 .map_err(|e| e.code.to_string()),
             (
                 "clock" | "door" | "mode" | "disk" | "seed" | "device" | "batch" | "now" | "hello"
-                | "devices" | "sweep_test" | "pc" | "sales",
+                | "devices" | "sweep_test" | "pc" | "sales" | "forms",
                 _,
             ) => Err(bad_args()),
             _ => Err(format!("unknown command: {first}")),
