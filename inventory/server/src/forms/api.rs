@@ -44,12 +44,13 @@ pub(crate) async fn read_bytes(body: Body, max: usize) -> Result<Vec<u8>, ApiErr
 /// 위치표 검사 실패 → 400 `forms_kit_bad`(`field`, 글에 무엇이 틀렸는지).
 fn kit_bad(f: &kit::KitFault) -> ApiError {
     let base = ApiError::of(Code::FormsKitBad);
-    let message = if f.field.is_empty() {
+    let field = crate::error::clip_field(&f.field);
+    let message = if field.is_empty() {
         format!("{}: {}", base.message, f.msg)
     } else {
-        format!("{}: {} {}", base.message, f.field, f.msg)
+        format!("{}: {} {}", base.message, field, f.msg)
     };
-    base.msg(message).field(&f.field)
+    base.msg(message).field(&field)
 }
 
 /// 지금 위치표, 없으면 404 `forms_no_kit`.

@@ -21,12 +21,13 @@ type Q = Result<Query<HashMap<String, String>>, QueryRejection>;
 /// 검사 실패 → 400 `notice_kit_bad`(`field`, 글에 무엇이 틀렸는지).
 fn kit_bad(f: &KitFault) -> ApiError {
     let base = ApiError::of(Code::NoticeKitBad);
-    let message = if f.field.is_empty() {
+    let field = crate::error::clip_field(&f.field);
+    let message = if field.is_empty() {
         format!("{}: {}", base.message, f.msg)
     } else {
-        format!("{}: {} {}", base.message, f.field, f.msg)
+        format!("{}: {} {}", base.message, field, f.msg)
     };
-    base.msg(message).field(&f.field)
+    base.msg(message).field(&field)
 }
 
 /// `GET /pc/api/notice/kit?have=<tag>`: 없으면 404 `notice_no_kit`. `have`가 지금 표지와 같으면 글을 빼요.

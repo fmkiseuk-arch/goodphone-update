@@ -2519,6 +2519,29 @@ async function main() {
     const nPrevDocs = await nPrev.locator('.fv-nprev .fp-page.ep').evaluateAll(els => els.map(e => e.dataset.doc));
     check(JSON.stringify(nPrevDocs) === '["est","n1","n3"]', `미리 보기 장이 틀려요: ${JSON.stringify(nPrevDocs)}`);
     check((await nk.page.evaluate(() => window.__gp_csp.length)) === 0, '안내장 문구 상자에서 CSP 위반이 났어요');
+    // preview_usim: 유심을 고르면 견본 견적서에 그 유심 문구가 보여요(기본은 새 유심).
+    await nPrev.locator('.fv-nprev', { hasText: '새 유심 시험 금액' }).waitFor();
+    await nPrev.locator('#fv-nusim').selectOption('eSIM');
+    await nPrev.getByRole('button', { name: '미리 보기', exact: true }).click();
+    await nPrev.locator('.fv-nprev', { hasText: 'eSIM 시험 금액' }).waitFor();
+    // test_print_once: 미리 보기 뒤에 카드를 바꿔도 누를 때 고른 값으로 인쇄하고, 두 번 눌러도 한 번만 인쇄해요.
+    await nk.page.evaluate(() => {
+      window.__gp_prints = 0;
+      window.print = () => { window.__gp_prints += 1; };
+    });
+    await nPrev.locator('#fv-ncard').selectOption('DC카드');
+    const nTp = nPrev.getByRole('button', { name: '이 장들 시험 인쇄', exact: true });
+    await nTp.dblclick();
+    await nk.page.waitForFunction(() => window.__gp_prints >= 1 || !!document.querySelector('dialog.ask[open]'), null, { timeout: 30_000 });
+    if (await nk.page.locator('dialog.ask[open]').count()) await nk.page.locator('dialog.ask[open]').getByRole('button', { name: '예' }).click();
+    await nk.page.waitForFunction(() => window.__gp_prints >= 1);
+    await nk.page.waitForFunction(() => {
+      const b = [...document.querySelectorAll('#sdForms .fv-notice button')].find(x => x.textContent === '이 장들 시험 인쇄');
+      return b && !b.disabled;
+    });
+    check((await nk.page.evaluate(() => window.__gp_prints)) === 1, `시험 인쇄를 두 번 눌렀더니 ${await nk.page.evaluate(() => window.__gp_prints)}번 인쇄했어요`);
+    const nTpDocs = await nk.page.$$eval('#printLayer .fp-page.ep', els => els.map(e => e.dataset.doc));
+    check(nTpDocs.includes('card'), `시험 인쇄가 바꾼 카드를 따르지 않아요: ${JSON.stringify(nTpDocs)}`);
     // notice_in_forms_dialog: 모바일 견적(카드 없음)이면 체크 셋(견적서 · 고객 안내장 · 필수 동의서)이 켜져 있고 장 수에 더해져요.
     const np = await fpOpen();
     await pickQuote(np);

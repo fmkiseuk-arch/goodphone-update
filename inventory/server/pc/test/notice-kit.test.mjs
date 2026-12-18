@@ -65,6 +65,13 @@ test('check_matches_shared_cases', () => {
   assert.ok(jsOnly >= 10, '화면만 보는 줄');
 });
 
+test('proto_item_name_rejected', () => {
+  // JSON.parse는 "__proto__"를 제 열쇠로 만들어요. 객체 기본 이름도 모르는 항목이에요(서버와 같게).
+  const s = JSON.stringify(JSON.parse(KIT)).replace('"vals":{', '"vals":{"__proto__":"x",');
+  assert.notEqual(s, JSON.stringify(JSON.parse(KIT)));
+  assert.deepEqual(checkText(s), { field: 'vals.__proto__', msg: NOTICE_MSG.ITEM });
+});
+
 test('items_table', () => {
   const kinds = Object.values(NOTICE_ITEMS);
   assert.equal(kinds.length, 48);

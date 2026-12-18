@@ -303,6 +303,20 @@ test('sample_for_preview', () => {
   assert.equal(noticeSample(D, { car: 'NOPE', card: '없음', dc: '공시' }), null);
 });
 
+// 미룬 작은 것(③-2 점검): 미리 보기 견본에도 유심 값이 있어 유심 문구가 보여요(기본 새 유심, 고르면 eSIM · 기존).
+test('sample_has_usim', () => {
+  const D = calc.prepare(structuredClone(FX.snap), structuredClone(FX.admin));
+  const usimText = (o) => {
+    const s = noticeSample(D, { car: 'SKT', card: '없음', dc: '공시', ...o });
+    const r = page(noticeModel({ ...s, store: STORE, today: TODAY }, KIT, ['est']), 'est').extra.rows[0];
+    return r.pairs ? r.pairs[0][0] : text(r.lines);
+  };
+  assert.equal(usimText({}), '새 유심 시험 금액 (다음 달 청구)');
+  assert.equal(usimText({ usim: '새것' }), '새 유심 시험 금액 (다음 달 청구)');
+  assert.equal(usimText({ usim: 'eSIM' }), 'eSIM 시험 금액 (다음 달 청구)');
+  assert.equal(usimText({ usim: '기존' }), '기존 유심 그대로');
+});
+
 // 새 눈 검토 2: 할인 없는 카드 · 카드가 0원이면 손님 종이에 '월 0원'을 찍지 않아요.
 test('card_zero_amounts_not_printed', () => {
   const M0 = quoteOf({ devc: 'SM-S931N', addAuto: false }, [

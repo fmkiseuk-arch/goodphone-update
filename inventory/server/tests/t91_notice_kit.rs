@@ -279,3 +279,41 @@ fn status_has_notice() {
     assert!(n["at"].as_i64().unwrap() > 0);
     assert_eq!(s["kit"], Value::Null, "서식지 위치표와는 따로예요");
 }
+
+/// 미룬 작은 것(③-2 점검): 화면이 먼저 보는 문구 파일 크기 한도가 서버 한도와 같아요.
+#[test]
+fn screen_size_limit_matches_server() {
+    let js = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/pc/notice-kit.js"));
+    let want = format!(
+        "export const NOTICE_MAX_BYTES = {};",
+        goodphone_server::limits::NOTICE_KIT_MAX
+    );
+    assert!(js.contains(&want), "pc/notice-kit.js에 {want}가 없어요");
+}
+
+/// 미룬 작은 것(③-2 점검): 400의 `field`와 글에 긴 열쇠를 그대로 싣지 않아요(60자까지 + `…`).
+#[test]
+fn bad_kit_long_field_clipped() {
+    let ts = TestServer::start();
+    let admin = ts.pc_admin();
+    let mut v: Value = serde_json::from_str(KIT).unwrap();
+    let long = "가".repeat(300);
+    v["vals"][long.as_str()] = json!("x");
+    let r = put(&admin, &v.to_string());
+    assert_eq!((r.status, r.code().as_str()), (400, "notice_kit_bad"));
+    let body = r.json();
+    let field = body["error"]["field"].as_str().unwrap();
+    let want = format!("vals.{}…", "가".repeat(55));
+    assert_eq!(field, want);
+    assert_eq!(field.chars().count(), 61);
+    let msg = body["error"]["message"].as_str().unwrap();
+    assert!(
+        msg.contains(&want) && !msg.contains(&long),
+        "글에도 자른 열쇠만"
+    );
+    // 짧은 열쇠는 그대로예요.
+    let mut s: Value = serde_json::from_str(KIT).unwrap();
+    s["vals"]["모르는 항목"] = json!("x");
+    let r = put(&admin, &s.to_string());
+    assert_eq!(r.json()["error"]["field"], "vals.모르는 항목");
+}

@@ -7,7 +7,7 @@ import { formVals } from './forms-vals.js';
 import { layout, drawPages, printNow, PRINTING } from './forms-draw.js';
 import { noticeModel } from './notice-vals.js';
 import { drawNotice, overText } from './notice-draw.js';
-import { EP_MSG, loadNotice, noticeDetail, noticeBlock } from './notice-print.js';
+import { EP_MSG, loadNotice, noticeDetail, noticeBlock, guardNotice } from './notice-print.js';
 
 export const PRINT_MSG = Object.freeze({
   NO_KIT: '서식지 위치표가 아직 없어요. 관리자가 [자료] → [서식지]에서 넣어 주세요',
@@ -25,6 +25,9 @@ const TIME_FMT = new Intl.DateTimeFormat('en-GB', { timeZone: 'Asia/Seoul', hour
 export const kstDate = (ms = Date.now()) => DATE_FMT.format(new Date(ms));
 /** 한국 시각 'HH:MM'. */
 export const kstTime = (ms = Date.now()) => TIME_FMT.format(new Date(ms));
+
+/** 인쇄할 때의 견적서·안내장 입력: 날짜는 인쇄하는 때의 한국 날짜예요(창을 연 때가 아니라). */
+export const noticeInput = (notice, detail, store, ms = Date.now()) => ({ ...notice, today: kstDate(ms), detail, store });
 
 /** 받아 둔 위치표 {v, tag, kit, fps, bgs}(이 화면 메모리에만). tag는 서버가 준 글 표지(같은 판으로 다시 넣어도 바뀌어요). */
 let KIT = null;
@@ -55,9 +58,11 @@ const errText = (e) => (e && e.status === 0 ? PRINT_MSG.OFFLINE : (e && e.messag
 
 /** 위치표: 글 표지가 같으면 받아 둔 것을, 바뀌었으면(같은 판으로 다시 넣은 것도) 새로 받아요. 위치표가 없으면 null. */
 export async function loadKit() {
+  // 받는 중에 forgetKit이 돌아도 '같아요' 답은 보낸 때의 것으로 받아요(거짓 '읽지 못했어요' 막기).
+  const had = KIT;
   let r;
   try {
-    r = await api('GET', '/forms/kit' + (KIT ? '?have=' + encodeURIComponent(KIT.tag) : ''));
+    r = await api('GET', '/forms/kit' + (had ? '?have=' + encodeURIComponent(had.tag) : ''));
   } catch (e) {
     if (e && e.code === 'forms_no_kit') {
       KIT = null;
@@ -65,7 +70,7 @@ export async function loadKit() {
     }
     throw e;
   }
-  if (r && r.same && KIT && r.tag === KIT.tag) return KIT;
+  if (r && r.same && had && r.tag === had.tag) return had;
   let kit = null;
   try {
     kit = JSON.parse(r.kit_text);
@@ -373,10 +378,15 @@ export function openPrint(input) {
         lockOpts(true);
         status.textContent = PRINT_MSG.WAIT;
         let res = 'cancelled';
+        let failMsg = '';
         try {
           if (docs.length) drawPages(layer, K.kit, docs, snap.form, { bgs: K.bgs, checks });
-          const over = eps.length ? await noticeAfter(layer, eps, snap) : [];
-          if (!over.length || (await askYes(overText(over)))) res = await printNow(layer, (n) => askYes(missingBgText(n)));
+          const ep = eps.length ? await noticeAfter(layer, eps, snap) : { over: [], failed: false };
+          // 안내장을 못 그리면 서식지만 인쇄할지 물어요(안내장만 고른 인쇄는 멈춰요). 못 그린 글은 창 안 상태 줄에 남겨요.
+          if (ep.failed) failMsg = EP_MSG.DRAW_FAIL;
+          let ok = !ep.failed || (docs.length > 0 && (await askYes(EP_MSG.FORMS_ONLY)));
+          if (ok && ep.over.length) ok = await askYes(overText(ep.over));
+          if (ok) res = await printNow(layer, (n) => askYes(missingBgText(n)));
         } finally {
           busy = false;
           closeBtn.disabled = false;
@@ -386,17 +396,18 @@ export function openPrint(input) {
         if (res !== 'printed') {
           clear(layer);
           redraw();
+          status.textContent = failMsg;
           return;
         }
         done(docs.length ? snap : null);
       }
 
-      /** 서식지 뒤에 견적서·안내장을 그려요(매장·판매사는 서식지와 같은 값, 날짜는 인쇄한 날). → 넘친 장 이름들 */
+      /** 서식지 뒤에 견적서·안내장을 그려요(매장·판매사는 서식지와 같은 값, 날짜는 인쇄한 날). → {over, failed} */
       async function noticeAfter(layer, keys, snap) {
         const det = await detP;
         const who = snap.input.who || {};
         const store = { name: who.store || '', phone: who.phone || '', seller: who.seller || '', on: snap.storeOn };
-        return drawNotice(layer, noticeModel({ ...input.notice, today, detail: det, store }, nk.kit, keys)).over;
+        return guardNotice(layer, (root) => drawNotice(root, noticeModel(noticeInput(input.notice, det, store), nk.kit, keys)).over);
       }
     }
   });
@@ -502,13 +513,16 @@ export function openNotice(input) {
         const layer = printLayer();
         clear(layer);
         let res = 'cancelled';
+        let failMsg = '';
         try {
           const det = await detP;
           const s = conf.stores.find((x) => x.place_id === place) || null;
           const name = s ? storeName(conf, K ? K.kit.store_fmt : '', place) || s.name || '' : '';
           const store = { name, phone: s ? s.phone || '' : '', seller: input.seller || '', on: storeOn };
-          const { over } = drawNotice(layer, noticeModel({ ...nin, detail: det, store }, nk.kit, keys));
-          if (!over.length || (await askYes(overText(over)))) res = await printNow(layer, (n) => askYes(missingBgText(n)));
+          const ep = guardNotice(layer, (root) => drawNotice(root, noticeModel(noticeInput(input.notice, det, store), nk.kit, keys)).over);
+          // 못 그리면 인쇄하지 않고 창 안 상태 줄에 알려요(모달 뒤 토스트는 흐리게 보여요).
+          if (ep.failed) failMsg = EP_MSG.DRAW_FAIL;
+          else if (!ep.over.length || (await askYes(overText(ep.over)))) res = await printNow(layer, (n) => askYes(missingBgText(n)));
         } finally {
           busy = false;
           closeBtn.disabled = false;
@@ -518,6 +532,7 @@ export function openNotice(input) {
         if (res !== 'printed') {
           clear(layer);
           redraw();
+          status.textContent = failMsg;
           return;
         }
         done('printed');

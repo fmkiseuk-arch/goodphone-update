@@ -15,6 +15,8 @@ export const EP_MSG = Object.freeze({
   WIRED: '카드 발급 안내 1장이 같이 나와요',
   NOTHING: '이 상담은 견적서·안내장이 없어요(유선은 카드를 고를 때만 카드 발급 안내가 나와요)',
   WAIT: '단말 사진을 여는 중이에요',
+  DRAW_FAIL: '견적서·안내장을 그리지 못했어요',
+  FORMS_ONLY: '견적서·안내장을 그리지 못했어요. 서식지만 인쇄할까요?',
 });
 
 /** 받아 둔 문구 파일 {v, tag, kit}(이 화면 메모리에만). */
@@ -27,9 +29,11 @@ export function forgetNotice() {
 
 /** 문구 파일: 글 표지가 같으면 받아 둔 것을, 바뀌었으면 새로 받아요. 없으면 null, 못 받거나 틀리면 던져요. */
 export async function loadNotice() {
+  // 받는 중에 forgetNotice가 돌아도 '같아요' 답은 보낸 때의 것으로 받아요(거짓 '읽지 못했어요' 막기).
+  const had = NK;
   let r;
   try {
-    r = await api('GET', '/notice/kit' + (NK ? '?have=' + encodeURIComponent(NK.tag) : ''));
+    r = await api('GET', '/notice/kit' + (had ? '?have=' + encodeURIComponent(had.tag) : ''));
   } catch (e) {
     if (e && e.code === 'notice_no_kit') {
       NK = null;
@@ -37,7 +41,7 @@ export async function loadNotice() {
     }
     throw e;
   }
-  if (r && r.same && NK && r.tag === NK.tag) return NK;
+  if (r && r.same && had && r.tag === had.tag) return had;
   let kit = null;
   try {
     kit = JSON.parse(r.kit_text);
@@ -47,6 +51,22 @@ export async function loadNotice() {
   if (!kit || checkNotice(kit)) throw { status: 200, code: 'bad_notice', message: EP_MSG.BAD };
   NK = { v: r.v, tag: String(r.tag || ''), kit };
   return NK;
+}
+
+/**
+ * 견적서·안내장 그리기를 감싸요: draw(root) → 넘친 장 이름들. 그리다 오류가 나면 이번에 붙인 장만 걷어요(서식지 장은
+ * 그대로라 서식지 인쇄는 묻고 계속돼요). → {over, failed}
+ */
+export function guardNotice(root, draw) {
+  const n = root.childNodes.length;
+  try {
+    return { over: draw(root) || [], failed: false };
+  } catch (e) {
+    // 까닭은 개발자 도구에만 남겨요(손님 값은 장 모형에 없어요).
+    console.error('견적서·안내장 그리기 오류', e);
+    while (root.childNodes.length > n) root.removeChild(root.lastChild);
+    return { over: [], failed: true };
+  }
 }
 
 const DETAIL_WAIT = 5000;

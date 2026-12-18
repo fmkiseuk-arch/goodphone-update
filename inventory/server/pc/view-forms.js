@@ -7,10 +7,10 @@ import { checkKit, KIT_CARS } from './forms-kit.js';
 import { testForm } from './forms-vals.js';
 import { drawPages, printNow } from './forms-draw.js';
 import { loadKit, loadChecks, printLayer, missingBgText, kstDate, kstTime } from './forms-print.js';
-import { checkNotice, NOTICE_MSG } from './notice-kit.js';
+import { checkNotice, NOTICE_MSG, NOTICE_MAX_BYTES } from './notice-kit.js';
 import { noticeModel, noticeShow, noticeSample } from './notice-vals.js';
 import { drawNotice, overText } from './notice-draw.js';
-import { loadNotice, forgetNotice } from './notice-print.js';
+import { loadNotice, forgetNotice, guardNotice, EP_MSG } from './notice-print.js';
 import { sales, load as loadSales } from './sales-data.js';
 
 export const FV_MSG = Object.freeze({
@@ -22,6 +22,7 @@ export const FV_MSG = Object.freeze({
   PICK: '왼쪽에서 장을 골라 주세요',
   NO_NOTICE: '안내장 문구 파일이 아직 없어요',
   BAD_NOTICE: '안내장 문구 파일을 확인해 주세요',
+  BIG_NOTICE: '안내장 문구 파일을 확인해 주세요: 파일이 너무 커요(256KB까지)',
   NO_SAMPLE: '판매 자료에 이 통신사 휴대폰이 없어 미리 볼 수 없어요',
 });
 
@@ -102,6 +103,8 @@ export function noticeHead(n) {
 
 /** 넣을 안내장 문구 파일 글 → {kit, text} | {error}(화면에서 먼저 보는 검사, 서버도 다시 봐요). */
 export function noticeFromText(text) {
+  // 서버가 받는 크기(256KB, UTF-8 바이트)를 먼저 봐요. 넘으면 서버도 413으로 막아요.
+  if (new TextEncoder().encode(String(text)).length > NOTICE_MAX_BYTES) return { error: FV_MSG.BIG_NOTICE };
   let kit;
   try {
     kit = JSON.parse(String(text));
@@ -407,6 +410,7 @@ export function formsSection(section, ctx) {
     const car = sel('fv-ncar', '통신사', [['SKT', 'SKT'], ['KT', 'KT'], ['LGUPLUS', 'LG U+']]);
     const card = sel('fv-ncard', '카드', [['없음', '없음'], ['DC카드', 'DC카드'], ['제휴카드', '제휴카드']]);
     const dc = sel('fv-ndc', '할인', [['공시', '공시지원금'], ['선약', '선택약정']]);
+    const usim = sel('fv-nusim', '유심', [['새것', '새 유심'], ['eSIM', 'eSIM'], ['기존', '기존 유심']]);
     const prev = h('div', { class: 'fv-prev fv-nprev' });
     const over = h('p', { class: 'note fv-nover', role: 'status' });
     let model = null;
@@ -415,7 +419,7 @@ export function formsSection(section, ctx) {
       nk = await loadNotice();
       if (!nk) throw { message: FV_MSG.NO_NOTICE };
       if (!sales.D) await loadSales();
-      const sample = sales.D ? noticeSample(sales.D, { car: val('fv-ncar'), card: val('fv-ncard'), dc: val('fv-ndc') }) : null;
+      const sample = sales.D ? noticeSample(sales.D, { car: val('fv-ncar'), card: val('fv-ncard'), dc: val('fv-ndc'), usim: val('fv-nusim') }) : null;
       if (!sample) throw { message: FV_MSG.NO_SAMPLE };
       const nin = { ...sample, today: kstDate(), store: SAMPLE_STORE };
       return noticeModel(nin, nk.kit, noticeShow(nin));
@@ -431,25 +435,53 @@ export function formsSection(section, ctx) {
         return;
       }
       clear(prev);
-      const r = drawNotice(prev, model);
-      over.textContent = r.over.length ? `넘친 장: ${r.over.join(' · ')}` : `${r.pages}장 · 넘친 장 없음`;
-    };
-    const testPrint = async () => {
-      if (!model) await show();
-      if (!model) return;
-      const layer = printLayer();
-      clear(layer);
-      const r = drawNotice(layer, model);
-      if (r.over.length && !(await askYes(overText(r.over)))) {
-        clear(layer);
+      let pages = 0;
+      const r = guardNotice(prev, (root) => {
+        const d = drawNotice(root, model);
+        pages = d.pages;
+        return d.over;
+      });
+      if (r.failed) {
+        model = null;
+        over.textContent = EP_MSG.DRAW_FAIL;
         return;
       }
-      if ((await printNow(layer, (n) => askYes(missingBgText(n)))) !== 'printed') clear(layer);
+      over.textContent = r.over.length ? `넘친 장: ${r.over.join(' · ')}` : `${pages}장 · 넘친 장 없음`;
+    };
+    // 시험 인쇄는 누를 때 고른 값으로 다시 만들고(미리 보기 뒤에 바꾼 값도), 인쇄가 끝날 때까지 다시 누를 수 없어요.
+    let printing = false;
+    const tpBtn = h('button', { type: 'button', on: { click: () => testPrint() } }, '이 장들 시험 인쇄');
+    const pvBtn = h('button', { type: 'button', on: { click: () => (printing ? null : show()) } }, '미리 보기');
+    const testPrint = async () => {
+      if (printing) return;
+      printing = true;
+      tpBtn.disabled = true;
+      pvBtn.disabled = true;
+      try {
+        await show();
+        if (!model) return;
+        const layer = printLayer();
+        clear(layer);
+        const r = guardNotice(layer, (root) => drawNotice(root, model).over);
+        if (r.failed) {
+          over.textContent = EP_MSG.DRAW_FAIL;
+          return;
+        }
+        if (r.over.length && !(await askYes(overText(r.over)))) {
+          clear(layer);
+          return;
+        }
+        if ((await printNow(layer, (n) => askYes(missingBgText(n)))) !== 'printed') clear(layer);
+      } finally {
+        printing = false;
+        tpBtn.disabled = false;
+        pvBtn.disabled = false;
+      }
     };
     box.append(
-      h('div', { class: 'fp-opts' }, car, card, dc,
-        h('button', { type: 'button', on: { click: show } }, '미리 보기'),
-        h('button', { type: 'button', on: { click: testPrint } }, '이 장들 시험 인쇄')),
+      h('div', { class: 'fp-opts' }, car, card, dc, usim,
+        pvBtn,
+        tpBtn),
       over,
       h('div', { class: 'fv-prevbox' }, prev));
     return box;

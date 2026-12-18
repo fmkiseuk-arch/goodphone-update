@@ -2,7 +2,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import { buildForm, reprintDocs, goneText, REPRINT_MSG, formNow, loadKit, forgetKit, formFits } from '../forms-print.js';
+import { buildForm, reprintDocs, goneText, REPRINT_MSG, formNow, loadKit, forgetKit, formFits, noticeInput } from '../forms-print.js';
+import { loadNotice, forgetNotice, guardNotice, EP_MSG } from '../notice-print.js';
 
 const KIT = JSON.parse(fs.readFileSync(new URL('./forms-kit.json', import.meta.url), 'utf8'));
 const K = { v: 't-1', kit: KIT, fps: {}, bgs: {} };
@@ -81,6 +82,96 @@ test('load_kit_have_is_tag', async () => {
   serve([{ v: 't-1', tag: '9-200', same: true }]);
   assert.equal(await loadKit(), b, '표지가 같으면 받아 둔 것');
   forgetKit();
+});
+
+// ---- 미룬 작은 것(③-2 점검): 받는 중에 잊기 · 안내장 그리기 오류 · 인쇄한 날 ----
+
+test('load_kit_same_after_forget', async () => {
+  // 받는 중에 위치표를 새로 넣어(forgetKit) '같아요' 답이 와도 거짓 '읽지 못했어요'가 아니라 보낸 때의 것이에요.
+  forgetKit();
+  serve([{ v: 't-1', tag: '5-100', kit_text: KIT_TEXT, fps: {}, bgs: {} }]);
+  const a = await loadKit();
+  const calls = serve([{ v: 't-1', tag: '5-100', same: true }]);
+  const p = loadKit();
+  forgetKit();
+  assert.equal(await p, a);
+  assert.equal(calls[0], '/pc/api/forms/kit?have=5-100');
+  forgetKit();
+});
+
+const NOTICE_TEXT = fs.readFileSync(new URL('./notice-kit.json', import.meta.url), 'utf8');
+
+/** 가짜 서버: GET /notice/kit은 답을 차례로(마지막 것은 계속). → 부른 주소들 */
+function serveNotice(list) {
+  const calls = [];
+  globalThis.fetch = async (url) => {
+    calls.push(url);
+    const body = list.length > 1 ? list.shift() : list[0];
+    return { ok: true, status: 200, json: async () => body };
+  };
+  return calls;
+}
+
+test('load_notice_same_after_forget', async () => {
+  forgetNotice();
+  serveNotice([{ v: 't-1', tag: '3-7', kit_text: NOTICE_TEXT }]);
+  const a = await loadNotice();
+  assert.equal(a.v, 't-1');
+  const calls = serveNotice([{ v: 't-1', tag: '3-7', same: true }]);
+  const p = loadNotice();
+  forgetNotice();
+  assert.equal(await p, a);
+  assert.equal(calls[0], '/pc/api/notice/kit?have=3-7');
+  forgetNotice();
+});
+
+/** 장을 붙이고 떼는 것만 하는 가짜 인쇄 층. */
+function fakeLayer(kids) {
+  return {
+    childNodes: [...kids],
+    appendChild(x) {
+      this.childNodes.push(x);
+      return x;
+    },
+    removeChild(x) {
+      this.childNodes.splice(this.childNodes.lastIndexOf(x), 1);
+      return x;
+    },
+    get lastChild() {
+      return this.childNodes[this.childNodes.length - 1] || null;
+    },
+  };
+}
+
+test('guard_notice_takes_back_pages_on_error', () => {
+  // 안내장을 그리다 오류가 나면 그린 장만 걷고(서식지 장은 그대로) failed예요. 서식지 인쇄는 묻고 계속해요.
+  const layer = fakeLayer(['서식지 1']);
+  const bad = guardNotice(layer, (root) => {
+    root.appendChild('견적서');
+    root.appendChild('고객 안내장');
+    throw new Error('그리기 오류');
+  });
+  assert.deepEqual(bad, { over: [], failed: true });
+  assert.deepEqual(layer.childNodes, ['서식지 1']);
+  const ok = guardNotice(layer, (root) => {
+    root.appendChild('견적서');
+    return ['견적서'];
+  });
+  assert.deepEqual(ok, { over: ['견적서'], failed: false });
+  assert.deepEqual(layer.childNodes, ['서식지 1', '견적서']);
+  assert.equal(EP_MSG.DRAW_FAIL, '견적서·안내장을 그리지 못했어요');
+  assert.equal(EP_MSG.FORMS_ONLY, '견적서·안내장을 그리지 못했어요. 서식지만 인쇄할까요?');
+});
+
+test('notice_input_dates_at_print', () => {
+  // 인쇄 창을 자정 전에 열고 자정 뒤에 인쇄하면 인쇄한 날(한국 날짜)이에요.
+  const at = Date.UTC(2026, 11, 18, 15, 30); // 한국 12월 19일 0시 30분
+  const nin = noticeInput({ car: 'SKT', today: '2026-12-18' }, null, { name: '창동' }, at);
+  assert.equal(nin.today, '2026-12-19');
+  assert.equal(nin.car, 'SKT');
+  assert.equal(nin.detail, null);
+  assert.deepEqual(nin.store, { name: '창동' });
+  assert.equal(noticeInput({}, { photo: 1 }, null, Date.UTC(2026, 11, 18, 14, 59)).today, '2026-12-18');
 });
 
 test('form_now_ignores_print_of_other_product', async () => {

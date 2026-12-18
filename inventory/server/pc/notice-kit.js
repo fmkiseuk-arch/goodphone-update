@@ -21,6 +21,9 @@ export const NOTICE_MSG = Object.freeze({
 const N = 'num';
 const T = 'text';
 const L = 'list';
+/** 문구 파일 크기(UTF-8 바이트) 한도: 서버 limits::NOTICE_KIT_MAX(256KB)와 같아요. */
+export const NOTICE_MAX_BYTES = 262144;
+
 /** 항목 이름 → 종류(설계 5-2 표, 서버 ITEMS와 같아요). */
 export const NOTICE_ITEMS = Object.freeze({
   '휴대폰 약정 개월': N, '인터넷TV 약정 개월': N, '휴대폰 유지일': N, '계약서 인터넷TV 유지일': N,
@@ -148,7 +151,7 @@ export function checkNotice(obj) {
   if (!isObj(obj.vals)) return fault('vals', NOTICE_MSG.SHAPE);
   for (const name of keys(obj.vals)) {
     const field = `vals.${name}`;
-    const kind = NOTICE_ITEMS[name];
+    const kind = Object.prototype.hasOwnProperty.call(NOTICE_ITEMS, name) ? NOTICE_ITEMS[name] : undefined;
     if (!kind) return fault(field, NOTICE_MSG.ITEM);
     const v = obj.vals[name];
     if (isObj(v)) {

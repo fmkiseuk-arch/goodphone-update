@@ -228,6 +228,15 @@ impl Code {
     }
 }
 
+/// 파일 검사 실패의 `field`(받은 파일의 열쇠라 길 수 있어요)를 글자 60자까지만 두고 넘으면 `…`를 붙여요.
+pub(crate) fn clip_field(field: &str) -> String {
+    const MAX: usize = 60;
+    match field.char_indices().nth(MAX) {
+        Some((i, _)) => format!("{}…", &field[..i]),
+        None => field.to_string(),
+    }
+}
+
 /// API 실패: HTTP 상태 + `{"error":{"code","message",…extra}}`(약속 0-3).
 #[derive(Clone, Debug)]
 pub struct ApiError {

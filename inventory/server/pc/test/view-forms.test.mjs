@@ -2,7 +2,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import { statusHead, shiftText, nudge, fixLine, kitFromText, FV_MSG } from '../view-forms.js';
+import { statusHead, shiftText, nudge, fixLine, kitFromText, noticeFromText, FV_MSG } from '../view-forms.js';
 import { api } from '../api.js';
 
 const KIT_TEXT = fs.readFileSync(new URL('./forms-kit.json', import.meta.url), 'utf8');
@@ -73,4 +73,20 @@ test('api_raw_body_sent_as_is', async () => {
   assert.equal(seen[0].init.body, '{\n  "v": "t-1"\n}');
   assert.equal(seen[0].init.headers['Content-Type'], 'application/json');
   assert.equal(seen[1].init.body, '{"stores":[]}');
+});
+
+// 미룬 작은 것(③-2 점검): 안내장 문구 파일은 서버(256KB, 413)보다 먼저 화면에서 크기를 봐요. 크기는 UTF-8 바이트예요.
+test('notice_from_text_checks_size_first', () => {
+  const text = fs.readFileSync(new URL('./notice-kit.json', import.meta.url), 'utf8');
+  const bytes = (s) => new TextEncoder().encode(s).length;
+  const fit = text + ' '.repeat(262144 - bytes(text));
+  assert.equal(bytes(fit), 262144);
+  assert.ok(noticeFromText(fit).kit, '딱 256KB는 받아요');
+  const big = fit + ' ';
+  assert.deepEqual(noticeFromText(big), { error: FV_MSG.BIG_NOTICE });
+  assert.equal(FV_MSG.BIG_NOTICE, '안내장 문구 파일을 확인해 주세요: 파일이 너무 커요(256KB까지)');
+  // 한글은 한 글자가 3바이트라 글자 수가 아니라 바이트로 세요.
+  const hangul = text + ' '.repeat(262144 - bytes(text) - 2) + '가';
+  assert.equal(bytes(hangul), 262145);
+  assert.deepEqual(noticeFromText(hangul), { error: FV_MSG.BIG_NOTICE });
 });

@@ -299,10 +299,13 @@ export function noticeModel(input, kit, keys) {
   return pages;
 }
 
+/** 미리 보기 견본의 유심 값(고른 것 → 상담 유심 칸 값). */
+const SAMPLE_USIM = Object.freeze({ 새것: '새 유심', eSIM: 'eSIM', 기존: '기존' });
+
 /**
  * [자료] 미리 보기의 지어낸 상담 값(설계 5-6): 그 통신사 첫 휴대폰 · 기기변경 · 할부 24 · 공시지원금 또는 선택약정 24 ·
  * 카드(그 통신사 첫 카드). 손님 값은 없어요. 자료에 단말이나 견적이 없으면 null.
- * o = {car: 'SKT'|'KT'|'LGUPLUS', card: '없음'|'DC카드'|'제휴카드', dc: '공시'|'선약'}. D는 계산용 자료(prepare 결과)이고 고치지 않아요.
+ * o = {car: 'SKT'|'KT'|'LGUPLUS', card: '없음'|'DC카드'|'제휴카드', dc: '공시'|'선약', usim: '새것'(기본)|'eSIM'|'기존'}. D는 계산용 자료(prepare 결과)이고 고치지 않아요.
  */
 export function noticeSample(D, o) {
   const C = D && D.car && D.car[o.car];
@@ -319,5 +322,5 @@ export function noticeSample(D, o) {
   const Q = quote(D, S);
   if (!Q || !Q.cur) return null;
   const planRow = (C.plans || []).find((p) => p[0] === S.plan) || null;
-  return { mode: 'm', cur: Q.cur, S, D, planRow, dev: { maker: dev.maker, grp: dev.grp, code: dev.code }, usim: '' };
+  return { mode: 'm', cur: Q.cur, S, D, planRow, dev: { maker: dev.maker, grp: dev.grp, code: dev.code }, usim: Object.prototype.hasOwnProperty.call(SAMPLE_USIM, o.usim) ? SAMPLE_USIM[o.usim] : SAMPLE_USIM['새것'] };
 }

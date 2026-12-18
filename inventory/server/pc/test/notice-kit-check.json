@@ -183,6 +183,26 @@
    }
   },
   {
+   "name": "item_object_name_constructor",
+   "set": {
+    "vals.constructor": "x"
+   },
+   "fault": {
+    "field": "vals.constructor",
+    "msg": "모르는 항목이에요"
+   }
+  },
+  {
+   "name": "item_object_name_tostring",
+   "set": {
+    "vals.toString": "x"
+   },
+   "fault": {
+    "field": "vals.toString",
+    "msg": "모르는 항목이에요"
+   }
+  },
+  {
    "name": "item_unknown_first_in_order",
    "set": {
     "vals.힣힣": "x",

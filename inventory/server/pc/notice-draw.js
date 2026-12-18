@@ -189,12 +189,15 @@ function overOf(root, els) {
     root.classList.add('ep-measure');
     root.hidden = false;
   }
-  const over = els.filter((el) => el.scrollHeight > el.clientHeight + 2).map((el) => el.dataset.title);
-  if (hidden) {
-    root.hidden = true;
-    root.classList.remove('ep-measure');
+  try {
+    return [...new Set(els.filter((el) => el.scrollHeight > el.clientHeight + 2).map((el) => el.dataset.title))];
+  } finally {
+    // 재다가 오류가 나도 인쇄 층은 다시 숨겨요.
+    if (hidden) {
+      root.hidden = true;
+      root.classList.remove('ep-measure');
+    }
   }
-  return [...new Set(over)];
 }
 
 /**
