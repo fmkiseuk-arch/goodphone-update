@@ -58,6 +58,7 @@
 
   // 가짜의 상태(초안·이름표)
   const state = {
+    slips: [],
     draft: null,
     book: [],
     registers: 0,
@@ -104,6 +105,32 @@
     if (haveId !== now.id) out.snap = now.snap;
     if (haveRev !== now.rev) out.values = now.values;
     return out;
+  };
+  // 판매 ② 접수: 가린 값(약속 1-5)과 접수 보기 모양(약속 1-2).
+  const maskName = (t) => { const c = [...String(t)]; return c.length <= 1 ? '*' : c.length === 2 ? `${c[0]}*` : c[0] + '*'.repeat(c.length - 2) + c[c.length - 1]; };
+  const maskPhone = (t) => { const d = String(t).replace(/\D/g, ''); return `${d.slice(0, 3)}-****-${d.slice(-4)}`; };
+  const slipView = (x) => ({
+    no: x.no, at: x.at, store: x.store, seller: x.seller, by: x.by,
+    cust: { name: maskName(x.cust.name), phone: maskPhone(x.cust.phone) },
+    goods: x.goods, serial: x.serial, serial_later: x.serial_later, usim_only: x.usim_only,
+    ledger: { ...x.ledger }, warn: [], dup_of: null,
+  });
+  const slipFirst = (x) => [['고객명', maskName(x.cust.name)], ['연락처', maskPhone(x.cust.phone)], ['주민번호', `${String(x.cust.rrn).slice(0, 6)}-${String(x.cust.rrn).replace(/\D/g, '').charAt(6)}******`], ['일련번호', x.serial]];
+  const slipPost = (body) => {
+    if (!body || typeof body !== 'object' || Array.isArray(body)) return reject({ code: 'bad_request', message: '접수 내용을 확인해 주세요' });
+    const same = state.slips.find((x) => x.req === body.req);
+    if (same) return { slip: slipView(same) };
+    const d = body.deal || {};
+    const serial = d.serial_later || d.usim_only ? '' : String(d.serial || '').replace(/[\s-]/g, '').toUpperCase();
+    const x = {
+      req: body.req, no: `261204-${String(state.slips.length + 1).padStart(4, '0')}`, at: Date.now(),
+      store: body.as ? (lists.places.find((p) => p.place_id === body.as.place_id) || {}).name || '' : '창동',
+      seller: body.as ? body.as.seller : person.name, by: person.name,
+      cust: clone(body.cust || {}), goods: (body.sale && body.sale.dev) || '', serial, serial_later: !!d.serial_later, usim_only: !!d.usim_only,
+      ledger: { state: 'sent', row: 41 + state.slips.length, at: Date.now(), missing: [], err: null },
+    };
+    state.slips.push(x);
+    return { slip: slipView(x) };
   };
   window.__gp_sales_bump = () => {
     state.salesBumped = true;
@@ -365,6 +392,25 @@
       state.favs = clone(list);
       return state.favs;
     },
+    // 판매 ② 접수(Rust slip.rs가 서버에 묻는 것을 흉내): 같은 req면 같은 접수, 장부는 바로 들어가요(sent).
+    inv_slip_post: ({ body }) => slipPost(body),
+    inv_slip_mine: () => ({ rows: state.slips.filter((x) => x.by === person.name).slice().reverse().map(slipView) }),
+    inv_slip_get: ({ no }) => {
+      const x = state.slips.find((y) => y.no === no);
+      if (!/^[0-9-]{1,20}$/.test(String(no))) return reject({ code: 'bad_request', message: '접수번호가 이상해요' });
+      return x ? { slip: { ...slipView(x), first: slipFirst(x) } } : reject({ code: 'not_found', message: '찾지 못했어요' });
+    },
+    inv_slip_serial: ({ n }) => {
+      const norm = String(n || '').replace(/[\s-]/g, '').toUpperCase();
+      if (!/^[A-Z0-9]{4,20}$/.test(norm)) return reject({ code: 'bad_request', message: '요청 값을 확인해 주세요', field: 'n' });
+      const dup = state.slips.filter((x) => x.serial === norm).pop();
+      return {
+        n: norm,
+        stock: norm === '0000777' ? { state: 'stock', place_name: '창동', here: true } : norm === '0000888' ? { state: 'stock', place_name: '다산', here: false } : null,
+        dup: dup ? { no: dup.no, at: dup.at, store: dup.store } : null,
+      };
+    },
+    inv_slip_lists: () => ({ agencies: { SK: ['AB'], KT: ['CD'], LG: ['EF'] }, routes: ['기존고객', '지인소개'], as: null }),
     inv_act_draft: () => actDraftView(),
     inv_act_set: ({ draft: d }) => {
       // Rust act_set처럼 같은 이동이면 폰에 남은 acts를 이어 받아요.
@@ -612,6 +658,39 @@
     // 받기가 3초 걸려요(처음 [상담]은 폰에 둔 자료로 먼저 그려야 해요, 마지막 점검 B1).
     const quick = fake.inv_sales_sync;
     fake.inv_sales_sync = (a) => new Promise((ok) => setTimeout(() => ok(quick(a)), 3000));
+  }
+  // 판매 ② 접수 경우: slip-wait(장부 넣는 중) · slip-dup(같은 일련번호) · slip-offline(접수만 서버에 못 닿음) ·
+  // slip-office(개통실 사람: 매장·판매자 고르기). 공용 폰(shared)의 기기 열쇠에는 사람이 없어 서버가 need_person이에요.
+  if (CASE === 'slip-wait') {
+    const post = fake.inv_slip_post;
+    fake.inv_slip_post = (a) => {
+      const r = post(a);
+      const x = state.slips[state.slips.length - 1];
+      if (x && r && r.slip && r.slip.no === x.no) {
+        x.ledger = { state: 'wait', row: null, at: null, missing: [], err: null };
+        return { slip: slipView(x) };
+      }
+      return r;
+    };
+  }
+  if (CASE === 'slip-dup') {
+    fake.inv_slip_post = () => reject({ code: 'slip_dup', message: '이미 접수된 일련번호예요. 개통실에 카톡으로 알려 주세요', no: '261203-0007', at: 0, store: '다산' });
+  }
+  if (CASE === 'slip-offline') {
+    for (const name of ['inv_slip_post', 'inv_slip_mine', 'inv_slip_get', 'inv_slip_serial', 'inv_slip_lists']) fake[name] = () => reject(OFFLINE);
+  }
+  if (CASE === 'slip-office') {
+    const officeMe = { ...me, person: { ...person, role: 'office', display: '개통실 김시험' } };
+    fake.inv_status = () => status({ me: officeMe, work_line: '개통실 김시험' });
+    fake.inv_me = () => officeMe;
+    fake.inv_slip_lists = () => ({
+      agencies: { SK: ['AB'], KT: ['CD'], LG: ['EF'] }, routes: ['기존고객', '지인소개'],
+      as: { places: lists.places, sellers: [{ name: '김시험', place_id: 3 }, { name: `${BAD}이시험`, place_id: 1 }] },
+    });
+  }
+  if (CASE === 'shared' || CASE === 'act-shared' || CASE === 'shared-found') {
+    const np = { code: 'need_person', message: '이름과 비밀번호를 넣어 주세요', retry_after_s: null };
+    for (const name of ['inv_slip_post', 'inv_slip_mine', 'inv_slip_get', 'inv_slip_serial', 'inv_slip_lists']) fake[name] = () => reject(np);
   }
   if (CASE === 'off') {
     // 재고 쪽을 열지 못한 앱(src-tauri가 inv_off로 답해요). 0단계 명령은 그대로예요.

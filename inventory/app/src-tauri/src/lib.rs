@@ -130,6 +130,11 @@ pub fn run() {
             inv::inv_sales_img,
             inv::inv_sales_favs,
             inv::inv_sales_favs_put,
+            inv::inv_slip_post,
+            inv::inv_slip_mine,
+            inv::inv_slip_get,
+            inv::inv_slip_serial,
+            inv::inv_slip_lists,
         ])
         .run(tauri::generate_context!())
         .expect("앱을 시작하지 못했어요");

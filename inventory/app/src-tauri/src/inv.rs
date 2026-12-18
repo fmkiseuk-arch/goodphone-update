@@ -555,3 +555,40 @@ pub async fn inv_sales_favs_put(core: Core<'_>, list: Value) -> Answer {
     let core = core_of(&core)?;
     tauri::async_runtime::spawn_blocking(move || core.sales_favs_put(&list).map_err(shown)).await.map_err(|_| join_failed())?
 }
+
+// ── 판매 ② 접수(계획 D, 약속 2장). 보내기 대기열에 넣지 않아요. 실패는 `{code, message, field·no·at·store}`. ──
+
+/// 접수 보내기 `{slip}`(기한 15초). 같은 `req`면 서버가 같은 접수를 줘요.
+#[tauri::command]
+pub async fn inv_slip_post(core: Core<'_>, body: Value) -> Answer {
+    let core = core_of(&core)?;
+    tauri::async_runtime::spawn_blocking(move || core.post_slip(&body).map_err(to_value)).await.map_err(|_| join_failed())?
+}
+
+/// [내 접수] `{rows}`: 내가 누른 접수, 오늘 포함 7일.
+#[tauri::command]
+pub async fn inv_slip_mine(core: Core<'_>) -> Answer {
+    let core = core_of(&core)?;
+    tauri::async_runtime::spawn_blocking(move || core.slips_mine().map_err(to_value)).await.map_err(|_| join_failed())?
+}
+
+/// 접수 상세 `{slip}`(가린 처음 입력 기록 `first` 포함).
+#[tauri::command]
+pub async fn inv_slip_get(core: Core<'_>, no: String) -> Answer {
+    let core = core_of(&core)?;
+    tauri::async_runtime::spawn_blocking(move || core.slip_get(&no).map_err(to_value)).await.map_err(|_| join_failed())?
+}
+
+/// 일련번호 보기 `{n, stock, dup}`.
+#[tauri::command]
+pub async fn inv_slip_serial(core: Core<'_>, n: String) -> Answer {
+    let core = core_of(&core)?;
+    tauri::async_runtime::spawn_blocking(move || core.slip_serial(&n).map_err(to_value)).await.map_err(|_| join_failed())?
+}
+
+/// 접수 칸 목록 `{agencies, routes, as}`.
+#[tauri::command]
+pub async fn inv_slip_lists(core: Core<'_>) -> Answer {
+    let core = core_of(&core)?;
+    tauri::async_runtime::spawn_blocking(move || core.slip_lists().map_err(to_value)).await.map_err(|_| join_failed())?
+}
