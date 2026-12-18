@@ -1,7 +1,7 @@
 // 판매 ③-2: 견적서 · 고객 안내장 · 필수 동의서 · 카드 안내장의 장 모형(순수, 설계 5-1 · 5-4).
 // 상담 값(견적 · 상담 상태 · 자료)과 안내장 문구 파일로 장마다 그릴 값을 만들어요. 금액 · 날짜 · 일할 식은 사본과
 // 같아요. 손님 값(이름 · 번호 · 주민번호 · 주소)은 읽지도 돌려주지도 않아요(손으로 적어요).
-import { addDays, won, inst, cardRow, cardTierNow, cardDiscNow, cardMeta, W2CAR } from './sales-calc.js';
+import { addDays, won, inst, cardRow, cardTierNow, cardDiscNow, cardMeta, W2CAR, GRP, newState, settle, apply, quote } from './sales-calc.js';
 import { pickColor, cardFmt } from './sales-text.js';
 import { pkName } from './forms-kit.js';
 import { ADM_NUMS, nv, num, fill, ymdK, ymdD } from './notice-kit.js';
@@ -296,4 +296,27 @@ export function noticeModel(input, kit, keys) {
     if (k === 'n3') pages.push(agreePage(input, ctx, car));
   }
   return pages;
+}
+
+/**
+ * [자료] 미리 보기의 지어낸 상담 값(설계 5-6): 그 통신사 첫 휴대폰 · 기기변경 · 할부 24 · 공시지원금 또는 선택약정 24 ·
+ * 카드(그 통신사 첫 카드). 손님 값은 없어요. 자료에 단말이나 견적이 없으면 null.
+ * o = {car: 'SKT'|'KT'|'LGUPLUS', card: '없음'|'DC카드'|'제휴카드', dc: '공시'|'선약'}. D는 계산용 자료(prepare 결과)이고 고치지 않아요.
+ */
+export function noticeSample(D, o) {
+  const C = D && D.car && D.car[o.car];
+  const dev = C && (C.list || []).find((d) => GRP.m.includes(d.grp));
+  if (!dev) return null;
+  const S = settle(D, Object.assign(newState(), { car: o.car, devc: dev.code }));
+  const steps = [['typ', 'chg'], ['pay', '할부']];
+  if (o.dc === '선약') steps.push(['dcM', '24']);
+  if (CARD_KINDS.includes(o.card)) steps.push(['card', o.card], ['cardSel', '0']);
+  for (const [k, v] of steps) {
+    apply(D, S, k, v);
+    settle(D, S);
+  }
+  const Q = quote(D, S);
+  if (!Q || !Q.cur) return null;
+  const planRow = (C.plans || []).find((p) => p[0] === S.plan) || null;
+  return { mode: 'm', cur: Q.cur, S, D, planRow, dev: { maker: dev.maker, grp: dev.grp, code: dev.code }, usim: '' };
 }

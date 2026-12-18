@@ -2475,7 +2475,7 @@ async function main() {
     await kb.waitForFunction(() => window.__gp_prints === 1);
     await kb.unroute('**/pc/forms/bg/**');
     await kb.close();
-    step = '12-15. 판매 ③-2 견적서·안내장: no_kit_note · notice_in_forms_dialog · notice_pages_no_customer · notice_button · kit_fail_forms_print · overflow_asks';
+    step = '12-15. 판매 ③-2 견적서·안내장: no_kit_note · notice_in_forms_dialog · notice_pages_no_customer · notice_button · kit_fail_forms_print · overflow_asks · notice_upload_ui · notice_preview';
     // no_kit_note: 안내장 문구 파일이 없으면 서식지 인쇄 창에 한 줄만 보이고 체크는 없어요(서식지는 그대로).
     const nb = await fpOpen();
     await pickQuote(nb);
@@ -2487,7 +2487,7 @@ async function main() {
     await nbDlg.getByRole('button', { name: '닫기', exact: true }).click();
     await nbDlg.waitFor({ state: 'detached' });
     await nb.close();
-    // 관리자가 안내장 문구 파일을 넣어요(지어낸 문구 파일, 화면은 Task 6).
+    // 관리자가 안내장 문구 파일을 넣어요(지어낸 문구 파일).
     const nk = await openPage(browser, errors);
     await nk.page.goto(`${base}/pc`);
     await nk.page.getByRole('button', { name: '관리자' }).click();
@@ -2499,7 +2499,26 @@ async function main() {
       const r = await fetch('/pc/api/notice/kit', { method: 'PUT', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: t });
       return r.status;
     }, JSON.stringify(kit));
-    check((await putNotice(nKit)) === 200, '안내장 문구 파일을 넣지 못했어요');
+    // notice_upload_ui: [자료] ⑮의 '안내장 문구' 상자에서 넣어요. 틀린 파일은 어디가 틀렸는지 보이고, 맞는 파일은 묻고 넣어요.
+    await nk.page.goto(`${base}/pc/#salesdata`);
+    const nBox = nk.page.locator('#sdForms .fv-notice');
+    await nBox.locator('.fv-nhead', { hasText: '안내장 문구 파일이 아직 없어요' }).waitFor();
+    const nBad = JSON.parse(JSON.stringify(nKit));
+    nBad.vals['모르는 항목'] = '시험';
+    await nBox.locator('#fv-notice-file').setInputFiles({ name: 'notice.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(nBad)) });
+    await nk.page.locator('#sdFormsMsg', { hasText: '안내장 문구 파일을 확인해 주세요: vals.모르는 항목 모르는 항목이에요' }).waitFor();
+    await nBox.locator('#fv-notice-file').setInputFiles({ name: 'notice.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(nKit, null, 2)) });
+    const nAsk = nk.page.locator('dialog.ask', { hasText: '안내장 문구 t-1 · 항목 48개로 바꿀까요?' });
+    await nAsk.waitFor();
+    await nAsk.getByRole('button', { name: '예' }).click();
+    await nk.page.locator('#sdForms .fv-notice .fv-nhead', { hasText: '안내장 문구 t-1 · 항목 48' }).waitFor();
+    // notice_preview: 지어낸 상담 값(카드 없음 · 공시)으로 세 장을 그리고 넘친 장이 없어요.
+    const nPrev = nk.page.locator('#sdForms .fv-notice');
+    await nPrev.getByRole('button', { name: '미리 보기', exact: true }).click();
+    await nPrev.locator('.fv-nover', { hasText: '3장 · 넘친 장 없음' }).waitFor();
+    const nPrevDocs = await nPrev.locator('.fv-nprev .fp-page.ep').evaluateAll(els => els.map(e => e.dataset.doc));
+    check(JSON.stringify(nPrevDocs) === '["est","n1","n3"]', `미리 보기 장이 틀려요: ${JSON.stringify(nPrevDocs)}`);
+    check((await nk.page.evaluate(() => window.__gp_csp.length)) === 0, '안내장 문구 상자에서 CSP 위반이 났어요');
     // notice_in_forms_dialog: 모바일 견적(카드 없음)이면 체크 셋(견적서 · 고객 안내장 · 필수 동의서)이 켜져 있고 장 수에 더해져요.
     const np = await fpOpen();
     await pickQuote(np);

@@ -766,6 +766,11 @@ dialog.ep-dlg input[type="checkbox"] { width: auto; }
 .fv-fixlist { margin: 0 0 8px; padding-left: 20px; }
 .fv-fixlist li { overflow-wrap: anywhere; }
 .fv-conf { margin-top: 20px; }
+/* 판매 ③-2 '안내장 문구' 상자(설계 5-6) */
+.fv-notice { margin-top: 20px; }
+.fv-nhead { margin: 0 0 8px; font-weight: 600; }
+.fv-nover { margin: 8px 0; }
+.fv-nprev .fp-page + .fp-page { margin-top: 16px; }
 .fv-conf input[type="text"] { min-width: 120px; }
 @media (max-width: 760px) {
   .fv-main { grid-template-columns: minmax(0, 1fr); }

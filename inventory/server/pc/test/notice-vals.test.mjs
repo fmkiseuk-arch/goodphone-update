@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import * as calc from '../sales-calc.js';
 import { plain } from '../notice-kit.js';
-import { NOTICE_DOCS, noticeDefault, noticeShow, noticeModel } from '../notice-vals.js';
+import { NOTICE_DOCS, noticeDefault, noticeShow, noticeModel, noticeSample } from '../notice-vals.js';
 
 const FX = JSON.parse(fs.readFileSync(new URL('./sales-fixture.json', import.meta.url), 'utf8'));
 const KIT = JSON.parse(fs.readFileSync(new URL('./notice-kit.json', import.meta.url), 'utf8'));
@@ -281,4 +281,24 @@ test('no_customer_keys', () => {
   const pages = noticeModel(spy, KIT, ['est', 'n1', 'n3', 'card']);
   for (const k of read) assert.ok(allowed.has(k), '읽으면 안 되는 열쇠 ' + k);
   assert.ok(!JSON.stringify(pages).includes(planted));
+});
+
+test('sample_for_preview', () => {
+  const D = calc.prepare(structuredClone(FX.snap), structuredClone(FX.admin));
+  const s = noticeSample(D, { car: 'SKT', card: 'DC카드', dc: '선약' });
+  assert.ok(s && s.cur, '견적이 있어야 해요');
+  assert.equal(s.mode, 'm');
+  assert.equal(s.S.car, 'SKT');
+  assert.equal(s.S.typ, 'chg');
+  assert.equal(s.S.dc, '선24');
+  assert.equal(s.S.card, 'DC카드');
+  assert.ok(s.planRow, '요금제 줄');
+  const keys = noticeShow({ ...s, today: TODAY });
+  assert.deepEqual(keys, ['est', 'n1', 'n3', 'card']);
+  const pages = noticeModel({ ...s, store: STORE, today: TODAY }, KIT, keys);
+  assert.deepEqual(pages.map((p) => p.key), ['est', 'n1', 'n3', 'card', 'card-issue']);
+  const none = noticeSample(D, { car: 'SKT', card: '없음', dc: '공시' });
+  assert.equal(none.S.card, '없음');
+  assert.equal(none.S.dc, '공시');
+  assert.equal(noticeSample(D, { car: 'NOPE', card: '없음', dc: '공시' }), null);
 });

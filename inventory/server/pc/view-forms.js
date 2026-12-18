@@ -6,7 +6,12 @@ import { h, clear, askYes } from './dom.js';
 import { checkKit, KIT_CARS } from './forms-kit.js';
 import { testForm } from './forms-vals.js';
 import { drawPages, printNow } from './forms-draw.js';
-import { loadKit, loadChecks, printLayer, missingBgText } from './forms-print.js';
+import { loadKit, loadChecks, printLayer, missingBgText, kstDate, kstTime } from './forms-print.js';
+import { checkNotice, NOTICE_MSG } from './notice-kit.js';
+import { noticeModel, noticeShow, noticeSample } from './notice-vals.js';
+import { drawNotice, overText } from './notice-draw.js';
+import { loadNotice, forgetNotice } from './notice-print.js';
+import { sales, load as loadSales } from './sales-data.js';
 
 export const FV_MSG = Object.freeze({
   NO_KIT: '서식지 위치표가 아직 없어요. 관리자가 [위치표 파일 넣기]로 넣어 주세요',
@@ -15,7 +20,13 @@ export const FV_MSG = Object.freeze({
   UNSAVED: '옮긴 양을 아직 저장하지 않았어요',
   NO_DRAW: '이 장은 시험 값으로 그려지지 않아요',
   PICK: '왼쪽에서 장을 골라 주세요',
+  NO_NOTICE: '안내장 문구 파일이 아직 없어요',
+  BAD_NOTICE: '안내장 문구 파일을 확인해 주세요',
+  NO_SAMPLE: '판매 자료에 이 통신사 휴대폰이 없어 미리 볼 수 없어요',
 });
+
+/** 미리 보기 장 머리에 찍을 지어낸 매장 값(손님 값은 없어요). */
+const SAMPLE_STORE = Object.freeze({ name: '굳폰 미리보기점', seller: '판매사', phone: '02-000-0000', on: true });
 
 /** 통신사 열쇠 → 목록 제목. */
 const CAR_NAME = Object.freeze({ SKT: 'SKT', KT: 'KT', LGUPLUS: 'LG U+', WSKB: 'SK 유선', WKT: 'KT 유선', WLGUPLUS: 'LG 유선' });
@@ -80,6 +91,28 @@ export function kitFromText(text) {
   return { kit, text: String(text) };
 }
 
+/** 안내장 문구 상태 줄(`forms/status`의 `notice`): '안내장 문구 t-1 · 항목 48 · 2026-12-18 09:30 김관리'. */
+export function noticeHead(n) {
+  if (!n) return FV_MSG.NO_NOTICE;
+  const at = Number(n.at) || 0;
+  const parts = [`안내장 문구 ${n.v}`, `항목 ${Number(n.keys) || 0}`];
+  if (at) parts.push(`${kstDate(at)} ${kstTime(at)}${n.by ? ` ${n.by}` : ''}`);
+  return parts.join(' · ');
+}
+
+/** 넣을 안내장 문구 파일 글 → {kit, text} | {error}(화면에서 먼저 보는 검사, 서버도 다시 봐요). */
+export function noticeFromText(text) {
+  let kit;
+  try {
+    kit = JSON.parse(String(text));
+  } catch {
+    return { error: `${FV_MSG.BAD_NOTICE}: ${NOTICE_MSG.SHAPE}` };
+  }
+  const bad = checkNotice(kit);
+  if (bad) return { error: `${FV_MSG.BAD_NOTICE}: ${bad.field ? `${bad.field} ` : ''}${bad.msg}` };
+  return { kit, text: String(text) };
+}
+
 /** 서식 열쇠 차례(위치표 통신사 차례 → 파일 차례). */
 function docOrder(kit) {
   const keys = Object.keys((kit && kit.docs) || {});
@@ -132,6 +165,7 @@ export function formsSection(section, ctx) {
       };
       redraw();
     }
+    body.append(noticeBox(st, msg));
     if (admin) {
       const box = await confBox(msg);
       if (g !== gen) return;
@@ -354,6 +388,108 @@ export function formsSection(section, ctx) {
     });
     return h('span', { class: 'row' },
       h('button', { type: 'button', class: 'primary', on: { click: () => file.click() } }, '위치표 파일 넣기'), file);
+  }
+
+  /**
+   * "안내장 문구" 상자(판매 ③-2 설계 5-6): 상태 줄 · [안내장 문구 파일 넣기](관리자) · 미리 보기(통신사 · 카드 · 할인을
+   * 골라 지어낸 상담 값으로) · [이 장들 시험 인쇄].
+   */
+  function noticeBox(st, msg) {
+    const box = h('section', { class: 'fv-notice', 'aria-label': '안내장 문구' },
+      h('h3', {}, '안내장 문구 (견적서·안내장)'),
+      h('p', { class: 'fv-nhead' }, noticeHead(st.notice)));
+    if (admin) box.append(h('div', { class: 'row fv-tools' }, noticeButton(msg)));
+    if (!st.notice) return box;
+    const sel = (id, label, opts) => {
+      const s = h('select', { id, name: id }, opts.map(([v, t]) => h('option', { value: v }, t)));
+      return h('label', { class: 'fp-opt', for: id }, label, s);
+    };
+    const car = sel('fv-ncar', '통신사', [['SKT', 'SKT'], ['KT', 'KT'], ['LGUPLUS', 'LG U+']]);
+    const card = sel('fv-ncard', '카드', [['없음', '없음'], ['DC카드', 'DC카드'], ['제휴카드', '제휴카드']]);
+    const dc = sel('fv-ndc', '할인', [['공시', '공시지원금'], ['선약', '선택약정']]);
+    const prev = h('div', { class: 'fv-prev fv-nprev' });
+    const over = h('p', { class: 'note fv-nover', role: 'status' });
+    let model = null;
+    let nk = null;
+    const build = async () => {
+      nk = await loadNotice();
+      if (!nk) throw { message: FV_MSG.NO_NOTICE };
+      if (!sales.D) await loadSales();
+      const sample = sales.D ? noticeSample(sales.D, { car: val('fv-ncar'), card: val('fv-ncard'), dc: val('fv-ndc') }) : null;
+      if (!sample) throw { message: FV_MSG.NO_SAMPLE };
+      const nin = { ...sample, today: kstDate(), store: SAMPLE_STORE };
+      return noticeModel(nin, nk.kit, noticeShow(nin));
+    };
+    const val = (id) => box.querySelector('#' + id).value;
+    const show = async () => {
+      try {
+        model = await build();
+      } catch (e) {
+        model = null;
+        clear(prev);
+        over.textContent = (e && e.message) || FV_MSG.NO_SAMPLE;
+        return;
+      }
+      clear(prev);
+      const r = drawNotice(prev, model);
+      over.textContent = r.over.length ? `넘친 장: ${r.over.join(' · ')}` : `${r.pages}장 · 넘친 장 없음`;
+    };
+    const testPrint = async () => {
+      if (!model) await show();
+      if (!model) return;
+      const layer = printLayer();
+      clear(layer);
+      const r = drawNotice(layer, model);
+      if (r.over.length && !(await askYes(overText(r.over)))) {
+        clear(layer);
+        return;
+      }
+      if ((await printNow(layer, (n) => askYes(missingBgText(n)))) !== 'printed') clear(layer);
+    };
+    box.append(
+      h('div', { class: 'fp-opts' }, car, card, dc,
+        h('button', { type: 'button', on: { click: show } }, '미리 보기'),
+        h('button', { type: 'button', on: { click: testPrint } }, '이 장들 시험 인쇄')),
+      over,
+      h('div', { class: 'fv-prevbox' }, prev));
+    return box;
+  }
+
+  /** [안내장 문구 파일 넣기](관리자): 화면 검사 → 묻기 → `PUT notice/kit`. */
+  function noticeButton(msg) {
+    const file = h('input', { id: 'fv-notice-file', type: 'file', 'aria-label': '안내장 문구 파일' });
+    file.accept = '.json,application/json';
+    file.hidden = true;
+    file.addEventListener('change', async () => {
+      const f = file.files && file.files[0];
+      if (!f) return;
+      let text = '';
+      try {
+        text = await f.text();
+      } catch {
+        msg.textContent = '파일을 읽지 못했어요';
+        return;
+      } finally {
+        file.value = '';
+      }
+      const got = noticeFromText(text);
+      if (got.error) {
+        msg.textContent = got.error;
+        return;
+      }
+      if (!(await askYes(`안내장 문구 ${got.kit.v} · 항목 ${Object.keys(got.kit.vals).length}개로 바꿀까요?`))) return;
+      try {
+        const r = await api('PUT', '/notice/kit', got.text, { raw: true });
+        forgetNotice();
+        msg.textContent = `안내장 문구 ${r.v}을 넣었어요(항목 ${r.keys})`;
+      } catch (e) {
+        msg.textContent = e.message + (e.field ? ` (${e.field})` : '');
+        return;
+      }
+      sec.reload();
+    });
+    return h('span', { class: 'row' },
+      h('button', { type: 'button', class: 'primary', on: { click: () => file.click() } }, '안내장 문구 파일 넣기'), file);
   }
 
   /** 설정(관리자): 매장 서식지 매장명·전화, 대리점 서식지 이름. */

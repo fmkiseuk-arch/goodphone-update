@@ -591,7 +591,8 @@ fn sales3_guide_safe_and_ordered() {
         "## 3. 서식지 인쇄하기",
         "## 4. 접수 뒤 다시 인쇄",
         "## 5. 칸이 어긋나면",
-        "## 6. 이럴 땐",
+        "## 6. 견적서·안내장",
+        "## 7. 이럴 땐",
     ];
     assert_eq!(heads.len(), want.len(), "{heads:?}");
     for (h, w) in heads.iter().zip(want) {
@@ -603,6 +604,10 @@ fn sales3_guide_safe_and_ordered() {
         "배율은 기본(100%)",
         "고칠 것",
         "손님 이름·번호·주민번호·주소는 손으로",
+        "[견적서·안내장]",
+        "안내장 문구 파일 넣기",
+        "이 장들 시험 인쇄",
+        "안내장 문구가 아직 없어요",
     ] {
         assert!(text.contains(need), "{need}");
     }
