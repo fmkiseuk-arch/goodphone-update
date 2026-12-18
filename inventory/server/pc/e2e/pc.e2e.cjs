@@ -1705,6 +1705,78 @@ async function main() {
     const ledgerRows = JSON.parse(await server.command('ledger rows'));
     check(ledgerRows.length === 3, `장부 줄이 ${ledgerRows.length}줄이에요`);
     check(ledgerRows[2]['판매자'] === '직원가' && ledgerRows[2]['고객명'] === '손님넷', '개통실 접수의 장부 판매자가 고른 사람이 아니에요');
+
+    // 판매 ② [내 접수]·[접수](설계 5-4): 손님 값은 가린 것만, 고치기·취소 단추는 어디에도 없어요.
+    step = '12-6. 판매 ② 목록: my_slips_lists_mine_only · staff_has_no_resend · detail_is_masked · no_edit_or_cancel_buttons · office_list_stuck_first · admin_resend_button_only_for_unsent';
+    // 장부가 막힌 채 개통실이 하나 더 접수 → 10분 넘게 지나면 '못 넣음'(stuck).
+    await server.command('ledger fail ledger_busy 1000');
+    await ofs.locator('.slip-done').getByRole('button', { name: '새 상담', exact: true }).click();
+    await pickQuote(page);
+    await ofGo.click();
+    await page.locator('#slip-as-place').selectOption({ label: '다산' });
+    await page.locator('#slip-as-seller').selectOption('직원가');
+    await page.locator('#slip-cust-name').fill('손님다섯');
+    await page.locator('#slip-cust-phone').fill('01055556666');
+    await page.locator('#slip-cust-rrn').fill('6604042000000');
+    await page.locator('#slip-deal-agency').selectOption('AB');
+    await ofs.getByRole('button', { name: '일련번호는 개통실이 채워요' }).click();
+    await ofGo.click();
+    await ofs.locator('.slip-sum').getByRole('button', { name: '접수 확정' }).click();
+    await ofs.locator('.slip-done', { hasText: '장부에 넣는 중이에요' }).waitFor();
+    await server.command('clock add 660000');
+    const noEdit = async (p, where) => {
+      const labels = await p.locator('section.slips button, dialog.slip-detail button').allTextContents();
+      check(labels.length > 0 && !labels.some(t => /고치기|취소|삭제/.test(t)), `${where}에 고치기·취소·삭제 단추가 있어요: ${labels.join('/')}`);
+    };
+    // my_slips_lists_mine_only: 직원은 자기가 누른 접수만(개통실이 직원가 이름으로 낸 것은 아니에요).
+    await sp.goto(`${base}/pc/#myslips`);
+    const myRows = sp.locator('table.slips tbody tr');
+    await myRows.first().waitFor();
+    check((await myRows.count()) === 2, `[내 접수] 줄이 ${await myRows.count()}개예요`);
+    const myText = await sp.locator('table.slips').textContent();
+    check(myText.includes('손**험') && myText.includes('손*둘') && !myText.includes('손*넷') && !myText.includes('손**섯'),
+      '[내 접수]에 내가 누른 접수만 있지 않아요');
+    check(myText.includes('장부에 들어갔어요'), '[내 접수]에 장부 상태가 없어요');
+    // staff_has_no_resend
+    check((await sp.getByRole('button', { name: '다시 넣기' }).count()) === 0, '직원 [내 접수]에 [다시 넣기]가 있어요');
+    // detail_is_masked: 맨 위(새것) = 손님둘. 창에는 가린 값과 처음 입력 기록 안내만.
+    await myRows.first().locator('button.link').click();
+    const det = sp.locator('dialog.slip-detail');
+    await det.waitFor();
+    const detText = await det.textContent();
+    check(detText.includes('판매사가 처음 입력한 기록이에요. 장부에서 고친 값과 다를 수 있어요.'), '상세에 처음 입력 기록 안내가 없어요');
+    check(detText.includes('손*둘') && detText.includes('010-****-3333'), '상세에 가린 손님 값이 없어요');
+    check(!detText.includes('손님둘') && !detText.includes('2222') && !detText.includes('3000000'), '상세에 가리지 않은 손님 값이 있어요');
+    // no_edit_or_cancel_buttons: 목록·상세 어디에도.
+    await noEdit(sp, '[내 접수] 목록·상세');
+    await det.getByRole('button', { name: '닫기' }).click();
+    await det.waitFor({ state: 'detached' });
+    // office_list_stuck_first: 개통실 [접수]는 모든 매장, 못 넣은 것이 맨 위. 관리자가 아니면 [다시 넣기]가 없어요.
+    await page.goto(`${base}/pc/#slips`);
+    const offRows = page.locator('table.slips tbody tr');
+    await offRows.first().waitFor();
+    check((await offRows.count()) === 4, `[접수] 줄이 ${await offRows.count()}개예요`);
+    const top = await offRows.first().textContent();
+    check(top.includes('손**섯') && top.includes('장부에 못 넣었어요'), `[접수] 맨 위가 못 넣은 접수가 아니에요: ${top}`);
+    check((await page.getByRole('button', { name: '다시 넣기' }).count()) === 0, '개통실(관리자 아님)에 [다시 넣기]가 있어요');
+    await noEdit(page, '[접수] 목록');
+    // admin_resend_button_only_for_unsent: 관리자는 못 넣은 줄에만 [다시 넣기], 누르면 장부에 들어가요.
+    const adm = await openPage(browser, errors);
+    await adm.page.goto(`${base}/pc`);
+    await adm.page.getByRole('button', { name: '관리자' }).click();
+    await adm.page.getByLabel('관리자 비밀번호').fill('735190');
+    await adm.page.getByRole('button', { name: '로그인' }).click();
+    await adm.page.locator('nav.side').waitFor();
+    await adm.page.goto(`${base}/pc/#slips`);
+    const admRows = adm.page.locator('table.slips tbody tr');
+    await admRows.first().waitFor();
+    check((await adm.page.getByRole('button', { name: '다시 넣기' }).count()) === 1, '[다시 넣기]가 못 넣은 접수 하나에만 있지 않아요');
+    check((await admRows.first().getByRole('button', { name: '다시 넣기' }).count()) === 1, '[다시 넣기]가 못 넣은 줄에 없어요');
+    await server.command('ledger fail ledger_busy 0');
+    await admRows.first().getByRole('button', { name: '다시 넣기' }).click();
+    await adm.page.locator('table.slips tbody tr', { hasText: '손**섯' }).filter({ hasText: '장부에 들어갔어요' }).waitFor();
+    check((await adm.page.getByRole('button', { name: '다시 넣기' }).count()) === 0, '다시 넣은 뒤에도 [다시 넣기]가 있어요');
+    await closeChecked(adm.context, adm.page, '접수 관리자');
     await closeChecked(staff.context, staff.page, '직원');
 
     step = '12-1. 개통실 거절 글 · 로그인 역할 기억 · 관리자 30분 로그아웃';

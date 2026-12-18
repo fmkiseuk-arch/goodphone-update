@@ -1,12 +1,215 @@
-// 판매 ② [내 접수](직원)·[접수](개통실·관리자) 탭(설계 5-4·5-5). 목록·상세는 계획 C Task 4에서 채워요.
-import { h } from './dom.js';
+// 판매 ② [내 접수](직원)·[접수](개통실·관리자) 탭(설계 5-4·5-5, 약속 1-2·2-3·2-6·3장).
+// 접수는 고칠 수 없어요: 목록·상세 어디에도 고치기·취소 단추가 없고, 고칠 것은 개통실과 카톡으로 해요.
+// 손님 값은 서버가 가린 것만 와요. 서버가 준 글은 모두 h(=textContent)로만 넣어요.
+import { api } from './api.js';
+import { h, clear, toast } from './dom.js';
+import { fmtKst } from './logic.js';
+import { ledgerText } from './slip-fields.js';
 
-/** [내 접수]: 직원이 낸 접수와 장부 상태. */
-export async function renderMySlips(root) {
-  root.append(h('p', { class: 'muted' }, '준비 중이에요'));
+const FIRST_NOTE = '판매사가 처음 입력한 기록이에요. 장부에서 고친 값과 다를 수 있어요.';
+const KAKAO_NOTE = '고칠 것은 개통실에 카톡으로 알려 주세요.';
+const DAYS = [[7, '7일'], [31, '31일']];
+
+const str = v => (v == null ? '' : String(v));
+const list = v => (Array.isArray(v) ? v : []);
+
+/** 손님(가린 값): '손**험 · 010-****-5678'. */
+function custText(s) {
+  const c = s.cust || {};
+  return [str(c.name), str(c.phone)].filter(Boolean).join(' · ');
 }
 
-/** [접수]: 개통실·관리자가 매장별 접수와 장부 상태를 봐요. */
-export async function renderSlips(root) {
-  root.append(h('p', { class: 'muted' }, '준비 중이에요'));
+/** 일련번호 칸: 유심만 바꿈 → '유심만', 개통실이 채울 것 → '개통실이 채워요'. */
+function serialCell(s) {
+  if (s.usim_only) return '유심만';
+  if (s.serial_later && !s.serial) return '개통실이 채워요';
+  return str(s.serial);
+}
+
+/** 경고 수: 서버 경고와 장부에 없던 칸. */
+function warnCount(s) {
+  return list(s.warn).length + list(s.ledger && s.ledger.missing).length;
+}
+
+/** 경고 줄들(노란 줄). */
+function warnLines(s) {
+  const out = list(s.warn).map(w => str(w));
+  const missing = list(s.ledger && s.ledger.missing).map(m => str(m)).filter(Boolean);
+  if (missing.length) out.push(`장부에 없는 칸이라 못 넣었어요: ${missing.join(', ')}`);
+  if (s.dup_of) out.push(`겹친 일련번호를 알고 넣었어요(앞 접수 ${str(s.dup_of)})`);
+  return out;
+}
+
+/** 상세 창: 접수 한 건과 처음 입력한 기록(`first`). */
+async function showDetail(no) {
+  let r;
+  try {
+    r = await api('GET', `/slips/${encodeURIComponent(no)}`);
+  } catch (e) {
+    toast(e.status === 404 ? '접수를 찾지 못했어요' : e.message);
+    return;
+  }
+  const s = (r && r.slip) || {};
+  const dlg = h('dialog', { class: 'slip-detail', 'aria-label': `접수 ${str(s.no)}` });
+  const close = () => {
+    if (dlg.open) dlg.close();
+    dlg.remove();
+  };
+  dlg.addEventListener('close', () => dlg.remove());
+  const facts = [
+    ['접수번호', str(s.no)],
+    ['때', s.at ? fmtKst(s.at) : ''],
+    ['매장', str(s.store)],
+    ['판매자', s.by && s.by !== s.seller ? `${str(s.seller)} (누른 사람 ${str(s.by)})` : str(s.seller)],
+    ['손님', custText(s)],
+    ['상품', str(s.goods)],
+    ['일련번호', serialCell(s)],
+    ['장부', ledgerText(s.ledger)],
+  ];
+  const first = list(s.first);
+  dlg.append(
+    h('h2', {}, `접수 ${str(s.no)}`),
+    h('p', { class: 'notice slip-first-note' }, FIRST_NOTE),
+    h('table', { class: 'facts' }, h('tbody', {}, facts.map(([k, v]) => h('tr', {}, h('th', {}, k), h('td', {}, v))))),
+    warnLines(s).map(w => h('p', { class: 'cs-warn' }, w)),
+    h('h3', {}, '처음 입력한 기록'),
+    first.length
+      ? h('div', { class: 'scroll slip-first-scroll' }, h('table', { class: 'facts slip-first' },
+        h('tbody', {}, first.map(pair => h('tr', {}, h('th', {}, str(pair && pair[0])), h('td', {}, str(pair && pair[1])))))))
+      : h('p', { class: 'empty' }, '기록이 없어요'),
+    h('p', { class: 'muted' }, KAKAO_NOTE),
+    h('div', { class: 'buttons' }, h('button', { type: 'button', on: { click: close } }, '닫기')),
+  );
+  document.body.appendChild(dlg);
+  dlg.showModal();
+}
+
+/** [다시 넣기](관리자, 장부에 아직 안 들어간 줄만). */
+function resendButton(s, reload) {
+  const b = h('button', {
+    type: 'button',
+    on: {
+      click: async () => {
+        b.disabled = true;
+        try {
+          const r = await api('POST', `/slips/${encodeURIComponent(s.no)}/resend`, {});
+          toast(`접수 ${str(s.no)} · ${ledgerText(r && r.slip && r.slip.ledger)}`);
+        } catch (e) {
+          toast(e.message);
+        }
+        await reload();
+      },
+    },
+  }, '다시 넣기');
+  return b;
+}
+
+/** 접수 표. opts.resend가 있으면(관리자) 못 넣은 줄에 [다시 넣기]. */
+function slipTable(rows, opts) {
+  const heads = ['접수번호', '때', '매장', '판매자', '손님', '상품', '일련번호', '장부', '경고'];
+  if (opts.resend) heads.push('');
+  return h('div', { class: 'scroll' }, h('table', { class: 'slips' },
+    h('thead', {}, h('tr', {}, heads.map(t => h('th', {}, t)))),
+    h('tbody', {}, rows.map(s => {
+      const state = s.ledger && s.ledger.state;
+      const n = warnCount(s);
+      return h('tr', { class: state === 'stuck' ? 'slip-stuck' : state === 'wait' ? 'slip-wait' : null },
+        h('td', {}, h('button', { type: 'button', class: 'link', on: { click: () => showDetail(s.no) } }, str(s.no))),
+        h('td', { class: 'nowrap' }, s.at ? fmtKst(s.at) : ''),
+        h('td', {}, str(s.store)),
+        h('td', {}, str(s.seller)),
+        h('td', { class: 'nowrap' }, custText(s)),
+        h('td', {}, str(s.goods)),
+        h('td', { class: 'number' }, serialCell(s)),
+        h('td', { class: 'slip-state' }, ledgerText(s.ledger)),
+        h('td', { class: 'num' }, n ? h('span', { class: 'tag' }, `${n}건`) : ''),
+        opts.resend ? h('td', {}, state === 'wait' || state === 'stuck' ? resendButton(s, opts.reload) : null) : null);
+    }))));
+}
+
+/** [내 접수](직원): 오늘 포함 7일 동안 내가 낸 접수와 장부 상태. */
+export async function renderMySlips(root) {
+  const area = h('div', {});
+  const load = async () => {
+    let r;
+    try {
+      r = await api('GET', '/slips/mine');
+    } catch (e) {
+      clear(area).append(h('p', { class: 'error' }, e.message));
+      return;
+    }
+    const rows = list(r && r.rows);
+    clear(area).append(rows.length
+      ? slipTable(rows, {})
+      : h('p', { class: 'empty' }, '최근 7일에 낸 접수가 없어요'));
+  };
+  root.append(h('section', { class: 'slips' },
+    h('div', { class: 'row slips-head' },
+      h('h2', {}, '내 접수'),
+      h('button', { type: 'button', on: { click: load } }, '새로 보기')),
+    h('p', { class: 'muted' }, `오늘을 넣어 7일 동안 내가 낸 접수예요. ${KAKAO_NOTE}`),
+    area));
+  await load();
+}
+
+/** [접수](개통실·관리자): 모든 매장(또는 고른 매장)의 접수. 못 넣은 것이 맨 위예요. */
+export async function renderSlips(root, ctx) {
+  const admin = Boolean(ctx && ctx.session && ctx.session.role === 'admin');
+  let days = DAYS[0][0];
+  let store = '';
+  const area = h('div', {});
+  const daysBox = h('div', { class: 'choices', role: 'group', 'aria-label': '기간' });
+  const storeSel = h('select', { id: 'slips-store', 'aria-label': '매장' },
+    h('option', { value: '' }, '모든 매장'));
+
+  const load = async () => {
+    const q = `?days=${days}${store ? `&store=${encodeURIComponent(store)}` : ''}`;
+    let r;
+    try {
+      r = await api('GET', `/slips${q}`);
+    } catch (e) {
+      clear(area).append(h('p', { class: 'error' }, e.message));
+      return;
+    }
+    const rows = list(r && r.rows);
+    clear(area).append(rows.length
+      ? slipTable(rows, admin ? { resend: true, reload: load } : {})
+      : h('p', { class: 'empty' }, `최근 ${days}일에 접수가 없어요`));
+  };
+  const drawDays = () => {
+    clear(daysBox).append(...DAYS.map(([d, label]) => h('button', {
+      type: 'button', class: d === days ? 'on' : null, 'aria-pressed': d === days ? 'true' : 'false',
+      on: {
+        click: () => {
+          days = d;
+          drawDays();
+          load();
+        },
+      },
+    }, label)));
+  };
+  drawDays();
+  storeSel.addEventListener('change', () => {
+    store = storeSel.value;
+    load();
+  });
+
+  root.append(h('section', { class: 'slips' },
+    h('div', { class: 'row slips-head' },
+      h('h2', {}, '접수'),
+      h('button', { type: 'button', on: { click: load } }, '새로 보기')),
+    h('p', { class: 'muted' }, '장부에 못 넣은 것 → 넣는 중 → 경고 있는 것 → 나머지 차례예요. 줄의 접수번호를 누르면 처음 입력한 기록을 봐요.'),
+    h('div', { class: 'row slips-filter' }, daysBox, storeSel),
+    area));
+
+  // 매장 고르기 목록은 접수 칸과 같은 목록(`as.places`)이에요. 못 받아도 '모든 매장'으로 봐요.
+  try {
+    const l = await api('GET', '/slips/lists');
+    for (const p of list(l && l.as && l.as.places)) {
+      storeSel.append(h('option', { value: str(p.place_id) }, str(p.name)));
+    }
+  } catch {
+    // 목록 없이 '모든 매장'만.
+  }
+  await load();
 }
