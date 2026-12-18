@@ -197,3 +197,6 @@ pub const FORMS_BG_GAP_MS: u64 = 1_000;
 /// 장 확인 메모(글자 수) · 장 옮기기 한도(px, ±).
 pub const FORMS_MEMO_MAX: usize = 200;
 pub const FORMS_MOVE_MAX: i64 = 200;
+/// 서식지 설정 글: 매장·대리점 서식지 이름 40자, 매장 전화 20자(판매 ③ 약속 0-2).
+pub const FORMS_CONF_NAME_MAX: usize = 40;
+pub const FORMS_CONF_PHONE_MAX: usize = 20;

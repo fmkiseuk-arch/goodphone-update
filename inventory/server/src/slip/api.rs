@@ -99,7 +99,7 @@ pub async fn mine(st: &St, who: &Who) -> Result<Value, ApiError> {
 }
 
 /// 오늘 근무 위치(일하지 않거나 모르면 `None`).
-async fn my_place(st: &St, who: &Who) -> Result<Option<i64>, ApiError> {
+pub(crate) async fn my_place(st: &St, who: &Who) -> Result<Option<i64>, ApiError> {
     let w = work::current(st, &who.name).await;
     let view = st.db.read(move |c| Ok(work::view(c, &w)?)).await?;
     Ok(view.place_id.filter(|_| view.working == Some(true)))

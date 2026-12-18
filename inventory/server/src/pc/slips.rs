@@ -46,7 +46,7 @@ fn not_found() -> ApiError {
 }
 
 /// PC 세션의 사람(약속 2-1): 직원 세션은 직원, 개통실·관리자는 `as`로 매장·판매자를 골라요.
-fn who(s: &PcSession) -> Who {
+pub(crate) fn who(s: &PcSession) -> Who {
     Who {
         name: s.name.clone(),
         gen: s.gen.clone(),

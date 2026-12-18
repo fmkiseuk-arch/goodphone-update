@@ -8,7 +8,7 @@ use goodphone_server::pc;
 use goodphone_server::testkit::{body, seed, Http, Resp, TestServer};
 use serde_json::{json, Value};
 
-const ROUTES: [&str; 91] = [
+const ROUTES: [&str; 93] = [
     "POST /login",
     "POST /login/wait",
     "POST /logout",
@@ -106,10 +106,12 @@ const ROUTES: [&str; 91] = [
     "POST /forms/bg/fetch",
     "GET /forms/checks",
     "PUT /forms/checks/{doc}/{page}",
+    "GET /forms/conf",
+    "PUT /forms/conf",
 ];
 
-/// 관리자만 되는 30줄.
-const ADMIN_ONLY: [&str; 30] = [
+/// 관리자만 되는 31줄.
+const ADMIN_ONLY: [&str; 31] = [
     "GET /settings",
     "PATCH /settings",
     "GET /places",
@@ -140,6 +142,7 @@ const ADMIN_ONLY: [&str; 30] = [
     "PUT /ledger/names/{kind}",
     "POST /ledger/lists/fetch",
     "PUT /forms/kit",
+    "PUT /forms/conf",
 ];
 
 /// 쓰기 멈춤에도 읽기로 치는 `POST` 셋.
@@ -254,8 +257,8 @@ fn every_pc_route_guards_in_order() {
 }
 
 /// 직원 세션이 되는 주소(약속 3-1·4-2): 세션·나가기·로그인 둘과 판매 읽기 넷(바뀐 것은 화면 U2), 판매 ② 접수
-/// 다섯(약속 3장), 판매 ③ 서식지 읽기 셋.
-const STAFF_OK: [&str; 16] = [
+/// 다섯(약속 3장), 판매 ③ 서식지 읽기 넷.
+const STAFF_OK: [&str; 17] = [
     "POST /login",
     "POST /login/wait",
     "POST /logout",
@@ -272,6 +275,7 @@ const STAFF_OK: [&str; 16] = [
     "GET /forms/kit",
     "GET /forms/status",
     "GET /forms/checks",
+    "GET /forms/conf",
 ];
 
 #[test]
@@ -298,6 +302,7 @@ fn staff_cookie_forbidden_everywhere_but_sales() {
         "GET /forms/kit",
         "GET /forms/status",
         "GET /forms/checks",
+        "GET /forms/conf",
         "POST /slips",
     ] {
         let (m, p) = split(route);

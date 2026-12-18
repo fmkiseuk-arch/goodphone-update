@@ -8,6 +8,7 @@ use crate::limits::{DRAIN_MAX, FORMS_MEMO_MAX, FORMS_MOVE_MAX, JSON_MAX};
 use crate::pc::gate::{pass, AdminWrite, OfficeWrite, SalesGet};
 use crate::pc::{input, record};
 use crate::sales::api::nosniff;
+use crate::sales::text::cut;
 use crate::St;
 use axum::body::Body;
 use axum::extract::rejection::QueryRejection;
@@ -306,4 +307,58 @@ pub async fn check_put(
         })
         .await?;
     Ok(Out(row))
+}
+
+// ---------- 서식지 설정(약속 1-9) ----------
+
+/// 기록에 남기는 설정 글의 길이(JSON 글 앞부분).
+const CONF_LOG_MAX: usize = 200;
+
+/// `GET /pc/api/forms/conf`: 1-9 + `here`(직원이면 ② 접수와 같은 규칙의 오늘 매장, 아니면 `null`).
+pub async fn conf_get(g: SalesGet, State(st): State<St>) -> ApiResult {
+    let mut conf = st
+        .db
+        .read(|c| store::conf_get(c).map_err(ApiError::from))
+        .await?;
+    let who = crate::pc::slips::who(&g.s);
+    let here = if who.office() {
+        None
+    } else {
+        crate::slip::api::my_place(&st, &who).await?
+    };
+    conf["here"] = json!(here);
+    Ok(Out(conf))
+}
+
+/// `PUT /pc/api/forms/conf`: 몸 = 1-9의 쓰는 칸만(보낸 칸만 바꿔요). 바뀐 게 있으면 기록 `settings_changed` 하나.
+pub async fn conf_put(
+    g: Result<AdminWrite, ApiError>,
+    State(st): State<St>,
+    body: Body,
+) -> ApiResult {
+    let (g, body) = pass(g, body).await?;
+    let v = ApiJson::read(body).await?;
+    let actor = g.s.actor();
+    let now = st.clock.now_ms();
+    let mut after = st
+        .db
+        .write(move |tx| {
+            let (before, after) = store::conf_put(tx, &v, now)?;
+            if before != after {
+                record::setting(
+                    tx,
+                    &actor,
+                    "forms_conf",
+                    Value::Null,
+                    None,
+                    json!(cut(&before.to_string(), CONF_LOG_MAX)),
+                    json!(cut(&after.to_string(), CONF_LOG_MAX)),
+                    now,
+                )?;
+            }
+            Ok(after)
+        })
+        .await?;
+    after["here"] = Value::Null;
+    Ok(Out(after))
 }

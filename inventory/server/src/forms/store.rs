@@ -1,10 +1,13 @@
 //! 서식지 표 읽기·쓰기(약속 1-10)와 지금 위치표 기억.
 
 use super::kit::{self, KitInfo};
-use crate::error::ApiError;
+use crate::error::{ApiError, Code};
+use crate::limits::{FORMS_CONF_NAME_MAX, FORMS_CONF_PHONE_MAX};
+use crate::slip::names;
 use crate::St;
 use rusqlite::{params, Connection, OptionalExtension, Transaction};
-use serde_json::{json, Value};
+use serde_json::{json, Map, Value};
+use std::collections::{BTreeSet, HashMap};
 use std::sync::{Arc, PoisonError};
 
 /// `forms_kit` 한 줄.
@@ -214,4 +217,154 @@ pub fn check_counts(c: &Connection, info: &KitInfo) -> rusqlite::Result<(usize, 
     let ok = rows.iter().filter(|r| r["state"] == "ok").count();
     let fix = rows.iter().filter(|r| r["state"] == "fix").count();
     Ok((ok, fix, info.pages.saturating_sub(ok + fix)))
+}
+
+// ---------- 서식지 설정(약속 1-9) ----------
+
+/// 살아 있는 설정 값: (종류, 열쇠) → 글.
+fn conf_values(c: &Connection) -> rusqlite::Result<HashMap<(String, String), String>> {
+    let mut stmt = c.prepare("SELECT kind, k, v FROM form_conf WHERE deleted = 0")?;
+    let rows = stmt.query_map([], |r| {
+        Ok(((r.get::<_, String>(0)?, r.get::<_, String>(1)?), r.get(2)?))
+    })?;
+    rows.collect()
+}
+
+/// 1-9(`here` 없이): 쓰는 위치 전부(`sort, name` 차례)와 켜진 대리점마다 서식지 이름.
+pub fn conf_get(c: &Connection) -> rusqlite::Result<Value> {
+    let vals = conf_values(c)?;
+    let get = |kind: &str, k: String| {
+        vals.get(&(kind.to_string(), k))
+            .cloned()
+            .unwrap_or_default()
+    };
+    let stores: Vec<Value> = crate::slip::store::active_places(c)?
+        .into_iter()
+        .map(|p| {
+            let id = p["place_id"].as_i64().unwrap_or_default();
+            json!({
+                "place_id": id,
+                "name": p["name"],
+                "form_name": get("store_name", id.to_string()),
+                "phone": get("store_phone", id.to_string()),
+            })
+        })
+        .collect();
+    let agencies: Map<String, Value> = names::agencies(c)?
+        .into_iter()
+        .map(|(car, list)| {
+            let rows: Vec<Value> = list
+                .into_iter()
+                .map(|n| {
+                    let form = get("agency", format!("{car}|{n}"));
+                    json!({"name": n, "form": form})
+                })
+                .collect();
+            (car, Value::Array(rows))
+        })
+        .collect();
+    Ok(json!({"stores": stores, "agencies": agencies}))
+}
+
+fn bad(field: &str) -> ApiError {
+    ApiError::of(Code::BadRequest).field(field)
+}
+
+/// 설정 글: 앞뒤 빈칸을 빼고 `max`자까지(빈 글 돼요), 제어 글자 없음.
+fn conf_text(v: &Value, field: &str, max: usize) -> Result<String, ApiError> {
+    let s = v.as_str().ok_or_else(|| bad(field))?.trim();
+    if s.chars().count() > max || s.chars().any(char::is_control) {
+        return Err(bad(field));
+    }
+    Ok(s.to_string())
+}
+
+/// 객체이고 받는 칸만 있는지. 모르는 칸은 `<field>.<칸>`(맨 위 `body`는 칸 이름만).
+fn entry<'a>(
+    v: &'a Value,
+    field: &str,
+    allowed: &[&str],
+) -> Result<&'a Map<String, Value>, ApiError> {
+    let m = v.as_object().ok_or_else(|| bad(field))?;
+    match m.keys().find(|k| !allowed.contains(&k.as_str())) {
+        Some(k) if field == "body" => Err(bad(k)),
+        Some(k) => Err(bad(&format!("{field}.{k}"))),
+        None => Ok(m),
+    }
+}
+
+/// 몸(1-9의 쓰는 칸만)을 검사하고 바뀐 칸만 써요 → (앞, 뒤). 틀리면 아무것도 쓰지 않아요.
+pub fn conf_put(tx: &Transaction, body: &Value, now: i64) -> Result<(Value, Value), ApiError> {
+    let m = entry(body, "body", &["stores", "agencies"])?;
+    let places: BTreeSet<i64> = {
+        let mut stmt =
+            tx.prepare("SELECT place_id FROM places WHERE active = 1 AND deleted = 0")?;
+        let ids = stmt
+            .query_map([], |r| r.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        ids
+    };
+    let live = names::agencies(tx)?;
+    let mut writes: Vec<(&str, String, String)> = Vec::new();
+    if let Some(stores) = m.get("stores") {
+        let list = stores.as_array().ok_or_else(|| bad("stores"))?;
+        for (i, e) in list.iter().enumerate() {
+            let at = format!("stores.{i}");
+            let e = entry(e, &at, &["place_id", "name", "form_name", "phone"])?;
+            let id = e
+                .get("place_id")
+                .and_then(Value::as_i64)
+                .filter(|id| places.contains(id))
+                .ok_or_else(|| bad(&format!("{at}.place_id")))?;
+            if let Some(v) = e.get("form_name") {
+                let t = conf_text(v, &format!("{at}.form_name"), FORMS_CONF_NAME_MAX)?;
+                writes.push(("store_name", id.to_string(), t));
+            }
+            if let Some(v) = e.get("phone") {
+                let t = conf_text(v, &format!("{at}.phone"), FORMS_CONF_PHONE_MAX)?;
+                writes.push(("store_phone", id.to_string(), t));
+            }
+        }
+    }
+    if let Some(ag) = m.get("agencies") {
+        let ag = ag.as_object().ok_or_else(|| bad("agencies"))?;
+        for (car, list) in ag {
+            let at = format!("agencies.{car}");
+            let list = list.as_array().ok_or_else(|| bad(&at))?;
+            for (i, e) in list.iter().enumerate() {
+                let at = format!("{at}.{i}");
+                let e = entry(e, &at, &["name", "form"])?;
+                let name = e
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .filter(|n| live.get(car).is_some_and(|l| l.iter().any(|x| x == n)))
+                    .ok_or_else(|| bad(&format!("{at}.name")))?;
+                if let Some(v) = e.get("form") {
+                    let t = conf_text(v, &format!("{at}.form"), FORMS_CONF_NAME_MAX)?;
+                    writes.push(("agency", format!("{car}|{name}"), t));
+                }
+            }
+        }
+    }
+    let before = conf_get(tx)?;
+    for (kind, k, v) in writes {
+        let now_v: String = tx
+            .query_row(
+                "SELECT v FROM form_conf WHERE kind = ?1 AND k = ?2 AND deleted = 0",
+                params![kind, k],
+                |r| r.get(0),
+            )
+            .optional()?
+            .unwrap_or_default();
+        if now_v == v {
+            continue;
+        }
+        tx.execute(
+            "INSERT INTO form_conf(kind, k, v, at) VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT(kind, k) DO UPDATE SET v = excluded.v, at = excluded.at, deleted = 0",
+            params![kind, k, v, now],
+        )?;
+    }
+    let after = conf_get(tx)?;
+    Ok((before, after))
 }
