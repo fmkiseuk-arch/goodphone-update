@@ -401,6 +401,12 @@ pub fn phone_shape(s: &str) -> Option<String> {
     }
 }
 
+/// 주민번호·법인번호를 장부 꼴로(약속 1-3): 숫자 13자리 → `XXXXXX-XXXXXXX`. 아니면 `None`.
+pub fn rrn_shape(s: &str) -> Option<String> {
+    let d = digits(s)?;
+    (d.len() == 13).then(|| format!("{}-{}", &d[..6], &d[6..]))
+}
+
 /// 손님 전화번호로 받는지: 숫자 10~11자리이고 0으로 시작.
 fn phone_ok(s: &str) -> bool {
     digits(s).is_some_and(|d| (10..=11).contains(&d.len()) && d.starts_with('0'))
