@@ -652,7 +652,8 @@ pub fn check(b: &SlipBody) -> Option<(String, &'static str)> {
             }
         }
         if !d.usim_only {
-            let left = s.price - s.sup - s.ext - s.card_amt - s.cash;
+            // 계산 파일처럼 출고가 − 공시 − 추가가 0 아래면 0이에요(지원금이 출고가보다 큰 단말).
+            let left = (s.price - s.sup - s.ext).max(0) - s.card_amt - s.cash;
             let want = if s.pay == "현금" { 0 } else { s.p };
             if left != want {
                 return fail("sale", "금액이 계산과 달라요. 상담을 다시 계산해 주세요");

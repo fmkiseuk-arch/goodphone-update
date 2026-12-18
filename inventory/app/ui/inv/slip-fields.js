@@ -163,7 +163,8 @@ export function check(body) {
     }
     if (!d.usim_only) {
       const n = (k) => Number(s[k]) || 0;
-      const left = n('price') - n('sup') - n('ext') - n('cardAmt') - n('cash');
+      // 계산 파일처럼 출고가 − 공시 − 추가가 0 아래면 0이에요(지원금이 출고가보다 큰 단말).
+      const left = Math.max(0, n('price') - n('sup') - n('ext')) - n('cardAmt') - n('cash');
       if (left !== (s.pay === '현금' ? 0 : n('P'))) return fail('sale', '금액이 계산과 달라요. 상담을 다시 계산해 주세요');
     }
   }
