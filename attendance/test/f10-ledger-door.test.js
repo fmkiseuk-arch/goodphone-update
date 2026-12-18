@@ -641,3 +641,108 @@ test('alert: ledger_stuck_alert_text_and_cap — n건 글(약속 4-6), 하루 �
   g.setNow(T0 + 10 * 3600000 + 60000); // 다음 날 00:01(한국)
   assert.equal(stuck(1).sent, true);
 });
+
+/* ───── 마지막 점검 고치기(계획 B): 진짜 시트에서 생길 수 있는 일 ───── */
+
+// 시트의 getRange를 감싸 돌려받은 칸을 손볼 수 있게 해요(test 안에서만)
+function wrapRange(sh, fn) {
+  const orig = sh.getRange.bind(sh);
+  sh.getRange = (...a) => fn(orig(...a), a);
+}
+// 진짜 시트처럼 '자동' 서식 칸의 getNumberFormats가 '0.###############'을 돌려줘요
+const AUTO_FMT = '0.###############';
+
+test('ledger_add: partial_write_retry_completes_row — 중간에 실패하면 B칸엔 넣는 중 표시만, 그 사이 다른 접수는 아래로, 다시 넣으면 그 줄을 끝까지 채워요', () => {
+  const g = world();
+  const sh = fullLedger(g);
+  setLedger(g);
+  const row = { ...ROW };
+  delete row.단말; // 칸 조각을 둘로(3~6, 8~12)
+  let failOnce = true;
+  wrapRange(sh, (x, [r, c]) => {
+    if (failOnce && r === 6 && c === colOf('색상')) x.setValues = () => { failOnce = false; throw new Error('Service Spreadsheets timed out'); };
+    return x;
+  });
+  assert.equal(add(g, { row }).code, 'ledger_busy');
+  assert.equal(g.lockHeld, false);
+  assert.equal(at(sh, 6, '줄'), '~' + RID, '다 쓰기 전엔 줄 번호가 아니라 넣는 중 표시');
+  assert.equal(add(g, { row }, { req: crypto.randomUUID() }).already, false, '반쯤 쓴 줄을 이미 넣은 것으로 답하지 않아요');
+  // 그 사이 다른 접수가 오면(서버는 접수마다 따로 다시 보내요) 반쯤 쓴 줄은 건드리지 않고 아래에
+  const h = world();
+  const s2 = fullLedger(h);
+  setLedger(h);
+  failOnce = true;
+  wrapRange(s2, (x, [r, c]) => {
+    if (failOnce && r === 6 && c === colOf('색상')) x.setValues = () => { failOnce = false; throw new Error('Service Spreadsheets timed out'); };
+    return x;
+  });
+  assert.equal(add(h, { row }).ok, false);
+  assert.equal(add(h, { rid: 'f6a7b8c9', row: { ...row, 고객명: '손님옆' } }).row, 7);
+  const r = add(h, { row });
+  assert.deepEqual(plain(r), { ok: true, row: 6, missing: [], already: false, now: T0 });
+  assert.deepEqual([at(s2, 6, '줄'), at(s2, 6, '고객명'), at(s2, 6, '색상'), at(s2, 6, '일련번호'), at(s2, 6, '매장')], [RID, '손님새', '블랙', 'SER00099', '가게하나']);
+  assert.deepEqual([at(s2, 7, '줄'), at(s2, 7, '고객명'), at(s2, 8, '고객명')], ['f6a7b8c9', '손님옆', '']);
+});
+
+test('ledger_add: taken_row_below_last_b_is_skipped — B칸이 빈 손으로 친 줄은 덮지 않고 그 아래에 써요', () => {
+  const g = world();
+  const sh = fullLedger(g);
+  sh.getRange(6, colOf('고객명')).setValue('손님손');
+  sh.getRange(6, colOf('매장')).setValue('가게둘');
+  setLedger(g);
+  const r = add(g);
+  assert.equal(r.row, 7);
+  assert.deepEqual([at(sh, 6, '고객명'), at(sh, 6, '매장'), at(sh, 6, '줄')], ['손님손', '가게둘', '']);
+  assert.deepEqual([at(sh, 7, '고객명'), at(sh, 7, '줄')], ['손님새', RID]);
+  // 체크칸의 거짓(false)만 있는 줄은 빈 줄이에요
+  const h = world();
+  const s2 = fullLedger(h);
+  s2.getRange(6, colOf('대리인/대표 연락처')).setValue(false);
+  setLedger(h);
+  assert.equal(add(h).row, 6);
+});
+
+test('ledger_add: sheet_error_hides_book_id — 시트 오류는 ledger_busy, 기록에 장부 번호가 없어요(넣기·연결·목록)', () => {
+  const g = world();
+  const b = listsBook(g);
+  const lines = [];
+  const keep = (...a) => lines.push(a.join(' '));
+  g.gs.console = { log: keep, info: keep, warn: keep, error: keep };
+  const boom = () => { throw new Error('Service Spreadsheets failed while accessing document with id ' + BOOK + '.'); };
+  for (const sh of b.getSheets()) wrapRange(sh, boom);
+  const r = add(g);
+  assert.equal(r.code, 'ledger_busy');
+  assert.equal(g.lockHeld, false);
+  assert.equal(lists(g).code, 'ledger_busy');
+  assert.equal(setLedger(g).code, 'ledger_busy');
+  assert.ok(lines.length >= 3, '무슨 일인지는 남겨요');
+  assert.equal(lines.join('\n').includes(BOOK), false);
+});
+
+test('ledger_add: number_formats_untouched_except_text — 글 칸만 @로 바꾸고 숫자·날짜 칸 서식은 건드리지 않아요', () => {
+  const g = world();
+  const sh = fullLedger(g); // 6줄은 A칸 번호 식만 있는 빈 줄(위 줄 복사 없음)
+  sh.getRange(6, 1, 1, HEADS.length).setNumberFormat(''); // 6줄 서식은 자동
+  setLedger(g);
+  wrapRange(sh, (x) => {
+    const gf = x.getNumberFormats.bind(x);
+    x.getNumberFormats = () => gf().map((row) => row.map((f) => f || AUTO_FMT));
+    return x;
+  });
+  assert.equal(add(g).row, 6);
+  const fmtAt = (name) => sh.fmt(6, colOf(name));
+  assert.equal(fmtAt('판매일자'), '', '날짜 칸 서식은 그대로(자동)');
+  assert.equal(fmtAt('고객명'), '@');
+  assert.equal(sh.fmt(6, 2), '@');
+});
+
+test('ledger_add: copy_skips_columns_we_write — 위 줄을 복사할 때 우리가 쓸 칸에는 그 줄의 식을 옮기지 않아요', () => {
+  const g = world();
+  const sh = ledger(g).getSheetByName(TAB);
+  sh.getRange(5, colOf('색상')).setValue('=1+1'); // 앞 손님 칸에 손으로 친 식
+  setLedger(g);
+  assert.equal(add(g).row, 6);
+  assert.equal(at(sh, 6, '색상'), '블랙');
+  assert.equal(formulaAt(sh, 6, 1), '=ROW()-1', '번호 식은 옮겨요');
+  assert.equal(at(sh, 5, '색상'), '=1+1');
+});
