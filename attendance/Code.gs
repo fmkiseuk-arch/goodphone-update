@@ -6638,6 +6638,7 @@ function backupPrune_(folder, id) {
 //     inv:d:로 시작하는 칸은 하루 횟수예요(다음 날 감시가 의심기록 한 줄씩 적고 지워요)
 //   · inv:w(JSON {down, down_at, probe_at, tun_at}: 감시 상태) · inv:st(감시가 보는 서버 상태 값). 다른 서버 번호가 claim하면 이 둘은 옛 PC의 값이라 지워요
 //   · inv:dir:backup·inv:dir:update(드라이브 [재고 백업]·[재고 서버 업데이트] 폴더 번호) · inv:full(마지막으로 다 모인 전체 백업의 때, ms)
+//   · inv:ledger(판매 장부 {book, tab, at}. 관리자 비밀번호로만 바꿔요, 약속 판매② 4-1) · inv:vault(맡긴 접수 열쇠 base64, 4-4)
 // 캐시: inv:r:<req>(같은 요청 표시 '기능:뜻', 10분) · inv:bk(틀린 키 '날짜|횟수', 6시간)
 // max: 가장 큰 본문(backup_part 조각 4MB의 base64 5,592,408글자 + 64KB), opMax: 기능마다의 기본 상한
 // names: today가 한 번에 묻는 이름 수 상한 · atPast·atAhead: today의 at이 될 수 있는 범위(지금 − 16일 ~ 지금 + 5분)
@@ -6648,7 +6649,7 @@ function backupPrune_(folder, id) {
 // keepDays·keepMonths·photoDays: 남기는 동안(full의 매일 것과 delta는 30일, full의 그달 첫 것은 12달, photos는 14일)
 var INV_ = {
   key: 'invKey', genKey: 'invGenKey', active: 'inv:active', since: 'inv:since', seen: 'inv:seen', url: 'inv:url', mark: 'inv:r:', badKey: 'inv:bk',
-  fail: 'inv:f:', adminFail: 'inv:fa', daily: 'inv:d:', watch: 'inv:w', status: 'inv:st', dir: 'inv:dir:', full: 'inv:full',
+  fail: 'inv:f:', adminFail: 'inv:fa', daily: 'inv:d:', watch: 'inv:w', status: 'inv:st', dir: 'inv:dir:', full: 'inv:full', ledger: 'inv:ledger', vault: 'inv:vault',
   max: 5657944, opMax: 65536, urlMax: 200, seenMs: 300000, markSec: 600, badKeySec: 21600,
   names: 50, atPast: 16 * 86400000, atAhead: 300000, failMs: 3600000, nameFails: 30, adminFails: 10, nameMax: 60, lockMs: 1000,
   partMax: 4194304, seqMax: 99999, dayBytes: 314572800, manifestMax: 262144, pruneMax: 20, keepDays: 30, keepMonths: 12, photoDays: 14,
@@ -6678,6 +6679,13 @@ var INV_MSG_ = {
   not_owner: '사장님 드라이브의 폴더·파일이 아니에요.',
   bad_status_field: '상태에 받을 수 없는 칸이 있어요.',
   no_public_url: '공개 주소를 아직 몰라요.',
+  ledger_unset: '아직 판매 장부가 연결되지 않았어요.',
+  ledger_access: '판매 장부를 열 수 없어요. 출퇴근 스크립트 계정에 장부 편집 권한이 있어야 해요.',
+  ledger_no_tab: '판매 장부에 그 탭이 없어요.',
+  ledger_shape: '판매 장부의 칸이 약속과 달라요.',
+  ledger_busy: '판매 장부가 바빠요. 잠깐 뒤 다시 넣어요.',
+  vault_exists: '이미 다른 열쇠가 맡겨져 있어요.',
+  no_vault: '맡긴 열쇠가 없어요.',
   internal: '출퇴근 쪽에서 오류가 났어요.',
 };
 // req: UUID v4(소문자) · server·epoch: 소문자 16진수 32자 · url: https://inv로 시작하는 호스트만(경로·포트·IP 없이, 200글자까지)
@@ -6706,6 +6714,7 @@ var INV_OPS_ = {
   update_info: { fn: invOpUpdateInfo_ },
   update_part: { fn: invOpUpdatePart_ },
   probe: { fn: invOpProbe_ },
+  ledger_set: { fn: invOpLedgerSet_ },
 };
 
 /** 봉투를 차례로 보고 기능을 불러요 → 답 객체(now 없이). 실패는 invErr_로 던져요. */
@@ -7623,6 +7632,95 @@ function invOpen_(url) {
 function invOpProbe_(c) {
   if (!c.all[INV_.url]) throw invErr_('no_public_url');
   return invOpen_(c.all[INV_.url]);
+}
+
+/* ───── 판매 장부(약속 판매② 4장): 재고 서버가 판매 접수를 '굳폰' 탭에 한 줄씩 넣어요 ───── */
+
+// need: 꼭 칸(1-3 표의 '꼭') · cols: 1-3 표의 보내는 이름(차례대로) · alias: 장부에서 다른 이름으로 쓰는 칸(오른쪽에 더한 대리인 칸)
+// ridCol: 줄 번호 칸(B칸. 머리글 글은 보지 않아요) · ridShape: 장부 B칸에 이미 있는 줄 번호 꼴(영문 소문자·숫자 8자리)
+// lockMs: 넣기가 스크립트 잠금을 기다리는 길이 · maxCells: 한 줄에 받는 칸 수 상한
+var INV_LEDGER_ = {
+  need: ['통신사', '고객명', '일련번호', '매장', '판매일자'],
+  cols: ['통신사', '대리점', '유형', '전통신사', '고객명', '전화번호', '주민번호', '단말', '색상', '일련번호', '유심', '택배주소', '매장', '판매자',
+    '판매루트', '판매일자', '특이사항', '요금제/인터넷', '요금혜택/결합', '보험/원스톱', '부가1/tv요금', '부가2/1세탑', '부가3/2세탑요금제',
+    '현금/할부', '공시/선약', '출고가', '공통지원금', '추가지원금', '기타지원금', '현금가', '판매 메모', '현금', '이체', '추입', '은행', '계좌', '예금주',
+    '고객구분', '대리인', '대리인관계', '대리인 연락처', '대리인 주민번호'],
+  alias: { '대리인': '대리인/대표', '대리인 연락처': '대리인/대표 연락처', '대리인 주민번호': '대리인/대표 주민번호' },
+  ridCol: 2, ridShape: /^[0-9a-z]{8}$/, lockMs: 20000, maxCells: 60,
+};
+
+/** 머리글 견주기 글: 괄호 (…)를 괄호째 빼고 빈칸을 모두 뺀 것(약속 0-1). */
+function invLedgerNorm_(s) { return String(s).replace(/\([^)]*\)/g, '').replace(/\s+/g, ''); }
+
+/** 장부 번호·탭 이름으로 그 탭을 열어요 → 시트. 못 열면 ledger_access, 탭이 없으면 ledger_no_tab(오류 글에 번호를 넣지 않아요). */
+function invLedgerSheet_(book, tab) {
+  var ss;
+  try { ss = SpreadsheetApp.openById(book); } catch (err) { throw invErr_('ledger_access'); }
+  var sh = ss && ss.getSheetByName(tab);
+  if (!sh) throw invErr_('ledger_no_tab');
+  return { ss: ss, sh: sh };
+}
+
+/** 1번 줄 머리글 → {names: 머리글 글들, col: {견주기 글: 칸 번호(처음 것)}}. */
+function invLedgerHeads_(sh) {
+  var n = sh.getLastColumn(), names = n ? sh.getRange(1, 1, 1, n).getValues()[0] : [], col = {};
+  names.forEach(function (h, i) {
+    var k = invLedgerNorm_(h);
+    if (k && !Object.prototype.hasOwnProperty.call(col, k)) col[k] = i + 1;
+  });
+  return { names: names, col: col };
+}
+
+/** 보내는 이름 → 장부 칸 번호(없으면 0). 다른 이름으로 쓰는 칸(alias)도 봐요. */
+function invLedgerCol_(heads, name) {
+  var k = invLedgerNorm_(name), a = INV_LEDGER_.alias[name];
+  if (Object.prototype.hasOwnProperty.call(heads.col, k)) return heads.col[k];
+  if (a && Object.prototype.hasOwnProperty.call(heads.col, invLedgerNorm_(a))) return heads.col[invLedgerNorm_(a)];
+  return 0;
+}
+
+/** 꼭 칸이 다 있는지 봐요. 빠진 것이 있으면 ledger_shape + missing. */
+function invLedgerNeed_(heads) {
+  var miss = INV_LEDGER_.need.filter(function (n) { return !invLedgerCol_(heads, n); });
+  if (miss.length) throw invErr_('ledger_shape', { missing: miss });
+}
+
+/** B칸 2번 줄부터 끝까지의 값(한 번에 읽어요). 표가 1줄뿐이면 빈 배열. */
+function invLedgerRids_(sh) {
+  var last = sh.getLastRow();
+  if (last < 2) return [];
+  return sh.getRange(2, INV_LEDGER_.ridCol, last - 1, 1).getValues().map(function (r) { return String(r[0]); });
+}
+
+/** 연결된 장부(속성 inv:ledger)를 열어요 → {sh, heads}. 연결이 없으면 ledger_unset, 꼭 칸이 없으면 ledger_shape. */
+function invLedgerOpen_(c) {
+  var set = null;
+  try { set = JSON.parse(c.all[INV_.ledger]); } catch (err) { set = null; }
+  if (!set || typeof set.book !== 'string' || typeof set.tab !== 'string') throw invErr_('ledger_unset');
+  var sh = invLedgerSheet_(set.book, set.tab).sh, heads = invLedgerHeads_(sh);
+  invLedgerNeed_(heads);
+  return { sh: sh, heads: heads };
+}
+
+/**
+ * ledger_set {admin_pin, book, tab}: 관리자 비밀번호를 확인하고 판매 장부를 연결해요(약속 판매② 4-1). 키만으로는 장부를 바꿀 수 없어요.
+ * 차례: 관리자 비밀번호 → 번호·탭 모양 → 열기 → 꼭 칸 → B칸(손님 줄이 있으면 마지막 다섯 가운데 줄 번호 꼴이 하나는 있어야) → 속성.
+ * → {title, cols: 머리글 칸 수, missing: 꼭 아닌 칸 가운데 머리글에 없는 이름}. 답·기록에 장부 번호를 넣지 않아요.
+ */
+function invOpLedgerSet_(c) {
+  invAdmin_(c, c.b.admin_pin);
+  var book = c.b.book, tab = c.b.tab;
+  if (typeof book !== 'string' || !/^[A-Za-z0-9_-]{25,80}$/.test(book) || typeof tab !== 'string' || tab.length < 1 || tab.length > 50) throw invErr_('bad_request');
+  var o = invLedgerSheet_(book, tab), heads = invLedgerHeads_(o.sh);
+  invLedgerNeed_(heads);
+  var filled = invLedgerRids_(o.sh).filter(function (v) { return v !== ''; }).slice(-5);
+  if (filled.length && !filled.some(function (v) { return INV_LEDGER_.ridShape.test(v); })) throw invErr_('ledger_shape', { missing: ['줄 번호'] });
+  c.sp.setProperty(INV_.ledger, JSON.stringify({ book: book, tab: tab, at: c.now }));
+  return {
+    title: String(o.ss.getName()),
+    cols: heads.names.length,
+    missing: INV_LEDGER_.cols.filter(function (n) { return INV_LEDGER_.need.indexOf(n) < 0 && !invLedgerCol_(heads, n); }),
+  };
 }
 
 /**

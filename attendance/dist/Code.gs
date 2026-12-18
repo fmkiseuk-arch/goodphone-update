@@ -2968,7 +2968,7 @@ function stepFail_(what, err) {
 }
 
 
-var CODE_VER = 'f376cf38';
+var CODE_VER = '77816e01';
 var HEALTH_ = { beat: 'health:beat', setup: 'health:setupAt', seen: 'health:seen', tg: 'health:tg', ver: 'health:ver' };
 var HEALTH_STALE_MS = 30 * 60 * 1000; // 자동 실행이 이만큼 안 돌면 멈춘 거예요(10분마다 도니까 세 번 빠짐)
 var HEALTH_FIX_BEAT = ' 시트 메뉴 출퇴근 → setup 실행을 눌러 주세요. 그동안 미출근 알림과 밤 마감 정리가 멈춰 있어요.';
@@ -5742,7 +5742,7 @@ function backupPrune_(folder, id) {
 
 var INV_ = {
   key: 'invKey', genKey: 'invGenKey', active: 'inv:active', since: 'inv:since', seen: 'inv:seen', url: 'inv:url', mark: 'inv:r:', badKey: 'inv:bk',
-  fail: 'inv:f:', adminFail: 'inv:fa', daily: 'inv:d:', watch: 'inv:w', status: 'inv:st', dir: 'inv:dir:', full: 'inv:full',
+  fail: 'inv:f:', adminFail: 'inv:fa', daily: 'inv:d:', watch: 'inv:w', status: 'inv:st', dir: 'inv:dir:', full: 'inv:full', ledger: 'inv:ledger', vault: 'inv:vault',
   max: 5657944, opMax: 65536, urlMax: 200, seenMs: 300000, markSec: 600, badKeySec: 21600,
   names: 50, atPast: 16 * 86400000, atAhead: 300000, failMs: 3600000, nameFails: 30, adminFails: 10, nameMax: 60, lockMs: 1000,
   partMax: 4194304, seqMax: 99999, dayBytes: 314572800, manifestMax: 262144, pruneMax: 20, keepDays: 30, keepMonths: 12, photoDays: 14,
@@ -5771,6 +5771,13 @@ var INV_MSG_ = {
   not_owner: '사장님 드라이브의 폴더·파일이 아니에요.',
   bad_status_field: '상태에 받을 수 없는 칸이 있어요.',
   no_public_url: '공개 주소를 아직 몰라요.',
+  ledger_unset: '아직 판매 장부가 연결되지 않았어요.',
+  ledger_access: '판매 장부를 열 수 없어요. 출퇴근 스크립트 계정에 장부 편집 권한이 있어야 해요.',
+  ledger_no_tab: '판매 장부에 그 탭이 없어요.',
+  ledger_shape: '판매 장부의 칸이 약속과 달라요.',
+  ledger_busy: '판매 장부가 바빠요. 잠깐 뒤 다시 넣어요.',
+  vault_exists: '이미 다른 열쇠가 맡겨져 있어요.',
+  no_vault: '맡긴 열쇠가 없어요.',
   internal: '출퇴근 쪽에서 오류가 났어요.',
 };
 var INV_RE_ = {
@@ -5796,6 +5803,7 @@ var INV_OPS_ = {
   update_info: { fn: invOpUpdateInfo_ },
   update_part: { fn: invOpUpdatePart_ },
   probe: { fn: invOpProbe_ },
+  ledger_set: { fn: invOpLedgerSet_ },
 };
 
 function invDoor_(e) {
@@ -6542,6 +6550,79 @@ function invOpen_(url) {
 function invOpProbe_(c) {
   if (!c.all[INV_.url]) throw invErr_('no_public_url');
   return invOpen_(c.all[INV_.url]);
+}
+
+
+var INV_LEDGER_ = {
+  need: ['통신사', '고객명', '일련번호', '매장', '판매일자'],
+  cols: ['통신사', '대리점', '유형', '전통신사', '고객명', '전화번호', '주민번호', '단말', '색상', '일련번호', '유심', '택배주소', '매장', '판매자',
+    '판매루트', '판매일자', '특이사항', '요금제/인터넷', '요금혜택/결합', '보험/원스톱', '부가1/tv요금', '부가2/1세탑', '부가3/2세탑요금제',
+    '현금/할부', '공시/선약', '출고가', '공통지원금', '추가지원금', '기타지원금', '현금가', '판매 메모', '현금', '이체', '추입', '은행', '계좌', '예금주',
+    '고객구분', '대리인', '대리인관계', '대리인 연락처', '대리인 주민번호'],
+  alias: { '대리인': '대리인/대표', '대리인 연락처': '대리인/대표 연락처', '대리인 주민번호': '대리인/대표 주민번호' },
+  ridCol: 2, ridShape: /^[0-9a-z]{8}$/, lockMs: 20000, maxCells: 60,
+};
+
+function invLedgerNorm_(s) { return String(s).replace(/\([^)]*\)/g, '').replace(/\s+/g, ''); }
+
+function invLedgerSheet_(book, tab) {
+  var ss;
+  try { ss = SpreadsheetApp.openById(book); } catch (err) { throw invErr_('ledger_access'); }
+  var sh = ss && ss.getSheetByName(tab);
+  if (!sh) throw invErr_('ledger_no_tab');
+  return { ss: ss, sh: sh };
+}
+
+function invLedgerHeads_(sh) {
+  var n = sh.getLastColumn(), names = n ? sh.getRange(1, 1, 1, n).getValues()[0] : [], col = {};
+  names.forEach(function (h, i) {
+    var k = invLedgerNorm_(h);
+    if (k && !Object.prototype.hasOwnProperty.call(col, k)) col[k] = i + 1;
+  });
+  return { names: names, col: col };
+}
+
+function invLedgerCol_(heads, name) {
+  var k = invLedgerNorm_(name), a = INV_LEDGER_.alias[name];
+  if (Object.prototype.hasOwnProperty.call(heads.col, k)) return heads.col[k];
+  if (a && Object.prototype.hasOwnProperty.call(heads.col, invLedgerNorm_(a))) return heads.col[invLedgerNorm_(a)];
+  return 0;
+}
+
+function invLedgerNeed_(heads) {
+  var miss = INV_LEDGER_.need.filter(function (n) { return !invLedgerCol_(heads, n); });
+  if (miss.length) throw invErr_('ledger_shape', { missing: miss });
+}
+
+function invLedgerRids_(sh) {
+  var last = sh.getLastRow();
+  if (last < 2) return [];
+  return sh.getRange(2, INV_LEDGER_.ridCol, last - 1, 1).getValues().map(function (r) { return String(r[0]); });
+}
+
+function invLedgerOpen_(c) {
+  var set = null;
+  try { set = JSON.parse(c.all[INV_.ledger]); } catch (err) { set = null; }
+  if (!set || typeof set.book !== 'string' || typeof set.tab !== 'string') throw invErr_('ledger_unset');
+  var sh = invLedgerSheet_(set.book, set.tab).sh, heads = invLedgerHeads_(sh);
+  invLedgerNeed_(heads);
+  return { sh: sh, heads: heads };
+}
+
+function invOpLedgerSet_(c) {
+  invAdmin_(c, c.b.admin_pin);
+  var book = c.b.book, tab = c.b.tab;
+  if (typeof book !== 'string' || !/^[A-Za-z0-9_-]{25,80}$/.test(book) || typeof tab !== 'string' || tab.length < 1 || tab.length > 50) throw invErr_('bad_request');
+  var o = invLedgerSheet_(book, tab), heads = invLedgerHeads_(o.sh);
+  invLedgerNeed_(heads);
+  var filled = invLedgerRids_(o.sh).filter(function (v) { return v !== ''; }).slice(-5);
+  if (filled.length && !filled.some(function (v) { return INV_LEDGER_.ridShape.test(v); })) throw invErr_('ledger_shape', { missing: ['줄 번호'] });
+  c.sp.setProperty(INV_.ledger, JSON.stringify({ book: book, tab: tab, at: c.now }));
+  return {
+    title: String(o.ss.getName()),
+    cols: heads.names.length,
+    missing: INV_LEDGER_.cols.filter(function (n) { return INV_LEDGER_.need.indexOf(n) < 0 && !invLedgerCol_(heads, n); }),
+  };
 }
 
 function invWatch_(now) {
@@ -10757,4 +10838,4 @@ var PAGES = {
     "    }).then(function () {\n      // '텔레그램 알림이 안 가요' 빨간 띠도 바로 다시 봐요(고쳤으면 사라지고, 안 되면 새 이유가 보여요)\n      if (fn === 'adminTelegramCheck' || $('health').querySelector('[data-health-key=\"tg\"]')) return loadToday();\n    });\n  }\n  $('tgCheck').addEventListener('click', function () {\n    tgRun('adminTelegramCheck', [], '연결돼 있어요! 텔레그램에 시험 메시지를 보냈어요.');\n  });\n  $('tgSave').addEventListener('click', function () {\n    var t = $('tgToken').value.trim();\n    if (!t) { $('tgMsg').className = 'msg bad'; $('tgMsg').textContent = '토큰을 붙여넣어 주세요.'; return; }\n    tgRun('adminTelegram', [t], function (r) {\n      $('tgToken').value = '';\n      showTgCode(r);\n      return '저장했어요' + (r.bot ? ' (@' + r.bot + ')' : '') + '. [텔레그램 열기]로 봇을 열어 [시작]을 누른 뒤 [연결 확인]을 누르세요.';\n    });\n  });\n  $('tgLink').addEventListener('click', function () {\n    tgRun('adminTelegramLink', [], function () {\n      A.tgCode = null;\n      $('tgCodeBox').hidden = true;\n      return '연결됐어요! 텔레그램에 시험 메시지를 보냈어요.';\n    });\n  });\n  $('tgOff').addEventListener('click', function () {\n    if (!confirm('텔레그램 알림을 끌까요? 메일 주소가 있으면 메일로 알림이 가요.')) return;\n    tgRun('adminTelegramOff', [], '텔레그램 연결을 끊었어요.');\n  });\n\n  $('logout').addEventListener('click', function () {\n    if (!confirm('이 폰에서 로그아웃할까요? 다음에 들어올 때 비밀번호를 다시 넣어야 해요.')) return;\n    ss('att:admin', null);\n    ls('att:admin', null);\n    ls('att:admToday', null);\n    ss('att:typed', null);\n    location.reload();\n  });\n\n  var saved = ss('att:admin') || ls('att:admin');\n  if (saved) {\n" +
     "    var cred = saved;\n    if (saved.charAt(0) === '{') { try { cred = JSON.parse(saved); } catch (e) { cred = null; } }\n    if (cred && typeof cred === 'object' && cred.name) setMode('mgr');\n    if (cred) showSaved(cred); // 마지막으로 본 [오늘]을 먼저(최신 내용이 오면 바꿔요)\n    login(cred);\n  }\n\n  /* 오늘 탭을 보고 있으면 1분마다 저절로 새로고침 */\n  setInterval(function () {\n    if (A.cred && current === 'today' && document.visibilityState === 'visible') loadToday(true);\n  }, 60000);\n</script>\n</body>\n</html>\n",
 };
-// ───── 여기가 끝이에요 (코드 버전 f376cf38) ─────
+// ───── 여기가 끝이에요 (코드 버전 77816e01) ─────
