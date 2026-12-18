@@ -237,6 +237,7 @@
 ### 2-5. `GET /api/v1/slips/lists`
 → ```{"agencies": {"SK": ["AB","CD"], "KT": [], "LG": []}, "routes": ["기존고객", "지인소개"], "as": null | {"places": [{"place_id","name"}], "sellers": [{"name","place_id"|null}]}}```
 - `as`는 개통실만(직원은 `null`). `sellers`의 `place_id`는 명단의 소속 매장 → 위치(없으면 `null`).
+- `agencies`의 열쇠는 `SK`·`KT`·`LG`가 늘 있고, 유선 '기타' 통신사(`wcar` ETC)는 이름표에 `<통신사 글>|<대리점>` 줄이 있으면 그 통신사 글 열쇠로 더 있어요. 화면은 `sale.car`로 찾아요(1-3 표의 통신사). **[마지막 점검에서 더함]**
 
 ### 2-6. `GET /api/v1/slips/{no}`
 → `{"slip": SlipView + first}`. 직원은 자기가 누른 것만(아니면 404). 개통실은 모두.

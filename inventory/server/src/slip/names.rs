@@ -91,14 +91,15 @@ fn live(c: &Connection, kind: &str) -> rusqlite::Result<Vec<(String, String)>> {
     got
 }
 
-/// 켜진 대리점: 통신사 짧은 글 → 장부 대리점 글(`ours` 차례). `SK`·`KT`·`LG`는 늘 있어요.
+/// 켜진 대리점: 통신사 짧은 글 → 장부 대리점 글(`ours` 차례). `SK`·`KT`·`LG`는 늘 있어요. 유선 '기타'
+/// 통신사(약속 1-3: 통신사 글 그대로)도 이름표에 `<그 글>|<대리점>` 줄이 있으면 그 글 열쇠로 있어요(마지막 점검 2).
 pub fn agencies(c: &Connection) -> rusqlite::Result<BTreeMap<String, Vec<String>>> {
     let mut out: BTreeMap<String, Vec<String>> =
         CARS.iter().map(|k| (k.to_string(), Vec::new())).collect();
     for (ours, ledger) in live(c, "agency")? {
         let car = ours.split_once('|').map(|(car, _)| car).unwrap_or("");
-        if let Some(list) = out.get_mut(car) {
-            list.push(ledger);
+        if !car.is_empty() {
+            out.entry(car.to_string()).or_default().push(ledger);
         }
     }
     Ok(out)

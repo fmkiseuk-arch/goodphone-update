@@ -373,6 +373,50 @@ fn agency_not_on_is_bad() {
     assert_eq!(slip_count(&ts), 0);
 }
 
+/// 유선의 '기타' 통신사(wcar ETC)는 통신사 글이 그대로 장부 통신사이고, 대리점은 이름표 `<그 글>|<대리점>`에서
+/// 켜요. 목록(lists)에도 그 통신사의 대리점이 보여요(마지막 점검 2).
+#[test]
+fn etc_wired_agency_from_names() {
+    let ts = server();
+    let tok = staff(&ts, KIM, "창동");
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/pc/test/slip-check.json");
+    let all: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+    let mut b = body("");
+    b["sale"] = all["wired"].clone();
+    b["sale"]["wcar"] = json!("ETC");
+    b["sale"]["car"] = json!("딜라이브");
+    b["deal"]["agency"] = json!("DL");
+    b["deal"]["prev_car"] = json!("");
+    let r = post(&ts, &tok, &b);
+    assert_eq!(
+        r.json()["error"]["field"],
+        "deal.agency",
+        "켜기 전에는 막혀요"
+    );
+    ts.write(|tx| {
+        names::put_kind(
+            tx,
+            "agency",
+            &[
+                ("SK|AB".into(), "AB".into()),
+                ("딜라이브|DL".into(), "DL".into()),
+            ],
+            T0,
+        )
+    })
+    .unwrap();
+    let v = ok(&get(&ts, &tok, "/api/v1/slips/lists"));
+    assert_eq!(v["agencies"]["딜라이브"], json!(["DL"]));
+    assert_eq!(v["agencies"]["SK"], json!(["AB"]));
+    let v = ok(&post(&ts, &tok, &b));
+    assert_eq!(v["slip"]["ledger"]["state"], "sent");
+    let rows = ts.door.ledger_rows();
+    assert_eq!(
+        (rows[0]["통신사"].as_str(), rows[0]["대리점"].as_str()),
+        (Some("딜라이브"), Some("DL"))
+    );
+}
+
 #[test]
 fn door_down_answers_wait() {
     let ts = server();
