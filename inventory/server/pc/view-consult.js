@@ -1427,7 +1427,26 @@ function build(root, ctx, D, banner) {
   const detailBox = h('section', { class: 'cs-detail', 'aria-label': '자세히' }, h('h3', null, '자세히'), info);
   root.append(head, h('div', { class: 'consult' }, form, h('div', { class: 'cs-side' }, bar, cartBox, result, detailBox)));
   // 판매 ② 접수 칸: 상담 아래로 이어져요(설계 5-2). 보낼 sale은 그때의 견적이에요.
-  root.append(slipPanel(ctx, () => slipSaleOf(D, S, lastQW, lastQW), { nexts, goNext, newConsult }));
+  root.append(slipPanel(ctx, () => slipSaleOf(D, S, lastQW, lastQW), { nexts, goNext, newConsult, formsInput }));
+  /**
+   * 판매 ③ 서식지 값의 바탕(지금 견적): {mode, cur, S, D, planRow, card, dev}. 판매구분 기타·유선 기타면 {etc: true},
+   * 견적이 없으면 null. 카드는 고른 카드가 있을 때만 {kind, name, amt, disc, tier}.
+   */
+  function formsInput() {
+    if (S.mode === 'x' || (S.mode === 'w' && S.wcar === 'ETC')) return { etc: true };
+    if (!lastQW || !lastQW.cur) return null;
+    const wired = S.mode === 'w';
+    const C = (D && D.car && D.car[S.car]) || {};
+    const planRow = wired ? null : (C.plans || []).find(p => p[0] === S.plan) || null;
+    const r = wired ? null : calc.cardRow(D, S);
+    const tier = r ? calc.cardTierNow(S, r) : null;
+    const card = r && S.card && S.card !== '없음'
+      ? { kind: S.card, name: r[1], amt: lastQW.cur.cardAmt, disc: calc.cardDiscNow(D, S), tier: tier ? tier[0] : null }
+      : null;
+    const grp = calc.GRP[S.mode] || calc.GRP.m;
+    const dl = wired ? null : (C.list || []).find(d => d.code === S.devc && grp.includes(d.grp));
+    return { mode: S.mode, cur: lastQW.cur, S, D, planRow, card, dev: dl ? { maker: dl.maker, grp: dl.grp, code: dl.code } : null };
+  }
   /**
    * 확인이 끝났는데 자료가 그대로일 때: 머리 줄을 새로 쓰고, 서버에 닿으면 못 받은 상세('down')·사진을 잊어 다시 불러요
    * (서버는 실패를 기억하지 않아요, 약속 5-6).

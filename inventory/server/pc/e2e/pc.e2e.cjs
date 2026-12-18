@@ -1725,6 +1725,81 @@ async function main() {
     });
     await ip.close();
 
+    step = '12-9. 판매 ③ 서식지 인쇄(직원): print_button_off · print_flow · missing_bg_asks';
+    check((await server.command('seed forms_demo')) === '4', '시험 위치표의 바탕 그림 4장을 미리 받지 못했어요');
+    const fpOpen = async () => {
+      const p = await staff.context.newPage();
+      p.on('pageerror', e => errors.push(`pageerror: ${e.message}`));
+      await p.goto(`${base}/pc/#consult`);
+      await p.evaluate(() => {
+        window.__gp_prints = 0;
+        window.print = () => { window.__gp_prints += 1; };
+      });
+      return p;
+    };
+    const fp1 = await fpOpen();
+    const fpBtn = p => p.locator('section.slip').getByRole('button', { name: '서식지 인쇄' });
+    // print_button_off: 견적이 없으면 꺼져 있고 까닭이 보여요(접수 칸을 펼치지 않아도).
+    await fpBtn(fp1).waitFor();
+    check(await fpBtn(fp1).isDisabled(), '견적이 없는데 [서식지 인쇄]가 켜져 있어요');
+    await fp1.locator('section.slip', { hasText: '단말과 요금제를 먼저 골라 주세요' }).waitFor();
+    // SK 이동 할부 + 보험 하나: 가입신청서(성인은 1장) + 보험 신청서 1장.
+    await pickQuote(fp1);
+    await fp1.locator('#typ').selectOption({ label: '이동' });
+    await fp1.locator('#pay').selectOption('할부');
+    await fp1.locator('#ins').selectOption({ index: 1 });
+    await fp1.locator('#csResult .cs-opt strong').first().waitFor();
+    check(!(await fpBtn(fp1).isDisabled()), '견적이 있는데 [서식지 인쇄]가 꺼져 있어요');
+    await fpBtn(fp1).click();
+    const fpDlg = fp1.locator('dialog.fp-dlg');
+    await fpDlg.locator('.fp-doc').first().waitFor();
+    const fpHead = (await fpDlg.locator('.fp-head').textContent()).trim();
+    check(/^SK · 번호이동 · (공시지원금|선택약정) · 할부 \d+개월 기준으로 골랐어요$/.test(fpHead), `인쇄 창 머리 줄이 달라요: ${fpHead}`);
+    check((await fpDlg.textContent()).includes('인쇄 창에서 배율은 기본(100%), 여백은 없음으로 해 주세요'), '인쇄 배율 안내가 없어요');
+    const fpRow = name => fpDlg.locator('.fp-doc', { hasText: name });
+    check(await fpRow('가입신청서 (시험)').first().locator('input[type=checkbox]').isChecked(), '고른 가입신청서가 체크되어 있지 않아요');
+    check(await fpRow('보험 신청서 (시험)').locator('input[type=checkbox]').isChecked(), '보험을 골랐는데 보험 신청서가 체크되어 있지 않아요');
+    check((await fpRow('가입신청서 (시험)').first().textContent()).includes('확인 전'), '확인하지 않은 장인데 "확인 전"이 없어요');
+    await fpDlg.getByRole('button', { name: '인쇄 (2장)' }).waitFor();
+    // 연령을 청소년으로: 청소년 서식이 고르고, 성인 가입신청서는 '(추가)' 줄(체크 없음).
+    await fpDlg.locator('#fp-age').selectOption('청소년');
+    const fpAdd = fpDlg.locator('.fp-doc', { hasText: '(추가)' });
+    await fpAdd.first().waitFor();
+    check((await fpAdd.first().textContent()).includes('가입신청서 (시험)'), "청소년일 때 '(추가)' 줄이 성인 가입신청서가 아니에요");
+    check(!(await fpAdd.first().locator('input[type=checkbox]').isChecked()), "'(추가)' 줄이 체크되어 있어요");
+    check(await fpRow('청소년 가입신청서 (시험)').locator('input[type=checkbox]').isChecked(), '청소년 서식이 체크되어 있지 않아요');
+    await fpDlg.locator('#fp-age').selectOption('성인');
+    await fpDlg.getByRole('button', { name: '인쇄 (2장)' }).click();
+    await fp1.waitForFunction(() => window.__gp_prints === 1);
+    await fpDlg.waitFor({ state: 'detached' });
+    check((await fp1.locator('#printLayer .fp-page').count()) === 2, '인쇄 층의 장이 2장이 아니에요');
+    const fpBgs = await fp1.$$eval('#printLayer img.fp-bg', els => els.map(e => ({ src: e.getAttribute('src'), w: e.naturalWidth })));
+    check(fpBgs.length === 2 && fpBgs.every(b => b.src.startsWith('/pc/forms/bg/') && b.w > 0), `바탕 그림이 열리지 않았어요: ${JSON.stringify(fpBgs)}`);
+    const fpModel = await fp1.$$eval('#printLayer .fp-page[data-doc="SKT_NEW"] .fp-t', els => els.filter(e => e.style.left === '120px' && e.style.top === '160px').map(e => e.textContent));
+    check(fpModel.length === 1 && fpModel[0].trim() !== '', '가입신청서에 모델 글이 없어요');
+    check((await fp1.evaluate(() => window.__gp_csp.length)) === 0, '서식지 인쇄에서 CSP 위반이 났어요');
+    // missing_bg_asks: 바탕 그림 하나(가입신청서·보험 신청서 첫 장)를 못 받으면 묻고, [아니요]면 인쇄하지 않아요.
+    // 같은 문서는 한 번 연 그림을 다시 쓰니 새 탭에서 봐요.
+    await fp1.close();
+    check((await server.command('forms bg_drop 1')) === 'ok', '바탕 그림 하나를 지우지 못했어요');
+    const fp2 = await fpOpen();
+    await pickQuote(fp2);
+    await fp2.locator('#typ').selectOption({ label: '이동' });
+    await fp2.locator('#pay').selectOption('할부');
+    await fp2.locator('#ins').selectOption({ index: 1 });
+    await fp2.locator('#csResult .cs-opt strong').first().waitFor();
+    await fpBtn(fp2).click();
+    const fpDlg2 = fp2.locator('dialog.fp-dlg');
+    await fpDlg2.getByRole('button', { name: '인쇄 (2장)' }).click();
+    const fpAsk = fp2.locator('dialog.ask', { hasText: '바탕 그림 2장을 못 받아 그 장은 바탕이 비어요. 그래도 인쇄할까요?' });
+    await fpAsk.waitFor({ timeout: 30_000 });
+    await fpAsk.getByRole('button', { name: '아니요' }).click();
+    await fpDlg2.locator('.fp-doc').first().waitFor();
+    check((await fp2.evaluate(() => window.__gp_prints)) === 0, '[아니요]인데 인쇄했어요');
+    await fpDlg2.getByRole('button', { name: '닫기' }).click();
+    await fpDlg2.waitFor({ state: 'detached' });
+    await fp2.close();
+
     step = '12-5. 판매 ② 접수(개통실): office_must_pick_store_and_seller';
     await page.goto(`${base}/pc/#consult`);
     await page.locator('nav.side a.on[data-tab="consult"]').waitFor();

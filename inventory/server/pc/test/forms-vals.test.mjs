@@ -4,7 +4,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import * as calc from '../sales-calc.js';
-import { formVals, fingerprint, testForm, CUSTOMER_PREFIX, wBase, wStd, wPen, WBASE, WPEN_R } from '../forms-vals.js';
+import { formVals, fingerprint, testForm, CUSTOMER_PREFIX, wBase, wStd, wPen, WBASE, WPEN_R, stOf, printHead } from '../forms-vals.js';
 import { cond, textOf, hitOf } from '../forms-kit.js';
 
 const FX = JSON.parse(fs.readFileSync(new URL('./sales-fixture.json', import.meta.url), 'utf8'));
@@ -336,4 +336,39 @@ test('no_customer_keys', () => {
     for (const k of Object.keys(r.c)) assert.ok(/^[A-Za-z0-9]{1,16}$/.test(k), '서버 체크 열쇠 꼴 ' + k);
     for (const v of Object.values(r.vals)) assert.equal(typeof v, 'string');
   }
+});
+
+// 인쇄 창 상태 st(계획 B '정한 것')와 머리 줄(설계 5-5).
+const DEV = { maker: '삼성', grp: 'PHONE', code: 'SM-S931N' };
+const fiOf = (q, o = {}) => ({ mode: q.S.mode, cur: q.Q.cur, S: q.S, D: q.D, planRow: q.planRow, card: null, dev: DEV, ...o });
+
+test('st_of_mobile', () => {
+  const st = stOf(fiOf(M1), '성인');
+  assert.deepEqual(st, {
+    mode: 'm', car: 'SKT', wcar: '', typ: 'mnp', dc: 'gs', hal: true, apple: false, tablet: false, g5: true, youth: false, sec: false,
+    ins: 'T 올케어플러스 6 고급', devCode: 'SM-S931N', inet: false, tv: false, tv2: false, comb: '', wre: false, os: false, ageAuto: '',
+  });
+  const y = stOf(fiOf(M2, { dev: { maker: '애플', grp: 'PHONE', code: 'A3000' } }), '청소년', '청소년');
+  assert.deepEqual([y.typ, y.dc, y.hal, y.apple, y.youth, y.ageAuto, y.devCode], ['chg', 'sy', false, true, true, '청소년', 'A3000']);
+  assert.equal(stOf(fiOf(M1, { dev: { maker: '삼성', grp: 'TABLET', code: 'T1' } }), '성인').tablet, true);
+  assert.equal(stOf(fiOf(M1, { dev: { maker: '애플', grp: 'TABLET', code: 'T1' } }), '성인').apple, false, '아이패드는 apple 아님');
+  assert.equal(stOf(fiOf(M1, { dev: null }), '성인').devCode, '');
+  assert.equal(stOf(fiOf(M1, { cur: { ...M1.Q.cur, plan: 'LTE 시험' } }), '성인').g5, false);
+  assert.equal(stOf(fiOf(M1, { S: { ...M1.S, mode: 's' }, mode: 's' }), '성인').sec, true);
+});
+
+test('st_of_wired', () => {
+  const fi = { mode: 'w', cur: WCUR, S: { mode: 'w', wcar: 'SKB', wtyp: '재약정', onestop: 'ON', car: 'SKT' }, D: {}, planRow: null, card: null, dev: null };
+  const st = stOf(fi, '성인');
+  assert.deepEqual([st.mode, st.wcar, st.inet, st.tv, st.tv2, st.comb, st.wre, st.os, st.youth], ['w', 'SKB', true, true, false, '시험결합', true, true, false]);
+  const none = stOf({ ...fi, cur: { ...WCUR, plan: '없음', ins: '', a2: '시험TV2', benefit: '-' }, S: { ...fi.S, wtyp: '단품', onestop: '' } }, '청소년');
+  assert.deepEqual([none.inet, none.tv, none.tv2, none.comb, none.wre, none.os, none.youth], [false, false, true, '', false, false, false]);
+});
+
+test('print_head', () => {
+  assert.match(printHead(fiOf(M1)), /^SK · 번호이동 · 공시지원금 · 할부 24개월 기준으로 골랐어요$/);
+  assert.equal(printHead(fiOf(M2)), 'SK · 기기변경 · 선택약정 · 현금 기준으로 골랐어요');
+  assert.equal(printHead(fiOf(M1, { S: { ...M1.S, typ: 'new' } })), 'SK · 신규 · 공시지원금 · 할부 24개월 기준으로 골랐어요');
+  const fi = { mode: 'w', cur: WCUR, S: { mode: 'w', wcar: 'SKB', wtyp: '단품' } };
+  assert.equal(printHead(fi), 'SKT 유선 · 단품 · 인터넷+TV+결합 기준으로 골랐어요');
 });

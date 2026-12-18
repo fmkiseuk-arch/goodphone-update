@@ -5,6 +5,9 @@
 import { h, clear, askYes, askChoice } from './dom.js';
 import { api } from './api.js';
 import * as F from './slip-fields.js';
+import { openPrint, kstDate, kstTime } from './forms-print.js';
+import { fingerprint, stOf, printHead } from './forms-vals.js';
+import { ageOf } from './forms-kit.js';
 
 const IDLE_MS = 30 * 60_000;
 const TICK_MS = 60_000;
@@ -15,6 +18,8 @@ const LOCK_NOTE = '접수하면 고칠 수 없어요. 고칠 것은 개통실에
 const AGENT = ['cust.agent', 'cust.agent_rel', 'cust.agent_phone', 'cust.agent_rrn'];
 const MOBILE_ONLY = ['deal.serial', 'deal.serial_later', 'deal.usim_only', 'deal.usim'];
 const MONEY = ['cash_in', 'transfer', 'extra_in'];
+const FORM_NO_QUOTE = '단말과 요금제를 먼저 골라 주세요';
+const FORM_ETC = '기타는 서식지가 없어요';
 
 const blankCust = () => ({
   kind: '개인', name: '', phone: '', rrn: '', agent: '', agent_rel: '', agent_phone: '', agent_rrn: '', addr: '',
@@ -33,11 +38,20 @@ const SL = {
   req: null, body: null, stage: 'edit', busy: false, err: '', sent: null, serialNote: '',
   lists: null, listsErr: '', lastInput: 0, gen: 0,
 };
+/**
+ * 인쇄 기억(판매 ③ 설계 5-6): 지문 fp · 첫 인쇄 날 · 마지막에 고른 서식·연령·매장·찍기. 이 메모리에만 있고
+ * 접수 칸을 비울 때(무엇이든)·접수가 되면 지워요.
+ */
+const blankPR = () => ({ fp: null, date: '', docs: null, age: '', place_id: null, storeOn: true });
+let PR = blankPR();
 /** 지금 그린 접수 칸: {el, ctx, getSale, hooks, saleKey, act, serialNote}. */
 let cur = null;
 let ticking = false;
 
-/** 접수 칸을 만들어요. getSale()은 지금 견적의 saleOf 값(없으면 null), hooks = {nexts(), goNext(mode), newConsult()}. */
+/**
+ * 접수 칸을 만들어요. getSale()은 지금 견적의 saleOf 값(없으면 null),
+ * hooks = {nexts(), goNext(mode), newConsult(), formsInput()}. formsInput()은 서식지 값의 바탕(없으면 null, 기타면 {etc}).
+ */
 export function slipPanel(ctx, getSale, hooks) {
   const el = h('section', { class: 'slip', 'aria-label': '판매 접수' });
   cur = { el, ctx, getSale, hooks: hooks || {}, saleKey: '', act: null, serialNote: null };
@@ -52,6 +66,7 @@ export function slipPanel(ctx, getSale, hooks) {
 /** 'deal': 접수 정보·결과만 비워요(손님·매장 고르기는 둬요). 'all': 손님까지 비우고 접어요(목록도 다시 받아요). */
 export function slipClear(what) {
   SL.gen += 1;
+  PR = blankPR();
   SL.deal = blankDeal();
   SL.req = null;
   SL.body = null;
@@ -89,7 +104,7 @@ export function slipSaleChanged() {
   // 상담을 만지는 것도 손댄 것으로 쳐요(설계 5-2 '아무것도 안 하면' — 손님을 먼저 적고 상담하는 동안 지우지 않게).
   if (SL.lastInput) SL.lastInput = Date.now();
   const sale = cur.getSale();
-  let again = keyOf(sale) !== cur.saleKey;
+  let again = viewKey(sale) !== cur.saleKey;
   if ((SL.stage === 'sum' || SL.stage === 'fail') && !SL.busy && JSON.stringify(sale) !== JSON.stringify(SL.body && SL.body.sale)) {
     toEdit();
     again = true;
@@ -98,6 +113,10 @@ export function slipSaleChanged() {
 }
 
 const keyOf = sale => (sale ? [sale.sk, sale.typ, F.carShort(sale)].join('|') : '');
+const formsOf = () => (cur && cur.hooks.formsInput ? cur.hooks.formsInput() : null);
+const formsKey = fi => (!fi ? 'none' : fi.etc ? 'etc' : 'ok');
+/** 다시 그릴지 볼 열쇠: 보일 칸(판매구분·유형·통신사)과 [서식지 인쇄]를 켤지. */
+const viewKey = sale => keyOf(sale) + '#' + formsKey(formsOf());
 const office = () => !!cur && cur.ctx.session.role !== 'staff';
 const wiredOf = sale => !!sale && sale.sk === '유선';
 const idOf = fid => 'slip-' + fid.replace('.', '-');
@@ -142,15 +161,17 @@ function btn(label, cls, onClick, extra) {
 function render() {
   if (!cur) return;
   const sale = cur.getSale();
-  cur.saleKey = keyOf(sale);
+  cur.saleKey = viewKey(sale);
   cur.act = null;
   cur.serialNote = null;
   const el = clear(cur.el);
   el.append(h('h2', { class: 'slip-h' }, '판매 접수'));
   if (!SL.open) {
+    const pr = printBtn();
     el.append(h('div', { class: 'slip-closed' },
       h('p', { class: 'muted' }, '손님 정보를 넣어 개통실로 보내요. 상담하면서 미리 적어도 돼요.'),
-      btn('접수', 'primary', openPanel)));
+      h('div', { class: 'buttons slip-btns' }, pr.b, btn('접수', 'primary', openPanel)),
+      pr.off ? h('p', { class: 'note slip-print-off' }, pr.off) : null));
     return;
   }
   if (SL.loading) {
@@ -350,11 +371,49 @@ function renderAct() {
   if (SL.stage === 'edit' || !SL.body) {
     const go = btn('접수', 'primary', submit);
     go.disabled = SL.busy || (office() && !(SL.as.place_id && SL.as.seller));
-    box.append(h('div', { class: 'buttons slip-btns' }, go));
+    const pr = printBtn();
+    box.append(h('div', { class: 'buttons slip-btns' }, pr.b, go));
+    if (pr.off) box.append(h('p', { class: 'note slip-print-off' }, pr.off));
   } else {
     box.append(sumBox());
   }
   if (SL.err) box.append(h('p', { class: 'note err slip-err', role: 'alert' }, SL.err));
+}
+
+/** [서식지 인쇄] 단추와 꺼진 까닭(없으면 ''). 접수 칸을 펼치지 않아도 보여요(판매 ③ 설계 5-5). */
+function printBtn() {
+  const fi = formsOf();
+  const off = !fi ? FORM_NO_QUOTE : fi.etc ? FORM_ETC : '';
+  const b = btn('서식지 인쇄', 'slip-print', printForms, { disabled: !!off || SL.busy, title: off || null });
+  return { b, off };
+}
+
+/**
+ * 인쇄 창을 열어요. 값은 지금 견적 + 접수 칸의 대리점·일련번호·유심(손님 값은 연령 고르기에만).
+ * 인쇄했으면 인쇄 기억을 채워요: 지문은 그때 값, 날은 처음 한 번만, 서식·연령·매장·찍기는 마지막 것.
+ */
+async function printForms() {
+  const fi = formsOf();
+  if (!cur || !fi || fi.etc || SL.busy) return;
+  const gen = SL.gen;
+  const sale = cur.getSale();
+  const today = kstDate();
+  const auto = fi.mode === 'w' ? '성인' : ageOf(SL.cust.kind, SL.cust.rrn, today);
+  const d = SL.deal;
+  const base = {
+    mode: fi.mode, cur: fi.cur, S: fi.S, D: fi.D, planRow: fi.planRow, card: fi.card,
+    deal: { agency: d.agency, prev_car: d.prev_car, serial: d.serial, serial_later: !!(d.serial_later || d.usim_only), usim: d.usim },
+    kind: SL.cust.kind,
+    who: { seller: office() ? SL.as.seller : cur.ctx.session.name || '' },
+    date: today,
+    time: kstTime(),
+  };
+  const r = await openPrint({
+    st: stOf(fi, auto, auto), head: printHead(fi), base, auto: { age: auto, why: '' },
+    place_id: office() ? SL.as.place_id : null, carShort: sale ? F.carShort(sale) : '',
+  });
+  if (!r || gen !== SL.gen) return;
+  PR = { fp: fingerprint(r.input), date: PR.date || today, docs: r.docs, age: r.age, place_id: r.place_id, storeOn: r.storeOn };
 }
 
 function sumBox() {
@@ -449,6 +508,7 @@ async function send(dupOk) {
     SL.busy = false;
     SL.sent = r.slip;
     SL.stage = 'done';
+    PR = blankPR();
     SL.deal = blankDeal();
     SL.body = null;
     SL.req = null;

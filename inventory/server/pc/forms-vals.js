@@ -476,3 +476,62 @@ export function testForm(kit, key) {
   }
   return { vals, c, n, card_info: '' };
 }
+
+// ---------------- 인쇄 창: 고르는 상태 st · 머리 줄 ----------------
+
+/**
+ * 인쇄 창 입력 fi = {mode, cur, S, D, planRow, card, dev:{maker, grp, code}|null}에서
+ * 규칙 고르기(forms-kit pickDocs·listDocs)에 쓰는 상태를 만들어요. age는 '성인'|'청소년'.
+ * 유선은 연령을 보지 않아요(사본과 같이 성인 서식).
+ */
+export function stOf(fi, age, ageAuto = '') {
+  const S = (fi && fi.S) || {};
+  const c = (fi && fi.cur) || {};
+  const dev = (fi && fi.dev) || null;
+  const mode = (fi && fi.mode) || S.mode || 'm';
+  const w = mode === 'w';
+  return {
+    mode,
+    car: S.car || '',
+    wcar: w ? S.wcar || '' : '',
+    typ: S.typ || '',
+    dc: S.dc === '공시' ? 'gs' : 'sy',
+    hal: !w && +S.mon > 0,
+    apple: !w && !!dev && dev.maker === '애플' && dev.grp === 'PHONE',
+    tablet: !w && !!dev && dev.grp === 'TABLET',
+    g5: !w && !/LTE/i.test(String(c.plan || '')),
+    youth: !w && age === '청소년',
+    sec: mode === 's',
+    ins: w ? '' : String(c.ins || ''),
+    devCode: !w && dev ? String(dev.code || '') : '',
+    inet: w && !!pkName(c.plan),
+    tv: w && !!pkName(c.ins),
+    tv2: w && !!pkName(c.a2),
+    comb: w ? pkName(c.benefit) : '',
+    wre: w && S.wtyp === '재약정',
+    os: w && S.onestop === 'ON',
+    ageAuto: ageAuto || '',
+  };
+}
+
+const TYP_NAME = { new: '신규', mnp: '번호이동', chg: '기기변경' };
+
+/** 인쇄 창 머리 줄(설계 5-5): 무엇을 기준으로 골랐는지 한 줄. */
+export function printHead(fi) {
+  const S = (fi && fi.S) || {};
+  const c = (fi && fi.cur) || {};
+  const mode = (fi && fi.mode) || S.mode || 'm';
+  let parts;
+  if (mode === 'w') {
+    const what = join([pkName(c.plan) && '인터넷', pkName(c.ins) && 'TV', pkName(c.benefit) && '결합'], '+');
+    parts = [(c.car || '') + ' 유선', S.wtyp, what];
+  } else {
+    parts = [
+      c.car,
+      TYP_NAME[S.typ] || S.typ,
+      S.dc === '공시' ? '공시지원금' : '선택약정',
+      +S.mon > 0 ? `할부 ${+S.mon}개월` : '현금',
+    ];
+  }
+  return join(parts, ' · ') + ' 기준으로 골랐어요';
+}
