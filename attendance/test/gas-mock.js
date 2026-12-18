@@ -46,6 +46,28 @@ class Range {
   getSheet() { return this.sh; }
   getDisplayValue() { return this.getDisplayValues()[0][0]; }
   getFormulas() { return this.getValues().map((row) => row.map((v) => (typeof v === 'string' && v.startsWith('=') ? v : ''))); }
+  // 식을 R1C1 꼴로: 가짜 시트는 식 글을 받은 그대로 두어서 getFormulas와 같은 글을 줘요(판매 장부 넣기가 위 줄 식을 그대로 옮길 때)
+  getFormulasR1C1() { return this.getFormulas(); }
+  setFormulaR1C1(f) { return this.setFormula(f); }
+  // 칸마다 식(빈 글이면 그 칸을 비워요)
+  setFormulasR1C1(fs2) {
+    if (fs2.length !== this.nr || fs2.some((row) => row.length !== this.nc)) throw new Error('dimension mismatch');
+    this.each((r, c, i, j) => this.sh.set(r, c, fs2[i][j]));
+    return this;
+  }
+  getNumberFormats() { const out = []; for (let i = 0; i < this.nr; i++) { const row = []; for (let j = 0; j < this.nc; j++) row.push(this.sh.fmt(this.r + i, this.c + j)); out.push(row); } return out; }
+  // 진짜 copyTo(대상, 붙여넣기 종류, 바꾸기): PASTE_FORMAT은 서식만, 그 밖에는 값·식과 서식을 같은 꼴로 옮겨요(대상의 왼쪽 위부터)
+  copyTo(dest, type, transposed) {
+    if (transposed) throw new Error('가짜 시트는 transposed를 몰라요');
+    const fmts = this.getNumberFormats(), vals = this.getValues();
+    for (let i = 0; i < this.nr; i++) {
+      for (let j = 0; j < this.nc; j++) {
+        dest.sh.setFmt(dest.r + i, dest.c + j, fmts[i][j]);
+        if (type !== 'PASTE_FORMAT') dest.sh.set(dest.r + i, dest.c + j, vals[i][j]);
+      }
+    }
+    return this;
+  }
   getValue() { return this.getValues()[0][0]; }
   setFontWeight() { return this; }
   setFontWeights(ws) {
@@ -477,6 +499,7 @@ function createGas({ now, file = process.env.GAS_FILE || path.join(__dirname, '.
       flush: () => {},
       BorderStyle: { SOLID: 'SOLID', SOLID_MEDIUM: 'SOLID_MEDIUM', SOLID_THICK: 'SOLID_THICK' },
       ProtectionType: { SHEET: 'SHEET', RANGE: 'RANGE' },
+      CopyPasteType: { PASTE_FORMAT: 'PASTE_FORMAT', PASTE_NORMAL: 'PASTE_NORMAL' },
       newDataValidation: () => {
         const rule = { calls: [] };
         const b = new Proxy({}, { get: (_, k) => (k === 'build' ? () => rule : (...a) => { rule.calls.push([k, ...a]); return b; }) });
