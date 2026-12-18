@@ -100,12 +100,12 @@ pub async fn mine(st: &St, who: &Who) -> Result<Value, ApiError> {
 
 /// 오늘 근무 위치(일하지 않거나 모르면 `None`).
 pub(crate) async fn my_place(st: &St, who: &Who) -> Result<Option<i64>, ApiError> {
-    let w = work::current(st, &who.name).await;
+    let w = work::sure(st, &who.name).await;
     let view = st.db.read(move |c| Ok(work::view(c, &w)?)).await?;
     Ok(view.place_id.filter(|_| view.working == Some(true)))
 }
 
-/// 일련번호 보기(약속 2-4): 살아 있는 폰과 30일 안 접수.
+/// 일련번호 보기(약속 2-4): 살아 있는 폰(없으면 마지막으로 나간 폰)과 30일 안 접수.
 pub async fn serial(st: &St, who: &Who, n: Option<&str>) -> Result<Value, ApiError> {
     let n = n
         .filter(|s| s.chars().count() <= SERIAL_RAW_MAX)
@@ -136,8 +136,14 @@ pub async fn serial(st: &St, who: &Who, n: Option<&str>) -> Result<Value, ApiErr
                 }),
                 None => None,
             };
+            // 살아 있는 폰이 없으면 마지막으로 나간 폰(판매·반품·분실 등)의 종류·때(이음새 점검 5).
+            let out = match brand {
+                Some(brand) if stock.is_none() => numbers::last_out(c, brand, &n, false)?
+                    .map(|(kind, at)| json!({ "kind": kind, "at": at })),
+                _ => None,
+            };
             let dup = store::last_by_serial(c, &n, now - SLIP_DUP_DAYS * DAY_MS)?;
-            Ok(json!({ "n": n, "stock": stock, "dup": dup }))
+            Ok(json!({ "n": n, "stock": stock, "out": out, "dup": dup }))
         })
         .await
 }

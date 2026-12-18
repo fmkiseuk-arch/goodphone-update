@@ -133,7 +133,10 @@ function wire() {
   initSettings(app);
   for (const b of document.querySelectorAll('main[id^="inv-"] .back')) b.addEventListener('click', () => app.goHome());
   // 폰 뒤로 가기(화면 U4): 기록은 첫 화면 위에 한 칸이라 늘 첫 화면으로 와요(앱이 닫히지 않아요).
-  window.addEventListener('popstate', () => app.goHome());
+  // 로그인 화면은 기록을 두지 않아요(거기서 뒤로 가기는 앱을 나가요). 로그인 화면을 열며 걷은 기록으로 첫 화면에 가지 않아요(전체 점검 U4-6).
+  window.addEventListener('popstate', () => {
+    if (showing() !== 'inv-login') app.goHome();
+  });
   $('btn-inv-back').addEventListener('click', async () => {
     await app.refresh();
     app.goHome();

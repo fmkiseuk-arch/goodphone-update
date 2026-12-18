@@ -420,9 +420,9 @@ fn write_rows(
         tx.execute(
             "INSERT INTO units(batch_id, brand, number, state, place_id, test, defect, carrier,
                  model_id, app_model, gtin, gtin_doubt, label_key, code, code_one_colour, read_how,
-                 original_number, raw, format, note)
+                 original_number, raw, format, note, state_at)
              VALUES (?1, ?2, ?3, 'pending', ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15,
-                 ?16, ?17, ?18, ?19)",
+                 ?16, ?17, ?18, ?19, ?20)",
             params![
                 b.batch_id,
                 u.brand,
@@ -443,6 +443,8 @@ fn write_rows(
                 u.raw,
                 u.format,
                 u.note,
+                // 첫 변화 전에도 '바뀐 때'가 있게 받은 때로(재고조사 '조사 중 바뀜', 전체 점검 2A-1).
+                n.received_at,
             ],
         )?;
         let unit_id = tx.last_insert_rowid();

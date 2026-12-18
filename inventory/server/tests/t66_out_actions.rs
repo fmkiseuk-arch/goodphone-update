@@ -357,8 +357,22 @@ fn revive_blocked_when_number_alive() {
         409,
         "action_blocked",
     );
-    let message = e["units"][0]["message"].as_str().unwrap();
-    assert!(message.contains("살아 있어요"), "{message}");
+    // 어디에 살아 있는지 그대로 말해요(같은 매장이어도 '다른 곳'이라 하지 않아요, 전체 점검 2A-3).
+    assert_eq!(e["units"][0]["message"], "다산 재고예요");
+    stock(&ts, "창동", "0000002");
+    seed::mark_out(&ts, "0000002", "sale", true);
+    stock(&ts, "창동", "0000002");
+    let e = err(
+        &ts.app_action(
+            &kim,
+            "revive",
+            &["0000002"],
+            json!({ "reason": "개통 철회" }),
+        ),
+        409,
+        "action_blocked",
+    );
+    assert_eq!(e["units"][0]["message"], "창동 재고예요");
 }
 
 #[test]

@@ -28,7 +28,7 @@ const OPS_KEYS: [&str; 8] = [
     "restored",
 ];
 const RESTORED_TAIL: &str =
-    "백업에서 되살렸어요. 그 뒤 입고는 폰에서 다시 오는 중이에요. 그 뒤에 한 확인·값 넣기는 다시 해 주세요.";
+    "백업에서 되살렸어요. 그 뒤 입고는 폰에서 다시 오는 중이에요. 그 뒤에 한 확인·값 넣기는 다시 해 주세요. 그 뒤 접수는 판매 장부에만 있어요(다시 접수하지 마세요).";
 
 fn server() -> TestServer {
     TestServer::start_with(Opts {

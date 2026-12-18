@@ -442,7 +442,7 @@ test('ui_guides_outbox_zero_shown: 할 일 띠는 0건도 보여요 — 안내�
   const read = (rel) => readFileSync(join(INVENTORY, rel), 'utf8');
   // 첫 화면 '할 일' 띠의 [보내기 대기 n건]은 늘 보여요(index.html의 처음 글, app-extra.js homeTodo).
   assert.ok(read('app/ui/index.html').includes('>보내기 대기 0건</button>'), '띠의 처음 글');
-  assert.ok(read('app/ui/inv/app-extra.js').includes('outbox: `보내기 대기 ${waiting(s)}건'), 'homeTodo 글');
+  assert.ok(read('app/ui/inv/app-extra.js').includes("outbox: `${o.needs_fix ? '⚠ ' : ''}보내기 대기 ${waiting(s)}건`"), 'homeTodo 글');
   for (const rel of ['docs/1단계-앱-안내.md', 'docs/2단계-안내.md']) {
     const g = read(rel);
     assert.ok(!g.includes('띠에 안 나'), `${rel}: 0건도 띠에 보여요`);

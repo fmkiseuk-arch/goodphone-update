@@ -301,7 +301,7 @@ function drawAddress(body, ctx) {
 }
 
 /** ⑧ 판매 장부 연결(판매 ② 설계 5-6 · 약속 3장): 상태 표 · 링크·탭·관리자 비밀번호로 [연결] · 열쇠가 없거나
- *  틀리면 [열쇠 다시 받기]. 링크의 장부 번호는 출퇴근 스크립트만 갖고 서버는 저장하지 않아요. 연결되면 링크 칸을
+ *  틀리면 [열쇠 다시 받기] · 입구에 맡기지 못한 채면 [이 PC 열쇠 맡기기]. 링크의 장부 번호는 출퇴근 스크립트만 갖고 서버는 저장하지 않아요. 연결되면 링크 칸을
  *  비워 화면에도 다시 보이지 않아요. 비밀번호 칸은 누를 때마다 비워요. */
 function ledgerDraw() {
   let note = null;
@@ -350,6 +350,26 @@ function ledgerDraw() {
       });
       keyBox = h('div', { class: 'row ledger-key' },
         h('label', { for: 'ledger-key-pin', class: 'inline' }, '관리자 비밀번호'), kpin, fetchKey);
+    } else if (s.key === 'unescrowed' && s.escrow_failed === true) {
+      // 입구에 옛 설치·시험이 남긴 다른 열쇠가 있으면 서버 혼자서는 영영 못 맡겨요. 관리자 비밀번호로 이 PC 열쇠로 바꿔 맡겨요.
+      const kpin = h('input', {
+        id: 'ledger-key-pin', type: 'password', autocomplete: 'off', inputmode: 'numeric', maxlength: 20,
+      });
+      const putKey = h('button', { type: 'button' }, '이 PC 열쇠 맡기기');
+      putKey.addEventListener('click', async () => {
+        putKey.disabled = true;
+        const admin_pin = kpin.value;
+        kpin.value = '';
+        try {
+          await api('POST', '/ledger/key/put', { admin_pin });
+          note = { ok: true, text: '이 PC의 접수 열쇠를 입구에 맡겼어요.' };
+        } catch (e) {
+          note = { ok: false, text: e.message };
+        }
+        await reload();
+      });
+      keyBox = h('div', { class: 'row ledger-key' },
+        h('label', { for: 'ledger-key-pin', class: 'inline' }, '관리자 비밀번호'), kpin, putKey);
     }
     body.append(h('div', { class: 'ledger' },
       note ? h('p', { class: `notice ${note.ok ? 'ok' : 'bad'} ledger-note`, role: 'status' }, note.text) : null,

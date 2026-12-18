@@ -335,6 +335,47 @@ fn ledger_put_parses_link() {
     }
 }
 
+/// 전체 점검 S2A-4: 장부 연결을 고치면(PUT 성공) 장부 탓(연결 안 됨·권한·탭·머리글)으로 기다리던 접수는 바로 보낼
+/// 차례가 되고, 다른 까닭(열쇠 없음 등)으로 기다리는 것은 그대로예요.
+#[test]
+fn ledger_put_makes_ledger_waits_due_now() {
+    let ts = server();
+    let admin = ts.pc_admin();
+    let later = T0 + 3_600_000;
+    ts.write(|tx| {
+        for (id, err) in [
+            (9001, "ledger_shape"),
+            (9002, "ledger_no_tab"),
+            (9003, "ledger_access"),
+            (9004, "ledger_unset"),
+            (9005, "key_missing"),
+        ] {
+            tx.execute(
+                "INSERT INTO slip_out(slip_id, tries, next_try_at, last_err) VALUES (?1, 3, ?2, ?3)",
+                params![id, later, err],
+            )?;
+        }
+        Ok::<(), rusqlite::Error>(())
+    })
+    .unwrap();
+    set_ledger(&ts, &admin);
+    let due: Vec<(i64, i64)> = ts.read(|c| {
+        let mut q = c
+            .prepare("SELECT slip_id, next_try_at FROM slip_out ORDER BY slip_id")
+            .unwrap();
+        let rows = q
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap();
+        rows
+    });
+    assert_eq!(
+        due,
+        vec![(9001, 0), (9002, 0), (9003, 0), (9004, 0), (9005, later)]
+    );
+}
+
 #[test]
 fn ledger_put_bad_link_400() {
     let ts = server();
@@ -643,7 +684,7 @@ fn notices_only_office_admin() {
     );
     assert_eq!(
         notice(&v, "slip_key").as_deref(),
-        Some("접수 열쇠 파일이 없어요. 되살리기를 확인해 주세요")
+        Some("접수 열쇠 파일이 없어요. 관리자가 [설정] ⑧ 판매 장부 연결에서 [열쇠 다시 받기]를 눌러 주세요")
     );
     let order: Vec<String> = codes(&v)
         .into_iter()

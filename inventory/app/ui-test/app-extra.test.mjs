@@ -5,8 +5,8 @@ import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
-  REASONS, byModel, eventLine, expectProgress, fixFirst, homeDoing, homeTodo, intakeBar, missingSorted, modelSummary, navStep, openCount, roundText,
-  sellConfirmText, sendConfirmText, stateLine,
+  REASONS, byModel, eventLine, expectLeft, expectProgress, fixFirst, homeDoing, homeTodo, intakeBar, missingSorted, modelSummary, moreLabel, navStep,
+  openCount, roundText, sellConfirmText, sendConfirmText, stateLine,
 } from '../ui/inv/app-extra.js';
 import { eventText } from '../../server/pc/logic.js';
 
@@ -144,9 +144,11 @@ test('fixFirst: 막힘 → 모델 모름 → 나머지, 같은 묶음 안은 받
   assert.deepEqual(fixFirst(null), []);
 });
 
-test('homeTodo: 받을 이동 n건 · 보내기 대기 n건(고칠 것이 있으면 ⚠)', () => {
+test('homeTodo: 받을 이동 n건 · 보내기 대기 n건(고칠 것이 있으면 맨 앞에 ⚠)', () => {
   assert.deepEqual(homeTodo({ incoming: 2, outbox: { sending: 0, needs_fix: 0 } }), { moves: '받을 이동 2건', outbox: '보내기 대기 0건' });
-  assert.deepEqual(homeTodo({ incoming: 0, outbox: { sending: 1, needs_fix: 1 } }), { moves: '받을 이동 0건', outbox: '보내기 대기 2건 ⚠' });
+  // ⚠는 맨 앞이에요: 360px 폰에서 글 끝이 잘려도 고칠 것이 있다는 표시는 보여요(전체 점검 U4-8).
+  assert.deepEqual(homeTodo({ incoming: 0, outbox: { sending: 1, needs_fix: 1 } }), { moves: '받을 이동 0건', outbox: '⚠ 보내기 대기 2건' });
+  assert.deepEqual(homeTodo({ incoming: 1, outbox: { sending: 119, needs_fix: 1 } }).outbox, '⚠ 보내기 대기 120건');
   // 받을 이동 수를 모르면(아직 못 물어봄) 수를 빼요
   assert.deepEqual(homeTodo({ incoming: null }), { moves: '받을 이동', outbox: '보내기 대기 0건' });
   assert.deepEqual(homeTodo(null), { moves: '받을 이동', outbox: '보내기 대기 0건' });
@@ -170,6 +172,31 @@ test('navStep: 기록은 늘 한 칸(첫 화면 위에 화면 하나)', () => {
   assert.equal(navStep('inv-act', 'inv-home'), 'back');
   assert.equal(navStep(null, 'inv-home'), 'none');
   assert.equal(navStep(undefined, 'inv-home'), 'none');
+  // 로그인 화면도 첫 화면처럼 기록을 두지 않아요: 폰 뒤로 가기로 앱을 나갈 수 있어요(전체 점검 U4-6).
+  assert.equal(navStep('inv-act', 'inv-login'), 'back');
+  assert.equal(navStep(null, 'inv-login'), 'none');
+  assert.equal(navStep('inv-login', 'inv-home'), 'back');
+});
+
+test('expectLeft · moreLabel: 받을 이동에 남은 폰이 있으면 [남은 폰 찍기](전체 점검 U4-4)', () => {
+  const N = (number) => ({ brand: 'samsung', number });
+  const L = (number) => ({ ...N(number), line: `${number} · 모델 모름 · 아직` });
+  const expect = { move_id: 'm', title: 't', units: [L('0000001'), L('0000002'), L('0000003')], done: [], wait: [] };
+  // 남은 폰: 받음도 보내기 대기도 아닌 그 이동 번호(번호 글자는 앞뒤 빈칸·대소문자 상관없어요)
+  assert.equal(expectLeft(expect), 3);
+  assert.equal(expectLeft({ ...expect, done: [N('0000001')], wait: [N(' 0000002 ')] }), 1);
+  assert.equal(expectLeft({ ...expect, done: [N('0000001'), N('0000003')], wait: [N('0000002')] }), 0);
+  assert.equal(expectLeft(null), 0);
+  assert.equal(expectLeft({ ...expect, units: [] }), 0);
+  // 아래 띠 주 단추: 남은 번호가 있으면 [더 찍기], 아직 안 찍었으면 [찍기]
+  assert.equal(moreLabel(2, false, null), '더 찍기');
+  assert.equal(moreLabel(1, true, expect), '더 찍기');
+  assert.equal(moreLabel(0, false, null), '찍기');
+  assert.equal(moreLabel(0, false, expect), '찍기');
+  // 다 처리했는데 받을 이동에 남은 폰이 있으면 [남은 폰 찍기], 없으면 [다음 손님 찍기]
+  assert.equal(moreLabel(0, true, { ...expect, done: [N('0000001')] }), '남은 폰 찍기');
+  assert.equal(moreLabel(0, true, { ...expect, done: [N('0000001'), N('0000002'), N('0000003')] }), '다음 손님 찍기');
+  assert.equal(moreLabel(0, true, null), '다음 손님 찍기');
 });
 
 test('app-extra.js는 화면·저장소·시계를 쓰지 않아요(순수 규칙)', () => {

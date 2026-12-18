@@ -15,16 +15,28 @@ import { formsSection } from './view-forms.js';
 /** 받는 중이면 받기 기록을 다시 보는 간격. */
 const POLL_MS = 3000;
 
-/** 마디 하나: 제목 + (몸 밖에 남는 알림 글) + 몸. reload()가 몸만 다시 그려요. */
+/** 마디 하나: 제목 + (몸 밖에 남는 알림 글) + 몸. reload()가 몸만 다시 그려요.
+ *  다시 그리기가 겹치면(빨리 두 번 저장 등) 마지막 것만 몸에 붙어요: 그리기에는 몸 대신 `append`·`isConnected`만
+ *  있는 창을 주고, 더 새 그리기가 시작되면 앞 창은 붙이지 않고 `isConnected`도 거짓이에요(앞 그리기의 타이머도 멈춰요). */
 function section(id, title, draw) {
   const msg = h('p', { class: 'sub', id: `${id}Msg`, role: 'status' });
   const body = h('div', { class: 'section-body' });
+  let gen = 0;
   const reload = async () => {
+    const my = ++gen;
     clear(body);
+    const view = {
+      append: (...nodes) => {
+        if (my === gen) body.append(...nodes);
+      },
+      get isConnected() {
+        return my === gen && body.isConnected;
+      },
+    };
     try {
-      await draw(body, msg);
+      await draw(view, msg);
     } catch (e) {
-      body.append(h('p', { class: 'error' }, e.message));
+      if (my === gen) body.append(h('p', { class: 'error' }, e.message));
     }
   };
   return { el: h('section', { class: 'settings sd', id }, h('h2', {}, title), msg, body), body, msg, reload };
@@ -319,7 +331,7 @@ const NAME_NOTES = {
   add: "우리 이름은 '통신사|부가'예요. 장부의 짧은 이름을 적어요.",
   wired: "우리 이름은 '유선 통신사|상품'(SKB·KT·LGUPLUS·ETC)이에요.",
   wtype: '동판 · 재약정 · 단품 · 번들의 장부 글을 적어요.',
-  route: '판매루트 목록이에요. 접수 칸에 이 차례로 보여요.',
+  route: '판매루트 목록이에요. 접수 칸에는 가나다 차례로 보여요.',
 };
 
 /** ⑭ 장부 이름표(판매 ② 설계 5-5 · 약속 1-4, 관리자): 종류를 골라 [우리 이름 | 장부 이름] 표를 고쳐 [저장].
@@ -398,7 +410,10 @@ function namesSection() {
       }, label)));
     };
 
-    const save = async () => {
+    // 저장하는 동안 [저장]을 잠가요(빨리 두 번 눌러도 한 번만 보내요).
+    let saving = false;
+    const save = async ev => {
+      if (saving) return;
       let out;
       if (kind === 'agency') {
         out = agencyRows(data.lists, data.names.agency || []).filter(r => agencyOn.has(r.key)).map(r => [r.key, r.agency]);
@@ -410,11 +425,16 @@ function namesSection() {
         }
         out = filled;
       }
+      saving = true;
+      const btn = ev && ev.currentTarget;
+      if (btn) btn.disabled = true;
       try {
         const r = await api('PUT', `/ledger/names/${encodeURIComponent(kind)}`, { rows: out });
         msg.textContent = `저장했어요(${r.n}줄)`;
       } catch (e) {
         msg.textContent = e.message;
+        saving = false;
+        if (btn) btn.disabled = false;
         return;
       }
       dirty = false;

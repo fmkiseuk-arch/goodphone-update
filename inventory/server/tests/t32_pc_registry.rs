@@ -8,7 +8,7 @@ use goodphone_server::pc;
 use goodphone_server::testkit::{body, seed, Http, Resp, TestServer};
 use serde_json::{json, Value};
 
-const ROUTES: [&str; 94] = [
+const ROUTES: [&str; 95] = [
     "POST /login",
     "POST /login/wait",
     "POST /logout",
@@ -98,6 +98,7 @@ const ROUTES: [&str; 94] = [
     "GET /ledger",
     "PUT /ledger",
     "POST /ledger/key",
+    "POST /ledger/key/put",
     "GET /ledger/names",
     "PUT /ledger/names/{kind}",
     "POST /ledger/lists/fetch",
@@ -112,7 +113,7 @@ const ROUTES: [&str; 94] = [
 ];
 
 /// 관리자만 되는 31줄.
-const ADMIN_ONLY: [&str; 31] = [
+const ADMIN_ONLY: [&str; 32] = [
     "GET /settings",
     "PATCH /settings",
     "GET /places",
@@ -139,6 +140,7 @@ const ADMIN_ONLY: [&str; 31] = [
     "GET /ledger",
     "PUT /ledger",
     "POST /ledger/key",
+    "POST /ledger/key/put",
     "GET /ledger/names",
     "PUT /ledger/names/{kind}",
     "POST /ledger/lists/fetch",

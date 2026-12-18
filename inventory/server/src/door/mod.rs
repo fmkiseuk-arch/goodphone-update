@@ -463,6 +463,22 @@ impl DoorClient {
         .await
     }
 
+    /// `vault_put {k, admin_pin}`(사람이, 약속 4-4): 입구에 다른 열쇠가 있어도 관리자 비밀번호로 이 열쇠를 바꿔
+    /// 맡겨요(옛 설치가 남긴 열쇠로 막힌 길 풀기). 정말 바꿨으면 참, 이미 같았거나 비어 있었으면 거짓.
+    pub async fn vault_replace(&self, k_b64: &str, admin_pin: &str) -> Result<bool, DoorErr> {
+        self.ask(
+            "vault_put",
+            json!({ "k": k_b64, "admin_pin": admin_pin }),
+            CallClass::Person,
+            |reply| {
+                flag(&reply, "stored")
+                    .filter(|s| *s)
+                    .map(|_| flag(&reply, "replaced").unwrap_or(false))
+            },
+        )
+        .await
+    }
+
     /// `vault_get`(판 번호 없이, 약속 4-4): 맡긴 열쇠를 받아요(되살리기).
     pub async fn vault_get(&self, admin_pin: &str) -> Result<String, DoorErr> {
         self.ask_with(

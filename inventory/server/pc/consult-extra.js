@@ -130,10 +130,13 @@ export function recentClean(v) {
     && Number.isFinite(x.total) && Number.isFinite(x.at));
 }
 
+/** 같은 견적인지 볼 글: 자동 표시 넷은 빼요(불러오면 모두 꺼지므로, 같은 견적이 두 줄이 되지 않게 — 전체 점검 S1-4). */
+const recentSig = o => JSON.stringify({ ...(o || {}), planAuto: false, insAuto: false, addAuto: false, combAuto: false });
+
 /** 맨 위에 넣어요. 같은 칸 값이 있으면 그것을 빼고(옮기기), `max`개까지. */
 export function recentPut(list, item, max = 10) {
-  const sig = JSON.stringify(item.o);
-  return [item, ...recentClean(list).filter(x => JSON.stringify(x.o) !== sig)].slice(0, max);
+  const sig = recentSig(item.o);
+  return [item, ...recentClean(list).filter(x => recentSig(x.o) !== sig)].slice(0, max);
 }
 
 /** 저장 때 월 납부와 지금이 다르면 '그때 ○원 → 지금 ○원'. */

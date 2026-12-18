@@ -132,11 +132,15 @@ pub async fn slip_notices(st: &St) -> Vec<Value> {
         }));
     }
     let key_msg = match key {
-        "missing" => Some("접수 열쇠 파일이 없어요. 되살리기를 확인해 주세요"),
-        "wrong" => Some("접수 열쇠가 맞지 않아요. 관리자가 열쇠를 다시 받아 주세요"),
-        "unescrowed" if st.slip.escrow_failed() => {
-            Some("접수 열쇠를 입구에 맡기지 못했어요. 관리자에게 알려 주세요")
-        }
+        "missing" => Some(
+            "접수 열쇠 파일이 없어요. 관리자가 [설정] ⑧ 판매 장부 연결에서 [열쇠 다시 받기]를 눌러 주세요",
+        ),
+        "wrong" => Some(
+            "접수 열쇠가 맞지 않아요. 관리자가 [설정] ⑧ 판매 장부 연결에서 [열쇠 다시 받기]를 눌러 주세요",
+        ),
+        "unescrowed" if st.slip.escrow_failed() => Some(
+            "접수 열쇠를 입구에 맡기지 못했어요. 관리자가 [설정] ⑧ 판매 장부 연결에서 [이 PC 열쇠 맡기기]를 눌러 주세요",
+        ),
         _ => None,
     };
     if let Some(message) = key_msg {
@@ -146,11 +150,12 @@ pub async fn slip_notices(st: &St) -> Vec<Value> {
 }
 
 /// 되살림 맨 위 글(설계 11-4): 그 백업의 때를 한국 `M월 D일 H시`(앞 0 없음, 시는 0~23)로 넣어요.
+/// 백업 뒤 접수는 장부에 이미 들어갔을 수 있어 다시 접수하지 말라고 붙여요(전체 점검 이음새 6).
 pub fn restored_text(backup_at_ms: i64) -> String {
     let md = clock::kst_md(backup_at_ms);
     let (month, day) = md.split_once('/').unwrap_or((md.as_str(), ""));
     format!(
-        "{month}월 {day}일 {}시 백업에서 되살렸어요. 그 뒤 입고는 폰에서 다시 오는 중이에요. 그 뒤에 한 확인·값 넣기는 다시 해 주세요.",
+        "{month}월 {day}일 {}시 백업에서 되살렸어요. 그 뒤 입고는 폰에서 다시 오는 중이에요. 그 뒤에 한 확인·값 넣기는 다시 해 주세요. 그 뒤 접수는 판매 장부에만 있어요(다시 접수하지 마세요).",
         clock::kst_hour(backup_at_ms)
     )
 }

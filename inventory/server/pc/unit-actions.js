@@ -3,7 +3,7 @@
 // 상태가 바뀌어 409가 와도 새 상태의 버튼만 보이게).
 import { api } from './api.js';
 import { h, askText, askPick, toast } from './dom.js';
-import { unitButtons } from './logic.js';
+import { unitButtons, placeFixChoices, pickStart, unitErrText } from './logic.js';
 
 /** 요청 하나를 보내고 onDone(답 또는 실패면 null)을 불러요. */
 export async function runUnitAction(method, path, body, onDone) {
@@ -12,7 +12,7 @@ export async function runUnitAction(method, path, body, onDone) {
     r = await api(method, path, body);
     toast('바꿨어요');
   } catch (e) {
-    toast(e.message);
+    toast(unitErrText(e));
     r = null;
   }
   await onDone(r);
@@ -35,8 +35,8 @@ async function act(id, u, opts) {
         toast('거래처가 없어요. [거래처]에서 먼저 넣어 주세요');
         return;
       }
-      const picked = await askPick('어느 거래처로 반품해요?', list.map(s => [String(s.supplier_id), s.name]),
-        current ?? list[0].supplier_id);
+      const options = list.map(s => [String(s.supplier_id), s.name]);
+      const picked = await askPick('어느 거래처로 반품해요?', options, pickStart(options, current));
       if (picked === null) return;
       await reasonThen('반품 사유', 'POST', `${base}/return`, { supplier_id: Number(picked) });
       return;
@@ -51,8 +51,13 @@ async function act(id, u, opts) {
       await reasonThen('나감 취소 사유', 'POST', `${base}/cancel-out`);
       return;
     case 'fix_place': {
-      const places = (await api('GET', '/lists')).places || [];
-      const picked = await askPick('어느 위치로 고쳐요?', places.map(p => [String(p.place_id), p.name]), u.place_id);
+      // 지금 위치는 빼고 고르게 해요(그대로 [확인]하면 사유를 쓴 뒤에야 '이미 그 위치예요'가 나와서).
+      const options = placeFixChoices((await api('GET', '/lists')).places || [], u.place_id);
+      if (!options.length) {
+        toast('고칠 다른 위치가 없어요');
+        return;
+      }
+      const picked = await askPick('어느 위치로 고쳐요?', options);
       if (picked === null) return;
       await reasonThen('위치를 고치는 사유', 'POST', `${base}/place`, { place_id: Number(picked) });
       return;

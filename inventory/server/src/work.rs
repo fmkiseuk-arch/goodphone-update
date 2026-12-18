@@ -5,7 +5,7 @@
 use crate::clock::{kst_date, kst_hour, kst_prev_date};
 use crate::door::{DoorErr, DoorPerson, DoorState, DoorToday, TodayPerson};
 use crate::events::Role;
-use crate::limits::WORK_MEMORY_MS;
+use crate::limits::{WORK_MEMORY_MS, WORK_RECHECK_MS};
 use crate::St;
 use rusqlite::{params, Connection, OptionalExtension, Row, Transaction};
 use serde_json::{json, Value};
@@ -167,6 +167,27 @@ fn row_of(conn: &Connection, name: &str, date: &str) -> rusqlite::Result<Option<
         read_seen,
     )
     .optional()
+}
+
+/// 접수처럼 '일하지 않음'이면 바로 막는 곳의 오늘 값: `current`가 일하지 않음이고 그 답이 5초보다 오래됐으면
+/// (10분 기억) 입구에 한 번 더 물어요. 방금 출근 찍은 사람이 10분 동안 막히지 않게요. 입구가 안 되면 `current` 그대로.
+pub async fn sure(st: &St, name: &str) -> Work {
+    let w = current(st, name).await;
+    let now = st.clock.now_ms();
+    let stale_no = w
+        .seen
+        .as_ref()
+        .is_some_and(|s| !s.working && now - s.asked_at > WORK_RECHECK_MS);
+    if !stale_no {
+        return w;
+    }
+    match fresh(st, name, None).await {
+        Ok(seen) => Work {
+            seen: Some(seen),
+            source: Source::Live,
+        },
+        Err(_) => w,
+    }
 }
 
 /// 오늘 값: 10분 안에 받은 줄이 있으면 그대로(`Live`), 아니면 입구에 묻고, 입구가 안 되면 같은 날 값(`Cached`).

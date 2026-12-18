@@ -229,10 +229,12 @@
 → `{"rows": [SlipView…]}`. 내가 누른(`by`) 접수, 오늘 포함 7일, 새것 먼저.
 
 ### 2-4. `GET /api/v1/slips/serial?n=<일련번호>`
-→ `{"n": "1234567", "stock": {"state": "stock", "place_name": "창동", "here": true} | null, "dup": {"no","at","store"} | null}`.
+→ `{"n": "1234567", "stock": {"state": "stock", "place_name": "창동", "here": true} | null, "out": {"kind": "sale", "at": 1765000000000} | null, "dup": {"no","at","store"} | null}`.
 - `n`은 1-1의 다듬기 뒤 4~20자, 아니면 400 `field: "n"`.
 - `stock`: 7자리 숫자는 갤럭시, 영문·숫자 10자는 아이폰 규칙으로 살아 있는 폰(`numbers::find_live`)을 찾아요. `here`는 내 근무 위치(개통실은 `as`가 없어서 `false`)와 같은지. 상태 글은 재고 상태 그대로(`pending`·`stock`·`transit`·`customer_out`).
 - `dup`: 그 일련번호의 접수 가운데 30일 안의 가장 최근 것.
+- `out`: `stock`이 없을 때 같은 규칙의 나간(`out`) 폰 가운데 마지막 것의 나감 종류(`numbers::last_out`, 없으면 `sale`)와 나간 때. 없으면 `null`. **[전체 점검에서 더함]**
+- 근무 판단: 직원의 `here`는 `work::sure`로 봐요(10분 기억이 '일하지 않음'이고 5초보다 오래됐으면 입구에 한 번 더 물어요). 접수 만들기(1-1)의 근무 판단도 같아요. **[전체 점검에서 더함]**
 
 ### 2-5. `GET /api/v1/slips/lists`
 → ```{"agencies": {"SK": ["AB","CD"], "KT": [], "LG": []}, "routes": ["기존고객", "지인소개"], "as": null | {"places": [{"place_id","name"}], "sellers": [{"name","place_id"|null}]}}```
@@ -255,14 +257,15 @@
 | `GET /slips/{no}` | `SalesGet` | 2-6과 같음 |
 | `GET /slips?days=&store=` | `OfficeGet` | `{"rows": [SlipView…]}`. 모든 매장(`store` = 위치 번호면 그 매장만). 차례: `stuck` → `wait` → 빠진 칸이나 경고가 있는 것 → 나머지, 그 안에서는 새것 먼저 |
 | `POST /slips/{no}/resend` | `AdminWrite` | 몸 `{}` → `{"slip": SlipView}`. 기록 `slip_resend` |
-| `GET /ledger` | `AdminGet` | `{"set": bool, "tab": "굳폰", "title": "…", "set_at", "missing": [...], "lists_at", "wait": n, "stuck": n, "last_ok_at", "last_err", "key": "ok" | "missing" | "wrong" | "unescrowed"}`. `wrong`: 열쇠 파일이 가장 최근 접수를 못 풀어요 **[마지막 점검에서 더함]** |
-| `PUT /ledger` | `AdminWrite` | 몸 `{"link": "<장부 링크>", "tab": "굳폰", "admin_pin": "…"}` → 입구 `ledger_set`(4-1) → 200 `GET /ledger`의 답. 링크에서 `/spreadsheets/d/<번호>`를 꺼내요(번호 25~80자 `[A-Za-z0-9_-]`, 아니면 400 `field: "link"`). **서버는 번호를 저장하지 않아요**(입구가 들고 있어요). 설정에는 `{tab, title, set_at, missing}`만. 기록 `ledger_set`. 성공하면 장부 목록 받기를 바로 시작해요 |
+| `GET /ledger` | `AdminGet` | `{"set": bool, "tab": "굳폰", "title": "…", "set_at", "missing": [...], "lists_at", "wait": n, "stuck": n, "last_ok_at", "last_err", "key": "ok" | "missing" | "wrong" | "unescrowed", "escrow_failed": bool}`. `wrong`: 열쇠 파일이 가장 최근 접수를 못 풀어요 **[마지막 점검에서 더함]**. `escrow_failed`: 열쇠 맡기기가 실패한 채예요(메모리, 다음 시도 전까지) **[전체 점검에서 더함]** |
+| `PUT /ledger` | `AdminWrite` | 몸 `{"link": "<장부 링크>", "tab": "굳폰", "admin_pin": "…"}` → 입구 `ledger_set`(4-1) → 200 `GET /ledger`의 답. 링크에서 `/spreadsheets/d/<번호>`를 꺼내요(번호 25~80자 `[A-Za-z0-9_-]`, 아니면 400 `field: "link"`). **서버는 번호를 저장하지 않아요**(입구가 들고 있어요). 설정에는 `{tab, title, set_at, missing}`만. 기록 `ledger_set`. 성공하면 장부 탓(`ledger_unset`·`ledger_access`·`ledger_no_tab`·`ledger_shape`)으로 기다리던 접수의 `slip_out.next_try_at`을 0으로(바로 보낼 차례, **[전체 점검에서 더함]**), 장부 목록 받기를 바로 시작해요 |
 | `POST /ledger/key` | `AdminWrite` | 몸 `{"admin_pin": "…"}` → 입구 `vault_get`(4-4) → 맡긴 열쇠가 가장 최근 접수를 풀면(접수가 없으면 늘) `slip.key`를 그것으로 바꿔요(다른 것은 `slip.key.bak-<ms>`로 남겨요) → 맡긴 표시 → `key_missing`으로 못 보낸 접수는 바로 보낼 차례로 → 200 `GET /ledger`의 답. 맡긴 열쇠가 없으면 409 `bad_state` + `door_code: "no_vault"`, 모양이 틀리면 `bad_vault`, 접수를 못 풀면 `vault_wrong`(아무것도 안 바꿔요). 로그 `slip_key_fetch`에는 결과 코드만 **[마지막 점검에서 더함]** |
+| `POST /ledger/key/put` | `AdminWrite` | 몸 `{"admin_pin": "…"}` → 이 PC의 열쇠 파일이 있고 가장 최근 접수를 풀면(접수가 없으면 늘) 입구 `vault_put {k, admin_pin}`(4-4, 입구에 다른 열쇠가 있어도 관리자 비밀번호로 바꿔 맡겨요) → 맡긴 표시 · 맡기기 실패 표시 지우기 → 200 `GET /ledger`의 답. 열쇠 파일이 없으면 409 `bad_state` + `key_code: "no_key"`, 접수를 못 풀면 `key_wrong`(입구를 부르지 않아요). 비밀번호가 틀리면 입구의 거절 그대로(`bad_credentials`). 로그 `slip_key_put`에는 결과 코드만. [설정] ⑧의 [이 PC 열쇠 맡기기](열쇠 `unescrowed`이고 `escrow_failed`일 때만 보여요) **[전체 점검에서 더함]** |
 | `GET /ledger/names` | `AdminGet` | `{"names": {"<kind>": [[ours, ledger]…]}, "lists": <장부 목록 4-3>, "lists_at", "needed": {"<kind>": [ours…]}}`. `needed`: 30일 안 접수의 경고에 있고 아직 이름표에 없는 우리 값 |
 | `PUT /ledger/names/{kind}` | `AdminWrite` | 몸 `{"rows": [[ours, ledger]…]}` → 그 종류를 통째로 바꿔요(빠진 줄은 `deleted = 1`) → `{"n"}`. 기록 `ledger_names` |
 | `POST /ledger/lists/fetch` | `AdminWrite` | 입구 `ledger_lists`를 바로 불러요 → `{"lists_at", "lists"}` |
 
-- 화면 맨 위 알림(`notices`)에 더해요(개통실·관리자 화면만, 직원 화면에는 없어요): `ledger_stuck` "장부에 못 넣은 접수가 n건 있어요", `ledger_missing` "장부에 없는 칸이 있어요: …", `slip_key` "접수 열쇠 파일이 없어요. 되살리기를 확인해 주세요"(열쇠 `missing`) · "접수 열쇠가 맞지 않아요. 관리자가 열쇠를 다시 받아 주세요"(`wrong`) · "접수 열쇠를 입구에 맡기지 못했어요. 관리자에게 알려 주세요"(`unescrowed`이고 맡기기가 실패한 채일 때) 중 하나. `ledger_missing`의 … 은 연결할 때 본 빠진 칸 다음에, 최근 7일 동안 장부에 넣은 접수가 돌려받은 빠진 칸(연결 뒤 개통실이 지운 칸)을 겹치지 않게 이어 붙여요.
+- 화면 맨 위 알림(`notices`)에 더해요(개통실·관리자 화면만, 직원 화면에는 없어요): `ledger_stuck` "장부에 못 넣은 접수가 n건 있어요", `ledger_missing` "장부에 없는 칸이 있어요: …", `slip_key` "접수 열쇠 파일이 없어요. 관리자가 [설정] ⑧ 판매 장부 연결에서 [열쇠 다시 받기]를 눌러 주세요"(열쇠 `missing`) · "접수 열쇠가 맞지 않아요. 관리자가 [설정] ⑧ 판매 장부 연결에서 [열쇠 다시 받기]를 눌러 주세요"(`wrong`) · "접수 열쇠를 입구에 맡기지 못했어요. 관리자가 [설정] ⑧ 판매 장부 연결에서 [이 PC 열쇠 맡기기]를 눌러 주세요"(`unescrowed`이고 맡기기가 실패한 채일 때) 중 하나(누를 곳을 알려 주는 글, **[전체 점검에서 바꿈]**). `ledger_missing`의 … 은 연결할 때 본 빠진 칸 다음에, 최근 7일 동안 장부에 넣은 접수가 돌려받은 빠진 칸(연결 뒤 개통실이 지운 칸)을 겹치지 않게 이어 붙여요.
 
 ## 4. 출퇴근 입구에 더하는 기능
 
@@ -309,8 +312,8 @@
 | `agencies` | '계산' B:C | 2번 줄부터 둘 다 빈칸이 아닌 `[B, C]`, 같은 짝은 처음 것만 |
 칸 글자는 **[설치 때 확인]**: 서버 PC 클로드가 진짜 장부를 읽기만 해서 맞으면 그대로, 다르면 `INV_LEDGER_LISTS_` 한 줄만 고쳐요. 탭이 없으면 그 목록은 빈 것이에요(실패 아님).
 
-### 4-4. `vault_put {k}` · `vault_get {admin_pin}`
-- `vault_put`: `k` = base64(32바이트, 44자). 속성 `inv:vault`가 없으면 써요. 같으면 그대로. 다르면 `vault_exists`. → `{"stored": true}`.
+### 4-4. `vault_put {k, admin_pin?}` · `vault_get {admin_pin}`
+- `vault_put`: `k` = base64(32바이트, 44자). 속성 `inv:vault`가 없으면 써요. 같으면 그대로. 다르면 `vault_exists`. → `{"stored": true}`. 다를 때 `admin_pin`이 오면 관리자 비밀번호를 확인하고(틀림은 `bad_admin_pin`, 관리자 틀림으로 세요) 바꿔 맡겨요. 옛 열쇠는 속성 `inv:vault_old`에 한 벌 남겨요 → `{"stored": true, "replaced": true}`. 옛 설치·시험이 남긴 열쇠 때문에 새 서버가 영영 못 맡기는 길을 푸는 문이에요 **[전체 점검에서 더함]**.
 - `vault_get`: `invAdmin_(c, admin_pin)` → `inv:vault`가 없으면 `no_vault` → `{"k"}`.
 
 ### 4-5. 실패 코드와 글(`INV_MSG_`에 더함)

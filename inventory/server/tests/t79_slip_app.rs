@@ -220,6 +220,20 @@ fn not_working_staff() {
     assert_eq!(slip_count(&ts), 0);
 }
 
+/// 이음새 점검 1: 출근 전에 [접수]를 눌러 '일하지 않음'이 10분 기억된 뒤 바로 출근하면, 10분을 기다리지 않고
+/// 입구에 다시 물어서 접수돼요.
+#[test]
+fn clock_in_right_after_refusal_files_without_waiting() {
+    let ts = server();
+    let tok = ts.login(KIM.0, KIM.1);
+    let r = post(&ts, &tok, &body("1234567"));
+    assert_eq!((r.status, r.code().as_str()), (409, "not_working"));
+    ts.advance(Duration::from_secs(60));
+    ts.work_today(KIM.0, "다산");
+    ok(&post(&ts, &tok, &body("1234567")));
+    assert_eq!(slip_count(&ts), 1);
+}
+
 #[test]
 fn staff_as_is_400() {
     let ts = server();
@@ -609,6 +623,30 @@ fn serial_lookup_stock_and_dup() {
         assert_eq!((r.status, r.code().as_str()), (400, "bad_request"));
         assert_eq!(r.json()["error"]["field"], "n");
     }
+}
+
+/// 이음새 점검 5: 이미 판매(개통)로 나간 폰은 `stock` 없이 `out`(나감 종류·때)으로 알려요. 처음 보는 번호는 둘 다 없어요.
+#[test]
+fn serial_lookup_out_phone() {
+    let ts = server();
+    seed::batch(
+        &ts,
+        "창동",
+        "stock",
+        &[("samsung", "1234567", None)],
+        "2026-12-01",
+    );
+    seed::mark_out(&ts, "1234567", "sale", false);
+    let kim = staff(&ts, KIM, "창동");
+    let v = ok(&get(&ts, &kim, "/api/v1/slips/serial?n=1234567"));
+    assert_eq!(v["stock"], Value::Null);
+    assert_eq!(v["out"]["kind"], "sale");
+    assert!(v["out"]["at"].as_i64().is_some_and(|at| at > 0));
+    let v = ok(&get(&ts, &kim, "/api/v1/slips/serial?n=7777777"));
+    assert_eq!(
+        (v["stock"].clone(), v["out"].clone()),
+        (Value::Null, Value::Null)
+    );
 }
 
 #[test]

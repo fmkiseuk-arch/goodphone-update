@@ -305,9 +305,9 @@ button.toggle { width: 100%; padding: 10px; }
 button.toggle.on { background: var(--primary); color: var(--primary-text); border-color: var(--primary); }
 .cs-f .note { margin-top: 4px; color: var(--muted); font-size: 14px; word-break: keep-all; overflow-wrap: anywhere; }
 .cs-f .note.error { color: var(--error); }
-/* 단말 검색·부가3: 칸 바로 아래 목록 */
+/* 단말 검색·부가3: 칸 바로 아래 목록(맨 아래 띠 .bar z-index 6보다 위, 전체 점검 S1-3) */
 .cs-search { position: relative; }
-.cs-list { position: absolute; z-index: 5; left: 0; right: 0; max-height: 50vh; overflow-y: auto; background: var(--card); border: 1px solid var(--line); border-radius: 10px; box-shadow: 0 6px 18px rgba(23, 32, 46, 0.15); }
+.cs-list { position: absolute; z-index: 7; left: 0; right: 0; max-height: 50vh; overflow-y: auto; background: var(--card); border: 1px solid var(--line); border-radius: 10px; box-shadow: 0 6px 18px rgba(23, 32, 46, 0.15); }
 .cs-list-g { padding: 4px 10px; background: #eef1f6; color: var(--muted); font-size: 13px; font-weight: 600; }
 .cs-list-item { display: block; width: 100%; padding: 10px 12px; text-align: left; border: 0; border-bottom: 1px solid var(--line); border-radius: 0; font-size: 16px; word-break: keep-all; overflow-wrap: anywhere; }
 .cs-list-item .s { display: block; color: var(--muted); font-size: 13px; }

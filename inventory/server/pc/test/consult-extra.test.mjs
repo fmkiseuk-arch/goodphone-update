@@ -136,6 +136,14 @@ describe('최근 견적', () => {
     assert.equal(again.filter(x => x.o.devc === 'D5').length, 1, '같은 칸 값은 하나만');
     assert.deepEqual(X.recentPut('깨짐', item(1)), [item(1)]);
   });
+  test('recentPut: 자동 표시(planAuto·insAuto·addAuto·combAuto)만 다른 같은 견적은 한 줄이에요(불러온 뒤 다시 저장, 전체 점검 S1-4)', () => {
+    const auto = { devc: 'D1', plan: 'P', planAuto: true, insAuto: true, addAuto: true, combAuto: true };
+    const loaded = { devc: 'D1', plan: 'P', planAuto: false, insAuto: false, addAuto: false, combAuto: false };
+    const r = X.recentPut([item(1, auto), item(2)], { ...item(1, loaded), label: '불러온 뒤', at: 9 });
+    assert.equal(r.length, 2);
+    assert.equal(r[0].label, '불러온 뒤');
+    assert.equal(r.filter(x => x.o.devc === 'D1').length, 1);
+  });
   test('recentDiff: 같으면 빈 글, 다르면 그때 → 지금', () => {
     assert.equal(X.recentDiff(122250, 122250), '');
     assert.equal(X.recentDiff(122250, 118000), '그때 122,250원 → 지금 118,000원');

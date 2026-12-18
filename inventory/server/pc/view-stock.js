@@ -23,6 +23,8 @@ export async function renderStock(root, ctx) {
   const tableArea = h('div', { class: 'stock-table' });
   const unitsArea = h('div', { class: 'stock-units' });
   let gen = 0;
+  // 번호 목록은 따로 세요: 표를 새로 읽는 중에 숫자를 눌러도 새 표가 버려지지 않게(전체 점검 2B-1).
+  let unitsGen = 0;
 
   /** 표를 다시 읽어 그려요. 늦게 온 예전 답은 버려요. */
   async function load() {
@@ -44,6 +46,7 @@ export async function renderStock(root, ctx) {
       return;
     }
     if (my !== gen) return;
+    unitsGen += 1;
     clear(unitsArea);
     clear(tableArea);
     tableArea.append(drawTable(r, parsed.q !== '', supplierSel.value ? Number(supplierSel.value) : null));
@@ -51,7 +54,7 @@ export async function renderStock(root, ctx) {
 
   /** 칸의 번호 목록: 위치 칸은 재고와 확인 대기를 함께 보여요. */
   async function showUnits(row, column, place, supplierId, names) {
-    const my = ++gen;
+    const my = ++unitsGen;
     clear(unitsArea);
     const columns = column === 'place' ? ['stock', 'pending'] : [column];
     let units = [];
@@ -63,10 +66,10 @@ export async function renderStock(root, ctx) {
         units = units.concat(r.units || []);
       }
     } catch (e) {
-      if (my === gen) unitsArea.append(h('p', { class: 'error' }, e.message));
+      if (my === unitsGen) unitsArea.append(h('p', { class: 'error' }, e.message));
       return;
     }
-    if (my !== gen) return;
+    if (my !== unitsGen) return;
     const m = stockModelText(row);
     const title = column === 'place' ? place.name : COLUMN_TEXT[column];
     unitsArea.append(

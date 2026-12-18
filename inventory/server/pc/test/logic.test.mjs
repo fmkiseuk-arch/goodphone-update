@@ -13,8 +13,9 @@ import {
   unitButtons, stocktakeCountsText, stocktakePendingText, extraNowText, foundText,
   statusRows, statusSummary, updateResultText, replacesQuestion, linesToList, deviceText, importText, addressText, deviceActions, pendingDevices, waitKindText,
   runText, runSummary, changeKindOf, changeText, changeCount, GRID_COLS, gridRows, gridValue, hideItems, importAdmin,
+  costText, placeFixChoices, pickStart, unitErrText,
 } from '../logic.js';
-import { ledgerErrText, ledgerKeyText, ledgerFailText, ledgerStatusRows, agencyCar, nameChoices, agencyRows } from '../logic.js';
+import { ledgerErrText, ledgerKeyText, ledgerFailText, ledgerStatusRows, agencyCar, nameChoices, agencyRows, officeLedgerText } from '../logic.js';
 
 test('titleFor: 확인 대기 수가 제목이 돼요', () => {
   assert.equal(titleFor(3), '(3) 확인 대기');
@@ -25,6 +26,35 @@ test('splitNumbers: 줄·쉼표로 나누고 서버처럼 맞춰요', () => {
   assert.deepEqual(splitNumbers(' 0000001\r\ntestsn0001, 0000-002\n\n0000001\t'),
     ['0000001', 'TESTSN0001', '0000002']);
   assert.deepEqual(splitNumbers(' \n , '), []);
+});
+
+test('costText: 입고가 — 있으면 원, 없으면 거절된 폰만 \'없음\'이고 나머지는 [원가 대기] 목록과 같이 \'원가 대기\'', () => {
+  assert.equal(costText({ cost: 319000, cost_auto: false, state: 'out' }), '319,000원');
+  assert.equal(costText({ cost: 319000, cost_auto: true, state: 'stock' }), '319,000원 (저절로)');
+  for (const state of ['stock', 'pending', 'out', 'transit', 'customer_out']) {
+    assert.equal(costText({ cost: null, state }), '원가 대기', state);
+  }
+  assert.equal(costText({ cost: undefined, state: 'out' }), '원가 대기');
+  assert.equal(costText({ cost: null, state: 'rejected' }), '없음');
+});
+
+test('placeFixChoices · pickStart: [위치 고치기]는 지금 위치를 빼고, 고를 값이 목록에 없으면 첫 줄부터(빈 선택으로 400 안 나게)', () => {
+  const places = [{ place_id: 1, name: '창동' }, { place_id: 2, name: '다산' }, { place_id: 3, name: '본점' }];
+  assert.deepEqual(placeFixChoices(places, 2), [['1', '창동'], ['3', '본점']]);
+  assert.deepEqual(placeFixChoices(places, 9), [['1', '창동'], ['2', '다산'], ['3', '본점']]);
+  assert.deepEqual(placeFixChoices([{ place_id: 1, name: '창동' }], 1), []);
+  assert.equal(pickStart([['1', 'A'], ['2', 'B']], 2), '2');
+  assert.equal(pickStart([['1', 'A'], ['2', 'B']], 7), '1');
+  assert.equal(pickStart([['1', 'A']], null), '1');
+  assert.equal(pickStart([], 1), null);
+});
+
+test('unitErrText: 나감 취소가 409 number_alive면 어디에 살아 있는지 붙여요', () => {
+  assert.equal(unitErrText({ code: 'number_alive', message: '그 번호가 다른 곳에 살아 있어요',
+    units: [{ number: '0000001', message: '다산 재고예요' }] }), '그 번호가 다른 곳에 살아 있어요(다산 재고예요)');
+  assert.equal(unitErrText({ code: 'number_alive', message: '그 번호가 다른 곳에 살아 있어요', units: [] }),
+    '그 번호가 다른 곳에 살아 있어요');
+  assert.equal(unitErrText({ code: 'bad_state', message: '이미 그 위치예요' }), '이미 그 위치예요');
 });
 
 test('fmtWon: 원 글', () => {
@@ -978,11 +1008,23 @@ test('판매 ②: ledger_key_text · ledger_fail_text — 열쇠 상태와 못 �
   assert.match(ledgerKeyText('missing'), /^열쇠 파일이 없어요/);
   assert.match(ledgerKeyText('wrong'), /^열쇠가 지금 접수와 맞지 않아요/);
   assert.match(ledgerKeyText('unescrowed'), /맡기지 못했어요/);
+  assert.equal(ledgerKeyText('unescrowed', false), '아직 입구에 맡기지 못했어요(서버가 다시 맡겨요)');
+  assert.equal(ledgerKeyText('unescrowed', true),
+    '입구에 맡기지 못했어요. 입구에 옛 열쇠가 남아 있으면 [이 PC 열쇠 맡기기]로 바꿔 맡겨요');
   assert.equal(ledgerKeyText('???'), '');
   assert.equal(ledgerFailText('ledger_busy'), '판매 장부가 바빠요. 잠깐 뒤 다시 넣어요.');
   assert.equal(ledgerFailText('ledger_unset'), '아직 판매 장부가 연결되지 않았어요.');
   assert.equal(ledgerFailText('key_missing'), '접수 열쇠가 없어서 못 넣었어요.');
   assert.equal(ledgerFailText('odd_code'), '실패 코드 odd_code');
+});
+
+test('판매 ②: office_ledger_text — [접수](개통실·관리자)의 못 넣은 줄은 까닭을 보여요(직원 글 \'개통실에 알려 주세요\' 대신)', () => {
+  assert.equal(officeLedgerText({ state: 'stuck', err: 'ledger_busy' }), '장부에 못 넣었어요 · 판매 장부가 바빠요. 잠깐 뒤 다시 넣어요.');
+  assert.equal(officeLedgerText({ state: 'stuck', err: null }), '장부에 못 넣었어요');
+  assert.equal(officeLedgerText({ state: 'wait', err: 'ledger_busy' }), '장부에 넣는 중이에요 · 판매 장부가 바빠요. 잠깐 뒤 다시 넣어요.');
+  assert.equal(officeLedgerText({ state: 'wait', err: null }), null);
+  assert.equal(officeLedgerText({ state: 'sent', row: 3 }), null);
+  assert.equal(officeLedgerText(null), null);
 });
 
 test('판매 ②: ledger_status_rows — [설정] 판매 장부 연결 상태 표', () => {
@@ -1007,6 +1049,8 @@ test('판매 ②: ledger_status_rows — [설정] 판매 장부 연결 상태 �
   assert.equal(unset['장부에 없는 칸'], '없어요');
   assert.equal(unset['마지막 실패'], undefined);
   assert.equal(unset['마지막으로 넣은 때'], '-');
+  const stuck = Object.fromEntries(ledgerStatusRows({ set: true, key: 'unescrowed', escrow_failed: true }));
+  assert.match(stuck['접수 열쇠'], /\[이 PC 열쇠 맡기기\]/);
 });
 
 test('판매 ②: name_choices — 이름표 종류마다 장부 목록에서 고를 이름', () => {

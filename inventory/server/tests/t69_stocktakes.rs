@@ -640,3 +640,34 @@ fn found_bad_body_400() {
         "stocktake_id",
     );
 }
+
+/// 찍기를 시작한 뒤 앱으로 새로 등록된 폰(확인대기)도 바뀜 표시가 붙어요: 등록 때 `state_at`을 받은 때로 적어요
+/// (첫 변화 전까지 비어 있지 않게, 전체 점검 2A-1).
+#[test]
+fn registered_after_start_flagged() {
+    let ts = TestServer::start();
+    let mut body = take(&ts, "창동", &["9999999"]);
+    body["started_at"] = json!(ts.state.clock.now_ms());
+    ts.advance(Duration::from_secs(MINUTE));
+    // 다른 직원이 창동에서 새 묶음을 등록해요(같은 사람의 두 번째 새 설치 로그인은 승인 대기라서).
+    ts.app_batch(
+        "이시험",
+        "1357",
+        vec![goodphone_server::testkit::body::unit_auto("0000001")],
+    );
+    let state_at: Option<i64> = ts.read(|c| {
+        c.query_row(
+            "SELECT state_at FROM units WHERE number = '0000001'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap()
+    });
+    assert_eq!(state_at, Some(ts.state.clock.now_ms()));
+    ts.advance(Duration::from_secs(MINUTE));
+    let kim = at(&ts, "김시험", "0420", "창동");
+    let v = ok(&post(&ts, &kim, &body));
+    assert_eq!(numbers(&v["pending"]), ["0000001"]);
+    assert_eq!(v["pending"][0]["changed"], true);
+    assert_eq!(v["counts"]["changed"], 1);
+}

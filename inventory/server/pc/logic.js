@@ -36,6 +36,32 @@ export function fmtWon(n) {
   return `${String(n).replace(/\B(?=(\d{3})+(?!\d))/g, ',')}원`;
 }
 
+/** [위치 고치기]에서 고를 위치 [[값, 이름]…]: 지금 위치는 빼요(그대로 [확인]해 409 '이미 그 위치예요'가 나지 않게). */
+export function placeFixChoices(places, currentId) {
+  return (places || []).filter(p => p.place_id !== currentId).map(p => [String(p.place_id), p.name]);
+}
+
+/** 고르기 창의 처음 값: 지금 값이 목록에 있으면 그것, 없으면(쓰지 않는 위치·지운 거래처) 첫 줄, 목록이 비면 null. */
+export function pickStart(options, current) {
+  if (!options.length) return null;
+  const want = current === null || current === undefined ? null : String(current);
+  return options.some(([v]) => v === want) ? want : options[0][0];
+}
+
+/** 한 대 버튼이 거절됐을 때의 글: 409 number_alive면 어디에 살아 있는지(units[].message)를 붙여요. */
+export function unitErrText(e) {
+  const where = e && e.code === 'number_alive' && Array.isArray(e.units)
+    ? e.units.map(u => u && u.message).filter(Boolean) : [];
+  return where.length ? `${e.message}(${where.join(', ')})` : (e && e.message);
+}
+
+/** 번호 찾기의 입고가 글: 있으면 원(저절로 넣었으면 표시), 없으면 서버 [원가 대기] 목록과 같게 거절된 폰만 '없음'이고
+ *  나머지(확인 대기·판매·이동 중·고객분출 포함)는 '원가 대기'(전체 점검 2B-6). */
+export function costText(u) {
+  if (u.cost !== null && u.cost !== undefined) return `${fmtWon(u.cost)}${u.cost_auto ? ' (저절로)' : ''}`;
+  return u.state === 'rejected' ? '없음' : '원가 대기';
+}
+
 /** 돈 칸 글 → 정수: 쉼표·빈칸·앞의 '₩'('￦')·끝의 '원'을 빼요. 빈 글은 null, 숫자가 아니면 NaN. */
 export function parseMoney(text) {
   let t = String(text ?? '').replace(/[,\s]/g, '');
@@ -1211,13 +1237,15 @@ export function ledgerErrText(e) {
   return err.message || '연결하지 못했어요';
 }
 
-/** 접수 열쇠 상태 글(GET /ledger `key`). */
-export function ledgerKeyText(key) {
+/** 접수 열쇠 상태 글(GET /ledger `key`, 맡기기가 실패한 채면 `escrowFailed`). */
+export function ledgerKeyText(key, escrowFailed = false) {
   switch (key) {
     case 'ok': return '맞아요';
     case 'missing': return '열쇠 파일이 없어요. [열쇠 다시 받기]로 입구에 맡긴 열쇠를 받아요';
     case 'wrong': return '열쇠가 지금 접수와 맞지 않아요. [열쇠 다시 받기]로 입구에 맡긴 열쇠를 받아요';
-    case 'unescrowed': return '아직 입구에 맡기지 못했어요(서버가 다시 맡겨요)';
+    case 'unescrowed': return escrowFailed
+      ? '입구에 맡기지 못했어요. 입구에 옛 열쇠가 남아 있으면 [이 PC 열쇠 맡기기]로 바꿔 맡겨요'
+      : '아직 입구에 맡기지 못했어요(서버가 다시 맡겨요)';
     default: return '';
   }
 }
@@ -1225,6 +1253,16 @@ export function ledgerKeyText(key) {
 /** 장부에 못 넣은 까닭(`last_err` 코드) 글. */
 export function ledgerFailText(code) {
   return LEDGER_TEXT[code] || `실패 코드 ${code}`;
+}
+
+/** [접수](개통실·관리자) 표의 장부 칸 글: 못 넣었거나 넣는 중에 실패가 있으면 까닭(`ledger.err`)을 붙여요.
+ *  직원 글('개통실에 알려 주세요')은 개통실에 맞지 않아요. 붙일 것이 없으면 null(그때는 공용 ledgerText). */
+export function officeLedgerText(ledger) {
+  const l = ledger || {};
+  const why = l.err ? ` · ${ledgerFailText(l.err)}` : '';
+  if (l.state === 'stuck') return `장부에 못 넣었어요${why}`;
+  if (l.state === 'wait' && why) return `장부에 넣는 중이에요${why}`;
+  return null;
 }
 
 /** [설정] 판매 장부 연결 상태 표의 줄 [[칸, 값]…](GET /ledger). */
@@ -1242,7 +1280,7 @@ export function ledgerStatusRows(s) {
   if (v.last_err) rows.push(['마지막 실패', ledgerFailText(v.last_err)]);
   rows.push(
     ['장부 목록 받은 때', v.lists_at ? fmtKst(v.lists_at) : '아직 안 받았어요'],
-    ['접수 열쇠', ledgerKeyText(v.key)],
+    ['접수 열쇠', ledgerKeyText(v.key, v.escrow_failed === true)],
   );
   return rows;
 }

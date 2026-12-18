@@ -190,10 +190,8 @@ fn blocked_message(
     let Some(f) = f else {
         return "입고 화면에서 찍어 주세요".to_string();
     };
-    // 철회 재입고는 같은 번호가 살아 있으면 안 돼요(설계 3-1).
-    if kind == Kind::Revive && f.now.state != "out" {
-        return "이 번호는 다른 곳에 살아 있어요".to_string();
-    }
+    // 철회 재입고는 같은 번호가 살아 있으면 안 돼요(설계 3-1). 막는 글은 아래에서 지금 있는 곳을 그대로 말해요
+    // (같은 매장에 살아 있어도 '다른 곳'이라 하지 않게, 전체 점검 2A-3).
     let u = &f.now;
     let place = names(u.place_id);
     let when = |at: Option<i64>| match at {

@@ -428,6 +428,26 @@ impl TestServer {
                 self.door.set_ledger(&demo_ledger_heads(Some(*name)), &[]);
                 done()
             }
+            ("ledger", ["vault_conflict"]) => {
+                // 입구에 옛 열쇠가 남은 것처럼: 다른 열쇠를 두고 맡긴 표시를 지운 뒤 맡기기를 한 번 해요.
+                use base64::Engine as _;
+                let other = base64::engine::general_purpose::STANDARD.encode([7u8; 32]);
+                self.door.set_vault(Some(other));
+                self.write(|tx| {
+                    tx.execute(
+                        "DELETE FROM local_kv WHERE key = ?1",
+                        [crate::slip::lock::ESCROW_KV],
+                    )
+                })
+                .map_err(|e| format!("db {e}"))?;
+                self.run(crate::slip::escrow(&self.state));
+                Ok(if self.state.slip.escrow_failed() {
+                    "failed"
+                } else {
+                    "not_failed"
+                }
+                .to_string())
+            }
             ("ledger", ["lists", "demo"]) => {
                 self.door.set_ledger_lists(demo_ledger_lists());
                 done()

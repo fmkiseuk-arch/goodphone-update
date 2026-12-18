@@ -1,7 +1,7 @@
 // [찍어서 처리](설계 4장): 박스를 찍으면 서버가 알려 준 할 일을 줄마다 눌러 처리해요. 줄 묶음·제목·번호 글은 Rust(look_view)가 만들어요.
 // 찍기 초안(inv_act_*)은 찍다가 앱이 꺼져도 이어요. 일 번호는 Rust가 만들어요(inv_new_id). 글은 늘 textContent로만 넣어요.
 import { call, scanner } from './api.js';
-import { REASONS, expectProgress, openCount, sellConfirmText, sendConfirmText } from './app-extra.js';
+import { REASONS, expectLeft, expectProgress, moreLabel, openCount, sellConfirmText, sendConfirmText } from './app-extra.js';
 import { $, choose, confirmOnce, fill, h, say, show } from './dom.js';
 import { askPerson } from './login.js';
 
@@ -13,6 +13,8 @@ const OFFLINE_HEAD = '서버에 못 닿았어요. 판매(개통)만 할 수 있�
 const QUEUED = '보내기 대기에 넣었어요(연결되면 보내요)';
 const QUEUED_SEND = '보내기 대기에 넣었어요(연결되면 보내요). 카톡은 받는 매장에 직접 알려 주세요';
 const PERSON_TEXT = '이 일을 처리할 사람의 이름과 비밀번호를 넣어 주세요';
+/** 막힌 일의 결과 칸 한 줄: [더 찍기]·[다시 알아보기]로 줄이 다시 그려져도 그 일은 남아 있어요(전체 점검 U4-9). */
+const FIX_WAIT = '이 일은 보내지 못한 채 [보내기 대기]에 남아 있어요. 거기서 고치거나 버려 주세요';
 const emptyDraft = () => ({ units: [], place_id: null, place_reason: null, expect: null });
 
 let app = null;
@@ -59,9 +61,12 @@ function renderHead() {
   $('btn-act-place').hidden = !!view.offline;
 }
 
-/** 아래 띠 주 단추: 남은 번호가 있으면 [더 찍기], 다 처리했으면 [다음 손님 찍기](새 초안), 아직 안 찍었으면 [찍기]. */
+/**
+ * 아래 띠 주 단추: 남은 번호가 있으면 [더 찍기], 다 처리했으면 [다음 손님 찍기](새 초안), 아직 안 찍었으면 [찍기].
+ * 다 처리했어도 받을 이동에 남은 폰이 있으면 [남은 폰 찍기]예요(새 초안도 그 이동을 맞춰 봐요, 전체 점검 U4-4).
+ */
 function setMore() {
-  $('btn-act-more').textContent = draft.units.length ? '더 찍기' : doneAny ? '다음 손님 찍기' : '찍기';
+  $('btn-act-more').textContent = moreLabel(draft.units.length, doneAny, draft.expect);
   $('btn-act-relook').hidden = !(relookable && draft.units.length);
 }
 
@@ -211,7 +216,8 @@ function showResult(b, r, ctx) {
     const units = Array.isArray(fix.units) ? fix.units.filter((u) => u && typeof u === 'object') : [];
     fill(ctx.result,
       h('div', { class: 'error' }, fix.message || ''),
-      units.length ? h('ul', { class: 'small' }, units.map((u) => h('li', {}, [u.number, u.message].filter(Boolean).join(' · ')))) : null);
+      units.length ? h('ul', { class: 'small' }, units.map((u) => h('li', {}, [u.number, u.message].filter(Boolean).join(' · ')))) : null,
+      h('p', { class: 'small act-fix-wait' }, FIX_WAIT));
     say(ctx.msgEl, '');
     const drop = (row.actions || []).includes('drop_blocked')
       ? h('button', { onclick: () => dropBlocked(b, row, ctx) }, '안 되는 번호 빼고 다시 보내기')
@@ -487,9 +493,10 @@ export function initAct(a) {
     btn.disabled = true;
     let err = null;
     try {
-      // [다음 손님 찍기]: 다 처리한 초안은 새 초안으로(다른 위치·사유도 지워요).
+      // [다음 손님 찍기]: 다 처리한 초안은 새 초안으로(다른 위치·사유도 지워요). 받을 이동에 남은 폰이 있으면([남은 폰 찍기])
+      // 그 이동은 새 초안에 이어 둬요(나눠 받기, 전체 점검 U4-4).
       if (!draft.units.length) {
-        draft = emptyDraft();
+        draft = { ...emptyDraft(), expect: expectLeft(draft.expect) ? draft.expect : null };
         await saveDraft();
       }
       await scanRound();

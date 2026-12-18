@@ -23,6 +23,8 @@ const OFFLINE = '서버에 연결된 뒤 접수할 수 있어요';
 const OFFLINE_SEND = '서버에 연결된 뒤 접수할 수 있어요. 연결되면 [다시 보내기]를 눌러 주세요';
 const NO_SALE = '상담에서 상품을 먼저 골라 주세요';
 const NO_ANSWER = '서버의 답을 받지 못했어요. [다시 보내기]를 눌러 주세요';
+/** 답을 못 받은 뒤 값을 고치면 새 접수가 되므로, 앞 접수가 들어갔는지 먼저 보라고 남겨 두는 줄(전체 점검 S2D-3). */
+const UNSURE = '앞에서 보낸 접수가 들어갔을 수 있어요. 값을 고쳐 다시 보내기 전에 [내 접수]에서 먼저 확인해 주세요';
 const LOCK_NOTE = '접수하면 고칠 수 없어요. 고칠 것은 개통실에 카톡으로 알려 주세요.';
 const SHARED = '공용 폰에서는 접수할 수 없어요. 자기 폰이나 PC에서 로그인해서 접수해 주세요.';
 const NOT_SERIAL = '일련번호 바코드를 찍어 주세요(갤럭시 7자리 숫자, 아이폰 10자리)';
@@ -50,11 +52,12 @@ const blankDeal = () => ({
  * 접수 칸 상태(상담 S처럼 다른 화면에 갔다 와도 남아요, 앱을 다시 켜면 없어요).
  * stage: edit(입력) · sum(확인 한 장) · fail(답을 못 받음) · done(접수됨). req: 보낼 요청 번호(값이 바뀌면 null).
  * body: [접수] 때 찍은 몸(확인 한 장 = 보낼 몸). gen: 지울 때마다 커져서 늦게 온 답을 버려요.
+ * unsure: 답을 못 받은 접수가 있었어요(접수되거나 지울 때까지 [내 접수] 확인 줄을 보여요).
  */
 const SL = {
   open: false, loading: false, cust: blankCust(), deal: blankDeal(), as: { place_id: '', seller: '' },
   req: null, body: null, stage: 'edit', busy: false, err: '', sent: null, serialNote: '',
-  lists: null, listsErr: '', lastInput: 0, gen: 0,
+  lists: null, listsErr: '', lastInput: 0, gen: 0, unsure: false,
 };
 /** 지금 그린 접수 칸: {el, getSale, hooks, saleKey, act, serialNote}. */
 let cur = null;
@@ -70,6 +73,10 @@ export function slipPanel(getSale, hooks) {
   if (!ticking) {
     ticking = true;
     setInterval(idleTick, TICK_MS);
+    // 앱이 다시 앞으로 올 때도 바로 봐요(뒤에 있는 동안 멈춰 있던 1분 확인을 기다리지 않게, 전체 점검 S2D-2).
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'visible') idleTick();
+    });
   }
   render();
   return el;
@@ -86,6 +93,7 @@ export function slipClear(what) {
   SL.err = '';
   SL.sent = null;
   SL.serialNote = '';
+  SL.unsure = false;
   if (what === 'all') {
     SL.cust = blankCust();
     SL.as = { place_id: '', seller: '' };
@@ -112,6 +120,8 @@ export function slipNext() {
 /** 상담이 다시 그려질 때: 보일 칸이 바뀌면 다시 그리고, 확인 한 장이 떠 있는데 견적이 바뀌면 닫아요(새 req). */
 export function slipSaleChanged() {
   if (!cur || !cur.el.isConnected) return;
+  // 30분이 지났으면 다시 그리기 전에 먼저 지워요(전체 점검 S2D-2).
+  idleTick();
   const sale = cur.getSale();
   let again = keyOf(sale) !== cur.saleKey;
   if ((SL.stage === 'sum' || SL.stage === 'fail') && !SL.busy && JSON.stringify(sale) !== JSON.stringify(SL.body && SL.body.sale)) {
@@ -126,6 +136,8 @@ export function slipSaleChanged() {
  * 켜 둔 화면이 1분마다 자료를 확인하며 다시 그리는 것은 손댄 것으로 치지 않아요(그래서 다시 그리기가 아니라 손으로 부여요).
  */
 export function slipAlive() {
+  // 30분이 지났으면 미루기 전에 먼저 지워요(1분 확인이 멈춰 있던 사이에 만져도 앞 손님 값이 남지 않게, 전체 점검 S2D-2).
+  if (idleTick()) return;
   if (SL.lastInput) SL.lastInput = Date.now();
 }
 
@@ -161,18 +173,25 @@ function toEdit() {
   SL.req = null;
 }
 
+/**
+ * 30분 동안 손대지 않았으면 손님·접수 정보를 지워요. 1분마다, 앱이 다시 앞으로 올 때, 그리고 손대기 직전에 봐요(1분 확인이
+ * 멈춰 있던 사이에 손대도 앞 손님 값이 남지 않게, 전체 점검 S2D-2). 지웠으면 true.
+ */
 function idleTick() {
-  if (SL.busy || !SL.lastInput || Date.now() - SL.lastInput < IDLE_MS) return;
-  // 손님·접수 정보만 지우고, 펼침과 받아 둔 목록은 그대로 둬요.
+  if (SL.busy || !SL.lastInput || Date.now() - SL.lastInput < IDLE_MS) return false;
+  // 손님·접수 정보만 지우고, 펼침과 받아 둔 목록은 그대로 둬요. 목록은 뒤에서 다시 받아요(그 사이 [자료]에서 바뀌었을 수 있어요).
   const { open, lists } = SL;
   slipClear('all');
   SL.open = open;
   SL.lists = lists;
   render();
+  if (lists) refreshLists().then((changed) => { if (changed) renderKeepFocus(); });
+  return true;
 }
 
-/** 값을 하나 바꿨을 때: 새 req, 확인 한 장·실패 줄은 닫아요. */
+/** 값을 하나 바꿨을 때: 새 req, 확인 한 장·실패 줄은 닫아요. 30분이 지났으면 먼저 지우고 true(그 손댐은 더 하지 않아요). */
 function touched() {
+  if (idleTick()) return true;
   SL.lastInput = Date.now();
   SL.req = null;
   if (SL.stage !== 'edit' || SL.err) {
@@ -180,6 +199,7 @@ function touched() {
     SL.err = '';
     renderAct();
   }
+  return false;
 }
 
 /** 답을 기다리는 동안 칸 묶음을 잠가요(보낸 몸과 화면 값이 갈라지거나 같은 req를 잃지 않게). */
@@ -226,7 +246,17 @@ function render() {
   renderAct();
 }
 
+/** 다시 그리고, 그리기 전 초점이 접수 칸 안에 있었으면 같은 칸에 돌려줘요(뒤에서 받은 목록으로 다시 그릴 때). */
+function renderKeepFocus() {
+  if (!cur || !cur.el.isConnected) return;
+  const id = cur.el.contains(document.activeElement) ? document.activeElement.id : '';
+  render();
+  const again = id ? document.getElementById(id) : null;
+  if (again) again.focus();
+}
+
 async function openPanel() {
+  idleTick();
   SL.open = true;
   SL.lastInput = Date.now();
   if (!SL.lists) {
@@ -256,19 +286,51 @@ async function loadLists() {
   SL.listsErr = err;
 }
 
+/**
+ * 받아 둔 목록을 다시 받아요(대리점·매장·판매자 거절 뒤, 30분 지운 뒤 — 그 사이 [자료]에서 바뀌었을 수 있어요, 전체 점검
+ * 이음새 4). 못 받으면 받아 둔 것을 그대로 둬요. 그사이 지웠으면(로그아웃·[새 상담]) 늦은 답을 버려요. 목록이 바뀌었으면 true.
+ */
+async function refreshLists() {
+  const gen = SL.gen;
+  const before = JSON.stringify(SL.lists);
+  try {
+    const lists = await slipApi.lists();
+    if (gen !== SL.gen) return false;
+    SL.lists = lists;
+    SL.listsErr = '';
+    return JSON.stringify(lists) !== before;
+  } catch {
+    // 받아 둔 목록으로 계속해요.
+    return false;
+  }
+}
+
+/** 개통실이 고른 매장 이름(일련번호 글의 '이 매장', 전체 점검 S2C-9). 직원이거나 고르지 않았으면 ''. */
+function asPlaceName() {
+  const p = ((SL.lists && SL.lists.as && SL.lists.as.places) || []).find((x) => String(x.place_id) === String(SL.as.place_id));
+  return p ? String(p.name) : '';
+}
+
 /** 개통실·관리자: 맨 위의 매장·판매자 고르기(설계 5-8). 고르기 전엔 [접수]가 잠겨요. */
 function asBox() {
   const a = (SL.lists && SL.lists.as) || { places: [], sellers: [] };
+  // 다시 받은 목록에 없는 매장·판매자는 비워요(고르기 전처럼 [접수]가 잠겨요, 전체 점검 이음새 4).
+  if (SL.lists && SL.lists.as) {
+    if (SL.as.place_id && !(a.places || []).some((p) => String(p.place_id) === SL.as.place_id)) SL.as.place_id = '';
+    if (SL.as.seller && !(a.sellers || []).some((x) => String(x.name) === SL.as.seller)) SL.as.seller = '';
+  }
   const pick = (id, label, options, value, onPick) => {
     const sel = h('select', {
       id,
       name: id,
       onchange: (ev) => {
         onPick(ev.target.value);
-        touched();
+        if (touched()) return;
         render();
         const again = document.getElementById(id);
         if (again) again.focus();
+        // 고른 매장이 바뀌면 일련번호 글의 '이 매장'도 바뀌어요(전체 점검 S2C-9).
+        if (id === 'slip-as-place') serialAgain();
       },
     }, options.map(([v, t]) => h('option', { value: v, selected: v === value }, t)));
     return h('div', { class: 'cs-f' }, h('label', { for: id }, label), sel);
@@ -315,7 +377,8 @@ function field(f, sale) {
       const on = !!obj[key];
       wrap.append(btn(f.label, on ? 'toggle on' : 'toggle', () => {
         obj[key] = !obj[key];
-        touched();
+        if (touched()) return;
+        serialFlagChanged(key);
         redraw();
       }, { id, 'aria-pressed': on ? 'true' : 'false', disabled: !!SL.deal.usim_only }));
     } else {
@@ -326,7 +389,8 @@ function field(f, sale) {
         checked: !!obj[key],
         onchange: (ev) => {
           obj[key] = ev.target.checked;
-          touched();
+          if (touched()) return;
+          serialFlagChanged(key);
           redraw();
         },
       });
@@ -347,7 +411,7 @@ function field(f, sale) {
       name: id,
       onchange: (ev) => {
         obj[key] = ev.target.value;
-        touched();
+        if (touched()) return;
         if (f.id === 'cust.kind') redraw();
       },
     }, opts.map(([v, t]) => h('option', { value: v, selected: v === obj[key] }, t)));
@@ -379,7 +443,7 @@ function field(f, sale) {
     wrap.append(h('div', { class: 'chips slip-chips' }, chips.map((text) => btn(String(text), 'chip', () => {
       obj[key] = String(text);
       input.value = String(text);
-      touched();
+      if (touched()) return;
       input.focus();
     }))));
   }
@@ -402,6 +466,18 @@ function setSerialNote(text) {
   if (cur && cur.serialNote) cur.serialNote.textContent = text;
 }
 
+/** 일련번호 칸에 번호가 있고 [일련번호는 개통실이 채워요]·유심만이 아니면 재고·겹침을 다시 물어요. */
+function serialAgain() {
+  if (SL.deal.serial && !SL.deal.serial_later && !SL.deal.usim_only) serialCheck(SL.deal.serial);
+}
+
+/** [일련번호는 개통실이 채워요]·유심만을 켜면 일련번호 알림 줄을 지우고, 끄면 다시 물어요(전체 점검 S2C-7). */
+function serialFlagChanged(key) {
+  if (key !== 'serial_later' && key !== 'usim_only') return;
+  setSerialNote('');
+  serialAgain();
+}
+
 /**
  * 찍은 폰들 가운데 일련번호(약속 · 계획 D '정한 것'): 갤럭시는 7자리 숫자, 아이폰은 영문·숫자 10자. 첫 것만, 없으면 ''.
  * IMEI(15자리)만 읽혔으면 ''예요.
@@ -418,7 +494,7 @@ function serialOf(phones) {
 
 /** [일련번호 찍기]: 카메라로 찍어 첫 일련번호를 칸에 넣고, 찍은 결과는 받았다고 알려요(다음에 0단계 결과로 되살아나지 않게). */
 async function scanSerial() {
-  if (SL.busy) return;
+  if (SL.busy || idleTick()) return;
   const gen = SL.gen;
   let s = null;
   try {
@@ -437,7 +513,7 @@ async function scanSerial() {
   SL.deal.serial = n;
   const el = document.getElementById(idOf('deal.serial'));
   if (el) el.value = n;
-  touched();
+  if (touched()) return;
   setSerialNote('');
   serialCheck(n);
 }
@@ -451,7 +527,8 @@ async function serialCheck(value) {
   }
   try {
     const ans = await slipApi.serial(n);
-    if (F.normSerial(SL.deal.serial) === n) setSerialNote(F.serialText(ans));
+    // 그사이 [개통실이 채워요]·유심만을 켰으면 알리지 않아요(전체 점검 S2C-7). 개통실은 고른 매장으로 '이 매장'을 봐요(S2C-9).
+    if (F.normSerial(SL.deal.serial) === n && !SL.deal.serial_later && !SL.deal.usim_only) setSerialNote(F.serialText(ans, asPlaceName()));
   } catch {
     // 알림 줄일 뿐이라 비워 둬요.
   }
@@ -468,6 +545,7 @@ function renderAct() {
     box.append(sumBox());
   }
   if (SL.err) box.append(h('p', { class: 'slip-err', role: 'alert' }, SL.err));
+  if (SL.unsure && SL.stage !== 'fail') box.append(h('p', { class: 'notice bad slip-unsure' }, UNSURE));
 }
 
 function sumBox() {
@@ -522,7 +600,8 @@ function fault(fid, msg) {
 
 /** [접수]: 목록 → 견적 → 금액 칸 → 검사(약속 6-1 check, 서버와 같은 글) → 확인 한 장. */
 async function submit() {
-  if (SL.busy) return;
+  // 30분이 지났으면 앞 손님 값으로 확인 한 장을 만들지 않고 먼저 지워요(전체 점검 S2D-2).
+  if (SL.busy || idleTick()) return;
   SL.err = '';
   if (!SL.lists) {
     await loadLists();
@@ -544,7 +623,8 @@ async function submit() {
 
 /** [접수 확정]·[다시 보내기]: 같은 몸·같은 req로 보내요. 누르자마자 단추와 칸이 잠겨요. 대기열에 넣지 않아요. */
 async function send(dupOk) {
-  if (SL.busy || !SL.body) return;
+  // 30분이 지났으면 앞 손님 값을 보내지 않고 먼저 지워요(전체 점검 S2D-2).
+  if (SL.busy || !SL.body || idleTick()) return;
   SL.busy = true;
   SL.err = '';
   const gen = SL.gen;
@@ -569,6 +649,7 @@ async function send(dupOk) {
     SL.body = null;
     SL.req = null;
     SL.serialNote = '';
+    SL.unsure = false;
     render();
     return;
   }
@@ -577,10 +658,20 @@ async function send(dupOk) {
     // 서버가 받았는지 모르면(연결 끊김·기한·5xx·몸이 빈 답) 같은 req를 둬요. 서버는 같은 req에 처음 접수를 그대로 줘요.
     SL.stage = 'fail';
     SL.err = !e ? NO_ANSWER : e.code === 'offline' ? OFFLINE_SEND : e.message || NO_ANSWER;
+    SL.unsure = true;
     renderAct();
     return;
   }
   SL.req = null;
+  if (e.field === 'deal.agency' || String(e.field || '').startsWith('as.')) {
+    // 그 사이 [자료]에서 대리점·매장·판매자가 바뀌었을 수 있어요: 목록을 다시 받아 그린 뒤 그 칸을 알려요(전체 점검 이음새 4).
+    // 받는 동안 확인 한 장은 닫아 둬요(같은 몸을 또 보내지 않게).
+    toEdit();
+    renderAct();
+    await refreshLists();
+    if (gen !== SL.gen) return;
+    render();
+  }
   if (e.code === 'slip_dup' && office()) {
     renderAct();
     const yes = await choose(`이미 접수된 일련번호예요(${e.no || ''} · ${e.store || ''}). 그래도 접수할까요?`, '그래도 접수', '그만두기');
@@ -608,6 +699,8 @@ function doneBox(v) {
 }
 
 function nextSame(mode) {
+  // 30분이 지났으면 같은 손님으로 잇지 않고 먼저 지워요(전체 점검 S2D-2).
+  if (idleTick()) return;
   if (cur.hooks.goNext && cur.hooks.goNext(mode) === false) return;
   slipNext();
 }

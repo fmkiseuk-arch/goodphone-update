@@ -303,6 +303,11 @@ impl FakeDoor {
         self.inner().ledger.fail = (n > 0).then(|| (code.to_string(), n));
     }
 
+    /// 맡긴 열쇠(`inv:vault`)를 바로 바꿔요(옛 설치가 남긴 열쇠를 흉내 내는 시험용).
+    pub fn set_vault(&self, k: Option<String>) {
+        self.inner().ledger.vault = k;
+    }
+
     /// `ledger_lists`가 돌려줄 `lists`.
     pub fn set_ledger_lists(&self, v: Value) {
         self.inner().ledger.lists = v;
@@ -756,7 +761,7 @@ impl Inner {
             "ledger_set" => self.ledger_set(body, now),
             "ledger_add" => self.ledger_add(body),
             "ledger_lists" => self.ledger_lists(now),
-            "vault_put" => self.vault_put(body),
+            "vault_put" => self.vault_put(body, now),
             "vault_get" => match self.admin_pin_ok(body, "admin_pin", now) {
                 Ok(()) => match &self.ledger.vault {
                     Some(k) => json!({"ok": true, "k": k}),
@@ -904,7 +909,8 @@ impl Inner {
     }
 
     /// `vault_put`(약속 4-4): base64 44자(32바이트). 없으면 두고, 같으면 그대로, 다르면 `vault_exists`.
-    fn vault_put(&mut self, body: &Map<String, Value>) -> Value {
+    /// 다를 때 `admin_pin`이 오면 관리자 비밀번호를 보고 바꿔 맡겨요(`replaced: true`).
+    fn vault_put(&mut self, body: &Map<String, Value>, now: i64) -> Value {
         let Some(k) = body
             .get("k")
             .and_then(Value::as_str)
@@ -913,7 +919,16 @@ impl Inner {
             return bad_request();
         };
         match &self.ledger.vault {
-            Some(old) if old != k => fail("vault_exists", ledger_msg("vault_exists")),
+            Some(old) if old != k => {
+                if !body.contains_key("admin_pin") {
+                    return fail("vault_exists", ledger_msg("vault_exists"));
+                }
+                if let Err(refusal) = self.admin_pin_ok(body, "admin_pin", now) {
+                    return refusal;
+                }
+                self.ledger.vault = Some(k.to_string());
+                json!({"ok": true, "stored": true, "replaced": true})
+            }
             _ => {
                 self.ledger.vault = Some(k.to_string());
                 json!({"ok": true, "stored": true})

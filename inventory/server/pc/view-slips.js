@@ -4,7 +4,7 @@
 // 판매 ③: 상세 창의 [서식지 다시 인쇄]는 접수에 붙은 인쇄 값 그대로 지금 위치표로 인쇄해요(설계 5-7).
 import { api } from './api.js';
 import { h, clear, toast } from './dom.js';
-import { fmtKst } from './logic.js';
+import { fmtKst, officeLedgerText } from './logic.js';
 import { ledgerText } from './slip-fields.js';
 import { reprint, REPRINT_MSG } from './forms-print.js';
 
@@ -54,8 +54,26 @@ export function closeSlipDetails() {
   }
 }
 
-/** 상세 창: 접수 한 건과 처음 입력한 기록(`first`). */
-async function showDetail(no) {
+/** 장부 칸 글: 개통실·관리자(`office`)에게는 못 넣은 까닭을 붙여요(직원 글 '개통실에 알려 주세요' 대신). */
+function stateText(ledger, office) {
+  return (office && officeLedgerText(ledger)) || ledgerText(ledger);
+}
+
+/** 상세 창을 여는 중이에요: 접수번호를 빨리 두 번 눌러도 창은 하나만 떠요. */
+let detailOpening = false;
+
+/** 상세 창: 접수 한 건과 처음 입력한 기록(`first`). 이미 떠 있거나 여는 중이면 그대로 둬요. */
+async function showDetail(no, office) {
+  if (detailOpening || document.querySelector('dialog.slip-detail[open]')) return;
+  detailOpening = true;
+  try {
+    await openDetail(no, office);
+  } finally {
+    detailOpening = false;
+  }
+}
+
+async function openDetail(no, office) {
   const gen = detailGen;
   let r;
   try {
@@ -80,7 +98,7 @@ async function showDetail(no) {
     ['손님', custText(s)],
     ['상품', str(s.goods)],
     ['일련번호', serialCell(s)],
-    ['장부', ledgerText(s.ledger)],
+    ['장부', stateText(s.ledger, office)],
   ];
   const first = list(s.first);
   dlg.append(
@@ -93,7 +111,7 @@ async function showDetail(no) {
       ? h('div', { class: 'scroll slip-first-scroll' }, h('table', { class: 'facts slip-first' },
         h('tbody', {}, first.map(pair => h('tr', {}, h('th', {}, str(pair && pair[0])), h('td', {}, str(pair && pair[1])))))))
       : h('p', { class: 'empty' }, '기록이 없어요'),
-    h('p', { class: 'muted' }, KAKAO_NOTE),
+    office ? null : h('p', { class: 'muted' }, KAKAO_NOTE),
     s.form ? null : h('p', { class: 'muted slip-no-form' }, REPRINT_MSG.NO_FORM),
     h('div', { class: 'buttons' }, s.form ? reprintButton(s, gen) : null, h('button', { type: 'button', on: { click: close } }, '닫기')),
   );
@@ -140,7 +158,7 @@ function resendButton(s, reload) {
   return b;
 }
 
-/** 접수 표. opts.resend가 있으면(관리자) 못 넣은 줄에 [다시 넣기]. */
+/** 접수 표. opts.office면(개통실·관리자) 못 넣은 까닭을 보이고, opts.resend가 있으면(관리자) 못 넣은 줄에 [다시 넣기]. */
 function slipTable(rows, opts) {
   const heads = ['접수번호', '때', '매장', '판매자', '손님', '상품', '일련번호', '장부', '경고'];
   if (opts.resend) heads.push('');
@@ -150,14 +168,14 @@ function slipTable(rows, opts) {
       const state = s.ledger && s.ledger.state;
       const n = warnCount(s);
       return h('tr', { class: state === 'stuck' ? 'slip-stuck' : state === 'wait' ? 'slip-wait' : null },
-        h('td', {}, h('button', { type: 'button', class: 'link', on: { click: () => showDetail(s.no) } }, str(s.no))),
+        h('td', {}, h('button', { type: 'button', class: 'link', on: { click: () => showDetail(s.no, Boolean(opts.office)) } }, str(s.no))),
         h('td', { class: 'nowrap' }, s.at ? fmtKst(s.at) : ''),
         h('td', {}, str(s.store)),
         h('td', {}, str(s.seller)),
         h('td', { class: 'nowrap' }, custText(s)),
         h('td', {}, str(s.goods)),
         h('td', { class: 'number' }, serialCell(s)),
-        h('td', { class: 'slip-state' }, ledgerText(s.ledger)),
+        h('td', { class: 'slip-state' }, stateText(s.ledger, Boolean(opts.office))),
         h('td', { class: 'num' }, n ? h('span', { class: 'tag' }, `${n}건`) : ''),
         opts.resend ? h('td', {}, state === 'wait' || state === 'stuck' ? resendButton(s, opts.reload) : null) : null);
     }))));
@@ -166,14 +184,18 @@ function slipTable(rows, opts) {
 /** [내 접수](직원): 오늘 포함 7일 동안 내가 낸 접수와 장부 상태. */
 export async function renderMySlips(root) {
   const area = h('div', {});
+  // 요청 차례: [새로 보기]를 빨리 두 번 눌러도 늦게 온 앞 답이 새 답을 덮지 않아요.
+  let seq = 0;
   const load = async () => {
+    const my = ++seq;
     let r;
     try {
       r = await api('GET', '/slips/mine');
     } catch (e) {
-      clear(area).append(h('p', { class: 'error' }, e.message));
+      if (my === seq) clear(area).append(h('p', { class: 'error' }, e.message));
       return;
     }
+    if (my !== seq) return;
     const rows = list(r && r.rows);
     clear(area).append(rows.length
       ? slipTable(rows, {})
@@ -198,19 +220,24 @@ export async function renderSlips(root, ctx) {
   const storeSel = h('select', { id: 'slips-store', 'aria-label': '매장' },
     h('option', { value: '' }, '모든 매장'));
 
+  // 요청 차례: 기간·매장을 빨리 바꾸면 늦게 온 앞 답이 새 거르기를 덮지 않게 마지막 요청의 답만 그려요.
+  let seq = 0;
   const load = async () => {
+    const my = ++seq;
     const q = `?days=${days}${store ? `&store=${encodeURIComponent(store)}` : ''}`;
+    const shownDays = days;
     let r;
     try {
       r = await api('GET', `/slips${q}`);
     } catch (e) {
-      clear(area).append(h('p', { class: 'error' }, e.message));
+      if (my === seq) clear(area).append(h('p', { class: 'error' }, e.message));
       return;
     }
+    if (my !== seq) return;
     const rows = list(r && r.rows);
     clear(area).append(rows.length
-      ? slipTable(rows, admin ? { resend: true, reload: load } : {})
-      : h('p', { class: 'empty' }, `최근 ${days}일에 접수가 없어요`));
+      ? slipTable(rows, admin ? { office: true, resend: true, reload: load } : { office: true })
+      : h('p', { class: 'empty' }, `최근 ${shownDays}일에 접수가 없어요`));
   };
   const drawDays = () => {
     clear(daysBox).append(...DAYS.map(([d, label]) => h('button', {

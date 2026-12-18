@@ -2,15 +2,10 @@
 import { api } from './api.js';
 import { h } from './dom.js';
 import {
-  splitNumbers, unitStateText, modelText, carrierText, supplierText, fmtWon, eventLine,
+  splitNumbers, unitStateText, modelText, carrierText, supplierText, eventLine, costText,
 } from './logic.js';
 import { photoCell } from './view-batch.js';
 import { unitActionBar } from './unit-actions.js';
-
-function costText(u) {
-  if (u.cost !== null && u.cost !== undefined) return `${fmtWon(u.cost)}${u.cost_auto ? ' (저절로)' : ''}`;
-  return u.state === 'stock' ? '원가 대기' : '없음';
-}
 
 function unitBlock(u, ctx, again) {
   const rows = [

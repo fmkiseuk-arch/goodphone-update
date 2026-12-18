@@ -238,11 +238,26 @@ export function carShort(sale) {
   return WCAR_SHORT[str(s.wcar).trim()] || car;
 }
 
-/** 일련번호 칸 아래 한 줄(약속 2-4의 답): 재고 자리 · 30일 안 겹침. 답이 없으면 ''. */
-export function serialText(ans) {
+/** 나감 종류의 화면 글(서버 `out_kind_text`와 같아요). */
+const OUT_KIND_TEXT = { sale: '판매', return: '반품', lost: '분실' };
+
+/** 재고 자리 글: 이동 중·고객분출은 그 상태를, 아니면 내 매장(직원은 `here`, 개통실은 고른 매장 이름 `placeName`)인지. */
+function stockText(st, placeName) {
+  const place = str(st.place_name);
+  if (st.state === 'transit') return `이동 중인 폰이에요(${place}에서)`;
+  if (st.state === 'customer_out') return `${place} 고객분출 폰이에요`;
+  if (st.here || (placeName && place === placeName)) return '이 매장 재고예요';
+  return `다른 매장(${place}) 재고예요`;
+}
+
+/** 일련번호 칸 아래 한 줄(약속 2-4의 답): 재고 자리(없으면 나간 폰) · 30일 안 겹침. 막지 않아요(설계 5-3). 답이 없으면 ''. */
+export function serialText(ans, placeName) {
   if (!ans) return '';
   const st = ans.stock;
-  const parts = [!st ? '재고에 없는 번호예요' : st.here ? '이 매장 재고예요' : `다른 매장(${str(st.place_name)}) 재고예요`];
+  const out = ans.out;
+  const parts = st
+    ? [stockText(st, str(placeName))]
+    : [out ? `이미 나간 번호예요(${OUT_KIND_TEXT[out.kind] || str(out.kind)})` : '재고에 없는 번호예요', '그대로 접수할 수 있어요'];
   if (ans.dup) parts.push(`이미 접수된 번호예요(${str(ans.dup.no)})`);
   return parts.join(' · ');
 }

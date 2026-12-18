@@ -3,7 +3,7 @@
 // 화면 U4: 찍은 목록을 모델별로 보이고 번호마다 [빼기], 찍을 때마다 새로·이미 찍음, 없는 것은 모델 차례,
 // 끝낸 뒤 [없는 것 다시 찾기](찾음·아직 표시)와 [찾은 것 알리기](공용 폰은 조사 번호로 이름을 받고 다시 보내요).
 import { call, scanner } from './api.js';
-import { $, confirmOnce, confirmTwice, fill, h, say, show } from './dom.js';
+import { $, choose, confirmOnce, confirmTwice, fill, h, say, show, showing } from './dom.js';
 import { openAct } from './act.js';
 import { askPerson } from './login.js';
 import { byModel, missingSorted, openCount, roundText } from './app-extra.js';
@@ -250,9 +250,35 @@ async function scanRound() {
   gp0().ack(s.ack);
 }
 
-/** [찍기]/[더 찍기]: 조사가 없으면 고른 위치·거래처로 새로 만들고 찍어요. */
+/**
+ * 새 조사를 시작하기 전에: 지난 조사에서 찾았지만 알리지 않은 폰이 있으면 물어요. 새 조사를 끝내면 그 '찾음' 표시가 지워져요
+ * (전체 점검 U4-2). [먼저 알리기]면 true. 없거나 못 읽었거나 [새로 시작]이면 false.
+ */
+async function tellFirst() {
+  const view = await call('inv_stocktake_refind_view').catch(() => null);
+  const n = ((view && view.found) || []).filter((f) => !f.sent).length;
+  if (!n) return false;
+  return !(await choose(`지난 재고조사에서 찾은 폰 ${n}대를 아직 알리지 않았어요. 새 조사를 끝내면 그 표시가 지워져요. 먼저 알릴까요?`,
+    '새로 시작', '먼저 알리기'));
+}
+
+/** [찍기]/[더 찍기]: 조사가 없으면 고른 위치·거래처로 새로 만들고 찍어요(알리지 않은 '찾음'이 있으면 먼저 물어요). */
 async function scan() {
   if (busy) return;
+  if (!draft) {
+    busy = true;
+    let tell = false;
+    try {
+      tell = await tellFirst();
+    } finally {
+      busy = false;
+    }
+    if (tell) {
+      // 뒤로 가기로 물음을 닫았으면(첫 화면으로 감) 알리지 않아요.
+      if (showing() === 'inv-stocktake') await foundSend();
+      return;
+    }
+  }
   busy = true;
   const msg = $('stocktake-msg');
   say(msg, '');

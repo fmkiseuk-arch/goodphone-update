@@ -585,6 +585,23 @@ test('vault_put: vault_put_other_is_vault_exists — 다른 열쇠는 vault_exis
   assert.equal(g.props.get('inv:vault'), K1);
 });
 
+test('vault_put: vault_put_replace_with_admin — 다른 열쇠도 관리자 비밀번호가 맞으면 바꿔 맡기고 옛 열쇠는 inv:vault_old에 둬요', () => {
+  const g = world();
+  vput(g, K1);
+  const bad = post(g, 'vault_put', { k: K2, admin_pin: '111111' });
+  assert.equal(bad.code, 'bad_admin_pin');
+  assert.equal(g.props.get('inv:vault'), K1);
+  assert.equal(g.props.has('inv:vault_old'), false);
+  assert.deepEqual(plain(post(g, 'vault_put', { k: K2, admin_pin: ADMIN })), { ok: true, stored: true, replaced: true, now: T0 });
+  assert.equal(g.props.get('inv:vault'), K2);
+  assert.equal(g.props.get('inv:vault_old'), K1);
+  // 같은 열쇠는 비밀번호와 상관없이 그대로예요.
+  assert.deepEqual(plain(post(g, 'vault_put', { k: K2, admin_pin: ADMIN })), { ok: true, stored: true, now: T0 });
+  assert.deepEqual(plain(vput(g, K2)), { ok: true, stored: true, now: T0 });
+  assert.equal(vput(g, K1).code, 'vault_exists');
+  assert.equal(vget(g).k, K2);
+});
+
 test('vault_put: vault_put_bad_size — 32바이트 base64(44자)가 아니면 bad_request', () => {
   const g = world();
   const bad = [Buffer.alloc(31, 1).toString('base64'), Buffer.alloc(33, 1).toString('base64'), K1 + 'A', K1.slice(0, 43), '!'.repeat(43) + '=', '', 7, null, undefined];

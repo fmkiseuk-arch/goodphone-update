@@ -6638,7 +6638,7 @@ function backupPrune_(folder, id) {
 //     inv:d:로 시작하는 칸은 하루 횟수예요(다음 날 감시가 의심기록 한 줄씩 적고 지워요)
 //   · inv:w(JSON {down, down_at, probe_at, tun_at}: 감시 상태) · inv:st(감시가 보는 서버 상태 값). 다른 서버 번호가 claim하면 이 둘은 옛 PC의 값이라 지워요
 //   · inv:dir:backup·inv:dir:update(드라이브 [재고 백업]·[재고 서버 업데이트] 폴더 번호) · inv:full(마지막으로 다 모인 전체 백업의 때, ms)
-//   · inv:ledger(판매 장부 {book, tab, at}. 관리자 비밀번호로만 바꿔요, 약속 판매② 4-1) · inv:vault(맡긴 접수 열쇠 base64, 4-4)
+//   · inv:ledger(판매 장부 {book, tab, at}. 관리자 비밀번호로만 바꿔요, 약속 판매② 4-1) · inv:vault(맡긴 접수 열쇠 base64, 4-4) · inv:vault_old(관리자 비밀번호로 바꿔 맡길 때 남기는 옛 열쇠 한 벌)
 // 캐시: inv:r:<req>(같은 요청 표시 '기능:뜻', 10분) · inv:bk(틀린 키 '날짜|횟수', 6시간)
 // max: 가장 큰 본문(backup_part 조각 4MB의 base64 5,592,408글자 + 64KB), opMax: 기능마다의 기본 상한
 // names: today가 한 번에 묻는 이름 수 상한 · atPast·atAhead: today의 at이 될 수 있는 범위(지금 − 16일 ~ 지금 + 5분)
@@ -6649,7 +6649,7 @@ function backupPrune_(folder, id) {
 // keepDays·keepMonths·photoDays: 남기는 동안(full의 매일 것과 delta는 30일, full의 그달 첫 것은 12달, photos는 14일)
 var INV_ = {
   key: 'invKey', genKey: 'invGenKey', active: 'inv:active', since: 'inv:since', seen: 'inv:seen', url: 'inv:url', mark: 'inv:r:', badKey: 'inv:bk',
-  fail: 'inv:f:', adminFail: 'inv:fa', daily: 'inv:d:', watch: 'inv:w', status: 'inv:st', dir: 'inv:dir:', full: 'inv:full', ledger: 'inv:ledger', vault: 'inv:vault',
+  fail: 'inv:f:', adminFail: 'inv:fa', daily: 'inv:d:', watch: 'inv:w', status: 'inv:st', dir: 'inv:dir:', full: 'inv:full', ledger: 'inv:ledger', vault: 'inv:vault', vaultOld: 'inv:vault_old',
   max: 5657944, opMax: 65536, urlMax: 200, seenMs: 300000, markSec: 600, badKeySec: 21600,
   names: 50, atPast: 16 * 86400000, atAhead: 300000, failMs: 3600000, nameFails: 30, adminFails: 10, nameMax: 60, lockMs: 1000,
   partMax: 4194304, seqMax: 99999, dayBytes: 314572800, manifestMax: 262144, pruneMax: 20, keepDays: 30, keepMonths: 12, photoDays: 14,
@@ -6800,7 +6800,7 @@ function invDay_(ms) {
 
 /**
  * req의 처음 답을 10분 기억해요(약속 3-1): 캐시에 표시 '기능:v'를 남기고 다음 요청이 c.seen으로 읽어요. 뜻마다 v가 달라요:
- * bad_pin(login 틀림) · bad_admin_pin(관리자 비밀번호를 보는 네 기능의 틀림) · sent·unsent(alert) · ok:<처음 답 JSON>(backup_part) · not_active(봉투 ⑥의 알림).
+ * bad_pin(login 틀림) · bad_admin_pin(관리자 비밀번호를 보는 기능들의 틀림) · sent·unsent(alert) · ok:<처음 답 JSON>(backup_part) · not_active(봉투 ⑥의 알림).
  * 기능은 제 표시일 때만 처음 답을 주고 일(비밀번호 보기·세기·저장·알림)을 다시 하지 않아요. 다른 기능의 표시나 표시가 없으면 새 요청이에요.
  */
 function invMark_(c, v) { CacheService.getScriptCache().put(INV_.mark + c.req, c.op + ':' + v, INV_.markSec); }
@@ -7112,9 +7112,9 @@ function invOpAlert_(c) {
 }
 
 /**
- * 관리자 비밀번호 확인(admin·claim·backup_list·backup_get이 같이 써요). 맞으면 그냥 돌아오고, 아니면 invErr_를 던져요.
+ * 관리자 비밀번호 확인(admin·claim·backup_list·backup_get·ledger_set·vault_get·vault_put 바꿔 맡기기가 같이 써요). 맞으면 그냥 돌아오고, 아니면 invErr_를 던져요.
  * 순서: admin_locked(막힌 동안은 비밀번호를 안 봐요) → bad_request(글이 아니거나 앞뒤 빈칸을 빼면 빔) → bad_admin_pin → weak_admin_pin.
- * 틀림은 네 기능을 합쳐 1시간 창으로 세고 11번째 틀림에서 1시간 막으며, 막을 때 한 번 알려요. 그날 횟수도 더해요.
+ * 틀림은 이 기능들을 합쳐 1시간 창으로 세고 11번째 틀림에서 1시간 막으며, 막을 때 한 번 알려요. 그날 횟수도 더해요.
  * 같은 기능의 같은 req로 틀림을 다시 보내면 처음 답 bad_admin_pin이에요(비밀번호를 안 보고 안 세요). 맞은 답은 기억하지 않아요.
  * 출퇴근 관리자 화면의 auth_·adminAuth_·guardAll_·adminDevNew_와 그 캐시 칸은 쓰지 않아요(재고에서 틀려도 사장님 화면이 안 잠기고 새 기기 알림도 안 가요).
  */
@@ -7967,11 +7967,21 @@ function invOpLedgerLists_(c) {
   }
 }
 
-/** vault_put {k}: 접수 열쇠(base64 32바이트 = 44자)를 맡겨요(약속 4-4). 없으면 속성 inv:vault에 쓰고, 같으면 그대로, 다르면 vault_exists. */
+/**
+ * vault_put {k, admin_pin?}: 접수 열쇠(base64 32바이트 = 44자)를 맡겨요(약속 4-4). 없으면 속성 inv:vault에 쓰고, 같으면 그대로.
+ * 다르면 vault_exists예요. 다만 admin_pin이 오면 관리자 비밀번호를 확인하고 바꿔 맡겨요(옛 열쇠는 inv:vault_old에 한 벌 둬요, replaced:true).
+ * 옛 설치·시험이 남긴 열쇠 때문에 새 재고 서버가 영영 못 맡기는 막다른 길을 푸는 문이에요.
+ */
 function invOpVaultPut_(c) {
   var k = c.b.k, had = c.all[INV_.vault];
   if (typeof k !== 'string' || !/^[A-Za-z0-9+\/]{43}=$/.test(k)) throw invErr_('bad_request');
-  if (had && had !== k) throw invErr_('vault_exists');
+  if (had && had !== k) {
+    if (c.b.admin_pin === undefined) throw invErr_('vault_exists');
+    invAdmin_(c, c.b.admin_pin);
+    c.sp.setProperty(INV_.vaultOld, had);
+    c.sp.setProperty(INV_.vault, k);
+    return { stored: true, replaced: true };
+  }
   if (!had) c.sp.setProperty(INV_.vault, k);
   return { stored: true };
 }

@@ -195,7 +195,9 @@ export async function formNow(o) {
 }
 
 /**
- * 인쇄 창(설계 5-5). input = {st, head, base, auto: {age, why}, place_id, carShort}.
+ * 인쇄 창(설계 5-5). input = {st, head, base, auto: {age, why}, place_id, carShort, mem}.
+ * mem(앞 인쇄 기억 {docs, age, place_id, storeOn}, 없으면 null)의 서식이 지금 상품 목록에 다 있으면 그때 고른 것으로 열어요
+ * (전체 점검 F3-7, [접수]의 formNow와 같은 규칙).
  * base는 formVals에 넣을 값에서 연령·매장(who.store·who.phone)·storeOn·agencyForm을 뺀 것이에요.
  * 인쇄했으면 {docs, age, place_id, storeOn, input(그때 formVals 입력), form(약속 1-7 모양)}, 닫았으면 null.
  */
@@ -242,10 +244,16 @@ export function openPrint(input) {
     function fill(K, conf, checks) {
       const wired = input.st && input.st.mode === 'w';
       const auto = (input.auto && input.auto.age) || '성인';
-      let age = wired ? '성인' : auto;
-      let place = placeOf(conf, input.place_id);
-      let storeOn = true;
+      const mem = input.mem;
+      const memAge = wired ? '성인' : (mem && mem.age) || auto;
+      const memOk = !!mem && Array.isArray(mem.docs) && mem.docs.length > 0 && docsFit(K.kit, stAt(input.st, memAge, auto), mem.docs);
+      let age = memOk ? memAge : wired ? '성인' : auto;
+      let place = placeOf(conf, memOk && mem.place_id != null ? mem.place_id : input.place_id);
+      let storeOn = memOk ? mem.storeOn !== false : true;
       const manual = new Map();
+      if (memOk) {
+        for (const row of listDocs(K.kit, stAt(input.st, age, auto)).rows) manual.set(row.key, mem.docs.includes(row.key));
+      }
       let made = null;
 
       const ageSel = h('select', { id: 'fp-age', name: 'fp-age', disabled: wired },
@@ -329,14 +337,24 @@ export function openPrint(input) {
         printBtn.disabled = busy || total === 0;
       }
 
+      /** 바탕 그림을 여는 동안 고르기를 잠가요(인쇄되는 종이와 인쇄 기억이 갈라지지 않게, 전체 점검 F3-5). */
+      function lockOpts(on) {
+        ageSel.disabled = on || wired;
+        storeSel.disabled = on || !conf.stores.length;
+        onBox.disabled = on;
+        for (const b of list.querySelectorAll('input[type=checkbox]')) b.disabled = on;
+      }
+
       async function go() {
         if (busy || !made || !made.form.docs.length) return;
-        const keys = made.form.docs;
+        // 누른 때의 값을 찍어 둬요: 인쇄되는 것도, 돌려주는 기억도 이것이에요.
+        const snap = { docs: made.form.docs, age, place_id: place, storeOn, input: made.vin, form: made.form };
         const layer = printLayer();
-        drawPages(layer, K.kit, keys, made.form, { bgs: K.bgs, checks });
+        drawPages(layer, K.kit, snap.docs, snap.form, { bgs: K.bgs, checks });
         busy = true;
         printBtn.disabled = true;
         closeBtn.disabled = true;
+        lockOpts(true);
         status.textContent = PRINT_MSG.WAIT;
         let res;
         try {
@@ -344,6 +362,7 @@ export function openPrint(input) {
         } finally {
           busy = false;
           closeBtn.disabled = false;
+          lockOpts(false);
           status.textContent = '';
         }
         if (res !== 'printed') {
@@ -351,7 +370,7 @@ export function openPrint(input) {
           redraw();
           return;
         }
-        done({ docs: keys, age, place_id: place, storeOn, input: made.vin, form: made.form });
+        done(snap);
       }
     }
   });

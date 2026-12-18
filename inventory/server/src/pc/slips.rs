@@ -237,6 +237,7 @@ pub async fn ledger_get(_: AdminGet, State(st): State<St>) -> ApiResult {
 async fn ledger_status(st: &St) -> Result<Value, ApiError> {
     let since = st.clock.now_ms() - LEDGER_STUCK_MS;
     let dir = st.cfg.data_dir.clone();
+    let escrow_failed = st.slip.escrow_failed();
     st.db
         .read(move |c| {
             let set = settings::get_json(c, lists::SET_KEY)?.filter(Value::is_object);
@@ -274,6 +275,7 @@ async fn ledger_status(st: &St) -> Result<Value, ApiError> {
                 "last_ok_at": last_ok_at,
                 "last_err": last_err,
                 "key": lock::state(c, &dir)?,
+                "escrow_failed": escrow_failed,
             });
             Ok(out)
         })
@@ -343,8 +345,58 @@ pub async fn ledger_key(
     Ok(Out(ledger_status(&st).await?))
 }
 
+/// `POST /pc/api/ledger/key/put`(관리자, 약속 3): 몸 `{admin_pin}` → 이 PC의 열쇠 파일이 있고 지금 접수를 풀면
+/// 입구 `vault_put {k, admin_pin}`(입구에 옛 열쇠가 있어도 바꿔 맡겨요) → 맡긴 표시 → 맡기기 실패 표시 지우기 →
+/// `GET /ledger`의 답. 열쇠 파일이 없으면(`no_key`) 또는 접수를 못 풀면(`key_wrong`) 409 `bad_state`이고 입구를
+/// 부르지 않아요. 로그 `slip_key_put`에는 결과 코드만.
+pub async fn ledger_key_put(
+    g: Result<AdminWrite, ApiError>,
+    State(st): State<St>,
+    body: Body,
+) -> ApiResult {
+    let (_, body) = pass(g, body).await?;
+    let v = ApiJson::read(body).await?;
+    let m = input::obj(&v)?;
+    input::only_fields(m, &["admin_pin"])?;
+    let pin = m
+        .get("admin_pin")
+        .and_then(Value::as_str)
+        .filter(|p| !p.is_empty() && p.len() <= PIN_MAX)
+        .ok_or_else(|| bad("admin_pin"))?
+        .to_string();
+    let key = lock::read_key(&st.cfg.data_dir).ok_or_else(|| {
+        ApiError::of(Code::BadState)
+            .msg("이 PC에 접수 열쇠 파일이 없어요. [열쇠 다시 받기]를 눌러 주세요")
+            .with("key_code", json!("no_key"))
+    })?;
+    if !st.db.read(move |c| Ok(lock::fits(c, &key)?)).await? {
+        return Err(ApiError::of(Code::BadState)
+            .msg("이 PC의 접수 열쇠가 지금 접수와 맞지 않아요. [열쇠 다시 받기]를 눌러 주세요")
+            .with("key_code", json!("key_wrong")));
+    }
+    let replaced = match st.door.vault_replace(&BASE64.encode(key), &pin).await {
+        Ok(r) => r,
+        Err(e) => {
+            if let DoorErr::Refused { code, .. } = &e {
+                st.log.line("slip_key_put", &[("result", code.clone())]);
+            }
+            return Err(door_to_api(&e));
+        }
+    };
+    let now = st.clock.now_ms();
+    st.slip.set_key(key);
+    st.db
+        .write(move |tx| Ok(lock::mark_escrowed(tx, &key, now)?))
+        .await?;
+    let result = if replaced { "replaced" } else { "stored" };
+    st.log
+        .line("slip_key_put", &[("result", result.to_string())]);
+    Ok(Out(ledger_status(&st).await?))
+}
+
 /// `PUT /pc/api/ledger`(관리자): 몸 `{link, tab, admin_pin}` → 입구 `ledger_set`(번호는 입구만 들어요) →
-/// 설정에 `{tab, title, set_at, missing}` · 기록 `ledger_set` → 목록 받기를 뒤에서 시작 → `GET /ledger`의 답.
+/// 설정에 `{tab, title, set_at, missing}` · 기록 `ledger_set` · 장부 탓으로 기다리던 접수는 바로 보낼 차례로 →
+/// 목록 받기를 뒤에서 시작 → `GET /ledger`의 답.
 pub async fn ledger_put(
     g: Result<AdminWrite, ApiError>,
     State(st): State<St>,
@@ -391,6 +443,12 @@ pub async fn ledger_put(
     st.db
         .write(move |tx| {
             settings::set_json(tx, lists::SET_KEY, &saved)?;
+            // 장부 탓으로 기다리던 접수는 바로 보낼 차례로(고친 뒤 10분을 더 기다리지 않게, 전체 점검 S2A-4).
+            tx.execute(
+                "UPDATE slip_out SET next_try_at = 0
+                 WHERE last_err IN ('ledger_unset', 'ledger_access', 'ledger_no_tab', 'ledger_shape')",
+                [],
+            )?;
             events::append(
                 tx,
                 &NewEvent {

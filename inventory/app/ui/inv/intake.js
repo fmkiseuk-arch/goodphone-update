@@ -260,7 +260,9 @@ async function runCheck() {
   if (c.invalid) parts.push(`번호 규칙에 안 맞음 ${c.invalid}대`);
   if (c.new_model) parts.push(`새 모델 ${c.new_model}대`);
   say(line, parts.join(' · '), c.blocked || c.blocked_other_model || c.invalid ? 'error' : '');
-  renderList(); // 막힌 카드를 맨 위로
+  // [이름 고치기]를 열어 두었으면 목록을 다시 그리지 않아요(적던 글이 지워지지 않게, 전체 점검 U4-3). 판정 줄·셈만 새로 해요.
+  if ($('intake-phones').querySelector('.fix-form')) decorate();
+  else renderList(); // 막힌 카드를 맨 위로
   counts();
 }
 

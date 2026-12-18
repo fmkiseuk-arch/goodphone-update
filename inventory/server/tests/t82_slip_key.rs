@@ -517,7 +517,7 @@ fn wrong_key_is_found_and_fetched() {
     assert_eq!(admin.get("/pc/api/ledger").json()["key"], "wrong");
     assert_eq!(
         slip_key_notice(&ts).as_deref(),
-        Some("접수 열쇠가 맞지 않아요. 관리자가 열쇠를 다시 받아 주세요")
+        Some("접수 열쇠가 맞지 않아요. 관리자가 [설정] ⑧ 판매 장부 연결에서 [열쇠 다시 받기]를 눌러 주세요")
     );
     let r = post_raw(&ts, &tok, "4812402");
     assert_eq!((r.status, r.code()), (503, "slip_key_missing".to_string()));
@@ -593,6 +593,58 @@ fn escrow_refused_is_noticed() {
     ts.tick();
     assert_eq!(
         slip_key_notice(&ts).as_deref(),
-        Some("접수 열쇠를 입구에 맡기지 못했어요. 관리자에게 알려 주세요")
+        Some("접수 열쇠를 입구에 맡기지 못했어요. 관리자가 [설정] ⑧ 판매 장부 연결에서 [이 PC 열쇠 맡기기]를 눌러 주세요")
     );
+}
+
+/// 막다른 길 풀기: 입구에 옛 열쇠가 있어 맡기지 못하면(`vault_exists`) 관리자가 비밀번호로 이 PC 열쇠를 바꿔
+/// 맡겨요. 틀린 비밀번호는 아무것도 안 바꾸고, 맡긴 뒤에는 알림이 사라지고 다시 부르지 않아요.
+#[test]
+fn escrow_dead_end_admin_puts_key() {
+    let (ts, tok) = server();
+    let other = BASE64.encode([7u8; 32]);
+    ts.run(ts.state.door.vault_put(&other)).expect("다른 열쇠");
+    post(&ts, &tok, "4812401");
+    ts.tick();
+    let admin = ts.pc_admin();
+    let v = admin.get("/pc/api/ledger").json();
+    assert_eq!(
+        (v["key"].as_str(), v["escrow_failed"].as_bool()),
+        (Some("unescrowed"), Some(true))
+    );
+    let r = admin.post("/pc/api/ledger/key/put", &json!({"admin_pin": "000000"}));
+    assert_eq!(r.code(), "bad_credentials");
+    assert_eq!(ts.door.vault().as_deref(), Some(other.as_str()));
+    let v = ok(&admin.post("/pc/api/ledger/key/put", &json!({"admin_pin": ADMIN_PIN})));
+    assert_eq!(
+        (v["key"].as_str(), v["escrow_failed"].as_bool()),
+        (Some("ok"), Some(false))
+    );
+    let mine = BASE64.encode(key_of(&ts));
+    assert_eq!(ts.door.vault().as_deref(), Some(mine.as_str()));
+    assert_eq!(escrow_mark(&ts), Some(lock::fingerprint(&key_of(&ts))));
+    assert_eq!(slip_key_notice(&ts), None);
+    let n = ts.door.count("vault_put");
+    ts.advance(11 * MIN);
+    ts.tick();
+    assert_eq!(ts.door.count("vault_put"), n);
+    // 접수가 계속 같은 열쇠로 잠겨요.
+    post(&ts, &tok, "4812402");
+    assert_eq!(states(&ts).len(), 2);
+}
+
+/// 이 PC에 열쇠 파일이 없거나 지금 접수를 못 풀면 맡기지 않아요(409 `bad_state`, 입구를 부르지 않아요).
+#[test]
+fn key_put_refuses_without_fitting_key() {
+    let (ts, tok) = server();
+    post(&ts, &tok, "4812401");
+    let admin = ts.pc_admin();
+    std::fs::write(key_path(&ts), [9u8; 32]).unwrap();
+    let n = ts.door.count("vault_put");
+    let r = admin.post("/pc/api/ledger/key/put", &json!({"admin_pin": ADMIN_PIN}));
+    assert_eq!((r.status, r.code()), (409, "bad_state".to_string()));
+    std::fs::remove_file(key_path(&ts)).unwrap();
+    let r = admin.post("/pc/api/ledger/key/put", &json!({"admin_pin": ADMIN_PIN}));
+    assert_eq!((r.status, r.code()), (409, "bad_state".to_string()));
+    assert_eq!(ts.door.count("vault_put"), n);
 }

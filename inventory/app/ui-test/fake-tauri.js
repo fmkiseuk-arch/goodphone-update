@@ -687,6 +687,12 @@
       agencies: { SK: ['AB'], KT: ['CD'], LG: ['EF'] }, routes: ['기존고객', '지인소개'],
       as: { places: lists.places, sellers: [{ name: '김시험', place_id: 3 }, { name: `${BAD}이시험`, place_id: 1 }] },
     });
+    // 개통실 사람에게 서버는 일련번호 재고의 here를 늘 거짓으로 줘요(근무 매장이 없어요, 서버 slip/api.rs serial).
+    const serial = fake.inv_slip_serial;
+    fake.inv_slip_serial = (a) => {
+      const r = serial(a);
+      return r && r.stock ? { ...r, stock: { ...r.stock, here: false } } : r;
+    };
   }
   if (CASE === 'my-slips') {
     // [내 접수]: 장부 상태 셋(들어감·넣는 중·못 넣음)인 내 접수 셋과 다른 사람 접수 하나. 상품 이름 하나는 나쁜 글.

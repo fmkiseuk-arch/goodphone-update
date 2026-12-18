@@ -191,7 +191,7 @@ async fn decide(st: &St, who: &Who, b: &SlipBody) -> Result<(i64, String, String
         if b.dup_ok {
             return Err(bad("dup_ok"));
         }
-        let w = work::current(st, &who.name).await;
+        let w = work::sure(st, &who.name).await;
         let view = st.db.read(move |c| Ok(work::view(c, &w)?)).await?;
         return match (view.working, view.place_id, view.place_name) {
             (Some(true), Some(id), Some(name)) => Ok((id, name, who.name.clone())),

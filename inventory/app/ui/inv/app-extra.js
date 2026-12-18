@@ -7,13 +7,16 @@ function waiting(status) {
   return (o.sending || 0) + (o.needs_fix || 0);
 }
 
-/** 첫 화면 '할 일' 띠: `{moves: '받을 이동 2건', outbox: '보내기 대기 2건 ⚠'}`. 받을 이동 수를 모르면 수를 빼요. */
+/**
+ * 첫 화면 '할 일' 띠: `{moves: '받을 이동 2건', outbox: '⚠ 보내기 대기 2건'}`. 받을 이동 수를 모르면 수를 빼요.
+ * 고칠 것이 있으면 ⚠를 맨 앞에 둬요(360px 폰에서 글 끝이 잘려도 보이게, 전체 점검 U4-8).
+ */
 export function homeTodo(status) {
   const s = status || {};
   const o = s.outbox || {};
   return {
     moves: typeof s.incoming === 'number' ? `받을 이동 ${s.incoming}건` : '받을 이동',
-    outbox: `보내기 대기 ${waiting(s)}건${o.needs_fix ? ' ⚠' : ''}`,
+    outbox: `${o.needs_fix ? '⚠ ' : ''}보내기 대기 ${waiting(s)}건`,
   };
 }
 
@@ -31,10 +34,11 @@ export function homeDoing(doing) {
 
 /**
  * 폰 뒤로 가기(history): 기록은 늘 첫 화면 위에 한 칸이에요. `stateScreen`은 지금 기록의 화면(`history.state.s`, 없으면 null).
- * 첫 화면으로 갈 때 기록이 있으면 'back', 없으면 'none'. 다른 화면은 기록이 있으면 'replace', 없으면 'push'.
+ * 첫 화면·로그인 화면으로 갈 때 기록이 있으면 'back', 없으면 'none'(로그인 화면에서도 뒤로 가기로 앱을 나가요, 전체 점검 U4-6).
+ * 다른 화면은 기록이 있으면 'replace', 없으면 'push'.
  */
 export function navStep(stateScreen, id) {
-  if (id === 'inv-home') return stateScreen ? 'back' : 'none';
+  if (id === 'inv-home' || id === 'inv-login') return stateScreen ? 'back' : 'none';
   return stateScreen ? 'replace' : 'push';
 }
 
@@ -97,6 +101,23 @@ export function expectProgress(expect, draftUnits) {
   }
   const seen = units.filter((u) => drafted.some((d) => sameNum(d, u)));
   return { text: `이 이동 ${n}대 중 찍음 ${seen.length} · 안 찍힘 ${n - seen.length}`, missing: units.filter((u) => !seen.includes(u)).map((u) => u.line) };
+}
+
+/** 받을 이동에서 아직 남은 폰 수: 받음도 보내기 대기도 아닌 그 이동 번호. 맞춰 볼 이동이 없으면 0. */
+export function expectLeft(expect) {
+  const units = expect && Array.isArray(expect.units) ? expect.units : [];
+  const settled = [...(Array.isArray(expect && expect.done) ? expect.done : []), ...(Array.isArray(expect && expect.wait) ? expect.wait : [])];
+  return units.filter((u) => !settled.some((d) => sameNum(d, u))).length;
+}
+
+/**
+ * [찍어서 처리] 아래 띠 주 단추 글: 남은 번호가 있으면 [더 찍기], 아직 안 찍었으면 [찍기], 다 처리했으면 [다음 손님 찍기].
+ * 다 처리했어도 받을 이동에 남은 폰이 있으면 [남은 폰 찍기]예요(나눠 받을 때 그 이동을 이어 맞춰 봐요, 전체 점검 U4-4).
+ */
+export function moreLabel(drafted, doneAny, expect) {
+  if (drafted) return '더 찍기';
+  if (!doneAny) return '찍기';
+  return expectLeft(expect) ? '남은 폰 찍기' : '다음 손님 찍기';
 }
 
 const UNKNOWN = '모델 모름';

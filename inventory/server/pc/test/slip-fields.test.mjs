@@ -211,14 +211,24 @@ test('car_short: 대리점 목록 열쇠는 서버 car_short와 같아요(모바
 });
 
 test('serial_text: 일련번호 칸 아래 한 줄(재고 · 30일 겹침)', () => {
-  assert.equal(F.serialText({ n: 'A', stock: null, dup: null }), '재고에 없는 번호예요');
+  assert.equal(F.serialText({ n: 'A', stock: null, dup: null }), '재고에 없는 번호예요 · 그대로 접수할 수 있어요');
   assert.equal(F.serialText({ n: 'A', stock: { state: 'stock', place_name: '다산', here: true }, dup: null }), '이 매장 재고예요');
   assert.equal(F.serialText({ n: 'A', stock: { state: 'pending', place_name: '창동', here: false }, dup: null }), '다른 매장(창동) 재고예요');
   assert.equal(
     F.serialText({ n: 'A', stock: null, dup: { no: '261210-0003', at: 1, store: '창동' } }),
-    '재고에 없는 번호예요 · 이미 접수된 번호예요(261210-0003)',
+    '재고에 없는 번호예요 · 그대로 접수할 수 있어요 · 이미 접수된 번호예요(261210-0003)',
   );
   assert.equal(F.serialText(null), '');
+});
+
+test('serial_text_more: 이동 중·고객분출·나간 폰·개통실이 고른 매장(전체 점검)', () => {
+  const st = (state, place_name, here = false) => ({ n: 'A', stock: { state, place_name, here }, out: null, dup: null });
+  assert.equal(F.serialText(st('transit', '창동')), '이동 중인 폰이에요(창동에서)');
+  assert.equal(F.serialText(st('customer_out', '창동')), '창동 고객분출 폰이에요');
+  assert.equal(F.serialText(st('stock', '창동'), '창동'), '이 매장 재고예요');
+  assert.equal(F.serialText(st('stock', '창동'), '다산'), '다른 매장(창동) 재고예요');
+  assert.equal(F.serialText({ n: 'A', stock: null, out: { kind: 'sale', at: 1 }, dup: null }), '이미 나간 번호예요(판매) · 그대로 접수할 수 있어요');
+  assert.equal(F.serialText({ n: 'A', stock: null, out: { kind: 'lost', at: 1 }, dup: null }), '이미 나간 번호예요(분실) · 그대로 접수할 수 있어요');
 });
 
 test('ledger_text: 접수 결과의 장부 상태 글', () => {
