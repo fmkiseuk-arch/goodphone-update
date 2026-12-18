@@ -8,7 +8,7 @@ use goodphone_server::pc;
 use goodphone_server::testkit::{body, seed, Http, Resp, TestServer};
 use serde_json::{json, Value};
 
-const ROUTES: [&str; 89] = [
+const ROUTES: [&str; 91] = [
     "POST /login",
     "POST /login/wait",
     "POST /logout",
@@ -104,6 +104,8 @@ const ROUTES: [&str; 89] = [
     "PUT /forms/kit",
     "GET /forms/status",
     "POST /forms/bg/fetch",
+    "GET /forms/checks",
+    "PUT /forms/checks/{doc}/{page}",
 ];
 
 /// 관리자만 되는 30줄.
@@ -248,12 +250,12 @@ fn every_pc_route_guards_in_order() {
             checked += 1;
         }
     }
-    assert_eq!(checked, 2 * 33);
+    assert_eq!(checked, 2 * 34);
 }
 
 /// 직원 세션이 되는 주소(약속 3-1·4-2): 세션·나가기·로그인 둘과 판매 읽기 넷(바뀐 것은 화면 U2), 판매 ② 접수
-/// 다섯(약속 3장), 판매 ③ 서식지 읽기 둘.
-const STAFF_OK: [&str; 15] = [
+/// 다섯(약속 3장), 판매 ③ 서식지 읽기 셋.
+const STAFF_OK: [&str; 16] = [
     "POST /login",
     "POST /login/wait",
     "POST /logout",
@@ -269,6 +271,7 @@ const STAFF_OK: [&str; 15] = [
     "GET /slips/{no}",
     "GET /forms/kit",
     "GET /forms/status",
+    "GET /forms/checks",
 ];
 
 #[test]
@@ -294,6 +297,7 @@ fn staff_cookie_forbidden_everywhere_but_sales() {
         "GET /slips/{no}",
         "GET /forms/kit",
         "GET /forms/status",
+        "GET /forms/checks",
         "POST /slips",
     ] {
         let (m, p) = split(route);

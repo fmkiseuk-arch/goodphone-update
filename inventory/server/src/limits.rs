@@ -194,3 +194,6 @@ pub const FORMS_BG_MAX: u64 = 8_388_608;
 pub const FORMS_BG_FAIL_MS: i64 = 600_000;
 /// 미리 받기에서 한 장 받은 뒤 쉬는 시간(1초).
 pub const FORMS_BG_GAP_MS: u64 = 1_000;
+/// 장 확인 메모(글자 수) · 장 옮기기 한도(px, ±).
+pub const FORMS_MEMO_MAX: usize = 200;
+pub const FORMS_MOVE_MAX: i64 = 200;

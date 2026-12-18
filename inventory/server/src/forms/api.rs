@@ -2,9 +2,9 @@
 
 use super::{bg, kit, store};
 use crate::error::{ApiError, Code};
-use crate::events::FORMS_KIT;
+use crate::events::{FORMS_CHECK, FORMS_KIT};
 use crate::http::scope::{drain, ApiJson, ApiResult, Out};
-use crate::limits::{DRAIN_MAX, JSON_MAX};
+use crate::limits::{DRAIN_MAX, FORMS_MEMO_MAX, FORMS_MOVE_MAX, JSON_MAX};
 use crate::pc::gate::{pass, AdminWrite, OfficeWrite, SalesGet};
 use crate::pc::{input, record};
 use crate::sales::api::nosniff;
@@ -156,10 +156,15 @@ pub async fn status(_: SalesGet, State(st): State<St>) -> ApiResult {
         .map(|r| json!({"v": r.v, "at": r.at, "by": r.by_name, "docs": r.docs, "pages": r.pages}));
     let now = st.clock.now_ms();
     let (all, have, failed) = bg::counts(&st, &info, now);
+    let i2 = std::sync::Arc::clone(&info);
+    let (ok, fix, todo) = st
+        .db
+        .read(move |c| store::check_counts(c, &i2).map_err(ApiError::from))
+        .await?;
     Ok(Out(json!({
         "kit": kit,
         "bg": {"all": all, "have": have, "failed": failed, "fetching": st.forms.fetching.load(SeqCst)},
-        "checks": {"ok": 0, "fix": 0, "todo": info.pages},
+        "checks": {"ok": ok, "fix": fix, "todo": todo},
     })))
 }
 
@@ -196,4 +201,109 @@ pub async fn bg_get(
         ),
         Err(e) => nosniff(e.into_response()),
     }
+}
+
+// ---------- 장 확인(약속 1-8) ----------
+
+fn not_found() -> ApiError {
+    ApiError::of(Code::NotFound)
+}
+
+fn bad(field: &str) -> ApiError {
+    ApiError::of(Code::BadRequest).field(field)
+}
+
+/// 주소의 장 번호: `0` 또는 0으로 시작하지 않는 숫자 셋까지.
+fn page_no(s: &str) -> Option<usize> {
+    let digits = !s.is_empty() && s.len() <= 3 && s.bytes().all(|b| b.is_ascii_digit());
+    (digits && (s == "0" || !s.starts_with('0')))
+        .then(|| s.parse().ok())
+        .flatten()
+}
+
+/// 옮김 칸: 정수 −200~200.
+fn shift(m: &Map<String, Value>, field: &str) -> Result<i64, ApiError> {
+    m.get(field)
+        .and_then(Value::as_i64)
+        .filter(|n| (-FORMS_MOVE_MAX..=FORMS_MOVE_MAX).contains(n))
+        .ok_or_else(|| bad(field))
+}
+
+/// 메모: 글 200자까지(빈 글 돼요), 줄바꿈 말고는 제어 글자 없음.
+fn memo_of(m: &Map<String, Value>) -> Result<String, ApiError> {
+    m.get("memo")
+        .and_then(Value::as_str)
+        .filter(|s| {
+            s.chars().count() <= FORMS_MEMO_MAX && !s.chars().any(|c| c.is_control() && c != '\n')
+        })
+        .map(str::to_string)
+        .ok_or_else(|| bad("memo"))
+}
+
+/// `GET /pc/api/forms/checks`: 지금 위치표의 살아 있는 줄만.
+pub async fn checks_get(_: SalesGet, State(st): State<St>) -> ApiResult {
+    let info = need_kit(&st).await?;
+    let rows = st
+        .db
+        .read(move |c| store::checks_live(c, &info).map_err(ApiError::from))
+        .await?;
+    Ok(Out(json!({ "rows": rows })))
+}
+
+/// `PUT /pc/api/forms/checks/{doc}/{page}`: 몸 `{"fp","state","dx","dy","memo"}` → 1-8 한 줄. 기록은 바뀌었을 때만
+/// (메모 글은 넣지 않아요).
+pub async fn check_put(
+    g: Result<OfficeWrite, ApiError>,
+    State(st): State<St>,
+    Path((doc, page)): Path<(String, String)>,
+    body: Body,
+) -> ApiResult {
+    let (g, body) = pass(g, body).await?;
+    let v = ApiJson::read(body).await?;
+    let page = page_no(&page)
+        .filter(|_| kit::is_doc_key(&doc))
+        .ok_or_else(not_found)?;
+    let info = need_kit(&st).await?;
+    let want = info
+        .fps
+        .get(&doc)
+        .and_then(|fps| fps.get(page))
+        .cloned()
+        .ok_or_else(not_found)?;
+    let m = input::obj(&v)?;
+    input::only_fields(m, &["fp", "state", "dx", "dy", "memo"])?;
+    let fp = m
+        .get("fp")
+        .and_then(Value::as_str)
+        .ok_or_else(|| bad("fp"))?
+        .to_string();
+    let state = m
+        .get("state")
+        .and_then(Value::as_str)
+        .filter(|s| matches!(*s, "todo" | "ok" | "fix"))
+        .ok_or_else(|| bad("state"))?
+        .to_string();
+    let dx = shift(m, "dx")?;
+    let dy = shift(m, "dy")?;
+    let memo = memo_of(m)?;
+    if fp != want {
+        return Err(ApiError::of(Code::FormsStale));
+    }
+    let actor = g.s.actor();
+    let by = g.s.name.clone();
+    let now = st.clock.now_ms();
+    let page = page as i64;
+    let row = st
+        .db
+        .write(move |tx| {
+            let (row, changed) =
+                store::check_put(tx, &doc, page, &fp, &state, dx, dy, &memo, &by, now)?;
+            if changed {
+                let data = json!({"doc": doc, "page": page, "state": state, "dx": dx, "dy": dy});
+                record::record(tx, FORMS_CHECK, &actor, None, None, None, None, &data, now)?;
+            }
+            Ok(row)
+        })
+        .await?;
+    Ok(Out(row))
 }
