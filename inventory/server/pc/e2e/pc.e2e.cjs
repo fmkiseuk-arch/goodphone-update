@@ -1458,9 +1458,9 @@ async function main() {
     check((await sa.page.locator('#app .error').count()) === 0, '관리 값 화면에 오류 글이 보여요');
     await shot(sa.page, 'salesdata-admin', 1400);
 
-    step = '18-1. 390px 폰 너비: 관리자 탭 15개 모두 가로 밀림 없음 · [☰] 메뉴(화면 U1)';
-    // tabsFor('admin')의 id 15개(메뉴가 바뀌면 여기도 같이 고쳐요).
-    const ADMIN_TAB_IDS = ['today', 'consult', 'pending', 'confirmed', 'rejected', 'cost', 'stock', 'moves', 'stocktakes',
+    step = '18-1. 390px 폰 너비: 관리자 탭 16개 모두 가로 밀림 없음 · [☰] 메뉴(화면 U1)';
+    // tabsFor('admin')의 id 16개(메뉴가 바뀌면 여기도 같이 고쳐요).
+    const ADMIN_TAB_IDS = ['today', 'consult', 'slips', 'pending', 'confirmed', 'rejected', 'cost', 'stock', 'moves', 'stocktakes',
       'lookup', 'models', 'suppliers', 'salesdata', 'status', 'settings'];
     await sa.page.setViewportSize({ width: 390, height: 800 });
     const wideTabs = [];
@@ -1520,7 +1520,8 @@ async function main() {
     await staffWait.waitFor({ state: 'detached', timeout: 5_000 });
     await closeChecked(staffAdmin.context, staffAdmin.page, '직원 승인 관리자');
     await staff.page.getByRole('link', { name: '상담', exact: true }).waitFor({ timeout: APPROVE_MS });
-    check((await staff.page.locator('nav.tabs a').count()) === 1, '직원 탭이 하나가 아니에요');
+    check((await staff.page.locator('nav.tabs a').count()) === 2, '직원 탭이 [상담]·[내 접수] 둘이 아니에요');
+    check((await staff.page.locator('nav.tabs a[data-tab="myslips"]').textContent()) === '내 접수', '직원 [내 접수] 탭이 없어요');
     check((await staff.page.locator('header.top h1').textContent()) === '굳폰 상담', '직원 머리 제목이 굳폰 상담이 아니에요');
     await staff.page.waitForFunction(() => document.title === '굳폰 상담');
     // 화면 U2: 직원도 받기에서 바뀐 것을 봐요.
@@ -1531,6 +1532,9 @@ async function main() {
     await staff.page.goto(`${base}/pc/#stock`);
     await staff.page.locator('nav.tabs a.on[data-tab="consult"]').waitFor();
     check((await staff.page.locator('#app .error').count()) === 0, '직원이 #stock을 쳤을 때 오류 글이 보여요');
+    // 판매 ②: 직원은 개통실 [접수] 탭(#slips)을 열 수 없고 [상담]으로 가요.
+    await staff.page.goto(`${base}/pc/#slips`);
+    await staff.page.locator('nav.tabs a.on[data-tab="consult"]').waitFor();
     await closeChecked(staff.context, staff.page, '직원');
 
     step = '12-1. 개통실 거절 글 · 로그인 역할 기억 · 관리자 30분 로그아웃';

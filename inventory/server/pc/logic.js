@@ -111,7 +111,7 @@ export function retryText(seconds) {
 // (pending 확인 대기 · cost 원가 대기 · checks 할 일 · devices 기기 기다림).
 const MENU_OFFICE = [
   { group: null, items: [{ id: 'today', label: '오늘' }] },
-  { group: '판매', items: [{ id: 'consult', label: '상담' }] },
+  { group: '판매', items: [{ id: 'consult', label: '상담' }, { id: 'slips', label: '접수' }] },
   {
     group: '입고',
     items: [
@@ -145,9 +145,10 @@ const MENU_ADMIN_MORE = [
   { id: 'settings', label: '설정', badge: 'devices' },
 ];
 
-/** 역할마다 왼쪽 메뉴: 직원은 [상담] 하나(판매 ① 약속 3-7), 개통실은 묶음 다섯, 관리자는 [관리]에 둘 더. 늘 새 사본이에요. */
+/** 역할마다 왼쪽 메뉴: 직원은 [상담]·[내 접수](판매 ② 설계 5-4), 개통실은 묶음 다섯([판매]에 [접수]), 관리자는 [관리]에 둘 더.
+ *  늘 새 사본이에요. */
 export function menuFor(role) {
-  if (role === 'staff') return [{ group: null, items: [{ id: 'consult', label: '상담' }] }];
+  if (role === 'staff') return [{ group: null, items: [{ id: 'consult', label: '상담' }, { id: 'myslips', label: '내 접수' }] }];
   const menu = MENU_OFFICE.map(g => ({ group: g.group, items: g.items.map(i => ({ ...i })) }));
   if (role === 'admin') menu[menu.length - 1].items.push(...MENU_ADMIN_MORE.map(i => ({ ...i })));
   return menu;
