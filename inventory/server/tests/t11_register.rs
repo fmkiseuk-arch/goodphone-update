@@ -971,8 +971,10 @@ fn slow_door_does_not_hold_the_writer() {
     let kim = ts.login("김시험", "0420");
     let lee = ts.login("이시험", "1357");
     let sid = supplier(&ts);
-    ts.door
-        .set_delay(Some("today"), Some("이시험"), Duration::from_millis(1500));
+    // 느린 입구 답(3초)과 견줘요. 정해 둔 0.5초로 재면 느린 윈도우 CI(디버그 빌드·시험 여럿이 함께 돎)에서
+    // 붙잡히지 않았는데도 0.69초가 걸려 깨졌어요. 붙잡혔다면 김시험은 이시험의 답(3초)이 온 뒤에야 끝나요.
+    let slow_door = Duration::from_secs(3);
+    ts.door.set_delay(Some("today"), Some("이시험"), slow_door);
     let slow = ts.http().with_token(&lee);
     let body_a = batch(BATCH_1, sid, vec![unit_auto("0000001")]);
     let a = thread::spawn(move || slow.post(BATCHES, &body_a));
@@ -981,7 +983,8 @@ fn slow_door_does_not_hold_the_writer() {
     let r = post(&ts, &kim, &batch(BATCH_2, sid, vec![unit_auto("0000002")]));
     let took = started.elapsed();
     assert_eq!(r.status, 200, "{}", r.code());
-    assert!(took < Duration::from_millis(500), "{took:?}");
+    assert!(!a.is_finished(), "이시험 요청이 먼저 끝났어요: {took:?}");
+    assert!(took < slow_door / 2, "{took:?}");
     let ra = a.join().unwrap();
     assert_eq!(ra.status, 200, "{}", ra.code());
 }
