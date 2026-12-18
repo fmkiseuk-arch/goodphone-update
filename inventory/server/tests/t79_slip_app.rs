@@ -389,7 +389,8 @@ fn door_down_answers_wait() {
     assert_eq!(s["ledger"]["err"], "ledger_access");
     let (tries, gap): (i64, i64) = ts.read(|c| {
         c.query_row(
-            "SELECT tries, next_try_at - created_at FROM slips WHERE no = ?1",
+            "SELECT o.tries, o.next_try_at - s.created_at
+             FROM slips s JOIN slip_out o ON o.slip_id = s.slip_id WHERE s.no = ?1",
             [s["no"].as_str().unwrap()],
             |r| Ok((r.get(0)?, r.get(1)?)),
         )

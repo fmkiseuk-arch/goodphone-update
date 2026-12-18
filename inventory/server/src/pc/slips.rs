@@ -169,7 +169,8 @@ pub async fn resend(
                 return Err(ApiError::of(Code::BadState));
             }
             tx.execute(
-                "UPDATE slips SET next_try_at = ?1, updated_at = ?1 WHERE slip_id = ?2",
+                "INSERT INTO slip_out(slip_id, next_try_at) VALUES (?2, ?1)
+                 ON CONFLICT(slip_id) DO UPDATE SET next_try_at = excluded.next_try_at",
                 params![now, id],
             )?;
             let data = json!({ "no": no });
@@ -247,9 +248,9 @@ async fn ledger_status(st: &St) -> Result<Value, ApiError> {
             )?;
             let last_err: Option<String> = c
                 .query_row(
-                    "SELECT last_err FROM slips
-                     WHERE ledger_state = 'wait' AND deleted = 0 AND last_err IS NOT NULL
-                     ORDER BY updated_at DESC, slip_id DESC LIMIT 1",
+                    "SELECT o.last_err FROM slips s JOIN slip_out o ON o.slip_id = s.slip_id
+                     WHERE s.ledger_state = 'wait' AND s.deleted = 0 AND o.last_err IS NOT NULL
+                     ORDER BY s.slip_id DESC LIMIT 1",
                     [],
                     |r| r.get(0),
                 )

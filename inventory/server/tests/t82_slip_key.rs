@@ -117,7 +117,10 @@ fn escrow_mark(ts: &TestServer) -> Option<String> {
 fn states(ts: &TestServer) -> Vec<(String, Option<String>)> {
     ts.read(|c| {
         let mut s = c
-            .prepare("SELECT ledger_state, last_err FROM slips ORDER BY slip_id")
+            .prepare(
+                "SELECT s.ledger_state, o.last_err FROM slips s
+                 LEFT JOIN slip_out o ON o.slip_id = s.slip_id ORDER BY s.slip_id",
+            )
             .unwrap();
         s.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
             .unwrap()
@@ -295,10 +298,8 @@ fn restore_brings_key() {
     let adds = old.door.count("ledger_add");
     let ts2 = restore_on_new_pc(&old);
     assert_eq!(key_of(&ts2), key);
-    assert_eq!(
-        states(&ts2),
-        vec![("wait".to_string(), Some("ledger_busy".to_string()))]
-    );
+    // 다시 넣기 차례(slip_out)는 백업에 없어서 되살린 접수는 '실패 0번, 지금 보낼 때'예요
+    assert_eq!(states(&ts2), vec![("wait".to_string(), None)]);
     ts2.advance(MIN);
     ts2.tick();
     assert_eq!(states(&ts2), vec![("sent".to_string(), None)]);

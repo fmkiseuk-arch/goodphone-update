@@ -31,16 +31,22 @@ CREATE TABLE slips (                       -- 판매 접수 한 건(코드 이�
   ledger_row      INTEGER,
   ledger_at       INTEGER,
   ledger_missing  TEXT NOT NULL DEFAULT '[]',
-  tries           INTEGER NOT NULL DEFAULT 0,
-  next_try_at     INTEGER NOT NULL DEFAULT 0,
-  last_err        TEXT,                    -- 마지막 실패 코드만
-  alerted_at      INTEGER,                 -- 멈춤 알림을 보낸 때
   chg             INTEGER NOT NULL DEFAULT 0,
   deleted         INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX slips_serial ON slips(serial, created_at);
 CREATE INDEX slips_by ON slips(by_name, created_at);
-CREATE INDEX slips_due ON slips(ledger_state, next_try_at);
+CREATE INDEX slips_wait ON slips(ledger_state, created_at);
+
+-- 장부 다시 넣기 차례(바뀜 번호 없음: 10분 백업에 안 들어가고, 실패를 적어도 직원이 한 일로 세지 않아요).
+-- 줄이 없으면 '실패 0번, 지금 보낼 때'예요(되살린 뒤에도 그래요). 들어간 접수의 줄은 지워요.
+CREATE TABLE slip_out (
+  slip_id      INTEGER PRIMARY KEY,
+  tries        INTEGER NOT NULL DEFAULT 0,
+  next_try_at  INTEGER NOT NULL DEFAULT 0,
+  last_err     TEXT,                       -- 마지막 실패 코드만
+  alerted_at   INTEGER                     -- 멈춤 알림을 보낸 때
+);
 
 CREATE TABLE ledger_names (                -- 우리 값 → 장부 글(약속 1-4)
   kind        TEXT NOT NULL,

@@ -85,7 +85,10 @@ fn post(ts: &TestServer, tok: &str, serial: &str) -> String {
 fn slips(ts: &TestServer) -> Vec<(String, String, String, i64)> {
     ts.read(|c| {
         let mut s = c
-            .prepare("SELECT no, rid, ledger_state, tries FROM slips ORDER BY slip_id")
+            .prepare(
+                "SELECT s.no, s.rid, s.ledger_state, COALESCE(o.tries, 0) FROM slips s
+                 LEFT JOIN slip_out o ON o.slip_id = s.slip_id ORDER BY s.slip_id",
+            )
             .unwrap();
         s.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
             .unwrap()
@@ -218,6 +221,36 @@ fn one_failure_stops_the_round() {
     assert_eq!(adds(&ts), 4, "첫 실패에서 멈춰요");
     let tries: Vec<i64> = slips(&ts).iter().map(|s| s.3).collect();
     assert_eq!(tries, [2, 1, 1]);
+}
+
+/// 다시 넣기 실패·멈춤 알림 표시는 직원이 한 일로 세지 않아요: 바뀜 번호(10분 백업)와 쓰기 수(밤 업데이트의
+/// 조용함)가 그대로예요. 장부가 오래 끊겨 접수가 쌓여도 업데이트·백업이 밀리지 않게요(마지막 점검 1).
+#[test]
+fn retry_bookkeeping_is_not_a_staff_write() {
+    let (ts, tok) = server();
+    ts.door.ledger_fail("ledger_busy", 1000);
+    post(&ts, &tok, "4812325");
+    post(&ts, &tok, "4812326");
+    let chg = || {
+        ts.read(|c| {
+            c.query_row("SELECT chg FROM meta WHERE id = 1", [], |r| {
+                r.get::<_, i64>(0)
+            })
+            .unwrap()
+        })
+    };
+    let before = (chg(), ts.state.db.write_count());
+    for _ in 0..4 {
+        ts.advance(SEC * 600);
+        ts.tick();
+    }
+    assert!(adds(&ts) >= 6, "다시 넣기를 했어요");
+    assert_eq!(stuck_alerts(&ts), [Some(2)], "멈춤 알림도 했어요");
+    assert_eq!(
+        slips(&ts).iter().map(|s| s.3).sum::<i64>(),
+        i64::try_from(adds(&ts)).unwrap()
+    );
+    assert_eq!((chg(), ts.state.db.write_count()), before);
 }
 
 #[test]

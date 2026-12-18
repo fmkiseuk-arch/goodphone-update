@@ -5,7 +5,7 @@ use goodphone_server::testkit::TestServer;
 use rusqlite::Connection;
 
 /// 계획 A '정한 것'의 `slips` 칸 전부.
-const SLIP_COLS: [&str; 35] = [
+const SLIP_COLS: [&str; 31] = [
     "slip_id",
     "req",
     "no",
@@ -34,13 +34,9 @@ const SLIP_COLS: [&str; 35] = [
     "ledger_row",
     "ledger_at",
     "ledger_missing",
-    "tries",
-    "next_try_at",
-    "last_err",
-    "alerted_at",
     "chg",
     "deleted",
-    // 위 서른넷 + 처음 손댄 때(되살리기·목록 차례에 써요)
+    // 위 서른 + 처음 손댄 때(되살리기·목록 차례에 써요)
     "updated_at",
 ];
 
@@ -63,10 +59,10 @@ fn put_slip(c: &Connection, n: i64) -> rusqlite::Result<usize> {
     c.execute(
         "INSERT INTO slips(req, no, rid, kst_date, seq, created_at, updated_at, by_name, by_role,
                            seller, place_id, sk, car, typ, goods, serial, serial_later, usim_only,
-                           shown, secret, warn, ledger_state, ledger_missing, tries, next_try_at)
+                           shown, secret, warn, ledger_state, ledger_missing)
          VALUES (?1, ?2, ?3, '2026-12-18', ?4, 1000, 1000, '김시험', 'staff', '김시험', 1, '모바일',
                  'SK', '이동', 'SK 이동 · 시험폰', '1234567', 0, 0, '{}', x'01020304', '[]',
-                 'wait', '[]', 0, 1000)",
+                 'wait', '[]')",
         rusqlite::params![
             format!("00000000-0000-4000-8000-00000000000{n}"),
             format!("261218-000{n}"),
@@ -91,6 +87,12 @@ fn fresh_db_is_v5() {
             cols(c, "ledger_names"),
             ["kind", "ours", "ledger", "updated_at", "chg", "deleted"]
         );
+        // 다시 넣기 차례는 바뀜 번호가 없는 따로 표예요(마지막 점검 1)
+        assert_eq!(
+            cols(c, "slip_out"),
+            ["slip_id", "tries", "next_try_at", "last_err", "alerted_at"]
+        );
+        assert!(!schema::tracked().any(|t| t == "slip_out"));
     });
 }
 

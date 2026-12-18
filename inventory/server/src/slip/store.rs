@@ -127,9 +127,9 @@ pub fn insert(tx: &Transaction, s: &NewSlip, key: &[u8; 32]) -> Result<Saved, Ap
     tx.execute(
         "INSERT INTO slips(req, no, rid, kst_date, seq, created_at, updated_at, by_name, by_gen, by_role,
             device_id, seller, place_id, sk, car, typ, goods, serial, serial_later, usim_only, shown,
-            secret, warn, dup_of, ledger_state, next_try_at)
+            secret, warn, dup_of, ledger_state)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18,
-            ?19, ?20, ?21, ?22, ?23, 'wait', ?6)",
+            ?19, ?20, ?21, ?22, ?23, 'wait')",
         params![
             s.req,
             no,
@@ -177,8 +177,9 @@ pub fn view(c: &Connection, slip_id: i64, now: i64, with_first: bool) -> rusqlit
     c.query_row(
         "SELECT s.no, s.created_at, p.name, s.seller, s.by_name, s.shown, s.goods, s.serial,
                 s.serial_later, s.usim_only, s.ledger_state, s.ledger_row, s.ledger_at, s.ledger_missing,
-                s.last_err, s.warn, s.dup_of
+                o.last_err, s.warn, s.dup_of
          FROM slips s LEFT JOIN places p ON p.place_id = s.place_id
+              LEFT JOIN slip_out o ON o.slip_id = s.slip_id
          WHERE s.slip_id = ?1",
         [slip_id],
         |r| {

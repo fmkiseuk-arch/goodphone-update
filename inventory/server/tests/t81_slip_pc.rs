@@ -257,8 +257,12 @@ fn resend_failure_answers_wait() {
     assert_eq!(r["slip"]["ledger"]["state"], "wait");
     assert_eq!(r["slip"]["ledger"]["err"], "ledger_busy");
     let tries: i64 = ts.read(|c| {
-        c.query_row("SELECT tries FROM slips WHERE no = ?1", [&no], |r| r.get(0))
-            .unwrap()
+        c.query_row(
+            "SELECT o.tries FROM slips s JOIN slip_out o ON o.slip_id = s.slip_id WHERE s.no = ?1",
+            [&no],
+            |r| r.get(0),
+        )
+        .unwrap()
     });
     assert_eq!(tries, 2);
 }

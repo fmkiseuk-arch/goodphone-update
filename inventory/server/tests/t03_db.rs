@@ -447,6 +447,8 @@ fn every_table_except_local_ones_has_chg() {
             "sales_images",
             "sales_devinfo",
             "sales_devidx",
+            // 판매 ② 장부 다시 넣기 차례(마지막 점검 1: 실패를 적어도 직원이 한 일이 아니에요)
+            "slip_out",
         ]
         .contains(&table.as_str())
         {

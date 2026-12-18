@@ -100,10 +100,11 @@ async fn try_send(st: &St, slip_id: i64) -> Result<SendOut, ApiError> {
                     let missing = json!(added.missing);
                     let n = tx.execute(
                         "UPDATE slips SET ledger_state = 'sent', ledger_row = ?1, ledger_at = ?2,
-                            ledger_missing = ?3, last_err = NULL, updated_at = ?2
+                            ledger_missing = ?3, updated_at = ?2
                          WHERE slip_id = ?4 AND ledger_state = 'wait'",
                         params![added.row, now, missing.to_string(), slip_id],
                     )?;
+                    tx.execute("DELETE FROM slip_out WHERE slip_id = ?1", [slip_id])?;
                     if n == 1 {
                         let data = json!({"no": no, "row": added.row, "missing": missing});
                         events::append(
@@ -159,9 +160,9 @@ pub async fn tick(st: &St) -> Round {
         .db
         .read(move |c| {
             let mut s = c.prepare(
-                "SELECT slip_id FROM slips
-                 WHERE ledger_state = 'wait' AND deleted = 0 AND next_try_at <= ?1
-                 ORDER BY created_at, slip_id LIMIT ?2",
+                "SELECT s.slip_id FROM slips s LEFT JOIN slip_out o ON o.slip_id = s.slip_id
+                 WHERE s.ledger_state = 'wait' AND s.deleted = 0 AND COALESCE(o.next_try_at, 0) <= ?1
+                 ORDER BY s.created_at, s.slip_id LIMIT ?2",
             )?;
             let ids = s
                 .query_map(params![now, cap], |r| r.get::<_, i64>(0))?
@@ -199,9 +200,9 @@ pub async fn stuck_alert(st: &St) -> bool {
                 |r| r.get(0),
             )?;
             let mut s = c.prepare(
-                "SELECT slip_id FROM slips
-                 WHERE ledger_state = 'wait' AND deleted = 0 AND created_at <= ?1
-                   AND alerted_at IS NULL",
+                "SELECT s.slip_id FROM slips s LEFT JOIN slip_out o ON o.slip_id = s.slip_id
+                 WHERE s.ledger_state = 'wait' AND s.deleted = 0 AND s.created_at <= ?1
+                   AND o.alerted_at IS NULL",
             )?;
             let fresh = s
                 .query_map([since], |r| r.get::<_, i64>(0))?
@@ -222,8 +223,9 @@ pub async fn stuck_alert(st: &St) -> bool {
                 .db
                 .write(move |tx| {
                     let mut s = tx.prepare(
-                        "UPDATE slips SET alerted_at = ?1, updated_at = ?1
-                         WHERE slip_id = ?2 AND alerted_at IS NULL",
+                        "INSERT INTO slip_out(slip_id, alerted_at) VALUES (?2, ?1)
+                         ON CONFLICT(slip_id) DO UPDATE SET alerted_at = excluded.alerted_at
+                         WHERE alerted_at IS NULL",
                     )?;
                     for slip_id in &fresh {
                         s.execute(params![at, slip_id])?;
@@ -268,7 +270,8 @@ async fn failed(st: &St, slip_id: i64, no: &str, code: &str) -> Result<(), ApiEr
         .write(move |tx| {
             let tries: Option<i64> = tx
                 .query_row(
-                    "SELECT tries FROM slips WHERE slip_id = ?1 AND ledger_state = 'wait'",
+                    "SELECT COALESCE(o.tries, 0) FROM slips s LEFT JOIN slip_out o ON o.slip_id = s.slip_id
+                     WHERE s.slip_id = ?1 AND s.ledger_state = 'wait'",
                     [slip_id],
                     |r| r.get(0),
                 )
@@ -276,9 +279,10 @@ async fn failed(st: &St, slip_id: i64, no: &str, code: &str) -> Result<(), ApiEr
             if let Some(tries) = tries {
                 let n = tries + 1;
                 tx.execute(
-                    "UPDATE slips SET tries = ?1, next_try_at = ?2, last_err = ?3, updated_at = ?4
-                     WHERE slip_id = ?5",
-                    params![n, now + retry_gap(n, &err), err, now, slip_id],
+                    "INSERT INTO slip_out(slip_id, tries, next_try_at, last_err) VALUES (?4, ?1, ?2, ?3)
+                     ON CONFLICT(slip_id) DO UPDATE SET tries = excluded.tries,
+                        next_try_at = excluded.next_try_at, last_err = excluded.last_err",
+                    params![n, now + retry_gap(n, &err), err, slip_id],
                 )?;
             }
             Ok(())
