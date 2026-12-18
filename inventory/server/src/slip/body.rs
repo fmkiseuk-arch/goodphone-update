@@ -425,7 +425,7 @@ fn form_ok(v: &Value) -> bool {
         && m["card_info"].as_str().is_some_and(form_text_ok)
 }
 
-/// `vals`·`n`: 값 열쇠 `^[A-Za-z][A-Za-z0-9]{0,15}$`, 손님 열쇠 막기, 값은 200자까지 글.
+/// `vals`·`n`: 값 열쇠 `^[A-Za-z][A-Za-z0-9_]{0,15}$`, 손님 열쇠 막기, 값은 200자까지 글.
 fn texts_ok(v: &Value, max: usize) -> bool {
     v.as_object().is_some_and(|o| {
         o.len() <= max
@@ -434,11 +434,12 @@ fn texts_ok(v: &Value, max: usize) -> bool {
     })
 }
 
+/// 값 표·이름 열쇠: 영문으로 시작하고 영문·숫자·밑줄 16자까지(위치표 칸 이름 `model_serial`).
 fn val_key(k: &str) -> bool {
     let b = k.as_bytes();
     (1..=16).contains(&b.len())
         && b[0].is_ascii_alphabetic()
-        && b.iter().all(|c| c.is_ascii_alphanumeric())
+        && b.iter().all(|c| c.is_ascii_alphanumeric() || *c == b'_')
 }
 
 fn check_key(k: &str) -> bool {

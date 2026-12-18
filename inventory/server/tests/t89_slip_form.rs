@@ -308,3 +308,19 @@ fn form_not_in_ledger_row() {
     assert!(events.iter().all(|d| !d.contains(MARK)), "기록에도 없어요");
     assert!(ts.log.lines().iter().all(|l| !l.contains(MARK)));
 }
+
+/// 위치표의 칸 이름 `model_serial`처럼 밑줄이 든 값 열쇠는 돼요(첫 글자는 영문, 16자까지).
+#[test]
+fn vals_key_underscore_ok() {
+    let ts = server();
+    let kim = staff(&ts, KIM.0);
+    let mut f = form();
+    f["vals"]["model_serial"] = json!("SM-X000 / AB12");
+    let no = no_of(&post(&kim, &with_form("4812409", f.clone())));
+    assert_eq!(ok(&form_of(&kim, &no))["form"], f);
+    for key in ["_model", "model-serial", "a_b_c_d_e_f_g_h_i"] {
+        let mut f = form();
+        f["vals"][key] = json!("x");
+        bad_form(&kim.post("/pc/api/slips", &with_form("4812410", f)), key);
+    }
+}
