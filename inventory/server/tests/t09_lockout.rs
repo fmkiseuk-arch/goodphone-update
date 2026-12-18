@@ -908,6 +908,9 @@ fn me_does_not_cut_on_a_remembered_answer() {
     login_pending(&ts, INSTALL_B, "김시험", "9999");
 
     // 10분 안의 기억한 답은 세대 값이 달라도 끊지 않아요(입구에 방금 물은 답이 아니에요).
+    // 대기표 로그인은 뒤에서 device_wait 알림을 보내요. 그 답이 시계를 옮긴 뒤에 오면 서버 시계가 옮기기 전
+    // 시각으로 잡혀 기억한 답을 방금 물은 답으로 보니, 알림이 끝나기를 기다린 뒤에 옮겨요(`advance`와 같은 까닭).
+    ts.settle_alerts();
     ts.clock.set(T0 + 5 * MIN);
     let r = me(&ts, &old);
     assert_eq!(r.status, 200, "{}", r.code());
