@@ -96,7 +96,7 @@ pub fn is_doc_key(s: &str) -> bool {
 }
 
 /// 판 `v`: `[0-9A-Za-z._-]` 1자 이상(길이는 따로 봐요).
-fn is_v(s: &str) -> bool {
+pub fn is_v(s: &str) -> bool {
     !s.is_empty()
         && s.bytes()
             .all(|c| c.is_ascii_alphanumeric() || c == b'.' || c == b'_' || c == b'-')

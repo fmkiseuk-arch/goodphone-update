@@ -33,6 +33,8 @@ pub struct NewSlip {
     pub plain: Vec<u8>,
     pub warn: String,
     pub dup_of: Option<String>,
+    /// 인쇄 값(약속 1-7, 다시 쓴 JSON 글). 손님 값은 들어 있지 않아요.
+    pub form: Option<String>,
 }
 
 /// 저장한 접수의 번호들.
@@ -61,6 +63,16 @@ pub fn by_req(c: &Connection, req: &str) -> rusqlite::Result<Option<(i64, String
 pub fn by_no(c: &Connection, no: &str) -> rusqlite::Result<Option<(i64, String)>> {
     c.query_row(
         "SELECT slip_id, by_name FROM slips WHERE no = ?1 AND deleted = 0",
+        [no],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )
+    .optional()
+}
+
+/// 그 접수번호의 (누른 사람, 인쇄 값 글). 접수가 없으면 `None`.
+pub fn form_of(c: &Connection, no: &str) -> rusqlite::Result<Option<(String, Option<String>)>> {
+    c.query_row(
+        "SELECT by_name, form FROM slips WHERE no = ?1 AND deleted = 0",
         [no],
         |r| Ok((r.get(0)?, r.get(1)?)),
     )
@@ -127,9 +139,9 @@ pub fn insert(tx: &Transaction, s: &NewSlip, key: &[u8; 32]) -> Result<Saved, Ap
     tx.execute(
         "INSERT INTO slips(req, no, rid, kst_date, seq, created_at, updated_at, by_name, by_gen, by_role,
             device_id, seller, place_id, sk, car, typ, goods, serial, serial_later, usim_only, shown,
-            secret, warn, dup_of, ledger_state)
+            secret, warn, dup_of, form, ledger_state)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18,
-            ?19, ?20, ?21, ?22, ?23, 'wait')",
+            ?19, ?20, ?21, ?22, ?23, ?24, 'wait')",
         params![
             s.req,
             no,
@@ -154,6 +166,7 @@ pub fn insert(tx: &Transaction, s: &NewSlip, key: &[u8; 32]) -> Result<Saved, Ap
             secret,
             s.warn,
             s.dup_of,
+            s.form,
         ],
     )?;
     Ok(Saved {
@@ -177,7 +190,7 @@ pub fn view(c: &Connection, slip_id: i64, now: i64, with_first: bool) -> rusqlit
     c.query_row(
         "SELECT s.no, s.created_at, p.name, s.seller, s.by_name, s.shown, s.goods, s.serial,
                 s.serial_later, s.usim_only, s.ledger_state, s.ledger_row, s.ledger_at, s.ledger_missing,
-                o.last_err, s.warn, s.dup_of
+                o.last_err, s.warn, s.dup_of, s.form IS NOT NULL
          FROM slips s LEFT JOIN places p ON p.place_id = s.place_id
               LEFT JOIN slip_out o ON o.slip_id = s.slip_id
          WHERE s.slip_id = ?1",
@@ -213,6 +226,7 @@ pub fn view(c: &Connection, slip_id: i64, now: i64, with_first: bool) -> rusqlit
                 },
                 "warn": parse(&r.get::<_, String>(15)?),
                 "dup_of": r.get::<_, Option<String>>(16)?,
+                "form": r.get::<_, bool>(17)?,
             });
             if with_first {
                 v["first"] = shown.get("first").cloned().unwrap_or_else(|| json!([]));

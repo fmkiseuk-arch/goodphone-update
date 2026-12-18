@@ -8,7 +8,7 @@ use goodphone_server::pc;
 use goodphone_server::testkit::{body, seed, Http, Resp, TestServer};
 use serde_json::{json, Value};
 
-const ROUTES: [&str; 93] = [
+const ROUTES: [&str; 94] = [
     "POST /login",
     "POST /login/wait",
     "POST /logout",
@@ -92,6 +92,7 @@ const ROUTES: [&str; 93] = [
     "GET /slips/serial",
     "GET /slips/lists",
     "GET /slips/{no}",
+    "GET /slips/{no}/form",
     "GET /slips",
     "POST /slips/{no}/resend",
     "GET /ledger",
@@ -253,12 +254,12 @@ fn every_pc_route_guards_in_order() {
             checked += 1;
         }
     }
-    assert_eq!(checked, 2 * 34);
+    assert_eq!(checked, 2 * 35);
 }
 
 /// 직원 세션이 되는 주소(약속 3-1·4-2): 세션·나가기·로그인 둘과 판매 읽기 넷(바뀐 것은 화면 U2), 판매 ② 접수
-/// 다섯(약속 3장), 판매 ③ 서식지 읽기 넷.
-const STAFF_OK: [&str; 17] = [
+/// 다섯(약속 3장), 판매 ③ 서식지 읽기 넷과 다시 인쇄 값.
+const STAFF_OK: [&str; 18] = [
     "POST /login",
     "POST /login/wait",
     "POST /logout",
@@ -272,6 +273,7 @@ const STAFF_OK: [&str; 17] = [
     "GET /slips/serial",
     "GET /slips/lists",
     "GET /slips/{no}",
+    "GET /slips/{no}/form",
     "GET /forms/kit",
     "GET /forms/status",
     "GET /forms/checks",
@@ -299,6 +301,7 @@ fn staff_cookie_forbidden_everywhere_but_sales() {
         "GET /slips/serial",
         "GET /slips/lists",
         "GET /slips/{no}",
+        "GET /slips/{no}/form",
         "GET /forms/kit",
         "GET /forms/status",
         "GET /forms/checks",

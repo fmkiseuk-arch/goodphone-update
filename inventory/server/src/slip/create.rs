@@ -124,6 +124,7 @@ pub async fn create(st: &St, who: &Who, v: Value) -> Result<Value, ApiError> {
                 plain: plain.to_string().into_bytes(),
                 warn: json!(built.warn).to_string(),
                 dup_of: dup_of.clone(),
+                form: b.form.clone(),
             };
             let saved = store::insert(tx, &new, &key)?;
             let data =

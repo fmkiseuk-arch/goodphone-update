@@ -3,6 +3,10 @@
 
 use crate::error::{ApiError, Code};
 use crate::intake::body::uuid;
+use crate::limits::{
+    FORMS_FORM_C_MAX, FORMS_FORM_DOCS_MAX, FORMS_FORM_MAX, FORMS_FORM_N_MAX, FORMS_FORM_TEXT_MAX,
+    FORMS_FORM_VALS_MAX, FORMS_V_MAX,
+};
 use serde_json::{Map, Value};
 
 /// 금액 칸의 가장 큰 값(원).
@@ -105,6 +109,8 @@ pub struct SlipBody {
     pub deal: Deal,
     pub as_who: Option<AsWho>,
     pub dup_ok: bool,
+    /// 인쇄 값(약속 1-7)을 다시 쓴 JSON 글. 없으면 다시 인쇄할 값이 없는 접수예요.
+    pub form: Option<String>,
 }
 
 /// 손님 구분.
@@ -348,7 +354,7 @@ fn read_as(v: Option<&Value>) -> Result<Option<AsWho>, ApiError> {
 /// 몸 읽기(약속 1-1의 1번): 모양·모르는 칸·종류·제어 글자·길이·금액 범위. 틀리면 `bad_request` + `field`.
 pub fn parse(v: &Value) -> Result<SlipBody, ApiError> {
     let top = Obj::of(Some(v), "")?;
-    top.only(&["req", "sale", "cust", "deal", "as", "dup_ok"])?;
+    top.only(&["req", "sale", "cust", "deal", "as", "dup_ok", "form"])?;
     let req = uuid(v.get("req"), "req")?;
     Ok(SlipBody {
         req,
@@ -357,7 +363,124 @@ pub fn parse(v: &Value) -> Result<SlipBody, ApiError> {
         deal: read_deal(v.get("deal"))?,
         as_who: read_as(v.get("as"))?,
         dup_ok: top.flag("dup_ok")?,
+        form: read_form(v.get("form"))?,
     })
+}
+
+/// 인쇄 값의 열쇠(약속 1-7). 아홉 개 모두 있어야 해요.
+const FORM_KEYS: [&str; 9] = [
+    "kit_v",
+    "docs",
+    "age",
+    "store_on",
+    "date",
+    "vals",
+    "c",
+    "n",
+    "card_info",
+];
+/// 손님 값으로 보이는 열쇠의 앞(대소문자 무시).
+const FORM_CUST: [&str; 6] = ["name", "phone", "rrn", "addr", "cust", "agent"];
+
+/// 인쇄 값 읽기(약속 1-7·0-2). 틀리면 무엇이든 400 `bad_request` `field: "form"`.
+/// 맞으면 다시 쓴 JSON 글(열쇠는 차례대로)을 돌려줘요.
+pub fn read_form(v: Option<&Value>) -> Result<Option<String>, ApiError> {
+    let v = match v {
+        None | Some(Value::Null) => return Ok(None),
+        Some(v) => v,
+    };
+    if !form_ok(v) {
+        return Err(bad("form"));
+    }
+    let text = serde_json::to_string(v).map_err(|_| bad("form"))?;
+    if text.len() > FORMS_FORM_MAX {
+        return Err(bad("form"));
+    }
+    Ok(Some(text))
+}
+
+fn form_ok(v: &Value) -> bool {
+    let Some(m) = v.as_object() else { return false };
+    if m.len() != FORM_KEYS.len() || !FORM_KEYS.iter().all(|k| m.contains_key(*k)) {
+        return false;
+    }
+    let kit_v = m["kit_v"].as_str().unwrap_or("");
+    let docs_ok = m["docs"].as_array().is_some_and(|d| {
+        (1..=FORMS_FORM_DOCS_MAX).contains(&d.len())
+            && d.iter()
+                .all(|k| k.as_str().is_some_and(crate::forms::kit::is_doc_key))
+    });
+    let c_ok = m["c"].as_object().is_some_and(|c| {
+        c.len() <= FORMS_FORM_C_MAX && c.iter().all(|(k, v)| check_key(k) && v.is_boolean())
+    });
+    kit_v.len() <= FORMS_V_MAX
+        && crate::forms::kit::is_v(kit_v)
+        && docs_ok
+        && matches!(m["age"].as_str(), Some("성인" | "청소년"))
+        && m["store_on"].is_boolean()
+        && m["date"].as_str().is_some_and(ymd_ok)
+        && texts_ok(&m["vals"], FORMS_FORM_VALS_MAX)
+        && c_ok
+        && texts_ok(&m["n"], FORMS_FORM_N_MAX)
+        && m["card_info"].as_str().is_some_and(form_text_ok)
+}
+
+/// `vals`·`n`: 값 열쇠 `^[A-Za-z][A-Za-z0-9]{0,15}$`, 손님 열쇠 막기, 값은 200자까지 글.
+fn texts_ok(v: &Value, max: usize) -> bool {
+    v.as_object().is_some_and(|o| {
+        o.len() <= max
+            && o.iter()
+                .all(|(k, v)| val_key(k) && !cust_key(k) && v.as_str().is_some_and(form_text_ok))
+    })
+}
+
+fn val_key(k: &str) -> bool {
+    let b = k.as_bytes();
+    (1..=16).contains(&b.len())
+        && b[0].is_ascii_alphabetic()
+        && b.iter().all(|c| c.is_ascii_alphanumeric())
+}
+
+fn check_key(k: &str) -> bool {
+    (1..=16).contains(&k.len()) && k.bytes().all(|c| c.is_ascii_alphanumeric())
+}
+
+fn cust_key(k: &str) -> bool {
+    let low = k.to_ascii_lowercase();
+    FORM_CUST.iter().any(|p| low.starts_with(p))
+}
+
+/// 값 글: 200자까지, 줄바꿈 말고 제어 글자는 안 돼요.
+fn form_text_ok(s: &str) -> bool {
+    s.chars().count() <= FORMS_FORM_TEXT_MAX
+        && !s
+            .chars()
+            .any(|c| c != '\n' && ((c as u32) < 0x20 || c == '\u{7f}'))
+}
+
+/// `YYYY-MM-DD`이고 있는 날.
+fn ymd_ok(s: &str) -> bool {
+    let b = s.as_bytes();
+    if b.len() != 10 || b[4] != b'-' || b[7] != b'-' {
+        return false;
+    }
+    let num = |r: std::ops::Range<usize>| -> Option<u32> {
+        let t = &s[r];
+        t.bytes()
+            .all(|c| c.is_ascii_digit())
+            .then(|| t.parse().ok())?
+    };
+    let (Some(y), Some(m), Some(d)) = (num(0..4), num(5..7), num(8..10)) else {
+        return false;
+    };
+    let days = match m {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 if leap(y) => 29,
+        2 => 28,
+        _ => return false,
+    };
+    y >= 2000 && (1..=days).contains(&d)
 }
 
 /// 하이픈·빈칸을 뺀 숫자들(숫자 말고 다른 글자가 있으면 `None`).

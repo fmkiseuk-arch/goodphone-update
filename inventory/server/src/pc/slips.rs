@@ -89,6 +89,11 @@ pub async fn one(g: SalesGet, State(st): State<St>, Path(no): Path<String>) -> A
     Ok(Out(api::one(&st, &who(&g.s), no).await?))
 }
 
+/// `GET /pc/api/slips/{no}/form`: 다시 인쇄 값(판매 ③). 직원은 자기가 누른 접수만이에요.
+pub async fn form(g: SalesGet, State(st): State<St>, Path(no): Path<String>) -> ApiResult {
+    Ok(Out(api::form(&st, &who(&g.s), no).await?))
+}
+
 /// `GET /pc/api/slips?days=&store=`(개통실·관리자): 모든 매장(또는 그 위치)의 접수. 차례는 멈춤 → 넣는 중 →
 /// 빠진 칸이나 경고가 있는 것 → 나머지, 그 안에서는 새것 먼저. 500줄까지.
 pub async fn list(_: OfficeGet, State(st): State<St>, q: Q) -> ApiResult {

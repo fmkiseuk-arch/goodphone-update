@@ -182,3 +182,22 @@ pub async fn one(st: &St, who: &Who, no: String) -> Result<Value, ApiError> {
         })
         .await
 }
+
+/// 다시 인쇄 값(판매 ③ 약속 2장 `GET slips/{no}/form`): 직원은 자기가 누른 것만(아니면 404),
+/// 개통실·관리자는 모두. 인쇄 값이 없으면 404 `forms_no_form`.
+pub async fn form(st: &St, who: &Who, no: String) -> Result<Value, ApiError> {
+    let office = who.office();
+    let name = who.name.clone();
+    st.db
+        .read(move |c| {
+            let found = store::form_of(c, &no)?.filter(|(by, _)| office || *by == name);
+            let Some((_, form)) = found else {
+                return Err(ApiError::of(Code::NotFound));
+            };
+            let form = form.ok_or_else(|| ApiError::of(Code::FormsNoForm))?;
+            let form: Value =
+                serde_json::from_str(&form).map_err(|_| ApiError::of(Code::FormsNoForm))?;
+            Ok(json!({ "form": form }))
+        })
+        .await
+}

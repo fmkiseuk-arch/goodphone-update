@@ -200,3 +200,15 @@ pub const FORMS_MOVE_MAX: i64 = 200;
 /// 서식지 설정 글: 매장·대리점 서식지 이름 40자, 매장 전화 20자(판매 ③ 약속 0-2).
 pub const FORMS_CONF_NAME_MAX: usize = 40;
 pub const FORMS_CONF_PHONE_MAX: usize = 20;
+/// 접수 몸의 인쇄 값 `form`(약속 1-7): 다시 쓴 JSON 글 8KB.
+pub const FORMS_FORM_MAX: usize = 8_192;
+/// `form.docs`의 서식 수.
+pub const FORMS_FORM_DOCS_MAX: usize = 40;
+/// `form.vals`의 값 열쇠 수.
+pub const FORMS_FORM_VALS_MAX: usize = 200;
+/// `form.c`의 체크 열쇠 수.
+pub const FORMS_FORM_C_MAX: usize = 100;
+/// `form.n`의 이름 열쇠 수.
+pub const FORMS_FORM_N_MAX: usize = 20;
+/// `form`의 값 글(`vals`·`n`·`card_info`) 길이.
+pub const FORMS_FORM_TEXT_MAX: usize = 200;
