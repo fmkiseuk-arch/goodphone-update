@@ -127,3 +127,28 @@ pub const SALES_STOP_AFTER: u32 = 5;
 pub const SALES_SINCE: &str = "2024-06-01";
 /// 관리 값 목록 하나의 줄 수 한도.
 pub const SALES_ROWS_MAX: usize = 5000;
+
+// ---- 판매 ② 접수(약속 0-2·0-3) ----
+
+/// 접수 몸 크기 한도(32KB).
+pub const SLIP_BODY_MAX: usize = 32_768;
+/// 접수 답이 첫 장부 넣기를 기다리는 시간(6초).
+pub const SLIP_WAIT_MS: u64 = 6_000;
+/// 같은 일련번호 접수를 막는 날 수.
+pub const SLIP_DUP_DAYS: i64 = 30;
+/// [내 접수]가 보여 주는 날 수(오늘 포함).
+pub const SLIP_MINE_DAYS: i64 = 7;
+/// 장부 넣기를 다시 하는 첫 간격(30초). n번째 실패 뒤 `min(30초 × 2^(n−1), 10분)`.
+pub const LEDGER_RETRY_MIN_MS: i64 = 30_000;
+/// 장부 넣기를 다시 하는 가장 긴 간격(10분). 장부 연결·모양 거절도 이 간격이에요.
+pub const LEDGER_RETRY_MAX_MS: i64 = 600_000;
+/// 뒤의 일 시계 한 번에 보내는 접수 수.
+pub const LEDGER_PER_TICK: usize = 5;
+/// 이만큼 지나도 안 들어간 접수는 '못 넣음'(10분).
+pub const LEDGER_STUCK_MS: i64 = 600_000;
+/// 장부 목록을 매일 받는 KST 시각(09:30 = 570분).
+pub const LEDGER_LISTS_AT_KST_MIN: i64 = 570;
+/// 장부 이름표 한 종류의 줄 수 한도.
+pub const LEDGER_NAMES_MAX: usize = 5000;
+/// 장부 이름표 한 칸 글의 길이 한도.
+pub const LEDGER_NAME_LEN: usize = 100;
