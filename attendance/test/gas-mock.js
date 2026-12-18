@@ -339,7 +339,7 @@ function createGas({ now, file = process.env.GAS_FILE || path.join(__dirname, '.
   // 돌려줄 g를 먼저 만들어 둬요. 잠금을 얻으면 g.lockHeld = true이고 g.onLock()을 불러요(releaseLock이면 false).
   // g.cacheTtl: 캐시 칸 → put의 셋째 값(초)
   // g.serviceUrl: ScriptApp.getService().getUrl()이 돌려주는 웹 앱 주소(기본 /exec)
-  const api = { calls, lockHeld: false, onLock: null, cacheTtl: new Map(), serviceUrl: 'https://script.google.com/macros/s/TEST/exec' };
+  const api = { calls, lockHeld: false, onLock: null, onFlush: null, cacheTtl: new Map(), serviceUrl: 'https://script.google.com/macros/s/TEST/exec' };
   const lockGot = () => { api.lockHeld = true; if (api.onLock) api.onLock(); };
   const sheets = [];
   const book = {
@@ -496,7 +496,8 @@ function createGas({ now, file = process.env.GAS_FILE || path.join(__dirname, '.
       getActive: () => { calls.book++; return book; },
       openById: (id) => { calls.book++; openedIds.push(id); if (others.has(id)) return others.get(id); if (id && id !== 'TEST' && ctx.SHEET_ID !== id && /^[A-Za-z0-9_-]{20,}$/.test(id)) throw new Error('Requested entity was not found.'); return book; },
       getUi: () => { throw new Error('Cannot call SpreadsheetApp.getUi() from this context.'); },
-      flush: () => {},
+      // g.onFlush에 함수를 넣으면 flush 때 불러요(다른 사람이 그 사이 줄을 옮긴 것 흉내)
+      flush: () => { if (api.onFlush) api.onFlush(); },
       BorderStyle: { SOLID: 'SOLID', SOLID_MEDIUM: 'SOLID_MEDIUM', SOLID_THICK: 'SOLID_THICK' },
       ProtectionType: { SHEET: 'SHEET', RANGE: 'RANGE' },
       CopyPasteType: { PASTE_FORMAT: 'PASTE_FORMAT', PASTE_NORMAL: 'PASTE_NORMAL' },

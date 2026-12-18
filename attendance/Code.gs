@@ -6715,6 +6715,7 @@ var INV_OPS_ = {
   update_part: { fn: invOpUpdatePart_ },
   probe: { fn: invOpProbe_ },
   ledger_set: { fn: invOpLedgerSet_ },
+  ledger_add: { fn: invOpLedgerAdd_ },
 };
 
 /** 봉투를 차례로 보고 기능을 불러요 → 답 객체(now 없이). 실패는 invErr_로 던져요. */
@@ -7692,11 +7693,17 @@ function invLedgerRids_(sh) {
   return sh.getRange(2, INV_LEDGER_.ridCol, last - 1, 1).getValues().map(function (r) { return String(r[0]); });
 }
 
-/** 연결된 장부(속성 inv:ledger)를 열어요 → {sh, heads}. 연결이 없으면 ledger_unset, 꼭 칸이 없으면 ledger_shape. */
-function invLedgerOpen_(c) {
+/** 연결 속성 inv:ledger → {book, tab}. 없거나 모양이 틀리면 ledger_unset. */
+function invLedgerConf_(c) {
   var set = null;
   try { set = JSON.parse(c.all[INV_.ledger]); } catch (err) { set = null; }
   if (!set || typeof set.book !== 'string' || typeof set.tab !== 'string') throw invErr_('ledger_unset');
+  return set;
+}
+
+/** 연결된 장부(속성 inv:ledger)를 열어요 → {sh, heads}. 연결이 없으면 ledger_unset, 꼭 칸이 없으면 ledger_shape. */
+function invLedgerOpen_(c) {
+  var set = invLedgerConf_(c);
   var sh = invLedgerSheet_(set.book, set.tab).sh, heads = invLedgerHeads_(sh);
   invLedgerNeed_(heads);
   return { sh: sh, heads: heads };
@@ -7721,6 +7728,98 @@ function invOpLedgerSet_(c) {
     cols: heads.names.length,
     missing: INV_LEDGER_.cols.filter(function (n) { return INV_LEDGER_.need.indexOf(n) < 0 && !invLedgerCol_(heads, n); }),
   };
+}
+
+/** ledger_add 값 하나가 약속 0-1의 세 모양(글 · 0~99,999,999 정수 · {date: 'YYYY-MM-DD'})인지. */
+function invLedgerVal_(v) {
+  if (typeof v === 'string') return true;
+  if (typeof v === 'number') return Math.floor(v) === v && v >= 0 && v <= 99999999;
+  if (!v || typeof v !== 'object' || Array.isArray(v) || Object.keys(v).length !== 1 || typeof v.date !== 'string') return false;
+  var m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(v.date);
+  return !!m && Number(m[2]) >= 1 && Number(m[2]) <= 12 && Number(m[3]) >= 1 && Number(m[3]) <= 31;
+}
+
+/** 장부 칸에 쓸 값: 글이 =·+·-·@로 시작하면 앞에 '를 붙여 글로 남기고(시트가 식으로 읽지 않게), 날짜는 한국 그날 0시 Date. */
+function invLedgerCell_(v) {
+  if (typeof v === 'string') return /^[=+\-@]/.test(v) ? "'" + v : v;
+  if (typeof v === 'number') return v;
+  var p = v.date.split('-');
+  return new Date(Date.UTC(Number(p[0]), Number(p[1]) - 1, Number(p[2])) - 9 * 3600 * 1000);
+}
+
+/**
+ * 넣기 한 번(약속 4-2 ④~⑦): B칸에 rid가 있으면 already. 없으면 B칸이 찬 마지막 줄 다음 줄에(표 끝이면 줄을 더하고, 식이 없는 새 줄이면 위 줄의
+ * 서식·식을 복사) 식이 없는 칸만 써요. 쓴 뒤 다시 읽어 그 rid의 줄 번호로 답해요. 어디에도 없으면 null(부르는 쪽이 한 번 더 해요).
+ */
+function invLedgerPut_(sh, heads, rid, row) {
+  var rids = invLedgerRids_(sh), last = 1, i;
+  for (i = 0; i < rids.length; i++) {
+    if (rids[i] === rid) return { row: i + 2, missing: [], already: true };
+    if (rids[i] !== '') last = i + 2;
+  }
+  var to = last + 1, width = Math.max(heads.names.length, INV_LEDGER_.ridCol);
+  if (to > sh.getMaxRows()) sh.insertRowsAfter(sh.getMaxRows(), 1);
+  var any = function (list) { return list.some(function (f) { return f !== ''; }); };
+  var tf = sh.getRange(to, 1, 1, width).getFormulasR1C1()[0];
+  if (!any(tf) && last >= 2) {
+    var lf = sh.getRange(last, 1, 1, width).getFormulasR1C1()[0];
+    if (any(lf)) {
+      sh.getRange(last, 1, 1, width).copyTo(sh.getRange(to, 1, 1, width), SpreadsheetApp.CopyPasteType.PASTE_FORMAT, false);
+      lf.forEach(function (f, j) { if (f !== '') sh.getRange(to, j + 1).setFormulaR1C1(f); });
+      tf = lf;
+    }
+  }
+  // 쓸 칸: 칸 번호 → 값. 머리글에 없는 이름은 missing, 식이 있는 칸과 B칸(줄 번호)에는 이름 값을 쓰지 않아요
+  var put = {}, missing = [];
+  Object.keys(row).forEach(function (n) {
+    if (row[n] === '') return;
+    var k = invLedgerCol_(heads, n);
+    if (!k) missing.push(n);
+    else if (k !== INV_LEDGER_.ridCol && !tf[k - 1]) put[k] = row[n];
+  });
+  put[INV_LEDGER_.ridCol] = rid;
+  var cols = Object.keys(put).map(Number).sort(function (a, b) { return a - b; });
+  for (i = 0; i < cols.length;) {
+    var j = i;
+    while (j + 1 < cols.length && cols[j + 1] === cols[j] + 1) j++;
+    var range = sh.getRange(to, cols[i], 1, j - i + 1), fmts = range.getNumberFormats()[0], vals = [];
+    for (var k = i; k <= j; k++) {
+      if (typeof put[cols[k]] === 'string') fmts[k - i] = '@';
+      vals.push(invLedgerCell_(put[cols[k]]));
+    }
+    range.setNumberFormats([fmts]);
+    range.setValues([vals]);
+    i = j + 1;
+  }
+  SpreadsheetApp.flush();
+  if (String(sh.getRange(to, INV_LEDGER_.ridCol).getValue()) === rid) return { row: to, missing: missing, already: false };
+  var moved = invLedgerRids_(sh).indexOf(rid);
+  return moved < 0 ? null : { row: moved + 2, missing: missing, already: false };
+}
+
+/**
+ * ledger_add {rid, row}: 판매 접수 한 줄을 연결된 장부 탭에 넣어요(약속 판매② 4-2 ①~⑧). 스크립트 잠금(20초) 안에서 B칸으로 같은 줄을
+ * 막고, 미리 깔린 식 칸은 건드리지 않아요. → {row: 줄 번호, missing: 머리글에 없는 이름, already}. 본문·값·장부 번호는 기록에 남기지 않아요.
+ */
+function invOpLedgerAdd_(c) {
+  var again = c.op + ':ok:';
+  if (typeof c.seen === 'string' && c.seen.indexOf(again) === 0) return JSON.parse(c.seen.slice(again.length));
+  var rid = c.b.rid, row = c.b.row;
+  if (typeof rid !== 'string' || !/^[0-9a-f]{8}$/.test(rid) || !row || typeof row !== 'object' || Array.isArray(row)) throw invErr_('bad_request');
+  var names = Object.keys(row);
+  if (names.length > INV_LEDGER_.maxCells || names.some(function (n) { return !n || n.length > 40 || !invLedgerVal_(row[n]); })) throw invErr_('bad_request');
+  invLedgerConf_(c);
+  var lock = LockService.getScriptLock(), ans = null;
+  if (!lock.tryLock(INV_LEDGER_.lockMs)) throw invErr_('ledger_busy');
+  try {
+    var o = invLedgerOpen_(c);
+    ans = invLedgerPut_(o.sh, o.heads, rid, row) || invLedgerPut_(o.sh, o.heads, rid, row);
+  } finally {
+    lock.releaseLock();
+  }
+  if (!ans) throw invErr_('ledger_busy');
+  invMark_(c, 'ok:' + JSON.stringify(ans));
+  return ans;
 }
 
 /**

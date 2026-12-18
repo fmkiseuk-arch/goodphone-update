@@ -3,6 +3,7 @@
 // 실행: node --test attendance/test/f10-ledger-door.test.js
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const crypto = require('node:crypto');
 const { createGas } = require('./gas-mock');
 const { ADMIN, T0, plain, world, post } = require('./inv-world');
 
@@ -183,4 +184,262 @@ test('ledger_set: messages_known — 새 실패 코드 일곱의 글(약속 4-5)
     '이미 다른 열쇠가 맡겨져 있어요.',
     '맡긴 열쇠가 없어요.',
   ]);
+});
+
+/* ───── ledger_add ───── */
+
+// 2~5줄 손님 줄, 6~20줄은 A칸 번호 식만 깔린 빈 줄, 21줄(빈 줄)이 표 끝
+function fullLedger(g, { heads = HEADS, rows = RIDS.map((_, i) => custRow(i)) } = {}) {
+  const blank = () => { const x = Array(heads.length).fill(''); x[0] = '=ROW()-1'; return x; };
+  const sh = ledger(g, { heads, rows: rows.concat(Array.from({ length: 19 - rows.length }, blank)) }).getSheetByName(TAB);
+  sh.maxRows = 21;
+  return sh;
+}
+// 보내는 한 줄(지어낸 값). 이름은 1-3 표의 보내는 이름
+const ROW = {
+  통신사: 'SK', 대리점: '대리점가', 고객명: '손님새', 전화번호: '010-1234-5678', 단말: '단말가', 색상: '블랙', 일련번호: 'SER00099',
+  매장: '가게하나', 판매일자: { date: '2026-12-18' }, '대리인 연락처': '010-9999-0000',
+};
+const RID = 'e5f6a7b8';
+const add = (g, extra = {}, over = {}) => post(g, 'ledger_add', { rid: RID, row: ROW, ...extra }, over);
+const colOf = (name, heads = HEADS) => heads.indexOf(name) + 1;
+const at = (sh, r, name, heads = HEADS) => sh.getRange(r, colOf(name, heads)).getValue();
+const formulaAt = (sh, r, c) => sh.getRange(r, c).getFormulas()[0][0];
+
+test('ledger_add: adds_after_last_b — B칸이 찬 마지막 줄(5) 다음 6줄에 써요', () => {
+  const g = world();
+  const sh = fullLedger(g);
+  setLedger(g);
+  assert.deepEqual(plain(add(g)), { ok: true, row: 6, missing: [], already: false, now: T0 });
+  assert.equal(at(sh, 6, '줄'), RID);
+  assert.equal(at(sh, 6, '고객명'), '손님새');
+  assert.equal(at(sh, 6, '일련번호'), 'SER00099');
+  assert.equal(at(sh, 7, '줄'), '');
+  assert.equal(formulaAt(sh, 6, 1), '=ROW()-1');
+  assert.equal(g.lockHeld, false, '잠금을 놓아요');
+});
+
+test('ledger_add: same_rid_is_already — 다른 req로 같은 rid면 넣지 않고 그 줄', () => {
+  const g = world();
+  const sh = fullLedger(g);
+  setLedger(g);
+  add(g);
+  assert.deepEqual(plain(add(g)), { ok: true, row: 6, missing: [], already: true, now: T0 });
+  assert.equal(at(sh, 7, '줄'), '');
+  assert.deepEqual(plain(add(g, { rid: RIDS[1] })), { ok: true, row: 3, missing: [], already: true, now: T0 });
+  assert.equal(at(sh, 3, '고객명'), '손님1');
+});
+
+test('ledger_add: same_req_replays_first_answer — 같은 req면 처음 답, 장부를 다시 열지 않아요', () => {
+  const g = world();
+  const sh = fullLedger(g);
+  setLedger(g);
+  const req = crypto.randomUUID();
+  const first = add(g, { row: { ...ROW, 없는칸: '값' } }, { req });
+  assert.deepEqual(plain(first.missing), ['없는칸']);
+  const opened = g.openedIds.length;
+  sh.deleteRow(6);
+  assert.deepEqual(plain(add(g, { row: { ...ROW, 없는칸: '값' } }, { req })), plain(first));
+  assert.equal(g.openedIds.length, opened);
+  assert.equal(at(sh, 6, '줄'), '');
+});
+
+test('ledger_add: keeps_prefilled_formulas — 식이 깔린 칸은 보낸 값이 있어도 그대로', () => {
+  const g = world();
+  const sh = fullLedger(g);
+  sh.getRange(6, colOf('단말')).setFormulaR1C1('=R[0]C[-1]&"폰"');
+  setLedger(g);
+  assert.deepEqual(plain(add(g).missing), []);
+  assert.equal(formulaAt(sh, 6, colOf('단말')), '=R[0]C[-1]&"폰"');
+  assert.equal(formulaAt(sh, 6, 1), '=ROW()-1');
+  assert.equal(at(sh, 6, '고객명'), '손님새');
+  assert.equal(at(sh, 6, '색상'), '블랙');
+});
+
+test('ledger_add: after_rows_deleted_writes_next_empty — 마감이 3·4줄을 지운 뒤엔 B칸 마지막 줄 다음', () => {
+  const g = world();
+  const sh = fullLedger(g);
+  setLedger(g);
+  sh.deleteRows(3, 2);
+  assert.equal(add(g).row, 4);
+  assert.equal(at(sh, 2, '줄'), RIDS[0]);
+  assert.equal(at(sh, 3, '줄'), RIDS[3]);
+  assert.equal(at(sh, 4, '줄'), RID);
+  assert.equal(at(sh, 4, '고객명'), '손님새');
+});
+
+test('ledger_add: grid_end_adds_row_with_format_and_formulas — 빈 줄이 다 차면 줄을 더하고 위 줄의 서식·식을 복사', () => {
+  const g = world();
+  const rows = Array.from({ length: 20 }, (_, i) => { const r = custRow(i % 4); r[1] = 'f' + String(i).padStart(7, '0'); return r; });
+  const sh = ledger(g, { rows }).getSheetByName(TAB);
+  sh.maxRows = 21;
+  sh.getRange(21, colOf('판매일자')).setNumberFormat('yyyy. m. d');
+  setLedger(g);
+  const r = add(g);
+  assert.equal(r.row, 22);
+  assert.equal(sh.getMaxRows(), 22);
+  assert.equal(sh.getRange(22, 1).getFormulasR1C1()[0][0], '=ROW()-1');
+  assert.equal(sh.getRange(22, colOf('판매일자')).getNumberFormats()[0][0], 'yyyy. m. d');
+  assert.equal(at(sh, 22, '줄'), RID);
+  assert.equal(at(sh, 21, '줄'), 'f0000019');
+});
+
+test('ledger_add: text_cells_get_at_format — 글 칸은 @, 정수 칸은 서식 그대로 숫자', () => {
+  const g = world();
+  const heads = HEADS.map((h) => (h === '대리인/대표 연락처' ? '출고가' : h));
+  const sh = fullLedger(g, { heads });
+  sh.getRange(2, colOf('출고가', heads), 20, 1).setNumberFormat('#,##0');
+  sh.getRange(6, colOf('고객명', heads)).setNumberFormat('General');
+  setLedger(g);
+  const row = { ...ROW, 출고가: 1250000 };
+  delete row['대리인 연락처'];
+  assert.deepEqual(plain(add(g, { row }).missing), []);
+  const price = sh.getRange(6, colOf('출고가', heads));
+  assert.equal(price.getNumberFormats()[0][0], '#,##0');
+  assert.equal(price.getValue(), 1250000);
+  assert.equal(price.getDisplayValues()[0][0], '1,250,000');
+  assert.equal(sh.getRange(6, colOf('고객명', heads)).getNumberFormats()[0][0], '@');
+  assert.equal(sh.getRange(6, 2).getNumberFormats()[0][0], '@');
+});
+
+test('ledger_add: date_cell_is_date — 날짜는 한국 그날 0시 Date, 칸 서식은 그대로', () => {
+  const g = world();
+  const sh = fullLedger(g);
+  sh.getRange(2, colOf('판매일자'), 20, 1).setNumberFormat('yyyy. m. d');
+  setLedger(g);
+  add(g);
+  const v = at(sh, 6, '판매일자');
+  assert.equal(typeof v, 'object');
+  assert.equal(v.getTime(), Date.parse('2026-12-18T00:00:00+09:00'));
+  assert.equal(sh.getRange(6, colOf('판매일자')).getNumberFormats()[0][0], 'yyyy. m. d');
+});
+
+test('ledger_add: formula_like_text_is_text — =·+·-·@로 시작하는 글은 앞에 따옴표를 붙여 글로', () => {
+  const g = world();
+  const sh = fullLedger(g);
+  setLedger(g);
+  add(g, { row: { ...ROW, 고객명: '=1+1', 단말: '-할인', 전화번호: '+82', 색상: '@x' } });
+  assert.deepEqual(['고객명', '단말', '전화번호', '색상'].map((n) => at(sh, 6, n)), ["'=1+1", "'-할인", "'+82", "'@x"]);
+  assert.equal(formulaAt(sh, 6, colOf('고객명')), '');
+});
+
+test('ledger_add: phone_keeps_leading_zero — 010 전화번호는 글 그대로', () => {
+  const g = world();
+  const sh = fullLedger(g);
+  setLedger(g);
+  add(g);
+  const cell = sh.getRange(6, colOf('전화번호'));
+  assert.equal(cell.getValue(), '010-1234-5678');
+  assert.equal(cell.getDisplayValues()[0][0], '010-1234-5678');
+  assert.equal(cell.getNumberFormats()[0][0], '@');
+});
+
+test('ledger_add: renamed_header_is_missing — 머리글 색상을 컬러로 바꾸면 missing, 나머지는 써요', () => {
+  const g = world();
+  const heads = HEADS.map((h) => (h === '색상' ? '컬러' : h));
+  const sh = fullLedger(g, { heads });
+  setLedger(g);
+  const r = add(g);
+  assert.deepEqual(plain(r.missing), ['색상']);
+  assert.equal(at(sh, 6, '컬러', heads), '');
+  assert.equal(at(sh, 6, '고객명', heads), '손님새');
+  assert.equal(at(sh, 6, '줄', heads), RID);
+});
+
+test('ledger_add: agent_alias_columns — 대리인 연락처 값이 대리인/대표 연락처 칸에', () => {
+  const g = world();
+  const sh = fullLedger(g);
+  setLedger(g);
+  assert.deepEqual(plain(add(g).missing), []);
+  assert.equal(at(sh, 6, '대리인/대표 연락처'), '010-9999-0000');
+});
+
+test('ledger_add: paren_header_matches — 부가1(…)/tv요금 머리글에 부가1/tv요금', () => {
+  const g = world();
+  const heads = HEADS.map((h) => (h === '대리인/대표 연락처' ? '부가1(부가 서비스)/tv요금' : h));
+  const sh = fullLedger(g, { heads });
+  setLedger(g);
+  const row = { ...ROW, '부가1/tv요금': '부가하나' };
+  delete row['대리인 연락처'];
+  assert.deepEqual(plain(add(g, { row }).missing), []);
+  assert.equal(at(sh, 6, '부가1(부가 서비스)/tv요금', heads), '부가하나');
+});
+
+test('ledger_add: need_col_missing_is_shape — 연결 뒤 고객명 머리글을 지우면 ledger_shape, 줄 안 씀', () => {
+  const g = world();
+  const sh = fullLedger(g);
+  setLedger(g);
+  sh.getRange(1, colOf('고객명')).setValue('');
+  assert.deepEqual(add(g), { ok: false, code: 'ledger_shape', msg: '판매 장부의 칸이 약속과 달라요.', missing: ['고객명'], now: T0 });
+  assert.equal(at(sh, 6, '줄'), '');
+  assert.equal(g.lockHeld, false);
+});
+
+test('ledger_add: unset_is_refused — 연결 전이면 ledger_unset이고 잠금도 장부도 안 건드려요', () => {
+  const g = world();
+  fullLedger(g);
+  const before = { lock: g.calls.lock, opened: g.openedIds.length };
+  assert.deepEqual(add(g), { ok: false, code: 'ledger_unset', msg: '아직 판매 장부가 연결되지 않았어요.', now: T0 });
+  assert.deepEqual({ lock: g.calls.lock, opened: g.openedIds.length }, before);
+});
+
+test('ledger_add: busy_lock_is_ledger_busy — 잠금을 못 잡으면 ledger_busy, 줄 안 씀', () => {
+  const g = world();
+  const sh = fullLedger(g);
+  setLedger(g);
+  g.setLockBusy(true);
+  assert.deepEqual(add(g), { ok: false, code: 'ledger_busy', msg: '판매 장부가 바빠요. 잠깐 뒤 다시 넣어요.', now: T0 });
+  assert.equal(at(sh, 6, '줄'), '');
+  g.setLockBusy(false);
+  assert.equal(add(g).row, 6);
+});
+
+test('ledger_add: lock_released_after_error — 장부를 못 열어도 잠금을 놓아요', () => {
+  const g = world();
+  fullLedger(g);
+  setLedger(g);
+  g.props.set('inv:ledger', JSON.stringify({ book: 'NOBOOK_abcdefghijklmnopqrstuvw', tab: TAB, at: T0 }));
+  assert.equal(add(g).code, 'ledger_access');
+  assert.equal(g.lockHeld, false);
+  g.props.set('inv:ledger', JSON.stringify({ book: BOOK, tab: '없는탭', at: T0 }));
+  assert.equal(add(g).code, 'ledger_no_tab');
+  assert.equal(g.lockHeld, false);
+});
+
+test('ledger_add: verify_finds_moved_row — 쓴 뒤 줄이 밀려도 그 rid의 줄 번호로 답해요', () => {
+  const g = world();
+  const sh = fullLedger(g);
+  setLedger(g);
+  let once = false;
+  g.onFlush = () => { if (!once) { once = true; sh.insertRowsAfter(1, 1); } };
+  const r = add(g);
+  assert.deepEqual(plain(r), { ok: true, row: 7, missing: [], already: false, now: T0 });
+  assert.equal(at(sh, 7, '줄'), RID);
+});
+
+test('ledger_add: verify_lost_twice_is_busy — 쓴 줄이 두 번 다 사라지면 ledger_busy', () => {
+  const g = world();
+  const sh = fullLedger(g);
+  setLedger(g);
+  let wrote = 0;
+  g.onFlush = () => { wrote++; sh.deleteRow(6); };
+  assert.equal(add(g).code, 'ledger_busy');
+  assert.equal(wrote, 2);
+  assert.equal(g.lockHeld, false);
+});
+
+test('ledger_add: bad_rid_or_too_many_cells_is_bad_request — 모양이 틀리면 장부를 열지 않아요', () => {
+  const g = world();
+  fullLedger(g);
+  setLedger(g);
+  const before = g.openedIds.length;
+  for (const rid of ['E5F6A7B8', 'e5f6a7b', 'e5f6a7b8c', 'g5f6a7b8', 7, null]) assert.equal(add(g, { rid }).code, 'bad_request', String(rid));
+  const many = {};
+  for (let i = 0; i < 61; i++) many['칸' + i] = '값';
+  assert.equal(add(g, { row: many }).code, 'bad_request');
+  for (const v of [true, 1.5, -1, 100000000, { date: '2026-13-01' }, { date: '2026-12-18', x: 1 }, [1], null]) {
+    assert.equal(add(g, { row: { ...ROW, 고객명: v } }).code, 'bad_request', JSON.stringify(v));
+  }
+  for (const row of [null, [], 'SK', { '': '값' }]) assert.equal(add(g, { row }).code, 'bad_request', JSON.stringify(row));
+  assert.equal(g.openedIds.length, before);
 });

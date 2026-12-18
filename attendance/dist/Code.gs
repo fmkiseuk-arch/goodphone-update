@@ -2968,7 +2968,7 @@ function stepFail_(what, err) {
 }
 
 
-var CODE_VER = '77816e01';
+var CODE_VER = '7d17fa32';
 var HEALTH_ = { beat: 'health:beat', setup: 'health:setupAt', seen: 'health:seen', tg: 'health:tg', ver: 'health:ver' };
 var HEALTH_STALE_MS = 30 * 60 * 1000; // 자동 실행이 이만큼 안 돌면 멈춘 거예요(10분마다 도니까 세 번 빠짐)
 var HEALTH_FIX_BEAT = ' 시트 메뉴 출퇴근 → setup 실행을 눌러 주세요. 그동안 미출근 알림과 밤 마감 정리가 멈춰 있어요.';
@@ -5804,6 +5804,7 @@ var INV_OPS_ = {
   update_part: { fn: invOpUpdatePart_ },
   probe: { fn: invOpProbe_ },
   ledger_set: { fn: invOpLedgerSet_ },
+  ledger_add: { fn: invOpLedgerAdd_ },
 };
 
 function invDoor_(e) {
@@ -6600,10 +6601,15 @@ function invLedgerRids_(sh) {
   return sh.getRange(2, INV_LEDGER_.ridCol, last - 1, 1).getValues().map(function (r) { return String(r[0]); });
 }
 
-function invLedgerOpen_(c) {
+function invLedgerConf_(c) {
   var set = null;
   try { set = JSON.parse(c.all[INV_.ledger]); } catch (err) { set = null; }
   if (!set || typeof set.book !== 'string' || typeof set.tab !== 'string') throw invErr_('ledger_unset');
+  return set;
+}
+
+function invLedgerOpen_(c) {
+  var set = invLedgerConf_(c);
   var sh = invLedgerSheet_(set.book, set.tab).sh, heads = invLedgerHeads_(sh);
   invLedgerNeed_(heads);
   return { sh: sh, heads: heads };
@@ -6623,6 +6629,87 @@ function invOpLedgerSet_(c) {
     cols: heads.names.length,
     missing: INV_LEDGER_.cols.filter(function (n) { return INV_LEDGER_.need.indexOf(n) < 0 && !invLedgerCol_(heads, n); }),
   };
+}
+
+function invLedgerVal_(v) {
+  if (typeof v === 'string') return true;
+  if (typeof v === 'number') return Math.floor(v) === v && v >= 0 && v <= 99999999;
+  if (!v || typeof v !== 'object' || Array.isArray(v) || Object.keys(v).length !== 1 || typeof v.date !== 'string') return false;
+  var m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(v.date);
+  return !!m && Number(m[2]) >= 1 && Number(m[2]) <= 12 && Number(m[3]) >= 1 && Number(m[3]) <= 31;
+}
+
+function invLedgerCell_(v) {
+  if (typeof v === 'string') return /^[=+\-@]/.test(v) ? "'" + v : v;
+  if (typeof v === 'number') return v;
+  var p = v.date.split('-');
+  return new Date(Date.UTC(Number(p[0]), Number(p[1]) - 1, Number(p[2])) - 9 * 3600 * 1000);
+}
+
+function invLedgerPut_(sh, heads, rid, row) {
+  var rids = invLedgerRids_(sh), last = 1, i;
+  for (i = 0; i < rids.length; i++) {
+    if (rids[i] === rid) return { row: i + 2, missing: [], already: true };
+    if (rids[i] !== '') last = i + 2;
+  }
+  var to = last + 1, width = Math.max(heads.names.length, INV_LEDGER_.ridCol);
+  if (to > sh.getMaxRows()) sh.insertRowsAfter(sh.getMaxRows(), 1);
+  var any = function (list) { return list.some(function (f) { return f !== ''; }); };
+  var tf = sh.getRange(to, 1, 1, width).getFormulasR1C1()[0];
+  if (!any(tf) && last >= 2) {
+    var lf = sh.getRange(last, 1, 1, width).getFormulasR1C1()[0];
+    if (any(lf)) {
+      sh.getRange(last, 1, 1, width).copyTo(sh.getRange(to, 1, 1, width), SpreadsheetApp.CopyPasteType.PASTE_FORMAT, false);
+      lf.forEach(function (f, j) { if (f !== '') sh.getRange(to, j + 1).setFormulaR1C1(f); });
+      tf = lf;
+    }
+  }
+  var put = {}, missing = [];
+  Object.keys(row).forEach(function (n) {
+    if (row[n] === '') return;
+    var k = invLedgerCol_(heads, n);
+    if (!k) missing.push(n);
+    else if (k !== INV_LEDGER_.ridCol && !tf[k - 1]) put[k] = row[n];
+  });
+  put[INV_LEDGER_.ridCol] = rid;
+  var cols = Object.keys(put).map(Number).sort(function (a, b) { return a - b; });
+  for (i = 0; i < cols.length;) {
+    var j = i;
+    while (j + 1 < cols.length && cols[j + 1] === cols[j] + 1) j++;
+    var range = sh.getRange(to, cols[i], 1, j - i + 1), fmts = range.getNumberFormats()[0], vals = [];
+    for (var k = i; k <= j; k++) {
+      if (typeof put[cols[k]] === 'string') fmts[k - i] = '@';
+      vals.push(invLedgerCell_(put[cols[k]]));
+    }
+    range.setNumberFormats([fmts]);
+    range.setValues([vals]);
+    i = j + 1;
+  }
+  SpreadsheetApp.flush();
+  if (String(sh.getRange(to, INV_LEDGER_.ridCol).getValue()) === rid) return { row: to, missing: missing, already: false };
+  var moved = invLedgerRids_(sh).indexOf(rid);
+  return moved < 0 ? null : { row: moved + 2, missing: missing, already: false };
+}
+
+function invOpLedgerAdd_(c) {
+  var again = c.op + ':ok:';
+  if (typeof c.seen === 'string' && c.seen.indexOf(again) === 0) return JSON.parse(c.seen.slice(again.length));
+  var rid = c.b.rid, row = c.b.row;
+  if (typeof rid !== 'string' || !/^[0-9a-f]{8}$/.test(rid) || !row || typeof row !== 'object' || Array.isArray(row)) throw invErr_('bad_request');
+  var names = Object.keys(row);
+  if (names.length > INV_LEDGER_.maxCells || names.some(function (n) { return !n || n.length > 40 || !invLedgerVal_(row[n]); })) throw invErr_('bad_request');
+  invLedgerConf_(c);
+  var lock = LockService.getScriptLock(), ans = null;
+  if (!lock.tryLock(INV_LEDGER_.lockMs)) throw invErr_('ledger_busy');
+  try {
+    var o = invLedgerOpen_(c);
+    ans = invLedgerPut_(o.sh, o.heads, rid, row) || invLedgerPut_(o.sh, o.heads, rid, row);
+  } finally {
+    lock.releaseLock();
+  }
+  if (!ans) throw invErr_('ledger_busy');
+  invMark_(c, 'ok:' + JSON.stringify(ans));
+  return ans;
 }
 
 function invWatch_(now) {
@@ -10838,4 +10925,4 @@ var PAGES = {
     "    }).then(function () {\n      // '텔레그램 알림이 안 가요' 빨간 띠도 바로 다시 봐요(고쳤으면 사라지고, 안 되면 새 이유가 보여요)\n      if (fn === 'adminTelegramCheck' || $('health').querySelector('[data-health-key=\"tg\"]')) return loadToday();\n    });\n  }\n  $('tgCheck').addEventListener('click', function () {\n    tgRun('adminTelegramCheck', [], '연결돼 있어요! 텔레그램에 시험 메시지를 보냈어요.');\n  });\n  $('tgSave').addEventListener('click', function () {\n    var t = $('tgToken').value.trim();\n    if (!t) { $('tgMsg').className = 'msg bad'; $('tgMsg').textContent = '토큰을 붙여넣어 주세요.'; return; }\n    tgRun('adminTelegram', [t], function (r) {\n      $('tgToken').value = '';\n      showTgCode(r);\n      return '저장했어요' + (r.bot ? ' (@' + r.bot + ')' : '') + '. [텔레그램 열기]로 봇을 열어 [시작]을 누른 뒤 [연결 확인]을 누르세요.';\n    });\n  });\n  $('tgLink').addEventListener('click', function () {\n    tgRun('adminTelegramLink', [], function () {\n      A.tgCode = null;\n      $('tgCodeBox').hidden = true;\n      return '연결됐어요! 텔레그램에 시험 메시지를 보냈어요.';\n    });\n  });\n  $('tgOff').addEventListener('click', function () {\n    if (!confirm('텔레그램 알림을 끌까요? 메일 주소가 있으면 메일로 알림이 가요.')) return;\n    tgRun('adminTelegramOff', [], '텔레그램 연결을 끊었어요.');\n  });\n\n  $('logout').addEventListener('click', function () {\n    if (!confirm('이 폰에서 로그아웃할까요? 다음에 들어올 때 비밀번호를 다시 넣어야 해요.')) return;\n    ss('att:admin', null);\n    ls('att:admin', null);\n    ls('att:admToday', null);\n    ss('att:typed', null);\n    location.reload();\n  });\n\n  var saved = ss('att:admin') || ls('att:admin');\n  if (saved) {\n" +
     "    var cred = saved;\n    if (saved.charAt(0) === '{') { try { cred = JSON.parse(saved); } catch (e) { cred = null; } }\n    if (cred && typeof cred === 'object' && cred.name) setMode('mgr');\n    if (cred) showSaved(cred); // 마지막으로 본 [오늘]을 먼저(최신 내용이 오면 바꿔요)\n    login(cred);\n  }\n\n  /* 오늘 탭을 보고 있으면 1분마다 저절로 새로고침 */\n  setInterval(function () {\n    if (A.cred && current === 'today' && document.visibilityState === 'visible') loadToday(true);\n  }, 60000);\n</script>\n</body>\n</html>\n",
 };
-// ───── 여기가 끝이에요 (코드 버전 77816e01) ─────
+// ───── 여기가 끝이에요 (코드 버전 7d17fa32) ─────
