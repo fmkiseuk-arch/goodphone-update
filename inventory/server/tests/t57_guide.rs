@@ -7,6 +7,7 @@ const GUIDE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../docs/1단계-설치
 const README: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/README.md");
 const ATTENDANCE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../attendance/README.md");
 const SALES2: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../docs/판매2-안내.md");
+const SALES3: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../docs/판매3-안내.md");
 
 fn read(path: &str) -> String {
     fs::read_to_string(path).unwrap_or_else(|e| panic!("{path}: {e}"))
@@ -558,6 +559,52 @@ fn sales2_guide_safe_and_ordered() {
     assert_eq!(heads.len(), want.len(), "{heads:?}");
     for (h, w) in heads.iter().zip(want) {
         assert!(h.starts_with(w), "{h} ≠ {w}");
+    }
+    for bad in ["cargo", "터미널", "명령 프롬프트", "update_key"] {
+        assert!(!text.contains(bad), "{bad}");
+    }
+    assert!(!text.to_ascii_lowercase().contains("powershell"));
+    for url in urls(&text) {
+        assert!(
+            ["127.0.0.1", "inv.example.com", "example.com"].contains(&host(&url)),
+            "{url}"
+        );
+    }
+    let mut run = 0;
+    for c in text.chars() {
+        run = if c.is_ascii_digit() { run + 1 } else { 0 };
+        assert!(run < 15, "15자리 넘는 숫자");
+    }
+    assert!(!text.contains("gpinv1."), "연결 정보 한 줄 꼴");
+    assert!(!has_hex64(&text));
+}
+
+/// 판매 ③ 서식지 안내(계획 B Task 9): 절 차례(바뀌는 것 → 처음 한 번 → 인쇄 → 다시 인쇄 → 어긋나면 → 이럴 땐), 꼭 있는 글,
+/// 터미널 말·진짜 주소·긴 숫자·연결 정보 한 줄·64자 16진이 없어요.
+#[test]
+fn sales3_guide_safe_and_ordered() {
+    let text = read(SALES3);
+    let heads: Vec<&str> = text.lines().filter(|l| l.starts_with("## ")).collect();
+    let want = [
+        "## 1. 무엇이 바뀌나요",
+        "## 2. 처음 한 번 (관리자)",
+        "## 3. 서식지 인쇄하기",
+        "## 4. 접수 뒤 다시 인쇄",
+        "## 5. 칸이 어긋나면",
+        "## 6. 이럴 땐",
+    ];
+    assert_eq!(heads.len(), want.len(), "{heads:?}");
+    for (h, w) in heads.iter().zip(want) {
+        assert!(h.starts_with(w), "{h} ≠ {w}");
+    }
+    for need in [
+        "[서식지 인쇄]",
+        "위치표 파일 넣기",
+        "배율은 기본(100%)",
+        "고칠 것",
+        "손님 이름·번호·주민번호·주소는 손으로",
+    ] {
+        assert!(text.contains(need), "{need}");
     }
     for bad in ["cargo", "터미널", "명령 프롬프트", "update_key"] {
         assert!(!text.contains(bad), "{bad}");
