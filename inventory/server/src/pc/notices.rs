@@ -1,8 +1,11 @@
 //! PC 화면 맨 위 줄 `notices[]`(약속 2-13): `{code, message}`를 이 차례로, 해당하는 것만 줘요.
 
 use crate::clock;
+use crate::db::settings;
 use crate::door::DoorState;
+use crate::limits::LEDGER_STUCK_MS;
 use crate::photos;
+use crate::slip;
 use crate::St;
 use serde_json::{json, Value};
 
@@ -65,6 +68,53 @@ pub fn notices(st: &St) -> Vec<Value> {
             Some(at) => push(code, restored_text(at)),
             None => push(code, message.to_string()),
         }
+    }
+    out
+}
+
+/// 판매 접수의 맨 위 줄(판매 ② 약속 3장, 개통실·관리자 화면만): 장부에 10분 넘게 못 넣은 접수 → 장부에 없는 칸
+/// (장부를 연결할 때 입구가 알려 준 것) → 접수가 있는데 열쇠 파일이 없음. DB를 못 읽으면 아무것도 없어요.
+pub async fn slip_notices(st: &St) -> Vec<Value> {
+    let since = st.clock.now_ms() - LEDGER_STUCK_MS;
+    let read = st
+        .db
+        .read(move |c| {
+            let stuck: i64 = c.query_row(
+                "SELECT COUNT(*) FROM slips
+                 WHERE ledger_state = 'wait' AND deleted = 0 AND created_at <= ?1",
+                [since],
+                |r| r.get(0),
+            )?;
+            let missing: Vec<String> = settings::get_json(c, slip::lists::SET_KEY)?
+                .and_then(|v| v.get("missing").and_then(Value::as_array).cloned())
+                .unwrap_or_default()
+                .iter()
+                .filter_map(|m| m.as_str().map(str::to_string))
+                .collect();
+            Ok((stuck, missing, slip::store::has_any(c)?))
+        })
+        .await;
+    let Ok((stuck, missing, has_slips)) = read else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    if stuck > 0 {
+        out.push(json!({
+            "code": "ledger_stuck",
+            "message": format!("장부에 못 넣은 접수가 {stuck}건 있어요"),
+        }));
+    }
+    if !missing.is_empty() {
+        out.push(json!({
+            "code": "ledger_missing",
+            "message": format!("장부에 없는 칸이 있어요: {}", missing.join(", ")),
+        }));
+    }
+    if has_slips && !st.cfg.data_dir.join(slip::lock::KEY_FILE).exists() {
+        out.push(json!({
+            "code": "slip_key",
+            "message": "접수 열쇠 파일이 없어요. 되살리기를 확인해 주세요",
+        }));
     }
     out
 }

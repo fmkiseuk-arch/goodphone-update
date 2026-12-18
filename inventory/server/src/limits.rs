@@ -152,3 +152,11 @@ pub const LEDGER_LISTS_AT_KST_MIN: i64 = 570;
 pub const LEDGER_NAMES_MAX: usize = 5000;
 /// 장부 이름표 한 칸 글의 길이 한도.
 pub const LEDGER_NAME_LEN: usize = 100;
+/// PC [접수] 목록의 기본 날 수(오늘 포함, 한국 날짜, 판매 ② 약속 0-2).
+pub const SLIP_LIST_DAYS: i64 = 7;
+/// PC [접수] 목록의 가장 긴 날 수.
+pub const SLIP_LIST_DAYS_MAX: i64 = 31;
+/// PC [접수] 목록의 가장 많은 줄.
+pub const SLIP_LIST_MAX: i64 = 500;
+/// 이름표가 필요한 값(`needed`)을 찾는 접수의 기간(30일, 판매 ② 약속 3장).
+pub const LEDGER_NEEDED_DAYS: i64 = 30;

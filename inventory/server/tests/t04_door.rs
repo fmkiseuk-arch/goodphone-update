@@ -108,6 +108,7 @@ fn refused<T>(result: Result<T, DoorErr>) -> (String, String, Option<u64>) {
             code,
             msg,
             retry_after_s,
+            ..
         }) => (code, msg, retry_after_s),
         Err(DoorErr::Down(state)) => panic!("거절이 아니라 Down({state:?})이에요"),
         Ok(_) => panic!("거절이 아니라 성공이에요"),
@@ -119,6 +120,7 @@ fn refusal(code: &str, msg: &str, retry_after_s: Option<u64>) -> DoorErr {
         code: code.to_string(),
         msg: msg.to_string(),
         retry_after_s,
+        missing: Vec::new(),
     }
 }
 

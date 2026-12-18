@@ -35,6 +35,8 @@ pub type AdminWrite = Guard<true, true, true, false>;
 pub type OfficeRead = Guard<true, false, false, false>;
 /// 판매 읽기(직원·개통실·관리자, 판매 ① 약속 3-1).
 pub type SalesGet = Guard<false, false, false, true>;
+/// 판매 쓰기(직원·개통실·관리자, 판매 ② 약속 3장): `Origin` → 쓰기 멈춤 → 세션.
+pub type SalesWrite = Guard<true, true, false, true>;
 /// 누구나 되는 읽기(`GET session`): 판매 읽기와 같은 문지기예요.
 pub type AnyGet = SalesGet;
 

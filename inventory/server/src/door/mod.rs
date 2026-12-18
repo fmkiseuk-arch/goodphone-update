@@ -87,6 +87,8 @@ pub enum DoorErr {
         code: String,
         msg: String,
         retry_after_s: Option<u64>,
+        /// 입구가 붙인 빠진 칸 이름(판매 ② 약속 4-1·4-2의 `ledger_shape`). 없으면 빈 목록이에요.
+        missing: Vec<String>,
     },
     /// 출퇴근 연결이 안 돼요. 까닭은 연결 상태예요.
     Down(DoorState),
@@ -287,6 +289,7 @@ impl DoorClient {
                 code: "bad_request".to_string(),
                 msg: "판 번호 없이 보낼 수 없는 기능이에요".to_string(),
                 retry_after_s: None,
+                missing: Vec::new(),
             });
         }
         self.ask_with(op, fields, class, false, Some).await
@@ -656,6 +659,7 @@ impl DoorClient {
                             .unwrap_or_default()
                             .to_string(),
                         retry_after_s: reply.get("retry_after_s").and_then(Value::as_u64),
+                        missing: reply.get("missing").and_then(texts).unwrap_or_default(),
                     }),
                     state: Some(state),
                     code: code.to_string(),
@@ -696,6 +700,7 @@ pub fn door_to_api(e: &DoorErr) -> ApiError {
         code,
         msg,
         retry_after_s,
+        ..
     } = e
     else {
         return ApiError::of(Code::AttendanceDown);

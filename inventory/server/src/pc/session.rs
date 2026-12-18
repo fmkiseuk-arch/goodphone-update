@@ -2,7 +2,7 @@
 //! 쿠키 글은 돌려주기만 하고 DB에는 SHA-256만 둬요. `PcSession`에는 쿠키 글이 없어요.
 
 use super::gate::{pass, AnyGet, PcOpen};
-use super::notices::notices;
+use super::notices::{notices, slip_notices};
 use crate::auth::key;
 use crate::error::{ApiError, Code};
 use crate::events::{Actor, Role};
@@ -201,6 +201,8 @@ pub async fn get(g: AnyGet, State(st): State<St>) -> ApiResult {
     }
     // 맨 위 줄의 `Ops` 알림이 새 값이 되게 먼저 읽어 둬요.
     st.ops.get().refresh().await;
+    let mut list = notices(&st);
+    list.extend(slip_notices(&st).await);
     Ok(Out(json!({
         "role": s.role.as_str(),
         "name": s.name,
@@ -208,7 +210,7 @@ pub async fn get(g: AnyGet, State(st): State<St>) -> ApiResult {
         "expires_at": s.expires_at,
         "server_version": crate::server_version(),
         "public_url": st.settings.public_url(),
-        "notices": notices(&st),
+        "notices": list,
     })))
 }
 

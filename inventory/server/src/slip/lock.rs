@@ -8,6 +8,8 @@ use std::path::Path;
 
 /// 열쇠 파일 이름(데이터 폴더 안).
 pub const KEY_FILE: &str = "slip.key";
+/// 맡긴 표시(`local_kv`): 입구에 맡긴 열쇠의 지문(약속 1-6).
+pub const ESCROW_KV: &str = "slip_key_escrow";
 /// 잠근 것의 첫 바이트(열쇠 판 1).
 const HEAD: u8 = 0x01;
 /// 태그 길이.

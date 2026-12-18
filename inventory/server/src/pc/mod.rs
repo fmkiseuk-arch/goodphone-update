@@ -21,6 +21,7 @@ pub mod qr;
 pub mod record;
 pub mod session;
 pub mod setup;
+pub mod slips;
 pub mod stock;
 pub mod stocktakes;
 pub mod units_out;
@@ -176,6 +177,18 @@ pub fn build() -> (Router<St>, Vec<(&'static str, &'static str)>) {
         .put("/sales/admin/{key}", crate::sales::api::put_admin)
         .get("/sales/source", crate::sales::api::get_source)
         .put("/sales/source", crate::sales::api::put_source)
+        .post("/slips", slips::post)
+        .get("/slips/mine", slips::mine)
+        .get("/slips/serial", slips::serial)
+        .get("/slips/lists", slips::lists)
+        .get("/slips/{no}", slips::one)
+        .get("/slips", slips::list)
+        .post("/slips/{no}/resend", slips::resend)
+        .get("/ledger", slips::ledger_get)
+        .put("/ledger", slips::ledger_put)
+        .get("/ledger/names", slips::names_get)
+        .put("/ledger/names/{kind}", slips::names_put)
+        .post("/ledger/lists/fetch", slips::lists_fetch)
         .into_parts()
 }
 
