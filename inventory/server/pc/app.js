@@ -10,6 +10,7 @@ import {
 import { VIEWS } from './tabs.js';
 import { renderLogin } from './view-login.js';
 import { slipClear } from './view-slip.js';
+import { closeSlipDetails } from './view-slips.js';
 
 const REFRESH_MS = 30_000;
 // 관리자 30분 자동 로그아웃(화면 U1): 마지막으로 손댄 때를 이 브라우저에 적어서 탭끼리 나눠 써요.
@@ -34,6 +35,7 @@ function showLogin() {
   stopFrame();
   // 판매 접수 칸의 손님 값은 로그아웃하면 지워요(약속 6-2). 모듈 값이라 로그인 화면으로 와도 남아 있어요.
   slipClear('all');
+  closeSlipDetails();
   // 로그인 화면에서 막 로그인했으면 지금을 마지막으로 손댄 때로 적어요(예전 때가 남아 바로 로그아웃되지 않게).
   renderLogin(root, () => {
     markActive(true);

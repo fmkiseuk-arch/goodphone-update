@@ -81,6 +81,8 @@ export function slipNext() {
 /** 상담이 다시 그려질 때: 보일 칸이 바뀌면 다시 그리고, 확인 한 장이 떠 있는데 견적이 바뀌면 닫아요(새 req). */
 export function slipSaleChanged() {
   if (!cur || !cur.el.isConnected) return;
+  // 상담을 만지는 것도 손댄 것으로 쳐요(설계 5-2 '아무것도 안 하면' — 손님을 먼저 적고 상담하는 동안 지우지 않게).
+  if (SL.lastInput) SL.lastInput = Date.now();
   const sale = cur.getSale();
   let again = keyOf(sale) !== cur.saleKey;
   if ((SL.stage === 'sum' || SL.stage === 'fail') && !SL.busy && JSON.stringify(sale) !== JSON.stringify(SL.body && SL.body.sale)) {
@@ -120,6 +122,12 @@ function touched() {
     SL.err = '';
     renderAct();
   }
+}
+
+/** 답을 기다리는 동안 칸 묶음을 잠가요(보낸 몸과 화면 값이 갈라지거나 같은 req를 잃지 않게). */
+function lockFields(on) {
+  if (!cur) return;
+  for (const fs of cur.el.querySelectorAll('fieldset.slip-g, fieldset.slip-as')) fs.disabled = on;
 }
 
 function btn(label, cls, onClick, extra) {
@@ -199,7 +207,7 @@ function asBox() {
   const place = SL.as.place_id;
   const sellers = a.sellers.slice().sort((x, y) =>
     Number(String(y.place_id) === place) - Number(String(x.place_id) === place) || x.name.localeCompare(y.name, 'ko'));
-  return h('fieldset', { class: 'cs-fs slip-as' },
+  return h('fieldset', { class: 'cs-fs slip-as', disabled: SL.busy },
     h('legend', { class: 'cs-fsh' }, '누구의 접수인가요'),
     h('div', { class: 'cs-fsb' },
       pick('slip-as-place', '매장', [['', '매장 고르기'], ...a.places.map(p => [String(p.place_id), p.name])], place,
@@ -219,7 +227,7 @@ function shown(fid, sale) {
 function groupBox(title, group, sale) {
   const body = h('div', { class: 'cs-fsb' });
   for (const f of F.SLIP_FIELDS.filter(x => x.group === group && shown(x.id, sale))) body.append(field(f, sale));
-  return h('fieldset', { class: 'cs-fs slip-g', 'data-g': group }, h('legend', { class: 'cs-fsh' }, title), body);
+  return h('fieldset', { class: 'cs-fs slip-g', 'data-g': group, disabled: SL.busy }, h('legend', { class: 'cs-fsh' }, title), body);
 }
 
 function field(f, sale) {
@@ -259,8 +267,9 @@ function field(f, sale) {
       : f.id === 'deal.agency' ? agencies(sale) : null;
   if (choices) {
     const opts = f.id === 'cust.kind' ? choices.map(c => [c, c]) : [['', '고르기'], ...choices.map(c => [c, c])];
-    // 목록에 없는 값(통신사를 바꿈)은 비워요. 대리점은 목록을 받은 뒤에만 봐요.
-    if (obj[key] && !choices.includes(obj[key]) && (f.id !== 'deal.agency' || SL.lists)) obj[key] = '';
+    // 목록에 없는 값(통신사를 바꿈)은 비워요. 대리점은 목록을 받고 견적이 있을 때만 봐요(상담이 처음 그려지기
+    // 전에는 견적이 없어서, [상담]에 돌아올 때마다 고른 대리점이 지워지지 않게).
+    if (obj[key] && !choices.includes(obj[key]) && (f.id !== 'deal.agency' || (SL.lists && sale))) obj[key] = '';
     const sel = h('select', { id, name: id }, opts.map(([v, t]) => h('option', { value: v, selected: v === obj[key] }, t)));
     sel.addEventListener('change', () => {
       obj[key] = sel.value;
@@ -333,7 +342,7 @@ async function serialCheck(value) {
 function renderAct() {
   if (!cur || !cur.act) return;
   const box = clear(cur.act);
-  if (SL.stage === 'edit') {
+  if (SL.stage === 'edit' || !SL.body) {
     const go = btn('접수', 'primary', submit);
     go.disabled = SL.busy || (office() && !(SL.as.place_id && SL.as.seller));
     box.append(h('div', { class: 'buttons slip-btns' }, go));
@@ -428,6 +437,7 @@ async function send(dupOk) {
   const body = { ...SL.body, req: SL.req };
   if (dupOk) body.dup_ok = true;
   renderAct();
+  lockFields(true);
   try {
     const r = await api('POST', '/slips', body);
     if (gen !== SL.gen) return;
@@ -442,10 +452,12 @@ async function send(dupOk) {
   } catch (e) {
     if (gen !== SL.gen) return;
     SL.busy = false;
-    if (e.status === 0 || e.status >= 500) {
-      // 서버가 받았는지 모르니 같은 req를 둬요. 서버는 같은 req에 처음 답을 그대로 줘요.
+    lockFields(false);
+    if (e.code === 'network' || !(e.status >= 400 && e.status < 500)) {
+      // 4xx(서버가 안 받음)가 아니면 — 연결 끊김·5xx·200인데 몸이 깨짐 — 서버가 받았는지 모르니 같은 req를 둬요.
+      // 서버는 같은 req에 처음 답을 그대로 줘요.
       SL.stage = 'fail';
-      SL.err = e.status === 0 ? NO_ANSWER : e.message;
+      SL.err = e.code === 'network' ? NO_ANSWER : e.message;
       renderAct();
       return;
     }

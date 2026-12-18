@@ -40,15 +40,29 @@ function warnLines(s) {
   return out;
 }
 
+/** 로그아웃마다 커져요: 로그아웃 전에 연 상세가 늦게 와도 그리지 않아요. */
+let detailGen = 0;
+
+/** 로그아웃 때: 떠 있는 접수 상세 창을 닫아요(가린 손님 값이 로그인 화면 위에 남지 않게). */
+export function closeSlipDetails() {
+  detailGen += 1;
+  for (const d of document.querySelectorAll('dialog.slip-detail')) {
+    if (d.open) d.close();
+    d.remove();
+  }
+}
+
 /** 상세 창: 접수 한 건과 처음 입력한 기록(`first`). */
 async function showDetail(no) {
+  const gen = detailGen;
   let r;
   try {
     r = await api('GET', `/slips/${encodeURIComponent(no)}`);
   } catch (e) {
-    toast(e.status === 404 ? '접수를 찾지 못했어요' : e.message);
+    if (gen === detailGen) toast(e.status === 404 ? '접수를 찾지 못했어요' : e.message);
     return;
   }
+  if (gen !== detailGen) return;
   const s = (r && r.slip) || {};
   const dlg = h('dialog', { class: 'slip-detail', 'aria-label': `접수 ${str(s.no)}` });
   const close = () => {

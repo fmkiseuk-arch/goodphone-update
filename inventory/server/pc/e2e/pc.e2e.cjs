@@ -1577,16 +1577,32 @@ async function main() {
     await sp.locator('#slip-deal-serial').fill('0000777');
     await sp.locator('#slip-deal-serial').press('Tab');
     await slip.locator('.slip-serial-note', { hasText: '다른 매장(창동) 재고예요' }).waitFor();
+    // agency_kept_after_tab_change: [내 접수]에 다녀와도 고른 대리점이 그대로예요(마지막 점검 3).
+    await sp.evaluate(() => { location.hash = '#myslips'; });
+    await sp.locator('section.slips').waitFor();
+    await sp.evaluate(() => { location.hash = '#consult'; });
+    await sp.locator('#slip-deal-agency').waitFor();
+    await sp.locator('#csResult .cs-opt strong').first().waitFor();
+    check((await sp.locator('#slip-deal-agency').inputValue()) === 'AB', '[상담]에 돌아오니 고른 대리점이 지워졌어요');
+    check((await sp.locator('#slip-cust-name').inputValue()) === '손님시험', '[상담]에 돌아오니 손님 칸이 지워졌어요');
     await sp.locator('#slip-deal-memo').fill('첫 메모');
     // retry_keeps_req_until_edit: 서버에 닿지 않으면 [다시 보내기]가 같은 req, 값을 고치면 새 req.
-    await sp.route('**/pc/api/slips', r => (r.request().method() === 'POST' ? r.abort() : r.continue()));
+    await sp.route('**/pc/api/slips', async r => {
+      if (r.request().method() !== 'POST') return r.continue();
+      await new Promise(ok => setTimeout(ok, 800));
+      return r.abort();
+    });
     await slipGo.click();
     const sum = slip.locator('.slip-sum');
     await sum.waitFor();
     check((await sum.textContent()).includes('접수하면 고칠 수 없어요. 고칠 것은 개통실에 카톡으로 알려 주세요.'), '확인 한 장에 고칠 수 없다는 글이 없어요');
     await sum.getByRole('button', { name: '접수 확정' }).click();
+    // fields_locked_while_sending: 답을 기다리는 동안 칸을 고칠 수 없어요(마지막 점검 2).
+    check(await sp.locator('#slip-deal-memo').isDisabled(), '보내는 중에 메모 칸을 고칠 수 있어요');
+    check(await sp.locator('#slip-cust-name').isDisabled(), '보내는 중에 고객명 칸을 고칠 수 있어요');
     const retry = slip.getByRole('button', { name: '다시 보내기' });
     await retry.waitFor();
+    check(!(await sp.locator('#slip-deal-memo').isDisabled()), '못 보낸 뒤에도 메모 칸이 잠겨 있어요');
     check(slipPosts.length === 1, `[접수 확정] 한 번에 요청이 ${slipPosts.length}번이에요`);
     await retry.click();
     await sp.waitForFunction(() => {
@@ -1603,6 +1619,20 @@ async function main() {
     check(slipPosts.length === 3 && slipPosts[2].req !== slipPosts[0].req, '값을 고쳤는데 같은 req로 보냈어요');
     check(slipPosts[2].deal.memo === '고친 메모', '고친 메모로 보내지 않았어요');
     await sp.unroute('**/pc/api/slips');
+    // saved_but_answer_broken_keeps_req: 서버는 저장했는데 답 몸이 깨지면 '모름'으로 보고 같은 req를 둬요(마지막 점검 1).
+    await sp.route('**/pc/api/slips', async r => {
+      if (r.request().method() !== 'POST') return r.continue();
+      const res = await r.fetch();
+      return r.fulfill({ status: res.status(), contentType: 'application/json', body: '{"slip":' });
+    });
+    await retry.click();
+    await sp.waitForFunction(() => {
+      const b = [...document.querySelectorAll('section.slip button')].find(x => x.textContent === '다시 보내기');
+      return b && !b.disabled;
+    });
+    check(slipPosts.length === 4 && slipPosts[3].req === slipPosts[2].req, '답이 깨진 뒤 같은 req가 아니에요');
+    check((await server.command('slips count')) === '1', '답이 깨진 접수가 저장되지 않았어요');
+    await sp.unroute('**/pc/api/slips');
     // summary_matches_sent_sale: 확인 한 장의 금액 = 보낸 몸의 sale.
     const sale = slipPosts[2].sale;
     const moneyRow = sale.pay === '현금' ? ['현금가', sale.cash] : ['할부원금', sale.P];
@@ -1615,7 +1645,7 @@ async function main() {
     await done.waitFor();
     const doneText = await done.textContent();
     check(/접수 \d{6}-\d{4} · 장부에 들어갔어요\(\d+줄\)/.test(doneText), `접수 결과 글이 '${doneText}'예요`);
-    check(slipPosts.length === 4 && slipPosts[3].req === slipPosts[2].req, '마지막 [다시 보내기]가 같은 req가 아니에요');
+    check(slipPosts.length === 5 && slipPosts[4].req === slipPosts[2].req, '마지막 [다시 보내기]가 같은 req가 아니에요');
     check((await server.command('slips count')) === '1', '서버 접수가 1건이 아니에요');
     check((await sp.locator('#slip-cust-name').count()) === 0, '접수 뒤에도 손님 칸이 보여요');
     // nothing_in_storage: 손님 값은 브라우저 저장소에 없어요.
@@ -1674,6 +1704,11 @@ async function main() {
     await ip.goto(`${base}/pc/#consult`);
     await ip.locator('section.slip').getByRole('button', { name: '접수', exact: true }).click();
     await ip.locator('#slip-cust-name').fill('잠깐손님');
+    // consult_work_keeps_customer: 손님을 먼저 적고 상담을 만지는 동안은 지우지 않아요(마지막 점검, 설계 5-2).
+    await ip.clock.fastForward('20:00');
+    await pickQuote(ip);
+    await ip.clock.fastForward('20:00');
+    check((await ip.locator('#slip-cust-name').inputValue()) === '잠깐손님', '상담을 만지고 있는데 30분 지우기가 손님 칸을 지웠어요');
     await ip.clock.fastForward('31:00');
     await ip.waitForFunction(() => {
       const el = document.getElementById('slip-cust-name');
@@ -1777,6 +1812,12 @@ async function main() {
     await adm.page.locator('table.slips tbody tr', { hasText: '손**섯' }).filter({ hasText: '장부에 들어갔어요' }).waitFor();
     check((await adm.page.getByRole('button', { name: '다시 넣기' }).count()) === 0, '다시 넣은 뒤에도 [다시 넣기]가 있어요');
     await closeChecked(adm.context, adm.page, '접수 관리자');
+    // detail_closes_on_logout: 상세 창이 뜬 채 로그아웃되면 창도 닫혀요(가린 손님 값이 로그인 화면에 남지 않게).
+    await myRows.first().locator('button.link').click();
+    await det.waitFor();
+    await sp.evaluate(() => window.dispatchEvent(new Event('gp-logout')));
+    await sp.getByRole('button', { name: '로그인' }).waitFor();
+    check((await sp.locator('dialog.slip-detail').count()) === 0, '로그아웃했는데 접수 상세 창이 남아 있어요');
     await closeChecked(staff.context, staff.page, '직원');
 
     // 판매 ② 장부 연결 · 장부 이름표(관리자, 설계 5-5 · 약속 3장): 연결 실패 글 → 연결(빠진 칸) → 이름표 저장 →
