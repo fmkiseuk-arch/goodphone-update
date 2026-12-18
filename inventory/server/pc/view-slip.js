@@ -1,0 +1,487 @@
+// [상담] 아래 판매 접수 칸(판매 ② 설계 5-2, 약속 6-2). 손님·접수 정보는 이 모듈의 메모리(SL)에만 있어요:
+// 저장소·쿠키·주소창에 두지 않고, [새 상담]·로그아웃·30분 동안 입력 없음이면 지워요. 고치기·취소 단추는 없어요.
+// 차례: [접수](펼치기) → 칸 채우기 → [접수](검사 → 확인 한 장) → [접수 확정](보내기) → 결과 한 줄.
+// 손님·사람이 준 글은 모두 h(=textContent)로만 넣어요.
+import { h, clear, askYes, askChoice } from './dom.js';
+import { api } from './api.js';
+import * as F from './slip-fields.js';
+
+const IDLE_MS = 30 * 60_000;
+const TICK_MS = 60_000;
+const OFFLINE = '서버에 연결된 뒤 접수할 수 있어요';
+const NO_SALE = '상담에서 상품을 먼저 골라 주세요';
+const NO_ANSWER = '서버의 답을 받지 못했어요. [다시 보내기]를 눌러 주세요';
+const LOCK_NOTE = '접수하면 고칠 수 없어요. 고칠 것은 개통실에 카톡으로 알려 주세요.';
+const AGENT = ['cust.agent', 'cust.agent_rel', 'cust.agent_phone', 'cust.agent_rrn'];
+const MOBILE_ONLY = ['deal.serial', 'deal.serial_later', 'deal.usim_only', 'deal.usim'];
+const MONEY = ['cash_in', 'transfer', 'extra_in'];
+
+const blankCust = () => ({
+  kind: '개인', name: '', phone: '', rrn: '', agent: '', agent_rel: '', agent_phone: '', agent_rrn: '', addr: '',
+});
+const blankDeal = () => ({
+  agency: '', prev_car: '', serial: '', serial_later: false, usim_only: false, usim: '', route: '', note: '', memo: '',
+  cash_in: '', transfer: '', extra_in: '', bank: '', account: '', holder: '',
+});
+
+/**
+ * 접수 칸 상태(상담 S처럼 탭을 다시 그려도 남아요). stage: edit(입력) · sum(확인 한 장) · fail(답을 못 받음) · done(접수됨).
+ * req: 보낼 요청 번호(값이 바뀌면 null). body: [접수] 때 찍은 몸(확인 한 장 = 보낼 몸). gen: 지울 때마다 커져서 늦게 온 답을 버려요.
+ */
+const SL = {
+  open: false, loading: false, cust: blankCust(), deal: blankDeal(), as: { place_id: '', seller: '' },
+  req: null, body: null, stage: 'edit', busy: false, err: '', sent: null, serialNote: '',
+  lists: null, listsErr: '', lastInput: 0, gen: 0,
+};
+/** 지금 그린 접수 칸: {el, ctx, getSale, hooks, saleKey, act, serialNote}. */
+let cur = null;
+let ticking = false;
+
+/** 접수 칸을 만들어요. getSale()은 지금 견적의 saleOf 값(없으면 null), hooks = {nexts(), goNext(mode), newConsult()}. */
+export function slipPanel(ctx, getSale, hooks) {
+  const el = h('section', { class: 'slip', 'aria-label': '판매 접수' });
+  cur = { el, ctx, getSale, hooks: hooks || {}, saleKey: '', act: null, serialNote: null };
+  if (!ticking) {
+    ticking = true;
+    setInterval(idleTick, TICK_MS);
+  }
+  render();
+  return el;
+}
+
+/** 'deal': 접수 정보·결과만 비워요(손님·매장 고르기는 둬요). 'all': 손님까지 비우고 접어요(목록도 다시 받아요). */
+export function slipClear(what) {
+  SL.gen += 1;
+  SL.deal = blankDeal();
+  SL.req = null;
+  SL.body = null;
+  SL.stage = 'edit';
+  SL.busy = false;
+  SL.err = '';
+  SL.sent = null;
+  SL.serialNote = '';
+  if (what === 'all') {
+    SL.cust = blankCust();
+    SL.as = { place_id: '', seller: '' };
+    SL.open = false;
+    SL.lists = null;
+    SL.listsErr = '';
+    SL.lastInput = 0;
+  }
+  render();
+}
+
+/** [같은 손님으로 다음 상품]: 접수 정보만 비우고 손님 칸은 둔 채 펼쳐요. */
+export function slipNext() {
+  slipClear('deal');
+  SL.open = true;
+  render();
+}
+
+/** 상담이 다시 그려질 때: 보일 칸이 바뀌면 다시 그리고, 확인 한 장이 떠 있는데 견적이 바뀌면 닫아요(새 req). */
+export function slipSaleChanged() {
+  if (!cur || !cur.el.isConnected) return;
+  const sale = cur.getSale();
+  let again = keyOf(sale) !== cur.saleKey;
+  if ((SL.stage === 'sum' || SL.stage === 'fail') && !SL.busy && JSON.stringify(sale) !== JSON.stringify(SL.body && SL.body.sale)) {
+    toEdit();
+    again = true;
+  }
+  if (again) render();
+}
+
+const keyOf = sale => (sale ? [sale.sk, sale.typ, F.carShort(sale)].join('|') : '');
+const office = () => !!cur && cur.ctx.session.role !== 'staff';
+const wiredOf = sale => !!sale && sale.sk === '유선';
+const idOf = fid => 'slip-' + fid.replace('.', '-');
+
+function toEdit() {
+  SL.stage = 'edit';
+  SL.body = null;
+  SL.req = null;
+}
+
+function idleTick() {
+  if (SL.busy || !SL.lastInput || Date.now() - SL.lastInput < IDLE_MS) return;
+  // 손님·접수 정보만 지우고, 펼침과 받아 둔 목록은 그대로 둬요.
+  const { open, lists } = SL;
+  slipClear('all');
+  SL.open = open;
+  SL.lists = lists;
+  render();
+}
+
+/** 값을 하나 바꿨을 때: 새 req, 확인 한 장·실패 줄은 닫아요. */
+function touched() {
+  SL.lastInput = Date.now();
+  SL.req = null;
+  if (SL.stage !== 'edit' || SL.err) {
+    toEdit();
+    SL.err = '';
+    renderAct();
+  }
+}
+
+function btn(label, cls, onClick, extra) {
+  return h('button', { type: 'button', class: cls || null, on: { click: onClick }, ...(extra || {}) }, label);
+}
+
+function render() {
+  if (!cur) return;
+  const sale = cur.getSale();
+  cur.saleKey = keyOf(sale);
+  cur.act = null;
+  cur.serialNote = null;
+  const el = clear(cur.el);
+  el.append(h('h2', { class: 'slip-h' }, '판매 접수'));
+  if (!SL.open) {
+    el.append(h('div', { class: 'slip-closed' },
+      h('p', { class: 'muted' }, '손님 정보를 넣어 개통실로 보내요. 상담하면서 미리 적어도 돼요.'),
+      btn('접수', 'primary', openPanel)));
+    return;
+  }
+  if (SL.loading) {
+    el.append(h('p', { class: 'muted' }, '목록을 불러오는 중이에요'));
+    return;
+  }
+  if (SL.stage === 'done' && SL.sent) {
+    el.append(doneBox(SL.sent));
+    return;
+  }
+  if (SL.listsErr) el.append(h('p', { class: 'notice bad slip-off' }, SL.listsErr));
+  if (office()) el.append(asBox());
+  el.append(groupBox('손님', 'cust', sale), groupBox('접수 정보', 'deal', sale));
+  cur.act = h('div', { class: 'slip-act' });
+  el.append(cur.act);
+  renderAct();
+}
+
+async function openPanel() {
+  SL.open = true;
+  SL.lastInput = Date.now();
+  if (!SL.lists) {
+    SL.loading = true;
+    render();
+    await loadLists();
+    SL.loading = false;
+  }
+  render();
+  const name = document.getElementById('slip-cust-name');
+  if (name) name.focus();
+}
+
+/** 대리점·판매루트 목록과 개통실의 매장·판매자(약속 2-5). 못 받으면 칸은 그대로 두고 알림 줄을 보여요. */
+async function loadLists() {
+  try {
+    SL.lists = await api('GET', '/slips/lists');
+    SL.listsErr = '';
+  } catch (e) {
+    SL.lists = null;
+    SL.listsErr = e.status === 0 ? OFFLINE : e.message || OFFLINE;
+  }
+}
+
+/** 개통실·관리자: 맨 위의 매장·판매자 고르기(설계 5-8). 고르기 전엔 [접수]가 잠겨요. */
+function asBox() {
+  const a = (SL.lists && SL.lists.as) || { places: [], sellers: [] };
+  const pick = (id, label, options, value, onPick) => {
+    const sel = h('select', { id, name: id },
+      options.map(([v, t]) => h('option', { value: v, selected: v === value }, t)));
+    sel.addEventListener('change', () => {
+      onPick(sel.value);
+      touched();
+      render();
+      const again = document.getElementById(id);
+      if (again) again.focus();
+    });
+    return h('div', { class: 'cs-f' }, h('label', { for: id }, label), sel);
+  };
+  const place = SL.as.place_id;
+  const sellers = a.sellers.slice().sort((x, y) =>
+    Number(String(y.place_id) === place) - Number(String(x.place_id) === place) || x.name.localeCompare(y.name, 'ko'));
+  return h('fieldset', { class: 'cs-fs slip-as' },
+    h('legend', { class: 'cs-fsh' }, '누구의 접수인가요'),
+    h('div', { class: 'cs-fsb' },
+      pick('slip-as-place', '매장', [['', '매장 고르기'], ...a.places.map(p => [String(p.place_id), p.name])], place,
+        v => { SL.as.place_id = v; }),
+      pick('slip-as-seller', '판매자', [['', '판매자 고르기'], ...sellers.map(s => [s.name, s.name])], SL.as.seller,
+        v => { SL.as.seller = v; })));
+}
+
+/** 이 칸을 지금 보일지(설계 5-2): 대리인은 미성년자·법인, 일련번호·유심은 유선이 아닐 때, 전 통신사는 이동일 때. */
+function shown(fid, sale) {
+  if (AGENT.includes(fid)) return SL.cust.kind === '미성년자' || SL.cust.kind === '법인';
+  if (MOBILE_ONLY.includes(fid)) return !wiredOf(sale);
+  if (fid === 'deal.prev_car') return !!sale && !wiredOf(sale) && sale.typ === '이동';
+  return true;
+}
+
+function groupBox(title, group, sale) {
+  const body = h('div', { class: 'cs-fsb' });
+  for (const f of F.SLIP_FIELDS.filter(x => x.group === group && shown(x.id, sale))) body.append(field(f, sale));
+  return h('fieldset', { class: 'cs-fs slip-g', 'data-g': group }, h('legend', { class: 'cs-fsh' }, title), body);
+}
+
+function field(f, sale) {
+  const id = idOf(f.id);
+  const key = f.id.split('.')[1];
+  const obj = f.group === 'cust' ? SL.cust : SL.deal;
+  const label = f.id === 'cust.rrn' && SL.cust.kind === '법인' ? '법인번호' : f.label;
+  const wrap = h('div', { class: 'cs-f slip-f', 'data-f': f.id });
+  /** 다시 그려야 하는 칸(보일 칸이 바뀜): 그린 뒤 같은 칸에 초점을 돌려줘요. */
+  const redraw = () => {
+    render();
+    const again = document.getElementById(id);
+    if (again) again.focus();
+  };
+  if (f.kind === 'flag') {
+    if (key === 'serial_later') {
+      const on = !!obj[key];
+      wrap.append(h('span', { class: 'lb' }), btn(f.label, on ? 'toggle on' : 'toggle', () => {
+        obj[key] = !obj[key];
+        touched();
+        redraw();
+      }, { id, 'aria-pressed': on ? 'true' : 'false', disabled: !!SL.deal.usim_only }));
+    } else {
+      const box = h('input', { id, name: id, type: 'checkbox', checked: !!obj[key] });
+      box.addEventListener('change', () => {
+        obj[key] = box.checked;
+        touched();
+        redraw();
+      });
+      wrap.append(h('label', { class: 'chk', for: id }, box, f.label));
+    }
+    return wrap;
+  }
+  wrap.append(h('label', { for: id }, label));
+  const choices = f.id === 'cust.kind' ? F.CUST_KINDS
+    : f.id === 'deal.prev_car' ? F.PREV_CARS
+      : f.id === 'deal.agency' ? agencies(sale) : null;
+  if (choices) {
+    const opts = f.id === 'cust.kind' ? choices.map(c => [c, c]) : [['', '고르기'], ...choices.map(c => [c, c])];
+    // 목록에 없는 값(통신사를 바꿈)은 비워요. 대리점은 목록을 받은 뒤에만 봐요.
+    if (obj[key] && !choices.includes(obj[key]) && (f.id !== 'deal.agency' || SL.lists)) obj[key] = '';
+    const sel = h('select', { id, name: id }, opts.map(([v, t]) => h('option', { value: v, selected: v === obj[key] }, t)));
+    sel.addEventListener('change', () => {
+      obj[key] = sel.value;
+      touched();
+      if (f.id === 'cust.kind') redraw();
+    });
+    wrap.append(sel);
+    if (f.id === 'deal.agency' && !choices.length) {
+      wrap.append(h('p', { class: 'note' }, sale ? '이 통신사의 대리점 목록이 없어요. 관리자에게 알려 주세요' : '상담에서 통신사를 고르면 나와요'));
+    }
+    return wrap;
+  }
+  const attrs = { id, name: id, autocomplete: 'off', maxlength: f.max || null, placeholder: f.ph || null };
+  if (f.kind === 'money') Object.assign(attrs, { type: 'text', inputmode: 'numeric', placeholder: '0' });
+  else if (f.kind === 'phone') Object.assign(attrs, { type: 'text', inputmode: 'tel' });
+  else if (f.kind !== 'area') attrs.type = 'text';
+  if (f.kind === 'area') attrs.rows = 2;
+  const input = h(f.kind === 'area' ? 'textarea' : 'input', attrs);
+  input.value = obj[key] == null ? '' : String(obj[key]);
+  if (key === 'serial') input.disabled = !!(SL.deal.serial_later || SL.deal.usim_only);
+  input.addEventListener('input', () => {
+    obj[key] = input.value;
+    if (key === 'serial') setSerialNote('');
+    touched();
+  });
+  wrap.append(input);
+  const chips = key === 'route' ? (SL.lists && SL.lists.routes) || [] : key === 'usim' ? F.USIM_KINDS : [];
+  if (chips.length) {
+    wrap.append(h('div', { class: 'slip-chips' }, chips.map(text => btn(text, 'chip', () => {
+      obj[key] = text;
+      input.value = text;
+      touched();
+      input.focus();
+    }))));
+  }
+  if (key === 'serial') {
+    input.addEventListener('change', () => serialCheck(input.value));
+    cur.serialNote = h('p', { class: 'note slip-serial-note', role: 'status' }, SL.serialNote);
+    wrap.append(cur.serialNote);
+  }
+  return wrap;
+}
+
+function agencies(sale) {
+  const all = SL.lists && SL.lists.agencies;
+  return sale && all && Array.isArray(all[F.carShort(sale)]) ? all[F.carShort(sale)] : [];
+}
+
+function setSerialNote(text) {
+  SL.serialNote = text;
+  if (cur && cur.serialNote) cur.serialNote.textContent = text;
+}
+
+/** 일련번호 칸을 벗어나면 재고·30일 겹침을 한 줄로 알려요(막기는 서버가 해요). 못 물으면 조용히 넘어가요. */
+async function serialCheck(value) {
+  const n = F.normSerial(value);
+  if (!n) {
+    setSerialNote('');
+    return;
+  }
+  try {
+    const ans = await api('GET', '/slips/serial?n=' + encodeURIComponent(n));
+    if (F.normSerial(SL.deal.serial) === n) setSerialNote(F.serialText(ans));
+  } catch {
+    // 알림 줄일 뿐이라 비워 둬요.
+  }
+}
+
+/** 아래 단추 줄: 입력 중이면 [접수], 확인 한 장이면 [접수 확정], 답을 못 받았으면 [다시 보내기]. 글은 단추 아래. */
+function renderAct() {
+  if (!cur || !cur.act) return;
+  const box = clear(cur.act);
+  if (SL.stage === 'edit') {
+    const go = btn('접수', 'primary', submit);
+    go.disabled = SL.busy || (office() && !(SL.as.place_id && SL.as.seller));
+    box.append(h('div', { class: 'buttons slip-btns' }, go));
+  } else {
+    box.append(sumBox());
+  }
+  if (SL.err) box.append(h('p', { class: 'note err slip-err', role: 'alert' }, SL.err));
+}
+
+function sumBox() {
+  const rows = F.summary(SL.body);
+  if (SL.body.as) {
+    const place = ((SL.lists && SL.lists.as && SL.lists.as.places) || []).find(p => p.place_id === SL.body.as.place_id);
+    rows.unshift(['매장', place ? place.name : ''], ['판매자', SL.body.as.seller]);
+  }
+  const last = SL.stage === 'fail'
+    ? btn('다시 보내기', 'primary', () => send(false), { disabled: SL.busy })
+    : btn('접수 확정', 'primary', () => send(false), { disabled: SL.busy });
+  return h('div', { class: 'slip-sum' },
+    h('h3', null, '보내기 전에 한 번 더 봐 주세요'),
+    h('table', { class: 'slip-sum-t' }, h('tbody', null, rows.map(([k, v]) => h('tr', null, h('th', null, k), h('td', null, v))))),
+    h('p', { class: 'notice slip-lock' }, LOCK_NOTE),
+    h('div', { class: 'buttons' }, last));
+}
+
+/** 금액 칸 글 → 원(빈칸은 0). 숫자가 아니거나 1억 원 이상이면 null. */
+function moneyOf(text) {
+  const t = String(text == null ? '' : text).replace(/[,\s원]/g, '');
+  if (t === '') return 0;
+  return /^[0-9]{1,8}$/.test(t) ? Number(t) : null;
+}
+
+/** 보낼 몸(약속 1-1): 숨은 칸의 값은 빈 글로, 금액은 숫자로. */
+function bodyOf(sale) {
+  const cust = { ...SL.cust };
+  if (cust.kind !== '미성년자' && cust.kind !== '법인') for (const k of AGENT) cust[k.split('.')[1]] = '';
+  const deal = { ...SL.deal };
+  for (const k of MONEY) deal[k] = moneyOf(deal[k]);
+  if (wiredOf(sale)) {
+    Object.assign(deal, { prev_car: '', serial: '', serial_later: false, usim_only: false, usim: '' });
+  } else {
+    if (sale.typ !== '이동') deal.prev_car = '';
+    if (deal.usim_only) deal.serial_later = false;
+    if (deal.usim_only || deal.serial_later) deal.serial = '';
+  }
+  const body = { req: '', cust, sale, deal };
+  if (office()) body.as = { place_id: Number(SL.as.place_id), seller: SL.as.seller };
+  return body;
+}
+
+/** 첫 문제: 글을 단추 아래에 두고 그 칸에 초점(상담 칸이면 글만). */
+function fault(fid, msg) {
+  toEdit();
+  SL.err = msg;
+  renderAct();
+  const el = fid ? document.getElementById(idOf(fid)) : null;
+  if (el) el.focus();
+}
+
+/** [접수]: 목록 → 견적 → 금액 칸 → 검사(약속 6-1 check, 서버와 같은 글) → 확인 한 장. */
+async function submit() {
+  if (SL.busy) return;
+  SL.err = '';
+  if (!SL.lists) {
+    await loadLists();
+    if (!SL.lists) {
+      render();
+      return;
+    }
+    render();
+  }
+  const sale = cur.getSale();
+  if (!sale) return fault(null, NO_SALE);
+  for (const k of MONEY) {
+    if (moneyOf(SL.deal[k]) === null) return fault('deal.' + k, '금액은 숫자로 적어 주세요');
+  }
+  const body = bodyOf(sale);
+  const bad = F.check(body);
+  if (bad) return fault(bad.field, bad.msg);
+  SL.body = body;
+  SL.stage = 'sum';
+  renderAct();
+}
+
+/** [접수 확정]·[다시 보내기]: 같은 몸·같은 req로 보내요. 누르자마자 단추가 잠겨요. */
+async function send(dupOk) {
+  if (SL.busy || !SL.body) return;
+  SL.busy = true;
+  SL.err = '';
+  const gen = SL.gen;
+  if (!SL.req) SL.req = crypto.randomUUID();
+  const body = { ...SL.body, req: SL.req };
+  if (dupOk) body.dup_ok = true;
+  renderAct();
+  try {
+    const r = await api('POST', '/slips', body);
+    if (gen !== SL.gen) return;
+    SL.busy = false;
+    SL.sent = r.slip;
+    SL.stage = 'done';
+    SL.deal = blankDeal();
+    SL.body = null;
+    SL.req = null;
+    SL.serialNote = '';
+    render();
+  } catch (e) {
+    if (gen !== SL.gen) return;
+    SL.busy = false;
+    if (e.status === 0 || e.status >= 500) {
+      // 서버가 받았는지 모르니 같은 req를 둬요. 서버는 같은 req에 처음 답을 그대로 줘요.
+      SL.stage = 'fail';
+      SL.err = e.status === 0 ? NO_ANSWER : e.message;
+      renderAct();
+      return;
+    }
+    SL.req = null;
+    if (e.code === 'slip_dup' && office()) {
+      renderAct();
+      const yes = await askYes(`이미 접수된 일련번호예요(${e.no || ''} · ${e.store || ''}). 그래도 접수할까요?`);
+      if (yes && gen === SL.gen && SL.body) send(true);
+      return;
+    }
+    if (e.code === 'slip_dup') return fault('deal.serial', `${e.message} (앞 접수 ${e.no || ''})`);
+    if (e.field) return fault(e.field, e.message);
+    toEdit();
+    SL.err = e.message;
+    renderAct();
+  }
+}
+
+/** 접수가 끝난 뒤: 접수번호 · 장부 상태 · 경고, [같은 손님으로 다음 상품]·[새 상담]. 손님 칸은 보이지 않아요. */
+function doneBox(v) {
+  const nexts = cur.hooks.nexts ? cur.hooks.nexts() : [];
+  const state = v.ledger && v.ledger.state;
+  return h('div', { class: 'slip-done' },
+    h('p', { class: state === 'stuck' ? 'notice bad' : state === 'sent' ? 'notice ok' : 'notice' },
+      `접수 ${v.no} · ${F.ledgerText(v.ledger)}`),
+    (v.warn || []).map(w => h('p', { class: 'cs-warn' }, w)),
+    h('div', { class: 'buttons' },
+      nexts.length ? btn('같은 손님으로 다음 상품', null, nextSame) : null,
+      btn('새 상담', 'ghost', () => (cur.hooks.newConsult ? cur.hooks.newConsult() : slipClear('all')))));
+}
+
+async function nextSame() {
+  const list = cur.hooks.nexts ? cur.hooks.nexts() : [];
+  if (!list.length) return;
+  const mode = list.length === 1 ? list[0][0] : await askChoice('다음 상품', list);
+  if (!mode) return;
+  if (cur.hooks.goNext && cur.hooks.goNext(mode) === false) return;
+  slipNext();
+}

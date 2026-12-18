@@ -226,3 +226,31 @@ export function summary(body) {
   add('계좌', [str(d.bank), str(d.account), str(d.holder)].filter(Boolean).join(' '));
   return rows;
 }
+
+const WCAR_SHORT = { SKB: 'SK', KT: 'KT', LGUPLUS: 'LG' };
+
+/** 대리점 목록 열쇠(약속 2-5, 1-3의 '통신사'): 모바일·세컨은 sale.car, 유선은 wcar를 짧은 글로(기타 유선은 sale.car). 서버 car_short와 같아요. */
+export function carShort(sale) {
+  const s = sale || {};
+  const car = str(s.car).trim();
+  if (s.sk !== '유선') return car;
+  return WCAR_SHORT[str(s.wcar).trim()] || car;
+}
+
+/** 일련번호 칸 아래 한 줄(약속 2-4의 답): 재고 자리 · 30일 안 겹침. 답이 없으면 ''. */
+export function serialText(ans) {
+  if (!ans) return '';
+  const st = ans.stock;
+  const parts = [!st ? '재고에 없는 번호예요' : st.here ? '이 매장 재고예요' : `다른 매장(${str(st.place_name)}) 재고예요`];
+  if (ans.dup) parts.push(`이미 접수된 번호예요(${str(ans.dup.no)})`);
+  return parts.join(' · ');
+}
+
+/** 접수 결과의 장부 상태 글(SlipView.ledger, 약속 1-2). */
+export function ledgerText(ledger) {
+  const l = ledger || {};
+  if (l.state === 'sent') return Number.isInteger(l.row) ? `장부에 들어갔어요(${l.row}줄)` : '장부에 들어갔어요';
+  if (l.state === 'wait') return '장부에 넣는 중이에요';
+  if (l.state === 'stuck') return '장부에 못 넣었어요. 개통실에 알려 주세요';
+  return '';
+}

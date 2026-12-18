@@ -351,6 +351,7 @@
 - `check(body) → {field, msg} | null`: 1-1 '서버가 보는 것'의 3·4번에서 처음 걸린 것(서버와 같은 차례·같은 글). 정답은 서버와 화면이 함께 읽는 `inventory/server/pc/test/slip-check.json`이에요.
 - `saleOf(D, S, Q, QW) → sale | null`: 1-1의 `sale`(모바일·세컨 `Q.cur`, 유선 `QW.cur` + `wcar`·`color`). 견적이 없으면 `null`.
 - `summary(body) → [[칸 이름, 보이는 값]…]`: [접수 확정] 전 마지막 확인 한 장(설계 5-2)의 줄(가리지 않은 값, 화면에만).
+- `carShort(sale) → string`(2-5 대리점 목록의 열쇠 = 1-3 표의 통신사 짧은 글), `serialText(ans) → string`(2-4 답 → 일련번호 칸 아래 한 줄), `ledgerText(ledger) → string`(1-2 `ledger` → 접수 결과의 장부 상태 글). **[PC 계획 C Task 3에서 더함]**
 
 ### 6-2. 화면 규칙
 - 접수 칸의 값은 메모리에만 있어요. `localStorage`·`sessionStorage`·앱 보내기 대기·파일 어디에도 두지 않아요. [같은 손님으로 다음 상품]이 남기는 손님 칸도 메모리이고, [새 상담]·로그아웃·창 닫기·30분 동안 입력 없음이면 지워요(설계 5-2).

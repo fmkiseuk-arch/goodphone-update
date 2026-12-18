@@ -487,3 +487,22 @@ table.sd-runs th, table.sd-chg th, table.grid th, table.grid .g-del { white-spac
 .cs-card .brk { grid-template-columns: max-content minmax(0, 1fr); }
 /* 결과 판의 넓은 표(3사 비교·월 납부)는 판 밖으로 넘치지 않고 제 상자 안에서 가로로 밀어요. */
 .cs-result .scroll { overflow-x: auto; }
+/* 판매 ② 접수 칸: 상담 아래로 이어지고, 입력 카드는 상담 카드(.cs-fs)와 같은 모양이에요. 확인 한 장은 왼쪽 칸 이름 표. */
+.slip { margin-top: 16px; display: flex; flex-direction: column; gap: 12px; }
+.slip-h { margin: 0; }
+.slip-closed { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 14px;
+  border: 1px dashed var(--line); border-radius: 10px; background: #fff; }
+.slip-closed .muted { margin: 0; }
+.slip-off { margin: 0; }
+.slip-f textarea { width: 100%; }
+.slip-chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+.slip-act .buttons { margin-top: 0; }
+.slip-sum { border: 1px solid var(--line); border-radius: 10px; background: #fff; padding: 12px 14px; }
+.slip-sum h3 { margin: 0 0 4px; font-size: 15px; }
+.slip-sum-t th { width: 9em; background: none; color: var(--muted); font-weight: 400; }
+.slip-sum-t td { white-space: pre-wrap; word-break: break-all; }
+.slip-lock { font-weight: 600; }
+.slip-err { font-size: 14px; }
+.slip-done { display: flex; flex-direction: column; gap: 8px; }
+.slip-done .notice, .slip-done .cs-warn { margin: 0; }
+.slip-done .notice { font-weight: 600; }

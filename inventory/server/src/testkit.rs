@@ -395,6 +395,23 @@ impl TestServer {
             ("seed", ["pc_demo"]) => self.seed_pc_demo(),
             ("seed", ["stage2_demo"]) => self.seed_stage2_demo(),
             ("seed", ["sales_demo"]) => self.seed_sales_demo(),
+            ("seed", ["slips_demo"]) => self.seed_slips_demo(),
+            ("work", ["today", name, store]) => {
+                self.work_today(name, store);
+                done()
+            }
+            ("ledger", ["rows"]) => {
+                serde_json::to_string(&self.door.ledger_rows()).map_err(|e| format!("json {e}"))
+            }
+            ("ledger", ["fail", code, n]) => {
+                let n: usize = n.parse().map_err(|_| "bad arguments".to_string())?;
+                self.door.ledger_fail(code, n);
+                done()
+            }
+            ("slips", ["count"]) => self
+                .read(|c| c.query_row("SELECT COUNT(*) FROM slips", [], |r| r.get::<_, i64>(0)))
+                .map(|n| n.to_string())
+                .map_err(|e| format!("db {e}")),
             ("sales", ["bump", car, won]) => {
                 if !crate::sales::CARS.contains(car) {
                     return Err(bad_args());
@@ -581,6 +598,53 @@ impl TestServer {
             Ok(None) => Err(format!("sales fetch {run} failed")),
             Err(e) => Err(format!("db {e}")),
         }
+    }
+
+    /// 판매 ② 접수 e2e: 가짜 장부 연결(순번·줄 + 약속 1-3 칸), 대리점 SK|AB·KT|CD·LG|EF, 판매루트 둘, 명단 사본
+    /// (직원가·김시험, 소속은 가짜 입구와 같은 다산), 창동 재고 한 대(0000777, 다른 매장 재고 줄을 보려고).
+    fn seed_slips_demo(&self) -> Result<String, String> {
+        let mut heads = vec!["순번", "줄"];
+        heads.extend(crate::slip::row::COLS);
+        self.door.set_ledger(&heads, &[]);
+        let now = self.state.clock.now_ms();
+        let roster = json!({
+            "at": now,
+            "staff": [
+                {"name": "직원가", "home_store": "다산", "test": false, "gen": "e1", "dup": false},
+                {"name": "김시험", "home_store": "다산", "test": false, "gen": "e2", "dup": false}
+            ],
+            "stores": ["다산", "창동"]
+        });
+        let pair = |a: &str, b: &str| (a.to_string(), b.to_string());
+        self.write(|tx| {
+            crate::slip::names::put_kind(
+                tx,
+                "agency",
+                &[pair("SK|AB", "AB"), pair("KT|CD", "CD"), pair("LG|EF", "EF")],
+                now,
+            )?;
+            crate::slip::names::put_kind(
+                tx,
+                "route",
+                &[pair("기존고객", "기존고객"), pair("지인소개", "지인소개")],
+                now,
+            )?;
+            tx.execute(
+                "INSERT INTO local_kv(key, value, updated_at) VALUES ('roster', ?1, ?2)
+                 ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
+                params![roster.to_string(), now],
+            )?;
+            Ok(())
+        })
+        .map_err(|e: rusqlite::Error| format!("db {e}"))?;
+        seed::batch(
+            self,
+            "창동",
+            "stock",
+            &[("samsung", "0000777", None)],
+            "2026-12-18",
+        );
+        Ok(String::new())
     }
 
     /// `seed pc_demo`(PC 끝에서 끝 시험의 세상): 모델 `SM-A175N_128G`/`그레이`(펫네임에 나쁜 글, 출고가 319000)와

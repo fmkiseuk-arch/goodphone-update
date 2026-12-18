@@ -49,6 +49,8 @@ import {
   cartText,
   showView,
 } from './consult-extra.js';
+import { saleOf as slipSaleOf } from './slip-fields.js';
+import { slipPanel, slipClear, slipSaleChanged } from './view-slip.js';
 
 /** 상담 상태: 모듈 안에 둬서 다른 탭에 갔다 와도 이어져요. 새로 고침(F5)하면 새 상담이에요. */
 let S = null;
@@ -795,35 +797,47 @@ function build(root, ctx, D, banner) {
     }
   }
 
+  /**
+   * [새 상담]: 다음 손님이라 담은 견적도 비워요(앞 손님 견적이 합계·한 번에 복사에 섞이지 않게). 하나하나는 최근 견적에 남아요.
+   * 판매 접수 칸도 손님까지 비우고 접어요(판매 ② 약속 6-2).
+   */
+  function newConsult() {
+    tabStore.write(CART_KEY, []);
+    cartDraw();
+    if (barStatus.textContent === CART_FULL) barStatus.textContent = '';
+    S = calc.apply(D, S, 'csClr').S;
+    setNote('devNote', '');
+    setNote('preNote', '');
+    draw();
+    slipClear('all');
+  }
+
+  /** 지금 갈 수 있는 [이어서 …]: [[mode, 글]…]. 세컨 다음은 유선만, 견적이 없으면 없어요. */
+  function nexts() {
+    if (!lastQW) return [];
+    return S.mode === 'm' ? [['s', '이어서 세컨 상담'], ['w', '이어서 유선 상담']]
+      : S.mode === 's' ? [['w', '이어서 유선 상담']] : [];
+  }
+
+  /**
+   * [이어서 …]: 지금 견적을 먼저 담고(방금 담은 것과 같으면 건너뜀) 다음 상담으로. 접수 칸은 손님만 남겨요.
+   * 묶음이 꽉 찼으면 넘어가지 않고 false예요(앞 견적이 사라지지 않게, 띠에 알림). 담기가 막힌 브라우저는 그냥 넘어가요.
+   */
+  function goNext(next) {
+    if (cartPut(true) === 'full') return false;
+    S = calc.nextSale(D, S, lastQW, next);
+    setNote('devNote', '');
+    setNote('preNote', '');
+    draw();
+    slipClear('deal');
+    return true;
+  }
+
   /** 결과 단추 줄: [새 상담] · [이어서 …]. [견적 문구 복사]는 늘 보이는 띠에 있어요(화면 U2). */
   function buttons(QW) {
     const btn = (label, cls, onClick) => h('button', { type: 'button', class: cls || null, on: { click: onClick } }, label);
-    const list = [];
-    // [새 상담]은 다음 손님이라 담은 견적도 비워요(앞 손님 견적이 합계·한 번에 복사에 섞이지 않게). 하나하나는 최근 견적에 남아요.
-    list.push(btn('새 상담', 'ghost', () => {
-      tabStore.write(CART_KEY, []);
-      cartDraw();
-      if (barStatus.textContent === CART_FULL) barStatus.textContent = '';
-      S = calc.apply(D, S, 'csClr').S;
-      setNote('devNote', '');
-      setNote('preNote', '');
-      draw();
-    }));
-    // [이어서 …]: 지금 견적을 먼저 담고(방금 담은 것과 같으면 건너뜀) 다음 상담으로. 세컨 다음은 유선만이에요.
-    const nexts = S.mode === 'm' ? [['s', '이어서 세컨 상담'], ['w', '이어서 유선 상담']]
-      : S.mode === 's' ? [['w', '이어서 유선 상담']] : [];
-    if (QW) {
-      for (const [next, label] of nexts) {
-        list.push(btn(label, null, () => {
-          // 묶음이 꽉 찼으면 넘어가지 않아요(앞 견적이 사라지지 않게, 띠에 알림). 담기가 막힌 브라우저는 그냥 넘어가요.
-          if (cartPut(true) === 'full') return;
-          S = calc.nextSale(D, S, lastQW, next);
-          setNote('devNote', '');
-          setNote('preNote', '');
-          draw();
-        }));
-      }
-    }
+    const list = [btn('새 상담', 'ghost', newConsult)];
+    if (QW) for (const [next, label] of nexts()) list.push(btn(label, null, () => goNext(next)));
     return h('div', { class: 'btns cs-btns' }, list);
   }
 
@@ -1386,6 +1400,7 @@ function build(root, ctx, D, banner) {
     drawBar(QW);
     drawInfo();
     drawDevCard();
+    slipSaleChanged();
   }
 
   // ---------- 짜기 ----------
@@ -1409,6 +1424,8 @@ function build(root, ctx, D, banner) {
 
   const detailBox = h('section', { class: 'cs-detail', 'aria-label': '자세히' }, h('h3', null, '자세히'), info);
   root.append(head, h('div', { class: 'consult' }, form, h('div', { class: 'cs-side' }, bar, cartBox, result, detailBox)));
+  // 판매 ② 접수 칸: 상담 아래로 이어져요(설계 5-2). 보낼 sale은 그때의 견적이에요.
+  root.append(slipPanel(ctx, () => slipSaleOf(D, S, lastQW, lastQW), { nexts, goNext, newConsult }));
   /**
    * 확인이 끝났는데 자료가 그대로일 때: 머리 줄을 새로 쓰고, 서버에 닿으면 못 받은 상세('down')·사진을 잊어 다시 불러요
    * (서버는 실패를 기억하지 않아요, 약속 5-6).

@@ -160,6 +160,18 @@ export function askPick(title, options, current) {
   });
 }
 
+/** 단추 가운데 하나를 골라요: 누른 단추의 값, [취소]면 null. options는 [값, 글] 줄들이에요. */
+export function askChoice(title, options) {
+  return modal((dlg, done) => {
+    dlg.append(
+      h('p', { class: 'ask-title' }, title),
+      h('div', { class: 'ask-choices' }, options.map(([value, text]) =>
+        h('button', { type: 'button', class: 'primary', on: { click: () => done(value) } }, text))),
+      h('div', { class: 'buttons' }, h('button', { type: 'button', on: { click: () => done(null) } }, '취소')),
+    );
+  });
+}
+
 /** 화면 아래에 잠깐(4초) 띄우는 글. */
 export function toast(text) {
   const el = h('div', { class: 'toast' }, text);

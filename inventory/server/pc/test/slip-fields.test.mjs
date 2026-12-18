@@ -200,6 +200,35 @@ test('summary_rows: 확인 한 장(가리지 않은 값), 일련번호 나중이
   assert.equal(F.summary(corp).find((r) => r[0] === '법인번호')[1], '900101-1000000');
 });
 
+test('car_short: 대리점 목록 열쇠는 서버 car_short와 같아요(모바일·세컨은 car, 유선은 wcar)', () => {
+  assert.equal(F.carShort({ sk: '모바일', car: 'SK', wcar: '' }), 'SK');
+  assert.equal(F.carShort({ sk: '세컨', car: ' KT ', wcar: '' }), 'KT');
+  assert.equal(F.carShort({ sk: '유선', car: 'SK브로드밴드', wcar: 'SKB' }), 'SK');
+  assert.equal(F.carShort({ sk: '유선', car: 'LG헬로', wcar: 'LGUPLUS' }), 'LG');
+  assert.equal(F.carShort({ sk: '유선', car: 'KT', wcar: 'KT' }), 'KT');
+  assert.equal(F.carShort({ sk: '유선', car: ' 헬로비전 ', wcar: 'ETC' }), '헬로비전', '기타 유선은 통신사 글');
+  assert.equal(F.carShort(null), '');
+});
+
+test('serial_text: 일련번호 칸 아래 한 줄(재고 · 30일 겹침)', () => {
+  assert.equal(F.serialText({ n: 'A', stock: null, dup: null }), '재고에 없는 번호예요');
+  assert.equal(F.serialText({ n: 'A', stock: { state: 'stock', place_name: '다산', here: true }, dup: null }), '이 매장 재고예요');
+  assert.equal(F.serialText({ n: 'A', stock: { state: 'pending', place_name: '창동', here: false }, dup: null }), '다른 매장(창동) 재고예요');
+  assert.equal(
+    F.serialText({ n: 'A', stock: null, dup: { no: '261210-0003', at: 1, store: '창동' } }),
+    '재고에 없는 번호예요 · 이미 접수된 번호예요(261210-0003)',
+  );
+  assert.equal(F.serialText(null), '');
+});
+
+test('ledger_text: 접수 결과의 장부 상태 글', () => {
+  assert.equal(F.ledgerText({ state: 'sent', row: 61 }), '장부에 들어갔어요(61줄)');
+  assert.equal(F.ledgerText({ state: 'sent', row: null }), '장부에 들어갔어요');
+  assert.equal(F.ledgerText({ state: 'wait', row: null }), '장부에 넣는 중이에요');
+  assert.equal(F.ledgerText({ state: 'stuck', row: null }), '장부에 못 넣었어요. 개통실에 알려 주세요');
+  assert.equal(F.ledgerText(null), '');
+});
+
 test('pure_module: 화면·저장소·지금 시각·주소를 쓰지 않아요', () => {
   const src = fs.readFileSync(new URL('../slip-fields.js', import.meta.url), 'utf8');
   const code = src.replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|[^:])\/\/.*$/gm, '$1');
