@@ -50,7 +50,7 @@ import {
   showView,
 } from './consult-extra.js';
 import { saleOf as slipSaleOf } from './slip-fields.js';
-import { slipPanel, slipClear, slipSaleChanged } from './view-slip.js';
+import { slipPanel, slipClear, slipSaleChanged, slipBusy } from './view-slip.js';
 
 /** 상담 상태: 모듈 안에 둬서 다른 탭에 갔다 와도 이어져요. 새로 고침(F5)하면 새 상담이에요. */
 let S = null;
@@ -802,6 +802,7 @@ function build(root, ctx, D, banner) {
    * 판매 접수 칸도 손님까지 비우고 접어요(판매 ② 약속 6-2).
    */
   function newConsult() {
+    if (slipBusy()) return;
     tabStore.write(CART_KEY, []);
     cartDraw();
     if (barStatus.textContent === CART_FULL) barStatus.textContent = '';
@@ -824,6 +825,7 @@ function build(root, ctx, D, banner) {
    * 묶음이 꽉 찼으면 넘어가지 않고 false예요(앞 견적이 사라지지 않게, 띠에 알림). 담기가 막힌 브라우저는 그냥 넘어가요.
    */
   function goNext(next) {
+    if (slipBusy()) return false;
     if (cartPut(true) === 'full') return false;
     S = calc.nextSale(D, S, lastQW, next);
     setNote('devNote', '');

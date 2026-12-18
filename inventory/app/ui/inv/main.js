@@ -52,6 +52,9 @@ const app = {
     app.refresh().catch(() => {});
   },
   async loggedIn() {
+    // 새로 로그인하면 앞의 접수 칸·[내 접수] 값은 남기지 않아요(앞 사람의 손님 값, 약속 6-2).
+    slipClear('all');
+    closeMySlips();
     await app.refresh();
     const next = afterLogin;
     afterLogin = null;
@@ -104,10 +107,15 @@ function closeSheets() {
  * 공용 폰은 [입고]마다 이름·비밀번호를 묻고, 0단계 화면은 로그인과 상관없어서 그대로 둬요.
  */
 function signedOutHere(status) {
-  if (!status || status.signed_in !== false) return false;
-  const shared = !!(status.me && status.me.device && status.me.device.shared);
+  if (!keyGone(status)) return false;
   const here = showing();
-  return !shared && here.startsWith('inv-') && here !== 'inv-login';
+  return here.startsWith('inv-') && here !== 'inv-login';
+}
+
+/** 개인 폰의 열쇠가 없어졌어요. 어느 화면에 있든(0단계 화면이어도) 접수 칸의 손님 값은 지워요. */
+function keyGone(status) {
+  if (!status || status.signed_in !== false) return false;
+  return !(status.me && status.me.device && status.me.device.shared);
 }
 
 function wire() {
@@ -145,9 +153,11 @@ function wire() {
   onChanged((status) => {
     if (status && typeof status === 'object') app.status = status;
     renderHome(app.status);
-    if (signedOutHere(app.status)) {
+    if (keyGone(app.status)) {
       slipClear('all');
       closeMySlips();
+    }
+    if (signedOutHere(app.status)) {
       showLogin();
       return;
     }

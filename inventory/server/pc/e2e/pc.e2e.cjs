@@ -1676,8 +1676,17 @@ async function main() {
     await slipGo.click();
     check((await sum.locator('tr', { hasText: '일련번호' }).locator('td').textContent()) === '개통실이 채워요', '확인 한 장에 개통실이 채워요가 없어요');
     const before = slipPosts.length;
+    // new_consult_waits_for_answer: 답이 늦는 동안(1.5초) [새 상담]을 눌러도 답을 버리지 않아요(계획 D 마지막 점검).
+    await sp.route('**/pc/api/slips', async r => {
+      if (r.request().method() !== 'POST') return r.continue();
+      await new Promise(ok => setTimeout(ok, 1500));
+      return r.continue();
+    });
     await sum.getByRole('button', { name: '접수 확정' }).dblclick();
-    await done.waitFor();
+    await sp.locator('#csResult').getByRole('button', { name: '새 상담', exact: true }).click();
+    await done.waitFor({ timeout: 5000 }).catch(() => {});
+    check((await done.count()) === 1, '보내는 중에 [새 상담]을 눌렀더니 접수 결과가 사라졌어요');
+    await sp.unroute('**/pc/api/slips');
     check(slipPosts.length === before + 1, `[접수 확정] 두 번에 요청이 ${slipPosts.length - before}번이에요`);
     check((await server.command('slips count')) === '2', '[접수 확정] 두 번에 서버 접수가 2건이 아니에요');
     // dup_answer_shows_kakao_line: 30일 안에 접수된 일련번호면 카톡 안내와 앞 접수번호.

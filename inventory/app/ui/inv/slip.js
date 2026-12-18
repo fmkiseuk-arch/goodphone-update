@@ -97,6 +97,11 @@ export function slipClear(what) {
   render();
 }
 
+/** 접수를 보내는 중이면 true예요. [새 상담]·[이어서 …]는 그동안 아무것도 하지 않아요(답을 버리면 접수했는지 모른 채 또 접수해요). */
+export function slipBusy() {
+  return SL.busy;
+}
+
 /** [같은 손님으로 다음 상품]: 접수 정보만 비우고 손님 칸은 둔 채 펼쳐요. */
 export function slipNext() {
   slipClear('deal');
@@ -130,7 +135,10 @@ const nobody = () => {
   const m = meOf();
   return !m || !m.person;
 };
+// 개통실인지는 서버 목록의 as로 정해요(서버는 역할을 요청마다 설정에서 정해요. 로그인 때 받은 역할은 낡을 수 있어요).
+// 목록을 받기 전에만 로그인 때 받은 역할로 봐요. [접수]는 늘 목록을 받은 뒤에 몸을 만들어요.
 const office = () => {
+  if (SL.lists) return !!SL.lists.as;
   const m = meOf();
   return !!(m && m.person && m.person.role !== 'staff');
 };
@@ -234,13 +242,18 @@ async function openPanel() {
 
 /** 대리점·판매루트 목록과 개통실의 매장·판매자(약속 2-5). 못 받으면 칸은 그대로 두고 알림 줄을 보여요. */
 async function loadLists() {
+  const gen = SL.gen;
+  let lists = null;
+  let err = '';
   try {
-    SL.lists = await slipApi.lists();
-    SL.listsErr = '';
+    lists = await slipApi.lists();
   } catch (e) {
-    SL.lists = null;
-    SL.listsErr = e.code === 'offline' ? OFFLINE : e.message || OFFLINE;
+    err = e.code === 'offline' ? OFFLINE : e.message || OFFLINE;
   }
+  // 그사이 로그아웃·[새 상담]으로 비웠으면 늦은 답을 버려요(앞 사람의 목록·역할이 남지 않게).
+  if (gen !== SL.gen) return;
+  SL.lists = lists;
+  SL.listsErr = err;
 }
 
 /** 개통실·관리자: 맨 위의 매장·판매자 고르기(설계 5-8). 고르기 전엔 [접수]가 잠겨요. */

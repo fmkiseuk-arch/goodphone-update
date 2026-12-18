@@ -71,6 +71,11 @@ export function slipClear(what) {
   render();
 }
 
+/** 접수를 보내는 중이면 true예요. [새 상담]·[이어서 …]는 그동안 아무것도 하지 않아요(답을 버리면 접수했는지 모른 채 또 접수해요). */
+export function slipBusy() {
+  return SL.busy;
+}
+
 /** [같은 손님으로 다음 상품]: 접수 정보만 비우고 손님 칸은 둔 채 펼쳐요. */
 export function slipNext() {
   slipClear('deal');

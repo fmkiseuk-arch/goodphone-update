@@ -1758,6 +1758,94 @@ async function main() {
     check(await page.locator('#btn-myslips').isHidden(), '공용 폰에 [내 접수]가 보여요');
     await clean(step);
 
+    step = '39. 판매 ② 마지막 점검: role_from_server_lists · new_consult_waits_for_answer · key_gone_elsewhere_clears';
+    // role_from_server_lists: 로그인 때 받은 역할(직원)이 아니라 서버 목록의 as로 개통실인지 정해요(관리자가 그사이 바꿔도).
+    await open('home');
+    await page.evaluate(() => {
+      const real = window.__fake.inv_slip_lists;
+      window.__fake.inv_slip_lists = (a) => ({ ...real(a), as: { places: [{ place_id: 1, name: '본점' }, { place_id: 3, name: '창동' }], sellers: [{ name: '김시험', place_id: 3 }] } });
+    });
+    await visible('inv-home');
+    await button('상담').click();
+    await visible('inv-consult');
+    await slipQuote();
+    await slipGo.click();
+    await page.locator('#slip-cust-name').waitFor();
+    await page.locator('#slip-as-place').waitFor({ timeout: 3000 }).catch(() => {});
+    check((await page.locator('#slip-as-place').count()) === 1, '서버 목록은 개통실(as)인데 매장·판매자 고르기가 없어요');
+    await clean(step);
+    // 거꾸로: 로그인 때는 개통실이었는데 서버 목록이 as 없음(직원)이면 고르기 없이 보내요.
+    await open('slip-office');
+    await page.evaluate(() => {
+      const real = window.__fake.inv_slip_lists;
+      window.__fake.inv_slip_lists = (a) => ({ ...real(a), as: null });
+    });
+    await visible('inv-home');
+    await button('상담').click();
+    await visible('inv-consult');
+    await slipQuote();
+    await slipGo.click();
+    await page.locator('#slip-cust-name').waitFor();
+    await slipCust('손님여섯');
+    await slip.getByRole('button', { name: '일련번호는 개통실이 채워요' }).click();
+    check((await page.locator('#slip-as-place').count()) === 0, '서버 목록은 직원(as 없음)인데 매장 고르기가 있어요');
+    await slipGo.click();
+    await slipSum.getByRole('button', { name: '접수 확정' }).click();
+    await slipDone.waitFor({ timeout: 5000 });
+    check(!(await slipPosts()).pop().as, '서버 목록은 직원인데 as를 보냈어요');
+    await clean(step);
+    // new_consult_waits_for_answer: 보내는 중에 [새 상담]을 눌러도 답을 버리지 않아요(접수 결과 줄이 나와요).
+    await open('home');
+    await visible('inv-home');
+    await button('상담').click();
+    await visible('inv-consult');
+    await slipQuote();
+    await slipGo.click();
+    await slipCust('급한손님');
+    await slip.getByRole('button', { name: '일련번호는 개통실이 채워요' }).click();
+    await slipGo.click();
+    await page.evaluate(() => {
+      const real = window.__fake.inv_slip_post;
+      window.__fake.inv_slip_post = (a) => new Promise((ok) => setTimeout(() => ok(real(a)), 1500));
+    });
+    await slipSum.getByRole('button', { name: '접수 확정' }).click();
+    await page.locator('#inv-consult').getByRole('button', { name: '새 상담', exact: true }).click();
+    await slipDone.waitFor({ timeout: 5000 }).catch(() => {});
+    check((await slipDone.count()) === 1 && (await slipDone.textContent()).includes('접수 '), '보내는 중에 [새 상담]을 눌렀더니 접수 결과가 사라졌어요');
+    check((await page.evaluate(() => window.__fakeState.slips.length)) === 1 && (await count('inv_slip_post')) === 1, '보내는 중 [새 상담]에 접수 수가 맞지 않아요');
+    await clean(step);
+    // key_gone_elsewhere_clears: 0단계 화면에 있는 동안 열쇠가 없어져도(PC에서 해제) 손님 값을 지워요. 다음 사람이 로그인해도 안 보여요.
+    await open('home');
+    await visible('inv-home');
+    await button('상담').click();
+    await visible('inv-consult');
+    await slipGo.click();
+    await page.locator('#slip-cust-name').fill('남은손님');
+    await page.locator('#inv-consult .back').click();
+    await visible('inv-home');
+    await button('설정').click();
+    await visible('inv-settings');
+    await button('그냥 찍기(0단계 시험)').click();
+    await visible('home');
+    await page.evaluate(() => {
+      window.__statusReal = window.__fake.inv_status;
+      window.__fake.inv_status = () => window.__fakeStatus({ signed_in: false });
+      window.__emit('inv://changed', window.__fakeStatus({ signed_in: false }));
+    });
+    await page.locator('#btn-inv-back').click();
+    await visible('inv-login');
+    await page.evaluate(() => { window.__fake.inv_status = window.__statusReal; });
+    await page.locator('#inv-login').getByLabel('이름', { exact: true }).fill('김시험');
+    await page.locator('#login-pin').fill('0420');
+    await button('로그인').click();
+    await visible('inv-home');
+    await button('상담').click();
+    await visible('inv-consult');
+    if ((await page.locator('#slip-cust-name').count()) === 0) await slipGo.click();
+    await page.locator('#slip-cust-name').waitFor();
+    check((await page.locator('#slip-cust-name').inputValue()) === '', '열쇠가 없어졌다 다시 로그인했는데 앞 손님 이름이 남았어요');
+    await clean(step);
+
     step = '12. 승인 기다림이 한 번 실패해도 계속 물어요';
     await open('waitretry');
     await visible('inv-login');

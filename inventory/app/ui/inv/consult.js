@@ -16,7 +16,7 @@ import {
 } from './consult-extra.js';
 // 판매 ② [상담] 아래 접수 칸(계획 D Task 3): PC와 같은 바이트의 칸 표(slip-fields.js)와 PC view-slip.js와 같은 규칙.
 import { saleOf as slipSaleOf } from './slip-fields.js';
-import { slipPanel, slipClear, slipSaleChanged, slipAlive } from './slip.js';
+import { slipPanel, slipClear, slipSaleChanged, slipAlive, slipBusy } from './slip.js';
 
 /** 앱이 켜져 있는 동안 이어지는 상태(다른 화면에 갔다 와도). 앱을 다시 켜면 새 상담이에요. */
 let D = null;
@@ -864,6 +864,7 @@ function build(root, D, bannerText) {
 
   /** [새 상담]: 다음 손님이라 담은 견적도 비우고, 판매 접수 칸도 손님까지 비우고 접어요(판매 ② 약속 6-2). */
   function newConsult() {
+    if (slipBusy()) return;
     tabStore.write(CART_KEY, []);
     cartDraw();
     S = calc.apply(D, S, 'csClr').S;
@@ -883,6 +884,7 @@ function build(root, D, bannerText) {
    * (앞 견적이 사라지지 않게). 담기가 막힌 폰은 그냥 넘어가요.
    */
   function goNext(next) {
+    if (slipBusy()) return false;
     if (cartPut(true) === 'full') return false;
     S = calc.nextSale(D, S, lastQW, next);
     setNote('devNote', '');
