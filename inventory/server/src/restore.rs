@@ -414,7 +414,7 @@ async fn from_door(st: &St, admin_pin: &str, pick: &Pick) -> Result<Staged, Rest
     }
     let cfg = st.cfg.clone();
     let now = st.clock.now_ms();
-    tokio::task::spawn_blocking(move || {
+    let staged = tokio::task::spawn_blocking(move || {
         let keep = current_door(&cfg);
         stage(
             &cfg,
@@ -427,7 +427,32 @@ async fn from_door(st: &St, admin_pin: &str, pick: &Pick) -> Result<Staged, Rest
         )
     })
     .await
-    .map_err(|_| RestoreErr::code("io"))?
+    .map_err(|_| RestoreErr::code("io"))??;
+    take_slip_key(st, admin_pin).await;
+    Ok(staged)
+}
+
+/// 판매 ② 약속 1-6: 맡긴 접수 열쇠를 입구에서 받아 `slip.key`가 없으면 써요. 못 받아도 되살리기는 계속해요(그동안
+/// 안 들어간 접수는 `key_missing`). 로그에는 결과 코드만 남겨요.
+async fn take_slip_key(st: &St, admin_pin: &str) {
+    let dir = st.cfg.data_dir.clone();
+    let result = match st.door.vault_get(admin_pin).await {
+        Ok(k) => match BASE64
+            .decode(k.trim())
+            .ok()
+            .and_then(|b| <[u8; 32]>::try_from(b).ok())
+        {
+            Some(_) if dir.join(crate::slip::lock::KEY_FILE).exists() => "exists".to_string(),
+            Some(key) => match crate::slip::lock::write_key(&dir, &key) {
+                Ok(()) => "ok".to_string(),
+                Err(_) => "io".to_string(),
+            },
+            None => "bad_vault".to_string(),
+        },
+        Err(crate::door::DoorErr::Refused { code, .. }) => code,
+        Err(crate::door::DoorErr::Down(state)) => state.as_str().to_string(),
+    };
+    st.log.line("restore_slip_key", &[("result", result)]);
 }
 
 /// 맞추기(모두 `<D>/restore/staged/` 안): 전체를 흘려 풀어 `restored.sqlite` → 표 버전·`integrity_check` → 지금 판으로

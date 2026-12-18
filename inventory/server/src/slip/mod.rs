@@ -14,7 +14,10 @@ pub mod store;
 
 use crate::error::{ApiError, Code};
 use crate::events::{Actor, Role};
+use crate::limits::LEDGER_RETRY_MAX_MS;
 use crate::St;
+use base64::engine::general_purpose::STANDARD as BASE64;
+use base64::Engine;
 use std::sync::{Mutex, PoisonError};
 
 /// 접수를 누른 사람(약속 2-1). 관리자는 `name`이 '관리자'예요.
@@ -51,6 +54,8 @@ pub struct SlipCtx {
     pub send: tokio::sync::Mutex<()>,
     /// 장부 목록을 마지막으로 받아 본 때(성공·실패 모두, 메모리에만).
     lists_try: Mutex<Option<i64>>,
+    /// 열쇠 맡기기가 마지막으로 실패한 때(메모리에만, 10분 뒤 다시 해요).
+    escrow_fail: Mutex<Option<i64>>,
 }
 
 impl Default for SlipCtx {
@@ -65,6 +70,7 @@ impl SlipCtx {
             key: Mutex::new(None),
             send: tokio::sync::Mutex::new(()),
             lists_try: Mutex::new(None),
+            escrow_fail: Mutex::new(None),
         }
     }
 
@@ -100,4 +106,60 @@ impl SlipCtx {
             Err(lock::KeyErr::Io(_)) => Err(ApiError::of(Code::Internal)),
         }
     }
+}
+
+/// 열쇠 맡기기(약속 0-3 · 1-6, 뒤의 일 시계 6¾ 맨 앞): 열쇠 파일이 있고 맡긴 표시가 그 지문과 다르면 입구에
+/// `vault_put`. 받으면 표시를 적고, 실패하면(다른 열쇠가 이미 맡겨짐 `vault_exists` 등) 오류 표에
+/// `slip_key_escrow`를 올리고 10분 뒤 다시 해요. 접수는 막지 않아요. 입구를 불렀으면 참이에요.
+pub async fn escrow(st: &St) -> bool {
+    let now = st.clock.now_ms();
+    let failed_at = *st
+        .slip
+        .escrow_fail
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    if failed_at.is_some_and(|at| now - at < LEDGER_RETRY_MAX_MS) {
+        return false;
+    }
+    let Some(key) = lock::read_key(&st.cfg.data_dir) else {
+        return false;
+    };
+    let due = st
+        .db
+        .read(move |c| Ok(lock::escrow_due(c, &key)?))
+        .await
+        .unwrap_or(false);
+    if !due {
+        return false;
+    }
+    let result = st.door.vault_put(&BASE64.encode(key)).await;
+    let now = st.clock.now_ms();
+    match result {
+        Ok(()) => {
+            let saved = st
+                .db
+                .write(move |tx| Ok(lock::mark_escrowed(tx, &key, now)?))
+                .await;
+            *st.slip
+                .escrow_fail
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner) = None;
+            let outcome = if saved.is_ok() { "ok" } else { "mark_failed" };
+            st.log
+                .line("slip_key_escrow", &[("result", outcome.to_string())]);
+        }
+        Err(e) => {
+            *st.slip
+                .escrow_fail
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner) = Some(now);
+            st.core.note_error("slip_key_escrow", now);
+            let code = match &e {
+                crate::door::DoorErr::Refused { code, .. } => code.clone(),
+                crate::door::DoorErr::Down(state) => state.as_str().to_string(),
+            };
+            st.log.line("slip_key_escrow", &[("result", code)]);
+        }
+    }
+    true
 }

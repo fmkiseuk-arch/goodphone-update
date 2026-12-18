@@ -2,7 +2,8 @@
 //! `-B`에 번갈아 올려요(쓰다 끊겨도 다른 자리가 온전해요). 바쁜 때도 보내요. 되살릴 때는 전체에 `apply`로 더해요.
 //!
 //! 묶음 = gzip한 JSON `{"v":1,"from_chg","chg_max","tables":[{"name","columns","rows"}]}`. 표는 `schema::tracked()` 차례 +
-//! `events` 맨 뒤, 칸은 `PRAGMA table_info` 차례, 줄은 `chg` 차례예요.
+//! `events` 맨 뒤, 칸은 `PRAGMA table_info` 차례, 줄은 `chg` 차례예요. BLOB 칸(판매 ② `slips.secret`)은
+//! `{"b64": "<base64>"}`로 담아요.
 
 use super::full::local_dir;
 use super::{
@@ -12,6 +13,8 @@ use super::{
 use crate::db::schema;
 use crate::ops::{self, DELTA_EVERY_MS};
 use crate::St;
+use base64::engine::general_purpose::STANDARD as BASE64;
+use base64::Engine;
 use rusqlite::types::{Type, Value as SqlValue, ValueRef};
 use rusqlite::{params_from_iter, Connection, TransactionBehavior};
 use serde_json::{json, Value};
@@ -22,6 +25,8 @@ use std::io;
 const DELTA_V: i64 = 1;
 /// 기록 표(맨 뒤, 겹치면 그대로 둬요).
 const EVENTS: &str = "events";
+/// BLOB 칸을 담는 JSON 열쇠.
+const BLOB_KEY: &str = "b64";
 
 /// 묶음에 드는 표들의 차례.
 fn tables() -> impl Iterator<Item = &'static str> {
@@ -35,7 +40,7 @@ fn table_info(conn: &Connection, table: &str) -> rusqlite::Result<Vec<(String, i
     rows.collect()
 }
 
-/// SQLite 값 → JSON(정수·실수·글·NULL 그대로). BLOB은 v1 표에 없어서 받지 않아요.
+/// SQLite 값 → JSON(정수·실수·글·NULL 그대로, BLOB은 `{"b64": …}`).
 fn cell(v: ValueRef<'_>, at: usize, name: &str) -> rusqlite::Result<Value> {
     match v {
         ValueRef::Null => Ok(Value::Null),
@@ -44,16 +49,11 @@ fn cell(v: ValueRef<'_>, at: usize, name: &str) -> rusqlite::Result<Value> {
         ValueRef::Text(t) => std::str::from_utf8(t)
             .map(Value::from)
             .map_err(|_| rusqlite::Error::InvalidColumnType(at, name.to_string(), Type::Text)),
-        ValueRef::Blob(_) => Err(rusqlite::Error::InvalidColumnType(
-            at,
-            name.to_string(),
-            Type::Blob,
-        )),
+        ValueRef::Blob(b) => Ok(json!({ BLOB_KEY: BASE64.encode(b) })),
     }
 }
 
 /// `chg`가 `after_chg`보다 큰 줄을 한 읽기 트랜잭션 안에서 모아요 → (묶음, 같은 트랜잭션의 `meta.chg`).
-/// BLOB 칸이 있으면 `InvalidColumnType(…, Type::Blob)` 오류예요.
 pub fn collect(conn: &Connection, after_chg: i64) -> rusqlite::Result<(Value, i64)> {
     let tx = conn.unchecked_transaction()?;
     let chg_max: i64 = tx.query_row("SELECT chg FROM meta WHERE id = 1", [], |r| r.get(0))?;
@@ -155,7 +155,7 @@ fn shape(conn: &Connection, delta: &Value) -> Result<Vec<TablePlan>, BackupErr> 
     Ok(plans)
 }
 
-/// JSON 값 → SQLite 값. 정수·실수·글·NULL만 받아요.
+/// JSON 값 → SQLite 값. 정수·실수·글·NULL과 `{"b64": …}`(BLOB, 다른 열쇠 없음)만 받아요.
 fn sql_value(v: &Value) -> Option<SqlValue> {
     match v {
         Value::Null => Some(SqlValue::Null),
@@ -164,6 +164,10 @@ fn sql_value(v: &Value) -> Option<SqlValue> {
             Some(i) => Some(SqlValue::Integer(i)),
             None => n.as_f64().map(SqlValue::Real),
         },
+        Value::Object(m) if m.len() == 1 => {
+            let b64 = m.get(BLOB_KEY)?.as_str()?;
+            BASE64.decode(b64).ok().map(SqlValue::Blob)
+        }
         _ => None,
     }
 }

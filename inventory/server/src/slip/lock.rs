@@ -3,6 +3,7 @@
 
 use crate::ids;
 use ring::aead::{Aad, LessSafeKey, Nonce, UnboundKey, AES_256_GCM, NONCE_LEN};
+use rusqlite::{params, Connection, OptionalExtension};
 use std::io::{self, Write};
 use std::path::Path;
 
@@ -68,6 +69,33 @@ pub fn open(key: &[u8; 32], rid: &str, sealed: &[u8]) -> Option<Vec<u8>> {
 /// 열쇠의 지문(SHA-256 16진 앞 16자). 맡긴 표시에 써요.
 pub fn fingerprint(key: &[u8; 32]) -> String {
     ids::sha256_hex(key)[..16].to_string()
+}
+
+/// 열쇠 파일만 읽어요(만들지 않아요). 없거나 32바이트가 아니면 `None`.
+pub fn read_key(dir: &Path) -> Option<[u8; 32]> {
+    std::fs::read(dir.join(KEY_FILE)).ok()?.try_into().ok()
+}
+
+/// 이 열쇠를 아직 맡기지 않았는지: `local_kv`의 맡긴 표시(글 그대로)가 지문과 다르거나 없어요.
+pub fn escrow_due(c: &Connection, key: &[u8; 32]) -> rusqlite::Result<bool> {
+    let mark: Option<String> = c
+        .query_row(
+            "SELECT value FROM local_kv WHERE key = ?1",
+            [ESCROW_KV],
+            |r| r.get(0),
+        )
+        .optional()?;
+    Ok(mark.as_deref() != Some(fingerprint(key).as_str()))
+}
+
+/// 맡긴 표시를 적어요(열쇠의 지문, 10분 백업에 들지 않는 `local_kv`).
+pub fn mark_escrowed(c: &Connection, key: &[u8; 32], now: i64) -> rusqlite::Result<()> {
+    c.execute(
+        "INSERT INTO local_kv(key, value, updated_at) VALUES (?1, ?2, ?3)
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
+        params![ESCROW_KV, fingerprint(key), now],
+    )?;
+    Ok(())
 }
 
 /// 열쇠 파일을 읽어요. 없으면: 접수가 없을 때만 새로 만들고, 있으면 `Missing`.

@@ -116,7 +116,11 @@ pub async fn tick(st: &St) -> Vec<&'static str> {
         did.push("sales");
     }
 
-    // 6¾. 판매 접수(약속 0-3): 못 넣은 접수 다시 넣기 → 멈춤 알림 → 장부 목록 매일 받기(뒤에서 돌고 기다리지 않아요).
+    // 6¾. 판매 접수(약속 0-3): 열쇠 맡기기 → 못 넣은 접수 다시 넣기 → 멈춤 알림 → 장부 목록 매일 받기(뒤에서 돌고
+    // 기다리지 않아요).
+    if crate::slip::escrow(st).await {
+        did.push("slip_key");
+    }
     if crate::slip::send::tick(st).await.tried > 0 {
         did.push("slips");
     }

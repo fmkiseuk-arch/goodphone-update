@@ -1,0 +1,433 @@
+//! 판매 ② 계획 A Task 9: 접수 열쇠를 입구에 맡기기(약속 0-3 · 1-6 · 4-4)와 되살리기에서 받기. 열쇠는 데이터 폴더의
+//! `slip.key`에만 있고 DB·백업에는 없어요. 손님·장부 값은 모두 지어낸 것이에요.
+
+use base64::engine::general_purpose::STANDARD as BASE64;
+use base64::Engine;
+use goodphone_server::backup::{self, delta, full};
+use goodphone_server::db::settings;
+use goodphone_server::door::CallClass;
+use goodphone_server::ops;
+use goodphone_server::restore::{self, Pick};
+use goodphone_server::slip::lock;
+use goodphone_server::slip::row::COLS;
+use goodphone_server::slip::{lists, names};
+use goodphone_server::testkit::{seed, Opts, Resp, TestServer, DOOR_KEY, T0};
+use rusqlite::params;
+use serde_json::{json, Value};
+use std::path::PathBuf;
+use std::time::{Duration, Instant};
+
+const KIM: (&str, &str) = ("김시험", "0420");
+const ADMIN_PIN: &str = "735190";
+const DOOR_URL: &str = "https://script.google.com/macros/s/TEST/exec";
+const MIN: Duration = Duration::from_secs(60);
+
+fn heads() -> Vec<&'static str> {
+    let mut h = vec!["순번", "줄"];
+    h.extend(COLS);
+    h
+}
+
+/// 장부 머리글 · 대리점 `SK|AB` · 매장 이름표 · 명단 사본 · 장부 연결 표시.
+fn prepare(ts: &TestServer) {
+    ts.door.set_ledger(&heads(), &[]);
+    let cd = seed::place_id(ts, "창동");
+    let roster = json!({
+        "at": T0,
+        "staff": [{"name": "김시험", "home_store": "창동", "test": false, "gen": "g1", "dup": false}],
+        "stores": ["창동"]
+    });
+    ts.write(|tx| {
+        names::put_kind(tx, "agency", &[("SK|AB".into(), "AB".into())], T0)?;
+        names::put_kind(tx, "store", &[(cd.to_string(), "창동점".into())], T0)?;
+        settings::set_json(
+            tx,
+            lists::SET_KEY,
+            &json!({"tab": "굳폰", "title": "가짜 판매 장부", "set_at": T0, "missing": []}),
+        )?;
+        tx.execute(
+            "INSERT INTO local_kv(key, value, updated_at) VALUES ('roster', ?1, ?2)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            params![roster.to_string(), T0],
+        )
+    })
+    .unwrap();
+}
+
+/// 접수를 보낼 수 있는 서버(뒤의 일은 시험이 직접 돌려요)와 출근한 직원의 열쇠.
+fn server() -> (TestServer, String) {
+    let ts = TestServer::start_with(Opts {
+        jobs: false,
+        ..Opts::default()
+    });
+    prepare(&ts);
+    ts.work_today(KIM.0, "창동");
+    let tok = ts.login(KIM.0, KIM.1);
+    (ts, tok)
+}
+
+/// 검사 정답 파일의 바른 몸(새 `req`, 일련번호만 바꿔요).
+fn body(serial: &str) -> Value {
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/pc/test/slip-check.json");
+    let all: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+    let mut b = all["base"].clone();
+    b["req"] = json!(goodphone_server::ids::new_uuid_v4());
+    b["deal"]["serial"] = json!(serial);
+    b
+}
+
+fn post_raw(ts: &TestServer, tok: &str, serial: &str) -> Resp {
+    ts.http()
+        .with_token(tok)
+        .post("/api/v1/slips", &body(serial))
+}
+
+/// 접수 한 건(저장돼야 해요) → 접수번호.
+fn post(ts: &TestServer, tok: &str, serial: &str) -> String {
+    let r = post_raw(ts, tok, serial);
+    assert_eq!(r.status, 200, "{} {}", r.code(), r.json());
+    r.json()["slip"]["no"].as_str().unwrap().to_string()
+}
+
+fn key_path(ts: &TestServer) -> PathBuf {
+    ts.state.cfg.data_dir.join(lock::KEY_FILE)
+}
+
+/// 데이터 폴더의 열쇠 파일(32바이트).
+fn key_of(ts: &TestServer) -> [u8; 32] {
+    std::fs::read(key_path(ts))
+        .expect("열쇠 파일")
+        .try_into()
+        .expect("32바이트")
+}
+
+/// `local_kv`의 맡긴 표시(글 그대로).
+fn escrow_mark(ts: &TestServer) -> Option<String> {
+    ts.read(|c| {
+        c.query_row(
+            "SELECT value FROM local_kv WHERE key = ?1",
+            [lock::ESCROW_KV],
+            |r| r.get(0),
+        )
+        .ok()
+    })
+}
+
+/// 저장된 접수(만든 차례): (장부 상태, 마지막 실패).
+fn states(ts: &TestServer) -> Vec<(String, Option<String>)> {
+    ts.read(|c| {
+        let mut s = c
+            .prepare("SELECT ledger_state, last_err FROM slips ORDER BY slip_id")
+            .unwrap();
+        s.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap()
+    })
+}
+
+fn wait_until(what: &str, secs: u64, mut ok: impl FnMut() -> bool) {
+    let until = Instant::now() + Duration::from_secs(secs);
+    while !ok() {
+        assert!(Instant::now() < until, "{secs}초 안에 {what}이 안 됐어요");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+#[test]
+fn key_escrowed_once() {
+    let (ts, tok) = server();
+    // 열쇠 파일이 없으면 맡길 것도 없어요(뒤의 일이 열쇠를 만들지 않아요).
+    ts.tick();
+    assert_eq!(ts.door.count("vault_put"), 0);
+    assert!(!key_path(&ts).exists());
+    post(&ts, &tok, "4812401");
+    let key = key_of(&ts);
+    assert_eq!(escrow_mark(&ts), None);
+    let did = ts.tick();
+    assert!(did.contains(&"slip_key"), "{did:?}");
+    assert_eq!(
+        ts.door.vault().as_deref(),
+        Some(BASE64.encode(key).as_str())
+    );
+    assert_eq!(escrow_mark(&ts), Some(lock::fingerprint(&key)));
+    // 다음 시계는 부르지 않아요.
+    let did = ts.tick();
+    assert!(!did.contains(&"slip_key"), "{did:?}");
+    assert_eq!(ts.door.count("vault_put"), 1);
+    // 맡긴 표시가 다른 열쇠의 것이면(되살린 DB 등) 다시 맡겨요. 같은 열쇠라 입구는 그대로 받아요.
+    ts.write(|tx| {
+        tx.execute(
+            "UPDATE local_kv SET value = 'ffffffffffffffff' WHERE key = ?1",
+            [lock::ESCROW_KV],
+        )
+    })
+    .unwrap();
+    ts.tick();
+    assert_eq!(ts.door.count("vault_put"), 2);
+    assert_eq!(escrow_mark(&ts), Some(lock::fingerprint(&key)));
+    assert_eq!(
+        ts.door.vault().as_deref(),
+        Some(BASE64.encode(key).as_str())
+    );
+}
+
+#[test]
+fn vault_exists_is_quiet() {
+    let (ts, tok) = server();
+    let other = BASE64.encode([7u8; 32]);
+    ts.run(ts.state.door.vault_put(&other)).expect("다른 열쇠");
+    post(&ts, &tok, "4812401");
+    ts.tick();
+    assert_eq!(ts.door.count("vault_put"), 2);
+    // 입구의 열쇠는 그대로, 맡긴 표시는 없고, 오류 표에 한 줄.
+    assert_eq!(ts.door.vault().as_deref(), Some(other.as_str()));
+    assert_eq!(escrow_mark(&ts), None);
+    let rows: Vec<_> = ts
+        .state
+        .core
+        .errors()
+        .into_iter()
+        .filter(|r| r.code == "slip_key_escrow")
+        .collect();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].n, 1);
+    // 10분 안에는 다시 부르지 않아요. 접수는 계속 받아요.
+    ts.advance(MIN);
+    ts.tick();
+    assert_eq!(ts.door.count("vault_put"), 2);
+    post(&ts, &tok, "4812402");
+    assert_eq!(
+        states(&ts),
+        vec![("sent".to_string(), None), ("sent".to_string(), None)]
+    );
+    // 10분 뒤 다시 해 봐요(오류 표는 같은 줄의 수만 올라요).
+    ts.advance(10 * MIN);
+    ts.tick();
+    assert_eq!(ts.door.count("vault_put"), 3);
+    let rows: Vec<_> = ts
+        .state
+        .core
+        .errors()
+        .into_iter()
+        .filter(|r| r.code == "slip_key_escrow")
+        .collect();
+    assert_eq!((rows.len(), rows[0].n), (1, 2));
+}
+
+/// 옛 서버: 설치 끝 → 전체 백업 → 장부가 바빠 못 넣은 접수 하나(→ `wait`) → (맡기기) → 바뀐 줄 백업.
+fn old_server(escrow: bool) -> TestServer {
+    let (ts, tok) = server();
+    ops::mark_setup_done(&ts.state.cfg, T0).expect("설치 끝");
+    ts.run(full::run_full(&ts.state))
+        .unwrap_or_else(|e| panic!("전체 백업: {e:?}"));
+    ts.door.ledger_fail("ledger_busy", 1);
+    post(&ts, &tok, "4812401");
+    assert_eq!(states(&ts)[0].0, "wait");
+    if escrow {
+        // 뒤의 일 시계 한 번: 바뀐 줄 백업과 열쇠 맡기기를 함께 해요.
+        let did = ts.tick();
+        assert!(
+            did.contains(&"delta") && did.contains(&"slip_key"),
+            "{did:?}"
+        );
+        assert!(ts.door.vault().is_some());
+    } else {
+        let plan = delta::delta_due(&ts.state, ts.state.clock.now_ms()).expect("바뀜 있음");
+        ts.run(delta::run_delta(&ts.state, plan))
+            .unwrap_or_else(|e| panic!("바뀐 줄 백업: {e:?}"));
+    }
+    ts
+}
+
+/// 같은 가짜 입구·시계를 쓰는 새 PC에서 입구로 되살려요: 목록 → 고르기 → `start` → `staged` → 멈춤 3 → 다시 켜기.
+fn restore_on_new_pc(old: &TestServer) -> TestServer {
+    let ts2 = TestServer::start_with(Opts {
+        world: false,
+        jobs: false,
+        door: Some(old.door.clone()),
+        clock: Some(old.clock.clone()),
+        ..Opts::default()
+    });
+    ts2.write(|tx| {
+        settings::set_json(tx, "door_url", &json!(DOOR_URL))?;
+        settings::set_json(tx, "door_key", &json!(DOOR_KEY))
+    })
+    .expect("입구 설정");
+    ts2.state
+        .settings
+        .reload_sync(&ts2.state.db)
+        .expect("설정 다시 읽기");
+    assert!(!key_path(&ts2).exists());
+    let list = ts2
+        .run(ts2.state.door.call_without_epoch(
+            "backup_list",
+            json!({"admin_pin": ADMIN_PIN}),
+            CallClass::Person,
+        ))
+        .expect("목록");
+    let pick: Pick = restore::pick_from_list(&list, None).expect("고를 것");
+    assert!(pick.delta.is_some());
+    let st = ts2.state.clone();
+    ts2.run(async move { restore::start(&st, ADMIN_PIN.to_string(), pick) })
+        .expect("시작");
+    wait_until("staged", 30, || {
+        let p = ts2
+            .state
+            .core
+            .restore
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        assert_ne!(p.state, "failed", "되살리기 실패: {:?}", p.error);
+        p.state == "staged"
+    });
+    wait_until("멈춤 3", 10, || {
+        ts2.state.core.exit_requested() == Some(3)
+    });
+    ts2.restart()
+}
+
+#[test]
+fn restore_brings_key() {
+    let old = old_server(true);
+    let key = key_of(&old);
+    let adds = old.door.count("ledger_add");
+    let ts2 = restore_on_new_pc(&old);
+    assert_eq!(key_of(&ts2), key);
+    assert_eq!(
+        states(&ts2),
+        vec![("wait".to_string(), Some("ledger_busy".to_string()))]
+    );
+    ts2.advance(MIN);
+    ts2.tick();
+    assert_eq!(states(&ts2), vec![("sent".to_string(), None)]);
+    assert_eq!(old.door.count("ledger_add"), adds + 1);
+    let v = ts2.pc_admin().get("/pc/api/ledger").json();
+    assert_eq!(v["key"], "ok");
+    // 로그에는 결과 코드만, 열쇠는 없어요.
+    let b64 = BASE64.encode(key);
+    let lines = ts2.state.log.lines();
+    assert!(
+        lines
+            .iter()
+            .any(|l| l.contains("restore_slip_key") && l.contains("ok")),
+        "{lines:?}"
+    );
+    for l in lines.iter().chain(old.state.log.lines().iter()) {
+        assert!(!l.contains(&b64), "로그에 열쇠가 있어요");
+    }
+}
+
+#[test]
+fn restore_without_vault_marks_key_missing() {
+    let old = old_server(false);
+    assert_eq!(old.door.vault(), None);
+    let ts2 = restore_on_new_pc(&old);
+    assert!(!key_path(&ts2).exists());
+    ts2.advance(MIN);
+    ts2.tick();
+    assert_eq!(
+        states(&ts2),
+        vec![("wait".to_string(), Some("key_missing".to_string()))]
+    );
+    // 뒤의 일은 열쇠를 새로 만들지도, 맡기지도 않아요.
+    assert!(!key_path(&ts2).exists());
+    assert_eq!(old.door.count("vault_put"), 0);
+    assert!(ts2
+        .state
+        .log
+        .lines()
+        .iter()
+        .any(|l| l.contains("restore_slip_key") && l.contains("no_vault")));
+    let admin = ts2.pc_admin();
+    let v = admin.get("/pc/api/ledger").json();
+    assert_eq!(v["key"], "missing");
+    let notices = admin.get("/pc/api/session").json()["notices"].clone();
+    assert!(
+        notices
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|n| n["code"] == "slip_key"),
+        "{notices}"
+    );
+}
+
+#[test]
+fn no_key_with_slips_refuses() {
+    let (ts, tok) = server();
+    post(&ts, &tok, "4812401");
+    std::fs::remove_file(key_path(&ts)).unwrap();
+    let ts = ts.restart();
+    let r = post_raw(&ts, &tok, "4812402");
+    assert_eq!((r.status, r.code()), (503, "slip_key_missing".to_string()));
+    assert!(!key_path(&ts).exists());
+    assert_eq!(states(&ts).len(), 1);
+}
+
+/// 바이트 줄 안에 `needle`이 있는지.
+fn has(hay: &[u8], needle: &[u8]) -> bool {
+    hay.windows(needle.len()).any(|w| w == needle)
+}
+
+#[test]
+fn backup_has_no_key() {
+    let (ts, tok) = server();
+    ops::mark_setup_done(&ts.state.cfg, T0).expect("설치 끝");
+    post(&ts, &tok, "4812401");
+    ts.run(full::run_full(&ts.state))
+        .unwrap_or_else(|e| panic!("전체 백업: {e:?}"));
+    post(&ts, &tok, "4812402");
+    let key = key_of(&ts);
+    let plan = delta::delta_due(&ts.state, ts.state.clock.now_ms()).expect("바뀜 있음");
+    ts.run(delta::run_delta(&ts.state, plan))
+        .unwrap_or_else(|e| panic!("바뀐 줄 백업: {e:?}"));
+    let secrets: Vec<Vec<u8>> = ts.read(|c| {
+        let mut s = c
+            .prepare("SELECT secret FROM slips ORDER BY slip_id")
+            .unwrap();
+        s.query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap()
+    });
+    let hex_lower: String = key.iter().map(|b| format!("{b:02x}")).collect();
+    let needles: Vec<Vec<u8>> = vec![
+        key.to_vec(),
+        BASE64.encode(key).into_bytes(),
+        hex_lower.clone().into_bytes(),
+        hex_lower.to_uppercase().into_bytes(),
+    ];
+    let folders = ts.door.drive_backups();
+    let mut saw_delta = false;
+    for f in &folders {
+        let gz: Vec<u8> = f.parts.values().flatten().copied().collect();
+        let plain = backup::gunzip(&gz, 256 << 20).expect("풀기");
+        for n in &needles {
+            assert!(!has(&plain, n), "{}에 열쇠가 있어요", f.backup_id);
+        }
+        if f.backup_id.starts_with("delta") {
+            saw_delta = true;
+            let v: Value = serde_json::from_slice(&plain).expect("JSON");
+            let t = v["tables"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|t| t["name"] == "slips")
+                .expect("slips 표");
+            let at = t["columns"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .position(|c| c == "secret")
+                .expect("secret 칸");
+            let rows = t["rows"].as_array().unwrap();
+            assert_eq!(rows.len(), 1, "전체 뒤의 접수 하나");
+            let cell = &rows[0][at];
+            let got = BASE64.decode(cell["b64"].as_str().expect("b64")).unwrap();
+            assert_eq!(got, secrets[1]);
+        }
+    }
+    assert!(saw_delta);
+}
