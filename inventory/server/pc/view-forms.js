@@ -98,23 +98,26 @@ export function formsSection(section, ctx) {
   let checks = {};
   let open = null;
   let pollTimer = null;
+  /** 그리기 차례: 겹친 다시 그리기에서 늦게 끝난 앞 것은 붙이지 않아요. */
+  let gen = 0;
 
   const sec = section('sdForms', '⑮ 서식지', async (body, msg) => {
     clearTimeout(pollTimer);
+    const g = ++gen;
     const st = await api('GET', '/forms/status');
+    if (g !== gen) return;
     K = st.kit ? await loadKit() : null;
+    if (g !== gen) return;
     checks = K ? await loadChecks() : {};
+    if (g !== gen) return;
     if (open && !(K && K.kit.docs[open.doc] && K.kit.docs[open.doc].p[open.page])) open = null;
     const head = h('p', { class: 'fv-head' }, statusHead(st));
     const fetchBtn = h('button', { type: 'button', disabled: !st.kit, on: { click: fetchAll } }, '지금 다 받기');
     const tools = h('div', { class: 'row fv-tools' }, fetchBtn);
     if (admin) tools.append(kitButton(msg));
     body.append(head, tools);
-    if (st.bg && st.bg.fetching) {
-      pollTimer = setTimeout(() => {
-        if (body.isConnected) sec.reload();
-      }, POLL_MS);
-    }
+    // 받는 중이면 머리 줄만 다시 읽어요(마디를 다시 그리면 적던 설정 값·초점·장 확인이 날아가요).
+    if (st.bg && st.bg.fetching) pollHead(head, fetchBtn, g);
     if (!K) {
       body.append(h('p', { class: 'notice' }, FV_MSG.NO_KIT));
     } else {
@@ -129,7 +132,11 @@ export function formsSection(section, ctx) {
       };
       redraw();
     }
-    if (admin) body.append(await confBox(msg));
+    if (admin) {
+      const box = await confBox(msg);
+      if (g !== gen) return;
+      body.append(box);
+    }
 
     async function fetchAll() {
       fetchBtn.disabled = true;
@@ -142,6 +149,25 @@ export function formsSection(section, ctx) {
       if (body.isConnected) sec.reload();
     }
   });
+
+  /** 바탕 그림을 받는 동안 POLL_MS마다 상태를 읽어 머리 줄·[지금 다 받기]만 고쳐요. 다 받으면(또는 다시 그리면) 멈춰요. */
+  function pollHead(head, fetchBtn, g) {
+    pollTimer = setTimeout(async () => {
+      if (g !== gen || !head.isConnected) return;
+      let st = null;
+      try {
+        st = await api('GET', '/forms/status');
+      } catch {
+        st = null;
+      }
+      if (g !== gen || !head.isConnected) return;
+      if (st) {
+        head.textContent = statusHead(st);
+        fetchBtn.disabled = !st.kit;
+      }
+      if (!st || (st.bg && st.bg.fetching)) pollHead(head, fetchBtn, g);
+    }, POLL_MS);
+  }
 
   /** 왼쪽 목록: 통신사 → 서식 → 장(상태). */
   function drawList(list, redraw) {

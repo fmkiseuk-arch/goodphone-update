@@ -9,6 +9,8 @@ const FONT = 'px "Malgun Gothic","Noto Sans KR",sans-serif';
 const COLORS = { r: '#d00', g: '#2f9a58', m: '#777', w: '#fff' };
 const FILLS = new Set(['#box', '#wh', '#gr', '#gm', '#ye', '#fc', '#ng', '#nk', '#nb']);
 const PICTURE = new Set(['#ng', '#nk', '#nb']);
+/** 서식지 인쇄 동안 <html>에 다는 표시(style.css의 @media print가 이것 아래에서만 걸려요). */
+export const PRINTING = 'fp-printing';
 
 /** 바탕 그림 주소(서버가 준 그림 번호). */
 export const bgUrl = (id) => '/pc/forms/bg/' + encodeURIComponent(String(id));
@@ -264,6 +266,7 @@ export async function printNow(root, ask, waitMs = 15000) {
   const oks = await Promise.all(imgs.map((im) => imgDone(im, waitMs)));
   const miss = oks.filter((x) => !x).length;
   if (miss > 0 && !(await ask(miss))) return 'cancelled';
+  document.documentElement.classList.add(PRINTING);
   window.print();
   return 'printed';
 }

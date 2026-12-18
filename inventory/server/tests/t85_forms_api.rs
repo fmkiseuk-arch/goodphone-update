@@ -73,8 +73,9 @@ fn put_then_get() {
     assert_eq!(id.len(), 64);
     assert_eq!(
         got.as_object().unwrap().keys().collect::<Vec<_>>(),
-        ["bgs", "fps", "kit_text", "v"]
+        ["bgs", "fps", "kit_text", "tag", "v"]
     );
+    assert!(!got["tag"].as_str().unwrap().is_empty());
 }
 
 #[test]
@@ -82,10 +83,37 @@ fn have_same() {
     let ts = TestServer::start();
     let admin = ts.pc_admin();
     ok(&put_kit(&admin, KIT));
-    let got = ok(&admin.get("/pc/api/forms/kit?have=t-1"));
-    assert_eq!(got, json!({"v": "t-1", "same": true}));
+    let tag = ok(&admin.get("/pc/api/forms/kit"))["tag"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let got = ok(&admin.get(&format!("/pc/api/forms/kit?have={tag}")));
+    assert_eq!(got, json!({"v": "t-1", "tag": tag, "same": true}));
+    // 판 이름만으로는 같다고 하지 않아요(같은 판으로 다시 넣을 수 있어요).
+    let by_v = ok(&admin.get("/pc/api/forms/kit?have=t-1"));
+    assert!(by_v.get("kit_text").is_some());
     let other = ok(&admin.get("/pc/api/forms/kit?have=t-0"));
     assert!(other.get("kit_text").is_some());
+}
+
+#[test]
+fn same_v_reupload_not_same() {
+    // 마지막 점검: 같은 판(v)으로 칸 하나를 고쳐 다시 넣으면, 앞 글을 받아 둔 PC도 새 글을 받아요.
+    let ts = TestServer::start();
+    let admin = ts.pc_admin();
+    ok(&put_kit(&admin, KIT));
+    let tag = ok(&admin.get("/pc/api/forms/kit"))["tag"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let fixed = kit_with(&["store_fmt"], json!("굳폰 {매장}점"));
+    assert_ne!(fixed, KIT);
+    ok(&put_kit(&admin, &fixed));
+    let got = ok(&admin.get(&format!("/pc/api/forms/kit?have={tag}")));
+    assert_eq!(got["v"], "t-1");
+    assert_eq!(got.get("same"), None, "같은 판이어도 글이 바뀌었어요");
+    assert_eq!(got["kit_text"].as_str().unwrap(), fixed);
+    assert_ne!(got["tag"].as_str().unwrap(), tag);
 }
 
 #[test]

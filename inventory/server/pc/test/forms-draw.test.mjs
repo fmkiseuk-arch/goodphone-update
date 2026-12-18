@@ -3,7 +3,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import { fit, filterSpec, layout } from '../forms-draw.js';
+import { fit, filterSpec, layout, printNow, PRINTING } from '../forms-draw.js';
 import { testForm } from '../forms-vals.js';
 
 const KIT = JSON.parse(fs.readFileSync(new URL('./forms-kit.json', import.meta.url), 'utf8'));
@@ -139,4 +139,46 @@ test('layout_card_first_only', () => {
   assert.equal(a.items[0].t, 'card', '카드 줄은 맨 앞');
   assert.deepEqual(byK(layout(P0, form, { bgs: BGS, measure, first: false }), 'card'), []);
   assert.deepEqual(byK(layout(P0, { ...form, card_info: '' }, { bgs: BGS, measure, first: true }), 'card'), []);
+});
+
+// ---- 마지막 점검 고침: 다른 화면의 Ctrl+P가 빈 장이 되지 않게(인쇄 숨김은 서식지 인쇄 동안만) ----
+
+test('print_css_only_while_forms_print', () => {
+  // @media print 안의 규칙은 모두 html.<PRINTING> 아래에서만 걸려요(그 밖의 Ctrl+P는 화면 그대로 나가요).
+  const css = fs.readFileSync(new URL('../style.css', import.meta.url), 'utf8');
+  const blocks = css.split('@media print').slice(1).map((t) => {
+    let depth = 0;
+    let out = '';
+    for (const ch of t.slice(t.indexOf('{'))) {
+      if (ch === '{') depth += 1;
+      if (ch === '}') depth -= 1;
+      out += ch;
+      if (depth === 0) break;
+    }
+    return out.slice(1, -1);
+  });
+  assert.ok(blocks.length >= 1);
+  for (const body of blocks) {
+    const sels = body.split('}').map((r) => r.split('{')[0].trim()).filter(Boolean);
+    assert.ok(sels.length >= 1);
+    for (const sel of sels) {
+      for (const one of sel.split(',')) assert.ok(one.trim().startsWith(`html.${PRINTING}`), one.trim());
+    }
+  }
+});
+
+test('print_now_marks_html_while_printing', async () => {
+  const cls = new Set();
+  const saved = { window: globalThis.window, document: globalThis.document };
+  let during = null;
+  globalThis.document = { documentElement: { classList: { add: (c) => cls.add(c), remove: (c) => cls.delete(c), contains: (c) => cls.has(c) } } };
+  globalThis.window = { print() { during = cls.has(PRINTING); } };
+  try {
+    const root = { querySelectorAll: () => [] };
+    assert.equal(await printNow(root, async () => true), 'printed');
+    assert.equal(during, true, 'window.print() 때 표시가 있어요');
+  } finally {
+    globalThis.window = saved.window;
+    globalThis.document = saved.document;
+  }
 });

@@ -2115,6 +2115,131 @@ async function main() {
     const fvSeller = await fp3.$$eval('#printLayer .fp-page[data-doc="SKT_INS"] .fp-t', els => els.map(e => e.textContent));
     check(fvSeller.some(t => t.includes('02-555-0199')), `인쇄에 저장한 매장 전화가 없어요: ${JSON.stringify(fvSeller)}`);
     await fp3.close();
+
+    // 마지막 점검 고침(판매 ③): 넷을 모두 본 뒤 틀린 것을 한 번에 알려요.
+    step = '12-13. 판매 ③ 마지막 점검 고침: ctrl_p_prints_screen · print_memory_idle_clears · bad_form_resends_without · forms_poll_keeps_typing';
+    const soft = [];
+    const softCheck = (ok, why) => {
+      if (!ok) soft.push(why);
+    };
+    /** 인쇄 창의 [인쇄 (n장)] → (못 받은 바탕 그림을 물으면 [예]) → 인쇄됨. */
+    const printAll = async p => {
+      await p.locator('dialog.fp-dlg').getByRole('button', { name: /^인쇄 \(\d+장\)$/ }).click();
+      await p.waitForFunction(() => window.__gp_prints === 1 || !!document.querySelector('dialog.ask[open]'), null, { timeout: 30_000 });
+      if (await p.locator('dialog.ask[open]').count()) await p.locator('dialog.ask[open]').getByRole('button', { name: '예' }).click();
+      await p.waitForFunction(() => window.__gp_prints === 1);
+    };
+    /** 접수 칸을 펼쳐 손님·접수 정보를 넣고 [접수] → 확인 한 장 · 막힌 글 · 묻는 창 중 먼저 뜨는 것을 기다려요. */
+    const slipTry = async (p, name) => {
+      const box = p.locator('section.slip');
+      const go = box.getByRole('button', { name: '접수', exact: true });
+      await go.click();
+      await p.locator('#slip-cust-name').fill(name);
+      await p.locator('#slip-cust-phone').fill('010-2222-3333');
+      await p.locator('#slip-cust-rrn').fill('900101-1000000');
+      await p.locator('#slip-deal-agency').selectOption('AB');
+      await box.getByRole('button', { name: '일련번호는 개통실이 채워요' }).click();
+      await go.click();
+      await p.waitForFunction(() => !!document.querySelector('section.slip .slip-sum, section.slip .slip-err, dialog.ask[open]'), null, { timeout: 30_000 });
+    };
+    // ctrl_p_prints_screen: 서식지 인쇄가 아니면 Ctrl+P(인쇄 매체)에도 화면이 그대로 나가요. 서식지 인쇄 동안만 숨기고
+    // 인쇄가 끝나면(afterprint) 다시 그대로예요.
+    const cp = await fpOpen();
+    await cp.evaluate(() => {
+      window.__gp_cls = null;
+      window.print = () => {
+        window.__gp_prints += 1;
+        window.__gp_cls = document.documentElement.classList.contains('fp-printing');
+      };
+    });
+    const appShown = () => cp.evaluate(() => getComputedStyle(document.getElementById('app')).display !== 'none');
+    await cp.emulateMedia({ media: 'print' });
+    softCheck(await appShown(), 'Ctrl+P(서식지 인쇄 아님)가 빈 장이에요');
+    await cp.emulateMedia({ media: 'screen' });
+    await pickQuote(cp);
+    await fpBtn(cp).click();
+    await printAll(cp);
+    softCheck((await cp.evaluate(() => window.__gp_cls)) === true, '서식지 인쇄 때 html에 fp-printing 표시가 없어요');
+    await cp.emulateMedia({ media: 'print' });
+    softCheck(!(await appShown()), '서식지 인쇄 동안 화면도 함께 나가요');
+    await cp.evaluate(() => window.dispatchEvent(new Event('afterprint')));
+    softCheck(await appShown(), '서식지 인쇄가 끝난 뒤 Ctrl+P가 빈 장이에요');
+    await cp.emulateMedia({ media: 'screen' });
+    await cp.close();
+    // print_memory_idle_clears: 접수 칸을 펼치지 않고 인쇄한 뒤 30분 넘게 그대로면 인쇄 기억도 지워져서, 다음 손님 접수에
+    // 앞 인쇄와 다르다고 묻지 않아요.
+    const im = await staff.context.newPage();
+    im.on('pageerror', e => errors.push(`pageerror: ${e.message}`));
+    await im.clock.install();
+    await im.goto(`${base}/pc/#consult`);
+    await im.evaluate(() => {
+      window.__gp_prints = 0;
+      window.print = () => { window.__gp_prints += 1; };
+    });
+    await pickQuote(im);
+    await fpBtn(im).click();
+    await printAll(im);
+    const imPlan = await im.locator('#plan').inputValue();
+    const imNew = (await im.locator('#plan option').evaluateAll(os => os.map(o => o.value))).find(v => v && v !== imPlan);
+    await im.locator('#plan').selectOption(imNew);
+    await im.locator('#csResult .cs-opt strong').first().waitFor();
+    await im.clock.fastForward('31:00');
+    await slipTry(im, '손님기억');
+    softCheck((await im.locator('dialog.ask[open]').count()) === 0, '인쇄하고 30분 넘게 그대로였는데 다음 접수에서 앞 인쇄와 다르다고 물었어요');
+    await im.close();
+    // bad_form_resends_without: 서버가 인쇄 값만 받지 않으면(field form) 인쇄 값 없이 다시 보내 접수가 돼요.
+    const rf = await fpOpen();
+    const rfPosts = [];
+    await rf.route('**/pc/api/slips', async (route, req) => {
+      if (req.method() !== 'POST') return route.continue();
+      const b = JSON.parse(req.postData() || '{}');
+      rfPosts.push(!!b.form);
+      if (rfPosts.length === 1 && b.form) {
+        b.form.vals.plan = '가'.repeat(201);
+        return route.continue({ postData: JSON.stringify(b) });
+      }
+      return route.continue();
+    });
+    await pickQuote(rf);
+    await slipTry(rf, '손님값막힘');
+    const rfSum = rf.locator('section.slip .slip-sum');
+    softCheck((await rfSum.count()) === 1, '인쇄 값 시험: 확인 한 장이 뜨지 않았어요');
+    if (await rfSum.count()) {
+      await rfSum.getByRole('button', { name: '접수 확정' }).click();
+      await rf.waitForFunction(() => !!document.querySelector('section.slip .slip-done, section.slip .slip-err'), null, { timeout: 30_000 });
+      const rfErr = await rf.locator('section.slip .slip-err').count() ? await rf.locator('section.slip .slip-err').textContent() : '';
+      softCheck((await rf.locator('section.slip .slip-done').count()) === 1, `서버가 인쇄 값만 막았는데 접수가 안 됐어요: ${rfErr}`);
+      softCheck(JSON.stringify(rfPosts) === '[true,false]', `다시 보낼 때 인쇄 값을 뺐어야 해요: ${JSON.stringify(rfPosts)}`);
+    }
+    await rf.unroute('**/pc/api/slips');
+    await rf.close();
+    // forms_poll_keeps_typing: 바탕 그림을 받는 동안(5초마다 상태를 다시 봄) 관리자가 적던 설정 값·초점이 그대로예요.
+    const pa = await openPage(browser, errors, c => c.clock.install());
+    await pa.page.route('**/pc/api/forms/status', async route => {
+      const r = await route.fetch();
+      const j = await r.json();
+      j.bg.fetching = true;
+      await route.fulfill({ response: r, json: j });
+    });
+    await pa.page.goto(`${base}/pc`);
+    await pa.page.getByRole('button', { name: '관리자' }).click();
+    await pa.page.getByLabel('관리자 비밀번호').fill('735190');
+    await pa.page.getByRole('button', { name: '로그인' }).click();
+    await pa.page.locator('nav.side').waitFor();
+    await pa.page.goto(`${base}/pc/#salesdata`);
+    const pfa = pa.page.locator('#sdForms');
+    await pfa.locator('.fv-head', { hasText: '받는 중' }).waitFor();
+    const paPh = pfa.locator('input.fv-sphone').first();
+    await paPh.fill('02-555-0123');
+    await pa.page.clock.runFor(12_000);
+    await pfa.locator('.fv-conf input.fv-sphone').first().waitFor();
+    await pfa.locator('.fv-head', { hasText: '받는 중' }).waitFor();
+    softCheck((await pfa.locator('input.fv-sphone').first().inputValue()) === '02-555-0123', '바탕 그림을 받는 동안 [자료] 서식지가 다시 그려져 적던 값이 지워졌어요');
+    softCheck(await pfa.locator('input.fv-sphone').first().evaluate(el => el === document.activeElement), '바탕 그림을 받는 동안 적던 칸의 초점이 없어졌어요');
+    softCheck((await pfa.locator('.fv-conf').count()) === 1, '서식지 설정이 두 번 그려졌어요');
+    await pa.page.unroute('**/pc/api/forms/status');
+    await closeChecked(pa.context, pa.page, '서식지 받는 중 관리자');
+    check(soft.length === 0, `마지막 점검 고침 ${soft.length}개가 틀려요: ${soft.join(' | ')}`);
     step = '12-6-2. 판매 ② 목록: detail_closes_on_logout';
     // detail_closes_on_logout: 상세 창이 뜬 채 로그아웃되면 창도 닫혀요(가린 손님 값이 로그인 화면에 남지 않게).
     await myRows.first().locator('button.link').click();

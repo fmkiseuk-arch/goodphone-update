@@ -5,7 +5,7 @@
 import { h, clear, askYes, askChoice } from './dom.js';
 import { api } from './api.js';
 import * as F from './slip-fields.js';
-import { openPrint, formNow, kstDate, kstTime } from './forms-print.js';
+import { openPrint, formNow, formFits, kstDate, kstTime } from './forms-print.js';
 import { fingerprint, stOf, printHead } from './forms-vals.js';
 import { ageOf, diffPrint } from './forms-kit.js';
 
@@ -403,6 +403,8 @@ async function printForms() {
   });
   if (!r || gen !== SL.gen) return;
   PR = { fp: fingerprint(r.input), date: PR.date || p.today, docs: r.docs, age: r.age, place_id: r.place_id, storeOn: r.storeOn };
+  // 인쇄도 손댄 것으로 쳐요: 접수 칸을 펼치지 않고 인쇄해도 30분 지우기가 인쇄 기억을 지워요(다음 손님에게 남지 않게).
+  SL.lastInput = Date.now();
 }
 
 /** 인쇄 값의 바탕: 지금 견적 + 접수 칸의 대리점·일련번호·유심 + 판매사. 손님 값은 연령 고르기(auto)에만 써요. */
@@ -426,8 +428,8 @@ function printBase(fi) {
 }
 
 /**
- * [접수] 때 붙일 인쇄 값(약속 1-7). 인쇄 기억이 있으면 그때 서식·연령·매장·찍기·첫 인쇄 날로, 없으면 기본값으로.
- * 위치표가 없거나 서버에 닿지 않으면 null(인쇄 값 없이 접수해요). → {input, form}
+ * [접수] 때 붙일 인쇄 값(약속 1-7). 인쇄 기억이 있으면 그때 서식·연령·매장·찍기·첫 인쇄 날로, 없거나 다른 상품의
+ * 인쇄면(formNow가 봐요) 기본값으로. 위치표가 없거나 서버에 닿지 않으면 null(인쇄 값 없이 접수해요). → {input, form}
  */
 async function formFor() {
   const fi = formsOf();
@@ -435,8 +437,8 @@ async function formFor() {
   const p = printBase(fi);
   try {
     return await formNow({
-      st: p.st, base: p.base, auto: p.auto, age: PR.age, place_id: PR.place_id != null ? PR.place_id : p.place_id,
-      storeOn: PR.storeOn, docs: PR.docs, date: PR.date || p.today, carShort: p.carShort,
+      st: p.st, base: p.base, auto: p.auto, carShort: p.carShort, place_def: p.place_id,
+      age: PR.age, place_id: PR.place_id, storeOn: PR.storeOn, docs: PR.docs, date: PR.date || p.today,
     });
   } catch {
     return null;
@@ -536,7 +538,8 @@ async function submit() {
       if (pick !== 'keep') return;
     }
   }
-  if (fm) body.form = fm.form;
+  // 서버가 받는 크기(8KB)를 넘으면 인쇄 값 없이 접수해요(접수가 먼저).
+  if (fm && formFits(fm.form)) body.form = fm.form;
   SL.body = body;
   SL.stage = 'sum';
   renderAct();
@@ -578,6 +581,12 @@ async function send(dupOk) {
       return;
     }
     SL.req = null;
+    if (e.field === 'form' && SL.body && SL.body.form) {
+      // 서버가 인쇄 값만 받지 않았어요(약속 1-7): 접수가 먼저라 인쇄 값 없이 새 req로 다시 보내요.
+      const { form: _drop, ...rest } = SL.body;
+      SL.body = rest;
+      return send(dupOk);
+    }
     if (e.code === 'slip_dup' && office()) {
       renderAct();
       const yes = await askYes(`이미 접수된 일련번호예요(${e.no || ''} · ${e.store || ''}). 그래도 접수할까요?`);

@@ -257,7 +257,7 @@
 
 | 주소 | 문지기 | 내용 |
 |---|---|---|
-| `GET forms/kit?have=<v>` | `SalesGet` | 위치표가 없으면 404 `forms_no_kit`. `have`가 지금 판과 같으면 `{"v", "same": true}`. 아니면 `{"v", "kit_text": "<받은 글 그대로>", "fps": {"<서식>": ["<장0 fp>", …]}, "bgs": {"<그림 경로>": "<그림 번호>"}}` |
+| `GET forms/kit?have=<tag>` | `SalesGet` | 위치표가 없으면 404 `forms_no_kit`. `tag`는 지금 글의 표지예요(넣은 때·바뀜 번호로 만든 글, 같은 판으로 다시 넣어도 바뀌어요, 마지막 점검). `have`가 지금 표지와 같으면 `{"v", "tag", "same": true}`. 아니면 `{"v", "tag", "kit_text": "<받은 글 그대로>", "fps": {"<서식>": ["<장0 fp>", …]}, "bgs": {"<그림 경로>": "<그림 번호>"}}`. 판(`v`)만 같아서는 같다고 하지 않아요 |
 | `PUT forms/kit` | `AdminWrite` | 몸 = 1-1. 틀리면 400 `forms_kit_bad`(`field`에 위치, 예 `docs.SKT_NEW.p.0.1.3`, 글에 무엇이 틀렸는지). 맞으면 저장 → 기록 `forms_kit` → 미리 받기 시작 → `{"v","docs","pages","bgs"}` |
 | `GET forms/status` | `SalesGet` | `{"kit": null | {"v","at","by","docs","pages"}, "bg": {"all","have","failed","fetching"}, "checks": {"ok","fix","todo"}}` |
 | `POST forms/bg/fetch` | `OfficeWrite` | 몸 `{}`. 위치표가 없으면 404 `forms_no_kit`. → `{"started": bool}` |

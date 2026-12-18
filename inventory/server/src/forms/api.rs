@@ -59,23 +59,26 @@ pub(crate) async fn need_kit(st: &St) -> Result<std::sync::Arc<kit::KitInfo>, Ap
         .ok_or_else(|| ApiError::of(Code::FormsNoKit))
 }
 
-/// `GET /pc/api/forms/kit?have=<v>`.
+/// `GET /pc/api/forms/kit?have=<tag>`: `have`는 앞에 받은 글의 표지(`tag`)예요. 판(`v`)만 같아서는 같다고
+/// 하지 않아요(같은 판으로 고쳐 다시 넣을 수 있어요).
 pub async fn kit_get(_: SalesGet, State(st): State<St>, q: Q) -> ApiResult {
     let q = q
         .map(|Query(m)| m)
         .map_err(|_| ApiError::of(Code::BadRequest))?;
     for _ in 0..3 {
-        let info = need_kit(&st).await?;
-        if q.get("have").map(String::as_str) == Some(info.v.as_str()) {
-            return Ok(Out(json!({"v": info.v, "same": true})));
+        let (tag, info) = store::loaded_tag(&st)
+            .await?
+            .ok_or_else(|| ApiError::of(Code::FormsNoKit))?;
+        if q.get("have").map(String::as_str) == Some(tag.as_str()) {
+            return Ok(Out(json!({"v": info.v, "tag": tag, "same": true})));
         }
         let row = st
             .db
             .read(|c| store::kit_row(c).map_err(ApiError::from))
             .await?
             .ok_or_else(|| ApiError::of(Code::FormsNoKit))?;
-        if row.v != info.v {
-            continue; // 읽는 사이에 새 판이 들어왔어요.
+        if store::kit_tag(row.at, row.chg) != tag {
+            continue; // 읽는 사이에 새 글이 들어왔어요.
         }
         let fps: Map<String, Value> = info
             .fps
@@ -89,6 +92,7 @@ pub async fn kit_get(_: SalesGet, State(st): State<St>, q: Q) -> ApiResult {
             .collect();
         return Ok(Out(json!({
             "v": info.v,
+            "tag": tag,
             "kit_text": row.body,
             "fps": fps,
             "bgs": bgs,

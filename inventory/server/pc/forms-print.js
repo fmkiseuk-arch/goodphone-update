@@ -4,7 +4,7 @@ import { h, clear, askYes, toast } from './dom.js';
 import { api } from './api.js';
 import { checkKit, listDocs, pickDocs, storeName, agencyForm } from './forms-kit.js';
 import { formVals } from './forms-vals.js';
-import { layout, drawPages, printNow } from './forms-draw.js';
+import { layout, drawPages, printNow, PRINTING } from './forms-draw.js';
 
 export const PRINT_MSG = Object.freeze({
   NO_KIT: '서식지 위치표가 아직 없어요. 관리자가 [자료] → [서식지]에서 넣어 주세요',
@@ -23,16 +23,38 @@ export const kstDate = (ms = Date.now()) => DATE_FMT.format(new Date(ms));
 /** 한국 시각 'HH:MM'. */
 export const kstTime = (ms = Date.now()) => TIME_FMT.format(new Date(ms));
 
-/** 받아 둔 위치표 {v, kit, fps, bgs}(이 화면 메모리에만). */
+/** 받아 둔 위치표 {v, tag, kit, fps, bgs}(이 화면 메모리에만). tag는 서버가 준 글 표지(같은 판으로 다시 넣어도 바뀌어요). */
 let KIT = null;
+
+/** 받아 둔 위치표를 잊어요(다음 loadKit이 새로 받아요). 위치표를 넣은 뒤에 불러요. */
+export function forgetKit() {
+  KIT = null;
+}
+
+/** 서버가 받는 접수 인쇄 값 크기(약속 1-7, 8KB)와 값 한 칸 글자 수. */
+const FORM_MAX_BYTES = 8192;
+const FORM_TEXT_MAX = 200;
+
+/** 접수 몸에 붙일 수 있는 크기인가요(넘으면 인쇄 값 없이 접수해요). */
+export function formFits(form) {
+  return new TextEncoder().encode(JSON.stringify(form)).length <= FORM_MAX_BYTES;
+}
+
+/** 값 글을 200자(글자 단위)까지로. */
+const clip = (v) => {
+  const t = String(v == null ? '' : v);
+  const cs = Array.from(t);
+  return cs.length > FORM_TEXT_MAX ? cs.slice(0, FORM_TEXT_MAX).join('') : t;
+};
+const clipAll = (o) => Object.fromEntries(Object.entries(o || {}).map(([k, v]) => [k, clip(v)]));
 
 const errText = (e) => (e && e.status === 0 ? PRINT_MSG.OFFLINE : (e && e.message) || PRINT_MSG.OFFLINE);
 
-/** 위치표: 판이 같으면 받아 둔 것을, 바뀌었으면 새로 받아요. 위치표가 없으면 null. */
+/** 위치표: 글 표지가 같으면 받아 둔 것을, 바뀌었으면(같은 판으로 다시 넣은 것도) 새로 받아요. 위치표가 없으면 null. */
 export async function loadKit() {
   let r;
   try {
-    r = await api('GET', '/forms/kit' + (KIT ? '?have=' + encodeURIComponent(KIT.v) : ''));
+    r = await api('GET', '/forms/kit' + (KIT ? '?have=' + encodeURIComponent(KIT.tag) : ''));
   } catch (e) {
     if (e && e.code === 'forms_no_kit') {
       KIT = null;
@@ -40,7 +62,7 @@ export async function loadKit() {
     }
     throw e;
   }
-  if (r && r.same && KIT && r.v === KIT.v) return KIT;
+  if (r && r.same && KIT && r.tag === KIT.tag) return KIT;
   let kit = null;
   try {
     kit = JSON.parse(r.kit_text);
@@ -48,7 +70,7 @@ export async function loadKit() {
     kit = null;
   }
   if (!kit || checkKit(kit)) throw { status: 200, code: 'bad_kit', message: PRINT_MSG.BAD_KIT };
-  KIT = { v: r.v, kit, fps: r.fps || {}, bgs: r.bgs || {} };
+  KIT = { v: r.v, tag: String(r.tag || ''), kit, fps: r.fps || {}, bgs: r.bgs || {} };
   return KIT;
 }
 
@@ -93,6 +115,7 @@ export function printLayer() {
   if (!el.dataset.after) {
     el.dataset.after = '1';
     window.addEventListener('afterprint', () => {
+      document.documentElement.classList.remove(PRINTING);
       clear(el);
       el.hidden = true;
     });
@@ -132,16 +155,25 @@ export function buildForm(K, conf, o) {
     agencyForm: agencyForm(conf, o.carShort || '', (base.deal && base.deal.agency) || ''),
   };
   const r = formVals(vin);
+  // 서버는 값 한 칸을 200자까지 받아요(약속 1-7): 긴 추가 글이 접수를 막지 않게 잘라요(인쇄·다시 인쇄도 같은 값).
   const form = {
     kit_v: K.v, docs: o.docs, age: o.age, store_on: o.storeOn, date: vin.date,
-    vals: r.vals, c: r.c, n: r.n, card_info: r.card_info,
+    vals: clipAll(r.vals), c: r.c, n: clipAll(r.n), card_info: clip(r.card_info),
   };
   return { vin, form };
 }
 
+/** 인쇄 기억의 서식이 모두 지금 상품의 목록(고른 것 + 추가)에 있나요. */
+function docsFit(kit, st, docs) {
+  const keys = new Set(listDocs(kit, st).rows.map((row) => row.key));
+  return docs.every((k) => keys.has(k));
+}
+
 /**
- * [접수] 때 지금 값의 인쇄 값(판매 ③ 설계 5-6·5-7). o = {st, base, auto, age, place_id, storeOn, docs, date, carShort}:
- * 연령·매장·찍기·서식·날은 인쇄 기억이 있으면 그것, 없으면 자동 연령 · 기본 매장 · 찍기 · 규칙으로 고른 서식 · 오늘.
+ * [접수] 때 지금 값의 인쇄 값(판매 ③ 설계 5-6·5-7).
+ * o = {st, base, auto, carShort, place_def(기억이 없을 때 매장), 인쇄 기억: age, place_id, storeOn, docs, date}.
+ * 기억한 서식이 지금 상품 목록에 다 있으면 기억(연령·매장·찍기·서식·첫 인쇄 날)을, 없거나 다른 상품 것이면(통신사·유형이
+ * 바뀜) 기억을 쓰지 않고 자동 연령 · 기본 매장 · 찍기 · 규칙으로 고른 서식 · 오늘이에요.
  * 위치표가 없거나 고를 서식이 없으면 null. → {input(formVals 입력), form}
  */
 export async function formNow(o) {
@@ -150,11 +182,14 @@ export async function formNow(o) {
   const conf = await loadConf();
   const wired = !!o.st && o.st.mode === 'w';
   const auto = o.auto || '성인';
-  const age = wired ? '성인' : o.age || auto;
-  const docs = Array.isArray(o.docs) && o.docs.length ? o.docs : pickDocs(K.kit, stAt(o.st, age, auto));
+  const memAge = wired ? '성인' : o.age || auto;
+  const mem = Array.isArray(o.docs) && o.docs.length > 0 && docsFit(K.kit, stAt(o.st, memAge, auto), o.docs);
+  const age = mem ? memAge : wired ? '성인' : auto;
+  const docs = mem ? o.docs : pickDocs(K.kit, stAt(o.st, age, auto));
   if (!docs.length) return null;
   const b = buildForm(K, conf, {
-    base: o.base, age, place: placeOf(conf, o.place_id), storeOn: o.storeOn !== false, docs, date: o.date, carShort: o.carShort,
+    base: o.base, age, place: placeOf(conf, mem && o.place_id != null ? o.place_id : o.place_def),
+    storeOn: mem ? o.storeOn !== false : true, docs, date: mem ? o.date : '', carShort: o.carShort,
   });
   return { input: b.vin, form: b.form };
 }
