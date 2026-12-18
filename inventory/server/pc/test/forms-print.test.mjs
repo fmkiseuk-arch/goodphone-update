@@ -2,7 +2,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import { buildForm } from '../forms-print.js';
+import { buildForm, reprintDocs, goneText, REPRINT_MSG } from '../forms-print.js';
 
 const KIT = JSON.parse(fs.readFileSync(new URL('./forms-kit.json', import.meta.url), 'utf8'));
 const K = { v: 't-1', kit: KIT, fps: {}, bgs: {} };
@@ -28,4 +28,14 @@ test('build_form_date_is_print_day', () => {
   const t = buildForm(K, CONF, { base: BASE, age: '성인', place: 1, storeOn: true, docs: ['SKBW_SUB'], date: '', carShort: 'SK' });
   assert.equal(t.form.date, '2026-12-18');
   assert.equal(t.form.vals.ymd, '2026.12.18');
+});
+
+test('reprint_docs_keeps_known', () => {
+  // 지금 위치표에 있는 서식만 차례 그대로, 없어진 것은 수로(설계 5-7).
+  assert.deepEqual(reprintDocs(KIT, ['SKT_NEW', 'OLD_DOC', 'SKT_INS']), { keys: ['SKT_NEW', 'SKT_INS'], gone: 1 });
+  assert.deepEqual(reprintDocs(KIT, []), { keys: [], gone: 0 });
+  assert.deepEqual(reprintDocs(KIT, null), { keys: [], gone: 0 });
+  assert.deepEqual(reprintDocs(KIT, ['toString', '__proto__']), { keys: [], gone: 2 });
+  assert.equal(goneText(2), '지금 위치표에 없는 서식 2개는 빠져요');
+  assert.equal(REPRINT_MSG.NO_FORM, '이 접수는 다시 인쇄할 값이 없어요. 상담 화면에서 인쇄해 주세요');
 });

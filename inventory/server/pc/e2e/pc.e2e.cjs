@@ -1943,6 +1943,54 @@ async function main() {
     check((await fp1.locator('dialog.ask').count()) === 0, '접수한 뒤 다음 상품인데 앞 인쇄 기억으로 물었어요');
     check(!fpErr, `다음 상품 접수가 막혔어요: ${fpErr}`);
     await fpSlip.locator('.slip-sum').waitFor();
+    step = '12-10. 판매 ③ 다시 인쇄: reprint_from_my_slips · reprint_from_office · no_form_note';
+    // reprint_from_my_slips: 직원 [내 접수] → 방금 접수(손님서식) 열기 → [서식지 다시 인쇄] → 접수 때 값(바꾼 요금제)으로 2장.
+    await fp1.evaluate(() => { location.hash = '#myslips'; });
+    const rpRows = fp1.locator('table.slips tbody tr');
+    await rpRows.first().waitFor();
+    const rpRow = fp1.locator('table.slips tbody tr', { hasText: fpNo });
+    await rpRow.locator('button.link').click();
+    const rpDet = fp1.locator('dialog.slip-detail');
+    await rpDet.waitFor();
+    check((await rpDet.locator('.slip-no-form').count()) === 0, '인쇄 값이 있는 접수에 "다시 인쇄할 값이 없어요"가 보여요');
+    const rpBefore = await fp1.evaluate(() => window.__gp_prints);
+    await rpDet.getByRole('button', { name: '서식지 다시 인쇄' }).click();
+    await fp1.waitForFunction(n => window.__gp_prints === n + 1, rpBefore);
+    const rpAt = async (p, doc, left, top) => p.$$eval(`#printLayer .fp-page[data-doc="${doc}"] .fp-t`, (els, xy) =>
+      els.filter(e => e.style.left === xy[0] && e.style.top === xy[1]).map(e => e.textContent), [left, top]);
+    check((await fp1.locator('#printLayer .fp-page').count()) === 2, '다시 인쇄한 장이 2장이 아니에요');
+    const rpPlan = await rpAt(fp1, 'SKT_NEW', '340px', '350px');
+    check(rpPlan.length === 1 && rpPlan[0].includes(planNew), `다시 인쇄의 요금제가 접수 때 값이 아니에요: ${JSON.stringify(rpPlan)}`);
+    check((await rpAt(fp1, 'SKT_NEW', '120px', '160px')).join('').trim() !== '', '다시 인쇄에 모델 글이 없어요');
+    check((await fp1.evaluate(() => window.__gp_csp.length)) === 0, '다시 인쇄에서 CSP 위반이 났어요');
+    await rpDet.getByRole('button', { name: '닫기' }).click();
+    await rpDet.waitFor({ state: 'detached' });
+    // no_form_note: 서식지 위치표 전에 한 접수(인쇄 값 없음)는 단추 대신 글.
+    await fp1.locator('table.slips tbody tr', { hasText: '손*둘' }).locator('button.link').click();
+    await rpDet.waitFor();
+    check((await rpDet.locator('.slip-no-form').textContent()) === '이 접수는 다시 인쇄할 값이 없어요. 상담 화면에서 인쇄해 주세요', '인쇄 값이 없는 접수에 안내 글이 없어요');
+    check((await rpDet.getByRole('button', { name: '서식지 다시 인쇄' }).count()) === 0, '인쇄 값이 없는 접수에 [서식지 다시 인쇄]가 있어요');
+    await rpDet.getByRole('button', { name: '닫기' }).click();
+    await rpDet.waitFor({ state: 'detached' });
+    // reprint_from_office: 개통실 [접수]에서도 같은 접수를 다시 인쇄해요.
+    // 12-6에서 이미 #slips에 있어 주소만으로는 목록을 다시 읽지 않아요 → 새로 열어요.
+    await page.goto(`${base}/pc/#slips`);
+    await page.reload();
+    await page.locator('table.slips tbody tr').first().waitFor();
+    await page.evaluate(() => {
+      window.__gp_prints = 0;
+      window.print = () => { window.__gp_prints += 1; };
+    });
+    await page.locator('table.slips tbody tr', { hasText: fpNo }).locator('button.link').click();
+    const ofDet = page.locator('dialog.slip-detail');
+    await ofDet.waitFor();
+    await ofDet.getByRole('button', { name: '서식지 다시 인쇄' }).click();
+    await page.waitForFunction(() => window.__gp_prints === 1);
+    const ofPlan = await rpAt(page, 'SKT_NEW', '340px', '350px');
+    check(ofPlan.length === 1 && ofPlan[0].includes(planNew), `개통실 다시 인쇄의 요금제가 접수 때 값이 아니에요: ${JSON.stringify(ofPlan)}`);
+    await ofDet.getByRole('button', { name: '닫기' }).click();
+    await ofDet.waitFor({ state: 'detached' });
+    step = '12-9. 판매 ③ 서식지 인쇄(직원): missing_bg_asks';
     // missing_bg_asks: 바탕 그림 하나(가입신청서·보험 신청서 첫 장)를 못 받으면 묻고, [아니요]면 인쇄하지 않아요.
     // 같은 문서는 한 번 연 그림을 다시 쓰니 새 탭에서 봐요.
     await fp1.close();

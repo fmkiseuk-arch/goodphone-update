@@ -1,6 +1,6 @@
 // 판매 ③ 서식지 인쇄 창(설계 5-5). 위치표·설정·장 확인은 서버에서 받고, 고른 서식을 #printLayer에 그린 뒤
 // window.print()로 인쇄해요(새 창 없음). DOM은 h와 CSSOM으로만 만들어요. 손님 값은 받지도 찍지도 않아요.
-import { h, clear, askYes } from './dom.js';
+import { h, clear, askYes, toast } from './dom.js';
 import { api } from './api.js';
 import { checkKit, listDocs, pickDocs, storeName, agencyForm } from './forms-kit.js';
 import { formVals } from './forms-vals.js';
@@ -320,4 +320,53 @@ export function openPrint(input) {
       }
     }
   });
+}
+
+/** 다시 인쇄 글(판매 ③ 설계 5-7, 약속 3장 forms_no_form과 같은 글). */
+export const REPRINT_MSG = Object.freeze({
+  NO_FORM: '이 접수는 다시 인쇄할 값이 없어요. 상담 화면에서 인쇄해 주세요',
+  NONE_LEFT: '지금 위치표에 이 접수의 서식이 없어요',
+});
+export const goneText = (n) => `지금 위치표에 없는 서식 ${n}개는 빠져요`;
+
+/** 접수 때 서식 목록 중 지금 위치표에 있는 것(차례 그대로)과 빠진 수. → {keys, gone} */
+export function reprintDocs(kit, docs) {
+  const all = Array.isArray(docs) ? docs.map(String) : [];
+  const has = (k) => !!kit && !!kit.docs && Object.prototype.hasOwnProperty.call(kit.docs, k);
+  const keys = all.filter(has);
+  return { keys, gone: all.length - keys.length };
+}
+
+/**
+ * 접수 뒤 다시 인쇄(설계 5-7): 접수에 붙은 인쇄 값(form, 약속 1-7) 그대로 지금 위치표로 그려 인쇄해요.
+ * 서식은 form.docs 중 지금 위치표에 있는 것만이고, 빠진 것이 있으면 알려요.
+ * → 'printed' | 'cancelled' | null(위치표가 없거나 그릴 장이 없음, 알림을 띄워요)
+ */
+export async function reprint(form) {
+  let K;
+  let checks;
+  try {
+    K = await loadKit();
+    if (!K) {
+      toast(PRINT_MSG.NO_KIT);
+      return null;
+    }
+    checks = await loadChecks();
+  } catch (e) {
+    toast(errText(e));
+    return null;
+  }
+  const { keys, gone } = reprintDocs(K.kit, form && form.docs);
+  const layer = printLayer();
+  const drawn = keys.length ? drawPages(layer, K.kit, keys, form, { bgs: K.bgs, checks }) : { pages: 0 };
+  if (!drawn.pages) {
+    clear(layer);
+    toast(REPRINT_MSG.NONE_LEFT);
+    return null;
+  }
+  if (gone) toast(goneText(gone));
+  const res = await printNow(layer, (n) => askYes(missingBgText(n)));
+  if (res === 'printed') return 'printed';
+  clear(layer);
+  return 'cancelled';
 }

@@ -1,10 +1,12 @@
 // 판매 ② [내 접수](직원)·[접수](개통실·관리자) 탭(설계 5-4·5-5, 약속 1-2·2-3·2-6·3장).
 // 접수는 고칠 수 없어요: 목록·상세 어디에도 고치기·취소 단추가 없고, 고칠 것은 개통실과 카톡으로 해요.
 // 손님 값은 서버가 가린 것만 와요. 서버가 준 글은 모두 h(=textContent)로만 넣어요.
+// 판매 ③: 상세 창의 [서식지 다시 인쇄]는 접수에 붙은 인쇄 값 그대로 지금 위치표로 인쇄해요(설계 5-7).
 import { api } from './api.js';
 import { h, clear, toast } from './dom.js';
 import { fmtKst } from './logic.js';
 import { ledgerText } from './slip-fields.js';
+import { reprint, REPRINT_MSG } from './forms-print.js';
 
 const FIRST_NOTE = '판매사가 처음 입력한 기록이에요. 장부에서 고친 값과 다를 수 있어요.';
 const KAKAO_NOTE = '고칠 것은 개통실에 카톡으로 알려 주세요.';
@@ -92,10 +94,30 @@ async function showDetail(no) {
         h('tbody', {}, first.map(pair => h('tr', {}, h('th', {}, str(pair && pair[0])), h('td', {}, str(pair && pair[1])))))))
       : h('p', { class: 'empty' }, '기록이 없어요'),
     h('p', { class: 'muted' }, KAKAO_NOTE),
-    h('div', { class: 'buttons' }, h('button', { type: 'button', on: { click: close } }, '닫기')),
+    s.form ? null : h('p', { class: 'muted slip-no-form' }, REPRINT_MSG.NO_FORM),
+    h('div', { class: 'buttons' }, s.form ? reprintButton(s, gen) : null, h('button', { type: 'button', on: { click: close } }, '닫기')),
   );
   document.body.appendChild(dlg);
   dlg.showModal();
+}
+
+/** [서식지 다시 인쇄]: 그 접수의 인쇄 값(`GET /slips/<no>/form`)을 받아 다시 인쇄해요. 누르는 동안 잠가요. */
+function reprintButton(s, gen) {
+  const btn = h('button', { type: 'button', class: 'slip-reprint', on: { click: go } }, '서식지 다시 인쇄');
+  async function go() {
+    if (btn.disabled) return;
+    btn.disabled = true;
+    try {
+      const r = await api('GET', `/slips/${encodeURIComponent(str(s.no))}/form`);
+      if (gen !== detailGen) return;
+      await reprint(r && r.form);
+    } catch (e) {
+      if (gen === detailGen) toast(e && e.message ? e.message : REPRINT_MSG.NO_FORM);
+    } finally {
+      btn.disabled = false;
+    }
+  }
+  return btn;
 }
 
 /** [다시 넣기](관리자, 장부에 아직 안 들어간 줄만). */
