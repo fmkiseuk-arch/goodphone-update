@@ -94,6 +94,8 @@ pub struct AppState {
     pub sales: Arc<sales::SalesCtx>,
     /// 판매 ② 접수: 열쇠 기억과 장부 넣기 자물쇠.
     pub slip: Arc<slip::SlipCtx>,
+    /// 판매 ③ 서식지: 위치표 기억·바탕 그림 받기.
+    pub forms: Arc<forms::FormsCtx>,
 }
 
 /// 처리기와 층이 받는 상태.
@@ -290,6 +292,7 @@ pub fn build_state(parts: Parts) -> Result<St, StartError> {
         core,
         sales: Arc::new(sales::SalesCtx::new(sales_web)),
         slip: Arc::new(slip::SlipCtx::new()),
+        forms: Arc::new(forms::FormsCtx::new()),
     });
     // 1B 서버 상태 자리에 진짜 값(계획 3a Task 15). `RealOps`는 상태를 `Weak`로 들어요.
     st.ops.set(Arc::new(ops::real::RealOps::new(&st)));

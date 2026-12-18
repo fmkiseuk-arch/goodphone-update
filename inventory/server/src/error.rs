@@ -51,6 +51,10 @@ pub enum Code {
     SlipDup,
     SlipKeyMissing,
     LedgerNotSet,
+    FormsNoKit,
+    FormsKitBad,
+    FormsStale,
+    FormsNoForm,
 }
 
 impl Code {
@@ -196,6 +200,22 @@ impl Code {
                 "접수 열쇠가 없어요. 관리자에게 알려 주세요",
             ),
             Code::LedgerNotSet => ("ledger_not_set", 409, "판매 장부가 아직 연결되지 않았어요"),
+            Code::FormsNoKit => (
+                "forms_no_kit",
+                404,
+                "서식지 위치표가 아직 없어요. 관리자가 [자료] → [서식지]에서 넣어 주세요",
+            ),
+            Code::FormsKitBad => ("forms_kit_bad", 400, "위치표 파일을 확인해 주세요"),
+            Code::FormsStale => (
+                "forms_stale",
+                409,
+                "위치표가 새 판으로 바뀌었어요. 화면을 다시 열어 주세요",
+            ),
+            Code::FormsNoForm => (
+                "forms_no_form",
+                404,
+                "이 접수는 다시 인쇄할 값이 없어요. 상담 화면에서 인쇄해 주세요",
+            ),
         }
     }
 }

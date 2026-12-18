@@ -52,6 +52,9 @@ pub const SLIP_LEDGER: &str = "slip_ledger";
 pub const SLIP_RESEND: &str = "slip_resend";
 pub const LEDGER_SET: &str = "ledger_set";
 pub const LEDGER_NAMES: &str = "ledger_names";
+// 판매 ③ 서식지(약속 1-11). 모두 PC만 봐요. 칸 글·메모 글은 넣지 않아요.
+pub const FORMS_KIT: &str = "forms_kit";
+pub const FORMS_CHECK: &str = "forms_check";
 
 /// 앱에 가는 기록 종류(1약속 1-8 + 2단계 약속 1-9의 '가요'). 나머지는 PC만 봐요.
 pub const APP_KINDS: [&str; 19] = [

@@ -190,6 +190,9 @@ pub fn build() -> (Router<St>, Vec<(&'static str, &'static str)>) {
         .get("/ledger/names", slips::names_get)
         .put("/ledger/names/{kind}", slips::names_put)
         .post("/ledger/lists/fetch", slips::lists_fetch)
+        .get("/forms/kit", crate::forms::api::kit_get)
+        .put("/forms/kit", crate::forms::api::kit_put)
+        .get("/forms/status", crate::forms::api::status)
         .into_parts()
 }
 

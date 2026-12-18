@@ -2026,6 +2026,11 @@ impl Http {
         self.send("PUT", path, Some(("image/jpeg", body)))
     }
 
+    /// 바이트 그대로 `PUT`(`Content-Type: application/json`. 받은 글 그대로 저장하는 서식지 위치표용).
+    pub fn put_raw(&self, path: &str, body: &[u8]) -> Resp {
+        self.send("PUT", path, Some(("application/json", body)))
+    }
+
     /// JSON 본문으로 `PATCH`.
     pub fn patch(&self, path: &str, body: &Value) -> Resp {
         let text = body.to_string();
