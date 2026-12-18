@@ -36,8 +36,8 @@ pub const TRACKED_V3: [&str; 2] = ["sales_source", "sales_admin"];
 /// 버전 5에서 더한, 바뀜 번호와 지우기 금지 트리거를 다는 판매 접수 표(판매 ② 약속 1-6).
 pub const TRACKED_V5: [&str; 2] = ["slips", "ledger_names"];
 
-/// 버전 6에서 더한, 바뀜 번호와 지우기 금지 트리거를 다는 서식지 표(판매 ③ 약속 1-10).
-pub const TRACKED_V6: [&str; 3] = ["forms_kit", "form_checks", "form_conf"];
+/// 버전 6에서 더한, 바뀜 번호와 지우기 금지 트리거를 다는 서식지 표(판매 ③ 약속 1-10)와 안내장 문구(판매 ③-2 설계 5-3).
+pub const TRACKED_V6: [&str; 4] = ["forms_kit", "form_checks", "form_conf", "notice_kit"];
 
 /// 바뀜 번호를 다는 표 전부(버전 1 → 2 → 3 → 5 → 6 차례). 10분 백업이 이 차례로 모아요.
 pub fn tracked() -> impl Iterator<Item = &'static str> {

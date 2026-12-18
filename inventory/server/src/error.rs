@@ -55,6 +55,8 @@ pub enum Code {
     FormsKitBad,
     FormsStale,
     FormsNoForm,
+    NoticeNoKit,
+    NoticeKitBad,
 }
 
 impl Code {
@@ -216,6 +218,12 @@ impl Code {
                 404,
                 "이 접수는 다시 인쇄할 값이 없어요. 상담 화면에서 인쇄해 주세요",
             ),
+            Code::NoticeNoKit => (
+                "notice_no_kit",
+                404,
+                "안내장 문구 파일이 아직 없어요. 관리자가 [자료] → [서식지]에서 넣어 주세요",
+            ),
+            Code::NoticeKitBad => ("notice_kit_bad", 400, "안내장 문구 파일을 확인해 주세요"),
         }
     }
 }

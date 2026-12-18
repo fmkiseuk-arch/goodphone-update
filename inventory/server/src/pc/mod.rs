@@ -200,6 +200,8 @@ pub fn build() -> (Router<St>, Vec<(&'static str, &'static str)>) {
         .put("/forms/checks/{doc}/{page}", crate::forms::api::check_put)
         .get("/forms/conf", crate::forms::api::conf_get)
         .put("/forms/conf", crate::forms::api::conf_put)
+        .get("/notice/kit", crate::notice::api::kit_get)
+        .put("/notice/kit", crate::notice::api::kit_put)
         .into_parts()
 }
 

@@ -52,13 +52,21 @@ fn put_forms_rows(c: &Connection) -> rusqlite::Result<()> {
         "INSERT INTO form_conf(kind, k, v, at) VALUES ('store_phone', '1', '02-000-0000', 1000)",
         [],
     )?;
+    c.execute(
+        "INSERT INTO notice_kit(id, v, body, keys, by_name, at)
+         VALUES (1, 't-1', '{}', 0, '관리자', 1000)",
+        [],
+    )?;
     Ok(())
 }
 
 #[test]
 fn fresh_db_is_v6() {
     assert_eq!(SCHEMA_VERSION, 6);
-    assert_eq!(TRACKED_V6, ["forms_kit", "form_checks", "form_conf"]);
+    assert_eq!(
+        TRACKED_V6,
+        ["forms_kit", "form_checks", "form_conf", "notice_kit"]
+    );
     let ts = TestServer::start();
     ts.read(|c| {
         assert_eq!(user_version(c), 6);

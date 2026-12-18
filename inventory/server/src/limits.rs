@@ -178,8 +178,17 @@ pub const FORMS_ITEMS_MAX: usize = 20_000;
 pub const FORMS_RULES_MAX: usize = 500;
 /// 서식의 `only` 유형 수.
 pub const FORMS_ONLY_MAX: usize = 10;
-/// 위치표 판 `v`의 글자 수.
+/// 위치표 판 `v`의 글자 수(안내장 문구 파일 판도 같아요).
 pub const FORMS_V_MAX: usize = 40;
+/// 안내장 문구 파일 몸(256KB, 판매 ③-2 설계 5-2).
+pub const NOTICE_KIT_MAX: usize = 262_144;
+/// 안내장 문구 숫자 항목의 가장 큰 값.
+pub const NOTICE_NUM_MAX: i64 = 10_000_000;
+/// 안내장 문구 글 항목의 글자 수.
+pub const NOTICE_TEXT_MAX: usize = 1_500;
+/// 안내장 문구 목록 항목의 줄 수 · 한 줄 글자 수.
+pub const NOTICE_LIST_MAX: usize = 12;
+pub const NOTICE_LINE_MAX: usize = 600;
 /// 서식 이름 글자 수.
 pub const FORMS_NAME_MAX: usize = 80;
 /// 칸 값·조건 글자 수.

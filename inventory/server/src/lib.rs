@@ -25,6 +25,7 @@ pub mod log;
 pub mod lookup;
 pub mod mode;
 pub mod models;
+pub mod notice;
 pub mod numbers;
 pub mod ops;
 pub mod pc;

@@ -24,7 +24,7 @@ use std::sync::atomic::Ordering::SeqCst;
 type Q = Result<Query<HashMap<String, String>>, QueryRejection>;
 
 /// 몸을 바이트로 `max`까지 읽어요(넘으면 413 `too_large`).
-async fn read_bytes(body: Body, max: usize) -> Result<Vec<u8>, ApiError> {
+pub(crate) async fn read_bytes(body: Body, max: usize) -> Result<Vec<u8>, ApiError> {
     let mut body = body;
     let mut bytes: Vec<u8> = Vec::new();
     while let Some(frame) = body.frame().await {
@@ -144,13 +144,20 @@ pub async fn kit_put(
     Ok(Out(answer))
 }
 
-/// `GET /pc/api/forms/status`.
+/// `GET /pc/api/forms/status`(+ 안내장 문구 파일 `notice`).
 pub async fn status(_: SalesGet, State(st): State<St>) -> ApiResult {
+    // 안내장 문구 파일(판매 ③-2 설계 5-3)은 위치표와 따로 있어요.
+    let notice = st
+        .db
+        .read(|c| crate::notice::head(c).map_err(ApiError::from))
+        .await?
+        .map(|(v, at, by, keys)| json!({"v": v, "at": at, "by": by, "keys": keys}));
     let Some(info) = store::loaded(&st).await? else {
         return Ok(Out(json!({
             "kit": null,
             "bg": {"all": 0, "have": 0, "failed": 0, "fetching": false},
             "checks": {"ok": 0, "fix": 0, "todo": 0},
+            "notice": notice,
         })));
     };
     let row = st
@@ -173,6 +180,7 @@ pub async fn status(_: SalesGet, State(st): State<St>) -> ApiResult {
         "kit": kit,
         "bg": {"all": all, "have": have, "failed": failed, "fetching": fetching},
         "checks": {"ok": ok, "fix": fix, "todo": todo},
+        "notice": notice,
     })))
 }
 

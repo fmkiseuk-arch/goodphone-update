@@ -207,7 +207,8 @@ fn status_shape() {
         json!({
             "kit": null,
             "bg": {"all": 0, "have": 0, "failed": 0, "fetching": false},
-            "checks": {"ok": 0, "fix": 0, "todo": 0}
+            "checks": {"ok": 0, "fix": 0, "todo": 0},
+            "notice": null
         })
     );
     ok(&put_kit(&admin, KIT));

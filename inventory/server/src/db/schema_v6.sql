@@ -39,4 +39,15 @@ CREATE TABLE form_conf (                   -- 서식지 설정(매장 서식지 
   PRIMARY KEY (kind, k)
 );
 
+CREATE TABLE notice_kit (                  -- 안내장 문구 파일(한 줄, 판매 ③-2 설계 5-3)
+  id       INTEGER PRIMARY KEY CHECK (id = 1),
+  v        TEXT NOT NULL,                  -- 문구 파일 판
+  body     TEXT NOT NULL,                  -- 받은 글 그대로
+  keys     INTEGER NOT NULL,               -- 항목 수
+  by_name  TEXT NOT NULL,
+  at       INTEGER NOT NULL,
+  chg      INTEGER NOT NULL DEFAULT 0,
+  deleted  INTEGER NOT NULL DEFAULT 0      -- 늘 0(바뀜 번호 표의 약속)
+);
+
 ALTER TABLE slips ADD COLUMN form TEXT;    -- 접수 때 붙은 인쇄 값(다시 쓴 JSON 글, 없으면 NULL)

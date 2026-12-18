@@ -1366,7 +1366,7 @@ fn new_epoch_ends_pc_sessions_only() {
 }
 
 /// 약속 1-10의 표를 한 번 더 적었어요: (코드, `code` 글, HTTP 상태, 기본 글).
-const TABLE: [(Code, &str, u16, &str); 50] = [
+const TABLE: [(Code, &str, u16, &str); 52] = [
     (Code::BadRequest, "bad_request", 400, "보낸 내용이 맞지 않아요"),
     (Code::BadNumber, "bad_number", 400, "번호 규칙에 안 맞는 번호가 있어요"),
     (Code::BadCarrier, "bad_carrier", 400, "통신사를 골라 주세요"),
@@ -1577,6 +1577,18 @@ const TABLE: [(Code, &str, u16, &str); 50] = [
         404,
         "이 접수는 다시 인쇄할 값이 없어요. 상담 화면에서 인쇄해 주세요",
     ),
+    (
+        Code::NoticeNoKit,
+        "notice_no_kit",
+        404,
+        "안내장 문구 파일이 아직 없어요. 관리자가 [자료] → [서식지]에서 넣어 주세요",
+    ),
+    (
+        Code::NoticeKitBad,
+        "notice_kit_bad",
+        400,
+        "안내장 문구 파일을 확인해 주세요",
+    ),
 ];
 
 /// `Code`에 값을 더하고 위 표에 적지 않으면 여기서 컴파일이 안 돼요(`_`가 없어요).
@@ -1631,7 +1643,9 @@ fn in_table(code: Code) -> bool {
         | Code::FormsNoKit
         | Code::FormsKitBad
         | Code::FormsStale
-        | Code::FormsNoForm => true,
+        | Code::FormsNoForm
+        | Code::NoticeNoKit
+        | Code::NoticeKitBad => true,
     }
 }
 
@@ -1688,6 +1702,6 @@ fn api_error_body_shape() {
         assert!(names.insert(name), "{name}이 두 번 있어요");
     }
     // 2단계에서 `action_blocked`가, 판매 ①(3B Task 1)에서 판매 코드 넷이, 판매 ②(계획 A Task 6)에서 접수
-    // 코드 넷이, 판매 ③(계획 A Task 3)에서 서식지 코드 넷이 더해졌어요.
-    assert_eq!(names.len(), 50);
+    // 코드 넷이, 판매 ③(계획 A Task 3)에서 서식지 코드 넷이, 판매 ③-2(Task 1)에서 안내장 코드 둘이 더해졌어요.
+    assert_eq!(names.len(), 52);
 }
