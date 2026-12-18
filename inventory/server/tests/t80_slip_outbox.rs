@@ -138,6 +138,16 @@ fn lists_at(ts: &TestServer) -> Option<i64> {
     ts.read(|c| lists::raw(c).unwrap().map(|(at, _)| at))
 }
 
+/// 서버 로그에서 `word`로 끝나는 줄 수.
+fn logged(ts: &TestServer, word: &str) -> usize {
+    ts.state
+        .log
+        .lines()
+        .iter()
+        .filter(|l| l.ends_with(word))
+        .count()
+}
+
 fn wait_until(limit: Duration, f: impl Fn() -> bool) -> bool {
     let until = Instant::now() + limit;
     while Instant::now() < until {
@@ -370,10 +380,12 @@ fn lists_failed_retries_after_10_min() {
     ts.door.ledger_unset();
     mark_ledger_set(&ts);
     assert!(ts.tick().contains(&"ledger_lists"));
-    assert!(wait_until(Duration::from_secs(10), || ts
-        .door
-        .count("ledger_lists")
-        == 1));
+    // 받기의 답까지 다 처리된(실패를 적은) 뒤에 시계를 옮겨요. 입구가 요청을 받은 것만 보고 옮기면, 옮긴 뒤에
+    // 처리된 답의 구글 시각이 옮긴 만큼의 '구글 차이'로 잡혀 서버 시계가 그만큼 뒤로 가요(윈도우 CI에서 가끔 깨졌어요).
+    assert!(wait_until(Duration::from_secs(10), || logged(
+        &ts,
+        "ledger_lists_failed"
+    ) == 1));
     ts.advance(SEC * 599);
     assert!(!ts.tick().contains(&"ledger_lists"));
     ts.advance(SEC);
