@@ -5,6 +5,7 @@
 use super::{Door, DoorState, RawReply, NO_EPOCH_OPS};
 use crate::clock::{self, Clock};
 use crate::ids;
+use crate::slip::row::{COLS, MUST};
 use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine;
 use serde_json::{json, Map, Value};
@@ -16,7 +17,7 @@ use std::time::{Duration, Instant};
 /// 기록에서 비밀 대신 넣는 글.
 const HIDDEN: &str = "<hidden>";
 /// 기록에서 가리는 칸(비밀, 그리고 커서 기록에 두지 않는 조각 `data`).
-const SECRET_FIELDS: [&str; 4] = ["key", "pin", "admin_pin", "data"];
+const SECRET_FIELDS: [&str; 5] = ["key", "pin", "admin_pin", "data", "k"];
 const SAMPLE_NAME: &str = "예시직원";
 const ADMIN_NAME: &str = "관리자";
 const TEST_NAME: &str = "테스트";
@@ -40,7 +41,7 @@ const WEAK_ADMIN_PINS: [&str; 9] = [
 /// `no_pin`의 글(설계 4-2의 문장).
 const NO_PIN_MSG: &str = "아직 출퇴근 비밀번호가 없어요. 출퇴근 앱에서 먼저 정해 주세요(첫 출근을 찍을 때나 [시작하기]에서).";
 /// 가짜 입구가 아는 기능(1A의 일곱 + 계획 3a의 운영 여덟). 나머지는 `set_op_mode(op, Raw(…))`로 시험이 답을 정해요.
-const KNOWN_OPS: [&str; 15] = [
+const KNOWN_OPS: [&str; 20] = [
     "hello",
     "login",
     "today",
@@ -56,9 +57,14 @@ const KNOWN_OPS: [&str; 15] = [
     "update_info",
     "update_part",
     "probe",
+    "ledger_set",
+    "ledger_add",
+    "ledger_lists",
+    "vault_put",
+    "vault_get",
 ];
 /// 재고 서버가 아니어도 `not_active`로 답하지 않는 기능(약속 3-1의 5).
-const FREE_OPS: [&str; 4] = ["admin", "claim", "backup_list", "backup_get"];
+const FREE_OPS: [&str; 5] = ["admin", "claim", "backup_list", "backup_get", "vault_get"];
 /// 백업 조각 하나의 바이트 상한(4MB, 약속 4-7).
 const PART_MAX: usize = 4_194_304;
 /// 백업 조각 번호의 상한.
@@ -175,6 +181,29 @@ struct Inner {
     last_epoch: Option<String>,
     /// (한국 날짜, 그날 받은 백업 조각 바이트).
     bytes_day: (String, u64),
+    /// 가짜 판매 장부와 맡긴 열쇠(판매 ② 약속 4장).
+    ledger: FakeLedger,
+}
+
+/// 가짜 판매 장부: '굳폰' 탭의 1번 줄 머리글과 넣은 줄, 연결 여부, 목록 칸, 맡긴 열쇠.
+#[derive(Default)]
+struct FakeLedger {
+    /// 장부를 열 수 있으면 그 1번 줄. `None`이면 `ledger_access`.
+    heads: Option<Vec<String>>,
+    /// 식이 있는 칸(머리글 글).
+    formula: BTreeSet<String>,
+    /// 입구에 `inv:ledger`가 있어요.
+    connected: bool,
+    /// 2번 줄부터의 줄: 머리글 글 → 값.
+    rows: Vec<BTreeMap<String, Value>>,
+    /// 다음 몇 번의 `ledger_add`를 이 코드로 거절해요.
+    fail: Option<(String, usize)>,
+    /// `ledger_lists`의 `lists`.
+    lists: Value,
+    /// `inv:vault`.
+    vault: Option<String>,
+    /// 같은 `req`의 처음 답(약속 4-2 ①).
+    done: HashMap<String, Value>,
 }
 
 /// [직원]의 한 줄(재직).
@@ -243,8 +272,45 @@ impl FakeDoor {
                 public_url: None,
                 last_epoch: None,
                 bytes_day: (String::new(), 0),
+                ledger: FakeLedger {
+                    lists: json!({"plans": {"heads": [], "cols": []}, "devices": [], "agencies": []}),
+                    ..FakeLedger::default()
+                },
             }),
         })
+    }
+
+    /// 장부를 연결해요: 1번 줄 머리글과 식이 있는 칸(머리글 글). 넣은 줄은 그대로예요.
+    pub fn set_ledger(&self, heads: &[&str], formula_cols: &[&str]) {
+        let mut inner = self.inner();
+        inner.ledger.heads = Some(heads.iter().map(|h| h.to_string()).collect());
+        inner.ledger.formula = formula_cols.iter().map(|h| h.to_string()).collect();
+        inner.ledger.connected = true;
+    }
+
+    /// 넣은 줄(2번 줄부터): 머리글 글 → 값. 2번째 칸 머리글에 `rid`가 있어요.
+    pub fn ledger_rows(&self) -> Vec<BTreeMap<String, Value>> {
+        self.inner().ledger.rows.clone()
+    }
+
+    /// 입구의 장부 연결(`inv:ledger`)을 없애요.
+    pub fn ledger_unset(&self) {
+        self.inner().ledger.connected = false;
+    }
+
+    /// 다음 `n`번의 `ledger_add`를 `code`로 거절해요.
+    pub fn ledger_fail(&self, code: &str, n: usize) {
+        self.inner().ledger.fail = (n > 0).then(|| (code.to_string(), n));
+    }
+
+    /// `ledger_lists`가 돌려줄 `lists`.
+    pub fn set_ledger_lists(&self, v: Value) {
+        self.inner().ledger.lists = v;
+    }
+
+    /// 맡긴 열쇠(`inv:vault`).
+    pub fn vault(&self) -> Option<String> {
+        self.inner().ledger.vault.clone()
     }
 
     /// 가짜 드라이브의 백업 폴더들(이름 차례). 다 모이지 않은 것도 있어요.
@@ -687,7 +753,171 @@ impl Inner {
             "update_info" => self.update_info(),
             "update_part" => self.update_part(body),
             "probe" => self.probe(),
+            "ledger_set" => self.ledger_set(body, now),
+            "ledger_add" => self.ledger_add(body),
+            "ledger_lists" => self.ledger_lists(now),
+            "vault_put" => self.vault_put(body),
+            "vault_get" => match self.admin_pin_ok(body, "admin_pin", now) {
+                Ok(()) => match &self.ledger.vault {
+                    Some(k) => json!({"ok": true, "k": k}),
+                    None => fail("no_vault", ledger_msg("no_vault")),
+                },
+                Err(refusal) => refusal,
+            },
             _ => fail("unknown_op", "모르는 기능이에요"),
+        }
+    }
+
+    /// `ledger_set`(약속 4-1): 관리자 비밀번호 → 번호·탭 모양 → 장부 열기 → 꼭 칸 → 연결.
+    fn ledger_set(&mut self, body: &Map<String, Value>, now: i64) -> Value {
+        if let Err(refusal) = self.admin_pin_ok(body, "admin_pin", now) {
+            return refusal;
+        }
+        let book_ok = body.get("book").and_then(Value::as_str).is_some_and(|b| {
+            (25..=80).contains(&b.len())
+                && b.bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || c == b'_' || c == b'-')
+        });
+        let tab_ok = body
+            .get("tab")
+            .and_then(Value::as_str)
+            .is_some_and(|t| (1..=50).contains(&t.chars().count()));
+        if !(book_ok && tab_ok) {
+            return bad_request();
+        }
+        let Some(heads) = self.ledger.heads.clone() else {
+            return fail("ledger_access", ledger_msg("ledger_access"));
+        };
+        let lacking: Vec<&str> = MUST
+            .iter()
+            .copied()
+            .filter(|m| find_head(&heads, m).is_none())
+            .collect();
+        if !lacking.is_empty() {
+            let mut reply = fail("ledger_shape", ledger_msg("ledger_shape"));
+            reply["missing"] = json!(lacking);
+            return reply;
+        }
+        self.ledger.connected = true;
+        let missing: Vec<&str> = COLS
+            .iter()
+            .copied()
+            .filter(|c| !MUST.contains(c) && find_head(&heads, c).is_none())
+            .collect();
+        json!({"ok": true, "title": "가짜 판매 장부", "cols": heads.len(), "missing": missing})
+    }
+
+    /// `ledger_add`(약속 4-2를 줄여서): 같은 `req`면 처음 답, 같은 `rid`면 `already`, 머리글에 없는 이름은
+    /// `missing`, 식 칸은 건너뛰고, `=`·`+`·`-`·`@`로 시작하는 글에는 `'`를 붙여요.
+    fn ledger_add(&mut self, body: &Map<String, Value>) -> Value {
+        let rid = body
+            .get("rid")
+            .and_then(Value::as_str)
+            .filter(|r| r.len() == 8 && r.bytes().all(|c| matches!(c, b'0'..=b'9' | b'a'..=b'f')));
+        let row = body.get("row").and_then(Value::as_object).filter(|r| {
+            r.len() <= 60
+                && r.values().all(|v| match v {
+                    Value::String(_) => true,
+                    Value::Number(n) => n.is_i64(),
+                    Value::Object(o) => {
+                        o.len() == 1 && o.get("date").and_then(Value::as_str).is_some()
+                    }
+                    _ => false,
+                })
+        });
+        let (Some(rid), Some(row)) = (rid, row) else {
+            return bad_request();
+        };
+        let req = body
+            .get("req")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string();
+        if let Some(first) = self.ledger.done.get(&req) {
+            return first.clone();
+        }
+        if !self.ledger.connected {
+            return fail("ledger_unset", ledger_msg("ledger_unset"));
+        }
+        if let Some((code, n)) = self.ledger.fail.take() {
+            if n > 1 {
+                self.ledger.fail = Some((code.clone(), n - 1));
+            }
+            return fail(&code, ledger_msg(&code));
+        }
+        let Some(heads) = self.ledger.heads.clone() else {
+            return fail("ledger_access", ledger_msg("ledger_access"));
+        };
+        let lacking: Vec<&str> = MUST
+            .iter()
+            .copied()
+            .filter(|m| find_head(&heads, m).is_none())
+            .collect();
+        if !lacking.is_empty() || heads.len() < 2 {
+            let mut reply = fail("ledger_shape", ledger_msg("ledger_shape"));
+            reply["missing"] = json!(lacking);
+            return reply;
+        }
+        let b = heads[1].clone();
+        if let Some(at) = self
+            .ledger
+            .rows
+            .iter()
+            .position(|r| r.get(&b).and_then(Value::as_str) == Some(rid))
+        {
+            return json!({"ok": true, "row": at + 2, "missing": [], "already": true});
+        }
+        let mut line = BTreeMap::new();
+        let mut missing = Vec::new();
+        for (name, v) in row {
+            let Some(head) = find_head(&heads, name) else {
+                missing.push(name.clone());
+                continue;
+            };
+            if self.ledger.formula.contains(head) {
+                continue;
+            }
+            let v = match v.as_str() {
+                Some(t) if t.starts_with(['=', '+', '-', '@']) => Value::from(format!("'{t}")),
+                _ => v.clone(),
+            };
+            line.insert(head.clone(), v);
+        }
+        line.insert(b, Value::from(rid));
+        self.ledger.rows.push(line);
+        let reply = json!({
+            "ok": true,
+            "row": self.ledger.rows.len() + 1,
+            "missing": missing,
+            "already": false,
+        });
+        self.ledger.done.insert(req, reply.clone());
+        reply
+    }
+
+    /// `ledger_lists`(약속 4-3): 연결된 장부의 목록 칸.
+    fn ledger_lists(&self, now: i64) -> Value {
+        if !self.ledger.connected {
+            return fail("ledger_unset", ledger_msg("ledger_unset"));
+        }
+        json!({"ok": true, "lists": self.ledger.lists, "at": now})
+    }
+
+    /// `vault_put`(약속 4-4): base64 44자(32바이트). 없으면 두고, 같으면 그대로, 다르면 `vault_exists`.
+    fn vault_put(&mut self, body: &Map<String, Value>) -> Value {
+        let Some(k) = body
+            .get("k")
+            .and_then(Value::as_str)
+            .filter(|k| k.len() == 44 && BASE64.decode(k).is_ok_and(|bytes| bytes.len() == 32))
+        else {
+            return bad_request();
+        };
+        match &self.ledger.vault {
+            Some(old) if old != k => fail("vault_exists", ledger_msg("vault_exists")),
+            _ => {
+                self.ledger.vault = Some(k.to_string());
+                json!({"ok": true, "stored": true})
+            }
         }
     }
 
@@ -1295,6 +1525,43 @@ fn weak_admin_pin(pin: &str) -> bool {
 
 fn fail(code: &str, msg: &str) -> Value {
     json!({"ok": false, "code": code, "msg": msg})
+}
+
+/// 약속 4-5의 실패 글.
+fn ledger_msg(code: &str) -> &'static str {
+    match code {
+        "ledger_unset" => "아직 판매 장부가 연결되지 않았어요.",
+        "ledger_access" => {
+            "판매 장부를 열 수 없어요. 출퇴근 스크립트 계정에 장부 편집 권한이 있어야 해요."
+        }
+        "ledger_no_tab" => "판매 장부에 그 탭이 없어요.",
+        "ledger_shape" => "판매 장부의 칸이 약속과 달라요.",
+        "ledger_busy" => "판매 장부가 바빠요. 잠깐 뒤 다시 넣어요.",
+        "vault_exists" => "이미 다른 열쇠가 맡겨져 있어요.",
+        "no_vault" => "맡긴 열쇠가 없어요.",
+        _ => "판매 장부에 넣지 못했어요.",
+    }
+}
+
+/// 장부 칸 열쇠(약속 0-1): 빈칸과 괄호 `(…)`를 괄호째 빼고, '대리인/대표' 이름은 '대리인'으로 봐요.
+fn col_key(s: &str) -> String {
+    let mut out = String::new();
+    let mut depth = 0usize;
+    for c in s.chars() {
+        match c {
+            '(' => depth += 1,
+            ')' => depth = depth.saturating_sub(1),
+            c if depth == 0 && !c.is_whitespace() => out.push(c),
+            _ => {}
+        }
+    }
+    out.replace("대리인/대표", "대리인")
+}
+
+/// 이름과 같은 머리글.
+fn find_head<'a>(heads: &'a [String], name: &str) -> Option<&'a String> {
+    let k = col_key(name);
+    heads.iter().find(|h| col_key(h) == k)
 }
 
 fn bad_request() -> Value {

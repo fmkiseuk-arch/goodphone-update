@@ -14,7 +14,8 @@ use crate::ids;
 use crate::limits::CLOCK_WRONG_MS;
 use crate::log::Log;
 use crate::mode::ModeCtl;
-use serde_json::{Map, Value};
+use crate::slip::row::Cell;
+use serde_json::{json, Map, Value};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
@@ -25,7 +26,14 @@ const MAX_SENDS: usize = 3;
 /// 입구를 동시에 부르는 수(약속 3-1).
 const AT_ONCE: usize = 2;
 /// 봉투의 `epoch`을 `null`로 보내도 되는 기능(약속 3-1). 그 밖의 기능은 늘 판 번호를 보내요.
-pub const NO_EPOCH_OPS: [&str; 5] = ["hello", "admin", "claim", "backup_list", "backup_get"];
+pub const NO_EPOCH_OPS: [&str; 6] = [
+    "hello",
+    "admin",
+    "claim",
+    "backup_list",
+    "backup_get",
+    "vault_get",
+];
 
 /// 입구와의 연결 상태(약속 1-9).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -93,6 +101,25 @@ pub enum CallClass {
     Background,
     /// `probe`(`door_probe_deadline`, 75초). `Background`와 같은 '한 번에 하나' 자리를 써요.
     Probe,
+}
+
+/// `ledger_add`의 답(약속 4-2).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LedgerAdded {
+    /// 장부의 줄 번호(2부터).
+    pub row: i64,
+    /// 머리글에 없어서 넣지 못한 이름.
+    pub missing: Vec<String>,
+    /// 같은 `rid`가 이미 있었어요.
+    pub already: bool,
+}
+
+/// `ledger_set`의 답(약속 4-1).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LedgerSet {
+    pub title: String,
+    pub cols: i64,
+    pub missing: Vec<String>,
 }
 
 /// 입구와의 연결 상태와 마지막으로 성공한 `hello`의 값(약속 2-13의 `door{…}`).
@@ -360,6 +387,87 @@ impl DoorClient {
             Value::Object(fields),
             CallClass::Background,
             |reply| reply.get("sent")?.as_bool(),
+        )
+        .await
+    }
+
+    /// `ledger_add`(뒤에서, 약속 4-2): 판매 장부 '굳폰' 탭에 한 줄. 같은 `rid`면 `already`예요.
+    pub async fn ledger_add(
+        &self,
+        rid: &str,
+        row: &[(String, Cell)],
+    ) -> Result<LedgerAdded, DoorErr> {
+        let cells: Map<String, Value> = row
+            .iter()
+            .map(|(name, cell)| (name.clone(), cell.to_json()))
+            .collect();
+        self.ask(
+            "ledger_add",
+            json!({ "rid": rid, "row": cells }),
+            CallClass::Background,
+            |reply| {
+                Some(LedgerAdded {
+                    row: reply.get("row")?.as_i64().filter(|n| *n >= 2)?,
+                    missing: texts(reply.get("missing")?)?,
+                    already: flag(&reply, "already")?,
+                })
+            },
+        )
+        .await
+    }
+
+    /// `ledger_set`(사람이 기다려요, 약속 4-1): 관리자 비밀번호로 장부를 연결해요. 장부 번호는 입구가 들어요.
+    pub async fn ledger_set(
+        &self,
+        admin_pin: &str,
+        book: &str,
+        tab: &str,
+    ) -> Result<LedgerSet, DoorErr> {
+        self.ask(
+            "ledger_set",
+            json!({ "admin_pin": admin_pin, "book": book, "tab": tab }),
+            CallClass::Person,
+            |reply| {
+                Some(LedgerSet {
+                    title: text(&reply, "title")?,
+                    cols: reply.get("cols")?.as_i64()?,
+                    missing: texts(reply.get("missing")?)?,
+                })
+            },
+        )
+        .await
+    }
+
+    /// `ledger_lists`(뒤에서, 약속 4-3): 장부의 목록 칸. 답의 `lists`를 그대로 돌려줘요.
+    pub async fn ledger_lists(&self) -> Result<Value, DoorErr> {
+        self.ask(
+            "ledger_lists",
+            Value::Object(Map::new()),
+            CallClass::Background,
+            |reply| reply.get("lists").filter(|v| v.is_object()).cloned(),
+        )
+        .await
+    }
+
+    /// `vault_put`(뒤에서, 약속 4-4): 접수 열쇠 한 벌을 맡겨요(`k` = base64 44자).
+    pub async fn vault_put(&self, k_b64: &str) -> Result<(), DoorErr> {
+        self.ask(
+            "vault_put",
+            json!({ "k": k_b64 }),
+            CallClass::Background,
+            |reply| flag(&reply, "stored").filter(|s| *s).map(|_| ()),
+        )
+        .await
+    }
+
+    /// `vault_get`(판 번호 없이, 약속 4-4): 맡긴 열쇠를 받아요(되살리기).
+    pub async fn vault_get(&self, admin_pin: &str) -> Result<String, DoorErr> {
+        self.ask_with(
+            "vault_get",
+            json!({ "admin_pin": admin_pin }),
+            CallClass::Background,
+            false,
+            |reply| text(&reply, "k"),
         )
         .await
     }
