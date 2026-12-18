@@ -1,0 +1,353 @@
+//! 판매 ② 계획 A Task 7: 바깥 보내기(다시 넣기 간격·오래된 것부터·한 번에 5개) · 멈춤 알림 · 장부 목록 매일
+//! 받기(약속 0-3 · 4-6). 손님·장부 값은 모두 지어낸 것이에요.
+
+use goodphone_server::db::settings;
+use goodphone_server::door::fake::FakeMode;
+use goodphone_server::slip::row::COLS;
+use goodphone_server::slip::{lists, names};
+use goodphone_server::testkit::{seed, Opts, Resp, TestServer, T0};
+use rusqlite::params;
+use serde_json::{json, Value};
+use std::time::{Duration, Instant};
+
+const KIM: (&str, &str) = ("김시험", "0420");
+const SEC: Duration = Duration::from_secs(1);
+const MIN: i64 = 60_000;
+const HOUR: i64 = 60 * MIN;
+/// 2026-12-05 00:00 한국 시간.
+const KST_1205: i64 = 1_796_396_400_000;
+
+fn heads() -> Vec<&'static str> {
+    let mut h = vec!["순번", "줄"];
+    h.extend(COLS);
+    h
+}
+
+/// 장부 머리글 · 대리점 `SK|AB` · 매장 이름표 · 명단 사본.
+fn prepare(ts: &TestServer) {
+    ts.door.set_ledger(&heads(), &[]);
+    let cd = seed::place_id(ts, "창동");
+    let roster = json!({
+        "at": T0,
+        "staff": [{"name": "김시험", "home_store": "창동", "test": false, "gen": "g1", "dup": false}],
+        "stores": ["창동"]
+    });
+    ts.write(|tx| {
+        names::put_kind(tx, "agency", &[("SK|AB".into(), "AB".into())], T0)?;
+        names::put_kind(tx, "store", &[(cd.to_string(), "창동점".into())], T0)?;
+        tx.execute(
+            "INSERT INTO local_kv(key, value, updated_at) VALUES ('roster', ?1, ?2)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            params![roster.to_string(), T0],
+        )
+    })
+    .unwrap();
+}
+
+/// 접수를 보낼 수 있는 서버와 출근한 직원의 열쇠.
+fn server() -> (TestServer, String) {
+    let ts = TestServer::start();
+    prepare(&ts);
+    ts.work_today(KIM.0, "창동");
+    let tok = ts.login(KIM.0, KIM.1);
+    (ts, tok)
+}
+
+fn server_at(now_ms: i64) -> TestServer {
+    TestServer::start_with(Opts {
+        now_ms,
+        jobs: false,
+        ..Opts::default()
+    })
+}
+
+/// 검사 정답 파일의 바른 몸(새 `req`, 일련번호만 바꿔요).
+fn body(serial: &str) -> Value {
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/pc/test/slip-check.json");
+    let all: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+    let mut b = all["base"].clone();
+    b["req"] = json!(goodphone_server::ids::new_uuid_v4());
+    b["deal"]["serial"] = json!(serial);
+    b
+}
+
+/// 접수 한 건(저장돼야 해요) → 접수번호.
+fn post(ts: &TestServer, tok: &str, serial: &str) -> String {
+    let r: Resp = ts
+        .http()
+        .with_token(tok)
+        .post("/api/v1/slips", &body(serial));
+    assert_eq!(r.status, 200, "{} {}", r.code(), r.json());
+    r.json()["slip"]["no"].as_str().unwrap().to_string()
+}
+
+/// 저장된 접수(만든 차례): (번호, rid, 장부 상태, 실패 수).
+fn slips(ts: &TestServer) -> Vec<(String, String, String, i64)> {
+    ts.read(|c| {
+        let mut s = c
+            .prepare("SELECT no, rid, ledger_state, tries FROM slips ORDER BY slip_id")
+            .unwrap();
+        s.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap()
+    })
+}
+
+fn adds(ts: &TestServer) -> usize {
+    ts.door.count("ledger_add")
+}
+
+fn stuck_alerts(ts: &TestServer) -> Vec<Option<i64>> {
+    ts.door
+        .alerts()
+        .into_iter()
+        .filter(|(code, _, _)| code == "ledger_stuck")
+        .map(|(_, name, n)| {
+            assert_eq!(name, None);
+            n
+        })
+        .collect()
+}
+
+/// 장부 줄들의 B칸(rid), 넣은 차례.
+fn ledger_rids(ts: &TestServer) -> Vec<String> {
+    ts.door
+        .ledger_rows()
+        .iter()
+        .map(|r| r["줄"].as_str().unwrap().to_string())
+        .collect()
+}
+
+/// 관리자가 장부를 연결했다는 설정(Task 8의 `PUT /ledger`가 적어요).
+fn mark_ledger_set(ts: &TestServer) {
+    ts.write(|tx| {
+        settings::set_json(
+            tx,
+            lists::SET_KEY,
+            &json!({"tab": "굳폰", "title": "가짜 판매 장부", "set_at": T0, "missing": []}),
+        )
+    })
+    .unwrap();
+}
+
+fn lists_at(ts: &TestServer) -> Option<i64> {
+    ts.read(|c| lists::raw(c).unwrap().map(|(at, _)| at))
+}
+
+fn wait_until(limit: Duration, f: impl Fn() -> bool) -> bool {
+    let until = Instant::now() + limit;
+    while Instant::now() < until {
+        if f() {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    f()
+}
+
+#[test]
+fn retry_backoff_steps() {
+    let (ts, tok) = server();
+    ts.door.ledger_fail("ledger_busy", 1000);
+    post(&ts, &tok, "4812301");
+    assert_eq!(adds(&ts), 1, "접수 때 한 번");
+    assert_eq!(slips(&ts)[0].3, 1);
+    ts.tick();
+    assert_eq!(adds(&ts), 1, "30초 전에는 다시 부르지 않아요");
+    let gaps = [30, 60, 120, 240, 480, 600, 600];
+    for (i, gap) in gaps.iter().enumerate() {
+        ts.advance(SEC * (gap - 1));
+        assert!(!ts.tick().contains(&"slips"), "{gap}초 간격의 1초 전");
+        assert_eq!(adds(&ts), i + 1, "{gap}초 간격의 1초 전");
+        ts.advance(SEC);
+        assert!(ts.tick().contains(&"slips"), "{gap}초 간격");
+        assert_eq!(adds(&ts), i + 2, "{gap}초 간격");
+        assert_eq!(slips(&ts)[0].3, i64::try_from(i).unwrap() + 2);
+    }
+    assert_eq!(slips(&ts)[0].2, "wait");
+}
+
+#[test]
+fn unset_retries_every_10_min() {
+    let (ts, tok) = server();
+    ts.door.ledger_unset();
+    post(&ts, &tok, "4812302");
+    assert_eq!(adds(&ts), 1);
+    for n in 2..5 {
+        ts.advance(SEC * 599);
+        ts.tick();
+        assert_eq!(adds(&ts), n - 1, "10분 전");
+        ts.advance(SEC);
+        ts.tick();
+        assert_eq!(adds(&ts), n, "10분");
+    }
+    let s = &slips(&ts)[0];
+    assert_eq!((s.2.as_str(), s.3), ("wait", 4));
+}
+
+#[test]
+fn recovers_and_sends_oldest_first() {
+    let (ts, tok) = server();
+    ts.door.ledger_fail("ledger_busy", 3);
+    for serial in ["4812303", "4812304", "4812305"] {
+        post(&ts, &tok, serial);
+        ts.advance(SEC);
+    }
+    assert!(ts.door.ledger_rows().is_empty());
+    ts.advance(SEC * 60);
+    assert!(ts.tick().contains(&"slips"));
+    let all = slips(&ts);
+    assert!(all.iter().all(|s| s.2 == "sent"), "{all:?}");
+    let rids: Vec<String> = all.iter().map(|s| s.1.clone()).collect();
+    assert_eq!(ledger_rids(&ts), rids, "만든 차례대로");
+    assert_eq!(adds(&ts), 6);
+}
+
+/// 한 번 실패하면 그 tick의 나머지는 보내지 않아요(장부 차례를 지키고 입구를 두드리지 않게).
+#[test]
+fn one_failure_stops_the_round() {
+    let (ts, tok) = server();
+    ts.door.ledger_fail("ledger_busy", 1000);
+    for serial in ["4812306", "4812307", "4812308"] {
+        post(&ts, &tok, serial);
+    }
+    assert_eq!(adds(&ts), 3);
+    ts.advance(SEC * 60);
+    ts.tick();
+    assert_eq!(adds(&ts), 4, "첫 실패에서 멈춰요");
+    let tries: Vec<i64> = slips(&ts).iter().map(|s| s.3).collect();
+    assert_eq!(tries, [2, 1, 1]);
+}
+
+#[test]
+fn per_tick_cap_5() {
+    let (ts, tok) = server();
+    ts.door.ledger_fail("ledger_busy", 8);
+    for i in 0..8 {
+        post(&ts, &tok, &format!("48123{}", 10 + i));
+    }
+    ts.advance(SEC * 60);
+    ts.tick();
+    assert_eq!(ts.door.ledger_rows().len(), 5, "첫 tick에 5건");
+    ts.tick();
+    assert_eq!(ts.door.ledger_rows().len(), 8);
+    let rids: Vec<String> = slips(&ts).iter().map(|s| s.1.clone()).collect();
+    assert_eq!(ledger_rids(&ts), rids);
+}
+
+#[test]
+fn stuck_alert_once() {
+    let (ts, tok) = server();
+    ts.door.ledger_fail("ledger_busy", 1000);
+    post(&ts, &tok, "4812320");
+    post(&ts, &tok, "4812321");
+    ts.advance(SEC * 599);
+    ts.tick();
+    assert!(stuck_alerts(&ts).is_empty(), "10분 전");
+    ts.advance(SEC);
+    assert!(ts.tick().contains(&"ledger_stuck"));
+    assert_eq!(stuck_alerts(&ts), [Some(2)]);
+    ts.advance(SEC * 60);
+    assert!(!ts.tick().contains(&"ledger_stuck"));
+    assert_eq!(stuck_alerts(&ts), [Some(2)], "알린 것은 다시 알리지 않아요");
+    post(&ts, &tok, "4812322");
+    ts.advance(SEC * 600);
+    ts.tick();
+    assert_eq!(stuck_alerts(&ts), [Some(2), Some(3)], "n은 지금 멈춘 수");
+}
+
+#[test]
+fn stuck_alert_retried_when_door_fails() {
+    let (ts, tok) = server();
+    ts.door.ledger_fail("ledger_busy", 1000);
+    post(&ts, &tok, "4812323");
+    ts.door.set_op_mode("alert", FakeMode::NoAnswer);
+    ts.advance(SEC * 600);
+    ts.tick();
+    assert!(stuck_alerts(&ts).is_empty());
+    ts.door.set_op_mode("alert", FakeMode::Normal);
+    ts.advance(SEC * 30);
+    ts.tick();
+    assert_eq!(
+        stuck_alerts(&ts),
+        [Some(1)],
+        "못 알린 것은 다음 tick에 다시"
+    );
+}
+
+#[test]
+fn sent_never_resent() {
+    let (ts, tok) = server();
+    post(&ts, &tok, "4812324");
+    assert_eq!(slips(&ts)[0].2, "sent");
+    assert_eq!(adds(&ts), 1);
+    for _ in 0..3 {
+        ts.advance(SEC * 1200);
+        assert!(!ts.tick().contains(&"slips"));
+    }
+    assert_eq!(adds(&ts), 1);
+    assert_eq!(ts.door.ledger_rows().len(), 1);
+    assert!(stuck_alerts(&ts).is_empty());
+}
+
+#[test]
+fn lists_daily_at_0930() {
+    let ts = server_at(KST_1205 + 9 * HOUR + 29 * MIN);
+    ts.door.set_ledger(&heads(), &[]);
+    ts.door
+        .set_ledger_lists(json!({"plans": {"heads": ["요금제"], "cols": [["5G 시험"]]}, "devices": [], "agencies": [["SK", "AB"]]}));
+    mark_ledger_set(&ts);
+    assert!(!ts.tick().contains(&"ledger_lists"), "09:29");
+    assert_eq!(ts.door.count("ledger_lists"), 0);
+    ts.advance(SEC * 120);
+    assert!(ts.tick().contains(&"ledger_lists"), "09:31");
+    assert!(wait_until(Duration::from_secs(10), || lists_at(&ts).is_some()));
+    assert_eq!(lists_at(&ts), Some(KST_1205 + 9 * HOUR + 31 * MIN));
+    assert_eq!(ts.door.count("ledger_lists"), 1);
+    ts.advance(SEC * 3600 * 5);
+    assert!(
+        !ts.tick().contains(&"ledger_lists"),
+        "같은 날 다시 안 받아요"
+    );
+    assert_eq!(ts.door.count("ledger_lists"), 1);
+    ts.advance(SEC * 3600 * 19);
+    assert!(ts.tick().contains(&"ledger_lists"), "다음 날 09:31");
+    assert!(wait_until(Duration::from_secs(10), || ts
+        .door
+        .count("ledger_lists")
+        == 2));
+}
+
+#[test]
+fn lists_not_fetched_when_unset() {
+    let ts = server_at(KST_1205 + 9 * HOUR + 31 * MIN);
+    ts.door.set_ledger(&heads(), &[]);
+    assert!(!ts.tick().contains(&"ledger_lists"));
+    ts.advance(SEC * 3600);
+    ts.tick();
+    assert_eq!(ts.door.count("ledger_lists"), 0);
+    assert_eq!(lists_at(&ts), None);
+}
+
+/// 받기가 실패하면 10분 뒤에 다시(그 사이 tick은 부르지 않아요).
+#[test]
+fn lists_failed_retries_after_10_min() {
+    let ts = server_at(KST_1205 + 9 * HOUR + 31 * MIN);
+    ts.door.ledger_unset();
+    mark_ledger_set(&ts);
+    assert!(ts.tick().contains(&"ledger_lists"));
+    assert!(wait_until(Duration::from_secs(10), || ts
+        .door
+        .count("ledger_lists")
+        == 1));
+    ts.advance(SEC * 599);
+    assert!(!ts.tick().contains(&"ledger_lists"));
+    ts.advance(SEC);
+    assert!(ts.tick().contains(&"ledger_lists"));
+    assert!(wait_until(Duration::from_secs(10), || ts
+        .door
+        .count("ledger_lists")
+        == 2));
+    assert_eq!(lists_at(&ts), None);
+}

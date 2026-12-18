@@ -1475,7 +1475,7 @@ impl Inner {
         };
         let (needs_name, needs_n) = match code {
             "login_fail_name" => (true, true),
-            "login_fail_all" | "admin_fail" | "disk_low" => (false, true),
+            "login_fail_all" | "admin_fail" | "disk_low" | "ledger_stuck" => (false, true),
             "new_browser" | "device_wait" => (true, false),
             "sales_fail" => (false, false),
             _ => return fail("bad_alert_code", "모르는 알림이에요"),

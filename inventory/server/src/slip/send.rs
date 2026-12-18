@@ -6,7 +6,7 @@ use super::row::Cell;
 use crate::door::DoorErr;
 use crate::error::ApiError;
 use crate::events::{self, Actor, NewEvent, SLIP_LEDGER};
-use crate::limits::{LEDGER_RETRY_MAX_MS, LEDGER_RETRY_MIN_MS};
+use crate::limits::{LEDGER_PER_TICK, LEDGER_RETRY_MAX_MS, LEDGER_RETRY_MIN_MS, LEDGER_STUCK_MS};
 use crate::St;
 use rusqlite::{params, OptionalExtension};
 use serde_json::{json, Value};
@@ -139,6 +139,112 @@ async fn try_send(st: &St, slip_id: i64) -> Result<SendOut, ApiError> {
             Ok(SendOut::Failed(code))
         }
     }
+}
+
+/// 바깥 보내기 한 차례의 결과.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Round {
+    /// 보내 본 수.
+    pub tried: usize,
+    /// 장부에 넣은 수.
+    pub sent: usize,
+}
+
+/// 바깥 보내기(약속 0-3, 뒤의 일 시계마다): 보낼 때가 된 접수를 오래된 것부터 `LEDGER_PER_TICK`개까지 보내요.
+/// 한 건이라도 못 넣으면 이 차례는 거기서 멈춰요(장부 차례가 접수 차례와 같게, 막힌 입구를 두드리지 않게).
+pub async fn tick(st: &St) -> Round {
+    let now = st.clock.now_ms();
+    let cap = i64::try_from(LEDGER_PER_TICK).unwrap_or(i64::MAX);
+    let due = st
+        .db
+        .read(move |c| {
+            let mut s = c.prepare(
+                "SELECT slip_id FROM slips
+                 WHERE ledger_state = 'wait' AND deleted = 0 AND next_try_at <= ?1
+                 ORDER BY created_at, slip_id LIMIT ?2",
+            )?;
+            let ids = s
+                .query_map(params![now, cap], |r| r.get::<_, i64>(0))?
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok(ids)
+        })
+        .await;
+    let mut round = Round::default();
+    let Ok(due) = due else {
+        return round;
+    };
+    for slip_id in due {
+        round.tried += 1;
+        match send_one(st, slip_id).await {
+            SendOut::Sent => round.sent += 1,
+            SendOut::Failed(_) | SendOut::KeyMissing => break,
+        }
+    }
+    round
+}
+
+/// 멈춤 알림(약속 0-3 · 4-6): 10분(`LEDGER_STUCK_MS`) 넘게 못 넣은 접수 가운데 아직 알리지 않은 것이 있으면 입구
+/// 알림 `ledger_stuck {n}`(n = 지금 멈춘 수 모두)을 보내요. 입구가 받으면 그 접수들에 알린 때를 적고, 못 보내면
+/// 다음 차례에 다시 해요. 알림을 보내 봤으면 참이에요.
+pub async fn stuck_alert(st: &St) -> bool {
+    let now = st.clock.now_ms();
+    let since = now - LEDGER_STUCK_MS;
+    let found = st
+        .db
+        .read(move |c| {
+            let n: i64 = c.query_row(
+                "SELECT COUNT(*) FROM slips
+                 WHERE ledger_state = 'wait' AND deleted = 0 AND created_at <= ?1",
+                [since],
+                |r| r.get(0),
+            )?;
+            let mut s = c.prepare(
+                "SELECT slip_id FROM slips
+                 WHERE ledger_state = 'wait' AND deleted = 0 AND created_at <= ?1
+                   AND alerted_at IS NULL",
+            )?;
+            let fresh = s
+                .query_map([since], |r| r.get::<_, i64>(0))?
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok((n, fresh))
+        })
+        .await;
+    let Ok((n, fresh)) = found else {
+        return false;
+    };
+    if fresh.is_empty() {
+        return false;
+    }
+    match st.door.alert("ledger_stuck", None, Some(n)).await {
+        Ok(_) => {
+            let at = st.clock.now_ms();
+            let marked = st
+                .db
+                .write(move |tx| {
+                    let mut s = tx.prepare(
+                        "UPDATE slips SET alerted_at = ?1, updated_at = ?1
+                         WHERE slip_id = ?2 AND alerted_at IS NULL",
+                    )?;
+                    for slip_id in &fresh {
+                        s.execute(params![at, slip_id])?;
+                    }
+                    Ok(())
+                })
+                .await;
+            if marked.is_err() {
+                st.log.line("slip_stuck_mark_failed", &[]);
+            }
+            st.log.line("slip_stuck_alert", &[("n", n.to_string())]);
+        }
+        Err(e) => {
+            let code = match e {
+                DoorErr::Refused { code, .. } => code,
+                DoorErr::Down(state) => state.as_str().to_string(),
+            };
+            st.log.line("slip_stuck_alert_failed", &[("code", code)]);
+        }
+    }
+    true
 }
 
 /// 잠근 것 안의 `row`(`[[이름, 값]…]`)를 장부 칸으로. 모양이 틀리면 `None`.

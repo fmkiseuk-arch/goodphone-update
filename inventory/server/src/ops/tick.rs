@@ -116,6 +116,31 @@ pub async fn tick(st: &St) -> Vec<&'static str> {
         did.push("sales");
     }
 
+    // 6¾. 판매 접수(약속 0-3): 못 넣은 접수 다시 넣기 → 멈춤 알림 → 장부 목록 매일 받기(뒤에서 돌고 기다리지 않아요).
+    if crate::slip::send::tick(st).await.tried > 0 {
+        did.push("slips");
+    }
+    if crate::slip::send::stuck_alert(st).await {
+        did.push("ledger_stuck");
+    }
+    let started = blocking(st, |st| {
+        let due = crate::slip::lists::due(st);
+        if due {
+            // 받기가 시작되기 전의 다음 `tick`이 또 시작하지 않게 미리 적어요.
+            st.slip.note_lists_try(st.clock.now_ms());
+        }
+        due
+    })
+    .await
+    .unwrap_or(false);
+    if started {
+        let one = Arc::clone(st);
+        tokio::spawn(async move {
+            let _ = crate::slip::lists::fetch_now(&one).await;
+        });
+        did.push("ledger_lists");
+    }
+
     // 7. 판 바꾸기 요청: [지금 업데이트]를 눌렀으면 그것만(60초 조용하면), 아니면 새벽 설치 창.
     let now = st.clock.now_ms();
     match st.core.update_now_since() {

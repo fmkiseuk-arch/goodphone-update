@@ -49,6 +49,8 @@ impl Who {
 pub struct SlipCtx {
     key: Mutex<Option<[u8; 32]>>,
     pub send: tokio::sync::Mutex<()>,
+    /// 장부 목록을 마지막으로 받아 본 때(성공·실패 모두, 메모리에만).
+    lists_try: Mutex<Option<i64>>,
 }
 
 impl Default for SlipCtx {
@@ -62,7 +64,24 @@ impl SlipCtx {
         SlipCtx {
             key: Mutex::new(None),
             send: tokio::sync::Mutex::new(()),
+            lists_try: Mutex::new(None),
         }
+    }
+
+    /// 장부 목록을 받아 본 때를 적어요.
+    pub fn note_lists_try(&self, at: i64) {
+        *self
+            .lists_try
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some(at);
+    }
+
+    /// 장부 목록을 마지막으로 받아 본 때.
+    pub fn lists_tried_at(&self) -> Option<i64> {
+        *self
+            .lists_try
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
     }
 
     /// 접수 열쇠(약속 1-6): 기억한 것, 없으면 `slip.key` 파일. 파일이 없을 때 새로 만드는 것은 DB에 접수가 하나도
