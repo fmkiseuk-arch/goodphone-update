@@ -75,8 +75,8 @@ fn status_fields_exact() {
         v["server_version"],
         json!(goodphone_server::server_version())
     );
-    // 표 판이 4가 됐어요(화면 U1 마지막 점검).
-    assert_eq!(v["schema_version"], json!(4));
+    // 표 판이 5가 됐어요(판매 ② 접수 표 slips·ledger_names).
+    assert_eq!(v["schema_version"], json!(5));
     assert_eq!(v["started_at"], json!(st.core.started_at));
     assert_eq!(
         keys(&v["backup"]),
