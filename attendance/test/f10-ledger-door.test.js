@@ -5,7 +5,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const crypto = require('node:crypto');
 const { createGas } = require('./gas-mock');
-const { ADMIN, T0, plain, world, post } = require('./inv-world');
+const { ADMIN, T0, TOKEN, plain, world, post } = require('./inv-world');
 
 /* ───── 시험 도구: 가짜 시트의 식·서식·잠금 ───── */
 
@@ -442,4 +442,202 @@ test('ledger_add: bad_rid_or_too_many_cells_is_bad_request — 모양이 틀리�
   }
   for (const row of [null, [], 'SK', { '': '값' }]) assert.equal(add(g, { row }).code, 'bad_request', JSON.stringify(row));
   assert.equal(g.openedIds.length, before);
+});
+
+/* ───── ledger_lists ───── */
+
+// '요금제' 탭: E:K 요금제 칸 7개(1번 줄 머리글), M:N 단말 짝. 값은 모두 지어낸 것(앞뒤 빈칸·같은 값·빈칸을 섞었어요)
+const PLAN_ROWS = [
+  ['메모', '', '', '', '5G', 'LTE', '부가', '보험', '결합', '인터넷', 'TV', '', '단말', '짧은 이름'],
+  ['ㄱ', '', '', '', ' 요금A ', '요금L', '부가1', '보험1', '결합1', '인터넷1', 'TV1', '', 'MODEL-A', '모델가'],
+  ['', '', '', '', '요금B', '', '부가2', '', '', '', '', '', ' MODEL-B ', ''],
+  ['', '', '', '', '요금A', '요금L', '', '', '', '', '', '', '', '무시'],
+  ['', '', '', '', '', '요금M', '', '', '', '', '', '', 'MODEL-C', '모델다'],
+];
+// '계산' 탭: B:C 통신사·대리점(같은 짝·한쪽 빈칸을 섞었어요)
+const CALC_ROWS = [['', '통신사', '대리점'], ['', 'SK', 'AB'], ['', 'SK', 'AB'], ['', 'KT', ''], ['', 'KT', 'CD'], ['', 'LG', 'EF'], ['', '', 'GH']];
+const LISTS = {
+  plans: {
+    heads: ['5G', 'LTE', '부가', '보험', '결합', '인터넷', 'TV'],
+    cols: [['요금A', '요금B'], ['요금L', '요금M'], ['부가1', '부가2'], ['보험1'], ['결합1'], ['인터넷1'], ['TV1']],
+  },
+  devices: [['MODEL-A', '모델가'], ['MODEL-B', ''], ['MODEL-C', '모델다']],
+  agencies: [['SK', 'AB'], ['KT', 'CD'], ['LG', 'EF']],
+};
+// 접수 탭(TAB)·'요금제'·'계산'·'직원목록'이 있는 장부를 만들고 연결해요 → 장부 객체
+function listsBook(g, { plan = PLAN_ROWS, calc = CALC_ROWS } = {}) {
+  const tabs = { [TAB]: [HEADS].concat(RIDS.map((_, i) => custRow(i))), 직원목록: [['이름'], ['직원가']] };
+  if (plan) tabs.요금제 = plan;
+  if (calc) tabs.계산 = calc;
+  const b = g.addBook(BOOK, tabs, '시험 판매 장부');
+  assert.equal(setLedger(g).ok, true);
+  return b;
+}
+// 장부의 탭을 찾고 읽은 것을 적어요 → {asked: 찾은 탭 이름, read: 칸을 읽은 탭 이름}
+function spyTabs(b) {
+  const seen = { asked: [], read: [] };
+  for (const sh of b.getSheets()) {
+    for (const k of ['getRange', 'getDataRange', 'getRangeList']) {
+      const f = sh[k].bind(sh);
+      sh[k] = (...a) => { seen.read.push(sh.name); return f(...a); };
+    }
+  }
+  const find = b.getSheetByName;
+  b.getSheetByName = (n) => { seen.asked.push(n); return find(n); };
+  return seen;
+}
+const lists = (g, over = {}) => post(g, 'ledger_lists', {}, over);
+
+test('ledger_lists: lists_reads_only_named_ranges — 요금제·계산 탭만 찾고 읽어요(접수 탭·직원목록은 0)', () => {
+  const g = world();
+  const seen = spyTabs(listsBook(g));
+  assert.equal(lists(g).ok, true);
+  assert.deepEqual([...new Set(seen.asked)].sort(), ['계산', '요금제']);
+  assert.deepEqual([...new Set(seen.read)].sort(), ['계산', '요금제']);
+  assert.equal(seen.read.filter((n) => n === TAB || n === '직원목록').length, 0);
+});
+
+test('ledger_lists: lists_plans_heads_and_distinct — 칸마다 머리글과 빈칸 아닌 값(앞뒤 빈칸 뺌, 같은 값은 처음 것)', () => {
+  const g = world();
+  listsBook(g);
+  const r = lists(g);
+  assert.deepEqual(plain(r.lists.plans), LISTS.plans);
+  assert.deepEqual(plain(r), { ok: true, lists: LISTS, at: T0, now: T0 });
+});
+
+test('ledger_lists: lists_devices_pairs — M이 빈칸이 아닌 줄의 [M, N]', () => {
+  const g = world();
+  listsBook(g);
+  assert.deepEqual(plain(lists(g).lists.devices), LISTS.devices);
+});
+
+test('ledger_lists: lists_agencies_pairs_dedup — 둘 다 빈칸이 아닌 [B, C], 같은 짝은 처음 것', () => {
+  const g = world();
+  listsBook(g);
+  assert.deepEqual(plain(lists(g).lists.agencies), LISTS.agencies);
+});
+
+test('ledger_lists: lists_missing_tab_is_empty — 탭이 없으면 그 목록만 비어요, 연결 전이면 ledger_unset', () => {
+  const g = world();
+  assert.deepEqual(plain(lists(g)), { ok: false, code: 'ledger_unset', msg: '아직 판매 장부가 연결되지 않았어요.', now: T0 });
+  listsBook(g, { calc: null });
+  assert.deepEqual(plain(lists(g).lists), { ...LISTS, agencies: [] });
+  const h = world();
+  listsBook(h, { plan: null });
+  assert.deepEqual(plain(lists(h).lists), { plans: { heads: [], cols: [] }, devices: [], agencies: LISTS.agencies });
+  // 칸이 K까지 안 되는 '요금제'도 머리글·칸은 일곱이에요
+  const k = world();
+  listsBook(k, { plan: [['', '', '', '', '5G', 'LTE'], ['', '', '', '', '요금A', '']] });
+  assert.deepEqual(plain(lists(k).lists.plans), { heads: ['5G', 'LTE', '', '', '', '', ''], cols: [['요금A'], [], [], [], [], [], []] });
+  assert.deepEqual(plain(lists(k).lists.devices), []);
+});
+
+test('ledger_lists: lists_caps_1000_and_60_chars — 한 목록 1,000개, 한 값 60자(자른 뒤 같은 값은 하나)', () => {
+  const g = world();
+  const long = 'ㄱ'.repeat(80);
+  const plan = [['', '', '', '', 'ㅎ'.repeat(70), 'LTE', '', '', '', '', '', '', '단말', '짧은']];
+  plan.push(['', '', '', '', long, '', '', '', '', '', '', '', long, long]);
+  plan.push(['', '', '', '', 'ㄱ'.repeat(65), '', '', '', '', '', '', '', '', '']);
+  for (let i = 0; i < 1005; i++) plan.push(['', '', '', '', 'P' + i, '', '', '', '', '', '', '', 'M' + i, 'm' + i]);
+  const calc = [['', '통신사', '대리점']];
+  for (let i = 0; i < 1005; i++) calc.push(['', 'SK', 'A' + i]);
+  listsBook(g, { plan, calc });
+  const l = plain(lists(g).lists);
+  assert.equal(l.plans.heads[0], 'ㅎ'.repeat(60));
+  assert.equal(l.plans.cols[0].length, 1000);
+  assert.deepEqual(l.plans.cols[0].slice(0, 2), ['ㄱ'.repeat(60), 'P0']);
+  assert.equal(l.plans.cols[0][999], 'P998');
+  assert.equal(l.devices.length, 1000);
+  assert.deepEqual(l.devices[0], ['ㄱ'.repeat(60), 'ㄱ'.repeat(60)]);
+  assert.equal(l.agencies.length, 1000);
+  assert.deepEqual(l.agencies[999], ['SK', 'A999']);
+});
+
+/* ───── vault_put · vault_get ───── */
+
+const K1 = Buffer.alloc(32, 1).toString('base64');
+const K2 = Buffer.alloc(32, 2).toString('base64');
+const vput = (g, k, over = {}) => post(g, 'vault_put', { k }, over);
+const vget = (g, admin_pin = ADMIN, over = {}) => post(g, 'vault_get', { admin_pin }, over);
+
+test('vault_put: vault_put_once — 없으면 맡겨요(속성 inv:vault), 기록에 열쇠가 없어요, 판 번호가 있어야 해요', () => {
+  const g = world();
+  const lines = [];
+  const keep = (...a) => lines.push(a.join(' '));
+  g.gs.console = { log: keep, info: keep, warn: keep, error: keep };
+  assert.deepEqual(plain(vput(g, K1)), { ok: true, stored: true, now: T0 });
+  assert.equal(g.props.get('inv:vault'), K1);
+  assert.equal(lines.join('\n').includes(K1), false);
+  assert.equal(vput(g, K1, { epoch: undefined }).code, 'bad_request');
+});
+
+test('vault_put: vault_put_same_ok — 같은 열쇠를 다시 맡겨도 그대로예요', () => {
+  const g = world();
+  assert.equal(vput(g, K1).stored, true);
+  assert.deepEqual(plain(vput(g, K1)), { ok: true, stored: true, now: T0 });
+  assert.equal(g.props.get('inv:vault'), K1);
+});
+
+test('vault_put: vault_put_other_is_vault_exists — 다른 열쇠는 vault_exists, 맡긴 것은 그대로', () => {
+  const g = world();
+  vput(g, K1);
+  assert.deepEqual(plain(vput(g, K2)), { ok: false, code: 'vault_exists', msg: '이미 다른 열쇠가 맡겨져 있어요.', now: T0 });
+  assert.equal(g.props.get('inv:vault'), K1);
+});
+
+test('vault_put: vault_put_bad_size — 32바이트 base64(44자)가 아니면 bad_request', () => {
+  const g = world();
+  const bad = [Buffer.alloc(31, 1).toString('base64'), Buffer.alloc(33, 1).toString('base64'), K1 + 'A', K1.slice(0, 43), '!'.repeat(43) + '=', '', 7, null, undefined];
+  for (const k of bad) assert.equal(vput(g, k).code, 'bad_request', String(k));
+  assert.equal(g.props.has('inv:vault'), false);
+});
+
+test('vault_get: vault_get_needs_admin_pin — 틀리면 bad_admin_pin(관리자 틀림으로 세요), 맞으면 맡긴 열쇠', () => {
+  const g = world();
+  vput(g, K1);
+  const r = vget(g, '111111');
+  assert.equal(r.code, 'bad_admin_pin');
+  assert.equal(r.k, undefined);
+  assert.equal(JSON.parse(g.props.get('inv:fa')).n, 1);
+  assert.equal(post(g, 'vault_get', {}).code, 'bad_request');
+  assert.deepEqual(plain(vget(g)), { ok: true, k: K1, now: T0 });
+});
+
+test('vault_get: vault_get_none_is_no_vault — 맡긴 것이 없으면 no_vault', () => {
+  const g = world();
+  assert.deepEqual(plain(vget(g)), { ok: false, code: 'no_vault', msg: '맡긴 열쇠가 없어요.', now: T0 });
+});
+
+test('vault_get: vault_get_without_epoch_ok — 판 번호 없이도, 지금 재고 서버가 아닌 PC도 받아요(되살리기)', () => {
+  const g = world();
+  vput(g, K1);
+  assert.equal(vget(g, ADMIN, { epoch: undefined }).k, K1);
+  assert.equal(vget(g, ADMIN, { epoch: undefined, server: '0c'.repeat(16) }).k, K1);
+  assert.equal(vput(g, K1, { server: '0c'.repeat(16) }).code, 'not_active');
+});
+
+/* ───── 알림 ledger_stuck ───── */
+
+function tgOn(g) {
+  g.gs.setSetting_('텔레그램토큰', TOKEN);
+  g.gs.setSetting_('텔레그램채팅ID', '555');
+  g.gs.setSetting_('텔레그램봇', 'goodphone_test_bot');
+  g.gs.MEMO_ = {};
+}
+// → 입구가 사장님 채팅으로 보낸 글의 본문 줄만
+const invTexts = (g) => g.tg.sent.filter((m) => String(m.chat_id) === '555').map((m) => m.text.split('\n')[2]).filter((t) => /\(코드: [a-z_]+\)$/.test(t));
+
+test('alert: ledger_stuck_alert_text_and_cap — n건 글(약속 4-6), 하루 세 번까지', () => {
+  const g = world();
+  tgOn(g);
+  const stuck = (n) => post(g, 'alert', { code: 'ledger_stuck', n });
+  assert.equal(stuck(2).sent, true);
+  assert.deepEqual(invTexts(g), ['판매 접수: 장부에 10분 넘게 못 넣은 접수가 2건 있어요. 재고 PC [접수]를 봐 주세요. (코드: ledger_stuck)']);
+  assert.equal(stuck(3).sent, true);
+  assert.equal(stuck(4).sent, true);
+  assert.equal(stuck(5).sent, false);
+  assert.equal(invTexts(g).length, 3);
+  assert.equal(post(g, 'alert', { code: 'ledger_stuck' }).code, 'bad_request');
+  g.setNow(T0 + 10 * 3600000 + 60000); // 다음 날 00:01(한국)
+  assert.equal(stuck(1).sent, true);
 });

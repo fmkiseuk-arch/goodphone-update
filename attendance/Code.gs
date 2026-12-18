@@ -6716,6 +6716,9 @@ var INV_OPS_ = {
   probe: { fn: invOpProbe_ },
   ledger_set: { fn: invOpLedgerSet_ },
   ledger_add: { fn: invOpLedgerAdd_ },
+  ledger_lists: { fn: invOpLedgerLists_ },
+  vault_put: { fn: invOpVaultPut_ },
+  vault_get: { fn: invOpVaultGet_, free: true, noEpoch: true },
 };
 
 /** 봉투를 차례로 보고 기능을 불러요 → 답 객체(now 없이). 실패는 invErr_로 던져요. */
@@ -7064,6 +7067,7 @@ var INV_ALERT_ = {
   admin_locked: { t: '재고용 관리자 비밀번호를 1시간에 10번 넘게 틀려서 1시간 동안 막았어요', cap: 3, srv: false, need: [] },
   sales_fail: { t: '판매 자료: 오늘 제로노트 자료를 못 받았어요. 어제 자료로 상담해요.', cap: 1, srv: true, need: [] },
   device_wait: { t: '재고: 새 기기가 승인을 기다려요({name})', cap: 10, srv: true, need: ['name'] }, // 화면 U5: 새 가게 폰·PC 브라우저가 승인 대기에 들어감
+  ledger_stuck: { t: '판매 접수: 장부에 10분 넘게 못 넣은 접수가 {n}건 있어요. 재고 PC [접수]를 봐 주세요.', cap: 3, srv: true, need: ['n'] }, // 판매 ② 약속 4-6
 };
 
 /**
@@ -7640,6 +7644,7 @@ function invOpProbe_(c) {
 // need: 꼭 칸(1-3 표의 '꼭') · cols: 1-3 표의 보내는 이름(차례대로) · alias: 장부에서 다른 이름으로 쓰는 칸(오른쪽에 더한 대리인 칸)
 // ridCol: 줄 번호 칸(B칸. 머리글 글은 보지 않아요) · ridShape: 장부 B칸에 이미 있는 줄 번호 꼴(영문 소문자·숫자 8자리)
 // lockMs: 넣기가 스크립트 잠금을 기다리는 길이 · maxCells: 한 줄에 받는 칸 수 상한
+// listMax·valMax: ledger_lists 답의 한 목록 값 수 상한·한 값의 글자 상한(약속 0-2, 넘는 것은 입구가 잘라요)
 var INV_LEDGER_ = {
   need: ['통신사', '고객명', '일련번호', '매장', '판매일자'],
   cols: ['통신사', '대리점', '유형', '전통신사', '고객명', '전화번호', '주민번호', '단말', '색상', '일련번호', '유심', '택배주소', '매장', '판매자',
@@ -7647,16 +7652,26 @@ var INV_LEDGER_ = {
     '현금/할부', '공시/선약', '출고가', '공통지원금', '추가지원금', '기타지원금', '현금가', '판매 메모', '현금', '이체', '추입', '은행', '계좌', '예금주',
     '고객구분', '대리인', '대리인관계', '대리인 연락처', '대리인 주민번호'],
   alias: { '대리인': '대리인/대표', '대리인 연락처': '대리인/대표 연락처', '대리인 주민번호': '대리인/대표 주민번호' },
-  ridCol: 2, ridShape: /^[0-9a-z]{8}$/, lockMs: 20000, maxCells: 60,
+  ridCol: 2, ridShape: /^[0-9a-z]{8}$/, lockMs: 20000, maxCells: 60, listMax: 1000, valMax: 60,
+};
+// 목록 칸(약속 4-3): 탭 이름 · 칸 글자('처음:끝'). 진짜 장부의 칸 글자는 설치 때 읽기만 해서 확인하고, 다르면 이 표만 고쳐요
+var INV_LEDGER_LISTS_ = {
+  plans: { tab: '요금제', a1: 'E:K' },
+  devices: { tab: '요금제', a1: 'M:N' },
+  agencies: { tab: '계산', a1: 'B:C' },
 };
 
 /** 머리글 견주기 글: 괄호 (…)를 괄호째 빼고 빈칸을 모두 뺀 것(약속 0-1). */
 function invLedgerNorm_(s) { return String(s).replace(/\([^)]*\)/g, '').replace(/\s+/g, ''); }
 
-/** 장부 번호·탭 이름으로 그 탭을 열어요 → 시트. 못 열면 ledger_access, 탭이 없으면 ledger_no_tab(오류 글에 번호를 넣지 않아요). */
+/** 장부 번호로 스프레드시트를 열어요. 못 열면 ledger_access(오류 글에 번호를 넣지 않아요). */
+function invLedgerBook_(book) {
+  try { return SpreadsheetApp.openById(book); } catch (err) { throw invErr_('ledger_access'); }
+}
+
+/** 장부 번호·탭 이름으로 그 탭을 열어요 → 시트. 못 열면 ledger_access, 탭이 없으면 ledger_no_tab. */
 function invLedgerSheet_(book, tab) {
-  var ss;
-  try { ss = SpreadsheetApp.openById(book); } catch (err) { throw invErr_('ledger_access'); }
+  var ss = invLedgerBook_(book);
   var sh = ss && ss.getSheetByName(tab);
   if (!sh) throw invErr_('ledger_no_tab');
   return { ss: ss, sh: sh };
@@ -7820,6 +7835,89 @@ function invOpLedgerAdd_(c) {
   if (!ans) throw invErr_('ledger_busy');
   invMark_(c, 'ok:' + JSON.stringify(ans));
   return ans;
+}
+
+/** 칸 글자('E') → 칸 번호(5). */
+function invLedgerColNo_(s) {
+  var n = 0;
+  for (var i = 0; i < s.length; i++) n = n * 26 + s.charCodeAt(i) - 64;
+  return n;
+}
+
+/**
+ * 목록 탭의 정해 둔 칸(INV_LEDGER_LISTS_의 한 줄)을 한 번에 읽어요 → 줄마다 칸 수만큼의 글(1번 줄부터. 앞뒤 빈칸을 빼고 60자까지,
+ * 표에 없는 오른쪽 칸은 빈 글, 읽을 줄이 없으면 빈 1번 줄 하나). 탭이 없으면 null. 탭은 이름으로만 찾고 한 번만 찾아요(tabs에 모아 둬요).
+ */
+function invLedgerArea_(ss, spec, tabs) {
+  if (!Object.prototype.hasOwnProperty.call(tabs, spec.tab)) tabs[spec.tab] = ss.getSheetByName(spec.tab) || null;
+  var sh = tabs[spec.tab];
+  if (!sh) return null;
+  var p = spec.a1.split(':'), c1 = invLedgerColNo_(p[0]), width = invLedgerColNo_(p[1]) - c1 + 1;
+  var last = sh.getLastRow(), have = Math.min(width, sh.getLastColumn() - c1 + 1);
+  var got = last >= 1 && have >= 1 ? sh.getRange(1, c1, last, have).getDisplayValues() : [[]];
+  return got.map(function (line) {
+    var out = [];
+    for (var j = 0; j < width; j++) out.push(j < have ? String(line[j]).trim().slice(0, INV_LEDGER_.valMax) : '');
+    return out;
+  });
+}
+
+/** 요금제 칸 → {heads: 칸마다 1번 줄 글, cols: 칸마다 2번 줄부터 빈칸 아닌 값(차례대로, 같은 값은 처음 것만, 1,000개까지)}. 탭이 없으면 빈 것. */
+function invLedgerPlans_(area) {
+  if (!area) return { heads: [], cols: [] };
+  var heads = area[0], cols = heads.map(function () { return []; }), seen = heads.map(function () { return Object.create(null); });
+  for (var r = 1; r < area.length; r++) {
+    for (var j = 0; j < heads.length; j++) {
+      var v = area[r][j];
+      if (v && !seen[j][v] && cols[j].length < INV_LEDGER_.listMax) { seen[j][v] = true; cols[j].push(v); }
+    }
+  }
+  return { heads: heads, cols: cols };
+}
+
+/** 두 칸 짝 → 2번 줄부터 첫 칸이 빈칸이 아닌 [첫 칸, 둘째 칸](both면 둘 다 빈칸이 아니어야 하고 같은 짝은 처음 것만), 1,000개까지. 탭이 없으면 []. */
+function invLedgerPairs_(area, both) {
+  var out = [], seen = Object.create(null);
+  for (var r = 1; area && r < area.length && out.length < INV_LEDGER_.listMax; r++) {
+    var a = area[r][0], b = area[r][1], k = a + '\n' + b;
+    if (!a || (both && (!b || seen[k]))) continue;
+    seen[k] = true;
+    out.push([a, b]);
+  }
+  return out;
+}
+
+/**
+ * ledger_lists {}: 연결된 장부에서 정해 둔 목록 칸만 읽어요(약속 판매② 4-3) → {lists: {plans, devices, agencies}, at}.
+ * 접수 탭·'직원목록'·마감장부·날짜 탭은 찾지도 읽지도 않아요. 목록 탭이 없으면 그 목록만 비어요(실패 아님). 잠금 없이 읽기만 해요.
+ */
+function invOpLedgerLists_(c) {
+  var ss = invLedgerBook_(invLedgerConf_(c).book), tabs = {}, L = INV_LEDGER_LISTS_;
+  return {
+    lists: {
+      plans: invLedgerPlans_(invLedgerArea_(ss, L.plans, tabs)),
+      devices: invLedgerPairs_(invLedgerArea_(ss, L.devices, tabs), false),
+      agencies: invLedgerPairs_(invLedgerArea_(ss, L.agencies, tabs), true),
+    },
+    at: c.now,
+  };
+}
+
+/** vault_put {k}: 접수 열쇠(base64 32바이트 = 44자)를 맡겨요(약속 4-4). 없으면 속성 inv:vault에 쓰고, 같으면 그대로, 다르면 vault_exists. */
+function invOpVaultPut_(c) {
+  var k = c.b.k, had = c.all[INV_.vault];
+  if (typeof k !== 'string' || !/^[A-Za-z0-9+\/]{43}=$/.test(k)) throw invErr_('bad_request');
+  if (had && had !== k) throw invErr_('vault_exists');
+  if (!had) c.sp.setProperty(INV_.vault, k);
+  return { stored: true };
+}
+
+/** vault_get {admin_pin}: 관리자 비밀번호를 확인하고 맡긴 열쇠를 줘요(되살리기. 판 번호 없이, 지금 재고 서버가 아닌 PC도). 없으면 no_vault. */
+function invOpVaultGet_(c) {
+  invAdmin_(c, c.b.admin_pin);
+  var k = c.all[INV_.vault];
+  if (!k) throw invErr_('no_vault');
+  return { k: k };
 }
 
 /**

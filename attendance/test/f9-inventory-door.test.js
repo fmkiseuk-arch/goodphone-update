@@ -1041,6 +1041,7 @@ const ALERTS = [
   ['admin_locked', '재고용 관리자 비밀번호를 1시간에 10번 넘게 틀려서 1시간 동안 막았어요', 3, false, []],
   ['sales_fail', '판매 자료: 오늘 제로노트 자료를 못 받았어요. 어제 자료로 상담해요.', 1, true, []],
   ['device_wait', '재고: 새 기기가 승인을 기다려요({name})', 10, true, ['name']],
+  ['ledger_stuck', '판매 접수: 장부에 10분 넘게 못 넣은 접수가 {n}건 있어요. 재고 PC [접수]를 봐 주세요.', 3, true, ['n']], // 판매 ② 약속 4-6
 ];
 const NEXT_DAY = T0 + 10 * 3600000 + 60000; // 2026-12-05 00:01(한국)
 
@@ -1055,8 +1056,8 @@ test('alert: 글은 입구가 code로 만들어요', () => {
   assert.equal(invTexts(g)[1], '재고 서버 PC의 디스크가 1500MB밖에 안 남았어요. (코드: disk_low)');
 });
 
-test('alert: 열여섯 코드의 글과 상한이 약속 표 그대로예요', () => {
-  assert.equal(ALERTS.length, 16);
+test('alert: 열일곱 코드의 글과 상한이 약속 표 그대로예요', () => {
+  assert.equal(ALERTS.length, 17);
   const g = world(); tgOn(g);
   assert.deepEqual(Object.keys(g.gs.INV_ALERT_).sort(), ALERTS.map((a) => a[0]).sort());
   const fill = (t) => t.replace('{name}', '김시험').replace('{n}', '7');
@@ -2273,8 +2274,9 @@ test('네 기능: admin·claim·backup_list·backup_get은 not_active·epoch·�
   const { gs } = world();
   const ops = gs.INV_OPS_;
   const keys = (flag) => Object.keys(ops).filter((k) => ops[k][flag] === true).sort();
-  assert.deepEqual(keys('free'), ['admin', 'backup_get', 'backup_list', 'claim']);
-  assert.deepEqual(keys('noEpoch'), ['admin', 'backup_get', 'backup_list', 'claim', 'hello']);
+  // vault_get(판매 ② 약속 4-4, 되살리기)도 같은 관리자 확인이라 free·noEpoch예요. 그 시험은 f10에 있어요
+  assert.deepEqual(keys('free'), ['admin', 'backup_get', 'backup_list', 'claim', 'vault_get']);
+  assert.deepEqual(keys('noEpoch'), ['admin', 'backup_get', 'backup_list', 'claim', 'hello', 'vault_get']);
   // ② 아무도 안 정함 · 다른 서버 번호 · epoch 없음에서도 넷은 받아요(claim은 따로 만든 월드에서)
   const WANT = {
     admin: { ok: true, now: T0 }, claim: { ok: true, claimed: true, now: T0 },
