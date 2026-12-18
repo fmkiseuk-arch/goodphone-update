@@ -344,6 +344,25 @@ fn serial_dup_office_ok() {
     assert_eq!(ts.door.ledger_rows().len(), 2);
 }
 
+/// 장부에 안 보내는 일련번호(개통실이 채움 · 유심만)는 남기지도, 겹침을 보지도 않아요.
+#[test]
+fn unsent_serial_is_not_kept() {
+    let ts = server();
+    let tok = staff(&ts, KIM, "창동");
+    let mut later = body("1234567");
+    later["deal"]["serial_later"] = json!(true);
+    let s = ok(&post(&ts, &tok, &later))["slip"].clone();
+    assert_eq!(s["serial"], "");
+    let stored: String = ts.read(|c| {
+        c.query_row("SELECT serial FROM slips", [], |r| r.get(0))
+            .unwrap()
+    });
+    assert_eq!(stored, "");
+    let s = ok(&post(&ts, &tok, &body("1234567")))["slip"].clone();
+    assert_eq!(s["dup_of"], Value::Null);
+    assert_eq!(slip_count(&ts), 2);
+}
+
 #[test]
 fn serial_dup_after_30_days_ok() {
     let ts = server();

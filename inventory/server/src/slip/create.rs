@@ -63,7 +63,9 @@ pub async fn create(st: &St, who: &Who, v: Value) -> Result<Value, ApiError> {
                     .msg(AGENCY_OFF)
                     .field("deal.agency"));
             }
-            let serial = if b.deal.serial.trim().is_empty() {
+            // 장부에 안 보내는 일련번호(유선 · 개통실이 채움 · 유심만)는 남기지도, 겹침을 보지도 않아요.
+            let unsent = b.sale.wired() || b.deal.serial_later || b.deal.usim_only;
+            let serial = if unsent || b.deal.serial.trim().is_empty() {
                 String::new()
             } else {
                 body::norm_serial(&b.deal.serial).unwrap_or_default()
