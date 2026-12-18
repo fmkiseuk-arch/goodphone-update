@@ -342,6 +342,6 @@ fn delta_tables_include_v2() {
     }
     assert_eq!(names.last().map(String::as_str), Some("events"));
     let tracked: Vec<&str> = schema::tracked().collect();
-    // 판매 ③에서 서식지 표 셋(TRACKED_V6)이 더해졌어요.
-    assert_eq!(tracked.len(), 27);
+    // 판매 ③에서 서식지 표 셋, ③-2에서 안내장 문구 표 하나(TRACKED_V6 넷)가 더해졌어요.
+    assert_eq!(tracked.len(), 28);
 }

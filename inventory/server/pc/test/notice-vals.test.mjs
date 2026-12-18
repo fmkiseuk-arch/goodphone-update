@@ -302,3 +302,20 @@ test('sample_for_preview', () => {
   assert.equal(none.S.dc, '공시');
   assert.equal(noticeSample(D, { car: 'NOPE', card: '없음', dc: '공시' }), null);
 });
+
+// 새 눈 검토 2: 할인 없는 카드 · 카드가 0원이면 손님 종이에 '월 0원'을 찍지 않아요.
+test('card_zero_amounts_not_printed', () => {
+  const M0 = quoteOf({ devc: 'SM-S931N', addAuto: false }, [
+    ['typ', 'mnp'], ['pay', '할부'], ['card', '제휴카드'], ['cardSel', '0'], ['cardAmt', '0'],
+  ]);
+  const row = calc.cardRow(M0.D, M0.S);
+  row[5] = [];
+  row[2] = 0;
+  const pages = noticeModel(inputOf(M0), KIT, ['est', 'card']);
+  const est = page(pages, 'est');
+  assert.ok(!est.extra.rows.some((r) => r.k === '제휴카드 할부'), '카드가 0원이면 카드사 청구 줄이 없어요');
+  const ci = page(pages, 'card-issue');
+  assert.equal(ci.line, '');
+  assert.ok(!ci.steps.some((s) => s.includes('0원 할인')), ci.steps.join(' / '));
+  assert.equal(ci.steps.length, 3);
+});
