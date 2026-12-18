@@ -1759,6 +1759,14 @@ async function main() {
       if (r.method() === 'GET' && r.url().includes('/pc/api/slips/lists')) listGets += 1;
     };
     sp.on('request', countLists);
+    // 그 사이 [자료]에서 대리점이 더해졌어요: 다시 받은 목록에만 '새대리점시험'이 있어요. 받은 뒤 고르기 칸을 다시 그려야 해요
+    // (전체 점검 새 눈 I3, 앱과 같게).
+    await sp.route('**/pc/api/slips/lists', async r => {
+      const resp = await r.fetch();
+      const j = await resp.json();
+      for (const k of Object.keys(j.agencies || {})) if (Array.isArray(j.agencies[k])) j.agencies[k].push('새대리점시험');
+      await r.fulfill({ response: resp, json: j });
+    });
     await sp.route('**/pc/api/slips', r => (r.request().method() !== 'POST' ? r.continue()
       : r.fulfill({ status: 400, contentType: 'application/json', body: JSON.stringify({ error: { code: 'bad_request', field: 'deal.agency', message: '대리점을 다시 골라 주세요' } }) })));
     // 일련번호를 바꿔 새 req로 보내요(비우면 [접수]가 일련번호를 먼저 물어요). 보내는 몸은 위에서 거절로 바꿔요.
@@ -1767,6 +1775,10 @@ async function main() {
     await sum.getByRole('button', { name: '접수 확정' }).click();
     await slip.locator('.slip-err', { hasText: '대리점을 다시 골라 주세요' }).waitFor();
     check(listGets === 1, `대리점 거절 뒤 목록을 다시 받지 않았어요(${listGets}번)`);
+    // agency_refusal_redraws_lists: 다시 받은 목록이 고르기 칸에 그려지고, 그 칸에 초점이 가요.
+    check((await sp.locator('#slip-deal-agency option', { hasText: '새대리점시험' }).count()) === 1, '대리점 거절 뒤 다시 받은 목록을 그리지 않았어요');
+    check(await sp.evaluate(() => document.activeElement && document.activeElement.id === 'slip-deal-agency'), '대리점 거절 뒤 대리점 칸에 초점이 없어요');
+    await sp.unroute('**/pc/api/slips/lists');
     await sp.unroute('**/pc/api/slips');
     sp.off('request', countLists);
 

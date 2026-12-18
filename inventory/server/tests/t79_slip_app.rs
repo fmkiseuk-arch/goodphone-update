@@ -234,6 +234,28 @@ fn clock_in_right_after_refusal_files_without_waiting() {
     assert_eq!(slip_count(&ts), 1);
 }
 
+/// 입구가 죽었을 때: 10분 지난 '일하지 않음'을 `current`가 입구에 물었다 실패하면 `sure`는 한 번 더 묻지
+/// 않아요(접수 한 번에 입구 기다림 한 번, 전체 점검 새 눈 I4).
+#[test]
+fn dead_door_asks_once_per_slip() {
+    let ts = server();
+    let tok = ts.login(KIM.0, KIM.1);
+    let r = post(&ts, &tok, &body("1234567"));
+    assert_eq!((r.status, r.code().as_str()), (409, "not_working"));
+    ts.advance(Duration::from_secs(11 * 60));
+    ts.door.set_op_mode("today", FakeMode::NoAnswer);
+    // 한 번 묻기(기한 안 되풀이 포함)가 입구를 몇 번 부르는지는 `/me`(current 한 번)로 재요.
+    let c0 = ts.door.count("today");
+    get(&ts, &tok, "/api/v1/me");
+    let one = ts.door.count("today") - c0;
+    assert!(one >= 1);
+    let c1 = ts.door.count("today");
+    let r = post(&ts, &tok, &body("1234567"));
+    assert_eq!((r.status, r.code().as_str()), (409, "not_working"));
+    assert_eq!(ts.door.count("today") - c1, one);
+    assert_eq!(slip_count(&ts), 0);
+}
+
 #[test]
 fn staff_as_is_400() {
     let ts = server();

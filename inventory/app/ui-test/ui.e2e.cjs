@@ -1083,6 +1083,34 @@ async function main() {
     check(await page.locator('#stocktake-place').isEnabled(), '버린 뒤에도 위치를 못 바꿔요');
     await clean(step);
 
+    step = '27d. 지난 결과 없이 [먼저 알리기]: 화면이 얼지 않아요';
+    // tell_first_without_result: 하던 조사를 버린 뒤 [찍기] → [먼저 알리기]. 없는 것 묶음이 그려지지 않았어도 알리고,
+    // 알린 글이 보이고, 다음 [찍기]가 돼요(전체 점검 새 눈 I1).
+    await open('stocktake-found');
+    await visible('inv-home');
+    await button('재고조사').click();
+    await visible('inv-stocktake');
+    await page.getByText('찍은 수 1').waitFor();
+    check((await page.locator('#refind-msg').count()) === 0, '하던 조사가 있는데 지난 결과가 그려졌어요(시험 전제)');
+    await button('버리기').click();
+    await stConfirm.waitFor({ state: 'visible' });
+    await stConfirm.getByRole('button', { name: '확인', exact: true }).click();
+    await page.locator('#confirm-text[data-step="2"]').waitFor();
+    await stConfirm.getByRole('button', { name: '확인', exact: true }).click();
+    await page.getByText('찍은 수', { exact: false }).waitFor({ state: 'hidden' });
+    const tfNews = await count('inv_stocktake_new');
+    await page.locator('#inv-stocktake').getByRole('button', { name: '찍기', exact: true }).click();
+    await stConfirm.waitFor({ state: 'visible' });
+    await stConfirm.getByRole('button', { name: '먼저 알리기', exact: true }).click();
+    await page.locator('#stocktake-msg').getByText('알렸어요(1대)').waitFor({ timeout: 3000 }).catch(() => {});
+    check((await count('inv_stocktake_found_send')) === 1, '지난 결과가 그려지지 않았을 때 [먼저 알리기]가 알리지 않았어요');
+    check((await page.locator('#stocktake-msg').textContent()) === '알렸어요(1대)', `[먼저 알리기] 뒤 글: '${await page.locator('#stocktake-msg').textContent()}'`);
+    check(errors.length === 0, `[먼저 알리기]에서 오류: ${errors.join(' / ')}`);
+    await page.locator('#inv-stocktake').getByRole('button', { name: '찍기', exact: true }).click();
+    await page.getByText('찍은 수 2').waitFor({ timeout: 3000 }).catch(() => {});
+    check((await count('inv_stocktake_new')) === tfNews + 1, '[먼저 알리기] 뒤 [찍기]가 되지 않아요(화면이 얼었어요)');
+    await clean(step);
+
     step = '28. consult inputs: [상담] 입력 칸';
     await open('home');
     await visible('inv-home');

@@ -189,9 +189,10 @@ async function refind() {
 async function foundSend() {
   if (busy) return;
   busy = true;
-  const msg = $('refind-msg');
-  say(msg, '알리는 중이에요…', 'wait');
+  // 없는 것 묶음이 그려지지 않았으면(하던 조사를 버린 뒤 [찍기] → [먼저 알리기]) 위 글 줄에 써요(전체 점검 새 눈 I1).
+  const msg = $('refind-msg') || $('stocktake-msg');
   try {
+    say(msg, '알리는 중이에요…', 'wait');
     let a;
     try {
       a = await call('inv_stocktake_found_send');

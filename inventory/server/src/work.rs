@@ -171,13 +171,14 @@ fn row_of(conn: &Connection, name: &str, date: &str) -> rusqlite::Result<Option<
 
 /// 접수처럼 '일하지 않음'이면 바로 막는 곳의 오늘 값: `current`가 일하지 않음이고 그 답이 5초보다 오래됐으면
 /// (10분 기억) 입구에 한 번 더 물어요. 방금 출근 찍은 사람이 10분 동안 막히지 않게요. 입구가 안 되면 `current` 그대로.
+/// `current`가 방금 입구에 물었다 실패한 값(`Cached`)이면 다시 묻지 않아요(입구가 죽었을 때 기다림이 두 번 되지 않게).
 pub async fn sure(st: &St, name: &str) -> Work {
     let w = current(st, name).await;
     let now = st.clock.now_ms();
-    let stale_no = w
-        .seen
-        .as_ref()
-        .is_some_and(|s| !s.working && now - s.asked_at > WORK_RECHECK_MS);
+    let stale_no = w.source == Source::Live
+        && w.seen
+            .as_ref()
+            .is_some_and(|s| !s.working && now - s.asked_at > WORK_RECHECK_MS);
     if !stale_no {
         return w;
     }

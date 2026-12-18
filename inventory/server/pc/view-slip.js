@@ -649,7 +649,15 @@ async function send(dupOk) {
       return;
     }
     SL.req = null;
-    if (e.field === 'deal.agency' || String(e.field || '').startsWith('as.')) await refreshLists();
+    if (e.field === 'deal.agency' || String(e.field || '').startsWith('as.')) {
+      // 그 사이 [자료]에서 대리점·매장·판매자가 바뀌었을 수 있어요: 목록을 다시 받아 고르기 칸을 다시 그린 뒤 그 칸을
+      // 알려요(전체 점검 이음새 4 · 새 눈 I3, 앱과 같게). 받는 동안 확인 한 장은 닫아 둬요(같은 몸을 또 보내지 않게).
+      toEdit();
+      renderAct();
+      await refreshLists();
+      if (gen !== SL.gen) return;
+      render();
+    }
     if (gen !== SL.gen) return;
     if (e.field === 'form' && SL.body && SL.body.form) {
       // 서버가 인쇄 값만 받지 않았어요(약속 1-7): 접수가 먼저라 인쇄 값 없이 새 req로 다시 보내요.

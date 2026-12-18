@@ -591,6 +591,12 @@
     fake.inv_status = () => status({ scan_for: state.scanFor });
     fake['plugin:boxscan|pending_result'] = () => ({ live: scan([galaxy], 'tok-st'), import: null, unreadable: 0 });
   }
+  if (CASE === 'stocktake-found') {
+    // 하던 조사(초안)가 있어 지난 결과는 그려지지 않았는데, 지난 조사에 알리지 않은 '찾음'이 있어요(전체 점검 새 눈 I1).
+    state.stocktake = { stocktake_id: ST_ID, place_id: 3, supplier_id: null, started_at: 0, units: [{ brand: 'samsung', number: '0000005' }] };
+    state.lastMissing = LAST_MISSING();
+    state.refound = [{ brand: 'samsung', number: '0000009', sent: false }];
+  }
   if (CASE === 'shared-found') {
     // 공용 폰: 끝낸 조사의 찾은 폰을 알리려면 조사 번호로 이름을 받아야 해요(서버 need_person → Rust no_person).
     state.lastMissing = LAST_MISSING();
