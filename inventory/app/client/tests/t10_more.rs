@@ -188,7 +188,7 @@ fn status_counts_unreadable() {
     std::fs::write(dir.join("z.json"), r#"{"state":"Later"}"#).unwrap();
     let st = core.status();
     assert_eq!(st["outbox"]["unreadable"], 1, "{st}");
-    assert_eq!(st["version"], "0.5.0");
+    assert_eq!(st["version"], "0.6.0");
     assert_eq!(st["signed_in"], true);
 }
 
