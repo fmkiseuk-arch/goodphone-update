@@ -453,7 +453,7 @@ fn status_has_not_yet_defaults() {
     assert_eq!(v["sent_at"], ts.state.clock.now_ms());
     assert_eq!(v["server_version"], goodphone_server::server_version());
     // 표 판이 5가 됐어요(판매 ② 접수 표).
-    assert_eq!(v["schema_version"], 5);
+    assert_eq!(v["schema_version"], 6);
     assert_eq!(v["started_at"], ts.state.ops.started_at());
     assert_eq!(v["disk_free_mb"], 102_400);
     assert!(v["db_size_mb"].as_i64().unwrap() >= 0);

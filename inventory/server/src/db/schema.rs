@@ -4,7 +4,7 @@ use super::{settings, DbOpenError};
 use rusqlite::{Connection, Transaction, TransactionBehavior};
 
 /// 이 서버가 아는 표 버전.
-pub const SCHEMA_VERSION: i64 = 5;
+pub const SCHEMA_VERSION: i64 = 6;
 
 /// 바뀜 번호(`chg`)와 지우기 금지 트리거를 다는 표(버전 1). `meta`·`local_kv`·`backup_runs`는
 /// 바뀜 번호가 없는 표이고, `events`는 `schema_v1.sql`에 자기 트리거가 따로 있어요.
@@ -36,13 +36,17 @@ pub const TRACKED_V3: [&str; 2] = ["sales_source", "sales_admin"];
 /// 버전 5에서 더한, 바뀜 번호와 지우기 금지 트리거를 다는 판매 접수 표(판매 ② 약속 1-6).
 pub const TRACKED_V5: [&str; 2] = ["slips", "ledger_names"];
 
-/// 바뀜 번호를 다는 표 전부(버전 1 → 2 → 3 → 5 차례). 10분 백업이 이 차례로 모아요.
+/// 버전 6에서 더한, 바뀜 번호와 지우기 금지 트리거를 다는 서식지 표(판매 ③ 약속 1-10).
+pub const TRACKED_V6: [&str; 3] = ["forms_kit", "form_checks", "form_conf"];
+
+/// 바뀜 번호를 다는 표 전부(버전 1 → 2 → 3 → 5 → 6 차례). 10분 백업이 이 차례로 모아요.
 pub fn tracked() -> impl Iterator<Item = &'static str> {
     TRACKED_V1
         .iter()
         .chain(TRACKED_V2.iter())
         .chain(TRACKED_V3.iter())
         .chain(TRACKED_V5.iter())
+        .chain(TRACKED_V6.iter())
         .copied()
 }
 
@@ -56,6 +60,8 @@ const V3_SQL: &str = include_str!("schema_v3.sql");
 const V4_SQL: &str = include_str!("schema_v4.sql");
 /// 버전 5에서 더한 판매 접수 표(판매 ② 약속 1-6).
 const V5_SQL: &str = include_str!("schema_v5.sql");
+/// 버전 6에서 더한 서식지 표와 접수의 인쇄 값 칸(판매 ③ 약속 1-10).
+const V6_SQL: &str = include_str!("schema_v6.sql");
 /// 처음 관리 값(지어낸 최소 값, 약속 1-2). 가게 값은 PC [자료] → [파일로 넣기]로 넣어요.
 const SALES_SEED: &str = include_str!("../sales/seed.json");
 
@@ -85,7 +91,7 @@ BEGIN SELECT RAISE(ABORT, 'rows are never deleted'); END;
 
 /// 버전마다 올리는 일. `STEPS[n]`이 버전 n을 n + 1로 올려요. 뒤 버전은 더하기만 해요.
 const STEPS: [fn(&Transaction) -> rusqlite::Result<()>; SCHEMA_VERSION as usize] =
-    [to_v1, to_v2, to_v3, to_v4, to_v5];
+    [to_v1, to_v2, to_v3, to_v4, to_v5, to_v6];
 
 /// 표 버전을 이 서버의 버전까지 올려요. 더 새 버전이면 아무것도 건드리지 않고 `SchemaNewer`예요.
 /// 올리는 일은 모두 한 트랜잭션이에요(중간에 멈추면 아무것도 안 바뀌어요).
@@ -193,6 +199,21 @@ fn to_v5(tx: &Transaction) -> rusqlite::Result<()> {
     }
     tx.execute(
         "INSERT INTO local_kv(key, value, updated_at) VALUES (?1, '5', 0)
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        [FULL_AFTER_SCHEMA],
+    )?;
+    Ok(())
+}
+
+/// 5 → 6: 서식지 위치표 `forms_kit` · 장 확인 `form_checks` · 설정 `form_conf`와 그 트리거, `slips.form` 칸.
+/// 끝에 전체 백업 표시를 남겨요.
+fn to_v6(tx: &Transaction) -> rusqlite::Result<()> {
+    tx.execute_batch(V6_SQL)?;
+    for table in TRACKED_V6 {
+        tx.execute_batch(&chg_triggers_sql(table))?;
+    }
+    tx.execute(
+        "INSERT INTO local_kv(key, value, updated_at) VALUES (?1, '6', 0)
          ON CONFLICT(key) DO UPDATE SET value = excluded.value",
         [FULL_AFTER_SCHEMA],
     )?;
