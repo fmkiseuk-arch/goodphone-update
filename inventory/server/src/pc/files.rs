@@ -79,6 +79,7 @@ pub static FILES: &[PcFile] = &[
     pc_file!("forms-print.js", JS),
     pc_file!("view-forms.js", JS),
     pc_file!("notice-kit.js", JS),
+    pc_file!("notice-vals.js", JS),
 ];
 
 fn nosniff(mut res: Response) -> Response {
