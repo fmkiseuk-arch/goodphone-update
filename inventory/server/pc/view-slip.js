@@ -5,7 +5,7 @@
 import { h, clear, askYes, askChoice } from './dom.js';
 import { api } from './api.js';
 import * as F from './slip-fields.js';
-import { openPrint, formNow, formFits, kstDate, kstTime } from './forms-print.js';
+import { openPrint, openNotice, formNow, formFits, kstDate, kstTime } from './forms-print.js';
 import { fingerprint, stOf, printHead } from './forms-vals.js';
 import { ageOf, diffPrint } from './forms-kit.js';
 
@@ -430,12 +430,31 @@ function renderAct() {
   if (SL.unsure && SL.stage !== 'fail') box.append(h('p', { class: 'notice bad slip-unsure' }, UNSURE));
 }
 
-/** [서식지 인쇄] 단추와 꺼진 까닭(없으면 ''). 접수 칸을 펼치지 않아도 보여요(판매 ③ 설계 5-5). */
+/**
+ * [서식지 인쇄] · [견적서·안내장] 단추와 꺼진 까닭(없으면 ''). 접수 칸을 펼치지 않아도 보여요(판매 ③ 설계 5-5).
+ * 두 단추는 같은 규칙으로 꺼져요(판매 ③-2 설계 5-5-2).
+ */
 function printBtn() {
   const fi = formsOf();
   const off = !fi ? FORM_NO_QUOTE : fi.etc ? FORM_ETC : '';
-  const b = btn('서식지 인쇄', 'slip-print', printForms, { disabled: !!off || SL.busy, title: off || null });
+  const opt = { disabled: !!off || SL.busy, title: off || null };
+  const b = [btn('서식지 인쇄', 'slip-print', printForms, opt), btn('견적서·안내장', 'slip-ep', printNotice, opt)];
   return { b, off };
+}
+
+/** 견적서·안내장의 상담 값(notice-vals 입력): 지금 견적 + 접수 칸의 유심. 손님 값은 넣지 않아요. */
+function noticeOf(fi) {
+  return { mode: fi.mode, cur: fi.cur, S: fi.S, D: fi.D, planRow: fi.planRow, dev: fi.dev, usim: SL.deal.usim };
+}
+
+/** [견적서·안내장] 창을 열어요(위치표 없이도). 서식지 인쇄 기억은 건드리지 않아요(판매 ③-2 설계 5-5-5). */
+async function printNotice() {
+  const fi = formsOf();
+  if (!cur || !fi || fi.etc || SL.busy) return;
+  idleTick();
+  if (SL.lastInput) SL.lastInput = Date.now();
+  const p = printBase(fi);
+  await openNotice({ head: printHead(fi), notice: noticeOf(fi), place_id: p.place_id, seller: p.base.who.seller });
 }
 
 /**
@@ -454,6 +473,7 @@ async function printForms() {
   const r = await openPrint({
     st: p.st, head: printHead(fi), base: p.base, auto: { age: p.auto, why: '' }, place_id: p.place_id, carShort: p.carShort,
     mem: PR.docs ? { docs: PR.docs, age: PR.age, place_id: PR.place_id, storeOn: PR.storeOn } : null,
+    notice: noticeOf(fi),
   });
   if (!r || gen !== SL.gen) return;
   PR = { fp: fingerprint(r.input), date: PR.date || p.today, docs: r.docs, age: r.age, place_id: r.place_id, storeOn: r.storeOn };

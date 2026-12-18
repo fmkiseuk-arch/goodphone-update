@@ -2475,6 +2475,111 @@ async function main() {
     await kb.waitForFunction(() => window.__gp_prints === 1);
     await kb.unroute('**/pc/forms/bg/**');
     await kb.close();
+    step = '12-15. 판매 ③-2 견적서·안내장: no_kit_note · notice_in_forms_dialog · notice_pages_no_customer · notice_button · kit_fail_forms_print · overflow_asks';
+    // no_kit_note: 안내장 문구 파일이 없으면 서식지 인쇄 창에 한 줄만 보이고 체크는 없어요(서식지는 그대로).
+    const nb = await fpOpen();
+    await pickQuote(nb);
+    await fpBtn(nb).click();
+    const nbDlg = nb.locator('dialog.fp-dlg');
+    await nbDlg.locator('.fp-doc').first().waitFor();
+    await nbDlg.locator('.fp-ep-none', { hasText: '안내장 문구가 아직 없어요' }).waitFor();
+    check((await nbDlg.locator('.fp-ep input[type=checkbox]').count()) === 0, '문구 파일이 없는데 견적서·안내장 체크가 있어요');
+    await nbDlg.getByRole('button', { name: '닫기', exact: true }).click();
+    await nbDlg.waitFor({ state: 'detached' });
+    await nb.close();
+    // 관리자가 안내장 문구 파일을 넣어요(지어낸 문구 파일, 화면은 Task 6).
+    const nk = await openPage(browser, errors);
+    await nk.page.goto(`${base}/pc`);
+    await nk.page.getByRole('button', { name: '관리자' }).click();
+    await nk.page.getByLabel('관리자 비밀번호').fill('735190');
+    await nk.page.getByRole('button', { name: '로그인' }).click();
+    await nk.page.locator('nav.side').waitFor();
+    const nKit = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'test', 'notice-kit.json'), 'utf8'));
+    const putNotice = kit => nk.page.evaluate(async t => {
+      const r = await fetch('/pc/api/notice/kit', { method: 'PUT', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: t });
+      return r.status;
+    }, JSON.stringify(kit));
+    check((await putNotice(nKit)) === 200, '안내장 문구 파일을 넣지 못했어요');
+    // notice_in_forms_dialog: 모바일 견적(카드 없음)이면 체크 셋(견적서 · 고객 안내장 · 필수 동의서)이 켜져 있고 장 수에 더해져요.
+    const np = await fpOpen();
+    await pickQuote(np);
+    await np.locator('section.slip').getByRole('button', { name: '접수', exact: true }).click();
+    await np.locator('#slip-cust-name').fill('손님안내장');
+    await np.locator('#slip-cust-phone').fill('01012345678');
+    await fpBtn(np).click();
+    const npDlg = np.locator('dialog.fp-dlg');
+    await npDlg.locator('.fp-ep input[type=checkbox]').first().waitFor();
+    const npBoxes = await npDlg.locator('.fp-ep input[type=checkbox]').evaluateAll(bs => bs.map(b => [b.value, b.checked]));
+    check(JSON.stringify(npBoxes) === '[["est",true],["n1",true],["n3",true]]', `견적서·안내장 체크가 틀려요: ${JSON.stringify(npBoxes)}`);
+    const npCount = async () => Number(((await npDlg.getByRole('button', { name: /^인쇄 \(\d+장\)$/ }).textContent()).match(/\d+/) || ['0'])[0]);
+    const npAll = await npCount();
+    await npDlg.locator('.fp-ep input[value="n3"]').uncheck();
+    check((await npCount()) === npAll - 1, '필수 동의서를 끄면 장 수가 하나 줄어야 해요');
+    await npDlg.locator('.fp-ep input[value="n3"]').check();
+    // notice_pages_no_customer: 인쇄 층에 서식지 뒤로 견적서 · 고객 안내장 · 필수 동의서가 그려지고 손님 값은 없어요.
+    await npDlg.getByRole('button', { name: /^인쇄 \(\d+장\)$/ }).click();
+    await np.waitForFunction(() => window.__gp_prints === 1 || !!document.querySelector('dialog.ask[open]'), null, { timeout: 30_000 });
+    if (await np.locator('dialog.ask[open]').count()) await np.locator('dialog.ask[open]').getByRole('button', { name: '예' }).click();
+    await np.waitForFunction(() => window.__gp_prints === 1);
+    const npDocs = await np.$$eval('#printLayer .fp-page.ep', els => els.map(e => e.dataset.doc));
+    check(JSON.stringify(npDocs) === '["est","n1","n3"]', `인쇄 층의 견적서·안내장 장이 틀려요: ${JSON.stringify(npDocs)}`);
+    check((await np.locator('#printLayer .fp-page').count()) === npAll, '인쇄 층 장 수가 인쇄 단추 수와 달라요');
+    const npText = await np.locator('#printLayer').textContent();
+    check(npText.includes('서비스 견적서') && npText.includes('시험 고객 안내장') && npText.includes('시험 필수 동의서'), '견적서·안내장 제목이 없어요');
+    check(npText.includes('시험 문구 하나') && npText.includes('시험상사'), '문구 파일 글이 장에 없어요');
+    check(!npText.includes('손님안내장') && !npText.includes('01012345678'), '견적서·안내장에 손님 값이 찍혔어요');
+    const npJunk = await np.$$eval('#printLayer .fp-page', els => els.map(e => {
+      const m = e.textContent.match(/.{0,30}((?<![A-Za-z])(null|undefined|NaN)(?![A-Za-z])|\[object).{0,30}/);
+      return m ? `${e.dataset.doc || '서식지'}: ${m[0]}` : '';
+    }).filter(Boolean));
+    check(!npJunk.length, `견적서·안내장에 이상한 글이 있어요: ${npJunk.join(' / ')}`);
+    check((await np.evaluate(() => window.__gp_csp.length)) === 0, '견적서·안내장 인쇄에서 CSP 위반이 났어요');
+    await np.close();
+    // notice_button: [견적서·안내장] 단추는 위치표 없이 견적서·안내장만 그려요.
+    const nq = await fpOpen();
+    await pickQuote(nq);
+    const nqBtn = nq.locator('section.slip').getByRole('button', { name: '견적서·안내장', exact: true });
+    await nqBtn.click();
+    const nqDlg = nq.locator('dialog.ep-dlg');
+    await nqDlg.locator('.fp-ep input[type=checkbox]').first().waitFor();
+    await nqDlg.getByRole('button', { name: '인쇄 (3장)' }).click();
+    await nq.waitForFunction(() => window.__gp_prints === 1);
+    const nqDocs = await nq.$$eval('#printLayer .fp-page', els => els.map(e => e.dataset.doc));
+    check(JSON.stringify(nqDocs) === '["est","n1","n3"]', `[견적서·안내장] 인쇄 장이 틀려요: ${JSON.stringify(nqDocs)}`);
+    await nq.close();
+    // kit_fail_forms_print: 문구 파일을 못 받으면 한 줄 알림만 보이고 서식지는 그대로 인쇄돼요.
+    const nf = await fpOpen();
+    await nf.route('**/pc/api/notice/kit*', r => r.abort());
+    await pickQuote(nf);
+    await fpBtn(nf).click();
+    const nfDlg = nf.locator('dialog.fp-dlg');
+    await nfDlg.locator('.fp-ep-none').waitFor();
+    await printAll(nf);
+    check((await nf.locator('#printLayer .fp-page.ep').count()) === 0, '문구 파일을 못 받았는데 견적서·안내장이 그려졌어요');
+    check((await nf.locator('#printLayer .fp-page').count()) > 0, '문구 파일을 못 받았을 때 서식지가 인쇄되지 않았어요');
+    await nf.unroute('**/pc/api/notice/kit*');
+    await nf.close();
+    // overflow_asks: 글이 길어 장을 넘치면 묻고, [아니요]면 인쇄하지 않아요(창은 그대로).
+    const longKit = JSON.parse(JSON.stringify(nKit));
+    longKit.v = 't-long';
+    longKit.vals['안내사항'] = Array.from({ length: 12 }, (_, i) => `${i + 1}. ` + '긴 시험 안내 글이에요 '.repeat(45).slice(0, 590));
+    check((await putNotice(longKit)) === 200, '긴 문구 파일을 넣지 못했어요');
+    const no = await fpOpen();
+    await pickQuote(no);
+    await no.locator('section.slip').getByRole('button', { name: '견적서·안내장', exact: true }).click();
+    const noDlg = no.locator('dialog.ep-dlg');
+    await noDlg.locator('.fp-ep input[type=checkbox]').first().waitFor();
+    await noDlg.getByRole('button', { name: /^인쇄 \(\d+장\)$/ }).click();
+    const noAsk = no.locator('dialog.ask[open]', { hasText: '고객 안내장 글이 길어 아래가 잘려요. 그래도 인쇄할까요?' });
+    await noAsk.waitFor();
+    await noAsk.getByRole('button', { name: '아니요' }).click();
+    await no.evaluate(() => new Promise(ok => setTimeout(ok, 300)));
+    check((await no.evaluate(() => window.__gp_prints)) === 0, '넘친다고 [아니요]를 눌렀는데 인쇄했어요');
+    check((await noDlg.count()) === 1, '넘침에 [아니요]를 누르면 창이 그대로여야 해요');
+    await noDlg.getByRole('button', { name: '닫기', exact: true }).click();
+    await no.close();
+    check((await putNotice(nKit)) === 200, '문구 파일을 되돌리지 못했어요');
+    await closeChecked(nk.context, nk.page, '안내장 관리자');
     step = '12-6-2. 판매 ② 목록: detail_closes_on_logout';
     // detail_closes_on_logout: 상세 창이 뜬 채 로그아웃되면 창도 닫혀요(가린 손님 값이 로그인 화면에 남지 않게).
     await myRows.first().locator('button.link').click();

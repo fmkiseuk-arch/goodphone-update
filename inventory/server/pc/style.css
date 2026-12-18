@@ -580,6 +580,166 @@ dialog.fp-dlg input[type="checkbox"] { width: auto; }
 .fp-tip { margin-top: 12px; }
 .fp-msg { margin: 0; }
 
+/* 판매 ③-2 견적서 · 안내장 장(notice-draw.js, 설계 5-4). 서식지 장(.fp-page 960×1390)과 같은 크기이고, 내용은
+   위에서 아래로 흘러요. 장보다 길면 넘침으로 재요(scrollHeight). 통신사 색은 car-<통신사> 클래스의 --cc예요. */
+#printLayer.ep-measure { display: block; position: fixed; left: -20000px; top: 0; visibility: hidden; }
+.ep { --cc: #1d3f8f; --ep-ink: #17233a; --ep-sub: #5b6880; --ep-line: #cbd5e3; --ep-soft: #eef3fa; --ep-red: #cf2e2e;
+  display: flex; flex-direction: column; padding: 30px 38px; color: var(--ep-ink); font-size: 13px; line-height: 1.45;
+  font-family: "Malgun Gothic", "Noto Sans KR", sans-serif; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+.ep.car-SKT { --cc: #e0362c; }
+.ep.car-KT { --cc: #1b3a8c; }
+.ep.car-LGUPLUS { --cc: #c4126b; }
+.ep > * { flex-shrink: 0; }
+.ep h1, .ep h2 { margin: 0; }
+.ep table { margin: 0; background: transparent; font-size: inherit; }
+.ep th, .ep td { border: 0; padding: 2px 0; vertical-align: top; }
+.ep small { font-size: .86em; color: var(--ep-sub); }
+.ep ol, .ep ul { margin: 0; padding-left: 20px; }
+/* 꾸민 글(notice-kit fill): 빨간 굵게 · 굵게 · 형광 · 밑줄 · 작은 줄 · 손으로 쓰는 칸 */
+.ep-l.sm { font-size: .88em; color: var(--ep-sub); padding-left: 10px; }
+.ep-l.nil { height: .7em; }
+.ep-red { color: var(--ep-red); font-weight: 700; }
+.ep-b { font-weight: 700; }
+.ep-mark { background: #fff07a; }
+.ep-u { text-decoration: underline; text-underline-offset: 2px; }
+.ep-blank { display: inline-block; min-width: 56px; height: 1em; border-bottom: 1px solid var(--ep-ink); margin: 0 4px; vertical-align: baseline; }
+.ep-ln { display: inline-block; min-width: 170px; height: 1em; border-bottom: 1px solid var(--ep-ink); margin: 0 6px; }
+.ep-sg { text-align: right; font-weight: 700; margin: 8px 0; }
+/* 견적서 · 카드 발급 안내 머리 띠 */
+.ep-hd { display: flex; justify-content: space-between; align-items: flex-end; gap: 16px; padding: 12px 18px; border-radius: 10px;
+  background: var(--ep-ink); color: #fff; border-left: 10px solid var(--cc); }
+.ep-kick { font-size: 13px; font-weight: 700; color: #c7d3e8; }
+.ep-hd h1 { font-size: 26px; font-weight: 800; letter-spacing: -.01em; }
+.ep-who { display: grid; gap: 2px; text-align: right; font-size: 13px; color: #d9e2f1; }
+.ep-who b { font-size: 17px; color: #fff; }
+.ep-chips { display: flex; flex-wrap: wrap; gap: 6px; margin: 10px 0 8px; }
+.ep-chips span { padding: 3px 12px; border-radius: 99px; background: var(--ep-soft); font-size: 12.5px; font-weight: 700; color: var(--cc); }
+.ep-two { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-bottom: 9px; }
+.ep-box { border: 1px solid var(--ep-line); border-radius: 9px; padding: 9px 13px; margin-bottom: 9px; background: #fff; }
+.ep-two > .ep-box { margin-bottom: 0; }
+.ep-box h2 { font-size: 14px; font-weight: 800; color: var(--ep-ink); padding-bottom: 5px; margin-bottom: 6px; border-bottom: 2px solid var(--ep-soft); }
+.ep-h2r { float: right; font-size: 13px; color: var(--cc); }
+.ep-dev { display: grid; grid-template-columns: 124px 1fr; gap: 12px; }
+.ep-devimg, .ep-noimg { width: 124px; height: 124px; object-fit: contain; }
+.ep-noimg { display: grid; place-items: center; border-radius: 9px; background: var(--ep-soft); color: var(--ep-sub); font-weight: 700; }
+.ep-dn, .ep-pn { font-size: 16px; font-weight: 800; }
+.ep-dm { font-size: 12px; color: var(--ep-sub); margin-bottom: 6px; }
+.ep-pf { font-weight: 800; color: var(--cc); margin-bottom: 6px; }
+.ep-spec th { width: 64px; color: var(--ep-sub); font-weight: 700; font-size: 11.5px; }
+.ep-spec td { font-size: 11.5px; }
+.ep-tip { display: grid; gap: 3px; margin-top: 8px; padding: 8px 10px; border-radius: 8px; background: #fff5e3; border: 1px solid #efd5a0; font-size: 12.5px; }
+.ep-tip > b { color: #8f5400; }
+.ep-tip span { display: inline-block; width: 74px; color: var(--ep-sub); font-weight: 700; }
+.ep-kv th { padding: 3px 0; font-weight: 600; border-bottom: 1px dashed #dde4ee; }
+.ep-kv td { padding: 3px 0; text-align: right; font-weight: 700; border-bottom: 1px dashed #dde4ee; }
+.ep-kv tr.sum th, .ep-kv tr.sum td { border-bottom: 0; border-top: 1px solid var(--ep-line); color: var(--cc); }
+.ep-k2 th { width: 140px; }
+.ep-k2 td { text-align: left; font-weight: 500; }
+.ep-k2 td b { color: var(--cc); }
+.ep-big { display: flex; justify-content: space-between; align-items: baseline; margin-top: 6px; padding: 6px 12px; border-radius: 8px; background: var(--ep-soft); }
+.ep-big span { font-weight: 700; }
+.ep-big b { font-size: 21px; color: var(--cc); }
+.ep-note { margin: 6px 0 0; font-size: 11.5px; color: var(--ep-sub); }
+.ep-bl { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+.ep-bl > div { display: grid; gap: 2px; padding: 8px 14px; border-radius: 8px; background: var(--ep-soft); }
+.ep-bl > div.hi { background: var(--ep-ink); color: #fff; }
+.ep-bl b { font-size: 23px; text-align: right; color: var(--cc); }
+.ep-bl .hi b { color: #fff; }
+.ep-bl em { font-style: normal; font-size: 12px; text-align: right; color: var(--ep-sub); }
+.ep-bl .hi em, .ep-bl .hi small { color: #c7d3e8; }
+.ep-foot { grid-template-columns: 3fr 2fr; }
+.ep-cau ol { display: grid; gap: 2px; font-size: 11px; }
+.ep-rule { min-height: 120px; height: calc(100% - 30px); background: repeating-linear-gradient(#fff 0 27px, #dde4ee 27px 28px); }
+.ep-sign { margin-top: 4px; }
+.ep-agree { font-weight: 700; color: var(--ep-ink); margin-bottom: 6px; }
+/* 고객 안내장 */
+.ep-nh { text-align: center; font-size: 32px; font-weight: 800; margin-bottom: 14px; }
+.ep-nh::after { content: ""; display: block; width: 90px; height: 5px; margin: 8px auto 0; border-radius: 3px; background: var(--cc); }
+.ep-kp { display: grid; grid-template-columns: 128px 1fr; gap: 12px; margin-bottom: 10px; font-size: 15px; }
+.ep-lb { display: block; padding: 6px 0; border-radius: 8px; background: var(--ep-ink); color: #fff; text-align: center; font-weight: 700; font-size: 15px; }
+.ep-lb.sm { display: inline-block; padding: 3px 14px; font-size: 13px; }
+.ep-tb { display: flex; align-items: baseline; gap: 10px; margin: 10px 0 6px; font-size: 15px; font-weight: 800; }
+.ep-tbs { font-size: 12px; font-weight: 400; color: var(--ep-sub); }
+.ep-off { margin-left: auto; font-size: 14px; font-weight: 600; }
+.ep-frame { border: 1.5px solid var(--ep-ink); border-radius: 6px; overflow: hidden; }
+.ep-pt thead th { padding: 5px; background: var(--cc); color: #fff; font-size: 15px; text-align: center; }
+.ep-pt td { border-top: 1px solid var(--ep-ink); vertical-align: middle; }
+.ep-pt td.ep-pl { width: 45%; padding: 0; border-right: 1px solid var(--ep-ink); }
+.ep-pl div { padding: 4px; text-align: center; font-weight: 600; border-bottom: 1px solid var(--ep-line); }
+.ep-pl div:last-child { border-bottom: 0; }
+.ep-pl div.me { background: #ffe2de; color: var(--ep-red); font-weight: 800; }
+.ep-pt td.ep-pc { padding: 10px 14px; }
+.ep-pt tr.on td.ep-pc { background: #f3f7fd; }
+.ep-tg { padding: 3px 12px; border-radius: 8px; background: #fff07a; font-size: 16px; font-weight: 800; }
+.ep-you { margin-left: 8px; padding: 2px 10px; border-radius: 99px; background: var(--cc); color: #fff; font-size: 12px; font-weight: 700; }
+.ep-pc .ep-tx { margin-top: 6px; }
+.ep-guide, .ep-gl { padding: 9px 16px; border-top: 1px solid var(--ep-ink); text-align: center; font-size: 14.5px; }
+.ep-frame > .ep-tx:first-child { border-top: 0; }
+.ep-sm { margin: 6px 0; font-size: 12.5px; color: var(--ep-sub); }
+.ep-adds { display: flex; gap: 12px; align-items: center; padding: 8px 12px; border-color: var(--ep-line); border-radius: 9px; font-size: 14px; }
+.ep-cb { flex: none; padding: 3px 10px; border-radius: 6px; background: var(--cc); color: #fff; font-size: 12px; font-weight: 700; }
+.ep-mine { margin-top: 4px; font-size: 12.5px; color: var(--cc); }
+.ep-wn { margin: 8px 0; text-align: center; font-size: 14px; font-weight: 700; }
+.ep-tips { display: grid; gap: 4px; font-size: 12.5px; }
+.ep-ft { margin: auto -38px -30px; padding: 12px; text-align: center; font-size: 16px; font-weight: 800; color: var(--cc); background: #f3f5f9;
+  border-top: 3px solid var(--cc); }
+/* 필수 동의서 */
+.ep-ah { text-align: center; font-size: 23px; font-weight: 800; padding-bottom: 6px; margin-bottom: 8px; border-bottom: 2px solid var(--ep-ink); }
+.ep-lead { margin-bottom: 6px; text-align: center; font-size: 14px; }
+.ep-q { padding: 8px 4px; border-bottom: 1.5px dotted var(--ep-sub); font-size: 14px; }
+.ep-yn { text-align: right; font-size: 13px; }
+.ep-yn span { margin-left: 16px; }
+.ep-law { display: grid; gap: 2px; margin: 12px 50px 8px; padding: 8px; border: 1px solid var(--ep-ink); border-radius: 6px; text-align: center; font-size: 12.5px; }
+.ep-ok { margin: 6px 0; text-align: center; font-size: 17px; font-weight: 700; }
+.ep-dt { margin: 2px 0 8px; text-align: center; }
+.ep-whot td { padding: 8px 4px; font-size: 13.5px; }
+.ep-in { float: right; }
+/* 카드 안내장 */
+.ep-ch { text-align: center; font-size: 48px; font-weight: 900; color: var(--cc); padding-bottom: 12px; margin-bottom: 14px; border-bottom: 4px dotted #b9c2d0; }
+.ep-ch2 { margin: -30px -38px 14px; padding: 14px; text-align: center; font-size: 38px; font-weight: 900; color: #fff; background: var(--cc); }
+.ep-cn { margin-bottom: 6px; text-align: right; color: var(--cc); }
+.ep-lg { font-size: 16px; line-height: 1.8; }
+.ep-csg { display: grid; gap: 10px; width: 340px; margin: 10px 0 16px; font-size: 15px; }
+.ep-csg .ep-sg { text-align: left; margin: 0; }
+.ep-pa .ep-csg { margin: 10px auto; }
+.ep-cl { align-self: flex-start; margin: 12px 0 8px; padding: 2px 10px; background: var(--ep-ink); color: #fff; font-size: 21px; }
+.ep-cl2 { margin: 14px 0 6px; font-size: 21px; }
+.ep-cu { display: grid; gap: 6px; font-size: 15px; }
+.ep-cbx { display: grid; gap: 12px; margin-top: 18px; padding: 14px; border: 1.5px solid var(--ep-ink); text-align: center; font-size: 17px; }
+.ep-cbx .ep-sg { text-align: center; margin: 0; }
+.ep-cq { margin-bottom: 8px; font-size: 25px; font-weight: 800; line-height: 1.6; }
+.ep-cq2 { margin: 16px 0 8px; text-align: center; font-size: 21px; }
+.ep-cb2 { display: grid; gap: 6px; padding-left: 24px; font-size: 21px; font-weight: 700; }
+.ep-pa .ep-mine { margin: 6px 0 0 24px; font-size: 15px; }
+.ep-co { display: grid; gap: 10px; padding-left: 22px; font-size: 15px; font-weight: 700; }
+.ep-co .ep-l.sm, .ep-cb2 .ep-l.sm { font-weight: 600; }
+/* 카드 발급 안내 */
+.ep-cih { display: flex; align-items: center; gap: 22px; margin: 18px 0 14px; }
+.ep-cimg { width: 240px; height: 152px; object-fit: contain; border: 1px solid var(--ep-line); border-radius: 12px; background: #fff; }
+.ep-cin { font-size: 25px; font-weight: 800; }
+.ep-cid { margin-top: 8px; font-size: 16px; }
+.ep-cig { display: grid; grid-template-columns: 300px 1fr; gap: 22px; padding: 18px; border: 2px solid var(--ep-ink); border-radius: 14px; }
+.ep-ciq { text-align: center; font-size: 14px; font-weight: 700; }
+.ep-qr { display: block; width: 240px; height: 240px; margin: 0 auto 8px; object-fit: contain; }
+.ep-noq { display: grid; place-items: center; height: 240px; border: 1px dashed #a9b3c4; border-radius: 10px; color: var(--ep-sub); }
+.ep-ciq2 { margin-top: 10px; font-size: 12px; }
+.ep-qe { display: block; width: 130px; height: 130px; margin: 0 auto; object-fit: contain; }
+.ep-cit th { width: 120px; padding: 7px 0; color: var(--ep-sub); font-weight: 600; border-bottom: 1px solid #e1e7f0; }
+.ep-cit td { padding: 7px 0; font-size: 15px; border-bottom: 1px solid #e1e7f0; }
+.ep-cit td.big { font-size: 25px; font-weight: 800; }
+.ep-cbt { margin: 20px 0 8px; font-size: 16px; }
+.ep-cist { font-size: 14px; line-height: 1.75; }
+.ep-cbx2 { max-height: 300px; overflow: hidden; padding: 10px 14px; border: 1px solid var(--ep-line); border-radius: 10px; font-size: 12px; line-height: 1.55; white-space: pre-line; }
+.ep-cbx3 { max-height: 170px; }
+/* 인쇄 창의 견적서 · 안내장 체크(서식지 목록 아래) · [견적서 · 안내장] 작은 창 */
+.fp-ep { margin-top: 12px; }
+.fp-ep-h { margin: 0 0 6px; font-size: 14px; font-weight: 700; }
+.fp-ep ul { display: flex; flex-wrap: wrap; gap: 6px 18px; list-style: none; margin: 0; padding: 0; }
+.fp-ep .chk { display: flex; align-items: center; gap: 6px; margin: 0; color: var(--ink); }
+.fp-ep-none { margin: 8px 0 0; }
+dialog.ep-dlg { width: min(560px, 92vw); max-height: 88vh; overflow: auto; }
+dialog.ep-dlg input[type="checkbox"] { width: auto; }
+
 /* 판매 ③ [자료] ⑮ 서식지: 머리 · 장 목록(왼쪽) · 장 확인(오른쪽) · 고칠 것 · 설정 */
 .fv-head { margin: 0 0 8px; font-weight: 600; }
 .fv-tools { flex-wrap: wrap; gap: 8px; margin-bottom: 12px; }

@@ -5,6 +5,9 @@ import { api } from './api.js';
 import { checkKit, listDocs, pickDocs, storeName, agencyForm } from './forms-kit.js';
 import { formVals } from './forms-vals.js';
 import { layout, drawPages, printNow, PRINTING } from './forms-draw.js';
+import { noticeModel } from './notice-vals.js';
+import { drawNotice, overText } from './notice-draw.js';
+import { EP_MSG, loadNotice, noticeDetail, noticeBlock } from './notice-print.js';
 
 export const PRINT_MSG = Object.freeze({
   NO_KIT: '서식지 위치표가 아직 없어요. 관리자가 [자료] → [서식지]에서 넣어 주세요',
@@ -195,11 +198,13 @@ export async function formNow(o) {
 }
 
 /**
- * 인쇄 창(설계 5-5). input = {st, head, base, auto: {age, why}, place_id, carShort, mem}.
+ * 인쇄 창(설계 5-5). input = {st, head, base, auto: {age, why}, place_id, carShort, mem, notice}.
  * mem(앞 인쇄 기억 {docs, age, place_id, storeOn}, 없으면 null)의 서식이 지금 상품 목록에 다 있으면 그때 고른 것으로 열어요
  * (전체 점검 F3-7, [접수]의 formNow와 같은 규칙).
  * base는 formVals에 넣을 값에서 연령·매장(who.store·who.phone)·storeOn·agencyForm을 뺀 것이에요.
- * 인쇄했으면 {docs, age, place_id, storeOn, input(그때 formVals 입력), form(약속 1-7 모양)}, 닫았으면 null.
+ * notice(판매 ③-2 상담 값, notice-vals 입력)가 있으면 서식 목록 아래 견적서·안내장 체크 넷을 보이고 서식지 뒤에 같이 그려요.
+ * 인쇄했으면 {docs, age, place_id, storeOn, input(그때 formVals 입력), form(약속 1-7 모양)}, 닫았으면 null
+ * (견적서·안내장만 인쇄했을 때도 null이에요: 서식지 인쇄 기억은 그대로, 설계 5-5-5).
  */
 export function openPrint(input) {
   return new Promise((resolve) => {
@@ -226,22 +231,26 @@ export function openPrint(input) {
         h('p', { class: bad ? 'notice bad fp-msg' : 'notice fp-msg' }, msg),
         h('div', { class: 'buttons' }, h('button', { type: 'button', on: { click: () => done(null) } }, '닫기')));
     };
+    // 견적서·안내장 문구와 단말 상세는 같이 받되, 못 받아도 서식지 인쇄는 그대로예요(판매 ③-2 설계 5-5).
+    const nkP = input.notice ? loadNotice().catch(() => 'fail') : Promise.resolve(null);
+    const detP = input.notice ? noticeDetail(input.notice) : Promise.resolve(null);
     (async () => {
       let K;
       let conf;
       let checks;
+      let nk;
       try {
         K = await loadKit();
         if (!K) return closeOnly(PRINT_MSG.NO_KIT, false);
-        [conf, checks] = await Promise.all([loadConf(), loadChecks()]);
+        [conf, checks, nk] = await Promise.all([loadConf(), loadChecks(), nkP]);
       } catch (e) {
         return closeOnly(errText(e), true);
       }
       if (answered) return;
-      fill(K, conf, checks);
+      fill(K, conf, checks, nk);
     })();
 
-    function fill(K, conf, checks) {
+    function fill(K, conf, checks, nk) {
       const wired = input.st && input.st.mode === 'w';
       const auto = (input.auto && input.auto.age) || '성인';
       const mem = input.mem;
@@ -255,6 +264,8 @@ export function openPrint(input) {
         for (const row of listDocs(K.kit, stAt(input.st, age, auto)).rows) manual.set(row.key, mem.docs.includes(row.key));
       }
       let made = null;
+      const today = kstDate();
+      const nb = input.notice ? noticeBlock({ ...input.notice, today }, nk, () => redraw()) : null;
 
       const ageSel = h('select', { id: 'fp-age', name: 'fp-age', disabled: wired },
         ['성인', '청소년'].map((a) => h('option', { value: a, selected: a === age }, a)));
@@ -287,7 +298,7 @@ export function openPrint(input) {
           h('label', { class: 'fp-opt', for: 'fp-age' }, '연령', ageSel),
           h('label', { class: 'fp-opt', for: 'fp-store' }, '매장', storeSel),
           h('label', { class: 'fp-opt chk', for: 'fp-store-on' }, onBox, '매장·판매사 찍기')),
-        list, notes,
+        list, notes, ...(nb && nb.el ? [nb.el] : []),
         h('p', { class: 'note fp-tip' }, PRINT_MSG.TIP),
         status,
         h('div', { class: 'buttons' }, closeBtn, printBtn));
@@ -333,6 +344,7 @@ export function openPrint(input) {
         if (!L.rows.length) list.append(h('li', { class: 'fp-doc muted' }, '이 상품에 맞는 서식지가 위치표에 없어요'));
         clear(notes);
         for (const n of L.notes) notes.append(h('p', { class: 'notice fp-note' }, n));
+        total += nb ? nb.count() : 0;
         printBtn.textContent = `인쇄 (${total}장)`;
         printBtn.disabled = busy || total === 0;
       }
@@ -343,22 +355,28 @@ export function openPrint(input) {
         storeSel.disabled = on || !conf.stores.length;
         onBox.disabled = on;
         for (const b of list.querySelectorAll('input[type=checkbox]')) b.disabled = on;
+        if (nb) nb.lock(on);
       }
 
       async function go() {
-        if (busy || !made || !made.form.docs.length) return;
+        if (busy || !made) return;
+        const docs = made.form.docs;
+        const eps = nb ? nb.keys() : [];
+        if (!docs.length && !eps.length) return;
         // 누른 때의 값을 찍어 둬요: 인쇄되는 것도, 돌려주는 기억도 이것이에요.
-        const snap = { docs: made.form.docs, age, place_id: place, storeOn, input: made.vin, form: made.form };
+        const snap = { docs, age, place_id: place, storeOn, input: made.vin, form: made.form };
         const layer = printLayer();
-        drawPages(layer, K.kit, snap.docs, snap.form, { bgs: K.bgs, checks });
+        clear(layer);
         busy = true;
         printBtn.disabled = true;
         closeBtn.disabled = true;
         lockOpts(true);
         status.textContent = PRINT_MSG.WAIT;
-        let res;
+        let res = 'cancelled';
         try {
-          res = await printNow(layer, (n) => askYes(missingBgText(n)));
+          if (docs.length) drawPages(layer, K.kit, docs, snap.form, { bgs: K.bgs, checks });
+          const over = eps.length ? await noticeAfter(layer, eps, snap) : [];
+          if (!over.length || (await askYes(overText(over)))) res = await printNow(layer, (n) => askYes(missingBgText(n)));
         } finally {
           busy = false;
           closeBtn.disabled = false;
@@ -370,7 +388,139 @@ export function openPrint(input) {
           redraw();
           return;
         }
-        done(snap);
+        done(docs.length ? snap : null);
+      }
+
+      /** 서식지 뒤에 견적서·안내장을 그려요(매장·판매사는 서식지와 같은 값, 날짜는 인쇄한 날). → 넘친 장 이름들 */
+      async function noticeAfter(layer, keys, snap) {
+        const det = await detP;
+        const who = snap.input.who || {};
+        const store = { name: who.store || '', phone: who.phone || '', seller: who.seller || '', on: snap.storeOn };
+        return drawNotice(layer, noticeModel({ ...input.notice, today, detail: det, store }, nk.kit, keys)).over;
+      }
+    }
+  });
+}
+
+const NO_CONF = Object.freeze({ stores: [], agencies: {}, here: null });
+
+/**
+ * [견적서·안내장] 창(판매 ③-2 설계 5-5-2): 체크 넷 + 매장 + 매장·판매사 찍기 + 인쇄. 위치표가 없어도 돼요(있으면 매장
+ * 이름 꼴만 빌려요). input = {head, notice(상담 값, notice-vals 입력), place_id, seller}.
+ * 서식지 인쇄 기억은 건드리지 않아요. → 인쇄했으면 'printed', 닫았으면 null
+ */
+export function openNotice(input) {
+  return new Promise((resolve) => {
+    let answered = false;
+    const dlg = h('dialog', { class: 'ep-dlg', 'aria-label': '견적서·안내장' });
+    const body = h('div', { class: 'fp-body' }, h('p', { class: 'muted' }, '안내장 문구를 불러오는 중이에요'));
+    dlg.append(h('h3', { class: 'fp-title' }, '견적서·안내장'), body);
+    const done = (value) => {
+      if (answered) return;
+      answered = true;
+      if (dlg.open) dlg.close();
+      dlg.remove();
+      resolve(value);
+    };
+    let busy = false;
+    dlg.addEventListener('cancel', (ev) => {
+      ev.preventDefault();
+      if (!busy) done(null);
+    });
+    document.body.appendChild(dlg);
+    dlg.showModal();
+    const closeOnly = (msg, bad) => {
+      clear(body).append(
+        h('p', { class: bad ? 'notice bad fp-msg' : 'notice fp-msg' }, msg),
+        h('div', { class: 'buttons' }, h('button', { type: 'button', on: { click: () => done(null) } }, '닫기')));
+    };
+    const detP = noticeDetail(input.notice);
+    (async () => {
+      let nk;
+      let conf;
+      let K;
+      try {
+        [nk, conf, K] = await Promise.all([loadNotice(), loadConf().catch(() => NO_CONF), loadKit().catch(() => null)]);
+      } catch (e) {
+        return closeOnly(errText(e), true);
+      }
+      if (answered) return;
+      if (!nk) return closeOnly(EP_MSG.NONE, false);
+      fill(nk, conf, K);
+    })();
+
+    function fill(nk, conf, K) {
+      const nin = { ...input.notice, today: kstDate() };
+      let place = placeOf(conf, input.place_id);
+      let storeOn = true;
+      const storeSel = h('select', { id: 'ep-store', name: 'ep-store', disabled: !conf.stores.length },
+        conf.stores.length
+          ? conf.stores.map((s) => h('option', { value: String(s.place_id), selected: s.place_id === place }, s.name))
+          : [h('option', { value: '' }, PRINT_MSG.NO_STORE)]);
+      storeSel.addEventListener('change', () => {
+        place = placeNum(storeSel.value);
+      });
+      const onBox = h('input', { id: 'ep-store-on', name: 'ep-store-on', type: 'checkbox', checked: storeOn });
+      onBox.addEventListener('change', () => {
+        storeOn = onBox.checked;
+      });
+      const nb = noticeBlock(nin, nk, () => redraw());
+      const status = h('p', { class: 'note fp-status', role: 'status' });
+      const closeBtn = h('button', { type: 'button', on: { click: () => { if (!busy) done(null); } } }, '닫기');
+      const printBtn = h('button', { type: 'button', class: 'primary', on: { click: go } }, '인쇄');
+      clear(body).append(
+        h('p', { class: 'fp-head' }, input.head || ''),
+        h('div', { class: 'fp-opts' },
+          h('label', { class: 'fp-opt', for: 'ep-store' }, '매장', storeSel),
+          h('label', { class: 'fp-opt chk', for: 'ep-store-on' }, onBox, '매장·판매사 찍기')),
+        nb.el || h('p', { class: 'note fp-ep-none' }, EP_MSG.NOTHING),
+        h('p', { class: 'note fp-tip' }, PRINT_MSG.TIP),
+        status,
+        h('div', { class: 'buttons' }, closeBtn, printBtn));
+      redraw();
+
+      function redraw() {
+        const n = nb.count();
+        printBtn.textContent = `인쇄 (${n}장)`;
+        printBtn.disabled = busy || n === 0;
+      }
+
+      function lock(on) {
+        storeSel.disabled = on || !conf.stores.length;
+        onBox.disabled = on;
+        nb.lock(on);
+      }
+
+      async function go() {
+        const keys = nb.keys();
+        if (busy || !keys.length) return;
+        busy = true;
+        printBtn.disabled = true;
+        closeBtn.disabled = true;
+        lock(true);
+        status.textContent = EP_MSG.WAIT;
+        const layer = printLayer();
+        clear(layer);
+        let res = 'cancelled';
+        try {
+          const det = await detP;
+          const s = conf.stores.find((x) => x.place_id === place) || null;
+          const name = s ? storeName(conf, K ? K.kit.store_fmt : '', place) || s.name || '' : '';
+          const store = { name, phone: s ? s.phone || '' : '', seller: input.seller || '', on: storeOn };
+          const { over } = drawNotice(layer, noticeModel({ ...nin, detail: det, store }, nk.kit, keys));
+          if (!over.length || (await askYes(overText(over)))) res = await printNow(layer, (n) => askYes(missingBgText(n)));
+        } finally {
+          busy = false;
+          closeBtn.disabled = false;
+          lock(false);
+          status.textContent = '';
+        }
+        if (res !== 'printed') {
+          clear(layer);
+          redraw();
+          return;
+        }
+        done('printed');
       }
     }
   });
