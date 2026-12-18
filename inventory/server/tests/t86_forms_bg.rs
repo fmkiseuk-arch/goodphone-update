@@ -352,3 +352,28 @@ fn staff_can_get_bg() {
     assert_eq!(r.status, 401);
     nosniff(&r);
 }
+
+/// 상태가 '받는 중 아님'이면 그때 받은 그림 수도 끝난 뒤의 것이어야 해요(마지막 그림을 받는 사이에 센 수를
+/// 내보내면 화면이 '못 받은 그림'을 잠깐 잘못 보여요).
+#[test]
+fn status_never_idle_with_missing_picture() {
+    let ts = server();
+    let admin = ts.pc_admin();
+    let all = answer_all(&ts);
+    put_kit(&admin);
+    idle(&admin);
+    let (last_path, last_id) = all.last().unwrap();
+    ts.sales_web.delay(&url(last_path), 20);
+    for round in 0..30 {
+        std::fs::remove_file(file(&ts, last_id)).unwrap();
+        let r = ok(&admin.post("/pc/api/forms/bg/fetch", &json!({})));
+        assert_eq!(r["started"], true, "round {round}");
+        loop {
+            let s = ok(&admin.get("/pc/api/forms/status"));
+            if s["bg"]["fetching"] == false {
+                assert_eq!(s["bg"]["have"], 4, "round {round}");
+                break;
+            }
+        }
+    }
+}

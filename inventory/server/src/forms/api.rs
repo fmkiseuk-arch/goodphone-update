@@ -155,6 +155,9 @@ pub async fn status(_: SalesGet, State(st): State<St>) -> ApiResult {
         .await?;
     let kit = row
         .map(|r| json!({"v": r.v, "at": r.at, "by": r.by_name, "docs": r.docs, "pages": r.pages}));
+    // 깃발을 먼저 읽어요: '받는 중 아님'을 본 뒤에 센 수는 미리 받기가 끝난 뒤의 수예요(거꾸로면 마지막 그림을
+    // 받는 사이에 센 수와 '끝남'이 섞여 화면이 못 받은 그림을 잘못 보여요).
+    let fetching = st.forms.fetching.load(SeqCst);
     let now = st.clock.now_ms();
     let (all, have, failed) = bg::counts(&st, &info, now);
     let i2 = std::sync::Arc::clone(&info);
@@ -164,7 +167,7 @@ pub async fn status(_: SalesGet, State(st): State<St>) -> ApiResult {
         .await?;
     Ok(Out(json!({
         "kit": kit,
-        "bg": {"all": all, "have": have, "failed": failed, "fetching": st.forms.fetching.load(SeqCst)},
+        "bg": {"all": all, "have": have, "failed": failed, "fetching": fetching},
         "checks": {"ok": ok, "fix": fix, "todo": todo},
     })))
 }
