@@ -315,7 +315,8 @@ test('stage2_guide_clean: 지어낸 주소만, 긴 숫자·설치 금지 말 없
 
 // 판매 ① 계획 3A Task 10 · 3D Task 1: 상담 파일 셋(계산·글 도우미·입력 칸 표)은 PC(server/pc)가 정본이고
 // 앱(ui/inv)은 같은 바이트 복사본이에요.
-const SHARED = ['sales-calc.js', 'sales-text.js', 'consult-fields.js', 'consult-extra.js'];
+// 판매 ② 계획 C Task 1: 접수 칸 slip-fields.js도 같은 바이트 순수 파일이에요.
+const SHARED = ['sales-calc.js', 'sales-text.js', 'consult-fields.js', 'consult-extra.js', 'slip-fields.js'];
 
 test('sales_calc_copy_matches: 앱 상담 파일 셋이 PC 정본과 같아요', () => {
   for (const f of SHARED) {
