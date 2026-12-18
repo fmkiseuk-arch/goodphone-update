@@ -12,6 +12,7 @@ pub mod disk;
 pub mod door;
 pub mod error;
 pub mod events;
+pub mod forms;
 pub mod http;
 pub mod ids;
 pub mod install;

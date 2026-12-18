@@ -160,3 +160,37 @@ pub const SLIP_LIST_DAYS_MAX: i64 = 31;
 pub const SLIP_LIST_MAX: i64 = 500;
 /// 이름표가 필요한 값(`needed`)을 찾는 접수의 기간(30일, 판매 ② 약속 3장).
 pub const LEDGER_NEEDED_DAYS: i64 = 30;
+
+// ── 판매 ③ 서식지(약속 0-2 · 0-3) ──
+/// 위치표의 서식 수.
+pub const FORMS_DOCS_MAX: usize = 300;
+/// 한 서식의 장 수.
+pub const FORMS_DOC_PAGES_MAX: usize = 20;
+/// 모든 장 수.
+pub const FORMS_PAGES_MAX: usize = 1000;
+/// 한 장의 칸 수.
+pub const FORMS_PAGE_ITEMS_MAX: usize = 300;
+/// 모든 칸 수.
+pub const FORMS_ITEMS_MAX: usize = 20_000;
+/// 규칙 줄 수.
+pub const FORMS_RULES_MAX: usize = 500;
+/// 서식의 `only` 유형 수.
+pub const FORMS_ONLY_MAX: usize = 10;
+/// 위치표 판 `v`의 글자 수.
+pub const FORMS_V_MAX: usize = 40;
+/// 서식 이름 글자 수.
+pub const FORMS_NAME_MAX: usize = 80;
+/// 칸 값·조건 글자 수.
+pub const FORMS_K_MAX: usize = 200;
+/// 칸 색 글자 수.
+pub const FORMS_COL_MAX: usize = 40;
+/// 그림 경로 글자 수.
+pub const FORMS_PATH_MAX: usize = 200;
+/// `store_fmt` 글자 수.
+pub const FORMS_FMT_MAX: usize = 40;
+/// 바탕 그림 한 장의 한도(8MB).
+pub const FORMS_BG_MAX: u64 = 8_388_608;
+/// 바탕 그림 받기 실패를 기억하는 시간(10분).
+pub const FORMS_BG_FAIL_MS: i64 = 600_000;
+/// 미리 받기에서 한 장 받은 뒤 쉬는 시간(1초).
+pub const FORMS_BG_GAP_MS: u64 = 1_000;
