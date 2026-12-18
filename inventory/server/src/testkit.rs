@@ -72,6 +72,12 @@ const PNG_1X1: [u8; 68] = [
     0x00, 0x05, 0x00, 0x01, 0x7a, 0x5e, 0xab, 0x3f, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4e, 0x44,
     0xae, 0x42, 0x60, 0x82,
 ];
+/// `seed forms_demo`의 시험 위치표(지어낸 서식 4개, 그림 경로는 모두 `t/`).
+const FORMS_DEMO_KIT: &str = include_str!("../pc/test/forms-kit.json");
+/// `seed forms_demo`의 매장 전화(지어낸 번호).
+const FORMS_DEMO_PHONE: &str = "02-000-0000";
+/// 서식지 미리 받기를 기다리는 가장 긴 시간.
+const FORMS_WAIT: Duration = Duration::from_secs(30);
 /// `settle_alerts`가 기다리는 가장 긴 시간.
 const SETTLE_MAX: Duration = Duration::from_secs(3);
 /// 뒤의 일이 없을 때 켤 때 문이 열리기를 `startup_gate`보다 더 기다리는 시간.
@@ -397,6 +403,11 @@ impl TestServer {
             ("seed", ["stage2_demo"]) => self.seed_stage2_demo(),
             ("seed", ["sales_demo"]) => self.seed_sales_demo(),
             ("seed", ["slips_demo"]) => self.seed_slips_demo(),
+            ("seed", ["forms_demo"]) => self.seed_forms_demo(),
+            ("forms", ["bg_drop", n]) => {
+                let n: usize = n.parse().map_err(|_| bad_args())?;
+                self.forms_bg_drop(n)
+            }
             ("work", ["today", name, store]) => {
                 self.work_today(name, store);
                 done()
@@ -611,6 +622,80 @@ impl TestServer {
             Ok(None) => Err(format!("sales fetch {run} failed")),
             Err(e) => Err(format!("db {e}")),
         }
+    }
+
+    /// `seed forms_demo`(판매 ③ 계획 B e2e): 제로노트 주소를 `https://zn.example.com`으로 두고, 시험 위치표
+    /// (`pc/test/forms-kit.json`)의 그림 경로마다 지어낸 서식지 바탕(`demo_form_png`)을 가짜 웹에 등록한 뒤 위치표를
+    /// 넣고 미리 받기가 끝날 때까지 기다려요(30초). 모든 매장의 전화 `02-000-0000`, 대리점 `SK|AB`가 있으면 그
+    /// 서식지 이름 `에이비`도 넣어요. 답은 받아 둔 그림 수. 다시 해도 같아요.
+    fn seed_forms_demo(&self) -> Result<String, String> {
+        let info =
+            crate::forms::kit::check(FORMS_DEMO_KIT).map_err(|f| format!("kit {}", f.msg))?;
+        let png = demo_form_png();
+        for path in info.bgs.keys() {
+            let url = format!("{SALES_DEMO_BASE}/{path}");
+            self.sales_web.pass(&url);
+            self.sales_web.answer_bytes(&url, png.to_vec());
+        }
+        let now = self.state.clock.now_ms();
+        self.write(|tx| {
+            crate::sales::store::source_put(tx, SALES_DEMO_BASE, now)?;
+            crate::forms::store::kit_put(tx, FORMS_DEMO_KIT, &info, "관리자", now)
+        })
+        .map_err(|e| format!("db {e}"))?;
+        self.write(|tx| {
+            let stores: Vec<Value> = crate::slip::store::active_places(tx)?
+                .iter()
+                .map(|p| json!({"place_id": p["place_id"], "phone": FORMS_DEMO_PHONE}))
+                .collect();
+            let has_ab = crate::slip::names::agencies(tx)?
+                .get("SK")
+                .is_some_and(|l| l.iter().any(|n| n == "AB"));
+            let mut body = json!({ "stores": stores });
+            if has_ab {
+                body["agencies"] = json!({"SK": [{"name": "AB", "form": "에이비"}]});
+            }
+            crate::forms::store::conf_put(tx, &body, now).map(|_| ())
+        })
+        .map_err(|e| e.code.to_string())?;
+        crate::forms::store::forget(&self.state);
+        self.run(async { crate::forms::bg::start_prefetch(&self.state) });
+        let until = Instant::now() + FORMS_WAIT;
+        while self.state.forms.fetching.load(Ordering::SeqCst) {
+            if Instant::now() > until {
+                return Err("forms prefetch still running".to_string());
+            }
+            thread::sleep(Duration::from_millis(5));
+        }
+        let dir = &self.state.cfg.data_dir;
+        let have = info
+            .ids
+            .iter()
+            .filter(|id| crate::forms::bg::bg_path(dir, id).is_file())
+            .count();
+        Ok(have.to_string())
+    }
+
+    /// `forms bg_drop <n>`: 지금 위치표의 경로 차례 `n`번째 그림을 가짜 웹에서 늘 404로 바꾸고, 받아 둔 파일과
+    /// 실패 기억을 지워요(계획 B '못 받은 그림' e2e). 답은 `ok`.
+    fn forms_bg_drop(&self, n: usize) -> Result<String, String> {
+        let info = self
+            .run(crate::forms::store::loaded(&self.state))
+            .map_err(|e| e.code.to_string())?
+            .ok_or_else(|| "no kit".to_string())?;
+        let (path, id) = info.bgs.iter().nth(n).ok_or_else(bad_args)?;
+        self.sales_web.fail(
+            &format!("{SALES_DEMO_BASE}/{path}"),
+            crate::sales::web::WebErr::Status(404),
+        );
+        let file = crate::forms::bg::bg_path(&self.state.cfg.data_dir, id);
+        match std::fs::remove_file(&file) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(format!("remove {e}")),
+        }
+        self.state.forms.img.forget_fail(id);
+        Ok("ok".to_string())
     }
 
     /// 판매 ② 접수 e2e: 가짜 장부 연결(순번·줄 + 약속 1-3 칸), 대리점 SK|AB·KT|CD·LG|EF, 판매루트 둘, 명단 사본
@@ -1518,6 +1603,79 @@ async fn serve_until_stopped(
 }
 
 /// 기본 세상: 가짜 입구의 사람 넷, 위치 셋과 짝 셋, 거래처 하나, 사무실 이름·입구 주소·공유 키 설정.
+/// e2e 서식지 바탕 그림: 960×1390 2비트 회색 PNG(흰 바탕, 가장자리 6px 회색 테두리). 압축하지 않은 저장
+/// 블록으로 만들어요(새 상자 없이). 한 번 만든 바이트를 다시 써요.
+fn demo_form_png() -> &'static [u8] {
+    static PNG: OnceLock<Vec<u8>> = OnceLock::new();
+    PNG.get_or_init(|| {
+        const W: usize = 960;
+        const H: usize = 1390;
+        const EDGE: usize = 6;
+        let mut raw = Vec::with_capacity((W / 4 + 1) * H);
+        for y in 0..H {
+            raw.push(0);
+            for bx in 0..W / 4 {
+                let mut byte = 0u8;
+                for k in 0..4 {
+                    let x = bx * 4 + k;
+                    let edge = x < EDGE || y < EDGE || x >= W - EDGE || y >= H - EDGE;
+                    byte |= (if edge { 2 } else { 3 }) << (6 - 2 * k);
+                }
+                raw.push(byte);
+            }
+        }
+        let mut z = vec![0x78, 0x01];
+        let mut parts = raw.chunks(65_535).peekable();
+        while let Some(part) = parts.next() {
+            z.push(u8::from(parts.peek().is_none()));
+            let n = part.len() as u16;
+            z.extend_from_slice(&n.to_le_bytes());
+            z.extend_from_slice(&(!n).to_le_bytes());
+            z.extend_from_slice(part);
+        }
+        z.extend_from_slice(&adler32(&raw).to_be_bytes());
+        let mut ihdr = Vec::with_capacity(13);
+        ihdr.extend_from_slice(&(W as u32).to_be_bytes());
+        ihdr.extend_from_slice(&(H as u32).to_be_bytes());
+        ihdr.extend_from_slice(&[2, 0, 0, 0, 0]);
+        let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
+        let end: Vec<u8> = Vec::new();
+        for (kind, data) in [(b"IHDR", &ihdr), (b"IDAT", &z), (b"IEND", &end)] {
+            png.extend_from_slice(&(data.len() as u32).to_be_bytes());
+            let start = png.len();
+            png.extend_from_slice(kind);
+            png.extend_from_slice(data);
+            let crc = crc32(&png[start..]);
+            png.extend_from_slice(&crc.to_be_bytes());
+        }
+        png
+    })
+}
+
+fn crc32(b: &[u8]) -> u32 {
+    let mut c = 0xffff_ffff_u32;
+    for &x in b {
+        c ^= u32::from(x);
+        for _ in 0..8 {
+            c = if c & 1 == 1 {
+                0xedb8_8320 ^ (c >> 1)
+            } else {
+                c >> 1
+            };
+        }
+    }
+    !c
+}
+
+fn adler32(b: &[u8]) -> u32 {
+    let (mut a, mut s) = (1u32, 0u32);
+    for &x in b {
+        a = (a + u32::from(x)) % 65_521;
+        s = (s + a) % 65_521;
+    }
+    (s << 16) | a
+}
+
 fn seed_world(state: &St, door: &FakeDoor) -> Result<(), ApiError> {
     for (name, pin, store) in PEOPLE {
         door.add_person(name, Some(pin), Some(store));

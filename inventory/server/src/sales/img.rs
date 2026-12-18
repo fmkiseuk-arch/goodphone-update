@@ -49,6 +49,11 @@ impl ImgState {
         lock(&self.fail).get(id).is_some_and(|t| now - t < fail_ms)
     }
 
+    /// 그 번호의 실패 기억을 지워요(시험 도구 `forms bg_drop`).
+    pub(crate) fn forget_fail(&self, id: &str) {
+        lock(&self.fail).remove(id);
+    }
+
     pub(crate) fn note_fail(&self, id: &str, now: i64) {
         let mut f = lock(&self.fail);
         f.insert(id.to_string(), now);
