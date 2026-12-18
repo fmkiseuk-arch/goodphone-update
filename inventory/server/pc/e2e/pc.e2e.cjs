@@ -1725,81 +1725,6 @@ async function main() {
     });
     await ip.close();
 
-    step = '12-9. 판매 ③ 서식지 인쇄(직원): print_button_off · print_flow · missing_bg_asks';
-    check((await server.command('seed forms_demo')) === '4', '시험 위치표의 바탕 그림 4장을 미리 받지 못했어요');
-    const fpOpen = async () => {
-      const p = await staff.context.newPage();
-      p.on('pageerror', e => errors.push(`pageerror: ${e.message}`));
-      await p.goto(`${base}/pc/#consult`);
-      await p.evaluate(() => {
-        window.__gp_prints = 0;
-        window.print = () => { window.__gp_prints += 1; };
-      });
-      return p;
-    };
-    const fp1 = await fpOpen();
-    const fpBtn = p => p.locator('section.slip').getByRole('button', { name: '서식지 인쇄' });
-    // print_button_off: 견적이 없으면 꺼져 있고 까닭이 보여요(접수 칸을 펼치지 않아도).
-    await fpBtn(fp1).waitFor();
-    check(await fpBtn(fp1).isDisabled(), '견적이 없는데 [서식지 인쇄]가 켜져 있어요');
-    await fp1.locator('section.slip', { hasText: '단말과 요금제를 먼저 골라 주세요' }).waitFor();
-    // SK 이동 할부 + 보험 하나: 가입신청서(성인은 1장) + 보험 신청서 1장.
-    await pickQuote(fp1);
-    await fp1.locator('#typ').selectOption({ label: '이동' });
-    await fp1.locator('#pay').selectOption('할부');
-    await fp1.locator('#ins').selectOption({ index: 1 });
-    await fp1.locator('#csResult .cs-opt strong').first().waitFor();
-    check(!(await fpBtn(fp1).isDisabled()), '견적이 있는데 [서식지 인쇄]가 꺼져 있어요');
-    await fpBtn(fp1).click();
-    const fpDlg = fp1.locator('dialog.fp-dlg');
-    await fpDlg.locator('.fp-doc').first().waitFor();
-    const fpHead = (await fpDlg.locator('.fp-head').textContent()).trim();
-    check(/^SK · 번호이동 · (공시지원금|선택약정) · 할부 \d+개월 기준으로 골랐어요$/.test(fpHead), `인쇄 창 머리 줄이 달라요: ${fpHead}`);
-    check((await fpDlg.textContent()).includes('인쇄 창에서 배율은 기본(100%), 여백은 없음으로 해 주세요'), '인쇄 배율 안내가 없어요');
-    const fpRow = name => fpDlg.locator('.fp-doc', { hasText: name });
-    check(await fpRow('가입신청서 (시험)').first().locator('input[type=checkbox]').isChecked(), '고른 가입신청서가 체크되어 있지 않아요');
-    check(await fpRow('보험 신청서 (시험)').locator('input[type=checkbox]').isChecked(), '보험을 골랐는데 보험 신청서가 체크되어 있지 않아요');
-    check((await fpRow('가입신청서 (시험)').first().textContent()).includes('확인 전'), '확인하지 않은 장인데 "확인 전"이 없어요');
-    await fpDlg.getByRole('button', { name: '인쇄 (2장)' }).waitFor();
-    // 연령을 청소년으로: 청소년 서식이 고르고, 성인 가입신청서는 '(추가)' 줄(체크 없음).
-    await fpDlg.locator('#fp-age').selectOption('청소년');
-    const fpAdd = fpDlg.locator('.fp-doc', { hasText: '(추가)' });
-    await fpAdd.first().waitFor();
-    check((await fpAdd.first().textContent()).includes('가입신청서 (시험)'), "청소년일 때 '(추가)' 줄이 성인 가입신청서가 아니에요");
-    check(!(await fpAdd.first().locator('input[type=checkbox]').isChecked()), "'(추가)' 줄이 체크되어 있어요");
-    check(await fpRow('청소년 가입신청서 (시험)').locator('input[type=checkbox]').isChecked(), '청소년 서식이 체크되어 있지 않아요');
-    await fpDlg.locator('#fp-age').selectOption('성인');
-    await fpDlg.getByRole('button', { name: '인쇄 (2장)' }).click();
-    await fp1.waitForFunction(() => window.__gp_prints === 1);
-    await fpDlg.waitFor({ state: 'detached' });
-    check((await fp1.locator('#printLayer .fp-page').count()) === 2, '인쇄 층의 장이 2장이 아니에요');
-    const fpBgs = await fp1.$$eval('#printLayer img.fp-bg', els => els.map(e => ({ src: e.getAttribute('src'), w: e.naturalWidth })));
-    check(fpBgs.length === 2 && fpBgs.every(b => b.src.startsWith('/pc/forms/bg/') && b.w > 0), `바탕 그림이 열리지 않았어요: ${JSON.stringify(fpBgs)}`);
-    const fpModel = await fp1.$$eval('#printLayer .fp-page[data-doc="SKT_NEW"] .fp-t', els => els.filter(e => e.style.left === '120px' && e.style.top === '160px').map(e => e.textContent));
-    check(fpModel.length === 1 && fpModel[0].trim() !== '', '가입신청서에 모델 글이 없어요');
-    check((await fp1.evaluate(() => window.__gp_csp.length)) === 0, '서식지 인쇄에서 CSP 위반이 났어요');
-    // missing_bg_asks: 바탕 그림 하나(가입신청서·보험 신청서 첫 장)를 못 받으면 묻고, [아니요]면 인쇄하지 않아요.
-    // 같은 문서는 한 번 연 그림을 다시 쓰니 새 탭에서 봐요.
-    await fp1.close();
-    check((await server.command('forms bg_drop 1')) === 'ok', '바탕 그림 하나를 지우지 못했어요');
-    const fp2 = await fpOpen();
-    await pickQuote(fp2);
-    await fp2.locator('#typ').selectOption({ label: '이동' });
-    await fp2.locator('#pay').selectOption('할부');
-    await fp2.locator('#ins').selectOption({ index: 1 });
-    await fp2.locator('#csResult .cs-opt strong').first().waitFor();
-    await fpBtn(fp2).click();
-    const fpDlg2 = fp2.locator('dialog.fp-dlg');
-    await fpDlg2.getByRole('button', { name: '인쇄 (2장)' }).click();
-    const fpAsk = fp2.locator('dialog.ask', { hasText: '바탕 그림 2장을 못 받아 그 장은 바탕이 비어요. 그래도 인쇄할까요?' });
-    await fpAsk.waitFor({ timeout: 30_000 });
-    await fpAsk.getByRole('button', { name: '아니요' }).click();
-    await fpDlg2.locator('.fp-doc').first().waitFor();
-    check((await fp2.evaluate(() => window.__gp_prints)) === 0, '[아니요]인데 인쇄했어요');
-    await fpDlg2.getByRole('button', { name: '닫기' }).click();
-    await fpDlg2.waitFor({ state: 'detached' });
-    await fp2.close();
-
     step = '12-5. 판매 ② 접수(개통실): office_must_pick_store_and_seller';
     await page.goto(`${base}/pc/#consult`);
     await page.locator('nav.side a.on[data-tab="consult"]').waitFor();
@@ -1896,6 +1821,150 @@ async function main() {
     await adm.page.locator('table.slips tbody tr', { hasText: '손**섯' }).filter({ hasText: '장부에 들어갔어요' }).waitFor();
     check((await adm.page.getByRole('button', { name: '다시 넣기' }).count()) === 0, '다시 넣은 뒤에도 [다시 넣기]가 있어요');
     await closeChecked(adm.context, adm.page, '접수 관리자');
+    step = '12-9. 판매 ③ 서식지 인쇄(직원): print_button_off · print_flow · print_changes_ask · print_memory_cleared · missing_bg_asks';
+    check((await server.command('seed forms_demo')) === '4', '시험 위치표의 바탕 그림 4장을 미리 받지 못했어요');
+    const fpOpen = async () => {
+      const p = await staff.context.newPage();
+      p.on('pageerror', e => errors.push(`pageerror: ${e.message}`));
+      await p.goto(`${base}/pc/#consult`);
+      await p.evaluate(() => {
+        window.__gp_prints = 0;
+        window.print = () => { window.__gp_prints += 1; };
+      });
+      return p;
+    };
+    const fp1 = await fpOpen();
+    const fpBtn = p => p.locator('section.slip').getByRole('button', { name: '서식지 인쇄' });
+    // print_button_off: 견적이 없으면 꺼져 있고 까닭이 보여요(접수 칸을 펼치지 않아도).
+    await fpBtn(fp1).waitFor();
+    check(await fpBtn(fp1).isDisabled(), '견적이 없는데 [서식지 인쇄]가 켜져 있어요');
+    await fp1.locator('section.slip', { hasText: '단말과 요금제를 먼저 골라 주세요' }).waitFor();
+    // SK 이동 할부 + 보험 하나: 가입신청서(성인은 1장) + 보험 신청서 1장.
+    await pickQuote(fp1);
+    await fp1.locator('#typ').selectOption({ label: '이동' });
+    await fp1.locator('#pay').selectOption('할부');
+    await fp1.locator('#ins').selectOption({ index: 1 });
+    await fp1.locator('#csResult .cs-opt strong').first().waitFor();
+    check(!(await fpBtn(fp1).isDisabled()), '견적이 있는데 [서식지 인쇄]가 꺼져 있어요');
+    await fpBtn(fp1).click();
+    const fpDlg = fp1.locator('dialog.fp-dlg');
+    await fpDlg.locator('.fp-doc').first().waitFor();
+    const fpHead = (await fpDlg.locator('.fp-head').textContent()).trim();
+    check(/^SK · 번호이동 · (공시지원금|선택약정) · 할부 \d+개월 기준으로 골랐어요$/.test(fpHead), `인쇄 창 머리 줄이 달라요: ${fpHead}`);
+    check((await fpDlg.textContent()).includes('인쇄 창에서 배율은 기본(100%), 여백은 없음으로 해 주세요'), '인쇄 배율 안내가 없어요');
+    const fpRow = name => fpDlg.locator('.fp-doc', { hasText: name });
+    check(await fpRow('가입신청서 (시험)').first().locator('input[type=checkbox]').isChecked(), '고른 가입신청서가 체크되어 있지 않아요');
+    check(await fpRow('보험 신청서 (시험)').locator('input[type=checkbox]').isChecked(), '보험을 골랐는데 보험 신청서가 체크되어 있지 않아요');
+    check((await fpRow('가입신청서 (시험)').first().textContent()).includes('확인 전'), '확인하지 않은 장인데 "확인 전"이 없어요');
+    await fpDlg.getByRole('button', { name: '인쇄 (2장)' }).waitFor();
+    // 연령을 청소년으로: 청소년 서식이 고르고, 성인 가입신청서는 '(추가)' 줄(체크 없음).
+    await fpDlg.locator('#fp-age').selectOption('청소년');
+    const fpAdd = fpDlg.locator('.fp-doc', { hasText: '(추가)' });
+    await fpAdd.first().waitFor();
+    check((await fpAdd.first().textContent()).includes('가입신청서 (시험)'), "청소년일 때 '(추가)' 줄이 성인 가입신청서가 아니에요");
+    check(!(await fpAdd.first().locator('input[type=checkbox]').isChecked()), "'(추가)' 줄이 체크되어 있어요");
+    check(await fpRow('청소년 가입신청서 (시험)').locator('input[type=checkbox]').isChecked(), '청소년 서식이 체크되어 있지 않아요');
+    await fpDlg.locator('#fp-age').selectOption('성인');
+    await fpDlg.getByRole('button', { name: '인쇄 (2장)' }).click();
+    await fp1.waitForFunction(() => window.__gp_prints === 1);
+    await fpDlg.waitFor({ state: 'detached' });
+    check((await fp1.locator('#printLayer .fp-page').count()) === 2, '인쇄 층의 장이 2장이 아니에요');
+    const fpBgs = await fp1.$$eval('#printLayer img.fp-bg', els => els.map(e => ({ src: e.getAttribute('src'), w: e.naturalWidth })));
+    check(fpBgs.length === 2 && fpBgs.every(b => b.src.startsWith('/pc/forms/bg/') && b.w > 0), `바탕 그림이 열리지 않았어요: ${JSON.stringify(fpBgs)}`);
+    const fpModel = await fp1.$$eval('#printLayer .fp-page[data-doc="SKT_NEW"] .fp-t', els => els.filter(e => e.style.left === '120px' && e.style.top === '160px').map(e => e.textContent));
+    check(fpModel.length === 1 && fpModel[0].trim() !== '', '가입신청서에 모델 글이 없어요');
+    check((await fp1.evaluate(() => window.__gp_csp.length)) === 0, '서식지 인쇄에서 CSP 위반이 났어요');
+    // print_changes_ask: 인쇄 뒤 요금제를 바꾸면 [접수] 때 바뀐 이름을 묻고, 인쇄 때 빈칸이던 대리점은 묻지 않아요.
+    const fpToday = await fp1.evaluate(() => new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Seoul', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date()));
+    const planNow = await fp1.locator('#plan').inputValue();
+    const planNew = (await fp1.locator('#plan option').evaluateAll(os => os.map(o => o.value))).find(v => v && v !== planNow);
+    check(!!planNew, '바꿀 다른 요금제가 없어요');
+    await fp1.locator('#plan').selectOption(planNew);
+    await fp1.locator('#csResult .cs-opt strong').first().waitFor();
+    const fpSlip = fp1.locator('section.slip');
+    const fpGo = fpSlip.getByRole('button', { name: '접수', exact: true });
+    await fpGo.click();
+    await fp1.locator('#slip-cust-name').fill('손님서식');
+    await fp1.locator('#slip-cust-phone').fill('01066667777');
+    await fp1.locator('#slip-cust-rrn').fill('8805051000000');
+    await fp1.locator('#slip-deal-agency').selectOption('AB');
+    await fp1.locator('#slip-deal-prev_car').selectOption('KT');
+    await fpSlip.getByRole('button', { name: '일련번호는 개통실이 채워요' }).click();
+    await fpGo.click();
+    const fpDiff = fp1.locator('dialog.ask', { hasText: '인쇄한 서식지와 달라요' });
+    await fpDiff.waitFor();
+    const fpDiffText = await fpDiff.locator('.ask-title').textContent();
+    check(fpDiffText.includes('요금제') && fpDiffText.includes('월 요금'), `바뀐 이름에 요금제·월 요금이 없어요: ${fpDiffText}`);
+    check(!fpDiffText.includes('대리점'), `인쇄 때 빈칸이던 대리점을 바뀜으로 물었어요: ${fpDiffText}`);
+    await fpDiff.getByRole('button', { name: '그대로 접수' }).click();
+    const fpSum = fpSlip.locator('.slip-sum');
+    await fpSum.waitFor();
+    check((await fpSum.textContent()).includes('인쇄 값 함께 보냄'), '확인 한 장에 서식지 줄이 없어요');
+    await fpSum.getByRole('button', { name: '접수 확정' }).click();
+    const fpDone = fpSlip.locator('.slip-done');
+    await fpDone.waitFor();
+    const fpNo = ((await fpDone.textContent()).match(/\d{6}-\d{4}/) || [])[0];
+    check(!!fpNo, '접수됨에 접수번호가 없어요');
+    // 서버에 붙은 인쇄 값: 바꾼 요금제 · 인쇄한 날 · 인쇄한 서식 · 손님 열쇠 없음.
+    const fpGot = await fp1.evaluate(async no => {
+      const r = await fetch(`/pc/api/slips/${no}/form`, { credentials: 'same-origin' });
+      return { status: r.status, body: await r.json() };
+    }, fpNo);
+    check(fpGot.status === 200, `접수의 인쇄 값을 받지 못했어요: ${fpGot.status}`);
+    const fpF = fpGot.body.form;
+    check(String(fpF.vals.plan).includes(planNew), `접수의 인쇄 값 요금제가 바꾼 것이 아니에요: ${fpF.vals.plan}`);
+    check(fpF.date === fpToday, `접수의 인쇄 날이 인쇄한 날이 아니에요: ${fpF.date}`);
+    check(JSON.stringify(fpF.docs) === JSON.stringify(['SKT_NEW', 'SKT_INS']) && fpF.age === '성인' && fpF.store_on === true, `접수의 인쇄 값 서식·연령이 달라요: ${JSON.stringify([fpF.docs, fpF.age, fpF.store_on])}`);
+    const fpKeys = Object.keys(fpF.vals).concat(Object.keys(fpF.n));
+    check(!fpKeys.some(k => /^(name|phone|rrn|addr|cust|agent)/i.test(k)), `인쇄 값에 손님 열쇠가 있어요: ${fpKeys.join(',')}`);
+    check(!JSON.stringify(fpF).includes('손님서식') && !JSON.stringify(fpF).includes('66667777'), '인쇄 값에 손님 값이 들어갔어요');
+    // print_memory_cleared: 접수가 되면 인쇄 기억도 지워져요 → 다음 상품은 (요금제가 인쇄 때와 달라도) 묻지 않아요.
+    await fpDone.getByRole('button', { name: '같은 손님으로 다음 상품' }).click();
+    await fp1.locator('dialog.ask button', { hasText: '이어서 세컨 상담' }).click();
+    await fp1.waitForFunction(() => document.getElementById('sk').value === 's');
+    const fpDevq = fp1.locator('#devq');
+    await fpDevq.click();
+    await fpDevq.fill('');
+    await fpDevq.pressSequentially('시험');
+    await fp1.locator('.cs-list .cs-list-item').first().click();
+    const fpPlanS = (await fp1.locator('#plan option').evaluateAll(os => os.map(o => o.value).filter(Boolean)))[0];
+    await fp1.locator('#plan').selectOption(fpPlanS);
+    await fp1.waitForFunction(() => {
+      const b = [...document.querySelectorAll('section.slip button')].find(x => x.textContent === '서식지 인쇄');
+      return !!b && !b.disabled;
+    });
+    await fp1.locator('#slip-deal-agency').selectOption('AB');
+    if (await fp1.locator('#slip-deal-prev_car').count()) await fp1.locator('#slip-deal-prev_car').selectOption('KT');
+    await fpSlip.getByRole('button', { name: '일련번호는 개통실이 채워요' }).click();
+    await fpGo.click();
+    // 확인 한 장·막힌 글·묻는 창 중 먼저 뜨는 것을 봐요(실패하면 무엇이 떴는지 알려 줘요).
+    await fp1.waitForFunction(() => !!document.querySelector('section.slip .slip-sum, section.slip .slip-err, dialog.ask[open]'), null, { timeout: 30000 });
+    const fpErr = await fpSlip.locator('.slip-err').count() ? await fpSlip.locator('.slip-err').textContent() : '';
+    check((await fp1.locator('dialog.ask').count()) === 0, '접수한 뒤 다음 상품인데 앞 인쇄 기억으로 물었어요');
+    check(!fpErr, `다음 상품 접수가 막혔어요: ${fpErr}`);
+    await fpSlip.locator('.slip-sum').waitFor();
+    // missing_bg_asks: 바탕 그림 하나(가입신청서·보험 신청서 첫 장)를 못 받으면 묻고, [아니요]면 인쇄하지 않아요.
+    // 같은 문서는 한 번 연 그림을 다시 쓰니 새 탭에서 봐요.
+    await fp1.close();
+    check((await server.command('forms bg_drop 1')) === 'ok', '바탕 그림 하나를 지우지 못했어요');
+    const fp2 = await fpOpen();
+    await pickQuote(fp2);
+    await fp2.locator('#typ').selectOption({ label: '이동' });
+    await fp2.locator('#pay').selectOption('할부');
+    await fp2.locator('#ins').selectOption({ index: 1 });
+    await fp2.locator('#csResult .cs-opt strong').first().waitFor();
+    await fpBtn(fp2).click();
+    const fpDlg2 = fp2.locator('dialog.fp-dlg');
+    await fpDlg2.getByRole('button', { name: '인쇄 (2장)' }).click();
+    const fpAsk = fp2.locator('dialog.ask', { hasText: '바탕 그림 2장을 못 받아 그 장은 바탕이 비어요. 그래도 인쇄할까요?' });
+    await fpAsk.waitFor({ timeout: 30_000 });
+    await fpAsk.getByRole('button', { name: '아니요' }).click();
+    await fpDlg2.locator('.fp-doc').first().waitFor();
+    check((await fp2.evaluate(() => window.__gp_prints)) === 0, '[아니요]인데 인쇄했어요');
+    await fpDlg2.getByRole('button', { name: '닫기' }).click();
+    await fpDlg2.waitFor({ state: 'detached' });
+    await fp2.close();
+    step = '12-6-2. 판매 ② 목록: detail_closes_on_logout';
     // detail_closes_on_logout: 상세 창이 뜬 채 로그아웃되면 창도 닫혀요(가린 손님 값이 로그인 화면에 남지 않게).
     await myRows.first().locator('button.link').click();
     await det.waitFor();
@@ -2041,8 +2110,11 @@ async function main() {
     await server.stop();
     return 0;
   } catch (e) {
-    const why = e instanceof StepError ? e.message : String((e && e.message) || e).split('\n')[0];
-    console.log(`실패: ${step} — ${why}`);
+    const full = String((e && e.message) || e);
+    const why = e instanceof StepError ? e.message : full.split('\n')[0];
+    // 기다리다 멈춘 것이면 무엇을 기다렸는지도 한 줄(Playwright 호출 기록의 'waiting for …').
+    const at = e instanceof StepError ? '' : (full.split('\n').find(l => /waiting for /.test(l)) || '').trim();
+    console.log(`실패: ${step} — ${why}${at ? ` · ${at}` : ''}`);
     if (browser) await browser.close().catch(() => {});
     await server.stop();
     return 1;

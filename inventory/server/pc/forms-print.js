@@ -2,7 +2,7 @@
 // window.print()로 인쇄해요(새 창 없음). DOM은 h와 CSSOM으로만 만들어요. 손님 값은 받지도 찍지도 않아요.
 import { h, clear, askYes } from './dom.js';
 import { api } from './api.js';
-import { checkKit, listDocs, storeName, agencyForm } from './forms-kit.js';
+import { checkKit, listDocs, pickDocs, storeName, agencyForm } from './forms-kit.js';
 import { formVals } from './forms-vals.js';
 import { layout, drawPages, printNow } from './forms-draw.js';
 
@@ -103,6 +103,62 @@ function printLayer() {
 /** 숫자 위치 번호(없으면 null). */
 const placeNum = (v) => (v === '' || v == null || !Number.isFinite(Number(v)) ? null : Number(v));
 
+/** 매장 기본값: 바라는 위치 → 설정의 here → 첫 매장(설정에 있는 것만). 없으면 null. */
+function placeOf(conf, want) {
+  const known = (id) => conf.stores.some((s) => s.place_id === id);
+  const id = [placeNum(want), conf.here, conf.stores.length ? conf.stores[0].place_id : null].find((x) => x != null && known(x));
+  return id === undefined ? null : id;
+}
+
+/** 연령을 넣은 고르기 상태(유선은 연령을 보지 않아요). */
+function stAt(st, age, auto) {
+  const wired = !!st && st.mode === 'w';
+  return { ...st, youth: !wired && age === '청소년', ageAuto: !wired && age === auto ? auto : '' };
+}
+
+/**
+ * 고른 값으로 formVals 입력과 form(약속 1-7)을 만들어요. o = {base, age, place, storeOn, docs, date, carShort}.
+ * 날짜는 o.date(처음 인쇄한 날) → base.date(오늘) 차례이고, 찍는 날짜 칸과 form.date가 같은 날이에요(설계 5-7).
+ */
+export function buildForm(K, conf, o) {
+  const base = o.base || {};
+  const store = conf.stores.find((s) => s.place_id === o.place) || null;
+  const vin = {
+    ...base,
+    date: o.date || base.date || kstDate(),
+    age: o.age,
+    storeOn: o.storeOn,
+    who: { ...(base.who || {}), store: storeName(conf, K.kit.store_fmt, o.place), phone: store ? store.phone || '' : '' },
+    agencyForm: agencyForm(conf, o.carShort || '', (base.deal && base.deal.agency) || ''),
+  };
+  const r = formVals(vin);
+  const form = {
+    kit_v: K.v, docs: o.docs, age: o.age, store_on: o.storeOn, date: vin.date,
+    vals: r.vals, c: r.c, n: r.n, card_info: r.card_info,
+  };
+  return { vin, form };
+}
+
+/**
+ * [접수] 때 지금 값의 인쇄 값(판매 ③ 설계 5-6·5-7). o = {st, base, auto, age, place_id, storeOn, docs, date, carShort}:
+ * 연령·매장·찍기·서식·날은 인쇄 기억이 있으면 그것, 없으면 자동 연령 · 기본 매장 · 찍기 · 규칙으로 고른 서식 · 오늘.
+ * 위치표가 없거나 고를 서식이 없으면 null. → {input(formVals 입력), form}
+ */
+export async function formNow(o) {
+  const K = await loadKit();
+  if (!K) return null;
+  const conf = await loadConf();
+  const wired = !!o.st && o.st.mode === 'w';
+  const auto = o.auto || '성인';
+  const age = wired ? '성인' : o.age || auto;
+  const docs = Array.isArray(o.docs) && o.docs.length ? o.docs : pickDocs(K.kit, stAt(o.st, age, auto));
+  if (!docs.length) return null;
+  const b = buildForm(K, conf, {
+    base: o.base, age, place: placeOf(conf, o.place_id), storeOn: o.storeOn !== false, docs, date: o.date, carShort: o.carShort,
+  });
+  return { input: b.vin, form: b.form };
+}
+
 /**
  * 인쇄 창(설계 5-5). input = {st, head, base, auto: {age, why}, place_id, carShort}.
  * base는 formVals에 넣을 값에서 연령·매장(who.store·who.phone)·storeOn·agencyForm을 뺀 것이에요.
@@ -152,10 +208,7 @@ export function openPrint(input) {
       const wired = input.st && input.st.mode === 'w';
       const auto = (input.auto && input.auto.age) || '성인';
       let age = wired ? '성인' : auto;
-      const known = (id) => conf.stores.some((s) => s.place_id === id);
-      let place = [placeNum(input.place_id), conf.here, conf.stores.length ? conf.stores[0].place_id : null]
-        .find((id) => id != null && known(id));
-      if (place === undefined) place = null;
+      let place = placeOf(conf, input.place_id);
       let storeOn = true;
       const manual = new Map();
       let made = null;
@@ -197,24 +250,10 @@ export function openPrint(input) {
         h('div', { class: 'buttons' }, closeBtn, printBtn));
       redraw();
 
-      /** 지금 고른 값으로 formVals 입력과 form을 만들어요. */
+      /** 지금 고른 값으로 고르기 상태 · formVals 입력 · form을 만들어요. */
       function build(keys) {
-        const st = { ...input.st, youth: !wired && age === '청소년', ageAuto: !wired && age === auto ? auto : '' };
-        const store = conf.stores.find((s) => s.place_id === place) || null;
-        const base = input.base || {};
-        const vin = {
-          ...base,
-          age,
-          storeOn,
-          who: { ...(base.who || {}), store: storeName(conf, K.kit.store_fmt, place), phone: store ? store.phone || '' : '' },
-          agencyForm: agencyForm(conf, input.carShort || '', (base.deal && base.deal.agency) || ''),
-        };
-        const r = formVals(vin);
-        const form = {
-          kit_v: K.v, docs: keys, age, store_on: storeOn, date: vin.date || kstDate(),
-          vals: r.vals, c: r.c, n: r.n, card_info: r.card_info,
-        };
-        return { st, vin, form };
+        const b = buildForm(K, conf, { base: input.base, age, place, storeOn, docs: keys, carShort: input.carShort });
+        return { st: stAt(input.st, age, auto), vin: b.vin, form: b.form };
       }
 
       function redraw() {

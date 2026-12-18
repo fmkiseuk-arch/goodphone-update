@@ -5,9 +5,9 @@
 import { h, clear, askYes, askChoice } from './dom.js';
 import { api } from './api.js';
 import * as F from './slip-fields.js';
-import { openPrint, kstDate, kstTime } from './forms-print.js';
+import { openPrint, formNow, kstDate, kstTime } from './forms-print.js';
 import { fingerprint, stOf, printHead } from './forms-vals.js';
-import { ageOf } from './forms-kit.js';
+import { ageOf, diffPrint } from './forms-kit.js';
 
 const IDLE_MS = 30 * 60_000;
 const TICK_MS = 60_000;
@@ -20,6 +20,7 @@ const MOBILE_ONLY = ['deal.serial', 'deal.serial_later', 'deal.usim_only', 'deal
 const MONEY = ['cash_in', 'transfer', 'extra_in'];
 const FORM_NO_QUOTE = '단말과 요금제를 먼저 골라 주세요';
 const FORM_ETC = '기타는 서식지가 없어요';
+const FORM_SUM = ['서식지', '인쇄 값 함께 보냄'];
 
 const blankCust = () => ({
   kind: '개인', name: '', phone: '', rrn: '', agent: '', agent_rel: '', agent_phone: '', agent_rrn: '', addr: '',
@@ -396,6 +397,16 @@ async function printForms() {
   const fi = formsOf();
   if (!cur || !fi || fi.etc || SL.busy) return;
   const gen = SL.gen;
+  const p = printBase(fi);
+  const r = await openPrint({
+    st: p.st, head: printHead(fi), base: p.base, auto: { age: p.auto, why: '' }, place_id: p.place_id, carShort: p.carShort,
+  });
+  if (!r || gen !== SL.gen) return;
+  PR = { fp: fingerprint(r.input), date: PR.date || p.today, docs: r.docs, age: r.age, place_id: r.place_id, storeOn: r.storeOn };
+}
+
+/** 인쇄 값의 바탕: 지금 견적 + 접수 칸의 대리점·일련번호·유심 + 판매사. 손님 값은 연령 고르기(auto)에만 써요. */
+function printBase(fi) {
   const sale = cur.getSale();
   const today = kstDate();
   const auto = fi.mode === 'w' ? '성인' : ageOf(SL.cust.kind, SL.cust.rrn, today);
@@ -408,16 +419,33 @@ async function printForms() {
     date: today,
     time: kstTime(),
   };
-  const r = await openPrint({
-    st: stOf(fi, auto, auto), head: printHead(fi), base, auto: { age: auto, why: '' },
+  return {
+    base, auto, today, st: stOf(fi, auto, auto),
     place_id: office() ? SL.as.place_id : null, carShort: sale ? F.carShort(sale) : '',
-  });
-  if (!r || gen !== SL.gen) return;
-  PR = { fp: fingerprint(r.input), date: PR.date || today, docs: r.docs, age: r.age, place_id: r.place_id, storeOn: r.storeOn };
+  };
+}
+
+/**
+ * [접수] 때 붙일 인쇄 값(약속 1-7). 인쇄 기억이 있으면 그때 서식·연령·매장·찍기·첫 인쇄 날로, 없으면 기본값으로.
+ * 위치표가 없거나 서버에 닿지 않으면 null(인쇄 값 없이 접수해요). → {input, form}
+ */
+async function formFor() {
+  const fi = formsOf();
+  if (!cur || !fi || fi.etc) return null;
+  const p = printBase(fi);
+  try {
+    return await formNow({
+      st: p.st, base: p.base, auto: p.auto, age: PR.age, place_id: PR.place_id != null ? PR.place_id : p.place_id,
+      storeOn: PR.storeOn, docs: PR.docs, date: PR.date || p.today, carShort: p.carShort,
+    });
+  } catch {
+    return null;
+  }
 }
 
 function sumBox() {
   const rows = F.summary(SL.body);
+  if (SL.body.form) rows.push(FORM_SUM);
   if (SL.body.as) {
     const place = ((SL.lists && SL.lists.as && SL.lists.as.places) || []).find(p => p.place_id === SL.body.as.place_id);
     rows.unshift(['매장', place ? place.name : ''], ['판매자', SL.body.as.seller]);
@@ -467,8 +495,11 @@ function fault(fid, msg) {
 }
 
 /** [접수]: 목록 → 견적 → 금액 칸 → 검사(약속 6-1 check, 서버와 같은 글) → 확인 한 장. */
+/** [접수]가 인쇄 값을 만드는 중(두 번 눌러도 한 번만). */
+let checking = false;
+
 async function submit() {
-  if (SL.busy) return;
+  if (SL.busy || checking) return;
   SL.err = '';
   if (!SL.lists) {
     await loadLists();
@@ -486,6 +517,26 @@ async function submit() {
   const body = bodyOf(sale);
   const bad = F.check(body);
   if (bad) return fault(bad.field, bad.msg);
+  // 판매 ③ 설계 5-6: 인쇄한 값과 지금 값이 다르면 묻고(인쇄 때 빈칸이 채워진 것은 빼요), 인쇄 값을 붙여요.
+  const gen = SL.gen;
+  checking = true;
+  let fm;
+  try {
+    fm = await formFor();
+  } finally {
+    checking = false;
+  }
+  if (gen !== SL.gen || SL.busy) return;
+  if (PR.fp && fm) {
+    const diff = diffPrint(PR.fp, fingerprint(fm.input));
+    if (diff.length) {
+      const pick = await askChoice(`인쇄한 서식지와 달라요: ${diff.join(' · ')}`, [['again', '서식지 다시 인쇄'], ['keep', '그대로 접수']]);
+      if (gen !== SL.gen) return;
+      if (pick === 'again') return printForms();
+      if (pick !== 'keep') return;
+    }
+  }
+  if (fm) body.form = fm.form;
   SL.body = body;
   SL.stage = 'sum';
   renderAct();
