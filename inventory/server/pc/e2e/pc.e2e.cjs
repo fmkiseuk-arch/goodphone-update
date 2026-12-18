@@ -1990,6 +1990,58 @@ async function main() {
     check(ofPlan.length === 1 && ofPlan[0].includes(planNew), `개통실 다시 인쇄의 요금제가 접수 때 값이 아니에요: ${JSON.stringify(ofPlan)}`);
     await ofDet.getByRole('button', { name: '닫기' }).click();
     await ofDet.waitFor({ state: 'detached' });
+    step = '12-11. 판매 ③ [자료] 서식지(개통실): forms_head · check_page_ok · fix_list_line · test_print_one_page';
+    // 개통실 [자료] ⑮: 머리 한 줄 → 장 하나 열기(미리 보기 1장) → 옮기기 → [맞음] → 확인 수가 늘어요.
+    await page.goto(`${base}/pc/#salesdata`);
+    const fv = page.locator('#sdForms');
+    const fvHead = fv.locator('.fv-head');
+    await fvHead.waitFor();
+    const fvHead0 = await fvHead.textContent();
+    check(fvHead0.includes('위치표 t-1 · 서식 4 · 장 5 · 확인 0/5장') && fvHead0.includes('바탕 그림 4/4장 받아 둠'),
+      `[자료] 서식지 머리 글이 틀려요: ${fvHead0}`);
+    check((await fv.getByRole('button', { name: '위치표 파일 넣기' }).count()) === 0, '개통실에 [위치표 파일 넣기]가 있어요');
+    check((await fv.locator('.fv-conf').count()) === 0, '개통실에 서식지 설정이 있어요');
+    await fv.locator('button.fv-pg[data-doc="SKT_NEW"][data-page="0"]').click();
+    await fv.locator('.fv-prev .fp-page').first().waitFor();
+    check((await fv.locator('.fv-prev .fp-page').count()) === 1, '장 미리 보기가 1장이 아니에요');
+    for (let i = 0; i < 3; i += 1) await fv.getByRole('button', { name: '오른쪽으로', exact: true }).click();
+    await fv.getByRole('button', { name: '아래로', exact: true }).click({ modifiers: ['Shift'] });
+    const fvShift = fv.locator('.fv-shift');
+    check((await fvShift.textContent()) === '오른쪽 3 · 아래 5 · 옮긴 양을 아직 저장하지 않았어요', `옮긴 양 글이 틀려요: ${await fvShift.textContent()}`);
+    // 화살표 키도 옮겨요(미리 보기에 초점).
+    await fv.locator('.fv-prevbox').focus();
+    await page.keyboard.press('ArrowLeft');
+    await page.keyboard.press('ArrowRight');
+    check((await fvShift.textContent()).startsWith('오른쪽 3 · 아래 5'), `화살표 키 뒤 옮긴 양이 틀려요: ${await fvShift.textContent()}`);
+    await fv.getByRole('button', { name: '맞음', exact: true }).click();
+    await fv.locator('.fv-head', { hasText: '확인 1/5장' }).waitFor();
+    check((await fvShift.textContent()) === '오른쪽 3 · 아래 5', `저장한 뒤 옮긴 양 글이 틀려요: ${await fvShift.textContent()}`);
+    check((await fv.locator('button.fv-pg[data-doc="SKT_NEW"][data-page="0"]').textContent()) === '1장 · 맞음', '저장한 장이 맞음으로 보이지 않아요');
+    // [이 장 시험 인쇄]: 인쇄 층에 그 장 하나.
+    await page.evaluate(() => {
+      window.__gp_prints = 0;
+      window.print = () => { window.__gp_prints += 1; };
+    });
+    await fv.getByRole('button', { name: '이 장 시험 인쇄', exact: true }).click();
+    await page.waitForFunction(() => window.__gp_prints === 1);
+    check((await page.locator('#printLayer .fp-page').count()) === 1, '시험 인쇄가 1장이 아니에요');
+    // fix_list_line: 다른 장에 메모 + [고칠 것] → '고칠 것' 목록 한 줄.
+    await fv.locator('button.fv-pg[data-doc="SKT_INS"][data-page="0"]').click();
+    await fv.locator('#fv-memo').fill('시험 메모');
+    await fv.getByRole('button', { name: '고칠 것', exact: true }).click();
+    await fv.locator('.fv-fixlist li').first().waitFor();
+    const fvFix = await fv.locator('.fv-fixlist li').allTextContents();
+    check(fvFix.length === 1 && fvFix[0] === '보험 신청서 (시험) 1장 · 시험 메모 · 옮기지 않음', `고칠 것 목록이 틀려요: ${JSON.stringify(fvFix)}`);
+    check((await fvHead.textContent()).includes('확인 1/5장'), '고칠 것인데 확인 수가 늘었어요');
+    check((await page.evaluate(() => window.__gp_csp.length)) === 0, '[자료] 서식지에서 CSP 위반이 났어요');
+    // 좁은 창(390px)에서도 가로로 밀리지 않아요.
+    const fvWide = [];
+    const fvJunk = [];
+    const fvSize = page.viewportSize();
+    await page.setViewportSize({ width: 390, height: 844 });
+    await narrowCheck(page, 'forms', fvWide, fvJunk);
+    await page.setViewportSize(fvSize);
+    check(fvWide.length === 0 && fvJunk.length === 0, `390px [자료] 서식지: 밀림 ${fvWide.join(', ') || '없음'} · 이상한 글 ${fvJunk.join(', ') || '없음'}`);
     step = '12-9. 판매 ③ 서식지 인쇄(직원): missing_bg_asks';
     // missing_bg_asks: 바탕 그림 하나(가입신청서·보험 신청서 첫 장)를 못 받으면 묻고, [아니요]면 인쇄하지 않아요.
     // 같은 문서는 한 번 연 그림을 다시 쓰니 새 탭에서 봐요.
@@ -2012,6 +2064,57 @@ async function main() {
     await fpDlg2.getByRole('button', { name: '닫기' }).click();
     await fpDlg2.waitFor({ state: 'detached' });
     await fp2.close();
+    step = '12-12. 판매 ③ [자료] 서식지(관리자): kit_bad_file_text · kit_put_new_version · conf_phone_prints';
+    const fa = await openPage(browser, errors);
+    await fa.page.goto(`${base}/pc`);
+    await fa.page.getByRole('button', { name: '관리자' }).click();
+    await fa.page.getByLabel('관리자 비밀번호').fill('735190');
+    await fa.page.getByRole('button', { name: '로그인' }).click();
+    await fa.page.locator('nav.side').waitFor();
+    await fa.page.goto(`${base}/pc/#salesdata`);
+    const fva = fa.page.locator('#sdForms');
+    await fva.locator('.fv-head').waitFor();
+    // kit_bad_file_text: 규칙이 없는 서식을 부르면 넣기 전에 그 글.
+    const fvKit = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'test', 'forms-kit.json'), 'utf8'));
+    const fvBad = JSON.parse(JSON.stringify(fvKit));
+    fvBad.rules.push(['SKT', '*', '*', 'NOPE_DOC', '']);
+    await fva.locator('#fv-kit-file').setInputFiles({ name: 'kit.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(fvBad)) });
+    await fa.page.locator('#sdFormsMsg', { hasText: '위치표 파일을 확인해 주세요: rules.5.3 없는 서식이에요' }).waitFor();
+    await fva.locator('#fv-kit-file').setInputFiles({ name: 'kit.json', mimeType: 'application/json', buffer: Buffer.from('{ 모양 아님') });
+    await fa.page.locator('#sdFormsMsg', { hasText: '위치표 파일을 확인해 주세요: 모양이 틀렸어요' }).waitFor();
+    // kit_put_new_version: 맞는 파일(판 t-2, 보험 신청서에 매장 전화 칸 sphone) → 묻고 → 판이 바뀌어요.
+    const fvGood = JSON.parse(JSON.stringify(fvKit));
+    fvGood.v = 't-2';
+    fvGood.docs.SKT_INS.p[0][1].push([100, 600, 400, 13, '', 'sphone']);
+    await fva.locator('#fv-kit-file').setInputFiles({ name: 'kit.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(fvGood, null, 2)) });
+    const fvAsk = fa.page.locator('dialog.ask', { hasText: '판 t-2 · 서식 4개로 바꿀까요?' });
+    await fvAsk.waitFor();
+    await fvAsk.getByRole('button', { name: '예' }).click();
+    await fva.locator('.fv-head', { hasText: '위치표 t-2' }).waitFor();
+    // conf_phone_prints: 매장 전화를 저장하면 [상담] 인쇄의 판매자 연락처 칸에 찍혀요.
+    const fvPhones = fva.locator('input.fv-sphone');
+    check((await fvPhones.count()) > 0, '서식지 설정에 매장 줄이 없어요');
+    for (let i = 0; i < await fvPhones.count(); i += 1) await fvPhones.nth(i).fill('02-555-0199');
+    await fva.locator('.fv-conf').getByRole('button', { name: '저장', exact: true }).click();
+    await fa.page.locator('#sdFormsMsg', { hasText: '서식지 설정을 저장했어요' }).waitFor();
+    check((await fa.page.evaluate(() => window.__gp_csp.length)) === 0, '[자료] 서식지(관리자)에서 CSP 위반이 났어요');
+    await closeChecked(fa.context, fa.page, '서식지 관리자');
+    const fp3 = await fpOpen();
+    await pickQuote(fp3);
+    await fp3.locator('#typ').selectOption({ label: '이동' });
+    await fp3.locator('#pay').selectOption('할부');
+    await fp3.locator('#ins').selectOption({ index: 1 });
+    await fp3.locator('#csResult .cs-opt strong').first().waitFor();
+    await fpBtn(fp3).click();
+    const fpDlg3 = fp3.locator('dialog.fp-dlg');
+    await fpDlg3.getByRole('button', { name: '인쇄 (2장)' }).click();
+    const fpAsk3 = fp3.locator('dialog.ask', { hasText: '그래도 인쇄할까요?' });
+    await fpAsk3.waitFor({ timeout: 30_000 });
+    await fpAsk3.getByRole('button', { name: '예' }).click();
+    await fp3.waitForFunction(() => window.__gp_prints === 1);
+    const fvSeller = await fp3.$$eval('#printLayer .fp-page[data-doc="SKT_INS"] .fp-t', els => els.map(e => e.textContent));
+    check(fvSeller.some(t => t.includes('02-555-0199')), `인쇄에 저장한 매장 전화가 없어요: ${JSON.stringify(fvSeller)}`);
+    await fp3.close();
     step = '12-6-2. 판매 ② 목록: detail_closes_on_logout';
     // detail_closes_on_logout: 상세 창이 뜬 채 로그아웃되면 창도 닫혀요(가린 손님 값이 로그인 화면에 남지 않게).
     await myRows.first().locator('button.link').click();

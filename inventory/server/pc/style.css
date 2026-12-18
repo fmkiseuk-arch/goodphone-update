@@ -578,3 +578,34 @@ dialog.fp-dlg input[type="checkbox"] { width: auto; }
 .fp-notes .notice { margin: 8px 0 0; }
 .fp-tip { margin-top: 12px; }
 .fp-msg { margin: 0; }
+
+/* 판매 ③ [자료] ⑮ 서식지: 머리 · 장 목록(왼쪽) · 장 확인(오른쪽) · 고칠 것 · 설정 */
+.fv-head { margin: 0 0 8px; font-weight: 600; }
+.fv-tools { flex-wrap: wrap; gap: 8px; margin-bottom: 12px; }
+.fv-main { display: grid; grid-template-columns: minmax(220px, 300px) minmax(0, 1fr); gap: 16px; align-items: start; }
+.fv-list { min-width: 0; }
+.fv-car { margin: 12px 0 4px; font-size: 14px; color: var(--muted); }
+.fv-car:first-child { margin-top: 0; }
+.fv-doc { padding: 6px 0; border-top: 1px solid var(--line); }
+.fv-doc-name { margin: 0 0 4px; font-weight: 600; overflow-wrap: anywhere; }
+.fv-pgs { flex-wrap: wrap; gap: 6px; }
+.fv-pg.ok { background: var(--ok-bg); color: var(--ok); border-color: var(--ok); }
+.fv-pg.fix { background: var(--warn-bg); color: var(--warn-ink); border-color: var(--warn-line); }
+.fv-edit { min-width: 0; }
+.fv-title { margin: 0 0 8px; font-size: 15px; }
+.fv-prevbox { max-width: 100%; max-height: 60vh; overflow: auto; border: 1px solid var(--line); background: var(--soft); }
+.fv-prevbox:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
+.fv-prev { zoom: .5; width: max-content; }
+.fv-prev .fp-page { margin: 0; }
+.fv-shift { margin: 8px 0; }
+.fv-moves, .fv-acts, .fv-fix { flex-wrap: wrap; gap: 8px; margin-bottom: 8px; }
+.fv-move { min-width: 40px; }
+.fv-fix input[type="text"] { flex: 1 1 200px; min-width: 0; width: auto; }
+.fv-fixes { margin-top: 16px; }
+.fv-fixlist { margin: 0 0 8px; padding-left: 20px; }
+.fv-fixlist li { overflow-wrap: anywhere; }
+.fv-conf { margin-top: 20px; }
+.fv-conf input[type="text"] { min-width: 120px; }
+@media (max-width: 760px) {
+  .fv-main { grid-template-columns: minmax(0, 1fr); }
+}

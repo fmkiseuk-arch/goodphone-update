@@ -82,8 +82,8 @@ function drawnPages(kit, key, form) {
   return out;
 }
 
-/** 인쇄 층: 인쇄 창이 닫히면 비워요(화면에는 늘 숨어 있어요). */
-function printLayer() {
+/** 인쇄 층: 인쇄 창이 닫히면 비워요(화면에는 늘 숨어 있어요). [자료] 서식지의 시험 인쇄도 써요. */
+export function printLayer() {
   let el = document.getElementById('printLayer');
   if (!el) {
     el = h('div', { id: 'printLayer' });

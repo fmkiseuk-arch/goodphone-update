@@ -3,12 +3,13 @@ import { shouldLogout } from './logic.js';
 
 const NETWORK = { status: 0, code: 'network', message: '서버에 닿지 않아요. 잠깐 뒤 다시 해 주세요' };
 
-/** opts.keepScreen: 401이어도 로그인 화면으로 돌리지 않아요(로그인 화면 자신의 요청). */
+/** opts.keepScreen: 401이어도 로그인 화면으로 돌리지 않아요(로그인 화면 자신의 요청).
+ *  opts.raw: body가 이미 JSON 글이에요(위치표 파일처럼 받은 글 그대로 보내요). */
 export async function api(method, path, body, opts = {}) {
   const init = { method, credentials: 'same-origin', cache: 'no-store', headers: {} };
   if (body !== undefined) {
     init.headers['Content-Type'] = 'application/json';
-    init.body = JSON.stringify(body);
+    init.body = opts.raw ? String(body) : JSON.stringify(body);
   }
   let res;
   try {
