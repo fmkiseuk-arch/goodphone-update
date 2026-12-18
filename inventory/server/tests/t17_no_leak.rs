@@ -15,7 +15,7 @@ use goodphone_server::intake::arrows::{self, Arrow};
 use goodphone_server::sales;
 use goodphone_server::testkit::body::{batch, unit_auto, unit_manual};
 use goodphone_server::testkit::{
-    forbidden_keys_in, seed, zn, Opts, Resp, TestServer, DOOR_KEY, FORBIDDEN_APP_KEYS, T0,
+    forbidden_keys_in, seed, zn, Http, Opts, Resp, TestServer, DOOR_KEY, FORBIDDEN_APP_KEYS, T0,
 };
 use rusqlite::params;
 use rusqlite::types::ValueRef;
@@ -51,7 +51,7 @@ const VERSION: (&str, &str) = ("X-Gp-App-Version", "0.1.0");
 const BATCHES: &str = "/api/v1/batches";
 const OK: (u16, &str) = (200, "");
 /// 약속 2-1의 앱 주소 표.
-const CONTRACT_ROUTES: [(&str, &str); 22] = [
+const CONTRACT_ROUTES: [(&str, &str); 27] = [
     ("GET", "/hello"),
     ("POST", "/login"),
     ("POST", "/login/wait"),
@@ -77,6 +77,12 @@ const CONTRACT_ROUTES: [(&str, &str); 22] = [
     ("GET", "/sales/admin"),
     ("GET", "/sales/detail"),
     ("GET", "/sales/img/{img}"),
+    // 판매 ② 약속 2장.
+    ("POST", "/slips"),
+    ("GET", "/slips/mine"),
+    ("GET", "/slips/serial"),
+    ("GET", "/slips/lists"),
+    ("GET", "/slips/{no}"),
 ];
 
 /// 주소 하나의 견본 답. `pattern`은 `route_list()`의 글 그대로예요.
@@ -780,6 +786,48 @@ fn samples(ts: &TestServer) -> Vec<Sample> {
         (404, "not_found"),
         staff.get(&format!("/api/v1/sales/img/{}", "a".repeat(64))),
     );
+    // 판매 ②(약속 2장): 가짜 장부를 연결하고 접수 한 건 → 내 접수 · 일련번호 · 목록 · 상세.
+    let slip_no = slips_ready(ts, &staff);
+    keep(
+        &mut out,
+        "GET",
+        "/slips/mine",
+        "slips/mine(직원)",
+        OK,
+        staff.get("/api/v1/slips/mine"),
+    );
+    keep(
+        &mut out,
+        "GET",
+        "/slips/serial",
+        "slips/serial(직원)",
+        OK,
+        staff.get("/api/v1/slips/serial?n=4812345"),
+    );
+    keep(
+        &mut out,
+        "GET",
+        "/slips/lists",
+        "slips/lists(직원)",
+        OK,
+        staff.get("/api/v1/slips/lists"),
+    );
+    keep(
+        &mut out,
+        "GET",
+        "/slips/{no}",
+        "slips/{no}(직원)",
+        OK,
+        staff.get(&format!("/api/v1/slips/{slip_no}")),
+    );
+    keep(
+        &mut out,
+        "POST",
+        "/slips",
+        "slips 같은 req 다시(직원)",
+        OK,
+        staff.post("/api/v1/slips", &slip_body()),
+    );
     keep(
         &mut out,
         "POST",
@@ -789,6 +837,31 @@ fn samples(ts: &TestServer) -> Vec<Sample> {
         batch_key.post("/api/v1/logout", &json!({})),
     );
     out
+}
+
+/// 판매 ② 견본의 접수 몸(검사 정답 파일의 바른 몸, `req`는 늘 같아요).
+fn slip_body() -> Value {
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/pc/test/slip-check.json");
+    let all: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+    let mut b = all["base"].clone();
+    b["deal"]["serial"] = json!("4812345");
+    b
+}
+
+/// 가짜 장부(머리글: 순번·줄 + 약속 1-3의 칸)와 대리점 `SK|AB`를 넣고 직원으로 접수 한 건을 넣어 접수번호를
+/// 돌려줘요.
+fn slips_ready(ts: &TestServer, staff: &Http) -> String {
+    let mut heads = vec!["순번", "줄"];
+    heads.extend(goodphone_server::slip::row::COLS);
+    ts.door.set_ledger(&heads, &[]);
+    ts.write(|tx| {
+        goodphone_server::slip::names::put_kind(tx, "agency", &[("SK|AB".into(), "AB".into())], 0)
+    })
+    .unwrap();
+    let r = staff.post("/api/v1/slips", &slip_body());
+    assert_eq!(r.status, 200, "{}", r.code());
+    let v: Value = serde_json::from_slice(&r.body).unwrap();
+    v["slip"]["no"].as_str().unwrap().to_string()
 }
 
 /// 지어낸 제로노트 세상에서 받기 한 번을 끝내고 요금제 101의 상세 답을 넣어 둬요.

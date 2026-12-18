@@ -46,6 +46,12 @@ pub const STOCKTAKE_DONE: &str = "stocktake_done";
 pub const STOCKTAKE_FOUND: &str = "stocktake_found";
 /// [지금 받기]를 누름(판매 ① 약속 1-8, `run`). PC만 봐요.
 pub const SALES_FETCH: &str = "sales_fetch";
+// 판매 ② 접수(약속 1-7). 모두 PC만 봐요. 손님 값은 없어요.
+pub const SLIP_ADD: &str = "slip_add";
+pub const SLIP_LEDGER: &str = "slip_ledger";
+pub const SLIP_RESEND: &str = "slip_resend";
+pub const LEDGER_SET: &str = "ledger_set";
+pub const LEDGER_NAMES: &str = "ledger_names";
 
 /// 앱에 가는 기록 종류(1약속 1-8 + 2단계 약속 1-9의 '가요'). 나머지는 PC만 봐요.
 pub const APP_KINDS: [&str; 19] = [

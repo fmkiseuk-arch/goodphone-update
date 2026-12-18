@@ -26,6 +26,18 @@ impl Cell {
             Cell::Date(d) => json!({ "date": d }),
         }
     }
+
+    /// `to_json`의 반대(잠근 줄을 풀어 다시 보낼 때). 다른 모양이면 `None`.
+    pub fn from_json(v: &Value) -> Option<Cell> {
+        match v {
+            Value::String(s) => Some(Cell::Text(s.clone())),
+            Value::Number(n) => n.as_i64().map(Cell::Int),
+            Value::Object(o) if o.len() == 1 => {
+                o.get("date")?.as_str().map(|d| Cell::Date(d.to_string()))
+            }
+            _ => None,
+        }
+    }
 }
 
 /// 만든 장부 줄.

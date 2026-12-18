@@ -183,7 +183,7 @@ pub fn decide_place(i: &PlaceIn) -> Result<PlaceOut, PlaceErr> {
 
 /// `decide_place`의 실패 → 409 `not_working` · 409 `place_unmapped`(`store` 칸, 매장이 아예 없으면 `null`) ·
 /// 503 `attendance_down`.
-fn place_error(e: PlaceErr) -> ApiError {
+pub(crate) fn place_error(e: PlaceErr) -> ApiError {
     match e {
         PlaceErr::NotWorking => ApiError::of(Code::NotWorking),
         PlaceErr::AttendanceDown => ApiError::of(Code::AttendanceDown),

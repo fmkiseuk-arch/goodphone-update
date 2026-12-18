@@ -1,0 +1,601 @@
+//! 판매 ② 계획 A Task 6: 접수 만들기·첫 장부 넣기·앱 주소(약속 1-1 · 1-2 · 2장). 손님·장부 값은 모두 지어낸
+//! 것이에요(`홍시험`, `010-0000-0000`, `900101-1000000`).
+
+use goodphone_server::door::fake::FakeMode;
+use goodphone_server::slip::names;
+use goodphone_server::slip::row::COLS;
+use goodphone_server::testkit::{self, seed, Resp, TestServer, T0};
+use rusqlite::params;
+use serde_json::{json, Value};
+use std::time::{Duration, Instant};
+
+const KIM: (&str, &str) = ("김시험", "0420");
+const LEE: (&str, &str) = ("이시험", "1357");
+const PARK: (&str, &str) = ("박시험", "735190");
+const DAY_MS: i64 = 86_400_000;
+
+/// 가짜 장부 머리글: 1번 칸 순번, 2번 칸 줄 번호(B칸), 그 뒤로 약속 1-3의 칸 모두.
+fn heads() -> Vec<&'static str> {
+    let mut h = vec!["순번", "줄"];
+    h.extend(COLS);
+    h
+}
+
+/// 장부 연결 · 대리점 `SK|AB` · 매장 이름표(창동 → 창동점, 다산 → 다산점) · 명단 사본(시험 사람과 겹친 이름 포함).
+fn server() -> TestServer {
+    let ts = TestServer::start();
+    ts.door.set_ledger(&heads(), &[]);
+    let cd = seed::place_id(&ts, "창동");
+    let ds = seed::place_id(&ts, "다산");
+    let roster = json!({
+        "at": T0,
+        "staff": [
+            {"name": "김시험", "home_store": "다산", "test": false, "gen": "g1", "dup": false},
+            {"name": "이시험", "home_store": "창동", "test": false, "gen": "g2", "dup": false},
+            {"name": "테스트", "home_store": "다산", "test": true, "gen": "g3", "dup": false},
+            {"name": "쌍둥이", "home_store": "창동", "test": false, "gen": null, "dup": true},
+            {"name": "소속없음", "home_store": null, "test": false, "gen": "g4", "dup": false}
+        ],
+        "stores": ["다산", "창동"]
+    });
+    ts.write(|tx| {
+        names::put_kind(tx, "agency", &[("SK|AB".into(), "AB".into())], T0)?;
+        names::put_kind(
+            tx,
+            "store",
+            &[
+                (cd.to_string(), "창동점".into()),
+                (ds.to_string(), "다산점".into()),
+            ],
+            T0,
+        )?;
+        tx.execute(
+            "INSERT INTO local_kv(key, value, updated_at) VALUES ('roster', ?1, ?2)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            params![roster.to_string(), T0],
+        )
+    })
+    .unwrap();
+    ts
+}
+
+/// 검사 정답 파일의 바른 몸(새 `req`, 일련번호만 바꿔요).
+fn body(serial: &str) -> Value {
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/pc/test/slip-check.json");
+    let all: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+    let mut b = all["base"].clone();
+    b["req"] = json!(goodphone_server::ids::new_uuid_v4());
+    b["deal"]["serial"] = json!(serial);
+    b
+}
+
+/// 출근을 찍고 로그인한 직원의 열쇠.
+fn staff(ts: &TestServer, who: (&str, &str), store: &str) -> String {
+    ts.work_today(who.0, store);
+    ts.login(who.0, who.1)
+}
+
+fn post(ts: &TestServer, tok: &str, b: &Value) -> Resp {
+    ts.http().with_token(tok).post("/api/v1/slips", b)
+}
+
+fn get(ts: &TestServer, tok: &str, path: &str) -> Resp {
+    ts.http().with_token(tok).get(path)
+}
+
+fn ok(r: &Resp) -> Value {
+    assert_eq!(r.status, 200, "{} {}", r.code(), r.json());
+    r.json()
+}
+
+fn slip_count(ts: &TestServer) -> i64 {
+    ts.read(|c| {
+        c.query_row("SELECT COUNT(*) FROM slips", [], |r| r.get(0))
+            .unwrap()
+    })
+}
+
+fn as_of(ts: &TestServer, place: &str, seller: &str) -> Value {
+    json!({"place_id": seed::place_id(ts, place), "seller": seller})
+}
+
+fn contains(hay: &[u8], needle: &[u8]) -> bool {
+    hay.windows(needle.len()).any(|w| w == needle)
+}
+
+/// 조건이 될 때까지 길어야 `limit` 기다려요(뒤에서 도는 장부 넣기).
+fn wait_until(limit: Duration, f: impl Fn() -> bool) -> bool {
+    let until = Instant::now() + limit;
+    while Instant::now() < until {
+        if f() {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    f()
+}
+
+#[test]
+fn staff_slip_goes_to_ledger() {
+    let ts = server();
+    let tok = staff(&ts, KIM, "창동");
+    let v = ok(&post(&ts, &tok, &body("1234567")));
+    let s = &v["slip"];
+    assert_eq!(s["ledger"]["state"], "sent");
+    assert!(s["ledger"]["row"].as_i64().unwrap() >= 2);
+    assert_eq!(s["ledger"]["err"], Value::Null);
+    assert_eq!(s["store"], "창동");
+    assert_eq!(s["seller"], "김시험");
+    assert_eq!(s["by"], "김시험");
+    assert_eq!(s["goods"], "SK 이동 · 갤럭시 S25 256GB");
+    assert_eq!(s["serial"], "1234567");
+    assert_eq!(s["dup_of"], Value::Null);
+    let no = s["no"].as_str().unwrap().to_string();
+    assert_eq!(no, "261204-0001");
+    let rows = ts.door.ledger_rows();
+    assert_eq!(rows.len(), 1);
+    let row = &rows[0];
+    assert_eq!(row["고객명"], "홍시험");
+    assert_eq!(row["매장"], "창동점");
+    assert_eq!(row["판매자"], "김시험");
+    assert_eq!(row["판매일자"]["date"], "2026-12-04");
+    let rid: String = ts.read(|c| {
+        c.query_row("SELECT rid FROM slips WHERE no = ?1", [&no], |r| r.get(0))
+            .unwrap()
+    });
+    assert_eq!(row["줄"], json!(rid));
+}
+
+#[test]
+fn answer_is_masked() {
+    let ts = server();
+    let tok = staff(&ts, KIM, "창동");
+    let v = ok(&post(&ts, &tok, &body("1234567")));
+    let text = v.to_string();
+    for plain in ["홍시험", "0000-0000", "1000000"] {
+        assert!(!text.contains(plain), "답에 손님 값이 있어요");
+    }
+    assert_eq!(v["slip"]["cust"]["name"], "홍*험");
+    assert_eq!(v["slip"]["cust"]["phone"], "010-****-0000");
+}
+
+#[test]
+fn db_has_no_plain_customer() {
+    let ts = server();
+    let tok = staff(&ts, KIM, "창동");
+    ok(&post(&ts, &tok, &body("1234567")));
+    let bytes = testkit::db_bytes(&ts);
+    for plain in ["홍시험", "900101-1000000", "9001011000000", "010-0000"] {
+        assert!(!contains(&bytes, plain.as_bytes()), "DB에 손님 값이 있어요");
+    }
+}
+
+#[test]
+fn same_req_same_slip() {
+    let ts = server();
+    let tok = staff(&ts, KIM, "창동");
+    let b = body("1234567");
+    let a = ok(&post(&ts, &tok, &b));
+    let again = ok(&post(&ts, &tok, &b));
+    assert_eq!(a["slip"]["no"], again["slip"]["no"]);
+    assert_eq!(ts.door.ledger_rows().len(), 1);
+    assert_eq!(ts.door.count("ledger_add"), 1);
+    assert_eq!(slip_count(&ts), 1);
+}
+
+#[test]
+fn same_req_other_person_is_bad_state() {
+    let ts = server();
+    let kim = staff(&ts, KIM, "창동");
+    let lee = staff(&ts, LEE, "창동");
+    let b = body("1234567");
+    ok(&post(&ts, &kim, &b));
+    let r = post(&ts, &lee, &b);
+    assert_eq!((r.status, r.code().as_str()), (409, "bad_state"));
+    assert_eq!(slip_count(&ts), 1);
+}
+
+#[test]
+fn rejected_is_not_saved() {
+    let ts = server();
+    let tok = staff(&ts, KIM, "창동");
+    let mut b = body("1234567");
+    b["sale"]["P"] = json!(1);
+    let r = post(&ts, &tok, &b);
+    assert_eq!((r.status, r.code().as_str()), (400, "slip_bad"));
+    assert_eq!(r.json()["error"]["field"], "sale");
+    assert_eq!(slip_count(&ts), 0);
+    assert_eq!(ts.door.count("ledger_add"), 0);
+    b["sale"]["P"] = json!(955000);
+    ok(&post(&ts, &tok, &b));
+    assert_eq!(slip_count(&ts), 1);
+}
+
+#[test]
+fn not_working_staff() {
+    let ts = server();
+    let tok = ts.login(KIM.0, KIM.1);
+    let r = post(&ts, &tok, &body("1234567"));
+    assert_eq!((r.status, r.code().as_str()), (409, "not_working"));
+    assert_eq!(slip_count(&ts), 0);
+}
+
+#[test]
+fn staff_as_is_400() {
+    let ts = server();
+    let tok = staff(&ts, KIM, "창동");
+    let mut b = body("1234567");
+    b["as"] = as_of(&ts, "창동", "김시험");
+    let r = post(&ts, &tok, &b);
+    assert_eq!((r.status, r.code().as_str()), (400, "bad_request"));
+    assert_eq!(r.json()["error"]["field"], "as");
+    let mut b = body("1234567");
+    b["dup_ok"] = json!(true);
+    let r = post(&ts, &tok, &b);
+    assert_eq!((r.status, r.code().as_str()), (400, "bad_request"));
+    assert_eq!(r.json()["error"]["field"], "dup_ok");
+    assert_eq!(slip_count(&ts), 0);
+}
+
+#[test]
+fn office_needs_as() {
+    let ts = server();
+    let tok = ts.login(PARK.0, PARK.1);
+    let r = post(&ts, &tok, &body("1234567"));
+    assert_eq!((r.status, r.code().as_str()), (400, "bad_request"));
+    assert_eq!(r.json()["error"]["field"], "as.place_id");
+    let mut b = body("1234567");
+    b["as"] = json!({"place_id": 99, "seller": "김시험"});
+    let r = post(&ts, &tok, &b);
+    assert_eq!(r.json()["error"]["field"], "as.place_id");
+    assert_eq!(slip_count(&ts), 0);
+}
+
+#[test]
+fn office_seller_must_be_on_roster() {
+    let ts = server();
+    let tok = ts.login(PARK.0, PARK.1);
+    for seller in ["테스트", "쌍둥이", "없는사람"] {
+        let mut b = body("1234567");
+        b["as"] = as_of(&ts, "창동", seller);
+        let r = post(&ts, &tok, &b);
+        assert_eq!(
+            (r.status, r.code().as_str()),
+            (400, "bad_request"),
+            "{seller}"
+        );
+        assert_eq!(r.json()["error"]["field"], "as.seller");
+    }
+    assert_eq!(slip_count(&ts), 0);
+    let mut b = body("1234567");
+    b["as"] = as_of(&ts, "창동", "이시험");
+    let s = ok(&post(&ts, &tok, &b))["slip"].clone();
+    assert_eq!(
+        (s["store"].as_str(), s["seller"].as_str()),
+        (Some("창동"), Some("이시험"))
+    );
+    assert_eq!(s["by"], "박시험");
+    assert_eq!(ts.door.ledger_rows()[0]["판매자"], "이시험");
+}
+
+#[test]
+fn public_key_needs_person() {
+    let ts = server();
+    let install = goodphone_server::ids::new_uuid_v4();
+    let tok = ts.login_on(&install, KIM.0, KIM.1, None).json()["token"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let device_id: i64 = ts.read(|c| {
+        c.query_row(
+            "SELECT device_id FROM devices WHERE install_id = ?1",
+            [&install],
+            |r| r.get(0),
+        )
+        .unwrap()
+    });
+    let admin = goodphone_server::events::Actor {
+        name: Some("관리자".to_string()),
+        gen: None,
+        role: goodphone_server::events::Role::Admin,
+        display: Some("관리자".to_string()),
+        device_id: None,
+    };
+    let at = ts.state.clock.now_ms();
+    ts.write(|tx| goodphone_server::auth::devices::share(tx, device_id, &admin, at))
+        .unwrap();
+    for r in [
+        post(&ts, &tok, &body("1234567")),
+        get(&ts, &tok, "/api/v1/slips/mine"),
+        get(&ts, &tok, "/api/v1/slips/lists"),
+    ] {
+        assert_eq!((r.status, r.code().as_str()), (403, "need_person"));
+    }
+    assert_eq!(slip_count(&ts), 0);
+}
+
+#[test]
+fn serial_dup_staff_409() {
+    let ts = server();
+    let tok = staff(&ts, KIM, "창동");
+    let first = ok(&post(&ts, &tok, &body("1234567")))["slip"].clone();
+    let r = post(&ts, &tok, &body("123-4567"));
+    assert_eq!((r.status, r.code().as_str()), (409, "slip_dup"));
+    let e = &r.json()["error"];
+    assert_eq!(e["no"], first["no"]);
+    assert_eq!(e["at"], first["at"]);
+    assert_eq!(e["store"], "창동");
+    assert_eq!(slip_count(&ts), 1);
+}
+
+#[test]
+fn serial_dup_office_ok() {
+    let ts = server();
+    let kim = staff(&ts, KIM, "창동");
+    let first = ok(&post(&ts, &kim, &body("1234567")))["slip"].clone();
+    let park = ts.login(PARK.0, PARK.1);
+    let mut b = body("1234567");
+    b["as"] = as_of(&ts, "창동", "김시험");
+    let r = post(&ts, &park, &b);
+    assert_eq!((r.status, r.code().as_str()), (409, "slip_dup"));
+    b["dup_ok"] = json!(true);
+    let s = ok(&post(&ts, &park, &b))["slip"].clone();
+    assert_eq!(s["dup_of"], first["no"]);
+    assert_eq!(ts.door.ledger_rows().len(), 2);
+}
+
+#[test]
+fn serial_dup_after_30_days_ok() {
+    let ts = server();
+    let tok = staff(&ts, KIM, "창동");
+    ok(&post(&ts, &tok, &body("1234567")));
+    ts.advance(Duration::from_millis((31 * DAY_MS) as u64));
+    ts.work_today(KIM.0, "창동");
+    let s = ok(&post(&ts, &tok, &body("1234567")))["slip"].clone();
+    assert_eq!(s["dup_of"], Value::Null);
+    assert_eq!(slip_count(&ts), 2);
+}
+
+#[test]
+fn agency_not_on_is_bad() {
+    let ts = server();
+    let tok = staff(&ts, KIM, "창동");
+    let mut b = body("1234567");
+    b["deal"]["agency"] = json!("ZZ");
+    let r = post(&ts, &tok, &b);
+    assert_eq!((r.status, r.code().as_str()), (400, "slip_bad"));
+    assert_eq!(r.json()["error"]["field"], "deal.agency");
+    // 다른 통신사의 대리점도 안 돼요.
+    ts.write(|tx| names::put_kind(tx, "agency", &[("KT|ZZ".into(), "ZZ".into())], T0))
+        .unwrap();
+    let r = post(&ts, &tok, &b);
+    assert_eq!(r.json()["error"]["field"], "deal.agency");
+    assert_eq!(slip_count(&ts), 0);
+}
+
+#[test]
+fn door_down_answers_wait() {
+    let ts = server();
+    let tok = staff(&ts, KIM, "창동");
+    ts.door.set_op_mode("ledger_add", FakeMode::NoAnswer);
+    let s = ok(&post(&ts, &tok, &body("1234567")))["slip"].clone();
+    assert_eq!(s["ledger"]["state"], "wait");
+    assert_eq!(s["ledger"]["row"], Value::Null);
+    assert!(s["ledger"]["err"].is_string());
+    ts.door.set_op_mode("ledger_add", FakeMode::Normal);
+    ts.door.ledger_fail("ledger_access", 1);
+    let s = ok(&post(&ts, &tok, &body("7654321")))["slip"].clone();
+    assert_eq!(s["ledger"]["state"], "wait");
+    assert_eq!(s["ledger"]["err"], "ledger_access");
+    let (tries, gap): (i64, i64) = ts.read(|c| {
+        c.query_row(
+            "SELECT tries, next_try_at - created_at FROM slips WHERE no = ?1",
+            [s["no"].as_str().unwrap()],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap()
+    });
+    assert_eq!((tries, gap), (1, 600_000));
+}
+
+#[test]
+fn slow_door_answers_wait_then_sends() {
+    let ts = server();
+    let tok = staff(&ts, KIM, "창동");
+    ts.door
+        .set_delay(Some("ledger_add"), None, Duration::from_secs(8));
+    let started = Instant::now();
+    let s = ok(&post(&ts, &tok, &body("1234567")))["slip"].clone();
+    let took = started.elapsed();
+    assert!(took >= Duration::from_millis(5_500), "{took:?}");
+    assert!(took < Duration::from_millis(7_900), "{took:?}");
+    assert_eq!(s["ledger"]["state"], "wait");
+    assert!(wait_until(Duration::from_secs(6), || ts
+        .door
+        .ledger_rows()
+        .len()
+        == 1));
+    let no = s["no"].as_str().unwrap();
+    assert!(wait_until(Duration::from_secs(2), || {
+        get(&ts, &tok, &format!("/api/v1/slips/{no}")).json()["slip"]["ledger"]["state"] == "sent"
+    }));
+}
+
+#[test]
+fn two_at_once_two_rows() {
+    let ts = server();
+    let kim = staff(&ts, KIM, "창동");
+    let lee = staff(&ts, LEE, "다산");
+    ts.door
+        .set_delay(Some("ledger_add"), None, Duration::from_millis(300));
+    let (a, b) = std::thread::scope(|s| {
+        let a = s.spawn(|| post(&ts, &kim, &body("1111111")));
+        let b = s.spawn(|| post(&ts, &lee, &body("2222222")));
+        (a.join().unwrap(), b.join().unwrap())
+    });
+    let (a, b) = (ok(&a), ok(&b));
+    assert_ne!(a["slip"]["no"], b["slip"]["no"]);
+    let rows = ts.door.ledger_rows();
+    assert_eq!(rows.len(), 2);
+    assert_ne!(rows[0]["줄"], rows[1]["줄"]);
+    assert!(!ts.door.overlapped("ledger_add", "ledger_add"));
+}
+
+#[test]
+fn kst_midnight_number_and_date() {
+    let ts = server();
+    // T0는 한국 2026-12-04 14:05:03이에요. 23:59:59까지 옮겨요.
+    let tok = ts.login(KIM.0, KIM.1);
+    ts.advance(Duration::from_millis(35_696_000));
+    ts.work_today(KIM.0, "창동");
+    let s = ok(&post(&ts, &tok, &body("1111111")))["slip"].clone();
+    assert_eq!(s["no"], "261204-0001");
+    ts.advance(Duration::from_secs(2));
+    ts.work_today(KIM.0, "창동");
+    let s = ok(&post(&ts, &tok, &body("2222222")))["slip"].clone();
+    assert_eq!(s["no"], "261205-0001");
+    let rows = ts.door.ledger_rows();
+    assert_eq!(rows[0]["판매일자"]["date"], "2026-12-04");
+    assert_eq!(rows[1]["판매일자"]["date"], "2026-12-05");
+    let s = ok(&post(&ts, &tok, &body("3333333")))["slip"].clone();
+    assert_eq!(s["no"], "261205-0002");
+}
+
+#[test]
+fn mine_lists_my_7_days() {
+    let ts = server();
+    let kim = staff(&ts, KIM, "창동");
+    let lee = staff(&ts, LEE, "창동");
+    ok(&post(&ts, &kim, &body("1111111")));
+    ok(&post(&ts, &lee, &body("2222222")));
+    ts.advance(Duration::from_millis((7 * DAY_MS) as u64));
+    ts.work_today(KIM.0, "창동");
+    let c = ok(&post(&ts, &kim, &body("3333333")))["slip"]["no"].clone();
+    let d = ok(&post(&ts, &kim, &body("4444444")))["slip"]["no"].clone();
+    let rows = ok(&get(&ts, &kim, "/api/v1/slips/mine"))["rows"].clone();
+    let nos: Vec<&Value> = rows.as_array().unwrap().iter().map(|r| &r["no"]).collect();
+    assert_eq!(nos, vec![&d, &c]);
+    assert!(rows[0].get("first").is_none());
+}
+
+#[test]
+fn get_other_staff_slip_404() {
+    let ts = server();
+    let kim = staff(&ts, KIM, "창동");
+    let lee = staff(&ts, LEE, "창동");
+    let no = ok(&post(&ts, &kim, &body("1234567")))["slip"]["no"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let r = get(&ts, &lee, &format!("/api/v1/slips/{no}"));
+    assert_eq!((r.status, r.code().as_str()), (404, "not_found"));
+    let r = get(&ts, &kim, "/api/v1/slips/261204-9999");
+    assert_eq!((r.status, r.code().as_str()), (404, "not_found"));
+    let v = ok(&get(&ts, &kim, &format!("/api/v1/slips/{no}")));
+    assert!(v["slip"]["first"].is_array());
+}
+
+#[test]
+fn office_gets_any() {
+    let ts = server();
+    let kim = staff(&ts, KIM, "창동");
+    let no = ok(&post(&ts, &kim, &body("1234567")))["slip"]["no"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let park = ts.login(PARK.0, PARK.1);
+    let v = ok(&get(&ts, &park, &format!("/api/v1/slips/{no}")));
+    let first = v["slip"]["first"].as_array().unwrap();
+    assert!(first.contains(&json!(["고객명", "홍*험"])));
+    assert!(first.contains(&json!(["매장", "창동점"])));
+    assert!(!v.to_string().contains("홍시험"));
+}
+
+#[test]
+fn serial_lookup_stock_and_dup() {
+    let ts = server();
+    seed::batch(
+        &ts,
+        "창동",
+        "stock",
+        &[("samsung", "1234567", None)],
+        "2026-12-01",
+    );
+    let kim = staff(&ts, KIM, "창동");
+    let lee = staff(&ts, LEE, "다산");
+    let v = ok(&get(&ts, &kim, "/api/v1/slips/serial?n=123-4567"));
+    assert_eq!(v["n"], "1234567");
+    assert_eq!(
+        v["stock"],
+        json!({"state": "stock", "place_name": "창동", "here": true})
+    );
+    assert_eq!(v["dup"], Value::Null);
+    let v = ok(&get(&ts, &lee, "/api/v1/slips/serial?n=1234567"));
+    assert_eq!(v["stock"]["here"], false);
+    let v = ok(&get(&ts, &kim, "/api/v1/slips/serial?n=7777777"));
+    assert_eq!(v["stock"], Value::Null);
+    let first = ok(&post(&ts, &kim, &body("1234567")))["slip"].clone();
+    let v = ok(&get(&ts, &lee, "/api/v1/slips/serial?n=1234567"));
+    assert_eq!(
+        v["dup"],
+        json!({"no": first["no"], "at": first["at"], "store": "창동"})
+    );
+    for bad in ["12", "", "1234567890123456789012"] {
+        let r = get(&ts, &kim, &format!("/api/v1/slips/serial?n={bad}"));
+        assert_eq!((r.status, r.code().as_str()), (400, "bad_request"));
+        assert_eq!(r.json()["error"]["field"], "n");
+    }
+}
+
+#[test]
+fn lists_staff_vs_office() {
+    let ts = server();
+    let kim = staff(&ts, KIM, "창동");
+    let v = ok(&get(&ts, &kim, "/api/v1/slips/lists"));
+    assert_eq!(v["agencies"], json!({"SK": ["AB"], "KT": [], "LG": []}));
+    assert_eq!(v["routes"], json!([]));
+    assert_eq!(v["as"], Value::Null);
+    let park = ts.login(PARK.0, PARK.1);
+    let v = ok(&get(&ts, &park, "/api/v1/slips/lists"));
+    let places = v["as"]["places"].as_array().unwrap();
+    assert!(places.contains(&json!({"place_id": seed::place_id(&ts, "창동"), "name": "창동"})));
+    assert_eq!(places.len(), 3);
+    assert_eq!(
+        v["as"]["sellers"],
+        json!([
+            {"name": "김시험", "place_id": seed::place_id(&ts, "다산")},
+            {"name": "이시험", "place_id": seed::place_id(&ts, "창동")},
+            {"name": "소속없음", "place_id": null}
+        ])
+    );
+}
+
+#[test]
+fn no_forbidden_keys() {
+    let ts = server();
+    seed::batch(
+        &ts,
+        "창동",
+        "stock",
+        &[("samsung", "1234567", None)],
+        "2026-12-01",
+    );
+    let kim = staff(&ts, KIM, "창동");
+    let park = ts.login(PARK.0, PARK.1);
+    let s = ok(&post(&ts, &kim, &body("1234567")));
+    let no = s["slip"]["no"].as_str().unwrap().to_string();
+    let mut answers = vec![s];
+    for tok in [&kim, &park] {
+        for path in [
+            "/api/v1/slips/mine".to_string(),
+            "/api/v1/slips/lists".to_string(),
+            "/api/v1/slips/serial?n=1234567".to_string(),
+            format!("/api/v1/slips/{no}"),
+        ] {
+            answers.push(ok(&get(&ts, tok, &path)));
+        }
+    }
+    for v in answers {
+        assert_eq!(testkit::forbidden_keys_in(&v), Vec::<String>::new());
+    }
+}

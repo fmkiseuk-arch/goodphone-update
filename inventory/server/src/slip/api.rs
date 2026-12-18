@@ -1,0 +1,184 @@
+//! 앱 주소(약속 2장): `POST /slips`, `GET /slips/mine`·`/slips/serial`·`/slips/lists`·`/slips/{no}`. 모두 사람
+//! 있는 열쇠예요(공용 폰 열쇠는 403 `need_person`). 답 몸을 만드는 함수는 PC 주소(약속 3장)도 같이 써요.
+
+use super::{body, create, names, store, Who};
+use crate::auth::key::{self, Key};
+use crate::clock::kst_date;
+use crate::error::{ApiError, Code};
+use crate::http::gate::Gate;
+use crate::http::scope::{drain, ApiJson, ApiResult, Out};
+use crate::limits::{DRAIN_MAX, SLIP_BODY_MAX, SLIP_DUP_DAYS, SLIP_MINE_DAYS};
+use crate::numbers;
+use crate::work;
+use crate::St;
+use axum::body::Body;
+use axum::extract::rejection::QueryRejection;
+use axum::extract::{Path, Query, State};
+use serde_json::{json, Value};
+use std::collections::HashMap;
+
+type Q = Result<Query<HashMap<String, String>>, QueryRejection>;
+
+const DAY_MS: i64 = 86_400_000;
+/// `n`으로 받는 가장 긴 글(다듬기 전, 약속 0-2의 일련번호 40자).
+const SERIAL_RAW_MAX: usize = 40;
+
+fn bad(field: &str) -> ApiError {
+    ApiError::of(Code::BadRequest).field(field)
+}
+
+/// 앱 열쇠의 사람(역할은 설정 `office_names`로 그때그때).
+pub fn app_who(st: &St, key: &Key) -> Result<Who, ApiError> {
+    let p = key.person()?;
+    Ok(Who {
+        name: p.name.clone(),
+        gen: Some(p.gen.clone()),
+        role: key::role_of(&st.settings, &p.name),
+        device_id: Some(key.device_id),
+        display: Some(p.name.clone()),
+    })
+}
+
+/// `POST /api/v1/slips`(약속 2-2). 몸은 32KB까지.
+pub async fn app_post(
+    gate: Result<Gate, ApiError>,
+    key: Result<Key, ApiError>,
+    State(st): State<St>,
+    body: Body,
+) -> ApiResult {
+    let who = gate.and(key).and_then(|k| app_who(&st, &k));
+    let who = match who {
+        Ok(w) => w,
+        Err(e) => {
+            drain(body, DRAIN_MAX).await;
+            return Err(e);
+        }
+    };
+    let v = ApiJson::read_max(body, SLIP_BODY_MAX).await?;
+    Ok(Out(create::create(&st, &who, v).await?))
+}
+
+pub async fn app_mine(_: Gate, key: Key, State(st): State<St>) -> ApiResult {
+    let who = app_who(&st, &key)?;
+    Ok(Out(mine(&st, &who).await?))
+}
+
+pub async fn app_serial(_: Gate, key: Key, State(st): State<St>, q: Q) -> ApiResult {
+    let who = app_who(&st, &key)?;
+    let q = q.map(|Query(m)| m).map_err(|_| bad("n"))?;
+    Ok(Out(serial(&st, &who, q.get("n").map(String::as_str)).await?))
+}
+
+pub async fn app_lists(_: Gate, key: Key, State(st): State<St>) -> ApiResult {
+    let who = app_who(&st, &key)?;
+    Ok(Out(lists(&st, &who).await?))
+}
+
+pub async fn app_one(_: Gate, key: Key, State(st): State<St>, Path(no): Path<String>) -> ApiResult {
+    let who = app_who(&st, &key)?;
+    Ok(Out(one(&st, &who, no).await?))
+}
+
+/// [내 접수](약속 2-3): 내가 누른 접수, 오늘 포함 7일(한국 날짜), 새것 먼저.
+pub async fn mine(st: &St, who: &Who) -> Result<Value, ApiError> {
+    let now = st.clock.now_ms();
+    let since = kst_date(now - (SLIP_MINE_DAYS - 1) * DAY_MS);
+    let name = who.name.clone();
+    let rows = st
+        .db
+        .read(move |c| {
+            let ids = store::mine(c, &name, &since)?;
+            let rows: rusqlite::Result<Vec<Value>> = ids
+                .into_iter()
+                .map(|id| store::view(c, id, now, false))
+                .collect();
+            Ok(rows?)
+        })
+        .await?;
+    Ok(json!({ "rows": rows }))
+}
+
+/// 오늘 근무 위치(일하지 않거나 모르면 `None`).
+async fn my_place(st: &St, who: &Who) -> Result<Option<i64>, ApiError> {
+    let w = work::current(st, &who.name).await;
+    let view = st.db.read(move |c| Ok(work::view(c, &w)?)).await?;
+    Ok(view.place_id.filter(|_| view.working == Some(true)))
+}
+
+/// 일련번호 보기(약속 2-4): 살아 있는 폰과 30일 안 접수.
+pub async fn serial(st: &St, who: &Who, n: Option<&str>) -> Result<Value, ApiError> {
+    let n = n
+        .filter(|s| s.chars().count() <= SERIAL_RAW_MAX)
+        .and_then(body::norm_serial)
+        .ok_or_else(|| bad("n"))?;
+    let here = if who.office() {
+        None
+    } else {
+        my_place(st, who).await?
+    };
+    let now = st.clock.now_ms();
+    st.db
+        .read(move |c| {
+            let brand = if n.len() == 7 && n.bytes().all(|b| b.is_ascii_digit()) {
+                Some("samsung")
+            } else if n.len() == 10 {
+                Some("apple")
+            } else {
+                None
+            };
+            let stock = match brand {
+                Some(brand) => numbers::find_live(c, brand, &n)?.map(|u| {
+                    json!({
+                        "state": u.state,
+                        "place_name": u.place_name,
+                        "here": here == Some(u.place_id),
+                    })
+                }),
+                None => None,
+            };
+            let dup = store::last_by_serial(c, &n, now - SLIP_DUP_DAYS * DAY_MS)?;
+            Ok(json!({ "n": n, "stock": stock, "dup": dup }))
+        })
+        .await
+}
+
+/// 접수 화면의 목록(약속 2-5): 켜진 대리점·판매루트, 개통실·관리자는 위치·판매자도.
+pub async fn lists(st: &St, who: &Who) -> Result<Value, ApiError> {
+    let office = who.office();
+    st.db
+        .read(move |c| {
+            let agencies = names::agencies(c)?;
+            let routes = names::routes(c)?;
+            let as_who = if office {
+                let mut sellers = Vec::new();
+                for (name, home) in store::sellers(c)? {
+                    let place_id = match home {
+                        Some(h) => work::place_of_store(c, &h)?.map(|(id, _)| id),
+                        None => None,
+                    };
+                    sellers.push(json!({ "name": name, "place_id": place_id }));
+                }
+                json!({ "places": store::active_places(c)?, "sellers": sellers })
+            } else {
+                Value::Null
+            };
+            Ok(json!({ "agencies": agencies, "routes": routes, "as": as_who }))
+        })
+        .await
+}
+
+/// 접수 상세(약속 2-6): 직원은 자기가 누른 것만(아니면 404), 개통실·관리자는 모두.
+pub async fn one(st: &St, who: &Who, no: String) -> Result<Value, ApiError> {
+    let office = who.office();
+    let name = who.name.clone();
+    let now = st.clock.now_ms();
+    st.db
+        .read(move |c| {
+            let found = store::by_no(c, &no)?.filter(|(_, by)| office || *by == name);
+            let Some((id, _)) = found else {
+                return Err(ApiError::of(Code::NotFound));
+            };
+            Ok(json!({ "slip": store::view(c, id, now, true)? }))
+        })
+        .await
+}

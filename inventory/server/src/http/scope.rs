@@ -139,6 +139,11 @@ impl ApiJson {
     /// 모으기를 멈추고 남은 본문을 버린 뒤 413 `too_large`. 다 받았는데 JSON 객체가 아니거나 읽다가
     /// 끊기면 400 `bad_request`.
     pub async fn read(body: Body) -> Result<Value, ApiError> {
+        ApiJson::read_max(body, JSON_MAX).await
+    }
+
+    /// `read`와 같고 한도만 `max` 바이트예요(판매 접수 몸 32KB 등).
+    pub async fn read_max(body: Body, max: usize) -> Result<Value, ApiError> {
         let mut body = body;
         let mut bytes: Vec<u8> = Vec::new();
         while let Some(frame) = body.frame().await {
@@ -146,7 +151,7 @@ impl ApiJson {
             let Some(data) = frame.data_ref() else {
                 continue;
             };
-            if bytes.len() + data.len() > JSON_MAX {
+            if bytes.len() + data.len() > max {
                 drain(body, DRAIN_MAX).await;
                 return Err(ApiError::of(Code::TooLarge));
             }

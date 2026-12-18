@@ -100,6 +100,11 @@ pub fn build() -> (Router<St>, Vec<(&'static str, &'static str)>) {
         .get("/sales/admin", crate::sales::api::app_admin)
         .get("/sales/detail", crate::sales::api::app_detail)
         .get("/sales/img/{img}", crate::sales::api::app_img)
+        .post("/slips", crate::slip::api::app_post)
+        .get("/slips/mine", crate::slip::api::app_mine)
+        .get("/slips/serial", crate::slip::api::app_serial)
+        .get("/slips/lists", crate::slip::api::app_lists)
+        .get("/slips/{no}", crate::slip::api::app_one)
         .into_parts()
 }
 
