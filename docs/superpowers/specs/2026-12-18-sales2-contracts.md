@@ -261,7 +261,7 @@
 | `PUT /ledger/names/{kind}` | `AdminWrite` | 몸 `{"rows": [[ours, ledger]…]}` → 그 종류를 통째로 바꿔요(빠진 줄은 `deleted = 1`) → `{"n"}`. 기록 `ledger_names` |
 | `POST /ledger/lists/fetch` | `AdminWrite` | 입구 `ledger_lists`를 바로 불러요 → `{"lists_at", "lists"}` |
 
-- 화면 맨 위 알림(`notices`)에 더해요(개통실·관리자 화면만, 직원 화면에는 없어요): `ledger_stuck` "장부에 못 넣은 접수가 n건 있어요", `ledger_missing` "장부에 없는 칸이 있어요: …", `slip_key` "접수 열쇠 파일이 없어요. 되살리기를 확인해 주세요".
+- 화면 맨 위 알림(`notices`)에 더해요(개통실·관리자 화면만, 직원 화면에는 없어요): `ledger_stuck` "장부에 못 넣은 접수가 n건 있어요", `ledger_missing` "장부에 없는 칸이 있어요: …", `slip_key` "접수 열쇠 파일이 없어요. 되살리기를 확인해 주세요". `ledger_missing`의 … 은 연결할 때 본 빠진 칸 다음에, 최근 7일 동안 장부에 넣은 접수가 돌려받은 빠진 칸(연결 뒤 개통실이 지운 칸)을 겹치지 않게 이어 붙여요.
 
 ## 4. 출퇴근 입구에 더하는 기능
 

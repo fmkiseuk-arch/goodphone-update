@@ -11,6 +11,8 @@ use serde_json::{json, Value};
 
 /// 서버 PC 시계가 구글 시각과 이만큼 넘게 다르면 알려요(5분, 설계 11-5).
 pub const CLOCK_NOTICE_MS: i64 = 300_000;
+/// 접수가 돌려받은 빠진 칸을 알림 줄에 남겨 두는 기간(7일).
+pub const MISSING_RECENT_MS: i64 = 7 * 86_400_000;
 /// `Ops`가 주는 알림(계획 3): 이 차례로, 이 글로 더해요. 모르는 코드는 버려요.
 const OPS_NOTICES: [(&str, &str); 3] = [
     ("backup_stale", "백업이 하루 넘게 안 됐어요"),
@@ -75,7 +77,9 @@ pub fn notices(st: &St) -> Vec<Value> {
 /// 판매 접수의 맨 위 줄(판매 ② 약속 3장, 개통실·관리자 화면만): 장부에 10분 넘게 못 넣은 접수 → 장부에 없는 칸
 /// (장부를 연결할 때 입구가 알려 준 것) → 접수가 있는데 열쇠 파일이 없음. DB를 못 읽으면 아무것도 없어요.
 pub async fn slip_notices(st: &St) -> Vec<Value> {
-    let since = st.clock.now_ms() - LEDGER_STUCK_MS;
+    let now = st.clock.now_ms();
+    let since = now - LEDGER_STUCK_MS;
+    let week = now - MISSING_RECENT_MS;
     let read = st
         .db
         .read(move |c| {
@@ -85,12 +89,28 @@ pub async fn slip_notices(st: &St) -> Vec<Value> {
                 [since],
                 |r| r.get(0),
             )?;
-            let missing: Vec<String> = settings::get_json(c, slip::lists::SET_KEY)?
+            // 연결할 때 본 빠진 칸 → 최근 7일 동안 장부에 넣은 접수가 돌려받은 빠진 칸(연결 뒤 지운 칸).
+            let mut missing: Vec<String> = settings::get_json(c, slip::lists::SET_KEY)?
                 .and_then(|v| v.get("missing").and_then(Value::as_array).cloned())
                 .unwrap_or_default()
                 .iter()
                 .filter_map(|m| m.as_str().map(str::to_string))
                 .collect();
+            let mut q = c.prepare(
+                "SELECT ledger_missing FROM slips
+                 WHERE ledger_state = 'sent' AND deleted = 0 AND ledger_at >= ?1
+                   AND ledger_missing <> '[]'
+                 ORDER BY slip_id",
+            )?;
+            let recent = q.query_map([week], |r| r.get::<_, String>(0))?;
+            for text in recent {
+                let names: Vec<String> = serde_json::from_str(&text?).unwrap_or_default();
+                for n in names {
+                    if !missing.contains(&n) {
+                        missing.push(n);
+                    }
+                }
+            }
             Ok((stuck, missing, slip::store::has_any(c)?))
         })
         .await;

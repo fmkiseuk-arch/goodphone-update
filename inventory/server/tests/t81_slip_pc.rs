@@ -652,6 +652,30 @@ fn notices_only_office_admin() {
     assert_eq!(order, ["ledger_stuck", "ledger_missing", "slip_key"]);
 }
 
+/// 연결한 뒤 개통실이 장부에서 칸을 지우면, 그 뒤 접수에서 빠진 칸도 맨 위 알림 줄에 떠요(최근 7일).
+#[test]
+fn missing_after_connect_is_noticed() {
+    let ts = server();
+    let admin = ts.pc_admin();
+    let got = set_ledger(&ts, &admin);
+    assert_eq!(got["missing"], json!([]), "{got}");
+    let v = ok(&admin.get("/pc/api/session"));
+    assert!(notice(&v, "ledger_missing").is_none());
+    let few: Vec<&str> = heads().into_iter().filter(|c| *c != "출고가").collect();
+    ts.door.set_ledger(&few, &[]);
+    let s = post_slip(&ts, &admin, "4812460");
+    assert_eq!(s["ledger"]["state"], "sent");
+    let v = ok(&admin.get("/pc/api/session"));
+    assert_eq!(
+        notice(&v, "ledger_missing").as_deref(),
+        Some("장부에 없는 칸이 있어요: 출고가")
+    );
+    // 일주일이 지나면 그 접수 때문에는 더 안 떠요.
+    ts.advance(SEC * 86_400 * 8);
+    let v = ok(&ts.pc_admin().get("/pc/api/session"));
+    assert!(notice(&v, "ledger_missing").is_none());
+}
+
 #[test]
 fn sales_write_checks_origin() {
     let ts = server();
