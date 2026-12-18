@@ -1,4 +1,4 @@
-//! 굳폰 재고 앱 0.4.0이 재고 서버와 이야기하는 논리예요.
+//! 굳폰 재고 앱 0.5.0이 재고 서버와 이야기하는 논리예요.
 //! 타우리 없는 동기 코드라서 리눅스에서 `cargo test`로 시험해요.
 
 pub mod act;
@@ -21,9 +21,9 @@ pub mod store;
 pub mod text;
 
 /// 앱 판 번호(`tauri.conf.json`·`ui/app.js`와 같아요).
-pub const APP_VERSION: &str = "0.4.0";
+pub const APP_VERSION: &str = "0.5.0";
 /// 모든 요청의 `User-Agent`(약속 0-2).
-pub const USER_AGENT: &str = "goodphone-inventory/0.4.0 (Android)";
+pub const USER_AGENT: &str = "goodphone-inventory/0.5.0 (Android)";
 /// 빌드 때 넣은 서버 주소. 저장소에는 적지 않고, 없으면 시험용 주소예요.
 pub const BUILD_URL: &str = match option_env!("GOODPHONE_INV_URL") {
     Some(u) => u,

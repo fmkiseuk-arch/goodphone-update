@@ -237,8 +237,8 @@ test('stage2_guide_order: 서버 먼저, 앱 다음, 최소 앱 버전은 맨 �
   assert.ok(at >= 0, '올리기 절');
   const one = guide.slice(at, guide.indexOf('\n## ', at + 1));
   const server = one.indexOf('**[지금 업데이트]**');
-  // 0.4.0부터 앱 파일 이름은 `굳폰재고-0.4.0-64비트(가게용).apk`예요(화면 U5).
-  const app = one.indexOf('-0.4.0-');
+  // 0.4.0부터 앱 파일 이름은 `굳폰재고-<판>-64비트(가게용).apk`예요(화면 U5). 지금 판은 0.5.0(판매 ②)이에요.
+  const app = one.indexOf('-0.5.0-');
   const min = one.indexOf('③ 최소 앱 버전');
   assert.ok(server >= 0 && app > server && min > app, `차례: 서버 ${server} · 앱 ${app} · 최소 ${min}`);
   assert.ok(guide.includes('지우지 말고 그 위에'), '그 위에 깔기');
@@ -426,10 +426,10 @@ test('ui_guides_match_u4_screens: 안내서는 0.4.0 화면과 승인 기다림 
     assert.ok(all.includes(`**[${label}]**`), `안내서에 [${label}]`);
     assert.ok(screens.includes(label), `화면에 ${label}`);
   }
-  // 판 번호: 깔 앱은 0.4.0이에요.
-  assert.ok(guides['1단계-앱-안내.md'].includes('`굳폰재고-0.4.0-64비트(가게용).apk`'), '1단계 앱 설치 파일');
-  assert.ok(guides['2단계-안내.md'].includes('`굳폰재고-0.4.0-64비트(가게용).apk`'), '2단계 앱 설치 파일');
-  for (const old of ['굳폰재고-0.1.0-', '굳폰재고-0.2.0-', '판 번호(0.1.0)', '(1단계, 0.1.0)', '(서버 0.3.0 · 앱 0.3.0)']) assert.ok(!all.includes(old), `옛 판: ${old}`);
+  // 판 번호: 깔 앱은 0.5.0(판매 ②)이에요.
+  assert.ok(guides['1단계-앱-안내.md'].includes('`굳폰재고-0.5.0-64비트(가게용).apk`'), '1단계 앱 설치 파일');
+  assert.ok(guides['2단계-안내.md'].includes('`굳폰재고-0.5.0-64비트(가게용).apk`'), '2단계 앱 설치 파일');
+  for (const old of ['굳폰재고-0.1.0-', '굳폰재고-0.2.0-', '굳폰재고-0.4.0-', '(서버 0.4.0 · 앱 0.4.0)', '지금 앱 0.4.0', '판 번호(0.1.0)', '(1단계, 0.1.0)', '(서버 0.3.0 · 앱 0.3.0)']) assert.ok(!all.includes(old), `옛 판: ${old}`);
   // 위쪽 탭은 이제 왼쪽 메뉴예요. 옛 PC 글이 남아 있지 않아요.
   for (const old of ['PC 위쪽', '위쪽 **[거래처]**', '위쪽 [거래처]', '위쪽 **[최근 확인]**', '위쪽 탭', '위쪽 **[자료]**', '위쪽 **[상담]**', 'PC 화면 위쪽', '`staged`', '[우리 매장 최근 입고]', '줄 제목을 누르면 번호 목록이 펼쳐져요', '사본과 다른 점 넷', '한동안 관리자로 열려 있어요']) {
     assert.ok(!all.includes(old), `옛 글: ${old}`);
@@ -447,5 +447,73 @@ test('ui_guides_outbox_zero_shown: 할 일 띠는 0건도 보여요 — 안내�
     const g = read(rel);
     assert.ok(!g.includes('띠에 안 나'), `${rel}: 0건도 띠에 보여요`);
     assert.ok(g.includes('`보내기 대기 0건`'), `${rel}: 0건이 된 모습을 화면 글 그대로`);
+  }
+});
+
+// ── 판매 ② 접수 안내(계획 D Task 5) ──
+function sales2Texts() {
+  const { INVENTORY, screens } = stage2Texts();
+  const guide = readFileSync(join(INVENTORY, 'docs/판매2-안내.md'), 'utf8');
+  return { INVENTORY, guide, screens };
+}
+
+test('sales2_guide_pc_paths: 판매 ② 안내의 PC 길은 탭 이름과 칸 제목 그대로, 단추는 화면 글에 있어요', () => {
+  const { INVENTORY, guide, screens } = sales2Texts();
+  const PC = join(INVENTORY, 'server/pc');
+  const pcText = readdirSync(PC).filter((f) => f.endsWith('.js')).map((f) => readFileSync(join(PC, f), 'utf8')).join('\n');
+  const paths = [...guide.matchAll(/PC(?: 화면)?\s*\**\[([^\]]*→[^\]]*)\]/g)].map((m) => m[1]);
+  assert.ok(paths.length >= 2, `안내에 PC 메뉴 길이 너무 적어요: ${paths.length}`);
+  for (const p of paths) {
+    const [tab, ...parts] = p.split('→').map((x) => x.trim());
+    assert.ok(pcText.includes(`label: '${tab}'`), `PC 화면에 '${tab}' 탭이 없어요([${p}])`);
+    // 칸 제목은 section('제목', …) 또는 section('id', '제목', …) 꼴이에요.
+    for (const part of parts) assert.ok(pcText.includes(`section('${part}'`) || pcText.includes(`', '${part}', async`), `PC 화면에 '${part}' 칸이 없어요([${p}])`);
+  }
+  for (const want of ['설정 → ⑧ 판매 장부 연결', '자료 → ⑭ 장부 이름표']) assert.ok(paths.includes(want), `안내에 PC 길 [${want}]`);
+  const labels = [...guide.matchAll(/\*\*\[([^\]]+)\]\*\*/g)].map((m) => m[1]).filter((l) => l !== '이렇게');
+  assert.ok(labels.length > 12, `단추가 너무 적어요: ${labels.length}`);
+  for (const label of labels) {
+    for (const part of label.split('→').map((x) => x.trim())) assert.ok(screens.includes(part), `화면에 없는 단추: [${label}]`);
+  }
+  // 앱 [내 접수] 타일과 [상담] 아래 접수 단추를 말해요.
+  for (const label of ['내 접수', '접수 확정', '일련번호 찍기', '다시 보내기', '새로 보기', '목록으로', '다시 넣기', '열쇠 다시 받기', '장부 목록 지금 받기']) {
+    assert.ok(guide.includes(`**[${label}]**`), `안내에 [${label}]`);
+  }
+});
+
+test('sales2_guide_facts: 판매 ② 안내의 글은 화면·서버 글과 같고, 고치기·취소가 없다고 말해요', () => {
+  const { INVENTORY, guide } = sales2Texts();
+  const read = (rel) => readFileSync(join(INVENTORY, rel), 'utf8');
+  const fields = read('app/ui/inv/slip-fields.js');
+  const errors = read('server/src/error.rs');
+  const slip = read('app/ui/inv/slip.js');
+  const logic = read('server/pc/logic.js');
+  const said = [
+    ['장부에 들어갔어요', fields], ['장부에 넣는 중이에요', fields], ['장부에 못 넣었어요. 개통실에 알려 주세요', fields],
+    ['이미 접수된 일련번호예요. 개통실에 카톡으로 알려 주세요', errors], ['접수 열쇠가 없어요. 관리자에게 알려 주세요', errors],
+    ['접수하면 고칠 수 없어요. 고칠 것은 개통실에 카톡으로 알려 주세요.', slip], ['서버에 연결된 뒤 접수할 수 있어요', slip],
+    ['일련번호 바코드를 찍어 주세요', slip],
+    ['판매 장부를 열 수 없어요. 출퇴근 스크립트 계정에 장부 편집 권한이 있어야 해요.', logic],
+    ['판매사가 처음 입력한 기록이에요. 장부에서 고친 값과 다를 수 있어요.', read('app/ui/inv/myslips.js')],
+  ];
+  for (const [text, src] of said) {
+    assert.ok(guide.includes(text), `안내서에 없음: ${text}`);
+    assert.ok(src.includes(text), `화면·서버에 없음: ${text}`);
+  }
+  assert.ok(guide.includes("'★굳폰' 시트의 '굳폰' 탭"), '들어가는 자리');
+  for (const bad of ['[고치기]', '[취소]', '[접수 취소]', '[수정]']) assert.ok(!guide.includes(bad), `없는 단추: ${bad}`);
+});
+
+test('sales2_guide_safe: 판매 ② 안내서에 진짜 주소·긴 숫자·개발 낱말이 없고 다른 안내에서 가요', () => {
+  const { INVENTORY, guide } = sales2Texts();
+  for (const bad of ['cargo', '터미널', '명령 프롬프트', 'update_key']) assert.ok(!guide.includes(bad), bad);
+  assert.ok(!guide.toLowerCase().includes('powershell'));
+  for (const m of guide.matchAll(/https?:\/\/([^\s/)\]`'":]+)/g)) {
+    assert.ok(['127.0.0.1', 'inv.example.com', 'example.com'].includes(m[1]), m[0]);
+  }
+  assert.ok(!/\d{15}/.test(guide), '15자리 넘는 숫자');
+  assert.ok(!/docs\.google\.com|spreadsheets\/d\//.test(guide), '장부 링크');
+  for (const rel of ['README.md', 'docs/판매1-안내.md', 'docs/1단계-설치-안내.md']) {
+    assert.ok(readFileSync(join(INVENTORY, rel), 'utf8').includes('판매2-안내.md'), `${rel}의 링크`);
   }
 });

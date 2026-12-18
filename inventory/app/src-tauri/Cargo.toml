@@ -1,6 +1,6 @@
 [package]
 name = "goodphone-inventory"
-version = "0.4.0"
+version = "0.5.0"
 edition = "2021"
 description = "굳폰 재고 앱"
 

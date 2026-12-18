@@ -6,6 +6,7 @@ use std::fs;
 const GUIDE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../docs/1단계-설치-안내.md");
 const README: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/README.md");
 const ATTENDANCE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../attendance/README.md");
+const SALES2: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../docs/판매2-안내.md");
 
 fn read(path: &str) -> String {
     fs::read_to_string(path).unwrap_or_else(|e| panic!("{path}: {e}"))
@@ -539,4 +540,40 @@ fn guide_antivirus_section_matches_row() {
     assert!(line.contains("goodphone-server-<판>"), "{line}");
     assert!(line.contains("처음 설치 전이면"), "{line}");
     assert!(code_has("install/run.rs", "다시 설치"));
+}
+
+/// 판매 ② 접수 안내(계획 D Task 5): 절 차례(바뀌는 것 → 판매사 → 개통실 → 관리자 → 이럴 땐), 터미널 말·진짜 주소·
+/// 긴 숫자·연결 정보 한 줄·64자 16진이 없어요.
+#[test]
+fn sales2_guide_safe_and_ordered() {
+    let text = read(SALES2);
+    let heads: Vec<&str> = text.lines().filter(|l| l.starts_with("## ")).collect();
+    let want = [
+        "## 1. 무엇이 바뀌나요",
+        "## 2. 판매사",
+        "## 3. 개통실",
+        "## 4. 관리자",
+        "## 5. 이럴 땐",
+    ];
+    assert_eq!(heads.len(), want.len(), "{heads:?}");
+    for (h, w) in heads.iter().zip(want) {
+        assert!(h.starts_with(w), "{h} ≠ {w}");
+    }
+    for bad in ["cargo", "터미널", "명령 프롬프트", "update_key"] {
+        assert!(!text.contains(bad), "{bad}");
+    }
+    assert!(!text.to_ascii_lowercase().contains("powershell"));
+    for url in urls(&text) {
+        assert!(
+            ["127.0.0.1", "inv.example.com", "example.com"].contains(&host(&url)),
+            "{url}"
+        );
+    }
+    let mut run = 0;
+    for c in text.chars() {
+        run = if c.is_ascii_digit() { run + 1 } else { 0 };
+        assert!(run < 15, "15자리 넘는 숫자");
+    }
+    assert!(!text.contains("gpinv1."), "연결 정보 한 줄 꼴");
+    assert!(!has_hex64(&text));
 }
