@@ -80,6 +80,7 @@ pub async fn slip_notices(st: &St) -> Vec<Value> {
     let now = st.clock.now_ms();
     let since = now - LEDGER_STUCK_MS;
     let week = now - MISSING_RECENT_MS;
+    let dir = st.cfg.data_dir.clone();
     let read = st
         .db
         .read(move |c| {
@@ -111,10 +112,10 @@ pub async fn slip_notices(st: &St) -> Vec<Value> {
                     }
                 }
             }
-            Ok((stuck, missing, slip::store::has_any(c)?))
+            Ok((stuck, missing, slip::lock::state(c, &dir)?))
         })
         .await;
-    let Ok((stuck, missing, has_slips)) = read else {
+    let Ok((stuck, missing, key)) = read else {
         return Vec::new();
     };
     let mut out = Vec::new();
@@ -130,11 +131,16 @@ pub async fn slip_notices(st: &St) -> Vec<Value> {
             "message": format!("장부에 없는 칸이 있어요: {}", missing.join(", ")),
         }));
     }
-    if has_slips && !st.cfg.data_dir.join(slip::lock::KEY_FILE).exists() {
-        out.push(json!({
-            "code": "slip_key",
-            "message": "접수 열쇠 파일이 없어요. 되살리기를 확인해 주세요",
-        }));
+    let key_msg = match key {
+        "missing" => Some("접수 열쇠 파일이 없어요. 되살리기를 확인해 주세요"),
+        "wrong" => Some("접수 열쇠가 맞지 않아요. 관리자가 열쇠를 다시 받아 주세요"),
+        "unescrowed" if st.slip.escrow_failed() => {
+            Some("접수 열쇠를 입구에 맡기지 못했어요. 관리자에게 알려 주세요")
+        }
+        _ => None,
+    };
+    if let Some(message) = key_msg {
+        out.push(json!({ "code": "slip_key", "message": message }));
     }
     out
 }

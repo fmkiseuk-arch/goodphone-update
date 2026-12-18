@@ -197,8 +197,8 @@
 - `slips`의 손님 값은 **모두 `secret`에만** 있어요: 장부 줄 전체(1-3)를 JSON으로 만들어 AES-256-GCM으로 잠근 것. 모양: `nonce(12바이트) ‖ 암호문 ‖ 태그(16바이트)`, 덧붙임 자료(AAD)는 `rid`의 바이트. 열쇠 이름 머리 `v1`을 첫 바이트로 둬요(`0x01`).
 - 잠그지 않은 칸: 접수번호·줄 번호·요청 번호·때·누가·위치·판매자·판매구분·통신사·유형·단말 표시(`goods`)·다듬은 일련번호·`serial_later`·`usim_only`·`dup_of`·장부 상태 칸·경고·`shown`(가린 값만의 JSON: `{cust:{name,phone}, first:[[칸, 보이는 값]…]}`).
 - **열쇠**: `<데이터 폴더>/slip.key`(32바이트, 처음 접수 때 `getrandom`으로 만들어요). DB·백업에는 없어요. **한 벌을 입구에 맡겨요**(`vault_put`, 4-4). 맡긴 표시는 `local_kv`의 `slip_key_escrow` = 열쇠 SHA-256 앞 16자.
-- 다른 PC로 되살릴 때(되살리기가 관리자 비밀번호를 이미 받아요) 백업을 받은 뒤 `vault_get`으로 열쇠를 받아 `slip.key`가 없으면 써요. 못 받으면 되살리기는 계속하고, 열쇠가 없는 동안 안 들어간 접수는 보내지 못해 `err: "key_missing"`이 돼요.
-- 열쇠가 없는데 새 접수가 오면: `slip.key`도 없고 DB에 접수가 하나도 없으면 새로 만들어요. DB에 접수가 있는데 열쇠 파일이 없으면 **새로 만들지 않고** 503 `slip_key_missing`(옛 접수를 못 읽게 되는 일을 막아요). 관리자 화면에 알림 줄.
+- 다른 PC로 되살릴 때(되살리기가 관리자 비밀번호를 이미 받아요) 백업을 받은 뒤 `vault_get`으로 열쇠를 받아 `slip.key`가 없으면 써요. 이미 다른 열쇠 파일이 있으면 맞춘 DB의 가장 최근 접수로 견줘요: 있던 열쇠가 풀면 두고, 맡긴 열쇠만 풀거나 접수가 없으면 있던 것을 `slip.key.bak-<ms>`로 남기고 바꿔요. 못 받으면 되살리기는 계속하고, 열쇠가 없는 동안 안 들어간 접수는 보내지 못해 `err: "key_missing"`이 돼요. 관리자는 나중에 `POST /pc/api/ledger/key`(3장)로 다시 받아요. **[마지막 점검에서 바꿈]**
+- 열쇠가 없는데 새 접수가 오면: `slip.key`도 없고 DB에 접수가 하나도 없으면 새로 만들어요. DB에 접수가 있는데 열쇠 파일이 없거나, 열쇠 파일이 가장 최근 접수를 못 풀면(틀린 열쇠) **새로 만들거나 그 열쇠로 잠그지 않고** 503 `slip_key_missing`(옛 접수를 못 읽게 되는 일을 막아요). 관리자 화면에 알림 줄.
 
 ### 1-7. 기록 `events` **[정함]**
 | 종류 | `data` |
@@ -255,13 +255,14 @@
 | `GET /slips/{no}` | `SalesGet` | 2-6과 같음 |
 | `GET /slips?days=&store=` | `OfficeGet` | `{"rows": [SlipView…]}`. 모든 매장(`store` = 위치 번호면 그 매장만). 차례: `stuck` → `wait` → 빠진 칸이나 경고가 있는 것 → 나머지, 그 안에서는 새것 먼저 |
 | `POST /slips/{no}/resend` | `AdminWrite` | 몸 `{}` → `{"slip": SlipView}`. 기록 `slip_resend` |
-| `GET /ledger` | `AdminGet` | `{"set": bool, "tab": "굳폰", "title": "…", "set_at", "missing": [...], "lists_at", "wait": n, "stuck": n, "last_ok_at", "last_err", "key": "ok" | "missing" | "unescrowed"}` |
+| `GET /ledger` | `AdminGet` | `{"set": bool, "tab": "굳폰", "title": "…", "set_at", "missing": [...], "lists_at", "wait": n, "stuck": n, "last_ok_at", "last_err", "key": "ok" | "missing" | "wrong" | "unescrowed"}`. `wrong`: 열쇠 파일이 가장 최근 접수를 못 풀어요 **[마지막 점검에서 더함]** |
 | `PUT /ledger` | `AdminWrite` | 몸 `{"link": "<장부 링크>", "tab": "굳폰", "admin_pin": "…"}` → 입구 `ledger_set`(4-1) → 200 `GET /ledger`의 답. 링크에서 `/spreadsheets/d/<번호>`를 꺼내요(번호 25~80자 `[A-Za-z0-9_-]`, 아니면 400 `field: "link"`). **서버는 번호를 저장하지 않아요**(입구가 들고 있어요). 설정에는 `{tab, title, set_at, missing}`만. 기록 `ledger_set`. 성공하면 장부 목록 받기를 바로 시작해요 |
+| `POST /ledger/key` | `AdminWrite` | 몸 `{"admin_pin": "…"}` → 입구 `vault_get`(4-4) → 맡긴 열쇠가 가장 최근 접수를 풀면(접수가 없으면 늘) `slip.key`를 그것으로 바꿔요(다른 것은 `slip.key.bak-<ms>`로 남겨요) → 맡긴 표시 → `key_missing`으로 못 보낸 접수는 바로 보낼 차례로 → 200 `GET /ledger`의 답. 맡긴 열쇠가 없으면 409 `bad_state` + `door_code: "no_vault"`, 모양이 틀리면 `bad_vault`, 접수를 못 풀면 `vault_wrong`(아무것도 안 바꿔요). 로그 `slip_key_fetch`에는 결과 코드만 **[마지막 점검에서 더함]** |
 | `GET /ledger/names` | `AdminGet` | `{"names": {"<kind>": [[ours, ledger]…]}, "lists": <장부 목록 4-3>, "lists_at", "needed": {"<kind>": [ours…]}}`. `needed`: 30일 안 접수의 경고에 있고 아직 이름표에 없는 우리 값 |
 | `PUT /ledger/names/{kind}` | `AdminWrite` | 몸 `{"rows": [[ours, ledger]…]}` → 그 종류를 통째로 바꿔요(빠진 줄은 `deleted = 1`) → `{"n"}`. 기록 `ledger_names` |
 | `POST /ledger/lists/fetch` | `AdminWrite` | 입구 `ledger_lists`를 바로 불러요 → `{"lists_at", "lists"}` |
 
-- 화면 맨 위 알림(`notices`)에 더해요(개통실·관리자 화면만, 직원 화면에는 없어요): `ledger_stuck` "장부에 못 넣은 접수가 n건 있어요", `ledger_missing` "장부에 없는 칸이 있어요: …", `slip_key` "접수 열쇠 파일이 없어요. 되살리기를 확인해 주세요". `ledger_missing`의 … 은 연결할 때 본 빠진 칸 다음에, 최근 7일 동안 장부에 넣은 접수가 돌려받은 빠진 칸(연결 뒤 개통실이 지운 칸)을 겹치지 않게 이어 붙여요.
+- 화면 맨 위 알림(`notices`)에 더해요(개통실·관리자 화면만, 직원 화면에는 없어요): `ledger_stuck` "장부에 못 넣은 접수가 n건 있어요", `ledger_missing` "장부에 없는 칸이 있어요: …", `slip_key` "접수 열쇠 파일이 없어요. 되살리기를 확인해 주세요"(열쇠 `missing`) · "접수 열쇠가 맞지 않아요. 관리자가 열쇠를 다시 받아 주세요"(`wrong`) · "접수 열쇠를 입구에 맡기지 못했어요. 관리자에게 알려 주세요"(`unescrowed`이고 맡기기가 실패한 채일 때) 중 하나. `ledger_missing`의 … 은 연결할 때 본 빠진 칸 다음에, 최근 7일 동안 장부에 넣은 접수가 돌려받은 빠진 칸(연결 뒤 개통실이 지운 칸)을 겹치지 않게 이어 붙여요.
 
 ## 4. 출퇴근 입구에 더하는 기능
 

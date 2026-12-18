@@ -5,6 +5,7 @@ use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine;
 use goodphone_server::backup::{self, delta, full};
 use goodphone_server::db::settings;
+use goodphone_server::door::fake::FakeMode;
 use goodphone_server::door::CallClass;
 use goodphone_server::ops;
 use goodphone_server::restore::{self, Pick};
@@ -245,6 +246,11 @@ fn old_server(escrow: bool) -> TestServer {
 
 /// 같은 가짜 입구·시계를 쓰는 새 PC에서 입구로 되살려요: 목록 → 고르기 → `start` → `staged` → 멈춤 3 → 다시 켜기.
 fn restore_on_new_pc(old: &TestServer) -> TestServer {
+    restore_with_key(old, None)
+}
+
+/// `restore_on_new_pc`인데, 되살리기 앞에 새 PC 데이터 폴더에 열쇠 파일을 먼저 둬요(`pre`).
+fn restore_with_key(old: &TestServer, pre: Option<[u8; 32]>) -> TestServer {
     let ts2 = TestServer::start_with(Opts {
         world: false,
         jobs: false,
@@ -262,6 +268,9 @@ fn restore_on_new_pc(old: &TestServer) -> TestServer {
         .reload_sync(&ts2.state.db)
         .expect("설정 다시 읽기");
     assert!(!key_path(&ts2).exists());
+    if let Some(k) = pre {
+        lock::write_key(&ts2.state.cfg.data_dir, &k).expect("먼저 둔 열쇠");
+    }
     let list = ts2
         .run(ts2.state.door.call_without_epoch(
             "backup_list",
@@ -431,4 +440,159 @@ fn backup_has_no_key() {
         }
     }
     assert!(saw_delta);
+}
+
+fn ok(r: &Resp) -> Value {
+    assert_eq!(r.status, 200, "{} {}", r.code(), r.json());
+    r.json()
+}
+
+/// 데이터 폴더의 `slip.key.bak-*` 파일들의 내용.
+fn baks(ts: &TestServer) -> Vec<Vec<u8>> {
+    let mut out: Vec<Vec<u8>> = std::fs::read_dir(&ts.state.cfg.data_dir)
+        .unwrap()
+        .filter_map(Result::ok)
+        .filter(|e| {
+            e.file_name()
+                .to_string_lossy()
+                .starts_with(&format!("{}.bak-", lock::KEY_FILE))
+        })
+        .map(|e| std::fs::read(e.path()).unwrap())
+        .collect();
+    out.sort();
+    out
+}
+
+fn slip_key_notice(ts: &TestServer) -> Option<String> {
+    let v = ts.pc_admin().get("/pc/api/session").json();
+    v["notices"]
+        .as_array()?
+        .iter()
+        .find(|n| n["code"] == "slip_key")
+        .map(|n| n["message"].as_str().unwrap().to_string())
+}
+
+/// 되살리기 때 입구가 답하지 않아 열쇠를 못 받았어도, 관리자가 열쇠를 다시 받으면 못 보낸 접수가 바로 나가요.
+#[test]
+fn key_fetch_after_restore_miss() {
+    let old = old_server(true);
+    let key = key_of(&old);
+    old.door.set_op_mode("vault_get", FakeMode::NoAnswer);
+    let ts2 = restore_on_new_pc(&old);
+    old.door.set_op_mode("vault_get", FakeMode::Normal);
+    assert!(!key_path(&ts2).exists());
+    ts2.advance(MIN);
+    ts2.tick();
+    assert_eq!(
+        states(&ts2),
+        vec![("wait".to_string(), Some("key_missing".to_string()))]
+    );
+    let admin = ts2.pc_admin();
+    let r = admin.post("/pc/api/ledger/key", &json!({"admin_pin": "000000"}));
+    assert_eq!(r.code(), "bad_credentials");
+    assert!(!key_path(&ts2).exists());
+    let v = ok(&admin.post("/pc/api/ledger/key", &json!({"admin_pin": ADMIN_PIN})));
+    assert_eq!(v["key"], "ok");
+    assert_eq!(key_of(&ts2), key);
+    assert_eq!(slip_key_notice(&ts2), None);
+    ts2.tick();
+    assert_eq!(states(&ts2), vec![("sent".to_string(), None)]);
+}
+
+/// 열쇠 파일이 접수와 맞지 않으면 `wrong`으로 알리고, 그 열쇠로는 새 접수를 잠그지 않아요. 맡긴 열쇠를 다시 받으면
+/// 틀린 열쇠는 `.bak`으로 남기고 바꿔요.
+#[test]
+fn wrong_key_is_found_and_fetched() {
+    let (ts, tok) = server();
+    post(&ts, &tok, "4812401");
+    let key = key_of(&ts);
+    ts.tick();
+    assert_eq!(
+        ts.door.vault().as_deref(),
+        Some(BASE64.encode(key).as_str())
+    );
+    std::fs::write(key_path(&ts), [9u8; 32]).unwrap();
+    let ts = ts.restart();
+    let admin = ts.pc_admin();
+    assert_eq!(admin.get("/pc/api/ledger").json()["key"], "wrong");
+    assert_eq!(
+        slip_key_notice(&ts).as_deref(),
+        Some("접수 열쇠가 맞지 않아요. 관리자가 열쇠를 다시 받아 주세요")
+    );
+    let r = post_raw(&ts, &tok, "4812402");
+    assert_eq!((r.status, r.code()), (503, "slip_key_missing".to_string()));
+    let v = ok(&admin.post("/pc/api/ledger/key", &json!({"admin_pin": ADMIN_PIN})));
+    assert_eq!(v["key"], "ok");
+    assert_eq!(key_of(&ts), key);
+    assert_eq!(baks(&ts), vec![vec![9u8; 32]]);
+    post(&ts, &tok, "4812402");
+    assert_eq!(states(&ts).len(), 2);
+}
+
+/// 맡긴 열쇠가 지금 접수와 맞지 않으면 바꾸지 않아요(409 `bad_state` + `vault_wrong`). 맡긴 것이 없으면 `no_vault`.
+#[test]
+fn key_fetch_refuses_other_key() {
+    let (ts, tok) = server();
+    let admin = ts.pc_admin();
+    let r = admin.post("/pc/api/ledger/key", &json!({"admin_pin": ADMIN_PIN}));
+    assert_eq!((r.status, r.code()), (409, "bad_state".to_string()));
+    assert_eq!(r.json()["error"]["door_code"], "no_vault");
+    ts.run(ts.state.door.vault_put(&BASE64.encode([7u8; 32])))
+        .expect("다른 열쇠");
+    post(&ts, &tok, "4812401");
+    let key = key_of(&ts);
+    let r = admin.post("/pc/api/ledger/key", &json!({"admin_pin": ADMIN_PIN}));
+    assert_eq!((r.status, r.code()), (409, "bad_state".to_string()));
+    assert_eq!(r.json()["error"]["door_code"], "vault_wrong");
+    assert_eq!(key_of(&ts), key);
+    assert!(baks(&ts).is_empty());
+}
+
+/// 새 PC에 먼저 생긴 열쇠가 있어도, 되살린 접수에 맞는 맡긴 열쇠로 바꿔요(먼저 있던 것은 `.bak`).
+#[test]
+fn restore_swaps_fresh_key_for_vault_key() {
+    let old = old_server(true);
+    let key = key_of(&old);
+    let ts2 = restore_with_key(&old, Some([9u8; 32]));
+    assert_eq!(key_of(&ts2), key);
+    assert_eq!(baks(&ts2), vec![vec![9u8; 32]]);
+    assert!(ts2
+        .state
+        .log
+        .lines()
+        .iter()
+        .any(|l| l.contains("restore_slip_key") && l.contains("replaced")));
+    ts2.advance(MIN);
+    ts2.tick();
+    assert_eq!(states(&ts2), vec![("sent".to_string(), None)]);
+}
+
+/// 같은 PC에 되살리기: 입구에는 옛 열쇠가 맡겨져 있어도, 이 PC의 열쇠가 되살린 접수에 맞으면 그대로 둬요.
+#[test]
+fn restore_keeps_key_that_fits() {
+    let old = old_server(false);
+    let key = key_of(&old);
+    let other = BASE64.encode([7u8; 32]);
+    old.run(old.state.door.vault_put(&other)).expect("옛 열쇠");
+    let ts2 = restore_with_key(&old, Some(key));
+    assert_eq!(key_of(&ts2), key);
+    assert!(baks(&ts2).is_empty());
+    ts2.advance(MIN);
+    ts2.tick();
+    assert_eq!(states(&ts2), vec![("sent".to_string(), None)]);
+}
+
+/// 입구에 다른 열쇠가 이미 있어 맡기지 못하면 관리자 화면 맨 위에 알려요.
+#[test]
+fn escrow_refused_is_noticed() {
+    let (ts, tok) = server();
+    ts.run(ts.state.door.vault_put(&BASE64.encode([7u8; 32])))
+        .expect("다른 열쇠");
+    post(&ts, &tok, "4812401");
+    assert_eq!(slip_key_notice(&ts), None);
+    ts.tick();
+    assert_eq!(
+        slip_key_notice(&ts).as_deref(),
+        Some("접수 열쇠를 입구에 맡기지 못했어요. 관리자에게 알려 주세요")
+    );
 }

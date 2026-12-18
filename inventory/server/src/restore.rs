@@ -432,9 +432,12 @@ async fn from_door(st: &St, admin_pin: &str, pick: &Pick) -> Result<Staged, Rest
     Ok(staged)
 }
 
-/// 판매 ② 약속 1-6: 맡긴 접수 열쇠를 입구에서 받아 `slip.key`가 없으면 써요. 못 받아도 되살리기는 계속해요(그동안
-/// 안 들어간 접수는 `key_missing`). 로그에는 결과 코드만 남겨요.
+/// 판매 ② 약속 1-6: 맡긴 접수 열쇠를 입구에서 받아 `slip.key`가 없으면 써요. 이 PC에 다른 열쇠가 이미 있으면 맞춰
+/// 둔 DB(`restored.sqlite`)의 가장 최근 접수로 견줘요: 있던 열쇠가 맞으면 그대로(`exists`), 맡긴 열쇠만 맞거나 접수가
+/// 없으면 있던 것을 `slip.key.bak-<ms>`로 남기고 바꿔요(`replaced`). 못 받아도 되살리기는 계속해요(그동안 안 들어간
+/// 접수는 `key_missing`, 관리자가 `POST /pc/api/ledger/key`로 다시 받아요). 로그에는 결과 코드만 남겨요.
 async fn take_slip_key(st: &St, admin_pin: &str) {
+    use crate::slip::lock;
     let dir = st.cfg.data_dir.clone();
     let result = match st.door.vault_get(admin_pin).await {
         Ok(k) => match BASE64
@@ -442,10 +445,23 @@ async fn take_slip_key(st: &St, admin_pin: &str) {
             .ok()
             .and_then(|b| <[u8; 32]>::try_from(b).ok())
         {
-            Some(_) if dir.join(crate::slip::lock::KEY_FILE).exists() => "exists".to_string(),
-            Some(key) => match crate::slip::lock::write_key(&dir, &key) {
-                Ok(()) => "ok".to_string(),
-                Err(_) => "io".to_string(),
+            Some(key) => match lock::read_key(&dir) {
+                None if !dir.join(lock::KEY_FILE).exists() => match lock::write_key(&dir, &key) {
+                    Ok(()) => "ok".to_string(),
+                    Err(_) => "io".to_string(),
+                },
+                Some(had) if had == key => "exists".to_string(),
+                had => {
+                    let db = staged_dir(&st.cfg).join("restored.sqlite");
+                    if vault_wins(&db, had.as_ref(), &key) {
+                        match lock::replace_key(&dir, &key, st.clock.now_ms()) {
+                            Ok(_) => "replaced".to_string(),
+                            Err(_) => "io".to_string(),
+                        }
+                    } else {
+                        "exists".to_string()
+                    }
+                }
             },
             None => "bad_vault".to_string(),
         },
@@ -453,6 +469,28 @@ async fn take_slip_key(st: &St, admin_pin: &str) {
         Err(crate::door::DoorErr::Down(state)) => state.as_str().to_string(),
     };
     st.log.line("restore_slip_key", &[("result", result)]);
+}
+
+/// 맞춰 둔 DB의 접수로 견줘 맡긴 열쇠(`vault`)로 바꿀지: 접수가 없으면 바꿔요(맡긴 것과 같아지게). 있던 열쇠가
+/// 가장 최근 접수를 풀면 두고, 아니면 맡긴 열쇠가 풀 때만 바꿔요. DB를 못 읽으면 두어요.
+fn vault_wins(db: &Path, had: Option<&[u8; 32]>, vault: &[u8; 32]) -> bool {
+    use crate::slip::lock;
+    let check = || -> rusqlite::Result<bool> {
+        let c = Connection::open_with_flags(
+            db,
+            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )?;
+        if !crate::slip::store::has_any(&c)? {
+            return Ok(true);
+        }
+        if let Some(h) = had {
+            if lock::fits(&c, h)? {
+                return Ok(false);
+            }
+        }
+        lock::fits(&c, vault)
+    };
+    check().unwrap_or(false)
 }
 
 /// 맞추기(모두 `<D>/restore/staged/` 안): 전체를 흘려 풀어 `restored.sqlite` → 표 버전·`integrity_check` → 지금 판으로

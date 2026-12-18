@@ -98,6 +98,44 @@ pub fn mark_escrowed(c: &Connection, key: &[u8; 32], now: i64) -> rusqlite::Resu
     Ok(())
 }
 
+/// 이 열쇠로 가장 최근 접수(지운 것 포함)를 풀 수 있는지. 접수가 없으면 참이에요.
+pub fn fits(c: &Connection, key: &[u8; 32]) -> rusqlite::Result<bool> {
+    let last: Option<(String, Vec<u8>)> = c
+        .query_row(
+            "SELECT rid, secret FROM slips ORDER BY slip_id DESC LIMIT 1",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?;
+    Ok(last.is_none_or(|(rid, sealed)| open(key, &rid, &sealed).is_some()))
+}
+
+/// 열쇠 상태(약속 3 `GET /ledger`의 `key`): 파일이 접수를 못 풀면 `wrong`, 맡긴 표시가 지문과 다르면 `unescrowed`, 아니면 `ok`.
+/// 파일이 없거나 32바이트가 아니면 접수가 있을 때 `missing`(접수가 없으면 아직 만들 때가 아니라 `ok`).
+pub fn state(c: &Connection, dir: &Path) -> rusqlite::Result<&'static str> {
+    Ok(match read_key(dir) {
+        Some(k) if !fits(c, &k)? => "wrong",
+        Some(k) if escrow_due(c, &k)? => "unescrowed",
+        Some(_) => "ok",
+        None if crate::slip::store::has_any(c)? => "missing",
+        None => "ok",
+    })
+}
+
+/// 열쇠 파일을 `key`로 바꿔요. 다른 것(틀린 열쇠·32바이트가 아닌 파일)이 있으면 `slip.key.bak-<ms>`로 옮겨 두고
+/// 써요. 이미 같은 열쇠면 아무것도 안 하고 `false`.
+pub fn replace_key(dir: &Path, key: &[u8; 32], now_ms: i64) -> io::Result<bool> {
+    if read_key(dir).as_ref() == Some(key) {
+        return Ok(false);
+    }
+    let path = dir.join(KEY_FILE);
+    if path.exists() {
+        std::fs::rename(&path, dir.join(format!("{KEY_FILE}.bak-{now_ms}")))?;
+    }
+    write_key(dir, key)?;
+    Ok(true)
+}
+
 /// 열쇠 파일을 읽어요. 없으면: 접수가 없을 때만 새로 만들고, 있으면 `Missing`.
 pub fn load_or_make(dir: &Path, has_slips: bool) -> Result<[u8; 32], KeyErr> {
     let path = dir.join(KEY_FILE);

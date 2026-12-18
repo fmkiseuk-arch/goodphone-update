@@ -19,10 +19,11 @@ use crate::St;
 use axum::body::Body;
 use axum::extract::rejection::QueryRejection;
 use axum::extract::{Path, Query, State};
+use base64::engine::general_purpose::STANDARD as BASE64;
+use base64::Engine;
 use rusqlite::{params, OptionalExtension};
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::path::Path as FsPath;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -230,8 +231,8 @@ pub async fn ledger_get(_: AdminGet, State(st): State<St>) -> ApiResult {
 
 async fn ledger_status(st: &St) -> Result<Value, ApiError> {
     let since = st.clock.now_ms() - LEDGER_STUCK_MS;
-    let (mut out, has_slips, escrow) = st
-        .db
+    let dir = st.cfg.data_dir.clone();
+    st.db
         .read(move |c| {
             let set = settings::get_json(c, lists::SET_KEY)?.filter(Value::is_object);
             let lists_at = lists::raw(c)?.map(|(at, _)| at);
@@ -255,13 +256,6 @@ async fn ledger_status(st: &St) -> Result<Value, ApiError> {
                     |r| r.get(0),
                 )
                 .optional()?;
-            let escrow: Option<String> = c
-                .query_row(
-                    "SELECT value FROM local_kv WHERE key = ?1",
-                    [lock::ESCROW_KV],
-                    |r| r.get(0),
-                )
-                .optional()?;
             let set_v = set.clone().unwrap_or(Value::Null);
             let out = json!({
                 "set": set.is_some(),
@@ -274,26 +268,74 @@ async fn ledger_status(st: &St) -> Result<Value, ApiError> {
                 "stuck": stuck,
                 "last_ok_at": last_ok_at,
                 "last_err": last_err,
+                "key": lock::state(c, &dir)?,
             });
-            Ok((out, store::has_any(c)?, escrow))
+            Ok(out)
         })
-        .await?;
-    out["key"] = json!(key_state(&st.cfg.data_dir, has_slips, escrow.as_deref()));
-    Ok(out)
+        .await
 }
 
-/// 열쇠 상태: 파일이 있고 맡긴 표시가 지문과 같으면 `ok`, 다르면 `unescrowed`. 파일이 없거나 틀리면 접수가
-/// 있을 때 `missing`(접수가 없으면 아직 만들 때가 아니라 `ok`).
-fn key_state(dir: &FsPath, has_slips: bool, escrow: Option<&str>) -> &'static str {
-    let key: Option<[u8; 32]> = std::fs::read(dir.join(lock::KEY_FILE))
+/// 입구에서 받은 맡긴 열쇠를 쓰지 않는 까닭(409 `bad_state` + `door_code`).
+fn vault_refused(code: &str, msg: &str) -> ApiError {
+    ApiError::of(Code::BadState)
+        .msg(msg)
+        .with("door_code", json!(code))
+}
+
+/// `POST /pc/api/ledger/key`(관리자, 약속 3): 몸 `{admin_pin}` → 입구 `vault_get` → 맡긴 열쇠가 지금 접수에 맞으면
+/// `slip.key`를 그것으로(다른 것은 `slip.key.bak-<ms>`로 남겨요) → 맡긴 표시 → 열쇠가 없어 못 보낸 접수는 바로
+/// 보낼 차례로 → `GET /ledger`의 답. 맡긴 열쇠가 없거나(`no_vault`) 모양이 틀리거나(`bad_vault`) 지금 접수에
+/// 맞지 않으면(`vault_wrong`) 409 `bad_state`이고 아무것도 바꾸지 않아요.
+pub async fn ledger_key(
+    g: Result<AdminWrite, ApiError>,
+    State(st): State<St>,
+    body: Body,
+) -> ApiResult {
+    let (_, body) = pass(g, body).await?;
+    let v = ApiJson::read(body).await?;
+    let m = input::obj(&v)?;
+    input::only_fields(m, &["admin_pin"])?;
+    let pin = m
+        .get("admin_pin")
+        .and_then(Value::as_str)
+        .filter(|p| !p.is_empty() && p.len() <= PIN_MAX)
+        .ok_or_else(|| bad("admin_pin"))?
+        .to_string();
+    let k = match st.door.vault_get(&pin).await {
+        Ok(k) => k,
+        Err(DoorErr::Refused { code, .. }) if code == "no_vault" => {
+            return Err(vault_refused("no_vault", "입구에 맡긴 접수 열쇠가 없어요"));
+        }
+        Err(e) => return Err(door_to_api(&e)),
+    };
+    let key: [u8; 32] = BASE64
+        .decode(k.trim())
         .ok()
-        .and_then(|b| b.try_into().ok());
-    match key {
-        Some(k) if escrow == Some(lock::fingerprint(&k).as_str()) => "ok",
-        Some(_) => "unescrowed",
-        None if has_slips => "missing",
-        None => "ok",
+        .and_then(|b| b.try_into().ok())
+        .ok_or_else(|| vault_refused("bad_vault", "입구에 맡긴 접수 열쇠 모양이 맞지 않아요"))?;
+    if !st.db.read(move |c| Ok(lock::fits(c, &key)?)).await? {
+        st.log
+            .line("slip_key_fetch", &[("result", "vault_wrong".to_string())]);
+        return Err(vault_refused(
+            "vault_wrong",
+            "입구에 맡긴 접수 열쇠가 지금 접수와 맞지 않아요",
+        ));
     }
+    let now = st.clock.now_ms();
+    let replaced =
+        lock::replace_key(&st.cfg.data_dir, &key, now).map_err(|_| ApiError::of(Code::Internal))?;
+    st.slip.set_key(key);
+    st.db
+        .write(move |tx| {
+            lock::mark_escrowed(tx, &key, now)?;
+            tx.execute("DELETE FROM slip_out WHERE last_err = 'key_missing'", [])?;
+            Ok(())
+        })
+        .await?;
+    let result = if replaced { "replaced" } else { "same" };
+    st.log
+        .line("slip_key_fetch", &[("result", result.to_string())]);
+    Ok(Out(ledger_status(&st).await?))
 }
 
 /// `PUT /pc/api/ledger`(관리자): 몸 `{link, tab, admin_pin}` → 입구 `ledger_set`(번호는 입구만 들어요) →

@@ -74,6 +74,23 @@ impl SlipCtx {
         }
     }
 
+    /// 입구에서 다시 받은 열쇠를 기억하고, 맡기기 실패 표시를 지워요.
+    pub fn set_key(&self, key: [u8; 32]) {
+        *self.key.lock().unwrap_or_else(PoisonError::into_inner) = Some(key);
+        *self
+            .escrow_fail
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = None;
+    }
+
+    /// 열쇠 맡기기가 실패한 채인지(다음 시도 전까지).
+    pub fn escrow_failed(&self) -> bool {
+        self.escrow_fail
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .is_some()
+    }
+
     /// 장부 목록을 받아 본 때를 적어요.
     pub fn note_lists_try(&self, at: i64) {
         *self
@@ -91,7 +108,8 @@ impl SlipCtx {
     }
 
     /// 접수 열쇠(약속 1-6): 기억한 것, 없으면 `slip.key` 파일. 파일이 없을 때 새로 만드는 것은 DB에 접수가 하나도
-    /// 없을 때뿐이에요. 열쇠가 없거나 틀리면 `None`(옛 접수를 못 읽게 새로 만들지 않아요).
+    /// 없을 때뿐이에요. 열쇠가 없거나 틀리면(가장 최근 접수를 못 풀면) `None`(옛 접수를 못 읽게 새로 만들거나
+    /// 틀린 열쇠로 잠그지 않아요).
     pub async fn key(&self, st: &St) -> Result<Option<[u8; 32]>, ApiError> {
         if let Some(k) = *self.key.lock().unwrap_or_else(PoisonError::into_inner) {
             return Ok(Some(k));
@@ -99,6 +117,9 @@ impl SlipCtx {
         let has_slips = st.db.read(|c| Ok(store::has_any(c)?)).await?;
         match lock::load_or_make(&st.cfg.data_dir, has_slips) {
             Ok(k) => {
+                if !st.db.read(move |c| Ok(lock::fits(c, &k)?)).await? {
+                    return Ok(None);
+                }
                 *self.key.lock().unwrap_or_else(PoisonError::into_inner) = Some(k);
                 Ok(Some(k))
             }

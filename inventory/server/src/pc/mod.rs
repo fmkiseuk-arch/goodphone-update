@@ -186,6 +186,7 @@ pub fn build() -> (Router<St>, Vec<(&'static str, &'static str)>) {
         .post("/slips/{no}/resend", slips::resend)
         .get("/ledger", slips::ledger_get)
         .put("/ledger", slips::ledger_put)
+        .post("/ledger/key", slips::ledger_key)
         .get("/ledger/names", slips::names_get)
         .put("/ledger/names/{kind}", slips::names_put)
         .post("/ledger/lists/fetch", slips::lists_fetch)
