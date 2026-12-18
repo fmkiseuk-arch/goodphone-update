@@ -16,6 +16,7 @@ import { initStocktake, openStocktake, resumeRefindScan, resumeStocktakeScan } f
 import { initOutbox, openOutbox } from './outbox.js';
 import { initSettings, openSettings } from './settings.js';
 import { slipClear } from './slip.js';
+import { closeMySlips, initMySlips, openMySlips } from './myslips.js';
 
 const gp0 = window.gp0;
 
@@ -60,8 +61,9 @@ const app = {
   },
   async loggedOut() {
     afterLogin = null;
-    // 판매 ② 접수 칸의 손님 값은 로그아웃하면 지워요(약속 6-2).
+    // 판매 ② 접수 칸·[내 접수]의 손님 값은 로그아웃하면 지워요(약속 6-2).
     slipClear('all');
+    closeMySlips();
     await app.refresh();
     showLogin();
   },
@@ -81,6 +83,7 @@ const app = {
   moves: () => openMoves(),
   stock: () => openStock(),
   consult: () => openConsult(),
+  mySlips: () => openMySlips(),
   stocktake: () => openStocktake(),
   lookup: () => openLookup(),
   recent: () => openRecent(),
@@ -118,6 +121,7 @@ function wire() {
   initStocktake(app);
   initOutbox(app);
   initLookup(app);
+  initMySlips();
   initSettings(app);
   for (const b of document.querySelectorAll('main[id^="inv-"] .back')) b.addEventListener('click', () => app.goHome());
   // 폰 뒤로 가기(화면 U4): 기록은 첫 화면 위에 한 칸이라 늘 첫 화면으로 와요(앱이 닫히지 않아요).
@@ -143,6 +147,7 @@ function wire() {
     renderHome(app.status);
     if (signedOutHere(app.status)) {
       slipClear('all');
+      closeMySlips();
       showLogin();
       return;
     }

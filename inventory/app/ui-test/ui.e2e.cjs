@@ -1692,6 +1692,72 @@ async function main() {
     });
     await clean(step);
 
+    step = '38. 판매 ② [내 접수]: my_slips_list · state_texts · my_slip_detail_masked · no_edit_buttons · logout_clears_my_slips';
+    // 첫 화면 [상담] 옆 [내 접수](직원·개통실). 지어낸 접수 넷 가운데 셋이 내 것(들어감·넣는 중·못 넣음), 최근 것부터.
+    await open('my-slips');
+    await visible('inv-home');
+    const tileConsult = await page.locator('#btn-consult').boundingBox();
+    const tileMine = await page.locator('#btn-myslips').boundingBox();
+    check(Math.abs(tileConsult.y - tileMine.y) < 1 && tileConsult.x < tileMine.x, '[내 접수]가 [상담] 옆이 아니에요');
+    await button('내 접수').click();
+    await visible('inv-myslips');
+    const myRows = page.locator('#myslips-list .slip-row');
+    await myRows.first().waitFor();
+    check((await myRows.count()) === 3, `내 접수 줄이 ${await myRows.count()}개예요`);
+    const rowNos = await myRows.evaluateAll((els) => els.map((e) => e.dataset.no));
+    check(JSON.stringify(rowNos) === JSON.stringify(['261204-0003', '261204-0002', '261204-0001']), `내 접수 차례: ${JSON.stringify(rowNos)}`);
+    // state_texts: PC와 같은 글(같은 바이트 slip-fields.js의 ledgerText).
+    const stateOf = async (no) => page.locator(`#myslips-list .slip-row[data-no="${no}"] .slip-row-state`).textContent();
+    check((await stateOf('261204-0001')).startsWith('장부에 들어갔어요(41줄)'), `들어감 글: ${await stateOf('261204-0001')}`);
+    check((await stateOf('261204-0002')).startsWith('장부에 넣는 중이에요'), `넣는 중 글: ${await stateOf('261204-0002')}`);
+    check((await stateOf('261204-0003')).startsWith('장부에 못 넣었어요. 개통실에 알려 주세요'), `못 넣음 글: ${await stateOf('261204-0003')}`);
+    const listText = await page.locator('#myslips-list').textContent();
+    check(listText.includes('손*일 · 010-****-2222') && !listText.includes('손님일'), '목록의 손님 값이 가린 값이 아니에요');
+    check(listText.includes(`${BAD}폰`) && listText.includes('개통실이 채워요'), '목록의 상품·일련번호 줄이 달라요');
+    // no_edit_buttons: 목록·상세 어디에도 고치기·취소·지우기 단추가 없어요.
+    const noEdit = async (where) => {
+      const labels = await page.locator('#inv-myslips button').allTextContents();
+      check(!labels.some((t) => /고치|취소|수정|삭제|지우/.test(t)), `${where}에 고치기·취소 단추가 있어요: ${JSON.stringify(labels)}`);
+    };
+    await noEdit('[내 접수] 목록');
+    // my_slip_detail_masked: 줄을 누르면 처음 입력한 기록(가린 값)과 안내 글.
+    await page.locator('#myslips-list .slip-row[data-no="261204-0001"]').click();
+    const detail = page.locator('#myslips-detail');
+    await detail.locator('h2', { hasText: '접수 261204-0001' }).waitFor();
+    check(await page.locator('#myslips-list').isHidden(), '상세를 여는데 목록이 그대로 보여요');
+    const detailText = await detail.textContent();
+    check(detailText.includes('판매사가 처음 입력한 기록이에요. 장부에서 고친 값과 다를 수 있어요.'), '상세에 처음 입력 기록 안내가 없어요');
+    check(detailText.includes('900101-1******') && !detailText.includes('900101-1000000') && !detailText.includes('손님일'), '상세의 손님 값이 가린 값이 아니에요');
+    check(detailText.includes('장부에 없는 칸이라 못 넣었어요: 권역'), '상세에 장부에 없는 칸 줄이 없어요');
+    check(detailText.includes('고칠 것은 개통실에 카톡으로 알려 주세요.'), '상세에 카톡 안내가 없어요');
+    await noEdit('[내 접수] 상세');
+    await shot('myslips-detail');
+    await detail.getByRole('button', { name: '목록으로', exact: true }).click();
+    await myRows.first().waitFor();
+    check(await detail.isHidden(), '[목록으로] 뒤에 상세가 보여요');
+    // [새로 보기]: 넣는 중이던 접수가 장부에 들어가면 다시 불러 바뀐 글을 봐요.
+    await page.evaluate(() => {
+      const x = window.__fakeState.slips.find((y) => y.no === '261204-0002');
+      x.ledger = { state: 'sent', row: 43, at: x.at, missing: [], err: null };
+    });
+    await button('새로 보기').click();
+    await page.waitForFunction(() => {
+      const el = document.querySelector('#myslips-list .slip-row[data-no="261204-0002"] .slip-row-state');
+      return !!el && el.textContent.startsWith('장부에 들어갔어요(43줄)');
+    }, null, { timeout: 5000 });
+    // logout_clears_my_slips: 열쇠가 없어져 로그인 화면으로 가면 목록·상세 글을 지워요.
+    await page.locator('#myslips-list .slip-row[data-no="261204-0002"]').click();
+    await detail.locator('h2', { hasText: '접수 261204-0002' }).waitFor();
+    await page.evaluate(() => window.__emit('inv://changed', window.__fakeStatus({ signed_in: false })));
+    await visible('inv-login');
+    check((await page.locator('#inv-myslips').textContent()).includes('손*이') === false, '로그인 화면으로 갔는데 [내 접수] 손님 값이 남았어요');
+    await clean(step);
+    // 공용 폰은 사람이 없어 [내 접수]가 없어요.
+    await open('shared');
+    await visible('inv-home');
+    check(await page.locator('#btn-myslips').isHidden(), '공용 폰에 [내 접수]가 보여요');
+    await clean(step);
+
     step = '12. 승인 기다림이 한 번 실패해도 계속 물어요';
     await open('waitretry');
     await visible('inv-login');

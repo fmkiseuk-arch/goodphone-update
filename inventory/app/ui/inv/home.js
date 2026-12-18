@@ -28,6 +28,8 @@ export function renderHome(status) {
   $('btn-outbox').textContent = todo.outbox;
   // 받을 이동 타일의 숫자 표시: 0이거나 모르면 숨겨요(.badge:empty).
   $('home-moves-badge').textContent = status.incoming ? String(status.incoming) : '';
+  // [내 접수]는 사람으로 로그인한 폰만(공용 폰은 사람이 없어 접수도 없어요).
+  $('btn-myslips').hidden = !(status.me && status.me.person);
   const rows = homeDoing(status.doing);
   const box = $('home-doing');
   fill(
@@ -47,6 +49,7 @@ export function initHome(a) {
   $('btn-stocktake').addEventListener('click', () => app.stocktake());
   $('btn-stock').addEventListener('click', () => app.stock());
   $('btn-lookup').addEventListener('click', () => app.lookup());
+  $('btn-myslips').addEventListener('click', () => app.mySlips());
   $('btn-recent').addEventListener('click', () => app.recent());
   $('btn-outbox').addEventListener('click', () => app.outbox());
   $('btn-stage0').addEventListener('click', () => app.toStage0());

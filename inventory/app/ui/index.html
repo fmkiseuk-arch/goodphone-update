@@ -138,6 +138,7 @@
       <button id="btn-stocktake" class="tile">재고조사</button>
       <button id="btn-stock" class="tile">모델 찾기</button>
       <button id="btn-consult" class="tile">상담</button>
+      <button id="btn-myslips" class="tile" hidden>내 접수</button>
       <button id="btn-lookup" class="tile">번호 찾기</button>
     </div>
     <p class="home-small"><button id="btn-settings" class="link">설정</button><span aria-hidden="true">·</span><button id="btn-recent" class="link">최근 입고</button></p>
@@ -271,6 +272,16 @@
     <div id="consult-root"></div>
     <!-- 아래 띠(화면 U4): '월 납부 ○원'(현금이면 현금가도) · [견적 복사] · [처음]. 복사 결과 글은 띠 위 한 줄이에요. -->
     <div class="bar cs-bar"><p id="csCopied" class="cs-bar-msg small" role="status"></p><div id="consult-band" class="cs-band" hidden><p class="cs-band-sum" role="status"></p><button id="btn-band-copy" type="button" class="primary">견적 복사</button></div><button class="back">처음</button></div>
+  </main>
+
+  <!-- 판매 ② [내 접수](ui/inv/myslips.js): 내가 낸 접수 7일. 고치기·취소는 없어요(고칠 것은 개통실에 카톡). -->
+  <main id="inv-myslips" hidden>
+    <h1>내 접수</h1>
+    <p class="small muted">오늘 포함 7일 동안 내가 낸 접수예요. 줄을 누르면 처음 입력한 기록을 봐요.</p>
+    <p id="myslips-msg" class="error small" hidden></p>
+    <section id="myslips-list"></section>
+    <section id="myslips-detail" hidden></section>
+    <div class="bar"><button id="btn-myslips-reload" class="big">새로 보기</button><button class="back">처음</button></div>
   </main>
 
   <main id="inv-lookup" hidden>

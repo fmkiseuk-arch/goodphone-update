@@ -489,6 +489,21 @@ button.slip-scan { display: block; width: 100%; margin-top: 6px; }
 .slip-sum-t tr:first-child td { border-top: 0; }
 .slip-done { display: grid; gap: 10px; }
 
+/* 판매 ② [내 접수](ui/inv/myslips.js): 줄 하나가 단추예요. 장부 상태는 색으로도 나눠요(들어감 초록 · 넣는 중 노랑 · 못 넣음 빨강). */
+#myslips-list { display: grid; gap: 8px; }
+button.slip-row { display: grid; gap: 3px; width: 100%; margin: 0; padding: 12px 14px; text-align: left; font-weight: 400; background: var(--card); border: 1px solid var(--line); border-radius: 12px; }
+.slip-row-top { display: flex; justify-content: space-between; gap: 8px; font-size: 16px; }
+.slip-row-line { font-size: 15px; overflow-wrap: anywhere; }
+.slip-row-state { font-size: 14px; font-weight: 600; }
+.slip-row-state.sent { color: var(--ok); }
+.slip-row-state.wait { color: var(--warn-ink); }
+.slip-row-state.stuck { color: var(--bad); }
+.slip-row-warn { color: var(--warn-ink); font-weight: 500; }
+#myslips-detail { display: grid; gap: 10px; }
+#myslips-detail h2, #myslips-detail h3, #myslips-detail p { margin: 0; }
+#myslips-detail h3 { margin-top: 6px; font-size: 17px; }
+.myslips-kakao { font-size: 15px; font-weight: 600; }
+
 /* ---- 화면 U4: 첫 화면 한 화면 · 화면마다 아래 띠 ---- */
 /* 첫 화면: 제목과 근무 줄(한 줄, 넘치면 …) */
 .home-top { margin: 0 0 10px; }

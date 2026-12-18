@@ -688,6 +688,21 @@
       as: { places: lists.places, sellers: [{ name: '김시험', place_id: 3 }, { name: `${BAD}이시험`, place_id: 1 }] },
     });
   }
+  if (CASE === 'my-slips') {
+    // [내 접수]: 장부 상태 셋(들어감·넣는 중·못 넣음)인 내 접수 셋과 다른 사람 접수 하나. 상품 이름 하나는 나쁜 글.
+    const at = Date.UTC(2026, 11, 4, 1, 30);
+    const one = (i, by, ledger, o = {}) => ({
+      req: `r-${i}`, no: `261204-000${i}`, at: at + i * 60_000, store: '창동', seller: by, by,
+      cust: { name: `손님${'일이삼사'[i - 1]}`, phone: '010-1111-2222', rrn: '900101-1000000' },
+      goods: '갤럭시 S25 256G', serial: `000077${i}`, serial_later: false, usim_only: false, ledger, ...o,
+    });
+    state.slips.push(
+      one(1, person.name, { state: 'sent', row: 41, at, missing: ['권역'], err: null }),
+      one(2, person.name, { state: 'wait', row: null, at: null, missing: [], err: null }, { goods: `${BAD}폰`, serial: '', serial_later: true }),
+      one(3, person.name, { state: 'stuck', row: null, at: null, missing: [], err: 'ledger_access' }),
+      one(4, '이시험', { state: 'sent', row: 42, at, missing: [], err: null }),
+    );
+  }
   if (CASE === 'shared' || CASE === 'act-shared' || CASE === 'shared-found') {
     const np = { code: 'need_person', message: '이름과 비밀번호를 넣어 주세요', retry_after_s: null };
     for (const name of ['inv_slip_post', 'inv_slip_mine', 'inv_slip_get', 'inv_slip_serial', 'inv_slip_lists']) fake[name] = () => reject(np);
