@@ -119,6 +119,7 @@ impl Default for Opts {
             timing: Timing {
                 startup_gate: Duration::from_millis(300),
                 hello_retry: Duration::from_millis(200),
+                forms_gap: Duration::ZERO,
                 ..Timing::default()
             },
             data_dir: None,

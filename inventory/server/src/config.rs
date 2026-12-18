@@ -31,6 +31,8 @@ pub struct Timing {
     pub roster_every: Duration,
     /// 오래된 시험 묶음을 찾아 반려하는 간격.
     pub test_sweep_every: Duration,
+    /// 서식지 바탕 그림 미리 받기에서 한 장 받은 뒤 쉬는 때(판매 ③ 약속 1-10).
+    pub forms_gap: Duration,
 }
 
 impl Default for Timing {
@@ -45,6 +47,7 @@ impl Default for Timing {
             hello_retry: Duration::from_secs(30),
             roster_every: Duration::from_secs(24 * 60 * 60),
             test_sweep_every: Duration::from_secs(5 * 60),
+            forms_gap: Duration::from_millis(crate::limits::FORMS_BG_GAP_MS),
         }
     }
 }

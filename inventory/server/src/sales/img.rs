@@ -1,6 +1,6 @@
 //! 그림(약속 1-5): 등록된 번호만, 화면이 처음 달라고 할 때 받아 `<data>/sales/img/<앞 2자>/<번호>`에
 //! 두고 지우지 않아요. 종류는 앞 바이트로 정해요(JPEG·PNG·GIF·WEBP). 실패는 10분 기억하고, 같은 번호를
-//! 동시에 여럿이 달라고 하면 한 번만 받아요.
+//! 동시에 여럿이 달라고 하면 한 번만 받아요. 받기 차례(`fetch_once`)는 판매 ③ 바탕 그림도 같이 써요.
 
 use super::store;
 use crate::error::{ApiError, Code};
@@ -27,14 +27,29 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+/// 받기 규칙: 가장 큰 크기, 실패 기억 시간, 로그 줄 이름(결과 · 저장 실패).
+pub(crate) struct Rule {
+    pub max: u64,
+    pub fail_ms: i64,
+    pub tag: &'static str,
+    pub save_tag: &'static str,
+}
+
+/// 판매 그림의 받기 규칙.
+const SALES: Rule = Rule {
+    max: SALES_IMG_MAX,
+    fail_ms: SALES_IMG_FAIL_MS,
+    tag: "sales_img",
+    save_tag: "sales_img_save",
+};
+
 impl ImgState {
-    fn failed_recently(&self, id: &str, now: i64) -> bool {
-        lock(&self.fail)
-            .get(id)
-            .is_some_and(|t| now - t < SALES_IMG_FAIL_MS)
+    /// `fail_ms` 안에 실패했나요.
+    pub(crate) fn failed_recently(&self, id: &str, now: i64, fail_ms: i64) -> bool {
+        lock(&self.fail).get(id).is_some_and(|t| now - t < fail_ms)
     }
 
-    fn note_fail(&self, id: &str, now: i64) {
+    pub(crate) fn note_fail(&self, id: &str, now: i64) {
         let mut f = lock(&self.fail);
         f.insert(id.to_string(), now);
         while f.len() > FAIL_MAX {
@@ -66,7 +81,7 @@ pub fn img_path(data_dir: &Path, id: &str) -> PathBuf {
     data_dir.join("sales").join("img").join(&id[..2]).join(id)
 }
 
-fn is_id(s: &str) -> bool {
+pub(crate) fn is_id(s: &str) -> bool {
     s.len() == 64 && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
@@ -75,7 +90,7 @@ fn not_found() -> ApiError {
 }
 
 /// 있으면 파일을 읽어요(종류를 모르면 없는 것으로).
-fn read_file(path: &Path) -> Option<(Vec<u8>, &'static str)> {
+pub(crate) fn read_file(path: &Path) -> Option<(Vec<u8>, &'static str)> {
     let b = std::fs::read(path).ok()?;
     let ct = sniff(&b)?;
     Some((b, ct))
@@ -96,8 +111,22 @@ pub async fn image(st: &St, id: &str) -> Result<(Vec<u8>, &'static str), ApiErro
         .read(move |c| store::img_url_of(c, &id_s).map_err(ApiError::from))
         .await?
         .ok_or_else(not_found)?;
-    let imgs = &st.sales.img;
-    if imgs.failed_recently(id, st.clock.now_ms()) {
+    fetch_once(st, &st.sales.img, &SALES, id, &path, Some(url), true).await
+}
+
+/// 한 번만 받기: (실패 기억) → 번호 자물쇠 → 다시 파일 → (실패 기억) → 막는 일로 받기. `url`이 없으면 받지 않고
+/// 실패로 기억해요. `heed_fail`이 거짓이면(서식지 미리 받기) 실패 기억을 넘어 한 번 받아요. 실패는 404.
+pub(crate) async fn fetch_once(
+    st: &St,
+    imgs: &ImgState,
+    rule: &Rule,
+    id: &str,
+    path: &Path,
+    url: Option<String>,
+    heed_fail: bool,
+) -> Result<(Vec<u8>, &'static str), ApiError> {
+    let failed = || heed_fail && imgs.failed_recently(id, st.clock.now_ms(), rule.fail_ms);
+    if failed() {
         return Err(not_found());
     }
     let gate = Arc::clone(
@@ -107,17 +136,27 @@ pub async fn image(st: &St, id: &str) -> Result<(Vec<u8>, &'static str), ApiErro
     );
     let held = gate.lock().await;
     // 기다리는 동안 다른 요청이 받았거나 실패했을 수 있어요.
-    let out = if let Some(got) = read_file(&path) {
+    let out = if let Some(got) = read_file(path) {
         Ok(got)
-    } else if imgs.failed_recently(id, st.clock.now_ms()) {
+    } else if failed() {
         Err(not_found())
     } else {
-        let st2 = Arc::clone(st);
-        let p2 = path.clone();
-        let got = tokio::task::spawn_blocking(move || download(&st2, &url, &p2))
-            .await
-            .ok()
-            .flatten();
+        let got = match url {
+            Some(url) => {
+                let st2 = Arc::clone(st);
+                let p2 = path.to_path_buf();
+                let (max, tag, save_tag) = (rule.max, rule.tag, rule.save_tag);
+                tokio::task::spawn_blocking(move || download(&st2, &url, &p2, max, tag, save_tag))
+                    .await
+                    .ok()
+                    .flatten()
+            }
+            None => {
+                st.log
+                    .line(rule.tag, &[("result", "no_source".to_string())]);
+                None
+            }
+        };
         match got {
             Some(got) => Ok(got),
             None => {
@@ -132,17 +171,23 @@ pub async fn image(st: &St, id: &str) -> Result<(Vec<u8>, &'static str), ApiErro
 }
 
 /// 막는 일: 받아서 종류를 보고 임시 파일 → 이름 바꾸기. 못 받거나 다른 종류면 `None`.
-fn download(st: &St, url: &str, path: &Path) -> Option<(Vec<u8>, &'static str)> {
-    let body = match st.sales.web.get(url, SALES_IMG_MAX) {
+fn download(
+    st: &St,
+    url: &str,
+    path: &Path,
+    max: u64,
+    tag: &'static str,
+    save_tag: &'static str,
+) -> Option<(Vec<u8>, &'static str)> {
+    let body = match st.sales.web.get(url, max) {
         Ok(b) => b,
         Err(e) => {
-            st.log.line("sales_img", &[("result", e.to_string())]);
+            st.log.line(tag, &[("result", e.to_string())]);
             return None;
         }
     };
     let Some(ct) = sniff(&body) else {
-        st.log
-            .line("sales_img", &[("result", "not_image".to_string())]);
+        st.log.line(tag, &[("result", "not_image".to_string())]);
         return None;
     };
     let saved = (|| {
@@ -157,7 +202,7 @@ fn download(st: &St, url: &str, path: &Path) -> Option<(Vec<u8>, &'static str)> 
             .err()
             .map(|e| io_kind(&e))
             .unwrap_or_else(|| "write".to_string());
-        st.log.line("sales_img_save", &[("kind", kind)]);
+        st.log.line(save_tag, &[("kind", kind)]);
     }
     Some((body, ct))
 }

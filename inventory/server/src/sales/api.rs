@@ -122,7 +122,7 @@ async fn detail_json(st: &St, q: Q) -> Result<Value, ApiError> {
     Ok(json!({ "detail": detail::detail(st, key).await? }))
 }
 
-fn nosniff(mut res: Response) -> Response {
+pub(crate) fn nosniff(mut res: Response) -> Response {
     res.headers_mut()
         .insert(X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
     res

@@ -193,6 +193,7 @@ pub fn build() -> (Router<St>, Vec<(&'static str, &'static str)>) {
         .get("/forms/kit", crate::forms::api::kit_get)
         .put("/forms/kit", crate::forms::api::kit_put)
         .get("/forms/status", crate::forms::api::status)
+        .post("/forms/bg/fetch", crate::forms::api::bg_fetch)
         .into_parts()
 }
 

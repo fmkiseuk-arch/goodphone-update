@@ -145,6 +145,12 @@ pub async fn tick(st: &St) -> Vec<&'static str> {
         did.push("ledger_lists");
     }
 
+    // 6⅞. 서식지(판매 ③ 약속 1-10): 켠 뒤 처음 한 번, 위치표가 있고 없는 바탕 그림이 있으면 미리 받기(뒤에서 돌고
+    // 기다리지 않아요).
+    if crate::forms::bg::boot_check(st).await {
+        did.push("forms_boot");
+    }
+
     // 7. 판 바꾸기 요청: [지금 업데이트]를 눌렀으면 그것만(60초 조용하면), 아니면 새벽 설치 창.
     let now = st.clock.now_ms();
     match st.core.update_now_since() {

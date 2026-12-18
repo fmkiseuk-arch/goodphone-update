@@ -8,7 +8,7 @@ use goodphone_server::pc;
 use goodphone_server::testkit::{body, seed, Http, Resp, TestServer};
 use serde_json::{json, Value};
 
-const ROUTES: [&str; 88] = [
+const ROUTES: [&str; 89] = [
     "POST /login",
     "POST /login/wait",
     "POST /logout",
@@ -103,6 +103,7 @@ const ROUTES: [&str; 88] = [
     "GET /forms/kit",
     "PUT /forms/kit",
     "GET /forms/status",
+    "POST /forms/bg/fetch",
 ];
 
 /// 관리자만 되는 30줄.

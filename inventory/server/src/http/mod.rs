@@ -43,6 +43,8 @@ pub fn router(state: St) -> Router {
         .route("/{sha256}/thumb", get(pc::photos::photo_thumb));
     // `/pc/sales/img`: 판매 그림(약속 1-5·3-1). `/pc/photos`와 같은 자리(API 층 밖)예요.
     let pc_sales = Router::new().route("/img/{img}", get(crate::sales::api::pc_img));
+    // `/pc/forms/bg`: 판매 ③ 서식지 바탕 그림(약속 2장). `/pc/sales/img`와 같은 자리예요.
+    let pc_forms = Router::new().route("/bg/{id}", get(crate::forms::api::bg_get));
     Router::new()
         .route("/pc", get(pc::files::index))
         .route("/pc/", get(pc::files::index))
@@ -51,6 +53,7 @@ pub fn router(state: St) -> Router {
         .nest("/pc/api", pc_api)
         .nest("/pc/photos", pc_photos)
         .nest("/pc/sales", pc_sales)
+        .nest("/pc/forms", pc_forms)
         .layer(middleware::map_response(no_store))
         .with_state(state)
 }
