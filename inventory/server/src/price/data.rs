@@ -5,8 +5,12 @@ use serde::de::Error as _;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::collections::BTreeMap;
 
-/// 지역 → 읽는 탭 이름(설계 3장). 이 두 탭만 풀어요.
-pub const TABS: [(&str, &str); 2] = [("서울", "시세표 서울"), ("충청", "시세표 충청")];
+/// 지역 → 읽는 탭 이름(설계 3장). 이 세 탭만 풀어요(세종은 따로 쓰는 시세표, 사장님 2026-12-19).
+pub const TABS: [(&str, &str); 3] = [
+    ("서울", "시세표 서울"),
+    ("충청", "시세표 충청"),
+    ("세종", "시세표 세종"),
+];
 
 /// 한 지역에 남기는 읽지 못한 줄 수(그 너머는 수만 세요).
 pub const SKIP_KEEP: usize = 200;

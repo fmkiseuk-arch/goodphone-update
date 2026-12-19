@@ -235,6 +235,7 @@ pub const PRICE_FILE_MAX: usize = 16 * 1_048_576;
 pub const PRICE_LIST_MAX: usize = 20;
 /// 단가표 기종 이름 · 상담 단말 이름 글자 수(시세표 이름 칸이 길어요).
 pub const PRICE_NAME_MAX: usize = 80;
-/// 단가표 설정: 기종 맞추기 줄 수 · 추가 조건 줄 수.
+/// 단가표 설정: 기종 맞추기 줄 수 · 추가 조건 줄 수 · 공통 조건 줄 수.
 pub const PRICE_MATCH_MAX: usize = 2000;
 pub const PRICE_EXTRA_MAX: usize = 500;
+pub const PRICE_COND_MAX: usize = 100;

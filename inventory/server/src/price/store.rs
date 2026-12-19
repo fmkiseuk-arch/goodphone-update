@@ -2,7 +2,9 @@
 
 use super::data::{Book, Val};
 use crate::error::{clip_field, ApiError, Code};
-use crate::limits::{NAME_MAX, PRICE_EXTRA_MAX, PRICE_MATCH_MAX, PRICE_NAME_MAX, TEXT_MAX};
+use crate::limits::{
+    NAME_MAX, PRICE_COND_MAX, PRICE_EXTRA_MAX, PRICE_MATCH_MAX, PRICE_NAME_MAX, TEXT_MAX,
+};
 use crate::slip::body::MONEY_MAX;
 use rusqlite::{params, Connection, OptionalExtension, Transaction};
 use serde::{Deserialize, Serialize};
@@ -156,11 +158,13 @@ pub fn get(c: &Connection, id: i64) -> rusqlite::Result<Option<(i64, Book)>> {
 
 // ---------- 단가표 설정(설계 5-4) ----------
 
-/// 매장 지역 값.
-pub const REGIONS: [&str; 3] = ["서울", "충청", "off"];
+/// 매장 지역 값(세종은 따로 쓰는 시세표, 사장님 2026-12-19).
+pub const REGIONS: [&str; 4] = ["서울", "충청", "세종", "off"];
 /// 매장 지역을 정하지 않은 매장의 지역.
 pub const REGION_DEFAULT: &str = "서울";
 const CARS: [&str; 3] = ["SK", "KT", "LG"];
+/// 공통 조건의 통신사: 빈 글은 모든 통신사.
+const CARS_ANY: [&str; 4] = ["", "SK", "KT", "LG"];
 const TYPS: [&str; 3] = ["mnp", "chg", "all"];
 
 /// 기종 맞추기 짝: 상담 단말 이름 → 단가표 기종 이름.
@@ -183,6 +187,21 @@ pub struct Extra {
     pub memo: String,
 }
 
+/// 공통 조건 줄(사장님 2026-12-19): 할부 개통 · 결합 미가입 · 역외 차감 · 기변 1년 미만 차감처럼 판매사가
+/// 상담에서 체크하면 받을 금액에 더해요(빼 줄 금액은 -). 통신사·대리점이 빈 글이면 모두에 맞아요.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Cond {
+    pub name: String,
+    #[serde(default)]
+    pub car: String,
+    #[serde(default)]
+    pub agency: String,
+    pub typ: String,
+    pub add: i64,
+    #[serde(default)]
+    pub memo: String,
+}
+
 /// 단가표 설정 한 덩어리. `v`는 판 번호(처음 0).
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Conf {
@@ -191,6 +210,8 @@ pub struct Conf {
     pub store_region: BTreeMap<String, String>,
     pub matches: Vec<Match>,
     pub extra: Vec<Extra>,
+    #[serde(default)]
+    pub conds: Vec<Cond>,
 }
 
 impl Conf {
@@ -273,7 +294,7 @@ fn money(m: &Map<String, Value>, key: &str, at: &str, min: i64) -> Result<i64, A
         .ok_or_else(|| bad(&format!("{at}.{key}")))
 }
 
-/// 몸 `{v, store_region, matches, extra}`(통째로 바꿔요)을 검사하고 저장 → (앞, 뒤). `v`가 지금 판 번호와
+/// 몸 `{v, store_region, matches, extra, conds}`(통째로 바꿔요)을 검사하고 저장 → (앞, 뒤). `v`가 지금 판 번호와
 /// 다르면 409 `price_conf_changed`. 틀리면 아무것도 쓰지 않아요.
 pub fn conf_put(
     tx: &Transaction,
@@ -281,7 +302,11 @@ pub fn conf_put(
     by: &str,
     now: i64,
 ) -> Result<(Conf, Conf), ApiError> {
-    let m = entry(body, "body", &["v", "store_region", "matches", "extra"])?;
+    let m = entry(
+        body,
+        "body",
+        &["v", "store_region", "matches", "extra", "conds"],
+    )?;
     let v = m.get("v").and_then(Value::as_i64).ok_or_else(|| bad("v"))?;
     let need = |k: &str| m.get(k).ok_or_else(|| bad(k));
     let places: BTreeSet<String> = {
@@ -342,6 +367,33 @@ pub fn conf_put(
             memo: text(e, "memo", &at, TEXT_MAX, false)?,
         });
     }
+    let list = need("conds")?.as_array().ok_or_else(|| bad("conds"))?;
+    if list.len() > PRICE_COND_MAX {
+        return Err(bad("conds"));
+    }
+    let mut conds: Vec<Cond> = Vec::with_capacity(list.len());
+    for (i, e) in list.iter().enumerate() {
+        let at = format!("conds.{i}");
+        let e = entry(e, &at, &["name", "car", "agency", "typ", "add", "memo"])?;
+        let c = Cond {
+            name: text(e, "name", &at, PRICE_NAME_MAX, true)?,
+            car: match e.get("car") {
+                None => String::new(),
+                Some(_) => one_of(e, "car", &at, &CARS_ANY)?,
+            },
+            agency: text(e, "agency", &at, NAME_MAX, false)?,
+            typ: one_of(e, "typ", &at, &TYPS)?,
+            add: money(e, "add", &at, -MONEY_MAX)?,
+            memo: text(e, "memo", &at, TEXT_MAX, false)?,
+        };
+        if conds
+            .iter()
+            .any(|x| (&x.name, &x.car, &x.agency) == (&c.name, &c.car, &c.agency))
+        {
+            return Err(bad(&format!("{at}.name")));
+        }
+        conds.push(c);
+    }
     let before = conf_get(tx)?;
     if v != before.v {
         return Err(ApiError::of(Code::PriceConfChanged));
@@ -351,9 +403,10 @@ pub fn conf_put(
         store_region,
         matches,
         extra,
+        conds,
     };
-    let saved =
-        json!({"store_region": after.store_region, "matches": after.matches, "extra": after.extra});
+    let saved = json!({"store_region": after.store_region, "matches": after.matches,
+                       "extra": after.extra, "conds": after.conds});
     tx.execute(
         "INSERT INTO price_conf(id, v, body, by_display, at) VALUES (1, ?1, ?2, ?3, ?4)
          ON CONFLICT(id) DO UPDATE SET v = excluded.v, body = excluded.body,

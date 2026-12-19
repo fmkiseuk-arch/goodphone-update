@@ -44,7 +44,7 @@ const GAP_MAX: usize = 3;
 /// 통신사 줄을 찾는 머리 줄 위 줄 수.
 const CAR_ABOVE: u32 = 3;
 
-/// 단가표 파일 → 판. 두 탭 중 있는 것만 읽어요(하나도 없으면 `NoTabs`).
+/// 단가표 파일 → 판. 세 탭 중 있는 것만 읽어요(하나도 없으면 `NoTabs`).
 pub fn parse_book(bytes: &[u8]) -> Result<Book, ParseError> {
     let names: Vec<&str> = TABS.iter().map(|(_, tab)| *tab).collect();
     let sheets = read_tabs(bytes, &names).map_err(ParseError::File)?;

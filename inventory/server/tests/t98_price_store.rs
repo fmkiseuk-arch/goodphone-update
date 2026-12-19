@@ -139,7 +139,7 @@ fn price_tables_go_into_ten_minute_backup() {
     put(&ts, "단가표.xlsm", 1000);
     conf_put(
         &ts,
-        json!({"v": 0, "store_region": {}, "matches": [], "extra": []}),
+        json!({"v": 0, "store_region": {}, "matches": [], "extra": [], "conds": []}),
     )
     .unwrap();
     ts.read(|c| {
@@ -230,16 +230,24 @@ fn list_newest_first_limit_and_summary() {
 fn conf_roundtrip_bumps_v() {
     let ts = TestServer::start();
     let p = seed::place(&ts, "가상점", 1);
+    let q = seed::place(&ts, "가상점2", 2);
     let empty = ts.read(|c| store::conf_get(c).unwrap());
     assert_eq!(empty.v, 0);
     assert!(empty.store_region.is_empty() && empty.matches.is_empty() && empty.extra.is_empty());
+    assert!(empty.conds.is_empty());
     assert_eq!(empty.region_of(p), "서울", "처음엔 모두 서울");
     let body = json!({
         "v": 0,
-        "store_region": {p.to_string(): "충청"},
+        "store_region": {p.to_string(): "충청", q.to_string(): "세종"},
         "matches": [{"dev": "가상폰 A 256G", "name": "가상폰 A"}],
         "extra": [{"car": "SK", "agency": "가상대리점", "name": "가상폰 A", "typ": "all",
                    "fee": 77000, "add": 30000, "memo": "지어낸 조건"}],
+        "conds": [
+            {"name": "가상 할부 개통", "car": "", "agency": "", "typ": "all", "add": 50000, "memo": ""},
+            {"name": "가상 기변 1년 미만", "car": "KT", "agency": "가상대리점", "typ": "chg",
+             "add": 100000, "memo": "지어낸 차감"},
+            {"name": "가상 할부 개통", "car": "LG", "agency": "", "typ": "all", "add": -10000},
+        ],
     });
     let (before, after) = conf_put(&ts, body).unwrap();
     assert_eq!(before, empty);
@@ -248,6 +256,13 @@ fn conf_roundtrip_bumps_v() {
     assert_eq!(after.matches[0].dev, "가상폰 A 256G");
     assert_eq!(after.extra[0].add, 30000);
     assert_eq!(after.extra[0].typ, "all");
+    assert_eq!(after.region_of(q), "세종");
+    assert_eq!(after.conds.len(), 3);
+    assert_eq!(after.conds[0].car, "", "빈 통신사 = 모두");
+    assert_eq!(after.conds[1].typ, "chg");
+    assert_eq!(after.conds[1].add, 100000);
+    assert_eq!(after.conds[2].add, -10000, "빼 주는 금액은 -");
+    assert_eq!(after.conds[2].memo, "");
     let got = ts.read(|c| store::conf_get(c).unwrap());
     assert_eq!(got, after);
     let by: String = ts.read(|c| {
@@ -259,7 +274,7 @@ fn conf_roundtrip_bumps_v() {
     assert_eq!(by, "관리자");
     let (_, again) = conf_put(
         &ts,
-        json!({"v": 1, "store_region": {}, "matches": [], "extra": []}),
+        json!({"v": 1, "store_region": {}, "matches": [], "extra": [], "conds": []}),
     )
     .unwrap();
     assert_eq!(again.v, 2);
@@ -269,7 +284,7 @@ fn conf_roundtrip_bumps_v() {
 #[test]
 fn conf_stale_v_conflicts() {
     let ts = TestServer::start();
-    let body = json!({"v": 0, "store_region": {}, "matches": [], "extra": []});
+    let body = json!({"v": 0, "store_region": {}, "matches": [], "extra": [], "conds": []});
     conf_put(&ts, body.clone()).unwrap();
     let err = conf_put(&ts, body).unwrap_err();
     assert_eq!((err.status, err.code), (409, "price_conf_changed"));
@@ -285,15 +300,47 @@ fn conf_rejects_bad_fields() {
     let with = |k: &str, v: Value| {
         let mut e = good_extra.clone();
         e[k] = v;
-        json!({"v": 0, "store_region": {}, "matches": [], "extra": [e]})
+        json!({"v": 0, "store_region": {}, "matches": [], "extra": [e], "conds": []})
+    };
+    let good_cond = json!({"name": "가상 할부 개통", "car": "", "agency": "", "typ": "all",
+                           "add": 50000, "memo": ""});
+    let cond = |k: &str, v: Value| {
+        let mut e = good_cond.clone();
+        e[k] = v;
+        json!({"v": 0, "store_region": {}, "matches": [], "extra": [], "conds": [e]})
     };
     let cases: Vec<(Value, String)> = vec![
+        (cond("name", json!("")), "conds.0.name".into()),
+        (cond("name", json!("가".repeat(81))), "conds.0.name".into()),
+        (cond("car", json!("SKT")), "conds.0.car".into()),
+        (cond("typ", json!("new")), "conds.0.typ".into()),
+        (cond("add", json!(1.5)), "conds.0.add".into()),
+        (cond("add", json!(-100_000_001)), "conds.0.add".into()),
         (
-            json!({"v": 0, "store_region": {p.to_string(): "부산"}, "matches": [], "extra": []}),
+            cond("agency", json!("가".repeat(61))),
+            "conds.0.agency".into(),
+        ),
+        (cond("zzz", json!(1)), "conds.0.zzz".into()),
+        (
+            json!({"v": 0, "store_region": {}, "matches": [], "extra": [],
+                   "conds": [good_cond.clone(), good_cond.clone()]}),
+            "conds.1.name".into(),
+        ),
+        (
+            json!({"v": 0, "store_region": {}, "matches": [], "extra": [],
+                   "conds": vec![good_cond.clone(); 101]}),
+            "conds".into(),
+        ),
+        (
+            json!({"v": 0, "store_region": {}, "matches": [], "extra": []}),
+            "conds".into(),
+        ),
+        (
+            json!({"v": 0, "store_region": {p.to_string(): "부산"}, "matches": [], "extra": [], "conds": []}),
             format!("store_region.{p}"),
         ),
         (
-            json!({"v": 0, "store_region": {"999": "서울"}, "matches": [], "extra": []}),
+            json!({"v": 0, "store_region": {"999": "서울"}, "matches": [], "extra": [], "conds": []}),
             "store_region.999".into(),
         ),
         (with("typ", json!("x")), "extra.0.typ".into()),
@@ -306,19 +353,19 @@ fn conf_rejects_bad_fields() {
         (with("memo", json!("가".repeat(201))), "extra.0.memo".into()),
         (with("zzz", json!(1)), "extra.0.zzz".into()),
         (
-            json!({"v": 0, "store_region": {}, "matches": [{"dev": "", "name": "가상폰 A"}], "extra": []}),
+            json!({"v": 0, "store_region": {}, "matches": [{"dev": "", "name": "가상폰 A"}], "extra": [], "conds": []}),
             "matches.0.dev".into(),
         ),
         (
-            json!({"v": 0, "store_region": {}, "matches": vec![json!({"dev": "가", "name": "나"}); 2001], "extra": []}),
+            json!({"v": 0, "store_region": {}, "matches": vec![json!({"dev": "가", "name": "나"}); 2001], "extra": [], "conds": []}),
             "matches".into(),
         ),
         (
-            json!({"v": 0, "store_region": {}, "matches": [{"dev": "가", "name": "나"}, {"dev": "가", "name": "다"}], "extra": []}),
+            json!({"v": 0, "store_region": {}, "matches": [{"dev": "가", "name": "나"}, {"dev": "가", "name": "다"}], "extra": [], "conds": []}),
             "matches.1.dev".into(),
         ),
         (
-            json!({"store_region": {}, "matches": [], "extra": []}),
+            json!({"store_region": {}, "matches": [], "extra": [], "conds": []}),
             "v".into(),
         ),
         (

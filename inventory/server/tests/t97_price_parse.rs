@@ -427,3 +427,14 @@ fn cond_cell_starting_with_carrier_is_not_carrier_row() {
     assert!(b.cond["LG"].contains("LG 가상플랜"));
     assert!(b.cond["SK"].contains("가상 요금문의"));
 }
+
+#[test]
+fn sejong_tab_is_its_own_region() {
+    let bytes = price_book(Some(("시세표 세종", price_chung())));
+    let book = parse_book(&bytes).unwrap();
+    assert_eq!(
+        book.regions.keys().collect::<Vec<_>>(),
+        vec!["서울", "세종", "충청"]
+    );
+    assert_eq!(book.regions["세종"].blocks, book.regions["충청"].blocks);
+}

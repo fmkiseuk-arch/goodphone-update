@@ -4,7 +4,7 @@
 
 **Goal:** 관리자가 올린 단가표 엑셀에서 시세표 서울·충청의 기존채널용 첫 표만 읽어 판으로 저장하고, 설정(매장 지역·기종 맞추기·추가 조건)과 함께 상담 화면에 주고, 접수 때 고른 줄로 서버가 다시 계산해 접수에 남겨요.
 
-**Architecture:** 새 모듈 `src/price/`(data · parse · store · calc · api). 엑셀은 `xlsx::read_tabs`로 이름이 정확히 같은 두 탭만 풀어요. 판은 `price_tables`(지우지 않음, `current` 하나), 설정은 `price_conf` 한 줄(판 번호 `v`로 겹쳐 쓰기 막기), 접수는 `slips.price`(다시 계산한 JSON 글). 계산 규칙은 PC 계산 파일(계획 B의 `price-calc.js`)과 같은 정답 JSON(`pc/test/price-calc.json`)으로 맞춰요.
+**Architecture:** 새 모듈 `src/price/`(data · parse · store · calc · api). 엑셀은 `xlsx::read_tabs`로 이름이 정확히 같은 시세표 탭(서울·충청·세종)만 풀어요. 판은 `price_tables`(지우지 않음, `current` 하나), 설정은 `price_conf` 한 줄(판 번호 `v`로 겹쳐 쓰기 막기), 접수는 `slips.price`(다시 계산한 JSON 글). 계산 규칙은 PC 계산 파일(계획 B의 `price-calc.js`)과 같은 정답 JSON(`pc/test/price-calc.json`)으로 맞춰요.
 
 **Tech Stack:** Rust(axum 0.8, rusqlite, serde, flate2), 통합 시험 `tests/tNN_*.rs`(`--features testkit`).
 
@@ -120,7 +120,7 @@
   - `pub fn current(c) -> rusqlite::Result<Option<(i64, i64, Book)>>` — (id, at, 판).
   - `pub fn get(c, id) -> rusqlite::Result<Option<(i64, Book)>>` — (at, 판).
   - `pub struct Conf { v: i64, store_region: BTreeMap<String,String>, matches: Vec<Match>, extra: Vec<Extra> }`; `Match { dev, name }`; `Extra { car, agency, name, typ: "mnp"|"chg"|"all", fee: i64, add: i64, memo }`.
-  - `pub fn conf_get(c) -> rusqlite::Result<Conf>`(줄이 없으면 `v: 0`, 빈 값). `pub fn conf_put(tx, body: &Value, by, now) -> Result<(Conf, Conf), ApiError>` — 몸 `{v, store_region, matches, extra}`; `v`가 지금 값과 다르면 409 `price_conf_changed`; 검사: 지역 값 `서울|충청|off`, 열쇠는 있는 위치 번호 글, 줄 수 한도(matches ≤ 2000, extra ≤ 500), 글 길이 ≤ `NAME_MAX`(memo ≤ `TEXT_MAX`), 돈 |x| ≤ MONEY_MAX, `typ` 셋 중 하나. 틀리면 400 `field: "store_region"|"matches.<i>.dev"|"extra.<i>.add"…`. 저장하면 `v + 1`.
+  - `pub fn conf_get(c) -> rusqlite::Result<Conf>`(줄이 없으면 `v: 0`, 빈 값). `pub fn conf_put(tx, body: &Value, by, now) -> Result<(Conf, Conf), ApiError>` — 몸 `{v, store_region, matches, extra, conds}`; `v`가 지금 값과 다르면 409 `price_conf_changed`; 검사: 지역 값 `서울|충청|세종|off`, 열쇠는 있는 위치 번호 글, 줄 수 한도(matches ≤ 2000, extra ≤ 500), 글 길이 ≤ `NAME_MAX`(memo ≤ `TEXT_MAX`), 돈 |x| ≤ MONEY_MAX, `typ` 셋 중 하나. 틀리면 400 `field: "store_region"|"matches.<i>.dev"|"extra.<i>.add"…`. 저장하면 `v + 1`.
   - `summary`: `{"서울": {"models": n, "cells": n, "out": n, "ask": n, "addons": n, "skipped": n}, ...}`.
 
 - [ ] **Step 1: 실패하는 시험 쓰기** — `schema_v8_tables_and_slips_price`(빈 DB → 판 8, 세 가지 있음, 지우기 금지 트리거), `v7_db_migrates_to_v8`, `insert_moves_current`(둘 넣고 current 하나), `use_table_switches_and_404`, `list_newest_first_limit`, `conf_roundtrip_bumps_v`, `conf_stale_v_conflicts`(409 `price_conf_changed`), `conf_rejects_bad_region_typ_money`(필드 글 확인).
@@ -133,7 +133,7 @@
 
 **Files:**
 - Create: `src/price/api.rs`
-- Modify: `src/pc/mod.rs`(주소 표), `src/error.rs`(`PriceFile` 400 "단가표 엑셀 파일을 확인해 주세요", `PriceNoTabs` 400 "시세표 서울·시세표 충청 탭을 찾지 못했어요", `PriceNoTable` 404 "단가표가 아직 없어요. 관리자가 [자료] → [단가표]에서 올려 주세요")
+- Modify: `src/pc/mod.rs`(주소 표), `src/error.rs`(`PriceFile` 400 "단가표 엑셀 파일을 확인해 주세요", `PriceNoTabs` 400 "시세표 서울·충청·세종 탭을 찾지 못했어요", `PriceNoTable` 404 "단가표가 아직 없어요. 관리자가 [자료] → [단가표]에서 올려 주세요")
 - Test: `tests/t99_price_api.rs`; 주소 등록부 시험(주소 목록을 적은 시험)에 줄 더하기.
 
 **Interfaces:**
@@ -157,17 +157,18 @@
 - Test: `tests/t100_price_calc.rs`, `tests/t101_slip_price.rs`
 
 **Interfaces:**
-- `pub struct PriceReq { table_id: i64, region: String, car: String, typ: String, row: u32, unjoined: Vec<String>, plan_fee: i64 }` — `body::read_price(v: Option<&Value>) -> Result<Option<PriceReq>, ApiError>`(틀리면 400 `field: "price"`; 열쇠는 이 일곱 개만; `unjoined` ≤ 30개, 이름 ≤ NAME_MAX; `plan_fee` 0..=MONEY_MAX).
+- `pub struct PriceReq { table_id: i64, region: String, car: String, typ: String, row: u32, unjoined: Vec<String>, conds: Vec<String>, plan_fee: i64 }` — `body::read_price(v: Option<&Value>) -> Result<Option<PriceReq>, ApiError>`(틀리면 400 `field: "price"`; 열쇠는 이 여덟 개만; `unjoined`·`conds` 각 ≤ 30개, 이름 ≤ PRICE_NAME_MAX, 겹치는 이름 400; `plan_fee` 0..=MONEY_MAX).
 - `pub fn quote(book: &Book, table_at: i64, conf: &Conf, req: &PriceReq, agency: &str) -> Result<Value, &'static str>` — 돌려주는 JSON(접수에 남는 글):
-  `{table_id, table_at, region, car, typ, row, name, cond, base: 원|null, why: null|"없음"|"문의"|"가격 없음", unjoined: [{name, add}], extra: [{text, add, memo}], plan_fee, total: 원|null}`.
+  `{table_id, table_at, region, car, typ, row, name, cond, base: 원|null, why: null|"없음"|"문의"|"가격 없음", unjoined: [{name, add}], extra: [{text, add, memo}], conds: [{name, add: 원|null, memo}], plan_fee, total: 원|null}`.
   - 줄을 못 찾거나 `unjoined` 이름이 그 통신사 부가에 없으면 `Err("price")`(→ 400 `field: "price"`).
   - `add: null`인 부가는 `unjoined`에 남되 합계에 넣지 않아요.
   - `extra`: `conf.extra` 중 `car`·`agency`·`name`(= 그 줄 `names[car]`)·(`typ` == `all` 또는 같음)·`fee` == `plan_fee`가 모두 같은 줄 전부. `text` = `"{fee:,} 요금제 +{add/10000}만"`.
-  - `total` = base + Σunjoined.add + Σextra.add (base가 null이면 total null).
+  - `conds`(사장님 2026-12-19 공통 조건): 몸의 이름마다 `conf.conds` 중 같은 이름 · (`car` 빈 글 또는 같음) · (`agency` 빈 글 또는 같음) · (`typ` == `all` 또는 같음)인 줄 전부를 한 줄씩 남겨요. 하나도 없으면(그사이 설정이 바뀜) `{name, add: null, memo: "설정에 없는 조건"}` 한 줄 — 접수는 막지 않아요.
+  - `total` = base + Σunjoined.add + Σextra.add + Σconds.add (base가 null이면 total null).
 - 접수: `price`가 있으면 `create`의 쓰기 트랜잭션 안에서 판(`store::get`) · 설정(`conf_get`)을 읽어 `quote` → `slips.price`. `price.car`가 접수의 통신사(`sale.car`)와, `price.typ`이 접수 유형(이동→mnp · 기변→chg · 신규→new)과 다르면 400 `field: "price"`. 판이 없으면 400 `field: "price"`. 세컨·유선 접수에 `price`가 오면 400.
 - 상세: 개통실·관리자, 그리고 자기 접수의 직원이 보는 접수 상세 JSON에 `price`(JSON 또는 null).
 
-- [ ] **Step 1: 정답 표 쓰기** — `pc/test/price-calc.json`: 지어낸 판 하나 + 설정 하나 + 경우 12개(`{req, agency, want}`): 기본 · 부가 하나 빼기 · 여러 개 · 음수(돌려줄 금액) · `add:null` 부가 · 추가 조건 한 줄 · 두 줄 · fee 다름(안 붙음) · typ all/mnp · `없음` · `문의` · 0.5만.
+- [ ] **Step 1: 정답 표 쓰기** — `pc/test/price-calc.json`: 지어낸 판 하나 + 설정 하나 + 경우 15개(`{req, agency, want}`): 기본 · 부가 하나 빼기 · 여러 개 · 음수(돌려줄 금액) · `add:null` 부가 · 추가 조건 한 줄 · 두 줄 · fee 다름(안 붙음) · typ all/mnp · `없음` · `문의` · 0.5만 · 공통 조건(모두 맞음 + 빼 줄 금액 -) · 공통 조건 통신사·대리점 다름(안 붙음) · 설정에 없는 공통 조건 이름.
 - [ ] **Step 2: 실패하는 시험** — `t100_price_calc`: `golden_cases_match`(정답 표 전부), `unknown_row_or_addon_is_err`. `t101_slip_price`: `slip_with_price_saves_recomputed`(화면 합계를 보내지 않아도 저장 값이 정답), `old_table_still_used`(새 판 올린 뒤 옛 `table_id`로 접수 → 옛 값), `car_or_typ_mismatch_400`, `price_without_table_400`, `wired_or_second_with_price_400`, `slip_without_price_null`, `detail_shows_price_office_and_own_staff`, `extra_keys_400`.
 - [ ] **Step 3: 실패 확인** — `--test t100_price_calc --test t101_slip_price` → 실패.
 - [ ] **Step 4: 구현** — 위 인터페이스대로. `SALE_KEYS`는 건드리지 않아요(`price`는 몸 맨 위 칸: `top.only`에 `"price"` 더하기).
@@ -180,3 +181,10 @@
 - [ ] clippy: 새 시험마다 `--test <name>` 새 경고 0, 라이브러리 경고 9개 그대로.
 - [ ] `rustfmt --edition 2021 --check`를 새·바꾼 파일에(`src/pc/mod.rs` 빼고).
 - [ ] 판 번호(0.7.0)는 계획 B(PC)까지 끝난 뒤 한 번에 올려요.
+
+## 사장님 답 반영 (2026-12-19 오후)
+
+- 세종: `TABS`에 `("세종", "시세표 세종")`, `REGIONS`에 `세종`. 진짜 파일의 세종 탭은 충청과 같은 모양으로 읽혀요(작업 칸 확인, 값은 저장소에 없음).
+- 공통 조건 `conds`: `Cond {name, car(빈 글=모두), agency(빈 글=모두), typ(mnp|chg|all), add(±MONEY_MAX), memo}`, 100줄까지(`PRICE_COND_MAX`), (이름·통신사·대리점) 겹치면 `conds.<i>.name`. 계산·접수는 Task 5 인터페이스대로.
+- 받은 돈이 단가표 금액과 다르면 경고만(계획 B 화면 일, 서버는 막지 않음).
+
