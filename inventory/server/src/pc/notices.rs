@@ -1,0 +1,198 @@
+//! PC 화면 맨 위 줄 `notices[]`(약속 2-13): `{code, message}`를 이 차례로, 해당하는 것만 줘요.
+
+use crate::clock;
+use crate::db::settings;
+use crate::door::DoorState;
+use crate::limits::LEDGER_STUCK_MS;
+use crate::photos;
+use crate::slip;
+use crate::St;
+use serde_json::{json, Value};
+
+/// 서버 PC 시계가 구글 시각과 이만큼 넘게 다르면 알려요(5분, 설계 11-5).
+pub const CLOCK_NOTICE_MS: i64 = 300_000;
+/// 접수가 돌려받은 빠진 칸을 알림 줄에 남겨 두는 기간(7일).
+pub const MISSING_RECENT_MS: i64 = 7 * 86_400_000;
+/// `Ops`가 주는 알림(계획 3): 이 차례로, 이 글로 더해요. 모르는 코드는 버려요.
+const OPS_NOTICES: [(&str, &str); 3] = [
+    ("backup_stale", "백업이 하루 넘게 안 됐어요"),
+    (
+        "restored",
+        "백업에서 되살린 서버예요. 서버 상태를 확인해 주세요",
+    ),
+    (
+        "sac_on",
+        "스마트 앱 컨트롤이 켜져 있어요. 업데이트가 막힐 수 있어요",
+    ),
+];
+/// 저장이 멈춘 시계 알림 뒤에 붙는 글.
+const CLOCK_STOP: &str = ". 고칠 때까지 저장이 멈춰요";
+
+/// 화면 맨 위 줄: 재고 서버 아님 → 옮기는 중 → 서버 PC 시계 → 디스크 → 출퇴근 연결 → `Ops`의 것(백업 → 되살림 →
+/// 스마트 앱 컨트롤).
+pub fn notices(st: &St) -> Vec<Value> {
+    let mut out = Vec::new();
+    let mut push =
+        |code: &str, message: String| out.push(json!({"code": code, "message": message}));
+    if st.mode.not_active() {
+        push(
+            "not_active",
+            "이 PC는 더 이상 재고 서버가 아니에요".to_string(),
+        );
+    }
+    if st.mode.moving() {
+        push("moving", "서버를 옮기는 중이에요. 보기만 돼요".to_string());
+    }
+    if let Some(message) = clock_message(st.clock.pc_minus_google_ms(), st.mode.clock_wrong()) {
+        push("clock_off", message);
+    }
+    if photos::disk_low(st) {
+        push(
+            "disk_low",
+            "디스크 공간이 모자라요. 새 사진을 미루고 있어요".to_string(),
+        );
+    }
+    let door = st.door.status();
+    if door.state != DoorState::Ok && door.last_try_at.is_some() {
+        push("door_down", "출퇴근 연결이 안 돼요".to_string());
+    }
+    let ops = st.ops.get();
+    let codes = ops.notices();
+    for (code, message) in OPS_NOTICES {
+        if !codes.contains(&code) {
+            continue;
+        }
+        // 되살림 줄은 `report()`의 `restored.backup_at`이 있으면 그 때를 넣은 글(설계 11-4)이에요.
+        let backup_at = (code == "restored")
+            .then(|| ops.report()["restored"]["backup_at"].as_i64())
+            .flatten();
+        match backup_at {
+            Some(at) => push(code, restored_text(at)),
+            None => push(code, message.to_string()),
+        }
+    }
+    out
+}
+
+/// 판매 접수의 맨 위 줄(판매 ② 약속 3장, 개통실·관리자 화면만): 장부에 10분 넘게 못 넣은 접수 → 장부에 없는 칸
+/// (장부를 연결할 때 입구가 알려 준 것) → 접수가 있는데 열쇠 파일이 없음. DB를 못 읽으면 아무것도 없어요.
+pub async fn slip_notices(st: &St) -> Vec<Value> {
+    let now = st.clock.now_ms();
+    let since = now - LEDGER_STUCK_MS;
+    let week = now - MISSING_RECENT_MS;
+    let dir = st.cfg.data_dir.clone();
+    let read = st
+        .db
+        .read(move |c| {
+            let stuck: i64 = c.query_row(
+                "SELECT COUNT(*) FROM slips
+                 WHERE ledger_state = 'wait' AND deleted = 0 AND created_at <= ?1",
+                [since],
+                |r| r.get(0),
+            )?;
+            // 연결할 때 본 빠진 칸 → 최근 7일 동안 장부에 넣은 접수가 돌려받은 빠진 칸(연결 뒤 지운 칸).
+            let mut missing: Vec<String> = settings::get_json(c, slip::lists::SET_KEY)?
+                .and_then(|v| v.get("missing").and_then(Value::as_array).cloned())
+                .unwrap_or_default()
+                .iter()
+                .filter_map(|m| m.as_str().map(str::to_string))
+                .collect();
+            let mut q = c.prepare(
+                "SELECT ledger_missing FROM slips
+                 WHERE ledger_state = 'sent' AND deleted = 0 AND ledger_at >= ?1
+                   AND ledger_missing <> '[]'
+                 ORDER BY slip_id",
+            )?;
+            let recent = q.query_map([week], |r| r.get::<_, String>(0))?;
+            for text in recent {
+                let names: Vec<String> = serde_json::from_str(&text?).unwrap_or_default();
+                for n in names {
+                    if !missing.contains(&n) {
+                        missing.push(n);
+                    }
+                }
+            }
+            Ok((stuck, missing, slip::lock::state(c, &dir)?))
+        })
+        .await;
+    let Ok((stuck, missing, key)) = read else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    if stuck > 0 {
+        out.push(json!({
+            "code": "ledger_stuck",
+            "message": format!("장부에 못 넣은 접수가 {stuck}건 있어요"),
+        }));
+    }
+    if !missing.is_empty() {
+        out.push(json!({
+            "code": "ledger_missing",
+            "message": format!("장부에 없는 칸이 있어요: {}", missing.join(", ")),
+        }));
+    }
+    let key_msg = match key {
+        "missing" => Some(
+            "접수 열쇠 파일이 없어요. 관리자가 [설정] ⑧ 판매 장부 연결에서 [열쇠 다시 받기]를 눌러 주세요",
+        ),
+        "wrong" => Some(
+            "접수 열쇠가 맞지 않아요. 관리자가 [설정] ⑧ 판매 장부 연결에서 [열쇠 다시 받기]를 눌러 주세요",
+        ),
+        // 입구에 다른 열쇠가 있을 때만(잠깐 안 닿은 것은 서버가 10분 뒤 다시 맡겨요, 새 눈 I2).
+        "unescrowed" if st.slip.escrow_clash() => Some(
+            "접수 열쇠를 입구에 맡기지 못했어요. 관리자가 [설정] ⑧ 판매 장부 연결에서 [이 PC 열쇠 맡기기]를 눌러 주세요",
+        ),
+        _ => None,
+    };
+    if let Some(message) = key_msg {
+        out.push(json!({ "code": "slip_key", "message": message }));
+    }
+    out
+}
+
+/// 되살림 맨 위 글(설계 11-4): 그 백업의 때를 한국 `M월 D일 H시`(앞 0 없음, 시는 0~23)로 넣어요.
+/// 백업 뒤 접수는 장부에 이미 들어갔을 수 있어 다시 접수하지 말라고 붙여요(전체 점검 이음새 6).
+pub fn restored_text(backup_at_ms: i64) -> String {
+    let md = clock::kst_md(backup_at_ms);
+    let (month, day) = md.split_once('/').unwrap_or((md.as_str(), ""));
+    format!(
+        "{month}월 {day}일 {}시 백업에서 되살렸어요. 그 뒤 입고는 폰에서 다시 오는 중이에요. 그 뒤에 한 확인·값 넣기는 다시 해 주세요. 그 뒤 접수는 판매 장부에만 있어요(다시 접수하지 마세요).",
+        clock::kst_hour(backup_at_ms)
+    )
+}
+
+/// 서버 PC 시계 알림 글. 차이(`PC − 구글`)가 5분을 넘거나 저장이 멈췄을 때만 있어요.
+fn clock_message(diff: Option<i64>, clock_wrong: bool) -> Option<String> {
+    let stop = if clock_wrong { CLOCK_STOP } else { "" };
+    match diff {
+        Some(diff) if diff.unsigned_abs() > CLOCK_NOTICE_MS as u64 || clock_wrong => Some(format!(
+            "서버 PC 시계가 {}분 틀려요{stop}",
+            diff.unsigned_abs() / 60_000
+        )),
+        None if clock_wrong => Some(format!("서버 PC 시계가 틀려요{stop}")),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::clock_message;
+
+    #[test]
+    fn clock_message_table() {
+        assert_eq!(clock_message(None, false), None);
+        assert_eq!(clock_message(Some(300_000), false), None);
+        assert_eq!(
+            clock_message(Some(300_001), false).as_deref(),
+            Some("서버 PC 시계가 5분 틀려요")
+        );
+        assert_eq!(
+            clock_message(Some(-3_659_999), true).as_deref(),
+            Some("서버 PC 시계가 60분 틀려요. 고칠 때까지 저장이 멈춰요")
+        );
+        assert_eq!(
+            clock_message(None, true).as_deref(),
+            Some("서버 PC 시계가 틀려요. 고칠 때까지 저장이 멈춰요")
+        );
+    }
+}

@@ -1,0 +1,570 @@
+// 판매 ③ [자료] ⑮ 서식지(설계 5-1·5-2·5-8·5-9, 약속 1-8·1-9·2장): 머리(상태) · 바탕 그림 받기 · 장 확인(시험 값으로 그려
+// 보기 · 옮기기 · 맞음/고칠 것) · '고칠 것' 목록 · 위치표 넣기와 설정(관리자). [자료]는 개통실·관리자만 봐요.
+// DOM은 h와 CSSOM으로만 만들어요. 서버가 준 글은 모두 글자로만 넣어요.
+import { api } from './api.js';
+import { h, clear, askYes } from './dom.js';
+import { checkKit, KIT_CARS } from './forms-kit.js';
+import { testForm } from './forms-vals.js';
+import { drawPages, printNow } from './forms-draw.js';
+import { loadKit, loadChecks, printLayer, missingBgText, kstDate, kstTime } from './forms-print.js';
+import { checkNotice, NOTICE_MSG, NOTICE_MAX_BYTES } from './notice-kit.js';
+import { noticeModel, noticeShow, noticeSample } from './notice-vals.js';
+import { drawNotice, overText } from './notice-draw.js';
+import { loadNotice, forgetNotice, guardNotice, EP_MSG } from './notice-print.js';
+import { sales, load as loadSales } from './sales-data.js';
+
+export const FV_MSG = Object.freeze({
+  NO_KIT: '서식지 위치표가 아직 없어요. 관리자가 [위치표 파일 넣기]로 넣어 주세요',
+  BAD_SHAPE: '위치표 파일을 확인해 주세요: 모양이 틀렸어요',
+  STALE: '위치표가 새 판으로 바뀌었어요. 화면을 다시 열어 주세요',
+  UNSAVED: '옮긴 양을 아직 저장하지 않았어요',
+  NO_DRAW: '이 장은 시험 값으로 그려지지 않아요',
+  PICK: '왼쪽에서 장을 골라 주세요',
+  NO_NOTICE: '안내장 문구 파일이 아직 없어요',
+  BAD_NOTICE: '안내장 문구 파일을 확인해 주세요',
+  BIG_NOTICE: '안내장 문구 파일을 확인해 주세요: 파일이 너무 커요(256KB까지)',
+  NO_SAMPLE: '판매 자료에 이 통신사 휴대폰이 없어 미리 볼 수 없어요',
+});
+
+/** 미리 보기 장 머리에 찍을 지어낸 매장 값(손님 값은 없어요). */
+const SAMPLE_STORE = Object.freeze({ name: '굳폰 미리보기점', seller: '판매사', phone: '02-000-0000', on: true });
+
+/** 통신사 열쇠 → 목록 제목. */
+const CAR_NAME = Object.freeze({ SKT: 'SKT', KT: 'KT', LGUPLUS: 'LG U+', WSKB: 'SK 유선', WKT: 'KT 유선', WLGUPLUS: 'LG 유선' });
+const STATE_TEXT = Object.freeze({ ok: '맞음', fix: '고칠 것', todo: '확인 전' });
+/** 바탕 그림을 받는 중이면 상태를 다시 읽는 간격. */
+const POLL_MS = 5000;
+const MOVE = Object.freeze({ up: [0, -1], down: [0, 1], left: [-1, 0], right: [1, 0] });
+const KEYS = Object.freeze({ ArrowUp: 'up', ArrowDown: 'down', ArrowLeft: 'left', ArrowRight: 'right' });
+
+/** 머리 한 줄(`GET forms/status`): '위치표 t-1 · 서식 4 · 장 5 · 확인 1/5장 · 바탕 그림 4/4장 받아 둠'. */
+export function statusHead(st) {
+  const k = st && st.kit;
+  if (!k) return '위치표가 아직 없어요';
+  const bg = (st && st.bg) || {};
+  const ck = (st && st.checks) || {};
+  const parts = [`위치표 ${k.v}`, `서식 ${k.docs}`, `장 ${k.pages}`, `확인 ${ck.ok || 0}/${k.pages}장`,
+    `바탕 그림 ${bg.have || 0}/${bg.all || 0}장 받아 둠`];
+  if (bg.failed) parts.push(`못 받음 ${bg.failed}장`);
+  if (bg.fetching) parts.push('받는 중');
+  return parts.join(' · ');
+}
+
+/** 옮긴 양 글: '오른쪽 3 · 아래 2'(음수는 왼쪽·위), 없으면 '옮기지 않음'. */
+export function shiftText(dx, dy) {
+  const x = Number(dx) || 0;
+  const y = Number(dy) || 0;
+  const out = [];
+  if (x) out.push(`${x > 0 ? '오른쪽' : '왼쪽'} ${Math.abs(x)}`);
+  if (y) out.push(`${y > 0 ? '아래' : '위'} ${Math.abs(y)}`);
+  return out.length ? out.join(' · ') : '옮기지 않음';
+}
+
+/** 옮김 한 걸음: 1px, Shift면 5px. 범위는 −200~200(약속 1-8). */
+export function nudge(cur, dir, big) {
+  const d = MOVE[dir] || [0, 0];
+  const step = big ? 5 : 1;
+  const clamp = (v) => Math.max(-200, Math.min(200, v));
+  return { dx: clamp((Number(cur && cur.dx) || 0) + d[0] * step), dy: clamp((Number(cur && cur.dy) || 0) + d[1] * step) };
+}
+
+/** '고칠 것' 한 줄(글로 복사): '<서식 열쇠> <장+1>장 · <메모> · 오른쪽 n · 아래 n'(빈 메모·옮김 없음은 빼요). */
+export function fixLine(row) {
+  const r = row || {};
+  const parts = [`${r.doc} ${(Number(r.page) || 0) + 1}장`];
+  const memo = String(r.memo || '').trim();
+  if (memo) parts.push(memo);
+  if (Number(r.dx) || Number(r.dy)) parts.push(shiftText(r.dx, r.dy));
+  return parts.join(' · ');
+}
+
+/** 넣을 위치표 파일 글 → {kit, text} | {error}(화면에서 먼저 보는 검사, 서버도 다시 봐요). 넣을 때는 글을 그대로 보내요. */
+export function kitFromText(text) {
+  let kit;
+  try {
+    kit = JSON.parse(String(text));
+  } catch {
+    return { error: FV_MSG.BAD_SHAPE };
+  }
+  if (!kit || typeof kit !== 'object' || Array.isArray(kit)) return { error: FV_MSG.BAD_SHAPE };
+  const bad = checkKit(kit);
+  if (bad) return { error: `위치표 파일을 확인해 주세요: ${bad.field} ${bad.msg}` };
+  return { kit, text: String(text) };
+}
+
+/** 안내장 문구 상태 줄(`forms/status`의 `notice`): '안내장 문구 t-1 · 항목 48 · 2026-12-18 09:30 김관리'. */
+export function noticeHead(n) {
+  if (!n) return FV_MSG.NO_NOTICE;
+  const at = Number(n.at) || 0;
+  const parts = [`안내장 문구 ${n.v}`, `항목 ${Number(n.keys) || 0}`];
+  if (at) parts.push(`${kstDate(at)} ${kstTime(at)}${n.by ? ` ${n.by}` : ''}`);
+  return parts.join(' · ');
+}
+
+/** 넣을 안내장 문구 파일 글 → {kit, text} | {error}(화면에서 먼저 보는 검사, 서버도 다시 봐요). */
+export function noticeFromText(text) {
+  // 서버가 받는 크기(256KB, UTF-8 바이트)를 먼저 봐요. 넘으면 서버도 413으로 막아요.
+  if (new TextEncoder().encode(String(text)).length > NOTICE_MAX_BYTES) return { error: FV_MSG.BIG_NOTICE };
+  let kit;
+  try {
+    kit = JSON.parse(String(text));
+  } catch {
+    return { error: `${FV_MSG.BAD_NOTICE}: ${NOTICE_MSG.SHAPE}` };
+  }
+  const bad = checkNotice(kit);
+  if (bad) return { error: `${FV_MSG.BAD_NOTICE}: ${bad.field ? `${bad.field} ` : ''}${bad.msg}` };
+  return { kit, text: String(text) };
+}
+
+/** 서식 열쇠 차례(위치표 통신사 차례 → 파일 차례). */
+function docOrder(kit) {
+  const keys = Object.keys((kit && kit.docs) || {});
+  const out = [];
+  for (const car of KIT_CARS) for (const k of keys) if (kit.docs[k].car === car) out.push(k);
+  return out;
+}
+
+/**
+ * ⑮ 서식지 마디. section은 view-salesdata의 마디 만들기(id, 제목, 그리기) → {el, body, msg, reload}.
+ * 위치표 넣기·설정은 관리자만, 나머지는 개통실·관리자. → 그 마디
+ */
+export function formsSection(section, ctx) {
+  const admin = !!(ctx && ctx.session && ctx.session.role === 'admin');
+  let K = null;
+  let checks = {};
+  let open = null;
+  let pollTimer = null;
+  /** 그리기 차례: 겹친 다시 그리기에서 늦게 끝난 앞 것은 붙이지 않아요. */
+  let gen = 0;
+
+  const sec = section('sdForms', '⑮ 서식지', async (body, msg) => {
+    clearTimeout(pollTimer);
+    const g = ++gen;
+    const st = await api('GET', '/forms/status');
+    if (g !== gen) return;
+    K = st.kit ? await loadKit() : null;
+    if (g !== gen) return;
+    checks = K ? await loadChecks() : {};
+    if (g !== gen) return;
+    if (open && !(K && K.kit.docs[open.doc] && K.kit.docs[open.doc].p[open.page])) open = null;
+    const head = h('p', { class: 'fv-head' }, statusHead(st));
+    const fetchBtn = h('button', { type: 'button', disabled: !st.kit, on: { click: fetchAll } }, '지금 다 받기');
+    const tools = h('div', { class: 'row fv-tools' }, fetchBtn);
+    if (admin) tools.append(kitButton(msg));
+    body.append(head, tools);
+    // 받는 중이면 머리 줄만 다시 읽어요(마디를 다시 그리면 적던 설정 값·초점·장 확인이 날아가요).
+    if (st.bg && st.bg.fetching) pollHead(head, fetchBtn, g);
+    if (!K) {
+      body.append(h('p', { class: 'notice' }, FV_MSG.NO_KIT));
+    } else {
+      const list = h('div', { class: 'fv-list' });
+      const edit = h('div', { class: 'fv-edit' });
+      const fixes = h('div', { class: 'fv-fixes' });
+      body.append(h('div', { class: 'fv-main' }, list, edit), fixes);
+      const redraw = () => {
+        drawList(list, redraw);
+        drawEdit(edit, msg, redraw);
+        drawFixes(fixes, msg);
+      };
+      redraw();
+    }
+    body.append(noticeBox(st, msg));
+    if (admin) {
+      const box = await confBox(msg);
+      if (g !== gen) return;
+      body.append(box);
+    }
+
+    async function fetchAll() {
+      fetchBtn.disabled = true;
+      try {
+        const r = await api('POST', '/forms/bg/fetch', {});
+        msg.textContent = r.started ? '바탕 그림 받기를 시작했어요' : '이미 받는 중이에요';
+      } catch (e) {
+        msg.textContent = e.message;
+      }
+      if (body.isConnected) sec.reload();
+    }
+  });
+
+  /** 바탕 그림을 받는 동안 POLL_MS마다 상태를 읽어 머리 줄·[지금 다 받기]만 고쳐요. 다 받으면(또는 다시 그리면) 멈춰요. */
+  function pollHead(head, fetchBtn, g) {
+    pollTimer = setTimeout(async () => {
+      if (g !== gen || !head.isConnected) return;
+      let st = null;
+      try {
+        st = await api('GET', '/forms/status');
+      } catch {
+        st = null;
+      }
+      if (g !== gen || !head.isConnected) return;
+      if (st) {
+        head.textContent = statusHead(st);
+        fetchBtn.disabled = !st.kit;
+      }
+      if (!st || (st.bg && st.bg.fetching)) pollHead(head, fetchBtn, g);
+    }, POLL_MS);
+  }
+
+  /** 왼쪽 목록: 통신사 → 서식 → 장(상태). */
+  function drawList(list, redraw) {
+    clear(list);
+    let car = null;
+    for (const key of docOrder(K.kit)) {
+      const doc = K.kit.docs[key];
+      if (doc.car !== car) {
+        car = doc.car;
+        list.append(h('h3', { class: 'fv-car' }, CAR_NAME[car] || car));
+      }
+      const pages = doc.p.map((_, i) => {
+        const row = checks[key + '/' + i];
+        const state = row ? row.state : 'todo';
+        const on = !!open && open.doc === key && open.page === i;
+        return h('button', {
+          type: 'button', class: `chip fv-pg ${state}${on ? ' on' : ''}`, 'data-doc': key, 'data-page': String(i),
+          'aria-pressed': on ? 'true' : 'false',
+          on: { click: () => pick(key, i, redraw) },
+        }, `${i + 1}장 · ${STATE_TEXT[state] || STATE_TEXT.todo}`);
+      });
+      list.append(h('div', { class: 'fv-doc', 'data-doc': key },
+        h('p', { class: 'fv-doc-name' }, doc.n, h('span', { class: 'sub' }, ` ${key}`)), h('div', { class: 'row fv-pgs' }, pages)));
+    }
+  }
+
+  function pick(key, i, redraw) {
+    const row = checks[key + '/' + i];
+    const saved = { dx: row ? row.dx || 0 : 0, dy: row ? row.dy || 0 : 0 };
+    open = { doc: key, page: i, dx: saved.dx, dy: saved.dy, saved, memo: row ? String(row.memo || '') : '' };
+    redraw();
+  }
+
+  /** 한 장만 그려요(시험 값 + 지금 옮긴 양). → 그린 장 수 */
+  function drawOne(root) {
+    const doc = K.kit.docs[open.doc];
+    const one = { ...K.kit, docs: { [open.doc]: { ...doc, p: [doc.p[open.page]] } } };
+    return drawPages(root, one, [open.doc], testForm(K.kit, open.doc), {
+      bgs: K.bgs, checks: { [open.doc + '/0']: { dx: open.dx, dy: open.dy } },
+    }).pages;
+  }
+
+  /** 오른쪽: 고른 장의 미리 보기 · 옮기기 · 시험 인쇄 · 맞음 · 고칠 것. */
+  function drawEdit(edit, msg, redraw) {
+    clear(edit);
+    if (!open) {
+      edit.append(h('p', { class: 'muted' }, FV_MSG.PICK));
+      return;
+    }
+    const doc = K.kit.docs[open.doc];
+    const prev = h('div', { class: 'fv-prev' });
+    const shift = h('p', { class: 'fv-shift', role: 'status' });
+    const showShift = () => {
+      const moved = open.dx !== open.saved.dx || open.dy !== open.saved.dy;
+      shift.textContent = shiftText(open.dx, open.dy) + (moved ? ` · ${FV_MSG.UNSAVED}` : '');
+    };
+    const paint = () => {
+      if (!drawOne(prev)) {
+        clear(prev);
+        prev.append(h('p', { class: 'muted' }, FV_MSG.NO_DRAW));
+      }
+      showShift();
+    };
+    const move = (dir, big) => {
+      const n = nudge(open, dir, big);
+      open.dx = n.dx;
+      open.dy = n.dy;
+      paint();
+    };
+    const arrow = (dir, text, label) => h('button', {
+      type: 'button', class: 'fv-move', 'aria-label': label, on: { click: (ev) => move(dir, ev.shiftKey) },
+    }, text);
+    const memo = h('input', { id: 'fv-memo', name: 'fv-memo', type: 'text', maxlength: 200, value: open.memo, placeholder: '고칠 것 메모' });
+    memo.addEventListener('input', () => {
+      open.memo = memo.value;
+    });
+    const save = async (state) => {
+      const fp = K.fps && K.fps[open.doc] ? K.fps[open.doc][open.page] : '';
+      try {
+        const row = await api('PUT', `/forms/checks/${encodeURIComponent(open.doc)}/${open.page}`, {
+          fp, state, dx: open.dx, dy: open.dy, memo: String(memo.value || '').slice(0, 200),
+        });
+        msg.textContent = `${doc.n} ${open.page + 1}장: ${STATE_TEXT[state]}(으)로 저장했어요`;
+        checks[open.doc + '/' + open.page] = row;
+        open.saved = { dx: open.dx, dy: open.dy };
+        await sec.reload();
+      } catch (e) {
+        msg.textContent = e && e.code === 'forms_stale' ? FV_MSG.STALE : (e && e.message) || FV_MSG.STALE;
+      }
+    };
+    const testPrint = async () => {
+      const layer = printLayer();
+      if (!drawOne(layer)) {
+        clear(layer);
+        msg.textContent = FV_MSG.NO_DRAW;
+        return;
+      }
+      if ((await printNow(layer, (n) => askYes(missingBgText(n)))) !== 'printed') clear(layer);
+    };
+    const box = h('div', { class: 'fv-prevbox' }, prev);
+    edit.append(
+      h('h3', { class: 'fv-title' }, `${doc.n} · ${open.page + 1}장`),
+      box,
+      shift,
+      h('div', { class: 'row fv-moves' },
+        arrow('up', '↑', '위로'), arrow('down', '↓', '아래로'), arrow('left', '←', '왼쪽으로'), arrow('right', '→', '오른쪽으로'),
+        h('span', { class: 'sub' }, '한 번에 1px, Shift는 5px')),
+      h('div', { class: 'row fv-acts' },
+        h('button', { type: 'button', on: { click: testPrint } }, '이 장 시험 인쇄'),
+        h('button', { type: 'button', class: 'primary', on: { click: () => save('ok') } }, '맞음')),
+      h('div', { class: 'row fv-fix' },
+        h('label', { for: 'fv-memo', class: 'inline' }, '메모'), memo,
+        h('button', { type: 'button', on: { click: () => save('fix') } }, '고칠 것')));
+    // 화살표 키: 미리 보기에 초점이 있을 때(Shift = 5px).
+    box.tabIndex = 0;
+    box.setAttribute('aria-label', '미리 보기 · 화살표 키로 옮겨요');
+    box.addEventListener('keydown', (ev) => {
+      const dir = KEYS[ev.key];
+      if (!dir) return;
+      ev.preventDefault();
+      move(dir, ev.shiftKey);
+    });
+    paint();
+  }
+
+  /** '고칠 것' 목록과 [글로 복사]. */
+  function drawFixes(box, msg) {
+    clear(box);
+    const order = docOrder(K.kit);
+    const rows = Object.values(checks).filter((r) => r && r.state === 'fix')
+      .sort((a, b) => order.indexOf(a.doc) - order.indexOf(b.doc) || a.page - b.page);
+    box.append(h('h3', {}, `고칠 것 (${rows.length})`));
+    if (!rows.length) {
+      box.append(h('p', { class: 'muted' }, '고칠 것으로 적은 장이 없어요'));
+      return;
+    }
+    box.append(h('ul', { class: 'fv-fixlist' }, rows.map((r) => {
+      const name = K.kit.docs[r.doc] ? K.kit.docs[r.doc].n : r.doc;
+      return h('li', { 'data-doc': r.doc }, `${name} ${r.page + 1}장 · ${String(r.memo || '').trim() || '(메모 없음)'} · ${shiftText(r.dx, r.dy)}`);
+    })));
+    const copy = async () => {
+      try {
+        await navigator.clipboard.writeText(rows.map(fixLine).join('\n'));
+        msg.textContent = '고칠 것 목록을 복사했어요';
+      } catch {
+        msg.textContent = '복사하지 못했어요. 목록을 직접 골라 복사해 주세요';
+      }
+    };
+    box.append(h('div', { class: 'row' }, h('button', { type: 'button', on: { click: copy } }, '글로 복사')));
+  }
+
+  /** [위치표 파일 넣기](관리자): 화면 검사 → 묻기 → `PUT forms/kit`. */
+  function kitButton(msg) {
+    const file = h('input', { id: 'fv-kit-file', type: 'file', 'aria-label': '위치표 파일' });
+    file.accept = '.json,application/json';
+    file.hidden = true;
+    file.addEventListener('change', async () => {
+      const f = file.files && file.files[0];
+      if (!f) return;
+      let text = '';
+      try {
+        text = await f.text();
+      } catch {
+        msg.textContent = '파일을 읽지 못했어요';
+        return;
+      } finally {
+        file.value = '';
+      }
+      const got = kitFromText(text);
+      if (got.error) {
+        msg.textContent = got.error;
+        return;
+      }
+      if (!(await askYes(`판 ${got.kit.v} · 서식 ${Object.keys(got.kit.docs).length}개로 바꿀까요?`))) return;
+      try {
+        const r = await api('PUT', '/forms/kit', got.text, { raw: true });
+        open = null;
+        msg.textContent = `위치표 판 ${r.v}을 넣었어요(서식 ${r.docs} · 장 ${r.pages})`;
+      } catch (e) {
+        msg.textContent = e.message;
+        return;
+      }
+      sec.reload();
+    });
+    return h('span', { class: 'row' },
+      h('button', { type: 'button', class: 'primary', on: { click: () => file.click() } }, '위치표 파일 넣기'), file);
+  }
+
+  /**
+   * "안내장 문구" 상자(판매 ③-2 설계 5-6): 상태 줄 · [안내장 문구 파일 넣기](관리자) · 미리 보기(통신사 · 카드 · 할인을
+   * 골라 지어낸 상담 값으로) · [이 장들 시험 인쇄].
+   */
+  function noticeBox(st, msg) {
+    const box = h('section', { class: 'fv-notice', 'aria-label': '안내장 문구' },
+      h('h3', {}, '안내장 문구 (견적서·안내장)'),
+      h('p', { class: 'fv-nhead' }, noticeHead(st.notice)));
+    if (admin) box.append(h('div', { class: 'row fv-tools' }, noticeButton(msg)));
+    if (!st.notice) return box;
+    const sel = (id, label, opts) => {
+      const s = h('select', { id, name: id }, opts.map(([v, t]) => h('option', { value: v }, t)));
+      return h('label', { class: 'fp-opt', for: id }, label, s);
+    };
+    const car = sel('fv-ncar', '통신사', [['SKT', 'SKT'], ['KT', 'KT'], ['LGUPLUS', 'LG U+']]);
+    const card = sel('fv-ncard', '카드', [['없음', '없음'], ['DC카드', 'DC카드'], ['제휴카드', '제휴카드']]);
+    const dc = sel('fv-ndc', '할인', [['공시', '공시지원금'], ['선약', '선택약정']]);
+    const usim = sel('fv-nusim', '유심', [['새것', '새 유심'], ['eSIM', 'eSIM'], ['기존', '기존 유심']]);
+    const prev = h('div', { class: 'fv-prev fv-nprev' });
+    const over = h('p', { class: 'note fv-nover', role: 'status' });
+    let model = null;
+    let nk = null;
+    const build = async () => {
+      nk = await loadNotice();
+      if (!nk) throw { message: FV_MSG.NO_NOTICE };
+      if (!sales.D) await loadSales();
+      const sample = sales.D ? noticeSample(sales.D, { car: val('fv-ncar'), card: val('fv-ncard'), dc: val('fv-ndc'), usim: val('fv-nusim') }) : null;
+      if (!sample) throw { message: FV_MSG.NO_SAMPLE };
+      const nin = { ...sample, today: kstDate(), store: SAMPLE_STORE };
+      return noticeModel(nin, nk.kit, noticeShow(nin));
+    };
+    const val = (id) => box.querySelector('#' + id).value;
+    const show = async () => {
+      try {
+        model = await build();
+      } catch (e) {
+        model = null;
+        clear(prev);
+        over.textContent = (e && e.message) || FV_MSG.NO_SAMPLE;
+        return;
+      }
+      clear(prev);
+      let pages = 0;
+      const r = guardNotice(prev, (root) => {
+        const d = drawNotice(root, model);
+        pages = d.pages;
+        return d.over;
+      });
+      if (r.failed) {
+        model = null;
+        over.textContent = EP_MSG.DRAW_FAIL;
+        return;
+      }
+      over.textContent = r.over.length ? `넘친 장: ${r.over.join(' · ')}` : `${pages}장 · 넘친 장 없음`;
+    };
+    // 시험 인쇄는 누를 때 고른 값으로 다시 만들고(미리 보기 뒤에 바꾼 값도), 인쇄가 끝날 때까지 다시 누를 수 없어요.
+    let printing = false;
+    const tpBtn = h('button', { type: 'button', on: { click: () => testPrint() } }, '이 장들 시험 인쇄');
+    const pvBtn = h('button', { type: 'button', on: { click: () => (printing ? null : show()) } }, '미리 보기');
+    const testPrint = async () => {
+      if (printing) return;
+      printing = true;
+      tpBtn.disabled = true;
+      pvBtn.disabled = true;
+      try {
+        await show();
+        if (!model) return;
+        const layer = printLayer();
+        clear(layer);
+        const r = guardNotice(layer, (root) => drawNotice(root, model).over);
+        if (r.failed) {
+          over.textContent = EP_MSG.DRAW_FAIL;
+          return;
+        }
+        if (r.over.length && !(await askYes(overText(r.over)))) {
+          clear(layer);
+          return;
+        }
+        if ((await printNow(layer, (n) => askYes(missingBgText(n)))) !== 'printed') clear(layer);
+      } finally {
+        printing = false;
+        tpBtn.disabled = false;
+        pvBtn.disabled = false;
+      }
+    };
+    box.append(
+      h('div', { class: 'fp-opts' }, car, card, dc, usim,
+        pvBtn,
+        tpBtn),
+      over,
+      h('div', { class: 'fv-prevbox' }, prev));
+    return box;
+  }
+
+  /** [안내장 문구 파일 넣기](관리자): 화면 검사 → 묻기 → `PUT notice/kit`. */
+  function noticeButton(msg) {
+    const file = h('input', { id: 'fv-notice-file', type: 'file', 'aria-label': '안내장 문구 파일' });
+    file.accept = '.json,application/json';
+    file.hidden = true;
+    file.addEventListener('change', async () => {
+      const f = file.files && file.files[0];
+      if (!f) return;
+      let text = '';
+      try {
+        text = await f.text();
+      } catch {
+        msg.textContent = '파일을 읽지 못했어요';
+        return;
+      } finally {
+        file.value = '';
+      }
+      const got = noticeFromText(text);
+      if (got.error) {
+        msg.textContent = got.error;
+        return;
+      }
+      if (!(await askYes(`안내장 문구 ${got.kit.v} · 항목 ${Object.keys(got.kit.vals).length}개로 바꿀까요?`))) return;
+      try {
+        const r = await api('PUT', '/notice/kit', got.text, { raw: true });
+        forgetNotice();
+        msg.textContent = `안내장 문구 ${r.v}을 넣었어요(항목 ${r.keys})`;
+      } catch (e) {
+        msg.textContent = e.message + (e.field ? ` (${e.field})` : '');
+        return;
+      }
+      sec.reload();
+    });
+    return h('span', { class: 'row' },
+      h('button', { type: 'button', class: 'primary', on: { click: () => file.click() } }, '안내장 문구 파일 넣기'), file);
+  }
+
+  /** 설정(관리자): 매장 서식지 매장명·전화, 대리점 서식지 이름. */
+  async function confBox(msg) {
+    const conf = await api('GET', '/forms/conf');
+    const fmt = K ? String(K.kit.store_fmt || '{매장}') : '{매장}';
+    const stores = (conf.stores || []).map((s) => ({
+      s,
+      name: h('input', { type: 'text', class: 'fv-sname', maxlength: 40, value: s.form_name || '', placeholder: fmt.replace('{매장}', s.name), 'aria-label': `${s.name} 서식지 매장명`, 'data-place': String(s.place_id) }),
+      phone: h('input', { type: 'text', class: 'fv-sphone', maxlength: 20, value: s.phone || '', inputmode: 'tel', 'aria-label': `${s.name} 매장 전화`, 'data-place': String(s.place_id) }),
+    }));
+    const ags = [];
+    for (const [car, list] of Object.entries(conf.agencies || {})) {
+      for (const a of list || []) {
+        ags.push({ car, a, form: h('input', { type: 'text', class: 'fv-aform', maxlength: 40, value: a.form || '', 'aria-label': `${car} ${a.name} 서식지 이름`, 'data-car': car, 'data-name': a.name }) });
+      }
+    }
+    const save = async () => {
+      const agencies = {};
+      for (const g of ags) (agencies[g.car] = agencies[g.car] || []).push({ name: g.a.name, form: g.form.value.trim() });
+      try {
+        await api('PUT', '/forms/conf', {
+          stores: stores.map((x) => ({ place_id: x.s.place_id, form_name: x.name.value.trim(), phone: x.phone.value.trim() })),
+          agencies,
+        });
+        msg.textContent = '서식지 설정을 저장했어요';
+      } catch (e) {
+        msg.textContent = e.message + (e.field ? ` (${e.field})` : '');
+      }
+    };
+    return h('div', { class: 'fv-conf' },
+      h('h3', {}, '서식지 설정(관리자)'),
+      h('p', { class: 'sub' }, '서식지 매장명이 비면 위치표의 모양(흐린 글)으로 찍어요. 매장 전화는 판매자 연락처 칸에 찍혀요.'),
+      h('div', { class: 'scroll' }, h('table', { class: 'fv-stores' },
+        h('thead', {}, h('tr', {}, h('th', {}, '매장'), h('th', {}, '서식지 매장명'), h('th', {}, '매장 전화'))),
+        h('tbody', {}, stores.map((x) => h('tr', {}, h('th', {}, x.s.name), h('td', {}, x.name), h('td', {}, x.phone)))))),
+      ags.length
+        ? h('div', { class: 'scroll' }, h('table', { class: 'fv-agencies' },
+          h('thead', {}, h('tr', {}, h('th', {}, '통신사'), h('th', {}, '대리점'), h('th', {}, '서식지 이름'))),
+          h('tbody', {}, ags.map((g) => h('tr', {}, h('td', {}, g.car), h('td', {}, g.a.name), h('td', {}, g.form))))))
+        : h('p', { class: 'muted' }, '켜진 대리점이 없어요(장부 이름표에서 켜요)'),
+      h('div', { class: 'buttons' }, h('button', { type: 'button', class: 'primary', on: { click: save } }, '저장')));
+  }
+
+  return sec;
+}

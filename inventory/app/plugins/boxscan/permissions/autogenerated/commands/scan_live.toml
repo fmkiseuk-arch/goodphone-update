@@ -1,0 +1,13 @@
+# Automatically generated - DO NOT EDIT!
+
+"$schema" = "../../schemas/schema.json"
+
+[[permission]]
+identifier = "allow-scan-live"
+description = "Enables the scan_live command without any pre-configured scope."
+commands.allow = ["scan_live"]
+
+[[permission]]
+identifier = "deny-scan-live"
+description = "Denies the scan_live command without any pre-configured scope."
+commands.deny = ["scan_live"]

@@ -1,0 +1,76 @@
+use tauri::{command, AppHandle, Runtime};
+
+use crate::models::*;
+use crate::BoxscanExt;
+use crate::Result;
+
+#[command]
+pub(crate) async fn scan_photo<R: Runtime>(app: AppHandle<R>) -> Result<PhotoScan> {
+  app.boxscan().scan_photo().await
+}
+
+#[command]
+pub(crate) async fn scan_live<R: Runtime>(app: AppHandle<R>) -> Result<LiveScan> {
+  app.boxscan().scan_live().await
+}
+
+#[command]
+pub(crate) async fn pending_result<R: Runtime>(app: AppHandle<R>) -> Result<Pending> {
+  app.boxscan().pending_result().await
+}
+
+#[command]
+pub(crate) async fn ack_result<R: Runtime>(app: AppHandle<R>, token: String) -> Result<Acked> {
+  app.boxscan().ack_result(AckRequest { token }).await
+}
+
+#[command]
+pub(crate) async fn import_photos<R: Runtime>(app: AppHandle<R>) -> Result<PhotoImport> {
+  app.boxscan().import_photos().await
+}
+
+#[command]
+pub(crate) async fn share<R: Runtime>(
+  app: AppHandle<R>,
+  text: String,
+  paths: Vec<String>,
+  title: Option<String>,
+  copy: Option<bool>,
+) -> Result<Shared> {
+  app.boxscan().share(ShareRequest { text, paths, title: title.unwrap_or_default(), copy: copy.unwrap_or(false) }).await
+}
+
+#[command]
+pub(crate) async fn thumb<R: Runtime>(app: AppHandle<R>, path: String, side: Option<u32>) -> Result<Thumb> {
+  app.boxscan().thumb(ThumbRequest { path, side: side.unwrap_or(360) }).await
+}
+
+#[command]
+pub(crate) async fn models<R: Runtime>(app: AppHandle<R>) -> Result<Models> {
+  app.boxscan().models().await
+}
+
+#[command]
+pub(crate) async fn set_model<R: Runtime>(
+  app: AppHandle<R>,
+  key: String,
+  model: String,
+  colour: Option<String>,
+  capacity: Option<String>,
+) -> Result<Models> {
+  app
+    .boxscan()
+    .set_model(ModelRequest { key, model, colour: colour.unwrap_or_default(), capacity: capacity.unwrap_or_default() })
+    .await
+}
+
+#[command]
+pub(crate) async fn import_models<R: Runtime>(app: AppHandle<R>, text: String, replace: Option<bool>) -> Result<Models> {
+  app.boxscan().import_models(ImportModelsRequest { text, replace: replace.unwrap_or(false) }).await
+}
+
+/// 라벨에서 배운 이름을 모두 지워요(0.0.14 첫 화면 [지우기]). 사장님이 붙인 이름표는 그대로예요.
+#[command]
+pub(crate) async fn forget_learned<R: Runtime>(app: AppHandle<R>) -> Result<Models> {
+  app.boxscan().forget_learned().await
+}

@@ -1,0 +1,460 @@
+// 설정(관리자): 맨 위 '승인 기다림' 칸, ① 개통실 사람 ② 결제 방식·통신사 ③ 최소 앱 버전 ④ 위치 ⑤ 매장 짝
+// ⑥ 폰·브라우저 ⑦ 앱 주소 ⑧ 판매 장부 연결 ⑨ 관리자 자동 로그아웃. 마디마다 따로 읽고 따로 다시 그려요(한 마디가
+// 실패해도 나머지는 보여요).
+import { api } from './api.js';
+import { h, askText, askYes, toast, rowDirty, dirtyNote } from './dom.js';
+import {
+  linesToList, deviceText, deviceActions, replacesQuestion, addressText, fmtKst, pendingDevices, waitKindText,
+  ledgerErrText, ledgerStatusRows, IDLE_MINUTES, idleMinutesText,
+} from './logic.js';
+
+/** 이 화면에 있는 동안 '승인 기다림' 칸만 다시 읽는 간격. */
+const WAIT_EVERY_MS = 10_000;
+
+/** 마디 하나: 제목 + 몸. draw(몸, reload)가 새 칸에 다 그린 뒤 한 번에 바꾸고, 실패하면 그 글을 보여 줘요.
+ *  다시 그리기가 겹치면 가장 나중 것만 남아요(같은 표가 두 번 그려지지 않게). */
+function section(title, draw) {
+  const body = h('div', { class: 'section-body' });
+  let gen = 0;
+  const reload = async () => {
+    const mine = ++gen;
+    const next = h('div');
+    try {
+      await draw(next, reload);
+    } catch (e) {
+      next.append(h('p', { class: 'error' }, e.message));
+    }
+    if (mine === gen) body.replaceChildren(...next.childNodes);
+  };
+  return { el: h('section', { class: 'settings' }, h('h2', {}, title), body), reload };
+}
+
+/** PATCH /settings 한 칸. */
+async function patchSettings(body, reload) {
+  try {
+    await api('PATCH', '/settings', body);
+    toast('저장했어요');
+  } catch (e) {
+    toast(e.message);
+  }
+  await reload();
+}
+
+async function drawOffice(body, reload) {
+  const [settings, roster] = await Promise.all([api('GET', '/settings'), api('GET', '/roster')]);
+  const chosen = new Set(settings.office_names || []);
+  const names = (roster.staff || []).map(s => s.name);
+  const boxes = [];
+  const line = (name, note) => {
+    const box = h('input', { type: 'checkbox', checked: chosen.has(name) });
+    boxes.push([name, box]);
+    return h('li', {}, h('label', { class: 'inline' }, box, ` ${name}${note}`));
+  };
+  const items = (roster.staff || []).map(s => line(s.name, s.test ? ' (시험)' : ''));
+  for (const name of chosen) if (!names.includes(name)) items.push(line(name, ' (명단에 없음)'));
+  body.append(
+    h('ul', { class: 'checks' }, items),
+    h('button', {
+      type: 'button', class: 'primary',
+      on: { click: () => patchSettings({ office_names: boxes.filter(([, b]) => b.checked).map(([n]) => n) }, reload) },
+    }, '저장'));
+}
+
+async function drawLists(body, reload) {
+  const settings = await api('GET', '/settings');
+  const area = (id, label, values, field) => {
+    const ta = h('textarea', { id, rows: 5, value: (values || []).join('\n') });
+    return h('div', {},
+      h('label', { for: id }, label), ta,
+      h('button', {
+        type: 'button', class: 'primary', on: { click: () => patchSettings({ [field]: linesToList(ta.value) }, reload) },
+      }, '저장'));
+  };
+  body.append(h('div', { class: 'fields' },
+    area('set-payments', '결제 방식(한 줄에 하나)', settings.payment_methods, 'payment_methods'),
+    area('set-carriers', '통신사(한 줄에 하나)', settings.carriers, 'carriers')));
+}
+
+async function drawVersion(body, reload) {
+  const settings = await api('GET', '/settings');
+  const input = h('input', {
+    id: 'set-min-version', type: 'text', maxlength: 20, autocomplete: 'off', value: settings.min_app_version ?? '',
+  });
+  body.append(h('div', { class: 'row' },
+    h('label', { for: 'set-min-version', class: 'inline' }, '최소 앱 버전'), input,
+    h('button', {
+      type: 'button', class: 'primary',
+      on: { click: () => patchSettings({ min_app_version: input.value.trim() }, reload) },
+    }, '저장')));
+}
+
+/**
+ * ⑨ 자동 로그아웃 켜기/끄기와 시간(사장님 요청): 관리자는 처음 켜짐, 개통실·직원은 처음 꺼짐(로그인 그대로), 시간은 세 역할
+ * 같이 처음 30분. 바꾼 값은 다음 세션 확인(30초 안)부터 이 PC·다른 PC에 들어가요.
+ */
+async function drawIdle(body, reload) {
+  const settings = await api('GET', '/settings');
+  const admin = h('input', { id: 'set-idle-logout', type: 'checkbox', checked: settings.admin_idle_logout !== false });
+  const others = h('input', { id: 'set-idle-office', type: 'checkbox', checked: settings.office_staff_idle_logout === true });
+  const now = IDLE_MINUTES.includes(settings.idle_logout_minutes) ? settings.idle_logout_minutes : 30;
+  const minutes = h('select', { id: 'set-idle-minutes' },
+    IDLE_MINUTES.map(m => h('option', { value: String(m), selected: m === now }, idleMinutesText(m))));
+  const save = () => patchSettings({
+    admin_idle_logout: admin.checked,
+    office_staff_idle_logout: others.checked,
+    idle_logout_minutes: Number(minutes.value),
+  }, reload);
+  body.append(
+    h('p', { class: 'note' },
+      '켜 둔 화면은 아래 시간 동안 손대지 않으면 저절로 로그아웃돼요. 여러 사람이 쓰는 PC면 켜 두기를 권해요. '
+      + '개통실·직원은 처음엔 꺼져 있어서 로그인이 그대로 이어져요(12시간이 지나면 다시 로그인해요).'),
+    h('div', { class: 'row' }, h('label', { for: 'set-idle-logout', class: 'inline' }, admin, ' 관리자 화면 자동 로그아웃')),
+    h('div', { class: 'row' }, h('label', { for: 'set-idle-office', class: 'inline' }, others, ' 개통실·직원 화면 자동 로그아웃')),
+    h('div', { class: 'row' },
+      h('label', { for: 'set-idle-minutes' }, '손대지 않는 시간 '), minutes,
+      h('button', { type: 'button', class: 'primary', on: { click: save } }, '저장')));
+}
+
+/** ⑩ 폰 앱 최근 앱 목록 화면 가리기 켜기/끄기(사장님 요청, 처음 꺼짐). 폰은 앱을 열거나 돌아올 때 새 값을 받아요. */
+async function drawHideRecents(body, reload) {
+  const settings = await api('GET', '/settings');
+  const box = h('input', { id: 'set-hide-recents', type: 'checkbox', checked: settings.app_hide_recents === true });
+  body.append(
+    h('p', { class: 'note' },
+      '켜 두면 폰에서 최근 앱 목록을 열 때 재고 앱 화면이 보이지 않게 가려요(손님 이름·번호가 비치지 않게). '
+      + '안드로이드 13보다 낮은 폰은 화면 캡처도 같이 막혀요. 앱 0.7.2부터 되고, 폰에서 앱을 다시 열거나 돌아올 때 들어가요.'),
+    h('div', { class: 'row' },
+      h('label', { for: 'set-hide-recents', class: 'inline' }, box, ' 최근 앱 목록에서 화면 가리기'),
+      h('button', {
+        type: 'button', class: 'primary', on: { click: () => patchSettings({ app_hide_recents: box.checked }, reload) },
+      }, '저장')));
+}
+
+/** ④ 위치: 저장하면 그 줄만 답으로 바꿔요(다른 줄의 고친 값이 그대로예요, 화면 U3). */
+async function drawPlaces(body, reload) {
+  const r = await api('GET', '/places');
+  const note = h('p', { class: 'dirty-note' });
+  const box = h('div', { class: 'scroll' });
+  const syncNote = () => dirtyNote(box, note);
+  box.addEventListener('gp-dirty', syncNote);
+  const rowOf = p => {
+    const name = h('input', { type: 'text', maxlength: 60, autocomplete: 'off', value: p.name, 'data-field': 'name' });
+    const sort = h('input', { type: 'text', inputmode: 'numeric', maxlength: 6, value: String(p.sort), class: 'money' });
+    const active = h('input', { type: 'checkbox', checked: p.active });
+    let tr = null;
+    const save = async () => {
+      const patch = {};
+      if (name.value.trim() !== p.name) patch.name = name.value.trim();
+      const n = Number(sort.value.trim());
+      if (!/^-?\d+$/.test(sort.value.trim())) {
+        toast('순서는 숫자로 넣어 주세요');
+        return;
+      }
+      if (n !== p.sort) patch.sort = n;
+      if (active.checked !== p.active) patch.active = active.checked;
+      if (!Object.keys(patch).length) {
+        toast('바뀐 것이 없어요');
+        return;
+      }
+      let row;
+      try {
+        row = await api('PATCH', `/places/${p.place_id}`, patch);
+      } catch (e) {
+        toast(e.message);
+        return;
+      }
+      toast('저장했어요');
+      tr.replaceWith(rowOf(row));
+      syncNote();
+    };
+    tr = h('tr', { 'data-place': p.place_id },
+      h('td', {}, name), h('td', {}, sort), h('td', {}, h('label', { class: 'inline' }, active, ' 쓰기')),
+      h('td', {}, h('button', { type: 'button', class: 'primary', on: { click: save } }, '저장')));
+    rowDirty(tr, [
+      [name, () => name.value.trim() !== p.name],
+      [sort, () => sort.value.trim() !== String(p.sort)],
+      [active, () => active.checked !== p.active],
+    ]);
+    return tr;
+  };
+  const create = async () => {
+    const n = syncNote();
+    if (n && !(await askYes(`저장 안 한 줄 ${n}개의 고친 값이 사라져요. 계속할까요?`))) return;
+    const name = await askText('위치 이름', { max: 60 });
+    if (name === null) return;
+    try {
+      await api('POST', '/places', { name });
+      toast('새 위치를 만들었어요');
+    } catch (e) {
+      toast(e.message);
+    }
+    await reload();
+  };
+  box.append(h('table', {}, h('thead', {}, h('tr', {}, ['이름', '순서', '쓰기', ''].map(t => h('th', {}, t)))),
+    h('tbody', {}, (r.places || []).map(rowOf))));
+  body.append(note, box, h('button', { type: 'button', on: { click: create } }, '새 위치'));
+}
+
+async function drawAliases(body, reload) {
+  const [r, places] = await Promise.all([api('GET', '/place-aliases'), api('GET', '/places')]);
+  const active = (places.places || []).filter(p => p.active);
+  const put = async (store, placeId) => {
+    try {
+      await api('PUT', '/place-aliases', { store, place_id: placeId });
+      toast(placeId === null ? '짝을 지웠어요' : '짝을 맞췄어요');
+    } catch (e) {
+      toast(e.message);
+    }
+    await reload();
+  };
+  const picker = (store, current) => {
+    const opts = active.map(p => [String(p.place_id), p.name]);
+    if (current === null) opts.unshift(['', '위치를 골라 주세요']);
+    else if (!opts.some(([v]) => v === String(current))) {
+      const known = (places.places || []).find(p => p.place_id === current);
+      opts.push([String(current), known ? `${known.name} (안 씀)` : '안 쓰는 위치']);
+    }
+    const sel = h('select', {}, opts.map(([value, text]) => h('option', { value }, text)));
+    sel.value = current === null ? '' : String(current);
+    sel.addEventListener('change', () => {
+      if (sel.value) put(store, Number(sel.value));
+    });
+    return sel;
+  };
+  const rows = [
+    ...(r.aliases || []).map(a => h('tr', {},
+      h('td', {}, a.store), h('td', {}, picker(a.store, a.place_id)),
+      h('td', {}, h('button', { type: 'button', on: { click: () => put(a.store, null) } }, '짝 지우기')))),
+    ...(r.unmapped || []).map(store => h('tr', {},
+      h('td', {}, store), h('td', {}, picker(store, null)), h('td', { class: 'muted' }, '짝 없음'))),
+  ];
+  body.append(rows.length
+    ? h('div', { class: 'scroll' }, h('table', {}, h('thead', {}, h('tr', {}, ['출퇴근 매장', '재고 위치', ''].map(t => h('th', {}, t)))), h('tbody', {}, rows)))
+    : h('p', { class: 'empty' }, '맞출 매장이 없어요'));
+}
+
+/** 기기 줄의 단추들(승인·거절·공용·해제). 누른 뒤 done()으로 다시 그려요. */
+function deviceButtons(d, done) {
+  const act = async action => {
+    try {
+      await api('POST', `/devices/${d.device_id}/${action}`, {});
+      toast('바꿨어요');
+    } catch (e) {
+      toast(e.message);
+    }
+    await done();
+  };
+  // 단추마다 [글, 누르면 할 일]. 승인은 예전 폰이 해제될 때만 묻고, 거절·해제는 늘 먼저 물어요.
+  const ACTIONS = {
+    approve: ['승인', async () => {
+      const q = replacesQuestion(d);
+      if (q && !(await askYes(q))) return;
+      act('approve');
+    }],
+    reject: ['거절', async () => {
+      if (await askYes('거절하면 그 기기는 해제할 때까지 로그인할 수 없어요. 거절할까요?')) act('reject');
+    }],
+    share: ['공용 폰으로', () => act('share')],
+    release: ['해제', async () => {
+      if (await askYes('해제하면 그 기기는 바로 로그아웃돼요. 해제할까요?')) act('release');
+    }],
+  };
+  return deviceActions(d).map(a => {
+    const [text, fn] = ACTIONS[a];
+    return h('button', { type: 'button', class: a === 'approve' ? 'primary' : null, on: { click: fn } }, text);
+  });
+}
+
+function deviceTable(list, done) {
+  const rows = list.map(d => h('tr', {},
+    h('td', {}, deviceText(d)), h('td', {}, d.person ?? ''), h('td', {}, d.model ?? ''),
+    h('td', {}, fmtKst(d.last_seen_at)), h('td', {}, deviceButtons(d, done))));
+  return h('div', { class: 'scroll' },
+    h('table', {}, h('thead', {}, h('tr', {}, ['기기', '사람', '모델', '마지막으로 본 때', ''].map(t => h('th', {}, t)))),
+      h('tbody', {}, rows)));
+}
+
+/** ⑥ 표: 대기·승인된 기기는 바로 보이고, 해제·거절된 기기는 접어 둬요. */
+async function drawDevices(body, done) {
+  const r = await api('GET', '/devices');
+  const all = r.devices || [];
+  if (!all.length) {
+    body.append(h('p', { class: 'empty' }, '기기가 없어요'));
+    return;
+  }
+  const live = all.filter(d => d.state === 'pending' || d.state === 'approved');
+  const gone = all.filter(d => d.state !== 'pending' && d.state !== 'approved');
+  body.append(live.length ? deviceTable(live, done) : h('p', { class: 'empty' }, '쓰는 기기가 없어요'));
+  if (gone.length) {
+    body.append(h('details', { class: 'gone' },
+      h('summary', {}, `해제·거절된 기기 ${gone.length}`), deviceTable(gone, done)));
+  }
+}
+
+/** 기다리는 기기 칸(주의 색 카드). */
+function waitCard(list, done) {
+  const rows = list.map(d => h('tr', {},
+    h('td', {}, d.person ?? ''), h('td', {}, waitKindText(d)), h('td', {}, d.model ?? ''),
+    h('td', {}, fmtKst(d.requested_at)), h('td', {}, deviceButtons(d, done))));
+  return h('section', { class: 'settings wait-box' },
+    h('h2', {}, `승인 기다림 ${list.length}`),
+    h('div', { class: 'scroll' },
+      h('table', {}, h('thead', {}, h('tr', {}, ['사람', '기기', '모델', '요청 시각', ''].map(t => h('th', {}, t)))),
+        h('tbody', {}, rows))));
+}
+
+/** 맨 위 '승인 기다림' 자리. 기다리는 기기가 없으면 비어 있어요. 화면에 있는 동안(root가 문서에 붙어 있는 동안)
+ *  10초마다 이 자리만 다시 읽고, 기다리는 기기가 바뀌면 changed()를 불러요(⑥ 표·메뉴 숫자). */
+function waitSlot(root, done, changed) {
+  const el = h('div', { class: 'wait-slot' });
+  let seen = null;
+  let timer = null;
+  let gen = 0;
+  const reload = async () => {
+    clearTimeout(timer);
+    const mine = ++gen;
+    let list = null;
+    try {
+      list = pendingDevices((await api('GET', '/devices')).devices);
+    } catch {
+      // 못 읽으면 지난 그림을 그대로 두고 다음에 다시 읽어요.
+    }
+    if (mine !== gen) return; // 더 늦게 시작한 읽기가 그려요.
+    if (list) {
+      const key = list.map(d => `${d.device_id}:${d.requested_at}`).join(',');
+      const moved = seen !== null && key !== seen;
+      seen = key;
+      el.replaceChildren(...(list.length ? [waitCard(list, done)] : []));
+      if (moved) changed();
+    }
+    clearTimeout(timer);
+    if (root.isConnected) timer = setTimeout(reload, WAIT_EVERY_MS);
+  };
+  return { el, reload };
+}
+
+function drawAddress(body, ctx) {
+  const url = ctx.session.public_url;
+  body.append(h('p', { class: 'address' }, addressText(url)));
+  if (url) {
+    body.append(
+      h('img', { src: '/pc/api/address-qr.svg', alt: '앱 주소 QR', class: 'qr' }),
+      h('p', { class: 'muted' }, '앱의 주소 바꾸기에서 이 QR을 찍어요'));
+  }
+}
+
+/** ⑧ 판매 장부 연결(판매 ② 설계 5-6 · 약속 3장): 상태 표 · 링크·탭·관리자 비밀번호로 [연결] · 열쇠가 없거나
+ *  틀리면 [열쇠 다시 받기] · 입구에 맡기지 못한 채면 [이 PC 열쇠 맡기기]. 링크의 장부 번호는 출퇴근 스크립트만 갖고 서버는 저장하지 않아요. 연결되면 링크 칸을
+ *  비워 화면에도 다시 보이지 않아요. 비밀번호 칸은 누를 때마다 비워요. */
+function ledgerDraw() {
+  let note = null;
+  let keepLink = '';
+  return async (body, reload) => {
+    const s = await api('GET', '/ledger');
+    const link = h('input', {
+      id: 'ledger-link', type: 'text', autocomplete: 'off', maxlength: 300, placeholder: '판매 장부 링크', value: keepLink,
+    });
+    const tab = h('input', { id: 'ledger-tab', type: 'text', autocomplete: 'off', maxlength: 50, value: s.tab || '굳폰' });
+    const pin = h('input', { id: 'ledger-pin', type: 'password', autocomplete: 'off', inputmode: 'numeric', maxlength: 20 });
+    const go = h('button', { type: 'button', class: 'primary' }, '연결');
+    go.addEventListener('click', async () => {
+      go.disabled = true;
+      const sent = { link: link.value.trim(), tab: tab.value.trim(), admin_pin: pin.value };
+      pin.value = '';
+      try {
+        const r = await api('PUT', '/ledger', sent);
+        keepLink = '';
+        const miss = Array.isArray(r.missing) && r.missing.length
+          ? ` 장부에 없는 칸은 넣지 않아요: ${r.missing.join(', ')}` : '';
+        note = { ok: true, text: `연결됐어요. 장부 목록도 받아요.${miss}` };
+      } catch (e) {
+        keepLink = sent.link;
+        note = { ok: false, text: ledgerErrText(e) };
+      }
+      await reload();
+    });
+    let keyBox = null;
+    if (s.key === 'missing' || s.key === 'wrong') {
+      const kpin = h('input', {
+        id: 'ledger-key-pin', type: 'password', autocomplete: 'off', inputmode: 'numeric', maxlength: 20,
+      });
+      const fetchKey = h('button', { type: 'button' }, '열쇠 다시 받기');
+      fetchKey.addEventListener('click', async () => {
+        fetchKey.disabled = true;
+        const admin_pin = kpin.value;
+        kpin.value = '';
+        try {
+          await api('POST', '/ledger/key', { admin_pin });
+          note = { ok: true, text: '입구에 맡긴 열쇠를 받았어요. 못 넣은 접수를 다시 넣어요.' };
+        } catch (e) {
+          note = { ok: false, text: e.message };
+        }
+        await reload();
+      });
+      keyBox = h('div', { class: 'row ledger-key' },
+        h('label', { for: 'ledger-key-pin', class: 'inline' }, '관리자 비밀번호'), kpin, fetchKey);
+    } else if (s.key === 'unescrowed' && s.escrow_clash === true) {
+      // 입구에 옛 설치·시험이 남긴 다른 열쇠가 있으면 서버 혼자서는 영영 못 맡겨요. 관리자 비밀번호로 이 PC 열쇠로 바꿔 맡겨요.
+      // 잠깐 안 닿은 것(서버가 10분 뒤 다시 맡겨요)에는 보이지 않고, 누르면 한 번 물어요(새 눈 I2).
+      const kpin = h('input', {
+        id: 'ledger-key-pin', type: 'password', autocomplete: 'off', inputmode: 'numeric', maxlength: 20,
+      });
+      const putKey = h('button', { type: 'button' }, '이 PC 열쇠 맡기기');
+      putKey.addEventListener('click', async () => {
+        if (!(await askYes('입구에 맡긴 열쇠를 이 PC 열쇠로 바꿔요. 옛 열쇠도 입구에 남아 [열쇠 다시 받기]가 맞는 것을 찾아요. 바꿀까요?'))) return;
+        putKey.disabled = true;
+        const admin_pin = kpin.value;
+        kpin.value = '';
+        try {
+          await api('POST', '/ledger/key/put', { admin_pin });
+          note = { ok: true, text: '이 PC의 접수 열쇠를 입구에 맡겼어요.' };
+        } catch (e) {
+          note = { ok: false, text: e.message };
+        }
+        await reload();
+      });
+      keyBox = h('div', { class: 'row ledger-key' },
+        h('label', { for: 'ledger-key-pin', class: 'inline' }, '관리자 비밀번호'), kpin, putKey);
+    }
+    body.append(h('div', { class: 'ledger' },
+      note ? h('p', { class: `notice ${note.ok ? 'ok' : 'bad'} ledger-note`, role: 'status' }, note.text) : null,
+      h('table', { class: 'facts ledger-status' },
+        h('tbody', {}, ledgerStatusRows(s).map(([k, v]) => h('tr', {}, h('th', {}, k), h('td', {}, v))))),
+      keyBox,
+      h('p', { class: 'muted' },
+        "판매 장부 주소창의 링크를 붙여 넣고 관리자 비밀번호로 연결해요. 탭은 '굳폰'이에요. 링크의 장부 번호는 출퇴근 스크립트만 갖고 있어요."),
+      h('div', { class: 'row ledger-form' },
+        h('label', { for: 'ledger-link', class: 'inline' }, '장부 링크'), link,
+        h('label', { for: 'ledger-tab', class: 'inline' }, '탭'), tab,
+        h('label', { for: 'ledger-pin', class: 'inline' }, '관리자 비밀번호'), pin, go)));
+  };
+}
+
+/** 설정 화면(VIEWS.settings, 관리자). */
+export async function renderSettings(root, ctx) {
+  const counts = () => ctx.refreshTitle && ctx.refreshTitle();
+  // 기기 단추를 누른 뒤: 기다림 칸과 ⑥ 표를 같이 다시 그리고 메뉴 숫자도 고쳐요.
+  const done = async () => {
+    await Promise.all([wait.reload(), devices.reload()]);
+    counts();
+  };
+  const devices = section('⑥ 폰 · 브라우저', body => drawDevices(body, done));
+  const wait = waitSlot(root, done, () => {
+    devices.reload();
+    counts();
+  });
+  const parts = [
+    section('① 개통실 사람', drawOffice),
+    section('② 결제 방식 · 통신사', drawLists),
+    section('③ 최소 앱 버전', drawVersion),
+    section('④ 위치', drawPlaces),
+    section('⑤ 매장 짝', drawAliases),
+    devices,
+    section('⑦ 앱 주소', async body => drawAddress(body, ctx)),
+    section('⑧ 판매 장부 연결', ledgerDraw()),
+    section('⑨ 자동 로그아웃', drawIdle),
+    section('⑩ 폰 앱 화면 가리기', drawHideRecents),
+  ];
+  root.append(wait.el, ...parts.map(p => p.el));
+  await Promise.all([wait.reload(), ...parts.map(p => p.reload())]);
+}

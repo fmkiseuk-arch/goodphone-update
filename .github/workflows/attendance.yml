@@ -1,0 +1,29 @@
+# 출퇴근 스크립트(입구): 시험만 돌려요. 릴리스·태그·꾸러미는 만들지 않아요.
+name: 출퇴근 스크립트
+on:
+  push:
+    branches: [ccr-880a1e86-rwmdpf]
+    paths:
+      - 'attendance/**'
+      - '.github/workflows/attendance.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: attendance-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  test:
+    name: 시험
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: 시험(한 파일 버전이 최신인지도 봐요)
+        working-directory: attendance
+        run: |
+          node --version
+          node --test test/*.test.js

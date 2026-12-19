@@ -1,0 +1,713 @@
+// 묶음 보기: 머리(거래처·받은 방식·송장·결제·비고·위치) · 늘 위에 붙는 작업 줄([확인]·[반려]·[다음 묶음]·요약·막힘) ·
+// 모델별 입고가 · 폰 표 · [번호 복사]·[표 복사]·통신사 한꺼번에·폰클 넣음 · 기록.
+// 칸을 바꾸면 그 칸만 서버에 보내고 답으로 다시 그려요. 폰 한 대의 답은 그 줄만 제자리에서 고쳐서, 사람이 쓰고
+// 있는 칸의 커서와 글은 그대로예요. 서버가 준 글은 모두 h(=textContent)나 value로만 넣어요.
+import { api } from './api.js';
+import { h, clear, askText, askYes, toast } from './dom.js';
+import {
+  fmtKst, fmtWon, parseMoney, copyNumbers, confirmState, countText, markText, flagText, receiveMethodText,
+  unitStateText, modelText, carrierText, eventLine, confirmDoneText, undoConfirmText,
+} from './logic.js';
+import { openNaming } from './view-naming.js';
+import {
+  batchSummary, summaryText, costHint, bulkCarrier, REASONS, modelGroups, lastCostOf, lastText, copyTable, nextPending,
+  pkText, staleAutoCost,
+} from './intake-extra.js';
+import { unitActionBar } from './unit-actions.js';
+import { downloadPkFile } from './view-pkimport.js';
+
+const BATCH_STATE_TEXT = { pending: '확인 대기', confirmed: '확인', rejected: '반려' };
+const SOURCE_TEXT = { table: '서버 표', app_guess: '앱 추측', new: '새 모델' };
+const BRAND_TEXT = { samsung: '삼성', apple: '애플' };
+const SHA256 = /^[0-9a-f]{64}$/;
+
+/** 고르기 칸: options = [[값, 글], …]. 값은 글로 넣고 current를 골라 둬요. */
+function selectBox(id, options, current, onChange, disabled) {
+  const sel = h('select', { id, disabled: Boolean(disabled) },
+    options.map(([value, text]) => h('option', { value }, text)));
+  sel.value = current;
+  if (onChange) sel.addEventListener('change', () => onChange(sel.value, sel));
+  return sel;
+}
+
+/** 큰 사진을 대화 상자로 보여 줘요. */
+function showPhoto(sha) {
+  const dlg = h('dialog', { class: 'photo' });
+  const close = () => {
+    if (dlg.open) dlg.close();
+    dlg.remove();
+  };
+  const img = h('img', { src: `/pc/photos/${sha}`, alt: '라벨 사진', class: 'photo-big' });
+  img.addEventListener('error', () => img.replaceWith(h('p', { class: 'empty' }, '미리 보기 없음')));
+  dlg.addEventListener('close', () => dlg.remove());
+  dlg.append(img, h('div', { class: 'buttons' }, h('button', { type: 'button', on: { click: close } }, '닫기')));
+  document.body.appendChild(dlg);
+  dlg.showModal();
+}
+
+/** 폰의 사진들: 받음은 작은 미리 보기(누르면 큰 사진), 기다림·없어짐은 글. 번호 찾기도 써요. */
+export function photoCell(photos) {
+  const label = (photos || []).filter(p => p.kind === 'label');
+  const list = label.length ? label : (photos || []);
+  return list.map(p => {
+    if (p.status === 'stored' && SHA256.test(p.sha256)) {
+      const img = h('img', { src: `/pc/photos/${p.sha256}/thumb`, alt: '라벨 사진', class: 'thumb' });
+      img.addEventListener('error', () => img.replaceWith(h('span', { class: 'muted' }, '미리 보기 없음')));
+      img.addEventListener('click', () => showPhoto(p.sha256));
+      return img;
+    }
+    if (p.status === 'waiting') return h('span', { class: 'muted' }, '사진 기다리는 중');
+    return h('span', { class: 'muted' }, '사진 없음');
+  });
+}
+
+/** 묶음 보기 화면(VIEWS.batch). */
+export async function renderBatch(root, ctx) {
+  const id = ctx.batchId;
+  const path = `/batches/${encodeURIComponent(id)}`;
+  let lists;
+  let suppliers;
+  let view;
+  try {
+    [view, lists, suppliers] = await Promise.all([
+      api('GET', path), api('GET', '/lists'), api('GET', '/suppliers'),
+    ]);
+  } catch (e) {
+    if (e.status === 404) {
+      root.append(
+        h('p', { class: 'empty' }, '묶음을 찾지 못했어요'),
+        h('button', { type: 'button', on: { click: () => ctx.go('#pending') } }, '목록으로'),
+      );
+      return;
+    }
+    throw e;
+  }
+  suppliers = suppliers.suppliers || [];
+
+  async function reload() {
+    try {
+      draw(await api('GET', path));
+    } catch (e) {
+      toast(e.message);
+    }
+  }
+
+  /** 바꾸는 요청 하나: 성공하면 답(또는 다시 읽은 묶음)으로 그리고, 실패하면 글을 띄우고 다시 그려요. */
+  async function change(method, p, body, after) {
+    try {
+      const r = await api(method, p, body);
+      if (after) after(r);
+      if (r && Array.isArray(r.units) && r.batch_id === view.batch_id) draw(r);
+      else await reload();
+    } catch (e) {
+      toast(e.message);
+      await reload();
+    }
+  }
+
+  const patchBatch = body => change('PATCH', path, body, r => {
+    if (r.cost_cleared > 0) toast(`저절로 들어간 입고가 ${r.cost_cleared}대를 지웠어요`);
+  });
+  const admin = ctx.session.role === 'admin';
+
+  /** 이 묶음 거래처의 줄(`/suppliers`), 없으면 null. 입고가 안내와 통신사 처음 값에 써요. */
+  const supplierOf = v => (v.supplier ? suppliers.find(x => x.supplier_id === v.supplier.supplier_id) || null : null);
+  const ruleOf = v => (supplierOf(v) || {}).cost_rule ?? null;
+
+  /** 위치 번호 → 이름(쓰는 위치 목록에 없으면 ''). */
+  const placeName = id => ((lists.places || []).find(p => p.place_id === id) || {}).name ?? '';
+
+  // 지금 그린 작업 줄·모델별 입고가·기록 목록(폰 한 대의 답 뒤에 그 셋만 다시 그려요).
+  let barEl = null;
+  let costsEl = null;
+  let eventsEl = null;
+  let asideGen = 0;
+  // [다음 묶음]: 그릴 때마다 확인 대기 목록을 읽어 정해요. focusNext는 [확인] 뒤 그 단추에 초점을 줄지예요.
+  let nextId = null;
+  let nextGen = 0;
+  let focusNext = false;
+  // 모델별 입고가 상자에 적어 둔 값(모델 번호 → 글). 상자를 다시 그려도 남고, [넣기]가 되면 지워요(점검).
+  const typedCosts = new Map();
+
+  /** 폰 한 대의 답: 그 줄만 제자리에서 고쳐요. 커서가 있는 칸은 두어서 쓰던 글과 커서가 그대로예요. 줄이 없으면 false. */
+  function putUnit(r) {
+    const i = view.units.findIndex(x => x.unit_id === r.unit_id);
+    const tr = root.querySelector(`tr[data-unit="${r.unit_id}"]`);
+    if (i < 0 || !tr) return false;
+    view.units[i] = r;
+    const fresh = [...unitRow(r).children];
+    const focused = document.activeElement;
+    [...tr.children].forEach((td, k) => {
+      if (fresh[k] && !td.contains(focused)) td.replaceWith(fresh[k]);
+    });
+    return true;
+  }
+
+  /** [확인] 막힘·요약과 기록은 묶음이 정해요: 묶음을 다시 읽어 표 밖의 그 둘만 그려요(커서가 있는 마디는 두어요). */
+  async function refreshAside() {
+    const gen = ++asideGen;
+    let v;
+    try {
+      v = await api('GET', path);
+    } catch {
+      return; // 다음에 다시 그릴 때 맞아요.
+    }
+    if (gen !== asideGen || !root.isConnected || v.batch_id !== view.batch_id) return;
+    view.confirm_blockers = v.confirm_blockers;
+    view.events = v.events;
+    view.last_costs = v.last_costs;
+    if (!barEl.contains(document.activeElement)) {
+      const next = drawBar(view);
+      barEl.replaceWith(next);
+      barEl = next;
+    }
+    if (!costsEl.contains(document.activeElement)) {
+      const next = drawModelCosts(view);
+      costsEl.replaceWith(next);
+      costsEl = next;
+    }
+    const next = drawEvents(view);
+    eventsEl.replaceWith(next);
+    eventsEl = next;
+  }
+
+  /** 폰 한 대 고치기: 답으로 그 줄만 고치고, 실패하면 글을 띄우고 묶음을 다시 그려요. */
+  async function patchUnit(u, body) {
+    let r;
+    try {
+      r = await api('PATCH', `/units/${u.unit_id}`, body);
+    } catch (e) {
+      toast(e.message);
+      await reload();
+      return;
+    }
+    if (r && r.unit_id === u.unit_id && putUnit(r)) await refreshAside();
+    else await reload();
+  }
+
+  /**
+   * 이름을 붙인 뒤: 묶음을 다시 읽어요. 새로 만들며 넣은 출고가는 붙은 모델에 출고가가 없을 때만 넣고(모델명마다 하나),
+   * 이미 다른 값이면 모델 표에서 고치라고 알려요.
+   */
+  async function named(u, price) {
+    await reload();
+    ctx.refreshTitle();
+    const now = () => view.units.find(x => x.unit_id === u.unit_id) || null;
+    const m = (now() || {}).model;
+    if (price !== null && price !== undefined && m) {
+      if (m.release_price === null || m.release_price === undefined) {
+        try {
+          await api('PATCH', `/model-names/${m.model_name_id}`, { release_price: price });
+          toast(`출고가 ${fmtWon(price)}을 넣었어요`);
+        } catch (e) {
+          toast(e.message);
+        }
+        await reload();
+      } else if (m.release_price !== price) {
+        toast(`이 모델은 출고가가 이미 ${fmtWon(m.release_price)}이에요. 모델 표에서 고쳐 주세요`);
+      }
+    }
+    // 이름을 바꿔도 저절로 들어간 입고가는 그대로예요. 새 모델 출고가와 다르면 알려요(점검).
+    const stale = staleAutoCost(now());
+    if (stale) toast(stale);
+  }
+
+  /** 관리자 되돌리기: 까닭을 묻고 보내요. 번호가 다른 곳에 살아 있으면(409 number_alive) 단추 아래에 보여 줘요. */
+  async function undo(p, area) {
+    const reason = await askText('되돌리는 까닭');
+    if (reason === null) return;
+    clear(area);
+    try {
+      const r = await api('POST', p, { reason });
+      if (p.endsWith('/undo-confirm')) toast(undoConfirmText(r));
+      if (r && Array.isArray(r.units) && r.batch_id === view.batch_id) draw(r);
+      else await reload();
+      ctx.refreshTitle();
+    } catch (e) {
+      if (e.code === 'number_alive') {
+        area.append(
+          h('p', { class: 'error' }, e.message),
+          h('ul', { class: 'blocked' }, (e.units || []).map(u => h('li', {}, `${u.number}: ${u.message}`))));
+      } else {
+        toast(e.message);
+        await reload();
+      }
+    }
+  }
+
+  function drawHead(v) {
+    const editable = v.state !== 'rejected';
+    // 거래처: 쓰는 거래처 + 지금 거래처, 없으면 맨 위에 '거래처를 골라 주세요'.
+    const opts = suppliers.filter(s => s.active || (v.supplier && s.supplier_id === v.supplier.supplier_id))
+      .map(s => [String(s.supplier_id), s.name]);
+    if (v.supplier && !opts.some(([value]) => value === String(v.supplier.supplier_id))) {
+      opts.push([String(v.supplier.supplier_id), v.supplier.name]);
+    }
+    if (!v.supplier) opts.unshift(['', '거래처를 골라 주세요']);
+    const supplierSel = selectBox('b-supplier', opts, v.supplier ? String(v.supplier.supplier_id) : '',
+      value => { if (value) patchBatch({ supplier_id: Number(value) }); }, !editable);
+
+    const receive = (lists.receive_methods || []).map(m => [m, receiveMethodText(m)]);
+    if (!receive.some(([m]) => m === v.receive_method)) receive.push([v.receive_method, receiveMethodText(v.receive_method)]);
+    const receiveSel = selectBox('b-receive', receive, v.receive_method,
+      value => patchBatch({ receive_method: value }), !editable);
+
+    const tracking = h('input', {
+      id: 'b-tracking', type: 'text', maxlength: 40, autocomplete: 'off', value: v.tracking_no ?? '', disabled: !editable,
+    });
+    tracking.addEventListener('change', () => patchBatch({ tracking_no: tracking.value.trim() || null }));
+
+    const pay = (lists.payment_methods || []).map(m => [m, m]);
+    if (v.payment_own && v.payment !== null && !pay.some(([m]) => m === v.payment)) pay.push([v.payment, v.payment]);
+    pay.unshift(['', v.payment_own || v.payment === null ? '거래처 기본으로' : `거래처 기본으로 (${v.payment})`]);
+    const paySel = selectBox('b-payment', pay, v.payment_own ? v.payment : '',
+      value => patchBatch({ payment: value || null }), !editable);
+
+    const note = h('input', {
+      id: 'b-note', type: 'text', maxlength: 200, autocomplete: 'off', value: v.note ?? '', disabled: !editable,
+    });
+    note.addEventListener('change', () => patchBatch({ note: note.value.trim() || null }));
+
+    let place;
+    if (v.state === 'pending') {
+      const places = (lists.places || []).map(p => [String(p.place_id), p.name]);
+      if (!places.some(([value]) => value === String(v.place.place_id))) {
+        places.push([String(v.place.place_id), v.place.name]);
+      }
+      place = selectBox('b-place', places, String(v.place.place_id), async (value, sel) => {
+        const reason = await askText('위치를 바꾸는 까닭', { choices: REASONS.place });
+        if (reason === null) {
+          sel.value = String(v.place.place_id);
+          return;
+        }
+        patchBatch({ place_id: Number(value), reason });
+      });
+    } else {
+      place = h('span', { id: 'b-place' }, v.place.name);
+    }
+
+    const marks = [markText(v.marks), flagText(v.flags)].filter(Boolean).join(' · ');
+    return h('div', { class: 'batch-head' },
+      h('h2', {}, `묶음 · ${BATCH_STATE_TEXT[v.state] || v.state}`),
+      h('p', { class: 'batch-meta' },
+        `${v.registered_by} · ${fmtKst(v.registered_at)} 등록 · 입고일 ${v.in_date} · ${countText(v)}`),
+      marks ? h('p', { class: 'marks' }, `표시: ${marks}`) : null,
+      v.supplier === null && v.supplier_name ? h('p', { class: 'muted' }, `매장이 적은 거래처: ${v.supplier_name} (목록에 없음)`) : null,
+      h('div', { class: 'fields' },
+        h('div', {}, h('label', { for: 'b-supplier' }, '거래처'), supplierSel),
+        h('div', {}, h('label', { for: 'b-receive' }, '받은 방식'), receiveSel),
+        h('div', {}, h('label', { for: 'b-tracking' }, '송장'), tracking),
+        h('div', {}, h('label', { for: 'b-payment' }, '결제'), paySel),
+        h('div', {}, h('label', { for: 'b-place' }, '위치'), place),
+        h('div', { class: 'wide' }, h('label', { for: 'b-note' }, '묶음 비고'), note)),
+      v.place_reason ? h('p', { class: 'muted' }, `위치를 고른 까닭: ${v.place_reason}`) : null,
+    );
+  }
+
+  /** 입고가 칸 키보드: Enter·↓는 다음 줄, ↑는 윗줄 칸으로 가요(끝에서는 그대로). */
+  function moveCost(ev) {
+    const step = ev.key === 'Enter' || ev.key === 'ArrowDown' ? 1 : ev.key === 'ArrowUp' ? -1 : 0;
+    if (!step || ev.isComposing) return;
+    const all = [...root.querySelectorAll('table.units input.money')];
+    const next = all[all.indexOf(ev.currentTarget) + step];
+    if (!next) return;
+    ev.preventDefault();
+    next.focus();
+    next.select();
+  }
+
+  function unitRow(u) {
+    const live = u.state === 'pending' || u.state === 'stock';
+    const idp = `u${u.unit_id}`;
+    // 이 줄의 가장 새 값(커서가 있어 남겨 둔 칸도 바뀐 값과 견줘요).
+    const cur = () => view.units.find(x => x.unit_id === u.unit_id) || u;
+    const numberCell = h('td', {},
+      h('div', { class: 'number' }, u.number),
+      h('div', { class: 'muted' }, BRAND_TEXT[u.brand] || u.brand),
+      u.state !== 'pending' ? h('div', { class: 'state' }, unitStateText(u, placeName(u.place_id))) : null,
+      u.removed_reason ? h('div', { class: 'muted' }, `까닭: ${u.removed_reason}`) : null);
+
+    const modelCell = h('td', {},
+      h('div', {}, modelText(u.model)),
+      h('div', { class: 'muted' }, SOURCE_TEXT[u.model_source] || u.model_source),
+      live ? h('button', {
+        type: 'button',
+        on: { click: () => openNaming(u, ({ price }) => named(u, price), { rename: Boolean(u.model) }) },
+      }, u.model ? '이름 바꾸기' : '이름 붙이기') : null);
+
+    let carrierCell;
+    if (live) {
+      const carriers = (lists.carriers || []).map(c => [c, c]);
+      if (!carriers.some(([c]) => c === u.carrier)) carriers.unshift([u.carrier, carrierText(u.carrier)]);
+      carrierCell = selectBox(`${idp}-carrier`, carriers, u.carrier, value => {
+        if (value !== cur().carrier) patchUnit(u, { carrier: value });
+      });
+    } else {
+      carrierCell = carrierText(u.carrier);
+    }
+
+    let defectCell;
+    if (live) {
+      const box = h('input', { id: `${idp}-defect`, type: 'checkbox', checked: u.defect });
+      box.addEventListener('change', () => patchUnit(u, { defect: box.checked }));
+      defectCell = h('label', { for: `${idp}-defect`, class: 'inline' }, box, ' 불량');
+    } else {
+      defectCell = u.defect ? '불량' : '정상';
+    }
+
+    let costCell;
+    if (live) {
+      const hint = costHint(u, ruleOf(view));
+      const cost = h('input', {
+        id: `${idp}-cost`, type: 'text', inputmode: 'numeric', autocomplete: 'off', class: 'money',
+        value: u.cost === null ? '' : String(u.cost), placeholder: hint,
+      });
+      // 안내 없는 빈 칸은 '채울 칸' 표시예요.
+      const need = () => cost.classList.toggle('need', cost.value.trim() === '' && hint === '');
+      need();
+      cost.addEventListener('input', need);
+      cost.addEventListener('keydown', moveCost);
+      cost.addEventListener('change', () => {
+        const n = parseMoney(cost.value);
+        const now = cur();
+        if (Number.isNaN(n)) {
+          toast('입고가는 숫자로 넣어 주세요');
+          cost.value = now.cost === null ? '' : String(now.cost);
+          return;
+        }
+        if (n !== now.cost) patchUnit(u, { cost: n });
+      });
+      costCell = [cost, u.cost_auto ? h('div', { class: 'muted' }, '저절로') : null];
+    } else {
+      costCell = u.cost === null ? '없음' : fmtWon(u.cost);
+    }
+
+    let noteCell;
+    if (live) {
+      const note = h('input', {
+        id: `${idp}-note`, type: 'text', maxlength: 200, autocomplete: 'off', value: u.note ?? '',
+      });
+      note.addEventListener('change', () => patchUnit(u, { note: note.value.trim() || null }));
+      noteCell = note;
+    } else {
+      noteCell = u.note ?? '';
+    }
+
+    const manual = u.read === 'manual' || u.read === 'corrected';
+    const manualCell = manual
+      ? [h('div', {}, '손입력'), u.original_number ? h('div', { class: 'muted' }, `처음 읽힘: ${u.original_number}`) : null]
+      : null;
+
+    const removeBtn = u.state === 'pending' ? h('button', {
+      type: 'button',
+      on: {
+        click: async () => {
+          const reason = await askText('빼는 까닭', { choices: REASONS.remove });
+          if (reason === null) return;
+          await change('POST', `/units/${u.unit_id}/remove`, { reason });
+          ctx.refreshTitle();
+        },
+      },
+    }, '빼기') : null;
+
+    const undoArea = h('div', { class: 'undo-area' });
+    const undoBtn = admin && u.state === 'rejected' ? h('button', {
+      type: 'button', on: { click: () => undo(`/units/${u.unit_id}/undo-reject`, undoArea) },
+    }, '빼기 취소') : null;
+
+    return h('tr', { 'data-unit': u.unit_id },
+      numberCell,
+      h('td', { class: 'photos' }, photoCell(u.photos)),
+      modelCell,
+      h('td', {}, carrierCell),
+      h('td', {}, defectCell),
+      h('td', {}, costCell),
+      h('td', {}, noteCell),
+      h('td', {}, manualCell),
+      h('td', {}, removeBtn, undoBtn, undoArea,
+        // 한 대 버튼. 확인 대기·재고의 불량은 위 칸의 표시로 바꿔요. 반품 거래처의 처음 값은 이 묶음의 거래처예요.
+        // 누른 뒤엔 묶음을 다시 그려요: 누른 버튼에 커서가 남아 putUnit이 이 칸을 건너뛰면 옛 버튼이 남고,
+        // 판매됨·예전에 나감 같은 머리 표시도 바뀔 수 있어서요.
+        unitActionBar(u, ctx, {
+          skip: live ? ['defect'] : [],
+          supplierId: view.supplier ? view.supplier.supplier_id : null,
+          onDone: async () => {
+            await reload();
+            ctx.refreshTitle();
+          },
+        })));
+  }
+
+  /** [다음 묶음] 단추(정한 묶음이 없으면 null). */
+  function nextButton() {
+    if (nextId === null) return null;
+    const id = nextId;
+    return h('button', {
+      type: 'button', class: 'next-batch', on: { click: () => ctx.go(`#batch/${encodeURIComponent(id)}`) },
+    }, '다음 묶음');
+  }
+
+  /** 확인 대기 목록을 읽어 [다음 묶음]을 정하고 작업 줄의 자리에 넣어요(그리기를 막지 않아요). */
+  async function loadNext() {
+    const gen = ++nextGen;
+    let rows;
+    try {
+      rows = (await api('GET', '/batches?state=pending')).batches;
+    } catch {
+      return; // 다음에 그릴 때 다시 읽어요.
+    }
+    if (gen !== nextGen || !root.isConnected) return;
+    nextId = nextPending(rows, view.batch_id, view.registered_at);
+    const slot = barEl.querySelector('.next-slot');
+    clear(slot);
+    const btn = nextButton();
+    if (btn) slot.append(btn);
+    if (focusNext && btn) btn.focus();
+    focusNext = false;
+  }
+
+  /** 늘 위에 붙는 작업 줄: [확인]·[반려]·[다음 묶음] · 요약(모델·통신사·입고가) · [확인]을 막는 것. */
+  function drawBar(v) {
+    const state = confirmState(v);
+    const confirmBtn = h('button', {
+      type: 'button', class: 'primary', disabled: !state.enabled,
+      on: {
+        click: async () => {
+          confirmBtn.disabled = true;
+          try {
+            const r = await api('POST', `${path}/confirm`, {});
+            toast(confirmDoneText(r));
+            focusNext = true;
+          } catch (e) {
+            toast(e.message);
+          }
+          await reload();
+          ctx.refreshTitle();
+        },
+      },
+    }, '확인');
+    const hasPending = v.units.some(u => u.state === 'pending');
+    const rejectBtn = hasPending ? h('button', {
+      type: 'button',
+      on: {
+        click: async () => {
+          const reason = await askText('반려하는 까닭', { choices: REASONS.reject });
+          if (reason === null) return;
+          await change('POST', `${path}/reject`, { reason });
+          ctx.refreshTitle();
+        },
+      },
+    }, '반려') : null;
+    const sum = summaryText(batchSummary(v.units, ruleOf(v)));
+    return h('div', { class: 'batch-bar' },
+      h('div', { class: 'row' }, confirmBtn, rejectBtn, h('span', { class: 'next-slot' }, nextButton())),
+      h('p', { class: 'bar-sum' },
+        sum.models ? h('span', { class: 'bar-models' }, sum.models) : null,
+        sum.carriers ? h('span', { class: 'bar-carriers' }, sum.carriers) : null,
+        h('span', { class: 'bar-cost' }, sum.cost)),
+      state.reasons.length ? h('ul', { class: 'blocked' }, state.reasons.map(r => h('li', {}, r))) : null);
+  }
+
+  /**
+   * 글을 클립보드에 넣고 `done(n)`을 알려요(n = 줄 수). 안 되면 area에 고를 수 있는 글 칸을 보여요.
+   * what은 '번호'·'표' 같은 글이에요.
+   */
+  async function copyOut(text, area, what, done) {
+    const n = text === '' ? 0 : text.split('\n').length;
+    clear(area);
+    try {
+      await navigator.clipboard.writeText(text);
+      toast(done(n));
+    } catch {
+      const ta = h('textarea', { rows: Math.min(10, Math.max(2, n)), class: 'copy', value: text });
+      ta.readOnly = true;
+      area.append(h('p', { class: 'error' }, `복사가 안 됐어요. 아래 ${what}를 직접 골라 주세요`), ta);
+      ta.select();
+    }
+  }
+
+  /**
+   * 모델별 입고가: 모델 붙은 살아 있는 폰을 모델마다 한 줄로 보여 주고, 그 모델의 빈 칸에만 한 번에 넣어요.
+   * [출고가로]·지난번 [같게]는 칸만 채워요. 반려 묶음이나 무리가 없으면 빈 상자(숨김)예요.
+   */
+  function drawModelCosts(v) {
+    const groups = v.state === 'rejected' ? [] : modelGroups(v.units);
+    if (!groups.length) return h('section', { class: 'model-costs' });
+    const area = h('div', { class: 'copy-area' });
+    const rows = groups.map((g, i) => {
+      const key = g.model.model_id;
+      const input = h('input', {
+        id: `mc-${i}`, type: 'text', inputmode: 'numeric', autocomplete: 'off', class: 'money',
+        'aria-label': `${modelText(g.model)} 입고가`, value: typedCosts.get(key) ?? '',
+        on: { input: () => typedCosts.set(key, input.value) },
+      });
+      const fill = n => {
+        input.value = String(n);
+        typedCosts.set(key, input.value);
+        input.focus();
+      };
+      const price = g.model.release_price;
+      const last = lastCostOf(v.last_costs, g.model);
+      const applyBtn = h('button', {
+        type: 'button',
+        on: {
+          click: async () => {
+            if (!g.empty.length) {
+              toast('빈 입고가가 없어요');
+              return;
+            }
+            const cost = parseMoney(input.value);
+            if (cost === null || Number.isNaN(cost)) {
+              toast('입고가는 숫자로 넣어 주세요');
+              input.focus();
+              return;
+            }
+            applyBtn.disabled = true;
+            try {
+              const r = await api('POST', '/cost-wait/apply', { unit_ids: g.empty, cost });
+              typedCosts.delete(key);
+              const skipped = (r.skipped || []).length;
+              toast(`${r.updated}대에 넣었어요${skipped ? ` · 건너뜀 ${skipped}대` : ''}`);
+            } catch (e) {
+              toast(e.message);
+            }
+            await reload();
+            const next = root.querySelector(`#mc-${i + 1}`);
+            if (next) next.focus();
+          },
+        },
+      }, '넣기');
+      const numbersBtn = h('button', {
+        type: 'button',
+        on: {
+          click: () => copyOut(copyNumbers(g.units), area, '번호', n => `번호 ${n}개를 복사했어요`),
+        },
+      }, '번호 복사');
+      return h('div', { class: 'mc-row' },
+        h('span', { class: 'mc-name' }, `${modelText(g.model)} · ${g.units.length}대 · 빈 ${g.empty.length}`),
+        input,
+        price !== null && price !== undefined
+          ? h('button', { type: 'button', on: { click: () => fill(price) } }, '출고가로') : null,
+        last ? h('span', { class: 'mc-last' }, lastText(last)) : null,
+        last ? h('button', { type: 'button', on: { click: () => fill(last.cost) } }, '같게') : null,
+        applyBtn,
+        numbersBtn);
+    });
+    return h('section', { class: 'model-costs' }, h('h3', {}, '모델별 입고가'), rows, area);
+  }
+
+  /** 폰클 줄(확인한 묶음만): 안 넣었으면 [폰클에 넣었어요], 넣었으면 누가·언제와 [표시 지우기]. 옆에 늘 [대량입고 파일]. */
+  function drawPk(v) {
+    if (v.state !== 'confirmed') return null;
+    const text = pkText(v);
+    const fileBtn = h('button', { type: 'button', class: 'pk-file' }, '대량입고 파일');
+    fileBtn.addEventListener('click', async () => {
+      fileBtn.disabled = true;
+      try {
+        await downloadPkFile([id]);
+      } catch (e) {
+        toast(e.message);
+      } finally {
+        fileBtn.disabled = false;
+      }
+    });
+    if (!text) {
+      return h('div', { class: 'row pk-row' }, h('button', {
+        type: 'button', on: { click: () => change('POST', `${path}/pk-done`, { done: true }) },
+      }, '폰클에 넣었어요'), fileBtn);
+    }
+    return h('div', { class: 'row pk-row' },
+      h('span', { class: 'pk-done' }, text),
+      fileBtn,
+      h('button', {
+        type: 'button',
+        on: {
+          click: async () => {
+            if (!(await askYes('폰클 넣음 표시를 지울까요?'))) return;
+            await change('POST', `${path}/pk-done`, { done: false });
+          },
+        },
+      }, '표시 지우기'));
+  }
+
+  /** 표 아래 단추 줄: [번호 복사]·[표 복사]·[목록으로] · 통신사 한꺼번에 · 폰클 줄 · 관리자 되돌리기. 누를 때의 묶음(view)을 써요. */
+  function drawActions(v) {
+    const copyArea = h('div', { class: 'copy-area' });
+    const copyBtn = h('button', {
+      type: 'button',
+      on: { click: () => copyOut(copyNumbers(view.units), copyArea, '번호', n => `번호 ${n}개를 복사했어요`) },
+    }, '번호 복사');
+    const tableBtn = h('button', {
+      type: 'button',
+      on: { click: () => copyOut(copyTable(view.units), copyArea, '표', n => `표 ${n}줄을 복사했어요`) },
+    }, '표 복사');
+
+    const live = v.units.some(u => u.state === 'pending' || u.state === 'stock');
+    let bulk = null;
+    if (live && (lists.carriers || []).length) {
+      const sel = selectBox('b-bulk-carrier', lists.carriers.map(c => [c, c]), bulkCarrier(supplierOf(v), lists.carriers));
+      const only = h('input', { id: 'b-bulk-only', type: 'checkbox', checked: true });
+      bulk = h('div', { class: 'bulk' },
+        h('label', { for: 'b-bulk-carrier', class: 'inline' }, '통신사 한꺼번에'), sel,
+        h('label', { for: 'b-bulk-only', class: 'inline' }, only, ' 모름만'),
+        h('button', {
+          type: 'button',
+          on: {
+            click: () => change('POST', `${path}/carrier`, { carrier: sel.value, only_unknown: only.checked },
+              r => toast(`${r.updated}대에 넣었어요`)),
+          },
+        }, '통신사 넣기'));
+    }
+
+    let adminRow = null;
+    if (admin) {
+      const area = h('div', { class: 'undo-area' });
+      const buttons = [];
+      if (v.units.some(u => u.state === 'stock')) {
+        buttons.push(h('button', {
+          type: 'button', on: { click: () => undo(`${path}/undo-confirm`, area) },
+        }, '확인 취소'));
+      }
+      if (v.state === 'rejected') {
+        buttons.push(h('button', {
+          type: 'button', on: { click: () => undo(`${path}/undo-reject`, area) },
+        }, '반려 취소'));
+      }
+      if (buttons.length) adminRow = h('div', { class: 'admin-undo' }, h('div', { class: 'row' }, buttons), area);
+    }
+
+    const back = v.state === 'pending' ? '#pending' : `#${v.state}`;
+    return h('div', { class: 'batch-actions' },
+      h('div', { class: 'row' }, copyBtn, tableBtn,
+        h('button', { type: 'button', on: { click: () => ctx.go(back) } }, '목록으로')),
+      copyArea,
+      bulk,
+      drawPk(v),
+      adminRow);
+  }
+
+  function drawEvents(v) {
+    return v.events.length
+      ? h('ul', { class: 'events' }, v.events.map(ev => h('li', {}, eventLine(ev))))
+      : h('p', { class: 'empty' }, '기록이 없어요');
+  }
+
+  function draw(v) {
+    view = v;
+    asideGen += 1; // 늦게 온 표 밖 그리기는 버려요.
+    clear(root);
+    const table = h('table', { class: 'units' },
+      h('thead', {}, h('tr', {},
+        ['번호', '라벨 사진', '모델', '통신사', '상태', '입고가', '비고', '손입력', ''].map(t => h('th', {}, t)))),
+      h('tbody', {}, v.units.map(unitRow)));
+    barEl = drawBar(v);
+    costsEl = drawModelCosts(v);
+    eventsEl = drawEvents(v);
+    // 넓은 표는 제 상자 안에서만 옆으로 넘겨요(390px 폰에서 페이지가 밀리지 않게).
+    root.append(drawHead(v), barEl, costsEl, h('div', { class: 'scroll' }, table), drawActions(v), h('h2', {}, '기록'),
+      eventsEl);
+    loadNext();
+  }
+
+  draw(view);
+}

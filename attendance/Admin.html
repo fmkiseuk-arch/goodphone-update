@@ -542,6 +542,14 @@
         <div class="row btnrow"><input class="field" id="scCode" inputmode="numeric" maxlength="6" placeholder="숫자 4자리" aria-label="직원 코드" style="max-width:140px"><button class="btn" id="scSave">저장</button><button class="btn ghost" id="scRandom">새 코드 만들기</button></div>
         <p class="msg" id="scMsg"></p>
       </div>
+      <div class="card adminOnly" id="invCard">
+        <h2>재고 서버 연결</h2>
+        <p class="sub" style="margin:0 0 8px">재고 서버 PC를 설치할 때 한 번 써요. [키 만들기](키가 있으면 [연결 정보 보기])로 나온 한 줄을 복사해서 재고 서버 설치 화면에 붙여넣으세요. 이 한 줄은 비밀번호와 같으니 단톡방에 올리지 마세요.</p>
+        <p class="sub" id="invState" style="margin:0 0 8px"></p>
+        <div class="row btnrow"><button class="btn" id="invMake">키 만들기</button><button class="btn" id="invShow">연결 정보 보기</button><button class="btn ghost" id="invFresh">새 키 만들기</button><button class="btn ghost" id="invTest">확인</button></div>
+        <div class="row" style="margin-top:8px"><input class="field" id="invLink" hidden readonly aria-label="재고 서버 연결 정보" autocomplete="off"><button class="btn ghost" id="invCopy" hidden>복사</button></div>
+        <p class="msg" id="invMsg"></p>
+      </div>
       <div class="card adminOnly" id="joinLinkCard">
         <h2>신입 입사 등록 (안내 글·입사 코드)</h2>
         <p class="sub" style="margin:0 0 8px">새 직원에게 아래 <b>안내 글</b>을 카톡으로 보내세요. 신입이 폰에서 직접 정보를 넣고, 사장님은 [오늘] 탭에서 승인만 하면 돼요. 지점을 고르면 그 지점이 미리 골라진 주소가 돼요.</p>
@@ -752,6 +760,7 @@
       b.classList.toggle('on', b.getAttribute('data-tab') === t);
     });
     ['today', 'month', 'off', 'hr', 'set'].forEach(function (x) { $('tab-' + x).hidden = x !== t; });
+    if (t !== 'set') { $('invLink').value = ''; $('invLink').hidden = true; $('invCopy').hidden = true; } // 연결 정보는 화면에 남겨 두지 않아요
     if (t === 'hr') loadHr();
     if (t === 'month' && !A.month) loadMonth(A.ym);
     if (t === 'month') fillYear();
@@ -2407,6 +2416,7 @@
     }
     if (document.activeElement !== $('jlCode')) $('jlCode').value = i.joinCode || '';
     if (document.activeElement !== $('scCode')) $('scCode').value = i.staffCode || '';
+    renderInv(i);
     A.join = { url: i.appUrl || '', code: i.joinCode || '', shop: i.store || '' };
     renderJoinText();
     $('sheetLink').href = i.sheetUrl;
@@ -2584,6 +2594,54 @@
     $('jlCode').value = c;
     saveJoinCode(c);
   });
+
+  /* 재고 서버 연결 */
+  function renderInv(i) {
+    var v = (i && i.inv) || { has: false, claimed: false, seen: 0 };
+    $('invMake').hidden = v.has;
+    $('invShow').hidden = !v.has;
+    $('invFresh').hidden = !v.has;
+    $('invTest').hidden = !v.has;
+    $('invCopy').hidden = !$('invLink').value;
+    $('invLink').hidden = !$('invLink').value;
+    var d = v.seen ? new Date(v.seen) : null;
+    $('invState').textContent = !v.has ? '아직 키를 만들지 않았어요.' : !v.claimed ? '아직 연결한 재고 서버가 없어요.'
+      : '재고 서버가 마지막으로 다녀간 때: ' + (d ? (d.getMonth() + 1) + '/' + d.getDate() + ' ' + d.getHours() + ':' + ('0' + d.getMinutes()).slice(-2) : '아직 없어요');
+  }
+  function invKey(fresh) {
+    var m = $('invMsg');
+    m.className = 'msg';
+    m.textContent = '만드는 중…';
+    call('adminInvKey', A.cred, fresh).then(function (r) {
+      $('invLink').value = r.link;
+      if (A.info) { A.info.inv = A.info.inv || { claimed: false, seen: 0 }; A.info.inv.has = true; renderInv(A.info); }
+      m.textContent = r.made ? '새 키를 만들었어요. 아래 한 줄을 복사해서 재고 서버에 붙여넣으세요.' : '연결 정보예요. 아래 한 줄을 복사해서 재고 서버에 붙여넣으세요.';
+    }).catch(function (e) { m.className = 'msg bad'; m.textContent = e.message; });
+  }
+  $('invMake').addEventListener('click', function () { invKey(false); });
+  $('invShow').addEventListener('click', function () { invKey(false); });
+  $('invFresh').addEventListener('click', function () {
+    if (!confirm('새 키를 만들면 지금 재고 서버의 연결이 끊겨요. 새 한 줄을 재고 서버에 다시 넣어야 해요. 만들까요?')) return;
+    invKey(true);
+  });
+  $('invCopy').addEventListener('click', function () {
+    var el = $('invLink');
+    el.select();
+    var done = function () { $('invCopy').textContent = '복사됨'; setTimeout(function () { $('invCopy').textContent = '복사'; }, 1500); };
+    if (navigator.clipboard) navigator.clipboard.writeText(el.value).then(done, function () { document.execCommand('copy'); done(); });
+    else { document.execCommand('copy'); done(); }
+  });
+  $('invTest').addEventListener('click', function () {
+    var m = $('invMsg'), b = $('invTest');
+    b.disabled = true;
+    m.className = 'msg';
+    m.textContent = '확인하는 중… (30초쯤 걸려요)';
+    call('adminInvTest', A.cred).then(function (r) {
+      m.className = r.ok ? 'msg' : 'msg bad';
+      m.textContent = (r.ok ? '모두 잘 돼요.\n' : '막힌 곳이 있어요.\n') + r.lines.map(function (l) { return (l.ok ? '✓ ' : '✗ ') + l.text; }).join('\n');
+    }).catch(function (e) { m.className = 'msg bad'; m.textContent = e.message; }).then(function () { b.disabled = false; });
+  });
+  $('invMsg').style.whiteSpace = 'pre-line';
 
   /* 텔레그램 */
   function renderTg(i) {

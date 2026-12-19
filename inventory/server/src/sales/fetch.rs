@@ -1,0 +1,930 @@
+//! 받기 한 번(약속 0-3, 사본 `refreshData_`): 제로노트를 불러 자료 묶음(약속 1-1)을 만들고 파일로 둬요.
+//! 일꾼 넷이 나눠 부르고, 실패하면 1초 → 2초 → 4초 쉬고 다시 해요. 다시 해도 안 된 부름이 연달아 다섯이면
+//! 멈춰요. 못 받은 부분은 앞 판 것을 쓰고 `notes`·`cv`로 알려요. 로그에는 부르는 이름과 결과 종류만 적어요.
+
+use super::parse::{self, CarIn};
+use super::text::{cut, js_string, str_};
+use super::web::{img_id, zn_url, SalesWeb};
+use super::{diff, newitems, store, CARS, CAR_SHORT, DEF_PLAN, WIRED, WTYPES};
+use crate::auth::lockout;
+use crate::error::{ApiError, Code};
+use crate::events::{Actor, SETTINGS_CHANGED};
+use crate::limits::{
+    SALES_AT_ONCE, SALES_COLORS_PER_RUN, SALES_REPLY_MAX, SALES_RETRIES, SALES_STOP_AFTER,
+};
+use crate::log::Log;
+use crate::St;
+use serde_json::{json, Map, Value};
+use std::collections::HashSet;
+use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use tokio::runtime::Handle;
+
+/// 멈췄을 때의 문제 글(약속 0-3).
+pub const STOPPED: &str = "제로노트가 계속 안 돼요(사이트 점검 중일 수 있어요)";
+/// 고를 수 있는 단계(카드 상세·유선·색상)에서 멈췄을 때의 문제 글: 받기는 버리지 않고 못 받은 것을 앞 판으로 채워요.
+pub const STOPPED_PART: &str =
+    "제로노트가 계속 안 돼 중간에 멈췄어요 · 못 받은 것은 앞 자료를 써요";
+/// 서버를 끄느라 받기를 멈췄을 때의 문제 글(알림은 보내지 않아요).
+pub const EXITING: &str = "서버를 끄느라 받기를 멈췄어요";
+/// 새로 받은 통신사가 하나도 없을 때의 문제 글(받기는 실패예요).
+pub const NO_FRESH: &str = "통신사 셋 모두 새 자료를 못 받았어요";
+/// 자료 묶음이 6MB를 넘을 때의 문제 글.
+pub const TOO_BIG: &str = "자료가 너무 커요";
+
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+// ---------- 부르는 주소 ----------
+
+/// 제로노트 부름 하나: 로그에 적는 이름과 주소(주소는 로그에 적지 않아요).
+pub struct Req {
+    pub name: &'static str,
+    pub url: String,
+}
+
+fn req(base: &str, name: &'static str, query: &[(&str, &str)]) -> Req {
+    Req {
+        name,
+        url: zn_url(base, name, query),
+    }
+}
+
+pub fn req_devices(base: &str, car: &str) -> Req {
+    req(base, "get_device_list", &[("telecom_id", car)])
+}
+
+pub fn req_plans(base: &str, car: &str, device_idx: &str) -> Req {
+    req(
+        base,
+        "get_mobile_plan_list",
+        &[("telecom_id", car), ("device_idx", device_idx)],
+    )
+}
+
+pub fn req_sups(base: &str, car: &str) -> Req {
+    let plan = DEF_PLAN(car).to_string();
+    req(
+        base,
+        "get_sup_service_list",
+        &[("telecom_id", car), ("plan_idx", &plan), ("keyword", "")],
+    )
+}
+
+pub fn req_ins(base: &str, car: &str) -> Req {
+    req(base, "get_insurance_list", &[("telecom_id", car)])
+}
+
+pub fn req_usim(base: &str, car: &str) -> Req {
+    req(base, "get_usim_list", &[("telecom_id", car)])
+}
+
+/// 카드 목록: `kind`는 `PRE`(제휴카드)·`POST`(DC카드).
+pub fn req_cards(base: &str, car: &str, kind: &str) -> Req {
+    req(
+        base,
+        "get_card_list",
+        &[
+            ("telecom_id", car),
+            ("card_type", "LIGHT"),
+            ("sort_type", ""),
+            ("dif_card_idx", ""),
+            ("category", kind),
+        ],
+    )
+}
+
+pub fn req_card_info(base: &str, card_idx: i64) -> Req {
+    let i = card_idx.to_string();
+    req(base, "get_card_info", &[("card_idx", &i)])
+}
+
+pub fn req_wired(base: &str, wcar: &str, kind: &str) -> Req {
+    req(
+        base,
+        "get_internet_product_list",
+        &[
+            ("broadband_id", wcar),
+            ("product_type", kind),
+            ("product_group", ""),
+        ],
+    )
+}
+
+pub fn req_device_info(base: &str, device_idx: &str) -> Req {
+    req(base, "get_device_info", &[("device_idx", device_idx)])
+}
+
+// ---------- 시작 ----------
+
+/// 받기를 시작한 까닭(받기 기록 `why`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Why {
+    /// 매일 09:15 자동 받기.
+    Daily,
+    /// 마지막 성공 판의 파일이 없어서(되살린 뒤) 자동으로.
+    Missing,
+    /// 사람이 [지금 받기]를 누름.
+    Manual,
+}
+
+impl Why {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Why::Daily => "daily",
+            Why::Missing => "missing",
+            Why::Manual => "manual",
+        }
+    }
+}
+
+/// 받기를 시작해요(런타임 안에서 불러요). 주소가 비면 `sales_off`, 받는 중이면 `(그 번호, false)`,
+/// 아니면 기록을 넣고 막는 일 하나로 받기를 돌린 뒤 `(새 번호, true)`. `by`는 `auto` 또는 사람 이름이에요.
+pub fn start(st: &St, by: &str, why: Why) -> Result<(i64, bool), ApiError> {
+    let mut running = lock(&st.sales.running);
+    if let Some(run) = *running {
+        return Ok((run, false));
+    }
+    let base = st
+        .db
+        .read_sync(|c| store::source_get(c).map_err(ApiError::from))?;
+    if base.is_empty() {
+        return Err(ApiError::of(Code::SalesOff));
+    }
+    let now = st.clock.now_ms();
+    let by_name = by.to_string();
+    let run = st.db.write_sync(move |tx| {
+        store::run_start(tx, &by_name, why.as_str(), now).map_err(ApiError::from)
+    })?;
+    *running = Some(run);
+    drop(running);
+    let st2 = Arc::clone(st);
+    let rt = Handle::current();
+    tokio::task::spawn_blocking(move || run_blocking(st2, run, why != Why::Manual, base, rt));
+    Ok((run, true))
+}
+
+// ---------- 부르기 ----------
+
+/// '연달아 5'(약속 0-3): 일꾼 넷을 합친 끝난 차례로 세요.
+#[derive(Default, Debug)]
+pub struct Streak {
+    pub n: u32,
+}
+
+impl Streak {
+    /// 부름 하나가 끝났어요(`ok`: 성공). 다시 해도 안 된 부름이 연달아 `SALES_STOP_AFTER`개가 되면 참(멈출 때).
+    pub fn note(&mut self, ok: bool) -> bool {
+        if ok {
+            self.n = 0;
+            false
+        } else {
+            self.n += 1;
+            self.n >= SALES_STOP_AFTER
+        }
+    }
+}
+
+/// 받기 하나의 부르는 사람: 다시 하기 · 연달아 세기 · 멈춤 · 부른 수. 서버를 끄라는 요청도 멈춤이에요(마지막 점검 A3).
+struct Caller<'a> {
+    web: &'a dyn SalesWeb,
+    log: &'a Log,
+    core: &'a crate::ops::Core,
+    streak: Mutex<Streak>,
+    calls: AtomicI64,
+    failed: AtomicI64,
+    stopped: AtomicBool,
+}
+
+impl<'a> Caller<'a> {
+    fn new(web: &'a dyn SalesWeb, log: &'a Log, core: &'a crate::ops::Core) -> Caller<'a> {
+        Caller {
+            web,
+            log,
+            core,
+            streak: Mutex::new(Streak::default()),
+            calls: AtomicI64::new(0),
+            failed: AtomicI64::new(0),
+            stopped: AtomicBool::new(false),
+        }
+    }
+
+    fn stopped(&self) -> bool {
+        self.stopped.load(Ordering::SeqCst) || self.exiting()
+    }
+
+    /// 서버를 끄라는 요청이 왔나요(남은 부름을 하지 않고 받기를 끝내요).
+    fn exiting(&self) -> bool {
+        self.core.exit_requested().is_some()
+    }
+
+    /// 멈춘 까닭 글: 서버를 끄는 중이면 `EXITING`, 아니면 `STOPPED`.
+    fn stop_why(&self) -> &'static str {
+        if self.exiting() {
+            EXITING
+        } else {
+            STOPPED
+        }
+    }
+
+    /// 부름 하나(실패하면 `SALES_RETRIES`번 더). 답이 JSON이 아니어도 실패예요. 멈췄으면 부르지 않고 `None`.
+    fn one(&self, r: &Req) -> Option<Value> {
+        let mut last = String::new();
+        for n in 0..=SALES_RETRIES {
+            if self.stopped() {
+                return None;
+            }
+            if n > 0 {
+                self.web.pause(n - 1);
+                if self.stopped() {
+                    return None;
+                }
+            }
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            match self.web.get(&r.url, SALES_REPLY_MAX) {
+                Ok(body) => match serde_json::from_slice::<Value>(&body) {
+                    Ok(v) => {
+                        lock(&self.streak).note(true);
+                        return Some(v);
+                    }
+                    Err(_) => last = "not_json".to_string(),
+                },
+                Err(e) => last = e.to_string(),
+            }
+        }
+        self.failed.fetch_add(1, Ordering::SeqCst);
+        self.log.line(
+            "sales_call",
+            &[("name", r.name.to_string()), ("result", last)],
+        );
+        if lock(&self.streak).note(false) {
+            self.stopped.store(true, Ordering::SeqCst);
+        }
+        None
+    }
+
+    /// 여러 부름을 일꾼 `SALES_AT_ONCE`명이 나눠 불러요. 답은 부름 차례 그대로예요.
+    fn many(&self, reqs: &[Req]) -> Vec<Option<Value>> {
+        let next = AtomicUsize::new(0);
+        let out: Vec<Mutex<Option<Value>>> = reqs.iter().map(|_| Mutex::new(None)).collect();
+        std::thread::scope(|s| {
+            for _ in 0..SALES_AT_ONCE.min(reqs.len()) {
+                s.spawn(|| loop {
+                    let i = next.fetch_add(1, Ordering::SeqCst);
+                    let Some(r) = reqs.get(i) else { break };
+                    let v = self.one(r);
+                    *lock(&out[i]) = v;
+                });
+            }
+        });
+        out.into_iter()
+            .map(|m| m.into_inner().unwrap_or_else(PoisonError::into_inner))
+            .collect()
+    }
+}
+
+// ---------- 받기 ----------
+
+/// 받기 한 번의 끝.
+struct Done {
+    result: &'static str,
+    problems: Vec<String>,
+    changes: Vec<Value>,
+    against: Option<i64>,
+    /// 새 항목 숨기기에 쓰는 앞 판과 새 판(`ok`·`partial`이고 앞 판이 있을 때만).
+    pair: Option<(Value, Value)>,
+}
+
+impl Done {
+    fn failed(mut problems: Vec<String>, why: &str) -> Done {
+        problems.push(why.to_string());
+        Done {
+            result: "failed",
+            problems,
+            changes: Vec::new(),
+            against: None,
+            pair: None,
+        }
+    }
+}
+
+/// KST `YYYY-MM-DD HH:mm`(약속 0-1 `v`).
+pub fn kst_stamp(ms: i64) -> String {
+    let mins = (ms + 9 * 3_600_000).rem_euclid(86_400_000) / 60_000;
+    format!(
+        "{} {:02}:{:02}",
+        crate::clock::kst_date(ms),
+        mins / 60,
+        mins % 60
+    )
+}
+
+/// `YYYY-MM-DD HH:mm` → `M월 D일 HH:mm`(알림 글). 꼴이 다르면 그대로.
+fn md_hm(stamp: &str) -> String {
+    let parts: Option<(u32, u32, &str)> = (|| {
+        let (date, hm) = stamp.split_once(' ')?;
+        let mut it = date.split('-');
+        let _y = it.next()?;
+        Some((it.next()?.parse().ok()?, it.next()?.parse().ok()?, hm))
+    })();
+    match parts {
+        Some((m, d, hm)) => format!("{m}월 {d}일 {hm}"),
+        None => stamp.to_string(),
+    }
+}
+
+/// 유선 종류의 보이는 이름.
+fn wired_kind(t: &str) -> &'static str {
+    match t {
+        "INTERNET" => "인터넷",
+        "WIFI" => "와이파이",
+        "TV" => "TV",
+        "SETTOP" => "셋톱",
+        _ => "전화",
+    }
+}
+
+fn is_empty_list(v: Option<&Value>) -> bool {
+    v.and_then(Value::as_array).is_none_or(Vec::is_empty)
+}
+
+/// 막는 일: 받기 한 번을 돌리고, 무슨 일이 있어도 기록을 끝내고 받는 중 표시를 풀어요.
+fn run_blocking(st: St, run: i64, by_auto: bool, base: String, rt: Handle) {
+    let caller = Caller::new(st.sales.web.as_ref(), &st.log, &st.core);
+    let done =
+        catch_unwind(AssertUnwindSafe(|| go(&st, run, &base, &caller))).unwrap_or_else(|_| {
+            st.log
+                .line("sales_fetch_panic", &[("run", run.to_string())]);
+            Done::failed(Vec::new(), "받는 중 서버 안에서 문제가 생겼어요")
+        });
+    let now = st.clock.now_ms();
+    let calls = caller.calls.load(Ordering::SeqCst);
+    let failed_calls = caller.failed.load(Ordering::SeqCst);
+    let result = done.result;
+    let n_changes = done.changes.len();
+    let end = store::RunEnd {
+        result,
+        calls,
+        failed_calls,
+        problems: done.problems,
+        changes: done.changes,
+        against: done.against,
+        ended_at: now,
+    };
+    let pair = done.pair;
+    let log = Arc::clone(&st.log);
+    let written = st.db.write_sync(move |tx| {
+        store::run_finish(tx, run, &end)?;
+        if let Some((prev, snap)) = pair {
+            hide_new_items(tx, &prev, &snap, now, &log);
+        }
+        Ok(())
+    });
+    if written.is_err() {
+        st.log.line("sales_fetch_save", &[("run", run.to_string())]);
+    }
+    *lock(&st.sales.latest) = None;
+    // 서버를 끄느라 멈춘 받기는 실패 알림을 보내지 않아요(다시 켜면 다음 받기가 해요).
+    if by_auto && result == "failed" && st.core.exit_requested().is_none() {
+        let _in_rt = rt.enter();
+        lockout::spawn_alert(&st, "sales_fail", None, None);
+        st.core.note_error("sales_fetch", now);
+    }
+    st.log.line(
+        "sales_fetch",
+        &[
+            ("run", run.to_string()),
+            ("result", result.to_string()),
+            ("calls", calls.to_string()),
+            ("failed_calls", failed_calls.to_string()),
+            ("changes", n_changes.to_string()),
+        ],
+    );
+    *lock(&st.sales.running) = None;
+}
+
+/// 새 항목 보이기 = N인 통신사의 새 항목을 숨겨요(약속 1-2). 못 하면 로그만 남기고 받기는 그대로 끝내요.
+fn hide_new_items(tx: &rusqlite::Transaction, prev: &Value, snap: &Value, now: i64, log: &Log) {
+    let Ok((_, vals)) = store::admin_all(tx) else {
+        return;
+    };
+    let old = vals.get("hide").cloned().unwrap_or_else(|| json!({}));
+    let Some(new) = newitems::hide_new(prev, snap, &vals["set"], &old) else {
+        return;
+    };
+    match store::admin_put(tx, "hide", &new, now) {
+        Ok(Some(_)) => {
+            let data = json!({
+                "what": "sales_admin",
+                "field": "hide",
+                "by": "auto",
+                "before": cut(&old.to_string(), 200),
+                "after": cut(&new.to_string(), 200),
+            });
+            let r = crate::pc::record::record(
+                tx,
+                SETTINGS_CHANGED,
+                &Actor::system(),
+                None,
+                None,
+                None,
+                None,
+                &data,
+                now,
+            );
+            if r.is_err() {
+                log.line("sales_hide", &[("result", "record_failed".to_string())]);
+            }
+        }
+        Ok(None) => {}
+        Err(_) => log.line("sales_hide", &[("result", "bad_value".to_string())]),
+    }
+}
+
+/// 통신사 하나를 새로 만든 결과.
+struct Built {
+    car: &'static str,
+    val: Value,
+    /// 못 받은 목록(`sups`·`ins`·`usim`·`pre`·`post`).
+    failed: Vec<&'static str>,
+}
+
+/// 앞 판에서 고르기.
+struct Prev<'a>(Option<&'a Value>);
+
+impl Prev<'_> {
+    fn car(&self, car: &str) -> Option<&Value> {
+        self.0?.get("car")?.get(car).filter(|v| v.is_object())
+    }
+
+    /// 그 통신사 자료가 만들어진 때(`cv`, 없으면 앞 판 `v`).
+    fn when(&self, car: &str) -> String {
+        let p = self.0;
+        p.and_then(|p| p.get("cv")?.get(car)?.as_str())
+            .or_else(|| p.and_then(|p| p.get("v")?.as_str()))
+            .unwrap_or("")
+            .to_string()
+    }
+
+    fn wired(&self, wcar: &str, t: &str) -> Option<&Value> {
+        self.0?.get("wired")?.get(wcar)?.get(t)
+    }
+}
+
+fn go(st: &St, run: i64, base: &str, caller: &Caller) -> Done {
+    let now = st.clock.now_ms();
+    let v = kst_stamp(now);
+    let data_dir = st.cfg.data_dir.clone();
+    let prev_id = st
+        .db
+        .read_sync(|c| store::latest_ok(c).map_err(ApiError::from))
+        .ok()
+        .flatten();
+    let prev_snap: Option<Value> = prev_id.and_then(|id| store::snap_read(&data_dir, id).ok());
+    let prev = Prev(prev_snap.as_ref());
+    let mut problems: Vec<String> = Vec::new();
+    let mut notes: Vec<String> = Vec::new();
+    let mut imgs: Vec<String> = Vec::new();
+    let mut cars: Map<String, Value> = Map::new();
+    let mut cv: Map<String, Value> = Map::new();
+    let mut built: Vec<Built> = Vec::new();
+    let mut fresh_devs: Vec<(&'static str, Vec<Value>)> = Vec::new();
+
+    // 통신사 셋을 차례로 그대로 써요(앞 판은 마지막에 끼워요). 통신사 차례가 자료 묶음 차례예요.
+    let mut order: Vec<&'static str> = Vec::new();
+    let take_prev = |car: &'static str,
+                     why: &str,
+                     cars: &mut Map<String, Value>,
+                     cv: &mut Map<String, Value>,
+                     notes: &mut Vec<String>| {
+        if let Some(pc) = prev.car(car) {
+            let when = prev.when(car);
+            cars.insert(car.to_string(), pc.clone());
+            cv.insert(car.to_string(), json!(when));
+            notes.push(format!(
+                "{} {why} {} 자료를 써요",
+                CAR_SHORT(car),
+                md_hm(&when)
+            ));
+        }
+    };
+
+    for car in CARS {
+        order.push(car);
+        let s = CAR_SHORT(car);
+        let Some(list) = caller.one(&req_devices(base, car)) else {
+            if caller.stopped() {
+                break;
+            }
+            problems.push(format!("{s} 단말 목록을 못 받아 앞 자료를 써요"));
+            take_prev(car, "단말 목록을 못 받아", &mut cars, &mut cv, &mut notes);
+            continue;
+        };
+        let devs = parse::pick_devs(&list);
+        let reqs: Vec<Req> = devs
+            .iter()
+            .map(|d| req_plans(base, car, &js_string(&d["device_idx"])))
+            .collect();
+        let lists = caller.many(&reqs);
+        if caller.stopped() {
+            break;
+        }
+        let miss = lists.iter().filter(|l| l.is_none()).count();
+        if miss > 0 {
+            problems.push(format!("{s} 단말 {miss}개 공시 못 받음"));
+            if miss * 3 > devs.len() {
+                take_prev(car, "단말 공시를 못 받아", &mut cars, &mut cv, &mut notes);
+                continue;
+            }
+        }
+        let extra = caller.many(&[
+            req_sups(base, car),
+            req_ins(base, car),
+            req_usim(base, car),
+            req_cards(base, car, "PRE"),
+            req_cards(base, car, "POST"),
+        ]);
+        if caller.stopped() {
+            break;
+        }
+        let failed: Vec<&'static str> = ["sups", "ins", "usim", "pre", "post"]
+            .into_iter()
+            .zip(&extra)
+            .filter(|(_, x)| x.is_none())
+            .map(|(k, _)| k)
+            .collect();
+        let mut it = extra.into_iter();
+        let mut next = || it.next().flatten();
+        let input = CarIn {
+            devs: devs.clone(),
+            lists,
+            sups: next(),
+            ins: next(),
+            usim: next(),
+            pre: next(),
+            post: next(),
+        };
+        let (val, im) = parse::build_car(&input, base);
+        imgs.extend(im);
+        fresh_devs.push((car, devs));
+        built.push(Built { car, val, failed });
+    }
+    if caller.stopped() {
+        return Done::failed(problems, caller.stop_why());
+    }
+    // 여기부터는 고를 수 있는 단계(카드 상세·유선·색상): 연달아 실패해 멈춰도 받기를 버리지 않고 못 받은 것을
+    // 앞 판으로 채워요(마지막 점검 A2). 서버를 끄는 중이면 끝내요.
+    let mut part_noted = false;
+    let mut part_stop = |problems: &mut Vec<String>, caller: &Caller| -> bool {
+        if caller.exiting() {
+            return true;
+        }
+        if caller.stopped() && !part_noted {
+            part_noted = true;
+            problems.push(STOPPED_PART.to_string());
+        }
+        false
+    };
+
+    // 카드 상세: 새로 만든 통신사의 카드 번호(겹침 빼고).
+    let mut ids: Vec<i64> = Vec::new();
+    let mut seen = HashSet::new();
+    for b in &built {
+        for kind in ["pre", "post"] {
+            for x in b.val["cards"][kind].as_array().into_iter().flatten() {
+                if let Some(id) = x[0].as_i64().filter(|i| *i != 0) {
+                    if seen.insert(id) {
+                        ids.push(id);
+                    }
+                }
+            }
+        }
+    }
+    let reqs: Vec<Req> = ids.iter().map(|i| req_card_info(base, *i)).collect();
+    let answers = caller.many(&reqs);
+    if part_stop(&mut problems, caller) {
+        return Done::failed(problems, EXITING);
+    }
+    let mut infos = std::collections::HashMap::new();
+    let mut nf = 0;
+    for (id, a) in ids.iter().zip(answers) {
+        match a.and_then(|a| a.get("data").filter(|d| d.is_object()).cloned()) {
+            Some(d) => {
+                infos.insert(*id, d);
+            }
+            None => nf += 1,
+        }
+    }
+    if nf > 0 {
+        problems.push(format!("카드 상세 {nf}개 못 받음"));
+    }
+    for b in &mut built {
+        imgs.extend(parse::apply_card_info(&mut b.val, &infos, base));
+    }
+
+    // 앞 판 쓰기(사본 규칙): 단말 수가 크게 줄면 통신사 전부 → 못 받았거나 빈 목록은 그 목록만.
+    let mut fresh_n = 0;
+    for b in built {
+        let (car, mut val) = (b.car, b.val);
+        let s = CAR_SHORT(car);
+        let pc = prev.car(car);
+        let when = md_hm(&prev.when(car));
+        for k in &b.failed {
+            let has = prev_list(pc, k).is_some();
+            let tail = if has {
+                "앞 자료를 써요"
+            } else {
+                "못 받음"
+            };
+            let msg = if has {
+                format!("{s} {} 목록을 못 받아 {tail}", label(k))
+            } else {
+                format!("{s} {} 목록을 {tail}", label(k))
+            };
+            problems.push(msg);
+        }
+        let nd = val["devs"].as_array().map_or(0, Vec::len);
+        let pd = pc.and_then(|p| p["devs"].as_array()).map_or(0, Vec::len);
+        if pd > 0 && (nd == 0 || (pd >= 10 && nd * 2 < pd)) {
+            problems.push(format!("{s} 단말 {nd}개(앞 {pd}개) → 앞 자료를 써요"));
+            let reason = format!("단말이 {nd}개로 줄어");
+            take_prev(car, &reason, &mut cars, &mut cv, &mut notes);
+            continue;
+        }
+        if nd == 0 {
+            problems.push(format!("{s} 단말 0개"));
+            continue;
+        }
+        // 요금제가 0개면 단말 공시 줄도 비어요: 앞 요금제만 끼우면 공시가 0원으로 보여서 통신사를 통째로 앞 판으로
+        // 써요. 앞 판이 없으면 그 통신사는 빼요(마지막 점검 A1).
+        if val["plans"].as_array().is_none_or(Vec::is_empty) {
+            if pc.is_some() {
+                problems.push(format!("{s} 요금제 0개 → 앞 자료를 써요"));
+                take_prev(car, "요금제가 0개라", &mut cars, &mut cv, &mut notes);
+            } else {
+                problems.push(format!("{s} 요금제 0개"));
+            }
+            continue;
+        }
+        for k in LISTS {
+            let failed = b.failed.contains(&k);
+            if !(failed || (k != "usim" && is_empty_list(list_of(&val, k)))) {
+                continue;
+            }
+            let Some(l) = prev_list(pc, k) else { continue };
+            *list_mut(&mut val, k) = l;
+            if failed {
+                notes.push(format!(
+                    "{s} {} 목록을 못 받아 {when} 자료를 써요",
+                    label(k)
+                ));
+            } else {
+                problems.push(format!("{s} {} 0개 → 앞 자료를 써요", label(k)));
+                notes.push(format!("{s} {} 목록이 비어 {when} 자료를 써요", label(k)));
+            }
+        }
+        cars.insert(car.to_string(), val);
+        cv.insert(car.to_string(), json!(v));
+        fresh_n += 1;
+    }
+    // 새로 받은 통신사가 하나도 없으면(모두 앞 판이거나 빠짐) 실패예요: 뒤 단계가 멈춰도 받기를 살리는 규칙(A2)이
+    // 사이트가 내려간 날을 '일부 어제 자료'로 감추지 않게요.
+    if fresh_n == 0 {
+        return Done::failed(problems, NO_FRESH);
+    }
+
+    // 유선 15목록: 못 받았거나 빈 목록은 앞 판 것.
+    let mut wreqs = Vec::new();
+    for (wcar, _) in WIRED {
+        for t in WTYPES {
+            wreqs.push(req_wired(base, wcar, t));
+        }
+    }
+    let wres = caller.many(&wreqs);
+    if part_stop(&mut problems, caller) {
+        return Done::failed(problems, EXITING);
+    }
+    let mut grid: [[Option<Value>; 5]; 3] = Default::default();
+    let mut wfail = [[false; 5]; 3];
+    for (n, a) in wres.into_iter().enumerate() {
+        wfail[n / 5][n % 5] = a.is_none();
+        grid[n / 5][n % 5] = a;
+    }
+    let mut wired = parse::build_wired(&grid);
+    let pwhen = md_hm(&prev.when(""));
+    for (i, (wcar, wname)) in WIRED.iter().enumerate() {
+        for (k, t) in WTYPES.iter().enumerate() {
+            let kind = wired_kind(t);
+            let empty = is_empty_list(wired[*wcar].get(*t));
+            if !(wfail[i][k] || empty) {
+                continue;
+            }
+            match prev.wired(wcar, t).filter(|l| !is_empty_list(Some(l))) {
+                Some(l) => {
+                    wired[*wcar][*t] = l.clone();
+                    let why = if wfail[i][k] {
+                        "목록을 못 받아"
+                    } else {
+                        "목록이 비어"
+                    };
+                    problems.push(format!("{wname} 유선 {kind} {why} 앞 자료를 써요"));
+                    notes.push(format!("{wname} 유선 {kind} {why} {pwhen} 자료를 써요"));
+                }
+                None if wfail[i][k] => problems.push(format!("{wname} 유선 {kind} 목록을 못 받음")),
+                None => {}
+            }
+        }
+    }
+
+    // 색상: 이번 단말 코드 중 아직 안 받은 것(첫 통신사의 단말 번호로), 200개까지.
+    let mut pairs: Vec<(&'static str, String, String)> = Vec::new();
+    let mut first: Vec<(String, String)> = Vec::new();
+    let mut seen_codes = HashSet::new();
+    for (car, devs) in &fresh_devs {
+        for d in devs {
+            let code = str_(&d["device_name"]);
+            let idx = js_string(&d["device_idx"]);
+            if code.is_empty() {
+                continue;
+            }
+            pairs.push((car, code.clone(), idx.clone()));
+            if seen_codes.insert(code.clone()) {
+                first.push((code, idx));
+            }
+        }
+    }
+    let have = st
+        .db
+        .read_sync(|c| store::devinfo_codes(c).map_err(ApiError::from))
+        .unwrap_or_default();
+    let todo: Vec<(String, String)> = first
+        .into_iter()
+        .filter(|(code, _)| !have.contains(code))
+        .take(SALES_COLORS_PER_RUN)
+        .collect();
+    let reqs: Vec<Req> = todo
+        .iter()
+        .map(|(_, idx)| req_device_info(base, idx))
+        .collect();
+    let answers = caller.many(&reqs);
+    if part_stop(&mut problems, caller) {
+        return Done::failed(problems, EXITING);
+    }
+    let mut colors_put: Vec<(String, Value)> = Vec::new();
+    for ((code, _), a) in todo.into_iter().zip(answers) {
+        let Some(a) = a else { continue };
+        let (cols, im) = parse::colors_of(&a, base);
+        if cols.is_empty() {
+            continue;
+        }
+        imgs.extend(im);
+        let rows: Vec<Value> = cols
+            .into_iter()
+            .map(|(name, url)| json!([name, url.as_deref().map(img_id)]))
+            .collect();
+        colors_put.push((code, Value::from(rows)));
+    }
+
+    // 저장: 색상 · 단말 번호 · 그림 등록.
+    let mut uniq = HashSet::new();
+    imgs.retain(|u| uniq.insert(u.clone()));
+    let pairs_owned: Vec<(String, String, String)> = pairs
+        .into_iter()
+        .map(|(c, code, idx)| (c.to_string(), code, idx))
+        .collect();
+    let saved = st.db.write_sync(move |tx| {
+        for (code, cols) in &colors_put {
+            store::devinfo_put(tx, code, cols, now)?;
+        }
+        for (car, code, idx) in &pairs_owned {
+            store::devidx_put(tx, car, code, idx)?;
+        }
+        for u in &imgs {
+            store::img_register(tx, u, run)?;
+        }
+        Ok(())
+    });
+    if saved.is_err() {
+        return Done::failed(problems, "받은 색상·그림을 저장하지 못했어요");
+    }
+
+    if cars.is_empty() {
+        return Done::failed(problems, "통신사 셋 모두 자료를 못 받았어요");
+    }
+    // 통신사 차례대로 다시 모아요(앞 판 통신사를 끼운 자리 그대로).
+    let mut car_out = Map::new();
+    for car in &order {
+        if let Some(c) = cars.remove(*car) {
+            car_out.insert((*car).to_string(), c);
+        }
+    }
+    let mut codes: Vec<String> = Vec::new();
+    let mut seen = HashSet::new();
+    for c in car_out.values() {
+        for d in c["devs"].as_array().into_iter().flatten() {
+            if let Some(code) = d[0].as_str() {
+                if seen.insert(code.to_string()) {
+                    codes.push(code.to_string());
+                }
+            }
+        }
+    }
+    let colors = st
+        .db
+        .read_sync(move |c| store::devinfo_for(c, &codes).map_err(ApiError::from))
+        .unwrap_or_default();
+    let snap = json!({
+        "id": run,
+        "v": v,
+        "cv": cv,
+        "notes": notes,
+        "car": car_out,
+        "wired": wired,
+        "colors": colors,
+    });
+    if let Err(e) = store::snap_write(&data_dir, run, &snap) {
+        if e.kind() == std::io::ErrorKind::InvalidData {
+            return Done::failed(problems, TOO_BIG);
+        }
+        st.log
+            .line("sales_snap_write", &[("kind", crate::log::io_kind(&e))]);
+        return Done::failed(problems, "자료 파일을 쓰지 못했어요");
+    }
+    let changes = prev_snap
+        .as_ref()
+        .map(|p| diff::changes(p, &snap))
+        .unwrap_or_default();
+    let result = if problems.is_empty() { "ok" } else { "partial" };
+    Done {
+        result,
+        problems,
+        changes,
+        against: prev_snap.as_ref().and(prev_id),
+        pair: prev_snap.map(|p| (p, snap)),
+    }
+}
+
+/// 앞 판 쓰기를 보는 목록(유심은 비어도 괜찮아서 못 받았을 때만). 요금제 0개는 통신사를 통째로 앞 판으로 써요.
+const LISTS: [&str; 5] = ["sups", "ins", "usim", "pre", "post"];
+
+fn label(k: &str) -> &'static str {
+    match k {
+        "sups" => "부가",
+        "ins" => "보험",
+        "usim" => "유심",
+        "pre" => "제휴카드",
+        "post" => "DC카드",
+        _ => "요금제",
+    }
+}
+
+fn list_of<'a>(car: &'a Value, k: &str) -> Option<&'a Value> {
+    match k {
+        "pre" | "post" => car.get("cards")?.get(k),
+        _ => car.get(k),
+    }
+}
+
+fn list_mut<'a>(car: &'a mut Value, k: &str) -> &'a mut Value {
+    match k {
+        "pre" | "post" => &mut car["cards"][k],
+        _ => &mut car[k],
+    }
+}
+
+/// 앞 판 통신사의 그 목록(비었으면 `None`).
+fn prev_list(pc: Option<&Value>, k: &str) -> Option<Value> {
+    list_of(pc?, k).filter(|l| !is_empty_list(Some(l))).cloned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn streak_counts_finished_order() {
+        let mut s = Streak::default();
+        for _ in 0..4 {
+            assert!(!s.note(false));
+        }
+        assert!(!s.note(true));
+        for _ in 0..4 {
+            assert!(!s.note(false));
+        }
+        assert!(s.note(false), "다섯째에 멈춰요");
+    }
+
+    #[test]
+    fn stamps() {
+        // 2025-12-16 00:00 KST
+        let day = 1_765_810_800_000_i64;
+        assert_eq!(
+            kst_stamp(day + 9 * 3_600_000 + 15 * 60_000),
+            "2025-12-16 09:15"
+        );
+        assert_eq!(md_hm("2025-12-05 09:15"), "12월 5일 09:15");
+        assert_eq!(md_hm("이상"), "이상");
+    }
+}

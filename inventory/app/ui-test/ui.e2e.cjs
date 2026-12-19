@@ -1,0 +1,2570 @@
+// 재고 앱 화면 끝에서 끝 시험(로컬에서만): ui/를 127.0.0.1에 띄우고(모든 답에 tauri.conf.json의 CSP 그대로) 가짜 타우리(fake-tauri.js)로
+// 헤드리스 Chromium에서 경우마다(?case=…) 눌러 봐요. 나쁜 글이 글자 그대로만 보이고 CSP 위반·화면 오류가 없는지도 봐요.
+// 끝 상태: 성공 0, 실패 1(그 단계와 까닭만 찍어요), Playwright 없음 2. Playwright를 설치하지 않아요(이미 깔린 것만 써요).
+'use strict';
+
+const fs = require('node:fs');
+const http = require('node:http');
+const path = require('node:path');
+
+let chromium;
+try {
+  ({ chromium } = require('playwright'));
+} catch {
+  console.log('Playwright가 없어요. 설치하지 말고 이미 깔린 것으로 돌려 주세요');
+  process.exit(2);
+}
+
+const APP = path.resolve(__dirname, '..');
+const UI = path.join(APP, 'ui');
+const CSP = JSON.parse(fs.readFileSync(path.join(APP, 'src-tauri', 'tauri.conf.json'), 'utf8')).app.security.csp;
+const FAKE = fs.readFileSync(path.join(__dirname, 'fake-tauri.js'), 'utf8');
+const SALES = JSON.parse(fs.readFileSync(path.join(__dirname, '..', '..', 'server', 'pc', 'test', 'sales-fixture.json'), 'utf8'));
+// 판매 ④ 단가표(계획 C): PC 단위 시험과 같은 지어낸 판(price-calc.json). 서울은 블록 둘(둘째는 열 줄 아래 · 월정액 99,990 ·
+// 값 -2만, 그래서 조건 고르기가 두 줄), 충청은 서울 값마다 +1만. 상담 단말(갤럭시 S25 256GB)은 맞춤으로 '가상폰 A'예요.
+const PRICE = (() => {
+  const src = JSON.parse(fs.readFileSync(path.join(__dirname, '..', '..', 'server', 'pc', 'test', 'price-calc.json'), 'utf8'));
+  const book = JSON.parse(JSON.stringify(src.book));
+  const bump = (cells, d) => Object.fromEntries(Object.entries(cells).map(([car, c]) => [car,
+    Object.fromEntries(Object.entries(c).map(([t, v]) => [t, typeof v === 'number' ? v + d : v]))]));
+  const seoul = book.regions['서울'];
+  const b0 = seoul.blocks[0];
+  seoul.blocks.push({
+    head: b0.head + 10, cond: { SK: '가상요금제 (99,990)' }, fee: { SK: 99990 },
+    rows: b0.rows.filter((r) => r.names.SK).map((r) => ({ row: r.row + 10, names: { SK: r.names.SK }, cells: bump({ SK: r.cells.SK }, -20000) })),
+  });
+  book.regions['충청'] = {
+    ...JSON.parse(JSON.stringify(seoul)), tab: '시세표 충청',
+    blocks: seoul.blocks.map((b) => ({ ...b, rows: b.rows.map((r) => ({ ...r, cells: bump(r.cells, 10000) })) })),
+  };
+  return { book, conf: { ...src.conf, matches: [{ dev: '갤럭시 S25 256GB', name: '가상폰 A' }] }, at: src.table_at };
+})();
+const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8' };
+const BAD = '<img src=x onerror=window.__gp_pwned=1>';
+// 지어낸 자료의 색상 그림 번호('img-1')는 64자 번호 꼴이 아니라 Rust(와 가짜 타우리)가 거절해요. 앱 시험에서만 번호 꼴로 바꿔요.
+const SNAP = JSON.parse(JSON.stringify(SALES.snap));
+for (const list of Object.values(SNAP.colors || {})) {
+  for (const c of list) if (c[1]) c[1] = String(c[1]).replace(/\D/g, '').repeat(64).slice(0, 64);
+}
+const WAITING = '로그인하는 중이에요. 같은 매장 폰이 같이 로그인하면 차례로 해서 1분까지 걸릴 수 있어요.';
+// 화면 사진 폴더(마무리 점검): 있으면 shot(name)이 390×800 사진을 찍어요. 없으면 아무것도 안 해요.
+const SHOTS = process.env.APP_E2E_SHOTS || '';
+
+class StepError extends Error {}
+
+function check(ok, why) {
+  if (!ok) throw new StepError(why);
+}
+
+function serve() {
+  const server = http.createServer((req, res) => {
+    const url = new URL(req.url, 'http://127.0.0.1');
+    const rel = decodeURIComponent(url.pathname === '/' ? '/index.html' : url.pathname);
+    const file = path.join(UI, path.normalize(rel));
+    const ok = file.startsWith(UI + path.sep) && fs.existsSync(file) && fs.statSync(file).isFile();
+    res.writeHead(ok ? 200 : 404, {
+      'Content-Type': ok ? TYPES[path.extname(file)] || 'application/octet-stream' : 'text/plain; charset=utf-8',
+      'Content-Security-Policy': CSP,
+      'Cache-Control': 'no-store',
+    });
+    if (ok) fs.createReadStream(file).pipe(res);
+    else res.end('없어요');
+  });
+  return new Promise((resolve) => server.listen(0, '127.0.0.1', () => resolve(server)));
+}
+
+async function main() {
+  const server = await serve();
+  const base = `http://127.0.0.1:${server.address().port}`;
+  let browser = null;
+  let step = '브라우저';
+  const errors = [];
+  try {
+    browser = await chromium.launch();
+    const context = await browser.newContext();
+    await context.addInitScript(() => {
+      window.__gp_csp = [];
+      document.addEventListener('securitypolicyviolation', (e) => {
+        window.__gp_csp.push({ directive: e.violatedDirective, blocked: e.blockedURI });
+      });
+    });
+    await context.addInitScript(FAKE);
+    // 상담 자료(판매 ①): PC 시험과 같은 지어낸 자료 묶음·관리 값을 가짜 타우리가 줘요.
+    await context.addInitScript((d) => {
+      window.__gp_sales = d;
+    }, { snap: SNAP, admin: SALES.admin });
+    const page = await context.newPage();
+    page.on('pageerror', (e) => errors.push(`pageerror: ${e.message}`));
+
+    const calls = () => page.evaluate(() => window.__calls);
+    const names = async () => (await calls()).map((c) => c.name);
+    const count = async (name) => (await names()).filter((n) => n === name).length;
+    const visible = (id) => page.locator(`#${id}`).waitFor({ state: 'visible' });
+    const button = (name, exact = true) => page.getByRole('button', { name, exact });
+    const open = async (c) => {
+      await page.goto(`${base}/index.html?case=${c}`);
+      await page.waitForFunction(() => document.body.dataset.invReady === '1');
+    };
+    /** 경우가 끝날 때마다: 나쁜 글이 실행되지 않았고, CSP 위반이 없고, 화면에 나쁜 글이 요소로 들어가지 않았어요. */
+    const clean = async (name) => {
+      check((await page.evaluate(() => window.__gp_pwned)) === undefined, `${name}: 나쁜 글이 실행됐어요`);
+      const csp = await page.evaluate(() => window.__gp_csp);
+      check(csp.length === 0, `${name}: CSP 위반 ${JSON.stringify(csp)}`);
+      check(await page.evaluate(() => document.querySelector('main b, main img[src="x"]') === null), `${name}: 글이 HTML로 들어갔어요`);
+      check(errors.length === 0, `${name}: ${errors.join(' / ')}`);
+    };
+    /** 390×800 화면 사진(APP_E2E_SHOTS가 있을 때만). */
+    const shot = async (name) => {
+      if (!SHOTS) return;
+      const vp = page.viewportSize();
+      await page.setViewportSize({ width: 390, height: 800 });
+      await page.screenshot({ path: path.join(SHOTS, `app-${name}.png`) });
+      await page.setViewportSize(vp);
+    };
+    /** 요소 글이 몇 줄로 그려졌는지(글 줄의 서로 다른 top 수). */
+    const lines = (id) => page.evaluate((i) => {
+      const r = document.createRange();
+      r.selectNodeContents(document.getElementById(i));
+      return new Set([...r.getClientRects()].map((x) => Math.round(x.top))).size;
+    }, id);
+    /** 세로·가로로 화면 밖에 넘친 px. */
+    const overflow = () => page.evaluate(() => {
+      const e = document.scrollingElement;
+      return { down: e.scrollHeight - window.innerHeight, side: e.scrollWidth - window.innerWidth };
+    });
+    const lastSaveBefore = (all, name) => {
+      const at = all.findIndex((c) => c.name === name);
+      return all.slice(0, at).filter((c) => c.name === 'inv_draft_save').pop();
+    };
+
+    step = '1. 되살리기가 먼저';
+    await open('recover');
+    await visible('result');
+    check(await page.locator('#inv-login').isHidden(), '0단계 결과보다 로그인이 먼저 떴어요');
+    await button('처음으로').click();
+    await button('← 재고 앱으로').click();
+    await visible('inv-login');
+    check(await button('그냥 찍기(0단계 시험)').isVisible(), '로그인 화면에 [그냥 찍기(0단계 시험)]가 없어요');
+    await clean(step);
+
+    step = '1b. ⑥ 모델 코드 이름(code_name)';
+    await open('codename');
+    await visible('result');
+    await page.locator('#naming-list article.naming[data-key="SMS942EK"]').waitFor();
+    const byCode = page.locator('#units article.card[data-i="0"]');
+    check((await byCode.locator('.model').textContent()) === '갤럭시 S26 코발트 바이올렛 256GB', `모델 코드 이름이 카드에 없어요: ${await byCode.locator('.model').textContent()}`);
+    check((await byCode.locator('.from').textContent()) === '모델 코드' && await byCode.locator('.from').isVisible(), '모델 코드 이름의 출처가 "모델 코드"가 아니에요');
+    check((await page.locator('#naming-list article.naming[data-key="SMS942EV"]').count()) === 0, '이름이 나온 모델 코드가 이름 붙이기에 남았어요');
+    // code_name 칸이 없는 예전 결과의 폰은 지금처럼(처음 보는 모델, 이름 붙이기)
+    check((await page.locator('#units article.card[data-i="1"] .model').textContent()) === '처음 보는 모델', 'code_name이 없는 폰의 모델 줄이 달라졌어요');
+    await clean(step);
+
+    step = '1c. 완성본: 짧은 모델 코드 · 네모 코드 이름';
+    await open('matrix');
+    await visible('result');
+    const cardOf = (i) => page.locator(`#units article.card[data-i="${i}"]`);
+    const shownOn = async (i) => `${await cardOf(i).locator('.model').textContent()} / ${await cardOf(i).locator('.from').textContent()}`;
+    await page.locator('#naming-list article.naming').first().waitFor();
+    check((await shownOn(0)) === '갤럭시 Z 폴드8 울트라 크림 256GB / 모델 코드', `씨앗이 있는 짧은 모델 코드의 이름이 달라요: ${await shownOn(0)}`);
+    check(await cardOf(0).locator('button.fix').isVisible(), '모델 코드 이름에 [이름 고치기]가 없어요');
+    check((await shownOn(1)) === '갤럭시 Z 폴드8 울트라 / 네모 코드', `네모 코드만 읽힌 박스의 이름이 달라요: ${await shownOn(1)}`);
+    check(await cardOf(1).locator('button.fix').isHidden(), '적을 열쇠가 없는 네모 코드 이름에 [이름 고치기]가 보여요');
+    check((await shownOn(2)) === '갤럭시 S26+ / 네모 코드', `처음 보는 짧은 모델 코드 박스의 이름이 달라요: ${await shownOn(2)}`);
+    check(await cardOf(2).locator('button.fix').isHidden(), '네모 코드 이름에 [이름 고치기]가 보여요(이름 붙이기 칸에서 적어요)');
+    check((await shownOn(3)) === '갤럭시 S26 블랙 256GB / 라벨 글씨', `자기 라벨 이름이 달라요: ${await shownOn(3)}`);
+    // ⑤는 옮기지 않을 박스(label_doubt)에도 붙어요: 모델 코드는 그 박스 자기 번호 바코드의 것이라서요
+    check((await shownOn(4)) === '갤럭시 S26 블랙 256GB / 같은 모델 박스', `label_doubt 박스에 같은 모델 코드의 이름이 안 붙었어요: ${await shownOn(4)}`);
+    check((await page.locator('#sum-models').textContent()).includes('갤럭시 Z 폴드8 울트라 1대'), `모델별 요약에 네모 코드 이름이 없어요: ${await page.locator('#sum-models').textContent()}`);
+    // 이름 붙이기: 처음 보는 짧은 모델 코드 하나만(네모 코드만 읽힌 박스는 열쇠가 없어요). 코드 칸이고 색상도 적어요
+    check((await page.locator('#naming-list article.naming').count()) === 1, `이름 붙이기 칸이 ${await page.locator('#naming-list article.naming').count()}개예요`);
+    const shortCard = page.locator('#naming-list article.naming[data-key="CZ01M"]');
+    check((await shortCard.count()) === 1, '처음 보는 짧은 모델 코드의 이름 붙이기 칸이 없어요');
+    check((await shortCard.locator('.key-line').textContent()).includes('갤럭시 모델 코드'), `짧은 모델 코드를 모델 코드로 보지 않았어요: ${await shortCard.locator('.key-line').textContent()}`);
+    check((await shortCard.locator('.in-colour').count()) === 1, '짧은 모델 코드 칸에 색상 칸이 없어요');
+    check((await shortCard.locator('button.drop').count()) === 0, '모델 코드 칸에 [숫자가 달라요]가 있어요');
+    check((await shortCard.locator('.in-model').inputValue()) === '갤럭시 S26+', `네모 코드의 모델을 미리 채우지 않았어요: ${await shortCard.locator('.in-model').inputValue()}`);
+    await shortCard.locator('.in-colour').fill('블랙');
+    await shortCard.locator('.in-capacity').fill('256GB');
+    await shortCard.locator('button.save').click();
+    await page.waitForFunction(() => document.querySelectorAll('#naming-list article.naming').length === 0);
+    const namedShort = (await calls()).filter((c) => c.name === 'plugin:boxscan|set_model').pop();
+    check(JSON.stringify(namedShort.args) === JSON.stringify({ key: 'CZ01M', model: '갤럭시 S26+', colour: '블랙', capacity: '256GB' }), `짧은 모델 코드로 적지 않았어요: ${JSON.stringify(namedShort.args)}`);
+    check((await shownOn(2)) === '갤럭시 S26+ 블랙 256GB / 이름표', `이름을 붙인 뒤의 이름이 달라요: ${await shownOn(2)}`);
+    check(await cardOf(2).locator('button.fix').isVisible(), '이름표 이름에 [이름 고치기]가 없어요');
+    check((await shownOn(1)) === '갤럭시 Z 폴드8 울트라 / 네모 코드', `다른 박스의 이름이 바뀌었어요: ${await shownOn(1)}`);
+    await clean(step);
+
+    step = '1d. 후속 검토 P1: 옮기지 않을 박스의 색 없는 이름 → 상품 바코드 칸';
+    await open('doubtcolour');
+    await visible('result');
+    await cardOf(1).locator('.model').waitFor();
+    check((await shownOn(0)) === '갤럭시 S25 네이비 256GB / 라벨 글씨', `자기 라벨 이름이 달라요: ${await shownOn(0)}`);
+    // 색이 둘일 수 있는 모델 코드라서 같은 모델 코드 박스에서 옮긴 이름에는 색이 없어요
+    check((await shownOn(1)) === '갤럭시 S25 256GB / 같은 모델 박스', `label_doubt 박스의 이름이 달라요: ${await shownOn(1)}`);
+    // 그 박스의 처음 보는 상품 바코드 칸이 있어야 색을 적을 수 있어요(완성본 전에는 이름이 없어서 칸이 있던 박스예요). 사진과 맞을 때만 저장하는 칸이에요
+    const doubtCard = page.locator('#naming-list article.naming[data-key="8800000000022"]');
+    check((await doubtCard.count()) === 1, `옮기지 않을 박스의 상품 바코드 칸이 ${await doubtCard.count()}개예요`);
+    check((await page.locator('#naming-list article.naming').count()) === 1, `이름 붙이기 칸이 ${await page.locator('#naming-list article.naming').count()}개예요`);
+    check((await doubtCard.locator('.in-colour').count()) === 1, '상품 바코드 칸에 색상 칸이 없어요');
+    check((await doubtCard.locator('button.drop').count()) === 1, '상품 바코드 칸에 [숫자가 달라요]가 없어요');
+    await doubtCard.locator('.in-model').fill('갤럭시 S25');
+    await doubtCard.locator('.in-colour').fill('아이스블루');
+    await doubtCard.locator('.in-capacity').fill('256GB');
+    await doubtCard.locator('button.save').click();
+    await page.waitForFunction(() => document.querySelectorAll('#naming-list article.naming').length === 0);
+    check((await shownOn(1)) === '갤럭시 S25 아이스블루 256GB / 이름표', `색을 적은 뒤의 이름이 달라요: ${await shownOn(1)}`);
+    check((await shownOn(0)) === '갤럭시 S25 네이비 256GB / 라벨 글씨', `다른 박스의 이름이 바뀌었어요: ${await shownOn(0)}`);
+    await clean(step);
+
+    step = '2. 로그인';
+    await open('login');
+    await visible('inv-login');
+    const loginBox = page.locator('#inv-login');
+    await loginBox.getByLabel('이름', { exact: true }).fill('김시험');
+    const pin = loginBox.getByLabel('비밀번호', { exact: true });
+    await pin.fill('0420');
+    await button('로그인').click();
+    await page.getByText(WAITING).waitFor();
+    check(await button('로그인').isDisabled(), '기다리는 동안 [로그인]이 막히지 않았어요');
+    await page.getByText('이름이나 비밀번호가 맞지 않아요').waitFor({ timeout: 5000 });
+    check((await pin.inputValue()) === '', '틀린 뒤 비밀번호 칸이 비지 않았어요');
+    check(await button('로그인').isEnabled(), '틀린 뒤 [로그인]이 다시 열리지 않았어요');
+    await page.waitForTimeout(500);
+    check((await count('inv_login')) === 1, '로그인을 저절로 다시 보냈어요');
+    await clean(step);
+
+    step = '2b. 비밀번호 칸에서 엔터 두 번 → 로그인 한 번';
+    await open('login');
+    await visible('inv-login');
+    await page.locator('#inv-login').getByLabel('이름', { exact: true }).fill('김시험');
+    await page.locator('#login-pin').fill('0420');
+    await page.locator('#login-pin').press('Enter');
+    await page.locator('#login-pin').press('Enter');
+    await page.getByText('이름이나 비밀번호가 맞지 않아요').waitFor({ timeout: 5000 });
+    await page.waitForTimeout(2500);
+    check((await count('inv_login')) === 1, `엔터 두 번에 로그인을 ${await count('inv_login')}번 보냈어요`);
+    await clean(step);
+
+    step = '3. 첫 화면';
+    await open('home');
+    await visible('inv-home');
+    check((await page.locator('#home-work').textContent()) === BAD, 'work_line이 글자 그대로가 아니에요');
+    await button('⚠ 보내기 대기 2건').waitFor();
+    await clean(step);
+
+    step = '3a. 첫 화면 한 화면(390×800)';
+    const wide0 = page.viewportSize();
+    await page.setViewportSize({ width: 390, height: 800 });
+    await open('home');
+    await visible('inv-home');
+    let over = await overflow();
+    check(over.down <= 0 && over.side <= 0, `390×800 첫 화면이 넘쳐요: ${JSON.stringify(over)}`);
+    const boxOf = (id) => page.locator(`#${id}`).boundingBox();
+    const bAct = await boxOf('btn-act');
+    const bIntake = await boxOf('btn-intake');
+    const bMoves = await boxOf('btn-moves');
+    const bLookup = await boxOf('btn-lookup');
+    const bTodo = await boxOf('btn-home-moves');
+    check(bTodo.y + bTodo.height <= bAct.y, '할 일 띠가 [찍어서 처리]보다 위가 아니에요');
+    check(bAct.y + bAct.height <= bIntake.y, '[찍어서 처리]가 타일보다 위가 아니에요');
+    check(Math.abs(bIntake.y - bMoves.y) < 1 && bIntake.x < bMoves.x, `타일이 2열이 아니에요: ${JSON.stringify([bIntake, bMoves])}`);
+    check(bLookup.y > bIntake.y, '번호 찾기 타일이 아래 줄이 아니에요');
+    check((await button('설정').isVisible()) && (await button('최근 입고').isVisible()), '작은 줄에 [설정]·[최근 입고]가 없어요');
+    check(await page.locator('#home-doing').isHidden(), '하던 일이 없는데 칸이 보여요');
+    check((await page.locator('#inv-home').getByRole('button', { name: '그냥 찍기(0단계 시험)' }).count()) === 0, '첫 화면에 0단계 단추가 남았어요');
+    await shot('home');
+    // 긴 매장 이름 · 보내기 대기 120건 · 하던 일 셋에도 가로로 밀리지 않고 띠 글이 한 줄이에요
+    await open('longname');
+    await visible('inv-home');
+    await page.locator('#home-doing').getByText('입고 초안 12대').waitFor();
+    over = await overflow();
+    check(over.side <= 0, `긴 이름에 화면이 옆으로 ${over.side}px 밀려요`);
+    for (const id of ['home-work', 'btn-home-moves', 'btn-outbox']) check((await lines(id)) === 1, `${id} 글이 한 줄이 아니에요(${await lines(id)}줄)`);
+    check((await page.locator('#btn-outbox').textContent()) === '⚠ 보내기 대기 120건', `큰 수 글: ${await page.locator('#btn-outbox').textContent()}`);
+    await shot('home-longname');
+    await page.setViewportSize(wide0);
+    await clean(step);
+
+    step = '3b. 열쇠가 없어지면(401) 로그인 화면으로 · 0단계 화면은 그대로';
+    await page.evaluate(() => window.__emit('inv://changed', window.__fakeStatus({ signed_in: false })));
+    await visible('inv-login');
+    await open('home');
+    await visible('inv-home');
+    await button('설정').click();
+    await visible('inv-settings');
+    await button('그냥 찍기(0단계 시험)').click();
+    await visible('home');
+    await page.evaluate(() => window.__emit('inv://changed', window.__fakeStatus({ signed_in: false })));
+    await page.waitForTimeout(300);
+    check(await page.locator('#home').isVisible(), '0단계 화면에서 로그인 화면으로 끌려갔어요');
+    await clean(step);
+
+    step = '3c. 폰 뒤로 가기·[처음]은 처리 초안을 남겨요';
+    await open('home');
+    await visible('inv-home');
+    await button('찍어서 처리').click();
+    await visible('inv-act');
+    await page.locator('#act-rows article.act-row').first().waitFor();
+    await page.goBack();
+    await visible('inv-home');
+    const doingBox = page.locator('#home-doing');
+    await doingBox.getByText('처리 2대').waitFor();
+    check((await page.evaluate(() => window.__fakeState.act.units.length)) === 2, '뒤로 가기가 처리 초안을 지웠어요');
+    await doingBox.getByRole('button', { name: '이어 하기', exact: true }).click();
+    await visible('inv-act');
+    await page.locator('#act-rows article.act-row').first().waitFor();
+    const resumed = (await calls()).filter((c) => c.name === 'inv_look').pop();
+    check(resumed && resumed.args.units.length === 2, `이어 한 처리의 번호: ${resumed && JSON.stringify(resumed.args.units)}`);
+    await shot('act');
+    await page.locator('#inv-act .bar').getByRole('button', { name: '처음', exact: true }).click();
+    await visible('inv-home');
+    await doingBox.getByText('처리 2대').waitFor();
+    // 하던 처리가 있으면 큰 [찍어서 처리]가 초안을 말없이 지우지 않고 먼저 물어요(마지막 점검). [이어서 하기]는 찍기 없이 그 초안을 열어요.
+    const actScans = async () => (await calls()).filter((c) => c.name === 'inv_act_begin_scan').length;
+    const actScans0 = await actScans();
+    await button('찍어서 처리').click();
+    const keepSheet = page.locator('#confirm-sheet');
+    await keepSheet.waitFor({ state: 'visible' });
+    check((await page.locator('#confirm-text').textContent()) === '하던 처리 2대가 있어요. 지우고 새로 찍을까요?', `물음 글: ${await page.locator('#confirm-text').textContent()}`);
+    await keepSheet.getByRole('button', { name: '이어서 하기', exact: true }).click();
+    await visible('inv-act');
+    await page.locator('#act-rows article.act-row').first().waitFor();
+    check((await actScans()) === actScans0, '[이어서 하기]가 새로 찍기를 열었어요');
+    check((await page.evaluate(() => window.__fakeState.act.units.length)) === 2, '[이어서 하기]가 하던 처리를 지웠어요');
+    await page.locator('#inv-act .bar').getByRole('button', { name: '처음', exact: true }).click();
+    await visible('inv-home');
+    // [새로 찍기]면 새 초안으로 찍어요. 물음 단추 글은 원래대로(확인·취소) 돌아와요.
+    await button('찍어서 처리').click();
+    await keepSheet.getByRole('button', { name: '새로 찍기', exact: true }).click();
+    await visible('inv-act');
+    await page.locator('#act-rows article.act-row').first().waitFor();
+    check((await actScans()) === actScans0 + 1, '[새로 찍기]가 찍기를 열지 않았어요');
+    check((await page.locator('#btn-confirm-ok').textContent()) === '확인' && (await page.locator('#btn-confirm-cancel').textContent()) === '취소',
+      '물음 단추 글이 원래대로 돌아오지 않았어요');
+    await page.locator('#inv-act .bar').getByRole('button', { name: '처음', exact: true }).click();
+    await visible('inv-home');
+    // 첫 화면에서 뒤로 가기 기록이 남지 않아요(한 칸만): 다시 열고 [처음] 뒤 기록 길이가 처음과 같아요
+    const len0 = await page.evaluate(() => history.length);
+    await button('모델 찾기').click();
+    await visible('inv-stock');
+    await button('처음').click();
+    await visible('inv-home');
+    await page.waitForFunction(() => !history.state);
+    check((await page.evaluate(() => history.length)) <= len0 + 1, '화면을 열 때마다 기록이 쌓여요');
+    await clean(step);
+
+    step = '3d. 시트를 연 채 뒤로 가기 → 시트가 닫히고 첫 화면';
+    await open('act-shared');
+    await visible('inv-home');
+    await button('찍어서 처리').click();
+    await visible('inv-act');
+    await page.locator('#act-rows article.act-row[data-group="stock_here"]').getByRole('button', { name: '이름 넣고 처리', exact: true }).click();
+    await page.locator('#person-sheet').waitFor({ state: 'visible' });
+    await page.goBack();
+    await visible('inv-home');
+    await page.locator('#person-sheet').waitFor({ state: 'hidden' });
+    check((await count('inv_login')) === 0, '시트를 닫았는데 로그인했어요');
+    await clean(step);
+
+    step = '4. 입고 1/3 → 찍기';
+    await open('intake');
+    await visible('inv-home');
+    await button('입고').click();
+    await visible('inv-intake1');
+    const options = await page.locator('#in-supplier option').allTextContents();
+    check(options.includes('<b>굵게</b>'), `거래처 이름이 글자 그대로가 아니에요: ${options}`);
+    await page.locator('#in-supplier').selectOption('4');
+    await page.getByLabel('몇 대 왔나요', { exact: true }).fill('2');
+    await button('찍기').click();
+    await visible('inv-intake2');
+    let n = await names();
+    check(n.includes('inv_draft_begin_scan') && n.indexOf('inv_draft_begin_scan') < n.indexOf('plugin:boxscan|scan_live'), `begin_scan이 scan_live보다 늦어요: ${n}`);
+    check(n.indexOf('inv_draft_attach') !== -1 && n.indexOf('inv_draft_attach') < n.lastIndexOf('plugin:boxscan|ack_result'), `attach 다음에 ack_result가 없어요: ${n}`);
+    await clean(step);
+
+    step = '5. 입고 2/3 판정';
+    await page.getByText(`${BAD}창동 재고`).waitFor();
+    await page.waitForFunction(() => document.querySelector('#check-line').textContent.startsWith('새로 들어옴'));
+    const checkLine = await page.locator('#check-line').textContent();
+    check(checkLine.includes('막힘 1대') && checkLine.includes('예전에 나감 1대'), `미리 검사 요약: ${checkLine}`);
+    // 고칠 카드(막힘)가 맨 위, 아래 줄은 찍은/넣은/막힘
+    const firstCard = page.locator('#intake-phones article.card').first();
+    await firstCard.locator('.verdict.bad').waitFor();
+    check((await firstCard.locator('.rep').textContent()) === 'TESTSN0001', `맨 위 카드가 막힌 폰이 아니에요: ${await firstCard.locator('.rep').textContent()}`);
+    check((await page.locator('#count-bar').textContent()) === '찍은 2 / 넣은 2 · 막힘 1', `아래 줄: ${await page.locator('#count-bar').textContent()}`);
+    await shot('intake2');
+    // 기술 줄(읽은 바코드·모델 코드)과 사진은 접혀 있다가 펼치면 보여요
+    const galaxyCard = page.locator('#intake-phones article.card').filter({ hasText: '0000001' });
+    const tech = galaxyCard.locator('details.tech');
+    check((await tech.count()) === 1 && !(await tech.evaluate((d) => d.open)), '기술 줄이 접혀 있지 않아요');
+    check(!(await galaxyCard.getByText('읽은 바코드', { exact: true }).isVisible()), '접힌 기술 줄이 보여요');
+    await tech.locator('summary').click();
+    await galaxyCard.getByText('읽은 바코드', { exact: true }).waitFor();
+    check(await galaxyCard.locator('.keys').isVisible(), '펼쳐도 열쇠 줄이 안 보여요');
+    await clean(step);
+
+    step = '6. 2/3 이름 고치기 → 등록';
+    const card = page.locator('#intake-phones article.card').filter({ hasText: '0000001' });
+    check((await card.locator('.model').textContent()) === '갤럭시 A17 블랙 128GB', '갤럭시 카드의 라벨 이름이 달라요');
+    check((await card.textContent()).includes('서버: 갤럭시 A17 블랙 128GB'), '서버 모델 이름이 카드에 없어요');
+    await card.getByRole('button', { name: '이름 고치기' }).click();
+    await card.locator('.fix-form .in-model').fill('갤럭시 A17 고친 이름');
+    await card.locator('.fix-form').getByRole('button', { name: '저장' }).click();
+    await page.waitForFunction(() => [...document.querySelectorAll('#intake-phones article.card')]
+      .some((c) => c.querySelector('.rep').textContent === '0000001' && c.querySelector('.model').textContent === '갤럭시 A17 고친 이름 블랙 128GB'));
+    check((await count('plugin:boxscan|set_model')) === 1, '[이름 고치기]가 set_model을 한 번 부르지 않았어요');
+    await page.waitForFunction(() => {
+      const saves = window.__calls.filter((c) => c.name === 'inv_draft_save');
+      const last = saves[saves.length - 1];
+      const p = last && last.args.draft.phones.find((x) => x.phone.number === '0000001');
+      return !!(p && p.shown && p.shown.model === '갤럭시 A17 고친 이름');
+    });
+    const named = await page.evaluate(() => {
+      const d = window.__fakeState.draft;
+      return window.gp0.nameOf(d.phones[0].phone, d.label_keys, d.label_marks).text;
+    });
+    check(named === '갤럭시 A17 고친 이름 블랙 128GB', `gp0.nameOf가 새 이름이 아니에요: ${named}`);
+    await button('등록 단계로').click();
+    await visible('inv-intake3');
+    await button('등록').click();
+    await page.getByText('등록했어요 · 확인 대기 2대').waitFor();
+    await button('카톡으로 보내기').waitFor();
+    const before = lastSaveBefore(await calls(), 'inv_register');
+    check(before && before.args.draft.phones[0].shown.model === '갤럭시 A17 고친 이름', '[등록] 앞의 초안에 고친 이름이 없어요');
+    await clean(step);
+
+    step = '6b. 검사 답이 늦어도 열어 둔 [이름 고치기]와 적던 글은 그대로(전체 점검 U4-3)';
+    await open('intake');
+    await visible('inv-home');
+    await page.evaluate(() => {
+      const real = window.__fake.inv_check;
+      window.__fake.inv_check = (a) => new Promise((ok) => setTimeout(() => ok(real(a)), 1500));
+    });
+    await button('입고').click();
+    await visible('inv-intake1');
+    await page.locator('#in-supplier').selectOption('4');
+    await page.getByLabel('몇 대 왔나요', { exact: true }).fill('2');
+    await button('찍기').click();
+    await visible('inv-intake2');
+    const slowCard = page.locator('#intake-phones article.card').filter({ hasText: '0000001' });
+    await slowCard.getByRole('button', { name: '이름 고치기' }).click();
+    await slowCard.locator('.fix-form .in-model').fill('적던 이름');
+    check((await page.locator('#check-line').textContent()).startsWith('서버에 검사하는 중'), '검사 답이 오기 전에 이름을 고치지 못했어요');
+    await page.waitForFunction(() => document.querySelector('#check-line').textContent.startsWith('새로 들어옴'));
+    const typedNow = (await slowCard.locator('.fix-form .in-model').count()) ? await slowCard.locator('.fix-form .in-model').inputValue() : null;
+    check(typedNow === '적던 이름', `검사 답이 오자 열어 둔 [이름 고치기]가 닫혔거나 적던 글이 '${typedNow}'예요`);
+    // 판정 줄과 아래 줄 셈은 새로 해요(목록 차례는 그 칸을 닫은 뒤에 맞춰요).
+    check((await page.locator('#intake-phones article.card .verdict.bad').count()) === 1, '검사 답이 왔는데 막힘 판정 줄이 없어요');
+    check((await page.locator('#count-bar').textContent()) === '찍은 2 / 넣은 2 · 막힘 1', `검사 뒤 아래 줄: ${await page.locator('#count-bar').textContent()}`);
+    await clean(step);
+
+    step = '5b. 검사 실패';
+    await open('checkfail');
+    await visible('inv-home');
+    await button('입고').click();
+    await visible('inv-intake2');
+    await page.getByText('서버에 못 닿아 검사 못 했어요').waitFor();
+    check(await button('등록 단계로').isEnabled(), '검사 실패에 [등록 단계로]가 막혔어요');
+    await clean(step);
+
+    step = '7. 찍다가 꺼짐';
+    await open('crash');
+    await visible('inv-intake2');
+    n = await names();
+    check(n.indexOf('inv_draft_attach') !== -1 && n.indexOf('inv_draft_attach') < n.indexOf('plugin:boxscan|ack_result'), `부름 차례가 달라요: ${n}`);
+    check((await page.locator('#intake-phones article.card').count()) === 2, '2/3에 폰 둘이 없어요');
+    check(await page.locator('#result').isHidden(), '0단계 결과 화면이 떴어요');
+    await clean(step);
+
+    step = '8. 공용 폰';
+    await open('shared');
+    await visible('inv-home');
+    await button('입고').click();
+    const sheet = page.locator('#person-sheet');
+    await sheet.waitFor({ state: 'visible' });
+    check((await sheet.textContent()).includes('이 입고를 [등록]할 사람의 이름과 비밀번호를 넣어 주세요'), '시트 글이 달라요');
+    // 화면 U4: 최근 이름 단추 — 누르면 이름 칸만 채우고 비밀번호 칸으로 가요(비밀번호는 비어 있어요).
+    const recent = sheet.locator('#person-recent button');
+    check(JSON.stringify(await recent.allTextContents()) === JSON.stringify(['김시험', `${BAD}이시험`]), `최근 이름 단추: ${JSON.stringify(await recent.allTextContents())}`);
+    await recent.first().click();
+    check((await page.locator('#person-name').inputValue()) === '김시험', '최근 이름 단추가 이름 칸을 채우지 않았어요');
+    check((await page.locator('#person-pin').inputValue()) === '', '최근 이름 단추가 비밀번호 칸을 채웠어요');
+    check(await page.evaluate(() => document.activeElement && document.activeElement.id === 'person-pin'), '최근 이름 단추 뒤에 비밀번호 칸으로 가지 않았어요');
+    await sheet.getByLabel('비밀번호', { exact: true }).fill('0420');
+    await sheet.getByRole('button', { name: '확인', exact: true }).click();
+    await visible('inv-intake1');
+    const batchId = await page.evaluate(() => window.__fakeState.draft.batch_id);
+    let logins = (await calls()).filter((c) => c.name === 'inv_login');
+    check(logins.length === 1 && logins[0].args.batchId === batchId, `inv_login의 batchId가 초안과 달라요: ${JSON.stringify(logins)}`);
+    await page.locator('#in-supplier').selectOption('5');
+    await page.getByLabel('몇 대 왔나요', { exact: true }).fill('2');
+    await button('찍기').click();
+    await visible('inv-intake2');
+    await button('등록 단계로').click();
+    await button('등록').click();
+    await sheet.waitFor({ state: 'visible' });
+    await sheet.getByLabel('이름', { exact: true }).fill('김시험');
+    await sheet.getByLabel('비밀번호', { exact: true }).fill('0420');
+    await sheet.getByRole('button', { name: '확인', exact: true }).click();
+    await page.getByText('등록했어요 · 확인 대기 2대').waitFor();
+    logins = (await calls()).filter((c) => c.name === 'inv_login');
+    check(logins.length === 2 && logins[1].args.batchId === batchId, `다시 연 시트의 batchId가 달라요: ${JSON.stringify(logins)}`);
+    await clean(step);
+
+    step = '9. 번호 찾기';
+    await open('lookup');
+    await visible('inv-home');
+    await button('번호 찾기').click();
+    await visible('inv-lookup');
+    await button('찍기').click();
+    await page.locator('#lookup-results .unit').first().waitFor();
+    n = await names();
+    const i1 = n.indexOf('plugin:boxscan|scan_live');
+    const i2 = n.indexOf('plugin:boxscan|ack_result');
+    const i3 = n.indexOf('inv_lookup');
+    check(i1 !== -1 && i1 < i2 && i2 < i3, `부름 차례가 달라요: ${n}`);
+    const asked = (await calls()).find((c) => c.name === 'inv_lookup').args.inputs;
+    check(JSON.stringify(asked) === JSON.stringify(['0000007', 'TESTSN0007']), `찾은 번호가 달라요: ${asked}`);
+    await page.getByText(`${BAD}창동`).first().waitFor();
+    // 나간 번호 카드: 상태 줄에 나감 종류·날짜·확인 전, 기록 줄은 PC와 같은 글
+    const outCard = page.locator('#lookup-results .unit').filter({ hasText: '0000007' });
+    const outTitle = await outCard.locator('.title').textContent();
+    check(outTitle === '0000007 · 나감 · 판매 · 12-16 · 확인 전', `나간 번호 상태 줄: ${outTitle}`);
+    const outEvents = await outCard.locator('.events li').allTextContents();
+    check(outEvents.length === 2 && outEvents[0].endsWith('다산 김시험 · 창동 · 판매(개통)') && outEvents[1].endsWith('· 등록'), `나간 번호 기록 줄: ${JSON.stringify(outEvents)}`);
+    const pendTitle = await page.locator('#lookup-results .unit').filter({ hasText: 'TESTSN0007' }).locator('.title').textContent();
+    check(pendTitle === 'TESTSN0007 · 확인대기', `확인 대기 번호 상태 줄: ${pendTitle}`);
+    // [이 번호 처리] → 찍어서 처리 화면에 그 번호만
+    await outCard.getByRole('button', { name: '이 번호 처리', exact: true }).click();
+    await visible('inv-act');
+    const lkSets = (await calls()).filter((c) => c.name === 'inv_act_set');
+    const lkSet = lkSets[lkSets.length - 1];
+    check(lkSet && JSON.stringify(lkSet.args.draft.units) === JSON.stringify([{ brand: 'samsung', number: '0000007' }]), `이 번호 처리 번호: ${JSON.stringify(lkSet)}`);
+    const lkLook = (await calls()).filter((c) => c.name === 'inv_look').pop();
+    check(lkLook && JSON.stringify(lkLook.args.units) === JSON.stringify([{ brand: 'samsung', number: '0000007' }]), `이 번호 처리 알아보기: ${JSON.stringify(lkLook && lkLook.args)}`);
+    await page.locator('#act-rows').getByText('0000007', { exact: false }).first().waitFor();
+    await clean(step);
+
+    step = '9b. 최근 입고 · 보내기 대기';
+    await button('처음').click();
+    await button('최근 입고').click();
+    await visible('inv-recent');
+    await page.getByText(`반려 · ${BAD}사유`).waitFor();
+    await button('처음').click();
+    await page.getByRole('button', { name: /^보내기 대기/ }).click();
+    await visible('inv-outbox');
+    await page.getByText(`${BAD}막힌 번호가 있어요`).waitFor();
+    await button('막힌 번호 빼기').waitFor();
+    await page.getByText('로그인하면 보내요').waitFor();
+    await clean(step);
+
+    step = '9c. 보내는 중인 입고는 [고치기] 없음 · [버리기]는 서버에 갔을 수도 있다고 물어요';
+    const cards = page.locator('#outbox-list article.row-card');
+    const sendingCard = cards.filter({ hasText: '로그인하면 보내요' });
+    const fixingCard = cards.filter({ hasText: '고칠 것이 있어요' });
+    check((await sendingCard.getByRole('button', { name: '고치기', exact: true }).count()) === 0, '보내는 중인 입고에 [고치기]가 있어요');
+    check((await fixingCard.getByRole('button', { name: '고치기', exact: true }).count()) === 1, '거절된 입고에 [고치기]가 없어요');
+    const outConfirm = page.locator('#confirm-sheet');
+    const confirmText = () => page.locator('#confirm-text').textContent();
+    await sendingCard.getByRole('button', { name: '버리기', exact: true }).click();
+    await outConfirm.waitFor({ state: 'visible' });
+    for (const stepNo of ['1', '2']) {
+      check((await page.locator('#confirm-text').getAttribute('data-step')) === stepNo, `[버리기] ${stepNo}번째 확인이 아니에요`);
+      const t = await confirmText();
+      check(t.includes('서버에 이미 갔을 수도 있어요') && t.includes('이 폰에서만 지워져요') && t.includes('PC에서 확인해 주세요'), `보내는 중 [버리기] ${stepNo}번째 글: ${t}`);
+      await outConfirm.getByRole('button', { name: stepNo === '1' ? '확인' : '취소', exact: true }).click();
+      if (stepNo === '1') await page.locator('#confirm-text[data-step="2"]').waitFor();
+    }
+    await outConfirm.waitFor({ state: 'hidden' });
+    check((await count('inv_fix')) === 0, '취소했는데 버렸어요');
+    await fixingCard.getByRole('button', { name: '버리기', exact: true }).click();
+    await outConfirm.waitFor({ state: 'visible' });
+    check(!(await confirmText()).includes('서버에 이미 갔을 수도 있어요'), '거절된 입고의 [버리기]에 서버에 갔을 수도 있다는 글이 있어요');
+    await outConfirm.getByRole('button', { name: '취소', exact: true }).click();
+    await outConfirm.waitFor({ state: 'hidden' });
+    await clean(step);
+
+    step = '9d. "로그인하면 보내요" 줄의 [로그인]';
+    await sendingCard.getByRole('button', { name: '로그인', exact: true }).click();
+    await visible('inv-login');
+    // 로그인 화면은 뒤로 가기 기록을 두지 않아요: 폰 뒤로 가기로 앱을 나갈 수 있고, 기록을 걷는 사이 첫 화면으로 끌려가지 않아요(전체 점검 U4-6).
+    await page.waitForFunction(() => !history.state, null, { timeout: 3000 }).catch(() => {});
+    check(await page.evaluate(() => !history.state), `로그인 화면에 뒤로 가기 기록이 남았어요: ${JSON.stringify(await page.evaluate(() => history.state))}`);
+    await page.waitForTimeout(300);
+    check(await page.locator('#inv-login').isVisible(), '[로그인]을 눌렀는데 로그인 화면이 다른 화면으로 바뀌었어요');
+    await clean(step);
+
+    step = '10. 로그아웃';
+    await open('settings');
+    await visible('inv-home');
+    await button('설정').click();
+    await visible('inv-settings');
+    await button('로그아웃').click();
+    await page.getByText('아직 안 보낸 입고 2건이 있어요').waitFor();
+    const confirm = page.locator('#confirm-sheet');
+    // 화면 U4: 단추 글이 버릴 수를 말하고 빨강이에요.
+    const force = button('안 보낸 입고·판매·이동 2건을 버려요');
+    check((await force.getAttribute('class') || '').includes('danger'), '강제 로그아웃 단추가 빨강이 아니에요');
+    await force.click();
+    // 판매·이동도 같이 사라져요(2D 최종 검토 I5): 확인 글이 입고만 말하지 않아요.
+    await confirm.getByText('보내지 않은 입고·판매·이동을 모두 버리고 로그아웃해요').waitFor({ timeout: 3000 });
+    await confirm.getByRole('button', { name: '확인', exact: true }).click();
+    await confirm.locator('[data-step="2"]').waitFor();
+    await confirm.getByRole('button', { name: '취소', exact: true }).click();
+    await confirm.waitFor({ state: 'hidden' });
+    const twice = async () => (await calls()).filter((c) => c.name === 'inv_logout' && c.args.confirms === 2).length;
+    check((await twice()) === 0, '한 번만 확인했는데 로그아웃했어요');
+    // 같은 자리의 [확인]을 빠르게 두 번 눌러도(두 번 톡) 둘째 물음을 넘기지 않아요(전체 다시 점검 A3).
+    await force.click();
+    await confirm.locator('[data-step="1"]').waitFor();
+    await confirm.getByRole('button', { name: '확인', exact: true }).dblclick();
+    await confirm.locator('[data-step="2"]').waitFor();
+    await page.waitForTimeout(100);
+    check(await confirm.isVisible(), '[확인] 두 번 톡에 둘째 물음이 넘어갔어요');
+    check((await twice()) === 0, '[확인] 두 번 톡으로 로그아웃했어요');
+    await confirm.getByRole('button', { name: '취소', exact: true }).click();
+    await confirm.waitFor({ state: 'hidden' });
+    await force.click();
+    await confirm.getByRole('button', { name: '확인', exact: true }).click();
+    await confirm.locator('[data-step="2"]').waitFor();
+    await confirm.getByRole('button', { name: '확인', exact: true }).click();
+    await visible('inv-login');
+    check((await twice()) === 1, 'confirms:2 로그아웃이 한 번이 아니에요');
+    await clean(step);
+
+    step = '10b. 재고 쪽을 못 열면 까닭을 보이고 0단계는 돼요';
+    await open('off');
+    await visible('inv-login');
+    await page.getByText('재고 앱을 열지 못했어요. 폰 저장 공간을 비우고 앱을 다시 켜 주세요.', { exact: false }).waitFor({ timeout: 5000 });
+    check(await button('로그인').isDisabled(), '재고 쪽을 못 열었는데 [로그인]이 눌려요');
+    await button('그냥 찍기(0단계 시험)').click();
+    await visible('home');
+    await clean(step);
+
+    step = '20. 찍어서 처리';
+    await open('act');
+    await visible('inv-home');
+    await button('찍어서 처리').click();
+    await visible('inv-act');
+    const actRows = page.locator('#act-rows article.act-row');
+    await actRows.nth(10).waitFor();
+    n = await names();
+    const a1 = n.indexOf('inv_act_begin_scan');
+    const a2 = n.indexOf('plugin:boxscan|scan_live');
+    const a3 = n.indexOf('inv_act_attach');
+    const a4 = n.indexOf('inv_look');
+    check(a1 !== -1 && a1 < a2 && a2 < a3 && a3 < a4 && n.includes('plugin:boxscan|ack_result'), `찍기 부름 차례가 달라요: ${n}`);
+    const actTitles = await page.locator('#act-rows article.act-row .act-title').allTextContents();
+    const wantTitles = [
+      '우리 매장 재고 1대', `우리 매장으로 오는 중 1대(${BAD}왕십리에서)`, '우리 매장에서 보낸 박스 1대(→다산)', '고객분출 1대', '확인 대기 1대',
+      `다른 매장 재고·확인 대기 1대(${BAD}다산)`, '다른 곳으로 가는 박스 1대(→다산)', '다른 매장 고객분출 1대(다산)', '이미 나간 폰 1대', '반품으로 나간 폰 1대', '등록 안 됨 1대',
+    ];
+    check(JSON.stringify(actTitles) === JSON.stringify(wantTitles), `줄 제목이 달라요: ${JSON.stringify(actTitles)}`);
+    check((await page.locator('#act-head').textContent()) === '창동에서 처리해요', `머리 글: ${await page.locator('#act-head').textContent()}`);
+    await page.getByText(`${BAD}다산이나 개통실에 알려 주세요`).waitFor();
+    const stockRow = page.locator('#act-rows article.act-row[data-group="stock_here"]');
+    // 3대까지는 번호가 펼쳐져 있어요(펫네임의 나쁜 글은 글자 그대로). 제목 옆 [번호 ▴]로 접고 펴요
+    await stockRow.getByText(`0000001 · ${BAD}갤럭시 A17 그레이 128GB · SKT`).waitFor();
+    const actToggle = stockRow.locator('button.act-toggle');
+    check((await actToggle.getAttribute('aria-expanded')) === 'true', '1대 줄의 번호가 접혀 있어요');
+    await actToggle.click();
+    check(await stockRow.locator('.act-units').isHidden(), '[번호]를 눌러도 안 접혀요');
+    check((await actToggle.textContent()) === '번호 ▾', `접은 [번호] 글: ${await actToggle.textContent()}`);
+    await actToggle.click();
+    check(await stockRow.locator('.act-units').isVisible(), '[번호]를 다시 눌러도 안 펴져요');
+    // [다른 매장으로 보내기]: 받을 곳 목록에 일하는 곳(창동)이 없어요
+    await stockRow.getByRole('button', { name: '다른 매장으로 보내기', exact: true }).click();
+    const toPlaces = await stockRow.locator('select option').allTextContents();
+    check(!toPlaces.includes('창동') && toPlaces.includes('본점'), `받을 곳 목록: ${toPlaces}`);
+    await stockRow.getByRole('button', { name: '취소', exact: true }).click();
+    await stockRow.getByRole('button', { name: '판매(개통)', exact: true }).click();
+    const actConfirm = page.locator('#confirm-sheet');
+    await actConfirm.waitFor({ state: 'visible' });
+    check((await page.locator('#confirm-text').textContent()) === '판매(개통) 1대를 처리할까요?', `확인 글: ${await page.locator('#confirm-text').textContent()}`);
+    await actConfirm.getByRole('button', { name: '확인', exact: true }).click();
+    await stockRow.getByText('판매(개통) 1대 했어요').waitFor();
+    let acts = (await calls()).filter((c) => c.name === 'inv_act');
+    check(acts.length === 1 && acts[0].args.req.kind === 'sell' && acts[0].args.req.units[0].number === '0000001' && acts[0].args.req.units[0].name === 'SM-A175N 그레이',
+      `판매 일이 달라요: ${JSON.stringify(acts)}`);
+    const newIds = await page.evaluate(() => window.__fakeState.ids);
+    check(acts[0].args.req.action_id === newIds[0], `일 번호가 inv_new_id 값이 아니에요: ${acts[0].args.req.action_id}`);
+    // '오는 중' 줄: [받기]가 줄 너비 파란 단추, [판매(개통)]은 그 아래 작은 단추. 판매 확인 글에 모델과 '받기가 아니라 판매예요'
+    const inRow = page.locator('#act-rows article.act-row[data-group="incoming_here"]');
+    const inRecv = inRow.getByRole('button', { name: '받기', exact: true });
+    const inSell = inRow.getByRole('button', { name: '판매(개통)', exact: true });
+    const [rb, sb, bb] = [await inRecv.boundingBox(), await inSell.boundingBox(), await inRow.locator('.act-buttons').boundingBox()];
+    check(await inRecv.evaluate((e) => e.classList.contains('primary')), '[받기]가 파란 단추가 아니에요');
+    check(rb.width >= bb.width - 2 && sb.y >= rb.y + rb.height - 1 && sb.height < rb.height, `오는 중 줄 단추 모양: ${JSON.stringify([rb, sb, bb])}`);
+    await inSell.click();
+    await actConfirm.waitFor({ state: 'visible' });
+    check((await page.locator('#confirm-text').textContent()) === `판매(개통) 1대를 처리할까요?\n${BAD}갤럭시 A17 그레이 128GB 1 · 받기가 아니라 판매예요`,
+      `오는 중 판매 확인 글: ${await page.locator('#confirm-text').textContent()}`);
+    await actConfirm.getByRole('button', { name: '취소', exact: true }).click();
+    check((await calls()).filter((c) => c.name === 'inv_act').length === 1, '판매 확인을 취소했는데 일을 보냈어요');
+    // ⚠ [우리 매장으로 옮기기]는 사유를 물어요
+    const elseRow = page.locator('#act-rows article.act-row[data-group="elsewhere"]');
+    await elseRow.getByRole('button', { name: '우리 매장으로 옮기기', exact: true }).click();
+    // 사유 칸 위 자주 쓰는 사유 단추: 누르면 칸을 채우고, 고칠 수 있어요
+    const reasonChips = await elseRow.locator('.chips button.chip').allTextContents();
+    check(JSON.stringify(reasonChips) === JSON.stringify(['다른 매장 재고를 가져왔어요', '매장끼리 옮겼어요']), `사유 단추: ${reasonChips}`);
+    await elseRow.getByRole('button', { name: '매장끼리 옮겼어요', exact: true }).click();
+    check((await elseRow.getByLabel('사유', { exact: true }).inputValue()) === '매장끼리 옮겼어요', '사유 단추가 칸을 채우지 않아요');
+    await elseRow.getByLabel('사유', { exact: true }).fill('손님이 이 매장에서 삼');
+    await elseRow.getByRole('button', { name: '처리하기', exact: true }).click();
+    await actConfirm.waitFor({ state: 'visible' });
+    check((await page.locator('#confirm-text').textContent()) === '우리 매장으로 옮기기 1대를 처리할까요?', `옮기기 확인 글: ${await page.locator('#confirm-text').textContent()}`);
+    await actConfirm.getByRole('button', { name: '확인', exact: true }).click();
+    await elseRow.getByText('우리 매장으로 옮기기 1대 했어요').waitFor();
+    acts = (await calls()).filter((c) => c.name === 'inv_act');
+    check(acts.length === 2 && acts[1].args.req.kind === 'take_over' && acts[1].args.req.reason === '손님이 이 매장에서 삼', `옮기기 일이 달라요: ${JSON.stringify(acts[1])}`);
+    // 판 번호(0000001)는 초안에서 빠져요: 다른 번호를 빼고 다시 볼 때 그 번호를 다시 묻지 않아요('⚠ 철회 재입고'로 다시 뜨지 않게)
+    const looksBefore = (await calls()).filter((c) => c.name === 'inv_look').length;
+    await inRow.locator('.act-units').getByRole('button', { name: '빼기', exact: true }).click();
+    await page.waitForFunction((k) => window.__calls.filter((c) => c.name === 'inv_look').length > k, looksBefore);
+    const actSetAfter = (await calls()).filter((c) => c.name === 'inv_act_set').pop();
+    const lookAfter = (await calls()).filter((c) => c.name === 'inv_look').pop();
+    check(JSON.stringify(actSetAfter.args.draft.units.map((u) => u.number)) === '["TESTSN0001"]', `처리 뒤 초안: ${JSON.stringify(actSetAfter.args.draft)}`);
+    check(JSON.stringify(lookAfter.args.units.map((u) => u.number)) === '["TESTSN0001"]', `처리 뒤 다시 본 번호: ${JSON.stringify(lookAfter.args.units)}`);
+    check((await page.locator('#btn-act-more').textContent()) === '더 찍기', `남은 번호가 있는데 주 단추: ${await page.locator('#btn-act-more').textContent()}`);
+    // 늦게 온 예전 알아보기 답이 그 뒤의 화면을 덮지 않아요(전체 다시 점검 A2): 첫 알아보기는 1.5초 늦게 11줄,
+    // 그다음 알아보기는 바로 1줄로 답해요. 1줄이 그려진 뒤 늦은 11줄이 와도 1줄 그대로여야 해요.
+    await page.evaluate(() => {
+      const real = window.__fake.inv_look;
+      let n = 0;
+      window.__fake.inv_look = (a) => {
+        n += 1;
+        if (n === 1) return new Promise((ok) => setTimeout(() => ok(real(a)), 1500));
+        const v = real(a);
+        return { ...v, rows: v.rows.slice(0, 1) };
+      };
+    });
+    const looksSlow = (await calls()).filter((c) => c.name === 'inv_look').length;
+    const dropLine = (number) => page.locator('#act-rows .act-units li').filter({ hasText: number }).first()
+      .getByRole('button', { name: '빼기', exact: true });
+    await dropLine('0000002').click();
+    await page.waitForFunction((k) => window.__calls.filter((c) => c.name === 'inv_look').length > k, looksSlow);
+    await dropLine('0000003').click();
+    await page.waitForFunction(() => document.querySelectorAll('#act-rows article.act-row').length === 1);
+    await page.waitForTimeout(2000);
+    check((await page.locator('#act-rows article.act-row').count()) === 1, '늦게 온 예전 알아보기 답이 새 화면을 덮었어요');
+    check((await page.locator('#act-msg').textContent()) === '', `늦은 답 뒤 알림 글: ${await page.locator('#act-msg').textContent()}`);
+    await clean(step);
+    // 보내기 뒤 [카톡으로 보내기](설계 4-4): 받은 보내기만 단추가 나와요
+    const sendTo = async (sending) => {
+      await open('act');
+      await visible('inv-home');
+      if (sending) await page.evaluate(() => { window.__fakeState.actSending = true; });
+      await button('찍어서 처리').click();
+      await actRows.nth(10).waitFor();
+      const row = page.locator('#act-rows article.act-row[data-group="stock_here"]');
+      await row.getByRole('button', { name: '다른 매장으로 보내기', exact: true }).click();
+      await row.locator('select').selectOption({ label: '본점' });
+      await row.getByRole('button', { name: '보내기', exact: true }).click();
+      await actConfirm.waitFor({ state: 'visible' });
+      check((await page.locator('#confirm-text').textContent()) === `다른 매장으로 보내기 1대를 처리할까요?\n${BAD}갤럭시 A17 그레이 128GB 1 → 본점`,
+        `보내기 확인 글: ${await page.locator('#confirm-text').textContent()}`);
+      await actConfirm.getByRole('button', { name: '확인', exact: true }).click();
+      return row;
+    };
+    let sendRow = await sendTo(false);
+    await sendRow.getByText('다른 매장으로 보내기 1대 했어요').waitFor();
+    await sendRow.getByRole('button', { name: '카톡으로 보내기', exact: true }).click();
+    await sendRow.getByText('보낼 곳을 골라 주세요. 글은 복사도 해 뒀어요').waitFor();
+    const sendAct = (await calls()).find((c) => c.name === 'inv_act');
+    check(sendAct && sendAct.args.req.kind === 'send' && sendAct.args.req.to_place_id === 1, `보내기 일이 달라요: ${JSON.stringify(sendAct)}`);
+    const moveKakao = (await calls()).filter((c) => c.name === 'inv_kakao_move');
+    check(moveKakao.length === 1 && moveKakao[0].args.actionId === sendAct.args.req.action_id, `inv_kakao_move 부름: ${JSON.stringify(moveKakao)}`);
+    const shares = (await calls()).filter((c) => c.name === 'plugin:boxscan|share');
+    check(shares.length === 1 && String(shares[0].args.text).startsWith('[이동]') && shares[0].args.copy === true, `이동 카톡 글: ${JSON.stringify(shares)}`);
+    await clean(step);
+    // 보내는 중이면 단추 없이 직접 알리라는 글
+    sendRow = await sendTo(true);
+    await sendRow.getByText('보내기 대기에 넣었어요(연결되면 보내요). 카톡은 받는 매장에 직접 알려 주세요').waitFor();
+    check((await sendRow.getByRole('button', { name: '카톡으로 보내기', exact: true }).count()) === 0, '보내는 중인데 [카톡으로 보내기]가 있어요');
+    await clean(step);
+
+    step = '21. 못 닿으면 판매만';
+    await open('act-offline');
+    await visible('inv-home');
+    await button('찍어서 처리').click();
+    await visible('inv-act');
+    await page.locator('#act-rows article.act-row').first().waitFor();
+    check((await page.locator('#act-head').textContent()) === '서버에 못 닿았어요. 판매(개통)만 할 수 있어요', `못 닿을 때 머리 글: ${await page.locator('#act-head').textContent()}`);
+    const offButtons = await page.locator('#act-rows button.act-do').allTextContents();
+    check(JSON.stringify(offButtons) === JSON.stringify(['판매(개통)']), `못 닿을 때 단추: ${offButtons}`);
+    check(await page.locator('#btn-act-place').isHidden(), '못 닿았는데 [매장이 달라요]가 보여요');
+    // [다시 알아보기]: 같은 번호로 다시 물어보고 줄을 다시 그려요
+    const looks0 = (await calls()).filter((c) => c.name === 'inv_look');
+    await button('다시 알아보기').click();
+    await page.waitForFunction((k) => window.__calls.filter((c) => c.name === 'inv_look').length > k, looks0.length);
+    await page.locator('#act-rows article.act-row').first().waitFor();
+    const looks1 = (await calls()).filter((c) => c.name === 'inv_look');
+    check(JSON.stringify(looks1.pop().args.units) === JSON.stringify(looks0.pop().args.units), '[다시 알아보기]가 다른 번호로 물어봐요');
+    await page.locator('#act-rows button.act-do').click();
+    await page.locator('#confirm-text').waitFor({ state: 'visible' });
+    check((await page.locator('#confirm-text').textContent()) === '판매(개통) 2대를 처리할까요?', `못 닿을 때 확인 글: ${await page.locator('#confirm-text').textContent()}`);
+    await page.locator('#confirm-sheet').getByRole('button', { name: '확인', exact: true }).click();
+    await page.getByText('보내기 대기에 넣었어요(연결되면 보내요)').waitFor();
+    // 줄을 다 처리하면 초안이 비고 주 단추가 [다음 손님 찍기]: 누르면 새 초안으로 바로 찍어요
+    check((await page.locator('#btn-act-more').textContent()) === '다음 손님 찍기', `다 처리한 뒤 주 단추: ${await page.locator('#btn-act-more').textContent()}`);
+    check(await page.locator('#btn-act-relook').isHidden(), '초안이 비었는데 [다시 알아보기]가 보여요');
+    check((await page.evaluate(() => window.__fakeState.act.units.length)) === 0, '다 처리했는데 초안에 번호가 남았어요');
+    const scans0 = (await names()).filter((x) => x === 'plugin:boxscan|scan_live').length;
+    await page.locator('#btn-act-more').click();
+    await page.waitForFunction(() => document.getElementById('btn-act-more').textContent === '더 찍기');
+    check((await names()).filter((x) => x === 'plugin:boxscan|scan_live').length === scans0 + 1, '[다음 손님 찍기]가 찍지 않았어요');
+    check((await page.locator('#act-rows button.act-do').textContent()) === '판매(개통)' && (await page.locator('#act-rows .act-result').textContent()) === '',
+      '[다음 손님 찍기] 뒤 줄이 새로 그려지지 않았어요');
+    await clean(step);
+
+    step = '22. 공용 폰';
+    await open('act-shared');
+    await visible('inv-home');
+    await button('찍어서 처리').click();
+    await visible('inv-act');
+    await page.getByText('공용 폰이에요. 줄마다 [이름 넣고 처리]를 눌러 주세요').waitFor();
+    await page.locator('#act-rows article.act-row').nth(10).waitFor();
+    check((await page.locator('#act-rows button.act-do').count()) === 0, '공용 폰의 기기 열쇠 줄에 처리 단추가 있어요');
+    const namedBtns = page.locator('#act-rows').getByRole('button', { name: '이름 넣고 처리', exact: true });
+    check((await namedBtns.count()) === 8, `[이름 넣고 처리]가 ${await namedBtns.count()}개예요(단추 없는 세 줄 빼고 8개)`);
+    await page.locator('#act-rows article.act-row[data-group="stock_here"]').getByRole('button', { name: '이름 넣고 처리', exact: true }).click();
+    const actSheet = page.locator('#person-sheet');
+    await actSheet.waitFor({ state: 'visible' });
+    check((await actSheet.locator('.sheet-text').textContent()) === '이 일을 처리할 사람의 이름과 비밀번호를 넣어 주세요', `이름표 글: ${await actSheet.locator('.sheet-text').textContent()}`);
+    await actSheet.getByLabel('이름', { exact: true }).fill('김시험');
+    await actSheet.getByLabel('비밀번호', { exact: true }).fill('0420');
+    await actSheet.getByRole('button', { name: '확인', exact: true }).click();
+    const sharedStock = page.locator('#act-rows article.act-row[data-group="stock_here"]');
+    await sharedStock.getByRole('button', { name: '판매(개통)', exact: true }).waitFor();
+    const sharedId = (await page.evaluate(() => window.__fakeState.ids))[0];
+    const sharedCalls = await calls();
+    const sharedLogin = sharedCalls.filter((c) => c.name === 'inv_login').pop();
+    const sharedLook = sharedCalls.filter((c) => c.name === 'inv_look').pop();
+    check(sharedLogin.args.batchId === sharedId, `이름표의 batchId가 inv_new_id 값이 아니에요: ${JSON.stringify(sharedLogin.args.batchId)}`);
+    check(sharedLook.args.actionId === sharedId && JSON.stringify(sharedLook.args.units.map((u) => u.number)) === '["0000001"]', `다시 본 look이 달라요: ${JSON.stringify(sharedLook.args)}`);
+    // 그 열쇠의 줄에서 누르면 같은 일 번호로 보내요
+    await sharedStock.getByRole('button', { name: '판매(개통)', exact: true }).click();
+    await page.locator('#confirm-sheet').getByRole('button', { name: '확인', exact: true }).click();
+    await sharedStock.getByText('판매(개통) 1대 했어요').waitFor();
+    const sharedAct = (await calls()).filter((c) => c.name === 'inv_act').pop();
+    check(sharedAct.args.req.action_id === sharedId, `공용 폰 일 번호가 달라요: ${sharedAct.args.req.action_id}`);
+    check((await page.evaluate(() => window.__fakeState.ids)).length === 1, '공용 폰에서 일 번호를 또 받았어요');
+    await clean(step);
+
+    step = '23. 찍다가 꺼짐';
+    await open('act-resume');
+    await visible('inv-act');
+    await page.locator('#act-rows article.act-row').first().waitFor();
+    n = await names();
+    check(n.includes('inv_act_attach') && !n.includes('inv_draft_attach'), `되살린 찍기가 다른 초안에 붙었어요: ${n}`);
+    check(n.includes('plugin:boxscan|ack_result'), '붙인 찍기 결과를 받았다고 알리지 않았어요');
+    check(await page.locator('#result').isHidden(), '0단계 결과 화면이 떴어요');
+    await clean(step);
+
+    step = '24. 보내기 대기의 일 줄';
+    await open('outbox-actions');
+    await visible('inv-home');
+    await page.getByRole('button', { name: /^보내기 대기/ }).click();
+    await visible('inv-outbox');
+    await page.getByText('늦게 도착해서 다시 보내는 중이에요').waitFor();
+    await page.getByText('앞의 일이 끝나면 보내요').waitFor();
+    await page.getByText(`보내기 1대 → ${BAD}다산`).waitFor();
+    const actCards = page.locator('#outbox-list article.row-card');
+    // 화면 U4: 줄 시각은 그 일을 한 때(at), 둘째 줄은 모델.
+    const saleCard = actCards.filter({ hasText: '판매(개통) 1대' });
+    check((await saleCard.locator('.row-when').textContent()) === '12/16 14:30 · 김시험', `판매 줄 시각: ${await saleCard.locator('.row-when').textContent()}`);
+    check((await saleCard.locator('.row-models').textContent()) === '갤럭시 A17 블랙 1', `판매 줄 모델: ${await saleCard.locator('.row-models').textContent()}`);
+    const passedCard = actCards.filter({ hasText: '개통실로 넘겼어요' });
+    check((await passedCard.count()) === 1 && (await passedCard.getAttribute('class')).includes('passed'), '넘긴 일이 회색 줄로 없어요');
+    check((await passedCard.getByRole('button').count()) === 0, '넘긴 일에 단추가 있어요');
+    const lateCard = actCards.filter({ hasText: '판매(개통) 2대' });
+    await lateCard.getByRole('button', { name: '안 되는 번호 빼고 다시 보내기', exact: true }).waitFor();
+    await lateCard.getByText(`0000001 · ${BAD}12/3 판매`).waitFor();
+    await lateCard.getByRole('button', { name: '버리기', exact: true }).click();
+    const lateConfirm = page.locator('#confirm-sheet');
+    await lateConfirm.waitFor({ state: 'visible' });
+    check(!(await page.locator('#confirm-text').textContent()).includes('개통실에도 이 기록이 남아 있어요'), '첫 물음에 개통실 기록 글이 있어요');
+    await lateConfirm.getByRole('button', { name: '확인', exact: true }).click();
+    await page.locator('#confirm-text[data-step="2"]').waitFor();
+    check((await page.locator('#confirm-text').textContent()).includes('개통실에도 이 기록이 남아 있어요'), `늦은 판매 [버리기] 둘째 물음: ${await page.locator('#confirm-text').textContent()}`);
+    await lateConfirm.getByRole('button', { name: '취소', exact: true }).click();
+    await lateConfirm.waitFor({ state: 'hidden' });
+    check((await count('inv_fix')) === 0, '취소했는데 버렸어요');
+    await clean(step);
+
+    step = '25. 받을 이동';
+    await open('moves');
+    await visible('inv-home');
+    await button('받을 이동 1건').click();
+    await visible('inv-moves');
+    await page.getByText(`이동중 · ${BAD}다산 이시험 · 12/4 14:05`).waitFor();
+    const moveCard = page.locator('#moves-list article.move-row').first();
+    check((await moveCard.locator('.act-title').textContent()) === `${BAD}다산 → 창동 · 2대 · 0일째 · 이동`, `이동 제목: ${await moveCard.locator('.act-title').textContent()}`);
+    await moveCard.locator('.act-title').click();
+    await moveCard.getByText(`0000001 · ${BAD}갤럭시 A17 · 아직`).waitFor();
+    await moveCard.getByRole('button', { name: '찍어서 받기', exact: true }).click();
+    await visible('inv-act');
+    await page.locator('#act-rows article.act-row').first().waitFor();
+    n = await names();
+    check(n.includes('inv_act_begin_scan') && n.indexOf('inv_incoming') < n.indexOf('inv_act_begin_scan'), `[찍어서 받기]가 찍기를 열지 않았어요: ${n}`);
+    // 그 이동 번호로 맞춰 봐요: 2대 중 1대만 찍었어요(찍기는 0000001과 이동에 없는 아이폰)
+    const moveSet = (await calls()).find((c) => c.name === 'inv_act_set');
+    check(moveSet && moveSet.args.draft.expect && moveSet.args.draft.expect.move_id === '00000000-0000-4000-8000-0000000000b1' && moveSet.args.draft.units.length === 0,
+      `[찍어서 받기]가 그 이동을 기억하지 않았어요: ${JSON.stringify(moveSet && moveSet.args)}`);
+    const expectText = () => page.locator('#act-expect').textContent();
+    check((await expectText()) === '이 이동 2대 중 찍음 1 · 안 찍힘 1', `이동 맞춰 보기 글: ${await expectText()}`);
+    check(JSON.stringify(await page.locator('#act-expect-missing li').allTextContents()) === JSON.stringify(['0000002 · 모델 모름 · 아직']),
+      `안 찍힌 번호: ${await page.locator('#act-expect-missing li').allTextContents()}`);
+    // [받기] 뒤에는 받음·남음
+    const moveIn = page.locator('#act-rows article.act-row[data-group="incoming_here"]');
+    await moveIn.getByRole('button', { name: '받기', exact: true }).click();
+    await page.locator('#confirm-sheet').getByRole('button', { name: '확인', exact: true }).click();
+    await moveIn.getByText('받기 1대 했어요').waitFor();
+    check((await expectText()) === '이 이동 2대 중 받음 1 · 남음 1', `받은 뒤 글: ${await expectText()}`);
+    check(JSON.stringify(await page.locator('#act-expect-missing li').allTextContents()) === JSON.stringify([`0000001 · ${BAD}갤럭시 A17 · 아직`]),
+      `받은 뒤 남은 번호: ${await page.locator('#act-expect-missing li').allTextContents()}`);
+    await clean(step);
+    // 다른 폰이 먼저 받은 번호는 '안 찍힘'이 아니라 처리 결과의 막힘 줄로 보여요
+    await open('move-taken');
+    await visible('inv-home');
+    await button('받을 이동 1건').click();
+    await page.locator('#moves-list article.move-row').first().getByRole('button', { name: '찍어서 받기', exact: true }).click();
+    await visible('inv-act');
+    const takenIn = page.locator('#act-rows article.act-row[data-group="incoming_here"]');
+    await takenIn.getByRole('button', { name: '받기', exact: true }).click();
+    await page.locator('#confirm-sheet').getByRole('button', { name: '확인', exact: true }).click();
+    await takenIn.getByText('0000002 · 다른 폰이 먼저 받았어요').waitFor();
+    check((await takenIn.locator('.act-result .error').textContent()) === '이미 받은 폰이 있어요', `막힘 글: ${await takenIn.locator('.act-result .error').textContent()}`);
+    // 막힌 일은 [보내기 대기]에 남아 있다고 결과 칸에 한 줄(줄을 다시 그려도 잊지 않게, 전체 점검 U4-9).
+    check((await takenIn.locator('.act-result').textContent()).includes('이 일은 보내지 못한 채 [보내기 대기]에 남아 있어요. 거기서 고치거나 버려 주세요'),
+      `막힘 결과에 보내기 대기 줄이 없어요: ${await takenIn.locator('.act-result').textContent()}`);
+    check(!(await page.locator('#act-expect-missing li').allTextContents()).some((t) => t.startsWith('0000002')), '먼저 받힌 번호가 안 찍힘에 남았어요');
+    // 서버가 막은 받기는 받음이 아니라 보내기 대기예요(마지막 점검): '받음 1 · 남음 1'이 아니에요.
+    check((await expectText()) === '이 이동 2대 중 받음 0 · 보내기 대기 1 · 남음 1', `막힌 받기 뒤 글: ${await expectText()}`);
+    await clean(step);
+    // 나눠 받기(전체 점검 U4-4): 찍은 것을 다 받았는데 그 이동에 남은 폰이 있으면 [남은 폰 찍기], 새 초안도 그 이동을 이어 맞춰 봐요.
+    await open('moves');
+    await visible('inv-home');
+    await page.evaluate(() => { window.__fakeState.nextScan = [{ number: '0000002' }]; });
+    await button('받을 이동 1건').click();
+    await page.locator('#moves-list article.move-row').first().getByRole('button', { name: '찍어서 받기', exact: true }).click();
+    await visible('inv-act');
+    const partIn = page.locator('#act-rows article.act-row[data-group="incoming_here"]');
+    await partIn.getByRole('button', { name: '받기', exact: true }).click();
+    await page.locator('#confirm-sheet').getByRole('button', { name: '확인', exact: true }).click();
+    await partIn.getByText('받기 1대 했어요').waitFor();
+    check((await expectText()) === '이 이동 2대 중 받음 1 · 남음 1', `나눠 받은 뒤 글: ${await expectText()}`);
+    check((await page.locator('#btn-act-more').textContent()) === '남은 폰 찍기', `그 이동에 남은 폰이 있는데 주 단추: ${await page.locator('#btn-act-more').textContent()}`);
+    await page.evaluate(() => { window.__fakeState.nextScan = [{ number: '0000001' }]; });
+    await page.locator('#btn-act-more').click();
+    await page.waitForFunction(() => document.getElementById('btn-act-more').textContent === '더 찍기');
+    const partSet = (await calls()).filter((c) => c.name === 'inv_act_set').pop();
+    check(partSet && partSet.args.draft.expect && partSet.args.draft.expect.move_id === '00000000-0000-4000-8000-0000000000b1' && partSet.args.draft.units.length === 0,
+      `[남은 폰 찍기]의 새 초안이 그 이동을 잊었어요: ${JSON.stringify(partSet && partSet.args.draft)}`);
+    check(await page.locator('#act-expect-box').isVisible() && (await expectText()) === '이 이동 2대 중 받음 1 · 남음 1', `남은 폰을 찍은 뒤 글: ${await expectText()}`);
+    await clean(step);
+
+    step = '26. 모델 찾기';
+    await open('home');
+    await visible('inv-home');
+    await button('모델 찾기').click();
+    await visible('inv-stock');
+    await page.locator('#stock-q').fill('7');
+    await button('찾기').click();
+    await page.getByText('두 글자에서 40글자까지 넣어 주세요').waitFor();
+    await page.locator('#stock-q').fill('17');
+    await page.locator('#stock-q').press('Enter');
+    await page.getByText(`${BAD}아이폰 17 블랙 256GB`).waitFor();
+    check(await page.locator('#stock-msg').isHidden(), '찾은 뒤에도 글자 수 글이 남았어요');
+    const stockLines = await page.locator('#stock-list article.stock-row').allTextContents();
+    check(stockLines.length === 2 && stockLines[0].includes('창동 3(+1) · 다산 1') && stockLines[0].includes('고객분출 1'), `모델 찾기 줄: ${JSON.stringify(stockLines)}`);
+    await page.getByText('50줄까지만 보여요. 더 자세히 넣어 주세요').waitFor();
+    const stockQs = (await calls()).filter((c) => c.name === 'inv_stock').map((c) => c.args.q);
+    check(JSON.stringify(stockQs) === '["7","17"]', `찾은 글: ${stockQs}`);
+    await clean(step);
+
+    step = '27. 재고조사';
+    await open('home');
+    await visible('inv-home');
+    const homeIds = await page.locator('#inv-home button').evaluateAll((bs) => bs.map((b) => b.id));
+    const at = (id) => homeIds.indexOf(id);
+    check(at('btn-moves') !== -1 && at('btn-moves') < at('btn-stocktake') && at('btn-stocktake') < at('btn-stock'), `첫 화면 단추 차례: ${homeIds}`);
+    await button('재고조사').click();
+    await visible('inv-stocktake');
+    check((await page.locator('#stocktake-place').inputValue()) === '3', '위치 기본이 근무 매장(창동)이 아니에요');
+    check((await page.locator('#stocktake-supplier').inputValue()) === '', '거래처 기본이 전체가 아니에요');
+    await page.locator('#inv-stocktake').getByRole('button', { name: '찍기', exact: true }).click();
+    await page.getByText('찍은 수 2').waitFor();
+    n = await names();
+    const s1 = n.indexOf('inv_stocktake_new');
+    const s2 = n.indexOf('inv_stocktake_begin_scan');
+    const s3 = n.indexOf('plugin:boxscan|scan_live');
+    const s4 = n.indexOf('inv_stocktake_attach');
+    check(s1 !== -1 && s1 < s2 && s2 < s3 && s3 < s4 && n.includes('plugin:boxscan|ack_result'), `조사 찍기 부름 차례: ${n}`);
+    const stNew = (await calls()).find((c) => c.name === 'inv_stocktake_new');
+    check(stNew.args.placeId === 3 && stNew.args.supplierId === null, `조사 만들기: ${JSON.stringify(stNew.args)}`);
+    check(await page.locator('#inv-stocktake').getByRole('button', { name: '더 찍기', exact: true }).isVisible(), '찍은 뒤에 [더 찍기]가 없어요');
+    check(await page.locator('#stocktake-place').isDisabled(), '조사 중에 위치를 바꿀 수 있어요');
+    const roundText = () => page.locator('#stocktake-round').textContent();
+    check((await roundText()) === '새로 2 · 이미 찍음 0', `첫 찍기 수: ${await roundText()}`);
+    // 두 번째 찍기(겹치는 번호 하나 + 새 번호 하나): 이번 찍기의 새로·이미 찍음, 모델별 목록
+    await page.evaluate(() => {
+      window.__fakeState.nextScan = [
+        { number: '0000001', label: { model: '갤럭시 A17', colour: '블랙', capacity: '128GB', key: 'SM-A175NZKA' } },
+        { brand: '아이폰', number: 'TESTSN0005', source: '직접', raw: null, format: null, code: null },
+      ];
+    });
+    await page.locator('#inv-stocktake').getByRole('button', { name: '더 찍기', exact: true }).click();
+    await page.getByText('찍은 수 3').waitFor();
+    check((await roundText()) === '새로 1 · 이미 찍음 1', `두 번째 찍기 수: ${await roundText()}`);
+    const stModels = async () => page.locator('#stocktake-list .stocktake-model').evaluateAll((as) => as.map((a) => [
+      a.querySelector('.title').textContent, [...a.querySelectorAll('li .num')].map((x) => x.textContent)]));
+    check(JSON.stringify(await stModels()) === JSON.stringify([['갤럭시 A17 블랙 128GB 1', ['0000001']], ['모델 모름 2', ['TESTSN0001', 'TESTSN0005']]]),
+      `모델별 목록: ${JSON.stringify(await stModels())}`);
+    await shot('stocktake');
+    // [빼기]로 한 대를 빼면 수가 줄어요
+    await page.locator('#stocktake-list li').filter({ hasText: 'TESTSN0005' }).getByRole('button', { name: '빼기', exact: true }).click();
+    await page.getByText('찍은 수 2').waitFor();
+    const stRemove = (await calls()).filter((c) => c.name === 'inv_stocktake_remove');
+    check(stRemove.length === 1 && stRemove[0].args.brand === 'apple' && stRemove[0].args.number === 'TESTSN0005', `[빼기] 부름: ${JSON.stringify(stRemove)}`);
+    check(JSON.stringify(await stModels()) === JSON.stringify([['갤럭시 A17 블랙 128GB 1', ['0000001']], ['모델 모름 1', ['TESTSN0001']]]),
+      `뺀 뒤 모델별 목록: ${JSON.stringify(await stModels())}`);
+    await button('끝내기').click();
+    const stConfirm = page.locator('#confirm-sheet');
+    await stConfirm.waitFor({ state: 'visible' });
+    check((await page.locator('#confirm-text').textContent()) === '찍은 2대로 재고조사를 끝낼까요?', `끝내기 확인 글: ${await page.locator('#confirm-text').textContent()}`);
+    await stConfirm.getByRole('button', { name: '확인', exact: true }).click();
+    await page.getByText('기록 190대 중 찍힘 183 · 없는 것 7 · 남는 것 2').waitFor();
+    await page.getByText(`${BAD}창동 재고조사 · 12/4 14:05`).waitFor();
+    await page.getByText('확인 대기 찍힘 4 · 안 찍힘 1').waitFor();
+    await page.getByText('조사 중에 바뀐 폰 1대(찍기를 시작한 뒤 판매·이동됨)').waitFor();
+    await page.getByText(`0000009 · ${BAD}갤럭시 A17 그레이 128GB · 재고 · 입고 12/1`).waitFor();
+    await page.getByText('고객분출은 매장에 없어도 돼요').waitFor();
+    check((await page.locator('#stocktake-result article.stocktake-group').count()) === 3, '결과 묶음 수가 달라요');
+    check(await page.locator('#stocktake-count').isHidden(), '끝낸 뒤에도 찍은 수가 보여요');
+    check((await page.locator('#stocktake-list .stocktake-model').count()) === 0 && await page.locator('#stocktake-round').isHidden(), '끝낸 뒤에도 찍은 목록이 보여요');
+    // 없는 것은 모델 순(모델 모름은 맨 뒤)
+    const missLines = await page.locator('#stocktake-result article.stocktake-group[data-kind="missing"] li').allTextContents();
+    check(JSON.stringify(missLines) === JSON.stringify([`0000009 · ${BAD}갤럭시 A17 그레이 128GB · 재고 · 입고 12/1`, '0000008 · 모델 모름 · 재고']), `없는 것 차례: ${JSON.stringify(missLines)}`);
+    // [없는 것 다시 찾기]: 한 대 찍기 → 그 줄 '찾음', 나머지 '아직'. [찾은 것 알리기] → '알렸어요'
+    await page.evaluate(() => { window.__fakeState.nextScan = [{ number: '0000009' }]; });
+    await button('없는 것 다시 찾기').click();
+    const refindRow = (state) => page.locator(`#refind-list li[data-state="${state}"]`);
+    await refindRow('found').first().waitFor();
+    n = await names();
+    const r1 = n.lastIndexOf('inv_stocktake_refind_begin');
+    check(r1 !== -1 && r1 < n.lastIndexOf('plugin:boxscan|scan_live') && n.lastIndexOf('plugin:boxscan|scan_live') < n.lastIndexOf('inv_stocktake_refind_attach'), `다시 찾기 부름 차례: ${n}`);
+    check((await refindRow('found').count()) === 1 && (await refindRow('found').textContent()).includes('0000009') && (await refindRow('found').locator('.refind-mark').textContent()) === '찾음',
+      `찾음 줄: ${await refindRow('found').allTextContents()}`);
+    check((await refindRow('still').count()) === 1 && (await refindRow('still').textContent()).includes('0000008') && (await refindRow('still').locator('.refind-mark').textContent()) === '아직',
+      `아직 줄: ${await refindRow('still').allTextContents()}`);
+    await shot('stocktake-refind');
+    await button('찾은 것 알리기').click();
+    await page.locator('#refind-msg').getByText('알렸어요(1대)').waitFor();
+    check((await refindRow('found').locator('.refind-mark').textContent()) === '찾음 · 알림', `알린 뒤 표시: ${await refindRow('found').locator('.refind-mark').textContent()}`);
+    check((await page.locator('#btn-found-send').count()) === 0 || await page.locator('#btn-found-send').isHidden(), '다 알린 뒤에도 [찾은 것 알리기]가 보여요');
+    await button('남는 것 처리').click();
+    await visible('inv-act');
+    const actSets = (await calls()).filter((c) => c.name === 'inv_act_set');
+    const lastSet = actSets[actSets.length - 1];
+    check(lastSet && JSON.stringify(lastSet.args.draft.units) === JSON.stringify([{ brand: 'apple', number: 'TESTSN0002' }]), `남는 것 처리 번호: ${JSON.stringify(lastSet)}`);
+    await clean(step);
+
+    step = '27c. 공용 폰의 [찾은 것 알리기] · 다시 찾다가 꺼짐';
+    await open('shared-found');
+    await visible('inv-home');
+    await button('재고조사').click();
+    await visible('inv-stocktake');
+    await page.locator('#refind-list li[data-state="found"]').first().waitFor();
+    await button('찾은 것 알리기').click();
+    const foundSheet = page.locator('#person-sheet');
+    await foundSheet.waitFor({ state: 'visible' });
+    check((await foundSheet.locator('.sheet-text').textContent()) === '찾은 폰을 알릴 사람의 이름과 비밀번호를 넣어 주세요', `찾음 이름표 글: ${await foundSheet.locator('.sheet-text').textContent()}`);
+    await foundSheet.getByLabel('이름', { exact: true }).fill('김시험');
+    await foundSheet.getByLabel('비밀번호', { exact: true }).fill('0420');
+    await foundSheet.getByRole('button', { name: '확인', exact: true }).click();
+    await page.locator('#refind-msg').getByText('알렸어요(1대)').waitFor();
+    const foundCalls = await calls();
+    const foundLogin = foundCalls.filter((c) => c.name === 'inv_login').pop();
+    check(foundLogin && foundLogin.args.batchId === '00000000-0000-4000-8000-0000000000c1', `찾음 이름표의 batchId가 조사 번호가 아니에요: ${JSON.stringify(foundLogin && foundLogin.args)}`);
+    check(foundCalls.filter((c) => c.name === 'inv_stocktake_found_send').length === 2, '이름을 받은 뒤 다시 보내지 않았어요');
+    await clean(step);
+    await open('refind-resume');
+    await visible('inv-stocktake');
+    await page.locator('#refind-list li[data-state="found"]').first().waitFor();
+    n = await names();
+    check(n.includes('inv_stocktake_refind_attach') && !n.includes('inv_stocktake_attach') && !n.includes('inv_act_attach') && n.includes('plugin:boxscan|ack_result'),
+      `다시 찾다가 꺼진 찍기를 붙이지 않았어요: ${n}`);
+    check((await page.locator('#refind-list li[data-state="found"]').textContent()).includes('0000009'), '되살린 찍기가 찾음 줄에 없어요');
+    // 알리지 않은 '찾음'이 있는데 새 조사를 시작하면 먼저 물어요: 새 조사를 끝내면 그 표시가 지워져요(전체 점검 U4-2).
+    const stNews = await count('inv_stocktake_new');
+    const foundAsk = page.locator('#confirm-sheet');
+    await page.locator('#inv-stocktake').getByRole('button', { name: '찍기', exact: true }).click();
+    await foundAsk.waitFor({ state: 'visible', timeout: 3000 }).catch(() => {});
+    const askText = (await foundAsk.isVisible()) ? await page.locator('#confirm-text').textContent() : '';
+    check(askText === '지난 재고조사에서 찾은 폰 1대를 아직 알리지 않았어요. 새 조사를 끝내면 그 표시가 지워져요. 먼저 알릴까요?', `알리지 않은 찾음이 있는데 물음 글이 '${askText}'예요`);
+    if (await foundAsk.isVisible()) await foundAsk.getByRole('button', { name: '먼저 알리기', exact: true }).click();
+    await page.locator('#refind-msg').getByText('알렸어요(1대)').waitFor({ timeout: 3000 }).catch(() => {});
+    check((await count('inv_stocktake_new')) === stNews, '알리지 않은 찾음이 있는데 새 조사를 시작했어요');
+    check((await count('inv_stocktake_found_send')) === 1 && (await page.locator('#refind-msg').count()) === 1 && (await page.locator('#refind-msg').textContent()) === '알렸어요(1대)',
+      '[먼저 알리기]가 찾은 것을 알리지 않았어요');
+    check((await page.locator('#btn-confirm-ok').textContent()) === '확인' && (await page.locator('#btn-confirm-cancel').textContent()) === '취소', '물음 단추 글이 원래대로 돌아오지 않았어요');
+    // 다 알렸으면 묻지 않고 새 조사를 시작해요.
+    await page.locator('#inv-stocktake').getByRole('button', { name: '찍기', exact: true }).click();
+    await page.getByText('찍은 수 2').waitFor();
+    check((await count('inv_stocktake_new')) === stNews + 1, '다 알렸는데 새 조사를 시작하지 않았어요');
+    await clean(step);
+
+    step = '27b. 재고조사를 찍다가 꺼짐 · 버리기';
+    await open('stocktake-resume');
+    await visible('inv-stocktake');
+    await page.getByText('찍은 수 2').waitFor();
+    n = await names();
+    check(n.includes('inv_stocktake_attach') && !n.includes('inv_act_attach') && !n.includes('inv_draft_attach'), `되살린 찍기가 다른 초안에 붙었어요: ${n}`);
+    check(n.includes('plugin:boxscan|ack_result'), '붙인 찍기 결과를 받았다고 알리지 않았어요');
+    await button('버리기').click();
+    await stConfirm.waitFor({ state: 'visible' });
+    for (const stepNo of ['1', '2']) {
+      check((await page.locator('#confirm-text').getAttribute('data-step')) === stepNo, `[버리기] ${stepNo}번째 확인이 아니에요`);
+      await stConfirm.getByRole('button', { name: '확인', exact: true }).click();
+      if (stepNo === '1') await page.locator('#confirm-text[data-step="2"]').waitFor();
+    }
+    await page.getByText('찍은 수', { exact: false }).waitFor({ state: 'hidden' });
+    check((await count('inv_stocktake_drop')) === 1, '[버리기]가 조사를 지우지 않았어요');
+    check(await page.locator('#stocktake-place').isEnabled(), '버린 뒤에도 위치를 못 바꿔요');
+    await clean(step);
+
+    step = '27d. 지난 결과 없이 [먼저 알리기]: 화면이 얼지 않아요';
+    // tell_first_without_result: 하던 조사를 버린 뒤 [찍기] → [먼저 알리기]. 없는 것 묶음이 그려지지 않았어도 알리고,
+    // 알린 글이 보이고, 다음 [찍기]가 돼요(전체 점검 새 눈 I1).
+    await open('stocktake-found');
+    await visible('inv-home');
+    await button('재고조사').click();
+    await visible('inv-stocktake');
+    await page.getByText('찍은 수 1').waitFor();
+    check((await page.locator('#refind-msg').count()) === 0, '하던 조사가 있는데 지난 결과가 그려졌어요(시험 전제)');
+    await button('버리기').click();
+    await stConfirm.waitFor({ state: 'visible' });
+    await stConfirm.getByRole('button', { name: '확인', exact: true }).click();
+    await page.locator('#confirm-text[data-step="2"]').waitFor();
+    await stConfirm.getByRole('button', { name: '확인', exact: true }).click();
+    await page.getByText('찍은 수', { exact: false }).waitFor({ state: 'hidden' });
+    const tfNews = await count('inv_stocktake_new');
+    await page.locator('#inv-stocktake').getByRole('button', { name: '찍기', exact: true }).click();
+    await stConfirm.waitFor({ state: 'visible' });
+    await stConfirm.getByRole('button', { name: '먼저 알리기', exact: true }).click();
+    await page.locator('#stocktake-msg').getByText('알렸어요(1대)').waitFor({ timeout: 3000 }).catch(() => {});
+    check((await count('inv_stocktake_found_send')) === 1, '지난 결과가 그려지지 않았을 때 [먼저 알리기]가 알리지 않았어요');
+    check((await page.locator('#stocktake-msg').textContent()) === '알렸어요(1대)', `[먼저 알리기] 뒤 글: '${await page.locator('#stocktake-msg').textContent()}'`);
+    check(errors.length === 0, `[먼저 알리기]에서 오류: ${errors.join(' / ')}`);
+    await page.locator('#inv-stocktake').getByRole('button', { name: '찍기', exact: true }).click();
+    await page.getByText('찍은 수 2').waitFor({ timeout: 3000 }).catch(() => {});
+    check((await count('inv_stocktake_new')) === tfNews + 1, '[먼저 알리기] 뒤 [찍기]가 되지 않아요(화면이 얼었어요)');
+    await clean(step);
+
+    step = '28. consult inputs: [상담] 입력 칸';
+    await open('home');
+    await visible('inv-home');
+    await button('상담').click();
+    await visible('inv-consult');
+    const asofLine = page.locator('#inv-consult .cs-asof');
+    await asofLine.waitFor();
+    check((await asofLine.textContent()).includes('기준'), `기준 줄: ${await asofLine.textContent()}`);
+    check((await page.locator('#sk option:checked').textContent()) === '모바일', '판매구분이 모바일이 아니에요');
+    const devq = page.locator('#devq');
+    await devq.click();
+    await devq.pressSequentially('S25');
+    const s25 = page.locator('#inv-consult .cs-list .cs-list-item', { hasText: '갤럭시 S25' }).first();
+    await s25.waitFor();
+    await s25.click();
+    await page.waitForFunction(() => document.getElementById('plan').value !== '');
+    check((await page.locator('#plan option').count()) > 0, '요금제 칸이 비었어요');
+    await page.locator('#pay').selectOption('할부');
+    const pre = page.locator('#pre');
+    await pre.waitFor({ state: 'visible' });
+    await pre.click();
+    await pre.fill('');
+    let typedPre = '';
+    for (const d of ['1', '2', '3']) {
+      await pre.press(d);
+      typedPre += d;
+      const now = await pre.inputValue();
+      check(now === typedPre, `현금가 칸이 치는 동안 ${typedPre}가 아니라 ${now}예요`);
+    }
+    const caret = await pre.evaluate((el) => [el.selectionStart, el.value.length]);
+    check(caret[0] === caret[1], `현금가 칸의 커서가 끝이 아니에요: ${caret}`);
+    // prepay_cap_reverts: 출고가를 넘는 현금가는 안 받고, 친 숫자도 바로 받아들인 값으로 되돌려요(사장님 기본 검사).
+    await page.locator('#pre').click();
+    await page.locator('#pre').press('End');
+    for (const d of '000000') await page.locator('#pre').press(d);
+    const capNote = await page.locator('#preNote').textContent();
+    const capM = /^현금가는 출고가 ([\d,]+)원까지예요$/.exec(capNote || '');
+    check(!!capM, `출고가를 넘는 현금가에 안내가 없어요: ${capNote}`);
+    const capNow = Number((await page.locator('#pre').inputValue()).replace(/[^\d]/g, ''));
+    check(capM && capNow <= Number(capM[1].replace(/,/g, '')), `출고가를 넘는 숫자가 현금가 칸에 남았어요: ${capNow}`);
+    await page.locator('#pre').fill('');
+    check(await page.locator('#preNote').isHidden(), '받는 값을 넣었는데 현금가 안내가 남았어요');
+    await page.locator('#sk').selectOption('w');
+    await page.locator('#inv-consult [data-g="유선 상품"]').waitFor({ state: 'visible' });
+    check(await page.locator('#inv-consult [data-g="단말"]').isHidden(), '유선인데 단말 묶음이 보여요');
+    await page.locator('#sk').selectOption('m');
+    await devq.fill('');
+    await devq.pressSequentially('폰');
+    await page.locator('#inv-consult .cs-list .cs-list-item', { hasText: `${BAD}폰` }).first().waitFor();
+    // 단말 목록은 아래 띠보다 위예요(390px, 목록이 띠와 겹치는 자리에서 누른 점이 목록이에요, 전체 점검 S1-3).
+    const vpList = page.viewportSize();
+    await page.setViewportSize({ width: 390, height: 800 });
+    await page.evaluate(() => {
+      const r = document.getElementById('devq').getBoundingClientRect();
+      window.scrollBy(0, r.top - 520);
+    });
+    const overBar = await page.evaluate(() => {
+      const list = document.querySelector('#inv-consult .cs-list:not([hidden])');
+      const bar = document.querySelector('#inv-consult .cs-bar');
+      if (!list || !bar) return { why: '목록이나 띠가 없어요' };
+      const l = list.getBoundingClientRect();
+      const b = bar.getBoundingClientRect();
+      const top = Math.max(l.top, b.top);
+      const bottom = Math.min(l.bottom, b.bottom);
+      if (bottom - top < 4) return { why: `목록(${Math.round(l.top)}~${Math.round(l.bottom)})이 띠(${Math.round(b.top)}~${Math.round(b.bottom)})와 겹치지 않아요` };
+      const hit = document.elementFromPoint((l.left + l.right) / 2, (top + bottom) / 2);
+      return { onList: list.contains(hit), hit: hit ? `${hit.tagName}.${hit.className}` : null };
+    });
+    check(overBar.onList === true, `단말 목록이 아래 띠에 가려요: ${JSON.stringify(overBar)}`);
+    await page.setViewportSize(vpList);
+    await clean(step);
+
+    step = '29. consult result: 금액 · 3사 비교 · 변경 계획 · 견적 문구 · 월 합계 띠';
+    await open('home');
+    await visible('inv-home');
+    await button('상담').click();
+    await visible('inv-consult');
+    await page.locator('#car').selectOption('SKT');
+    await devq.click();
+    await devq.pressSequentially('S25');
+    await page.locator('#inv-consult .cs-list .cs-list-item', { hasText: '갤럭시 S25' }).first().click();
+    const csOpts = page.locator('#csResult .cs-opt strong');
+    await csOpts.first().waitFor();
+    const optTexts = await csOpts.allTextContents();
+    check(optTexts.length === 2 && optTexts.every((t) => /^[\d,]+원$/.test(t)), `견적 칸 금액: ${JSON.stringify(optTexts)}`);
+    // 화면 U4: 단말을 고르면 결과 칸으로 내려가요(맨 위 0~80px).
+    const resTop = await page.evaluate(() => Math.round(document.getElementById('csResult').getBoundingClientRect().top));
+    check(resTop >= 0 && resTop <= 80, `단말을 골라도 결과로 가지 않았어요(top ${resTop})`);
+    // 오늘 자료면 노란 줄이 없어요.
+    check((await page.locator('#inv-consult .cs-stale:visible').count()) === 0, '오늘 자료인데 노란 줄이 있어요');
+    // 현금이면 큰 칸 작은 글은 현금가, 아래 띠는 '월 납부 ○원 · 현금가 ○원'
+    check((await page.locator('#pay').inputValue()) === '현금', `처음 결제가 현금이 아니에요: ${await page.locator('#pay').inputValue()}`);
+    const optSmall = page.locator('#csResult .cs-opt .d');
+    check((await optSmall.allTextContents()).every((t) => t.startsWith('현금가 ')), `현금인데 큰 칸 글: ${JSON.stringify(await optSmall.allTextContents())}`);
+    const bandSum = page.locator('#consult-band .cs-band-sum');
+    check(/^월 납부 [\d,]+원 · 현금가 [\d,]+원$/.test(await bandSum.textContent()), `현금 띠: ${await bandSum.textContent()}`);
+    check(await page.locator('#btn-band-copy').isVisible(), '아래 띠에 [견적 복사]가 없어요');
+    await shot('consult');
+    // 폰 너비(390)에서 아래 띠가 옆으로 밀지 않아요.
+    const vpBand = page.viewportSize();
+    await page.setViewportSize({ width: 390, height: 800 });
+    const bandOver = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+    await page.setViewportSize(vpBand);
+    check(bandOver <= 0, `폰 너비에서 상담 화면이 옆으로 ${bandOver}px 넘쳐요`);
+    check((await page.getByRole('button', { name: '견적 문구 복사', exact: true }).count()) === 0, '결과 칸에 [견적 문구 복사]가 또 있어요');
+    // 누름 단추: 통신사 단추를 누르면 숨은 고르기 칸 값이 바뀌고 결과가 다시 그려져요.
+    const carSeg = page.locator('#inv-consult .cs-f[data-f="car"] .seg button');
+    check(JSON.stringify(await carSeg.allTextContents()) === JSON.stringify(await page.locator('#car option').allTextContents()), `통신사 단추: ${JSON.stringify(await carSeg.allTextContents())}`);
+    const subBefore = await page.locator('#csResult .cs-quote .sub').textContent();
+    const lgSeg = page.locator('#inv-consult .cs-f[data-f="car"] .seg button[data-v="LGUPLUS"]');
+    await lgSeg.click();
+    await page.waitForFunction(() => document.getElementById('car').value === 'LGUPLUS');
+    await page.waitForFunction((t) => document.querySelector('#csResult .cs-quote .sub').textContent !== t, subBefore);
+    check((await lgSeg.getAttribute('aria-pressed')) === 'true', 'LG 단추가 눌려 있지 않아요');
+    await page.locator('#inv-consult .cs-f[data-f="car"] .seg button[data-v="SKT"]').click();
+    await page.waitForFunction(() => document.getElementById('car').value === 'SKT');
+    // 공시지원금을 고치면 칸이 빨갛고, 자동 값 안내는 그 칸 바로 아래에 나와요(마지막 점검 B2). 비우면 되돌아가요.
+    const supX = page.locator('#supX');
+    await supX.fill('123000');
+    await supX.press('Tab');
+    await page.waitForFunction(() => document.getElementById('supX').classList.contains('ov'));
+    const supNote = page.locator('#inv-consult .cs-f[data-f="supX"] #supNote');
+    check(await supNote.isVisible(), '고친 공시 안내가 공시지원금 칸 바로 아래에 없어요');
+    check((await supNote.textContent()).startsWith('고친 값 · 자동 '), `고친 공시 안내: ${await supNote.textContent()}`);
+    await supX.fill('');
+    await supX.press('Tab');
+    await page.waitForFunction(() => !document.getElementById('supX').classList.contains('ov'));
+    check(!(await page.locator('#supNote').isVisible()), '공시를 되돌려도 고친 값 안내가 남았어요');
+    const csBand = page.locator('#consult-band');
+    await csBand.waitFor({ state: 'visible' });
+    check((await bandSum.textContent()).startsWith('월 납부 '), `월 납부 띠: ${await bandSum.textContent()}`);
+    const cmpCards = page.locator('#csResult .cs-cmpcard');
+    check((await cmpCards.count()) === 3, `3사 비교 카드가 ${await cmpCards.count()}장이에요`);
+    await page.locator('#csResult button.cs-cmpcard[data-c="KT"]').click();
+    await page.waitForFunction(() => document.getElementById('car').value === 'KT');
+    const bandCash = await csBand.textContent();
+    await page.locator('#pay').selectOption('할부');
+    await page.waitForFunction((t) => document.getElementById('consult-band').textContent !== t, bandCash);
+    check(!(await bandSum.textContent()).includes('현금가'), `할부인데 띠에 현금가: ${await bandSum.textContent()}`);
+    check((await optSmall.allTextContents()).every((t) => t.startsWith('할부원금 ')), `할부인데 큰 칸 글: ${JSON.stringify(await optSmall.allTextContents())}`);
+    await page.locator('#inv-consult details[data-g="요금제 변경 시"] > summary').click();
+    const chPlanVals = await page.locator('#chPlan option').evaluateAll((os) => os.map((o) => o.value).filter(Boolean));
+    check(chPlanVals.length > 0, '바꿀 요금제 칸이 비었어요');
+    await page.locator('#chPlan').selectOption(chPlanVals[chPlanVals.length - 1]);
+    await page.locator('#csResult .cs-planbox .cs-tot').waitFor();
+    check((await page.locator('#csResult table.cs-plan thead th').count()) > 2, '월 납부 표 머리 칸이 둘뿐이에요');
+    check((await page.locator('#csResult .cs-planbox').textContent()).includes('월 합계'), '월 납부 표에 월 합계가 없어요');
+    await page.locator('#btn-band-copy').click();
+    await page.locator('#csCopied', { hasText: '복사했어요' }).waitFor();
+    const shared = (await calls()).filter((c) => c.name === 'plugin:boxscan|share').pop();
+    check(shared && shared.args.copy === true && shared.args.text.split('\n')[0].startsWith('[KT '), `견적 문구 보내기: ${shared && JSON.stringify(shared.args).slice(0, 80)}`);
+    await button('이어서 유선 상담').click();
+    await page.waitForFunction(() => document.getElementById('sk').value === 'w');
+    check(await csBand.isHidden() || !(await csBand.textContent()).includes('공시'), `유선인데 띠가 모바일 꼴이에요: ${await csBand.textContent()}`);
+    await page.locator('#sk').selectOption('m');
+    await devq.fill('');
+    await devq.pressSequentially('S25');
+    await page.locator('#inv-consult .cs-list .cs-list-item', { hasText: '갤럭시 S25 256G' }).first().click();
+    await csOpts.first().waitFor();
+    // 용량 단추: 단말 칸 바로 아래, 누르면 같은 기종 다른 용량으로 바뀌어요.
+    const caps = page.locator('#inv-consult .cs-f[data-f="devq"] .cs-caps button');
+    check(JSON.stringify(await caps.allTextContents()) === JSON.stringify(['256GB', '512GB']), `용량 단추: ${JSON.stringify(await caps.allTextContents())}`);
+    check((await caps.nth(0).getAttribute('aria-pressed')) === 'true', '지금 용량이 눌려 있지 않아요');
+    await caps.nth(1).click();
+    await page.waitForFunction(() => document.getElementById('devq').value.includes('512'));
+    check((await caps.nth(1).getAttribute('aria-pressed')) === 'true', '고른 용량이 눌려 있지 않아요');
+    check((await page.locator('#csResult .cs-quote .dev').textContent()).includes('512GB'), '용량을 바꿨는데 결과 단말이 그대로예요');
+    await button('새 상담').click();
+    await page.locator('#csResult .cs-empty').waitFor();
+    check((await devq.inputValue()) === '', `새 상담인데 단말 칸이 '${await devq.inputValue()}'예요`);
+    check((await page.locator('#csResult .cs-empty').textContent()) === '단말을 검색해서 골라 주세요.', '새 상담 결과 글이 달라요');
+    check(await csBand.isHidden(), '새 상담인데 월 합계 띠가 보여요');
+    await clean(step);
+
+    step = '29b. consult stale: 오늘 자료가 아니면 머리에 노란 줄';
+    await open('stale-sales');
+    await visible('inv-home');
+    await button('상담').click();
+    await visible('inv-consult');
+    const staleLine = page.locator('#inv-consult .cs-head .cs-stale');
+    await staleLine.waitFor();
+    check(/^오늘 자료가 아니에요 \(\d+월 \d+일 09:15 기준\)$/.test(await staleLine.textContent()), `노란 줄: ${await staleLine.textContent()}`);
+    await clean(step);
+
+    step = '29c. consult recent · cart: 최근 견적 10개 · 담기 · 한 번에 복사';
+    await open('home');
+    await visible('inv-home');
+    await page.evaluate(() => {
+      localStorage.clear();
+      sessionStorage.clear();
+    });
+    await button('상담').click();
+    await visible('inv-consult');
+    await page.locator('#inv-consult .cs-f[data-f="car"] .seg button[data-v="SKT"]').click();
+    await devq.click();
+    await devq.pressSequentially('S25');
+    await page.locator('#inv-consult .cs-list .cs-list-item', { hasText: '갤럭시 S25 256G' }).first().click();
+    await csOpts.first().waitFor();
+    const planWas = await page.locator('#plan').inputValue();
+    const devWas = await devq.inputValue();
+    // 최근 견적: [견적 복사]를 하면 한 줄(이 폰 localStorage 'gp_sales_recent')
+    const recentBox = page.locator('#inv-consult details.cs-recentbox');
+    check((await recentBox.locator('summary').textContent()) === '최근 견적 0', `최근 견적 머리: ${await recentBox.locator('summary').textContent()}`);
+    await page.locator('#btn-band-copy').click();
+    await page.locator('#csCopied', { hasText: '복사했어요' }).waitFor();
+    check((await recentBox.locator('summary').textContent()) === '최근 견적 1', `복사 뒤 최근 견적 머리: ${await recentBox.locator('summary').textContent()}`);
+    check(await page.evaluate(() => JSON.parse(localStorage.getItem('gp_sales_recent')).length === 1), '최근 견적이 localStorage에 없어요');
+    await button('새 상담').click();
+    await page.locator('#csResult .cs-empty').waitFor();
+    await recentBox.locator('summary').click();
+    const recentItems = recentBox.locator('.cs-recent li');
+    check((await recentItems.count()) === 1 && (await recentItems.first().textContent()).includes('S25'), `최근 견적 줄: ${await recentItems.allTextContents()}`);
+    await recentItems.first().getByRole('button', { name: '불러오기', exact: true }).click();
+    await csOpts.first().waitFor();
+    check((await devq.inputValue()) === devWas, `불러온 단말: ${await devq.inputValue()}`);
+    check((await page.locator('#plan').inputValue()) === planWas, `불러온 요금제: ${await page.locator('#plan').inputValue()}`);
+    check((await page.locator('#recentMsg').textContent()).startsWith('불러왔어요 · '), `불러오기 글: ${await page.locator('#recentMsg').textContent()}`);
+    // 담기: 모바일 한 줄 → [이어서 세컨 상담](같은 견적은 또 담지 않아요) → 세컨 한 줄
+    await button('담기').click();
+    const cart = page.locator('#inv-consult .cs-cart');
+    await cart.waitFor();
+    check((await cart.locator('li').count()) === 1, `담은 견적 ${await cart.locator('li').count()}줄`);
+    await button('이어서 세컨 상담').click();
+    await page.waitForFunction(() => document.getElementById('sk').value === 's');
+    check((await cart.locator('li').count()) === 1, `[이어서]가 같은 견적을 또 담았어요(${await cart.locator('li').count()}줄)`);
+    await devq.click();
+    await devq.pressSequentially('워치8');
+    await page.locator('#inv-consult .cs-list .cs-list-item', { hasText: '워치8' }).first().click();
+    await csOpts.first().waitFor();
+    await button('담기').click();
+    await page.waitForFunction(() => document.querySelectorAll('#inv-consult .cs-cart li').length === 2);
+    check((await cart.locator('h4').textContent()) === '담은 견적 2', `담은 견적 머리: ${await cart.locator('h4').textContent()}`);
+    const lineTotals = (await cart.locator('li .n').allTextContents()).map((t) => Number(t.replace(/[^\d]/g, '')));
+    const sumText = await cart.locator('.cs-cart-sum strong').textContent();
+    check(Number(sumText.replace(/[^\d]/g, '')) === lineTotals[0] + lineTotals[1], `담은 견적 합계: ${sumText} / ${lineTotals}`);
+    await cart.getByRole('button', { name: '한 번에 복사', exact: true }).click();
+    await cart.locator('[role="status"]', { hasText: '복사했어요' }).waitFor();
+    const cartShare = (await calls()).filter((c) => c.name === 'plugin:boxscan|share').pop();
+    const heads = cartShare.args.text.split('\n').filter((l) => l.startsWith('['));
+    check(heads.length === 2 && cartShare.args.text.includes('\n\n['), `한 번에 복사 글: ${JSON.stringify(heads)}`);
+    check(await page.evaluate(() => JSON.parse(sessionStorage.getItem('gp_sales_cart')).length === 2), '담기가 sessionStorage에 없어요');
+    await cart.locator('li').first().getByRole('button', { name: '빼기', exact: true }).click();
+    await page.waitForFunction(() => document.querySelectorAll('#inv-consult .cs-cart li').length === 1);
+    // 복사 1 + 세컨 1. 불러와 담은 것은 복사한 것과 같은 견적이라 한 줄로 옮겨요(자동 표시만 달라요, 전체 점검 S1-4 · PC와 같은 규칙).
+    check((await recentBox.locator('summary').textContent()) === '최근 견적 2', `담은 뒤 최근 견적 머리: ${await recentBox.locator('summary').textContent()}`);
+    await cart.getByRole('button', { name: '비우기', exact: true }).click();
+    check(await cart.isHidden(), '비웠는데 담은 견적이 보여요');
+    await clean(step);
+
+    step = '29d. consult no storage: 저장소가 막혀도 상담은 돼요';
+    await open('no-storage');
+    await visible('inv-home');
+    await button('상담').click();
+    await visible('inv-consult');
+    await devq.click();
+    await devq.pressSequentially('S25');
+    await page.locator('#inv-consult .cs-list .cs-list-item', { hasText: '갤럭시 S25 256G' }).first().click();
+    await csOpts.first().waitFor();
+    await page.locator('#btn-band-copy').click();
+    await page.locator('#csCopied', { hasText: '복사했어요' }).waitFor();
+    await button('담기').click();
+    await page.locator('#csCopied', { hasText: '이 폰은 담기를 할 수 없어요' }).waitFor();
+    check((await page.locator('#inv-consult .cs-recentbox summary').textContent()) === '최근 견적 0', '막힌 저장소인데 최근 견적이 있어요');
+    await clean(step);
+
+    step = '30. consult info: 단말 사진 · 요금제 · 유선 · 카드 정보';
+    await open('home');
+    await visible('inv-home');
+    await button('상담').click();
+    await visible('inv-consult');
+    await page.locator('#car').selectOption('SKT');
+    await devq.click();
+    await devq.pressSequentially('S25');
+    await page.locator('#inv-consult .cs-list .cs-list-item', { hasText: '갤럭시 S25 256G' }).first().click();
+    const IMG1 = '1'.repeat(64);
+    const imgCalls = async (img) => (await calls()).filter((c) => c.name === 'inv_sales_img' && c.args.img === img).length;
+    const pic = page.locator('#csInfo .cs-dev .cs-pic img');
+    await page.waitForFunction(() => {
+      const i = document.querySelector('#csInfo .cs-dev .cs-pic img');
+      return !!i && !i.hidden && i.src.startsWith('data:image/png;base64,') && i.complete && i.naturalWidth > 0;
+    });
+    check((await imgCalls(IMG1)) === 1, `단말 사진을 ${await imgCalls(IMG1)}번 불렀어요`);
+    // 색상 단추는 단말 칸 바로 아래(화면 U4), 사진은 정보 칸에 그대로
+    check((await page.locator('#csInfo .cs-col').count()) === 0, '정보 칸에 색상 단추가 남았어요');
+    const colBtns = page.locator('#inv-consult .cs-f[data-f="devq"] .cs-col button');
+    check((await colBtns.count()) === 2, `색상 단추가 ${await colBtns.count()}개예요`);
+    check((await colBtns.nth(0).getAttribute('aria-pressed')) === 'true', '첫째 색이 골라져 있지 않아요');
+    await colBtns.nth(1).click();
+    await page.locator('#csInfo .cs-dev .noimg').waitFor();
+    check((await pic.count()) === 0, '둘째 색(사진 없음)인데 첫째 사진이 남았어요');
+    check((await colBtns.nth(1).getAttribute('aria-pressed')) === 'true', '둘째 색이 골라지지 않았어요');
+    await colBtns.nth(0).click();
+    await pic.waitFor();
+    await page.locator('#pay').selectOption('할부');
+    await page.locator('#pay').selectOption('현금');
+    await pic.waitFor();
+    check((await imgCalls(IMG1)) === 1, `현금↔할부 뒤 같은 사진을 ${await imgCalls(IMG1)}번 불렀어요`);
+    const csPi = page.locator('#csInfo .cs-pi');
+    await csPi.locator('.pch').first().waitFor();
+    check((await csPi.locator('.pch strong').first().textContent()) === '통화', '요금제 정보 첫 줄이 통화가 아니에요');
+    check((await csPi.locator('.ptx').first().textContent()).startsWith(`${BAD}요금제 안내 첫 줄`), '요금제 설명 글이 글자 그대로가 아니에요');
+    await page.locator('#card').selectOption('제휴카드');
+    // 사장님 기본 검사 ①: 카드 종류는 카드사별 묶음 이름표로 나뉘어요(지어낸 자료: 삼성 · 현대, BC는 관리자가 숨김).
+    await page.locator('#cardSel optgroup').first().waitFor({ state: 'attached' });
+    const cardGroups = await page.locator('#cardSel optgroup').evaluateAll((gs) => gs.map((g) => g.label));
+    check(JSON.stringify(cardGroups) === JSON.stringify(['삼성', '현대']), `카드 묶음 이름표: ${JSON.stringify(cardGroups)}`);
+    if (!(await page.locator('#cardSel').inputValue())) {
+      const cardVals = await page.locator('#cardSel option').evaluateAll((os) => os.map((o) => o.value).filter(Boolean));
+      await page.locator('#cardSel').selectOption(cardVals[0]);
+    }
+    const csCard = page.locator('#csInfo .cs-card');
+    await csCard.waitFor();
+    const cardUrl = await csCard.locator('.cs-url').textContent();
+    check(cardUrl.startsWith('https://example.com/'), `카드 신청 주소: ${cardUrl}`);
+    check((await csCard.locator('a').count()) === 0, '카드 주소가 링크예요');
+    await csCard.getByRole('button', { name: '주소 복사', exact: true }).click();
+    await csCard.locator('[role="status"]', { hasText: '복사했어요' }).waitFor();
+    const urlShare = (await calls()).filter((c) => c.name === 'plugin:boxscan|share').pop();
+    check(urlShare && urlShare.args.text === cardUrl && urlShare.args.copy === true, `주소 복사: ${urlShare && JSON.stringify(urlShare.args)}`);
+    // 폰 너비(390)에서 카드 줄이 붙은 월 납부 표가 화면을 옆으로 밀지 않아요(표만 옆으로 밀려요).
+    const wide = page.viewportSize();
+    await page.setViewportSize({ width: 390, height: 844 });
+    const hOver = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+    await page.setViewportSize(wide);
+    check(hOver <= 0, `폰 너비에서 화면이 옆으로 ${hOver}px 넘쳐요`);
+    await page.locator('#sk').selectOption('w');
+    const inetVals = await page.locator('#inet option').evaluateAll((os) => os.map((o) => o.value).filter(Boolean));
+    await page.locator('#inet').selectOption(inetVals[0]);
+    await page.locator('#csInfo .cs-pi .wit .ptx').first().waitFor();
+    check((await page.locator('#csInfo .cs-pi h4').first().textContent()) === '인터넷·TV 상품 정보', '유선 정보 제목이 달라요');
+    check((await page.locator('#csInfo .cs-pi .wit .ptx').first().textContent()).endsWith(' 안내'), '인터넷 상품 설명이 없어요');
+    await clean(step);
+
+    step = '31. consult refresh: 새 자료 알림 · 즐겨찾기 · 다시 앞으로 올 때 확인';
+    await open('home');
+    await visible('inv-home');
+    await button('상담').click();
+    await visible('inv-consult');
+    await page.locator('#car').selectOption('SKT');
+    await devq.click();
+    await devq.pressSequentially('폴드7');
+    await page.locator('#inv-consult .cs-list .cs-list-item', { hasText: '갤럭시 Z 폴드7' }).first().click();
+    await page.locator('#pay').selectOption('할부');
+    await csOpts.first().waitFor();
+    await csBand.waitFor({ state: 'visible' });
+    const devBefore = await devq.inputValue();
+    const bandBefore = await csBand.textContent();
+    await page.evaluate(() => window.__gp_sales_bump());
+    await page.locator('#inv-consult .cs-again').click();
+    const csBanner = page.locator('#inv-consult .cs-banner');
+    await csBanner.waitFor();
+    check((await csBanner.textContent()).startsWith('새 자료가 들어왔어요 · 12월 17일'), `새 자료 띠: ${await csBanner.textContent()}`);
+    await page.waitForFunction((t) => document.getElementById('consult-band').textContent !== t, bandBefore);
+    check((await devq.inputValue()) === devBefore, `새 자료 뒤 단말 칸이 '${await devq.inputValue()}'예요`);
+    await csBanner.getByRole('button', { name: '닫기', exact: true }).click();
+    check((await csBanner.count()) === 0, '닫았는데 새 자료 띠가 남았어요');
+    const favPuts = async () => (await calls()).filter((c) => c.name === 'inv_sales_favs_put');
+    const favMsg = page.locator('#favMsg');
+    await page.locator('#favName').fill('갤럭시 기본');
+    await button('즐겨찾기 저장').click();
+    await page.locator('#favMsg', { hasText: '즐겨찾기 저장 · 갤럭시 기본' }).waitFor();
+    let lastPut = (await favPuts()).pop();
+    check(lastPut && lastPut.args.list.length === 1 && lastPut.args.list[0].name === '갤럭시 기본', `즐겨찾기 저장: ${lastPut && JSON.stringify(lastPut.args).slice(0, 80)}`);
+    check(!JSON.stringify(lastPut.args.list[0].o).includes('갤럭시 기본'), '즐겨찾기 구성에 이름이 섞였어요');
+    await button('새 상담').click();
+    await page.locator('#csResult .cs-empty').waitFor();
+    await page.locator('#car').selectOption('KT');
+    const favItem = page.locator('#inv-consult .cs-favs li', { hasText: '갤럭시 기본' });
+    await favItem.getByRole('button', { name: '불러오기', exact: true }).click();
+    await page.waitForFunction(() => document.getElementById('car').value === 'SKT');
+    check((await devq.inputValue()) === devBefore, `불러온 단말이 '${await devq.inputValue()}'예요`);
+    check((await favMsg.textContent()) === '즐겨찾기 불러옴 · 갤럭시 기본', `불러오기 글: ${await favMsg.textContent()}`);
+    await favItem.getByRole('button', { name: '삭제', exact: true }).click();
+    await page.locator('#inv-consult .cs-favs li', { hasText: '저장한 즐겨찾기가 없어요.' }).waitFor();
+    lastPut = (await favPuts()).pop();
+    check(lastPut.args.list.length === 0, `지운 뒤 목록: ${JSON.stringify(lastPut.args.list)}`);
+    await page.locator('#favName').fill('');
+    await button('즐겨찾기 저장').click();
+    await page.locator('#favMsg', { hasText: '즐겨찾기 저장 · ' }).waitFor();
+    lastPut = (await favPuts()).pop();
+    const autoName = lastPut.args.list[0] && lastPut.args.list[0].name;
+    check(autoName && autoName.includes('폴드7') && [...autoName].length <= 40, `이름 없이 저장한 이름: ${autoName}`);
+    check((await favMsg.textContent()) === `즐겨찾기 저장 · ${autoName}`, `자동 이름 저장 글: ${await favMsg.textContent()}`);
+    await button('새 상담').click();
+    await page.locator('#csResult .cs-empty').waitFor();
+    await button('즐겨찾기 저장').click();
+    await page.locator('#favMsg', { hasText: '즐겨찾기로 둘 상품(단말·요금제 또는 유선 상품)을 먼저 골라 주세요' }).waitFor();
+    check((await favPuts()).length === 3, `고른 것 없이 저장했는데 저장을 불렀어요(${(await favPuts()).length})`);
+    // 앱이 다시 앞으로 오면(visibilitychange): 60초 안에는 확인하지 않고, 지나면 한 번 확인해요.
+    const reSync = await page.evaluate(() => {
+      const n = () => window.__calls.filter((c) => c.name === 'inv_sales_sync').length;
+      const a = n();
+      document.dispatchEvent(new Event('visibilitychange'));
+      const b = n();
+      const real = Date.now;
+      Date.now = () => real() + 61000;
+      document.dispatchEvent(new Event('visibilitychange'));
+      return [b - a, n() - b];
+    });
+    check(reSync[0] === 0 && reSync[1] === 1, `다시 앞으로 올 때 확인 수: ${JSON.stringify(reSync)}`);
+    await clean(step);
+
+    step = '32. consult offline: 인터넷 없이 마지막 자료로 계산';
+    await open('sales-offline');
+    await visible('inv-home');
+    await button('상담').click();
+    await visible('inv-consult');
+    const offLine = page.locator('#inv-consult .cs-err');
+    await offLine.waitFor();
+    check((await offLine.textContent()).startsWith('서버에 닿지 않아요 · 12월'), `닿지 않음 띠: ${await offLine.textContent()}`);
+    await devq.click();
+    await devq.pressSequentially('S25');
+    await page.locator('#inv-consult .cs-list .cs-list-item', { hasText: '갤럭시 S25 256G' }).first().click();
+    await csOpts.first().waitFor();
+    check((await csOpts.first().textContent()).endsWith('원'), `인터넷 없이 견적: ${await csOpts.first().textContent()}`);
+    await clean(step);
+
+    step = '28b. consult inputs: 받은 자료가 없으면 까닭 글만';
+    await open('sales-none');
+    await visible('inv-home');
+    await button('상담').click();
+    await visible('inv-consult');
+    await page.locator('#inv-consult').getByText('아직 받은 자료가 없어요', { exact: false }).waitFor();
+    check((await page.locator('#inv-consult #sk').count()) === 0, '자료가 없는데 입력 칸이 있어요');
+    await clean(step);
+
+    step = '28c. consult first open: 받기가 늦어도 폰에 둔 자료로 바로 그려요';
+    await open('sales-slow');
+    await visible('inv-home');
+    await button('상담').click();
+    await visible('inv-consult');
+    // 받기는 3초 걸려요. 1초 안에 기준 줄·입력 칸이 보여야 해요(빈 화면으로 기다리지 않게).
+    await page.locator('#inv-consult .cs-asof').waitFor({ timeout: 1000 });
+    check((await page.locator('#inv-consult #devq').count()) === 1, '폰에 둔 자료인데 단말 칸이 없어요');
+    await page.waitForFunction(() => window.__calls.some((c) => c.name === 'inv_sales_stored'));
+    await devq.click();
+    await devq.pressSequentially('S25');
+    await page.locator('#inv-consult .cs-list .cs-list-item', { hasText: '갤럭시 S25 256G' }).first().click();
+    await csOpts.first().waitFor();
+    // 늦은 받기가 끝나도(같은 자료) 고른 단말이 그대로예요.
+    await page.waitForFunction(() => window.__calls.filter((c) => c.name === 'inv_sales_sync').length >= 1);
+    await page.waitForTimeout(3500);
+    check((await devq.inputValue()).includes('S25'), `받기가 끝난 뒤 단말 칸이 '${await devq.inputValue()}'예요`);
+    check((await page.locator('#inv-consult .cs-banner').count()) === 0, '같은 자료인데 새 자료 띠가 떴어요');
+    await clean(step);
+
+    // 여기부터 페이지 시계를 가짜로 바꿔요(시간은 그대로 흐르고, 30초 묻기를 건너뛸 수 있어요).
+    await page.clock.install();
+
+    step = '31b. consult auto check: 켜 둔 [상담]이 누르지 않아도 1분쯤마다 확인해요';
+    await open('home');
+    await visible('inv-home');
+    await button('상담').click();
+    await visible('inv-consult');
+    await devq.click();
+    await devq.pressSequentially('폴드7');
+    await page.locator('#inv-consult .cs-list .cs-list-item', { hasText: '갤럭시 Z 폴드7' }).first().click();
+    await csOpts.first().waitFor();
+    const syncsBefore = await count('inv_sales_sync');
+    await page.evaluate(() => window.__gp_sales_bump());
+    await page.clock.runFor(2 * 60_000);
+    await page.locator('#inv-consult .cs-banner').waitFor({ timeout: 5000 });
+    check((await count('inv_sales_sync')) > syncsBefore, '켜 둔 상담 화면이 확인하지 않았어요');
+    check((await page.locator('#inv-consult .cs-banner').textContent()).includes('새 자료가 들어왔어요'), '새 자료 띠 글이 달라요');
+    await clean(step);
+
+    // 판매 ② 접수(계획 D Task 3): [상담] 아래 접수 칸. 손님 값은 메모리에만, 서버에 연결됐을 때만 보내요.
+    const slip = page.locator('#inv-consult section.slip');
+    const slipGo = slip.getByRole('button', { name: '접수', exact: true });
+    const slipSum = slip.locator('.slip-sum');
+    const slipDone = slip.locator('.slip-done');
+    const slipRetry = slip.getByRole('button', { name: '다시 보내기', exact: true });
+    const slipScan = slip.getByRole('button', { name: '일련번호 찍기', exact: true });
+    const slipPosts = async () => (await calls()).filter((c) => c.name === 'inv_slip_post').map((c) => c.args.body);
+    /** 상담: SK 기변, 갤럭시 S25 256G 첫째(대리점 목록 SK = AB). */
+    const slipQuote = async () => {
+      await page.locator('#sk').selectOption('m');
+      await page.locator('#inv-consult .cs-f[data-f="car"] .seg button[data-v="SKT"]').click();
+      await page.locator('#inv-consult .cs-f[data-f="typ"] .seg button', { hasText: '기변' }).click();
+      await page.waitForFunction(() => document.getElementById('typ').value === 'chg');
+      await devq.click();
+      await devq.fill('');
+      await devq.pressSequentially('S25');
+      await page.locator('#inv-consult .cs-list .cs-list-item', { hasText: '갤럭시 S25 256G' }).first().click();
+      await csOpts.first().waitFor();
+    };
+    const slipCust = async (name) => {
+      await page.locator('#slip-cust-name').fill(name);
+      await page.locator('#slip-cust-phone').fill('010-2222-3333');
+      await page.locator('#slip-cust-rrn').fill('900101-1000000');
+      await page.locator('#slip-deal-agency').selectOption('AB');
+    };
+    const retryReady = () => page.waitForFunction(() => {
+      const b = [...document.querySelectorAll('#inv-consult section.slip button')].find((x) => x.textContent === '다시 보내기');
+      return b && !b.disabled;
+    });
+    /** nothing_persisted: 손님 값이 이 폰 저장소·접수 말고 다른 명령(초안 저장·보내기 대기 등)의 인자에 없어요. */
+    const nothingKept = async (name, values) => {
+      const stored = await page.evaluate(() => JSON.stringify({ ...localStorage }) + JSON.stringify({ ...sessionStorage }));
+      const others = JSON.stringify((await calls()).filter((c) => c.name !== 'inv_slip_post').map((c) => c.args));
+      for (const v of values) {
+        check(!stored.includes(v), `${name}: 손님 값이 폰 저장소에 남았어요`);
+        check(!others.includes(v), `${name}: 손님 값이 접수 말고 다른 명령으로 갔어요`);
+      }
+    };
+
+    step = '33. 판매 ② 접수(직원): first_fault_focuses_field · scan_imei_is_not_serial · scan_fills_serial · double_tap_one_post · staff_slip_flow · nothing_persisted';
+    await open('home');
+    await visible('inv-home');
+    await button('상담').click();
+    await visible('inv-consult');
+    await slipQuote();
+    await slipGo.click();
+    await page.locator('#slip-cust-name').waitFor();
+    check((await slip.locator('#slip-as-place').count()) === 0, '직원 접수 칸에 매장 고르기가 있어요');
+    // first_fault_focuses_field: 고객명이 비면 [접수] 아래 글과 그 칸에 초점, 서버는 부르지 않아요.
+    await slipGo.click();
+    await slip.locator('.slip-err', { hasText: '고객명을 적어 주세요' }).waitFor();
+    check(await page.evaluate(() => document.activeElement && document.activeElement.id === 'slip-cust-name'), '고객명 칸에 초점이 없어요');
+    check((await count('inv_slip_post')) === 0, '검사에 걸렸는데 접수를 보냈어요');
+    await slipCust('손님시험');
+    // type_filter_digits: 이름 칸에 숫자를 치면 바로 빠지고 칸 아래에 알려요, 계좌는 숫자·하이픈만(사장님 기본 검사).
+    await page.locator('#slip-deal-holder').pressSequentially('홍2길');
+    check((await page.locator('#slip-deal-holder').inputValue()) === '홍길', '예금주에 친 숫자가 남았어요');
+    await page.locator('.slip-f[data-f="deal.holder"] .slip-type-note', { hasText: '숫자는 쓸 수 없어요' }).waitFor();
+    await page.locator('#slip-deal-account').pressSequentially('12a-3');
+    check((await page.locator('#slip-deal-account').inputValue()) === '12-3', '계좌에 친 글자가 남았어요');
+    await page.locator('#slip-deal-holder').fill('');
+    await page.locator('#slip-deal-account').fill('');
+    // scan_imei_is_not_serial: 찍은 바코드가 IMEI(15자리)뿐이면 칸에 넣지 않고 다시 찍으라고 해요.
+    const imei = '0'.repeat(14) + '9';
+    await page.evaluate((n) => { window.__fakeState.nextScan = [{ number: n, raw: n, code: null }]; }, imei);
+    await slipScan.click();
+    await slip.locator('.slip-serial-note', { hasText: '일련번호 바코드를 찍어 주세요' }).waitFor();
+    check((await page.locator('#slip-deal-serial').inputValue()) === '', 'IMEI가 일련번호 칸에 들어갔어요');
+    // scan_fills_serial: 갤럭시 7자리 → 칸에 넣고 재고·겹침 한 줄, 찍은 결과는 받았다고 알려요.
+    await page.evaluate(() => { window.__fakeState.nextScan = [{ number: '0000777' }]; });
+    await slipScan.click();
+    await page.waitForFunction(() => document.getElementById('slip-deal-serial').value === '0000777');
+    await slip.locator('.slip-serial-note', { hasText: '이 매장 재고예요' }).waitFor();
+    check((await calls()).some((c) => c.name === 'plugin:boxscan|ack_result' && c.args.token === 'tok-next'), '찍은 결과를 받았다고 알리지 않았어요');
+    // double_tap_one_scan: [일련번호 찍기]를 두 번 톡 해도 찍기를 한 번만 열어요(전체 다시 점검 A5).
+    const liveScans = async () => (await calls()).filter((c) => c.name === 'plugin:boxscan|scan_live').length;
+    await page.evaluate(() => {
+      window.__realScanLive = window.__fake['plugin:boxscan|scan_live'];
+      window.__fake['plugin:boxscan|scan_live'] = (a) => new Promise((ok) => setTimeout(() => ok(window.__realScanLive(a)), 500));
+      window.__fakeState.nextScan = [{ number: '0000777' }];
+    });
+    const scansBefore = await liveScans();
+    await slipScan.dblclick();
+    await page.waitForTimeout(1200);
+    check((await liveScans()) - scansBefore === 1, `두 번 톡에 찍기를 ${(await liveScans()) - scansBefore}번 열었어요`);
+    await page.evaluate(() => { window.__fake['plugin:boxscan|scan_live'] = window.__realScanLive; });
+    await slip.locator('.slip-serial-note', { hasText: '이 매장 재고예요' }).waitFor();
+    // serial_flag_clears_note: [일련번호는 개통실이 채워요]·유심만을 켜면 일련번호 알림 줄을 지우고, 끄면 다시 알려요(전체 점검 S2C-7).
+    const noteNow = async () => ((await slip.locator('.slip-serial-note').count()) ? slip.locator('.slip-serial-note').textContent() : '');
+    const laterBtn = slip.getByRole('button', { name: '일련번호는 개통실이 채워요' });
+    await laterBtn.click();
+    check((await noteNow()) === '', `[개통실이 채워요]를 켰는데 일련번호 알림 줄이 남았어요: ${await noteNow()}`);
+    await laterBtn.click();
+    await slip.locator('.slip-serial-note', { hasText: '이 매장 재고예요' }).waitFor();
+    await page.locator('#slip-deal-usim_only').check();
+    check((await noteNow()) === '', `유심만을 켰는데 일련번호 알림 줄이 남았어요: ${await noteNow()}`);
+    await page.locator('#slip-deal-usim_only').uncheck();
+    await slip.locator('.slip-serial-note', { hasText: '이 매장 재고예요' }).waitFor();
+    await page.locator('#slip-deal-memo').fill('첫 메모');
+    await slipGo.click();
+    await slipSum.waitFor();
+    check((await slipSum.textContent()).includes('접수하면 고칠 수 없어요. 고칠 것은 개통실에 카톡으로 알려 주세요.'), '확인 한 장에 고칠 수 없다는 글이 없어요');
+    check((await slipSum.locator('tr', { hasText: '일련번호' }).locator('td').textContent()) === '0000777', '확인 한 장의 일련번호가 찍은 번호가 아니에요');
+    await shot('slip-sum');
+    // double_tap_one_post: [접수 확정]을 두 번 빨리 눌러도 한 번만 보내요(폰 크기에서: 결과 줄이 화면 안에 보여야 해요).
+    const vpSlip = page.viewportSize();
+    await page.setViewportSize({ width: 390, height: 800 });
+    await slipSum.getByRole('button', { name: '접수 확정' }).dblclick();
+    await slipDone.waitFor();
+    check((await count('inv_slip_post')) === 1, `[접수 확정] 두 번에 보내기가 ${await count('inv_slip_post')}번이에요`);
+    // staff_slip_flow: 접수번호와 장부 상태 한 줄, 손님 칸은 화면에서 사라져요.
+    const doneText = await slipDone.textContent();
+    check(/접수 \d{6}-\d{4} · 장부에 들어갔어요\(\d+줄\)/.test(doneText), `접수 결과 글이 '${doneText}'예요`);
+    check((await page.locator('#slip-cust-name').count()) === 0, '접수 뒤에도 손님 칸이 보여요');
+    const firstBody = (await slipPosts())[0];
+    check(firstBody.cust.name === '손님시험' && firstBody.deal.serial === '0000777' && !firstBody.as, `보낸 몸: ${JSON.stringify(firstBody.cust.name)}`);
+    check(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(firstBody.req), '요청 번호가 UUID v4가 아니에요');
+    check(firstBody.sale && firstBody.sale.car === 'SK' && Object.keys(firstBody.sale).length === 23, '보낸 sale 모양이 약속과 달라요');
+    await nothingKept(step, ['손님시험', '900101']);
+    check(await slipDone.isVisible() && await page.evaluate(() => { const r = document.querySelector('#inv-consult .slip-done').getBoundingClientRect(); return r.bottom > 0 && r.top < window.innerHeight; }), '접수 결과 줄이 화면 밖이에요');
+    await page.setViewportSize(vpSlip);
+    await shot('slip-done');
+    await clean(step);
+
+    step = '34. 판매 ② 접수(직원): next_same_customer · serial_later_button · fields_locked_while_sending · retry_same_req · saved_but_answer_broken_keeps_req';
+    await slipDone.getByRole('button', { name: '같은 손님으로 세컨 상담' }).click();
+    await page.waitForFunction(() => document.getElementById('sk').value === 's');
+    await page.locator('#slip-cust-name').waitFor();
+    check((await page.locator('#slip-cust-name').inputValue()) === '손님시험', '다음 상품에 손님 이름이 남지 않았어요');
+    check((await page.locator('#slip-cust-rrn').inputValue()) === '900101-1000000', '다음 상품에 주민번호가 남지 않았어요');
+    check((await page.locator('#slip-deal-memo').inputValue()) === '', '다음 상품인데 접수 정보가 남았어요');
+    // 상담 [새 상담]: 손님 칸도 비우고 접수 칸을 접어요.
+    await page.locator('#inv-consult').getByRole('button', { name: '새 상담', exact: true }).click();
+    await page.locator('#slip-cust-name').waitFor({ state: 'detached' });
+    await slipQuote();
+    await slipGo.click();
+    await page.locator('#slip-cust-name').waitFor();
+    check((await page.locator('#slip-cust-name').inputValue()) === '', '[새 상담] 뒤에 손님 이름이 남았어요');
+    await slipCust('손님둘');
+    // serial_later_button: 일련번호는 개통실이 채워요 → 칸이 잠기고 확인 한 장에 그 글.
+    await slip.getByRole('button', { name: '일련번호는 개통실이 채워요' }).click();
+    check(await page.locator('#slip-deal-serial').isDisabled(), '[일련번호는 개통실이 채워요]를 눌렀는데 일련번호 칸이 열려 있어요');
+    check(await slipScan.isDisabled(), '[일련번호는 개통실이 채워요]를 눌렀는데 [일련번호 찍기]가 열려 있어요');
+    await page.locator('#slip-deal-memo').fill('첫 메모');
+    await slipGo.click();
+    check((await slipSum.locator('tr', { hasText: '일련번호' }).locator('td').textContent()) === '개통실이 채워요', '확인 한 장에 개통실이 채워요가 없어요');
+    // 서버에 닿지 않음(0.8초 뒤): 보내는 동안 칸이 잠기고, 끝나면 [다시 보내기]와 연결 글, 값은 그대로.
+    await page.evaluate(() => {
+      window.__slipReal = window.__fake.inv_slip_post;
+      window.__slipOff = { status: null, code: 'offline', message: '서버에 닿지 않아요. 인터넷을 확인해 주세요' };
+      window.__fake.inv_slip_post = () => new Promise((ok, no) => setTimeout(() => no(window.__slipOff), 800));
+    });
+    const postsBefore = (await slipPosts()).length;
+    await slipSum.getByRole('button', { name: '접수 확정' }).click();
+    check(await page.locator('#slip-deal-memo').isDisabled(), '보내는 중에 메모 칸을 고칠 수 있어요');
+    check(await page.locator('#slip-cust-name').isDisabled(), '보내는 중에 고객명 칸을 고칠 수 있어요');
+    await slipRetry.waitFor();
+    await slip.locator('.slip-err', { hasText: '서버에 연결된 뒤 접수할 수 있어요' }).waitFor();
+    check(!(await page.locator('#slip-deal-memo').isDisabled()), '못 보낸 뒤에도 메모 칸이 잠겨 있어요');
+    check((await page.locator('#slip-cust-name').inputValue()) === '손님둘', '못 보낸 뒤 입력한 값이 사라졌어요');
+    await page.evaluate(() => { window.__fake.inv_slip_post = () => Promise.reject(window.__slipOff); });
+    await slipRetry.click();
+    await retryReady();
+    let sent = (await slipPosts()).slice(postsBefore);
+    check(sent.length === 2 && sent[1].req === sent[0].req, '[다시 보내기]가 같은 req가 아니에요');
+    // 값을 고치면 확인 한 장이 닫히고 새 req예요.
+    await page.locator('#slip-deal-memo').fill('고친 메모');
+    check((await slipSum.count()) === 0, '값을 고쳤는데 확인 한 장이 그대로예요');
+    // answer_lost_note_stays: 답을 못 받은 뒤 값을 고쳐도 '앞 접수가 들어갔는지 [내 접수]에서 먼저' 줄이 남아요(전체 점검 S2D-3).
+    const unsureLine = slip.locator('.slip-unsure');
+    check((await unsureLine.count()) === 1 && (await unsureLine.textContent()) === '앞에서 보낸 접수가 들어갔을 수 있어요. 값을 고쳐 다시 보내기 전에 [내 접수]에서 먼저 확인해 주세요',
+      `답을 못 받은 뒤 값을 고치니 [내 접수] 확인 줄이 없어요(${await unsureLine.count()}줄)`);
+    await slipGo.click();
+    await slipSum.getByRole('button', { name: '접수 확정' }).click();
+    await retryReady();
+    sent = (await slipPosts()).slice(postsBefore);
+    check(sent.length === 3 && sent[2].req !== sent[0].req && sent[2].deal.memo === '고친 메모', '값을 고쳤는데 같은 req로 보냈어요');
+    // saved_but_answer_broken_keeps_req: 서버는 저장했는데 답 몸이 비면(접수번호 없음) '모름'으로 보고 같은 req를 둬요.
+    await page.evaluate(() => { window.__fake.inv_slip_post = (a) => { window.__slipReal(a); return {}; }; });
+    await slipRetry.click();
+    await retryReady();
+    await page.evaluate(() => { window.__fake.inv_slip_post = window.__slipReal; });
+    await slipRetry.click();
+    await slipDone.waitFor();
+    sent = (await slipPosts()).slice(postsBefore);
+    check(sent.length === 5 && sent[3].req === sent[2].req && sent[4].req === sent[2].req, '답을 못 받은 뒤 [다시 보내기]가 같은 req가 아니에요');
+    check((await page.evaluate(() => window.__fakeState.slips.length)) === 2, `서버 접수가 ${await page.evaluate(() => window.__fakeState.slips.length)}건이에요`);
+    check(sent[4].deal.serial_later === true && sent[4].deal.serial === '', '개통실이 채워요인데 일련번호를 보냈어요');
+    check((await unsureLine.count()) === 0, '접수가 됐는데 [내 접수] 확인 줄이 남았어요');
+    await nothingKept(step, ['손님둘', '900101']);
+    await clean(step);
+
+    step = '35. 판매 ② 접수: dup_line · offline_blocks_and_keeps';
+    // dup_line: 30일 안에 접수된 일련번호면 카톡 안내와 앞 접수번호, 일련번호 칸에 초점, 값은 그대로.
+    await open('slip-dup');
+    await visible('inv-home');
+    await button('상담').click();
+    await visible('inv-consult');
+    await slipQuote();
+    await slipGo.click();
+    await page.locator('#slip-cust-name').waitFor();
+    await slipCust('손님셋');
+    await page.locator('#slip-deal-serial').fill('0000888');
+    await slipGo.click();
+    await slipSum.getByRole('button', { name: '접수 확정' }).click();
+    const dupLine = slip.locator('.slip-err', { hasText: '이미 접수된 일련번호예요. 개통실에 카톡으로 알려 주세요' });
+    await dupLine.waitFor();
+    check((await dupLine.textContent()).includes('261203-0007'), '겹침 안내에 앞 접수번호가 없어요');
+    check(await page.evaluate(() => document.activeElement && document.activeElement.id === 'slip-deal-serial'), '겹침 뒤 일련번호 칸에 초점이 없어요');
+    check((await page.locator('#slip-cust-name').inputValue()) === '손님셋', '겹침 거절 뒤 입력한 값이 사라졌어요');
+    check((await slipRetry.count()) === 0, '겹침 거절인데 [다시 보내기]가 있어요');
+    // agency_refusal_refetches_lists: 서버가 대리점을 받지 않으면(그 사이 [자료]에서 바뀜) 목록을 다시 받고 그 칸을 알려요(전체 점검 이음새 4).
+    // 새 목록에 고른 대리점이 없으면 칸을 비워요.
+    await page.evaluate(() => {
+      window.__fake.inv_slip_post = () => Promise.reject({ code: 'bad_request', field: 'deal.agency', message: '대리점을 다시 골라 주세요' });
+      const real = window.__fake.inv_slip_lists;
+      window.__fake.inv_slip_lists = (a) => ({ ...real(a), agencies: { SK: ['새대리점'], KT: ['CD'], LG: ['EF'] } });
+    });
+    const listsBefore = await count('inv_slip_lists');
+    await slipGo.click();
+    await slipSum.getByRole('button', { name: '접수 확정' }).click();
+    await slip.locator('.slip-err', { hasText: '대리점을 다시 골라 주세요' }).waitFor();
+    check((await count('inv_slip_lists')) === listsBefore + 1, `대리점 거절 뒤 목록을 다시 받지 않았어요(${(await count('inv_slip_lists')) - listsBefore}번)`);
+    const agencyOpts = await page.locator('#slip-deal-agency option').allTextContents();
+    check(agencyOpts.includes('새대리점') && !agencyOpts.includes('AB') && (await page.locator('#slip-deal-agency').inputValue()) === '',
+      `다시 받은 대리점 목록이 칸에 없어요: ${JSON.stringify(agencyOpts)}`);
+    check(await page.evaluate(() => document.activeElement && document.activeElement.id === 'slip-deal-agency'), '대리점 거절 뒤 대리점 칸에 초점이 없어요');
+    check((await page.locator('#slip-cust-name').inputValue()) === '손님셋', '대리점 거절 뒤 입력한 값이 사라졌어요');
+    await clean(step);
+    // offline_blocks_and_keeps: 서버에 닿지 않으면 목록도 접수도 안 되고, 값은 화면에 그대로, 대기열에 넣지 않아요.
+    await open('slip-offline');
+    await visible('inv-home');
+    await button('상담').click();
+    await visible('inv-consult');
+    await slipQuote();
+    await slipGo.click();
+    await page.locator('#slip-cust-name').waitFor();
+    await slip.locator('.slip-off', { hasText: '서버에 연결된 뒤 접수할 수 있어요' }).waitFor();
+    await page.locator('#slip-cust-name').fill('손님넷');
+    await page.locator('#slip-cust-rrn').fill('900101-1000000');
+    await slipGo.click();
+    await page.waitForFunction(() => window.__calls.filter((c) => c.name === 'inv_slip_lists').length >= 2);
+    await slip.locator('.slip-off', { hasText: '서버에 연결된 뒤 접수할 수 있어요' }).waitFor();
+    check((await slipSum.count()) === 0, '서버에 닿지 않는데 확인 한 장이 떴어요');
+    check((await count('inv_slip_post')) === 0, '서버에 닿지 않는데 접수를 보냈어요');
+    check((await page.locator('#slip-cust-name').inputValue()) === '손님넷', '서버에 닿지 않을 때 입력한 값이 사라졌어요');
+    await nothingKept(step, ['손님넷', '900101']);
+    await clean(step);
+
+    step = '36. 판매 ② 접수: shared_phone_needs_login · office_picks_store_seller';
+    // shared_phone_needs_login: 공용 폰(사람 없는 열쇠)에는 [접수]가 없고 어디서 접수하는지 알려요.
+    await open('shared');
+    await visible('inv-home');
+    await button('상담').click();
+    await visible('inv-consult');
+    await slip.waitFor();
+    check((await slipGo.count()) === 0, '공용 폰에 [접수]가 있어요');
+    check((await slip.textContent()).includes('공용 폰에서는 접수할 수 없어요'), `공용 폰 접수 칸 글: ${await slip.textContent()}`);
+    check((await names()).every((n) => !n.startsWith('inv_slip_')), '공용 폰이 접수 명령을 불렀어요');
+    await clean(step);
+    // office_picks_store_seller: 개통실 사람은 매장·판매자를 골라야 [접수]가 열려요. 나쁜 이름도 글자 그대로.
+    await open('slip-office');
+    await visible('inv-home');
+    await button('상담').click();
+    await visible('inv-consult');
+    await slipQuote();
+    await slipGo.click();
+    await page.locator('#slip-as-place').waitFor();
+    await slipCust('손님다섯');
+    // office_serial_note_uses_picked_store: 개통실은 서버의 here가 늘 거짓이라, 고른 매장의 재고면 '이 매장 재고예요'(전체 점검 S2C-9).
+    // 매장을 바꾸면 일련번호를 다시 물어요.
+    await page.locator('#slip-as-place').selectOption({ label: '본점' });
+    await page.locator('#slip-deal-serial').fill('0000777');
+    await page.locator('#slip-deal-serial').press('Tab');
+    await slip.locator('.slip-serial-note', { hasText: '다른 매장(창동) 재고예요' }).waitFor();
+    await page.locator('#slip-as-place').selectOption({ label: '창동' });
+    await slip.locator('.slip-serial-note', { hasText: '이 매장 재고예요' }).waitFor({ timeout: 3000 }).catch(() => {});
+    check((await slip.locator('.slip-serial-note').textContent()) === '이 매장 재고예요', `고른 매장(창동)의 재고인데 알림 줄: ${await slip.locator('.slip-serial-note').textContent()}`);
+    await page.locator('#slip-deal-serial').fill('');
+    await page.locator('#slip-deal-serial').press('Tab');
+    await page.locator('#slip-as-place').selectOption('');
+    await slip.getByRole('button', { name: '일련번호는 개통실이 채워요' }).click();
+    check(await slipGo.isDisabled(), '매장·판매자를 고르기 전에 [접수]가 열려 있어요');
+    await page.locator('#slip-as-place').selectOption({ label: '창동' });
+    check(await slipGo.isDisabled(), '판매자를 고르기 전에 [접수]가 열려 있어요');
+    check((await page.locator('#slip-as-seller option').allTextContents()).includes(`${BAD}이시험`), '나쁜 판매자 이름이 글자 그대로 없어요');
+    await page.locator('#slip-as-seller').selectOption('김시험');
+    check(!(await slipGo.isDisabled()), '매장·판매자를 골랐는데 [접수]가 잠겨 있어요');
+    await slipGo.click();
+    check((await slipSum.locator('tr', { hasText: '매장' }).first().locator('td').textContent()) === '창동', '확인 한 장에 고른 매장이 없어요');
+    await slipSum.getByRole('button', { name: '접수 확정' }).click();
+    await slipDone.waitFor();
+    const officeBody = (await slipPosts()).pop();
+    check(officeBody.as && officeBody.as.place_id === 3 && officeBody.as.seller === '김시험', `개통실 접수의 as: ${JSON.stringify(officeBody.as)}`);
+    await clean(step);
+
+    step = '37. 판매 ② 접수: idle_30_min_clears_customer · consult_work_keeps_customer';
+    await open('home');
+    await visible('inv-home');
+    await button('상담').click();
+    await visible('inv-consult');
+    await slipGo.click();
+    await page.locator('#slip-cust-name').fill('잠깐손님');
+    // 손님을 먼저 적고 상담을 만지는 동안은 지우지 않아요. 켜 둔 화면의 1분 확인(다시 그리기)은 손댄 것으로 치지 않아요.
+    await page.clock.fastForward('20:00');
+    await slipQuote();
+    await page.clock.fastForward('20:00');
+    check((await page.locator('#slip-cust-name').inputValue()) === '잠깐손님', '상담을 만지고 있는데 30분 지우기가 손님 칸을 지웠어요');
+    // 30분 지운 뒤 목록은 뒤에서 다시 받아요(그 사이 [자료]에서 바뀌었을 수 있어요). 못 받으면 받아 둔 목록을 그대로 써요(전체 점검 이음새 4).
+    const idleLists = await count('inv_slip_lists');
+    await page.evaluate(() => {
+      window.__slipListsReal = window.__fake.inv_slip_lists;
+      window.__fake.inv_slip_lists = () => Promise.reject({ code: 'offline', message: '서버에 닿지 않아요. 인터넷을 확인해 주세요' });
+    });
+    await page.clock.fastForward('31:00');
+    await page.waitForFunction(() => {
+      const el = document.getElementById('slip-cust-name');
+      return el !== null && el.value === '';
+    });
+    await page.waitForFunction((k) => window.__calls.filter((c) => c.name === 'inv_slip_lists').length > k, idleLists, { timeout: 3000 }).catch(() => {});
+    check((await count('inv_slip_lists')) === idleLists + 1, `30분 지운 뒤 목록을 다시 받지 않았어요(${(await count('inv_slip_lists')) - idleLists}번)`);
+    await page.waitForTimeout(200);
+    check((await page.locator('#slip-deal-agency option').allTextContents()).includes('AB') && (await slip.locator('.slip-off').count()) === 0,
+      '목록을 다시 받지 못했는데 받아 둔 대리점 목록이 사라졌어요');
+    await page.evaluate(() => { window.__fake.inv_slip_lists = window.__slipListsReal; });
+    // tap_after_30_min_still_clears: 1분 확인이 돌지 못한 채(앱이 뒤에 있었음) 30분이 지났으면, 칸을 만지기 전에 먼저 지워요(전체 점검 S2D-2).
+    const jump31 = async () => page.clock.setSystemTime((await page.evaluate(() => Date.now())) + 31 * 60_000);
+    const nameNow = async () => ((await page.locator('#slip-cust-name').count()) ? page.locator('#slip-cust-name').inputValue() : '');
+    await page.locator('#slip-cust-name').fill('멈춘손님');
+    await jump31();
+    await page.locator('#slip-cust-phone').fill('010');
+    check((await nameNow()) === '', `30분 넘게 멈춘 뒤 다른 칸을 만졌는데 앞 손님 이름이 '${await nameNow()}'예요`);
+    check((await page.locator('#slip-cust-phone').count()) === 0 || (await page.locator('#slip-cust-phone').inputValue()) === '', '30분 지우기 뒤에 만진 값이 남았어요');
+    // 상담 칸을 만져도 먼저 지워요.
+    await page.locator('#slip-cust-name').fill('멈춘손님둘');
+    await jump31();
+    await devq.click();
+    check((await nameNow()) === '', `30분 넘게 멈춘 뒤 상담을 만졌는데 앞 손님 이름이 '${await nameNow()}'예요`);
+    // 앱이 다시 앞으로 올 때(visibilitychange)도 바로 봐요.
+    await page.locator('#slip-cust-name').fill('멈춘손님셋');
+    await jump31();
+    await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+    check((await nameNow()) === '', `30분 넘게 멈춘 뒤 앱이 앞으로 왔는데 앞 손님 이름이 '${await nameNow()}'예요`);
+    // press_counts_as_touch: [접수]를 누른 것도 손댄 것이라, 그 뒤 2분 만에 30분 지우기가 앞 입력 때부터 세어 지우지 않아요(PC와 같게).
+    await page.locator('#slip-cust-name').fill('누른손님');
+    await page.clock.setSystemTime((await page.evaluate(() => Date.now())) + 29 * 60_000);
+    await slipGo.click();
+    await page.clock.fastForward('02:00');
+    check((await nameNow()) === '누른손님', `[접수]를 누르고 2분 만에 30분 지우기가 손님 이름을 지웠어요('${await nameNow()}')`);
+    await clean(step);
+
+    step = '38. 판매 ② [내 접수]: my_slips_list · state_texts · my_slip_detail_open · no_edit_buttons · logout_clears_my_slips';
+    // 첫 화면 [상담] 옆 [내 접수](직원·개통실). 지어낸 접수 넷 가운데 셋이 내 것(들어감·넣는 중·못 넣음), 최근 것부터.
+    await open('my-slips');
+    await visible('inv-home');
+    const tileConsult = await page.locator('#btn-consult').boundingBox();
+    const tileMine = await page.locator('#btn-myslips').boundingBox();
+    check(Math.abs(tileConsult.y - tileMine.y) < 1 && tileConsult.x < tileMine.x, '[내 접수]가 [상담] 옆이 아니에요');
+    await button('내 접수').click();
+    await visible('inv-myslips');
+    const myRows = page.locator('#myslips-list .slip-row');
+    await myRows.first().waitFor();
+    check((await myRows.count()) === 3, `내 접수 줄이 ${await myRows.count()}개예요`);
+    const rowNos = await myRows.evaluateAll((els) => els.map((e) => e.dataset.no));
+    check(JSON.stringify(rowNos) === JSON.stringify(['261204-0003', '261204-0002', '261204-0001']), `내 접수 차례: ${JSON.stringify(rowNos)}`);
+    // state_texts: PC와 같은 글(같은 바이트 slip-fields.js의 ledgerText).
+    const stateOf = async (no) => page.locator(`#myslips-list .slip-row[data-no="${no}"] .slip-row-state`).textContent();
+    check((await stateOf('261204-0001')).startsWith('장부에 들어갔어요(41줄)'), `들어감 글: ${await stateOf('261204-0001')}`);
+    check((await stateOf('261204-0002')).startsWith('장부에 넣는 중이에요'), `넣는 중 글: ${await stateOf('261204-0002')}`);
+    check((await stateOf('261204-0003')).startsWith('장부에 못 넣었어요. 개통실에 알려 주세요'), `못 넣음 글: ${await stateOf('261204-0003')}`);
+    const listText = await page.locator('#myslips-list').textContent();
+    check(listText.includes('손님일 · 010-1111-2222') && !listText.includes('****'), '목록의 손님 값이 그대로 보이지 않아요');
+    check(listText.includes(`${BAD}폰`) && listText.includes('개통실이 채워요'), '목록의 상품·일련번호 줄이 달라요');
+    // no_edit_buttons: 목록·상세 어디에도 고치기·취소·지우기 단추가 없어요.
+    const noEdit = async (where) => {
+      const labels = await page.locator('#inv-myslips button').allTextContents();
+      check(!labels.some((t) => /고치|취소|수정|삭제|지우/.test(t)), `${where}에 고치기·취소 단추가 있어요: ${JSON.stringify(labels)}`);
+    };
+    await noEdit('[내 접수] 목록');
+    // my_slip_detail_open: 줄을 누르면 처음 입력한 기록(손님 값 그대로, 사장님 결정 2026-12-19)과 안내 글.
+    await page.locator('#myslips-list .slip-row[data-no="261204-0001"]').click();
+    const detail = page.locator('#myslips-detail');
+    await detail.locator('h2', { hasText: '접수 261204-0001' }).waitFor();
+    check(await page.locator('#myslips-list').isHidden(), '상세를 여는데 목록이 그대로 보여요');
+    const detailText = await detail.textContent();
+    check(detailText.includes('판매사가 처음 입력한 기록이에요. 장부에서 고친 값과 다를 수 있어요.'), '상세에 처음 입력 기록 안내가 없어요');
+    check(detailText.includes('900101-1000000') && detailText.includes('손님일') && !detailText.includes('******'), '상세의 손님 값이 그대로 보이지 않아요');
+    check(detailText.includes('장부에 없는 칸이라 못 넣었어요: 권역'), '상세에 장부에 없는 칸 줄이 없어요');
+    check(detailText.includes('고칠 것은 개통실에 카톡으로 알려 주세요.'), '상세에 카톡 안내가 없어요');
+    await noEdit('[내 접수] 상세');
+    await shot('myslips-detail');
+    await detail.getByRole('button', { name: '목록으로', exact: true }).click();
+    await myRows.first().waitFor();
+    check(await detail.isHidden(), '[목록으로] 뒤에 상세가 보여요');
+    // [새로 보기]: 넣는 중이던 접수가 장부에 들어가면 다시 불러 바뀐 글을 봐요.
+    await page.evaluate(() => {
+      const x = window.__fakeState.slips.find((y) => y.no === '261204-0002');
+      x.ledger = { state: 'sent', row: 43, at: x.at, missing: [], err: null };
+    });
+    await button('새로 보기').click();
+    await page.waitForFunction(() => {
+      const el = document.querySelector('#myslips-list .slip-row[data-no="261204-0002"] .slip-row-state');
+      return !!el && el.textContent.startsWith('장부에 들어갔어요(43줄)');
+    }, null, { timeout: 5000 });
+    // logout_clears_my_slips: 열쇠가 없어져 로그인 화면으로 가면 목록·상세 글을 지워요.
+    await page.locator('#myslips-list .slip-row[data-no="261204-0002"]').click();
+    await detail.locator('h2', { hasText: '접수 261204-0002' }).waitFor();
+    await page.evaluate(() => window.__emit('inv://changed', window.__fakeStatus({ signed_in: false })));
+    await visible('inv-login');
+    const leftText = await page.locator('#inv-myslips').textContent();
+    check(!leftText.includes('손님이') && !leftText.includes('010-1111-2222'), '로그인 화면으로 갔는데 [내 접수] 손님 값이 남았어요');
+    await clean(step);
+    // 공용 폰은 사람이 없어 [내 접수]가 없어요.
+    await open('shared');
+    await visible('inv-home');
+    check(await page.locator('#btn-myslips').isHidden(), '공용 폰에 [내 접수]가 보여요');
+    await clean(step);
+
+    step = '39. 판매 ② 마지막 점검: role_from_server_lists · new_consult_waits_for_answer · key_gone_elsewhere_clears';
+    // role_from_server_lists: 로그인 때 받은 역할(직원)이 아니라 서버 목록의 as로 개통실인지 정해요(관리자가 그사이 바꿔도).
+    await open('home');
+    await page.evaluate(() => {
+      const real = window.__fake.inv_slip_lists;
+      window.__fake.inv_slip_lists = (a) => ({ ...real(a), as: { places: [{ place_id: 1, name: '본점' }, { place_id: 3, name: '창동' }], sellers: [{ name: '김시험', place_id: 3 }] } });
+    });
+    await visible('inv-home');
+    await button('상담').click();
+    await visible('inv-consult');
+    await slipQuote();
+    await slipGo.click();
+    await page.locator('#slip-cust-name').waitFor();
+    await page.locator('#slip-as-place').waitFor({ timeout: 3000 }).catch(() => {});
+    check((await page.locator('#slip-as-place').count()) === 1, '서버 목록은 개통실(as)인데 매장·판매자 고르기가 없어요');
+    await clean(step);
+    // 거꾸로: 로그인 때는 개통실이었는데 서버 목록이 as 없음(직원)이면 고르기 없이 보내요.
+    await open('slip-office');
+    await page.evaluate(() => {
+      const real = window.__fake.inv_slip_lists;
+      window.__fake.inv_slip_lists = (a) => ({ ...real(a), as: null });
+    });
+    await visible('inv-home');
+    await button('상담').click();
+    await visible('inv-consult');
+    await slipQuote();
+    await slipGo.click();
+    await page.locator('#slip-cust-name').waitFor();
+    await slipCust('손님여섯');
+    await slip.getByRole('button', { name: '일련번호는 개통실이 채워요' }).click();
+    check((await page.locator('#slip-as-place').count()) === 0, '서버 목록은 직원(as 없음)인데 매장 고르기가 있어요');
+    await slipGo.click();
+    await slipSum.getByRole('button', { name: '접수 확정' }).click();
+    await slipDone.waitFor({ timeout: 5000 });
+    check(!(await slipPosts()).pop().as, '서버 목록은 직원인데 as를 보냈어요');
+    await clean(step);
+    // new_consult_waits_for_answer: 보내는 중에 [새 상담]을 눌러도 답을 버리지 않아요(접수 결과 줄이 나와요).
+    await open('home');
+    await visible('inv-home');
+    await button('상담').click();
+    await visible('inv-consult');
+    await slipQuote();
+    await slipGo.click();
+    await slipCust('급한손님');
+    await slip.getByRole('button', { name: '일련번호는 개통실이 채워요' }).click();
+    await slipGo.click();
+    await page.evaluate(() => {
+      const real = window.__fake.inv_slip_post;
+      window.__fake.inv_slip_post = (a) => new Promise((ok) => setTimeout(() => ok(real(a)), 1500));
+    });
+    await slipSum.getByRole('button', { name: '접수 확정' }).click();
+    await page.locator('#inv-consult').getByRole('button', { name: '새 상담', exact: true }).click();
+    await slipDone.waitFor({ timeout: 5000 }).catch(() => {});
+    check((await slipDone.count()) === 1 && (await slipDone.textContent()).includes('접수 '), '보내는 중에 [새 상담]을 눌렀더니 접수 결과가 사라졌어요');
+    check((await page.evaluate(() => window.__fakeState.slips.length)) === 1 && (await count('inv_slip_post')) === 1, '보내는 중 [새 상담]에 접수 수가 맞지 않아요');
+    await clean(step);
+    // key_gone_elsewhere_clears: 0단계 화면에 있는 동안 열쇠가 없어져도(PC에서 해제) 손님 값을 지워요. 다음 사람이 로그인해도 안 보여요.
+    await open('home');
+    await visible('inv-home');
+    await button('상담').click();
+    await visible('inv-consult');
+    await slipGo.click();
+    await page.locator('#slip-cust-name').fill('남은손님');
+    await page.locator('#inv-consult .back').click();
+    await visible('inv-home');
+    await button('설정').click();
+    await visible('inv-settings');
+    await button('그냥 찍기(0단계 시험)').click();
+    await visible('home');
+    await page.evaluate(() => {
+      window.__statusReal = window.__fake.inv_status;
+      window.__fake.inv_status = () => window.__fakeStatus({ signed_in: false });
+      window.__emit('inv://changed', window.__fakeStatus({ signed_in: false }));
+    });
+    await page.locator('#btn-inv-back').click();
+    await visible('inv-login');
+    await page.evaluate(() => { window.__fake.inv_status = window.__statusReal; });
+    await page.locator('#inv-login').getByLabel('이름', { exact: true }).fill('김시험');
+    await page.locator('#login-pin').fill('0420');
+    await button('로그인').click();
+    await visible('inv-home');
+    await button('상담').click();
+    await visible('inv-consult');
+    if ((await page.locator('#slip-cust-name').count()) === 0) await slipGo.click();
+    await page.locator('#slip-cust-name').waitFor();
+    check((await page.locator('#slip-cust-name').inputValue()) === '', '열쇠가 없어졌다 다시 로그인했는데 앞 손님 이름이 남았어요');
+    await clean(step);
+
+    // 판매 ④ 단가표 칸(계획 C Task 4): PC와 같은 바이트의 칸이 앱 [상담] 견적 바로 아래에 보여요.
+    const pbText = (q) => page.evaluate((s) => {
+      const e = document.querySelector(`#csPrice ${s}`);
+      return e ? e.textContent : null;
+    }, q);
+    const waitPb = async (q, want) => {
+      const ok = await page.waitForFunction(([s, w]) => {
+        const e = document.querySelector(`#csPrice ${s}`);
+        return !!e && e.textContent === w;
+      }, [q, want], { timeout: 5000 }).then(() => true, () => false);
+      check(ok, `단가표 칸 ${q}가 '${want}'가 아니에요(${await pbText(q)})`);
+    };
+    const pbCheck = (name) => page.locator('#csPrice .pb-check', { hasText: name }).locator('input');
+    /** 단가표 판(price, 없으면 PRICE)을 넣고(fake 상태 s) [상담]을 열어 SK 기변 갤럭시 S25 256G 견적까지. */
+    const pbOpen = async (s, adds, price) => {
+      await open('home');
+      await visible('inv-home');
+      await page.evaluate(([p, st, a]) => {
+        window.__gp_price = p;
+        Object.assign(window.__fakeState, st);
+        if (a) window.__gp_sales.admin.adds = [...(window.__gp_sales.admin.adds || []), ...a];
+      }, [price || PRICE, s || {}, adds || null]);
+      await button('상담').click();
+      await visible('inv-consult');
+      await slipQuote();
+    };
+
+    step = '40. 판매 ④ 단가표 칸: price_box_shows · addon_init_and_check · row_change · region_change · keeps_seen_table · new_consult_region · hidden_for_second';
+    // 관리 값 부가1에 '가상부가1'(자동 선택)을 넣어 상담 부가 → 칸 부가 체크 처음 값을 봐요(앱 h의 checked 속성).
+    await pbOpen({}, [['SK', '부가1', '가상부가1', 5000, true, true]]);
+    await page.locator('#csPrice').waitFor({ state: 'visible' });
+    check(await page.evaluate(() => {
+      const r = document.getElementById('csResult');
+      return !!r && !!r.nextElementSibling && r.nextElementSibling.id === 'csPrice';
+    }), '단가표 칸이 견적 바로 아래가 아니에요');
+    await waitPb('.pb-base .pb-v', '3만');
+    check((await pbText('.pb-what')) === 'SK 기기변경 · 가상폰 A', `칸 머리 글이 달라요(${await pbText('.pb-what')})`);
+    check(/^\d+월 \d+일 저장$/.test(await pbText('.pb-head .sub')), '칸 머리에 판 저장 날이 없어요');
+    check((await page.locator('#pb-region').inputValue()) === '서울', `처음 지역이 서울이 아니에요(${await page.locator('#pb-region').inputValue()})`);
+    check(JSON.stringify(await page.locator('#pb-region option').allTextContents()) === '["서울","충청"]', '지역 고르기 목록이 달라요');
+    check((await page.locator('#pb-row option').count()) === 2, '조건 고르기가 두 줄이 아니에요');
+    check((await page.locator('#pb-row').inputValue()) === '6', `처음 고른 조건 줄이 맨 위 블록이 아니에요(${await page.locator('#pb-row').inputValue()})`);
+    check(await pbCheck('가상부가1').isChecked(), '상담 부가1(가상부가1)인데 칸 체크가 꺼져 있어요');
+    check(!(await pbCheck('가상부가2').isChecked()) && !(await pbCheck('가상부가3').isChecked()), '상담에 없는 부가가 체크돼 있어요');
+    await waitPb('.pb-unjoined .pb-v', '+2만 · 추가금 문의 1개');
+    await waitPb('.pb-total .pb-v', '5만');
+    // 폰 폭(390)에서도 칸이 옆으로 넘치지 않아요(사장님 기본 검사: 반응형).
+    const vpPb = page.viewportSize();
+    await page.setViewportSize({ width: 390, height: 800 });
+    await page.locator('#csPrice').scrollIntoViewIfNeeded();
+    check((await overflow()).side <= 0, `폰 폭에서 단가표 칸이 옆으로 ${(await overflow()).side}px 넘쳐요`);
+    await shot('price-box');
+    await page.setViewportSize(vpPb);
+    // 판매사가 칸에서 바꾸면 다시 그려도 체크가 그대로예요.
+    await pbCheck('가상부가1').uncheck();
+    await waitPb('.pb-total .pb-v', '10만');
+    check(!(await pbCheck('가상부가1').isChecked()), '끈 체크가 다시 그린 뒤 켜졌어요');
+    await pbCheck('가상부가2').check();
+    await waitPb('.pb-unjoined .pb-v', '+5만 · 추가금 문의 1개');
+    await waitPb('.pb-total .pb-v', '8만');
+    check(await pbCheck('가상부가2').isChecked(), '켠 체크가 다시 그린 뒤 꺼졌어요');
+    // row_change: 조건 줄을 바꾸면 그 줄의 단가(아래 블록은 2만 싸게 지어냄)이고, 체크를 바꿔 다시 그려도 고른 줄이 그대로예요.
+    const pbRows = await page.locator('#pb-row option').evaluateAll((os) => os.map((o) => o.value));
+    await page.locator('#pb-row').selectOption(pbRows[1]);
+    await waitPb('.pb-base .pb-v', '1만');
+    await waitPb('.pb-total .pb-v', '6만');
+    await pbCheck('가상부가2').uncheck();
+    await waitPb('.pb-unjoined .pb-v', '+7만 · 추가금 문의 1개');
+    await waitPb('.pb-total .pb-v', '8만');
+    check((await page.locator('#pb-row').inputValue()) === pbRows[1], '체크를 바꿨더니 고른 조건 줄이 처음 줄로 돌아갔어요');
+    await pbCheck('가상부가2').check();
+    await page.locator('#pb-row').selectOption(pbRows[0]);
+    await waitPb('.pb-base .pb-v', '3만');
+    await waitPb('.pb-total .pb-v', '8만');
+    // 지역을 바꾸면 단가가 바뀌고 부가 체크는 상담 값으로 처음부터.
+    await page.locator('#pb-region').selectOption('충청');
+    await waitPb('.pb-base .pb-v', '4만');
+    await waitPb('.pb-total .pb-v', '6만');
+    check(await pbCheck('가상부가1').isChecked(), '지역을 바꿨는데 부가 체크가 상담 값으로 돌아오지 않았어요');
+    // keeps_seen_table: 앱이 다시 앞으로 와 새 판(2)을 알아도 본 판(1)을 지키고 알림 줄만, [새로 보기]로 바꿔요.
+    await page.evaluate(() => {
+      window.__fakeState.priceTable = 2;
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+    await page.locator('#csPrice .pb-new', { hasText: '새 단가표가 있어요' }).waitFor({ timeout: 5000 });
+    check((await page.locator('#csPrice').getAttribute('data-table')) === '1', '새 판을 알자마자 칸 판이 바뀌었어요');
+    check((await pbText('.pb-base .pb-v')) === '4만' && (await page.locator('#pb-region').inputValue()) === '충청', '새 판 알림 뒤 고른 것이 바뀌었어요');
+    await page.locator('#csPrice').getByRole('button', { name: '새로 보기', exact: true }).click();
+    await page.waitForFunction(() => document.getElementById('csPrice').dataset.table === '2');
+    check((await page.locator('#csPrice .pb-new').count()) === 0, '[새로 보기] 뒤에도 새 판 알림이 남았어요');
+    // new_consult_region: 손으로 고른 지역(충청)은 새 상담에서 버리고 매장 지역(서울)부터.
+    await page.locator('#pb-region').selectOption('충청');
+    await waitPb('.pb-base .pb-v', '4만');
+    await button('새 상담').click();
+    await page.locator('#csResult .cs-empty').waitFor();
+    check(await page.locator('#csPrice').isHidden(), '단말이 없는데 단가표 칸이 보여요');
+    await slipQuote();
+    await waitPb('.pb-base .pb-v', '3만');
+    check((await page.locator('#pb-region').inputValue()) === '서울', '새 상담인데 앞 손님이 고른 지역이 남았어요');
+    // hidden_for_second: 세컨 상담이면 칸이 숨어요.
+    await page.locator('#sk').selectOption('s');
+    await page.waitForFunction(() => document.getElementById('csPrice').hidden);
+    await clean(step);
+
+    step = '40b. 판매 ④ 단가표 칸: offline_and_none · quiet_retry_when_down · office_null_region · store_off';
+    await pbOpen({ price: 'none' });
+    await page.locator('#csPrice .pb-why', { hasText: '단가표가 아직 없어요' }).waitFor({ timeout: 5000 });
+    await pbOpen({ price: 'offline' });
+    await page.locator('#csPrice .pb-why', { hasText: '단가표를 받지 못했어요' }).waitFor({ timeout: 5000 });
+    // quiet_retry_when_down: 못 받은 채 켜 두면 30초 확인이 조용히 다시 받아요('받는 중이에요…'로 깜빡이지 않고, 닿으면 값).
+    await page.evaluate(() => {
+      window.__pbFlash = 0;
+      window.__pbObs = new MutationObserver((ms) => {
+        for (const m of ms) {
+          for (const n of m.addedNodes) if ((n.textContent || '').includes('단가표를 받는 중이에요')) window.__pbFlash++;
+        }
+      });
+      window.__pbObs.observe(document.getElementById('csPrice'), { childList: true, subtree: true });
+    });
+    await page.clock.runFor(31_000);
+    await page.locator('#csPrice .pb-why', { hasText: '단가표를 받지 못했어요' }).waitFor({ timeout: 5000 });
+    check((await page.evaluate(() => window.__pbFlash)) === 0, '못 받은 채 켜 둔 단가표 칸이 30초 확인마다 받는 중이에요로 깜빡여요');
+    await page.evaluate(() => { window.__fakeState.price = 'ok'; });
+    await page.clock.runFor(31_000);
+    await waitPb('.pb-base .pb-v', '3만');
+    check((await page.evaluate(() => window.__pbFlash)) === 0, '조용히 다시 받는데 받는 중이에요가 보였어요');
+    await page.evaluate(() => window.__pbObs.disconnect());
+    // [다시 보기]를 누르면 바로 다시 받아요.
+    await pbOpen({ price: 'offline' });
+    await page.locator('#csPrice .pb-why', { hasText: '단가표를 받지 못했어요' }).waitFor({ timeout: 5000 });
+    await page.evaluate(() => { window.__fakeState.price = 'ok'; });
+    await page.locator('#csPrice').getByRole('button', { name: '다시 보기', exact: true }).click();
+    await waitPb('.pb-base .pb-v', '3만');
+    // 개통실(오늘 매장이 없어 my_region null): 마지막에 고른 지역이 없으면 서울.
+    await pbOpen({ priceRegion: null });
+    await waitPb('.pb-base .pb-v', '3만');
+    check((await page.locator('#pb-region').inputValue()) === '서울', '매장 지역이 없는데 서울이 아니에요');
+    // 매장 지역이 off면 까닭만, 지역 고르기 없음.
+    await pbOpen({ priceRegion: 'off' });
+    await page.locator('#csPrice .pb-why', { hasText: '이 매장은 단가표를 쓰지 않아요' }).waitFor({ timeout: 5000 });
+    check((await page.locator('#pb-region').count()) === 0, '단가표를 쓰지 않는 매장인데 지역 고르기가 있어요');
+    await clean(step);
+
+    // 판매 ④ 접수에 단가표(계획 C Task 5): PC view-slip.js와 같은 흐름 — 모바일 견적만 몸에 price, 확인 한 장에 줄 · 경고(막지 않음).
+    const sumPriceRow = () => slipSum.locator('tr', { hasText: '단가표 기준 받을 금액' }).locator('td').textContent();
+    const laterOn = () => slip.getByRole('button', { name: '일련번호는 개통실이 채워요' }).click();
+    step = '41. 판매 ④ 접수에 단가표: agency_redraws_box · sum_has_price_line · price_change_reopens_edit · price_in_body · detail_price_facts';
+    {
+      // 지어낸 대리점 공통 조건(가상대리점을 고를 때만 보여요) · 서버가 다시 계산해 남길 지어낸 값.
+      const priceAg = { ...PRICE, conf: { ...PRICE.conf, conds: [...PRICE.conf.conds, { name: '가상 대리점 조건', car: '', agency: '가상대리점', typ: 'all', add: 10000, memo: '' }] } };
+      const kept = {
+        table_id: 1, table_at: PRICE.at + 1, region: '충청', car: 'SK', typ: 'chg', row: 6, name: '가상폰 A', cond: '가상요금제 (77,000)',
+        base: 40000, why: null, unjoined: [{ name: '가상부가1', add: 50000 }, { name: '가상부가2', add: 20000 }, { name: '가상부가3', add: null }],
+        extra: [], conds: [], plan_fee: 77000, total: 110000,
+      };
+      await pbOpen({ slipPrice: kept }, null, priceAg);
+      await page.evaluate(() => {
+        window.__fake.inv_slip_lists = () => ({ agencies: { SK: ['AB', '가상대리점'], KT: ['CD'], LG: ['EF'] }, routes: ['기존고객', '지인소개'], as: null });
+      });
+      // 서울 3만 + 안 든 부가(가상부가1 5만 · 가상부가2 2만 · 가상부가3 문의) = 10만.
+      await waitPb('.pb-total .pb-v', '10만');
+      const agCond = page.locator('#csPrice .pb-check', { hasText: '가상 대리점 조건' });
+      check((await agCond.count()) === 0, '대리점을 고르기 전인데 대리점 조건이 보여요');
+      await slipGo.click();
+      await page.locator('#slip-cust-name').waitFor();
+      await slipCust('단가손님');
+      // agency_redraws_box: 접수 칸에서 대리점을 바꾸면 단가표 칸이 그 대리점의 조건으로 다시 그려요(PC Review Focus 4와 같게).
+      await page.locator('#slip-deal-agency').selectOption('가상대리점');
+      await agCond.waitFor({ timeout: 5000 });
+      check((await agCond.textContent()) === '가상 대리점 조건 (+1만)', `대리점 조건 글이 달라요(${await agCond.textContent()})`);
+      await page.locator('#slip-deal-agency').selectOption('AB');
+      await agCond.waitFor({ state: 'detached', timeout: 5000 });
+      await laterOn();
+      await page.locator('#slip-deal-cash_in').fill('100000');
+      await slipGo.click();
+      await slipSum.waitFor();
+      // sum_has_price_line: 받은 돈(10만)과 같고 매장 지역(서울)과 같으면 줄만, 경고 없음.
+      check((await sumPriceRow()) === '10만', `확인 한 장의 단가표 줄이 달라요(${await sumPriceRow()})`);
+      check((await slipSum.locator('.slip-price-warn').count()) === 0, '같은 지역 · 같은 돈인데 단가표 경고가 있어요');
+      // price_change_reopens_edit: 확인 한 장 뒤 칸에서 지역을 바꾸면 보낼 값이 바뀌어 입력으로 돌아가요.
+      await page.locator('#pb-region').selectOption('충청');
+      await waitPb('.pb-total .pb-v', '11만');
+      await slipSum.waitFor({ state: 'detached', timeout: 5000 });
+      await slipGo.click();
+      await slipSum.waitFor();
+      check((await sumPriceRow()) === '11만', `다시 연 확인 한 장의 단가표 줄이 달라요(${await sumPriceRow()})`);
+      const warns = await slipSum.locator('.slip-price-warn').allTextContents();
+      check(JSON.stringify(warns) === JSON.stringify(['매장 지역(서울)과 다른 시세표(충청)예요', '단가표 기준 받을 금액 110,000원과 받은 돈 100,000원이 달라요']),
+        `단가표 경고가 달라요(${warns.join(' / ')})`);
+      check(await slipSum.getByRole('button', { name: '접수 확정' }).isEnabled(), '경고가 있다고 [접수 확정]이 잠겼어요(경고만 해야 해요)');
+      await shot('slip-price-sum');
+      // price_in_body: 보낸 몸에 칸에서 고른 값(판 · 지역 · 줄 · 안 든 부가).
+      const before = (await slipPosts()).length;
+      await slipSum.getByRole('button', { name: '접수 확정' }).click();
+      await slipDone.waitFor();
+      const sentP = (await slipPosts()).slice(before);
+      const p0 = sentP.length === 1 ? sentP[0].price : null;
+      check(!!p0 && p0.table_id === 1 && p0.region === '충청' && p0.row === 6 && p0.car === 'SK' && p0.typ === 'chg'
+        && p0.unjoined.length === 3 && p0.conds.length === 0,
+      `보낸 단가표 값이 달라요(${JSON.stringify(p0 && { t: p0.table_id, r: p0.region, row: p0.row, typ: p0.typ, un: p0.unjoined, conds: p0.conds })})`);
+      // detail_price_facts: [내 접수] 상세에 '단가표 기준' 표(서버가 남긴 값).
+      const no = ((await slipDone.textContent()).match(/접수 (\d{6}-\d{4})/) || [])[1];
+      check(!!no, '접수번호를 찾지 못했어요');
+      await clean(step);
+      await page.locator('#inv-consult button.back').click();
+      await visible('inv-home');
+      await button('내 접수').click();
+      await visible('inv-myslips');
+      await page.locator(`#myslips-list .slip-row[data-no="${no}"]`).click();
+      const det = page.locator('#myslips-detail');
+      await det.locator('h3', { hasText: '단가표 기준' }).waitFor({ timeout: 5000 });
+      const facts = Object.fromEntries(await det.locator('table.slip-price tr').evaluateAll((trs) =>
+        trs.map((tr) => [tr.querySelector('th').textContent, tr.querySelector('td').textContent])));
+      check(facts['받을 금액'] === '11만', `상세 받을 금액이 달라요(${facts['받을 금액']})`);
+      check(facts['기종'] === 'SK 기기변경 · 가상폰 A', `상세 기종 줄이 달라요(${facts['기종']})`);
+      check(/^\d+\/\d+ \d{2}:\d{2} 저장 판 · 충청$/.test(facts['단가표'] || ''), `상세 단가표 줄이 달라요(${facts['단가표']})`);
+      check(facts['안 든 부가'] === '가상부가1 +5만 · 가상부가2 +2만 · 가상부가3 추가금 문의', `상세 안 든 부가 줄이 달라요(${facts['안 든 부가']})`);
+      const vpDet = page.viewportSize();
+      await page.setViewportSize({ width: 390, height: 800 });
+      check((await overflow()).side <= 0, `폰 폭에서 접수 상세가 옆으로 ${(await overflow()).side}px 넘쳐요`);
+      await shot('myslips-price');
+      await page.setViewportSize(vpDet);
+      // [내 접수] 목록 줄의 굵은 접수번호(b)는 원래 모양이라, 첫 화면을 다시 열고 마지막 점검을 해요(38번과 같게 목록을 비우고).
+      await open('home');
+      await clean(step);
+    }
+
+    step = '41b. 판매 ④ 접수에 단가표: price_drop_resend · second_no_price';
+    {
+      await pbOpen({});
+      await waitPb('.pb-total .pb-v', '10만');
+      // price_drop_resend: 서버가 단가표 값만 받지 않으면(400 field price) 값을 빼고 새 req로 다시 보내 접수는 돼요.
+      await page.evaluate(() => {
+        window.__slipReal = window.__fake.inv_slip_post;
+        window.__fake.inv_slip_post = (a) => (a && a.body && a.body.price
+          ? Promise.reject({ code: 'bad_request', field: 'price', message: '단가표 값을 다시 확인해 주세요' })
+          : window.__slipReal(a));
+      });
+      await slipGo.click();
+      await page.locator('#slip-cust-name').waitFor();
+      await slipCust('단가손님둘');
+      await laterOn();
+      await slipGo.click();
+      await slipSum.waitFor();
+      const before = (await slipPosts()).length;
+      await slipSum.getByRole('button', { name: '접수 확정' }).click();
+      await slipDone.waitFor();
+      const dp = (await slipPosts()).slice(before);
+      check(dp.length === 2 && !!dp[0].price && !('price' in dp[1]) && dp[1].req !== dp[0].req,
+        `단가표 값을 뺀 다시 보내기가 달라요(${dp.map((b) => `${b.req.slice(0, 4)}:${'price' in b}`).join(' / ')})`);
+      await slipDone.locator('.cs-warn', { hasText: '단가표 값은 서버가 받지 않아 빼고 접수했어요' }).waitFor();
+      // second_no_price: 같은 손님으로 세컨 상담 → 단가표 칸은 숨고, 세컨 접수 몸에는 price가 없어요.
+      await page.evaluate(() => { window.__fake.inv_slip_post = window.__slipReal; });
+      await slipDone.getByRole('button', { name: '같은 손님으로 세컨 상담' }).click();
+      await page.waitForFunction(() => document.getElementById('sk').value === 's');
+      await page.waitForFunction(() => document.getElementById('csPrice').hidden);
+      await devq.click();
+      await devq.pressSequentially('워치8');
+      await page.locator('#inv-consult .cs-list .cs-list-item', { hasText: '워치8' }).first().click();
+      await csOpts.first().waitFor();
+      await page.locator('#slip-cust-name').waitFor();
+      await page.locator('#slip-deal-agency').selectOption('AB');
+      await laterOn();
+      await slipGo.click();
+      await slipSum.waitFor();
+      check((await slipSum.locator('tr', { hasText: '단가표 기준 받을 금액' }).count()) === 0, '세컨 확인 한 장에 단가표 줄이 있어요');
+      const sb = (await slipPosts()).length;
+      await slipSum.getByRole('button', { name: '접수 확정' }).click();
+      await slipDone.waitFor();
+      const sp = (await slipPosts()).slice(sb);
+      check(sp.length === 1 && sp[0].sale.sk === '세컨' && !('price' in sp[0]), `세컨 접수 몸: ${sp.map((b) => `${b.sale && b.sale.sk}:${'price' in b}`).join(' / ')}`);
+      await clean(step);
+    }
+
+    step = '41c. 판매 ④ 마지막 점검: fail_keeps_retry_on_passive_redraw · box_change_in_fail_reopens · shared_phone_no_price';
+    {
+      // fail_keeps_retry_on_passive_redraw: 단가표를 못 받은 채 보낸 접수가 서버에 닿지 않은 뒤, 연결이 돌아와 칸이 값을 받고
+      // 켜 둔 화면이 1분 확인으로 다시 그려도 [다시 보내기]는 그대로 같은 req예요(값 없이 — 앞 접수가 들어갔으면 중복을 막아요).
+      await pbOpen({ price: 'offline' });
+      await page.locator('#csPrice .pb-why', { hasText: '단가표를 받지 못했어요' }).waitFor({ timeout: 5000 });
+      await page.evaluate(() => {
+        window.__slipReal = window.__fake.inv_slip_post;
+        window.__slipOff = { status: null, code: 'offline', message: '서버에 닿지 않아요. 인터넷을 확인해 주세요' };
+        window.__fake.inv_slip_post = () => Promise.reject(window.__slipOff);
+      });
+      await slipGo.click();
+      await page.locator('#slip-cust-name').waitFor();
+      await slipCust('단가손님셋');
+      await laterOn();
+      await slipGo.click();
+      await slipSum.waitFor();
+      const before = (await slipPosts()).length;
+      await slipSum.getByRole('button', { name: '접수 확정' }).click();
+      await retryReady();
+      const syncs = await count('inv_sales_sync');
+      await page.evaluate(() => { window.__fakeState.price = 'ok'; });
+      await page.clock.runFor(2 * 60_000);
+      await waitPb('.pb-total .pb-v', '10만');
+      await page.waitForFunction((n) => window.__calls.filter((c) => c.name === 'inv_sales_sync').length > n, syncs, { timeout: 5000 });
+      await page.waitForTimeout(300);
+      check((await slipRetry.count()) === 1, '단가표를 받은 뒤 화면이 다시 그려지자 [다시 보내기]가 사라졌어요');
+      await slipRetry.click();
+      await retryReady();
+      let fp = (await slipPosts()).slice(before);
+      check(fp.length === 2 && fp[1].req === fp[0].req && !('price' in fp[1]),
+        `다시 그린 뒤 [다시 보내기]가 같은 req가 아니에요(${fp.map((b) => `${b.req.slice(0, 4)}:${'price' in b}`).join(' / ')})`);
+      // box_change_in_fail_reopens: 판매사가 칸에서 손으로 바꾸면(지역) 보낼 값이 바뀌어 고치기로 돌아가고 새 req예요.
+      await page.locator('#pb-region').selectOption('충청');
+      await waitPb('.pb-base .pb-v', '4만');
+      check((await slipRetry.count()) === 0 && (await slipSum.count()) === 0, '칸에서 지역을 바꿨는데 [다시 보내기]가 그대로예요');
+      check((await slip.locator('.slip-unsure').count()) === 1, '칸을 바꾼 뒤 [내 접수] 확인 줄이 없어요');
+      await page.evaluate(() => { window.__fake.inv_slip_post = window.__slipReal; });
+      await slipGo.click();
+      await slipSum.getByRole('button', { name: '접수 확정' }).click();
+      await slipDone.waitFor();
+      fp = (await slipPosts()).slice(before);
+      check(fp.length === 3 && fp[2].req !== fp[0].req && !!fp[2].price && fp[2].price.region === '충청',
+        `칸을 바꾼 뒤 접수가 새 req · 충청 값이 아니에요(${fp.map((b) => `${b.req.slice(0, 4)}:${b.price ? b.price.region : '-'}`).join(' / ')})`);
+      await clean(step);
+      // shared_phone_no_price: 공용 폰(사람 없는 열쇠)은 단가표를 받을 수 없어요(서버 need_person) — 칸을 숨기고 묻지 않아요.
+      await open('shared');
+      await visible('inv-home');
+      await page.evaluate((p) => { window.__gp_price = p; }, PRICE);
+      await button('상담').click();
+      await visible('inv-consult');
+      await slipQuote();
+      await page.clock.runFor(31_000);
+      await page.waitForTimeout(300);
+      check(await page.locator('#csPrice').isHidden(), `공용 폰에 단가표 칸이 보여요(${await page.locator('#csPrice').textContent()})`);
+      check((await count('inv_price')) === 0, `공용 폰이 단가표를 ${await count('inv_price')}번 받으려 했어요`);
+      await clean(step);
+    }
+
+    step = '41d. 판매 ④ 개통실 접수: office_store_region_warns';
+    {
+      // office_store_region_warns: 개통실(오늘 매장이 없어 칸은 서울)은 고른 매장의 설정 지역과 견줘 경고해요(막지 않음).
+      // 창동(3)은 설정이 충청 → '매장 지역(충청)과 다른 시세표(서울)예요'. 설정에 없는 본점(1)은 서울로 봐서 지역 경고가 없어요.
+      await open('slip-office');
+      await visible('inv-home');
+      const priceOffice = { ...PRICE, conf: { ...PRICE.conf, store_region: { 3: '충청' } } };
+      await page.evaluate((p) => {
+        window.__gp_price = p;
+        window.__fakeState.priceRegion = null;
+      }, priceOffice);
+      await button('상담').click();
+      await visible('inv-consult');
+      await slipQuote();
+      await waitPb('.pb-total .pb-v', '10만');
+      check((await page.locator('#pb-region').inputValue()) === '서울', '개통실 칸 지역이 서울이 아니에요');
+      await slipGo.click();
+      await page.locator('#slip-as-place').waitFor();
+      await slipCust('단가손님넷');
+      await page.locator('#slip-as-place').selectOption({ label: '창동' });
+      await page.locator('#slip-as-seller').selectOption('김시험');
+      await laterOn();
+      await page.locator('#slip-deal-cash_in').fill('100000');
+      await slipGo.click();
+      await slipSum.waitFor();
+      let warns = await slipSum.locator('.slip-price-warn').allTextContents();
+      check(JSON.stringify(warns) === JSON.stringify(['매장 지역(충청)과 다른 시세표(서울)예요']),
+        `창동(충청)을 고른 개통실 경고가 달라요(${warns.join(' / ')})`);
+      check(await slipSum.getByRole('button', { name: '접수 확정' }).isEnabled(), '지역 경고가 있다고 [접수 확정]이 잠겼어요');
+      await page.locator('#slip-as-place').selectOption({ label: '본점' });
+      await slipSum.waitFor({ state: 'detached', timeout: 5000 });
+      await page.locator('#slip-as-seller').selectOption(`${BAD}이시험`);
+      await slipGo.click();
+      await slipSum.waitFor();
+      warns = await slipSum.locator('.slip-price-warn').allTextContents();
+      check(warns.length === 0, `설정에 없는 본점(서울)인데 단가표 경고가 있어요(${warns.join(' / ')})`);
+      await clean(step);
+    }
+
+    step = '12. 승인 기다림이 한 번 실패해도 계속 물어요';
+    await open('waitretry');
+    await visible('inv-login');
+    await page.locator('#inv-login').getByLabel('이름', { exact: true }).fill('김시험');
+    await page.locator('#login-pin').fill('0420');
+    await button('로그인').click();
+    await page.getByText('관리자 승인을 기다리고 있어요').waitFor();
+    // 화면 U4: 기다리는 동안 이름·비밀번호·[로그인]을 숨기고 어디서 승인하는지 보여요.
+    check(await page.locator('#login-name').isHidden(), '기다리는 동안 이름 칸이 보여요');
+    check(await page.locator('#btn-login').isHidden(), '기다리는 동안 [로그인]이 보여요');
+    await page.getByText("PC [설정]의 '승인 기다림'에서 승인해 주세요").waitFor();
+    const waits = (n) => page.waitForFunction((k) => window.__calls.filter((c) => c.name === 'inv_login_wait').length >= k, n, { timeout: 5000 }).catch(() => {});
+    await page.clock.fastForward(30_000);
+    await waits(1);
+    check((await count('inv_login_wait')) === 1, `30초 뒤 승인 묻기가 ${await count('inv_login_wait')}번이에요`);
+    await page.getByText('서버에 닿지 않아요. 인터넷을 확인해 주세요').waitFor();
+    await page.clock.fastForward(30_000);
+    await waits(2);
+    check((await count('inv_login_wait')) === 2, `한 번 실패한 뒤 승인을 다시 묻지 않았어요(${await count('inv_login_wait')}번)`);
+    await visible('inv-home');
+    await clean(step);
+
+    step = '13. 앱을 다시 켜도 비밀번호 없이 승인을 기다려요';
+    await open('waiting');
+    await visible('inv-login');
+    await page.waitForFunction(() => window.__calls.some((c) => c.name === 'inv_login_wait'), null, { timeout: 5000 }).catch(() => {});
+    check((await count('inv_login_wait')) >= 1, '다시 켠 뒤 승인을 묻지 않았어요');
+    check((await count('inv_login')) === 0, '비밀번호로 다시 로그인했어요');
+    await page.getByText('관리자 승인을 기다리고 있어요').waitFor();
+    check(await page.locator('#login-name').isHidden(), '다시 켠 뒤 기다리는데 이름 칸이 보여요');
+    await page.getByText("PC [설정]의 '승인 기다림'에서 승인해 주세요").waitFor();
+    // 기다림을 그만두고 다른 이름으로 로그인할 수 있어요(칸이 다시 보이고 더 묻지 않아요).
+    await button('다른 이름으로 로그인').click();
+    check(await page.locator('#login-name').isVisible(), '[다른 이름으로 로그인] 뒤에 이름 칸이 안 보여요');
+    const waitsBefore = await count('inv_login_wait');
+    await page.clock.fastForward(60_000);
+    check((await count('inv_login_wait')) === waitsBefore, '[다른 이름으로 로그인] 뒤에도 승인을 물어요');
+    await clean(step);
+
+    step = '13b. 승인 기다림이 끝나면(거절) 이름·비밀번호 칸이 다시 보여요';
+    await open('wait-rejected');
+    await visible('inv-login');
+    await page.getByText('이 기기는 승인되지 않았어요').waitFor();
+    check(await page.locator('#login-name').isVisible(), '기다림이 끝났는데 이름 칸이 안 보여요');
+    check(await page.locator('#btn-login').isVisible(), '기다림이 끝났는데 [로그인]이 안 보여요');
+    check(await page.locator('#login-approve').isHidden(), '기다림이 끝났는데 승인 안내가 보여요');
+    await clean(step);
+
+    step = '11. 끝';
+    check(errors.length === 0, errors.join(' / '));
+    console.log('UI E2E 통과');
+  } catch (e) {
+    console.log(`실패: ${step}: ${e instanceof StepError ? e.message : e.message.split('\n')[0]}`);
+    process.exitCode = 1;
+  } finally {
+    if (browser) await browser.close();
+    server.close();
+  }
+}
+
+main();
