@@ -735,7 +735,8 @@
   }
   if (CASE === 'shared' || CASE === 'act-shared' || CASE === 'shared-found') {
     const np = { code: 'need_person', message: '이름과 비밀번호를 넣어 주세요', retry_after_s: null };
-    for (const name of ['inv_slip_post', 'inv_slip_mine', 'inv_slip_get', 'inv_slip_serial', 'inv_slip_lists']) fake[name] = () => reject(np);
+    // 단가표 받기도 사람 열쇠만(서버 app_get · t99 app_price_needs_person).
+    for (const name of ['inv_slip_post', 'inv_slip_mine', 'inv_slip_get', 'inv_slip_serial', 'inv_slip_lists', 'inv_price']) fake[name] = () => reject(np);
   }
   if (CASE === 'off') {
     // 재고 쪽을 열지 못한 앱(src-tauri가 inv_off로 답해요). 0단계 명령은 그대로예요.

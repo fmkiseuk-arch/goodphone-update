@@ -219,7 +219,7 @@ const newId = p => `${p}${Date.now().toString(36)}${Math.random().toString(36).s
 /** 화면 한 벌: 머리(자료 기준·새 자료 띠) · 입력 카드(맨 위 불러오기) · 오른쪽(월 납부 띠 · 담은 견적 · 결과 · 자세히). */
 function build(root, ctx, D, banner) {
   // 대리점은 접수 칸에서 골라요(추가 조건 · 대리점 공통 조건). 칸에서 고른 것을 바꾸면 접수 칸이 확인 한 장을 닫아요.
-  if (!PB) PB = priceBox({ agency: slipAgency, onChange: () => slipSaleChanged() });
+  if (!PB) PB = priceBox({ agency: slipAgency, onChange: () => slipSaleChanged(true) });
   const els = {};
   const wraps = {};
   const notes = {};

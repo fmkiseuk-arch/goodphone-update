@@ -3543,6 +3543,65 @@ async function main() {
         check(refused === 1 && !('price' in res2.request().postDataJSON()), `단가표 값 거절 뒤 값을 빼고 다시 보내지 않았어요(거절 ${refused}번)`);
         await ss.locator('.slip-done .cs-warn', { hasText: '단가표 값은 서버가 받지 않아 빼고 접수했어요' }).waitFor({ timeout: 5_000 });
         await pg.unroute('**/pc/api/slips');
+
+        // fail_keeps_retry_on_passive_redraw(마지막 점검 1): 단가표를 못 받은 채(새로 고침 · 받기 막힘) 보낸 접수가 서버에
+        // 닿지 않은 뒤, 칸이 값을 받고 새 자료로 상담이 다시 그려져도 [다시 보내기]는 그대로 같은 req(값 없이)예요.
+        await pg.route(priceUrl, r => r.abort());
+        await pg.reload();
+        await pg.locator('#sk').waitFor();
+        await pickQuote(pg);
+        await pg.locator('#typ').selectOption({ label: '이동' });
+        await box.locator('.pb-why', { hasText: '단가표를 받지 못했어요' }).waitFor();
+        const failPosts = [];
+        await pg.route('**/pc/api/slips', r => {
+          if (r.request().method() !== 'POST') return r.continue();
+          failPosts.push(r.request().postDataJSON());
+          return r.abort();
+        });
+        await go.click();
+        await pg.locator('#slip-cust-name').fill('단가손님셋');
+        await pg.locator('#slip-cust-phone').fill('010-3333-4444');
+        await pg.locator('#slip-cust-rrn').fill('900101-1000000');
+        await pg.locator('#slip-deal-agency').selectOption('AB');
+        await pg.locator('#slip-deal-prev_car').selectOption('KT');
+        await ss.getByRole('button', { name: '일련번호는 개통실이 채워요' }).click();
+        await pg.locator('#slip-deal-cash_in').fill('100000');
+        await go.click();
+        await sum.waitFor();
+        await sum.getByRole('button', { name: '접수 확정' }).click();
+        const retryP = ss.getByRole('button', { name: '다시 보내기' });
+        const retryOn = () => pg.waitForFunction(() => {
+          const b = [...document.querySelectorAll('section.slip button')].find(x => x.textContent === '다시 보내기');
+          return b && !b.disabled;
+        });
+        await retryOn();
+        await pg.unroute(priceUrl);
+        await focus();
+        await box.locator('.pb-total').waitFor({ timeout: 5_000 });
+        await server.command('sales bump LGUPLUS 60000');
+        await pg.locator('.cs-head').getByRole('button', { name: '다시 확인' }).dispatchEvent('click');
+        await pg.locator('.cs-banner').waitFor({ timeout: 5_000 });
+        await pg.waitForTimeout(300);
+        check((await retryP.count()) === 1, '단가표를 받은 뒤 새 자료로 다시 그려지자 [다시 보내기]가 사라졌어요');
+        await retryP.click();
+        await retryOn();
+        check(failPosts.length === 2 && failPosts[1].req === failPosts[0].req && !('price' in failPosts[1]),
+          `다시 그린 뒤 [다시 보내기]가 같은 req가 아니에요(${failPosts.map(b => `${b.req.slice(0, 4)}:${'price' in b}`).join(' / ')})`);
+        // box_change_in_fail_reopens: 판매사가 칸에서 손으로 바꾸면(지역) 보낼 값이 바뀌어 고치기로 돌아가고 새 req예요.
+        await pg.locator('#pb-region').selectOption('충청');
+        await sum.waitFor({ state: 'detached', timeout: 5_000 });
+        check((await retryP.count()) === 0, '칸에서 지역을 바꿨는데 [다시 보내기]가 그대로예요');
+        check((await ss.locator('.slip-unsure').count()) === 1, '칸을 바꾼 뒤 [내 접수] 확인 줄이 없어요');
+        await pg.unroute('**/pc/api/slips');
+        const posted3 = pg.waitForResponse(r => r.request().method() === 'POST' && /\/pc\/api\/slips$/.test(r.url()));
+        await go.click();
+        await sum.waitFor();
+        await sum.getByRole('button', { name: '접수 확정' }).click();
+        const res3 = await posted3;
+        const b3 = res3.request().postDataJSON();
+        check(res3.status() === 200 && b3.req !== failPosts[0].req && !!b3.price && b3.price.region === '충청',
+          `칸을 바꾼 뒤 접수가 새 req · 충청 값이 아니에요(${res3.status()} · ${b3.price ? b3.price.region : '-'})`);
+        await ss.locator('.slip-done').waitFor();
       }
 
       // second_hidden: 세컨 · 유선 상담에는 칸이 없어요.

@@ -128,8 +128,11 @@ export function slipNext() {
   render();
 }
 
-/** 상담이 다시 그려질 때: 보일 칸이 바뀌면 다시 그리고, 확인 한 장이 떠 있는데 견적이 바뀌면 닫아요(새 req). */
-export function slipSaleChanged() {
+/**
+ * 상담이 다시 그려질 때: 보일 칸이 바뀌면 다시 그리고, 확인 한 장이 떠 있는데 견적이 바뀌면 닫아요(새 req).
+ * fromBox = 판매사가 단가표 칸에서 손으로 바꿨을 때(true). 저절로 다시 그릴 때(새 자료 · 칸이 늦게 판을 받음)는 false.
+ */
+export function slipSaleChanged(fromBox = false) {
   if (!cur || !cur.el.isConnected) return;
   // 상담을 만지는 것도 손댄 것으로 쳐요(설계 5-2 '아무것도 안 하면' — 손님을 먼저 적고 상담하는 동안 지우지 않게).
   // 다만 이미 30분이 지났으면 먼저 지워요(전체 점검 S2D-2).
@@ -137,10 +140,13 @@ export function slipSaleChanged() {
   if (SL.lastInput) SL.lastInput = Date.now();
   const sale = cur.getSale();
   let again = viewKey(sale) !== cur.saleKey;
-  // 단가표 칸에서 고른 것(지역 · 줄 · 부가 · 공통 조건)이 바뀌어도 보낼 값이 바뀌어요(판매 ④ 설계 5-6).
+  // 단가표 칸에서 고른 것(지역 · 줄 · 부가 · 공통 조건)이 바뀌어도 보낼 값이 바뀌어요(판매 ④ 설계 5-6). 다만 못 보낸 뒤(fail)에는
+  // 판매사가 칸을 손으로 바꿨을 때만: 칸이 늦게 판을 받아 저절로 값이 생겼다고 닫으면 [다시 보내기](같은 req)를 잃어, 앞 접수가
+  // 들어갔을 때 같은 접수가 또 생길 수 있어요(마지막 점검 1).
+  const priceMoved = (SL.stage === 'sum' || fromBox)
+    && JSON.stringify(priceReqOf(sale)) !== JSON.stringify((SL.body && SL.body.price) || null);
   if ((SL.stage === 'sum' || SL.stage === 'fail') && !SL.busy
-    && (JSON.stringify(sale) !== JSON.stringify(SL.body && SL.body.sale)
-      || JSON.stringify(priceReqOf(sale)) !== JSON.stringify((SL.body && SL.body.price) || null))) {
+    && (JSON.stringify(sale) !== JSON.stringify(SL.body && SL.body.sale) || priceMoved)) {
     toEdit();
     again = true;
   }

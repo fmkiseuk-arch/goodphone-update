@@ -2374,6 +2374,65 @@ async function main() {
       await clean(step);
     }
 
+    step = '41c. 판매 ④ 마지막 점검: fail_keeps_retry_on_passive_redraw · box_change_in_fail_reopens · shared_phone_no_price';
+    {
+      // fail_keeps_retry_on_passive_redraw: 단가표를 못 받은 채 보낸 접수가 서버에 닿지 않은 뒤, 연결이 돌아와 칸이 값을 받고
+      // 켜 둔 화면이 1분 확인으로 다시 그려도 [다시 보내기]는 그대로 같은 req예요(값 없이 — 앞 접수가 들어갔으면 중복을 막아요).
+      await pbOpen({ price: 'offline' });
+      await page.locator('#csPrice .pb-why', { hasText: '단가표를 받지 못했어요' }).waitFor({ timeout: 5000 });
+      await page.evaluate(() => {
+        window.__slipReal = window.__fake.inv_slip_post;
+        window.__slipOff = { status: null, code: 'offline', message: '서버에 닿지 않아요. 인터넷을 확인해 주세요' };
+        window.__fake.inv_slip_post = () => Promise.reject(window.__slipOff);
+      });
+      await slipGo.click();
+      await page.locator('#slip-cust-name').waitFor();
+      await slipCust('단가손님셋');
+      await laterOn();
+      await slipGo.click();
+      await slipSum.waitFor();
+      const before = (await slipPosts()).length;
+      await slipSum.getByRole('button', { name: '접수 확정' }).click();
+      await retryReady();
+      const syncs = await count('inv_sales_sync');
+      await page.evaluate(() => { window.__fakeState.price = 'ok'; });
+      await page.clock.runFor(2 * 60_000);
+      await waitPb('.pb-total .pb-v', '10만');
+      await page.waitForFunction((n) => window.__calls.filter((c) => c.name === 'inv_sales_sync').length > n, syncs, { timeout: 5000 });
+      await page.waitForTimeout(300);
+      check((await slipRetry.count()) === 1, '단가표를 받은 뒤 화면이 다시 그려지자 [다시 보내기]가 사라졌어요');
+      await slipRetry.click();
+      await retryReady();
+      let fp = (await slipPosts()).slice(before);
+      check(fp.length === 2 && fp[1].req === fp[0].req && !('price' in fp[1]),
+        `다시 그린 뒤 [다시 보내기]가 같은 req가 아니에요(${fp.map((b) => `${b.req.slice(0, 4)}:${'price' in b}`).join(' / ')})`);
+      // box_change_in_fail_reopens: 판매사가 칸에서 손으로 바꾸면(지역) 보낼 값이 바뀌어 고치기로 돌아가고 새 req예요.
+      await page.locator('#pb-region').selectOption('충청');
+      await waitPb('.pb-base .pb-v', '4만');
+      check((await slipRetry.count()) === 0 && (await slipSum.count()) === 0, '칸에서 지역을 바꿨는데 [다시 보내기]가 그대로예요');
+      check((await slip.locator('.slip-unsure').count()) === 1, '칸을 바꾼 뒤 [내 접수] 확인 줄이 없어요');
+      await page.evaluate(() => { window.__fake.inv_slip_post = window.__slipReal; });
+      await slipGo.click();
+      await slipSum.getByRole('button', { name: '접수 확정' }).click();
+      await slipDone.waitFor();
+      fp = (await slipPosts()).slice(before);
+      check(fp.length === 3 && fp[2].req !== fp[0].req && !!fp[2].price && fp[2].price.region === '충청',
+        `칸을 바꾼 뒤 접수가 새 req · 충청 값이 아니에요(${fp.map((b) => `${b.req.slice(0, 4)}:${b.price ? b.price.region : '-'}`).join(' / ')})`);
+      await clean(step);
+      // shared_phone_no_price: 공용 폰(사람 없는 열쇠)은 단가표를 받을 수 없어요(서버 need_person) — 칸을 숨기고 묻지 않아요.
+      await open('shared');
+      await visible('inv-home');
+      await page.evaluate((p) => { window.__gp_price = p; }, PRICE);
+      await button('상담').click();
+      await visible('inv-consult');
+      await slipQuote();
+      await page.clock.runFor(31_000);
+      await page.waitForTimeout(300);
+      check(await page.locator('#csPrice').isHidden(), `공용 폰에 단가표 칸이 보여요(${await page.locator('#csPrice').textContent()})`);
+      check((await count('inv_price')) === 0, `공용 폰이 단가표를 ${await count('inv_price')}번 받으려 했어요`);
+      await clean(step);
+    }
+
     step = '12. 승인 기다림이 한 번 실패해도 계속 물어요';
     await open('waitretry');
     await visible('inv-login');

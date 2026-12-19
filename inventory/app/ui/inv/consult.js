@@ -42,6 +42,11 @@ let banner = '';
  * [새 상담] · 앱을 다시 켤 때까지 지켜요(계획 C Review Focus 3).
  */
 let PB = null;
+/**
+ * 사람 열쇠로 들어온 폰인지. 공용 폰(사람 없음)은 서버가 단가표를 주지 않아요(need_person): 칸을 숨기고 묻지 않아요
+ * (못 받음 줄 · 30초마다 헛 요청이 되지 않게, 마지막 점검 2). 접수 칸이 '공용 폰에서는 접수할 수 없어요' 줄을 보여요.
+ */
+const hasPerson = () => !!(appRef && appRef.status && appRef.status.me && appRef.status.me.person);
 
 /** 최근 견적(이 폰 localStorage, 10개)·[담기] 묶음(sessionStorage, 앱이 켜져 있는 동안). 열쇠 이름은 PC와 같아요(화면 U4). */
 const RECENT_KEY = 'gp_sales_recent';
@@ -325,7 +330,7 @@ export function initConsult(app) {
  */
 function build(root, D, bannerText) {
   // 대리점은 접수 칸에서 골라요(추가 조건 · 대리점 공통 조건). 칸에서 고른 것을 바꾸면 접수 칸이 확인 한 장을 닫아요.
-  if (!PB) PB = priceBox({ agency: slipAgency, onChange: () => slipSaleChanged() });
+  if (!PB) PB = priceBox({ agency: slipAgency, onChange: () => slipSaleChanged(true) });
   const els = {};
   const wraps = {};
   const notes = {};
@@ -984,7 +989,7 @@ function build(root, D, bannerText) {
     if (els.devq !== document.activeElement) devqApplied = els.devq.value;
     syncGroups();
     drawResult(QW, C);
-    PB.update(boxInput(D, S, QW));
+    PB.update(hasPerson() ? boxInput(D, S, QW) : { mode: '' });
     drawDevCard();
     drawInfo();
     drawBand(QW);
