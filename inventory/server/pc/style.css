@@ -792,6 +792,27 @@ dialog.ep-dlg input[type="checkbox"] { width: auto; }
 .pv-conf input.pv-memo { width: 10em; }
 .pv-conf [aria-invalid="true"] { border-color: var(--bad); outline: 2px solid var(--bad); }
 tr.pv-now td { font-weight: 600; }
+/* 판매 ④ [상담] 단가표 칸(설계 5-5): 계산 칸 아래 */
+.pb { border: 1px solid var(--line); border-radius: 10px; background: #fff; padding: 12px; min-width: 0; word-break: keep-all; }
+.pb-head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; margin-bottom: 8px; }
+.pb-head h3 { font-size: 15px; font-weight: 700; margin: 0; }
+.pb-head select { width: auto; margin: 0; }
+.pb-what { margin-left: auto; font-weight: 600; overflow-wrap: anywhere; }
+.pb-line { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px 12px; padding: 4px 0;
+  border-bottom: 1px solid var(--line); }
+.pb-line select { flex: 1 1 12em; min-width: 0; max-width: 100%; margin: 0; }
+.pb-k { color: var(--muted); }
+.pb-v { font-weight: 600; text-align: right; overflow-wrap: anywhere; }
+.pb-checks { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 14px; padding: 6px 0; border-bottom: 1px solid var(--line); }
+.pb-checks .pb-k { flex-basis: 100%; }
+label.pb-check { display: flex; align-items: center; gap: 4px; margin: 0; color: var(--ink); }
+.pb-total { border-bottom: 0; border-top: 2px solid var(--ink); margin-top: 4px; padding-top: 8px; }
+.pb-total .pb-k { color: var(--ink); font-weight: 700; }
+.pb-total .pb-v { font-size: 18px; }
+.pb-back { margin: 4px 0 0; text-align: right; color: var(--ok); font-weight: 600; }
+.pb-why { margin: 4px 0; }
+.pb-new { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 0 0 8px; padding: 6px 10px; border-radius: 6px;
+  background: var(--warn-bg); border: 1px solid var(--warn-line); color: var(--warn-ink); }
 
 /* 택배주소 찾기(사장님 기본 검사 ⑥): 접수 칸 옆 [주소 찾기], 따로 뜨는 작은 창(addr.html) */
 .slip-addr-row { display: flex; gap: 8px; align-items: center; }

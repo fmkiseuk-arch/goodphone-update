@@ -52,6 +52,7 @@ import {
 } from './consult-extra.js';
 import { saleOf as slipSaleOf } from './slip-fields.js';
 import { slipPanel, slipClear, slipSaleChanged, slipBusy } from './view-slip.js';
+import { priceBox, boxInput } from './price-box.js';
 
 /** 상담 상태: 모듈 안에 둬서 다른 탭에 갔다 와도 이어져요. 새로 고침(F5)하면 새 상담이에요. */
 let S = null;
@@ -99,6 +100,11 @@ let current = null;
 let unsub = null;
 /** 지금 그려 둔 화면 한 벌(`draw`·`status`). */
 let view = null;
+/**
+ * 판매 ④ 단가표 칸(설계 5-5). 상담 상태(S)처럼 화면을 다시 그려도 그대로 두어요: 판매사가 본 판을 [새로 보기] · [새 상담] ·
+ * 새로 고침 전까지 지켜요(계획 B Review Focus 1).
+ */
+let PB = null;
 
 /**
  * [상담]이 보이는 동안 창으로 돌아오거나 30초마다 자료를 확인해요(60초 규칙은 sales-data가 지켜요: 켜 둔 PC도 1분쯤마다
@@ -106,6 +112,7 @@ let view = null;
  */
 function onShow() {
   if (!current || !current.isConnected || document.visibilityState === 'hidden') return;
+  if (PB) PB.check();
   load().then(r => {
     if (!r.skipped && !r.changed && view && current && current.isConnected) view.status();
   });
@@ -133,6 +140,8 @@ export async function renderConsult(root, ctx) {
   root.append(wrap);
   current = wrap;
   view = build(wrap, ctx, D, '');
+  // [상담]이 다시 보이면 새 단가표가 있는지만 봐요(본 판은 그대로).
+  PB.check();
   view.draw();
   // 새 자료: 같은 단말·요금제로 다시 맞춰(settle) 다시 그리고 알림 띠를 보여요. S는 settle 앞을 따로 둬요.
   unsub = onChange(newD => {
@@ -209,6 +218,7 @@ const newId = p => `${p}${Date.now().toString(36)}${Math.random().toString(36).s
 
 /** 화면 한 벌: 머리(자료 기준·새 자료 띠) · 입력 카드(맨 위 불러오기) · 오른쪽(월 납부 띠 · 담은 견적 · 결과 · 자세히). */
 function build(root, ctx, D, banner) {
+  if (!PB) PB = priceBox();
   const els = {};
   const wraps = {};
   const notes = {};
@@ -831,6 +841,7 @@ function build(root, ctx, D, banner) {
     S = calc.apply(D, S, 'csClr').S;
     setNote('devNote', '');
     for (const k of calc.CAPPED) setNote(NOTES[k], '');
+    PB.reset();
     draw();
     slipClear('all');
   }
@@ -1421,6 +1432,7 @@ function build(root, ctx, D, banner) {
     if (els.devq !== document.activeElement) devqApplied = els.devq.value;
     syncSets();
     drawResult(QW, C);
+    PB.update(boxInput(D, S, QW));
     drawBar(QW);
     drawInfo();
     drawDevCard();
@@ -1447,7 +1459,7 @@ function build(root, ctx, D, banner) {
   fieldsets = [...form.querySelectorAll('.cs-fs')];
 
   const detailBox = h('section', { class: 'cs-detail', 'aria-label': '자세히' }, h('h3', null, '자세히'), info);
-  root.append(head, h('div', { class: 'consult' }, form, h('div', { class: 'cs-side' }, bar, cartBox, result, detailBox)));
+  root.append(head, h('div', { class: 'consult' }, form, h('div', { class: 'cs-side' }, bar, cartBox, result, PB.el, detailBox)));
   // 판매 ② 접수 칸: 상담 아래로 이어져요(설계 5-2). 보낼 sale은 그때의 견적이에요.
   root.append(slipPanel(ctx, () => slipSaleOf(D, S, lastQW, lastQW), { nexts, goNext, newConsult, formsInput }));
   /**

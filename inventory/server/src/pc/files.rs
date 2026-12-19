@@ -79,6 +79,7 @@ pub static FILES: &[PcFile] = &[
     pc_file!("pk-logic.js", JS),
     pc_file!("price-calc.js", JS),
     pc_file!("price-data.js", JS),
+    pc_file!("price-box.js", JS),
     pc_file!("price-admin.js", JS),
     pc_file!("view-price.js", JS),
     pc_file!("view-stock.js", JS),

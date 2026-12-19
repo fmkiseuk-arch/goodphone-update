@@ -1723,6 +1723,9 @@ async function main() {
     step = '12-2. 판매 ② 접수(직원): first_fault_focuses_field · serial_check_line · retry_keeps_req_until_edit · summary_matches_sent_sale · staff_slip_flow · nothing_in_storage';
     await server.command('seed slips_demo');
     await server.command('work today 직원가 다산');
+    // 12번에서 [상담]이 단가표를 물을 때(출근 전) 서버는 '일하지 않음'을 10분 기억해요. 접수는 그 답이 5초보다
+    // 오래됐으면 출근부를 다시 물어요(work::sure). 실제로는 출근을 찍고 접수까지 5초보다 걸리니, 멈춘 시험 시계를 6초 돌려요.
+    await server.command('clock add 6000');
     const sp = staff.page;
     const slipPosts = [];
     sp.on('request', r => {
@@ -1741,6 +1744,8 @@ async function main() {
       await p.locator('#csResult .cs-opt strong').first().waitFor();
     };
     await pickQuote(sp);
+    // 판매 ④ no_table: 단가표를 아직 올리지 않은 서버면 상담 단가표 칸은 한 줄 까닭만 보여요(계획 B Review Focus 3).
+    await sp.locator('#csPrice .pb-why', { hasText: '단가표가 아직 없어요' }).waitFor();
     const slip = sp.locator('section.slip');
     const slipGo = slip.getByRole('button', { name: '접수', exact: true });
     await slipGo.click();
@@ -3262,6 +3267,158 @@ async function main() {
       check(pvWide.length === 0 && pvJunk.length === 0,
         `390px 단가표 마디: 밀림 ${pvWide.join(', ') || '없음'} · null·undefined·NaN 글 ${pvJunk.join(', ') || '없음'}`);
       await closeChecked(pv.context, pp, '단가표 관리');
+    }
+
+    step = '21. 판매 ④ [상담] 단가표 칸(직원): 받지 못함 · 못 맞춤 · 기종 맞추기 뒤 -7만 · 부가 · 공통 조건 · keeps_seen_table_until_reload · region_off · 지역 · reset_on_device_change · second_hidden';
+    {
+      await server.command('work today 직원가 다산');
+      const pa = await openPage(browser, errors);
+      const ap = pa.page;
+      await ap.goto(`${base}/pc`);
+      await ap.getByRole('button', { name: '관리자' }).click();
+      await ap.getByLabel('관리자 비밀번호').fill('735190');
+      await ap.getByRole('button', { name: '로그인' }).click();
+      await ap.locator('nav.side a.on[data-tab="today"]').waitFor();
+      const dasan = (await ap.evaluate(() => fetch('/pc/api/places', { cache: 'no-store' }).then(r => r.json())))
+        .places.find(x => x.name === '다산').place_id;
+      // 관리자 설정 바꾸기(받은 설정에 덮어 써서 통째로 저장).
+      const putConf = patch => ap.evaluate(async pt => {
+        const c = await fetch('/pc/api/price/conf', { cache: 'no-store' }).then(r => r.json());
+        if (pt.matches) c.matches = pt.matches;
+        if (pt.region) c.store_region = { ...c.store_region, ...pt.region };
+        const r = await fetch('/pc/api/price/conf', {
+          method: 'PUT', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(c),
+        });
+        return r.status;
+      }, patch);
+
+      const ps = await openPage(browser, errors);
+      const pg = ps.page;
+      // 처음 받기는 서버에 닿지 않아요: 칸이 깨지지 않고 한 줄 까닭 + [다시 보기](Review Focus 3).
+      const priceUrl = /\/pc\/api\/price(\?|$)/;
+      await pg.route(priceUrl, r => r.abort());
+      await pg.goto(`${base}/pc`);
+      await pg.getByRole('button', { name: '직원', exact: true }).click();
+      await pg.getByLabel('이름').fill('직원가');
+      await pg.getByLabel('비밀번호(6자리)').fill('246813');
+      await pg.getByRole('button', { name: '로그인' }).click();
+      await pg.getByText('관리자 승인을 기다리고 있어요').waitFor();
+      await ap.getByRole('link', { name: '설정', exact: true }).click();
+      const pWait = ap.locator('section.wait-box');
+      await pWait.locator('tr', { hasText: '직원가' }).getByRole('button', { name: '승인' }).click();
+      await pWait.waitFor({ state: 'detached', timeout: 5_000 });
+      await pg.getByRole('link', { name: '상담', exact: true }).waitFor({ timeout: APPROVE_MS });
+      const box = pg.locator('#csPrice');
+      check(await box.isHidden(), '단말을 고르기 전인데 단가표 칸이 보여요');
+      await pickQuote(pg);
+      await pg.locator('#typ').selectOption({ label: '이동' });
+      await box.locator('.pb-why', { hasText: '단가표를 받지 못했어요' }).waitFor();
+      await pg.unroute(priceUrl);
+      await box.getByRole('button', { name: '다시 보기' }).click();
+
+      // 단말 이름이 단가표와 달라 못 맞춤 → 한 줄 까닭. 칸 머리에 판 저장 날 · 지역 고르기(직원 매장 다산 = 서울).
+      await box.locator('.pb-why', { hasText: '단가표에서 이 기종을 찾지 못했어요' }).waitFor();
+      check((await box.getAttribute('data-table')) === '1', `처음 본 판이 ${await box.getAttribute('data-table')}예요(1이어야 해요)`);
+      check((await pg.locator('#pb-region').inputValue()) === '서울', '다산 직원의 단가표 지역이 서울이 아니에요');
+      check(/^\d+월 \d+일 저장$/.test(await box.locator('.pb-head .sub').textContent()), '칸 머리에 판 저장 날이 없어요');
+      const what = /^SK 번호이동 · (.+)$/.exec(await box.locator('.pb-what').textContent());
+      check(!!what, `칸 머리 글이 달라요(${await box.locator('.pb-what').textContent()})`);
+      // 관리자 [기종 맞추기]: 이 상담 단말 = 단가표 '가상폰 A'. 창으로 돌아오면(focus) 새 설정으로 다시 계산해요.
+      check((await putConf({ matches: [{ dev: what[1], name: '가상폰 A' }] })) === 200, '기종 맞추기 저장이 되지 않았어요');
+      const focus = () => pg.evaluate(() => window.dispatchEvent(new Event('focus')));
+      const pbText = sel => box.locator(sel).textContent();
+      const waitPb = (sel, want) => pg.waitForFunction(([q, w]) => {
+        const el = document.querySelector(`#csPrice ${q}`);
+        return !!el && el.textContent === w;
+      }, [sel, want]);
+      await focus();
+      await waitPb('.pb-base .pb-v', '-7만');
+      check((await pbText('.pb-what')) === 'SK 번호이동 · 가상폰 A', `맞춘 뒤 칸 머리 글이 달라요(${await pbText('.pb-what')})`);
+      // 같은 단말이 두 블록에 있어요: 조건 고르기, 처음은 맨 위 블록 줄.
+      check((await pg.locator('#pb-row option').count()) === 2, '조건 고르기가 두 줄이 아니에요');
+      check((await pg.locator('#pb-row').inputValue()) === '6', '처음 고른 조건 줄이 맨 위 블록이 아니에요');
+      // 부가: 모두 끄면 안 든 부가 +7만(가상부가3은 금액 없이 문의) · 받을 금액 0원 → 가상부가1 가입 → -5만, 돌려줄 금액.
+      const adds = box.getByRole('group', { name: '단가표 부가서비스' }).getByRole('checkbox');
+      check((await adds.count()) === 3, `서울 SK 부가 체크가 ${await adds.count()}개예요`);
+      const allOff = async () => {
+        for (let i = 0; i < (await adds.count()); i += 1) await adds.nth(i).uncheck();
+      };
+      await allOff();
+      await waitPb('.pb-unjoined .pb-v', '+7만 · 추가금 문의 1개');
+      await waitPb('.pb-total .pb-v', '0원');
+      await box.getByRole('checkbox', { name: /^가상부가1 / }).check();
+      await waitPb('.pb-unjoined .pb-v', '+2만 · 추가금 문의 1개');
+      await waitPb('.pb-total .pb-v', '-5만');
+      check((await pbText('.pb-back')) === '→ 손님에게 돌려줄 금액 50,000원', `돌려줄 금액 줄이 달라요(${await pbText('.pb-back')})`);
+      // 공통 조건(관리자 설정 '할부' +5만): 처음엔 꺼져 있고, 켜면 합계에 더해요.
+      const inst = box.getByRole('checkbox', { name: '할부 (+5만)' });
+      check(!(await inst.isChecked()), '공통 조건이 처음부터 켜져 있어요');
+      await inst.check();
+      await waitPb('.pb-total .pb-v', '0원');
+
+      // keeps_seen_table_until_reload: 관리자가 새 판(3)을 올려도 칸은 본 판(1) + 알림 줄. [새로 보기]를 눌러야 바꿔요.
+      const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'gp-pb-')), 'price-test.xlsx');
+      await server.command(`price book ${file}`);
+      await ap.getByRole('link', { name: '자료', exact: true }).click();
+      await ap.locator('#sdPrice .pv-conf').waitFor();
+      await ap.locator('#pv-file').setInputFiles(file);
+      await ap.locator('dialog[open]').getByRole('button', { name: '예' }).click();
+      await ap.locator('#sdPriceMsg').getByText(/^단가표 판 3을\(를\) 올렸어요/).waitFor();
+      await focus();
+      await box.locator('.pb-new', { hasText: '새 단가표가 있어요' }).waitFor();
+      check((await box.getAttribute('data-table')) === '1', '새 판이 올라오자 칸이 조용히 새 판으로 바뀌었어요');
+      check((await pbText('.pb-total .pb-v')) === '0원' && (await inst.isChecked()), '새 판 알림 뒤 고른 것이 바뀌었어요');
+      await box.getByRole('button', { name: '새로 보기' }).click();
+      await pg.waitForFunction(() => document.querySelector('#csPrice').dataset.table === '3');
+      check((await box.locator('.pb-new').count()) === 0, '[새로 보기] 뒤에도 새 판 알림이 남았어요');
+      check(!(await box.getByRole('checkbox', { name: '할부 (+5만)' }).isChecked()), '[새로 보기] 뒤 공통 조건이 남았어요');
+
+      // region_off: 다산을 '안 씀'으로 → 한 줄 까닭, 지역 고르기 없음. 다시 서울로.
+      check((await putConf({ region: { [String(dasan)]: 'off' } })) === 200, '다산 지역 안 씀 저장이 되지 않았어요');
+      await focus();
+      await box.locator('.pb-why', { hasText: '이 매장은 단가표를 쓰지 않아요' }).waitFor();
+      check((await pg.locator('#pb-region').count()) === 0, '단가표를 쓰지 않는 매장인데 지역 고르기가 있어요');
+      check((await putConf({ region: { [String(dasan)]: '서울' } })) === 200, '다산 지역 서울 저장이 되지 않았어요');
+      await focus();
+      await waitPb('.pb-base .pb-v', '-7만');
+
+      // 지역 충청: 값 · 부가가 충청 표로. 공통 조건은 그대로 두고 부가 체크만 처음 값으로.
+      await box.getByRole('checkbox', { name: '할부 (+5만)' }).check();
+      await pg.locator('#pb-region').selectOption('충청');
+      await waitPb('.pb-base .pb-v', '10만');
+      check((await pg.locator('#pb-row').count()) === 0, '충청은 줄이 하나인데 조건 고르기가 있어요');
+      check((await box.locator('.pb-line', { hasText: '조건' }).first().locator('.pb-v').textContent()) === '가상요금제 (109,000원)',
+        '충청 조건 글이 달라요');
+      check(await box.getByRole('checkbox', { name: '할부 (+5만)' }).isChecked(), '지역을 바꾸자 공통 조건이 꺼졌어요');
+      await allOff();
+      await waitPb('.pb-unjoined .pb-v', '+7만');
+      await waitPb('.pb-total .pb-v', '22만');
+
+      // reset_on_device_change: 유형을 기변으로 → 공통 조건 꺼짐 · 기변 값(지역은 고른 충청 그대로).
+      await pg.locator('#typ').selectOption({ label: '기변' });
+      await waitPb('.pb-base .pb-v', '11만');
+      check((await pbText('.pb-what')) === 'SK 기기변경 · 가상폰 A', '기변으로 바꾼 칸 머리 글이 달라요');
+      check(!(await box.getByRole('checkbox', { name: '할부 (+5만)' }).isChecked()), '유형을 바꿨는데 공통 조건이 남았어요');
+      check((await pg.locator('#pb-region').inputValue()) === '충청', '유형을 바꾸자 고른 지역이 바뀌었어요');
+      await shot(pg, 'price-box');
+
+      // 390px: 칸이 판 밖으로 넘치지 않아요.
+      await pg.setViewportSize({ width: 390, height: 800 });
+      const pbWide = [];
+      const pbJunk = [];
+      await narrowCheck(pg, 'price-box', pbWide, pbJunk);
+      check(pbWide.length === 0 && pbJunk.length === 0,
+        `390px 단가표 칸: 밀림 ${pbWide.join(', ') || '없음'} · null·undefined·NaN 글 ${pbJunk.join(', ') || '없음'}`);
+      await pg.setViewportSize({ width: 1280, height: 900 });
+
+      // second_hidden: 세컨 · 유선 상담에는 칸이 없어요.
+      await pg.locator('#sk').selectOption('s');
+      await box.waitFor({ state: 'hidden' });
+      await pg.locator('#sk').selectOption('w');
+      check(await box.isHidden(), '유선 상담에 단가표 칸이 보여요');
+      check((await pg.locator('#app .error').count()) === 0, '단가표 칸 시험 뒤 오류 글이 보여요');
+      await closeChecked(ps.context, pg, '단가표 칸 직원');
+      await closeChecked(pa.context, ap, '단가표 칸 관리자');
     }
 
     step = '10. 끼워 넣기·CSP·오류';
