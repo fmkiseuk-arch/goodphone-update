@@ -205,6 +205,10 @@ img.photo-big { max-width: 80vw; max-height: 75vh; display: block; }
 .mc-name { flex: 1 1 280px; min-width: 0; overflow-wrap: anywhere; }
 .mc-last { font-size: 13px; color: var(--muted); }
 .pk-done { color: var(--ok); font-weight: 600; }
+/* 폰클 가져오기(관리자): 큰 숫자 줄 · 고른 파일 이름 · 맞지 않는 줄 펼치기. */
+.pk-big { font-size: 18px; font-weight: 700; margin: 12px 0; }
+.pk-file-name { color: var(--muted); overflow-wrap: anywhere; }
+.pk-bad-rows ul { max-height: 240px; overflow-y: auto; margin: 6px 0; }
 /* 화면 U3: 목록 줄 링크 · 최근 확인 거르기와 합계 */
 a.row-link { color: inherit; font-weight: 600; text-decoration: none; }
 a.row-link:hover, a.row-link:focus-visible { color: var(--primary); text-decoration: underline; }

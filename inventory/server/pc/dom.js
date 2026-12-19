@@ -172,6 +172,19 @@ export function askChoice(title, options) {
   });
 }
 
+/** 받은 파일(Blob)을 내려받아요: 숨은 링크를 한 번 누르고 1분 뒤 주소를 버려요. */
+export function downloadBlob(blob, name) {
+  const url = URL.createObjectURL(blob);
+  const a = h('a', {});
+  a.hidden = true;
+  a.href = url;
+  a.download = name;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 60_000);
+}
+
 /** 화면 아래에 잠깐(4초) 띄우는 글. */
 export function toast(text) {
   const el = h('div', { class: 'toast' }, text);

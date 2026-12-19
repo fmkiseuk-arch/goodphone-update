@@ -1,10 +1,13 @@
 // 묶음 목록 셋(확인 대기 · 최근 확인 · 최근 반려): 첫 칸은 묶음 링크이고 줄을 눌러도 묶음 보기로 가요.
 // [최근 확인]은 날짜(최근 2주·오늘·어제·이번 주·직접)·거래처·'폰클 안 넣음만' 거르기와 합계, '폰클' 칸이 있어요.
+// '폰클 안 넣음만'이면 [이 목록 대량입고 파일]과 받은 뒤 [이 목록 모두 폰클에 넣었어요]가 나와요.
 // 고른 거르기는 이 모듈의 CONF에 두어 30초 새로 고침이 그대로 써요.
 import { api } from './api.js';
-import { h, clear } from './dom.js';
+import { h, clear, askYes, toast } from './dom.js';
 import { fmtKst, fmtAgo, fmtWon, supplierText, receiveText, countText, markText, flagText } from './logic.js';
 import { rangeDates, minDate } from './intake-extra.js';
+import { downloadPkFile } from './view-pkimport.js';
+import { pkListNote } from './pk-logic.js';
 
 const EMPTY = {
   pending: '확인 대기 묶음이 없어요',
@@ -94,6 +97,49 @@ function filterBar(suppliers, nowMs, redraw) {
     h('label', { for: 'lf-pk', class: 'inline' }, pk, ' 폰클 안 넣음만'));
 }
 
+/** 대량입고 파일을 받은 목록(묶음 번호를 이은 글). 30초 새로 고침 뒤에도 [모두 폰클에 넣었어요]가 남아요. */
+const PK_GOT = { key: '' };
+
+/** '폰클 안 넣음만' 목록의 줄(설계 4-3): [이 목록 대량입고 파일] → 받은 뒤 [이 목록 모두 폰클에 넣었어요]. */
+function pkListRow(rows, redraw) {
+  const ids = rows.map(b => b.batch_id);
+  const key = ids.join(',');
+  const note = pkListNote(ids.length);
+  const fileBtn = h('button', { id: 'lf-pk-file', type: 'button', disabled: Boolean(note) }, '이 목록 대량입고 파일');
+  const doneBtn = h('button', { id: 'lf-pk-done', type: 'button', class: 'primary' }, '이 목록 모두 폰클에 넣었어요');
+  doneBtn.hidden = PK_GOT.key !== key;
+  fileBtn.addEventListener('click', async () => {
+    fileBtn.disabled = true;
+    try {
+      await downloadPkFile(ids);
+      PK_GOT.key = key;
+      doneBtn.hidden = false;
+    } catch (e) {
+      toast(e.message);
+    } finally {
+      fileBtn.disabled = false;
+    }
+  });
+  doneBtn.addEventListener('click', async () => {
+    if (!(await askYes(`${ids.length}묶음 모두 폰클에 넣었다고 표시할까요?`))) return;
+    doneBtn.disabled = true;
+    let ok = 0;
+    for (const id of ids) {
+      try {
+        await api('POST', `/batches/${encodeURIComponent(id)}/pk-done`, { done: true });
+        ok += 1;
+      } catch (e) {
+        toast(`${ok}묶음을 표시하고 멈췄어요: ${e.message}`);
+        break;
+      }
+    }
+    if (ok === ids.length) toast(`${ok}묶음을 폰클 넣음으로 표시했어요`);
+    PK_GOT.key = '';
+    redraw();
+  });
+  return h('div', { class: 'row pk-list-row' }, fileBtn, doneBtn, note ? h('span', { class: 'muted' }, note) : null);
+}
+
 /** 최근 확인 합계 글. */
 function totalText(t) {
   const base = `${t.batch_count}묶음 · ${t.unit_count}대 · 입고가 합계 ${fmtWon(t.cost_sum)}`;
@@ -157,6 +203,12 @@ export async function renderList(root, ctx) {
       cells.map(c => h('td', {}, c)));
   });
   if (tab === 'confirmed' && r.totals) top.push(h('p', { class: 'list-total' }, totalText(r.totals)));
+  if (tab === 'confirmed' && CONF.pk) {
+    top.push(pkListRow(rows, () => {
+      clear(root);
+      renderList(root, ctx).catch(e => root.append(h('p', { class: 'error' }, e.message)));
+    }));
+  }
   root.append(...top,
     h('div', { class: 'scroll' }, h('table', { class: 'list' },
       h('thead', {}, h('tr', {}, head.map(t => h('th', {}, t)))),

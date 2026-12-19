@@ -130,13 +130,13 @@ test('tabsFor: 메뉴를 편 것(오늘 → 판매 → 입고 → 재고 → 관
     ['today', 'consult', 'slips', 'pending', 'confirmed', 'rejected', 'cost', 'stock', 'moves', 'stocktakes', 'lookup', 'models', 'suppliers', 'salesdata']);
   assert.deepEqual(tabsFor('office')[0], { id: 'today', label: '오늘' });
   const admin = tabsFor('admin');
-  assert.equal(admin.length, 16);
-  assert.deepEqual(admin.map(t => t.label), [...office, '서버 상태', '설정']);
-  assert.deepEqual(admin.slice(14).map(t => t.id), ['status', 'settings']);
+  assert.equal(admin.length, 17);
+  assert.deepEqual(admin.map(t => t.label), [...office, '폰클 가져오기', '서버 상태', '설정']);
+  assert.deepEqual(admin.slice(14).map(t => t.id), ['pkimport', 'status', 'settings']);
 });
 
 describe('메뉴와 틀(화면 U1)', () => {
-  test('menuFor: 직원은 상담·내 접수, 개통실은 묶음 다섯, 관리자는 관리에 둘 더', () => {
+  test('menuFor: 직원은 상담·내 접수, 개통실은 묶음 다섯, 관리자는 관리에 셋 더', () => {
     assert.deepEqual(menuFor('staff'), [{ group: null, items: [{ id: 'consult', label: '상담' }, { id: 'myslips', label: '내 접수' }] }]);
     const o = menuFor('office');
     assert.deepEqual(o.map(g => g.group), [null, '판매', '입고', '재고', '관리']);
@@ -146,11 +146,11 @@ describe('메뉴와 틀(화면 U1)', () => {
     assert.equal(o[3].items[1].badge, 'checks');
     assert.equal(o[0].items[0].badge, undefined);
     const a = menuFor('admin');
-    assert.deepEqual(a[4].items.map(i => i.id), ['models', 'suppliers', 'salesdata', 'status', 'settings']);
-    assert.equal(a[4].items[4].badge, 'devices');
+    assert.deepEqual(a[4].items.map(i => i.id), ['models', 'suppliers', 'salesdata', 'pkimport', 'status', 'settings']);
+    assert.equal(a[4].items[5].badge, 'devices');
     // 돌려받은 메뉴를 고쳐도 다음 답은 그대로예요.
     a[4].items.pop();
-    assert.equal(menuFor('admin')[4].items.length, 5);
+    assert.equal(menuFor('admin')[4].items.length, 6);
   });
   test('noticeLevel: 멈추는 일은 문제, 나머지는 주의', () => {
     for (const c of ['not_active', 'clock_off', 'disk_low', 'door_down']) assert.equal(noticeLevel(c), 'bad');

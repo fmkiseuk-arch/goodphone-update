@@ -56,6 +56,8 @@ pub static FILES: &[PcFile] = &[
     pc_file!("view-suppliers.js", JS),
     pc_file!("view-settings.js", JS),
     pc_file!("view-status.js", JS),
+    pc_file!("view-pkimport.js", JS),
+    pc_file!("pk-logic.js", JS),
     pc_file!("view-stock.js", JS),
     pc_file!("view-moves.js", JS),
     pc_file!("unit-actions.js", JS),

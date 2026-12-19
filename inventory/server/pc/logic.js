@@ -167,11 +167,12 @@ const MENU_OFFICE = [
 ];
 // 관리자만 [관리] 묶음 뒤에 더 보는 것.
 const MENU_ADMIN_MORE = [
+  { id: 'pkimport', label: '폰클 가져오기' },
   { id: 'status', label: '서버 상태' },
   { id: 'settings', label: '설정', badge: 'devices' },
 ];
 
-/** 역할마다 왼쪽 메뉴: 직원은 [상담]·[내 접수](판매 ② 설계 5-4), 개통실은 묶음 다섯([판매]에 [접수]), 관리자는 [관리]에 둘 더.
+/** 역할마다 왼쪽 메뉴: 직원은 [상담]·[내 접수](판매 ② 설계 5-4), 개통실은 묶음 다섯([판매]에 [접수]), 관리자는 [관리]에 셋 더.
  *  늘 새 사본이에요. */
 export function menuFor(role) {
   if (role === 'staff') return [{ group: null, items: [{ id: 'consult', label: '상담' }, { id: 'myslips', label: '내 접수' }] }];
@@ -463,6 +464,8 @@ export function eventText(ev) {
       return `${FIELD_TEXT[d.field] || d.field}: ${editedValue(d.field, d.before)} → ${editedValue(d.field, d.after)}`;
     case 'model_bound': return '모델 이름 붙임';
     case 'pk_done': return d.done ? '폰클에 넣음' : '폰클 넣음 표시 지움';
+    case 'stock_imported': return '폰클에서 가져옴';
+    case 'stock_import_undone': return '폰클 가져오기 되돌림';
     case 'obs_same_number_other_model': return '같은 번호 다른 모델?';
     case 'unit_defect': return String(ev.reason ?? '불량');
     default:

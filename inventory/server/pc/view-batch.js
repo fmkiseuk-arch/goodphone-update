@@ -14,6 +14,7 @@ import {
   pkText, staleAutoCost,
 } from './intake-extra.js';
 import { unitActionBar } from './unit-actions.js';
+import { downloadPkFile } from './view-pkimport.js';
 
 const BATCH_STATE_TEXT = { pending: '확인 대기', confirmed: '확인', rejected: '반려' };
 const SOURCE_TEXT = { table: '서버 표', app_guess: '앱 추측', new: '새 모델' };
@@ -595,17 +596,29 @@ export async function renderBatch(root, ctx) {
     return h('section', { class: 'model-costs' }, h('h3', {}, '모델별 입고가'), rows, area);
   }
 
-  /** 폰클 줄(확인한 묶음만): 안 넣었으면 [폰클에 넣었어요], 넣었으면 누가·언제와 [표시 지우기]. */
+  /** 폰클 줄(확인한 묶음만): 안 넣었으면 [폰클에 넣었어요], 넣었으면 누가·언제와 [표시 지우기]. 옆에 늘 [대량입고 파일]. */
   function drawPk(v) {
     if (v.state !== 'confirmed') return null;
     const text = pkText(v);
+    const fileBtn = h('button', { type: 'button', class: 'pk-file' }, '대량입고 파일');
+    fileBtn.addEventListener('click', async () => {
+      fileBtn.disabled = true;
+      try {
+        await downloadPkFile([id]);
+      } catch (e) {
+        toast(e.message);
+      } finally {
+        fileBtn.disabled = false;
+      }
+    });
     if (!text) {
       return h('div', { class: 'row pk-row' }, h('button', {
         type: 'button', on: { click: () => change('POST', `${path}/pk-done`, { done: true }) },
-      }, '폰클에 넣었어요'));
+      }, '폰클에 넣었어요'), fileBtn);
     }
     return h('div', { class: 'row pk-row' },
       h('span', { class: 'pk-done' }, text),
+      fileBtn,
       h('button', {
         type: 'button',
         on: {

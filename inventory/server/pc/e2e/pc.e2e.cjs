@@ -1,6 +1,6 @@
 // PC 화면 끝에서 끝 시험(로컬에서만): 시험 서버를 띄우고 헤드리스 Chromium으로 로그인 → 승인 → 묶음 보기 →
 // [빼기] → [이름 붙이기] → [확인] → 모델 표 → 2단계 탭(재고 현황·이동·재고조사·한 대 버튼) → 판매 ① [상담] 입력 칸·결과(금액·3사 비교·변경 계획·견적 문구)·정보(사진·요금제·카드)·새 자료 알림·즐겨찾기·[자료] 탭(관리 값 고치기)·직원 로그인을 해 보며, 나쁜 글이
-// 글자 그대로만 보이고 CSP 위반·화면 오류가 없는지 봐요. 끝 상태: 성공 0, 실패 1, Playwright 없음 2. Playwright를 설치하지 않아요(이미 깔린 것만 써요).
+// 글자 그대로만 보이고, 관리자 [폰클 가져오기]·[대량입고 파일]까지 해 보며 CSP 위반·화면 오류가 없는지 봐요. 끝 상태: 성공 0, 실패 1, Playwright 없음 2. Playwright를 설치하지 않아요(이미 깔린 것만 써요).
 'use strict';
 
 const path = require('node:path');
@@ -166,6 +166,83 @@ async function shot(page, name, width) {
   await page.screenshot({ path: path.join(SHOTS, `${name}.png`), fullPage: true });
   if (width && before) await page.setViewportSize(before);
 }
+
+/** zip 한 개(저장 방식, 누르지 않음): parts는 [이름, 글] 줄들이에요. 폰클 들여오기 시험 파일용. */
+function zipStored(parts) {
+  const table = Array.from({ length: 256 }, (_, n) => {
+    let c = n;
+    for (let k = 0; k < 8; k += 1) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+    return c >>> 0;
+  });
+  const crc32 = buf => {
+    let c = 0xffffffff;
+    for (const b of buf) c = table[(c ^ b) & 0xff] ^ (c >>> 8);
+    return (c ^ 0xffffffff) >>> 0;
+  };
+  const locals = [];
+  const centrals = [];
+  let offset = 0;
+  for (const [name, text] of parts) {
+    const data = Buffer.from(text, 'utf8');
+    const nameBuf = Buffer.from(name, 'utf8');
+    const crc = crc32(data);
+    const local = Buffer.alloc(30);
+    local.writeUInt32LE(0x04034b50, 0);
+    local.writeUInt16LE(20, 4);
+    local.writeUInt16LE(0x0800, 6);
+    local.writeUInt32LE(crc, 14);
+    local.writeUInt32LE(data.length, 18);
+    local.writeUInt32LE(data.length, 22);
+    local.writeUInt16LE(nameBuf.length, 26);
+    locals.push(local, nameBuf, data);
+    const central = Buffer.alloc(46);
+    central.writeUInt32LE(0x02014b50, 0);
+    central.writeUInt16LE(20, 4);
+    central.writeUInt16LE(20, 6);
+    central.writeUInt16LE(0x0800, 8);
+    central.writeUInt32LE(crc, 16);
+    central.writeUInt32LE(data.length, 20);
+    central.writeUInt32LE(data.length, 24);
+    central.writeUInt16LE(nameBuf.length, 28);
+    central.writeUInt32LE(offset, 42);
+    centrals.push(central, nameBuf);
+    offset += 30 + nameBuf.length + data.length;
+  }
+  const dir = Buffer.concat(centrals);
+  const end = Buffer.alloc(22);
+  end.writeUInt32LE(0x06054b50, 0);
+  end.writeUInt16LE(parts.length, 8);
+  end.writeUInt16LE(parts.length, 10);
+  end.writeUInt32LE(dir.length, 12);
+  end.writeUInt32LE(offset, 16);
+  return Buffer.concat([...locals, dir, end]);
+}
+
+/** 지어낸 폰클 [엑셀다운로드] 파일: 탭 '재고(입출고)', 1번 줄 머리글, 칸은 모두 글(inlineStr). 값은 모두 지어낸 것이에요. */
+const PK_HEAD = ['입고일', '현황', '일련번호', '종류', '모델명', '색상', '상태', '결제', '입고가', '입고처', '통신사', '출고처', '출고일',
+  '판매일', '비고'];
+function pkXlsx(rows) {
+  const esc = v => String(v).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  const line = (cells, r) => `<row r="${r}">${cells.map((v, i) =>
+    `<c r="${String.fromCharCode(65 + i)}${r}" t="inlineStr"><is><t>${esc(v)}</t></is></c>`).join('')}</row>`;
+  const main = 'http://schemas.openxmlformats.org/spreadsheetml/2006/main';
+  const rel = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
+  const sheet = `<?xml version="1.0" encoding="UTF-8"?><worksheet xmlns="${main}"><sheetData>`
+    + [PK_HEAD, ...rows].map((c, i) => line(c, i + 1)).join('') + '</sheetData></worksheet>';
+  return zipStored([
+    ['[Content_Types].xml', '<?xml version="1.0" encoding="UTF-8"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"/>'],
+    ['xl/workbook.xml', `<?xml version="1.0" encoding="UTF-8"?><workbook xmlns="${main}" xmlns:r="${rel}"><sheets>`
+      + '<sheet name="재고(입출고)" sheetId="1" r:id="rId1"/></sheets></workbook>'],
+    ['xl/_rels/workbook.xml.rels', '<?xml version="1.0" encoding="UTF-8"?><Relationships '
+      + 'xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" '
+      + `Type="${rel}/worksheet" Target="worksheets/sheet1.xml"/></Relationships>`],
+    ['xl/worksheets/sheet1.xml', sheet],
+  ]);
+}
+
+/** 폰클 파일 한 줄(갤럭시, 출고): 번호 · 출고처 · 입고일. */
+const pkRow = (number, store, inDate) =>
+  [inDate, '출고', number, '휴대폰', 'SM-Z900N_256G', '블루', '정상', '여신', '880000', '가상거래처', 'SKT', store, inDate, '', ''];
 
 /** 390px 검사 하나: 페이지가 가로로 밀리면 wide에, 본문에 'null'·'undefined'·'NaN' 글이 보이면 junk에 적어요. */
 async function narrowCheck(page, name, wide, junk) {
@@ -1546,10 +1623,10 @@ async function main() {
     check((await sa.page.locator('#app .error').count()) === 0, '관리 값 화면에 오류 글이 보여요');
     await shot(sa.page, 'salesdata-admin', 1400);
 
-    step = '18-1. 390px 폰 너비: 관리자 탭 16개 모두 가로 밀림 없음 · [☰] 메뉴(화면 U1)';
-    // tabsFor('admin')의 id 16개(메뉴가 바뀌면 여기도 같이 고쳐요).
+    step = '18-1. 390px 폰 너비: 관리자 탭 17개 모두 가로 밀림 없음 · [☰] 메뉴(화면 U1)';
+    // tabsFor('admin')의 id 17개(메뉴가 바뀌면 여기도 같이 고쳐요).
     const ADMIN_TAB_IDS = ['today', 'consult', 'slips', 'pending', 'confirmed', 'rejected', 'cost', 'stock', 'moves', 'stocktakes',
-      'lookup', 'models', 'suppliers', 'salesdata', 'status', 'settings'];
+      'lookup', 'models', 'suppliers', 'salesdata', 'pkimport', 'status', 'settings'];
     await sa.page.setViewportSize({ width: 390, height: 800 });
     const wideTabs = [];
     const junkTabs = [];
@@ -2896,6 +2973,98 @@ async function main() {
       return b && b.querySelector('input[type=checkbox]') && b.querySelector('input[type=checkbox]').checked;
     });
     await closeChecked(keep.context, keep.page, '자동 로그아웃 끄기');
+
+    step = '19. 폰클 가져오기(관리자): 미리 보기 · 위치 고르기 · 들여오기 · 재고 늘어남 · 되돌리기 · 대량입고 파일';
+    {
+      const pk = await openPage(browser, errors);
+      const pp = pk.page;
+      await pp.goto(`${base}/pc`);
+      await pp.getByRole('button', { name: '관리자' }).click();
+      await pp.getByLabel('관리자 비밀번호').fill('735190');
+      await pp.getByRole('button', { name: '로그인' }).click();
+      await pp.locator('nav.side a.on[data-tab="today"]').waitFor();
+      const stockTotal = () => pp.evaluate(() =>
+        fetch('/pc/api/stock', { cache: 'no-store' }).then(r => r.json()).then(j => j.totals.total));
+      const before = await stockTotal();
+      await pp.getByRole('link', { name: '폰클 가져오기', exact: true }).click();
+      await pp.getByText('아직 들여온 적이 없어요', { exact: true }).waitFor();
+      // 다산(위치 이름과 같음) 두 대 · 모르는 출고처 한 대 · 번호가 틀린 한 대(5번 줄).
+      const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'gp-pk-')), 'pk-test.xlsx');
+      fs.writeFileSync(file, pkXlsx([
+        pkRow('7700001', '다산', '2026-12-01'), pkRow('7700002', '다산', '2026-12-01'),
+        pkRow('7700003', '가상매장', '2026-12-01'), pkRow('12345', '다산', '2026-12-01'),
+      ]));
+      await pp.locator('#pk-file').setInputFiles(file);
+      const commitBtn = pp.locator('#pk-commit');
+      await commitBtn.waitFor();
+      check(await commitBtn.isDisabled(), '위치를 다 고르기 전에 [들여오기]가 눌려요');
+      await pp.getByText('위치를 다 골라야 들여올 수 있어요', { exact: true }).waitFor();
+      await pp.locator('table.pk-stores tbody tr', { hasText: '가상매장' }).waitFor();
+      await pp.locator('.pk-bad-rows summary').click();
+      await pp.getByText('5번 줄: 번호 모양이 맞지 않아요', { exact: true }).waitFor();
+      await pp.locator('#pk-store-0').selectOption({ label: '창동' });
+      await pp.waitForFunction(() => {
+        const b = document.getElementById('pk-commit');
+        return b !== null && !b.disabled;
+      });
+      const head = await pp.locator('#pk-preview .pk-big').innerText();
+      check(head === '들어갈 폰 3대 · 묶음 2개 · 건너뜀 1대', `미리 보기 큰 숫자가 달라요(${head})`);
+      await shot(pp, 'pk-preview');
+      await shot(pp, 'pk-preview-390', 390);
+      await pp.locator('#pk-commit').click();
+      const ask = pp.locator('dialog[open]');
+      await ask.getByText('폰 3대를 들여올까요? 되돌리기는 이 폰들에 아직 아무 일이 없을 때만 돼요', { exact: true }).waitFor();
+      await ask.getByRole('button', { name: '예' }).click();
+      await pp.locator('#pk-msg', { hasText: '들여왔어요: 폰 3대 · 묶음 2개' }).waitFor();
+      const after = await stockTotal();
+      check(after === before + 3, `들여온 뒤 재고가 ${before} → ${after}예요(3대 늘어야 해요)`);
+      const importRow = pp.locator('table.pk-imports tbody tr').first();
+      await importRow.getByText('들어감', { exact: true }).waitFor();
+      // 같은 파일을 또 고르면 모두 '이미 있는 폰'이고 [들여오기]가 안 눌려요.
+      await pp.locator('#pk-file').setInputFiles(file);
+      await pp.locator('table.pk-skips tr', { hasText: '이미 있는 폰' }).getByText('3대', { exact: true }).waitFor();
+      check(await pp.locator('#pk-commit').isDisabled(), '같은 파일을 또 들여올 수 있어요');
+      // 되돌리기: 폰과 묶음이 반려로 바뀌고 재고가 처음대로예요.
+      await importRow.getByRole('button', { name: '되돌리기', exact: true }).click();
+      await ask.getByText('이 들여오기(폰 3대)를 되돌릴까요? 폰과 묶음이 반려로 바뀌어요', { exact: true }).waitFor();
+      await ask.getByRole('button', { name: '예' }).click();
+      await pp.locator('table.pk-imports tbody tr').first().getByText(/^되돌림 /).waitFor();
+      check((await pp.locator('table.pk-imports tbody tr').first().getByRole('button', { name: '되돌리기' }).count()) === 0,
+        '되돌린 들여오기에 [되돌리기]가 또 있어요');
+      const undone = await stockTotal();
+      check(undone === before, `되돌린 뒤 재고가 ${undone}예요(${before}이어야 해요)`);
+      check((await pp.locator('#app .error').count()) === 0, '[폰클 가져오기]에 오류 글이 보여요');
+
+      // 묶음 보기 [대량입고 파일]: 폰클 입고표준폼 xlsx를 내려받아요(설계 4-3).
+      await pp.evaluate(id => { location.hash = `#batch/${id}`; }, batchId);
+      const fileBtn = pp.locator('.pk-row').getByRole('button', { name: '대량입고 파일', exact: true });
+      await fileBtn.waitFor();
+      const [dl] = await Promise.all([pp.waitForEvent('download'), fileBtn.click()]);
+      check(/^pk-\d{8}-\d{4}\.xlsx$/.test(dl.suggestedFilename()), `대량입고 파일 이름이 달라요(${dl.suggestedFilename()})`);
+      const got = fs.readFileSync(await dl.path());
+      check(got[0] === 0x50 && got[1] === 0x4b, '대량입고 파일이 xlsx(zip)가 아니에요');
+      await pp.locator('.toast', { hasText: '대량입고 파일을 받았어요' }).waitFor();
+      // 폰클 넣음 표시를 지우면 '폰클 안 넣음만' 목록에 [이 목록 대량입고 파일] → [이 목록 모두 폰클에 넣었어요].
+      await pp.locator('.pk-row').getByRole('button', { name: '표시 지우기', exact: true }).click();
+      await ask.getByRole('button', { name: '예' }).click();
+      await pp.locator('.pk-row').getByRole('button', { name: '폰클에 넣었어요', exact: true }).waitFor();
+      await pp.evaluate(() => { location.hash = '#confirmed'; });
+      await pp.locator('#lf-pk').check();
+      const listFile = pp.locator('#lf-pk-file');
+      await listFile.waitFor();
+      check(!(await pp.locator('#lf-pk-done').isVisible()), '파일을 받기 전에 [이 목록 모두 폰클에 넣었어요]가 보여요');
+      const [dl2] = await Promise.all([pp.waitForEvent('download'), listFile.click()]);
+      const got2 = fs.readFileSync(await dl2.path());
+      check(got2[0] === 0x50 && got2[1] === 0x4b, '목록 대량입고 파일이 xlsx(zip)가 아니에요');
+      await pp.locator('#lf-pk-done').waitFor({ state: 'visible' });
+      await shot(pp, 'pk-list');
+      await pp.locator('#lf-pk-done').click();
+      await ask.getByText(/묶음 모두 폰클에 넣었다고 표시할까요\?$/).waitFor();
+      await ask.getByRole('button', { name: '예' }).click();
+      await pp.getByText('고른 조건에 맞는 묶음이 없어요', { exact: true }).waitFor();
+      check((await pp.locator('#app .error').count()) === 0, '대량입고 파일 뒤 오류 글이 보여요');
+      await closeChecked(pk.context, pp, '폰클 가져오기');
+    }
 
     step = '10. 끼워 넣기·CSP·오류';
     check((await page.evaluate(() => window.__gp_pwned)) === undefined, '나쁜 글이 실행됐어요');

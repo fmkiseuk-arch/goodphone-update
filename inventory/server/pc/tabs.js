@@ -7,6 +7,7 @@ import { renderModels } from './view-models.js';
 import { renderSuppliers } from './view-suppliers.js';
 import { renderSettings } from './view-settings.js';
 import { renderStatus } from './view-status.js';
+import { renderPkImport } from './view-pkimport.js';
 import { renderStock } from './view-stock.js';
 import { renderMoves } from './view-moves.js';
 import { renderStocktakes } from './view-stocktakes.js';
@@ -27,6 +28,7 @@ export const VIEWS = {
   lookup: renderLookup,
   models: renderModels,
   suppliers: renderSuppliers,
+  pkimport: renderPkImport,
   status: renderStatus,
   settings: renderSettings,
   batch: renderBatch,
