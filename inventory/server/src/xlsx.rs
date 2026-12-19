@@ -29,6 +29,10 @@ pub enum XlsxError {
 pub enum Cell {
     Text(String),
     Num(i64),
+    /// 숫자 글을 그대로 값으로 써요(`-0.5` 같은 소수, 시험용).
+    Real(String),
+    /// 오류 칸(`#N/A` 같은 글, 시험용).
+    Err(String),
     Empty,
 }
 
@@ -36,19 +40,78 @@ pub enum Cell {
 pub fn read_sheet(bytes: &[u8], prefer_tab: &str) -> Result<Sheet, XlsxError> {
     let list = entries(bytes)?;
     let mut budget = TOTAL_MAX;
-    let mut part = |name: &str| -> Result<Option<String>, XlsxError> {
-        match list.iter().find(|e| e.name == name) {
-            None => Ok(None),
-            Some(e) => {
-                let raw = entry_data(bytes, e, &mut budget)?;
-                String::from_utf8(raw)
-                    .map(Some)
-                    .map_err(|_| XlsxError::Zip("UTF-8이 아니에요"))
-            }
+    let tabs = tab_list(bytes, &list, &mut budget)?;
+    let (tab, rid) = tabs
+        .iter()
+        .find(|(name, _)| name == prefer_tab)
+        .or_else(|| tabs.first())
+        .ok_or(XlsxError::Missing("sheet"))?;
+    let rels = rel_targets(bytes, &list, &mut budget)?;
+    let path = tab_path(&rels, rid)?;
+    let shared = shared_of(bytes, &list, &mut budget)?;
+    let sheet =
+        part_text(bytes, &list, &path, &mut budget)?.ok_or(XlsxError::Missing("sheet part"))?;
+    Ok(Sheet {
+        tab: tab.clone(),
+        rows: sheet_rows(&sheet, &shared),
+    })
+}
+
+/// 엑셀 파일에서 이름이 **정확히 같은** 탭만 `names` 차례대로 읽어요(판매 ④ 설계 3장). 없는 이름은 건너뛰고,
+/// 다른 탭은 압축도 풀지 않아요. 하나도 없으면 빈 목록이에요(글자 모음도 풀지 않아요).
+pub fn read_tabs(bytes: &[u8], names: &[&str]) -> Result<Vec<Sheet>, XlsxError> {
+    let list = entries(bytes)?;
+    let mut budget = TOTAL_MAX;
+    let tabs = tab_list(bytes, &list, &mut budget)?;
+    let want: Vec<&(String, String)> = names
+        .iter()
+        .filter_map(|n| tabs.iter().find(|(name, _)| name == n))
+        .collect();
+    if want.is_empty() {
+        return Ok(Vec::new());
+    }
+    let rels = rel_targets(bytes, &list, &mut budget)?;
+    let shared = shared_of(bytes, &list, &mut budget)?;
+    let mut out = Vec::with_capacity(want.len());
+    for (tab, rid) in want {
+        let path = tab_path(&rels, rid)?;
+        let sheet =
+            part_text(bytes, &list, &path, &mut budget)?.ok_or(XlsxError::Missing("sheet part"))?;
+        out.push(Sheet {
+            tab: tab.clone(),
+            rows: sheet_rows(&sheet, &shared),
+        });
+    }
+    Ok(out)
+}
+
+/// zip 안 부분 하나를 글로 풀어요(없으면 `None`).
+fn part_text(
+    bytes: &[u8],
+    list: &[Entry],
+    name: &str,
+    budget: &mut usize,
+) -> Result<Option<String>, XlsxError> {
+    match list.iter().find(|e| e.name == name) {
+        None => Ok(None),
+        Some(e) => {
+            let raw = entry_data(bytes, e, budget)?;
+            String::from_utf8(raw)
+                .map(Some)
+                .map_err(|_| XlsxError::Zip("UTF-8이 아니에요"))
         }
-    };
-    let workbook = part("xl/workbook.xml")?.ok_or(XlsxError::Missing("xl/workbook.xml"))?;
-    let tabs: Vec<(String, String)> = Xml::new(&workbook)
+    }
+}
+
+/// 책의 탭들: (탭 이름, 관계 번호) 차례대로.
+fn tab_list(
+    bytes: &[u8],
+    list: &[Entry],
+    budget: &mut usize,
+) -> Result<Vec<(String, String)>, XlsxError> {
+    let workbook = part_text(bytes, list, "xl/workbook.xml", budget)?
+        .ok_or(XlsxError::Missing("xl/workbook.xml"))?;
+    Ok(Xml::new(&workbook)
         .filter_map(|ev| match ev {
             Ev::Start {
                 name: "sheet",
@@ -57,37 +120,50 @@ pub fn read_sheet(bytes: &[u8], prefer_tab: &str) -> Result<Sheet, XlsxError> {
             } => Some((attr(attrs, "name")?, attr(attrs, "id")?)),
             _ => None,
         })
-        .collect();
-    let (tab, rid) = tabs
-        .iter()
-        .find(|(name, _)| name == prefer_tab)
-        .or_else(|| tabs.first())
-        .ok_or(XlsxError::Missing("sheet"))?;
-    let rels = part("xl/_rels/workbook.xml.rels")?
+        .collect())
+}
+
+/// 책의 관계들: (관계 번호, 대상).
+fn rel_targets(
+    bytes: &[u8],
+    list: &[Entry],
+    budget: &mut usize,
+) -> Result<Vec<(String, String)>, XlsxError> {
+    let rels = part_text(bytes, list, "xl/_rels/workbook.xml.rels", budget)?
         .ok_or(XlsxError::Missing("xl/_rels/workbook.xml.rels"))?;
-    let target = Xml::new(&rels)
-        .find_map(|ev| match ev {
+    Ok(Xml::new(&rels)
+        .filter_map(|ev| match ev {
             Ev::Start {
                 name: "Relationship",
                 attrs,
                 ..
-            } if attr(attrs, "Id").as_deref() == Some(rid) => attr(attrs, "Target"),
+            } => Some((attr(attrs, "Id")?, attr(attrs, "Target")?)),
             _ => None,
         })
+        .collect())
+}
+
+/// 관계 번호 → zip 안 탭 부분 경로.
+fn tab_path(rels: &[(String, String)], rid: &str) -> Result<String, XlsxError> {
+    let target = rels
+        .iter()
+        .find(|(id, _)| id == rid)
+        .map(|(_, t)| t)
         .ok_or(XlsxError::Missing("sheet target"))?;
-    let path = match target.strip_prefix('/') {
+    Ok(match target.strip_prefix('/') {
         Some(abs) => abs.to_string(),
         None => format!("xl/{}", target.trim_start_matches("./")),
-    };
-    let shared = match part("xl/sharedStrings.xml")? {
-        Some(s) => shared_strings(&s),
-        None => Vec::new(),
-    };
-    let sheet = part(&path)?.ok_or(XlsxError::Missing("sheet part"))?;
-    Ok(Sheet {
-        tab: tab.clone(),
-        rows: sheet_rows(&sheet, &shared),
     })
+}
+
+/// 글자 모음(없으면 빈 목록).
+fn shared_of(bytes: &[u8], list: &[Entry], budget: &mut usize) -> Result<Vec<String>, XlsxError> {
+    Ok(
+        match part_text(bytes, list, "xl/sharedStrings.xml", budget)? {
+            Some(s) => shared_strings(&s),
+            None => Vec::new(),
+        },
+    )
 }
 
 /// 탭 하나짜리 엑셀 파일을 만들어요. 1번 줄은 머리글(노란 칸), 2번 줄부터 `rows`예요.
@@ -109,17 +185,7 @@ pub fn write_sheet(tab: &str, header: &[&str], rows: &[Vec<Cell>]) -> Vec<u8> {
         let r = n + 2;
         sheet.push_str(&format!("<row r=\"{r}\">"));
         for (i, cell) in row.iter().enumerate() {
-            match cell {
-                Cell::Text(s) => sheet.push_str(&format!(
-                    "<c r=\"{}{r}\" t=\"inlineStr\"><is><t xml:space=\"preserve\">{}</t></is></c>",
-                    col_name(i),
-                    esc(s)
-                )),
-                Cell::Num(v) => {
-                    sheet.push_str(&format!("<c r=\"{}{r}\"><v>{v}</v></c>", col_name(i)))
-                }
-                Cell::Empty => {}
-            }
+            sheet.push_str(&cell_xml(cell, i, r));
         }
         sheet.push_str("</row>");
     }
@@ -142,6 +208,94 @@ pub fn write_sheet(tab: &str, header: &[&str], rows: &[Vec<Cell>]) -> Vec<u8> {
         ],
         true,
     )
+}
+
+/// 칸 하나의 XML(빈 칸은 빈 글).
+fn cell_xml(cell: &Cell, col: usize, r: usize) -> String {
+    let at = format!("{}{r}", col_name(col));
+    match cell {
+        Cell::Text(s) => format!(
+            "<c r=\"{at}\" t=\"inlineStr\"><is><t xml:space=\"preserve\">{}</t></is></c>",
+            esc(s)
+        ),
+        Cell::Num(v) => format!("<c r=\"{at}\"><v>{v}</v></c>"),
+        Cell::Real(v) => format!("<c r=\"{at}\"><v>{}</v></c>", esc(v)),
+        Cell::Err(v) => format!("<c r=\"{at}\" t=\"e\"><v>{}</v></c>", esc(v)),
+        Cell::Empty => String::new(),
+    }
+}
+
+/// `write_book` 탭 하나의 줄들: (엑셀 줄 번호, A부터 칸들).
+pub type BookRows = Vec<(u32, Vec<Cell>)>;
+
+/// 탭 여러 개짜리 엑셀 파일(시험용, 판매 ④ 계획 A Task 1). 줄 번호를 직접 주고, 칸은 A부터 차례예요.
+pub fn write_book(tabs: &[(&str, BookRows)]) -> Vec<u8> {
+    let head = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n";
+    let mut parts: Vec<(String, Vec<u8>)> = Vec::new();
+    let mut types = format!(
+        "{head}<Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\">\
+         <Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/>\
+         <Default Extension=\"xml\" ContentType=\"application/xml\"/>\
+         <Override PartName=\"/xl/workbook.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml\"/>"
+    );
+    let mut sheets = String::new();
+    let mut rels = format!(
+        "{head}<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">"
+    );
+    for (n, (tab, rows)) in tabs.iter().enumerate() {
+        let i = n + 1;
+        types.push_str(&format!(
+            "<Override PartName=\"/xl/worksheets/sheet{i}.xml\" \
+             ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml\"/>"
+        ));
+        sheets.push_str(&format!(
+            "<sheet name=\"{}\" sheetId=\"{i}\" r:id=\"rId{i}\"/>",
+            esc(tab)
+        ));
+        rels.push_str(&format!(
+            "<Relationship Id=\"rId{i}\" \
+             Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet\" \
+             Target=\"worksheets/sheet{i}.xml\"/>"
+        ));
+        let mut xml = format!(
+            "{head}<worksheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><sheetData>"
+        );
+        for (r, cells) in rows {
+            xml.push_str(&format!("<row r=\"{r}\">"));
+            for (c, cell) in cells.iter().enumerate() {
+                xml.push_str(&cell_xml(cell, c, *r as usize));
+            }
+            xml.push_str("</row>");
+        }
+        xml.push_str("</sheetData></worksheet>");
+        parts.push((format!("xl/worksheets/sheet{i}.xml"), xml.into_bytes()));
+    }
+    types.push_str(
+        "<Override PartName=\"/xl/styles.xml\" \
+         ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml\"/></Types>",
+    );
+    rels.push_str(&format!(
+        "<Relationship Id=\"rId{}\" \
+         Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles\" \
+         Target=\"styles.xml\"/></Relationships>",
+        tabs.len() + 1
+    ));
+    let workbook = format!(
+        "{head}<workbook xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\" \
+         xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\">\
+         <sheets>{sheets}</sheets></workbook>"
+    );
+    let mut all: Vec<(&str, &[u8])> = vec![
+        ("[Content_Types].xml", types.as_bytes()),
+        ("_rels/.rels", ROOT_RELS.as_bytes()),
+        ("xl/workbook.xml", workbook.as_bytes()),
+        ("xl/_rels/workbook.xml.rels", rels.as_bytes()),
+        ("xl/styles.xml", STYLES.as_bytes()),
+    ];
+    for (name, data) in &parts {
+        all.push((name.as_str(), data.as_slice()));
+    }
+    zip_parts(&all, true)
 }
 
 /// 엑셀 날짜 일련값(1900 체계) 글 → `YYYY-MM-DD`. 숫자가 아니거나 범위 밖이면 `None`이에요.
