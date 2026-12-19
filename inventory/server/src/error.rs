@@ -57,6 +57,11 @@ pub enum Code {
     FormsNoForm,
     NoticeNoKit,
     NoticeKitBad,
+    PkFile,
+    PkChoices,
+    PkPlanChanged,
+    PkNothing,
+    PkImportUsed,
 }
 
 impl Code {
@@ -224,6 +229,23 @@ impl Code {
                 "안내장 문구 파일이 아직 없어요. 관리자가 [자료] → [서식지]에서 넣어 주세요",
             ),
             Code::NoticeKitBad => ("notice_kit_bad", 400, "안내장 문구 파일을 확인해 주세요"),
+            Code::PkFile => (
+                "pk_file",
+                400,
+                "폰클 [엑셀다운로드] 파일을 확인해 주세요",
+            ),
+            Code::PkChoices => ("choices", 400, "위치 고르기를 확인해 주세요"),
+            Code::PkPlanChanged => (
+                "pk_plan_changed",
+                409,
+                "그사이 바뀐 것이 있어요. 미리 보기를 다시 받아 주세요",
+            ),
+            Code::PkNothing => ("pk_nothing", 400, "들여올 폰이 없어요"),
+            Code::PkImportUsed => (
+                "pk_import_used",
+                409,
+                "이미 쓴 폰이 있어서 되돌릴 수 없어요",
+            ),
         }
     }
 }

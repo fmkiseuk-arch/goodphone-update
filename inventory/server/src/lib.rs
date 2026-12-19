@@ -30,6 +30,7 @@ pub mod numbers;
 pub mod ops;
 pub mod pc;
 pub mod photos;
+pub mod pkimport;
 pub mod restore;
 pub mod sales;
 pub mod selftest;
