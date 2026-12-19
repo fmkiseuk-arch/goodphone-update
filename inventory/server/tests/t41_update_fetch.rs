@@ -95,13 +95,13 @@ fn staged_when_all_good() {
     let exe = fs::read(env!("CARGO_BIN_EXE_goodphone-server")).expect("시험 exe");
     let gz = gzip_fast(&exe);
     ts.door
-        .put_update("0.6.2", &gz, ts.signed_update("0.6.2", &gz));
-    assert_eq!(fetch(&ts), Ok(FetchOutcome::Staged("0.6.2".to_string())));
-    let staged = fetch::staged_exe(&p, "0.6.2");
+        .put_update("0.7.1", &gz, ts.signed_update("0.7.1", &gz));
+    assert_eq!(fetch(&ts), Ok(FetchOutcome::Staged("0.7.1".to_string())));
+    let staged = fetch::staged_exe(&p, "0.7.1");
     assert_eq!(
         staged,
         p.join("staging")
-            .join("0.6.2")
+            .join("0.7.1")
             .join(format!("goodphone-server{}", std::env::consts::EXE_SUFFIX))
     );
     assert!(
@@ -110,12 +110,12 @@ fn staged_when_all_good() {
     );
     let u = kv_update(&ts);
     assert_eq!(u["last_result"], json!("staged"));
-    assert_eq!(u["staged_version"], json!("0.6.2"));
+    assert_eq!(u["staged_version"], json!("0.7.1"));
     assert_eq!(u["last_check_at"], json!(ts.state.clock.now_ms()));
-    assert!(!p.join("staging").join("0.6.2.exe.gz.part").exists());
+    assert!(!p.join("staging").join("0.7.1.exe.gz.part").exists());
     let parts = ts.door.count("update_part");
     assert!(parts >= 1);
-    assert_eq!(fetch(&ts), Ok(FetchOutcome::Staged("0.6.2".to_string())));
+    assert_eq!(fetch(&ts), Ok(FetchOutcome::Staged("0.7.1".to_string())));
     assert_eq!(
         ts.door.count("update_part"),
         parts,
@@ -147,9 +147,9 @@ fn bad_update_keeps_current() {
     let other_public = update::public_from_seed(&other_seed);
     let sha = ids::sha256_hex(&gz);
     ts.door.put_update(
-        "0.6.2",
+        "0.7.1",
         &gz,
-        signed_with(&other_seed, &other_public, "0.6.2", gz.len() as u64, &sha),
+        signed_with(&other_seed, &other_public, "0.7.1", gz.len() as u64, &sha),
     );
     assert_eq!(fetch(&ts), Ok(FetchOutcome::Refused("bad_signature")));
     assert_eq!(kv_update(&ts)["last_result"], json!("bad_signature"));
@@ -160,9 +160,9 @@ fn bad_update_keeps_current() {
     let before = error_count(&ts, "update_check");
     let wrong_sha = ids::sha256_hex(b"other bytes");
     ts.door.put_update(
-        "0.6.2",
+        "0.7.1",
         &gz,
-        signed_with(seed, public, "0.6.2", gz.len() as u64, &wrong_sha),
+        signed_with(seed, public, "0.7.1", gz.len() as u64, &wrong_sha),
     );
     assert_eq!(fetch(&ts), Err("bad_hash".to_string()));
     assert_eq!(files_in(&staging), 0);
@@ -173,9 +173,9 @@ fn bad_update_keeps_current() {
     let parts = ts.door.count("update_part");
     let big = vec![0u8; 52_428_801];
     ts.door.put_update(
-        "0.6.2",
+        "0.7.1",
         &big,
-        signed_with(seed, public, "0.6.2", 52_428_801, &"ab".repeat(32)),
+        signed_with(seed, public, "0.7.1", 52_428_801, &"ab".repeat(32)),
     );
     assert_eq!(fetch(&ts), Ok(FetchOutcome::NoUpdate));
     assert_eq!(ts.door.count("update_part"), parts);
@@ -184,7 +184,7 @@ fn bad_update_keeps_current() {
 
     // ⑤ 조각을 받다 끊김 → 오류, 받다 만 파일 없음.
     ts.door
-        .put_update("0.6.2", &gz, ts.signed_update("0.6.2", &gz));
+        .put_update("0.7.1", &gz, ts.signed_update("0.7.1", &gz));
     ts.door.set_op_mode("update_part", FakeMode::NoAnswer);
     assert!(fetch(&ts).is_err());
     assert_eq!(files_in(&staging), 0);
@@ -206,10 +206,10 @@ fn self_test_failure() {
     let ts = server_at(T0, Some(&p));
     let gz = backup_gz(b"not an exe");
     ts.door
-        .put_update("0.6.2", &gz, ts.signed_update("0.6.2", &gz));
+        .put_update("0.7.1", &gz, ts.signed_update("0.7.1", &gz));
     assert_eq!(fetch(&ts), Ok(FetchOutcome::Refused("self_test_failed")));
-    assert!(!p.join("staging").join("0.6.2").exists());
-    assert!(!p.join("staging").join("0.6.2.exe.gz").exists());
+    assert!(!p.join("staging").join("0.7.1").exists());
+    assert!(!p.join("staging").join("0.7.1.exe.gz").exists());
     let u = kv_update(&ts);
     assert_eq!(u["last_result"], json!("self_test_failed"));
     assert_eq!(u["staged_version"], Value::Null);
