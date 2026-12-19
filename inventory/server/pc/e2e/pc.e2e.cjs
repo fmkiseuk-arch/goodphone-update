@@ -3066,6 +3066,127 @@ async function main() {
       await closeChecked(pk.context, pp, '폰클 가져오기');
     }
 
+    step = '20. 판매 ④ 단가표(관리자): 올리기 · 요약 · 지난 판 [이 판 쓰기] · 설정 저장 · 다시 열면 그대로 · conf_conflict_keeps_input';
+    {
+      const pv = await openPage(browser, errors);
+      const pp = pv.page;
+      const ask = pp.locator('dialog[open]');
+      const openData = async () => {
+        await pp.getByRole('link', { name: '자료', exact: true }).click();
+        await pp.locator('#sdPrice .pv-conf').waitFor();
+      };
+      await pp.goto(`${base}/pc`);
+      await pp.getByRole('button', { name: '관리자' }).click();
+      await pp.getByLabel('관리자 비밀번호').fill('735190');
+      await pp.getByRole('button', { name: '로그인' }).click();
+      await pp.locator('nav.side a.on[data-tab="today"]').waitFor();
+      await openData();
+      const sec = pp.locator('#sdPrice');
+      const pmsg = pp.locator('#sdPriceMsg');
+      await sec.getByText('아직 올린 단가표가 없어요', { exact: true }).waitFor();
+      check(await pp.locator('nav.sd-jumps').getByRole('button', { name: '⑯ 단가표' }).isVisible(), '바로가기에 ⑯ 단가표가 없어요');
+      const getJson = p => pp.evaluate(u => fetch(u, { cache: 'no-store' }).then(r => r.json()), p);
+
+      // 올리기(처음): 요약 줄 · 처음 올린 단가표.
+      const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'gp-pv-')), 'price-test.xlsx');
+      await server.command(`price book ${file}`);
+      await pp.locator('#pv-file').setInputFiles(file);
+      await ask.getByText(/지금 단가표로 올릴까요\?/).waitFor();
+      await ask.getByRole('button', { name: '예' }).click();
+      await sec.locator('.pv-result').getByText('처음 올린 단가표예요', { exact: true }).waitFor();
+      const lines = await sec.locator('.pv-result > p').allTextContents();
+      check(/^서울: 기종 \d+줄 · 가격 칸 \d+ · 재고없음 \d+ · 문의 \d+ · 부가 \d+ · 읽지 못한 줄 \d+$/.test(lines[0]),
+        `요약 첫 줄이 달라요(${lines[0]})`);
+      check(lines.some(l => l.startsWith('충청: ')), '충청 요약 줄이 없어요');
+      check(/^단가표 판 1을\(를\) 올렸어요/.test(await pmsg.textContent()), '올린 뒤 알림 글이 달라요');
+      // 흉내 판가표 값(7777)은 화면 어디에도 나오면 안 돼요.
+      check(!(await sec.innerText()).includes('7777'), '판가표 흉내 값이 화면에 보여요');
+
+      // 같은 파일 한 번 더: 견준 줄 · 판 2가 지금 판.
+      await pp.locator('#pv-file').setInputFiles(file);
+      await ask.getByRole('button', { name: '예' }).click();
+      await sec.locator('.pv-result').getByText('지난 판과 견주면: 새 기종 0 · 빠진 기종 0 · 바뀐 가격 칸 0', { exact: true }).waitFor();
+      const tRows = sec.locator('table.pv-tables tbody tr');
+      check((await tRows.count()) === 2, '올린 단가표 목록이 두 줄이 아니에요');
+      check(await sec.locator('tr[data-table="2"]').getByText('지금 판', { exact: true }).isVisible(), '판 2가 지금 판이 아니에요');
+      // 지난 판 [이 판 쓰기].
+      await sec.locator('tr[data-table="1"]').getByRole('button', { name: '이 판 쓰기' }).click();
+      await ask.getByText(/^판 1\(price-test\.xlsx\)을\(를\) 지금 단가표로 쓸까요\?/).waitFor();
+      await ask.getByRole('button', { name: '예' }).click();
+      await sec.locator('tr[data-table="1"]').getByText('지금 판', { exact: true }).waitFor();
+      check((await getJson('/pc/api/price')).table.table_id === 1, '판 1이 지금 판이 되지 않았어요');
+      await shot(pp, 'price-admin-tables');
+
+      // 설정: 매장 지역 충청 · 추가 조건 한 줄 · 공통 조건 한 줄.
+      await sec.getByLabel('창동 단가표 지역').selectOption('충청');
+      await sec.getByRole('button', { name: '추가 조건 줄 더하기' }).click();
+      await sec.getByLabel('추가 조건 1 통신사').selectOption('SK');
+      await sec.getByLabel('추가 조건 1 대리점').selectOption('AB');
+      await sec.getByLabel('추가 조건 1 기종').fill('가상폰 A');
+      await sec.getByLabel('추가 조건 1 유형').selectOption('mnp');
+      await sec.getByLabel('추가 조건 1 요금제').fill('85,000');
+      await sec.getByLabel('추가 조건 1 추가금').fill('15');
+      await sec.getByRole('button', { name: '공통 조건 줄 더하기' }).click();
+      await sec.getByLabel('공통 조건 1 이름').fill('할부');
+      await sec.getByLabel('공통 조건 1 추가금').fill('5');
+      // 이름 없는 공통 조건: 화면에서 먼저 막고 그 칸에 표시해요(서버와 같은 field).
+      await sec.getByRole('button', { name: '공통 조건 줄 더하기' }).click();
+      await sec.getByLabel('공통 조건 2 추가금').fill('-1');
+      await sec.getByRole('button', { name: '설정 저장' }).click();
+      check((await pmsg.textContent()) === '조건 이름을(를) 적어 주세요', `빈 이름 오류 글이 달라요(${await pmsg.textContent()})`);
+      check((await sec.getByLabel('공통 조건 2 이름').getAttribute('aria-invalid')) === 'true', '빈 이름 칸에 표시가 없어요');
+      await sec.getByRole('button', { name: '공통 조건 2 빼기' }).click();
+      await sec.getByRole('button', { name: '설정 저장' }).click();
+      await pmsg.getByText('단가표 설정을 저장했어요', { exact: true }).waitFor();
+      const conf = await getJson('/pc/api/price/conf');
+      const places = (await getJson('/pc/api/places')).places;
+      const chang = places.find(p => p.name === '창동').place_id;
+      check(conf.store_region[String(chang)] === '충청', '창동 지역이 충청으로 저장되지 않았어요');
+      // 서버 답은 칸 이름 차례(가나다)라 칸 이름을 정해 견줘요.
+      const ordered = v => JSON.stringify(v, ['car', 'agency', 'name', 'typ', 'fee', 'add', 'memo']);
+      check(ordered(conf.extra) === ordered([
+        { car: 'SK', agency: 'AB', name: '가상폰 A', typ: 'mnp', fee: 85000, add: 150000, memo: '' }]),
+      `추가 조건 저장 값이 달라요(${JSON.stringify(conf.extra)})`);
+      check(ordered(conf.conds) === ordered([
+        { name: '할부', car: '', agency: '', typ: 'all', add: 50000, memo: '' }]),
+      `공통 조건 저장 값이 달라요(${JSON.stringify(conf.conds)})`);
+
+      // 다시 열면 그대로.
+      await pp.reload();
+      await pp.locator('nav.side').waitFor();
+      await openData();
+      check((await sec.getByLabel('창동 단가표 지역').inputValue()) === '충청', '다시 연 창동 지역이 달라요');
+      check((await sec.getByLabel('추가 조건 1 요금제').inputValue()) === '85,000', '다시 연 요금제가 달라요');
+      check((await sec.getByLabel('추가 조건 1 추가금').inputValue()) === '15', '다시 연 추가금이 달라요');
+      check((await sec.getByLabel('추가 조건 1 대리점').inputValue()) === 'AB', '다시 연 대리점이 달라요');
+      check((await sec.getByLabel('공통 조건 1 추가금').inputValue()) === '5', '다시 연 공통 조건 추가금이 달라요');
+
+      // conf_conflict_keeps_input: 다른 곳(두 번째 탭처럼)에서 먼저 저장하면 409 글, 적던 것은 그대로예요.
+      await sec.getByLabel('추가 조건 1 메모').fill('두 탭 시험');
+      await pp.evaluate(async () => {
+        const c = await fetch('/pc/api/price/conf', { cache: 'no-store' }).then(r => r.json());
+        await fetch('/pc/api/price/conf', {
+          method: 'PUT', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(c),
+        });
+      });
+      await sec.getByRole('button', { name: '설정 저장' }).click();
+      await pmsg.getByText('다른 곳에서 먼저 저장했어요. 다시 불러와 주세요', { exact: true }).waitFor();
+      check((await sec.getByLabel('추가 조건 1 메모').inputValue()) === '두 탭 시험', '409 뒤 적던 메모가 사라졌어요');
+      await sec.getByRole('button', { name: '다시 불러오기' }).click();
+      await pp.waitForFunction(() => {
+        const el = document.querySelector('#sdPrice [aria-label="추가 조건 1 메모"]');
+        return el && el.value === '';
+      });
+      check((await pp.locator('#app .error').count()) === 0, '단가표 마디에 오류 글이 보여요');
+      await pp.setViewportSize({ width: 390, height: 800 });
+      const pvWide = [];
+      const pvJunk = [];
+      await narrowCheck(pp, 'price-admin', pvWide, pvJunk);
+      check(pvWide.length === 0 && pvJunk.length === 0,
+        `390px 단가표 마디: 밀림 ${pvWide.join(', ') || '없음'} · null·undefined·NaN 글 ${pvJunk.join(', ') || '없음'}`);
+      await closeChecked(pv.context, pp, '단가표 관리');
+    }
+
     step = '10. 끼워 넣기·CSP·오류';
     check((await page.evaluate(() => window.__gp_pwned)) === undefined, '나쁜 글이 실행됐어요');
     const csp = await page.evaluate(() => window.__gp_csp.length);

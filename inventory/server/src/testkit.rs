@@ -404,6 +404,12 @@ impl TestServer {
             ("seed", ["sales_demo"]) => self.seed_sales_demo(),
             ("seed", ["slips_demo"]) => self.seed_slips_demo(),
             ("seed", ["forms_demo"]) => self.seed_forms_demo(),
+            // 판매 ④ e2e: 지어낸 단가표 파일(`price::fixture::price_book`)을 그 경로에 써요.
+            ("price", ["book", path]) => {
+                std::fs::write(path, crate::price::fixture::price_book(None))
+                    .map_err(|e| format!("write {e}"))?;
+                done()
+            }
             ("forms", ["bg_drop", n]) => {
                 let n: usize = n.parse().map_err(|_| bad_args())?;
                 self.forms_bg_drop(n)

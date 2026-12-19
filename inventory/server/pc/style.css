@@ -779,3 +779,16 @@ dialog.ep-dlg input[type="checkbox"] { width: auto; }
 @media (max-width: 760px) {
   .fv-main { grid-template-columns: minmax(0, 1fr); }
 }
+/* 판매 ④ [자료] ⑯ 단가표(설계 5-4) */
+.pv-result { margin: 12px 0; padding: 10px 12px; border-left: 3px solid var(--line); }
+.pv-result p { margin: 4px 0; }
+.pv-skip ul { margin: 4px 0 0; padding-left: 20px; }
+.pv-skip li { overflow-wrap: anywhere; }
+.pv-tables-box, .pv-conf { margin-top: 20px; }
+.pv-conf h4 { margin: 16px 0 4px; }
+.pv-conf input.pv-name { width: 12em; }
+.pv-conf input.pv-fee { width: 7em; }
+.pv-conf input.pv-add { width: 5em; }
+.pv-conf input.pv-memo { width: 10em; }
+.pv-conf [aria-invalid="true"] { border-color: var(--bad); outline: 2px solid var(--bad); }
+tr.pv-now td { font-weight: 600; }

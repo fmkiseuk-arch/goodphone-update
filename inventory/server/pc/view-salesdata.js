@@ -1,5 +1,5 @@
 // [자료] 탭(판매 ①, 개통실·관리자): ① 받기 ② 달라진 것, 관리자만 ③ 제로노트 주소 ④~⑫ 관리 값 고치기 ⑬ 파일로 넣기
-// ⑭ 장부 이름표(판매 ②), 개통실·관리자 ⑮ 서식지(판매 ③, view-forms.js).
+// ⑭ 장부 이름표(판매 ②), 개통실·관리자 ⑮ 서식지(판매 ③, view-forms.js), 관리자 ⑯ 단가표(판매 ④, view-price.js).
 // 마디마다 따로 읽고 따로 다시 그려요(한 마디가 실패해도 나머지는 보여요). 서버 글은 모두 글 마디로만 넣어요.
 import { api } from './api.js';
 import { h, clear, askYes } from './dom.js';
@@ -11,6 +11,7 @@ import { gridEditor } from './sales-grid.js';
 import { sales, load } from './sales-data.js';
 import { prepare } from './sales-calc.js';
 import { formsSection } from './view-forms.js';
+import { priceSection } from './view-price.js';
 
 /** 받는 중이면 받기 기록을 다시 보는 간격. */
 const POLL_MS = 3000;
@@ -679,10 +680,13 @@ export async function renderSalesData(root, ctx) {
     });
     const parts = adminSections();
     const names = namesSection();
-    addJumps([source.el, ...parts.els, names.el, forms.el]);
+    const price = priceSection(section);
+    addJumps([source.el, ...parts.els, names.el, forms.el, price.el]);
     root.append(source.el, h('h2', { class: 'sd-title' }, '관리 값 고치기(관리자)'), ...parts.els,
-      h('h2', { class: 'sd-title' }, '판매 장부(관리자)'), names.el, h('h2', { class: 'sd-title' }, '서식지 인쇄'), forms.el);
-    await Promise.all([runs.reload(), changes.reload(), source.reload(), names.reload(), forms.reload(), parts.reload().catch(e => {
+      h('h2', { class: 'sd-title' }, '판매 장부(관리자)'), names.el, h('h2', { class: 'sd-title' }, '서식지 인쇄'), forms.el,
+      h('h2', { class: 'sd-title' }, '단가표(관리자)'), price.el);
+    await Promise.all([runs.reload(), changes.reload(), source.reload(), names.reload(), forms.reload(), price.reload(),
+      parts.reload().catch(e => {
       root.append(h('p', { class: 'error' }, e.message));
     })]);
   } else {
