@@ -1762,6 +1762,56 @@ async function main() {
     await sp.locator('#slip-deal-holder').fill('');
     await sp.locator('#slip-deal-account').fill('');
     await sp.locator('#slip-cust-name').fill('손님시험');
+    // addr_popup_fills: [주소 찾기]는 따로 뜨는 작은 창에서 다음 주소 검색을 열고, 고른 주소가 택배주소 칸에 들어가요
+    // (사장님 기본 검사 ⑥). 시험은 다음 스크립트를 가짜로 바꿔 밖에 나가지 않아요: 처음엔 못 받는 경우, 다음엔 고르는 경우.
+    const DAUM_JS = 'https://t1.kakaocdn.net/mapjsapi/bundle/postcode/prod/postcode.v2.js';
+    const FAKE_DAUM = "window.daum = { Postcode: function (o) { this.embed = function (el) { var b = document.createElement('button');"
+      + " b.type = 'button'; b.textContent = '가짜 주소 고르기'; b.addEventListener('click', function () { o.oncomplete({ zonecode: '01234',"
+      + " userSelectedType: 'R', roadAddress: '가상시 가상구 가상로 12', jibunAddress: '가상시 가상구 가상동 34', bname: '가상동',"
+      + " buildingName: '가상아파트', apartment: 'Y' }); }); el.appendChild(b); }; } };";
+    let daumUp = false;
+    await staff.context.route(DAUM_JS, r => (daumUp ? r.fulfill({ contentType: 'text/javascript', body: FAKE_DAUM }) : r.abort()));
+    const addrFind = slip.getByRole('button', { name: '주소 찾기', exact: true });
+    const [ap1] = await Promise.all([staff.context.waitForEvent('page'), addrFind.click()]);
+    await ap1.locator('#addrFail', { hasText: '직접 적어 주세요' }).waitFor();
+    check(await ap1.locator('#addrWrap').isHidden(), '다음 스크립트를 못 받았는데 검색 칸이 보여요');
+    await ap1.close();
+    daumUp = true;
+    const [ap2] = await Promise.all([staff.context.waitForEvent('page'), addrFind.click()]);
+    const fakePick = ap2.getByRole('button', { name: '가짜 주소 고르기' });
+    await fakePick.waitFor();
+    check(await ap2.evaluate(() => window.opener === null), '주소 창이 연 화면(손님 정보)에 닿아요');
+    check((await ap2.evaluate(() => window.__gp_csp.length)) === 0, '주소 창에서 CSP 위반이 났어요');
+    check(await ap2.evaluate(async () => {
+      try { await fetch('/pc/api/me'); return false; } catch { return true; }
+    }), '주소 창이 서버를 부를 수 있어요(connect-src)');
+    // 주소 창(남의 스크립트)이 화면 파일을 새 창으로 열어도 그 창에 손대지 못해요(화면 쪽 COOP).
+    const [cut, reach] = await Promise.all([
+      staff.context.waitForEvent('page'),
+      ap2.evaluate(async () => {
+        const w = window.open('/pc/', 'gp_probe');
+        if (!w) return 'blocked';
+        await new Promise(r => setTimeout(r, 600));
+        try { return typeof w.document.body; } catch { return 'cut'; }
+      }),
+    ]);
+    check(reach === 'cut' || reach === 'undefined', `주소 창이 새로 연 화면 창에 손댈 수 있어요: ${reach}`);
+    await cut.close();
+    // 다른 탭·다른 창이 보낸 값(표가 다름)은 칸에 넣지 않아요.
+    await sp.evaluate(() => {
+      const b = new BroadcastChannel('gp-addr');
+      b.postMessage({ n: '0'.repeat(32), zone: '99999', type: 'R', road: '남의 주소' });
+      b.close();
+    });
+    await fakePick.click();
+    await slip.locator('#slip-addr-note', { hasText: '상세주소(동·호수)를 이어서 적어 주세요' }).waitFor();
+    const addrNow = await sp.locator('#slip-cust-addr').inputValue();
+    check(addrNow === '[01234] 가상시 가상구 가상로 12 (가상동, 가상아파트)', `주소 찾기로 넣은 택배주소: ${addrNow}`);
+    check(await sp.evaluate(() => document.activeElement && document.activeElement.id === 'slip-cust-addr'), '주소를 넣은 뒤 택배주소 칸에 초점이 없어요');
+    for (let i = 0; i < 40 && !ap2.isClosed(); i++) await sp.waitForTimeout(50);
+    check(ap2.isClosed(), '주소를 고른 뒤 주소 창이 닫히지 않았어요');
+    await staff.context.unroute(DAUM_JS);
+    await sp.locator('#slip-cust-addr').fill('');
     await sp.locator('#slip-cust-phone').fill('01012345678');
     await sp.locator('#slip-cust-rrn').fill('900101-1000000');
     await sp.locator('#slip-deal-agency').selectOption('AB');

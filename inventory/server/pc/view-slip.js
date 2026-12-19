@@ -84,6 +84,9 @@ export function slipClear(what) {
   SL.serialNote = '';
   SL.unsure = false;
   if (what === 'all') {
+    // 손님을 비우면 열어 둔 주소 창 값도 받지 않아요(늦게 온 주소가 다음 손님 칸에 들어가지 않게).
+    if (addrBc) addrBc.close();
+    addrBc = null;
     SL.cust = blankCust();
     SL.as = { place_id: '', seller: '' };
     SL.open = false;
@@ -392,7 +395,14 @@ function field(f, sale) {
     });
     input.addEventListener('blur', () => { tNote.hidden = true; });
   }
-  wrap.append(input);
+  if (f.id === 'cust.addr') {
+    // 사장님 기본 검사 ⑥: [주소 찾기]가 다음 주소 검색을 따로 뜨는 작은 창으로 열어요(화면이 밀리지 않게).
+    const aNote = h('p', { class: 'note slip-addr-note', id: 'slip-addr-note', role: 'status' });
+    aNote.hidden = true;
+    wrap.append(h('div', { class: 'slip-addr-row' }, input, btn('주소 찾기', null, () => addrOpen(id), { id: 'slip-addr-find' })), aNote);
+  } else {
+    wrap.append(input);
+  }
   if (tNote) wrap.append(tNote);
   const chips = key === 'route' ? (SL.lists && SL.lists.routes) || [] : key === 'usim' ? F.USIM_KINDS : [];
   if (chips.length) {
@@ -409,6 +419,52 @@ function field(f, sale) {
     wrap.append(cur.serialNote);
   }
   return wrap;
+}
+
+/** 지금 기다리는 주소 창 방송(한 번에 하나). */
+let addrBc = null;
+
+function addrSay(text, err) {
+  const n = document.getElementById('slip-addr-note');
+  if (!n) return;
+  n.textContent = text;
+  n.className = err ? 'note err slip-addr-note' : 'note slip-addr-note';
+  n.hidden = !text;
+}
+
+/**
+ * 택배주소 찾기 창을 열어요. 창(/pc/addr.html)은 다음 스크립트를 받는 남의 코드라 이 화면과 갈라 두고(opener 끊기 ·
+ * COOP), 고른 주소만 같은 출처 방송으로 받아요. 이 창의 표가 맞는 값만 칸에 넣어요(다른 탭에서 연 창은 무시).
+ */
+function addrOpen(inputId) {
+  if (addrBc) addrBc.close();
+  const nonce = F.addrNonce();
+  const bc = new BroadcastChannel('gp-addr');
+  addrBc = bc;
+  bc.onmessage = e => {
+    const text = F.addrPick(e.data, nonce);
+    if (!text) return;
+    bc.close();
+    if (addrBc === bc) addrBc = null;
+    SL.cust.addr = text;
+    touched();
+    const el = document.getElementById(inputId);
+    if (el) {
+      el.value = text;
+      el.focus();
+      try { el.setSelectionRange(text.length, text.length); } catch { /* 고를 수 없는 칸 */ }
+    }
+    addrSay('상세주소(동·호수)를 이어서 적어 주세요');
+  };
+  const w = window.open(`/pc/addr.html#${nonce}`, 'gp_addr', 'popup,width=520,height=700');
+  if (!w) {
+    bc.close();
+    addrBc = null;
+    addrSay('팝업이 막혔어요. 주소창 오른쪽에서 팝업을 허용하거나 칸에 직접 적어 주세요', true);
+    return;
+  }
+  try { w.opener = null; } catch { /* 이미 다른 묶음 */ }
+  addrSay('');
 }
 
 function agencies(sale) {

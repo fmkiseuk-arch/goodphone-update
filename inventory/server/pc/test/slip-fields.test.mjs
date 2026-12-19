@@ -270,3 +270,34 @@ test('name_ok_account_ok: 서버 name_ok·account_ok와 같은 규칙', () => {
   for (const ok of ['123-45', '12 34', ' 1 ']) assert.ok(F.accountOk(ok), ok);
   for (const bad of ['', '---', '12a', '12.3', '일이삼']) assert.ok(!F.accountOk(bad), bad);
 });
+
+// 사장님 기본 검사 ⑥: 택배주소는 다음 주소 검색 창(/pc/addr.html)에서 고른 값을 한 줄로 받아요. 지어낸 주소만 써요.
+test('addr_text: 우편번호 + 도로명(동·아파트 이름) 한 줄, 지번을 고르면 지번', () => {
+  const R = { zone: '01234', type: 'R', road: '가상시 가상구 가상로 12', jibun: '가상시 가상구 가상동 34', bname: '가상동', building: '가상아파트', apt: 'Y' };
+  assert.equal(F.addrText(R), '[01234] 가상시 가상구 가상로 12 (가상동, 가상아파트)');
+  assert.equal(F.addrText({ ...R, apt: 'N' }), '[01234] 가상시 가상구 가상로 12 (가상동)', '아파트가 아니면 건물 이름은 빼요(다음 예시와 같음)');
+  assert.equal(F.addrText({ ...R, bname: '가상리', apt: 'N' }), '[01234] 가상시 가상구 가상로 12', '동·로·가로 끝나지 않는 이름은 빼요');
+  assert.equal(F.addrText({ ...R, type: 'J' }), '[01234] 가상시 가상구 가상동 34', '지번을 고르면 지번, 덧붙임 없음');
+  assert.equal(F.addrText({ ...R, zone: '12' }), '가상시 가상구 가상로 12 (가상동, 가상아파트)', '우편번호 꼴이 아니면 빼요');
+  assert.equal(F.addrText({ ...R, road: '' }), '[01234] 가상시 가상구 가상동 34', '도로명이 없으면 지번');
+  assert.equal(F.addrText({ ...R, road: '', jibun: '' }), '', '주소가 없으면 빈 글');
+  assert.equal(F.addrText({ ...R, road: '가상로\n12\t\u0007끝', bname: '', building: '' }), '[01234] 가상로 12 끝', '줄바꿈·조절 글자는 빈칸 하나로');
+  assert.equal(F.addrText(null), '');
+  assert.equal(F.addrText('가상로'), '');
+  const long = F.addrText({ ...R, road: '가'.repeat(400), building: '나'.repeat(400) });
+  assert.ok([...long].length <= 190, `칸 상한(200) 안에 상세주소 자리를 남겨요: ${[...long].length}`);
+});
+
+test('addr_pick: 내가 연 창의 표(16자 이상 16진수)가 맞을 때만 받아요', () => {
+  const n = 'a1b2c3d4e5f6a7b8';
+  const d = { n, zone: '01234', type: 'R', road: '가상시 가상로 1', bname: '', building: '', apt: 'N' };
+  assert.equal(F.addrPick(d, n), '[01234] 가상시 가상로 1');
+  assert.equal(F.addrPick({ ...d, n: 'x' + n.slice(1) }, n), '', '표가 다르면(다른 창·다른 탭) 무시');
+  assert.equal(F.addrPick(d, ''), '', '연 창이 없으면 무시');
+  assert.equal(F.addrPick({ ...d, n: 'short' }, 'short'), '', '짧은 표는 받지 않아요');
+  assert.equal(F.addrPick(null, n), '');
+  assert.equal(F.addrPick([d], n), '');
+  assert.equal(F.addrPick({ ...d, n: 12 }, n), '');
+  assert.ok(/^[0-9a-f]{32}$/.test(F.addrNonce()), '새 표는 32자 16진수');
+  assert.notEqual(F.addrNonce(), F.addrNonce());
+});

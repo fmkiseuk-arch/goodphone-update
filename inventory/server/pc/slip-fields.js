@@ -77,6 +77,43 @@ export function typeFilter(fid, s) {
 /** 글자를 뺐을 때 칸 아래에 잠깐 보이는 글. */
 export const TYPE_NOTE = { name: '숫자는 쓸 수 없어요(한글·영문만)', account: '계좌는 숫자와 -만 써요' };
 
+/**
+ * 다음 주소 검색 창(/pc/addr.html)이 돌려준 값으로 택배주소 한 줄을 만들어요(사장님 기본 검사 ⑥).
+ * 도로명을 고르면 다음 예시처럼 동(…동·로·가)과 아파트 이름을 괄호에 덧붙이고, 지번을 고르면 지번만 써요.
+ * 줄바꿈·조절 글자는 빈칸 하나로 바꾸고, 칸 상한(200) 안에 상세주소 자리를 남겨요. 주소가 없으면 빈 글.
+ */
+export function addrText(d) {
+  if (!d || typeof d !== 'object' || Array.isArray(d)) return '';
+  const s = (v, max) => [...String(typeof v === 'string' ? v : '').replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/\s+/g, ' ').trim()]
+    .slice(0, max).join('').trim();
+  const jibun = d.type === 'J';
+  const base = jibun ? s(d.jibun, 120) || s(d.road, 120) : s(d.road, 120) || s(d.jibun, 120);
+  if (!base) return '';
+  const ex = [];
+  if (!jibun && s(d.road, 120)) {
+    const b = s(d.bname, 20);
+    if (b && /[동로가]$/.test(b)) ex.push(b);
+    const bd = s(d.building, 30);
+    if (bd && d.apt === 'Y') ex.push(bd);
+  }
+  const zone = typeof d.zone === 'string' && /^\d{5}$/.test(d.zone) ? `[${d.zone}] ` : '';
+  return `${zone}${base}${ex.length ? ` (${ex.join(', ')})` : ''}`;
+}
+
+/** 내가 연 주소 창의 표(addrNonce)가 맞을 때만 주소 한 줄, 아니면 빈 글(다른 탭·다른 창 값은 무시). */
+export function addrPick(d, nonce) {
+  if (!d || typeof d !== 'object' || Array.isArray(d)) return '';
+  if (typeof nonce !== 'string' || !/^[0-9a-f]{16,64}$/.test(nonce) || d.n !== nonce) return '';
+  return addrText(d);
+}
+
+/** 주소 창 하나에 붙이는 새 표(32자 16진수). */
+export function addrNonce() {
+  const b = new Uint8Array(16);
+  globalThis.crypto.getRandomValues(b);
+  return Array.from(b, x => x.toString(16).padStart(2, '0')).join('');
+}
+
 /** 이름 규칙을 쓰는 칸 → 틀렸을 때 글. */
 export const NAME_RULE = {
   'cust.name': '고객명은 한글·영문으로만 적어 주세요',
