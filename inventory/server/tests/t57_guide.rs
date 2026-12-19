@@ -610,6 +610,72 @@ fn sales2_guide_safe_and_ordered() {
     }
     assert!(!text.contains("gpinv1."), "연결 정보 한 줄 꼴");
     assert!(!has_hex64(&text));
+    // 전체 점검 DOCS-2: 폰 앱으로 낸 접수는 서식지를 다시 인쇄할 수 없다는 것을 판매사 절의 폰 앱 차례에서 먼저 말해요.
+    let seller = &text[text.find("## 2. 판매사").unwrap()..text.find("## 3. 개통실").unwrap()];
+    let app_note = seller.find("폰 앱으로 낸 접수").expect("판매사 절에 '폰 앱으로 낸 접수'");
+    assert!(app_note < seller.find("### PC").unwrap(), "PC 절보다 앞(폰 앱 절)에 있어야 해요");
+    assert!(seller[..app_note].contains("[판매 ③ 안내](판매3-안내.md)"));
+    // 전체 점검 SLIP-4: [접수] 목록이 500줄에서 잘리면 화면이 알려 주는 글을 개통실 절에서 말해요(화면 글과 같아요).
+    let office = &text[text.find("## 3. 개통실").unwrap()..text.find("## 4. 관리자").unwrap()];
+    let more = "500줄까지만 보여요. 매장을 고르거나 기간을 줄여 주세요";
+    assert!(office.contains(more), "{more}");
+    assert!(
+        read(concat!(env!("CARGO_MANIFEST_DIR"), "/pc/logic.js")).contains(more),
+        "화면 글과 달라요"
+    );
+    // 전체 점검 DOCS-5: '상담에서 상품을 먼저 골라 주세요'는 다시 [접수]를 누를 때(확인 한 장을 만들 때) 나와요. 첫 [접수]는
+    // 칸을 펼칠 뿐이라, 안내도 5번 차례에서 말해요.
+    let no_sale = "상담에서 상품을 먼저 골라 주세요";
+    let said = text.find(no_sale).expect(no_sale);
+    let step5 = text.find("5. 다시 **[접수]**").expect("5번 차례");
+    assert!(said > step5, "상품을 먼저 고르라는 글은 5번 차례에서 말해요");
+    assert!(pc_has(no_sale), "화면 글과 달라요");
+    assert!(seller.contains("손님 칸은 상담하면서 미리 적어도 돼요"));
+    // 전체 점검 DOCS-6: 법인도 법정대리인(대표) 칸 넷을 모두 채워야 하고 주민번호 칸이 법인번호로 바뀌어요(화면의 검사와 같은 규칙).
+    assert!(text.contains("법인번호") && text.contains("미성년자나 법인"), "법인 접수 안내");
+    assert!(pc_has("법정대리인(대표) 정보를 모두 적어 주세요"));
+    // 전체 점검 UX-11 · SLIP-11: 접수 뒤 단추는 '같은 손님으로 …'(다음 상담마다 하나)이고, PC에는 [새 손님 접수]가 있어요.
+    assert!(!text.contains("같은 손님으로 다음 상품"));
+    assert!(text.contains("**[새 손님 접수]**") && pc_has("'새 손님 접수'"));
+    // 전체 점검 3차(AUTH-6 · SLIP-5 · SLIP-8 · UX-3): 뒤에 생긴 막는 글 둘 · 경고 글 넷 · 물음 · 알림 줄도 서버 · 화면 글
+    // 그대로 말해요(무슨 뜻이고 무엇을 하면 되는지).
+    let table = section(&text, "## 5. 이럴 땐");
+    for (file, said) in [
+        ("slip/create.rs", "오늘 접수를 너무 많이 보냈어요. 개통실에 알려 주세요"),
+        ("slip/store.rs", "오늘 접수번호를 다 썼어요. 관리자에게 알려 주세요"),
+    ] {
+        assert!(table.contains(said), "이럴 땐 표에: {said}");
+        assert!(code_has(file, said), "서버 글과 달라요: {said}");
+    }
+    assert!(table.contains("하루 100건"), "하루 한도");
+    assert!(code_has("limits.rs", "SLIP_DAY_MAX_PER_PERSON: i64 = 100"));
+    for warn in [
+        "재고에 없는 번호예요",
+        "다른 매장(",
+        "이미 나간 번호예요(",
+        "주민번호로는 미성년자인데 구분이 개인이에요",
+    ] {
+        assert!(office.contains(warn), "개통실 절에 경고 글: {warn}");
+        assert!(code_has("slip/create.rs", warn), "서버 글과 달라요: {warn}");
+    }
+    for said in [
+        "주민번호로 보면 미성년자예요. 구분을 미성년자로 바꾸고 법정대리인을 적어야 해요",
+        "적어 둔 손님·접수 정보를 모두 지우고 새 상담을 할까요?",
+        "적어 둔 접수 정보를 지우고 이어서 상담할까요? 손님 정보는 그대로 둬요.",
+        "30분 동안 입력이 없어서 적어 둔 손님·접수 정보를 지웠어요. 다시 적어 주세요.",
+    ] {
+        assert!(seller.contains(said), "판매사 절에: {said}");
+        assert!(pc_has(said), "화면 글과 달라요: {said}");
+    }
+    assert!(seller.contains("**[구분 바꾸기]**") && seller.contains("**[그대로 접수]**"));
+    assert!(pc_has("'구분 바꾸기'") && pc_has("'그대로 접수'"));
+    // 유심만 접수의 인쇄 물음(서식지 · 견적서·안내장 · 다시 인쇄가 같은 글로 물어요).
+    assert!(seller.contains(
+        "유심만 접수예요. 서식지에 상담에서 고른 단말·할부 금액이 찍혀요. 그래도 인쇄할까요?"
+    ));
+    assert!(pc_has(
+        "유심만 접수예요. ${doc}에 상담에서 고른 단말·할부 금액이 찍혀요. 그래도 인쇄할까요?"
+    ));
 }
 
 /// 판매 ③ 서식지 안내(계획 B Task 9): 절 차례(바뀌는 것 → 처음 한 번 → 인쇄 → 다시 인쇄 → 어긋나면 → 이럴 땐), 꼭 있는 글,
@@ -641,9 +707,32 @@ fn sales3_guide_safe_and_ordered() {
         "안내장 문구 파일 넣기",
         "이 장들 시험 인쇄",
         "안내장 문구가 아직 없어요",
+        "폰 앱으로 낸 접수",
+        "(PC에서 낸 접수만이에요)",
     ] {
         assert!(text.contains(need), "{need}");
     }
+    // 전체 점검 DOCS-2: 다시 인쇄할 값이 없는 접수가 무엇인지 틀리게 말하던 글은 없어야 해요.
+    assert!(!text.contains("서식지 인쇄 전에 한 접수는"));
+    // 전체 점검 DOCS-4: PC 목록은 줄이 아니라 접수번호를 눌러야 상세가 열려요. 다시 인쇄는 PC에서만 돼요.
+    let s4 = section(&text, "## 4. 접수 뒤 다시 인쇄");
+    assert!(!s4.contains("그 줄을 눌러"), "PC에서는 줄을 눌러도 열리지 않아요");
+    assert!(s4.matches("접수번호를 눌러").count() >= 2, "판매사 · 개통실 두 줄 모두");
+    assert!(s4.contains("PC **[내 접수]**") && s4.contains("PC **[접수]**"));
+    assert!(pc_has("줄의 접수번호를 누르면"), "화면 안내 글과 같은 말");
+    // PC [내 접수] 안내 글도 [접수]처럼 접수번호를 누르라고 말해요.
+    assert!(
+        pc_has("내가 낸 접수예요. ${KAKAO_NOTE} 줄의 접수번호를 누르면 처음 입력한 기록을 봐요."),
+        "[내 접수] 안내 글"
+    );
+    // 전체 점검 3차(UX-9 · SLIP-1): 연결이 느려 인쇄 값을 못 붙인 접수도 다시 인쇄가 안 된다고 말하고(확인 한 장의 줄 그대로),
+    // 유심만 접수는 다시 인쇄하기 전에 묻는다고 말해요.
+    assert!(s4.contains("연결이 느려 인쇄 값을 붙이지 못한 접수"));
+    let lost = "인쇄 값을 붙이지 못해 빼고 보내요. 이 접수는 서식지 다시 인쇄가 안 돼요";
+    assert!(s4.contains(lost) && pc_has(lost), "{lost}");
+    assert!(s4.contains(
+        "유심만 접수예요. 서식지에 상담에서 고른 단말·할부 금액이 찍혀요. 그래도 인쇄할까요?"
+    ));
     for bad in ["cargo", "터미널", "명령 프롬프트", "update_key"] {
         assert!(!text.contains(bad), "{bad}");
     }

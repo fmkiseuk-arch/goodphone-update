@@ -15,6 +15,16 @@ const TICK_MS = 60_000;
 const OFFLINE = '서버에 연결된 뒤 접수할 수 있어요';
 const NO_SALE = '상담에서 상품을 먼저 골라 주세요';
 const NO_ANSWER = '서버의 답을 받지 못했어요. [다시 보내기]를 눌러 주세요';
+/** 접수 답을 이만큼 기다려도 안 오면 그만 기다리고 [다시 보내기]를 보여요(같은 req라 두 번 접수되지 않아요, 전체 점검 SLIP-3). */
+const SEND_MS = 30_000;
+const SENDING = '보내는 중이에요…';
+const CHECKING = '확인하는 중이에요…';
+/** [접수]에 붙일 인쇄 값은 이만큼만 기다려요. 넘으면 인쇄 값 없이 가요(멈춘 연결에서 [접수]가 끝없이 잠기지 않게, 전체 점검 UX-9). */
+const FORM_WAIT_MS = 8_000;
+/** 개통실 · 관리자: 매장 · 판매자를 고르기 전에는 [접수]가 잠겨 있어요. 그 까닭을 단추 아래에 알려요(전체 점검 SLIP-12). */
+const AS_NEED = '위에서 매장과 판매자를 먼저 골라 주세요';
+/** 30분 지운 뒤의 알림 줄은 적어도 이만큼 보인 뒤의 입력부터 치워요(치던 중에 지워졌을 때 한 글자 만에 사라지지 않게). */
+const IDLE_NOTE_MS = 5_000;
 /** 답을 못 받은 뒤 값을 고치면 새 접수가 되므로, 앞 접수가 들어갔는지 먼저 보라고 남겨 두는 줄(전체 점검 S2D-3). */
 const UNSURE = '앞에서 보낸 접수가 들어갔을 수 있어요. 값을 고쳐 다시 보내기 전에 [내 접수]에서 먼저 확인해 주세요';
 const LOCK_NOTE = '접수하면 고칠 수 없어요. 고칠 것은 개통실에 카톡으로 알려 주세요.';
@@ -24,6 +34,8 @@ const MONEY = ['cash_in', 'transfer', 'extra_in'];
 const FORM_NO_QUOTE = '단말과 요금제를 먼저 골라 주세요';
 const FORM_ETC = '기타는 서식지가 없어요';
 const FORM_SUM = ['서식지', '인쇄 값 함께 보냄'];
+/** 인쇄 값을 붙이려다 못 붙였을 때 확인 한 장에 보이는 줄(말없이 빼지 않게, 전체 점검 UX-9). */
+const FORM_LOST = ['서식지', '인쇄 값을 붙이지 못해 빼고 보내요. 이 접수는 서식지 다시 인쇄가 안 돼요'];
 
 const blankCust = () => ({
   kind: '개인', name: '', phone: '', rrn: '', agent: '', agent_rel: '', agent_phone: '', agent_rrn: '', addr: '',
@@ -41,6 +53,11 @@ const SL = {
   open: false, loading: false, cust: blankCust(), deal: blankDeal(), as: { place_id: '', seller: '' },
   req: null, body: null, stage: 'edit', busy: false, err: '', sent: null, serialNote: '',
   lists: null, listsErr: '', lastInput: 0, gen: 0, unsure: false, psum: null,
+  // errAt: 문제 글을 칸 아래에도 보일 칸 id(없으면 ''). idleNote: 30분 지우기 알림 줄을 보인 때(ms, 없으면 0).
+  // agencyAuto: 대리점이 하나뿐이라 화면이 저절로 고른 값(사람이 고르면 ''. 적어 둔 것으로 세지 않아요, 전체 점검 UX-8).
+  // agencyOff: 사람이 일부러 [고르기]로 되돌린 하나뿐인 대리점(다시 저절로 고르지 않아요).
+  // formLost: [접수] 때 인쇄 값을 붙이려다 못 붙였어요(답이 늦음 · 못 받음 · 너무 큼. 확인 한 장에 한 줄로 알려요).
+  errAt: '', idleNote: 0, agencyAuto: '', agencyOff: '', formLost: false,
 };
 /**
  * 인쇄 기억(판매 ③ 설계 5-6): 지문 fp · 첫 인쇄 날 · 마지막에 고른 서식·연령·매장·찍기. 이 메모리에만 있고
@@ -79,16 +96,21 @@ export function slipClear(what) {
   SL.gen += 1;
   PR = blankPR();
   SL.deal = blankDeal();
+  SL.agencyAuto = '';
+  SL.agencyOff = '';
   SL.req = null;
   SL.body = null;
   SL.stage = 'edit';
   SL.busy = false;
   SL.err = '';
+  SL.errAt = '';
+  SL.idleNote = 0;
   SL.sent = null;
   SL.serialNote = '';
   SL.unsure = false;
   SL.psum = null;
   SL.priceDrop = false;
+  SL.formLost = false;
   if (what === 'all') {
     // 손님을 비우면 열어 둔 주소 창 값도 받지 않아요(늦게 온 주소가 다음 손님 칸에 들어가지 않게).
     if (addrBc) addrBc.close();
@@ -122,7 +144,34 @@ export function slipBusy() {
   return SL.busy;
 }
 
-/** [같은 손님으로 다음 상품]: 접수 정보만 비우고 손님 칸은 둔 채 펼쳐요. */
+/**
+ * 접수 칸에 적어 둔 것이 있는지(손님까지). [로그아웃]과 새로 고침 · 창 닫기가 말없이 지우지 않게 화면 틀이 물어봐요
+ * (전체 점검 UX-12). 저절로 하는 로그아웃(입력 없음 · 다른 탭)은 묻지 않고 그대로 지워요.
+ */
+export function slipDirty() {
+  return F.dirty(SL, 'all');
+}
+
+/** 지우기 전 물음이 떠 있는 중(두 번 눌러도 한 번만 물어요). */
+let leaving = false;
+/**
+ * [새 상담]('all')·[이어서 …]('deal')가 접수 칸을 지워도 되는지: 적어 둔 것이 없으면 바로 true, 있으면 한 번 물어요
+ * (말없이 지우지 않게, 전체 점검 UX-1). 접수가 끝난 뒤·빈 칸은 묻지 않아요. 30분 지우기·로그아웃은 이 물음을 거치지 않아요.
+ */
+export async function slipLeaveOk(what) {
+  if (leaving) return false;
+  // 30분이 지났으면 먼저 지워요(지운 뒤엔 물을 것이 없어요).
+  idleTick();
+  if (!F.dirty(SL, what)) return true;
+  leaving = true;
+  try {
+    return await askYes(F.leaveAsk(SL, what));
+  } finally {
+    leaving = false;
+  }
+}
+
+/** [같은 손님으로 …]: 접수 정보만 비우고 손님 칸은 둔 채 펼쳐요. */
 export function slipNext() {
   slipClear('deal');
   SL.open = true;
@@ -169,11 +218,13 @@ function toEdit() {
   SL.req = null;
   SL.psum = null;
   SL.priceDrop = false;
+  SL.formLost = false;
+  SL.errAt = '';
 }
 
-/** 단가표 칸의 지금 값(모바일 견적만): {req, q} · {why} · null. */
+/** 단가표 칸의 지금 값(모바일 견적만, 유심만 접수는 빼요): {req, q} · {why} · null. */
 function priceOf(sale) {
-  return sale && sale.sk === '모바일' && cur && cur.hooks.price ? cur.hooks.price() : null;
+  return F.priceWanted(sale, SL.deal) && cur && cur.hooks.price ? cur.hooks.price() : null;
 }
 
 /** 공시지원금을 손으로 고친 접수면 {auto, now}, 아니면 null(전체 점검 CONSULT-15 · CALC-5: 알리기만 해요, 접수는 막지 않아요). */
@@ -195,9 +246,12 @@ function idleTick() {
   if (SL.busy || !SL.lastInput || Date.now() - SL.lastInput < IDLE_MS) return false;
   // 손님·접수 정보만 지우고, 펼침과 받아 둔 목록은 그대로 둬요(목록은 뒤에서 다시 받아요).
   const { open, lists } = SL;
+  // 적어 둔 것을 지웠으면 그 자리에 까닭을 한 줄 남겨요(값이 말없이 사라지지 않게, 전체 점검 UX-3 · SLIP-7).
+  const had = F.dirty(SL, 'all');
   slipClear('all');
   SL.open = open;
   SL.lists = lists;
+  SL.idleNote = had ? Date.now() : 0;
   render();
   if (lists) refreshLists().then(() => { if (cur && cur.el.isConnected) render(); });
   return true;
@@ -207,6 +261,10 @@ function idleTick() {
 function touched() {
   if (idleTick()) return;
   SL.lastInput = Date.now();
+  if (SL.idleNote && SL.lastInput - SL.idleNote >= IDLE_NOTE_MS) {
+    SL.idleNote = 0;
+    if (cur) for (const n of cur.el.querySelectorAll('.slip-idle')) n.remove();
+  }
   SL.req = null;
   if (SL.stage !== 'edit' || SL.err) {
     toEdit();
@@ -268,6 +326,7 @@ function draw() {
   cur.serialNote = null;
   const el = clear(cur.el);
   el.append(h('h2', { class: 'slip-h' }, '판매 접수'));
+  if (SL.idleNote) el.append(h('p', { class: 'notice slip-idle', role: 'status' }, F.IDLE_NOTE));
   if (!SL.open) {
     const pr = printBtn();
     el.append(h('div', { class: 'slip-closed' },
@@ -421,7 +480,9 @@ function field(f, sale) {
     }
     return wrap;
   }
-  wrap.append(h('label', { for: id }, label));
+  // 꼭 채울 칸은 이름 옆에 '필수'를 붙여요([접수]는 빠진 칸을 한 번에 하나씩만 알려 줘요, 전체 점검 SLIP-12).
+  const need = F.mustFill(f.id, SL.deal);
+  wrap.append(h('label', { for: id }, label, need ? h('span', { class: 'slip-req' }, '필수') : null));
   const choices = f.id === 'cust.kind' ? F.CUST_KINDS
     : f.id === 'deal.prev_car' ? F.PREV_CARS
       : f.id === 'deal.agency' ? agencies(sale) : null;
@@ -430,16 +491,30 @@ function field(f, sale) {
     // 목록에 없는 값(통신사를 바꿈)은 비워요. 대리점은 목록을 받고 견적이 있을 때만 봐요(상담이 처음 그려지기
     // 전에는 견적이 없어서, [상담]에 돌아올 때마다 고른 대리점이 지워지지 않게).
     if (obj[key] && !choices.includes(obj[key]) && (f.id !== 'deal.agency' || (SL.lists && sale))) obj[key] = '';
+    if (f.id === 'deal.agency') {
+      // 이 통신사의 대리점이 하나뿐이면 저절로 골라요(접수마다 다시 고르지 않게, 전체 점검 UX-8). 사람이 손댄 것이 아니라서
+      // touched()는 부르지 않아요(30분 지우기 시계 · 요청 번호는 그대로). 단가표 칸에는 render()가 알려요.
+      const auto = SL.lists && sale ? F.autoAgency(choices, obj[key], SL.agencyOff) : '';
+      if (auto) {
+        obj[key] = auto;
+        SL.agencyAuto = auto;
+      }
+    }
     const sel = h('select', { id, name: id }, opts.map(([v, t]) => h('option', { value: v, selected: v === obj[key] }, t)));
+    if (need) sel.setAttribute('aria-required', 'true');
     sel.addEventListener('change', () => {
       obj[key] = sel.value;
+      if (f.id === 'deal.agency') {
+        SL.agencyAuto = '';
+        SL.agencyOff = sel.value ? '' : F.autoAgency(choices, '');
+      }
       touched();
       if (f.id === 'cust.kind') redraw();
       if (f.id === 'deal.agency') agencyChanged();
     });
     wrap.append(sel);
     if (f.id === 'deal.agency' && !choices.length) {
-      wrap.append(h('p', { class: 'note' }, sale ? '이 통신사의 대리점 목록이 없어요. 관리자에게 알려 주세요' : '상담에서 통신사를 고르면 나와요'));
+      wrap.append(h('p', { class: 'note slip-agency-note' }, F.agencyEmptyNote(!!SL.lists, !!sale)));
     }
     return wrap;
   }
@@ -450,14 +525,16 @@ function field(f, sale) {
   if (f.kind === 'area') attrs.rows = 2;
   const input = h(f.kind === 'area' ? 'textarea' : 'input', attrs);
   input.value = obj[key] == null ? '' : String(obj[key]);
+  if (need) input.setAttribute('aria-required', 'true');
   if (key === 'serial') input.disabled = !!(SL.deal.serial_later || SL.deal.usim_only);
   // 이름 칸(고객명·대리인·관계·은행·예금주)은 숫자를, 계좌는 숫자·하이픈 말고를 칠 때 바로 빼요(한글 조합 중엔 기다려요).
+  // 법인이면 고객명 · 예금주의 숫자는 빼지 않아요(등록된 법인 이름에는 숫자가 들어갈 수 있어요, 전체 점검 SLIP-10).
   const tk = F.typeKind(f.id);
   const tNote = tk ? h('p', { class: 'note slip-type-note', role: 'status' }) : null;
   if (tNote) tNote.hidden = true;
   const filterNow = () => {
     const v = input.value;
-    const t = F.typeFilter(f.id, v);
+    const t = F.typeFilter(f.id, v, SL.cust.kind === '법인');
     if (t === v) return;
     const at = Math.max(0, (input.selectionStart == null ? v.length : input.selectionStart) - (v.length - t.length));
     input.value = t;
@@ -547,6 +624,8 @@ function addrOpen(inputId) {
     return;
   }
   try { w.opener = null; } catch { /* 이미 다른 묶음 */ }
+  // 닫지 않고 또 누르면 같은 창이 새 표만 받아요: 뒤에 가려져 있어도 앞으로 올려요(전체 점검 SLIP-2).
+  try { w.focus(); } catch { /* 올릴 수 없는 창 */ }
   addrSay('');
 }
 
@@ -580,16 +659,35 @@ function renderAct() {
   if (!cur || !cur.act) return;
   const box = clear(cur.act);
   if (SL.stage === 'edit' || !SL.body) {
-    const go = btn('접수', 'primary', submit);
-    go.disabled = SL.busy || (office() && !(SL.as.place_id && SL.as.seller));
+    const go = btn('접수', 'primary slip-go', submit);
+    const asNeed = office() && !(SL.as.place_id && SL.as.seller);
+    go.disabled = SL.busy || checking || asNeed;
     const pr = printBtn();
     box.append(h('div', { class: 'buttons slip-btns' }, pr.b, go));
     if (pr.off) box.append(h('p', { class: 'note slip-print-off' }, pr.off));
+    if (asNeed) box.append(h('p', { class: 'note slip-as-need' }, AS_NEED));
+    if (checking) box.append(h('p', { class: 'note slip-checking', role: 'status' }, CHECKING));
   } else {
     box.append(sumBox());
   }
   if (SL.err) box.append(h('p', { class: 'note err slip-err', role: 'alert' }, SL.err));
   if (SL.unsure && SL.stage !== 'fail') box.append(h('p', { class: 'notice bad slip-unsure' }, UNSURE));
+  markFault();
+}
+
+/**
+ * 문제가 있는 칸 바로 아래에도 같은 글을 두고 그 칸에 표시해요(긴 칸에서 단추 아래 글이 화면 밖에 있어도 무엇이 틀렸는지
+ * 보이게, 전체 점검 UX-4). 단추 줄을 그릴 때마다 지금 상태로 다시 맞춰요: 문제가 없어졌으면 지워요.
+ */
+function markFault() {
+  for (const n of cur.el.querySelectorAll('.slip-fault')) n.remove();
+  for (const n of cur.el.querySelectorAll('[aria-invalid]')) n.removeAttribute('aria-invalid');
+  if (!SL.err || !SL.errAt) return;
+  const wrap = [...cur.el.querySelectorAll('.slip-f')].find(n => n.dataset.f === SL.errAt);
+  if (!wrap) return;
+  wrap.append(h('p', { class: 'note err slip-fault' }, SL.err));
+  const el = document.getElementById(idOf(SL.errAt));
+  if (el && wrap.contains(el)) el.setAttribute('aria-invalid', 'true');
 }
 
 /**
@@ -609,8 +707,23 @@ function noticeOf(fi) {
   return { mode: fi.mode, cur: fi.cur, S: fi.S, D: fi.D, planRow: fi.planRow, dev: fi.dev, usim: SL.deal.usim };
 }
 
+/**
+ * 유심만 접수면 인쇄 전에 한 번 물어요: 상담에서 자리만 채운 단말과 그 할부 금액이 종이에 그대로 찍혀요(전체 점검 SLIP-1).
+ * 인쇄해도 되면 true(유심만이 아니면 묻지 않아요).
+ */
+async function usimPrintOk(doc) {
+  if (!cur) return false;
+  idleTick();
+  const sale = cur.getSale();
+  if (!sale || wiredOf(sale) || !SL.deal.usim_only || SL.busy) return true;
+  const gen = SL.gen;
+  const yes = await askYes(F.usimPrintAsk(doc));
+  return yes && gen === SL.gen;
+}
+
 /** [견적서·안내장] 창을 열어요(위치표 없이도). 서식지 인쇄 기억은 건드리지 않아요(판매 ③-2 설계 5-5-5). */
 async function printNotice() {
+  if (!(await usimPrintOk('견적서·안내장'))) return;
   const fi = formsOf();
   if (!cur || !fi || fi.etc || SL.busy) return;
   idleTick();
@@ -624,6 +737,7 @@ async function printNotice() {
  * 인쇄했으면 인쇄 기억을 채워요: 지문은 그때 값, 날은 처음 한 번만, 서식·연령·매장·찍기는 마지막 것.
  */
 async function printForms() {
+  if (!(await usimPrintOk('서식지'))) return;
   const fi = formsOf();
   if (!cur || !fi || fi.etc || SL.busy) return;
   // 30분이 지났으면 먼저 지우고, 아니면 누른 것도 손댄 것으로 쳐요(손님이 서식지를 쓰는 동안 지우지 않게).
@@ -663,21 +777,26 @@ function printBase(fi) {
   };
 }
 
+/** formFor가 인쇄 값을 못 받았을 때 돌려주는 표시(서버에 닿지 않음 · 8초 안에 답이 없음). */
+const FORM_LATE = Object.freeze({ late: true });
+
 /**
  * [접수] 때 붙일 인쇄 값(약속 1-7). 인쇄 기억이 있으면 그때 서식·연령·매장·찍기·첫 인쇄 날로, 없거나 다른 상품의
- * 인쇄면(formNow가 봐요) 기본값으로. 위치표가 없거나 서버에 닿지 않으면 null(인쇄 값 없이 접수해요). → {input, form}
+ * 인쇄면(formNow가 봐요) 기본값으로. 위치표가 없거나 고를 서식이 없으면 null(붙일 값이 없어요). 서버에 닿지 않거나
+ * 8초 안에 답이 없으면 FORM_LATE(인쇄 값 없이 접수하고, 확인 한 장에 못 붙였다고 알려요, 전체 점검 UX-9).
+ * → {input, form}
  */
 async function formFor() {
   const fi = formsOf();
   if (!cur || !fi || fi.etc) return null;
   const p = printBase(fi);
   try {
-    return await formNow({
+    return await F.waitOr(formNow({
       st: p.st, base: p.base, auto: p.auto, carShort: p.carShort, place_def: p.place_id,
       age: PR.age, place_id: PR.place_id, storeOn: PR.storeOn, docs: PR.docs, date: PR.date || p.today,
-    });
+    }), FORM_WAIT_MS, FORM_LATE);
   } catch {
-    return null;
+    return FORM_LATE;
   }
 }
 
@@ -686,6 +805,7 @@ function sumBox() {
   const ps = SL.psum || { rows: [], warns: [] };
   rows.push(...ps.rows);
   if (SL.body.form) rows.push(FORM_SUM);
+  else if (SL.formLost) rows.push(FORM_LOST);
   if (SL.body.as) {
     const place = ((SL.lists && SL.lists.as && SL.lists.as.places) || []).find(p => p.place_id === SL.body.as.place_id);
     rows.unshift(['매장', place ? place.name : ''], ['판매자', SL.body.as.seller]);
@@ -703,7 +823,9 @@ function sumBox() {
     // 공시지원금을 손으로 고친 접수도 알리기만 해요(특이사항 맨 앞에 같은 표시가 붙어 개통실도 봐요).
     supW ? h('p', { class: 'cs-warn slip-sup-warn' }, supW) : null,
     h('p', { class: 'notice slip-lock' }, LOCK_NOTE),
-    h('div', { class: 'buttons' }, last));
+    h('div', { class: 'buttons' }, last),
+    // 답을 기다리는 동안 눌렸다는 것을 알려요(느린 서버에서 멈춘 것처럼 보이지 않게, 전체 점검 SLIP-3).
+    SL.busy ? h('p', { class: 'note slip-sending', role: 'status' }, SENDING) : null);
 }
 
 /** 금액 칸 글 → 원(빈칸은 0). 숫자가 아니거나 1억 원 이상이면 null. */
@@ -713,11 +835,14 @@ function moneyOf(text) {
   return /^[0-9]{1,8}$/.test(t) ? Number(t) : null;
 }
 
-/** 보낼 몸(약속 1-1): 숨은 칸의 값은 빈 글로, 금액은 숫자로. */
+/**
+ * 보낼 몸(약속 1-1): 숨은 칸의 값은 빈 글로, 금액은 숫자로. 글 칸은 먼저 다듬어요(붙여 넣은 TAB은 빈칸으로, 다른 조절 글자는
+ * 빼요. 줄바꿈은 특이사항 · 판매 메모에만 남겨요): 확인 한 장이 보낼 값 그대로예요(전체 점검 SLIP-9).
+ */
 function bodyOf(sale) {
-  const cust = { ...SL.cust };
+  const cust = F.cleanGroup(SL.cust);
   if (cust.kind !== '미성년자' && cust.kind !== '법인') for (const k of AGENT) cust[k.split('.')[1]] = '';
-  const deal = { ...SL.deal };
+  const deal = F.cleanGroup(SL.deal, ['note', 'memo']);
   for (const k of MONEY) deal[k] = moneyOf(deal[k]);
   // 공시지원금을 손으로 고친 접수는 특이사항 맨 앞에 표시를 붙여요(접수 몸의 칸은 그대로, 전체 점검 CONSULT-15 · CALC-5).
   deal.note = F.supMark(deal.note, supEditOf(sale));
@@ -736,32 +861,46 @@ function bodyOf(sale) {
   return body;
 }
 
-/** 첫 문제: 글을 단추 아래에 두고 그 칸에 초점(상담 칸이면 글만). */
+/** 첫 문제: 글을 단추 아래와 그 칸 아래에 두고 그 칸에 초점(상담 칸이면 단추 아래 글만). */
 function fault(fid, msg) {
   toEdit();
   SL.err = msg;
+  SL.errAt = fid || '';
   renderAct();
   const el = fid ? document.getElementById(idOf(fid)) : null;
   if (el) el.focus();
+  // 칸 아래 글이 화면 밖에 걸렸으면 보이는 데까지만 움직여요.
+  const note = cur.el.querySelector('.slip-fault');
+  if (note) note.scrollIntoView({ block: 'nearest' });
 }
 
 /** [접수]: 목록 → 견적 → 금액 칸 → 검사(약속 6-1 check, 서버와 같은 글) → 확인 한 장. */
 /** [접수]가 인쇄 값을 만드는 중(두 번 눌러도 한 번만). */
 let checking = false;
 const CHANGED_WHILE = '확인하는 사이 값이 바뀌었어요. [접수]를 다시 눌러 주세요';
+const MINOR_ASK = '주민번호로 보면 미성년자예요. 구분을 미성년자로 바꾸고 법정대리인을 적어야 해요';
 
 async function submit() {
   // 30분이 지났으면 앞 손님 값으로 확인 한 장을 만들지 않고 먼저 지워요. 누른 것도 손댄 것으로 쳐요(전체 점검 S2D-2, 앱과 같게).
   if (SL.busy || checking || idleTick()) return;
   if (SL.lastInput) SL.lastInput = Date.now();
   SL.err = '';
+  SL.errAt = '';
   if (!SL.lists) {
-    await loadLists();
-    if (!SL.lists) {
+    // 목록을 받는 동안(느린 연결이면 몇 초) [접수]를 잠그고 한 줄로 알려요: 두 번 눌러도 한 번만 받아요(전체 점검 UX-9, 앱과 같게).
+    const gen0 = SL.gen;
+    checking = true;
+    renderAct();
+    try {
+      await loadLists();
+    } finally {
+      checking = false;
       render();
-      return;
     }
-    render();
+    // 기다리는 사이 접수 칸을 비웠으면([새 상담]) 여기서 멈춰요.
+    if (gen0 !== SL.gen) return;
+    // 못 받았으면 단추 아래에도 까닭을 남겨요(맨 위 알림 줄은 긴 칸에서 안 보여요, 전체 점검 SLIP-12).
+    if (!SL.lists) return fault(null, SL.listsErr || OFFLINE);
   }
   const sale = cur.getSale();
   if (!sale) return fault(null, NO_SALE);
@@ -771,14 +910,41 @@ async function submit() {
   const body = bodyOf(sale);
   const bad = F.check(body);
   if (bad) return fault(bad.field, bad.msg);
-  // 판매 ③ 설계 5-6: 인쇄한 값과 지금 값이 다르면 묻고(인쇄 때 빈칸이 채워진 것은 빼요), 인쇄 값을 붙여요.
   const gen = SL.gen;
+  // 구분은 개인인데 주민번호로는 미성년자면 한 번 물어요. 막지는 않아요: 그대로 접수할 수도 있어요(전체 점검 SLIP-5).
+  if (F.minorAsAdult(body.cust, kstDate())) {
+    const pick = await askChoice(MINOR_ASK, [['fix', '구분 바꾸기'], ['keep', '그대로 접수']]);
+    if (gen !== SL.gen || SL.busy) return;
+    if (pick === 'fix') {
+      SL.cust.kind = '미성년자';
+      touched();
+      render();
+      const agent = document.getElementById(idOf('cust.agent'));
+      if (agent) agent.focus();
+      return;
+    }
+    if (pick !== 'keep') return;
+  }
+  // 판매 ③ 설계 5-6: 인쇄한 값과 지금 값이 다르면 묻고(인쇄 때 빈칸이 채워진 것은 빼요), 인쇄 값을 붙여요.
+  // 인쇄 값을 만드는 동안(느린 서버면 몇 초) [접수]를 잠그고 한 줄로 알려요(눌렸는지 알 수 있게, 전체 점검 SLIP-3).
+  const onGo = !!cur.act && cur.act.contains(document.activeElement);
   checking = true;
+  renderAct();
   let fm;
+  let lost = false;
   try {
     fm = await formFor();
+    // 못 받은 것은 없는 것(null)으로 다루되, 확인 한 장에 알리게 적어 둬요.
+    if (fm === FORM_LATE) {
+      fm = null;
+      lost = true;
+    }
   } finally {
     checking = false;
+    renderAct();
+    // 단추 줄을 새로 그려서 잃은 초점을 [접수]에 돌려줘요(그사이 다른 칸으로 옮겼으면 그대로 둬요).
+    const go = onGo && cur.act ? cur.act.querySelector('button.slip-go') : null;
+    if (go && !go.disabled && document.activeElement === document.body) go.focus();
   }
   if (gen !== SL.gen || SL.busy) return;
   if (PR.fp && !fm) {
@@ -804,10 +970,12 @@ async function submit() {
   if (!saleNow || JSON.stringify(bodyOf(saleNow)) !== JSON.stringify(body)) return fault(null, CHANGED_WHILE);
   // 서버가 받는 크기(8KB)를 넘으면 인쇄 값 없이 접수해요(접수가 먼저).
   if (fm && formFits(fm.form)) body.form = fm.form;
+  else if (fm) lost = true;
   // 확인 한 장의 단가표 줄 · 경고(판매 ④ 설계 5-6): 받은 돈 = 현금 + 이체 + 추입. 매장 지역은 개통실이면 고른 매장.
   const region = cur.hooks.priceRegion ? cur.hooks.priceRegion(office() ? SL.as.place_id : null) : null;
   SL.psum = sumLines(priceOf(saleNow), region, paidOf(body.deal));
   SL.priceDrop = false;
+  SL.formLost = lost;
   SL.body = body;
   SL.stage = 'sum';
   renderAct();
@@ -830,7 +998,7 @@ async function send(dupOk) {
   renderAct();
   lockFields(true);
   try {
-    const r = await api('POST', '/slips', body);
+    const r = await api('POST', '/slips', body, { timeoutMs: SEND_MS });
     if (gen !== SL.gen) return;
     SL.busy = false;
     SL.sent = SL.priceDrop ? { ...r.slip, warn: [...(r.slip.warn || []), PRICE_DROPPED] } : r.slip;
@@ -838,6 +1006,8 @@ async function send(dupOk) {
     SL.stage = 'done';
     PR = blankPR();
     SL.deal = blankDeal();
+    SL.agencyAuto = '';
+    SL.agencyOff = '';
     SL.body = null;
     SL.req = null;
     SL.serialNote = '';
@@ -894,24 +1064,37 @@ async function send(dupOk) {
   }
 }
 
-/** 접수가 끝난 뒤: 접수번호 · 장부 상태 · 경고, [같은 손님으로 다음 상품]·[새 상담]. 손님 칸은 보이지 않아요. */
+/**
+ * 접수가 끝난 뒤: 접수번호 · 장부 상태 · 경고, [같은 손님으로 …](다음 상담마다 하나, 앱과 같은 이름 — 전체 점검 UX-11) ·
+ * [새 손님 접수](전체 점검 SLIP-11) · [새 상담]. 손님 칸은 보이지 않아요.
+ */
 function doneBox(v) {
   const nexts = cur.hooks.nexts ? cur.hooks.nexts() : [];
   const state = v.ledger && v.ledger.state;
   return h('div', { class: 'slip-done' },
     h('p', { class: state === 'stuck' ? 'notice bad' : state === 'sent' ? 'notice ok' : 'notice' },
       `접수 ${v.no} · ${F.ledgerText(v.ledger)}`),
+    // 어느 매장 · 누구 이름으로 들어갔는지(판매사는 매장을 고르지 않아요: 틀렸으면 바로 개통실에 알릴 수 있게, 전체 점검 CRITIC-2).
+    F.filedText(v) ? h('p', { class: 'note slip-filed' }, F.filedText(v)) : null,
     (v.warn || []).map(w => h('p', { class: 'cs-warn' }, w)),
     h('div', { class: 'buttons' },
-      nexts.length ? btn('같은 손님으로 다음 상품', null, nextSame) : null,
+      nexts.map(([mode, label]) => btn(F.nextSameLabel(label), null, () => nextSame(mode))),
+      btn('새 손님 접수', null, newCustomer),
       btn('새 상담', 'ghost', () => (cur.hooks.newConsult ? cur.hooks.newConsult() : slipClear('all')))));
 }
 
-async function nextSame() {
-  const list = cur.hooks.nexts ? cur.hooks.nexts() : [];
-  if (!list.length) return;
-  const mode = list.length === 1 ? list[0][0] : await askChoice('다음 상품', list);
-  if (!mode) return;
+function nextSame(mode) {
+  // 단추를 그린 뒤 상담이 바뀌어 그 다음 상담으로 갈 수 없게 됐으면 가지 않아요(누를 때 다시 봐요).
+  if (!(cur.hooks.nexts ? cur.hooks.nexts() : []).some(([m]) => m === mode)) return;
   if (cur.hooks.goNext && cur.hooks.goNext(mode) === false) return;
   slipNext();
+}
+
+/**
+ * [새 손님 접수]: 앞 손님 값을 모두 지우고 접수 칸을 다시 펼쳐요(목록도 다시 받고 고객명에 초점). 상담(단말 · 요금제 ·
+ * 담은 견적 · 단가표 칸)은 그대로 둬요: [새 상담]을 누르지 않고 다음 손님 상담을 먼저 만든 판매사가 그 상담을 잃지 않게요.
+ */
+function newCustomer() {
+  slipClear('all');
+  openPanel();
 }

@@ -8,8 +8,10 @@ use super::{api, lists, names, row, send, Who};
 use crate::clock::kst_date;
 use crate::error::{ApiError, Code};
 use crate::events::{self, NewEvent, Role, SLIP_ADD};
+use crate::intake::judge::out_kind_text;
 use crate::intake::place::{place_error, PlaceErr};
-use crate::limits::{SLIP_DUP_DAYS, SLIP_WAIT_MS};
+use crate::limits::{SLIP_DAY_MAX_PER_PERSON, SLIP_DUP_DAYS, SLIP_WAIT_MS};
+use crate::numbers;
 use crate::price;
 use crate::work;
 use crate::St;
@@ -19,6 +21,10 @@ use std::time::Duration;
 const DAY_MS: i64 = 86_400_000;
 /// 이 통신사에 켜진 대리점이 아닐 때(약속 1-1의 5).
 const AGENCY_OFF: &str = "이 통신사에 켜진 대리점이 아니에요. 대리점을 다시 골라 주세요";
+/// 구분이 개인인데 주민번호로는 만 19세가 안 될 때 접수에 남기는 경고(손님 값은 넣지 않아요).
+const MINOR_AS_ADULT: &str = "주민번호로는 미성년자인데 구분이 개인이에요";
+/// 판매사 한 사람의 하루 접수 한도를 넘었을 때(전체 점검 AUTH-6).
+const DAY_CAP: &str = "오늘 접수를 너무 많이 보냈어요. 개통실에 알려 주세요";
 
 fn bad(field: &str) -> ApiError {
     ApiError::of(Code::BadRequest).field(field)
@@ -51,10 +57,40 @@ fn price_of(
     if b.sale.sk.trim() != "모바일" || p.car != car || p.typ != typ {
         return Err(bad("price"));
     }
+    // 유심만 접수의 단말은 상담에서 자리만 채운 것이라, 그 단말의 단가표 값은 남기지 않아요(옛 화면이 보내도요,
+    // 전체 점검 SLIP-1).
+    if b.deal.usim_only {
+        return Ok(None);
+    }
     let (at, book) = price::store::get(tx, p.table_id)?.ok_or_else(|| bad("price"))?;
     let conf = price::store::conf_get(tx)?;
     let v = price::calc::quote(&book, at, &conf, p, agency).map_err(|_| bad("price"))?;
     Ok(Some(v.to_string()))
+}
+
+/// 저장하는 일련번호를 재고와 맞춰 본 경고 한 줄(전체 점검 SLIP-8). 판매사에게 잠깐 보이는 일련번호 알림 줄
+/// (약속 2-4)과 같은 규칙 · 같은 글이에요: 번호 꼴로 브랜드를 아는 것만 보고, 접수 매장(개통실은 고른 매장)의
+/// 재고 · 고객분출이면 줄이 없어요. 막지 않고 재고도 바꾸지 않아요. 빈 번호(장부에 안 보내는 것)는 보지 않아요.
+fn stock_line(
+    tx: &rusqlite::Transaction,
+    serial: &str,
+    place_id: i64,
+) -> rusqlite::Result<Option<String>> {
+    let Some(brand) = api::serial_brand(serial) else {
+        return Ok(None);
+    };
+    if let Some(u) = numbers::find_live(tx, brand, serial)? {
+        return Ok(match u.state.as_str() {
+            "transit" => Some(format!("이동 중인 폰이에요({}에서)", u.place_name)),
+            _ if u.place_id == place_id => None,
+            "customer_out" => Some(format!("{} 고객분출 폰이에요", u.place_name)),
+            _ => Some(format!("다른 매장({}) 재고예요", u.place_name)),
+        });
+    }
+    Ok(Some(match numbers::last_out(tx, brand, serial, false)? {
+        Some((kind, _)) => format!("이미 나간 번호예요({})", out_kind_text(&kind)),
+        None => "재고에 없는 번호예요".to_string(),
+    }))
 }
 
 /// `POST slips`(약속 2-2). 답은 `{"slip": SlipView}`.
@@ -109,8 +145,22 @@ pub async fn create(st: &St, who: &Who, v: Value) -> Result<Value, ApiError> {
             }
             let dup_of = dup.and_then(|d| d["no"].as_str().map(str::to_string));
             let kst = kst_date(now);
+            // 판매사 한 사람이 하루 접수번호를 다 써 버리지 못하게 해요(개통실 · 관리자는 한도가 없어요). 같은
+            // `req`를 다시 보낸 것은 위에서 이미 답했어요.
+            if !who2.office()
+                && store::count_by_day(tx, &who2.name, &kst)? >= SLIP_DAY_MAX_PER_PERSON
+            {
+                return Err(ApiError::of(Code::SlipBad).msg(DAY_CAP));
+            }
+            let stock_warn = stock_line(tx, &serial, place_id)?;
             let lists = lists::cached(tx)?.map(|(_, l)| l);
-            let built = row::build(tx, &b, place_id, &place_name, &seller, &kst, lists.as_ref())?;
+            let mut built =
+                row::build(tx, &b, place_id, &place_name, &seller, &kst, lists.as_ref())?;
+            // 막지 않고 알리기만 해요(개통실 목록의 '경고 있는 것'으로 올라와요, 전체 점검 SLIP-8 · SLIP-5).
+            built.warn.extend(stock_warn);
+            if body::minor_as_adult(&b.cust, &kst) {
+                built.warn.push(MINOR_AS_ADULT.to_string());
+            }
             let pairs = |v: &[(String, String)]| -> Vec<Value> {
                 v.iter().map(|(a, b)| json!([a, b])).collect()
             };

@@ -362,7 +362,10 @@ pub fn build(
         m.text("단말", &v);
     }
     if !wired {
-        m.text("색상", &s.color);
+        // 유심만 접수의 단말은 상담에서 자리만 채운 것이라, 그 색상도 넣지 않아요(전체 점검 SLIP-1).
+        if !d.usim_only {
+            m.text("색상", &s.color);
+        }
         if !d.serial_later && !d.usim_only {
             let serial = norm_serial(&d.serial).unwrap_or_else(|| d.serial.clone());
             m.text("일련번호", &serial);

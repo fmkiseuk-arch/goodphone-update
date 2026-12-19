@@ -5,7 +5,7 @@ import { h, clear, askYes } from './dom.js';
 import * as calc from './sales-calc.js';
 import { sales, load, onChange, detail, imgNode, forgetDownImgs } from './sales-data.js';
 import { api } from './api.js';
-import { runSummary, changeCount, changeText } from './logic.js';
+import { runSummary, changeCount, changeText, fmtKst } from './logic.js';
 import {
   asofText,
   salesErrorText,
@@ -63,7 +63,7 @@ import {
   skSwitch,
 } from './consult-extra.js';
 import { saleOf as slipSaleOf } from './slip-fields.js';
-import { slipPanel, slipClear, slipSaleChanged, slipBusy, slipAgency } from './view-slip.js';
+import { slipPanel, slipClear, slipSaleChanged, slipBusy, slipAgency, slipLeaveOk } from './view-slip.js';
 import { priceBox, boxInput } from './price-box.js';
 
 /** 상담 상태: 모듈 안에 둬서 다른 탭에 갔다 와도 이어져요. 새로 고침(F5)하면 새 상담이에요. */
@@ -229,12 +229,6 @@ function store(kind) {
 }
 const localStore = store('local');
 const tabStore = store('session');
-const pad2 = n => String(n).padStart(2, '0');
-/** 최근 견적의 때: 한국 시각 'M월 D일 HH:MM'. */
-function atText(ms) {
-  const d = new Date(ms + 9 * 3_600_000);
-  return `${d.getUTCMonth() + 1}월 ${d.getUTCDate()}일 ${pad2(d.getUTCHours())}:${pad2(d.getUTCMinutes())}`;
-}
 const newId = p => `${p}${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
 
 /** 화면 한 벌: 머리(자료 기준·새 자료 띠) · 입력 카드(맨 위 불러오기) · 오른쪽(월 납부 띠 · 담은 견적 · 결과 · 자세히). */
@@ -907,7 +901,7 @@ function build(root, ctx, D, banner) {
     return h('section', { class: 'cs-planbox' }, parts);
   }
 
-  /** [견적 문구 복사](사본 copyText): 막히면 글 상자를 보이고 글을 골라 둬요. */
+  /** [견적 복사](사본 copyText): 막히면 글 상자를 보이고 글을 골라 둬요. */
   function copyEstimate(text, status) {
     const done = () => {
       status.textContent = '복사했어요';
@@ -938,8 +932,10 @@ function build(root, ctx, D, banner) {
    * [새 상담]: 다음 손님이라 담은 견적도 비워요(앞 손님 견적이 합계·한 번에 복사에 섞이지 않게). 하나하나는 최근 견적에 남아요.
    * 판매 접수 칸도 손님까지 비우고 접어요(판매 ② 약속 6-2).
    */
-  function newConsult() {
+  async function newConsult() {
     if (slipBusy()) return;
+    // 접수 칸에 적어 둔 것이 있으면 지우기 전에 한 번 물어요(전체 점검 UX-1). 묻는 사이 보내기 시작했으면 그만둬요.
+    if (!(await slipLeaveOk('all')) || slipBusy()) return;
     tabStore.write(CART_KEY, []);
     cartDraw();
     if (barStatus.textContent === CART_FULL) barStatus.textContent = '';
@@ -984,11 +980,19 @@ function build(root, ctx, D, banner) {
     return true;
   }
 
-  /** 결과 단추 줄: [새 상담] · [이어서 …]. [견적 문구 복사]는 늘 보이는 띠에 있어요(화면 U2). */
+  /** 결과 단추 줄: [새 상담] · [이어서 …]. [견적 복사]는 늘 보이는 띠에 있어요(화면 U2). */
   function buttons(QW) {
     const btn = (label, cls, onClick) => h('button', { type: 'button', class: cls || null, on: { click: onClick } }, label);
     const list = [btn('새 상담', 'ghost', newConsult)];
-    if (QW) for (const [next, label] of nexts()) list.push(btn(label, null, () => goNext(next)));
+    // [이어서 …]는 접수 정보만 지워요: 적어 둔 접수 정보가 있으면 먼저 물어요(전체 점검 UX-1). 묻는 사이 견적이 바뀌어
+    // 그 길이 없어졌으면 넘어가지 않아요.
+    if (QW) {
+      for (const [next, label] of nexts()) {
+        list.push(btn(label, null, async () => {
+          if ((await slipLeaveOk('deal')) && nexts().some(([n]) => n === next)) goNext(next);
+        }));
+      }
+    }
     return h('div', { class: 'btns cs-btns' }, list);
   }
 
@@ -1005,7 +1009,7 @@ function build(root, ctx, D, banner) {
         remember();
       },
     },
-  }, '견적 문구 복사');
+  }, '견적 복사');
   const cartBtn = h('button', {
     type: 'button',
     on: {
@@ -1056,7 +1060,7 @@ function build(root, ctx, D, banner) {
     box.showModal();
     closeBtn.focus();
   }
-  /** [견적 문구 복사]·[담기]의 글(현금이면 ①·②에 현금가). */
+  /** [견적 복사]·[담기]의 글(현금이면 ①·②에 현금가). */
   function copyText() {
     // 공시지원금을 손으로 고쳤으면 '직접 입력'이라고 적어요(전체 점검 CONSULT-15).
     return estimateClip(estimateSup(estimateCash(calc.estimateText(D, S, lastQW), lastQW, S.mode), supEdit(S, lastQW)));
@@ -1409,7 +1413,7 @@ function build(root, ctx, D, banner) {
     if (c) info.append(c);
   }
 
-  // ---------- 최근 견적(화면 U2): 이 브라우저에 10개, [견적 문구 복사]·[담기]·[이어서]가 남겨요 ----------
+  // ---------- 최근 견적(화면 U2): 이 브라우저에 10개, [견적 복사]·[담기]·[이어서]가 남겨요 ----------
   const recentList = h('ul', { class: 'cs-recent' });
   const recentMsg = h('p', { class: 'sub', id: 'recentMsg', role: 'status' });
   const loadSum = h('summary', null, '');
@@ -1436,14 +1440,14 @@ function build(root, ctx, D, banner) {
   function recentDraw() {
     clear(recentList);
     const L = recentClean(localStore.read(RECENT_KEY));
-    if (!L.length) recentList.append(h('li', { class: 'sub' }, '[견적 문구 복사]·[담기]를 하면 여기에 남아요(10개까지).'));
+    if (!L.length) recentList.append(h('li', { class: 'sub' }, '[견적 복사]·[담기]를 하면 여기에 남아요(10개까지).'));
     for (const it of L) {
       const sig = JSON.stringify(it.o);
       recentList.append(h('li', null,
         h('span', { class: 't' }, it.label),
         h('span', { class: 'n' }, `월 ${wonText(it.total)}원`),
         h('div', { class: 'cs-recent-b' },
-          h('span', { class: 'sub' }, atText(it.at)),
+          h('span', { class: 'sub' }, fmtKst(it.at)),
           h('button', { type: 'button', class: 'ghost', on: { click: () => recentLoad(it) } }, '불러오기'),
           h('button', {
             type: 'button',

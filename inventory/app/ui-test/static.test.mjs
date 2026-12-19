@@ -409,6 +409,38 @@ test('ui_calls_are_known: ui/inv의 call(\'inv_…\') 이름이 모두 등록돼
   }
 });
 
+// 전체 점검 2차(APPSALES-6 · APPSALES-8 · SLIP-9 · SLIP-10 · UX-8 · UX-9 · UX-11): 앱 접수 칸의 자판 · 업데이트 안내 · 도우미 쓰기를
+// 소스로 고정해요(움직임은 ui.e2e.cjs가 봐요).
+test('slip_screen_wiring: 앱 접수 칸 — 숫자 자판 · 업데이트 안내 · 다듬기 · 저절로 고르기 · 보내는 중', () => {
+  const slip = readFileSync(join(INV, 'slip.js'), 'utf8');
+  const html = readFileSync(join(UI, 'index.html'), 'utf8');
+  const UPDATE = '앱을 업데이트해 주세요. 구글 드라이브에서 새 굳폰재고 파일을 받아, 지우지 말고 그 위에 깔아 주세요';
+  assert.ok(html.includes(`<p id="home-update" class="notice" hidden>${UPDATE}</p>`), '첫 화면 업데이트 안내에 받는 곳 · 까는 법');
+  assert.ok(slip.includes(`'${UPDATE}'`), '접수 칸 업데이트 안내도 같은 글');
+  assert.ok(slip.includes("SL.listsCode === 'app_too_old'"), '대리점 칸 아래 글이 연결 탓을 하지 않아요');
+  assert.match(slip, /const DEFINITE = new Set\(\[[^\]]*'app_too_old'/, 'app_too_old는 서버가 받지 않았다고 분명히 답한 실패 그대로');
+  assert.ok(slip.includes("f.kind === 'rrn' || f.id === 'deal.account'"), '주민번호 · 계좌는 숫자 자판');
+  assert.ok(slip.includes("if (f.id === 'deal.serial') attrs.autocapitalize = 'characters';"), '일련번호는 대문자 자판');
+  for (const need of ['F.cleanGroup(SL.cust)', "F.cleanGroup(SL.deal, ['note', 'memo'])", "F.typeFilter(f.id, v, SL.cust.kind === '법인')",
+    'F.autoAgency(choices, obj[key], SL.agencyOff)', "SL.agencyOff = ev.target.value ? '' : F.autoAgency(choices, '')", 'agencyAuto',
+    "'보내는 중이에요…'", 'F.nextSameLabel(label)']) {
+    assert.ok(slip.includes(need), `slip.js: ${need}`);
+  }
+});
+
+// 전체 점검 3차(SLIP-5 · UX-4): 앱 [접수]도 PC와 같은 미성년 물음을 하고, 문제 칸에 테두리를 그려요(움직임은 ui.e2e.cjs가 봐요).
+test('slip_minor_ask_wiring: 앱 [접수]의 미성년 물음 · 문제 칸 테두리', () => {
+  const slip = readFileSync(join(INV, 'slip.js'), 'utf8');
+  const pc = readFileSync(join(APP, '../server/pc/view-slip.js'), 'utf8');
+  const ask = pc.match(/const MINOR_ASK = '([^']+)';/)[1];
+  assert.ok(slip.includes(`const MINOR_ASK = '${ask}';`), 'PC와 같은 물음 글');
+  assert.ok(slip.includes('F.minorAsAdult(body.cust, todayKst(Date.now()))'), '주민번호로 미성년자인지 봐요(한국 날짜로)');
+  assert.ok(slip.includes("await choose(MINOR_ASK, '그대로 접수', '구분 바꾸기')"), '물음의 두 단추');
+  assert.ok(slip.includes("SL.cust.kind = '미성년자';"), '[구분 바꾸기]는 구분을 미성년자로');
+  const css = readFileSync(join(UI, 'style.css'), 'utf8');
+  assert.match(css, /\.slip \.slip-f \[aria-invalid="true"\] \{ border-color: var\(--error\); outline: 2px solid var\(--error\); \}/, '문제 칸 테두리');
+});
+
 // ── 판매 ① 안내서(켜는 날 · 직원 로그인 · 폰 [상담]) ──
 
 function sales1Texts() {

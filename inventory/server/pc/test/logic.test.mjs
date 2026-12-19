@@ -15,7 +15,7 @@ import {
   runText, runSummary, changeKindOf, changeText, changeCount, GRID_COLS, gridRows, gridValue, hideItems, importAdmin,
   costText, placeFixChoices, pickStart, unitErrText,
 } from '../logic.js';
-import { ledgerErrText, ledgerKeyText, ledgerFailText, ledgerStatusRows, agencyCar, nameChoices, agencyRows, officeLedgerText } from '../logic.js';
+import { ledgerErrText, ledgerKeyText, ledgerFailText, ledgerStatusRows, agencyCar, nameChoices, agencyRows, officeLedgerText, slipsMoreText } from '../logic.js';
 
 test('titleFor: 확인 대기 수가 제목이 돼요', () => {
   assert.equal(titleFor(3), '(3) 확인 대기');
@@ -1085,6 +1085,14 @@ test('판매 ②: office_ledger_text — [접수](개통실·관리자)의 못 �
   assert.equal(officeLedgerText({ state: 'wait', err: null }), null);
   assert.equal(officeLedgerText({ state: 'sent', row: 3 }), null);
   assert.equal(officeLedgerText(null), null);
+});
+
+test('slips_more_text: [접수] 목록이 500줄에서 잘렸으면 표 위에 한 줄로 알려요(전체 점검 SLIP-4)', () => {
+  assert.equal(slipsMoreText({ rows: [], more: true }), '500줄까지만 보여요. 매장을 고르거나 기간을 줄여 주세요');
+  assert.equal(slipsMoreText({ rows: [], more: false }), '');
+  assert.equal(slipsMoreText({ rows: [] }), '', '옛 서버 답(more 없음)');
+  assert.equal(slipsMoreText({ rows: [], more: 'true' }), '', '참 값이 아니면 알리지 않아요');
+  assert.equal(slipsMoreText(null), '');
 });
 
 test('판매 ②: ledger_status_rows — [설정] 판매 장부 연결 상태 표', () => {

@@ -273,7 +273,7 @@ async function main() {
     step = '2. 브라우저';
     browser = await chromium.launch();
     const errors = [];
-    // [견적 문구 복사](14)가 클립보드를 읽어 보게 권한을 줘요.
+    // [견적 복사](14)가 클립보드를 읽어 보게 권한을 줘요.
     const { page } = await openPage(browser, errors, c =>
       c.grantPermissions(['clipboard-read', 'clipboard-write'], { origin: base }));
 
@@ -1139,12 +1139,12 @@ async function main() {
     const pickD = await page.locator('#csResult .cs-opt > div', { has: page.locator('.pick') }).locator('.d').textContent();
     const ownDev = await page.locator('#csResult .cs-cmp tr.on td.cs-cmp-dev').textContent();
     check(pickD === `현금가 ${ownDev}`, `3사 비교 기기값(${ownDev})이 고른 쪽(${pickD})과 달라요`);
-    await page.getByRole('button', { name: '견적 문구 복사' }).click();
+    await page.getByRole('button', { name: '견적 복사' }).click();
     await page.waitForFunction(() => document.getElementById('csCopied').textContent === '복사했어요');
     const cashClip = await page.evaluate(() => navigator.clipboard.readText());
     const cashLine = cashClip.split('\n').find(l => l.startsWith('①')) || '';
     check(cashLine.startsWith('① 공시지원금: 현금가 '), `현금 견적 문구 ① 줄이 '${cashLine}'예요`);
-    // 화면 U2: [견적 문구 복사]를 하면 최근 견적에 남아요.
+    // 화면 U2: [견적 복사]를 하면 최근 견적에 남아요.
     const loadSum = await page.locator('details.cs-load > summary').textContent();
     check(loadSum.includes('최근 견적 1'), `불러오기 카드 요약이 '${loadSum}'예요`);
     const brkBefore = await page.locator('#csResult .brk').textContent();
@@ -1161,10 +1161,10 @@ async function main() {
     await page.locator('#csResult .cs-planbox .cs-tot').waitFor();
     check((await page.locator('#csResult table.cs-plan thead th').count()) > 2, '월 납부 표 머리 칸이 둘뿐이에요');
     check((await page.locator('#csResult .cs-planbox').textContent()).includes('월 합계'), '월 납부 표에 월 합계가 없어요');
-    await page.getByRole('button', { name: '견적 문구 복사' }).click();
+    await page.getByRole('button', { name: '견적 복사' }).click();
     await page.waitForFunction(() => document.getElementById('csCopied').textContent !== '');
     const copied = await page.locator('#csCopied').textContent();
-    check(copied === '복사했어요', `견적 문구 복사가 '${copied}'예요`);
+    check(copied === '복사했어요', `견적 복사가 '${copied}'예요`);
     const clip = await clipAfter(page, cashClip);
     check(clip.split('\n')[0].startsWith('[SK '), `견적 문구 첫 줄이 '${clip.split('\n')[0]}'예요`);
     // 화면 U2: [담기] → 결과판 위 묶음 한 줄. [이어서]는 방금 담은 견적이면 다시 담지 않아요.
@@ -1183,7 +1183,7 @@ async function main() {
     await page.locator('#inet').selectOption(inetV);
     await page.locator('.cs-bar:not([hidden])').waitFor();
     const wTotal = await page.locator('.cs-bar-v').textContent();
-    await page.getByRole('button', { name: '견적 문구 복사' }).click();
+    await page.getByRole('button', { name: '견적 복사' }).click();
     const wClip = await clipAfter(page, clip);
     await page.locator('.cs-bar').getByRole('button', { name: '담기', exact: true }).click();
     await page.waitForFunction(() => document.querySelectorAll('.cs-cart li').length === 2);
@@ -1434,7 +1434,7 @@ async function main() {
     await page.locator('.cs-form > .cs-fs:not([hidden])').last().scrollIntoViewIfNeeded();
     let bar = await barBox();
     check(bar.top >= 0 && bar.bottom <= bar.h, `1280px: 띠가 창 밖이에요(${Math.round(bar.top)}~${Math.round(bar.bottom)} / ${bar.h})`);
-    check(await page.locator('.cs-bar').getByRole('button', { name: '견적 문구 복사' }).isVisible(), '띠에 [견적 문구 복사]가 안 보여요');
+    check(await page.locator('.cs-bar').getByRole('button', { name: '견적 복사' }).isVisible(), '띠에 [견적 복사]가 안 보여요');
     await page.setViewportSize({ width: 390, height: 800 });
     await page.evaluate(() => window.scrollTo(0, 0));
     bar = await barBox();
@@ -1498,7 +1498,7 @@ async function main() {
     const devKt = await devq.inputValue();
     // 화면 U2: 이 견적을 복사해 최근 견적 맨 위에 두고(아래에서 불러와요), 즐겨찾기는 불러오기 카드 안에 있어요.
     const ktTotal = await page.locator('.cs-bar-v').textContent();
-    await page.getByRole('button', { name: '견적 문구 복사' }).click();
+    await page.getByRole('button', { name: '견적 복사' }).click();
     await page.waitForFunction(() => /^최근 견적 [1-9]/.test(document.querySelector('details.cs-load > summary').textContent));
     await openLoad(page);
     // 최근 견적 줄: 위에 이름 · 월 납부, 아래에 때 · [불러오기] · [지우기]가 한 줄(좁은 칸에서도 단추가 따로 떨어지지 않게).
@@ -1509,6 +1509,21 @@ async function main() {
     });
     check(rTop.b.length === 2 && rTop.b[0] === rTop.b[1] && rTop.b[0] > rTop.t && Math.abs(rTop.n - rTop.t) < 4,
       `최근 견적 줄 모양이 흐트러졌어요 ${JSON.stringify(rTop)}`);
+    // recent_time_like_other_screens(전체 점검 UX-11): 최근 견적의 때도 다른 화면과 같은 모양(월-일 시:분)이에요.
+    const rAt = await page.locator('.cs-recent li').first().locator('.cs-recent-b .sub').textContent();
+    check(/^\d\d-\d\d \d\d:\d\d$/.test(rAt), `최근 견적의 때가 '${rAt}'예요`);
+    // empty_view_says_loading(전체 점검 UX-9): 화면 칸이 비어 있는 동안에는 '불러오는 중이에요…'가 보이고(CSS), 내용이 붙으면 사라져요.
+    const loadingCss = await page.evaluate(() => {
+      const el = document.createElement('div');
+      el.className = 'view-body';
+      document.body.append(el);
+      const empty = getComputedStyle(el, '::before').content;
+      el.append(document.createElement('p'));
+      const filled = getComputedStyle(el, '::before').content;
+      el.remove();
+      return [empty, filled];
+    });
+    check(loadingCss[0].includes('불러오는 중이에요') && loadingCss[1] === 'none', `빈 화면 칸의 글이 ${JSON.stringify(loadingCss)}예요`);
     await page.locator('#favName').fill('시험 즐겨찾기');
     await page.getByRole('button', { name: '즐겨찾기 저장' }).click();
     check((await page.locator('#favMsg').textContent()) === '즐겨찾기 저장 · 시험 즐겨찾기', '즐겨찾기 저장 글이 달라요');
@@ -1936,14 +1951,53 @@ async function main() {
     await slipGo.click();
     await sp.locator('#slip-cust-name').waitFor();
     check((await slip.locator('#slip-as-place').count()) === 0, '직원 접수 칸에 매장 고르기가 있어요');
+    // must_marks(전체 점검 SLIP-12): 꼭 채울 칸은 이름 옆에 '필수'가 붙고 칸에 aria-required가 있어요. 안 채워도 되는 칸에는 없어요.
+    const mustIds = await slip.locator('.slip-f').evaluateAll(fs => fs.filter(f => {
+      const mark = f.querySelector('label .slip-req');
+      return mark && mark.textContent === '필수';
+    }).map(f => f.dataset.f));
+    for (const f of ['cust.name', 'cust.phone', 'cust.rrn', 'deal.agency', 'deal.serial']) check(mustIds.includes(f), `${f} 칸 이름에 '필수'가 없어요`);
+    for (const f of ['cust.kind', 'cust.addr', 'deal.usim', 'deal.memo', 'deal.bank']) check(!mustIds.includes(f), `${f} 칸 이름에 '필수'가 붙었어요`);
+    check((await sp.locator('#slip-cust-name').getAttribute('aria-required')) === 'true' && (await sp.locator('#slip-deal-agency').getAttribute('aria-required')) === 'true'
+      && (await sp.locator('#slip-deal-memo').getAttribute('aria-required')) === null, '꼭 채울 칸의 aria-required가 달라요');
+    // sole_agency_prepicked(전체 점검 UX-8): SK 대리점은 AB 하나뿐이라 저절로 골라져 있어요.
+    await sp.waitForFunction(() => document.getElementById('slip-deal-agency').value === 'AB');
+    // sole_agency_follows_carrier(전체 점검 UX-8): 통신사를 바꾸면 그 통신사의 하나뿐인 대리점(KT는 CD)으로 따라 바뀌고,
+    // 돌아오면 다시 AB예요(앞 통신사의 대리점이 남지 않아요).
+    await sp.locator('#car').selectOption('KT');
+    await sp.locator('#devq').fill('');
+    await sp.locator('#devq').pressSequentially('시험');
+    await sp.locator('.cs-list .cs-list-item').first().click();
+    await sp.locator('#csResult .cs-opt strong').first().waitFor();
+    await sp.waitForFunction(() => document.getElementById('slip-deal-agency').value === 'CD');
+    await pickQuote(sp);
+    await sp.waitForFunction(() => document.getElementById('slip-deal-agency').value === 'AB');
     // first_fault_focuses_field: 고객명이 비면 [접수] 아래 글과 그 칸에 초점, 서버는 부르지 않아요.
     await slipGo.click();
     await slip.locator('.slip-err', { hasText: '고객명을 적어 주세요' }).waitFor();
     check(await sp.evaluate(() => document.activeElement && document.activeElement.id === 'slip-cust-name'), '고객명 칸에 초점이 없어요');
     check(slipPosts.length === 0, '검사에 걸렸는데 서버에 접수를 보냈어요');
+    // fault_shows_at_field: 같은 글이 그 칸 바로 아래에도 있고 칸에 표시가 붙어요(긴 칸에서 단추 아래 글이 화면 밖이어도 보이게,
+    // 전체 점검 UX-4). 값을 치면 둘 다 사라져요.
+    const nameFault = slip.locator('.slip-f[data-f="cust.name"] .slip-fault');
+    check((await nameFault.count()) === 1 && (await nameFault.textContent()) === '고객명을 적어 주세요', '고객명 칸 아래에 문제 글이 없어요');
+    check((await slip.locator('.slip-fault').count()) === 1 && (await slip.locator('.slip-err').count()) === 1, '문제 글이 칸 아래 하나 · 단추 아래 하나가 아니에요');
+    check((await sp.locator('#slip-cust-name').getAttribute('aria-invalid')) === 'true', '문제가 있는 고객명 칸에 표시(aria-invalid)가 없어요');
+    // fault_field_outlined(전체 점검 UX-4): 그 표시가 눈에도 보여요(빨간 테두리). 문제가 없는 칸은 그대로예요.
+    const BAD_RGB = 'rgb(185, 28, 28)';
+    const edgeOf = id => sp.evaluate(i => {
+      const c = getComputedStyle(document.getElementById(i));
+      return [c.borderTopColor, c.outlineColor, c.outlineStyle];
+    }, id);
+    const nameEdge = await edgeOf('slip-cust-name');
+    check(nameEdge[0] === BAD_RGB && nameEdge[1] === BAD_RGB && nameEdge[2] === 'solid', `문제가 있는 고객명 칸의 테두리가 빨갛지 않아요(${nameEdge.join(' / ')})`);
+    check((await edgeOf('slip-cust-phone'))[0] !== BAD_RGB, '문제가 없는 전화번호 칸의 테두리가 빨개요');
     // type_filter_digits: 이름 칸에 숫자를 치면 바로 빠지고 칸 아래에 알려요, 계좌는 숫자·하이픈만(사장님 기본 검사).
     await sp.locator('#slip-cust-name').pressSequentially('손님1시험');
     check((await sp.locator('#slip-cust-name').inputValue()) === '손님시험', '고객명에 친 숫자가 남았어요');
+    check((await slip.locator('.slip-fault').count()) === 0 && (await sp.locator('#slip-cust-name').getAttribute('aria-invalid')) === null,
+      '값을 쳤는데 칸 아래 문제 글 · 표시가 남았어요');
+    check((await edgeOf('slip-cust-name'))[0] !== BAD_RGB, '값을 쳤는데 고객명 칸의 빨간 테두리가 남았어요');
     await slip.locator('.slip-f[data-f="cust.name"] .slip-type-note', { hasText: '숫자는 쓸 수 없어요' }).waitFor();
     await sp.locator('#slip-deal-holder').pressSequentially('홍2길');
     check((await sp.locator('#slip-deal-holder').inputValue()) === '홍길', '예금주에 친 숫자가 남았어요');
@@ -1987,6 +2041,14 @@ async function main() {
     ]);
     check(reach === 'cut' || reach === 'undefined', `주소 창이 새로 연 화면 창에 손댈 수 있어요: ${reach}`);
     await cut.close();
+    // addr_reclick_same_window(전체 점검 SLIP-2): 주소 창을 닫지 않고 [주소 찾기]를 또 누르면 같은 창이 새 표만 받아요
+    // (다시 읽지 않아요). 그래도 고른 주소가 칸에 들어가요: 창이 표를 고를 때 다시 읽어요.
+    const addrHash = await ap2.evaluate(() => location.hash);
+    const addrPages = staff.context.pages().length;
+    await addrFind.click();
+    await ap2.waitForFunction(h0 => location.hash !== h0 && /^#[0-9a-f]{16,64}$/.test(location.hash), addrHash);
+    check(staff.context.pages().length === addrPages && !ap2.isClosed(), '[주소 찾기]를 또 눌렀더니 주소 창이 새로 떴어요');
+    check(await fakePick.isVisible(), '[주소 찾기]를 또 누른 뒤 주소 고르기 칸이 사라졌어요');
     // 다른 탭·다른 창이 보낸 값(표가 다름)은 칸에 넣지 않아요.
     await sp.evaluate(() => {
       const b = new BroadcastChannel('gp-addr');
@@ -2004,7 +2066,20 @@ async function main() {
     await sp.locator('#slip-cust-addr').fill('');
     await sp.locator('#slip-cust-phone').fill('01012345678');
     await sp.locator('#slip-cust-rrn').fill('900101-1000000');
+    // fault_moves_with_field(전체 점검 UX-4): 다음 문제(대리점)는 그 칸 아래로 옮겨 가고, 고르면 사라져요. 하나뿐이라 저절로
+    // 골라진 대리점(전체 점검 UX-8)을 [고르기]로 되돌리면 다시 저절로 고르지 않아요(문제 글이 붙은 칸이 혼자 채워지지 않게).
+    check((await sp.locator('#slip-deal-agency').inputValue()) === 'AB', '손님 칸을 적는 동안 저절로 고른 대리점이 바뀌었어요');
+    await sp.locator('#slip-deal-agency').selectOption('');
+    await slipGo.click();
+    const agencyFault = slip.locator('.slip-f[data-f="deal.agency"] .slip-fault');
+    await agencyFault.waitFor();
+    check((await agencyFault.textContent()) === '대리점을 골라 주세요' && (await slip.locator('.slip-fault').count()) === 1, '대리점 칸 아래 문제 글이 하나가 아니에요');
+    check((await sp.locator('#slip-deal-agency').getAttribute('aria-invalid')) === 'true'
+      && (await sp.locator('#slip-cust-name').getAttribute('aria-invalid')) === null, '문제 칸 표시가 대리점 칸으로 옮겨 가지 않았어요');
+    check((await sp.locator('#slip-deal-agency').inputValue()) === '', '일부러 비운 대리점을 다시 저절로 골랐어요');
     await sp.locator('#slip-deal-agency').selectOption('AB');
+    check((await slip.locator('.slip-fault').count()) === 0 && (await slip.locator('.slip-err').count()) === 0
+      && (await sp.locator('#slip-deal-agency').getAttribute('aria-invalid')) === null, '대리점을 골랐는데 문제 글 · 표시가 남았어요');
     // serial_check_line: 다른 매장 재고 번호를 적고 칸을 벗어나면 칸 아래에 알려 줘요(막지는 않아요).
     await sp.locator('#slip-deal-serial').fill('0000777');
     await sp.locator('#slip-deal-serial').press('Tab');
@@ -2025,6 +2100,14 @@ async function main() {
     check((await sp.locator('#slip-deal-agency').inputValue()) === 'AB', '[상담]에 돌아오니 고른 대리점이 지워졌어요');
     check((await sp.locator('#slip-cust-name').inputValue()) === '손님시험', '[상담]에 돌아오니 손님 칸이 지워졌어요');
     await sp.locator('#slip-deal-memo').fill('첫 메모');
+    // next_consult_asks_first(전체 점검 UX-1): 접수 정보를 적어 둔 채 [이어서 …]를 누르면 지우기 전에 물어요. [아니요]면 그대로예요.
+    await sp.locator('.cs-btns').getByRole('button', { name: '이어서 유선 상담' }).click();
+    const nextAsk = sp.locator('dialog.ask', { hasText: '적어 둔 접수 정보를 지우고 이어서 상담할까요? 손님 정보는 그대로 둬요.' });
+    await nextAsk.waitFor();
+    await nextAsk.getByRole('button', { name: '아니요', exact: true }).click();
+    await nextAsk.waitFor({ state: 'detached' });
+    check((await sp.locator('#slip-deal-memo').inputValue()) === '첫 메모' && (await sp.locator('#slip-deal-agency').inputValue()) === 'AB'
+      && (await sp.locator('#sk').inputValue()) === 'm', '[이어서 …] 물음에 [아니요]인데 접수 정보 · 상담이 바뀌었어요');
     // color_not_carried: 고른 색상은 확인 한 장 '상품' 줄에 실리고, 그 색상이 없는 다른 기종으로 바꾸면 앞 단말의 색상 이름은
     // '상품' 줄에 따라가지 않아요(전체 점검 CONSULT-1). 18번에서 넣은 직접 단말(SM-T000N)은 색상 목록이 없는 기종이에요.
     const spPick = async (q, items) => {
@@ -2089,17 +2172,39 @@ async function main() {
       await new Promise(ok => setTimeout(ok, 800));
       return r.abort();
     });
+    // go_locked_while_checking(전체 점검 SLIP-3): [접수]가 인쇄 값을 받는 동안(느린 서버) 단추가 잠기고 한 줄로 알려요.
+    let kitGo;
+    const kitGate = new Promise(ok => { kitGo = ok; });
+    const kitUrl = /\/pc\/api\/forms\/kit(\?|$)/;
+    await sp.route(kitUrl, async r => {
+      await kitGate;
+      await r.continue();
+    });
     await slipGo.click();
+    const checkingLine = slip.locator('.slip-checking');
+    await checkingLine.waitFor();
+    check((await checkingLine.textContent()) === '확인하는 중이에요…' && (await checkingLine.getAttribute('role')) === 'status', '확인하는 중 줄이 달라요');
+    check(await slipGo.isDisabled(), '확인하는 중인데 [접수]를 또 누를 수 있어요');
+    kitGo();
     const sum = slip.locator('.slip-sum');
     await sum.waitFor();
+    await sp.unroute(kitUrl);
+    check((await checkingLine.count()) === 0, '확인 한 장이 나왔는데 확인하는 중 줄이 남았어요');
+    // 위치표를 넣기 전이라 붙일 인쇄 값이 없어요: 못 붙였다는 줄은 못 받았을 때만 보여요(전체 점검 UX-9, 아래 form_wait_gives_up).
+    check(!(await sum.textContent()).includes('인쇄 값을 붙이지 못해'), '붙일 인쇄 값이 없는데(위치표 없음) 못 붙였다는 줄이 보여요');
     check((await sum.textContent()).includes('접수하면 고칠 수 없어요. 고칠 것은 개통실에 카톡으로 알려 주세요.'), '확인 한 장에 고칠 수 없다는 글이 없어요');
     check((await sum.locator('.slip-sup-warn').count()) === 0 && (await sum.locator('tr', { hasText: '특이사항' }).count()) === 0, '공시를 되돌렸는데 확인 한 장에 고침 표시가 남았어요');
     await sum.getByRole('button', { name: '접수 확정' }).click();
     // fields_locked_while_sending: 답을 기다리는 동안 칸을 고칠 수 없어요(마지막 점검 2).
     check(await sp.locator('#slip-deal-memo').isDisabled(), '보내는 중에 메모 칸을 고칠 수 있어요');
     check(await sp.locator('#slip-cust-name').isDisabled(), '보내는 중에 고객명 칸을 고칠 수 있어요');
+    // sending_line(전체 점검 SLIP-3): 답을 기다리는 동안 눌렸다는 것을 한 줄로 알려요.
+    const sendingLine = slip.locator('.slip-sending');
+    check((await sendingLine.count()) === 1 && (await sendingLine.textContent()) === '보내는 중이에요…' && (await sendingLine.getAttribute('role')) === 'status',
+      '보내는 중인데 알리는 줄이 없어요');
     const retry = slip.getByRole('button', { name: '다시 보내기' });
     await retry.waitFor();
+    check((await sendingLine.count()) === 0, '답을 못 받은 뒤에도 보내는 중 줄이 남았어요');
     check(!(await sp.locator('#slip-deal-memo').isDisabled()), '못 보낸 뒤에도 메모 칸이 잠겨 있어요');
     check(slipPosts.length === 1, `[접수 확정] 한 번에 요청이 ${slipPosts.length}번이에요`);
     await retry.click();
@@ -2109,7 +2214,9 @@ async function main() {
     });
     check(slipPosts.length === 2 && slipPosts[1].req === slipPosts[0].req, '[다시 보내기]가 같은 req가 아니에요');
     check((await sp.locator('#slip-cust-name').inputValue()) === '손님시험', '못 보낸 뒤 입력한 값이 사라졌어요');
-    await sp.locator('#slip-deal-memo').fill('고친 메모');
+    // pasted_tab_becomes_space(전체 점검 SLIP-9): 엑셀에서 붙여 넣은 TAB은 빈칸 하나로 바꿔 보내요(아래에서 보낸 몸을 봐요).
+    await sp.locator('#slip-deal-memo').fill('고친\t메모');
+    check((await sp.locator('#slip-deal-memo').inputValue()) === '고친\t메모', '시험 준비: 메모 칸에 TAB이 들어가지 않았어요');
     check((await sum.count()) === 0, '값을 고쳤는데 확인 한 장이 그대로예요');
     // answer_lost_note_stays: 답을 못 받은 뒤 값을 고쳐도 '앞 접수가 들어갔는지 [내 접수]에서 먼저' 줄이 남아요(전체 점검 S2D-3).
     check((await slip.locator('.slip-unsure', { hasText: '[내 접수]' }).count()) === 1, '답을 못 받은 뒤 값을 고치니 [내 접수] 확인 줄이 사라졌어요');
@@ -2117,7 +2224,7 @@ async function main() {
     await sum.getByRole('button', { name: '접수 확정' }).click();
     await retry.waitFor();
     check(slipPosts.length === 3 && slipPosts[2].req !== slipPosts[0].req, '값을 고쳤는데 같은 req로 보냈어요');
-    check(slipPosts[2].deal.memo === '고친 메모', '고친 메모로 보내지 않았어요');
+    check(slipPosts[2].deal.memo === '고친 메모', `고친 메모(TAB은 빈칸으로)로 보내지 않았어요: ${JSON.stringify(slipPosts[2].deal.memo)}`);
     await sp.unroute('**/pc/api/slips');
     // saved_but_answer_broken_keeps_req: 서버는 저장했는데 답 몸이 깨지면 '모름'으로 보고 같은 req를 둬요(마지막 점검 1).
     await sp.route('**/pc/api/slips', async r => {
@@ -2145,6 +2252,8 @@ async function main() {
     await done.waitFor();
     const doneText = await done.textContent();
     check(/접수 \d{6}-\d{4} · 장부에 들어갔어요\(\d+줄\)/.test(doneText), `접수 결과 글이 '${doneText}'예요`);
+    // done_says_where(전체 점검 CRITIC-2): 어느 매장 · 누구 이름으로 들어갔는지 한 줄(서버 답 그대로).
+    check((await done.locator('.slip-filed').textContent()) === '매장 다산 · 판매자 직원가', `접수 결과의 매장 · 판매자 줄이 '${await done.locator('.slip-filed').textContent()}'예요`);
     check(slipPosts.length === 5 && slipPosts[4].req === slipPosts[2].req, '마지막 [다시 보내기]가 같은 req가 아니에요');
     check((await server.command('slips count')) === '1', '서버 접수가 1건이 아니에요');
     check((await sp.locator('#slip-cust-name').count()) === 0, '접수 뒤에도 손님 칸이 보여요');
@@ -2154,15 +2263,46 @@ async function main() {
     check(!stored.includes('손님시험') && !stored.includes('900101'), '손님 값이 브라우저 저장소에 남았어요');
 
     step = '12-3. 판매 ② 접수(직원): next_same_customer · serial_later_button · double_click_one_slip · dup_answer_shows_kakao_line';
-    await done.getByRole('button', { name: '같은 손님으로 다음 상품' }).click();
-    await sp.locator('dialog.ask button', { hasText: '이어서 세컨 상담' }).click();
+    // done_buttons_per_next(전체 점검 UX-11 · SLIP-11): 다음 상담마다 단추 하나(고르는 창을 거치지 않아요, 이름은 앱과 같아요),
+    // 그 옆에 [새 손님 접수] · [새 상담].
+    const doneBtns = (await done.locator('.buttons button').allTextContents()).join('|');
+    check(doneBtns === '같은 손님으로 세컨 상담|같은 손님으로 유선 상담|새 손님 접수|새 상담', `접수 결과 단추가 '${doneBtns}'예요`);
+    await done.getByRole('button', { name: '같은 손님으로 세컨 상담', exact: true }).click();
     await sp.waitForFunction(() => document.getElementById('sk').value === 's');
+    check((await sp.locator('dialog.ask').count()) === 0, '[같은 손님으로 세컨 상담]이 고르는 창을 띄웠어요');
     await sp.locator('#slip-cust-name').waitFor();
     check((await sp.locator('#slip-cust-name').inputValue()) === '손님시험', '다음 상품에 손님 이름이 남지 않았어요');
     check((await sp.locator('#slip-cust-rrn').inputValue()) === '900101-1000000', '다음 상품에 주민번호가 남지 않았어요');
     check((await sp.locator('#slip-deal-memo').inputValue()) === '', '다음 상품인데 접수 정보가 남았어요');
-    // 상담 [새 상담]: 손님 칸도 비우고 접수 칸을 접어요.
-    await sp.locator('#csResult').getByRole('button', { name: '새 상담', exact: true }).click();
+    // next_consult_yes_clears_deal_only(전체 점검 UX-1): [이어서 …] 물음에 [예]면 접수 정보만 지우고 손님은 남겨요.
+    const spDevq = sp.locator('#devq');
+    await spDevq.click();
+    await spDevq.fill('');
+    await spDevq.pressSequentially('시험');
+    await sp.locator('.cs-list .cs-list-item').first().click();
+    const spPlanS = (await sp.locator('#plan option').evaluateAll(os => os.map(o => o.value).filter(Boolean)))[0];
+    await sp.locator('#plan').selectOption(spPlanS);
+    const toWired = sp.locator('.cs-btns').getByRole('button', { name: '이어서 유선 상담' });
+    await toWired.waitFor();
+    await sp.locator('#slip-deal-memo').fill('둘째 메모');
+    await toWired.click();
+    await nextAsk.waitFor();
+    await nextAsk.getByRole('button', { name: '예', exact: true }).click();
+    await sp.waitForFunction(() => document.getElementById('sk').value === 'w');
+    check((await sp.locator('#slip-cust-name').inputValue()) === '손님시험' && (await sp.locator('#slip-deal-memo').inputValue()) === '',
+      '[이어서 …] 물음에 [예]인데 접수 정보만 지워지지 않았어요');
+    // new_consult_asks_first(전체 점검 UX-1): 적어 둔 손님 값이 있으면 [새 상담]이 지우기 전에 물어요. [아니요]면 그대로,
+    // [예]면 손님 칸도 비우고 접수 칸을 접어요.
+    const newBtn = sp.locator('#csResult').getByRole('button', { name: '새 상담', exact: true });
+    await newBtn.click();
+    const leaveAsk = sp.locator('dialog.ask', { hasText: '적어 둔 손님·접수 정보를 모두 지우고 새 상담을 할까요?' });
+    await leaveAsk.waitFor();
+    await leaveAsk.getByRole('button', { name: '아니요', exact: true }).click();
+    await leaveAsk.waitFor({ state: 'detached' });
+    check((await sp.locator('#slip-cust-name').inputValue()) === '손님시험' && (await sp.locator('#sk').inputValue()) === 'w',
+      '[새 상담] 물음에 [아니요]인데 손님 칸 · 상담이 지워졌어요');
+    await newBtn.click();
+    await leaveAsk.getByRole('button', { name: '예', exact: true }).click();
     await sp.locator('#slip-cust-name').waitFor({ state: 'detached' });
     // 새 손님 둘째 접수: 일련번호는 개통실이 채워요, [접수 확정] 두 번 빨리.
     await pickQuote(sp);
@@ -2174,6 +2314,27 @@ async function main() {
     await sp.locator('#slip-deal-agency').selectOption('AB');
     await slip.getByRole('button', { name: '일련번호는 개통실이 채워요' }).click();
     check(await sp.locator('#slip-deal-serial').isDisabled(), '[일련번호는 개통실이 채워요]를 눌렀는데 일련번호 칸이 열려 있어요');
+    const before0 = slipPosts.length;
+    // minor_as_adult_asks(전체 점검 SLIP-5): 구분은 개인인데 주민번호로는 미성년자면 [접수] 때 한 번 물어요. [구분 바꾸기]면
+    // 구분을 미성년자로 바꾸고 대리인 칸으로, [그대로 접수]면 막지 않고 확인 한 장으로 가요. 지어낸 열 살 손님이에요.
+    const kidYy = String((new Date().getFullYear() - 10) % 100).padStart(2, '0');
+    await sp.locator('#slip-cust-rrn').fill(`${kidYy}0505-3000000`);
+    await slipGo.click();
+    const minorAsk = sp.locator('dialog.ask', { hasText: '주민번호로 보면 미성년자예요. 구분을 미성년자로 바꾸고 법정대리인을 적어야 해요' });
+    await minorAsk.waitFor();
+    await minorAsk.getByRole('button', { name: '구분 바꾸기', exact: true }).click();
+    await sp.locator('#slip-cust-agent').waitFor();
+    check((await sp.locator('#slip-cust-kind').inputValue()) === '미성년자' && (await sum.count()) === 0, '[구분 바꾸기]를 눌렀는데 구분이 미성년자가 아니에요');
+    check(await sp.evaluate(() => document.activeElement && document.activeElement.id === 'slip-cust-agent'), '[구분 바꾸기] 뒤 대리인 칸에 초점이 없어요');
+    await sp.locator('#slip-cust-kind').selectOption('개인');
+    await slipGo.click();
+    await minorAsk.getByRole('button', { name: '그대로 접수', exact: true }).click();
+    await sum.waitFor();
+    const kidKind = await sum.locator('tr').evaluateAll(trs => trs.filter(tr => tr.querySelector('th').textContent === '구분').map(tr => tr.querySelector('td').textContent).join('|'));
+    check(kidKind === '개인', `[그대로 접수]인데 확인 한 장의 구분이 '${kidKind}'예요`);
+    check(slipPosts.length === before0, '미성년 물음만으로 접수를 보냈어요');
+    await sp.locator('#slip-cust-rrn').fill('0101013000000');
+    check((await sum.count()) === 0, '주민번호를 고쳤는데 확인 한 장이 그대로예요');
     await slipGo.click();
     check((await sum.locator('tr', { hasText: '일련번호' }).locator('td').textContent()) === '개통실이 채워요', '확인 한 장에 개통실이 채워요가 없어요');
     const before = slipPosts.length;
@@ -2190,8 +2351,51 @@ async function main() {
     await sp.unroute('**/pc/api/slips');
     check(slipPosts.length === before + 1, `[접수 확정] 두 번에 요청이 ${slipPosts.length - before}번이에요`);
     check((await server.command('slips count')) === '2', '[접수 확정] 두 번에 서버 접수가 2건이 아니에요');
+    // new_customer_keeps_consult(전체 점검 SLIP-11): [새 손님 접수]는 앞 손님 값을 지우고 접수 칸을 다시 펼쳐요(고객명에 초점).
+    // 상담(단말 · 요금제)은 그대로 둬요. 목록을 다시 받는데, 여기서는 못 받게 해서 그때의 글도 봐요.
+    const devKept = await sp.locator('#devq').inputValue();
+    const planKept = await sp.locator('#plan').inputValue();
+    check(devKept !== '' && planKept !== '', '시험 준비: 상담에 고른 단말 · 요금제가 없어요');
+    await sp.route('**/pc/api/slips/lists', r => r.abort());
+    await done.getByRole('button', { name: '새 손님 접수', exact: true }).click();
+    await sp.locator('#slip-cust-name').waitFor();
+    check((await done.count()) === 0, '[새 손님 접수]를 눌렀는데 접수 결과가 남았어요');
+    check((await sp.locator('#slip-cust-name').inputValue()) === '' && (await sp.locator('#slip-cust-phone').inputValue()) === ''
+      && (await sp.locator('#slip-cust-rrn').inputValue()) === '' && (await sp.locator('#slip-cust-addr').inputValue()) === '', '[새 손님 접수] 뒤에 앞 손님 값이 남았어요');
+    await sp.waitForFunction(() => document.activeElement && document.activeElement.id === 'slip-cust-name');
+    check((await sp.locator('#devq').inputValue()) === devKept && (await sp.locator('#plan').inputValue()) === planKept
+      && (await sp.locator('#sk').inputValue()) === 'm', '[새 손님 접수]가 상담을 지웠어요');
+    // lists_fail_says_so(전체 점검 SLIP-12): 목록을 못 받았으면 대리점 칸 아래 글이 상담 탓을 하지 않고, [접수]를 누르면
+    // 단추 아래에도 까닭이 나와요(맨 위 알림 줄은 긴 칸에서 안 보여요).
+    check((await slip.locator('.slip-off').textContent()) === '서버에 연결된 뒤 접수할 수 있어요', '목록을 못 받았는데 맨 위 알림 줄이 달라요');
+    check((await slip.locator('.slip-f[data-f="deal.agency"] .slip-agency-note').textContent()) === '목록을 받지 못했어요. 연결을 확인하고 [접수]를 다시 눌러 주세요',
+      `목록을 못 받았을 때 대리점 칸 아래 글이 '${await slip.locator('.slip-f[data-f="deal.agency"] .slip-agency-note').textContent()}'예요`);
+    await slipGo.click();
+    await slip.locator('.slip-act .slip-err', { hasText: '서버에 연결된 뒤 접수할 수 있어요' }).waitFor();
+    await sp.unroute('**/pc/api/slips/lists');
+    // 연결이 돌아오면 [접수]가 목록을 다시 받고 하나뿐인 대리점을 저절로 골라요. 그 대리점만으로는 적어 둔 것으로 세지 않아서
+    // [새 상담]이 묻지 않고, 새로 고침 · 창 닫기도 막지 않아요(전체 점검 UX-8 · UX-12).
+    // lists_wait_locks_go(전체 점검 UX-9): 목록 답이 늦으면(1.5초) 그동안 [접수]가 잠기고 '확인하는 중이에요…'가 보여요.
+    // 두 번 눌러도 목록은 한 번만 받아요.
+    let slowLists = 0;
+    await sp.route('**/pc/api/slips/lists', async r => {
+      slowLists += 1;
+      await new Promise(ok => setTimeout(ok, 1_500));
+      await r.continue().catch(() => {});
+    });
+    await slipGo.dblclick();
+    await checkingLine.waitFor({ timeout: 1_000 });
+    check((await checkingLine.textContent()) === '확인하는 중이에요…' && (await slipGo.isDisabled()), '목록을 받는 동안 [접수]가 잠기지 않았어요');
+    await slip.locator('.slip-err', { hasText: '고객명을 적어 주세요' }).waitFor();
+    check(slowLists === 1, `[접수]를 두 번 눌렀더니 목록을 ${slowLists}번 받았어요`);
+    check((await checkingLine.count()) === 0 && (await slipGo.isEnabled()), '목록을 받은 뒤에도 [접수]가 잠겨 있어요');
+    await sp.unroute('**/pc/api/slips/lists');
+    check((await sp.locator('#slip-deal-agency').inputValue()) === 'AB' && (await slip.locator('.slip-agency-note').count()) === 0, '목록을 다시 받았는데 하나뿐인 대리점을 고르지 않았어요');
+    check(await sp.evaluate(() => window.dispatchEvent(new Event('beforeunload', { cancelable: true }))), '적어 둔 것이 없는데 새로 고침 · 창 닫기를 막아요');
     // dup_answer_shows_kakao_line: 30일 안에 접수된 일련번호면 카톡 안내와 앞 접수번호.
     await sp.locator('#csResult').getByRole('button', { name: '새 상담', exact: true }).click();
+    check((await sp.locator('dialog.ask').count()) === 0, '저절로 고른 대리점뿐인데 [새 상담]이 지울지 물었어요');
+    await sp.locator('#slip-cust-name').waitFor({ state: 'detached' });
     await pickQuote(sp);
     await slipGo.click();
     await sp.locator('#slip-cust-name').fill('손님셋');
@@ -2234,6 +2438,16 @@ async function main() {
     await sp.unroute('**/pc/api/slips/lists');
     await sp.unroute('**/pc/api/slips');
     sp.off('request', countLists);
+    // leave_asks_when_dirty(전체 점검 UX-12): 적어 둔 접수가 있으면 새로 고침 · 창 닫기를 브라우저가 한 번 묻게 하고,
+    // [로그아웃]은 지우기 전에 물어요. [아니요]면 그대로예요([예]는 12-6-1b에서 봐요).
+    check(await sp.evaluate(() => !window.dispatchEvent(new Event('beforeunload', { cancelable: true }))), '적어 둔 접수가 있는데 새로 고침 · 창 닫기를 막지 않아요');
+    await sp.getByRole('button', { name: '로그아웃' }).click();
+    const outAsk = sp.locator('dialog.ask', { hasText: '적던 접수가 지워져요. 로그아웃할까요?' });
+    await outAsk.waitFor();
+    await outAsk.getByRole('button', { name: '아니요', exact: true }).click();
+    await outAsk.waitFor({ state: 'detached' });
+    check((await sp.locator('#slip-cust-name').inputValue()) === '손님셋' && (await sp.locator('nav.tabs a.on[data-tab="consult"]').count()) === 1,
+      '[로그아웃] 물음에 [아니요]인데 접수 칸이 지워졌거나 로그아웃됐어요');
 
     step = '12-4. 판매 ② 접수(직원): idle_30_min_clears_customer';
     const ip = await staff.context.newPage();
@@ -2252,12 +2466,23 @@ async function main() {
       const el = document.getElementById('slip-cust-name');
       return el !== null && el.value === '';
     });
+    // idle_clear_says_why(전체 점검 UX-3 · SLIP-7): 지운 자리에 까닭 한 줄이 남아요. 바로 치는 글자에는 사라지지 않고
+    // (치던 중에 지워졌을 때 못 보고 지나가지 않게), 5초 넘게 지난 뒤 손대면 치워요.
+    const ipIdle = ip.locator('section.slip .slip-idle');
+    check((await ipIdle.count()) === 1 && (await ipIdle.textContent()) === '30분 동안 입력이 없어서 적어 둔 손님·접수 정보를 지웠어요. 다시 적어 주세요.'
+      && (await ipIdle.getAttribute('role')) === 'status', '30분 동안 손대지 않아 지웠는데 까닭 줄이 없어요');
+    await ip.locator('#slip-cust-name').fill('바로손님');
+    check((await ipIdle.count()) === 1, '지운 까닭 줄이 첫 입력에 바로 사라졌어요');
+    await ip.clock.fastForward('00:06');
+    await ip.locator('#slip-cust-name').fill('');
+    check((await ipIdle.count()) === 0, '다시 적기 시작했는데 지운 까닭 줄이 남았어요');
     // tap_after_30_min_still_clears: 30분 넘게 멈췄다가(1분 확인이 돌지 못한 채) 칸을 만지면, 만지기 전에 먼저 지워요(전체 점검 S2D-2).
     await ip.locator('#slip-cust-name').fill('멈춘손님');
     const ipNow = await ip.evaluate(() => Date.now());
     await ip.clock.setSystemTime(ipNow + 31 * 60_000);
     await ip.locator('#slip-cust-phone').fill('010');
     check((await ip.locator('#slip-cust-name').count()) === 0 || (await ip.locator('#slip-cust-name').inputValue()) === '', '30분 넘게 멈춘 뒤 칸을 만졌는데 앞 손님 이름이 남았어요');
+    check((await ipIdle.count()) === 1, '멈췄다가 칸을 만져서 지웠는데 까닭 줄이 없어요');
     // press_after_30_min_clears: 30분 넘게 멈췄다가 [접수]를 눌러도 앞 손님 값으로 확인 한 장을 만들지 않고 먼저 지워요
     // (전체 점검 S2D-2, 앱과 같게).
     const ipSlip = ip.locator('section.slip');
@@ -2294,9 +2519,29 @@ async function main() {
     await ip.locator('#slip-deal-agency').selectOption('AB');
     await ipSlip.getByRole('button', { name: '일련번호는 개통실이 채워요' }).click();
     await ip.clock.setSystemTime((await ip.evaluate(() => Date.now())) + 29 * 60_000);
+    // form_wait_gives_up(전체 점검 UX-9): 인쇄 값 답이 오지 않아도(멈춘 연결) 8초 뒤에는 인쇄 값 없이 확인 한 장으로 가요.
+    // [접수]가 끝없이 잠기지 않아요. 답은 확인 한 장이 뜬 뒤에 놓아줘요.
+    const ipKitUrl = /\/pc\/api\/forms\/kit(\?|$)/;
+    let ipKitGo;
+    const ipKitGate = new Promise(ok => { ipKitGo = ok; });
+    await ip.route(ipKitUrl, async r => {
+      await ipKitGate;
+      await r.continue().catch(() => {});
+    });
     await ipGo.click();
     const ipSum = ipSlip.locator('.slip-sum');
+    await ipSlip.locator('.slip-checking').waitFor();
+    await ip.clock.fastForward('00:05');
+    check((await ipSum.count()) === 0 && (await ipSlip.locator('.slip-checking').count()) === 1 && (await ipGo.isDisabled()), '8초가 되기 전에 인쇄 값 기다리기를 그만뒀어요');
+    await ip.clock.fastForward('00:04');
     await ipSum.waitFor();
+    check((await ipSlip.locator('.slip-checking').count()) === 0, '확인 한 장이 떴는데 확인하는 중 줄이 남았어요');
+    // form_lost_says_so(전체 점검 UX-9): 인쇄 값을 못 붙였으면 말없이 빼지 않고 확인 한 장에 한 줄로 알려요(다시 인쇄가 안 돼요).
+    const ipFormRow = await ipSum.locator('tr', { hasText: '서식지' }).locator('td').allTextContents();
+    check(ipFormRow.length === 1 && ipFormRow[0] === '인쇄 값을 붙이지 못해 빼고 보내요. 이 접수는 서식지 다시 인쇄가 안 돼요',
+      `인쇄 값을 못 붙였는데 확인 한 장에 알리는 줄이 없어요(${ipFormRow.join(' / ') || '없음'})`);
+    ipKitGo();
+    await ip.unroute(ipKitUrl);
     await ip.clock.fastForward('02:00');
     check((await ipSum.count()) === 1, '[접수]를 누르고 2분 만에 30분 지우기가 확인 한 장을 지웠어요');
     // send_after_30_min_clears: 확인 한 장을 띄운 채 30분 넘게 두었다가 [접수 확정]을 눌러도 앞 손님 접수를 보내지 않아요.
@@ -2308,6 +2553,37 @@ async function main() {
     await ipSum.getByRole('button', { name: '접수 확정' }).click();
     await ipSum.waitFor({ state: 'detached', timeout: 5_000 });
     check(ipPosts === 0 && (await ipName()) === '', '30분 넘게 멈춘 뒤 [접수 확정]이 앞 손님 접수를 보냈어요');
+    check((await ipIdle.count()) === 1, '[접수 확정] 때 지웠는데 까닭 줄이 없어요');
+    // send_gives_up_after_30s(전체 점검 SLIP-3): 서버가 답을 주지 않으면 30초 뒤 그만 기다리고 [다시 보내기]를 보여요. 다시
+    // 보내면 같은 req예요(두 번 접수되지 않아요). 첫 요청은 답 없이 붙잡아 두고, 둘째에는 지어낸 답을 줘요(서버에는 남기지 않아요).
+    const ipReqs = [];
+    await ip.route('**/pc/api/slips', r => {
+      if (r.request().method() !== 'POST') return r.continue();
+      ipReqs.push(r.request().postDataJSON().req);
+      if (ipReqs.length === 1) return undefined;
+      return r.fulfill({ status: 200, contentType: 'application/json',
+        body: JSON.stringify({ slip: { no: '261204-9999', ledger: { state: 'sent', row: 9 }, warn: [] } }) });
+    });
+    await ip.locator('#slip-cust-name').fill('느린손님');
+    await ip.locator('#slip-cust-phone').fill('010-2222-3333');
+    await ip.locator('#slip-cust-rrn').fill('900101-1000000');
+    await ip.locator('#slip-deal-agency').selectOption('AB');
+    await ipSlip.getByRole('button', { name: '일련번호는 개통실이 채워요' }).click();
+    await ipGo.click();
+    await ipSum.waitFor();
+    await ipSum.getByRole('button', { name: '접수 확정' }).click();
+    await ipSlip.locator('.slip-sending', { hasText: '보내는 중이에요…' }).waitFor();
+    const ipRetry = ipSlip.getByRole('button', { name: '다시 보내기' });
+    await ip.clock.fastForward('00:25');
+    check((await ipRetry.count()) === 0 && (await ipSlip.locator('.slip-sending').count()) === 1, '30초가 되기 전에 접수 답 기다리기를 그만뒀어요');
+    await ip.clock.fastForward('00:06');
+    await ipRetry.waitFor({ timeout: 5_000 });
+    check((await ipSlip.locator('.slip-err').textContent()) === '서버의 답을 받지 못했어요. [다시 보내기]를 눌러 주세요', '30초 뒤 답을 못 받았다는 글이 달라요');
+    check((await ipSlip.locator('.slip-sending').count()) === 0 && (await ipName()) === '느린손님', '30초 뒤 보내는 중 줄이 남았거나 적은 값이 사라졌어요');
+    await ipRetry.click();
+    await ipSlip.locator('.slip-done', { hasText: '접수 261204-9999 · 장부에 들어갔어요(9줄)' }).waitFor({ timeout: 5_000 });
+    check(ipReqs.length === 2 && !!ipReqs[0] && ipReqs[1] === ipReqs[0], `30초 뒤 [다시 보내기]가 같은 req가 아니에요(${ipReqs.length}번)`);
+    await ip.unroute('**/pc/api/slips');
     await ip.close();
 
     step = '12-5. 판매 ② 접수(개통실): office_must_pick_store_and_seller';
@@ -2334,10 +2610,15 @@ async function main() {
     await page.locator('#slip-as-place').selectOption('');
     await ofs.getByRole('button', { name: '일련번호는 개통실이 채워요' }).click();
     check(await ofGo.isDisabled(), '매장·판매자를 고르기 전에 [접수]가 열려 있어요');
+    // go_locked_says_why(전체 점검 SLIP-12): 잠긴 [접수] 아래에 까닭 한 줄이 있고, 매장 · 판매자를 다 고르면 사라져요.
+    const asNeed = ofs.locator('.slip-act .slip-as-need');
+    check((await asNeed.count()) === 1 && (await asNeed.textContent()) === '위에서 매장과 판매자를 먼저 골라 주세요', '잠긴 [접수] 아래에 까닭 줄이 없어요');
     await page.locator('#slip-as-place').selectOption({ label: '다산' });
     check(await ofGo.isDisabled(), '판매자를 고르기 전에 [접수]가 열려 있어요');
+    check((await asNeed.count()) === 1, '판매자를 고르기 전인데 까닭 줄이 사라졌어요');
     await page.locator('#slip-as-seller').selectOption('직원가');
     check(!(await ofGo.isDisabled()), '매장·판매자를 골랐는데 [접수]가 잠겨 있어요');
+    check((await asNeed.count()) === 0, '매장·판매자를 골랐는데 까닭 줄이 남았어요');
     await ofGo.click();
     await ofs.locator('.slip-sum').getByRole('button', { name: '접수 확정' }).click();
     await ofs.locator('.slip-done').waitFor();
@@ -2386,6 +2667,14 @@ async function main() {
     check(detText.includes('판매사가 처음 입력한 기록이에요. 장부에서 고친 값과 다를 수 있어요.'), '상세에 처음 입력 기록 안내가 없어요');
     check(detText.includes('손님둘') && detText.includes('010-2222-3333') && detText.includes('3000000'), '상세에 손님 값이 그대로 보이지 않아요');
     check(!detText.includes('손*둘') && !detText.includes('****'), '상세에 가린 손님 값이 남았어요');
+    // first_record_wraps(전체 점검 SLIP-12): 처음 입력 기록의 값 칸은 줄바꿈을 살리고 긴 글을 칸 안에서 접어요(가로로 밀리지 않게).
+    const firstTd = det.locator('table.slip-first td');
+    check((await firstTd.count()) > 0, '상세에 처음 입력한 기록 표가 없어요');
+    const firstCss = await firstTd.first().evaluate(el => {
+      const c = getComputedStyle(el);
+      return `${c.whiteSpace}|${c.wordBreak}`;
+    });
+    check(firstCss === 'pre-wrap|break-all', `처음 입력 기록 값 칸의 접기 모양이 '${firstCss}'예요`);
     // no_edit_or_cancel_buttons: 목록·상세 어디에도.
     await noEdit(sp, '[내 접수] 목록·상세');
     await det.getByRole('button', { name: '닫기' }).click();
@@ -2425,6 +2714,23 @@ async function main() {
     check((await offRows.count()) === 4 && !(await page.locator('section.slips').textContent()).includes('최근 31일에 접수가 없어요'),
       '늦게 온 31일 목록이 7일 목록을 덮었어요');
     await page.unroute('**/pc/api/slips?days=31*');
+    // office_list_says_more(전체 점검 SLIP-4): 500줄에서 잘린 답(more)이면 표 위에 알려요. 다 받은 답이면 그 줄이 없어요.
+    const moreLine = page.locator('section.slips .slips-more');
+    check((await moreLine.count()) === 0, '잘리지 않은 목록인데 500줄 알림이 보여요');
+    await page.route('**/pc/api/slips?days=31*', async r => {
+      const resp = await r.fetch();
+      const j = await resp.json();
+      await r.fulfill({ response: resp, json: { ...j, more: true } });
+    });
+    await dayBox.getByRole('button', { name: '31일', exact: true }).click();
+    await moreLine.waitFor();
+    check((await moreLine.textContent()) === '500줄까지만 보여요. 매장을 고르거나 기간을 줄여 주세요' && (await moreLine.getAttribute('role')) === 'status',
+      '500줄 알림 글이 달라요');
+    check((await offRows.count()) === 4, '500줄 알림과 함께 표가 보이지 않아요');
+    await page.unroute('**/pc/api/slips?days=31*');
+    await dayBox.getByRole('button', { name: '7일', exact: true }).click();
+    await moreLine.waitFor({ state: 'detached' });
+    check((await offRows.count()) === 4, '7일 목록으로 돌아오지 않았어요');
     // admin_resend_button_only_for_unsent: 관리자는 못 넣은 줄에만 [다시 넣기], 누르면 장부에 들어가요.
     const adm = await openPage(browser, errors);
     await adm.page.goto(`${base}/pc`);
@@ -2517,6 +2823,21 @@ async function main() {
     await fp1.locator('#slip-deal-agency').selectOption('AB');
     await fp1.locator('#slip-deal-prev_car').selectOption('KT');
     await fpSlip.getByRole('button', { name: '일련번호는 개통실이 채워요' }).click();
+    // usim_only_print_asks(전체 점검 SLIP-1): 유심만 접수면 서식지에 상담에서 자리만 채운 단말 · 할부 금액이 찍히니 인쇄 전에
+    // 물어요. [아니요]면 인쇄 창이 뜨지 않고, [예]면 그대로 떠요.
+    await fp1.locator('#slip-deal-usim_only').check();
+    await fpBtn(fp1).click();
+    const usimAsk = fp1.locator('dialog.ask', { hasText: '유심만 접수예요. 서식지에 상담에서 고른 단말·할부 금액이 찍혀요. 그래도 인쇄할까요?' });
+    await usimAsk.waitFor();
+    await usimAsk.getByRole('button', { name: '아니요', exact: true }).click();
+    await usimAsk.waitFor({ state: 'detached' });
+    check((await fpDlg.count()) === 0 && (await fp1.evaluate(() => window.__gp_prints)) === 1, '유심만 인쇄 물음에 [아니요]인데 인쇄 창이 떴어요');
+    await fpBtn(fp1).click();
+    await usimAsk.getByRole('button', { name: '예', exact: true }).click();
+    await fpDlg.locator('.fp-doc').first().waitFor();
+    await fpDlg.getByRole('button', { name: '닫기', exact: true }).click();
+    await fpDlg.waitFor({ state: 'detached' });
+    await fp1.locator('#slip-deal-usim_only').uncheck();
     // 전체 다시 점검 P1: [접수]가 인쇄 값을 받는 사이 칸을 고치면 옛 값으로 확인 한 장을 만들지 않아요.
     {
       let open;
@@ -2570,8 +2891,7 @@ async function main() {
     check(!fpKeys.some(k => /^(name|phone|rrn|addr|cust|agent)/i.test(k)), `인쇄 값에 손님 열쇠가 있어요: ${fpKeys.join(',')}`);
     check(!JSON.stringify(fpF).includes('손님서식') && !JSON.stringify(fpF).includes('66667777'), '인쇄 값에 손님 값이 들어갔어요');
     // print_memory_cleared: 접수가 되면 인쇄 기억도 지워져요 → 다음 상품은 (요금제가 인쇄 때와 달라도) 묻지 않아요.
-    await fpDone.getByRole('button', { name: '같은 손님으로 다음 상품' }).click();
-    await fp1.locator('dialog.ask button', { hasText: '이어서 세컨 상담' }).click();
+    await fpDone.getByRole('button', { name: '같은 손님으로 세컨 상담', exact: true }).click();
     await fp1.waitForFunction(() => document.getElementById('sk').value === 's');
     const fpDevq = fp1.locator('#devq');
     await fpDevq.click();
@@ -2655,6 +2975,32 @@ async function main() {
     check((await fp1.locator('#printLayer .fp-page').count()) === 2, '빠지는 서식을 빼고 뽑은 장이 2장이 아니에요');
     await fp1.unroute(rpFormUrl);
     await fp1.waitForFunction(() => !document.querySelector('dialog.slip-detail button.slip-reprint').disabled);
+    await rpDet.getByRole('button', { name: '닫기' }).click();
+    await rpDet.waitFor({ state: 'detached' });
+    // usim_only_reprint_asks(전체 점검 SLIP-1): 유심만 접수는 [서식지 다시 인쇄]도 접수 칸의 인쇄와 같은 글로 먼저 물어요.
+    // [아니요]면 인쇄하지 않고 [예]면 인쇄해요. 서버의 접수는 그대로 두고, 상세 답에만 유심만 표시를 붙여서 봐요.
+    const usimDetail = u => u.pathname === `/pc/api/slips/${encodeURIComponent(fpNo)}`;
+    await fp1.route(usimDetail, async r => {
+      const res = await r.fetch();
+      const j = await res.json();
+      j.slip.usim_only = true;
+      await r.fulfill({ response: res, json: j });
+    });
+    await rpRow.locator('button.link').click();
+    await rpDet.waitFor();
+    const usimRpBefore = await fp1.evaluate(() => window.__gp_prints);
+    const usimRpBtn = rpDet.getByRole('button', { name: '서식지 다시 인쇄' });
+    await usimRpBtn.click();
+    const usimRpAsk = fp1.locator('dialog.ask', { hasText: '유심만 접수예요. 서식지에 상담에서 고른 단말·할부 금액이 찍혀요. 그래도 인쇄할까요?' });
+    await usimRpAsk.waitFor();
+    await usimRpAsk.getByRole('button', { name: '아니요', exact: true }).click();
+    await usimRpAsk.waitFor({ state: 'detached' });
+    await fp1.waitForFunction(() => !document.querySelector('dialog.slip-detail .slip-reprint').disabled);
+    check((await fp1.evaluate(() => window.__gp_prints)) === usimRpBefore, '유심만 다시 인쇄 물음에 [아니요]인데 인쇄했어요');
+    await usimRpBtn.click();
+    await usimRpAsk.getByRole('button', { name: '예', exact: true }).click();
+    await fp1.waitForFunction(n => window.__gp_prints === n + 1, usimRpBefore);
+    await fp1.unroute(usimDetail);
     await rpDet.getByRole('button', { name: '닫기' }).click();
     await rpDet.waitFor({ state: 'detached' });
     // no_form_note: 서식지 위치표 전에 한 접수(인쇄 값 없음)는 단추 대신 글.
@@ -2996,6 +3342,7 @@ async function main() {
     await kpFail.getByRole('button', { name: '그대로 접수' }).click();
     await kp.locator('section.slip .slip-sum').waitFor();
     check(!(await kp.locator('section.slip .slip-sum').textContent()).includes('인쇄 값 함께 보냄'), '인쇄 값을 맞춰 보지 못했는데 인쇄 값을 붙였어요');
+    check((await kp.locator('section.slip .slip-sum').textContent()).includes('인쇄 값을 붙이지 못해 빼고 보내요'), '인쇄 값을 못 받아 뺐는데 확인 한 장에 알리는 줄이 없어요');
     await kp.unroute('**/pc/api/forms/kit*');
     await kp.close();
     // options_locked_while_opening: 바탕 그림을 여는 동안은 연령·매장·찍기·서식 고르기를 바꿀 수 없어요(인쇄된 값과 기억이 갈라지지 않게).
@@ -3218,7 +3565,13 @@ async function main() {
       await sp2.goto(`${base}/pc/#myslips`);
       await sp2.locator('table.slips tbody tr').first().locator('button.link').click();
       await sp2.locator('dialog.slip-detail').waitFor();
+      // logout_asks_then_yes(전체 점검 UX-12): [상담]에 적어 둔 접수(손님셋)가 남아 있어 먼저 물어요. 답하기 전에는 로그아웃하지
+      // 않고, [예]면 로그아웃해요.
       await sp.getByRole('button', { name: '로그아웃' }).click();
+      const outYes = sp.locator('dialog.ask', { hasText: '적던 접수가 지워져요. 로그아웃할까요?' });
+      await outYes.waitFor();
+      check((await sp2.locator('dialog.slip-detail').count()) === 1, '[로그아웃] 물음에 답하기 전에 다른 탭이 로그아웃됐어요');
+      await outYes.getByRole('button', { name: '예', exact: true }).click();
       await sp2.getByRole('button', { name: '로그인' }).waitFor({ timeout: 5_000 });
       check((await sp2.locator('dialog.slip-detail').count()) === 0, '다른 탭에서 로그아웃했는데 상세 창이 남았어요');
       await sp.getByRole('button', { name: '관리자' }).click();
@@ -3228,7 +3581,10 @@ async function main() {
       check((await sp2.locator('dialog.slip-detail').count()) === 0, '다른 탭에서 다른 사람이 로그인했는데 앞 사람 상세 창이 남았어요');
       check(!(await sp2.evaluate(() => document.body.innerText)).includes('손님둘'), '다른 탭에서 다른 사람이 로그인했는데 앞 사람 손님 값이 보여요');
       await sp2.close();
+      // 적어 둔 것이 없으면 묻지 않고 바로 로그아웃해요(새로 고침 · 창 닫기도 막지 않아요).
+      check(await sp.evaluate(() => window.dispatchEvent(new Event('beforeunload', { cancelable: true }))), '적어 둔 것이 없는데 새로 고침 · 창 닫기를 막아요');
       await sp.getByRole('button', { name: '로그아웃' }).click();
+      check((await sp.locator('dialog.ask').count()) === 0, '적어 둔 것이 없는데 [로그아웃]이 물었어요');
       await sp.getByRole('button', { name: '직원', exact: true }).click();
       await sp.getByLabel('이름').fill('직원가');
       await sp.getByLabel('비밀번호(6자리)').fill('246813');
@@ -3392,6 +3748,8 @@ async function main() {
     await lp.locator('#slip-deal-agency').waitFor();
     const ags = await lp.locator('#slip-deal-agency option').allTextContents();
     check(ags.includes('GH') && ags.includes('AB'), `접수 칸 대리점에 켠 GH가 없어요: ${ags.join('/')}`);
+    // two_agencies_not_prepicked(전체 점검 UX-8): 대리점이 둘(AB · GH)이면 저절로 고르지 않아요(사람이 골라요).
+    check((await lp.locator('#slip-deal-agency').inputValue()) === '', '대리점이 둘인데 저절로 골랐어요');
     await closeChecked(lg.context, lp, '장부 관리자');
     // office_sees_no_ledger_sections: 개통실 [자료]에는 장부 이름표가 없고, [설정]은 메뉴에 없어요.
     await page.goto(`${base}/pc/#salesdata`);
@@ -4045,6 +4403,44 @@ async function main() {
         check((await box.locator('.pb-old').count()) === 1 && !warns.some(w => w.includes('오늘 올린 단가표가 아니에요')),
           `오늘 판이 아니라는 줄이 확인 한 장 경고에 들어갔어요(${warns.join(' / ')})`);
         check(await sum.getByRole('button', { name: '접수 확정' }).isEnabled(), '경고가 있다고 [접수 확정]이 잠겼어요(경고만 해야 해요)');
+        // usim_only_drops_price(전체 점검 SLIP-1): [유심만]을 켜면 상담에서 자리만 채운 단말의 값이 확인 한 장에서 빠지고
+        // (상품 줄 '유심만' · 결제 · 할부원금 · 단가표 줄 · 경고 없음) 보내는 몸에 단가표 값(price)이 없어요. 끄면 그대로 돌아와요.
+        await pg.locator('#slip-deal-usim_only').check();
+        await sum.waitFor({ state: 'detached', timeout: 5_000 });
+        await go.click();
+        await sum.waitFor();
+        const usimRows = Object.fromEntries(await sum.locator('table.slip-sum-t tr').evaluateAll(trs =>
+          trs.map(tr => [tr.querySelector('th').textContent, tr.querySelector('td').textContent])));
+        check(usimRows['상품'] === 'SK 이동 · 유심만' && usimRows['일련번호'] === '유심만',
+          `유심만 확인 한 장의 상품 · 일련번호 줄이 달라요(${usimRows['상품']} / ${usimRows['일련번호']})`);
+        check(!('결제' in usimRows) && !('할부원금' in usimRows) && !('현금가' in usimRows) && !('단가표 기준 받을 금액' in usimRows),
+          `유심만 확인 한 장에 단말 금액 줄이 남았어요(${Object.keys(usimRows).join(' · ')})`);
+        check((await sum.locator('.slip-price-warn').count()) === 0, '유심만 접수인데 단가표 경고가 보여요');
+        // usim_sum_survives_redraw(전체 점검 SLIP-1): 유심만 확인 한 장은 단가표 칸에서 체크를 켰다 꺼도(칸과 상담이 다시 그려져요)
+        // 닫히지 않아요. 보낼 몸에 단가표 값이 없어서 칸의 값이 바뀌어도 보낼 값은 그대로예요(유심만이 아니면 아래처럼 닫혀요).
+        await box.getByRole('checkbox', { name: '할부 (+5만)' }).check();
+        await waitPb('.pb-total .pb-v', '37만');
+        check((await sum.count()) === 1, '유심만 확인 한 장이 단가표 칸의 체크를 켜자 닫혔어요');
+        await box.getByRole('checkbox', { name: '할부 (+5만)' }).uncheck();
+        await waitPb('.pb-total .pb-v', '32만');
+        check((await sum.count()) === 1 && (await sum.getByRole('button', { name: '접수 확정' }).isEnabled()), '유심만 확인 한 장이 단가표 칸을 다시 그리자 닫혔어요');
+        let usimBody = null;
+        // 서버에는 남기지 않아요(뒤 걸음의 접수 수를 바꾸지 않게): 보낸 몸만 잡고 지어낸 거절을 줘요.
+        await pg.route('**/pc/api/slips', r => {
+          if (r.request().method() !== 'POST') return r.continue();
+          usimBody = r.request().postDataJSON();
+          return r.fulfill({ status: 400, contentType: 'application/json',
+            body: JSON.stringify({ error: { code: 'bad_request', message: '시험이라 받지 않아요' } }) });
+        });
+        await sum.getByRole('button', { name: '접수 확정' }).click();
+        await ss.locator('.slip-err', { hasText: '시험이라 받지 않아요' }).waitFor({ timeout: 5_000 });
+        await pg.unroute('**/pc/api/slips');
+        check(!!usimBody && usimBody.deal.usim_only === true && !('price' in usimBody),
+          `유심만 접수에 단가표 값을 붙여 보냈어요(${JSON.stringify(usimBody && { usim_only: usimBody.deal.usim_only, price: 'price' in usimBody })})`);
+        await pg.locator('#slip-deal-usim_only').uncheck();
+        await go.click();
+        await sum.waitFor();
+        check((await sumRow()) === '32만', `유심만을 끈 뒤 단가표 줄이 돌아오지 않았어요(${await sumRow()})`);
         // 칸에서 체크를 바꾸면 확인 한 장은 닫혀요(보낼 값이 바뀌었으니까요).
         await box.getByRole('checkbox', { name: '할부 (+5만)' }).check();
         await sum.waitFor({ state: 'detached', timeout: 5_000 });
@@ -4174,6 +4570,36 @@ async function main() {
         check(res3.status() === 200 && b3.req !== failPosts[0].req && !!b3.price && b3.price.region === '충청',
           `칸을 바꾼 뒤 접수가 새 req · 충청 값이 아니에요(${res3.status()} · ${b3.price ? b3.price.region : '-'})`);
         await ss.locator('.slip-done').waitFor();
+
+        // sole_agency_reaches_price_box(전체 점검 UX-8): 하나뿐이라 저절로 고른 대리점도 단가표 칸에 닿아요(사람이 고르지 않아도
+        // 그 대리점의 추가 조건 줄이 보여요). 통신사를 바꾸면 대리점이 따라 바뀌고(KT는 CD) 앞 대리점의 추가 조건은 사라졌다가,
+        // 돌아오면 다시 보여요. SK 대리점은 이제 둘(AB · GH)이라, 목록 답에서 SK를 AB 하나로 바꿔서 봐요.
+        const soleLists = '**/pc/api/slips/lists';
+        await pg.route(soleLists, async r => {
+          const res = await r.fetch();
+          const j = await res.json();
+          j.agencies = { ...j.agencies, SK: ['AB'] };
+          await r.fulfill({ response: res, json: j });
+        });
+        const agencyIs = want => pg.waitForFunction(w => {
+          const a = document.getElementById('slip-deal-agency');
+          return !!a && a.value === w;
+        }, want);
+        await ss.getByRole('button', { name: '새 손님 접수', exact: true }).click();
+        await agencyIs('AB');
+        await box.locator('.pb-extra').waitFor({ timeout: 5_000 });
+        await pg.locator('#car').selectOption('KT');
+        await pg.locator('#devq').fill('');
+        await pg.locator('#devq').pressSequentially('시험');
+        await pg.locator('.cs-list .cs-list-item').first().click();
+        await pg.locator('#csResult .cs-opt strong').first().waitFor();
+        await agencyIs('CD');
+        check((await box.locator('.pb-extra').count()) === 0, 'KT로 바꿨는데 SK 대리점(AB)의 추가 조건이 단가표 칸에 남았어요');
+        await pickQuote(pg);
+        await pg.locator('#typ').selectOption({ label: '이동' });
+        await agencyIs('AB');
+        await box.locator('.pb-extra').waitFor({ timeout: 5_000 });
+        await pg.unroute(soleLists);
       }
 
       // second_hidden: 세컨 · 유선 상담에는 칸이 없어요.

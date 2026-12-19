@@ -2,14 +2,14 @@
 // 직원은 왼쪽 메뉴 없이 위 줄에 [상담] 링크 하나예요. 틀을 그리면 메뉴 숫자·창 제목을 바로 한 번 고치고,
 // 그 뒤 30초마다 숫자·제목·알림 줄과 (조용할 때) 목록 탭을 새로 그려요.
 import { api } from './api.js';
-import { h, clear } from './dom.js';
+import { h, clear, askYes } from './dom.js';
 import {
   titleFor, menuFor, tabsFor, parseHash, defaultTab, headTitle, badgeText, noticeLevel, idleOver, pendingDevices,
   activityStep, idleLogoutOn, idleMs, sameUser,
 } from './logic.js';
 import { VIEWS } from './tabs.js';
 import { renderLogin } from './view-login.js';
-import { slipClear } from './view-slip.js';
+import { slipClear, slipDirty } from './view-slip.js';
 import { closeSlipDetails } from './view-slips.js';
 
 const REFRESH_MS = 30_000;
@@ -206,7 +206,13 @@ function drawFrame(session) {
     return a;
   };
   const who = h('span', { class: 'who' }, session.display);
-  const out = h('button', { type: 'button', class: 'logout', on: { click: logout } }, '로그아웃');
+  // 손으로 누른 [로그아웃]은 적던 접수가 있으면 한 번 물어요(잘못 눌러 손님 값을 잃지 않게, 전체 점검 UX-12).
+  // 저절로 하는 로그아웃(입력 없음 · 다른 탭 · 서버가 세션을 끝냄)은 묻지 않고 바로 지워요.
+  const onLogout = async () => {
+    if (slipDirty() && !(await askYes('적던 접수가 지워져요. 로그아웃할까요?'))) return;
+    logout();
+  };
+  const out = h('button', { type: 'button', class: 'logout', on: { click: onLogout } }, '로그아웃');
   if (staff) {
     // 직원: 왼쪽 메뉴 없이 위 줄에 [상담] 하나(판매 ① 약속 3-7).
     const nav = h('nav', { class: 'tabs' }, menuFor('staff').flatMap(g => g.items.map(link)));
@@ -394,6 +400,14 @@ async function tick() {
 }
 
 window.addEventListener('hashchange', () => route());
+// 적던 접수가 있을 때 새로 고침(F5) · 창 닫기를 하면 브라우저가 '나갈까요?'를 물어요(전체 점검 UX-12). 손님 값은 어디에도
+// 적어 두지 않아요: 묻기만 해요. 로그아웃은 화면을 먼저 비우니 묻지 않아요.
+window.addEventListener('beforeunload', e => {
+  if (!frame || !slipDirty()) return;
+  e.preventDefault();
+  // 예전 브라우저는 이 값이 있어야 물어요.
+  e.returnValue = true;
+});
 window.addEventListener('gp-logout', () => {
   if (frame) showLogin();
 });

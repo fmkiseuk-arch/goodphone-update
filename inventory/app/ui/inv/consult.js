@@ -17,7 +17,7 @@ import {
 } from './consult-extra.js';
 // 판매 ② [상담] 아래 접수 칸(계획 D Task 3): PC와 같은 바이트의 칸 표(slip-fields.js)와 PC view-slip.js와 같은 규칙.
 import { saleOf as slipSaleOf } from './slip-fields.js';
-import { slipPanel, slipClear, slipSaleChanged, slipAlive, slipBusy, slipAgency } from './slip.js';
+import { slipPanel, slipClear, slipSaleChanged, slipAlive, slipBusy, slipAgency, slipLeaveOk } from './slip.js';
 // 판매 ④ 단가표 칸(계획 C): PC와 같은 바이트의 칸(price-box.js) · 계산(price-calc.js). 받기만 앱 price-data.js(inv_price).
 import { priceBox, boxInput } from './price-box.js';
 
@@ -994,13 +994,23 @@ function build(root, D, bannerText) {
       }));
     }
     list.push(btn('새 상담', null, newConsult));
-    if (QW) for (const [next, label] of nexts()) list.push(btn(label, null, () => goNext(next)));
+    // [이어서 …]는 접수 정보만 지워요: 적어 둔 접수 정보가 있으면 먼저 물어요(전체 점검 APPSALES-3). 묻는 사이 견적이 바뀌어
+    // 그 길이 없어졌으면 넘어가지 않아요.
+    if (QW) {
+      for (const [next, label] of nexts()) {
+        list.push(btn(label, null, async () => {
+          if ((await slipLeaveOk('deal')) && nexts().some(([n]) => n === next)) goNext(next);
+        }));
+      }
+    }
     btnBox.replaceChildren(...list);
   }
 
   /** [새 상담]: 다음 손님이라 담은 견적도 비우고, 판매 접수 칸도 손님까지 비우고 접어요(판매 ② 약속 6-2). */
-  function newConsult() {
+  async function newConsult() {
     if (slipBusy()) return;
+    // 접수 칸에 적어 둔 것이 있으면 지우기 전에 한 번 물어요(전체 점검 APPSALES-3). 묻는 사이 보내기 시작했으면 그만둬요.
+    if (!(await slipLeaveOk('all')) || slipBusy()) return;
     tabStore.write(CART_KEY, []);
     cartDraw();
     skMem = null;

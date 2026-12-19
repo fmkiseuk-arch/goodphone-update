@@ -219,6 +219,59 @@ fn office_list_order() {
     }
 }
 
+/// 전체 점검 SLIP-4: 500줄에서 잘렸으면 `more: true`로 알려요. 줄 수(500)와 차례는 그대로예요.
+#[test]
+fn office_list_says_more() {
+    let ts = server();
+    let office = ts.pc_office(PARK);
+    let cd = seed::place_id(&ts, "창동");
+    let other = seed::place_id(&ts, "다산");
+    let now = ts.state.clock.now_ms();
+    let day = goodphone_server::clock::kst_date(now);
+    // 지어낸 접수 줄(t74와 같은 모양): 손님 값 자리에는 지어낸 바이트예요.
+    let put = |from: i64, to: i64, place: i64| {
+        ts.write(|tx| {
+            for n in from..to {
+                tx.execute(
+                    "INSERT INTO slips(req, no, rid, kst_date, seq, created_at, updated_at, by_name,
+                                       by_role, seller, place_id, sk, car, typ, goods, serial,
+                                       serial_later, usim_only, shown, secret, warn, ledger_state,
+                                       ledger_row, ledger_missing)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6, '박시험', 'office', '김시험', ?7, '모바일',
+                             'SK', '이동', 'SK 이동 · 가상폰 A', '', 0, 0, '{}', x'01020304', '[]',
+                             'sent', 5, '[]')",
+                    params![
+                        format!("00000000-0000-4000-8000-{n:012}"),
+                        format!("261218-{:04}", n + 1),
+                        format!("{n:08x}"),
+                        day,
+                        n + 1,
+                        now - n,
+                        place
+                    ],
+                )?;
+            }
+            Ok::<_, rusqlite::Error>(())
+        })
+        .unwrap();
+    };
+    let len = |r: &Value| r["rows"].as_array().unwrap().len();
+    put(0, 500, cd);
+    let r = ok(&office.get("/pc/api/slips"));
+    assert_eq!((len(&r), &r["more"]), (500, &json!(false)), "딱 500줄");
+    put(500, 501, other);
+    let r = ok(&office.get("/pc/api/slips"));
+    assert_eq!((len(&r), &r["more"]), (500, &json!(true)), "501줄");
+    // 가장 오래된 한 줄이 잘려요(차례는 그대로).
+    assert_eq!(r["rows"][0]["no"], "261218-0001");
+    assert_eq!(r["rows"][499]["no"], "261218-0500");
+    // 매장을 고르면 500줄 안이라 다 보여요.
+    let r = ok(&office.get(&format!("/pc/api/slips?store={other}")));
+    assert_eq!((len(&r), &r["more"]), (1, &json!(false)), "다른 매장만");
+    let r = ok(&office.get(&format!("/pc/api/slips?store={cd}")));
+    assert_eq!((len(&r), &r["more"]), (500, &json!(false)), "한 매장 500줄");
+}
+
 #[test]
 fn admin_resend_pulls_forward() {
     let ts = server();

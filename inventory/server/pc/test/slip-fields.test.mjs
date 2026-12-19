@@ -238,6 +238,200 @@ test('sup_mark: 공시지원금을 손으로 고친 접수는 특이사항 맨 �
   assert.equal(F.summary(body).find((r) => r[0] === '특이사항')[1], `${mark} 메모`);
 });
 
+test('summary_usim_only: 유심만이면 자리만 채운 단말·색상·결제 금액 줄이 없어요(전체 점검 SLIP-1)', () => {
+  const u = clone(FXC.base);
+  u.deal.usim_only = true;
+  u.deal.usim = 'eSIM';
+  assert.ok(u.sale.dev && u.sale.color && u.sale.P > 0, '바탕 몸에 단말·색상·할부원금이 있어야 이 시험이 뜻이 있어요');
+  const rows = F.summary(u);
+  const get = (k) => (rows.find((r) => r[0] === k) || [])[1];
+  assert.equal(get('상품'), 'SK 이동 · 유심만');
+  assert.equal(get('결제'), undefined);
+  assert.equal(get('할부원금'), undefined);
+  assert.equal(get('현금가'), undefined);
+  assert.equal(get('요금제'), '5GX 프라임(T 우주)', '요금제 줄은 그대로');
+  assert.equal(get('대리점'), 'AB');
+  assert.equal(get('전 통신사'), 'KT');
+  assert.equal(get('일련번호'), '유심만(eSIM)', '일련번호 줄은 그대로');
+  // 현금 견적이어도 현금가 줄이 없어요.
+  u.sale.pay = '현금';
+  u.sale.cash = 955000;
+  u.sale.P = 0;
+  assert.equal(F.summary(u).find((r) => r[0] === '현금가'), undefined);
+  // 유선은 유심만이 켜진 채 남아 있어도 줄이 그대로예요(유선에는 유심만 칸이 없어요).
+  const w = clone(FXC.base);
+  w.sale = clone(FXC.wired);
+  w.deal.usim_only = true;
+  assert.equal(F.summary(w).find((r) => r[0] === '상품')[1], 'SK브로드밴드 동판 · 인터넷+TV');
+  // 유심만이 아니면 앞과 같아요.
+  const n = clone(FXC.base);
+  assert.equal(F.summary(n).find((r) => r[0] === '상품')[1], 'SK 이동 · 갤럭시 S25 256GB · 아이시 블루');
+  assert.equal(F.summary(n).find((r) => r[0] === '할부원금')[1], '955,000원');
+});
+
+test('price_wanted: 단가표 값은 모바일 견적에만 붙이고, 유심만 접수에는 붙이지 않아요(전체 점검 SLIP-1)', () => {
+  assert.equal(F.priceWanted({ sk: '모바일' }, { usim_only: false }), true);
+  assert.equal(F.priceWanted({ sk: '모바일' }, { usim_only: true }), false, '유심만: 자리만 채운 단말의 값이에요');
+  assert.equal(F.priceWanted({ sk: '세컨' }, { usim_only: false }), false);
+  assert.equal(F.priceWanted({ sk: '유선' }, { usim_only: false }), false);
+  assert.equal(F.priceWanted(null, { usim_only: false }), false);
+  assert.equal(F.priceWanted({ sk: '모바일' }, null), true);
+});
+
+test('minor_as_adult: 구분이 개인인데 주민번호로는 만 19세가 안 된 손님(전체 점검 SLIP-5)', () => {
+  const c = (kind, rrn) => ({ kind, rrn });
+  // 2010-05-05생: 2026-12-19에 만 16세.
+  assert.equal(F.minorAsAdult(c('개인', '100505-3000000'), '2026-12-19'), true);
+  assert.equal(F.minorAsAdult(c('개인', '1005054000000'), '2026-12-19'), true, '하이픈 없이 적어도');
+  // 어른(1990년생) · 구분을 이미 미성년자로 고름 · 법인(법인번호로 나이를 재지 않아요).
+  assert.equal(F.minorAsAdult(c('개인', '900101-1000000'), '2026-12-19'), false);
+  assert.equal(F.minorAsAdult(c('미성년자', '100505-3000000'), '2026-12-19'), false);
+  assert.equal(F.minorAsAdult(c('법인', '100505-3000000'), '2026-12-19'), false);
+  // 만 19세 생일 전날까지는 미성년자, 생일부터는 아니에요(2007-12-20생).
+  assert.equal(F.minorAsAdult(c('개인', '071220-3000000'), '2026-12-19'), true);
+  assert.equal(F.minorAsAdult(c('개인', '071220-3000000'), '2026-12-20'), false);
+  // 7번째 자리로 세기를 정해요(rrnOk와 같게): 1·2·5·6은 1900년대라 어른.
+  assert.equal(F.minorAsAdult(c('개인', '100505-1000000'), '2026-12-19'), false);
+  assert.equal(F.minorAsAdult(c('개인', '100505-7000000'), '2026-12-19'), true, '외국인 등록번호(7·8)도 2000년대');
+  // 주민번호나 날짜를 못 읽으면 묻지 않아요(검사 check가 먼저 걸러요).
+  assert.equal(F.minorAsAdult(c('개인', '100505-300000'), '2026-12-19'), false);
+  assert.equal(F.minorAsAdult(c('개인', '101305-3000000'), '2026-12-19'), false);
+  assert.equal(F.minorAsAdult(c('개인', '100505-3000000'), ''), false);
+  assert.equal(F.minorAsAdult(c('개인', '100505-3000000'), '2026/12/19'), false);
+  assert.equal(F.minorAsAdult(null, '2026-12-19'), false);
+});
+
+test('usim_print_ask: 유심만 접수의 인쇄 물음 글은 한 곳에서 만들어요(전체 점검 SLIP-1)', () => {
+  assert.equal(F.usimPrintAsk('서식지'), '유심만 접수예요. 서식지에 상담에서 고른 단말·할부 금액이 찍혀요. 그래도 인쇄할까요?');
+  assert.equal(F.usimPrintAsk('견적서·안내장'), '유심만 접수예요. 견적서·안내장에 상담에서 고른 단말·할부 금액이 찍혀요. 그래도 인쇄할까요?');
+});
+
+// 전체 점검 UX-1 · APPSALES-3: [새 상담]·[이어서 …]가 적어 둔 손님·접수 정보를 말없이 지우지 않게, 물을지 보는 판정이에요.
+test('dirty: 적어 둔 것이 있는지([새 상담]은 손님까지, [이어서 …]는 접수 정보만 봐요)', () => {
+  const cust = (over) => ({ kind: '개인', name: '', phone: '', rrn: '', agent: '', agent_rel: '', agent_phone: '', agent_rrn: '', addr: '', ...over });
+  const deal = (over) => ({
+    agency: '', prev_car: '', serial: '', serial_later: false, usim_only: false, usim: '', route: '', note: '', memo: '',
+    cash_in: '', transfer: '', extra_in: '', bank: '', account: '', holder: '', ...over,
+  });
+  const sl = (over) => ({ stage: 'edit', unsure: false, cust: cust(), deal: deal(), ...over });
+  assert.equal(F.dirty(sl(), 'all'), false, '빈 칸');
+  assert.equal(F.dirty(sl({ cust: cust({ kind: '법인' }) }), 'all'), false, '구분만 바꾼 것은 적은 것으로 치지 않아요');
+  assert.equal(F.dirty(sl({ cust: cust({ name: '홍시험' }) }), 'all'), true, '손님 칸');
+  assert.equal(F.dirty(sl({ cust: cust({ name: '홍시험' }) }), 'deal'), false, '[이어서 …]는 손님을 남기니 손님 칸은 안 봐요');
+  assert.equal(F.dirty(sl({ deal: deal({ memo: '메모' }) }), 'all'), true, '접수 정보 칸');
+  assert.equal(F.dirty(sl({ deal: deal({ memo: '메모' }) }), 'deal'), true);
+  assert.equal(F.dirty(sl({ deal: deal({ usim_only: true }) }), 'deal'), true, '켠 단추도');
+  assert.equal(F.dirty(sl({ deal: deal({ cash_in: '0' }) }), 'deal'), true, '적은 금액 글');
+  assert.equal(F.dirty(sl({ stage: 'sum' }), 'deal'), true, '확인 한 장');
+  assert.equal(F.dirty(sl({ stage: 'fail' }), 'deal'), true, '답을 못 받음');
+  assert.equal(F.dirty(sl({ unsure: true }), 'all'), true, '앞 접수가 들어갔을 수 있음');
+  assert.equal(F.dirty(sl({ stage: 'done', cust: cust({ name: '홍시험' }) }), 'all'), false, '접수가 끝났으면 묻지 않아요');
+  assert.equal(F.dirty(sl({ stage: 'done', unsure: true }), 'deal'), false);
+  assert.equal(F.dirty(null, 'all'), false);
+  assert.equal(F.dirty({ stage: 'edit' }, 'all'), false, '칸이 없어도 터지지 않아요');
+});
+
+// 전체 점검 UX-8: 통신사에 대리점이 하나뿐이면 화면이 저절로 골라요. 사람이 적은 것이 아니라서 '지울까요?'를 묻지 않아요.
+test('auto_agency: 대리점이 하나뿐이고 아직 고르지 않았을 때만 그 대리점', () => {
+  assert.equal(F.autoAgency(['AB'], ''), 'AB');
+  assert.equal(F.autoAgency(['AB'], 'AB'), '', '이미 골랐으면 건드리지 않아요');
+  assert.equal(F.autoAgency(['AB', 'GH'], ''), '', '둘 이상이면 사람이 골라요');
+  assert.equal(F.autoAgency([], ''), '');
+  assert.equal(F.autoAgency(null, ''), '');
+  assert.equal(F.autoAgency([''], ''), '', '빈 이름은 고르지 않아요');
+  assert.equal(F.autoAgency([7], ''), '', '글이 아니면 고르지 않아요');
+  // 사람이 일부러 [고르기]로 되돌린 대리점은 다시 저절로 고르지 않아요([접수]가 '대리점을 골라 주세요'라고 한 칸이 저절로 채워지지 않게).
+  assert.equal(F.autoAgency(['AB'], '', 'AB'), '', '일부러 비운 대리점');
+  assert.equal(F.autoAgency(['CD'], '', 'AB'), 'CD', '통신사를 바꿔 다른 대리점 하나뿐이면 골라요');
+  assert.equal(F.autoAgency(['AB'], '', ''), 'AB');
+});
+
+test('dirty_auto_agency: 하나뿐이라 저절로 골라진 대리점은 적어 둔 것으로 세지 않아요', () => {
+  const deal = (over) => ({
+    agency: '', prev_car: '', serial: '', serial_later: false, usim_only: false, usim: '', route: '', note: '', memo: '',
+    cash_in: '', transfer: '', extra_in: '', bank: '', account: '', holder: '', ...over,
+  });
+  const sl = (over) => ({ stage: 'edit', unsure: false, cust: { kind: '개인', name: '' }, deal: deal(), ...over });
+  assert.equal(F.dirty(sl({ agencyAuto: 'AB', deal: deal({ agency: 'AB' }) }), 'all'), false);
+  assert.equal(F.dirty(sl({ agencyAuto: 'AB', deal: deal({ agency: 'AB' }) }), 'deal'), false);
+  assert.equal(F.dirty(sl({ deal: deal({ agency: 'AB' }) }), 'deal'), true, '손으로 고른 대리점은 세요');
+  assert.equal(F.dirty(sl({ agencyAuto: '', deal: deal({ agency: 'AB' }) }), 'deal'), true);
+  assert.equal(F.dirty(sl({ agencyAuto: 'AB', deal: deal({ agency: 'CD' }) }), 'deal'), true, '그 뒤 다른 대리점으로 바꿨으면 세요');
+  assert.equal(F.dirty(sl({ agencyAuto: 'AB', deal: deal({ agency: 'AB', memo: '메모' }) }), 'deal'), true, '다른 칸을 적었으면 세요');
+  assert.equal(F.dirty(sl({ agencyAuto: 'AB', cust: { kind: '개인', name: '홍시험' }, deal: deal({ agency: 'AB' }) }), 'all'), true, '손님 칸은 그대로 세요');
+  assert.equal(F.dirty(sl({ agencyAuto: 'AB', stage: 'sum', deal: deal({ agency: 'AB' }) }), 'deal'), true, '확인 한 장은 그대로 세요');
+  assert.equal(F.dirty(sl({ agencyAuto: 'AB', deal: deal() }), 'deal'), false, '비운 대리점');
+});
+
+// 전체 점검 SLIP-12: 꼭 채울 칸을 이름 옆에 표시해요([접수]가 한 번에 하나씩만 알려 줘서 여러 번 누르지 않게).
+test('must_fill: 꼭 채워야 하는 칸(보이는 칸에만 물어요) — 비우면 check가 그 칸에서 걸려요', () => {
+  for (const fid of ['cust.name', 'cust.phone', 'cust.rrn', 'deal.agency']) assert.equal(F.mustFill(fid, {}), true, fid);
+  assert.equal(F.mustFill('cust.kind', {}), false, '구분은 늘 골라져 있어요');
+  for (const fid of ['cust.agent', 'cust.agent_rel', 'cust.agent_phone', 'cust.agent_rrn']) {
+    assert.equal(F.mustFill(fid, {}), true, `${fid}: 미성년자 · 법인일 때만 보이고 그때는 모두 채워요`);
+  }
+  assert.equal(F.mustFill('deal.prev_car', {}), true, '전 통신사는 이동일 때만 보이고 그때는 꼭 골라요');
+  assert.equal(F.mustFill('deal.serial', { serial_later: false, usim_only: false }), true);
+  assert.equal(F.mustFill('deal.serial', { serial_later: true }), false, '개통실이 채우면 비워 둬요');
+  assert.equal(F.mustFill('deal.serial', { usim_only: true }), false, '유심만이면 비워 둬요');
+  assert.equal(F.mustFill('deal.serial', null), true);
+  for (const fid of ['cust.addr', 'deal.serial_later', 'deal.usim_only', 'deal.usim', 'deal.route', 'deal.note', 'deal.memo',
+    'deal.cash_in', 'deal.transfer', 'deal.extra_in', 'deal.bank', 'deal.account', 'deal.holder', 'none', null]) {
+    assert.equal(F.mustFill(fid, {}), false, String(fid));
+  }
+  // 표시와 검사가 어긋나지 않게: 표시한 칸을 비우면 check가 바로 그 칸을 짚어요(바탕은 개인 · 모바일 이동).
+  for (const fid of ['cust.name', 'cust.phone', 'cust.rrn', 'deal.agency', 'deal.prev_car', 'deal.serial']) {
+    assert.equal(F.check(apply({ [fid]: '' })).field, fid, `${fid}를 비우면`);
+  }
+  for (const k of ['agent', 'agent_rel', 'agent_phone', 'agent_rrn']) {
+    const filled = { 'cust.kind': '미성년자', 'cust.agent': '홍부모', 'cust.agent_rel': '부', 'cust.agent_phone': '010-0000-0001', 'cust.agent_rrn': '700101-1000000' };
+    assert.equal(F.check(apply(filled)), null);
+    assert.equal(F.check(apply({ ...filled, [`cust.${k}`]: '' })).field, `cust.${k}`);
+  }
+  // 표시하지 않은 칸은 비워도 돼요.
+  assert.equal(F.check(apply({ 'cust.addr': '', 'deal.usim': '', 'deal.route': '', 'deal.note': '', 'deal.memo': '' })), null);
+});
+
+test('agency_empty_note: 대리점 목록이 비었을 때 칸 아래 글(목록을 못 받았으면 관리자가 아니라 연결을 말해요)', () => {
+  assert.equal(F.agencyEmptyNote(false, true), '목록을 받지 못했어요. 연결을 확인하고 [접수]를 다시 눌러 주세요');
+  assert.equal(F.agencyEmptyNote(false, false), '목록을 받지 못했어요. 연결을 확인하고 [접수]를 다시 눌러 주세요');
+  assert.equal(F.agencyEmptyNote(true, true), '이 통신사의 대리점 목록이 없어요. 관리자에게 알려 주세요');
+  assert.equal(F.agencyEmptyNote(true, false), '상담에서 통신사를 고르면 나와요');
+});
+
+// 전체 점검 UX-11: 접수 뒤 단추 이름을 PC와 앱이 같은 글로 써요(다음 상담마다 단추 하나).
+test('next_same_label: [같은 손님으로 …] 단추 이름', () => {
+  assert.equal(F.nextSameLabel('이어서 세컨 상담'), '같은 손님으로 세컨 상담');
+  assert.equal(F.nextSameLabel('이어서 유선 상담'), '같은 손님으로 유선 상담');
+  assert.equal(F.nextSameLabel('모바일 상담'), '같은 손님으로 모바일 상담');
+  assert.equal(F.nextSameLabel(null), '같은 손님으로');
+});
+
+// 전체 점검 UX-9: [접수]가 인쇄 값을 만들려고 기다리는 것은 꼭 필요한 일이 아니라서, 멈춘 연결에서는 정한 시간만 기다려요.
+test('wait_or: 정한 시간 안에 답이 오면 그 답, 아니면 대신 값(늦게 온 답 · 실패는 버려요)', async () => {
+  assert.equal(await F.waitOr(Promise.resolve('답'), 50, null), '답');
+  assert.equal(await F.waitOr('바로 값', 50, null), '바로 값');
+  const slow = new Promise((r) => setTimeout(() => r('늦은 답'), 60));
+  assert.equal(await F.waitOr(slow, 10, null), null, '기다리다 그만둬요');
+  await assert.rejects(F.waitOr(Promise.reject(new Error('실패')), 50, null), /실패/, '그 안에 온 실패는 그대로');
+  const lateFail = new Promise((_, rej) => setTimeout(() => rej(new Error('늦은 실패')), 30));
+  assert.equal(await F.waitOr(lateFail, 5, '대신'), '대신');
+  // 늦게 온 실패가 '아무도 받지 않은 실패'로 터지지 않아요.
+  await new Promise((r) => setTimeout(r, 60));
+});
+
+test('leave_ask:지우기 전에 묻는 글(답을 못 받은 접수가 있으면 [내 접수]부터 보라고 해요)', () => {
+  const sl = (over) => ({ stage: 'edit', unsure: false, cust: {}, deal: {}, ...over });
+  assert.equal(F.leaveAsk(sl(), 'all'), '적어 둔 손님·접수 정보를 모두 지우고 새 상담을 할까요?');
+  assert.equal(F.leaveAsk(sl({ stage: 'sum' }), 'all'), '적어 둔 손님·접수 정보를 모두 지우고 새 상담을 할까요?');
+  assert.equal(F.leaveAsk(sl({ stage: 'fail' }), 'all'), '보낸 접수가 들어갔을 수 있어요. [내 접수]에서 확인한 뒤 새 상담을 할까요?');
+  assert.equal(F.leaveAsk(sl({ unsure: true }), 'all'), '보낸 접수가 들어갔을 수 있어요. [내 접수]에서 확인한 뒤 새 상담을 할까요?');
+  assert.equal(F.leaveAsk(sl(), 'deal'), '적어 둔 접수 정보를 지우고 이어서 상담할까요? 손님 정보는 그대로 둬요.');
+  assert.equal(F.leaveAsk(sl({ stage: 'fail' }), 'deal'), '보낸 접수가 들어갔을 수 있어요. [내 접수]에서 확인한 뒤 이어서 상담할까요?');
+  // 30분 지운 뒤의 알림 줄(UX-3 · SLIP-7): 손님 값은 넣지 않아요.
+  assert.equal(F.IDLE_NOTE, '30분 동안 입력이 없어서 적어 둔 손님·접수 정보를 지웠어요. 다시 적어 주세요.');
+});
+
 test('car_short: 대리점 목록 열쇠는 서버 car_short와 같아요(모바일·세컨은 car, 유선은 wcar)', () => {
   assert.equal(F.carShort({ sk: '모바일', car: 'SK', wcar: '' }), 'SK');
   assert.equal(F.carShort({ sk: '세컨', car: ' KT ', wcar: '' }), 'KT');
@@ -277,6 +471,16 @@ test('ledger_text: 접수 결과의 장부 상태 글', () => {
   assert.equal(F.ledgerText(null), '');
 });
 
+test('filed_text: 접수가 끝난 칸에 어느 매장 · 누구 이름으로 들어갔는지 한 줄(서버 답 그대로)', () => {
+  assert.equal(F.filedText({ store: '가상매장', seller: '가상판매자' }), '매장 가상매장 · 판매자 가상판매자');
+  // 매장을 못 찾은 접수(store 없음)는 판매자만, 둘 다 없거나 글이 아니면 줄이 없어요.
+  assert.equal(F.filedText({ store: null, seller: '가상판매자' }), '판매자 가상판매자');
+  assert.equal(F.filedText({ store: ' 가상매장 ', seller: '' }), '매장 가상매장');
+  assert.equal(F.filedText({ store: 3, seller: ['x'] }), '');
+  assert.equal(F.filedText({}), '');
+  assert.equal(F.filedText(null), '');
+});
+
 test('pure_module: 화면·저장소·지금 시각·주소를 쓰지 않아요', () => {
   const src = fs.readFileSync(new URL('../slip-fields.js', import.meta.url), 'utf8');
   const code = src.replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|[^:])\/\/.*$/gm, '$1');
@@ -300,6 +504,56 @@ test('type_filter: 이름 칸은 숫자를, 계좌는 숫자·하이픈·빈칸 
   assert.equal(F.typeKind('deal.account'), 'account');
   assert.equal(F.typeKind('deal.memo'), '');
   assert.ok(F.TYPE_NOTE.name && F.TYPE_NOTE.account);
+});
+
+// 전체 점검 SLIP-10: 법인은 등록된 이름에 숫자가 들어갈 수 있어요(고객명 · 예금주만). 개인 · 미성년자와 다른 이름 칸은 그대로 막아요.
+test('type_filter_corp: 법인이면 고객명 · 예금주의 숫자를 빼지 않아요(다른 이름 칸은 그대로 빼요)', () => {
+  assert.equal(F.typeFilter('cust.name', '24시가상마트', true), '24시가상마트');
+  assert.equal(F.typeFilter('deal.holder', '가상365상사', true), '가상365상사');
+  assert.equal(F.typeFilter('cust.name', '24시가상마트'), '시가상마트', '법인이 아니면 빼요');
+  assert.equal(F.typeFilter('cust.name', '24시가상마트', false), '시가상마트');
+  assert.equal(F.typeFilter('cust.agent', '김대표2', true), '김대표', '대표 이름은 사람 이름이라 빼요');
+  assert.equal(F.typeFilter('cust.agent_rel', '대표1', true), '대표');
+  assert.equal(F.typeFilter('deal.bank', '가상은행1', true), '가상은행');
+  assert.equal(F.typeFilter('deal.account', '12가-3', true), '12-3', '계좌는 그대로');
+  assert.ok(F.nameOk('24시가상마트', true));
+  assert.ok(F.nameOk('(주)가상365', true));
+  assert.ok(!F.nameOk('24시가상마트'), '숫자를 받는다고 하지 않으면 그대로 틀려요');
+  assert.ok(!F.nameOk('365', true), '글자가 하나는 있어야 해요');
+  assert.ok(!F.nameOk('가상!24', true), '다른 기호는 그대로 틀려요');
+});
+
+// 전체 점검 SLIP-9: 붙여 넣은 TAB(보이지 않아요)은 서버가 '보낸 내용이 맞지 않아요'로만 거절해요. 보내기 전에 다듬어요.
+test('clean_text: TAB은 빈칸 하나로, 다른 조절 글자는 빼요(줄바꿈은 여러 줄 칸에서만 남겨요)', () => {
+  assert.equal(F.cleanText('가상로\t12', false), '가상로 12');
+  assert.equal(F.cleanText('가상로\t12', true), '가상로 12');
+  assert.equal(F.cleanText('첫 줄\n둘째 줄', true), '첫 줄\n둘째 줄', '여러 줄 칸은 줄바꿈을 남겨요');
+  assert.equal(F.cleanText('첫 줄\n둘째 줄', false), '첫 줄둘째 줄', '한 줄 칸은 줄바꿈을 빼요');
+  assert.equal(F.cleanText('첫 줄\r\n둘째 줄', true), '첫 줄\n둘째 줄');
+  assert.equal(F.cleanText('가\u007f나\u0000다\u001f', false), '가나다');
+  assert.equal(F.cleanText(' 가상로 12 (가상동) ', false), ' 가상로 12 (가상동) ', '보통 글은 그대로(앞뒤 빈칸도)');
+  assert.equal(F.cleanText('', true), '');
+  assert.equal(F.cleanText(null, false), '');
+  assert.equal(F.cleanText(12, false), '');
+  // 다듬은 글에는 서버가 거절하는 글자(줄바꿈 말고 0x20 아래 · 0x7f)가 없어요.
+  let all = '';
+  for (let i = 0; i < 0x80; i += 1) all += String.fromCharCode(i);
+  assert.ok(!/[\u0000-\u0009\u000b-\u001f\u007f]/.test(F.cleanText(all, true)));
+  assert.ok(!/[\u0000-\u001f\u007f]/.test(F.cleanText(all, false)));
+});
+
+test('clean_group: 보낼 묶음의 글 칸을 모두 다듬어요(여러 줄 칸만 줄바꿈을 남기고, 받은 값은 고치지 않아요)', () => {
+  const deal = { agency: 'A\tB', note: '첫 줄\n둘째\t줄', memo: '메모\u0000', serial_later: false, cash_in: '1\t000', n: 3, none: null };
+  assert.deepEqual(F.cleanGroup(deal, ['note', 'memo']),
+    { agency: 'A B', note: '첫 줄\n둘째 줄', memo: '메모', serial_later: false, cash_in: '1 000', n: 3, none: null });
+  assert.equal(deal.agency, 'A\tB', '받은 값은 그대로');
+  assert.deepEqual(F.cleanGroup({ addr: '가상로\t12\n3층' }), { addr: '가상로 123층' }, '여러 줄 칸을 주지 않으면 모두 한 줄 칸');
+  assert.deepEqual(F.cleanGroup(null), {});
+  // 다듬은 손님 묶음은 서버와 같은 검사를 지나요: TAB이 낀 이름 · 주소도 그대로 보낼 수 있어요.
+  const body = apply({});
+  body.cust = F.cleanGroup({ ...body.cust, name: '홍\t시험', addr: '가상로\t12' });
+  assert.equal(F.check(body), null);
+  assert.equal(body.cust.name, '홍 시험');
 });
 
 test('name_ok_account_ok: 서버 name_ok·account_ok와 같은 규칙', () => {
@@ -338,4 +592,96 @@ test('addr_pick: 내가 연 창의 표(16자 이상 16진수)가 맞을 때만 �
   assert.equal(F.addrPick({ ...d, n: 12 }, n), '');
   assert.ok(/^[0-9a-f]{32}$/.test(F.addrNonce()), '새 표는 32자 16진수');
   assert.notEqual(F.addrNonce(), F.addrNonce());
+});
+
+// 전체 점검 SLIP-2: 창을 닫지 않고 [주소 찾기]를 또 누르면 같은 창이 주소 끝의 표만 바뀐 채 남아요(다시 읽지 않아요).
+// 그래서 주소 창(addr.js)은 고르는 그때의 표로 보내야 접수 화면이 받아요. 화면·방송은 가짜로 바꿔 봐요.
+test('addr_window_ticket: 주소 창은 고르는 그때의 표로 보내요(표만 바뀐 창에서도 칸에 들어가게)', async () => {
+  const sent = [];
+  const node = () => ({ hidden: false, textContent: '', addEventListener() {} });
+  const els = { addrWrap: node(), addrFail: node(), addrDone: node(), addrClose: node() };
+  let pick = null;
+  const fake = {
+    document: { getElementById: (id) => els[id] },
+    location: { hash: `#${'a'.repeat(32)}` },
+    window: { close() {}, daum: { Postcode: function Postcode(o) { pick = o.oncomplete; this.embed = () => {}; } } },
+    BroadcastChannel: class { postMessage(m) { sent.push(m); } },
+    setTimeout: () => 0,
+  };
+  const saved = Object.keys(fake).map((k) => [k, Object.getOwnPropertyDescriptor(globalThis, k)]);
+  for (const k of Object.keys(fake)) Object.defineProperty(globalThis, k, { value: fake[k], configurable: true, writable: true });
+  try {
+    await import('../addr.js');
+    assert.equal(typeof pick, 'function', '검색 칸을 펼쳤어요');
+    const d = { zonecode: '01234', userSelectedType: 'R', roadAddress: '가상시 가상로 1' };
+    pick(d);
+    assert.equal(sent.length, 1);
+    assert.equal(sent[0].n, 'a'.repeat(32));
+    assert.equal(F.addrPick(sent[0], 'a'.repeat(32)), '[01234] 가상시 가상로 1');
+    // [주소 찾기]를 또 눌러 표만 바뀌었어요.
+    fake.location.hash = `#${'b'.repeat(32)}`;
+    els.addrWrap.hidden = false;
+    els.addrDone.hidden = true;
+    pick(d);
+    assert.equal(sent.length, 2);
+    assert.equal(sent[1].n, 'b'.repeat(32), '새 표로 보내야 접수 화면이 받아요');
+    assert.equal(F.addrPick(sent[1], 'b'.repeat(32)), '[01234] 가상시 가상로 1');
+    // 표가 없어졌으면 보내지 않고 알려요.
+    fake.location.hash = '#bad';
+    pick(d);
+    assert.equal(sent.length, 2, '표가 없으면 보내지 않아요');
+    assert.equal(els.addrFail.hidden, false);
+    assert.ok(els.addrFail.textContent.includes('[주소 찾기]로 열어 주세요'));
+  } finally {
+    for (const [k, desc] of saved) {
+      if (desc) Object.defineProperty(globalThis, k, desc);
+      else delete globalThis[k];
+    }
+  }
+});
+
+// 전체 점검 2차(SLIP-9~12 · UX-8 · UX-9 · UX-11 · UX-12): 화면이 위 도우미를 실제로 쓰는지 소스로 고정해요(움직임은 pc.e2e.cjs가 봐요).
+test('screen_wiring: 접수 화면이 다듬기 · 필수 표시 · 저절로 고르기 · 기다리기 · 지우기 전 묻기를 써요', () => {
+  const read = (f) => fs.readFileSync(new URL(`../${f}`, import.meta.url), 'utf8');
+  const slip = read('view-slip.js');
+  for (const need of [
+    'F.cleanGroup(SL.cust)', "F.cleanGroup(SL.deal, ['note', 'memo'])",
+    "F.typeFilter(f.id, v, SL.cust.kind === '법인')",
+    "'새 손님 접수'",
+    'F.mustFill(f.id, SL.deal)', "'aria-required'", '위에서 매장과 판매자를 먼저 골라 주세요', 'F.agencyEmptyNote(!!SL.lists, !!sale)',
+    'F.autoAgency(choices, obj[key], SL.agencyOff)', 'agencyAuto', "SL.agencyOff = sel.value ? '' : F.autoAgency(choices, '')",
+    'F.waitOr(',
+    'F.nextSameLabel(label)',
+    'export function slipDirty()',
+  ]) assert.ok(slip.includes(need), `view-slip.js: ${need}`);
+  assert.ok(!slip.includes("'같은 손님으로 다음 상품'"), '다음 상담마다 단추 하나(고르는 창 없이)');
+  const css = read('style.css');
+  assert.match(css, /table\.slip-first td \{[^}]*white-space: pre-wrap;[^}]*word-break: break-all;[^}]*\}/, '상세의 여러 줄 특이사항');
+  assert.match(css, /\.view-body:empty::before \{[^}]*content: '불러오는 중이에요…';[^}]*\}/, '빈 화면 대신 불러오는 중');
+  const consult = read('view-consult.js');
+  assert.ok(consult.includes("'견적 복사'") && !consult.includes('견적 문구 복사'), 'PC도 [견적 복사]');
+  assert.ok(!consult.includes('atText('), '최근 견적의 때도 다른 PC 목록과 같은 꼴(fmtKst)');
+  const app = read('app.js');
+  assert.ok(app.includes("'beforeunload'") && app.includes('slipDirty()'), '새로 고침 · 창 닫기 전에 브라우저가 물어요');
+  assert.ok(app.includes("askYes('적던 접수가 지워져요. 로그아웃할까요?')"), '[로그아웃]도 한 번 물어요');
+});
+
+// 전체 점검 3차(SLIP-1 · UX-4 · UX-9): 다시 인쇄의 유심만 물음 · 목록 받는 동안 잠금 · 문제 칸 테두리 · 인쇄 값을 못 붙인 줄을
+// 소스로 고정해요(움직임은 pc.e2e.cjs가 봐요).
+test('screen_wiring_3: 유심만 다시 인쇄 물음 · 목록 받는 동안 [접수] 잠금 · 문제 칸 테두리 · 인쇄 값 못 붙임 줄', () => {
+  const read = (f) => fs.readFileSync(new URL(`../${f}`, import.meta.url), 'utf8');
+  const slip = read('view-slip.js');
+  const slips = read('view-slips.js');
+  // 유심만 접수는 [서식지 다시 인쇄]도 먼저 물어요. 물음 글은 slip-fields.js 한 곳에만 있어요.
+  assert.ok(slip.includes('askYes(F.usimPrintAsk(doc))'), 'view-slip.js: 접수 칸의 인쇄 물음');
+  assert.ok(slips.includes("s.usim_only && !(await askYes(usimPrintAsk('서식지')))"), 'view-slips.js: 다시 인쇄 물음');
+  assert.ok(!slip.includes('유심만 접수예요.') && !slips.includes('유심만 접수예요.'), '물음 글을 화면 파일에 따로 적지 않아요');
+  // 목록을 받는 동안 [접수]를 잠그고(두 번 눌러도 한 번만), 끝나면 꼭 풀어요. 그사이 칸을 비웠으면 멈춰요.
+  assert.match(slip, /checking = true;\s*renderAct\(\);\s*try \{\s*await loadLists\(\);\s*\} finally \{\s*checking = false;/, '목록 받는 동안 잠금');
+  assert.match(slip, /if \(gen0 !== SL\.gen\) return;\s*(\/\/[^\n]*\s*)*if \(!SL\.lists\) return fault\(null, SL\.listsErr \|\| OFFLINE\);/, '비웠으면 멈춤');
+  // 인쇄 값을 붙이려다 못 붙였으면(답이 늦음 · 못 받음 · 너무 큼) 확인 한 장에 한 줄로 알려요.
+  assert.ok(slip.includes("const FORM_LOST = ['서식지', '인쇄 값을 붙이지 못해 빼고 보내요. 이 접수는 서식지 다시 인쇄가 안 돼요'];"), '못 붙임 줄 글');
+  assert.ok(slip.includes('else if (SL.formLost) rows.push(FORM_LOST);'), '확인 한 장에 줄');
+  const css = read('style.css');
+  assert.match(css, /\.slip-f \[aria-invalid="true"\] \{ border-color: var\(--bad\); outline: 2px solid var\(--bad\); \}/, '문제 칸 테두리');
 });

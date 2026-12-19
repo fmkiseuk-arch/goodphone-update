@@ -140,6 +140,9 @@ pub const SLIP_WAIT_MS: u64 = 6_000;
 pub const SLIP_DUP_DAYS: i64 = 30;
 /// [내 접수]가 보여 주는 날 수(오늘 포함).
 pub const SLIP_MINE_DAYS: i64 = 7;
+/// 판매사 한 사람이 하루(한국 날짜)에 낼 수 있는 접수 수. 접수번호는 모든 매장이 하루 9,999건을 같이 써서,
+/// 한 사람이 다 써 버리지 못하게 해요(전체 점검 AUTH-6). 개통실 · 관리자는 한도가 없어요.
+pub const SLIP_DAY_MAX_PER_PERSON: i64 = 100;
 /// 장부 넣기를 다시 하는 첫 간격(30초). n번째 실패 뒤 `min(30초 × 2^(n−1), 10분)`.
 pub const LEDGER_RETRY_MIN_MS: i64 = 30_000;
 /// 장부 넣기를 다시 하는 가장 긴 간격(10분). 장부 연결·모양 거절도 이 간격이에요.

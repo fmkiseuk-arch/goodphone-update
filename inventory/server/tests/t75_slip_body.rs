@@ -1,7 +1,9 @@
 //! 판매 ② 계획 A Task 2: 접수 몸 읽기(약속 1-1의 1번)와 검사(3·4번). 정답 파일 `pc/test/slip-check.json`은
 //! 화면(`slip-fields.test.mjs`)과 같이 써요.
 
-use goodphone_server::slip::body::{check, norm_serial, parse, phone_shape, rrn_ok};
+use goodphone_server::slip::body::{
+    check, minor_as_adult, norm_serial, parse, phone_shape, rrn_ok, Cust,
+};
 use serde_json::{json, Value};
 
 const CASES: &str = include_str!(concat!(
@@ -221,4 +223,35 @@ fn rrn_cases() {
     assert!(!rrn_ok("900101-0000000", false));
     assert!(rrn_ok("110111-0000000", true));
     assert!(!rrn_ok("11011-0000000", true));
+}
+
+/// 전체 점검 SLIP-5: 구분은 개인인데 주민번호로는 만 19세가 안 된 손님(화면 `minorAsAdult`와 같은 규칙).
+#[test]
+fn minor_as_adult_cases() {
+    let c = |kind: &str, rrn: &str| Cust {
+        kind: kind.into(),
+        rrn: rrn.into(),
+        ..Cust::default()
+    };
+    // 2010-05-05생: 2026-12-19에 만 16세.
+    assert!(minor_as_adult(&c("개인", "100505-3000000"), "2026-12-19"));
+    assert!(minor_as_adult(&c("개인", "1005054000000"), "2026-12-19"));
+    // 어른 · 구분을 이미 미성년자로 고름 · 법인.
+    assert!(!minor_as_adult(&c("개인", "900101-1000000"), "2026-12-19"));
+    assert!(!minor_as_adult(
+        &c("미성년자", "100505-3000000"),
+        "2026-12-19"
+    ));
+    assert!(!minor_as_adult(&c("법인", "100505-3000000"), "2026-12-19"));
+    // 만 19세 생일 전날까지는 미성년자, 생일부터는 아니에요(2007-12-20생).
+    assert!(minor_as_adult(&c("개인", "071220-3000000"), "2026-12-19"));
+    assert!(!minor_as_adult(&c("개인", "071220-3000000"), "2026-12-20"));
+    // 7번째 자리로 세기를 정해요: 1·2·5·6은 1900년대라 어른, 7·8(외국인)은 2000년대.
+    assert!(!minor_as_adult(&c("개인", "100505-1000000"), "2026-12-19"));
+    assert!(minor_as_adult(&c("개인", "100505-7000000"), "2026-12-19"));
+    // 주민번호나 날짜를 못 읽으면 아니에요.
+    assert!(!minor_as_adult(&c("개인", "100505-300000"), "2026-12-19"));
+    assert!(!minor_as_adult(&c("개인", "101305-3000000"), "2026-12-19"));
+    assert!(!minor_as_adult(&c("개인", "100505-3000000"), ""));
+    assert!(!minor_as_adult(&c("개인", "100505-3000000"), "2026/12/19"));
 }

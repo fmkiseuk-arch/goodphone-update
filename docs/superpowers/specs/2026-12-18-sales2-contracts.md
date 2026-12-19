@@ -30,7 +30,7 @@
 | 장부 이름표 한 종류(`PUT`) | 5,000줄, 한 줄의 글 100자 | 400 `bad_request` |
 | 장부 목록(`ledger_lists` 답) | 한 목록 1,000개, 한 값 60자(입구가 잘라요) | — |
 | [내 접수] | 오늘 포함 7일(한국 날짜) | — |
-| [접수] 목록(개통실·관리자) | `days` 1~31(기본 7), 500줄 | 더 오래된 것은 안 보여요 |
+| [접수] 목록(개통실·관리자) | `days` 1~31(기본 7), 500줄 | 더 오래된 것은 안 보여요. 500줄에서 잘렸으면 답에 `more: true`(화면이 표 위에 알려요) **[전체 점검 SLIP-4]** |
 
 ### 0-3. 시각 숫자 (`limits.rs`) **[정함]**
 - 접수 답은 첫 장부 넣기를 **6초**(`SLIP_WAIT_MS`)까지 기다려요. 그 안에 들어가면 `ledger.state = "sent"`, 아니면 `"wait"`로 답해요.
@@ -134,7 +134,7 @@
 | 전화번호 | `cust.phone` → `010-1234-5678` 꼴(10자리는 `0XX-XXX-XXXX`, 02로 시작하면 `02-XXXX-XXXX`·`02-XXX-XXXX`) **[설치 때 확인]** | 같음 | |
 | 주민번호 | 숫자 13자리 → `XXXXXX-XXXXXXX` **[설치 때 확인]** | 같음 | |
 | 단말 | `usim_only`면 `유심`, 아니면 이름표 `device`(`car|code`) | `sale.dev` | |
-| 색상 | `sale.color` | 없음 | |
+| 색상 | `sale.color`. `usim_only`면 없음(자리만 채운 단말의 색상이에요) **[전체 점검 SLIP-1]** | 없음 | |
 | 일련번호 | `serial_later`·`usim_only`면 없음, 아니면 다듬은 일련번호 | 없음 | 꼭 |
 | 유심 | `deal.usim` | 같음 | |
 | 택배주소 | `cust.addr` | 같음 | |
@@ -257,7 +257,7 @@
 | `GET /slips/serial?n=` | `SalesGet` | 2-4와 같음(관리자·개통실은 `here: false`) |
 | `GET /slips/lists` | `SalesGet` | 2-5와 같음(관리자·개통실은 `as`가 있어요) |
 | `GET /slips/{no}` | `SalesGet` | 2-6과 같음 |
-| `GET /slips?days=&store=` | `OfficeGet` | `{"rows": [SlipView…]}`. 모든 매장(`store` = 위치 번호면 그 매장만). 차례: `stuck` → `wait` → 빠진 칸이나 경고가 있는 것 → 나머지, 그 안에서는 새것 먼저 |
+| `GET /slips?days=&store=` | `OfficeGet` | `{"rows": [SlipView…], "more": bool}`(`more`: 500줄에서 잘려 더 있어요 **[전체 점검 SLIP-4]**). 모든 매장(`store` = 위치 번호면 그 매장만). 차례: `stuck` → `wait` → 빠진 칸이나 경고가 있는 것 → 나머지, 그 안에서는 새것 먼저 |
 | `POST /slips/{no}/resend` | `AdminWrite` | 몸 `{}` → `{"slip": SlipView}`. 기록 `slip_resend` |
 | `GET /ledger` | `AdminGet` | `{"set": bool, "tab": "굳폰", "title": "…", "set_at", "missing": [...], "lists_at", "wait": n, "stuck": n, "last_ok_at", "last_err", "key": "ok" | "missing" | "wrong" | "unescrowed", "escrow_failed": bool, "escrow_clash": bool}`. `escrow_clash`: 마지막 맡기기 실패가 입구에 다른 열쇠가 있어서(`vault_exists`)예요(잠깐 안 닿은 것은 아니에요) **[새 눈 I2]**. `wrong`: 열쇠 파일이 가장 최근 접수를 못 풀어요 **[마지막 점검에서 더함]**. `escrow_failed`: 열쇠 맡기기가 실패한 채예요(메모리, 다음 시도 전까지) **[전체 점검에서 더함]** |
 | `PUT /ledger` | `AdminWrite` | 몸 `{"link": "<장부 링크>", "tab": "굳폰", "admin_pin": "…"}` → 입구 `ledger_set`(4-1) → 200 `GET /ledger`의 답. 링크에서 `/spreadsheets/d/<번호>`를 꺼내요(번호 25~80자 `[A-Za-z0-9_-]`, 아니면 400 `field: "link"`). **서버는 번호를 저장하지 않아요**(입구가 들고 있어요). 설정에는 `{tab, title, set_at, missing}`만. 기록 `ledger_set`. 성공하면 장부 탓(`ledger_unset`·`ledger_access`·`ledger_no_tab`·`ledger_shape`)으로 기다리던 접수의 `slip_out.next_try_at`을 0으로(바로 보낼 차례, **[전체 점검에서 더함]**), 장부 목록 받기를 바로 시작해요 |
@@ -360,7 +360,7 @@
 - `carShort(sale) → string`(2-5 대리점 목록의 열쇠 = 1-3 표의 통신사 짧은 글), `serialText(ans) → string`(2-4 답 → 일련번호 칸 아래 한 줄), `ledgerText(ledger) → string`(1-2 `ledger` → 접수 결과의 장부 상태 글). **[PC 계획 C Task 3에서 더함]**
 
 ### 6-2. 화면 규칙
-- 접수 칸의 값은 메모리에만 있어요. `localStorage`·`sessionStorage`·앱 보내기 대기·파일 어디에도 두지 않아요. [같은 손님으로 다음 상품]이 남기는 손님 칸도 메모리이고, [새 상담]·로그아웃·창 닫기·30분 동안 입력 없음이면 지워요(설계 5-2).
+- 접수 칸의 값은 메모리에만 있어요. `localStorage`·`sessionStorage`·앱 보내기 대기·파일 어디에도 두지 않아요. [같은 손님으로 세컨 상담] · [같은 손님으로 유선 상담]이 남기는 손님 칸도 메모리이고, [새 상담]·로그아웃·창 닫기·30분 동안 입력 없음이면 지워요(설계 5-2).
 - 서버에 연결이 안 되면 [접수]를 막고 "서버에 연결된 뒤 접수할 수 있어요"를 보여요. 입력한 값은 그대로 둬요.
 - 답을 못 받으면(연결 끊김·기한) 같은 `req`로 다시 보낼 수 있는 [다시 보내기]를 보여요. 값을 고치면 새 `req`예요.
 - 고치기·취소 단추는 어디에도 없어요.

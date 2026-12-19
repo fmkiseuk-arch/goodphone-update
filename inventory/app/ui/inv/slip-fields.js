@@ -48,11 +48,15 @@ const SALE_MONEY = ['price', 'sup', 'ext', 'cardAmt', 'cash', 'P'];
 /**
  * 이름 칸(고객명·대리인·관계·은행·예금주) 규칙: 한글(완성된 글자)·영문·띄어쓰기와 법인 이름에 쓰는 ( ) . , & · - ' 만,
  * 글자가 하나는 있어야 해요. 숫자·자음만·다른 기호는 오타로 봐요(서버 name_ok와 같아요).
+ * digitsOk(법인의 고객명·예금주)면 숫자도 받아요: 등록된 법인 이름에는 숫자가 들어갈 수 있어요(전체 점검 SLIP-10).
  */
-export function nameOk(s) {
+export function nameOk(s, digitsOk) {
   const t = String(s == null ? '' : s).trim();
-  return /^[가-힣A-Za-z\s.,&·()'-]+$/.test(t) && /[가-힣A-Za-z]/.test(t);
+  return (digitsOk ? /^[가-힣A-Za-z0-9\s.,&·()'-]+$/ : /^[가-힣A-Za-z\s.,&·()'-]+$/).test(t) && /[가-힣A-Za-z]/.test(t);
 }
+
+/** 법인이면 숫자를 받는 이름 칸(등록된 법인 이름이 들어가는 칸). 대표 이름·관계·은행은 그대로 막아요. */
+const CORP_DIGIT_NAMES = ['cust.name', 'deal.holder'];
 
 /** 계좌: 숫자·하이픈·빈칸만, 숫자가 하나는 있어야 해요(서버 account_ok와 같아요). */
 export function accountOk(s) {
@@ -65,10 +69,14 @@ export function typeKind(fid) {
   return NAME_RULE[fid] ? 'name' : fid === 'deal.account' ? 'account' : '';
 }
 
-/** 칠 때 바로 빼는 글자(화면이 써요, 한글을 조합하는 중에는 부르지 않아요): 이름 칸은 숫자, 계좌는 숫자·하이픈·빈칸 말고 전부. */
-export function typeFilter(fid, s) {
+/**
+ * 칠 때 바로 빼는 글자(화면이 써요, 한글을 조합하는 중에는 부르지 않아요): 이름 칸은 숫자, 계좌는 숫자·하이픈·빈칸 말고 전부.
+ * corp(구분이 법인)면 고객명·예금주의 숫자는 빼지 않아요.
+ */
+export function typeFilter(fid, s, corp) {
   const t = String(s == null ? '' : s);
   const k = typeKind(fid);
+  if (k === 'name' && corp && CORP_DIGIT_NAMES.includes(fid)) return t;
   if (k === 'name') return t.replace(/[0-9０-９]/g, '');
   if (k === 'account') return t.replace(/[^0-9\s-]/g, '');
   return t;
@@ -76,6 +84,27 @@ export function typeFilter(fid, s) {
 
 /** 글자를 뺐을 때 칸 아래에 잠깐 보이는 글. */
 export const TYPE_NOTE = { name: '숫자는 쓸 수 없어요(한글·영문만)', account: '계좌는 숫자와 -만 써요' };
+
+/**
+ * 보내기 전에 글 칸을 다듬어요(전체 점검 SLIP-9): 붙여 넣은 TAB은 빈칸 하나로, 다른 조절 글자(0x20 아래 · 0x7f)는 빼요.
+ * 줄바꿈은 여러 줄 칸(multiline: 특이사항 · 판매 메모)에서만 남겨요. 서버는 이런 글자를 '보낸 내용이 맞지 않아요'로만
+ * 거절해서, 보이지 않는 글자 때문에 칸을 다시 적는 일이 없게 해요. 앞뒤 빈칸·길이는 건드리지 않아요. 글이 아니면 빈 글.
+ */
+export function cleanText(s, multiline) {
+  const t = typeof s === 'string' ? s.replace(/\t/g, ' ') : '';
+  return multiline ? t.replace(/[\u0000-\u0009\u000b-\u001f\u007f]/g, '') : t.replace(/[\u0000-\u001f\u007f]/g, '');
+}
+
+/**
+ * 보낼 묶음(손님 · 접수 정보)의 글 칸을 모두 cleanText로 다듬은 새 묶음. multiline은 줄바꿈을 남길 칸 이름들이에요.
+ * 글이 아닌 값(켜기 · 숫자)은 그대로 두고, 받은 묶음은 고치지 않아요.
+ */
+export function cleanGroup(obj, multiline) {
+  const multi = Array.isArray(multiline) ? multiline : [];
+  const out = {};
+  for (const [k, v] of Object.entries(obj || {})) out[k] = typeof v === 'string' ? cleanText(v, multi.includes(k)) : v;
+  return out;
+}
 
 /**
  * 다음 주소 검색 창(/pc/addr.html)이 돌려준 값으로 택배주소 한 줄을 만들어요(사장님 기본 검사 ⑥).
@@ -167,6 +196,120 @@ export function rrnOk(s, corp) {
   return !!days && day >= 1 && day <= days;
 }
 
+/**
+ * 구분은 '개인'인데 주민번호로 보면 만 19세가 안 된 손님인지(화면이 [접수] 때 한 번 물어요. 막지는 않아요).
+ * today는 한국 날짜 'YYYY-MM-DD'(화면이 줘요). 세기는 rrnOk와 같아요. 주민번호나 날짜를 못 읽으면 false.
+ */
+export function minorAsAdult(cust, today) {
+  const c = cust || {};
+  const t = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(today == null ? '' : today));
+  if (c.kind !== '개인' || !t || !rrnOk(c.rrn, false)) return false;
+  const d = digits(c.rrn);
+  const y = ('1256'.includes(d[6]) ? 1900 : 2000) + Number(d.slice(0, 2)), m = Number(d.slice(2, 4)), day = Number(d.slice(4, 6));
+  const tm = Number(t[2]), td = Number(t[3]);
+  // 만 나이: 올해 생일이 아직이면 한 살 빼요.
+  const age = Number(t[1]) - y - (tm < m || (tm === m && td < day) ? 1 : 0);
+  return age < 19;
+}
+
+/**
+ * 접수에 단가표 값을 붙일 견적인지: 모바일 견적만이고, 유심만 접수는 아니에요(상담에서 자리만 채운 단말의 값이라
+ * 남기지 않아요, 전체 점검 SLIP-1).
+ */
+export function priceWanted(sale, deal) {
+  return !!sale && sale.sk === '모바일' && !(deal && deal.usim_only);
+}
+
+/**
+ * 유심만 접수를 인쇄하기 전에 묻는 글(전체 점검 SLIP-1): 종이에는 상담에서 자리만 채운 단말과 그 할부 금액이 찍혀요.
+ * doc = 인쇄할 것의 이름('서식지' · '견적서·안내장'). 접수 칸의 인쇄와 접수 상세의 다시 인쇄가 같은 글로 물어요.
+ */
+export function usimPrintAsk(doc) {
+  return `유심만 접수예요. ${doc}에 상담에서 고른 단말·할부 금액이 찍혀요. 그래도 인쇄할까요?`;
+}
+
+/**
+ * 접수 칸에 적어 둔 것이 있는지(전체 점검 UX-1 · APPSALES-3): [새 상담]·[이어서 …]가 말없이 지우지 않게 물을지 봐요.
+ * sl = 접수 칸 상태({stage, unsure, cust, deal}). what 'all'은 손님까지, 'deal'은 접수 정보만 봐요([이어서 …]는 손님을 남겨요).
+ * 접수가 끝났으면(done) 없음. 확인 한 장·답을 못 받음·앞 접수가 들어갔을 수 있음이면 있음. 손님의 구분 고르기는 세지 않아요.
+ */
+export function dirty(sl, what) {
+  if (!sl || sl.stage === 'done') return false;
+  if (sl.stage === 'sum' || sl.stage === 'fail' || sl.unsure) return true;
+  const has = (o, skip) => Object.keys(o || {}).some((k) => k !== skip && o[k] !== '' && o[k] !== false && o[k] != null);
+  // 하나뿐이라 화면이 저절로 고른 대리점(sl.agencyAuto)은 사람이 적은 것이 아니라서 세지 않아요(전체 점검 UX-8).
+  const auto = !!sl.agencyAuto && !!sl.deal && sl.deal.agency === sl.agencyAuto;
+  return has(sl.deal, auto ? 'agency' : '') || (what !== 'deal' && has(sl.cust, 'kind'));
+}
+
+/**
+ * 대리점 칸을 저절로 고를 값(전체 점검 UX-8): 이 통신사의 대리점이 하나뿐이고 아직 고르지 않았으면 그 대리점, 아니면 ''.
+ * 둘 이상이면 사람이 골라요. 사람이 일부러 [고르기]로 되돌린 대리점(off)은 다시 고르지 않아요. 고른 값이 켜진 목록에
+ * 있는지는 서버가 그대로 봐요.
+ */
+export function autoAgency(choices, cur, off) {
+  const list = Array.isArray(choices) ? choices : [];
+  const one = list.length === 1 && !cur && typeof list[0] === 'string' ? list[0] : '';
+  return one && one === off ? '' : one;
+}
+
+/** 대리인 칸 넷(미성년자 · 법인일 때만 보이고, 그때는 모두 채워야 해요). */
+const AGENT_FIELDS = ['cust.agent', 'cust.agent_rel', 'cust.agent_phone', 'cust.agent_rrn'];
+
+/**
+ * 꼭 채워야 하는 칸인지(전체 점검 SLIP-12: 화면이 칸 이름 옆에 '필수'를 붙여요). 화면에 보이는 칸에만 물어요:
+ * 고객명 · 전화번호 · 주민번호 · 대리점, 보일 때의 대리인 칸 넷과 전 통신사, 일련번호([일련번호는 개통실이 채워요] · 유심만이
+ * 아닐 때). 구분은 늘 골라져 있어서 표시하지 않아요. check가 비었다고 거절하는 칸과 같아요.
+ */
+export function mustFill(fid, deal) {
+  if (fid === 'cust.kind') return false;
+  if (fid === 'deal.serial') return !(deal && (deal.serial_later || deal.usim_only));
+  if (fid === 'deal.prev_car' || AGENT_FIELDS.includes(fid)) return true;
+  const f = SLIP_FIELDS.find((x) => x.id === fid);
+  return !!(f && f.req);
+}
+
+/**
+ * 대리점 고르기 목록이 비었을 때 칸 아래 글(PC, 전체 점검 SLIP-12): 목록을 못 받았으면 관리자가 아니라 연결을 말하고,
+ * 받았는데 이 통신사에 켜진 대리점이 없으면 관리자에게, 아직 견적이 없으면 통신사를 고르라고 해요.
+ */
+export function agencyEmptyNote(hasLists, hasSale) {
+  if (!hasLists) return '목록을 받지 못했어요. 연결을 확인하고 [접수]를 다시 눌러 주세요';
+  return hasSale ? '이 통신사의 대리점 목록이 없어요. 관리자에게 알려 주세요' : '상담에서 통신사를 고르면 나와요';
+}
+
+/** 접수가 끝난 칸의 [같은 손님으로 …] 단추 이름: 상담의 [이어서 세컨 상담] → '같은 손님으로 세컨 상담'(PC · 앱이 같아요, 전체 점검 UX-11). */
+export function nextSameLabel(label) {
+  return `같은 손님으로 ${String(label == null ? '' : label).replace(/^이어서 /, '')}`.trim();
+}
+
+/**
+ * p의 답을 ms 밀리초만 기다려요(전체 점검 UX-9): 그 안에 오면 그 답(실패도 그대로 던져요), 아니면 late. 늦게 온 답 · 실패는 버려요.
+ * 꼭 필요하지 않은 일(접수에 붙일 인쇄 값 만들기)이 멈춘 연결에서 [접수]를 끝없이 붙잡지 않게 해요.
+ */
+export function waitOr(p, ms, late) {
+  return new Promise((resolve, reject) => {
+    const t = setTimeout(() => resolve(late), ms);
+    Promise.resolve(p).then(
+      (v) => { clearTimeout(t); resolve(v); },
+      (e) => { clearTimeout(t); reject(e); },
+    );
+  });
+}
+
+/** 지우기 전에 묻는 글. 답을 못 받은 접수가 있으면 [내 접수]부터 보라고 해요. */
+export function leaveAsk(sl, what) {
+  const next = what === 'deal';
+  if (sl && (sl.stage === 'fail' || sl.unsure)) {
+    return `보낸 접수가 들어갔을 수 있어요. [내 접수]에서 확인한 뒤 ${next ? '이어서 상담할까요?' : '새 상담을 할까요?'}`;
+  }
+  return next ? '적어 둔 접수 정보를 지우고 이어서 상담할까요? 손님 정보는 그대로 둬요.'
+    : '적어 둔 손님·접수 정보를 모두 지우고 새 상담을 할까요?';
+}
+
+/** 30분 동안 손대지 않아 지운 뒤 접수 칸에 남기는 한 줄(전체 점검 UX-3 · SLIP-7). 손님 값은 넣지 않아요. */
+export const IDLE_NOTE = '30분 동안 입력이 없어서 적어 둔 손님·접수 정보를 지웠어요. 다시 적어 주세요.';
+
 /** 숫자를 끝 keep자리만 두고 *로(숫자 아닌 글자는 그대로). */
 function starsDigits(s, keep) {
   const total = (s.match(/[0-9]/g) || []).length;
@@ -212,7 +355,7 @@ export function check(body) {
   const fail = (field, msg) => ({ field, msg });
   const corp = c.kind === '법인';
   if (!str(c.name).trim()) return fail('cust.name', '고객명을 적어 주세요');
-  if (!nameOk(c.name)) return fail('cust.name', NAME_RULE['cust.name']);
+  if (!nameOk(c.name, corp)) return fail('cust.name', NAME_RULE['cust.name']);
   if (!str(c.phone).trim()) return fail('cust.phone', '전화번호를 적어 주세요');
   if (!phoneOk(c.phone)) return fail('cust.phone', '전화번호는 0으로 시작하는 10~11자리예요');
   if (!str(c.rrn).trim()) return fail('cust.rrn', corp ? '법인번호를 적어 주세요' : '주민번호를 적어 주세요');
@@ -254,7 +397,7 @@ export function check(body) {
   // 은행·계좌·예금주는 비워도 되고, 적었으면 오타를 봐요(유선도).
   if (str(d.bank).trim() && !nameOk(d.bank)) return fail('deal.bank', NAME_RULE['deal.bank']);
   if (str(d.account).trim() && !accountOk(d.account)) return fail('deal.account', '계좌는 숫자와 -만 적어 주세요');
-  if (str(d.holder).trim() && !nameOk(d.holder)) return fail('deal.holder', NAME_RULE['deal.holder']);
+  if (str(d.holder).trim() && !nameOk(d.holder, corp)) return fail('deal.holder', NAME_RULE['deal.holder']);
   return null;
 }
 
@@ -290,9 +433,11 @@ export function summary(body) {
     add('대리인 주민번호', str(c.agent_rrn));
   }
   add('택배주소', str(c.addr));
-  add('상품', [`${str(s.car)} ${str(s.typ)}`.trim(), str(s.dev), str(s.color)].filter(Boolean).join(' · '));
+  // 유심만 접수는 상담에서 고른 단말이 자리만 채운 것이라(견적은 단말이 있어야 나와요), 단말·색상·결제 금액을 보이지 않아요.
+  const usim = !wired && !!d.usim_only;
+  add('상품', [`${str(s.car)} ${str(s.typ)}`.trim(), ...(usim ? ['유심만'] : [str(s.dev), str(s.color)])].filter(Boolean).join(' · '));
   add('요금제', str(s.planFull) || str(s.plan));
-  if (!wired) {
+  if (!wired && !usim) {
     add('결제', [str(s.pay), str(s.dc)].filter(Boolean).join(' · '));
     if (s.pay === '현금') add('현금가', won(s.cash) + '원');
     else add('할부원금', won(s.P) + '원');
@@ -387,4 +532,16 @@ export function ledgerText(ledger) {
   if (l.state === 'wait') return '장부에 넣는 중이에요';
   if (l.state === 'stuck') return '장부에 못 넣었어요. 개통실에 알려 주세요';
   return '';
+}
+
+/**
+ * 접수가 끝난 칸에 보일 '어느 매장 · 누구 이름으로 들어갔는지' 한 줄(서버 답의 store · seller 그대로, 전체 점검 CRITIC-2).
+ * 판매사는 매장을 고르지 않아서(서버가 오늘 출근한 매장으로 정해요) 보낸 바로 뒤에 확인할 수 있게 해요. 둘 다 없으면 ''.
+ */
+export function filedText(v) {
+  const s = v || {};
+  const parts = [];
+  if (str(s.store).trim()) parts.push(`매장 ${str(s.store).trim()}`);
+  if (str(s.seller).trim()) parts.push(`판매자 ${str(s.seller).trim()}`);
+  return parts.join(' · ');
 }

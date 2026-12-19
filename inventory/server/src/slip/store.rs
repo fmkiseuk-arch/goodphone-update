@@ -11,6 +11,8 @@ use serde_json::{json, Value};
 
 /// 하루 접수번호의 끝(약속 0-1: 하루 9,999건까지).
 const SEQ_MAX: i64 = 9_999;
+/// 하루 접수번호를 다 썼을 때의 글.
+const SEQ_USED_UP: &str = "오늘 접수번호를 다 썼어요. 관리자에게 알려 주세요";
 
 /// 새 접수 한 건(잠그기 전 값). 손님 값은 `plain`(잠글 JSON)에만 있고, `shown`은 가린 값만이에요.
 pub struct NewSlip {
@@ -102,6 +104,15 @@ pub fn mine(c: &Connection, by_name: &str, since_kst_date: &str) -> rusqlite::Re
     rows.collect()
 }
 
+/// 그 사람이 그 한국 날짜에 낸 접수 수(지운 것도 세요: 접수번호를 쓴 만큼이에요).
+pub fn count_by_day(c: &Connection, by_name: &str, kst_date: &str) -> rusqlite::Result<i64> {
+    c.query_row(
+        "SELECT COUNT(*) FROM slips WHERE by_name = ?1 AND kst_date = ?2",
+        params![by_name, kst_date],
+        |r| r.get(0),
+    )
+}
+
 /// 그 일련번호의 `since_ms`부터의 가장 최근 접수 `{no, at, store}`(약속 2-4의 `dup`, 409 `slip_dup`의 덧붙임).
 pub fn last_by_serial(
     c: &Connection,
@@ -133,7 +144,8 @@ pub fn insert(tx: &Transaction, s: &NewSlip, key: &[u8; 32]) -> Result<Saved, Ap
         |r| r.get(0),
     )?;
     if seq > SEQ_MAX {
-        return Err(ApiError::of(Code::Busy));
+        // '잠깐 뒤 다시'가 아니라 까닭을 알려요: 오늘은 다시 해도 안 돼요(전체 점검 AUTH-6). 코드는 그대로 503 `busy`.
+        return Err(ApiError::of(Code::Busy).msg(SEQ_USED_UP));
     }
     let no = format!("{}-{seq:04}", yymmdd(&s.kst_date));
     let rid = loop {

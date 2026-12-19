@@ -252,6 +252,35 @@ fn slip_without_price_null() {
     assert_eq!(s["price"], Value::Null);
 }
 
+/// 전체 점검 SLIP-1: 유심만 접수는 상담에서 고른 단말이 자리만 채운 것이라, 그 단말의 단가표 값을 남기지 않아요
+/// (옛 화면이 보내도요). 같은 몸에서 유심만을 끄면 그대로 남아요.
+#[test]
+fn usim_only_drops_price() {
+    let ts = server();
+    upload(&ts, &price_book(None));
+    conf(&ts);
+    let kim = staff(&ts);
+    let mut b = with_price("", price(1));
+    b["deal"]["usim_only"] = json!(true);
+    b["deal"]["usim"] = json!("eSIM");
+    let s = ok(&kim.post("/pc/api/slips", &b))["slip"].clone();
+    assert_eq!(s["price"], Value::Null);
+    let saved: Option<String> = ts.read(|c| {
+        c.query_row("SELECT price FROM slips", [], |r| r.get(0))
+            .unwrap()
+    });
+    assert_eq!(saved, None);
+    // 통신사·유형이 접수와 다른 단가표 몸은 유심만이어도 그대로 400이에요.
+    let mut p = price(1);
+    p["car"] = json!("KT");
+    let mut b = with_price("", p);
+    b["deal"]["usim_only"] = json!(true);
+    bad_price(&kim.post("/pc/api/slips", &b), "유심만 + 통신사 다름");
+    // 유심만이 아니면 지금처럼 남겨요.
+    let s = ok(&kim.post("/pc/api/slips", &with_price("4812403", price(1))))["slip"].clone();
+    assert_eq!(s["price"]["total"], 10000);
+}
+
 #[test]
 fn bad_price_shape_400() {
     let ts = server();

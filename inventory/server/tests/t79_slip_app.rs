@@ -148,6 +148,45 @@ fn staff_slip_goes_to_ledger() {
 
 /// 사장님 결정(2026-12-19, 2번): 판매사 앱 · PC 모두 손님 값을 가리지 않고 그대로 보여 줘요. DB에는 여전히
 /// 잠근 것(`secret`)만 있고, 보여 줄 때 열쇠로 열어요.
+/// 전체 점검 SLIP-5: 구분이 개인인데 주민번호로는 미성년자면 막지 않고 경고 한 줄을 남겨요(개통실 목록의
+/// '경고 있는 것'으로 올라와요). 어른이거나 구분이 미성년자면 그 줄이 없어요.
+#[test]
+fn minor_as_adult_warns() {
+    const LINE: &str = "주민번호로는 미성년자인데 구분이 개인이에요";
+    let ts = server();
+    let tok = staff(&ts, KIM, "창동");
+    let has = |s: &Value| {
+        s["warn"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|w| w.as_str() == Some(LINE))
+    };
+    // 시험 시계는 2026-12-04: 2010-05-05생은 만 16세예요(지어낸 번호).
+    let mut b = body("1234501");
+    b["cust"]["rrn"] = json!("100505-3000000");
+    let s = ok(&post(&ts, &tok, &b))["slip"].clone();
+    assert!(has(&s), "{}", s["warn"]);
+    // 상세에도 같은 줄이 있어요.
+    let no = s["no"].as_str().unwrap();
+    let d = ok(&get(&ts, &tok, &format!("/api/v1/slips/{no}")))["slip"].clone();
+    assert!(has(&d), "{}", d["warn"]);
+    // 어른은 그 줄이 없어요.
+    let s = ok(&post(&ts, &tok, &body("1234502")))["slip"].clone();
+    assert!(!has(&s), "{}", s["warn"]);
+    // 구분을 미성년자로 고르고 법정대리인을 적었으면 그 줄이 없어요.
+    let mut b = body("1234503");
+    b["cust"]["kind"] = json!("미성년자");
+    b["cust"]["rrn"] = json!("100505-3000000");
+    b["cust"]["agent"] = json!("홍부모");
+    b["cust"]["agent_rel"] = json!("부");
+    b["cust"]["agent_phone"] = json!("010-0000-0001");
+    b["cust"]["agent_rrn"] = json!("800101-1000000");
+    let s = ok(&post(&ts, &tok, &b))["slip"].clone();
+    assert!(!has(&s), "{}", s["warn"]);
+    assert_eq!(slip_count(&ts), 3);
+}
+
 #[test]
 fn answer_is_open() {
     let ts = server();
@@ -362,6 +401,106 @@ fn rejected_is_not_saved() {
     b["sale"]["P"] = json!(955000);
     ok(&post(&ts, &tok, &b));
     assert_eq!(slip_count(&ts), 1);
+}
+
+/// 지어낸 접수 줄을 `by` 이름으로 오늘 날짜에 `n`건 넣어요(차례 `from_seq`부터). 손님 값 자리에는 지어낸 바이트예요.
+fn fill_slips(ts: &TestServer, by: &str, role: &str, from_seq: i64, n: i64) {
+    let now = ts.state.clock.now_ms();
+    let day = goodphone_server::clock::kst_date(now);
+    let place = seed::place_id(ts, "창동");
+    ts.write(|tx| {
+        for seq in from_seq..from_seq + n {
+            tx.execute(
+                "INSERT INTO slips(req, no, rid, kst_date, seq, created_at, updated_at, by_name,
+                                   by_role, seller, place_id, sk, car, typ, goods, serial,
+                                   serial_later, usim_only, shown, secret, warn, ledger_state,
+                                   ledger_row, ledger_missing)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6, ?7, ?8, ?7, ?9, '모바일', 'SK', '이동',
+                         'SK 이동 · 가상폰 A', '', 0, 0, '{}', x'01020304', '[]', 'sent', 5, '[]')",
+                params![
+                    format!("00000000-0000-4000-8000-{seq:012}"),
+                    format!("261204-{seq:04}"),
+                    format!("f{seq:07x}"),
+                    day,
+                    seq,
+                    now,
+                    by,
+                    role,
+                    place
+                ],
+            )?;
+        }
+        Ok::<_, rusqlite::Error>(())
+    })
+    .unwrap();
+}
+
+fn event_count(ts: &TestServer, kind: &str) -> i64 {
+    ts.read(|c| {
+        c.query_row("SELECT COUNT(*) FROM events WHERE kind = ?1", [kind], |r| {
+            r.get(0)
+        })
+        .unwrap()
+    })
+}
+
+/// 전체 점검 AUTH-6: 접수번호는 모든 매장이 하루 9,999건을 같이 써요. 판매사 한 사람이 하루에 낼 수 있는 접수는
+/// 100건까지예요(넘으면 알리고 저장하지 않아요). 다른 사람 · 개통실은 그대로 접수되고, 앞서 보낸 `req`를 다시
+/// 보내면 그 접수를 그대로 줘요. 다음 날에는 다시 접수돼요.
+#[test]
+fn day_cap_per_person() {
+    const LINE: &str = "오늘 접수를 너무 많이 보냈어요. 개통실에 알려 주세요";
+    let ts = server();
+    let kim = staff(&ts, KIM, "창동");
+    let lee = staff(&ts, LEE, "다산");
+    let first = body("1234501");
+    let s1 = ok(&post(&ts, &kim, &first))["slip"].clone();
+    // 김시험 이름으로 98건을 더 지어 넣어요(모두 99건): 100번째까지는 접수돼요.
+    fill_slips(&ts, "김시험", "staff", 2, 98);
+    ok(&post(&ts, &kim, &body("1234502")));
+    assert_eq!(slip_count(&ts), 100);
+    let events = event_count(&ts, "slip_add");
+    let sent = ts.door.count("ledger_add");
+    // 101번째는 알리고 저장하지 않아요.
+    let r = post(&ts, &kim, &body("1234503"));
+    assert_eq!((r.status, r.code().as_str()), (400, "slip_bad"));
+    assert_eq!(r.json()["error"]["message"], LINE);
+    assert_eq!(r.json()["error"]["field"], Value::Null);
+    assert_eq!(slip_count(&ts), 100);
+    assert_eq!(event_count(&ts, "slip_add"), events);
+    assert_eq!(ts.door.count("ledger_add"), sent);
+    // 앞서 보낸 req를 다시 보내면 그 접수 그대로예요(한도를 넘은 뒤에도).
+    let again = ok(&post(&ts, &kim, &first))["slip"].clone();
+    assert_eq!(again["no"], s1["no"]);
+    assert_eq!(slip_count(&ts), 100);
+    // 다른 판매사는 그대로 접수돼요.
+    ok(&post(&ts, &lee, &body("1234504")));
+    // 개통실이 대신 내는 접수는 한도가 없어요(판매자가 한도를 넘은 사람이어도, 개통실이 100건을 넘겨도).
+    fill_slips(&ts, "박시험", "office", 200, 100);
+    let park = ts.login(PARK.0, PARK.1);
+    let mut b = body("1234505");
+    b["as"] = as_of(&ts, "창동", "김시험");
+    ok(&post(&ts, &park, &b));
+    // 다음 날에는 다시 접수돼요.
+    ts.advance(Duration::from_millis(DAY_MS as u64));
+    ts.work_today(KIM.0, "창동");
+    ok(&post(&ts, &kim, &body("1234506")));
+}
+
+/// 전체 점검 AUTH-6: 하루 접수번호(9,999)를 다 쓰면 '잠깐 뒤 다시'가 아니라 까닭을 알려요(503 `busy` 그대로).
+#[test]
+fn day_numbers_used_up_says_why() {
+    let ts = server();
+    let kim = staff(&ts, KIM, "창동");
+    ok(&post(&ts, &kim, &body("1234500")));
+    fill_slips(&ts, "박시험", "office", 9_999, 1);
+    let r = post(&ts, &kim, &body("1234501"));
+    assert_eq!((r.status, r.code().as_str()), (503, "busy"));
+    assert_eq!(
+        r.json()["error"]["message"],
+        "오늘 접수번호를 다 썼어요. 관리자에게 알려 주세요"
+    );
+    assert_eq!(slip_count(&ts), 2);
 }
 
 #[test]
@@ -823,6 +962,105 @@ fn serial_lookup_out_phone() {
         (v["stock"].clone(), v["out"].clone()),
         (Value::Null, Value::Null)
     );
+}
+
+/// 접수 답의 경고 줄들 가운데 재고와 맞춰 본 줄(장부 이름표 경고는 빼요).
+fn warns(v: &Value) -> Vec<String> {
+    v["slip"]["warn"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|w| w.as_str().unwrap().to_string())
+        .filter(|w| !w.starts_with("장부 이름이 없어서"))
+        .collect()
+}
+
+/// 전체 점검 SLIP-8: 저장하는 일련번호가 재고와 맞지 않으면 접수 경고에 한 줄을 남겨요(개통실 목록의 '경고 있는
+/// 것'으로 올라와요). 막지 않고 재고도 바꾸지 않아요. 접수 매장의 재고(고객분출 포함) · 번호 꼴로 브랜드를 모르는
+/// 번호 · 장부에 안 보내는 일련번호(개통실이 채움 · 유심만)는 줄이 없어요.
+#[test]
+fn stock_mismatch_warns() {
+    let ts = server();
+    seed::batch(
+        &ts,
+        "창동",
+        "stock",
+        &[
+            ("samsung", "4810001", None),
+            ("samsung", "4810003", None),
+            ("samsung", "4810004", None),
+            ("samsung", "4810005", None),
+            ("apple", "ABCDE12345", None),
+        ],
+        "2026-12-01",
+    );
+    seed::batch(
+        &ts,
+        "다산",
+        "stock",
+        &[
+            ("samsung", "4810002", None),
+            ("samsung", "4810006", None),
+            ("samsung", "4810007", None),
+            ("samsung", "4810008", None),
+        ],
+        "2026-12-01",
+    );
+    seed::mark_out(&ts, "4810003", "sale", false);
+    seed::set_unit(&ts, "4810004", "state = 'customer_out'");
+    seed::set_unit(&ts, "4810005", "state = 'transit'");
+    seed::set_unit(&ts, "4810006", "state = 'customer_out'");
+    let kim = staff(&ts, KIM, "창동");
+    let none: [&str; 0] = [];
+    let filed = |b: &Value| warns(&ok(&post(&ts, &kim, b)));
+    assert_eq!(filed(&body("4810001")), none, "접수 매장 재고");
+    assert_eq!(filed(&body("abcde-12345")), none, "아이폰 10자도 접수 매장 재고면 없음");
+    assert_eq!(filed(&body("4810002")), ["다른 매장(다산) 재고예요"]);
+    assert_eq!(filed(&body("4810003")), ["이미 나간 번호예요(판매)"]);
+    assert_eq!(filed(&body("4810099")), ["재고에 없는 번호예요"]);
+    assert_eq!(filed(&body("ZZZZZ99999")), ["재고에 없는 번호예요"]);
+    assert_eq!(filed(&body("4810004")), none, "접수 매장의 고객분출");
+    assert_eq!(filed(&body("4810005")), ["이동 중인 폰이에요(창동에서)"]);
+    assert_eq!(filed(&body("4810006")), ["다산 고객분출 폰이에요"]);
+    // 번호 꼴로 브랜드를 모르면(7자리 숫자 · 10자가 아님) 재고를 보지 않아요.
+    assert_eq!(filed(&body("R58N12")), none);
+    assert_eq!(filed(&body("12345678")), none);
+    // 장부에 안 보내는 일련번호는 보지 않아요.
+    let mut later = body("4810098");
+    later["deal"]["serial_later"] = json!(true);
+    assert_eq!(filed(&later), none);
+    let mut usim = body("");
+    usim["deal"]["usim_only"] = json!(true);
+    assert_eq!(filed(&usim), none);
+    // 개통실은 고른 매장으로 봐요.
+    let park = ts.login(PARK.0, PARK.1);
+    let mut b = body("4810007");
+    b["as"] = as_of(&ts, "다산", "김시험");
+    assert_eq!(warns(&ok(&post(&ts, &park, &b))), none);
+    let mut b = body("4810008");
+    b["as"] = as_of(&ts, "창동", "김시험");
+    assert_eq!(
+        warns(&ok(&post(&ts, &park, &b))),
+        ["다른 매장(다산) 재고예요"]
+    );
+    // 상세에도 같은 줄이 있고, 접수는 재고를 바꾸지 않아요.
+    let v = ok(&post(&ts, &kim, &body("4810097")));
+    let no = v["slip"]["no"].as_str().unwrap();
+    let d = ok(&get(&ts, &kim, &format!("/api/v1/slips/{no}")));
+    assert_eq!(warns(&d), ["재고에 없는 번호예요"]);
+    let states: Vec<(String, String)> = ts.read(|c| {
+        let mut q = c
+            .prepare("SELECT number, state FROM units ORDER BY number")
+            .unwrap();
+        let rows = q.query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
+        rows.map(Result::unwrap).collect()
+    });
+    let state_of = |n: &str| states.iter().find(|(x, _)| x == n).unwrap().1.as_str();
+    assert_eq!(state_of("4810001"), "stock");
+    assert_eq!(state_of("4810002"), "stock");
+    assert_eq!(state_of("4810003"), "out");
+    assert_eq!(state_of("4810004"), "customer_out");
+    assert_eq!(state_of("4810005"), "transit");
 }
 
 #[test]

@@ -1299,6 +1299,11 @@ export function officeLedgerText(ledger) {
   return null;
 }
 
+/** [접수](개통실·관리자) 목록이 한도(500줄)에서 잘렸을 때 표 위에 보일 한 줄(전체 점검 SLIP-4). 다 보였으면 ''. */
+export function slipsMoreText(answer) {
+  return answer && answer.more === true ? '500줄까지만 보여요. 매장을 고르거나 기간을 줄여 주세요' : '';
+}
+
 /** [설정] 판매 장부 연결 상태 표의 줄 [[칸, 값]…](GET /ledger). */
 export function ledgerStatusRows(s) {
   const v = s || {};

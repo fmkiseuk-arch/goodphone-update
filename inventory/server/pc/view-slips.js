@@ -3,9 +3,9 @@
 // 손님 값은 가리지 않고 서버가 준 그대로 보여요(사장님 결정 2026-12-19). 서버가 준 글은 모두 h(=textContent)로만 넣어요.
 // 판매 ③: 상세 창의 [서식지 다시 인쇄]는 접수에 붙은 인쇄 값 그대로 지금 위치표로 인쇄해요(설계 5-7).
 import { api } from './api.js';
-import { h, clear, toast } from './dom.js';
-import { fmtKst, officeLedgerText } from './logic.js';
-import { ledgerText } from './slip-fields.js';
+import { h, clear, toast, askYes } from './dom.js';
+import { fmtKst, officeLedgerText, slipsMoreText } from './logic.js';
+import { ledgerText, usimPrintAsk } from './slip-fields.js';
 import { reprint, REPRINT_MSG } from './forms-print.js';
 import { priceFacts } from './price-box.js';
 
@@ -130,6 +130,7 @@ async function openDetail(no, office) {
 /**
  * [서식지 다시 인쇄]: 그 접수의 인쇄 값(`GET /slips/<no>/form`)을 받아 다시 인쇄해요. 누르는 동안 잠가요.
  * 못 한 까닭(위치표 없음 · 못 받음 · 남은 서식 없음)은 창 안 글 줄 msg에 남기고, 다시 누르면 지워요.
+ * 유심만 접수면 접수 칸의 인쇄와 같은 글로 먼저 물어요(자리만 채운 단말·할부 금액이 찍혀요, 전체 점검 SLIP-1).
  */
 function reprintButton(s, gen, msg) {
   const btn = h('button', { type: 'button', class: 'slip-reprint', on: { click: go } }, '서식지 다시 인쇄');
@@ -141,6 +142,8 @@ function reprintButton(s, gen, msg) {
     btn.disabled = true;
     say('');
     try {
+      if (s.usim_only && !(await askYes(usimPrintAsk('서식지')))) return;
+      if (gen !== detailGen) return;
       const r = await api('GET', `/slips/${encodeURIComponent(str(s.no))}/form`);
       if (gen !== detailGen) return;
       await reprint(r && r.form, say);
@@ -220,7 +223,7 @@ export async function renderMySlips(root) {
     h('div', { class: 'row slips-head' },
       h('h2', {}, '내 접수'),
       h('button', { type: 'button', on: { click: load } }, '새로 보기')),
-    h('p', { class: 'muted' }, `오늘을 넣어 7일 동안 내가 낸 접수예요. ${KAKAO_NOTE}`),
+    h('p', { class: 'muted' }, `오늘을 넣어 7일 동안 내가 낸 접수예요. ${KAKAO_NOTE} 줄의 접수번호를 누르면 처음 입력한 기록을 봐요.`),
     area));
   await load();
 }
@@ -250,7 +253,11 @@ export async function renderSlips(root, ctx) {
     }
     if (my !== seq) return;
     const rows = list(r && r.rows);
-    clear(area).append(rows.length
+    const out = clear(area);
+    // 한도에서 잘렸으면 먼저 알려요(오래된 못 넣은 접수가 말없이 빠지지 않게, 전체 점검 SLIP-4).
+    const more = slipsMoreText(r);
+    if (more) out.append(h('p', { class: 'notice slips-more', role: 'status' }, more));
+    out.append(rows.length
       ? slipTable(rows, admin ? { office: true, resend: true, reload: load } : { office: true })
       : h('p', { class: 'empty' }, `최근 ${shownDays}일에 접수가 없어요`));
   };

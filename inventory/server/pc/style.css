@@ -134,6 +134,8 @@ nav.tabs a.on { background: var(--primary-soft); color: var(--primary); font-wei
 .notice.ok { border-left-color: var(--ok); background: var(--ok-bg); color: var(--ok); }
 .view { width: 100%; max-width: 1400px; padding: 20px 24px 48px; container-type: inline-size; }
 .empty { color: var(--muted); padding: 24px 0; }
+/* 메뉴를 누르고 화면이 그려지기 전: 빈 화면 대신 한 줄(전체 점검 UX-9). 화면이 무엇이든 넣으면 사라져요. */
+.view-body:empty::before { content: '불러오는 중이에요…'; color: var(--muted); }
 .error { color: var(--bad); }
 .blocked { color: var(--bad); margin: 6px 0; padding-left: 20px; }
 
@@ -498,8 +500,11 @@ table.sd-runs th, table.sd-chg th, table.grid th, table.grid .g-del { white-spac
 .slip-closed { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 14px;
   border: 1px dashed var(--line); border-radius: 10px; background: #fff; }
 .slip-closed .muted { margin: 0; }
-.slip-off { margin: 0; }
+.slip-off, .slip-idle { margin: 0; }
 .slip-f textarea { width: 100%; }
+/* 문제가 있는 칸은 테두리로도 보여요(초점을 옮긴 뒤에도 어느 칸인지 남게, 전체 점검 UX-4). */
+.slip-f [aria-invalid="true"] { border-color: var(--bad); outline: 2px solid var(--bad); }
+.slip-req { margin-left: 6px; color: var(--bad); font-size: 12px; font-weight: 600; }
 .slip-chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
 .slip-act .buttons { margin-top: 0; }
 .slip-sum { border: 1px solid var(--line); border-radius: 10px; background: #fff; padding: 12px 14px; }
@@ -509,7 +514,7 @@ table.sd-runs th, table.sd-chg th, table.grid th, table.grid .g-del { white-spac
 .slip-lock { font-weight: 600; }
 .slip-err { font-size: 14px; }
 .slip-done { display: flex; flex-direction: column; gap: 8px; }
-.slip-done .notice, .slip-done .cs-warn { margin: 0; }
+.slip-done .notice, .slip-done .cs-warn, .slip-done .slip-filed { margin: 0; }
 .slip-done .notice { font-weight: 600; }
 /* 판매 ② [내 접수]·[접수] 목록과 처음 입력 기록(설계 5-4) */
 .slips-head { align-items: center; justify-content: space-between; }
@@ -524,6 +529,8 @@ dialog.slip-detail { min-width: min(560px, 92vw); max-height: 88vh; overflow: au
 dialog.slip-detail .notice { margin: 0 0 12px; }
 dialog.slip-detail table.facts th { width: 140px; }
 dialog.slip-detail .cs-warn { margin: 6px 0; }
+/* 처음 입력한 기록: 여러 줄로 적은 특이사항 · 판매 메모를 적은 줄 그대로 보여요(전체 점검 SLIP-12). */
+table.slip-first td { white-space: pre-wrap; word-break: break-all; }
 /* 판매 ② [설정] 판매 장부 연결 · [자료] 장부 이름표(관리자) */
 .ledger .notice { margin: 0 0 10px; }
 table.ledger-status th { width: 160px; }

@@ -112,6 +112,18 @@ pub(crate) async fn my_place(st: &St, who: &Who) -> Result<Option<i64>, ApiError
     Ok(view.place_id.filter(|_| view.working == Some(true)))
 }
 
+/// 다듬은 일련번호의 꼴로 아는 브랜드(재고 번호 규칙): 갤럭시는 7자리 숫자, 아이폰은 10자. 다른 꼴은 모르는
+/// 번호라 재고에서 찾지 않아요.
+pub(super) fn serial_brand(n: &str) -> Option<&'static str> {
+    if n.len() == 7 && n.bytes().all(|b| b.is_ascii_digit()) {
+        Some("samsung")
+    } else if n.len() == 10 {
+        Some("apple")
+    } else {
+        None
+    }
+}
+
 /// 일련번호 보기(약속 2-4): 살아 있는 폰(없으면 마지막으로 나간 폰)과 30일 안 접수.
 pub async fn serial(st: &St, who: &Who, n: Option<&str>) -> Result<Value, ApiError> {
     let n = n
@@ -126,13 +138,7 @@ pub async fn serial(st: &St, who: &Who, n: Option<&str>) -> Result<Value, ApiErr
     let now = st.clock.now_ms();
     st.db
         .read(move |c| {
-            let brand = if n.len() == 7 && n.bytes().all(|b| b.is_ascii_digit()) {
-                Some("samsung")
-            } else if n.len() == 10 {
-                Some("apple")
-            } else {
-                None
-            };
+            let brand = serial_brand(&n);
             let stock = match brand {
                 Some(brand) => numbers::find_live(c, brand, &n)?.map(|u| {
                     json!({

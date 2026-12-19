@@ -575,16 +575,52 @@ pub fn rrn_ok(s: &str, corp: bool) -> bool {
     (1..=days).contains(&day)
 }
 
+/// 구분은 `개인`인데 주민번호로 보면 만 19세가 안 된 손님인지(화면 `minorAsAdult`와 같은 규칙, 전체 점검
+/// SLIP-5). `kst_date`는 한국 날짜 `YYYY-MM-DD`. 주민번호나 날짜를 못 읽으면 `false`. 막는 검사가 아니라
+/// 경고 한 줄에만 써요.
+pub fn minor_as_adult(c: &Cust, kst_date: &str) -> bool {
+    if c.kind != "개인" || !rrn_ok(&c.rrn, false) {
+        return false;
+    }
+    let Some(d) = digits(&c.rrn) else {
+        return false;
+    };
+    let t: Vec<&str> = kst_date.split('-').collect();
+    let today = match t.as_slice() {
+        [y, m, day] if y.len() == 4 && m.len() == 2 && day.len() == 2 => {
+            match (y.parse::<u32>(), m.parse::<u32>(), day.parse::<u32>()) {
+                (Ok(y), Ok(m), Ok(day)) => (y, m, day),
+                _ => return false,
+            }
+        }
+        _ => return false,
+    };
+    let n = |i: usize, j: usize| d[i..j].parse::<u32>().unwrap_or(0);
+    let century = match d.as_bytes()[6] {
+        b'1' | b'2' | b'5' | b'6' => 1900,
+        _ => 2000,
+    };
+    let (y, m, day) = (century + n(0, 2), n(2, 4), n(4, 6));
+    // 만 나이: 올해 생일이 아직이면 한 살 빼요. 태어난 해가 올해보다 뒤면(잘못 적은 번호) 미성년자로 봐요.
+    let before_birthday = (today.1, today.2) < (m, day);
+    (today.0 as i64 - y as i64 - i64::from(before_birthday)) < 19
+}
+
 /// 이름 칸(고객명·대리인·관계·은행·예금주) 규칙: 한글(완성된 글자)·영문·띄어쓰기와 법인 이름에 쓰는
 /// `( ) . , & · - '`만, 글자가 하나는 있어야 해요. 숫자·자음만·다른 기호는 오타로 봐요(화면 `nameOk`와 같아요).
-pub fn name_ok(s: &str) -> bool {
+/// `digits_ok`(법인의 고객명 · 예금주)면 숫자도 받아요: 등록된 법인 이름에는 숫자가 들어갈 수 있어요(전체 점검 SLIP-10).
+pub fn name_ok(s: &str, digits_ok: bool) -> bool {
     let t = s.trim();
     let hangul = |c: char| ('\u{AC00}'..='\u{D7A3}').contains(&c);
     let letter = |c: char| hangul(c) || c.is_ascii_alphabetic();
     !t.is_empty()
         && t.chars().any(letter)
-        && t.chars()
-            .all(|c| letter(c) || c.is_whitespace() || ".,&·()'-".contains(c))
+        && t.chars().all(|c| {
+            letter(c)
+                || (digits_ok && c.is_ascii_digit())
+                || c.is_whitespace()
+                || ".,&·()'-".contains(c)
+        })
 }
 
 /// 계좌: 숫자·하이픈·빈칸만, 숫자가 하나는 있어야 해요(화면 `accountOk`와 같아요).
@@ -602,7 +638,7 @@ pub fn check(b: &SlipBody) -> Option<(String, &'static str)> {
     if c.name.trim().is_empty() {
         return fail("cust.name", "고객명을 적어 주세요");
     }
-    if !name_ok(&c.name) {
+    if !name_ok(&c.name, c.corp()) {
         return fail("cust.name", "고객명은 한글·영문으로만 적어 주세요");
     }
     if c.phone.trim().is_empty() {
@@ -637,13 +673,13 @@ pub fn check(b: &SlipBody) -> Option<(String, &'static str)> {
         if let Some((f, _)) = agent.iter().find(|(_, v)| v.trim().is_empty()) {
             return fail(f, "법정대리인(대표) 정보를 모두 적어 주세요");
         }
-        if !name_ok(&c.agent) {
+        if !name_ok(&c.agent, false) {
             return fail(
                 "cust.agent",
                 "법정대리인(대표) 이름은 한글·영문으로만 적어 주세요",
             );
         }
-        if !name_ok(&c.agent_rel) {
+        if !name_ok(&c.agent_rel, false) {
             return fail("cust.agent_rel", "관계는 한글·영문으로만 적어 주세요");
         }
         if !phone_ok(&c.agent_phone) {
@@ -707,13 +743,13 @@ pub fn check(b: &SlipBody) -> Option<(String, &'static str)> {
         }
     }
     // 은행·계좌·예금주는 비워도 되고, 적었으면 오타를 봐요(유선도).
-    if !d.bank.trim().is_empty() && !name_ok(&d.bank) {
+    if !d.bank.trim().is_empty() && !name_ok(&d.bank, false) {
         return fail("deal.bank", "은행은 한글·영문으로만 적어 주세요");
     }
     if !d.account.trim().is_empty() && !account_ok(&d.account) {
         return fail("deal.account", "계좌는 숫자와 -만 적어 주세요");
     }
-    if !d.holder.trim().is_empty() && !name_ok(&d.holder) {
+    if !d.holder.trim().is_empty() && !name_ok(&d.holder, c.corp()) {
         return fail("deal.holder", "예금주는 한글·영문으로만 적어 주세요");
     }
     None

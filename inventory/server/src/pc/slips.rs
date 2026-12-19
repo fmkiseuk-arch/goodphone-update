@@ -95,7 +95,8 @@ pub async fn form(g: SalesGet, State(st): State<St>, Path(no): Path<String>) -> 
 }
 
 /// `GET /pc/api/slips?days=&store=`(개통실·관리자): 모든 매장(또는 그 위치)의 접수. 차례는 멈춤 → 넣는 중 →
-/// 빠진 칸이나 경고가 있는 것 → 나머지, 그 안에서는 새것 먼저. 500줄까지.
+/// 빠진 칸이나 경고가 있는 것 → 나머지, 그 안에서는 새것 먼저. 500줄까지이고, 더 있어서 잘랐으면
+/// `more: true`예요(화면이 '500줄까지만 보여요'를 알려요, 전체 점검 SLIP-4).
 pub async fn list(_: OfficeGet, State(st): State<St>, q: Q) -> ApiResult {
     let q = q.map(|Query(m)| m).map_err(|_| bad("days"))?;
     let days = match q.get("days") {
@@ -118,7 +119,7 @@ pub async fn list(_: OfficeGet, State(st): State<St>, q: Q) -> ApiResult {
     let now = st.clock.now_ms();
     let since = kst_date(now - (days - 1) * DAY_MS);
     let key = st.slip.view_key(&st).await;
-    let rows = st
+    let (rows, more) = st
         .db
         .read(move |c| {
             let mut s = c.prepare(
@@ -132,20 +133,23 @@ pub async fn list(_: OfficeGet, State(st): State<St>, q: Q) -> ApiResult {
                    created_at DESC, slip_id DESC
                  LIMIT ?4",
             )?;
-            let ids = s
+            // 한 줄 더 받아 보고, 있으면 잘랐다고 알려요(보이는 줄은 그대로 500줄).
+            let mut ids = s
                 .query_map(
-                    params![since, place, now - LEDGER_STUCK_MS, SLIP_LIST_MAX],
+                    params![since, place, now - LEDGER_STUCK_MS, SLIP_LIST_MAX + 1],
                     |r| r.get::<_, i64>(0),
                 )?
                 .collect::<Result<Vec<_>, _>>()?;
+            let more = ids.len() as i64 > SLIP_LIST_MAX;
+            ids.truncate(SLIP_LIST_MAX as usize);
             let rows: rusqlite::Result<Vec<Value>> = ids
                 .into_iter()
                 .map(|id| store::view(c, id, now, false, key.as_ref()))
                 .collect();
-            Ok(rows?)
+            Ok((rows?, more))
         })
         .await?;
-    Ok(Out(json!({ "rows": rows })))
+    Ok(Out(json!({ "rows": rows, "more": more })))
 }
 
 /// `POST /pc/api/slips/{no}/resend`(관리자): 못 넣은 접수를 지금 다시 넣어요(다음 보낼 때를 지금으로 당기고

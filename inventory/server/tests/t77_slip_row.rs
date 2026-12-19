@@ -263,6 +263,13 @@ fn usim_only_row() {
     let built = make(&c, &b, None);
     assert_eq!(text(&built, "단말").as_deref(), Some("유심"));
     assert_eq!(text(&built, "일련번호"), None);
+    // 상담에서 고른 단말은 자리만 채운 것이라, 그 색상도 장부에 안 넣어요(전체 점검 SLIP-1).
+    assert_eq!(b.sale.color, "아이시 블루");
+    assert_eq!(text(&built, "색상"), None);
+    assert_eq!(
+        text(&make(&c, &body(&[]), None), "색상").as_deref(),
+        Some("아이시 블루")
+    );
     assert_eq!(text(&built, "현금/할부").as_deref(), Some("현금"));
     assert_eq!(text(&built, "유심").as_deref(), Some("eSIM"));
     for k in ["출고가", "공통지원금", "추가지원금", "기타지원금", "현금가"] {
