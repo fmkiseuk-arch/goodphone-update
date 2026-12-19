@@ -1937,7 +1937,7 @@ function makeRequest(req) {
   try {
     set = settings_();
     p = person_(req.name);
-    checkPin_(p, req.pin, false, req.device); // 등록된 내 폰이면 그 폰만의 잠금(남이 내 이름으로 틀려도 내 폰으로는 보낼 수 있어요)
+    checkPin_(p, req.pin, false, req.device, true); // 등록된 내 폰이면 그 폰만의 잠금(남이 내 이름으로 틀려도 내 폰으로는 보낼 수 있어요). 잠금은 이미 잡았어요
     var kind = { fix: '정정', off: '휴무', swap: '대타', cancel: '취소', out: '외근', move: '바꾸기', quit: '퇴사', early: '조퇴' }[req.kind];
     if (kind === '휴무' && OFF_KINDS.indexOf(req.offType) >= 0) kind = req.offType;
     if (kind === '조퇴' && req.earlyType === '외출') kind = '외출';
@@ -2130,7 +2130,7 @@ function takeSwap(name, pin, id, device) {
   try {
     set = settings_();
     p = person_(name);
-    checkPin_(p, pin, false, device); // 등록된 내 폰이면 그 폰만의 잠금
+    checkPin_(p, pin, false, device, true); // 등록된 내 폰이면 그 폰만의 잠금. 잠금은 이미 잡았어요
     r = findReq_(id);
     if (!r || r.kind !== '대타') throw new Error('요청을 찾을 수 없어요. 새로고침 해주세요.');
     if (r.name === p.name) throw new Error('본인 요청은 수락할 수 없어요.');
@@ -2222,7 +2222,7 @@ function cancelRequest(name, pin, id, device) {
   lock.waitLock(15000);
   try {
     var p = person_(name);
-    checkPin_(p, pin, false, device); // 등록된 내 폰이면 그 폰만의 잠금
+    checkPin_(p, pin, false, device, true); // 등록된 내 폰이면 그 폰만의 잠금. 잠금은 이미 잡았어요
     var r = findReq_(id);
     if (!r) throw new Error('요청을 찾을 수 없어요. 새로고침 해주세요.');
     if (r.name === p.name && (r.state === '대기' || r.state === '수락')) {
@@ -2968,7 +2968,7 @@ function stepFail_(what, err) {
 }
 
 
-var CODE_VER = '7c5160ec';
+var CODE_VER = 'c53eaaf1';
 var HEALTH_ = { beat: 'health:beat', setup: 'health:setupAt', seen: 'health:seen', tg: 'health:tg', ver: 'health:ver' };
 var HEALTH_STALE_MS = 30 * 60 * 1000; // 자동 실행이 이만큼 안 돌면 멈춘 거예요(10분마다 도니까 세 번 빠짐)
 var HEALTH_FIX_BEAT = ' 시트 메뉴 출퇴근 → setup 실행을 눌러 주세요. 그동안 미출근 알림과 밤 마감 정리가 멈춰 있어요.';
@@ -3539,7 +3539,7 @@ function hrSave(name, pin, f) {
     if (first && h && h.enc) {
       var same;
       try { same = !!d.rrn && String(rrnDecrypt_(h.enc)).replace(/\D/g, '') === String(d.rrn).replace(/\D/g, ''); } catch (err) { same = !!d.rrn; } // 열쇠를 잃어 못 풀면 본인을 막지 않아요
-      guard_('hrfirst:' + p.name, same, '주민등록번호가 사장님이 넣어 둔 것과 달라요. 본인 이름이 맞는지 확인해 주세요.', null, '여러 번 틀려서 10분 동안 막혔어요. 사장님께 말씀해 주세요.');
+      guard_('hrfirst:' + p.name, same, '주민등록번호가 사장님이 넣어 둔 것과 달라요. 본인 이름이 맞는지 확인해 주세요.', null, '여러 번 틀려서 10분 동안 막혔어요. 사장님께 말씀해 주세요.', true); // 잠금 안
     }
     if (!d.rrn && !(h && h.enc)) throw new Error('주민등록번호를 넣어주세요.');
     if (!d.start && !(h && parseDate_(h.start))) throw new Error('입사일(처음 출근한 날)을 넣어주세요.');
@@ -5743,6 +5743,7 @@ function backupPrune_(folder, id) {
 var INV_ = {
   key: 'invKey', genKey: 'invGenKey', active: 'inv:active', since: 'inv:since', seen: 'inv:seen', url: 'inv:url', mark: 'inv:r:', badKey: 'inv:bk',
   fail: 'inv:f:', adminFail: 'inv:fa', daily: 'inv:d:', watch: 'inv:w', status: 'inv:st', dir: 'inv:dir:', full: 'inv:full', ledger: 'inv:ledger', vault: 'inv:vault', vaultOld: 'inv:vault_old',
+  ledgerSent: 'inv:ledger_sent',
   max: 5657944, opMax: 65536, urlMax: 200, seenMs: 300000, markSec: 600, badKeySec: 21600,
   names: 50, atPast: 16 * 86400000, atAhead: 300000, failMs: 3600000, nameFails: 30, adminFails: 10, nameMax: 60, lockMs: 1000,
   partMax: 4194304, seqMax: 99999, dayBytes: 314572800, manifestMax: 262144, pruneMax: 20, keepDays: 30, keepMonths: 12, photoDays: 14,
@@ -6566,6 +6567,7 @@ var INV_LEDGER_ = {
     '고객구분', '대리인', '대리인관계', '대리인 연락처', '대리인 주민번호'],
   alias: { '대리인': '대리인/대표', '대리인 연락처': '대리인/대표 연락처', '대리인 주민번호': '대리인/대표 주민번호' },
   ridCol: 2, ridShape: /^[0-9a-z]{8}$/, lockMs: 20000, maxCells: 60, listMax: 1000, valMax: 60, pend: '~', scan: 50,
+  tries: 3, sentMax: 300, sentBytes: 7000,
 };
 var INV_LEDGER_LISTS_ = {
   plans: { tab: '요금제', a1: 'E:K' },
@@ -6663,55 +6665,72 @@ function invLedgerCell_(v) {
   return new Date(Date.UTC(Number(p[0]), Number(p[1]) - 1, Number(p[2])) - 9 * 3600 * 1000);
 }
 
-function invLedgerSame_(v, w) {
-  var x = invLedgerCell_(w);
-  if (x instanceof Date) return v instanceof Date && v.getTime() === x.getTime();
-  if (typeof x === 'number') return Number(v) === x && String(v) !== '';
-  return String(v) === x || String(v) === w;
-}
-
-function invLedgerFree_(vals, fs, want) {
+function invLedgerFree_(vals, fs) {
   for (var j = 0; j < vals.length; j++) {
-    var v = vals[j], k = j + 1;
-    if (k === INV_LEDGER_.ridCol || fs[j] || v === '' || v === null || v === false) continue;
-    if (!Object.prototype.hasOwnProperty.call(want, k) || !invLedgerSame_(v, want[k])) return false;
+    var v = vals[j];
+    if (j + 1 !== INV_LEDGER_.ridCol && !fs[j] && v !== '' && v !== null && v !== false) return false;
   }
   return true;
 }
 
-function invLedgerSpot_(sh, last, width, want) {
+function invLedgerSpot_(sh, last, width) {
   var end = sh.getLastRow(), r = last + 1;
   while (r <= end) {
     var n = Math.min(INV_LEDGER_.scan, end - r + 1), range = sh.getRange(r, 1, n, width);
     var vals = range.getValues(), fs = range.getFormulas();
-    for (var i = 0; i < n; i++) if (invLedgerFree_(vals[i], fs[i], want)) return r + i;
+    for (var i = 0; i < n; i++) if (invLedgerFree_(vals[i], fs[i])) return r + i;
     r += n;
   }
   return r;
 }
 
-function invLedgerPut_(sh, heads, rid, row) {
-  var rids = invLedgerRids_(sh), last = 1, pend = 0, mark = INV_LEDGER_.pend + rid, i;
-  for (i = 0; i < rids.length; i++) {
-    if (rids[i] === rid) return { row: i + 2, missing: [], already: true };
-    if (rids[i] === mark && !pend) pend = i + 2;
-    if (rids[i] !== '') last = i + 2;
-  }
-  var width = Math.max(heads.names.length, INV_LEDGER_.ridCol);
-  var want = {}, missing = [];
-  Object.keys(row).forEach(function (n) {
-    if (row[n] === '') return;
+function invLedgerFx_(sh, r, width) { return sh.getRange(r, 1, 1, width).getFormulasR1C1()[0]; }
+
+function invLedgerAny_(list) { return list.some(function (f) { return f !== ''; }); }
+
+function invLedgerMiss_(heads, row, tf) {
+  return Object.keys(row).filter(function (n) {
+    if (row[n] === '') return false;
     var k = invLedgerCol_(heads, n);
-    if (!k) missing.push(n);
-    else if (k !== INV_LEDGER_.ridCol) want[k] = row[n];
+    return !k || (k !== INV_LEDGER_.ridCol && !!tf[k - 1]);
   });
-  var to = pend || invLedgerSpot_(sh, last, width, want);
-  if (to > sh.getMaxRows()) sh.insertRowsAfter(sh.getMaxRows(), 1);
-  var any = function (list) { return list.some(function (f) { return f !== ''; }); };
-  var tf = sh.getRange(to, 1, 1, width).getFormulasR1C1()[0];
-  if (!pend && !any(tf) && last >= 2) {
-    var lf = sh.getRange(last, 1, 1, width).getFormulasR1C1()[0];
-    if (any(lf)) {
+}
+
+function invLedgerStill_(sh, rids, lo, to) {
+  var now = sh.getRange(lo, INV_LEDGER_.ridCol, to - lo + 1, 1).getValues();
+  for (var r = lo; r <= to; r++) if (String(now[r - lo][0]) !== (r - 2 < rids.length ? rids[r - 2] : '')) return false;
+  return true;
+}
+
+function invLedgerCheck_(sh, rid, mark, missing) {
+  var now = invLedgerRids_(sh), at = now.indexOf(rid);
+  if (now.indexOf(mark) >= 0) {
+    if (at >= 0) sh.getRange(at + 2, INV_LEDGER_.ridCol).setValue('');
+    console.error('[inv] ledger_add: 줄 번호를 쓰는 사이 장부 줄이 밀렸어요. 다시 해요');
+    return null;
+  }
+  return at < 0 ? null : { row: at + 2, missing: missing, already: false };
+}
+
+function invLedgerPut_(sh, heads, rid, row) {
+  var width = Math.max(heads.names.length, INV_LEDGER_.ridCol), mark = INV_LEDGER_.pend + rid, want = {}, i;
+  Object.keys(row).forEach(function (n) {
+    var k = invLedgerCol_(heads, n);
+    if (row[n] !== '' && k && k !== INV_LEDGER_.ridCol) want[k] = row[n];
+  });
+  for (var t = 0; t < INV_LEDGER_.tries; t++) {
+    var rids = invLedgerRids_(sh), last = 1, pend = 0;
+    for (i = 0; i < rids.length; i++) {
+      if (rids[i] === rid) return { row: i + 2, missing: invLedgerMiss_(heads, row, invLedgerFx_(sh, i + 2, width)), already: true };
+      if (rids[i] === mark && !pend) pend = i + 2;
+      if (rids[i] !== '') last = i + 2;
+    }
+    var to = pend || invLedgerSpot_(sh, last, width);
+    if (to > sh.getMaxRows()) sh.insertRowsAfter(sh.getMaxRows(), 1);
+    var tf = invLedgerFx_(sh, to, width), lf = !pend && !invLedgerAny_(tf) && last >= 2 ? invLedgerFx_(sh, last, width) : null;
+    if (!invLedgerStill_(sh, rids, Math.max(2, Math.min(last, to - 1)), to)) continue;
+    var missing = invLedgerMiss_(heads, row, tf);
+    if (lf && invLedgerAny_(lf)) {
       sh.getRange(last, 1, 1, width).copyTo(sh.getRange(to, 1, 1, width), SpreadsheetApp.CopyPasteType.PASTE_FORMAT, false);
       lf.forEach(function (f, j) {
         if (f !== '' && j + 1 !== INV_LEDGER_.ridCol && !Object.prototype.hasOwnProperty.call(want, j + 1)) {
@@ -6720,37 +6739,63 @@ function invLedgerPut_(sh, heads, rid, row) {
         }
       });
     }
-  }
-  var cell = sh.getRange(to, INV_LEDGER_.ridCol);
-  cell.setNumberFormat('@');
-  if (!pend) cell.setValue(mark);
-  var cols = Object.keys(want).map(Number).filter(function (k) { return !tf[k - 1]; }).sort(function (a, b) { return a - b; });
-  for (i = 0; i < cols.length;) {
-    var j = i;
-    while (j + 1 < cols.length && cols[j + 1] === cols[j] + 1) j++;
-    var vals = [];
-    for (var k = i; k <= j; k++) {
-      if (typeof want[cols[k]] === 'string' && (k === i || typeof want[cols[k - 1]] !== 'string')) {
-        var e = k;
-        while (e + 1 <= j && typeof want[cols[e + 1]] === 'string') e++;
-        sh.getRange(to, cols[k], 1, e - k + 1).setNumberFormat('@');
+    var cell = sh.getRange(to, INV_LEDGER_.ridCol);
+    cell.setNumberFormat('@');
+    if (!pend) cell.setValue(mark);
+    var cols = Object.keys(want).map(Number).filter(function (k) { return !tf[k - 1]; }).sort(function (a, b) { return a - b; });
+    for (i = 0; i < cols.length;) {
+      var j = i;
+      while (j + 1 < cols.length && cols[j + 1] === cols[j] + 1) j++;
+      var vals = [];
+      for (var k = i; k <= j; k++) {
+        if (typeof want[cols[k]] === 'string' && (k === i || typeof want[cols[k - 1]] !== 'string')) {
+          var e = k;
+          while (e + 1 <= j && typeof want[cols[e + 1]] === 'string') e++;
+          sh.getRange(to, cols[k], 1, e - k + 1).setNumberFormat('@');
+        }
+        vals.push(invLedgerCell_(want[cols[k]]));
       }
-      vals.push(invLedgerCell_(want[cols[k]]));
+      sh.getRange(to, cols[i], 1, j - i + 1).setValues([vals]);
+      i = j + 1;
     }
-    sh.getRange(to, cols[i], 1, j - i + 1).setValues([vals]);
-    i = j + 1;
+    cell.setValue(rid);
+    SpreadsheetApp.flush();
+    return invLedgerCheck_(sh, rid, mark, missing);
   }
-  cell.setValue(rid);
-  SpreadsheetApp.flush();
-  if (String(sh.getRange(to, INV_LEDGER_.ridCol).getValue()) === rid) return { row: to, missing: missing, already: false };
-  var moved = invLedgerRids_(sh).indexOf(rid);
-  return moved < 0 ? null : { row: moved + 2, missing: missing, already: false };
+  return null;
 }
 
 function invLedgerErr_(c, err) {
   if (err && err.inv) return err;
   console.error('[inv] ' + c.op + ': 판매 장부 시트 오류(글은 기록하지 않아요)');
   return invErr_('ledger_busy');
+}
+
+function invLedgerSent_(c) {
+  var list = null;
+  try { list = JSON.parse(c.sp.getProperty(INV_.ledgerSent) || '[]'); } catch (err) { list = null; }
+  if (!Array.isArray(list)) return [];
+  return list.filter(function (e) { return Array.isArray(e) && typeof e[0] === 'string' && typeof e[1] === 'number'; });
+}
+
+function invLedgerSentHit_(list, rid) {
+  for (var i = list.length - 1; i >= 0; i--) {
+    if (list[i][0] === rid) return { row: list[i][1], missing: Array.isArray(list[i][2]) ? list[i][2] : [], already: true };
+  }
+  return null;
+}
+
+function invLedgerSentAdd_(c, list, rid, ans) {
+  try {
+    var e = [rid, ans.row];
+    if (ans.missing.length) e.push(ans.missing);
+    list = list.filter(function (x) { return x[0] !== rid; }).concat([e]).slice(-INV_LEDGER_.sentMax);
+    var s = JSON.stringify(list);
+    while (list.length > 1 && invUtf8_(s).length > INV_LEDGER_.sentBytes) { list.shift(); s = JSON.stringify(list); }
+    c.sp.setProperty(INV_.ledgerSent, s);
+  } catch (err) {
+    console.error('[inv] ' + c.op + ': 넣은 줄 기록을 못 남겼어요');
+  }
 }
 
 function invOpLedgerAdd_(c) {
@@ -6764,8 +6809,13 @@ function invOpLedgerAdd_(c) {
   var lock = LockService.getScriptLock(), ans = null;
   if (!lock.tryLock(INV_LEDGER_.lockMs)) throw invErr_('ledger_busy');
   try {
-    var o = invLedgerOpen_(c);
-    ans = invLedgerPut_(o.sh, o.heads, rid, row) || invLedgerPut_(o.sh, o.heads, rid, row);
+    var sent = invLedgerSent_(c);
+    ans = invLedgerSentHit_(sent, rid);
+    if (!ans) {
+      var o = invLedgerOpen_(c);
+      ans = invLedgerPut_(o.sh, o.heads, rid, row) || invLedgerPut_(o.sh, o.heads, rid, row);
+      if (ans) invLedgerSentAdd_(c, sent, rid, ans);
+    }
   } catch (err) {
     throw invLedgerErr_(c, err);
   } finally {
@@ -8793,7 +8843,7 @@ function calc_(sIn, sOut, tIn, tOut, wage, grace) {
   return { late: late, early: early, work: work, deduct: deduct };
 }
 
-function checkPin_(p, pin, allowFirst, device) {
+function checkPin_(p, pin, allowFirst, device, held) {
   if (!p.pin) {
     if (!allowFirst) throw new Error('아직 비밀번호가 없어요. 처음 화면에서 이름을 누르고 인사 정보를 넣으면서 정해주세요.');
     var first = String(pin == null ? '' : pin).trim();
@@ -8806,7 +8856,7 @@ function checkPin_(p, pin, allowFirst, device) {
   var dev = cleanDevId_(device), key = 'pin:' + p.name + (dev && hasDev_(p, dev) ? ':' + dev : '');
   guard_(key, given === p.pin, '비밀번호가 틀렸어요. 모르면 사장님께 말하면 바로 바꿔 줘요.', function (n) {
     logSuspect_(p.name, '비밀번호 틀림', n >= 5 ? '5번째, 10분 잠김' : n + '번째');
-  });
+  }, null, held);
 }
 
 function auth_(cred) {
@@ -8871,30 +8921,48 @@ function adminAuth_(cred) {
 
 function canSee_(a, p) { return a.role === 'admin' || a.stores.indexOf(p.store) >= 0; }
 
-function guardAll_(key, limit, ok, lockMsg, onLimit) {
-  var cache = CacheService.getScriptCache(), k = 'fail:' + key + ':all';
-  var n = Number(cache.get(k) || 0);
-  if (n >= limit) throw new Error(lockMsg);
-  if (!ok) {
-    cache.put(k, String(n + 1), 600);
-    if (n + 1 === limit && onLimit) onLimit();
+var FAIL_LOCK_MS_ = 5000;
+var FAIL_BUSY_MSG_ = '지금 사람이 많아서 잠깐 밀렸어요. 다시 한 번 눌러주세요.';
+
+function failCount_(held, fn) {
+  if (held) return fn();
+  var lock = LockService.getScriptLock();
+  if (!lock.tryLock(FAIL_LOCK_MS_)) throw new Error(FAIL_BUSY_MSG_);
+  try {
+    return fn();
+  } finally {
+    lock.releaseLock();
   }
 }
 
-function guard_(key, ok, msg, onFail, lockMsg) {
-  var cache = CacheService.getScriptCache();
-  var k = 'fail:' + key;
-  var n = Number(cache.get(k) || 0);
+function guardAll_(key, limit, ok, lockMsg, onLimit) {
+  var cache = CacheService.getScriptCache(), k = 'fail:' + key + ':all';
+  var n = failCount_(false, function () {
+    var m = Number(cache.get(k) || 0);
+    if (m < limit && !ok) cache.put(k, String(m + 1), 600);
+    return m;
+  });
+  if (n >= limit) throw new Error(lockMsg);
+  if (!ok && n + 1 === limit && onLimit) onLimit();
+}
+
+function guard_(key, ok, msg, onFail, lockMsg, held) {
+  var cache = CacheService.getScriptCache(), k = 'fail:' + key;
+  var n = failCount_(held, function () {
+    var m = Number(cache.get(k) || 0);
+    if (m >= 5) return m;
+    if (!ok) cache.put(k, String(m + 1), 600);
+    else if (m) cache.remove(k);
+    return m;
+  });
   if (n >= 5) {
     throw new Error(lockMsg || '비밀번호를 5번 틀려서 잠겼어요. 10분 뒤에 다시 해주세요.' +
       (key.indexOf('pin:') === 0 ? ' 급하면 사장님께 말하면 바로 풀어 줄 수 있어요(사장님 화면 [설정] → 직원 관리 → [비번]).' : ''));
   }
   if (!ok) {
-    cache.put(k, String(n + 1), 600);
     if (onFail) onFail(n + 1);
     throw new Error(msg + (n + 1 >= 3 ? ' (' + (n + 1) + '/5)' : ''));
   }
-  if (n) cache.remove(k);
 }
 
 function checkDevice_(set, p, req, people) {
@@ -11085,4 +11153,4 @@ var PAGES = {
     "    }).then(function () {\n      // '텔레그램 알림이 안 가요' 빨간 띠도 바로 다시 봐요(고쳤으면 사라지고, 안 되면 새 이유가 보여요)\n      if (fn === 'adminTelegramCheck' || $('health').querySelector('[data-health-key=\"tg\"]')) return loadToday();\n    });\n  }\n  $('tgCheck').addEventListener('click', function () {\n    tgRun('adminTelegramCheck', [], '연결돼 있어요! 텔레그램에 시험 메시지를 보냈어요.');\n  });\n  $('tgSave').addEventListener('click', function () {\n    var t = $('tgToken').value.trim();\n    if (!t) { $('tgMsg').className = 'msg bad'; $('tgMsg').textContent = '토큰을 붙여넣어 주세요.'; return; }\n    tgRun('adminTelegram', [t], function (r) {\n      $('tgToken').value = '';\n      showTgCode(r);\n      return '저장했어요' + (r.bot ? ' (@' + r.bot + ')' : '') + '. [텔레그램 열기]로 봇을 열어 [시작]을 누른 뒤 [연결 확인]을 누르세요.';\n    });\n  });\n  $('tgLink').addEventListener('click', function () {\n    tgRun('adminTelegramLink', [], function () {\n      A.tgCode = null;\n      $('tgCodeBox').hidden = true;\n      return '연결됐어요! 텔레그램에 시험 메시지를 보냈어요.';\n    });\n  });\n  $('tgOff').addEventListener('click', function () {\n    if (!confirm('텔레그램 알림을 끌까요? 메일 주소가 있으면 메일로 알림이 가요.')) return;\n    tgRun('adminTelegramOff', [], '텔레그램 연결을 끊었어요.');\n  });\n\n  $('logout').addEventListener('click', function () {\n    if (!confirm('이 폰에서 로그아웃할까요? 다음에 들어올 때 비밀번호를 다시 넣어야 해요.')) return;\n    ss('att:admin', null);\n    ls('att:admin', null);\n    ls('att:admToday', null);\n    ss('att:typed', null);\n    location.reload();\n  });\n\n  var saved = ss('att:admin') || ls('att:admin');\n  if (saved) {\n" +
     "    var cred = saved;\n    if (saved.charAt(0) === '{') { try { cred = JSON.parse(saved); } catch (e) { cred = null; } }\n    if (cred && typeof cred === 'object' && cred.name) setMode('mgr');\n    if (cred) showSaved(cred); // 마지막으로 본 [오늘]을 먼저(최신 내용이 오면 바꿔요)\n    login(cred);\n  }\n\n  /* 오늘 탭을 보고 있으면 1분마다 저절로 새로고침 */\n  setInterval(function () {\n    if (A.cred && current === 'today' && document.visibilityState === 'visible') loadToday(true);\n  }, 60000);\n</script>\n</body>\n</html>\n",
 };
-// ───── 여기가 끝이에요 (코드 버전 7c5160ec) ─────
+// ───── 여기가 끝이에요 (코드 버전 c53eaaf1) ─────

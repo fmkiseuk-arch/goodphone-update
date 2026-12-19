@@ -2264,7 +2264,7 @@ function makeRequest(req) {
   try {
     set = settings_();
     p = person_(req.name);
-    checkPin_(p, req.pin, false, req.device); // 등록된 내 폰이면 그 폰만의 잠금(남이 내 이름으로 틀려도 내 폰으로는 보낼 수 있어요)
+    checkPin_(p, req.pin, false, req.device, true); // 등록된 내 폰이면 그 폰만의 잠금(남이 내 이름으로 틀려도 내 폰으로는 보낼 수 있어요). 잠금은 이미 잡았어요
     var kind = { fix: '정정', off: '휴무', swap: '대타', cancel: '취소', out: '외근', move: '바꾸기', quit: '퇴사', early: '조퇴' }[req.kind];
     if (kind === '휴무' && OFF_KINDS.indexOf(req.offType) >= 0) kind = req.offType;
     if (kind === '조퇴' && req.earlyType === '외출') kind = '외출';
@@ -2470,7 +2470,7 @@ function takeSwap(name, pin, id, device) {
   try {
     set = settings_();
     p = person_(name);
-    checkPin_(p, pin, false, device); // 등록된 내 폰이면 그 폰만의 잠금
+    checkPin_(p, pin, false, device, true); // 등록된 내 폰이면 그 폰만의 잠금. 잠금은 이미 잡았어요
     r = findReq_(id);
     if (!r || r.kind !== '대타') throw new Error('요청을 찾을 수 없어요. 새로고침 해주세요.');
     if (r.name === p.name) throw new Error('본인 요청은 수락할 수 없어요.');
@@ -2572,7 +2572,7 @@ function cancelRequest(name, pin, id, device) {
   lock.waitLock(15000);
   try {
     var p = person_(name);
-    checkPin_(p, pin, false, device); // 등록된 내 폰이면 그 폰만의 잠금
+    checkPin_(p, pin, false, device, true); // 등록된 내 폰이면 그 폰만의 잠금. 잠금은 이미 잡았어요
     var r = findReq_(id);
     if (!r) throw new Error('요청을 찾을 수 없어요. 새로고침 해주세요.');
     if (r.name === p.name && (r.state === '대기' || r.state === '수락')) {
@@ -4096,7 +4096,7 @@ function hrSave(name, pin, f) {
       // 비밀번호가 없는 이름을 처음 차지할 때, 사장님이 넣어 둔 주민번호와 같아야 해요(주소만 아는 사람이 집에서 남의 이름을 차지하지 못하게)
       var same;
       try { same = !!d.rrn && String(rrnDecrypt_(h.enc)).replace(/\D/g, '') === String(d.rrn).replace(/\D/g, ''); } catch (err) { same = !!d.rrn; } // 열쇠를 잃어 못 풀면 본인을 막지 않아요
-      guard_('hrfirst:' + p.name, same, '주민등록번호가 사장님이 넣어 둔 것과 달라요. 본인 이름이 맞는지 확인해 주세요.', null, '여러 번 틀려서 10분 동안 막혔어요. 사장님께 말씀해 주세요.');
+      guard_('hrfirst:' + p.name, same, '주민등록번호가 사장님이 넣어 둔 것과 달라요. 본인 이름이 맞는지 확인해 주세요.', null, '여러 번 틀려서 10분 동안 막혔어요. 사장님께 말씀해 주세요.', true); // 잠금 안
     }
     if (!d.rrn && !(h && h.enc)) throw new Error('주민등록번호를 넣어주세요.');
     if (!d.start && !(h && parseDate_(h.start))) throw new Error('입사일(처음 출근한 날)을 넣어주세요.');
@@ -6639,6 +6639,7 @@ function backupPrune_(folder, id) {
 //   · inv:w(JSON {down, down_at, probe_at, tun_at}: 감시 상태) · inv:st(감시가 보는 서버 상태 값). 다른 서버 번호가 claim하면 이 둘은 옛 PC의 값이라 지워요
 //   · inv:dir:backup·inv:dir:update(드라이브 [재고 백업]·[재고 서버 업데이트] 폴더 번호) · inv:full(마지막으로 다 모인 전체 백업의 때, ms)
 //   · inv:ledger(판매 장부 {book, tab, at}. 관리자 비밀번호로만 바꿔요, 약속 판매② 4-1) · inv:vault(맡긴 접수 열쇠 base64, 4-4) · inv:vault_old(관리자 비밀번호로 바꿔 맡길 때 밀려난 옛 열쇠 목록 JSON, 새것 먼저 10벌까지)
+//   · inv:ledger_sent(장부에 넣은 줄 기록 JSON [[rid, 줄 번호, 빠진 칸]…], 오래된 것부터. 새것 몇백 개만, 넣기 잠금 안에서만 써요)
 // 캐시: inv:r:<req>(같은 요청 표시 '기능:뜻', 10분) · inv:bk(틀린 키 '날짜|횟수', 6시간)
 // max: 가장 큰 본문(backup_part 조각 4MB의 base64 5,592,408글자 + 64KB), opMax: 기능마다의 기본 상한
 // names: today가 한 번에 묻는 이름 수 상한 · atPast·atAhead: today의 at이 될 수 있는 범위(지금 − 16일 ~ 지금 + 5분)
@@ -6650,6 +6651,7 @@ function backupPrune_(folder, id) {
 var INV_ = {
   key: 'invKey', genKey: 'invGenKey', active: 'inv:active', since: 'inv:since', seen: 'inv:seen', url: 'inv:url', mark: 'inv:r:', badKey: 'inv:bk',
   fail: 'inv:f:', adminFail: 'inv:fa', daily: 'inv:d:', watch: 'inv:w', status: 'inv:st', dir: 'inv:dir:', full: 'inv:full', ledger: 'inv:ledger', vault: 'inv:vault', vaultOld: 'inv:vault_old',
+  ledgerSent: 'inv:ledger_sent',
   max: 5657944, opMax: 65536, urlMax: 200, seenMs: 300000, markSec: 600, badKeySec: 21600,
   names: 50, atPast: 16 * 86400000, atAhead: 300000, failMs: 3600000, nameFails: 30, adminFails: 10, nameMax: 60, lockMs: 1000,
   partMax: 4194304, seqMax: 99999, dayBytes: 314572800, manifestMax: 262144, pruneMax: 20, keepDays: 30, keepMonths: 12, photoDays: 14,
@@ -7646,6 +7648,7 @@ function invOpProbe_(c) {
 // lockMs: 넣기가 스크립트 잠금을 기다리는 길이 · maxCells: 한 줄에 받는 칸 수 상한
 // listMax·valMax: ledger_lists 답의 한 목록 값 수 상한·한 값의 글자 상한(약속 0-2, 넘는 것은 입구가 잘라요)
 // pend: 넣는 중 표시(B칸에 이것 + 줄 번호. 다 쓴 뒤에야 줄 번호만 남겨요) · scan: 빈 줄을 찾을 때 한 번에 읽는 줄 수
+// tries: 고른 뒤 줄이 밀려 다시 고르는 횟수 상한 · sentMax·sentBytes: 넣은 줄 기록(inv:ledger_sent)에 남기는 수·글 바이트 상한(속성 한 칸 9KB 안)
 var INV_LEDGER_ = {
   need: ['통신사', '고객명', '일련번호', '매장', '판매일자'],
   cols: ['통신사', '대리점', '유형', '전통신사', '고객명', '전화번호', '주민번호', '단말', '색상', '일련번호', '유심', '택배주소', '매장', '판매자',
@@ -7654,6 +7657,7 @@ var INV_LEDGER_ = {
     '고객구분', '대리인', '대리인관계', '대리인 연락처', '대리인 주민번호'],
   alias: { '대리인': '대리인/대표', '대리인 연락처': '대리인/대표 연락처', '대리인 주민번호': '대리인/대표 주민번호' },
   ridCol: 2, ridShape: /^[0-9a-z]{8}$/, lockMs: 20000, maxCells: 60, listMax: 1000, valMax: 60, pend: '~', scan: 50,
+  tries: 3, sentMax: 300, sentBytes: 7000,
 };
 // 목록 칸(약속 4-3): 탭 이름 · 칸 글자('처음:끝'). 진짜 장부의 칸 글자는 설치 때 읽기만 해서 확인하고, 다르면 이 표만 고쳐요
 var INV_LEDGER_LISTS_ = {
@@ -7768,65 +7772,91 @@ function invLedgerCell_(v) {
   return new Date(Date.UTC(Number(p[0]), Number(p[1]) - 1, Number(p[2])) - 9 * 3600 * 1000);
 }
 
-/** 장부에 있는 값 v가 우리가 쓸 값 w와 같은지(반쯤 쓴 우리 줄을 알아보려고): 날짜는 때, 수는 수, 글은 그대로 또는 앞 따옴표 붙인 꼴. */
-function invLedgerSame_(v, w) {
-  var x = invLedgerCell_(w);
-  if (x instanceof Date) return v instanceof Date && v.getTime() === x.getTime();
-  if (typeof x === 'number') return Number(v) === x && String(v) !== '';
-  return String(v) === x || String(v) === w;
-}
-
-/** 한 줄(값·식)이 비어 있거나 우리 값만 있는지: 식 칸과 B칸은 보지 않고, 빈 글·거짓(체크 칸)은 빈 것으로 봐요. */
-function invLedgerFree_(vals, fs, want) {
+/** 한 줄(값·식)이 비어 있는지: 식 칸과 B칸은 보지 않고, 빈 글·거짓(체크 칸)은 빈 것으로 봐요. 값이 하나라도 있으면 손으로 친 줄이에요. */
+function invLedgerFree_(vals, fs) {
   for (var j = 0; j < vals.length; j++) {
-    var v = vals[j], k = j + 1;
-    if (k === INV_LEDGER_.ridCol || fs[j] || v === '' || v === null || v === false) continue;
-    if (!Object.prototype.hasOwnProperty.call(want, k) || !invLedgerSame_(v, want[k])) return false;
+    var v = vals[j];
+    if (j + 1 !== INV_LEDGER_.ridCol && !fs[j] && v !== '' && v !== null && v !== false) return false;
   }
   return true;
 }
 
 /** B칸이 찬 마지막 줄(last) 아래에서 처음으로 빈 줄(invLedgerFree_)을 찾아요. 손으로 친 줄은 건너뛰어요. 없으면 표에 값이 있는 마지막 줄 다음. */
-function invLedgerSpot_(sh, last, width, want) {
+function invLedgerSpot_(sh, last, width) {
   var end = sh.getLastRow(), r = last + 1;
   while (r <= end) {
     var n = Math.min(INV_LEDGER_.scan, end - r + 1), range = sh.getRange(r, 1, n, width);
     var vals = range.getValues(), fs = range.getFormulas();
-    for (var i = 0; i < n; i++) if (invLedgerFree_(vals[i], fs[i], want)) return r + i;
+    for (var i = 0; i < n; i++) if (invLedgerFree_(vals[i], fs[i])) return r + i;
     r += n;
   }
   return r;
 }
 
+/** r줄의 칸마다 식(R1C1 꼴, 없으면 빈 글). */
+function invLedgerFx_(sh, r, width) { return sh.getRange(r, 1, 1, width).getFormulasR1C1()[0]; }
+
+/** 식 목록에 식이 하나라도 있는지. */
+function invLedgerAny_(list) { return list.some(function (f) { return f !== ''; }); }
+
+/** 빠진 칸: 보낸 이름(빈 값 빼고) 가운데 머리글에 없는 것과, 그 줄(식 tf)에 식이 깔려 있어 쓰지 않은 것. 보낸 차례대로. */
+function invLedgerMiss_(heads, row, tf) {
+  return Object.keys(row).filter(function (n) {
+    if (row[n] === '') return false;
+    var k = invLedgerCol_(heads, n);
+    return !k || (k !== INV_LEDGER_.ridCol && !!tf[k - 1]);
+  });
+}
+
+/** B칸 lo~to줄을 한 번에 다시 읽어, 처음 읽은 B칸(rids, 2번 줄부터)과 같은지. 다르면 그사이 줄이 끼워지거나 지워지거나 정렬된 거예요. */
+function invLedgerStill_(sh, rids, lo, to) {
+  var now = sh.getRange(lo, INV_LEDGER_.ridCol, to - lo + 1, 1).getValues();
+  for (var r = lo; r <= to; r++) if (String(now[r - lo][0]) !== (r - 2 < rids.length ? rids[r - 2] : '')) return false;
+  return true;
+}
+
 /**
- * 넣기 한 번(약속 4-2 ④~⑦): B칸에 rid가 있으면 already. B칸에 넣는 중 표시(~rid)가 있으면 그 줄을 마저 채워요. 둘 다 없으면 B칸이 찬
- * 마지막 줄 아래의 첫 빈 줄에(손으로 친 줄은 건너뛰고, 표 끝이면 줄을 더하고, 식이 없는 새 줄이면 위 줄의 서식과 우리가 쓰지 않는 칸의 식을
- * 복사) 써요. 차례: B칸에 넣는 중 표시 → 식이 없는 칸의 값(글 칸만 서식 @, 수·날짜 칸 서식은 그대로) → 마지막에 B칸 rid. 그래서 중간에
- * 실패하면 already가 되지 않고 다음 번에 그 줄을 마저 채워요. 쓴 뒤 다시 읽어 그 rid의 줄 번호로 답해요. 어디에도 없으면 null.
+ * 다 쓴 뒤 B칸 전체를 다시 읽어 답해요. 넣는 중 표시(mark)가 아직 있으면 rid가 우리 줄이 아닌 곳(쓰는 사이 밀린 남의 줄)에 찍힌 거라
+ * 그 rid를 지우고 null(다음 번에 표시가 있는 우리 줄을 마저 채워요). 표시가 없고 rid가 있으면 그 줄(쓴 뒤 밀렸어도 그 줄 번호). 없으면 null.
+ */
+function invLedgerCheck_(sh, rid, mark, missing) {
+  var now = invLedgerRids_(sh), at = now.indexOf(rid);
+  if (now.indexOf(mark) >= 0) {
+    if (at >= 0) sh.getRange(at + 2, INV_LEDGER_.ridCol).setValue('');
+    console.error('[inv] ledger_add: 줄 번호를 쓰는 사이 장부 줄이 밀렸어요. 다시 해요');
+    return null;
+  }
+  return at < 0 ? null : { row: at + 2, missing: missing, already: false };
+}
+
+/**
+ * 넣기 한 번(약속 4-2 ④~⑦): B칸에 rid가 있으면 already(빠진 칸은 그 줄로 다시 셈). B칸에 넣는 중 표시(~rid)가 있으면 그 줄을 마저 채워요.
+ * 둘 다 없으면 B칸이 찬 마지막 줄 아래의 첫 빈 줄에(손으로 친 줄은 건너뛰고, 표 끝이면 줄을 더하고, 식이 없는 새 줄이면 위 줄의 서식과
+ * 우리가 쓰지 않는 칸의 식을 복사) 써요. 쓰기 바로 전에 B칸(위 손님 줄 ~ 넣을 줄)을 다시 읽어 고른 뒤 줄이 밀렸으면 처음부터 다시
+ * 골라요(tries번까지, 계속 밀리면 null). 차례: B칸에 넣는 중 표시 → 식이 없는 칸의 값(글 칸만 서식 @, 수·날짜 칸 서식은 그대로)
+ * → 마지막에 B칸 rid. 그래서 중간에 실패하면 already가 되지 않고 다음 번에 그 줄을 마저 채워요. 쓴 뒤 확인은 invLedgerCheck_.
  */
 function invLedgerPut_(sh, heads, rid, row) {
-  var rids = invLedgerRids_(sh), last = 1, pend = 0, mark = INV_LEDGER_.pend + rid, i;
-  for (i = 0; i < rids.length; i++) {
-    if (rids[i] === rid) return { row: i + 2, missing: [], already: true };
-    if (rids[i] === mark && !pend) pend = i + 2;
-    if (rids[i] !== '') last = i + 2;
-  }
-  var width = Math.max(heads.names.length, INV_LEDGER_.ridCol);
-  // 쓸 칸: 칸 번호 → 값. 머리글에 없는 이름은 missing, B칸(줄 번호)에는 이름 값을 쓰지 않아요
-  var want = {}, missing = [];
+  var width = Math.max(heads.names.length, INV_LEDGER_.ridCol), mark = INV_LEDGER_.pend + rid, want = {}, i;
+  // 쓸 칸: 칸 번호 → 값. 머리글에 없는 이름과 B칸(줄 번호)에는 쓰지 않아요
   Object.keys(row).forEach(function (n) {
-    if (row[n] === '') return;
     var k = invLedgerCol_(heads, n);
-    if (!k) missing.push(n);
-    else if (k !== INV_LEDGER_.ridCol) want[k] = row[n];
+    if (row[n] !== '' && k && k !== INV_LEDGER_.ridCol) want[k] = row[n];
   });
-  var to = pend || invLedgerSpot_(sh, last, width, want);
-  if (to > sh.getMaxRows()) sh.insertRowsAfter(sh.getMaxRows(), 1);
-  var any = function (list) { return list.some(function (f) { return f !== ''; }); };
-  var tf = sh.getRange(to, 1, 1, width).getFormulasR1C1()[0];
-  if (!pend && !any(tf) && last >= 2) {
-    var lf = sh.getRange(last, 1, 1, width).getFormulasR1C1()[0];
-    if (any(lf)) {
+  for (var t = 0; t < INV_LEDGER_.tries; t++) {
+    var rids = invLedgerRids_(sh), last = 1, pend = 0;
+    for (i = 0; i < rids.length; i++) {
+      if (rids[i] === rid) return { row: i + 2, missing: invLedgerMiss_(heads, row, invLedgerFx_(sh, i + 2, width)), already: true };
+      if (rids[i] === mark && !pend) pend = i + 2;
+      if (rids[i] !== '') last = i + 2;
+    }
+    var to = pend || invLedgerSpot_(sh, last, width);
+    if (to > sh.getMaxRows()) sh.insertRowsAfter(sh.getMaxRows(), 1);
+    var tf = invLedgerFx_(sh, to, width), lf = !pend && !invLedgerAny_(tf) && last >= 2 ? invLedgerFx_(sh, last, width) : null;
+    // 쓰기 바로 전에 B칸을 다시 봐요. 고른 뒤 개통실이 줄을 끼우거나 지우거나 정렬했으면 남의 줄에 쓰지 않게 다시 골라요
+    if (!invLedgerStill_(sh, rids, Math.max(2, Math.min(last, to - 1)), to)) continue;
+    var missing = invLedgerMiss_(heads, row, tf);
+    if (lf && invLedgerAny_(lf)) {
       sh.getRange(last, 1, 1, width).copyTo(sh.getRange(to, 1, 1, width), SpreadsheetApp.CopyPasteType.PASTE_FORMAT, false);
       lf.forEach(function (f, j) {
         if (f !== '' && j + 1 !== INV_LEDGER_.ridCol && !Object.prototype.hasOwnProperty.call(want, j + 1)) {
@@ -7835,32 +7865,31 @@ function invLedgerPut_(sh, heads, rid, row) {
         }
       });
     }
-  }
-  var cell = sh.getRange(to, INV_LEDGER_.ridCol);
-  cell.setNumberFormat('@');
-  if (!pend) cell.setValue(mark);
-  var cols = Object.keys(want).map(Number).filter(function (k) { return !tf[k - 1]; }).sort(function (a, b) { return a - b; });
-  for (i = 0; i < cols.length;) {
-    var j = i;
-    while (j + 1 < cols.length && cols[j + 1] === cols[j] + 1) j++;
-    var vals = [];
-    for (var k = i; k <= j; k++) {
-      // 글 칸이 이어진 만큼 한 번에 서식 @(수·날짜 칸 서식은 건드리지 않아요)
-      if (typeof want[cols[k]] === 'string' && (k === i || typeof want[cols[k - 1]] !== 'string')) {
-        var e = k;
-        while (e + 1 <= j && typeof want[cols[e + 1]] === 'string') e++;
-        sh.getRange(to, cols[k], 1, e - k + 1).setNumberFormat('@');
+    var cell = sh.getRange(to, INV_LEDGER_.ridCol);
+    cell.setNumberFormat('@');
+    if (!pend) cell.setValue(mark);
+    var cols = Object.keys(want).map(Number).filter(function (k) { return !tf[k - 1]; }).sort(function (a, b) { return a - b; });
+    for (i = 0; i < cols.length;) {
+      var j = i;
+      while (j + 1 < cols.length && cols[j + 1] === cols[j] + 1) j++;
+      var vals = [];
+      for (var k = i; k <= j; k++) {
+        // 글 칸이 이어진 만큼 한 번에 서식 @(수·날짜 칸 서식은 건드리지 않아요)
+        if (typeof want[cols[k]] === 'string' && (k === i || typeof want[cols[k - 1]] !== 'string')) {
+          var e = k;
+          while (e + 1 <= j && typeof want[cols[e + 1]] === 'string') e++;
+          sh.getRange(to, cols[k], 1, e - k + 1).setNumberFormat('@');
+        }
+        vals.push(invLedgerCell_(want[cols[k]]));
       }
-      vals.push(invLedgerCell_(want[cols[k]]));
+      sh.getRange(to, cols[i], 1, j - i + 1).setValues([vals]);
+      i = j + 1;
     }
-    sh.getRange(to, cols[i], 1, j - i + 1).setValues([vals]);
-    i = j + 1;
+    cell.setValue(rid);
+    SpreadsheetApp.flush();
+    return invLedgerCheck_(sh, rid, mark, missing);
   }
-  cell.setValue(rid);
-  SpreadsheetApp.flush();
-  if (String(sh.getRange(to, INV_LEDGER_.ridCol).getValue()) === rid) return { row: to, missing: missing, already: false };
-  var moved = invLedgerRids_(sh).indexOf(rid);
-  return moved < 0 ? null : { row: moved + 2, missing: missing, already: false };
+  return null;
 }
 
 /** 장부 일 가운데 시트가 던진 오류(약속 오류가 아닌 것)는 ledger_busy로 바꾸고, 시트 오류 글(장부 번호가 들어 있어요)은 기록하지 않아요. */
@@ -7870,9 +7899,40 @@ function invLedgerErr_(c, err) {
   return invErr_('ledger_busy');
 }
 
+/** 넣은 줄 기록(속성 inv:ledger_sent) → [[rid, 줄 번호, 빠진 칸(있을 때만)]…] 오래된 것부터. 없거나 못 읽으면 빈 목록. 잠금 안에서 새로 읽어요. */
+function invLedgerSent_(c) {
+  var list = null;
+  try { list = JSON.parse(c.sp.getProperty(INV_.ledgerSent) || '[]'); } catch (err) { list = null; }
+  if (!Array.isArray(list)) return [];
+  return list.filter(function (e) { return Array.isArray(e) && typeof e[0] === 'string' && typeof e[1] === 'number'; });
+}
+
+/** 넣은 줄 기록에서 rid를 찾아요 → {row, missing, already: true}. 없으면 null. */
+function invLedgerSentHit_(list, rid) {
+  for (var i = list.length - 1; i >= 0; i--) {
+    if (list[i][0] === rid) return { row: list[i][1], missing: Array.isArray(list[i][2]) ? list[i][2] : [], already: true };
+  }
+  return null;
+}
+
+/** 넣은 줄 기록 맨 뒤에 이 답을 더해요(같은 rid는 빼고). 새것 sentMax개·sentBytes 바이트까지만 남겨요. 못 남겨도 장부에는 들어갔으니 기록만 해요. */
+function invLedgerSentAdd_(c, list, rid, ans) {
+  try {
+    var e = [rid, ans.row];
+    if (ans.missing.length) e.push(ans.missing);
+    list = list.filter(function (x) { return x[0] !== rid; }).concat([e]).slice(-INV_LEDGER_.sentMax);
+    var s = JSON.stringify(list);
+    while (list.length > 1 && invUtf8_(s).length > INV_LEDGER_.sentBytes) { list.shift(); s = JSON.stringify(list); }
+    c.sp.setProperty(INV_.ledgerSent, s);
+  } catch (err) {
+    console.error('[inv] ' + c.op + ': 넣은 줄 기록을 못 남겼어요');
+  }
+}
+
 /**
- * ledger_add {rid, row}: 판매 접수 한 줄을 연결된 장부 탭에 넣어요(약속 판매② 4-2 ①~⑧). 스크립트 잠금(20초) 안에서 B칸으로 같은 줄을
- * 막고, 미리 깔린 식 칸은 건드리지 않아요. → {row: 줄 번호, missing: 머리글에 없는 이름, already}. 본문·값·장부 번호는 기록에 남기지 않아요.
+ * ledger_add {rid, row}: 판매 접수 한 줄을 연결된 장부 탭에 넣어요(약속 판매② 4-2 ①~⑧). 스크립트 잠금(20초) 안에서 넣은 줄 기록과 B칸으로
+ * 같은 줄을 막고(개통실이 그 줄을 마감으로 옮긴 뒤에 다시 와도), 미리 깔린 식 칸은 건드리지 않아요.
+ * → {row: 줄 번호, missing: 머리글에 없거나 식이 있어 못 쓴 이름, already}. 본문·값·장부 번호는 기록에 남기지 않아요.
  */
 function invOpLedgerAdd_(c) {
   var again = c.op + ':ok:';
@@ -7885,8 +7945,14 @@ function invOpLedgerAdd_(c) {
   var lock = LockService.getScriptLock(), ans = null;
   if (!lock.tryLock(INV_LEDGER_.lockMs)) throw invErr_('ledger_busy');
   try {
-    var o = invLedgerOpen_(c);
-    ans = invLedgerPut_(o.sh, o.heads, rid, row) || invLedgerPut_(o.sh, o.heads, rid, row);
+    // 넣은 줄 기록에 있으면 장부를 보지 않고 그 답이에요(잠금 안에서 새로 읽어요)
+    var sent = invLedgerSent_(c);
+    ans = invLedgerSentHit_(sent, rid);
+    if (!ans) {
+      var o = invLedgerOpen_(c);
+      ans = invLedgerPut_(o.sh, o.heads, rid, row) || invLedgerPut_(o.sh, o.heads, rid, row);
+      if (ans) invLedgerSentAdd_(c, sent, rid, ans);
+    }
   } catch (err) {
     throw invLedgerErr_(c, err);
   } finally {
@@ -10165,9 +10231,9 @@ function calc_(sIn, sOut, tIn, tOut, wage, grace) {
 
 /**
  * 비밀번호 확인. 비밀번호가 아직 없는 직원은 출근·퇴근을 찍을 때(allowFirst) 넣은 번호가 비밀번호가 돼요.
- * 저장은 찍기가 성공한 뒤에 해요(p.newPin → punch 끝에서 저장).
+ * 저장은 찍기가 성공한 뒤에 해요(p.newPin → punch 끝에서 저장). held: 부른 쪽이 스크립트 잠금을 잡고 있으면 true(guard_).
  */
-function checkPin_(p, pin, allowFirst, device) {
+function checkPin_(p, pin, allowFirst, device, held) {
   if (!p.pin) {
     if (!allowFirst) throw new Error('아직 비밀번호가 없어요. 처음 화면에서 이름을 누르고 인사 정보를 넣으면서 정해주세요.');
     var first = String(pin == null ? '' : pin).trim();
@@ -10181,7 +10247,7 @@ function checkPin_(p, pin, allowFirst, device) {
   var dev = cleanDevId_(device), key = 'pin:' + p.name + (dev && hasDev_(p, dev) ? ':' + dev : '');
   guard_(key, given === p.pin, '비밀번호가 틀렸어요. 모르면 사장님께 말하면 바로 바꿔 줘요.', function (n) {
     logSuspect_(p.name, '비밀번호 틀림', n >= 5 ? '5번째, 10분 잠김' : n + '번째');
-  });
+  }, null, held);
 }
 
 /**
@@ -10262,35 +10328,61 @@ function adminAuth_(cred) {
 /** 이 직원이 로그인한 사람 화면에 보이는지: 관리자는 전부, 점장은 자기 매장 직원만. */
 function canSee_(a, p) { return a.role === 'admin' || a.stores.indexOf(p.store) >= 0; }
 
-/** 비밀번호를 5번 틀리면 10분 동안 막아요. 틀릴 때마다 onFail(몇 번째)을 불러요. */
+// 틀림 칸을 셀 때 스크립트 잠금을 기다리는 길이(짧게. 판매 장부 넣기가 잠금을 20초까지 잡아요). 못 잡으면 세기를 건너뛰지 않고 거절해요
+var FAIL_LOCK_MS_ = 5000;
+var FAIL_BUSY_MSG_ = '지금 사람이 많아서 잠깐 밀렸어요. 다시 한 번 눌러주세요.';
+
 /**
- * 여러 폰·이름에 걸친 전체 상한: 10분 동안 limit번 넘게 틀리면 모두 잠깐 막아요(번호를 바꿔 가며 맞혀 보는 것).
- * 맞으면 아무것도 안 해요(폰마다 잠금은 guard_가 해요). onLimit: 상한에 처음 닿았을 때 한 번.
+ * 틀림 칸 읽기·고치기(fn)를 스크립트 잠금 안에서 해요 → fn의 값. 동시에 여러 번 맞혀 봐도 모두 같은 횟수를 읽지 않게요.
+ * held: 부른 쪽이 이미 잠금을 잡고 있으면 true(다시 잡거나 놓지 않아요. 놓으면 바깥 잠금까지 풀려요). 못 잡으면 '다시 눌러 주세요'로 거절해요.
  */
-function guardAll_(key, limit, ok, lockMsg, onLimit) {
-  var cache = CacheService.getScriptCache(), k = 'fail:' + key + ':all';
-  var n = Number(cache.get(k) || 0);
-  if (n >= limit) throw new Error(lockMsg);
-  if (!ok) {
-    cache.put(k, String(n + 1), 600);
-    if (n + 1 === limit && onLimit) onLimit();
+function failCount_(held, fn) {
+  if (held) return fn();
+  var lock = LockService.getScriptLock();
+  if (!lock.tryLock(FAIL_LOCK_MS_)) throw new Error(FAIL_BUSY_MSG_);
+  try {
+    return fn();
+  } finally {
+    lock.releaseLock();
   }
 }
 
-function guard_(key, ok, msg, onFail, lockMsg) {
-  var cache = CacheService.getScriptCache();
-  var k = 'fail:' + key;
-  var n = Number(cache.get(k) || 0);
+/**
+ * 여러 폰·이름에 걸친 전체 상한: 10분 동안 limit번 넘게 틀리면 모두 잠깐 막아요(번호를 바꿔 가며 맞혀 보는 것).
+ * 맞으면 아무것도 안 해요(폰마다 잠금은 guard_가 해요). onLimit: 상한에 처음 닿았을 때 한 번(잠금 밖에서).
+ */
+function guardAll_(key, limit, ok, lockMsg, onLimit) {
+  var cache = CacheService.getScriptCache(), k = 'fail:' + key + ':all';
+  var n = failCount_(false, function () {
+    var m = Number(cache.get(k) || 0);
+    if (m < limit && !ok) cache.put(k, String(m + 1), 600);
+    return m;
+  });
+  if (n >= limit) throw new Error(lockMsg);
+  if (!ok && n + 1 === limit && onLimit) onLimit();
+}
+
+/**
+ * 비밀번호를 5번 틀리면 10분 동안 막아요. 틀릴 때마다 onFail(몇 번째)을 불러요(잠금 밖에서). 맞으면 횟수를 0으로.
+ * 횟수 읽기·막힘 보기·올리기는 한 잠금 안에서 해요(held: 부른 쪽이 잠금을 잡고 있음, failCount_).
+ */
+function guard_(key, ok, msg, onFail, lockMsg, held) {
+  var cache = CacheService.getScriptCache(), k = 'fail:' + key;
+  var n = failCount_(held, function () {
+    var m = Number(cache.get(k) || 0);
+    if (m >= 5) return m;
+    if (!ok) cache.put(k, String(m + 1), 600);
+    else if (m) cache.remove(k);
+    return m;
+  });
   if (n >= 5) {
     throw new Error(lockMsg || '비밀번호를 5번 틀려서 잠겼어요. 10분 뒤에 다시 해주세요.' +
       (key.indexOf('pin:') === 0 ? ' 급하면 사장님께 말하면 바로 풀어 줄 수 있어요(사장님 화면 [설정] → 직원 관리 → [비번]).' : ''));
   }
   if (!ok) {
-    cache.put(k, String(n + 1), 600);
     if (onFail) onFail(n + 1);
     throw new Error(msg + (n + 1 >= 3 ? ' (' + (n + 1) + '/5)' : ''));
   }
-  if (n) cache.remove(k);
 }
 
 /**

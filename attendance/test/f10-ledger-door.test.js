@@ -244,12 +244,12 @@ test('ledger_add: same_req_replays_first_answer — 같은 req면 처음 답, �
   assert.equal(at(sh, 6, '줄'), '');
 });
 
-test('ledger_add: keeps_prefilled_formulas — 식이 깔린 칸은 보낸 값이 있어도 그대로', () => {
+test('ledger_add: keeps_prefilled_formulas — 식이 깔린 칸은 보낸 값이 있어도 그대로(못 쓴 칸은 빠진 칸으로 알려요)', () => {
   const g = world();
   const sh = fullLedger(g);
   sh.getRange(6, colOf('단말')).setFormulaR1C1('=R[0]C[-1]&"폰"');
   setLedger(g);
-  assert.deepEqual(plain(add(g).missing), []);
+  assert.deepEqual(plain(add(g).missing), ['단말']);
   assert.equal(formulaAt(sh, 6, colOf('단말')), '=R[0]C[-1]&"폰"');
   assert.equal(formulaAt(sh, 6, 1), '=ROW()-1');
   assert.equal(at(sh, 6, '고객명'), '손님새');
@@ -794,4 +794,144 @@ test('ledger_add: copy_skips_columns_we_write — 위 줄을 복사할 때 우�
   assert.equal(at(sh, 6, '색상'), '블랙');
   assert.equal(formulaAt(sh, 6, 1), '=ROW()-1', '번호 식은 옮겨요');
   assert.equal(at(sh, 5, '색상'), '=1+1');
+});
+
+/* ───── 리뷰 고치기(u13): 줄을 고른 뒤 밀림 · 옮겨 간 줄 · 다시 보낼 때 빠진 칸 · 식 칸 · 반쯤 친 줄 ───── */
+
+// 넣을 줄의 식을 읽는 순간(줄을 고른 뒤, 쓰기 전)에 fn(그 줄 번호)을 불러요. 개통실이 그사이 줄을 끼우거나 지우는 것. times번까지
+function onPick(sh, fn, times = 1) {
+  let left = times;
+  wrapRange(sh, (x, [, c, nr, nc]) => {
+    if (c === 1 && nr === 1 && nc === HEADS.length) {
+      const f = x.getFormulasR1C1.bind(x);
+      x.getFormulasR1C1 = () => { if (left > 0) { left--; fn(x.r); } return f(); };
+    }
+    return x;
+  });
+}
+// B칸 전체(2번 줄부터)
+const bCol = (sh) => sh.getRange(2, 2, sh.getLastRow() - 1, 1).getValues().map((r) => String(r[0]));
+// 손님 줄 i(지어낸 RIDS[i])가 아직 제 값 그대로인지: B칸으로 찾은 줄의 고객명
+const custName = (sh, i) => at(sh, bCol(sh).indexOf(RIDS[i]) + 2, '고객명');
+
+test('ledger_add: row_inserted_after_pick_restarts — 줄을 고른 뒤 위에 줄이 끼워지면 다시 골라서 앞 손님 줄을 덮지 않아요', () => {
+  const g = world();
+  const sh = fullLedger(g);
+  setLedger(g);
+  onPick(sh, () => sh.insertRowsAfter(1, 1));
+  const r = add(g);
+  assert.deepEqual(plain(r), { ok: true, row: 7, missing: [], already: false, now: T0 });
+  assert.deepEqual([at(sh, 6, '줄'), at(sh, 6, '고객명')], [RIDS[3], '손님3'], '앞 손님 줄은 그대로');
+  assert.deepEqual([at(sh, 7, '줄'), at(sh, 7, '고객명')], [RID, '손님새']);
+});
+
+test('ledger_add: row_deleted_after_pick_restarts — 줄을 고른 뒤 위 줄이 지워지면(마감으로 옮김) 빈 줄 없이 바로 아래에 써요', () => {
+  const g = world();
+  const sh = fullLedger(g);
+  setLedger(g);
+  onPick(sh, () => sh.deleteRow(3));
+  assert.equal(add(g).row, 5);
+  assert.deepEqual([at(sh, 4, '줄'), at(sh, 5, '줄'), at(sh, 5, '고객명')], [RIDS[3], RID, '손님새']);
+});
+
+test('ledger_add: shifting_every_time_is_busy — 고를 때마다 줄이 밀리면 몇 번만 다시 해 보고 ledger_busy, 아무 줄도 안 건드려요', () => {
+  const g = world();
+  const sh = fullLedger(g);
+  setLedger(g);
+  let picks = 0;
+  onPick(sh, () => { picks++; sh.insertRowsAfter(1, 1); }, Infinity);
+  assert.equal(add(g).code, 'ledger_busy');
+  assert.ok(picks >= 2 && picks <= 6, '다시 고르는 횟수에 끝이 있어요: ' + picks);
+  assert.equal(g.lockHeld, false);
+  assert.deepEqual(bCol(sh).filter((v) => v.includes(RID)), [], '줄 번호도 넣는 중 표시도 없어요');
+  assert.deepEqual(RIDS.map((_, i) => custName(sh, i)), ['손님0', '손님1', '손님2', '손님3']);
+});
+
+test('ledger_add: stamp_on_shifted_row_is_undone — 줄 번호를 쓰는 순간 줄이 밀려 남의 줄에 찍히면 지우고, 넣는 중 표시가 있는 우리 줄에 다시 찍어요', () => {
+  const g = world();
+  const sh = fullLedger(g);
+  setLedger(g);
+  let once = true;
+  wrapRange(sh, (x, [, c, nr]) => {
+    if (c === 2 && nr === undefined) {
+      const sv = x.setValue.bind(x);
+      x.setValue = (v) => { if (once && v === RID) { once = false; sh.insertRowsAfter(1, 1); } return sv(v); };
+    }
+    return x;
+  });
+  const r = add(g);
+  assert.deepEqual(plain(r), { ok: true, row: 7, missing: [], already: false, now: T0 });
+  assert.deepEqual([at(sh, 7, '줄'), at(sh, 7, '고객명'), at(sh, 7, '일련번호')], [RID, '손님새', 'SER00099']);
+  assert.equal(at(sh, 6, '고객명'), '손님3', '앞 손님 줄 값은 그대로');
+  assert.notEqual(at(sh, 6, '줄'), RID, '남의 줄에 찍힌 줄 번호는 지워요');
+  assert.deepEqual(bCol(sh).filter((v) => v.includes(RID)), [RID], '줄 번호는 한 곳, 넣는 중 표시는 없어요');
+});
+
+test('ledger_add: moved_out_row_stays_already — 넣은 줄을 개통실이 마감으로 옮긴 뒤 같은 rid가 다시 와도 줄을 또 만들지 않아요', () => {
+  const g = world();
+  const sh = fullLedger(g);
+  setLedger(g);
+  const first = add(g, { row: { ...ROW, 없는칸: '값' } });
+  assert.deepEqual(plain(first.missing), ['없는칸']);
+  sh.deleteRow(6); // 마감장부로 옮김
+  const opened = g.openedIds.length;
+  assert.deepEqual(plain(add(g, { row: { ...ROW, 없는칸: '값' } })), { ok: true, row: 6, missing: ['없는칸'], already: true, now: T0 });
+  assert.equal(g.openedIds.length, opened, '장부를 열지 않고 답해요');
+  assert.deepEqual(bCol(sh).filter((v) => v.includes(RID)), []);
+  assert.equal(at(sh, 6, '고객명'), '');
+});
+
+test('ledger_add: sent_list_bounded — 넣은 줄 기록은 새것 몇백 개만, 속성 한 칸 9KB보다 한참 작아요(깨진 값은 빈 것으로)', () => {
+  const g = world();
+  fullLedger(g);
+  setLedger(g);
+  const key = 'inv:ledger_sent';
+  const old = Array.from({ length: 600 }, (_, i) => ['a' + i.toString(16).padStart(7, '0'), 100 + i, i % 50 ? [] : ['대리인 주민번호', '부가3/2세탑요금제']]);
+  g.props.set(key, JSON.stringify(old));
+  assert.equal(add(g).already, false);
+  const list = JSON.parse(g.props.get(key));
+  assert.ok(list.length >= 200 && list.length <= 500, String(list.length));
+  assert.deepEqual(list[list.length - 1].slice(0, 2), [RID, 6], '새것이 맨 뒤');
+  assert.equal(list[list.length - 2][0], old[599][0], '오래된 것부터 빠져요');
+  assert.ok(Buffer.byteLength(g.props.get(key)) <= 8000, String(Buffer.byteLength(g.props.get(key))));
+  // 목록에 있는 rid는 장부를 보지 않고 그 답
+  assert.deepEqual(plain(add(g, { rid: old[599][0] })), { ok: true, row: 699, missing: [], already: true, now: T0 });
+  // 깨진 값이면 빈 목록으로 보고 장부의 B칸으로 판단해요
+  g.props.set(key, '{깨진');
+  assert.deepEqual(plain(add(g)), { ok: true, row: 6, missing: [], already: true, now: T0 });
+  assert.deepEqual(JSON.parse(g.props.get(key)), [[RID, 6]]);
+});
+
+test('ledger_add: already_keeps_missing — 장부 B칸에서 찾은 already도 처음과 같은 빠진 칸을 답해요', () => {
+  const g = world();
+  const sh = fullLedger(g);
+  sh.getRange(6, colOf('단말')).setFormulaR1C1('=R[0]C[-1]&"폰"');
+  setLedger(g);
+  const row = { ...ROW, 없는칸: '값' };
+  const first = add(g, { row });
+  assert.deepEqual(plain(first.missing), ['단말', '없는칸'], '보낸 이름 차례대로');
+  g.props.delete('inv:ledger_sent'); // 기록이 생기기 전에 넣은 줄
+  assert.deepEqual(plain(add(g, { row })), { ok: true, row: 6, missing: plain(first.missing), already: true, now: T0 });
+});
+
+test('ledger_add: formula_cells_are_missing — 식이 깔려 있어 못 쓴 칸도 빠진 칸으로 알려요', () => {
+  const g = world();
+  const sh = fullLedger(g);
+  sh.getRange(6, colOf('색상')).setFormulaR1C1('=R[0]C[-1]');
+  setLedger(g);
+  const r = add(g);
+  assert.deepEqual(plain(r.missing), ['색상']);
+  assert.equal(formulaAt(sh, 6, colOf('색상')), '=R[0]C[-1]');
+  assert.equal(at(sh, 6, '고객명'), '손님새');
+});
+
+test('ledger_add: half_typed_row_with_same_values_is_skipped — 개통실이 치다 만 줄은 값이 우리 것과 같아도 덮지 않아요', () => {
+  const g = world();
+  const sh = fullLedger(g);
+  sh.getRange(6, colOf('통신사')).setValue('SK');
+  sh.getRange(6, colOf('매장')).setValue('가게하나');
+  setLedger(g);
+  assert.equal(add(g).row, 7);
+  assert.deepEqual([at(sh, 6, '줄'), at(sh, 6, '고객명'), at(sh, 6, '통신사')], ['', '', 'SK']);
+  assert.deepEqual([at(sh, 7, '줄'), at(sh, 7, '고객명')], [RID, '손님새']);
 });
