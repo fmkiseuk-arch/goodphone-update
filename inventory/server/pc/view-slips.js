@@ -7,6 +7,7 @@ import { h, clear, toast } from './dom.js';
 import { fmtKst, officeLedgerText } from './logic.js';
 import { ledgerText } from './slip-fields.js';
 import { reprint, REPRINT_MSG } from './forms-print.js';
+import { priceFacts } from './price-box.js';
 
 const FIRST_NOTE = '판매사가 처음 입력한 기록이에요. 장부에서 고친 값과 다를 수 있어요.';
 const KAKAO_NOTE = '고칠 것은 개통실에 카톡으로 알려 주세요.';
@@ -101,11 +102,15 @@ async function openDetail(no, office) {
     ['장부', stateText(s.ledger, office)],
   ];
   const first = list(s.first);
+  // 판매 ④: 서버가 접수 때 다시 계산해 남긴 단가표 값(없으면 안 보여요).
+  const pf = priceFacts(s.price, fmtKst);
   dlg.append(
     h('h2', {}, `접수 ${str(s.no)}`),
     h('p', { class: 'notice slip-first-note' }, FIRST_NOTE),
     h('table', { class: 'facts' }, h('tbody', {}, facts.map(([k, v]) => h('tr', {}, h('th', {}, k), h('td', {}, v))))),
     warnLines(s).map(w => h('p', { class: 'cs-warn' }, w)),
+    pf.length ? h('h3', {}, '단가표 기준') : null,
+    pf.length ? h('table', { class: 'facts slip-price' }, h('tbody', {}, pf.map(([k, v]) => h('tr', {}, h('th', {}, k), h('td', {}, v))))) : null,
     h('h3', {}, '처음 입력한 기록'),
     first.length
       ? h('div', { class: 'scroll slip-first-scroll' }, h('table', { class: 'facts slip-first' },

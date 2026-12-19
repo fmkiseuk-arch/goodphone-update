@@ -3306,6 +3306,7 @@ async function main() {
         const c = await fetch('/pc/api/price/conf', { cache: 'no-store' }).then(r => r.json());
         if (pt.matches) c.matches = pt.matches;
         if (pt.region) c.store_region = { ...c.store_region, ...pt.region };
+        if (pt.extra) c.extra = pt.extra;
         const r = await fetch('/pc/api/price/conf', {
           method: 'PUT', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(c),
         });
@@ -3430,6 +3431,83 @@ async function main() {
       check(pbWide.length === 0 && pbJunk.length === 0,
         `390px 단가표 칸: 밀림 ${pbWide.join(', ') || '없음'} · null·undefined·NaN 글 ${pbJunk.join(', ') || '없음'}`);
       await pg.setViewportSize({ width: 1280, height: 900 });
+
+      step = '22. 판매 ④ [접수] 단가표 값(계획 B Task 5): agency_change_requotes · 확인 줄 · 지역 다름 · 받은 돈 경고(막지 않음) · 남은 값 = 화면 · 상세 단가표 기준';
+      {
+        // 추가 조건: SK · AB · 가상폰 A · 이동. 지어낸 상담 요금제(3만~7만 다섯) 모두 +15만이라 지금 요금제 하나와 맞아요.
+        const fees = [30000, 40000, 50000, 60000, 70000];
+        check((await putConf({ extra: fees.map(fee => ({ car: 'SK', agency: 'AB', name: '가상폰 A', typ: 'mnp', fee, add: 150000, memo: '' })) })) === 200,
+          '추가 조건 저장이 되지 않았어요');
+        await pg.locator('#typ').selectOption({ label: '이동' });
+        await focus();
+        // 지역은 고른 충청 그대로: 충청 이동 10만, 부가 모두 끄면 +7만 → 17만(대리점을 고르기 전엔 추가 조건 없음).
+        await waitPb('.pb-base .pb-v', '10만');
+        await allOff();
+        await waitPb('.pb-total .pb-v', '17만');
+        check((await box.locator('.pb-extra').count()) === 0, '대리점을 고르기 전인데 추가 조건이 보여요');
+        const ss = pg.locator('section.slip');
+        const go = ss.getByRole('button', { name: '접수', exact: true });
+        await go.click();
+        await pg.locator('#slip-cust-name').fill('단가손님');
+        await pg.locator('#slip-cust-phone').fill('010-3333-4444');
+        await pg.locator('#slip-cust-rrn').fill('900101-1000000');
+        // agency_change_requotes(Review Focus 4): 접수 칸에서 대리점 AB → 칸에 추가 조건 줄 · 합계 +15만.
+        await pg.locator('#slip-deal-agency').selectOption('AB');
+        await box.locator('.pb-extra').waitFor({ timeout: 5_000 });
+        const exText = await box.locator('.pb-extra .pb-v').textContent();
+        check(/^\d{2},000 요금제 \+15만$/.test(exText), `추가 조건 줄이 달라요(${exText})`);
+        await waitPb('.pb-total .pb-v', '32만');
+        await pg.locator('#slip-deal-prev_car').selectOption('KT');
+        await ss.getByRole('button', { name: '일련번호는 개통실이 채워요' }).click();
+        await pg.locator('#slip-deal-cash_in').fill('100000');
+        await go.click();
+        const sum = ss.locator('.slip-sum');
+        await sum.waitFor();
+        const sumRow = () => sum.locator('tr', { hasText: '단가표 기준 받을 금액' }).locator('td').textContent();
+        check((await sumRow()) === '32만', `확인 한 장의 단가표 줄이 달라요(${await sumRow()})`);
+        // 경고 둘(막지 않음): 매장(다산 = 서울)과 다른 시세표(충청) · 받은 돈 다름.
+        const warns = await sum.locator('.slip-price-warn').allTextContents();
+        check(warns.includes('매장 지역(서울)과 다른 시세표(충청)예요'), `지역 다름 경고가 없어요(${warns.join(' / ')})`);
+        check(warns.includes('단가표 기준 받을 금액 320,000원과 받은 돈 100,000원이 달라요'), `받은 돈 경고가 없어요(${warns.join(' / ')})`);
+        check(await sum.getByRole('button', { name: '접수 확정' }).isEnabled(), '경고가 있다고 [접수 확정]이 잠겼어요(경고만 해야 해요)');
+        // 칸에서 체크를 바꾸면 확인 한 장은 닫혀요(보낼 값이 바뀌었으니까요).
+        await box.getByRole('checkbox', { name: '할부 (+5만)' }).check();
+        await sum.waitFor({ state: 'detached', timeout: 5_000 });
+        await waitPb('.pb-total .pb-v', '37만');
+        await go.click();
+        await sum.waitFor();
+        check((await sumRow()) === '37만', `다시 연 확인 한 장 금액이 달라요(${await sumRow()})`);
+        const posted = pg.waitForResponse(r => r.request().method() === 'POST' && /\/pc\/api\/slips$/.test(r.url()));
+        await sum.getByRole('button', { name: '접수 확정' }).click();
+        const res = await posted;
+        check(res.status() === 200, `단가표 값을 붙인 접수가 ${res.status()}로 끝났어요`);
+        const sentPrice = res.request().postDataJSON().price;
+        check(!!sentPrice && sentPrice.table_id === 3 && sentPrice.region === '충청' && sentPrice.row === 6 && sentPrice.typ === 'mnp'
+          && sentPrice.conds.length === 1 && sentPrice.conds[0] === '할부',
+        `보낸 단가표 값이 달라요(${JSON.stringify(sentPrice && { t: sentPrice.table_id, r: sentPrice.region, row: sentPrice.row, typ: sentPrice.typ, conds: sentPrice.conds })})`);
+        const slipNo = (await res.json()).slip.no;
+        // 서버가 다시 계산해 남긴 값 = 화면 금액(37만).
+        const kept = await ap.evaluate(no => fetch(`/pc/api/slips/${encodeURIComponent(no)}`, { cache: 'no-store' }).then(r => r.json()), slipNo);
+        const kp = kept.slip.price;
+        check(!!kp && kp.total === 370000 && kp.extra.length === 1 && kp.conds.length === 1 && kp.conds[0].add === 50000,
+          `서버에 남은 단가표 값이 화면과 달라요(${JSON.stringify(kp && { total: kp.total, extra: kp.extra.length, conds: kp.conds })})`);
+        // [내 접수] 상세: '단가표 기준' 표(서버가 남긴 값).
+        await pg.evaluate(() => { location.hash = '#myslips'; });
+        await pg.locator('table.slips button.link', { hasText: slipNo }).click();
+        const dlg = pg.locator('dialog.slip-detail[open]');
+        await dlg.waitFor();
+        check((await dlg.locator('h3', { hasText: '단가표 기준' }).count()) === 1, '접수 상세에 단가표 기준 제목이 없어요');
+        const facts = Object.fromEntries(await dlg.locator('table.slip-price tr').evaluateAll(trs =>
+          trs.map(tr => [tr.querySelector('th').textContent, tr.querySelector('td').textContent])));
+        check(facts['받을 금액'] === '37만', `상세 받을 금액이 달라요(${facts['받을 금액']})`);
+        check(/^\d{2}-\d{2} \d{2}:\d{2} 저장 판 · 충청$/.test(facts['단가표'] || ''), `상세 단가표 줄이 달라요(${facts['단가표']})`);
+        check(facts['기종'] === 'SK 번호이동 · 가상폰 A', `상세 기종 줄이 달라요(${facts['기종']})`);
+        check(/^\d{2},000 요금제 \+15만$/.test(facts['추가 조건'] || ''), `상세 추가 조건 줄이 달라요(${facts['추가 조건']})`);
+        check(facts['공통 조건'] === '할부 +5만', `상세 공통 조건 줄이 달라요(${facts['공통 조건']})`);
+        await dlg.getByRole('button', { name: '닫기' }).click();
+        await pg.evaluate(() => { location.hash = '#consult'; });
+        await pg.locator('#sk').waitFor();
+      }
 
       // second_hidden: 세컨 · 유선 상담에는 칸이 없어요.
       await pg.locator('#sk').selectOption('s');

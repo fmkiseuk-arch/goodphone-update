@@ -1,7 +1,9 @@
 // 판매 ④ 계획 B Task 4: [상담] 단가표 칸의 순수 부분(price-box.js). 값은 모두 지어낸 것이에요.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { stateFor, reqOf, whyText, totalText, savedText, PB_MSG, devOf, boxInput } from '../price-box.js';
+import {
+  stateFor, reqOf, whyText, totalText, savedText, PB_MSG, devOf, boxInput, sumLines, priceFacts, storeRegionOf, paidOf,
+} from '../price-box.js';
 
 const ADDONS = [
   { car: 'SK', name: '가상부가1', add: 50000 },
@@ -117,4 +119,68 @@ test('box_input: 모바일 견적만 칸 입력이 돼요', () => {
   assert.deepEqual(boxInput(D, { ...S, mode: 's' }, Q), { mode: 's' });
   assert.deepEqual(boxInput(D, { ...S, mode: 'w' }, null), { mode: 'w' });
   assert.deepEqual(boxInput(D, null, null), { mode: '' });
+});
+
+// ---- 계획 B Task 5: [접수] ----
+test('sum_lines: 마지막 확인 줄 · 지역 다름 · 받은 돈 경고(막지 않음)', () => {
+  const q = { region: '서울', typ: 'mnp', total: -50000, why: null };
+  assert.deepEqual(sumLines({ q }, '서울', 0), { rows: [['단가표 기준 받을 금액', '-5만(손님에게 돌려줄 금액 50,000원)']], warns: [] });
+  assert.deepEqual(sumLines({ q: { ...q, total: 130000 } }, '충청', 100000), {
+    rows: [['단가표 기준 받을 금액', '13만']],
+    warns: ['매장 지역(충청)과 다른 시세표(서울)예요', '단가표 기준 받을 금액 130,000원과 받은 돈 100,000원이 달라요'],
+  });
+  // 금액이 없는 판(재고없음·문의·신규 없음)은 까닭만, 받은 돈 경고 없음. 안 쓰는 매장 · 매장 모름은 지역 경고 없음.
+  assert.deepEqual(sumLines({ q: { ...q, total: null, why: '없음' } }, 'off', 70000), { rows: [['단가표 기준 받을 금액', '금액 없음(재고없음)']], warns: [] });
+  assert.equal(sumLines({ q: { ...q, total: null, why: '문의' } }, null, 0).rows[0][1], '금액 없음(문의)');
+  assert.equal(sumLines({ q: { ...q, total: null, why: '가격 없음', typ: 'new' } }, null, 0).rows[0][1], '금액 없음(신규 가격 없음)');
+  assert.equal(sumLines({ q: { ...q, total: null, why: '가격 없음', typ: 'chg' } }, null, 0).rows[0][1], '금액 없음(가격 없음)');
+  // 칸이 계산하지 못한 까닭(못 맞춤 · 단가표 없음 · 받지 못함)도 한 줄로, 접수는 막지 않아요.
+  assert.deepEqual(sumLines({ why: '단가표에서 이 기종을 찾지 못했어요' }, '서울', 0),
+    { rows: [['단가표 기준 받을 금액', '금액 없음(단가표에서 이 기종을 찾지 못했어요)']], warns: [] });
+  assert.deepEqual(sumLines(null, '서울', 0), { rows: [], warns: [] });
+});
+
+test('store_region_of: 개통실이 고른 매장은 설정 지역(없으면 서울), 직원은 오늘 매장 지역', () => {
+  const conf = { store_region: { 7: '충청', 8: 'off' } };
+  assert.equal(storeRegionOf(conf, '서울', 7), '충청');
+  assert.equal(storeRegionOf(conf, null, '8'), 'off');
+  assert.equal(storeRegionOf(conf, null, 9), '서울');
+  assert.equal(storeRegionOf(null, null, 9), '서울');
+  assert.equal(storeRegionOf(conf, '세종', null), '세종');
+  assert.equal(storeRegionOf(conf, '세종', ''), '세종');
+  assert.equal(storeRegionOf(conf, null, null), null);
+});
+
+test('paid_of: 받은 돈 = 현금 + 이체 + 추입(숫자만 더해요)', () => {
+  assert.equal(paidOf({ cash_in: 100000, transfer: 20000, extra_in: 5000 }), 125000);
+  assert.equal(paidOf({ cash_in: 0, transfer: null, extra_in: undefined }), 0);
+  assert.equal(paidOf(null), 0);
+});
+
+test('price_facts: 접수 상세 단가표 기준 줄', () => {
+  const p = {
+    table_id: 3, table_at: 1, region: '서울', car: 'SK', typ: 'mnp', row: 6, name: '가상폰 A', cond: '가상요금제 (109,000)',
+    base: -70000, why: null, unjoined: [{ name: '가상부가2', add: 20000 }, { name: '가상부가3', add: null }],
+    extra: [{ text: '85,000 요금제 +15만', add: 150000, memo: '가상 메모' }],
+    conds: [{ name: '할부', add: 50000, memo: '' }, { name: '옛 조건', add: null, memo: '설정에 없는 조건' }],
+    plan_fee: 85000, total: 150000,
+  };
+  assert.deepEqual(priceFacts(p, () => '12-19 10:00'), [
+    ['단가표', '12-19 10:00 저장 판 · 서울'],
+    ['기종', 'SK 번호이동 · 가상폰 A'],
+    ['조건', '가상요금제 (109,000)'],
+    ['단가', '-7만'],
+    ['안 든 부가', '가상부가2 +2만 · 가상부가3 추가금 문의'],
+    ['추가 조건', '85,000 요금제 +15만 (가상 메모)'],
+    ['공통 조건', '할부 +5만 · 옛 조건 (설정에 없는 조건)'],
+    ['요금제 월정액', '85,000원'],
+    ['받을 금액', '15만'],
+  ]);
+  const none = priceFacts({ ...p, cond: null, base: null, why: '없음', unjoined: [], extra: [], conds: [], total: null }, () => 't');
+  assert.deepEqual(none.map(r => r[0]), ['단가표', '기종', '단가', '안 든 부가', '요금제 월정액', '받을 금액']);
+  assert.equal(none[2][1], '단가표에 재고없음으로 적혀 있어요');
+  assert.equal(none[3][1], '없음');
+  assert.equal(none[5][1], '금액 없음(재고없음)');
+  assert.deepEqual(priceFacts(null, () => ''), []);
+  assert.deepEqual(priceFacts('깨진 값', () => ''), []);
 });

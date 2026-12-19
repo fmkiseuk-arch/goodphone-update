@@ -51,7 +51,7 @@ import {
   optGroups,
 } from './consult-extra.js';
 import { saleOf as slipSaleOf } from './slip-fields.js';
-import { slipPanel, slipClear, slipSaleChanged, slipBusy } from './view-slip.js';
+import { slipPanel, slipClear, slipSaleChanged, slipBusy, slipAgency } from './view-slip.js';
 import { priceBox, boxInput } from './price-box.js';
 
 /** 상담 상태: 모듈 안에 둬서 다른 탭에 갔다 와도 이어져요. 새로 고침(F5)하면 새 상담이에요. */
@@ -218,7 +218,8 @@ const newId = p => `${p}${Date.now().toString(36)}${Math.random().toString(36).s
 
 /** 화면 한 벌: 머리(자료 기준·새 자료 띠) · 입력 카드(맨 위 불러오기) · 오른쪽(월 납부 띠 · 담은 견적 · 결과 · 자세히). */
 function build(root, ctx, D, banner) {
-  if (!PB) PB = priceBox();
+  // 대리점은 접수 칸에서 골라요(추가 조건 · 대리점 공통 조건). 칸에서 고른 것을 바꾸면 접수 칸이 확인 한 장을 닫아요.
+  if (!PB) PB = priceBox({ agency: slipAgency, onChange: () => slipSaleChanged() });
   const els = {};
   const wraps = {};
   const notes = {};
@@ -1461,7 +1462,13 @@ function build(root, ctx, D, banner) {
   const detailBox = h('section', { class: 'cs-detail', 'aria-label': '자세히' }, h('h3', null, '자세히'), info);
   root.append(head, h('div', { class: 'consult' }, form, h('div', { class: 'cs-side' }, bar, cartBox, result, PB.el, detailBox)));
   // 판매 ② 접수 칸: 상담 아래로 이어져요(설계 5-2). 보낼 sale은 그때의 견적이에요.
-  root.append(slipPanel(ctx, () => slipSaleOf(D, S, lastQW, lastQW), { nexts, goNext, newConsult, formsInput }));
+  // 판매 ④ 설계 5-6: 접수 몸의 price · 확인 한 장의 단가표 줄은 단가표 칸에서 받아요.
+  root.append(slipPanel(ctx, () => slipSaleOf(D, S, lastQW, lastQW), {
+    nexts, goNext, newConsult, formsInput,
+    price: () => PB.sum(),
+    priceRegion: placeId => PB.storeRegion(placeId),
+    priceAgency: () => PB.redraw(),
+  }));
   /**
    * 판매 ③ 서식지 값의 바탕(지금 견적): {mode, cur, S, D, planRow, card, dev}. 판매구분 기타·유선 기타면 {etc: true},
    * 견적이 없으면 null. 카드는 고른 카드가 있을 때만 {kind, name, amt, disc, tier}.

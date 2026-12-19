@@ -8,6 +8,7 @@ import * as F from './slip-fields.js';
 import { openPrint, openNotice, formNow, formFits, kstDate, kstTime } from './forms-print.js';
 import { fingerprint, stOf, printHead } from './forms-vals.js';
 import { ageOf, diffPrint } from './forms-kit.js';
+import { sumLines, paidOf } from './price-box.js';
 
 const IDLE_MS = 30 * 60_000;
 const TICK_MS = 60_000;
@@ -39,7 +40,7 @@ const blankDeal = () => ({
 const SL = {
   open: false, loading: false, cust: blankCust(), deal: blankDeal(), as: { place_id: '', seller: '' },
   req: null, body: null, stage: 'edit', busy: false, err: '', sent: null, serialNote: '',
-  lists: null, listsErr: '', lastInput: 0, gen: 0, unsure: false,
+  lists: null, listsErr: '', lastInput: 0, gen: 0, unsure: false, psum: null,
 };
 /**
  * 인쇄 기억(판매 ③ 설계 5-6): 지문 fp · 첫 인쇄 날 · 마지막에 고른 서식·연령·매장·찍기. 이 메모리에만 있고
@@ -53,7 +54,9 @@ let ticking = false;
 
 /**
  * 접수 칸을 만들어요. getSale()은 지금 견적의 saleOf 값(없으면 null),
- * hooks = {nexts(), goNext(mode), newConsult(), formsInput()}. formsInput()은 서식지 값의 바탕(없으면 null, 기타면 {etc}).
+ * hooks = {nexts(), goNext(mode), newConsult(), formsInput(), price(), priceRegion(placeId), priceAgency()}.
+ * formsInput()은 서식지 값의 바탕(없으면 null, 기타면 {etc}). 판매 ④: price()는 단가표 칸의 {req, q} · {why} · null,
+ * priceRegion(placeId)는 접수 매장의 지역, priceAgency()는 고른 대리점이 바뀌었다고 칸에 알려요.
  */
 export function slipPanel(ctx, getSale, hooks) {
   const el = h('section', { class: 'slip', 'aria-label': '판매 접수' });
@@ -83,6 +86,7 @@ export function slipClear(what) {
   SL.sent = null;
   SL.serialNote = '';
   SL.unsure = false;
+  SL.psum = null;
   if (what === 'all') {
     // 손님을 비우면 열어 둔 주소 창 값도 받지 않아요(늦게 온 주소가 다음 손님 칸에 들어가지 않게).
     if (addrBc) addrBc.close();
@@ -95,6 +99,20 @@ export function slipClear(what) {
     SL.lastInput = 0;
   }
   render();
+}
+
+/** 접수 칸에서 고른 대리점(단가표 칸이 추가 조건 · 대리점 공통 조건을 맞춰요). */
+export function slipAgency() {
+  return SL.deal.agency;
+}
+
+/** 단가표 칸에 알린 마지막 대리점. */
+let agencySeen = '';
+/** 고른 대리점이 바뀌었으면(고름 · 지움 · 목록에서 빠짐) 단가표 칸에 알려요(계획 B Review Focus 4). */
+function agencyChanged() {
+  if (SL.deal.agency === agencySeen) return;
+  agencySeen = SL.deal.agency;
+  if (cur && cur.hooks.priceAgency) cur.hooks.priceAgency();
 }
 
 /** 접수를 보내는 중이면 true예요. [새 상담]·[이어서 …]는 그동안 아무것도 하지 않아요(답을 버리면 접수했는지 모른 채 또 접수해요). */
@@ -118,7 +136,10 @@ export function slipSaleChanged() {
   if (SL.lastInput) SL.lastInput = Date.now();
   const sale = cur.getSale();
   let again = viewKey(sale) !== cur.saleKey;
-  if ((SL.stage === 'sum' || SL.stage === 'fail') && !SL.busy && JSON.stringify(sale) !== JSON.stringify(SL.body && SL.body.sale)) {
+  // 단가표 칸에서 고른 것(지역 · 줄 · 부가 · 공통 조건)이 바뀌어도 보낼 값이 바뀌어요(판매 ④ 설계 5-6).
+  if ((SL.stage === 'sum' || SL.stage === 'fail') && !SL.busy
+    && (JSON.stringify(sale) !== JSON.stringify(SL.body && SL.body.sale)
+      || JSON.stringify(priceReqOf(sale)) !== JSON.stringify((SL.body && SL.body.price) || null))) {
     toEdit();
     again = true;
   }
@@ -138,6 +159,18 @@ function toEdit() {
   SL.stage = 'edit';
   SL.body = null;
   SL.req = null;
+  SL.psum = null;
+}
+
+/** 단가표 칸의 지금 값(모바일 견적만): {req, q} · {why} · null. */
+function priceOf(sale) {
+  return sale && sale.sk === '모바일' && cur && cur.hooks.price ? cur.hooks.price() : null;
+}
+
+/** 접수 몸에 붙일 단가표 값(서버 `price`). 계산하지 못했으면 null(접수는 막지 않아요). */
+function priceReqOf(sale) {
+  const p = priceOf(sale);
+  return (p && p.req) || null;
 }
 
 /**
@@ -211,6 +244,7 @@ function render() {
   const keep = focusOf();
   draw();
   refocus(keep);
+  agencyChanged();
 }
 
 function draw() {
@@ -387,6 +421,7 @@ function field(f, sale) {
       obj[key] = sel.value;
       touched();
       if (f.id === 'cust.kind') redraw();
+      if (f.id === 'deal.agency') agencyChanged();
     });
     wrap.append(sel);
     if (f.id === 'deal.agency' && !choices.length) {
@@ -634,6 +669,8 @@ async function formFor() {
 
 function sumBox() {
   const rows = F.summary(SL.body);
+  const ps = SL.psum || { rows: [], warns: [] };
+  rows.push(...ps.rows);
   if (SL.body.form) rows.push(FORM_SUM);
   if (SL.body.as) {
     const place = ((SL.lists && SL.lists.as && SL.lists.as.places) || []).find(p => p.place_id === SL.body.as.place_id);
@@ -645,6 +682,8 @@ function sumBox() {
   return h('div', { class: 'slip-sum' },
     h('h3', null, '보내기 전에 한 번 더 봐 주세요'),
     h('table', { class: 'slip-sum-t' }, h('tbody', null, rows.map(([k, v]) => h('tr', null, h('th', null, k), h('td', null, v))))),
+    // 단가표 경고(지역 다름 · 받은 돈 다름)는 알리기만 해요(접수는 막지 않아요, 판매 ④ 설계 5-6).
+    ps.warns.map(w => h('p', { class: 'cs-warn slip-price-warn' }, w)),
     h('p', { class: 'notice slip-lock' }, LOCK_NOTE),
     h('div', { class: 'buttons' }, last));
 }
@@ -671,6 +710,9 @@ function bodyOf(sale) {
   }
   const body = { req: '', cust, sale, deal };
   if (office()) body.as = { place_id: Number(SL.as.place_id), seller: SL.as.seller };
+  // 판매 ④: 단가표 칸에서 고른 값(서버가 그 판 · 지금 설정으로 다시 계산해 남겨요). 세컨 · 유선 · 기타는 붙이지 않아요.
+  const price = priceReqOf(sale);
+  if (price) body.price = price;
   return body;
 }
 
@@ -742,6 +784,9 @@ async function submit() {
   if (!saleNow || JSON.stringify(bodyOf(saleNow)) !== JSON.stringify(body)) return fault(null, CHANGED_WHILE);
   // 서버가 받는 크기(8KB)를 넘으면 인쇄 값 없이 접수해요(접수가 먼저).
   if (fm && formFits(fm.form)) body.form = fm.form;
+  // 확인 한 장의 단가표 줄 · 경고(판매 ④ 설계 5-6): 받은 돈 = 현금 + 이체 + 추입. 매장 지역은 개통실이면 고른 매장.
+  const region = cur.hooks.priceRegion ? cur.hooks.priceRegion(office() ? SL.as.place_id : null) : null;
+  SL.psum = sumLines(priceOf(saleNow), region, paidOf(body.deal));
   SL.body = body;
   SL.stage = 'sum';
   renderAct();

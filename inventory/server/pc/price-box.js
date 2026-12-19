@@ -5,7 +5,7 @@
 import { h, clear } from './dom.js';
 import { loadPrice } from './price-data.js';
 import {
-  REGIONS, typOf, rowsFor, pickRow, addonInit, condsFor, regionOf, quote, readReq, manText, signMan,
+  REGIONS, typOf, rowsFor, pickRow, addonInit, condsFor, regionOf, quote, readReq, manText, signMan, paidWarn,
 } from './price-calc.js';
 
 export const PB_MSG = Object.freeze({
@@ -75,6 +75,74 @@ export function reqOf(st, tableId, input, addons) {
   });
 }
 
+// ---- 접수(설계 5-6) ----
+const TYP_LONG = Object.freeze({ mnp: '번호이동', chg: '기기변경', new: '신규' });
+const SHORT_WHY = Object.freeze({ 없음: '재고없음', 문의: '문의' });
+const SUM_KEY = '단가표 기준 받을 금액';
+
+/** 받을 금액 한 줄: `-5만(손님에게 돌려줄 금액 50,000원)` · `13만` · 금액이 없으면 `금액 없음(재고없음)`. */
+function amountText(q) {
+  if (q.total === null || q.total === undefined) {
+    const w = SHORT_WHY[q.why] || (q.typ === 'new' ? '신규 가격 없음' : '가격 없음');
+    return `금액 없음(${w})`;
+  }
+  const t = totalText(q.total);
+  return t.back ? `${t.value}(${t.back})` : t.value;
+}
+
+/** 받은 돈 = 현금 + 이체 + 추입(보낼 몸의 숫자). */
+export function paidOf(deal) {
+  if (!deal || typeof deal !== 'object') return 0;
+  return ['cash_in', 'transfer', 'extra_in'].reduce((n, k) => n + (Number.isFinite(deal[k]) ? deal[k] : 0), 0);
+}
+
+/** 접수 매장의 지역: 개통실이 매장을 골랐으면 설정의 그 매장 지역(없으면 서울), 아니면 오늘 매장 지역(없으면 null). */
+export function storeRegionOf(conf, myRegion, placeId) {
+  if (placeId !== null && placeId !== undefined && placeId !== '') {
+    const m = conf && conf.store_region;
+    const k = String(placeId);
+    return own(m, k) ? String(m[k]) : '서울';
+  }
+  return myRegion || null;
+}
+
+/**
+ * 마지막 확인 한 장의 단가표 줄(설계 5-6). s = 칸의 {q}(계산됨) 또는 {why}(못 함), 칸이 없으면 null.
+ * → {rows, warns}. 경고는 막지 않아요(지역 다름 · 받은 돈 다름).
+ */
+export function sumLines(s, storeRegion, paid) {
+  if (!s) return { rows: [], warns: [] };
+  if (!s.q) return { rows: [[SUM_KEY, `금액 없음(${s.why || '단가표로 계산하지 못했어요'})`]], warns: [] };
+  const q = s.q;
+  const warns = [];
+  if (storeRegion && storeRegion !== 'off' && q.region !== storeRegion) warns.push(`매장 지역(${storeRegion})과 다른 시세표(${q.region})예요`);
+  const pw = paidWarn(q.total, paid);
+  if (pw) warns.push(pw);
+  return { rows: [[SUM_KEY, amountText(q)]], warns };
+}
+
+/** 접수 상세 '단가표 기준' 줄(서버가 다시 계산해 남긴 값). fmtAt(ms) → 때 글. 값이 없거나 깨졌으면 []. */
+export function priceFacts(p, fmtAt) {
+  if (!p || typeof p !== 'object' || Array.isArray(p)) return [];
+  const list = v => (Array.isArray(v) ? v.filter(x => x && typeof x === 'object') : []);
+  const add = a => (a === null || a === undefined ? '추가금 문의' : signMan(a));
+  const rows = [
+    ['단가표', `${fmtAt(Number(p.table_at))} 저장 판 · ${String(p.region || '')}`],
+    ['기종', `${String(p.car || '')} ${TYP_LONG[p.typ] || String(p.typ || '')} · ${String(p.name || '')}`],
+  ];
+  if (p.cond) rows.push(['조건', String(p.cond)]);
+  rows.push(['단가', p.base === null || p.base === undefined ? whyText(p.why, p.typ) : manText(p.base)]);
+  const un = list(p.unjoined);
+  rows.push(['안 든 부가', un.length ? un.map(u => `${String(u.name)} ${add(u.add)}`).join(' · ') : '없음']);
+  const ex = list(p.extra);
+  if (ex.length) rows.push(['추가 조건', ex.map(x => `${String(x.text)}${x.memo ? ` (${String(x.memo)})` : ''}`).join(' · ')]);
+  const cs = list(p.conds);
+  if (cs.length) rows.push(['공통 조건', cs.map(c => `${String(c.name)} ${c.add === null || c.add === undefined ? '(설정에 없는 조건)' : signMan(c.add)}`).join(' · ')]);
+  rows.push(['요금제 월정액', `${comma(Number(p.plan_fee) || 0)}원`]);
+  rows.push(['받을 금액', amountText(p)]);
+  return rows;
+}
+
 const capRank = c => {
   const m = /^(\d+)(GB|TB)$/.exec(String(c || ''));
   return m ? Number(m[1]) * (m[2] === 'TB' ? 1024 : 1) : 0;
@@ -110,9 +178,11 @@ let lastRegion = null;
  * 단가표 칸. update(input)은 상담이 바뀔 때마다, check()는 [상담]이 다시 보일 때, reset()은 새 상담일 때 불러요.
  * input = boxInput(…): {mode, car: 'SK'|'KT'|'LG', typ: '이동'|'기변'|'신규', dev: {name, cap, minCap}, planFee, consultAdds,
  * hasIns}. 모바일이면 견적 전에도 판을 미리 받아 둬요.
- * → {el, update, check, reset, setAgency, req(agency), view(agency)}
+ * opts.agency() = 접수 칸에서 고른 대리점(추가 조건 · 대리점 공통 조건), opts.onChange() = 판매사가 칸에서 고른 것을
+ * 바꿨을 때(접수 칸이 확인 한 장을 닫게요).
+ * → {el, update, check, reset, redraw, sum(), storeRegion(placeId)}
  */
-export function priceBox() {
+export function priceBox(opts = {}) {
   /** 본 판(지키는 판) {tag, table, conf, my_region}. */
   let P = null;
   /** 가장 새로 받은 답(설정 · 새 판 알림). */
@@ -123,7 +193,12 @@ export function priceBox() {
   let region = null;
   let st = null;
   let input = null;
-  let agency = '';
+  const agencyNow = () => String((opts.agency && opts.agency()) || '');
+  /** 판매사가 칸에서 바꾼 뒤: 다시 그리고 접수 칸에 알려요. */
+  const changed = () => {
+    draw();
+    if (opts.onChange) opts.onChange();
+  };
   const el = h('section', { class: 'pb', id: 'csPrice', 'aria-label': '단가표' });
   el.hidden = true;
 
@@ -240,7 +315,7 @@ export function priceBox() {
       el.append(h('p', { class: 'pb-why' }, PB_MSG.NO_TABLE));
       return;
     }
-    const r = compute(agency);
+    const r = compute(agencyNow());
     el.dataset.table = String(P.table.table_id);
     head.append(h('span', { class: 'sub' }, savedText(P.table.at)));
     if (region) {
@@ -250,7 +325,7 @@ export function priceBox() {
         region = sel.value;
         lastRegion = region;
         regionHand = true;
-        draw();
+        changed();
       });
       head.append(sel);
     }
@@ -258,7 +333,7 @@ export function priceBox() {
       `${input.car} ${TYP_NAME[input.typ] || input.typ} · ${r && r.q ? r.q.name : input.dev.name}`));
     if (latest && latest.table.table_id !== P.table.table_id) {
       el.append(h('p', { class: 'notice pb-new' }, PB_MSG.NEW, ' ',
-        h('button', { type: 'button', class: 'ghost', on: { click: renew } }, '새로 보기')));
+        h('button', { type: 'button', class: 'ghost', on: { click: () => { renew(); changed(); } } }, '새로 보기')));
     }
     if (!r || r.why || !r.q) {
       el.append(h('p', { class: 'pb-why' }, (r && r.why) || '단가표로 계산하지 못했어요'));
@@ -272,7 +347,7 @@ export function priceBox() {
       sel.value = String(st.row);
       sel.addEventListener('change', () => {
         st = { ...st, row: Number(sel.value), rowHand: true };
-        draw();
+        changed();
       });
       el.append(h('div', { class: 'pb-line' }, h('span', { class: 'pb-k' }, '조건'), sel));
     } else if (q.cond) {
@@ -286,7 +361,7 @@ export function priceBox() {
           const box = h('input', { type: 'checkbox', checked: !!st.joined[a.name] });
           box.addEventListener('change', () => {
             st = { ...st, joined: { ...st.joined, [a.name]: box.checked }, joinHand: true };
-            draw();
+            changed();
           });
           return h('label', { class: 'pb-check' }, box, `${a.name} (안 들면 ${a.add === null ? '추가금 문의' : signMan(a.add)})`);
         })));
@@ -295,7 +370,7 @@ export function priceBox() {
       el.append(line('안 든 부가', `${sum ? signMan(sum) : '0원'}${ask ? ` · 추가금 문의 ${ask}개` : ''}`, 'pb-unjoined'));
     }
     for (const x of q.extra) el.append(line('추가 조건', `${x.text}${x.memo ? ` · ${x.memo}` : ''}`, 'pb-extra'));
-    const shown = condsFor(conf(), input.car, q.typ, agency);
+    const shown = condsFor(conf(), input.car, q.typ, agencyNow());
     const names = [...shown.map(c => c.name), ...st.conds.filter(n => !shown.some(c => c.name === n))];
     if (names.length) {
       el.append(h('div', { class: 'pb-checks', role: 'group', 'aria-label': '단가표 공통 조건' },
@@ -306,7 +381,7 @@ export function priceBox() {
           box.addEventListener('change', () => {
             const conds = box.checked ? [...st.conds, n] : st.conds.filter(x => x !== n);
             st = { ...st, conds };
-            draw();
+            changed();
           });
           const add = c.add === null ? '설정에 없는 조건' : signMan(c.add);
           return h('label', { class: 'pb-check', title: c.memo || null }, box, `${n} (${add})`);
@@ -332,20 +407,25 @@ export function priceBox() {
     /** 새 상담: 고른 것을 비우고 새 판이 있으면 그 판으로. */
     reset() {
       st = null;
-      agency = '';
       renew();
     },
-    setAgency(a) {
-      agency = String(a || '');
-      draw();
+    /** 대리점이 바뀌었을 때(접수 칸): 추가 조건 · 공통 조건을 다시 계산해 그려요. */
+    redraw: () => draw(),
+    /**
+     * 접수에 붙일 값: 칸이 없으면(모바일 견적 아님) null, 계산했으면 {req, q}(req = 서버에 보낼 고른 값),
+     * 못 했으면 {why}(한 줄 까닭, 접수는 막지 않아요).
+     */
+    sum() {
+      if (!mobile()) return null;
+      if (phase !== 'ready') return { why: phase === 'none' ? PB_MSG.NO_TABLE : phase === 'down' ? PB_MSG.DOWN : PB_MSG.LOADING };
+      const r = compute(agencyNow());
+      if (!r || r.why || !r.q || !r.req) return { why: (r && r.why) || '단가표로 계산하지 못했어요' };
+      return { req: r.req, q: r.q };
     },
-    req(ag) {
-      const r = compute(String(ag ?? agency));
-      return r && r.q ? r.req : null;
-    },
-    view(ag) {
-      const r = compute(String(ag ?? agency));
-      return r && r.q ? r.q : null;
+    /** 접수 매장의 지역(storeRegionOf): 개통실이 고른 매장 placeId, 직원이면 null(오늘 매장 지역). */
+    storeRegion(placeId) {
+      const my = latest ? latest.my_region : P ? P.my_region : null;
+      return storeRegionOf(conf(), my, placeId);
     },
   };
 }
