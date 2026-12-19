@@ -27,7 +27,7 @@ function saveRole(role) {
 }
 
 /** 로그인 화면을 그려요. 세션이 열리면 onDone()을 불러요. */
-export function renderLogin(root, onDone) {
+export function renderLogin(root, onDone, note = '') {
   clear(root);
   document.title = '굳폰';
   let role = 'office';
@@ -47,6 +47,8 @@ export function renderLogin(root, onDone) {
   root.append(
     h('section', { class: 'login-box' },
       h('h1', {}, '굳폰'),
+      // 로그인 화면으로 온 까닭(로그아웃을 서버에 못 알렸어요 같은 것). 역할을 바꿔 골라도 남아요.
+      note ? h('p', { class: 'error login-note', role: 'alert' }, note) : null,
       h('div', { class: 'choices' }, officeBtn, staffBtn, adminBtn),
       form,
       message),

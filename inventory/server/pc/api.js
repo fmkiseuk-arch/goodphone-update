@@ -4,24 +4,35 @@ import { shouldLogout } from './logic.js';
 const NETWORK = { status: 0, code: 'network', message: '서버에 닿지 않아요. 잠깐 뒤 다시 해 주세요' };
 
 /** opts.keepScreen: 401이어도 로그인 화면으로 돌리지 않아요(로그인 화면 자신의 요청).
- *  opts.raw: body가 이미 JSON 글이에요(위치표 파일처럼 받은 글 그대로 보내요). */
+ *  opts.raw: body가 이미 JSON 글이에요(위치표 파일처럼 받은 글 그대로 보내요).
+ *  opts.timeoutMs: 이만큼 기다려도 답이 다 오지 않으면 그만두고 '닿지 않음'이에요(로그아웃). */
 export async function api(method, path, body, opts = {}) {
   const init = { method, credentials: 'same-origin', cache: 'no-store', headers: {} };
   if (body !== undefined) {
     init.headers['Content-Type'] = 'application/json';
     init.body = opts.raw ? String(body) : JSON.stringify(body);
   }
-  let res;
-  try {
-    res = await fetch('/pc/api' + path, init);
-  } catch {
-    throw { ...NETWORK };
+  let timer = null;
+  if (opts.timeoutMs) {
+    const ctl = new AbortController();
+    init.signal = ctl.signal;
+    timer = setTimeout(() => ctl.abort(), opts.timeoutMs);
   }
+  let res;
   let data = null;
   try {
-    data = await res.json();
-  } catch {
-    data = null;
+    try {
+      res = await fetch('/pc/api' + path, init);
+    } catch {
+      throw { ...NETWORK };
+    }
+    try {
+      data = await res.json();
+    } catch {
+      data = null;
+    }
+  } finally {
+    if (timer !== null) clearTimeout(timer);
   }
   if (res.ok) {
     if (data === null) throw { ...NETWORK, status: res.status };

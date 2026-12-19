@@ -2875,6 +2875,60 @@ async function main() {
     await no.close();
     check((await putNotice(nKit)) === 200, '문구 파일을 되돌리지 못했어요');
     await closeChecked(nk.context, nk.page, '안내장 관리자');
+    step = '12-6-1b. 로그아웃: other_tab_resets_on_relogin · logout_fail_retries';
+    // other_tab_resets_on_relogin: 같은 브라우저의 둘째 탭에 상세 창이 뜬 채, 첫째 탭에서 로그아웃하고 다른 사람(관리자)으로
+    // 로그인하면 둘째 탭은 바로 앞 사람 화면(상세 · 목록 · 접수 칸)을 비우고 새 사람 화면으로 가요(새 눈 점검 2-1).
+    {
+      const sp2 = await staff.context.newPage();
+      sp2.on('pageerror', e => errors.push(`pageerror: ${e.message}`));
+      await sp2.goto(`${base}/pc/#myslips`);
+      await sp2.locator('table.slips tbody tr').first().locator('button.link').click();
+      await sp2.locator('dialog.slip-detail').waitFor();
+      await sp.getByRole('button', { name: '로그아웃' }).click();
+      await sp2.getByRole('button', { name: '로그인' }).waitFor({ timeout: 5_000 });
+      check((await sp2.locator('dialog.slip-detail').count()) === 0, '다른 탭에서 로그아웃했는데 상세 창이 남았어요');
+      await sp.getByRole('button', { name: '관리자' }).click();
+      await sp.getByLabel('관리자 비밀번호').fill('735190');
+      await sp.getByRole('button', { name: '로그인' }).click();
+      await sp.getByRole('link', { name: '설정', exact: true }).waitFor();
+      check((await sp2.locator('dialog.slip-detail').count()) === 0, '다른 탭에서 다른 사람이 로그인했는데 앞 사람 상세 창이 남았어요');
+      check(!(await sp2.evaluate(() => document.body.innerText)).includes('손님둘'), '다른 탭에서 다른 사람이 로그인했는데 앞 사람 손님 값이 보여요');
+      await sp2.close();
+      await sp.getByRole('button', { name: '로그아웃' }).click();
+      await sp.getByRole('button', { name: '직원', exact: true }).click();
+      await sp.getByLabel('이름').fill('직원가');
+      await sp.getByLabel('비밀번호(6자리)').fill('246813');
+      await sp.getByRole('button', { name: '로그인' }).click();
+      await sp.getByRole('link', { name: '내 접수', exact: true }).waitFor();
+    }
+    // logout_fail_retries: 로그아웃 요청이 서버에 닿지 못하면 화면은 바로 비우고 로그인 화면에 알려요. 서버 세션은 살아
+    // 있으니, 다시 열면(새로 고침) 앞 사람 화면으로 들어가지 않고 로그아웃을 다시 해요(새 눈 점검 2-2).
+    // 상세 창은 화면을 막는 창이라 뜬 채로는 [로그아웃]을 누를 수 없어요: 손님 값이 보이는 목록에서 눌러요.
+    {
+      const sessionStatus = () => sp.evaluate(() => fetch('/pc/api/session', { cache: 'no-store' }).then(r => r.status));
+      await sp.goto(`${base}/pc/#myslips`);
+      await myRows.first().waitFor();
+      check((await sp.evaluate(() => document.body.innerText)).includes('손님둘'), '시험 준비: 내 접수 목록에 손님 값이 안 보여요');
+      await sp.route('**/pc/api/logout', r => r.abort());
+      await sp.getByRole('button', { name: '로그아웃' }).click();
+      await sp.getByText('로그아웃을 서버에 알리지 못했어요', { exact: false }).waitFor();
+      check((await sp.locator('table.slips').count()) === 0, '로그아웃이 실패했는데 접수 목록이 남았어요');
+      check(!(await sp.evaluate(() => document.body.innerText)).includes('손님둘'), '로그아웃이 실패했는데 앞 사람 손님 값이 보여요');
+      check((await sessionStatus()) === 200, '시험 준비: 로그아웃이 막혔는데 세션이 끝났어요');
+      await sp.unroute('**/pc/api/logout');
+      await sp.reload();
+      await sp.getByRole('button', { name: '로그인' }).waitFor();
+      check((await sp.locator('table.slips').count()) === 0, '로그아웃 실패 뒤 새로 고침했더니 앞 사람 화면으로 들어갔어요');
+      check((await sessionStatus()) === 401, '로그아웃 실패 뒤 다시 열었는데 서버 세션이 남았어요');
+      await sp.getByRole('button', { name: '직원', exact: true }).click();
+      await sp.getByLabel('이름').fill('직원가');
+      await sp.getByLabel('비밀번호(6자리)').fill('246813');
+      await sp.getByRole('button', { name: '로그인' }).click();
+      await sp.getByRole('link', { name: '내 접수', exact: true }).waitFor();
+      check(!(await sp.evaluate(() => document.body.innerText)).includes('로그아웃을 서버에 알리지 못했어요'), '다시 로그인했는데 로그아웃 실패 글이 남았어요');
+      await sp.goto(`${base}/pc/#myslips`);
+      await myRows.first().waitFor();
+    }
     step = '12-6-2. 판매 ② 목록: detail_closes_on_logout';
     // detail_closes_on_logout: 상세 창이 뜬 채 로그아웃되면 창도 닫혀요(손님 값이 로그인 화면에 남지 않게).
     await myRows.first().locator('button.link').click();

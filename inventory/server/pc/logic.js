@@ -282,6 +282,12 @@ export function shouldLogout(status, code, opts) {
   return status === 401 && code === 'unauthorized' && !opts?.keepScreen;
 }
 
+/** 두 세션이 같은 사람인지(역할 · 이름). 다른 탭에서 로그아웃하고 다른 사람이 로그인했으면 이 탭의 앞 사람 화면을
+ *  그대로 이어 쓰지 않게 비교해요(새 눈 점검 2-1). */
+export function sameUser(a, b) {
+  return Boolean(a && b) && a.role === b.role && a.name === b.name;
+}
+
 // ── 개통실 화면의 글(Task 14) ──
 
 /** 통신사 글: 'unknown'은 어디서나 '모름'. */

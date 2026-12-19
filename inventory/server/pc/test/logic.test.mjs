@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import {
   titleFor, splitNumbers, fmtWon, parseMoney, fmtKst, fmtAgo, copyNumbers, confirmState,
-  retryText, tabsFor, parseHash, shouldLogout, defaultTab, headTitle,
+  retryText, tabsFor, parseHash, shouldLogout, sameUser, defaultTab, headTitle,
   menuFor, noticeLevel, badgeText, savedRole, IDLE_MS, idleOver, activityStep, idleLogoutOn, loginRefusalText, todayCards, monthMissingPlaces,
   markText, flagText, countText, supplierText, receiveText, stateText, modelText, appModelText, eventText,
   carrierText, eventLine, unitStateText, actionKindText, confirmDoneText, undoConfirmText,
@@ -264,6 +264,14 @@ test('shouldLogout: 세션이 끝난 401만', () => {
   assert.equal(shouldLogout(401, 'unauthorized', { keepScreen: true }), false);
   assert.equal(shouldLogout(403, 'forbidden', undefined), false);
   assert.equal(shouldLogout(401, 'unauthorized', undefined), true);
+});
+
+test('sameUser: 역할과 이름이 같아야 같은 사람(다른 탭에서 바꿔 로그인하면 이 탭 화면을 비워요)', () => {
+  assert.equal(sameUser({ role: 'office', name: '개통실' }, { role: 'office', name: '개통실', notices: [] }), true);
+  assert.equal(sameUser({ role: 'staff', name: '김시험' }, { role: 'staff', name: '박시험' }), false);
+  assert.equal(sameUser({ role: 'office', name: '개통실' }, { role: 'admin', name: '개통실' }), false);
+  assert.equal(sameUser(null, { role: 'staff', name: '김시험' }), false);
+  assert.equal(sameUser({ role: 'staff', name: '김시험' }, undefined), false);
 });
 
 test('markText: 0이 아닌 표시만', () => {

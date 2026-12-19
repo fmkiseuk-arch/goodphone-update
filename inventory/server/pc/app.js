@@ -5,7 +5,7 @@ import { api } from './api.js';
 import { h, clear } from './dom.js';
 import {
   titleFor, menuFor, tabsFor, parseHash, defaultTab, headTitle, badgeText, noticeLevel, idleOver, pendingDevices,
-  activityStep, idleLogoutOn,
+  activityStep, idleLogoutOn, sameUser,
 } from './logic.js';
 import { VIEWS } from './tabs.js';
 import { renderLogin } from './view-login.js';
@@ -17,6 +17,12 @@ const REFRESH_MS = 30_000;
 // 손댄 것은 15초에 한 번까지만 적어요. 30초 새로 고침은 손댄 것으로 치지 않아요.
 const ACTIVE_KEY = 'gp.pc.active';
 const ACTIVE_EVERY_MS = 15_000;
+// 로그인 · 로그아웃을 하면 바꾸는 값: 같은 브라우저의 다른 탭이 바로 앞 사람 화면을 비워요(새 눈 점검 2-1).
+const AUTH_KEY = 'gp.pc.auth';
+// 로그아웃을 서버에 알리지 못했으면 남겨요: 다음에 열 때 앞 사람 세션으로 들어가지 않고 로그아웃을 다시 해요(2-2).
+const LOGOUT_KEY = 'gp.pc.logout_pending';
+const LOGOUT_WAIT_MS = 8_000;
+const LOGOUT_FAILED = '로그아웃을 서버에 알리지 못했어요. 인터넷 연결을 확인해 주세요. 이 화면을 다시 열면 로그아웃을 다시 해요.';
 // 30초마다 (조용할 때) 새로 그리는 탭: 목록 셋과 [오늘].
 const LIST_TABS = new Set(['pending', 'confirmed', 'rejected', 'today']);
 const root = document.getElementById('app');
@@ -31,16 +37,45 @@ function stopFrame() {
   root.className = '';
 }
 
-function showLogin() {
+/** 브라우저 기억 읽기 · 쓰기(막힌 PC에서는 아무것도 안 해요). value가 null이면 지워요. */
+function remembered(key) {
+  try {
+    return localStorage.getItem(key);
+  } catch {
+    return null;
+  }
+}
+function remember(key, value) {
+  try {
+    if (value === null) localStorage.removeItem(key);
+    else localStorage.setItem(key, value);
+  } catch {
+    // 기억이 막힌 PC: 이 탭 안에서만 돌아가요.
+  }
+}
+
+/** 다른 탭에 로그인 · 로그아웃을 알려요(그 탭의 storage 이벤트). */
+function announceAuth() {
+  remember(AUTH_KEY, `${Date.now()}-${Math.random()}`);
+}
+
+/** 앞 사람 화면을 모두 비워요: 틀 · 판매 접수 칸의 손님 값(모듈 값, 약속 6-2) · 접수 상세 창 · 본문. */
+function wipeScreen() {
   stopFrame();
-  // 판매 접수 칸의 손님 값은 로그아웃하면 지워요(약속 6-2). 모듈 값이라 로그인 화면으로 와도 남아 있어요.
   slipClear('all');
   closeSlipDetails();
+  clear(root);
+}
+
+function showLogin(note = '') {
+  wipeScreen();
   // 로그인 화면에서 막 로그인했으면 지금을 마지막으로 손댄 때로 적어요(예전 때가 남아 바로 로그아웃되지 않게).
   renderLogin(root, () => {
+    remember(LOGOUT_KEY, null);
+    announceAuth();
     markActive(true);
     start();
-  });
+  }, note);
 }
 
 // 브라우저 기억이 막힌 PC에서는 이 탭 안에서만 세요.
@@ -99,6 +134,11 @@ for (const type of ['pointerdown', 'keydown', 'wheel', 'input']) {
 /** 켤 때와 로그인한 뒤: 세션이 있으면 틀, 401이면 로그인 화면. */
 async function start() {
   stopFrame();
+  // 앞에서 로그아웃을 서버에 못 알렸으면 그 세션으로 들어가지 않고 로그아웃부터 다시 해요(새 눈 점검 2-2).
+  if (remembered(LOGOUT_KEY)) {
+    logout();
+    return;
+  }
   let session;
   try {
     session = await api('GET', '/session', undefined, { keepScreen: true });
@@ -124,14 +164,24 @@ async function start() {
   drawFrame(session);
 }
 
+/**
+ * 로그아웃: 화면을 먼저 비우고(답을 기다리는 동안에도 손님 값이 보이지 않게) 서버에 알려요. 서버가 세션을 끝냈거나
+ * 이미 끝난 세션(401)이거나 쓰기 멈춤으로 쿠키만 지웠으면(503) 끝이에요. 닿지 못했으면 로그인 화면에 알리고,
+ * 다음에 열 때 다시 해요. 어느 쪽이든 다른 탭에 알려요.
+ */
 async function logout() {
+  wipeScreen();
+  root.append(h('p', { class: 'sub' }, '로그아웃하는 중이에요…'));
+  let done = false;
   try {
-    await api('POST', '/logout');
-  } catch {
-    // 답이 무엇이든 로그인 화면으로 가요.
-  } finally {
-    showLogin();
+    await api('POST', '/logout', undefined, { keepScreen: true, timeoutMs: LOGOUT_WAIT_MS });
+    done = true;
+  } catch (e) {
+    done = e.status === 401 || e.status === 503;
   }
+  remember(LOGOUT_KEY, done ? null : '1');
+  announceAuth();
+  showLogin(done ? '' : LOGOUT_FAILED);
 }
 
 function drawFrame(session) {
@@ -331,6 +381,13 @@ async function tick() {
     return; // 세션이 끝났으면 api가 gp-logout을 보내요.
   }
   if (frame !== f) return;
+  // 다른 탭에서 로그아웃하고 다른 사람이 로그인했으면(쿠키가 바뀌어도 401이 오지 않아요) 앞 사람 화면을 비우고
+  // 새 사람으로 다시 그려요(새 눈 점검 2-1, 브라우저 기억이 막혀 storage 알림이 없을 때도).
+  if (!sameUser(f.session, session)) {
+    wipeScreen();
+    start();
+    return;
+  }
   f.session = session;
   drawNotices(session.notices);
   if (LIST_TABS.has(f.current.tab) && f.current.batchId === null && !busyEditing()) route(true);
@@ -339,6 +396,14 @@ async function tick() {
 window.addEventListener('hashchange', () => route());
 window.addEventListener('gp-logout', () => {
   if (frame) showLogin();
+});
+// 다른 탭에서 로그인 · 로그아웃했어요: 이 탭이 화면을 띄워 두고 있으면 앞 사람 화면을 비우고 세션을 다시 봐요.
+// 로그인 화면이면 그대로 둬요(두 탭이 서로 로그아웃을 다시 부르며 돌지 않게).
+window.addEventListener('storage', e => {
+  if (e.key === AUTH_KEY && frame) {
+    wipeScreen();
+    start();
+  }
 });
 
 start();
