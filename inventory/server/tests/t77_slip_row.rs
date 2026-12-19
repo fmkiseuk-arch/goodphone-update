@@ -271,6 +271,42 @@ fn usim_only_row() {
     assert!(!built.warn.iter().any(|w| w.contains("단말")));
 }
 
+/// 사장님 답(2026-12-19): 제휴카드 카드가는 장부의 할부원금 칸(현금가 다음 칸, 식 칸)에 잡혀요.
+/// 기타지원금에는 넣지 않아서 식(출고가 − 공통 − 추가 − 기타 − 현금가)이 카드가를 할부원금에 담아요.
+/// 현금가 칸은 현금 판매면 현금가, 할부면 선납금 그대로예요. 할부원금 칸은 식 칸이라 보내지 않아요.
+#[test]
+fn card_amt_lands_in_installment_not_other_support() {
+    let c = db();
+    let inst = make(
+        &c,
+        &body(&[
+            ("sale.cardAmt", json!(300_000)),
+            ("sale.cash", json!(50_000)),
+            ("sale.P", json!(605_000)),
+        ]),
+        None,
+    );
+    assert_eq!(int(&inst, "기타지원금"), Some(0));
+    assert_eq!(int(&inst, "현금가"), Some(50_000), "할부면 선납금");
+    assert!(
+        !names_of(&inst).contains(&"할부원금"),
+        "식 칸은 보내지 않아요"
+    );
+    let cash = make(
+        &c,
+        &body(&[
+            ("sale.pay", json!("현금")),
+            ("sale.cardAmt", json!(300_000)),
+            ("sale.cash", json!(655_000)),
+            ("sale.P", json!(0)),
+        ]),
+        None,
+    );
+    assert_eq!(int(&cash, "기타지원금"), Some(0));
+    assert_eq!(int(&cash, "현금가"), Some(655_000), "현금이면 현금가");
+    assert_eq!(text(&cash, "현금/할부").as_deref(), Some("현금"));
+}
+
 #[test]
 fn serial_later_note_prefix() {
     let c = db();

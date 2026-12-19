@@ -423,7 +423,9 @@ pub fn build(
         m.int("출고가", z(s.price), true);
         m.int("공통지원금", z(s.sup), true);
         m.int("추가지원금", z(s.ext), true);
-        m.int("기타지원금", z(s.card_amt), true);
+        // 사장님 답(2026-12-19): 제휴카드 카드가는 장부의 할부원금 칸(식 칸)에 잡혀요. 기타지원금은 0으로 두어
+        // 식(출고가 − 공통 − 추가 − 기타 − 현금가)이 카드가를 할부원금에 담게 해요.
+        m.int("기타지원금", 0, true);
         m.int("현금가", z(s.cash), true);
     }
 
