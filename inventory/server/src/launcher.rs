@@ -773,10 +773,11 @@ impl Launcher {
         let p = &self.opts.program_dir;
         let path = p.join(REQUEST_FILE);
         let text = fs::read_to_string(&path).ok()?;
+        // 결과 파일을 먼저 쓰고 요청 파일을 지워요: 요청이 사라진 것을 본 쪽은 결과도 볼 수 있어요.
         let refuse = |why: &str, version: &str| {
             self.log.line(why, &[("version", version.to_string())]);
-            let _ = fs::remove_file(&path);
             self.tell_refused(version);
+            let _ = fs::remove_file(&path);
             None
         };
         let Ok(req) = serde_json::from_str::<SwitchRequest>(&text) else {
@@ -836,8 +837,8 @@ impl Launcher {
                 "switch_copy_failed",
                 &[("version", v.clone()), ("kind", io_kind(&e))],
             );
-            let _ = fs::remove_file(p.join(REQUEST_FILE));
             self.tell_refused(&v);
+            let _ = fs::remove_file(p.join(REQUEST_FILE));
             return;
         }
         let state = LauncherState {
@@ -853,8 +854,8 @@ impl Launcher {
                 "switch_state_failed",
                 &[("version", v.clone()), ("kind", io_kind(&e))],
             );
-            let _ = fs::remove_file(p.join(REQUEST_FILE));
             self.tell_refused(&v);
+            let _ = fs::remove_file(p.join(REQUEST_FILE));
             return;
         }
         let _ = fs::remove_file(p.join(REQUEST_FILE));

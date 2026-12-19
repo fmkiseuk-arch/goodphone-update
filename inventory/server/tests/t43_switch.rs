@@ -182,6 +182,22 @@ impl Rig {
         text
     }
 
+    /// 자식(서버) 로그 전체.
+    fn server_log_text(&self) -> String {
+        let mut text = String::new();
+        if let Ok(list) = fs::read_dir(self.d.join("logs")) {
+            let mut names: Vec<PathBuf> = list.flatten().map(|e| e.path()).collect();
+            names.sort();
+            for path in names {
+                let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+                if name.starts_with("server-") {
+                    text.push_str(&fs::read_to_string(&path).unwrap_or_default());
+                }
+            }
+        }
+        text
+    }
+
     fn wait_until(&self, within: Duration, what: &str, cond: impl Fn(&Rig) -> bool) {
         let until = Instant::now() + within;
         while !cond(self) {
@@ -440,13 +456,20 @@ fn launcher_refuses_old_or_busy() {
     });
     assert_eq!(rig.current().as_deref(), Some("0.6.0"));
     assert!(rig.log_text().contains("switch_not_newer"));
-    // 거절도 자식에게 알려요(자식이 '요청함'을 풀고 다음에 다시 해요).
-    let refused: Value = serde_json::from_str(
-        &fs::read_to_string(rig.d.join("update-result.json")).expect("거절 결과"),
-    )
-    .expect("결과 JSON");
-    assert_eq!(refused["result"], json!("refused"));
-    assert_eq!(refused["version"], json!("0.5.9"));
+    // 거절도 자식에게 알려요(자식이 '요청함'을 풀고 다음에 다시 해요). 자식이 먼저 읽어 지웠을 수도 있어요:
+    // 그때는 자식 로그에 `update_result result=refused`가 남아요(둘 중 하나는 꼭 있어야 해요).
+    match fs::read_to_string(rig.d.join("update-result.json")) {
+        Ok(text) => {
+            let refused: Value = serde_json::from_str(&text).expect("결과 JSON");
+            assert_eq!(refused["result"], json!("refused"));
+            assert_eq!(refused["version"], json!("0.5.9"));
+        }
+        Err(_) => assert!(
+            rig.server_log_text()
+                .contains("update_result result=refused"),
+            "거절 결과가 파일에도 자식 로그에도 없어요"
+        ),
+    }
     assert_eq!(rig.stop_within(Duration::from_secs(10)), Ok(()));
 
     write_state(&rig.p, &state("switching", "0.5.9", "0.6.0", &pre));
