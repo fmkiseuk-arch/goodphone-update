@@ -4,6 +4,7 @@
 use super::parse::{parse_book, ParseError};
 use super::store::{self, NewMeta};
 use crate::error::{ApiError, Code};
+use crate::events::Role;
 use crate::http::scope::{ApiJson, ApiResult, Out};
 use crate::ids;
 use crate::limits::{
@@ -12,6 +13,7 @@ use crate::limits::{
 use crate::pc::gate::{pass, path_id, AdminGet, AdminWrite, SalesGet};
 use crate::pc::record;
 use crate::sales::text::cut;
+use crate::work;
 use crate::xlsx::XlsxError;
 use crate::St;
 use axum::body::Body;
@@ -167,20 +169,34 @@ pub async fn use_table(
 }
 
 /// `GET /pc/api/price?have=<tag>`(직원·개통실·관리자): 지금 판 + 설정. 표지(`t{판}c{설정 판}`)가 같으면
-/// `{tag, same: true}`만. 판이 없으면 404 `price_no_table`.
-pub async fn get(_: SalesGet, State(st): State<St>, q: Q) -> ApiResult {
+/// `{tag, same: true}`만. 두 답 모두 `my_region`(직원의 오늘 매장 지역, 그 밖은 null). 판이 없으면 404 `price_no_table`.
+pub async fn get(g: SalesGet, State(st): State<St>, q: Q) -> ApiResult {
     let q = q
         .map(|Query(m)| m)
         .map_err(|_| ApiError::of(Code::BadRequest))?;
     let have = q.get("have").cloned();
+    // 상담 지역 처음 값(계획 B Task 1): 직원은 오늘 일하는 매장, 그 밖(개통실·관리자·매장 없음)은 null.
+    let place = if g.s.role == Role::Staff {
+        let w = work::current(&st, &g.s.name).await;
+        let v = st.db.read(move |c| Ok(work::view(c, &w)?)).await?;
+        v.place_id.filter(|_| v.working == Some(true))
+    } else {
+        None
+    };
     let out = st
         .db
         .read(move |c| {
             let conf = store::conf_get(c)?;
+            let my_region = place.map(|p| {
+                conf.store_region
+                    .get(&p.to_string())
+                    .map_or(store::REGION_DEFAULT, String::as_str)
+                    .to_string()
+            });
             let id = store::current_id(c)?.ok_or_else(|| ApiError::of(Code::PriceNoTable))?;
             let tag = format!("t{id}c{}", conf.v);
             if have.as_deref() == Some(tag.as_str()) {
-                return Ok(json!({"tag": tag, "same": true}));
+                return Ok(json!({"tag": tag, "same": true, "my_region": my_region}));
             }
             // 견준 뒤 바뀌었을 수 있어서 표지는 실제로 읽은 판으로 다시 만들어요.
             let (id, at, book) =
@@ -189,6 +205,7 @@ pub async fn get(_: SalesGet, State(st): State<St>, q: Q) -> ApiResult {
                 "tag": format!("t{id}c{}", conf.v),
                 "table": {"table_id": id, "at": at, "data": book},
                 "conf": conf,
+                "my_region": my_region,
             }))
         })
         .await?;

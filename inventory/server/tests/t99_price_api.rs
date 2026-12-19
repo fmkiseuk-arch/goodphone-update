@@ -259,7 +259,10 @@ fn price_get_same_tag() {
     assert_eq!(p["tag"], "t1c0");
     assert_eq!(p["conf"]["v"], 0);
     let same = ok(&h.get("/pc/api/price?have=t1c0"));
-    assert_eq!(same, json!({"tag": "t1c0", "same": true}));
+    assert_eq!(
+        same,
+        json!({"tag": "t1c0", "same": true, "my_region": null})
+    );
     ok(&h.put("/pc/api/price/conf", &conf_body(0)));
     let p = ok(&h.get("/pc/api/price?have=t1c0"));
     assert_eq!(p["tag"], "t1c1");
@@ -281,6 +284,33 @@ fn price_get_staff_ok_no_table_404() {
     assert!(p["conf"]["store_region"].is_object());
     let p = ok(&ts.pc_office(PARK).get("/pc/api/price"));
     assert_eq!(p["tag"], "t1c0");
+}
+
+/// 계획 B Task 1: 상담 지역 처음 값. 직원은 오늘 매장의 지역(정하지 않았으면 서울), 오늘 매장이 없으면 null.
+#[test]
+fn price_get_my_region() {
+    let ts = TestServer::start();
+    seed::office(&ts, &[PARK]);
+    let h = ts.pc_admin();
+    ok(&upload(&h, &price_book(None)));
+    let cd = seed::place_id(&ts, "창동");
+    let mut body = conf_body(0);
+    body["store_region"] = json!({ cd.to_string(): "충청" });
+    ok(&h.put("/pc/api/price/conf", &body));
+    ts.work_today(KIM, "창동");
+    let kim = ts.pc_staff(KIM);
+    let p = ok(&kim.get("/pc/api/price"));
+    assert_eq!(p["my_region"], "충청");
+    let tag = p["tag"].as_str().unwrap().to_string();
+    let same = ok(&kim.get(&format!("/pc/api/price?have={tag}")));
+    assert_eq!(same["same"], true);
+    assert_eq!(same["my_region"], "충청", "같은 판이어도 지역은 매번");
+    ts.work_today("이시험", "다산");
+    let lee = ok(&ts.pc_staff("이시험").get("/pc/api/price"));
+    assert_eq!(lee["my_region"], "서울", "정하지 않은 매장은 서울");
+    let office = ok(&ts.pc_office(PARK).get("/pc/api/price"));
+    assert_eq!(office["my_region"], Value::Null);
+    assert_eq!(ok(&h.get("/pc/api/price"))["my_region"], Value::Null);
 }
 
 #[test]
