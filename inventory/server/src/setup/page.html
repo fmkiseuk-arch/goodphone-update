@@ -27,6 +27,7 @@
       <button type="submit" id="login-button">로그인</button>
     </form>
     <p id="login-error" class="bad" hidden></p>
+    <p class="muted">출퇴근 연결이 끊겨 로그인이 안 되면 설치.cmd를 관리자 권한으로 실행해 2(연결 다시 하기)를 골라요.</p>
   </section>
 
   <section id="connect-box" class="box" hidden>
@@ -34,6 +35,7 @@
     <label for="line-input">출퇴근 연결 정보</label>
     <textarea id="line-input" rows="3" spellcheck="false" autocomplete="off"></textarea>
     <p class="muted">출퇴근 사장님 화면 [설정] → '재고 서버 연결' → [연결 정보 보기]. 키가 없으면 [키 만들기]</p>
+    <p id="connect-after" class="muted" hidden>설치를 마친 뒤에는 연결 키를 바꿨을 때만 새 한 줄을 붙여 넣어요.</p>
     <button type="button" id="connect-button">연결 확인</button>
     <p id="connect-result" hidden></p>
   </section>
@@ -85,8 +87,8 @@
     <h2>⑤ 끝내기</h2>
     <p class="muted">끝내면 첫 백업을 해요.</p>
     <button type="button" id="finish-button">끝내기</button>
-    <p id="finish-result" hidden></p>
   </section>
+  <p id="finish-result" class="box" hidden></p>
 
   <section id="ops-box" class="box" hidden>
     <h2>서버 상태</h2>

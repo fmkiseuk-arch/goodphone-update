@@ -3,9 +3,9 @@
 
 use goodphone_server::cfupdate::WORK_DIR;
 use goodphone_server::install::{
-    acl_args, cf_token_from_paste, cfupdate_acl_args, clear_update_state, defender_args, must,
-    plan, service_spec, Account, Found, InstallOpts, ServiceSpec, Step, CF_TASK, DESCRIPTION,
-    DISPLAY_NAME, DONE_LINE, NO_TUNNEL_LINE,
+    acl_args, cf_token_from_paste, cfupdate_acl_args, clear_update_state, defender_args, keep_db,
+    must, pending_delete_under, pending_entries, plan, service_spec, Account, Found, InstallOpts,
+    ServiceSpec, Step, CF_TASK, DESCRIPTION, DISPLAY_NAME, DONE_LINE, NO_TUNNEL_LINE,
 };
 use goodphone_server::launcher::SERVICE_NAME;
 use goodphone_server::ops::runlog::{read_last_version, LAST_VERSION_FILE};
@@ -715,6 +715,77 @@ fn new_zip_upgrades_old_zip_keeps() {
 }
 
 #[test]
+fn upgrade_keeps_db_copy_first() {
+    // 점검 OPS-2: 옛 판 위에 새 판을 깔 때만, 판을 바꾸기 전에(서비스가 멈춘 동안) 자료 사본을 남겨요.
+    let is_keep = |s: &Step| format!("{s:?}").starts_with("KeepDb");
+    let steps = plan(&opts("0.1.1"), &running("0.1.0")).expect("계획");
+    let keep = steps.iter().position(is_keep).expect("자료 사본 단계");
+    let stop = position(&steps, |s| matches!(s, Step::StopService { .. }));
+    let write = position(&steps, |s| matches!(s, Step::WriteCurrent { .. }));
+    assert!(stop < keep && keep < write, "{:?}", kinds(&steps));
+    assert!(must(&steps[keep]), "사본을 못 남기면 판을 바꾸지 않아요");
+    let text = format!("{:?}", steps[keep]);
+    assert!(
+        text.contains("0.1.0") && text.contains("ProgramData"),
+        "{text}"
+    );
+    // 데이터 폴더를 건드리는 `CopyFile`은 여전히 없어요.
+    assert!(!steps
+        .iter()
+        .any(|s| matches!(s, Step::CopyFile { to, .. } if to.starts_with(d()))));
+    // 같은 판 다시 설치 · 처음 설치 · 더 새 판이 깔린 PC에는 그 단계가 없어요.
+    for found in [running("0.1.1"), Found::default(), running("0.1.2")] {
+        let steps = plan(&opts("0.1.1"), &found).expect("계획");
+        assert!(!steps.iter().any(is_keep), "{found:?}");
+    }
+
+    // 사본의 몸: DB가 없으면 아무것도 안 해요.
+    const AT: i64 = 1_796_360_703_000;
+    let tmp = tempfile::tempdir().expect("임시");
+    assert_eq!(keep_db(tmp.path(), "0.1.0", AT).expect("없음"), None);
+    assert!(!tmp.path().join("db").exists());
+    // 있으면 `db/pre-install-<옛 판>-<때>/`에 있는 파일만 복사하고, 원본은 그대로예요.
+    let db = tmp.path().join("db");
+    fs::create_dir_all(&db).unwrap();
+    fs::write(db.join("goodphone.sqlite"), b"main-1").unwrap();
+    fs::write(db.join("goodphone.sqlite-wal"), b"wal-1").unwrap();
+    let first = keep_db(tmp.path(), "0.1.0", AT)
+        .expect("사본")
+        .expect("폴더");
+    assert_eq!(first, db.join("pre-install-0.1.0-20261204-140503"));
+    assert_eq!(fs::read(first.join("goodphone.sqlite")).unwrap(), b"main-1");
+    assert_eq!(
+        fs::read(first.join("goodphone.sqlite-wal")).unwrap(),
+        b"wal-1"
+    );
+    assert!(!first.join("goodphone.sqlite-shm").exists());
+    assert_eq!(fs::read_dir(&first).unwrap().count(), 2);
+    assert_eq!(fs::read(db.join("goodphone.sqlite")).unwrap(), b"main-1");
+    assert_eq!(fs::read(db.join("goodphone.sqlite-wal")).unwrap(), b"wal-1");
+    // 다시 해도 앞의 사본을 덮어쓰지 않아요(때가 같아도 새 폴더예요).
+    fs::write(db.join("goodphone.sqlite"), b"main-2").unwrap();
+    fs::remove_file(db.join("goodphone.sqlite-wal")).unwrap();
+    let second = keep_db(tmp.path(), "0.1.0", AT)
+        .expect("사본")
+        .expect("폴더");
+    assert_ne!(second, first);
+    assert_eq!(
+        fs::read(second.join("goodphone.sqlite")).unwrap(),
+        b"main-2"
+    );
+    assert!(!second.join("goodphone.sqlite-wal").exists());
+    assert_eq!(fs::read(first.join("goodphone.sqlite")).unwrap(), b"main-1");
+    let third = keep_db(tmp.path(), "0.1.0", AT + 1000)
+        .expect("사본")
+        .expect("폴더");
+    assert_eq!(third, db.join("pre-install-0.1.0-20261204-140504"));
+    // 판 글이 폴더 이름으로 쓸 수 없는 꼴이면 만들지 않아요.
+    for bad in ["..", "0.1", r"0.1.0\x", "0.1.0/x", ""] {
+        assert!(keep_db(tmp.path(), bad, AT).is_err(), "{bad:?}");
+    }
+}
+
+#[test]
 fn plan_refuses_zip_older_than_data() {
     // 마지막 검토 I5: 지운 뒤(`<P>\current` 없음) 옛 zip으로 다시 설치하면, 데이터를 더 새 판이 썼을 때 옛 판은
     // 켜지지 않아요(더 새 DB). 그래서 그만두고 드라이브의 가장 새 zip을 말해요.
@@ -737,6 +808,124 @@ fn plan_refuses_zip_older_than_data() {
     keep.data_version = Some("0.1.2".to_string());
     let steps = plan(&opts("0.1.1"), &keep).expect("설정만");
     assert!(!steps.iter().any(|s| matches!(s, Step::WriteCurrent { .. })));
+}
+
+#[test]
+fn plan_refuses_while_deletes_are_pending() {
+    // 점검 OPS-13: `지우기.cmd`가 지우다 만 파일은 윈도우가 다음에 켤 때 지워요. 그 전에 다시 설치하면 새로 깐 파일이
+    // 지워지니, 계획을 세우지 않고 PC를 먼저 다시 시작하게 해요.
+    let o = opts("0.1.0");
+    let fresh = Found {
+        pending_delete: true,
+        ..Found::default()
+    };
+    let err = plan(&o, &fresh).expect_err("지우다 만 파일이 있으면 멈춰요");
+    assert_eq!(
+        err,
+        "지우다 만 파일이 남아 있어요. PC를 한 번 다시 시작한 뒤 설치.cmd를 다시 실행해요"
+    );
+    assert!(err.contains("다시 시작한 뒤"), "{err}");
+    // 이미 깔려 도는 PC의 메뉴 1도 같아요.
+    let installed = Found {
+        pending_delete: true,
+        ..running("0.1.0")
+    };
+    assert_eq!(plan(&o, &installed), Err(err));
+    // 없으면 계획은 그대로예요.
+    let clean = Found {
+        pending_delete: false,
+        ..Found::default()
+    };
+    assert_eq!(plan(&o, &clean), plan(&o, &Found::default()));
+    assert!(plan(&o, &clean).is_ok());
+    assert!(!Found::default().pending_delete);
+}
+
+#[test]
+fn pending_delete_only_under_our_dirs() {
+    // 윈도우가 '다시 시작할 때 할 일'로 적어 둔 경로들(`PendingFileRenameOperations`: 옮길 것 · 옮길 곳이 번갈아 있고,
+    // 지울 것은 옮길 곳이 빈 글이에요). 프로그램 폴더나 데이터 폴더 아래의 것이 하나라도 있으면 참이에요.
+    let under = |entries: &[&str]| {
+        let entries: Vec<String> = entries.iter().map(|e| e.to_string()).collect();
+        pending_delete_under(&entries, &[&p(), &d()])
+    };
+    assert!(!under(&[]));
+    assert!(!under(&["", ""]));
+    assert!(under(&[
+        r"\??\C:\Program Files\GoodphoneInventory\goodphone-server.exe",
+        "",
+    ]));
+    // 폴더 자신, 더 깊은 곳, 데이터 폴더.
+    assert!(under(&[r"\??\C:\Program Files\GoodphoneInventory", ""]));
+    assert!(under(&[
+        r"\??\C:\Program Files\GoodphoneInventory\versions\0.1.0\goodphone-server.exe",
+        "",
+    ]));
+    assert!(under(&[
+        r"\??\C:\ProgramData\GoodphoneInventory\db\goodphone.sqlite",
+        "",
+    ]));
+    // 윈도우 경로는 큰·작은 글자를 가리지 않아요. 끝의 `\`도 괜찮아요.
+    assert!(under(&[
+        r"\??\c:\program files\goodphoneinventory\GOODPHONE-SERVER.EXE",
+        "",
+    ]));
+    assert!(under(&[r"\??\C:\Program Files\GoodphoneInventory\", ""]));
+    // 앞머리(`\??\`)가 없는 꼴, 옮길 곳(`!`로 시작)이 우리 폴더인 것도 봐요.
+    assert!(under(&[
+        r"C:\Program Files\GoodphoneInventory\current.txt",
+        ""
+    ]));
+    assert!(under(&[
+        r"\??\C:\Windows\Temp\new.tmp",
+        r"!\??\C:\Program Files\GoodphoneInventory\goodphone-server.exe",
+    ]));
+    assert!(under(&[
+        r"*1\??\C:\Program Files\GoodphoneInventory\current.txt",
+        "",
+    ]));
+    // 다른 프로그램의 것은 아니에요(이름이 같은 글로 시작하는 옆 폴더도요).
+    assert!(!under(&[r"\??\C:\Windows\Temp\abc.tmp", ""]));
+    assert!(!under(&[
+        r"\??\C:\Program Files\GoodphoneInventory2\goodphone-server.exe",
+        "",
+    ]));
+    assert!(!under(&[r"\??\C:\Program Files", ""]));
+    assert!(!under(&[
+        r"\??\D:\Program Files\GoodphoneInventory\goodphone-server.exe",
+        "",
+    ]));
+}
+
+#[test]
+fn pending_entries_splits_the_whole_value() {
+    // 레지스트리 값(`REG_MULTI_SZ`, UTF-16LE)의 바이트: 지울 것은 옮길 곳이 빈 글이라 0이 두 번 이어져요. 거기서
+    // 멈추지 않고 끝까지 읽어요(빈 글은 빼요).
+    let bytes = |texts: &[&str]| -> Vec<u8> {
+        let mut out = Vec::new();
+        for t in texts {
+            for unit in t.encode_utf16().chain(std::iter::once(0)) {
+                out.extend_from_slice(&unit.to_le_bytes());
+            }
+        }
+        out.extend_from_slice(&[0, 0]);
+        out
+    };
+    let first = r"\??\C:\Windows\Temp\abc.tmp";
+    let ours = r"\??\C:\Program Files\GoodphoneInventory\goodphone-server.exe";
+    let moved = r"!\??\C:\Windows\Temp\한글.tmp";
+    let value = bytes(&[first, "", ours, "", first, moved]);
+    let entries = pending_entries(&value);
+    assert_eq!(entries, [first, ours, first, moved]);
+    assert!(pending_delete_under(&entries, &[&p(), &d()]));
+    assert!(!pending_delete_under(
+        &pending_entries(&bytes(&[first, "", first, moved])),
+        &[&p(), &d()]
+    ));
+    // 빈 값 · 0만 있는 값 · 홀수 바이트(끝의 반쪽은 버려요).
+    assert!(pending_entries(&[]).is_empty());
+    assert!(pending_entries(&[0, 0, 0, 0]).is_empty());
+    assert_eq!(pending_entries(&[b'a', 0, b'b', 0, 0, 0, b'c']), ["ab"]);
 }
 
 #[test]

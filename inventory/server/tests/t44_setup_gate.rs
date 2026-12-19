@@ -163,6 +163,14 @@ fn open_before_setup_then_pin() {
     assert!(r.set_cookies().is_empty());
     let r = setup.post("/setup/api/login", &json!({"pin": "735190"}));
     assert_eq!(r.status, 400);
+    // 점검 DOOR-5: 출퇴근 입구가 빈칸으로 보는 비밀번호(빈칸만 · U+FEFF만)는 입구에 묻지 않고 400이에요.
+    let asked = ts.door.count("admin");
+    for pin in ["   ", "\u{feff}", " \u{feff}\u{3000}"] {
+        let r = setup.post("/setup/api/login", &json!({ "admin_pin": pin }));
+        assert_eq!(r.status, 400, "{pin:?}");
+        assert_eq!(r.code(), "bad_request", "{pin:?}");
+    }
+    assert_eq!(ts.door.count("admin"), asked);
     let r = setup.post("/setup/api/login", &json!({"admin_pin": "735190"}));
     assert_eq!(r.status, 200);
     let cookie = session_cookie(&r);
@@ -296,6 +304,19 @@ fn page_is_strict() {
         assert!(!js.contains(bad), "setup.js에 {bad}");
     }
     assert!(js.contains("textContent"));
+    // 점검 DOOR-1 · OPS-5: ① 출퇴근 연결은 설치를 마친 뒤에도 들어와 있으면 보여요(연결 키를 바꾼 뒤 새 한 줄을
+    // 넣을 곳). 로그인 칸에는 출퇴근이 끊겨 로그인이 안 될 때의 길(설치.cmd 메뉴 2)을 적어 둬요.
+    assert!(
+        js.contains(r#"show("connect-box", inside);"#),
+        "①은 들어와 있으면 보여요"
+    );
+    assert!(
+        !js.contains(r#"show("connect-box", inside && !setupDone)"#),
+        "①을 설치 끝에 묶으면 안 돼요"
+    );
+    assert!(js.contains(r#"show("connect-after", inside && setupDone);"#));
+    assert!(html.contains("2(연결 다시 하기)"), "로그인 칸의 안내 줄");
+    assert!(html.contains("연결 키를 바꿨을 때만 새 한 줄을 붙여 넣어요"));
     let r = setup.get("/setup.css");
     assert_eq!(r.status, 200);
     assert!(r

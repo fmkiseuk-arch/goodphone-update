@@ -532,7 +532,17 @@ test('statusRows: 서버 상태 15줄', () => {
     assert.ok(rows.some(r => r[0] === want[0] && r[1] === want[1]), `${want[0]}: ${want[1]}`);
   }
   const quota = statusRows({ ...status, door: { ...status.door, state: 'quota', needs_redeploy: false } });
-  assert.ok(quota.some(r => r[0] === '출퇴근 연결' && r[1] === '안 돼요'));
+  // 점검 DOOR-2: 안 되는 까닭(연결 상태)을 그대로 말해요.
+  const doorRow = state => statusRows({ ...status, door: { ...status.door, state } }).find(r => r[0] === '출퇴근 연결')[1];
+  assert.equal(doorRow('bad_key'), '연결 키가 달라요');
+  assert.equal(doorRow('old_deploy'), '출퇴근 코드가 예전 버전이에요');
+  assert.equal(doorRow('access_setting'), '웹 앱 접근 설정이 바뀌었어요');
+  assert.equal(doorRow('quota'), '구글 사용량이 넘쳤어요');
+  assert.equal(doorRow('unreachable'), '닿지 않아요(인터넷 확인)');
+  assert.equal(doorRow('not_active'), '이 PC가 재고 서버가 아니에요');
+  assert.equal(doorRow('what'), '안 돼요');
+  assert.equal(doorRow(undefined), '안 돼요');
+  assert.equal(new Set(['bad_key', 'old_deploy', 'access_setting', 'quota', 'unreachable'].map(doorRow)).size, 5);
   assert.ok(quota.some(r => r[0] === '출퇴근 스크립트' && r[1] === '2'));
   const more = statusRows({
     ...status, mode: 'moving', disk_free_mb: null, clock_offset_ms: -1499,
@@ -561,8 +571,11 @@ test('updateResultText: 업데이트 결과 코드 → 쉬운 말', () => {
   for (const [code, text] of [
     ['none', '아직 없음'], ['staged', '새 판 받아 둠(다시 켤 때 바뀌어요)'], ['installed', '새 판으로 바꿈'],
     ['rolled_back', '새 판이 안 돼서 이전 판으로 되돌림'], ['bad_signature', '서명이 맞지 않아 받지 않음'],
-    ['self_test_failed', '새 판 점검 실패'], ['skipped', '이번에는 건너뜀'], ['what', '알 수 없음'], [null, '알 수 없음'],
+    ['self_test_failed', '새 판 점검 실패'], ['skipped', '윈도우가 다시 시작을 기다려서 건너뜀'],
+    ['what', '알 수 없음'], [null, '알 수 없음'],
   ]) assert.equal(updateResultText(code), text, String(code));
+  // 점검 OPS-7: '건너뜀'은 윈도우가 다시 시작을 기다릴 때만 나와요. 그 까닭을 말해요.
+  assert.ok(updateResultText('skipped').includes('다시 시작'));
 });
 
 test('statusSummary: 가장 급한 것 한 줄', () => {
@@ -577,7 +590,15 @@ test('statusSummary: 가장 급한 것 한 줄', () => {
   assert.deepEqual(statusSummary({ ...ok, mode: 'moving' }), { level: 'bad', text: '서버 상태: 옮기는 중(보기만 돼요)' });
   // 둘 다 나쁘면 앞 차례(모드)가 이겨요.
   assert.equal(statusSummary({ ...ok, mode: 'not_active', door: { state: 'quota' } }).text, '서버 상태: 쉬는 서버');
-  assert.deepEqual(statusSummary({ ...ok, door: { state: 'quota' } }), { level: 'bad', text: '출퇴근 연결이 안 돼요' });
+  // 점검 DOOR-2: 맨 위 한 줄도 까닭을 붙여요. 모르는 상태는 예전 글 그대로예요.
+  assert.deepEqual(statusSummary({ ...ok, door: { state: 'quota' } }),
+    { level: 'bad', text: '출퇴근 연결이 안 돼요: 구글 사용량이 넘쳤어요' });
+  assert.deepEqual(statusSummary({ ...ok, door: { state: 'bad_key' } }),
+    { level: 'bad', text: '출퇴근 연결이 안 돼요: 연결 키가 달라요' });
+  assert.deepEqual(statusSummary({ ...ok, door: { state: 'unreachable' } }),
+    { level: 'bad', text: '출퇴근 연결이 안 돼요: 닿지 않아요(인터넷 확인)' });
+  assert.deepEqual(statusSummary({ ...ok, door: { state: 'what' } }), { level: 'bad', text: '출퇴근 연결이 안 돼요' });
+  assert.deepEqual(statusSummary({ ...ok, door: {} }), { level: 'bad', text: '출퇴근 연결이 안 돼요' });
   for (const code of ['rolled_back', 'bad_signature', 'self_test_failed']) {
     const r = statusSummary({ ...ok, update: { ...ok.update, last_result: code } });
     assert.deepEqual(r, { level: 'bad', text: `업데이트: ${updateResultText(code)}` });

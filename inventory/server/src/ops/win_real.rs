@@ -17,7 +17,7 @@ use windows_sys::Win32::Foundation::{
 };
 use windows_sys::Win32::System::Registry::{
     RegCloseKey, RegOpenKeyExW, RegQueryValueExW, HKEY, HKEY_LOCAL_MACHINE, KEY_READ,
-    KEY_WOW64_64KEY, REG_DWORD, REG_EXPAND_SZ, REG_SZ,
+    KEY_WOW64_64KEY, REG_DWORD, REG_EXPAND_SZ, REG_MULTI_SZ, REG_SZ,
 };
 use windows_sys::Win32::System::Services::{
     CloseServiceHandle, OpenSCManagerW, OpenServiceW, QueryServiceStatus, SC_HANDLE,
@@ -89,6 +89,11 @@ fn open_key(subkey: &str) -> Result<Key, u32> {
 
 /// 값 하나를 (종류, 바이트)로 읽어요.
 fn query_value(key: &Key, name: &str) -> Option<(u32, Vec<u8>)> {
+    query_value_up_to(key, name, 64 * 1024)
+}
+
+/// 값 하나를 (종류, 바이트)로 읽어요. `max` 바이트보다 크면 `None`이에요.
+fn query_value_up_to(key: &Key, name: &str, max: u32) -> Option<(u32, Vec<u8>)> {
     let name = wide(name);
     let mut kind = 0u32;
     let mut size = 0u32;
@@ -103,7 +108,7 @@ fn query_value(key: &Key, name: &str) -> Option<(u32, Vec<u8>)> {
             &mut size,
         )
     };
-    if rc != ERROR_SUCCESS || size > 64 * 1024 {
+    if rc != ERROR_SUCCESS || size > max {
         return None;
     }
     let mut data = vec![0u8; size as usize];
@@ -140,6 +145,14 @@ pub fn reg_string(subkey: &str, name: &str) -> Option<String> {
         units.pop();
     }
     String::from_utf16(&units).ok()
+}
+
+/// `HKLM\<subkey>`의 여러 글 값(`REG_MULTI_SZ`)을 바이트 그대로(UTF-16LE). 없거나 못 읽으면 `None`. 다시 시작할 때
+/// 할 일 목록은 윈도우 업데이트가 밀려 있으면 커서 16MB까지 읽어요.
+pub fn reg_multi_bytes(subkey: &str, name: &str) -> Option<Vec<u8>> {
+    let key = open_key(subkey).ok()?;
+    let (kind, data) = query_value_up_to(&key, name, 16 * 1024 * 1024)?;
+    (kind == REG_MULTI_SZ).then_some(data)
 }
 
 /// `HKLM\<subkey>`의 DWORD 값. 없거나 못 읽으면 `None`.

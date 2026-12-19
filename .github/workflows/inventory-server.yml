@@ -49,7 +49,7 @@ jobs:
         working-directory: inventory/server
         run: |
           node --version
-          node --test pc/test/logic.test.mjs pc/test/sales-calc.test.mjs pc/test/sales-text.test.mjs pc/test/consult-extra.test.mjs pc/test/slip-fields.test.mjs pc/test/intake-extra.test.mjs pc/test/notice-kit.test.mjs pc/test/notice-vals.test.mjs pc/test/pk-logic.test.mjs pc/test/price-admin.test.mjs pc/test/price-box.test.mjs pc/test/price-calc.test.mjs pc/test/price-data.test.mjs
+          node --test pc/test/logic.test.mjs pc/test/sales-calc.test.mjs pc/test/sales-text.test.mjs pc/test/consult-extra.test.mjs pc/test/slip-fields.test.mjs pc/test/intake-extra.test.mjs pc/test/notice-kit.test.mjs pc/test/notice-vals.test.mjs pc/test/pk-logic.test.mjs pc/test/price-admin.test.mjs pc/test/price-box.test.mjs pc/test/price-calc.test.mjs pc/test/price-data.test.mjs pc/test/setup-screen.test.mjs pc/test/view-status.test.mjs
       - name: 서식지 인쇄 논리 시험
         working-directory: inventory/server
         run: node --test pc/test/forms-kit.test.mjs pc/test/forms-vals.test.mjs pc/test/forms-draw.test.mjs pc/test/forms-print.test.mjs pc/test/view-forms.test.mjs

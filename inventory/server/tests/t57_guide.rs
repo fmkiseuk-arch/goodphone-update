@@ -307,7 +307,11 @@ fn guide_install_day_review() {
         assert!(code_has("setup/setup.js", words), "코드에 없는 글: {words}");
     }
     assert!(five.contains("밖에서 열려요") && code_has("setup/setup.js", "밖에서 열려요("));
-    assert!(five.contains("F5"), "첫 백업 결과는 새로 고침해야 보여요");
+    // 점검 OPS-11: [끝내기] 뒤에는 화면이 첫 백업 결과를 저절로 따라가요. 새로 고침(F5)을 시키지 않아요.
+    let end = &five[five.find("⑤ **끝내기**").expect("⑤ 끝내기")..];
+    assert!(!end.contains("F5"), "{end}");
+    assert!(end.contains("저절로 바뀌어요"), "{end}");
+    assert!(end.contains("'마지막 전체 백업: … 성공'"), "{end}");
 
     // 6절: pc_down은 보통 20~40분 뒤에 와요. 사용 시간은 [서버 상태]에 없어요. 백업 파일 이름은 두 안내서가 같아요.
     let six = section(&text, "## 6. 설치하는 날 확인 (이 순서대로)");
@@ -333,11 +337,64 @@ fn guide_install_day_review() {
     }
     assert!(help.contains("보낸 내용이 맞지 않아요"));
     assert!(code_has("error.rs", "보낸 내용이 맞지 않아요"));
-    assert!(help.contains("개발자에게 먼저 알려요"), "{help}");
+    // 점검 DOOR-1 · OPS-5: 연결 키를 바꾸는 진짜 순서(새 키 → 설치.cmd 메뉴 2 → ①에 새 한 줄 → [연결 확인]).
+    // 설치를 마친 뒤에도 ①이 보여야 이 순서가 돼요.
+    let row = help_row(&text, "연결 키를 바꿔야 해요");
+    for words in [
+        "[새 키 만들기]",
+        "`설치.cmd`",
+        "메뉴 **2**",
+        "연결 다시 하기",
+        "[연결 정보 보기]",
+        "**[연결 확인]**",
+        "연결됐어요. 이 PC가 재고 서버예요.",
+    ] {
+        assert!(row.contains(words), "{words}: {row}");
+    }
+    assert!(!row.contains("고친 판이 나온 뒤에"), "{row}");
+    assert!(!row.contains("개발자에게 먼저 알려요"), "{row}");
     assert!(
-        !help.contains("키를 바꾸는 순서는"),
-        "0.1.0은 설치를 마친 뒤 ①이 다시 안 보여요"
+        row.contains("0.7.5까지"),
+        "옛 판은 먼저 업데이트해야 해요: {row}"
     );
+    let new_key = row.find("[새 키 만들기]").expect(row);
+    let menu2 = row.find("메뉴 **2**").expect(row);
+    let check = row.find("**[연결 확인]**").expect(row);
+    assert!(new_key < menu2 && menu2 < check, "{row}");
+    assert!(code_has(
+        "setup/setup.js",
+        "연결됐어요. 이 PC가 재고 서버예요."
+    ));
+    assert!(code_has("install/run.rs", "연결 다시 하기"));
+    assert!(code_has("setup/setup.js", "show(\"connect-box\", inside);"));
+    assert!(!code_has(
+        "setup/setup.js",
+        "show(\"connect-box\", inside && !setupDone)"
+    ));
+    // 출퇴근 안내서도 같은 순서를 적어요(개발자를 기다리라고 하지 않아요).
+    let door = read(ATTENDANCE);
+    let step = door
+        .lines()
+        .find(|l| l.contains("[새 키 만들기]는 한 줄이 새어 나갔을 때만 눌러요"))
+        .expect("출퇴근 안내서 4번");
+    for words in ["`설치.cmd`", "메뉴 **2**", "연결 다시 하기", "[연결 확인]"] {
+        assert!(step.contains(words), "{words}: {step}");
+    }
+    assert!(!step.contains("개발자에게 먼저 알려요"), "{step}");
+    assert!(step.contains("0.7.5까지"), "{step}");
+}
+
+/// 문제 해결 표에서 '보이는 것' 칸에 `what`이 든 줄.
+fn help_row<'a>(text: &'a str, what: &str) -> &'a str {
+    section(text, "## 문제 해결")
+        .lines()
+        .find(|l| {
+            l.starts_with('|')
+                && l.split('|')
+                    .nth(1)
+                    .is_some_and(|first| first.contains(what))
+        })
+        .unwrap_or_else(|| panic!("문제 해결에 '{what}' 줄이 없어요"))
 }
 
 #[test]
@@ -408,7 +465,7 @@ fn guide_install_day_review_final_check() {
     // 탐색기는 확장자를 숨겨요. 크롬은 '의심스러운 파일 다운로드'로 받아요.
     assert!(four.contains("'설치'로 보여도 맞아요"), "{four}");
     assert!(four.contains("의심스러운 파일 다운로드"), "{four}");
-    // ⑤ 뒤 F5에서 '하는 중'이 보일 수 있어요.
+    // ⑤ 뒤에 '하는 중'이 보일 수 있어요.
     assert!(five.contains("하는 중"), "{five}");
     assert!(code_has("setup/setup.js", "\"하는 중\""));
     // 클라우드플레어 지금 화면: Create a tunnel, 경로는 Subdomain·Domain 칸이에요.
@@ -649,6 +706,261 @@ fn sales1_guide_names_the_jump_row_and_the_download() {
     assert!(one.contains("'goodphone-admin-날짜-시각.json'"), "{one}");
     assert!(pc_has("`goodphone-admin-${day}-"));
     assert!(pc_has("(goodphone-admin-날짜-시각.json)"));
+}
+
+#[test]
+fn guide_has_rows_for_red_lines() {
+    // 점검 OPS-7: 사장님이 PC 화면에서 정말 보는 빨간 줄마다 '문제 해결'에 줄이 있어요. 같은 말이 화면 코드에도 있어야
+    // 해요(화면 글을 바꾸면 이 시험이 떨어져서 안내서 줄이 혼자 남지 않아요).
+    let text = read(GUIDE);
+    let help = section(&text, "## 문제 해결");
+    for words in [
+        "시계가",
+        "저장이 멈춰요",
+        "디스크 공간이 모자라요",
+        "남은 디스크가 적어요",
+        "백업이 하루 넘게",
+        "마지막 전체 백업이 실패했어요",
+        "전체 백업이 하루 넘게 없어요",
+        "출퇴근 연결이 안 돼요",
+        "되돌림",
+        "새 판 점검 실패",
+        "서명이 맞지 않아",
+        "윈도우가 다시 시작을 기다려서 건너뜀",
+    ] {
+        assert!(help.contains(words), "문제 해결에 '{words}'가 없어요");
+        assert!(
+            code_has("pc/notices.rs", words) || pc_has(words),
+            "화면 코드에 '{words}'가 없어요"
+        );
+    }
+    // 시계 줄: 윈도우 설정 길(명령이 아니에요)과, 그래도 안 되면 메뉴 1(시계를 다시 맞춰요).
+    let clock = help_row(&text, "서버 PC 시계가");
+    for words in [
+        "시간 및 언어",
+        "날짜 및 시간",
+        "자동으로 시간 설정",
+        "[지금 동기화]",
+        "다시 시작",
+        "메뉴 **1**",
+    ] {
+        assert!(clock.contains(words), "{words}: {clock}");
+    }
+    assert!(
+        code_has("install/mod.rs", "w32tm"),
+        "메뉴 1이 시계를 맞춰요"
+    );
+    // 디스크 줄: 데이터 폴더는 지우지 않아요.
+    let disk = help_row(&text, "디스크 공간이 모자라요");
+    assert!(disk.contains("2GB"), "{disk}");
+    assert!(disk.contains("지우지 않아요"), "{disk}");
+    // '건너뜀'은 윈도우가 다시 시작을 기다릴 때만 나와요. PC를 한 번 다시 시작해요.
+    let skipped = help_row(&text, "윈도우가 다시 시작을 기다려서 건너뜀");
+    assert!(skipped.contains("다시 시작해요"), "{skipped}");
+    assert!(!help.contains("이번에는 건너뜀"), "옛 글이 남았어요");
+}
+
+#[test]
+fn guide_explains_top_notices() {
+    // 점검 DOCS-1 · DOOR-2: PC 화면 맨 위 줄과 [서버 상태]의 실패 글을 화면 그대로 옮겨 적고 할 일을 말해요.
+    let text = read(GUIDE);
+    let help = section(&text, "## 문제 해결");
+    for words in [
+        "서버 PC 시계가",
+        "고칠 때까지 저장이 멈춰요",
+        "디스크 공간이 모자라요. 새 사진을 미루고 있어요",
+        "출퇴근 연결이 안 돼요",
+        "백업이 하루 넘게 안 됐어요",
+        "서버를 옮기는 중이에요. 보기만 돼요",
+        "백업에서 되살린 서버예요",
+        "스마트 앱 컨트롤이 켜져 있어요",
+        // 출퇴근 연결이 안 되는 까닭마다의 글(DOOR-2).
+        "출퇴근 연결이 안 돼요. 인터넷을 확인해 주세요",
+        "출퇴근 연결 키가 달라요",
+        "출퇴근 코드가 예전 버전이에요",
+        "출퇴근 웹 앱 접근 설정이 바뀌었어요",
+        "출퇴근(구글) 사용량이 넘쳤어요",
+    ] {
+        assert!(
+            code_has("pc/notices.rs", words),
+            "notices.rs에 '{words}'가 없어요"
+        );
+        assert!(help.contains(words), "문제 해결에 '{words}'가 없어요");
+    }
+    for words in [
+        "새 판이 안 돼서 이전 판으로 되돌림",
+        "서명이 맞지 않아 받지 않음",
+        "새 판 점검 실패",
+        "새 버전으로 다시 배포해 주세요",
+    ] {
+        assert!(pc_has(words), "PC 화면에 '{words}'가 없어요");
+        assert!(help.contains(words), "문제 해결에 '{words}'가 없어요");
+    }
+    // 새 줄은 "이 PC는 더 이상 재고 서버가 아니에요" 줄 바로 아래에 있어요(있던 줄의 차례는 그대로).
+    let at = |what: &str| {
+        help.find(what)
+            .unwrap_or_else(|| panic!("문제 해결에 '{what}'가 없어요"))
+    };
+    assert!(at("이 PC는 더 이상 재고 서버가 아니에요") < at("서버 PC 시계가"));
+    assert!(at("새 버전으로 다시 배포해 주세요") < at("출퇴근 매장 '○○'이 재고 위치와"));
+    // 까닭마다 할 일: 키 → '연결 키를 바꿔야 해요' 줄, 예전 버전 → 출퇴근 안내서 '재고 서버 연결', 접근 설정 →
+    // '액세스: 모든 사용자', 사용량 → 기다리기.
+    let key = help_row(&text, "출퇴근 연결 키가 달라요");
+    assert!(key.contains("'연결 키를 바꿔야 해요'"), "{key}");
+    // 직원 로그인 화면의 글: 기다리면 풀리는 까닭과 기다려도 안 풀리는 까닭이 달라요.
+    let wait = "출퇴근 연결이 안 돼요. 잠시 뒤 다시 해 주세요";
+    let tell = "출퇴근 연결이 안 돼요. 관리자에게 알려 주세요";
+    assert!(code_has("error.rs", wait) && code_has("door/mod.rs", tell));
+    assert!(help_row(&text, "인터넷을 확인해 주세요").contains(wait));
+    assert!(key.contains(tell), "{key}");
+    let old = help_row(&text, "출퇴근 코드가 예전 버전이에요");
+    assert!(
+        old.contains("(../../attendance/README.md)") && old.contains("'재고 서버 연결'"),
+        "{old}"
+    );
+    assert!(old.contains("새 버전"), "{old}");
+    let door = read(ATTENDANCE);
+    assert!(door.contains("## 재고 서버 연결"));
+    assert!(door.contains("버전: 새 버전"));
+    let access = help_row(&text, "출퇴근 웹 앱 접근 설정이 바뀌었어요");
+    assert!(access.contains("액세스: 모든 사용자"), "{access}");
+    assert!(door.contains("'액세스: 모든 사용자'"));
+    // 옮기는 중 → 끝내거나 [옮기기 취소], 되살림 → 판매 ② 안내, 스마트 앱 컨트롤 → 2절.
+    let moving = help_row(&text, "서버를 옮기는 중이에요");
+    assert!(moving.contains("**[옮기기 취소]**"), "{moving}");
+    assert!(code_has("setup/page.html", ">옮기기 취소<"));
+    let restored = help_row(&text, "백업에서 되살린 서버예요");
+    assert!(restored.contains("(판매2-안내.md)"), "{restored}");
+    assert!(read(SALES2).contains("백업에서 되살렸어요"));
+    let sac = help_row(&text, "스마트 앱 컨트롤이 켜져 있어요");
+    assert!(sac.contains("2절"), "{sac}");
+}
+
+#[test]
+fn guide_update_and_restore_rows() {
+    let text = read(GUIDE);
+    // 점검 OPS-2: 저절로 되돌린 새 판은 메뉴 1로 다시 깔지 않아요(같은 판이 또 안 돼요). 그 화면을 개발자에게 보내요.
+    let update = help_row(&text, "업데이트가 계속 안 돼요");
+    assert!(update.contains("되돌림"), "{update}");
+    assert!(update.contains("점검 실패"), "{update}");
+    assert!(update.contains("하지 말고"), "{update}");
+    assert!(update.contains("메뉴 **1**"), "{update}");
+    // 메뉴 1이 답을 못 받으면 검은 창이 하는 말과, 판을 올리기 전에 남긴 자료 사본.
+    for words in ["서비스는 켰지만 서버가 답하지 않아요", r"db\pre-install-…"] {
+        assert!(update.contains(words), "{words}: {update}");
+        assert!(code_has("install/run.rs", words), "{words}");
+    }
+    // 점검 OPS-4: 폴더로 되살릴 때는 전체(db-…)와 바뀐 줄(delta-…)·사진(photos-…)을 한 폴더에 풀어요. 검은 창의
+    // 물음과 같은 말이에요.
+    let folder = help_row(&text, "출퇴근에 닿지 않는데 되살려야 해요");
+    for words in [
+        "가장 새 db-… 폴더",
+        "delta-…로 시작하는 폴더 모두",
+        "photos-… 폴더",
+        "전체 백업까지만 되살려요",
+        "백업까지 되살려요.",
+        "바꿀까요? 바꾸려면 y, 아니면 엔터",
+    ] {
+        assert!(folder.contains(words), "{words}: {folder}");
+        assert!(code_has("install/run.rs", words), "{words}");
+    }
+    // 검토 OPS-4 · 메뉴 3: 바뀐 줄 폴더를 다 넣었는데 쓰지 않은 까닭, 그리고 바꿔 넣은 자료가 열리지 않았을 때의 말.
+    for words in [
+        "앞선 것이라 쓰지 않았어요",
+        "더 새 전체 백업의 것이라 쓰지 못했어요",
+        "되살린 자료가 열리지 않아 예전 자료로 켰어요",
+    ] {
+        assert!(folder.contains(words), "{words}: {folder}");
+        assert!(code_has("install/run.rs", words), "{words}");
+    }
+    assert!(folder.contains("다시 할 것은 없어요"), "{folder}");
+    assert!(folder.contains("되살아나지 않은 것이에요"), "{folder}");
+    assert!(folder.contains("한 폴더"), "{folder}");
+    assert!(
+        folder.contains("경로로 복사") && folder.contains("Ctrl+V"),
+        "{folder}"
+    );
+    // 점검 OPS-1: 바꾼 뒤에도 예전 자료가 어디에 남는지 말해요.
+    let broken = help_row(&text, "PC가 고장 났어요");
+    for row in [folder, broken] {
+        assert!(row.contains(r"db\before-restore-…"), "{row}");
+        assert!(row.contains("그대로 있어요"), "{row}");
+    }
+    assert!(code_has("install/run.rs", r"db\before-restore-…"));
+    assert!(code_has("restore.rs", "before-restore-"));
+    // 설치를 마친 PC의 설치 화면은 되살리기 전에 한 번 물어요.
+    assert!(broken.contains("바꿀까요?"), "{broken}");
+    assert!(code_has(
+        "setup/setup.js",
+        "사라지고 모두 다시 로그인해요. 바꿀까요?"
+    ));
+    // 설치하는 날 [큰 조각 시험]을 누를 때, 같은 비밀번호 칸 바로 아래의 [백업에서 되살리기]는 누르지 않아요.
+    let six = section(&text, "## 6. 설치하는 날 확인 (이 순서대로)");
+    let big = six
+        .lines()
+        .find(|l| l.contains("[큰 조각 시험]을 한 번 눌러요"))
+        .expect("큰 조각 시험 줄");
+    assert!(
+        big.contains("**[백업에서 되살리기]**는 누르지 않아요"),
+        "{big}"
+    );
+    assert!(big.contains("**[취소]**"), "{big}");
+}
+
+#[test]
+fn guide_watcher_program_needs_menu1_once() {
+    // 점검 OPS-8: 서버를 지켜보는 프로그램(시작 프로그램)은 저절로 업데이트되지 않고 `설치.cmd`로만 바뀌어요. 0.6.0까지의
+    // zip으로 깐 PC는 가장 새 zip으로 메뉴 1을 한 번 해야 새 되돌리기가 들어가요(더 옛 zip이면 파일을 안 바꿔요).
+    let text = read(GUIDE);
+    let usual = section(&text, "## 평소에는");
+    for words in [
+        "서버를 지켜보는 프로그램",
+        "0.6.0까지",
+        "가장 새 zip",
+        "`설치.cmd` 메뉴 **1**을 한 번",
+        "데이터는 그대로예요",
+    ] {
+        assert!(usual.contains(words), "{words}: {usual}");
+    }
+    // 메뉴 1의 이름과, 더 옛 zip이면 파일을 그대로 둔다는 검은 창의 말.
+    assert!(code_has("install/run.rs", "다시 설치"));
+    assert!(code_has(
+        "install/mod.rs",
+        "파일은 그대로 두고 설정만 다시 걸어요"
+    ));
+}
+
+#[test]
+fn guide_update_now_says_when() {
+    // 점검 OPS-10: [지금 업데이트]는 바로 바꾸지 않아요. 1분 동안 입력이 없어야 바꾸고, 10분 안에 못 바꾸면 그만둬요.
+    // PC 화면과 설치 화면이 같은 것을 묻고 같은 말을 해요.
+    let text = read(GUIDE);
+    let usual = section(&text, "## 평소에는");
+    let ask = "지금 업데이트할까요? 서버가 잠깐 멈춰요";
+    assert!(usual.contains(ask), "{usual}");
+    assert!(pc_has(&format!("'{ask}'")));
+    assert!(code_has("setup/setup.js", ask));
+    let when = "1분 동안 입력이 없으면 바꿔요. 10분 안에 안 바뀌면 다시 눌러요";
+    assert!(usual.contains(when), "{usual}");
+    assert!(pc_has(&format!("'{when}'")));
+    assert!(code_has("setup/setup.js", when));
+    assert!(!pc_has("업데이트를 시작했어요"));
+    assert!(!code_has("setup/setup.js", "업데이트를 시작했어요"));
+}
+
+#[test]
+fn guide_uninstall_says_restart_before_reinstall() {
+    // 점검 OPS-13: 지우다 만 파일은 윈도우가 다음에 켤 때 지워요. 그 전에 다시 설치하면 새 파일이 지워져요.
+    let text = read(GUIDE);
+    let part = section(&text, "## 지우기");
+    let later = "다시 시작하면 마저 지워져요";
+    assert!(part.contains(later), "{part}");
+    assert!(code_has("install/run.rs", later));
+    assert!(part.contains("다시 시작한 뒤에 설치"), "{part}");
+    // 그래도 바로 설치하면 `설치.cmd`가 멈추고 하는 말.
+    let stop = "지우다 만 파일이 남아 있어요. PC를 한 번 다시 시작한 뒤 설치.cmd를 다시 실행해요";
+    assert!(code_has("install/mod.rs", stop));
+    assert!(part.contains(stop), "{part}");
 }
 
 /// 판매 ② 접수 안내(계획 D Task 5): 절 차례(바뀌는 것 → 판매사 → 개통실 → 관리자 → 이럴 땐), 터미널 말·진짜 주소·

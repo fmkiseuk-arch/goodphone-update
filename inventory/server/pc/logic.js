@@ -588,6 +588,18 @@ const MODE_TEXT = {
   not_active: '쉬는 서버',
   clock_wrong: '시계가 틀림',
 };
+// 출퇴근 연결 상태(door.state) → 까닭. statusSummary와 statusRows가 같이 써요. 모르는 상태는 '안 돼요'예요.
+const DOOR_TEXT = {
+  ok: '연결됨',
+  bad_key: '연결 키가 달라요',
+  not_active: '이 PC가 재고 서버가 아니에요',
+  old_deploy: '출퇴근 코드가 예전 버전이에요',
+  access_setting: '웹 앱 접근 설정이 바뀌었어요',
+  quota: '구글 사용량이 넘쳤어요',
+  unreachable: '닿지 않아요(인터넷 확인)',
+};
+/** 연결 상태의 까닭 글, 모르는 상태면 null. */
+const doorText = state => (Object.prototype.hasOwnProperty.call(DOOR_TEXT, state) ? DOOR_TEXT[state] : null);
 const SAC_TEXT = { off: '꺼짐', on: '켜짐', eval: '평가 중', unknown: UNKNOWN };
 const TUNNEL_TEXT = { running: '돌아가요', stopped: '멈춤', missing: '없음', unknown: UNKNOWN };
 const UPDATE_TEXT = {
@@ -597,7 +609,7 @@ const UPDATE_TEXT = {
   rolled_back: '새 판이 안 돼서 이전 판으로 되돌림',
   bad_signature: '서명이 맞지 않아 받지 않음',
   self_test_failed: '새 판 점검 실패',
-  skipped: '이번에는 건너뜀',
+  skipped: '윈도우가 다시 시작을 기다려서 건너뜀',
 };
 /** 문제(빨강)로 보는 업데이트 결과. */
 const UPDATE_BAD = new Set(['rolled_back', 'bad_signature', 'self_test_failed']);
@@ -625,7 +637,10 @@ export function statusSummary(status) {
   const backup = s.backup || {};
   const sac = (s.windows || {}).smart_app_control;
   if (s.mode !== 'normal') return { level: 'bad', text: `서버 상태: ${MODE_TEXT[s.mode] || UNKNOWN}` };
-  if (door.state !== 'ok') return { level: 'bad', text: '출퇴근 연결이 안 돼요' };
+  if (door.state !== 'ok') {
+    const why = doorText(door.state);
+    return { level: 'bad', text: why ? `출퇴근 연결이 안 돼요: ${why}` : '출퇴근 연결이 안 돼요' };
+  }
   if (UPDATE_BAD.has(update.last_result)) {
     return { level: 'bad', text: `업데이트: ${updateResultText(update.last_result)}` };
   }
@@ -672,7 +687,7 @@ export function statusRows(status) {
     ['사진 크기', mbText(s.photos_size_mb)],
     ['시계 차이', s.clock_offset_ms === null || s.clock_offset_ms === undefined
       ? UNKNOWN : `${Math.round(s.clock_offset_ms / 1000)}초`],
-    ['출퇴근 연결', door.state === 'ok' ? '연결됨' : '안 돼요'],
+    ['출퇴근 연결', doorText(door.state) ?? '안 돼요'],
     ['출퇴근 스크립트', script],
     ['터널', tunnelText],
     ['마지막 전체 백업', fullBackup],

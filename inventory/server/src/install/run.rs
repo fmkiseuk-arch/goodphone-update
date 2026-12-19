@@ -3,7 +3,7 @@
 
 use super::{
     cf_token_from_paste, folder_from_input, menu_choice, plan, yes_choice, CfToken, Found,
-    InstallOpts, MenuChoice, Step,
+    InstallOpts, MenuChoice, Step, PENDING_DELETE_LINE,
 };
 use crate::clock::{Clock, SystemClock};
 use crate::config::ServerConfig;
@@ -31,9 +31,17 @@ pub fn restore_and_restart(
     out: &mut dyn Write,
 ) -> Result<(), String> {
     let cfg = ServerConfig::new(data_dir.to_path_buf());
+    // 바꿔 넣을 때 지금 DB는 `db/before-restore-<때>/`로 옮겨져요(`restore::apply_pending`). 있을 때만 그렇다고 말해요.
+    let had_db = cfg.db_path().is_file();
     let staged = restore::stage_from_folder(&cfg, folder, SystemClock.pc_now_ms())
-        .map_err(|e| format!("되살릴 백업을 찾지 못했어요({})", e.as_str()))?;
+        .map_err(|e| restore_error_text(e.as_str()))?;
     let _ = writeln!(out, "되살릴 준비가 됐어요({}).", staged.backup_id);
+    let _ = writeln!(out, "{} 백업까지 되살려요.", kst_point(staged.backup_at));
+    // 바뀐 줄을 얹었으면 이름이 `delta-…`예요. 전체(`db-…`)뿐이면 그 뒤에 바뀐 것은 빠져요(점검 OPS-4).
+    if staged.backup_id.starts_with("db-") {
+        let left = restore::deltas_left(folder, &staged.backup_id);
+        let _ = writeln!(out, "{}", full_only_text(&left));
+    }
     #[cfg(windows)]
     {
         use crate::launcher::{hello_version, SERVICE_NAME};
@@ -44,6 +52,8 @@ pub fn restore_and_restart(
             Some("running") | Some("stopped")
         ) {
             let wait = Duration::from_secs(60);
+            // 다시 켜기 전에 있던 `db\restore-failed-…` 폴더들(뒤에 새로 생겼는지 봐요).
+            let failed_before = restore::failed_dirs(&cfg);
             let _ = writeln!(out, "서비스를 다시 켜서 바꿔 넣어요 …");
             crate::winsvc::stop_service(SERVICE_NAME, wait)?;
             crate::winsvc::start_service(SERVICE_NAME, wait)?;
@@ -55,19 +65,93 @@ pub fn restore_and_restart(
                 }
                 std::thread::sleep(Duration::from_millis(500));
             }
-            let _ = writeln!(
-                out,
-                "되살렸어요. 설치 화면에서 확인해요. 다른 PC의 백업이면 ②에서 [이 PC를 재고 서버로]를 눌러요."
-            );
-            return Ok(());
+            return say_restarted(&cfg, &failed_before, had_db, out);
         }
     }
     let _ = writeln!(
         out,
         "맞춰 뒀어요. 설치.cmd로 설치하면(또는 서비스를 다시 시작하면) 바뀌어요."
     );
+    if had_db {
+        let _ = writeln!(out, "바뀐 뒤에도 {OLD_DATA_KEPT}.");
+    }
     Ok(())
 }
+
+/// 메뉴 3이 서비스를 다시 켜고 서버가 답한 뒤 하는 말(윈도우 가지의 끝. 시험이 리눅스에서도 불러요).
+/// `failed_before`는 다시 켜기 전의 `restore::failed_dirs`예요. 그 뒤에 `db\restore-failed-…` 폴더가 새로 생겼으면
+/// 바꿔 넣은 자료가 열리지 않아 서버가 예전 자료를 제자리로 돌리고 켠 것이라(`restore::undo_apply`), '되살렸어요'도
+/// 'before-restore 폴더에 그대로 있어요'도 쓰지 않고 `Err`로 그렇다고 말해요.
+pub fn say_restarted(
+    cfg: &ServerConfig,
+    failed_before: &[String],
+    had_db: bool,
+    out: &mut dyn Write,
+) -> Result<(), String> {
+    if restore::failed_dirs(cfg)
+        .iter()
+        .any(|name| !failed_before.contains(name))
+    {
+        return Err(SWAP_FAILED.to_string());
+    }
+    let _ = writeln!(
+        out,
+        "되살렸어요. 설치 화면에서 확인해요. 다른 PC의 백업이면 ②에서 [이 PC를 재고 서버로]를 눌러요."
+    );
+    if had_db {
+        let _ = writeln!(out, "{OLD_DATA_KEPT}.");
+    }
+    Ok(())
+}
+
+/// 바꿔 넣은 자료가 열리지 않아 서버가 예전 자료로 켰을 때 메뉴 3이 하는 말. 설치 화면(`setup.js`의
+/// `RESTORE_SWAP_FAILED`)과 같은 뜻이에요. 검은 창은 사진으로 보내지 않으니 글로 적으라고 해요.
+const SWAP_FAILED: &str = r"되살린 자료가 열리지 않아 예전 자료로 켰어요. 되살아나지 않았고 지금 자료는 그대로예요. 이 줄을 글로 적어 개발자에게 보내요(열리지 않은 자료는 데이터 폴더의 db\restore-failed-… 폴더에 있어요)";
+
+/// 폴더에서 되살릴 때 전체 백업만 있었으면 하는 말(점검 OPS-4).
+const NO_DELTA: &str = "바뀐 줄 폴더(delta-…)를 못 찾아서 전체 백업까지만 되살려요. 그 뒤 것도 되살리려면 드라이브 [재고 백업]의 delta-… 폴더를 같은 폴더에 넣고 메뉴 3을 다시 해요.";
+
+/// 전체 백업뿐으로 되살릴 때 하는 말(검토 OPS-4). 바뀐 줄 폴더가 아예 없을 때만 '넣고 다시 하라'고 해요. 넣었는데 고른
+/// 전체 백업의 것이 아니어서 쓰지 못했으면 그 까닭을 말해요(다 넣었는데 '못 찾았다'고 하면 같은 일을 되풀이해요).
+fn full_only_text(left: &restore::DeltaLeft) -> String {
+    use restore::DeltaLeft;
+    match left {
+        DeltaLeft::Nothing => NO_DELTA.to_string(),
+        DeltaLeft::Older => "넣은 바뀐 줄 폴더(delta-…)는 모두 이 전체 백업보다 앞선 것이라 쓰지 않았어요. 드라이브 [재고 백업]의 delta-… 폴더를 모두 넣었다면 이 전체 백업이 가장 새 백업이에요. 다시 할 것은 없어요.".to_string(),
+        DeltaLeft::Unreadable => "바뀐 줄 폴더(delta-…)가 온전하지 않아서 전체 백업까지만 되살려요. 그 뒤 것도 되살리려면 delta-… 폴더를 다시 내려받아 같은 폴더에 풀고 메뉴 3을 다시 해요.".to_string(),
+        DeltaLeft::Newer(base) => format!("넣은 바뀐 줄 폴더(delta-…)는 더 새 전체 백업의 것이라 쓰지 못했어요. 지금은 그보다 앞선 전체 백업까지만 되살려요. 드라이브 [재고 백업]의 {base} 폴더를 내려받아 같은 폴더에 풀고 메뉴 3을 다시 해요."),
+    }
+}
+
+/// 메뉴 3이 백업 폴더를 묻는 글. 안내서 '문제 해결'의 '출퇴근에 닿지 않는데 되살려야 해요' 줄과 같은 말이에요.
+const FOLDER_ASK: &str = "드라이브 [재고 백업]에서 가장 새 db-… 폴더, delta-…로 시작하는 폴더 모두, photos-… 폴더를 내려받아 한 폴더에 풀어요. 그 한 폴더를 오른쪽 클릭 → 경로로 복사 → 이 검은 창에 Ctrl+V → 엔터를 눌러요: ";
+
+/// 한국 시각 `M월 D일 H시 M분`(앞 0 없음). 되살리는 백업의 때를 사람이 읽게요.
+fn kst_point(ms: i64) -> String {
+    let md = crate::clock::kst_md(ms);
+    let (month, day) = md.split_once('/').unwrap_or((md.as_str(), ""));
+    let minute = crate::ops::kst_minute(ms);
+    format!("{month}월 {day}일 {}시 {}분", minute / 60, minute % 60)
+}
+
+/// 되살리기 실패 코드(`RestoreErr`) → 할 일을 말하는 글. 코드는 괄호 안에 남겨요(개발자가 봐요). 설치 화면
+/// (`setup.js`의 `restoreErrorText`)과 같은 뜻이에요(점검 OPS-6).
+fn restore_error_text(code: &str) -> String {
+    let words = match code {
+        "no_full" => "이 폴더에서 백업(db-… 폴더)을 찾지 못했어요",
+        "parts_missing" => "백업 폴더 안의 조각이 모자라요. 다시 내려받아 풀어요",
+        "schema_newer" => "이 백업은 더 새 판이 만든 것이에요. 드라이브 [재고 서버 업데이트]의 가장 새 zip으로 설치.cmd 메뉴 1을 한 뒤 다시 되살려요",
+        "bad_hash" | "bad_gzip" | "bad_manifest" => "받은 백업이 온전하지 않아요. 다시 내려받아 풀어요. 또 그러면 이 줄을 글로 적어 개발자에게 보내요",
+        _ => "되살리지 못했어요",
+    };
+    format!("{words}({code})")
+}
+
+/// 되살리기가 바꿔 넣은 뒤 예전 자료가 있는 곳(점검 OPS-1). 안내서 '문제 해결'의 되살리기 줄과 같은 글이에요.
+const OLD_DATA_KEPT: &str = r"예전 자료는 데이터 폴더의 db\before-restore-… 폴더에 그대로 있어요";
+
+/// 메뉴 3이 지금 자료를 바꾸기 전에 묻는 글(점검 OPS-1). 설치 화면의 [되살리기 시작]과 같은 뜻이에요.
+const REPLACE_ASK: &str = "이 PC의 지금 자료를 받은 백업으로 바꿔요. 백업 뒤에 PC에서 한 확인·값 넣기는 사라지고 모두 다시 로그인해요. 바꿀까요? 바꾸려면 y, 아니면 엔터: ";
 
 /// 연결 다시 하기(`setup-key`와 `설치.cmd` 메뉴 2): 한 번 열쇠(10분)를 만들어 윈도우면 그 주소로 브라우저를 열어요.
 /// 열쇠 글은 콘솔·로그·파일에 쓰지 않아요(파일에는 해시만).
@@ -168,18 +252,30 @@ pub fn install_flow(
             MenuChoice::Reinstall => {}
             MenuChoice::Rekey => return rekey(&opts.data_dir, out),
             MenuChoice::Restore => {
-                let _ = write!(
-                    out,
-                    "드라이브 [재고 백업]을 내려받아 압축을 풀어요. 그 폴더를 오른쪽 클릭 → 경로로 복사 → 이 검은 창에 Ctrl+V → 엔터를 눌러요: "
-                );
+                let _ = write!(out, "{FOLDER_ASK}");
                 let _ = out.flush();
                 return match folder_from_input(&read_line(input)) {
-                    Some(folder) => restore_and_restart(&folder, &opts.data_dir, out),
+                    Some(folder) => {
+                        // 자료가 이미 있는 PC는 바꾸기 전에 물어요. y가 아니면 아무것도 건드리지 않아요.
+                        if ServerConfig::new(opts.data_dir.clone()).db_path().is_file() {
+                            let _ = write!(out, "{REPLACE_ASK}");
+                            let _ = out.flush();
+                            if !yes_choice(&read_line(input)) {
+                                let _ = writeln!(out, "그만뒀어요. 바뀐 것은 없어요.");
+                                return Ok(());
+                            }
+                        }
+                        restore_and_restart(&folder, &opts.data_dir, out)
+                    }
                     None => Ok(()),
                 };
             }
             MenuChoice::Quit => return Ok(()),
         }
+    }
+    // 지우다 만 파일이 있으면 연결 명령을 묻기 전에 그만둬요(`plan`도 같은 말로 막아요. 점검 OPS-13).
+    if found.pending_delete {
+        return Err(PENDING_DELETE_LINE.to_string());
     }
     if !found.cloudflared_service {
         opts.cf_token = ask_cf_token(input, out);
@@ -223,6 +319,7 @@ pub fn label(step: &Step) -> String {
         Step::CloudflaredInstall { .. } => "연결 프로그램 서비스 등록".to_string(),
         Step::DeleteService(name) => format!("서비스 지우기({name})"),
         Step::RemoveDir(dir) => format!("폴더 지우기 {}", dir.display()),
+        Step::KeepDb { .. } => "판을 올리기 전 자료 사본 남기기".to_string(),
     }
 }
 
@@ -242,6 +339,8 @@ pub fn run_plan(steps: &[Step], out: &mut dyn Write) -> Result<(), String> {
 /// 계획 실행의 몸(단계 하나는 `exec`가 해요. 윈도우는 `run_step`, 시험은 가짜). `[3/30] 서비스 등록 …`처럼 단계마다
 /// 한 줄, 꼭 해야 하는 단계가 실패하면 멈추고 `Err(<단계 글>: <까닭>)`, 아니면 `(건너뜀)`을 쓰고 이어 가요. 이 계획이
 /// 멈춘 서비스가 있으면(지우지 않았으면) 멈추기 전에 다시 켜 봐요(다시 설치가 실패해도 서버가 꺼진 채 남지 않게).
+/// 이 계획이 그 서비스를 이미 다시 켰으면 또 켜지 않아요(켜진 서비스를 켜면 그냥 성공이라, 답하지 않는 서버를
+/// '다시 켰어요'라고 말하게 돼요). 그때는 서버가 답하지 않는다고 그대로 말해요(점검 OPS-2).
 pub fn run_plan_with(
     steps: &[Step],
     out: &mut dyn Write,
@@ -253,6 +352,8 @@ pub fn run_plan_with(
     let mut stopped: Option<(String, u32)> = None;
     // 연결 프로그램 등록이 실패하면 마지막 줄을 '다 됐어요' 대신 터널이 아직이라는 줄로 바꿔요.
     let mut tunnel_failed = false;
+    // 이 계획이 판을 올리기 전 자료 사본을 남겼는지(`KeepDb`가 덧붙인 말 없이 끝남).
+    let mut kept_db = false;
     for step in steps {
         if let Step::Say(text) = step {
             let text = if tunnel_failed && text == super::DONE_LINE {
@@ -273,6 +374,12 @@ pub fn run_plan_with(
             (Step::DeleteService(name), _) if stopped.as_ref().is_some_and(|(n, _)| n == name) => {
                 stopped = None
             }
+            (Step::StartService { name, .. }, Ok(_))
+                if stopped.as_ref().is_some_and(|(n, _)| n == name) =>
+            {
+                stopped = None
+            }
+            (Step::KeepDb { .. }, Ok(None)) => kept_db = true,
             (Step::CloudflaredInstall { .. }, Err(_)) => tunnel_failed = true,
             _ => {}
         }
@@ -297,6 +404,14 @@ pub fn run_plan_with(
                             );
                         }
                     }
+                } else if matches!(step, Step::WaitHello { .. }) {
+                    let _ = writeln!(
+                        out,
+                        "서비스는 켰지만 서버가 답하지 않아요. 이 줄을 글로 적어 개발자에게 보내요."
+                    );
+                }
+                if kept_db {
+                    let _ = writeln!(out, "{DB_KEPT}.");
                 }
                 return Err(format!("{what}: {why}"));
             }
@@ -307,6 +422,10 @@ pub fn run_plan_with(
     }
     Ok(())
 }
+
+/// 판을 올리던 다시 설치가 실패했을 때, 올리기 전 자료 사본(`Step::KeepDb`)이 있는 곳.
+const DB_KEPT: &str =
+    r"판을 올리기 전 자료 사본은 데이터 폴더의 db\pre-install-… 폴더에 그대로 있어요";
 
 /// 도구의 표준 오류 바이트를 글로 바꿔요. UTF-8이 먼저예요. 맞지 않으면 `oem`(윈도우: OEM 코드 페이지, 한국어
 /// 윈도우는 CP949)으로 풀고, 그것도 안 되면 틀린 바이트를 �로 바꿔요.
@@ -322,10 +441,10 @@ pub use win::{oem_code_page, run_quiet};
 
 #[cfg(windows)]
 mod win {
-    use super::super::{Found, Step};
+    use super::super::{pending_delete_under, pending_entries, Found, Step};
     use crate::launcher::{hello_version, read_current, write_current, SERVICE_NAME};
     use crate::ops::win::{exe_from_image_path, CLOUDFLARED_SERVICE};
-    use crate::ops::win_real::{reg_string, service_state, CREATE_NO_WINDOW};
+    use crate::ops::win_real::{reg_multi_bytes, reg_string, service_state, CREATE_NO_WINDOW};
     use crate::winsvc;
     use std::fs;
     use std::io::Read;
@@ -339,6 +458,8 @@ mod win {
 
     /// 셸 도구 하나를 기다리는 가장 긴 때.
     const RUN_WAIT: Duration = Duration::from_secs(300);
+    /// 다시 시작할 때 할 일을 적어 두는 레지스트리 자리.
+    const SESSION_MANAGER: &str = r"SYSTEM\CurrentControlSet\Control\Session Manager";
 
     pub fn found_now(program_dir: &Path, data_dir: &Path) -> Found {
         let state = service_state(SERVICE_NAME);
@@ -352,6 +473,16 @@ mod win {
                     .join("cloudflared.exe")
             })
             .find(|exe| exe.is_file());
+        // 윈도우가 다음에 켤 때 옮기거나 지우려고 적어 둔 경로들(`MoveFileExW`의 `MOVEFILE_DELAY_UNTIL_REBOOT`가
+        // 여기에 적어요). 값이 없거나 못 읽으면 없는 것으로 봐요.
+        let pending: Vec<String> = [
+            "PendingFileRenameOperations",
+            "PendingFileRenameOperations2",
+        ]
+        .iter()
+        .filter_map(|name| reg_multi_bytes(SESSION_MANAGER, name))
+        .flat_map(|bytes| pending_entries(&bytes))
+        .collect();
         Found {
             service: matches!(state, Some("running") | Some("stopped")),
             service_running: state == Some("running"),
@@ -360,6 +491,7 @@ mod win {
             cloudflared_exe: exe_from_image_path(reg_string(&cf_key, "ImagePath").as_deref()).ok(),
             cloudflared_installed: installed,
             data_version: crate::ops::runlog::read_last_version(data_dir),
+            pending_delete: pending_delete_under(&pending, &[program_dir, data_dir]),
         }
     }
 
@@ -515,6 +647,13 @@ mod win {
             return remove_dir(dir)
                 .map(|later| later.then(|| "다시 시작하면 마저 지워져요".to_string()));
         }
+        // 사본을 남겼으면 덧붙이는 말이 없고(`run_plan_with`가 그걸로 알아요), 자료가 없었으면 그렇다고 써요.
+        if let Step::KeepDb { data_dir, from } = step {
+            use crate::clock::{Clock, SystemClock};
+            return super::super::keep_db(data_dir, from, SystemClock.pc_now_ms())
+                .map(|kept| kept.is_none().then(|| "자료가 아직 없어요".to_string()))
+                .map_err(|e| crate::log::io_kind(&e));
+        }
         run_simple(step).map(|()| None)
     }
 
@@ -559,7 +698,8 @@ mod win {
                 RUN_WAIT,
             ),
             Step::DeleteService(name) => winsvc::delete_service(name),
-            Step::RemoveDir(_) => Ok(()),
+            // 둘 다 `run_step`이 먼저 해요.
+            Step::RemoveDir(_) | Step::KeepDb { .. } => Ok(()),
         }
     }
 }

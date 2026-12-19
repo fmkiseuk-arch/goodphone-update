@@ -21,7 +21,8 @@ export async function renderStatus(root, ctx) {
         if (!(await askYes('지금 업데이트할까요? 서버가 잠깐 멈춰요'))) return;
         try {
           await api('POST', '/update-now', {});
-          toast('업데이트를 시작했어요');
+          // 누른다고 바로 바뀌지 않아요: 서버가 1분 동안 입력이 없을 때 바꾸고, 10분 안에 못 바꾸면 그만둬요.
+          toast('1분 동안 입력이 없으면 바꿔요. 10분 안에 안 바뀌면 다시 눌러요');
         } catch (e) {
           toast(e.message);
         }

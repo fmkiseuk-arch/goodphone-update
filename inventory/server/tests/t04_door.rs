@@ -313,6 +313,21 @@ fn door_to_api_table() {
     ] {
         let e = door_to_api(&DoorErr::Down(state));
         assert_eq!((e.status, e.code), (503, "attendance_down"), "{state:?}");
+        // 점검 DOOR-2: 기다려도 안 풀리는 까닭(키·배포·접근 설정·사용량)에는 '잠시 뒤'라고 하지 않아요.
+        let waits = matches!(
+            state,
+            DoorState::Ok | DoorState::NotActive | DoorState::Unreachable
+        );
+        assert_eq!(
+            e.message.contains("잠시 뒤"),
+            waits,
+            "{state:?}: {}",
+            e.message
+        );
+        assert!(e.message.starts_with("출퇴근 연결이 안 돼요"), "{state:?}");
+        if !waits {
+            assert!(e.message.contains("관리자에게 알려 주세요"), "{state:?}");
+        }
     }
     for code in ["bad_alert_code", "quota_day", "no_backup", "not_owner"] {
         let e = door_to_api(&refusal(code, "입구가 준 글", None));
@@ -536,6 +551,113 @@ async fn each_down_kind() {
         .await;
     assert_eq!(got.unwrap_err(), DoorErr::Down(DoorState::OldDeploy));
     assert_eq!(w.door.status().state, DoorState::OldDeploy);
+}
+
+/// 점검 DOOR-5: 사람이 친 값을 싣는 기능(`login`·`admin`·`claim`)에 입구가 `bad_request`로 답한 것은 친 값이 틀린
+/// 것이지 연결이 끊긴 것이 아니에요. 연결 상태는 그대로 두고, 부른 쪽에는 전처럼 '안 닿음'으로 돌려줘요(세지 않아요).
+#[tokio::test]
+async fn typed_value_bad_request_keeps_the_state() {
+    let w = world();
+    w.fake.add_person("김시험", Some("0420"), Some("다산"));
+    let who = names(&["김시험"]);
+    w.door.today(&who, None).await.unwrap();
+    w.pc.add(MINUTE_MS);
+    let before = w.door.status();
+    assert_eq!(before.state, DoorState::Ok);
+    let bad = FakeMode::Raw(json!({"ok": false, "code": "bad_request", "now": T0}));
+    for op in ["login", "admin", "claim"] {
+        w.fake.set_op_mode(op, bad.clone());
+    }
+    let down = DoorErr::Down(DoorState::Unreachable);
+    assert_eq!(w.door.login("김시험", "0420").await.unwrap_err(), down);
+    assert_eq!(w.door.status(), before, "login");
+    let got = w
+        .door
+        .call("admin", json!({"pin": "735190"}), CallClass::Person)
+        .await;
+    assert_eq!(got.unwrap_err(), down);
+    assert_eq!(w.door.status(), before, "admin");
+    let got = w
+        .door
+        .call_without_epoch("claim", json!({"admin_pin": "735190"}), CallClass::Person)
+        .await;
+    assert_eq!(got.unwrap_err(), down);
+    assert_eq!(w.door.status(), before, "claim");
+
+    // 그 기능들도 입구 안의 오류(`internal`)는 전처럼 연결 문제예요.
+    w.fake.set_op_mode(
+        "login",
+        FakeMode::Raw(json!({"ok": false, "code": "internal", "now": T0})),
+    );
+    assert_eq!(w.door.login("김시험", "0420").await.unwrap_err(), down);
+    assert_eq!(w.door.status().state, DoorState::Unreachable);
+    // 다른 기능의 `bad_request`도 전처럼 연결 문제예요(서버가 보낸 봉투가 틀린 것이라 입구와 말이 안 통해요).
+    w.door.today(&who, None).await.unwrap();
+    assert_eq!(w.door.status().state, DoorState::Ok);
+    w.fake.set_op_mode("today", bad);
+    assert_eq!(w.door.today(&who, None).await.unwrap_err(), down);
+    assert_eq!(w.door.status().state, DoorState::Unreachable);
+}
+
+/// 점검 DOOR-5: 가짜 입구도 진짜 입구(자바스크립트)처럼 U+FEFF를 빈칸으로 보고, 이름 길이를 빈칸을 뺀 UTF-16 단위로
+/// 세요. 그런 값에는 세지 않고 `bad_request`예요.
+#[test]
+fn fake_login_blank_rules_follow_the_real_door() {
+    let pc = TestClock::at(T0);
+    let fake = FakeDoor::new(pc.clone(), DOOR_KEY);
+    fake.add_person("김시험", Some("0420"), Some("다산"));
+    let code = |extra: Value, op: &str| fake_reply(&fake, &envelope(op, extra))["code"].clone();
+    let face = "\u{1f600}";
+    for (name, pin) in [
+        ("김시험", "\u{feff}"),
+        ("김시험", " \u{feff}\u{3000}"),
+        ("\u{feff}", "0420"),
+        (" \u{feff}\u{3000}", "0420"),
+    ] {
+        assert_eq!(
+            code(json!({"name": name, "pin": pin}), "login"),
+            json!("bad_request"),
+            "{name:?} {pin:?}"
+        );
+    }
+    for n in [31, 40] {
+        assert_eq!(
+            code(json!({"name": face.repeat(n), "pin": "0420"}), "login"),
+            json!("bad_request"),
+            "{n}"
+        );
+    }
+    // 빈칸을 뺀 UTF-16 60단위까지는 이름을 찾아봐요. U+FEFF가 낀 이름은 뺀 이름과 같은 사람이에요.
+    assert_eq!(
+        code(json!({"name": face.repeat(30), "pin": "0420"}), "login"),
+        json!("no_such_name")
+    );
+    let ok = fake_reply(
+        &fake,
+        &envelope(
+            "login",
+            json!({"name": "\u{feff}김 시\u{feff}험", "pin": "0420"}),
+        ),
+    );
+    assert_eq!(ok["ok"], json!(true), "{ok}");
+    assert_eq!(ok["person"]["name"], json!("김시험"));
+    // 관리자 비밀번호도 같아요. 앞뒤의 U+FEFF는 빈칸처럼 떼고 맞춰 봐요.
+    fake.set_admin_pin("735190");
+    for pin in ["\u{feff}", " \u{feff}\u{3000}"] {
+        assert_eq!(
+            code(json!({"pin": pin}), "admin"),
+            json!("bad_request"),
+            "{pin:?}"
+        );
+    }
+    assert_eq!(fake.admin_fail_count(), 0);
+    let ok = fake_reply(&fake, &envelope("admin", json!({"pin": "\u{feff}735190 "})));
+    assert_eq!(ok["ok"], json!(true), "{ok}");
+    // U+0085는 러스트에서만 빈칸이에요. 입구는 글자로 봐서 틀린 비밀번호로 세요.
+    assert_eq!(
+        code(json!({"name": "김시험", "pin": "\u{85}"}), "login"),
+        json!("bad_pin")
+    );
 }
 
 #[tokio::test]

@@ -1,13 +1,16 @@
 //! 계획 3b Task 5: zip에 들어가는 `설치.cmd`·`지우기.cmd`(영문자만, CRLF), 메뉴·물음의 글 읽기, 서명한 꾸러미
 //! 만들기(`pack_cli`: 열쇠가 없거나 7MB를 넘으면 아무 파일도 남기지 않아요).
 
-use goodphone_server::backup::gunzip;
-use goodphone_server::install::run::{decode_output, install_flow, run_plan_with};
+use goodphone_server::backup::{full, gunzip};
+use goodphone_server::config::ServerConfig;
+use goodphone_server::install::run::{decode_output, install_flow, run_plan_with, say_restarted};
 use goodphone_server::install::{
-    folder_from_input, menu_choice, yes_choice, Account, Found, InstallOpts, MenuChoice, Step,
+    folder_from_input, menu_choice, plan, yes_choice, Account, Found, InstallOpts, MenuChoice,
+    Step, DONE_LINE,
 };
 use goodphone_server::launcher::SERVICE_NAME;
-use goodphone_server::testkit::update_keys;
+use goodphone_server::restore;
+use goodphone_server::testkit::{update_keys, Opts, TestServer};
 use goodphone_server::update::{pack_cli, public_from_seed, verify_with, PACK_GZ_MAX};
 use goodphone_server::{ids, server_version};
 use std::fs;
@@ -279,6 +282,98 @@ fn run_plan_failure_restarts_service() {
     assert!(!text.contains("다시 켰어요"), "{text}");
 }
 
+#[test]
+fn run_plan_hello_failure_says_the_truth() {
+    // 점검 OPS-2: 이 계획이 서비스를 이미 다시 켰는데 서버가 답하지 않으면 '서버는 다시 켰어요'라고 하지 않아요
+    // (켜진 서비스를 또 켜면 그냥 성공이라, 답하지 않는 서버를 켰다고 말하게 돼요).
+    let stop = Step::StopService {
+        name: SERVICE_NAME.to_string(),
+        wait_s: 60,
+    };
+    let start = Step::StartService {
+        name: SERVICE_NAME.to_string(),
+        wait_s: 60,
+    };
+    let hello = Step::WaitHello {
+        listen: "127.0.0.1:47180".parse().expect("주소"),
+        wait_s: 60,
+    };
+    let copy = Step::CopyFile {
+        from: PathBuf::from("A"),
+        to: PathBuf::from("B"),
+    };
+    let write = Step::WriteCurrent {
+        program_dir: PathBuf::from("P"),
+        version: "0.1.1".to_string(),
+    };
+    let no_hello = |s: &Step| match s {
+        Step::WaitHello { .. } => Err("서버가 답하지 않아요".to_string()),
+        _ => Ok(None),
+    };
+    let steps = vec![
+        stop.clone(),
+        copy.clone(),
+        write.clone(),
+        start.clone(),
+        hello.clone(),
+        Step::Say(DONE_LINE.to_string()),
+    ];
+    let (seen, text, r) = run_steps(&steps, no_hello);
+    let err = r.expect_err("서버 답이 없어요");
+    assert!(err.contains("서버가 답하지 않아요"), "{err}");
+    assert!(text.contains("안 됐어요"), "{text}");
+    assert!(!text.contains("서버는 다시 켰어요"), "{text}");
+    assert!(!text.contains(DONE_LINE), "{text}");
+    assert!(
+        text.contains("서비스는 켰지만 서버가 답하지 않아요"),
+        "{text}"
+    );
+    assert!(text.contains("개발자"), "{text}");
+    assert_eq!(seen.iter().filter(|s| **s == start).count(), 1, "{seen:?}");
+    assert!(
+        !text.contains("pre-install"),
+        "사본이 없으면 사본 이야기를 하지 않아요: {text}"
+    );
+
+    // 판을 올리는 계획이 자료 사본을 남겼으면, 그 사본이 어디 있는지도 말해요.
+    let tmp = tempfile::tempdir().expect("임시");
+    let old = Found {
+        service: true,
+        current: Some("0.0.1".to_string()),
+        ..Found::default()
+    };
+    let opts = InstallOpts {
+        source_exe: PathBuf::from(r"C:\Users\shop\Downloads\zip\goodphone-server.exe"),
+        version: server_version().to_string(),
+        program_dir: PathBuf::from(r"C:\Program Files\GoodphoneInventory"),
+        data_dir: tmp.path().to_path_buf(),
+        account: Account::Virtual,
+        open_setup: true,
+        cf_token: None,
+    };
+    let planned = plan(&opts, &old).expect("계획");
+    let keep = planned
+        .iter()
+        .find(|s| format!("{s:?}").starts_with("KeepDb"))
+        .expect("자료 사본 단계")
+        .clone();
+    let steps = vec![stop, keep.clone(), write, start.clone(), hello];
+    let (seen, text, r) = run_steps(&steps, no_hello);
+    assert!(r.is_err());
+    assert!(seen.contains(&keep), "{seen:?}");
+    assert!(!text.contains("서버는 다시 켰어요"), "{text}");
+    assert!(text.contains(r"db\pre-install-"), "{text}");
+    assert_eq!(seen.iter().filter(|s| **s == start).count(), 1, "{seen:?}");
+    // 사본 단계가 '자료가 아직 없어요'(Some)로 끝났으면 사본 이야기를 하지 않아요.
+    let (_, text, r) = run_steps(&steps, |s: &Step| match s {
+        Step::WaitHello { .. } => Err("서버가 답하지 않아요".to_string()),
+        s if *s == keep => Ok(Some("자료가 아직 없어요".to_string())),
+        _ => Ok(None),
+    });
+    assert!(r.is_err());
+    assert!(!text.contains("pre-install"), "{text}");
+}
+
 /// `설치.cmd`의 몸을 리눅스에서: `input`을 읽고 계획은 `exec`로 실행해 (콘솔 글, 결과).
 fn flow(
     data_dir: &Path,
@@ -320,6 +415,149 @@ fn menu3_prompt_copy_path() {
     assert!(text.contains("경로로 복사"), "{text}");
     assert!(text.contains("Ctrl+V"), "{text}");
     assert!(!text.contains("끌어다 놓"), "{text}");
+    // 점검 OPS-4: 전체(db-…)만이 아니라 바뀐 줄(delta-…)·사진(photos-…) 폴더도 같이 받으라고 해요.
+    for need in ["db-…", "delta-…", "photos-…", "한 폴더"] {
+        assert!(text.contains(need), "{need}: {text}");
+    }
+}
+
+#[test]
+fn menu3_asks_before_replacing() {
+    // 점검 OPS-1: 자료가 이미 있는 PC에서 메뉴 3은 바꾸기 전에 물어요. y가 아니면 아무것도 맞춰 두지 않아요.
+    let old = TestServer::start_with(Opts {
+        jobs: false,
+        ..Opts::default()
+    });
+    let full = old
+        .run(full::run_full(&old.state))
+        .unwrap_or_else(|e| panic!("전체 백업: {e:?}"));
+    let folder = old.state.cfg.backup_dir().join("local");
+    let live = TestServer::start_with(Opts {
+        jobs: false,
+        ..Opts::default()
+    });
+    let data = live.state.cfg.data_dir.clone();
+    assert!(
+        live.state.cfg.db_path().is_file(),
+        "지금 자료가 있어야 해요"
+    );
+    let pending = data.join("restore").join("pending.json");
+    let found = Found {
+        service: true,
+        current: Some(server_version().to_string()),
+        ..Found::default()
+    };
+    let kept = r"예전 자료는 데이터 폴더의 db\before-restore-… 폴더에 그대로 있어요";
+    let input = format!("3\r\n{}\r\n", folder.display());
+    for no in ["\r\n", "n\r\n", ""] {
+        let (text, r) = flow(&data, &found, &format!("{input}{no}"), |_| Ok(None));
+        assert_eq!(r, Ok(()), "{no:?}: {text}");
+        assert!(text.contains("바꿀까요"), "{no:?}: {text}");
+        assert!(text.contains("다시 로그인"), "{no:?}: {text}");
+        assert!(!text.contains("되살릴 준비가 됐어요"), "{no:?}: {text}");
+        assert!(!pending.exists(), "{no:?}: 맞춰 두면 안 돼요");
+    }
+    let (text, r) = flow(&data, &found, &format!("{input}y\r\n"), |_| Ok(None));
+    assert_eq!(r, Ok(()), "{text}");
+    assert!(text.contains("바꿀까요"), "{text}");
+    assert!(text.contains("되살릴 준비가 됐어요"), "{text}");
+    assert!(text.contains(&full.backup_id), "{text}");
+    assert!(text.contains(kept), "{text}");
+    assert!(pending.is_file(), "y면 맞춰 둬요");
+    // 자료가 없는 PC(여벌 PC)에서는 묻지 않고, 예전 자료 이야기도 하지 않아요.
+    let fresh = tempfile::tempdir().expect("임시");
+    let (text, r) = flow(fresh.path(), &found, &input, |_| Ok(None));
+    assert_eq!(r, Ok(()), "{text}");
+    assert!(!text.contains("바꿀까요"), "{text}");
+    assert!(!text.contains("before-restore"), "{text}");
+    assert!(text.contains("되살릴 준비가 됐어요"), "{text}");
+    assert!(fresh.path().join("restore").join("pending.json").is_file());
+}
+
+#[test]
+fn menu3_after_restart_tells_if_swap_failed() {
+    // 검토(메뉴 3): 서비스를 다시 켠 뒤 서버가 답해도, 바꿔 넣은 자료가 열리지 않아 예전 자료로 켰으면
+    // (`db\restore-failed-…` 폴더가 새로 생겨요) '되살렸어요'도 'before-restore 폴더에 그대로 있어요'도 틀린 말이에요.
+    let tmp = tempfile::tempdir().expect("임시");
+    let cfg = ServerConfig::new(tmp.path().to_path_buf());
+    let db_dir = tmp.path().join("db");
+    // 예전에 생긴 폴더는 이번 일이 아니에요.
+    fs::create_dir_all(db_dir.join("restore-failed-20261201-090000")).expect("폴더");
+    fs::create_dir_all(db_dir.join("before-restore-20261201-090000")).expect("폴더");
+    let before = restore::failed_dirs(&cfg);
+    assert_eq!(before, ["restore-failed-20261201-090000"]);
+    let say = |had_db: bool| {
+        let mut out = Vec::new();
+        let r = say_restarted(&cfg, &before, had_db, &mut out);
+        (String::from_utf8(out).expect("UTF-8"), r)
+    };
+    let kept = r"예전 자료는 데이터 폴더의 db\before-restore-… 폴더에 그대로 있어요";
+    let (text, r) = say(true);
+    assert_eq!(r, Ok(()), "{text}");
+    assert!(
+        text.contains("되살렸어요. 설치 화면에서 확인해요"),
+        "{text}"
+    );
+    assert!(text.contains(kept), "{text}");
+    let (text, r) = say(false);
+    assert_eq!(r, Ok(()), "{text}");
+    assert!(text.contains("되살렸어요."), "{text}");
+    assert!(!text.contains("before-restore"), "{text}");
+    // 이번에 다시 켜면서 새로 생겼으면 되살아나지 않은 것이에요.
+    fs::create_dir_all(db_dir.join("restore-failed-20261219-101500")).expect("폴더");
+    for had_db in [true, false] {
+        let (text, r) = say(had_db);
+        let err = r.expect_err("되살아나지 않았어요");
+        assert!(
+            err.contains("되살린 자료가 열리지 않아 예전 자료로 켰어요"),
+            "{err}"
+        );
+        assert!(err.contains("개발자"), "{err}");
+        assert!(err.contains(r"db\restore-failed-…"), "{err}");
+        assert!(!text.contains("되살렸어요"), "{text}");
+        assert!(!text.contains("before-restore"), "{text}");
+        assert!(!err.contains("before-restore"), "{err}");
+    }
+    // 데이터 폴더에 db 폴더가 아직 없어도 돼요(빈 목록).
+    let empty = tempfile::tempdir().expect("임시");
+    assert!(restore::failed_dirs(&ServerConfig::new(empty.path().to_path_buf())).is_empty());
+}
+
+#[test]
+fn install_stops_before_asking_when_deletes_are_pending() {
+    // 점검 OPS-13: 지우다 만 파일이 있으면 연결 명령을 묻기 전에 그만두고, 아무 단계도 하지 않아요.
+    let tmp = tempfile::tempdir().expect("임시");
+    let stop = "지우다 만 파일이 남아 있어요. PC를 한 번 다시 시작한 뒤 설치.cmd를 다시 실행해요";
+    let fresh = Found {
+        pending_delete: true,
+        ..Found::default()
+    };
+    let mut ran = 0;
+    let (text, r) = flow(tmp.path(), &fresh, "\r\n", |_| {
+        ran += 1;
+        Ok(None)
+    });
+    assert_eq!(r, Err(stop.to_string()), "{text}");
+    assert!(!text.contains("클라우드플레어"), "{text}");
+    // 이미 깔린 PC는 메뉴 1을 골랐을 때 그만둬요(메뉴 2·3은 파일을 새로 깔지 않으니 그대로예요).
+    let installed = Found {
+        service: true,
+        current: Some(server_version().to_string()),
+        pending_delete: true,
+        ..Found::default()
+    };
+    let (text, r) = flow(tmp.path(), &installed, "1\r\n\r\n", |_| {
+        ran += 1;
+        Ok(None)
+    });
+    assert_eq!(r, Err(stop.to_string()), "{text}");
+    assert!(!text.contains("클라우드플레어"), "{text}");
+    let (text, r) = flow(tmp.path(), &installed, "\r\n", |_| {
+        ran += 1;
+        Ok(None)
+    });
+    assert_eq!(r, Ok(()), "{text}");
+    assert_eq!(ran, 0, "아무 단계도 하지 않아요");
 }
 
 /// "액세스가 거부되었습니다." 의 CP949 바이트(한국어 윈도우의 도구가 표준 오류에 쓰는 꼴). UTF-8로는 틀린 바이트예요.

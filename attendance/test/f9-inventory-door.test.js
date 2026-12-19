@@ -808,6 +808,29 @@ test('login: 빈 비밀번호·숫자 비밀번호·빈 이름·61자 이름은 
   assert.equal(login(g, '김'.repeat(60), '0123').code, 'no_such_name', '60자까지는 이름으로 찾아요');
 });
 
+// 점검 DOOR-5: 자바스크립트는 U+FEFF도 빈칸으로 보고(trim · \s), 이름 길이를 UTF-16 단위로 세요. 재고 서버는 이런 값을
+// 입구에 보내기 전에 400으로 막아요(inventory/server/src/limits.rs의 gateway_blank · gateway_name_len이 이 규칙이에요).
+test('login · admin: U+FEFF만 든 값과 UTF-16 60단위를 넘는 이름은 bad_request(안 세요)', () => {
+  const g = world();
+  const BAD = { ok: false, code: 'bad_request', msg: '요청 모양이 틀려요.', now: T0 };
+  const face = String.fromCodePoint(0x1f600);
+  for (const extra of [{ name: '김시험', pin: '\ufeff' }, { name: '김시험', pin: ' \ufeff\u3000' }, { name: '\ufeff', pin: '0123' },
+    { name: ' \ufeff\u3000', pin: '0123' }, { name: face.repeat(31), pin: '0123' }, { name: face.repeat(40), pin: '0123' }]) {
+    assert.deepEqual(post(g, 'login', extra), BAD, JSON.stringify(extra));
+  }
+  assert.deepEqual(counted(g), []);
+  assert.equal(login(g, face.repeat(30), '0123').code, 'no_such_name', '빈칸을 뺀 UTF-16 60단위까지는 이름으로 찾아요');
+  assert.equal(login(g, '\ufeff김 시\ufeff험', '0123').ok, true, 'U+FEFF도 빈칸처럼 빼고 찾아요');
+  for (const pin of ['\ufeff', ' \ufeff\u3000']) {
+    assert.deepEqual(post(g, 'admin', { pin }), BAD, JSON.stringify(pin));
+    assert.deepEqual(post(g, 'claim', { admin_pin: pin }), BAD, JSON.stringify(pin));
+  }
+  assert.deepEqual([...g.props.keys()].filter((k) => k === ADM_F || k.startsWith('inv:d:')), [], 'bad_request는 안 세요');
+  assert.equal(post(g, 'admin', { pin: '\ufeff' + ADMIN + ' ' }).ok, true, '앞뒤의 U+FEFF도 빼고 견줘요');
+  // U+0085는 러스트에서만 빈칸이에요. 자바스크립트는 글자로 봐서 틀린 비밀번호로 세요.
+  assert.equal(login(g, '김시험', '\u0085').code, 'bad_pin');
+});
+
 test('login: 틀리면 bad_pin, 31번째 틀림 뒤부터 name_locked', () => {
   const g = world();
   assert.deepEqual(login(g, '김시험', '9999'), { ok: false, code: 'bad_pin', msg: '비밀번호가 틀렸어요.', now: T0 });

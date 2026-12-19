@@ -123,7 +123,34 @@ fn weak_admin_pin_is_403_and_not_counted() {
         let r = admin_login(&client(&ts), pin);
         assert_eq!(r.status, 403, "{pin}");
         assert_eq!(r.code(), "weak_admin_pin", "{pin}");
+        // 점검 DOOR-6: 관리자PIN은 출퇴근 앱이 아니라 출퇴근 시트의 [설정] 탭에서 바꿔요.
+        let message = r.json()["error"]["message"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string();
+        assert!(message.contains("[설정] 탭"), "{message}");
+        assert!(message.contains("6자리 이상"), "{message}");
+        assert!(!message.contains("출퇴근 앱"), "{message}");
     }
+    assert_eq!(failure_rows(&ts), 0);
+    assert_eq!(ts.door.admin_fail_count(), 0);
+}
+
+#[test]
+fn admin_pin_blank_for_the_gateway_is_400() {
+    // 점검 DOOR-5: 출퇴근 입구(자바스크립트)는 U+FEFF도 빈칸으로 봐요. 그런 비밀번호를 보내면 입구가 `bad_request`로
+    // 답해 연결 상태가 '안 닿음'으로 바뀌니, 입구에 묻지 않고 400이에요.
+    let ts = TestServer::start();
+    let asked = ts.door.count("admin");
+    let state = ts.state.door.status().state;
+    for pin in ["\u{feff}", " \u{feff}\u{3000}\u{feff} ", "   "] {
+        let r = admin_login(&client(&ts), pin);
+        assert_eq!(r.status, 400, "{pin:?}");
+        assert_eq!(r.code(), "bad_request", "{pin:?}");
+        assert_eq!(r.json()["error"]["field"], "pin", "{pin:?}");
+    }
+    assert_eq!(ts.door.count("admin"), asked);
+    assert_eq!(ts.state.door.status().state, state);
     assert_eq!(failure_rows(&ts), 0);
     assert_eq!(ts.door.admin_fail_count(), 0);
 }

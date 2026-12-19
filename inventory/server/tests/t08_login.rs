@@ -1413,6 +1413,44 @@ fn login_bad_shapes_are_400_with_field() {
 }
 
 #[test]
+fn login_blank_for_the_gateway_is_400() {
+    // 점검 DOOR-5: 출퇴근 입구(자바스크립트)는 U+FEFF도 빈칸으로 보고, 이름 길이를 빈칸을 뺀 UTF-16 단위로 세요. 그런
+    // 값을 입구에 보내면 `bad_request`로 답해 연결 상태까지 틀려지니, 입구에 묻지 않고 여기서 400이에요.
+    let ts = TestServer::start();
+    let state = ts.state.door.status().state;
+    let base = json!({"name": "김시험", "pin": "0420", "install_id": INSTALL_A,
+                      "device_model": null, "batch_id": null});
+    let face = "\u{1f600}";
+    let cases = [
+        ("pin", json!("\u{feff}")),
+        ("pin", json!(" \u{feff}\u{3000}\u{feff} ")),
+        ("name", json!("\u{feff}")),
+        ("name", json!("\u{feff} \u{3000}\u{feff}")),
+        ("name", json!(face.repeat(40))),
+        ("name", json!(face.repeat(31))),
+    ];
+    for (field, value) in cases {
+        let mut body = base.clone();
+        body[field] = value.clone();
+        let r = ts.http().post("/api/v1/login", &body);
+        assert_api_error(&r, 400, "bad_request");
+        assert_eq!(r.json()["error"]["field"], field, "{value}");
+    }
+    assert_eq!(ts.door.count("login"), 0);
+    assert_eq!(ts.state.door.status().state, state);
+    let failures: i64 = ts
+        .read(|c| c.query_row("SELECT COUNT(*) FROM login_failures", [], |r| r.get(0)))
+        .expect("틀림 수");
+    assert_eq!(failures, 0, "모양이 틀린 것은 세지 않아요");
+    // 입구가 받는 가장 긴 이름(빈칸을 빼고 UTF-16 60단위)은 전처럼 입구에 물어요.
+    let mut body = base.clone();
+    body["name"] = json!(format!(" {} ", face.repeat(30)));
+    let r = ts.http().post("/api/v1/login", &body);
+    assert_ne!(r.status, 400, "{}", r.code());
+    assert_eq!(ts.door.count("login"), 1);
+}
+
+#[test]
 fn version_is_checked_before_key() {
     let ts = TestServer::start();
     let r = ts.http().with_version(None).get("/api/v1/me");

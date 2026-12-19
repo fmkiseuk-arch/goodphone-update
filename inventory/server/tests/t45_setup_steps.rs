@@ -5,7 +5,7 @@ use goodphone_server::config::Timing;
 use goodphone_server::door::fake::{FakeDoor, FakeMode};
 use goodphone_server::ops;
 use goodphone_server::pc::ops::STATUS_KEYS;
-use goodphone_server::setup::gate::SETUP_COOKIE;
+use goodphone_server::setup::gate::{write_one_time_key, SETUP_COOKIE};
 use goodphone_server::testkit::{seed, Http, Opts, Resp, TestServer, T0};
 use goodphone_server::{jobs, server_version};
 use serde_json::{json, Value};
@@ -255,6 +255,14 @@ fn claim_button_rules() {
     // 틀린 비밀번호는 입구 답 그대로.
     ts.door.set_mode(FakeMode::NotActive);
     ts.hello_now();
+    // 점검 DOOR-5: 출퇴근 입구가 빈칸으로 보는 비밀번호(빈칸만 · U+FEFF만)는 입구에 묻지 않고 400이에요.
+    let asked = ts.door.count("claim");
+    for pin in ["   ", "\u{feff}", " \u{feff}\u{3000}"] {
+        let r = admin.post("/setup/api/claim", &json!({ "admin_pin": pin }));
+        assert_eq!(r.status, 400, "{pin:?}");
+        assert_eq!(error_field(&r), json!("admin_pin"), "{pin:?}");
+    }
+    assert_eq!(ts.door.count("claim"), asked);
     let r = admin.post("/setup/api/claim", &json!({ "admin_pin": "123987" }));
     assert_eq!(r.status, 401);
     assert_eq!(r.code(), "bad_credentials");
@@ -314,6 +322,106 @@ fn finish_refused_until_ready() {
     assert!(ops::setup_done_at(&ts.state.cfg).is_none());
 }
 
+/// 설치 화면 ①②③과 [설치 마치기]까지 하고 첫 백업을 기다려요 → 끝낸 브라우저의 세션 손님.
+fn finished(ts: &TestServer) -> Http {
+    let setup = ts.setup();
+    ts.door.set_mode(FakeMode::NotActive);
+    assert_eq!(connect(&setup).json()["result"], json!("not_active"));
+    let r = setup.post("/setup/api/claim", &json!({ "admin_pin": ADMIN_PIN }));
+    assert_eq!(r.status, 200);
+    let r = setup.post("/setup/api/public-url", &json!({ "url": PUBLIC }));
+    assert_eq!(r.status, 200);
+    let r = setup.post("/setup/api/finish", &json!({}));
+    assert_eq!(r.status, 200);
+    wait_until("첫 백업", Duration::from_secs(10), || {
+        ts.door
+            .drive_status()
+            .is_some_and(|s| s["reason"] == json!("start"))
+    });
+    let cookie = r.cookie(SETUP_COOKIE).expect("끝내기 세션");
+    ts.setup().with_cookie(&format!("{SETUP_COOKIE}={cookie}"))
+}
+
+/// 점검 DOOR-1: 설치를 마친 서버에서도 ①의 [연결 확인]으로 새 한 줄을 넣을 수 있어요(세션이 있어야 해요).
+#[test]
+fn connect_again_after_finish() {
+    let ts = new_server(None);
+    let admin = finished(&ts);
+    // 출퇴근에서 [새 키 만들기]를 눌렀어요: 입구가 `bad_key`로 답해요.
+    ts.door.set_mode(FakeMode::BadKey);
+    ts.hello_now();
+    let v = admin.get("/setup/api/state").json();
+    assert_eq!(v["setup_done"], json!(true));
+    assert_eq!(v["door"]["state"], json!("bad_key"));
+    // 세션 없이는 안 돼요.
+    ts.door.set_mode(FakeMode::Normal);
+    let r = connect(&ts.setup());
+    assert_eq!(r.status, 401);
+    assert_eq!(r.code(), "unauthorized");
+    // 새 한 줄 → 다시 닿아요. 재고 서버 자리도 그대로예요.
+    let r = connect(&admin);
+    assert_eq!(r.status, 200);
+    assert_eq!(r.json(), json!({ "result": "ok" }));
+    let v = admin.get("/setup/api/state").json();
+    assert_eq!(v["door"]["state"], json!("ok"));
+    assert_eq!(v["mode"], json!("normal"));
+    assert_eq!(v["setup_done"], json!(true));
+}
+
+/// 점검 OPS-5: 연결 키가 바뀌면 관리자 비밀번호 로그인(입구를 불러요)은 안 돼요. `설치.cmd` 메뉴 2의 한 번
+/// 열쇠로 들어와 ①에 새 한 줄을 넣으면 그 뒤의 입구 부름은 새 키로 가요.
+#[test]
+fn connect_after_setup() {
+    let ts = new_server(None);
+    finished(&ts);
+    let epoch = ts.state.settings.epoch();
+    // 가짜 입구의 키는 못 바꿔서, 서버가 가진 키를 옛 값(지어낸 43자)으로 돌려 "출퇴근 키만 새로 바뀐" 사이를 만들어요.
+    let old_key = "oldDoorKey-9876543210_abcdefghijklmnopqrstu";
+    assert_eq!(old_key.len(), KEY.len());
+    ts.write(|tx| {
+        tx.execute(
+            "UPDATE settings SET value = ?1 WHERE key = 'door_key'",
+            [json!(old_key).to_string()],
+        )
+    })
+    .expect("옛 키");
+    ts.run(ts.state.settings.reload(&ts.state.db))
+        .expect("다시 읽기");
+    assert_eq!(ts.state.settings.door_key().as_deref(), Some(old_key));
+    ts.door.set_mode(FakeMode::Normal);
+    ts.hello_now();
+    let r = ts
+        .setup()
+        .post("/setup/api/login", &json!({ "admin_pin": ADMIN_PIN }));
+    assert_eq!(r.status, 503, "키가 다르면 로그인도 입구에서 막혀요");
+    assert_eq!(r.code(), "attendance_down");
+    // 설치.cmd 메뉴 2: 한 번 열쇠로 들어와요.
+    let one = write_one_time_key(&ts.state.cfg, ts.state.clock.now_ms()).expect("한 번 열쇠");
+    let r = ts.setup().get(&format!("/?k={one}"));
+    assert_eq!(r.status, 303);
+    let cookie = r.cookie(SETUP_COOKIE).expect("세션 쿠키");
+    let inside = ts.setup().with_cookie(&format!("{SETUP_COOKIE}={cookie}"));
+    let v = inside.get("/setup/api/state").json();
+    assert_eq!(v["setup_done"], json!(true));
+    assert_eq!(v["need_login"], json!(false));
+    assert_eq!(v["door"]["state"], json!("bad_key"));
+    // ①에 새 한 줄 → [연결 확인].
+    let r = connect(&inside);
+    assert_eq!(r.status, 200);
+    assert_eq!(r.json(), json!({ "result": "ok" }));
+    assert_eq!(ts.state.settings.door_key().as_deref(), Some(KEY));
+    assert_eq!(ts.state.settings.epoch(), epoch, "판 번호는 그대로");
+    // 그 뒤의 입구 부름은 새 키로 가요: `hello`도 관리자 로그인도 돼요.
+    ts.hello_now();
+    let v = inside.get("/setup/api/state").json();
+    assert_eq!(v["door"]["state"], json!("ok"));
+    assert_eq!(v["mode"], json!("normal"));
+    admin_session(&ts);
+    let lines = ts.log.lines().join("\n");
+    assert!(!lines.contains(KEY), "로그에 공유 키");
+    assert!(!lines.contains(old_key), "로그에 옛 키");
+}
+
 #[test]
 fn restore_flow() {
     // 옛 서버: 설치 화면으로 연결 → claim → 공개 주소 → 묶음 → 끝내기(첫 백업).
@@ -344,6 +452,9 @@ fn restore_flow() {
     let setup2 = ts2.setup();
     ts2.door.set_mode(FakeMode::NotActive);
     assert_eq!(connect(&setup2).json()["result"], json!("not_active"));
+    // 검토 OPS-3: 되살린 적이 없는 서버의 '되살린 때'는 null이에요(칸은 있어요).
+    let v = setup2.get("/setup/api/state").json();
+    assert!(v.get("restored_at").is_some_and(Value::is_null), "{v}");
     let r = setup2.post(
         "/setup/api/restore/list",
         &json!({ "admin_pin": ADMIN_PIN }),
@@ -401,6 +512,16 @@ fn restore_flow() {
     assert_eq!(ts2.state.settings.door_key().as_deref(), Some(KEY));
     let v = ts2.setup().get("/setup/api/state").json();
     assert_eq!(v["setup_done"], json!(false), "설치 끝은 이 PC의 파일");
+    // 점검 OPS-3: 다시 켜진 서버는 세션 없이도 답하고, ②의 단추는 [이 PC를 재고 서버로]로 바뀌어요.
+    assert_eq!(v["claim_button"], json!("this_pc"));
+    assert_eq!(v["restore"]["state"], json!("idle"));
+    assert_eq!(v["restore"]["photos_skipped"], json!(0));
+    assert_eq!(v["restore_failed"], json!(false));
+    // 검토 OPS-3: 정말 되살아났으면 '되살린 때'가 생겨요. 설치 화면은 이 값이 달라졌을 때만 '되살렸어요'라고 해요.
+    assert!(v["restored_at"].is_i64(), "{v}");
+    let p = ts2.setup().get("/setup/api/restore/progress");
+    assert_eq!(p.status, 200);
+    assert_eq!(p.json()["state"], json!("idle"));
 }
 
 #[test]

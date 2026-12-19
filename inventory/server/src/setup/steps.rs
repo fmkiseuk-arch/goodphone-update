@@ -13,7 +13,7 @@ use crate::error::{ApiError, Code};
 use crate::http::scope::{drain, ApiJson, ApiResult, Out};
 use crate::ids;
 use crate::jobs::{self, public_url_ok};
-use crate::limits::DRAIN_MAX;
+use crate::limits::{gateway_blank, DRAIN_MAX};
 use crate::ops::status::send as send_status;
 use crate::ops::{busy, mark_setup_done, setup_done_at, PART_MAX};
 use crate::pc::ops::{status_body, status_json};
@@ -88,11 +88,12 @@ fn key_ok(key: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
 }
 
-/// 본문의 `admin_pin`(1~64자 글). 아니면 400 `field: "admin_pin"`.
+/// 본문의 `admin_pin`(1~64자 글, 빈칸만이 아님: 빈칸뿐이면 입구가 `bad_request`로 답해요). 아니면 400
+/// `field: "admin_pin"`.
 fn admin_pin(v: &Value) -> Result<String, ApiError> {
     v.get("admin_pin")
         .and_then(Value::as_str)
-        .filter(|p| !p.is_empty() && p.len() <= PIN_MAX)
+        .filter(|p| !gateway_blank(p) && p.len() <= PIN_MAX)
         .map(str::to_string)
         .ok_or_else(|| ApiError::of(Code::BadRequest).field("admin_pin"))
 }
@@ -142,7 +143,8 @@ async fn last_full(st: &St) -> Result<Value, ApiError> {
 }
 
 /// `GET /setup/api/state`(`SetupOpen`): 세션이 있어야 하는데 없으면 `{setup_done, need_login:true,
-/// server_version}`만. 아니면 연결·모드·단추·공개 주소·되살리기 진행·마지막 full까지.
+/// server_version}`만. 아니면 연결·모드·단추·공개 주소·되살리기 진행·마지막 full·되살리기 실패(`restore_failed`)·
+/// 되살린 때(`restored_at`)까지.
 pub async fn state(_g: SetupOpen, State(app): State<SetupApp>, headers: HeaderMap) -> ApiResult {
     let st = &app.st;
     let setup_done = setup_done_at(&st.cfg).is_some();
@@ -167,6 +169,7 @@ pub async fn state(_g: SetupOpen, State(app): State<SetupApp>, headers: HeaderMa
             .map_err(|_| ApiError::of(Code::Internal))?
     };
     let last_full = last_full(st).await?;
+    let restored_at = st.db.read(|c| Ok(restore::restored_at(c)?)).await?;
     Ok(Out(json!({
         "setup_done": setup_done,
         "need_login": false,
@@ -184,6 +187,11 @@ pub async fn state(_g: SetupOpen, State(app): State<SetupApp>, headers: HeaderMa
         "restore": restore,
         "last_full": last_full,
         "moving_since": st.mode.moving_since(),
+        // 바꿔 넣은 DB가 열리지 않아 옛 DB로 켰어요(설치 화면이 '되살렸어요' 대신 그렇게 말해요).
+        "restore_failed": st.core.errors().iter().any(|r| r.code == "restore_failed"),
+        // 이 자료가 백업에서 되살아난 때(없으면 null). 설치 화면은 되살리기 전·뒤의 이 값이 달라졌을 때만
+        // '되살렸어요'라고 해요(받는 도중에 서버가 그냥 다시 켜진 것을 성공으로 보지 않게. 검토 OPS-3).
+        "restored_at": restored_at,
     })))
 }
 

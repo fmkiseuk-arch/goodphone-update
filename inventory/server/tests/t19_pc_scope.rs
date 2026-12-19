@@ -281,6 +281,63 @@ fn clock_off_notice() {
 }
 
 #[test]
+fn door_down_notice_says_why() {
+    // 점검 DOOR-2: 출퇴근 연결이 안 될 때 맨 위 줄이 까닭(연결 상태)과 누가 할 일인지를 말해요. 코드는 그대로
+    // `door_down` 하나예요.
+    use goodphone_server::door::fake::FakeMode;
+    use goodphone_server::door::DoorState;
+    let ts = TestServer::start();
+    let office = ts.pc_office("박시험");
+    let door_notice = |office: &goodphone_server::testkit::Http| -> Vec<String> {
+        let v = office.get("/pc/api/session").json();
+        v["notices"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|n| n["code"] == "door_down")
+            .map(|n| n["message"].as_str().unwrap().to_string())
+            .collect()
+    };
+    assert!(door_notice(&office).is_empty());
+    let mut seen = Vec::new();
+    for (mode, words) in [
+        (FakeMode::BadKey, vec!["키", "설치 화면 ①"]),
+        (
+            FakeMode::NonJson(DoorState::OldDeploy),
+            vec!["예전 버전", "다시 배포"],
+        ),
+        (
+            FakeMode::NonJson(DoorState::AccessSetting),
+            vec!["접근 설정"],
+        ),
+        (FakeMode::NonJson(DoorState::Quota), vec!["사용량"]),
+    ] {
+        ts.door.set_mode(mode.clone());
+        ts.hello_now();
+        let found = door_notice(&office);
+        assert_eq!(found.len(), 1, "{mode:?}");
+        for word in words {
+            assert!(found[0].contains(word), "{mode:?}: {}", found[0]);
+        }
+        assert!(found[0].contains("사장님"), "{mode:?}: {}", found[0]);
+        seen.push(found[0].clone());
+    }
+    ts.door.set_mode(FakeMode::NoAnswer);
+    ts.hello_now();
+    assert_eq!(
+        door_notice(&office),
+        ["출퇴근 연결이 안 돼요. 인터넷을 확인해 주세요"]
+    );
+    seen.extend(door_notice(&office));
+    seen.sort();
+    seen.dedup();
+    assert_eq!(seen.len(), 5, "까닭마다 글이 달라요: {seen:?}");
+    ts.door.set_mode(FakeMode::Normal);
+    ts.hello_now();
+    assert!(door_notice(&office).is_empty());
+}
+
+#[test]
 fn office_role_is_checked_every_request() {
     let ts = TestServer::start();
     let office = ts.pc_office("박시험");

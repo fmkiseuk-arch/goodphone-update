@@ -194,6 +194,13 @@ fn e2e_door_round_trip() {
         &json!({ "admin_pin": ADMIN_PIN }),
     );
     assert_eq!(r.status, 200, "restore/list");
+    // 검토 OPS-3: 되살린 적이 없는 서버의 '되살린 때'는 null이에요.
+    let before = admin.get("/setup/api/state").json();
+    assert_eq!(before["need_login"], json!(false), "{before}");
+    assert!(
+        before.get("restored_at").is_some_and(Value::is_null),
+        "{before}"
+    );
     let r = admin.post(
         "/setup/api/restore/start",
         &json!({ "admin_pin": ADMIN_PIN }),
@@ -208,6 +215,23 @@ fn e2e_door_round_trip() {
     let mut child = spawn_run(&d, api, setup_port, &door);
     wait_hello(&mut child, api, Duration::from_secs(20));
     assert!(!pending.exists(), "되살리기를 넣지 않았어요");
+    // 검토 OPS-3: 다시 켜진 서버에 다시 로그인하면 상태의 '되살린 때'가 생겨 있어요. 설치 화면은 이 값이 달라진
+    // 것을 보고서야 '되살렸어요'라고 해요(서버가 다시 켜진 것만으로는 말하지 않아요).
+    wait_until("설치 화면", Duration::from_secs(10), || {
+        status_of(setup_port, "/setup/api/state") == Some(200)
+    });
+    let locked = setup.get("/setup/api/state").json();
+    assert_eq!(locked["need_login"], json!(true), "{locked}");
+    assert!(locked.get("restored_at").is_none(), "{locked}");
+    let r = setup.post("/setup/api/login", &json!({ "admin_pin": ADMIN_PIN }));
+    assert_eq!(r.status, 200, "다시 로그인");
+    let cookie = r.cookie(SETUP_COOKIE).expect("세션 쿠키");
+    let after = setup
+        .with_cookie(&format!("{SETUP_COOKIE}={cookie}"))
+        .get("/setup/api/state")
+        .json();
+    assert!(after["restored_at"].is_i64(), "{after}");
+    assert_eq!(after["restore_failed"], json!(false), "{after}");
     drop(child.stdin.take());
     let status = wait_exit(&mut child, Duration::from_secs(15));
     assert_eq!(status.code(), Some(0));

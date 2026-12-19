@@ -36,6 +36,9 @@ pub const RESTORE_DB_MAX: u64 = 2_147_483_648;
 pub const FOLDER_DEPTH: usize = 4;
 /// 맞춘 뒤 서버를 멈추기까지(화면이 `staged`를 볼 틈).
 const EXIT_AFTER: Duration = Duration::from_secs(2);
+/// 되살린 기록(`local_kv`): `{"backup_at", "at"}`. 폴더에서 되살렸으면 `at`이 PC 시계라는 표시가 더 있어요.
+const RESTORED_KEY: &str = "ops_restored";
+const RESTORED_PC_CLOCK: &str = "pc_clock";
 /// 서버 DB 파일과 그 곁 파일.
 const DB_FILES: [&str; 3] = [
     "goodphone.sqlite",
@@ -44,12 +47,14 @@ const DB_FILES: [&str; 3] = [
 ];
 
 /// 되살리기의 진행(`idle`·`running`·`staged`·`failed`). `done`/`total`은 받은 조각 수/모든 백업의 조각 수예요.
+/// `photos_skipped`는 끝내 못 받아 건너뛴 사진 묶음 수예요(되살리기는 계속해요).
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Progress {
     pub state: &'static str,
     pub done: u32,
     pub total: u32,
     pub error: Option<String>,
+    pub photos_skipped: u32,
 }
 
 impl Progress {
@@ -59,6 +64,7 @@ impl Progress {
             done: 0,
             total: 0,
             error: None,
+            photos_skipped: 0,
         }
     }
 }
@@ -216,7 +222,7 @@ impl Joiner {
 
     /// 조각 하나: 크기·SHA가 목록 파일과 다르면 `bad_hash`.
     fn part(&mut self, p: &backup::PartInfo, bytes: &[u8]) -> Result<(), RestoreErr> {
-        if bytes.len() as u64 != p.size || ids::sha256_hex(bytes) != p.sha256 {
+        if !part_matches(p, bytes) {
             return Err(RestoreErr::code("bad_hash"));
         }
         self.file.write_all(bytes)?;
@@ -236,6 +242,51 @@ impl Joiner {
     }
 }
 
+/// 조각의 크기·SHA-256이 목록 파일과 같은지.
+fn part_matches(p: &backup::PartInfo, bytes: &[u8]) -> bool {
+    bytes.len() as u64 == p.size && ids::sha256_hex(bytes) == p.sha256
+}
+
+/// 입구에서 받기 한 번(목록 파일이나 조각 하나)을 해 보는 횟수(점검 OPS-9). 사이에는
+/// `timing.restore_retry_gap`만큼 쉬어요.
+const FETCH_TRIES: u32 = 3;
+
+/// 다시 받아 볼 만한 실패인지: 답이 없거나 구글 오류 쪽이 온 것(입구 부르기가 스스로 다시 보내지 않는 것 포함),
+/// 입구 안의 잠깐 실패(`internal`), 받은 조각이 깨진 것. 비밀번호·백업 이름 거절처럼 다시 해도 같은 것은 아니에요
+/// (관리자 비밀번호 틀림을 되풀이해 잠그지 않게요).
+fn worth_retry(e: &RestoreErr) -> bool {
+    matches!(
+        e.as_str(),
+        "bad_hash"
+            | "door:unreachable"
+            | "door:old_deploy"
+            | "door:access_setting"
+            | "door:quota"
+            | "door:internal"
+    )
+}
+
+/// 한 번의 되살리기에서 건너뛰어도 되는 사진 묶음 수. 이보다 많이 못 받으면 되살리기가 실패해요.
+const PHOTO_SKIP_MAX: usize = 2;
+
+/// `once`를 `FETCH_TRIES`번까지 해 봐요. 다시 받아 볼 만한 실패일 때만 쉬었다가 다시 해요.
+async fn with_retry<T, F, Fut>(st: &St, mut once: F) -> Result<T, RestoreErr>
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = Result<T, RestoreErr>>,
+{
+    let mut tries = 1;
+    loop {
+        match once().await {
+            Err(e) if tries < FETCH_TRIES && worth_retry(&e) => {
+                tries += 1;
+                tokio::time::sleep(st.cfg.timing.restore_retry_gap).await;
+            }
+            other => return other,
+        }
+    }
+}
+
 /// 조각 파일 이름 `part-00001`(백업 쪽과 같은 꼴).
 fn part_name(seq: u32) -> String {
     format!("part-{seq:05}")
@@ -252,7 +303,7 @@ fn progress(st: &St, f: impl FnOnce(&mut Progress)) {
 
 /// 입구에서 백업 하나를 받아 `dest`에 이어 써요(메모리에 모으지 않아요): `backup_get`(목록 파일) → 조각마다
 /// `backup_get`(`seq`) → 조각의 크기·SHA → 이은 전체의 크기·SHA. 틀리면 `bad_hash`이고 `dest`를 지워요. 진행의
-/// `total`에 조각 수를 더하고 조각마다 `done`을 올려요.
+/// `total`에 조각 수를 더하고 조각마다 `done`을 올려요. 받기 한 번이 잠깐 안 되면 `FETCH_TRIES`번까지 다시 받아요.
 pub async fn fetch_one(
     st: &St,
     admin_pin: &str,
@@ -278,7 +329,10 @@ async fn fetch_into(
             .await
             .map_err(|e| RestoreErr::from(backup::door_err(e)))
     };
-    let reply = get(json!({"admin_pin": admin_pin, "backup_id": backup_id})).await?;
+    let reply = with_retry(st, || {
+        get(json!({"admin_pin": admin_pin, "backup_id": backup_id}))
+    })
+    .await?;
     let m: Manifest = serde_json::from_value(reply["manifest"].clone())
         .map_err(|_| RestoreErr::code("bad_manifest"))?;
     if m.backup_id != backup_id {
@@ -287,12 +341,17 @@ async fn fetch_into(
     progress(st, |p| p.total += m.parts.len() as u32);
     let mut out = Joiner::create(dest)?;
     for p in &m.parts {
-        let reply =
-            get(json!({"admin_pin": admin_pin, "backup_id": backup_id, "seq": p.seq})).await?;
-        let bytes = reply["data"]
-            .as_str()
-            .and_then(|d| BASE64.decode(d).ok())
-            .ok_or_else(|| RestoreErr::code("bad_hash"))?;
+        // 조각이 깨져서 온 것도 다시 받아요(파일에는 맞는 조각만 써요).
+        let bytes = with_retry(st, || async move {
+            let reply =
+                get(json!({"admin_pin": admin_pin, "backup_id": backup_id, "seq": p.seq})).await?;
+            reply["data"]
+                .as_str()
+                .and_then(|d| BASE64.decode(d).ok())
+                .filter(|bytes| part_matches(p, bytes))
+                .ok_or_else(|| RestoreErr::code("bad_hash"))
+        })
+        .await?;
         out.part(p, &bytes)?;
         progress(st, |pr| pr.done += 1);
     }
@@ -406,11 +465,37 @@ async fn from_door(st: &St, admin_pin: &str, pick: &Pick) -> Result<Staged, Rest
         }
         None => None,
     };
+    // 사진 묶음은 끝내 못 받아도(`fetch_one`이 다시 받아 본 뒤) 되살리기를 그만두지 않아요: 그 묶음만 건너뛰고
+    // 이름을 로그에, 수를 진행에 남겨요. 폰에 남아 있는 사진은 켠 뒤 `photos::reconcile`이 다시 받아요(점검 OPS-9).
     let mut photo_files = Vec::new();
-    for id in &pick.photos {
+    // `tried`: 앞에서 해 본 묶음 수(받은 것 + 건너뛴 것).
+    for (tried, id) in pick.photos.iter().enumerate() {
         let path = bin(id);
-        fetch_one(st, admin_pin, id, &path).await?;
-        photo_files.push(path);
+        let (done, total) = {
+            let p = st
+                .core
+                .restore
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            (p.done, p.total)
+        };
+        match fetch_one(st, admin_pin, id, &path).await {
+            Ok(_) => photo_files.push(path),
+            // 이미 `PHOTO_SKIP_MAX`개를 건너뛰었으면 연결이 아예 끊긴 것으로 보고 그만둬요(다시 누르면 다 받아요).
+            Err(e) if tried - photo_files.len() >= PHOTO_SKIP_MAX => return Err(e),
+            Err(e) => {
+                st.log.line(
+                    "restore_photo_skipped",
+                    &[("id", id.clone()), ("code", e.as_str().to_string())],
+                );
+                // 받다 만 조각 수는 진행에서 빼요.
+                progress(st, |p| {
+                    p.done = done;
+                    p.total = total;
+                    p.photos_skipped += 1;
+                });
+            }
+        }
     }
     let cfg = st.cfg.clone();
     let now = st.clock.now_ms();
@@ -604,12 +689,13 @@ fn stage_inner(
             settings::set_json(&tx, "door_url", &json!(url))?;
             settings::set_json(&tx, "door_key", &json!(key))?;
         }
-        ops::kv_set(
-            &tx,
-            "ops_restored",
-            &json!({"backup_at": last.1, "at": now_ms}),
-            now_ms,
-        )?;
+        // 폴더에서 되살릴 때(`설치.cmd` 메뉴 3)는 출퇴근에 닿기 전이라 `now_ms`가 고치지 않은 PC 시계예요. 그렇다고
+        // 표시해 두면, 켠 뒤 `fix_restored_stamp`가 고친 시계로 한 번 고쳐 적어요(점검 OPS-12).
+        let mut restored = json!({"backup_at": last.1, "at": now_ms});
+        if source == "folder" {
+            restored[RESTORED_PC_CLOCK] = json!(true);
+        }
+        ops::kv_set(&tx, RESTORED_KEY, &restored, now_ms)?;
         if let Some(cursor) = cursor {
             ops::kv_set(&tx, "ops_photos_cursor", &json!(cursor), now_ms)?;
         }
@@ -628,6 +714,57 @@ fn stage_inner(
         backup_at: last.1,
         photos: put,
     })
+}
+
+/// 폴더에서 되살린 뒤 한 번(점검 OPS-12): '되살린 때'가 PC 시계로 적혀 있고(`pc_clock` 표시) 출퇴근에서 시각을 받아
+/// 서버 시계를 고칠 수 있게 됐으면, 고친 지금으로 고쳐 적고 표시를 지워요. PC 시계가 며칠 틀려도 맨 위의 '백업에서
+/// 되살렸어요' 줄이 이때부터 72시간 보여요. 표시가 없는 기록(입구로 되살린 것 · 예전 판이 적은 것)과 `backup_at`은
+/// 그대로 둬요. 출퇴근에 아직 닿지 못했으면 다음 `hello` 때 다시 봐요.
+pub async fn fix_restored_stamp(st: &St) {
+    if st.clock.pc_minus_google_ms().is_none() {
+        return;
+    }
+    let marked = st
+        .db
+        .read(|c| Ok(ops::kv_get(c, RESTORED_KEY)?))
+        .await
+        .ok()
+        .flatten()
+        .is_some_and(|r| r[RESTORED_PC_CLOCK] == json!(true));
+    if !marked {
+        return;
+    }
+    let now = st.clock.now_ms();
+    let fixed = st
+        .db
+        .write(move |tx| {
+            // 그 사이에 바뀌었을 수 있으니 쓰는 차례에서 다시 읽어요.
+            let Some(r) = ops::kv_get(tx, RESTORED_KEY)? else {
+                return Ok(false);
+            };
+            let (true, Some(backup_at)) =
+                (r[RESTORED_PC_CLOCK] == json!(true), r["backup_at"].as_i64())
+            else {
+                return Ok(false);
+            };
+            ops::kv_set(
+                tx,
+                RESTORED_KEY,
+                &json!({"backup_at": backup_at, "at": now}),
+                now,
+            )?;
+            Ok(true)
+        })
+        .await;
+    if matches!(fixed, Ok(true)) {
+        st.log.line("restored_stamp", &[("at", now.to_string())]);
+    }
+}
+
+/// 이 DB에 적힌 '되살린 때'(`ops_restored.at`). 되살린 적이 없으면 `None`. 설치 화면이 되살리기 전·뒤의 이 값을
+/// 견줘서, 달라졌을 때만 '되살렸어요'라고 해요(검토 OPS-3).
+pub fn restored_at(conn: &Connection) -> rusqlite::Result<Option<i64>> {
+    Ok(ops::kv_get(conn, RESTORED_KEY)?.and_then(|r| r["at"].as_i64()))
 }
 
 /// 되살릴 DB를 서버와 같게 맞춰요: 연결 설정(`configure`) 뒤 표를 지금 판으로 올려요. 더 새 판이면 `schema_newer`,
@@ -810,6 +947,50 @@ fn from_folder(cfg: &ServerConfig, folder: &Path, now_ms: i64) -> Result<Staged,
     )
 }
 
+/// 폴더로 되살릴 때 쓰지 못한 바뀐 줄 폴더(`delta-…`)가 어떤 것이었는지(검토 OPS-4). 전체뿐으로 끝났을 때 `설치.cmd`
+/// 메뉴 3이 하는 말이 이것에 따라 달라요.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DeltaLeft {
+    /// 바뀐 줄 폴더가 하나도 없었어요.
+    Nothing,
+    /// 있었지만 모두 고른 전체보다 앞선 전체의 것이에요(고른 전체 뒤에 백업된 바뀐 줄이 없어요).
+    Older,
+    /// 목록 파일(`manifest.json`)을 읽지 못한 것이 있어요.
+    Unreadable,
+    /// 고른 전체보다 더 새 전체(이 이름)의 것이 있어요. 그 전체 폴더가 빠졌거나 온전하지 않아요.
+    Newer(String),
+}
+
+/// `folder`의 바뀐 줄 폴더 가운데 고른 전체(`full_id`)를 바탕으로 하지 않아 쓰지 못한 것을 봐요. 더 새 전체의 것 →
+/// 못 읽은 것 → 앞선 것 차례로 하나만 말해요. 전체는 이름 차례가 곧 때 차례예요(`from_folder`가 고르는 법과 같아요).
+pub fn deltas_left(folder: &Path, full_id: &str) -> DeltaLeft {
+    let kind_of = |p: &Path| p.file_name().and_then(|n| n.to_str()).and_then(backup_kind);
+    let (mut newer, mut unreadable, mut older) = (None::<String>, false, false);
+    for p in find_backup_folders(folder) {
+        if kind_of(&p) != Some("delta") {
+            continue;
+        }
+        match read_manifest(&p).ok().and_then(|m| m.base_backup_id) {
+            // 고른 전체의 것은 쓴 것이에요.
+            Some(base) if base == full_id => {}
+            Some(base) if backup_kind(&base) != Some("full") => unreadable = true,
+            Some(base) if base.as_str() > full_id => {
+                if newer.as_ref().is_none_or(|n| *n < base) {
+                    newer = Some(base);
+                }
+            }
+            Some(_) => older = true,
+            None => unreadable = true,
+        }
+    }
+    match newer {
+        Some(base) => DeltaLeft::Newer(base),
+        None if unreadable => DeltaLeft::Unreadable,
+        None if older => DeltaLeft::Older,
+        None => DeltaLeft::Nothing,
+    }
+}
+
 /// 지금 DB의 `door_url`·`door_key`(둘 다 글일 때만). DB를 읽기 전용으로 열어요(없으면 `None`).
 pub fn current_door(cfg: &ServerConfig) -> Option<(String, String)> {
     let path = cfg.db_path();
@@ -932,4 +1113,25 @@ pub fn undo_apply(cfg: &ServerConfig, before: &Path, now_ms: i64) -> io::Result<
     move_db_files(&db_dir, &failed)?;
     move_db_files(before, &db_dir)?;
     Ok(failed)
+}
+
+/// 데이터 폴더의 `db/restore-failed-…` 폴더 이름들(이름 차례). `undo_apply`가 만든 것이에요. `설치.cmd` 메뉴 3이
+/// 서비스를 다시 켜기 전·뒤에 불러서, 새로 생겼으면 바꿔 넣은 자료가 열리지 않은 것으로 알아요.
+pub fn failed_dirs(cfg: &ServerConfig) -> Vec<String> {
+    let db_path = cfg.db_path();
+    let db_dir = db_path
+        .parent()
+        .map(Path::to_path_buf)
+        .unwrap_or_else(|| cfg.data_dir.join("db"));
+    let Ok(entries) = fs::read_dir(db_dir) else {
+        return Vec::new();
+    };
+    let mut names: Vec<String> = entries
+        .flatten()
+        .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
+        .filter_map(|e| e.file_name().into_string().ok())
+        .filter(|n| n.starts_with("restore-failed-"))
+        .collect();
+    names.sort();
+    names
 }

@@ -52,7 +52,10 @@ impl JobsHandle {
 /// - 그 밖의 실패(키·배포·접근 설정·할당량, 다른 거절): 입구가 답한 것이라 문을 열어요.
 pub async fn hello_once(st: &St) -> HelloOutcome {
     let public_url = st.settings.public_url().filter(|u| public_url_ok(u));
-    match st.door.hello(public_url.as_deref()).await {
+    let answer = st.door.hello(public_url.as_deref()).await;
+    // 폴더에서 되살린 뒤 처음 출퇴근의 시각을 받았으면 '되살린 때'를 고친 시계로 한 번 고쳐 적어요(점검 OPS-12).
+    crate::restore::fix_restored_stamp(st).await;
+    match answer {
         Ok(_) => {
             // 겹쳐 불린 `hello_once`가 같이 나오지 않게 차례를 받고 다시 봐요(먼저 나온 쪽이 이미 새로 만들었으면
             // 건너뛰어요).

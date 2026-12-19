@@ -2,11 +2,13 @@
 //! Review Focus 5: 서버가 듣는 동안의 되살리기는 `staged/`와 `pending.json`만 써요.
 
 use goodphone_server::backup::{self, delta, full, photos as bundles, Manifest};
-use goodphone_server::config::ServerConfig;
+use goodphone_server::config::{ServerConfig, Timing};
 use goodphone_server::db::schema::SCHEMA_VERSION;
 use goodphone_server::db::settings;
-use goodphone_server::door::CallClass;
+use goodphone_server::door::fake::FakeMode;
+use goodphone_server::door::{CallClass, DoorState};
 use goodphone_server::ids;
+use goodphone_server::jobs;
 use goodphone_server::ops;
 use goodphone_server::photos::path_of;
 use goodphone_server::restore::{self, Pick, RestoreErr};
@@ -21,6 +23,7 @@ use std::time::{Duration, Instant};
 
 const MIN: i64 = 60_000;
 const HOUR: i64 = 3_600_000;
+const DAY: i64 = 24 * HOUR;
 /// 2026-12-05 00:00 한국 시간.
 const KST_1205: i64 = 1_796_396_400_000;
 const ADMIN_PIN: &str = "735190";
@@ -332,6 +335,8 @@ fn restore_from_door_round_trip() {
     let restored = kv(&ts2, "ops_restored").expect("ops_restored");
     assert_eq!(restored["backup_at"], json!(old.delta.created_at));
     assert!(restored["at"].is_i64());
+    // 입구로 되살릴 때는 고친 서버 시계로 적어서 'PC 시계로 적음' 표시가 없어요(점검 OPS-12).
+    assert_eq!(restored.as_object().map(|o| o.len()), Some(2), "{restored}");
     assert!(!pending(&ts2.state.cfg).exists());
     assert!(!ts2.state.cfg.restore_dir().join("staged").exists());
     // 장부와 운영 값은 새로 시작해요.
@@ -422,7 +427,158 @@ fn restore_from_folder_cli() {
         .output()
         .expect("restore 명령");
     assert_eq!(out.status.code(), Some(1));
-    assert!(String::from_utf8_lossy(&out.stderr).contains("no_full"));
+    let stderr = String::from_utf8_lossy(&out.stderr).to_string();
+    assert!(stderr.contains("no_full"), "{stderr}");
+    // 점검 OPS-6: 무엇을 찾는지(db-… 폴더) 말해요.
+    assert!(stderr.contains("db-"), "{stderr}");
+    assert!(stderr.contains("찾지 못했어요"), "{stderr}");
+
+    // 점검 OPS-6: 백업은 찾았는데 조각이 깨졌으면 '찾지 못했어요'라고 하지 않아요.
+    let part = copy.path().join(&old.full.backup_id).join("part-00001");
+    let mut bytes = fs::read(&part).expect("조각");
+    bytes[100] ^= 0x01;
+    fs::write(&part, bytes).expect("쓰기");
+    let d = tempfile::tempdir().expect("임시 폴더");
+    let (code, stdout, stderr) = restore_cli(copy.path(), d.path());
+    assert_eq!(code, Some(1), "{stdout}");
+    assert!(stderr.contains("bad_hash"), "{stderr}");
+    assert!(!stderr.contains("찾지 못했어요"), "{stderr}");
+    assert!(stderr.contains("온전하지 않아요"), "{stderr}");
+    assert!(!stdout.contains("되살릴 준비가 됐어요"), "{stdout}");
+}
+
+/// `restore <폴더> --data-dir <데이터 폴더>`를 돌려 (끝 코드, 표준 출력, 표준 오류).
+fn restore_cli(folder: &Path, data: &Path) -> (Option<i32>, String, String) {
+    let out = Command::new(env!("CARGO_BIN_EXE_goodphone-server"))
+        .arg("restore")
+        .arg(folder)
+        .arg("--data-dir")
+        .arg(data)
+        .stdin(Stdio::null())
+        .output()
+        .expect("restore 명령");
+    (
+        out.status.code(),
+        String::from_utf8_lossy(&out.stdout).to_string(),
+        String::from_utf8_lossy(&out.stderr).to_string(),
+    )
+}
+
+#[test]
+fn single_full_folder_says_no_delta() {
+    // 점검 OPS-4: db-… 폴더 하나만 붙여 넣으면 그날 바뀐 줄(delta-…)이 빠져요. 빠졌다고 말하고, 어느 때까지
+    // 되살리는지 한국 시각으로 알려요.
+    let old = old_server();
+    let copy = copy_local(&old);
+    let d = tempfile::tempdir().expect("임시 폴더");
+    let (code, stdout, stderr) = restore_cli(&copy.path().join(&old.full.backup_id), d.path());
+    assert_eq!(code, Some(0), "{stderr}");
+    assert!(stdout.contains("되살릴 준비가 됐어요"), "{stdout}");
+    assert!(stdout.contains(&old.full.backup_id), "{stdout}");
+    assert!(stdout.contains("전체 백업까지만"), "{stdout}");
+    assert!(stdout.contains("delta-"), "{stdout}");
+    assert!(stdout.contains("12월 5일 4시 0분"), "{stdout}");
+    // 한 폴더에 다 있으면 바뀐 줄까지 되살리고, 그 말은 하지 않아요.
+    let d2 = tempfile::tempdir().expect("임시 폴더");
+    let (code, stdout, stderr) = restore_cli(copy.path(), d2.path());
+    assert_eq!(code, Some(0), "{stderr}");
+    assert!(stdout.contains(&old.delta.backup_id), "{stdout}");
+    assert!(!stdout.contains("전체 백업까지만"), "{stdout}");
+    assert!(stdout.contains("12월 5일 4시 1분"), "{stdout}");
+}
+
+#[test]
+fn unused_delta_folders_say_why() {
+    // 검토 OPS-4: 바뀐 줄 폴더(delta-…)를 다 넣었는데 고른 전체 백업의 것이 아니면 '못 찾았다, 넣고 다시 하라'고
+    // 하지 않아요(다시 해도 같은 말이 나와요). 왜 쓰지 않았는지 말해요.
+    let old = old_server();
+    let st = &old.ts.state;
+    let t = KST_1205 + DAY + 4 * HOUR;
+    // 다음 날 새벽의 전체 백업. 그 뒤에 바뀐 것이 아직 없어요(드라이브의 delta-…는 어제 전체의 것뿐).
+    old.ts.clock.set(t);
+    let full2 = old
+        .ts
+        .run(full::run_full(st))
+        .unwrap_or_else(|e| panic!("둘째 전체 백업: {e:?}"));
+    assert!(full2.backup_id > old.full.backup_id, "이름 차례 = 때 차례");
+    assert!(delta::delta_due(st, t + MIN).is_none(), "바뀐 것이 없어요");
+    let copy = copy_local(&old);
+    assert_eq!(
+        restore::deltas_left(copy.path(), &full2.backup_id),
+        restore::DeltaLeft::Older
+    );
+    let d = tempfile::tempdir().expect("임시 폴더");
+    let (code, stdout, stderr) = restore_cli(copy.path(), d.path());
+    assert_eq!(code, Some(0), "{stderr}");
+    assert!(stdout.contains(&full2.backup_id), "{stdout}");
+    assert!(stdout.contains("12월 6일 4시 0분"), "{stdout}");
+    assert!(!stdout.contains("못 찾아서"), "{stdout}");
+    assert!(!stdout.contains("메뉴 3을 다시"), "{stdout}");
+    assert!(stdout.contains("앞선 것이라 쓰지 않았어요"), "{stdout}");
+    assert!(stdout.contains("가장 새 백업이에요"), "{stdout}");
+
+    // 그 뒤에 바뀐 것이 생겨 새 전체의 바뀐 줄이 올라갔는데, 옛 전체 폴더와 그 바뀐 줄 폴더만 받았어요.
+    // 빠진 것은 delta-…가 아니라 더 새 db-… 폴더예요. 그 이름을 말해요.
+    old.ts.clock.set(t + MIN);
+    seed::supplier(&old.ts, "둘째날거래처", None);
+    let plan = delta::delta_due(st, t + MIN).expect("바뀜 있음");
+    let delta2 = old
+        .ts
+        .run(delta::run_delta(st, plan))
+        .unwrap_or_else(|e| panic!("둘째 바뀐 줄 백업: {e:?}"));
+    assert_eq!(
+        delta2.base_backup_id.as_deref(),
+        Some(full2.backup_id.as_str())
+    );
+    assert_ne!(delta2.backup_id, old.delta.backup_id, "자리를 번갈아 써요");
+    let local = st.cfg.backup_dir().join("local");
+    let part = tempfile::tempdir().expect("임시 폴더");
+    for id in [&old.full.backup_id, &delta2.backup_id] {
+        copy_dir(&local.join(id), &part.path().join(id));
+    }
+    assert_eq!(
+        restore::deltas_left(part.path(), &old.full.backup_id),
+        restore::DeltaLeft::Newer(full2.backup_id.clone())
+    );
+    let d = tempfile::tempdir().expect("임시 폴더");
+    let (code, stdout, stderr) = restore_cli(part.path(), d.path());
+    assert_eq!(code, Some(0), "{stderr}");
+    assert!(stdout.contains(&old.full.backup_id), "{stdout}");
+    assert!(!stdout.contains("못 찾아서"), "{stdout}");
+    assert!(stdout.contains("더 새 전체 백업"), "{stdout}");
+    assert!(
+        stdout.contains(&format!("{} 폴더를", full2.backup_id)),
+        "{stdout}"
+    );
+    assert!(stdout.contains("메뉴 3을 다시"), "{stdout}");
+
+    // 목록 파일이 깨진 바뀐 줄 폴더는 '앞선 것'이라고 하지 않고 다시 내려받으라고 해요.
+    fs::write(
+        part.path().join(&delta2.backup_id).join("manifest.json"),
+        b"{",
+    )
+    .expect("쓰기");
+    assert_eq!(
+        restore::deltas_left(part.path(), &old.full.backup_id),
+        restore::DeltaLeft::Unreadable
+    );
+    let d = tempfile::tempdir().expect("임시 폴더");
+    let (code, stdout, stderr) = restore_cli(part.path(), d.path());
+    assert_eq!(code, Some(0), "{stderr}");
+    assert!(!stdout.contains("못 찾아서"), "{stdout}");
+    assert!(stdout.contains("온전하지 않아서"), "{stdout}");
+    assert!(stdout.contains("다시 내려받아"), "{stdout}");
+
+    // 바뀐 줄 폴더가 아예 없으면 예전 그대로예요.
+    assert_eq!(
+        restore::deltas_left(&local.join(&old.full.backup_id), &old.full.backup_id),
+        restore::DeltaLeft::Nothing
+    );
+    // 고른 전체의 바뀐 줄은 쓴 것이라 남은 것으로 세지 않아요.
+    assert_eq!(
+        restore::deltas_left(&local, &full2.backup_id),
+        restore::DeltaLeft::Older
+    );
 }
 
 #[test]
@@ -526,6 +682,109 @@ fn restore_keeps_current_door() {
     assert_eq!(ts3.state.settings.door_key().as_deref(), Some(DOOR_KEY));
 }
 
+/// 맨 위 알림 코드들(진짜 `Ops`를 새로 읽은 뒤).
+fn notice_codes(ts: &TestServer) -> Vec<&'static str> {
+    let ops = ts.state.ops.get();
+    ts.run(ops.refresh());
+    ops.notices()
+}
+
+/// 점검 OPS-12: PC 시계가 `skew`만큼 틀린(구글 시각 = PC 시각 + `skew`) PC에서 `설치.cmd` 메뉴 3처럼 PC 시계로
+/// 되살리고 다시 켜요. 켠 뒤 첫 `hello`가 '되살린 때'를 고친 시계로 한 번 고쳐 적어서, 맨 위 줄이 72시간 보여요.
+fn folder_restore_with_wrong_clock(skew: i64) {
+    let old = old_server();
+    let copy = copy_local(&old);
+    let ts2 = new_server(&old);
+    set_door(&ts2, DOOR_URL, DOOR_KEY);
+    ts2.door.set_skew_ms(skew);
+    // 출퇴근에 닿기 전이라 서버는 PC 시계밖에 몰라요.
+    let pc_now = ts2.state.clock.pc_now_ms();
+    let staged = restore::stage_from_folder(&ts2.state.cfg, copy.path(), pc_now)
+        .unwrap_or_else(|e| panic!("폴더에서: {e:?}"));
+    let ts2 = ts2.restart();
+    assert_eq!(
+        kv(&ts2, "ops_restored"),
+        Some(json!({"backup_at": staged.backup_at, "at": pc_now, "pc_clock": true})),
+        "PC 시계로 적었다는 표시가 있어요"
+    );
+    ts2.run(jobs::hello_once(&ts2.state));
+    assert_eq!(ts2.state.clock.pc_minus_google_ms(), Some(-skew));
+    assert!(
+        notice_codes(&ts2).contains(&"restored"),
+        "{skew}: 되살린 바로 뒤에는 맨 위 줄이 보여요"
+    );
+    let fixed = json!({"backup_at": staged.backup_at, "at": pc_now + skew});
+    assert_eq!(kv(&ts2, "ops_restored"), Some(fixed.clone()), "{skew}");
+    ts2.clock.add(71 * HOUR);
+    assert!(notice_codes(&ts2).contains(&"restored"), "{skew}: 71시간");
+    ts2.clock.add(2 * HOUR);
+    assert!(!notice_codes(&ts2).contains(&"restored"), "{skew}: 73시간");
+    // 한 번만 고쳐요. 그 뒤의 `hello`와 다시 켜기는 그대로 둬요.
+    ts2.run(jobs::hello_once(&ts2.state));
+    assert_eq!(kv(&ts2, "ops_restored"), Some(fixed.clone()), "{skew}");
+    let ts2 = ts2.restart();
+    ts2.run(jobs::hello_once(&ts2.state));
+    assert_eq!(kv(&ts2, "ops_restored"), Some(fixed), "{skew}");
+}
+
+#[test]
+fn folder_restore_stamp_when_pc_clock_is_behind() {
+    // 4일 늦은 PC: 고치기 전에는 맨 위 줄이 한 번도 안 보였어요.
+    folder_restore_with_wrong_clock(4 * DAY);
+}
+
+#[test]
+fn folder_restore_stamp_when_pc_clock_is_ahead() {
+    // 4일 빠른 PC: 고치기 전에는 맨 위 줄이 7일 동안 보였어요.
+    folder_restore_with_wrong_clock(-4 * DAY);
+}
+
+#[test]
+fn folder_restore_stamp_waits_for_the_gateway() {
+    // 출퇴근에 닿지 않는 동안은 시계 차이를 몰라서 그대로 둬요(PC 시계끼리 견줘 맨 위 줄은 보여요). 닿으면 그때 고쳐요.
+    let old = old_server();
+    let copy = copy_local(&old);
+    let ts2 = new_server(&old);
+    set_door(&ts2, DOOR_URL, DOOR_KEY);
+    let pc_now = ts2.state.clock.pc_now_ms();
+    let staged = restore::stage_from_folder(&ts2.state.cfg, copy.path(), pc_now)
+        .unwrap_or_else(|e| panic!("폴더에서: {e:?}"));
+    let ts2 = ts2.restart();
+    let marked = json!({"backup_at": staged.backup_at, "at": pc_now, "pc_clock": true});
+    ts2.door.set_mode(FakeMode::NoAnswer);
+    ts2.run(jobs::hello_once(&ts2.state));
+    assert_eq!(ts2.state.clock.pc_minus_google_ms(), None);
+    assert_eq!(kv(&ts2, "ops_restored"), Some(marked));
+    assert!(notice_codes(&ts2).contains(&"restored"));
+    // 한 시간 뒤 출퇴근이 답해요. 그때의 고친 시계로 적어요.
+    ts2.clock.add(HOUR);
+    ts2.door.set_mode(FakeMode::Normal);
+    ts2.run(jobs::hello_once(&ts2.state));
+    assert_eq!(
+        kv(&ts2, "ops_restored"),
+        Some(json!({"backup_at": staged.backup_at, "at": pc_now + HOUR}))
+    );
+    // 서버 상태의 '되살린 서버' 줄과 알림 글이 읽는 모양은 그대로예요.
+    assert!(notice_codes(&ts2).contains(&"restored"));
+}
+
+#[test]
+fn restore_stamp_without_mark_is_left_alone() {
+    // 표시가 없는 기록(입구로 되살렸거나 예전 판이 적은 것)은 `hello`가 건드리지 않아요. 지난 줄이 되살아나면 안 돼요.
+    let ts = TestServer::start_with(Opts {
+        jobs: false,
+        ..Opts::default()
+    });
+    let now = ts.state.clock.now_ms();
+    let record = json!({"backup_at": now - 11 * DAY, "at": now - 10 * DAY});
+    ts.write(|tx| ops::kv_set(tx, "ops_restored", &record, now))
+        .expect("기록");
+    ts.run(jobs::hello_once(&ts.state));
+    assert!(ts.state.clock.pc_minus_google_ms().is_some());
+    assert_eq!(kv(&ts, "ops_restored"), Some(record));
+    assert!(!notice_codes(&ts).contains(&"restored"));
+}
+
 #[test]
 fn pending_apply_failure_stops_start() {
     let d = tempfile::tempdir().expect("임시 폴더");
@@ -579,6 +838,7 @@ fn bad_restored_db_falls_back() {
     let old = old_server();
     let ts2 = TestServer::start_with(Opts {
         jobs: false,
+        setup: true,
         ..Opts::default()
     });
     seed::batch(
@@ -589,6 +849,12 @@ fn bad_restored_db_falls_back() {
         "2026-12-01",
     );
     let units_before = count(&ts2, "units");
+    let state = ts2.setup().get("/setup/api/state").json();
+    assert_eq!(state["restore_failed"], json!(false), "{state}");
+    assert!(
+        state.get("restored_at").is_some_and(Value::is_null),
+        "{state}"
+    );
     let cfg = ts2.state.cfg.clone();
     let (f, d, b) = joined(&old, &cfg);
     restore::stage(&cfg, None, f, Some(d), b, "door", T0)
@@ -606,10 +872,18 @@ fn bad_restored_db_falls_back() {
         junk,
     )
     .expect("덮어쓰기");
+    let failed_before = restore::failed_dirs(&cfg);
+    assert!(failed_before.is_empty(), "{failed_before:?}");
     let ts2 = ts2.restart();
     assert_eq!(count(&ts2, "units"), units_before);
     let failed = dirs_starting(&cfg.data_dir.join("db"), "restore-failed-");
     assert_eq!(failed.len(), 1);
+    // 검토(메뉴 3): `설치.cmd` 메뉴 3도 이 폴더가 새로 생긴 것을 보고 '되살렸어요'라고 하지 않아요.
+    assert_eq!(restore::failed_dirs(&cfg).len(), 1);
+    let mut said = Vec::new();
+    let r = goodphone_server::install::run::say_restarted(&cfg, &failed_before, true, &mut said);
+    assert!(r.is_err_and(|e| e.contains("예전 자료로 켰어요")));
+    assert!(said.is_empty(), "{}", String::from_utf8_lossy(&said));
     assert!(failed[0].join("goodphone.sqlite").is_file());
     assert!(ts2.log.lines().iter().any(|l| l.contains("restore_failed")));
     assert!(ts2
@@ -619,6 +893,11 @@ fn bad_restored_db_falls_back() {
         .iter()
         .any(|r| r.code == "restore_failed"));
     assert!(!pending(&cfg).exists());
+    // 점검 OPS-3: 설치 화면이 '되살렸어요' 대신 예전 자료로 켰다고 말할 수 있게 상태에 실어요.
+    let state = ts2.setup().get("/setup/api/state").json();
+    assert_eq!(state["restore_failed"], json!(true), "{state}");
+    // 검토 OPS-3: 되살아나지 않았으니 '되살린 때'는 그대로예요(되살린 적 없는 서버는 null).
+    assert_eq!(state["restored_at"], Value::Null, "{state}");
 }
 
 #[test]
@@ -746,6 +1025,152 @@ fn stray_bundle_photos_skipped() {
         assert!(names.contains(&format!("{sha}.jpg")));
     }
     assert!(!b[0].exists(), "다 푼 묶음 파일을 지워요");
+}
+
+/// `new_server`와 같되, 되살리기가 조각을 다시 받기 전에 쉬는 때를 정해요.
+fn new_server_gap(old: &Old, gap: Duration) -> TestServer {
+    TestServer::start_with(Opts {
+        world: false,
+        jobs: false,
+        door: Some(old.ts.door.clone()),
+        clock: Some(old.ts.clock.clone()),
+        timing: Timing {
+            restore_retry_gap: gap,
+            ..Opts::default().timing
+        },
+        ..Opts::default()
+    })
+}
+
+fn progress_of(ts: &TestServer) -> restore::Progress {
+    ts.state
+        .core
+        .restore
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone()
+}
+
+/// 입구로 되살리기를 시작하고 `staged`나 `failed`가 될 때까지 기다려요.
+fn start_and_wait(ts: &TestServer, pick: Pick) -> restore::Progress {
+    let st = ts.state.clone();
+    ts.run(async move { restore::start(&st, ADMIN_PIN.to_string(), pick) })
+        .expect("시작");
+    wait_until("되살리기 끝", 60, || {
+        matches!(progress_of(ts).state, "staged" | "failed")
+    });
+    progress_of(ts)
+}
+
+fn door_pick(old: &Old) -> Pick {
+    Pick {
+        epoch: String::new(),
+        full: old.full.backup_id.clone(),
+        delta: Some(old.delta.backup_id.clone()),
+        photos: vec![old.photos.backup_id.clone()],
+    }
+}
+
+#[test]
+fn photo_part_failure_does_not_abort() {
+    // 점검 OPS-9 ①: 입구가 한 번 구글 오류 쪽을 줘도(다시 보내지 않는 실패) 조금 쉬었다 다시 받아요.
+    let old = old_server();
+    let parts = (old.full.parts.len() + old.delta.parts.len() + old.photos.parts.len()) as u32;
+    let ts = new_server_gap(&old, Duration::from_millis(1500));
+    set_door(&ts, DOOR_URL, DOOR_KEY);
+    let gets = old.ts.door.count("backup_get");
+    old.ts
+        .door
+        .set_op_mode("backup_get", FakeMode::NonJson(DoorState::OldDeploy));
+    let st = ts.state.clone();
+    let pick = door_pick(&old);
+    ts.run(async move { restore::start(&st, ADMIN_PIN.to_string(), pick) })
+        .expect("시작");
+    wait_until("첫 실패", 30, || old.ts.door.count("backup_get") > gets);
+    old.ts.door.set_op_mode("backup_get", FakeMode::Normal);
+    wait_until("되살리기 끝", 60, || {
+        matches!(progress_of(&ts).state, "staged" | "failed")
+    });
+    let p = progress_of(&ts);
+    assert_eq!(p.state, "staged", "{:?}", p.error);
+    assert_eq!((p.done, p.total, p.photos_skipped), (parts, parts, 0));
+    assert!(pending(&ts.state.cfg).is_file());
+    drop(ts);
+
+    // ②: 사진 묶음 하나를 끝내 못 받으면 그 묶음만 건너뛰고 자료는 되살려요. 건너뛴 수와 이름을 남겨요.
+    let ts = new_server_gap(&old, Duration::from_millis(20));
+    set_door(&ts, DOOR_URL, DOOR_KEY);
+    let gone = "photos-20261201-000000";
+    let mut pick = door_pick(&old);
+    pick.photos.push(gone.to_string());
+    let p = start_and_wait(&ts, pick);
+    assert_eq!(p.state, "staged", "{:?}", p.error);
+    assert_eq!((p.done, p.total, p.photos_skipped), (parts, parts, 1));
+    let lines = ts.log.lines();
+    assert!(
+        lines
+            .iter()
+            .any(|l| l.contains("restore_photo_skipped") && l.contains(gone)),
+        "{lines:?}"
+    );
+    for line in &lines {
+        assert!(!line.contains(ADMIN_PIN), "로그에 비밀번호: {line}");
+    }
+    wait_until("멈춤 3", 10, || ts.state.core.exit_requested() == Some(3));
+    let ts = ts.restart();
+    for table in TABLES {
+        assert_eq!(rows(&ts, table), rows(&old.ts, table), "{table}");
+    }
+    for sha in &old.photo_sha {
+        assert!(path_of(&ts.state.cfg, sha).is_file(), "받은 묶음의 사진");
+    }
+    drop(ts);
+
+    // ②-2: 못 받은 사진 묶음이 둘을 넘으면(연결이 아예 끊긴 것) 건너뛰지 않고 실패해요. 다시 누르면 다 받아요.
+    let ts = new_server_gap(&old, Duration::from_millis(20));
+    set_door(&ts, DOOR_URL, DOOR_KEY);
+    let mut pick = door_pick(&old);
+    for day in ["01", "02", "03"] {
+        pick.photos.push(format!("photos-202612{day}-000000"));
+    }
+    let p = start_and_wait(&ts, pick);
+    assert_eq!(p.state, "failed");
+    assert_eq!(p.error.as_deref(), Some("door:no_backup"));
+    assert!(!pending(&ts.state.cfg).exists());
+    let left: Vec<_> = fs::read_dir(restore::download_dir(&ts.state.cfg))
+        .map(|d| d.collect())
+        .unwrap_or_default();
+    assert!(left.is_empty(), "받는 폴더가 비어야 해요");
+
+    // ③: 전체 백업을 끝내 못 받으면(세 번 해 보고) 예전처럼 실패하고, 받던 것을 지워요.
+    let gets = old.ts.door.count("backup_get");
+    old.ts
+        .door
+        .set_op_mode("backup_get", FakeMode::NonJson(DoorState::OldDeploy));
+    let p = start_and_wait(&ts, door_pick(&old));
+    old.ts.door.set_op_mode("backup_get", FakeMode::Normal);
+    assert_eq!(p.state, "failed");
+    assert_eq!(p.error.as_deref(), Some("door:old_deploy"));
+    assert_eq!(old.ts.door.count("backup_get") - gets, 3, "세 번 해 봐요");
+    assert!(!pending(&ts.state.cfg).exists());
+    let left: Vec<_> = fs::read_dir(restore::download_dir(&ts.state.cfg))
+        .map(|d| d.collect())
+        .unwrap_or_default();
+    assert!(left.is_empty(), "받는 폴더가 비어야 해요");
+    // 없는 전체 백업(다시 해도 소용없는 거절)은 한 번만 물어요.
+    let gets = old.ts.door.count("backup_get");
+    let p = start_and_wait(
+        &ts,
+        Pick {
+            epoch: String::new(),
+            full: "db-20261201-000000-00000000000000000000000000000000".to_string(),
+            delta: None,
+            photos: vec![old.photos.backup_id.clone()],
+        },
+    );
+    assert_eq!(p.state, "failed");
+    assert_eq!(p.error.as_deref(), Some("door:no_backup"));
+    assert_eq!(old.ts.door.count("backup_get") - gets, 1);
 }
 
 #[test]

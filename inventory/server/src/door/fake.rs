@@ -5,6 +5,7 @@
 use super::{Door, DoorState, RawReply, NO_EPOCH_OPS};
 use crate::clock::{self, Clock};
 use crate::ids;
+use crate::limits::{gateway_blank, gateway_space, NAME_MAX};
 use crate::slip::row::{COLS, MUST};
 use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine;
@@ -1271,8 +1272,10 @@ impl Inner {
         let (Some(name), Some(pin)) = (name, pin) else {
             return bad_request();
         };
+        // 진짜 입구처럼: 빈칸(U+FEFF도)을 뺀 이름이 비었거나 UTF-16 60단위를 넘거나, 비밀번호가 빈칸뿐이면
+        // 세지 않고 `bad_request`예요.
         let wanted = compact(name);
-        if wanted.is_empty() || pin.trim().is_empty() {
+        if wanted.is_empty() || wanted.encode_utf16().count() > NAME_MAX || gateway_blank(pin) {
             return bad_request();
         }
         if wanted == SAMPLE_NAME {
@@ -1438,7 +1441,7 @@ impl Inner {
         let Some(pin) = body
             .get(field)
             .and_then(Value::as_str)
-            .map(str::trim)
+            .map(|p| p.trim_matches(gateway_space))
             .filter(|p| !p.is_empty())
         else {
             return Err(bad_request());
@@ -1459,7 +1462,7 @@ impl Inner {
         if weak_admin_pin(pin) {
             return Err(fail(
                 "weak_admin_pin",
-                "관리자 비밀번호가 너무 쉬워요. 출퇴근 앱에서 바꿔 주세요",
+                "관리자 비밀번호가 너무 쉬워요. 출퇴근 시트 [설정] 탭의 관리자PIN을 6자리 이상으로 바꿔 주세요",
             ));
         }
         Ok(())
@@ -1852,9 +1855,9 @@ fn is_hex32(s: &str) -> bool {
     ids::unhex(s).is_some_and(|bytes| bytes.len() == 16)
 }
 
-/// 빈칸을 모두 뺀 이름.
+/// 빈칸을 모두 뺀 이름(빈칸은 진짜 입구가 보는 대로: U+FEFF도 빈칸).
 fn compact(name: &str) -> String {
-    name.chars().filter(|c| !c.is_whitespace()).collect()
+    name.chars().filter(|c| !gateway_space(*c)).collect()
 }
 
 /// 가짜 세대 값: `sha256_hex("fake-gen\n" + 이름 + "\n" + 비밀번호)`의 앞 32자(비밀번호가 없으면 빈 글).

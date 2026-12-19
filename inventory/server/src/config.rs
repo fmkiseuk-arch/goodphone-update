@@ -33,6 +33,8 @@ pub struct Timing {
     pub test_sweep_every: Duration,
     /// 서식지 바탕 그림 미리 받기에서 한 장 받은 뒤 쉬는 때(판매 ③ 약속 1-10).
     pub forms_gap: Duration,
+    /// 되살리기가 입구에서 조각 하나를 못 받았을 때 다시 받기 전에 쉬는 때(점검 OPS-9).
+    pub restore_retry_gap: Duration,
 }
 
 impl Default for Timing {
@@ -48,6 +50,7 @@ impl Default for Timing {
             roster_every: Duration::from_secs(60 * 60),
             test_sweep_every: Duration::from_secs(5 * 60),
             forms_gap: Duration::from_millis(crate::limits::FORMS_BG_GAP_MS),
+            restore_retry_gap: Duration::from_secs(3),
         }
     }
 }

@@ -88,6 +88,20 @@ function workPin() {
 
 let restoreTimer = null;
 let moveTimer = null;
+let fullTimer = null;
+// 마지막으로 읽은 상태(`GET /setup/api/state`). [되살리기 시작]이 설치를 마친 서버인지 볼 때 써요.
+let lastState = null;
+// 마지막으로 받은 백업 목록(판 번호 묶음과 지금 판 번호). 어느 때의 백업으로 바뀌는지 말할 때 써요.
+let restoreGroups = [];
+let restoreCurrent = null;
+// 이 화면이 되살리기가 도는 것(받는 중 · 다시 켜는 중)을 봤는지.
+let restoreSeen = false;
+// 되살리기를 처음 본 때의 '되살린 때'(상태의 `restored_at`). 다시 켜진 뒤 이 값이 달라졌어야 정말 되살아난 것이에요.
+let restoreBefore = null;
+// 다시 켜진 서버가 로그인을 기다려서, 되살렸는지 아직 말하지 못했는지(설치를 마친 서버).
+let restoreUnsaid = false;
+// 되살리는 동안 본 '못 받은 사진 묶음' 수(다시 켜진 뒤에도 말하려고 기억해요).
+let restoreSkipped = 0;
 
 const DOOR_WORDS = {
   ok: "연결됐어요",
@@ -109,6 +123,7 @@ async function refresh() {
 }
 
 function render(s) {
+  lastState = s;
   const version = typeof s.server_version === "string" ? s.server_version : "";
   say("state-text", s.setup_done
     ? `설치를 마쳤어요(서버 ${version}).`
@@ -131,7 +146,9 @@ function render(s) {
     say("full-text", "");
   }
 
-  show("connect-box", inside && !setupDone);
+  // 설치를 마친 뒤에도 ①은 보여요(출퇴근 연결 키를 바꾸면 새 한 줄을 넣을 곳이 여기뿐이에요).
+  show("connect-box", inside);
+  show("connect-after", inside && setupDone);
   show("claim-box", Boolean(button));
   if (button === "new") {
     $("claim-button").textContent = "새로 시작";
@@ -154,6 +171,12 @@ function render(s) {
   if (inside && !setupDone) loadChecks();
   if (inside && setupDone && $("status-rows").childElementCount === 0) loadStatus();
   if (s.restore) renderRestore(s.restore);
+  // 바꿔 넣은 자료가 열리지 않아 예전 자료로 켠 서버(설치를 마친 서버는 다시 로그인한 뒤에야 알아요).
+  if (inside && s.restore_failed && (!s.restore || s.restore.state === "idle")) {
+    say("restore-result", RESTORE_SWAP_FAILED, true);
+  }
+  // 다시 켜진 뒤 로그인을 기다리던 되살리기: 이제 새 상태가 보이니 되살렸는지 말해요.
+  if (inside && restoreUnsaid) sayRestoreDone(s);
   renderMoving(inside && setupDone ? s : null);
 }
 
@@ -211,6 +234,12 @@ const CONNECT_WORDS = {
   bad_key: "연결 키가 달라요. 출퇴근 사장님 화면 [설정] → [연결 정보 보기]로 한 줄을 다시 받아 붙여 넣어요.",
 };
 
+/** [연결 확인]이 닿지 않았을 때의 글: 까닭을 말로 하고, 코드는 괄호 안에 남겨요(개발자가 봐요). */
+function downText(state) {
+  const known = state !== "ok" && state !== "not_active" ? DOOR_WORDS[state] : undefined;
+  return `${known || DOOR_WORDS.unreachable}(${state}).`;
+}
+
 async function connect() {
   const r = await api("POST", "/setup/api/connect", { line: $("line-input").value });
   if (r.status !== 200 || !r.data) {
@@ -219,7 +248,7 @@ async function connect() {
   }
   const result = r.data.result;
   if (result === "down") {
-    say("connect-result", `출퇴근에 닿지 않아요(${r.data.door_state}).`, true);
+    say("connect-result", downText(r.data.door_state), true);
   } else {
     say("connect-result", CONNECT_WORDS[result] || String(result), result === "bad_key");
   }
@@ -245,6 +274,8 @@ async function restoreList() {
     return;
   }
   const epochs = Array.isArray(r.data.epochs) ? r.data.epochs : [];
+  restoreGroups = epochs;
+  restoreCurrent = r.data.current_epoch;
   const select = $("restore-epoch");
   select.replaceChildren();
   for (const group of epochs) {
@@ -270,29 +301,127 @@ async function restoreList() {
   say("restore-result", epochs.length > 0 ? "" : "드라이브에 백업이 없어요.", epochs.length === 0);
 }
 
+/** 고른 판 번호로 되살리면 어느 때의 백업이 되는지(ms). 서버가 고르는 법과 같아요: 그 판 번호의 가장 새 전체,
+ *  그 전체 위의 바뀐 줄이 있으면 그것. 판 번호를 안 골랐으면 지금 판 번호(없으면 맨 앞). 모르면 null. */
+function restorePointAt(epoch) {
+  const group = epoch === ""
+    ? restoreGroups.find((g) => g.epoch === restoreCurrent) || restoreGroups[0]
+    : restoreGroups.find((g) => String(g.epoch) === epoch);
+  const full = group && Array.isArray(group.fulls) ? group.fulls[0] : null;
+  if (!full) return null;
+  const delta = group.delta;
+  const at = delta && delta.base_backup_id === full.backup_id ? delta.created_at : full.created_at;
+  return typeof at === "number" ? at : null;
+}
+
 async function restoreStart() {
+  const epoch = $("restore-epoch").value;
+  // 설치를 마친 서버는 지금 자료가 바뀌니까 먼저 물어요(설치 전의 PC는 바뀔 자료가 없어서 묻지 않아요).
+  if (lastState && lastState.setup_done) {
+    const at = restorePointAt(epoch);
+    const point = at === null ? "고른" : kstWords(at);
+    const sure = window.confirm(
+      `이 PC의 지금 자료를 ${point} 백업으로 바꿔요. 그 뒤 PC에서 한 확인·값 넣기는 사라지고 모두 다시 로그인해요. 바꿀까요?`,
+    );
+    if (!sure) return;
+  }
   const r = await api("POST", "/setup/api/restore/start", {
     admin_pin: workPin(),
-    epoch: $("restore-epoch").value || null,
+    epoch: epoch || null,
   });
   if (r.status !== 200) {
     say("restore-result", errorText(r, "되살리기를 시작하지 못했어요."), true);
     return;
   }
   $("work-pin").value = "";
+  restoreBegan();
+  restoreSkipped = 0;
   say("restore-result", "받는 중이에요…");
   watchRestore();
 }
 
+/** 되살리기가 도는 것을 처음 본 때: 그때의 '되살린 때'를 적어 둬요(끝난 뒤 달라졌는지 봐요). */
+function restoreBegan() {
+  if (!restoreSeen) restoreBefore = lastState ? lastState.restored_at : null;
+  restoreSeen = true;
+  restoreUnsaid = false;
+}
+
+const RESTORE_SWAP_FAILED = "되살린 자료가 열리지 않아 예전 자료로 켰어요. 이 화면을 개발자에게 보내요.";
+// 받는 도중에 서버가 다른 까닭으로 다시 켜지면 맞춰 둔 것이 없어서 아무것도 바뀌지 않아요.
+const RESTORE_CUT = "되살리지 못했어요. 서버가 도중에 다시 켜져서 바뀐 것이 없어요. 관리자 비밀번호를 다시 넣고 [되살리기 시작]을 다시 눌러요.";
+
+/** 되살리기 실패 코드 → 다음에 할 일. 코드는 괄호 안에 남겨요(개발자가 봐요). */
+function restoreErrorText(code) {
+  const c = typeof code === "string" && code !== "" ? code : "알 수 없음";
+  if (c === "schema_newer") {
+    return `이 백업은 더 새 판이 만든 것이에요. 드라이브 [재고 서버 업데이트]의 가장 새 zip으로 설치.cmd 메뉴 1을 한 뒤 다시 되살려요(${c}).`;
+  }
+  if (c.startsWith("door:")) {
+    return `출퇴근에 닿지 않았어요. 잠시 뒤 [되살리기 시작]을 다시 눌러요(${c}).`;
+  }
+  if (["bad_hash", "bad_gzip", "parts_missing", "bad_manifest"].includes(c)) {
+    return `받은 백업이 온전하지 않아요. 다시 눌러요. 또 그러면 이 화면을 개발자에게 보내요(${c}).`;
+  }
+  return `되살리지 못했어요(${c}).`;
+}
+
+/** 못 받은 사진 묶음이 있으면 덧붙이는 글. */
+function skippedText() {
+  return restoreSkipped > 0
+    ? ` 사진 묶음 ${restoreSkipped}개는 못 받았어요. 폰에 남아 있는 사진은 다시 올라와요.`
+    : "";
+}
+
+/** 다시 켜진 서버의 들어와 있는 상태(`s`)를 보고 되살렸는지 말해요. '되살린 때'가 그대로면 되살아나지 않은 것이에요. */
+function sayRestoreDone(s) {
+  restoreUnsaid = false;
+  if (s.restore_failed) {
+    say("restore-result", RESTORE_SWAP_FAILED, true);
+  } else if (typeof s.restored_at !== "number" || s.restored_at === restoreBefore) {
+    say("restore-result", RESTORE_CUT, true);
+  } else {
+    let text = "되살렸어요. 다시 켰어요.";
+    if (s.claim_button) {
+      const press = s.claim_button === "new" ? "[새로 시작]을" : "[이 PC를 재고 서버로]를";
+      text += ` 관리자 비밀번호를 다시 넣고 ②의 ${press} 눌러요.`;
+    }
+    say("restore-result", text + skippedText());
+  }
+  restoreSkipped = 0;
+}
+
 function renderRestore(p) {
+  if (p.state === "running" || p.state === "staged") {
+    restoreBegan();
+    if (typeof p.photos_skipped === "number") restoreSkipped = p.photos_skipped;
+  }
   if (p.state === "running") {
-    say("restore-result", `받는 중이에요(${p.done}/${p.total})`);
+    say("restore-result", `받는 중이에요(${p.done}/${p.total})${skippedText()}`);
     watchRestore();
   } else if (p.state === "staged") {
     say("restore-result", "다시 켜는 중이에요");
     watchRestore();
   } else if (p.state === "failed") {
-    say("restore-result", `되살리지 못했어요(${p.error || "알 수 없음"}).`, true);
+    restoreSeen = false;
+    restoreUnsaid = false;
+    say("restore-result", restoreErrorText(p.error), true);
+  }
+}
+
+/** 다시 켜진 서버의 새 상태(`s`. 못 읽었으면 null)로 화면을 다시 그리고(②의 단추가 바뀌어요) 끝난 글을 써요.
+ *  서버가 다시 켜진 것만으로는 되살렸다고 하지 않아요. 설치를 마친 서버는 로그인한 뒤에야 상태가 보여서, 그때
+ *  `render`가 말해요. */
+function restoreDone(s) {
+  restoreSeen = false;
+  if (!s) {
+    say("restore-result", "서버가 다시 켜졌어요. F5를 눌러 화면을 새로 고쳐요.");
+    return;
+  }
+  restoreUnsaid = true;
+  render(s);
+  if (restoreUnsaid) {
+    say("restore-result", "서버가 다시 켜졌어요. 관리자 비밀번호로 로그인하면 되살렸는지 알려 줘요.");
   }
 }
 
@@ -302,11 +431,18 @@ function watchRestore() {
   restoreTimer = setInterval(async () => {
     const r = await api("GET", "/setup/api/restore/progress");
     if (r.status === 200 && r.data) {
-      if (r.data.state !== "running" && r.data.state !== "staged") {
+      const going = r.data.state === "running" || r.data.state === "staged";
+      if (!going) {
         clearInterval(restoreTimer);
         restoreTimer = null;
       }
-      renderRestore(r.data);
+      if (going || r.data.state === "failed" || !restoreSeen) {
+        renderRestore(r.data);
+        return;
+      }
+      // 되살리던 서버가 다시 켜져 `idle`로 답했어요(설치를 마치지 않은 PC는 세션 없이도 답해요). 새 상태로 다시 그려요.
+      const s = await api("GET", "/setup/api/state");
+      restoreDone(s.status === 200 && s.data ? s.data : null);
       return;
     }
     // 다시 켜는 중에는 답이 없어요. 켜지면 처음부터 다시 그려요.
@@ -315,8 +451,7 @@ function watchRestore() {
     if (s.status === 200 && s.data) {
       clearInterval(restoreTimer);
       restoreTimer = null;
-      say("restore-result", "되살렸어요. 다시 켰어요.");
-      render(s.data);
+      restoreDone(s.data);
     }
   }, 3000);
 }
@@ -378,6 +513,7 @@ async function loadChecks() {
 }
 
 async function finish() {
+  const before = lastState ? lastState.last_full : null;
   const r = await api("POST", "/setup/api/finish", {});
   if (r.status !== 200 || !r.data) {
     const field = r.data && r.data.error && r.data.error.field;
@@ -389,7 +525,30 @@ async function finish() {
     ? "설치를 마쳤어요. 첫 백업을 하는 중이에요."
     : "설치를 마쳤어요. 바쁜 때라 첫 백업은 조금 뒤에 해요.");
   await refresh();
-  setTimeout(refresh, 5000);
+  watchFirstBackup(before);
+}
+
+/** [끝내기] 전에 본 결과(`before`)가 아닌 새 전체 백업 결과(성공·실패)가 나왔는지. */
+function firstBackupDone(before) {
+  const full = lastState && lastState.last_full;
+  if (!full || (full.ok !== true && full.ok !== false)) return false;
+  return !(before && before.at === full.at && before.ok === full.ok);
+}
+
+/** [끝내기] 뒤: 첫 백업의 결과가 나올 때까지 5초마다 상태를 다시 물어요(10분까지만). 새로 고침을 누르지 않아도 돼요. */
+function watchFirstBackup(before) {
+  if (fullTimer !== null || firstBackupDone(before)) return;
+  let left = 120;
+  fullTimer = setInterval(async () => {
+    left -= 1;
+    await refresh();
+    const done = firstBackupDone(before);
+    if (!done && left > 0) return;
+    clearInterval(fullTimer);
+    fullTimer = null;
+    // 결과는 위 상태 칸의 '마지막 전체 백업' 줄이 말해요. '하는 중이에요'는 지워요.
+    if (done) say("finish-result", "");
+  }, 5000);
 }
 
 const STATUS_LABELS = {
@@ -412,6 +571,105 @@ const STATUS_LABELS = {
   errors: "오류",
 };
 
+const UNKNOWN = "아직 몰라요";
+// PC 화면 [서버 상태](pc/logic.js)와 같은 말이에요.
+const MODE_WORDS = {
+  normal: "정상",
+  moving: "옮기는 중(보기만 돼요)",
+  not_active: "쉬는 서버",
+  clock_wrong: "시계가 틀림",
+};
+const UPDATE_WORDS = {
+  none: "아직 없음",
+  staged: "새 판 받아 둠(다시 켤 때 바뀌어요)",
+  installed: "새 판으로 바꿈",
+  rolled_back: "새 판이 안 돼서 이전 판으로 되돌림",
+  bad_signature: "서명이 맞지 않아 받지 않음",
+  self_test_failed: "새 판 점검 실패",
+  skipped: "윈도우가 다시 시작을 기다려서 건너뜀",
+};
+const SAC_WORDS = { off: "꺼짐", on: "켜짐", eval: "평가 중" };
+const TUNNEL_WORDS = { running: "돌아가요", stopped: "멈춤", missing: "없음" };
+
+/** 표에서 고른 말. 표에 없는 글은 그대로, 글이 아니면 '아직 몰라요'. */
+function pick(words, key) {
+  if (typeof key !== "string" || key === "") return UNKNOWN;
+  return Object.prototype.hasOwnProperty.call(words, key) ? words[key] : key;
+}
+
+/** 값이 없으면 '아직 몰라요', 있으면 글로. */
+function plain(value) {
+  return value === null || value === undefined || value === "" ? UNKNOWN : String(value);
+}
+
+/** 백업 한 가지: `전체 2026. 12. 5. 04:00 성공`. 한 적이 없으면 '아직 없음'. */
+function backupWords(name, at, ok) {
+  if (typeof at !== "number") return `${name} 아직 없음`;
+  const result = ok === true ? " 성공" : ok === false ? " 실패" : "";
+  return `${name} ${kst(at)}${result}`;
+}
+
+/** 서버 상태 표의 한 칸을 말로 써요(`GET /setup/api/status`의 값 하나). */
+function statusWords(key, value) {
+  const v = value !== null && typeof value === "object" ? value : {};
+  switch (key) {
+    case "mode":
+      return pick(MODE_WORDS, value);
+    case "started_at":
+      return typeof value === "number" ? kst(value) : UNKNOWN;
+    case "backup":
+      return [
+        backupWords("전체", v.full_at, v.full_ok),
+        backupWords("바뀐 것", v.delta_at, v.delta_ok),
+        backupWords("사진", v.photos_at, v.photos_ok),
+      ].join(" · ");
+    case "update": {
+      if (typeof v.last_check_at !== "number") return UNKNOWN;
+      const staged = typeof v.staged_version === "string" ? ` · 받아 둔 판 ${v.staged_version}` : "";
+      return `${kst(v.last_check_at)} · ${pick(UPDATE_WORDS, v.last_result)}${staged}`;
+    }
+    case "windows": {
+      const parts = [`스마트 앱 컨트롤 ${v.smart_app_control === "unknown" ? UNKNOWN : pick(SAC_WORDS, v.smart_app_control)}`];
+      if (typeof v.reboot_pending === "boolean") parts.push(`다시 시작 기다림 ${v.reboot_pending ? "예" : "아니요"}`);
+      if (typeof v.active_hours_start === "number" && typeof v.active_hours_end === "number") {
+        parts.push(`사용 시간 ${v.active_hours_start}~${v.active_hours_end}시`);
+      }
+      if (v.build !== null && v.build !== undefined) parts.push(`빌드 ${v.build}`);
+      return parts.join(" · ");
+    }
+    case "cloudflared": {
+      const service = typeof v.service === "string" && v.service !== "unknown" ? pick(TUNNEL_WORDS, v.service) : UNKNOWN;
+      return typeof v.version === "string" && v.version !== "" ? `${service} · ${v.version}` : service;
+    }
+    case "drive": {
+      const parts = [];
+      if (typeof v.free_mb === "number") parts.push(`${v.free_mb}MB 남음`);
+      if (typeof v.used_mb === "number") parts.push(`${v.used_mb}MB 씀`);
+      return parts.length > 0 ? parts.join(" · ") : UNKNOWN;
+    }
+    case "door":
+      return pick(DOOR_WORDS, v.state);
+    case "can_update_now":
+      return value === true ? "할 수 있어요" : "지금은 못 해요";
+    case "restored":
+      return typeof v.at === "number" ? `${kst(v.at)}에 되살림(${kst(v.backup_at)} 백업)` : "아니요";
+    case "restarts": {
+      if (!Array.isArray(value) || value.length === 0) return "없어요";
+      const last = value[value.length - 1];
+      return `${value.length}번(마지막 ${kst(last && last.started_at)})`;
+    }
+    case "errors": {
+      if (!Array.isArray(value) || value.length === 0) return "없어요";
+      return value
+        .map((e) => `${plain(e && e.code)} ${Number(e && e.n) || 1}번(${kst(e && e.at)})`)
+        .join(", ");
+    }
+    default:
+      // 판 번호와 MB · ms 숫자는 그대로 보여요.
+      return typeof value === "object" ? UNKNOWN : plain(value);
+  }
+}
+
 async function loadStatus() {
   const r = await api("GET", "/setup/api/status");
   if (r.status !== 200 || !r.data) {
@@ -426,7 +684,7 @@ async function loadStatus() {
     const th = document.createElement("th");
     th.textContent = STATUS_LABELS[key];
     const td = document.createElement("td");
-    td.textContent = key === "started_at" ? kst(value) : JSON.stringify(value);
+    td.textContent = statusWords(key, value);
     tr.append(th, td);
     rows.append(tr);
   }
@@ -434,9 +692,11 @@ async function loadStatus() {
 }
 
 async function updateNow() {
+  // PC 화면 [서버 상태]의 [지금 업데이트]와 같은 물음 · 같은 말이에요.
+  if (!window.confirm("지금 업데이트할까요? 서버가 잠깐 멈춰요")) return;
   const r = await api("POST", "/setup/api/update-now", {});
   say("ops-result", r.status === 200
-    ? "업데이트를 시작했어요."
+    ? "1분 동안 입력이 없으면 바꿔요. 10분 안에 안 바뀌면 다시 눌러요"
     : errorText(r, "지금은 업데이트할 수 없어요."), r.status !== 200);
 }
 

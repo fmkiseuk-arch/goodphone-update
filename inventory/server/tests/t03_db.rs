@@ -1405,7 +1405,7 @@ const TABLE: [(Code, &str, u16, &str); 61] = [
         Code::WeakAdminPin,
         "weak_admin_pin",
         403,
-        "관리자 비밀번호가 너무 쉬워요. 출퇴근 앱에서 바꿔 주세요",
+        "관리자 비밀번호가 너무 쉬워요. 출퇴근 시트 [설정] 탭의 관리자PIN을 6자리 이상으로 바꿔 주세요",
     ),
     (
         Code::DeviceOwned,

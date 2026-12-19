@@ -12,7 +12,7 @@ use crate::error::{ApiError, Code};
 use crate::http::gate::{client_ip, Gate};
 use crate::http::scope::{drain, ApiJson, ApiResult, Out};
 use crate::ids;
-use crate::limits::{DRAIN_MAX, NAME_MAX};
+use crate::limits::{gateway_blank, gateway_name_len, DRAIN_MAX, NAME_MAX};
 use crate::work;
 use crate::St;
 use axum::body::Body;
@@ -149,12 +149,16 @@ fn read_login(v: &Value) -> Result<(Asked, String), ApiError> {
         .and_then(Value::as_str)
         .map(str::trim)
         .filter(|n| fits(n, NAME_MAX) && !n.chars().any(char::is_control))
+        // 입구가 `bad_request`로 답할 이름도 여기서 막아요: 입구가 보기에 빈칸뿐이거나(U+FEFF), 빈칸을 뺀 UTF-16
+        // 길이가 한도를 넘는 것(점검 DOOR-5).
+        .filter(|n| !gateway_blank(n) && gateway_name_len(n) <= NAME_MAX)
         .ok_or_else(|| bad("name"))?;
-    // 빈칸만 든 비밀번호는 입구가 `bad_request`로 답해 연결 상태까지 틀려지니 여기서 막아요(약속 3-2).
+    // 빈칸만 든 비밀번호는 입구가 `bad_request`로 답해 연결 상태까지 틀려지니 여기서 막아요(약속 3-2). 빈칸은 입구가
+    // 보는 대로 봐요(U+FEFF도 빈칸).
     let pin = v
         .get("pin")
         .and_then(Value::as_str)
-        .filter(|p| fits(p, PIN_MAX) && !p.trim().is_empty())
+        .filter(|p| fits(p, PIN_MAX) && !gateway_blank(p))
         .ok_or_else(|| bad("pin"))?;
     let install_id = v
         .get("install_id")

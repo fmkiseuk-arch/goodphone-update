@@ -662,8 +662,9 @@ impl DoorClient {
         match code {
             "bad_key" => Outcome::down(DoorState::BadKey, code),
             "unknown_op" => Outcome::down(DoorState::OldDeploy, code),
-            // 알림의 `bad_request`는 서버가 보낸 칸이 틀린 것이라 입구는 멀쩡해요. 상태를 바꾸지 않아요.
-            "bad_request" if op == "alert" => Outcome {
+            // 알림의 `bad_request`는 서버가 보낸 칸이 틀린 것이라 입구는 멀쩡해요. 상태를 바꾸지 않아요. 사람이 친 값을
+            // 싣는 `login`·`admin`·`claim`도 같아요: 친 값이 틀린 것이지 연결이 끊긴 것이 아니에요(점검 DOOR-5).
+            "bad_request" if matches!(op, "alert" | "login" | "admin" | "claim") => Outcome {
                 result: Err(DoorErr::Down(DoorState::Unreachable)),
                 state: None,
                 code: code.to_string(),
@@ -729,7 +730,18 @@ pub fn door_to_api(e: &DoorErr) -> ApiError {
         ..
     } = e
     else {
-        return ApiError::of(Code::AttendanceDown);
+        // 기다려도 안 풀리는 까닭(키·배포·접근 설정·사용량)에는 '잠시 뒤 다시'라고 하지 않아요(점검 DOOR-2).
+        // 코드와 상태(503 `attendance_down`)는 그대로예요.
+        return match e {
+            DoorErr::Down(
+                DoorState::BadKey
+                | DoorState::OldDeploy
+                | DoorState::AccessSetting
+                | DoorState::Quota,
+            ) => ApiError::of(Code::AttendanceDown)
+                .msg("출퇴근 연결이 안 돼요. 관리자에게 알려 주세요"),
+            _ => ApiError::of(Code::AttendanceDown),
+        };
     };
     match code.as_str() {
         // 무엇이 틀렸는지 알 수 없게 본문이 모두 같아요(입구의 글을 쓰지 않아요).

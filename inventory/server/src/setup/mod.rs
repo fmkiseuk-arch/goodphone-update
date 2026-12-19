@@ -210,7 +210,8 @@ async fn login(
     let pin = v
         .get("admin_pin")
         .and_then(Value::as_str)
-        .filter(|p| !p.is_empty() && p.len() <= PIN_MAX)
+        // 빈칸뿐인 값은 입구가 `bad_request`로 답하니 보내지 않아요(점검 DOOR-5).
+        .filter(|p| !crate::limits::gateway_blank(p) && p.len() <= PIN_MAX)
         .ok_or_else(|| ApiError::of(Code::BadRequest))?
         .to_string();
     let st = &app.st;

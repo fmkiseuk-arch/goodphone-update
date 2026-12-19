@@ -189,6 +189,36 @@ fn pin_must_be_six_digits() {
 }
 
 #[test]
+fn name_blank_for_the_gateway_is_400() {
+    // 점검 DOOR-5: 출퇴근 입구가 빈 이름·너무 긴 이름으로 보는 값(U+FEFF만, 빈칸을 뺀 UTF-16 60단위 넘음)은 입구에
+    // 묻지 않고 400이에요(입구가 `bad_request`로 답해 '출퇴근 연결이 안 돼요'가 뜨지 않게).
+    let ts = TestServer::start();
+    let pc = client(&ts);
+    let asked = ts.door.count("login");
+    let state = ts.state.door.status().state;
+    let face = "\u{1f600}";
+    for role in ["office", "staff"] {
+        for name in [
+            "\u{feff}".to_string(),
+            "\u{feff} \u{3000}\u{feff}".to_string(),
+            face.repeat(40),
+            face.repeat(31),
+        ] {
+            let r = pc.post(
+                "/pc/api/login",
+                &json!({"as": role, "name": name, "pin": "735190"}),
+            );
+            assert_eq!(r.status, 400, "{role} {name:?}");
+            assert_eq!(r.code(), "bad_request", "{role} {name:?}");
+            assert_eq!(r.json()["error"]["field"], "name", "{role} {name:?}");
+        }
+    }
+    assert_eq!(ts.door.count("login"), asked);
+    assert_eq!(ts.state.door.status().state, state);
+    assert!(failures(&ts).is_empty());
+}
+
+#[test]
 fn wrong_pin_is_counted_and_locks_the_pair() {
     let ts = TestServer::start();
     let bid = ids::new_uuid_v4();

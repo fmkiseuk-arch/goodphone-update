@@ -54,7 +54,7 @@ pub fn notices(st: &St) -> Vec<Value> {
     }
     let door = st.door.status();
     if door.state != DoorState::Ok && door.last_try_at.is_some() {
-        push("door_down", "출퇴근 연결이 안 돼요".to_string());
+        push("door_down", door_down_text(door.state).to_string());
     }
     let ops = st.ops.get();
     let codes = ops.notices();
@@ -148,6 +148,25 @@ pub async fn slip_notices(st: &St) -> Vec<Value> {
         out.push(json!({ "code": "slip_key", "message": message }));
     }
     out
+}
+
+/// 출퇴근 연결이 안 될 때의 맨 위 글(코드는 늘 `door_down`): 까닭(연결 상태)마다 누가 무엇을 해야 하는지 말해요.
+/// 기다려도 안 풀리는 까닭(키·배포·접근 설정·사용량)은 사장님이 할 일이에요(점검 DOOR-2). 안내서 '문제 해결'이 이
+/// 글들을 그대로 옮겨요(`t57_guide`).
+fn door_down_text(state: DoorState) -> &'static str {
+    match state {
+        DoorState::BadKey => {
+            "출퇴근 연결 키가 달라요. 사장님이 서버 PC 설치 화면 ①에 새 연결 정보를 넣어야 해요"
+        }
+        DoorState::OldDeploy => {
+            "출퇴근 코드가 예전 버전이에요. 사장님이 새 버전으로 다시 배포해야 해요"
+        }
+        DoorState::AccessSetting => "출퇴근 웹 앱 접근 설정이 바뀌었어요. 사장님께 알려 주세요",
+        DoorState::Quota => "출퇴근(구글) 사용량이 넘쳤어요. 사장님께 알려 주세요",
+        DoorState::Unreachable => "출퇴근 연결이 안 돼요. 인터넷을 확인해 주세요",
+        // 재고 서버가 아니라는 답은 바로 위 `not_active` 줄이 말해요.
+        DoorState::NotActive | DoorState::Ok => "출퇴근 연결이 안 돼요",
+    }
 }
 
 /// 되살림 맨 위 글(설계 11-4): 그 백업의 때를 한국 `M월 D일 H시`(앞 0 없음, 시는 0~23)로 넣어요.

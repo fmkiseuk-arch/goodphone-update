@@ -132,6 +132,54 @@ pub struct Found {
     pub cloudflared_installed: Option<PathBuf>,
     /// `<D>\last-version`: 데이터 폴더를 마지막으로 켠 판.
     pub data_version: Option<String>,
+    /// 윈도우가 다음에 켤 때 지우려고 적어 둔 것 가운데 프로그램 폴더나 데이터 폴더 아래의 것이 있어요(`지우기.cmd`가
+    /// 지우다 만 파일).
+    pub pending_delete: bool,
+}
+
+/// 지우다 만 파일이 남아 있을 때 설치를 그만두며 하는 말(점검 OPS-13).
+pub const PENDING_DELETE_LINE: &str =
+    "지우다 만 파일이 남아 있어요. PC를 한 번 다시 시작한 뒤 설치.cmd를 다시 실행해요";
+
+/// 레지스트리의 `PendingFileRenameOperations` 값(`REG_MULTI_SZ`, UTF-16LE 바이트)을 글들로 풀어요. 옮길 것과 옮길
+/// 곳이 번갈아 있고 지울 것의 옮길 곳은 빈 글이라(0이 두 번 이어져요), 거기서 멈추지 않고 값 끝까지 0에서 끊어요.
+/// 빈 글은 빼요.
+pub fn pending_entries(bytes: &[u8]) -> Vec<String> {
+    let units: Vec<u16> = bytes
+        .chunks_exact(2)
+        .map(|c| u16::from_le_bytes([c[0], c[1]]))
+        .collect();
+    units
+        .split(|unit| *unit == 0)
+        .filter(|part| !part.is_empty())
+        .map(String::from_utf16_lossy)
+        .collect()
+}
+
+/// 윈도우가 '다시 시작할 때 할 일'로 적어 둔 경로들(`PendingFileRenameOperations`의 글들) 가운데 `dirs`의 폴더
+/// 자신이나 그 아래의 것이 하나라도 있으면 참이에요. 경로는 `\??\C:\…` 꼴이고(옮길 곳은 앞에 `!`가 더 붙기도 해요),
+/// 지울 것의 옮길 곳은 빈 글이에요. 큰·작은 글자는 가리지 않아요.
+pub fn pending_delete_under(entries: &[String], dirs: &[&Path]) -> bool {
+    let clean = |text: &str| {
+        // 앞의 표시(`!`, `*1` 같은 것)와 `\??\`를 떼요.
+        let text = match text.find(r"\??\") {
+            Some(at) if at <= 3 => &text[at + 4..],
+            _ => text.strip_prefix('!').unwrap_or(text),
+        };
+        text.trim_end_matches('\\').to_lowercase()
+    };
+    let dirs: Vec<String> = dirs
+        .iter()
+        .map(|dir| clean(&dir.to_string_lossy()))
+        .filter(|dir| !dir.is_empty())
+        .collect();
+    entries.iter().map(|e| clean(e)).any(|entry| {
+        dirs.iter().any(|dir| {
+            entry
+                .strip_prefix(dir.as_str())
+                .is_some_and(|rest| rest.is_empty() || rest.starts_with('\\'))
+        })
+    })
 }
 
 /// 서비스 설정 값.
@@ -206,6 +254,13 @@ pub enum Step {
     DeleteService(String),
     /// 폴더를 지워요(못 지우는 파일은 다시 시작할 때 지워요).
     RemoveDir(PathBuf),
+    /// 옛 판(`from`) 위에 새 판을 깔 때, 판을 바꾸기 직전(서비스가 멈춘 동안)에 서버 DB 파일들의 사본을
+    /// `<data_dir>/db/pre-install-<from>-<때>/`에 남겨요(몸은 `keep_db`). 새 판이 켜지지 않을 때 손으로 되돌릴
+    /// 원본이에요(점검 OPS-2). 데이터 폴더의 파일이라 `CopyFile`이 아니에요.
+    KeepDb {
+        data_dir: PathBuf,
+        from: String,
+    },
 }
 
 /// 설치 화면 주소. 한 번 열쇠가 있으면 `?k=<열쇠>`를 붙여요(그 화면이 주소에서 열쇠를 지워요).
@@ -440,6 +495,48 @@ pub fn clear_update_state(program_dir: &Path, all: bool) -> io::Result<()> {
     Ok(())
 }
 
+/// 서버 DB 파일과 그 곁 파일(`restore.rs`의 것과 같아요).
+const DB_FILES: [&str; 3] = [
+    "goodphone.sqlite",
+    "goodphone.sqlite-wal",
+    "goodphone.sqlite-shm",
+];
+
+/// `Step::KeepDb`의 몸: `<data_dir>/db`의 서버 DB 파일들(있는 것만)을 `db/pre-install-<from>-<한국 때>/`에 복사해요
+/// → 그 폴더. DB가 없으면 아무것도 만들지 않고 `None`이에요. 원본은 읽기만 해요. 같은 이름의 폴더가 이미 있으면
+/// 덮어쓰지 않고 `-2`·`-3`…을 붙여요. 서버가 멈춘 동안에만 불러요(도는 동안의 파일 복사는 온전하지 않아요).
+pub fn keep_db(data_dir: &Path, from: &str, now_ms: i64) -> io::Result<Option<PathBuf>> {
+    if ids::version_triplet(from).is_none() {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "판 모양"));
+    }
+    let db_dir = data_dir.join("db");
+    if !db_dir.join(DB_FILES[0]).is_file() {
+        return Ok(None);
+    }
+    let base = format!("pre-install-{from}-{}", crate::ops::kst_stamp(now_ms));
+    let mut dest = db_dir.join(&base);
+    let mut n = 1;
+    loop {
+        match fs::create_dir(&dest) {
+            Ok(()) => break,
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists && n < 100 => {
+                n += 1;
+                dest = db_dir.join(format!("{base}-{n}"));
+            }
+            Err(e) => return Err(e),
+        }
+    }
+    for name in DB_FILES {
+        let src = db_dir.join(name);
+        if src.is_file() {
+            let to = dest.join(name);
+            fs::copy(&src, &to)?;
+            fs::File::open(&to)?.sync_all()?;
+        }
+    }
+    Ok(Some(dest))
+}
+
 fn run(program: &str, args: &[&str], must: bool) -> Step {
     Step::Run {
         program: program.to_string(),
@@ -456,6 +553,10 @@ fn same_path(a: &Path, b: &Path) -> bool {
 pub fn plan(o: &InstallOpts, f: &Found) -> Result<Vec<Step>, String> {
     let new = ids::version_triplet(&o.version)
         .ok_or_else(|| format!("판 모양이 틀려요: {}", o.version))?;
+    // 지우다 만 파일은 윈도우가 다음에 켤 때 지워요. 지금 깔면 새 파일이 그때 지워지니 먼저 다시 시작하게 해요.
+    if f.pending_delete {
+        return Err(PENDING_DELETE_LINE.to_string());
+    }
     let p = &o.program_dir;
     let d = &o.data_dir;
     let spec = service_spec(o)?;
@@ -511,6 +612,18 @@ pub fn plan(o: &InstallOpts, f: &Found) -> Result<Vec<Step>, String> {
             steps.push(Step::CopyFile {
                 from: o.source_exe.clone(),
                 to: launcher_exe,
+            });
+        }
+        // 지금 깔린 판이 더 옛 판이면(같은 판 다시 설치·처음 설치는 아니에요) 판을 바꾸기 전에 자료 사본을 남겨요.
+        let older_installed = f
+            .current
+            .as_deref()
+            .and_then(ids::version_triplet)
+            .filter(|t| *t < new);
+        if let Some((a, b, c)) = older_installed {
+            steps.push(Step::KeepDb {
+                data_dir: d.clone(),
+                from: format!("{a}.{b}.{c}"),
             });
         }
         steps.push(Step::WriteCurrent {

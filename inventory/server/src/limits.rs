@@ -16,6 +16,26 @@ pub const PHOTOS_PER_UNIT: usize = 4;
 pub const TEXT_MAX: usize = 200;
 /// 이름 글자 수.
 pub const NAME_MAX: usize = 60;
+
+/// 출퇴근 입구(자바스크립트)가 빈칸으로 보는 글자예요(`trim()`과 `\s`가 같아요). 러스트의 `is_whitespace`와는 두
+/// 글자가 달라요: U+FEFF는 입구만, U+0085는 러스트만 빈칸으로 봐요.
+pub fn gateway_space(c: char) -> bool {
+    c == '\u{feff}' || (c.is_whitespace() && c != '\u{85}')
+}
+
+/// 입구가 보기에 빈칸뿐인 글(빈 글도). 이런 비밀번호·이름을 보내면 입구가 `bad_request`로 답하니 서버가 먼저 막아요.
+pub fn gateway_blank(s: &str) -> bool {
+    s.chars().all(gateway_space)
+}
+
+/// 입구가 세는 이름 길이: 빈칸을 모두 뺀 뒤의 UTF-16 단위 수(이모지 한 글자가 2예요). `NAME_MAX`를 넘으면 입구가
+/// `bad_request`로 답해요.
+pub fn gateway_name_len(name: &str) -> usize {
+    name.chars()
+        .filter(|c| !gateway_space(*c))
+        .map(char::len_utf16)
+        .sum()
+}
 /// 송장번호 글자 수.
 pub const TRACKING_MAX: usize = 40;
 /// 돈(입고가·출고가)은 0부터 이 값까지의 정수(원)예요.

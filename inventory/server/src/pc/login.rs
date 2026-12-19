@@ -13,7 +13,7 @@ use crate::events::{Actor, Role, PC_LOGIN};
 use crate::http::gate::client_ip;
 use crate::http::scope::{ApiJson, Out};
 use crate::ids;
-use crate::limits::{NAME_MAX, WAIT_TICKET_MS};
+use crate::limits::{gateway_blank, gateway_name_len, NAME_MAX, WAIT_TICKET_MS};
 use crate::work;
 use crate::St;
 use axum::body::Body;
@@ -731,21 +731,23 @@ fn issue_wait(
     Ok(ticket)
 }
 
-/// `name`: 앞뒤 빈칸을 빼고 1~60자, 제어 글자 없음.
+/// `name`: 앞뒤 빈칸을 빼고 1~60자, 제어 글자 없음. 입구가 `bad_request`로 답할 이름(입구가 보기에 빈칸뿐이거나
+/// 빈칸을 뺀 UTF-16 길이가 60을 넘는 것)도 여기서 막아요(점검 DOOR-5).
 fn read_name(v: &Value) -> Result<String, ApiError> {
     v.get("name")
         .and_then(Value::as_str)
         .map(str::trim)
         .filter(|n| fits(n, NAME_MAX) && !n.chars().any(char::is_control))
+        .filter(|n| !gateway_blank(n) && gateway_name_len(n) <= NAME_MAX)
         .map(str::to_string)
         .ok_or_else(|| bad("name"))
 }
 
-/// `pin`: 1~60자이고 빈칸만이 아님.
+/// `pin`: 1~60자이고 빈칸만이 아님(빈칸은 입구가 보는 대로: U+FEFF도 빈칸).
 fn read_pin(v: &Value) -> Result<String, ApiError> {
     v.get("pin")
         .and_then(Value::as_str)
-        .filter(|p| fits(p, PIN_MAX) && !p.trim().is_empty())
+        .filter(|p| fits(p, PIN_MAX) && !gateway_blank(p))
         .map(str::to_string)
         .ok_or_else(|| bad("pin"))
 }
