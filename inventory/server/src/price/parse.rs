@@ -668,7 +668,13 @@ impl Ctx<'_> {
                 if let Some(c) = (span.name..nc).find_map(|c| car_only(g.get(r, c))) {
                     car = Some(c);
                 }
-                let name = g.get(r, nc);
+                // 줄바꿈(Alt+Enter) · 겹친 빈칸은 한 칸으로(조건 글과 같게). 접수 값 검사가 제어 글자를 막아요.
+                let folded = g
+                    .get(r, nc)
+                    .split_whitespace()
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                let name = folded.as_str();
                 if name.is_empty() {
                     blank += 1;
                     if blank >= 2 {

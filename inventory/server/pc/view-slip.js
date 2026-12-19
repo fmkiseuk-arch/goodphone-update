@@ -87,6 +87,7 @@ export function slipClear(what) {
   SL.serialNote = '';
   SL.unsure = false;
   SL.psum = null;
+  SL.priceDrop = false;
   if (what === 'all') {
     // 손님을 비우면 열어 둔 주소 창 값도 받지 않아요(늦게 온 주소가 다음 손님 칸에 들어가지 않게).
     if (addrBc) addrBc.close();
@@ -160,6 +161,7 @@ function toEdit() {
   SL.body = null;
   SL.req = null;
   SL.psum = null;
+  SL.priceDrop = false;
 }
 
 /** 단가표 칸의 지금 값(모바일 견적만): {req, q} · {why} · null. */
@@ -787,12 +789,16 @@ async function submit() {
   // 확인 한 장의 단가표 줄 · 경고(판매 ④ 설계 5-6): 받은 돈 = 현금 + 이체 + 추입. 매장 지역은 개통실이면 고른 매장.
   const region = cur.hooks.priceRegion ? cur.hooks.priceRegion(office() ? SL.as.place_id : null) : null;
   SL.psum = sumLines(priceOf(saleNow), region, paidOf(body.deal));
+  SL.priceDrop = false;
   SL.body = body;
   SL.stage = 'sum';
   renderAct();
 }
 
 /** [접수 확정]·[다시 보내기]: 같은 몸·같은 req로 보내요. 누르자마자 단추가 잠겨요. */
+/** 단가표 값을 빼고 접수했을 때 끝난 칸에 남기는 한 줄. */
+const PRICE_DROPPED = '단가표 값은 서버가 받지 않아 빼고 접수했어요';
+
 async function send(dupOk) {
   // 30분이 지났으면 앞 손님 값을 보내지 않고 먼저 지워요(전체 점검 S2D-2, 앱과 같게).
   if (SL.busy || !SL.body || idleTick()) return;
@@ -809,7 +815,8 @@ async function send(dupOk) {
     const r = await api('POST', '/slips', body);
     if (gen !== SL.gen) return;
     SL.busy = false;
-    SL.sent = r.slip;
+    SL.sent = SL.priceDrop ? { ...r.slip, warn: [...(r.slip.warn || []), PRICE_DROPPED] } : r.slip;
+    SL.priceDrop = false;
     SL.stage = 'done';
     PR = blankPR();
     SL.deal = blankDeal();
@@ -845,6 +852,14 @@ async function send(dupOk) {
       // 서버가 인쇄 값만 받지 않았어요(약속 1-7): 접수가 먼저라 인쇄 값 없이 새 req로 다시 보내요.
       const { form: _drop, ...rest } = SL.body;
       SL.body = rest;
+      return send(dupOk);
+    }
+    if (e.field === 'price' && SL.body && SL.body.price) {
+      // 서버가 단가표 값만 받지 않았어요(그 사이 판 · 설정이 바뀜 등). 접수는 막지 않아요(판매 ④ 설계 5-6): 값 없이 새 req로
+      // 다시 보내고, 끝난 칸에 한 줄 남겨요.
+      const { price: _drop, ...rest } = SL.body;
+      SL.body = rest;
+      SL.priceDrop = true;
       return send(dupOk);
     }
     if (e.code === 'slip_dup' && office()) {

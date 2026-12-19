@@ -2,7 +2,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  stateFor, reqOf, whyText, totalText, savedText, PB_MSG, devOf, boxInput, sumLines, priceFacts, storeRegionOf, paidOf,
+  stateFor, reqOf, whyText, totalText, savedText, PB_MSG, devOf, boxInput, sumLines, priceFacts, storeRegionOf, paidOf, rowLabels,
 } from '../price-box.js';
 
 const ADDONS = [
@@ -183,4 +183,15 @@ test('price_facts: 접수 상세 단가표 기준 줄', () => {
   assert.equal(none[5][1], '금액 없음(재고없음)');
   assert.deepEqual(priceFacts(null, () => ''), []);
   assert.deepEqual(priceFacts('깨진 값', () => ''), []);
+});
+
+test('row_labels: 조건 고르기 글은 단가표 이름 · 조건(블록 줄 번호는 보이지 않아요), 같으면 차례', () => {
+  const rows = [
+    { row: 6, name: '가상폰 A', head: 3, cond: '가상요금제 (109,000원)' },
+    { row: 20, name: '가상폰 A', head: 15, cond: null },
+  ];
+  assert.deepEqual(rowLabels(rows), ['가상폰 A · 가상요금제 (109,000원)', '가상폰 A']);
+  const same = [{ row: 6, name: '가상폰 A', head: 3, cond: null }, { row: 20, name: '가상폰 A', head: 15, cond: null }];
+  assert.deepEqual(rowLabels(same), ['가상폰 A (1번째)', '가상폰 A (2번째)']);
+  assert.deepEqual(rowLabels([{ row: 1, name: '', head: 2, cond: null }]), ['조건']);
 });

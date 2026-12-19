@@ -171,6 +171,23 @@ export function boxInput(D, S, Q) {
   };
 }
 
+/**
+ * 조건 고르기 글: 단가표 이름 · 조건 글(블록 머리 줄 번호는 판매사에게 뜻이 없어요). 같은 글이 둘 넘으면 위에서부터
+ * 차례를 붙여요. rows = rowsFor(…).rows → 글 목록(같은 차례).
+ */
+export function rowLabels(rows) {
+  const base = rows.map(x => [x.name, x.cond].filter(Boolean).join(' · ') || '조건');
+  const many = new Map();
+  for (const b of base) many.set(b, (many.get(b) || 0) + 1);
+  const nth = new Map();
+  return base.map(b => {
+    if (many.get(b) < 2) return b;
+    const i = (nth.get(b) || 0) + 1;
+    nth.set(b, i);
+    return `${b} (${i}번째)`;
+  });
+}
+
 /** 지역마다 마지막에 고른 지역(이 화면 메모리). */
 let lastRegion = null;
 
@@ -342,8 +359,9 @@ export function priceBox(opts = {}) {
     const q = r.q;
     el.append(line('단가', q.base === null ? whyText(q.why, q.typ) : manText(q.base), 'pb-base'));
     if (r.rows.length > 1) {
-      const sel = h('select', { 'aria-label': '단가표 조건', id: 'pb-row' }, r.rows.map(x =>
-        h('option', { value: String(x.row) }, [x.head, x.cond].filter(Boolean).join(' · ') || '조건')));
+      const labels = rowLabels(r.rows);
+      const sel = h('select', { 'aria-label': '단가표 조건', id: 'pb-row' }, r.rows.map((x, i) =>
+        h('option', { value: String(x.row) }, labels[i])));
       sel.value = String(st.row);
       sel.addEventListener('change', () => {
         st = { ...st, row: Number(sel.value), rowHand: true };
@@ -407,6 +425,8 @@ export function priceBox(opts = {}) {
     /** 새 상담: 고른 것을 비우고 새 판이 있으면 그 판으로. */
     reset() {
       st = null;
+      // 새 손님: 손으로 고른 지역은 버리고 매장 지역부터(개통실은 마지막에 고른 지역 lastRegion을 그대로 써요).
+      regionHand = false;
       renew();
     },
     /** 대리점이 바뀌었을 때(접수 칸): 추가 조건 · 공통 조건을 다시 계산해 그려요. */

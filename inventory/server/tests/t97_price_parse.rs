@@ -258,6 +258,30 @@ fn chung_single_name_col_and_note() {
     assert!(r.skipped.is_empty(), "{:?}", r.skipped);
 }
 
+/// 부가 이름 칸의 줄바꿈(Alt+Enter) · 겹친 빈칸은 한 칸으로 읽어요(마지막 점검 3: 접수 값 검사가 제어 글자를 막아
+/// 단가표 칸이 계산하지 못했어요).
+#[test]
+fn addon_name_spaces_folded() {
+    let mut rows = price_chung();
+    for (r, cells) in rows.iter_mut() {
+        if *r == 17 {
+            cells[2] = Cell::Text("가상\n부가2\t 새".into());
+        }
+    }
+    let r = region("시세표 충청", rows);
+    assert!(
+        r.addons
+            .iter()
+            .any(|a| a.car == "SK" && a.name == "가상 부가2 새"),
+        "{:?}",
+        r.addons
+    );
+    assert!(r
+        .addons
+        .iter()
+        .all(|a| !a.name.chars().any(char::is_control)));
+}
+
 #[test]
 fn chung_out_ask_zero_half() {
     let r = region("시세표 충청", price_chung());

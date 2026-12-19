@@ -84,6 +84,14 @@ test('form_body: 매장 지역 서울은 그대로 남겨요(빈 값만 뺌)', (
   assert.deepEqual(A.formBody(f).body.store_region, { 7: '충청', 8: '서울' });
 });
 
+test('form_body: 켜진 매장 목록을 주면 꺼진 매장 지역은 빼고 보내요(마지막 점검 1: 서버가 400으로 막아 저장이 안 돼요)', () => {
+  const f = A.confForm(conf());
+  f.store_region = { 7: '충청', 8: '서울' };
+  assert.deepEqual(A.formBody(f, ['7']).body.store_region, { 7: '충청' });
+  assert.deepEqual(A.formBody(f, [7, 8]).body.store_region, { 7: '충청', 8: '서울' });
+  assert.deepEqual(A.formBody(f).body.store_region, { 7: '충청', 8: '서울' });
+});
+
 test('summary_lines: 지역마다 수, 견준 것', () => {
   const r = {
     summary: { 서울: { models: 54, cells: 300, out: 2, ask: 1, addons: 12, skipped: 4 }, 충청: { models: 60, cells: 320, out: 0, ask: 0, addons: 12, skipped: 0 } },

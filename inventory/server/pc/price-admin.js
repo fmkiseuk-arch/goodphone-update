@@ -54,8 +54,11 @@ const ctl = /\p{Cc}/u;
 /** 모두 빈 줄인지(통신사·유형 고르기는 보지 않아요). 저장 몸의 줄 번호는 빈 줄을 뺀 차례예요. */
 export const blankRow = row => Object.entries(row).every(([k, v]) => k === 'car' || k === 'typ' || String(v ?? '').trim() === '');
 
-/** 입력 글 → 저장 몸. 모두 빈 줄은 버리고 번호는 남은 줄로 세요. → {body, err: {field, msg}|null} */
-export function formBody(form) {
+/**
+ * 입력 글 → 저장 몸. 모두 빈 줄은 버리고 번호는 남은 줄로 세요. → {body, err: {field, msg}|null}
+ * placeIds(켜진 매장 번호 목록)를 주면 그 밖 매장의 지역은 빼요(꺼진 매장 지역은 서버가 받지 않아요).
+ */
+export function formBody(form, placeIds) {
   let err = null;
   const fail = (field, msg) => {
     if (!err) err = { field, msg };
@@ -73,7 +76,8 @@ export function formBody(form) {
     return w;
   };
   const store_region = {};
-  for (const [k, v] of Object.entries(form.store_region || {})) if (v) store_region[k] = v;
+  const live = placeIds ? new Set(placeIds.map(String)) : null;
+  for (const [k, v] of Object.entries(form.store_region || {})) if (v && (!live || live.has(k))) store_region[k] = v;
   const matches = [];
   (form.matches || []).filter(r => !blankRow(r)).forEach((r, i) => {
     const at = `matches.${i}`;

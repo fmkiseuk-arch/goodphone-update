@@ -3357,6 +3357,9 @@ async function main() {
       check((await pbText('.pb-what')) === 'SK 번호이동 · 가상폰 A', `맞춘 뒤 칸 머리 글이 달라요(${await pbText('.pb-what')})`);
       // 같은 단말이 두 블록에 있어요: 조건 고르기, 처음은 맨 위 블록 줄.
       check((await pg.locator('#pb-row option').count()) === 2, '조건 고르기가 두 줄이 아니에요');
+      // row_labels(마지막 점검 4): 조건 고르기 글은 단가표 이름으로 시작해요(블록 머리 줄 번호 없음).
+      const rowOpts = await pg.locator('#pb-row option').allTextContents();
+      check(rowOpts.every(t => t.startsWith('가상폰 A')) && new Set(rowOpts).size === 2, `조건 고르기 글이 달라요(${rowOpts.join(' / ')})`);
       check((await pg.locator('#pb-row').inputValue()) === '6', '처음 고른 조건 줄이 맨 위 블록이 아니에요');
       // 부가: 모두 끄면 안 든 부가 +7만(가상부가3은 금액 없이 문의) · 받을 금액 0원 → 가상부가1 가입 → -5만, 돌려줄 금액.
       const adds = box.getByRole('group', { name: '단가표 부가서비스' }).getByRole('checkbox');
@@ -3507,6 +3510,39 @@ async function main() {
         await dlg.getByRole('button', { name: '닫기' }).click();
         await pg.evaluate(() => { location.hash = '#consult'; });
         await pg.locator('#sk').waitFor();
+
+        // new_consult_region_back(마지막 점검 2): [새 상담]이면 손으로 고른 지역(충청)을 버리고 매장 지역(다산 = 서울)으로.
+        await pg.locator('#csResult').getByRole('button', { name: '새 상담', exact: true }).click();
+        await pickQuote(pg);
+        await pg.locator('#typ').selectOption({ label: '이동' });
+        await box.locator('.pb-base').waitFor();
+        const backRegion = await pg.locator('#pb-region').inputValue();
+        check(backRegion === '서울', `[새 상담] 뒤 단가표 지역이 ${backRegion}예요(매장 지역 서울이어야 해요)`);
+        await waitPb('.pb-base .pb-v', '-7만');
+        // price_refused_still_sends(마지막 점검 5): 서버가 단가표 값만 받지 않으면(400 price) 값을 빼고 다시 보내 접수는 돼요.
+        let refused = 0;
+        await pg.route('**/pc/api/slips', r => {
+          if (r.request().method() !== 'POST' || !r.request().postDataJSON().price) return r.continue();
+          refused += 1;
+          return r.fulfill({ status: 400, contentType: 'application/json',
+            body: JSON.stringify({ error: { code: 'bad_request', field: 'price', message: '단가표 값을 다시 확인해 주세요' } }) });
+        });
+        await go.click();
+        await pg.locator('#slip-cust-name').fill('단가손님');
+        await pg.locator('#slip-cust-phone').fill('010-3333-4444');
+        await pg.locator('#slip-cust-rrn').fill('900101-1000000');
+        await pg.locator('#slip-deal-agency').selectOption('AB');
+        await pg.locator('#slip-deal-prev_car').selectOption('KT');
+        await ss.getByRole('button', { name: '일련번호는 개통실이 채워요' }).click();
+        await pg.locator('#slip-deal-cash_in').fill('100000');
+        await go.click();
+        await sum.waitFor();
+        const resent = pg.waitForResponse(r => r.request().method() === 'POST' && /\/pc\/api\/slips$/.test(r.url()) && r.status() === 200);
+        await sum.getByRole('button', { name: '접수 확정' }).click();
+        const res2 = await resent;
+        check(refused === 1 && !('price' in res2.request().postDataJSON()), `단가표 값 거절 뒤 값을 빼고 다시 보내지 않았어요(거절 ${refused}번)`);
+        await ss.locator('.slip-done .cs-warn', { hasText: '단가표 값은 서버가 받지 않아 빼고 접수했어요' }).waitFor({ timeout: 5_000 });
+        await pg.unroute('**/pc/api/slips');
       }
 
       // second_hidden: 세컨 · 유선 상담에는 칸이 없어요.

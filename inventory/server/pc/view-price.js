@@ -324,7 +324,7 @@ export function priceSection(section) {
     const saveBtn = h('button', { type: 'button', class: 'primary', id: 'pv-save' }, '설정 저장');
     saveBtn.addEventListener('click', async () => {
       unmark();
-      const { body, err } = formBody(F);
+      const { body, err } = formBody(F, places.map(p => p.place_id));
       if (err) {
         msg.textContent = err.msg;
         mark(err.field);
