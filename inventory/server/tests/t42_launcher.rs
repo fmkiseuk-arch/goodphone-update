@@ -32,7 +32,7 @@ fn timing() -> LaunchTiming {
     }
 }
 
-/// 임시 `P`·`D`와 시험 exe를 `P/versions/0.7.3/`에 둔 시작 프로그램 자리.
+/// 임시 `P`·`D`와 시험 exe를 `P/versions/0.7.4/`에 둔 시작 프로그램 자리.
 struct Rig {
     _tmp: tempfile::TempDir,
     p: PathBuf,
@@ -48,7 +48,7 @@ impl Rig {
         let p = tmp.path().join("P");
         let d = tmp.path().join("D");
         fs::create_dir_all(&d).expect("D");
-        let exe = child_exe(&p, "0.7.3");
+        let exe = child_exe(&p, "0.7.4");
         fs::create_dir_all(exe.parent().expect("판 폴더")).expect("판 폴더");
         fs::copy(env!("CARGO_BIN_EXE_goodphone-server"), &exe).expect("시험 exe 복사");
         Rig {
@@ -175,33 +175,33 @@ fn next_action_table() {
 #[test]
 fn starts_current_and_stops_cleanly() {
     let mut rig = Rig::new();
-    write_current(&rig.p, "0.7.3").expect("current");
+    write_current(&rig.p, "0.7.4").expect("current");
     rig.start();
     assert!(
-        rig.wait_hello("0.7.3", Duration::from_secs(20)),
+        rig.wait_hello("0.7.4", Duration::from_secs(20)),
         "자식이 20초 안에 답하지 않았어요"
     );
     assert_eq!(rig.stop_within(Duration::from_secs(10)), Ok(()));
     assert!(!connects(rig.listen), "멈춘 뒤에도 듣고 있어요");
     let log = rig.log_text();
     assert!(log.contains("launcher_start"), "{log}");
-    assert!(log.contains("child_start version=0.7.3"), "{log}");
+    assert!(log.contains("child_start version=0.7.4"), "{log}");
     assert!(log.contains("child_stop"), "{log}");
 }
 
 #[test]
 fn restarts_after_crash() {
     let mut rig = Rig::new();
-    write_current(&rig.p, "0.7.3").expect("current");
+    write_current(&rig.p, "0.7.4").expect("current");
     rig.start();
-    assert!(rig.wait_hello("0.7.3", Duration::from_secs(20)));
+    assert!(rig.wait_hello("0.7.4", Duration::from_secs(20)));
     let first = rig.child_pid().expect("run.json의 pid");
     kill_hard(first);
     let until = Instant::now() + Duration::from_secs(10);
     let mut back = false;
     while Instant::now() < until {
         let pid = rig.child_pid();
-        if pid.is_some() && pid != Some(first) && rig.hello().as_deref() == Some("0.7.3") {
+        if pid.is_some() && pid != Some(first) && rig.hello().as_deref() == Some("0.7.4") {
             back = true;
             break;
         }
@@ -221,9 +221,9 @@ fn missing_current_waits() {
     let log = rig.log_text();
     assert!(log.contains("no_current"), "{log}");
     assert_eq!(rig.hello(), None);
-    write_current(&rig.p, "0.7.3").expect("current");
+    write_current(&rig.p, "0.7.4").expect("current");
     assert!(
-        rig.wait_hello("0.7.3", Duration::from_secs(20)),
+        rig.wait_hello("0.7.4", Duration::from_secs(20)),
         "current를 쓴 뒤 20초 안에 답하지 않았어요"
     );
     assert_eq!(rig.stop_within(Duration::from_secs(10)), Ok(()));
@@ -234,8 +234,8 @@ fn current_text_rules() {
     let tmp = tempfile::tempdir().expect("임시");
     let p = tmp.path();
     assert!(read_current(p).is_err(), "없으면 Err");
-    fs::write(p.join("current"), "0.7.3\n").expect("current");
-    assert_eq!(read_current(p), Ok("0.7.3".to_string()));
+    fs::write(p.join("current"), "0.7.4\n").expect("current");
+    assert_eq!(read_current(p), Ok("0.7.4".to_string()));
     for bad in ["../x", "", "0.1", "0.2.0.1", "a.b.c", "0.2.0 x"] {
         fs::write(p.join("current"), bad).expect("current");
         assert!(read_current(p).is_err(), "{bad:?}");

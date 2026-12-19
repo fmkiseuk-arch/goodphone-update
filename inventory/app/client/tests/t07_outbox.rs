@@ -183,7 +183,7 @@ fn too_old_keeps_everything() {
     let id = draft_with(&core, "SKT", vec![galaxy("0000061")], Some(7));
     s.push(err(403, "app_too_old", json!({"min_app_version":"0.2.0"})));
     core.register(&none()).ok().unwrap();
-    assert_eq!(core.store().local().update_needed.as_deref(), Some("0.7.2"));
+    assert_eq!(core.store().local().update_needed.as_deref(), Some("0.7.3"));
     assert_eq!(core.item(&id).unwrap().state, State::Sending);
     let before = s.seen().len();
     core.pump();
