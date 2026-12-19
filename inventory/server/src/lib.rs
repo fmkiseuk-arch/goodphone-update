@@ -43,6 +43,7 @@ pub mod update;
 #[cfg(windows)]
 pub mod winsvc;
 pub mod work;
+pub mod xlsx;
 
 use clock::{Clock, ServerClock};
 use config::ServerConfig;
