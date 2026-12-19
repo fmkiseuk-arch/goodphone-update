@@ -858,3 +858,91 @@ fn no_forbidden_keys() {
         assert_eq!(testkit::forbidden_keys_in(&v), Vec::<String>::new());
     }
 }
+
+/// 가림을 풀어도(사장님 2번) 손님 값은 화면 답에만 있어요: 서버 로그 · 기록(`events`)에는 이름 · 전화 · 주민번호 ·
+/// 주소 · 계좌 · 특이사항 · 메모가 없어요. 장부가 답하지 않음 → 관리자 [다시 넣기](또 실패) → 다시 넣기로 들어감,
+/// 앱 · PC(개통실 · 관리자)의 목록 · 상세를 모두 지나요.
+#[test]
+fn customer_values_not_in_log_or_events() {
+    let ts = server();
+    let kim = staff(&ts, KIM, "창동");
+    let mut b = body("4812501");
+    b["cust"]["kind"] = json!("미성년자");
+    b["cust"]["name"] = json!("로그없는손님");
+    b["cust"]["phone"] = json!("010-5555-6666");
+    b["cust"]["rrn"] = json!("100101-3000000");
+    b["cust"]["agent"] = json!("로그없는부모");
+    b["cust"]["agent_rel"] = json!("부");
+    b["cust"]["agent_phone"] = json!("010-5555-7777");
+    b["cust"]["agent_rrn"] = json!("800101-1000000");
+    b["cust"]["addr"] = json!("가상시 로그로 7");
+    b["deal"]["note"] = json!("특이값로그시험");
+    b["deal"]["memo"] = json!("메모값로그시험");
+    b["deal"]["bank"] = json!("KB국민");
+    b["deal"]["account"] = json!("987-65-4321");
+    b["deal"]["holder"] = json!("로그없는예금주");
+    ts.door.set_op_mode("ledger_add", FakeMode::NoAnswer);
+    let s = ok(&post(&ts, &kim, &b))["slip"].clone();
+    assert_eq!(s["ledger"]["state"], "wait");
+    assert_eq!(s["cust"]["name"], "로그없는손님", "답에는 그대로(가림 풂)");
+    let no = s["no"].as_str().unwrap().to_string();
+    let admin = ts.pc_admin();
+    let r = admin.post(&format!("/pc/api/slips/{no}/resend"), &json!({}));
+    assert_eq!(r.status, 200, "{}", r.json());
+    ts.door.set_op_mode("ledger_add", FakeMode::Normal);
+    ts.advance(Duration::from_secs(3_600));
+    ts.tick();
+    assert!(
+        wait_until(Duration::from_secs(10), || ts.door.ledger_rows().len() == 1),
+        "다시 넣기로 장부에 들어가야 해요"
+    );
+    let park = ts.login(PARK.0, PARK.1);
+    for tok in [&kim, &park] {
+        ok(&get(&ts, tok, "/api/v1/slips/mine"));
+        let v = ok(&get(&ts, tok, &format!("/api/v1/slips/{no}")));
+        assert_eq!(v["slip"]["cust"]["name"], "로그없는손님");
+    }
+    let office = ts.pc_office(PARK.0);
+    for h in [&office, &admin] {
+        ok(&h.get("/pc/api/slips"));
+        ok(&h.get(&format!("/pc/api/slips/{no}")));
+    }
+    let lines = ts.log.lines();
+    assert!(
+        lines.iter().any(|l| l.contains("slip_ledger_failed"))
+            && lines.iter().any(|l| l.contains("slip_ledger")),
+        "장부 넣기 실패 · 성공이 로그에 있어야 시험이 뜻이 있어요: {lines:?}"
+    );
+    let events: Vec<String> = ts.read(|c| {
+        c.prepare("SELECT kind || ' ' || COALESCE(data, '') FROM events")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect()
+    });
+    assert!(!events.is_empty());
+    let needles = [
+        "로그없는손님",
+        "로그없는부모",
+        "로그없는예금주",
+        "010-5555-6666",
+        "01055556666",
+        "010-5555-7777",
+        "01055557777",
+        "100101-3000000",
+        "1001013000000",
+        "800101-1000000",
+        "8001011000000",
+        "가상시 로그로 7",
+        "987-65-4321",
+        "987654321",
+        "특이값로그시험",
+        "메모값로그시험",
+    ];
+    for (place, hay) in [("로그", lines.join("\n")), ("기록", events.join("\n"))] {
+        for n in needles {
+            assert!(!hay.contains(n), "{place}에 손님 값({n})이 남았어요");
+        }
+    }
+}
