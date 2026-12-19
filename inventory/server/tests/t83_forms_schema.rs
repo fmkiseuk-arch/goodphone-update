@@ -62,14 +62,14 @@ fn put_forms_rows(c: &Connection) -> rusqlite::Result<()> {
 
 #[test]
 fn fresh_db_is_v6() {
-    assert_eq!(SCHEMA_VERSION, 6);
+    assert!(SCHEMA_VERSION >= 6, "판 6 표는 뒤 판에도 그대로");
     assert_eq!(
         TRACKED_V6,
         ["forms_kit", "form_checks", "form_conf", "notice_kit"]
     );
     let ts = TestServer::start();
     ts.read(|c| {
-        assert_eq!(user_version(c), 6);
+        assert_eq!(user_version(c), SCHEMA_VERSION);
         assert_eq!(
             cols(c, "forms_kit"),
             ["id", "v", "body", "docs", "pages", "bgs", "by_name", "at", "chg", "deleted"]
@@ -95,8 +95,8 @@ fn v5_upgrades_keeping_slips() {
     let mut conn = Connection::open(dir.path().join("v5.sqlite")).unwrap();
     schema::migrate_to(&mut conn, 5).expect("판 5 만들기");
     put_slip(&conn, 1).unwrap();
-    schema::migrate(&mut conn).expect("판 6으로 올리기");
-    assert_eq!(user_version(&conn), 6);
+    schema::migrate(&mut conn).expect("지금 판으로 올리기");
+    assert_eq!(user_version(&conn), SCHEMA_VERSION);
     let (no, form): (String, Option<String>) = conn
         .query_row("SELECT no, form FROM slips", [], |r| {
             Ok((r.get(0)?, r.get(1)?))
@@ -111,7 +111,11 @@ fn v5_upgrades_keeping_slips() {
             |r| r.get(0),
         )
         .unwrap();
-    assert_eq!(full, "6", "판을 올리면 전체 백업 표시");
+    assert_eq!(
+        full,
+        SCHEMA_VERSION.to_string(),
+        "판을 올리면 전체 백업 표시"
+    );
 }
 
 #[test]

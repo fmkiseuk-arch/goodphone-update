@@ -58,11 +58,11 @@ fn admin_chg(c: &Connection, key: &str) -> i64 {
 #[test]
 fn schema_is_v3() {
     // 화면 U1 마지막 점검에서 판 4(찾아보기만 더함), 판매 ②에서 판 5(접수 표), 판매 ③에서 판 6(서식지 표)이 됐어요. 판매 표는 판 3 그대로예요.
-    assert_eq!(SCHEMA_VERSION, 6);
+    assert_eq!(SCHEMA_VERSION, 7);
     assert_eq!(TRACKED_V3, ["sales_source", "sales_admin"]);
     let ts = TestServer::start();
     ts.read(|c| {
-        assert_eq!(user_version(c), 6);
+        assert_eq!(user_version(c), SCHEMA_VERSION);
         for t in SALES_TABLES {
             assert!(has_table(c, t), "{t} 표가 없어요");
         }
@@ -106,8 +106,8 @@ fn v2_db_moves_to_v3() {
     )
     .unwrap();
     assert!(!has_table(&conn, "sales_admin"));
-    schema::migrate(&mut conn).expect("지금 판(6)으로 올리기");
-    assert_eq!(user_version(&conn), 6);
+    schema::migrate(&mut conn).expect("지금 판으로 올리기");
+    assert_eq!(user_version(&conn), SCHEMA_VERSION);
     let n: i64 = conn
         .query_row(
             "SELECT COUNT(*) FROM checks WHERE action_id = 'a1'",
@@ -121,7 +121,7 @@ fn v2_db_moves_to_v3() {
     }
     assert_eq!(
         ops::kv_get(&conn, schema::FULL_AFTER_SCHEMA).unwrap(),
-        Some(json!(6))
+        Some(json!(SCHEMA_VERSION))
     );
 }
 

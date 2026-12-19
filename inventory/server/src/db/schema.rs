@@ -4,7 +4,7 @@ use super::{settings, DbOpenError};
 use rusqlite::{Connection, Transaction, TransactionBehavior};
 
 /// 이 서버가 아는 표 버전.
-pub const SCHEMA_VERSION: i64 = 6;
+pub const SCHEMA_VERSION: i64 = 7;
 
 /// 바뀜 번호(`chg`)와 지우기 금지 트리거를 다는 표(버전 1). `meta`·`local_kv`·`backup_runs`는
 /// 바뀜 번호가 없는 표이고, `events`는 `schema_v1.sql`에 자기 트리거가 따로 있어요.
@@ -39,7 +39,10 @@ pub const TRACKED_V5: [&str; 2] = ["slips", "ledger_names"];
 /// 버전 6에서 더한, 바뀜 번호와 지우기 금지 트리거를 다는 서식지 표(판매 ③ 약속 1-10)와 안내장 문구(판매 ③-2 설계 5-3).
 pub const TRACKED_V6: [&str; 4] = ["forms_kit", "form_checks", "form_conf", "notice_kit"];
 
-/// 바뀜 번호를 다는 표 전부(버전 1 → 2 → 3 → 5 → 6 차례). 10분 백업이 이 차례로 모아요.
+/// 판 7에서 더한 바뀜 번호 표(폰클 처음 재고 들여오기 기록).
+pub const TRACKED_V7: [&str; 1] = ["stock_imports"];
+
+/// 바뀜 번호를 다는 표 전부(버전 1 → 2 → 3 → 5 → 6 → 7 차례). 10분 백업이 이 차례로 모아요.
 pub fn tracked() -> impl Iterator<Item = &'static str> {
     TRACKED_V1
         .iter()
@@ -47,6 +50,7 @@ pub fn tracked() -> impl Iterator<Item = &'static str> {
         .chain(TRACKED_V3.iter())
         .chain(TRACKED_V5.iter())
         .chain(TRACKED_V6.iter())
+        .chain(TRACKED_V7.iter())
         .copied()
 }
 
@@ -62,6 +66,8 @@ const V4_SQL: &str = include_str!("schema_v4.sql");
 const V5_SQL: &str = include_str!("schema_v5.sql");
 /// 버전 6에서 더한 서식지 표와 접수의 인쇄 값 칸(판매 ③ 약속 1-10).
 const V6_SQL: &str = include_str!("schema_v6.sql");
+/// 버전 7에서 더한 폰클 들여오기 기록 표와 묶음의 들여오기 번호 칸.
+const V7_SQL: &str = include_str!("schema_v7.sql");
 /// 처음 관리 값(지어낸 최소 값, 약속 1-2). 가게 값은 PC [자료] → [파일로 넣기]로 넣어요.
 const SALES_SEED: &str = include_str!("../sales/seed.json");
 
@@ -91,7 +97,7 @@ BEGIN SELECT RAISE(ABORT, 'rows are never deleted'); END;
 
 /// 버전마다 올리는 일. `STEPS[n]`이 버전 n을 n + 1로 올려요. 뒤 버전은 더하기만 해요.
 const STEPS: [fn(&Transaction) -> rusqlite::Result<()>; SCHEMA_VERSION as usize] =
-    [to_v1, to_v2, to_v3, to_v4, to_v5, to_v6];
+    [to_v1, to_v2, to_v3, to_v4, to_v5, to_v6, to_v7];
 
 /// 표 버전을 이 서버의 버전까지 올려요. 더 새 버전이면 아무것도 건드리지 않고 `SchemaNewer`예요.
 /// 올리는 일은 모두 한 트랜잭션이에요(중간에 멈추면 아무것도 안 바뀌어요).
@@ -214,6 +220,21 @@ fn to_v6(tx: &Transaction) -> rusqlite::Result<()> {
     }
     tx.execute(
         "INSERT INTO local_kv(key, value, updated_at) VALUES (?1, '6', 0)
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        [FULL_AFTER_SCHEMA],
+    )?;
+    Ok(())
+}
+
+/// 6 → 7: 폰클 들여오기 기록 `stock_imports`와 그 트리거, `batches.import_id` 칸과 찾아보기.
+/// 끝에 전체 백업 표시를 남겨요.
+fn to_v7(tx: &Transaction) -> rusqlite::Result<()> {
+    tx.execute_batch(V7_SQL)?;
+    for table in TRACKED_V7 {
+        tx.execute_batch(&chg_triggers_sql(table))?;
+    }
+    tx.execute(
+        "INSERT INTO local_kv(key, value, updated_at) VALUES (?1, '7', 0)
          ON CONFLICT(key) DO UPDATE SET value = excluded.value",
         [FULL_AFTER_SCHEMA],
     )?;

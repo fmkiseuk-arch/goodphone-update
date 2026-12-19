@@ -74,12 +74,12 @@ fn put_slip(c: &Connection, n: i64) -> rusqlite::Result<usize> {
 
 #[test]
 fn fresh_db_is_v5() {
-    // 판매 ③에서 판 6(서식지 표)이 됐어요. 판 5의 표는 그대로예요.
-    assert_eq!(SCHEMA_VERSION, 6);
+    // 판매 ③에서 판 6(서식지 표), 폰클 들여오기에서 판 7이 됐어요. 판 5의 표는 그대로예요.
+    assert!(SCHEMA_VERSION >= 5);
     assert_eq!(TRACKED_V5, ["slips", "ledger_names"]);
     let ts = TestServer::start();
     ts.read(|c| {
-        assert_eq!(user_version(c), 6);
+        assert_eq!(user_version(c), SCHEMA_VERSION);
         let have = cols(c, "slips");
         for want in SLIP_COLS {
             assert!(have.iter().any(|h| h == want), "slips에 {want} 칸이 없어요");
