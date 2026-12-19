@@ -2162,7 +2162,7 @@ async function main() {
       await slipQuote();
     };
 
-    step = '40. 판매 ④ 단가표 칸: price_box_shows · addon_init_and_check · region_change · keeps_seen_table · new_consult_region · hidden_for_second';
+    step = '40. 판매 ④ 단가표 칸: price_box_shows · addon_init_and_check · row_change · region_change · keeps_seen_table · new_consult_region · hidden_for_second';
     // 관리 값 부가1에 '가상부가1'(자동 선택)을 넣어 상담 부가 → 칸 부가 체크 처음 값을 봐요(앱 h의 checked 속성).
     await pbOpen({}, [['SK', '부가1', '가상부가1', 5000, true, true]]);
     await page.locator('#csPrice').waitFor({ state: 'visible' });
@@ -2196,6 +2196,19 @@ async function main() {
     await waitPb('.pb-unjoined .pb-v', '+5만 · 추가금 문의 1개');
     await waitPb('.pb-total .pb-v', '8만');
     check(await pbCheck('가상부가2').isChecked(), '켠 체크가 다시 그린 뒤 꺼졌어요');
+    // row_change: 조건 줄을 바꾸면 그 줄의 단가(아래 블록은 2만 싸게 지어냄)이고, 체크를 바꿔 다시 그려도 고른 줄이 그대로예요.
+    const pbRows = await page.locator('#pb-row option').evaluateAll((os) => os.map((o) => o.value));
+    await page.locator('#pb-row').selectOption(pbRows[1]);
+    await waitPb('.pb-base .pb-v', '1만');
+    await waitPb('.pb-total .pb-v', '6만');
+    await pbCheck('가상부가2').uncheck();
+    await waitPb('.pb-unjoined .pb-v', '+7만 · 추가금 문의 1개');
+    await waitPb('.pb-total .pb-v', '8만');
+    check((await page.locator('#pb-row').inputValue()) === pbRows[1], '체크를 바꿨더니 고른 조건 줄이 처음 줄로 돌아갔어요');
+    await pbCheck('가상부가2').check();
+    await page.locator('#pb-row').selectOption(pbRows[0]);
+    await waitPb('.pb-base .pb-v', '3만');
+    await waitPb('.pb-total .pb-v', '8만');
     // 지역을 바꾸면 단가가 바뀌고 부가 체크는 상담 값으로 처음부터.
     await page.locator('#pb-region').selectOption('충청');
     await waitPb('.pb-base .pb-v', '4만');
