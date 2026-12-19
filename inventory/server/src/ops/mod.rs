@@ -273,6 +273,11 @@ impl Core {
         self.switch_requested.store(true, Ordering::SeqCst);
     }
 
+    /// 시작 프로그램이 요청을 거절했을 때(`refused`) '요청함'을 풀어요.
+    pub fn clear_switch_requested(&self) {
+        self.switch_requested.store(false, Ordering::SeqCst);
+    }
+
     /// 업데이트 판 정보를 확인하는 공개 열쇠.
     pub fn update_key(&self) -> [u8; 32] {
         *lock(&self.update_key)

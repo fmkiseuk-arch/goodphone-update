@@ -6,8 +6,8 @@ use goodphone_server::config::synced_files;
 use goodphone_server::events::Role;
 use goodphone_server::ids::version_triplet;
 use goodphone_server::launcher::{
-    child_exe, read_current, read_state, rollback_files, write_current, LaunchOpts, LaunchTiming,
-    Launcher, LauncherState, StopSignal, ROLLBACK_STEPS, SWITCH_TRIES,
+    child_exe, give_up_rollback, read_current, read_state, rollback_files, write_current,
+    LaunchOpts, LaunchTiming, Launcher, LauncherState, StopSignal, ROLLBACK_STEPS, SWITCH_TRIES,
 };
 use goodphone_server::log::Log;
 use goodphone_server::ops;
@@ -331,6 +331,9 @@ fn broken_version_rolls_back() {
     assert_eq!(rig.stop_within(Duration::from_secs(10)), Ok(()));
 }
 
+/// SQLite 머리를 가진 가짜 직전 사본.
+const OLD_DB: &[u8] = b"SQLite format 3\0old";
+
 fn state(phase: &str, previous: &str, version: &str, pre: &Path) -> LauncherState {
     LauncherState {
         phase: phase.to_string(),
@@ -376,7 +379,7 @@ fn rollback_resumes_after_each_step() {
         fs::write(db_dir.join("goodphone.sqlite-wal"), b"wal").expect("WAL");
         let pre = d.join("backup").join("pre-update").join("x.sqlite");
         fs::create_dir_all(pre.parent().expect("폴더")).expect("폴더");
-        fs::write(&pre, b"old").expect("직전 사본");
+        fs::write(&pre, OLD_DB).expect("직전 사본");
         let s = state("rolling_back", "0.6.0", "0.6.1", &pre);
         write_state(&p, &s);
 
@@ -391,10 +394,22 @@ fn rollback_resumes_after_each_step() {
         }
         assert_eq!(
             fs::read(db_dir.join("goodphone.sqlite")).expect("DB"),
-            b"old",
+            OLD_DB,
             "n={n}"
         );
         assert!(!db_dir.join("goodphone.sqlite-wal").exists(), "n={n}");
+        // 되돌리기 전 DB(새 판이 쓴 것)는 지우지 않고 옆 폴더에 둬요(-wal도 같이).
+        let aside = db_dir.join("before-rollback-x");
+        assert_eq!(
+            fs::read(aside.join("goodphone.sqlite")).expect("옮겨 둔 DB"),
+            b"new",
+            "n={n}"
+        );
+        assert_eq!(
+            fs::read(aside.join("goodphone.sqlite-wal")).expect("옮겨 둔 WAL"),
+            b"wal",
+            "n={n}"
+        );
         assert!(d.join("rotate-epoch").exists(), "n={n}");
         assert_eq!(read_current(&p).as_deref(), Ok("0.6.0"), "n={n}");
         assert!(fs::read(&old_exe).expect("옛 판") == exe, "n={n}");
@@ -425,6 +440,13 @@ fn launcher_refuses_old_or_busy() {
     });
     assert_eq!(rig.current().as_deref(), Some("0.6.0"));
     assert!(rig.log_text().contains("switch_not_newer"));
+    // 거절도 자식에게 알려요(자식이 '요청함'을 풀고 다음에 다시 해요).
+    let refused: Value = serde_json::from_str(
+        &fs::read_to_string(rig.d.join("update-result.json")).expect("거절 결과"),
+    )
+    .expect("결과 JSON");
+    assert_eq!(refused["result"], json!("refused"));
+    assert_eq!(refused["version"], json!("0.5.9"));
     assert_eq!(rig.stop_within(Duration::from_secs(10)), Ok(()));
 
     write_state(&rig.p, &state("switching", "0.5.9", "0.6.0", &pre));
@@ -443,6 +465,165 @@ fn launcher_refuses_old_or_busy() {
     assert_eq!(rig.current().as_deref(), Some("0.6.0"));
     assert!(!rig.p.join("versions").join("0.6.1").exists());
     assert_eq!(rig.stop_within(Duration::from_secs(10)), Ok(()));
+}
+
+/// 첫 판으로 한 번 띄워 DB를 만들고 표시 줄을 넣은 뒤 멈춘 자리와 그 직전 사본.
+fn rig_with_db(first: &str) -> (Rig, PathBuf) {
+    let mut rig = Rig::new(first);
+    write_current(&rig.p, first).expect("current");
+    rig.start();
+    assert!(rig.wait_hello(Duration::from_secs(20)).is_some());
+    let pre = rig.pre_update_copy();
+    rig.db_conn()
+        .execute(
+            "INSERT INTO local_kv(key, value, updated_at) VALUES ('test_live', '1', 0)",
+            [],
+        )
+        .expect("사본 뒤 쓰기");
+    assert_eq!(rig.stop_within(Duration::from_secs(10)), Ok(()));
+    (rig, pre)
+}
+
+fn has_live_row(rig: &Rig) -> bool {
+    rig.db_conn()
+        .query_row(
+            "SELECT COUNT(*) FROM local_kv WHERE key = 'test_live'",
+            [],
+            |r| r.get::<_, i64>(0),
+        )
+        .expect("local_kv")
+        == 1
+}
+
+/// 시작 프로그램이 다시 켜져 하던 바꾸기를 이어 할 때는 예전에 적은 '답한 때'를 믿지 않고 `hello`부터 다시 봐요
+/// (점검 O2: 컴퓨터가 꺼졌다 켜지면 확인 없이 확정되던 것).
+#[test]
+fn resumed_switch_rechecks_health() {
+    let (mut rig, pre) = rig_with_db("0.6.0");
+    let exe = child_exe(&rig.p, "0.6.1");
+    fs::create_dir_all(exe.parent().expect("판")).expect("판");
+    fs::copy(test_exe(), &exe).expect("0.6.0이라고 답하는 exe");
+    write_current(&rig.p, "0.6.1").expect("current");
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("시각")
+        .as_millis() as i64;
+    let mut s = state("switching", "0.6.0", "0.6.1", &pre);
+    s.healthy_at = Some(now_ms - HOUR);
+    write_state(&rig.p, &s);
+    rig.start();
+    rig.wait_until(Duration::from_secs(60), "되돌리기", |r| {
+        r.current().as_deref() == Some("0.6.0") && !r.p.join("launcher-state.json").exists()
+    });
+    assert_eq!(rig.update_result().as_deref(), Some("rolled_back"));
+    assert!(
+        rig.log_text().contains("switch_unhealthy"),
+        "{}",
+        rig.log_text()
+    );
+    assert_eq!(rig.stop_within(Duration::from_secs(10)), Ok(()));
+}
+
+/// 새 판을 못 띄우면(백신이 잠깐 잡는 때 등) 잠깐씩 쉬었다 다시 해요(점검 O1: 쉬지 않고 3번 세고 되돌리던 것).
+#[test]
+fn spawn_failures_wait_between_tries() {
+    let (mut rig, pre) = rig_with_db("0.6.0");
+    write_current(&rig.p, "0.6.1").expect("current");
+    write_state(&rig.p, &state("switching", "0.6.0", "0.6.1", &pre));
+    let began = Instant::now();
+    rig.start();
+    rig.wait_until(Duration::from_secs(30), "되돌리기", |r| {
+        !r.p.join("launcher-state.json").exists()
+    });
+    let took = began.elapsed();
+    let t = timing();
+    assert!(
+        took >= t.backoff[0] + t.backoff[1],
+        "쉬지 않고 다시 했어요: {took:?}"
+    );
+    assert_eq!(
+        rig.log_text()
+            .matches("child_spawn_failed version=0.6.1")
+            .count(),
+        SWITCH_TRIES as usize
+    );
+    assert_eq!(rig.current().as_deref(), Some("0.6.0"));
+    assert_eq!(rig.stop_within(Duration::from_secs(10)), Ok(()));
+}
+
+/// 직전 사본이 SQLite가 아니면 DB를 건드리지 않고, 몇 번 해 봐도 안 되면 DB는 그대로 둔 채 옛 판으로 돌아가요
+/// (점검 O4: 서버 없이 끝없이 다시 하던 것).
+#[test]
+fn bad_snapshot_gives_up_and_keeps_db() {
+    let (mut rig, _pre) = rig_with_db("0.6.0");
+    let exe = child_exe(&rig.p, "0.6.1");
+    fs::create_dir_all(exe.parent().expect("판")).expect("판");
+    fs::write(&exe, b"broken").expect("새 판");
+    write_current(&rig.p, "0.6.1").expect("current");
+    let bad = rig.d.join("backup").join("pre-update").join("bad.sqlite");
+    fs::write(&bad, b"not a database").expect("망가진 사본");
+    write_state(&rig.p, &state("rolling_back", "0.6.0", "0.6.1", &bad));
+    rig.start();
+    rig.wait_until(Duration::from_secs(60), "포기", |r| {
+        !r.p.join("launcher-state.json").exists()
+    });
+    assert!(
+        rig.log_text().contains("rollback_gave_up"),
+        "{}",
+        rig.log_text()
+    );
+    assert_eq!(rig.current().as_deref(), Some("0.6.0"));
+    let after = rig.wait_hello(Duration::from_secs(20)).expect("옛 판");
+    assert_eq!(after["server_version"], json!("0.6.0"));
+    assert!(has_live_row(&rig), "지금 DB를 잃었어요");
+    assert_eq!(rig.update_result().as_deref(), Some("rolled_back"));
+    assert_eq!(rig.stop_within(Duration::from_secs(10)), Ok(()));
+}
+
+/// 포기할 때 옆 폴더로 옮겨 둔 지금 DB가 있고 제자리가 비었으면 제자리로 돌려놔요.
+#[test]
+fn give_up_moves_live_db_back() {
+    let tmp = tempfile::tempdir().expect("임시");
+    let p = tmp.path().join("P");
+    let d = tmp.path().join("D");
+    fs::create_dir_all(&p).expect("P");
+    write_current(&p, "0.6.1").expect("current");
+    let db_dir = d.join("db");
+    let aside = db_dir.join("before-rollback-x");
+    fs::create_dir_all(&aside).expect("옆 폴더");
+    fs::write(aside.join("goodphone.sqlite"), b"new").expect("DB");
+    fs::write(aside.join("goodphone.sqlite-wal"), b"wal").expect("WAL");
+    let pre = d.join("backup").join("pre-update").join("x.sqlite");
+    let s = state("rolling_back", "0.6.0", "0.6.1", &pre);
+    write_state(&p, &s);
+    give_up_rollback(&p, &d, &s).expect("포기");
+    assert_eq!(
+        fs::read(db_dir.join("goodphone.sqlite")).expect("DB"),
+        b"new"
+    );
+    assert_eq!(
+        fs::read(db_dir.join("goodphone.sqlite-wal")).expect("WAL"),
+        b"wal"
+    );
+    assert_eq!(read_current(&p).as_deref(), Ok("0.6.0"));
+    assert!(!p.join("launcher-state.json").exists());
+    let result: Value =
+        serde_json::from_str(&fs::read_to_string(d.join("update-result.json")).expect("결과"))
+            .expect("결과 JSON");
+    assert_eq!(result["result"], json!("rolled_back"));
+    // 제자리에 DB가 있으면(되살린 뒤) 옆 폴더는 그대로 둬요.
+    fs::create_dir_all(&aside).expect("옆 폴더");
+    fs::write(aside.join("goodphone.sqlite"), b"aside").expect("DB");
+    write_state(&p, &s);
+    give_up_rollback(&p, &d, &s).expect("포기");
+    assert_eq!(
+        fs::read(db_dir.join("goodphone.sqlite")).expect("DB"),
+        b"new"
+    );
+    assert_eq!(
+        fs::read(aside.join("goodphone.sqlite")).expect("옆 DB"),
+        b"aside"
+    );
 }
 
 /// 프로그램 폴더를 가진 시험 서버(설치 끝, 뒤의 일 없음).

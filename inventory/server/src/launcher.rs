@@ -45,11 +45,17 @@ const RESULT_FILE: &str = "update-result.json";
 const ROTATE_FILE: &str = "rotate-epoch";
 /// 건강 확인에서 `hello` 하나를 기다리는 가장 짧은 기한.
 const HELLO_TIMEOUT_MIN: Duration = Duration::from_secs(1);
+/// 되돌리기 파일 일이 이만큼 연달아 실패하면 DB는 그대로 두고 옛 판으로 돌아가요(점검 O4).
+pub const ROLLBACK_GIVE_UP: u32 = 10;
+/// SQLite 파일의 첫 16바이트.
+const SQLITE_HEAD: &[u8; 16] = b"SQLite format 3\0";
+/// DB 파일 이름(`<D>/db/`).
+const DB_NAME: &str = "goodphone.sqlite";
 
 /// 바꾸거나 되돌리는 중의 상태(`<P>/launcher-state.json`).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct LauncherState {
-    /// `"switching"`·`"rolling_back"`.
+    /// `"switching"`·`"rolling_back"`·`"giving_up"`.
     pub phase: String,
     /// 바꾸기 전 판.
     pub previous: String,
@@ -101,9 +107,35 @@ fn remove_dir_if_any(path: &Path) -> io::Result<()> {
     }
 }
 
-/// 되돌리기의 파일 일(자식은 이미 멈춘 뒤). 일곱 단계 모두 몇 번을 다시 해도 같은 결과예요: ① DB의 `-wal`·`-shm`
-/// 지움 ② `pre_update_db`를 `goodphone.sqlite.gp-restore`로 복사 → 디스크에 내림 → DB 자리로 이름 바꾸기 → 폴더도
-/// 내림(유닉스) ③ `<D>/rotate-epoch`가
+/// `path`가 SQLite 파일처럼 보이는지(첫 16바이트).
+pub fn looks_like_sqlite(path: &Path) -> bool {
+    let mut head = [0u8; 16];
+    fs::File::open(path)
+        .and_then(|mut f| f.read_exact(&mut head))
+        .is_ok()
+        && &head == SQLITE_HEAD
+}
+
+/// 되돌리기 전 DB(새 판이 쓴 것)를 옮겨 두는 폴더 `<D>/db/before-rollback-<직전 사본 이름>/`. 직전 사본 이름에
+/// 때가 들어 있어서 업데이트마다 달라요.
+pub fn rollback_aside_dir(data_dir: &Path, s: &LauncherState) -> PathBuf {
+    let stem = s
+        .pre_update_db
+        .file_stem()
+        .and_then(|n| n.to_str())
+        .unwrap_or("x");
+    data_dir.join("db").join(format!("before-rollback-{stem}"))
+}
+
+/// `<D>/db/goodphone.sqlite` + `suffix`(`""`·`"-wal"`·`"-shm"`·`".gp-restore"`).
+fn db_file(data_dir: &Path, suffix: &str) -> PathBuf {
+    data_dir.join("db").join(format!("{DB_NAME}{suffix}"))
+}
+
+/// 되돌리기의 파일 일(자식은 이미 멈춘 뒤). 직전 사본이 SQLite가 아니면 아무것도 하지 않고 `InvalidData`예요.
+/// 일곱 단계 모두 몇 번을 다시 해도 같은 결과예요: ① 지금 DB를 지우지 않고 `before-rollback-…/`로 옮김(`-wal`·`-shm`
+/// 먼저, DB 파일은 맨 뒤. 옆 폴더에 DB 파일이 이미 있으면 한 것) ② 남은 `-wal`·`-shm` 지움 → `pre_update_db`를
+/// `goodphone.sqlite.gp-restore`로 복사 → 디스크에 내림 → DB 자리로 이름 바꾸기 → 폴더도 내림(유닉스) ③ `<D>/rotate-epoch`가
 /// 없으면 씀 ④ `current` = `previous` ⑤ `update-result.json` = `rolled_back` ⑥ `versions/<version>/`과
 /// `staging/<version>/`·`staging/<version>.exe.gz` 지움 ⑦ 상태 파일 지움. `crash_after = Some(n)`이면 n단계 뒤에 꺼진 것처럼 `Ok(false)`예요(시험용). 다 하면 `Ok(true)`.
 pub fn rollback_files(
@@ -112,20 +144,32 @@ pub fn rollback_files(
     s: &LauncherState,
     crash_after: Option<u8>,
 ) -> io::Result<bool> {
-    let db = data_dir.join("db").join("goodphone.sqlite");
-    let side = |suffix: &str| {
-        let mut name = db.as_os_str().to_os_string();
-        name.push(suffix);
-        PathBuf::from(name)
-    };
+    if !looks_like_sqlite(&s.pre_update_db) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "업데이트 직전 사본이 DB가 아니에요",
+        ));
+    }
+    let db = db_file(data_dir, "");
     for step in 1..=ROLLBACK_STEPS {
         match step {
             1 => {
-                remove_file_if_any(&side("-wal"))?;
-                remove_file_if_any(&side("-shm"))?;
+                let aside = rollback_aside_dir(data_dir, s);
+                if !aside.join(DB_NAME).exists() {
+                    fs::create_dir_all(&aside)?;
+                    for suffix in ["-wal", "-shm", ""] {
+                        let from = db_file(data_dir, suffix);
+                        if from.exists() {
+                            fs::rename(&from, aside.join(format!("{DB_NAME}{suffix}")))?;
+                        }
+                    }
+                    sync_dir(&aside)?;
+                }
             }
             2 => {
-                let tmp = side(".gp-restore");
+                remove_file_if_any(&db_file(data_dir, "-wal"))?;
+                remove_file_if_any(&db_file(data_dir, "-shm"))?;
+                let tmp = db_file(data_dir, ".gp-restore");
                 fs::copy(&s.pre_update_db, &tmp)?;
                 sync_file(&tmp)?;
                 fs::rename(&tmp, &db)?;
@@ -141,12 +185,7 @@ pub fn rollback_files(
             }
             4 => write_current(program_dir, &s.previous)?,
             5 => write_result(data_dir, "rolled_back", &s.version)?,
-            6 => {
-                remove_dir_if_any(&program_dir.join("versions").join(&s.version))?;
-                let staging = program_dir.join("staging");
-                remove_dir_if_any(&staging.join(&s.version))?;
-                remove_file_if_any(&staging.join(format!("{}.exe.gz", s.version)))?;
-            }
+            6 => remove_version_files(program_dir, &s.version)?,
             _ => remove_file_if_any(&program_dir.join(STATE_FILE))?,
         }
         if crash_after == Some(step) {
@@ -154,6 +193,40 @@ pub fn rollback_files(
         }
     }
     Ok(true)
+}
+
+/// `versions/<version>/`과 `staging/<version>/`·`staging/<version>.exe.gz`를 지워요.
+fn remove_version_files(program_dir: &Path, version: &str) -> io::Result<()> {
+    remove_dir_if_any(&program_dir.join("versions").join(version))?;
+    let staging = program_dir.join("staging");
+    remove_dir_if_any(&staging.join(version))?;
+    remove_file_if_any(&staging.join(format!("{version}.exe.gz")))
+}
+
+/// 되돌리기를 그만둬요(점검 O4): 상태를 `giving_up`으로 쓰고(중간에 꺼지면 여기부터 다시) → 제자리에 DB 파일이
+/// 없으면 옆 폴더로 옮겨 둔 지금 DB를 제자리로(`-wal`·`-shm` 먼저, 제자리에 없는 것만) → `current` = `previous` →
+/// `update-result.json` = `rolled_back`(그 판을 다시 받지 않게) → 새 판 파일 지움 → 상태 파일 지움. DB는 되돌리지 않아요.
+pub fn give_up_rollback(program_dir: &Path, data_dir: &Path, s: &LauncherState) -> io::Result<()> {
+    let mut giving_up = s.clone();
+    giving_up.phase = "giving_up".to_string();
+    write_state(program_dir, &giving_up)?;
+    if !db_file(data_dir, "").exists() {
+        let aside = rollback_aside_dir(data_dir, s);
+        for suffix in ["-wal", "-shm", ""] {
+            let from = aside.join(format!("{DB_NAME}{suffix}"));
+            let to = db_file(data_dir, suffix);
+            if from.exists() && !to.exists() {
+                fs::rename(&from, &to)?;
+            }
+        }
+        if let Some(dir) = db_file(data_dir, "").parent() {
+            sync_dir(dir)?;
+        }
+    }
+    write_current(program_dir, &s.previous)?;
+    write_result(data_dir, "rolled_back", &s.version)?;
+    remove_version_files(program_dir, &s.version)?;
+    remove_file_if_any(&program_dir.join(STATE_FILE))
 }
 
 /// 윈도우 서비스 이름(설치가 만들고 `service`가 디스패처에 알려요).
@@ -450,6 +523,8 @@ pub struct Launcher {
     opts: LaunchOpts,
     log: Arc<Log>,
     child: Option<Running>,
+    /// 되돌리기 파일 일이 연달아 실패한 수.
+    rollback_fails: u32,
 }
 
 impl Launcher {
@@ -458,6 +533,7 @@ impl Launcher {
             opts,
             log,
             child: None,
+            rollback_fails: 0,
         }
     }
 
@@ -480,6 +556,7 @@ impl Launcher {
             if let Some(state) = self.load_state() {
                 let flow = match state.phase.as_str() {
                     "rolling_back" => self.roll_back(stop, state),
+                    "giving_up" => self.give_up(stop, state),
                     _ => self.drive_switch(stop, state),
                 };
                 match flow {
@@ -545,7 +622,9 @@ impl Launcher {
             return None;
         }
         match read_state(&self.opts.program_dir) {
-            Some(s) if s.phase == "switching" || s.phase == "rolling_back" => Some(s),
+            Some(s) if matches!(s.phase.as_str(), "switching" | "rolling_back" | "giving_up") => {
+                Some(s)
+            }
             _ => {
                 self.log.line("state_bad", &[]);
                 let _ = fs::remove_file(&path);
@@ -697,6 +776,7 @@ impl Launcher {
         let refuse = |why: &str, version: &str| {
             self.log.line(why, &[("version", version.to_string())]);
             let _ = fs::remove_file(&path);
+            self.tell_refused(version);
             None
         };
         let Ok(req) = serde_json::from_str::<SwitchRequest>(&text) else {
@@ -720,6 +800,19 @@ impl Launcher {
         Some(req)
     }
 
+    /// 거절을 자식에게 알려요(점검 O3): 아직 읽지 않은 결과 파일이 없을 때만 `update-result.json` = `refused`.
+    /// 자식은 이것을 읽고 '요청함'을 풀어 다음에 다시 해요.
+    fn tell_refused(&self, version: &str) {
+        let d = &self.opts.data_dir;
+        if d.join(RESULT_FILE).exists() {
+            return;
+        }
+        if let Err(e) = write_result(d, "refused", version) {
+            self.log
+                .line("result_write_failed", &[("kind", io_kind(&e))]);
+        }
+    }
+
     /// 바꾸거나 되돌리는 중에 온 요청은 모두 `switch_busy`로 지워요.
     fn refuse_requests(&self) {
         if let Some(req) = self.take_switch_request() {
@@ -741,9 +834,10 @@ impl Launcher {
         if let Err(e) = copy_exe(&staged_exe(&p, &v), &child_exe(&p, &v)) {
             self.log.line(
                 "switch_copy_failed",
-                &[("version", v), ("kind", io_kind(&e))],
+                &[("version", v.clone()), ("kind", io_kind(&e))],
             );
             let _ = fs::remove_file(p.join(REQUEST_FILE));
+            self.tell_refused(&v);
             return;
         }
         let state = LauncherState {
@@ -757,9 +851,10 @@ impl Launcher {
         if let Err(e) = write_state(&p, &state) {
             self.log.line(
                 "switch_state_failed",
-                &[("version", v), ("kind", io_kind(&e))],
+                &[("version", v.clone()), ("kind", io_kind(&e))],
             );
             let _ = fs::remove_file(p.join(REQUEST_FILE));
+            self.tell_refused(&v);
             return;
         }
         let _ = fs::remove_file(p.join(REQUEST_FILE));
@@ -772,8 +867,9 @@ impl Launcher {
         self.stop_child();
     }
 
-    /// 바꾸는 중(`switching`): 새 판을 띄워 `health` 안에 그 판이 답하기를 기다리고(실패마다 `tries`), 답한 뒤
-    /// `confirm` 동안 살아 있으면 확정, `tries`가 3이 되면 되돌려요. 상태 파일에서 이어 할 수 있어요.
+    /// 바꾸는 중(`switching`): 새 판을 띄워 `health` 안에 그 판이 답하기를 기다리고(실패마다 `tries`, 다음 시도 전에
+    /// `backoff`만큼 쉬어요), 답한 뒤 `confirm` 동안 살아 있으면 확정, `tries`가 3이 되면 되돌려요. 상태 파일에서
+    /// 이어 할 수 있어요. 이어 할 때는 예전에 적은 '답한 때'를 믿지 않고 `hello`부터 다시 봐요(점검 O2).
     fn drive_switch(&mut self, stop: &StopSignal, mut s: LauncherState) -> Flow {
         let p = self.opts.program_dir.clone();
         if read_current(&p).ok().as_deref() != Some(s.version.as_str()) {
@@ -781,6 +877,9 @@ impl Launcher {
                 self.log
                     .line("current_write_failed", &[("kind", io_kind(&e))]);
             }
+        }
+        if s.healthy_at.take().is_some() {
+            self.save_state(&s);
         }
         loop {
             if stop.stopped() {
@@ -795,42 +894,51 @@ impl Launcher {
                 s.tries += 1;
                 s.healthy_at = None;
                 self.save_state(&s);
+                if self.pause_after_try(stop, s.tries) {
+                    return Flow::Stopped;
+                }
                 continue;
             }
-            if s.healthy_at.is_none() {
-                match self.wait_healthy(stop, &s.version) {
-                    Health::Stopped => {
-                        self.stop_child();
+            // 확정 기다림은 늘 이번에 답한 때부터 재요(자식이 끝나면 다시 띄워 `hello`부터 봐요).
+            let since = match self.wait_healthy(stop, &s.version) {
+                Health::Stopped => {
+                    self.stop_child();
+                    return Flow::Stopped;
+                }
+                Health::Failed(why) => {
+                    self.kill_child();
+                    s.tries += 1;
+                    self.log.line(
+                        "switch_unhealthy",
+                        &[
+                            ("version", s.version.clone()),
+                            ("why", why.to_string()),
+                            ("tries", s.tries.to_string()),
+                        ],
+                    );
+                    self.save_state(&s);
+                    if self.pause_after_try(stop, s.tries) {
                         return Flow::Stopped;
                     }
-                    Health::Failed(why) => {
-                        self.kill_child();
-                        s.tries += 1;
-                        self.log.line(
-                            "switch_unhealthy",
-                            &[
-                                ("version", s.version.clone()),
-                                ("why", why.to_string()),
-                                ("tries", s.tries.to_string()),
-                            ],
-                        );
-                        self.save_state(&s);
-                        continue;
-                    }
-                    Health::Healthy => {
-                        s.healthy_at = Some(pc_now_ms());
-                        self.save_state(&s);
-                        self.log
-                            .line("switch_healthy", &[("version", s.version.clone())]);
-                    }
+                    continue;
                 }
-            }
-            match self.wait_confirm(stop, &s) {
+                Health::Healthy => {
+                    s.healthy_at = Some(pc_now_ms());
+                    self.save_state(&s);
+                    self.log
+                        .line("switch_healthy", &[("version", s.version.clone())]);
+                    Instant::now()
+                }
+            };
+            match self.wait_confirm(stop, since) {
                 Confirm::Stopped => return Flow::Stopped,
                 Confirm::Exited => {
                     s.tries += 1;
                     s.healthy_at = None;
                     self.save_state(&s);
+                    if self.pause_after_try(stop, s.tries) {
+                        return Flow::Stopped;
+                    }
                 }
                 Confirm::Done => {
                     self.confirm_switch(&s);
@@ -838,6 +946,17 @@ impl Launcher {
                 }
             }
         }
+    }
+
+    /// 새 판 시도가 실패한 뒤 다음 시도 전에 `backoff[tries-1]`만큼 쉬어요(마지막 시도 뒤에는 쉬지 않고 바로
+    /// 되돌려요). 멈춤 신호가 오면 참.
+    fn pause_after_try(&self, stop: &StopSignal, tries: u32) -> bool {
+        if tries >= SWITCH_TRIES {
+            return false;
+        }
+        let backoff = &self.opts.timing.backoff;
+        let i = usize::try_from(tries.saturating_sub(1)).unwrap_or(0);
+        stop.wait(backoff[i.min(backoff.len() - 1)])
     }
 
     /// 새 판이 `hello`에 `version`으로 답하기를 `health`까지 기다려요. 다른 판이 답하거나 자식이 끝나면 바로 실패예요.
@@ -864,12 +983,11 @@ impl Launcher {
         }
     }
 
-    /// 답한 때(`healthy_at`)에서 `confirm`이 지날 때까지 자식이 살아 있는지 봐요.
-    fn wait_confirm(&mut self, stop: &StopSignal, s: &LauncherState) -> Confirm {
-        let confirm_ms = i64::try_from(self.opts.timing.confirm.as_millis()).unwrap_or(i64::MAX);
-        let healthy_at = s.healthy_at.unwrap_or_else(pc_now_ms);
+    /// 이번에 답한 때(`since`, 벽시계가 아닌 `Instant`)에서 `confirm`이 지날 때까지 자식이 살아 있는지 봐요.
+    fn wait_confirm(&mut self, stop: &StopSignal, since: Instant) -> Confirm {
+        let confirm = self.opts.timing.confirm;
         loop {
-            if pc_now_ms().saturating_sub(healthy_at) >= confirm_ms {
+            if since.elapsed() >= confirm {
                 return Confirm::Done;
             }
             if stop.wait(self.opts.timing.poll) {
@@ -926,11 +1044,18 @@ impl Launcher {
         self.roll_back(stop, s)
     }
 
-    /// 되돌리기의 파일 일을 처음부터 해요(자식을 띄우기 전). 실패하면 로그를 남기고 잠시 뒤 바깥 돌기가 다시 해요.
+    /// 되돌리기의 파일 일을 처음부터 해요(자식을 띄우기 전). 실패하면 로그를 남기고 실패 수만큼 쉬었다 바깥 돌기가
+    /// 다시 해요. 직전 사본이 DB가 아니거나 `ROLLBACK_GIVE_UP`번 연달아 실패하면 그만둬요(`give_up`, 점검 O4).
     fn roll_back(&mut self, stop: &StopSignal, s: LauncherState) -> Flow {
         self.stop_child();
+        if !looks_like_sqlite(&s.pre_update_db) {
+            self.log
+                .line("rollback_no_snapshot", &[("version", s.version.clone())]);
+            return self.give_up(stop, s);
+        }
         match rollback_files(&self.opts.program_dir, &self.opts.data_dir, &s, None) {
             Ok(_) => {
+                self.rollback_fails = 0;
                 self.log.line(
                     "rolled_back",
                     &[("version", s.version), ("previous", s.previous)],
@@ -938,7 +1063,42 @@ impl Launcher {
                 Flow::Continue
             }
             Err(e) => {
-                self.log.line("rollback_failed", &[("kind", io_kind(&e))]);
+                self.rollback_fails += 1;
+                self.log.line(
+                    "rollback_failed",
+                    &[
+                        ("kind", io_kind(&e)),
+                        ("tries", self.rollback_fails.to_string()),
+                    ],
+                );
+                if self.rollback_fails >= ROLLBACK_GIVE_UP {
+                    return self.give_up(stop, s);
+                }
+                let backoff = &self.opts.timing.backoff;
+                let i = usize::try_from(self.rollback_fails - 1).unwrap_or(0);
+                if stop.wait(backoff[i.min(backoff.len() - 1)]) {
+                    Flow::Stopped
+                } else {
+                    Flow::Continue
+                }
+            }
+        }
+    }
+
+    /// 되돌리기를 그만둬요: DB는 그대로(옮겨 뒀으면 제자리로) 두고 옛 판으로. 실패하면 잠시 뒤 다시 해요.
+    fn give_up(&mut self, stop: &StopSignal, s: LauncherState) -> Flow {
+        self.stop_child();
+        self.rollback_fails = 0;
+        match give_up_rollback(&self.opts.program_dir, &self.opts.data_dir, &s) {
+            Ok(()) => {
+                self.log.line(
+                    "rollback_gave_up",
+                    &[("version", s.version), ("previous", s.previous)],
+                );
+                Flow::Continue
+            }
+            Err(e) => {
+                self.log.line("give_up_failed", &[("kind", io_kind(&e))]);
                 let wait = self.opts.timing.backoff[self.opts.timing.backoff.len() - 1];
                 if stop.wait(wait) {
                     Flow::Stopped

@@ -579,6 +579,37 @@ fn tick_reads_update_result() {
     assert_eq!(ops_update(&ts)["last_result"], json!("rolled_back"));
 }
 
+/// 시작 프로그램이 바꾸기 요청을 거절하면(`refused`) '요청함'을 풀어서 다음에 다시 할 수 있어요. 받아 둔 판과
+/// 마지막 결과는 그대로이고 오류 표에 `update_install`을 남겨요(점검 O3).
+#[test]
+fn refused_result_clears_switch_request() {
+    let ts = server_at(T0);
+    ops::mark_setup_done(&ts.state.cfg, T0).expect("설치 끝");
+    run_full(&ts);
+    send_status(&ts, "start");
+    let now = ts.state.clock.now_ms();
+    let before =
+        json!({ "last_check_at": 123, "last_result": "staged", "staged_version": "0.1.1" });
+    ts.write(|tx| kv_set(tx, "ops_update", &before, now))
+        .expect("ops_update");
+    ts.state.core.set_switch_requested();
+    let file = ts.state.cfg.data_dir.join("update-result.json");
+    fs::write(
+        &file,
+        json!({ "v": 1, "result": "refused", "version": "0.1.1", "at": now }).to_string(),
+    )
+    .expect("결과 파일");
+    let did = ts.tick();
+    assert!(did.contains(&"update_result"), "{did:?}");
+    assert!(!file.exists(), "결과 파일이 남았어요");
+    assert!(
+        !ts.state.core.switch_requested(),
+        "요청함이 풀리지 않았어요"
+    );
+    assert_eq!(ops_update(&ts), before);
+    assert!(error_codes(&ts).contains(&"update_install".to_string()));
+}
+
 /// `Opts.ops_jobs`면 시험 서버도 tick 돌기를 켜요(첫 tick은 바로: 설치가 끝났으니 첫 full과 켠 뒤 상태).
 #[test]
 fn ops_jobs_runs_first_tick() {

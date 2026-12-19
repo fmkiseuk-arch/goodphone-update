@@ -233,10 +233,10 @@ where
     blocking(st, f).await.unwrap_or(false)
 }
 
-/// 업데이트 결과 파일의 값: 결과(`installed`·`rolled_back`)와 판(`숫자.숫자.숫자`일 때만).
+/// 업데이트 결과 파일의 값: 결과(`installed`·`rolled_back`·`refused`)와 판(`숫자.숫자.숫자`일 때만).
 type UpdateResult = (&'static str, Option<String>);
 
-/// `<D>/update-result.json`: 없거나 읽지 못하면 `None`. 있으면 `Some(Some((installed|rolled_back, 판)))`, 모양이
+/// `<D>/update-result.json`: 없거나 읽지 못하면 `None`. 있으면 `Some(Some((installed|rolled_back|refused, 판)))`, 모양이
 /// 틀리면 `Some(None)`.
 fn read_result(st: &St) -> Option<Option<UpdateResult>> {
     let text = std::fs::read_to_string(st.cfg.data_dir.join(RESULT_FILE)).ok()?;
@@ -247,6 +247,7 @@ fn read_result(st: &St) -> Option<Option<UpdateResult>> {
     let result = match v.get("result").and_then(Value::as_str) {
         Some("installed") => "installed",
         Some("rolled_back") => "rolled_back",
+        Some("refused") => "refused",
         _ => return Some(None),
     };
     let version = v
@@ -259,7 +260,9 @@ fn read_result(st: &St) -> Option<Option<UpdateResult>> {
 
 /// 결과를 `ops_update`(`last_check_at`은 그대로, `staged_version`은 비움)에 적고 파일을 지워요. `rolled_back`이면
 /// 그 판을 `bad_version`으로 적고(그 판과 그보다 낮은 판은 다시 받지도 바꾸지도 않아요) 오류 표에 남겨요. 모양이
-/// 틀린 파일은 적지 않고 지워요. DB에 적지 못했으면 파일을 두고 다음 `tick`에 다시 해요.
+/// 틀린 파일은 적지 않고 지워요. DB에 적지 못했으면 파일을 두고 다음 `tick`에 다시 해요. `refused`(시작 프로그램이
+/// 바꾸기 요청을 거절함, 점검 O3)는 `ops_update`를 그대로 두고 '요청함'만 풀어 다음에 다시 하게 하고 오류 표에
+/// `update_install`을 남겨요.
 async fn apply_result(st: &St, result: Option<UpdateResult>) {
     let path = st.cfg.data_dir.join(RESULT_FILE);
     let Some((result, version)) = result else {
@@ -268,6 +271,14 @@ async fn apply_result(st: &St, result: Option<UpdateResult>) {
         return;
     };
     let now = st.clock.now_ms();
+    if result == "refused" {
+        st.core.clear_switch_requested();
+        remove_result(st, &path);
+        st.core.note_error("update_install", now);
+        st.log
+            .line("update_result", &[("result", result.to_string())]);
+        return;
+    }
     let written = st
         .db
         .write(move |tx| {
