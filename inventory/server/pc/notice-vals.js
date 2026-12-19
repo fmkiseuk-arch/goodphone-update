@@ -30,6 +30,33 @@ export function noticeDefault(input) {
   return [];
 }
 
+/** 오늘부터 그날(상담 날짜 칸 값 `YYYY-MM-DD`)까지 며칠. 모양이 틀리거나 없는 날(2027-13-40)이면 0. */
+function daysTo(today, d) {
+  const s = String(d == null ? '' : d);
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(s);
+  if (!m) return 0;
+  const [y, mo, dd] = String(today).split('-').map(Number);
+  const n = Math.round((Date.UTC(+m[1], +m[2] - 1, +m[3]) - Date.UTC(y, mo - 1, dd)) / 86400000);
+  return addDays(today, n) === s ? n : 0;
+}
+
+const OFF_KEYS = ['a1', 'a2', 'a3', 'ins'];
+/**
+ * 상담 [부가서비스 변경]에서 해지를 체크한 줄의 해지일(고친 날이 없으면 관리 값 `ak`일). 고친 줄이 하나도 없으면
+ * 빈 배열(관리 값 그대로 찍어요). → [{n: 오늘부터 며칠, name}] (부가1 · 2 · 3 · 보험 차례)
+ */
+function offDays(input, ak) {
+  const S = input.S || {};
+  const cur = input.cur || {};
+  const on = Array.isArray(S.chOff) ? S.chOff : [];
+  const od = S.chOffD && typeof S.chOffD === 'object' ? S.chOffD : {};
+  const rows = OFF_KEYS.filter((k) => on.includes(k) && S[k]).map((k) => {
+    const e = daysTo(input.today, od[k]);
+    return { n: e >= 1 ? e : ak, ed: e >= 1, name: pkName(cur[k] || S[k]) };
+  });
+  return rows.some((r) => r.ed) ? rows.filter((r) => r.n > 0).map(({ n, name }) => ({ n, name })) : [];
+}
+
 /** 문구 · 토큰에 쓰는 바탕(notice-kit `fill`의 ctx). */
 function ctxOf(input, kit, car) {
   const { S, D } = input;
@@ -38,6 +65,14 @@ function ctxOf(input, kit, car) {
   const note = (D && D.adm && D.adm.notice) || {};
   const adm = {};
   for (const k of ADM_NUMS) adm[k] = +((note[k] || {})[car]) || 0;
+  // 상담 화면에서 고친 날짜는 그 상담의 날 수로 바꿔 찍어요(사장님 2026-12-19 "종이에도 고친 날짜 찍히게").
+  // 요금제 변경일 E → 요금제 유지일 = (E − 오늘) − 1, 해지 줄들의 해지일(다르면 가장 늦은 날) → 부가 해지 가능일.
+  // 그래서 견적서 줄 · 고객 안내장 · 문구 토큰({D+요금제 유지일+1} 등)이 모두 같은 날을 찍어요. 오늘 · 지난 날 ·
+  // 잘못된 날은 안 써요(요금제는 내일 바꾸는 것도 유지일 0일이라 안 써요).
+  const offs = mobile(input) ? offDays(input, adm['부가 해지 가능일']) : [];
+  const pd = mobile(input) && S ? daysTo(input.today, S.chPlanD) : 0;
+  if (pd >= 2) adm['요금제 유지일'] = pd - 1;
+  if (offs.length) adm['부가 해지 가능일'] = Math.max(...offs.map((o) => o.n));
   const r = S && CARD_KINDS.includes(S.card) ? cardRow(D, S) : null;
   const t = r ? cardTierNow(S, r) : null;
   const amt = +cur.cardAmt || 0;
@@ -47,7 +82,7 @@ function ctxOf(input, kit, car) {
       name: String(cur.cardName || (r ? r[1] : '') || ''), tier: t ? String(t[0]) : '', disc: r ? cardDiscNow(D, S) : 0,
       amt, m: amt && r ? Math.round(inst(amt, 24, (parseFloat(r[3]) || 0) / 100) / 10) * 10 : 0,
     },
-    r, t,
+    r, t, offs,
   };
 }
 
@@ -123,10 +158,19 @@ function estPage(input, ctx, car) {
   const keep = num(ctx, '휴대폰 유지일');
   const pKeep = num(ctx, '요금제 유지일');
   const aKeep = num(ctx, '부가 해지 가능일');
+  // 1차 · 2차 요금제를 모두 골랐고 1차 줄이 찍히고 2차 변경일이 있으면 1차 · 2차 두 줄(1차를 지우면 상담 화면도 2차 칸을 숨겨요).
+  // 해지 줄마다 해지일이 다르면 날짜마다 한 줄(이름과 함께).
+  const p2 = S.chPlan && S.chPlan2 && pKeep ? daysTo(today, S.chPlanD2) : 0;
+  const byDay = new Map();
+  for (const o of ctx.offs) byDay.set(o.n, (byDay.get(o.n) || []).concat(o.name ? [o.name] : []));
+  const offTips = byDay.size > 1
+    ? [...byDay].sort((a, b) => a[0] - b[0]).map(([d, names]) => ['부가 해지', `${ymdD(addDays(today, d))}부터`, `(D+${d}${names.length ? ` · ${names.join(', ')}` : ''})`])
+    : [['부가 해지', aKeep ? `${ymdD(addDays(today, aKeep))}부터` : '안내장 확인', aKeep ? `(D+${aKeep})` : '']];
   const tips = [
     ['회선 유지', keep ? `${ymdD(addDays(today, keep))}까지` : '', keep ? `(${keep}일)` : ''],
-    ['요금제 변경', pKeep ? `${ymdD(addDays(today, pKeep + 1))}부터` : '', pKeep ? `(D+${pKeep + 1})` : ''],
-    ['부가 해지', aKeep ? `${ymdD(addDays(today, aKeep))}부터` : '안내장 확인', aKeep ? `(D+${aKeep})` : ''],
+    [p2 >= 1 ? '요금제 1차' : '요금제 변경', pKeep ? `${ymdD(addDays(today, pKeep + 1))}부터` : '', pKeep ? `(D+${pKeep + 1})` : ''],
+    ...(p2 >= 1 ? [['요금제 2차', `${ymdD(addDays(today, p2))}부터`, `(D+${p2})`]] : []),
+    ...offTips,
   ].filter((x) => x[1]);
 
   const pl = input.planRow || [];

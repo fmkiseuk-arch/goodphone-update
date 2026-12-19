@@ -195,6 +195,50 @@ test('n1_mine_adds', () => {
   assert.equal(n3.date, '2026년 12월 8일');
 });
 
+// 사장님 2026-12-19 "종이에도 고친 날짜 찍히게": 상담 화면에서 고친 요금제 변경일 · 부가·보험 해지일이 견적서 ·
+// 고객 안내장 · 문구 토큰에 그대로 찍혀요. 오늘 2026-12-08 · 관리 값 요금제 185일(D+186) · 부가 93일(D+93).
+test('edited_dates_on_paper', () => {
+  const pages = (S) => noticeModel(inputOf(M1, { S: { ...M1.S, ...S } }), KIT, ['est', 'n1']);
+  const tipsOf = (S) => page(pages(S), 'est').plan.tips;
+  const LINE = ['회선 유지', '2027.3.18까지', '(100일)'];
+  // 요금제 변경일 2027-07-01(D+205) → 견적서 줄 · 안내장 유지 문구 토큰(유지일 204 · D+205 · 날짜)
+  const p = pages({ chPlanD: '2027-07-01' });
+  assert.deepEqual(page(p, 'est').plan.tips, [LINE, ['요금제 변경', '2027.7.1부터', '(D+205)'], ['부가 해지', '2027.3.11부터', '(D+93)']]);
+  assert.equal(text(page(p, 'n1').blocks[0].keep), '요금제 유지기간은 204일이며,\n개통일로부터 D+205일 (2027.7.1) 이후 변경 가능');
+  // 2차 변경(2차 요금제를 골랐을 때만): 1차 · 2차 두 줄
+  assert.deepEqual(tipsOf({ chPlan: 'A', chPlanD: '2027-07-01', chPlan2: 'B', chPlanD2: '2027-09-01' }), [
+    LINE, ['요금제 1차', '2027.7.1부터', '(D+205)'], ['요금제 2차', '2027.9.1부터', '(D+267)'], ['부가 해지', '2027.3.11부터', '(D+93)'],
+  ]);
+  assert.deepEqual(tipsOf({ chPlan: 'A', chPlanD2: '2027-09-01' })[1], ['요금제 변경', '2027.6.12부터', '(D+186)'], '2차 요금제가 없으면 2차 날짜는 안 써요');
+  // 해지 줄(체크한 것)의 날짜가 하나로 같으면 → 부가 해지 한 줄 · 안내장 날짜
+  const one = pages({ chOff: ['a1', 'ins'], chOffD: { a1: '2027-04-01', ins: '2027-04-01' } });
+  assert.deepEqual(page(one, 'est').plan.tips[2], ['부가 해지', '2027.4.1부터', '(D+114)']);
+  assert.deepEqual(page(one, 'n1').addOff, { date: '2027년 4월 1일', d: 114 });
+  // 줄마다 다르면 날짜마다 한 줄(이름과 함께) · 안내장에는 가장 늦은 날
+  const two = pages({ chOff: ['a1', 'ins'], chOffD: { a1: '2027-04-01' } });
+  assert.deepEqual(page(two, 'est').plan.tips.slice(2), [
+    ['부가 해지', '2027.3.11부터', '(D+93 · T 올케어플러스 6 고급)'], ['부가 해지', '2027.4.1부터', '(D+114 · T 우주패스 mini)'],
+  ]);
+  assert.deepEqual(page(two, 'n1').addOff, { date: '2027년 4월 1일', d: 114 });
+  // 해지를 체크하지 않은 줄의 날짜 · 오늘이나 지난 날 · 잘못된 글은 안 써요(관리 값 그대로)
+  const same = [LINE, ['요금제 변경', '2027.6.12부터', '(D+186)'], ['부가 해지', '2027.3.11부터', '(D+93)']];
+  assert.deepEqual(tipsOf({ chOff: [], chOffD: { a1: '2027-04-01' } }), same);
+  assert.deepEqual(tipsOf({ chPlanD: '2026-12-08', chOff: ['a1'], chOffD: { a1: '2026-12-01' } }), same);
+  assert.deepEqual(tipsOf({ chPlanD: '2027-13-40', chOff: ['a1'], chOffD: { a1: 'x' } }), same);
+  assert.deepEqual(tipsOf({ chOffD: undefined, chOff: undefined }), same);
+  // 관리 값이 비어도 고친 날짜는 찍혀요
+  const q = quoteOf({ devc: 'SM-S931N', addAuto: false, a1: 'T 우주패스 mini' }, [['typ', 'mnp']]);
+  q.D.adm.notice = {};
+  const e = noticeModel(inputOf(q, { S: { ...q.S, chPlanD: '2027-07-01', chOff: ['a1'], chOffD: { a1: '2027-04-01' } } }), KIT, ['est', 'n1']);
+  assert.deepEqual(page(e, 'est').plan.tips, [LINE, ['요금제 변경', '2027.7.1부터', '(D+205)'], ['부가 해지', '2027.4.1부터', '(D+114)']]);
+  assert.deepEqual(page(e, 'n1').addOff, { date: '2027년 4월 1일', d: 114 });
+  // 1차 요금제를 지우면 남은 2차 요금제 · 날짜는 안 써요(상담 화면에서도 2차 칸이 숨어요)
+  assert.deepEqual(tipsOf({ chPlan: '', chPlan2: 'B', chPlanD2: '2027-09-01' }), same);
+  // 1차 줄이 안 찍히면(관리 값 비고 날짜도 안 고침) 2차 줄만 따로 찍지 않아요
+  const lone = noticeModel(inputOf(q, { S: { ...q.S, chPlan: 'A', chPlan2: 'B', chPlanD2: '2027-09-01' } }), KIT, ['est']);
+  assert.ok(!page(lone, 'est').plan.tips.some((t) => t[0].startsWith('요금제')), '1차 없이 2차만 찍히면 안 돼요');
+});
+
 test('card_dc_and_partner', () => {
   const pages = noticeModel(inputOf(M1), KIT, ['card']);
   assert.deepEqual(pages.map((p) => [p.key, p.title]), [['card', '제휴카드 안내장'], ['card-issue', '카드 발급 안내']]);
