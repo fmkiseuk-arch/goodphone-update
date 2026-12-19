@@ -76,8 +76,9 @@ fn parse_err(e: ParseError) -> ApiError {
     }
 }
 
-/// `POST /pc/api/price-tables` `{file, name}` → `{table_id, summary, skipped, diff}`. 새 판이 지금 판이 돼요.
-/// `diff`는 앞 지금 판과 견준 것(앞 판이 없으면 `null`).
+/// `POST /pc/api/price-tables` `{file, name}` → `{table_id, summary, skipped, diff, same_as}`. 새 판이 지금 판이 돼요.
+/// `diff`는 앞 지금 판과 견준 것(앞 판이 없으면 `null`). `same_as`는 지문이 같은 파일로 올린 가장 새 판
+/// `{table_id, at}`(없으면 `null`)이에요. 알리기만 하고 막지 않아요(그대로 저장해요).
 pub async fn upload(
     g: Result<AdminWrite, ApiError>,
     State(st): State<St>,
@@ -100,6 +101,7 @@ pub async fn upload(
         .db
         .write(move |tx| {
             let before = store::current(tx)?;
+            let same_as = store::same_file(tx, &sha)?;
             let meta = NewMeta {
                 by_display: by,
                 file_name: name.clone(),
@@ -124,6 +126,7 @@ pub async fn upload(
                 "summary": summary,
                 "skipped": store::skipped_head(&book, SHOW_MAX),
                 "diff": diff,
+                "same_as": same_as,
             }))
         })
         .await?;

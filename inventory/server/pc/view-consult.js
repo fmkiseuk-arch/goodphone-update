@@ -157,6 +157,13 @@ export async function renderConsult(root, ctx) {
   // [상담]이 다시 보이면 새 단가표가 있는지만 봐요(본 판은 그대로).
   PB.check();
   view.draw();
+  // 화면을 열 때 한 번만 커서를 단말 찾기 칸에 둬요. 커서가 아무 데도 없거나(body) 방금 누른 메뉴 글에 있을 때만이고,
+  // 다른 칸에 있으면 그대로 둬요. 새 자료로 다시 그릴 때는 하지 않아요: 접수 칸을 적던 커서를 빼앗으면 안 돼요.
+  const at = document.activeElement;
+  if (!at || at === document.body || at.matches('a.tab')) {
+    const devq = wrap.querySelector('#devq');
+    if (devq) devq.focus();
+  }
   // 새 자료: 같은 단말·요금제로 다시 맞춰(settle) 다시 그리고 알림 띠를 보여요. S는 settle 앞을 따로 둬요.
   unsub = onChange(newD => {
     if (!wrap.isConnected) {

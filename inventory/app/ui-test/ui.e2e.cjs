@@ -2346,6 +2346,8 @@ async function main() {
     }), '단가표 칸이 견적 바로 아래가 아니에요');
     await waitPb('.pb-base .pb-v', '3만');
     check((await pbText('.pb-what')) === 'SK 기기변경 · 가상폰 A', `칸 머리 글이 달라요(${await pbText('.pb-what')})`);
+    // table_old(점검 CONSULT-13): 지어낸 판은 오늘 올린 판이 아니라서 금액 위에 한 줄이 보여요(경고만).
+    check((await pbText('.pb-old')) === '오늘 올린 단가표가 아니에요 · 1월 1일 저장', `오늘 판이 아니라는 알림 줄이 달라요(${await pbText('.pb-old')})`);
     check(/^\d+월 \d+일 저장$/.test(await pbText('.pb-head .sub')), '칸 머리에 판 저장 날이 없어요');
     check((await page.locator('#pb-region').inputValue()) === '서울', `처음 지역이 서울이 아니에요(${await page.locator('#pb-region').inputValue()})`);
     check(JSON.stringify(await page.locator('#pb-region option').allTextContents()) === '["서울","충청"]', '지역 고르기 목록이 달라요');
@@ -2370,6 +2372,8 @@ async function main() {
     await waitPb('.pb-unjoined .pb-v', '+5만 · 추가금 문의 1개');
     await waitPb('.pb-total .pb-v', '8만');
     check(await pbCheck('가상부가2').isChecked(), '켠 체크가 다시 그린 뒤 꺼졌어요');
+    // box_notes(점검 CONSULT-11): 상담에 없는 부가를 가입으로 체크하면 칸에 알림 줄이 보여요(막지 않아요).
+    await page.locator('#csPrice .pb-note', { hasText: '상담에 없는 부가를 가입으로 체크했어요: 가상부가2' }).waitFor({ timeout: 5000 });
     // row_change: 조건 줄을 바꾸면 그 줄의 단가(아래 블록은 2만 싸게 지어냄)이고, 체크를 바꿔 다시 그려도 고른 줄이 그대로예요.
     const pbRows = await page.locator('#pb-row option').evaluateAll((os) => os.map((o) => o.value));
     await page.locator('#pb-row').selectOption(pbRows[1]);
@@ -2442,6 +2446,10 @@ async function main() {
     await page.evaluate(() => { window.__fakeState.price = 'ok'; });
     await page.locator('#csPrice').getByRole('button', { name: '다시 보기', exact: true }).click();
     await waitPb('.pb-base .pb-v', '3만');
+    // table_old(점검 CONSULT-13): 오늘 올린 판이면 '오늘 올린 단가표가 아니에요' 줄이 없어요.
+    await pbOpen({}, null, { ...PRICE, at: await page.evaluate(() => Date.now()) });
+    await waitPb('.pb-base .pb-v', '3만');
+    check((await page.locator('#csPrice .pb-old').count()) === 0, `오늘 올린 판인데 오늘 판이 아니라는 줄이 보여요(${await pbText('.pb-old')})`);
     // 개통실(오늘 매장이 없어 my_region null): 마지막에 고른 지역이 없으면 서울.
     await pbOpen({ priceRegion: null });
     await waitPb('.pb-base .pb-v', '3만');
@@ -2450,11 +2458,26 @@ async function main() {
     await pbOpen({ priceRegion: 'off' });
     await page.locator('#csPrice .pb-why', { hasText: '이 매장은 단가표를 쓰지 않아요' }).waitFor({ timeout: 5000 });
     check((await page.locator('#pb-region').count()) === 0, '단가표를 쓰지 않는 매장인데 지역 고르기가 있어요');
+    // region_missing(점검 ADMIN-1): 매장 지역(세종)의 시세표가 이 판에 없으면 다른 지역 값으로 넘어가지 않고 까닭만, 지역 고르기 · 금액 없음.
+    await pbOpen({ priceRegion: '세종' });
+    await page.locator('#csPrice .pb-why', { hasText: '이 단가표에 세종 시세표가 없어요. 관리자에게 알려 주세요' }).waitFor({ timeout: 5000 });
+    check((await page.locator('#pb-region').count()) === 0 && (await page.locator('#csPrice .pb-base, #csPrice .pb-total').count()) === 0,
+      '매장 지역 시세표가 없는 판인데 다른 지역 단가가 보여요');
     await clean(step);
 
     // 판매 ④ 접수에 단가표(계획 C Task 5): PC view-slip.js와 같은 흐름 — 모바일 견적만 몸에 price, 확인 한 장에 줄 · 경고(막지 않음).
     const sumPriceRow = () => slipSum.locator('tr', { hasText: '단가표 기준 받을 금액' }).locator('td').textContent();
     const laterOn = () => slip.getByRole('button', { name: '일련번호는 개통실이 채워요' }).click();
+    // 점검 CONSULT-11: 지어낸 판의 조건 월정액(77,000 · 99,990)은 상담 요금제와 같은 것이 없어서 칸이 맨 위 줄을 저절로 골라요.
+    // 그래서 칸의 알림 줄(맨 위 조건을 보여요 · 상담 요금제가 더 낮으면 한 줄 더)이 확인 한 장의 경고 끝에도 붙어요(막지 않아요).
+    const PB_FALLBACK = '요금제에 맞는 조건이 없어 맨 위 조건을 보여요. 조건을 확인해 주세요';
+    const pbNotes = async () => {
+      const notes = await page.locator('#csPrice .pb-note').allTextContents();
+      check(notes[0] === PB_FALLBACK && notes.length <= 2
+        && notes.slice(1).every((n) => /^상담 요금제\(월 [\d,]+원\)가 조건 요금제\(월 77,000원\)보다 낮아요$/.test(n)),
+      `단가표 칸의 알림 줄이 달라요(${notes.join(' / ')})`);
+      return notes;
+    };
     step = '41. 판매 ④ 접수에 단가표: agency_redraws_box · sum_has_price_line · price_change_reopens_edit · price_in_body · detail_price_facts';
     {
       // 지어낸 대리점 공통 조건(가상대리점을 고를 때만 보여요) · 서버가 다시 계산해 남길 지어낸 값.
@@ -2485,9 +2508,10 @@ async function main() {
       await page.locator('#slip-deal-cash_in').fill('100000');
       await slipGo.click();
       await slipSum.waitFor();
-      // sum_has_price_line: 받은 돈(10만)과 같고 매장 지역(서울)과 같으면 줄만, 경고 없음.
+      // sum_has_price_line: 받은 돈(10만)과 같고 매장 지역(서울)과 같으면 지역 · 받은 돈 경고는 없고, 칸의 알림 줄(CONSULT-11)만 붙어요.
       check((await sumPriceRow()) === '10만', `확인 한 장의 단가표 줄이 달라요(${await sumPriceRow()})`);
-      check((await slipSum.locator('.slip-price-warn').count()) === 0, '같은 지역 · 같은 돈인데 단가표 경고가 있어요');
+      const warns0 = await slipSum.locator('.slip-price-warn').allTextContents();
+      check(JSON.stringify(warns0) === JSON.stringify(await pbNotes()), `같은 지역 · 같은 돈인데 단가표 경고가 칸의 알림 줄과 달라요(${warns0.join(' / ')})`);
       // price_change_reopens_edit: 확인 한 장 뒤 칸에서 지역을 바꾸면 보낼 값이 바뀌어 입력으로 돌아가요.
       await page.locator('#pb-region').selectOption('충청');
       await waitPb('.pb-total .pb-v', '11만');
@@ -2496,7 +2520,7 @@ async function main() {
       await slipSum.waitFor();
       check((await sumPriceRow()) === '11만', `다시 연 확인 한 장의 단가표 줄이 달라요(${await sumPriceRow()})`);
       const warns = await slipSum.locator('.slip-price-warn').allTextContents();
-      check(JSON.stringify(warns) === JSON.stringify(['매장 지역(서울)과 다른 시세표(충청)예요', '단가표 기준 받을 금액 110,000원과 받은 돈 100,000원이 달라요']),
+      check(JSON.stringify(warns) === JSON.stringify(['매장 지역(서울)과 다른 시세표(충청)예요', '단가표 기준 받을 금액 110,000원과 받은 돈 100,000원이 달라요', ...(await pbNotes())]),
         `단가표 경고가 달라요(${warns.join(' / ')})`);
       check(await slipSum.getByRole('button', { name: '접수 확정' }).isEnabled(), '경고가 있다고 [접수 확정]이 잠겼어요(경고만 해야 해요)');
       await shot('slip-price-sum');
@@ -2674,7 +2698,7 @@ async function main() {
       await slipGo.click();
       await slipSum.waitFor();
       let warns = await slipSum.locator('.slip-price-warn').allTextContents();
-      check(JSON.stringify(warns) === JSON.stringify(['매장 지역(충청)과 다른 시세표(서울)예요']),
+      check(JSON.stringify(warns) === JSON.stringify(['매장 지역(충청)과 다른 시세표(서울)예요', ...(await pbNotes())]),
         `창동(충청)을 고른 개통실 경고가 달라요(${warns.join(' / ')})`);
       check(await slipSum.getByRole('button', { name: '접수 확정' }).isEnabled(), '지역 경고가 있다고 [접수 확정]이 잠겼어요');
       await page.locator('#slip-as-place').selectOption({ label: '본점' });
@@ -2683,7 +2707,7 @@ async function main() {
       await slipGo.click();
       await slipSum.waitFor();
       warns = await slipSum.locator('.slip-price-warn').allTextContents();
-      check(warns.length === 0, `설정에 없는 본점(서울)인데 단가표 경고가 있어요(${warns.join(' / ')})`);
+      check(JSON.stringify(warns) === JSON.stringify(await pbNotes()), `설정에 없는 본점(서울)인데 지역 경고가 있어요(${warns.join(' / ')})`);
       await clean(step);
     }
 

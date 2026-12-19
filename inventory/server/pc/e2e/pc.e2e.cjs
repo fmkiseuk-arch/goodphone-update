@@ -287,6 +287,9 @@ async function main() {
     await page.getByText('이름이나 비밀번호가 맞지 않아요').waitFor();
     check(await page.getByRole('button', { name: '로그인' }).isVisible(), '로그인 화면이 사라졌어요');
     check((await pin.inputValue()) === '', '틀린 뒤 비밀번호 칸이 비지 않았어요');
+    // 점검 UX-10: 틀린 뒤 커서는 비밀번호 칸에 있어요(바로 다시 쳐요). 실패한 이름은 기억하지 않아요.
+    check(await page.evaluate(() => document.activeElement && document.activeElement.id === 'login-pin'), '틀린 뒤 커서가 비밀번호 칸이 아니에요');
+    check((await page.evaluate(() => localStorage.getItem('gp.pc.name.office'))) === null, '로그인에 실패한 이름을 기억했어요');
     await pin.fill('735190');
     await page.getByRole('button', { name: '로그인' }).click();
     await page.getByText('관리자 승인을 기다리고 있어요').waitFor();
@@ -866,6 +869,17 @@ async function main() {
     await transitRow().getByRole('button', { name: '불량으로', exact: true }).waitFor({ timeout: 5_000 });
 
     step = '11-2. 번호 찾기의 한 대 버튼 뒤 화면 자리와 찾은 번호가 그대로';
+    // 점검 UX-10: 번호 없이 [번호 찾기]를 열면 커서가 번호 칸에 있고, Ctrl+Enter가 [찾기]예요(Enter만 누르면 새 줄).
+    await page.evaluate(() => { location.hash = '#lookup'; });
+    await page.locator('#lookup-text').waitFor();
+    await page.waitForFunction(() => document.activeElement && document.activeElement.id === 'lookup-text', null, { timeout: 5_000 }).catch(() => {});
+    check(await page.evaluate(() => document.activeElement && document.activeElement.id === 'lookup-text'), '[번호 찾기]를 열었는데 커서가 번호 칸이 아니에요');
+    await page.keyboard.type('0000002');
+    await page.keyboard.press('Enter');
+    check((await page.locator('#lookup-text').inputValue()) === '0000002\n' && (await page.locator('.lookup-results h3').count()) === 0,
+      '번호 칸에서 Enter가 새 줄이 아니에요(찾기가 돌았거나 줄이 안 생겼어요)');
+    await page.keyboard.press('Control+Enter');
+    await page.locator('.lookup-results h3', { hasText: '0000002' }).waitFor({ timeout: 5_000 });
     await page.evaluate(() => { location.hash = '#lookup/0000002,0000001'; });
     const movingBlock = page.locator('.lookup-unit', { hasText: '이동중(창동→다산)' });
     const toDefect = movingBlock.getByRole('button', { name: '불량으로', exact: true });
@@ -912,6 +926,9 @@ async function main() {
     step = '13. consult inputs: [상담] 입력 칸';
     await server.command('seed sales_demo');
     await page.getByRole('link', { name: '상담', exact: true }).click();
+    // 점검 UX-10: [상담]을 열면(메뉴를 눌러 열어도) 커서가 단말 찾기 칸에 있어요.
+    await page.locator('#devq').waitFor();
+    check(await page.evaluate(() => document.activeElement && document.activeElement.id === 'devq'), '[상담]을 열었는데 커서가 단말 찾기 칸이 아니에요');
     await page.locator('#sk').selectOption('m');
     await page.locator('#car').selectOption('SKT');
     const devq = page.locator('#devq');
@@ -1256,6 +1273,7 @@ async function main() {
     check((await page.evaluate(() => sessionStorage.getItem('gp_sales_cart'))) === '[]', '[새 상담] 뒤에도 묶음이 남았어요');
     await page.locator('#csResult .cs-empty').waitFor();
     check((await devq.inputValue()) === '', `새 상담인데 단말 칸이 '${await devq.inputValue()}'예요`);
+    check(await page.evaluate(() => document.activeElement && document.activeElement.id === 'devq'), '[새 상담] 뒤 커서가 단말 찾기 칸이 아니에요');
     check((await page.locator('#csResult .cs-empty').textContent()) === '단말을 검색해서 골라 주세요.', '새 상담 결과 글이 달라요');
     // 전체 점검 2차 CONSULT-14: [새 상담] 뒤에는 커서가 단말 검색 칸에 있어요(손님마다 마우스로 누르지 않게).
     check(await page.evaluate(() => document.activeElement && document.activeElement.id === 'devq'), '[새 상담] 뒤 커서가 단말 검색 칸에 없어요');
@@ -1455,6 +1473,8 @@ async function main() {
     await page.locator('.cs-banner').waitFor();
     check((await page.locator('.cs-show').count()) === 0, '새 자료가 들어왔는데 손님 보기가 그대로예요');
     check((await page.locator('.cs-banner').textContent()).includes('새 자료가 들어왔어요'), '새 자료 띠 글이 달라요');
+    // 점검 UX-10: 새 자료로 다시 그릴 때는 커서를 단말 찾기 칸으로 끌어가지 않아요(적던 칸의 커서를 빼앗지 않게).
+    check(await page.evaluate(() => !document.activeElement || document.activeElement.id !== 'devq'), '새 자료로 다시 그리면서 커서를 단말 찾기 칸으로 옮겼어요');
     // 화면 U2: 받기에서 바뀐 것이 있으면 머리에 접어 둬요(누르면 줄이 보여요).
     const chgSum = page.locator('.cs-head details.cs-chg > summary');
     await chgSum.waitFor();
@@ -2450,6 +2470,12 @@ async function main() {
     await fpBtn(fp1).click();
     const fpDlg = fp1.locator('dialog.fp-dlg');
     await fpDlg.locator('.fp-doc').first().waitFor();
+    // 점검 UX-10: 다 받은 뒤 커서는 [인쇄]에 있어요(Enter로 바로 인쇄).
+    const onPrintBtn = (p, sel) => p.evaluate(q => {
+      const a = document.activeElement;
+      return !!a && a.tagName === 'BUTTON' && /^인쇄/.test(a.textContent) && !!a.closest(q);
+    }, sel);
+    check(await onPrintBtn(fp1, 'dialog.fp-dlg'), '[서식지 인쇄] 창을 다 받은 뒤 커서가 [인쇄]가 아니에요');
     const fpHead = (await fpDlg.locator('.fp-head').textContent()).trim();
     check(/^SK · 번호이동 · (공시지원금|선택약정) · 할부 \d+개월 기준으로 골랐어요$/.test(fpHead), `인쇄 창 머리 줄이 달라요: ${fpHead}`);
     check((await fpDlg.textContent()).includes('인쇄 창에서 배율은 기본(100%), 여백은 없음으로 해 주세요'), '인쇄 배율 안내가 없어요');
@@ -2588,6 +2614,47 @@ async function main() {
     check(rpPlan.length === 1 && rpPlan[0].includes(planNew), `다시 인쇄의 요금제가 접수 때 값이 아니에요: ${JSON.stringify(rpPlan)}`);
     check((await rpAt(fp1, 'SKT_NEW', '120px', '160px')).join('').trim() !== '', '다시 인쇄에 모델 글이 없어요');
     check((await fp1.evaluate(() => window.__gp_csp.length)) === 0, '다시 인쇄에서 CSP 위반이 났어요');
+    // reprint_problem_stays: 못 한 까닭은 창 안 글 줄에 남아요(모달 뒤 토스트처럼 4초 뒤 사라지지 않아요). 단추는 다시 켜져요.
+    const rpBtn = rpDet.getByRole('button', { name: '서식지 다시 인쇄' });
+    const rpMsg = rpDet.locator('.slip-reprint-msg');
+    check((await rpMsg.textContent()) === '', `다시 인쇄가 됐는데 알림 줄에 글이 있어요: ${await rpMsg.textContent()}`);
+    const rpKitUrl = u => u.pathname === '/pc/api/forms/kit';
+    await fp1.route(rpKitUrl, r => r.fulfill({
+      status: 404, contentType: 'application/json', body: JSON.stringify({ error: { code: 'forms_no_kit', message: '가짜 답' } }),
+    }));
+    const rpN1 = await fp1.evaluate(() => window.__gp_prints);
+    await rpBtn.click();
+    await rpDet.locator('.slip-reprint-msg', { hasText: '서식지 위치표가 아직 없어요' }).waitFor();
+    await fp1.waitForTimeout(5000);
+    check((await rpMsg.textContent()).startsWith('서식지 위치표가 아직 없어요'), `다시 인쇄를 못 한 까닭이 5초 뒤 사라졌어요: ${await rpMsg.textContent()}`);
+    check(!(await rpBtn.isDisabled()), '다시 인쇄를 못 한 뒤 단추가 잠긴 채예요');
+    check((await fp1.evaluate(() => window.__gp_prints)) === rpN1, '위치표가 없는데 인쇄 창을 열었어요');
+    await fp1.unroute(rpKitUrl);
+    // reprint_asks_gone: 접수 때 서식 가운데 지금 위치표에 없는 것이 있으면 인쇄 전에 물어요([아니요]면 안 뽑아요).
+    const rpFormUrl = u => u.pathname === `/pc/api/slips/${fpNo}/form`;
+    await fp1.route(rpFormUrl, async r => {
+      const res = await r.fetch();
+      const j = await res.json();
+      j.form.docs = [...j.form.docs, 'GONE_DOC'];
+      await r.fulfill({ response: res, json: j });
+    });
+    await rpBtn.click();
+    const rpAsk = fp1.locator('dialog.ask', { hasText: '지금 위치표에 없는 서식 1개는 빠져요. 그래도 인쇄할까요?' });
+    await rpAsk.waitFor();
+    check((await rpMsg.textContent()) === '', '다시 눌렀는데 앞 알림 글이 남아 있어요');
+    check((await fp1.evaluate(() => window.__gp_prints)) === rpN1, '빠지는 서식을 묻기 전에 인쇄 창을 열었어요');
+    await rpAsk.getByRole('button', { name: '아니요' }).click();
+    await rpAsk.waitFor({ state: 'detached' });
+    await fp1.waitForFunction(() => !document.querySelector('dialog.slip-detail button.slip-reprint').disabled);
+    check((await fp1.evaluate(() => window.__gp_prints)) === rpN1, '[아니요]인데 인쇄 창을 열었어요');
+    check((await fp1.locator('#printLayer .fp-page').count()) === 0, '[아니요]인데 인쇄 층에 장이 남았어요');
+    await rpBtn.click();
+    await rpAsk.waitFor();
+    await rpAsk.getByRole('button', { name: '예' }).click();
+    await fp1.waitForFunction(n => window.__gp_prints === n + 1, rpN1);
+    check((await fp1.locator('#printLayer .fp-page').count()) === 2, '빠지는 서식을 빼고 뽑은 장이 2장이 아니에요');
+    await fp1.unroute(rpFormUrl);
+    await fp1.waitForFunction(() => !document.querySelector('dialog.slip-detail button.slip-reprint').disabled);
     await rpDet.getByRole('button', { name: '닫기' }).click();
     await rpDet.waitFor({ state: 'detached' });
     // no_form_note: 서식지 위치표 전에 한 접수(인쇄 값 없음)는 단추 대신 글.
@@ -3019,6 +3086,48 @@ async function main() {
     check((await nk.page.evaluate(() => window.__gp_prints)) === 1, `시험 인쇄를 두 번 눌렀더니 ${await nk.page.evaluate(() => window.__gp_prints)}번 인쇄했어요`);
     const nTpDocs = await nk.page.$$eval('#printLayer .fp-page.ep', els => els.map(e => e.dataset.doc));
     check(nTpDocs.includes('card'), `시험 인쇄가 바꾼 카드를 따르지 않아요: ${JSON.stringify(nTpDocs)}`);
+    // card_issue_cut_in_page(점검 PAPER-5): 카드 발급 안내의 '※ 아래 글은 일부예요' 줄은 두 상자(카드 혜택 · 상세 내용) 위에
+    // 그려져요. 장이 가장 꽉 찬 견본(발급 QR + 이벤트 QR + 표 9줄 + 두 상자 가득 → 장을 넘쳐요)에서도 장 안에 찍혀요.
+    const CI_CUT = '※ 아래 글은 일부예요. 전체 혜택·실적 제외 항목은 카드사 안내에서 확인해 주세요';
+    await nPrev.locator('#fv-ncard').selectOption('제휴카드');
+    await nPrev.getByRole('button', { name: '미리 보기', exact: true }).click();
+    const ciCut = nPrev.locator('.fv-nprev .fp-page[data-doc="card-issue"] .ep-cut');
+    await ciCut.waitFor();
+    check((await ciCut.textContent()) === CI_CUT, `카드 발급 안내의 '일부예요' 줄 글이 달라요(${await ciCut.textContent()})`);
+    // 지어낸 자료의 카드는 글이 짧고 이벤트 QR이 없어서, 가장 꽉 찬 견본은 장 모형을 손으로 지어 같은 그리기로 그려요.
+    const ciImg = 'c'.repeat(64);
+    const ciImgUrl = `**/pc/sales/img/${ciImg}`;
+    const ciPng = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==', 'base64');
+    await nk.page.route(ciImgUrl, r => r.fulfill({ contentType: 'image/png', body: ciPng }));
+    const ciFull = await nk.page.evaluate(async ({ img, cut }) => {
+      const { drawNotice } = await import('/pc/notice-draw.js');
+      const root = document.querySelector('#sdForms .fv-nprev');
+      root.replaceChildren();
+      drawNotice(root, [{
+        key: 'card-issue', title: '카드 발급 안내', car: 'SKT',
+        head: { kick: 'SKT · 제휴카드', h1: '카드 발급 안내', store: '가상매장', who: '가상직원', date: '2026년 12월 19일' },
+        img, nm: '가상카드 A', qr: img, qe: img, line: '전월 실적 30만 원 채우면 월 15,000원 할인 · 24개월 총 360,000원',
+        rows: Array.from({ length: 9 }, (_, i) => [`가상 칸 ${i + 1}`, `가상 값 ${i + 1}`, i === 0]),
+        steps: Array.from({ length: 4 }, (_, i) => `가상 발급 순서 ${i + 1}`),
+        ben: Array.from({ length: 40 }, (_, i) => `${i + 1}. 가상 혜택 글이에요`).join('\n'),
+        more: Array.from({ length: 30 }, (_, i) => `${i + 1}. 가상 제외 사용처 글이에요`).join('\n'),
+        cut,
+      }]);
+      const pg = root.querySelector('.fp-page');
+      await Promise.all([...pg.querySelectorAll('img')].map(i => i.decode().catch(() => null)));
+      const box = el => el.getBoundingClientRect();
+      const line = pg.querySelector('.ep-cut');
+      const boxes = [...pg.querySelectorAll('.ep-cbx2')];
+      return {
+        imgs: [...pg.querySelectorAll('img')].filter(i => !i.hidden && i.naturalWidth > 0).length,
+        over: pg.scrollHeight > pg.clientHeight + 2,
+        inPage: !!line && box(line).height > 0 && box(line).bottom <= box(pg).bottom,
+        above: !!line && boxes.length === 2 && boxes.every(b => box(line).bottom <= box(b).top),
+      };
+    }, { img: ciImg, cut: CI_CUT });
+    await nk.page.unroute(ciImgUrl);
+    check(ciFull.imgs === 3 && ciFull.over, `가장 꽉 찬 카드 발급 안내 견본(그림 셋 · 장 넘침)이 아니에요: ${JSON.stringify(ciFull)}`);
+    check(ciFull.inPage && ciFull.above, `카드 발급 안내가 넘칠 때 '일부예요' 줄이 두 상자 위 · 장 안에 없어요: ${JSON.stringify(ciFull)}`);
     // notice_in_forms_dialog: 모바일 견적(카드 없음)이면 체크 셋(견적서 · 고객 안내장 · 필수 동의서)이 켜져 있고 장 수에 더해져요.
     const np = await fpOpen();
     await pickQuote(np);
@@ -3061,6 +3170,7 @@ async function main() {
     await nqBtn.click();
     const nqDlg = nq.locator('dialog.ep-dlg');
     await nqDlg.locator('.fp-ep input[type=checkbox]').first().waitFor();
+    check(await onPrintBtn(nq, 'dialog.ep-dlg'), '[견적서·안내장] 창을 다 받은 뒤 커서가 [인쇄]가 아니에요');
     await nqDlg.getByRole('button', { name: '인쇄 (3장)' }).click();
     await nq.waitForFunction(() => window.__gp_prints === 1);
     const nqDocs = await nq.$$eval('#printLayer .fp-page', els => els.map(e => e.dataset.doc));
@@ -3380,6 +3490,10 @@ async function main() {
     await page.reload();
     await page.getByRole('button', { name: '로그인' }).waitFor();
     check((await officeStatus()) === 401, '개통실 자동 로그아웃(10분)을 켰는데 11분 뒤 열어도 세션이 남았어요');
+    // 점검 UX-10: 로그인에 성공했던 이름이 채워져 있고 커서는 비밀번호 칸이에요. 비밀번호는 어디에도 기억하지 않아요.
+    check((await page.locator('#login-name').inputValue()) === '박시험', `다시 연 로그인 화면의 이름 칸이 '${await page.locator('#login-name').inputValue()}'예요`);
+    check(await page.evaluate(() => document.activeElement && document.activeElement.id === 'login-pin'), '이름이 채워진 로그인 화면의 커서가 비밀번호 칸이 아니에요');
+    check(await page.evaluate(() => !Object.keys(localStorage).some(k => String(localStorage.getItem(k)).includes('735190'))), '비밀번호를 브라우저에 기억했어요');
     // 처음 값으로 되돌리고(뒤 걸음이 처음 값을 봐요) 개통실은 다시 로그인해요(이 브라우저는 승인돼 있어요).
     await officeBox.uncheck();
     await minutesSel.selectOption('30');
@@ -3529,13 +3643,24 @@ async function main() {
       await server.command(`price book ${file}`);
       await pp.locator('#pv-file').setInputFiles(file);
       await ask.getByText(/지금 단가표로 올릴까요\?/).waitFor();
+      // switch_questions(점검 ADMIN-13): 올리기 · [이 판 쓰기] 물음은 같은 글로 끝나요(누가 언제부터 새 판을 쓰는지).
+      const SWITCH_NOTE = '지금부터 새 상담은 이 판을 써요. 열려 있는 상담은 [새로 보기]를 눌러야 바뀌어요';
+      check((await ask.locator('.ask-title').textContent()) === `'price-test.xlsx'을(를) 지금 단가표로 올릴까요? ${SWITCH_NOTE}`,
+        `올리기 물음 글이 달라요(${await ask.locator('.ask-title').textContent()})`);
       await ask.getByRole('button', { name: '예' }).click();
       await sec.locator('.pv-result').getByText('처음 올린 단가표예요', { exact: true }).waitFor();
-      const lines = await sec.locator('.pv-result > p').allTextContents();
+      const lines = await sec.locator('.pv-result > p:not(.pv-warn)').allTextContents();
       check(/^서울: 기종 \d+줄 · 가격 칸 \d+ · 재고없음 \d+ · 문의 \d+ · 부가 \d+ · 읽지 못한 줄 \d+$/.test(lines[0]),
         `요약 첫 줄이 달라요(${lines[0]})`);
       check(lines.some(l => l.startsWith('충청: ')), '충청 요약 줄이 없어요');
       check(/^단가표 판 1을\(를\) 올렸어요/.test(await pmsg.textContent()), '올린 뒤 알림 글이 달라요');
+      // upload_warns(점검 ADMIN-2): 지어낸 파일에는 '시세표 세종' 탭이 없어요 → 결과 맨 위에 경고 줄, 알림 글 끝에 '경고를 확인해 주세요'.
+      const pvAll = await sec.locator('.pv-result > p').allTextContents();
+      const pvWarns = await sec.locator('.pv-result > p.pv-warn').allTextContents();
+      check(pvWarns.length === 1 && pvWarns[0] === "'시세표 세종' 탭을 찾지 못했어요 — 세종 매장 상담에는 단가가 나오지 않아요" && pvAll[0] === pvWarns[0],
+        `못 찾은 지역 탭 경고 줄이 맨 위에 없어요(${pvAll.join(' / ')})`);
+      check((await pmsg.textContent()) === '단가표 판 1을(를) 올렸어요. 지금부터 이 판을 써요. 아래 경고를 확인해 주세요',
+        `경고가 있는데 올린 뒤 알림 글이 달라요(${await pmsg.textContent()})`);
       // 흉내 판가표 값(7777)은 화면 어디에도 나오면 안 돼요.
       check(!(await sec.innerText()).includes('7777'), '판가표 흉내 값이 화면에 보여요');
 
@@ -3543,12 +3668,19 @@ async function main() {
       await pp.locator('#pv-file').setInputFiles(file);
       await ask.getByRole('button', { name: '예' }).click();
       await sec.locator('.pv-result').getByText('지난 판과 견주면: 새 기종 0 · 빠진 기종 0 · 바뀐 가격 칸 0', { exact: true }).waitFor();
+      // same_file_warn(점검 ADMIN-9): 이미 올린 파일을 또 올리면 결과 맨 위에 그 판을 알려요(막지 않고 판 2로 저장돼요).
+      const sameWarn = await sec.locator('.pv-result > p').first().textContent();
+      check(/^판 1\(\d\d-\d\d \d\d:\d\d\)과 같은 파일이에요\. 오늘 파일이 맞는지 확인해 주세요$/.test(sameWarn), `같은 파일 경고 줄이 맨 위에 없어요(${sameWarn})`);
+      check((await sec.locator('.pv-result > p.pv-warn').count()) === 2, '같은 파일을 또 올린 결과의 경고 줄이 둘(같은 파일 · 세종 탭)이 아니에요');
       const tRows = sec.locator('table.pv-tables tbody tr');
       check((await tRows.count()) === 2, '올린 단가표 목록이 두 줄이 아니에요');
+      check((await sec.locator('.pv-tables-box .pv-tables-note').textContent()) === '최근 20개만 보여요', '올린 단가표 목록에 "최근 20개만 보여요"가 없어요');
       check(await sec.locator('tr[data-table="2"]').getByText('지금 판', { exact: true }).isVisible(), '판 2가 지금 판이 아니에요');
       // 지난 판 [이 판 쓰기].
       await sec.locator('tr[data-table="1"]').getByRole('button', { name: '이 판 쓰기' }).click();
       await ask.getByText(/^판 1\(price-test\.xlsx\)을\(를\) 지금 단가표로 쓸까요\?/).waitFor();
+      check((await ask.locator('.ask-title').textContent()) === `판 1(price-test.xlsx)을(를) 지금 단가표로 쓸까요? ${SWITCH_NOTE}`,
+        `[이 판 쓰기] 물음 글이 달라요(${await ask.locator('.ask-title').textContent()})`);
       await ask.getByRole('button', { name: '예' }).click();
       await sec.locator('tr[data-table="1"]').getByText('지금 판', { exact: true }).waitFor();
       check((await getJson('/pc/api/price')).table.table_id === 1, '판 1이 지금 판이 되지 않았어요');
@@ -3559,10 +3691,26 @@ async function main() {
       await sec.getByRole('button', { name: '추가 조건 줄 더하기' }).click();
       await sec.getByLabel('추가 조건 1 통신사').selectOption('SK');
       await sec.getByLabel('추가 조건 1 대리점').selectOption('AB');
-      await sec.getByLabel('추가 조건 1 기종').fill('가상폰 A');
+      // stale_name_mark(점검 ADMIN-4): 기종 이름 칸은 지금 단가표의 이름(그 통신사)을 고르기 목록으로 보여 주고,
+      // 지금 단가표에 없는 이름(빈칸 하나 차이)이면 칸 아래에 알려요(경고만).
+      const exName = sec.getByLabel('추가 조건 1 기종');
+      check((await exName.getAttribute('list')) === 'pv-names-SK', `추가 조건 기종 칸의 고르기 목록이 달라요(${await exName.getAttribute('list')})`);
+      check((await sec.locator('#pv-names-SK option[value="가상폰 A"]').count()) === 1, '고르기 목록에 지금 단가표의 기종 이름이 없어요');
+      const exStale = sec.locator('.pv-extra tbody tr').first().locator('.pv-stale');
+      check(await exStale.isHidden(), '이름이 빈 줄인데 없는 이름 알림이 보여요');
+      await exName.fill('가상폰  A');
+      await exStale.waitFor({ state: 'visible' });
+      check((await exStale.textContent()) === '지금 단가표에 없는 이름이에요', `없는 이름 알림 글이 달라요(${await exStale.textContent()})`);
+      await exName.fill('가상폰 A');
+      await exStale.waitFor({ state: 'hidden' });
       await sec.getByLabel('추가 조건 1 유형').selectOption('mnp');
-      await sec.getByLabel('추가 조건 1 요금제').fill('85,000');
+      await sec.getByLabel('추가 조건 1 요금제').fill('77');
       await sec.getByLabel('추가 조건 1 추가금').fill('15');
+      // fee_won(점검 ADMIN-3): 요금제 월정액을 77처럼 만원으로 적으면 저장하지 않고 그 칸에 표시해요.
+      await sec.getByRole('button', { name: '설정 저장' }).click();
+      check((await pmsg.textContent()) === '요금제 월정액은 원으로 적어요(77 → 77,000)', `만원으로 적은 월정액 오류 글이 달라요(${await pmsg.textContent()})`);
+      check((await sec.getByLabel('추가 조건 1 요금제').getAttribute('aria-invalid')) === 'true', '만원으로 적은 월정액 칸에 표시가 없어요');
+      await sec.getByLabel('추가 조건 1 요금제').fill('85,000');
       await sec.getByRole('button', { name: '공통 조건 줄 더하기' }).click();
       await sec.getByLabel('공통 조건 1 이름').fill('할부');
       await sec.getByLabel('공통 조건 1 추가금').fill('5');
@@ -3709,12 +3857,24 @@ async function main() {
       await focus();
       await waitPb('.pb-base .pb-v', '-7만');
       check((await pbText('.pb-what')) === 'SK 번호이동 · 가상폰 A', `맞춘 뒤 칸 머리 글이 달라요(${await pbText('.pb-what')})`);
+      // table_old(점검 CONSULT-13): 시험 서버 시계(2026-12-04)로 저장한 판은 오늘 올린 판이 아니에요 → 금액 위에 한 줄(경고만).
+      const oldNote = await pbText('.pb-old');
+      check(/^오늘 올린 단가표가 아니에요 · \d+월 \d+일 저장$/.test(oldNote), `오늘 판이 아니라는 알림 줄이 달라요(${oldNote})`);
+      check(await pg.evaluate(() => {
+        const o = document.querySelector('#csPrice .pb-old');
+        const b = document.querySelector('#csPrice .pb-base');
+        return !!o && !!b && !!(o.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING);
+      }), '오늘 판이 아니라는 알림 줄이 단가 위에 있지 않아요');
       // 같은 단말이 두 블록에 있어요: 조건 고르기, 처음은 맨 위 블록 줄.
       check((await pg.locator('#pb-row option').count()) === 2, '조건 고르기가 두 줄이 아니에요');
       // row_labels(마지막 점검 4): 조건 고르기 글은 단가표 이름으로 시작해요(블록 머리 줄 번호 없음).
       const rowOpts = await pg.locator('#pb-row option').allTextContents();
       check(rowOpts.every(t => t.startsWith('가상폰 A')) && new Set(rowOpts).size === 2, `조건 고르기 글이 달라요(${rowOpts.join(' / ')})`);
       check((await pg.locator('#pb-row').inputValue()) === '6', '처음 고른 조건 줄이 맨 위 블록이 아니에요');
+      // box_notes(점검 CONSULT-11): 상담 요금제(3만~7만)에 맞는 조건이 없어 맨 위 조건(109,000원)을 저절로 골랐어요 → 칸에 알림 줄 둘(막지 않아요).
+      await box.locator('.pb-note', { hasText: '요금제에 맞는 조건이 없어 맨 위 조건을 보여요' }).waitFor({ timeout: 5_000 });
+      const lowNote = await box.locator('.pb-note', { hasText: '보다 낮아요' }).textContent();
+      check(/^상담 요금제\(월 [\d,]+원\)가 조건 요금제\(월 109,000원\)보다 낮아요$/.test(lowNote), `요금제가 낮다는 알림 줄이 달라요(${lowNote})`);
       // 부가: 모두 끄면 안 든 부가 +7만(가상부가3은 금액 없이 문의) · 받을 금액 0원 → 가상부가1 가입 → -5만, 돌려줄 금액.
       const adds = box.getByRole('group', { name: '단가표 부가서비스' }).getByRole('checkbox');
       check((await adds.count()) === 3, `서울 SK 부가 체크가 ${await adds.count()}개예요`);
@@ -3738,6 +3898,8 @@ async function main() {
       await pg.locator('#pb-row').selectOption('17');
       await waitPb('.pb-base .pb-v', '20만');
       await waitPb('.pb-total .pb-v', '27만');
+      // 손으로 고른 조건(월정액이 없는 블록)에는 요금제 알림 줄이 없어요.
+      check((await box.locator('.pb-note', { hasText: '요금제' }).count()) === 0, '손으로 고른 조건인데 요금제 알림 줄이 남았어요');
       check(await inst.isChecked(), '조건 줄을 바꾸자 공통 조건이 꺼졌어요');
       await box.getByRole('checkbox', { name: /^가상부가1 / }).uncheck();
       await waitPb('.pb-unjoined .pb-v', '+7만 · 추가금 문의 1개');
@@ -3751,11 +3913,41 @@ async function main() {
       // keeps_seen_table_until_reload: 관리자가 새 판(3)을 올려도 칸은 본 판(1) + 알림 줄. [새로 보기]를 눌러야 바꿔요.
       const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'gp-pb-')), 'price-test.xlsx');
       await server.command(`price book ${file}`);
+      // stale_names_after_upload(점검 ADMIN-4): 설정에 지금 단가표에 없는 기종 이름(빈칸 하나 차이)이 있으면
+      // 올린 결과 맨 위와 설정의 그 줄에 알려요(경고만, 저장은 그대로예요).
+      const extraWas = (await ap.evaluate(() => fetch('/pc/api/price/conf', { cache: 'no-store' }).then(r => r.json()))).extra;
+      check((await putConf({ extra: [...extraWas, { car: 'KT', agency: 'AB', name: '가상폰  A', typ: 'all', fee: 77000, add: 10000, memo: '' }] })) === 200,
+        '단가표에 없는 이름의 추가 조건 저장이 되지 않았어요');
       await ap.getByRole('link', { name: '자료', exact: true }).click();
       await ap.locator('#sdPrice .pv-conf').waitFor();
+      // up_msg_stale_only(점검 ADMIN-2): 결과 상자의 경고가 '없는 이름'뿐이어도 알림 글이 경고로 끝나요. 지어낸 파일은
+      // 세종 탭이 없고 앞에서 올린 것과 같은 파일이라, 서버 답에서 그 두 경고거리만 지워(세종 요약을 넣고 same_as 를
+      // 비워) 없는 이름 경고만 남겨요.
+      const upApi = '**/pc/api/price-tables';
+      await ap.route(upApi, async r => {
+        if (r.request().method() !== 'POST') return r.continue();
+        const resp = await r.fetch();
+        const j = await resp.json();
+        j.summary['세종'] = j.summary['충청'];
+        j.same_as = null;
+        return r.fulfill({ response: resp, json: j });
+      });
       await ap.locator('#pv-file').setInputFiles(file);
       await ap.locator('dialog[open]').getByRole('button', { name: '예' }).click();
       await ap.locator('#sdPriceMsg').getByText(/^단가표 판 3을\(를\) 올렸어요/).waitFor();
+      const staleWarn = ap.locator('#sdPrice .pv-result > p.pv-warn', { hasText: '추가 조건에 지금 단가표에 없는 이름이 있어요' });
+      await staleWarn.waitFor();
+      await ap.unroute(upApi);
+      check((await staleWarn.textContent()) === '추가 조건에 지금 단가표에 없는 이름이 있어요: KT 가상폰  A. 아래 단가표 설정에서 고쳐 주세요',
+        `올린 결과의 없는 이름 경고 글이 달라요(${await staleWarn.textContent()})`);
+      const upWarns = await ap.locator('#sdPrice .pv-result > p.pv-warn').allTextContents();
+      check(upWarns.length === 1, `없는 이름 경고만 남긴 답인데 경고 줄이 하나가 아니에요(${upWarns.join(' / ')})`);
+      check((await ap.locator('#sdPriceMsg').textContent()) === '단가표 판 3을(를) 올렸어요. 지금부터 이 판을 써요. 아래 경고를 확인해 주세요',
+        `경고가 없는 이름뿐일 때 올린 뒤 알림 글이 달라요(${await ap.locator('#sdPriceMsg').textContent()})`);
+      const staleRows = ap.locator('#sdPrice .pv-extra tbody tr');
+      check((await staleRows.count()) === extraWas.length + 1 && (await staleRows.last().locator('.pv-stale').isVisible())
+        && (await staleRows.first().locator('.pv-stale').isHidden()), '설정의 없는 이름 줄 표시가 달라요');
+      check((await putConf({ extra: extraWas })) === 200, '추가 조건 되돌리기 저장이 되지 않았어요');
       await focus();
       await box.locator('.pb-new', { hasText: '새 단가표가 있어요' }).waitFor();
       check((await box.getAttribute('data-table')) === '1', '새 판이 올라오자 칸이 조용히 새 판으로 바뀌었어요');
@@ -3770,6 +3962,13 @@ async function main() {
       await focus();
       await box.locator('.pb-why', { hasText: '이 매장은 단가표를 쓰지 않아요' }).waitFor();
       check((await pg.locator('#pb-region').count()) === 0, '단가표를 쓰지 않는 매장인데 지역 고르기가 있어요');
+      // region_missing(점검 ADMIN-1): 다산을 세종으로 → 지어낸 판에는 세종 시세표가 없어요. 서울 가격으로 넘어가지 않고
+      // 한 줄 까닭만 보이고, 지역 고르기 · 금액이 없어요.
+      check((await putConf({ region: { [String(dasan)]: '세종' } })) === 200, '다산 지역 세종 저장이 되지 않았어요');
+      await focus();
+      await box.locator('.pb-why', { hasText: '이 단가표에 세종 시세표가 없어요. 관리자에게 알려 주세요' }).waitFor();
+      check((await pg.locator('#pb-region').count()) === 0 && (await box.locator('.pb-base, .pb-total').count()) === 0,
+        '매장 지역 시세표가 없는 판인데 다른 지역 단가가 보여요');
       check((await putConf({ region: { [String(dasan)]: '서울' } })) === 200, '다산 지역 서울 저장이 되지 않았어요');
       await focus();
       await waitPb('.pb-base .pb-v', '-7만');
@@ -3840,6 +4039,11 @@ async function main() {
         const warns = await sum.locator('.slip-price-warn').allTextContents();
         check(warns.includes('매장 지역(서울)과 다른 시세표(충청)예요'), `지역 다름 경고가 없어요(${warns.join(' / ')})`);
         check(warns.includes('단가표 기준 받을 금액 320,000원과 받은 돈 100,000원이 달라요'), `받은 돈 경고가 없어요(${warns.join(' / ')})`);
+        // 칸의 알림 줄(점검 CONSULT-11)도 확인 한 장에 경고로 붙어요: 상담 요금제가 조건 요금제(109,000원)보다 낮아요.
+        check(warns.some(w => /^상담 요금제\(월 [\d,]+원\)가 조건 요금제\(월 109,000원\)보다 낮아요$/.test(w)), `요금제가 낮다는 경고가 없어요(${warns.join(' / ')})`);
+        // 오늘 판이 아니라는 줄(점검 CONSULT-13)은 칸에만 보이고 확인 한 장 경고에는 넣지 않아요.
+        check((await box.locator('.pb-old').count()) === 1 && !warns.some(w => w.includes('오늘 올린 단가표가 아니에요')),
+          `오늘 판이 아니라는 줄이 확인 한 장 경고에 들어갔어요(${warns.join(' / ')})`);
         check(await sum.getByRole('button', { name: '접수 확정' }).isEnabled(), '경고가 있다고 [접수 확정]이 잠겼어요(경고만 해야 해요)');
         // 칸에서 체크를 바꾸면 확인 한 장은 닫혀요(보낼 값이 바뀌었으니까요).
         await box.getByRole('checkbox', { name: '할부 (+5만)' }).check();

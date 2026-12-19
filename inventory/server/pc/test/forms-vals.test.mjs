@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import * as calc from '../sales-calc.js';
 import { formVals, fingerprint, testForm, CUSTOMER_PREFIX, wBase, wStd, wPen, WBASE, WPEN_R, stOf, printHead } from '../forms-vals.js';
-import { cond, textOf, hitOf } from '../forms-kit.js';
+import { cond, textOf, hitOf, diffPrint } from '../forms-kit.js';
 
 const FX = JSON.parse(fs.readFileSync(new URL('./sales-fixture.json', import.meta.url), 'utf8'));
 const KIT = JSON.parse(fs.readFileSync(new URL('./forms-kit.json', import.meta.url), 'utf8'));
@@ -144,6 +144,32 @@ test('mobile_cash_floor10', () => {
   assert.equal(vi.cashPrice, '531,543');
   assert.equal(vi.P, '531,543');
   assert.equal(vi.buy, '531,543');
+});
+
+// 점검 PAPER-4: 현금 결제는 계산 파일이 10원 아래를 버려요(504,995 → 504,990). 서식지의 현금가 칸도 같은 금액이어야
+// 해요(견적서 · 접수와 1~9원 어긋나지 않게). 할부는 버린 몫이 할부원금에 들어가므로 그대로예요.
+test('cash_floor_10won: 현금 결제 서식지 금액은 10원 아래를 버린 값(할부는 그대로)', () => {
+  const steps = (pay) => [['typ', 'mnp'], ['pay', pay], ['ext', '150005']];
+  const cashQ = quoteOf({ devc: 'SM-S931N', insAuto: false, addAuto: false }, steps('현금'));
+  assert.equal(cashQ.Q.cur.cash, 504990, '견적 바탕(1,155,000 − 500,000 − 150,005 = 504,995 → 504,990)');
+  const { vals: v } = keep(formVals(mobileInput(cashQ)));
+  for (const k of ['cashPrice', 'buy', 'cashH', 'pre', 'preC', 'devAmt']) assert.equal(v[k], '504,990', k);
+  const halQ = quoteOf({ devc: 'SM-S931N', insAuto: false, addAuto: false }, steps('할부'));
+  assert.equal(halQ.Q.cur.P, 504995, '할부 견적 바탕');
+  const { vals: h } = keep(formVals(mobileInput(halQ)));
+  assert.equal(h.buy, '504,995');
+  assert.equal(h.P, '504,995');
+  assert.equal(h.cashPrice, '504,995', '할부는 현금가 = 할부원금(선납 · 카드 없음)');
+  assert.equal(h.devAmt, '504,995');
+  assert.equal(h.cashH, '');
+  // 현금 + 제휴카드: 기기 금액(devAmt)은 받은 현금(pre)과 같아요.
+  const cardQ = quoteOf({ devc: 'SM-S931N', insAuto: false, addAuto: false },
+    [...steps('현금'), ['card', '제휴카드'], ['cardSel', '0'], ['cardAmt', '50000']]);
+  assert.equal(cardQ.Q.cur.cash, 454990, '카드 견적 바탕');
+  const { vals: cv } = keep(formVals(mobileInput(cardQ)));
+  assert.equal(cv.devAmt, '454,990');
+  assert.equal(cv.pre, '454,990');
+  assert.equal(cv.cashPrice, '504,990');
 });
 
 test('checks_table', () => {
@@ -317,8 +343,8 @@ test('wired_minor_kind_only', () => {
 test('fingerprint_shape', () => {
   const fp = fingerprint(mobileInput(M1));
   assert.deepEqual(Object.keys(fp), [
-    '연령', '통신사', '유형', '대리점', '단말', '일련번호', '유심', '요금제', '월 요금', '할인', '출고가', '지원금', '추가지원금',
-    '카드', '선납', '할부원금', '할부개월', '월 할부금',
+    '연령', '통신사', '유형', '대리점', '단말', '일련번호', '유심', '요금제', '월 요금', '보험', '부가', '할인', '출고가', '지원금',
+    '추가지원금', '카드', '선납', '할부원금', '할부개월', '월 할부금',
   ]);
   assert.equal(fp['연령'], '성인');
   assert.equal(fp['통신사'], 'SK');
@@ -328,6 +354,9 @@ test('fingerprint_shape', () => {
   assert.equal(fp['일련번호'], 'AB1234');
   assert.equal(fp['요금제'], '5GX 프라임(T 우주)');
   assert.equal(fp['월 요금'], '89,000');
+  assert.equal(fp['보험'], 'T 올케어플러스 6 고급');
+  assert.equal(fp['부가'], 'T 우주패스 mini');
+  assert.equal(fp['카드'], '없음', '카드 값이 없으면 빈 글이 아니라 없음(없음 → 생김을 놓치지 않게)');
   assert.equal(fp['할인'], '공시');
   assert.equal(fp['할부개월'], '24');
   assert.equal(fp['월 할부금'], '20,150');
@@ -336,6 +365,27 @@ test('fingerprint_shape', () => {
   const w = fingerprint(wiredInput());
   assert.deepEqual(Object.keys(w), ['연령', '통신사', '유형', '대리점', '인터넷', 'TV', 'TV2', '결합', '월 요금']);
   assert.deepEqual(Object.values(w), ['성인', 'SKT', '단품', '에이비대리점', '시험인터넷', '시험TV', '', '시험결합', '47,300']);
+});
+
+// 점검 PAPER-2: 인쇄한 뒤 보험 · 부가 · 카드가 생기거나 빠지면 [접수] 때 '인쇄한 서식지와 달라요'가 떠야 해요.
+test('fingerprint_ins_adds_card: 인쇄 뒤 보험 · 부가 · 카드가 생기거나 빠지면 지문이 달라요', () => {
+  const steps = [['typ', 'mnp'], ['pay', '할부']];
+  const A = quoteOf({ devc: 'SM-S931N', insAuto: false, addAuto: false }, steps);
+  const B = quoteOf({ devc: 'SM-S931N', insAuto: false, addAuto: false, a1: 'T 우주패스 mini' }, [...steps, ['ins', 'T 올케어플러스 6 고급']]);
+  const a = fingerprint(mobileInput(A));
+  const b = fingerprint(mobileInput(B));
+  assert.deepEqual([a['보험'], a['부가'], a['카드']], ['없음', '없음', '없음']);
+  assert.deepEqual([b['보험'], b['부가']], ['T 올케어플러스 6 고급', 'T 우주패스 mini']);
+  assert.deepEqual(diffPrint(a, b), ['보험', '부가'], '없이 인쇄 → 접수 때 생김');
+  assert.deepEqual(diffPrint(b, a), ['보험', '부가'], '넣고 인쇄 → 접수 때 빠짐');
+  const card = fingerprint(mobileInput(A, { card: { kind: 'DC카드', name: 'x', disc: 13000 } }));
+  assert.deepEqual(diffPrint(a, card), ['카드'], '카드 없이 인쇄 → 접수 때 카드');
+  assert.deepEqual(diffPrint(card, a), ['카드'], '카드 넣고 인쇄 → 접수 때 없음');
+  assert.deepEqual(diffPrint(a, fingerprint(mobileInput(A))), [], '바뀐 것이 없으면 묻지 않아요');
+  // 나중에 채우는 칸(대리점 · 일련번호 · 유심)은 그대로 빈 글이라 묻지 않아요.
+  const blank = fingerprint(mobileInput(A, { agencyForm: '', deal: { serial: '', usim: '' } }));
+  assert.deepEqual([blank['대리점'], blank['일련번호']], ['', '']);
+  assert.deepEqual(diffPrint(blank, a).filter((k) => ['대리점', '일련번호', '유심'].includes(k)), []);
 });
 
 test('testForm_covers_page', () => {

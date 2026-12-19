@@ -698,6 +698,15 @@ fn sales4_guide_safe_and_ordered() {
     ] {
         assert!(text.contains(need), "{need}");
     }
+    // 점검 DOCS-9: 화면과 안내가 같은 말(대리점)을 쓰고, 대리점 목록이 어디서 오는지 알려요.
+    assert!(text.contains("추가 조건(대리점 · 기종 · 요금제)"));
+    assert!(pc_has("추가 조건(대리점 · 기종 · 요금제)"));
+    assert!(!text.contains("추가 조건(거래처") && !pc_has("추가 조건(거래처"));
+    assert!(text.contains("⑭ 장부 이름표") && pc_has("⑭ 장부 이름표에서 켜 둔 대리점"));
+    // 점검 DOCS-10: 출근 전 상담은 서울 표로 보인다는 것과 매장마다 고를 지역을 알려요.
+    assert!(section(&text, "## 3. 상담에서").contains("출근을 찍기 전"));
+    assert!(section(&text, "## 2. 처음 한 번").contains("충청·아산"));
+    assert!(pc_has("충청·아산 매장은 충청"));
     for bad in ["cargo", "터미널", "명령 프롬프트", "update_key"] {
         assert!(!text.contains(bad), "{bad}");
     }

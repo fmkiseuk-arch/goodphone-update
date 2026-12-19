@@ -2,6 +2,7 @@
 // 직원은 판매 ① [상담]만 써요(약속 4-1).
 // 로그인 요청은 모두 keepScreen이라 어떤 401도 이 화면을 지우지 않아요.
 // 마지막으로 로그인한 역할을 이 브라우저에 기억해서 다음에 그 역할로 열어요(화면 U1). 기억을 못 읽으면 [개통실].
+// 로그인에 성공한 이름도 역할마다(개통실 · 직원) 기억해서 다음에 채워 두고 비밀번호 칸에서 시작해요. 비밀번호는 기억하지 않아요.
 import { api } from './api.js';
 import { h, clear } from './dom.js';
 import { retryText, savedRole, loginRefusalText } from './logic.js';
@@ -9,6 +10,9 @@ import { retryText, savedRole, loginRefusalText } from './logic.js';
 const WAIT_MS = 3000;
 const WAITING = '관리자 승인을 기다리고 있어요';
 const ROLE_KEY = 'gp.pc.role';
+/** 로그인에 성공한 이름: 이 글 + 역할(office · staff). 관리자는 이름이 없어요. */
+const NAME_KEY = 'gp.pc.name.';
+const NAME_MAX = 40;
 
 function readRole() {
   try {
@@ -26,6 +30,22 @@ function saveRole(role) {
   }
 }
 
+function readName(role) {
+  try {
+    return String(localStorage.getItem(NAME_KEY + role) || '').trim().slice(0, NAME_MAX);
+  } catch {
+    return '';
+  }
+}
+
+function saveName(role, name) {
+  try {
+    localStorage.setItem(NAME_KEY + role, name);
+  } catch {
+    // 브라우저 기억이 막혔으면 다음에도 이름을 직접 적어요.
+  }
+}
+
 /** 로그인 화면을 그려요. 세션이 열리면 onDone()을 불러요. */
 export function renderLogin(root, onDone, note = '') {
   clear(root);
@@ -34,6 +54,7 @@ export function renderLogin(root, onDone, note = '') {
   let busy = false;
   let waitGen = 0; // 바뀌면 지금 기다리기가 멈춰요.
   let waitTimer = null;
+  let sentName = ''; // 마지막으로 보낸 이름(성공하면 이 이름을 기억해요).
 
   const message = h('p', { class: 'login-message' });
   const form = h('form', { class: 'login', autocomplete: 'off', on: { submit: ev => { ev.preventDefault(); submit(); } } });
@@ -77,7 +98,8 @@ export function renderLogin(root, onDone, note = '') {
     show('');
     nameInput = null;
     if (role === 'office' || role === 'staff') {
-      nameInput = h('input', { id: 'login-name', type: 'text', maxlength: 40, autocomplete: 'off' });
+      nameInput = h('input', { id: 'login-name', type: 'text', maxlength: NAME_MAX, autocomplete: 'off' });
+      nameInput.value = readName(role);
       pinInput = h('input', {
         id: 'login-pin', type: 'password', inputmode: 'numeric', maxlength: 6, autocomplete: 'off',
       });
@@ -91,7 +113,8 @@ export function renderLogin(root, onDone, note = '') {
     }
     loginBtn = h('button', { type: 'submit', class: 'primary' }, '로그인');
     form.append(loginBtn);
-    (nameInput || pinInput).focus();
+    // 기억한 이름이 채워져 있으면 비밀번호 칸에서, 아니면 이름 칸에서 시작해요.
+    (nameInput && !nameInput.value ? nameInput : pinInput).focus();
   }
 
   function setBusy(on) {
@@ -101,7 +124,10 @@ export function renderLogin(root, onDone, note = '') {
 
   function fail(e) {
     stopWaiting();
-    if (pinInput) pinInput.value = '';
+    if (pinInput) {
+      pinInput.value = '';
+      pinInput.focus();
+    }
     if (e && e.status === 429) {
       show(retryText(e.retry_after_s));
     } else {
@@ -114,6 +140,7 @@ export function renderLogin(root, onDone, note = '') {
     if (r.status === 'ok') {
       stopWaiting();
       saveRole(role);
+      if (role !== 'admin' && sentName) saveName(role, sentName);
       onDone();
     } else if (r.status === 'pending') {
       show(WAITING);
@@ -138,9 +165,10 @@ export function renderLogin(root, onDone, note = '') {
     if (busy) return;
     stopWaiting();
     const gen = waitGen;
+    sentName = role === 'admin' ? '' : nameInput.value.trim();
     const body = role === 'admin'
       ? { as: 'admin', pin: pinInput.value }
-      : { as: role, name: nameInput.value.trim(), pin: pinInput.value };
+      : { as: role, name: sentName, pin: pinInput.value };
     show('');
     setBusy(true);
     try {

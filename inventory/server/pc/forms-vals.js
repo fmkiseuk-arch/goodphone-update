@@ -227,7 +227,7 @@ function mobileVals(input) {
     card: W(card),
     pre: W(c.cash),
     P: W(c.P),
-    devAmt: W(Math.max(0, c.price - c.sup - c.ext - card)),
+    devAmt: n ? W(Math.max(0, c.price - c.sup - c.ext - card)) : W(c.cash),
     mons: n ? String(n) : '',
     m: W(c.m),
     intr: W(intr),
@@ -372,7 +372,8 @@ export function formVals(input) {
 
 /**
  * 지문(설계 5-6): 인쇄한 값 중 [접수] 때 다시 볼 것. 값은 찍는 글과 같은 모양이에요.
- * 모바일·세컨 18칸, 유선 9칸(이 차례).
+ * 모바일·세컨 20칸, 유선 9칸(이 차례). 보험 · 부가 · 카드 · 할부개월은 없을 때도 빈 글이 아니라 '없음' · '현금'이에요
+ * (견주기 diffPrint가 인쇄 때 빈 칸은 건너뛰어서, 없이 인쇄한 뒤 생긴 것을 놓치지 않게).
  */
 export function fingerprint(input) {
   const r = formVals(input);
@@ -397,11 +398,13 @@ export function fingerprint(input) {
     유심: usim,
     요금제: v.plan,
     '월 요금': v.fee,
+    보험: v.insName || '없음',
+    부가: v.adds3 || '없음',
     할인: String(c.dc || ''),
     출고가: v.price,
     지원금: v.sup,
     추가지원금: v.ext,
-    카드: r.card_info,
+    카드: r.card_info || '없음',
     선납: v.pre,
     할부원금: v.P,
     할부개월: v.mons || '현금',

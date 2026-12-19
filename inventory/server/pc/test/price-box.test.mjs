@@ -3,6 +3,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   stateFor, reqOf, whyText, totalText, savedText, PB_MSG, devOf, boxInput, sumLines, priceFacts, storeRegionOf, paidOf, rowLabels,
+  boxNotes, tableDays, oldText,
 } from '../price-box.js';
 
 const ADDONS = [
@@ -75,6 +76,65 @@ test('req_of: 접수에 보낼 고른 값(서버 모양)', () => {
   assert.equal(reqOf(null, 3, input(), ADDONS), null);
 });
 
+// 점검 CONSULT-11: 상담 요금제 · 부가와 단가표 칸에서 고른 조건 · 체크가 어긋나면 알림 줄(경고만, 막지 않아요).
+const LOW = '상담 요금제(월 69,000원)가 조건 요금제(월 109,000원)보다 낮아요';
+const FALLBACK = '요금제에 맞는 조건이 없어 맨 위 조건을 보여요. 조건을 확인해 주세요';
+
+test('box_notes_plan_below_cond: 상담 요금제가 고른 조건 요금제보다 낮으면 한 줄', () => {
+  // 손으로 높은 요금제 조건(109,000)을 골랐는데 상담 요금제는 69,000.
+  const hand = { ...stateFor(null, input(), '서울', ROWS, ADDONS), row: 6, rowHand: true };
+  assert.deepEqual(boxNotes(input(), ROWS[0], ROWS, hand, ADDONS), [LOW]);
+  // 줄이 하나뿐이어도(조건 고르기 없음) 낮으면 알려요.
+  const one = stateFor(null, input(), '서울', [ROWS[0]], ADDONS);
+  assert.deepEqual(boxNotes(input(), ROWS[0], [ROWS[0]], one, ADDONS), [LOW]);
+});
+
+test('box_notes_none: 요금제가 같거나 높을 때 · 조건 월정액을 모를 때는 알림이 없어요', () => {
+  const s = stateFor(null, input(), '서울', ROWS, ADDONS);
+  assert.deepEqual(boxNotes(input(), ROWS[1], ROWS, s, ADDONS), [], '같은 월정액');
+  const up = { ...s, row: 20, rowHand: true };
+  assert.deepEqual(boxNotes(input({ planFee: 89000 }), ROWS[1], ROWS, up, ADDONS), [], '상담 요금제가 더 높음');
+  const noFee = [{ ...ROWS[0], fee: null }];
+  assert.deepEqual(boxNotes(input(), noFee[0], noFee, stateFor(null, input(), '서울', noFee, ADDONS), ADDONS), [], '조건 월정액 모름');
+  // 줄 · 상태가 없으면(계산 전) 빈 목록.
+  assert.deepEqual(boxNotes(input(), null, [], null, ADDONS), []);
+  assert.deepEqual(boxNotes(null, ROWS[0], ROWS, s, ADDONS), []);
+});
+
+test('box_notes_fallback: 맞는 조건이 없어 맨 위 줄을 저절로 골랐으면 한 줄(손으로 골랐으면 없음)', () => {
+  // 상담 요금제 89,000: 맞는 조건이 없어 맨 위(109,000) → 저절로 고름 알림 + 요금제가 낮다는 알림.
+  const s = stateFor(null, input({ planFee: 89000 }), '서울', ROWS, ADDONS);
+  assert.equal(s.row, 6);
+  assert.deepEqual(boxNotes(input({ planFee: 89000 }), ROWS[0], ROWS, s, ADDONS),
+    [FALLBACK, '상담 요금제(월 89,000원)가 조건 요금제(월 109,000원)보다 낮아요']);
+  // 상담 요금제가 더 높아도(130,000) 저절로 맨 위를 골랐다는 것은 알려요.
+  const hi = stateFor(null, input({ planFee: 130000 }), '서울', ROWS, ADDONS);
+  assert.deepEqual(boxNotes(input({ planFee: 130000 }), ROWS[0], ROWS, hi, ADDONS), [FALLBACK]);
+  // 손으로 고른 줄은 저절로 고른 것이 아니에요.
+  const hand = { ...s, row: 20, rowHand: true };
+  assert.deepEqual(boxNotes(input({ planFee: 89000 }), ROWS[1], ROWS, hand, ADDONS), []);
+  // 줄이 하나뿐이면 고를 것이 없어 저절로 고름 알림은 없어요.
+  const one = stateFor(null, input({ planFee: 130000 }), '서울', [ROWS[0]], ADDONS);
+  assert.deepEqual(boxNotes(input({ planFee: 130000 }), ROWS[0], [ROWS[0]], one, ADDONS), []);
+});
+
+test('box_notes_addons: 상담에 없는 부가를 가입으로 체크했으면 한 줄', () => {
+  const s = stateFor(null, input(), '서울', ROWS, ADDONS);
+  assert.deepEqual(boxNotes(input(), ROWS[1], ROWS, s, ADDONS), [], '처음 값 그대로');
+  const all = { ...s, joined: { 가상부가1: true, 가상부가2: true }, joinHand: true };
+  assert.deepEqual(boxNotes(input(), ROWS[1], ROWS, all, ADDONS), ['상담에 없는 부가를 가입으로 체크했어요: 가상부가2']);
+  const none = boxNotes(input({ consultAdds: [] }), ROWS[1], ROWS, all, ADDONS);
+  assert.deepEqual(none, ['상담에 없는 부가를 가입으로 체크했어요: 가상부가1 · 가상부가2']);
+  // 가입을 끈 것(안 든 부가가 늘어남)은 손님에게 불리하지 않아서 알리지 않아요. 다른 통신사 부가는 보지 않아요.
+  const off = { ...s, joined: { 가상부가1: false, 가상부가2: false }, joinHand: true };
+  assert.deepEqual(boxNotes(input(), ROWS[1], ROWS, off, ADDONS), []);
+  // 보험 이름 부가는 상담 보험이 있을 때만 가입이 처음 값이에요.
+  const ins = [...ADDONS, { car: 'SK', name: '가상보험', add: 10000 }];
+  const insOn = { ...s, joined: { 가상부가1: true, 가상부가2: false, 가상보험: true }, joinHand: true };
+  assert.deepEqual(boxNotes(input(), ROWS[1], ROWS, insOn, ins), ['상담에 없는 부가를 가입으로 체크했어요: 가상보험']);
+  assert.deepEqual(boxNotes(input({ hasIns: true }), ROWS[1], ROWS, insOn, ins), []);
+});
+
 test('why_text · total_text · saved_text', () => {
   assert.equal(whyText('없음', 'mnp'), '단가표에 재고없음으로 적혀 있어요');
   assert.equal(whyText('문의', 'mnp'), '단가표에 문의로 적혀 있어요');
@@ -86,6 +146,26 @@ test('why_text · total_text · saved_text', () => {
   // 2026-12-18 15:00 UTC = 12월 19일 0시(KST).
   assert.equal(savedText(Date.UTC(2026, 11, 18, 15, 0)), '12월 19일 저장');
   assert.equal(savedText(Date.UTC(2026, 11, 18, 14, 59)), '12월 18일 저장');
+});
+
+// 점검 CONSULT-13: 오늘 올린 단가표가 아니면 칸에 한 줄(경고만). 날은 한국 달력 날로 세요.
+test('table_days · old_text: 저장한 날 자정(KST) 전은 0, 지나면 1 · 알림 글', () => {
+  // 2026-12-18 10:00(KST) 저장.
+  const at = Date.UTC(2026, 11, 18, 1, 0);
+  assert.equal(tableDays(at, at), 0);
+  assert.equal(tableDays(at, Date.UTC(2026, 11, 18, 14, 59, 59, 999)), 0, '저장한 날 자정(KST) 바로 앞');
+  assert.equal(tableDays(at, Date.UTC(2026, 11, 18, 15, 0)), 1, '자정(KST) 바로 뒤');
+  assert.equal(tableDays(at, Date.UTC(2026, 11, 21, 3, 0)), 3);
+  // 자정(KST) 바로 뒤에 저장한 판은 그날 밤까지 0.
+  const late = Date.UTC(2026, 11, 18, 15, 0);
+  assert.equal(tableDays(late, Date.UTC(2026, 11, 19, 14, 59)), 0);
+  // 이 기계 시계가 뒤로 가 있거나 값이 이상하면 0(알리지 않아요).
+  assert.equal(tableDays(at, at - 3 * 86_400_000), 0);
+  assert.equal(tableDays(NaN, at), 0);
+  assert.equal(tableDays(at, undefined), 0);
+  assert.equal(oldText(at, Date.UTC(2026, 11, 18, 14, 59)), '');
+  assert.equal(oldText(at, Date.UTC(2026, 11, 18, 15, 0)), '오늘 올린 단가표가 아니에요 · 12월 18일 저장');
+  assert.equal(oldText(at, Date.UTC(2026, 11, 25, 0, 0)), '오늘 올린 단가표가 아니에요 · 12월 18일 저장');
 });
 
 test('dev_of: 같은 무리에서 가장 작은 용량인지', () => {
@@ -138,6 +218,18 @@ test('sum_lines: 마지막 확인 줄 · 지역 다름 · 받은 돈 경고(막�
   assert.deepEqual(sumLines({ why: '단가표에서 이 기종을 찾지 못했어요' }, '서울', 0),
     { rows: [['단가표 기준 받을 금액', '금액 없음(단가표에서 이 기종을 찾지 못했어요)']], warns: [] });
   assert.deepEqual(sumLines(null, '서울', 0), { rows: [], warns: [] });
+});
+
+test('sum_lines_notes: 칸의 알림 줄(CONSULT-11)은 지역 · 받은 돈 경고 뒤에 붙어요', () => {
+  const q = { region: '서울', typ: 'mnp', total: 130000, why: null };
+  const notes = ['상담 요금제(월 69,000원)가 조건 요금제(월 109,000원)보다 낮아요', '상담에 없는 부가를 가입으로 체크했어요: 가상부가2'];
+  assert.deepEqual(sumLines({ q, notes }, '충청', 100000).warns, [
+    '매장 지역(충청)과 다른 시세표(서울)예요', '단가표 기준 받을 금액 130,000원과 받은 돈 100,000원이 달라요', ...notes,
+  ]);
+  assert.deepEqual(sumLines({ q, notes }, '서울', 130000).warns, notes);
+  assert.deepEqual(sumLines({ q, notes: [] }, '서울', 130000).warns, []);
+  // 금액이 없는 판(재고없음 · 문의)에서도 알림 줄은 그대로 보여요.
+  assert.deepEqual(sumLines({ q: { ...q, total: null, why: '없음' }, notes }, '서울', 0).warns, notes);
 });
 
 test('store_region_of: 개통실이 고른 매장은 설정 지역(없으면 서울), 직원은 오늘 매장 지역', () => {

@@ -8,6 +8,7 @@ import * as calc from '../sales-calc.js';
 import { plain } from '../notice-kit.js';
 import { NOTICE_DOCS, noticeDefault, noticeShow, noticeModel, noticeSample } from '../notice-vals.js';
 import { recentState, snapOf } from '../consult-extra.js';
+import { drawNotice } from '../notice-draw.js';
 
 const FX = JSON.parse(fs.readFileSync(new URL('./sales-fixture.json', import.meta.url), 'utf8'));
 const KIT = JSON.parse(fs.readFileSync(new URL('./notice-kit.json', import.meta.url), 'utf8'));
@@ -138,6 +139,13 @@ test('est_tip_dates', () => {
   // 매장·판매사 찍기를 끄면 머리 매장 칸이 비어요
   const off = page(noticeModel(inputOf(M1, { store: { ...STORE, on: false } }), KIT, ['est']), 'est');
   assert.deepEqual([off.head.store, off.head.who], ['', '']);
+  // 매장 전화가 비어 있어도 판매사 이름은 찍혀요(전화만 빠져요). 판매사가 비면 전화만, 둘 다 비면 빈 글.
+  const whoOf = (store) => page(noticeModel(inputOf(M1, { store }), KIT, ['est']), 'est').head.who;
+  assert.equal(whoOf({ ...STORE, phone: '' }), '김시험');
+  assert.equal(whoOf({ ...STORE, phone: '  ' }), '김시험');
+  assert.equal(whoOf({ ...STORE, seller: '' }), '02-000-0000');
+  assert.equal(whoOf({ ...STORE, seller: '', phone: '' }), '');
+  assert.equal(whoOf({ ...STORE, phone: '', on: false }), '');
   // 단말: 색상 그림(자료 colorImg) · 상세 사양
   assert.deepEqual(est.dev, { img: 'img-1', maker: '삼성', nm: '갤럭시 S25 256GB', sub: 'SM-S931N 256GB', spec: [] });
   const det = { maker: '삼성전자', spec: [['CPU', '시험 칩']], colors: [] };
@@ -155,6 +163,18 @@ test('n1_plan_highlight', () => {
     ['공통지원', true, [{ s: '5GX 프라임(50)', me: true }, { s: '5GX 플래티넘', me: false }]],
   ]);
   assert.equal(text(n1.blocks[0].keep), '요금제 유지기간은 185일이며,\n개통일로부터 D+186일 (2027.6.12) 이후 변경 가능');
+  // 이름이 겹치면(짧은 이름이 긴 이름의 앞머리) 가장 길게 맞는 줄만 칠해요. 손님 요금제는 '5GX 프라임(T 우주)'.
+  const kit2 = structuredClone(KIT);
+  kit2.vals['공통지원 요금제'] = { SKT: ['5GX', '5GX 프라임(50)', '5GX 플래티넘'] };
+  const over = page(noticeModel(inputOf(M1), kit2, ['n1']), 'n1').blocks.find((b) => b.tag === '공통지원');
+  assert.deepEqual(over.plans, [{ s: '5GX', me: false }, { s: '5GX 프라임(50)', me: true }, { s: '5GX 플래티넘', me: false }]);
+  // 같은 길이로 맞는 줄(같은 이름에 괄호 글만 다른 줄)은 둘 다 칠해요. 하나도 안 맞으면 아무 줄도 안 칠해요.
+  kit2.vals['공통지원 요금제'] = { SKT: ['5GX 프라임(50)', '5gx프라임 (70)', '없는 요금'] };
+  const same = page(noticeModel(inputOf(M1), kit2, ['n1']), 'n1').blocks.find((b) => b.tag === '공통지원');
+  assert.deepEqual(same.plans.map((x) => x.me), [true, true, false]);
+  kit2.vals['공통지원 요금제'] = { SKT: ['없는 요금', '(50)'] };
+  const none = page(noticeModel(inputOf(M1), kit2, ['n1']), 'n1').blocks.find((b) => b.tag === '공통지원');
+  assert.deepEqual(none.plans.map((x) => x.me), [false, false]);
   assert.equal(text(n1.gl), '※ 시험 가이드라인 SK 55,000↑');
   assert.equal(text(n1.guide), '시험 요금제 안내 굳폰 시험점');
   assert.equal(text(n1.phone), '24개월 시험 약정으로 개통 100일(2027.3.18까지) 안에는 시험 제한이 있어요.\n※ 시험 위약금 줄');
@@ -269,7 +289,7 @@ test('card_dc_and_partner', () => {
   ]);
   assert.deepEqual(ci.steps, [
     '카드 신청: 1588-0000 로 전화 신청', '카드를 받으면 매장에 알려 주세요 (카드 등록·할인 적용 확인)',
-    '매달 전월 실적 30만 원 이상 쓰면 월 20,000원 할인 (24개월)', '실적에 들어가지 않는 사용처는 아래 [상세 내용]을 꼭 확인해 주세요',
+    '매달 전월 실적 30만 원 이상 쓰면 월 20,000원 할인 (24개월)', '실적에 들어가지 않는 사용처는 아래 [상세 내용]과 카드사 안내를 꼭 확인해 주세요',
   ]);
   assert.match(ci.ben, /^전월 실적 30만 원 이상 시 월 최대 15,000원 할인\n■/);
   assert.equal(ci.more, '통신요금 자동이체 필요');
@@ -288,6 +308,76 @@ test('card_dc_and_partner', () => {
   assert.ok(!di.rows.some((r) => r[0] === '할부 기간'), 'DC카드는 할부 줄이 없어요');
   // 카드가 없으면 카드 장도 없어요
   assert.deepEqual(noticeModel(inputOf(M2), KIT, ['card']), []);
+});
+
+// 점검 PAPER-5: 카드 혜택 · 상세 내용은 앞부분만 찍혀요(길면 잘려요). 두 상자 위에 '일부예요' 한 줄을 찍고,
+// 발급 순서 마지막 줄도 카드사 안내를 같이 보라고 해요. 자르는 길이는 그대로예요(한 장에 들어가게).
+const CUT = '※ 아래 글은 일부예요. 전체 혜택·실적 제외 항목은 카드사 안내에서 확인해 주세요';
+test('card_issue_cut_note', () => {
+  const issue = (ben, more) => {
+    const q = quoteOf({ devc: 'SM-S931N', addAuto: false }, [
+      ['typ', 'mnp'], ['pay', '할부'], ['card', '제휴카드'], ['cardSel', '0'], ['cardAmt', '50000'],
+    ]);
+    const row = calc.cardRow(q.D, q.S);
+    row[4] = ben;
+    row[13] = more;
+    return page(noticeModel(inputOf(q), KIT, ['card']), 'card-issue');
+  };
+  const long = issue('가'.repeat(3000), '나'.repeat(3000));
+  assert.equal(long.cut, CUT);
+  assert.ok(long.steps.at(-1).includes('카드사 안내'), long.steps.at(-1));
+  assert.deepEqual([long.ben.length, long.more.length], [1400, 900], '자르는 길이는 그대로');
+  // 짧은 글 · 한쪽만 있어도 상자가 찍히면 한 줄이 붙어요(상자 높이에서도 잘릴 수 있어요).
+  assert.equal(issue('가상 혜택', '').cut, CUT);
+  assert.equal(issue('', '가상 제외 사용처').cut, CUT);
+  // 혜택 · 상세 글이 모두 없으면(상자가 없음) 붙이지 않아요.
+  const none = issue('', '');
+  assert.deepEqual([none.ben, none.more, none.cut], ['', '', '']);
+  // 지어낸 자료의 카드(혜택 · 상세 있음)
+  assert.equal(page(noticeModel(inputOf(M1), KIT, ['card']), 'card-issue').cut, CUT);
+});
+
+// 그리기(notice-draw.js): '일부예요' 줄은 발급 순서 바로 아래, 두 상자보다 위에 그려요. 상자가 가득 차 장 아래가 잘려도
+// (이벤트 QR이 있는 카드) 이 줄은 장 밖으로 밀려나지 않아요. 가짜 DOM(이름 · 클래스 · 자식만)으로 그린 차례만 보고,
+// 진짜 높이는 PC E2E(12-15 card_issue_cut_in_page)가 재요.
+test('card_issue_cut_drawn_above_boxes', () => {
+  class El {
+    constructor(tag) {
+      this.tag = tag;
+      this.kids = [];
+      this.attrs = {};
+      this.dataset = {};
+      this.classList = { add: (c) => this.setAttribute('class', `${this.attrs.class || ''} ${c}`.trim()) };
+    }
+    setAttribute(k, v) { this.attrs[k] = v; }
+    appendChild(c) { this.kids.push(c); return c; }
+    append(...cs) { this.kids.push(...cs); }
+    addEventListener() {}
+    get text() { return this.kids.map((k) => (k instanceof El ? k.text : String(k))).join(''); }
+  }
+  const had = [globalThis.document, globalThis.Node];
+  globalThis.Node = El;
+  globalThis.document = { createElement: (t) => new El(t), createTextNode: (t) => String(t) };
+  try {
+    const kidsOf = (p) => {
+      const root = new El('div');
+      assert.equal(drawNotice(root, [p]).pages, 1);
+      return root.kids[0].kids;
+    };
+    const at = (kids, name) => kids.findIndex((k) => k instanceof El && String(k.attrs.class || '').split(' ').includes(name));
+    const ci = page(noticeModel(inputOf(M1), KIT, ['card']), 'card-issue');
+    const kids = kidsOf(ci);
+    const [steps, cut, box] = ['ep-cist', 'ep-cut', 'ep-cbx2'].map((n) => at(kids, n));
+    assert.ok(cut >= 0, "'일부예요' 줄이 그려지지 않았어요");
+    assert.equal(kids[cut].text, CUT);
+    assert.equal(kids.filter((k) => k instanceof El && String(k.attrs.class).split(' ').includes('ep-cbx2')).length, 2, '상자는 둘(카드 혜택 · 상세 내용)');
+    assert.ok(steps >= 0 && steps < cut && cut < box, `'일부예요' 줄은 발급 순서 아래 · 두 상자 위에 그려요(발급 순서 ${steps} · 줄 ${cut} · 첫 상자 ${box})`);
+    // 혜택 · 상세 글이 모두 없으면 상자도 줄도 그리지 않아요.
+    const bare = kidsOf({ ...ci, ben: '', more: '', cut: '' });
+    assert.deepEqual([at(bare, 'ep-cut'), at(bare, 'ep-cbx2')], [-1, -1]);
+  } finally {
+    [globalThis.document, globalThis.Node] = had;
+  }
 });
 
 test('wired_card_issue_only', () => {

@@ -105,7 +105,9 @@ function headOf(input, kick, h1, date) {
   const st = input.store || {};
   const on = st.on !== false;
   return {
-    kick, h1, store: on ? String(st.name || '') : '', who: on && st.phone ? `${st.seller || ''} ${st.phone}`.trim() : '', date,
+    kick, h1, store: on ? String(st.name || '') : '',
+    // 매장 전화가 비어 있어도 판매사 이름은 찍어요(있는 것만 한 칸 띄워 이어요).
+    who: on ? [st.seller, st.phone].map((x) => String(x || '').trim()).filter(Boolean).join(' ') : '', date,
   };
 }
 
@@ -226,9 +228,13 @@ function notePage(input, ctx, car) {
   const c = input.cur;
   const nz = (s) => String(s).replace(/\s+/g, '').toLowerCase();
   const me = nz(c.planFull || c.plan || '');
-  const hit = (p) => {
-    const q = nz(p).replace(/\(.*\)/, '');
-    return !!q && me.includes(q);
+  // 손님 요금제 줄 칠하기: 목록 이름(괄호 글 빼고)이 손님 요금제 글 안에 있으면 맞는 줄이에요.
+  // 이름이 겹치면(짧은 이름이 긴 이름의 앞머리) 한 묶음에서 가장 길게 맞는 줄만 칠해요.
+  const marks = (plans) => {
+    const qs = plans.map((p) => nz(p).replace(/\(.*\)/, ''));
+    const hits = qs.map((q) => !!q && me.includes(q));
+    const top = Math.max(0, ...qs.filter((q, i) => hits[i]).map((q) => q.length));
+    return plans.map((s, i) => ({ s, me: hits[i] && qs[i].length === top }));
   };
   const list = (name) => {
     const v = nv(ctx.kit, name, ctx.car);
@@ -237,7 +243,7 @@ function notePage(input, ctx, car) {
   const keep = tx(ctx, '안내장 요금제 유지');
   const blocks = [['선택약정', list('선택약정 요금제'), S.dc !== '공시'], ['공통지원', list('공통지원 요금제'), S.dc === '공시']]
     .filter((b) => b[1].length)
-    .map(([tag, plans, on]) => ({ tag, on, plans: plans.map((s) => ({ s, me: hit(s) })), keep }));
+    .map(([tag, plans, on]) => ({ tag, on, plans: marks(plans), keep }));
   const ak = num(ctx, '부가 해지 가능일');
   const h1 = tx(ctx, '안내장 제목');
   return {
@@ -308,10 +314,12 @@ function issuePage(input, ctx, car) {
       '카드를 받으면 매장에 알려 주세요 (카드 등록·할인 적용 확인)',
       // 할인이 없는 카드(할부만)는 '월 0원 할인' 줄을 빼요(새 눈 검토 2).
       dc ? `${t ? `매달 전월 실적 ${t[0]}만 원 이상 쓰면` : '카드 조건을 채우면'} 월 ${W(dc)} 할인${lt ? ' (24개월)' : ''}` : '',
-      '실적에 들어가지 않는 사용처는 아래 [상세 내용]을 꼭 확인해 주세요',
+      '실적에 들어가지 않는 사용처는 아래 [상세 내용]과 카드사 안내를 꼭 확인해 주세요',
     ].filter(Boolean),
     ben: r[4] ? cardFmt(String(r[4]).slice(0, 1400)) : '',
     more: r[13] ? cardFmt(String(r[13]).slice(0, 900)) : '',
+    // 혜택 · 상세 글은 앞부분만 찍혀요(글자 수 · 상자 높이에서 잘려요). 두 상자 위(발급 순서 아래)에 한 줄로 알려요.
+    cut: r[4] || r[13] ? '※ 아래 글은 일부예요. 전체 혜택·실적 제외 항목은 카드사 안내에서 확인해 주세요' : '',
   };
 }
 

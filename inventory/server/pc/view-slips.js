@@ -102,6 +102,8 @@ async function openDetail(no, office) {
     ['장부', stateText(s.ledger, office)],
   ];
   const first = list(s.first);
+  // [서식지 다시 인쇄]의 알림 줄: 이 창은 모달이라 토스트는 뒤에 흐리게 가려져요. 창 안에 남겨요.
+  const reMsg = h('p', { class: 'note slip-reprint-msg', role: 'status' });
   // 판매 ④: 서버가 접수 때 다시 계산해 남긴 단가표 값(없으면 안 보여요).
   const pf = priceFacts(s.price, fmtKst);
   dlg.append(
@@ -118,24 +120,32 @@ async function openDetail(no, office) {
       : h('p', { class: 'empty' }, '기록이 없어요'),
     office ? null : h('p', { class: 'muted' }, KAKAO_NOTE),
     s.form ? null : h('p', { class: 'muted slip-no-form' }, REPRINT_MSG.NO_FORM),
-    h('div', { class: 'buttons' }, s.form ? reprintButton(s, gen) : null, h('button', { type: 'button', on: { click: close } }, '닫기')),
+    s.form ? reMsg : null,
+    h('div', { class: 'buttons' }, s.form ? reprintButton(s, gen, reMsg) : null, h('button', { type: 'button', on: { click: close } }, '닫기')),
   );
   document.body.appendChild(dlg);
   dlg.showModal();
 }
 
-/** [서식지 다시 인쇄]: 그 접수의 인쇄 값(`GET /slips/<no>/form`)을 받아 다시 인쇄해요. 누르는 동안 잠가요. */
-function reprintButton(s, gen) {
+/**
+ * [서식지 다시 인쇄]: 그 접수의 인쇄 값(`GET /slips/<no>/form`)을 받아 다시 인쇄해요. 누르는 동안 잠가요.
+ * 못 한 까닭(위치표 없음 · 못 받음 · 남은 서식 없음)은 창 안 글 줄 msg에 남기고, 다시 누르면 지워요.
+ */
+function reprintButton(s, gen, msg) {
   const btn = h('button', { type: 'button', class: 'slip-reprint', on: { click: go } }, '서식지 다시 인쇄');
+  const say = text => {
+    msg.textContent = text;
+  };
   async function go() {
     if (btn.disabled) return;
     btn.disabled = true;
+    say('');
     try {
       const r = await api('GET', `/slips/${encodeURIComponent(str(s.no))}/form`);
       if (gen !== detailGen) return;
-      await reprint(r && r.form);
+      await reprint(r && r.form, say);
     } catch (e) {
-      if (gen === detailGen) toast(e && e.message ? e.message : REPRINT_MSG.NO_FORM);
+      if (gen === detailGen) say(e && e.message ? e.message : REPRINT_MSG.NO_FORM);
     } finally {
       btn.disabled = false;
     }

@@ -76,6 +76,17 @@ pub fn insert(tx: &Transaction, book: &Book, meta: &NewMeta, now: i64) -> rusqli
     Ok(tx.last_insert_rowid())
 }
 
+/// 지문이 같은 파일로 올린 가장 새 판 `{table_id, at}`(없으면 `None`). 올릴 때 "이미 올린 파일이에요"를 알리는 데 써요.
+pub fn same_file(c: &Connection, sha256: &str) -> rusqlite::Result<Option<Value>> {
+    c.query_row(
+        "SELECT table_id, at FROM price_tables WHERE file_sha256 = ?1 AND deleted = 0
+         ORDER BY table_id DESC LIMIT 1",
+        [sha256],
+        |r| Ok(json!({"table_id": r.get::<_, i64>(0)?, "at": r.get::<_, i64>(1)?})),
+    )
+    .optional()
+}
+
 /// 최근 순 `n`줄: `{table_id, at, by, file_name, file_size, summary, current}`.
 pub fn list(c: &Connection, n: usize) -> rusqlite::Result<Vec<Value>> {
     let mut stmt = c.prepare(
@@ -452,7 +463,8 @@ pub fn conf_put(
             agency: text(e, "agency", &at, NAME_MAX, true)?,
             name: text(e, "name", &at, PRICE_NAME_MAX, true)?,
             typ: one_of(e, "typ", &at, &TYPS)?,
-            fee: money(e, "fee", &at, 1)?,
+            // 월정액은 원 단위예요: 77처럼 만원으로 적은 값은 요금제와 영영 맞지 않아서 받지 않아요(1,000원부터).
+            fee: money(e, "fee", &at, 1000)?,
             add: money(e, "add", &at, -MONEY_MAX)?,
             memo: text(e, "memo", &at, TEXT_MAX, false)?,
         });

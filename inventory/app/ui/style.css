@@ -359,6 +359,8 @@ label.pb-check input { flex: none; width: 20px; height: 20px; margin: 0; }
 .pb-back { margin: 4px 0 0; text-align: right; color: var(--ok); font-weight: 600; }
 .pb-why { margin: 4px 0; }
 .pb-new { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.pb-note { margin: 8px 0 0; }
+.pb-old { margin: 0 0 8px; }
 .pb button.ghost { padding: 8px 12px; font-size: 15px; border-color: var(--primary); color: var(--primary); background: var(--card); }
 .cs-plan { border-collapse: collapse; font-size: 14px; }
 .cs-plan th, .cs-plan td { padding: 4px 8px; border-bottom: 1px solid var(--line); vertical-align: top; white-space: nowrap; }

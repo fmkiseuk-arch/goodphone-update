@@ -131,7 +131,7 @@
 | `adds` · `adds3` | 보험 이름(아래)과 `a1`~`a3` 중 있는 것을 ` / `로 · `a1`~`a3`만 |
 | `pdata` · `pvoice` · `psms` | 그 요금제 줄의 데이터·음성 칸(판매 ① 자료 묶음 요금제 4·5번째) · 같음 · `"기본제공"` |
 | `price` `sup` `ext` `supTot` `card` `pre` `P` | `W(c.price)` `W(c.sup)` `W(c.ext)` `W(c.sup+c.ext)` `W(카드가)` `W(c.cash)` `W(c.P)` |
-| `devAmt` | `W(max(0, c.price − c.sup − c.ext − 카드가))` |
+| `devAmt` | 할부면 `W(max(0, c.price − c.sup − c.ext − 카드가))`, 현금이면 `W(c.cash)`(10원 아래를 버린 받을 현금) |
 | `mons` · `m` · `intr` | 할부면 `"<n>"`, 아니면 `""` · `W(c.m)` · `W(이자)`, 이자 = 할부면 `max(0, c.m × n − c.P)`, 아니면 0 |
 | `f` · `disc` · `tot` | `W(c.fee − c.disc)` · `W(c.disc)` · `W(c.m + c.fee − c.disc)` |
 | `dcTot` | 공시면 `""`, 아니면 `W(floor(c.fee × 0.25 / 10) × 10 × (12 또는 24))` |
@@ -142,7 +142,7 @@
 | `a1` `a2` `a3` | `pkName` 한 부가 |
 | `gsAmt` · `dc24` | `W(c.gsAmt)` · `W(c.syDisc × 24)` |
 | `mH` `PH` `intrH` `monsH` `mon1` | 할부면 `W(c.m)`·`W(c.P)`, 현금이면 `"0"` · `W(이자)` · 할부면 `"<n>"`·`"1"`, 아니면 `""` |
-| `preC` `supGs` `cashPrice` | `W(c.cash)` · `W(c.sup+c.ext)` · `W(max(0, c.price − c.sup − c.ext))` |
+| `preC` `supGs` `cashPrice` | `W(c.cash)` · `W(c.sup+c.ext)` · `W(현금가)`. 현금가 = `max(0, c.price − c.sup − c.ext)`, 현금 결제면 10원 아래를 버려요(`floor(…/10) × 10`, 계산 파일의 현금 절삭과 같은 금액). 할부면 버리지 않아요(할부원금과 같게) |
 | `gsSup` `gsExt` `gsTot` · `syExt` | 공시면 `W(c.sup)`·`W(c.ext)`·`W(c.sup+c.ext)`, 아니면 `""` · 선택약정이면 `W(c.ext)`, 아니면 `""` |
 | `buy` · `cashH` | 할부면 `W(c.P)`, 현금이면 `cashPrice` · 할부면 `""`, 현금이면 `cashPrice` |
 | `pen12g` `pen18g` | 공시면 `W(round((c.sup+c.ext) × 12/18))`·`W(round((c.sup+c.ext) × 6/18))`, 아니면 `""` |

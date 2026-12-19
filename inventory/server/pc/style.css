@@ -783,6 +783,7 @@ dialog.ep-dlg input[type="checkbox"] { width: auto; }
 /* 판매 ④ [자료] ⑯ 단가표(설계 5-4) */
 .pv-result { margin: 12px 0; padding: 10px 12px; border-left: 3px solid var(--line); }
 .pv-result p { margin: 4px 0; }
+.pv-result p.pv-warn { margin: 6px 0; font-weight: 600; }
 .pv-skip ul { margin: 4px 0 0; padding-left: 20px; }
 .pv-skip li { overflow-wrap: anywhere; }
 .pv-tables-box, .pv-conf { margin-top: 20px; }
@@ -792,6 +793,7 @@ dialog.ep-dlg input[type="checkbox"] { width: auto; }
 .pv-conf input.pv-add { width: 5em; }
 .pv-conf input.pv-memo { width: 10em; }
 .pv-conf [aria-invalid="true"] { border-color: var(--bad); outline: 2px solid var(--bad); }
+.pv-conf p.pv-stale { margin: 2px 0 0; font-size: 12px; font-weight: 600; color: var(--warn-ink); }
 tr.pv-now td { font-weight: 600; }
 /* 판매 ④ [상담] 단가표 칸(설계 5-5): 계산 칸 아래 */
 .pb { border: 1px solid var(--line); border-radius: 10px; background: #fff; padding: 12px; min-width: 0; word-break: keep-all; }
@@ -814,6 +816,8 @@ label.pb-check { display: flex; align-items: center; gap: 4px; margin: 0; color:
 .pb-why { margin: 4px 0; }
 .pb-new { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 0 0 8px; padding: 6px 10px; border-radius: 6px;
   background: var(--warn-bg); border: 1px solid var(--warn-line); color: var(--warn-ink); }
+.pb-note { margin: 8px 0 0; padding: 6px 10px; }
+.pb-old { margin: 0 0 8px; padding: 6px 10px; }
 
 /* 택배주소 찾기(사장님 기본 검사 ⑥): 접수 칸 옆 [주소 찾기], 따로 뜨는 작은 창(addr.html) */
 .slip-addr-row { display: flex; gap: 8px; align-items: center; }

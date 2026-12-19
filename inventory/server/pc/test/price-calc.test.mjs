@@ -143,10 +143,17 @@ test('region_of: 내 매장 지역 · 안 씀 · 판에 없는 지역 · 마지�
   const regions = ['서울', '충청'];
   assert.deepEqual(P.regionOf('충청', '', regions), { region: '충청', why: null });
   assert.deepEqual(P.regionOf('off', '서울', regions), { region: null, why: '이 매장은 단가표를 쓰지 않아요' });
-  assert.deepEqual(P.regionOf('세종', '', regions), { region: '서울', why: null });
+  // 점검 ADMIN-1: 내 매장 지역이 이 판에 없으면 다른 지역 표로 넘어가지 않아요(세종 매장이 서울 가격을 보면 안 돼요).
+  assert.deepEqual(P.regionOf('세종', '', regions), { region: null, why: '이 단가표에 세종 시세표가 없어요. 관리자에게 알려 주세요' });
+  assert.deepEqual(P.regionOf('세종', '서울', regions), { region: null, why: '이 단가표에 세종 시세표가 없어요. 관리자에게 알려 주세요' });
+  assert.deepEqual(P.regionOf('서울', '', ['충청']), { region: null, why: '이 단가표에 서울 시세표가 없어요. 관리자에게 알려 주세요' });
+  assert.deepEqual(P.regionOf('세종', '', []), { region: null, why: '단가표가 아직 없어요' });
+  // 오늘 매장이 없는 사람(개통실 · 관리자)은 마지막에 고른 지역 → 서울 → 판의 첫 지역 그대로예요.
   assert.deepEqual(P.regionOf(null, '충청', regions), { region: '충청', why: null });
+  assert.deepEqual(P.regionOf(null, '세종', regions), { region: '서울', why: null });
   assert.deepEqual(P.regionOf(null, '', regions), { region: '서울', why: null });
   assert.deepEqual(P.regionOf(null, '', ['충청']), { region: '충청', why: null });
+  assert.deepEqual(P.regionOf('', '', ['충청']), { region: '충청', why: null });
 });
 
 test('paid_warn: 받을 금액과 받은 돈', () => {

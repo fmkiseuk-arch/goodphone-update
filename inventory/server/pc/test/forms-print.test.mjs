@@ -2,7 +2,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import { buildForm, reprintDocs, goneText, REPRINT_MSG, formNow, loadKit, forgetKit, formFits, noticeInput } from '../forms-print.js';
+import {
+  buildForm, reprintDocs, goneText, REPRINT_MSG, formNow, loadKit, forgetKit, formFits, noticeInput,
+  goneAskText, reprint, PRINT_MSG,
+} from '../forms-print.js';
 import { loadNotice, forgetNotice, guardNotice, EP_MSG } from '../notice-print.js';
 
 const KIT = JSON.parse(fs.readFileSync(new URL('./forms-kit.json', import.meta.url), 'utf8'));
@@ -38,6 +41,8 @@ test('reprint_docs_keeps_known', () => {
   assert.deepEqual(reprintDocs(KIT, null), { keys: [], gone: 0 });
   assert.deepEqual(reprintDocs(KIT, ['toString', '__proto__']), { keys: [], gone: 2 });
   assert.equal(goneText(2), '지금 위치표에 없는 서식 2개는 빠져요');
+  // 점검 PAPER-6: 빠지는 서식이 있으면 인쇄 전에 이 글로 물어요(토스트는 인쇄 미리 보기에 가려요).
+  assert.equal(goneAskText(2), '지금 위치표에 없는 서식 2개는 빠져요. 그래도 인쇄할까요?');
   assert.equal(REPRINT_MSG.NO_FORM, '이 접수는 다시 인쇄할 값이 없어요. 상담 화면에서 인쇄해 주세요');
 });
 
@@ -195,6 +200,40 @@ test('form_now_ignores_print_of_other_product', async () => {
   assert.deepEqual(same.form.docs, ['SKBW_SUB']);
   assert.equal(same.form.store_on, false);
   assert.equal(same.form.date, '2026-12-17');
+  forgetKit();
+});
+
+// 점검 UX-7: 다시 인쇄의 알림(위치표 없음 · 못 받음 · 남은 서식 없음)은 받은 say로 보내요. 접수 상세 창은 창 안
+// 글 줄에 쓰는 함수를 넘겨요(모달 뒤 토스트는 흐리게 가려져요).
+test('reprint_says_problems', async () => {
+  const says = [];
+  const say = (t) => says.push(t);
+  // 위치표가 없어요(404 forms_no_kit).
+  forgetKit();
+  globalThis.fetch = async () => ({ ok: false, status: 404, json: async () => ({ error: { code: 'forms_no_kit', message: '위치표 없음' } }) });
+  assert.equal(await reprint({ docs: ['SKT_NEW'] }, say), null);
+  assert.deepEqual(says.splice(0), [PRINT_MSG.NO_KIT]);
+  // 위치표는 받았는데 장 확인을 못 받았어요 → 서버 글 그대로.
+  forgetKit();
+  globalThis.fetch = async (url) => (String(url).includes('/forms/kit')
+    ? { ok: true, status: 200, json: async () => ({ v: 't-1', tag: '1-1', kit_text: KIT_TEXT, fps: {}, bgs: {} }) }
+    : { ok: false, status: 500, json: async () => ({ error: { code: 'internal', message: '지어낸 서버 오류' } }) });
+  assert.equal(await reprint({ docs: ['SKT_NEW'] }, say), null);
+  assert.deepEqual(says.splice(0), ['지어낸 서버 오류']);
+  // 접수의 서식이 지금 위치표에 하나도 없어요 → NONE_LEFT(인쇄 층은 가짜).
+  forgetKit();
+  globalThis.fetch = async (url) => ({
+    ok: true, status: 200,
+    json: async () => (String(url).includes('/forms/kit') ? { v: 't-1', tag: '1-1', kit_text: KIT_TEXT, fps: {}, bgs: {} } : { rows: [] }),
+  });
+  const hadDoc = globalThis.document;
+  globalThis.document = { getElementById: () => ({ dataset: { after: '1' }, firstChild: null, hidden: true }) };
+  try {
+    assert.equal(await reprint({ docs: ['OLD_DOC'] }, say), null);
+  } finally {
+    globalThis.document = hadDoc;
+  }
+  assert.deepEqual(says.splice(0), [REPRINT_MSG.NONE_LEFT]);
   forgetKit();
 });
 

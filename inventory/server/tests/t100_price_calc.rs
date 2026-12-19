@@ -80,6 +80,8 @@ fn req_shape_checks() {
         b[k] = v;
         PriceReq::read(&b)
     };
+    // 서로 다른 이름 n개(같은 이름을 되풀이하면 '겹치는 이름' 검사에 먼저 걸려 개수 한도를 보지 못해요).
+    let many = |n: usize| json!((0..n).map(|i| format!("가{i}")).collect::<Vec<_>>());
     for (k, v) in [
         ("table_id", json!(0)),
         ("table_id", json!("1")),
@@ -91,14 +93,23 @@ fn req_shape_checks() {
         ("unjoined", json!("가상부가1")),
         ("unjoined", json!([1])),
         ("unjoined", json!(["가", "가"])),
-        ("unjoined", json!(vec!["가"; 31])),
+        ("unjoined", many(31)),
+        ("conds", many(31)),
         ("conds", json!(["가".repeat(81)])),
         ("conds", json!(["가", "가"])),
+        ("conds", json!([""])),
+        ("row", json!(1.5)),
         ("plan_fee", json!(-1)),
         ("plan_fee", json!(100_000_000)),
         ("zzz", json!(1)),
     ] {
         assert!(bad(k, v.clone()).is_none(), "{k} {v}");
+    }
+    // 한도 딱 30개(서로 다른 이름)는 받아요.
+    for k in ["unjoined", "conds"] {
+        let r = bad(k, many(30)).unwrap_or_else(|| panic!("{k} 30개"));
+        let got = if k == "unjoined" { r.unjoined } else { r.conds };
+        assert_eq!(got.len(), 30, "{k}");
     }
     let mut b = base();
     b.as_object_mut().unwrap().remove("conds");

@@ -214,6 +214,33 @@ fn diff_against_previous() {
     assert_eq!(v["diff"]["changed_cells"], 0);
 }
 
+/// 이미 올린 파일(지문이 같은 것)을 또 올리면 `same_as`로 그 판을 알려요. 막지 않고 그대로 저장해요(점검 ADMIN-9).
+#[test]
+fn upload_tells_same_file() {
+    let ts = TestServer::start();
+    let h = ts.pc_admin();
+    let first = price_book(None);
+    let v1 = ok(&upload(&h, &first));
+    assert_eq!(v1["table_id"], 1);
+    assert!(v1.get("same_as").is_some_and(Value::is_null), "{v1}");
+    let v2 = ok(&upload(
+        &h,
+        &write_book(&[("시세표 서울", seoul_changed())]),
+    ));
+    assert!(v2.get("same_as").is_some_and(Value::is_null), "{v2}");
+    // 지난 판(판 1)의 파일을 또 올려요: 저장은 되고(판 3) 같은 파일이 판 1이라고 알려요.
+    let v3 = ok(&upload(&h, &first));
+    assert_eq!(v3["table_id"], 3);
+    let at1 = count(&ts, "SELECT at FROM price_tables WHERE table_id = 1");
+    assert_eq!(v3["same_as"], json!({"table_id": 1, "at": at1}));
+    assert!(v3["diff"].is_object() && v3["summary"]["서울"].is_object());
+    // 같은 파일이 여럿이면 가장 새 판을 알려요.
+    let v4 = ok(&upload(&h, &first));
+    assert_eq!(v4["same_as"]["table_id"], 3);
+    assert_eq!(count(&ts, "SELECT COUNT(*) FROM price_tables"), 4);
+    assert_eq!(ok(&h.get("/pc/api/price"))["table"]["table_id"], 4);
+}
+
 #[test]
 fn use_old_table() {
     let ts = TestServer::start();

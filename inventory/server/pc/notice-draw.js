@@ -176,6 +176,9 @@ function issue(p) {
       h('table', { class: 'ep-cit' }, h('tbody', null, p.rows.map(([k, v, b]) => h('tr', null, h('th', null, k), h('td', { class: b ? 'big' : null }, v)))))),
     h('h2', { class: 'ep-cbt' }, '발급 순서'),
     h('ol', { class: 'ep-cist' }, p.steps.map((s) => h('li', null, s))),
+    // 아래 두 상자는 글이 길면 잘려요: '일부예요' 한 줄을 상자 위에 그려요. 상자 안에 넣으면 같이 잘리고, 상자 아래에
+    // 두면 장이 가득 찰 때(이벤트 QR + 두 상자 가득) 장 밖으로 밀려 찍히지 않아요.
+    p.cut ? h('p', { class: 'ep-note ep-cut' }, p.cut) : null,
     p.ben ? [h('h2', { class: 'ep-cbt' }, '카드 혜택'), h('div', { class: 'ep-cbx2' }, p.ben)] : null,
     p.more ? [h('h2', { class: 'ep-cbt' }, '상세 내용 (실적 포함·제외)'), h('div', { class: 'ep-cbx2 ep-cbx3' }, p.more)] : null);
 }

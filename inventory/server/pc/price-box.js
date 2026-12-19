@@ -28,6 +28,18 @@ export function savedText(at) {
   return `${d.getUTCMonth() + 1}월 ${d.getUTCDate()}일 저장`;
 }
 
+/** 판을 저장한 날부터 지금까지 지난 날 수(한국 달력 날). 오늘 저장한 판 · 이상한 값 · 이 기계 시계가 뒤로 가 있으면 0. */
+export function tableDays(at, nowMs) {
+  const day = ms => Math.floor((Number(ms) + 9 * 3_600_000) / 86_400_000);
+  const n = day(nowMs) - day(at);
+  return n > 0 ? n : 0;
+}
+
+/** 오늘 올린 판이 아닐 때 칸에 보일 한 줄(경고만), 오늘 판이면 빈 글. */
+export function oldText(at, nowMs) {
+  return tableDays(at, nowMs) >= 1 ? `오늘 올린 단가표가 아니에요 · ${savedText(at)}` : '';
+}
+
 /** 금액 대신 보일 까닭(계산의 why). */
 export function whyText(why, typ) {
   if (why === '없음') return '단가표에 재고없음으로 적혀 있어요';
@@ -77,6 +89,27 @@ export function reqOf(st, tableId, input, addons) {
   });
 }
 
+/**
+ * 칸의 알림 줄(경고만, 막지 않아요): 상담 요금제 · 부가와 칸에서 고른 것이 어긋날 때. row = 고른 줄(rows 가운데 하나).
+ * ① 맞는 조건이 없어 맨 위 줄을 저절로 골랐을 때 ② 상담 요금제가 고른 조건 요금제보다 낮을 때(조건 월정액을 알 때만)
+ * ③ 상담에 없는 부가(addonInit이 가입으로 보지 않는 부가)를 가입으로 체크했을 때. → 글 목록(없으면 []).
+ */
+export function boxNotes(input, row, rows, st, addons) {
+  if (!input || !row || !st) return [];
+  const out = [];
+  const fee = Math.round(Number(input.planFee) || 0);
+  if (!st.rowHand && (rows || []).length > 1 && !rows.some(r => r.fee === input.planFee)) {
+    out.push('요금제에 맞는 조건이 없어 맨 위 조건을 보여요. 조건을 확인해 주세요');
+  }
+  if (typeof row.fee === 'number' && fee < row.fee) {
+    out.push(`상담 요금제(월 ${comma(fee)}원)가 조건 요금제(월 ${comma(row.fee)}원)보다 낮아요`);
+  }
+  const init = addonInit(addons, input.car, input.consultAdds, input.hasIns);
+  const more = Object.keys(init).filter(n => !init[n] && st.joined && st.joined[n]);
+  if (more.length) out.push(`상담에 없는 부가를 가입으로 체크했어요: ${more.join(' · ')}`);
+  return out;
+}
+
 // ---- 접수(설계 5-6) ----
 const TYP_LONG = Object.freeze({ mnp: '번호이동', chg: '기기변경', new: '신규' });
 const SHORT_WHY = Object.freeze({ 없음: '재고없음', 문의: '문의' });
@@ -109,8 +142,8 @@ export function storeRegionOf(conf, myRegion, placeId) {
 }
 
 /**
- * 마지막 확인 한 장의 단가표 줄(설계 5-6). s = 칸의 {q}(계산됨) 또는 {why}(못 함), 칸이 없으면 null.
- * → {rows, warns}. 경고는 막지 않아요(지역 다름 · 받은 돈 다름).
+ * 마지막 확인 한 장의 단가표 줄(설계 5-6). s = 칸의 {q, notes}(계산됨) 또는 {why}(못 함), 칸이 없으면 null.
+ * → {rows, warns}. 경고는 막지 않아요(지역 다름 · 받은 돈 다름 · 칸의 알림 줄 boxNotes).
  */
 export function sumLines(s, storeRegion, paid) {
   if (!s) return { rows: [], warns: [] };
@@ -120,6 +153,7 @@ export function sumLines(s, storeRegion, paid) {
   if (storeRegion && storeRegion !== 'off' && q.region !== storeRegion) warns.push(`매장 지역(${storeRegion})과 다른 시세표(${q.region})예요`);
   const pw = paidWarn(q.total, paid);
   if (pw) warns.push(pw);
+  if (Array.isArray(s.notes)) warns.push(...s.notes);
   return { rows: [[SUM_KEY, amountText(q)]], warns };
 }
 
@@ -296,7 +330,7 @@ export function priceBox(opts = {}) {
     draw();
   }
 
-  /** 지금 상태로 계산. → {rows, why, req, q} */
+  /** 지금 상태로 계산. → {rows, why, req, q, notes} */
   function compute(ag) {
     if (!mobile() || phase !== 'ready') return null;
     const c = conf();
@@ -316,7 +350,8 @@ export function priceBox(opts = {}) {
     } catch {
       q = null;
     }
-    return { rows: found.rows, req, q };
+    const notes = boxNotes(input, found.rows.find(x => x.row === st.row) || null, found.rows, st, addons());
+    return { rows: found.rows, req, q, notes };
   }
 
   const line = (k, v, cls) => h('div', { class: `pb-line${cls ? ` ${cls}` : ''}` }, h('span', { class: 'pb-k' }, k), h('span', { class: 'pb-v' }, v));
@@ -373,6 +408,9 @@ export function priceBox(opts = {}) {
       return;
     }
     const q = r.q;
+    // 오늘 올린 판이 아니면 금액 위에 한 줄(경고만, 확인 한 장에는 넣지 않아요).
+    const old = oldText(P.table.at, Date.now());
+    if (old) el.append(h('p', { class: 'notice pb-old' }, old));
     el.append(line('단가', q.base === null ? whyText(q.why, q.typ) : manText(q.base), 'pb-base'));
     if (r.rows.length > 1) {
       const labels = rowLabels(r.rows);
@@ -428,6 +466,8 @@ export function priceBox(opts = {}) {
       el.append(line('손님에게 받을 금액', t.value, 'pb-total'));
       if (t.back) el.append(h('p', { class: 'pb-back' }, `→ ${t.back}`));
     }
+    // 상담 요금제 · 부가와 어긋난 것(경고만): 금액 바로 아래에 보여요.
+    for (const n of r.notes) el.append(h('p', { class: 'notice pb-note' }, n));
   }
 
   return {
@@ -448,15 +488,15 @@ export function priceBox(opts = {}) {
     /** 대리점이 바뀌었을 때(접수 칸): 추가 조건 · 공통 조건을 다시 계산해 그려요. */
     redraw: () => draw(),
     /**
-     * 접수에 붙일 값: 칸이 없으면(모바일 견적 아님) null, 계산했으면 {req, q}(req = 서버에 보낼 고른 값),
-     * 못 했으면 {why}(한 줄 까닭, 접수는 막지 않아요).
+     * 접수에 붙일 값: 칸이 없으면(모바일 견적 아님) null, 계산했으면 {req, q, notes}(req = 서버에 보낼 고른 값,
+     * notes = 칸의 알림 줄), 못 했으면 {why}(한 줄 까닭, 접수는 막지 않아요).
      */
     sum() {
       if (!mobile()) return null;
       if (phase !== 'ready') return { why: phase === 'none' ? PB_MSG.NO_TABLE : phase === 'down' ? PB_MSG.DOWN : PB_MSG.LOADING };
       const r = compute(agencyNow());
       if (!r || r.why || !r.q || !r.req) return { why: (r && r.why) || '단가표로 계산하지 못했어요' };
-      return { req: r.req, q: r.q };
+      return { req: r.req, q: r.q, notes: r.notes };
     },
     /** 접수 매장의 지역(storeRegionOf): 개통실이 고른 매장 placeId, 직원이면 null(오늘 매장 지역). */
     storeRegion(placeId) {

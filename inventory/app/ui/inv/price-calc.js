@@ -162,11 +162,18 @@ export function condsFor(conf, car, typ, agency) {
   return out;
 }
 
-/** 단가표 지역 처음 값: 내 매장 지역 → 마지막에 고른 지역 → 서울. `off`면 쓰지 않아요. 판에 없으면 판의 첫 지역. */
+/**
+ * 단가표 지역 처음 값: 내 매장 지역 → 마지막에 고른 지역 → 서울. `off`면 쓰지 않아요.
+ * 내 매장 지역이 판에 없으면 다른 지역 표로 넘어가지 않고 까닭을 돌려줘요(세종 매장이 서울 가격을 보면 안 돼요).
+ * 오늘 매장이 없는 사람(개통실 · 관리자)만 판에 없으면 판의 첫 지역이에요.
+ */
 export function regionOf(myRegion, last, regions) {
   if (myRegion === 'off') return { region: null, why: '이 매장은 단가표를 쓰지 않아요' };
   const want = myRegion || last || '서울';
   const list = regions || [];
+  if (myRegion && list.length && !list.includes(myRegion)) {
+    return { region: null, why: `이 단가표에 ${myRegion} 시세표가 없어요. 관리자에게 알려 주세요` };
+  }
   return { region: list.includes(want) ? want : list[0] || null, why: list.length ? null : '단가표가 아직 없어요' };
 }
 

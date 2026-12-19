@@ -71,6 +71,13 @@ export async function renderLookup(root, ctx) {
     searched = numbers;
     await show(numbers, false);
   };
+  // Ctrl+Enter는 [찾기]예요. Enter만 누르면 지금처럼 새 줄이에요(번호를 여러 개 찍을 때 써요).
+  text.addEventListener('keydown', e => {
+    if (e.key === 'Enter' && (e.ctrlKey || e.metaKey) && !e.isComposing) {
+      e.preventDefault();
+      find();
+    }
+  });
   root.append(
     h('label', { for: 'lookup-text' }, '번호'),
     text,
@@ -80,5 +87,8 @@ export async function renderLookup(root, ctx) {
   if (ctx.sub) {
     text.value = ctx.sub.split(',').join('\n');
     await find();
+  } else {
+    // 번호 없이 열면 바로 적을 수 있게 커서를 번호 칸에 둬요(화면에 붙은 뒤에).
+    queueMicrotask(() => text.focus());
   }
 }

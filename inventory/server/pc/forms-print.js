@@ -308,6 +308,8 @@ export function openPrint(input) {
         status,
         h('div', { class: 'buttons' }, closeBtn, printBtn));
       redraw();
+      // 다 받은 뒤 커서를 [인쇄]에 둬요(Enter로 바로 인쇄). 인쇄할 장이 없으면 [닫기]에 둬요.
+      (printBtn.disabled ? closeBtn : printBtn).focus();
 
       /** 지금 고른 값으로 고르기 상태 · formVals 입력 · form을 만들어요. */
       function build(keys) {
@@ -489,6 +491,8 @@ export function openNotice(input) {
         status,
         h('div', { class: 'buttons' }, closeBtn, printBtn));
       redraw();
+      // 다 받은 뒤 커서를 [인쇄]에 둬요(Enter로 바로 인쇄). 인쇄할 장이 없으면 [닫기]에 둬요.
+      (printBtn.disabled ? closeBtn : printBtn).focus();
 
       function redraw() {
         const n = nb.count();
@@ -547,6 +551,8 @@ export const REPRINT_MSG = Object.freeze({
   NONE_LEFT: '지금 위치표에 이 접수의 서식이 없어요',
 });
 export const goneText = (n) => `지금 위치표에 없는 서식 ${n}개는 빠져요`;
+/** 빠지는 서식이 있을 때 인쇄 전에 묻는 글. */
+export const goneAskText = (n) => `${goneText(n)}. 그래도 인쇄할까요?`;
 
 /** 접수 때 서식 목록 중 지금 위치표에 있는 것(차례 그대로)과 빠진 수. → {keys, gone} */
 export function reprintDocs(kit, docs) {
@@ -558,21 +564,22 @@ export function reprintDocs(kit, docs) {
 
 /**
  * 접수 뒤 다시 인쇄(설계 5-7): 접수에 붙은 인쇄 값(form, 약속 1-7) 그대로 지금 위치표로 그려 인쇄해요.
- * 서식은 form.docs 중 지금 위치표에 있는 것만이고, 빠진 것이 있으면 알려요.
- * → 'printed' | 'cancelled' | null(위치표가 없거나 그릴 장이 없음, 알림을 띄워요)
+ * 서식은 form.docs 중 지금 위치표에 있는 것만이고, 빠진 것이 있으면 인쇄 전에 물어요([아니요]면 인쇄하지 않아요).
+ * say(글) = 알림을 보일 곳(기본은 토스트). 접수 상세 창은 창 안 글 줄에 쓰는 함수를 줘요(모달 뒤 토스트는 가려져요).
+ * → 'printed' | 'cancelled' | null(위치표가 없거나 그릴 장이 없음, say로 알려요)
  */
-export async function reprint(form) {
+export async function reprint(form, say = toast) {
   let K;
   let checks;
   try {
     K = await loadKit();
     if (!K) {
-      toast(PRINT_MSG.NO_KIT);
+      say(PRINT_MSG.NO_KIT);
       return null;
     }
     checks = await loadChecks();
   } catch (e) {
-    toast(errText(e));
+    say(errText(e));
     return null;
   }
   const { keys, gone } = reprintDocs(K.kit, form && form.docs);
@@ -580,10 +587,14 @@ export async function reprint(form) {
   const drawn = keys.length ? drawPages(layer, K.kit, keys, form, { bgs: K.bgs, checks }) : { pages: 0 };
   if (!drawn.pages) {
     clear(layer);
-    toast(REPRINT_MSG.NONE_LEFT);
+    say(REPRINT_MSG.NONE_LEFT);
     return null;
   }
-  if (gone) toast(goneText(gone));
+  // 빠지는 서식이 있으면 인쇄 전에 물어요(4초 토스트는 인쇄 미리 보기에 가려서 모르고 덜 뽑아요).
+  if (gone && !(await askYes(goneAskText(gone)))) {
+    clear(layer);
+    return 'cancelled';
+  }
   const res = await printNow(layer, (n) => askYes(missingBgText(n)));
   if (res === 'printed') return 'printed';
   clear(layer);

@@ -348,6 +348,9 @@ fn conf_rejects_bad_fields() {
         (with("add", json!(100_000_001)), "extra.0.add".into()),
         (with("add", json!(1.5)), "extra.0.add".into()),
         (with("fee", json!(0)), "extra.0.fee".into()),
+        // 점검 ADMIN-3: 77처럼 만원으로 적은 월정액은 77,000원 요금제와 영영 맞지 않아서 받지 않아요(1,000원부터).
+        (with("fee", json!(77)), "extra.0.fee".into()),
+        (with("fee", json!(999)), "extra.0.fee".into()),
         (with("agency", json!("")), "extra.0.agency".into()),
         (with("name", json!("가".repeat(81))), "extra.0.name".into()),
         (with("memo", json!("가".repeat(201))), "extra.0.memo".into()),
@@ -383,4 +386,15 @@ fn conf_rejects_bad_fields() {
         0,
         "아무것도 안 바뀜"
     );
+}
+
+/// 점검 ADMIN-3: 추가 조건의 요금제 월정액은 원 단위예요. 가장 작은 값 1,000원은 받아요.
+#[test]
+fn conf_extra_fee_from_1000_won() {
+    let ts = TestServer::start();
+    let body = json!({"v": 0, "store_region": {}, "matches": [], "conds": [],
+        "extra": [{"car": "SK", "agency": "가상대리점", "name": "가상폰 A", "typ": "mnp",
+                   "fee": 1000, "add": 30000, "memo": ""}]});
+    conf_put(&ts, body).unwrap();
+    assert_eq!(ts.read(|c| store::conf_get(c).unwrap()).extra[0].fee, 1000);
 }
