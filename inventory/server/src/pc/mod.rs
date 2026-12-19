@@ -17,6 +17,7 @@ pub mod naming;
 pub mod notices;
 pub mod ops;
 pub mod photos;
+pub mod pkfile;
 pub mod pkimport;
 pub mod qr;
 pub mod record;
@@ -207,6 +208,7 @@ pub fn build() -> (Router<St>, Vec<(&'static str, &'static str)>) {
         .post("/pk-import/commit", pkimport::commit)
         .get("/pk-import", pkimport::list)
         .post("/pk-import/{import_id}/undo", pkimport::undo)
+        .post("/pk-file", pkfile::post)
         .into_parts()
 }
 

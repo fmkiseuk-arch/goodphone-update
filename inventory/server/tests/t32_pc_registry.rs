@@ -1,4 +1,4 @@
-//! PC 주소 등록부 시험(약속 2-7·2-8, 설계 11-6): `/pc/api`의 줄(1단계 49 + 2단계 + 판매 ① + 판매 ② + 판매 ③ + 폰클 들여오기)이 약속의 표와 같고, 모든 주소가 `Origin` →
+//! PC 주소 등록부 시험(약속 2-7·2-8, 설계 11-6): `/pc/api`의 줄(1단계 49 + 2단계 + 판매 ① + 판매 ② + 판매 ③ + 폰클 들여오기·대량입고 파일)이 약속의 표와 같고, 모든 주소가 `Origin` →
 //! 쓰기 멈춤 → 세션 → 역할 → 자리 값 차례로 막고, 모든 답에 공통 머리글이 붙어요. 시험 서버의 PC 명령 셋, PC로
 //! 일한 뒤에도 앱 API에 입고가·결제가 없음, PC 로그인 뒤 로그·답에 비밀이 없음도 봐요. 시험 값은 모두 지어낸
 //! 것이에요.
@@ -8,7 +8,7 @@ use goodphone_server::pc;
 use goodphone_server::testkit::{body, seed, Http, Resp, TestServer};
 use serde_json::{json, Value};
 
-const ROUTES: [&str; 101] = [
+const ROUTES: [&str; 102] = [
     "POST /login",
     "POST /login/wait",
     "POST /logout",
@@ -116,6 +116,7 @@ const ROUTES: [&str; 101] = [
     "POST /pk-import/commit",
     "GET /pk-import",
     "POST /pk-import/{import_id}/undo",
+    "POST /pk-file",
 ];
 
 /// 관리자만 되는 37줄.
@@ -160,11 +161,12 @@ const ADMIN_ONLY: [&str; 37] = [
 ];
 
 /// 쓰기 멈춤에도 읽기로 치는 `POST` 셋.
-const READ_POSTS: [&str; 4] = [
+const READ_POSTS: [&str; 5] = [
     "POST /lookup",
     "POST /models/import",
     "POST /cost-wait/paste",
     "POST /pk-import/preview",
+    "POST /pk-file",
 ];
 
 const BAD_IMG: &str = "<img src=x onerror=window.__gp_pwned=1>거래처";
