@@ -30,16 +30,27 @@ export async function loadPrice({ force = false } = {}) {
     }
     throw e;
   }
-  if (r && r.same) {
+  if (r && r.same && had && r.tag === had.tag) {
     P = { ...had, my_region: r.my_region ?? null };
     return P;
   }
-  const t = (r && r.table) || {};
+  if (!whole(r, r && r.table && r.table.book)) throw BAD;
+  const t = r.table;
   P = {
-    tag: String((r && r.tag) || ''),
+    tag: r.tag,
     table: { table_id: t.table_id, at: t.at, data: t.book },
-    conf: r && r.conf,
-    my_region: (r && r.my_region) ?? null,
+    conf: r.conf,
+    my_region: r.my_region ?? null,
   };
   return P;
+}
+
+/** 이상한 답(받지 않아요). 단가표 칸은 '단가표를 받지 못했어요'로 보여요. */
+const BAD = { code: 'price_bad_answer', message: '단가표 답이 이상해요' };
+
+/** 통째 답이 단가표 칸이 쓸 모양인지(표지 · 판 내용 · 저장 때 · 설정, PC와 같은 규칙). 아니면 'NaN월 NaN일 저장'이 돼요. */
+function whole(r, data) {
+  const t = r && r.table;
+  const obj = (v) => !!v && typeof v === 'object';
+  return obj(r) && typeof r.tag === 'string' && r.tag !== '' && obj(t) && Number.isFinite(t.at) && obj(data) && obj(r.conf);
 }

@@ -12,7 +12,7 @@ function serve(answers) {
   globalThis.fetch = async url => {
     calls.push(String(url));
     const a = answers.length > 1 ? answers.shift() : answers[0];
-    if (a.status) return { ok: false, status: a.status, json: async () => ({ error: { code: a.code, message: 'x' } }) };
+    if (a && a.status) return { ok: false, status: a.status, json: async () => ({ error: { code: a.code, message: 'x' } }) };
     return { ok: true, status: 200, json: async () => a };
   };
   return calls;
@@ -78,5 +78,28 @@ test('load_price_same_without_cache_asks_again', async () => {
   const a = await loadPrice();
   assert.equal(calls.length, 2);
   assert.equal(calls[1], '/pc/api/price');
+  assert.equal(a.table, TABLE);
+});
+
+test('load_price_rejects_answer_without_table', async () => {
+  // 판 내용·저장 때·설정이 빠진 이상한 답은 받지 않고 던져요('NaN월 NaN일 저장' 대신 '단가표를 받지 못했어요').
+  forgetPrice();
+  for (const bad of [
+    { tag: 't1c2', conf: CONF, my_region: null },
+    { tag: 't1c2', table: { table_id: 1, at: 1 }, conf: CONF, my_region: null },
+    { tag: 't1c2', table: { table_id: 1, data: { regions: {} } }, conf: CONF, my_region: null },
+    { tag: 't1c2', table: TABLE, my_region: null },
+    { tag: '', table: TABLE, conf: CONF, my_region: null },
+    // 받아 둔 것이 없는데 두 번 다 '같아요'면 표가 없어요.
+    { tag: 't1c2', same: true, my_region: null },
+    null,
+  ]) {
+    serve([bad]);
+    await assert.rejects(loadPrice(), JSON.stringify(bad));
+  }
+  // 그 뒤 바른 답은 통째로 물어 그대로 받아요(이상한 답은 받아 두지 않았어요).
+  const calls = serve([{ tag: 't1c2', table: TABLE, conf: CONF, my_region: null }]);
+  const a = await loadPrice();
+  assert.equal(calls[0], '/pc/api/price');
   assert.equal(a.table, TABLE);
 });
