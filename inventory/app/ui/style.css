@@ -335,6 +335,31 @@ button.toggle.on { background: var(--primary); color: var(--primary-text); borde
 .brk .n { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .brk .sub { font-size: 13px; }
 .cs-result .scroll { overflow-x: auto; -webkit-overflow-scrolling: touch; }
+/* 판매 ④ [상담] 단가표 칸(설계 5-5, 계획 C): 견적 바로 아래. PC 규칙을 폰 폭으로(줄바꿈 · 손가락 크기). */
+.pb { margin: 0 0 12px; padding: 12px 14px; background: var(--card); border: 1px solid var(--line); border-radius: 12px;
+  min-width: 0; word-break: keep-all; overflow-wrap: anywhere; }
+.pb h3 { margin: 0; font-size: 16px; }
+.pb-head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; margin-bottom: 8px; }
+.pb-head .sub { color: var(--muted); font-size: 13px; }
+.pb select { max-width: 100%; padding: 8px 10px; font: inherit; font-size: 16px; border: 1px solid var(--line); border-radius: 10px;
+  background: var(--card); color: var(--ink); }
+.pb-what { flex-basis: 100%; font-weight: 600; }
+.pb-line { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px 12px; padding: 6px 0;
+  border-bottom: 1px solid var(--line); }
+.pb-line select { flex: 1 1 12em; min-width: 0; }
+.pb-k { color: var(--muted); font-size: 15px; }
+.pb-v { font-weight: 600; text-align: right; }
+.pb-checks { display: flex; flex-wrap: wrap; align-items: center; gap: 0 14px; padding: 6px 0; border-bottom: 1px solid var(--line); }
+.pb-checks .pb-k { flex-basis: 100%; }
+label.pb-check { display: flex; align-items: center; gap: 6px; min-height: 40px; margin: 0; font-size: 15px; color: var(--ink); }
+label.pb-check input { flex: none; width: 20px; height: 20px; margin: 0; }
+.pb-total { border-bottom: 0; border-top: 2px solid var(--ink); margin-top: 4px; padding-top: 8px; }
+.pb-total .pb-k { color: var(--ink); font-weight: 700; }
+.pb-total .pb-v { font-size: 20px; }
+.pb-back { margin: 4px 0 0; text-align: right; color: var(--ok); font-weight: 600; }
+.pb-why { margin: 4px 0; }
+.pb-new { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.pb button.ghost { padding: 8px 12px; font-size: 15px; border-color: var(--primary); color: var(--primary); background: var(--card); }
 .cs-plan { border-collapse: collapse; font-size: 14px; }
 .cs-plan th, .cs-plan td { padding: 4px 8px; border-bottom: 1px solid var(--line); vertical-align: top; white-space: nowrap; }
 .cs-plan .l { text-align: left; }

@@ -17,6 +17,8 @@ import {
 // 판매 ② [상담] 아래 접수 칸(계획 D Task 3): PC와 같은 바이트의 칸 표(slip-fields.js)와 PC view-slip.js와 같은 규칙.
 import { saleOf as slipSaleOf } from './slip-fields.js';
 import { slipPanel, slipClear, slipSaleChanged, slipAlive, slipBusy } from './slip.js';
+// 판매 ④ 단가표 칸(계획 C): PC와 같은 바이트의 칸(price-box.js) · 계산(price-calc.js). 받기만 앱 price-data.js(inv_price).
+import { priceBox, boxInput } from './price-box.js';
 
 /** 앱이 켜져 있는 동안 이어지는 상태(다른 화면에 갔다 와도). 앱을 다시 켜면 새 상담이에요. */
 let D = null;
@@ -35,6 +37,11 @@ let appRef = null;
 let syncing = null;
 /** 새 자료 알림 글(다음에 화면을 새로 만들 때 한 번 보여요). */
 let banner = '';
+/**
+ * 판매 ④ 단가표 칸(설계 5-5): 상담 상태처럼 화면 한 벌을 다시 만들어도 그대로 두어요. 판매사가 본 판을 [새로 보기] ·
+ * [새 상담] · 앱을 다시 켤 때까지 지켜요(계획 C Review Focus 3).
+ */
+let PB = null;
 
 /** 최근 견적(이 폰 localStorage, 10개)·[담기] 묶음(sessionStorage, 앱이 켜져 있는 동안). 열쇠 이름은 PC와 같아요(화면 U4). */
 const RECENT_KEY = 'gp_sales_recent';
@@ -284,11 +291,16 @@ export async function openConsult() {
   }
   if (!D || needCheck(checkedAt, Date.now())) await sync();
   render();
+  // [상담]이 다시 보이면 새 단가표가 있는지만 봐요(본 판은 그대로).
+  if (PB) PB.check();
 }
 
 /** 앱이 다시 앞으로 왔을 때(main.js visibilitychange): 상담 화면이 보이고 앞 확인에서 60초가 지났으면 확인해요. */
 export function recheck() {
-  if (showing() !== 'inv-consult' || !needCheck(checkedAt, Date.now())) return null;
+  if (showing() !== 'inv-consult') return null;
+  // 단가표 칸은 60초 규칙 없이 새 판이 있는지만 봐요(같은 판이면 서버가 판을 다시 보내지 않아요, 겹쳐 묻지 않게는 칸이 지켜요).
+  if (PB) PB.check();
+  if (!needCheck(checkedAt, Date.now())) return null;
   return sync().then(render);
 }
 
@@ -312,6 +324,8 @@ export function initConsult(app) {
  * 맨 아래 월 합계 띠. bannerText가 있으면 기준 줄 아래 새 자료 띠(닫기 단추).
  */
 function build(root, D, bannerText) {
+  // 대리점은 접수 칸에서 골라요(추가 조건 · 대리점 공통 조건). 칸에서 고른 것을 바꾸면 접수 칸이 확인 한 장을 닫아요.
+  if (!PB) PB = priceBox({ agency: () => '', onChange: () => slipSaleChanged() });
   const els = {};
   const wraps = {};
   const notes = {};
@@ -890,6 +904,7 @@ function build(root, D, bannerText) {
     S = calc.apply(D, S, 'csClr').S;
     setNote('devNote', '');
     for (const k of calc.CAPPED) setNote(NOTES[k], '');
+    PB.reset();
     draw();
     slipClear('all');
   }
@@ -969,6 +984,7 @@ function build(root, D, bannerText) {
     if (els.devq !== document.activeElement) devqApplied = els.devq.value;
     syncGroups();
     drawResult(QW, C);
+    PB.update(boxInput(D, S, QW));
     drawDevCard();
     drawInfo();
     drawBand(QW);
@@ -1422,6 +1438,7 @@ function build(root, D, bannerText) {
   // → 정보 → 즐겨찾기. 접수 칸은 견적 바로 아래라 폰에서 사진·요금제 정보를 지나 내려가지 않아요.
   const me = () => (appRef && appRef.status && appRef.status.me) || null;
   const slipBox = slipPanel(() => slipSaleOf(D, S, lastQW, lastQW), { nexts, goNext, newConsult, me });
-  root.append(head, recentBox, form, result, btnBox, cartBox, slipBox, info, favBox);
+  // 단가표 칸은 견적 바로 아래(계획 C Task 4): 금액을 본 뒤 단가표 기준 받을 금액을 봐요.
+  root.append(head, recentBox, form, result, PB.el, btnBox, cartBox, slipBox, info, favBox);
   return { D, draw, notice, retry, copy };
 }

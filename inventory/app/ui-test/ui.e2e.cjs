@@ -20,6 +20,25 @@ const UI = path.join(APP, 'ui');
 const CSP = JSON.parse(fs.readFileSync(path.join(APP, 'src-tauri', 'tauri.conf.json'), 'utf8')).app.security.csp;
 const FAKE = fs.readFileSync(path.join(__dirname, 'fake-tauri.js'), 'utf8');
 const SALES = JSON.parse(fs.readFileSync(path.join(__dirname, '..', '..', 'server', 'pc', 'test', 'sales-fixture.json'), 'utf8'));
+// 판매 ④ 단가표(계획 C): PC 단위 시험과 같은 지어낸 판(price-calc.json). 서울은 블록 둘(둘째는 열 줄 아래 · 월정액 99,990 ·
+// 값 -2만, 그래서 조건 고르기가 두 줄), 충청은 서울 값마다 +1만. 상담 단말(갤럭시 S25 256GB)은 맞춤으로 '가상폰 A'예요.
+const PRICE = (() => {
+  const src = JSON.parse(fs.readFileSync(path.join(__dirname, '..', '..', 'server', 'pc', 'test', 'price-calc.json'), 'utf8'));
+  const book = JSON.parse(JSON.stringify(src.book));
+  const bump = (cells, d) => Object.fromEntries(Object.entries(cells).map(([car, c]) => [car,
+    Object.fromEntries(Object.entries(c).map(([t, v]) => [t, typeof v === 'number' ? v + d : v]))]));
+  const seoul = book.regions['서울'];
+  const b0 = seoul.blocks[0];
+  seoul.blocks.push({
+    head: b0.head + 10, cond: { SK: '가상요금제 (99,990)' }, fee: { SK: 99990 },
+    rows: b0.rows.filter((r) => r.names.SK).map((r) => ({ row: r.row + 10, names: { SK: r.names.SK }, cells: bump({ SK: r.cells.SK }, -20000) })),
+  });
+  book.regions['충청'] = {
+    ...JSON.parse(JSON.stringify(seoul)), tab: '시세표 충청',
+    blocks: seoul.blocks.map((b) => ({ ...b, rows: b.rows.map((r) => ({ ...r, cells: bump(r.cells, 10000) })) })),
+  };
+  return { book, conf: { ...src.conf, matches: [{ dev: '갤럭시 S25 256GB', name: '가상폰 A' }] }, at: src.table_at };
+})();
 const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8' };
 const BAD = '<img src=x onerror=window.__gp_pwned=1>';
 // 지어낸 자료의 색상 그림 번호('img-1')는 64자 번호 꼴이 아니라 Rust(와 가짜 타우리)가 거절해요. 앱 시험에서만 번호 꼴로 바꿔요.
@@ -2113,6 +2132,115 @@ async function main() {
     if ((await page.locator('#slip-cust-name').count()) === 0) await slipGo.click();
     await page.locator('#slip-cust-name').waitFor();
     check((await page.locator('#slip-cust-name').inputValue()) === '', '열쇠가 없어졌다 다시 로그인했는데 앞 손님 이름이 남았어요');
+    await clean(step);
+
+    // 판매 ④ 단가표 칸(계획 C Task 4): PC와 같은 바이트의 칸이 앱 [상담] 견적 바로 아래에 보여요.
+    const pbText = (q) => page.evaluate((s) => {
+      const e = document.querySelector(`#csPrice ${s}`);
+      return e ? e.textContent : null;
+    }, q);
+    const waitPb = async (q, want) => {
+      const ok = await page.waitForFunction(([s, w]) => {
+        const e = document.querySelector(`#csPrice ${s}`);
+        return !!e && e.textContent === w;
+      }, [q, want], { timeout: 5000 }).then(() => true, () => false);
+      check(ok, `단가표 칸 ${q}가 '${want}'가 아니에요(${await pbText(q)})`);
+    };
+    const pbCheck = (name) => page.locator('#csPrice .pb-check', { hasText: name }).locator('input');
+    /** 단가표 판을 넣고(fake 상태 s) [상담]을 열어 SK 기변 갤럭시 S25 256G 견적까지. */
+    const pbOpen = async (s, adds) => {
+      await open('home');
+      await visible('inv-home');
+      await page.evaluate(([p, st, a]) => {
+        window.__gp_price = p;
+        Object.assign(window.__fakeState, st);
+        if (a) window.__gp_sales.admin.adds = [...(window.__gp_sales.admin.adds || []), ...a];
+      }, [PRICE, s || {}, adds || null]);
+      await button('상담').click();
+      await visible('inv-consult');
+      await slipQuote();
+    };
+
+    step = '40. 판매 ④ 단가표 칸: price_box_shows · addon_init_and_check · region_change · keeps_seen_table · new_consult_region · hidden_for_second';
+    // 관리 값 부가1에 '가상부가1'(자동 선택)을 넣어 상담 부가 → 칸 부가 체크 처음 값을 봐요(앱 h의 checked 속성).
+    await pbOpen({}, [['SK', '부가1', '가상부가1', 5000, true, true]]);
+    await page.locator('#csPrice').waitFor({ state: 'visible' });
+    check(await page.evaluate(() => {
+      const r = document.getElementById('csResult');
+      return !!r && !!r.nextElementSibling && r.nextElementSibling.id === 'csPrice';
+    }), '단가표 칸이 견적 바로 아래가 아니에요');
+    await waitPb('.pb-base .pb-v', '3만');
+    check((await pbText('.pb-what')) === 'SK 기기변경 · 가상폰 A', `칸 머리 글이 달라요(${await pbText('.pb-what')})`);
+    check(/^\d+월 \d+일 저장$/.test(await pbText('.pb-head .sub')), '칸 머리에 판 저장 날이 없어요');
+    check((await page.locator('#pb-region').inputValue()) === '서울', `처음 지역이 서울이 아니에요(${await page.locator('#pb-region').inputValue()})`);
+    check(JSON.stringify(await page.locator('#pb-region option').allTextContents()) === '["서울","충청"]', '지역 고르기 목록이 달라요');
+    check((await page.locator('#pb-row option').count()) === 2, '조건 고르기가 두 줄이 아니에요');
+    check((await page.locator('#pb-row').inputValue()) === '6', `처음 고른 조건 줄이 맨 위 블록이 아니에요(${await page.locator('#pb-row').inputValue()})`);
+    check(await pbCheck('가상부가1').isChecked(), '상담 부가1(가상부가1)인데 칸 체크가 꺼져 있어요');
+    check(!(await pbCheck('가상부가2').isChecked()) && !(await pbCheck('가상부가3').isChecked()), '상담에 없는 부가가 체크돼 있어요');
+    await waitPb('.pb-unjoined .pb-v', '+2만 · 추가금 문의 1개');
+    await waitPb('.pb-total .pb-v', '5만');
+    // 폰 폭(390)에서도 칸이 옆으로 넘치지 않아요(사장님 기본 검사: 반응형).
+    const vpPb = page.viewportSize();
+    await page.setViewportSize({ width: 390, height: 800 });
+    await page.locator('#csPrice').scrollIntoViewIfNeeded();
+    check((await overflow()).side <= 0, `폰 폭에서 단가표 칸이 옆으로 ${(await overflow()).side}px 넘쳐요`);
+    await shot('price-box');
+    await page.setViewportSize(vpPb);
+    // 판매사가 칸에서 바꾸면 다시 그려도 체크가 그대로예요.
+    await pbCheck('가상부가1').uncheck();
+    await waitPb('.pb-total .pb-v', '10만');
+    check(!(await pbCheck('가상부가1').isChecked()), '끈 체크가 다시 그린 뒤 켜졌어요');
+    await pbCheck('가상부가2').check();
+    await waitPb('.pb-unjoined .pb-v', '+5만 · 추가금 문의 1개');
+    await waitPb('.pb-total .pb-v', '8만');
+    check(await pbCheck('가상부가2').isChecked(), '켠 체크가 다시 그린 뒤 꺼졌어요');
+    // 지역을 바꾸면 단가가 바뀌고 부가 체크는 상담 값으로 처음부터.
+    await page.locator('#pb-region').selectOption('충청');
+    await waitPb('.pb-base .pb-v', '4만');
+    await waitPb('.pb-total .pb-v', '6만');
+    check(await pbCheck('가상부가1').isChecked(), '지역을 바꿨는데 부가 체크가 상담 값으로 돌아오지 않았어요');
+    // keeps_seen_table: 앱이 다시 앞으로 와 새 판(2)을 알아도 본 판(1)을 지키고 알림 줄만, [새로 보기]로 바꿔요.
+    await page.evaluate(() => {
+      window.__fakeState.priceTable = 2;
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+    await page.locator('#csPrice .pb-new', { hasText: '새 단가표가 있어요' }).waitFor({ timeout: 5000 });
+    check((await page.locator('#csPrice').getAttribute('data-table')) === '1', '새 판을 알자마자 칸 판이 바뀌었어요');
+    check((await pbText('.pb-base .pb-v')) === '4만' && (await page.locator('#pb-region').inputValue()) === '충청', '새 판 알림 뒤 고른 것이 바뀌었어요');
+    await page.locator('#csPrice').getByRole('button', { name: '새로 보기', exact: true }).click();
+    await page.waitForFunction(() => document.getElementById('csPrice').dataset.table === '2');
+    check((await page.locator('#csPrice .pb-new').count()) === 0, '[새로 보기] 뒤에도 새 판 알림이 남았어요');
+    // new_consult_region: 손으로 고른 지역(충청)은 새 상담에서 버리고 매장 지역(서울)부터.
+    await page.locator('#pb-region').selectOption('충청');
+    await waitPb('.pb-base .pb-v', '4만');
+    await button('새 상담').click();
+    await page.locator('#csResult .cs-empty').waitFor();
+    check(await page.locator('#csPrice').isHidden(), '단말이 없는데 단가표 칸이 보여요');
+    await slipQuote();
+    await waitPb('.pb-base .pb-v', '3만');
+    check((await page.locator('#pb-region').inputValue()) === '서울', '새 상담인데 앞 손님이 고른 지역이 남았어요');
+    // hidden_for_second: 세컨 상담이면 칸이 숨어요.
+    await page.locator('#sk').selectOption('s');
+    await page.waitForFunction(() => document.getElementById('csPrice').hidden);
+    await clean(step);
+
+    step = '40b. 판매 ④ 단가표 칸: offline_and_none · office_null_region · store_off';
+    await pbOpen({ price: 'none' });
+    await page.locator('#csPrice .pb-why', { hasText: '단가표가 아직 없어요' }).waitFor({ timeout: 5000 });
+    await pbOpen({ price: 'offline' });
+    await page.locator('#csPrice .pb-why', { hasText: '단가표를 받지 못했어요' }).waitFor({ timeout: 5000 });
+    await page.evaluate(() => { window.__fakeState.price = 'ok'; });
+    await page.locator('#csPrice').getByRole('button', { name: '다시 보기', exact: true }).click();
+    await waitPb('.pb-base .pb-v', '3만');
+    // 개통실(오늘 매장이 없어 my_region null): 마지막에 고른 지역이 없으면 서울.
+    await pbOpen({ priceRegion: null });
+    await waitPb('.pb-base .pb-v', '3만');
+    check((await page.locator('#pb-region').inputValue()) === '서울', '매장 지역이 없는데 서울이 아니에요');
+    // 매장 지역이 off면 까닭만, 지역 고르기 없음.
+    await pbOpen({ priceRegion: 'off' });
+    await page.locator('#csPrice .pb-why', { hasText: '이 매장은 단가표를 쓰지 않아요' }).waitFor({ timeout: 5000 });
+    check((await page.locator('#pb-region').count()) === 0, '단가표를 쓰지 않는 매장인데 지역 고르기가 있어요');
     await clean(step);
 
     step = '12. 승인 기다림이 한 번 실패해도 계속 물어요';
