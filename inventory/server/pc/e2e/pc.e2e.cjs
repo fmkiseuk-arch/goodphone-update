@@ -3187,6 +3187,8 @@ async function main() {
       const pmsg = pp.locator('#sdPriceMsg');
       await sec.getByText('아직 올린 단가표가 없어요', { exact: true }).waitFor();
       check(await pp.locator('nav.sd-jumps').getByRole('button', { name: '⑯ 단가표' }).isVisible(), '바로가기에 ⑯ 단가표가 없어요');
+      // 메모는 판매사 단가표 칸에도 보여요(새 눈 보안 점검 4): 설정 화면에 알려요.
+      check((await sec.locator('.pv-memo-note').textContent()).includes('판매사 [상담] 단가표 칸에도 그대로 보여요'), '메모가 판매사에게 보인다는 안내가 없어요');
       const getJson = p => pp.evaluate(u => fetch(u, { cache: 'no-store' }).then(r => r.json()), p);
 
       // 올리기(처음): 요약 줄 · 처음 올린 단가표.
