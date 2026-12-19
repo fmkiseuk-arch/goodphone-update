@@ -20,7 +20,7 @@ fn is_hex32(s: &str) -> bool {
 
 #[test]
 fn version_is_0_2_0() {
-    assert_eq!(goodphone_server::server_version(), "0.7.0");
+    assert_eq!(goodphone_server::server_version(), "0.7.1");
 }
 
 #[test]

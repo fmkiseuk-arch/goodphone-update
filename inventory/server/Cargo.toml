@@ -1,6 +1,6 @@
 [package]
 name = "goodphone-server"
-version = "0.7.0"
+version = "0.7.1"
 edition = "2021"
 description = "굳폰 재고 서버(가게 PC)"
 publish = false
