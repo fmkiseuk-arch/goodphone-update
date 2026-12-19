@@ -592,3 +592,12 @@ pub async fn inv_slip_lists(core: Core<'_>) -> Answer {
     let core = core_of(&core)?;
     tauri::async_runtime::spawn_blocking(move || core.slip_lists().map_err(to_value)).await.map_err(|_| join_failed())?
 }
+
+// ── 판매 ④ 단가표 받기(계획 C). 폰에 남기지 않아요. 판이 없으면 `{code: "price_no_table"}`. ──
+
+/// 지금 판 + 설정 + 내 매장 지역 `{tag, table, conf, my_region}`(같은 표지면 `{tag, same, my_region}`).
+#[tauri::command]
+pub async fn inv_price(core: Core<'_>, have: Option<String>) -> Answer {
+    let core = core_of(&core)?;
+    tauri::async_runtime::spawn_blocking(move || core.price(have.as_deref()).map_err(to_value)).await.map_err(|_| join_failed())?
+}

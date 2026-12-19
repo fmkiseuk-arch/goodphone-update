@@ -73,6 +73,10 @@
     ids: [],
     favs: [],
     salesBumped: false,
+    // 판매 ④ 단가표 받기(계획 C): 'ok' · 'none'(404) · 'offline', 지금 판 번호, 내 매장 지역.
+    price: 'ok',
+    priceTable: 1,
+    priceRegion: '서울',
   };
   window.__fakeState = state;
 
@@ -411,6 +415,17 @@
       };
     },
     inv_slip_lists: () => ({ agencies: { SK: ['AB'], KT: ['CD'], LG: ['EF'] }, routes: ['기존고객', '지인소개'], as: null }),
+    // 판매 ④ 단가표 받기(계획 C): ui.e2e.cjs가 넣은 지어낸 판(window.__gp_price = {book, conf, at}). 서버처럼 같은
+    // 표지면 {tag, same, my_region}, 판 내용 칸은 table.book이에요.
+    inv_price: ({ have } = {}) => {
+      const P = window.__gp_price;
+      if (!P || state.price === 'none') return reject({ code: 'price_no_table', message: '단가표가 아직 없어요' });
+      if (state.price === 'offline') return reject(OFFLINE);
+      const id = state.priceTable;
+      const tag = `t${id}c${P.conf.v}`;
+      if (have === tag) return { tag, same: true, my_region: state.priceRegion };
+      return { tag, table: { table_id: id, at: P.at + id, book: clone(P.book) }, conf: clone(P.conf), my_region: state.priceRegion };
+    },
     inv_act_draft: () => actDraftView(),
     inv_act_set: ({ draft: d }) => {
       // Rust act_set처럼 같은 이동이면 폰에 남은 acts를 이어 받아요.

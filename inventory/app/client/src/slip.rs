@@ -1,6 +1,7 @@
 //! 판매 ② 계획 D Task 1: 접수 서버 부르기(약속 2장). 접수는 보내기 대기열에 넣지 않고 폰에 아무것도 쓰지 않아요
 //! (약속 6-2): 서버에 못 닿으면 오류만 돌려주고, 값은 화면 메모리에 남아요. 답 JSON은 그대로 화면에 줘요.
 //! 기기 열쇠(사람 있는 열쇠)로만 불러요. 공용 폰의 기기 열쇠는 서버가 403 `need_person`으로 답해요.
+//! 판매 ④ 단가표 받기(계획 C)도 같은 열쇠 · 같은 실패 모양이라 여기 있어요.
 
 use crate::extra::pct;
 use crate::http::{shown, Answer};
@@ -18,6 +19,8 @@ const EXTRA: [&str; 5] = ["field", "no", "at", "store", "retry_after_s"];
 const LOGIN_FIRST: &str = "로그인해 주세요";
 const BAD_BODY: &str = "접수 내용을 확인해 주세요";
 const BAD_NO: &str = "접수번호가 이상해요";
+/// 단가표 표지(`t{판}c{설정 판}`)로 받는 가장 긴 글. 더 길면 표지 없이 통째로 받아요.
+const TAG_MAX: usize = 40;
 
 /// 접수 부르기 실패: 화면에는 `{code, message, …extra}` 한 덩어리로 가요.
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -98,5 +101,14 @@ impl AppCore {
     /// 접수 칸 목록(약속 2-5) → `{agencies, routes, as}`.
     pub fn slip_lists(&self) -> Result<Value, SlipErr> {
         self.slip_get_path("/api/v1/slips/lists")
+    }
+
+    /// 판매 ④ 단가표 받기(계획 C) → `{tag, table: {table_id, at, book}, conf, my_region}`, 같은 표지면
+    /// `{tag, same: true, my_region}`. 판이 없으면 `price_no_table`. 폰에는 남기지 않아요(화면 메모리만).
+    pub fn price(&self, have: Option<&str>) -> Result<Value, SlipErr> {
+        match have.filter(|h| !h.is_empty() && h.len() <= TAG_MAX) {
+            Some(h) => self.slip_get_path(&format!("/api/v1/price?have={}", pct(h))),
+            None => self.slip_get_path("/api/v1/price"),
+        }
     }
 }
