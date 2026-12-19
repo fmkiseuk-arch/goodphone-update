@@ -316,7 +316,12 @@ test('stage2_guide_clean: 지어낸 주소만, 긴 숫자·설치 금지 말 없
 // 판매 ① 계획 3A Task 10 · 3D Task 1: 상담 파일 셋(계산·글 도우미·입력 칸 표)은 PC(server/pc)가 정본이고
 // 앱(ui/inv)은 같은 바이트 복사본이에요.
 // 판매 ② 계획 C Task 1: 접수 칸 slip-fields.js도 같은 바이트 순수 파일이에요.
-const SHARED = ['sales-calc.js', 'sales-text.js', 'consult-fields.js', 'consult-extra.js', 'slip-fields.js'];
+// 판매 ④ 계획 C Task 2: 단가표 계산 price-calc.js도 같은 바이트 순수 파일이에요.
+const SHARED = ['sales-calc.js', 'sales-text.js', 'consult-fields.js', 'consult-extra.js', 'slip-fields.js', 'price-calc.js'];
+// 판매 ④ 계획 C Task 2: 단가표 칸 price-box.js는 같은 바이트지만 화면을 그려요. 그래서 들여오는 것을 둘이 같은
+// 이름으로 가진 셋(dom.js의 h · price-data.js의 loadPrice · price-calc.js)으로만 묶어요.
+const SHARED_UI = ['price-box.js'];
+const SHARED_UI_IMPORTS = ["import { h } from './dom.js';", "import { loadPrice } from './price-data.js';", './price-calc.js'];
 
 test('sales_calc_copy_matches: 앱 상담 파일 셋이 PC 정본과 같아요', () => {
   for (const f of SHARED) {
@@ -338,6 +343,25 @@ test('shared files stay pure: 상담 파일 셋은 document·window·localStorag
       assert.ok(!bad.test(code), `${f}에 ${bad}가 있어요`);
     }
   }
+});
+
+test('price_box_copy_matches: 단가표 칸이 PC 정본과 같고, 둘이 같이 가진 것만 들여와요', () => {
+  for (const f of SHARED_UI) {
+    const main = readFileSync(join(APP, '..', 'server/pc', f));
+    let copy = Buffer.alloc(0);
+    try { copy = readFileSync(join(INV, f)); } catch { /* 없으면 빈 값 → 다름 */ }
+    assert.ok(main.equals(copy), `${f}: bash inventory/scripts/sync-sales-calc.sh를 돌려 주세요`);
+    const src = copy.toString('utf8');
+    const imports = [...src.matchAll(/^import[\s\S]*?from '([^']+)';/gm)];
+    assert.deepEqual(imports.map((m) => m[1]).sort(), ['./dom.js', './price-calc.js', './price-data.js']);
+    for (const want of SHARED_UI_IMPORTS) assert.ok(src.includes(want), `${f}: ${want}`);
+    // PC h의 on: {…}과 clear는 앱 dom.js에 없어요.
+    assert.ok(!/\bon: \{/.test(src), `${f}: on: { … } 대신 addEventListener`);
+    assert.ok(!/\bclear\(/.test(src), `${f}: clear( 대신 replaceChildren`);
+  }
+  // 앱 받기는 따로(call('inv_price')), 이름은 PC와 같아요.
+  const data = readFileSync(join(INV, 'price-data.js'), 'utf8');
+  assert.ok(/export async function loadPrice\(/.test(data) && /export function forgetPrice\(/.test(data), 'price-data.js');
 });
 
 // 판매 ① 계획 3D Task 4: 화면이 부르는 명령은 모두 src-tauri의 generate_handler!와 가짜 타우리에 있어요.

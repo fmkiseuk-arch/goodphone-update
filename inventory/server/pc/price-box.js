@@ -2,7 +2,9 @@
 // 상담이 바뀌면 다시 그려요. 모바일 견적이 있을 때만 보여요(세컨 · 유선 · 기타 · 단말 고르기 전은 숨김). 처음 받은 판을 지키고, 새 판은 알림 줄만 보여요
 // ([새로 보기]를 누르거나 새 상담일 때 바꿔요). 설정(추가 조건 · 공통 조건)은 늘 가장 새것을 써요(서버가 접수 때 지금
 // 설정으로 다시 계산해요). DOM은 h로만 만들고, 서버 글은 모두 글자로만 넣어요.
-import { h, clear } from './dom.js';
+// 앱(ui/inv)도 같은 바이트로 써요(계획 C): 그래서 둘이 같이 가진 h만 쓰고(PC h의 on 속성 · clear 함수 없이
+// addEventListener · replaceChildren), 받기는 각자의 price-data.js(loadPrice)가 해요.
+import { h } from './dom.js';
 import { loadPrice } from './price-data.js';
 import {
   REGIONS, typOf, rowsFor, pickRow, addonInit, condsFor, regionOf, quote, readReq, manText, signMan, paidWarn,
@@ -313,8 +315,15 @@ export function priceBox(opts = {}) {
 
   const line = (k, v, cls) => h('div', { class: `pb-line${cls ? ` ${cls}` : ''}` }, h('span', { class: 'pb-k' }, k), h('span', { class: 'pb-v' }, v));
 
+  /** 글 단추(누르면 fn). */
+  const button = (label, fn) => {
+    const b = h('button', { type: 'button', class: 'ghost' }, label);
+    b.addEventListener('click', fn);
+    return b;
+  };
+
   function draw() {
-    clear(el);
+    el.replaceChildren();
     el.hidden = !mobile();
     if (!mobile()) return;
     const head = h('div', { class: 'pb-head' }, h('h3', {}, '단가표'));
@@ -324,8 +333,7 @@ export function priceBox(opts = {}) {
       return;
     }
     if (phase === 'down') {
-      el.append(h('p', { class: 'pb-why' }, PB_MSG.DOWN, ' ',
-        h('button', { type: 'button', class: 'ghost', on: { click: () => fetchFirst() } }, '다시 보기')));
+      el.append(h('p', { class: 'pb-why' }, PB_MSG.DOWN, ' ', button('다시 보기', () => fetchFirst())));
       return;
     }
     if (phase === 'none') {
@@ -349,8 +357,10 @@ export function priceBox(opts = {}) {
     head.append(h('span', { class: 'pb-what' },
       `${input.car} ${TYP_NAME[input.typ] || input.typ} · ${r && r.q ? r.q.name : input.dev.name}`));
     if (latest && latest.table.table_id !== P.table.table_id) {
-      el.append(h('p', { class: 'notice pb-new' }, PB_MSG.NEW, ' ',
-        h('button', { type: 'button', class: 'ghost', on: { click: () => { renew(); changed(); } } }, '새로 보기')));
+      el.append(h('p', { class: 'notice pb-new' }, PB_MSG.NEW, ' ', button('새로 보기', () => {
+        renew();
+        changed();
+      })));
     }
     if (!r || r.why || !r.q) {
       el.append(h('p', { class: 'pb-why' }, (r && r.why) || '단가표로 계산하지 못했어요'));
