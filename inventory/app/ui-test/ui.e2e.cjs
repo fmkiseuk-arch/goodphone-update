@@ -739,7 +739,8 @@ async function main() {
     check(await page.locator('#home-update').isHidden(), '업데이트가 필요 없는데 첫 화면에 업데이트 알림이 보여요');
     await open('too-old');
     await visible('inv-home');
-    check(await page.locator('#home-update').isVisible() && (await page.locator('#home-update').textContent()) === '앱을 업데이트해 주세요',
+    // 글은 받는 곳 · 까는 법까지 말해요(APPSALES-8, static.test.mjs가 글 전체를 고정해요).
+    check(await page.locator('#home-update').isVisible() && (await page.locator('#home-update').textContent()) === '앱을 업데이트해 주세요. 구글 드라이브에서 새 굳폰재고 파일을 받아, 지우지 말고 그 위에 깔아 주세요',
       `옛 판인데 첫 화면 알림: '${await page.locator('#home-update').textContent()}' 숨김 ${await page.locator('#home-update').isHidden()}`);
     await page.getByRole('button', { name: /^보내기 대기/ }).click();
     await visible('inv-outbox');
