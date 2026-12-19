@@ -3289,7 +3289,7 @@ async function main() {
       await closeChecked(pv.context, pp, '단가표 관리');
     }
 
-    step = '21. 판매 ④ [상담] 단가표 칸(직원): 받지 못함 · 못 맞춤 · 기종 맞추기 뒤 -7만 · 부가 · 공통 조건 · keeps_seen_table_until_reload · region_off · 지역 · reset_on_device_change · second_hidden';
+    step = '21. 판매 ④ [상담] 단가표 칸(직원): 받지 못함 · quiet_retry_when_down · 못 맞춤 · 기종 맞추기 뒤 -7만 · 부가 · 공통 조건 · keeps_seen_table_until_reload · region_off · 지역 · reset_on_device_change · second_hidden';
     {
       await server.command('work today 직원가 다산');
       const pa = await openPage(browser, errors);
@@ -3334,6 +3334,25 @@ async function main() {
       await pickQuote(pg);
       await pg.locator('#typ').selectOption({ label: '이동' });
       await box.locator('.pb-why', { hasText: '단가표를 받지 못했어요' }).waitFor();
+      // quiet_retry_when_down: 못 받은 채 창으로 돌아오면(30초 확인과 같은 길) 조용히 다시 받아요 — '받는 중이에요…'로 깜빡이지 않아요.
+      {
+        await pg.unroute(priceUrl);
+        let hit = null;
+        const hitP = new Promise(res => { hit = res; });
+        await pg.route(priceUrl, r => { hit(); return r.abort(); });
+        await pg.evaluate(() => {
+          window.__pbFlash = 0;
+          new MutationObserver(ms => {
+            for (const m of ms) {
+              for (const n of m.addedNodes) if ((n.textContent || '').includes('단가표를 받는 중이에요')) window.__pbFlash++;
+            }
+          }).observe(document.getElementById('csPrice'), { childList: true, subtree: true });
+        });
+        await pg.evaluate(() => window.dispatchEvent(new Event('focus')));
+        await hitP;
+        await box.locator('.pb-why', { hasText: '단가표를 받지 못했어요' }).waitFor();
+        check((await pg.evaluate(() => window.__pbFlash)) === 0, '못 받은 채 창으로 돌아오니 단가표 칸이 받는 중이에요로 깜빡여요');
+      }
       await pg.unroute(priceUrl);
       await box.getByRole('button', { name: '다시 보기' }).click();
 

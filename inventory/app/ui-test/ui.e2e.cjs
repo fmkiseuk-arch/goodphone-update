@@ -2226,9 +2226,30 @@ async function main() {
     await page.waitForFunction(() => document.getElementById('csPrice').hidden);
     await clean(step);
 
-    step = '40b. 판매 ④ 단가표 칸: offline_and_none · office_null_region · store_off';
+    step = '40b. 판매 ④ 단가표 칸: offline_and_none · quiet_retry_when_down · office_null_region · store_off';
     await pbOpen({ price: 'none' });
     await page.locator('#csPrice .pb-why', { hasText: '단가표가 아직 없어요' }).waitFor({ timeout: 5000 });
+    await pbOpen({ price: 'offline' });
+    await page.locator('#csPrice .pb-why', { hasText: '단가표를 받지 못했어요' }).waitFor({ timeout: 5000 });
+    // quiet_retry_when_down: 못 받은 채 켜 두면 30초 확인이 조용히 다시 받아요('받는 중이에요…'로 깜빡이지 않고, 닿으면 값).
+    await page.evaluate(() => {
+      window.__pbFlash = 0;
+      window.__pbObs = new MutationObserver((ms) => {
+        for (const m of ms) {
+          for (const n of m.addedNodes) if ((n.textContent || '').includes('단가표를 받는 중이에요')) window.__pbFlash++;
+        }
+      });
+      window.__pbObs.observe(document.getElementById('csPrice'), { childList: true, subtree: true });
+    });
+    await page.clock.runFor(31_000);
+    await page.locator('#csPrice .pb-why', { hasText: '단가표를 받지 못했어요' }).waitFor({ timeout: 5000 });
+    check((await page.evaluate(() => window.__pbFlash)) === 0, '못 받은 채 켜 둔 단가표 칸이 30초 확인마다 받는 중이에요로 깜빡여요');
+    await page.evaluate(() => { window.__fakeState.price = 'ok'; });
+    await page.clock.runFor(31_000);
+    await waitPb('.pb-base .pb-v', '3만');
+    check((await page.evaluate(() => window.__pbFlash)) === 0, '조용히 다시 받는데 받는 중이에요가 보였어요');
+    await page.evaluate(() => window.__pbObs.disconnect());
+    // [다시 보기]를 누르면 바로 다시 받아요.
     await pbOpen({ price: 'offline' });
     await page.locator('#csPrice .pb-why', { hasText: '단가표를 받지 못했어요' }).waitFor({ timeout: 5000 });
     await page.evaluate(() => { window.__fakeState.price = 'ok'; });

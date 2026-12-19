@@ -174,17 +174,24 @@ pub async fn lists(st: &St, who: &Who) -> Result<Value, ApiError> {
         .await
 }
 
-/// 접수 상세(약속 2-6): 직원은 자기가 누른 것만(아니면 404), 개통실·관리자는 모두.
+/// 접수 상세(약속 2-6): 직원은 자기가 누른 것만(아니면 404), 개통실·관리자는 모두. 직원은 [내 접수]와 같은
+/// 7일(오늘 포함) 안의 것만 손님 값을 그대로 보고, 지난 것은 가린 값으로 봐요(번호만 알면 계속 열리지 않게).
 pub async fn one(st: &St, who: &Who, no: String) -> Result<Value, ApiError> {
     let office = who.office();
     let name = who.name.clone();
     let now = st.clock.now_ms();
+    let since = kst_date(now - (SLIP_MINE_DAYS - 1) * DAY_MS);
     let key = st.slip.view_key(st).await;
     st.db
         .read(move |c| {
             let found = store::by_no(c, &no)?.filter(|(_, by)| office || *by == name);
             let Some((id, _)) = found else {
                 return Err(ApiError::of(Code::NotFound));
+            };
+            let key = if office || store::kst_date_of(c, id)? >= since {
+                key
+            } else {
+                None
             };
             Ok(json!({ "slip": store::view(c, id, now, true, key.as_ref())? }))
         })

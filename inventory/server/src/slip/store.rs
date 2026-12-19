@@ -72,6 +72,15 @@ pub fn by_no(c: &Connection, no: &str) -> rusqlite::Result<Option<(i64, String)>
     .optional()
 }
 
+/// 그 접수의 한국 날짜(`YYYY-MM-DD`).
+pub fn kst_date_of(c: &Connection, slip_id: i64) -> rusqlite::Result<String> {
+    c.query_row(
+        "SELECT kst_date FROM slips WHERE slip_id = ?1",
+        [slip_id],
+        |r| r.get(0),
+    )
+}
+
 /// 그 접수번호의 (누른 사람, 인쇄 값 글). 접수가 없으면 `None`.
 pub fn form_of(c: &Connection, no: &str) -> rusqlite::Result<Option<(String, Option<String>)>> {
     c.query_row(
@@ -189,7 +198,7 @@ fn parse(text: &str) -> Value {
     serde_json::from_str(text).unwrap_or(Value::Null)
 }
 
-/// 접수 보기(약속 1-2). `with_first`면 상세의 `first`(가린 값)도 더해요. 장부 상태 `stuck`은 볼 때 셈해요.
+/// 접수 보기(약속 1-2). `with_first`면 상세의 `first`(처음 입력 기록)도 더해요. 장부 상태 `stuck`은 볼 때 셈해요.
 ///
 /// `key`가 있고 잠근 것(`secret`)이 열리면 손님 값을 가리지 않고 보여요(사장님 결정 2026-12-19, 2번):
 /// `cust.name` · `cust.phone`, 그리고 `first`의 [`row::OPEN_FIELDS`] 칸. 열쇠가 없거나 못 열면 저장한

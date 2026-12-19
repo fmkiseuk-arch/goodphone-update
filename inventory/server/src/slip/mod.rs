@@ -123,13 +123,18 @@ impl SlipCtx {
     }
 
     /// 보여 줄 때 쓰는 열쇠(사장님 결정 2026-12-19, 2번: 손님 값을 가리지 않고 보여요). [`Slip::key`]와 같지만
-    /// 읽기만 하는 길이라 열쇠 파일을 새로 만들지 않고, 없거나 틀리거나 못 읽으면 `None`(가린 값으로 보여요).
+    /// 읽기만 하는 길이라 열쇠 파일을 새로 만들지 않고(읽은 바이트를 그대로 확인해요), 없거나 틀리거나 못 읽으면
+    /// `None`(가린 값으로 보여요).
     pub async fn view_key(&self, st: &St) -> Option<[u8; 32]> {
         if let Some(k) = *self.key.lock().unwrap_or_else(PoisonError::into_inner) {
             return Some(k);
         }
-        lock::read_key(&st.cfg.data_dir)?;
-        self.key(st).await.ok().flatten()
+        let k = lock::read_key(&st.cfg.data_dir)?;
+        if !st.db.read(move |c| Ok(lock::fits(c, &k)?)).await.ok()? {
+            return None;
+        }
+        *self.key.lock().unwrap_or_else(PoisonError::into_inner) = Some(k);
+        Some(k)
     }
 
     /// 접수 열쇠(약속 1-6): 기억한 것, 없으면 `slip.key` 파일. 파일이 없을 때 새로 만드는 것은 DB에 접수가 하나도

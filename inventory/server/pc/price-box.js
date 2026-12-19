@@ -235,9 +235,15 @@ export function priceBox(opts = {}) {
     return (R && R.addons) || [];
   };
 
-  async function fetchFirst() {
-    phase = 'loading';
-    draw();
+  /**
+   * 판 받기(처음 · [다시 보기]). quiet(못 받은 채 30초 확인 · 창 돌아옴)면 '받는 중이에요…'를 그리지 않고,
+   * 또 못 받으면 칸을 그대로 둬요(켜 둔 화면이 30초마다 깜빡이지 않게).
+   */
+  async function fetchFirst(quiet) {
+    if (!quiet) {
+      phase = 'loading';
+      draw();
+    }
     try {
       const r = await loadPrice();
       if (r.none) {
@@ -248,16 +254,16 @@ export function priceBox(opts = {}) {
         phase = 'ready';
       }
     } catch {
+      if (quiet) return;
       phase = 'down';
     }
     draw();
   }
 
-  /** 새 판이 있는지만 봐요(본 판은 그대로). 없던 판이 생겼으면 그 판을 써요. */
+  /** 새 판이 있는지만 봐요(본 판은 그대로). 없던 판이 생겼으면 그 판을 써요. 못 받은 채면 조용히 다시 받아요. */
   function check() {
     if (phase === 'idle' || phase === 'loading') return Promise.resolve();
-    if (phase === 'down') return fetchFirst();
-    if (!checking) checking = checkNow().finally(() => { checking = null; });
+    if (!checking) checking = (phase === 'down' ? fetchFirst(true) : checkNow()).finally(() => { checking = null; });
     return checking;
   }
 

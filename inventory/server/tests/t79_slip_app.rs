@@ -245,6 +245,52 @@ fn no_key_falls_back_to_masked() {
     assert!(!v.to_string().contains("홍시험"));
     let rows = ok(&get(&ts, &kim, "/api/v1/slips/mine"))["rows"].clone();
     assert_eq!(rows[0]["cust"]["phone"], "010-****-0000");
+    // 보여 주기는 읽기만 하는 길이라 열쇠 파일을 새로 만들지 않아요.
+    assert!(!ts.data_dir().join(lock::KEY_FILE).exists());
+}
+
+/// 열쇠 파일이 있어도 접수를 못 푸는 틀린 열쇠면 가린 값으로 보여요.
+#[test]
+fn wrong_key_falls_back_to_masked() {
+    let ts = server();
+    let kim = staff(&ts, KIM, "창동");
+    let no = ok(&post(&ts, &kim, &body("1234567")))["slip"]["no"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    std::fs::write(ts.data_dir().join(lock::KEY_FILE), [7u8; 32]).unwrap();
+    let ts = ts.restart();
+    let v = ok(&get(&ts, &kim, &format!("/api/v1/slips/{no}")));
+    assert_eq!(v["slip"]["cust"]["name"], "홍*험");
+    assert!(!v.to_string().contains("홍시험"));
+}
+
+/// 직원은 7일(오늘 포함, [내 접수]와 같은 창)이 지난 자기 접수를 번호로 열면 가린 값으로 봐요(목록에서 사라진 접수의
+/// 손님 값이 번호만 알면 계속 열리지 않게). 개통실·관리자는 그대로 열려요.
+#[test]
+fn staff_old_own_slip_is_masked() {
+    let ts = server();
+    let kim = staff(&ts, KIM, "창동");
+    let no = ok(&post(&ts, &kim, &body("1234567")))["slip"]["no"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    ts.advance(Duration::from_millis((6 * DAY_MS) as u64));
+    ts.work_today(KIM.0, "창동");
+    let v = ok(&get(&ts, &kim, &format!("/api/v1/slips/{no}")));
+    assert_eq!(v["slip"]["cust"]["name"], "홍시험");
+    ts.advance(Duration::from_millis(DAY_MS as u64));
+    ts.work_today(KIM.0, "창동");
+    let v = ok(&get(&ts, &kim, &format!("/api/v1/slips/{no}")));
+    assert_eq!(v["slip"]["cust"]["name"], "홍*험");
+    assert!(v["slip"]["first"]
+        .as_array()
+        .unwrap()
+        .contains(&json!(["고객명", "홍*험"])));
+    assert!(!v.to_string().contains("홍시험"));
+    let park = ts.login(PARK.0, PARK.1);
+    let v = ok(&get(&ts, &park, &format!("/api/v1/slips/{no}")));
+    assert_eq!(v["slip"]["cust"]["name"], "홍시험");
 }
 
 #[test]
