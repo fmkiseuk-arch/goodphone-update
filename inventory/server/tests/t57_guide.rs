@@ -8,6 +8,7 @@ const README: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/README.md");
 const ATTENDANCE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../attendance/README.md");
 const SALES2: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../docs/판매2-안내.md");
 const SALES3: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../docs/판매3-안내.md");
+const SALES4: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../docs/판매4-안내.md");
 
 fn read(path: &str) -> String {
     fs::read_to_string(path).unwrap_or_else(|e| panic!("{path}: {e}"))
@@ -608,6 +609,60 @@ fn sales3_guide_safe_and_ordered() {
         "안내장 문구 파일 넣기",
         "이 장들 시험 인쇄",
         "안내장 문구가 아직 없어요",
+    ] {
+        assert!(text.contains(need), "{need}");
+    }
+    for bad in ["cargo", "터미널", "명령 프롬프트", "update_key"] {
+        assert!(!text.contains(bad), "{bad}");
+    }
+    assert!(!text.to_ascii_lowercase().contains("powershell"));
+    for url in urls(&text) {
+        assert!(
+            ["127.0.0.1", "inv.example.com", "example.com"].contains(&host(&url)),
+            "{url}"
+        );
+    }
+    let mut run = 0;
+    for c in text.chars() {
+        run = if c.is_ascii_digit() { run + 1 } else { 0 };
+        assert!(run < 15, "15자리 넘는 숫자");
+    }
+    assert!(!text.contains("gpinv1."), "연결 정보 한 줄 꼴");
+    assert!(!has_hex64(&text));
+}
+
+/// 판매 ④ 단가표 안내(계획 B Task 6): 절 차례(바뀌는 것 → 처음 한 번 → 상담 → 접수 → 상세 → 이럴 땐), 꼭 있는 글,
+/// 터미널 말·진짜 주소·긴 숫자·연결 정보 한 줄·64자 16진이 없어요.
+#[test]
+fn sales4_guide_safe_and_ordered() {
+    let text = read(SALES4);
+    let heads: Vec<&str> = text.lines().filter(|l| l.starts_with("## ")).collect();
+    let want = [
+        "## 1. 무엇이 바뀌나요",
+        "## 2. 처음 한 번 (관리자)",
+        "## 3. 상담에서",
+        "## 4. 접수할 때",
+        "## 5. 접수 상세",
+        "## 6. 이럴 땐",
+    ];
+    assert_eq!(heads.len(), want.len(), "{heads:?}");
+    for (h, w) in heads.iter().zip(want) {
+        assert!(h.starts_with(w), "{h} ≠ {w}");
+    }
+    for need in [
+        "⑯ 단가표",
+        "[단가표 파일 올리기]",
+        "'시세표 서울' · '시세표 충청' · '시세표 세종'",
+        "[안 씀]",
+        "기종 맞추기",
+        "추가 조건",
+        "공통 조건",
+        "[이 판 쓰기]",
+        "[새로 보기]",
+        "단가표 기준 받을 금액",
+        "접수는 막지 않아요",
+        "매장 몫",
+        "지어낸 것",
     ] {
         assert!(text.contains(need), "{need}");
     }
