@@ -429,6 +429,7 @@ async function main() {
     await button('등록').click();
     await page.getByText('등록했어요 · 확인 대기 2대').waitFor();
     await button('카톡으로 보내기').waitFor();
+    check(!(await button('보내기 대기 열기').isVisible()), '받은 입고인데 [보내기 대기 열기]가 보여요');
     const before = lastSaveBefore(await calls(), 'inv_register');
     check(before && before.args.draft.phones[0].shown.model === '갤럭시 A17 고친 이름', '[등록] 앞의 초안에 고친 이름이 없어요');
     await clean(step);
@@ -458,6 +459,28 @@ async function main() {
     check((await page.locator('#count-bar').textContent()) === '찍은 2 / 넣은 2 · 막힘 1', `검사 뒤 아래 줄: ${await page.locator('#count-bar').textContent()}`);
     await clean(step);
 
+    step = '6c. 서버가 등록을 받지 않으면 3/3에 번호·까닭과 [보내기 대기 열기](APPSTOCK-7)';
+    await open('register-fix');
+    await visible('inv-home');
+    await button('입고').click();
+    await visible('inv-intake2');
+    await page.waitForFunction(() => document.querySelector('#check-line').textContent.startsWith('새로 들어옴'));
+    await button('등록 단계로').click();
+    await visible('inv-intake3');
+    check(!(await button('보내기 대기 열기').isVisible()), '등록하기 전인데 [보내기 대기 열기]가 보여요');
+    await button('등록').click();
+    await page.locator('#register-done').waitFor({ state: 'visible' });
+    const refusedLine = await page.locator('#register-done-line').textContent();
+    check(refusedLine === `서버가 받지 않았어요. 고칠 것이 있어요: ${BAD}막힌 번호가 있어요 · [보내기 대기]에서 고쳐 주세요`, `거절된 등록의 결과 글: ${refusedLine}`);
+    const refusedNumbers = await page.locator('#register-numbers li').allTextContents();
+    check(refusedNumbers.length === 1 && refusedNumbers[0] === `0000002 · ${BAD}이미 재고에 있어요`, `거절된 등록의 번호 목록: ${JSON.stringify(refusedNumbers)}`);
+    check(!(await button('카톡으로 보내기').isVisible()), '거절된 등록에 [카톡으로 보내기]가 보여요');
+    check(await button('첫 화면으로').isVisible(), '거절된 등록에 [첫 화면으로]가 없어요');
+    await button('보내기 대기 열기').click();
+    await visible('inv-outbox');
+    await page.locator('#outbox-list').getByText(`${BAD}막힌 번호가 있어요`).waitFor();
+    await clean(step);
+
     step = '5b. 검사 실패';
     await open('checkfail');
     await visible('inv-home');
@@ -465,6 +488,121 @@ async function main() {
     await visible('inv-intake2');
     await page.getByText('서버에 못 닿아 검사 못 했어요').waitFor();
     check(await button('등록 단계로').isEnabled(), '검사 실패에 [등록 단계로]가 막혔어요');
+    await clean(step);
+
+    step = '5c. 2/3에서 1/3으로 돌아가 고치기 · 이 폰 빼기 · 이 입고 버리기';
+    // intake_back_to_1 · intake_drop_one_phone · intake_discard_on_2: 찍은 뒤에도 1/3의 칸을 고치고, 잘못 찍은 폰 하나를 빼고, 입고를 버릴 수 있어요.
+    const lastDraftSave = async () => (await calls()).filter((c) => c.name === 'inv_draft_save').pop().args.draft;
+    const checkedNow = () => page.waitForFunction(() => document.querySelector('#check-line').textContent.startsWith('새로 들어옴'));
+    await open('intake');
+    await visible('inv-home');
+    await button('입고').click();
+    await visible('inv-intake1');
+    check(await page.locator('#btn-to-2').isHidden(), '찍은 폰이 없는데 1/3에 [2/3으로]가 보여요');
+    await page.locator('#in-supplier').selectOption('4');
+    await page.locator('#in-declared').fill('2');
+    await button('찍기').click();
+    await visible('inv-intake2');
+    await checkedNow();
+    await button('← 1/3으로').click();
+    await visible('inv-intake1');
+    check((await page.locator('#in-supplier').inputValue()) === '4' && (await page.locator('#in-declared').inputValue()) === '2',
+      `돌아온 1/3의 칸이 초안과 달라요: 거래처 ${await page.locator('#in-supplier').inputValue()} · 대수 ${await page.locator('#in-declared').inputValue()}`);
+    check(await button('2/3으로').isVisible(), '찍은 폰이 있는데 1/3에 [2/3으로]가 없어요');
+    await shot('intake1-back');
+    // 빠진 칸이 있으면 넘어가지 않고 그 글을 보여요
+    await page.locator('#in-declared').fill('');
+    await button('2/3으로').click();
+    await page.locator('#intake1-msg').getByText('몇 대 왔는지 넣어 주세요').waitFor();
+    check(await page.locator('#inv-intake2').isHidden(), '대수가 빠졌는데 2/3으로 넘어갔어요');
+    await page.locator('#in-supplier').selectOption('5');
+    await page.locator('#in-declared').fill('3');
+    await button('2/3으로').click();
+    await visible('inv-intake2');
+    await checkedNow();
+    check((await page.locator('#intake-phones article.card').count()) === 2, `1/3을 다녀오니 찍은 폰이 ${await page.locator('#intake-phones article.card').count()}대예요`);
+    let backSaved = await lastDraftSave();
+    check(backSaved.supplier_id === 5 && backSaved.declared_count === 3 && backSaved.phones.length === 2,
+      `1/3에서 고친 값이 초안에 없어요: ${JSON.stringify({ s: backSaved.supplier_id, n: backSaved.declared_count, p: backSaved.phones.length })}`);
+    check((await page.locator('#count-bar').textContent()) === '찍은 2 / 넣은 3 · 막힘 1', `고친 뒤 아래 줄: ${await page.locator('#count-bar').textContent()}`);
+    check((await count('plugin:boxscan|scan_live')) === 1, '1/3을 다녀오면서 다시 찍었어요');
+    await shot('intake2-back');
+    // [이 폰 빼기]: 한 번 묻고(취소하면 그대로) 그 폰만 빼요. 0단계 카드 단추(이름표)는 건드리지 않아요.
+    const takenCard = page.locator('#intake-phones article.card').filter({ hasText: 'TESTSN0001' });
+    const outSheet = page.locator('#confirm-sheet');
+    await takenCard.getByRole('button', { name: '이 폰 빼기', exact: true }).click();
+    await outSheet.waitFor({ state: 'visible' });
+    check((await page.locator('#confirm-text').textContent()) === 'TESTSN0001 · 이 폰을 입고에서 뺄까요?', `[이 폰 빼기] 확인 글: ${await page.locator('#confirm-text').textContent()}`);
+    await outSheet.getByRole('button', { name: '취소', exact: true }).click();
+    check((await page.locator('#intake-phones article.card').count()) === 2 && (await lastDraftSave()).phones.length === 2, '[취소]인데 폰을 뺐어요');
+    const checksBefore = await count('inv_check');
+    await takenCard.getByRole('button', { name: '이 폰 빼기', exact: true }).click();
+    await outSheet.waitFor({ state: 'visible' });
+    await outSheet.getByRole('button', { name: '확인', exact: true }).click();
+    await page.waitForFunction(() => document.querySelectorAll('#intake-phones article.card').length === 1);
+    // 뺀 뒤에 다시 검사해요: 막힌 폰을 뺐으니 막힘이 없어요
+    await page.waitForFunction((k) => window.__calls.filter((c) => c.name === 'inv_check').length > k
+      && document.querySelector('#check-line').textContent.startsWith('새로 들어옴'), checksBefore);
+    check(!(await page.locator('#check-line').textContent()).includes('막힘'), `막힌 폰을 뺐는데 검사 줄: ${await page.locator('#check-line').textContent()}`);
+    check((await page.locator('#count-bar').textContent()) === '찍은 1 / 넣은 3', `뺀 뒤 아래 줄: ${await page.locator('#count-bar').textContent()}`);
+    check((await page.locator('#intake2-msg').textContent()) === '뺐어요: TESTSN0001', `뺀 뒤 글: ${await page.locator('#intake2-msg').textContent()}`);
+    backSaved = await lastDraftSave();
+    check(JSON.stringify(backSaved.phones.map((p) => p.phone.number)) === JSON.stringify(['0000001']), `뺀 뒤 초안의 폰: ${JSON.stringify(backSaved.phones.map((p) => p.phone.number))}`);
+    check((await count('plugin:boxscan|set_model')) === 0, '[이 폰 빼기]가 이름표를 건드렸어요');
+    // 2/3의 [이 입고 버리기]: 두 번 묻고 초안을 지운 뒤 첫 화면
+    await button('이 입고 버리기').click();
+    await outSheet.waitFor({ state: 'visible' });
+    await outSheet.getByRole('button', { name: '확인', exact: true }).click();
+    await page.locator('#confirm-text[data-step="2"]').waitFor();
+    check((await count('inv_draft_drop')) === 0, '한 번만 확인했는데 입고를 버렸어요');
+    await outSheet.getByRole('button', { name: '확인', exact: true }).click();
+    await visible('inv-home');
+    check((await count('inv_draft_drop')) === 1, `[이 입고 버리기]가 inv_draft_drop을 ${await count('inv_draft_drop')}번 불렀어요`);
+    await clean(step);
+    // discard_while_checking: 검사 답을 기다리는 사이에 버려도 화면 오류가 없어요(답이 온 뒤 지운 초안을 다시 그리지 않아요).
+    await open('checkfail');
+    await visible('inv-home');
+    await page.evaluate(() => {
+      window.__fake.inv_check = () => new Promise((ok, no) => setTimeout(() => no({ code: 'unreachable', message: '서버에 닿지 않아요', retry_after_s: null }), 1500));
+    });
+    await button('입고').click();
+    await visible('inv-intake2');
+    await button('이 입고 버리기').click();
+    await outSheet.waitFor({ state: 'visible' });
+    await outSheet.getByRole('button', { name: '확인', exact: true }).click();
+    await page.locator('#confirm-text[data-step="2"]').waitFor();
+    await outSheet.getByRole('button', { name: '확인', exact: true }).click();
+    await visible('inv-home');
+    check((await page.locator('#check-line').textContent()).startsWith('서버에 검사하는 중'), '검사 답이 오기 전에 버리지 못했어요(시험 전제)');
+    await page.waitForTimeout(1700);
+    await clean(step);
+
+    step = '5d. 몇 대 왔나요는 1~9999 · 이미 큰 수가 든 초안도 1/3에서 고쳐요';
+    // declared_over_9999_blocked · stuck_draft_can_be_fixed: [등록]이 받지 않는 수는 1/3에서 바로 막고, 예전 판에서 그런 수가 든 초안도 고칠 수 있어요.
+    await open('intake');
+    await visible('inv-home');
+    await button('입고').click();
+    await visible('inv-intake1');
+    await page.locator('#in-supplier').selectOption('4');
+    await page.locator('#in-declared').fill('10000');
+    await button('찍기').click();
+    await page.locator('#intake1-msg').getByText('몇 대 왔는지는 1~9999로 넣어 주세요').waitFor();
+    check((await count('plugin:boxscan|scan_live')) === 0 && (await count('inv_draft_begin_scan')) === 0, '9999를 넘는 대수인데 찍기를 열었어요');
+    check(await page.locator('#inv-intake1').isVisible(), '9999를 넘는 대수인데 1/3을 떠났어요');
+    await open('checkfail');
+    await visible('inv-home');
+    await page.evaluate(() => { window.__fakeState.draft.declared_count = 1234567; });
+    await button('입고').click();
+    await visible('inv-intake2');
+    await button('← 1/3으로').click();
+    await visible('inv-intake1');
+    check((await page.locator('#in-declared').inputValue()) === '1234567', `초안의 큰 대수가 1/3에 안 보여요: ${await page.locator('#in-declared').inputValue()}`);
+    await button('2/3으로').click();
+    await page.locator('#intake1-msg').getByText('몇 대 왔는지는 1~9999로 넣어 주세요').waitFor();
+    await page.locator('#in-declared').fill('2');
+    await button('2/3으로').click();
+    await visible('inv-intake2');
+    check((await lastDraftSave()).declared_count === 2, `고친 대수가 초안에 없어요: ${(await lastDraftSave()).declared_count}`);
     await clean(step);
 
     step = '7. 찍다가 꺼짐';
@@ -594,6 +732,24 @@ async function main() {
     check(await page.locator('#inv-login').isVisible(), '[로그인]을 눌렀는데 로그인 화면이 다른 화면으로 바뀌었어요');
     await clean(step);
 
+    step = '9e. 앱이 너무 옛 판이면 첫 화면과 보내기 대기가 업데이트하라고 알려요(TESTS-6)';
+    // too_old_notice: Rust status()의 update_needed가 참이면 첫 화면 알림과 보내기 대기 줄의 까닭이 보여요. 거짓이면 숨겨요.
+    await open('home');
+    await visible('inv-home');
+    check(await page.locator('#home-update').isHidden(), '업데이트가 필요 없는데 첫 화면에 업데이트 알림이 보여요');
+    await open('too-old');
+    await visible('inv-home');
+    check(await page.locator('#home-update').isVisible() && (await page.locator('#home-update').textContent()) === '앱을 업데이트해 주세요',
+      `옛 판인데 첫 화면 알림: '${await page.locator('#home-update').textContent()}' 숨김 ${await page.locator('#home-update').isHidden()}`);
+    await page.getByRole('button', { name: /^보내기 대기/ }).click();
+    await visible('inv-outbox');
+    const oldCard = page.locator('#outbox-list article.row-card');
+    await oldCard.first().waitFor();
+    const oldWhy = await oldCard.locator('.notice').allTextContents();
+    check((await oldCard.count()) === 1 && JSON.stringify(oldWhy) === JSON.stringify(['앱을 업데이트하면 보내요']),
+      `옛 판인데 보내기 대기 줄에 까닭이 없어요: ${await oldCard.allTextContents()}`);
+    await clean(step);
+
     step = '10. 로그아웃';
     await open('settings');
     await visible('inv-home');
@@ -680,9 +836,13 @@ async function main() {
     await stockRow.getByRole('button', { name: '판매(개통)', exact: true }).click();
     const actConfirm = page.locator('#confirm-sheet');
     await actConfirm.waitFor({ state: 'visible' });
-    check((await page.locator('#confirm-text').textContent()) === '판매(개통) 1대를 처리할까요?', `확인 글: ${await page.locator('#confirm-text').textContent()}`);
+    // 확인 글 둘째 줄에 모델이 나와요: 번호 목록이 접힌 줄에서도 무엇을 파는지 보고 눌러요(APPSTOCK-6).
+    check((await page.locator('#confirm-text').textContent()) === `판매(개통) 1대를 처리할까요?\n${BAD}갤럭시 A17 그레이 128GB 1`, `확인 글: ${await page.locator('#confirm-text').textContent()}`);
     await actConfirm.getByRole('button', { name: '확인', exact: true }).click();
     await stockRow.getByText('판매(개통) 1대 했어요').waitFor();
+    // 잘못 누른 판매는 앱에서 못 되돌려요: 처리한 줄이 다음 할 일(관리자의 PC [나감 취소])을 알려 줘요(APPSTOCK-5).
+    check((await stockRow.locator('.act-result').textContent()) === '잘못 눌렀으면 관리자에게 PC [번호 찾기]의 [나감 취소]를 부탁해 주세요',
+      `판매한 줄의 다음 할 일 글: ${await stockRow.locator('.act-result').textContent()}`);
     let acts = (await calls()).filter((c) => c.name === 'inv_act');
     check(acts.length === 1 && acts[0].args.req.kind === 'sell' && acts[0].args.req.units[0].number === '0000001' && acts[0].args.req.units[0].name === 'SM-A175N 그레이',
       `판매 일이 달라요: ${JSON.stringify(acts)}`);
@@ -712,9 +872,10 @@ async function main() {
     await elseRow.getByLabel('사유', { exact: true }).fill('손님이 이 매장에서 삼');
     await elseRow.getByRole('button', { name: '처리하기', exact: true }).click();
     await actConfirm.waitFor({ state: 'visible' });
-    check((await page.locator('#confirm-text').textContent()) === '우리 매장으로 옮기기 1대를 처리할까요?', `옮기기 확인 글: ${await page.locator('#confirm-text').textContent()}`);
+    check((await page.locator('#confirm-text').textContent()) === `우리 매장으로 옮기기 1대를 처리할까요?\n${BAD}갤럭시 A17 그레이 128GB 1`, `옮기기 확인 글: ${await page.locator('#confirm-text').textContent()}`);
     await actConfirm.getByRole('button', { name: '확인', exact: true }).click();
     await elseRow.getByText('우리 매장으로 옮기기 1대 했어요').waitFor();
+    check(!(await elseRow.locator('.act-result').textContent()).includes('[나감 취소]'), '판매가 아닌 줄에 [나감 취소] 글이 있어요');
     acts = (await calls()).filter((c) => c.name === 'inv_act');
     check(acts.length === 2 && acts[1].args.req.kind === 'take_over' && acts[1].args.req.reason === '손님이 이 매장에서 삼', `옮기기 일이 달라요: ${JSON.stringify(acts[1])}`);
     // 판 번호(0000001)는 초안에서 빠져요: 다른 번호를 빼고 다시 볼 때 그 번호를 다시 묻지 않아요('⚠ 철회 재입고'로 다시 뜨지 않게)
@@ -781,6 +942,18 @@ async function main() {
     sendRow = await sendTo(true);
     await sendRow.getByText('보내기 대기에 넣었어요(연결되면 보내요). 카톡은 받는 매장에 직접 알려 주세요').waitFor();
     check((await sendRow.getByRole('button', { name: '카톡으로 보내기', exact: true }).count()) === 0, '보내는 중인데 [카톡으로 보내기]가 있어요');
+    await clean(step);
+    // 고객분출은 앱에 [되돌림]이 있어요: [나감 취소] 글은 판매한 줄에만 나와요(APPSTOCK-5).
+    await open('act');
+    await visible('inv-home');
+    await button('찍어서 처리').click();
+    await actRows.nth(10).waitFor();
+    const outRow = page.locator('#act-rows article.act-row[data-group="stock_here"]');
+    await outRow.getByRole('button', { name: '고객분출', exact: true }).click();
+    await actConfirm.waitFor({ state: 'visible' });
+    await actConfirm.getByRole('button', { name: '확인', exact: true }).click();
+    await outRow.getByText('고객분출 1대 했어요').waitFor();
+    check((await outRow.locator('.act-result').textContent()) === '', `고객분출한 줄의 결과 칸: ${await outRow.locator('.act-result').textContent()}`);
     await clean(step);
 
     step = '21. 못 닿으면 판매만';
@@ -1004,7 +1177,20 @@ async function main() {
     const stNew = (await calls()).find((c) => c.name === 'inv_stocktake_new');
     check(stNew.args.placeId === 3 && stNew.args.supplierId === null, `조사 만들기: ${JSON.stringify(stNew.args)}`);
     check(await page.locator('#inv-stocktake').getByRole('button', { name: '더 찍기', exact: true }).isVisible(), '찍은 뒤에 [더 찍기]가 없어요');
-    check(await page.locator('#stocktake-place').isDisabled(), '조사 중에 위치를 바꿀 수 있어요');
+    // APPSTOCK-9: 찍은 뒤에도 위치·거래처를 다시 고를 수 있어요. 고르면 초안의 그 두 칸만 바뀌고 찍은 번호는 그대로예요.
+    check(await page.locator('#stocktake-place').isEnabled() && await page.locator('#stocktake-supplier').isEnabled(), '조사 중에 위치·거래처를 다시 고를 수 없어요');
+    await page.locator('#stocktake-place').selectOption('1');
+    await page.locator('#stocktake-msg').getByText('위치·거래처를 바꿨어요. 찍은 번호는 그대로예요').waitFor();
+    const stSet = (await calls()).filter((c) => c.name === 'inv_stocktake_set_place');
+    check(stSet.length === 1 && stSet[0].args.placeId === 1 && stSet[0].args.supplierId === null, `위치 바꾸기 부름: ${JSON.stringify(stSet.map((c) => c.args))}`);
+    check((await page.locator('#stocktake-count').textContent()) === '찍은 수 2' && (await page.locator('#stocktake-place').inputValue()) === '1',
+      `위치를 바꾼 뒤 찍은 수·위치: ${await page.locator('#stocktake-count').textContent()} · ${await page.locator('#stocktake-place').inputValue()}`);
+    check(await page.evaluate(() => window.__fakeState.stocktake.place_id === 1 && window.__fakeState.stocktake.units.length === 2), '위치를 바꾸자 초안의 찍은 번호가 달라졌어요');
+    check((await count('inv_stocktake_new')) === 1 && (await count('inv_stocktake_drop')) === 0, '위치를 바꾸는데 조사를 새로 만들거나 버렸어요');
+    // 빈 '위치를 골라 주세요'는 근무 매장을 아는 폰에는 없어요. 다시 창동으로 돌려놓아요.
+    check((await page.locator('#stocktake-place option').allTextContents()).join('|') === '본점|창동', `위치 고르기: ${await page.locator('#stocktake-place option').allTextContents()}`);
+    await page.locator('#stocktake-place').selectOption('3');
+    await page.waitForFunction(() => window.__fakeState.stocktake.place_id === 3);
     const roundText = () => page.locator('#stocktake-round').textContent();
     check((await roundText()) === '새로 2 · 이미 찍음 0', `첫 찍기 수: ${await roundText()}`);
     // 두 번째 찍기(겹치는 번호 하나 + 새 번호 하나): 이번 찍기의 새로·이미 찍음, 모델별 목록
@@ -1021,6 +1207,19 @@ async function main() {
       a.querySelector('.title').textContent, [...a.querySelectorAll('li .num')].map((x) => x.textContent)]));
     check(JSON.stringify(await stModels()) === JSON.stringify([['갤럭시 A17 블랙 128GB 1', ['0000001']], ['모델 모름 2', ['TESTSN0001', 'TESTSN0005']]]),
       `모델별 목록: ${JSON.stringify(await stModels())}`);
+    // typed_numbers_are_tagged(APPSTOCK-2): 박스를 찍지 않고 [직접 넣기]로 친 번호에는 '손입력'이 붙어요(찍은 번호에는 없어요).
+    const typedMarks = () => page.locator('#stocktake-list li').evaluateAll((ls) => ls.map((l) => [
+      l.querySelector('.num').textContent, l.querySelector('.typed-mark') ? l.querySelector('.typed-mark').textContent : '']));
+    check(JSON.stringify(await typedMarks()) === JSON.stringify([['0000001', ''], ['TESTSN0001', '손입력'], ['TESTSN0005', '손입력']]),
+      `손입력 표시: ${JSON.stringify(await typedMarks())}`);
+    // 손으로 넣었던 번호를 나중에 진짜로 찍으면 표시가 없어져요.
+    await page.evaluate(() => {
+      window.__fakeState.nextScan = [{ brand: '아이폰', number: 'TESTSN0001', source: '자동', raw: 'TESTSN0001', format: 'CODE_128', code: null }];
+    });
+    await page.locator('#inv-stocktake').getByRole('button', { name: '더 찍기', exact: true }).click();
+    await page.locator('#stocktake-round').getByText('새로 0 · 이미 찍음 1').waitFor();
+    check(JSON.stringify(await typedMarks()) === JSON.stringify([['0000001', ''], ['TESTSN0001', ''], ['TESTSN0005', '손입력']]),
+      `다시 찍은 뒤 손입력 표시: ${JSON.stringify(await typedMarks())}`);
     await shot('stocktake');
     // [빼기]로 한 대를 빼면 수가 줄어요
     await page.locator('#stocktake-list li').filter({ hasText: 'TESTSN0005' }).getByRole('button', { name: '빼기', exact: true }).click();
@@ -1032,7 +1231,7 @@ async function main() {
     await button('끝내기').click();
     const stConfirm = page.locator('#confirm-sheet');
     await stConfirm.waitFor({ state: 'visible' });
-    check((await page.locator('#confirm-text').textContent()) === '찍은 2대로 재고조사를 끝낼까요?', `끝내기 확인 글: ${await page.locator('#confirm-text').textContent()}`);
+    check((await page.locator('#confirm-text').textContent()) === '창동 · 찍은 2대로 재고조사를 끝낼까요?', `끝내기 확인 글: ${await page.locator('#confirm-text').textContent()}`);
     await stConfirm.getByRole('button', { name: '확인', exact: true }).click();
     await page.getByText('기록 190대 중 찍힘 183 · 없는 것 7 · 남는 것 2').waitFor();
     await page.getByText(`${BAD}창동 재고조사 · 12/4 14:05`).waitFor();
@@ -1088,6 +1287,17 @@ async function main() {
     const foundLogin = foundCalls.filter((c) => c.name === 'inv_login').pop();
     check(foundLogin && foundLogin.args.batchId === '00000000-0000-4000-8000-0000000000c1', `찾음 이름표의 batchId가 조사 번호가 아니에요: ${JSON.stringify(foundLogin && foundLogin.args)}`);
     check(foundCalls.filter((c) => c.name === 'inv_stocktake_found_send').length === 2, '이름을 받은 뒤 다시 보내지 않았어요');
+    // APPSTOCK-9: 근무 매장도 소속 매장도 없는 폰(공용 폰)은 목록의 첫 매장이 저절로 골라지지 않아요. 위치를 골라야 찍어요.
+    check((await page.locator('#stocktake-place').inputValue()) === '' && (await page.locator('#stocktake-place option').first().textContent()) === '위치를 골라 주세요',
+      `근무 매장이 없는데 위치가 '${await page.locator('#stocktake-place').inputValue()}'로 골라져 있어요`);
+    await page.locator('#inv-stocktake').getByRole('button', { name: '찍기', exact: true }).click();
+    await page.locator('#stocktake-msg').getByText('위치를 골라 주세요').waitFor({ timeout: 3000 }).catch(() => {});
+    check((await page.locator('#stocktake-msg').textContent()) === '위치를 골라 주세요' && (await count('inv_stocktake_new')) === 0, '위치를 고르지 않았는데 새 조사를 시작했어요');
+    await page.locator('#stocktake-place').selectOption('3');
+    await page.locator('#inv-stocktake').getByRole('button', { name: '찍기', exact: true }).click();
+    await page.getByText('찍은 수 2').waitFor();
+    const sharedNew = (await calls()).filter((c) => c.name === 'inv_stocktake_new');
+    check(sharedNew.length === 1 && sharedNew[0].args.placeId === 3, `고른 위치로 조사를 만들지 않았어요: ${JSON.stringify(sharedNew.map((c) => c.args))}`);
     await clean(step);
     await open('refind-resume');
     await visible('inv-stocktake');
@@ -2053,7 +2263,12 @@ async function main() {
       '보내는 중인데 알리는 줄이 없어요');
     await slipRetry.waitFor();
     check((await sendingLine.count()) === 0, '답을 못 받은 뒤에도 보내는 중 줄이 남았어요');
-    await slip.locator('.slip-err', { hasText: '서버에 연결된 뒤 접수할 수 있어요' }).waitFor();
+    // APPSALES-2: 답을 못 받은 것은 '연결 안 됨'이 아니에요(접수가 이미 들어갔을 수도 있어요). 그렇게 말하고 [다시 보내기]를 권해요.
+    await slip.locator('.slip-err').waitFor();
+    const lostText = await slip.locator('.slip-err').textContent();
+    check(lostText === '서버의 답을 받지 못했어요. 접수가 들어갔을 수도 있어요. 인터넷을 확인하고 [다시 보내기]를 눌러 주세요(같은 접수라 두 번 들어가지 않아요)',
+      `답을 못 받은 뒤 글: ${lostText}`);
+    check(lostText.includes('들어갔을 수') && lostText.includes('[다시 보내기]') && !lostText.startsWith('서버에 연결된 뒤 접수할 수 있어요'), `답을 못 받았는데 연결이 안 됐다고만 해요: ${lostText}`);
     check(!(await page.locator('#slip-deal-memo').isDisabled()), '못 보낸 뒤에도 메모 칸이 잠겨 있어요');
     check((await page.locator('#slip-cust-name').inputValue()) === '손님둘', '못 보낸 뒤 입력한 값이 사라졌어요');
     await page.evaluate(() => { window.__fake.inv_slip_post = () => Promise.reject(window.__slipOff); });

@@ -185,6 +185,32 @@ fn public_key_is_need_person() {
     assert_eq!((code(&e), e.message.as_str()), ("unauthorized", "로그인해 주세요"));
 }
 
+/// APPSALES-5: 서버 PC가 꺼져 터널이 HTML 오류 쪽(502)을 주면 접수 칸 목록·접수 보내기가 '서버 PC'를 보라고 해요(와이파이 로그인 글이 아니에요).
+/// 코드는 `not_json` 그대로라 화면은 같은 req로 [다시 보내기]를 둬요.
+#[test]
+fn server_pc_down_says_so() {
+    let s = Stub::start(vec![
+        Reply::text(502, "text/html", "<html>bad gateway</html>"),
+        Reply::text(502, "text/html", "<html>bad gateway</html>"),
+    ]);
+    let t = TempDir::new();
+    let core = stub_core(&s.base(), t.path(), TestClock::at(T0));
+    for e in [core.slip_lists().unwrap_err(), core.post_slip(&body(REQ1, "1234567")).unwrap_err()] {
+        assert_eq!(code(&e), "not_json");
+        assert_eq!(e.message, "서버가 답하지 않아요. 서버 PC가 꺼져 있거나 다시 켜지는 중일 수 있어요. 조금 뒤 다시 하고, 계속되면 관리자에게 알려 주세요");
+    }
+}
+
+/// APPSALES-2: 서버는 접수 하나에 입구 확인 8초 + 장부 넣기 6초까지 걸릴 수 있어요. 앱의 기한이 그보다 넉넉해야
+/// 들어간 접수를 '답을 못 받음'으로 잘못 알리는 일이 줄어요(요청 기한 30초보다는 짧게).
+#[test]
+fn post_waits_longer_than_server_worst_case() {
+    use goodphone_client::slip::SLIP_POST_WITHIN;
+    use std::time::Duration;
+    assert!(SLIP_POST_WITHIN >= Duration::from_secs(20), "{SLIP_POST_WITHIN:?}");
+    assert!(SLIP_POST_WITHIN < goodphone_client::http::Timeouts::default().request, "{SLIP_POST_WITHIN:?}");
+}
+
 #[test]
 fn post_not_queued_when_offline() {
     let t = TempDir::new();

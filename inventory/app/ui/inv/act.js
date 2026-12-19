@@ -1,7 +1,7 @@
 // [찍어서 처리](설계 4장): 박스를 찍으면 서버가 알려 준 할 일을 줄마다 눌러 처리해요. 줄 묶음·제목·번호 글은 Rust(look_view)가 만들어요.
 // 찍기 초안(inv_act_*)은 찍다가 앱이 꺼져도 이어요. 일 번호는 Rust가 만들어요(inv_new_id). 글은 늘 textContent로만 넣어요.
 import { call, scanner } from './api.js';
-import { REASONS, expectLeft, expectProgress, moreLabel, openCount, sellConfirmText, sendConfirmText } from './app-extra.js';
+import { REASONS, confirmDetail, expectLeft, expectProgress, moreLabel, openCount } from './app-extra.js';
 import { $, choose, confirmOnce, fill, h, say, show } from './dom.js';
 import { askPerson } from './login.js';
 
@@ -15,6 +15,8 @@ const QUEUED_SEND = '보내기 대기에 넣었어요(연결되면 보내요). �
 const PERSON_TEXT = '이 일을 처리할 사람의 이름과 비밀번호를 넣어 주세요';
 /** 막힌 일의 결과 칸 한 줄: [더 찍기]·[다시 알아보기]로 줄이 다시 그려져도 그 일은 남아 있어요(전체 점검 U4-9). */
 const FIX_WAIT = '이 일은 보내지 못한 채 [보내기 대기]에 남아 있어요. 거기서 고치거나 버려 주세요';
+/** 받은 판매 줄의 결과 칸 한 줄: 앱에는 판매를 되돌리는 단추가 없어요(나감 취소는 PC의 관리자만, 설계 그대로). */
+const SELL_UNDO = '잘못 눌렀으면 관리자에게 PC [번호 찾기]의 [나감 취소]를 부탁해 주세요';
 const emptyDraft = () => ({ units: [], place_id: null, place_reason: null, expect: null });
 
 let app = null;
@@ -214,6 +216,7 @@ function showResult(b, r, ctx) {
   fill(ctx.result);
   if (row.state === 'received') {
     say(ctx.msgEl, `${baseLabel(b)} ${n}대 했어요`, '');
+    if (b.kind === 'sell') fill(ctx.result, h('p', { class: 'small muted' }, SELL_UNDO));
     // 받은 보내기만: 받는 매장에 보낼 카톡 글(설계 4-4).
     fill(ctx.buttons, b.kind === 'send' && row.batch_id
       ? h('button', { onclick: () => kakaoMove(row.batch_id, ctx) }, '카톡으로 보내기')
@@ -283,10 +286,9 @@ async function press(b, ctx) {
     reason = await askReason(ctx.box, ctx.msgEl, b.kind);
     if (reason === null) return;
   }
-  // 확인 글 둘째 줄: 보내기는 모델과 받을 매장, '오는 중' 줄의 판매는 받기와 헷갈리지 않게(설계 5-6).
+  // 확인 글 둘째 줄: 보내기는 모델과 받을 매장, '오는 중' 줄의 판매는 받기와 헷갈리지 않게(설계 5-6), 나머지는 모델 요약.
   const question = `${baseLabel(b)} ${b.units.length}대를 처리할까요?`;
-  const detail = b.kind === 'send' ? sendConfirmText(b.units, to.name)
-    : b.kind === 'sell' && ctx.row.group === 'incoming_here' ? sellConfirmText(b.units) : null;
+  const detail = confirmDetail(b.kind, ctx.row.group, b.units, to ? to.name : null);
   if (!(await confirmOnce(detail ? `${question}\n${detail}` : question))) return;
   for (const x of ctx.buttons.querySelectorAll('button')) x.disabled = true;
   say(ctx.msgEl, '보내는 중이에요…', 'wait');

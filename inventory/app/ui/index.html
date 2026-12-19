@@ -165,10 +165,11 @@
     <label class="field">통신사<select id="in-carrier"></select></label>
     <p id="intake1-msg" class="error small" hidden></p>
     <button id="btn-intake-drop" class="link">이 입고 버리기</button>
-    <div class="bar"><button id="btn-scan" class="big primary">찍기</button><button class="back">처음</button></div>
+    <div class="bar"><button id="btn-scan" class="big primary">찍기</button><button id="btn-to-2" class="big" hidden>2/3으로</button><button class="back">처음</button></div>
   </main>
 
   <main id="inv-intake2" hidden>
+    <button id="btn-back-1" class="link">← 1/3으로</button>
     <h1>입고 2/3</h1>
     <p id="check-line" class="small"></p>
     <p id="carrier-line" class="small"></p>
@@ -187,6 +188,7 @@
     <label class="field" id="count-reason-box" hidden>대수가 다른 사유<input id="in-count-reason" maxlength="200" autocomplete="off"></label>
     <p id="intake2-msg" class="error small" hidden></p>
     <section id="intake-phones"></section>
+    <button id="btn-intake-drop2" class="link">이 입고 버리기</button>
     <div class="bar has-count"><p id="count-bar" class="bar-count" role="status"></p><button id="btn-to-register" class="big primary">등록 단계로</button><button class="back">처음</button></div>
   </main>
 
@@ -200,6 +202,7 @@
     <div id="register-done" hidden>
       <p id="register-done-line" class="notice"></p>
       <p id="register-warning" class="notice" hidden></p>
+      <button id="btn-register-outbox" class="big" hidden>보내기 대기 열기</button>
       <button id="btn-kakao" class="big">카톡으로 보내기</button>
       <p id="kakao-msg" class="small muted" hidden></p>
       <button id="btn-done-home" class="big">첫 화면으로</button>
@@ -242,6 +245,7 @@
   <main id="inv-stocktake" hidden>
     <h1>재고조사</h1>
     <label class="field">위치<select id="stocktake-place"></select></label>
+    <p class="small muted">한 매장은 한 폰으로 끝까지 찍어요. 두 폰으로 나눠 찍으면 서로 없는 것으로 나와요.</p>
     <label class="field">거래처로 좁히기<select id="stocktake-supplier"></select></label>
     <p id="stocktake-count" class="work-line" hidden></p>
     <p id="stocktake-round" class="small" hidden></p>

@@ -40,6 +40,25 @@ pub struct StocktakeIn {
     pub supplier_id: Option<i64>,
     pub started_at: i64,
     pub units: Vec<(String, String)>,
+    /// 박스를 찍지 않고 손으로 넣은 번호(`units[i].read`가 `manual`·`corrected`). 예전 앱은 `read`를 안 보내요(빈 모음).
+    pub manual: HashSet<(String, String)>,
+}
+
+/// 손으로 넣은 번호의 짝들: `read`가 `manual`·`corrected`인 줄이에요. 같은 번호가 찍힌 줄(`read`가 없거나 다른 값)로도
+/// 왔으면 찍힌 것으로 봐요. 모양 검사는 `body::parse_scanned`·`parse_found`가 하고, 여기서는 모르는 값을 그냥 지나가요.
+fn manual_pairs(v: Option<&Value>) -> HashSet<(String, String)> {
+    let typed = |u: &Value| matches!(u["read"].as_str(), Some("manual" | "corrected"));
+    let list: Vec<&Value> = v.and_then(Value::as_array).into_iter().flatten().collect();
+    let scanned: HashSet<(String, String)> = list
+        .iter()
+        .filter(|u| !typed(u))
+        .filter_map(|u| pair_of(u))
+        .collect();
+    list.iter()
+        .filter(|u| typed(u))
+        .filter_map(|u| pair_of(u))
+        .filter(|k| !scanned.contains(k))
+        .collect()
 }
 
 /// 본문 모양: 조사 번호(UUID v4), 위치(꼭), 거래처(정수 또는 `null`), 시작한 때(꼭), 번호 0~2,000대.
@@ -50,6 +69,7 @@ pub fn parse(raw: &Value) -> Result<StocktakeIn, ApiError> {
         supplier_id: body::int_or_null(raw.get("supplier_id"), "supplier_id")?,
         started_at: body::int(raw.get("started_at"), "started_at")?,
         units: body::parse_scanned(raw.get("units"))?,
+        manual: manual_pairs(raw.get("units")),
     })
 }
 
@@ -170,6 +190,13 @@ pub fn run(tx: &Transaction, a: &StocktakeIn, doer: &Doer, now: i64) -> Result<V
         })
         .collect::<rusqlite::Result<_>>()?;
     let seen: HashSet<i64> = scanned.iter().filter_map(|(_, _, id)| *id).collect();
+    // 손으로 넣은 번호도 찍힘으로 세요(라벨이 상한 박스). 다만 따로 세고 번호를 남겨서 PC에서 알 수 있게 해요.
+    let manual: Vec<Value> = a
+        .units
+        .iter()
+        .filter(|u| a.manual.contains(*u))
+        .map(|(brand, number)| json!({ "brand": brand, "number": number }))
+        .collect();
 
     let stock = held(tx, "u.state = 'stock' AND u.place_id = ?2", here, test)?;
     let pending = held(tx, "u.state = 'pending' AND u.place_id = ?2", here, test)?;
@@ -271,6 +298,7 @@ pub fn run(tx: &Transaction, a: &StocktakeIn, doer: &Doer, now: i64) -> Result<V
         "customer_out": out_lines.len(),
         "incoming": incoming_lines.len(),
         "changed": changed_count,
+        "manual": manual.len(),
     });
     let result = json!({
         "stocktake_id": a.stocktake_id,
@@ -283,6 +311,7 @@ pub fn run(tx: &Transaction, a: &StocktakeIn, doer: &Doer, now: i64) -> Result<V
         "pending": pending_lines,
         "customer_out": out_lines,
         "incoming": incoming_lines,
+        "manual": manual,
     });
     tx.execute(
         "INSERT INTO stocktakes(stocktake_id, place_id, supplier_id, actor_name, actor_display, actor_role,
@@ -391,11 +420,18 @@ fn doer_now(
     })
 }
 
-/// 그 조사에서 나중에 찾은 번호마다 처음 찾은 때와 사람(`stocktake_found` 기록들, 먼저 남은 것이 이겨요).
+/// 나중에 찾음 표시 하나: 처음 찾은 때, 사람, 손으로 넣은 번호인지.
+struct FoundMark {
+    at: i64,
+    by: Option<String>,
+    manual: bool,
+}
+
+/// 그 조사에서 나중에 찾은 번호마다 처음 찾은 때와 사람, 손으로 넣은 번호인지(`stocktake_found` 기록들, 먼저 남은 것이 이겨요).
 fn found_marks(
     conn: &Connection,
     stocktake_id: &str,
-) -> Result<HashMap<(String, String), (i64, Option<String>)>, ApiError> {
+) -> Result<HashMap<(String, String), FoundMark>, ApiError> {
     let mut stmt = conn.prepare(
         "SELECT at, actor_display, data FROM events
          WHERE kind = ?1 AND json_extract(data, '$.stocktake_id') = ?2 ORDER BY event_id",
@@ -414,13 +450,14 @@ fn found_marks(
             .as_deref()
             .and_then(|d| serde_json::from_str(d).ok())
             .unwrap_or(Value::Null);
-        for k in data["numbers"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(pair_of)
-        {
-            out.entry(k).or_insert_with(|| (at, by.clone()));
+        for item in data["numbers"].as_array().into_iter().flatten() {
+            if let Some(k) = pair_of(item) {
+                out.entry(k).or_insert_with(|| FoundMark {
+                    at,
+                    by: by.clone(),
+                    manual: item["read"] == "manual",
+                });
+            }
         }
     }
     Ok(out)
@@ -436,10 +473,12 @@ fn pair_of(v: &Value) -> Option<(String, String)> {
 
 /// 나중에 찾음(화면 U4 · 설계 5-6): 그 조사의 없는 것 중 맞는 번호에 '찾음'을 더해요. 조사 줄은 고치지 않고 기록
 /// `stocktake_found`(새로 찾은 것이 있을 때만 하나)만 남겨요. 같은 본문이 다시 와도 결과가 같아요(이미 찾은 것은 `already`).
+/// 손으로 넣은 번호(`manual`)는 기록의 그 번호에 `read: "manual"`을 남겨요(앱에 주는 답은 그대로예요).
 pub fn found_run(
     tx: &Transaction,
     stocktake_id: &str,
     numbers: &[(String, String)],
+    manual: &HashSet<(String, String)>,
     doer: &Doer,
     now: i64,
 ) -> Result<Value, ApiError> {
@@ -462,6 +501,7 @@ pub fn found_run(
         .collect();
     let before = found_marks(tx, stocktake_id)?;
     let mut found = Vec::new();
+    let mut kept = Vec::new();
     let mut already = 0;
     let mut not_missing = Vec::new();
     for (brand, number) in numbers {
@@ -472,11 +512,16 @@ pub fn found_run(
         } else if before.contains_key(&k) {
             already += 1;
         } else {
+            let mut line = item.clone();
+            if manual.contains(&k) {
+                line["read"] = json!("manual");
+            }
+            kept.push(line);
             found.push(item);
         }
     }
     if !found.is_empty() {
-        let data = json!({ "stocktake_id": stocktake_id, "numbers": found });
+        let data = json!({ "stocktake_id": stocktake_id, "numbers": kept });
         events::append(
             tx,
             &NewEvent {
@@ -524,6 +569,7 @@ pub async fn found_post(
     let raw = ApiJson::read(body).await?;
     let stocktake_id = uuid(raw.get("stocktake_id"), "stocktake_id")?;
     let numbers = body::parse_found(raw.get("numbers"))?;
+    let manual = manual_pairs(raw.get("numbers"));
     if key.scope == Scope::Batch && key.batch_id.as_deref() != Some(stocktake_id.as_str()) {
         return Err(ApiError::of(Code::Forbidden));
     }
@@ -534,7 +580,7 @@ pub async fn found_post(
         .db
         .write(move |tx| {
             let doer = doer_now(tx, &person, role, device_id, now)?;
-            found_run(tx, &stocktake_id, &numbers, &doer, now)
+            found_run(tx, &stocktake_id, &numbers, &manual, &doer, now)
         })
         .await?;
     Ok(Out(v))
@@ -595,8 +641,8 @@ pub fn pc_one(conn: &Connection, stocktake_id: &str) -> Result<Option<Value>, Ap
     let marks = found_marks(conn, stocktake_id)?;
     if let Some(lines) = v["missing"].as_array_mut() {
         for line in lines {
-            if let Some((at, by)) = pair_of(line).and_then(|k| marks.get(&k)) {
-                line["found"] = json!({ "at": at, "by": by });
+            if let Some(m) = pair_of(line).and_then(|k| marks.get(&k)) {
+                line["found"] = json!({ "at": m.at, "by": m.by, "manual": m.manual });
             }
         }
     }

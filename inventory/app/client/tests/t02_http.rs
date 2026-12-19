@@ -1,7 +1,7 @@
 //! Task 2: 통신 층 · 답 나누기(약속 0-3) · 폰 시계 차이.
 mod support;
 
-use goodphone_client::http::{shown, sort_batch, sort_photo, special, Api, Key, Sort, Special, Timeouts};
+use goodphone_client::http::{shown, sort_batch, sort_photo, special, Api, Key, Sort, Special, Timeouts, NOT_JSON_MESSAGE, SERVER_DOWN_MESSAGE};
 use serde_json::json;
 use std::sync::Arc;
 use std::time::Duration;
@@ -152,5 +152,23 @@ fn shown_keeps_server_text() {
     let closed = api(&closed_base());
     assert_eq!(shown(&closed.get("/api/v1/hello", None)).code, "offline");
     let (_s, a) = one(Reply::text(403, "text/html", "<html></html>"));
-    assert_eq!(shown(&a.get("/api/v1/me", None)).code, "not_json");
+    let sh = shown(&a.get("/api/v1/me", None));
+    assert_eq!(sh.code, "not_json");
+    assert_eq!(sh.message, NOT_JSON_MESSAGE);
+    // 와이파이 로그인 쪽(200 HTML)도 그 글 그대로예요.
+    let (_s, a) = one(Reply::text(200, "text/html", "<html>wifi login</html>"));
+    assert_eq!(shown(&a.get("/api/v1/me", None)).message, NOT_JSON_MESSAGE);
+    // APPSALES-5: 서버 PC가 꺼졌거나 다시 켜지는 중이면 터널이 HTML 오류 쪽(502·530)을 줘요. 와이파이가 아니라 서버 PC를 보라고 해요.
+    // 코드는 그대로 `not_json`이에요(화면이 '받았는지 모름'으로 다뤄요).
+    for status in [500, 502, 503, 530] {
+        let (_s, a) = one(Reply::text(status, "text/html", "<html>bad gateway</html>"));
+        let sh = shown(&a.get("/api/v1/me", None));
+        assert_eq!(sh.code, "not_json", "{status}");
+        assert_eq!(sh.message, SERVER_DOWN_MESSAGE, "{status}");
+        assert!(sh.message.contains("서버 PC") && !sh.message.contains("와이파이"), "{status}: {}", sh.message);
+    }
+    // 우리 서버가 JSON으로 준 5xx(잠깐 멈춤)는 서버 글 그대로예요.
+    let (_s, a) = one(Reply::json(503, json!({"error":{"code":"moving","message":"잠시 멈췄어요"}})));
+    let sh = shown(&a.get("/api/v1/me", None));
+    assert_eq!((sh.code.as_str(), sh.message.as_str()), ("moving", "잠시 멈췄어요"));
 }

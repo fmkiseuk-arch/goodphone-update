@@ -464,6 +464,15 @@ pub async fn inv_stocktake_remove(core: Core<'_>, brand: String, number: String)
         .map_err(|_| join_failed())?
 }
 
+/// 위치·거래처를 다시 골라요: 초안의 그 두 칸만 바꾸고 초안을 돌려줘요(찍은 번호는 그대로, 조사가 없으면 `no_stocktake`).
+#[tauri::command]
+pub async fn inv_stocktake_set_place(core: Core<'_>, place_id: i64, supplier_id: Option<i64>) -> Answer {
+    let core = core_of(&core)?;
+    tauri::async_runtime::spawn_blocking(move || core.stocktake_set_place(place_id, supplier_id).map(to_value).map_err(shown))
+        .await
+        .map_err(|_| join_failed())?
+}
+
 /// 마지막으로 끝낸 조사의 결과 글(없으면 `null`).
 #[tauri::command]
 pub async fn inv_stocktake_last(core: Core<'_>) -> Answer {
@@ -567,7 +576,7 @@ pub async fn inv_sales_favs_put(core: Core<'_>, list: Value) -> Answer {
 
 // ── 판매 ② 접수(계획 D, 약속 2장). 보내기 대기열에 넣지 않아요. 실패는 `{code, message, field·no·at·store}`. ──
 
-/// 접수 보내기 `{slip}`(기한 15초). 같은 `req`면 서버가 같은 접수를 줘요.
+/// 접수 보내기 `{slip}`(기한 25초). 같은 `req`면 서버가 같은 접수를 줘요.
 #[tauri::command]
 pub async fn inv_slip_post(core: Core<'_>, body: Value) -> Answer {
     let core = core_of(&core)?;

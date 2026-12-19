@@ -39,7 +39,7 @@ fn actions(core: &AppCore, id: &str) -> Vec<String> {
     row(core, id)["actions"].as_array().unwrap().iter().map(|a| a.as_str().unwrap().to_string()).collect()
 }
 
-const NO_BUTTON: &str = "이 입고에는 그 단추가 없어요";
+const NO_BUTTON: &str = "지금은 그 단추를 쓸 수 없어요";
 
 #[test]
 fn portal_and_foreign_answers_keep_batch_sending() {
@@ -200,10 +200,13 @@ fn too_old_clears_when_server_lowers_min() {
     s.push(err(403, "app_too_old", json!({})));
     core.register(&none()).ok().unwrap();
     assert!(core.store().local().update_needed.is_some());
+    // TESTS-6: 화면은 status()의 `update_needed`를 읽어 '앱을 업데이트해 주세요'를 보여요(이름이 한쪽만 바뀌면 여기서 걸려요).
+    assert_eq!(core.status()["update_needed"], true);
     s.push(Reply::json(200, json!({"server_version":"0.1.0","min_app_version":"0.1.0","now":T0,"epoch":"5f3a9c0e1b2d4f6a8c7e9d0b1a2f3c4d"})));
     s.push(Reply::json(200, me_value("김시험", "staff", false)));
     core.app_opened();
     assert_eq!(core.store().local().update_needed, None);
+    assert_eq!(core.status()["update_needed"], false);
     s.push(Reply::json(200, received(&id)));
     core.pump();
     assert_eq!(core.item(&id).unwrap().state, State::Received);
@@ -546,6 +549,17 @@ fn back_to_draft_refused_after_unsure_then_owner_changed() {
     assert_eq!(row(&core, &id)["maybe_on_pc"], true);
     assert_eq!(core.fix(&id, FixAction::BackToDraft).err().unwrap().message, NO_BUTTON);
     assert!(core.item(&id).is_some());
+}
+
+/// 없는 일의 단추: 입고만이 아니라 판매·이동 줄에도 나오는 글이라 '입고'라고 하지 않아요(APPSTOCK-8).
+#[test]
+fn fix_on_unknown_id_says_already_done() {
+    let s = Stub::start(vec![]);
+    let t = TempDir::new();
+    let core = stub_core(&s.base(), t.path(), TestClock::at(T0));
+    let e = core.fix("00000000-0000-4000-8000-000000000000", FixAction::Resend).err().unwrap();
+    assert_eq!(e.code, "not_found");
+    assert_eq!(e.message, "그 일이 없어요(이미 처리됐어요)");
 }
 
 #[test]

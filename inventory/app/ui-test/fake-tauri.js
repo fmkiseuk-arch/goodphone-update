@@ -329,9 +329,14 @@
       for (const p of s.phones || []) {
         const u = { brand: brandCode(p.brand), number: p.number };
         const name = typeof p.shown_text === 'string' && p.shown_text.trim() ? p.shown_text.trim() : null;
+        // Rust(named_units)와 같은 규칙: 비춰서(자동)·사진으로 읽지 않은 번호는 손으로 넣음(manual). 나중에 진짜로 찍히면 지워요.
+        const typed = !['자동', '사진'].includes(p.source);
         const had = st.units.find((x) => x.brand === u.brand && x.number === u.number);
-        if (!had) st.units.push(name ? { ...u, name } : u);
-        else if (name && !had.name) had.name = name;
+        if (!had) st.units.push({ ...u, ...(name ? { name } : {}), ...(typed ? { manual: true } : {}) });
+        else {
+          if (name && !had.name) had.name = name;
+          if (!typed) delete had.manual;
+        }
       }
       return st;
     },
@@ -339,6 +344,13 @@
       const st = state.stocktake;
       if (!st) return reject({ code: 'no_stocktake', message: '하던 재고조사가 없어요. 다시 시작해 주세요', retry_after_s: null });
       st.units = st.units.filter((x) => !(x.brand === brand && x.number === String(number).trim().toUpperCase()));
+      return st;
+    },
+    inv_stocktake_set_place: ({ placeId, supplierId }) => {
+      const st = state.stocktake;
+      if (!st) return reject({ code: 'no_stocktake', message: '하던 재고조사가 없어요. 다시 시작해 주세요', retry_after_s: null });
+      st.place_id = placeId;
+      st.supplier_id = supplierId;
       return st;
     },
     inv_stocktake_finish: () => {
@@ -535,6 +547,13 @@
   if (CASE === 'home') {
     fake.inv_status = () => status({ work_line: BAD, outbox: { sending: 1, needs_fix: 1, held: 0, unreadable: 0 } });
   }
+  if (CASE === 'too-old') {
+    // 서버가 이 앱 판을 더 받지 않아요(app_too_old): 첫 화면에 업데이트 알림, 보내기 대기 줄마다 '앱을 업데이트하면 보내요'(TESTS-6).
+    fake.inv_status = () => status({ update_needed: true, outbox: { sending: 1, needs_fix: 0, held: 0, unreadable: 0 } });
+    fake.inv_outbox = () => [
+      { batch_id: 'b-9', state: 'sending', hold: null, fix: null, actions: ['discard'], maybe_on_pc: true, units: 1, supplier: '시험거래처', registered_at: 0, at: 0, models: '', received_at: null, by: '김시험', answer: null },
+    ];
+  }
   if (CASE === 'longname') {
     // 화면 U4: 긴 근무 줄(40자) · 보내기 대기 120건(고칠 것 있음) · 받을 이동 12건 · 하던 일 셋
     fake.inv_status = () => status({
@@ -547,6 +566,14 @@
   if (CASE === 'checkfail') {
     state.draft = draft({ supplier_id: 4, carrier: 'SKT', declared_count: 2, phones: [galaxy, iphone].map((p) => ({ phone: clone(p), carrier: 'SKT', defect: false, retyped: null, shown: null })) });
     fake.inv_check = () => reject({ code: 'unreachable', message: '서버에 닿지 않아요', retry_after_s: null });
+  }
+  if (CASE === 'register-fix') {
+    // 서버가 입고 묶음을 받지 않았어요(막힌 번호): 3/3이 번호·까닭과 [보내기 대기 열기]를 보여요(APPSTOCK-7).
+    state.draft = draft({ supplier_id: 4, carrier: 'SKT', declared_count: 2, phones: [galaxy, iphone].map((p) => ({ phone: clone(p), carrier: 'SKT', defect: false, retyped: null, shown: null })) });
+    fake.inv_register = () => {
+      state.registers += 1;
+      return { batch_id: state.draft.batch_id, state: 'needs_fix', hold: null, fix: { code: 'batch_blocked', message: `${BAD}막힌 번호가 있어요`, units: [{ number: '0000002', message: `${BAD}이미 재고에 있어요` }], field: null, store: null }, actions: ['drop_blocked', 'back_to_draft', 'discard'], maybe_on_pc: false, units: 2, supplier: '시험거래처', registered_at: 0, at: 0, models: '', received_at: null, by: '김시험', answer: null };
+    };
   }
   if (CASE === 'crash') {
     state.draft = draft({ supplier_id: 4, carrier: 'SKT', scanning: true });

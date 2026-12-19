@@ -1,7 +1,7 @@
 // 입고 1/3(거래처·받은 방식·송장·대수·위치·비고·통신사) → [찍기] → 2/3(폰 목록·판정·통신사·불량·다시 치기) → 3/3([등록]).
 // 2/3의 폰 목록은 0단계 결과 화면의 카드·모델 이름·[이름 고치기]를 그대로 써요(gp0.renderPhones, 컨트롤러 결정 a).
 import { call, scanner } from './api.js';
-import { $, brandCode, carrierName, confirmTwice, fill, h, say, show } from './dom.js';
+import { $, brandCode, carrierName, confirmOnce, confirmTwice, fill, h, say, show } from './dom.js';
 import { askPerson } from './login.js';
 import { fixFirst, intakeBar } from './app-extra.js';
 
@@ -113,6 +113,8 @@ function fillStep1() {
   $('in-note').value = d.note || '';
   fillCarriers($('in-carrier'), d.carrier || defaultCarrier(d.supplier_id) || 'unknown');
   fillPlace();
+  // 찍은 폰이 있으면(2/3에서 돌아왔으면) 다시 찍지 않고 2/3으로 갈 수 있어요.
+  $('btn-to-2').hidden = !d.phones.length;
 }
 
 /** 1/3의 칸을 초안에 옮겨요. 빠진 것이 있으면 그 글. */
@@ -125,7 +127,9 @@ function collect1() {
   d.receive_method = $('in-method').value;
   d.tracking_no = $('in-tracking').value.trim() || null;
   const n = parseInt($('in-declared').value, 10);
-  d.declared_count = Number.isFinite(n) && n > 0 ? n : null;
+  // [등록]이 받는 대수는 1~9999예요(Rust register와 같은 범위·같은 글).
+  const tooMany = Number.isFinite(n) && n > 9999;
+  d.declared_count = Number.isFinite(n) && n > 0 && !tooMany ? n : null;
   d.note = $('in-note').value.trim() || null;
   d.carrier = $('in-carrier').value;
   const picking = !$('place-pick').hidden;
@@ -133,6 +137,7 @@ function collect1() {
   d.place_id = picking && $('in-place').value ? Number($('in-place').value) : null;
   d.place_reason = reasoning && d.place_id != null ? $('in-place-reason').value.trim() || null : null;
   if (d.supplier_id == null && !d.supplier_name) return '거래처를 골라 주세요(목록에 없으면 [목록에 없어요]를 누르고 이름을 넣어 주세요)';
+  if (tooMany) return '몇 대 왔는지는 1~9999로 넣어 주세요';
   if (!d.declared_count) return '몇 대 왔는지 넣어 주세요';
   if (picking && d.place_id == null && placeNeed !== 'unknown') return '위치를 골라 주세요';
   if (reasoning && d.place_id != null && !d.place_reason) return '매장이 다른 사유를 넣어 주세요';
@@ -179,7 +184,7 @@ async function onMarks(marks) {
 const checkedUnits = () => new Map(((checked && checked.units) || []).map((u) => [`${u.brand}|${u.number}`, u]));
 const badVerdict = (u) => !!u && (BLOCKING.has(u.verdict) || u.verdict === 'invalid');
 
-/** 카드 아래 줄: 고르기·통신사·불량·판정·서버 모델·다시 치기. 입력의 data-i는 초안 phones 번호예요. */
+/** 카드 아래 줄: 고르기·통신사·불량·판정·서버 모델·다시 치기·[이 폰 빼기]. 입력·단추의 data-i는 초안 phones 번호예요. */
 function decorate() {
   const units = checkedUnits();
   for (const card of $('intake-phones').querySelectorAll('article.card[data-i]')) {
@@ -200,7 +205,9 @@ function decorate() {
       MANUAL.has(dp.phone.source)
         ? h('label', { class: 'field retype' }, '손으로 넣은 번호를 한 번 더 쳐 주세요',
           h('input', { class: 'retype-box', 'data-i': i, value: dp.retyped || '', autocomplete: 'off', maxlength: 40 }))
-        : null));
+        : null,
+      // class는 0단계 카드 단추(app.js cardClick: drop·fix·save·cancel·only·reject·chip)와 겹치면 안 돼요.
+      h('button', { type: 'button', class: 'link take-out', 'data-i': i }, '이 폰 빼기')));
   }
 }
 
@@ -247,10 +254,13 @@ async function runCheck() {
     checked = await call('inv_check');
   } catch (e) {
     checked = null;
+    if (!draft) return;
     say(line, '서버에 못 닿아 검사 못 했어요');
     decorate();
     return;
   }
+  // 검사 답을 기다리는 사이에 입고를 버렸으면(2/3의 [이 입고 버리기]) 지운 초안을 다시 그리지 않아요.
+  if (!draft) return;
   const c = checked.counts || {};
   const parts = [`새로 들어옴 ${c.new || 0}대`];
   if (c.blocked) parts.push(`막힘 ${c.blocked}대`);
@@ -330,6 +340,23 @@ async function dropBlocked() {
   await runCheck();
 }
 
+/** [이 폰 빼기]: 잘못 찍은 폰 하나를 한 번 묻고 초안에서 빼요(라벨 표시에서도). 뺀 뒤 다시 검사해요. */
+async function takeOut(i) {
+  const dp = draft && draft.phones[i];
+  if (!dp) return;
+  const key = keyOf(dp);
+  const number = dp.phone.number;
+  if (!(await confirmOnce(`${number} · 이 폰을 입고에서 뺄까요?`))) return;
+  if (!draft) return;
+  draft.phones = draft.phones.filter((x) => keyOf(x) !== key);
+  const marks = draft.label_marks || { dropped: [], rejected: [] };
+  draft.label_marks = { dropped: marks.dropped.filter((n) => n !== number), rejected: marks.rejected.filter((n) => n !== number) };
+  picked.delete(key);
+  say($('intake2-msg'), `뺐어요: ${number}`, '');
+  await drawPhones();
+  await runCheck();
+}
+
 async function scanMore() {
   const btn = $('btn-more');
   btn.disabled = true;
@@ -369,6 +396,7 @@ function openStep3() {
 
 function registered(row) {
   const sent = row.state === 'received';
+  const fixing = row.state === 'needs_fix';
   draft = null;
   picked.clear();
   say($('register-msg'), '');
@@ -377,9 +405,13 @@ function registered(row) {
   $('register-done').hidden = false;
   $('register-done-line').textContent = sent
     ? `등록했어요 · 확인 대기 ${row.units}대`
-    : row.state === 'needs_fix'
-      ? `보내기 대기에 넣었어요. 고칠 것이 있어요: ${(row.fix && row.fix.message) || ''}`
+    : fixing
+      ? `서버가 받지 않았어요. 고칠 것이 있어요: ${(row.fix && row.fix.message) || ''} · [보내기 대기]에서 고쳐 주세요`
       : '보내기 대기에 넣었어요. 연결되면 저절로 보내요';
+  // 서버가 받지 않은 묶음: 어느 번호가 왜 막혔는지(보내기 대기의 줄과 같은 글)와 바로 가는 단추를 보여요.
+  const fixUnits = fixing && row.fix && Array.isArray(row.fix.units) ? row.fix.units.filter((u) => u && typeof u === 'object') : [];
+  fill($('register-numbers'), fixUnits.map((u) => h('li', {}, [u.number, u.message].filter(Boolean).join(' · '))));
+  $('btn-register-outbox').hidden = !fixing;
   $('btn-kakao').hidden = !sent;
   $('btn-kakao').dataset.batch = row.batch_id;
   say($('kakao-msg'), '', '');
@@ -514,11 +546,33 @@ export function initIntake(a) {
       btn.disabled = false;
     }
   });
-  $('btn-intake-drop').addEventListener('click', async () => {
+  // [이 입고 버리기]는 1/3과 2/3에 있어요(찍은 뒤에도 버릴 수 있게).
+  const discard = async () => {
     if (!(await confirmTwice('만들던 입고를 버려요. 찍은 폰 목록도 지워져요'))) return;
     await call('inv_draft_drop').catch(() => {});
     draft = null;
     app.goHome();
+  };
+  $('btn-intake-drop').addEventListener('click', discard);
+  $('btn-intake-drop2').addEventListener('click', discard);
+  // 2/3 → 1/3: 고친 것(통신사·불량·다시 친 번호)을 저장하고 1/3의 칸을 초안으로 다시 채워요.
+  $('btn-back-1').addEventListener('click', async () => {
+    if (await save()) await openStep1();
+  });
+  // 1/3 → 2/3(찍은 폰이 있을 때만 보여요): 칸을 초안에 옮기고, 빠진 것이 없으면 다시 찍지 않고 2/3으로 가요.
+  $('btn-to-2').addEventListener('click', async () => {
+    const msg = $('intake1-msg');
+    const err = collect1();
+    if (err) {
+      say(msg, err);
+      return;
+    }
+    say(msg, '');
+    if (await save(msg)) await openStep2();
+  });
+  $('intake-phones').addEventListener('click', (e) => {
+    const b = e.target.closest('button.take-out');
+    if (b) takeOut(Number(b.dataset.i));
   });
   $('intake-phones').addEventListener('change', async (e) => {
     const t = e.target;
@@ -547,4 +601,5 @@ export function initIntake(a) {
   $('btn-register').addEventListener('click', register);
   $('btn-kakao').addEventListener('click', kakao);
   $('btn-done-home').addEventListener('click', () => app.goHome());
+  $('btn-register-outbox').addEventListener('click', () => app.outbox());
 }

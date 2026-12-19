@@ -595,9 +595,9 @@ impl AppCore {
     /// '고칠 것 있음'의 단추(펌프 잠금을 기다려 잡아요). 고친 뒤 한 번 보내 봐요([버리기]·[초안으로 되돌리기] 빼고).
     pub fn fix(&self, batch_id: &str, action: FixAction) -> Result<(), Shown> {
         let _g = self.pump_lock();
-        let Some(it) = self.item(batch_id) else { return Err(Shown::new("not_found", "그 입고가 없어요")) };
+        let Some(it) = self.item(batch_id) else { return Err(Shown::new("not_found", "그 일이 없어요(이미 처리됐어요)")) };
         if !actions_of(&it).contains(&action.name()) {
-            return Err(Shown::new("bad_request", "이 입고에는 그 단추가 없어요"));
+            return Err(Shown::new("bad_request", "지금은 그 단추를 쓸 수 없어요"));
         }
         let store_err = |_| Shown::new("storage", "폰에 저장하지 못했어요. 저장 공간을 확인해 주세요");
         match action {

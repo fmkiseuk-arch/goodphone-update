@@ -134,8 +134,9 @@ fn stocktake_counts_every_bucket() {
     assert_eq!(
         v["counts"],
         json!({ "expected": 5, "seen": 4, "missing": 1, "extra": 2, "pending_seen": 1,
-                "pending_missing": 1, "customer_out": 1, "incoming": 1, "changed": 0 })
+                "pending_missing": 1, "customer_out": 1, "incoming": 1, "changed": 0, "manual": 0 })
     );
+    assert_eq!(v["manual"], json!([]));
     let missing = &v["missing"][0];
     assert_eq!(missing["number"], "0000005");
     assert_eq!(missing["defect"], true);
@@ -676,6 +677,74 @@ fn found_bad_body_400() {
         &send(&found_body("not-a-uuid", &["0000001"])),
         "stocktake_id",
     );
+}
+
+/// APPSTOCK-2: 박스를 찍지 않고 손으로 넣은 번호(`read`가 `manual`·`corrected`)는 찍힘으로 그대로 세되, 결과에 따로 세고
+/// 번호를 남겨요. `read`가 없는 예전 앱 본문은 0이에요. 나중에 찾음도 손으로 넣은 번호면 PC 보기에 표시돼요.
+#[test]
+fn typed_numbers_are_marked_manual() {
+    let ts = TestServer::start();
+    for n in ["0000001", "0000002", "0000003", "0000004"] {
+        put(&ts, "창동", "stock", n);
+    }
+    let kim = at(&ts, "김시험", "0420", "창동");
+    let mut body = take(&ts, "창동", &["0000001", "0000002", "9999999"]);
+    body["units"][0]["read"] = json!("auto");
+    body["units"][1]["read"] = json!("manual");
+    body["units"][2]["read"] = json!("corrected");
+    let v = ok(&post(&ts, &kim, &body));
+    assert_eq!(v["counts"]["expected"], 4);
+    assert_eq!(v["counts"]["seen"], 2);
+    assert_eq!(v["counts"]["missing"], 2);
+    assert_eq!(v["counts"]["extra"], 1);
+    assert_eq!(v["counts"]["manual"], 2);
+    assert_eq!(
+        v["manual"],
+        json!([{ "brand": "samsung", "number": "0000002" }, { "brand": "samsung", "number": "9999999" }])
+    );
+    let id = body["stocktake_id"].as_str().unwrap().to_string();
+
+    // 같은 번호가 찍히기도 했으면(read 없음·auto) 찍힌 것이에요. 모르는 read 값은 못 본 칸으로 지나가요.
+    let mut both = take(&ts, "창동", &["0000001", "0000001", "0000002"]);
+    both["units"][0]["read"] = json!("manual");
+    both["units"][2]["read"] = json!(7);
+    let v = ok(&post(&ts, &kim, &both));
+    assert_eq!(v["counts"]["seen"], 2);
+    assert_eq!(v["counts"]["manual"], 0);
+
+    // read가 없는 본문(예전 앱)은 0이고 빈 목록이에요.
+    let v = ok(&post(&ts, &kim, &take(&ts, "창동", &["0000001", "0000002"])));
+    assert_eq!(v["counts"]["manual"], 0);
+    assert_eq!(v["manual"], json!([]));
+
+    // PC 목록·보기에도 그대로 나와요.
+    let pc = ts.pc_office("박시험");
+    let list = ok(&pc.get(PC_TAKES));
+    let row = list["stocktakes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["stocktake_id"] == id.as_str())
+        .unwrap()
+        .clone();
+    assert_eq!(row["counts"]["manual"], 2);
+    let one = ok(&pc.get(&format!("{PC_TAKES}/{id}")));
+    assert_eq!(one["manual"].as_array().unwrap().len(), 2);
+
+    // 나중에 찾음: 손으로 넣은 번호(0000003)와 찍은 번호(0000004). 앱에 주는 답 모양은 그대로예요.
+    let mut found = found_body(&id, &["0000003", "0000004"]);
+    found["numbers"][0]["read"] = json!("manual");
+    let v = ok(&ts.http().with_token(&kim).post(FOUND, &found));
+    assert_eq!(
+        v["found"],
+        json!([{ "brand": "samsung", "number": "0000003" }, { "brand": "samsung", "number": "0000004" }])
+    );
+    let one = ok(&pc.get(&format!("{PC_TAKES}/{id}")));
+    let missing = one["missing"].as_array().unwrap();
+    assert_eq!(numbers(&one["missing"]), ["0000003", "0000004"]);
+    assert_eq!(missing[0]["found"]["manual"], true, "{one}");
+    assert_eq!(missing[1]["found"]["manual"], false, "{one}");
+    assert!(missing[1]["found"]["at"].as_i64().unwrap() > 0);
 }
 
 /// 찍기를 시작한 뒤 앱으로 새로 등록된 폰(확인대기)도 바뀜 표시가 붙어요: 등록 때 `state_at`을 받은 때로 적어요

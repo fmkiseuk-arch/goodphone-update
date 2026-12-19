@@ -5,7 +5,7 @@ import { api } from './api.js';
 import { h } from './dom.js';
 import {
   fmtKst, modelText, lookupHash, stocktakeCountsText, stocktakePendingText, extraNowText, monthStocktakeNotes,
-  unitStateText, foundText,
+  unitStateText, foundText, stocktakeManualText,
 } from './logic.js';
 
 /** 없는 것의 지금 상태를 한 번에 볼 수 있는 번호 수(번호 찾기 한도와 같아요). */
@@ -71,6 +71,7 @@ async function renderOne(root, ctx, id) {
   }, '번호 찾기');
   const number = line => [line.number, changedTag(line)];
   const pendingText = stocktakePendingText(counts);
+  const manualText = stocktakeManualText(s.manual);
   const states = await nowStates(missing.map(l => l.number));
   const nowCell = line => (states ? states.get(line.number) ?? '' : '');
   let missingNote = null;
@@ -80,6 +81,7 @@ async function renderOne(root, ctx, id) {
     h('h2', {}, stocktakeHead(s), s.test ? h('span', { class: 'tag' }, '시험') : null),
     h('p', { class: 'muted' }, `찍기 시작 ${fmtKst(s.started_at)} · 끝낸 때 ${fmtKst(s.done_at)}`),
     h('p', { class: 'stocktake-counts' }, stocktakeCountsText(counts)),
+    manualText ? h('p', { class: 'notice stocktake-manual' }, manualText) : null,
     counts.changed > 0
       ? h('p', { class: 'error' }, `조사 중에 바뀐 폰 ${counts.changed}대(찍기를 시작한 뒤 판매·이동됨)`)
       : null,

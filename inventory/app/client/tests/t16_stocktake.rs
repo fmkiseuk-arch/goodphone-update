@@ -15,9 +15,14 @@ fn none() -> BTreeMap<String, String> {
     BTreeMap::new()
 }
 
-/// 스캐너 결과 모양(갤럭시만).
+/// 스캐너 결과 모양(갤럭시만, 비춰서 읽은 것).
 fn scan(numbers: &[&str]) -> Value {
-    json!({"phones": numbers.iter().map(|n| json!({"brand":"갤럭시","number":n})).collect::<Vec<_>>()})
+    json!({"phones": numbers.iter().map(|n| phone(n, "자동")).collect::<Vec<_>>()})
+}
+
+/// 스캐너 목록의 폰 하나(`source`: 자동 · 사진 · 직접 · 고침).
+fn phone(number: &str, source: &str) -> Value {
+    json!({"brand":"갤럭시","number":number,"source":source})
 }
 
 fn model() -> Value {
@@ -99,16 +104,65 @@ fn attach_keeps_scan_name() {
     let t = TempDir::new();
     let core = stub_core(&s.base(), t.path(), TestClock::at(T0));
     core.stocktake_new(3, None).unwrap();
-    let named = json!({"phones":[{"brand":"갤럭시","number":"0000001","shown_text":"  갤럭시 A17 블랙 128GB "},{"brand":"갤럭시","number":"0000002","shown_text":null}]});
+    let named = json!({"phones":[{"brand":"갤럭시","number":"0000001","source":"자동","shown_text":"  갤럭시 A17 블랙 128GB "},{"brand":"갤럭시","number":"0000002","source":"자동","shown_text":null}]});
     let d = core.stocktake_attach(named).unwrap();
     assert_eq!(d.units, vec![json!({"brand":"samsung","number":"0000001","name":"갤럭시 A17 블랙 128GB"}), json!({"brand":"samsung","number":"0000002"})]);
     // 이름 없이 찍혔던 번호가 다시 이름과 함께 찍히면 이름을 채워요(번호는 한 번).
-    let d = core.stocktake_attach(json!({"phones":[{"brand":"갤럭시","number":"0000002","shown_text":"갤럭시 A17 그레이 128GB"}]})).unwrap();
+    let d = core.stocktake_attach(json!({"phones":[{"brand":"갤럭시","number":"0000002","source":"자동","shown_text":"갤럭시 A17 그레이 128GB"}]})).unwrap();
     assert_eq!(d.units.len(), 2);
     assert_eq!(d.units[1]["name"], "갤럭시 A17 그레이 128GB");
     s.push(Reply::json(200, sample()));
     core.stocktake_finish().unwrap();
     assert_eq!(s.seen()[0].json()["units"], json!([{"brand":"samsung","number":"0000001"},{"brand":"samsung","number":"0000002"}]));
+}
+
+/// APPSTOCK-2: [직접 넣기]로 친 번호도 찍은 박스처럼 세지만 '손으로 넣음' 표시가 따라가요(초안 `manual`, 서버로는 `read: "manual"`).
+/// 막지는 않아요(라벨이 상한 박스는 손으로 넣어야 해요).
+#[test]
+fn typed_numbers_carry_manual_mark() {
+    let s = Stub::start(vec![]);
+    let t = TempDir::new();
+    let core = stub_core(&s.base(), t.path(), TestClock::at(T0));
+    core.stocktake_new(3, None).unwrap();
+    let d = core
+        .stocktake_attach(json!({"phones":[
+            phone("0000001", "자동"), phone("0000002", "직접"), phone("0000003", "고침"), phone("0000004", "사진"),
+            {"brand":"갤럭시","number":"0000005"}
+        ]}))
+        .unwrap();
+    // 출처를 모르는 번호는 손으로 넣은 것으로 봐요(입고의 `read`와 같은 규칙).
+    assert_eq!(
+        d.units,
+        vec![
+            json!({"brand":"samsung","number":"0000001"}),
+            json!({"brand":"samsung","number":"0000002","manual":true}),
+            json!({"brand":"samsung","number":"0000003","manual":true}),
+            json!({"brand":"samsung","number":"0000004"}),
+            json!({"brand":"samsung","number":"0000005","manual":true}),
+        ]
+    );
+    // 찍힌 번호를 손으로 또 넣어도 찍힌 그대로예요. 손으로 넣었던 번호가 나중에 진짜로 찍히면 표시를 지워요.
+    let d = core.stocktake_attach(json!({"phones":[phone("0000001", "직접"), phone("0000003", "자동")]})).unwrap();
+    assert_eq!(d.units.len(), 5);
+    assert_eq!(d.units[0], json!({"brand":"samsung","number":"0000001"}));
+    assert_eq!(d.units[2], json!({"brand":"samsung","number":"0000003"}));
+    assert_eq!(core.stocktake_get().unwrap().units, d.units);
+    // 한 번 찍기 안에서 같은 번호가 찍히기도 하고 손으로도 들어왔으면 찍힌 것이에요.
+    let d = core.stocktake_attach(json!({"phones":[phone("0000006", "직접"), phone(" 0000006 ", "자동")]})).unwrap();
+    assert_eq!(d.units[5], json!({"brand":"samsung","number":"0000006"}));
+    s.push(Reply::json(200, sample()));
+    core.stocktake_finish().unwrap();
+    assert_eq!(
+        s.seen()[0].json()["units"],
+        json!([
+            {"brand":"samsung","number":"0000001"},
+            {"brand":"samsung","number":"0000002","read":"manual"},
+            {"brand":"samsung","number":"0000003"},
+            {"brand":"samsung","number":"0000004"},
+            {"brand":"samsung","number":"0000005","read":"manual"},
+            {"brand":"samsung","number":"0000006"}
+        ])
+    );
 }
 
 #[test]
@@ -138,6 +192,38 @@ fn finish_body_exact() {
     assert_eq!(v["counts"]["expected"], 190);
     assert!(core.stocktake_get().is_none());
     assert_eq!(core.stocktake_last(), Some(v));
+}
+
+/// APPSTOCK-9: 찍은 뒤에 위치·거래처를 잘못 골랐다는 것을 알면 그 두 칸만 바꿔요.
+/// 조사 번호(공용 폰 열쇠가 묶여 있어요) · 시작한 때('조사 중에 바뀜'의 기준) · 찍은 번호는 그대로예요.
+#[test]
+fn set_place_rewrites_only_place_and_supplier() {
+    let s = Stub::start(vec![]);
+    let t = TempDir::new();
+    let clock = TestClock::at(T0);
+    let core = stub_core(&s.base(), t.path(), clock.clone());
+    // 하던 조사가 없으면 바꿀 것도 없어요.
+    let e = core.stocktake_set_place(5, None).unwrap_err();
+    assert_eq!((e.code.as_str(), e.message.as_str()), ("no_stocktake", "하던 재고조사가 없어요. 다시 시작해 주세요"));
+    assert!(core.stocktake_get().is_none());
+    let d = core.stocktake_new(3, Some(7)).unwrap();
+    clock.add(60_000);
+    let had = core.stocktake_attach(json!({"phones":[phone("0000001", "자동"), phone("0000002", "직접")]})).unwrap();
+    let now = core.stocktake_set_place(5, None).unwrap();
+    assert_eq!((now.place_id, now.supplier_id), (5, None));
+    assert_eq!((now.stocktake_id.as_str(), now.started_at), (d.stocktake_id.as_str(), T0));
+    assert_eq!(now.units, had.units);
+    assert_eq!(core.stocktake_get().unwrap(), now, "폰에 남은 초안도 같아요");
+    // 거래처만 다시 고를 수도 있어요.
+    assert_eq!(core.stocktake_set_place(5, Some(9)).unwrap().supplier_id, Some(9));
+    s.push(Reply::json(200, sample()));
+    core.stocktake_finish().unwrap();
+    let seen = s.seen();
+    assert_eq!(seen.len(), 1, "바꾸는 일은 서버에 가지 않아요");
+    let body = seen[0].json();
+    assert_eq!((body["place_id"].as_i64(), body["supplier_id"].as_i64(), body["started_at"].as_i64()), (Some(5), Some(9), Some(T0)));
+    assert_eq!(body["stocktake_id"], d.stocktake_id.as_str());
+    assert_eq!(body["units"], json!([{"brand":"samsung","number":"0000001"},{"brand":"samsung","number":"0000002","read":"manual"}]));
 }
 
 #[test]
@@ -191,6 +277,32 @@ fn stocktake_line_texts() {
     assert_eq!(groups[3]["lines"], json!(["0000012 · 갤럭시 A17 그레이 128GB · 본점에서 · 찍힘"]));
     assert_eq!(groups[4]["lines"], json!(["TESTSN0002 · 다산 재고"]));
     assert_eq!(groups[4]["numbers"], json!([{"brand":"apple","number":"TESTSN0002"}]));
+    assert!(groups[4]["note"].is_null());
+
+    // APPSTOCK-2: 손으로 넣은 번호가 있으면 셈 줄 끝에 붙어요. 0이거나 칸이 없으면(예전 서버 답) 그대로예요.
+    let mut typed = sample();
+    typed["counts"]["manual"] = json!(2);
+    assert_eq!(stocktake_lines(&typed)["counts"], "기록 190대 중 찍힘 183 · 없는 것 7 · 남는 것 2 · 손으로 넣음 2");
+    typed["counts"]["manual"] = json!(0);
+    assert_eq!(stocktake_lines(&typed)["counts"], "기록 190대 중 찍힘 183 · 없는 것 7 · 남는 것 2");
+
+    // APPSTOCK-3: '조사 중에 바뀜'은 없는 것만이 아니라 확인 대기·고객분출·오는 중·남는 것 줄에도 붙어요(맨 위 ⚠ 수와 줄이 맞게).
+    let mut moved = sample();
+    for k in ["pending", "customer_out", "incoming", "extra"] {
+        moved[k][0]["changed"] = json!(true);
+    }
+    moved["extra"][0]["model"] = model();
+    let v = stocktake_lines(&moved);
+    let groups = v["groups"].as_array().unwrap();
+    assert_eq!(groups[0]["lines"], json!(["0000009 · 갤럭시 A17 그레이 128GB · 재고 · 입고 12/1"]));
+    assert_eq!(groups[1]["lines"], json!(["0000010 · 갤럭시 A17 그레이 128GB · 찍힘 · 조사 중에 바뀜"]));
+    assert_eq!(groups[2]["lines"], json!(["0000011 · 갤럭시 A17 그레이 128GB · 안 찍힘 · 2일째 · 조사 중에 바뀜"]));
+    assert_eq!(groups[2]["note"], "고객분출은 매장에 없어도 돼요");
+    assert_eq!(groups[3]["lines"], json!(["0000012 · 갤럭시 A17 그레이 128GB · 본점에서 · 찍힘 · 조사 중에 바뀜"]));
+    // 남는 것 줄은 서버가 모델을 줬으면 모델도 보여요(어느 박스인지 알게).
+    assert_eq!(groups[4]["lines"], json!(["TESTSN0002 · 갤럭시 A17 그레이 128GB · 다산 재고 · 조사 중에 바뀜"]));
+    assert_eq!(groups[4]["note"], "조사 중에 바뀜이 붙은 폰은 찍은 뒤에 팔리거나 옮겨진 폰이에요. 처리하지 않아도 돼요");
+    assert_eq!(groups[4]["numbers"], json!([{"brand":"apple","number":"TESTSN0002"}]));
 
     // 확인 대기·바뀐 폰이 없으면 null, 빈 묶음은 빼요. 남는 것의 '지금 기록'과 없는 것의 불량·바뀜.
     let mut quiet = sample();
@@ -206,7 +318,8 @@ fn stocktake_line_texts() {
         {"brand":"samsung","number":"0000014","state":"out","group":"out_revivable","place":null,"out_kind":"sale","out_date":"2026-12-03"},
         {"brand":"samsung","number":"0000015","state":"unknown","group":"unknown","place":null},
         {"brand":"samsung","number":"0000016","state":"customer_out","group":"customer_out_elsewhere","place":{"place_id":5,"name":"다산"}},
-        {"brand":"samsung","number":"0000017","state":"pending","group":"elsewhere","place":{"place_id":5,"name":"다산"},"defect":true}
+        {"brand":"samsung","number":"0000017","state":"pending","group":"elsewhere","place":{"place_id":5,"name":"다산"},"defect":true},
+        {"brand":"samsung","number":"0000018","state":"out","group":"out_revivable","place":null,"out_kind":"sale","out_date":"2026-12-04","changed":true}
     ]);
     quiet["supplier"] = json!({"supplier_id":7,"name":"시험거래처"});
     let v = stocktake_lines(&quiet);
@@ -215,7 +328,7 @@ fn stocktake_line_texts() {
     assert!(v["changed"].is_null());
     let groups = v["groups"].as_array().unwrap();
     let titles: Vec<&str> = groups.iter().map(|g| g["title"].as_str().unwrap()).collect();
-    assert_eq!(titles, vec!["없는 것 1", "남는 것 5"]);
+    assert_eq!(titles, vec!["없는 것 1", "남는 것 6"]);
     assert_eq!(groups[0]["lines"], json!(["0000009 · 모델 모름 · 불량 · 입고 12/1 · 조사 중에 바뀜"]));
     assert_eq!(
         groups[1]["lines"],
@@ -224,9 +337,13 @@ fn stocktake_line_texts() {
             "0000014 · 나감 12/3 판매",
             "0000015 · 등록 안 됨",
             "0000016 · 다산 고객분출",
-            "0000017 · 다산 확인 대기 · 불량"
+            "0000017 · 다산 확인 대기 · 불량",
+            "0000018 · 나감 12/4 판매 · 조사 중에 바뀜"
         ])
     );
+    // 찍은 뒤에 팔린 폰(남는 것에 나와요)은 처리하지 않아도 된다고 알려요. 번호 묶음은 그대로예요([남는 것 처리]가 써요).
+    assert_eq!(groups[1]["note"], "조사 중에 바뀜이 붙은 폰은 찍은 뒤에 팔리거나 옮겨진 폰이에요. 처리하지 않아도 돼요");
+    assert_eq!(groups[1]["numbers"].as_array().unwrap().len(), 6);
 }
 
 #[test]
@@ -247,7 +364,15 @@ fn stocktake_against_server() {
     assert_eq!(v["counts"]["extra"], 1);
     assert_eq!(v["missing"][0]["number"], "0000002");
     assert_eq!(v["extra"][0]["number"], "0000009");
+    assert_eq!(v["counts"]["manual"], 0, "{v}");
     assert!(core.stocktake_get().is_none());
+    // APPSTOCK-2: 손으로 넣은 번호는 서버 결과에 따로 세고 번호도 남아요(찍힘으로는 그대로 세요).
+    core.stocktake_new(place_id(&core, "창동"), None).unwrap();
+    core.stocktake_attach(json!({"phones":[phone("0000001", "자동"), phone("0000002", "직접")]})).unwrap();
+    let v = core.stocktake_finish().unwrap();
+    assert_eq!((&v["counts"]["seen"], &v["counts"]["missing"], &v["counts"]["manual"]), (&json!(2), &json!(0), &json!(1)), "{v}");
+    assert_eq!(v["manual"], json!([{"brand":"samsung","number":"0000002"}]));
+    assert_eq!(stocktake_lines(&v)["counts"], "기록 2대 중 찍힘 2 · 없는 것 0 · 남는 것 0 · 손으로 넣음 1");
 }
 
 /// 줄 목록의 번호만.
@@ -311,6 +436,50 @@ fn refind_marks_found_against_last_result() {
     assert!(nums(&v["found"]).is_empty());
     assert_eq!(nums(&v["still"]), vec!["0000009", "0000008"]);
     assert_eq!(s.seen().len(), 2, "조사 [끝내기] 두 번만 서버에 가요");
+}
+
+/// APPSTOCK-2: [없는 것 다시 찾기]에서 손으로 넣은 번호도 '찾음'이 되지만, 알릴 때 `read: "manual"`이 붙어요.
+#[test]
+fn refind_typed_number_is_sent_as_manual() {
+    let s = Stub::start(vec![]);
+    let t = TempDir::new();
+    let core = stub_core(&s.base(), t.path(), TestClock::at(T0));
+    core.stocktake_new(3, None).unwrap();
+    core.stocktake_attach(scan(&["0000001"])).unwrap();
+    let mut r = sample();
+    r["missing"] = json!([missing_unit("0000009"), missing_unit("0000008"), missing_unit("0000007")]);
+    let sid = r["stocktake_id"].clone();
+    s.push(Reply::json(200, r));
+    core.stocktake_finish().unwrap();
+    let v = core
+        .stocktake_refind_attach(json!({"phones":[phone("0000009", "직접"), phone("0000008", "자동"), phone("0000007", "고침")]}))
+        .unwrap();
+    assert_eq!(nums(&v["found"]), vec!["0000009", "0000008", "0000007"]);
+    // 화면에 주는 모양은 그대로예요.
+    assert_eq!(
+        v["found"][0],
+        json!({"brand":"samsung","number":"0000009","line":"0000009 · 갤럭시 A17 그레이 128GB · 재고 · 입고 12/1","sent":false})
+    );
+    // 알리기 전에 그 박스를 진짜로 찍으면 표시를 지워요. 찍힌 번호를 손으로 또 넣어도 찍힌 그대로예요.
+    core.stocktake_refind_attach(json!({"phones":[phone("0000007", "자동"), phone("0000008", "직접")]})).unwrap();
+    let answer = json!({"stocktake_id": sid, "found": [], "already": 0, "not_missing": []});
+    s.push(Reply::json(200, answer.clone()));
+    core.stocktake_found_send().unwrap();
+    let seen = s.seen();
+    assert_eq!((seen[1].method.as_str(), seen[1].path.as_str()), ("POST", "/api/v1/stocktakes/found"));
+    assert_eq!(
+        seen[1].json()["numbers"],
+        json!([
+            {"brand":"samsung","number":"0000009","read":"manual"},
+            {"brand":"samsung","number":"0000008"},
+            {"brand":"samsung","number":"0000007"}
+        ])
+    );
+    // 이미 알린 번호는 나중에 찍어도 그대로예요(서버에는 처음 알린 것이 남아요).
+    core.stocktake_refind_attach(json!({"phones":[phone("0000009", "자동")]})).unwrap();
+    s.push(Reply::json(200, answer));
+    core.stocktake_found_send().unwrap();
+    assert_eq!(s.seen()[2].json()["numbers"][0], json!({"brand":"samsung","number":"0000009","read":"manual"}));
 }
 
 /// 김시험이 창동에 3대를 입고·확인하고, 1대만 찍어 조사를 끝내요(없는 것 0000002·0000003).

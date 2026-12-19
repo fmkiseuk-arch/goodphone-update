@@ -354,16 +354,21 @@ impl Shown {
 
 pub const OFFLINE_MESSAGE: &str = "서버에 닿지 않아요. 인터넷을 확인해 주세요";
 pub const NOT_JSON_MESSAGE: &str = "서버의 답을 알아볼 수 없어요. 와이파이 로그인 화면이 떠 있는지 봐 주세요";
+/// 서버 PC가 꺼졌거나 다시 켜지는 중이라 터널이 오류 쪽(5xx, JSON 아님)을 줄 때의 글.
+pub const SERVER_DOWN_MESSAGE: &str =
+    "서버가 답하지 않아요. 서버 PC가 꺼져 있거나 다시 켜지는 중일 수 있어요. 조금 뒤 다시 하고, 계속되면 관리자에게 알려 주세요";
 
 /// 서버의 `error.code`·`message`·`retry_after_s`는 그대로, 연결 실패는 `offline`, 알아볼 수 없는 답은 `not_json`.
+/// 알아볼 수 없는 답이 5xx면 서버 PC가 꺼진 것(터널의 오류 쪽)이라 그 글을, 아니면(와이파이 로그인 쪽) 와이파이 글을 줘요. 코드는 같아요.
 pub fn shown(a: &Answer) -> Shown {
-    if a.status.is_none() {
+    let Some(status) = a.status else {
         return Shown::new("offline", OFFLINE_MESSAGE);
-    }
+    };
     match (a.code(), a.message()) {
         (Some(code), Some(message)) => {
             Shown { code: code.into(), message: message.into(), retry_after_s: a.retry_after_s() }
         }
+        _ if (500..=599).contains(&status) => Shown::new("not_json", SERVER_DOWN_MESSAGE),
         _ => Shown::new("not_json", NOT_JSON_MESSAGE),
     }
 }

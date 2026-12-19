@@ -304,6 +304,7 @@ POST /api/v1/stocktakes
 - 기록 `expected` = 그 위치의 재고(정상·불량) 수. `missing` = 그중 안 찍힌 것. `extra` = 찍혔는데 그 위치의 재고·확인대기가 아닌 것(줄은 `look`의 줄과 같은 칸). `pending_seen`·`pending_missing` = 그 위치 확인대기의 찍힘·안 찍힘. `customer_out` = 그 위치 고객분출(찍혔든 안 찍혔든). `incoming` = 그 위치로 오는 이동중.
 - `changed`: 그 폰의 `state_at`이 `started_at`보다 늦으면 참이에요(조사 중에 바뀜).
 - 같은 번호가 두 번이면 한 번으로 세요(400이 아니에요. 여러 번 이어 찍기 때문이에요).
+- `units[i].read`(없어도 돼요): `manual`·`corrected`면 박스를 찍지 않고 손으로 넣거나 고친 번호예요. 찍힘으로 세는 것은 같고, `counts.manual`(그 수)과 결과의 `manual:[{brand, number}]`에 남아요. 같은 번호가 `read` 없는 줄로도 왔으면 찍힌 것으로 봐요. 다른 값은 그냥 지나가요. `read`를 안 보내는 예전 앱은 `counts.manual`이 0이에요(예전에 저장한 결과에는 이 두 칸이 없어요).
 - 결과는 저장하고 기록 `stocktake_done`(폰 없음)을 남겨요. 재고를 바꾸지 않아요.
 - 쓰기예요(쓰기 멈춤 중엔 503).
 
@@ -318,7 +319,8 @@ POST /api/v1/stocktakes/found
 - `found` = 이번에 새로 찾은 것, `already` = 전에 이미 알린 수, `not_missing` = 그 조사의 없는 것이 아닌 번호(아무것도 안 해요).
 - 없는 조사면 404 `not_found`. 열쇠는 2-7과 같아요(사람 없는 열쇠 403 `need_person`, 다른 조사 번호의 일 열쇠 403 `forbidden`).
 - 조사 줄(2-7의 결과)은 고치지 않아요. 새로 찾은 것이 있을 때만 기록 `stocktake_found`(폰 없음, `data = {stocktake_id, numbers}`)를 하나 남겨요. 같은 본문을 다시 보내도 결과가 같아요(서명 영수증은 없어요).
-- PC 조사 보기(`GET /pc/api/stocktakes/{id}`)의 `missing` 줄에 `found: {at, by}`(처음 찾은 때·사람 표시 이름)가 붙어요. 안 찾은 줄에는 칸이 없어요.
+- PC 조사 보기(`GET /pc/api/stocktakes/{id}`)의 `missing` 줄에 `found: {at, by, manual}`(처음 찾은 때·사람 표시 이름·손으로 넣은 번호인지)가 붙어요. 안 찾은 줄에는 칸이 없어요.
+- `numbers[i].read`(없어도 돼요)가 `manual`·`corrected`면 기록 `stocktake_found`의 그 번호에 `read: "manual"`을 남기고, PC 조사 보기의 `found.manual`이 참이에요(처음 알린 것이 남아요). 앱에 주는 답의 `found`는 그대로 `{brand, number}`예요.
 - 쓰기예요(쓰기 멈춤 중엔 503).
 
 ## 3. PC `/pc/api`에 더하는 것

@@ -39,6 +39,69 @@ test('index.html에 인라인 스크립트·스타일·이벤트 속성이 없�
   assert.ok(html.includes('<script type="module" src="inv/main.js"></script>'), '새 화면 모듈');
 });
 
+/** index.html에서 `<main id="…">` 한 화면의 글. */
+function mainBlock(html, id) {
+  const at = html.indexOf(`<main id="${id}"`);
+  assert.ok(at >= 0, `index.html에 ${id} 화면이 없어요`);
+  return html.slice(at, html.indexOf('</main>', at));
+}
+
+test('intake_can_go_back: 입고 2/3에서 1/3으로 돌아가고, 폰 하나를 빼고, 입고를 버릴 수 있어요', () => {
+  const html = readFileSync(join(UI, 'index.html'), 'utf8');
+  const two = mainBlock(html, 'inv-intake2');
+  assert.ok(two.includes('<button id="btn-back-1" class="link">← 1/3으로</button>'), '2/3에 [← 1/3으로]');
+  assert.ok(two.includes('<button id="btn-intake-drop2" class="link">이 입고 버리기</button>'), '2/3에 [이 입고 버리기]');
+  const one = mainBlock(html, 'inv-intake1');
+  assert.match(one, /<button id="btn-to-2"[^>]*\shidden>2\/3으로<\/button>/, '1/3에 숨겨 둔 [2/3으로]');
+  const js = readFileSync(join(INV, 'intake.js'), 'utf8');
+  for (const id of ['btn-back-1', 'btn-intake-drop2', 'btn-to-2']) assert.ok(js.includes(`$('${id}')`), `intake.js가 ${id}를 잇지 않아요`);
+  assert.ok(js.includes("'이 폰 빼기'"), '카드의 [이 폰 빼기]');
+  // 카드 목록에는 0단계 카드 단추(app.js cardClick)도 걸려 있어요. 같은 class를 쓰면 그 일이 같이 일어나요.
+  const cls = /class: '([^']*)'[^\n]*'이 폰 빼기'/.exec(js);
+  assert.ok(cls, '[이 폰 빼기]의 class');
+  for (const taken of ['drop', 'fix', 'save', 'cancel', 'only', 'reject', 'chip']) {
+    assert.ok(!cls[1].split(' ').includes(taken), `[이 폰 빼기]의 class에 0단계 카드 단추 이름 ${taken}`);
+  }
+  // 몇 대 왔나요: 화면 1/3과 [등록](Rust)이 같은 범위·같은 글이에요.
+  const range = '몇 대 왔는지는 1~9999로 넣어 주세요';
+  assert.ok(js.includes(range), 'intake.js의 1~9999 글');
+  assert.ok(readFileSync(join(APP, 'client/src/register.rs'), 'utf8').includes(range), 'register.rs의 1~9999 글');
+});
+
+test('intake_guide_names_ways_out: 안내서 입고 2/3 절이 한 대 빼기 · 1/3으로 돌아가기 · 입고 버리기를 화면 글 그대로 알려 줘요(APPSTOCK-1)', () => {
+  const guide = readFileSync(join(APP, '..', 'docs/1단계-앱-안내.md'), 'utf8');
+  const from = guide.indexOf('\n**입고 2/3');
+  const to = guide.indexOf('\n**입고 3/3');
+  assert.ok(from >= 0 && to > from, '안내의 입고 2/3 절');
+  const two = guide.slice(from, to);
+  const html = readFileSync(join(UI, 'index.html'), 'utf8');
+  const one = mainBlock(html, 'inv-intake1');
+  const screen2 = mainBlock(html, 'inv-intake2');
+  const js = readFileSync(join(INV, 'intake.js'), 'utf8');
+  // 안내의 **[단추]**는 화면의 그 자리에 같은 글로 있어요.
+  const buttons = [
+    ['이 폰 빼기', js.includes("'이 폰 빼기')")],
+    ['← 1/3으로', screen2.includes('>← 1/3으로</button>')],
+    ['2/3으로', one.includes('>2/3으로</button>')],
+    ['이 입고 버리기', one.includes('>이 입고 버리기</button>') && screen2.includes('>이 입고 버리기</button>')],
+  ];
+  for (const [label, onScreen] of buttons) {
+    assert.ok(onScreen, `화면에 [${label}]가 없어요`);
+    assert.ok(two.includes(`**[${label}]**`), `안내 입고 2/3 절에 [${label}]가 없어요`);
+  }
+  const line = (label) => two.split('\n').find((l) => l.includes(`**[${label}]**`)) || '';
+  // 묻는 횟수도 화면과 같아요: 한 대 빼기는 한 번, 입고 버리기는 두 번(찍은 폰 목록도 지워져요).
+  assert.ok(js.includes('confirmOnce(`${number} · 이 폰을 입고에서 뺄까요?`)'), '화면: [이 폰 빼기]는 한 번 물어요');
+  assert.ok(line('이 폰 빼기').includes('한 번 물어요'), `안내: [이 폰 빼기]는 한 번 물어요: ${line('이 폰 빼기').trim()}`);
+  assert.ok(js.includes("confirmTwice('만들던 입고를 버려요. 찍은 폰 목록도 지워져요')"), '화면: [이 입고 버리기]는 두 번 물어요');
+  assert.ok(line('이 입고 버리기').includes('두 번 물어요') && line('이 입고 버리기').includes('찍은 폰 목록도 지워져요'),
+    `안내: [이 입고 버리기]는 두 번 묻고 찍은 폰 목록도 지워요: ${line('이 입고 버리기').trim()}`);
+  // 1/3으로 돌아가도 찍은 폰은 남아요. [2/3으로]는 찍은 폰이 있을 때만 보이고, 다시 찍지 않고 넘어가요.
+  assert.ok(js.includes("$('btn-to-2').hidden = !d.phones.length;"), '화면: [2/3으로]는 찍은 폰이 있을 때만');
+  assert.ok(line('← 1/3으로').includes('**[2/3으로]**') && line('← 1/3으로').includes('찍은 폰은 그대로'),
+    `안내: 1/3으로 돌아가 고친 뒤 [2/3으로], 찍은 폰은 그대로: ${line('← 1/3으로').trim()}`);
+});
+
 test('시험 파일은 ui/에 없어요(APK에 안 들어가게)', () => {
   for (const p of walk(UI)) {
     const rel = relative(UI, p);
@@ -56,6 +119,16 @@ test('docs_match_stage1: 안내서가 1단계(서버로 보냄)와 맞아요', (
     assert.ok(!stage0.includes(old), `0단계-시험-안내.md에 ${old}`);
   }
   assert.ok(read('docs/1단계-앱-안내.md').includes('보내기 대기가 남아 있으면 앱을 지우지 마세요'), '1단계-앱-안내.md의 지우지 말기');
+  // DOCS-8: 0단계 시험은 이제 재고 앱 안의 [그냥 찍기(0단계 시험)]예요. 예전 시험 앱(0.0.15 · 0.0.13)을 깔라고 읽히지 않게
+  // 맨 위에서 지금 깔 앱(타우리 설정의 판 번호)을 말하고, 직원이 모르는 'Claude 채팅'으로 보내라고 하지 않아요.
+  const now = JSON.parse(read('app/src-tauri/tauri.conf.json')).version;
+  const top = stage0.split('\n').slice(0, 15).join('\n');
+  assert.ok(top.includes(`재고 앱 ${now}`), `0단계-시험-안내.md 맨 위(15줄 안)에 '재고 앱 ${now}'`);
+  assert.ok(top.includes('**[그냥 찍기(0단계 시험)]**가 이 화면이에요'), '0단계-시험-안내.md 맨 위의 [그냥 찍기(0단계 시험)]');
+  assert.ok(top.includes('(1단계-앱-안내.md)'), '0단계-시험-안내.md 맨 위에서 재고 앱 안내로 가는 길');
+  assert.ok(stage0.includes(`\n## 1. 설치 (예전 기록 · 지금은 재고 앱 ${now}`), '0단계-시험-안내.md 1절 제목');
+  assert.ok(!stage0.includes('Claude'), "0단계-시험-안내.md에 'Claude'");
+  assert.ok(stage0.includes('보내기 대기가 남아 있으면 앱을 지우지 마세요'), '0단계-시험-안내.md의 지우지 말기');
 });
 
 test('app_guide_matches_screens: 안내의 PC 메뉴 이름과 자급제 규칙이 화면·코드와 같아요', () => {
@@ -253,6 +326,7 @@ test('stage2_guide_promises: 화면이 하는 것만 말해요', () => {
     ['보내기·고객분출은 개통실 확인 뒤에 할 수 있어요', 'app/client/src/act.rs'],
     ['앱을 업데이트해 주세요', 'app/ui/index.html'],
     ['고객분출은 매장에 없어도 돼요', 'app/client/src/stocktake.rs'],
+    ['조사 중에 바뀜이 붙은 폰은 찍은 뒤에 팔리거나 옮겨진 폰이에요. 처리하지 않아도 돼요', 'app/client/src/stocktake.rs'],
     ['앞의 일이 끝나면 보내요', 'app/ui/inv/outbox.js'],
     ['늦게 도착해서 다시 보내는 중이에요', 'app/ui/inv/outbox.js'],
     ['개통실에도 이 기록이 남아 있어요', 'app/ui/inv/outbox.js'],
@@ -272,6 +346,52 @@ test('stage2_guide_promises: 화면이 하는 것만 말해요', () => {
   assert.ok(read('server/src/action/checks.rs').includes('최근 14일, 매장을 바꾸거나'), '서버의 14일');
   // 재고조사는 보내기 대기에 넣지 않아요.
   assert.ok(guide.includes('**[끝내기]**를 다시'), '재고조사 다시 끝내기');
+});
+
+test('wrong_sale_says_what_to_do: 잘못 누른 판매는 관리자가 PC [나감 취소]로 되돌린다고 화면과 안내가 말해요(APPSTOCK-5)', () => {
+  const { INVENTORY, guide } = stage2Texts();
+  const read = (rel) => readFileSync(join(INVENTORY, rel), 'utf8');
+  // 안내: '이미 나간 폰' 줄에 있어요.
+  const row = guide.split('\n').find((l) => l.startsWith('| 이미 나간 폰 |'));
+  assert.ok(row, "안내의 '이미 나간 폰' 줄");
+  assert.ok(row.includes('잘못 누른 판매는 관리자가 PC [나감 취소]로 되돌려요'), row);
+  // 화면: 판매를 처리한 줄에 다음 할 일 한 줄. 그 단추는 PC에 정말 있고 관리자만 봐요.
+  assert.ok(read('app/ui/inv/act.js').includes("'잘못 눌렀으면 관리자에게 PC [번호 찾기]의 [나감 취소]를 부탁해 주세요'"), 'act.js의 다음 할 일 글');
+  const logic = read('server/pc/logic.js');
+  assert.ok(logic.includes("label: '번호 찾기'"), 'PC [번호 찾기] 탭');
+  assert.ok(logic.includes("role === 'admin') out.push({ id: 'cancel_out', label: '나감 취소' })"), 'PC [나감 취소]는 관리자만');
+});
+
+test('stocktake_one_phone_per_store: 재고조사는 한 매장을 한 폰으로 끝까지 찍는다고 화면과 안내가 말해요(APPSTOCK-4)', () => {
+  const { guide } = stage2Texts();
+  const words = '한 매장은 한 폰으로 끝까지 찍어요. 두 폰으로 나눠 찍으면 서로 없는 것으로 나와요.';
+  // 화면: 위치 칸 바로 아래에 늘 보여요.
+  const screen = mainBlock(readFileSync(join(UI, 'index.html'), 'utf8'), 'inv-stocktake');
+  const at = screen.indexOf(`<p class="small muted">${words}</p>`);
+  assert.ok(at >= 0, '재고조사 화면의 한 폰 안내');
+  assert.ok(at > screen.indexOf('id="stocktake-place"') && at < screen.indexOf('id="stocktake-supplier"'), '위치 칸 바로 아래');
+  // 안내: 4절에 같은 글과, 이미 나눠 찍었을 때 하는 일.
+  const from = guide.indexOf('## 4. 앱: 재고조사');
+  assert.ok(from >= 0, '안내의 재고조사 절');
+  const four = guide.slice(from, guide.indexOf('\n## ', from + 1));
+  assert.ok(four.includes(words), '안내 4절의 한 폰 안내');
+  assert.ok(four.includes('[없는 것 다시 찾기]로 나머지 박스'), '안내 4절의 이미 나눠 찍었을 때');
+});
+
+test('stocktake_place_can_be_fixed: 재고조사 위치는 찍은 뒤에도 다시 고르고, [끝내기] 물음이 매장을 말해요(APPSTOCK-9)', () => {
+  const { guide } = stage2Texts();
+  const js = readFileSync(join(UI, 'inv/stocktake.js'), 'utf8');
+  // 화면: 조사 중에 고르기를 잠그지 않고, 다시 고르면 초안의 위치·거래처만 바꿔요. 물음은 매장 이름으로 시작해요.
+  assert.ok(!js.includes('.disabled = has'), '조사 중에 위치·거래처를 잠가요');
+  assert.ok(js.includes("call('inv_stocktake_set_place', { placeId: place, supplierId: sv ? Number(sv) : null })"), '다시 고른 위치를 초안에 적어요');
+  assert.ok(js.includes('`${where}찍은 ${n}대로 재고조사를 끝낼까요?`'), '[끝내기] 물음의 매장 이름');
+  assert.ok(js.includes("h('option', { value: '' }, '위치를 골라 주세요')"), '근무 매장을 모를 때의 빈 칸');
+  // 안내 4절: 같은 말.
+  const from = guide.indexOf('## 4. 앱: 재고조사');
+  const four = guide.slice(from, guide.indexOf('\n## ', from + 1));
+  assert.ok(four.includes('"A 매장 · 찍은 n대로 재고조사를 끝낼까요?"'), '안내 4절의 [끝내기] 물음');
+  assert.ok(!four.includes('→ "찍은 n대로 재고조사를 끝낼까요?"'), '안내 4절에 예전 물음이 남았어요');
+  assert.ok(four.includes("'위치를 골라 주세요'") && four.includes('다시 고르면 돼요(찍은 번호는 그대로예요)'), '안내 4절의 위치 다시 고르기');
 });
 
 test('stage2_guide_review: 최종 검토(2D) — 업데이트 때·우리 매장 뜻·제자리로·확인 막힘·그래도 로그아웃', () => {
@@ -441,6 +561,120 @@ test('slip_minor_ask_wiring: 앱 [접수]의 미성년 물음 · 문제 칸 테�
   assert.match(css, /\.slip \.slip-f \[aria-invalid="true"\] \{ border-color: var\(--error\); outline: 2px solid var\(--error\); \}/, '문제 칸 테두리');
 });
 
+/** 글의 `open` 자리(여는 괄호)에서 짝이 맞는 닫는 괄호 자리. 따옴표·백틱 글 안의 괄호는 세지 않아요. `rust`면 `'`는 수명 표시(`'_`)예요. */
+function closeOf(text, open, rust) {
+  const pair = { '(': ')', '{': '}', '[': ']' };
+  const stack = [];
+  let quote = null;
+  for (let i = open; i < text.length; i += 1) {
+    const c = text[i];
+    if (quote) {
+      if (c === '\\') i += 1;
+      else if (c === quote) quote = null;
+    } else if (c === "'" && rust) {
+      // Rust 수명은 따옴표 글이 아니에요.
+    } else if (c === "'" || c === '"' || c === '`') quote = c;
+    else if (pair[c]) stack.push(pair[c]);
+    else if (c === ')' || c === '}' || c === ']') {
+      assert.equal(c, stack.pop(), `괄호 짝이 안 맞아요: ${text.slice(open, i + 1).slice(0, 80)}`);
+      if (!stack.length) return i;
+    }
+  }
+  throw new Error(`닫는 괄호가 없어요: ${text.slice(open, open + 80)}`);
+}
+
+/** 글을 맨 바깥 쉼표로 나눠요(괄호·꺾쇠·따옴표 안의 쉼표는 그대로). `angles`가 참이면 `<…>`도 괄호로 봐요(Rust 타입). */
+function splitTop(text, angles) {
+  const out = [];
+  let depth = 0;
+  let quote = null;
+  let from = 0;
+  for (let i = 0; i < text.length; i += 1) {
+    const c = text[i];
+    if (quote) {
+      if (c === '\\') i += 1;
+      else if (c === quote) quote = null;
+    } else if (c === "'" && angles) {
+      // Rust 수명(`'_`)은 따옴표 글이 아니에요.
+    } else if (c === "'" || c === '"' || c === '`') quote = c;
+    else if ('({['.includes(c) || (angles && c === '<')) depth += 1;
+    else if (')}]'.includes(c) || (angles && c === '>')) depth -= 1;
+    else if (c === ',' && depth === 0) {
+      out.push(text.slice(from, i));
+      from = i + 1;
+    }
+  }
+  out.push(text.slice(from));
+  return out.map((x) => x.trim()).filter(Boolean);
+}
+
+// TESTS-10: 화면이 넘기는 값의 이름은 src-tauri 명령의 인자 이름(snake_case → camelCase)과 같아야 해요.
+// src-tauri는 CI에서 빌드하지 않고 E2E는 가짜 타우리와 이야기해서, 한쪽 이름만 바뀌면 진짜 폰에서만 단추가 실패해요.
+test('ui_call_args_match_inv_rs: 화면이 넘기는 값의 이름이 inv.rs 명령의 인자 이름과 같아요', () => {
+  const inv = readFileSync(join(APP, 'src-tauri/src/inv.rs'), 'utf8');
+  assert.ok(!inv.includes('rename_all'), 'inv.rs가 인자 이름 규칙을 바꿨어요(이 시험은 기본 camelCase를 봐요)');
+  // 명령마다 인자 `{이름(camelCase): 없어도 되는지}`. 서버 손잡이(core·app)는 화면이 넘기지 않아요.
+  const commands = new Map();
+  for (const m of inv.matchAll(/pub async fn (inv_[a-z_]+)\(/g)) {
+    const open = m.index + m[0].length - 1;
+    const close = closeOf(inv, open, true);
+    assert.ok(/^\s*->/.test(inv.slice(close + 1)), `${m[1]}: 인자 괄호를 잘못 읽었어요`);
+    const params = new Map();
+    for (const p of splitTop(inv.slice(open + 1, close), true)) {
+      const colon = p.indexOf(':');
+      assert.ok(colon > 0, `${m[1]}: 인자 '${p}'`);
+      const name = p.slice(0, colon).trim();
+      const type = p.slice(colon + 1).trim();
+      if (type.startsWith('Core<') || type === 'AppHandle') continue;
+      assert.ok(/^[a-z][a-z0-9_]*$/.test(name), `${m[1]}: 인자 이름 '${name}'`);
+      params.set(name.replace(/_([a-z0-9])/g, (_, c) => c.toUpperCase()), type.startsWith('Option<'));
+    }
+    commands.set(m[1], params);
+  }
+  assert.ok(commands.size >= 55, `읽은 명령이 너무 적어요: ${commands.size}`);
+  assert.equal(commands.size, inv.split('#[tauri::command]').length - 1, 'inv.rs의 명령 수와 읽은 수가 달라요');
+
+  let sites = 0;
+  const wrong = [];
+  const files = [...readdirSync(INV).filter((x) => x.endsWith('.js')).map((f) => join(INV, f)), join(UI, 'app.js')];
+  for (const file of files) {
+    const text = readFileSync(file, 'utf8');
+    const where = relative(APP, file);
+    for (const m of text.matchAll(/\b(?:call|invoke)\(\s*'(inv_[a-z_]+)'\s*/g)) {
+      sites += 1;
+      const params = commands.get(m[1]);
+      if (!params) {
+        wrong.push(`${where}: ${m[1]}은 inv.rs에 없어요`);
+        continue;
+      }
+      let at = m.index + m[0].length;
+      let keys = [];
+      if (text[at] === ',') {
+        at += 1;
+        while (/\s/.test(text[at])) at += 1;
+        // 값은 그 자리에서 쓴 `{ … }`여야 이름을 읽을 수 있어요.
+        if (text[at] !== '{') {
+          wrong.push(`${where}: ${m[1]}에 넘기는 값이 { … } 꼴이 아니에요`);
+          continue;
+        }
+        keys = splitTop(text.slice(at + 1, closeOf(text, at)), false).map((part) => {
+          const k = /^(?:([A-Za-z_$][\w$]*)|'([^']+)'|"([^"]+)")\s*(?::|$)/.exec(part);
+          if (!k) wrong.push(`${where}: ${m[1]}의 '${part.slice(0, 40)}'에서 이름을 읽지 못했어요`);
+          return k ? k[1] || k[2] || k[3] : null;
+        }).filter(Boolean);
+      } else if (text[at] !== ')') {
+        wrong.push(`${where}: ${m[1]} 부름을 읽지 못했어요`);
+        continue;
+      }
+      for (const k of keys) if (!params.has(k)) wrong.push(`${where}: ${m[1]}에 없는 이름 '${k}'(있는 이름: ${[...params.keys()].join(', ') || '없음'})`);
+      for (const [name, optional] of params) if (!optional && !keys.includes(name)) wrong.push(`${where}: ${m[1]}에 '${name}'을 넘기지 않아요`);
+    }
+  }
+  // 읽은 부름이 너무 적으면 찾는 식이 깨진 거예요(아무것도 안 보고 통과하지 않게).
+  assert.ok(sites >= 80, `읽은 부름이 너무 적어요: ${sites}`);
+  assert.deepEqual(wrong, []);
+});
+
 // ── 판매 ① 안내서(켜는 날 · 직원 로그인 · 폰 [상담]) ──
 
 function sales1Texts() {
@@ -533,6 +767,31 @@ test('ui_guides_outbox_zero_shown: 할 일 띠는 0건도 보여요 — 안내�
   }
 });
 
+test('update_needed_key_is_shared: 앱 업데이트 알림은 Rust status()와 화면이 같은 이름(update_needed)으로 주고받아요(TESTS-6)', () => {
+  const { INVENTORY } = stage2Texts();
+  const read = (rel) => readFileSync(join(INVENTORY, rel), 'utf8');
+  // 한쪽만 이름이 바뀌면 옛 판 앱에 '앱을 업데이트해 주세요'가 안 보이고 보내기 대기에 까닭 없이 쌓여요.
+  assert.ok(read('app/client/src/extra.rs').includes('"update_needed":'), 'Rust status()의 update_needed');
+  assert.ok(read('app/ui/inv/home.js').includes("$('home-update').hidden = !status.update_needed;"), '첫 화면이 읽는 이름');
+  assert.ok(read('app/ui/inv/outbox.js').includes('status.update_needed) lines.push('), '보내기 대기가 읽는 이름');
+  assert.ok(read('app/ui-test/fake-tauri.js').includes('update_needed: false'), '가짜 status()도 같은 이름');
+});
+
+test('outbox_texts_name_no_kind: 보내기 대기의 빈 목록·읽지 못한 것 글은 입고만 말하지 않아요(APPSTOCK-8)', () => {
+  const { INVENTORY } = stage2Texts();
+  const read = (rel) => readFileSync(join(INVENTORY, rel), 'utf8');
+  // 보내기 대기에는 입고 말고 판매·이동 줄도 있어요. 모든 줄에 나오는 글은 '입고'라고 하지 않아요.
+  const outbox = read('app/ui/inv/outbox.js');
+  assert.ok(outbox.includes("'보낼 것이 없어요.'"), '빈 목록 글');
+  assert.ok(outbox.includes('`읽지 못한 것 ${unreadable}건`'), '읽지 못한 것 글');
+  assert.ok(!outbox.includes('보낼 입고가 없어요') && !outbox.includes('읽지 못한 입고'), '예전 글이 남았어요');
+  const rust = read('app/client/src/outbox.rs');
+  assert.ok(rust.includes('"그 일이 없어요(이미 처리됐어요)"') && rust.includes('"지금은 그 단추를 쓸 수 없어요"'), '단추 거절 글');
+  assert.ok(!rust.includes('그 입고가 없어요') && !rust.includes('이 입고에는 그 단추가 없어요'), '예전 단추 거절 글이 남았어요');
+  const guide = read('docs/1단계-앱-안내.md');
+  assert.ok(guide.includes('"읽지 못한 것 n건"') && !guide.includes('읽지 못한 입고'), '안내서의 읽지 못한 것 글');
+});
+
 // ── 판매 ② 접수 안내(계획 D Task 5) ──
 function sales2Texts() {
   const { INVENTORY, screens } = stage2Texts();
@@ -585,6 +844,23 @@ test('sales2_guide_facts: 판매 ② 안내의 글은 화면·서버 글과 같�
   }
   assert.ok(guide.includes("'★굳폰' 시트의 '굳폰' 탭"), '들어가는 자리');
   for (const bad of ['[고치기]', '[취소]', '[접수 취소]', '[수정]']) assert.ok(!guide.includes(bad), `없는 단추: ${bad}`);
+});
+
+test('sales2_lost_answer_text: 접수의 답을 못 받으면 들어갔을 수도 있다고 화면과 안내가 같은 말로 알려요(APPSALES-2)', () => {
+  const { INVENTORY, guide } = sales2Texts();
+  const slip = readFileSync(join(INVENTORY, 'app/ui/inv/slip.js'), 'utf8');
+  const lost = '서버의 답을 받지 못했어요. 접수가 들어갔을 수도 있어요. 인터넷을 확인하고 [다시 보내기]를 눌러 주세요(같은 접수라 두 번 들어가지 않아요)';
+  // [접수 확정] 뒤 답을 못 받은 때(연결 끊김·기한)의 글. 접수 전에 막힌 때의 글(OFFLINE)은 그대로예요.
+  assert.ok(slip.includes(`const OFFLINE_SEND = '${lost}';`), '화면의 답 못 받음 글');
+  assert.ok(slip.includes("const OFFLINE = '서버에 연결된 뒤 접수할 수 있어요';"), '접수 전에 막힌 때의 글은 그대로');
+  assert.ok(!slip.includes('연결되면 [다시 보내기]를 눌러 주세요'), '예전 글이 남았어요');
+  // 안내: 2절 7번과 5절 표가 같은 글을 그대로 말하고, [새 상담]으로 다시 넣지 말라고 해요.
+  assert.equal(guide.split(`'${lost}'`).length - 1, 2, '안내의 답 못 받음 글(2절 · 5절)');
+  assert.ok(guide.includes('[새 상담]으로 처음부터 다시 넣지 마세요'), '안내의 다시 넣지 말라는 글');
+  // 기한: 서버가 가장 오래 걸릴 때(입구 8초 + 장부 6초)보다 넉넉해요.
+  const rust = readFileSync(join(INVENTORY, 'app/client/src/slip.rs'), 'utf8');
+  const secs = Number((rust.match(/pub const SLIP_POST_WITHIN: Duration = Duration::from_secs\((\d+)\);/) || [])[1]);
+  assert.ok(secs >= 20 && secs < 30, `접수 보내기 기한 ${secs}초`);
 });
 
 test('sales2_guide_safe: 판매 ② 안내서에 진짜 주소·긴 숫자·개발 낱말이 없고 다른 안내에서 가요', () => {

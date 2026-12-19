@@ -5,7 +5,7 @@ import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
-  REASONS, byModel, eventLine, expectLeft, expectProgress, fixFirst, homeDoing, homeTodo, intakeBar, missingSorted, modelSummary, moreLabel, navStep,
+  REASONS, byModel, confirmDetail, eventLine, expectLeft, expectProgress, fixFirst, homeDoing, homeTodo, intakeBar, missingSorted, modelSummary, moreLabel, navStep,
   openCount, roundText, sellConfirmText, sendConfirmText, stateLine,
 } from '../ui/inv/app-extra.js';
 import { eventText } from '../../server/pc/logic.js';
@@ -28,6 +28,23 @@ test('판매·보내기 확인 글: 모델 요약 + 받기가 아니라 판매 /
   assert.equal(sendConfirmText([u('아이폰 16')], '다산'), '아이폰 16 1 → 다산');
 });
 
+test('confirmDetail: 확인 글 둘째 줄 — 보내기·오는 중 판매는 그대로, 나머지 단추는 모델 요약, 모델이 하나도 없으면 없음(APPSTOCK-6)', () => {
+  const one = [u('갤럭시 A17 블랙')];
+  assert.equal(confirmDetail('sell', 'stock_here', one, null), '갤럭시 A17 블랙 1');
+  // 모델 글이 하나도 없으면(못 닿았을 때 줄) 둘째 줄이 없어요.
+  assert.equal(confirmDetail('sell', 'offline', [u(null), { brand: 'apple', number: 'TESTSN0001' }], null), null);
+  assert.equal(confirmDetail('sell', 'stock_here', [u('  ')], null), null);
+  assert.equal(confirmDetail('sell', 'stock_here', [], null), null);
+  assert.equal(confirmDetail('sell', 'stock_here', null, null), null);
+  // 하나라도 있으면 모델 요약(모르는 것은 '모델 모름'으로 세요).
+  assert.equal(confirmDetail('take_over', 'elsewhere', [u('아이폰 16'), u(null), u('아이폰 16')], null), '아이폰 16 2 · 모델 모름 1');
+  assert.equal(confirmDetail('customer_out', 'stock_here', one, null), '갤럭시 A17 블랙 1');
+  // 있던 두 경우는 글이 그대로예요.
+  assert.equal(confirmDetail('send', 'stock_here', one, '다산'), sendConfirmText(one, '다산'));
+  assert.equal(confirmDetail('sell', 'incoming_here', one, null), sellConfirmText(one));
+  assert.equal(confirmDetail('receive', 'incoming_here', one, null), '갤럭시 A17 블랙 1');
+});
+
 test('openCount: 3대까지는 펼쳐 둬요', () => {
   assert.equal(openCount(1), true);
   assert.equal(openCount(3), true);
@@ -37,7 +54,8 @@ test('openCount: 3대까지는 펼쳐 둬요', () => {
 
 test('REASONS: 사유가 필요한 일 넷, 글은 1~40자이고 확인이 아니에요', () => {
   assert.deepEqual(Object.keys(REASONS).sort(), ['cancel_send', 'receive_other', 'revive', 'take_over']);
-  assert.deepEqual(REASONS.revive, ['개통 철회', '손님이 돌려줬어요']);
+  // 잘못 누른 판매를 되살릴 때 거짓 사유를 고르지 않게, 솔직한 사유도 한 번에 눌러요(APPSTOCK-5). 첫 단추는 그대로 '개통 철회'.
+  assert.deepEqual(REASONS.revive, ['개통 철회', '손님이 돌려줬어요', '잘못 판매로 눌렀어요']);
   for (const list of Object.values(REASONS)) {
     assert.ok(list.length >= 2);
     for (const t of list) {

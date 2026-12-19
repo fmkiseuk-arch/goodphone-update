@@ -46,7 +46,7 @@ export function navStep(stateScreen, id) {
 export const REASONS = {
   receive_other: ['다른 매장 박스였어요', '받을 매장이 바뀌었어요'],
   take_over: ['다른 매장 재고를 가져왔어요', '매장끼리 옮겼어요'],
-  revive: ['개통 철회', '손님이 돌려줬어요'],
+  revive: ['개통 철회', '손님이 돌려줬어요', '잘못 판매로 눌렀어요'],
   cancel_send: ['잘못 보냈어요', '보낼 일이 취소됐어요'],
 };
 
@@ -68,6 +68,18 @@ export function sellConfirmText(units) {
 /** [다른 매장으로 보내기] 확인 글. */
 export function sendConfirmText(units, toName) {
   return `${modelSummary(units)} → ${toName}`;
+}
+
+/**
+ * 처리 단추 확인 글의 둘째 줄(`group`은 그 줄의 묶음, `units`는 단추 번호, `toName`은 보내기의 받을 매장).
+ * 보내기는 모델과 받을 매장, '오는 중' 줄의 판매는 '받기가 아니라 판매예요', 나머지 단추는 모델 요약이에요
+ * (번호 목록이 접힌 줄에서도 무엇을 처리하는지 보이게). 모델 글이 하나도 없으면(서버에 못 닿았을 때 줄) 둘째 줄 없이 null.
+ */
+export function confirmDetail(kind, group, units, toName) {
+  if (kind === 'send') return sendConfirmText(units, toName);
+  if (kind === 'sell' && group === 'incoming_here') return sellConfirmText(units);
+  const named = (Array.isArray(units) ? units : []).some((u) => u && typeof u.model === 'string' && u.model.trim());
+  return named ? modelSummary(units) : null;
 }
 
 /** 줄의 번호 목록을 처음부터 펼쳐 둘지(3대까지). */

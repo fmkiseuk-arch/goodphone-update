@@ -195,7 +195,7 @@ button.chip { padding: 6px 10px; font-size: 14px; border-radius: 16px; }
 
 /* ---- 1단계 재고(ui/inv) ---- */
 main > button.big { margin-bottom: 10px; }
-main > button.link.back, #btn-back-2, #btn-inv-back { margin: 0 0 4px; }
+main > button.link.back, #btn-back-1, #btn-back-2, #btn-inv-back { margin: 0 0 4px; }
 .work-line { margin: 0 0 16px; font-size: 18px; font-weight: 600; word-break: keep-all; overflow-wrap: anywhere; }
 .row-buttons { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin: 8px 0 12px; }
 .row-buttons button { padding: 12px 6px; word-break: keep-all; }
@@ -216,6 +216,7 @@ main > button.link.back, #btn-back-2, #btn-inv-back { margin: 0 0 4px; }
 .inv-extra .verdict { margin-top: 4px; word-break: keep-all; overflow-wrap: anywhere; }
 .inv-extra .verdict.bad { color: var(--error); }
 .inv-extra .field { margin: 8px 0 0; }
+.inv-extra button.link { margin: 6px 0 0; }
 /* 보내기 대기 · 번호 찾기 · 최근 입고의 줄 */
 .row-card { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 12px 14px; margin-bottom: 10px; word-break: keep-all; overflow-wrap: anywhere; }
 .row-card .title { font-weight: 600; }
@@ -263,6 +264,7 @@ button.warn { border-color: #e0a100; }
 .stocktake-units { list-style: none; margin: 6px 0 0; padding: 0; }
 .stocktake-units li { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 4px 0; border-top: 1px solid var(--line); font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
 .stocktake-units li button.link { display: inline; flex: none; margin: 0; padding: 6px 4px; font-size: 14px; }
+.stocktake-units li .typed-mark { flex: none; margin-right: auto; padding: 0 7px; border-radius: 999px; background: var(--warn-bg); color: var(--warn-ink); font-size: 12px; white-space: nowrap; }
 #refind-list li[data-state="found"] { color: var(--ok); }
 .refind-mark { display: inline-block; margin-left: 6px; padding: 0 7px; border-radius: 999px; background: var(--soft); color: var(--muted); font-size: 12px; white-space: nowrap; }
 .refind-mark.found { background: var(--ok-bg); color: var(--ok); font-weight: 600; }

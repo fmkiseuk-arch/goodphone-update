@@ -5,7 +5,7 @@
 use crate::act::{model_text, month_day, units_from_scan};
 use crate::http::{shown, Shown};
 use crate::ids::uuid_v4;
-use crate::scan::brand_code;
+use crate::scan::{brand_code, read_code};
 use crate::session::{kst_md_hm, AppCore};
 use crate::text::{clean_text, TEXT_MAX};
 use serde::{Deserialize, Serialize};
@@ -47,6 +47,8 @@ pub struct RefoundUnit {
     pub brand: String,
     pub number: String,
     pub sent: bool,
+    /// 박스를 찍지 않고 손으로 치거나 고친 번호. 알릴 때 `read: "manual"`로 따라가요.
+    pub manual: bool,
 }
 
 fn no_stocktake() -> Shown {
@@ -125,12 +127,25 @@ fn now_text(u: &Value) -> String {
     join(parts)
 }
 
+/// 남는 것 묶음의 알림: 찍은 뒤에 팔리거나 옮겨진 폰은 [남는 것 처리]로 되살리지 않게 알려요.
+const EXTRA_CHANGED_NOTE: &str = "조사 중에 바뀜이 붙은 폰은 찍은 뒤에 팔리거나 옮겨진 폰이에요. 처리하지 않아도 돼요";
+
+/// 찍기를 시작한 뒤 상태·위치가 바뀐 폰인가요(서버의 `changed`).
+fn is_changed(u: &Value) -> bool {
+    u.get("changed").and_then(Value::as_bool) == Some(true)
+}
+
+/// 줄 끝에 붙이는 바뀜 표시(안 바뀌었으면 빈 글). 맨 위 '조사 중에 바뀐 폰 n대'와 줄이 맞게 모든 묶음에 붙여요.
+fn changed_text(u: &Value) -> String {
+    let text = if is_changed(u) { "조사 중에 바뀜" } else { "" };
+    text.to_string()
+}
+
 /// 없는 것 한 줄: `0000009 · 갤럭시 A17 그레이 128GB · 재고 · 입고 12/1`(불량·조사 중에 바뀜도 붙여요).
 fn missing_line(u: &Value) -> String {
     let state = if u.get("defect").and_then(Value::as_bool) == Some(true) { "불량" } else { "재고" };
     let date = u.get("in_date").and_then(Value::as_str).and_then(month_day).map(|d| format!("입고 {d}")).unwrap_or_default();
-    let changed = if u.get("changed").and_then(Value::as_bool) == Some(true) { "조사 중에 바뀜" } else { "" };
-    join(vec![number(u), model_of(u), state.into(), date, changed.into()])
+    join(vec![number(u), model_of(u), state.into(), date, changed_text(u)])
 }
 
 /// 찍은 번호(`units_from_scan` 모양)가 서버 줄과 같은 폰인가요(번호는 대문자로 맞춰요).
@@ -139,25 +154,46 @@ fn same_unit(u: &Value, brand: &str, number: &str) -> bool {
         && u.get("number").and_then(Value::as_str).map(|n| n.trim().to_uppercase()) == Some(number.trim().to_uppercase())
 }
 
+/// 손으로 넣은 번호 표시(`manual: true`)가 붙었나요.
+fn is_manual(u: &Value) -> bool {
+    u.get("manual").and_then(Value::as_bool) == Some(true)
+}
+
 /// 찍기 결과의 번호(`units_from_scan`)에 화면이 붙인 모델 글(`shown_text`, 화면 U4)을 `name`으로 더해요. 이름이 없으면 `name`을 빼요.
 /// 이름은 찍은 목록을 모델별로 묶는 데만 써요(서버에는 보내지 않아요).
+/// 박스를 찍지 않고 손으로 넣은 번호(`source`가 직접·고침이거나 모르는 값, 입고의 `read`와 같은 규칙)에는 `manual: true`를 더해요.
+/// 같은 번호가 한 번이라도 찍혔으면(자동·사진) 찍힌 것이에요.
 fn named_units(scan: &Value) -> Vec<Value> {
     let phones: Vec<&Value> = scan.get("phones").and_then(Value::as_array).into_iter().flatten().collect();
     units_from_scan(scan)
         .into_iter()
         .map(|mut u| {
             let (b, n) = (u["brand"].as_str().unwrap_or("").to_string(), u["number"].as_str().unwrap_or("").to_string());
-            let name = phones
+            let same: Vec<&&Value> = phones
                 .iter()
                 .filter(|p| p.get("brand").and_then(Value::as_str).and_then(brand_code) == Some(b.as_str()))
                 .filter(|p| p.get("number").and_then(Value::as_str).map(|x| x.trim().to_uppercase()).as_deref() == Some(n.as_str()))
-                .find_map(|p| p.get("shown_text").and_then(Value::as_str).and_then(|x| clean_text(x, TEXT_MAX)));
+                .collect();
+            let name = same.iter().find_map(|p| p.get("shown_text").and_then(Value::as_str).and_then(|x| clean_text(x, TEXT_MAX)));
             if let Some(name) = name {
                 u["name"] = json!(name);
+            }
+            let scanned = same.iter().any(|p| matches!(p.get("source").and_then(Value::as_str).and_then(read_code), Some("auto" | "photo")));
+            if !scanned {
+                u["manual"] = json!(true);
             }
             u
         })
         .collect()
+}
+
+/// 서버로 보내는 번호 한 줄 `{brand, number}`. 손으로 넣은 번호에만 `read: "manual"`을 더해요(찍힌 번호는 예전 모양 그대로).
+fn sent_unit(brand: &Value, number: &Value, manual: bool) -> Value {
+    let mut u = json!({"brand": brand, "number": number});
+    if manual {
+        u["read"] = json!("manual");
+    }
+    u
 }
 
 /// 다시 찾기 화면 `{stocktake_id, found:[{brand, number, line, sent}], still:[{brand, number, line}], sent}`(없는 것 순서).
@@ -195,22 +231,30 @@ pub fn stocktake_lines(r: &Value) -> Value {
     let supplier = place_name(r, "supplier").map(|n| format!("{n}만")).unwrap_or_default();
     let at = r.get("done_at").and_then(Value::as_i64).map(kst_md_hm).unwrap_or_default();
     let head = join(vec![format!("{} 재고조사", place_name(r, "place").unwrap_or_default()).trim().to_string(), supplier, at]);
-    let counts = format!("기록 {}대 중 찍힘 {} · 없는 것 {} · 남는 것 {}", n(r, "expected"), n(r, "seen"), n(r, "missing"), n(r, "extra"));
+    let mut counts = format!("기록 {}대 중 찍힘 {} · 없는 것 {} · 남는 것 {}", n(r, "expected"), n(r, "seen"), n(r, "missing"), n(r, "extra"));
+    if n(r, "manual") > 0 {
+        counts.push_str(&format!(" · 손으로 넣음 {}", n(r, "manual")));
+    }
     let (ps, pm) = (n(r, "pending_seen"), n(r, "pending_missing"));
     let pending = (ps + pm > 0).then(|| format!("확인 대기 찍힘 {ps} · 안 찍힘 {pm}"));
     let changed = (n(r, "changed") > 0).then(|| format!("조사 중에 바뀐 폰 {}대(찍기를 시작한 뒤 판매·이동됨)", n(r, "changed")));
+    let extra = list(r, "extra");
     let groups: Vec<Value> = [
         group("missing", "없는 것", None, &list(r, "missing"), missing_line),
-        group("pending", "확인 대기", None, &list(r, "pending"), |u| join(vec![number(u), model_of(u), seen_text(u).into()])),
+        group("pending", "확인 대기", None, &list(r, "pending"), |u| join(vec![number(u), model_of(u), seen_text(u).into(), changed_text(u)])),
         group("customer_out", "고객분출", Some("고객분출은 매장에 없어도 돼요"), &list(r, "customer_out"), |u| {
             let days = u.get("days").and_then(Value::as_i64).map(|d| format!("{d}일째")).unwrap_or_default();
-            join(vec![number(u), model_of(u), seen_text(u).into(), days])
+            join(vec![number(u), model_of(u), seen_text(u).into(), days, changed_text(u)])
         }),
         group("incoming", "오는 중", None, &list(r, "incoming"), |u| {
             let from = place_name(u, "from").map(|p| format!("{p}에서")).unwrap_or_default();
-            join(vec![number(u), model_of(u), from, seen_text(u).into()])
+            join(vec![number(u), model_of(u), from, seen_text(u).into(), changed_text(u)])
         }),
-        group("extra", "남는 것", None, &list(r, "extra"), |u| join(vec![number(u), now_text(u)])),
+        // 남는 것: 서버가 모델을 줬으면 모델도 보여요. 찍은 뒤에 팔리거나 옮겨진 폰이 있으면 묶음에 알림을 붙여요.
+        group("extra", "남는 것", extra.iter().any(|u| is_changed(u)).then_some(EXTRA_CHANGED_NOTE), &extra, |u| {
+            let model = model_text(u.get("model").unwrap_or(&Value::Null)).unwrap_or_default();
+            join(vec![number(u), model, now_text(u), changed_text(u)])
+        }),
     ]
     .into_iter()
     .flatten()
@@ -239,6 +283,7 @@ impl AppCore {
     }
 
     /// 찍기 결과를 조사 초안에 붙여요(같은 번호는 한 번, 모델 이름이 없던 번호는 이름을 채워요).
+    /// 손으로 넣었던 번호가 나중에 진짜로 찍히면 손으로 넣음 표시(`manual`)를 지워요.
     /// 합이 2,000을 넘으면 초안은 그대로예요. 어느 쪽이든 표시를 지워요.
     pub fn stocktake_attach(&self, scan: Value) -> Result<StocktakeDraft, Shown> {
         let out = match self.stocktake_get() {
@@ -250,6 +295,11 @@ impl AppCore {
                             if had.get("name").is_none() {
                                 if let Some(name) = u.get("name") {
                                     had["name"] = name.clone();
+                                }
+                            }
+                            if !is_manual(&u) {
+                                if let Some(o) = had.as_object_mut() {
+                                    o.remove("manual");
                                 }
                             }
                         }
@@ -276,7 +326,7 @@ impl AppCore {
             "place_id": d.place_id,
             "supplier_id": d.supplier_id,
             "started_at": d.started_at,
-            "units": d.units.iter().map(|u| json!({"brand": u.get("brand"), "number": u.get("number")})).collect::<Vec<_>>(),
+            "units": d.units.iter().map(|u| sent_unit(&u["brand"], &u["number"], is_manual(u))).collect::<Vec<_>>(),
         });
         let a = self.post("/api/v1/stocktakes", Some(&key), &body, false);
         if !a.ok() {
@@ -295,6 +345,18 @@ impl AppCore {
         let before = d.units.len();
         d.units.retain(|u| !same_unit(u, brand, number));
         if d.units.len() != before {
+            self.store().write(DRAFT, &d).map_err(storage)?;
+        }
+        Ok(d)
+    }
+
+    /// 위치·거래처를 다시 골라요: 초안의 그 두 칸만 바꿔요. 조사 번호·시작한 때·찍은 번호는 그대로예요
+    /// (서버는 위치·거래처를 [끝내기] 때만 읽어요). 하던 조사가 없으면 `no_stocktake`.
+    pub fn stocktake_set_place(&self, place_id: i64, supplier_id: Option<i64>) -> Result<StocktakeDraft, Shown> {
+        let Some(mut d) = self.stocktake_get() else { return Err(no_stocktake()) };
+        if (d.place_id, d.supplier_id) != (place_id, supplier_id) {
+            d.place_id = place_id;
+            d.supplier_id = supplier_id;
             self.store().write(DRAFT, &d).map_err(storage)?;
         }
         Ok(d)
@@ -336,17 +398,23 @@ impl AppCore {
     fn refind_attach(&self, scan: &Value) -> Result<Value, Shown> {
         let Some(last) = self.stocktake_last() else { return Err(no_result()) };
         let mut r = self.refound(&last);
-        let before = r.numbers.len();
+        let before = r.clone();
         let missing = list(&last, "missing");
-        for u in units_from_scan(scan) {
+        for u in named_units(scan) {
             let (b, n) = (u["brand"].as_str().unwrap_or(""), u["number"].as_str().unwrap_or(""));
             let Some(m) = missing.iter().find(|m| same_unit(m, b, n)) else { continue };
             let (mb, mn) = (s(m, "brand").unwrap_or(""), s(m, "number").unwrap_or(""));
-            if !r.numbers.iter().any(|x| x.brand == mb && x.number == mn) {
-                r.numbers.push(RefoundUnit { brand: mb.into(), number: mn.into(), sent: false });
+            match r.numbers.iter_mut().find(|x| x.brand == mb && x.number == mn) {
+                // 손으로 넣었던 번호를 알리기 전에 진짜로 찍으면 표시를 지워요(알린 뒤에는 서버에 처음 알린 것이 남아요).
+                Some(had) => {
+                    if had.manual && !had.sent && !is_manual(&u) {
+                        had.manual = false;
+                    }
+                }
+                None => r.numbers.push(RefoundUnit { brand: mb.into(), number: mn.into(), sent: false, manual: is_manual(&u) }),
             }
         }
-        if r.numbers.len() != before {
+        if r != before {
             self.store().write(REFOUND, &r).map_err(storage)?;
         }
         Ok(refind_answer(&last, &r))
@@ -373,7 +441,7 @@ impl AppCore {
         if me.and_then(|m| m.person).is_none() {
             return Err(Shown::new("no_person", NO_PERSON));
         }
-        let numbers: Vec<Value> = r.numbers.iter().map(|x| json!({"brand": x.brand, "number": x.number})).collect();
+        let numbers: Vec<Value> = r.numbers.iter().map(|x| sent_unit(&json!(x.brand), &json!(x.number), x.manual)).collect();
         let a = self.post("/api/v1/stocktakes/found", Some(&key), &json!({"stocktake_id": sid, "numbers": numbers}), false);
         if !a.ok() {
             return Err(match a.code() {

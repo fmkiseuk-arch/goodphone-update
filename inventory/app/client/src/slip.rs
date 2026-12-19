@@ -10,8 +10,9 @@ use serde::Serialize;
 use serde_json::{Map, Value};
 use std::time::Duration;
 
-/// 접수 보내기 기한: 서버가 첫 장부 넣기를 6초까지 기다려요(약속 1-1의 7번).
-pub const SLIP_POST_WITHIN: Duration = Duration::from_secs(15);
+/// 접수 보내기 기한: 서버는 입구(출근 확인) 8초 + 첫 장부 넣기 6초(약속 1-1의 7번)까지 기다릴 수 있어요.
+/// 그보다 넉넉하게, 요청 기한 30초보다는 짧게 둬요.
+pub const SLIP_POST_WITHIN: Duration = Duration::from_secs(25);
 /// 접수번호로 받는 가장 긴 글(`261210-0003` 꼴).
 const NO_MAX: usize = 20;
 /// 서버 실패에서 화면에 같이 주는 칸(`slip_bad`의 `field`, `slip_dup`의 `no`·`at`·`store`).

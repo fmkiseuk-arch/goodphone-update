@@ -434,10 +434,10 @@ const EVENT2_TEXT = {
   stocktake_found: '재고조사 나중에 찾음',
 };
 
-/** 재고조사 없는 것 줄의 '나중에 찾음' 칸(화면 U4): '찾음 · 12-18 10:05 · 김시험', 없으면 ''. */
+/** 재고조사 없는 것 줄의 '나중에 찾음' 칸(화면 U4): '찾음 · 12-18 10:05 · 김시험', 없으면 ''. 손으로 넣은 번호면 끝에 '손입력'. */
 export function foundText(found) {
   if (!found) return '';
-  return ['찾음', fmtKst(found.at), found.by].filter(Boolean).join(' · ');
+  return ['찾음', fmtKst(found.at), found.by, found.manual ? '손입력' : ''].filter(Boolean).join(' · ');
 }
 
 /** 모델 글: '모델명 · 펫네임 · 색상'(빈 칸은 빼요), null → '모델 없음'. */
@@ -798,10 +798,17 @@ export function unitButtons(u, role) {
   return out;
 }
 
-/** 재고조사 결과 한 줄: '기록 190대 중 찍힘 183 · 없는 것 7 · 남는 것 2'. */
+/** 재고조사 결과 한 줄: '기록 190대 중 찍힘 183 · 없는 것 7 · 남는 것 2'. 손으로 넣은 번호가 있으면 ' · 손으로 넣음 n'이 붙어요. */
 export function stocktakeCountsText(counts) {
   const c = counts || {};
-  return `기록 ${c.expected ?? 0}대 중 찍힘 ${c.seen ?? 0} · 없는 것 ${c.missing ?? 0} · 남는 것 ${c.extra ?? 0}`;
+  const text = `기록 ${c.expected ?? 0}대 중 찍힘 ${c.seen ?? 0} · 없는 것 ${c.missing ?? 0} · 남는 것 ${c.extra ?? 0}`;
+  return c.manual > 0 ? `${text} · 손으로 넣음 ${c.manual}` : text;
+}
+
+/** 조사 보기의 손으로 넣은 번호 줄(앱에서 손으로 치거나 고친 번호): '손으로 넣은 번호 2대(찍어서 읽은 번호가 아니에요): 0000002 · 0000009', 없으면 ''. */
+export function stocktakeManualText(manual) {
+  const list = (Array.isArray(manual) ? manual : []).map(u => u && u.number).filter(Boolean);
+  return list.length ? `손으로 넣은 번호 ${list.length}대(찍어서 읽은 번호가 아니에요): ${list.join(' · ')}` : '';
 }
 
 /** 재고조사의 확인 대기: '확인 대기 찍힘 4 · 안 찍힘 1'(둘 다 0이면 ''). */

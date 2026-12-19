@@ -13,7 +13,7 @@ const PERSON_TEXT = '재고조사를 끝낼 사람의 이름과 비밀번호를 
 const FOUND_PERSON_TEXT = '찾은 폰을 알릴 사람의 이름과 비밀번호를 넣어 주세요';
 
 let app = null;
-/** 하던 조사 `{stocktake_id, place_id, supplier_id, started_at, units:[{brand, number, name?}]}` 또는 null. */
+/** 하던 조사 `{stocktake_id, place_id, supplier_id, started_at, units:[{brand, number, name?, manual?}]}` 또는 null. */
 let draft = null;
 let busy = false;
 /** 마지막 찍기의 `{added, dup}`(조사가 없으면 null). */
@@ -25,23 +25,22 @@ const sameUnit = (a, b) => !!a && !!b && a.brand === b.brand && String(a.number)
 /** 찍기 결과의 번호 수(같은 번호는 한 번). */
 const scannedCount = (s) => new Set((s.phones || []).filter((p) => p.number).map((p) => `${p.brand}|${String(p.number).trim().toUpperCase()}`)).size;
 
-/** 찍은 목록: 모델별 묶음(3대까지는 펼쳐 둬요), 번호마다 [빼기]. */
+/** 찍은 목록: 모델별 묶음(3대까지는 펼쳐 둬요), 번호마다 [빼기]. 박스를 찍지 않고 손으로 치거나 고친 번호(`manual`)에는 '손입력'. */
 function renderList() {
   const units = draft ? draft.units || [] : [];
   fill($('stocktake-list'), byModel(units).map((g) => h('details', { class: 'card stocktake-model', open: openCount(g.units.length) ? '' : null },
     h('summary', { class: 'title' }, g.name, ' ', h('span', { class: 'model-count' }, String(g.units.length))),
     h('ul', { class: 'stocktake-units' }, g.units.map((u) => h('li', {},
       h('span', { class: 'num' }, u.number),
+      u.manual ? h('span', { class: 'typed-mark' }, '손입력') : null,
       h('button', { class: 'link', onclick: () => removeUnit(u) }, '빼기')))))));
 }
 
-/** 초안에 맞춰 찍은 수·단추·고르기를 바꿔요(조사 중에는 위치·거래처를 못 바꿔요). */
+/** 초안에 맞춰 찍은 수·단추·고르기를 바꿔요(조사 중에도 위치·거래처를 다시 고를 수 있어요: setPlace). */
 function renderDraft() {
   const has = !!draft;
   const place = $('stocktake-place');
   const supplier = $('stocktake-supplier');
-  place.disabled = has;
-  supplier.disabled = has;
   if (has) {
     place.value = String(draft.place_id);
     supplier.value = draft.supplier_id == null ? '' : String(draft.supplier_id);
@@ -77,7 +76,34 @@ async function removeUnit(u) {
   }
 }
 
-/** 위치(기본: 근무 매장)·거래처(`전체` + 목록) 고르기를 채워요. */
+/**
+ * 조사 중에 위치·거래처를 다시 골랐어요: 초안의 그 두 칸만 바꿔요(찍은 번호·조사 번호는 그대로). 서버는 [끝내기] 때만 위치를 읽어요.
+ * 못 바꿨으면 고르기를 초안 값으로 되돌려요. 조사를 시작하기 전에는 [찍기] 때 고른 값을 읽어요.
+ */
+async function setPlace() {
+  if (!draft) return;
+  const msg = $('stocktake-msg');
+  const place = Number($('stocktake-place').value);
+  const sv = $('stocktake-supplier').value;
+  if (busy || !place) {
+    say(msg, place ? '잠시 뒤에 다시 골라 주세요' : '위치를 골라 주세요');
+    renderDraft();
+    return;
+  }
+  busy = true;
+  try {
+    draft = await call('inv_stocktake_set_place', { placeId: place, supplierId: sv ? Number(sv) : null });
+    say(msg, '위치·거래처를 바꿨어요. 찍은 번호는 그대로예요', '');
+  } catch (e) {
+    if (e.code === 'no_stocktake') draft = null;
+    say(msg, e.message);
+  } finally {
+    busy = false;
+    renderDraft();
+  }
+}
+
+/** 위치(기본: 근무 매장, 모르면 '위치를 골라 주세요')·거래처(`전체` + 목록) 고르기를 채워요. */
 async function fillSelects() {
   let lists = null;
   try {
@@ -87,11 +113,14 @@ async function fillSelects() {
   }
   const places = (lists && lists.places) || [];
   const suppliers = (lists && lists.suppliers) || [];
-  fill($('stocktake-place'), places.map((p) => h('option', { value: String(p.place_id) }, p.name)));
-  fill($('stocktake-supplier'), h('option', { value: '' }, '전체'), suppliers.map((s) => h('option', { value: String(s.supplier_id) }, s.name)));
   const me = app.status && app.status.me;
   const here = (me && me.work && me.work.place_id) || (me && me.default_place_id);
-  if (here != null && places.some((p) => p.place_id === here)) $('stocktake-place').value = String(here);
+  const known = here != null && places.some((p) => p.place_id === here);
+  // 근무 매장도 소속 매장도 모르면 목록의 첫 매장을 저절로 고르지 않아요: 빈 칸을 두고 고르게 해요.
+  fill($('stocktake-place'), known ? null : h('option', { value: '' }, '위치를 골라 주세요'),
+    places.map((p) => h('option', { value: String(p.place_id) }, p.name)));
+  fill($('stocktake-supplier'), h('option', { value: '' }, '전체'), suppliers.map((s) => h('option', { value: String(s.supplier_id) }, s.name)));
+  $('stocktake-place').value = known ? String(here) : '';
 }
 
 /** 없는 것 묶음: 줄은 모델 차례, 그 아래 [없는 것 다시 찾기]·[찾은 것 알리기]·알림 글. */
@@ -315,7 +344,10 @@ async function finish() {
     return;
   }
   say(msg, '');
-  if (!(await confirmOnce(`찍은 ${n}대로 재고조사를 끝낼까요?`))) return;
+  // 어느 매장을 끝내는지 물음에 보여요(초안의 위치 이름. 목록을 못 받아 이름을 모르면 빼요).
+  const placeOption = [...$('stocktake-place').options].find((o) => o.value === String(draft.place_id));
+  const where = placeOption ? `${placeOption.textContent} · ` : '';
+  if (!(await confirmOnce(`${where}찍은 ${n}대로 재고조사를 끝낼까요?`))) return;
   const me = app.status && app.status.me;
   if (me && me.device && me.device.shared && !(await askPerson(draft.stocktake_id, PERSON_TEXT))) return;
   busy = true;
@@ -423,4 +455,6 @@ export function initStocktake(a) {
   $('btn-stocktake-scan').addEventListener('click', scan);
   $('btn-stocktake-finish').addEventListener('click', finish);
   $('btn-stocktake-drop').addEventListener('click', drop);
+  $('stocktake-place').addEventListener('change', setPlace);
+  $('stocktake-supplier').addEventListener('change', setPlace);
 }

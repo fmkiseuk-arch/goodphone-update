@@ -174,9 +174,9 @@ export async function openOutbox() {
   }
   const status = app.status;
   const waiting = rows.filter((r) => r.state === 'sending' || r.state === 'needs_fix' || r.state === 'passed');
-  fill($('outbox-list'), waiting.length ? waiting.map((r) => rowCard(r, status)) : h('p', { class: 'muted' }, '보낼 입고가 없어요.'));
+  fill($('outbox-list'), waiting.length ? waiting.map((r) => rowCard(r, status)) : h('p', { class: 'muted' }, '보낼 것이 없어요.'));
   const unreadable = (status && status.outbox && status.outbox.unreadable) || 0;
-  say($('outbox-unreadable'), unreadable > 0 ? `읽지 못한 입고 ${unreadable}건` : '');
+  say($('outbox-unreadable'), unreadable > 0 ? `읽지 못한 것 ${unreadable}건` : '');
 }
 
 export function initOutbox(a) {

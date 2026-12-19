@@ -90,7 +90,8 @@ impl AppCore {
         }
         let declared = match d.declared_count {
             Some(n) if n <= 9999 => n,
-            _ => return Err(refuse("declared_count", "몇 대 왔는지 넣어 주세요")),
+            Some(_) => return Err(refuse("declared_count", "몇 대 왔는지는 1~9999로 넣어 주세요")),
+            None => return Err(refuse("declared_count", "몇 대 왔는지 넣어 주세요")),
         };
         let count_reason = clean_text(d.count_reason.as_deref().unwrap_or(""), TEXT_MAX);
         if declared as usize != d.phones.len() && count_reason.is_none() {

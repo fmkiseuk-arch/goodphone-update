@@ -181,9 +181,10 @@ fn refusals_before_sending() {
     let e = refuse(many, &|_| {}, none());
     assert_eq!((e.code.as_str(), e.message.as_str()), ("too_many", "한 묶음은 500대까지예요. 나눠서 등록해 주세요"));
     let e = refuse(vec![galaxy("0000001")], &|d| d.declared_count = None, none());
-    assert_eq!(e.code, "declared_count");
+    assert_eq!((e.code.as_str(), e.message.as_str()), ("declared_count", "몇 대 왔는지 넣어 주세요"));
+    // 9999를 넘는 수(송장 번호를 잘못 넣은 것 같은)는 넣어야 할 범위를 말해 줘요(화면 1/3의 글과 같아요).
     let e = refuse(vec![galaxy("0000001")], &|d| d.declared_count = Some(10_000), none());
-    assert_eq!(e.code, "declared_count");
+    assert_eq!((e.code.as_str(), e.message.as_str()), ("declared_count", "몇 대 왔는지는 1~9999로 넣어 주세요"));
     let manual = json!({"brand":"아이폰","number":"TESTSN0002","source":"직접"});
     let e = refuse(vec![manual.clone()], &|_| {}, none());
     assert_eq!(e.code, "manual_retype");

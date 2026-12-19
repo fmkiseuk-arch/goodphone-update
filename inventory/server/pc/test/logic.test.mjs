@@ -10,7 +10,7 @@ import {
   carrierText, eventLine, unitStateText, actionKindText, confirmDoneText, undoConfirmText,
   lookupHash, stockQuery, stockCellText, countCell, stockModelText, stockUnitsPath,
   moveStateText, moveCountText, resultText, checkKindText, checkCanDone, checkDetailText, checkUnitsText,
-  unitButtons, stocktakeCountsText, stocktakePendingText, extraNowText, foundText,
+  unitButtons, stocktakeCountsText, stocktakePendingText, extraNowText, foundText, stocktakeManualText,
   statusRows, statusSummary, updateResultText, replacesQuestion, linesToList, deviceText, importText, addressText, deviceActions, pendingDevices, waitKindText,
   runText, runSummary, changeKindOf, changeText, changeCount, GRID_COLS, gridRows, gridValue, hideItems, importAdmin,
   costText, placeFixChoices, pickStart, unitErrText,
@@ -695,6 +695,24 @@ test('stocktakeCountsText: 조사 결과 한 줄', () => {
   assert.equal(stocktakeCountsText({ expected: 0, seen: 0, missing: 0, extra: 0 }),
     '기록 0대 중 찍힘 0 · 없는 것 0 · 남는 것 0');
   assert.equal(stocktakeCountsText(undefined), '기록 0대 중 찍힘 0 · 없는 것 0 · 남는 것 0');
+  // APPSTOCK-2: 손으로 치거나 고친 번호가 있으면 끝에 붙어요. 0이거나 칸이 없으면(예전 조사) 그대로예요.
+  assert.equal(stocktakeCountsText({ expected: 190, seen: 183, missing: 7, extra: 2, manual: 3 }),
+    '기록 190대 중 찍힘 183 · 없는 것 7 · 남는 것 2 · 손으로 넣음 3');
+  assert.equal(stocktakeCountsText({ expected: 190, seen: 183, missing: 7, extra: 2, manual: 0 }),
+    '기록 190대 중 찍힘 183 · 없는 것 7 · 남는 것 2');
+});
+
+test('stocktakeManualText: 조사 보기의 손으로 넣은 번호 줄(APPSTOCK-2)', () => {
+  assert.equal(stocktakeManualText([{ brand: 'samsung', number: '0000002' }, { brand: 'apple', number: 'TESTSN0002' }]),
+    '손으로 넣은 번호 2대(찍어서 읽은 번호가 아니에요): 0000002 · TESTSN0002');
+  assert.equal(stocktakeManualText([]), '');
+  assert.equal(stocktakeManualText(undefined), '');
+  assert.equal(stocktakeManualText(null), '');
+  assert.equal(stocktakeManualText([null, {}, { number: '' }]), '');
+  // 조사 보기(view-stocktakes.js)가 결과의 `manual`로 이 줄을 그려요(없으면 안 그려요).
+  const view = fs.readFileSync(new URL('../view-stocktakes.js', import.meta.url), 'utf8');
+  assert.ok(view.includes('const manualText = stocktakeManualText(s.manual);'), '조사 보기가 손으로 넣은 번호를 읽어요');
+  assert.ok(view.includes("manualText ? h('p', { class: 'notice stocktake-manual' }, manualText) : null"), '조사 보기가 손으로 넣은 번호 줄을 그려요');
 });
 
 test('stocktakePendingText: 확인 대기 찍힘·안 찍힘', () => {
@@ -1121,6 +1139,10 @@ test('foundText: 재고조사 나중에 찾음 칸(화면 U4)', () => {
   assert.equal(foundText({ at: 1797555903000, by: null }), '찾음 · 12-18 10:05');
   assert.equal(foundText(null), '');
   assert.equal(foundText(undefined), '');
+  // APPSTOCK-2: 손으로 치거나 고친 번호로 알린 찾음은 '손입력'이 붙어요.
+  assert.equal(foundText({ at: 1797555903000, by: '김시험', manual: true }), '찾음 · 12-18 10:05 · 김시험 · 손입력');
+  assert.equal(foundText({ at: 1797555903000, by: null, manual: true }), '찾음 · 12-18 10:05 · 손입력');
+  assert.equal(foundText({ at: 1797555903000, by: '김시험', manual: false }), '찾음 · 12-18 10:05 · 김시험');
   assert.equal(eventText({ kind: 'stocktake_found', reason: null, data: { stocktake_id: 'x', numbers: [] } }),
     '재고조사 나중에 찾음');
 });
