@@ -338,6 +338,7 @@ button.toggle.on { background: var(--blue); border-color: var(--blue); color: #f
 .cs-caps, .cs-col { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
 .cs-caps button, .cs-col button { padding: 4px 12px; font-size: 14px; }
 .cs-caps button.on, .cs-col button.on { background: var(--primary-soft); border-color: var(--primary); color: var(--primary); font-weight: 700; }
+.cs-col .cs-col-hint { align-self: center; }
 .note { margin-top: 4px; font-size: 13px; color: var(--muted); }
 .note.err { color: var(--bad); }
 .cs-search { position: relative; }
@@ -426,9 +427,9 @@ button.toggle.on { background: var(--blue); border-color: var(--blue); color: #f
 .cs-cmp td.w { color: var(--blue); font-weight: 700; }
 .cs-cmp-s { display: block; color: var(--muted); font-size: 12px; font-weight: 400; }
 .cs-car { border: none; background: none; padding: 0; font: inherit; color: inherit; cursor: pointer; }
-.cs-plan small { display: block; color: var(--muted); font-weight: 400; font-size: 11px; }
+.cs-plan small { display: block; color: var(--muted); font-weight: 400; font-size: 12px; }
 .cs-plan td.chg { color: var(--blue); font-weight: 600; }
-.cs-plan .nm { display: block; color: var(--muted); font-size: 11px; font-weight: 400; }
+.cs-plan .nm { display: block; color: var(--muted); font-size: 12px; font-weight: 400; }
 .cs-plan tr.tt th, .cs-plan tr.tt td { font-weight: 700; border-top: 2px solid var(--line); }
 .cs-warn { background: var(--warn-bg); color: var(--warn-ink); border-radius: 6px; padding: 6px 10px; margin-bottom: 6px; }
 .cs-tot { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 6px; margin-top: 8px; }

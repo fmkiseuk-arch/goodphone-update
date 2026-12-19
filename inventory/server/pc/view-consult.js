@@ -1,7 +1,7 @@
 // [상담] 탭(판매 ① 계획 3C). 계산 파일의 form·apply·quote·quoteWired·compare3·consult·consultWired·estimateText만
 // 보고 그려요(계산·자동 값 규칙을 다시 쓰지 않아요). 정보 칸(사진·요금제·유선·카드)은 sales-data의 상세·그림 마디로. 입력 칸은 처음 한 번 만들고 바뀔 때마다 값만 바꿔 끼워요: 커서가 있는 칸은 건드리지 않아요.
 // 자료·사람이 준 글(단말·요금제·카드·부가 이름)은 모두 h(=textContent)로만 넣어요.
-import { h, clear } from './dom.js';
+import { h, clear, askYes } from './dom.js';
 import * as calc from './sales-calc.js';
 import { sales, load, onChange, detail, imgNode, forgetDownImgs } from './sales-data.js';
 import { api } from './api.js';
@@ -23,6 +23,7 @@ import {
   favDrop,
   changedText,
   estimateCash,
+  estimateSup,
 } from './sales-text.js';
 import { FIELDS, PLAIN, NOTES, ERR_NOTES } from './consult-fields.js';
 import {
@@ -49,6 +50,17 @@ import {
   cartText,
   showView,
   optGroups,
+  capSwitch,
+  colorKeep,
+  a3All,
+  a3Pick,
+  a3Items,
+  a3Label,
+  favState,
+  extCut,
+  supEdit,
+  sameKstDay,
+  skSwitch,
 } from './consult-extra.js';
 import { saleOf as slipSaleOf } from './slip-fields.js';
 import { slipPanel, slipClear, slipSaleChanged, slipBusy, slipAgency } from './view-slip.js';
@@ -60,6 +72,8 @@ let S = null;
 let SD = null;
 
 const LIST_MAX = 150;
+/** 날짜 칸이 받는 가장 늦은 날(연도 네 자리). */
+const DATE_MAX = '9999-12-31';
 const TEXT_KINDS = new Set(['text', 'money', 'search', 'date', 'readonly']);
 
 /** 칸 아래 목록(단말 검색·부가3). 하나만 열려요. */
@@ -230,6 +244,15 @@ function build(root, ctx, D, banner) {
   let lastF = null;
   let fieldsets = [];
   let devqApplied = null;
+  /** 추가지원금 칸 아래에 '다 들어가지 않았어요' 안내를 띄워 뒀는지(전체 점검 CALC-3). */
+  let extCutOn = false;
+  /** 선납 칸 아래에 '남은 금액까지만 들어가요' 안내를 띄워 뒀는지(전체 점검 2차 CALC-10). */
+  let preCutOn = false;
+  /**
+   * 판매구분을 바꾸기 바로 전 상담(전체 점검 2차 CONSULT-7): 잘못 눌렀다가 바로 돌아오면 그대로 되살려요.
+   * 다른 칸을 바꾸거나 새 상담 · 이어서 · 불러오기 · 3사 비교 줄 · 용량 단추로 상담이 바뀌면 버려요.
+   */
+  let skMem = null;
 
   // ---------- 머리: 자료 기준 · 다시 확인 ----------
   const asof = asofText(D);
@@ -310,25 +333,51 @@ function build(root, ctx, D, banner) {
   }, () => {});
 
   // ---------- 칸 하나 ----------
+  /** 지금 통신사 · 단말(바뀌었는지 보려고 바꾸기 전에 적어 둬요). */
+  const devWas = () => ({ car: S.car, devc: S.devc });
+  /** 이미 아는 색상 목록(자료에 있거나 이 화면에서 받은 상세), 아직 모르면 null. */
+  function knownColors(code) {
+    if (D.colorImg && Object.prototype.hasOwnProperty.call(D.colorImg, code)) return D.colorImg[code];
+    const d = got.get(`device|${JSON.stringify({ car: S.car, code })}`);
+    return d && d !== 'down' && Array.isArray(d.colors) ? d.colors : null;
+  }
+  /**
+   * 통신사 · 단말이 바뀌었으면(모바일 · 세컨) 앞 단말에서 고른 색상은 새 단말에도 있는 이름일 때만 남겨요
+   * (전체 점검 CONSULT-1: 없는 색상 이름이 접수 · 견적서로 가지 않게). 유선은 이 칸에 연계 모델명이 있어 건드리지 않아요.
+   */
+  function colorFix(was) {
+    if (S.mode !== 'm' && S.mode !== 's') return;
+    if (S.devc === was.devc && S.car === was.car) return;
+    S.color = colorKeep(S.devc ? knownColors(S.devc) : null, S.color);
+  }
+  /** 칸 하나가 바뀜. 계산 파일이 준 안내 글(없으면 빈 글)을 돌려줘요. */
   function change(id, value) {
     if (PLAIN.includes(id)) {
+      skMem = null;
       S[id] = id === 'inetXFee' || id === 'tvXFee' ? calc.unum(value) : value;
     } else {
-      const r = calc.apply(D, S, id, value);
+      const was = devWas();
+      const r = id === 'sk' ? skSwitch(D, S, skMem, value) : calc.apply(D, S, id, value);
+      skMem = id === 'sk' ? r.mem : null;
       S = r.S;
+      // 되살린 상담은 색상도 누르기 전 그대로예요(색상 목록을 아직 몰라도 지우지 않아요).
+      if (!r.back) colorFix(was);
       if (calc.CAPPED.has(id)) setNote(NOTES[id], r.say);
       else if (id === 'devq' || r.say) setNote('devNote', r.say);
       draw();
       // 출고가를 넘어 안 받은 금액은 칸 글도 바로 받아들인 값으로 되돌려요(사장님 기본 검사: 넘는 숫자가 남아 보이지 않게).
       if (calc.CAPPED.has(id) && r.say && lastF) {
+        // 그리면서 칸 아래 글이 다른 안내로 바뀌었어도 '안 받았어요' 글이 먼저예요.
+        setNote(NOTES[id], r.say);
         const el = els[id];
         const v = lastF.value[id];
         el.value = v === undefined || v === null ? '' : String(v);
         try { el.setSelectionRange(el.value.length, el.value.length); } catch (e) { /* 고를 수 없는 칸 */ }
       }
-      return;
+      return r.say || '';
     }
     draw();
+    return '';
   }
 
   function setNote(nid, text) {
@@ -367,6 +416,8 @@ function build(root, ctx, D, banner) {
           },
         },
       }, h('span', { class: 't' }, it.t), it.s ? h('span', { class: 's' }, it.s) : null);
+      // Tab은 목록 줄(150줄까지)을 지나지 않고 다음 칸으로 가요(전체 점검 2차 CONSULT-14). 마우스 · ↓↑ · Enter는 그대로예요.
+      row.tabIndex = -1;
       rows.push(row);
       box.append(row);
     }
@@ -394,6 +445,20 @@ function build(root, ctx, D, banner) {
     }
   }
 
+  /**
+   * 목록이 달린 글 칸(단말 검색 · 부가3)의 겉 칸. 커서가 다른 칸으로 가면(Tab · 다른 칸 누름) 목록을 닫고 `after`를
+   * 불러요(전체 점검 2차 CONSULT-14: 목록이 아래 칸을 덮은 채 남지 않게). 창을 잠깐 떠났을 때(갈 곳이 없음)는 그대로 둬요.
+   */
+  function searchWrap(el, box, after) {
+    const w = h('div', { class: 'cs-search' }, el, box);
+    w.addEventListener('focusout', e => {
+      if (!e.relatedTarget || w.contains(e.relatedTarget)) return;
+      if (openList === box) closeList();
+      if (after) after();
+    });
+    return w;
+  }
+
   function control(f) {
     const id = f.id;
     let el;
@@ -405,7 +470,8 @@ function build(root, ctx, D, banner) {
     } else if (f.kind === 'toggle') {
       el = h('button', { id, type: 'button', class: 'toggle', 'aria-pressed': 'false' }, f.label);
     } else if (f.kind === 'date') {
-      el = h('input', { id, name: id, type: 'date' });
+      // 연도는 네 자리까지만(전체 점검 2차 CONSULT-8: 다섯·여섯 자리 연도는 종이가 못 읽어요).
+      el = h('input', { id, name: id, type: 'date', max: DATE_MAX });
     } else {
       el = h('input', {
         id,
@@ -431,31 +497,58 @@ function build(root, ctx, D, banner) {
       const box = h('div', { class: 'cs-list', role: 'listbox' });
       box.hidden = true;
       // 고르면 그 글을 기억해 두고, 칸을 떠날 때 같은 글로 한 번 더 고르지 않아요.
+      /** 칸에 지금 단말 이름을 다시 보여요(커서가 있어도). */
+      const showNow = () => {
+        if (lastF) el.value = lastF.value[id] === undefined || lastF.value[id] === null ? '' : String(lastF.value[id]);
+        devqApplied = el.value;
+      };
       const pick = v => {
         devqApplied = v;
-        change(id, v);
+        // 단말이 정해졌으면(안내 글 없음) 목록을 닫고 칸에 그 단말 이름을 보여요(전체 점검 2차 CONSULT-14).
+        // 여러 개가 맞아 못 정했으면 목록을 둔 채 고르게 해요.
+        if (change(id, v)) return;
+        closeList();
+        showNow();
       };
       el.addEventListener('input', () => listUnder(el, box, calc.findDevices(D, S, el.value), pick));
       el.addEventListener('keydown', e => listKey(e, box));
       el.addEventListener('change', () => {
         if (el.value !== devqApplied) pick(el.value);
       });
-      return h('div', { class: 'cs-search' }, el, box);
+      return searchWrap(el, box, showNow);
     } else if (id === 'a3') {
       const box = h('div', { class: 'cs-list', role: 'listbox' });
       box.hidden = true;
-      const a3Items = () => {
-        const q = el.value.trim().toLowerCase();
-        const L = (lastF && lastF.opts && lastF.opts.a3) || [];
-        return L.filter(([v, t]) => !q || String(v).toLowerCase().includes(q) || String(t).toLowerCase().includes(q))
-          .map(([v, t]) => ({ v, t: v, s: String(t).slice(String(v).length + 3) }));
+      // 목록에서 고른 이름만 부가3이 돼요(전체 점검 CONSULT-2 · CALC-1 · PAPER-3): 치는 글은 찾기만 하고, 다 친 글이
+      // 목록 이름과 같을 때만 받아요. 아니면 칸을 앞 값으로 되돌리고 알려요(찾던 글이 0원짜리 부가로 남지 않게).
+      const pick = v => {
+        setNote('a3Note', '');
+        change(id, v);
+      };
+      const commit = () => {
+        const now = S.a3 || '';
+        const t = el.value.trim();
+        const v = t === now ? now : a3Pick(a3All(D, S), t);
+        const miss = !!t && !v;
+        if (miss) setNote('a3Note', '부가3은 목록에서 골라 주세요');
+        const next = miss ? now : v;
+        if (el.value !== next) el.value = next;
+        if (next !== now) change(id, next);
       };
       el.addEventListener('input', () => {
-        change(id, el.value);
-        listUnder(el, box, a3Items(), v => change(id, v));
+        setNote('a3Note', '');
+        if (!el.value.trim() && S.a3) change(id, '');
+        listUnder(el, box, a3Items(a3All(D, S), el.value), pick);
       });
-      el.addEventListener('keydown', e => listKey(e, box));
-      return h('div', { class: 'cs-search' }, el, box);
+      el.addEventListener('keydown', e => {
+        listKey(e, box);
+        if (e.key === 'Enter' && !e.isComposing && !e.defaultPrevented) {
+          closeList();
+          commit();
+        }
+      });
+      el.addEventListener('blur', commit);
+      return searchWrap(el, box, null);
     } else {
       el.addEventListener(f.ev, () => change(id, el.value));
     }
@@ -508,7 +601,7 @@ function build(root, ctx, D, banner) {
       for (const r of rows || []) {
         const key = r[0];
         const box = h('input', { type: 'checkbox', 'data-ch': key });
-        const date = h('input', { type: 'date', 'data-chd': key, 'aria-label': `${r[1]} 해지일` });
+        const date = h('input', { type: 'date', max: DATE_MAX, 'data-chd': key, 'aria-label': `${r[1]} 해지일` });
         box.addEventListener('change', () => change('chOff', [key, box.checked]));
         date.addEventListener('change', () => change('chOffD', [key, date.value]));
         chAddBox.append(h('div', { class: 'cs-chrow' },
@@ -657,7 +750,8 @@ function build(root, ctx, D, banner) {
       ...brk(`요금제${sel.disc ? ` (선약 ${MINUS}${wonText(sel.disc)})` : ''}`, wonText(sel.f)),
     ];
     ['a1', 'a2', 'a3'].forEach((k, i) => {
-      if (S[k]) rows.push(...brk(`부가${i + 1} · ${S[k]}`, wonText(cur[`${k}Fee`])));
+      // 부가3은 목록에 없는 이름(옛 견적 · 즐겨찾기)이면 0원이라고 같이 적어요(전체 점검 CALC-1).
+      if (S[k]) rows.push(...brk(k === 'a3' ? a3Label(a3All(D, S), S[k]) : `부가${i + 1} · ${S[k]}`, wonText(cur[`${k}Fee`])));
     });
     if (S.ins) rows.push(...brk(`보험 · ${S.ins}`, wonText(Q.inf)));
     rows.push(h('span', null, h('strong', null, '월 납부 합계')), h('span', { class: 'n' }, h('strong', null, wonText(cur.total))));
@@ -730,7 +824,10 @@ function build(root, ctx, D, banner) {
         h('td', { class: row.w === '선약' ? 'n w' : 'n' }, wonText(row.mB)),
         h('td', { class: 'l' }, cmpVerdict(row)));
       tr.addEventListener('click', () => {
+        const was = devWas();
+        skMem = null;
         S = calc.plan3(D, S, row);
+        colorFix(was);
         draw();
       });
       body.append(tr);
@@ -839,12 +936,20 @@ function build(root, ctx, D, banner) {
     tabStore.write(CART_KEY, []);
     cartDraw();
     if (barStatus.textContent === CART_FULL) barStatus.textContent = '';
+    skMem = null;
     S = calc.apply(D, S, 'csClr').S;
     setNote('devNote', '');
+    setNote('a3Note', '');
     for (const k of calc.CAPPED) setNote(NOTES[k], '');
     PB.reset();
     draw();
     slipClear('all');
+    devqFocus();
+  }
+
+  /** 새 상담 · 이어서 뒤에는 단말 검색 칸에 커서를 둬요(전체 점검 2차 CONSULT-14: 손님마다 마우스로 누르지 않게). 유선이면 그대로 둬요. */
+  function devqFocus() {
+    if (!wraps.devq.hidden && els.devq.isConnected) els.devq.focus();
   }
 
   /** 지금 갈 수 있는 [이어서 …]: [[mode, 글]…]. 세컨 다음은 유선만, 견적이 없으면 없어요. */
@@ -861,11 +966,14 @@ function build(root, ctx, D, banner) {
   function goNext(next) {
     if (slipBusy()) return false;
     if (cartPut(true) === 'full') return false;
+    skMem = null;
     S = calc.nextSale(D, S, lastQW, next);
     setNote('devNote', '');
+    setNote('a3Note', '');
     for (const k of calc.CAPPED) setNote(NOTES[k], '');
     draw();
     slipClear('deal');
+    devqFocus();
     return true;
   }
 
@@ -943,7 +1051,8 @@ function build(root, ctx, D, banner) {
   }
   /** [견적 문구 복사]·[담기]의 글(현금이면 ①·②에 현금가). */
   function copyText() {
-    return estimateClip(estimateCash(calc.estimateText(D, S, lastQW), lastQW, S.mode));
+    // 공시지원금을 손으로 고쳤으면 '직접 입력'이라고 적어요(전체 점검 CONSULT-15).
+    return estimateClip(estimateSup(estimateCash(calc.estimateText(D, S, lastQW), lastQW, S.mode), supEdit(S, lastQW)));
   }
 
   // ---------- [담기] 묶음(화면 U2): 이 탭에만, 20줄까지 ----------
@@ -973,7 +1082,10 @@ function build(root, ctx, D, banner) {
           type: 'button',
           class: 'ghost',
           on: {
-            click: () => {
+            // 두 줄부터는 한 번 물어요(전체 점검 2차 UX-13: [한 번에 복사] 바로 옆이에요). 한 줄은 [빼기]와 같아 바로 비워요.
+            click: async () => {
+              const n = cartClean(tabStore.read(CART_KEY)).length;
+              if (n >= 2 && !(await askYes(`담은 견적 ${n}개를 모두 비울까요?`))) return;
               tabStore.write(CART_KEY, []);
               if (barStatus.textContent === CART_FULL) barStatus.textContent = '';
               cartDraw();
@@ -1101,6 +1213,16 @@ function build(root, ctx, D, banner) {
   const colBox = h('div', { class: 'cs-col', role: 'group', 'aria-label': '색상' });
   capBox.hidden = true;
   colBox.hidden = true;
+  /** 용량 단추: 고른 요금제 · 보험 · 손으로 넣은 추가지원금은 그대로 두고 용량만 바꿔요(전체 점검 CONSULT-6). */
+  function capPick(v) {
+    const was = devWas();
+    skMem = null;
+    const r = capSwitch(D, S, v);
+    S = r.S;
+    colorFix(was);
+    setNote('devNote', r.say);
+    draw();
+  }
   function drawDevCard() {
     clear(capBox);
     clear(colBox);
@@ -1112,13 +1234,15 @@ function build(root, ctx, D, banner) {
         class: c.on ? 'ghost on' : 'ghost',
         'data-code': c.code,
         'aria-pressed': c.on ? 'true' : 'false',
-        on: { click: () => { if (!c.on) change('devq', c.v); } },
+        on: { click: () => { if (!c.on) capPick(c.v); } },
       }, c.cap));
     }
     capBox.hidden = !caps.length;
-    const { colors, pk } = Q && Q.dev ? devColors(Q.dev) : { colors: null, pk: null };
+    // 눌린 색상은 고른 이름과 꼭 같은 것만이에요(사진만 첫 색상으로 대신 보여요, 전체 점검 CONSULT-1).
+    const { colors } = Q && Q.dev ? devColors(Q.dev) : { colors: null };
+    const col = String(S.color || '').trim();
     for (const x of colors || []) {
-      const on = !!pk && x[0] === pk[0];
+      const on = x[0] === col;
       colBox.append(h('button', {
         type: 'button',
         class: on ? 'ghost on' : 'ghost',
@@ -1126,6 +1250,9 @@ function build(root, ctx, D, banner) {
         'aria-pressed': on ? 'true' : 'false',
         on: { click: () => change('color', x[0]) },
       }, x[0]));
+    }
+    if (colors && colors.length && !colors.some(x => x[0] === col)) {
+      colBox.append(h('span', { class: 'sub cs-col-hint' }, '색상을 골라 주세요'));
     }
     colBox.hidden = !(colors && colors.length);
   }
@@ -1289,8 +1416,11 @@ function build(root, ctx, D, banner) {
     recentDraw();
   }
   function recentLoad(it) {
-    S = recentState(D, it.o);
+    // 그날 다시 부르면 고친 변경일 · 해지일도 그대로, 다른 날이면 오늘 기준으로 다시 잡아요(전체 점검 PAPER-1).
+    skMem = null;
+    S = recentState(D, it.o, sameKstDay(it.at, Date.now()));
     setNote('devNote', '');
+    setNote('a3Note', '');
     for (const k of calc.CAPPED) setNote(NOTES[k], '');
     draw();
     if (!lastQW) recentMsg.textContent = S.mode === 'w' ? '그때 상품이 오늘 자료에 없어요' : '그때 단말이 오늘 자료에 없어요';
@@ -1341,8 +1471,11 @@ function build(root, ctx, D, banner) {
           class: 'ghost',
           on: {
             click: () => {
-              S = calc.favApply(D, S, f.o);
+              // 앞 손님 값(현금가 · 추가지원금 · 변경 계획 · 결합 · 색상) 위에 얹지 않고 새 상담에 불러와요(전체 점검 CONSULT-4).
+              skMem = null;
+              S = favState(D, S, f.o);
               setNote('devNote', '');
+              setNote('a3Note', '');
               for (const k of calc.CAPPED) setNote(NOTES[k], '');
               draw();
               favMsg.textContent = `즐겨찾기 불러옴 · ${f.name}`;
@@ -1353,7 +1486,9 @@ function build(root, ctx, D, banner) {
           type: 'button',
           class: 'ghost',
           on: {
-            click: () => {
+            // 이름 붙여 둔 즐겨찾기는 지우면 되살릴 수 없어 한 번 물어요(전체 점검 2차 UX-13: [불러오기] 바로 옆이라 잘못 누르기 쉬워요).
+            click: async () => {
+              if (!(await askYes(`즐겨찾기 '${f.name}'을(를) 지울까요?`))) return;
               favWrite(favDrop(favRead(), f.id));
               favDraw();
               favMsg.textContent = `즐겨찾기 지움 · ${f.name}`;
@@ -1430,6 +1565,16 @@ function build(root, ctx, D, banner) {
     lastF = F;
     lastQW = QW;
     syncFields(F);
+    // 손으로 넣은 추가지원금이 '출고가 − 공시지원금'을 넘어 다 들어가지 않았으면 칸 아래에 알려요(전체 점검 CALC-3).
+    const cut = extCut(S, QW);
+    if (cut) setNote('extNote', cut);
+    else if (extCutOn) setNote('extNote', '');
+    extCutOn = !!cut;
+    // 할부 선납이 남은 금액보다 크면 칸 아래에 알려요(전체 점검 2차 CALC-10). 공시/선약을 바꿔 다 들어가게 되면 지워요.
+    const preCut = wired ? '' : calc.preSay(D, S, QW);
+    if (preCut) setNote('preNote', preCut);
+    else if (preCutOn) setNote('preNote', '');
+    preCutOn = !!preCut;
     if (els.devq !== document.activeElement) devqApplied = els.devq.value;
     syncSets();
     drawResult(QW, C);
@@ -1468,6 +1613,8 @@ function build(root, ctx, D, banner) {
     price: () => PB.sum(),
     priceRegion: placeId => PB.storeRegion(placeId),
     priceAgency: () => PB.redraw(),
+    // 공시지원금을 손으로 고쳐 공시로 파는 접수면 { auto, now }(전체 점검 CONSULT-15 · CALC-5).
+    supEdit: () => (S.dc === '공시' ? supEdit(S, lastQW) : null),
   }));
   /**
    * 판매 ③ 서식지 값의 바탕(지금 견적): {mode, cur, S, D, planRow, card, dev}. 판매구분 기타·유선 기타면 {etc: true},

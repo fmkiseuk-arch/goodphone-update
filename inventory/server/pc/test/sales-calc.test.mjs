@@ -405,6 +405,130 @@ describe('apply', () => {
   test('capOf: 출고가를 넘으면 안 받는 칸', () => {
     assert.deepEqual([...calc.CAPPED].sort(), ['cardAmt', 'ext', 'pre']);
   });
+  // 전체 점검 CALC-3: 공시지원금 + 추가지원금이 출고가를 넘는 숫자가 견적 문구 · 종이 · 접수로 나가지 않게요.
+  test('ext_over_rest: 손으로 넣은 추가지원금은 출고가 − 공시지원금까지만 들어가요(친 값은 그대로 남아요)', () => {
+    const { D, S } = play(caseIn('m_cash_gongsi'));
+    const price = calc.quote(D, S).cur.price;
+    assert.equal(calc.apply(D, S, 'ext', String(price)).say, '');
+    const Q = calc.quote(D, S);
+    const cur = Q.cur;
+    assert.ok(cur.sup > 0 && cur.sup < price, '공시가 있어야 이 시험이 뭔가를 봐요');
+    assert.equal(cur.ext, price - cur.sup);
+    assert.ok(cur.sup + cur.ext <= cur.price);
+    assert.equal(cur.cash, 0);
+    assert.equal(S.ext, price, '친 값');
+    assert.equal(calc.estimateText(D, S, Q)[2],
+      `출고가 ${calc.won(price)}원 / 공시지원금 ${calc.won(cur.sup)}원 / 추가지원금 ${calc.won(cur.ext)}원`);
+    calc.apply(D, S, 'dcT', '선');
+    assert.equal(calc.quote(D, S).cur.ext, price, '선택약정이면 공시를 빼지 않아 친 값이 다 들어가요');
+    // 나머지보다 작은 값은 그대로예요.
+    calc.apply(D, S, 'dcT', '공시');
+    calc.apply(D, S, 'ext', '123,000');
+    assert.equal(calc.quote(D, S).cur.ext, 123000);
+  });
+  // 전체 점검 CALC-5: 아홉 자리 금액은 서버가 받지 않아 접수 끝에서 막혀요. 칸에서부터 받지 않아요.
+  test('supX_digits: 여덟 자리를 넘는 공시지원금은 받지 않고 앞 값 그대로예요', () => {
+    const { D, S } = play(caseIn('m_cash_gongsi'));
+    const cur0 = structuredClone(calc.quote(D, S).cur);
+    const r = calc.apply(D, S, 'supX', '999999999');
+    assert.equal(r.say, '');
+    assert.equal(S.supOv, null);
+    assert.deepEqual(calc.quote(D, S).cur, cur0);
+    calc.apply(D, S, 'supX', '420,000');
+    calc.apply(D, S, 'supX', '4,200,000,000');
+    assert.equal(S.supOv, 420000);
+    assert.equal(calc.quote(D, S).cur.sup, 420000);
+    calc.apply(D, S, 'supX', '99,999,999');
+    assert.equal(S.supOv, 99999999, '여덟 자리는 받아요(출고가보다 큰 공시가 있는 단말이 있어 막지 않아요)');
+  });
+  // 전체 점검 2차 CONSULT-5: 추가지원금 칸을 지우면 0원으로 굳지 않고 바로 자동 값으로 돌아가요(0원은 [추가지원금]을 끄면 돼요).
+  test('ext_clear_auto: 추가지원금 칸을 비우면 자동 값으로 돌아가요', () => {
+    const { D, S, g } = play(caseIn('m_cash_gongsi'));
+    const auto = calc.quote(D, S).cur.ext;
+    assert.ok(auto > 0, '자동 추가지원금이 있어야 이 시험이 뭔가를 봐요');
+    calc.apply(D, S, 'ext', '50000');
+    assert.equal(calc.quote(D, S).cur.ext, 50000);
+    assert.equal(S.extMan, true);
+    assert.equal(calc.apply(D, S, 'ext', '').say, '');
+    const Q = calc.quote(D, S);
+    assert.equal(S.extMan, false);
+    assert.equal(S.extOff, false);
+    assert.equal(S.ext, auto);
+    assert.equal(Q.cur.ext, auto);
+    assert.equal(calc.form(D, S, Q, g.today).value.ext, calc.won(auto));
+    // 손으로 넣은 값은 유형을 바꿔도 그대로예요(st_typ_after_ext와 같은 약속).
+    calc.apply(D, S, 'ext', '70000');
+    calc.apply(D, S, 'typ', 'chg');
+    assert.equal(calc.quote(D, S).cur.ext, 70000);
+  });
+  // 전체 점검 2차 CONSULT-8: 연도가 다섯·여섯 자리인 날짜는 종이가 못 읽어 기본 날짜로 찍혀요. 칸에서부터 받지 않아요.
+  test('date_shape: 변경일 · 해지일은 빈 글이나 YYYY-MM-DD만 받고, 아니면 앞 값 그대로예요', () => {
+    const { D, S } = play(caseIn('cs_plan1'));
+    assert.equal(S.chPlanD, '2027-07-01');
+    for (const bad of ['20270-07-01', '202707-01-05', '2027-7-1', '내일']) {
+      assert.equal(calc.apply(D, S, 'chPlanD', bad).say, '', bad);
+      assert.equal(S.chPlanD, '2027-07-01', bad);
+    }
+    calc.apply(D, S, 'chPlanD', '2027-08-15');
+    assert.equal(S.chPlanD, '2027-08-15');
+    calc.apply(D, S, 'chPlanD', '');
+    assert.equal(S.chPlanD, '', '비우면 기본 날짜로 돌아가요');
+    calc.apply(D, S, 'chPlanD2', '20271-01-05');
+    assert.equal(S.chPlanD2, '');
+    calc.apply(D, S, 'chPlanD2', '2027-12-01');
+    assert.equal(S.chPlanD2, '2027-12-01');
+    calc.apply(D, S, 'chOffD', ['ins', '20270-03-20']);
+    assert.equal((S.chOffD || {}).ins, undefined);
+    calc.apply(D, S, 'chOffD', ['ins', '2027-03-20']);
+    calc.apply(D, S, 'chOffD', ['ins', '202703-20-01']);
+    assert.equal(S.chOffD.ins, '2027-03-20');
+    calc.apply(D, S, 'chOffD', ['ins', '']);
+    assert.equal(S.chOffD.ins, '');
+    for (const id of ['chWdI', 'chWdT', 'chWdT2', 'chWdX', 'chWdC']) {
+      calc.apply(D, S, id, '2028-01-05');
+      calc.apply(D, S, id, '20280-01-05');
+      assert.equal(S[id], '2028-01-05', id);
+      calc.apply(D, S, id, '');
+      assert.equal(S[id], '', id);
+    }
+  });
+  // 전체 점검 2차 CALC-9: 자동 카드가가 10원 아래를 버리기 전 선납을 빼면 할부원금 1~9원(월 할부금 0원)이 남아요.
+  test('pre_floor_card: 제휴카드 자동 카드가는 10원 아래를 버린 선납을 빼요', () => {
+    const { D, S } = play(caseIn('m_cash_gongsi'));
+    calc.apply(D, S, 'pay', '할부');
+    calc.apply(D, S, 'card', '제휴카드');
+    calc.apply(D, S, 'pre', '55,555');
+    const c = calc.quote(D, S).cur;
+    assert.equal(c.pay, '할부24');
+    assert.equal(c.cash, 55550);
+    assert.equal(c.cardAmt, 449450);
+    assert.equal(c.P, 0);
+    assert.equal(c.price - c.sup - c.ext, c.cash + c.cardAmt, '선납 + 카드가 = 남은 기기값');
+  });
+  // 전체 점검 2차 CALC-10: 할부 선납이 남은 금액보다 크면 칸(친 값)과 내역(들어간 값)이 달라요. 받되 알려요.
+  test('pre_over_rest: 할부 선납이 남은 금액보다 크면 받고 알려요(친 값은 그대로)', () => {
+    const { D, S } = play(caseIn('st_pre_cap'));
+    const r = calc.apply(D, S, 'pre', '1,000,000');
+    assert.match(r.say, /^선납은 남은 금액 [\d,]+원까지만 들어가요$/);
+    assert.equal(S.pre, 1000000);
+    const Q = calc.quote(D, S);
+    assert.equal(Q.cur.cash, Q.sel.base - Q.sel.card);
+    assert.equal(r.say, `선납은 남은 금액 ${calc.won(Q.cur.cash)}원까지만 들어가요`);
+    assert.equal(calc.preSay(D, S, Q), r.say, '화면이 그릴 때마다 다시 보는 글도 같아요');
+    // 선택약정으로 바꿔 남은 금액이 커지면 친 값이 다 들어가고 안내도 없어요.
+    calc.apply(D, S, 'dcT', '선');
+    const Q2 = calc.quote(D, S);
+    assert.equal(Q2.cur.cash, 1000000);
+    assert.equal(calc.preSay(D, S, Q2), '');
+    calc.apply(D, S, 'dcT', '공시');
+    assert.equal(calc.apply(D, S, 'pre', '200,000').say, '');
+    assert.equal(calc.preSay(D, S, calc.quote(D, S)), '');
+    // 현금 결제면 선납 칸을 쓰지 않아 안내가 없어요. 견적이 없어도 던지지 않아요.
+    calc.apply(D, S, 'pre', '1,000,000');
+    calc.apply(D, S, 'pay', '현금');
+    assert.equal(calc.preSay(D, S, calc.quote(D, S)), '');
+    assert.equal(calc.preSay(D, S, null), '');
+  });
 });
 
 /* 고르기 목록: 사본이 숨기는 칸·빈 칸 안내(값 '' 하나뿐)는 [] */
@@ -524,6 +648,39 @@ describe('plan3', () => {
     assert.equal(S.ins, kins);
     assert.notEqual(S.ins, insSk);
   });
+  // 전체 점검 CONSULT-3: 다른 통신사 줄은 번호이동으로 계산한 줄이라, 기기변경 상담에서 누르면 유형도 번호이동이 돼요.
+  test('m_type_chg(기기변경)의 KT 줄을 누르면 번호이동 · 금액이 누른 줄과 같아요', () => {
+    const { D, S, Q } = play(caseIn('m_type_chg'));
+    assert.equal(S.typ, 'chg');
+    const row = calc.compare3(D, S, Q).find(r => r.car === 'KT');
+    assert.ok(row && row.sup > 0, 'KT 줄이 있어야 이 시험이 뭔가를 봐요');
+    calc.plan3(D, S, row);
+    assert.equal(S.car, 'KT');
+    assert.equal(S.typ, 'mnp');
+    const q = calc.quote(D, S);
+    assert.equal(q.A.s, row.sup);
+    assert.equal(q.A.m + q.A.f, row.mA);
+    assert.equal(q.B.m + q.B.f, row.mB);
+  });
+  test('번호이동 · 신규 상담은 다른 통신사 줄을 눌러도 유형이 그대로예요', () => {
+    for (const typ of ['mnp', 'new']) {
+      const { D, S, Q } = play({ ...caseIn('m_cmp_tie'), S: { ...caseIn('m_cmp_tie').S, typ } });
+      const row = calc.compare3(D, S, Q).find(r => r.car === 'KT');
+      calc.plan3(D, S, row);
+      assert.deepEqual([S.car, S.typ], ['KT', typ]);
+    }
+  });
+  test('지금 통신사 줄을 누르면 아무것도 바뀌지 않아요(손으로 고른 보험 · 부가가 기본값으로 돌아가지 않게)', () => {
+    const { D, S } = play(caseIn('m_type_chg'));
+    calc.apply(D, S, 'ins', '');
+    calc.apply(D, S, 'a1', 'T 우주패스 mini');
+    const Q = calc.quote(D, S);
+    const own = calc.compare3(D, S, Q).find(r => r.own);
+    assert.ok(own && own.car === S.car);
+    const before = structuredClone(S);
+    assert.equal(calc.plan3(D, S, own), S);
+    assert.deepEqual(S, before);
+  });
 });
 
 /* ---------- Task 7: 요금 변경 계획(모바일) ---------- */
@@ -593,6 +750,78 @@ describe('consult', () => {
     assert.ok(play(caseIn('cs_plan2_before_1')).C.warn.includes('2차 변경일이 1차 변경일보다 빠르거나 같아요'));
     assert.ok(!play(caseIn('cs_plan2')).C.warn.includes('2차 변경일이 1차 변경일보다 빠르거나 같아요'));
   });
+  // 전체 점검 2차 CONSULT-10: 1차 변경일을 고르지 않으면 기본 날짜(D+186)가 1차 날짜예요. 2차는 그 날짜와 견줘요.
+  test('plan2_before_default: 1차 변경일이 기본 날짜여도 2차가 그보다 빠르거나 같으면 알림(칸 아래 글도)', () => {
+    const W2 = '2차 변경일이 1차 변경일보다 빠르거나 같아요';
+    const { D, S, g } = play(caseIn('cs_plan2'));
+    calc.apply(D, S, 'chPlanD', '');
+    for (const [n, want] of [[156, true], [186, true], [187, false]]) {
+      calc.apply(D, S, 'chPlanD2', calc.addDays(g.today, n));
+      const Q = calc.quote(D, S), C = calc.consult(D, S, Q, g.today);
+      assert.equal(C.warn.includes(W2), want, `D+${n} ${JSON.stringify(C.warn)}`);
+      assert.equal(calc.form(D, S, Q, g.today).note.chPlanNote2, want ? W2 : '', `D+${n}`);
+    }
+  });
+  // 전체 점검 2차 CONSULT-9 · CALC-6: 해지를 체크한 부가 · 보험을 지우거나 바꾸면 그 체크와 해지일도 같이 지워요.
+  test('off_gone: 해지 체크한 보험을 미가입으로 바꾸면 해지 칸 · 날짜 줄 · 체크가 없어지고, 다시 넣어도 체크가 돌아오지 않아요', () => {
+    const { D, S, g } = play(caseIn('m_cash_gongsi'));
+    const ins = S.ins;
+    assert.ok(ins, '보험이 있어야 이 시험이 뭔가를 봐요');
+    calc.apply(D, S, 'chOff', ['ins', true]);
+    calc.apply(D, S, 'chOffD', ['ins', calc.addDays(g.today, 120)]);
+    assert.equal(calc.consult(D, S, calc.quote(D, S), g.today).head.length, 2);
+    assert.ok(calc.consult(D, S, calc.quote(D, S), g.today).head[1].endsWith(' 보험 해지'));
+    calc.apply(D, S, 'ins', '');
+    let Q = calc.quote(D, S), C = calc.consult(D, S, Q, g.today);
+    assert.deepEqual(C.head, ['개통 시', '변경 후']);
+    assert.deepEqual(C.dates, []);
+    assert.deepEqual(S.chOff, []);
+    assert.deepEqual(S.chOffD, {});
+    calc.apply(D, S, 'ins', ins);
+    Q = calc.quote(D, S);
+    C = calc.consult(D, S, Q, g.today);
+    assert.deepEqual(S.chOff, []);
+    assert.deepEqual(C.head, ['개통 시', '변경 후']);
+    const row = C.rows.find(r => r[0] === '보험');
+    assert.deepEqual(row[1], [Q.cur.insFee, Q.cur.insFee]);
+    assert.deepEqual(calc.form(D, S, Q, g.today).chAdd.find(r => r[0] === 'ins').slice(4, 5), [false]);
+  });
+  test('off_gone: 해지 체크한 부가1을 비우면 해지 칸이 없어지고, 다른 부가1을 골라도 해지로 치지 않아요', () => {
+    const { D, S, g } = play(caseIn('cs_off_undo'));
+    const old = S.a1;
+    calc.apply(D, S, 'chOff', ['a1', true]);
+    calc.apply(D, S, 'a1', '');
+    let Q = calc.quote(D, S), C = calc.consult(D, S, Q, g.today);
+    assert.deepEqual(C.head, ['개통 시', '변경 후']);
+    assert.deepEqual(C.dates, []);
+    assert.deepEqual(S.chOff, []);
+    const other = calc.addRows(D, S).find(x => x[1] === '부가1' && x[2] !== old && x[3] > 0);
+    calc.apply(D, S, 'a1', other[2]);
+    Q = calc.quote(D, S);
+    C = calc.consult(D, S, Q, g.today);
+    const row = C.rows.find(r => r[0] === '부가1');
+    assert.deepEqual(row[1], [other[3], other[3]]);
+    assert.ok(!row[2].includes('해지'), JSON.stringify(row));
+    assert.deepEqual(C.head, ['개통 시', '변경 후']);
+    // 해지를 체크한 채 다른 부가1로 바꿔도(값이 바뀌면) 체크는 따라가지 않아요. 같은 값을 다시 고르면 그대로예요.
+    calc.apply(D, S, 'chOff', ['a1', true]);
+    calc.apply(D, S, 'chOffD', ['a1', calc.addDays(g.today, 100)]);
+    calc.apply(D, S, 'a1', other[2]);
+    assert.deepEqual(S.chOff, ['a1'], '같은 값이면 체크 그대로');
+    calc.apply(D, S, 'a1', old);
+    assert.deepEqual(S.chOff, []);
+    assert.deepEqual(S.chOffD, {});
+  });
+  test('off_gone: 자동으로 비워진 부가(체크만 남은 것)는 표 · 날짜 줄 · 칸 아래 글에 나오지 않아요', () => {
+    const { D, S, g } = play(caseIn('cs_off'));
+    S.a1 = '';
+    const Q = calc.quote(D, S), C = calc.consult(D, S, Q, g.today);
+    assert.deepEqual(C.head.map(x => x.replace(/^\S+ /, '')), ['시', '보험 해지']);
+    assert.deepEqual(C.dates.map(x => x[1]), [['보험 해지']]);
+    S.chOffD.a1 = calc.addDays(g.today, 5);
+    assert.ok(!calc.consult(D, S, Q, g.today).warn.includes(W_ADD));
+    assert.ok(!calc.form(D, S, Q, g.today).note.chAddNote.includes('빠른 날짜'));
+  });
 });
 
 /* 일부러 다른 것 2(약속 5-4): 유지일보다 이른 변경일은 warn. 금액은 날짜만 바뀌고 같아요 */
@@ -640,6 +869,30 @@ describe('consult warn', () => {
     const a = early(caseIn('cs_plan1'), (D, S, t) => calc.apply(D, S, 'chPlanD', calc.addDays(t, 100)), true).C;
     const b = early(caseIn('cs_off'), (D, S, t) => calc.apply(D, S, 'chOffD', ['a1', calc.addDays(t, 10)]), true).C;
     for (const C of [a, b]) { assert.ok(!C.warn.includes(W_PLAN)); assert.ok(!C.warn.includes(W_ADD)); }
+  });
+  // 전체 점검 2차 CALC-8: 종이(견적서 · 고객 안내장)는 요금제 변경일을 모레부터, 해지일을 내일부터만 써요(notice-vals).
+  // 그보다 이른 날을 고르면 화면 날짜와 종이 날짜가 달라지니 화면이 미리 알려요.
+  test('paper_date: 종이가 쓰지 않는 날짜(요금제 변경일 오늘 · 내일 · 지난 날, 해지일 오늘 · 지난 날)는 알림', () => {
+    const WP = '요금제 변경일이 오늘·내일·지난 날이면 종이에는 기본 날짜로 찍혀요. 날짜를 다시 골라 주세요';
+    const WA = '부가·보험 해지일이 오늘·지난 날이면 종이에는 기본 날짜로 찍혀요. 날짜를 다시 골라 주세요';
+    const plan = n => early(caseIn('cs_plan1'), (D, S, t) => calc.apply(D, S, 'chPlanD', calc.addDays(t, n))).C.warn;
+    for (const n of [0, 1, -180]) assert.ok(plan(n).includes(WP), `D${n} ${JSON.stringify(plan(n))}`);
+    for (const n of [2, 100, 186]) assert.ok(!plan(n).includes(WP), `D+${n}`);
+    assert.ok(!play(caseIn('cs_plan1')).C.warn.includes(WP));
+    // 바꿀 요금제를 고르지 않았으면 표에 날짜가 없으니 알리지 않아요.
+    const noPlan = early(caseIn('cs_off'), (D, S, t) => calc.apply(D, S, 'chPlanD', t)).C.warn;
+    assert.ok(!noPlan.includes(WP), JSON.stringify(noPlan));
+    const off = n => early(caseIn('cs_off'), (D, S, t) => calc.apply(D, S, 'chOffD', ['a1', calc.addDays(t, n)])).C.warn;
+    for (const n of [0, -30]) assert.ok(off(n).includes(WA), `D${n} ${JSON.stringify(off(n))}`);
+    for (const n of [1, 10, 93]) assert.ok(!off(n).includes(WA), `D+${n}`);
+    assert.ok(!off(0).includes(WP));
+    assert.ok(!play(caseIn('cs_off')).C.warn.includes(WA));
+    // 체크를 끈 줄의 날짜는 보지 않아요.
+    const unticked = early(caseIn('cs_off'), (D, S, t) => {
+      calc.apply(D, S, 'chOffD', ['a1', t]);
+      calc.apply(D, S, 'chOff', ['a1', false]);
+    }).C.warn;
+    assert.ok(!unticked.includes(WA), JSON.stringify(unticked));
   });
 });
 
@@ -909,6 +1162,16 @@ describe('form', () => {
     const hid = fresh(MOB, [['supX', '300000'], ['dcT', '선']]).F;
     assert.equal(hid.supOv, true);
     assert.equal(hid.note.supNote, '', '선약이면 공시 안내 칸은 숨어요');
+  });
+  test('공시를 출고가보다 크게 고치면 안내에 알려요(막지 않아요, 전체 점검 CALC-5)', () => {
+    const { F, QW } = fresh(MOB, [['supX', '5,000,000']]);
+    const price = QW.cur.price;
+    assert.equal(QW.cur.sup, 5000000, '막지 않아요');
+    assert.ok(F.note.supNote.startsWith('고친 값 · 자동 '), F.note.supNote);
+    assert.ok(F.note.supNote.endsWith(` · 출고가 ${calc.won(price)}원보다 커요. 금액을 확인해 주세요`), F.note.supNote);
+    const same = fresh(MOB, [['supX', String(price)]]).F.note.supNote;
+    assert.ok(same.endsWith('원 (칸을 비우면 되돌아가요)'), '딱 출고가는 그대로');
+    assert.ok(!fresh(MOB, [['supX', '300000']]).F.note.supNote.includes('출고가'));
   });
   test('추가지원금을 끄면 0', () => {
     const { F } = fresh(MOB, [['extOn', null]]);

@@ -7,6 +7,7 @@ import fs from 'node:fs';
 import * as calc from '../sales-calc.js';
 import { plain } from '../notice-kit.js';
 import { NOTICE_DOCS, noticeDefault, noticeShow, noticeModel, noticeSample } from '../notice-vals.js';
+import { recentState, snapOf } from '../consult-extra.js';
 
 const FX = JSON.parse(fs.readFileSync(new URL('./sales-fixture.json', import.meta.url), 'utf8'));
 const KIT = JSON.parse(fs.readFileSync(new URL('./notice-kit.json', import.meta.url), 'utf8'));
@@ -237,6 +238,15 @@ test('edited_dates_on_paper', () => {
   // 1차 줄이 안 찍히면(관리 값 비고 날짜도 안 고침) 2차 줄만 따로 찍지 않아요
   const lone = noticeModel(inputOf(q, { S: { ...q.S, chPlan: 'A', chPlan2: 'B', chPlanD2: '2027-09-01' } }), KIT, ['est']);
   assert.ok(!page(lone, 'est').plan.tips.some((t) => t[0].startsWith('요금제')), '1차 없이 2차만 찍히면 안 돼요');
+});
+
+// 전체 점검 PAPER-1: [최근 견적]으로 다른 날 다시 부른 상담은 그때 고친 변경일을 버려서 종이가 오늘 기준으로 찍혀요.
+// 20일 전(2026-11-18)에 남긴 견적의 변경일 2027-05-23은 그날의 D+186이지만 오늘(2026-12-08)부터는 D+166이에요.
+test('recent_load_resets_dates_on_paper', () => {
+  const o = snapOf({ ...M1.S, chPlanD: '2027-05-23' });
+  const tipsOf = (S) => page(noticeModel(inputOf(M1, { S }), KIT, ['est']), 'est').plan.tips;
+  assert.deepEqual(tipsOf(recentState(M1.D, o, true))[1], ['요금제 변경', '2027.5.23부터', '(D+166)'], '그날 다시 부르면 그때 날짜 그대로');
+  assert.deepEqual(tipsOf(recentState(M1.D, o))[1], ['요금제 변경', '2027.6.12부터', '(D+186)'], '다른 날 부르면 오늘 기준으로');
 });
 
 test('card_dc_and_partner', () => {

@@ -6,6 +6,7 @@ use std::fs;
 const GUIDE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../docs/1단계-설치-안내.md");
 const README: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/README.md");
 const ATTENDANCE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../attendance/README.md");
+const SALES1: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../docs/판매1-안내.md");
 const SALES2: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../docs/판매2-안내.md");
 const SALES3: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../docs/판매3-안내.md");
 const SALES4: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../docs/판매4-안내.md");
@@ -542,6 +543,37 @@ fn guide_antivirus_section_matches_row() {
     assert!(line.contains("goodphone-server-<판>"), "{line}");
     assert!(line.contains("처음 설치 전이면"), "{line}");
     assert!(code_has("install/run.rs", "다시 설치"));
+}
+
+/// 전체 점검 2차 DOCS-11: '사본'은 처음 나올 때 무엇인지 풀어 쓰고, PC [손님 보기]를 안내서가 알려 줘요.
+/// 풀어 쓴 글에는 시트 · 회사 이름을 넣지 않아요(공개 저장소예요). 사본과 일부러 다르게 한 것은 여섯이에요(CONSULT-5).
+#[test]
+fn sales1_guide_copy_word_and_show_button() {
+    let text = read(SALES1);
+    assert!(
+        text.contains("사본("),
+        "'사본'이 무엇인지 처음 나올 때 풀어 써요"
+    );
+    let first = text.find("사본").expect("사본");
+    let open = "사본(전에 쓰던 상담 시트의 사본)과 일부러 다르게 한 것이 여섯 있어요.";
+    assert!(
+        text[first..].starts_with(open),
+        "풀어 쓴 자리가 처음 나오는 자리이고, 이름 없이 풀어 써요"
+    );
+    assert!(
+        text.contains("\n  6. 추가지원금 칸을 비우면 바로 자동 값으로 돌아가요"),
+        "사본과 다르게 한 것 6번(추가지원금 칸 비우기)"
+    );
+    assert!(
+        text.contains("1번 · 4번 · 6번 자리는 금액이 달라도 정상이에요"),
+        "사본과 나란히 볼 때 금액이 다른 자리에 6번도 있어요"
+    );
+    assert!(text.contains("**[손님 보기]**"), "PC [손님 보기] 안내");
+    assert!(pc_has("'손님 보기'"), "화면의 [손님 보기] 단추");
+    assert!(
+        read(SALES3).contains("상담 시트 사본"),
+        "판매 ③ 안내서의 '사본'도 풀어 써요"
+    );
 }
 
 /// 판매 ② 접수 안내(계획 D Task 5): 절 차례(바뀌는 것 → 판매사 → 개통실 → 관리자 → 이럴 땐), 터미널 말·진짜 주소·

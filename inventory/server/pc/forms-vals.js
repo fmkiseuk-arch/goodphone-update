@@ -191,7 +191,10 @@ function mobileVals(input) {
   const agency = String(input.agencyForm || '');
   const serial = deal.serial_later ? '' : normSerial(deal.serial);
   const u = usimOf(deal.usim);
-  const cash = Math.max(0, c.price - c.sup - c.ext);
+  // 현금 결제는 10원 아래를 버려요(화면 현금가 · 접수와 같게, 전체 점검 2차 CALC-9): 화면의 현금가 + 카드가예요.
+  // 할부는 버리지 않아요(10원 아래는 할부원금에 들어가요).
+  const cash0 = Math.max(0, c.price - c.sup - c.ext);
+  const cash = n ? cash0 : Math.min(cash0, num(c.cash) + card);
   const pv = S.typ === 'mnp' ? prevOf(deal.prev_car) : '';
   const minor = input.kind === '미성년자' || input.age === '청소년';
   const plan = String(c.plan || '');

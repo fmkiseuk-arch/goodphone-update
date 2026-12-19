@@ -315,6 +315,37 @@ export function summary(body) {
   return rows;
 }
 
+const supAmt = (edit) => `자료 ${won(Math.round(Number(edit.auto) || 0))}원 → ${won(Math.round(Number(edit.now) || 0))}원`;
+
+/**
+ * 공시지원금을 손으로 고친 접수의 특이사항(전체 점검 CONSULT-15 · CALC-5): `edit`가 `{ auto, now }`(자료 값 · 고친 값)이면
+ * 맨 앞에 '[공시 고침: 자료 ○원 → ○원]'을 붙여요. 접수 몸은 그대로라 개통실이 확인 한 장 · 접수 상세 · 장부 특이사항에서 봐요.
+ * 서버 상한(500자)에 맞춰 뒤를 잘라요. 이미 붙어 있으면 다시 붙이지 않고, 고치지 않았으면(`edit` 없음) 받은 글 그대로예요.
+ */
+export function supMark(note, edit) {
+  if (!edit) return note;
+  return supFull(note, edit).slice(0, 500).join('');
+}
+
+/** 표시를 맨 앞에 붙인 글의 글자들(자르기 전). */
+function supFull(note, edit) {
+  const mark = `[공시 고침: ${supAmt(edit)}]`;
+  const t = str(note);
+  return Array.from(t.startsWith(mark) ? t : (t ? `${mark} ${t}` : mark));
+}
+
+/**
+ * 확인 한 장의 알림 줄: 공시지원금을 손으로 고쳤을 때만 글, 아니면 빈 글(알리기만 해요, 접수는 막지 않아요).
+ * `note`(판매사가 적은 특이사항)를 주면, 표시를 붙이느라 500자를 넘어 끝이 잘릴 때 몇 자가 잘렸는지도 알려요
+ * (접수하면 고칠 수 없으니 보내기 전에 줄일 수 있게요).
+ */
+export function supWarn(edit, note) {
+  if (!edit) return '';
+  const cut = supFull(note, edit).length - 500;
+  return `공시지원금을 직접 고쳤어요: ${supAmt(edit)}`
+    + (cut > 0 ? ` · 이 표시를 붙이느라 특이사항 끝 ${cut}자가 잘렸어요. 특이사항을 줄여 주세요.` : '');
+}
+
 const WCAR_SHORT = { SKB: 'SK', KT: 'KT', LGUPLUS: 'LG' };
 
 /** 대리점 목록 열쇠(약속 2-5, 1-3의 '통신사'): 모바일·세컨은 sale.car, 유선은 wcar를 짧은 글로(기타 유선은 sale.car). 서버 car_short와 같아요. */

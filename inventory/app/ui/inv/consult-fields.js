@@ -29,7 +29,7 @@ export const FIELDS = [
     { id: 'ins', label: '보험', kind: 'select', ev: 'change' },
     { id: 'a1', label: '부가1', kind: 'select', ev: 'change' },
     { id: 'a2', label: '부가2', kind: 'select', ev: 'change' },
-    { id: 'a3', label: '부가3', kind: 'text', ev: 'input', ph: '전체 부가 검색' },
+    { id: 'a3', label: '부가3', kind: 'text', ev: 'input', ph: '전체 부가 검색', max: 60 },
   ]),
   ...G('유선 상품', [
     { id: 'inet', label: '인터넷', kind: 'select', ev: 'change' },
@@ -55,7 +55,7 @@ export const FIELDS = [
   ]),
   ...G('단말 대금', [
     { id: 'dcT', label: '공시/선약', kind: 'select', ev: 'change', opts: [['공시', '공시'], ['선', '선약']] },
-    { id: 'supX', label: '공시지원금 (고칠 수 있음)', kind: 'money', ev: 'input', ph: '공시지원금' },
+    { id: 'supX', label: '공시지원금 (고칠 수 있음)', kind: 'money', ev: 'input', ph: '공시지원금', max: 10 },
     { id: 'dcM', label: '약정 개월', kind: 'select', ev: 'change', opts: [['24', '24개월'], ['12', '12개월']] },
     { id: 'extOn', label: '추가지원금', kind: 'toggle', ev: 'click' },
     { id: 'ext', label: '추가지원금(원)', kind: 'money', ev: 'input' },
@@ -101,7 +101,8 @@ export const PLAIN = ['pbenefit', 'chg', 'wx', 'color', 'inetX', 'inetXFee', 'tv
 export const NOTES = {
   devq: 'devNote', ins: 'insNote', combX: 'combNote', supX: 'supNote', pre: 'preNote', csCombAmt: 'csCombNote',
   chPlanD: 'chPlanNote', chPlanD2: 'chPlanNote2', chWdC: 'chWNote', ext: 'extNote', cardAmt: 'cardAmtNote',
+  a3: 'a3Note',
 };
 
-/** 빨간 안내 칸: 출고가를 넘어 안 받은 금액 칸(계산 파일 CAPPED)의 안내. */
-export const ERR_NOTES = new Set(['preNote', 'extNote', 'cardAmtNote']);
+/** 빨간 안내 칸: 출고가를 넘어 안 받은 금액 칸(계산 파일 CAPPED)의 안내 · 목록에 없어 안 받은 부가3 글의 안내. */
+export const ERR_NOTES = new Set(['preNote', 'extNote', 'cardAmtNote', 'a3Note']);

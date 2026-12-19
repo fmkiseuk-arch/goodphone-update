@@ -364,9 +364,9 @@ label.pb-check input { flex: none; width: 20px; height: 20px; margin: 0; }
 .cs-plan th, .cs-plan td { padding: 4px 8px; border-bottom: 1px solid var(--line); vertical-align: top; white-space: nowrap; }
 .cs-plan .l { text-align: left; }
 .cs-plan .n { text-align: right; font-variant-numeric: tabular-nums; }
-.cs-plan small { display: block; color: var(--muted); font-size: 11px; font-weight: 400; }
+.cs-plan small { display: block; color: var(--muted); font-size: 13px; font-weight: 400; }
 .cs-plan td.chg { color: var(--primary); font-weight: 600; }
-.cs-plan .nm { display: block; color: var(--muted); font-size: 11px; font-weight: 400; }
+.cs-plan .nm { display: block; color: var(--muted); font-size: 13px; font-weight: 400; }
 .cs-plan tr.tt th, .cs-plan tr.tt td { border-top: 2px solid var(--line); font-weight: 700; }
 .cs-warn { margin-bottom: 6px; padding: 6px 10px; border-radius: 8px; background: #fff4d6; color: #8a5a00; font-size: 14px; }
 .cs-tot { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px; margin-top: 8px; }
@@ -442,6 +442,7 @@ details.cs-recentbox > summary { font-size: 16px; font-weight: 600; cursor: poin
 .cs-caps, .cs-col { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
 .cs-caps button, .cs-col button { padding: 6px 12px; font-size: 14px; }
 .cs-caps button.on, .cs-col button.on { background: var(--primary-soft); border-color: var(--primary); color: var(--primary); font-weight: 700; }
+.cs-col .cs-col-hint { align-self: center; }
 /* 오늘 자료가 아니에요(노란 줄) */
 .cs-head .cs-stale { margin: 6px 0 0; }
 /* 상담 정보 칸(판매 ① 3D Task 7): 단말 사진·색상 · 요금제 · 유선 · 카드. 폰 너비에서 한 줄로 쌓아요. */

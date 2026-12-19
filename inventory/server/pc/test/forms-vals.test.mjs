@@ -109,6 +109,43 @@ test('mobile_sy12_cash', () => {
   for (const k of ['gs', 's24', 'hal', 'new', 'mnp', 'card']) assert.equal(c[k], false, k);
 });
 
+// 전체 점검 CALC-3: 손으로 넣은 추가지원금이 출고가 − 공시지원금보다 커도 종이의 지원금 합은 출고가를 넘지 않아요.
+test('mobile_ext_over_rest', () => {
+  const q = quoteOf({ devc: 'SM-S931N' }, [['typ', 'mnp'], ['pay', '현금'], ['ext', '1,000,000']]);
+  assert.deepEqual([q.Q.cur.price, q.Q.cur.sup, q.S.ext], [1155000, 500000, 1000000], '견적 바탕');
+  const { vals: v } = keep(formVals(mobileInput(q)));
+  assert.equal(v.ext, '655,000');
+  assert.equal(v.gsExt, '655,000');
+  assert.equal(v.supTot, '1,155,000');
+  assert.equal(v.gsTot, '1,155,000');
+  assert.equal(v.pen12g, '770,000', '1,155,000 × 12 / 18');
+  assert.equal(v.pen18g, '385,000', '1,155,000 × 6 / 18');
+  assert.equal(v.cashPrice, '0');
+});
+
+// 전체 점검 2차 CALC-9: 현금 결제는 10원 아래를 버려요(화면 현금가 · 접수). 종이의 현금 구매가도 같은 금액이어야 해요.
+test('mobile_cash_floor10', () => {
+  const q = quoteOf({ devc: 'SM-S931N' }, [['typ', 'mnp'], ['pay', '현금'], ['ext', '123,457']]);
+  assert.deepEqual([q.Q.cur.price - q.Q.cur.sup - q.Q.cur.ext, q.Q.cur.cash], [531543, 531540], '견적 바탕');
+  const { vals: v } = keep(formVals(mobileInput(q)));
+  assert.equal(v.cashPrice, '531,540');
+  assert.equal(v.cashH, '531,540');
+  assert.equal(v.buy, '531,540');
+  assert.equal(v.pre, '531,540', '화면 현금가');
+  // 제휴카드를 같이 쓰면 화면의 현금가 + 카드가예요.
+  const qc = quoteOf({ devc: 'SM-S931N' }, [['typ', 'mnp'], ['pay', '현금'], ['ext', '123,457'], ['card', '제휴카드'], ['cardSel', '0'], ['cardAmt', '100000']]);
+  assert.deepEqual([qc.Q.cur.cash, qc.Q.cur.cardAmt], [431540, 100000], '견적 바탕');
+  const vc = keep(formVals(mobileInput(qc))).vals;
+  assert.equal(vc.cashPrice, '531,540');
+  assert.equal(vc.buy, '531,540');
+  // 할부는 버리지 않아요(10원 아래는 할부원금에 들어가요): 현금 구매가 − 선납 − 카드가 = 할부원금 그대로예요.
+  const qi = quoteOf({ devc: 'SM-S931N' }, [['typ', 'mnp'], ['pay', '할부'], ['ext', '123,457']]);
+  const vi = keep(formVals(mobileInput(qi))).vals;
+  assert.equal(vi.cashPrice, '531,543');
+  assert.equal(vi.P, '531,543');
+  assert.equal(vi.buy, '531,543');
+});
+
 test('checks_table', () => {
   const base = mobileInput(M1);
   const ck = (curPatch = {}, o = {}) => keep(formVals({ ...base, cur: { ...base.cur, ...curPatch }, ...o })).c;

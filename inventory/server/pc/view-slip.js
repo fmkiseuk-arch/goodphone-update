@@ -54,9 +54,10 @@ let ticking = false;
 
 /**
  * 접수 칸을 만들어요. getSale()은 지금 견적의 saleOf 값(없으면 null),
- * hooks = {nexts(), goNext(mode), newConsult(), formsInput(), price(), priceRegion(placeId), priceAgency()}.
+ * hooks = {nexts(), goNext(mode), newConsult(), formsInput(), price(), priceRegion(placeId), priceAgency(), supEdit()}.
  * formsInput()은 서식지 값의 바탕(없으면 null, 기타면 {etc}). 판매 ④: price()는 단가표 칸의 {req, q} · {why} · null,
  * priceRegion(placeId)는 접수 매장의 지역, priceAgency()는 고른 대리점이 바뀌었다고 칸에 알려요.
+ * supEdit()은 공시지원금을 손으로 고친 견적이면 {auto, now}(자료 값 · 고친 값), 아니면 null이에요.
  */
 export function slipPanel(ctx, getSale, hooks) {
   const el = h('section', { class: 'slip', 'aria-label': '판매 접수' });
@@ -173,6 +174,11 @@ function toEdit() {
 /** 단가표 칸의 지금 값(모바일 견적만): {req, q} · {why} · null. */
 function priceOf(sale) {
   return sale && sale.sk === '모바일' && cur && cur.hooks.price ? cur.hooks.price() : null;
+}
+
+/** 공시지원금을 손으로 고친 접수면 {auto, now}, 아니면 null(전체 점검 CONSULT-15 · CALC-5: 알리기만 해요, 접수는 막지 않아요). */
+function supEditOf(sale) {
+  return sale && !wiredOf(sale) && cur && cur.hooks.supEdit ? cur.hooks.supEdit() : null;
 }
 
 /** 접수 몸에 붙일 단가표 값(서버 `price`). 계산하지 못했으면 null(접수는 막지 않아요). */
@@ -687,11 +693,15 @@ function sumBox() {
   const last = SL.stage === 'fail'
     ? btn('다시 보내기', 'primary', () => send(false), { disabled: SL.busy })
     : btn('접수 확정', 'primary', () => send(false), { disabled: SL.busy });
+  // 표시를 붙이느라 특이사항 끝이 잘렸으면 같은 줄에서 알려요(판매사가 적은 글 = SL.deal.note 로 세요).
+  const supW = F.supWarn(supEditOf(SL.body.sale), SL.deal.note);
   return h('div', { class: 'slip-sum' },
     h('h3', null, '보내기 전에 한 번 더 봐 주세요'),
     h('table', { class: 'slip-sum-t' }, h('tbody', null, rows.map(([k, v]) => h('tr', null, h('th', null, k), h('td', null, v))))),
     // 단가표 경고(지역 다름 · 받은 돈 다름)는 알리기만 해요(접수는 막지 않아요, 판매 ④ 설계 5-6).
     ps.warns.map(w => h('p', { class: 'cs-warn slip-price-warn' }, w)),
+    // 공시지원금을 손으로 고친 접수도 알리기만 해요(특이사항 맨 앞에 같은 표시가 붙어 개통실도 봐요).
+    supW ? h('p', { class: 'cs-warn slip-sup-warn' }, supW) : null,
     h('p', { class: 'notice slip-lock' }, LOCK_NOTE),
     h('div', { class: 'buttons' }, last));
 }
@@ -709,6 +719,8 @@ function bodyOf(sale) {
   if (cust.kind !== '미성년자' && cust.kind !== '법인') for (const k of AGENT) cust[k.split('.')[1]] = '';
   const deal = { ...SL.deal };
   for (const k of MONEY) deal[k] = moneyOf(deal[k]);
+  // 공시지원금을 손으로 고친 접수는 특이사항 맨 앞에 표시를 붙여요(접수 몸의 칸은 그대로, 전체 점검 CONSULT-15 · CALC-5).
+  deal.note = F.supMark(deal.note, supEditOf(sale));
   if (wiredOf(sale)) {
     Object.assign(deal, { prev_car: '', serial: '', serial_later: false, usim_only: false, usim: '' });
   } else {

@@ -383,7 +383,8 @@ function devSrc(q){const d0=curDev();q=String(q||'').trim();if(d0&&q==devLabel(d
     if(!dev||!pl)return null;
     const typ=TYPES.find(t=>t[0]==S.typ)[1];const carName=CAR_GRP[S.car];const n=+S.mon;
     if(S.extOff){S.ext=0;}else if(S.extAuto&&!S.extMan){const s=supNow(dev,pi);const sd=S.dc=='공시'?s:0;const lim=wonSet(setv(S.mode=='s'?'추가지원금 세컨':'추가지원금 모바일'));S.ext=Math.min(lim,Math.max(0,dev.price-sd));}
-    if(S.card=='제휴카드'&&S.cardAuto){const s=supNow(dev,pi);const sd=S.dc=='공시'?s:0;S.cardAmt=Math.max(0,dev.price-sd-S.ext-(n?(+S.pre||0):0));}
+    if(S.card=='제휴카드'&&S.cardAuto){const s=supNow(dev,pi);const sd=S.dc=='공시'?s:0;/* 선납은 10원 아래를 버린 값으로 빼요(calc의 현금과 같게: 할부원금 1~9원이 남지 않게, 전체 점검 2차 CALC-9) */
+      S.cardAmt=Math.max(0,dev.price-sd-S.ext-(n?Math.floor((+S.pre||0)/10)*10:0));}
     const A=calc(dev,pi,pl,'공시'),B=calc(dev,pi,pl,'선');const sel=S.dc=='공시'?A:B;
     {const ov=supOk();if(!ov)S.supOv=null;}
     const sf=addFee('a1')+addFee('a2')+addFee('a3'),inf=insFee();const tot=sel.m+sel.f+sf+inf;
@@ -394,11 +395,14 @@ function devSrc(q){const d0=curDev();q=String(q||'').trim();if(d0&&q==devLabel(d
       benefit:S.mode=='m'?suffix:String(S.pbenefit||'').trim(),benefitFee:0,chg:String(S.chg||'').trim(),ins:S.ins,insFee:inf,
       a1:S.a1,a1Fee:addFee('a1'),a2:S.a2,a2Fee:addFee('a2'),a3:S.a3,a3Fee:addFee('a3'),addSum:sf,
       cardType:S.card=='없음'?'':S.card,cardName:r?r[1]:'',cardDisc,
-      price:dev.price,dc:S.dc=='공시'?'공시':'선약'+S.dc.slice(1),sup:sel.sd,ext:+S.ext||0,pay:n?'할부'+n:'현금',cash:sel.cash,cardAmt:sel.card,P:sel.P,
+      price:dev.price,dc:S.dc=='공시'?'공시':'선약'+S.dc.slice(1),sup:sel.sd,ext:Math.min(+S.ext||0,Math.max(0,dev.price-sel.sd)),pay:n?'할부'+n:'현금',cash:sel.cash,cardAmt:sel.card,P:sel.P,
       m:sel.m,disc:sel.disc,total:tot,asof:D.v,gsAmt:A.s,syDisc:B.disc};
     const tA=A.m+A.f+sf+inf,tB=B.m+B.f+sf+inf;
     /* diff는 판정 글에 보이는 금액(비슷이면 0), d는 선약 − 공시 총액 그대로 */
     return {cur,A,B,sel,tA,tB,bw,diff:bw=='비슷'?0:Math.abs(d),d,H,sf,inf,cardDisc,cardM,card:r,dev,pi,pl,typ,carName,n};}
+  /* 할부 선납이 남은 금액(기기값 − 지원금 − 카드가)보다 크면 선납 칸 아래 안내 글, 아니면 빈 글(전체 점검 2차 CALC-10).
+     친 값(S.pre)은 그대로 둬요: 공시/선약을 바꾸면 남은 금액도 바뀌어요. 10원 아래는 원래 버리니 견주지 않아요 */
+  function preSay(Q){if(!ms()||!+S.mon||!Q||!Q.sel)return '';return Math.floor((+S.pre||0)/10)*10>Q.sel.base-Q.sel.card?`선납은 남은 금액 ${won(Q.sel.cash)}원까지만 들어가요`:'';}
   /* ---------- 칸 바뀜 (사본 처리기의 S 부분. 화면 칸에 다시 써 넣는 줄·render는 빼요) ---------- */
   const autoAll=()=>{S.planAuto=S.extAuto=S.insAuto=S.cardAuto=S.addAuto=S.combAuto=true;};
   /* 사본 setDevice: 재고 미리 받기(stkRow·stkSer·stkPre)는 접수(②) 칸이라 빼요 */
@@ -423,6 +427,10 @@ function devSrc(q){const d0=curDev();q=String(q||'').trim();if(d0&&q==devLabel(d
     S.pre=0;saleDefaults(S);S.onestop='OFF';if(!keep){S.mob='';S.mobFee=0;}fillCard();}
   function clearProducts(){S.devc='';S.plan=null;S.ins='';S.a1=S.a2=S.a3='';S.ext=0;WPARTS.forEach(([k])=>S[k]='');S.comb='';S.combC='';S.combDisc=0;autoAll();fillAll();}
   const digits=v=>String(v==null?'':v).replace(/[^\d]/g,'');
+  /* 날짜 칸은 빈 글이나 YYYY-MM-DD만 받아요(전체 점검 2차 CONSULT-8: 연도 다섯·여섯 자리는 종이가 못 읽어 기본 날짜로 찍혀요) */
+  const ymdOk=v=>v==null||v===''||/^\d{4}-\d{2}-\d{2}$/.test(String(v));
+  /* 부가·보험이 바뀌면 그 줄의 해지 체크·해지일도 지워요(전체 점검 2차 CONSULT-9 · CALC-6: 지운 뒤 '○○ 해지' 칸이 남거나, 새로 고른 부가가 말없이 해지로 잡히지 않게) */
+  function offDrop(k,was){if(String(was==null?'':was)===String(S[k]==null?'':S[k]))return;if(Array.isArray(S.chOff)&&S.chOff.includes(k))S.chOff=S.chOff.filter(x=>x!=k);if(S.chOffD&&k in S.chOffD)delete S.chOffD[k];}
   /* 사본 isColor: 색상 목록(관리 색상표 = D.adm.colors)에 있는 이름인지. 사본 LISTS['색상']은 ①에 없어요 */
   function isColor(v){const CL=A.colors||{};for(const k in CL)if((CL[k]||[]).includes(v))return true;return false;}
   /* 사본 applyMode의 색상 칸: 유선으로 가면 비었거나 색상 이름인 칸에 연계 모델명, 유선에서 나오면 모델명·직접 적은 글은 비움 */
@@ -445,20 +453,20 @@ function devSrc(q){const d0=curDev();q=String(q||'').trim();if(d0&&q==devLabel(d
       case 'plan':{const dev=curDev();if(!dev)break;const o=bases(avail(dev)).find(x=>x.b==v);if(!o)break;
         const p=o.v.find(x=>!x.q&&benOk(x.p[1],S.car))||o.v.find(x=>!x.s)||o.v.slice().sort((a,b)=>a.p[2]-b.p[2])[0];S.plan=p.p[0];S.planAuto=false;S.extAuto=true;fillPlan();break;}
       case 'benefit':S.plan=+v;S.planAuto=false;S.extAuto=true;break;
-      case 'ins':S.ins=v;S.insAuto=false;fillIns();break;
-      case 'a1':case 'a2':S[id]=v;break;
-      case 'a3':S.a3=String(v==null?'':v).trim();break;
+      case 'ins':{const o=S.ins;S.ins=v;S.insAuto=false;fillIns();offDrop('ins',o);break;}
+      case 'a1':case 'a2':{const o=S[id];S[id]=v;offDrop(id,o);break;}
+      case 'a3':{const o=S.a3;S.a3=String(v==null?'':v).trim();offDrop('a3',o);break;}
       /* 공시지원금 고치기: 이번 판매(지금 통신사·단말·요금제·유형)에만. 비우면 자동 값으로 */
-      case 'supX':{const d=digits(v);if(d===''){S.supOv=null;}else{S.supOv=+d;S.supK=supKey();}S.extAuto=true;break;}
+      case 'supX':{const d=digits(v);if(d.length>8)break;if(d===''){S.supOv=null;}else{S.supOv=+d;S.supK=supKey();}S.extAuto=true;break;}
       case 'dcT':S.dc=v=='공시'?'공시':'선24';S.extAuto=true;break;
       case 'dcM':S.dc='선'+v;S.extAuto=true;break;
       case 'pay':S.pay=v;S.mon=S.pay=='할부'?+S.mons:0;break;
       case 'mons':S.mons=+v;if(S.pay=='할부')S.mon=S.mons;break;
-      /* 추가지원금·카드가도 출고가까지만(사장님 기본 검사: 오타 막기, 넘으면 그대로 두고 안내) */
-      case 'ext':{const d=digits(v),c=curDev(),mx=c?+c.price||0:0;if(mx&&+d>mx){say=`추가지원금은 출고가 ${won(mx)}원까지예요`;break;}S.ext=+d||0;S.extAuto=false;S.extOff=false;S.extMan=d!=='';break;}
+      /* 추가지원금·카드가도 출고가까지만(사장님 기본 검사: 오타 막기, 넘으면 그대로 두고 안내). 추가지원금 칸을 비우면 바로 자동 값으로 돌아가요(전체 점검 2차 CONSULT-5) */
+      case 'ext':{const d=digits(v),c=curDev(),mx=c?+c.price||0:0;if(mx&&+d>mx){say=`추가지원금은 출고가 ${won(mx)}원까지예요`;break;}S.ext=+d||0;S.extAuto=d==='';S.extOff=false;S.extMan=d!=='';break;}
       case 'extOn':S.extOff=!S.extOff;if(!S.extOff){S.extAuto=true;S.extMan=false;}break;
-      /* 선납금은 출고가까지만 (넘으면 그대로 두고 안내) */
-      case 'pre':{const n=unum(v),d=curDev(),mx=d?+d.price||0:0;if(mx&&n>mx){say=`현금가는 출고가 ${won(mx)}원까지예요`;break;}S.pre=n;break;}
+      /* 선납금은 출고가까지만 (넘으면 그대로 두고 안내). 할부에서 남은 금액보다 크면 받되 알려요(preSay) */
+      case 'pre':{const n=unum(v),d=curDev(),mx=d?+d.price||0:0;if(mx&&n>mx){say=`현금가는 출고가 ${won(mx)}원까지예요`;break;}S.pre=n;if(+S.mon)say=preSay(quote());break;}
       case 'cardAmt':{const n=+digits(v)||0,c=curDev(),mx=c?+c.price||0:0;if(mx&&n>mx){say=`카드가는 출고가 ${won(mx)}원까지예요`;break;}S.cardAmt=n;S.cardAuto=false;break;}
       case 'card':S.card=v;S.cardAuto=true;fillCard();break;
       case 'cardSel':S.cardIdx=v;S.cardTier=0;fillCard();break;
@@ -472,10 +480,10 @@ function devSrc(q){const d0=curDev();q=String(q||'').trim();if(d0&&q==devLabel(d
       case 'chBen':S.chBen=v;break;
       case 'chPlan2':S.chPlan2=v;S.chBen2='';break;
       case 'chBen2':S.chBen2=v;break;
-      case 'chPlanD':case 'chPlanD2':S[id]=v;break;
+      case 'chPlanD':case 'chPlanD2':if(ymdOk(v))S[id]=v;break;
       /* 해지 체크 [키, 참/거짓] · 해지일 [키, 'YYYY-MM-DD'] */
       case 'chOff':{const [k,on]=v;const L=(S.chOff||[]).filter(x=>x!=k);if(on)L.push(k);S.chOff=L;break;}
-      case 'chOffD':{const [k,d]=v;(S.chOffD||(S.chOffD={}))[k]=d;break;}
+      case 'chOffD':{const [k,d]=v;if(ymdOk(d))(S.chOffD||(S.chOffD={}))[k]=d;break;}
       /* 유선 무리 (사본 wcar·WPARTS·comb·combC·onestop 처리기). TV를 고르면 빈 셋톱에 기본 셋톱, TV를 비우면 그 셋톱도 비움 */
       case 'wcar':S.wcar=v;S.combAuto=true;fillWired();fillCard();break;
       case 'inet':case 'tv':case 'stb':case 'tv2':case 'stb2':S[id]=v==null?'':v;if(id=='tv2'&&!S.tv2)S.stb2='';if(id=='tv'&&!S.tv)S.stb='';
@@ -492,7 +500,7 @@ function devSrc(q){const d0=curDev();q=String(q||'').trim();if(d0&&q==devLabel(d
       case 'chCombC':S.chCombC=v;break;
       case 'chWx':S.chWx=!!v;break;
       case 'chWxFee':S.chWxFee=unum(v);break;
-      case 'chWdI':case 'chWdT':case 'chWdT2':case 'chWdX':case 'chWdC':S[id]=v;break;
+      case 'chWdI':case 'chWdT':case 'chWdT2':case 'chWdX':case 'chWdC':if(ymdOk(v))S[id]=v;break;
       default:return {S,say:''};}
     return {S,say};}
   /* ---------- 고르기 목록 (사본 fill*가 넣던 <option>의 [값, 글]. 숨긴 칸·빈 칸 안내는 []) ---------- */
@@ -587,7 +595,7 @@ function devSrc(q){const d0=curDev();q=String(q||'').trim();if(d0&&q==devLabel(d
     const warn=[];if(def&&[[cI!='-','chWdI'],[cT!='-','chWdT'],[cT2!='-','chWdT2'],[!!S.chWx,'chWdX'],[cC!='-','chWdC']].some(([on,id])=>on&&S[id]&&S[id]<def))warn.push('인터넷·TV 변경일이 유지일('+wd+'일)보다 빨라요');
     return {head:['개통 시','변경 후'],rows,tot:[num(Math.max(0,T1)),num(Math.max(0,T2))],dates:O.map(k=>[k,Gd[k]]),warn};}
   function consult(Q,today){csFillS();if(!ms()||!Q||!Q.cur)return null;const CUR=Q.cur,dAfter=n=>addDays(today,n);
-    const np1=csNewPlan(Q),np2=np1?csNewPlan(Q,'2'):null,np=np2||np1,off=S.chOff||[];
+    const np1=csNewPlan(Q),np2=np1?csNewPlan(Q,'2'):null,np=np2||np1,off=(S.chOff||[]).filter(k=>S[k]);/* 지금 있는 부가·보험의 해지 체크만(전체 점검 2차 CONSULT-9) */
     const f1=CUR.fee-(CUR.disc||0),f2=np?np[2]-(S.dc=='공시'?0:Math.floor(np[2]*0.25/10)*10):f1;
     const R1=[];const csRow=(t,a,an,b,bn)=>R1.push([t,[num(a),num(b)],[an?an:null,bn!=null&&bn!==an?(bn||'없음'):null]]);
     csRow('월 할부금'+(+S.mon?' ('+S.mon+'개월)':' (현금)'),CUR.m||0,'',CUR.m||0,null);let t1=(CUR.m||0)+f1,t2=(CUR.m||0)+f2;
@@ -621,8 +629,12 @@ function devSrc(q){const d0=curDev();q=String(q||'').trim();if(d0&&q==devLabel(d
     /* 약속 5-4의 2: 유지일·해지 가능일보다 이른 날짜 알림(금액은 그대로) */
     const warn=[],defP=pd?dAfter(pd+1):'',OD=S.chOffD||{};
     if(np1&&S.chPlanD&&defP&&S.chPlanD<defP)warn.push('요금제 변경일이 유지일('+pd+'일)보다 빨라요');
-    if(S.chPlan&&S.chPlan2&&S.chPlanD2&&S.chPlanD&&S.chPlanD2<=S.chPlanD)warn.push('2차 변경일이 1차 변경일보다 빠르거나 같아요');
+    /* 1차 날짜는 고르지 않으면 기본 날짜(dP)예요. 2차는 그 날짜와 견줘요(전체 점검 2차 CONSULT-10) */
+    if(S.chPlan&&S.chPlan2&&S.chPlanD2&&dP&&S.chPlanD2<=dP)warn.push('2차 변경일이 1차 변경일보다 빠르거나 같아요');
     if(off.some(k=>OD[k]&&dA&&OD[k]<dA))warn.push('부가·보험 해지일이 해지 가능일('+ad+'일)보다 빨라요');
+    /* 종이(견적서·고객 안내장)는 요금제 변경일을 모레부터, 해지일을 내일부터만 써요(notice-vals). 그보다 이른 날은 종이에 기본 날짜가 찍히니 알려요(전체 점검 2차 CALC-8) */
+    if(np1&&S.chPlanD&&S.chPlanD<dAfter(2))warn.push('요금제 변경일이 오늘·내일·지난 날이면 종이에는 기본 날짜로 찍혀요. 날짜를 다시 골라 주세요');
+    if(off.some(k=>OD[k]&&OD[k]<dAfter(1)))warn.push('부가·보험 해지일이 오늘·지난 날이면 종이에는 기본 날짜로 찍혀요. 날짜를 다시 골라 주세요');
     return {head,rows,tot:[num(Math.max(0,t1)),num(Math.max(0,t2))],dates:O.map(k=>[k,Gd[k]]),warn};}
   /* ---------- 화면 칸 상태 (사본 applyMode의 data-m 표 + fill*·syncWired·syncComb·syncDc·render0·csFill이 칸에 하던 일). S는 고치지 않아요 ---------- */
   function form(QW,today){const m=S.mode,w=m=='w',etc=S.wcar=='ETC',dAfter=n=>addDays(today,n),F={show:{},off:{},value:{},note:{}},sh=F.show,of=F.off,V=F.value,N=F.note;
@@ -651,17 +663,17 @@ function devSrc(q){const d0=curDev();q=String(q||'').trim();if(d0&&q==devLabel(d
     const au=Q?sup(Q.dev,Q.pi,S.typ)||0:0,ov=!!Q&&supOk();F.supOv=ov;F.extOn=!S.extOff;
     Object.assign(V,{dcT:g?'공시':'선',dcM:S.dc=='선12'?'12':'24',supX:Q?won(ov?S.supOv:au):'',extOn:!S.extOff,ext:won(S.extOff?0:S.ext),pay:S.pay,
       pre:won(Q&&!n?Q.sel.cash:S.pre),rest:won(Q&&n?Q.sel.P:0),mons:String(S.mons)});
-    N.supNote=ov&&g?`고친 값 · 자동 ${won(au)}원 (칸을 비우면 되돌아가요)`:'';
+    N.supNote=ov&&g?`고친 값 · 자동 ${won(au)}원 (칸을 비우면 되돌아가요)`+(S.supOv>Q.dev.price?` · 출고가 ${won(Q.dev.price)}원보다 커요. 금액을 확인해 주세요`:''):'';
     /* 요금 변경 계획 모바일 (사본 csFill 모바일 갈래) */
     const CL=csCombL(),R0=CL.filter(x=>x[1]==S.csComb),K=csCombCalc(Q?Q.cur.fee:0);hide(!hasLines(R0),'csLines');hide(K.R.length<2,'csCombC');
     const n1=csNewPlan(Q,''),n2=csNewPlan(Q,'2');of.chBen=!csPlanVars('').length;of.chBen2=!csPlanVars('2').length;hide(!S.chPlan,'chPlan2','chBen2','chPlanD2');of.chPlanD2=!S.chPlan2;
     const pd=+nv('요금제 유지일')||0,ad=+nv('부가 해지 가능일')||0,defP=pd?dAfter(pd+1):'',defA=ad?dAfter(ad):'',P1=S.chPlanD||defP,P2=S.chPlanD2||'';
     Object.assign(V,{csComb:s0(S.csComb),csLines:String(S.csLines||2),csCombC:s0(S.csCombC),csCombAmt:won(K.amt),chPlan:s0(S.chPlan),chBen:n1?String(n1[0]):'',chPlanD:P1,chPlan2:s0(S.chPlan2),chBen2:n2?String(n2[0]):'',chPlanD2:P2});
-    const off=S.chOff||[],OD=S.chOffD||{};F.chAdd=[];Object.assign(N,{csCombNote:'',chPlanNote:'',chPlanNote2:'',chAddNote:''});
+    const off=(S.chOff||[]).filter(k=>S[k]),OD=S.chOffD||{};F.chAdd=[];Object.assign(N,{csCombNote:'',chPlanNote:'',chPlanNote2:'',chAddNote:''});
     if(ms()){N.csCombNote=!S.csComb?(CL.length?'':'결합 목록이 비어 있어요 (관리 시트 결합 탭)'):!K.R.length?'모바일 '+(+S.csLines||2)+'회선에 맞는 줄이 결합 탭에 없어요':!K.row&&!K.man?'조건을 골라야 할인이 계산돼요':
         [K.row&&K.row[2],K.row&&K.row[8],K.row&&K.row[9]].filter(Boolean).join(' / ')+' — '+(K.man?'직접 적은 금액이에요 (결합이나 조건을 다시 고르면 자동으로 돌아가요)':K.pct?'모바일 요금 '+K.pct+'% 자동 계산':K.none?'결합 탭에 모바일 할인 금액이 없어요. 직접 적거나, 결합 탭 기타 할인 칸에 \'모바일 5500\'처럼 적으면 자동이에요':'결합 탭 금액으로 자동');
       N.chPlanNote=(pd?'안내장 기준 요금제 '+pd+'일 유지 → '+ymdS(defP)+'(D+'+(pd+1)+')부터 변경 가능':'변경일을 고르면 비교에 보여요')+(S.chPlanD&&defP&&S.chPlanD<defP?' · 고른 날짜가 유지일보다 빨라요':'');
-      N.chPlanNote2=!S.chPlan?'':!S.chPlan2?'두 번 바꿀 때만 고르세요 (예: 유지일 뒤 중간 요금제 → 나중에 더 낮은 요금제)':!P2?'2차 변경일을 골라 주세요':(S.chPlanD&&P2<=S.chPlanD?'2차 변경일이 1차 변경일보다 빠르거나 같아요':'');
+      N.chPlanNote2=!S.chPlan?'':!S.chPlan2?'두 번 바꿀 때만 고르세요 (예: 유지일 뒤 중간 요금제 → 나중에 더 낮은 요금제)':!P2?'2차 변경일을 골라 주세요':(P1&&P2<=P1?'2차 변경일이 1차 변경일보다 빠르거나 같아요':'');
       const AL=[['a1','부가1'],['a2','부가2'],['a3','부가3']].filter(x=>S[x[0]]).map(x=>[x[0],x[1],S[x[0]],addFee(x[0])]);if(S.ins)AL.push(['ins','보험',S.ins,insFee()]);
       F.chAdd=AL.map(x=>x.concat([off.includes(x[0]),OD[x[0]]||defA]));
       N.chAddNote=(ad?'해지일 기본 = 안내장 기준 '+ad+'일 → '+ymdS(defA)+' · 줄마다 바꿀 수 있어요':'부가 해지 가능일이 비어 있어요. 줄마다 해지일을 골라 주세요 (관리자가 PC [자료] ⑤ 날 수에 일수를 적으면 먼저 채워져요)')+(off.some(k=>OD[k]&&defA&&OD[k]<defA)?' · 유지일보다 빠른 날짜가 있어요':'');}
@@ -704,7 +716,7 @@ function devSrc(q){const d0=curDev();q=String(q||'').trim();if(d0&&q==devLabel(d
   return {index,setv,nv,devs,curDev,avail,bases,defPlan,insList,insDefault,insFam0,addRows,cardList,cardRow,W,wprod,combList,combRows,combRow,combAmt,stbDef,devSrc,closestPlan,compare3,
     fillDevList,fillPlan,fillIns,fillAdds,fillCard,fillWired,syncComb,fillAll,
     supOk,supKey,supNow,calc,insFee,addFee,cardTierNow,cardDiscNow,cardMeta,quote,
-    apply,choices,applyLoaded,prodLabel,a3Src,csCombL,csCombCalc,csPlanVars,csNewPlan,csFillS,consult,quoteWired,wiredCopy,consultWired,form,nextSale,clearSale,isColor};
+    apply,choices,applyLoaded,prodLabel,a3Src,csCombL,csCombCalc,csPlanVars,csNewPlan,csFillS,consult,quoteWired,wiredCopy,consultWired,form,nextSale,clearSale,isColor,preSay};
 }
 
 /* ---------- 상태 ---------- */
@@ -750,7 +762,7 @@ export function quote(D,S){return box(D,S).quote();}
 /* [견적 문구 복사]의 줄(사본 copyText에 넘기던 줄 그대로, 빈 글 줄도 그대로) */
 export function estimateText(D,S,Q){if(!Q||!Q.cur)return [];if(S.mode=='w')return box(D,S).wiredCopy(Q);
   const {A,B,sel,n,sf,inf,dev,pl,carName,typ}=Q,r=Q.card;
-  return [`[${carName} ${typ}] ${dev.name}`,`요금제: ${pl[1]} (월 ${won(pl[2])}원)`,`출고가 ${won(dev.price)}원 / 공시지원금 ${won(A.s)}원 / 추가지원금 ${won(S.ext)}원`,
+  return [`[${carName} ${typ}] ${dev.name}`,`요금제: ${pl[1]} (월 ${won(pl[2])}원)`,`출고가 ${won(dev.price)}원 / 공시지원금 ${won(A.s)}원 / 추가지원금 ${won(Q.cur.ext)}원`,
     `① 공시지원금: 할부원금 ${won(A.P)}원, 월 ${won(Q.tA)}원`,`② 선택약정: 할부원금 ${won(B.P)}원, 월 ${won(Q.tB)}원`,
     n&&(A.cash||B.cash)?`선납금 ${won(S.dc=='공시'?A.cash:B.cash)}원 빼고 계산`:'',sel.card?`제휴카드 ${r?r[1]+' ':''}카드가 ${won(sel.card)}원 빼고 계산`:'',sf||inf?`(부가서비스·보험 월 ${won(sf+inf)}원 포함)`:'',
     `${n?n+'개월 할부, 수수료 연 5.9% 기준':'기기값 현금 기준'} / 공시 ${D.v} 기준`];}
@@ -759,6 +771,8 @@ export function supOk(S){return box({},S).supOk();}
 export function supNow(D,S,dev,pi){return box(D,S).supNow(dev,pi);}
 export function calc(D,S,dev,pi,pl,dc){return box(D,S).calc(dev,pi,pl,dc);}
 export function addFee(D,S,k){return box(D,S).addFee(k);}
+/* 지금 통신사의 부가 줄 전체 [통신사, 부가1·2·3, 이름, 월요금, 기본] (부가3 칸이 목록 이름인지 볼 때 써요. 고치지 마세요) */
+export function addRows(D,S){return box(D,S).addRows();}
 export function insFee(D,S){return box(D,S).insFee();}
 /* 지금 고른 카드 줄(없으면 null) · 고른 실적 구간 · 월 할인 · 신청 주소 등(사본 그대로) */
 export function cardRow(D,S){return box(D,S).cardRow();}
@@ -766,6 +780,8 @@ export function cardTierNow(S,r){return box({},S).cardTierNow(r);}
 export function cardDiscNow(D,S){return box(D,S).cardDiscNow();}
 export function cardMeta(D,S,r){return box(D,S).cardMeta(r);}
 
+/* 할부 선납이 남은 금액보다 크면 선납 칸 아래 안내 글, 아니면 빈 글. Q는 모바일·세컨 quote (화면이 그릴 때마다 다시 봐요) */
+export function preSay(D,S,Q){return box(D,S).preSay(Q);}
 /* 칸 하나가 바뀌었을 때(약속 5-2). 받은 S를 고쳐 돌려주고, 사본이 칸 옆에 띄우던 안내 글을 say로 */
 export function apply(D,S,id,value){return box(D,S).apply(id,value);}
 export function choices(D,S){return box(D,S).choices();}
@@ -780,7 +796,8 @@ export function prodLabel(D,S){return box(D,S).prodLabel();}
 export function compare3(D,S,Q){return box(D,S).compare3(Q);}
 export function closestPlan(D,S,C,fee,dev,c,typ){return box(D,S).closestPlan(C,fee,dev,c,typ);}
 /* 비교 줄을 눌렀을 때(사본 tables의 누름) → settle */
-export function plan3(D,S,row){S.car=row.car;S.devc=row.dev;S.plan=+row.plan;S.planAuto=false;S.extAuto=S.insAuto=S.cardAuto=S.addAuto=true;S.wcar=CAR2W[S.car];return settle(D,S);}
+/* 지금 통신사 줄은 그대로 둬요(손으로 고른 보험·부가가 기본값으로 돌아가지 않게). 다른 통신사 줄은 compare3가 기변을 번호이동으로 계산한 줄이라 유형도 번호이동으로 맞춰요(전체 점검 CONSULT-3) */
+export function plan3(D,S,row){if(row.car===S.car)return S;if(S.typ=='chg')S.typ='mnp';S.car=row.car;S.devc=row.dev;S.plan=+row.plan;S.planAuto=false;S.extAuto=S.insAuto=S.cardAuto=S.addAuto=true;S.wcar=CAR2W[S.car];return settle(D,S);}
 
 /* 요금 변경 계획(모바일·세컨): 먼저 사본 csFill의 S 부분 → 날짜별 표 { head, rows, tot, dates, warn }. 금액이 없으면 null */
 export function consult(D,S,Q,today){return box(D,S).consult(Q,today);}

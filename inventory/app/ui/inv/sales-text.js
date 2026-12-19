@@ -190,3 +190,17 @@ export function estimateCash(lines, Q, mode) {
     return cash == null ? l : l.replace('할부원금 0원', `현금가 ${wonText(cash)}원`);
   });
 }
+
+/**
+ * 공시지원금을 손으로 고친 견적(`edit`가 있을 때, 상담 덧 규칙 `supEdit`)의 견적 문구(`estimateText`의 줄) 복사본
+ * (전체 점검 CONSULT-15): 공시지원금 금액 뒤에 '(직접 입력)'을 붙이고, 끝 줄의 '공시 ○ 기준'을 '○ 자료 기준 ·
+ * 공시지원금은 직접 입력'으로 바꿔요(손님이 통신사 공시 금액으로 읽지 않게). 안 고쳤으면 그대로 복사본만 돌려줘요.
+ * 받은 배열은 고치지 않아요.
+ */
+export function estimateSup(lines, edit) {
+  const out = Array.isArray(lines) ? lines.slice() : [];
+  if (!edit) return out;
+  return out.map(l => (typeof l !== 'string' ? l : l
+    .replace(/( \/ 공시지원금 [\d,]+원)( \/ )/, '$1(직접 입력)$2')
+    .replace(/ \/ 공시 (.+) 기준$/, ' / $1 자료 기준 · 공시지원금은 직접 입력')));
+}

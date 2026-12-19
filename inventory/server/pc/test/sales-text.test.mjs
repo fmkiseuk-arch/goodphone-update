@@ -22,6 +22,7 @@ import {
   favDrop,
   changedText,
   estimateCash,
+  estimateSup,
 } from '../sales-text.js';
 import * as calc from '../sales-calc.js';
 import { FIELDS, PLAIN, GROUPS } from '../consult-fields.js';
@@ -280,6 +281,15 @@ test('consult-fields: 공시 고친 값 안내(supNote)는 공시지원금 칸(s
   assert.ok(!Object.entries(NOTES).some(([k, v]) => v === 'supNote' && k !== 'supX'));
 });
 
+test('consult-fields: 부가3은 60자까지 · 목록에서 고르라는 안내 칸(a3Note), 공시지원금 칸은 10자까지(전체 점검 PAPER-3 · CALC-5)', async () => {
+  const { NOTES, ERR_NOTES } = await import('../consult-fields.js');
+  const f = id => FIELDS.find(x => x.id === id);
+  assert.equal(f('a3').max, 60, '부가 이름은 60자까지예요');
+  assert.equal(NOTES.a3, 'a3Note');
+  assert.ok(ERR_NOTES.has('a3Note'), '안 받은 글 안내라 빨갛게');
+  assert.equal(f('supX').max, 10, "여덟 자리 금액 + 쉼표 둘('99,999,999')");
+});
+
 test('[자료] 받기 기록 안내는 실제 받는 시각(매일 09:15, 약속 0-3)을 말해요', () => {
   const src = readFileSync(new URL('../view-salesdata.js', import.meta.url), 'utf8');
   assert.match(src, /매일 오전 9시 15분에 자동으로 받아요/);
@@ -320,4 +330,32 @@ test('estimateCash: 할부·유선·견적 없음은 그대로(복사본)', () =
   assert.ok(w.lines.length > 0);
   assert.deepEqual(estimateCash(w.lines, w.Q, 'w'), w.lines);
   assert.deepEqual(estimateCash([], null, 'm'), []);
+});
+
+/* ---------- 전체 점검 CONSULT-15: 손으로 고친 공시지원금은 견적 문구에 '직접 입력'이라고 적어요 ---------- */
+test('estimateSup: 공시를 고친 견적은 금액 뒤에 (직접 입력), 끝 줄은 공시 기준이라고 하지 않아요', () => {
+  for (const o of [{ devc: 'SM-S931N' }, { devc: 'SM-S931N', pay: '할부', mon: 24, mons: 24 }]) {
+    const D2 = calc.prepare(structuredClone(FX.snap), structuredClone(FX.admin));
+    const S = calc.settle(D2, Object.assign(calc.newState(), o));
+    calc.apply(D2, S, 'supX', '600,000');
+    const Q = calc.quote(D2, S);
+    const lines = calc.estimateText(D2, S, Q);
+    const before = lines.slice();
+    assert.ok(lines[2].includes(' / 공시지원금 600,000원 / '), lines[2]);
+    assert.ok(/ \/ 공시 .+ 기준$/.test(lines[lines.length - 1]), '사본 글은 공시 기준이라고 해요');
+    const out = estimateSup(lines, { auto: 500000, now: 600000 });
+    assert.deepEqual(lines, before, '받은 배열은 그대로');
+    assert.equal(out.length, lines.length);
+    assert.equal(out[2], lines[2].replace('공시지원금 600,000원', '공시지원금 600,000원(직접 입력)'));
+    const last = out[out.length - 1];
+    assert.ok(last.endsWith(` / ${D2.v} 자료 기준 · 공시지원금은 직접 입력`), last);
+    assert.ok(!out.some(l => /공시 .+ 기준/.test(l)), '공시 ○ 기준이라는 글이 남으면 안 돼요');
+    for (let i = 0; i < lines.length - 1; i++) if (i !== 2) assert.equal(out[i], lines[i], i);
+    // 고치지 않았으면 그대로(복사본)
+    const same = estimateSup(lines, null);
+    assert.deepEqual(same, lines);
+    assert.notEqual(same, lines, '복사본');
+  }
+  assert.deepEqual(estimateSup([], { auto: 1, now: 2 }), []);
+  assert.deepEqual(estimateSup(null, null), []);
 });

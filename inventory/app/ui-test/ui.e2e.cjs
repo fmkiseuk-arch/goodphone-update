@@ -1204,10 +1204,52 @@ async function main() {
     check(capM && capNow <= Number(capM[1].replace(/,/g, '')), `출고가를 넘는 숫자가 현금가 칸에 남았어요: ${capNow}`);
     await page.locator('#pre').fill('');
     check(await page.locator('#preNote').isHidden(), '받는 값을 넣었는데 현금가 안내가 남았어요');
+    // 전체 점검 2차 CALC-10: 할부 선납이 남은 금액(출고가 − 지원금)보다 크면 칸 아래에 '남은 금액까지만'이라고 알려요.
+    await page.locator('#pre').fill('999000');
+    await page.waitForFunction(() => /^선납은 남은 금액 [\d,]+원까지만 들어가요$/.test(document.getElementById('preNote').textContent));
+    check(await page.locator('#preNote').isVisible(), '남은 금액보다 큰 선납인데 안내가 안 보여요');
+    await page.locator('#pre').fill('');
+    check(await page.locator('#preNote').isHidden(), '선납을 지웠는데 남은 금액 안내가 남았어요');
+    // 전체 점검 2차 CONSULT-14: 하나뿐인 글을 치고 자판의 완료(Enter)를 누르면 목록이 닫히고 칸에 그 단말 이름이 보여요.
+    await devq.fill('');
+    await devq.pressSequentially('SM-S931N');
+    await page.locator('#inv-consult .cs-list .cs-list-item').first().waitFor();
+    await devq.press('Enter');
+    await page.waitForFunction(() => !document.querySelector('#inv-consult .cs-list:not([hidden])'));
+    check((await devq.inputValue()) !== 'SM-S931N' && (await devq.inputValue()).includes('갤럭시 S25'), `완료로 정한 뒤 단말 칸이 '${await devq.inputValue()}'예요`);
+    await devq.evaluate((e) => e.blur());
+    // 전체 점검 2차 CONSULT-8: 날짜 칸(변경일 · 해지일)은 연도 네 자리까지만 받아요.
+    const dateMax = await page.locator('#chPlanD, #chPlanD2, #chWdI, #inv-consult .cs-chrow input[type="date"]').evaluateAll((es) => es.map((e) => e.getAttribute('max')));
+    check(dateMax.length >= 4 && dateMax.every((m) => m === '9999-12-31'), `날짜 칸의 가장 늦은 날: ${JSON.stringify(dateMax)}`);
+    // 전체 점검 2차 CONSULT-7: 판매구분을 잘못 눌렀다가 바로 돌아오면 고른 요금제 · 단말이 그대로예요.
+    const planAuto28 = await page.locator('#plan').inputValue();
+    const planPick28 = await page.locator('#plan').evaluate((el) => [...el.options].map((o) => o.value).find((v) => v && v !== el.value));
+    check(!!planPick28, '기본 요금제 말고 고를 요금제가 없어요');
+    await page.locator('#plan').selectOption(planPick28);
+    const devKeep28 = await devq.inputValue();
     await page.locator('#sk').selectOption('w');
     await page.locator('#inv-consult [data-g="유선 상품"]').waitFor({ state: 'visible' });
     check(await page.locator('#inv-consult [data-g="단말"]').isHidden(), '유선인데 단말 묶음이 보여요');
     await page.locator('#sk').selectOption('m');
+    await page.locator('#inv-consult [data-g="단말"]').waitFor({ state: 'visible' });
+    check((await page.locator('#plan').inputValue()) === planPick28, `유선을 잘못 눌렀다 돌아왔는데 요금제가 '${await page.locator('#plan').inputValue()}'예요(${planPick28})`);
+    check((await devq.inputValue()) === devKeep28, `유선을 잘못 눌렀다 돌아왔는데 단말이 '${await devq.inputValue()}'예요`);
+    await page.locator('#sk').selectOption('s');
+    await page.waitForFunction(() => document.getElementById('devq').value === '');
+    await page.locator('#sk').selectOption('m');
+    await page.waitForFunction((d) => document.getElementById('devq').value === d, devKeep28);
+    check((await page.locator('#plan').inputValue()) === planPick28, `세컨을 잘못 눌렀다 돌아왔는데 요금제가 '${await page.locator('#plan').inputValue()}'예요(${planPick28})`);
+    // 유선에서 다른 칸을 바꾸고 돌아오면 되살리지 않아요(요금제는 기본값으로).
+    // 전체 점검 2차 CONSULT-16: 추가판매를 적으면 접어 둔 [유선 변경 시]가 펴져 '추가판매 월 요금' 칸이 보여요.
+    await page.locator('#sk').selectOption('w');
+    await page.locator('#inv-consult [data-g="유선 상품"]').waitFor({ state: 'visible' });
+    check(!(await page.locator('#inv-consult details[data-g="유선 변경 시"]').evaluate((d) => d.open)), '추가판매를 적기 전인데 [유선 변경 시]가 펴져 있어요');
+    await page.locator('#wx').fill('전화');
+    await page.locator('#chWxFee').waitFor({ state: 'visible', timeout: 5000 });
+    await page.locator('#wx').fill('');
+    await page.locator('#sk').selectOption('m');
+    await page.locator('#inv-consult [data-g="단말"]').waitFor({ state: 'visible' });
+    check((await page.locator('#plan').inputValue()) === planAuto28, `유선에서 칸을 바꾸고 돌아왔는데 요금제가 '${await page.locator('#plan').inputValue()}'예요(${planAuto28})`);
     await devq.fill('');
     await devq.pressSequentially('폰');
     await page.locator('#inv-consult .cs-list .cs-list-item', { hasText: `${BAD}폰` }).first().waitFor();
@@ -1293,10 +1335,40 @@ async function main() {
     const csBand = page.locator('#consult-band');
     await csBand.waitFor({ state: 'visible' });
     check((await bandSum.textContent()).startsWith('월 납부 '), `월 납부 띠: ${await bandSum.textContent()}`);
+    // 전체 점검 CONSULT-2 · CALC-1 · PAPER-3 · CALC-2: 부가3은 목록에서 고른 이름만 받아요(찾던 글이 0원짜리 부가로 남지 않게).
+    {
+      const a3 = page.locator('#a3');
+      const a3Rows = page.locator('#inv-consult .cs-f[data-f="a3"] .cs-list .cs-list-item');
+      const bandA3 = await bandSum.textContent();
+      await a3.click();
+      await a3.pressSequentially('컬러');
+      await a3Rows.first().waitFor();
+      check((await a3Rows.first().locator('.s').textContent()) === '부가3 · 1,650원', `부가3 목록 줄의 요금 글: ${await a3Rows.first().locator('.s').textContent()}`);
+      await a3.press('Tab');
+      check((await a3.inputValue()) === '', `목록에서 고르지 않은 글이 부가3 칸에 남았어요: '${await a3.inputValue()}'`);
+      check(await page.locator('#a3Note').isVisible(), '목록에서 고르지 않았는데 부가3 안내가 없어요');
+      check(!(await page.locator('#csResult .brk').textContent()).includes('부가3 ·'), '고르지 않은 글이 부가3 줄로 들어갔어요');
+      check((await bandSum.textContent()) === bandA3, `고르지 않은 부가3 글에 월 납부가 바뀌었어요: ${await bandSum.textContent()}`);
+      await a3.click();
+      await a3.pressSequentially('컬러');
+      await a3Rows.first().click();
+      await page.waitForFunction(() => [...document.querySelectorAll('#csResult .brk > span')].some((x) => x.textContent === '부가3 · V 컬러링'));
+      check(await page.locator('#a3Note').isHidden(), '목록에서 골랐는데 부가3 안내가 남았어요');
+      check((await bandSum.textContent()) !== bandA3, '부가3을 골랐는데 월 납부가 그대로예요');
+      await a3.fill('');
+      await page.waitForFunction((t) => document.querySelector('#consult-band .cs-band-sum').textContent === t, bandA3);
+      await a3.evaluate((e) => e.blur());
+      await page.evaluate(() => document.body.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true })));
+      check((await page.locator('#inv-consult .cs-list:not([hidden])').count()) === 0, '부가3 목록이 열린 채 남았어요');
+    }
     const cmpCards = page.locator('#csResult .cs-cmpcard');
     check((await cmpCards.count()) === 3, `3사 비교 카드가 ${await cmpCards.count()}장이에요`);
+    // 전체 점검 CONSULT-3: 기변인 채 다른 통신사 카드를 누르면 유형이 이동으로 바뀌어요(그 카드는 번호이동으로 계산한 값이에요).
+    await page.locator('#inv-consult .cs-f[data-f="typ"] .seg button[data-v="chg"]').click();
+    await page.waitForFunction(() => document.getElementById('typ').value === 'chg');
     await page.locator('#csResult button.cs-cmpcard[data-c="KT"]').click();
     await page.waitForFunction(() => document.getElementById('car').value === 'KT');
+    check((await page.locator('#typ').inputValue()) === 'mnp', `기변인 채 다른 통신사 카드를 눌렀는데 유형이 '${await page.locator('#typ').inputValue()}'예요`);
     const bandCash = await csBand.textContent();
     await page.locator('#pay').selectOption('할부');
     await page.waitForFunction((t) => document.getElementById('consult-band').textContent !== t, bandCash);
@@ -1325,9 +1397,15 @@ async function main() {
     const caps = page.locator('#inv-consult .cs-f[data-f="devq"] .cs-caps button');
     check(JSON.stringify(await caps.allTextContents()) === JSON.stringify(['256GB', '512GB']), `용량 단추: ${JSON.stringify(await caps.allTextContents())}`);
     check((await caps.nth(0).getAttribute('aria-pressed')) === 'true', '지금 용량이 눌려 있지 않아요');
+    // 전체 점검 CONSULT-6: 용량 단추는 고른 요금제를 기본값으로 되돌리지 않아요(같은 조건으로 용량만 견줘요).
+    const planKeep = await page.locator('#plan').evaluate((el) => [...el.options].map((o) => o.value).find((v) => v && v !== el.value));
+    check(!!planKeep, '기본 요금제 말고 고를 요금제가 없어요');
+    await page.locator('#plan').selectOption(planKeep);
+    await page.waitForFunction((v) => document.getElementById('plan').value === v, planKeep);
     await caps.nth(1).click();
     await page.waitForFunction(() => document.getElementById('devq').value.includes('512'));
     check((await caps.nth(1).getAttribute('aria-pressed')) === 'true', '고른 용량이 눌려 있지 않아요');
+    check((await page.locator('#plan').inputValue()) === planKeep, `용량 단추를 누르니 고른 요금제 '${planKeep}'가 '${await page.locator('#plan').inputValue()}'로 바뀌었어요`);
     check((await page.locator('#csResult .cs-quote .dev').textContent()).includes('512GB'), '용량을 바꿨는데 결과 단말이 그대로예요');
     await button('새 상담').click();
     await page.locator('#csResult .cs-empty').waitFor();
@@ -1391,6 +1469,10 @@ async function main() {
     await devq.pressSequentially('워치8');
     await page.locator('#inv-consult .cs-list .cs-list-item', { hasText: '워치8' }).first().click();
     await csOpts.first().waitFor();
+    // 전체 점검 2차 UX-5 · APPSALES-7: 세컨 견적에서도 [이어서 유선 상담]이 있어요(PC와 같은 규칙). 세컨 다음 세컨은 없어요.
+    const nextBtns = page.locator('#inv-consult .cs-btns');
+    check((await nextBtns.getByRole('button', { name: '이어서 유선 상담', exact: true }).count()) === 1, '세컨 견적에 [이어서 유선 상담]이 없어요');
+    check((await nextBtns.getByRole('button', { name: '이어서 세컨 상담', exact: true }).count()) === 0, '세컨 견적에 [이어서 세컨 상담]이 있어요');
     await button('담기').click();
     await page.waitForFunction(() => document.querySelectorAll('#inv-consult .cs-cart li').length === 2);
     check((await cart.locator('h4').textContent()) === '담은 견적 2', `담은 견적 머리: ${await cart.locator('h4').textContent()}`);
@@ -1403,12 +1485,31 @@ async function main() {
     const heads = cartShare.args.text.split('\n').filter((l) => l.startsWith('['));
     check(heads.length === 2 && cartShare.args.text.includes('\n\n['), `한 번에 복사 글: ${JSON.stringify(heads)}`);
     check(await page.evaluate(() => JSON.parse(sessionStorage.getItem('gp_sales_cart')).length === 2), '담기가 sessionStorage에 없어요');
+    // 전체 점검 2차 UX-13: 두 줄부터 [비우기]는 한 번 물어요. [취소]면 그대로예요.
+    const askSheet = page.locator('#confirm-sheet');
+    await cart.getByRole('button', { name: '비우기', exact: true }).click();
+    await askSheet.waitFor({ state: 'visible' });
+    check((await page.locator('#confirm-text').textContent()) === '담은 견적 2개를 모두 비울까요?', `[비우기] 물음: ${await page.locator('#confirm-text').textContent()}`);
+    await page.locator('#btn-confirm-cancel').click();
+    await askSheet.waitFor({ state: 'hidden' });
+    check((await cart.locator('li').count()) === 2, `[취소]인데 담은 견적이 ${await cart.locator('li').count()}줄이에요`);
     await cart.locator('li').first().getByRole('button', { name: '빼기', exact: true }).click();
     await page.waitForFunction(() => document.querySelectorAll('#inv-consult .cs-cart li').length === 1);
     // 복사 1 + 세컨 1. 불러와 담은 것은 복사한 것과 같은 견적이라 한 줄로 옮겨요(자동 표시만 달라요, 전체 점검 S1-4 · PC와 같은 규칙).
     check((await recentBox.locator('summary').textContent()) === '최근 견적 2', `담은 뒤 최근 견적 머리: ${await recentBox.locator('summary').textContent()}`);
+    // 한 줄은 [빼기]와 같아 묻지 않고 바로 비워요.
     await cart.getByRole('button', { name: '비우기', exact: true }).click();
     check(await cart.isHidden(), '비웠는데 담은 견적이 보여요');
+    check(await askSheet.isHidden(), '한 줄 [비우기]인데 물어봤어요');
+    // [확인]이면 모두 비워요.
+    await button('담기').click();
+    await button('담기').click();
+    await page.waitForFunction(() => document.querySelectorAll('#inv-consult .cs-cart li').length === 2);
+    await cart.getByRole('button', { name: '비우기', exact: true }).click();
+    await askSheet.waitFor({ state: 'visible' });
+    await page.locator('#btn-confirm-ok').click();
+    await page.waitForFunction(() => document.querySelector('#inv-consult .cs-cart').hidden);
+    check(await page.evaluate(() => JSON.parse(sessionStorage.getItem('gp_sales_cart')).length === 0), '[확인]인데 담은 견적이 남았어요');
     await clean(step);
 
     step = '29d. consult no storage: 저장소가 막혀도 상담은 돼요';
@@ -1448,17 +1549,49 @@ async function main() {
     check((await page.locator('#csInfo .cs-col').count()) === 0, '정보 칸에 색상 단추가 남았어요');
     const colBtns = page.locator('#inv-consult .cs-f[data-f="devq"] .cs-col button');
     check((await colBtns.count()) === 2, `색상 단추가 ${await colBtns.count()}개예요`);
-    check((await colBtns.nth(0).getAttribute('aria-pressed')) === 'true', '첫째 색이 골라져 있지 않아요');
+    // 전체 점검 CONSULT-1: 고르기 전에는 눌린 색상 단추가 없고 '색상을 골라 주세요'가 보여요(사진만 첫 색으로 대신 보여요).
+    const colHint = page.locator('#inv-consult .cs-f[data-f="devq"] .cs-col .cs-col-hint');
+    check((await page.locator('#inv-consult .cs-f[data-f="devq"] .cs-col button[aria-pressed="true"]').count()) === 0, '색상을 고르지 않았는데 눌린 색상 단추가 있어요');
+    check(await colHint.isVisible(), "색상을 고르지 않았는데 '색상을 골라 주세요'가 없어요");
     await colBtns.nth(1).click();
     await page.locator('#csInfo .cs-dev .noimg').waitFor();
     check((await pic.count()) === 0, '둘째 색(사진 없음)인데 첫째 사진이 남았어요');
     check((await colBtns.nth(1).getAttribute('aria-pressed')) === 'true', '둘째 색이 골라지지 않았어요');
+    check((await colHint.count()) === 0, '색상을 골랐는데 안내가 남았어요');
     await colBtns.nth(0).click();
     await pic.waitFor();
     await page.locator('#pay').selectOption('할부');
     await page.locator('#pay').selectOption('현금');
     await pic.waitFor();
     check((await imgCalls(IMG1)) === 1, `현금↔할부 뒤 같은 사진을 ${await imgCalls(IMG1)}번 불렀어요`);
+    // 전체 점검 CONSULT-1: 색상을 고른 뒤 그 색상이 없는 다른 기종으로 바꾸면 색상은 따라가지 않아요(되돌아와도 다시 골라야 해요).
+    const colOn = page.locator('#inv-consult .cs-f[data-f="devq"] .cs-col button[aria-pressed="true"]');
+    const colNames = () => page.locator('#inv-consult .cs-f[data-f="devq"] .cs-col button').allTextContents();
+    await colBtns.nth(1).click();
+    await colOn.waitFor();
+    const colPicked = await colOn.textContent();
+    const devBack = await devq.inputValue();
+    await devq.click();
+    await devq.fill('');
+    await devq.pressSequentially('아이폰 16');
+    await page.locator('#inv-consult .cs-list .cs-list-item', { hasText: '아이폰 16 Pro 256G' }).first().click();
+    await page.waitForFunction(() => document.getElementById('devq').value.includes('아이폰 16'));
+    await page.waitForFunction((c) => {
+      const bs = [...document.querySelectorAll('#inv-consult .cs-f[data-f="devq"] .cs-col button')];
+      return bs.length === 2 && bs.every((b) => b.textContent !== c);
+    }, colPicked);
+    check((await colOn.count()) === 0, `그 색상이 없는 기종으로 바꿨는데 눌린 색상 단추가 있어요: ${JSON.stringify(await colNames())}`);
+    check(await colHint.isVisible(), "다른 기종으로 바꿨는데 '색상을 골라 주세요'가 없어요");
+    await devq.click();
+    await devq.fill('');
+    await devq.pressSequentially('S25');
+    await page.locator('#inv-consult .cs-list .cs-list-item', { hasText: '갤럭시 S25 256G' }).first().click();
+    await page.waitForFunction((d) => document.getElementById('devq').value === d, devBack);
+    await page.waitForFunction((c) => [...document.querySelectorAll('#inv-consult .cs-f[data-f="devq"] .cs-col button')].some((b) => b.textContent === c), colPicked);
+    check((await colOn.count()) === 0, '다른 기종에 다녀왔는데 앞에서 고른 색상이 남아 있어요');
+    check(await colHint.isVisible(), "색상이 비었는데 '색상을 골라 주세요'가 없어요");
+    await colBtns.nth(0).click();
+    await pic.waitFor();
     const csPi = page.locator('#csInfo .cs-pi');
     await csPi.locator('.pch').first().waitFor();
     check((await csPi.locator('.pch strong').first().textContent()) === '통화', '요금제 정보 첫 줄이 통화가 아니에요');
@@ -1529,12 +1662,27 @@ async function main() {
     await button('새 상담').click();
     await page.locator('#csResult .cs-empty').waitFor();
     await page.locator('#car').selectOption('KT');
+    // 전체 점검 CONSULT-4: 앞 상담에서 꺼 둔 추가지원금이 즐겨찾기 견적에 섞이지 않아요.
+    await page.locator('#extOn').click();
+    await page.waitForFunction(() => document.getElementById('extOn').getAttribute('aria-pressed') === 'false');
     const favItem = page.locator('#inv-consult .cs-favs li', { hasText: '갤럭시 기본' });
     await favItem.getByRole('button', { name: '불러오기', exact: true }).click();
     await page.waitForFunction(() => document.getElementById('car').value === 'SKT');
     check((await devq.inputValue()) === devBefore, `불러온 단말이 '${await devq.inputValue()}'예요`);
+    check((await page.locator('#extOn').getAttribute('aria-pressed')) === 'true', '즐겨찾기를 불렀는데 앞 상담에서 끈 추가지원금이 그대로 꺼져 있어요');
     check((await favMsg.textContent()) === '즐겨찾기 불러옴 · 갤럭시 기본', `불러오기 글: ${await favMsg.textContent()}`);
+    // 전체 점검 2차 UX-13: 즐겨찾기 [삭제]는 한 번 물어요. [취소]면 그대로(저장도 부르지 않아요), [확인]이면 지워요.
+    const favAskSheet = page.locator('#confirm-sheet');
+    const putsBeforeDel = (await favPuts()).length;
     await favItem.getByRole('button', { name: '삭제', exact: true }).click();
+    await favAskSheet.waitFor({ state: 'visible' });
+    check((await page.locator('#confirm-text').textContent()) === "즐겨찾기 '갤럭시 기본'을(를) 지울까요?", `[삭제] 물음: ${await page.locator('#confirm-text').textContent()}`);
+    await page.locator('#btn-confirm-cancel').click();
+    await favAskSheet.waitFor({ state: 'hidden' });
+    check((await favItem.count()) === 1 && (await favPuts()).length === putsBeforeDel, '[취소]인데 즐겨찾기가 지워졌어요');
+    await favItem.getByRole('button', { name: '삭제', exact: true }).click();
+    await favAskSheet.waitFor({ state: 'visible' });
+    await page.locator('#btn-confirm-ok').click();
     await page.locator('#inv-consult .cs-favs li', { hasText: '저장한 즐겨찾기가 없어요.' }).waitFor();
     lastPut = (await favPuts()).pop();
     check(lastPut.args.list.length === 0, `지운 뒤 목록: ${JSON.stringify(lastPut.args.list)}`);
@@ -1773,7 +1921,33 @@ async function main() {
     check(await page.locator('#slip-deal-serial').isDisabled(), '[일련번호는 개통실이 채워요]를 눌렀는데 일련번호 칸이 열려 있어요');
     check(await slipScan.isDisabled(), '[일련번호는 개통실이 채워요]를 눌렀는데 [일련번호 찍기]가 열려 있어요');
     await page.locator('#slip-deal-memo').fill('첫 메모');
+    // sup_edit_mark: 공시지원금을 손으로 고친 견적이면 확인 한 장에 알림 줄이 나오고 특이사항 맨 앞에 표시가 붙어요(막지는 않아요).
+    // 칸을 비우면 확인 한 장이 닫히고 표시도 사라져요(전체 점검 CONSULT-15 · CALC-5).
+    await page.locator('#supX').fill('123000');
+    await page.locator('#supX').press('Tab');
+    await page.waitForFunction(() => document.getElementById('supX').classList.contains('ov'));
+    // sup_mark_cut_warn: 특이사항을 500자 꽉 채웠으면 표시를 붙이느라 끝이 잘려요. 확인 한 장의 같은 줄에서 몇 자가 잘렸는지 알려요.
+    await page.locator('#slip-deal-note').fill('가'.repeat(500));
     await slipGo.click();
+    await slipSum.waitFor();
+    const supCutT = await slipSum.locator('.slip-sup-warn').textContent();
+    check(/^공시지원금을 직접 고쳤어요: 자료 [\d,]+원 → 123,000원 · 이 표시를 붙이느라 특이사항 끝 \d+자가 잘렸어요\. 특이사항을 줄여 주세요\.$/.test(supCutT),
+      `특이사항이 잘린 접수의 공시 고침 줄: ${supCutT}`);
+    await page.locator('#slip-deal-note').fill('');
+    await slipSum.waitFor({ state: 'detached' });
+    await slipGo.click();
+    await slipSum.waitFor();
+    const supWarnT = await slipSum.locator('.slip-sup-warn').textContent();
+    check(/^공시지원금을 직접 고쳤어요: 자료 [\d,]+원 → 123,000원$/.test(supWarnT), `확인 한 장의 공시 고침 줄: ${supWarnT}`);
+    const supNoteT = await slipSum.locator('tr', { hasText: '특이사항' }).locator('td').textContent();
+    check(/^\[공시 고침: 자료 [\d,]+원 → 123,000원\]$/.test(supNoteT), `공시를 고친 접수의 특이사항: ${supNoteT}`);
+    await page.locator('#supX').fill('');
+    await page.locator('#supX').press('Tab');
+    await slipSum.waitFor({ state: 'detached' });
+    await slipGo.click();
+    await slipSum.waitFor();
+    check((await slipSum.locator('.slip-sup-warn').count()) === 0, '공시를 되돌렸는데 확인 한 장에 고침 줄이 남았어요');
+    check((await slipSum.locator('tr', { hasText: '특이사항' }).count()) === 0, '공시를 되돌렸는데 특이사항에 표시가 남았어요');
     check((await slipSum.locator('tr', { hasText: '일련번호' }).locator('td').textContent()) === '개통실이 채워요', '확인 한 장에 개통실이 채워요가 없어요');
     // 서버에 닿지 않음(0.8초 뒤): 보내는 동안 칸이 잠기고, 끝나면 [다시 보내기]와 연결 글, 값은 그대로.
     await page.evaluate(() => {
@@ -2406,6 +2580,12 @@ async function main() {
       await slipDone.waitFor();
       const sp = (await slipPosts()).slice(sb);
       check(sp.length === 1 && sp[0].sale.sk === '세컨' && !('price' in sp[0]), `세컨 접수 몸: ${sp.map((b) => `${b.sale && b.sale.sk}:${'price' in b}`).join(' / ')}`);
+      // 전체 점검 2차 UX-5 · APPSALES-7: 세컨 접수 뒤에도 [같은 손님으로 유선 상담]으로 이어요(손님 칸이 그대로). 세컨 다음 세컨은 없어요.
+      check((await slipDone.getByRole('button', { name: '같은 손님으로 세컨 상담' }).count()) === 0, '세컨 접수 뒤에 [같은 손님으로 세컨 상담]이 있어요');
+      await slipDone.getByRole('button', { name: '같은 손님으로 유선 상담' }).click();
+      await page.waitForFunction(() => document.getElementById('sk').value === 'w');
+      await page.locator('#slip-cust-name').waitFor();
+      check((await page.locator('#slip-cust-name').inputValue()) === '단가손님둘', `세컨 다음 유선인데 손님 이름이 '${await page.locator('#slip-cust-name').inputValue()}'예요`);
       await clean(step);
     }
 

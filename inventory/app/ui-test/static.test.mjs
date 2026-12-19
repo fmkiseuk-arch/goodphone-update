@@ -364,6 +364,33 @@ test('price_box_copy_matches: 단가표 칸이 PC 정본과 같고, 둘이 같�
   assert.ok(/export async function loadPrice\(/.test(data) && /export function forgetPrice\(/.test(data), 'price-data.js');
 });
 
+// 전체 점검 2차 UX-5 · APPSALES-7: 앱도 세컨 견적 다음에 [이어서 유선 상담]이 있어요(같은 손님 값을 다시 치지 않게).
+// [이어서 …] 규칙은 PC와 한 글자도 다르지 않아요.
+test('consult_nexts_same_as_pc: 앱 [이어서 …] 규칙이 PC와 같아요(세컨 다음은 유선)', () => {
+  const body = (src, name) => {
+    const m = src.match(/\n  function nexts\(\) \{\n([\s\S]*?)\n  \}\n/);
+    assert.ok(m, `${name}에 nexts()가 없어요`);
+    return m[1].replace(/\s+/g, ' ').trim();
+  };
+  const app = body(readFileSync(join(INV, 'consult.js'), 'utf8'), '앱 consult.js');
+  const pc = body(readFileSync(join(APP, '..', 'server/pc/view-consult.js'), 'utf8'), 'PC view-consult.js');
+  assert.equal(app, pc);
+  assert.ok(app.includes("S.mode === 's' ? [['w', '이어서 유선 상담']] : []"), app);
+  assert.ok(app.startsWith('if (!lastQW) return [];'), '견적이 없으면 없어요');
+});
+
+// 전체 점검 2차 UX-15: 월 납부 표의 요금제 이름 · 날짜 아래 글은 손님에게 돌려 보여 주는 글이에요. 폰에서 13px보다 작지 않게요.
+test('cs_plan_small_text: 월 납부 표의 작은 글(요금제 이름 · 머리 글)은 13px 이상이에요', () => {
+  const css = readFileSync(join(UI, 'style.css'), 'utf8');
+  for (const sel of ['.cs-plan small', '.cs-plan .nm']) {
+    const m = css.match(new RegExp(`(^|\\n)${sel.replace(/[.]/g, '\\.')} \\{([^}]*)\\}`));
+    assert.ok(m, `${sel} 규칙이 없어요`);
+    const px = /font-size:\s*(\d+(?:\.\d+)?)px/.exec(m[2]);
+    assert.ok(px, `${sel}에 font-size(px)가 없어요`);
+    assert.ok(Number(px[1]) >= 13, `${sel}의 글씨가 ${px[1]}px예요`);
+  }
+});
+
 // 판매 ① 계획 3D Task 4: 화면이 부르는 명령은 모두 src-tauri의 generate_handler!와 가짜 타우리에 있어요.
 test('ui_calls_are_known: ui/inv의 call(\'inv_…\') 이름이 모두 등록돼 있어요', () => {
   const lib = readFileSync(join(APP, 'src-tauri/src/lib.rs'), 'utf8');

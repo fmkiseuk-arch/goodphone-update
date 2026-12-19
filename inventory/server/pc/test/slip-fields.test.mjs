@@ -200,6 +200,44 @@ test('summary_rows: 확인 한 장(가리지 않은 값), 일련번호 나중이
   assert.equal(F.summary(corp).find((r) => r[0] === '법인번호')[1], '900101-1000000');
 });
 
+test('sup_mark: 공시지원금을 손으로 고친 접수는 특이사항 맨 앞에 표시를 붙여요(전체 점검 CONSULT-15 · CALC-5)', () => {
+  const edit = { auto: 500000, now: 600000 };
+  const mark = '[공시 고침: 자료 500,000원 → 600,000원]';
+  assert.equal(F.supMark('메모', edit), `${mark} 메모`);
+  assert.equal(F.supMark('', edit), mark);
+  assert.equal(F.supMark(`${mark} 메모`, edit), `${mark} 메모`, '두 번 붙이지 않아요');
+  // 서버 상한 500자(글자 수): 표시는 남기고 뒤를 잘라요. 두 칸짜리 글자도 반으로 자르지 않아요.
+  const long = F.supMark('가'.repeat(500), edit);
+  assert.equal(Array.from(long).length, 500);
+  assert.ok(long.startsWith(`${mark} 가`));
+  const wide = Array.from(F.supMark('\u{1F600}'.repeat(500), edit));
+  assert.equal(wide.length, 500);
+  assert.equal(wide[499], '\u{1F600}');
+  // 고치지 않았으면 받은 글 그대로
+  assert.equal(F.supMark('메모', null), '메모');
+  assert.equal(F.supMark('', null), '');
+  // 확인 한 장의 경고 줄
+  assert.equal(F.supWarn(edit), '공시지원금을 직접 고쳤어요: 자료 500,000원 → 600,000원');
+  assert.equal(F.supWarn(null), '');
+  // 표시를 붙이느라 특이사항 끝이 잘리면 같은 줄에서 알려요(전체 점검 CONSULT-15 검토: 말없이 자르지 않아요). 글자 수로 세요.
+  const warn = '공시지원금을 직접 고쳤어요: 자료 500,000원 → 600,000원';
+  const over = Array.from(mark).length + 1;
+  const cutSay = (n) => `${warn} · 이 표시를 붙이느라 특이사항 끝 ${n}자가 잘렸어요. 특이사항을 줄여 주세요.`;
+  assert.equal(F.supWarn(edit, '가'.repeat(500)), cutSay(over));
+  assert.equal(F.supWarn(edit, '\u{1F600}'.repeat(500)), cutSay(over));
+  assert.equal(F.supWarn(edit, '가'.repeat(501 - over)), cutSay(1));
+  assert.equal(F.supWarn(edit, '가'.repeat(500 - over)), warn, '딱 500자면 잘리지 않아요');
+  assert.equal(F.supWarn(edit, '메모'), warn);
+  assert.equal(F.supWarn(edit, ''), warn);
+  assert.equal(F.supWarn(edit, `${mark} ${'가'.repeat(499 - over)}`), warn, '이미 붙은 표시는 다시 세지 않아요');
+  assert.equal(F.supWarn(null, '가'.repeat(500)), '', '고치지 않았으면 자를 것도 없어요');
+  // 접수 몸에 넣어도 검사는 그대로 통과하고 확인 한 장 특이사항에 보여요
+  const body = clone(FXC.base);
+  body.deal.note = F.supMark('메모', edit);
+  assert.equal(F.check(body), null);
+  assert.equal(F.summary(body).find((r) => r[0] === '특이사항')[1], `${mark} 메모`);
+});
+
 test('car_short: 대리점 목록 열쇠는 서버 car_short와 같아요(모바일·세컨은 car, 유선은 wcar)', () => {
   assert.equal(F.carShort({ sk: '모바일', car: 'SK', wcar: '' }), 'SK');
   assert.equal(F.carShort({ sk: '세컨', car: ' KT ', wcar: '' }), 'KT');

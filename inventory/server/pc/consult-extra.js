@@ -27,7 +27,8 @@ export function groupUsed(g, S) {
     case '결합할인': return !!s.csComb;
     case '요금제 변경 시': return !!s.chPlan;
     case '부가서비스 변경': return Array.isArray(s.chOff) && s.chOff.length > 0;
-    case '유선 변경 시': return ['chInet', 'chTv', 'chTv2', 'chComb'].some(k => changed(s[k])) || !!s.chWx;
+    // 추가판매를 적으면 그 월 요금 칸(이 묶음 안)이 보이게 열어요(전체 점검 2차 CONSULT-16).
+    case '유선 변경 시': return ['chInet', 'chTv', 'chTv2', 'chComb'].some(k => changed(s[k])) || !!s.chWx || !!String(s.wx || '').trim();
     default: return true;
   }
 }
@@ -89,6 +90,85 @@ export function capsFor(D, S) {
   return capSiblings(list, list.find(d => d.code === S.devc));
 }
 
+/**
+ * 용량 단추로 같은 기종의 다른 용량을 골라요(전체 점검 CONSULT-6). 단말 검색(`apply('devq')`)은 요금제 · 보험 ·
+ * 추가지원금을 기본값으로 되돌리지만, 용량만 바꿀 때는 손으로 고른 요금제(그 용량에도 있을 때) · 보험(목록에 있을 때) ·
+ * 손으로 넣은 추가지원금(새 출고가 안일 때)을 그대로 둬요. 자동이던 칸은 자동 그대로예요. `apply`처럼 `{ S, say }`.
+ */
+export function capSwitch(D, S, v) {
+  const was = { devc: S.devc, plan: S.plan, planAuto: S.planAuto, ins: S.ins, insAuto: S.insAuto, ext: +S.ext || 0, extMan: S.extMan };
+  const r = calc.apply(D, S, 'devq', v);
+  const C = D.car && D.car[S.car];
+  const dev = C && Array.isArray(C.list) ? C.list.find(d => d.code === S.devc) : null;
+  if (!dev || S.devc === was.devc) return r;
+  if (!was.planAuto && calc.avail(D, S, dev).some(x => x.p[0] === was.plan)) {
+    S.plan = was.plan;
+    S.planAuto = false;
+  }
+  if (!was.insAuto && (!was.ins || calc.insList(D, S).some(x => x.n === was.ins))) {
+    S.ins = was.ins;
+    S.insAuto = false;
+  }
+  if (was.extMan && !S.extOff && was.ext <= (+dev.price || 0)) {
+    S.ext = was.ext;
+    S.extMan = true;
+    S.extAuto = false;
+  }
+  return r;
+}
+
+// ---------- 색상 (단말이 바뀐 뒤) ----------
+
+/**
+ * 단말이 바뀐 뒤의 색상 칸(전체 점검 CONSULT-1): 새 단말의 색상 목록 `[[이름, 그림]…]`에 그 이름이 있으면 그대로,
+ * 없거나 목록을 아직 모르면 빈 글이에요(앞 단말의 색 이름이 접수 · 견적서에 실리지 않게).
+ */
+export function colorKeep(colors, name) {
+  const v = String(name == null ? '' : name).trim();
+  return v && Array.isArray(colors) && colors.some(x => Array.isArray(x) && x[0] === v) ? v : '';
+}
+
+// ---------- 부가3: 목록에서만 골라요 ----------
+
+const a3Nz = s => String(s == null ? '' : s).toLowerCase().replace(/\s/g, '');
+
+/**
+ * 부가3으로 고를 수 있는 전체 목록 `[[이름, '부가N · X원']…]`(모바일 · 세컨만). 계산 파일 `choices().a3`와 같은 글 ·
+ * 같은 차례인데 150줄에서 끊지 않아요(뒤쪽 이름도 찾고 고를 수 있게).
+ */
+export function a3All(D, S) {
+  if (!D || !S || (S.mode !== 'm' && S.mode !== 's')) return [];
+  return calc.addRows(D, S).slice()
+    .sort((a, b) => String(a[1]).localeCompare(String(b[1]), 'ko') || String(a[2]).localeCompare(String(b[2]), 'ko'))
+    .map(x => [String(x[2]), `${x[1]} · ${calc.won(x[3])}원`]);
+}
+
+/**
+ * 부가3 칸에 친 글이 목록 이름과 같으면(띄어쓰기 · 대소문자는 봐줘요) 그 목록 이름, 아니면 빈 글이에요
+ * (전체 점검 CONSULT-2 · CALC-1 · PAPER-3: 찾으려고 친 글이 0원짜리 부가로 남지 않게).
+ */
+export function a3Pick(list, text) {
+  const t = String(text == null ? '' : text).trim();
+  const n = a3Nz(t);
+  if (!n || !Array.isArray(list)) return '';
+  const hit = list.find(x => Array.isArray(x) && String(x[0]) === t) || list.find(x => Array.isArray(x) && a3Nz(x[0]) === n);
+  return hit ? String(hit[0]) : '';
+}
+
+/** 부가3 칸 아래 목록 줄 `[{ v, t, s }]`: 이름과 '부가N · X원' 글 그대로(전체 점검 CALC-2). `q`는 이름 · 글에서 찾아요. */
+export function a3Items(list, q) {
+  const n = a3Nz(q);
+  return (Array.isArray(list) ? list : [])
+    .filter(x => Array.isArray(x) && (!n || a3Nz(x[0]).includes(n) || a3Nz(x[1]).includes(n)))
+    .map(x => ({ v: String(x[0]), t: String(x[0]), s: String(x[1] == null ? '' : x[1]) }));
+}
+
+/** 내역의 부가3 줄 이름: 목록에 없는 이름(옛 견적 · 즐겨찾기에서 온 것)은 요금을 몰라 0원이라고 알려요(전체 점검 CALC-1). */
+export function a3Label(list, name) {
+  const known = Array.isArray(list) && list.some(x => Array.isArray(x) && String(x[0]) === String(name));
+  return `부가3 · ${name}${known ? '' : ' (목록에 없음 · 0원)'}`;
+}
+
 // ---------- 기기값 글 · 오늘 자료 아님 ----------
 
 /** 견적 한 쪽(`calc`의 A·B·sel)의 기기값: 현금(n=0)이면 현금가, 할부면 할부원금. */
@@ -147,11 +227,74 @@ export function recentDiff(saved, now) {
 /**
  * 칸 값으로 상담을 다시 맞춰요(오늘 자료로 계산). 고른 요금제·보험·부가·결합은 자동 기본값으로 바뀌지 않게 두고,
  * 추가지원금·카드가의 자동/고침은 그때 그대로예요. 그때 단말이 없으면 `settle`이 비워 견적이 없어요.
+ * 저장한 날이 오늘이 아니면(`sameDay`가 거짓) 그때 고른 변경일 · 해지일은 비워요: 날짜는 그날 기준이라, 며칠 뒤에
+ * 그대로 쓰면 종이의 유지기간이 그만큼 짧게 찍혀요(전체 점검 PAPER-1). 고른 요금제 · 해지 체크는 그대로예요.
  */
-export function recentState(D, o) {
+export function recentState(D, o, sameDay = false) {
   const S = Object.assign(calc.newState(), JSON.parse(JSON.stringify(o || {})),
     { planAuto: false, insAuto: false, addAuto: false, combAuto: false });
+  if (!sameDay) Object.assign(S, { chPlanD: '', chPlanD2: '', chOffD: {}, chWdI: '', chWdT: '', chWdT2: '', chWdX: '', chWdC: '' });
   return calc.settle(D, S);
+}
+
+/** 두 때(ms)가 한국 날짜로 같은 날인지: 최근 견적을 그날 다시 부르는지 볼 때 써요. 숫자가 아니면 아니라고 봐요(던지지 않아요). */
+export function sameKstDay(aMs, bMs) {
+  if (typeof aMs !== 'number' || typeof bMs !== 'number' || !Number.isFinite(aMs) || !Number.isFinite(bMs)) return false;
+  const day = ms => Math.floor((ms + 9 * 3_600_000) / 86_400_000);
+  return day(aMs) === day(bMs);
+}
+
+/**
+ * 판매구분을 바꿔요(전체 점검 2차 CONSULT-7). 판매구분을 바꾸면 요금제 · 보험 · 부가 · 색상(세컨은 단말도)이 기본값으로
+ * 돌아가요. 잘못 눌렀다가 바로 앞 판매구분으로 돌아오면 누르기 전 상담을 그대로 되살려요(한 걸음만).
+ * `mem`은 바로 앞 걸음의 기억 `{ mode, snap }`(없으면 null)이에요. 화면은 판매구분이 아닌 칸이 바뀌거나 새 상담 ·
+ * 이어서 · 불러오기처럼 상담이 바뀌면 기억을 버리고 null을 넘겨요.
+ * → `{ S, say, mem, back }`: `back`이 참이면 되살린 것이에요(`S`는 기억의 복사본). 아니면 `apply('sk')` 그대로이고
+ * `mem`에 이번 걸음(바꾸기 전 판매구분 · 칸 값)을 담아 줘요.
+ */
+export function skSwitch(D, S, mem, mode) {
+  if (isObj(mem) && isObj(mem.snap) && mem.mode === mode && mem.snap.mode === mode && S.mode !== mode) {
+    return { S: snapOf(mem.snap), say: '', mem: null, back: true };
+  }
+  const was = S.mode;
+  const snap = snapOf(S);
+  const r = calc.apply(D, S, 'sk', mode);
+  return { S: r.S, say: r.say, mem: was === mode ? null : { mode: was, snap }, back: false };
+}
+
+/**
+ * 즐겨찾기 불러오기(전체 점검 CONSULT-4): 쓰던 상담 위가 아니라 새 상담에 상품 칸만 얹어요. 앞 손님의 선납 ·
+ * 추가지원금(끔 · 손으로 넣은 값) · 결합 · 변경 계획 · 색상이 섞이지 않게요. 연계 모바일 값(`mob` · `mobFee`)만
+ * 이어 가고, 유선 즐겨찾기면 색상 칸에 연계 모델명을 둬요. 받은 `S` · `o`는 고치지 않아요.
+ * 세컨 상담에서 세컨 즐겨찾기를 부르면 '모단말 요금제'(`pbenefit`, [이어서 세컨 상담]이 채운 연계 값)도 이어 가요.
+ */
+export function favState(D, S, o) {
+  const mob = (S && S.mob) || '';
+  const pbenefit = o && o.mode === 's' && S && S.mode === 's' ? String(S.pbenefit || '') : '';
+  const base = Object.assign(calc.newState(), { mob, mobFee: (S && S.mobFee) || 0, color: o && o.mode === 'w' ? mob : '', pbenefit });
+  return calc.favApply(D, base, JSON.parse(JSON.stringify(o || {})));
+}
+
+/**
+ * 손으로 넣은 추가지원금이 다 들어가지 않았으면 칸 아래 안내 글, 아니면 빈 글(전체 점검 CALC-3). 계산(`quote`)은
+ * '출고가 − 공시지원금'까지만 넣어요. 친 값은 그대로 남아서 선택약정으로 바꾸면 다 들어가요. 꺼 둔 추가지원금은 빈 글.
+ */
+export function extCut(S, Q) {
+  if (!S || !Q || !Q.cur || S.mode === 'w' || S.mode === 'x' || S.extOff) return '';
+  const typed = +S.ext || 0;
+  if (!(typed > Q.cur.ext)) return '';
+  return `추가지원금은 출고가${S.dc === '공시' ? ' − 공시지원금' : ''} ${wonText(Q.cur.ext)}원까지만 들어가요`;
+}
+
+/**
+ * 공시지원금을 손으로 고쳤는지(전체 점검 CONSULT-15 · CALC-5): 자료 값과 다르게 고쳤으면 `{ auto, now }`(자료 값 ·
+ * 고친 값), 아니면 null. `Q`는 모바일 · 세컨 `quote`예요.
+ */
+export function supEdit(S, Q) {
+  if (!S || !Q || !Q.dev || S.mode === 'w' || S.mode === 'x' || !calc.supOk(S)) return null;
+  const auto = calc.sup(Q.dev, Q.pi, S.typ) || 0;
+  const now = +S.supOv || 0;
+  return now === auto ? null : { auto, now };
 }
 
 // ---------- [담기] 묶음 ----------
@@ -203,12 +346,15 @@ export function showView(S, Q) {
     ? `두 방식이 거의 같아요 (${Q.H}개월 기준)`
     : `${Q.bw === '공시' ? '공시지원금' : '선택약정'}이 ${wonText(Q.diff)}원 유리해요 (${Q.H}개월 기준)`;
   const p = payShow(Q.sel, Q.n);
+  const lines = [verdict, `${p.k} ${wonText(p.v)}원`];
+  // 제휴카드로 내는 기기값은 현금가 · 할부원금에서 빠져 0원으로 보여요. 손님이 공짜 폰으로 읽지 않게 카드 몫을 알려요(전체 점검 CALC-4).
+  if (Q.sel.card > 0) lines.push(`제휴카드 할부 ${wonText(Q.sel.card)}원 (카드사 24개월 · 월 약 ${wonText(Q.cardM)}원)`);
   return {
     title: Q.dev.name,
     sub: `${Q.carName} ${Q.typ} · ${Q.pl[1]} · ${side}`,
     label: '월 납부',
     big: cur.total,
-    lines: [verdict, `${p.k} ${wonText(p.v)}원`],
+    lines,
   };
 }
 
