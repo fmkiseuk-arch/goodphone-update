@@ -178,8 +178,42 @@ function btn(label, cls, onClick, extra) {
   return h('button', { type: 'button', class: cls || null, on: { click: onClick }, ...(extra || {}) }, label);
 }
 
+/** 칸을 새로 그리기 전에 치고 있던 칸(id)과 커서 자리를 기억해요. 없으면 null. */
+function focusOf() {
+  const a = document.activeElement;
+  if (!cur || !a || !a.id || !cur.el.contains(a)) return null;
+  let s = null;
+  try {
+    s = typeof a.selectionStart === 'number' ? [a.selectionStart, a.selectionEnd] : null;
+  } catch {
+    s = null;
+  }
+  return { id: a.id, s };
+}
+
+/** 새로 그린 같은 칸으로 커서를 되돌려요(뒤에서 목록을 받아 다시 그려도 치던 글자가 빠지지 않게). */
+function refocus(f) {
+  if (!f || !cur) return;
+  const n = document.getElementById(f.id);
+  if (!n || !cur.el.contains(n) || n.disabled) return;
+  n.focus();
+  if (f.s) {
+    try {
+      n.setSelectionRange(f.s[0], f.s[1]);
+    } catch {
+      // 고를 수 없는 칸
+    }
+  }
+}
+
 function render() {
   if (!cur) return;
+  const keep = focusOf();
+  draw();
+  refocus(keep);
+}
+
+function draw() {
   const sale = cur.getSale();
   cur.saleKey = viewKey(sale);
   cur.act = null;

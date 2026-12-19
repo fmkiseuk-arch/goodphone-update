@@ -2020,11 +2020,31 @@ async function main() {
     const ipGo = ipSlip.getByRole('button', { name: '접수', exact: true });
     const ipName = async () => ((await ip.locator('#slip-cust-name').count()) ? ip.locator('#slip-cust-name').inputValue() : '');
     await ip.locator('#slip-cust-name').fill('누른손님');
+    // render_keeps_focus: 지운 뒤 목록을 다시 받아 칸을 새로 그려요. 그 답이 늦게 와도 치고 있던 칸의 커서를 잃지 않아요
+    // (치던 글자가 빠지면 안 돼요 — 이 단계가 가끔 '고객명을 적어 주세요'로 멈추던 까닭). 목록 답을 잠시 붙잡아 둬요.
+    const listsUrl = /\/pc\/api\/slips\/lists$/;
+    let releaseLists = null;
+    const listsHeld = new Promise(r => { releaseLists = r; });
+    await ip.route(listsUrl, async r => {
+      await listsHeld;
+      await r.continue();
+    });
     await ip.clock.setSystemTime((await ip.evaluate(() => Date.now())) + 31 * 60_000);
     await ipGo.click();
     check((await ipName()) === '' && (await ipSlip.locator('.slip-sum').count()) === 0, '30분 넘게 멈춘 뒤 [접수]를 눌렀는데 앞 손님 값이 남았어요');
+    await ip.locator('#slip-cust-name').click();
+    await ip.keyboard.type('확정');
+    await ip.evaluate(() => { document.getElementById('slip-cust-name').dataset.old = '1'; });
+    releaseLists();
+    await ip.waitForFunction(() => {
+      const el = document.getElementById('slip-cust-name');
+      return el !== null && el.dataset.old === undefined;
+    });
+    await ip.keyboard.type('손님');
+    await ip.unroute(listsUrl);
+    check((await ipName()) === '확정손님' && (await ip.evaluate(() => document.activeElement && document.activeElement.id)) === 'slip-cust-name',
+      `목록을 다시 받아 칸을 새로 그리자 치던 칸의 커서를 잃었어요(이름 '${await ipName()}')`);
     // press_counts_as_touch: [접수]를 누른 것도 손댄 것이라, 확인 한 장을 보는 동안 앞 입력 때부터 30분을 세지 않아요.
-    await ip.locator('#slip-cust-name').fill('확정손님');
     await ip.locator('#slip-cust-phone').fill('010-2222-3333');
     await ip.locator('#slip-cust-rrn').fill('900101-1000000');
     await ip.locator('#slip-deal-agency').selectOption('AB');
