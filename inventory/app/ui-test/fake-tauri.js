@@ -112,16 +112,15 @@
     if (haveRev !== now.rev) out.values = now.values;
     return out;
   };
-  // 판매 ② 접수: 가린 값(약속 1-5)과 접수 보기 모양(약속 1-2).
-  const maskName = (t) => { const c = [...String(t)]; return c.length <= 1 ? '*' : c.length === 2 ? `${c[0]}*` : c[0] + '*'.repeat(c.length - 2) + c[c.length - 1]; };
-  const maskPhone = (t) => { const d = String(t).replace(/\D/g, ''); return `${d.slice(0, 3)}-****-${d.slice(-4)}`; };
+  // 판매 ② 접수: 손님 값은 가리지 않고 그대로(사장님 결정 2026-12-19)와 접수 보기 모양(약속 1-2).
+  const shapePhone = (t) => { const d = String(t).replace(/\D/g, ''); return d.length === 11 ? `${d.slice(0, 3)}-${d.slice(3, 7)}-${d.slice(7)}` : String(t).trim(); };
   const slipView = (x) => ({
     no: x.no, at: x.at, store: x.store, seller: x.seller, by: x.by,
-    cust: { name: maskName(x.cust.name), phone: maskPhone(x.cust.phone) },
+    cust: { name: String(x.cust.name).trim(), phone: shapePhone(x.cust.phone) },
     goods: x.goods, serial: x.serial, serial_later: x.serial_later, usim_only: x.usim_only,
     ledger: { ...x.ledger }, warn: [], dup_of: null, price: x.price === undefined ? null : clone(x.price),
   });
-  const slipFirst = (x) => [['고객명', maskName(x.cust.name)], ['연락처', maskPhone(x.cust.phone)], ['주민번호', `${String(x.cust.rrn).slice(0, 6)}-${String(x.cust.rrn).replace(/\D/g, '').charAt(6)}******`], ['일련번호', x.serial]];
+  const slipFirst = (x) => [['고객명', String(x.cust.name).trim()], ['전화번호', shapePhone(x.cust.phone)], ['주민번호', String(x.cust.rrn).trim()], ['일련번호', x.serial]];
   const slipPost = (body) => {
     if (!body || typeof body !== 'object' || Array.isArray(body)) return reject({ code: 'bad_request', message: '접수 내용을 확인해 주세요' });
     const same = state.slips.find((x) => x.req === body.req);

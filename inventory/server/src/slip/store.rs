@@ -1,6 +1,7 @@
 //! `slips` 읽기·쓰기(약속 1-6): 접수번호·줄 번호 만들기, 잠가 저장하기, 접수 보기(`SlipView`, 1-2).
 
-use super::lock;
+use super::body::phone_shape;
+use super::{lock, row};
 use crate::auth::roster::ROSTER_KEY;
 use crate::error::{ApiError, Code};
 use crate::ids;
@@ -189,11 +190,21 @@ fn parse(text: &str) -> Value {
 }
 
 /// 접수 보기(약속 1-2). `with_first`면 상세의 `first`(가린 값)도 더해요. 장부 상태 `stuck`은 볼 때 셈해요.
-pub fn view(c: &Connection, slip_id: i64, now: i64, with_first: bool) -> rusqlite::Result<Value> {
+///
+/// `key`가 있고 잠근 것(`secret`)이 열리면 손님 값을 가리지 않고 보여요(사장님 결정 2026-12-19, 2번):
+/// `cust.name` · `cust.phone`, 그리고 `first`의 [`row::OPEN_FIELDS`] 칸. 열쇠가 없거나 못 열면 저장한
+/// 가린 값(`shown`) 그대로예요.
+pub fn view(
+    c: &Connection,
+    slip_id: i64,
+    now: i64,
+    with_first: bool,
+    key: Option<&[u8; 32]>,
+) -> rusqlite::Result<Value> {
     c.query_row(
         "SELECT s.no, s.created_at, p.name, s.seller, s.by_name, s.shown, s.goods, s.serial,
                 s.serial_later, s.usim_only, s.ledger_state, s.ledger_row, s.ledger_at, s.ledger_missing,
-                o.last_err, s.warn, s.dup_of, s.form IS NOT NULL, s.price
+                o.last_err, s.warn, s.dup_of, s.form IS NOT NULL, s.price, s.rid, s.secret
          FROM slips s LEFT JOIN places p ON p.place_id = s.place_id
               LEFT JOIN slip_out o ON o.slip_id = s.slip_id
          WHERE s.slip_id = ?1",
@@ -235,9 +246,53 @@ pub fn view(c: &Connection, slip_id: i64, now: i64, with_first: bool) -> rusqlit
             if with_first {
                 v["first"] = shown.get("first").cloned().unwrap_or_else(|| json!([]));
             }
+            if let Some(key) = key {
+                let rid: String = r.get(19)?;
+                let secret: Vec<u8> = r.get(20)?;
+                let plain = lock::open(key, &rid, &secret)
+                    .and_then(|b| serde_json::from_slice::<Value>(&b).ok());
+                if let Some(plain) = plain {
+                    unmask(&mut v, &plain);
+                }
+            }
             Ok(v)
         },
     )
+}
+
+/// 잠근 것(`plain`)으로 가린 값을 풀어요: `cust.name` · `cust.phone`(전화 모양으로), `first`의
+/// [`row::OPEN_FIELDS`] 칸은 `plain.row`의 같은 이름 글로. 모양이 틀린 것은 건드리지 않아요.
+fn unmask(v: &mut Value, plain: &Value) {
+    let cust = &plain["cust"];
+    if let (Some(name), Some(out)) = (cust["name"].as_str(), v["cust"].as_object_mut()) {
+        out.insert("name".into(), json!(name.trim()));
+    }
+    if let (Some(phone), Some(out)) = (cust["phone"].as_str(), v["cust"].as_object_mut()) {
+        let phone = phone_shape(phone).unwrap_or_else(|| phone.trim().to_string());
+        out.insert("phone".into(), json!(phone));
+    }
+    let Some(first) = v.get_mut("first").and_then(Value::as_array_mut) else {
+        return;
+    };
+    let row = plain["row"]
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    for pair in first.iter_mut() {
+        let Some(name) = pair.get(0).and_then(Value::as_str) else {
+            continue;
+        };
+        if !row::OPEN_FIELDS.contains(&name) {
+            continue;
+        }
+        let text = row
+            .iter()
+            .find(|p| p.get(0).and_then(Value::as_str) == Some(name))
+            .and_then(|p| p.get(1)?.as_str());
+        if let (Some(text), Some(slot)) = (text, pair.get_mut(1)) {
+            *slot = json!(text);
+        }
+    }
 }
 
 /// 판매자로 고를 수 있는 사람(약속 2-1): 명단 사본의 `staff` 가운데 겹친 이름·시험 사람이 아닌 것

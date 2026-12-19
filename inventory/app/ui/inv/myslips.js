@@ -1,6 +1,6 @@
 // 판매 ② [내 접수](설계 5-4, 약속 2-3·2-6): 내가 낸 접수(오늘 포함 7일, 새것 먼저)와 그 상세.
 // 접수는 고칠 수 없어요(사장님 결정): 목록·상세 어디에도 고치기·취소 단추가 없고, 고칠 것은 개통실과 카톡으로 해요.
-// 손님 값은 서버가 가린 것만 와요. 장부 상태 글은 PC와 같은 바이트 파일(slip-fields.js의 ledgerText)로 만들어요.
+// 손님 값은 가리지 않고 서버가 준 그대로 보여요(사장님 결정 2026-12-19). 장부 상태 글은 PC와 같은 바이트 파일(slip-fields.js의 ledgerText)로 만들어요.
 import { slipApi } from './slip.js';
 import { $, fill, h, say, show, when } from './dom.js';
 import { ledgerText } from './slip-fields.js';
@@ -12,7 +12,7 @@ const KAKAO_NOTE = '고칠 것은 개통실에 카톡으로 알려 주세요.';
 const str = (v) => (v == null ? '' : String(v));
 const list = (v) => (Array.isArray(v) ? v : []);
 
-/** 손님(가린 값): '손*일 · 010-****-2222'. */
+/** 손님: '손님일 · 010-1111-2222'. */
 function custText(s) {
   const c = s.cust || {};
   return [str(c.name), str(c.phone)].filter(Boolean).join(' · ');

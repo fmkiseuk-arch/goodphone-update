@@ -84,13 +84,14 @@ pub async fn mine(st: &St, who: &Who) -> Result<Value, ApiError> {
     let now = st.clock.now_ms();
     let since = kst_date(now - (SLIP_MINE_DAYS - 1) * DAY_MS);
     let name = who.name.clone();
+    let key = st.slip.view_key(st).await;
     let rows = st
         .db
         .read(move |c| {
             let ids = store::mine(c, &name, &since)?;
             let rows: rusqlite::Result<Vec<Value>> = ids
                 .into_iter()
-                .map(|id| store::view(c, id, now, false))
+                .map(|id| store::view(c, id, now, false, key.as_ref()))
                 .collect();
             Ok(rows?)
         })
@@ -178,13 +179,14 @@ pub async fn one(st: &St, who: &Who, no: String) -> Result<Value, ApiError> {
     let office = who.office();
     let name = who.name.clone();
     let now = st.clock.now_ms();
+    let key = st.slip.view_key(st).await;
     st.db
         .read(move |c| {
             let found = store::by_no(c, &no)?.filter(|(_, by)| office || *by == name);
             let Some((id, _)) = found else {
                 return Err(ApiError::of(Code::NotFound));
             };
-            Ok(json!({ "slip": store::view(c, id, now, true)? }))
+            Ok(json!({ "slip": store::view(c, id, now, true, key.as_ref())? }))
         })
         .await
 }

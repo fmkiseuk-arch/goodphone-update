@@ -1980,7 +1980,7 @@ async function main() {
     check((await nameNow()) === '누른손님', `[접수]를 누르고 2분 만에 30분 지우기가 손님 이름을 지웠어요('${await nameNow()}')`);
     await clean(step);
 
-    step = '38. 판매 ② [내 접수]: my_slips_list · state_texts · my_slip_detail_masked · no_edit_buttons · logout_clears_my_slips';
+    step = '38. 판매 ② [내 접수]: my_slips_list · state_texts · my_slip_detail_open · no_edit_buttons · logout_clears_my_slips';
     // 첫 화면 [상담] 옆 [내 접수](직원·개통실). 지어낸 접수 넷 가운데 셋이 내 것(들어감·넣는 중·못 넣음), 최근 것부터.
     await open('my-slips');
     await visible('inv-home');
@@ -2000,7 +2000,7 @@ async function main() {
     check((await stateOf('261204-0002')).startsWith('장부에 넣는 중이에요'), `넣는 중 글: ${await stateOf('261204-0002')}`);
     check((await stateOf('261204-0003')).startsWith('장부에 못 넣었어요. 개통실에 알려 주세요'), `못 넣음 글: ${await stateOf('261204-0003')}`);
     const listText = await page.locator('#myslips-list').textContent();
-    check(listText.includes('손*일 · 010-****-2222') && !listText.includes('손님일'), '목록의 손님 값이 가린 값이 아니에요');
+    check(listText.includes('손님일 · 010-1111-2222') && !listText.includes('****'), '목록의 손님 값이 그대로 보이지 않아요');
     check(listText.includes(`${BAD}폰`) && listText.includes('개통실이 채워요'), '목록의 상품·일련번호 줄이 달라요');
     // no_edit_buttons: 목록·상세 어디에도 고치기·취소·지우기 단추가 없어요.
     const noEdit = async (where) => {
@@ -2008,14 +2008,14 @@ async function main() {
       check(!labels.some((t) => /고치|취소|수정|삭제|지우/.test(t)), `${where}에 고치기·취소 단추가 있어요: ${JSON.stringify(labels)}`);
     };
     await noEdit('[내 접수] 목록');
-    // my_slip_detail_masked: 줄을 누르면 처음 입력한 기록(가린 값)과 안내 글.
+    // my_slip_detail_open: 줄을 누르면 처음 입력한 기록(손님 값 그대로, 사장님 결정 2026-12-19)과 안내 글.
     await page.locator('#myslips-list .slip-row[data-no="261204-0001"]').click();
     const detail = page.locator('#myslips-detail');
     await detail.locator('h2', { hasText: '접수 261204-0001' }).waitFor();
     check(await page.locator('#myslips-list').isHidden(), '상세를 여는데 목록이 그대로 보여요');
     const detailText = await detail.textContent();
     check(detailText.includes('판매사가 처음 입력한 기록이에요. 장부에서 고친 값과 다를 수 있어요.'), '상세에 처음 입력 기록 안내가 없어요');
-    check(detailText.includes('900101-1******') && !detailText.includes('900101-1000000') && !detailText.includes('손님일'), '상세의 손님 값이 가린 값이 아니에요');
+    check(detailText.includes('900101-1000000') && detailText.includes('손님일') && !detailText.includes('******'), '상세의 손님 값이 그대로 보이지 않아요');
     check(detailText.includes('장부에 없는 칸이라 못 넣었어요: 권역'), '상세에 장부에 없는 칸 줄이 없어요');
     check(detailText.includes('고칠 것은 개통실에 카톡으로 알려 주세요.'), '상세에 카톡 안내가 없어요');
     await noEdit('[내 접수] 상세');
@@ -2038,7 +2038,8 @@ async function main() {
     await detail.locator('h2', { hasText: '접수 261204-0002' }).waitFor();
     await page.evaluate(() => window.__emit('inv://changed', window.__fakeStatus({ signed_in: false })));
     await visible('inv-login');
-    check((await page.locator('#inv-myslips').textContent()).includes('손*이') === false, '로그인 화면으로 갔는데 [내 접수] 손님 값이 남았어요');
+    const leftText = await page.locator('#inv-myslips').textContent();
+    check(!leftText.includes('손님이') && !leftText.includes('010-1111-2222'), '로그인 화면으로 갔는데 [내 접수] 손님 값이 남았어요');
     await clean(step);
     // 공용 폰은 사람이 없어 [내 접수]가 없어요.
     await open('shared');

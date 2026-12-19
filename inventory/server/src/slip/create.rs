@@ -204,9 +204,10 @@ async fn again(st: &St, who: &Who, id: i64, by: &str) -> Result<Value, ApiError>
 
 async fn answer(st: &St, id: i64) -> Result<Value, ApiError> {
     let now = st.clock.now_ms();
+    let key = st.slip.view_key(st).await;
     let v = st
         .db
-        .read(move |c| Ok(store::view(c, id, now, false)?))
+        .read(move |c| Ok(store::view(c, id, now, false, key.as_ref())?))
         .await?;
     Ok(json!({ "slip": v }))
 }

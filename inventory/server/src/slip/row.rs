@@ -104,6 +104,23 @@ pub const COLS: [&str; 42] = [
 /// 장부 머리글에 꼭 있어야 하는 칸(약속 1-3의 '꼭', 입구 4-1 ④ · 4-2 ③).
 pub const MUST: [&str; 5] = ["통신사", "고객명", "일련번호", "매장", "판매일자"];
 
+/// 처음 기록(`first`)에서 가리거나 '(적음)'으로 숨겨 두는 칸. 보여 줄 때는 잠근 줄(`row`)의 같은 이름 글로
+/// 풀어요(사장님 결정 2026-12-19, 2번: 판매사 앱 · PC 모두 손님 값을 가리지 않아요). 저장하는 `shown`은
+/// 그대로 가린 값이라 DB에 손님 값 평문이 새로 생기지 않아요.
+pub const OPEN_FIELDS: [&str; 11] = [
+    "고객명",
+    "전화번호",
+    "주민번호",
+    "택배주소",
+    "특이사항",
+    "판매 메모",
+    "계좌",
+    "예금주",
+    "대리인",
+    "대리인 연락처",
+    "대리인 주민번호",
+];
+
 /// 메모·특이사항 대신 보이는 글.
 const HIDDEN: &str = "(적음)";
 /// 일련번호를 개통실이 채울 때 특이사항 앞에 붙는 글.
@@ -203,7 +220,10 @@ impl Maker<'_> {
         if v.is_empty() {
             return;
         }
-        self.out.first.push((name.to_string(), vis(v)));
+        let shown = vis(v);
+        // 가리거나 숨긴 칸은 모두 OPEN_FIELDS에 있어야 보여 줄 때 풀려요.
+        debug_assert!(shown == v || OPEN_FIELDS.contains(&name), "{name}");
+        self.out.first.push((name.to_string(), shown));
         self.out
             .row
             .push((name.to_string(), Cell::Text(v.to_string())));

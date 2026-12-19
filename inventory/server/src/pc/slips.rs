@@ -117,6 +117,7 @@ pub async fn list(_: OfficeGet, State(st): State<St>, q: Q) -> ApiResult {
     };
     let now = st.clock.now_ms();
     let since = kst_date(now - (days - 1) * DAY_MS);
+    let key = st.slip.view_key(&st).await;
     let rows = st
         .db
         .read(move |c| {
@@ -139,7 +140,7 @@ pub async fn list(_: OfficeGet, State(st): State<St>, q: Q) -> ApiResult {
                 .collect::<Result<Vec<_>, _>>()?;
             let rows: rusqlite::Result<Vec<Value>> = ids
                 .into_iter()
-                .map(|id| store::view(c, id, now, false))
+                .map(|id| store::view(c, id, now, false, key.as_ref()))
                 .collect();
             Ok(rows?)
         })
@@ -201,9 +202,10 @@ pub async fn resend(
     let sending = tokio::spawn(async move { send::send_one(&one, id).await });
     let _ = tokio::time::timeout(Duration::from_millis(SLIP_WAIT_MS), sending).await;
     let now = st.clock.now_ms();
+    let key = st.slip.view_key(&st).await;
     let view = st
         .db
-        .read(move |c| Ok(store::view(c, id, now, false)?))
+        .read(move |c| Ok(store::view(c, id, now, false, key.as_ref())?))
         .await?;
     Ok(Out(json!({ "slip": view })))
 }

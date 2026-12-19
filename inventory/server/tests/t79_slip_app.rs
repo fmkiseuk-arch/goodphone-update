@@ -2,8 +2,8 @@
 //! 것이에요(`홍시험`, `010-0000-0000`, `900101-1000000`).
 
 use goodphone_server::door::fake::FakeMode;
-use goodphone_server::slip::names;
 use goodphone_server::slip::row::COLS;
+use goodphone_server::slip::{lock, names};
 use goodphone_server::testkit::{self, seed, Resp, TestServer, T0};
 use rusqlite::params;
 use serde_json::{json, Value};
@@ -146,17 +146,105 @@ fn staff_slip_goes_to_ledger() {
     assert_eq!(row["줄"], json!(rid));
 }
 
+/// 사장님 결정(2026-12-19, 2번): 판매사 앱 · PC 모두 손님 값을 가리지 않고 그대로 보여 줘요. DB에는 여전히
+/// 잠근 것(`secret`)만 있고, 보여 줄 때 열쇠로 열어요.
 #[test]
-fn answer_is_masked() {
+fn answer_is_open() {
     let ts = server();
     let tok = staff(&ts, KIM, "창동");
     let v = ok(&post(&ts, &tok, &body("1234567")));
-    let text = v.to_string();
-    for plain in ["홍시험", "0000-0000", "1000000"] {
-        assert!(!text.contains(plain), "답에 손님 값이 있어요");
+    assert_eq!(v["slip"]["cust"]["name"], "홍시험");
+    assert_eq!(v["slip"]["cust"]["phone"], "010-0000-0000");
+}
+
+/// 가렸던 칸 · '(적음)'으로 숨긴 칸이 상세의 처음 기록(`first`)에 쓴 그대로 나와요(직원 자기 것 · 개통실 모두).
+#[test]
+fn detail_first_is_open() {
+    let ts = server();
+    let kim = staff(&ts, KIM, "창동");
+    let mut b = body("1234567");
+    b["cust"]["kind"] = json!("미성년자");
+    b["cust"]["rrn"] = json!("100101-3000000");
+    b["cust"]["agent"] = json!("홍부모");
+    b["cust"]["agent_rel"] = json!("부");
+    b["cust"]["agent_phone"] = json!("010-0000-0002");
+    b["cust"]["agent_rrn"] = json!("800101-1000000");
+    b["cust"]["addr"] = json!("가상시 가상로 1");
+    b["deal"]["note"] = json!("시험 특이");
+    b["deal"]["memo"] = json!("시험 메모");
+    b["deal"]["bank"] = json!("KB국민");
+    b["deal"]["account"] = json!("123-45-6789");
+    b["deal"]["holder"] = json!("홍시험");
+    let no = ok(&post(&ts, &kim, &b))["slip"]["no"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let park = ts.login(PARK.0, PARK.1);
+    let want = [
+        ("고객명", "홍시험"),
+        ("전화번호", "010-0000-0000"),
+        ("주민번호", "100101-3000000"),
+        ("택배주소", "가상시 가상로 1"),
+        ("특이사항", "시험 특이"),
+        ("판매 메모", "시험 메모"),
+        ("계좌", "123-45-6789"),
+        ("예금주", "홍시험"),
+        ("대리인", "홍부모"),
+        ("대리인 연락처", "010-0000-0002"),
+        ("대리인 주민번호", "800101-1000000"),
+    ];
+    for tok in [&kim, &park] {
+        let v = ok(&get(&ts, tok, &format!("/api/v1/slips/{no}")));
+        let first = v["slip"]["first"].as_array().unwrap().clone();
+        for (k, want) in want {
+            assert!(first.contains(&json!([k, want])), "{k}");
+        }
+        let text = Value::Array(first).to_string();
+        assert!(
+            !text.contains('*') && !text.contains("(적음)"),
+            "가린 값이 남았어요"
+        );
+        assert_eq!(v["slip"]["cust"]["name"], "홍시험");
     }
+}
+
+/// 일련번호를 나중에 채우는 접수의 특이사항: `[일련번호 없음] 쓴 글` 그대로.
+#[test]
+fn serial_later_note_is_open() {
+    let ts = server();
+    let kim = staff(&ts, KIM, "창동");
+    let mut b = body("1234567");
+    b["deal"]["serial_later"] = json!(true);
+    b["deal"]["note"] = json!("시험 특이");
+    let no = ok(&post(&ts, &kim, &b))["slip"]["no"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let v = ok(&get(&ts, &kim, &format!("/api/v1/slips/{no}")));
+    let first = v["slip"]["first"].as_array().unwrap();
+    assert!(first.contains(&json!(["특이사항", "[일련번호 없음] 시험 특이"])));
+}
+
+/// 열쇠 파일이 없으면(못 열면) 예전처럼 가린 값으로 보여요 — 화면이 깨지지 않게.
+#[test]
+fn no_key_falls_back_to_masked() {
+    let ts = server();
+    let kim = staff(&ts, KIM, "창동");
+    let no = ok(&post(&ts, &kim, &body("1234567")))["slip"]["no"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    std::fs::remove_file(ts.data_dir().join(lock::KEY_FILE)).unwrap();
+    let ts = ts.restart();
+    let v = ok(&get(&ts, &kim, &format!("/api/v1/slips/{no}")));
     assert_eq!(v["slip"]["cust"]["name"], "홍*험");
-    assert_eq!(v["slip"]["cust"]["phone"], "010-****-0000");
+    assert!(v["slip"]["first"]
+        .as_array()
+        .unwrap()
+        .contains(&json!(["고객명", "홍*험"])));
+    assert!(!v.to_string().contains("홍시험"));
+    let rows = ok(&get(&ts, &kim, "/api/v1/slips/mine"))["rows"].clone();
+    assert_eq!(rows[0]["cust"]["phone"], "010-****-0000");
 }
 
 #[test]
@@ -576,6 +664,8 @@ fn mine_lists_my_7_days() {
     let nos: Vec<&Value> = rows.as_array().unwrap().iter().map(|r| &r["no"]).collect();
     assert_eq!(nos, vec![&d, &c]);
     assert!(rows[0].get("first").is_none());
+    assert_eq!(rows[0]["cust"]["name"], "홍시험");
+    assert_eq!(rows[0]["cust"]["phone"], "010-0000-0000");
 }
 
 #[test]
@@ -606,9 +696,8 @@ fn office_gets_any() {
     let park = ts.login(PARK.0, PARK.1);
     let v = ok(&get(&ts, &park, &format!("/api/v1/slips/{no}")));
     let first = v["slip"]["first"].as_array().unwrap();
-    assert!(first.contains(&json!(["고객명", "홍*험"])));
+    assert!(first.contains(&json!(["고객명", "홍시험"])));
     assert!(first.contains(&json!(["매장", "창동점"])));
-    assert!(!v.to_string().contains("홍시험"));
 }
 
 #[test]

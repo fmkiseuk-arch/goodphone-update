@@ -199,6 +199,9 @@ fn office_list_order() {
     assert_eq!(got, [&nos[2], &nos[3], &nos[4], &nos[1], &nos[0]]);
     assert_eq!(rows[0]["ledger"]["state"], "stuck");
     assert_eq!(rows[1]["ledger"]["state"], "wait");
+    // 사장님 결정(2026-12-19, 2번): 개통실 목록도 손님 값을 그대로.
+    assert_eq!(rows[0]["cust"]["name"], "홍시험");
+    assert_eq!(rows[0]["cust"]["phone"], "010-0000-0000");
     // 다른 매장만 · 기간 틀림.
     let other = seed::place_id(&ts, "다산");
     let r = ok(&office.get(&format!("/pc/api/slips?store={other}")));

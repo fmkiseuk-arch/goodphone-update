@@ -1,6 +1,6 @@
 // 판매 ② [내 접수](직원)·[접수](개통실·관리자) 탭(설계 5-4·5-5, 약속 1-2·2-3·2-6·3장).
 // 접수는 고칠 수 없어요: 목록·상세 어디에도 고치기·취소 단추가 없고, 고칠 것은 개통실과 카톡으로 해요.
-// 손님 값은 서버가 가린 것만 와요. 서버가 준 글은 모두 h(=textContent)로만 넣어요.
+// 손님 값은 가리지 않고 서버가 준 그대로 보여요(사장님 결정 2026-12-19). 서버가 준 글은 모두 h(=textContent)로만 넣어요.
 // 판매 ③: 상세 창의 [서식지 다시 인쇄]는 접수에 붙은 인쇄 값 그대로 지금 위치표로 인쇄해요(설계 5-7).
 import { api } from './api.js';
 import { h, clear, toast } from './dom.js';
@@ -16,7 +16,7 @@ const DAYS = [[7, '7일'], [31, '31일']];
 const str = v => (v == null ? '' : String(v));
 const list = v => (Array.isArray(v) ? v : []);
 
-/** 손님(가린 값): '손**험 · 010-****-5678'. */
+/** 손님: '손님시험 · 010-1234-5678'. */
 function custText(s) {
   const c = s.cust || {};
   return [str(c.name), str(c.phone)].filter(Boolean).join(' · ');
@@ -46,7 +46,7 @@ function warnLines(s) {
 /** 로그아웃마다 커져요: 로그아웃 전에 연 상세가 늦게 와도 그리지 않아요. */
 let detailGen = 0;
 
-/** 로그아웃 때: 떠 있는 접수 상세 창을 닫아요(가린 손님 값이 로그인 화면 위에 남지 않게). */
+/** 로그아웃 때: 떠 있는 접수 상세 창을 닫아요(손님 값이 로그인 화면 위에 남지 않게). */
 export function closeSlipDetails() {
   detailGen += 1;
   for (const d of document.querySelectorAll('dialog.slip-detail')) {
