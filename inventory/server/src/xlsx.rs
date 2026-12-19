@@ -183,6 +183,8 @@ fn civil_from_days(z: i64) -> (i64, u32, u32) {
 const ENTRY_MAX: usize = 32 * 1024 * 1024;
 /// 파일 하나에서 풀어 내는 크기 합의 한도(64MB).
 const TOTAL_MAX: usize = 64 * 1024 * 1024;
+/// 한 줄에서 읽는 칸 수 한도(그 너머 칸은 버려요). 사람이 만든 단가표도 몇백 칸을 넘지 않아요.
+const COL_MAX: usize = 1024;
 
 const SIG_LOCAL: u32 = 0x0403_4b50;
 const SIG_CENTRAL: u32 = 0x0201_4b50;
@@ -431,7 +433,8 @@ impl<'a> Iterator for Xml<'a> {
                     _ => {}
                 }
             }
-            let close = close.unwrap_or(rest.len().saturating_sub(1));
+            // 끝이 잘린 태그는 거기서 끝이에요(잘린 자리가 여러 바이트 글자 가운데여도 멈추지 않게).
+            let close = close?;
             let inner = &self.s[self.i + 1..self.i + close];
             self.i += close + 1;
             if let Some(name) = inner.strip_prefix('/') {
@@ -687,10 +690,13 @@ fn sheet_rows(xml: &str, shared: &[String]) -> Vec<(u32, Vec<String>)> {
                         "inlineStr" | "str" | "e" | "b" => value,
                         _ => number_text(&value),
                     };
-                    if cells.len() <= col {
-                        cells.resize(col + 1, String::new());
+                    // 빈 칸은 줄을 늘리지 않고, 너무 먼 칸은 버려요(마지막 점검 Minor 2).
+                    if col < COL_MAX && !text.is_empty() {
+                        if cells.len() <= col {
+                            cells.resize(col + 1, String::new());
+                        }
+                        cells[col] = text;
                     }
-                    cells[col] = text;
                 }
                 in_v = false;
                 in_t = false;
@@ -923,6 +929,37 @@ mod tests {
         let bytes = zip_parts(&[("xl/workbook.xml", &zeros)], true);
         assert!(bytes.len() < 1_000_000);
         assert_eq!(read_sheet(&bytes, ""), Err(XlsxError::TooBig));
+    }
+
+    /// 마지막 점검 Minor 2: 아주 먼 칸(XFD)은 버리고, 빈 칸 때문에 줄을 늘리지 않아요(메모리 폭탄 막기).
+    #[test]
+    fn far_columns_are_dropped() {
+        let sheet = r#"<worksheet><sheetData>
+            <row r="1"><c r="A1" t="inlineStr"><is><t>가</t></is></c><c r="XFD1" s="3"></c></row>
+            <row r="2"><c r="B2"><v>7</v></c><c r="XFC2" t="inlineStr"><is><t>멀어요</t></is></c></row>
+            </sheetData></worksheet>"#;
+        let got = read_sheet(&one_sheet_zip(sheet), "t").unwrap();
+        assert_eq!(
+            got.rows,
+            vec![(1, vec!["가".into()]), (2, vec!["".into(), "7".into()])]
+        );
+        assert!(got.rows.iter().all(|(_, c)| c.len() <= COL_MAX));
+    }
+
+    /// 마지막 점검 Minor 3: 끝이 잘린 태그(여러 바이트 글자로 끝나도)는 멈추지 않고 거기서 끝나요.
+    #[test]
+    fn cut_tags_do_not_panic() {
+        for tail in [
+            "<",
+            "<c r=\"A1",
+            "<c r=\"가",
+            "<row r=\"1\"><c t=\"inlineStr\"><is><t>나",
+        ] {
+            let sheet =
+                format!("<worksheet><sheetData><row r=\"1\"><c r=\"A1\"><v>1</v></c></row>{tail}");
+            let got = read_sheet(&one_sheet_zip(&sheet), "t").unwrap();
+            assert_eq!(got.rows[0], (1, vec!["1".to_string()]), "{tail}");
+        }
     }
 
     fn one_sheet_zip(sheet: &str) -> Vec<u8> {
