@@ -672,6 +672,20 @@ fn admin_batch_undo_is_blocked_on_imports() {
         &json!({ "reason": "시험" }),
     );
     assert_err(&r, 409, "bad_state");
+    // 한 대씩 되살리기([빼기] 되돌리기)도 들여오기 되돌림으로 반려된 폰은 못 살려요.
+    let unit_id: i64 = ts.read(|c| {
+        c.query_row(
+            "SELECT unit_id FROM units WHERE batch_id = ?1",
+            [&batch_id],
+            |r| r.get(0),
+        )
+        .unwrap()
+    });
+    let r = h.post(
+        &format!("/pc/api/units/{unit_id}/undo-reject"),
+        &json!({ "reason": "시험" }),
+    );
+    assert_err(&r, 409, "bad_state");
     assert_eq!(
         count(&ts, "SELECT COUNT(*) FROM units WHERE state = 'rejected'"),
         1
