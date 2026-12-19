@@ -30,11 +30,12 @@ fn put_import(c: &Connection) -> rusqlite::Result<usize> {
 
 #[test]
 fn fresh_db_is_v7() {
-    assert_eq!(SCHEMA_VERSION, 7);
+    // 판매 ④에서 판 8(단가표)이 됐어요. 들여오기 표는 판 7 그대로예요.
+    assert!(SCHEMA_VERSION >= 7);
     assert_eq!(TRACKED_V7, ["stock_imports"]);
     let ts = TestServer::start();
     ts.read(|c| {
-        assert_eq!(user_version(c), 7);
+        assert_eq!(user_version(c), SCHEMA_VERSION);
         assert_eq!(
             cols(c, "stock_imports"),
             [
@@ -78,7 +79,7 @@ fn v6_upgrades_keeping_batches() {
     )
     .unwrap();
     assert!(!cols(&conn, "batches").iter().any(|c| c == "import_id"));
-    schema::migrate(&mut conn).expect("판 7로 올리기");
+    schema::migrate_to(&mut conn, 7).expect("판 7로 올리기");
     assert_eq!(user_version(&conn), 7);
     assert!(cols(&conn, "batches").iter().any(|c| c == "import_id"));
     let n: i64 = conn

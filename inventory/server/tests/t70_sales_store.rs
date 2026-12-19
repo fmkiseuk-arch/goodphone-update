@@ -57,8 +57,8 @@ fn admin_chg(c: &Connection, key: &str) -> i64 {
 
 #[test]
 fn schema_is_v3() {
-    // 화면 U1 마지막 점검에서 판 4(찾아보기만 더함), 판매 ②에서 판 5(접수 표), 판매 ③에서 판 6(서식지 표)이 됐어요. 판매 표는 판 3 그대로예요.
-    assert_eq!(SCHEMA_VERSION, 7);
+    // 화면 U1 마지막 점검에서 판 4(찾아보기만 더함), 판매 ②에서 판 5(접수 표), 판매 ③에서 판 6(서식지 표), 폰클 들여오기에서 판 7, 판매 ④에서 판 8이 됐어요. 판매 표는 판 3 그대로예요.
+    assert_eq!(SCHEMA_VERSION, 8);
     assert_eq!(TRACKED_V3, ["sales_source", "sales_admin"]);
     let ts = TestServer::start();
     ts.read(|c| {

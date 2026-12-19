@@ -3,6 +3,7 @@
 
 pub mod data;
 pub mod parse;
+pub mod store;
 
 #[cfg(feature = "testkit")]
 pub mod fixture;

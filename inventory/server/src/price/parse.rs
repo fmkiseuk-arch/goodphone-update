@@ -36,7 +36,7 @@ const ADDON_NO_CAR: &str = "부가서비스의 통신사를 찾지 못했어요"
 const ADDON_DUP: &str = "같은 부가서비스가 또 있어요";
 
 /// 이름 글자 수 한도.
-const NAME_LEN: usize = 80;
+const NAME_LEN: usize = crate::limits::PRICE_NAME_MAX;
 /// 조건 글 글자 수 한도(보여 주기만 해요).
 const COND_LEN: usize = 200;
 /// 첫 표 가격 칸 무리가 끊기는 사이(이보다 더 벌어지면 다른 사본이에요).

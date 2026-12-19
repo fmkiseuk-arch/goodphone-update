@@ -149,8 +149,8 @@ fn insert_v2_rows(tx: &Transaction, place_id: i64, unit_id: i64) -> rusqlite::Re
 #[test]
 fn fresh_db_is_v2_with_new_tables_and_columns() {
     // 화면 U1 마지막 점검에서 판 4(기기 번호 찾아보기), 판매 ②에서 판 5(접수 표), 판매 ③에서 판 6(서식지 표),
-    // 폰클 들여오기에서 판 7(들여오기 기록)이 됐어요.
-    assert_eq!(SCHEMA_VERSION, 7);
+    // 폰클 들여오기에서 판 7(들여오기 기록), 판매 ④에서 판 8(단가표)이 됐어요.
+    assert_eq!(SCHEMA_VERSION, 8);
     let ts = TestServer::start();
     let place_id = seed::place_id(&ts, "창동");
     seed::batch(
@@ -343,6 +343,7 @@ fn delta_tables_include_v2() {
     }
     assert_eq!(names.last().map(String::as_str), Some("events"));
     let tracked: Vec<&str> = schema::tracked().collect();
-    // 판매 ③에서 서식지 표 셋, ③-2에서 안내장 문구 표 하나(TRACKED_V6 넷), 폰클 들여오기에서 기록 표 하나(TRACKED_V7)가 더해졌어요.
-    assert_eq!(tracked.len(), 29);
+    // 판매 ③에서 서식지 표 셋, ③-2에서 안내장 문구 표 하나(TRACKED_V6 넷), 폰클 들여오기에서 기록 표 하나(TRACKED_V7),
+    // 판매 ④에서 단가표 판·설정 표 둘(TRACKED_V8)이 더해졌어요.
+    assert_eq!(tracked.len(), 31);
 }

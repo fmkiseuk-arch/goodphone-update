@@ -62,6 +62,7 @@ pub enum Code {
     PkPlanChanged,
     PkNothing,
     PkImportUsed,
+    PriceConfChanged,
 }
 
 impl Code {
@@ -245,6 +246,11 @@ impl Code {
                 "pk_import_used",
                 409,
                 "이미 쓴 폰이 있어서 되돌릴 수 없어요",
+            ),
+            Code::PriceConfChanged => (
+                "price_conf_changed",
+                409,
+                "그사이 다른 관리자가 단가표 설정을 바꿨어요. 다시 열어 주세요",
             ),
         }
     }

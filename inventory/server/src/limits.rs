@@ -228,3 +228,13 @@ pub const PK_BODY_MAX: usize = 6 * 1_048_576;
 pub const PK_FILE_MAX: usize = 4 * 1_048_576;
 /// [지난 들여오기] 목록 줄 수.
 pub const PK_LIST_MAX: i64 = 20;
+/// 단가표 올리기 몸(파일의 base64 글이 들어요) 22MB · 풀어 낸 파일 16MB(판매 ④ 설계 5-1).
+pub const PRICE_BODY_MAX: usize = 22 * 1_048_576;
+pub const PRICE_FILE_MAX: usize = 16 * 1_048_576;
+/// [지난 단가표] 목록 줄 수.
+pub const PRICE_LIST_MAX: usize = 20;
+/// 단가표 기종 이름 · 상담 단말 이름 글자 수(시세표 이름 칸이 길어요).
+pub const PRICE_NAME_MAX: usize = 80;
+/// 단가표 설정: 기종 맞추기 줄 수 · 추가 조건 줄 수.
+pub const PRICE_MATCH_MAX: usize = 2000;
+pub const PRICE_EXTRA_MAX: usize = 500;

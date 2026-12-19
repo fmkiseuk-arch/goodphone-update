@@ -154,8 +154,8 @@ async fn fresh_db_is_wal_version_2() {
 
     // 쓰기 연결, 읽기 연결, 그리고 런타임 안에서 부른 동기 판의 연결이 모두 같아요.
     // 화면 U1 마지막 점검에서 판 4(기기 번호 찾아보기), 판매 ②에서 판 5(접수 표), 판매 ③에서 판 6(서식지 표),
-    // 폰클 들여오기에서 판 7(들여오기 기록)이 됐어요.
-    let want: Pragmas = (7, "wal".to_string(), 2, 1, 1, 5000);
+    // 폰클 들여오기에서 판 7(들여오기 기록), 판매 ④에서 판 8(단가표)이 됐어요.
+    let want: Pragmas = (8, "wal".to_string(), 2, 1, 1, 5000);
     assert_eq!(db.write(|tx| Ok(pragmas(tx)?)).await.unwrap(), want);
     assert_eq!(db.read(|c| Ok(pragmas(c)?)).await.unwrap(), want);
     assert_eq!(db.write_sync(|tx| Ok(pragmas(tx)?)).unwrap(), want);
@@ -394,19 +394,19 @@ fn refuses_newer_schema() {
     Db::open(&path, Log::memory()).unwrap().close();
     Connection::open(&path)
         .unwrap()
-        .pragma_update(None, "user_version", 8)
+        .pragma_update(None, "user_version", 9)
         .unwrap();
 
     assert_eq!(
         Db::open(&path, Log::memory()).err(),
-        Some(DbOpenError::SchemaNewer { found: 8, known: 7 })
+        Some(DbOpenError::SchemaNewer { found: 9, known: 8 })
     );
 
     let raw = Connection::open(&path).unwrap();
     let version: i64 = raw
         .pragma_query_value(None, "user_version", |r| r.get(0))
         .unwrap();
-    assert_eq!(version, 8);
+    assert_eq!(version, 9);
     let meta: i64 = raw
         .query_row("SELECT chg FROM meta WHERE id = 1", [], |r| r.get(0))
         .unwrap();
@@ -1367,7 +1367,7 @@ fn new_epoch_ends_pc_sessions_only() {
 }
 
 /// 약속 1-10의 표를 한 번 더 적었어요: (코드, `code` 글, HTTP 상태, 기본 글).
-const TABLE: [(Code, &str, u16, &str); 57] = [
+const TABLE: [(Code, &str, u16, &str); 58] = [
     (Code::BadRequest, "bad_request", 400, "보낸 내용이 맞지 않아요"),
     (Code::BadNumber, "bad_number", 400, "번호 규칙에 안 맞는 번호가 있어요"),
     (Code::BadCarrier, "bad_carrier", 400, "통신사를 골라 주세요"),
@@ -1610,6 +1610,12 @@ const TABLE: [(Code, &str, u16, &str); 57] = [
         409,
         "이미 쓴 폰이 있어서 되돌릴 수 없어요",
     ),
+    (
+        Code::PriceConfChanged,
+        "price_conf_changed",
+        409,
+        "그사이 다른 관리자가 단가표 설정을 바꿨어요. 다시 열어 주세요",
+    ),
 ];
 
 /// `Code`에 값을 더하고 위 표에 적지 않으면 여기서 컴파일이 안 돼요(`_`가 없어요).
@@ -1671,7 +1677,8 @@ fn in_table(code: Code) -> bool {
         | Code::PkChoices
         | Code::PkPlanChanged
         | Code::PkNothing
-        | Code::PkImportUsed => true,
+        | Code::PkImportUsed
+        | Code::PriceConfChanged => true,
     }
 }
 
@@ -1729,6 +1736,6 @@ fn api_error_body_shape() {
     }
     // 2단계에서 `action_blocked`가, 판매 ①(3B Task 1)에서 판매 코드 넷이, 판매 ②(계획 A Task 6)에서 접수
     // 코드 넷이, 판매 ③(계획 A Task 3)에서 서식지 코드 넷이, 판매 ③-2(Task 1)에서 안내장 코드 둘이, 폰클
-    // 들여오기에서 코드 다섯이 더해졌어요.
-    assert_eq!(names.len(), 57);
+    // 들여오기에서 코드 다섯이, 판매 ④에서 단가표 코드가 더해졌어요.
+    assert_eq!(names.len(), 58);
 }
