@@ -234,6 +234,7 @@ dialog.naming { min-width: min(560px, 92vw); }
 
 /* 표 화면과 관리자 화면 */
 table.models input[type="text"] { width: 100%; min-width: 80px; }
+table.models .row { margin: 0; }
 table.suppliers input[type="text"] { width: 100%; }
 section.settings { border-bottom: 1px solid var(--line); padding-bottom: 12px; }
 section.settings.wait-box { margin-top: 16px; padding: 4px 16px 14px; border: 1px solid var(--warn-line);

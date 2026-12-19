@@ -1,8 +1,9 @@
 // 모델 표: 모델명 줄마다 펫네임·용량·종류·출고가를 고치고, 색상을 더하고, 새 모델명을 만들고, 여러 줄을 붙여 넣어요.
+// 잘못 적은 모델명·색상 글은 [모델명 고치기]·[색상 고치기]로 고쳐요(번호는 그대로라 붙은 폰에도 고친 글이 보여요).
 // 저장하면 그 줄만 답으로 바꿔요(다른 줄에 고친 값이 그대로예요, 화면 U3). 저장 안 한 줄은 칸·줄 표시와 표 위 글로
 // 보여 주고, 표를 다시 읽기 전에 먼저 물어요. 출고가를 넣은 답에 채울 수 있는 원가 대기가 있으면 채울지 물어요.
 import { api } from './api.js';
-import { h, clear, askText, askYes, toast, rowDirty, dirtyNote } from './dom.js';
+import { h, clear, askText, askYes, askPick, toast, rowDirty, dirtyNote } from './dom.js';
 import { parseMoney, importText } from './logic.js';
 
 const DEFAULT_KIND = '휴대폰';
@@ -170,12 +171,69 @@ export async function renderModels(root, ctx) {
         toast(e.message);
       }
     };
+    // 잘못 적은 모델명을 고쳐요(점검 CRITIC-1). 이 줄의 저장 안 한 칸은 그대로 옮겨요.
+    const fixName = async () => {
+      const name = await askText('모델명 고치기', {
+        value: n.model_name, max: 60, label: '고친 모델명 (이 모델명이 붙은 폰에 모두 고친 글로 보여요)',
+      });
+      if (name === null) return;
+      if (name === n.model_name) {
+        toast('바뀐 것이 없어요');
+        return;
+      }
+      let row;
+      try {
+        row = await api('PATCH', `/model-names/${n.model_name_id}`, { model_name: name });
+      } catch (e) {
+        toast(e.message);
+        return;
+      }
+      toast('모델명을 고쳤어요');
+      swap(row, edits());
+    };
+    // 잘못 적은 색상을 고쳐요(점검 CRITIC-1). 색상이 여럿이면 어느 것인지 먼저 골라요.
+    const fixColour = async () => {
+      const colours = n.colours || [];
+      let target = colours[0];
+      if (colours.length > 1) {
+        const picked = await askPick('고칠 색상', colours.map(c => [String(c.model_id), c.colour]));
+        if (picked === null) return;
+        target = colours.find(c => String(c.model_id) === picked);
+      }
+      if (!target) return;
+      const colour = await askText('색상 고치기', {
+        value: target.colour, max: 60, label: '고친 색상 (이 색상이 붙은 폰에 모두 고친 글로 보여요)',
+      });
+      if (colour === null) return;
+      if (colour === target.colour) {
+        toast('바뀐 것이 없어요');
+        return;
+      }
+      let r;
+      try {
+        r = await api('PATCH', `/models/${target.model_id}`, { colour });
+      } catch (e) {
+        toast(e.message);
+        return;
+      }
+      toast('색상을 고쳤어요');
+      const list = colours.map(c => (c.model_id === r.model_id ? { ...c, colour: r.colour } : c))
+        .sort((a, b) => (a.colour < b.colour ? -1 : a.colour > b.colour ? 1 : 0));
+      swap({ ...n, colours: list }, edits());
+    };
     tr = h('tr', { 'data-model-name': n.model_name_id, 'data-priced': n.release_price === null ? '0' : '1' },
       h('td', { class: 'number' }, n.model_name),
       h('td', {}, pet), h('td', {}, cap), h('td', {}, kind), h('td', {}, price),
+      // 나란한 단추 둘은 .row 안에 둬요(틈 없이 붙어 옆 단추를 잘못 누르지 않게).
       h('td', {}, (n.colours || []).map(c => c.colour).join(', '),
-        h('div', {}, h('button', { type: 'button', on: { click: addColour } }, '색상 더하기'))),
-      h('td', {}, h('button', { type: 'button', class: 'primary', on: { click: save } }, '저장')));
+        h('div', { class: 'row' },
+          h('button', { type: 'button', on: { click: addColour } }, '색상 더하기'),
+          (n.colours || []).length
+            ? h('button', { type: 'button', on: { click: fixColour } }, '색상 고치기') : null)),
+      h('td', {},
+        h('div', { class: 'row' },
+          h('button', { type: 'button', class: 'primary', on: { click: save } }, '저장'),
+          h('button', { type: 'button', on: { click: fixName } }, '모델명 고치기'))));
     rowDirty(tr, checks.map(([input, , changed]) => [input, changed]));
     applyNoPrice(tr);
     return tr;
@@ -230,36 +288,53 @@ export async function renderModels(root, ctx) {
   };
   const label = (input, text) => h('div', {}, h('label', { for: input.id }, text), input);
 
-  // 붙여넣기.
+  // 붙여넣기: 미리 보기 → [넣기]. [넣기]는 미리 본 글(sent)만 보내요. 칸을 고치면 옛 미리 보기와 [넣기]를 지워서
+  // 다시 미리 봐야 넣을 수 있어요(turn: 답을 기다리는 사이 칸이 바뀌었거나 다시 눌렀으면 그 답은 버려요).
   const paste = h('textarea', { id: 'models-paste', rows: 8, placeholder: '모델명 | 펫네임 | 색상 | 출고가' });
   const pasteOut = h('div', { class: 'paste-result' });
+  let turn = 0;
+  paste.addEventListener('input', () => {
+    turn += 1;
+    clear(pasteOut);
+  });
   const preview = async () => {
     clear(pasteOut);
+    turn += 1;
+    const mine = turn;
+    const sent = paste.value;
     try {
-      const a = await api('POST', '/models/import', { text: paste.value, apply: false });
+      const a = await api('POST', '/models/import', { text: sent, apply: false });
+      if (mine !== turn) return;
       pasteOut.append(h('p', {}, importText(a)));
       const bad = a.bad || [];
       if (bad.length) pasteOut.append(h('ul', { class: 'blocked' }, bad.map(b => h('li', {}, `${b.line}번째 줄: ${b.why}`))));
       pasteOut.append(h('button', {
         type: 'button', class: 'primary',
         on: {
-          click: async () => {
-            if (!(await okToDrop())) return;
+          click: async ev => {
+            const btn = ev.currentTarget;
+            btn.disabled = true; // 두 번 눌러도 한 번만 보내요.
+            if (!(await okToDrop())) {
+              btn.disabled = false;
+              return;
+            }
             try {
-              await api('POST', '/models/import', { text: paste.value, apply: true });
+              await api('POST', '/models/import', { text: sent, apply: true });
               toast('넣었어요');
+              turn += 1; // 넣는 사이 누른 [미리 보기]의 늦은 답은 버려요(빈 칸 아래에 옛 미리 보기가 다시 생기지 않게).
               clear(pasteOut);
               paste.value = '';
               await fillOffer();
             } catch (e) {
               toast(e.message);
+              btn.disabled = false;
             }
             await load();
           },
         },
       }, '넣기'));
     } catch (e) {
-      pasteOut.append(h('p', { class: 'error' }, e.message));
+      if (mine === turn) pasteOut.append(h('p', { class: 'error' }, e.message));
     }
   };
 

@@ -1,4 +1,4 @@
-//! PC 모델 표(약속 2-7, 2-12, 설계 6-3·7): 찾기, 모델명 만들기·고치기, 색상 더하기, 여러 줄 붙여넣기, 출고가
+//! PC 모델 표(약속 2-7, 2-12, 설계 6-3·7): 찾기, 모델명 만들기·고치기, 색상 더하기·고치기, 여러 줄 붙여넣기, 출고가
 //! 채우기. 바꾸는 일은 모두 같은 트랜잭션에서 기록(`settings_changed`·`price_set`·`cost_set`)을 남겨요.
 
 use super::gate::{pass, path_id, write_ok, OfficeGet, OfficeRead, OfficeWrite};
@@ -473,6 +473,66 @@ pub async fn add_colour(
                 return Err(duplicate("colour"));
             }
             let id = insert_colour(tx, &actor, name_id, &colour, now)?;
+            Ok(json!({ "model_id": id, "model_name_id": name_id, "colour": colour }))
+        })
+        .await?;
+    Ok(Out(v))
+}
+
+/// `PATCH /pc/api/models/{model_id}` `{colour}` → `{model_id, model_name_id, colour}`. 잘못 적은 색상 글을 고쳐요
+/// (점검 CRITIC-1). 모델 번호는 그대로라 그 모델이 붙은 폰·열쇠는 건드리지 않아요. 같은 모델명에 이미 있는
+/// 색상이면 `duplicate`, 같은 글이면 그대로 두고 기록도 남기지 않아요.
+pub async fn rename_colour(
+    g: Result<OfficeWrite, ApiError>,
+    State(st): State<St>,
+    Path(raw): Path<String>,
+    body: Body,
+) -> ApiResult {
+    let (g, body) = pass(g, body).await?;
+    let (id, body) = pass(path_id(&raw), body).await?;
+    let v = ApiJson::read(body).await?;
+    let m = input::obj(&v)?;
+    input::only_fields(m, &["colour"])?;
+    let colour = required_text(m, "colour")?;
+    let now = st.clock.now_ms();
+    let actor = g.s.actor();
+    let v = st
+        .db
+        .write(move |tx| {
+            let cur: Option<(i64, String)> = tx
+                .query_row(
+                    "SELECT m.model_name_id, m.colour FROM models m
+                     JOIN model_names n ON n.model_name_id = m.model_name_id
+                     WHERE m.model_id = ?1 AND m.deleted = 0 AND n.deleted = 0",
+                    [id],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .optional()?;
+            let (name_id, before) = cur.ok_or_else(|| ApiError::of(Code::NotFound))?;
+            if before != colour {
+                let taken: bool = tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM models WHERE model_name_id = ?1 AND colour = ?2)",
+                    params![name_id, colour],
+                    |r| r.get(0),
+                )?;
+                if taken {
+                    return Err(duplicate("colour"));
+                }
+                tx.execute(
+                    "UPDATE models SET colour = ?2 WHERE model_id = ?1",
+                    params![id, colour],
+                )?;
+                setting(
+                    tx,
+                    &actor,
+                    "model",
+                    json!(id),
+                    Some("colour"),
+                    json!(before),
+                    json!(colour),
+                    now,
+                )?;
+            }
             Ok(json!({ "model_id": id, "model_name_id": name_id, "colour": colour }))
         })
         .await?;

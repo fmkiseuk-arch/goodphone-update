@@ -375,6 +375,82 @@ fn add_colour() {
     assert_eq!(r.json()["error"]["field"], "colour");
 }
 
+/// 점검 CRITIC-1: 잘못 적은 색상을 고쳐요(`PATCH /pc/api/models/{model_id}` `{colour}`). 그 모델이 붙은 폰에도
+/// 고친 글이 보이고, 같은 모델명에 이미 있는 색상이면 409예요.
+#[test]
+fn rename_colour() {
+    let ts = TestServer::start();
+    let grey = seed::model(&ts, "SM-A175N_128G", "그래이", Some("128GB"), None);
+    let black = seed::model(&ts, "SM-A175N_128G", "블랙", Some("128GB"), None);
+    let other = seed::model(&ts, "UIP17-256-NP", "그레이", Some("256GB"), None);
+    let id = name_id(&ts, "SM-A175N_128G");
+    let batch = seed::batch(
+        &ts,
+        "창동",
+        "stock",
+        &[("samsung", "0000001", Some(grey))],
+        "2026-12-04",
+    );
+    let h = ts.pc_office("박시험");
+    let path = format!("/pc/api/models/{grey}");
+    let changes = datas(&ts, "settings_changed").len();
+    // 다른 모델명에 같은 색상이 있어도 돼요.
+    let r = h.patch(&path, &json!({"colour": " 그레이 "}));
+    assert_eq!(r.status, 200, "{}", r.code());
+    assert_eq!(
+        r.json(),
+        json!({"model_id": grey, "model_name_id": id, "colour": "그레이"})
+    );
+    assert_eq!(datas(&ts, "settings_changed").len(), changes + 1);
+    assert_eq!(
+        datas(&ts, "settings_changed").pop().unwrap(),
+        json!({"what": "model", "id": grey, "field": "colour", "before": "그래이",
+               "after": "그레이"})
+    );
+    // 모델 표와 그 모델이 붙은 폰에 고친 색상이 보여요(모델 번호는 그대로).
+    let v = h.get("/pc/api/models?q=a175n").json();
+    assert_eq!(
+        v["model_names"][0]["colours"],
+        json!([{"model_id": grey, "colour": "그레이"}, {"model_id": black, "colour": "블랙"}])
+    );
+    let v = h.get(&format!("/pc/api/batches/{batch}")).json();
+    assert_eq!(v["units"][0]["model"]["model_id"], grey);
+    assert_eq!(v["units"][0]["model"]["colour"], "그레이");
+    // 같은 글로 다시 보내면 그대로이고 기록도 늘지 않아요.
+    let r = h.patch(&path, &json!({"colour": "그레이"}));
+    assert_eq!(r.status, 200, "{}", r.code());
+    assert_eq!(datas(&ts, "settings_changed").len(), changes + 1);
+    // 같은 모델명에 이미 있는 색상으로는 못 고쳐요.
+    let r = h.patch(&path, &json!({"colour": "블랙"}));
+    assert_eq!(r.status, 409);
+    assert_eq!(r.code(), "duplicate");
+    assert_eq!(r.json()["error"]["field"], "colour");
+    for bad in [json!({"colour": ""}), json!({"colour": null}), json!({})] {
+        let r = h.patch(&path, &bad);
+        assert_eq!(r.status, 400, "{bad}");
+        assert_eq!(r.json()["error"]["field"], "colour", "{bad}");
+    }
+    let r = h.patch(&path, &json!({"colour": "그레이", "model_name": "SM-X"}));
+    assert_eq!(r.status, 400);
+    assert_eq!(r.json()["error"]["field"], "model_name");
+    assert_eq!(
+        h.patch("/pc/api/models/999999999", &json!({"colour": "블루"}))
+            .status,
+        404
+    );
+    // 다른 모델명의 색상은 건드리지 않았어요.
+    let colour: String = ts.read(|c| {
+        c.query_row(
+            "SELECT colour FROM models WHERE model_id = ?1",
+            [other],
+            |r| r.get(0),
+        )
+        .unwrap()
+    });
+    assert_eq!(colour, "그레이");
+    assert_eq!(datas(&ts, "settings_changed").len(), changes + 1);
+}
+
 const IMPORT: &str = "모델명 | 펫네임 | 색상 | 출고가\r\n\
 SM-S948N_256G | 갤럭시 S26 | 코발트 바이올렛 | 1,200,000원\r\n\
 \r\n\

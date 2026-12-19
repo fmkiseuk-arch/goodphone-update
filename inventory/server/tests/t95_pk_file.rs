@@ -175,6 +175,42 @@ fn rows_follow_the_form() {
     assert_eq!(rows_of(&r)[2][10], "불량");
 }
 
+/// 시험 묶음의 폰은 파일에 들어가지 않아요(확인까지 해 본 시험 묶음, 팔아 본 시험 폰도). 진짜 묶음과 섞여 있어도
+/// 파일은 받아지고 진짜 묶음의 줄만 있어요.
+#[test]
+fn test_batch_units_stay_out() {
+    let ts = TestServer::start();
+    let real = seed::batch(
+        &ts,
+        "다산",
+        "stock",
+        &[("samsung", "0000101", None)],
+        "2026-12-01",
+    );
+    let trial = seed::test_batch(
+        &ts,
+        "다산",
+        "stock",
+        &[("samsung", "0000201", None), ("samsung", "0000202", None)],
+        "2026-12-01",
+    );
+    seed::mark_out(&ts, "0000201", "sale", true);
+    let h = ts.pc_office("박시험");
+    let r = get_file(&h, &[&trial, &real]);
+    assert_eq!(r.status, 200, "{}", r.code());
+    let numbers: Vec<(String, String)> = rows_of(&r)[1..]
+        .iter()
+        .map(|row| (row[0].clone(), row[5].clone()))
+        .collect();
+    assert_eq!(numbers, vec![("1".to_string(), "0000101".to_string())]);
+    assert_eq!(r.header("x-gp-no-model").as_deref(), Some("1"));
+    // 시험 묶음만 고르면 머리글만 있는 파일이에요(거절하지 않아요).
+    let r = get_file(&h, &[&trial]);
+    assert_eq!(r.status, 200, "{}", r.code());
+    assert_eq!(rows_of(&r).len(), 1);
+    assert_eq!(r.header("x-gp-no-model").as_deref(), Some("0"));
+}
+
 #[test]
 fn refusals() {
     let ts = TestServer::start();

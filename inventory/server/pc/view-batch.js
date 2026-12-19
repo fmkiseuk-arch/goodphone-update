@@ -6,12 +6,12 @@ import { api } from './api.js';
 import { h, clear, askText, askYes, toast } from './dom.js';
 import {
   fmtKst, fmtWon, parseMoney, copyNumbers, confirmState, countText, markText, flagText, receiveMethodText,
-  unitStateText, modelText, carrierText, eventLine, confirmDoneText, undoConfirmText,
+  unitStateText, modelText, carrierText, eventLine, confirmDoneText, undoConfirmText, costText,
 } from './logic.js';
 import { openNaming } from './view-naming.js';
 import {
   batchSummary, summaryText, costHint, bulkCarrier, REASONS, modelGroups, lastCostOf, lastText, copyTable, nextPending,
-  pkText, staleAutoCost,
+  pkText, staleAutoCost, unitEditable, unitNameable, modelUnits, pkListPick,
 } from './intake-extra.js';
 import { unitActionBar } from './unit-actions.js';
 import { downloadPkFile } from './view-pkimport.js';
@@ -318,6 +318,10 @@ export async function renderBatch(root, ctx) {
 
   function unitRow(u) {
     const live = u.state === 'pending' || u.state === 'stock';
+    // 입고가·통신사·비고는 반려 말고 어느 상태든 고치고(이동중·고객분출·판매도), 이름은 확인 전·재고와 확인 전에
+    // 팔린 폰에 붙여요(그 폰도 [확인]이 이름을 봐요). 불량 표시와 [빼기]는 그대로 살아 있는 폰만이에요(점검 STOCK-1·4).
+    const editable = unitEditable(u);
+    const nameable = unitNameable(u);
     const idp = `u${u.unit_id}`;
     // 이 줄의 가장 새 값(커서가 있어 남겨 둔 칸도 바뀐 값과 견줘요).
     const cur = () => view.units.find(x => x.unit_id === u.unit_id) || u;
@@ -330,13 +334,13 @@ export async function renderBatch(root, ctx) {
     const modelCell = h('td', {},
       h('div', {}, modelText(u.model)),
       h('div', { class: 'muted' }, SOURCE_TEXT[u.model_source] || u.model_source),
-      live ? h('button', {
+      nameable ? h('button', {
         type: 'button',
         on: { click: () => openNaming(u, ({ price }) => named(u, price), { rename: Boolean(u.model) }) },
       }, u.model ? '이름 바꾸기' : '이름 붙이기') : null);
 
     let carrierCell;
-    if (live) {
+    if (editable) {
       const carriers = (lists.carriers || []).map(c => [c, c]);
       if (!carriers.some(([c]) => c === u.carrier)) carriers.unshift([u.carrier, carrierText(u.carrier)]);
       carrierCell = selectBox(`${idp}-carrier`, carriers, u.carrier, value => {
@@ -356,7 +360,7 @@ export async function renderBatch(root, ctx) {
     }
 
     let costCell;
-    if (live) {
+    if (editable) {
       const hint = costHint(u, ruleOf(view));
       const cost = h('input', {
         id: `${idp}-cost`, type: 'text', inputmode: 'numeric', autocomplete: 'off', class: 'money',
@@ -379,11 +383,12 @@ export async function renderBatch(root, ctx) {
       });
       costCell = [cost, u.cost_auto ? h('div', { class: 'muted' }, '저절로') : null];
     } else {
-      costCell = u.cost === null ? '없음' : fmtWon(u.cost);
+      // 반려된 폰만 여기로 와요. 글은 번호 찾기와 같게 해요.
+      costCell = costText(u);
     }
 
     let noteCell;
-    if (live) {
+    if (editable) {
       const note = h('input', {
         id: `${idp}-note`, type: 'text', maxlength: 200, autocomplete: 'off', value: u.note ?? '',
       });
@@ -580,7 +585,9 @@ export async function renderBatch(root, ctx) {
       const numbersBtn = h('button', {
         type: 'button',
         on: {
-          click: () => copyOut(copyNumbers(g.units), area, '번호', n => `번호 ${n}개를 복사했어요`),
+          // 무리(g.units)는 살아 있는 폰만이라, 그 모델의 판매·이동된 폰까지 묶음에서 다시 골라요(점검 STOCK-2).
+          click: () => copyOut(copyNumbers(modelUnits(view.units, g.model)), area, '번호',
+            n => `번호 ${n}개를 복사했어요`),
         },
       }, '번호 복사');
       return h('div', { class: 'mc-row' },
@@ -596,11 +603,15 @@ export async function renderBatch(root, ctx) {
     return h('section', { class: 'model-costs' }, h('h3', {}, '모델별 입고가'), rows, area);
   }
 
-  /** 폰클 줄(확인한 묶음만): 안 넣었으면 [폰클에 넣었어요], 넣었으면 누가·언제와 [표시 지우기]. 옆에 늘 [대량입고 파일]. */
+  /**
+   * 폰클 줄(확인한 묶음만): 안 넣었으면 [폰클에 넣었어요], 넣었으면 누가·언제와 [표시 지우기]. 옆에 늘 [대량입고 파일].
+   * 시험 묶음은 파일에 넣을 폰이 없어서 [대량입고 파일]을 숨겨요.
+   */
   function drawPk(v) {
     if (v.state !== 'confirmed') return null;
     const text = pkText(v);
     const fileBtn = h('button', { type: 'button', class: 'pk-file' }, '대량입고 파일');
+    fileBtn.hidden = !pkListPick([v]).ids.length;
     fileBtn.addEventListener('click', async () => {
       fileBtn.disabled = true;
       try {
@@ -642,9 +653,10 @@ export async function renderBatch(root, ctx) {
       on: { click: () => copyOut(copyTable(view.units), copyArea, '표', n => `표 ${n}줄을 복사했어요`) },
     }, '표 복사');
 
-    const live = v.units.some(u => u.state === 'pending' || u.state === 'stock');
+    // 통신사 한꺼번에: 확인 전·재고 폰이나 확인 전에 팔린 폰이 있을 때(서버가 바꾸는 폰과 같아요).
+    const fixable = v.units.some(unitNameable);
     let bulk = null;
-    if (live && (lists.carriers || []).length) {
+    if (fixable && (lists.carriers || []).length) {
       const sel = selectBox('b-bulk-carrier', lists.carriers.map(c => [c, c]), bulkCarrier(supplierOf(v), lists.carriers));
       const only = h('input', { id: 'b-bulk-only', type: 'checkbox', checked: true });
       bulk = h('div', { class: 'bulk' },

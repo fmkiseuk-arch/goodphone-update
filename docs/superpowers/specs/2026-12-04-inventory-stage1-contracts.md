@@ -523,12 +523,12 @@ GET /api/v1/batches/recent
 | `POST login` · `POST login/wait` · `POST logout` | 누구나 / 대기표 / 쿠키 | 아래 2-8 | 4-4 |
 | `GET session` | 쿠키 | `{role, name, display, expires_at, server_version, public_url, notices[], idle_logout, idle_minutes}`. 없으면 401. `public_url`은 서버의 공개 주소예요(주소 QR에 써요, 이 문서 4-2). `idle_logout`은 그 역할의 자동 로그아웃 켜기/끄기(관리자는 `admin_idle_logout`, 개통실·직원은 `office_staff_idle_logout`), `idle_minutes`는 `idle_logout_minutes`예요(2026-12-19 더함) | 4-4 |
 | `GET lists` | `office`·`admin` | 화면의 고르기 목록 `{places[{place_id, name}], carriers[], payment_methods[], receive_methods[]}`. 사용 중인 것만 줘요 **[정함]**(개통실이 위치·통신사·결제를 고칠 때 써요. `settings`·`places`는 관리자만 보니까요) | 6-2, 6-3, 7 |
-| `GET batches?state=` | `office`·`admin` | 묶음 목록 `{pending_count, batches[]}`. `pending`은 오래된 것부터 전부, `confirmed`·`rejected`는 마지막 확인·반려가 14일 안인 것 **[정함]**을 그때가 최근인 것부터. 화면이 30초마다 불러요. **[화면 U3]** `confirmed`은 거르기를 받아요: `from`·`to`(한국 날짜 `YYYY-MM-DD`, 둘 다 있거나 둘 다 없음. 하나만 오면 없는 쪽, 모양이 틀리면 그 칸, `to`가 `from`보다 앞이면 `to`, `from`이 서버 오늘보다 92일 넘게 앞이면 `from`으로 400) → 그 날들에 확인한 것(14일 대신), `supplier_id`(정수) → 그 거래처, `pk=todo` → 폰클 표시가 없는 것. 답에 `totals{batch_count, unit_count, cost_sum, cost_wait}`이 더해져요(고른 묶음의 지우지 않고 반려되지 않은 폰. `cost_sum`은 입고가 합, `cost_wait`는 입고가 없는 수) | 6-1 |
+| `GET batches?state=` | `office`·`admin` | 묶음 목록 `{pending_count, batches[]}`. `pending`은 오래된 것부터 전부, `confirmed`·`rejected`는 마지막 확인·반려가 14일 안인 것 **[정함]**을 그때가 최근인 것부터. 화면이 30초마다 불러요. **[화면 U3]** `confirmed`은 거르기를 받아요: `from`·`to`(한국 날짜 `YYYY-MM-DD`, 둘 다 있거나 둘 다 없음. 하나만 오면 없는 쪽, 모양이 틀리면 그 칸, `to`가 `from`보다 앞이면 `to`, `from`이 서버 오늘보다 92일 넘게 앞이면 `from`으로 400) → 그 날들에 확인한 것(14일 대신), `supplier_id`(정수) → 그 거래처, `pk=todo` → 폰클 표시가 없는 것. 답에 `totals{batch_count, unit_count, cost_sum, cost_wait}`이 더해져요(고른 묶음의 지우지 않고 반려되지 않은 폰. `cost_sum`은 입고가 합, `cost_wait`는 입고가 없는 수. 시험 묶음은 목록에는 남고 `totals`의 네 수에서는 빠져요) | 6-1 |
 | `GET batches/{batch_id}` | `office`·`admin` | 묶음 보기(2-9) | 6-2 |
-| `PATCH batches/{batch_id}` | `office`·`admin` | 머리 고치기: `supplier_id`·`receive_method`·`tracking_no`·`payment`·`note`, 그리고 `place_id` + `reason`(위치는 `pending` 묶음만, 사유 꼭. 나머지는 반려된 묶음이 아니면 확인한 뒤에도, 6장 10번). 결제와 거래처를 바꿀 때 같이 일어나는 일은 표 아래 '묶음의 결제'·'거래처를 바꿀 때'에 있어요. 답은 묶음 보기(2-9)에 `cost_cleared`를 더한 것이에요 | 6-2, 7 |
+| `PATCH batches/{batch_id}` | `office`·`admin` | 머리 고치기: `supplier_id`·`receive_method`·`tracking_no`·`payment`·`note`, 그리고 `place_id` + `reason`(위치는 `pending` 묶음만, 사유 꼭. 묶음의 옛 위치에 그대로 있는 `pending` 폰만 따라가고, 이관·위치 고치기로 이미 옮긴 폰은 그 자리에 남아요. 나머지는 반려된 묶음이 아니면 확인한 뒤에도, 6장 10번). 결제와 거래처를 바꿀 때 같이 일어나는 일은 표 아래 '묶음의 결제'·'거래처를 바꿀 때'에 있어요. 답은 묶음 보기(2-9)에 `cost_cleared`를 더한 것이에요 | 6-2, 7 |
 | `POST batches/{batch_id}/confirm` | `office`·`admin` | [확인](2-10) | 6-2, 7 |
 | `POST batches/{batch_id}/reject` | `office`·`admin` | [반려] `{reason}` → `pending` 폰 모두 `rejected` | 6-2 |
-| `POST batches/{batch_id}/carrier` | `office`·`admin` | 통신사 한꺼번에 `{carrier, only_unknown}` → `{updated}`. 그 묶음의 `pending`·`stock` 폰에 넣어요(`only_unknown`이면 `unknown`인 폰만) | 6-3 |
+| `POST batches/{batch_id}/carrier` | `office`·`admin` | 통신사 한꺼번에 `{carrier, only_unknown}` → `{updated}`. 그 묶음의 `pending`·`stock` 폰과 확인 전에 팔린 폰(`out`인데 확인 표시가 없는 폰. [확인]이 그 폰의 통신사도 봐요)에 넣어요(`only_unknown`이면 `unknown`인 폰만) | 6-3 |
 | `POST batches/{batch_id}/pk-done` | `office`·`admin` | '폰클 넣음' 표시 `{done}` → 묶음 보기(2-9). 확인된 묶음만(아니면 409 `bad_state`), `done`이 참/거짓이 아니면 400 `done`. 지금과 같으면 그대로이고 기록도 없어요. 넣으면 `pk_done_at`·`pk_done_by`(누른 사람 표시 이름), 지우면 둘 다 `null`, 기록 `pk_done` `{done}` **[화면 U3]** | 화면 U3 |
 | `POST units/{unit_id}/remove` | `office`·`admin` | [빼기] `{reason}` → 그 폰만 `rejected`(`pending`일 때만) | 6-2 |
 | `PATCH units/{unit_id}` | `office`·`admin` | 한 대 고치기: `carrier`·`defect`·`note`·`cost`·`payment`. `pending`·`stock`일 때 돼요(확인한 뒤에도, 6-3·7장). `cost`에 숫자를 넣으면 사람이 넣은 값이 되고(`cost_auto: false`), `null`을 넣으면 입고가를 지워요(재고면 원가 대기). `payment`에 값을 넣으면 그 폰만의 결제가 되고(`payment_own: true`), `null`을 넣으면 다시 묶음의 결제를 따라가요(2-9) | 6-2, 6-3, 7 |
@@ -537,6 +537,7 @@ GET /api/v1/batches/recent
 | `POST model-names` · `PATCH model-names/{id}` | `office`·`admin` | 모델명 줄 `{model_name, pet_name, capacity, kind, release_price}`(`model_name`·`kind`는 꼭 있어야 하고 `pet_name`·`capacity`·`release_price`는 값이 없어도 돼요). 출고가를 넣은 응답에는 `cost_wait_fill`(채울 수 있는 대수)이 와요 | 6-3, 7 |
 | `POST model-names/{id}/fill-cost` | `office`·`admin` | 그 모델의 원가 대기 폰(거래처가 `release_price`인 것)에 출고가를 넣어요 → `{updated}` | 7 |
 | `POST models` | `office`·`admin` | 색상 더하기 `{model_name_id, colour}` | 6-3 |
+| `PATCH models/{model_id}` | `office`·`admin` | 잘못 적은 색상 글 고치기 `{colour}` → `{model_id, model_name_id, colour}`. 모델 번호는 그대로라 그 모델이 붙은 폰·열쇠는 그대로예요. 같은 모델명에 이미 있는 색상이면 409 `duplicate`(`field: colour`), 같은 글이면 그대로이고 기록도 없어요. 기록 `settings_changed` `{what: model, id, field: colour, before, after}`. 모델명 글은 `PATCH model-names/{id}`의 `model_name`으로 고쳐요 **[점검 CRITIC-1]** | 6-3 |
 | `GET models/{model_id}/keys` · `POST model-keys` | `office`·`admin` | 열쇠 보기 / 붙이기 `{kind, key, model_id, rebind}` | 6-3 |
 | `POST models/import` | `office`·`admin` | 여러 줄 붙여넣기(2-12) | 6-3 |
 | `GET observations` | `office`·`admin` | '같은 번호 다른 모델?' 목록 `{items[{event_id, at, via, batch_id, brand, number, have{unit_id, model_id, model_name, colour, state, place_name}, incoming{model_id, model_name, colour, matched_kind, keys{gtin, label_key, code}}, actor, place_name}]}`. 관찰 기록(2-4)에 지금의 이름을 붙인 것이고 최근 것부터예요 | 5-2 |
@@ -551,7 +552,7 @@ GET /api/v1/batches/recent
 | `POST batches/{batch_id}/undo-confirm` · `undo-reject` · `POST units/{unit_id}/undo-reject` | `admin` | 되돌리기 `{reason}`(2-13). 폰클에서 들여온 묶음의 `undo-confirm`·`undo-reject`는 409 `bad_state`(폰클 들여오기 설계 2-7) | 6-4 |
 | `GET status` · `POST update-now` | `admin` | 서버 상태 / 지금 업데이트(2-13) | 6-1, 11-3 |
 | `POST pk-import/preview` · `POST pk-import/commit` · `GET pk-import` · `POST pk-import/{import_id}/undo` | `admin` | 폰클 처음 재고 들여오기: 미리 보기 · 들여오기 · 지난 들여오기 20개 · 되돌리기(몸은 6MB까지, 파일은 4MB까지. 미리 보기는 쓰기 멈춤에도 읽기로 쳐요) | 폰클 들여오기 설계 2-9 |
-| `POST pk-file` | `office`·`admin` | 대량입고 파일 `{batch_ids[1~200]}` → 폰클 입고표준폼 xlsx(`X-Gp-No-Model`). 확인 안 된 묶음은 409 `bad_state`. 기록을 남기지 않고 쓰기 멈춤에도 돼요 | 폰클 들여오기 설계 4-3 |
+| `POST pk-file` | `office`·`admin` | 대량입고 파일 `{batch_ids[1~200]}` → 폰클 입고표준폼 xlsx(`X-Gp-No-Model`). 확인 안 된 묶음은 409 `bad_state`. 시험 묶음의 폰은 줄에 넣지 않아요(거절하지 않아요). 기록을 남기지 않고 쓰기 멈춤에도 돼요 | 폰클 들여오기 설계 4-3 |
 | `GET /pc/photos/{sha256}` · `GET /pc/photos/{sha256}/thumb` | `office`·`admin` | 큰 사진 / 작은 미리 보기. `image/jpeg` + `X-Content-Type-Options: nosniff` + `Cache-Control: no-store` + `X-Robots-Tag: noindex, nofollow`(0-2. 실패한 답에도요). 로그인이 없으면 401이에요. 깨진 사진의 미리 보기는 404(화면에 '미리 보기 없음') | 5-5, 9-4, 11-6 |
 
 - 바꾸는 일은 모두 같은 트랜잭션에서 기록(1-8)을 남겨요. 여러 폰을 한꺼번에 바꾸는 요청은 한 트랜잭션이고(다 되거나 하나도 안 되거나), 바뀐 폰마다 기록이 하나씩이에요(묶음의 결제를 바꿀 때만은 폰마다가 아니라 묶음의 `payment_set` 기록 하나예요, 2-9). `staff`는 PC에 못 들어와요(403 `forbidden`).
@@ -626,6 +627,7 @@ POST /pc/api/units/101/model  {"model_id":7,"rebind":false}
 ```
 
 - 그 폰이 가진 열쇠(2-3)를 표에 저장하고, 같은 묶음에서 같은 열쇠를 가진 폰에도 한꺼번에 붙여요. 열쇠가 하나도 없는 폰(손입력 등)은 그 폰에만 붙어요.
+- 이름은 `pending`·`stock` 폰과 확인 전에 팔린 폰(`out`인데 확인 표시가 없는 폰)에 붙여요. [확인]이 그 폰의 모델도 보기 때문이에요. 한꺼번에 붙는 같은 열쇠의 폰도 같은 범위예요. 그 밖의 상태는 409 `bad_state`예요 **[점검 STOCK-1]**.
 - 열쇠가 이미 다른 모델에 붙어 있으면 아무것도 바꾸지 않고 409 `key_bound`예요. 사람이 "바꿀까요?"에 답하면 `rebind:true`로 다시 보내요. `POST model-keys`도 같아요.
 
 ### 2-12. 붙여넣기 · 원가 대기 · PC 번호 찾기

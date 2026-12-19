@@ -124,6 +124,139 @@ fn confirm_blocks_on_sold_unit_without_model() {
     assert_eq!(unit(&ts, "0000001").2, None);
 }
 
+/// 점검 STOCK-1: [확인]을 막는 확인 전에 팔린 폰도 목록 표시('새 모델'·'통신사 모름')에 세요(막힘과 표시가 같게).
+/// 확인이 끝난 나간 폰은 세지 않아요.
+#[test]
+fn marks_count_sold_unconfirmed_units_that_block_confirm() {
+    let ts = TestServer::start();
+    let id = ts.app_batch(
+        "김시험",
+        "0420",
+        vec![body::unit_auto("0000001"), body::unit_auto("0000002")],
+    );
+    ts.write(|tx| tx.execute("UPDATE units SET carrier = 'unknown'", []))
+        .unwrap();
+    seed::mark_out(&ts, "0000001", "sale", false);
+    seed::mark_out(&ts, "0000002", "sale", true);
+    let r = ts.pc_office("박시험").get(&format!("/pc/api/batches/{id}"));
+    assert_eq!(r.status, 200);
+    let v = r.json();
+    assert_eq!(
+        v["confirm_blockers"],
+        json!(["model_missing", "carrier_unknown"])
+    );
+    assert_eq!(v["marks"]["new_model"], 1, "{}", v["marks"]);
+    assert_eq!(v["marks"]["carrier_unknown"], 1, "{}", v["marks"]);
+}
+
+/// 점검 STOCK-1: 확인 전에 팔린 이름 없는 폰도 그 자리에서 이름을 붙일 수 있어야 [확인]이 풀려요(판매는 그대로).
+/// 확인이 끝난 나간 폰은 여전히 이름을 못 바꿔요.
+#[test]
+fn sold_unconfirmed_unit_can_be_named_then_confirmed() {
+    let ts = TestServer::start();
+    let model_id = seed_a17(&ts);
+    let id = ts.app_batch("김시험", "0420", vec![body::unit_auto("0000001")]);
+    seed::mark_out(&ts, "0000001", "sale", false);
+    let sold = unit(&ts, "0000001").0;
+    let office = ts.pc_office("박시험");
+    let path = format!("/pc/api/units/{sold}/model");
+    let r = office.post(&path, &json!({"model_id": model_id, "rebind": false}));
+    assert_eq!(r.status, 200, "{}", r.code());
+    assert_eq!(r.json()["applied_unit_ids"], json!([sold]));
+    let r = confirm(&ts, &id);
+    assert_eq!(r.status, 200, "{}", r.code());
+    let (_, state, confirmed_at, _, _) = unit(&ts, "0000001");
+    assert_eq!(state, "out");
+    assert!(confirmed_at.is_some());
+    assert_eq!(batch_state(&ts, &id), "confirmed");
+    let r = office.post(&path, &json!({"model_id": model_id, "rebind": false}));
+    assert_err(&r, 409, "bad_state");
+}
+
+/// 점검 STOCK-1: 같은 바코드의 다른 폰에 이름을 붙이면 확인 전에 팔린 폰에도 같이 붙어요. 확인이 끝난 나간 폰은 빼요.
+#[test]
+fn naming_reaches_sold_unconfirmed_sibling() {
+    let ts = TestServer::start();
+    let model_id = seed::model(&ts, "SM-A175N_128G", "그레이", Some("128GB"), None);
+    ts.app_batch(
+        "김시험",
+        "0420",
+        vec![g("0000001"), g("0000002"), g("0000003")],
+    );
+    seed::mark_out(&ts, "0000001", "sale", false);
+    seed::mark_out(&ts, "0000003", "sale", true);
+    let (sold, pending, done) = (
+        unit(&ts, "0000001").0,
+        unit(&ts, "0000002").0,
+        unit(&ts, "0000003").0,
+    );
+    let r = ts.pc_office("박시험").post(
+        &format!("/pc/api/units/{pending}/model"),
+        &json!({"model_id": model_id, "rebind": false}),
+    );
+    assert_eq!(r.status, 200, "{}", r.code());
+    assert_eq!(r.json()["applied_unit_ids"], json!([sold, pending]));
+    let model_of = |unit_id: i64| -> Option<i64> {
+        ts.read(|c| {
+            c.query_row(
+                "SELECT model_id FROM units WHERE unit_id = ?1",
+                [unit_id],
+                |r| r.get(0),
+            )
+            .unwrap()
+        })
+    };
+    assert_eq!(model_of(sold), Some(model_id));
+    assert_eq!(model_of(done), None);
+}
+
+/// 점검 STOCK-1: [통신사 넣기]는 확인 전에 팔린 폰의 '모름'도 채워요(확인이 끝난 나간 폰은 그대로).
+#[test]
+fn bulk_carrier_reaches_sold_unconfirmed_unit() {
+    let ts = TestServer::start();
+    seed_a17(&ts);
+    let id = ts.app_batch(
+        "김시험",
+        "0420",
+        vec![g("0000001"), g("0000002"), g("0000003")],
+    );
+    ts.write(|tx| {
+        tx.execute(
+            "UPDATE units SET carrier = 'unknown' WHERE number IN ('0000001', '0000003')",
+            [],
+        )
+    })
+    .unwrap();
+    seed::mark_out(&ts, "0000001", "sale", false);
+    seed::mark_out(&ts, "0000003", "sale", true);
+    let r = confirm(&ts, &id);
+    assert_err(&r, 409, "confirm_blocked");
+    assert_eq!(r.json()["error"]["blockers"], json!(["carrier_unknown"]));
+    let office = ts.pc_office("박시험");
+    let r = office.post(
+        &format!("/pc/api/batches/{id}/carrier"),
+        &json!({"carrier": "KT", "only_unknown": true}),
+    );
+    assert_eq!(r.status, 200, "{}", r.code());
+    assert_eq!(r.json(), json!({"updated": 1}));
+    let carrier_of = |number: &str| -> String {
+        ts.read(|c| {
+            c.query_row(
+                "SELECT carrier FROM units WHERE number = ?1",
+                [number],
+                |r| r.get(0),
+            )
+            .unwrap()
+        })
+    };
+    assert_eq!(carrier_of("0000001"), "KT");
+    assert_eq!(carrier_of("0000003"), "unknown");
+    let r = confirm(&ts, &id);
+    assert_eq!(r.status, 200, "{}", r.code());
+    assert_eq!(unit(&ts, "0000001").1, "out");
+    assert_eq!(batch_state(&ts, &id), "confirmed");
+}
+
 #[test]
 fn reject_refuses_when_sold_unconfirmed() {
     let ts = TestServer::start();

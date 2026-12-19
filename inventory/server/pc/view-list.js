@@ -5,7 +5,7 @@
 import { api } from './api.js';
 import { h, clear, askYes, toast } from './dom.js';
 import { fmtKst, fmtAgo, fmtWon, supplierText, receiveText, countText, markText, flagText } from './logic.js';
-import { rangeDates, minDate } from './intake-extra.js';
+import { rangeDates, minDate, pkListPick } from './intake-extra.js';
 import { downloadPkFile } from './view-pkimport.js';
 import { pkListNote } from './pk-logic.js';
 
@@ -100,14 +100,18 @@ function filterBar(suppliers, nowMs, redraw) {
 /** 대량입고 파일을 받은 목록(묶음 번호를 이은 글). 30초 새로 고침 뒤에도 [모두 폰클에 넣었어요]가 남아요. */
 const PK_GOT = { key: '' };
 
-/** '폰클 안 넣음만' 목록의 줄(설계 4-3): [이 목록 대량입고 파일] → 받은 뒤 [이 목록 모두 폰클에 넣었어요]. */
+/**
+ * '폰클 안 넣음만' 목록의 줄(설계 4-3): [이 목록 대량입고 파일] → 받은 뒤 [이 목록 모두 폰클에 넣었어요].
+ * 시험 묶음은 둘 다에서 빼요(줄은 목록에 남아요). 시험 묶음뿐이면 단추를 꺼 둬요.
+ */
 function pkListRow(rows, redraw) {
-  const ids = rows.map(b => b.batch_id);
+  const { ids, note: testNote } = pkListPick(rows);
   const key = ids.join(',');
-  const note = pkListNote(ids.length);
-  const fileBtn = h('button', { id: 'lf-pk-file', type: 'button', disabled: Boolean(note) }, '이 목록 대량입고 파일');
+  const tooMany = pkListNote(ids.length);
+  const note = [tooMany, testNote].filter(Boolean).join(' · ');
+  const fileBtn = h('button', { id: 'lf-pk-file', type: 'button', disabled: !ids.length || Boolean(tooMany) }, '이 목록 대량입고 파일');
   const doneBtn = h('button', { id: 'lf-pk-done', type: 'button', class: 'primary' }, '이 목록 모두 폰클에 넣었어요');
-  doneBtn.hidden = PK_GOT.key !== key;
+  doneBtn.hidden = !ids.length || PK_GOT.key !== key;
   fileBtn.addEventListener('click', async () => {
     fileBtn.disabled = true;
     try {

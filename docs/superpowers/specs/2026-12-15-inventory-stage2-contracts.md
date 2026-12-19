@@ -337,7 +337,7 @@ POST /api/v1/stocktakes/found
 | `POST units/{unit_id}/cancel-send` | [보내기 취소] `{reason}` | 6 |
 | `POST units/{unit_id}/cancel-out` | [나감 취소] `{reason}` (관리자) | 7 |
 | `POST units/{unit_id}/place` | [위치 고치기] `{place_id, reason}` | 7 |
-| `GET stocktakes` | 조사 목록(최근 30일) | 8 |
+| `GET stocktakes` | 조사 목록(최근 30일. 이번 달 한국 날짜 1일부터의 조사는 30일이 넘어도 늘 넣어요. 화면의 '이번 달 조사 안 한 매장'이 이 목록으로 세요 **[점검 STOCK-3]**) | 8 |
 | `GET stocktakes/{stocktake_id}` | 조사 보기(2-7의 답과 같은 모양 + 사람·때, 없는 것 줄에 2-8의 `found`) | 8 |
 
 - 한 대 버튼의 답은 그 폰의 PC 모양(1약속 2-9의 한 대 줄)이에요. 버튼마다 `actions` 줄(출처 `pc`, 서버가 정한 `action_id`)과 기록을 남겨요.

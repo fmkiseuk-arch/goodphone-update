@@ -12,6 +12,7 @@ use crate::action::look::{kst_day, line_of};
 use crate::action::rules::{self, UnitNow, Viewer, Who};
 use crate::action::Doer;
 use crate::auth::key::{self, Key, Person, Scope};
+use crate::clock;
 use crate::error::{ApiError, Code};
 use crate::events::{self, NewEvent, Role, STOCKTAKE_DONE, STOCKTAKE_FOUND};
 use crate::http::gate::Gate;
@@ -540,13 +541,17 @@ pub async fn found_post(
 }
 
 /// PC 재고조사 목록(약속 3-1): 최근 30일, 최근 것부터. 시험 조사도 `test: true`로 나와요.
+/// 31일까지 있는 달의 말일에도 1일 조사가 빠지지 않게 이번 달(한국 날짜) 1일부터는 늘 넣어요.
+/// 화면의 '이번 달 조사 안 한 매장'이 이 목록으로 세기 때문이에요(점검 STOCK-3).
 pub fn pc_list(conn: &Connection, now: i64) -> Result<Value, ApiError> {
+    let month_start = clock::kst_day_start_ms(&format!("{}01", &clock::kst_date(now)[..8]));
+    let since = (now - STOCKTAKE_LIST_MS).min(month_start.unwrap_or(i64::MAX));
     let rows = {
         let mut stmt = conn.prepare(
             "SELECT stocktake_id, actor_display, done_at, result, test FROM stocktakes
              WHERE deleted = 0 AND done_at >= ?1 ORDER BY done_at DESC, stocktake_id",
         )?;
-        let rows = stmt.query_map([now - STOCKTAKE_LIST_MS], |r| {
+        let rows = stmt.query_map([since], |r| {
             Ok((
                 r.get::<_, String>(0)?,
                 r.get::<_, Option<String>>(1)?,

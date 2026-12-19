@@ -187,6 +187,43 @@ fn patch_cost_and_carrier_on_out_unit() {
     assert_err(&r, 409, "bad_state");
 }
 
+/// 점검 STOCK-4: 이동중·고객분출 폰도 입고가·통신사·비고를 고칠 수 있어요(2단계 설계 7장: 반려 말고 어느 상태든).
+/// PC 묶음 보기가 이 폰들에도 칸을 보여 줘요.
+#[test]
+fn patch_cost_carrier_note_on_transit_and_customer_out_units() {
+    let ts = TestServer::start();
+    let dasan = seed::place_id(&ts, "다산");
+    seed::batch(
+        &ts,
+        "창동",
+        "stock",
+        &[("samsung", "0000001", None), ("samsung", "0000002", None)],
+        "2026-12-01",
+    );
+    seed::set_unit(
+        &ts,
+        "0000001",
+        &format!("state = 'transit', to_place_id = {dasan}"),
+    );
+    seed::set_unit(&ts, "0000002", "state = 'customer_out'");
+    let h = ts.pc_office("박시험");
+    for (number, state) in [("0000001", "transit"), ("0000002", "customer_out")] {
+        let id = unit_id(&ts, number);
+        let r = h.patch(
+            &format!("/pc/api/units/{id}"),
+            &json!({"cost": 123000, "carrier": "KT", "note": "명세서 값"}),
+        );
+        assert_eq!(r.status, 200, "{state}: {}", r.code());
+        let v = r.json();
+        assert_eq!(v["state"], state);
+        assert_eq!(v["cost"], 123_000, "{state}");
+        assert_eq!(v["carrier"], "KT", "{state}");
+        assert_eq!(v["note"], "명세서 값", "{state}");
+        let kinds: Vec<String> = kinds_of(&ts, id).into_iter().map(|(k, _)| k).collect();
+        assert_eq!(kinds, ["unit_edited", "unit_edited", "cost_set"], "{state}");
+    }
+}
+
 #[test]
 fn patch_defect_writes_unit_defect_and_app_sees_it() {
     let ts = TestServer::start();

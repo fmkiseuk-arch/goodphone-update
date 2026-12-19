@@ -451,6 +451,51 @@ fn place_change_needs_pending_and_reason() {
     assert_eq!(r.code(), "bad_state");
 }
 
+/// 묶음 위치를 바꿀 때는 묶음의 옛 위치에 그대로 있는 확인 대기 폰만 따라가요. 다른 매장이 이관했거나
+/// [위치 고치기]로 이미 옮긴 폰은 그 자리에 남아요.
+#[test]
+fn place_change_leaves_phones_already_moved_elsewhere() {
+    let ts = TestServer::start();
+    world(&ts);
+    let id = ts.app_batch("김시험", "0420", vec![g("0000001"), g("0000002")]);
+    let changdong = seed::place_id(&ts, "창동");
+    let dasan = seed::place_id(&ts, "다산");
+    let main = seed::place_id(&ts, "본점");
+    // 묶음은 창동에 있고, 둘째 폰만 본점으로 옮겨졌어요(상태는 그대로 확인 대기).
+    seed::set_unit(&ts, "0000002", &format!("place_id = {main}"));
+    let h = ts.pc_office("박시험");
+    let before = h.get(&format!("/pc/api/batches/{id}")).json();
+    assert_eq!(before["place"]["place_id"], changdong);
+    let r = patch_batch(
+        &h,
+        &id,
+        &json!({ "place_id": dasan, "reason": "잘못 고름" }),
+    );
+    assert_eq!(r.status, 200);
+    let v = r.json();
+    assert_eq!(v["place"]["name"], "다산");
+    let place_of = |number: &str| {
+        v["units"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|u| u["number"] == number)
+            .map(|u| u["place_id"].clone())
+            .unwrap()
+    };
+    assert_eq!(place_of("0000001"), dasan);
+    assert_eq!(place_of("0000002"), main);
+    // 폰 두 대 모두 확인 대기 그대로이고, 묶음 고침 기록은 한 줄이에요.
+    assert_eq!(
+        count(&ts, "SELECT COUNT(*) FROM units WHERE state = 'pending'"),
+        2
+    );
+    let edited = events(&ts, "batch_edited");
+    assert_eq!(edited.len(), 1);
+    assert_eq!(edited[0].0["before"], changdong);
+    assert_eq!(edited[0].0["after"], dasan);
+}
+
 #[test]
 fn rejected_batch_and_field_limits() {
     let ts = TestServer::start();

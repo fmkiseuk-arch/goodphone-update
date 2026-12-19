@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import {
   titleFor, splitNumbers, fmtWon, parseMoney, fmtKst, fmtAgo, copyNumbers, confirmState,
   retryText, tabsFor, parseHash, shouldLogout, sameUser, defaultTab, headTitle,
-  menuFor, noticeLevel, badgeText, savedRole, IDLE_MS, IDLE_MINUTES, idleMs, idleMinutesText, idleOver, activityStep, idleLogoutOn, loginRefusalText, todayCards, monthMissingPlaces,
+  menuFor, noticeLevel, badgeText, savedRole, IDLE_MS, IDLE_MINUTES, idleMs, idleMinutesText, idleOver, activityStep, idleLogoutOn, loginRefusalText, todayCards, monthMissingPlaces, monthStocktakes, monthStocktakeNotes,
   markText, flagText, countText, supplierText, receiveText, stateText, modelText, appModelText, eventText,
   carrierText, eventLine, unitStateText, actionKindText, confirmDoneText, undoConfirmText,
   lookupHash, stockQuery, stockCellText, countCell, stockModelText, stockUnitsPath,
@@ -93,12 +93,16 @@ test('fmtAgo: 지난 시간', () => {
   assert.equal(fmtAgo(T, T + 60_000), '방금');
 });
 
-test('copyNumbers: 확인 대기·재고 폰의 번호만', () => {
+test('copyNumbers: 반려만 빼고 모두(판매·이동중·고객분출도 들어온 폰이에요, 점검 STOCK-2)', () => {
   assert.equal(copyNumbers([
     { number: '0000001', state: 'pending' },
     { number: '0000002', state: 'rejected' },
     { number: '0000003', state: 'stock' },
-  ]), '0000001\n0000003');
+    { number: '0000004', state: 'out' },
+    { number: '0000005', state: 'transit' },
+    { number: '0000006', state: 'customer_out' },
+  ]), '0000001\n0000003\n0000004\n0000005\n0000006');
+  assert.equal(copyNumbers([{ number: '0000002', state: 'rejected' }]), '');
   assert.equal(copyNumbers([]), '');
 });
 
@@ -637,7 +641,9 @@ test('moveStateText·resultText: 이동 상태와 폰 결과', () => {
 
 test('moveCountText: 0은 빼요', () => {
   assert.equal(moveCountText({ count: 3, received: 1, cancelled: 0, lost: 0, left: 2 }), '3대 · 받음 1 · 남음 2');
-  assert.equal(moveCountText({ count: 2, received: 0, cancelled: 1, lost: 1, left: 0 }), '2대 · 취소 1 · 분실 1');
+  // lost는 반품과 분실을 같이 센 수예요(이동 안의 폰 표에는 '반품' · '분실'로 따로 보여요).
+  assert.equal(moveCountText({ count: 2, received: 0, cancelled: 1, lost: 1, left: 0 }), '2대 · 취소 1 · 반품·분실 1');
+  assert.equal(moveCountText({ count: 3, received: 2, cancelled: 0, lost: 1, left: 0 }), '3대 · 받음 2 · 반품·분실 1');
   assert.equal(moveCountText({ count: 1, received: 0, cancelled: 0, lost: 0, left: 1 }), '1대 · 남음 1');
 });
 
@@ -965,6 +971,99 @@ describe('todayCards(화면 U1 [오늘])', () => {
     assert.deepEqual(monthMissingPlaces(places, [{ place: { place_id: 1 }, done_at: lastMonth }], NOW), ['가', '나']);
     assert.deepEqual(monthMissingPlaces(places, [{ place: { place_id: 1 }, done_at: thisMonth }], NOW), ['나']);
     assert.deepEqual(monthMissingPlaces(places, [], NOW), ['가', '나']);
+  });
+  test('monthMissingPlaces: 시험 조사·거래처로 좁힌 조사는 한 것으로 치지 않아요(점검 STOCK-3)', () => {
+    const places = [{ place_id: 1, name: '가', active: true }, { place_id: 2, name: '나', active: true }];
+    const whole = id => ({ place: { place_id: id }, supplier: null, test: false, done_at: NOW - 24 * H });
+    const narrow = id => ({ ...whole(id), supplier: { supplier_id: 1, name: '가상거래처' } });
+    // 시험 계정의 조사는 없는 것과 같아요.
+    assert.deepEqual(monthMissingPlaces(places, [{ ...whole(1), test: true }], NOW), ['가', '나']);
+    // 거래처로 좁힌 조사는 매장 조사가 아니에요. 이름 뒤에 알려요(시험 계정이 한 것은 알리지도 않아요).
+    assert.deepEqual(monthMissingPlaces(places, [narrow(1)], NOW), ['가(거래처별 조사만)', '나']);
+    assert.deepEqual(monthMissingPlaces(places, [{ ...narrow(1), test: true }], NOW), ['가', '나']);
+    // 매장 전체 조사는 그대로 한 것이에요(좁힌 조사가 같이 있어도).
+    assert.deepEqual(monthMissingPlaces(places, [whole(1)], NOW), ['나']);
+    assert.deepEqual(monthMissingPlaces(places, [narrow(1), whole(1), narrow(2)], NOW), ['나(거래처별 조사만)']);
+  });
+  test('monthStocktakes: 전체 조사를 했어도 찍은 것보다 없는 것이 많으면 일부만 찍은 곳(점검 STOCK-3)', () => {
+    const places = [{ place_id: 1, name: '가', active: true }, { place_id: 2, name: '나', active: true },
+      { place_id: 3, name: '다', active: false }];
+    const row = (id, seen, missing, o) => ({
+      place: { place_id: id }, supplier: null, test: false, done_at: NOW - 24 * H,
+      counts: { expected: seen + missing, seen, missing }, ...o,
+    });
+    // 한 상자만 찍고 끝낸 조사: 한 것으로는 치되 일부만 찍은 곳으로 알려요.
+    assert.deepEqual(monthStocktakes(places, [row(1, 1, 189), row(2, 50, 3)], NOW), { missing: [], partial: ['가'] });
+    // 이번 달에 제대로 찍은 조사가 하나라도 있으면 일부가 아니에요.
+    assert.deepEqual(monthStocktakes(places, [row(1, 1, 189), row(1, 180, 10), row(2, 50, 3)], NOW),
+      { missing: [], partial: [] });
+    assert.deepEqual(monthStocktakes(places, [row(1, 1, 189), row(1, 180, 10)], NOW), { missing: ['나'], partial: [] });
+    // 찍은 것과 없는 것이 같거나, 재고가 없는 매장(0대)은 일부가 아니에요.
+    assert.deepEqual(monthStocktakes(places, [row(1, 5, 5), row(2, 0, 0)], NOW), { missing: [], partial: [] });
+    // 시험·거래처로 좁힌 조사·지난달 조사·안 쓰는 위치는 보지 않아요.
+    assert.deepEqual(monthStocktakes(places, [
+      row(1, 1, 189, { test: true }),
+      row(2, 1, 189, { supplier: { supplier_id: 1, name: '가상거래처' } }),
+      row(3, 1, 189),
+    ], NOW), { missing: ['가', '나(거래처별 조사만)'], partial: [] });
+    assert.deepEqual(monthStocktakes(places, [row(1, 1, 189, { done_at: Date.UTC(2026, 10, 30, 14, 30) })], NOW),
+      { missing: ['가', '나'], partial: [] });
+    // 수가 없는 줄은 일부로 치지 않아요.
+    assert.deepEqual(monthStocktakes(places, [{ place: { place_id: 1 }, done_at: NOW - H }, row(2, 9, 0)], NOW),
+      { missing: [], partial: [] });
+    assert.deepEqual(monthStocktakes(null, null, NOW), { missing: [], partial: [] });
+  });
+  test('monthStocktakeNotes: 재고조사 탭 맨 위 줄(점검 STOCK-3)', () => {
+    const places = [{ place_id: 1, name: '가', active: true }, { place_id: 2, name: '나', active: true }];
+    const row = (id, seen, missing) => ({
+      place: { place_id: id }, supplier: null, test: false, done_at: NOW - 24 * H, counts: { seen, missing },
+    });
+    assert.deepEqual(monthStocktakeNotes(places, [row(1, 9, 0)], NOW),
+      [{ kind: 'missing', ok: false, text: '이번 달 조사 안 한 매장: 나' }]);
+    assert.deepEqual(monthStocktakeNotes(places, [row(1, 9, 0), row(2, 9, 1)], NOW),
+      [{ kind: 'missing', ok: true, text: '이번 달은 모든 매장에서 조사했어요' }]);
+    // 일부만 찍은 곳이 있으면 '모두 했어요' 줄이 초록이 아니고, 아래에 그 매장을 알려요.
+    assert.deepEqual(monthStocktakeNotes(places, [row(1, 1, 189), row(2, 9, 1)], NOW), [
+      { kind: 'missing', ok: false, text: '이번 달은 모든 매장에서 조사했어요' },
+      { kind: 'partial', ok: false, text: '일부만 찍은 매장(없는 것이 찍은 것보다 많아요): 가' },
+    ]);
+    assert.deepEqual(monthStocktakeNotes(places, [row(1, 1, 189)], NOW), [
+      { kind: 'missing', ok: false, text: '이번 달 조사 안 한 매장: 나' },
+      { kind: 'partial', ok: false, text: '일부만 찍은 매장(없는 것이 찍은 것보다 많아요): 가' },
+    ]);
+  });
+  test('재고조사 카드: 좁힌 조사·시험 조사만 있으면 안 한 곳, 일부만 찍었으면 초록이 아니에요(점검 STOCK-3)', () => {
+    const i = empty();
+    i.places = { places: [{ place_id: 1, name: '가', active: true }, { place_id: 2, name: '나', active: true }] };
+    const row = (id, o) => ({
+      place: { place_id: id, name: '가' }, supplier: null, test: false, done_at: NOW - 24 * H,
+      counts: { expected: 190, seen: 189, missing: 1 }, ...o,
+    });
+    const cardOf = list => {
+      i.stocktakes = { stocktakes: list };
+      return card(todayCards(i, 'admin', NOW), 'stocktakes');
+    };
+    // 거래처 하나로 좁힌 조사만 있는 매장은 '모두 함'이 아니에요.
+    let c = cardOf([row(1, { supplier: { supplier_id: 1, name: '가상거래처' } }), row(2)]);
+    assert.equal(c.value, '1곳');
+    assert.equal(c.sub, '이번 달 안 함: 가(거래처별 조사만)');
+    c = cardOf([row(1, { test: true }), row(2)]);
+    assert.equal(c.value, '1곳');
+    assert.equal(c.sub, '이번 달 안 함: 가');
+    // 한 상자만 찍고 끝낸 전체 조사: 초록 '모두 함'이 아니에요.
+    c = cardOf([row(1, { counts: { expected: 190, seen: 1, missing: 189 } }), row(2)]);
+    assert.equal(c.value, '일부만 1곳');
+    assert.equal(c.sub, '없는 것이 찍은 것보다 많아요: 가');
+    assert.equal(c.level, 'none');
+    c = cardOf([row(1, { counts: { expected: 190, seen: 1, missing: 189 } })]);
+    assert.equal(c.value, '1곳');
+    assert.equal(c.sub, '이번 달 안 함: 나 · 일부만 찍음: 가');
+    assert.equal(c.level, 'none');
+    // 모든 매장이 제대로 했을 때만 초록이에요.
+    c = cardOf([row(1), row(2)]);
+    assert.equal(c.value, '모두 함');
+    assert.equal(c.sub, '이번 달 조사를 다 했어요');
+    assert.equal(c.level, 'ok');
   });
 });
 

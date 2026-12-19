@@ -90,10 +90,16 @@ export async function renderCost(root, ctx) {
   if (groups.length) root.append(...groups);
   else root.append(h('p', { class: 'empty' }, '원가 대기 폰이 없어요'));
 
-  // 붙여넣기: 미리 보기 → [넣기].
+  // 붙여넣기: 미리 보기 → [넣기]. [넣기]는 미리 본 글(sent)만 보내요. 칸을 고치면 옛 미리 보기와 [넣기]를 지워서
+  // 다시 미리 봐야 넣을 수 있어요(turn: 답을 기다리는 사이 칸이 바뀌었거나 다시 눌렀으면 그 답은 버려요).
   const text = h('textarea', { id: 'cost-paste', rows: 8, placeholder: '일련번호 ⇥ 입고가' });
   const result = h('div', { class: 'paste-result' });
-  const showAnswer = a => {
+  let turn = 0;
+  text.addEventListener('input', () => {
+    turn += 1;
+    clear(result);
+  });
+  const showAnswer = (a, sent) => {
     clear(result);
     const bad = a.bad_lines || [];
     result.append(h('p', {},
@@ -115,9 +121,10 @@ export async function renderCost(root, ctx) {
       result.append(h('button', {
         type: 'button', class: 'primary',
         on: {
-          click: async () => {
+          click: async ev => {
+            ev.currentTarget.disabled = true; // 두 번 눌러도 한 번만 보내요(다시 그릴 때까지 꺼 둬요).
             try {
-              const done = await api('POST', '/cost-wait/paste', { text: text.value, apply: true });
+              const done = await api('POST', '/cost-wait/paste', { text: sent, apply: true });
               toast(`${done.matched.length}대에 넣었어요`);
             } catch (e) {
               toast(e.message);
@@ -130,10 +137,14 @@ export async function renderCost(root, ctx) {
   };
   const preview = async () => {
     clear(result);
+    turn += 1;
+    const mine = turn;
+    const sent = text.value;
     try {
-      showAnswer(await api('POST', '/cost-wait/paste', { text: text.value, apply: false }));
+      const a = await api('POST', '/cost-wait/paste', { text: sent, apply: false });
+      if (mine === turn) showAnswer(a, sent);
     } catch (e) {
-      result.append(h('p', { class: 'error' }, e.message));
+      if (mine === turn) result.append(h('p', { class: 'error' }, e.message));
     }
   };
   root.append(

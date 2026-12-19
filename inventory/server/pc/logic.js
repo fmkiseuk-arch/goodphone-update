@@ -91,10 +91,10 @@ export function fmtAgo(nowMs, atMs) {
   return `${Math.floor(s / 86400)}일째`;
 }
 
-/** [번호 복사]: 확인 대기·재고 폰의 번호를 줄마다. */
+/** [번호 복사]: 반려만 빼고 모든 폰의 번호를 줄마다(판매·이동중·고객분출도 들어온 폰이에요, 대량입고 파일과 같아요). */
 export function copyNumbers(units) {
   return units
-    .filter(u => u.state === 'pending' || u.state === 'stock')
+    .filter(u => u.state !== 'rejected')
     .map(u => u.number)
     .join('\n');
 }
@@ -726,10 +726,10 @@ export function moveStateText(state) {
   return MOVE_STATE_TEXT[state] || String(state ?? '');
 }
 
-/** 이동 대수 글: '3대 · 받음 1 · 남음 2'(0은 빼요). */
+/** 이동 대수 글: '3대 · 받음 1 · 남음 2'(0은 빼요). `lost`는 서버가 이동 중 반품과 분실을 같이 센 수예요. */
 export function moveCountText(m) {
   const parts = [`${m.count}대`];
-  for (const [key, label] of [['received', '받음'], ['cancelled', '취소'], ['lost', '분실'], ['left', '남음']]) {
+  for (const [key, label] of [['received', '받음'], ['cancelled', '취소'], ['lost', '반품·분실'], ['left', '남음']]) {
     if (m[key] > 0) parts.push(`${label} ${m[key]}`);
   }
   return parts.join(' · ');
@@ -1137,16 +1137,56 @@ function kstMonthKey(ms) {
   return d.getUTCFullYear() * 12 + d.getUTCMonth();
 }
 
+/** 찍은 것보다 없는 것이 많은 조사(몇 대만 찍고 끝낸 것)인지. 수가 없는 줄은 아니에요. */
+function thinStocktake(s) {
+  const c = s.counts;
+  return Boolean(c) && typeof c.seen === 'number' && typeof c.missing === 'number' && c.missing > c.seen;
+}
+
 /**
- * 이번 달(한국 시각) 재고조사를 안 한 곳의 이름들: places({place_id, name, active}) 가운데 쓰는 중(active)이고,
- * stocktakes({place:{place_id}, done_at})에 이번 달 조사가 없는 곳이에요. places 차례 그대로예요.
+ * 이번 달(한국 시각) 재고조사를 매장마다 봐요: places({place_id, name, active}) 가운데 쓰는 중(active)인 곳을 차례대로,
+ * stocktakes({place:{place_id}, supplier, test, done_at, counts:{seen, missing}})의 이번 달 조사와 견줘요.
+ * 시험 계정의 조사(test)는 없는 것과 같고, 거래처로 좁힌 조사(supplier)는 매장 조사로 치지 않아요(점검 STOCK-3).
+ * missing은 매장 전체 조사가 없는 곳(좁힌 조사만 있으면 '이름(거래처별 조사만)'), partial은 전체 조사는 했지만
+ * 모두 찍은 것보다 없는 것이 많은 곳의 이름들이에요.
  */
-export function monthMissingPlaces(places, stocktakes, nowMs) {
+export function monthStocktakes(places, stocktakes, nowMs) {
   const month = kstMonthKey(nowMs);
-  const done = new Set((stocktakes || [])
-    .filter(s => s && s.place && typeof s.done_at === 'number' && kstMonthKey(s.done_at) === month)
-    .map(s => s.place.place_id));
-  return (places || []).filter(p => p.active !== false && !done.has(p.place_id)).map(p => String(p.name ?? ''));
+  const takes = (stocktakes || []).filter(s => s && s.place && !s.test
+    && typeof s.done_at === 'number' && kstMonthKey(s.done_at) === month);
+  const missing = [];
+  const partial = [];
+  for (const p of places || []) {
+    if (p.active === false) continue;
+    const name = String(p.name ?? '');
+    const mine = takes.filter(s => s.place.place_id === p.place_id);
+    const whole = mine.filter(s => !s.supplier);
+    if (!whole.length) missing.push(mine.length ? `${name}(거래처별 조사만)` : name);
+    else if (whole.every(thinStocktake)) partial.push(name);
+  }
+  return { missing, partial };
+}
+
+/** 이번 달(한국 시각) 매장 전체 재고조사를 안 한 곳의 이름들(`monthStocktakes`의 missing). places 차례 그대로예요. */
+export function monthMissingPlaces(places, stocktakes, nowMs) {
+  return monthStocktakes(places, stocktakes, nowMs).missing;
+}
+
+/**
+ * 재고조사 탭 맨 위 줄들 [{kind('missing'|'partial'), ok, text}]: 안 한 매장(없으면 '모든 매장에서 조사했어요')과,
+ * 있으면 일부만 찍은 매장. ok는 초록으로 보여도 되는 줄이에요(일부만 찍은 곳이 있으면 초록이 아니에요).
+ */
+export function monthStocktakeNotes(places, stocktakes, nowMs) {
+  const { missing, partial } = monthStocktakes(places, stocktakes, nowMs);
+  const notes = [missing.length
+    ? { kind: 'missing', ok: false, text: `이번 달 조사 안 한 매장: ${missing.join(' · ')}` }
+    : { kind: 'missing', ok: partial.length === 0, text: '이번 달은 모든 매장에서 조사했어요' }];
+  if (partial.length) {
+    notes.push({
+      kind: 'partial', ok: false, text: `일부만 찍은 매장(없는 것이 찍은 것보다 많아요): ${partial.join(' · ')}`,
+    });
+  }
+  return notes;
 }
 
 /** 이름 여러 개를 셋까지 쓰고 나머지는 '외 n곳'. */
@@ -1232,9 +1272,15 @@ export function todayCards(input, role, nowMs) {
   if (input.stocktakes !== undefined) {
     if (input.stocktakes === null || input.places === null) failed('stocktakes', '재고조사', '#stocktakes');
     else if ((input.stocktakes.stocktakes || []).length && input.places) {
-      const missing = monthMissingPlaces(input.places.places, input.stocktakes.stocktakes, nowMs);
-      if (missing.length) add('stocktakes', '재고조사', '#stocktakes', `${missing.length}곳`, `이번 달 안 함: ${namesText(missing)}`);
-      else add('stocktakes', '재고조사', '#stocktakes', '모두 함', '이번 달 조사를 다 했어요', 'ok');
+      // 일부만 찍은 곳(찍은 것보다 없는 것이 많은 조사뿐)이 있으면 초록 '모두 함'이 아니에요(점검 STOCK-3).
+      const { missing, partial } = monthStocktakes(input.places.places, input.stocktakes.stocktakes, nowMs);
+      if (missing.length) {
+        const thin = partial.length ? ` · 일부만 찍음: ${namesText(partial)}` : '';
+        add('stocktakes', '재고조사', '#stocktakes', `${missing.length}곳`, `이번 달 안 함: ${namesText(missing)}${thin}`);
+      } else if (partial.length) {
+        add('stocktakes', '재고조사', '#stocktakes', `일부만 ${partial.length}곳`,
+          `없는 것이 찍은 것보다 많아요: ${namesText(partial)}`);
+      } else add('stocktakes', '재고조사', '#stocktakes', '모두 함', '이번 달 조사를 다 했어요', 'ok');
     }
   }
   const allClear = !cards.some(c => c.failed || c.level === 'warn' || c.level === 'bad');

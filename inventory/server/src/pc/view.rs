@@ -11,7 +11,8 @@ use rusqlite::{params, params_from_iter, Connection, OptionalExtension, Row};
 use serde_json::{json, Map, Value};
 
 /// 목록 줄의 칸들. `marks`는 묶음마다 하위 질의로 세요(원가 대기는 '원가 없음 + 반려 아님', 예전에 나감은 같은
-/// 번호·같은 시험 표시의 나간 폰이 앞서 있는 폰, 나머지는 `pending`·`stock` 폰만).
+/// 번호·같은 시험 표시의 나간 폰이 앞서 있는 폰, 나머지는 `pending`·`stock` 폰만. 새 모델·통신사 모름은 [확인]을
+/// 막는 확인 전에 팔린 폰도 세요).
 const ROW_SELECT: &str = "
     SELECT b.batch_id, b.state, b.place_id, p.name, b.reg_display, b.registered_at, b.in_date,
            b.supplier_id, s.name, b.supplier_name, b.receive_method, b.tracking_no,
@@ -19,11 +20,13 @@ const ROW_SELECT: &str = "
            b.flag_place_guess, b.flag_place_changed, b.flag_no_attendance, b.flag_phone_clock, b.test,
            b.confirmed_by, b.confirmed_at, b.rejected_by, b.rejected_at, b.rejected_reason,
            (SELECT COUNT(*) FROM units u WHERE u.batch_id = b.batch_id AND u.deleted = 0
-               AND u.state IN ('pending','stock') AND u.model_id IS NULL),
+               AND (u.state IN ('pending','stock') OR (u.state = 'out' AND u.confirmed_at IS NULL))
+               AND u.model_id IS NULL),
            (SELECT COUNT(*) FROM units u WHERE u.batch_id = b.batch_id AND u.deleted = 0
                AND u.state IN ('pending','stock') AND u.read_how IN ('manual','corrected')),
            (SELECT COUNT(*) FROM units u WHERE u.batch_id = b.batch_id AND u.deleted = 0
-               AND u.state IN ('pending','stock') AND u.carrier = 'unknown'),
+               AND (u.state IN ('pending','stock') OR (u.state = 'out' AND u.confirmed_at IS NULL))
+               AND u.carrier = 'unknown'),
            (SELECT COUNT(*) FROM units u WHERE u.batch_id = b.batch_id AND u.deleted = 0
                AND u.state <> 'rejected' AND u.cost IS NULL),
            (SELECT COUNT(*) FROM unit_photos up JOIN units u ON u.unit_id = up.unit_id
@@ -535,7 +538,7 @@ pub struct ListFilter {
 
 /// 묶음 목록 `{pending_count, batches}`. `pending`은 모두 오래된 것부터, `confirmed`·`rejected`는 그때가
 /// `RECENT_MS` 안인 것을 최근 것부터. `pending_count`는 시험이 아닌 `pending` 묶음 수예요.
-/// `confirmed`은 `filter`로 거르고, 고른 묶음의 폰(지움·반려 빼고)을 센 `totals`가 더해져요(화면 U3).
+/// `confirmed`은 `filter`로 거르고, 고른 묶음의 폰(지움·반려·시험 빼고)을 센 `totals`가 더해져요(화면 U3).
 pub fn list(
     conn: &Connection,
     state: &str,
@@ -598,7 +601,7 @@ pub fn list(
             &format!(
                 "SELECT COUNT(*), COALESCE(SUM(u.cost), 0), COALESCE(SUM(u.cost IS NULL), 0)
                  FROM units u
-                 WHERE u.deleted = 0 AND u.state <> 'rejected'
+                 WHERE u.deleted = 0 AND u.state <> 'rejected' AND u.test = 0
                    AND u.batch_id IN (SELECT b.batch_id FROM batches b WHERE b.deleted = 0 AND {cond})"
             ),
             params_from_iter(args.iter()),
@@ -614,6 +617,10 @@ pub fn list(
     Ok(out)
 }
 
+/// 합계의 묶음 수. 시험 묶음은 목록에 '시험' 표시로 남지만 수에서는 빼요(대수·입고가 합과 같게).
 fn batches_len(out: &Value) -> usize {
-    out["batches"].as_array().map_or(0, Vec::len)
+    let test = |b: &&Value| b["flags"].as_array().is_some_and(|f| f.iter().any(|x| x == "test"));
+    out["batches"]
+        .as_array()
+        .map_or(0, |rows| rows.iter().filter(|b| !test(b)).count())
 }

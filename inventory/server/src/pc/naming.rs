@@ -291,15 +291,18 @@ fn name_in(
     actor: &Actor,
     now: i64,
 ) -> Result<Value, ApiError> {
-    let unit: Option<(String, String)> = tx
+    let unit: Option<(String, String, bool)> = tx
         .query_row(
-            "SELECT batch_id, state FROM units WHERE unit_id = ?1 AND deleted = 0",
+            "SELECT batch_id, state, confirmed_at IS NOT NULL FROM units
+             WHERE unit_id = ?1 AND deleted = 0",
             [unit_id],
-            |r| Ok((r.get(0)?, r.get(1)?)),
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
         )
         .optional()?;
-    let (batch_id, state) = unit.ok_or_else(|| ApiError::of(Code::NotFound))?;
-    if !matches!(state.as_str(), "pending" | "stock") {
+    let (batch_id, state, confirmed) = unit.ok_or_else(|| ApiError::of(Code::NotFound))?;
+    // 확인 전에 팔린 폰도 [확인]이 이름을 봐서, 그 자리에서 붙일 수 있어야 해요(점검 STOCK-1).
+    let sold_unconfirmed = state == "out" && !confirmed;
+    if !matches!(state.as_str(), "pending" | "stock") && !sold_unconfirmed {
         return Err(ApiError::of(Code::BadState));
     }
     let model_id = match pick {
@@ -314,13 +317,14 @@ fn name_in(
     let keys = unit_keys(tx, unit_id)?;
     bind_keys(tx, &keys, model_id, rebind, actor, now)?;
 
-    // 같은 묶음에서 그 열쇠 하나라도 같은 `pending`·`stock` 폰(열쇠가 없으면 이 폰만).
+    // 같은 묶음에서 그 열쇠 하나라도 같은 `pending`·`stock` 폰과 확인 전에 팔린 폰(열쇠가 없으면 이 폰만).
     let mut targets = vec![unit_id];
     if !keys.is_empty() {
         let others: Vec<i64> = {
             let mut stmt = tx.prepare(
                 "SELECT unit_id FROM units WHERE batch_id = ?1 AND unit_id <> ?2 AND deleted = 0
-                   AND state IN ('pending','stock') ORDER BY unit_id",
+                   AND (state IN ('pending','stock') OR (state = 'out' AND confirmed_at IS NULL))
+                 ORDER BY unit_id",
             )?;
             let rows = stmt.query_map(params![batch_id, unit_id], |r| r.get(0))?;
             rows.collect::<rusqlite::Result<_>>()?

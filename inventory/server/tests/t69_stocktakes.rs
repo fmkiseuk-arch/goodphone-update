@@ -2,7 +2,7 @@
 //! 설계 8장). 칸마다의 수, 같은 조사 번호, 조사 중에 바뀐 폰, 거래처로 좁히기, 같은 번호·한도, 시험 폰을 봐요.
 
 use goodphone_server::events::{Actor, Role};
-use goodphone_server::testkit::{seed, Resp, TestServer};
+use goodphone_server::testkit::{seed, Opts, Resp, TestServer};
 use serde_json::{json, Value};
 use std::time::Duration;
 
@@ -404,6 +404,43 @@ fn pc_list_and_detail() {
         .unwrap()
         .is_empty());
     ok(&pc.get(&format!("{PC_TAKES}/{id}")));
+}
+
+/// 점검 STOCK-3: 달의 1일에 한 조사는 그 달 31일에도 목록에 있어요(30일이 지났어도 이번 달 것은 보여 줘야
+/// '이번 달 조사 안 한 매장'이 틀리지 않아요). 다음 달이 되면 30일 규칙대로 빠져요.
+#[test]
+fn pc_list_keeps_this_month_from_the_first_day() {
+    // 한국 시각 2026-12-01 00:30에 켜요(12월은 31일까지 있어요).
+    let dec1 = goodphone_server::clock::kst_day_start_ms("2026-12-01").unwrap();
+    let ts = TestServer::start_with(Opts {
+        now_ms: dec1 + 30 * 60 * 1000,
+        ..Opts::default()
+    });
+    put(&ts, "창동", "stock", "0000001");
+    let kim = at(&ts, "김시험", "0420", "창동");
+    let body = take(&ts, "창동", &["0000001"]);
+    ok(&post(&ts, &kim, &body));
+    let id = body["stocktake_id"].as_str().unwrap();
+
+    // 30일 + 1시간 뒤: 아직 12월 31일이에요.
+    ts.advance(Duration::from_secs(30 * DAY + 60 * MINUTE));
+    assert_eq!(
+        goodphone_server::clock::kst_date(ts.state.clock.now_ms()),
+        "2026-12-31"
+    );
+    let pc = ts.pc_office("박시험");
+    let list = ok(&pc.get(PC_TAKES));
+    let rows = list["stocktakes"].as_array().unwrap();
+    assert_eq!(rows.len(), 1, "{list}");
+    assert_eq!(rows[0]["stocktake_id"], id);
+
+    // 하루 더 지나 1월 1일이 되면 지난달 조사이고 30일도 넘어서 빠져요.
+    ts.advance(Duration::from_secs(DAY));
+    let pc = ts.pc_office("박시험");
+    assert!(ok(&pc.get(PC_TAKES))["stocktakes"]
+        .as_array()
+        .unwrap()
+        .is_empty());
 }
 
 #[test]

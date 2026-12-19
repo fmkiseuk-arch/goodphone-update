@@ -130,6 +130,7 @@ pub fn build() -> (Router<St>, Vec<(&'static str, &'static str)>) {
         .patch("/model-names/{model_name_id}", models::patch_name)
         .post("/model-names/{model_name_id}/fill-cost", models::fill_cost)
         .post("/models", models::add_colour)
+        .patch("/models/{model_id}", models::rename_colour)
         .post("/models/import", models::import)
         .get("/cost-wait", cost::list)
         .post("/cost-wait/apply", cost::apply)

@@ -368,8 +368,8 @@ pub async fn remove(
     Ok(Out(v))
 }
 
-/// `POST /pc/api/batches/{batch_id}/carrier` `{carrier, only_unknown}`: 그 묶음의 `pending`·`stock` 폰 가운데
-/// 통신사가 다른 것(`only_unknown`이면 `unknown`인 것만)을 바꾸고 폰마다 `unit_edited` → `{updated}`.
+/// `POST /pc/api/batches/{batch_id}/carrier` `{carrier, only_unknown}`: 그 묶음의 `pending`·`stock` 폰과 확인 전에
+/// 팔린 폰 가운데 통신사가 다른 것(`only_unknown`이면 `unknown`인 것만)을 바꾸고 폰마다 `unit_edited` → `{updated}`.
 pub async fn carrier(
     g: Result<OfficeWrite, ApiError>,
     State(st): State<St>,
@@ -400,7 +400,8 @@ pub async fn carrier(
             let picked: Vec<(i64, String, i64)> = {
                 let mut stmt = tx.prepare(
                     "SELECT unit_id, carrier, place_id FROM units
-                     WHERE batch_id = ?1 AND deleted = 0 AND state IN ('pending','stock')
+                     WHERE batch_id = ?1 AND deleted = 0
+                       AND (state IN ('pending','stock') OR (state = 'out' AND confirmed_at IS NULL))
                        AND carrier <> ?2 AND (?3 = 0 OR carrier = 'unknown')
                      ORDER BY unit_id",
                 )?;

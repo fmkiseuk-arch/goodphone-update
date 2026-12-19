@@ -1,10 +1,10 @@
-// 재고조사 탭: 최근 30일 조사 목록, '#stocktakes/<번호>'는 조사 보기예요(설계 8장).
+// 재고조사 탭: 최근 30일(과 이번 달) 조사 목록, '#stocktakes/<번호>'는 조사 보기예요(설계 8장).
 // 없는 것 줄에는 [번호 찾기]만 둬요(분실·판매 누락은 번호 찾기의 한 대 버튼으로 풀어요).
 // 서버가 준 글(이름·번호)은 모두 h(=textContent)로만 넣어요.
 import { api } from './api.js';
 import { h } from './dom.js';
 import {
-  fmtKst, modelText, lookupHash, stocktakeCountsText, stocktakePendingText, extraNowText, monthMissingPlaces,
+  fmtKst, modelText, lookupHash, stocktakeCountsText, stocktakePendingText, extraNowText, monthStocktakeNotes,
   unitStateText, foundText,
 } from './logic.js';
 
@@ -132,17 +132,16 @@ export async function renderStocktakes(root, ctx) {
     admin ? api('GET', '/places').catch(() => null) : Promise.resolve(null),
   ]);
   const list = r.stocktakes || [];
+  // 시험 계정의 조사·거래처로 좁힌 조사는 한 것으로 치지 않고, 몇 대만 찍은 매장은 따로 알려요(점검 STOCK-3).
   let monthLine = null;
   if (places) {
-    const missing = monthMissingPlaces(places.places || [], list, Date.now());
-    monthLine = missing.length
-      ? h('p', { class: 'notice month-missing' }, `이번 달 조사 안 한 매장: ${missing.join(' · ')}`)
-      : h('p', { class: 'notice ok month-missing' }, '이번 달은 모든 매장에서 조사했어요');
+    monthLine = monthStocktakeNotes(places.places || [], list, Date.now()).map(n =>
+      h('p', { class: `notice${n.ok ? ' ok' : ''} month-${n.kind}` }, n.text));
   }
   root.append(h('div', {},
     h('h2', {}, '재고조사'),
     monthLine,
-    h('p', { class: 'muted' }, '매장에서 앱으로 한 재고조사예요(최근 30일). 누르면 없는 것·남는 것이 나와요.'),
+    h('p', { class: 'muted' }, '매장에서 앱으로 한 재고조사예요(최근 30일과 이번 달). 누르면 없는 것·남는 것이 나와요.'),
     list.length
       ? h('div', { class: 'scroll' }, h('table', { class: 'stocktakes' },
         h('thead', {}, h('tr', {}, ['끝낸 때', '위치', '거래처', '누가', '결과', ''].map(t => h('th', {}, t)))),

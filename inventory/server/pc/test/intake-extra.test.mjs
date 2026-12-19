@@ -30,6 +30,21 @@ describe('입고가 안내', () => {
     assert.equal(X.costHint(unit(1, { model: M1, cost: 1 }), 'release_price'), '');
     assert.equal(X.costHint(unit(1, { model: M1, state: 'stock', cost: 0 }), null), '');
   });
+  test('확인 전에 팔린 폰도 [확인]이 출고가를 넣으니 같은 안내예요(점검 STOCK-4)', () => {
+    const sold = o => unit(1, { model: M1, state: 'out', confirmed: false, ...o });
+    assert.equal(X.costHint(sold(), 'release_price'), '확인하면 319,000원');
+    assert.equal(X.costHint(sold(), 'cost_wait'), '');
+    assert.equal(X.costHint(sold({ model: { ...M1, release_price: null } }), 'release_price'), '');
+    assert.equal(X.costHint(sold({ cost: 300000 }), 'release_price'), '');
+    // 확인이 끝난 나간 폰 · 이동중 · 고객분출은 [확인]이 더 넣지 않아요.
+    assert.equal(X.costHint(sold({ confirmed: true }), 'release_price'), '');
+    assert.equal(X.costHint(unit(1, { model: M1, state: 'transit', confirmed: true }), 'release_price'), '');
+    assert.equal(X.costHint(unit(1, { model: M1, state: 'customer_out', confirmed: true }), 'release_price'), '');
+    // 요약은 그대로 살아 있는 폰만 세요.
+    const s = X.batchSummary([unit(1, { model: M1 }), sold({ unit_id: 2 })], 'release_price');
+    assert.equal(s.auto, 1);
+    assert.equal(s.empty, 0);
+  });
 });
 
 describe('작업 줄 요약', () => {
@@ -76,17 +91,61 @@ describe('모델별 입고가', () => {
   });
 });
 
+describe('폰 줄에서 고칠 수 있는 것(점검 STOCK-1 · STOCK-4)', () => {
+  test('입고가·통신사·비고 칸: 반려만 빼고 모두', () => {
+    for (const state of ['pending', 'stock', 'transit', 'customer_out', 'out']) {
+      assert.equal(X.unitEditable(unit(1, { state })), true, state);
+    }
+    assert.equal(X.unitEditable(unit(1, { state: 'rejected' })), false);
+  });
+  test('[이름 붙이기]·통신사 한꺼번에: 확인 전·재고와 확인 전에 팔린 폰만', () => {
+    assert.equal(X.unitNameable(unit(1)), true);
+    assert.equal(X.unitNameable(unit(1, { state: 'stock', confirmed: true })), true);
+    assert.equal(X.unitNameable(unit(1, { state: 'out', confirmed: false })), true);
+    // 확인이 끝난 나간 폰, 확인 표시를 모르는 나간 폰은 아니에요.
+    assert.equal(X.unitNameable(unit(1, { state: 'out', confirmed: true })), false);
+    assert.equal(X.unitNameable(unit(1, { state: 'out' })), false);
+    for (const state of ['transit', 'customer_out', 'rejected']) {
+      assert.equal(X.unitNameable(unit(1, { state, confirmed: false })), false, state);
+    }
+  });
+});
+
 describe('표 복사', () => {
-  test('살아 있는 폰만, 번호⇥모델명⇥색상⇥통신사⇥입고가⇥결제', () => {
+  test('반려만 빼고 모두(판매·이동중·고객분출도), 번호⇥모델명⇥색상⇥통신사⇥입고가⇥결제(점검 STOCK-2)', () => {
     const X1 = { model_name: 'SM-X', colour: '그레이' };
     const units = [
       unit(1, { model: X1, cost: 250000, payment: '여신' }),
       unit(2, { model: X1, carrier: 'unknown', state: 'stock' }),
       unit(3, { model: X1, state: 'rejected' }),
       unit(4, { model: X1, state: 'out' }),
+      unit(5, { model: X1, state: 'transit', cost: 1000 }),
+      unit(6, { model: X1, state: 'customer_out' }),
     ];
-    assert.equal(X.copyTable(units), '0000001\tSM-X\t그레이\tSKT\t250000\t여신\n0000002\tSM-X\t그레이\t모름\t\t');
+    assert.equal(X.copyTable(units), [
+      '0000001\tSM-X\t그레이\tSKT\t250000\t여신',
+      '0000002\tSM-X\t그레이\t모름\t\t',
+      '0000004\tSM-X\t그레이\tSKT\t\t',
+      '0000005\tSM-X\t그레이\tSKT\t1000\t',
+      '0000006\tSM-X\t그레이\tSKT\t\t',
+    ].join('\n'));
     assert.equal(X.copyTable([unit(7)]), '0000007\t\t\tSKT\t\t');
+    assert.equal(X.copyTable([unit(3, { state: 'rejected' })]), '');
+  });
+  test('모델별 [번호 복사]: 그 모델의 반려 아닌 폰 모두(요약·빈 칸 수는 살아 있는 폰만 그대로)', () => {
+    const units = [
+      unit(1, { model: M1 }),
+      unit(2, { model: M1, state: 'out' }),
+      unit(3, { model: M1, state: 'transit' }),
+      unit(4, { model: M1, state: 'rejected' }),
+      unit(5, { model: M2 }),
+      unit(6),
+    ];
+    assert.deepEqual(X.modelUnits(units, M1).map(u => u.unit_id), [1, 2, 3]);
+    assert.deepEqual(X.modelUnits(units, M2).map(u => u.unit_id), [5]);
+    assert.deepEqual(X.modelUnits(null, M1), []);
+    // 무리(입고가 상자)는 여전히 살아 있는 폰만 세요.
+    assert.deepEqual(X.modelGroups(units)[0].units.map(u => u.unit_id), [1]);
   });
 });
 
@@ -134,6 +193,21 @@ describe('통신사 한꺼번에 · 다음 묶음 · 폰클', () => {
     assert.equal(X.pkText({ pk_done_at: null, pk_done_by: null }), '');
     assert.equal(X.pkText({ pk_done_at: at(2026, 12, 17, 15), pk_done_by: '사무실(왕) 박시험' }),
       '폰클 넣음 · 사무실(왕) 박시험 · 12-17 15:00');
+  });
+  test('대량입고 파일에 넣을 묶음: 시험 묶음은 빼요', () => {
+    const rows = [
+      { batch_id: 'a', flags: [] },
+      { batch_id: 't', flags: ['phone_clock', 'test'] },
+      { batch_id: 'b', flags: ['place_guess'] },
+      { batch_id: 'c' },
+    ];
+    assert.deepEqual(X.pkListPick(rows), { ids: ['a', 'b', 'c'], note: '시험 묶음 1개는 파일과 폰클 넣음 표시에서 빼요' });
+    assert.deepEqual(X.pkListPick([{ batch_id: 'a', flags: [] }]), { ids: ['a'], note: '' });
+    // 시험 묶음뿐이면 넣을 묶음이 없어요(화면은 파일 단추를 꺼요).
+    assert.deepEqual(X.pkListPick([{ batch_id: 't', flags: ['test'] }, { batch_id: 'u', flags: ['test'] }]),
+      { ids: [], note: '시험 묶음 2개는 파일과 폰클 넣음 표시에서 빼요' });
+    assert.deepEqual(X.pkListPick([]), { ids: [], note: '' });
+    assert.deepEqual(X.pkListPick(null), { ids: [], note: '' });
   });
 });
 

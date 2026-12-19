@@ -278,10 +278,11 @@ fn apply_batch_patch(
             "UPDATE batches SET place_id = ?2, place_reason = ?3 WHERE batch_id = ?1",
             params![batch_id, id, reason],
         )?;
+        // 묶음의 옛 위치에 그대로 있는 폰만 따라가요(이관·위치 고치기로 이미 옮긴 폰은 그 자리에 둬요).
         tx.execute(
             "UPDATE units SET place_id = ?2
-             WHERE batch_id = ?1 AND state = 'pending' AND deleted = 0",
-            params![batch_id, id],
+             WHERE batch_id = ?1 AND state = 'pending' AND deleted = 0 AND place_id = ?3",
+            params![batch_id, id, cur.place_id],
         )?;
         edited("place_id", json!(cur.place_id), json!(id), Some(reason))?;
     }

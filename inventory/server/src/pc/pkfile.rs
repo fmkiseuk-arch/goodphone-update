@@ -85,6 +85,7 @@ fn text(s: Option<String>) -> Cell {
 }
 
 /// 묶음들의 줄과 모델 없는 폰 수. 없는 묶음 404, 확인되지 않은 묶음 409 `bad_state`.
+/// 시험 묶음의 폰은 줄에 넣지 않아요(폰클에 시험 번호가 들어가지 않게).
 fn rows(conn: &Connection, ids: &[String]) -> Result<(Vec<Vec<Cell>>, usize), ApiError> {
     type Batch = (String, String, Option<String>, Option<String>);
     let mut batches: Vec<(String, Batch)> = Vec::with_capacity(ids.len());
@@ -112,7 +113,7 @@ fn rows(conn: &Connection, ids: &[String]) -> Result<(Vec<Vec<Cell>>, usize), Ap
          FROM units u
          LEFT JOIN models m ON m.model_id = u.model_id
          LEFT JOIN model_names n ON n.model_name_id = m.model_name_id
-         WHERE u.batch_id = ?1 AND u.deleted = 0 AND u.state <> 'rejected'
+         WHERE u.batch_id = ?1 AND u.deleted = 0 AND u.state <> 'rejected' AND u.test = 0
          ORDER BY u.unit_id",
     )?;
     for (id, (_, in_date, supplier, payment)) in &batches {

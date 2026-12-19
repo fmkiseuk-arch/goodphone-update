@@ -152,6 +152,92 @@ async function closeChecked(context, page, name) {
   await context.close();
 }
 
+/**
+ * 붙여넣기 [미리 보기] → [넣기] 지킴(점검 UX-14 · CRITIC-3). box는 글 칸, apiPath는 붙여넣기 주소, text는 미리 보고
+ * 넣을 글, other는 그 뒤 칸에 적는 다른 글이에요.
+ *  ① 미리 본 뒤 칸을 고치면 옛 미리 보기와 [넣기]가 사라져요.
+ *  ② [넣기]를 잇달아 두 번 눌러도 한 번만, 미리 본 글 그대로 보내요(그 사이 칸의 글이 달라졌어도).
+ *  ③ 넣기 답을 기다리는 사이 [미리 보기]를 눌러도, 넣은 뒤 늦게 온 그 답이 빈 칸 아래에 다시 그려지지 않아요.
+ * opts.between()은 [넣기]를 누른 뒤 화면이 묻는 것에 답해요. opts.answer가 있으면 넣기 요청을 서버에 보내지 않고
+ * 그 답을 줘요(뒤 단계가 쓰는 값을 바꾸지 않게). 넣기가 끝나 칸이 비고, 늦은 미리 보기 답까지 온 뒤에 돌아와요.
+ */
+async function pasteGuard(page, box, apiPath, text, other, opts = {}) {
+  const out = page.locator('.paste-result');
+  const put = out.getByRole('button', { name: '넣기', exact: true });
+  const preview = page.getByRole('button', { name: '미리 보기', exact: true });
+  await box.fill(text);
+  await preview.click();
+  await put.waitFor();
+  await box.fill(other);
+  check((await out.evaluate(e => e.childNodes.length)) === 0, '미리 본 뒤 칸을 고쳤는데 옛 미리 보기와 [넣기]가 남아 있어요');
+  await box.fill(text);
+  await preview.click();
+  await put.waitFor();
+  // input 이벤트 없이 칸의 글만 바꿔요: 그래도 보내는 글은 미리 본 글이어야 해요.
+  await box.evaluate((el, v) => { el.value = v; }, other);
+  const sent = [];
+  const running = [];
+  let release;
+  const held = new Promise(ok => { release = ok; });
+  // ③에서 누른 [미리 보기]의 요청은 넣기가 끝날 때까지 붙잡아 둬요(late가 있을 때만).
+  let late = null;
+  let lateSeen = 0;
+  const pattern = `**${apiPath}`;
+  await page.route(pattern, route => {
+    const one = (async () => {
+      const body = route.request().postDataJSON();
+      if (!body || body.apply !== true) {
+        if (late) {
+          lateSeen += 1;
+          await late;
+        }
+        await route.fallback();
+        return;
+      }
+      sent.push(body.text);
+      await held;
+      if (opts.answer) await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(opts.answer) });
+      else await route.fallback();
+    })();
+    running.push(one);
+    return one;
+  });
+  await put.evaluate(b => { b.click(); b.click(); });
+  if (opts.between) await opts.between();
+  const until = Date.now() + 10_000;
+  while (!sent.length) {
+    check(Date.now() < until, '[넣기]를 눌렀는데 아무것도 보내지 않았어요');
+    await new Promise(ok => setTimeout(ok, 50));
+  }
+  // 두 번째 누름이 따로 보냈다면 이 사이에 와요.
+  await new Promise(ok => setTimeout(ok, 300));
+  // ③ 넣기 답을 붙잡아 둔 사이 [미리 보기]를 눌러요. 그 답은 넣기가 끝나 칸이 빈 뒤에 보내요.
+  let releaseLate;
+  late = new Promise(ok => { releaseLate = ok; });
+  await preview.click();
+  const untilLate = Date.now() + 10_000;
+  while (!lateSeen) {
+    check(Date.now() < untilLate, '넣는 사이 [미리 보기]를 눌렀는데 아무것도 보내지 않았어요');
+    await new Promise(ok => setTimeout(ok, 50));
+  }
+  release();
+  const untilEmpty = Date.now() + 10_000;
+  while ((await box.inputValue()) !== '') {
+    check(Date.now() < untilEmpty, '넣은 뒤 붙여넣기 칸이 비지 않았어요');
+    await new Promise(ok => setTimeout(ok, 50));
+  }
+  const lateAnswer = page.waitForResponse(r => new URL(r.url()).pathname === apiPath);
+  releaseLate();
+  await lateAnswer;
+  await Promise.all(running);
+  await page.unroute(pattern);
+  // 화면이 늦은 답을 받아 그릴 틈을 줘요.
+  await new Promise(ok => setTimeout(ok, 200));
+  check((await out.evaluate(e => e.childNodes.length)) === 0, '넣은 뒤 늦게 온 미리 보기 답이 빈 칸 아래에 다시 그려졌어요');
+  check(sent.length === 1, `[넣기]를 두 번 누르니 ${sent.length}번 보냈어요`);
+  check(sent[0] === text, '[넣기]가 미리 본 글이 아닌 글을 보냈어요');
+}
+
 /** PC_E2E_SHOTS(저장소 밖 폴더)가 있으면 그 폴더에 화면 사진을 남겨요(눈으로 배치를 보는 용도, 시험 판정에는 안 써요). */
 const SHOTS = process.env.PC_E2E_SHOTS || null;
 async function shot(page, name, width) {
@@ -665,6 +751,19 @@ async function main() {
       check(await head.evaluate(e => e.__gp_old === true), '원가 대기 화면을 다시 그렸어요');
       const after = Number(((await head.innerText()).match(/(\d+)대/) || [])[1]);
       check(after === before - n, `원가 대기 숫자가 ${before} → ${after}예요(${n}만큼 줄어야 해요)`);
+
+      // 점검 UX-14: 붙여넣기 [넣기]는 미리 본 글만 한 번 보내요. 넣기 요청은 서버에 보내지 않아요(뒤 단계의 값을 그대로 두려고).
+      const left = await page.evaluate(async () => {
+        const r = await fetch('/pc/api/cost-wait', { cache: 'no-store' });
+        const g = (await r.json()).groups[0];
+        return g ? g.units[0].number : null;
+      });
+      check(left !== null, '붙여넣기를 해 볼 원가 대기 폰이 남아 있지 않아요');
+      await pasteGuard(page, page.locator('#cost-paste'), '/pc/api/cost-wait/paste', `${left}\t123000`, `${left}\t999`, {
+        answer: { applied: true, matched: [{ unit_id: 0, number: left, cost: 123000 }], has_value: [], not_found: [], bad_lines: [] },
+      });
+      await page.getByText('1대에 넣었어요', { exact: true }).waitFor();
+      check((await page.locator('#cost-paste').inputValue()) === '', '넣은 뒤 다시 그린 붙여넣기 칸이 비지 않았어요');
     }
 
     step = '9-4. 표에서 그 줄만 저장: 모델 표 · 거래처 · 출고가 없는 것만 · 붙여넣기 뒤 채우기';
@@ -741,15 +840,71 @@ async function main() {
       // 붙여넣기 [넣기]: 고친 줄이 있으면 먼저 물어요('예'). 채울 원가 대기가 없으면 더 묻지 않아요.
       await page.getByRole('link', { name: '모델 표', exact: true }).click();
       await page.locator('table.models tbody tr', { hasText: 'SM-T999N' }).locator('input[data-field="pet_name"]').fill('고친펫');
-      await page.locator('#models-paste').fill('SM-T998N | | 실버 | 400000');
-      await page.getByRole('button', { name: '미리 보기', exact: true }).click();
-      await page.locator('.paste-result').getByRole('button', { name: '넣기', exact: true }).click();
-      const ask5 = page.locator('dialog[open]');
-      await ask5.getByText('저장 안 한 줄 1개의 고친 값이 사라져요. 계속할까요?', { exact: true }).waitFor();
-      await ask5.getByRole('button', { name: '예', exact: true }).click();
+      // 점검 CRITIC-3: 미리 본 뒤 칸을 고치면 [넣기]가 사라지고, [넣기]는 두 번 눌러도 미리 본 글만 한 번 보내요(묻는 창도 하나).
+      await pasteGuard(page, page.locator('#models-paste'), '/pc/api/models/import', 'SM-T998N | | 실버 | 400000', 'SM-T998N | | 실버 | 999', {
+        between: async () => {
+          const ask5 = page.locator('dialog[open]');
+          await ask5.getByText('저장 안 한 줄 1개의 고친 값이 사라져요. 계속할까요?', { exact: true }).waitFor();
+          check((await ask5.count()) === 1, `[넣기]를 두 번 누르니 묻는 창이 ${await ask5.count()}개 떠요`);
+          await ask5.getByRole('button', { name: '예', exact: true }).click();
+        },
+      });
       await page.getByText('넣었어요', { exact: true }).waitFor();
+      check((await page.locator('#models-paste').inputValue()) === '', '넣은 뒤 붙여넣기 칸이 비지 않았어요');
       await page.locator('table.models tbody tr', { hasText: 'SM-T998N' }).waitFor();
       check((await page.locator('dialog[open]').count()) === 0, '채울 원가 대기가 없는데 또 물어요');
+
+      // 점검 CRITIC-1: 잘못 적은 색상 · 모델명을 그 줄에서 고쳐요. 색상이 여럿이면 어느 것인지 먼저 골라요.
+      const fix999 = page.locator('table.models tbody tr', { hasText: 'SM-T999N' });
+      // 나란한 단추 둘은 서로 붙지 않아요(옆으로든 아래로든 틈이 있어요).
+      const gaps = await fix999.evaluate(tr => {
+        const rect = name => [...tr.querySelectorAll('button')].find(b => b.textContent === name).getBoundingClientRect();
+        const gap = (a, b) => Math.round(Math.max(b.left - a.right, a.left - b.right, b.top - a.bottom, a.top - b.bottom));
+        return [gap(rect('색상 더하기'), rect('색상 고치기')), gap(rect('저장'), rect('모델명 고치기'))];
+      });
+      check(gaps.every(g => g >= 4), `모델 표의 나란한 단추가 붙어 있어요(틈 ${gaps.join(' · ')}px)`);
+      await fix999.locator('input[data-field="pet_name"]').fill('남길펫');
+      await fix999.getByRole('button', { name: '색상 고치기', exact: true }).click();
+      const pickColour = page.locator('dialog[open]');
+      await pickColour.locator('#ask-pick').selectOption({ label: '시험색' });
+      await pickColour.getByRole('button', { name: '확인', exact: true }).click();
+      const askFix = page.locator('dialog[open]');
+      await askFix.locator('#ask-text').waitFor();
+      check((await askFix.locator('#ask-text').inputValue()) === '시험색', '색상 고치기 칸의 처음 글이 지금 색상이 아니에요');
+      await askFix.locator('#ask-text').fill('시험 색상');
+      await askFix.getByRole('button', { name: '확인', exact: true }).click();
+      await page.locator('.toast', { hasText: '색상을 고쳤어요' }).first().waitFor();
+      await page.locator('table.models tbody tr', { hasText: '시험 색상' }).waitFor();
+      check((await fix999.locator('input[data-field="pet_name"]').inputValue()) === '남길펫', '색상을 고치자 저장 안 한 펫네임이 사라졌어요');
+      // 모델명: 이미 있는 이름으로는 못 고치고(그대로 둬요), 새 이름으로는 고쳐요. 색상 · 출고가는 그대로 따라와요.
+      const nameOf = name => page.locator('table.models tbody tr', { has: page.locator('td.number', { hasText: new RegExp(`^${name}$`) }) });
+      await nameOf('SM-T998N').getByRole('button', { name: '모델명 고치기', exact: true }).click();
+      await askFix.locator('#ask-text').waitFor();
+      check((await askFix.locator('#ask-text').inputValue()) === 'SM-T998N', '모델명 고치기 칸의 처음 글이 지금 모델명이 아니에요');
+      await askFix.locator('#ask-text').fill('SM-T999N');
+      await askFix.getByRole('button', { name: '확인', exact: true }).click();
+      await page.locator('.toast', { hasText: '이미 있는 이름이에요' }).first().waitFor();
+      await nameOf('SM-T998N').waitFor();
+      await nameOf('SM-T998N').getByRole('button', { name: '모델명 고치기', exact: true }).click();
+      await askFix.locator('#ask-text').fill('SM-T997N');
+      await askFix.getByRole('button', { name: '확인', exact: true }).click();
+      await page.locator('.toast', { hasText: '모델명을 고쳤어요' }).first().waitFor();
+      await nameOf('SM-T997N').waitFor();
+      check((await nameOf('SM-T998N').count()) === 0, '고친 뒤에도 옛 모델명 줄이 남아 있어요');
+      // 색상이 하나면 바로 물어요.
+      await nameOf('SM-T997N').getByRole('button', { name: '색상 고치기', exact: true }).click();
+      await askFix.locator('#ask-text').waitFor();
+      check((await askFix.locator('#ask-text').inputValue()) === '실버', '색상이 하나인 줄의 색상 고치기 칸이 지금 색상이 아니에요');
+      await askFix.locator('#ask-text').fill('실버블루');
+      await askFix.getByRole('button', { name: '확인', exact: true }).click();
+      await nameOf('SM-T997N').getByText('실버블루').waitFor();
+      const fixed = await page.evaluate(async () => {
+        const r = await fetch('/pc/api/models?q=SM-T99', { cache: 'no-store' });
+        return ((await r.json()).model_names || [])
+          .map(n => `${n.model_name}/${n.release_price}/${n.colours.map(c => c.colour).join('+')}`).sort().join(' ');
+      });
+      check(fixed === 'SM-T997N/400000/실버블루 SM-T999N/500000/블루+시험 색상', `고친 뒤 모델 표가 ${fixed}예요`);
+      await fix999.locator('input[data-field="pet_name"]').fill('');
     }
 
     step = '9-2. 기기 [거절]은 먼저 묻고, 거절된 줄은 [해제]';
@@ -868,6 +1023,39 @@ async function main() {
     await transitRow().getByRole('button', { name: '정상으로', exact: true }).click();
     await transitRow().getByRole('button', { name: '불량으로', exact: true }).waitFor({ timeout: 5_000 });
 
+    step = '11-1b. 이동중인 폰도 그 줄에서 입고가를 고치고, [표 복사] · [번호 복사]에 들어가요(점검 STOCK-4 · STOCK-2)';
+    {
+      const tid = await transitRow().getAttribute('data-unit');
+      check((await page.locator(`#u${tid}-carrier`).count()) === 1, '이동중 폰 줄에 통신사 고르는 칸이 없어요');
+      check((await page.locator(`#u${tid}-note`).count()) === 1, '이동중 폰 줄에 비고 칸이 없어요');
+      check((await page.locator(`#u${tid}-defect`).count()) === 0, '이동중 폰 줄에 불량 체크 칸이 생겼어요');
+      check((await page.locator(`#u${tid}-cost`).inputValue()) === '250000', '이동중 폰 줄의 입고가 칸이 250000이 아니에요');
+      const patched = () => page.waitForResponse(r => r.request().method() === 'PATCH'
+        && new URL(r.url()).pathname === `/pc/api/units/${tid}`);
+      const saved = patched();
+      await page.locator(`#u${tid}-cost`).fill('255000');
+      await page.keyboard.press('Tab');
+      check((await saved).status() === 200, '이동중 폰의 입고가를 저장하지 못했어요');
+      // 다시 열어도 고친 값이고, 기록에 입고가 줄이 남아요.
+      await page.reload();
+      await transitRow().getByRole('button', { name: '불량으로', exact: true }).waitFor();
+      check((await page.locator(`#u${tid}-cost`).inputValue()) === '255000', '다시 열자 이동중 폰의 고친 입고가가 사라졌어요');
+      await page.locator('ul.events').getByText('입고가: 250,000원 → 255,000원').first().waitFor();
+      // [표 복사]는 반려만 빼고 모두예요(이동중 0000001도 한 줄). 모델별 [번호 복사]도 같아요.
+      const before = await page.evaluate(() => navigator.clipboard.readText());
+      await page.locator('.batch-actions').getByRole('button', { name: '표 복사', exact: true }).click();
+      const lines = (await clipAfter(page, before)).split('\n');
+      check(lines.length === 2 && lines[0].startsWith('0000001\tSM-A175N_128G\t그레이\tSKT\t255000\t'),
+        `이동중 폰이 있는 묶음의 [표 복사] 글이 달라요(${lines.length}줄)`);
+      await page.locator('section.model-costs .mc-row').first().getByRole('button', { name: '번호 복사', exact: true }).click();
+      await page.locator('.toast', { hasText: '번호 2개를 복사했어요' }).first().waitFor();
+      // 뒤 단계를 위해 입고가를 되돌려요.
+      const back = patched();
+      await page.locator(`#u${tid}-cost`).fill('250000');
+      await page.keyboard.press('Tab');
+      check((await back).status() === 200, '이동중 폰의 입고가를 되돌리지 못했어요');
+    }
+
     step = '11-2. 번호 찾기의 한 대 버튼 뒤 화면 자리와 찾은 번호가 그대로';
     // 점검 UX-10: 번호 없이 [번호 찾기]를 열면 커서가 번호 칸에 있고, Ctrl+Enter가 [찾기]예요(Enter만 누르면 새 줄).
     await page.evaluate(() => { location.hash = '#lookup'; });
@@ -921,6 +1109,60 @@ async function main() {
     await placeBlock.getByRole('button', { name: /^(불량으로|정상으로)$/ }).click();
     await page.locator('.toast', { hasText: '그 번호가 다른 곳에 살아 있어요(창동 재고예요)' }).waitFor({ timeout: 5_000 });
     await page.unroute(aliveRoute);
+
+    step = '11-4. 확인 전에 팔린 폰도 그 줄에서 이름 · 통신사 · 입고가를 고쳐요(점검 STOCK-1 · STOCK-4)';
+    {
+      await page.getByRole('link', { name: '확인 대기', exact: true }).click();
+      await page.locator('table.list tbody tr').last().click();
+      await page.locator('table.units').waitFor();
+      const soldBatch = decodeURIComponent(new URL(page.url()).hash.slice('#batch/'.length));
+      const soldNumber = (await page.locator('table.units tbody tr .number').first().innerText()).trim();
+      check(/^\d{7}$/.test(soldNumber), `묶음의 첫 번호가 ${soldNumber}예요`);
+      check((await page.locator('table.units tbody tr', { hasText: soldNumber }).getByRole('button', { name: '이름 붙이기', exact: true }).count()) === 1,
+        '팔 폰이 이름 없는 폰이 아니에요');
+      check((await server.command(`seed sold ${soldNumber}`)) === '', '폰을 확인 전 판매로 바꾸지 못했어요');
+      await page.reload();
+      const soldRow = page.locator('table.units tbody tr', { hasText: soldNumber });
+      await soldRow.locator('.state', { hasText: '나감(판매) · 확인 전' }).waitFor();
+      const sid = await soldRow.getAttribute('data-unit');
+      // [확인]은 그대로 막히고, 그 팔린 폰 줄에서 바로 풀 수 있어요. 불량 표시와 [빼기]는 살아 있는 폰만이에요.
+      await page.locator('ul.blocked').getByText('모델 이름을 붙여 주세요', { exact: true }).first().waitFor();
+      check((await soldRow.getByRole('button', { name: '빼기' }).count()) === 0, '팔린 폰 줄에 [빼기]가 있어요');
+      check((await page.locator(`#u${sid}-defect`).count()) === 0, '팔린 폰 줄에 불량 체크 칸이 있어요');
+      check((await page.locator(`#u${sid}-carrier`).count()) === 1, '확인 전에 팔린 폰 줄에 통신사 고르는 칸이 없어요');
+      check((await page.locator(`#u${sid}-cost`).count()) === 1, '확인 전에 팔린 폰 줄에 입고가 칸이 없어요');
+      check((await page.locator('#b-bulk-carrier').count()) === 1, '확인 전에 팔린 폰만 있는 묶음에 통신사 한꺼번에 줄이 없어요');
+      await soldRow.getByRole('button', { name: '이름 붙이기', exact: true }).click();
+      const dlg = page.locator('dialog.naming');
+      await dlg.getByLabel('찾기').fill('T999');
+      await dlg.getByRole('button', { name: '찾기', exact: true }).click();
+      await dlg.locator('.naming-results tr', { hasText: '블루' }).getByRole('button', { name: '고르기' }).click();
+      await page.locator('.toast', { hasText: '1대에 이름을 붙였어요' }).first().waitFor();
+      await soldRow.getByRole('button', { name: '이름 바꾸기', exact: true }).waitFor();
+      const patched = () => page.waitForResponse(r => r.request().method() === 'PATCH'
+        && new URL(r.url()).pathname === `/pc/api/units/${sid}`);
+      const carrierSaved = patched();
+      await page.locator(`#u${sid}-carrier`).selectOption('SKT');
+      check((await carrierSaved).status() === 200, '확인 전에 팔린 폰의 통신사를 저장하지 못했어요');
+      const costSaved = patched();
+      await page.locator(`#u${sid}-cost`).fill('123000');
+      await page.keyboard.press('Tab');
+      check((await costSaved).status() === 200, '확인 전에 팔린 폰의 입고가를 저장하지 못했어요');
+      // 판매는 그대로(나감 · 확인 전)이고 이름 · 통신사 · 입고가만 들어갔어요. 막힘에서 모델 · 통신사가 빠져요.
+      const now = await page.evaluate(async ([id, unit]) => {
+        const r = await fetch(`/pc/api/batches/${encodeURIComponent(id)}`, { cache: 'no-store' });
+        const v = await r.json();
+        const u = v.units.find(x => String(x.unit_id) === unit);
+        return `${u.state}/${u.confirmed}/${u.model && u.model.model_name}/${u.model && u.model.colour}/${u.carrier}/${u.cost}`
+          + `/${v.confirm_blockers.filter(b => b === 'model_missing' || b === 'carrier_unknown').length}`;
+      }, [soldBatch, sid]);
+      check(now === 'out/false/SM-T999N/블루/SKT/123000/0', `확인 전에 팔린 폰이 ${now}예요`);
+      await page.reload();
+      await soldRow.locator('.state', { hasText: '나감(판매) · 확인 전' }).waitFor();
+      check((await page.locator(`#u${sid}-cost`).inputValue()) === '123000', '다시 열자 팔린 폰의 입고가가 사라졌어요');
+      check((await page.locator('ul.blocked').getByText('모델 이름을 붙여 주세요', { exact: true }).count()) === 0,
+        '이름을 붙였는데도 [확인] 막힘에 모델 이름이 남아 있어요');
+    }
 
     // 13은 판매 ①에 더한 단계예요. 직원(12)이 자료가 있는 [상담]을 보게 먼저 해요.
     step = '13. consult inputs: [상담] 입력 칸';

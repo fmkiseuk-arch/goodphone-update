@@ -118,6 +118,57 @@ fn seed_batches_for_long_lists() {
     }
 }
 
+/// `seed sold <번호>`: 그 번호의 폰을 개통실 [확인] 전에 팔린 것(나감 · 판매, 확인 표시 없음)으로 바꿔요
+/// (점검 STOCK-1 화면 시험이 써요). 없는 번호는 `bad arguments`예요.
+#[test]
+fn seed_sold_marks_a_phone_sold_before_confirm() {
+    let ts = TestServer::start();
+    assert_eq!(ts.command("seed batches 1"), Ok("1".to_string()));
+    let number: String = ts.read(|c| {
+        c.query_row(
+            "SELECT number FROM units ORDER BY unit_id DESC LIMIT 1",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap()
+    });
+    assert_eq!(
+        ts.command(&format!("seed sold {number}")),
+        Ok(String::new())
+    );
+    let (state, kind, confirmed): (String, Option<String>, bool) = ts.read(|c| {
+        c.query_row(
+            "SELECT state, out_kind, confirmed_at IS NOT NULL FROM units WHERE number = ?1",
+            [&number],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .unwrap()
+    });
+    assert_eq!(
+        (state.as_str(), kind.as_deref(), confirmed),
+        ("out", Some("sale"), false)
+    );
+    // 묶음은 그대로 확인 대기이고, 묶음 보기에 '확인 전에 팔림' 표시가 서요.
+    let batch: String = ts.read(|c| {
+        c.query_row(
+            "SELECT batch_id FROM units WHERE number = ?1",
+            [&number],
+            |r| r.get(0),
+        )
+        .unwrap()
+    });
+    let v = ts
+        .pc_office("박시험")
+        .get(&format!("/pc/api/batches/{batch}"))
+        .json();
+    assert_eq!(v["state"], "pending", "{v}");
+    assert_eq!(v["marks"]["sold_unconfirmed"], 1, "{}", v["marks"]);
+    assert_eq!(
+        ts.command("seed sold 9999999"),
+        Err("bad arguments".to_string())
+    );
+}
+
 /// `seed sales_demo`·`sales bump`(판매 ① 계획 3C Task 2): 지어낸 제로노트 세상(`https://zn.example.com`)에서
 /// 받기를 끝까지 하고 자료 판 번호를 돌려줘요. 관리 값 `xdev`에 나쁜 펫네임 한 줄, 그림은 1×1 PNG예요.
 #[test]

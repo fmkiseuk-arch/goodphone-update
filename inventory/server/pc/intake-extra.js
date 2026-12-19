@@ -10,14 +10,34 @@ export const REASONS = Object.freeze({
   place: Object.freeze(['다른 매장으로 감', '매장을 잘못 고름']),
 });
 
-/** 요약·무리·[표 복사]가 세는 폰: 확인 전이거나 재고인 폰. */
+/** 요약·무리가 세는 폰: 확인 전이거나 재고인 폰. */
 const live = u => u.state === 'pending' || u.state === 'stock';
 
-/** 입고가 빈 칸의 안내: 확인 전 + 거래처 '출고가' + 출고가를 알면 '확인하면 319,000원', 재고면 '원가 대기', 아니면 ''. */
+/** [번호 복사]·[표 복사]에 들어가는 폰: 반려만 빼고 모두(판매·이동중·고객분출도 들어온 폰이에요, 대량입고 파일과 같아요). */
+const arrived = u => u.state !== 'rejected';
+
+/** 폰 줄의 입고가·통신사·비고 칸을 고칠 수 있는지: 반려만 빼고 어느 상태든(서버 `PATCH /units`와 같아요). */
+export function unitEditable(u) {
+  return u.state !== 'rejected';
+}
+
+/**
+ * [이름 붙이기]·[이름 바꾸기]와 '통신사 한꺼번에'가 닿는 폰: 확인 전·재고, 그리고 확인 전에 팔린 폰
+ * (그 폰도 [확인]이 모델·통신사를 봐요. 서버 이름 붙이기·통신사 넣기와 같아요).
+ */
+export function unitNameable(u) {
+  return live(u) || (u.state === 'out' && u.confirmed === false);
+}
+
+/**
+ * 입고가 빈 칸의 안내: 확인 전(확인 전에 팔린 폰도, [확인]이 그 폰에도 넣어요) + 거래처 '출고가' + 출고가를 알면
+ * '확인하면 319,000원', 재고면 '원가 대기', 아니면 ''.
+ */
 export function costHint(u, rule) {
   if (u.cost !== null && u.cost !== undefined) return '';
   const price = u.model ? u.model.release_price : null;
-  if (u.state === 'pending' && rule === 'release_price' && price !== null && price !== undefined) {
+  const toConfirm = u.state === 'pending' || (u.state === 'out' && u.confirmed === false);
+  if (toConfirm && rule === 'release_price' && price !== null && price !== undefined) {
     return `확인하면 ${fmtWon(price)}`;
   }
   if (u.state === 'stock') return '원가 대기';
@@ -92,6 +112,11 @@ export function modelGroups(units) {
   return out;
 }
 
+/** 모델별 [번호 복사]에 들어가는 폰: 묶음에서 그 모델이 붙은 반려 아닌 폰 모두(무리의 `units`는 살아 있는 폰만이에요). */
+export function modelUnits(units, model) {
+  return (units || []).filter(u => arrived(u) && u.model && u.model.model_id === model.model_id);
+}
+
 /** 그 모델의 지난 입고가 `{cost, at}`(모델명으로 찾아요), 없으면 null. */
 export function lastCostOf(lastCosts, model) {
   if (!model || !Array.isArray(lastCosts)) return null;
@@ -106,10 +131,10 @@ export function lastText(last) {
   return `지난번 ${fmtWon(last.cost)} (${d.getUTCMonth() + 1}월 ${d.getUTCDate()}일)`;
 }
 
-/** [표 복사] 글: 살아 있는 폰 줄마다 '번호⇥모델명⇥색상⇥통신사⇥입고가⇥결제'(없는 칸은 빈칸), 머리 줄 없이. */
+/** [표 복사] 글: 반려 아닌 폰 줄마다 '번호⇥모델명⇥색상⇥통신사⇥입고가⇥결제'(없는 칸은 빈칸), 머리 줄 없이. */
 export function copyTable(units) {
   const cell = v => (v === null || v === undefined ? '' : String(v));
-  return (units || []).filter(live).map(u => [
+  return (units || []).filter(arrived).map(u => [
     u.number, cell(u.model && u.model.model_name), cell(u.model && u.model.colour), carrierText(u.carrier),
     cell(u.cost), cell(u.payment),
   ].join('\t')).join('\n');
@@ -147,6 +172,20 @@ export function staleAutoCost(u) {
 export function pkText(v) {
   if (!v || v.pk_done_at === null || v.pk_done_at === undefined) return '';
   return `폰클 넣음 · ${v.pk_done_by ?? ''} · ${fmtKst(v.pk_done_at)}`;
+}
+
+/**
+ * 대량입고 파일과 [모두 폰클에 넣었어요]에 넣을 묶음 → {ids, note}. 시험 묶음(표시 'test')은 빼요:
+ * 줄은 '시험' 표시와 함께 목록에 남고, 폰클에 올릴 파일과 넣음 표시에는 들어가지 않아요. note는 뺀 수 알림('' = 없음).
+ */
+export function pkListPick(rows) {
+  const ids = [];
+  let test = 0;
+  for (const b of rows || []) {
+    if ((b.flags || []).includes('test')) test += 1;
+    else ids.push(b.batch_id);
+  }
+  return { ids, note: test ? `시험 묶음 ${test}개는 파일과 폰클 넣음 표시에서 빼요` : '' };
 }
 
 const DAY_MS = 86_400_000;

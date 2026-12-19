@@ -577,6 +577,54 @@ fn confirmed_filters_and_totals() {
     assert!(v.get("totals").is_none());
 }
 
+/// 확인까지 해 본 시험 묶음은 [최근 확인]에 '시험' 표시로 보이지만, 합계(묶음·대수·입고가 합·원가 대기)에서는
+/// 빠져요(시험 묶음은 숫자에서 빠져요).
+#[test]
+fn confirmed_totals_skip_test_batches() {
+    let ts = TestServer::start();
+    let real = seed::batch(
+        &ts,
+        "다산",
+        "stock",
+        &[("samsung", "0000001", None), ("samsung", "0000002", None)],
+        "2026-12-04",
+    );
+    let trial = seed::test_batch(
+        &ts,
+        "다산",
+        "stock",
+        &[("samsung", "0000003", None), ("samsung", "0000004", None)],
+        "2026-12-04",
+    );
+    let now = ts.state.clock.now_ms();
+    ts.write(|tx| {
+        tx.execute(
+            "UPDATE batches SET confirmed_at = ?1 WHERE batch_id IN (?2, ?3)",
+            params![now, real, trial],
+        )?;
+        tx.execute(
+            "UPDATE units SET cost = 300000 WHERE number IN ('0000001', '0000003')",
+            [],
+        )
+    })
+    .unwrap();
+    let office = ts.pc_office("박시험");
+    for q in ["", "&pk=todo"] {
+        let v = office
+            .get(&format!("/pc/api/batches?state=confirmed{q}"))
+            .json();
+        let mut ids = ids_of(&v);
+        ids.sort();
+        assert_eq!(ids, sorted(&[real.as_str(), trial.as_str()]), "{q}");
+        assert_eq!(row_of(&v, &trial).unwrap()["flags"], json!(["test"]));
+        assert_eq!(
+            v["totals"],
+            json!({"batch_count": 1, "unit_count": 2, "cost_sum": 300_000, "cost_wait": 1}),
+            "{q}"
+        );
+    }
+}
+
 #[test]
 fn last_costs_per_model_name() {
     let ts = TestServer::start();

@@ -490,6 +490,21 @@ impl TestServer {
                 }
                 self.seed_batches(n)
             }
+            // 점검 STOCK-1 화면 시험: 그 번호의 폰을 [확인] 전에 팔린 것(나감 · 판매, 확인 표시 없음)으로 바꿔요.
+            ("seed", ["sold", number]) => {
+                let found = self.read(|c| {
+                    c.query_row(
+                        "SELECT EXISTS(SELECT 1 FROM units WHERE number = ?1)",
+                        [number],
+                        |r| r.get::<_, bool>(0),
+                    )
+                });
+                if !matches!(found, Ok(true)) {
+                    return Err(bad_args());
+                }
+                seed::mark_out(self, number, "sale", false);
+                done()
+            }
             ("pc", ["public_url"]) => {
                 let _ = self.pc();
                 Ok(self.base.clone())
