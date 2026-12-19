@@ -83,7 +83,8 @@ function noData(root, ctx) {
     on: {
       click: async () => {
         await load({ force: true });
-        ctx.go('consult');
+        // go는 location.hash('#consult')와 견줘요: '#'를 빼면 같은 주소라 다시 그리지 않아요(전체 다시 점검 P2).
+        ctx.go('#consult');
       },
     },
   }, '다시 확인');

@@ -618,6 +618,15 @@ async function main() {
       await ask4.getByText('저장 안 한 줄 1개의 고친 값이 사라져요. 계속할까요?', { exact: true }).waitFor();
       await ask4.getByRole('button', { name: '아니요', exact: true }).click();
       check((await pet999.inputValue()) === '고친펫', "'아니요' 뒤 고친 펫네임이 사라졌어요");
+      // [색상 더하기]를 해도 그 줄의 저장 안 한 값은 그대로예요(전체 다시 점검 I2).
+      await t999.getByRole('button', { name: '색상 더하기', exact: true }).click();
+      const askColour = page.locator('dialog[open]');
+      await askColour.locator('input').fill('시험색');
+      await askColour.getByRole('button', { name: '확인', exact: true }).click();
+      await page.locator('table.models tbody tr', { hasText: '시험색' }).waitFor();
+      check((await pet999.inputValue()) === '고친펫', '색상을 더하자 고친 펫네임이 사라졌어요');
+      check(await t999.evaluate(tr => tr.classList.contains('dirty')), '색상을 더한 뒤 고친 줄 표시가 사라졌어요');
+      check((await note.innerText()) === '저장 안 한 줄 1개', `색상을 더한 뒤 알림 줄이 '${await note.innerText()}'예요`);
       // 출고가 없는 것만.
       await page.locator('#models-noprice').check();
       const shown = await page.evaluate(() => [...document.querySelectorAll('table.models tbody tr')]
@@ -1274,6 +1283,47 @@ async function main() {
     await page.locator('.cs-recent li', { hasText: '없는 단말' }).getByRole('button', { name: '불러오기' }).click();
     await page.waitForFunction(() => document.getElementById('recentMsg').textContent === '그때 단말이 오늘 자료에 없어요');
     check((await page.locator('#app .error').count()) === 0, '[상담]에 오류 글이 보여요');
+
+    step = '16-1z. 다시 해 보기: 자료 없는 [상담]의 [다시 확인] · 못 그린 화면의 [다시 해 보기] · 같은 메뉴 다시 누르기';
+    // 전체 다시 점검 P2·I1: 처음 연 창이라 [상담] 자료가 없어요. 자료 받기가 실패하면 '자료 없음' 칸이 보이고,
+    // 서버가 돌아온 뒤 [다시 확인]을 누르면 [상담] 화면이 그려져야 해요.
+    {
+      const nd = await openPage(browser, errors);
+      await nd.page.goto(`${base}/pc`);
+      await nd.page.getByRole('button', { name: '관리자' }).click();
+      await nd.page.getByLabel('관리자 비밀번호').fill('735190');
+      await nd.page.getByRole('button', { name: '로그인' }).click();
+      const down = body => r => r.fulfill({ status: 503, contentType: 'application/json', body: JSON.stringify(body) });
+      const dataDown = '**/pc/api/sales/data*';
+      await nd.page.route(dataDown, down({ error: { code: 'sales_down', message: '지금은 못 받아요' } }));
+      await nd.page.getByRole('link', { name: '상담', exact: true }).click();
+      const noData = nd.page.locator('.cs-nodata');
+      await noData.waitFor();
+      await nd.page.unroute(dataDown);
+      await noData.getByRole('button', { name: '다시 확인', exact: true }).click();
+      await nd.page.locator('#car').waitFor({ timeout: COMMAND_MS });
+      check((await nd.page.locator('.cs-nodata').count()) === 0, '[다시 확인] 뒤에도 자료 없음 칸이 그대로예요');
+      // 화면을 못 그리면 오류 글 옆에 [다시 해 보기]가 있고, 누르면 다시 그려요.
+      const supDown = '**/pc/api/suppliers';
+      await nd.page.route(supDown, down({ error: { code: 'busy', message: '잠깐 바빠요' } }));
+      const supLink = nd.page.getByRole('link', { name: '거래처', exact: true });
+      await supLink.click();
+      const viewErr = nd.page.locator('section.view .error', { hasText: '잠깐 바빠요' });
+      await viewErr.waitFor();
+      await nd.page.unroute(supDown);
+      await nd.page.locator('section.view').getByRole('button', { name: '다시 해 보기', exact: true }).click();
+      await nd.page.locator('table.suppliers').waitFor();
+      check((await viewErr.count()) === 0, '[다시 해 보기] 뒤에도 오류 글이 그대로예요');
+      // 지금 보는 메뉴를 다시 누르면 다시 그려요(주소가 같아도).
+      await nd.page.route(supDown, down({ error: { code: 'busy', message: '잠깐 바빠요' } }));
+      await supLink.click();
+      await viewErr.waitFor();
+      await nd.page.unroute(supDown);
+      await supLink.click();
+      await nd.page.locator('table.suppliers').waitFor();
+      check((await viewErr.count()) === 0, '같은 메뉴를 다시 눌러도 오류 글이 그대로예요');
+      await nd.context.close();
+    }
 
     step = '16-2. consult auto check: 못 받은 정보 다시 받기 · 켜 둔 화면의 새 자료 알림 · 서버에 닿지 않아요 줄';
     // 시계를 빨리 돌리는 창(관리자)에서 해요. 정보 칸은 처음 한 번 503이면 '못 불러와요', [다시 확인]으로 서버에 닿으면 다시 받아요.
@@ -2038,6 +2088,30 @@ async function main() {
     await fp1.locator('#slip-deal-agency').selectOption('AB');
     await fp1.locator('#slip-deal-prev_car').selectOption('KT');
     await fpSlip.getByRole('button', { name: '일련번호는 개통실이 채워요' }).click();
+    // 전체 다시 점검 P1: [접수]가 인쇄 값을 받는 사이 칸을 고치면 옛 값으로 확인 한 장을 만들지 않아요.
+    {
+      let open;
+      let reached;
+      const gate = new Promise(res => { open = res; });
+      const held = new Promise(res => { reached = res; });
+      const confUrl = '**/pc/api/forms/conf';
+      await fp1.route(confUrl, async r => {
+        reached();
+        await gate;
+        await r.continue();
+      });
+      await fpGo.click();
+      await held;
+      await fp1.locator('#slip-cust-name').fill('손님바뀜');
+      open();
+      const midDiff = fp1.locator('dialog.ask', { hasText: '인쇄한 서식지와 달라요' });
+      await midDiff.waitFor();
+      await fp1.unroute(confUrl);
+      await midDiff.getByRole('button', { name: '그대로 접수' }).click();
+      await fpSlip.locator('.slip-err', { hasText: '확인하는 사이 값이 바뀌었어요' }).waitFor();
+      check((await fpSlip.locator('.slip-sum').count()) === 0, '확인하는 사이 고친 값인데 옛 값으로 확인 한 장이 나왔어요');
+      await fp1.locator('#slip-cust-name').fill('손님서식');
+    }
     await fpGo.click();
     const fpDiff = fp1.locator('dialog.ask', { hasText: '인쇄한 서식지와 달라요' });
     await fpDiff.waitFor();

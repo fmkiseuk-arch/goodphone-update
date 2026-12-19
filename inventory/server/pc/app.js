@@ -145,7 +145,12 @@ function drawFrame(session) {
   const link = item => {
     const badge = item.badge ? h('span', { class: 'badge', 'aria-hidden': 'true' }) : null;
     if (badge) badges.set(item.badge, badge);
-    const a = h('a', { href: `#${item.id}`, class: 'tab', 'data-tab': item.id, on: { click: closeMenu } },
+    // 지금 주소와 같은 메뉴를 누르면 hashchange가 없어서 다시 그려요(못 그린 화면에서 다시 누를 때, 전체 다시 점검 I1).
+    const onClick = () => {
+      closeMenu();
+      if (location.hash === `#${item.id}`) route();
+    };
+    const a = h('a', { href: `#${item.id}`, class: 'tab', 'data-tab': item.id, on: { click: onClick } },
       h('span', { class: 'label' }, item.label), badge);
     links.push(a);
     return a;
@@ -261,7 +266,11 @@ function route(refresh = false) {
       window.scrollTo(x, y);
     })
     .catch(e => {
-      if (host.isConnected) host.append(h('p', { class: 'error' }, (e && e.message) || '화면을 그리지 못했어요'));
+      // 못 그렸으면 글 옆에 [다시 해 보기]: 같은 주소라 메뉴를 다시 눌러도 그대로이던 것을 바로 다시 그려요(전체 다시 점검 I1).
+      if (host.isConnected) {
+        host.append(h('p', { class: 'error' }, (e && e.message) || '화면을 그리지 못했어요'),
+          h('button', { type: 'button', on: { click: () => route() } }, '다시 해 보기'));
+      }
     });
 }
 

@@ -103,9 +103,25 @@ export async function renderModels(root, ctx) {
     price.classList.add('money');
     price.inputMode = 'numeric';
     const textOf = input => input.value.trim() || null;
+    // 칸마다 [칸, 서버 이름, 저장한 값과 다른가].
+    const checks = [
+      [pet, 'pet_name', () => textOf(pet) !== (n.pet_name ?? null)],
+      [cap, 'capacity', () => textOf(cap) !== (n.capacity ?? null)],
+      [kind, 'kind', () => textOf(kind) !== (n.kind ?? null)],
+      [price, 'release_price', () => parseMoney(price.value) !== n.release_price],
+    ];
+    /** 저장 안 한 칸의 [서버 이름, 적힌 글]. */
+    const edits = () => checks.filter(([, , changed]) => changed()).map(([input, field]) => [field, input.value]);
     let tr = null;
-    const swap = fresh => {
+    /** 이 줄을 새 답으로 바꿔요. keep(저장 안 한 칸)은 새 줄에 그대로 옮겨 적어요. */
+    const swap = (fresh, keep = []) => {
       const next = rowOf(fresh);
+      for (const [field, value] of keep) {
+        const input = next.querySelector(`input[data-field="${field}"]`);
+        if (!input) continue;
+        input.value = value;
+        input.dispatchEvent(new Event('input'));
+      }
       tr.replaceWith(next);
       syncNote();
     };
@@ -148,7 +164,8 @@ export async function renderModels(root, ctx) {
         // 그 줄만 다시 읽어요(모델명으로 찾아 같은 번호의 줄).
         const r = await api('GET', `/models?q=${encodeURIComponent(n.model_name)}`);
         const fresh = (r.model_names || []).find(x => x.model_name_id === n.model_name_id);
-        if (fresh) swap(fresh);
+        // 그 줄의 저장 안 한 값은 지우지 않아요(전체 다시 점검 I2).
+        if (fresh) swap(fresh, edits());
       } catch (e) {
         toast(e.message);
       }
@@ -159,12 +176,7 @@ export async function renderModels(root, ctx) {
       h('td', {}, (n.colours || []).map(c => c.colour).join(', '),
         h('div', {}, h('button', { type: 'button', on: { click: addColour } }, '색상 더하기'))),
       h('td', {}, h('button', { type: 'button', class: 'primary', on: { click: save } }, '저장')));
-    rowDirty(tr, [
-      [pet, () => textOf(pet) !== (n.pet_name ?? null)],
-      [cap, () => textOf(cap) !== (n.capacity ?? null)],
-      [kind, () => textOf(kind) !== (n.kind ?? null)],
-      [price, () => parseMoney(price.value) !== n.release_price],
-    ]);
+    rowDirty(tr, checks.map(([input, , changed]) => [input, changed]));
     applyNoPrice(tr);
     return tr;
   }

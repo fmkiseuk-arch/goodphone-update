@@ -573,6 +573,7 @@ function fault(fid, msg) {
 /** [접수]: 목록 → 견적 → 금액 칸 → 검사(약속 6-1 check, 서버와 같은 글) → 확인 한 장. */
 /** [접수]가 인쇄 값을 만드는 중(두 번 눌러도 한 번만). */
 let checking = false;
+const CHANGED_WHILE = '확인하는 사이 값이 바뀌었어요. [접수]를 다시 눌러 주세요';
 
 async function submit() {
   // 30분이 지났으면 앞 손님 값으로 확인 한 장을 만들지 않고 먼저 지워요. 누른 것도 손댄 것으로 쳐요(전체 점검 S2D-2, 앱과 같게).
@@ -623,6 +624,9 @@ async function submit() {
       if (pick !== 'keep') return;
     }
   }
+  // 인쇄 값을 받거나 묻는 사이 칸을 고쳤으면 옛 값으로 확인 한 장을 만들지 않아요(전체 다시 점검 P1).
+  const saleNow = cur.getSale();
+  if (!saleNow || JSON.stringify(bodyOf(saleNow)) !== JSON.stringify(body)) return fault(null, CHANGED_WHILE);
   // 서버가 받는 크기(8KB)를 넘으면 인쇄 값 없이 접수해요(접수가 먼저).
   if (fm && formFits(fm.form)) body.form = fm.form;
   SL.body = body;
