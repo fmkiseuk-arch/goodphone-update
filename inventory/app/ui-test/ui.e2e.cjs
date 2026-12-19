@@ -595,6 +595,16 @@ async function main() {
     await confirm.waitFor({ state: 'hidden' });
     const twice = async () => (await calls()).filter((c) => c.name === 'inv_logout' && c.args.confirms === 2).length;
     check((await twice()) === 0, '한 번만 확인했는데 로그아웃했어요');
+    // 같은 자리의 [확인]을 빠르게 두 번 눌러도(두 번 톡) 둘째 물음을 넘기지 않아요(전체 다시 점검 A3).
+    await force.click();
+    await confirm.locator('[data-step="1"]').waitFor();
+    await confirm.getByRole('button', { name: '확인', exact: true }).dblclick();
+    await confirm.locator('[data-step="2"]').waitFor();
+    await page.waitForTimeout(100);
+    check(await confirm.isVisible(), '[확인] 두 번 톡에 둘째 물음이 넘어갔어요');
+    check((await twice()) === 0, '[확인] 두 번 톡으로 로그아웃했어요');
+    await confirm.getByRole('button', { name: '취소', exact: true }).click();
+    await confirm.waitFor({ state: 'hidden' });
     await force.click();
     await confirm.getByRole('button', { name: '확인', exact: true }).click();
     await confirm.locator('[data-step="2"]').waitFor();
@@ -697,6 +707,28 @@ async function main() {
     check(JSON.stringify(actSetAfter.args.draft.units.map((u) => u.number)) === '["TESTSN0001"]', `처리 뒤 초안: ${JSON.stringify(actSetAfter.args.draft)}`);
     check(JSON.stringify(lookAfter.args.units.map((u) => u.number)) === '["TESTSN0001"]', `처리 뒤 다시 본 번호: ${JSON.stringify(lookAfter.args.units)}`);
     check((await page.locator('#btn-act-more').textContent()) === '더 찍기', `남은 번호가 있는데 주 단추: ${await page.locator('#btn-act-more').textContent()}`);
+    // 늦게 온 예전 알아보기 답이 그 뒤의 화면을 덮지 않아요(전체 다시 점검 A2): 첫 알아보기는 1.5초 늦게 11줄,
+    // 그다음 알아보기는 바로 1줄로 답해요. 1줄이 그려진 뒤 늦은 11줄이 와도 1줄 그대로여야 해요.
+    await page.evaluate(() => {
+      const real = window.__fake.inv_look;
+      let n = 0;
+      window.__fake.inv_look = (a) => {
+        n += 1;
+        if (n === 1) return new Promise((ok) => setTimeout(() => ok(real(a)), 1500));
+        const v = real(a);
+        return { ...v, rows: v.rows.slice(0, 1) };
+      };
+    });
+    const looksSlow = (await calls()).filter((c) => c.name === 'inv_look').length;
+    const dropLine = (number) => page.locator('#act-rows .act-units li').filter({ hasText: number }).first()
+      .getByRole('button', { name: '빼기', exact: true });
+    await dropLine('0000002').click();
+    await page.waitForFunction((k) => window.__calls.filter((c) => c.name === 'inv_look').length > k, looksSlow);
+    await dropLine('0000003').click();
+    await page.waitForFunction(() => document.querySelectorAll('#act-rows article.act-row').length === 1);
+    await page.waitForTimeout(2000);
+    check((await page.locator('#act-rows article.act-row').count()) === 1, '늦게 온 예전 알아보기 답이 새 화면을 덮었어요');
+    check((await page.locator('#act-msg').textContent()) === '', `늦은 답 뒤 알림 글: ${await page.locator('#act-msg').textContent()}`);
     await clean(step);
     // 보내기 뒤 [카톡으로 보내기](설계 4-4): 받은 보내기만 단추가 나와요
     const sendTo = async (sending) => {
@@ -1629,6 +1661,19 @@ async function main() {
     await page.waitForFunction(() => document.getElementById('slip-deal-serial').value === '0000777');
     await slip.locator('.slip-serial-note', { hasText: '이 매장 재고예요' }).waitFor();
     check((await calls()).some((c) => c.name === 'plugin:boxscan|ack_result' && c.args.token === 'tok-next'), '찍은 결과를 받았다고 알리지 않았어요');
+    // double_tap_one_scan: [일련번호 찍기]를 두 번 톡 해도 찍기를 한 번만 열어요(전체 다시 점검 A5).
+    const liveScans = async () => (await calls()).filter((c) => c.name === 'plugin:boxscan|scan_live').length;
+    await page.evaluate(() => {
+      window.__realScanLive = window.__fake['plugin:boxscan|scan_live'];
+      window.__fake['plugin:boxscan|scan_live'] = (a) => new Promise((ok) => setTimeout(() => ok(window.__realScanLive(a)), 500));
+      window.__fakeState.nextScan = [{ number: '0000777' }];
+    });
+    const scansBefore = await liveScans();
+    await slipScan.dblclick();
+    await page.waitForTimeout(1200);
+    check((await liveScans()) - scansBefore === 1, `두 번 톡에 찍기를 ${(await liveScans()) - scansBefore}번 열었어요`);
+    await page.evaluate(() => { window.__fake['plugin:boxscan|scan_live'] = window.__realScanLive; });
+    await slip.locator('.slip-serial-note', { hasText: '이 매장 재고예요' }).waitFor();
     // serial_flag_clears_note: [일련번호는 개통실이 채워요]·유심만을 켜면 일련번호 알림 줄을 지우고, 끄면 다시 알려요(전체 점검 S2C-7).
     const noteNow = async () => ((await slip.locator('.slip-serial-note').count()) ? slip.locator('.slip-serial-note').textContent() : '');
     const laterBtn = slip.getByRole('button', { name: '일련번호는 개통실이 채워요' });

@@ -492,16 +492,22 @@ function serialOf(phones) {
   return '';
 }
 
+/** [일련번호 찍기]가 찍기 화면을 연 중(두 번 톡 해도 한 번만, 전체 다시 점검 A5). */
+let scanning = false;
+
 /** [일련번호 찍기]: 카메라로 찍어 첫 일련번호를 칸에 넣고, 찍은 결과는 받았다고 알려요(다음에 0단계 결과로 되살아나지 않게). */
 async function scanSerial() {
-  if (SL.busy || idleTick()) return;
+  if (SL.busy || scanning || idleTick()) return;
   const gen = SL.gen;
   let s = null;
+  scanning = true;
   try {
     s = await scanner('scan_live');
   } catch (e) {
     setSerialNote(e.message || NOT_SERIAL);
     return;
+  } finally {
+    scanning = false;
   }
   if (s && s.ack) gp0().ack(s.ack);
   if (gen !== SL.gen || SL.busy) return;

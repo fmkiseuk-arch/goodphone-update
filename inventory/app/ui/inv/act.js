@@ -25,6 +25,8 @@ let view = null;
 let doneAny = false;
 /** [다시 알아보기]를 보여요: 못 닿았거나 출근 확인 글이 있거나 물어보기에 실패했을 때. */
 let relookable = false;
+/** 알아보기 차례: 늦게 온 예전 답은 버려요(그 뒤의 화면을 덮지 않게, 전체 다시 점검 A2). */
+let lookGen = 0;
 
 /** 단추 글에서 ` k대`(줄의 일부)를 뺀 글. */
 const baseLabel = (b) => b.label.replace(/ \d+대$/, '');
@@ -91,6 +93,7 @@ async function reloadExpect(b) {
 
 /** 초안의 번호로 다시 look해서 줄을 그려요. */
 async function refreshLook() {
+  const gen = ++lookGen;
   const msg = $('act-msg');
   $('act-place-box').hidden = true;
   relookable = false;
@@ -106,14 +109,18 @@ async function refreshLook() {
     return;
   }
   say(msg, '알아보는 중이에요…', 'wait');
+  let fresh;
   try {
-    view = await call('inv_look', { units: draft.units.map(bare), placeId: draft.place_id, actionId: null });
+    fresh = await call('inv_look', { units: draft.units.map(bare), placeId: draft.place_id, actionId: null });
   } catch (e) {
+    if (gen !== lookGen) return;
     say(msg, e.message);
     relookable = true;
     setMore();
     return;
   }
+  if (gen !== lookGen) return;
+  view = fresh;
   say(msg, '');
   // 끊겼을 때·출근 확인 글이 있을 때 [다시 알아보기]: 같은 번호로 다시 물어봐요(설계 5-6).
   relookable = !!view.offline || (!view.shared && !!view.note);

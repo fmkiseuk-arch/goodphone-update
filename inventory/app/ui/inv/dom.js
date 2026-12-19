@@ -55,6 +55,11 @@ export function showing() {
   return m ? m.id : '';
 }
 
+/** 물음 차례: 둘째 물음의 [확인] 잠금을 그 물음에서만 풀어요. */
+let askGen = 0;
+/** 둘째 물음의 [확인]을 잠가 두는 시간: 같은 자리를 두 번 톡 해도 넘어가지 않게(전체 다시 점검 A3). */
+const SECOND_WAIT_MS = 600;
+
 function ask(text, step) {
   const sheet = $('confirm-sheet');
   const t = $('confirm-text');
@@ -62,6 +67,13 @@ function ask(text, step) {
   const cancel = $('btn-confirm-cancel');
   t.textContent = text;
   t.dataset.step = step;
+  const mine = ++askGen;
+  ok.disabled = step === '2';
+  if (ok.disabled) {
+    setTimeout(() => {
+      if (askGen === mine) ok.disabled = false;
+    }, SECOND_WAIT_MS);
+  }
   sheet.hidden = false;
   return new Promise((resolve) => {
     const done = (v) => {
