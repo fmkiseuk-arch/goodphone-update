@@ -4,6 +4,7 @@
 import { slipApi } from './slip.js';
 import { $, fill, h, say, show, when } from './dom.js';
 import { ledgerText } from './slip-fields.js';
+import { priceFacts } from './price-box.js';
 
 const FIRST_NOTE = '판매사가 처음 입력한 기록이에요. 장부에서 고친 값과 다를 수 있어요.';
 const KAKAO_NOTE = '고칠 것은 개통실에 카톡으로 알려 주세요.';
@@ -100,12 +101,16 @@ async function openDetail(no) {
     ['장부', ledgerText(s.ledger)],
   ];
   const first = list(s.first);
+  // 판매 ④: 서버가 접수 때 다시 계산해 남긴 단가표 값(없으면 표도 없어요).
+  const pf = priceFacts(s.price, when);
   const table = (pairs, cls) => h('table', { class: cls }, h('tbody', {}, pairs.map(([k, v]) => h('tr', {}, h('th', {}, str(k)), h('td', {}, str(v))))));
   fill(
     $('myslips-detail'),
     h('h2', {}, `접수 ${str(s.no)}`),
     table(facts, 'slip-sum-t'),
     warnLines(s).map((w) => h('p', { class: 'notice' }, w)),
+    pf.length ? h('h3', {}, '단가표 기준') : null,
+    pf.length ? table(pf, 'slip-sum-t slip-price') : null,
     h('h3', {}, '처음 입력한 기록'),
     h('p', { class: 'small muted' }, FIRST_NOTE),
     first.length ? table(first.map((p) => [p && p[0], p && p[1]]), 'slip-sum-t') : h('p', { class: 'muted' }, '기록이 없어요'),

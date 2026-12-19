@@ -2147,15 +2147,15 @@ async function main() {
       check(ok, `단가표 칸 ${q}가 '${want}'가 아니에요(${await pbText(q)})`);
     };
     const pbCheck = (name) => page.locator('#csPrice .pb-check', { hasText: name }).locator('input');
-    /** 단가표 판을 넣고(fake 상태 s) [상담]을 열어 SK 기변 갤럭시 S25 256G 견적까지. */
-    const pbOpen = async (s, adds) => {
+    /** 단가표 판(price, 없으면 PRICE)을 넣고(fake 상태 s) [상담]을 열어 SK 기변 갤럭시 S25 256G 견적까지. */
+    const pbOpen = async (s, adds, price) => {
       await open('home');
       await visible('inv-home');
       await page.evaluate(([p, st, a]) => {
         window.__gp_price = p;
         Object.assign(window.__fakeState, st);
         if (a) window.__gp_sales.admin.adds = [...(window.__gp_sales.admin.adds || []), ...a];
-      }, [PRICE, s || {}, adds || null]);
+      }, [price || PRICE, s || {}, adds || null]);
       await button('상담').click();
       await visible('inv-consult');
       await slipQuote();
@@ -2242,6 +2242,137 @@ async function main() {
     await page.locator('#csPrice .pb-why', { hasText: '이 매장은 단가표를 쓰지 않아요' }).waitFor({ timeout: 5000 });
     check((await page.locator('#pb-region').count()) === 0, '단가표를 쓰지 않는 매장인데 지역 고르기가 있어요');
     await clean(step);
+
+    // 판매 ④ 접수에 단가표(계획 C Task 5): PC view-slip.js와 같은 흐름 — 모바일 견적만 몸에 price, 확인 한 장에 줄 · 경고(막지 않음).
+    const sumPriceRow = () => slipSum.locator('tr', { hasText: '단가표 기준 받을 금액' }).locator('td').textContent();
+    const laterOn = () => slip.getByRole('button', { name: '일련번호는 개통실이 채워요' }).click();
+    step = '41. 판매 ④ 접수에 단가표: agency_redraws_box · sum_has_price_line · price_change_reopens_edit · price_in_body · detail_price_facts';
+    {
+      // 지어낸 대리점 공통 조건(가상대리점을 고를 때만 보여요) · 서버가 다시 계산해 남길 지어낸 값.
+      const priceAg = { ...PRICE, conf: { ...PRICE.conf, conds: [...PRICE.conf.conds, { name: '가상 대리점 조건', car: '', agency: '가상대리점', typ: 'all', add: 10000, memo: '' }] } };
+      const kept = {
+        table_id: 1, table_at: PRICE.at + 1, region: '충청', car: 'SK', typ: 'chg', row: 6, name: '가상폰 A', cond: '가상요금제 (77,000)',
+        base: 40000, why: null, unjoined: [{ name: '가상부가1', add: 50000 }, { name: '가상부가2', add: 20000 }, { name: '가상부가3', add: null }],
+        extra: [], conds: [], plan_fee: 77000, total: 110000,
+      };
+      await pbOpen({ slipPrice: kept }, null, priceAg);
+      await page.evaluate(() => {
+        window.__fake.inv_slip_lists = () => ({ agencies: { SK: ['AB', '가상대리점'], KT: ['CD'], LG: ['EF'] }, routes: ['기존고객', '지인소개'], as: null });
+      });
+      // 서울 3만 + 안 든 부가(가상부가1 5만 · 가상부가2 2만 · 가상부가3 문의) = 10만.
+      await waitPb('.pb-total .pb-v', '10만');
+      const agCond = page.locator('#csPrice .pb-check', { hasText: '가상 대리점 조건' });
+      check((await agCond.count()) === 0, '대리점을 고르기 전인데 대리점 조건이 보여요');
+      await slipGo.click();
+      await page.locator('#slip-cust-name').waitFor();
+      await slipCust('단가손님');
+      // agency_redraws_box: 접수 칸에서 대리점을 바꾸면 단가표 칸이 그 대리점의 조건으로 다시 그려요(PC Review Focus 4와 같게).
+      await page.locator('#slip-deal-agency').selectOption('가상대리점');
+      await agCond.waitFor({ timeout: 5000 });
+      check((await agCond.textContent()) === '가상 대리점 조건 (+1만)', `대리점 조건 글이 달라요(${await agCond.textContent()})`);
+      await page.locator('#slip-deal-agency').selectOption('AB');
+      await agCond.waitFor({ state: 'detached', timeout: 5000 });
+      await laterOn();
+      await page.locator('#slip-deal-cash_in').fill('100000');
+      await slipGo.click();
+      await slipSum.waitFor();
+      // sum_has_price_line: 받은 돈(10만)과 같고 매장 지역(서울)과 같으면 줄만, 경고 없음.
+      check((await sumPriceRow()) === '10만', `확인 한 장의 단가표 줄이 달라요(${await sumPriceRow()})`);
+      check((await slipSum.locator('.slip-price-warn').count()) === 0, '같은 지역 · 같은 돈인데 단가표 경고가 있어요');
+      // price_change_reopens_edit: 확인 한 장 뒤 칸에서 지역을 바꾸면 보낼 값이 바뀌어 입력으로 돌아가요.
+      await page.locator('#pb-region').selectOption('충청');
+      await waitPb('.pb-total .pb-v', '11만');
+      await slipSum.waitFor({ state: 'detached', timeout: 5000 });
+      await slipGo.click();
+      await slipSum.waitFor();
+      check((await sumPriceRow()) === '11만', `다시 연 확인 한 장의 단가표 줄이 달라요(${await sumPriceRow()})`);
+      const warns = await slipSum.locator('.slip-price-warn').allTextContents();
+      check(JSON.stringify(warns) === JSON.stringify(['매장 지역(서울)과 다른 시세표(충청)예요', '단가표 기준 받을 금액 110,000원과 받은 돈 100,000원이 달라요']),
+        `단가표 경고가 달라요(${warns.join(' / ')})`);
+      check(await slipSum.getByRole('button', { name: '접수 확정' }).isEnabled(), '경고가 있다고 [접수 확정]이 잠겼어요(경고만 해야 해요)');
+      await shot('slip-price-sum');
+      // price_in_body: 보낸 몸에 칸에서 고른 값(판 · 지역 · 줄 · 안 든 부가).
+      const before = (await slipPosts()).length;
+      await slipSum.getByRole('button', { name: '접수 확정' }).click();
+      await slipDone.waitFor();
+      const sentP = (await slipPosts()).slice(before);
+      const p0 = sentP.length === 1 ? sentP[0].price : null;
+      check(!!p0 && p0.table_id === 1 && p0.region === '충청' && p0.row === 6 && p0.car === 'SK' && p0.typ === 'chg'
+        && p0.unjoined.length === 3 && p0.conds.length === 0,
+      `보낸 단가표 값이 달라요(${JSON.stringify(p0 && { t: p0.table_id, r: p0.region, row: p0.row, typ: p0.typ, un: p0.unjoined, conds: p0.conds })})`);
+      // detail_price_facts: [내 접수] 상세에 '단가표 기준' 표(서버가 남긴 값).
+      const no = ((await slipDone.textContent()).match(/접수 (\d{6}-\d{4})/) || [])[1];
+      check(!!no, '접수번호를 찾지 못했어요');
+      await clean(step);
+      await page.locator('#inv-consult button.back').click();
+      await visible('inv-home');
+      await button('내 접수').click();
+      await visible('inv-myslips');
+      await page.locator(`#myslips-list .slip-row[data-no="${no}"]`).click();
+      const det = page.locator('#myslips-detail');
+      await det.locator('h3', { hasText: '단가표 기준' }).waitFor({ timeout: 5000 });
+      const facts = Object.fromEntries(await det.locator('table.slip-price tr').evaluateAll((trs) =>
+        trs.map((tr) => [tr.querySelector('th').textContent, tr.querySelector('td').textContent])));
+      check(facts['받을 금액'] === '11만', `상세 받을 금액이 달라요(${facts['받을 금액']})`);
+      check(facts['기종'] === 'SK 기기변경 · 가상폰 A', `상세 기종 줄이 달라요(${facts['기종']})`);
+      check(/^\d+\/\d+ \d{2}:\d{2} 저장 판 · 충청$/.test(facts['단가표'] || ''), `상세 단가표 줄이 달라요(${facts['단가표']})`);
+      check(facts['안 든 부가'] === '가상부가1 +5만 · 가상부가2 +2만 · 가상부가3 추가금 문의', `상세 안 든 부가 줄이 달라요(${facts['안 든 부가']})`);
+      const vpDet = page.viewportSize();
+      await page.setViewportSize({ width: 390, height: 800 });
+      check((await overflow()).side <= 0, `폰 폭에서 접수 상세가 옆으로 ${(await overflow()).side}px 넘쳐요`);
+      await shot('myslips-price');
+      await page.setViewportSize(vpDet);
+      // [내 접수] 목록 줄의 굵은 접수번호(b)는 원래 모양이라, 첫 화면을 다시 열고 마지막 점검을 해요(38번과 같게 목록을 비우고).
+      await open('home');
+      await clean(step);
+    }
+
+    step = '41b. 판매 ④ 접수에 단가표: price_drop_resend · second_no_price';
+    {
+      await pbOpen({});
+      await waitPb('.pb-total .pb-v', '10만');
+      // price_drop_resend: 서버가 단가표 값만 받지 않으면(400 field price) 값을 빼고 새 req로 다시 보내 접수는 돼요.
+      await page.evaluate(() => {
+        window.__slipReal = window.__fake.inv_slip_post;
+        window.__fake.inv_slip_post = (a) => (a && a.body && a.body.price
+          ? Promise.reject({ code: 'bad_request', field: 'price', message: '단가표 값을 다시 확인해 주세요' })
+          : window.__slipReal(a));
+      });
+      await slipGo.click();
+      await page.locator('#slip-cust-name').waitFor();
+      await slipCust('단가손님둘');
+      await laterOn();
+      await slipGo.click();
+      await slipSum.waitFor();
+      const before = (await slipPosts()).length;
+      await slipSum.getByRole('button', { name: '접수 확정' }).click();
+      await slipDone.waitFor();
+      const dp = (await slipPosts()).slice(before);
+      check(dp.length === 2 && !!dp[0].price && !('price' in dp[1]) && dp[1].req !== dp[0].req,
+        `단가표 값을 뺀 다시 보내기가 달라요(${dp.map((b) => `${b.req.slice(0, 4)}:${'price' in b}`).join(' / ')})`);
+      await slipDone.locator('.cs-warn', { hasText: '단가표 값은 서버가 받지 않아 빼고 접수했어요' }).waitFor();
+      // second_no_price: 같은 손님으로 세컨 상담 → 단가표 칸은 숨고, 세컨 접수 몸에는 price가 없어요.
+      await page.evaluate(() => { window.__fake.inv_slip_post = window.__slipReal; });
+      await slipDone.getByRole('button', { name: '같은 손님으로 세컨 상담' }).click();
+      await page.waitForFunction(() => document.getElementById('sk').value === 's');
+      await page.waitForFunction(() => document.getElementById('csPrice').hidden);
+      await devq.click();
+      await devq.pressSequentially('워치8');
+      await page.locator('#inv-consult .cs-list .cs-list-item', { hasText: '워치8' }).first().click();
+      await csOpts.first().waitFor();
+      await page.locator('#slip-cust-name').waitFor();
+      await page.locator('#slip-deal-agency').selectOption('AB');
+      await laterOn();
+      await slipGo.click();
+      await slipSum.waitFor();
+      check((await slipSum.locator('tr', { hasText: '단가표 기준 받을 금액' }).count()) === 0, '세컨 확인 한 장에 단가표 줄이 있어요');
+      const sb = (await slipPosts()).length;
+      await slipSum.getByRole('button', { name: '접수 확정' }).click();
+      await slipDone.waitFor();
+      const sp = (await slipPosts()).slice(sb);
+      check(sp.length === 1 && sp[0].sale.sk === '세컨' && !('price' in sp[0]), `세컨 접수 몸: ${sp.map((b) => `${b.sale && b.sale.sk}:${'price' in b}`).join(' / ')}`);
+      await clean(step);
+    }
 
     step = '12. 승인 기다림이 한 번 실패해도 계속 물어요';
     await open('waitretry');

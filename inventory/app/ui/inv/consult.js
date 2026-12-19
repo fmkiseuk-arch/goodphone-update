@@ -16,7 +16,7 @@ import {
 } from './consult-extra.js';
 // 판매 ② [상담] 아래 접수 칸(계획 D Task 3): PC와 같은 바이트의 칸 표(slip-fields.js)와 PC view-slip.js와 같은 규칙.
 import { saleOf as slipSaleOf } from './slip-fields.js';
-import { slipPanel, slipClear, slipSaleChanged, slipAlive, slipBusy } from './slip.js';
+import { slipPanel, slipClear, slipSaleChanged, slipAlive, slipBusy, slipAgency } from './slip.js';
 // 판매 ④ 단가표 칸(계획 C): PC와 같은 바이트의 칸(price-box.js) · 계산(price-calc.js). 받기만 앱 price-data.js(inv_price).
 import { priceBox, boxInput } from './price-box.js';
 
@@ -325,7 +325,7 @@ export function initConsult(app) {
  */
 function build(root, D, bannerText) {
   // 대리점은 접수 칸에서 골라요(추가 조건 · 대리점 공통 조건). 칸에서 고른 것을 바꾸면 접수 칸이 확인 한 장을 닫아요.
-  if (!PB) PB = priceBox({ agency: () => '', onChange: () => slipSaleChanged() });
+  if (!PB) PB = priceBox({ agency: slipAgency, onChange: () => slipSaleChanged() });
   const els = {};
   const wraps = {};
   const notes = {};
@@ -1437,7 +1437,12 @@ function build(root, D, bannerText) {
   // 차례(화면 U4): 머리 → 최근 견적 → 입력 → 결과 → 단추 줄([담기]·[새 상담]·[이어서]) → 담은 견적 → 판매 접수(판매 ②)
   // → 정보 → 즐겨찾기. 접수 칸은 견적 바로 아래라 폰에서 사진·요금제 정보를 지나 내려가지 않아요.
   const me = () => (appRef && appRef.status && appRef.status.me) || null;
-  const slipBox = slipPanel(() => slipSaleOf(D, S, lastQW, lastQW), { nexts, goNext, newConsult, me });
+  const slipBox = slipPanel(() => slipSaleOf(D, S, lastQW, lastQW), {
+    nexts, goNext, newConsult, me,
+    price: () => PB.sum(),
+    priceRegion: (placeId) => PB.storeRegion(placeId),
+    priceAgency: () => PB.redraw(),
+  });
   // 단가표 칸은 견적 바로 아래(계획 C Task 4): 금액을 본 뒤 단가표 기준 받을 금액을 봐요.
   root.append(head, recentBox, form, result, PB.el, btnBox, cartBox, slipBox, info, favBox);
   return { D, draw, notice, retry, copy };

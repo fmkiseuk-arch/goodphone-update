@@ -77,6 +77,8 @@
     price: 'ok',
     priceTable: 1,
     priceRegion: '서울',
+    // 판매 ④ 접수: price가 붙은 접수에 서버가 다시 계산해 남길 값(시험이 넣어요, 없으면 null).
+    slipPrice: null,
   };
   window.__fakeState = state;
 
@@ -117,7 +119,7 @@
     no: x.no, at: x.at, store: x.store, seller: x.seller, by: x.by,
     cust: { name: maskName(x.cust.name), phone: maskPhone(x.cust.phone) },
     goods: x.goods, serial: x.serial, serial_later: x.serial_later, usim_only: x.usim_only,
-    ledger: { ...x.ledger }, warn: [], dup_of: null,
+    ledger: { ...x.ledger }, warn: [], dup_of: null, price: x.price === undefined ? null : clone(x.price),
   });
   const slipFirst = (x) => [['고객명', maskName(x.cust.name)], ['연락처', maskPhone(x.cust.phone)], ['주민번호', `${String(x.cust.rrn).slice(0, 6)}-${String(x.cust.rrn).replace(/\D/g, '').charAt(6)}******`], ['일련번호', x.serial]];
   const slipPost = (body) => {
@@ -132,6 +134,7 @@
       seller: body.as ? body.as.seller : person.name, by: person.name,
       cust: clone(body.cust || {}), goods: (body.sale && body.sale.dev) || '', serial, serial_later: !!d.serial_later, usim_only: !!d.usim_only,
       ledger: { state: 'sent', row: 41 + state.slips.length, at: Date.now(), missing: [], err: null },
+      price: body.price && state.slipPrice ? clone(state.slipPrice) : null,
     };
     state.slips.push(x);
     return { slip: slipView(x) };
