@@ -1400,15 +1400,25 @@ pub fn fake_cloudflared_bytes(base: &[u8], version: &str, ok: bool) -> Vec<u8> {
     out
 }
 
-/// 끝나면 지워지는 새 임시 폴더.
 /// 비어 있는 127.0.0.1 포트 하나: `127.0.0.1:0`에 묶어 포트를 읽고 놓아요(자식 프로세스 시험용).
+/// 놓은 포트는 운영체제가 다른 시험에 또 줄 수 있어요. 같이 도는 시험 둘이 같은 포트를 받으면 한 시험이
+/// 다른 시험의 서버 답을 받으니, 이 프로세스에서 한 번 준 번호는 다시 주지 않아요.
 pub fn free_port() -> u16 {
-    std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
-        .and_then(|l| l.local_addr())
-        .map(|a| a.port())
-        .unwrap_or_else(|e| panic!("빈 포트를 찾지 못했어요: {e}"))
+    static GIVEN: std::sync::Mutex<std::collections::BTreeSet<u16>> =
+        std::sync::Mutex::new(std::collections::BTreeSet::new());
+    let mut given = GIVEN.lock().unwrap_or_else(|e| e.into_inner());
+    loop {
+        let port = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+            .and_then(|l| l.local_addr())
+            .map(|a| a.port())
+            .unwrap_or_else(|e| panic!("빈 포트를 찾지 못했어요: {e}"));
+        if given.insert(port) {
+            return port;
+        }
+    }
 }
 
+/// 끝나면 지워지는 새 임시 폴더.
 fn temp_dir() -> tempfile::TempDir {
     tempfile::Builder::new()
         .prefix("goodphone-test-")
@@ -2712,4 +2722,20 @@ fn demo_ledger_lists() -> Value {
         "devices": [["SKS942_256", "S942_256"], ["SKF776_512", "F776_512"]],
         "agencies": [["SK", "AB"], ["SK", "GH"], ["KT", "CD"], ["LG", "EF"]]
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::free_port;
+    use std::collections::BTreeSet;
+
+    /// 병렬 시험 둘이 같은 빈 포트를 받으면 한 시험이 다른 시험의 서버 답을 받아요(윈도우 CI t42에서 본 일).
+    #[test]
+    fn free_port_never_repeats() {
+        let mut seen = BTreeSet::new();
+        for _ in 0..3000 {
+            let p = free_port();
+            assert!(seen.insert(p), "같은 포트 {p}를 두 번 줬어요");
+        }
+    }
 }
