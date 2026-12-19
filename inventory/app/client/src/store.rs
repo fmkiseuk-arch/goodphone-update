@@ -63,6 +63,8 @@ pub struct Local {
     pub incoming: Option<u32>,
     /// 공용 폰에서 [이름 넣고 처리] 로그인에 성공한 이름(최근 것부터 5개, 화면 U4). 비밀번호는 남기지 않아요.
     pub recent_names: Vec<String>,
+    /// 최근 앱 목록에서 화면을 가릴지(마지막으로 받은 `hello`의 `hide_recents`, 관리자 [설정] ⑩). 모르면 거짓이에요.
+    pub hide_recents: bool,
 }
 
 #[derive(Serialize, Deserialize)]

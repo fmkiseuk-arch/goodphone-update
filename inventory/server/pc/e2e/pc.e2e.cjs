@@ -3103,8 +3103,8 @@ async function main() {
     await keep.page.getByRole('button', { name: '로그인' }).click();
     await keep.page.locator('nav.side a.on[data-tab="today"]').waitFor();
     await keep.page.goto(`${base}/pc/#settings`);
-    const idleSec = keep.page.locator('section.settings', { has: keep.page.locator('h2', { hasText: '관리자 자동 로그아웃' }) });
-    const idleBox = idleSec.getByLabel('30분 손대지 않으면 로그아웃');
+    const idleSec = keep.page.locator('section.settings', { has: keep.page.locator('h2', { hasText: '자동 로그아웃' }) });
+    const idleBox = idleSec.getByLabel('관리자 화면 자동 로그아웃');
     await idleBox.waitFor();
     check(await idleBox.isChecked(), '처음에 관리자 자동 로그아웃이 꺼져 있어요(켜져 있어야 해요)');
     await idleBox.uncheck();
@@ -3125,9 +3125,64 @@ async function main() {
     await idleBox.check();
     await idleSec.getByRole('button', { name: '저장' }).click();
     await keep.page.waitForFunction(() => {
-      const b = [...document.querySelectorAll('section.settings')].find(x => x.textContent.includes('관리자 자동 로그아웃'));
-      return b && b.querySelector('input[type=checkbox]') && b.querySelector('input[type=checkbox]').checked;
+      const b = document.getElementById('set-idle-logout');
+      return b && b.checked;
     });
+    // office_idle_off_by_default · office_idle_on_logs_out_after_minutes: 개통실·직원은 처음엔 꺼져 있어 31분 손 놓았다가
+    // 열어도 그대로예요. [설정] ⑨에서 켜고 10분으로 고르면 11분 손 놓은 개통실 화면이 열 때 로그아웃돼요(사장님 요청).
+    const officeBox = idleSec.getByLabel('개통실·직원 화면 자동 로그아웃');
+    const minutesSel = idleSec.getByLabel('손대지 않는 시간');
+    check(!(await officeBox.isChecked()), '처음에 개통실·직원 자동 로그아웃이 켜져 있어요(꺼져 있어야 해요)');
+    check((await minutesSel.inputValue()) === '30', `처음 자동 로그아웃 시간이 ${await minutesSel.inputValue()}분이에요(30분이어야 해요)`);
+    const officeStatus = () => page.evaluate(() => fetch('/pc/api/session', { cache: 'no-store' }).then(r => r.status));
+    await page.goto(`${base}/pc/#stock`);
+    await page.locator('nav.side').waitFor();
+    await page.evaluate(() => localStorage.setItem('gp.pc.active', String(Date.now() - 31 * 60 * 1000)));
+    await page.reload();
+    await page.locator('nav.side').waitFor();
+    await page.locator('nav.side').click({ position: { x: 5, y: 5 } });
+    await page.waitForTimeout(300);
+    check((await page.locator('nav.side').count()) === 1, '개통실 자동 로그아웃이 꺼져 있는데 31분 뒤 로그아웃했어요');
+    check((await officeStatus()) === 200, '개통실 자동 로그아웃이 꺼져 있는데 세션이 끝났어요');
+    await officeBox.check();
+    await minutesSel.selectOption('10');
+    await idleSec.getByRole('button', { name: '저장' }).click();
+    await keep.page.waitForFunction(() => {
+      const b = document.getElementById('set-idle-office');
+      const m = document.getElementById('set-idle-minutes');
+      return b && b.checked && m && m.value === '10';
+    });
+    await page.evaluate(() => localStorage.setItem('gp.pc.active', String(Date.now() - 11 * 60 * 1000)));
+    await page.reload();
+    await page.getByRole('button', { name: '로그인' }).waitFor();
+    check((await officeStatus()) === 401, '개통실 자동 로그아웃(10분)을 켰는데 11분 뒤 열어도 세션이 남았어요');
+    // 처음 값으로 되돌리고(뒤 걸음이 처음 값을 봐요) 개통실은 다시 로그인해요(이 브라우저는 승인돼 있어요).
+    await officeBox.uncheck();
+    await minutesSel.selectOption('30');
+    await idleSec.getByRole('button', { name: '저장' }).click();
+    await keep.page.waitForFunction(() => {
+      const b = document.getElementById('set-idle-office');
+      const m = document.getElementById('set-idle-minutes');
+      return b && !b.checked && m && m.value === '30';
+    });
+    await page.getByRole('button', { name: '개통실' }).click();
+    await page.getByLabel('이름').fill('박시험');
+    await page.getByLabel('비밀번호(6자리)').fill('735190');
+    await page.getByRole('button', { name: '로그인' }).click();
+    await page.locator('nav.side').waitFor();
+    // hide_recents_toggle_reaches_hello: [설정] ⑩ 폰 앱 화면 가리기는 처음 꺼짐이고, 켜고 저장하면 폰이 읽는 hello에 나와요.
+    const hello = () => keep.page.evaluate(() => fetch('/api/v1/hello', { cache: 'no-store' }).then(r => r.json()).then(j => j.hide_recents));
+    const hideBox = keep.page.getByLabel('최근 앱 목록에서 화면 가리기');
+    check(!(await hideBox.isChecked()), '처음에 폰 앱 화면 가리기가 켜져 있어요');
+    check((await hello()) === false, '처음 hello의 hide_recents가 거짓이 아니에요');
+    const hideSec = keep.page.locator('section.settings', { has: keep.page.locator('h2', { hasText: '폰 앱 화면 가리기' }) });
+    await hideBox.check();
+    await hideSec.getByRole('button', { name: '저장' }).click();
+    await keep.page.waitForFunction(() => document.getElementById('set-hide-recents') && document.getElementById('set-hide-recents').checked);
+    check((await hello()) === true, '화면 가리기를 켰는데 hello의 hide_recents가 참이 아니에요');
+    await hideBox.uncheck();
+    await hideSec.getByRole('button', { name: '저장' }).click();
+    await keep.page.waitForFunction(async () => (await fetch('/api/v1/hello', { cache: 'no-store' }).then(r => r.json())).hide_recents === false);
     await closeChecked(keep.context, keep.page, '자동 로그아웃 끄기');
 
     step = '19. 폰클 가져오기(관리자): 미리 보기 · 위치 고르기 · 들여오기 · 재고 늘어남 · 되돌리기 · 대량입고 파일';

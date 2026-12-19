@@ -57,4 +57,9 @@ impl<R: Runtime> Boxscan<R> {
   pub async fn forget_learned(&self) -> crate::Result<Models> {
     Err(crate::Error::AndroidOnly)
   }
+
+  /// 데스크톱에는 최근 앱 목록이 없어요.
+  pub fn set_hide_recents(&self, _on: bool) -> crate::Result<()> {
+    Ok(())
+  }
 }

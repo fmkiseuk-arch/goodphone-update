@@ -114,13 +114,15 @@ pub fn route_list() -> Vec<(&'static str, &'static str)> {
     build().1
 }
 
-/// `GET /api/v1/hello`(약속 2-2): 열쇠도 앱 버전도 보지 않아요.
+/// `GET /api/v1/hello`(약속 2-2): 열쇠도 앱 버전도 보지 않아요. `hide_recents`는 폰 앱이 최근 앱 목록에서 화면을
+/// 가릴지예요([설정], 로그인 화면도 가리게 열쇠 없이 줘요).
 async fn hello(State(st): State<St>) -> Out {
     Out(json!({
         "server_version": crate::server_version(),
         "min_app_version": st.settings.min_app_version_text(),
         "now": st.clock.now_ms(),
         "epoch": st.settings.epoch(),
+        "hide_recents": st.settings.app_hide_recents(),
     }))
 }
 

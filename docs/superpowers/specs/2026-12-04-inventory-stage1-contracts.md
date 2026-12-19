@@ -343,7 +343,7 @@
 ### 2-2. `hello` · 로그인 · `me` · `lists`
 
 ```jsonc
-GET /api/v1/hello → {"server_version":"0.1.0","min_app_version":"0.1.0","now":1796360703000,"epoch":"5f3a9c0e1b2d4f6a8c7e9d0b1a2f3c4d"}
+GET /api/v1/hello → {"server_version":"0.1.0","min_app_version":"0.1.0","now":1796360703000,"epoch":"5f3a9c0e1b2d4f6a8c7e9d0b1a2f3c4d","hide_recents":false}
 
 POST /api/v1/login  {"name":"김시험","pin":"0420","install_id":"3d6f0a52-1c7b-4e8a-9f10-aa00bb11cc22","device_model":"SM-A000X","batch_id":null}
 → {"status":"ok","token":"gp1_…","me":{ …GET me와 같은 모양… }}
@@ -521,7 +521,7 @@ GET /api/v1/batches/recent
 | 주소 | 누가 | 하는 일 | 설계 |
 |---|---|---|---|
 | `POST login` · `POST login/wait` · `POST logout` | 누구나 / 대기표 / 쿠키 | 아래 2-8 | 4-4 |
-| `GET session` | 쿠키 | `{role, name, display, expires_at, server_version, public_url, notices[]}`. 없으면 401. `public_url`은 서버의 공개 주소예요(주소 QR에 써요, 이 문서 4-2) | 4-4 |
+| `GET session` | 쿠키 | `{role, name, display, expires_at, server_version, public_url, notices[], idle_logout, idle_minutes}`. 없으면 401. `public_url`은 서버의 공개 주소예요(주소 QR에 써요, 이 문서 4-2). `idle_logout`은 그 역할의 자동 로그아웃 켜기/끄기(관리자는 `admin_idle_logout`, 개통실·직원은 `office_staff_idle_logout`), `idle_minutes`는 `idle_logout_minutes`예요(2026-12-19 더함) | 4-4 |
 | `GET lists` | `office`·`admin` | 화면의 고르기 목록 `{places[{place_id, name}], carriers[], payment_methods[], receive_methods[]}`. 사용 중인 것만 줘요 **[정함]**(개통실이 위치·통신사·결제를 고칠 때 써요. `settings`·`places`는 관리자만 보니까요) | 6-2, 6-3, 7 |
 | `GET batches?state=` | `office`·`admin` | 묶음 목록 `{pending_count, batches[]}`. `pending`은 오래된 것부터 전부, `confirmed`·`rejected`는 마지막 확인·반려가 14일 안인 것 **[정함]**을 그때가 최근인 것부터. 화면이 30초마다 불러요. **[화면 U3]** `confirmed`은 거르기를 받아요: `from`·`to`(한국 날짜 `YYYY-MM-DD`, 둘 다 있거나 둘 다 없음. 하나만 오면 없는 쪽, 모양이 틀리면 그 칸, `to`가 `from`보다 앞이면 `to`, `from`이 서버 오늘보다 92일 넘게 앞이면 `from`으로 400) → 그 날들에 확인한 것(14일 대신), `supplier_id`(정수) → 그 거래처, `pk=todo` → 폰클 표시가 없는 것. 답에 `totals{batch_count, unit_count, cost_sum, cost_wait}`이 더해져요(고른 묶음의 지우지 않고 반려되지 않은 폰. `cost_sum`은 입고가 합, `cost_wait`는 입고가 없는 수) | 6-1 |
 | `GET batches/{batch_id}` | `office`·`admin` | 묶음 보기(2-9) | 6-2 |
@@ -543,7 +543,7 @@ GET /api/v1/batches/recent
 | `GET suppliers` · `POST suppliers` · `PATCH suppliers/{id}` | `office`·`admin` | 거래처 `{supplier_id, name, cost_rule, default_payment, default_carrier, active}`. 새로 만들면 `release_price`·`여신`으로 시작해요 | 5-1, 7 |
 | `GET cost-wait` · `POST cost-wait/apply` · `POST cost-wait/paste` | `office`·`admin` | 원가 대기(2-12) | 7 |
 | `POST lookup` | `office`·`admin` | 번호 찾기 `{numbers[]}` → 모든 기록(2-12) | 8 |
-| `GET settings` · `PATCH settings` | `admin` | `{office_names[], payment_methods[], carriers[], min_app_version, admin_idle_logout}` (`admin_idle_logout`: 참·거짓, 줄이 없으면 참. 관리자 세션 답의 `idle_logout`과 같아요. 2026-12-19 더함) | 9-3 |
+| `GET settings` · `PATCH settings` | `admin` | `{office_names[], payment_methods[], carriers[], min_app_version, admin_idle_logout, office_staff_idle_logout, idle_logout_minutes, app_hide_recents}` (`admin_idle_logout`: 참·거짓, 줄이 없으면 참. 관리자 세션 답의 `idle_logout`과 같아요. `office_staff_idle_logout`: 참·거짓, 줄이 없으면 거짓(개통실·직원 세션 답의 `idle_logout`). `idle_logout_minutes`: 10·20·30·60·120·240·480 가운데 하나, 줄이 없으면 30(세션 답의 `idle_minutes`, 세 역할 같이). `app_hide_recents`: 참·거짓, 줄이 없으면 거짓(`hello`의 `hide_recents`: 폰 앱이 최근 앱 목록에서 화면을 가려요). 2026-12-19 더함) | 9-3 |
 | `GET places` · `POST places` · `PATCH places/{id}` | `admin` | 위치 `{place_id, name, sort, active}` | 9-3 |
 | `GET place-aliases` · `PUT place-aliases` | `admin` | 짝 맞춤 `{aliases[{store, place_id}], unmapped[]}` / `{store, place_id}` 하나씩 | 4-5 |
 | `GET roster` | `admin` | 출퇴근 명단 `{staff[{name, home_store, test}], stores[], fetched_at}`(개통실 고르기·짝 맞춤용) | 4-1 |

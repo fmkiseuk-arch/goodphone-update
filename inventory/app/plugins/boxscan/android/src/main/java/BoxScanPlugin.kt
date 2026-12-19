@@ -67,6 +67,12 @@ class ImportArgs {
     var replace: Boolean = false
 }
 
+/** 최근 앱 목록 화면 가리기 켜기/끄기. 칸 이름은 러스트 `HideRecentsRequest`와 같아요. */
+@InvokeArg
+class HideRecentsArgs {
+    var on: Boolean = false
+}
+
 /** 이름표가 고치기를 거절한 까닭(화면에 그대로 보여요). */
 private class BookRefused(reason: String) : Exception(reason)
 
@@ -74,6 +80,25 @@ private class BookRefused(reason: String) : Exception(reason)
 class BoxScanPlugin(private val activity: Activity) : Plugin(activity) {
 
     private fun cameraGranted() = getPermissionState("camera") == PermissionState.GRANTED
+
+    /** 최근 앱 목록에서 화면을 가릴지 켜거나 꺼요(관리자 [설정] ⑩, 앱을 열 때와 돌아올 때 러스트가 불러요). 답은 `{on}`. */
+    @Command
+    fun setHideRecents(invoke: Invoke) {
+        val on = try {
+            invoke.parseArgs(HideRecentsArgs::class.java).on
+        } catch (e: Exception) {
+            invoke.reject("화면 가리기 값을 읽지 못했어요")
+            return
+        }
+        activity.runOnUiThread {
+            try {
+                HideRecents.apply(activity, on)
+                invoke.resolve(JSObject().put("on", on))
+            } catch (e: Exception) {
+                invoke.reject("화면 가리기를 바꾸지 못했어요")
+            }
+        }
+    }
 
     @Command
     fun scanPhoto(invoke: Invoke) {

@@ -19,6 +19,16 @@ const DOOR_KEY: &str = "door_key";
 const PUBLIC_URL: &str = "public_url";
 /// 관리자 화면 30분 자동 로그아웃(참·거짓). 처음 아홉 줄에는 없고, 없으면 켜짐이에요(사장님 요청: 켜기/끄기).
 const ADMIN_IDLE_LOGOUT: &str = "admin_idle_logout";
+/// 개통실·직원 PC 자동 로그아웃(참·거짓). 없으면 꺼짐이에요(사장님 요청 2026-12-19: 로그인 그대로가 기본).
+const OFFICE_STAFF_IDLE_LOGOUT: &str = "office_staff_idle_logout";
+/// 자동 로그아웃까지 손대지 않는 시간(분, 관리자·개통실·직원 같이). 없으면 30분이에요.
+const IDLE_LOGOUT_MINUTES: &str = "idle_logout_minutes";
+/// 폰 앱이 최근 앱 목록에서 화면을 가릴지(참·거짓, `hello`로 폰에 가요). 없으면 꺼짐이에요(사장님 요청 2026-12-19).
+const APP_HIDE_RECENTS: &str = "app_hide_recents";
+/// 고를 수 있는 자동 로그아웃 시간(분). PC 세션은 12시간이면 끝나서 8시간까지예요.
+pub const IDLE_MINUTES: [u64; 7] = [10, 20, 30, 60, 120, 240, 480];
+/// 자동 로그아웃 시간의 처음 값(분).
+pub const IDLE_MINUTES_DEFAULT: u64 = 30;
 
 /// 새 DB의 처음 설정 아홉 줄(표 버전 1을 만들 때 트리거가 있는 상태에서 넣어요).
 pub(super) fn insert_first_values(tx: &Transaction) -> rusqlite::Result<()> {
@@ -106,6 +116,9 @@ struct Values {
     door_key: Option<String>,
     public_url: Option<String>,
     admin_idle_logout: bool,
+    office_staff_idle_logout: bool,
+    idle_logout_minutes: u64,
+    app_hide_recents: bool,
 }
 
 impl SettingsCache {
@@ -172,6 +185,21 @@ impl SettingsCache {
         self.get(|v| v.admin_idle_logout)
     }
 
+    /// 개통실·직원 PC를 손대지 않으면 저절로 로그아웃할지(없으면 꺼짐).
+    pub fn office_staff_idle_logout(&self) -> bool {
+        self.get(|v| v.office_staff_idle_logout)
+    }
+
+    /// 자동 로그아웃까지 손대지 않는 시간(분, `IDLE_MINUTES` 중 하나).
+    pub fn idle_logout_minutes(&self) -> u64 {
+        self.get(|v| v.idle_logout_minutes)
+    }
+
+    /// 폰 앱이 최근 앱 목록에서 화면을 가릴지(없으면 꺼짐).
+    pub fn app_hide_recents(&self) -> bool {
+        self.get(|v| v.app_hide_recents)
+    }
+
     pub fn receipt_key(&self) -> [u8; 32] {
         self.get(|v| v.receipt_key)
     }
@@ -204,6 +232,9 @@ fn read_values(conn: &Connection) -> Result<Values, ApiError> {
         door_key: optional_text(conn, DOOR_KEY)?,
         public_url: optional_text(conn, PUBLIC_URL)?,
         admin_idle_logout: optional_bool(conn, ADMIN_IDLE_LOGOUT, true)?,
+        office_staff_idle_logout: optional_bool(conn, OFFICE_STAFF_IDLE_LOGOUT, false)?,
+        idle_logout_minutes: idle_minutes(conn)?,
+        app_hide_recents: optional_bool(conn, APP_HIDE_RECENTS, false)?,
     })
 }
 
@@ -232,6 +263,17 @@ fn optional_bool(conn: &Connection, key: &str, default: bool) -> Result<bool, Ap
         None => Ok(default),
         Some(Value::Bool(b)) => Ok(b),
         Some(_) => Err(broken()),
+    }
+}
+
+/// 자동 로그아웃 시간: 없으면 30분, `IDLE_MINUTES` 밖이면 `internal`이에요.
+fn idle_minutes(conn: &Connection) -> Result<u64, ApiError> {
+    match get_json(conn, IDLE_LOGOUT_MINUTES)? {
+        None => Ok(IDLE_MINUTES_DEFAULT),
+        Some(v) => v
+            .as_u64()
+            .filter(|m| IDLE_MINUTES.contains(m))
+            .ok_or_else(broken),
     }
 }
 

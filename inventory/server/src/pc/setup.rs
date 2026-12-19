@@ -34,12 +34,15 @@ const SUPPLIER_FIELDS: [&str; 5] = [
     "active",
 ];
 /// `PATCH /settings`가 받는 칸(이 차례로 기록해요).
-const SETTINGS_FIELDS: [&str; 5] = [
+const SETTINGS_FIELDS: [&str; 8] = [
     "office_names",
     "payment_methods",
     "carriers",
     "min_app_version",
     "admin_idle_logout",
+    "office_staff_idle_logout",
+    "idle_logout_minutes",
+    "app_hide_recents",
 ];
 /// `POST /places`가 받는 칸.
 const PLACE_NEW: [&str; 2] = ["name", "sort"];
@@ -93,7 +96,8 @@ pub fn place_row(conn: &Connection, place_id: i64) -> rusqlite::Result<Option<Va
     .optional()
 }
 
-/// 설정 `{office_names, payment_methods, carriers, min_app_version, admin_idle_logout}`(메모리 사본).
+/// 설정 `{office_names, payment_methods, carriers, min_app_version, admin_idle_logout, office_staff_idle_logout,
+/// idle_logout_minutes, app_hide_recents}`(메모리 사본).
 pub fn settings_json(st: &St) -> Value {
     json!({
         "office_names": st.settings.office_names(),
@@ -101,7 +105,20 @@ pub fn settings_json(st: &St) -> Value {
         "carriers": st.settings.carriers(),
         "min_app_version": st.settings.min_app_version_text(),
         "admin_idle_logout": st.settings.admin_idle_logout(),
+        "office_staff_idle_logout": st.settings.office_staff_idle_logout(),
+        "idle_logout_minutes": st.settings.idle_logout_minutes(),
+        "app_hide_recents": st.settings.app_hide_recents(),
     })
+}
+
+/// 처음에 줄이 없는 설정의 처음 값(켜진 채 다시 켜면 기록 없음). 그 밖은 `null`이에요.
+fn unset_value(field: &str) -> Value {
+    match field {
+        "admin_idle_logout" => json!(true),
+        "office_staff_idle_logout" | "app_hide_recents" => json!(false),
+        "idle_logout_minutes" => json!(settings::IDLE_MINUTES_DEFAULT),
+        _ => Value::Null,
+    }
 }
 
 /// 명단 사본(`local_kv`의 `roster`) 그대로. 없거나 못 읽으면 `None`.
@@ -493,22 +510,30 @@ pub async fn patch_settings(
             _ => return Err(bad("min_app_version")),
         }
     }
-    if let Some(v) = m.get("admin_idle_logout") {
-        let on = v.as_bool().ok_or_else(|| bad("admin_idle_logout"))?;
-        changes.push(("admin_idle_logout", json!(on)));
+    for field in ["admin_idle_logout", "office_staff_idle_logout"] {
+        if let Some(v) = m.get(field) {
+            let on = v.as_bool().ok_or_else(|| bad(field))?;
+            changes.push((field, json!(on)));
+        }
+    }
+    if let Some(v) = m.get("idle_logout_minutes") {
+        let minutes = v
+            .as_u64()
+            .filter(|n| settings::IDLE_MINUTES.contains(n))
+            .ok_or_else(|| bad("idle_logout_minutes"))?;
+        changes.push(("idle_logout_minutes", json!(minutes)));
+    }
+    if let Some(v) = m.get("app_hide_recents") {
+        let on = v.as_bool().ok_or_else(|| bad("app_hide_recents"))?;
+        changes.push(("app_hide_recents", json!(on)));
     }
     let now = st.clock.now_ms();
     let actor = g.s.actor();
     st.db
         .write(move |tx| {
             for (field, after) in changes {
-                // 자동 로그아웃은 처음에 줄이 없어요: 없으면 켜짐으로 봐요(켜진 채 다시 켜면 기록 없음).
-                let unset = if field == "admin_idle_logout" {
-                    json!(true)
-                } else {
-                    Value::Null
-                };
-                let before = settings::get_json(tx, field)?.unwrap_or(unset);
+                // 자동 로그아웃·앱 화면 가리기는 처음에 줄이 없어요: 없으면 처음 값으로 봐요.
+                let before = settings::get_json(tx, field)?.unwrap_or_else(|| unset_value(field));
                 if before == after {
                     continue;
                 }

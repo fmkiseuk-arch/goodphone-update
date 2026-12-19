@@ -451,3 +451,44 @@ fn recent_names_only_after_shared_login_success() {
     }
     assert_eq!(core.status()["recent_names"], json!(["아시험", "사시험", "바시험", "마시험", "가시험"]));
 }
+
+/// 폰 앱 최근 앱 목록 화면 가리기(사장님 요청 2026-12-19): `hello`의 `hide_recents`가 참이면 켜고, 거짓이거나 없으면
+/// 꺼요. `hello`가 안 되거나 모양이 틀리면 마지막 값을 그대로 쓰고, 앱을 다시 열어도(새 AppCore) 그 값이 남아요.
+#[test]
+fn hide_recents_follows_hello() {
+    let s = Stub::start(vec![]);
+    let t = TempDir::new();
+    let core = stub_app(&s, t.path());
+    assert!(!core.hide_recents(), "처음엔 꺼짐");
+    let mut on = hello_json();
+    on["hide_recents"] = json!(true);
+    s.push(Reply::json(200, on.clone()));
+    core.app_opened();
+    assert!(core.hide_recents());
+    s.push(Reply::json(503, json!({"error":{"code":"busy","message":"x"}})));
+    core.app_opened();
+    assert!(core.hide_recents(), "hello가 안 되면 마지막 값 그대로");
+    let mut bad = on.clone();
+    bad["epoch"] = json!("x");
+    s.push(Reply::json(200, bad));
+    core.app_opened();
+    assert!(core.hide_recents(), "모양이 틀린 hello는 보지 않아요");
+    drop(core);
+    let core = stub_app(&s, t.path());
+    assert!(core.hide_recents(), "다시 열어도 마지막 값");
+    for v in [json!(false), json!("true"), json!(1)] {
+        s.push(Reply::json(200, on.clone()));
+        core.app_opened();
+        assert!(core.hide_recents());
+        let mut off = hello_json();
+        off["hide_recents"] = v.clone();
+        s.push(Reply::json(200, off));
+        core.app_opened();
+        assert!(!core.hide_recents(), "{v}");
+    }
+    s.push(Reply::json(200, on));
+    core.app_opened();
+    s.push(Reply::json(200, hello_json()));
+    core.app_opened();
+    assert!(!core.hide_recents(), "옛 서버(칸 없음)면 꺼짐");
+}

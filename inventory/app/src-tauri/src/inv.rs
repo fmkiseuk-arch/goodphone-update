@@ -85,12 +85,20 @@ fn pump_and_tell(app: &AppHandle, core: &AppCore) -> Value {
     to_value(p)
 }
 
-/// 켜자마자 `app_opened` + 받을 이동 수 + 펌프, 그 뒤 60초마다 받을 이동 수 + 펌프.
+/// 최근 앱 목록 화면 가리기(관리자 [설정] ⑩)를 폰에 맞춰요: 마지막으로 받은 `hello` 값이에요. 못 바꿔도 앱은 그대로 써요.
+fn apply_hide_recents(app: &AppHandle, core: &AppCore) {
+    use tauri_plugin_boxscan::BoxscanExt;
+    let _ = app.boxscan().set_hide_recents(core.hide_recents());
+}
+
+/// 켜자마자 적어 둔 화면 가리기 + `app_opened`(새 화면 가리기 값) + 받을 이동 수 + 펌프, 그 뒤 60초마다 받을 이동 수 + 펌프.
 pub fn start_loop(app: AppHandle, core: Arc<AppCore>) {
     tauri::async_runtime::spawn(async move {
         let (a, c) = (app.clone(), core.clone());
         let _ = tauri::async_runtime::spawn_blocking(move || {
+            apply_hide_recents(&a, &c);
             c.app_opened();
+            apply_hide_recents(&a, &c);
             refresh_incoming(&c);
             pump_and_tell(&a, &c);
         })
@@ -305,6 +313,7 @@ pub async fn inv_app_opened(app: AppHandle, core: Core<'_>) -> Answer {
     let core = core_of(&core)?;
     tauri::async_runtime::spawn_blocking(move || {
         core.app_opened();
+        apply_hide_recents(&app, &core);
         tell(&app, &core, false);
         Ok(Value::Null)
     })

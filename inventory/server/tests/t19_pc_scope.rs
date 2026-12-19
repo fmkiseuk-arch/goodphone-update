@@ -164,6 +164,8 @@ fn session_shape() {
             "server_version": server_version(),
             "public_url": ts.base,
             "notices": [],
+            "idle_logout": false,
+            "idle_minutes": 30,
         })
     );
     let v = ts.pc_admin().get("/pc/api/session").json();

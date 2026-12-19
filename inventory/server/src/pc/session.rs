@@ -187,10 +187,17 @@ pub fn find_pc_session(conn: &Connection, token: &str, now_ms: i64) -> Result<Pc
     })
 }
 
-/// `GET /pc/api/session`(약속 2-7). 직원 답에는 공개 주소·운영 알림이 없어요(판매 ① 약속 4-2). 관리자 답에만
-/// `idle_logout`(30분 자동 로그아웃을 켰는지, [설정] ⑨)이 있어요.
+/// `GET /pc/api/session`(약속 2-7). 직원 답에는 공개 주소·운영 알림이 없어요(판매 ① 약속 4-2). 모든 답에
+/// `idle_logout`(그 역할의 자동 로그아웃을 켰는지: 관리자는 관리자 것, 개통실·직원은 개통실·직원 것, [설정] ⑨)과
+/// `idle_minutes`(손대지 않는 시간, 분)가 있어요.
 pub async fn get(g: AnyGet, State(st): State<St>) -> ApiResult {
     let s = g.s;
+    let idle_logout = if s.role == Role::Admin {
+        st.settings.admin_idle_logout()
+    } else {
+        st.settings.office_staff_idle_logout()
+    };
+    let idle_minutes = st.settings.idle_logout_minutes();
     if s.role == Role::Staff {
         return Ok(Out(json!({
             "role": s.role.as_str(),
@@ -198,13 +205,15 @@ pub async fn get(g: AnyGet, State(st): State<St>) -> ApiResult {
             "display": s.display,
             "expires_at": s.expires_at,
             "server_version": crate::server_version(),
+            "idle_logout": idle_logout,
+            "idle_minutes": idle_minutes,
         })));
     }
     // 맨 위 줄의 `Ops` 알림이 새 값이 되게 먼저 읽어 둬요.
     st.ops.get().refresh().await;
     let mut list = notices(&st);
     list.extend(slip_notices(&st).await);
-    let mut out = json!({
+    Ok(Out(json!({
         "role": s.role.as_str(),
         "name": s.name,
         "display": s.display,
@@ -212,11 +221,9 @@ pub async fn get(g: AnyGet, State(st): State<St>) -> ApiResult {
         "server_version": crate::server_version(),
         "public_url": st.settings.public_url(),
         "notices": list,
-    });
-    if s.role == Role::Admin {
-        out["idle_logout"] = json!(st.settings.admin_idle_logout());
-    }
-    Ok(Out(out))
+        "idle_logout": idle_logout,
+        "idle_minutes": idle_minutes,
+    })))
 }
 
 /// `POST /pc/api/logout`: 쿠키가 없어도 돼요. 살아 있는 PC 세션이면 끝내고 `{}` + 쿠키 지우기. 쓰기 멈춤의

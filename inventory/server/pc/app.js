@@ -5,7 +5,7 @@ import { api } from './api.js';
 import { h, clear } from './dom.js';
 import {
   titleFor, menuFor, tabsFor, parseHash, defaultTab, headTitle, badgeText, noticeLevel, idleOver, pendingDevices,
-  activityStep, idleLogoutOn, sameUser,
+  activityStep, idleLogoutOn, idleMs, sameUser,
 } from './logic.js';
 import { VIEWS } from './tabs.js';
 import { renderLogin } from './view-login.js';
@@ -13,7 +13,7 @@ import { slipClear } from './view-slip.js';
 import { closeSlipDetails } from './view-slips.js';
 
 const REFRESH_MS = 30_000;
-// 관리자 30분 자동 로그아웃(화면 U1): 마지막으로 손댄 때를 이 브라우저에 적어서 탭끼리 나눠 써요.
+// 자동 로그아웃(화면 U1, [설정] ⑨): 마지막으로 손댄 때를 이 브라우저에 적어서 탭끼리 나눠 써요.
 // 손댄 것은 15초에 한 번까지만 적어요. 30초 새로 고침은 손댄 것으로 치지 않아요.
 const ACTIVE_KEY = 'gp.pc.active';
 const ACTIVE_EVERY_MS = 15_000;
@@ -108,16 +108,18 @@ function lastActive() {
   return memActive === null ? stored : Math.max(stored, memActive);
 }
 
-/** 관리자 세션이 30분 손대지 않았나요? 관리자가 아니거나 자동 로그아웃을 껐으면([설정] ⑨) 늘 거짓이에요. */
-function adminIdle(session) {
-  return session.role === 'admin' && idleLogoutOn(session) && idleOver(lastActive(), Date.now());
+/** 이 세션이 고른 시간(처음 30분) 동안 손대지 않았나요? 그 역할의 자동 로그아웃을 껐으면([설정] ⑨) 늘 거짓이에요. */
+function sessionIdle(session) {
+  return idleLogoutOn(session) && idleOver(lastActive(), Date.now(), idleMs(session));
 }
 
-// 손대면: 관리자가 30분 넘게 손 놓았으면(PC가 잠들어 tick이 멈췄어도) 이 손으로 이어 가지 않고 바로 로그아웃해요.
+// 손대면: 자동 로그아웃을 켠 세션이 고른 시간 넘게 손 놓았으면(PC가 잠들어 tick이 멈췄어도) 이 손으로 이어 가지 않고
+// 바로 로그아웃해요.
 // 이 손은 아래로 보내지 않고(stopImmediatePropagation) 화면도 먼저 비워서 그 아래 단추에 닿지 않아요.
 function onActivity(e) {
   if (!frame) return;
-  const step = activityStep(frame.session.role, lastActive(), Date.now(), idleLogoutOn(frame.session));
+  const s = frame.session;
+  const step = activityStep(s.role, lastActive(), Date.now(), idleLogoutOn(s), idleMs(s));
   if (step === 'logout') {
     e.stopImmediatePropagation();
     stopFrame();
@@ -154,12 +156,10 @@ async function start() {
     );
     return;
   }
-  if (session.role === 'admin') {
-    if (lastActive() === null) markActive(true);
-    if (adminIdle(session)) {
-      logout();
-      return;
-    }
+  if (lastActive() === null) markActive(true);
+  if (sessionIdle(session)) {
+    logout();
+    return;
   }
   drawFrame(session);
 }
@@ -369,7 +369,7 @@ function busyEditing() {
 async function tick() {
   const f = frame;
   if (!f) return;
-  if (adminIdle(f.session)) {
+  if (sessionIdle(f.session)) {
     logout();
     return;
   }

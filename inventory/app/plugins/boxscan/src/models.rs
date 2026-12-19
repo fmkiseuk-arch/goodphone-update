@@ -268,3 +268,9 @@ pub struct ImportModelsRequest {
   pub text: String,
   pub replace: bool,
 }
+
+/// 최근 앱 목록 화면 가리기 켜기/끄기(관리자 [설정] ⑩). 칸 이름은 코틀린 `HideRecentsArgs`와 같아요.
+#[derive(Debug, Clone, Serialize)]
+pub struct HideRecentsRequest {
+  pub on: bool,
+}

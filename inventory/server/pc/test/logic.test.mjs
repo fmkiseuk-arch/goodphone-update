@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import {
   titleFor, splitNumbers, fmtWon, parseMoney, fmtKst, fmtAgo, copyNumbers, confirmState,
   retryText, tabsFor, parseHash, shouldLogout, sameUser, defaultTab, headTitle,
-  menuFor, noticeLevel, badgeText, savedRole, IDLE_MS, idleOver, activityStep, idleLogoutOn, loginRefusalText, todayCards, monthMissingPlaces,
+  menuFor, noticeLevel, badgeText, savedRole, IDLE_MS, IDLE_MINUTES, idleMs, idleMinutesText, idleOver, activityStep, idleLogoutOn, loginRefusalText, todayCards, monthMissingPlaces,
   markText, flagText, countText, supplierText, receiveText, stateText, modelText, appModelText, eventText,
   carrierText, eventLine, unitStateText, actionKindText, confirmDoneText, undoConfirmText,
   lookupHash, stockQuery, stockCellText, countCell, stockModelText, stockUnitsPath,
@@ -178,23 +178,60 @@ describe('메뉴와 틀(화면 U1)', () => {
     assert.equal(activityStep('admin', now - IDLE_MS + 1, now), 'mark');
     assert.equal(activityStep('admin', null, now), 'mark');
     assert.equal(activityStep('admin', NaN, now), 'mark');
-    assert.equal(activityStep('office', now - 5 * IDLE_MS, now), 'none');
-    assert.equal(activityStep('staff', now - 5 * IDLE_MS, now), 'none');
     assert.equal(activityStep(undefined, now - 5 * IDLE_MS, now), 'none');
+    assert.equal(activityStep('x', now - 5 * IDLE_MS, now), 'none');
   });
-  test('activityStep: 자동 로그아웃을 끄면 오래 손 놓아도 로그아웃하지 않고 지금만 적어요', () => {
+  test('activityStep: 개통실·직원도 켜 두면 손 놓은 시간이 지나 처음 손댈 때 로그아웃(사장님 요청 2026-12-19)', () => {
+    const now = 10 * IDLE_MS;
+    for (const role of ['office', 'staff']) {
+      assert.equal(activityStep(role, now - IDLE_MS, now, true), 'logout', role);
+      assert.equal(activityStep(role, now - IDLE_MS + 1, now, true), 'mark', role);
+    }
+  });
+  test('activityStep: 자동 로그아웃을 끄면 오래 손 놓아도 로그아웃하지 않고 지금만 적어요(나중에 켜도 바로 끊기지 않게)', () => {
     const now = 10 * IDLE_MS;
     assert.equal(activityStep('admin', now - 5 * IDLE_MS, now, false), 'mark');
     assert.equal(activityStep('admin', now - 5 * IDLE_MS, now, true), 'logout');
-    assert.equal(activityStep('office', now - 5 * IDLE_MS, now, false), 'none');
+    assert.equal(activityStep('office', now - 5 * IDLE_MS, now, false), 'mark');
+    assert.equal(activityStep('staff', now - 5 * IDLE_MS, now, false), 'mark');
   });
-  test('idleLogoutOn: 세션 답의 idle_logout이 거짓일 때만 꺼짐(없거나 모르면 켜짐)', () => {
+  test('activityStep · idleOver: 고른 시간(ms)으로 견줘요', () => {
+    const now = 100 * IDLE_MS;
+    const ten = 10 * 60_000;
+    assert.equal(activityStep('office', now - ten, now, true, ten), 'logout');
+    assert.equal(activityStep('office', now - ten + 1, now, true, ten), 'mark');
+    assert.equal(activityStep('admin', now - IDLE_MS, now, true, 2 * IDLE_MS), 'mark');
+    assert.equal(idleOver(0, ten, ten), true);
+    assert.equal(idleOver(1, ten, ten), false);
+  });
+  test('idleMs: 세션 답의 idle_minutes가 고를 수 있는 값이면 그 분, 아니면 30분', () => {
+    assert.deepEqual(IDLE_MINUTES, [10, 20, 30, 60, 120, 240, 480]);
+    assert.equal(idleMs({ idle_minutes: 10 }), 600_000);
+    assert.equal(idleMs({ idle_minutes: 480 }), 28_800_000);
+    for (const bad of [0, 15, -10, 30.5, '60', null, undefined, NaN, 721]) {
+      assert.equal(idleMs({ idle_minutes: bad }), IDLE_MS, String(bad));
+    }
+    assert.equal(idleMs(null), IDLE_MS);
+    assert.equal(idleMs(undefined), IDLE_MS);
+  });
+  test('idleMinutesText: 60분부터는 시간으로', () => {
+    assert.deepEqual(IDLE_MINUTES.map(idleMinutesText), ['10분', '20분', '30분', '1시간', '2시간', '4시간', '8시간']);
+  });
+  test('idleLogoutOn: 관리자는 idle_logout이 거짓일 때만 꺼짐(없거나 모르면 켜짐)', () => {
     assert.equal(idleLogoutOn({ role: 'admin', idle_logout: false }), false);
     assert.equal(idleLogoutOn({ role: 'admin', idle_logout: true }), true);
     assert.equal(idleLogoutOn({ role: 'admin' }), true);
     assert.equal(idleLogoutOn({ role: 'admin', idle_logout: 'no' }), true);
     assert.equal(idleLogoutOn(null), true);
     assert.equal(idleLogoutOn(undefined), true);
+  });
+  test('idleLogoutOn: 개통실·직원은 idle_logout이 참일 때만 켜짐(없거나 모르면 꺼짐, 로그인 그대로)', () => {
+    for (const role of ['office', 'staff']) {
+      assert.equal(idleLogoutOn({ role, idle_logout: true }), true, role);
+      assert.equal(idleLogoutOn({ role, idle_logout: false }), false, role);
+      assert.equal(idleLogoutOn({ role }), false, role);
+      assert.equal(idleLogoutOn({ role, idle_logout: 'yes' }), false, role);
+    }
   });
   test('loginRefusalText: 개통실 거절이면 직원 안내', () => {
     assert.equal(loginRefusalText('office', { code: 'forbidden', message: 'm' }),

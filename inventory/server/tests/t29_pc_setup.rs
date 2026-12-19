@@ -208,7 +208,8 @@ fn settings_admin_only_and_validated() {
         r.json(),
         json!({"office_names": ["박시험"], "payment_methods": ["여신"],
                "carriers": ["SKT", "KT", "LG U+", "자급제"], "min_app_version": "0.1.0",
-               "admin_idle_logout": true})
+               "admin_idle_logout": true, "office_staff_idle_logout": false,
+               "idle_logout_minutes": 30, "app_hide_recents": false})
     );
     let r = h.patch(
         "/pc/api/settings",
@@ -219,7 +220,8 @@ fn settings_admin_only_and_validated() {
         r.json(),
         json!({"office_names": ["박시험"], "payment_methods": ["여신", "카드"],
                "carriers": ["SKT", "KT", "LG U+", "자급제"], "min_app_version": "0.1.0",
-               "admin_idle_logout": true})
+               "admin_idle_logout": true, "office_staff_idle_logout": false,
+               "idle_logout_minutes": 30, "app_hide_recents": false})
     );
     assert_eq!(
         office.get("/pc/api/lists").json()["payment_methods"],
@@ -316,12 +318,132 @@ fn admin_idle_logout_toggle() {
                     "before": true, "after": false})
         ]
     );
-    // 개통실 세션 답에는 없어요(관리자 화면만 저절로 로그아웃돼요).
+    // 개통실 세션 답의 `idle_logout`은 개통실·직원 켜기/끄기예요(관리자 것을 꺼도 그대로 꺼짐).
     let v = ts.pc_office("박시험").get("/pc/api/session").json();
-    assert!(v.get("idle_logout").is_none(), "{v}");
+    assert_eq!(v["idle_logout"], false, "{v}");
     let r = h.patch("/pc/api/settings", &json!({"admin_idle_logout": true}));
     assert_eq!(r.status, 200, "{}", r.code());
     assert!(ts.state.settings.admin_idle_logout());
+}
+
+/// 개통실·직원 자동 로그아웃 켜기/끄기와 로그아웃 시간(사장님 요청 2026-12-19): 처음엔 꺼짐 · 30분이고, 세션 답에
+/// 그 역할의 켜기/끄기(`idle_logout`)와 분(`idle_minutes`)이 나와요. 시간은 관리자와 같이 써요. 고른 값 밖이면 400이에요.
+#[test]
+fn office_staff_idle_logout_and_minutes() {
+    let ts = start();
+    let h = ts.pc_admin();
+    let s = h.get("/pc/api/settings").json();
+    assert_eq!(s["office_staff_idle_logout"], false);
+    assert_eq!(s["idle_logout_minutes"], 30);
+    for (who, v) in [
+        (
+            "office",
+            ts.pc_office("박시험").get("/pc/api/session").json(),
+        ),
+        ("staff", ts.pc_staff("김시험").get("/pc/api/session").json()),
+    ] {
+        assert_eq!(v["idle_logout"], false, "{who}: {v}");
+        assert_eq!(v["idle_minutes"], 30, "{who}: {v}");
+    }
+    let a = h.get("/pc/api/session").json();
+    assert_eq!(
+        (a["idle_logout"].clone(), a["idle_minutes"].clone()),
+        (json!(true), json!(30))
+    );
+    for b in [json!("yes"), json!(1), json!(null)] {
+        assert_bad(
+            &h.patch("/pc/api/settings", &json!({"office_staff_idle_logout": b})),
+            "office_staff_idle_logout",
+        );
+    }
+    for m in [
+        json!(0),
+        json!(15),
+        json!(-30),
+        json!(30.5),
+        json!("30"),
+        json!(null),
+        json!(721),
+    ] {
+        assert_bad(
+            &h.patch("/pc/api/settings", &json!({"idle_logout_minutes": m})),
+            "idle_logout_minutes",
+        );
+    }
+    // 처음 값 그대로면 기록이 없어요.
+    let r = h.patch(
+        "/pc/api/settings",
+        &json!({"office_staff_idle_logout": false, "idle_logout_minutes": 30}),
+    );
+    assert_eq!(r.status, 200, "{}", r.code());
+    assert!(settings_events(&ts, "settings").is_empty());
+    let r = h.patch(
+        "/pc/api/settings",
+        &json!({"office_staff_idle_logout": true, "idle_logout_minutes": 120}),
+    );
+    assert_eq!(r.status, 200, "{}", r.code());
+    assert_eq!(r.json()["office_staff_idle_logout"], true);
+    assert_eq!(r.json()["idle_logout_minutes"], 120);
+    assert!(ts.state.settings.office_staff_idle_logout());
+    assert_eq!(ts.state.settings.idle_logout_minutes(), 120);
+    for v in [
+        ts.pc_office("박시험").get("/pc/api/session").json(),
+        ts.pc_staff("김시험").get("/pc/api/session").json(),
+    ] {
+        assert_eq!(
+            (v["idle_logout"].clone(), v["idle_minutes"].clone()),
+            (json!(true), json!(120)),
+            "{v}"
+        );
+    }
+    let a = h.get("/pc/api/session").json();
+    assert_eq!(
+        (a["idle_logout"].clone(), a["idle_minutes"].clone()),
+        (json!(true), json!(120))
+    );
+    assert_eq!(
+        settings_events(&ts, "settings"),
+        vec![
+            json!({"what": "settings", "id": null, "field": "office_staff_idle_logout",
+                    "before": false, "after": true}),
+            json!({"what": "settings", "id": null, "field": "idle_logout_minutes",
+                    "before": 30, "after": 120}),
+        ]
+    );
+    for m in [10, 20, 30, 60, 120, 240, 480] {
+        let r = h.patch("/pc/api/settings", &json!({"idle_logout_minutes": m}));
+        assert_eq!(r.json()["idle_logout_minutes"], m, "{m}");
+    }
+}
+
+/// 폰 앱 최근 앱 목록 화면 가리기 켜기/끄기(사장님 요청 2026-12-19): 처음엔 꺼짐이고, 바꾼 값은 `hello`의
+/// `hide_recents`로 폰에 가요(열쇠 없이 읽어요). 참·거짓이 아니면 400이에요.
+#[test]
+fn app_hide_recents_toggle() {
+    let ts = start();
+    let h = ts.pc_admin();
+    assert_eq!(ts.http().get("/api/v1/hello").json()["hide_recents"], false);
+    for b in [json!("on"), json!(0), json!(null)] {
+        assert_bad(
+            &h.patch("/pc/api/settings", &json!({"app_hide_recents": b})),
+            "app_hide_recents",
+        );
+    }
+    let r = h.patch("/pc/api/settings", &json!({"app_hide_recents": true}));
+    assert_eq!(r.status, 200, "{}", r.code());
+    assert_eq!(r.json()["app_hide_recents"], true);
+    assert!(ts.state.settings.app_hide_recents());
+    assert_eq!(ts.http().get("/api/v1/hello").json()["hide_recents"], true);
+    assert_eq!(
+        settings_events(&ts, "settings"),
+        vec![
+            json!({"what": "settings", "id": null, "field": "app_hide_recents",
+                    "before": false, "after": true})
+        ]
+    );
+    let r = h.patch("/pc/api/settings", &json!({"app_hide_recents": false}));
+    assert_eq!(r.status, 200, "{}", r.code());
+    assert_eq!(ts.http().get("/api/v1/hello").json()["hide_recents"], false);
 }
 
 #[test]

@@ -210,24 +210,44 @@ export function savedRole(v) {
   return v === 'staff' || v === 'admin' ? v : 'office';
 }
 
-/** 관리자 자동 로그아웃까지 손 놓은 시간(30분). */
+/** 자동 로그아웃까지 손 놓은 시간의 처음 값(30분). */
 export const IDLE_MS = 1_800_000;
 
-/** 마지막 손댄 때(ms)부터 30분이 지났나요? 모르는 때(숫자 아님)는 거짓이에요. */
-export function idleOver(lastMs, nowMs) {
-  return typeof lastMs === 'number' && Number.isFinite(lastMs) && nowMs - lastMs >= IDLE_MS;
+/** 마지막 손댄 때(ms)부터 ms(처음 30분)가 지났나요? 모르는 때(숫자 아님)는 거짓이에요. */
+export function idleOver(lastMs, nowMs, ms = IDLE_MS) {
+  return typeof lastMs === 'number' && Number.isFinite(lastMs) && nowMs - lastMs >= ms;
 }
 
-/** 관리자 자동 로그아웃을 켰나요? 세션 답의 `idle_logout`이 거짓일 때만 꺼짐이에요([설정] ⑨, 없거나 모르면 켜짐). */
+/** [설정] ⑨에서 고를 수 있는 자동 로그아웃 시간(분). 서버의 `IDLE_MINUTES`와 같아요. */
+export const IDLE_MINUTES = [10, 20, 30, 60, 120, 240, 480];
+
+/** 세션 답의 `idle_minutes`(분)를 ms로. 고를 수 있는 값이 아니면 30분이에요. */
+export function idleMs(session) {
+  const m = session ? session.idle_minutes : undefined;
+  return IDLE_MINUTES.includes(m) ? m * 60_000 : IDLE_MS;
+}
+
+/** 자동 로그아웃 시간 글: 60분부터는 'n시간'. */
+export function idleMinutesText(m) {
+  return m >= 60 && m % 60 === 0 ? `${m / 60}시간` : `${m}분`;
+}
+
+/**
+ * 이 세션의 자동 로그아웃을 켰나요([설정] ⑨)? 관리자는 세션 답의 `idle_logout`이 거짓일 때만 꺼짐(없거나 모르면 켜짐),
+ * 개통실·직원은 참일 때만 켜짐이에요(없거나 모르면 꺼짐: 사장님 요청 2026-12-19, 로그인 그대로가 기본).
+ */
 export function idleLogoutOn(session) {
+  if (session && (session.role === 'office' || session.role === 'staff')) return session.idle_logout === true;
   return !(session && session.idle_logout === false);
 }
 
-/** 손댈 때 할 일: 관리자가 30분 넘게 손 놓았고 자동 로그아웃이 켜져 있으면(on) 'logout'(PC가 잠들어 멈춘 타이머보다
- *  손이 먼저 와도), 관리자면 'mark'(지금을 적어요), 그 밖은 'none'. */
-export function activityStep(role, lastMs, nowMs, on = true) {
-  if (role !== 'admin') return 'none';
-  return on && idleOver(lastMs, nowMs) ? 'logout' : 'mark';
+const IDLE_ROLES = new Set(['admin', 'office', 'staff']);
+
+/** 손댈 때 할 일: 자동 로그아웃이 켜져 있고(on) 고른 시간(ms) 넘게 손 놓았으면 'logout'(PC가 잠들어 멈춘 타이머보다
+ *  손이 먼저 와도), 아니면 'mark'(지금을 적어요. 꺼져 있어도 적어서 나중에 켜도 바로 끊기지 않아요), 모르는 역할은 'none'. */
+export function activityStep(role, lastMs, nowMs, on = true, ms = IDLE_MS) {
+  if (!IDLE_ROLES.has(role)) return 'none';
+  return on && idleOver(lastMs, nowMs, ms) ? 'logout' : 'mark';
 }
 
 /** 로그인 거절 글: 개통실로 골랐는데 개통실 사람이 아니면(forbidden) 직원 안내, 그 밖은 받은 글. */

@@ -5,7 +5,7 @@ import { api } from './api.js';
 import { h, askText, askYes, toast, rowDirty, dirtyNote } from './dom.js';
 import {
   linesToList, deviceText, deviceActions, replacesQuestion, addressText, fmtKst, pendingDevices, waitKindText,
-  ledgerErrText, ledgerStatusRows,
+  ledgerErrText, ledgerStatusRows, IDLE_MINUTES, idleMinutesText,
 } from './logic.js';
 
 /** 이 화면에 있는 동안 '승인 기다림' 칸만 다시 읽는 간격. */
@@ -88,17 +88,45 @@ async function drawVersion(body, reload) {
     }, '저장')));
 }
 
-/** ⑨ 관리자 자동 로그아웃 켜기/끄기(사장님 요청). 바꾼 값은 다음 세션 확인(30초 안)부터 이 PC·다른 PC에 들어가요. */
+/**
+ * ⑨ 자동 로그아웃 켜기/끄기와 시간(사장님 요청): 관리자는 처음 켜짐, 개통실·직원은 처음 꺼짐(로그인 그대로), 시간은 세 역할
+ * 같이 처음 30분. 바꾼 값은 다음 세션 확인(30초 안)부터 이 PC·다른 PC에 들어가요.
+ */
 async function drawIdle(body, reload) {
   const settings = await api('GET', '/settings');
-  const box = h('input', { id: 'set-idle-logout', type: 'checkbox', checked: settings.admin_idle_logout !== false });
+  const admin = h('input', { id: 'set-idle-logout', type: 'checkbox', checked: settings.admin_idle_logout !== false });
+  const others = h('input', { id: 'set-idle-office', type: 'checkbox', checked: settings.office_staff_idle_logout === true });
+  const now = IDLE_MINUTES.includes(settings.idle_logout_minutes) ? settings.idle_logout_minutes : 30;
+  const minutes = h('select', { id: 'set-idle-minutes' },
+    IDLE_MINUTES.map(m => h('option', { value: String(m), selected: m === now }, idleMinutesText(m))));
+  const save = () => patchSettings({
+    admin_idle_logout: admin.checked,
+    office_staff_idle_logout: others.checked,
+    idle_logout_minutes: Number(minutes.value),
+  }, reload);
   body.append(
     h('p', { class: 'note' },
-      '켜 두면 관리자 화면을 30분 동안 손대지 않을 때 저절로 로그아웃돼요. 여러 사람이 쓰는 PC면 켜 두기를 권해요.'),
+      '켜 둔 화면은 아래 시간 동안 손대지 않으면 저절로 로그아웃돼요. 여러 사람이 쓰는 PC면 켜 두기를 권해요. '
+      + '개통실·직원은 처음엔 꺼져 있어서 로그인이 그대로 이어져요(12시간이 지나면 다시 로그인해요).'),
+    h('div', { class: 'row' }, h('label', { for: 'set-idle-logout', class: 'inline' }, admin, ' 관리자 화면 자동 로그아웃')),
+    h('div', { class: 'row' }, h('label', { for: 'set-idle-office', class: 'inline' }, others, ' 개통실·직원 화면 자동 로그아웃')),
     h('div', { class: 'row' },
-      h('label', { for: 'set-idle-logout', class: 'inline' }, box, ' 30분 손대지 않으면 로그아웃'),
+      h('label', { for: 'set-idle-minutes' }, '손대지 않는 시간 '), minutes,
+      h('button', { type: 'button', class: 'primary', on: { click: save } }, '저장')));
+}
+
+/** ⑩ 폰 앱 최근 앱 목록 화면 가리기 켜기/끄기(사장님 요청, 처음 꺼짐). 폰은 앱을 열거나 돌아올 때 새 값을 받아요. */
+async function drawHideRecents(body, reload) {
+  const settings = await api('GET', '/settings');
+  const box = h('input', { id: 'set-hide-recents', type: 'checkbox', checked: settings.app_hide_recents === true });
+  body.append(
+    h('p', { class: 'note' },
+      '켜 두면 폰에서 최근 앱 목록을 열 때 재고 앱 화면이 보이지 않게 가려요(손님 이름·번호가 비치지 않게). '
+      + '안드로이드 13보다 낮은 폰은 화면 캡처도 같이 막혀요. 앱 0.7.2부터 되고, 폰에서 앱을 다시 열거나 돌아올 때 들어가요.'),
+    h('div', { class: 'row' },
+      h('label', { for: 'set-hide-recents', class: 'inline' }, box, ' 최근 앱 목록에서 화면 가리기'),
       h('button', {
-        type: 'button', class: 'primary', on: { click: () => patchSettings({ admin_idle_logout: box.checked }, reload) },
+        type: 'button', class: 'primary', on: { click: () => patchSettings({ app_hide_recents: box.checked }, reload) },
       }, '저장')));
 }
 
@@ -424,7 +452,8 @@ export async function renderSettings(root, ctx) {
     devices,
     section('⑦ 앱 주소', async body => drawAddress(body, ctx)),
     section('⑧ 판매 장부 연결', ledgerDraw()),
-    section('⑨ 관리자 자동 로그아웃', drawIdle),
+    section('⑨ 자동 로그아웃', drawIdle),
+    section('⑩ 폰 앱 화면 가리기', drawHideRecents),
   ];
   root.append(wait.el, ...parts.map(p => p.el));
   await Promise.all([wait.reload(), ...parts.map(p => p.reload())]);

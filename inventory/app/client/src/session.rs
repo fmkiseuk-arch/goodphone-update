@@ -627,21 +627,34 @@ impl AppCore {
         Ok(())
     }
 
-    /// 앱을 켤 때와 돌아올 때: `hello`(열쇠 없이) → 열쇠가 있으면 `me`.
+    /// 앱을 켤 때와 돌아올 때: `hello`(열쇠 없이) → 열쇠가 있으면 `me`. `hello`의 `hide_recents`(참일 때만 켜짐)를
+    /// 적어 둬요. `hello`가 안 되거나 모양이 틀리면 마지막 값 그대로예요.
     pub fn app_opened(&self) {
         let a = self.get("/api/v1/hello", None);
         if let (true, Some(j)) = (a.ok(), a.json.as_ref()) {
             if hello_ok(j) {
                 let min = j.get("min_app_version").and_then(Value::as_str).unwrap_or("");
-                if version_le(min, APP_VERSION) {
-                    let _ = self.store.update_local(|l| l.update_needed = None);
-                }
+                let hide = j.get("hide_recents") == Some(&Value::Bool(true));
+                let fresh = version_le(min, APP_VERSION);
+                let _ = self.store.update_local(|l| {
+                    if fresh {
+                        l.update_needed = None;
+                    }
+                    l.hide_recents = hide;
+                });
             }
         }
         if let Some((key, batch)) = self.pick_key() {
             let _ = self.me_with(&key, batch.as_deref());
         }
         self.ask_photo_lists();
+    }
+}
+
+impl AppCore {
+    /// 최근 앱 목록에서 화면을 가릴지(마지막으로 받은 `hello`, 관리자 [설정] ⑩).
+    pub fn hide_recents(&self) -> bool {
+        self.store.local().hide_recents
     }
 }
 

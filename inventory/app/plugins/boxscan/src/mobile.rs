@@ -69,4 +69,10 @@ impl<R: Runtime> Boxscan<R> {
   pub async fn forget_learned(&self) -> crate::Result<Models> {
     Ok(self.0.run_mobile_plugin_async("forgetLearned", ()).await?)
   }
+
+  /// 최근 앱 목록에서 화면을 가릴지 켜거나 꺼요(러스트에서만 불러요, 화면 명령이 아니에요).
+  pub fn set_hide_recents(&self, on: bool) -> crate::Result<()> {
+    let _: serde_json::Value = self.0.run_mobile_plugin("setHideRecents", HideRecentsRequest { on })?;
+    Ok(())
+  }
 }

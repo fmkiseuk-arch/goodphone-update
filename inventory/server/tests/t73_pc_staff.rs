@@ -322,10 +322,18 @@ fn staff_session_is_trimmed() {
     assert_eq!(staff.status, 200);
     assert_eq!(
         keys(staff.json()),
-        ["display", "expires_at", "name", "role", "server_version"]
-            .into_iter()
-            .map(String::from)
-            .collect()
+        [
+            "display",
+            "expires_at",
+            "idle_logout",
+            "idle_minutes",
+            "name",
+            "role",
+            "server_version"
+        ]
+        .into_iter()
+        .map(String::from)
+        .collect()
     );
     let office = ts.pc_office("박시험").get("/pc/api/session").json();
     assert!(office.get("public_url").is_some());
