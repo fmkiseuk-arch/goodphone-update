@@ -962,6 +962,14 @@ describe('form', () => {
     const off = fresh(MOB, [['a1', a1], ['a2', ''], ['a3', ''], ['chOff', ['a1', true]], ['chOffD', ['a1', '2027-01-05']]]).F;
     assert.deepEqual(off.chAdd[0].slice(4), [true, '2027-01-05']);
     assert.ok(off.note.chAddNote.endsWith(' · 유지일보다 빠른 날짜가 있어요'));
+    /* 부가 해지 가능일이 비면(사장님: 고정 날짜 없이 고칠 수 있게) 줄마다 날짜를 고르고, 채우는 곳은 PC [자료] ⑤ 날 수 */
+    const adm = structuredClone(FX.admin);
+    delete adm.note['부가 해지 가능일'];
+    const blank = fresh(MOB, [['a1', a1], ['a2', ''], ['a3', '']], adm).F;
+    assert.equal(blank.note.chAddNote, '부가 해지 가능일이 비어 있어요. 줄마다 해지일을 골라 주세요 (관리자가 PC [자료] ⑤ 날 수에 일수를 적으면 먼저 채워져요)');
+    assert.deepEqual(blank.chAdd.map(r => r[5]), ['', '']);
+    const picked = fresh(MOB, [['a1', a1], ['a2', ''], ['a3', ''], ['chOff', ['a1', true]], ['chOffD', ['a1', '2027-02-01']]], adm).F;
+    assert.deepEqual(picked.chAdd[0].slice(4), [true, '2027-02-01'], '비어 있어도 고른 날짜는 그대로');
   });
   test('결합 상담 칸: 회선 칸은 회선 조건이 있는 결합만, 조건 칸은 줄이 둘 이상일 때만', () => {
     const n = fresh(MOB).F;
@@ -1001,7 +1009,7 @@ describe('form', () => {
     assert.equal(x.off.chWdX, true);
     assert.ok(x.note.chWNote.endsWith(' · 유지일보다 빠른 날짜가 있어요'));
     const lg = fresh({ mode: 'w', wcar: 'LGUPLUS', inet: 'lg-i500' }).F;
-    assert.equal(lg.note.chWNote, '안내장 탭 인터넷TV 유지일이 비어 있어요. 변경일을 직접 골라 주세요');
+    assert.equal(lg.note.chWNote, '인터넷TV 유지일이 비어 있어요. 변경일을 직접 골라 주세요 (관리자가 PC [자료] ⑤ 날 수에 일수를 적으면 먼저 채워져요)');
     assert.equal(lg.value.chWdI, '');
   });
   test('결합 안내: 연계 모바일 요금으로 자동 고른 조건이면 그 말을 붙이고, 직접 고르면 떼요', () => {

@@ -664,13 +664,13 @@ function devSrc(q){const d0=curDev();q=String(q||'').trim();if(d0&&q==devLabel(d
       N.chPlanNote2=!S.chPlan?'':!S.chPlan2?'두 번 바꿀 때만 고르세요 (예: 유지일 뒤 중간 요금제 → 나중에 더 낮은 요금제)':!P2?'2차 변경일을 골라 주세요':(S.chPlanD&&P2<=S.chPlanD?'2차 변경일이 1차 변경일보다 빠르거나 같아요':'');
       const AL=[['a1','부가1'],['a2','부가2'],['a3','부가3']].filter(x=>S[x[0]]).map(x=>[x[0],x[1],S[x[0]],addFee(x[0])]);if(S.ins)AL.push(['ins','보험',S.ins,insFee()]);
       F.chAdd=AL.map(x=>x.concat([off.includes(x[0]),OD[x[0]]||defA]));
-      N.chAddNote=(ad?'해지일 기본 = 안내장 기준 '+ad+'일 → '+ymdS(defA)+' · 줄마다 바꿀 수 있어요':'안내장 탭 \'부가 해지 가능일\'이 비어 있어요. 줄마다 해지일을 고르거나 안내장 탭에 일수를 적어 주세요')+(off.some(k=>OD[k]&&defA&&OD[k]<defA)?' · 유지일보다 빠른 날짜가 있어요':'');}
+      N.chAddNote=(ad?'해지일 기본 = 안내장 기준 '+ad+'일 → '+ymdS(defA)+' · 줄마다 바꿀 수 있어요':'부가 해지 가능일이 비어 있어요. 줄마다 해지일을 골라 주세요 (관리자가 PC [자료] ⑤ 날 수에 일수를 적으면 먼저 채워져요)')+(off.some(k=>OD[k]&&defA&&OD[k]<defA)?' · 유지일보다 빠른 날짜가 있어요':'');}
     /* 요금 변경 계획 유선 (사본 csFill 유선 갈래). 날짜 기본 = 오늘 + 인터넷TV 유지일(사본 chCar) */
     const wx=String(S.wx||'').trim(),cc=ch('chComb'),CR=cc!='-'&&cc!==''?combList().filter(x=>x[1]==cc):[];F.chWxName=w?wx:'';hide(!wx,'chWxFee','chWx','chWdX');hide(CR.length<2,'chCombC');
     const wd=+nv('인터넷TV 유지일',W2CAR[S.wcar]||'SKT')||0,defW=wd?dAfter(wd):'';let early=false;
     Object.assign(V,{chInet:ch('chInet'),chTv:ch('chTv'),chTv2:ch('chTv2'),chComb:cc,chCombC:s0(S.chCombC),chWxFee:won(S.chWxFee),chWx:!!S.chWx});
     for(const [id,on] of [['chWdI',ch('chInet')!='-'],['chWdT',ch('chTv')!='-'],['chWdT2',ch('chTv2')!='-'],['chWdX',!!S.chWx],['chWdC',cc!='-']]){of[id]=!on;V[id]=S[id]||defW;if(on&&S[id]&&defW&&S[id]<defW)early=true;}
-    N.chWNote=w?(wd?'변경일 기본 = 안내장 기준 '+wd+'일 → '+ymdS(defW)+' · 항목마다 바꿀 수 있어요':'안내장 탭 인터넷TV 유지일이 비어 있어요. 변경일을 직접 골라 주세요')+(early?' · 유지일보다 빠른 날짜가 있어요':''):'';
+    N.chWNote=w?(wd?'변경일 기본 = 안내장 기준 '+wd+'일 → '+ymdS(defW)+' · 항목마다 바꿀 수 있어요':'인터넷TV 유지일이 비어 있어요. 변경일을 직접 골라 주세요 (관리자가 PC [자료] ⑤ 날 수에 일수를 적으면 먼저 채워져요)')+(early?' · 유지일보다 빠른 날짜가 있어요':''):'';
     F.opts=choices();return F;}
   /* ---------- 즐겨찾기 ---------- */
   function applyLoaded(o,keep){Object.assign(S,o);
