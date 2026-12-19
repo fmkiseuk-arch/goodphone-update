@@ -55,14 +55,14 @@ fn post_then_mine() {
     let slip = &v["slip"];
     let no = slip["no"].as_str().unwrap().to_string();
     assert!(!no.is_empty());
-    assert_eq!(slip["cust"]["name"], "홍*험");
+    assert_eq!(slip["cust"]["name"], "홍시험");
     assert_eq!(slip["seller"], "김시험");
     assert_eq!(slip["store"], "창동");
     let mine = core.slips_mine().unwrap();
     let rows = mine["rows"].as_array().unwrap();
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0]["no"], no.as_str());
-    // 접수는 폰에 아무 데도 남지 않아요(가린 이름도, 주민번호도)
+    // 접수는 폰에 아무 데도 남지 않아요(이름도, 주민번호도)
     assert!(!any_file_has(t.path(), "홍시험".as_bytes()));
     assert!(!any_file_has(t.path(), "900101".as_bytes()));
     assert!(!any_file_has(t.path(), no.as_bytes()));
@@ -120,7 +120,7 @@ fn get_other_404() {
     let t = TempDir::new();
     let core = kim(&mut kit, t.path());
     let no = core.post_slip(&body(REQ1, "1234567")).unwrap()["slip"]["no"].as_str().unwrap().to_string();
-    // 내 것은 처음 입력 기록까지(가린 값)
+    // 내 것은 처음 입력 기록까지(손님 값 그대로)
     let mine = core.slip_get(&no).unwrap();
     assert_eq!(mine["slip"]["no"], no.as_str());
     assert!(mine["slip"]["first"].as_array().is_some_and(|f| !f.is_empty()));

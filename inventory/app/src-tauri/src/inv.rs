@@ -572,7 +572,7 @@ pub async fn inv_slip_mine(core: Core<'_>) -> Answer {
     tauri::async_runtime::spawn_blocking(move || core.slips_mine().map_err(to_value)).await.map_err(|_| join_failed())?
 }
 
-/// 접수 상세 `{slip}`(가린 처음 입력 기록 `first` 포함).
+/// 접수 상세 `{slip}`(처음 입력 기록 `first` 포함, 손님 값 그대로).
 #[tauri::command]
 pub async fn inv_slip_get(core: Core<'_>, no: String) -> Answer {
     let core = core_of(&core)?;
