@@ -2468,6 +2468,45 @@ async function main() {
       await clean(step);
     }
 
+    step = '41d. 판매 ④ 개통실 접수: office_store_region_warns';
+    {
+      // office_store_region_warns: 개통실(오늘 매장이 없어 칸은 서울)은 고른 매장의 설정 지역과 견줘 경고해요(막지 않음).
+      // 창동(3)은 설정이 충청 → '매장 지역(충청)과 다른 시세표(서울)예요'. 설정에 없는 본점(1)은 서울로 봐서 지역 경고가 없어요.
+      await open('slip-office');
+      await visible('inv-home');
+      const priceOffice = { ...PRICE, conf: { ...PRICE.conf, store_region: { 3: '충청' } } };
+      await page.evaluate((p) => {
+        window.__gp_price = p;
+        window.__fakeState.priceRegion = null;
+      }, priceOffice);
+      await button('상담').click();
+      await visible('inv-consult');
+      await slipQuote();
+      await waitPb('.pb-total .pb-v', '10만');
+      check((await page.locator('#pb-region').inputValue()) === '서울', '개통실 칸 지역이 서울이 아니에요');
+      await slipGo.click();
+      await page.locator('#slip-as-place').waitFor();
+      await slipCust('단가손님넷');
+      await page.locator('#slip-as-place').selectOption({ label: '창동' });
+      await page.locator('#slip-as-seller').selectOption('김시험');
+      await laterOn();
+      await page.locator('#slip-deal-cash_in').fill('100000');
+      await slipGo.click();
+      await slipSum.waitFor();
+      let warns = await slipSum.locator('.slip-price-warn').allTextContents();
+      check(JSON.stringify(warns) === JSON.stringify(['매장 지역(충청)과 다른 시세표(서울)예요']),
+        `창동(충청)을 고른 개통실 경고가 달라요(${warns.join(' / ')})`);
+      check(await slipSum.getByRole('button', { name: '접수 확정' }).isEnabled(), '지역 경고가 있다고 [접수 확정]이 잠겼어요');
+      await page.locator('#slip-as-place').selectOption({ label: '본점' });
+      await slipSum.waitFor({ state: 'detached', timeout: 5000 });
+      await page.locator('#slip-as-seller').selectOption(`${BAD}이시험`);
+      await slipGo.click();
+      await slipSum.waitFor();
+      warns = await slipSum.locator('.slip-price-warn').allTextContents();
+      check(warns.length === 0, `설정에 없는 본점(서울)인데 단가표 경고가 있어요(${warns.join(' / ')})`);
+      await clean(step);
+    }
+
     step = '12. 승인 기다림이 한 번 실패해도 계속 물어요';
     await open('waitretry');
     await visible('inv-login');

@@ -3398,6 +3398,20 @@ async function main() {
       check(!(await inst.isChecked()), '공통 조건이 처음부터 켜져 있어요');
       await inst.check();
       await waitPb('.pb-total .pb-v', '0원');
+      // row_change: 조건 줄을 둘째 블록(17줄, 20만)으로 바꾸면 그 줄 단가 · 고른 부가와 공통 조건은 그대로예요.
+      // 부가 체크를 바꿔 다시 그려도 고른 줄이 그대로이고, 맨 위 줄로 돌아오면 처음 값이에요.
+      await pg.locator('#pb-row').selectOption('17');
+      await waitPb('.pb-base .pb-v', '20만');
+      await waitPb('.pb-total .pb-v', '27만');
+      check(await inst.isChecked(), '조건 줄을 바꾸자 공통 조건이 꺼졌어요');
+      await box.getByRole('checkbox', { name: /^가상부가1 / }).uncheck();
+      await waitPb('.pb-unjoined .pb-v', '+7만 · 추가금 문의 1개');
+      await waitPb('.pb-total .pb-v', '32만');
+      check((await pg.locator('#pb-row').inputValue()) === '17', '부가 체크를 바꿨더니 고른 조건 줄이 처음 줄로 돌아갔어요');
+      await box.getByRole('checkbox', { name: /^가상부가1 / }).check();
+      await pg.locator('#pb-row').selectOption('6');
+      await waitPb('.pb-base .pb-v', '-7만');
+      await waitPb('.pb-total .pb-v', '0원');
 
       // keeps_seen_table_until_reload: 관리자가 새 판(3)을 올려도 칸은 본 판(1) + 알림 줄. [새로 보기]를 눌러야 바꿔요.
       const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'gp-pb-')), 'price-test.xlsx');
