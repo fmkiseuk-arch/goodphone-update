@@ -429,15 +429,38 @@ function field(f, sale) {
   if (f.kind === 'area') attrs.rows = 2;
   const off = key === 'serial' && !!(SL.deal.serial_later || SL.deal.usim_only);
   if (off) attrs.disabled = true;
+  // 이름 칸(고객명·대리인·관계·은행·예금주)은 숫자를, 계좌는 숫자·하이픈 말고를 칠 때 바로 빼요(한글 조합 중엔 기다려요).
+  const tk = F.typeKind(f.id);
+  const tNote = tk ? h('p', { class: 'note slip-type-note', role: 'status' }) : null;
+  if (tNote) tNote.hidden = true;
+  const filterNow = (el) => {
+    const v = el.value;
+    const t = F.typeFilter(f.id, v);
+    if (t === v) return;
+    const at = Math.max(0, (el.selectionStart == null ? v.length : el.selectionStart) - (v.length - t.length));
+    el.value = t;
+    try { el.setSelectionRange(at, at); } catch (e) { /* 고를 수 없는 칸 */ }
+    tNote.textContent = F.TYPE_NOTE[tk];
+    tNote.hidden = false;
+  };
   attrs.oninput = (ev) => {
+    if (tk && !ev.isComposing) filterNow(ev.target);
     obj[key] = ev.target.value;
     if (key === 'serial') setSerialNote('');
     touched();
   };
+  if (tk) {
+    attrs.oncompositionend = (ev) => {
+      filterNow(ev.target);
+      obj[key] = ev.target.value;
+    };
+    attrs.onblur = () => { tNote.hidden = true; };
+  }
   if (key === 'serial') attrs.onchange = (ev) => serialCheck(ev.target.value);
   const input = h(f.kind === 'area' ? 'textarea' : 'input', attrs);
   input.value = obj[key] == null ? '' : String(obj[key]);
   wrap.append(input);
+  if (tNote) wrap.append(tNote);
   const chips = key === 'route' ? (SL.lists && SL.lists.routes) || [] : key === 'usim' ? F.USIM_KINDS : [];
   if (chips.length) {
     wrap.append(h('div', { class: 'chips slip-chips' }, chips.map((text) => btn(String(text), 'chip', () => {

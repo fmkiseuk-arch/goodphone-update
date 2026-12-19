@@ -45,6 +45,47 @@ const SKS = ['모바일', '세컨', '유선'];
 const SALE_TEXT = ['sk', 'car', 'wcar', 'typ', 'dev', 'code', 'color', 'plan', 'planFull', 'benefit', 'chg', 'ins', 'a1', 'a2', 'a3', 'pay', 'dc'];
 const SALE_MONEY = ['price', 'sup', 'ext', 'cardAmt', 'cash', 'P'];
 
+/**
+ * 이름 칸(고객명·대리인·관계·은행·예금주) 규칙: 한글(완성된 글자)·영문·띄어쓰기와 법인 이름에 쓰는 ( ) . , & · - ' 만,
+ * 글자가 하나는 있어야 해요. 숫자·자음만·다른 기호는 오타로 봐요(서버 name_ok와 같아요).
+ */
+export function nameOk(s) {
+  const t = String(s == null ? '' : s).trim();
+  return /^[가-힣A-Za-z\s.,&·()'-]+$/.test(t) && /[가-힣A-Za-z]/.test(t);
+}
+
+/** 계좌: 숫자·하이픈·빈칸만, 숫자가 하나는 있어야 해요(서버 account_ok와 같아요). */
+export function accountOk(s) {
+  const t = String(s == null ? '' : s).trim();
+  return /^[0-9\s-]+$/.test(t) && /[0-9]/.test(t);
+}
+
+/** 칠 때 바로 거르는 칸의 갈래: 이름 규칙 칸 'name', 계좌 'account', 아니면 ''. */
+export function typeKind(fid) {
+  return NAME_RULE[fid] ? 'name' : fid === 'deal.account' ? 'account' : '';
+}
+
+/** 칠 때 바로 빼는 글자(화면이 써요, 한글을 조합하는 중에는 부르지 않아요): 이름 칸은 숫자, 계좌는 숫자·하이픈·빈칸 말고 전부. */
+export function typeFilter(fid, s) {
+  const t = String(s == null ? '' : s);
+  const k = typeKind(fid);
+  if (k === 'name') return t.replace(/[0-9０-９]/g, '');
+  if (k === 'account') return t.replace(/[^0-9\s-]/g, '');
+  return t;
+}
+
+/** 글자를 뺐을 때 칸 아래에 잠깐 보이는 글. */
+export const TYPE_NOTE = { name: '숫자는 쓸 수 없어요(한글·영문만)', account: '계좌는 숫자와 -만 써요' };
+
+/** 이름 규칙을 쓰는 칸 → 틀렸을 때 글. */
+export const NAME_RULE = {
+  'cust.name': '고객명은 한글·영문으로만 적어 주세요',
+  'cust.agent': '법정대리인(대표) 이름은 한글·영문으로만 적어 주세요',
+  'cust.agent_rel': '관계는 한글·영문으로만 적어 주세요',
+  'deal.bank': '은행은 한글·영문으로만 적어 주세요',
+  'deal.holder': '예금주는 한글·영문으로만 적어 주세요',
+};
+
 /** 하이픈·빈칸을 뺀 숫자들. 숫자 말고 다른 글자가 있으면 null. */
 function digits(s) {
   const d = String(s == null ? '' : s).replace(/[-\s]/g, '');
@@ -134,6 +175,7 @@ export function check(body) {
   const fail = (field, msg) => ({ field, msg });
   const corp = c.kind === '법인';
   if (!str(c.name).trim()) return fail('cust.name', '고객명을 적어 주세요');
+  if (!nameOk(c.name)) return fail('cust.name', NAME_RULE['cust.name']);
   if (!str(c.phone).trim()) return fail('cust.phone', '전화번호를 적어 주세요');
   if (!phoneOk(c.phone)) return fail('cust.phone', '전화번호는 0으로 시작하는 10~11자리예요');
   if (!str(c.rrn).trim()) return fail('cust.rrn', corp ? '법인번호를 적어 주세요' : '주민번호를 적어 주세요');
@@ -141,6 +183,8 @@ export function check(body) {
   if (c.kind === '미성년자' || corp) {
     const empty = ['agent', 'agent_rel', 'agent_phone', 'agent_rrn'].find((k) => !str(c[k]).trim());
     if (empty) return fail('cust.' + empty, '법정대리인(대표) 정보를 모두 적어 주세요');
+    if (!nameOk(c.agent)) return fail('cust.agent', NAME_RULE['cust.agent']);
+    if (!nameOk(c.agent_rel)) return fail('cust.agent_rel', NAME_RULE['cust.agent_rel']);
     if (!phoneOk(c.agent_phone)) return fail('cust.agent_phone', '대리인 연락처를 확인해 주세요');
     // 미성년자의 부모도 법인의 대표도 사람이라 주민번호 규칙으로 봐요.
     if (!rrnOk(c.agent_rrn, false)) return fail('cust.agent_rrn', '대리인 주민번호를 확인해 주세요');
@@ -165,9 +209,15 @@ export function check(body) {
       const n = (k) => Number(s[k]) || 0;
       // 계산 파일처럼 출고가 − 공시 − 추가가 0 아래면 0이에요(지원금이 출고가보다 큰 단말).
       const left = Math.max(0, n('price') - n('sup') - n('ext')) - n('cardAmt') - n('cash');
-      if (left !== (s.pay === '현금' ? 0 : n('P'))) return fail('sale', '금액이 계산과 달라요. 상담을 다시 계산해 주세요');
+      // 현금 결제는 계산 파일이 10원 아래를 버려서(사장님 기본 검사) 0~9원 남을 수 있어요. 할부는 꼭 맞아요.
+      const ok = s.pay === '현금' ? left >= 0 && left <= 9 : left === n('P');
+      if (!ok) return fail('sale', '금액이 계산과 달라요. 상담을 다시 계산해 주세요');
     }
   }
+  // 은행·계좌·예금주는 비워도 되고, 적었으면 오타를 봐요(유선도).
+  if (str(d.bank).trim() && !nameOk(d.bank)) return fail('deal.bank', NAME_RULE['deal.bank']);
+  if (str(d.account).trim() && !accountOk(d.account)) return fail('deal.account', '계좌는 숫자와 -만 적어 주세요');
+  if (str(d.holder).trim() && !nameOk(d.holder)) return fail('deal.holder', NAME_RULE['deal.holder']);
   return null;
 }
 

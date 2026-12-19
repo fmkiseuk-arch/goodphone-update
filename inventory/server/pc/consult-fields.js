@@ -100,5 +100,8 @@ export const PLAIN = ['pbenefit', 'chg', 'wx', 'color', 'inetX', 'inetXFee', 'tv
 /** 안내 칸: 칸 id → 그 칸 아래에 붙는 안내 칸 id(`F.note`·`apply`의 `say`). */
 export const NOTES = {
   devq: 'devNote', ins: 'insNote', combX: 'combNote', supX: 'supNote', pre: 'preNote', csCombAmt: 'csCombNote',
-  chPlanD: 'chPlanNote', chPlanD2: 'chPlanNote2', chWdC: 'chWNote',
+  chPlanD: 'chPlanNote', chPlanD2: 'chPlanNote2', chWdC: 'chWNote', ext: 'extNote', cardAmt: 'cardAmtNote',
 };
+
+/** 빨간 안내 칸: 출고가를 넘어 안 받은 금액 칸(계산 파일 CAPPED)의 안내. */
+export const ERR_NOTES = new Set(['preNote', 'extNote', 'cardAmtNote']);

@@ -575,12 +575,35 @@ pub fn rrn_ok(s: &str, corp: bool) -> bool {
     (1..=days).contains(&day)
 }
 
+/// 이름 칸(고객명·대리인·관계·은행·예금주) 규칙: 한글(완성된 글자)·영문·띄어쓰기와 법인 이름에 쓰는
+/// `( ) . , & · - '`만, 글자가 하나는 있어야 해요. 숫자·자음만·다른 기호는 오타로 봐요(화면 `nameOk`와 같아요).
+pub fn name_ok(s: &str) -> bool {
+    let t = s.trim();
+    let hangul = |c: char| ('\u{AC00}'..='\u{D7A3}').contains(&c);
+    let letter = |c: char| hangul(c) || c.is_ascii_alphabetic();
+    !t.is_empty()
+        && t.chars().any(letter)
+        && t.chars()
+            .all(|c| letter(c) || c.is_whitespace() || ".,&·()'-".contains(c))
+}
+
+/// 계좌: 숫자·하이픈·빈칸만, 숫자가 하나는 있어야 해요(화면 `accountOk`와 같아요).
+pub fn account_ok(s: &str) -> bool {
+    let t = s.trim();
+    t.chars().any(|c| c.is_ascii_digit())
+        && t.chars()
+            .all(|c| c.is_ascii_digit() || c == '-' || c.is_whitespace())
+}
+
 /// 검사(약속 1-1의 3·4번)에서 처음 걸린 것: (칸, 화면 글). 차례는 손님 → 상품 → 접수 정보 → 금액이에요.
 pub fn check(b: &SlipBody) -> Option<(String, &'static str)> {
     let fail = |f: &str, m: &'static str| Some((f.to_string(), m));
     let c = &b.cust;
     if c.name.trim().is_empty() {
         return fail("cust.name", "고객명을 적어 주세요");
+    }
+    if !name_ok(&c.name) {
+        return fail("cust.name", "고객명은 한글·영문으로만 적어 주세요");
     }
     if c.phone.trim().is_empty() {
         return fail("cust.phone", "전화번호를 적어 주세요");
@@ -613,6 +636,15 @@ pub fn check(b: &SlipBody) -> Option<(String, &'static str)> {
         ];
         if let Some((f, _)) = agent.iter().find(|(_, v)| v.trim().is_empty()) {
             return fail(f, "법정대리인(대표) 정보를 모두 적어 주세요");
+        }
+        if !name_ok(&c.agent) {
+            return fail(
+                "cust.agent",
+                "법정대리인(대표) 이름은 한글·영문으로만 적어 주세요",
+            );
+        }
+        if !name_ok(&c.agent_rel) {
+            return fail("cust.agent_rel", "관계는 한글·영문으로만 적어 주세요");
         }
         if !phone_ok(&c.agent_phone) {
             return fail("cust.agent_phone", "대리인 연락처를 확인해 주세요");
@@ -663,11 +695,26 @@ pub fn check(b: &SlipBody) -> Option<(String, &'static str)> {
         if !d.usim_only {
             // 계산 파일처럼 출고가 − 공시 − 추가가 0 아래면 0이에요(지원금이 출고가보다 큰 단말).
             let left = (s.price - s.sup - s.ext).max(0) - s.card_amt - s.cash;
-            let want = if s.pay == "현금" { 0 } else { s.p };
-            if left != want {
+            // 현금 결제는 계산 파일이 10원 아래를 버려서(사장님 기본 검사) 0~9원 남을 수 있어요. 할부는 꼭 맞아요.
+            let ok = if s.pay == "현금" {
+                (0..=9).contains(&left)
+            } else {
+                left == s.p
+            };
+            if !ok {
                 return fail("sale", "금액이 계산과 달라요. 상담을 다시 계산해 주세요");
             }
         }
+    }
+    // 은행·계좌·예금주는 비워도 되고, 적었으면 오타를 봐요(유선도).
+    if !d.bank.trim().is_empty() && !name_ok(&d.bank) {
+        return fail("deal.bank", "은행은 한글·영문으로만 적어 주세요");
+    }
+    if !d.account.trim().is_empty() && !account_ok(&d.account) {
+        return fail("deal.account", "계좌는 숫자와 -만 적어 주세요");
+    }
+    if !d.holder.trim().is_empty() && !name_ok(&d.holder) {
+        return fail("deal.holder", "예금주는 한글·영문으로만 적어 주세요");
     }
     None
 }

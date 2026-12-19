@@ -24,7 +24,7 @@ import {
   changedText,
   estimateCash,
 } from './sales-text.js';
-import { FIELDS, PLAIN, NOTES } from './consult-fields.js';
+import { FIELDS, PLAIN, NOTES, ERR_NOTES } from './consult-fields.js';
 import {
   CARD_ORDER,
   CARD_TITLE,
@@ -48,6 +48,7 @@ import {
   cartTotal,
   cartText,
   showView,
+  optGroups,
 } from './consult-extra.js';
 import { saleOf as slipSaleOf } from './slip-fields.js';
 import { slipPanel, slipClear, slipSaleChanged, slipBusy } from './view-slip.js';
@@ -304,8 +305,17 @@ function build(root, ctx, D, banner) {
     } else {
       const r = calc.apply(D, S, id, value);
       S = r.S;
-      if (id === 'pre') setNote('preNote', r.say);
+      if (calc.CAPPED.has(id)) setNote(NOTES[id], r.say);
       else if (id === 'devq' || r.say) setNote('devNote', r.say);
+      draw();
+      // 출고가를 넘어 안 받은 금액은 칸 글도 바로 받아들인 값으로 되돌려요(사장님 기본 검사: 넘는 숫자가 남아 보이지 않게).
+      if (calc.CAPPED.has(id) && r.say && lastF) {
+        const el = els[id];
+        const v = lastF.value[id];
+        el.value = v === undefined || v === null ? '' : String(v);
+        try { el.setSelectionRange(el.value.length, el.value.length); } catch (e) { /* 고를 수 없는 칸 */ }
+      }
+      return;
     }
     draw();
   }
@@ -460,7 +470,7 @@ function build(root, ctx, D, banner) {
     if (segs[f.id]) parts.push(segs[f.id]);
     const nid = NOTES[f.id];
     if (nid) {
-      const n = h('div', { class: nid === 'preNote' ? 'note err' : 'note', id: nid });
+      const n = h('div', { class: ERR_NOTES.has(nid) ? 'note err' : 'note', id: nid });
       n.hidden = true;
       notes[nid] = n;
       parts.push(n);
@@ -574,11 +584,22 @@ function build(root, ctx, D, banner) {
       else el.disabled = off;
       if (f.kind === 'select') {
         const list = (F.opts && F.opts[f.id]) || f.opts || [];
-        const sig = JSON.stringify(list);
+        // 카드 종류는 카드사별 묶음 이름표로 나눠 보여요(사장님 기본 검사: 신한 … / 현대 …).
+        const groups = f.id === 'cardSel' && F.opts ? F.opts.cardSelGroup : null;
+        const sig = JSON.stringify([list, groups]);
         if (sigs[f.id] !== sig) {
           sigs[f.id] = sig;
           clear(el);
-          for (const [v, t] of list) el.append(h('option', { value: v }, t));
+          for (const g of optGroups(list, groups)) {
+            const opts = g.items.map(([v, t]) => h('option', { value: v }, t));
+            if (g.label === null) {
+              el.append(...opts);
+            } else {
+              const og = h('optgroup', null, ...opts);
+              og.label = g.label;
+              el.append(og);
+            }
+          }
         }
       }
       syncValue(f, F);
@@ -809,7 +830,7 @@ function build(root, ctx, D, banner) {
     if (barStatus.textContent === CART_FULL) barStatus.textContent = '';
     S = calc.apply(D, S, 'csClr').S;
     setNote('devNote', '');
-    setNote('preNote', '');
+    for (const k of calc.CAPPED) setNote(NOTES[k], '');
     draw();
     slipClear('all');
   }
@@ -830,7 +851,7 @@ function build(root, ctx, D, banner) {
     if (cartPut(true) === 'full') return false;
     S = calc.nextSale(D, S, lastQW, next);
     setNote('devNote', '');
-    setNote('preNote', '');
+    for (const k of calc.CAPPED) setNote(NOTES[k], '');
     draw();
     slipClear('deal');
     return true;
@@ -1258,7 +1279,7 @@ function build(root, ctx, D, banner) {
   function recentLoad(it) {
     S = recentState(D, it.o);
     setNote('devNote', '');
-    setNote('preNote', '');
+    for (const k of calc.CAPPED) setNote(NOTES[k], '');
     draw();
     if (!lastQW) recentMsg.textContent = S.mode === 'w' ? '그때 상품이 오늘 자료에 없어요' : '그때 단말이 오늘 자료에 없어요';
     else recentMsg.textContent = recentDiff(it.total, lastQW.cur.total) || `불러왔어요 · ${it.label}`;
@@ -1310,7 +1331,7 @@ function build(root, ctx, D, banner) {
             click: () => {
               S = calc.favApply(D, S, f.o);
               setNote('devNote', '');
-              setNote('preNote', '');
+              for (const k of calc.CAPPED) setNote(NOTES[k], '');
               draw();
               favMsg.textContent = `즐겨찾기 불러옴 · ${f.name}`;
             },

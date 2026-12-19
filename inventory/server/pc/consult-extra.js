@@ -211,3 +211,19 @@ export function showView(S, Q) {
     lines: [verdict, `${p.k} ${wonText(p.v)}원`],
   };
 }
+
+/**
+ * 고르기 칸 묶음(사장님 기본 검사: 카드 종류를 카드사별로): 목록 [[값, 글]…]과 같은 차례의 묶음 이름 → [{label, items}…].
+ * 묶음 이름이 없거나 길이가 다르거나 한 가지뿐이면 묶지 않아요({label: null}). 이어진 같은 이름끼리 한 묶음이에요.
+ */
+export function optGroups(list, groups) {
+  const L = Array.isArray(list) ? list : [];
+  if (!Array.isArray(groups) || groups.length !== L.length || new Set(groups).size < 2) return [{ label: null, items: L }];
+  const out = [];
+  L.forEach((x, i) => {
+    const last = out[out.length - 1];
+    if (last && last.label === groups[i]) last.items.push(x);
+    else out.push({ label: groups[i], items: [x] });
+  });
+  return out;
+}

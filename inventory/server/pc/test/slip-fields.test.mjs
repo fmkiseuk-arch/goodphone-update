@@ -246,3 +246,27 @@ test('pure_module: 화면·저장소·지금 시각·주소를 쓰지 않아요'
     assert.ok(!bad.test(code), `${bad}`);
   }
 });
+
+test('type_filter: 이름 칸은 숫자를, 계좌는 숫자·하이픈·빈칸 말고를 칠 때 바로 빼요(사장님 기본 검사)', () => {
+  assert.equal(F.typeFilter('cust.name', '홍시험12'), '홍시험');
+  assert.equal(F.typeFilter('cust.name', '홍１길'), '홍길', '전각 숫자도');
+  assert.equal(F.typeFilter('deal.holder', '(주)가상3상사'), '(주)가상상사');
+  assert.equal(F.typeFilter('deal.bank', 'KB국민1'), 'KB국민');
+  assert.equal(F.typeFilter('cust.agent', '부모9'), '부모');
+  assert.equal(F.typeFilter('cust.agent_rel', '부1'), '부');
+  assert.equal(F.typeFilter('deal.account', '123-가나 45x'), '123- 45');
+  assert.equal(F.typeFilter('deal.note', '메모 123'), '메모 123', '다른 칸은 그대로');
+  assert.equal(F.typeFilter('cust.addr', '가상로 12'), '가상로 12', '주소는 숫자 써요');
+  assert.equal(F.typeFilter('cust.name', null), '');
+  assert.equal(F.typeKind('cust.name'), 'name');
+  assert.equal(F.typeKind('deal.account'), 'account');
+  assert.equal(F.typeKind('deal.memo'), '');
+  assert.ok(F.TYPE_NOTE.name && F.TYPE_NOTE.account);
+});
+
+test('name_ok_account_ok: 서버 name_ok·account_ok와 같은 규칙', () => {
+  for (const ok of ['홍시험', 'Hong', '(주)가상상사', 'A&B Co., Ltd.', "O'Neil", '부·모', ' 김 철수 ']) assert.ok(F.nameOk(ok), ok);
+  for (const bad of ['', '   ', '홍1', 'ㄱ', '홍시ㅎ', '()', '홍!', '홍_', '홍@']) assert.ok(!F.nameOk(bad), bad);
+  for (const ok of ['123-45', '12 34', ' 1 ']) assert.ok(F.accountOk(ok), ok);
+  for (const bad of ['', '---', '12a', '12.3', '일이삼']) assert.ok(!F.accountOk(bad), bad);
+});

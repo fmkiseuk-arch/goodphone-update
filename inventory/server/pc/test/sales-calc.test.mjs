@@ -374,6 +374,37 @@ describe('apply', () => {
     assert.deepEqual(S, before);
     assert.match(r.say, /^현금가는 출고가 [\d,]+원까지예요$/);
   });
+  // 사장님 기본 검사: 금액 칸은 출고가를 넘을 수 없어요(오타 막기). 공시지원금은 출고가보다 큰 단말이 있어 막지 않아요.
+  for (const [id, name] of [['ext', '추가지원금은'], ['cardAmt', '카드가는']]) {
+    test(`${id}_cap: 출고가를 넘으면 S를 바꾸지 않고 안내, 딱 출고가는 받아요`, () => {
+      const { D, S } = play(caseIn('m_cash_gongsi'));
+      const before = structuredClone(S);
+      const price = calc.quote(D, S).cur.price;
+      const r = calc.apply(D, S, id, String(price + 1));
+      assert.deepEqual(S, before);
+      assert.equal(r.say, `${name} 출고가 ${calc.won(price)}원까지예요`);
+      const ok = calc.apply(D, S, id, String(price));
+      assert.equal(ok.say, '');
+      assert.equal(ok.S[id], price);
+    });
+  }
+  test('cash_floor10: 현금은 10원 아래를 버려요(사장님 기본 검사), 할부면 나머지가 할부원금으로', () => {
+    const { D, S } = play(caseIn('m_cash_gongsi'));
+    const c = calc.quote(D, calc.apply(D, S, 'ext', '123,457').S).cur;
+    assert.equal(c.pay, '현금');
+    assert.equal(c.cash % 10, 0, `현금 ${c.cash}`);
+    const left = Math.max(0, c.price - c.sup - c.ext) - c.cardAmt - c.cash;
+    assert.ok(left > 0 && left <= 9, `버린 돈 ${left}원(시험 값은 1원 단위가 생겨야 해요)`);
+    let S2 = calc.apply(D, S, 'pay', '할부').S;
+    S2 = calc.apply(D, S2, 'pre', '55,555').S;
+    const q = calc.quote(D, S2);
+    assert.equal(q.cur.cash, 55550);
+    assert.equal(Math.max(0, q.cur.price - q.cur.sup - q.cur.ext) - q.cur.cardAmt - q.cur.cash, q.cur.P, '할부원금이 나머지를 가져요');
+    for (const x of [q.A, q.B]) assert.equal(x.cash % 10, 0, '비교 줄도 10원 단위');
+  });
+  test('capOf: 출고가를 넘으면 안 받는 칸', () => {
+    assert.deepEqual([...calc.CAPPED].sort(), ['cardAmt', 'ext', 'pre']);
+  });
 });
 
 /* 고르기 목록: 사본이 숨기는 칸·빈 칸 안내(값 '' 하나뿐)는 [] */

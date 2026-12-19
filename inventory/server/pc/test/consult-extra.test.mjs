@@ -230,3 +230,27 @@ test('순수 파일: 화면·저장소·지금 시각을 쓰지 않아요', () =
     assert.ok(!bad.test(code), `${bad}`);
   }
 });
+
+test('opt_groups: 카드 종류를 카드사별로 묶어요(사장님 기본 검사), 한 카드사뿐이면 묶지 않아요', () => {
+  const list = [['1', 'A · 월 1원~'], ['2', 'B'], ['3', 'C'], ['4', 'D']];
+  assert.deepEqual(X.optGroups(list, ['신한', '신한', '현대', '현대']), [
+    { label: '신한', items: [['1', 'A · 월 1원~'], ['2', 'B']] },
+    { label: '현대', items: [['3', 'C'], ['4', 'D']] },
+  ]);
+  assert.deepEqual(X.optGroups(list, ['삼성', '삼성', '삼성', '삼성']), [{ label: null, items: list }]);
+  assert.deepEqual(X.optGroups(list, null), [{ label: null, items: list }]);
+  assert.deepEqual(X.optGroups(list, ['신한']), [{ label: null, items: list }], '길이가 다르면 묶지 않아요');
+  assert.deepEqual(X.optGroups([], []), [{ label: null, items: [] }]);
+});
+
+test('card_sel_group: 계산 파일은 카드 종류와 같은 차례로 카드사 이름을 줘요(이름 앞 [카드사])', () => {
+  const D = data();
+  const S = calc.apply(D, calc.newState(), 'card', '제휴카드').S;
+  const o = calc.choices(D, S);
+  assert.ok(o.cardSel.length >= 2, '시험 자료에 카드가 둘 넘게 있어야 해요');
+  assert.equal(o.cardSelGroup.length, o.cardSel.length);
+  assert.deepEqual(o.cardSelGroup, ['삼성', '현대'], '시험 자료의 [BC] 카드는 관리 값으로 숨겨 둬서 빠져요');
+  assert.ok(o.cardSel.every(x => !x[1].startsWith('[')), '보이는 이름에는 [카드사]를 빼요');
+  const none = calc.choices(D, calc.newState());
+  assert.deepEqual(none.cardSelGroup, []);
+});

@@ -946,6 +946,17 @@ async function main() {
     await page.locator('#rest').click();
     const preShown = await pre.inputValue();
     check(preShown === '50,000' || preShown === '50000', `현금가 칸이 ${preShown}예요`);
+    // prepay_cap_reverts: 출고가를 넘는 현금가는 안 받고, 친 숫자도 바로 받아들인 값으로 되돌려요(사장님 기본 검사).
+    await page.locator('#pre').click();
+    await page.locator('#pre').press('End');
+    for (const d of '000000') await page.locator('#pre').press(d);
+    const capNote = await page.locator('#preNote').textContent();
+    const capM = /^현금가는 출고가 ([\d,]+)원까지예요$/.exec(capNote || '');
+    check(!!capM, `출고가를 넘는 현금가에 안내가 없어요: ${capNote}`);
+    const capNow = Number((await page.locator('#pre').inputValue()).replace(/[^\d]/g, ''));
+    check(capM && capNow <= Number(capM[1].replace(/,/g, '')), `출고가를 넘는 숫자가 현금가 칸에 남았어요: ${capNow}`);
+    await page.locator('#pre').fill('');
+    check(await page.locator('#preNote').isHidden(), '받는 값을 넣었는데 현금가 안내가 남았어요');
     // 화면 U2: 단말 목록은 ↓·↑로 옮기고 Enter로 골라요. Esc는 목록만 닫아요.
     await devq.fill('');
     await devq.pressSequentially('시험');
@@ -1184,6 +1195,12 @@ async function main() {
     check((await page.locator('.cs-detail > h3').textContent()) === '자세히', "정보 칸 머리가 '자세히'가 아니에요");
     await openFold(page, '카드');
     await page.locator('#card').selectOption('제휴카드');
+    // 사장님 기본 검사 ①: 카드 종류는 카드사별 묶음 이름표로 나뉘고, 이름 앞 [카드사]는 안 보여요.
+    await page.locator('#cardSel optgroup').first().waitFor({ state: 'attached' });
+    const cardGroups = await page.locator('#cardSel optgroup').evaluateAll((gs) => gs.map((g) => g.label));
+    check(JSON.stringify(cardGroups) === JSON.stringify(['신한', '현대']), `카드 묶음 이름표: ${JSON.stringify(cardGroups)}`);
+    const cardTexts = await page.locator('#cardSel option').evaluateAll((os) => os.map((o) => o.textContent));
+    check(cardTexts.length >= 2 && cardTexts.every((t) => !t.includes('[')), `카드 이름에 [카드사]가 남았어요: ${JSON.stringify(cardTexts)}`);
     await page.locator('#csInfo .cs-card').waitFor();
     check((await page.locator('#csInfo .cs-card').getByRole('button', { name: '주소 복사' }).count()) === 1, '카드 칸에 [주소 복사]가 없어요');
     check((await page.locator('#csInfo .cs-card a').count()) === 0, '카드 신청 주소가 링크예요');
@@ -1734,6 +1751,16 @@ async function main() {
     await slip.locator('.slip-err', { hasText: '고객명을 적어 주세요' }).waitFor();
     check(await sp.evaluate(() => document.activeElement && document.activeElement.id === 'slip-cust-name'), '고객명 칸에 초점이 없어요');
     check(slipPosts.length === 0, '검사에 걸렸는데 서버에 접수를 보냈어요');
+    // type_filter_digits: 이름 칸에 숫자를 치면 바로 빠지고 칸 아래에 알려요, 계좌는 숫자·하이픈만(사장님 기본 검사).
+    await sp.locator('#slip-cust-name').pressSequentially('손님1시험');
+    check((await sp.locator('#slip-cust-name').inputValue()) === '손님시험', '고객명에 친 숫자가 남았어요');
+    await slip.locator('.slip-f[data-f="cust.name"] .slip-type-note', { hasText: '숫자는 쓸 수 없어요' }).waitFor();
+    await sp.locator('#slip-deal-holder').pressSequentially('홍2길');
+    check((await sp.locator('#slip-deal-holder').inputValue()) === '홍길', '예금주에 친 숫자가 남았어요');
+    await sp.locator('#slip-deal-account').pressSequentially('12a-3');
+    check((await sp.locator('#slip-deal-account').inputValue()) === '12-3', '계좌에 친 글자가 남았어요');
+    await sp.locator('#slip-deal-holder').fill('');
+    await sp.locator('#slip-deal-account').fill('');
     await sp.locator('#slip-cust-name').fill('손님시험');
     await sp.locator('#slip-cust-phone').fill('01012345678');
     await sp.locator('#slip-cust-rrn').fill('900101-1000000');

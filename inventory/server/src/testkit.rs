@@ -2513,7 +2513,10 @@ pub mod zn {
         put(
             fake,
             &req_cards(base, car, "PRE").url,
-            json!([card(k + 1, "제휴카드A"), card(k + 2, "제휴카드B")]),
+            json!([
+                card(k + 1, "[신한] 제휴카드A"),
+                card(k + 2, "[현대] 제휴카드B")
+            ]),
         );
         put(
             fake,

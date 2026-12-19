@@ -41,6 +41,8 @@ export const INS_TAIL = /\s+(일반|고급|라이트|VVIP|i?일반|i?고급|i?�
 
 /* ---------- 금액 글 ---------- */
 export const won=n=>Math.round(+n||0).toLocaleString('ko-KR');
+/* 출고가를 넘으면 안 받는 금액 칸(apply가 그대로 두고 say로 알려요). 화면은 거절되면 칸 글을 바로 되돌려요. */
+export const CAPPED=new Set(['pre','ext','cardAmt']);
 export const unum=s=>+String(s||'').replace(/[^\d]/g,'')||0;
 export const wonSet=s=>{const t=String(s||'').replace(/[,\s원]/g,'');const m=t.match(/^(\d+(?:\.\d+)?)만$/);return m?Math.round(+m[1]*10000):unum(t);};
 
@@ -349,7 +351,8 @@ function devSrc(q){const d0=curDev();q=String(q||'').trim();if(d0&&q==devLabel(d
   function supNow(dev,pi){const a=sup(dev,pi,S.typ)||0;return supOk()&&dev===curDev()&&D.car[S.car].plans[pi]&&D.car[S.car].plans[pi][0]==S.plan?S.supOv:a;}
   function calc(dev,pi,pl,dc){const s=supNow(dev,pi);const sd=dc=='공시'?s:0;const n=+S.mon;const ext=+S.ext||0;
   const base=Math.max(0,dev.price-sd-ext);const card=S.card=='제휴카드'?Math.min(+S.cardAmt||0,base):0;
-  const cash=n?Math.min(+S.pre||0,base-card):Math.max(0,base-card);const P=n?Math.max(0,base-cash-card):0;
+  /* 현금은 10원 아래를 버려요(사장님 기본 검사). 할부면 버린 몫은 할부원금으로, 현금 결제면 깎아 줘요(0~9원) */
+  const cash=Math.floor((n?Math.min(+S.pre||0,base-card):Math.max(0,base-card))/10)*10;const P=n?Math.max(0,base-cash-card):0;
   const fee=pl[2];const disc=dc=='공시'?0:Math.floor(fee*0.25/10)*10;const m=Math.round(inst(P,n)/10)*10;
   return {s,sd,base,card,cash,P,fee,disc,m,f:fee-disc};}
   function cardMeta(r){const x=CARDX[CAR_GRP[cardCar()]+'|'+S.card+'|'+r[1]]||[],at=String(r[18]||'');return {url:x[0]||r[14]||'',qr:x[1]||r[15]||'',qe:r[16]||'',min:+r[17]||0,auto:/^(Y|1|필요)$/i.test(at)?'자동이체 필요':/^(N|0)?$/i.test(at)?'자동이체 불필요':at,fee:r[8]||r[9]?'국내 '+won(r[8]||0)+'원 / 해외 '+won(r[9]||0)+'원':''};}
@@ -451,11 +454,12 @@ function devSrc(q){const d0=curDev();q=String(q||'').trim();if(d0&&q==devLabel(d
       case 'dcM':S.dc='선'+v;S.extAuto=true;break;
       case 'pay':S.pay=v;S.mon=S.pay=='할부'?+S.mons:0;break;
       case 'mons':S.mons=+v;if(S.pay=='할부')S.mon=S.mons;break;
-      case 'ext':{const d=digits(v);S.ext=+d||0;S.extAuto=false;S.extOff=false;S.extMan=d!=='';break;}
+      /* 추가지원금·카드가도 출고가까지만(사장님 기본 검사: 오타 막기, 넘으면 그대로 두고 안내) */
+      case 'ext':{const d=digits(v),c=curDev(),mx=c?+c.price||0:0;if(mx&&+d>mx){say=`추가지원금은 출고가 ${won(mx)}원까지예요`;break;}S.ext=+d||0;S.extAuto=false;S.extOff=false;S.extMan=d!=='';break;}
       case 'extOn':S.extOff=!S.extOff;if(!S.extOff){S.extAuto=true;S.extMan=false;}break;
       /* 선납금은 출고가까지만 (넘으면 그대로 두고 안내) */
       case 'pre':{const n=unum(v),d=curDev(),mx=d?+d.price||0:0;if(mx&&n>mx){say=`현금가는 출고가 ${won(mx)}원까지예요`;break;}S.pre=n;break;}
-      case 'cardAmt':S.cardAmt=+digits(v)||0;S.cardAuto=false;break;
+      case 'cardAmt':{const n=+digits(v)||0,c=curDev(),mx=c?+c.price||0:0;if(mx&&n>mx){say=`카드가는 출고가 ${won(mx)}원까지예요`;break;}S.cardAmt=n;S.cardAuto=false;break;}
       case 'card':S.card=v;S.cardAuto=true;fillCard();break;
       case 'cardSel':S.cardIdx=v;S.cardTier=0;fillCard();break;
       case 'cardTier':S.cardTier=+v||0;break;
@@ -505,11 +509,11 @@ function devSrc(q){const d0=curDev();q=String(q||'').trim();if(d0&&q==devLabel(d
       o[k]=[['','없음']].concat(L.map(x=>[String(x[2]),`${x[2]} · ${won(x[3])}`]));if(S[k]&&!L.some(x=>x[2]==S[k]))o[k].push([String(S[k]),String(S[k])]);}
     o.a3=ms()?a3Src('').map(x=>[String(x.v),x.g+' · '+x.s]):[];
     const copts=m=='w'?['없음','DC카드']:m=='m'?['없음','제휴카드','DC카드']:['없음'];
-    o.card=mw?copts.map(x=>[x,x]):[];o.cardSel=[];o.cardTier=[];
+    o.card=mw?copts.map(x=>[x,x]):[];o.cardSel=[];o.cardSelGroup=[];o.cardTier=[];
     if(mw&&S.card!='없음'){const L=cardList();
-      /* 카드사별 묶음: 이름 앞 [삼성]·[현대]… (묶음 이름표는 화면 몫, 차례만 같게) */
+      /* 카드사별 묶음: 이름 앞 [삼성]·[현대]… cardSelGroup은 같은 차례의 카드사 이름(화면이 묶음 이름표로, 사장님 기본 검사) */
       const co=x=>{const r=String(x[1]).match(/^\s*\[([^\]]+)\]/);return r?r[1].trim():'기타';},nm=x=>String(x[1]).replace(/^\s*\[[^\]]+\]\s*/,'');
-      for(const c of new Set(L.map(co)))for(const x of L.filter(y=>co(y)==c))o.cardSel.push([String(x[0]),`${nm(x)} · 월 ${won(cardMin(x))}원~`]);
+      for(const c of new Set(L.map(co)))for(const x of L.filter(y=>co(y)==c)){o.cardSel.push([String(x[0]),`${nm(x)} · 월 ${won(cardMin(x))}원~`]);o.cardSelGroup.push(c);}
       o.cardTier=cardTiers(cardRow()).map((t,i)=>[String(i),`${t[0]}만원 이상 · 월 ${won(t[1]+t[2])}원${t[2]?` (기본 ${won(t[1])} + 프로모션 ${won(t[2])})`:''}`]);}
     o.pay=ms()?[['현금','현금'],['할부','할부']]:[];
     o.mons=ms()&&S.pay=='할부'?[['12','12'],['24','24'],['30','30'],['36','36']]:[];

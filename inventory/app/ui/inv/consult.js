@@ -8,11 +8,11 @@ import {
   asofText, needCheck, salesErrorText, todayKst, wonText, cmpVerdict, csCell, estimateClip,
   planInfoRows, wiredSub, pickColor, cardFmt, tierText, favPut, favDrop, changedText, estimateCash,
 } from './sales-text.js';
-import { FIELDS, PLAIN, GROUPS, NOTES } from './consult-fields.js';
+import { FIELDS, PLAIN, GROUPS, NOTES, ERR_NOTES } from './consult-fields.js';
 // PC [상담](화면 U2)과 같은 바이트의 덧 규칙: 누름 단추 · 용량 단추 · 기기값 글 · 오늘 자료 아님(화면 U4).
 import {
   SEG_IDS, segOk, capsFor, payShow, staleText, snapOf, recentClean, recentPut, recentDiff, recentState,
-  cartClean, cartAdd, cartDrop, cartTotal, cartText,
+  cartClean, cartAdd, cartDrop, cartTotal, cartText, optGroups,
 } from './consult-extra.js';
 // 판매 ② [상담] 아래 접수 칸(계획 D Task 3): PC와 같은 바이트의 칸 표(slip-fields.js)와 PC view-slip.js와 같은 규칙.
 import { saleOf as slipSaleOf } from './slip-fields.js';
@@ -369,8 +369,17 @@ function build(root, D, bannerText) {
     } else {
       const r = calc.apply(D, S, fid, value);
       S = r.S;
-      if (fid === 'pre') setNote('preNote', r.say);
+      if (calc.CAPPED.has(fid)) setNote(NOTES[fid], r.say);
       else if (fid === 'devq' || r.say) setNote('devNote', r.say);
+      draw();
+      // 출고가를 넘어 안 받은 금액은 칸 글도 바로 받아들인 값으로 되돌려요(사장님 기본 검사: 넘는 숫자가 남아 보이지 않게).
+      if (calc.CAPPED.has(fid) && r.say && lastF) {
+        const el = els[fid];
+        const v = lastF.value[fid];
+        el.value = v === undefined || v === null ? '' : String(v);
+        try { el.setSelectionRange(el.value.length, el.value.length); } catch (e) { /* 고를 수 없는 칸 */ }
+      }
+      return;
     }
     draw();
   }
@@ -498,7 +507,7 @@ function build(root, D, bannerText) {
     if (f.id === 'devq') parts.push(capBox, colBox);
     const nid = NOTES[f.id];
     if (nid) {
-      const n = h('div', { class: nid === 'preNote' ? 'note error' : 'note', id: nid });
+      const n = h('div', { class: ERR_NOTES.has(nid) ? 'note error' : 'note', id: nid });
       n.hidden = true;
       notes[nid] = n;
       parts.push(n);
@@ -573,11 +582,22 @@ function build(root, D, bannerText) {
       else el.disabled = off;
       if (f.kind === 'select') {
         const list = (F.opts && F.opts[f.id]) || f.opts || [];
-        const sig = JSON.stringify(list);
+        // 카드 종류는 카드사별 묶음 이름표로 나눠 보여요(사장님 기본 검사: 신한 … / 현대 …).
+        const groups = f.id === 'cardSel' && F.opts ? F.opts.cardSelGroup : null;
+        const sig = JSON.stringify([list, groups]);
         if (sigs[f.id] !== sig) {
           sigs[f.id] = sig;
           el.replaceChildren();
-          for (const [v, t] of list) el.append(h('option', { value: v }, t));
+          for (const g of optGroups(list, groups)) {
+            const opts = g.items.map(([v, t]) => h('option', { value: v }, t));
+            if (g.label === null) {
+              el.append(...opts);
+            } else {
+              const og = h('optgroup', null, ...opts);
+              og.label = g.label;
+              el.append(og);
+            }
+          }
         }
       }
       syncValue(f, F);
@@ -869,7 +889,7 @@ function build(root, D, bannerText) {
     cartDraw();
     S = calc.apply(D, S, 'csClr').S;
     setNote('devNote', '');
-    setNote('preNote', '');
+    for (const k of calc.CAPPED) setNote(NOTES[k], '');
     draw();
     slipClear('all');
   }
@@ -888,7 +908,7 @@ function build(root, D, bannerText) {
     if (cartPut(true) === 'full') return false;
     S = calc.nextSale(D, S, lastQW, next);
     setNote('devNote', '');
-    setNote('preNote', '');
+    for (const k of calc.CAPPED) setNote(NOTES[k], '');
     draw();
     window.scrollTo(0, 0);
     slipClear('deal');
@@ -1219,7 +1239,7 @@ function build(root, D, bannerText) {
           onclick: () => {
             S = calc.favApply(D, S, f.o);
             setNote('devNote', '');
-            setNote('preNote', '');
+            for (const k of calc.CAPPED) setNote(NOTES[k], '');
             draw();
             favMsg.textContent = `즐겨찾기 불러옴 · ${f.name}`;
           },
@@ -1342,7 +1362,7 @@ function build(root, D, bannerText) {
   function recentLoad(it) {
     S = recentState(D, it.o);
     setNote('devNote', '');
-    setNote('preNote', '');
+    for (const k of calc.CAPPED) setNote(NOTES[k], '');
     draw();
     if (!lastQW) recentMsg.textContent = S.mode === 'w' ? '그때 상품이 오늘 자료에 없어요' : '그때 단말이 오늘 자료에 없어요';
     else recentMsg.textContent = recentDiff(it.total, lastQW.cur.total) || `불러왔어요 · ${it.label}`;

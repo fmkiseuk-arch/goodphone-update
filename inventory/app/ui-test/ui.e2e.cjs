@@ -1174,6 +1174,17 @@ async function main() {
     }
     const caret = await pre.evaluate((el) => [el.selectionStart, el.value.length]);
     check(caret[0] === caret[1], `현금가 칸의 커서가 끝이 아니에요: ${caret}`);
+    // prepay_cap_reverts: 출고가를 넘는 현금가는 안 받고, 친 숫자도 바로 받아들인 값으로 되돌려요(사장님 기본 검사).
+    await page.locator('#pre').click();
+    await page.locator('#pre').press('End');
+    for (const d of '000000') await page.locator('#pre').press(d);
+    const capNote = await page.locator('#preNote').textContent();
+    const capM = /^현금가는 출고가 ([\d,]+)원까지예요$/.exec(capNote || '');
+    check(!!capM, `출고가를 넘는 현금가에 안내가 없어요: ${capNote}`);
+    const capNow = Number((await page.locator('#pre').inputValue()).replace(/[^\d]/g, ''));
+    check(capM && capNow <= Number(capM[1].replace(/,/g, '')), `출고가를 넘는 숫자가 현금가 칸에 남았어요: ${capNow}`);
+    await page.locator('#pre').fill('');
+    check(await page.locator('#preNote').isHidden(), '받는 값을 넣었는데 현금가 안내가 남았어요');
     await page.locator('#sk').selectOption('w');
     await page.locator('#inv-consult [data-g="유선 상품"]').waitFor({ state: 'visible' });
     check(await page.locator('#inv-consult [data-g="단말"]').isHidden(), '유선인데 단말 묶음이 보여요');
@@ -1434,6 +1445,10 @@ async function main() {
     check((await csPi.locator('.pch strong').first().textContent()) === '통화', '요금제 정보 첫 줄이 통화가 아니에요');
     check((await csPi.locator('.ptx').first().textContent()).startsWith(`${BAD}요금제 안내 첫 줄`), '요금제 설명 글이 글자 그대로가 아니에요');
     await page.locator('#card').selectOption('제휴카드');
+    // 사장님 기본 검사 ①: 카드 종류는 카드사별 묶음 이름표로 나뉘어요(지어낸 자료: 삼성 · 현대, BC는 관리자가 숨김).
+    await page.locator('#cardSel optgroup').first().waitFor({ state: 'attached' });
+    const cardGroups = await page.locator('#cardSel optgroup').evaluateAll((gs) => gs.map((g) => g.label));
+    check(JSON.stringify(cardGroups) === JSON.stringify(['삼성', '현대']), `카드 묶음 이름표: ${JSON.stringify(cardGroups)}`);
     if (!(await page.locator('#cardSel').inputValue())) {
       const cardVals = await page.locator('#cardSel option').evaluateAll((os) => os.map((o) => o.value).filter(Boolean));
       await page.locator('#cardSel').selectOption(cardVals[0]);
@@ -1649,6 +1664,14 @@ async function main() {
     check(await page.evaluate(() => document.activeElement && document.activeElement.id === 'slip-cust-name'), '고객명 칸에 초점이 없어요');
     check((await count('inv_slip_post')) === 0, '검사에 걸렸는데 접수를 보냈어요');
     await slipCust('손님시험');
+    // type_filter_digits: 이름 칸에 숫자를 치면 바로 빠지고 칸 아래에 알려요, 계좌는 숫자·하이픈만(사장님 기본 검사).
+    await page.locator('#slip-deal-holder').pressSequentially('홍2길');
+    check((await page.locator('#slip-deal-holder').inputValue()) === '홍길', '예금주에 친 숫자가 남았어요');
+    await page.locator('.slip-f[data-f="deal.holder"] .slip-type-note', { hasText: '숫자는 쓸 수 없어요' }).waitFor();
+    await page.locator('#slip-deal-account').pressSequentially('12a-3');
+    check((await page.locator('#slip-deal-account').inputValue()) === '12-3', '계좌에 친 글자가 남았어요');
+    await page.locator('#slip-deal-holder').fill('');
+    await page.locator('#slip-deal-account').fill('');
     // scan_imei_is_not_serial: 찍은 바코드가 IMEI(15자리)뿐이면 칸에 넣지 않고 다시 찍으라고 해요.
     const imei = '0'.repeat(14) + '9';
     await page.evaluate((n) => { window.__fakeState.nextScan = [{ number: n, raw: n, code: null }]; }, imei);
