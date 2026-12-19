@@ -63,6 +63,9 @@ pub enum Code {
     PkNothing,
     PkImportUsed,
     PriceConfChanged,
+    PriceFile,
+    PriceNoTabs,
+    PriceNoTable,
 }
 
 impl Code {
@@ -251,6 +254,17 @@ impl Code {
                 "price_conf_changed",
                 409,
                 "그사이 다른 관리자가 단가표 설정을 바꿨어요. 다시 열어 주세요",
+            ),
+            Code::PriceFile => ("price_file", 400, "단가표 엑셀 파일을 확인해 주세요"),
+            Code::PriceNoTabs => (
+                "price_no_tabs",
+                400,
+                "시세표 서울·충청·세종 탭을 찾지 못했어요",
+            ),
+            Code::PriceNoTable => (
+                "price_no_table",
+                404,
+                "단가표가 아직 없어요. 관리자가 [자료] → [단가표]에서 올려 주세요",
             ),
         }
     }

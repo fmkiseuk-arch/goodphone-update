@@ -1367,7 +1367,7 @@ fn new_epoch_ends_pc_sessions_only() {
 }
 
 /// 약속 1-10의 표를 한 번 더 적었어요: (코드, `code` 글, HTTP 상태, 기본 글).
-const TABLE: [(Code, &str, u16, &str); 58] = [
+const TABLE: [(Code, &str, u16, &str); 61] = [
     (Code::BadRequest, "bad_request", 400, "보낸 내용이 맞지 않아요"),
     (Code::BadNumber, "bad_number", 400, "번호 규칙에 안 맞는 번호가 있어요"),
     (Code::BadCarrier, "bad_carrier", 400, "통신사를 골라 주세요"),
@@ -1616,6 +1616,24 @@ const TABLE: [(Code, &str, u16, &str); 58] = [
         409,
         "그사이 다른 관리자가 단가표 설정을 바꿨어요. 다시 열어 주세요",
     ),
+    (
+        Code::PriceFile,
+        "price_file",
+        400,
+        "단가표 엑셀 파일을 확인해 주세요",
+    ),
+    (
+        Code::PriceNoTabs,
+        "price_no_tabs",
+        400,
+        "시세표 서울·충청·세종 탭을 찾지 못했어요",
+    ),
+    (
+        Code::PriceNoTable,
+        "price_no_table",
+        404,
+        "단가표가 아직 없어요. 관리자가 [자료] → [단가표]에서 올려 주세요",
+    ),
 ];
 
 /// `Code`에 값을 더하고 위 표에 적지 않으면 여기서 컴파일이 안 돼요(`_`가 없어요).
@@ -1678,7 +1696,10 @@ fn in_table(code: Code) -> bool {
         | Code::PkPlanChanged
         | Code::PkNothing
         | Code::PkImportUsed
-        | Code::PriceConfChanged => true,
+        | Code::PriceConfChanged
+        | Code::PriceFile
+        | Code::PriceNoTabs
+        | Code::PriceNoTable => true,
     }
 }
 
@@ -1737,5 +1758,5 @@ fn api_error_body_shape() {
     // 2단계에서 `action_blocked`가, 판매 ①(3B Task 1)에서 판매 코드 넷이, 판매 ②(계획 A Task 6)에서 접수
     // 코드 넷이, 판매 ③(계획 A Task 3)에서 서식지 코드 넷이, 판매 ③-2(Task 1)에서 안내장 코드 둘이, 폰클
     // 들여오기에서 코드 다섯이, 판매 ④에서 단가표 코드가 더해졌어요.
-    assert_eq!(names.len(), 58);
+    assert_eq!(names.len(), 61);
 }

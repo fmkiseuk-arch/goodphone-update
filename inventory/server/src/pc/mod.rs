@@ -209,6 +209,12 @@ pub fn build() -> (Router<St>, Vec<(&'static str, &'static str)>) {
         .get("/pk-import", pkimport::list)
         .post("/pk-import/{import_id}/undo", pkimport::undo)
         .post("/pk-file", pkfile::post)
+        .post("/price-tables", crate::price::api::upload)
+        .get("/price-tables", crate::price::api::list)
+        .post("/price-tables/{table_id}/use", crate::price::api::use_table)
+        .get("/price", crate::price::api::get)
+        .get("/price/conf", crate::price::api::conf_get)
+        .put("/price/conf", crate::price::api::conf_put)
         .into_parts()
 }
 

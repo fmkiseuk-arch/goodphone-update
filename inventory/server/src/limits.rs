@@ -239,3 +239,5 @@ pub const PRICE_NAME_MAX: usize = 80;
 pub const PRICE_MATCH_MAX: usize = 2000;
 pub const PRICE_EXTRA_MAX: usize = 500;
 pub const PRICE_COND_MAX: usize = 100;
+/// 단가표 설정 몸(기종 맞추기 2000줄이 들어가요).
+pub const PRICE_CONF_BODY_MAX: usize = 4 * 1_048_576;

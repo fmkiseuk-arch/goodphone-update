@@ -143,6 +143,96 @@ pub fn current(c: &Connection) -> rusqlite::Result<Option<(i64, i64, Book)>> {
         .transpose()
 }
 
+/// 지금 판 번호만(상담용 받기의 표지 견주기, 판 글은 읽지 않아요).
+pub fn current_id(c: &Connection) -> rusqlite::Result<Option<i64>> {
+    c.query_row(
+        "SELECT table_id FROM price_tables WHERE current = 1 AND deleted = 0",
+        [],
+        |r| r.get(0),
+    )
+    .optional()
+}
+
+/// 지역마다 읽지 못한 줄 앞 `n`개(올리기 결과 화면).
+pub fn skipped_head(book: &Book, n: usize) -> Value {
+    let m: Map<String, Value> = book
+        .regions
+        .iter()
+        .map(|(k, r)| {
+            (
+                k.clone(),
+                json!(r.skipped.iter().take(n).collect::<Vec<_>>()),
+            )
+        })
+        .collect();
+    Value::Object(m)
+}
+
+/// 견주는 열쇠: (지역, 기종 이름, 같은 이름이 나온 차례).
+type DiffKey = (String, String, usize);
+/// 그 기종의 (통신사, 유형) → 값.
+type DiffCells = BTreeMap<(String, String), Val>;
+
+fn keyed(book: &Book) -> BTreeMap<DiffKey, DiffCells> {
+    let mut out = BTreeMap::new();
+    for (region, r) in &book.regions {
+        let mut seen: BTreeMap<&str, usize> = BTreeMap::new();
+        for row in r.blocks.iter().flat_map(|b| &b.rows) {
+            let mut by_name: BTreeMap<&str, DiffCells> = BTreeMap::new();
+            for (car, name) in &row.names {
+                let cells = by_name.entry(name.as_str()).or_default();
+                for (typ, v) in row.cells.get(car).into_iter().flatten() {
+                    cells.insert((car.clone(), typ.clone()), *v);
+                }
+            }
+            for (name, cells) in by_name {
+                let k = seen.entry(name).or_insert(0);
+                out.insert((region.clone(), name.to_string(), *k), cells);
+                *k += 1;
+            }
+        }
+    }
+    out
+}
+
+fn diff_label((region, name, k): &DiffKey) -> String {
+    if *k == 0 {
+        format!("{region} · {name}")
+    } else {
+        format!("{region} · {name} ({}번째)", k + 1)
+    }
+}
+
+/// 두 판 견주기(올리기 결과 화면): 지역·기종 이름(같은 이름이 여러 블록에 있으면 나온 차례)으로 줄을 맞춰
+/// 새 기종 · 빠진 기종(앞 `n`개와 전체 수) · 값이 바뀐 칸 수(한쪽에만 있는 칸도 셈).
+pub fn diff(old: &Book, new: &Book, n: usize) -> Value {
+    let (o, w) = (keyed(old), keyed(new));
+    let only = |a: &BTreeMap<DiffKey, DiffCells>, b: &BTreeMap<DiffKey, DiffCells>| {
+        a.keys()
+            .filter(|k| !b.contains_key(*k))
+            .map(diff_label)
+            .collect::<Vec<_>>()
+    };
+    let (added, removed) = (only(&w, &o), only(&o, &w));
+    let changed: usize = w
+        .iter()
+        .filter_map(|(k, nc)| o.get(k).map(|oc| (oc, nc)))
+        .map(|(oc, nc)| {
+            let keys: BTreeSet<_> = oc.keys().chain(nc.keys()).collect();
+            keys.into_iter()
+                .filter(|c| oc.get(*c) != nc.get(*c))
+                .count()
+        })
+        .sum();
+    json!({
+        "added": added.iter().take(n).collect::<Vec<_>>(),
+        "added_n": added.len(),
+        "removed": removed.iter().take(n).collect::<Vec<_>>(),
+        "removed_n": removed.len(),
+        "changed_cells": changed,
+    })
+}
+
 /// 그 판: (올린 때, 판).
 pub fn get(c: &Connection, id: i64) -> rusqlite::Result<Option<(i64, Book)>> {
     let row = c

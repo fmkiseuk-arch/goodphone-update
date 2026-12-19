@@ -1,4 +1,4 @@
-//! PC 주소 등록부 시험(약속 2-7·2-8, 설계 11-6): `/pc/api`의 줄(1단계 49 + 2단계 + 판매 ① + 판매 ② + 판매 ③ + 폰클 들여오기·대량입고 파일)이 약속의 표와 같고, 모든 주소가 `Origin` →
+//! PC 주소 등록부 시험(약속 2-7·2-8, 설계 11-6): `/pc/api`의 줄(1단계 49 + 2단계 + 판매 ① + 판매 ② + 판매 ③ + 폰클 들여오기·대량입고 파일 + 판매 ④ 단가표)이 약속의 표와 같고, 모든 주소가 `Origin` →
 //! 쓰기 멈춤 → 세션 → 역할 → 자리 값 차례로 막고, 모든 답에 공통 머리글이 붙어요. 시험 서버의 PC 명령 셋, PC로
 //! 일한 뒤에도 앱 API에 입고가·결제가 없음, PC 로그인 뒤 로그·답에 비밀이 없음도 봐요. 시험 값은 모두 지어낸
 //! 것이에요.
@@ -8,7 +8,7 @@ use goodphone_server::pc;
 use goodphone_server::testkit::{body, seed, Http, Resp, TestServer};
 use serde_json::{json, Value};
 
-const ROUTES: [&str; 102] = [
+const ROUTES: [&str; 108] = [
     "POST /login",
     "POST /login/wait",
     "POST /logout",
@@ -117,10 +117,16 @@ const ROUTES: [&str; 102] = [
     "GET /pk-import",
     "POST /pk-import/{import_id}/undo",
     "POST /pk-file",
+    "POST /price-tables",
+    "GET /price-tables",
+    "POST /price-tables/{table_id}/use",
+    "GET /price",
+    "GET /price/conf",
+    "PUT /price/conf",
 ];
 
-/// 관리자만 되는 37줄.
-const ADMIN_ONLY: [&str; 37] = [
+/// 관리자만 되는 42줄.
+const ADMIN_ONLY: [&str; 42] = [
     "GET /settings",
     "PATCH /settings",
     "GET /places",
@@ -158,6 +164,11 @@ const ADMIN_ONLY: [&str; 37] = [
     "POST /pk-import/commit",
     "GET /pk-import",
     "POST /pk-import/{import_id}/undo",
+    "POST /price-tables",
+    "GET /price-tables",
+    "POST /price-tables/{table_id}/use",
+    "GET /price/conf",
+    "PUT /price/conf",
 ];
 
 /// 쓰기 멈춤에도 읽기로 치는 `POST` 셋.
@@ -270,12 +281,12 @@ fn every_pc_route_guards_in_order() {
             checked += 1;
         }
     }
-    assert_eq!(checked, 2 * 36);
+    assert_eq!(checked, 2 * 37);
 }
 
 /// 직원 세션이 되는 주소(약속 3-1·4-2): 세션·나가기·로그인 둘과 판매 읽기 넷(바뀐 것은 화면 U2), 판매 ② 접수
-/// 다섯(약속 3장), 판매 ③ 서식지 읽기 넷과 다시 인쇄 값.
-const STAFF_OK: [&str; 19] = [
+/// 다섯(약속 3장), 판매 ③ 서식지 읽기 넷과 다시 인쇄 값, 판매 ④ 상담용 단가표 받기.
+const STAFF_OK: [&str; 20] = [
     "POST /login",
     "POST /login/wait",
     "POST /logout",
@@ -295,6 +306,7 @@ const STAFF_OK: [&str; 19] = [
     "GET /forms/checks",
     "GET /forms/conf",
     "GET /notice/kit",
+    "GET /price",
 ];
 
 #[test]
@@ -324,6 +336,7 @@ fn staff_cookie_forbidden_everywhere_but_sales() {
         "GET /forms/checks",
         "GET /forms/conf",
         "GET /notice/kit",
+        "GET /price",
         "POST /slips",
     ] {
         let (m, p) = split(route);

@@ -1,0 +1,241 @@
+//! PC 주소(판매 ④ 설계 5-7): 단가표 올리기 · 지난 판 · 되돌리기 · 상담용 받기 · 설정.
+//! 올린 파일은 시세표 탭만 읽고 버려요. 기록에는 파일 이름과 수만 남겨요(설계 G3).
+
+use super::parse::{parse_book, ParseError};
+use super::store::{self, NewMeta};
+use crate::error::{ApiError, Code};
+use crate::http::scope::{ApiJson, ApiResult, Out};
+use crate::ids;
+use crate::limits::{
+    NAME_MAX, PRICE_BODY_MAX, PRICE_CONF_BODY_MAX, PRICE_FILE_MAX, PRICE_LIST_MAX,
+};
+use crate::pc::gate::{pass, path_id, AdminGet, AdminWrite, SalesGet};
+use crate::pc::record;
+use crate::sales::text::cut;
+use crate::xlsx::XlsxError;
+use crate::St;
+use axum::body::Body;
+use axum::extract::rejection::QueryRejection;
+use axum::extract::{Path, Query, State};
+use base64::engine::general_purpose::STANDARD as BASE64;
+use base64::Engine;
+use serde_json::{json, Map, Value};
+use std::collections::HashMap;
+
+type Q = Result<Query<HashMap<String, String>>, QueryRejection>;
+
+/// 올리기 결과에 보여 주는 읽지 못한 줄 · 새 기종 · 빠진 기종 수(지역마다).
+const SHOW_MAX: usize = 20;
+/// 설정 바꿈 기록에 남기는 앞뒤 글 길이.
+const CONF_LOG_MAX: usize = 200;
+
+/// 400 `price_file`(`reason`: `base64` · `not_xlsx` · `too_big`).
+fn price_file(reason: &str) -> ApiError {
+    ApiError::of(Code::PriceFile).with("reason", Value::from(reason))
+}
+
+fn bad(field: &str) -> ApiError {
+    ApiError::of(Code::BadRequest).field(field)
+}
+
+/// 몸 `{file, name}`: 모르는 칸은 400(`field` = 칸 이름), 이름은 글 120자까지, 파일은 base64(풀어 16MB까지).
+fn upload_body(v: &Value) -> Result<(String, Vec<u8>), ApiError> {
+    let m: &Map<String, Value> = v.as_object().ok_or_else(|| bad("body"))?;
+    if let Some(k) = m.keys().find(|k| !["file", "name"].contains(&k.as_str())) {
+        return Err(bad(k));
+    }
+    let name = m
+        .get("name")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| s.chars().count() <= NAME_MAX * 2 && !s.chars().any(char::is_control))
+        .ok_or_else(|| bad("name"))?
+        .to_string();
+    let text = m
+        .get("file")
+        .and_then(Value::as_str)
+        .ok_or_else(|| price_file("base64"))?;
+    let bytes = BASE64
+        .decode(text.trim())
+        .map_err(|_| price_file("base64"))?;
+    if bytes.len() > PRICE_FILE_MAX {
+        return Err(ApiError::of(Code::TooLarge));
+    }
+    Ok((name, bytes))
+}
+
+fn parse_err(e: ParseError) -> ApiError {
+    match e {
+        ParseError::NoTabs => ApiError::of(Code::PriceNoTabs),
+        ParseError::File(XlsxError::TooBig) => price_file("too_big"),
+        ParseError::File(XlsxError::Zip(_) | XlsxError::Missing(_)) => price_file("not_xlsx"),
+    }
+}
+
+/// `POST /pc/api/price-tables` `{file, name}` → `{table_id, summary, skipped, diff}`. 새 판이 지금 판이 돼요.
+/// `diff`는 앞 지금 판과 견준 것(앞 판이 없으면 `null`).
+pub async fn upload(
+    g: Result<AdminWrite, ApiError>,
+    State(st): State<St>,
+    body: Body,
+) -> ApiResult {
+    let (g, body) = pass(g, body).await?;
+    let v = ApiJson::read_max(body, PRICE_BODY_MAX).await?;
+    let (name, bytes) = upload_body(&v)?;
+    drop(v);
+    let size = bytes.len() as i64;
+    let sha = ids::sha256_hex(&bytes);
+    let book = tokio::task::spawn_blocking(move || parse_book(&bytes))
+        .await
+        .map_err(|_| ApiError::of(Code::Internal))?
+        .map_err(parse_err)?;
+    let actor = g.s.actor();
+    let by = g.s.display.clone();
+    let now = st.clock.now_ms();
+    let out = st
+        .db
+        .write(move |tx| {
+            let before = store::current(tx)?;
+            let meta = NewMeta {
+                by_display: by,
+                file_name: name.clone(),
+                file_size: size,
+                file_sha256: sha,
+            };
+            let id = store::insert(tx, &book, &meta, now)?;
+            let summary = store::summary(&book);
+            record::setting(
+                tx,
+                &actor,
+                "price_table",
+                json!(id),
+                None,
+                Value::Null,
+                json!({"file_name": name, "file_size": size, "summary": summary}),
+                now,
+            )?;
+            let diff = before.map(|(_, _, old)| store::diff(&old, &book, SHOW_MAX));
+            Ok(json!({
+                "table_id": id,
+                "summary": summary,
+                "skipped": store::skipped_head(&book, SHOW_MAX),
+                "diff": diff,
+            }))
+        })
+        .await?;
+    Ok(Out(out))
+}
+
+/// `GET /pc/api/price-tables` → `{tables}` 최근 20개(새것 먼저).
+pub async fn list(_g: AdminGet, State(st): State<St>) -> ApiResult {
+    let tables = st.db.read(|c| Ok(store::list(c, PRICE_LIST_MAX)?)).await?;
+    Ok(Out(json!({ "tables": tables })))
+}
+
+/// `POST /pc/api/price-tables/{id}/use` `{}` → `{table_id}`. 그 판을 지금 판으로(없으면 404).
+pub async fn use_table(
+    g: Result<AdminWrite, ApiError>,
+    State(st): State<St>,
+    Path(raw): Path<String>,
+    body: Body,
+) -> ApiResult {
+    let (g, body) = pass(g, body).await?;
+    let (id, body) = pass(path_id(&raw), body).await?;
+    ApiJson::read(body).await?;
+    let actor = g.s.actor();
+    let now = st.clock.now_ms();
+    st.db
+        .write(move |tx| {
+            let before = store::current_id(tx)?;
+            store::use_table(tx, id)?;
+            if before != Some(id) {
+                record::setting(
+                    tx,
+                    &actor,
+                    "price_table",
+                    json!(id),
+                    Some("current"),
+                    json!(before),
+                    json!(id),
+                    now,
+                )?;
+            }
+            Ok(())
+        })
+        .await?;
+    Ok(Out(json!({ "table_id": id })))
+}
+
+/// `GET /pc/api/price?have=<tag>`(직원·개통실·관리자): 지금 판 + 설정. 표지(`t{판}c{설정 판}`)가 같으면
+/// `{tag, same: true}`만. 판이 없으면 404 `price_no_table`.
+pub async fn get(_: SalesGet, State(st): State<St>, q: Q) -> ApiResult {
+    let q = q
+        .map(|Query(m)| m)
+        .map_err(|_| ApiError::of(Code::BadRequest))?;
+    let have = q.get("have").cloned();
+    let out = st
+        .db
+        .read(move |c| {
+            let conf = store::conf_get(c)?;
+            let id = store::current_id(c)?.ok_or_else(|| ApiError::of(Code::PriceNoTable))?;
+            let tag = format!("t{id}c{}", conf.v);
+            if have.as_deref() == Some(tag.as_str()) {
+                return Ok(json!({"tag": tag, "same": true}));
+            }
+            // 견준 뒤 바뀌었을 수 있어서 표지는 실제로 읽은 판으로 다시 만들어요.
+            let (id, at, book) =
+                store::current(c)?.ok_or_else(|| ApiError::of(Code::PriceNoTable))?;
+            Ok(json!({
+                "tag": format!("t{id}c{}", conf.v),
+                "table": {"table_id": id, "at": at, "data": book},
+                "conf": conf,
+            }))
+        })
+        .await?;
+    Ok(Out(out))
+}
+
+/// `GET /pc/api/price/conf` → 설정(처음엔 `v: 0`, 빈 값).
+pub async fn conf_get(_g: AdminGet, State(st): State<St>) -> ApiResult {
+    let conf = st.db.read(|c| Ok(store::conf_get(c)?)).await?;
+    Ok(Out(json!(conf)))
+}
+
+/// `PUT /pc/api/price/conf` `{v, store_region, matches, extra, conds}` → 저장한 설정. `v`가 다르면 409.
+/// 바뀐 게 있으면 기록 `settings_changed` 하나(앞뒤 글은 잘라요).
+pub async fn conf_put(
+    g: Result<AdminWrite, ApiError>,
+    State(st): State<St>,
+    body: Body,
+) -> ApiResult {
+    let (g, body) = pass(g, body).await?;
+    let v = ApiJson::read_max(body, PRICE_CONF_BODY_MAX).await?;
+    let actor = g.s.actor();
+    let by = g.s.display.clone();
+    let now = st.clock.now_ms();
+    let after = st
+        .db
+        .write(move |tx| {
+            let (before, after) = store::conf_put(tx, &v, &by, now)?;
+            let text = |c: &store::Conf| {
+                let mut x = json!(c);
+                x.as_object_mut().map(|m| m.remove("v"));
+                cut(&x.to_string(), CONF_LOG_MAX)
+            };
+            if text(&before) != text(&after) {
+                record::setting(
+                    tx,
+                    &actor,
+                    "price_conf",
+                    Value::Null,
+                    None,
+                    json!(text(&before)),
+                    json!(text(&after)),
+                    now,
+                )?;
+            }
+            Ok(after)
+        })
+        .await?;
+    Ok(Out(json!(after)))
+}
