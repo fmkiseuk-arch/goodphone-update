@@ -545,6 +545,18 @@ function want7(D, g, k) {
   return o;
 }
 const csCases = FX.cases.filter(c => c.cs && (!(c.steps || []).length || t5Cases.includes(c)) && one(c.name).S.mode !== 'w');
+/* 일부러 다른 것 3(사장님 2026-12-19): 요금제 변경일 기본 = 개통일 + 요금제 유지일 + 1 (종이 안내장 D+186과 같게).
+ * 사본은 + 유지일이라, 변경일을 안 고른 예시만 그 날짜를 하루 뒤로 밀어 견줘요 */
+function plan186(g) {
+  if (g.S.chPlanD || !g.cs || !g.cs.dates) return g.cs;
+  const pd = 185, from = calc.addDays(g.today, pd), to = calc.addDays(g.today, pd + 1);
+  const yy = d => d.slice(2).replace(/-/g, '.');
+  return {
+    ...g.cs,
+    head: g.cs.head.map(h => h.startsWith(yy(from) + ' ') ? yy(to) + h.slice(8) : h),
+    dates: g.cs.dates.map(([k, v]) => [k === calc.ymdS(from) ? calc.ymdS(to) : k, v]),
+  };
+}
 describe('consult', () => {
   for (const c of csCases) {
     test(c.name, () => {
@@ -552,7 +564,7 @@ describe('consult', () => {
       if (g.cs.tot === null && !g.cs.rows.length) assert.equal(C, null);
       else {
         const { head, rows, tot, dates } = C;
-        assert.deepEqual({ head, rows, tot, dates }, g.cs);
+        assert.deepEqual({ head, rows, tot, dates }, plan186(g));
         assert.ok(Array.isArray(C.warn));
       }
       for (const k of CS_KEYS) assert.deepEqual(S[k], g.S[k], k);
@@ -606,6 +618,18 @@ describe('consult warn', () => {
     assert.equal(C.head[1], calc.addDays(g.today, 100).slice(2).replace(/-/g, '.') + ' 요금제 변경');
     const ok = play(caseIn('cs_plan1')).C;
     assert.ok(!ok.warn.includes(W_PLAN), '유지일 뒤면 알림 없음');
+  });
+  test('일부러 다른 것 3: 요금제 변경 기본일은 D+186(종이와 같게), D+185를 고르면 알림', () => {
+    const c = caseIn('cs_sun_plan');
+    const { g, C } = play(c);
+    const d186 = calc.addDays(g.today, 186);
+    assert.equal(C.head[1], d186.slice(2).replace(/-/g, '.') + ' 요금제 변경');
+    assert.deepEqual(C.dates[0], [calc.ymdS(d186), ['요금제 변경']]);
+    assert.ok(!C.warn.includes(W_PLAN));
+    const a = early(c, (D, S, t) => calc.apply(D, S, 'chPlanD', calc.addDays(t, 185))).C;
+    assert.ok(a.warn.includes(W_PLAN), JSON.stringify(a.warn));
+    const b = early(c, (D, S, t) => calc.apply(D, S, 'chPlanD', calc.addDays(t, 186))).C;
+    assert.ok(!b.warn.includes(W_PLAN), JSON.stringify(b.warn));
   });
   test('cs_off: 부가 해지일이 해지 가능일 전이면 알림', () => {
     const { C } = early(caseIn('cs_off'), (D, S, t) => calc.apply(D, S, 'chOffD', ['a1', calc.addDays(t, 10)]));
@@ -909,8 +933,11 @@ describe('form', () => {
   });
   test('변경 계획(모바일): 안내 글 · 2차 줄 · 해지 줄', () => {
     const a = fresh(MOB);
-    assert.equal(a.F.note.chPlanNote, '안내장 기준 요금제 185일 유지 → 2027년 6월 19일 이후 변경 가능');
-    assert.equal(a.F.value.chPlanD, '2027-06-19');
+    assert.equal(a.F.note.chPlanNote, '안내장 기준 요금제 185일 유지 → 2027년 6월 20일(D+186)부터 변경 가능');
+    assert.equal(a.F.value.chPlanD, '2027-06-20');
+    const last = fresh(MOB, [['chPlanD', '2027-06-19']]).F, ok = fresh(MOB, [['chPlanD', '2027-06-20']]).F;
+    assert.ok(last.note.chPlanNote.endsWith(' · 고른 날짜가 유지일보다 빨라요'), '유지 마지막 날(D+185)은 아직 빨라요');
+    assert.ok(!ok.note.chPlanNote.includes('빨라요'), 'D+186부터는 알림 없음');
     assert.equal(a.F.show.chPlan2, false);
     assert.equal(a.F.off.chBen, true);
     assert.equal(a.F.note.chPlanNote2, '');

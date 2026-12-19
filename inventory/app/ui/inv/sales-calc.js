@@ -598,8 +598,9 @@ function devSrc(q){const d0=curDev();q=String(q||'').trim();if(d0&&q==devLabel(d
     const K1=csCombCalc(CUR.fee),K2=np?csCombCalc(np[2]):K1,cm=K1.amt,cm2=K2.amt,cd=cardRow()?cardDiscNow():0;
     if(cm||cm2){csRow('결합할인 · '+S.csComb+(K1.pct?' ('+K1.pct+'%)':''),-cm,'',-cm2,null);t1-=cm;t2-=cm2;}
     if(cd){csRow('카드할인 (실적 채우면)',-cd,'',-cd,null);t1-=cd;t2-=cd;}
+    /* 요금제 변경일 기본 = 오늘 + 요금제 유지일 + 1 (종이 안내장 D+186과 같게, 사장님 2026-12-19). 사본은 + 유지일 */
     const pd=+nv('요금제 유지일')||0,ad=+nv('부가 해지 가능일')||0,ds=[];
-    const dP=S.chPlanD||(pd?dAfter(pd):''),dA=ad?dAfter(ad):'',ON={a1:'부가1',a2:'부가2',a3:'부가3',ins:'보험'};if(np1&&dP)ds.push('요금제 '+(np2?'1차 ':'')+'변경 '+ymdS(dP)+'부터');if(np2&&S.chPlanD2)ds.push('요금제 2차 변경 '+ymdS(S.chPlanD2)+'부터');off.forEach(k=>{const d=(S.chOffD||{})[k]||dA;if(d)ds.push(ON[k]+' 해지 '+ymdS(d)+'부터');});
+    const dP=S.chPlanD||(pd?dAfter(pd+1):''),dA=ad?dAfter(ad):'',ON={a1:'부가1',a2:'부가2',a3:'부가3',ins:'보험'};if(np1&&dP)ds.push('요금제 '+(np2?'1차 ':'')+'변경 '+ymdS(dP)+'부터');if(np2&&S.chPlanD2)ds.push('요금제 2차 변경 '+ymdS(S.chPlanD2)+'부터');off.forEach(k=>{const d=(S.chOffD||{})[k]||dA;if(d)ds.push(ON[k]+' 해지 '+ymdS(d)+'부터');});
     let head,rows;
     if(np1||off.length){const sc=p=>Math.floor(p*0.25/10)*10,feeOf=p=>p?p[2]-(S.dc=='공시'?0:sc(p[2])):f1,m=CUR.m||0;
       const EV=[];if(np1)EV.push({d:dP,t:np2?'요금제 1차 변경':'요금제 변경',p:np1});if(np2)EV.push({d:S.chPlanD2||'',t:'요금제 2차 변경',p:np2});off.forEach(k=>EV.push({d:(S.chOffD||{})[k]||dA||'',t:ON[k]+' 해지',k:k}));
@@ -618,7 +619,7 @@ function devSrc(q){const d0=curDev();q=String(q||'').trim();if(d0&&q==devLabel(d
     /* csTot: 날짜별 묶음 */
     const Gd={},O=[];ds.forEach(x=>{const m=String(x).match(/^(.*?) (\d{4}년 \d+월 \d+일)부터$/),k=m?m[2]:'',t=m?m[1]:String(x);if(!(k in Gd)){Gd[k]=[];O.push(k);}Gd[k].push(t);});
     /* 약속 5-4의 2: 유지일·해지 가능일보다 이른 날짜 알림(금액은 그대로) */
-    const warn=[],defP=pd?dAfter(pd):'',OD=S.chOffD||{};
+    const warn=[],defP=pd?dAfter(pd+1):'',OD=S.chOffD||{};
     if(np1&&S.chPlanD&&defP&&S.chPlanD<defP)warn.push('요금제 변경일이 유지일('+pd+'일)보다 빨라요');
     if(S.chPlan&&S.chPlan2&&S.chPlanD2&&S.chPlanD&&S.chPlanD2<=S.chPlanD)warn.push('2차 변경일이 1차 변경일보다 빠르거나 같아요');
     if(off.some(k=>OD[k]&&dA&&OD[k]<dA))warn.push('부가·보험 해지일이 해지 가능일('+ad+'일)보다 빨라요');
@@ -654,12 +655,12 @@ function devSrc(q){const d0=curDev();q=String(q||'').trim();if(d0&&q==devLabel(d
     /* 요금 변경 계획 모바일 (사본 csFill 모바일 갈래) */
     const CL=csCombL(),R0=CL.filter(x=>x[1]==S.csComb),K=csCombCalc(Q?Q.cur.fee:0);hide(!hasLines(R0),'csLines');hide(K.R.length<2,'csCombC');
     const n1=csNewPlan(Q,''),n2=csNewPlan(Q,'2');of.chBen=!csPlanVars('').length;of.chBen2=!csPlanVars('2').length;hide(!S.chPlan,'chPlan2','chBen2','chPlanD2');of.chPlanD2=!S.chPlan2;
-    const pd=+nv('요금제 유지일')||0,ad=+nv('부가 해지 가능일')||0,defP=pd?dAfter(pd):'',defA=ad?dAfter(ad):'',P1=S.chPlanD||defP,P2=S.chPlanD2||'';
+    const pd=+nv('요금제 유지일')||0,ad=+nv('부가 해지 가능일')||0,defP=pd?dAfter(pd+1):'',defA=ad?dAfter(ad):'',P1=S.chPlanD||defP,P2=S.chPlanD2||'';
     Object.assign(V,{csComb:s0(S.csComb),csLines:String(S.csLines||2),csCombC:s0(S.csCombC),csCombAmt:won(K.amt),chPlan:s0(S.chPlan),chBen:n1?String(n1[0]):'',chPlanD:P1,chPlan2:s0(S.chPlan2),chBen2:n2?String(n2[0]):'',chPlanD2:P2});
     const off=S.chOff||[],OD=S.chOffD||{};F.chAdd=[];Object.assign(N,{csCombNote:'',chPlanNote:'',chPlanNote2:'',chAddNote:''});
     if(ms()){N.csCombNote=!S.csComb?(CL.length?'':'결합 목록이 비어 있어요 (관리 시트 결합 탭)'):!K.R.length?'모바일 '+(+S.csLines||2)+'회선에 맞는 줄이 결합 탭에 없어요':!K.row&&!K.man?'조건을 골라야 할인이 계산돼요':
         [K.row&&K.row[2],K.row&&K.row[8],K.row&&K.row[9]].filter(Boolean).join(' / ')+' — '+(K.man?'직접 적은 금액이에요 (결합이나 조건을 다시 고르면 자동으로 돌아가요)':K.pct?'모바일 요금 '+K.pct+'% 자동 계산':K.none?'결합 탭에 모바일 할인 금액이 없어요. 직접 적거나, 결합 탭 기타 할인 칸에 \'모바일 5500\'처럼 적으면 자동이에요':'결합 탭 금액으로 자동');
-      N.chPlanNote=(pd?'안내장 기준 요금제 '+pd+'일 유지 → '+ymdS(defP)+' 이후 변경 가능':'변경일을 고르면 비교에 보여요')+(S.chPlanD&&defP&&S.chPlanD<defP?' · 고른 날짜가 유지일보다 빨라요':'');
+      N.chPlanNote=(pd?'안내장 기준 요금제 '+pd+'일 유지 → '+ymdS(defP)+'(D+'+(pd+1)+')부터 변경 가능':'변경일을 고르면 비교에 보여요')+(S.chPlanD&&defP&&S.chPlanD<defP?' · 고른 날짜가 유지일보다 빨라요':'');
       N.chPlanNote2=!S.chPlan?'':!S.chPlan2?'두 번 바꿀 때만 고르세요 (예: 유지일 뒤 중간 요금제 → 나중에 더 낮은 요금제)':!P2?'2차 변경일을 골라 주세요':(S.chPlanD&&P2<=S.chPlanD?'2차 변경일이 1차 변경일보다 빠르거나 같아요':'');
       const AL=[['a1','부가1'],['a2','부가2'],['a3','부가3']].filter(x=>S[x[0]]).map(x=>[x[0],x[1],S[x[0]],addFee(x[0])]);if(S.ins)AL.push(['ins','보험',S.ins,insFee()]);
       F.chAdd=AL.map(x=>x.concat([off.includes(x[0]),OD[x[0]]||defA]));
