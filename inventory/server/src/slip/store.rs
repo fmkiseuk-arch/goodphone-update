@@ -35,6 +35,8 @@ pub struct NewSlip {
     pub dup_of: Option<String>,
     /// 인쇄 값(약속 1-7, 다시 쓴 JSON 글). 손님 값은 들어 있지 않아요.
     pub form: Option<String>,
+    /// 서버가 다시 계산한 단가표 값(JSON 글, 판매 ④). 없으면 단가표 없는 접수예요.
+    pub price: Option<String>,
 }
 
 /// 저장한 접수의 번호들.
@@ -139,9 +141,9 @@ pub fn insert(tx: &Transaction, s: &NewSlip, key: &[u8; 32]) -> Result<Saved, Ap
     tx.execute(
         "INSERT INTO slips(req, no, rid, kst_date, seq, created_at, updated_at, by_name, by_gen, by_role,
             device_id, seller, place_id, sk, car, typ, goods, serial, serial_later, usim_only, shown,
-            secret, warn, dup_of, form, ledger_state)
+            secret, warn, dup_of, form, price, ledger_state)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18,
-            ?19, ?20, ?21, ?22, ?23, ?24, 'wait')",
+            ?19, ?20, ?21, ?22, ?23, ?24, ?25, 'wait')",
         params![
             s.req,
             no,
@@ -167,6 +169,7 @@ pub fn insert(tx: &Transaction, s: &NewSlip, key: &[u8; 32]) -> Result<Saved, Ap
             s.warn,
             s.dup_of,
             s.form,
+            s.price,
         ],
     )?;
     Ok(Saved {
@@ -190,7 +193,7 @@ pub fn view(c: &Connection, slip_id: i64, now: i64, with_first: bool) -> rusqlit
     c.query_row(
         "SELECT s.no, s.created_at, p.name, s.seller, s.by_name, s.shown, s.goods, s.serial,
                 s.serial_later, s.usim_only, s.ledger_state, s.ledger_row, s.ledger_at, s.ledger_missing,
-                o.last_err, s.warn, s.dup_of, s.form IS NOT NULL
+                o.last_err, s.warn, s.dup_of, s.form IS NOT NULL, s.price
          FROM slips s LEFT JOIN places p ON p.place_id = s.place_id
               LEFT JOIN slip_out o ON o.slip_id = s.slip_id
          WHERE s.slip_id = ?1",
@@ -227,6 +230,7 @@ pub fn view(c: &Connection, slip_id: i64, now: i64, with_first: bool) -> rusqlit
                 "warn": parse(&r.get::<_, String>(15)?),
                 "dup_of": r.get::<_, Option<String>>(16)?,
                 "form": r.get::<_, bool>(17)?,
+                "price": r.get::<_, Option<String>>(18)?.map(|t| parse(&t)).unwrap_or(Value::Null),
             });
             if with_first {
                 v["first"] = shown.get("first").cloned().unwrap_or_else(|| json!([]));

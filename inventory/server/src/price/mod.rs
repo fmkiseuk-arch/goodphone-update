@@ -2,6 +2,7 @@
 //! 손님에게 받을 금액을 계산해요. 판가표·RB표·대리점 탭은 열지 않아요.
 
 pub mod api;
+pub mod calc;
 pub mod data;
 pub mod parse;
 pub mod store;

@@ -10,6 +10,7 @@ use crate::error::{ApiError, Code};
 use crate::events::{self, NewEvent, Role, SLIP_ADD};
 use crate::intake::place::{place_error, PlaceErr};
 use crate::limits::{SLIP_DUP_DAYS, SLIP_WAIT_MS};
+use crate::price;
 use crate::work;
 use crate::St;
 use serde_json::{json, Value};
@@ -28,6 +29,32 @@ enum Kept {
     /// 같은 `req`가 이미 있었어요(번호, 누른 사람).
     Already(i64, String),
     New(i64),
+}
+
+/// 단가표 값 다시 계산(판매 ④ 설계 5-6): 모바일 접수만, 고른 통신사·유형이 접수와 같고, 그 판·줄·부가가 있어야
+/// 해요. 틀리면 400 `bad_request` `field: "price"`. 오래된 판도 그대로 써요(손님에게 말한 그 판).
+fn price_of(
+    tx: &rusqlite::Transaction,
+    b: &SlipBody,
+    car: &str,
+    agency: &str,
+) -> Result<Option<String>, ApiError> {
+    let Some(p) = &b.price else {
+        return Ok(None);
+    };
+    let typ = match b.sale.typ.trim() {
+        "이동" => "mnp",
+        "기변" => "chg",
+        "신규" => "new",
+        _ => "",
+    };
+    if b.sale.sk.trim() != "모바일" || p.car != car || p.typ != typ {
+        return Err(bad("price"));
+    }
+    let (at, book) = price::store::get(tx, p.table_id)?.ok_or_else(|| bad("price"))?;
+    let conf = price::store::conf_get(tx)?;
+    let v = price::calc::quote(&book, at, &conf, p, agency).map_err(|_| bad("price"))?;
+    Ok(Some(v.to_string()))
 }
 
 /// `POST slips`(약속 2-2). 답은 `{"slip": SlipView}`.
@@ -63,6 +90,7 @@ pub async fn create(st: &St, who: &Who, v: Value) -> Result<Value, ApiError> {
                     .msg(AGENCY_OFF)
                     .field("deal.agency"));
             }
+            let price = price_of(tx, &b, &car, agency)?;
             // 장부에 안 보내는 일련번호(유선 · 개통실이 채움 · 유심만)는 남기지도, 겹침을 보지도 않아요.
             let unsent = b.sale.wired() || b.deal.serial_later || b.deal.usim_only;
             let serial = if unsent || b.deal.serial.trim().is_empty() {
@@ -125,6 +153,7 @@ pub async fn create(st: &St, who: &Who, v: Value) -> Result<Value, ApiError> {
                 warn: json!(built.warn).to_string(),
                 dup_of: dup_of.clone(),
                 form: b.form.clone(),
+                price,
             };
             let saved = store::insert(tx, &new, &key)?;
             let data =

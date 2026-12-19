@@ -7,6 +7,7 @@ use crate::limits::{
     FORMS_FORM_C_MAX, FORMS_FORM_DOCS_MAX, FORMS_FORM_MAX, FORMS_FORM_N_MAX, FORMS_FORM_TEXT_MAX,
     FORMS_FORM_VALS_MAX, FORMS_V_MAX,
 };
+use crate::price::calc::PriceReq;
 use serde_json::{Map, Value};
 
 /// 금액 칸의 가장 큰 값(원).
@@ -111,6 +112,8 @@ pub struct SlipBody {
     pub dup_ok: bool,
     /// 인쇄 값(약속 1-7)을 다시 쓴 JSON 글. 없으면 다시 인쇄할 값이 없는 접수예요.
     pub form: Option<String>,
+    /// 단가표에서 고른 값(판매 ④ 설계 5-6). 금액은 서버가 다시 계산해요. 없으면 단가표 없는 접수예요.
+    pub price: Option<PriceReq>,
 }
 
 /// 손님 구분.
@@ -354,7 +357,9 @@ fn read_as(v: Option<&Value>) -> Result<Option<AsWho>, ApiError> {
 /// 몸 읽기(약속 1-1의 1번): 모양·모르는 칸·종류·제어 글자·길이·금액 범위. 틀리면 `bad_request` + `field`.
 pub fn parse(v: &Value) -> Result<SlipBody, ApiError> {
     let top = Obj::of(Some(v), "")?;
-    top.only(&["req", "sale", "cust", "deal", "as", "dup_ok", "form"])?;
+    top.only(&[
+        "req", "sale", "cust", "deal", "as", "dup_ok", "form", "price",
+    ])?;
     let req = uuid(v.get("req"), "req")?;
     Ok(SlipBody {
         req,
@@ -364,6 +369,10 @@ pub fn parse(v: &Value) -> Result<SlipBody, ApiError> {
         as_who: read_as(v.get("as"))?,
         dup_ok: top.flag("dup_ok")?,
         form: read_form(v.get("form"))?,
+        price: match v.get("price") {
+            None | Some(Value::Null) => None,
+            Some(p) => Some(PriceReq::read(p).ok_or_else(|| bad("price"))?),
+        },
     })
 }
 
