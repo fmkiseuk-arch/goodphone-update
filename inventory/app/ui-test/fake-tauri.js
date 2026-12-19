@@ -43,7 +43,7 @@
     label_marks: { dropped: [], rejected: [] }, scanning: false, created_at: 0, ...o,
   });
   const status = (o = {}) => ({
-    version: '0.6.1', base_url: 'https://inv.example.com', signed_in: true, me, work_line: '다산 김시험 · 창동',
+    version: '0.7.0', base_url: 'https://inv.example.com', signed_in: true, me, work_line: '다산 김시험 · 창동',
     outbox: { sending: 0, needs_fix: 0, held: 0, unreadable: 0 }, update_needed: false, warning: null, resent: { count: 0, last: null },
     // 화면 U4: 하던 일 수(초안이 없으면 null, 처리는 0)와 공용 폰 최근 이름.
     doing: {
