@@ -51,9 +51,10 @@ pub fn read_sheet(bytes: &[u8], prefer_tab: &str) -> Result<Sheet, XlsxError> {
     let shared = shared_of(bytes, &list, &mut budget)?;
     let sheet =
         part_text(bytes, &list, &path, &mut budget)?.ok_or(XlsxError::Missing("sheet part"))?;
+    let mut parsed = PARSED_MAX;
     Ok(Sheet {
         tab: tab.clone(),
-        rows: sheet_rows(&sheet, &shared),
+        rows: sheet_rows(&sheet, &shared, &mut parsed)?,
     })
 }
 
@@ -73,13 +74,14 @@ pub fn read_tabs(bytes: &[u8], names: &[&str]) -> Result<Vec<Sheet>, XlsxError> 
     let rels = rel_targets(bytes, &list, &mut budget)?;
     let shared = shared_of(bytes, &list, &mut budget)?;
     let mut out = Vec::with_capacity(want.len());
+    let mut parsed = PARSED_MAX;
     for (tab, rid) in want {
         let path = tab_path(&rels, rid)?;
         let sheet =
             part_text(bytes, &list, &path, &mut budget)?.ok_or(XlsxError::Missing("sheet part"))?;
         out.push(Sheet {
             tab: tab.clone(),
-            rows: sheet_rows(&sheet, &shared),
+            rows: sheet_rows(&sheet, &shared, &mut parsed)?,
         });
     }
     Ok(out)
@@ -339,6 +341,9 @@ const ENTRY_MAX: usize = 32 * 1024 * 1024;
 const TOTAL_MAX: usize = 64 * 1024 * 1024;
 /// 한 줄에서 읽는 칸 수 한도(그 너머 칸은 버려요). 사람이 만든 단가표도 몇백 칸을 넘지 않아요.
 const COL_MAX: usize = 1024;
+/// 파일 하나에서 읽어 낸 칸의 크기 합 한도(128MB): 칸 글 길이 + 칸 자리마다 글 머리 크기. 압축을 푼 XML이
+/// 한도 안이어도 큰 공유 문자열을 여러 칸이 가리키거나 먼 칸만 있는 줄이 많으면 크게 불어나요(새 눈 보안 점검 3).
+const PARSED_MAX: usize = 128 * 1024 * 1024;
 
 const SIG_LOCAL: u32 = 0x0403_4b50;
 const SIG_CENTRAL: u32 = 0x0201_4b50;
@@ -781,7 +786,12 @@ fn number_text(v: &str) -> String {
 }
 
 /// 탭 XML → (줄 번호, 칸 글들). 값이 없는 칸은 빼고, 사이가 빈 칸은 빈 글로 채워요. 칸이 하나도 없는 줄은 빼요.
-fn sheet_rows(xml: &str, shared: &[String]) -> Vec<(u32, Vec<String>)> {
+/// 읽어 낸 크기는 `parsed`에서 빼고, 모자라면 `TooBig`이에요.
+fn sheet_rows(
+    xml: &str,
+    shared: &[String],
+    parsed: &mut usize,
+) -> Result<Vec<(u32, Vec<String>)>, XlsxError> {
     let mut rows = Vec::new();
     let mut row: Option<(u32, Vec<String>)> = None;
     let mut last_row = 0u32;
@@ -846,6 +856,9 @@ fn sheet_rows(xml: &str, shared: &[String]) -> Vec<(u32, Vec<String>)> {
                     };
                     // 빈 칸은 줄을 늘리지 않고, 너무 먼 칸은 버려요(마지막 점검 Minor 2).
                     if col < COL_MAX && !text.is_empty() {
+                        let grow = (col + 1).saturating_sub(cells.len());
+                        let cost = grow * std::mem::size_of::<String>() + text.len();
+                        *parsed = parsed.checked_sub(cost).ok_or(XlsxError::TooBig)?;
                         if cells.len() <= col {
                             cells.resize(col + 1, String::new());
                         }
@@ -884,7 +897,7 @@ fn sheet_rows(xml: &str, shared: &[String]) -> Vec<(u32, Vec<String>)> {
         }
     }
     finish(&mut row, &mut rows);
-    rows
+    Ok(rows)
 }
 
 const CONTENT_TYPES: &str = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n\
@@ -1040,6 +1053,69 @@ mod tests {
         let bytes = one_sheet_zip(sheet);
         let rows = read_sheet(&bytes, "").unwrap().rows;
         assert_eq!(rows[0].1, vec!["1254000", "45992", "1.5", "1000"]);
+    }
+
+    /// 풀어 낸 XML은 한도 안이어도 읽은 칸이 크게 불어나면 멈춰요(새 눈 보안 점검 3): 큰 공유 문자열을
+    /// 여러 칸이 가리키는 파일 · 줄마다 아주 먼 칸 하나만 있는 파일.
+    #[test]
+    fn parsed_size_is_bounded() {
+        let big = "가".repeat(400_000); // 1.2MB 글 하나
+        let shared = format!("<sst><si><t>{big}</t></si></sst>");
+        let mut sheet = String::from("<worksheet><sheetData>");
+        for r in 1..=120 {
+            sheet.push_str(&format!(
+                r#"<row r="{r}"><c r="A{r}" t="s"><v>0</v></c></row>"#
+            ));
+        }
+        sheet.push_str("</sheetData></worksheet>");
+        let bytes = zip_parts(
+            &[
+                ("xl/workbook.xml", br#"<workbook><sheets><sheet name="t" r:id="rId1"/></sheets></workbook>"#),
+                (
+                    "xl/_rels/workbook.xml.rels",
+                    br#"<Relationships><Relationship Id="rId1" Target="worksheets/s.xml"/></Relationships>"#,
+                ),
+                ("xl/sharedStrings.xml", shared.as_bytes()),
+                ("xl/worksheets/s.xml", sheet.as_bytes()),
+            ],
+            true,
+        );
+        assert_eq!(read_sheet(&bytes, "t"), Err(XlsxError::TooBig));
+        assert_eq!(read_tabs(&bytes, &["t"]), Err(XlsxError::TooBig));
+
+        let mut far = String::from("<worksheet><sheetData>");
+        for r in 1..=6000 {
+            far.push_str(&format!(
+                r#"<row r="{r}"><c r="AMJ{r}" t="inlineStr"><is><t>x</t></is></c></row>"#
+            ));
+        }
+        far.push_str("</sheetData></worksheet>");
+        assert_eq!(
+            read_sheet(&one_sheet_zip(&far), "t"),
+            Err(XlsxError::TooBig)
+        );
+
+        // 보통 크기(5000줄 × 40칸)는 그대로 읽어요.
+        let mut fine = String::from("<worksheet><sheetData>");
+        for r in 1..=5000 {
+            fine.push_str(&format!(r#"<row r="{r}">"#));
+            for c in 0..40u8 {
+                let col = (b'A' + c % 26) as char;
+                let col = if c < 26 {
+                    col.to_string()
+                } else {
+                    format!("A{col}")
+                };
+                fine.push_str(&format!(
+                    r#"<c r="{col}{r}" t="inlineStr"><is><t>칸{c}값</t></is></c>"#
+                ));
+            }
+            fine.push_str("</row>");
+        }
+        fine.push_str("</sheetData></worksheet>");
+        let rows = read_sheet(&one_sheet_zip(&fine), "t").unwrap().rows;
+        assert_eq!(rows.len(), 5000);
+        assert_eq!(rows[4999].1.len(), 40);
     }
 
     #[test]

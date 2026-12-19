@@ -293,6 +293,25 @@ fn staff_old_own_slip_is_masked() {
     assert_eq!(v["slip"]["cust"]["name"], "홍시험");
 }
 
+/// 같은 `req`로 다시 보내도(약속 0-4) 직원의 7일 지난 자기 접수는 가린 값이에요(새 눈 보안 점검 1).
+#[test]
+fn staff_old_own_req_replay_is_masked() {
+    let ts = server();
+    let kim = staff(&ts, KIM, "창동");
+    let b = body("1234567");
+    ok(&post(&ts, &kim, &b));
+    ts.advance(Duration::from_millis((6 * DAY_MS) as u64));
+    ts.work_today(KIM.0, "창동");
+    let v = ok(&post(&ts, &kim, &b));
+    assert_eq!(v["slip"]["cust"]["name"], "홍시험");
+    ts.advance(Duration::from_millis(DAY_MS as u64));
+    ts.work_today(KIM.0, "창동");
+    let v = ok(&post(&ts, &kim, &b));
+    assert_eq!(v["slip"]["cust"]["name"], "홍*험");
+    assert!(!v.to_string().contains("홍시험"), "7일 지난 접수를 다시 보내 손님 값이 보였어요");
+    assert_eq!(ts.door.ledger_rows().len(), 1);
+}
+
 #[test]
 fn db_has_no_plain_customer() {
     let ts = server();

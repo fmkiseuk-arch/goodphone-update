@@ -79,10 +79,16 @@ pub async fn app_one(_: Gate, key: Key, State(st): State<St>, Path(no): Path<Str
     Ok(Out(one(&st, &who, no).await?))
 }
 
+/// 직원이 자기 접수의 손님 값을 그대로 보는 첫날(한국 날짜): [내 접수]와 같은 7일(오늘 포함).
+/// 상세 · 같은 `req`로 다시 보내기도 이 날보다 앞선 것은 가린 값이에요.
+pub(super) fn open_since(now: i64) -> String {
+    kst_date(now - (SLIP_MINE_DAYS - 1) * DAY_MS)
+}
+
 /// [내 접수](약속 2-3): 내가 누른 접수, 오늘 포함 7일(한국 날짜), 새것 먼저.
 pub async fn mine(st: &St, who: &Who) -> Result<Value, ApiError> {
     let now = st.clock.now_ms();
-    let since = kst_date(now - (SLIP_MINE_DAYS - 1) * DAY_MS);
+    let since = open_since(now);
     let name = who.name.clone();
     let key = st.slip.view_key(st).await;
     let rows = st
@@ -180,7 +186,7 @@ pub async fn one(st: &St, who: &Who, no: String) -> Result<Value, ApiError> {
     let office = who.office();
     let name = who.name.clone();
     let now = st.clock.now_ms();
-    let since = kst_date(now - (SLIP_MINE_DAYS - 1) * DAY_MS);
+    let since = open_since(now);
     let key = st.slip.view_key(st).await;
     st.db
         .read(move |c| {

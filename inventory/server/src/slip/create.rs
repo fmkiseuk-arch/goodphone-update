@@ -4,7 +4,7 @@
 use super::body::{self, SlipBody};
 use super::mask::{mask, MaskKind};
 use super::store::{self, NewSlip};
-use super::{lists, names, row, send, Who};
+use super::{api, lists, names, row, send, Who};
 use crate::clock::kst_date;
 use crate::error::{ApiError, Code};
 use crate::events::{self, NewEvent, Role, SLIP_ADD};
@@ -183,7 +183,7 @@ pub async fn create(st: &St, who: &Who, v: Value) -> Result<Value, ApiError> {
     let st2 = st.clone();
     let sending = tokio::spawn(async move { send::send_one(&st2, id).await });
     let _ = tokio::time::timeout(Duration::from_millis(SLIP_WAIT_MS), sending).await;
-    answer(st, id).await
+    answer(st, who, id).await
 }
 
 fn role_text(role: Role) -> &'static str {
@@ -199,15 +199,26 @@ async fn again(st: &St, who: &Who, id: i64, by: &str) -> Result<Value, ApiError>
     if by != who.name {
         return Err(ApiError::of(Code::BadState));
     }
-    answer(st, id).await
+    answer(st, who, id).await
 }
 
-async fn answer(st: &St, id: i64) -> Result<Value, ApiError> {
+/// 접수 답. 직원은 상세와 같이 7일(오늘 포함) 지난 자기 접수를 가린 값으로 받아요(같은 `req`로 다시
+/// 보내 손님 값을 계속 열지 못하게, 새 눈 보안 점검 1). 개통실 · 관리자는 그대로예요.
+async fn answer(st: &St, who: &Who, id: i64) -> Result<Value, ApiError> {
     let now = st.clock.now_ms();
     let key = st.slip.view_key(st).await;
+    let office = who.office();
+    let since = api::open_since(now);
     let v = st
         .db
-        .read(move |c| Ok(store::view(c, id, now, false, key.as_ref())?))
+        .read(move |c| {
+            let key = if office || store::kst_date_of(c, id)? >= since {
+                key
+            } else {
+                None
+            };
+            Ok(store::view(c, id, now, false, key.as_ref())?)
+        })
         .await?;
     Ok(json!({ "slip": v }))
 }
