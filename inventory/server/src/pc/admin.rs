@@ -248,6 +248,20 @@ async fn undo_batch(
     let v = st
         .db
         .write(move |tx| {
+            // 폰클에서 들여온 묶음은 [지난 들여오기]에서만 되돌려요(폰클 들여오기 설계 2-7).
+            let imported: bool = tx
+                .query_row(
+                    "SELECT import_id IS NOT NULL FROM batches WHERE batch_id = ?1",
+                    [&batch_id],
+                    |r| r.get(0),
+                )
+                .optional()?
+                .unwrap_or(false);
+            if imported {
+                return Err(ApiError::of(Code::BadState).msg(
+                    "폰클에서 들여온 묶음이에요. [폰클 가져오기]의 지난 들여오기에서 되돌려요",
+                ));
+            }
             let actor = viewer.actor();
             let applied = arrows::apply(tx, &batch_id, None, arrow, &actor, Some(&reason), now)?;
             let mut v = view::batch_view(tx, &st2.cfg, &batch_id, &viewer, now)?;

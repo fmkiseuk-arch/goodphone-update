@@ -1367,7 +1367,7 @@ fn new_epoch_ends_pc_sessions_only() {
 }
 
 /// 약속 1-10의 표를 한 번 더 적었어요: (코드, `code` 글, HTTP 상태, 기본 글).
-const TABLE: [(Code, &str, u16, &str); 52] = [
+const TABLE: [(Code, &str, u16, &str); 57] = [
     (Code::BadRequest, "bad_request", 400, "보낸 내용이 맞지 않아요"),
     (Code::BadNumber, "bad_number", 400, "번호 규칙에 안 맞는 번호가 있어요"),
     (Code::BadCarrier, "bad_carrier", 400, "통신사를 골라 주세요"),
@@ -1590,6 +1590,26 @@ const TABLE: [(Code, &str, u16, &str); 52] = [
         400,
         "안내장 문구 파일을 확인해 주세요",
     ),
+    (
+        Code::PkFile,
+        "pk_file",
+        400,
+        "폰클 [엑셀다운로드] 파일을 확인해 주세요",
+    ),
+    (Code::PkChoices, "choices", 400, "위치 고르기를 확인해 주세요"),
+    (
+        Code::PkPlanChanged,
+        "pk_plan_changed",
+        409,
+        "그사이 바뀐 것이 있어요. 미리 보기를 다시 받아 주세요",
+    ),
+    (Code::PkNothing, "pk_nothing", 400, "들여올 폰이 없어요"),
+    (
+        Code::PkImportUsed,
+        "pk_import_used",
+        409,
+        "이미 쓴 폰이 있어서 되돌릴 수 없어요",
+    ),
 ];
 
 /// `Code`에 값을 더하고 위 표에 적지 않으면 여기서 컴파일이 안 돼요(`_`가 없어요).
@@ -1646,7 +1666,12 @@ fn in_table(code: Code) -> bool {
         | Code::FormsStale
         | Code::FormsNoForm
         | Code::NoticeNoKit
-        | Code::NoticeKitBad => true,
+        | Code::NoticeKitBad
+        | Code::PkFile
+        | Code::PkChoices
+        | Code::PkPlanChanged
+        | Code::PkNothing
+        | Code::PkImportUsed => true,
     }
 }
 
@@ -1703,6 +1728,7 @@ fn api_error_body_shape() {
         assert!(names.insert(name), "{name}이 두 번 있어요");
     }
     // 2단계에서 `action_blocked`가, 판매 ①(3B Task 1)에서 판매 코드 넷이, 판매 ②(계획 A Task 6)에서 접수
-    // 코드 넷이, 판매 ③(계획 A Task 3)에서 서식지 코드 넷이, 판매 ③-2(Task 1)에서 안내장 코드 둘이 더해졌어요.
-    assert_eq!(names.len(), 52);
+    // 코드 넷이, 판매 ③(계획 A Task 3)에서 서식지 코드 넷이, 판매 ③-2(Task 1)에서 안내장 코드 둘이, 폰클
+    // 들여오기에서 코드 다섯이 더해졌어요.
+    assert_eq!(names.len(), 57);
 }

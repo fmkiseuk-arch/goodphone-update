@@ -223,3 +223,8 @@ pub const FORMS_FORM_C_MAX: usize = 100;
 pub const FORMS_FORM_N_MAX: usize = 20;
 /// `form`의 값 글(`vals`·`n`·`card_info`) 길이.
 pub const FORMS_FORM_TEXT_MAX: usize = 200;
+/// 폰클 들여오기 몸(파일의 base64 글이 들어요) 6MB · 풀어 낸 파일 4MB(폰클 들여오기 설계 2-9).
+pub const PK_BODY_MAX: usize = 6 * 1_048_576;
+pub const PK_FILE_MAX: usize = 4 * 1_048_576;
+/// [지난 들여오기] 목록 줄 수.
+pub const PK_LIST_MAX: i64 = 20;

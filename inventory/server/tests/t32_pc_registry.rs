@@ -1,4 +1,4 @@
-//! PC 주소 등록부 시험(약속 2-7·2-8, 설계 11-6): `/pc/api`의 줄(1단계 49 + 2단계 + 판매 ① + 판매 ② + 판매 ③)이 약속의 표와 같고, 모든 주소가 `Origin` →
+//! PC 주소 등록부 시험(약속 2-7·2-8, 설계 11-6): `/pc/api`의 줄(1단계 49 + 2단계 + 판매 ① + 판매 ② + 판매 ③ + 폰클 들여오기)이 약속의 표와 같고, 모든 주소가 `Origin` →
 //! 쓰기 멈춤 → 세션 → 역할 → 자리 값 차례로 막고, 모든 답에 공통 머리글이 붙어요. 시험 서버의 PC 명령 셋, PC로
 //! 일한 뒤에도 앱 API에 입고가·결제가 없음, PC 로그인 뒤 로그·답에 비밀이 없음도 봐요. 시험 값은 모두 지어낸
 //! 것이에요.
@@ -8,7 +8,7 @@ use goodphone_server::pc;
 use goodphone_server::testkit::{body, seed, Http, Resp, TestServer};
 use serde_json::{json, Value};
 
-const ROUTES: [&str; 97] = [
+const ROUTES: [&str; 101] = [
     "POST /login",
     "POST /login/wait",
     "POST /logout",
@@ -112,10 +112,14 @@ const ROUTES: [&str; 97] = [
     "PUT /forms/conf",
     "GET /notice/kit",
     "PUT /notice/kit",
+    "POST /pk-import/preview",
+    "POST /pk-import/commit",
+    "GET /pk-import",
+    "POST /pk-import/{import_id}/undo",
 ];
 
-/// 관리자만 되는 31줄.
-const ADMIN_ONLY: [&str; 33] = [
+/// 관리자만 되는 37줄.
+const ADMIN_ONLY: [&str; 37] = [
     "GET /settings",
     "PATCH /settings",
     "GET /places",
@@ -149,13 +153,18 @@ const ADMIN_ONLY: [&str; 33] = [
     "PUT /forms/kit",
     "PUT /forms/conf",
     "PUT /notice/kit",
+    "POST /pk-import/preview",
+    "POST /pk-import/commit",
+    "GET /pk-import",
+    "POST /pk-import/{import_id}/undo",
 ];
 
 /// 쓰기 멈춤에도 읽기로 치는 `POST` 셋.
-const READ_POSTS: [&str; 3] = [
+const READ_POSTS: [&str; 4] = [
     "POST /lookup",
     "POST /models/import",
     "POST /cost-wait/paste",
+    "POST /pk-import/preview",
 ];
 
 const BAD_IMG: &str = "<img src=x onerror=window.__gp_pwned=1>거래처";
@@ -259,7 +268,7 @@ fn every_pc_route_guards_in_order() {
             checked += 1;
         }
     }
-    assert_eq!(checked, 2 * 35);
+    assert_eq!(checked, 2 * 36);
 }
 
 /// 직원 세션이 되는 주소(약속 3-1·4-2): 세션·나가기·로그인 둘과 판매 읽기 넷(바뀐 것은 화면 U2), 판매 ② 접수

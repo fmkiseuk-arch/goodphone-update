@@ -574,7 +574,8 @@ pub fn list(
         "rejected" => {
             args.push(since);
             (
-                "b.state = 'rejected' AND b.rejected_at > ?".to_string(),
+                // 되돌린 폰클 들여오기 묶음은 [지난 들여오기]에서 보여요(수백 묶음이 쏟아지지 않게).
+                "b.state = 'rejected' AND b.rejected_at > ? AND b.import_id IS NULL".to_string(),
                 "b.rejected_at DESC, b.batch_id",
             )
         }

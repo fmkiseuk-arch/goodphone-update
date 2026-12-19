@@ -57,6 +57,11 @@ pub const FORMS_KIT: &str = "forms_kit";
 pub const FORMS_CHECK: &str = "forms_check";
 // 판매 ③-2 안내장 문구 파일(설계 5-3). 판·항목 수만 넣고 문구는 넣지 않아요.
 pub const NOTICE_KIT: &str = "notice_kit";
+// 폰클 처음 재고 들여오기(설계 2-7). PC만 봐요. `data = {import_id}`.
+/// 폰마다 한 줄.
+pub const STOCK_IMPORTED: &str = "stock_imported";
+/// 되돌리면 묶음마다 한 줄.
+pub const STOCK_IMPORT_UNDONE: &str = "stock_import_undone";
 
 /// 앱에 가는 기록 종류(1약속 1-8 + 2단계 약속 1-9의 '가요'). 나머지는 PC만 봐요.
 pub const APP_KINDS: [&str; 19] = [

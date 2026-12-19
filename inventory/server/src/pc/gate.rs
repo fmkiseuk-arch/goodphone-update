@@ -33,6 +33,8 @@ pub type OfficeWrite = Guard<true, true, false, false>;
 pub type AdminWrite = Guard<true, true, true, false>;
 /// 읽기로 치는 `POST`(`lookup`, 미리 보기): `Origin` → 세션. 쓰기 멈춤 중에도 돼요.
 pub type OfficeRead = Guard<true, false, false, false>;
+/// 읽기로 치는 관리자 `POST`(폰클 들여오기 미리 보기): `Origin` → 세션 → 관리자. 쓰기 멈춤 중에도 돼요.
+pub type AdminRead = Guard<true, false, true, false>;
 /// 판매 읽기(직원·개통실·관리자, 판매 ① 약속 3-1).
 pub type SalesGet = Guard<false, false, false, true>;
 /// 판매 쓰기(직원·개통실·관리자, 판매 ② 약속 3장): `Origin` → 쓰기 멈춤 → 세션.

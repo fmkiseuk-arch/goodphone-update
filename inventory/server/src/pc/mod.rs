@@ -17,6 +17,7 @@ pub mod naming;
 pub mod notices;
 pub mod ops;
 pub mod photos;
+pub mod pkimport;
 pub mod qr;
 pub mod record;
 pub mod session;
@@ -202,6 +203,10 @@ pub fn build() -> (Router<St>, Vec<(&'static str, &'static str)>) {
         .put("/forms/conf", crate::forms::api::conf_put)
         .get("/notice/kit", crate::notice::api::kit_get)
         .put("/notice/kit", crate::notice::api::kit_put)
+        .post("/pk-import/preview", pkimport::preview)
+        .post("/pk-import/commit", pkimport::commit)
+        .get("/pk-import", pkimport::list)
+        .post("/pk-import/{import_id}/undo", pkimport::undo)
         .into_parts()
 }
 
