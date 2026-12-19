@@ -20,6 +20,18 @@ on:
       - 'inventory/app/ui/inv/consult-extra.js'
       - 'inventory/scripts/sync-sales-calc.sh'
       - '.github/workflows/inventory-server.yml'
+      # 아래는 CI 시험이 읽는 파일이에요(이것만 고쳐 올려도 시험이 돌게요).
+      - 'inventory/app/src-tauri/**'
+      - 'inventory/app/plugins/**'
+      - 'inventory/tools/**'
+      - 'inventory/README.md'
+      - 'inventory/Cargo.toml'
+      - 'inventory/scripts/**'
+      - 'attendance/Code.gs'
+      - 'attendance/README.md'
+      - 'docs/superpowers/specs/2026-12-02-inventory-design.md'
+      - 'docs/superpowers/specs/2026-12-03-inventory-stage1-server-design.md'
+      - 'docs/superpowers/specs/2026-12-15-inventory-stage2-contracts.md'
   workflow_dispatch:
 permissions:
   contents: read
@@ -56,6 +68,10 @@ jobs:
       - name: 가짜 출퇴근 끝에서 끝
         working-directory: inventory/server
         run: cargo test --locked --features e2e --test t55_e2e
+      - name: 같이 쓰는 규칙(core) 시험
+        # 서버가 같이 쓰는 번호 규칙이에요. package 가 이 작업을 기다려서, 이 시험이 빨개지면 서명한 꾸러미를 만들지 않아요.
+        working-directory: inventory
+        run: cargo test -p goodphone-core --locked
   windows-e2e:
     name: 윈도우 서비스 끝에서 끝
     needs: test
@@ -137,6 +153,9 @@ jobs:
       - name: 시험 서버 빌드
         working-directory: inventory/server
         run: cargo build --locked --features testkit --example testkit_server
+      - name: 같이 쓰는 규칙(core) 시험
+        working-directory: inventory
+        run: cargo test -p goodphone-core --locked
       - name: 앱 논리 시험
         working-directory: inventory
         run: cargo test -p goodphone-client --locked
@@ -145,3 +164,29 @@ jobs:
         run: |
           node --version
           node --test app/ui-test/static.test.mjs app/ui-test/app-extra.test.mjs app/ui-test/price-data.test.mjs
+  screens:
+    # 화면 끝에서 끝 시험 둘(PC · 앱)을 깨끗한 러너에서도 돌려요. 깨끗한 러너에서 초록을 본 적이 아직 없어서
+    # package 작업은 이 작업을 기다리지 않아요(초록을 본 뒤에 package 의 needs 에 넣어요).
+    # Playwright 판은 로컬에서 돌리는 판과 같게 못 박아요. 다른 회사 액션은 쓰지 않아요.
+    name: 화면 끝에서 끝 (ubuntu)
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v6
+      - name: Playwright와 Chromium 깔기
+        working-directory: inventory
+        run: |
+          node --version
+          npm install --prefix . --no-save --no-package-lock playwright@1.63.0
+          ./node_modules/.bin/playwright install --with-deps chromium
+      - name: 시험 서버 빌드
+        working-directory: inventory/server
+        run: cargo build --locked --features testkit --example testkit_server
+      - name: PC 화면 끝에서 끝
+        working-directory: inventory/server
+        run: node pc/e2e/pc.e2e.cjs
+      - name: 앱 화면 끝에서 끝
+        # PC 쪽이 떨어져도 앱 쪽 결과를 같이 봐요.
+        if: ${{ !cancelled() }}
+        working-directory: inventory/app
+        run: node ui-test/ui.e2e.cjs

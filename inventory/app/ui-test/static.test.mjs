@@ -675,6 +675,37 @@ test('ui_call_args_match_inv_rs: 화면이 넘기는 값의 이름이 inv.rs 명
   assert.deepEqual(wrong, []);
 });
 
+// 점검 TESTS-2: 가게 앱(APK)을 만드는 build-apk.sh도 빌드 전에 이 폴더의 화면 글 시험을 모두 돌려요(앱 쪽 복사본이 PC 정본과
+// 같은 바이트인지, 화면이 부르는 명령이 등록돼 있는지를 CI 결과를 안 보고 빌드해도 걸러요). core 시험도 잠금 파일 그대로 돌려요.
+test('build_apk_runs_screen_text_tests: build-apk.sh가 빌드 전에 화면 글 시험과 잠근 core 시험을 돌려요', () => {
+  const lines = readFileSync(join(APP, '..', 'scripts/build-apk.sh'), 'utf8').split(/\r?\n/);
+  // 주석이 아니라 진짜 명령 줄이에요(줄 전체가 같아야 해요. `|| true` 같은 꼬리가 없어요).
+  const at = (want) => lines.findIndex((l) => l === want);
+  const names = readdirSync(join(APP, 'ui-test')).filter((f) => f.endsWith('.test.mjs')).sort();
+  assert.ok(names.length >= 3, `시험 파일이 너무 적어요: ${names.length}`);
+  const head = '(cd "$ROOT" && node --test ';
+  const node = lines.findIndex((l) => l.startsWith(head) && l.endsWith(')'));
+  assert.ok(node >= 0, 'build-apk.sh에 node --test 줄이 없어요');
+  assert.ok(lines[node].includes('node --test app/ui-test/static.test.mjs'), lines[node]);
+  // node 줄도 시험 파일 이름만 있어요: 하나도 빠지지 않고, `|| true` 같은 다른 낱말이 하나도 없어요.
+  const args = lines[node].slice(head.length, -1).split(' ');
+  for (const name of names) assert.ok(args.includes(`app/ui-test/${name}`), `build-apk.sh가 ${name}을 안 돌려요`);
+  assert.deepEqual([...args].sort(), names.map((n) => `app/ui-test/${n}`).sort(), lines[node]);
+  // 이 문지기는 '명령 하나라도 실패하면 멈춘다'에 기대요. 그 줄이 0번 단계보다 앞에 있어요.
+  const strict = lines.indexOf('set -euo pipefail');
+  assert.ok(strict >= 0, 'build-apk.sh에 set -euo pipefail 줄이 없어요(시험이 떨어져도 빌드가 이어져요)');
+  const core = at('(cd "$ROOT" && cargo test -p goodphone-core --locked -q)');
+  assert.ok(core >= 0, 'build-apk.sh의 core 시험 줄에 --locked가 없어요');
+  const client = at('(cd "$ROOT" && cargo test -p goodphone-client --locked -q)');
+  assert.ok(client >= 0, 'build-apk.sh의 client 시험 줄');
+  // 주소 · 열쇠 확인(0번) 다음, 빌드(2번)보다 먼저 돌려요.
+  const step0 = lines.findIndex((l) => l.startsWith('echo "== 0. '));
+  const build = lines.findIndex((l) => l.startsWith('echo "== 2. 빌드'));
+  assert.ok(step0 >= 0 && build > step0, '0번 · 2번 단계');
+  assert.ok(strict < step0, 'set -euo pipefail 줄은 0번 단계보다 앞에 있어야 해요');
+  for (const i of [node, core, client]) assert.ok(i > step0 && i < build, `${lines[i]}: 0번과 2번 사이에 있어야 해요`);
+});
+
 // ── 판매 ① 안내서(켜는 날 · 직원 로그인 · 폰 [상담]) ──
 
 function sales1Texts() {

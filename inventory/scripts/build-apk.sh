@@ -45,9 +45,11 @@ esac
 # 비밀번호는 환경 변수로만 apksigner에 건네요(명령 줄·로그에 글이 나오지 않아요)
 export GOODPHONE_TEST_KEYSTORE_PASS="${GOODPHONE_TEST_KEYSTORE_PASS:-goodphone-test}"
 
-echo "== 1. 러스트 테스트"
-(cd "$ROOT" && cargo test -p goodphone-core -q)
+echo "== 1. 러스트 테스트 · 화면 글 테스트"
+(cd "$ROOT" && cargo test -p goodphone-core --locked -q)
 (cd "$ROOT" && cargo test -p goodphone-client --locked -q)
+# 화면 글 테스트: 앱 쪽 복사본이 PC 정본과 같은 바이트인지, 화면이 부르는 명령이 등록돼 있는지 등을 봐요(CI 결과를 안 보고 빌드해도 걸러요).
+(cd "$ROOT" && node --test app/ui-test/static.test.mjs app/ui-test/app-extra.test.mjs app/ui-test/price-data.test.mjs)
 
 echo "== 2. 빌드(release, $MODE)"
 # 플러그인 Gradle 모듈 설정(gen/android/tauri.settings.gradle)은 이 빌드가 만들어요. 그래서 코틀린 테스트보다 먼저 해요.
@@ -59,6 +61,7 @@ case "$MODE" in
 esac
 
 echo "== 3. 코틀린 테스트"
+# 코틀린 테스트는 CI에서 돌지 않아요(위 빌드가 만든 안드로이드 프로젝트가 있어야 해서요). 여기서만 도니까 이 단계를 빼지 마세요.
 (cd "$ROOT/app/src-tauri/gen/android" && ./gradlew -q :tauri-plugin-boxscan:testDebugUnitTest)
 echo "테스트 통과"
 

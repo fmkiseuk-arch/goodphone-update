@@ -11,6 +11,18 @@ const SALES1: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../docs/판매1-안�
 const SALES2: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../docs/판매2-안내.md");
 const SALES3: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../docs/판매3-안내.md");
 const SALES4: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../docs/판매4-안내.md");
+const SPEC_DESIGN: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../docs/superpowers/specs/2026-12-02-inventory-design.md"
+);
+const SPEC_STAGE1: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../docs/superpowers/specs/2026-12-03-inventory-stage1-server-design.md"
+);
+const SPEC_STAGE2_CONTRACTS: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../docs/superpowers/specs/2026-12-15-inventory-stage2-contracts.md"
+);
 
 fn read(path: &str) -> String {
     fs::read_to_string(path).unwrap_or_else(|e| panic!("{path}: {e}"))
@@ -30,6 +42,136 @@ fn has_hex64(text: &str) -> bool {
         }
     }
     false
+}
+
+/// 안내서에서 예시로 써도 되는 전화번호 하나(지어낸 값). 전화번호 꼴은 이것만 나와요.
+const SAMPLE_PHONE: &str = "010-1111-2222";
+/// 숫자 묶음(전화·주민번호·긴 숫자 꼴) 가운데 써도 되는 것. 묶음 글 전체가 이 가운데 하나와 같아야 지나가요
+/// (꼭 필요한 지어낸 값만 넣어요. 예: 지어낸 접수번호 예).
+const NUMBER_OK: &[&str] = &[SAMPLE_PHONE];
+/// 25자 이상인 영문·숫자 덩어리 가운데 써도 되는 것. 지금은 없어요(꼭 필요한 지어낸 값만 넣어요).
+const LONG_TOKEN_OK: &[&str] = &[];
+const LOOKS_LONG_NUMBER: &str = "9자리 이상 숫자(전화·주민번호·계좌 꼴)";
+const LOOKS_RRN: &str = "주민번호 꼴(6자리-7자리)";
+const LOOKS_PHONE: &str = "전화번호 꼴(예시 번호가 아님)";
+const LOOKS_LONG_TOKEN: &str = "25자 이상 영문·숫자 덩어리(시트 주소·열쇠 꼴)";
+
+/// `at`부터 이어지는 숫자 덩이의 끝.
+fn digits_end(b: &[u8], mut at: usize) -> usize {
+    while at < b.len() && b[at].is_ascii_digit() {
+        at += 1;
+    }
+    at
+}
+
+/// 전화번호를 하이픈 말고 빈칸·점·괄호로 끊어 적은 꼴이 `start`에서 시작하면 그 끝을 돌려줘요: `0`으로 시작하는
+/// 2~3자리, 3~4자리, 4자리가 이음 하나씩(`-`, 빈칸, `.`, `)`, `) `)으로 이어진 것이에요. 날짜·판 번호·시각의 끝
+/// 덩이(바로 앞이 숫자와 `-`·`.`·`/`·`:`)에서는 시작하지 않아요.
+fn loose_phone_end(b: &[u8], start: usize) -> Option<usize> {
+    let tail = start >= 2
+        && b[start - 2].is_ascii_digit()
+        && matches!(b[start - 1], b'-' | b'.' | b'/' | b':');
+    if b[start] != b'0' || tail {
+        return None;
+    }
+    let mut at = start;
+    for (i, lens) in [[2, 3], [3, 4], [4, 4]].iter().enumerate() {
+        if i > 0 {
+            at += match &b[at..] {
+                [b')', b' ', ..] => 2,
+                [b'-' | b' ' | b'.' | b')', ..] => 1,
+                _ => return None,
+            };
+        }
+        let end = digits_end(b, at);
+        if !lens.contains(&(end - at)) {
+            return None;
+        }
+        at = end;
+    }
+    Some(at)
+}
+
+/// 진짜 값처럼 보이는 것을 찾아 `(줄 번호, 무엇)`으로 돌려줘요. 값 자체는 돌려주지 않아요(시험 기록에 남지 않게).
+/// - 숫자 묶음(숫자들이 하이픈 하나씩으로 이어진 것. 하이픈이 없으면 숫자 한 줄)을 하나로 봐요.
+///   - 6자리-7자리는 주민번호 꼴, 2~3자리-3~4자리-4자리는 전화번호 꼴이에요.
+///   - 그 밖에는 숫자를 모두 세어 9자리 이상이면 긴 숫자예요(계좌처럼 하이픈으로 끊어 적어도 같아요).
+///   - 여기까지 안 걸렸으면 끊어 적은 꼴도 봐요: 빈칸·점·괄호로 끊은 전화번호(`loose_phone_end`), 6자리 빈칸 7자리.
+///   - 묶음 글 전체가 `NUMBER_OK`의 값과 같으면 괜찮아요(평소에는 `SAMPLE_PHONE` 하나).
+/// - 영문·숫자·`_`·`-`가 25자 이상 이어지고 영문이 하나라도 든 덩어리(`LONG_TOKEN_OK`만 괜찮아요).
+fn real_looking(text: &str) -> Vec<(usize, &'static str)> {
+    real_looking_with(text, NUMBER_OK)
+}
+
+/// `real_looking`과 같고, 숫자 묶음 통과 목록만 받아서 써요(목록이 듣는지 시험에서 보려고요).
+fn real_looking_with(text: &str, number_ok: &[&str]) -> Vec<(usize, &'static str)> {
+    let mut out = Vec::new();
+    for (i, line) in text.lines().enumerate() {
+        let b = line.as_bytes();
+        let mut at = 0;
+        while at < b.len() {
+            if !b[at].is_ascii_digit() {
+                at += 1;
+                continue;
+            }
+            // 숫자 묶음 하나: 묶음 속 숫자 덩이들의 길이를 모아요.
+            let start = at;
+            let mut lens: Vec<usize> = Vec::new();
+            loop {
+                let from = at;
+                while at < b.len() && b[at].is_ascii_digit() {
+                    at += 1;
+                }
+                lens.push(at - from);
+                if at + 1 < b.len() && b[at] == b'-' && b[at + 1].is_ascii_digit() {
+                    at += 1;
+                } else {
+                    break;
+                }
+            }
+            let mut kind = match lens.as_slice() {
+                [6, 7] => Some(LOOKS_RRN),
+                [2 | 3, 3 | 4, 4] => Some(LOOKS_PHONE),
+                _ => (lens.iter().sum::<usize>() >= 9).then_some(LOOKS_LONG_NUMBER),
+            };
+            if kind.is_none() {
+                // 끊어 적은 꼴: 맞으면 묶음을 그 끝까지로 넓혀요.
+                if let Some(end) = loose_phone_end(b, start) {
+                    kind = Some(LOOKS_PHONE);
+                    at = end;
+                } else if lens == [6] && b.get(at) == Some(&b' ') && digits_end(b, at + 1) == at + 8
+                {
+                    kind = Some(LOOKS_RRN);
+                    at += 8;
+                }
+            }
+            out.extend(
+                kind.filter(|_| !number_ok.contains(&&line[start..at]))
+                    .map(|k| (i + 1, k)),
+            );
+        }
+        for token in line.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '-')) {
+            if token.len() >= 25
+                && token.bytes().any(|c| c.is_ascii_alphabetic())
+                && !LONG_TOKEN_OK.contains(&token)
+            {
+                out.push((i + 1, LOOKS_LONG_TOKEN));
+            }
+        }
+    }
+    out
+}
+
+/// `dir` 아래(안쪽 폴더까지)의 `.md` 파일들.
+fn md_files(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+    for entry in fs::read_dir(dir).unwrap_or_else(|e| panic!("{}: {e}", dir.display())) {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            md_files(&path, out);
+        } else if path.extension().is_some_and(|x| x == "md") {
+            out.push(path);
+        }
+    }
 }
 
 /// `https?://[^\s)\]`'"]+`로 찾은 주소들.
@@ -1213,4 +1355,173 @@ fn sales4_guide_safe_and_ordered() {
     }
     assert!(!text.contains("gpinv1."), "연결 정보 한 줄 꼴");
     assert!(!has_hex64(&text));
+}
+
+/// 점검 TESTS-5: 공개 저장소의 설계 문서에 진짜 화면에서 옮긴 것처럼 읽히는 재고 대수·거래처 이름을 두지 않아요.
+/// 진짜 값을 여기에 적으면 이 시험이 그 값을 다시 퍼뜨려서, 지어낸 예라고 적혀 있는지와 지어낸 이름이 들어 있는지만 봐요.
+#[test]
+fn specs_use_made_up_examples() {
+    let design = read(SPEC_DESIGN);
+    let head = design
+        .lines()
+        .find(|l| l.starts_with("### 재고 위치"))
+        .expect("재고 위치 절");
+    assert!(head.contains("지어낸"), "{head}");
+    assert!(!head.contains("화면)"), "{head}");
+    // 그 절에서 대수를 말하는 줄은 지어낸 숫자라고 적은 크기 어림 줄 하나와, '예:'를 붙인 본점 줄뿐이에요.
+    // (재고조사 '한 번에 200대'는 대수가 아니라 만들 때의 기준이라 그대로 있어요.)
+    let part = section(&design, head);
+    let size = part
+        .lines()
+        .find(|l| l.contains("전체 약"))
+        .expect("크기 어림 줄");
+    assert!(size.contains("지어낸 숫자"), "{size}");
+    assert!(
+        size.contains("한 번에 200대를 찍을 수 있어야 해요"),
+        "{size}"
+    );
+    assert!(!size.contains("많게는"), "{size}");
+    let main_store = part
+        .lines()
+        .find(|l| l.starts_with("- **본점**"))
+        .expect("본점 줄");
+    assert!(main_store.contains("(예: "), "{main_store}");
+    // 입고 거래처 예는 지어낸 이름이에요(큰 설계 5-2, 1단계 설계 5-1의 화면 그림).
+    let supplier = design
+        .lines()
+        .find(|l| l.contains("폰클 '입고처', 예:"))
+        .expect("거래처 예 줄");
+    assert!(supplier.contains("예: `가상거래처`)"), "{supplier}");
+    let stage1 = read(SPEC_STAGE1);
+    let screen = stage1
+        .lines()
+        .find(|l| l.starts_with("[입고 1/3]"))
+        .expect("입고 화면 그림");
+    assert!(screen.contains("거래처 [가상거래처 ▾]"), "{screen}");
+    // 1단계 설계가 말하는 전체 대수도 큰 설계의 지어낸 숫자와 같아요.
+    let total = size
+        .split("전체 약 **")
+        .nth(1)
+        .and_then(|r| r.split("**").next())
+        .expect("전체 대수");
+    let sqlite = stage1
+        .lines()
+        .find(|l| l.contains("SQLite에 아주 작은 양"))
+        .expect("SQLite 크기 줄");
+    assert!(sqlite.contains(&format!("약 {total}·하루")), "{sqlite}");
+    // 2단계 약속 문서의 재고조사 한도 풀이도 '한 매장의 대수'로 읽히지 않게, 1단계 약속 문서와 같은 말을 써요
+    // (큰 설계의 만들 때 기준 '한 번에 200대'. 한도 숫자는 그대로예요).
+    let stage2 = read(SPEC_STAGE2_CONTRACTS);
+    let cap = stage2
+        .lines()
+        .find(|l| l.contains("`STOCKTAKE_MAX`"))
+        .expect("재고조사 한도 줄");
+    assert!(cap.contains("2,000대"), "{cap}");
+    assert!(cap.contains("큰 설계의 '한 번에 200대'의 열 배"), "{cap}");
+    assert!(!cap.contains("한 매장"), "{cap}");
+}
+
+/// 점검 TESTS-7: 안내서(`inventory/docs`의 모든 `.md`)에 진짜처럼 보이는 숫자·주소 덩어리가 없어요. 15자리 검사만으로는
+/// 전화번호(11자리)·주민번호(13자리)·하이픈으로 끊은 번호·시트 주소가 지나가서, 더 촘촘한 검사를 모든 안내서에 돌려요.
+#[test]
+fn all_guides_have_no_real_looking_numbers() {
+    // 검사 자체: 진짜처럼 보이는 것은 잡고, 지어낸 예시 번호와 평소 글은 지나가요(값은 모두 여기서 지어낸 것).
+    let kinds =
+        |t: &str| -> Vec<&'static str> { real_looking(t).into_iter().map(|(_, k)| k).collect() };
+    let rrn = format!("{}-{}", "0".repeat(6), "0".repeat(7));
+    for (text, want) in [
+        ("1".repeat(11), LOOKS_LONG_NUMBER),
+        ("1".repeat(9), LOOKS_LONG_NUMBER),
+        (format!("번호{}예요", "7".repeat(13)), LOOKS_LONG_NUMBER),
+        (
+            format!("계좌 {}-{}-{}", "1".repeat(3), "2".repeat(2), "3".repeat(6)),
+            LOOKS_LONG_NUMBER,
+        ),
+        (rrn.clone(), LOOKS_RRN),
+        (format!("(예: 손님일 · {rrn})"), LOOKS_RRN),
+        ("010-0000-0000".to_string(), LOOKS_PHONE),
+        ("02-000-0000".to_string(), LOOKS_PHONE),
+        (
+            format!("전화{}로", SAMPLE_PHONE.replace('1', "3")),
+            LOOKS_PHONE,
+        ),
+        (format!("{SAMPLE_PHONE}-1"), LOOKS_LONG_NUMBER),
+        // 새 눈 검토: 전화번호를 빈칸·점·괄호로 끊어 적어도, 주민번호를 빈칸으로 끊어 적어도 잡아요.
+        ("010 0000 0000".to_string(), LOOKS_PHONE),
+        ("010.0000.0000".to_string(), LOOKS_PHONE),
+        ("010 0000-0000".to_string(), LOOKS_PHONE),
+        ("010-0000 0000".to_string(), LOOKS_PHONE),
+        ("(02) 000-0000".to_string(), LOOKS_PHONE),
+        ("(02)000-0000".to_string(), LOOKS_PHONE),
+        ("손님 전화는 010 0000 0000이에요".to_string(), LOOKS_PHONE),
+        // 예시 번호도 하이픈으로 적은 꼴 하나만 괜찮아요.
+        (SAMPLE_PHONE.replace('-', " "), LOOKS_PHONE),
+        (format!("{} {}", "0".repeat(6), "0".repeat(7)), LOOKS_RRN),
+        (
+            format!("(예: 손님일 · {} {})", "0".repeat(6), "0".repeat(7)),
+            LOOKS_RRN,
+        ),
+        ("aB3-x_".repeat(5), LOOKS_LONG_TOKEN),
+        ("a".repeat(25), LOOKS_LONG_TOKEN),
+        (
+            format!("주소 끝이 /d/{}/edit 이에요", "Zz9_".repeat(11)),
+            LOOKS_LONG_TOKEN,
+        ),
+    ] {
+        assert_eq!(kinds(&text), [want], "{want}");
+    }
+    // 줄 번호는 1부터 세고, 한 줄에 둘이 있으면 둘 다 나와요.
+    assert_eq!(
+        real_looking(&format!(
+            "첫 줄\n둘째 줄 {}\n셋째 줄 {rrn} · 010-0000-0000",
+            "5".repeat(10)
+        )),
+        [(2, LOOKS_LONG_NUMBER), (3, LOOKS_RRN), (3, LOOKS_PHONE)]
+    );
+    for ok in [
+        format!("(예: 손님일 · {SAMPLE_PHONE})"),
+        "1".repeat(8),
+        "2026-10-14에 1.2.3-64비트(가게용) 앱을 깔아요".to_string(),
+        "`goodphone-server-1.2.3.zip`을 `http://127.0.0.1:47181`에서 08:00~02:00".to_string(),
+        "SM-Z900N_256G · 1,200,000원 · 99,990원".to_string(),
+        // 날짜·판 번호·시각 뒤에 숫자가 빈칸으로 이어져도 전화번호 꼴이 아니에요.
+        "2026-01-02 123 4567".to_string(),
+        "2026.01.02 123 4567".to_string(),
+        "0.7.5 판 · 09:02 123 4567 · 100 2000 3000".to_string(),
+        "a".repeat(24),
+        // 표의 가로줄처럼 영문이 없는 긴 줄은 덩어리가 아니에요.
+        format!("|{}|{}|", "-".repeat(30), "-".repeat(30)),
+    ] {
+        assert_eq!(kinds(&ok), [] as [&str; 0], "{ok}");
+    }
+    // 숫자 묶음 통과 목록: 묶음 글 전체가 목록의 값과 같을 때만 지나가요(지어낸 접수번호 꼴로 확인해요).
+    let made_up = format!("{}-{}", "0".repeat(6), "0".repeat(4));
+    let text = format!("(예: 접수번호 {made_up})");
+    assert_eq!(kinds(&text), [LOOKS_LONG_NUMBER]);
+    assert!(real_looking_with(&text, &[made_up.as_str()]).is_empty());
+    assert_eq!(
+        real_looking_with(&format!("{made_up}-1"), &[made_up.as_str()]),
+        [(1, LOOKS_LONG_NUMBER)],
+        "목록 값 뒤에 숫자가 더 붙으면 다른 값이에요"
+    );
+    // 전화·주민번호 꼴도 같은 목록으로 지나가요. 평소 목록에는 예시 전화번호가 들어 있어요.
+    assert!(real_looking_with(&rrn, &[rrn.as_str()]).is_empty());
+    assert!(real_looking_with("010 0000 0000", &["010 0000 0000"]).is_empty());
+    assert_eq!(real_looking_with(SAMPLE_PHONE, &[]), [(1, LOOKS_PHONE)]);
+    assert!(NUMBER_OK.contains(&SAMPLE_PHONE));
+    // 모든 안내서.
+    let mut files = Vec::new();
+    md_files(
+        std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../docs")),
+        &mut files,
+    );
+    assert!(files.len() >= 8, "안내서가 {}개뿐이에요", files.len());
+    for path in files {
+        let found = real_looking(&read(path.to_str().expect("경로")));
+        assert!(
+            found.is_empty(),
+            "{}: 진짜처럼 보이는 값이 있어요(줄 번호, 무엇): {found:?}",
+            path.file_name().unwrap().to_string_lossy()
+        );
+    }
 }
