@@ -31,6 +31,7 @@ pub mod ops;
 pub mod pc;
 pub mod photos;
 pub mod pkimport;
+pub mod price;
 pub mod restore;
 pub mod sales;
 pub mod selftest;
