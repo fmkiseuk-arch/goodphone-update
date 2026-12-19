@@ -1,5 +1,6 @@
 // 설정(관리자): 맨 위 '승인 기다림' 칸, ① 개통실 사람 ② 결제 방식·통신사 ③ 최소 앱 버전 ④ 위치 ⑤ 매장 짝
-// ⑥ 폰·브라우저 ⑦ 앱 주소 ⑧ 판매 장부 연결. 마디마다 따로 읽고 따로 다시 그려요(한 마디가 실패해도 나머지는 보여요).
+// ⑥ 폰·브라우저 ⑦ 앱 주소 ⑧ 판매 장부 연결 ⑨ 관리자 자동 로그아웃. 마디마다 따로 읽고 따로 다시 그려요(한 마디가
+// 실패해도 나머지는 보여요).
 import { api } from './api.js';
 import { h, askText, askYes, toast, rowDirty, dirtyNote } from './dom.js';
 import {
@@ -85,6 +86,20 @@ async function drawVersion(body, reload) {
       type: 'button', class: 'primary',
       on: { click: () => patchSettings({ min_app_version: input.value.trim() }, reload) },
     }, '저장')));
+}
+
+/** ⑨ 관리자 자동 로그아웃 켜기/끄기(사장님 요청). 바꾼 값은 다음 세션 확인(30초 안)부터 이 PC·다른 PC에 들어가요. */
+async function drawIdle(body, reload) {
+  const settings = await api('GET', '/settings');
+  const box = h('input', { id: 'set-idle-logout', type: 'checkbox', checked: settings.admin_idle_logout !== false });
+  body.append(
+    h('p', { class: 'note' },
+      '켜 두면 관리자 화면을 30분 동안 손대지 않을 때 저절로 로그아웃돼요. 여러 사람이 쓰는 PC면 켜 두기를 권해요.'),
+    h('div', { class: 'row' },
+      h('label', { for: 'set-idle-logout', class: 'inline' }, box, ' 30분 손대지 않으면 로그아웃'),
+      h('button', {
+        type: 'button', class: 'primary', on: { click: () => patchSettings({ admin_idle_logout: box.checked }, reload) },
+      }, '저장')));
 }
 
 /** ④ 위치: 저장하면 그 줄만 답으로 바꿔요(다른 줄의 고친 값이 그대로예요, 화면 U3). */
@@ -409,6 +424,7 @@ export async function renderSettings(root, ctx) {
     devices,
     section('⑦ 앱 주소', async body => drawAddress(body, ctx)),
     section('⑧ 판매 장부 연결', ledgerDraw()),
+    section('⑨ 관리자 자동 로그아웃', drawIdle),
   ];
   root.append(wait.el, ...parts.map(p => p.el));
   await Promise.all([wait.reload(), ...parts.map(p => p.reload())]);

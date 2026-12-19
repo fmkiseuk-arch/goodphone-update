@@ -217,11 +217,16 @@ export function idleOver(lastMs, nowMs) {
   return typeof lastMs === 'number' && Number.isFinite(lastMs) && nowMs - lastMs >= IDLE_MS;
 }
 
-/** 손댈 때 할 일: 관리자가 30분 넘게 손 놓았으면 'logout'(PC가 잠들어 멈춘 타이머보다 손이 먼저 와도), 관리자면
- *  'mark'(지금을 적어요), 그 밖은 'none'. */
-export function activityStep(role, lastMs, nowMs) {
+/** 관리자 자동 로그아웃을 켰나요? 세션 답의 `idle_logout`이 거짓일 때만 꺼짐이에요([설정] ⑨, 없거나 모르면 켜짐). */
+export function idleLogoutOn(session) {
+  return !(session && session.idle_logout === false);
+}
+
+/** 손댈 때 할 일: 관리자가 30분 넘게 손 놓았고 자동 로그아웃이 켜져 있으면(on) 'logout'(PC가 잠들어 멈춘 타이머보다
+ *  손이 먼저 와도), 관리자면 'mark'(지금을 적어요), 그 밖은 'none'. */
+export function activityStep(role, lastMs, nowMs, on = true) {
   if (role !== 'admin') return 'none';
-  return idleOver(lastMs, nowMs) ? 'logout' : 'mark';
+  return on && idleOver(lastMs, nowMs) ? 'logout' : 'mark';
 }
 
 /** 로그인 거절 글: 개통실로 골랐는데 개통실 사람이 아니면(forbidden) 직원 안내, 그 밖은 받은 글. */

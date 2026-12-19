@@ -2862,6 +2862,40 @@ async function main() {
     const idleSession = await idle.page.evaluate(() => fetch('/pc/api/session', { cache: 'no-store' }).then(r => r.status));
     check(idleSession === 401, `30분 로그아웃 뒤 세션 답이 ${idleSession}이에요(401이어야 해요)`);
     await closeChecked(idle.context, idle.page, '관리자 30분');
+    // idle_toggle_off_keeps_admin: [설정] ⑨에서 자동 로그아웃을 끄면 31분 손 놓았다가 다시 열어도, 손대도 로그인 그대로예요(사장님 요청).
+    const keep = await openPage(browser, errors);
+    await keep.page.goto(`${base}/pc`);
+    await keep.page.getByRole('button', { name: '관리자' }).click();
+    await keep.page.getByLabel('관리자 비밀번호').fill('735190');
+    await keep.page.getByRole('button', { name: '로그인' }).click();
+    await keep.page.locator('nav.side a.on[data-tab="today"]').waitFor();
+    await keep.page.goto(`${base}/pc/#settings`);
+    const idleSec = keep.page.locator('section.settings', { has: keep.page.locator('h2', { hasText: '관리자 자동 로그아웃' }) });
+    const idleBox = idleSec.getByLabel('30분 손대지 않으면 로그아웃');
+    await idleBox.waitFor();
+    check(await idleBox.isChecked(), '처음에 관리자 자동 로그아웃이 꺼져 있어요(켜져 있어야 해요)');
+    await idleBox.uncheck();
+    await idleSec.getByRole('button', { name: '저장' }).click();
+    await keep.page.getByText('저장했어요', { exact: true }).first().waitFor();
+    await keep.page.evaluate(() => localStorage.setItem('gp.pc.active', String(Date.now() - 31 * 60 * 1000)));
+    await keep.page.reload();
+    await keep.page.locator('nav.side').waitFor();
+    await idleBox.waitFor();
+    check(!(await idleBox.isChecked()), '끈 자동 로그아웃이 다시 열자 켜져 있어요');
+    await keep.page.evaluate(() => localStorage.setItem('gp.pc.active', String(Date.now() - 31 * 60 * 1000)));
+    await idleSec.locator('h2').click();
+    await keep.page.waitForTimeout(300);
+    check((await keep.page.locator('nav.side').count()) === 1, '자동 로그아웃을 껐는데 31분 뒤 손대자 로그아웃했어요');
+    const keepSession = await keep.page.evaluate(() => fetch('/pc/api/session', { cache: 'no-store' }).then(r => r.status));
+    check(keepSession === 200, `자동 로그아웃을 껐는데 세션 답이 ${keepSession}이에요`);
+    // 다시 켜 둬요(뒤 걸음이 처음 값을 봐요).
+    await idleBox.check();
+    await idleSec.getByRole('button', { name: '저장' }).click();
+    await keep.page.waitForFunction(() => {
+      const b = [...document.querySelectorAll('section.settings')].find(x => x.textContent.includes('관리자 자동 로그아웃'));
+      return b && b.querySelector('input[type=checkbox]') && b.querySelector('input[type=checkbox]').checked;
+    });
+    await closeChecked(keep.context, keep.page, '자동 로그아웃 끄기');
 
     step = '10. 끼워 넣기·CSP·오류';
     check((await page.evaluate(() => window.__gp_pwned)) === undefined, '나쁜 글이 실행됐어요');

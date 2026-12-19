@@ -207,7 +207,8 @@ fn settings_admin_only_and_validated() {
     assert_eq!(
         r.json(),
         json!({"office_names": ["박시험"], "payment_methods": ["여신"],
-               "carriers": ["SKT", "KT", "LG U+", "자급제"], "min_app_version": "0.1.0"})
+               "carriers": ["SKT", "KT", "LG U+", "자급제"], "min_app_version": "0.1.0",
+               "admin_idle_logout": true})
     );
     let r = h.patch(
         "/pc/api/settings",
@@ -217,7 +218,8 @@ fn settings_admin_only_and_validated() {
     assert_eq!(
         r.json(),
         json!({"office_names": ["박시험"], "payment_methods": ["여신", "카드"],
-               "carriers": ["SKT", "KT", "LG U+", "자급제"], "min_app_version": "0.1.0"})
+               "carriers": ["SKT", "KT", "LG U+", "자급제"], "min_app_version": "0.1.0",
+               "admin_idle_logout": true})
     );
     assert_eq!(
         office.get("/pc/api/lists").json()["payment_methods"],
@@ -283,6 +285,43 @@ fn settings_admin_only_and_validated() {
     let last = settings_events(&ts, "settings").pop().unwrap();
     assert_eq!(last["before"], "0.1.0");
     assert_eq!(last["after"], "0.2.0");
+}
+
+/// 관리자 자동 로그아웃 켜기/끄기(사장님 요청): 처음엔 켜져 있고, 끄면 설정·세션 답에 꺼짐으로 나오고 기록이 남아요.
+/// 켜진 채로 다시 켜면 기록이 없어요. 참·거짓이 아니면 400이에요.
+#[test]
+fn admin_idle_logout_toggle() {
+    let ts = start();
+    let h = ts.pc_admin();
+    assert_eq!(h.get("/pc/api/settings").json()["admin_idle_logout"], true);
+    assert_eq!(h.get("/pc/api/session").json()["idle_logout"], true);
+    let r = h.patch("/pc/api/settings", &json!({"admin_idle_logout": true}));
+    assert_eq!(r.status, 200, "{}", r.code());
+    assert!(settings_events(&ts, "settings").is_empty());
+    for b in [json!("no"), json!(0), json!(null)] {
+        assert_bad(
+            &h.patch("/pc/api/settings", &json!({"admin_idle_logout": b})),
+            "admin_idle_logout",
+        );
+    }
+    let r = h.patch("/pc/api/settings", &json!({"admin_idle_logout": false}));
+    assert_eq!(r.status, 200, "{}", r.code());
+    assert_eq!(r.json()["admin_idle_logout"], false);
+    assert!(!ts.state.settings.admin_idle_logout());
+    assert_eq!(h.get("/pc/api/session").json()["idle_logout"], false);
+    assert_eq!(
+        settings_events(&ts, "settings"),
+        vec![
+            json!({"what": "settings", "id": null, "field": "admin_idle_logout",
+                    "before": true, "after": false})
+        ]
+    );
+    // 개통실 세션 답에는 없어요(관리자 화면만 저절로 로그아웃돼요).
+    let v = ts.pc_office("박시험").get("/pc/api/session").json();
+    assert!(v.get("idle_logout").is_none(), "{v}");
+    let r = h.patch("/pc/api/settings", &json!({"admin_idle_logout": true}));
+    assert_eq!(r.status, 200, "{}", r.code());
+    assert!(ts.state.settings.admin_idle_logout());
 }
 
 #[test]

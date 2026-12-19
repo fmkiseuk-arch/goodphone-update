@@ -17,6 +17,8 @@ const MIN_APP_VERSION: &str = "min_app_version";
 const DOOR_URL: &str = "door_url";
 const DOOR_KEY: &str = "door_key";
 const PUBLIC_URL: &str = "public_url";
+/// 관리자 화면 30분 자동 로그아웃(참·거짓). 처음 아홉 줄에는 없고, 없으면 켜짐이에요(사장님 요청: 켜기/끄기).
+const ADMIN_IDLE_LOGOUT: &str = "admin_idle_logout";
 
 /// 새 DB의 처음 설정 아홉 줄(표 버전 1을 만들 때 트리거가 있는 상태에서 넣어요).
 pub(super) fn insert_first_values(tx: &Transaction) -> rusqlite::Result<()> {
@@ -103,6 +105,7 @@ struct Values {
     door_url: Option<String>,
     door_key: Option<String>,
     public_url: Option<String>,
+    admin_idle_logout: bool,
 }
 
 impl SettingsCache {
@@ -164,6 +167,11 @@ impl SettingsCache {
         self.get(|v| v.public_url.clone())
     }
 
+    /// 관리자 화면을 30분 손대지 않으면 저절로 로그아웃할지(없으면 켜짐).
+    pub fn admin_idle_logout(&self) -> bool {
+        self.get(|v| v.admin_idle_logout)
+    }
+
     pub fn receipt_key(&self) -> [u8; 32] {
         self.get(|v| v.receipt_key)
     }
@@ -195,6 +203,7 @@ fn read_values(conn: &Connection) -> Result<Values, ApiError> {
         door_url: optional_text(conn, DOOR_URL)?,
         door_key: optional_text(conn, DOOR_KEY)?,
         public_url: optional_text(conn, PUBLIC_URL)?,
+        admin_idle_logout: optional_bool(conn, ADMIN_IDLE_LOGOUT, true)?,
     })
 }
 
@@ -214,6 +223,15 @@ fn optional_text(conn: &Connection, key: &str) -> Result<Option<String>, ApiErro
         Value::Null => Ok(None),
         Value::String(s) => Ok(Some(s)),
         _ => Err(broken()),
+    }
+}
+
+/// 없어도 되는 참·거짓 설정: 없으면 `default`, 참·거짓이 아니면 `internal`이에요.
+fn optional_bool(conn: &Connection, key: &str, default: bool) -> Result<bool, ApiError> {
+    match get_json(conn, key)? {
+        None => Ok(default),
+        Some(Value::Bool(b)) => Ok(b),
+        Some(_) => Err(broken()),
     }
 }
 

@@ -34,11 +34,12 @@ const SUPPLIER_FIELDS: [&str; 5] = [
     "active",
 ];
 /// `PATCH /settings`가 받는 칸(이 차례로 기록해요).
-const SETTINGS_FIELDS: [&str; 4] = [
+const SETTINGS_FIELDS: [&str; 5] = [
     "office_names",
     "payment_methods",
     "carriers",
     "min_app_version",
+    "admin_idle_logout",
 ];
 /// `POST /places`가 받는 칸.
 const PLACE_NEW: [&str; 2] = ["name", "sort"];
@@ -92,13 +93,14 @@ pub fn place_row(conn: &Connection, place_id: i64) -> rusqlite::Result<Option<Va
     .optional()
 }
 
-/// 설정 `{office_names, payment_methods, carriers, min_app_version}`(메모리 사본).
+/// 설정 `{office_names, payment_methods, carriers, min_app_version, admin_idle_logout}`(메모리 사본).
 pub fn settings_json(st: &St) -> Value {
     json!({
         "office_names": st.settings.office_names(),
         "payment_methods": st.settings.payment_methods(),
         "carriers": st.settings.carriers(),
         "min_app_version": st.settings.min_app_version_text(),
+        "admin_idle_logout": st.settings.admin_idle_logout(),
     })
 }
 
@@ -491,12 +493,22 @@ pub async fn patch_settings(
             _ => return Err(bad("min_app_version")),
         }
     }
+    if let Some(v) = m.get("admin_idle_logout") {
+        let on = v.as_bool().ok_or_else(|| bad("admin_idle_logout"))?;
+        changes.push(("admin_idle_logout", json!(on)));
+    }
     let now = st.clock.now_ms();
     let actor = g.s.actor();
     st.db
         .write(move |tx| {
             for (field, after) in changes {
-                let before = settings::get_json(tx, field)?.unwrap_or(Value::Null);
+                // 자동 로그아웃은 처음에 줄이 없어요: 없으면 켜짐으로 봐요(켜진 채 다시 켜면 기록 없음).
+                let unset = if field == "admin_idle_logout" {
+                    json!(true)
+                } else {
+                    Value::Null
+                };
+                let before = settings::get_json(tx, field)?.unwrap_or(unset);
                 if before == after {
                     continue;
                 }

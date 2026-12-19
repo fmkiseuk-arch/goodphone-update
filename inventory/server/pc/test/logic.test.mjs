@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import {
   titleFor, splitNumbers, fmtWon, parseMoney, fmtKst, fmtAgo, copyNumbers, confirmState,
   retryText, tabsFor, parseHash, shouldLogout, defaultTab, headTitle,
-  menuFor, noticeLevel, badgeText, savedRole, IDLE_MS, idleOver, activityStep, loginRefusalText, todayCards, monthMissingPlaces,
+  menuFor, noticeLevel, badgeText, savedRole, IDLE_MS, idleOver, activityStep, idleLogoutOn, loginRefusalText, todayCards, monthMissingPlaces,
   markText, flagText, countText, supplierText, receiveText, stateText, modelText, appModelText, eventText,
   carrierText, eventLine, unitStateText, actionKindText, confirmDoneText, undoConfirmText,
   lookupHash, stockQuery, stockCellText, countCell, stockModelText, stockUnitsPath,
@@ -181,6 +181,20 @@ describe('메뉴와 틀(화면 U1)', () => {
     assert.equal(activityStep('office', now - 5 * IDLE_MS, now), 'none');
     assert.equal(activityStep('staff', now - 5 * IDLE_MS, now), 'none');
     assert.equal(activityStep(undefined, now - 5 * IDLE_MS, now), 'none');
+  });
+  test('activityStep: 자동 로그아웃을 끄면 오래 손 놓아도 로그아웃하지 않고 지금만 적어요', () => {
+    const now = 10 * IDLE_MS;
+    assert.equal(activityStep('admin', now - 5 * IDLE_MS, now, false), 'mark');
+    assert.equal(activityStep('admin', now - 5 * IDLE_MS, now, true), 'logout');
+    assert.equal(activityStep('office', now - 5 * IDLE_MS, now, false), 'none');
+  });
+  test('idleLogoutOn: 세션 답의 idle_logout이 거짓일 때만 꺼짐(없거나 모르면 켜짐)', () => {
+    assert.equal(idleLogoutOn({ role: 'admin', idle_logout: false }), false);
+    assert.equal(idleLogoutOn({ role: 'admin', idle_logout: true }), true);
+    assert.equal(idleLogoutOn({ role: 'admin' }), true);
+    assert.equal(idleLogoutOn({ role: 'admin', idle_logout: 'no' }), true);
+    assert.equal(idleLogoutOn(null), true);
+    assert.equal(idleLogoutOn(undefined), true);
   });
   test('loginRefusalText: 개통실 거절이면 직원 안내', () => {
     assert.equal(loginRefusalText('office', { code: 'forbidden', message: 'm' }),

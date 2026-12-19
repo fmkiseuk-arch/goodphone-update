@@ -543,7 +543,7 @@ GET /api/v1/batches/recent
 | `GET suppliers` · `POST suppliers` · `PATCH suppliers/{id}` | `office`·`admin` | 거래처 `{supplier_id, name, cost_rule, default_payment, default_carrier, active}`. 새로 만들면 `release_price`·`여신`으로 시작해요 | 5-1, 7 |
 | `GET cost-wait` · `POST cost-wait/apply` · `POST cost-wait/paste` | `office`·`admin` | 원가 대기(2-12) | 7 |
 | `POST lookup` | `office`·`admin` | 번호 찾기 `{numbers[]}` → 모든 기록(2-12) | 8 |
-| `GET settings` · `PATCH settings` | `admin` | `{office_names[], payment_methods[], carriers[], min_app_version}` | 9-3 |
+| `GET settings` · `PATCH settings` | `admin` | `{office_names[], payment_methods[], carriers[], min_app_version, admin_idle_logout}` (`admin_idle_logout`: 참·거짓, 줄이 없으면 참. 관리자 세션 답의 `idle_logout`과 같아요. 2026-12-19 더함) | 9-3 |
 | `GET places` · `POST places` · `PATCH places/{id}` | `admin` | 위치 `{place_id, name, sort, active}` | 9-3 |
 | `GET place-aliases` · `PUT place-aliases` | `admin` | 짝 맞춤 `{aliases[{store, place_id}], unmapped[]}` / `{store, place_id}` 하나씩 | 4-5 |
 | `GET roster` | `admin` | 출퇴근 명단 `{staff[{name, home_store, test}], stores[], fetched_at}`(개통실 고르기·짝 맞춤용) | 4-1 |

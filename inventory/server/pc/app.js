@@ -5,7 +5,7 @@ import { api } from './api.js';
 import { h, clear } from './dom.js';
 import {
   titleFor, menuFor, tabsFor, parseHash, defaultTab, headTitle, badgeText, noticeLevel, idleOver, pendingDevices,
-  activityStep,
+  activityStep, idleLogoutOn,
 } from './logic.js';
 import { VIEWS } from './tabs.js';
 import { renderLogin } from './view-login.js';
@@ -73,16 +73,16 @@ function lastActive() {
   return memActive === null ? stored : Math.max(stored, memActive);
 }
 
-/** 관리자 세션이 30분 손대지 않았나요? 관리자가 아니면 늘 거짓이에요. */
+/** 관리자 세션이 30분 손대지 않았나요? 관리자가 아니거나 자동 로그아웃을 껐으면([설정] ⑨) 늘 거짓이에요. */
 function adminIdle(session) {
-  return session.role === 'admin' && idleOver(lastActive(), Date.now());
+  return session.role === 'admin' && idleLogoutOn(session) && idleOver(lastActive(), Date.now());
 }
 
 // 손대면: 관리자가 30분 넘게 손 놓았으면(PC가 잠들어 tick이 멈췄어도) 이 손으로 이어 가지 않고 바로 로그아웃해요.
 // 이 손은 아래로 보내지 않고(stopImmediatePropagation) 화면도 먼저 비워서 그 아래 단추에 닿지 않아요.
 function onActivity(e) {
   if (!frame) return;
-  const step = activityStep(frame.session.role, lastActive(), Date.now());
+  const step = activityStep(frame.session.role, lastActive(), Date.now(), idleLogoutOn(frame.session));
   if (step === 'logout') {
     e.stopImmediatePropagation();
     stopFrame();
