@@ -405,6 +405,8 @@ impl TestServer {
             ("seed", ["slips_demo"]) => self.seed_slips_demo(),
             ("seed", ["forms_demo"]) => self.seed_forms_demo(),
             // 판매 ④ e2e: 지어낸 단가표 파일(`price::fixture::price_book`)을 그 경로에 써요.
+            // 계획 C 클라이언트 시험: 지어낸 단가표를 지금 판으로 넣어요(PC로 올린 것과 같아요).
+            ("price", ["demo"]) => self.price_demo(),
             ("price", ["book", path]) => {
                 std::fs::write(path, crate::price::fixture::price_book(None))
                     .map_err(|e| format!("write {e}"))?;
@@ -733,6 +735,23 @@ impl TestServer {
         }
         self.state.forms.img.forget_fail(id);
         Ok("ok".to_string())
+    }
+
+    /// 판매 ④ 계획 C 클라이언트 시험: 지어낸 단가표(`price::fixture::price_book`)를 읽어 지금 판으로 넣어요.
+    fn price_demo(&self) -> Result<String, String> {
+        let bytes = crate::price::fixture::price_book(None);
+        let book = crate::price::parse::parse_book(&bytes).map_err(|e| format!("parse {e:?}"))?;
+        let now = self.state.clock.now_ms();
+        let meta = crate::price::store::NewMeta {
+            by_display: "관리자".to_string(),
+            file_name: "가상 단가표.xlsm".to_string(),
+            file_size: bytes.len() as i64,
+            file_sha256: ids::sha256_hex(&bytes),
+        };
+        let id = self
+            .write(|tx| crate::price::store::insert(tx, &book, &meta, now))
+            .map_err(|e| format!("write {e}"))?;
+        Ok(id.to_string())
     }
 
     /// 판매 ② 접수 e2e: 가짜 장부 연결(순번·줄 + 약속 1-3 칸), 대리점 SK|AB·KT|CD·LG|EF, 판매루트 둘, 명단 사본

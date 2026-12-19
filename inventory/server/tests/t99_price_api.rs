@@ -382,3 +382,98 @@ fn nothing_of_mimic_tab_in_any_response() {
         }
     }
 }
+
+// ── 계획 C Task 1: 앱 주소 `GET /api/v1/price`(사람 열쇠). 답은 PC 상담용 받기와 같은 모양이에요. ──
+
+const KIM_PIN: &str = "0420";
+const PARK_PIN: &str = "735190";
+
+fn app_get(ts: &TestServer, tok: &str, path: &str) -> Resp {
+    ts.http().with_token(tok).get(path)
+}
+
+#[test]
+fn app_price_staff_gets_table() {
+    let ts = TestServer::start();
+    let h = ts.pc_admin();
+    let up = ok(&upload(&h, &price_book(None)));
+    let cd = seed::place_id(&ts, "창동");
+    let mut body = conf_body(0);
+    body["store_region"] = json!({ cd.to_string(): "충청" });
+    ok(&h.put("/pc/api/price/conf", &body));
+    ts.work_today(KIM, "창동");
+    let tok = ts.login(KIM, KIM_PIN);
+    let p = ok(&app_get(&ts, &tok, "/api/v1/price"));
+    assert_eq!(p["table"]["table_id"], up["table_id"]);
+    assert!(p["table"]["at"].is_i64());
+    // 앱 답에는 `data` 칸을 두지 않아요(t17): 판 내용은 `table.book`.
+    assert!(p["table"]["book"]["regions"].is_object());
+    assert!(p["table"].get("data").is_none());
+    assert_eq!(p["conf"]["conds"][0]["name"], "가상 할부 개통");
+    assert_eq!(p["my_region"], "충청");
+    let tag = p["tag"].as_str().unwrap().to_string();
+    let same = ok(&app_get(&ts, &tok, &format!("/api/v1/price?have={tag}")));
+    assert_eq!(same, json!({"tag": tag, "same": true, "my_region": "충청"}));
+    // PC 상담용 받기와 같은 답이에요(관리자 PC는 매장이 없어 my_region만, 판 내용 칸은 이름만 달라요).
+    let mut pc = ok(&h.get("/pc/api/price"));
+    pc["my_region"] = json!("충청");
+    let book = pc["table"].as_object_mut().unwrap().remove("data").unwrap();
+    pc["table"]["book"] = book;
+    assert_eq!(p, pc);
+}
+
+#[test]
+fn app_price_no_table_404() {
+    let ts = TestServer::start();
+    ts.work_today(KIM, "창동");
+    let tok = ts.login(KIM, KIM_PIN);
+    assert_err(&app_get(&ts, &tok, "/api/v1/price"), 404, "price_no_table");
+}
+
+#[test]
+fn app_price_office_null_region() {
+    let ts = TestServer::start();
+    seed::office(&ts, &[PARK]);
+    ok(&upload(&ts.pc_admin(), &price_book(None)));
+    let tok = ts.login(PARK, PARK_PIN);
+    let p = ok(&app_get(&ts, &tok, "/api/v1/price"));
+    assert_eq!(p["my_region"], Value::Null);
+    assert_eq!(p["table"]["table_id"], 1);
+    // 출근하지 않은 직원도 null(매장을 모르면 지역도 몰라요).
+    let tok = ts.login(KIM, KIM_PIN);
+    assert_eq!(
+        ok(&app_get(&ts, &tok, "/api/v1/price"))["my_region"],
+        Value::Null
+    );
+}
+
+#[test]
+fn app_price_needs_person() {
+    let ts = TestServer::start();
+    ok(&upload(&ts.pc_admin(), &price_book(None)));
+    let install = goodphone_server::ids::new_uuid_v4();
+    let tok = ts.login_on(&install, KIM, KIM_PIN, None).json()["token"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let device_id: i64 = ts.read(|c| {
+        c.query_row(
+            "SELECT device_id FROM devices WHERE install_id = ?1",
+            [&install],
+            |r| r.get(0),
+        )
+        .unwrap()
+    });
+    let admin = goodphone_server::events::Actor {
+        name: Some("관리자".to_string()),
+        gen: None,
+        role: goodphone_server::events::Role::Admin,
+        display: Some("관리자".to_string()),
+        device_id: None,
+    };
+    let at = ts.state.clock.now_ms();
+    ts.write(|tx| goodphone_server::auth::devices::share(tx, device_id, &admin, at))
+        .unwrap();
+    assert_err(&app_get(&ts, &tok, "/api/v1/price"), 403, "need_person");
+    assert_err(&ts.http().get("/api/v1/price"), 401, "unauthorized");
+}

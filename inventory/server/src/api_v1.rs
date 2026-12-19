@@ -105,6 +105,7 @@ pub fn build() -> (Router<St>, Vec<(&'static str, &'static str)>) {
         .get("/slips/serial", crate::slip::api::app_serial)
         .get("/slips/lists", crate::slip::api::app_lists)
         .get("/slips/{no}", crate::slip::api::app_one)
+        .get("/price", crate::price::api::app_get)
         .into_parts()
 }
 

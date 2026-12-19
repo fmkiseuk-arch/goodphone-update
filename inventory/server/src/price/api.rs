@@ -1,10 +1,12 @@
-//! PC 주소(판매 ④ 설계 5-7): 단가표 올리기 · 지난 판 · 되돌리기 · 상담용 받기 · 설정.
+//! PC 주소(판매 ④ 설계 5-7): 단가표 올리기 · 지난 판 · 되돌리기 · 상담용 받기 · 설정. 앱 상담용 받기(계획 C)도 여기.
 //! 올린 파일은 시세표 탭만 읽고 버려요. 기록에는 파일 이름과 수만 남겨요(설계 G3).
 
 use super::parse::{parse_book, ParseError};
 use super::store::{self, NewMeta};
+use crate::auth::key::Key;
 use crate::error::{ApiError, Code};
 use crate::events::Role;
+use crate::http::gate::Gate;
 use crate::http::scope::{ApiJson, ApiResult, Out};
 use crate::ids;
 use crate::limits::{
@@ -171,10 +173,7 @@ pub async fn use_table(
 /// `GET /pc/api/price?have=<tag>`(직원·개통실·관리자): 지금 판 + 설정. 표지(`t{판}c{설정 판}`)가 같으면
 /// `{tag, same: true}`만. 두 답 모두 `my_region`(직원의 오늘 매장 지역, 그 밖은 null). 판이 없으면 404 `price_no_table`.
 pub async fn get(g: SalesGet, State(st): State<St>, q: Q) -> ApiResult {
-    let q = q
-        .map(|Query(m)| m)
-        .map_err(|_| ApiError::of(Code::BadRequest))?;
-    let have = q.get("have").cloned();
+    let have = have_of(q)?;
     // 상담 지역 처음 값(계획 B Task 1): 직원은 오늘 일하는 매장, 그 밖(개통실·관리자·매장 없음)은 null.
     let place = if g.s.role == Role::Staff {
         let w = work::current(&st, &g.s.name).await;
@@ -183,6 +182,37 @@ pub async fn get(g: SalesGet, State(st): State<St>, q: Q) -> ApiResult {
     } else {
         None
     };
+    answer(&st, place, have, "data").await
+}
+
+/// `GET /api/v1/price?have=<tag>`(앱, 사람 열쇠 · 계획 C Task 1): PC 상담용 받기와 같은 답이에요. `my_region`은
+/// 직원 앱이면 오늘 일하는 매장의 지역, 개통실 앱 · 일하지 않으면 null. 판 내용 칸 이름만 `table.book`이에요
+/// (앱 답에는 `data`라는 칸을 두지 않아요 — 기록 값이 새지 않게 막는 앱 시험 t17).
+pub async fn app_get(_: Gate, key: Key, State(st): State<St>, q: Q) -> ApiResult {
+    let who = crate::slip::api::app_who(&st, &key)?;
+    let have = have_of(q)?;
+    let place = if who.office() {
+        None
+    } else {
+        crate::slip::api::my_place(&st, &who).await?
+    };
+    answer(&st, place, have, "book").await
+}
+
+fn have_of(q: Q) -> Result<Option<String>, ApiError> {
+    let q = q
+        .map(|Query(m)| m)
+        .map_err(|_| ApiError::of(Code::BadRequest))?;
+    Ok(q.get("have").cloned())
+}
+
+/// 상담용 받기의 답(PC · 앱 같이): place = 지역을 볼 오늘 매장(없으면 `my_region` null), book = 판 내용 칸 이름.
+async fn answer(
+    st: &St,
+    place: Option<i64>,
+    have: Option<String>,
+    book_key: &'static str,
+) -> ApiResult {
     let out = st
         .db
         .read(move |c| {
@@ -203,7 +233,7 @@ pub async fn get(g: SalesGet, State(st): State<St>, q: Q) -> ApiResult {
                 store::current(c)?.ok_or_else(|| ApiError::of(Code::PriceNoTable))?;
             Ok(json!({
                 "tag": format!("t{id}c{}", conf.v),
-                "table": {"table_id": id, "at": at, "data": book},
+                "table": {"table_id": id, "at": at, book_key: book},
                 "conf": conf,
                 "my_region": my_region,
             }))

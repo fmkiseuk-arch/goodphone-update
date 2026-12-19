@@ -3,6 +3,8 @@
 //! `every_route_has_a_sample`이 실패해요. 시험 값은 모두 지어낸 것이에요.
 //! 열쇠·대기표·비밀번호와 답 본문은 실패 글에 찍지 않아요.
 
+use base64::engine::general_purpose::STANDARD as BASE64;
+use base64::Engine;
 use goodphone_server::api_v1::route_list;
 use goodphone_server::auth::{devices, roster};
 use goodphone_server::clock::{kst_date, TestClock};
@@ -51,7 +53,7 @@ const VERSION: (&str, &str) = ("X-Gp-App-Version", "0.1.0");
 const BATCHES: &str = "/api/v1/batches";
 const OK: (u16, &str) = (200, "");
 /// 약속 2-1의 앱 주소 표.
-const CONTRACT_ROUTES: [(&str, &str); 27] = [
+const CONTRACT_ROUTES: [(&str, &str); 28] = [
     ("GET", "/hello"),
     ("POST", "/login"),
     ("POST", "/login/wait"),
@@ -83,6 +85,8 @@ const CONTRACT_ROUTES: [(&str, &str); 27] = [
     ("GET", "/slips/serial"),
     ("GET", "/slips/lists"),
     ("GET", "/slips/{no}"),
+    // 판매 ④ 계획 C: 앱 단가표 받기.
+    ("GET", "/price"),
 ];
 
 /// 주소 하나의 견본 답. `pattern`은 `route_list()`의 글 그대로예요.
@@ -811,6 +815,28 @@ fn samples(ts: &TestServer) -> Vec<Sample> {
         "slips/lists(직원)",
         OK,
         staff.get("/api/v1/slips/lists"),
+    );
+    // 판매 ④ 계획 C: 단가표 받기(판 없음 → 지어낸 판). 흉내 판가표 값이 답에 없는지는 t99가 따로 봐요.
+    keep(
+        &mut out,
+        "GET",
+        "/price",
+        "price 판 없음(직원)",
+        (404, "price_no_table"),
+        staff.get("/api/v1/price"),
+    );
+    let up = ts.pc_admin().post(
+        "/pc/api/price-tables",
+        &json!({"file": BASE64.encode(goodphone_server::price::fixture::price_book(None)), "name": "가상 단가표.xlsm"}),
+    );
+    assert_eq!(up.status, 200, "단가표 올리기");
+    keep(
+        &mut out,
+        "GET",
+        "/price",
+        "price(직원)",
+        OK,
+        staff.get("/api/v1/price"),
     );
     keep(
         &mut out,
