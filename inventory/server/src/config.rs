@@ -27,7 +27,7 @@ pub struct Timing {
     pub hello_every: Duration,
     /// `hello`에 답이 없을 때 다시 묻는 간격.
     pub hello_retry: Duration,
-    /// 하루 명단을 받는 간격.
+    /// 명단을 받는 간격(한 시간: 출퇴근에 새로 넣은 사람·매장이 하루를 기다리지 않게, 실무자 점검 DOOR-3).
     pub roster_every: Duration,
     /// 오래된 시험 묶음을 찾아 반려하는 간격.
     pub test_sweep_every: Duration,
@@ -45,7 +45,7 @@ impl Default for Timing {
             door_probe_deadline: Duration::from_secs(75),
             hello_every: Duration::from_secs(10 * 60),
             hello_retry: Duration::from_secs(30),
-            roster_every: Duration::from_secs(24 * 60 * 60),
+            roster_every: Duration::from_secs(60 * 60),
             test_sweep_every: Duration::from_secs(5 * 60),
             forms_gap: Duration::from_millis(crate::limits::FORMS_BG_GAP_MS),
         }

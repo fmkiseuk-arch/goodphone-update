@@ -17,7 +17,32 @@ export const PV_MSG = Object.freeze({
   READ: '파일을 읽지 못했어요. 다시 골라 주세요',
   NO_TABLE: '아직 올린 단가표가 없어요',
   STALE: '지금 단가표에 없는 이름이에요',
+  DIRTY: '저장하지 않은 설정이 있어요',
 });
+
+// 적던 설정(실무자 점검 ADMIN-11): 다른 메뉴에 다녀와도 남게 모듈에 둬요. F는 설정 입력 글(confForm 꼴)이고, dirty면
+// 마디를 다시 그려도(다른 메뉴에 갔다 와도) 적던 것을 그대로 둬요. [설정 저장] · [다시 불러오기]와 로그아웃 · 사람이
+// 바뀔 때(priceDraftClear) 비워요. 손님 값은 없어요(매장 지역 · 기종 · 추가금 · 메모뿐이에요).
+let F = null;
+let dirty = false;
+let leaveGuard = false;
+
+/** 적던 단가표 설정을 버려요(app.js가 로그아웃 · 다른 사람 로그인 때 불러요). */
+export function priceDraftClear() {
+  F = null;
+  dirty = false;
+}
+
+/** 저장하지 않은 설정이 있으면 탭을 닫거나 새로 고칠 때 브라우저가 한 번 물어요. 한 번만 걸어요. */
+function guardLeave() {
+  if (leaveGuard) return;
+  leaveGuard = true;
+  window.addEventListener('beforeunload', e => {
+    if (!dirty) return;
+    e.preventDefault();
+    e.returnValue = '';
+  });
+}
 
 /** 매장 지역 고르기: 빈 값은 서울(설정에 적지 않아요). */
 const REGION_OPTS = [['', '서울(기본)'], ['충청', '충청'], ['세종', '세종'], ['off', '안 씀']];
@@ -41,9 +66,7 @@ function pick(label, opts, value, onChange) {
 
 /** ⑯ 단가표 마디(관리자만). section은 view-salesdata의 마디 만들기예요. → {el, body, msg, reload} */
 export function priceSection(section) {
-  /** 설정 입력 글(confForm 꼴). dirty면 마디를 다시 그려도 적던 것을 그대로 둬요. */
-  let F = null;
-  let dirty = false;
+  guardLeave();
   /** 방금 올린 결과(다시 그려도 보여요). */
   let last = null;
   /** 올린 바로 뒤에 적은 알림 글. 올린 뒤 첫 다시 그리기에서 없는 이름 경고까지 보고 끝말을 다시 정해요(그 뒤에는 ''). */
@@ -182,8 +205,10 @@ export function priceSection(section) {
 
   /** 설정: 매장 지역 · 기종 맞추기 · 추가 조건 · 공통 조건 → [설정 저장](통째로 바꿔요, 판이 다르면 409). */
   function confBox(places, agencies, msg) {
+    const unsaved = h('p', { class: 'dirty-note', id: 'pv-dirty', role: 'status' }, dirty ? PV_MSG.DIRTY : '');
     const touch = () => {
       dirty = true;
+      unsaved.textContent = PV_MSG.DIRTY;
     };
     const regions = h('div', { class: 'scroll' }, h('table', { class: 'pv-regions' },
       h('thead', {}, h('tr', {}, h('th', {}, '매장'), h('th', {}, '단가표 지역'))),
@@ -424,6 +449,7 @@ export function priceSection(section) {
       h('h4', {}, '공통 조건'),
       h('p', { class: 'sub' }, '할부 · 결합 미가입 · 역외 차감 · 기변 1년 미만처럼 상담에서 고르는 조건이에요. 통신사 · 대리점이 [모두]면 모두에 써요.'),
       conds,
+      unsaved,
       h('div', { class: 'buttons' }, reloadBtn, saveBtn));
   }
 

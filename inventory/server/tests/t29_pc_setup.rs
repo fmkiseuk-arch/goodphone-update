@@ -4,8 +4,9 @@
 
 use goodphone_server::auth::roster;
 use goodphone_server::door::fake::FakeMode;
-use goodphone_server::testkit::{seed, Opts, Resp, TestServer};
+use goodphone_server::testkit::{seed, Http, Opts, Resp, TestServer};
 use serde_json::{json, Value};
+use std::time::Duration;
 
 fn start() -> TestServer {
     let ts = TestServer::start();
@@ -416,6 +417,248 @@ fn office_staff_idle_logout_and_minutes() {
     }
 }
 
+const MINUTE: Duration = Duration::from_secs(60);
+
+/// 화면이 '방금 손댔어요'를 알리는 요청(`POST session/active`).
+fn ping(h: &Http) -> Resp {
+    h.post("/pc/api/session/active", &json!({}))
+}
+
+/// 새 화면이 로그인하자마자 하는 것처럼, 손댄 것을 한 번 알린 세션.
+fn pinged(h: Http) -> Http {
+    let r = ping(&h);
+    assert_eq!(r.status, 200, "{}", r.code());
+    h
+}
+
+/// 그 이름의 PC 세션 가운데 `idle`로 끝난 것의 수.
+fn idle_ended(ts: &TestServer, name: &str) -> i64 {
+    ts.read(|c| {
+        c.query_row(
+            "SELECT COUNT(*) FROM sessions WHERE name = ?1 AND scope = 'pc' AND ended_why = 'idle'",
+            [name],
+            |r| r.get(0),
+        )
+        .unwrap()
+    })
+}
+
+/// 그 이름의 가장 최근 세션의 (만든 때, 마지막으로 손댄 때).
+fn used(ts: &TestServer, name: &str) -> (i64, i64) {
+    ts.read(|c| {
+        c.query_row(
+            "SELECT created_at, last_used_at FROM sessions WHERE name = ?1
+             ORDER BY session_id DESC LIMIT 1",
+            [name],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap()
+    })
+}
+
+/// 자동 로그아웃은 서버도 지켜요(안티 직원 점검 AUTH-1): 관리자는 처음 값(켜짐 · 30분)이라, 화면이 손댄 것을 더
+/// 알리지 않은 채 30분 + 여유 2분이 넘으면 어느 주소든 401이고 그 세션이 `idle`로 끝나요. 탭을 닫고 떠난 PC에서
+/// 주소를 직접 쳐도, 화면의 '마지막으로 손댄 때'를 지워도 들어가지 못해요.
+#[test]
+fn idle_logout_is_enforced_by_the_server() {
+    let ts = start();
+    // 로그인한 그 순간(시계가 그대로)에 알려도 '알린 세션'이에요.
+    let a = pinged(ts.pc_admin());
+    let (made, at) = used(&ts, "관리자");
+    assert_eq!(at, made + 1, "알린 때는 만든 때보다 늘 뒤예요");
+    let b = pinged(ts.pc_admin());
+    assert_eq!(a.get("/pc/api/session").status, 200);
+    assert_eq!(b.get("/pc/api/slips").status, 200);
+    ts.advance(32 * MINUTE);
+    assert_eq!(a.get("/pc/api/session").status, 200, "30분 + 여유 2분까지는 돼요");
+    ts.advance(Duration::from_millis(2));
+    let r = b.get("/pc/api/slips");
+    assert_eq!((r.status, r.code()), (401, "unauthorized".to_string()));
+    assert_eq!(ended_why(&ts, "관리자").as_deref(), Some("idle"));
+    let r = a.get("/pc/api/session");
+    assert_eq!((r.status, r.code()), (401, "unauthorized".to_string()));
+    assert_eq!(idle_ended(&ts, "관리자"), 2);
+    // 끝난 세션은 손댄 것을 알려도 되살아나지 않아요.
+    assert_eq!(ping(&a).status, 401);
+    assert_eq!(a.get("/pc/api/session").status, 401);
+}
+
+/// 화면이 손댄 것을 알리면(`POST session/active`) 그때부터 다시 세요. 30초마다 저절로 읽는 것(`GET session` 등)은
+/// 손댄 것이 아니라서 늘리지 않아요. 손 놓은 지 오래된 세션은 알림으로도 되살리지 못해요.
+#[test]
+fn idle_logout_counts_only_the_ping() {
+    let ts = start();
+    let h = pinged(ts.pc_admin());
+    let (t0, _) = used(&ts, "관리자");
+    ts.advance(20 * MINUTE);
+    let r = ping(&h);
+    assert_eq!(r.status, 200, "{}", r.code());
+    assert_eq!(r.json(), json!({}));
+    assert_eq!(used(&ts, "관리자").1, t0 + 20 * 60_000);
+    ts.advance(20 * MINUTE);
+    assert_eq!(h.get("/pc/api/session").status, 200, "20분에 알렸으니 40분에도 돼요");
+    assert_eq!(h.get("/pc/api/slips").status, 200);
+    assert_eq!(used(&ts, "관리자").1, t0 + 20 * 60_000, "읽기는 늘리지 않아요");
+    // 30초마다 읽기만 하면 마지막 알림(20분)에서 32분이 넘는 때 끊겨요.
+    let mut cut_at = None;
+    for step in 1..=66 {
+        ts.advance(Duration::from_secs(30));
+        if h.get("/pc/api/session").status == 401 {
+            cut_at = Some(step);
+            break;
+        }
+    }
+    // 40분 + 12분 30초 = 마지막 알림에서 32분 30초.
+    assert_eq!(cut_at, Some(25));
+    assert_eq!(ended_why(&ts, "관리자").as_deref(), Some("idle"));
+    // 바꾸는 요청이라 `Origin`이 있어야 하고, 쿠키가 없으면 401이에요.
+    let fresh = pinged(ts.pc_admin());
+    assert_eq!(ping(&fresh.without_header("Origin")).code(), "bad_origin");
+    assert_eq!(ping(&ts.pc()).status, 401);
+    // 손 놓은 지 33분인 세션은 알림으로 되살아나지 않아요.
+    ts.advance(33 * MINUTE);
+    assert_eq!(ping(&fresh).status, 401);
+    assert_eq!(idle_ended(&ts, "관리자"), 2);
+}
+
+/// 서버는 화면이 손댄 것을 한 번이라도 알린 세션만 세요. 한 번도 알리지 않은 세션(서버를 업데이트하기 전부터 열려
+/// 있던 옛 화면은 알릴 줄 몰라요)은 서버가 끊지 않아요: 그 화면이 일하는 중에 30분마다 로그아웃되지 않게요. 그런
+/// 화면은 예전처럼 화면이 스스로 로그아웃하고, 새로 고쳐서 한 번 알리면 그때부터 서버도 세요.
+#[test]
+fn idle_logout_waits_for_the_first_ping() {
+    let ts = start();
+    let old = ts.pc_admin();
+    let (made, at) = used(&ts, "관리자");
+    assert_eq!(at, made, "알리지 않은 세션은 만든 때 그대로예요");
+    ts.advance(33 * MINUTE);
+    assert_eq!(old.get("/pc/api/session").status, 200, "알린 적 없는 세션은 끊지 않아요");
+    ts.advance(5 * 60 * MINUTE);
+    assert_eq!(old.get("/pc/api/slips").status, 200);
+    assert_eq!(idle_ended(&ts, "관리자"), 0);
+    // 화면을 새로 고쳐 처음 알리면(늦었어도 받아요) 그때부터 세요.
+    let r = ping(&old);
+    assert_eq!(r.status, 200, "{}", r.code());
+    assert_eq!(used(&ts, "관리자").1, made + (33 + 300) * 60_000);
+    ts.advance(32 * MINUTE);
+    assert_eq!(old.get("/pc/api/session").status, 200);
+    ts.advance(Duration::from_millis(1));
+    assert_eq!(old.get("/pc/api/session").status, 401);
+    assert_eq!(ended_why(&ts, "관리자").as_deref(), Some("idle"));
+    // 12시간 기한은 알리지 않은 세션에도 그대로예요.
+    let never = ts.pc_admin();
+    ts.advance(12 * 60 * MINUTE);
+    assert_eq!(never.get("/pc/api/session").status, 401);
+    assert_eq!(idle_ended(&ts, "관리자"), 1);
+}
+
+/// 자동 로그아웃을 껐으면 서버도 끊지 않아요(로그인 그대로, 12시간 기한만). 개통실·직원은 처음 값이 꺼짐이고, 켜면
+/// 고른 시간(10분) + 여유 2분 뒤에 끊겨요. 쓰기 멈춤 중에는 손댄 것을 적지 못하니 끊지 않고, 그동안 알린 것은 서버가
+/// 기억해 뒀다가 멈춤이 풀리면 그때부터 세요.
+#[test]
+fn idle_logout_follows_the_role_setting() {
+    let ts = start();
+    let admin = pinged(ts.pc_admin());
+    let r = admin.patch("/pc/api/settings", &json!({"admin_idle_logout": false}));
+    assert_eq!(r.status, 200, "{}", r.code());
+    ts.advance(11 * 60 * MINUTE);
+    assert_eq!(admin.get("/pc/api/session").status, 200, "껐으면 11시간 뒤에도 돼요");
+    assert_eq!(admin.get("/pc/api/slips").status, 200);
+    // 12시간 기한은 그대로예요.
+    ts.advance(60 * MINUTE);
+    assert_eq!(admin.get("/pc/api/session").status, 401);
+    assert_eq!(idle_ended(&ts, "관리자"), 0);
+
+    // 개통실·직원: 처음엔 꺼져 있어 13분(그리고 3시간) 손 놓아도 그대로예요.
+    let office = pinged(ts.pc_office("박시험"));
+    let staff = pinged(ts.pc_staff("김시험"));
+    ts.advance(13 * MINUTE);
+    assert_eq!(office.get("/pc/api/session").status, 200);
+    ts.advance(3 * 60 * MINUTE);
+    assert_eq!(office.get("/pc/api/session").status, 200);
+    assert_eq!(staff.get("/pc/api/session").status, 200);
+    // 켜고 10분으로 고르면: 방금 손댄(알린) 개통실은 12분까지 되고, 그 뒤에 끊겨요. 3시간 넘게 손 놓은 직원은 바로 끊겨요.
+    assert_eq!(ping(&office).status, 200);
+    let admin = pinged(ts.pc_admin());
+    let r = admin.patch(
+        "/pc/api/settings",
+        &json!({"admin_idle_logout": true, "office_staff_idle_logout": true,
+                "idle_logout_minutes": 10}),
+    );
+    assert_eq!(r.status, 200, "{}", r.code());
+    assert_eq!(office.get("/pc/api/session").status, 200);
+    assert_eq!(staff.get("/pc/api/session").status, 401);
+    assert_eq!(ended_why(&ts, "김시험").as_deref(), Some("idle"));
+    ts.advance(12 * MINUTE);
+    assert_eq!(office.get("/pc/api/lists").status, 200);
+    ts.advance(MINUTE);
+    let r = office.get("/pc/api/lists");
+    assert_eq!((r.status, r.code()), (401, "unauthorized".to_string()));
+    assert_eq!(ended_why(&ts, "박시험").as_deref(), Some("idle"));
+    // 관리자도 같은 시간(10분)을 써요.
+    assert_eq!(admin.get("/pc/api/session").status, 401);
+    assert_eq!(idle_ended(&ts, "관리자"), 1);
+
+    // 쓰기 멈춤 중에는 끊지 않고, 알림을 DB에 적지도 않아요. 그동안 손댄 것은 서버가 기억해 뒀다가 멈춤이 풀리면
+    // 그때부터 세요(새 눈 점검 AUTH-1: 멈춤이 고른 시간 + 2분보다 길면, 그동안 계속 일하던 사람도 풀리자마자 끊겨
+    // 적던 접수가 지워졌어요). 그동안 손대지 않은 세션은 풀리면 끊겨요.
+    let busy = pinged(ts.pc_admin());
+    let away = pinged(ts.pc_admin());
+    let at = used(&ts, "관리자").1;
+    let written_after = |ts: &TestServer| -> i64 {
+        ts.read(|c| {
+            c.query_row(
+                "SELECT COUNT(*) FROM sessions WHERE name = '관리자' AND last_used_at > ?1",
+                [at],
+                |r| r.get(0),
+            )
+            .unwrap()
+        })
+    };
+    ts.state.mode.set_moving(true);
+    for _ in 0..2 {
+        ts.advance(11 * MINUTE);
+        let r = ping(&busy);
+        assert_eq!(r.status, 200, "{}", r.code());
+        assert_eq!(r.json(), json!({}));
+    }
+    assert_eq!(written_after(&ts), 0, "쓰기 멈춤 중에는 아무것도 적지 않아요");
+    assert_eq!(busy.get("/pc/api/session").status, 200);
+    assert_eq!(away.get("/pc/api/session").status, 200, "멈춤 중에는 끊지 않아요");
+    ts.state.mode.set_moving(false);
+    assert_eq!(busy.get("/pc/api/session").status, 200, "멈춤 동안 손댔으면 풀린 뒤에도 이어져요");
+    assert_eq!(busy.get("/pc/api/slips").status, 200);
+    assert_eq!(away.get("/pc/api/session").status, 401, "멈춤 동안 손대지 않았으면 풀린 뒤 끊겨요");
+    assert_eq!(idle_ended(&ts, "관리자"), 2);
+    // 기억한 때(멈춤 중 마지막 알림)에서 12분까지 되고, 더 알리지 않으면 그 뒤에 끊겨요.
+    ts.advance(12 * MINUTE);
+    assert_eq!(busy.get("/pc/api/session").status, 200);
+    ts.advance(MINUTE);
+    assert_eq!(busy.get("/pc/api/session").status, 401);
+    assert_eq!(idle_ended(&ts, "관리자"), 3);
+    // 멈춤 전에 이미 손 놓은 지 오래된 세션은 멈춤 동안 알려도 되살아나지 않아요.
+    let stale = pinged(ts.pc_admin());
+    ts.advance(13 * MINUTE);
+    ts.state.mode.set_moving(true);
+    assert_eq!(ping(&stale).status, 200);
+    assert_eq!(stale.get("/pc/api/session").status, 200);
+    ts.state.mode.set_moving(false);
+    assert_eq!(stale.get("/pc/api/session").status, 401);
+    assert_eq!(idle_ended(&ts, "관리자"), 4);
+    // 풀린 뒤 처음 알리면 DB에 적고, 그때부터는 전처럼 DB의 때로 세요.
+    let back = pinged(ts.pc_admin());
+    ts.state.mode.set_moving(true);
+    ts.advance(5 * MINUTE);
+    assert_eq!(ping(&back).status, 200);
+    ts.state.mode.set_moving(false);
+    ts.advance(5 * MINUTE);
+    assert_eq!(ping(&back).status, 200);
+    assert_eq!(used(&ts, "관리자").1, used(&ts, "관리자").0 + 10 * 60_000);
+    ts.advance(12 * MINUTE);
+    assert_eq!(back.get("/pc/api/session").status, 200);
+    ts.advance(MINUTE);
+    assert_eq!(back.get("/pc/api/session").status, 401);
+}
+
 /// 폰 앱 최근 앱 목록 화면 가리기 켜기/끄기(사장님 요청 2026-12-19): 처음엔 꺼짐이고, 바꾼 값은 `hello`의
 /// `hide_recents`로 폰에 가요(열쇠 없이 읽어요). 참·거짓이 아니면 400이에요.
 #[test]
@@ -653,4 +896,72 @@ fn roster_copy() {
         .patch("/pc/api/settings", &json!({"office_names": ["박시험"]}));
     assert_eq!(r.status, 503);
     assert_eq!(r.code(), "attendance_down");
+}
+
+/// 글 목록 칸에 그 글이 있는지.
+fn has(v: &Value, list: &str, text: &str) -> bool {
+    v[list].as_array().unwrap().iter().any(|x| x == text)
+}
+
+/// [명단 새로 받기](`POST roster/refresh`, 관리자, 실무자 점검 DOOR-3): 출퇴근에 새로 넣은 사람·매장은 다음 명단
+/// 받기까지 사본에 없어서 개통실 고르기·매장 짝에 보이지 않아요. 관리자가 누르면 지금 다시 받아요. 입구가 안 되면 503
+/// `attendance_down`이고 예전 사본은 그대로예요.
+#[test]
+fn roster_refresh() {
+    let ts = TestServer::start_with(Opts {
+        jobs: false,
+        ..Opts::default()
+    });
+    ts.run(roster::sweep(&ts.state)).unwrap();
+    let admin = ts.pc_admin();
+    let office = ts.pc_office("박시험");
+    let old = admin.get("/pc/api/roster").json();
+    ts.door.add_person("새직원", Some("246813"), Some("새매장"));
+    ts.advance(5 * MINUTE);
+    // 다시 받기 전에는 예전 사본 그대로예요(읽기는 입구를 부르지 않아요).
+    let before = ts.door.count("roster");
+    assert_eq!(admin.get("/pc/api/roster").json(), old);
+    assert!(!names_of(&old, "staff").contains(&"새직원".to_string()));
+    assert!(!has(&admin.get("/pc/api/place-aliases").json(), "unmapped", "새매장"));
+    assert_bad(
+        &admin.patch("/pc/api/settings", &json!({"office_names": ["박시험", "새직원"]})),
+        "office_names",
+    );
+    assert_eq!(ts.door.count("roster"), before);
+    // 개통실은 못 해요. 모르는 칸은 400이에요.
+    let r = office.post("/pc/api/roster/refresh", &json!({}));
+    assert_eq!((r.status, r.code()), (403, "forbidden".to_string()));
+    assert_bad(&admin.post("/pc/api/roster/refresh", &json!({"x": 1})), "x");
+    assert_eq!(ts.door.count("roster"), before);
+
+    let r = admin.post("/pc/api/roster/refresh", &json!({}));
+    assert_eq!(r.status, 200, "{}", r.code());
+    let v = r.json();
+    assert_eq!(ts.door.count("roster"), before + 1);
+    assert_eq!(v.as_object().unwrap().len(), 3);
+    assert!(names_of(&v, "staff").contains(&"새직원".to_string()));
+    assert!(has(&v, "stores", "새매장"));
+    assert_eq!(v["fetched_at"], ts.state.clock.now_ms());
+    assert_eq!(admin.get("/pc/api/roster").json(), v);
+    assert!(has(&admin.get("/pc/api/place-aliases").json(), "unmapped", "새매장"));
+    // 이제 새 사람을 개통실로 고를 수 있고, 로그인해 있던 개통실 사람은 그대로예요.
+    let r = admin.patch("/pc/api/settings", &json!({"office_names": ["박시험", "새직원"]}));
+    assert_eq!(r.status, 200, "{}", r.code());
+    assert_eq!(office.get("/pc/api/session").status, 200);
+
+    // 입구가 안 되면 503이고 예전 사본은 그대로예요.
+    ts.door.add_person("더새직원", Some("246813"), Some("더새매장"));
+    ts.door.set_op_mode("roster", FakeMode::NoAnswer);
+    let r = admin.post("/pc/api/roster/refresh", &json!({}));
+    assert_eq!((r.status, r.code()), (503, "attendance_down".to_string()));
+    assert_eq!(admin.get("/pc/api/roster").json(), v);
+    // 쓰기 멈춤이면 그 503이에요(입구를 부르지 않아요).
+    ts.door.set_op_mode("roster", FakeMode::Normal);
+    let before = ts.door.count("roster");
+    ts.state.mode.set_moving(true);
+    let r = admin.post("/pc/api/roster/refresh", &json!({}));
+    assert_eq!((r.status, r.code()), (503, "moving".to_string()));
+    ts.state.mode.set_moving(false);
+    assert_eq!(ts.door.count("roster"), before);
+    assert_eq!(admin.get("/pc/api/roster").json(), v);
 }

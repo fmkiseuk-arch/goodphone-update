@@ -126,8 +126,11 @@ async fn login_answer(
     }
 }
 
-/// 관리자 로그인(약속 2-8, 설계 4-4): (관리자, 브라우저) 잠금 → 주소 한도(1시간 5번, 계획에서 정함) → 입구
-/// `admin` → 맞으면 그 브라우저 줄을 승인하고 세션. 브라우저 승인은 없고 새 브라우저면 알림만 가요.
+/// 관리자 로그인(약속 2-8, 설계 4-4): (관리자, 브라우저) 잠금 → 주소 한도(1시간 5번, 계획에서 정함) → 새 브라우저
+/// 모두의 한도(1시간 5번) → 입구 `admin` → 맞으면 그 브라우저 줄을 승인하고 세션. 브라우저 승인은 없고 새
+/// 브라우저면 알림만 가요. 관리자로 승인된 적이 있는 브라우저는 주소 한도와 새 브라우저 한도를 보지 않아요(짝
+/// 잠금과 1A의 주소 잠금은 그대로 봐요): 남이 틀려 한도가 차도 사장님이 쓰던 브라우저로는 들어가요. 대신 그
+/// 브라우저가 스스로 틀린 것만 세는 한도(1시간 5번)를 봐요.
 async fn admin(
     st: &St,
     v: &Value,
@@ -142,10 +145,12 @@ async fn admin(
     let (pair_left, ip_left) = st
         .db
         .read(move |c| {
-            Ok((
-                lockout::locked(c, lockout::ADMIN_WHO, &d, &i, now)?,
-                admin_ip_locked(c, &i, now)?,
-            ))
+            let pair_left = lockout::locked(c, lockout::ADMIN_WHO, &d, &i, now)?;
+            if admin_browser_approved(c, &d)? {
+                return Ok((pair_left, admin_own_locked(c, &d, now)?));
+            }
+            let caps = admin_ip_locked(c, &i, now)?.max(admin_new_locked(c, now)?);
+            Ok((pair_left, caps))
         })
         .await?;
     if let Some(secs) = pair_left.max(ip_left) {
@@ -224,6 +229,63 @@ pub fn admin_ip_locked(conn: &Connection, ip: &str, now_ms: i64) -> rusqlite::Re
         )
         .optional()?;
     Ok(fifth
+        .and_then(|at| u64::try_from(at + ADMIN_IP_MS - now_ms).ok())
+        .filter(|&ms| ms > 0)
+        .map(|ms| ms.div_ceil(1000)))
+}
+
+/// 관리자로 승인된 적 없는 브라우저 모두가 지난 1시간에 입구로 보낼 수 있는 `bad_admin_pin` 수(실무자 점검
+/// AUTH-4): 주소마다 5번이라 주소 셋(5 + 5 + 1)이면 입구의 '1시간 10번' 막힘이 걸려 사장님의 맞는 비밀번호도 한
+/// 시간 거절됐어요. 승인된 브라우저 한 대의 몫(`ADMIN_OWN_N`)과 더해도 입구의 10번을 넘지 않아야 해요(5 + 5).
+/// 주소 한도(`ADMIN_IP_N`)와 같은 수라, 지금은 주소 한도가 찰 때 이 한도도 같이 차요.
+pub const ADMIN_NEW_N: i64 = 5;
+/// 승인된 관리자 브라우저 한 대가 지난 1시간에 입구로 보낼 수 있는 `bad_admin_pin` 수(새 눈 점검 AUTH-4): 짝
+/// 잠금(10분)만 보면 한 대가 5번 → 10분 → 5번 → 10분 → 1번으로 22분 만에 입구의 열한 번째에 닿았어요(서버 PC처럼
+/// 여럿이 쓰는 승인된 브라우저 한 대로요). 그 브라우저가 스스로 틀린 것만 세서, 남이 다른 브라우저 · 주소에서 틀려도
+/// 사장님이 쓰던 브라우저는 그대로 들어가요.
+pub const ADMIN_OWN_N: i64 = 5;
+
+/// 그 브라우저 번호에 승인된 관리자 줄이 있는지(관리자 비밀번호로 로그인한 적이 있고 [해제]되지 않았어요).
+fn admin_browser_approved(conn: &Connection, bid: &str) -> rusqlite::Result<bool> {
+    conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM devices
+             WHERE kind = 'pc' AND install_id = ?1 AND person = ?2 AND state = 'approved')",
+        params![bid, ADMIN_NAME],
+        |r| r.get(0),
+    )
+}
+
+/// 그 브라우저 번호의 지난 1시간 관리자 틀림(로그인에 성공해 짝 잠금에서 지운 것도 세요. 입구는 지우지 않아요)이
+/// 5개 이상이면, 늦은 것부터 5번째 줄이 창을 벗어날 때까지 남은 초(올림, 1 이상).
+fn admin_own_locked(conn: &Connection, bid: &str, now_ms: i64) -> rusqlite::Result<Option<u64>> {
+    let fifth: Option<i64> = conn
+        .query_row(
+            "SELECT at FROM login_failures
+             WHERE who = ?1 AND device_key = ?2 AND deleted = 0 AND at > ?3
+             ORDER BY at DESC LIMIT 1 OFFSET ?4",
+            params![lockout::ADMIN_WHO, bid, now_ms - ADMIN_IP_MS, ADMIN_OWN_N - 1],
+            |r| r.get(0),
+        )
+        .optional()?;
+    Ok(fifth
+        .and_then(|at| u64::try_from(at + ADMIN_IP_MS - now_ms).ok())
+        .filter(|&ms| ms > 0)
+        .map(|ms| ms.div_ceil(1000)))
+}
+
+/// 지난 1시간의 관리자 틀림(어느 주소든)이 5개 이상이면, 늦은 것부터 5번째 줄이 창을 벗어날 때까지 남은 초(올림,
+/// 1 이상). 승인된 관리자 브라우저의 틀림도 같이 세요(입구의 세기와 같은 쪽으로).
+fn admin_new_locked(conn: &Connection, now_ms: i64) -> rusqlite::Result<Option<u64>> {
+    let nth: Option<i64> = conn
+        .query_row(
+            "SELECT at FROM login_failures
+             WHERE who = ?1 AND deleted = 0 AND at > ?2
+             ORDER BY at DESC LIMIT 1 OFFSET ?3",
+            params![lockout::ADMIN_WHO, now_ms - ADMIN_IP_MS, ADMIN_NEW_N - 1],
+            |r| r.get(0),
+        )
+        .optional()?;
+    Ok(nth
         .and_then(|at| u64::try_from(at + ADMIN_IP_MS - now_ms).ok())
         .filter(|&ms| ms > 0)
         .map(|ms| ms.div_ceil(1000)))

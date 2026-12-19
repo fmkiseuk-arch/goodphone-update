@@ -2040,6 +2040,50 @@ async function main() {
     check((await sa.page.locator('#sdHide .row .sub').textContent()).endsWith('1개 숨김'), '숨김 수 글이 1개가 아니에요');
     check((await devCount(hideCode)) === 0, '숨긴 단말이 상담 목록에 보여요');
     await sa.page.getByRole('link', { name: '자료', exact: true }).click();
+    // hide_save_keeps_server_hidden · hide_refreshes_on_fetch_end · hide_pending_kept_on_fetch_end(실무자 점검 ADMIN-5):
+    // 화면을 연 뒤 서버 쪽에서 숨김이 늘어도(받기가 새 항목을 숨기거나 다른 창이 저장) 여기서 [저장]하면 내가 바꾼 체크만
+    // 얹어요. 받기가 끝나면 ⑥만 새 값으로 다시 그리고, 저장하지 않은 체크가 있으면 그대로 둬요. 숨김 키는 지어낸 값이에요.
+    await hideFirst.waitFor();
+    const sdHideBox = sa.page.locator('#sdHide ul.sd-hide li input[type="checkbox"]').first();
+    const hideNow = () => sa.page.evaluate(() => fetch('/pc/api/sales/admin', { cache: 'no-store' }).then(r => r.json()).then(j => j.values.hide || {}));
+    // 답의 몸까지 읽어요: 안 읽으면 그 요청이 끝나지 않은 것으로 남아, 뒤의 'networkidle' 기다림이 끝나지 않아요.
+    const hidePut = value => sa.page.evaluate(v => fetch('/pc/api/sales/admin/hide', {
+      method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ value: v }),
+    }).then(r => r.text().then(() => r.status)), value);
+    const hidePutSeen = () => sa.page.waitForResponse(r => r.request().method() === 'PUT' && r.url().endsWith('/pc/api/sales/admin/hide'));
+    const hide0 = await hideNow();
+    check(Array.isArray(hide0['단말']) && hide0['단말'].length === 1, `숨긴 단말이 1개가 아니에요: ${JSON.stringify(hide0)}`);
+    const hideKey = hide0['단말'][0];
+    check(!(await sdHideBox.isChecked()), '숨긴 첫 단말의 체크가 켜져 있어요');
+    check((await hidePut({ ...hide0, 단말: [hideKey, 'SK|지어낸단말'], 부가: ['SK|지어낸부가'] })) === 200, '숨김을 서버에 직접 넣지 못했어요');
+    await sdHideBox.check();
+    const hideSaved = hidePutSeen();
+    await sa.page.locator('#sdHide').getByRole('button', { name: '저장' }).click();
+    check((await hideSaved).status() === 200, '숨기기 저장이 실패했어요');
+    const hide1 = await hideNow();
+    check(JSON.stringify(hide1['단말']) === JSON.stringify(['SK|지어낸단말']) && JSON.stringify(hide1['부가']) === JSON.stringify(['SK|지어낸부가']),
+      `저장이 서버의 다른 숨김을 지웠어요: ${JSON.stringify(hide1)}`);
+    await sa.page.waitForFunction(() => document.getElementById('sdHideMsg').textContent === '저장했어요');
+    check((await hidePut({ ...hide1, 단말: [...hide1['단말'], hideKey] })) === 200, '숨김을 서버에 직접 넣지 못했어요');
+    // [지금 받기]의 답만 '이미 받는 중'으로 바꿔요: 화면은 받기가 끝난 것을 본 것처럼 움직이고, 진짜 받기는 돌지 않아요.
+    await sa.page.route('**/pc/api/sales/fetch', r => r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ started: false }) }));
+    await sa.page.locator('#sdRuns').getByRole('button', { name: '지금 받기' }).click();
+    await sa.page.waitForFunction(() => document.getElementById('sdRunsMsg').textContent === '받기가 끝났어요');
+    await sa.page.waitForFunction(() => {
+      const b = document.querySelector('#sdHide ul.sd-hide li input[type="checkbox"]');
+      return b !== null && !b.checked;
+    });
+    check((await sa.page.locator('#sdHide .row .sub').textContent()).endsWith('1개 숨김'), '받기가 끝난 뒤 숨김 수 글이 1개가 아니에요');
+    await sdHideBox.check();
+    check((await hidePut(hide0)) === 200, '숨김을 처음 값으로 되돌리지 못했어요');
+    const chgSeen = sa.page.waitForResponse(r => r.url().includes('/pc/api/sales/changes'));
+    await sa.page.locator('#sdRuns').getByRole('button', { name: '지금 받기' }).click();
+    await chgSeen;
+    await sa.page.waitForTimeout(300);
+    check(await sdHideBox.isChecked(), '저장하지 않은 체크가 받기 끝에 지워졌어요');
+    await sdHideBox.uncheck();
+    await sa.page.unroute('**/pc/api/sales/fetch');
+    check(JSON.stringify(await hideNow()) === JSON.stringify(hide0), '숨김이 처음 값으로 돌아오지 않았어요');
     const addsGrid = sa.page.locator('#sdAdds table.grid tbody tr');
     await sa.page.locator('#sdAdds').getByRole('button', { name: '줄 더하기' }).waitFor();
     await sa.page.locator('#sdAdds').getByRole('button', { name: '줄 더하기' }).click();
@@ -2072,11 +2116,51 @@ async function main() {
     const importFile = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'gp-sales-')), 'admin.json');
     fs.writeFileSync(importFile, JSON.stringify({ adds: [['SK', '부가1', '파일 부가', 1000, true, true]] }));
     await sa.page.locator('#sdFile').waitFor({ state: 'attached' });
+    // import_backs_up_first(실무자 점검 ADMIN-8): 확인 글이 바뀔 마디 이름을 말하고, [예]를 누르면 넣기 바로 앞에 지금 값을
+    // 파일로 먼저 내려받아요(넣기 전 값 그대로).
+    const ADMIN_KEY_ORDER = ['set', 'note', 'hide', 'adds', 'insfix', 'combos', 'cardx', 'xdev', 'xsup'];
+    const adminNow = () => sa.page.evaluate(() => fetch('/pc/api/sales/admin', { cache: 'no-store' }).then(r => r.json()).then(j => j.values));
+    const readJson = async dl => JSON.parse(fs.readFileSync(await dl.path(), 'utf8'));
+    const beforeImport = await adminNow();
+    check(await sa.page.locator('#sdBackupAgain').isHidden(), '넣기 전인데 [넣기 전 값 다시 내려받기]가 보여요');
     await sa.page.locator('#sdFile').setInputFiles(importFile);
     const askImport = sa.page.locator('dialog[open]');
-    await askImport.getByText('관리 값 1가지를 파일 값으로 바꿀까요?').waitFor();
-    await askImport.getByRole('button', { name: '예' }).click();
+    await askImport.getByText('관리 값 1가지(⑦ 부가서비스 칸)를 파일 값으로 바꿀까요? [예]를 누르면 지금 값을 먼저 파일로 내려받아 둬요.', { exact: true }).waitFor();
+    const [backupDl] = await Promise.all([sa.page.waitForEvent('download'), askImport.getByRole('button', { name: '예' }).click()]);
+    check(/^goodphone-admin-\d{4}-\d{2}-\d{2}-\d{4}\.json$/.test(backupDl.suggestedFilename()), `넣기 전 내려받은 파일 이름이 달라요(${backupDl.suggestedFilename()})`);
+    const backup = await readJson(backupDl);
+    check(JSON.stringify(Object.keys(backup)) === JSON.stringify(ADMIN_KEY_ORDER), `내려받은 파일의 항목이 달라요(${Object.keys(backup).join(',')})`);
+    for (const k of ADMIN_KEY_ORDER) {
+      check(JSON.stringify(backup[k]) === JSON.stringify(beforeImport[k]), `내려받은 파일의 ${k}가 넣기 전 값이 아니에요`);
+    }
     await sa.page.waitForFunction(() => document.getElementById('sdImportMsg').textContent === '1가지를 넣었어요');
+    await sa.page.waitForFunction(() => document.querySelectorAll('#sdAdds table.grid tbody tr').length === 1);
+    // backup_again_after_import(새 눈 점검 ADMIN-8): 브라우저가 저절로 내려받기를 막았어도 되돌릴 파일을 잃지 않게, 넣은 뒤
+    // 넣기 전 값을 받아 둔 파일 이름을 알리고 그 자리에서 같은 파일을 다시 받을 수 있어요.
+    const backupNote = (await sa.page.locator('#sdBackupNote').textContent()) || '';
+    check(backupNote === `넣기 전 값은 ${backupDl.suggestedFilename()} 파일로 내려받아 뒀어요. 내려받기 폴더에 그 파일이 없으면 [넣기 전 값 다시 내려받기]를 눌러요.`,
+      `넣은 뒤 넣기 전 값 안내 글이 '${backupNote}'예요`);
+    const [againDl] = await Promise.all([sa.page.waitForEvent('download'), sa.page.getByRole('button', { name: '넣기 전 값 다시 내려받기' }).click()]);
+    check(againDl.suggestedFilename() === backupDl.suggestedFilename(), `다시 내려받은 파일 이름이 달라요(${againDl.suggestedFilename()})`);
+    check(fs.readFileSync(await againDl.path(), 'utf8') === fs.readFileSync(await backupDl.path(), 'utf8'), '다시 내려받은 파일이 넣기 전 값이 아니에요');
+    // export_imports_back_unchanged: [지금 값 내려받기]로 받은 파일은 [파일로 넣기]가 아홉 가지 그대로 받아요(서버 검사도 지나요).
+    const [nowDl] = await Promise.all([sa.page.waitForEvent('download'), sa.page.locator('#sdExport').click()]);
+    await sa.page.waitForFunction(() => document.getElementById('sdImportMsg').textContent === '지금 값을 파일로 내려받았어요');
+    const nowFile = await readJson(nowDl);
+    check(nowFile.adds.length === 1 && nowFile.adds[0][2] === '파일 부가', '[지금 값 내려받기] 파일에 방금 넣은 부가가 없어요');
+    const afterImport = await adminNow();
+    await sa.page.locator('#sdFile').setInputFiles(await nowDl.path());
+    await askImport.getByText(/^관리 값 9가지\(④ 통신사별 기본값, ⑤ 날 수, ⑥ 보이기·숨기기, ⑦ 부가서비스 칸, /).waitFor();
+    await Promise.all([sa.page.waitForEvent('download'), askImport.getByRole('button', { name: '예' }).click()]);
+    await sa.page.waitForFunction(() => {
+      const t = document.getElementById('sdImportMsg').textContent;
+      return t !== '' && t !== '지금 값을 파일로 내려받았어요';
+    });
+    check((await sa.page.locator('#sdImportMsg').textContent()) === '9가지를 넣었어요', `내려받은 파일을 다시 넣은 글이 '${await sa.page.locator('#sdImportMsg').textContent()}'예요`);
+    const afterBack = await adminNow();
+    for (const k of ADMIN_KEY_ORDER) {
+      check(JSON.stringify(afterBack[k]) === JSON.stringify(afterImport[k]), `내려받은 파일을 다시 넣었더니 ${k}가 달라졌어요`);
+    }
     await sa.page.waitForFunction(() => document.querySelectorAll('#sdAdds table.grid tbody tr').length === 1);
     check((await addsGrid.first().getByLabel('이름', { exact: true }).inputValue()) === '파일 부가', '파일로 넣은 부가가 표에 없어요');
     check((await sa.page.locator('#app .error').count()) === 0, '관리 값 화면에 오류 글이 보여요');
@@ -2990,6 +3074,168 @@ async function main() {
     await adm.page.locator('table.slips tbody tr', { hasText: '손님다섯' }).filter({ hasText: '장부에 들어갔어요' }).waitFor();
     check((await adm.page.getByRole('button', { name: '다시 넣기' }).count()) === 0, '다시 넣은 뒤에도 [다시 넣기]가 있어요');
     await closeChecked(adm.context, adm.page, '접수 관리자');
+    step = '12-6-0. 판매 ② 목록(실무자 점검 UX-6): list_reloads_itself · keeps_filter_on_reload · as_of_text · no_reload_under_detail · quiet_fail_keeps_table · resend_focus_kept · no_reload_while_resending · no_reload_while_selected · no_reload_while_pressed · no_reload_while_aiming';
+    {
+      // 시계를 손으로 돌려요: 목록은 30초마다 스스로 다시 읽어요. 새 접수는 목록 답에 지어낸 줄을 하나 얹어 흉내 내요.
+      const au = await openPage(browser, errors, c => c.clock.install());
+      const up = au.page;
+      await up.goto(`${base}/pc`);
+      await up.getByRole('button', { name: '관리자' }).click();
+      await up.getByLabel('관리자 비밀번호').fill('735190');
+      await up.getByRole('button', { name: '로그인' }).click();
+      await up.locator('nav.side').waitFor();
+      await up.goto(`${base}/pc/#slips`);
+      const upRows = up.locator('table.slips tbody tr');
+      await upRows.first().waitFor();
+      let upExtra = false;
+      let upFail = false;
+      let upCalls = 0;
+      await up.route('**/pc/api/slips?days=*', async r => {
+        upCalls += 1;
+        if (upFail) {
+          await r.fulfill({ status: 503, contentType: 'application/json', body: JSON.stringify({ error: { code: 'busy', message: '지어낸 실패예요' } }) });
+          return;
+        }
+        const res = await r.fetch();
+        const j = await res.json();
+        // 지어낸 줄은 '못 넣음'이라 관리자에게 [다시 넣기]가 보여요.
+        if (upExtra && j.rows.length) j.rows.push({ ...j.rows[0], no: '가상접수-1', ledger: { state: 'stuck' } });
+        await r.fulfill({ response: res, json: j });
+      });
+      const upDays = up.locator('section.slips .choices');
+      await upDays.getByRole('button', { name: '31일', exact: true }).click();
+      await up.waitForFunction(() => {
+        const b = [...document.querySelectorAll('section.slips .choices button')].find(x => x.textContent === '31일');
+        return b && b.getAttribute('aria-pressed') === 'true' && document.querySelectorAll('table.slips tbody tr').length > 0;
+      });
+      const upAsOf = up.locator('section.slips .slips-asof');
+      const asOf0 = (await upAsOf.textContent()) || '';
+      check(/^\d{2}:\d{2} 기준$/.test(asOf0), `[새로 보기] 옆 읽은 때 글이 '${asOf0}'예요`);
+      const upN = await upRows.count();
+      // list_reloads_itself · keeps_filter_on_reload · as_of_text: [새로 보기]를 누르지 않아도 새 줄이 보이고, 고른 31일은 그대로예요.
+      upExtra = true;
+      await up.clock.runFor(61_000);
+      await up.locator('table.slips tbody tr', { hasText: '가상접수-1' }).waitFor();
+      check((await upRows.count()) === upN + 1, `스스로 다시 읽은 목록이 ${await upRows.count()}줄이에요(${upN + 1}줄이어야 해요)`);
+      check((await upDays.getByRole('button', { name: '31일', exact: true }).getAttribute('aria-pressed')) === 'true', '스스로 다시 읽은 뒤 기간이 31일이 아니에요');
+      await up.waitForFunction(old => {
+        const el = document.querySelector('section.slips .slips-asof');
+        return el !== null && /^\d{2}:\d{2} 기준$/.test(el.textContent) && el.textContent !== old;
+      }, asOf0);
+      // no_reload_under_detail: 접수 상세 창이 떠 있는 동안에는 다시 읽지 않아요(보던 표 그대로).
+      await upRows.first().locator('button.link').click();
+      const upDet = up.locator('dialog.slip-detail');
+      await upDet.waitFor();
+      await up.locator('table.slips').evaluate(e => { e.__gp_same = true; });
+      const callsOpen = upCalls;
+      await up.clock.runFor(31_000);
+      await up.waitForTimeout(300);
+      check(upCalls === callsOpen, '상세 창이 떠 있는데 목록을 다시 읽었어요');
+      check(await up.locator('table.slips').evaluate(e => e.__gp_same === true), '상세 창이 떠 있는데 목록을 다시 그렸어요');
+      await upDet.getByRole('button', { name: '닫기' }).click();
+      await upDet.waitFor({ state: 'detached' });
+      // quiet_fail_keeps_table: 스스로 읽다가 못 읽으면 보던 표를 그대로 둬요. [새로 보기]로 못 읽으면 까닭을 보여요(전과 같아요).
+      upFail = true;
+      await up.clock.runFor(31_000);
+      await up.waitForTimeout(300);
+      check(upCalls > callsOpen, '상세 창을 닫은 뒤에도 목록을 스스로 다시 읽지 않아요');
+      check(await up.locator('table.slips').evaluate(e => e.__gp_same === true), '스스로 읽다 못 읽었는데 보던 표를 지웠어요');
+      check((await up.locator('section.slips .error').count()) === 0, '스스로 읽다 못 읽었는데 오류 글을 띄웠어요');
+      await up.locator('section.slips').getByRole('button', { name: '새로 보기' }).click();
+      await up.locator('section.slips .error', { hasText: '지어낸 실패예요' }).waitFor();
+      upFail = false;
+      await up.clock.runFor(31_000);
+      await up.locator('table.slips tbody tr', { hasText: '가상접수-1' }).waitFor();
+      check((await up.locator('section.slips .error').count()) === 0, '다음 차례에 목록이 돌아왔는데 오류 글이 남았어요');
+      // 새 눈 점검 UX-6: 만지는 중이면 그 차례는 건너뛰어요. 표 안의 일은 키보드와 스크립트로 해요(마우스를 표 위에서
+      // 움직이면 그것만으로 2초 동안 건너뛰어서요).
+      const upFake = up.locator('table.slips tbody tr', { hasText: '가상접수-1' });
+      const upResend = upFake.getByRole('button', { name: '다시 넣기' });
+      const upMark = () => up.locator('table.slips').evaluate(e => { e.__gp_same = true; });
+      const upSame = () => up.locator('table.slips').evaluate(e => e.__gp_same === true);
+      const upRedrawn = () => up.waitForFunction(() => {
+        const t = document.querySelector('table.slips');
+        return t !== null && t.__gp_same !== true;
+      });
+      const upQuiet = async why => {
+        await upMark();
+        const before = upCalls;
+        await up.clock.runFor(31_000);
+        await up.waitForTimeout(300);
+        check(upCalls === before, `${why} 목록을 다시 읽었어요`);
+        check(await upSame(), `${why} 목록을 다시 그렸어요`);
+      };
+      // resend_focus_kept: [다시 넣기]에 있던 커서는 새로 그린 표의 같은 줄 [다시 넣기]로 가요(전에는 사라졌어요).
+      await upResend.focus();
+      await upMark();
+      await up.clock.runFor(31_000);
+      await upRedrawn();
+      check(await up.evaluate(() => {
+        const a = document.activeElement;
+        return a !== null && a.classList.contains('slip-resend') && a.closest('tr').textContent.includes('가상접수-1');
+      }), '스스로 다시 읽은 뒤 [다시 넣기]에 있던 커서가 사라졌어요');
+      // no_reload_while_resending: [다시 넣기]의 답을 기다리는 동안에는 다시 읽지 않아요(같은 줄에 다시 눌리는 새 단추가
+      // 생기지 않게요). [새로 보기]로 새로 그려도 그 줄의 단추는 꺼져 있어요.
+      let upRelease;
+      const upHeld = new Promise(res => { upRelease = res; });
+      let upResends = 0;
+      await up.route('**/pc/api/slips/*/resend', async r => {
+        upResends += 1;
+        await upHeld;
+        await r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ slip: { no: '가상접수-1', ledger: { state: 'wait' } } }) });
+      });
+      await up.keyboard.press('Enter');
+      await up.waitForFunction(() => {
+        const b = document.querySelector('table.slips button.slip-resend');
+        return b !== null && b.disabled;
+      });
+      await upQuiet('[다시 넣기]의 답을 기다리는 중인데');
+      await up.locator('section.slips').getByRole('button', { name: '새로 보기' }).click();
+      await upRedrawn();
+      check(await upResend.isDisabled(), '답을 기다리는 중인데 새로 그린 [다시 넣기]가 눌려요');
+      upRelease();
+      await up.getByText('접수 가상접수-1 · 장부에 넣는 중이에요', { exact: true }).waitFor();
+      await up.waitForFunction(() => {
+        const b = document.querySelector('table.slips button.slip-resend');
+        return b !== null && !b.disabled;
+      });
+      check(upResends === 1, `[다시 넣기] 요청이 ${upResends}번 갔어요(한 번이어야 해요)`);
+      await up.unroute('**/pc/api/slips/*/resend');
+      // no_reload_while_selected: 표의 글(일련번호 · 전화)을 골라 둔 채면 다시 읽지 않아요(고른 것이 풀리지 않게요).
+      // 골라 둔 채 2분이 넘으면 다시 읽어요(목록이 멈춰 있지 않게요).
+      await upFake.locator('td.slip-state').evaluate(td => getSelection().selectAllChildren(td));
+      await upQuiet('표의 글을 골라 둔 채인데');
+      check(await up.evaluate(() => !getSelection().isCollapsed), '표의 글을 고른 것이 풀렸어요');
+      await up.clock.runFor(4 * 30_000);
+      await upRedrawn();
+      await up.evaluate(() => getSelection().removeAllRanges());
+      // no_reload_while_pressed: 표 위에서 마우스 단추를 누르고 있는 동안에는 다시 읽지 않아요. 먼저 3초를 보내서, 방금
+      // 움직여서가 아니라 누르고 있어서 건너뛰는 것을 봐요.
+      const upTd = upRows.first().locator('td.slip-state');
+      await upTd.scrollIntoViewIfNeeded();
+      const upCell = await upTd.boundingBox();
+      await up.mouse.move(upCell.x + upCell.width / 2, upCell.y + upCell.height / 2);
+      await up.mouse.down();
+      await up.clock.runFor(3_000);
+      await upQuiet('표 위에서 마우스 단추를 누르고 있는데');
+      await up.mouse.up();
+      // no_reload_while_aiming: 표 위에서 마우스를 움직이는 동안에는 다시 읽지 않아요(누르려는 순간 줄 차례가 바뀌지 않게).
+      await up.evaluate(() => {
+        window.__gp_move = setInterval(() => {
+          const t = document.querySelector('table.slips');
+          if (t) t.dispatchEvent(new PointerEvent('pointermove', { bubbles: true }));
+        }, 500);
+      });
+      await up.clock.runFor(1_000);
+      await upQuiet('표 위에서 마우스를 움직이는 중인데');
+      await up.evaluate(() => clearInterval(window.__gp_move));
+      // 손을 떼고 가만히 두면 다음 차례에 다시 읽어요.
+      await upMark();
+      await up.clock.runFor(33_000);
+      await upRedrawn();
+      await up.unroute('**/pc/api/slips?days=*');
+      await closeChecked(au.context, up, '접수 목록 스스로 새로 보기');
+    }
     step = '12-9. 판매 ③ 서식지 인쇄(직원): print_button_off · print_flow · print_changes_ask · print_memory_cleared · missing_bg_asks';
     check((await server.command('seed forms_demo')) === '4', '시험 위치표의 바탕 그림 4장을 미리 받지 못했어요');
     const fpOpen = async () => {
@@ -3868,6 +4114,60 @@ async function main() {
     await sp.evaluate(() => window.dispatchEvent(new Event('gp-logout')));
     await sp.getByRole('button', { name: '로그인' }).waitFor();
     check((await sp.locator('dialog.slip-detail').count()) === 0, '로그아웃했는데 접수 상세 창이 남아 있어요');
+    // logout_says_why(실무자 점검 SLIP-6 · UX-2): 서버가 로그인을 끝내 로그인 화면으로 오면 까닭을 적어요. 12시간이 다 된 것이
+    // 아니면(기기 해제 등) 끝났다고만 해요.
+    {
+      const noteText = async () => (await sp.locator('.login-note').textContent()) || '';
+      check((await noteText()) === '로그인이 끝났어요. 다시 로그인해 주세요.', `로그인이 끝난 까닭 글이 '${await noteText()}'예요`);
+      // login_ending_notice: 끝나기 15분 전부터 알림 줄에 알려요. 세션 답의 끝나는 때(expires_at)만 바꿔서 봐요.
+      // 화면은 서버가 말한 남은 시간(expires_at - now)으로 세요: 시험 서버의 지어낸 시계가 브라우저 시계와 달라도
+      // 평소에는 이 줄이 없어요(4-1의 '알림 줄이 남아요'가 지켜요).
+      let endsIn = 10 * 60_000;
+      await sp.route('**/pc/api/session', async r => {
+        const res = await r.fetch();
+        if (res.status() !== 200) {
+          await r.fulfill({ response: res });
+          return;
+        }
+        const j = await res.json();
+        j.expires_at = j.now + endsIn;
+        await r.fulfill({ response: res, json: j });
+      });
+      const staffIn = async () => {
+        await sp.getByRole('button', { name: '직원', exact: true }).click();
+        await sp.getByLabel('이름').fill('직원가');
+        await sp.getByLabel('비밀번호(6자리)').fill('246813');
+        await sp.getByRole('button', { name: '로그인' }).click();
+        await sp.getByRole('link', { name: '내 접수', exact: true }).waitFor();
+      };
+      // 서버가 401로 답하게 해요(진짜 세션은 그대로 둬요): 다음 요청에서 화면이 로그인 화면으로 가요.
+      const end401 = async () => {
+        await sp.route('**/pc/api/slips/mine', r => r.fulfill({
+          status: 401, contentType: 'application/json', body: JSON.stringify({ error: { code: 'unauthorized', message: '로그인이 필요해요' } }),
+        }));
+        await sp.getByRole('link', { name: '내 접수', exact: true }).click();
+        await sp.getByRole('button', { name: '로그인' }).waitFor();
+        await sp.unroute('**/pc/api/slips/mine');
+      };
+      await staffIn();
+      const ending = sp.locator('.notices .notice', { hasText: '로그인이 10분 뒤' });
+      await ending.waitFor();
+      const endText = (await ending.textContent()) || '';
+      check(/^로그인이 10분 뒤\(\d{2}:\d{2}\)에 끝나요\(로그인은 12시간까지예요\)\. 끝나면 적던 접수가 지워지니 접수를 먼저 마쳐 주세요\./.test(endText),
+        `로그인이 곧 끝난다는 알림 줄이 '${endText}'예요`);
+      check(await ending.evaluate(e => e.classList.contains('warn')), '로그인이 곧 끝난다는 알림 줄이 노란 줄이 아니에요');
+      await end401();
+      check((await noteText()) === '로그인이 끝났어요. 다시 로그인해 주세요.', `끝날 때가 멀었는데 까닭 글이 '${await noteText()}'예요`);
+      check((await sp.locator('table.slips').count()) === 0, '로그인이 끝났는데 접수 목록이 남았어요');
+      // twelve_hours_note: 12시간이 다 돼(1분 안) 끝났으면 그렇게 적고, 적던 접수가 지워졌다고 알려요.
+      endsIn = 50_000;
+      await staffIn();
+      await sp.locator('.notices .notice', { hasText: '로그인이 1분 뒤' }).waitFor();
+      await end401();
+      check((await noteText()) === '로그인한 지 12시간이 지나 로그인이 끝났어요. 다시 로그인해 주세요. 적던 접수는 지워졌어요.',
+        `12시간이 다 돼 끝난 까닭 글이 '${await noteText()}'예요`);
+      await sp.unroute('**/pc/api/session');
+    }
     await closeChecked(staff.context, staff.page, '직원');
 
     // 판매 ② 장부 연결 · 장부 이름표(관리자, 설계 5-5 · 약속 3장): 연결 실패 글 → 연결(빠진 칸) → 이름표 저장 →
@@ -4028,6 +4328,33 @@ async function main() {
     await idle.page.getByLabel('관리자 비밀번호').waitFor();
     const idleSession = await idle.page.evaluate(() => fetch('/pc/api/session', { cache: 'no-store' }).then(r => r.status));
     check(idleSession === 401, `30분 로그아웃 뒤 세션 답이 ${idleSession}이에요(401이어야 해요)`);
+    // server_counts_idle(실무자 점검 AUTH-1): 탭을 닫고 떠났거나 브라우저 기억(gp.pc.active)을 지워도 서버가 손 놓은 시간을
+    // 세요. 화면은 로그인할 때 한 번, 그 뒤로는 손댈 때 서버에 알리고(POST session/active), 서버는 마지막으로 알린 때부터 세요.
+    const pingSeen = () => idle.page.waitForResponse(r => r.request().method() === 'POST' && r.url().endsWith('/pc/api/session/active'));
+    const idleStatus = url => idle.page.evaluate(u => fetch(u, { cache: 'no-store' }).then(r => r.text().then(() => r.status)), url);
+    const loginPing = pingSeen();
+    await idle.page.getByLabel('관리자 비밀번호').fill('735190');
+    await idle.page.getByRole('button', { name: '로그인' }).click();
+    check((await loginPing).status() === 200, '로그인한 뒤 서버에 손댄 것을 알리지 않았어요');
+    await idle.page.locator('nav.side a.on[data-tab="today"]').waitFor();
+    // 뒤에서 가는 알림이 끝난 뒤에 서버 시계를 옮겨요(옮기는 사이에 답이 오면 서버가 시계가 틀렸다고 봐요).
+    await idle.page.waitForTimeout(500);
+    await server.command(`clock add ${20 * 60_000}`);
+    // 20분 뒤 다시 열어 손대면 그때부터 다시 세요: 거기서 20분(로그인부터 40분)이 지나도 세션이 살아 있어요.
+    await idle.page.reload();
+    await idle.page.locator('nav.side a.on[data-tab="today"]').waitFor();
+    const touchPing = pingSeen();
+    await idle.page.locator('nav.side').click({ position: { x: 5, y: 5 } });
+    check((await touchPing).status() === 200, '손댔는데 서버에 알리지 않았어요');
+    await server.command(`clock add ${20 * 60_000}`);
+    check((await idleStatus('/pc/api/session')) === 200, '손댄 지 20분인데 서버가 세션을 끝냈어요');
+    // 손대지 않고 33분: 브라우저 기억을 지우고 다시 열어도(화면은 손 놓은 시간을 몰라요) 로그인 화면이고, 주소를 직접 쳐도 401이에요.
+    await server.command(`clock add ${33 * 60_000}`);
+    await idle.page.evaluate(() => localStorage.removeItem('gp.pc.active'));
+    await idle.page.reload();
+    await idle.page.getByLabel('관리자 비밀번호').waitFor();
+    check((await idleStatus('/pc/api/session')) === 401, '서버 시계로 33분 손 놓았는데 세션이 남았어요');
+    check((await idleStatus('/pc/api/slips')) === 401, '서버 시계로 33분 손 놓았는데 접수 목록이 열려요');
     await closeChecked(idle.context, idle.page, '관리자 30분');
     // idle_toggle_off_keeps_admin: [설정] ⑨에서 자동 로그아웃을 끄면 31분 손 놓았다가 다시 열어도, 손대도 로그인 그대로예요(사장님 요청).
     const keep = await openPage(browser, errors);
@@ -4121,6 +4448,156 @@ async function main() {
     await hideBox.uncheck();
     await hideSec.getByRole('button', { name: '저장' }).click();
     await keep.page.waitForFunction(async () => (await fetch('/api/v1/hello', { cache: 'no-store' }).then(r => r.json())).hide_recents === false);
+    // min_version_asks_first(실무자 점검 ADMIN-7): 꼴이 틀리면 저장하지 않고 까닭을 알려요. 폰이 막히게 올리면 먼저 묻고,
+    // [아니요]면 그대로예요. 칸 아래에 지금 폰들의 앱 판이 보여요.
+    const settingsNow = () => keep.page.evaluate(() => fetch('/pc/api/settings', { cache: 'no-store' }).then(r => r.json()));
+    const verSec = keep.page.locator('section.settings', { has: keep.page.locator('h2', { hasText: '최소 앱 버전' }) });
+    const verBox = keep.page.locator('#set-min-version');
+    const verSaved = (await settingsNow()).min_app_version;
+    check((await verBox.inputValue()) === verSaved, '최소 앱 버전 칸이 저장된 값이 아니에요');
+    const verLine = (await keep.page.locator('#set-app-versions').textContent()) || '';
+    check(/^지금 폰 앱 판: .*[0-9]+대/.test(verLine), `폰 앱 판 줄이 '${verLine}'예요`);
+    await verBox.fill('0.73');
+    await verSec.getByRole('button', { name: '저장' }).click();
+    await keep.page.getByText('숫자.숫자.숫자로 적어 주세요(예: 0.7.3)', { exact: true }).waitFor();
+    check((await settingsNow()).min_app_version === verSaved, '꼴이 틀린 최소 앱 버전이 저장됐어요');
+    await verBox.fill('9.0.0');
+    await verSec.getByRole('button', { name: '저장' }).click();
+    const askVer = keep.page.locator('dialog.ask', { hasText: '최소 앱 버전을 9.0.0(으)로' });
+    await askVer.waitFor();
+    check(((await askVer.textContent()) || '').includes('저장할까요?'), '최소 앱 버전을 올리기 전에 묻는 글이 이상해요');
+    await askVer.getByRole('button', { name: '아니요', exact: true }).click();
+    await askVer.waitFor({ state: 'detached' });
+    check((await settingsNow()).min_app_version === verSaved, '[아니요]인데 최소 앱 버전이 바뀌었어요');
+    await verBox.fill(verSaved);
+    // roster_refresh_button(실무자 점검 DOOR-3) · office_gone_name_dropped(ADMIN-6): 출퇴근에 막 넣은 사람·매장은
+    // [명단 새로 받기] 전에는 안 보이고, 누르면 ①과 ⑤에 바로 나와요. 명단에 없는 개통실 사람은 못 누르는 흐린 줄이고,
+    // [저장]하면 그 이름만 빠져요(전에는 저장이 통째로 막혔어요). 시험 세상의 명단 사본(seed slips_demo)에는 박시험이 없어요.
+    const officeSec = keep.page.locator('section.settings', { has: keep.page.locator('h2', { hasText: '개통실 사람' }) });
+    const aliasSec = keep.page.locator('section.settings', { has: keep.page.locator('h2', { hasText: '매장 짝' }) });
+    const officeRow = name => officeSec.locator('ul.checks li', { hasText: name });
+    const goneNote = '명단에 없음 · 저장하면 개통실에서 빠져요';
+    await officeSec.getByRole('button', { name: '명단 새로 받기' }).waitFor();
+    check(((await officeRow('박시험').textContent()) || '').includes(goneNote), '명단 사본에 없는 개통실 사람 줄에 안내가 없어요');
+    check(await officeRow('박시험').getByRole('checkbox').isDisabled(), '명단에 없는 개통실 사람의 체크 칸이 눌려요');
+    await server.command('door person 새사람 135791 새매장');
+    check((await officeRow('새사람').count()) === 0, '[명단 새로 받기] 전인데 새 사람이 보여요');
+    check((await aliasSec.locator('tr', { hasText: '새매장' }).count()) === 0, '[명단 새로 받기] 전인데 새 매장이 보여요');
+    await aliasSec.getByRole('button', { name: '명단 새로 받기' }).click();
+    await keep.page.getByText('명단을 새로 받았어요', { exact: true }).first().waitFor();
+    await officeRow('새사람').waitFor();
+    await aliasSec.locator('tr', { hasText: '새매장' }).getByText('짝 없음', { exact: true }).waitFor();
+    for (const sec of [officeSec, aliasSec]) {
+      const bar = (await sec.locator('.roster-bar').textContent()) || '';
+      check(/출퇴근 명단 받은 때 [0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}/.test(bar), `명단 받은 때 줄이 '${bar}'예요`);
+    }
+    const backBox = officeRow('박시험').getByRole('checkbox');
+    check((await backBox.isChecked()) && !(await backBox.isDisabled()), '명단을 새로 받았는데 박시험이 아직 명단에 없는 줄이에요');
+    // unsaved_checks_survive_roster_refresh(새 눈 점검 DOOR-3): ①에서 체크만 하고(풀기만 하고) 아직 [저장]하지 않았는데
+    // [명단 새로 받기]를 눌러도(①의 단추든 ⑤의 단추든, 받기에 실패해도) 그 체크가 그대로예요. 저장되지는 않아요.
+    const officeRedrawn = async press => {
+      await officeSec.locator('ul.checks').evaluate(e => { e.__gp_old = true; });
+      await press();
+      await keep.page.waitForFunction(() => {
+        const h2 = [...document.querySelectorAll('section.settings h2')].find(x => x.textContent.includes('개통실 사람'));
+        const ul = h2 && h2.parentElement.querySelector('ul.checks');
+        return !!ul && ul.__gp_old !== true;
+      });
+    };
+    const newBox = officeRow('새사람').getByRole('checkbox');
+    await newBox.check();
+    await backBox.uncheck();
+    await officeRedrawn(() => aliasSec.getByRole('button', { name: '명단 새로 받기' }).click());
+    check(await newBox.isChecked(), '⑤의 [명단 새로 받기]를 눌렀더니 ①에서 체크만 해 둔 것이 풀렸어요');
+    check(!(await backBox.isChecked()), '⑤의 [명단 새로 받기]를 눌렀더니 ①에서 풀어 둔 체크가 되돌아왔어요');
+    await backBox.check();
+    await officeRedrawn(() => officeSec.getByRole('button', { name: '명단 새로 받기' }).click());
+    check((await newBox.isChecked()) && (await backBox.isChecked()), '①의 [명단 새로 받기]를 눌렀더니 저장하지 않은 체크가 풀렸어요');
+    await keep.page.route('**/pc/api/roster/refresh', r => r.fulfill({
+      status: 503, contentType: 'application/json', body: JSON.stringify({ error: { code: 'attendance_down', message: '지어낸 명단 실패예요' } }),
+    }));
+    await Promise.all([
+      keep.page.getByText('지어낸 명단 실패예요', { exact: true }).first().waitFor(),
+      officeRedrawn(() => officeSec.getByRole('button', { name: '명단 새로 받기' }).click()),
+    ]);
+    check(await newBox.isChecked(), '명단 받기에 실패했는데 ①에서 체크만 해 둔 것이 풀렸어요');
+    await keep.page.unroute('**/pc/api/roster/refresh');
+    check(JSON.stringify((await settingsNow()).office_names) === JSON.stringify(['박시험']), '저장하지 않은 체크가 저장됐어요');
+    await officeSec.getByRole('button', { name: '저장' }).click();
+    await keep.page.waitForFunction(async () => (await fetch('/pc/api/settings', { cache: 'no-store' }).then(r => r.json())).office_names.includes('새사람'));
+    await server.command('door remove 새사람');
+    await officeSec.getByRole('button', { name: '명단 새로 받기' }).click();
+    await officeRow('새사람').getByText(goneNote).waitFor();
+    const goneBox = officeRow('새사람').getByRole('checkbox');
+    check((await goneBox.isDisabled()) && !(await goneBox.isChecked()), '명단에서 빠진 개통실 사람의 체크 칸이 눌려요');
+    await aliasSec.locator('tr', { hasText: '새매장' }).waitFor({ state: 'detached' });
+    await officeSec.getByRole('button', { name: '저장' }).click();
+    await keep.page.getByText('저장했어요. 명단에 없는 새사람은(는) 개통실에서 뺐어요', { exact: true }).waitFor();
+    check(JSON.stringify((await settingsNow()).office_names) === JSON.stringify(['박시험']), '명단에 없는 이름만 빠지지 않았어요');
+    await officeRow('새사람').waitFor({ state: 'detached' });
+    // share_asks_first(실무자 점검 ADMIN-10): [공용 폰으로]는 되돌리는 단추가 없어서 먼저 물어요. [아니요]면 그대로예요.
+    {
+      const devicesNow = () => keep.page.evaluate(() => fetch('/pc/api/devices', { cache: 'no-store' }).then(r => r.json()).then(j => j.devices));
+      const devSec = keep.page.locator('section.settings', { has: keep.page.locator('h2', { hasText: '폰 · 브라우저' }) });
+      const shareBtn = devSec.getByRole('button', { name: '공용 폰으로', exact: true }).first();
+      await shareBtn.waitFor();
+      const sharedBefore = (await devicesNow()).filter(d => d.shared).length;
+      await shareBtn.click();
+      const askShare = keep.page.locator('dialog.ask', { hasText: '공용 폰으로 바꾸면' });
+      await askShare.waitFor();
+      const shareText = (await askShare.textContent()) || '';
+      check(shareText.includes('이름 없이 열리고 접수와 단가표 칸을 쓸 수 없어요') && shareText.includes('되돌리려면 [해제]한 뒤 그 폰에서 다시 로그인해야 해요. 바꿀까요?'),
+        `[공용 폰으로] 묻는 글이 '${shareText}'예요`);
+      await askShare.getByRole('button', { name: '아니요', exact: true }).click();
+      await askShare.waitFor({ state: 'detached' });
+      await keep.page.waitForTimeout(200);
+      check((await devicesNow()).filter(d => d.shared).length === sharedBefore, '[아니요]인데 공용 폰으로 바뀌었어요');
+    }
+    // place_off_asks_when_paired(실무자 점검 ADMIN-12): 매장 짝으로 쓰는 위치의 '쓰기'를 끄면 그 매장 이름을 말하며 먼저 묻고,
+    // [아니요]면 그대로예요. 위치를 저장하면 ⑤ 매장 짝도 다시 그려요.
+    {
+      const pairsNow = () => keep.page.evaluate(() => fetch('/pc/api/place-aliases', { cache: 'no-store' }).then(r => r.json()).then(j => j.aliases));
+      const placesNow = () => keep.page.evaluate(() => fetch('/pc/api/places', { cache: 'no-store' }).then(r => r.json()).then(j => j.places));
+      const pair = (await pairsNow())[0];
+      check(pair !== undefined, '시험 준비: 매장 짝이 하나도 없어요');
+      const paired = (await placesNow()).find(p => p.place_id === pair.place_id);
+      check(paired !== undefined && paired.active === true, '시험 준비: 짝인 위치가 쓰는 위치가 아니에요');
+      const placeSec = keep.page.locator('section.settings', { has: keep.page.locator('h2', { hasText: '④ 위치' }) });
+      const pRow = placeSec.locator(`tr[data-place="${pair.place_id}"]`);
+      await pRow.getByRole('checkbox').uncheck();
+      await pRow.getByRole('button', { name: '저장' }).click();
+      const askOff = keep.page.locator('dialog.ask', { hasText: '쓰기를 끄면' });
+      await askOff.waitFor();
+      const offText = (await askOff.textContent()) || '';
+      check(offText.includes(`'${paired.name}' 위치는 출퇴근 매장 `) && offText.includes(pair.store) && offText.includes('끌까요?'),
+        `위치 쓰기를 끌 때 묻는 글이 '${offText}'예요`);
+      await askOff.getByRole('button', { name: '아니요', exact: true }).click();
+      await askOff.waitFor({ state: 'detached' });
+      await keep.page.waitForTimeout(200);
+      check((await placesNow()).find(p => p.place_id === pair.place_id).active === true, "[아니요]인데 위치 '쓰기'가 꺼졌어요");
+      await pRow.getByRole('checkbox').check();
+      // 순서만 바꿔 저장하면 묻지 않고, ⑤ 매장 짝을 다시 그려요. 순서는 바로 되돌려요.
+      await aliasSec.locator('table').evaluate(e => { e.__gp_old = true; });
+      const sortBox = pRow.locator('input.money');
+      await sortBox.fill(String(paired.sort + 1));
+      await pRow.getByRole('button', { name: '저장' }).click();
+      await keep.page.waitForFunction(async ([id, n]) => {
+        const j = await fetch('/pc/api/places', { cache: 'no-store' }).then(r => r.json());
+        return j.places.some(p => p.place_id === id && p.sort === n);
+      }, [pair.place_id, paired.sort + 1]);
+      check((await keep.page.locator('dialog[open]').count()) === 0, "'쓰기'를 끄지 않았는데 물어요");
+      await keep.page.waitForFunction(() => {
+        const sec = [...document.querySelectorAll('section.settings')].find(x => x.querySelector('h2').textContent.includes('매장 짝'));
+        const t = sec && sec.querySelector('table');
+        return t !== null && t !== undefined && t.__gp_old !== true;
+      });
+      await pRow.locator('input.money').fill(String(paired.sort));
+      await pRow.getByRole('button', { name: '저장' }).click();
+      await keep.page.waitForFunction(async ([id, n]) => {
+        const j = await fetch('/pc/api/places', { cache: 'no-store' }).then(r => r.json());
+        return j.places.some(p => p.place_id === id && p.sort === n);
+      }, [pair.place_id, paired.sort]);
+    }
     await closeChecked(keep.context, keep.page, '자동 로그아웃 끄기');
 
     step = '19. 폰클 가져오기(관리자): 미리 보기 · 위치 고르기 · 들여오기 · 재고 늘어남 · 되돌리기 · 대량입고 파일';
@@ -4345,6 +4822,41 @@ async function main() {
       check((await sec.getByLabel('추가 조건 1 추가금').inputValue()) === '15', '다시 연 추가금이 달라요');
       check((await sec.getByLabel('추가 조건 1 대리점').inputValue()) === 'AB', '다시 연 대리점이 달라요');
       check((await sec.getByLabel('공통 조건 1 추가금').inputValue()) === '5', '다시 연 공통 조건 추가금이 달라요');
+
+      // draft_survives_menu(실무자 점검 ADMIN-11): 적던 설정은 다른 메뉴에 다녀와도 남고 '저장하지 않은 설정이 있어요'가 보여요.
+      // [설정 저장]하면 그 글이 사라지고, 로그아웃하면 적던 것을 비워요.
+      const unsaved = sec.locator('#pv-dirty');
+      check(((await unsaved.textContent()) || '') === '', '고치지 않았는데 저장하지 않은 설정 글이 있어요');
+      await sec.getByRole('button', { name: '추가 조건 줄 더하기' }).click();
+      await sec.getByLabel('추가 조건 2 기종').fill('가상폰 B');
+      check((await unsaved.textContent()) === '저장하지 않은 설정이 있어요', '고쳤는데 저장하지 않은 설정 글이 없어요');
+      await pp.getByRole('link', { name: '오늘', exact: true }).click();
+      await pp.locator('nav.side a.on[data-tab="today"]').waitFor();
+      await pp.locator('#sdPrice').waitFor({ state: 'detached' });
+      await openData();
+      check((await sec.getByLabel('추가 조건 2 기종').inputValue()) === '가상폰 B', '다른 메뉴에 다녀오니 적던 추가 조건이 사라졌어요');
+      check((await unsaved.textContent()) === '저장하지 않은 설정이 있어요', '다른 메뉴에 다녀오니 저장하지 않은 설정 글이 사라졌어요');
+      // 적던 줄을 빼고 저장해요(저장 값은 그대로예요): 글이 사라져요.
+      await sec.getByRole('button', { name: '추가 조건 2 빼기' }).click();
+      await sec.getByRole('button', { name: '설정 저장' }).click();
+      await pmsg.getByText('단가표 설정을 저장했어요', { exact: true }).waitFor();
+      await pp.waitForFunction(() => {
+        const el = document.getElementById('pv-dirty');
+        return el !== null && el.textContent === '';
+      });
+      check((await getJson('/pc/api/price/conf')).extra.length === 1, '적던 줄을 빼고 저장했는데 추가 조건이 한 줄이 아니에요');
+      // 다시 적다가 로그아웃 → 다시 로그인: 적던 것이 없어요.
+      await sec.getByRole('button', { name: '추가 조건 줄 더하기' }).click();
+      await sec.getByLabel('추가 조건 2 기종').fill('가상폰 B');
+      await pp.getByRole('button', { name: '로그아웃' }).click();
+      await pp.getByRole('button', { name: '관리자' }).click();
+      await pp.getByLabel('관리자 비밀번호').fill('735190');
+      await pp.getByRole('button', { name: '로그인' }).click();
+      await pp.locator('nav.side').waitFor();
+      await openData();
+      check((await sec.getByLabel('추가 조건 2 기종').count()) === 0, '로그아웃했다 들어왔는데 적던 추가 조건이 남았어요');
+      check(((await sec.locator('#pv-dirty').textContent()) || '') === '', '로그아웃했다 들어왔는데 저장하지 않은 설정 글이 남았어요');
+      check((await sec.getByLabel('추가 조건 1 요금제').inputValue()) === '85,000', '로그아웃했다 들어오니 저장한 추가 조건이 달라요');
 
       // conf_conflict_keeps_input: 다른 곳(두 번째 탭처럼)에서 먼저 저장하면 409 글, 적던 것은 그대로예요.
       await sec.getByLabel('추가 조건 1 메모').fill('두 탭 시험');

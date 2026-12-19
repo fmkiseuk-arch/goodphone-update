@@ -133,7 +133,8 @@ fn timing_defaults() {
     assert_eq!(t.door_probe_deadline, Duration::from_secs(75));
     assert_eq!(t.hello_every, Duration::from_secs(600));
     assert_eq!(t.hello_retry, Duration::from_secs(30));
-    assert_eq!(t.roster_every, Duration::from_secs(24 * 60 * 60));
+    // 명단은 한 시간마다 받아요(실무자 점검 DOOR-3: 새 사람·새 매장이 하루를 기다리지 않게).
+    assert_eq!(t.roster_every, Duration::from_secs(60 * 60));
     assert_eq!(t.test_sweep_every, Duration::from_secs(5 * 60));
 }
 

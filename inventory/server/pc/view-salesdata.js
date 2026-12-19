@@ -2,10 +2,10 @@
 // ⑭ 장부 이름표(판매 ②), 개통실·관리자 ⑮ 서식지(판매 ③, view-forms.js), 관리자 ⑯ 단가표(판매 ④, view-price.js).
 // 마디마다 따로 읽고 따로 다시 그려요(한 마디가 실패해도 나머지는 보여요). 서버 글은 모두 글 마디로만 넣어요.
 import { api } from './api.js';
-import { h, clear, askYes } from './dom.js';
+import { h, clear, askYes, downloadBlob } from './dom.js';
 import {
   runText, runSummary, changeKindOf, changeText, GRID_COLS, gridRows, gridValue, hideItems, importAdmin,
-  fmtKst, nameChoices, agencyRows,
+  fmtKst, nameChoices, agencyRows, hideValue, exportAdmin, adminFileName, importQuestion, importBackupNote,
 } from './logic.js';
 import { gridEditor } from './sales-grid.js';
 import { sales, load } from './sales-data.js';
@@ -184,6 +184,10 @@ function adminSections() {
     return sec;
   });
 
+  // ⑥이 그려지면 채워요: 아직 저장하지 않은 체크가 있는지, 지금 고른 종류·통신사·찾기 글 그대로 목록만 다시 그리기.
+  let hideDirty = () => false;
+  let hideRedraw = () => {};
+
   const hide = section('sdHide', '⑥ 보이기·숨기기', async (body, msg) => {
     const kind = h('select', { id: 'sdHideKind', 'aria-label': '종류' }, HIDE_KINDS.map(k => h('option', { value: k }, k)));
     const car = h('select', { id: 'sdHideCar', 'aria-label': '통신사' });
@@ -231,17 +235,26 @@ function adminSections() {
     car.addEventListener('change', pick);
     find.addEventListener('input', draw);
     const save = async () => {
-      const set = hiddenNow();
-      for (const it of items) {
-        const show = pending.has(it.key) ? pending.get(it.key) : !set.has(it.key);
-        if (show) set.delete(it.key);
-        else set.add(it.key);
+      // 화면을 연 뒤 받기(또는 다른 창)가 숨긴 항목이 다시 보이지 않게, 저장 바로 앞에 관리 값을 다시 읽고
+      // 여기서 바꾼 체크만 얹어요(실무자 점검 ADMIN-5).
+      let fresh;
+      try {
+        fresh = (await api('GET', '/sales/admin')).values || {};
+      } catch (e) {
+        msg.textContent = e.message;
+        return;
       }
-      const value = { ...(vals.hide || {}), [kind.value]: [...set] };
-      if (await saveKey('hide', value, msg)) {
-        pending.clear();
-        draw();
-      }
+      vals = fresh;
+      if (await saveKey('hide', hideValue(vals.hide, kind.value, pending), msg)) pending.clear();
+      if (!body.isConnected) return;
+      items = hideItems(sales.snap, kind.value, car.value);
+      draw();
+    };
+    hideDirty = () => pending.size > 0;
+    hideRedraw = () => {
+      if (!body.isConnected) return;
+      items = hideItems(sales.snap, kind.value, car.value);
+      draw();
     };
     fillCars();
     body.append(
@@ -258,6 +271,37 @@ function adminSections() {
   };
 
   const importer = section('sdImport', '⑬ 파일로 넣기', async (body, msg) => {
+    const saveFile = made => downloadBlob(new Blob([made.text], { type: 'application/json' }), made.name);
+    // 지금 관리 값(④~⑫)을 [파일로 넣기]가 그대로 받는 파일로 내려받아요(실무자 점검 ADMIN-8). 못 읽으면 던져요.
+    // 내려받은 글과 파일 이름을 돌려줘요.
+    const backup = async () => {
+      const values = (await api('GET', '/sales/admin')).values || {};
+      const made = { text: exportAdmin(values), name: adminFileName(Date.now()) };
+      saveFile(made);
+      return made;
+    };
+    // 넣기 앞에 받아 둔 값. 브라우저가 저절로 내려받기를 막았거나 저장을 취소했어도 화면은 알 수 없어서, 넣은 뒤(멈췄을
+    // 때도) 파일 이름을 알리고 그 자리에서 다시 받게 들고 있어요(새 눈 점검 ADMIN-8). 이 화면을 떠나면 사라져요.
+    let before = null;
+    const beforeNote = h('p', { class: 'sub', id: 'sdBackupNote' });
+    const beforeRow = h('div', { class: 'row' },
+      h('button', { type: 'button', id: 'sdBackupAgain', on: { click: () => before && saveFile(before) } }, '넣기 전 값 다시 내려받기'));
+    beforeNote.hidden = true;
+    beforeRow.hidden = true;
+    const showBefore = () => {
+      beforeNote.textContent = importBackupNote(before.name);
+      beforeNote.hidden = false;
+      beforeRow.hidden = false;
+    };
+    const saveNow = async () => {
+      try {
+        await backup();
+      } catch (e) {
+        msg.textContent = `지금 값을 내려받지 못했어요: ${e.message}`;
+        return;
+      }
+      msg.textContent = '지금 값을 파일로 내려받았어요';
+    };
     const file = h('input', { id: 'sdFile', type: 'file', 'aria-label': '관리 값 파일' });
     file.accept = '.json,application/json';
     // 브라우저 기본 파일 칸 글(영어)은 숨기고 한국어 버튼으로 열어요.
@@ -279,7 +323,15 @@ function adminSections() {
         msg.textContent = got.error;
         return;
       }
-      if (!(await askYes(`관리 값 ${got.puts.length}가지를 파일 값으로 바꿀까요?`))) return;
+      if (!(await askYes(importQuestion(got.puts)))) return;
+      // 넣기 바로 앞에 지금 값을 파일로 내려받아 둬요. 내려받지 못했으면 넣지 않아요(되돌릴 파일이 없으니까요).
+      try {
+        before = await backup();
+      } catch (e) {
+        msg.textContent = `지금 값을 내려받지 못해서 파일 값을 넣지 않았어요: ${e.message}`;
+        return;
+      }
+      showBefore();
       let done = 0;
       for (const [key, value] of got.puts) {
         try {
@@ -300,7 +352,11 @@ function adminSections() {
     });
     body.append(
       h('p', { class: 'sub' }, '가게 처음 값 파일(.json)을 골라 한 번에 넣어요. 파일에 있는 항목만 바뀌어요.'),
-      h('div', { class: 'row' }, h('button', { type: 'button', class: 'primary', on: { click: () => file.click() } }, '파일로 넣기'), file));
+      h('p', { class: 'sub' }, '넣기 바로 앞에 지금 값(④~⑫)을 파일(goodphone-admin-날짜-시각.json)로 먼저 내려받아 둬요. 되돌리려면 그 파일을 [파일로 넣기]로 다시 넣어요.'),
+      h('div', { class: 'row' },
+        h('button', { type: 'button', id: 'sdExport', on: { click: saveNow } }, '지금 값 내려받기'),
+        h('button', { type: 'button', class: 'primary', on: { click: () => file.click() } }, '파일로 넣기'), file),
+      beforeNote, beforeRow);
   });
 
   return {
@@ -313,6 +369,21 @@ function adminSections() {
         // 자료가 없어도 관리 값은 고칠 수 있어요.
       }
       await reloadAll();
+    },
+    // 받기가 끝났을 때: 서버가 새 항목을 숨겼을 수 있어서 ⑥만 새 값으로 다시 그려요(ADMIN-5). 저장하지 않은 체크가
+    // 있으면 그대로 둬요(저장할 때 다시 읽어요). ④~⑫ 표는 적던 줄이 있을 수 있어서 다시 그리지 않아요.
+    fetched: async () => {
+      if (hideDirty()) return;
+      let fresh;
+      try {
+        fresh = (await api('GET', '/sales/admin')).values || {};
+      } catch {
+        return;
+      }
+      await load({ force: true });
+      if (hideDirty()) return;
+      vals = fresh;
+      hideRedraw();
     },
   };
 }
@@ -562,6 +633,8 @@ export async function renderSalesData(root, ctx) {
   let wasRunning = false;
   let chosenRun = null;
   let chosenKind = null;
+  // 받기가 끝난 것을 봤을 때 부를 것(관리자: ⑥ 보이기·숨기기를 새 값으로).
+  let onFetchEnd = null;
   const summary = h('p', { class: 'sd-summary' });
 
   const changes = section('sdChanges', '② 달라진 것', async body => {
@@ -632,6 +705,7 @@ export async function renderSalesData(root, ctx) {
       wasRunning = false;
       if (msg.textContent === '받기를 시작했어요' || msg.textContent === '이미 받는 중이에요') msg.textContent = '받기가 끝났어요';
       changes.reload();
+      if (onFetchEnd) onFetchEnd();
     }
   });
 
@@ -679,6 +753,7 @@ export async function renderSalesData(root, ctx) {
         h('p', { class: 'sub' }, '사이트 주소만 적어요. 이 주소는 서버에만 저장돼요. 비우고 저장하면 받기를 꺼요.'));
     });
     const parts = adminSections();
+    onFetchEnd = parts.fetched;
     const names = namesSection();
     const price = priceSection(section);
     addJumps([source.el, ...parts.els, names.el, forms.el, price.el]);

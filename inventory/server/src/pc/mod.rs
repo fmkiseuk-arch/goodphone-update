@@ -108,6 +108,7 @@ impl Default for PcRoutes {
 pub fn build() -> (Router<St>, Vec<(&'static str, &'static str)>) {
     PcRoutes::new()
         .get("/session", session::get)
+        .post("/session/active", session::active)
         .post("/logout", session::logout)
         .post("/login", login::login)
         .post("/login/wait", login::wait)
@@ -147,6 +148,7 @@ pub fn build() -> (Router<St>, Vec<(&'static str, &'static str)>) {
         .get("/place-aliases", setup::list_aliases)
         .put("/place-aliases", setup::put_alias)
         .get("/roster", setup::get_roster)
+        .post("/roster/refresh", setup::refresh_roster)
         .get("/devices", admin::list_devices)
         .post("/devices/{device_id}/approve", admin::approve)
         .post("/devices/{device_id}/reject", admin::reject)

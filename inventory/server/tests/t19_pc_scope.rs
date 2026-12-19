@@ -152,7 +152,8 @@ fn write_stop_answers_503_before_the_session() {
 #[test]
 fn session_shape() {
     let ts = TestServer::start();
-    let r = ts.pc_office("박시험").get("/pc/api/session");
+    let office = ts.pc_office("박시험");
+    let r = office.get("/pc/api/session");
     assert_eq!(r.status, 200);
     assert_eq!(
         r.json(),
@@ -161,6 +162,7 @@ fn session_shape() {
             "name": "박시험",
             "display": "사무실(왕) 박시험",
             "expires_at": T0 + 43_200_000,
+            "now": T0,
             "server_version": server_version(),
             "public_url": ts.base,
             "notices": [],
@@ -168,6 +170,12 @@ fn session_shape() {
             "idle_minutes": 30,
         })
     );
+    // 실무자 점검 SLIP-6 · UX-2: `now`는 서버 시계의 지금이에요. 화면은 `expires_at - now`로 남은 시간을 세요(브라우저
+    // 시계가 서버와 달라도 '곧 끝나요'가 틀리지 않게). 시간이 흘러도 끝나는 때는 그대로예요.
+    ts.clock.add(3_600_000);
+    let v = office.get("/pc/api/session").json();
+    assert_eq!(v["now"], T0 + 3_600_000);
+    assert_eq!(v["expires_at"], T0 + 43_200_000);
     let v = ts.pc_admin().get("/pc/api/session").json();
     assert_eq!(v["role"], "admin");
     assert_eq!(v["name"], "관리자");

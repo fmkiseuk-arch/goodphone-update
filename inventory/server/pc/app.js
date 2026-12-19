@@ -5,12 +5,13 @@ import { api } from './api.js';
 import { h, clear, askYes } from './dom.js';
 import {
   titleFor, menuFor, tabsFor, parseHash, defaultTab, headTitle, badgeText, noticeLevel, idleOver, pendingDevices,
-  activityStep, idleLogoutOn, idleMs, sameUser,
+  activityStep, idleLogoutOn, idleMs, sameUser, pingDue, expiryNotice, loggedOutNote, endsAtLocal,
 } from './logic.js';
 import { VIEWS } from './tabs.js';
 import { renderLogin } from './view-login.js';
 import { slipClear, slipDirty } from './view-slip.js';
 import { closeSlipDetails } from './view-slips.js';
+import { priceDraftClear } from './view-price.js';
 
 const REFRESH_MS = 30_000;
 // 자동 로그아웃(화면 U1, [설정] ⑨): 마지막으로 손댄 때를 이 브라우저에 적어서 탭끼리 나눠 써요.
@@ -27,7 +28,8 @@ const LOGOUT_FAILED = '로그아웃을 서버에 알리지 못했어요. 인터�
 const LIST_TABS = new Set(['pending', 'confirmed', 'rejected', 'today']);
 const root = document.getElementById('app');
 
-// 지금 화면 틀: {session, notices, links, badges, title, body, timer, current, gen}. 로그인 화면이면 null.
+// 지금 화면 틀: {session, endsAt, notices, links, badges, title, body, timer, current, gen}. 로그인 화면이면 null.
+// endsAt은 로그인이 끝나는 때를 이 브라우저 시계로 바꾼 값이에요(모르면 null, logic.js endsAtLocal).
 // links는 메뉴 링크들, badges는 숫자 표시 열쇠('pending'·'cost'·'checks'·'devices') → 그 span. gen은 그리기마다 커요.
 let frame = null;
 
@@ -59,21 +61,24 @@ function announceAuth() {
   remember(AUTH_KEY, `${Date.now()}-${Math.random()}`);
 }
 
-/** 앞 사람 화면을 모두 비워요: 틀 · 판매 접수 칸의 손님 값(모듈 값, 약속 6-2) · 접수 상세 창 · 본문. */
+/** 앞 사람 화면을 모두 비워요: 틀 · 판매 접수 칸의 손님 값(모듈 값, 약속 6-2) · 접수 상세 창 · 적던 단가표 설정 · 본문. */
 function wipeScreen() {
   stopFrame();
   slipClear('all');
   closeSlipDetails();
+  priceDraftClear();
   clear(root);
 }
 
 function showLogin(note = '') {
   wipeScreen();
   // 로그인 화면에서 막 로그인했으면 지금을 마지막으로 손댄 때로 적어요(예전 때가 남아 바로 로그아웃되지 않게).
+  // 서버에도 바로 알려요: 서버는 한 번이라도 알린 세션의 손 놓은 시간만 세요(AUTH-1).
   renderLogin(root, () => {
     remember(LOGOUT_KEY, null);
     announceAuth();
     markActive(true);
+    pingActive(true);
     start();
   }, note);
 }
@@ -81,8 +86,25 @@ function showLogin(note = '') {
 // 브라우저 기억이 막힌 PC에서는 이 탭 안에서만 세요.
 let memActive = null;
 let lastMark = 0;
+// 서버에 '손댔어요'를 마지막으로 알린 때(이 탭). 0이면 아직 안 알렸거나 못 알렸어요.
+let lastPing = 0;
 
-/** 마지막으로 손댄 때를 적어요. force가 아니면 15초에 한 번까지. */
+/**
+ * 손댄 것을 서버에도 알려요(AUTH-1: 탭을 닫고 떠난 PC에서 주소를 직접 쳐도 못 들어오게, 자동 로그아웃을 서버도 세요).
+ * force가 아니면 1분에 한 번까지예요. 답을 기다리지 않고, 못 알렸으면 다음에 손댈 때 다시 알려요. 이 요청의 401로는
+ * 화면을 바꾸지 않아요(keepScreen: 끝난 세션은 다음 요청이 로그인 화면으로 돌려요).
+ */
+function pingActive(force = false) {
+  const now = Date.now();
+  if (!force && !pingDue(lastPing, now)) return;
+  lastPing = now;
+  api('POST', '/session/active', {}, { keepScreen: true }).catch(() => {
+    if (lastPing === now) lastPing = 0;
+  });
+}
+
+/** 마지막으로 손댄 때를 적어요. force가 아니면 15초에 한 번까지. 틀이 떠 있으면 서버에도 알려요(자동 로그아웃을 껐어도
+ *  알려서, 나중에 켜도 일하던 사람이 바로 끊기지 않아요). 30초 새로 고침(tick)은 여기를 부르지 않아요. */
 function markActive(force = false) {
   const now = Date.now();
   if (!force && now - lastMark < ACTIVE_EVERY_MS) return;
@@ -93,6 +115,7 @@ function markActive(force = false) {
   } catch {
     // 기억이 막혔으면 memActive만 써요.
   }
+  if (frame) pingActive();
 }
 
 /** 마지막으로 손댄 때(ms). 모르면 null. */
@@ -243,10 +266,10 @@ function drawFrame(session) {
       main);
   }
   frame = {
-    session, notices, links, badges, title, body, timer: null,
+    session, endsAt: endsAtLocal(session, Date.now()), notices, links, badges, title, body, timer: null,
     current: { tab: defaultTab(session.role), batchId: null }, gen: 0,
   };
-  drawNotices(session.notices);
+  drawNotices(noticesOf(frame));
   route();
   refreshCounts();
   frame.timer = setInterval(tick, REFRESH_MS);
@@ -265,6 +288,14 @@ function closeMenu() {
   root.classList.remove('menu-open');
   const btn = root.querySelector('.menu-btn');
   if (btn) btn.setAttribute('aria-expanded', 'false');
+}
+
+/** 알림 줄에 그릴 것: 서버가 준 알림에, 로그인이 끝나기 15분 전부터는 '곧 끝나요' 줄을 붙여요(SLIP-6 · UX-2).
+ *  끝나는 때(f.endsAt)는 세션 답의 남은 시간으로 셈해 둔 값이고, 12시간 규칙과 끝날 때 화면을 비우는 것은 그대로예요. */
+function noticesOf(f) {
+  const list = Array.isArray(f.session.notices) ? f.session.notices : [];
+  const ending = expiryNotice(f.endsAt, Date.now());
+  return ending ? [...list, { code: 'login_ending', message: ending }] : list;
 }
 
 /** 알림 줄: 일이 멈추는 것은 빨강(bad), 나머지는 노랑(warn)이에요. */
@@ -384,7 +415,9 @@ async function tick() {
   try {
     session = await api('GET', '/session');
   } catch {
-    return; // 세션이 끝났으면 api가 gp-logout을 보내요.
+    // 세션이 끝났으면 api가 gp-logout을 보내요. 서버에 닿지 못했을 뿐이면 아는 값으로 '곧 끝나요' 줄만 고쳐요.
+    if (frame === f) drawNotices(noticesOf(f));
+    return;
   }
   if (frame !== f) return;
   // 다른 탭에서 로그아웃하고 다른 사람이 로그인했으면(쿠키가 바뀌어도 401이 오지 않아요) 앞 사람 화면을 비우고
@@ -395,7 +428,8 @@ async function tick() {
     return;
   }
   f.session = session;
-  drawNotices(session.notices);
+  f.endsAt = endsAtLocal(session, Date.now());
+  drawNotices(noticesOf(f));
   if (LIST_TABS.has(f.current.tab) && f.current.batchId === null && !busyEditing()) route(true);
 }
 
@@ -408,8 +442,10 @@ window.addEventListener('beforeunload', e => {
   // 예전 브라우저는 이 값이 있어야 물어요.
   e.returnValue = true;
 });
+// 서버가 '로그인이 끝났어요'(401)라고 답했어요: 화면을 비우고 로그인 화면에 까닭을 적어요(SLIP-6 · UX-2). 12시간이 다
+// 됐을 때만 그렇게 말하고, 다른 까닭([해제] · 다른 곳에서 로그아웃 등)이면 끝났다고만 해요. 손님 값은 적지 않아요.
 window.addEventListener('gp-logout', () => {
-  if (frame) showLogin();
+  if (frame) showLogin(loggedOutNote(frame.endsAt, Date.now()));
 });
 // 다른 탭에서 로그인 · 로그아웃했어요: 이 탭이 화면을 띄워 두고 있으면 앞 사람 화면을 비우고 세션을 다시 봐요.
 // 로그인 화면이면 그대로 둬요(두 탭이 서로 로그아웃을 다시 부르며 돌지 않게).

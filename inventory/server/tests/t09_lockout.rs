@@ -14,7 +14,7 @@ use goodphone_server::events::{Actor, Role};
 use goodphone_server::http::gate::client_ip;
 use goodphone_server::ids;
 use goodphone_server::jobs::HelloOutcome;
-use goodphone_server::testkit::{Http, Opts, Resp, TestServer, DOOR_KEY, T0};
+use goodphone_server::testkit::{seed, Http, Opts, Resp, TestServer, DOOR_KEY, T0};
 use serde_json::{json, Value};
 use std::collections::HashSet;
 use std::net::SocketAddr;
@@ -1012,6 +1012,57 @@ fn roster_sweep_cuts_changed_and_missing_people() {
 }
 
 #[test]
+fn roster_sweep_cuts_pc_cookies_too() {
+    // 실무자 점검 AUTH-2 · DOOR-4: 그만둔 사람이나 비밀번호를 바꾼 사람의 PC 로그인도 다음 명단(한 시간마다)에서
+    // 끝나요. PC 문지기는 요청마다 입구에 묻지 않아서, 이 명단 훑기가 PC 쿠키를 끊는 길이에요.
+    let ts = start_without_jobs();
+    seed::office(&ts, &["박시험"]);
+    let park_key = login_ok(&ts, INSTALL_C, "박시험", "735190");
+    let park_pc = ts.pc_office("박시험");
+    let kim_pc = ts.pc_staff("김시험");
+    let boss_pc = ts.pc_admin();
+    assert_eq!(park_pc.get("/pc/api/slips").status, 200);
+    assert_eq!(kim_pc.get("/pc/api/slips/mine").status, 200);
+
+    // 개통실 사람은 퇴사, 판매사는 비밀번호를 바꿨어요.
+    ts.door.remove_person("박시험");
+    ts.door.set_pin("김시험", "9999");
+    assert_eq!(sweep(&ts), Ok(3));
+
+    for path in ["/pc/api/session", "/pc/api/slips"] {
+        assert_api_error(&park_pc.get(path), 401, "unauthorized");
+    }
+    for path in ["/pc/api/session", "/pc/api/slips/mine"] {
+        assert_api_error(&kim_pc.get(path), 401, "unauthorized");
+    }
+    let mine = ts.http().with_token(&park_key).get("/api/v1/slips/mine");
+    assert_api_error(&mine, 401, "unauthorized");
+    assert_eq!(ended(&ts, &park_key), (Some(T0), Some("roster".to_string())));
+    let pc_ended: Vec<(String, Option<String>)> = ts.read(|c| {
+        let mut stmt = c
+            .prepare(
+                "SELECT name, ended_why FROM sessions WHERE scope = 'pc' AND kind = 'key'
+                 ORDER BY name",
+            )
+            .unwrap();
+        let rows = stmt
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap();
+        rows.collect::<Result<_, _>>().unwrap()
+    });
+    assert_eq!(
+        pc_ended,
+        [
+            ("관리자".to_string(), None),
+            ("김시험".to_string(), Some("roster".to_string())),
+            ("박시험".to_string(), Some("roster".to_string())),
+        ]
+    );
+    // 관리자 로그인은 명단과 상관없어요.
+    assert_eq!(boss_pc.get("/pc/api/session").status, 200);
+}
+
+#[test]
 fn roster_sweep_ends_wait_tickets_too() {
     let ts = start_without_jobs();
     login_ok(&ts, INSTALL_A, "김시험", "0420");
@@ -1189,7 +1240,7 @@ fn daily_roster_starts_as_soon_as_hello_opens_the_gate() {
 #[test]
 fn start_returns_after_the_first_roster_so_later_keys_are_not_cut() {
     // 시험 서버는 첫 명단을 마친 뒤에 돌려줘요. 그 뒤에 만든 열쇠(명단과 세대 값이 다른 것도)는
-    // 다음 명단(`roster_every`, 하루) 전까지 그대로예요.
+    // 다음 명단(`roster_every`, 한 시간) 전까지 그대로예요.
     let ts = TestServer::start();
     assert!(ts.state.roster_tries.load(Ordering::SeqCst) >= 1);
     let kim = login_ok(&ts, INSTALL_A, "김시험", "0420");

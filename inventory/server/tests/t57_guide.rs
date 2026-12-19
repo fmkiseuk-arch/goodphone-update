@@ -6,6 +6,7 @@ use std::fs;
 const GUIDE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../docs/1단계-설치-안내.md");
 const README: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/README.md");
 const ATTENDANCE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../attendance/README.md");
+const APP_GUIDE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../docs/1단계-앱-안내.md");
 const SALES1: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../docs/판매1-안내.md");
 const SALES2: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../docs/판매2-안내.md");
 const SALES3: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../docs/판매3-안내.md");
@@ -576,11 +577,94 @@ fn sales1_guide_copy_word_and_show_button() {
     );
 }
 
+#[test]
+fn guide_idle_logout_warns_about_typed_slips() {
+    // 실무자 점검 DOCS-7: 개통실·직원 화면의 자동 로그아웃을 켜면 그 화면에서 적던 접수의 손님 값도 같이 지워져요.
+    let text = read(GUIDE);
+    let line = text
+        .lines()
+        .find(|l| l.contains("**개통실·직원 화면 자동 로그아웃**"))
+        .expect("개통실·직원 화면 자동 로그아웃 줄");
+    assert!(line.contains("손님 값도"), "{line}");
+    assert!(line.contains("10분·20분은 권하지 않아요"), "{line}");
+    assert!(pc_has("' 개통실·직원 화면 자동 로그아웃'"));
+}
+
+#[test]
+fn guide_tells_how_to_cut_a_login_at_once() {
+    // 실무자 점검 AUTH-2 · DOOR-4: 그만둔 직원·새어 나간 비밀번호는 [해제]로 바로 끊고, 그냥 둬도 한 시간 안에
+    // 명단으로 끊겨요. AUTH-5: 관리자 비밀번호만 바꾸면 이미 열린 관리자 로그인은 12시간까지 남아요.
+    let text = read(GUIDE);
+    let leaver = text
+        .lines()
+        .find(|l| l.contains("그만두"))
+        .expect("그만둔 직원 줄");
+    for words in [
+        "퇴사",
+        "**[설정 → ⑥ 폰 · 브라우저]**",
+        "**[해제]** → **[예]**",
+        "① 개통실 사람",
+        "한 시간",
+    ] {
+        assert!(leaver.contains(words), "{words}: {leaver}");
+    }
+    let app = read(APP_GUIDE);
+    let leaver = app
+        .lines()
+        .find(|l| l.contains("그만두"))
+        .expect("앱 안내의 그만둔 직원 줄");
+    for words in ["퇴사", "**[해제]** → **[예]**", "한 시간"] {
+        assert!(leaver.contains(words), "{words}: {leaver}");
+    }
+    let stranger = text
+        .lines()
+        .find(|l| l.contains("내가 하지 않았는데"))
+        .expect("모르는 관리자 로그인 줄");
+    for words in [
+        "관리자 비밀번호를 바꾸고",
+        "**[설정 → ⑥ 폰 · 브라우저]**",
+        "**[해제]** → **[예]**",
+        "12시간",
+    ] {
+        assert!(stranger.contains(words), "{words}: {stranger}");
+    }
+    assert!(pc_has("section('⑥ 폰 · 브라우저'") && pc_has("section('① 개통실 사람'"));
+    assert!(pc_has("release: ['해제'"));
+}
+
+#[test]
+fn sales1_guide_names_the_jump_row_and_the_download() {
+    // 실무자 점검 DOCS-3: [자료] 맨 위 바로가기 단추. ADMIN-8: ⑬을 다시 하기 전에 지금 값을 먼저 내려받아요.
+    let text = read(SALES1);
+    let one = section(&text, "## 1. 켜는 날 한 번 (관리자)");
+    assert!(one.contains("바로가기"), "{one}");
+    assert!(pc_has("마디 바로가기"));
+    let row = text
+        .lines()
+        .find(|l| l.starts_with('|') && l.contains("⑬ 파일로 넣기"))
+        .expect("문제 해결의 ⑬ 줄");
+    assert!(row.contains("**[지금 값 내려받기]**"), "{row}");
+    assert!(pc_has("'지금 값 내려받기'"));
+    // 내려받는 파일 이름은 안내와 화면이 같아요(영문 이름: 한글 이름은 브라우저에 따라 'download'로 바뀌어요).
+    assert!(one.contains("'goodphone-admin-날짜-시각.json'"), "{one}");
+    assert!(pc_has("`goodphone-admin-${day}-"));
+    assert!(pc_has("(goodphone-admin-날짜-시각.json)"));
+}
+
 /// 판매 ② 접수 안내(계획 D Task 5): 절 차례(바뀌는 것 → 판매사 → 개통실 → 관리자 → 이럴 땐), 터미널 말·진짜 주소·
 /// 긴 숫자·연결 정보 한 줄·64자 16진이 없어요.
 #[test]
 fn sales2_guide_safe_and_ordered() {
     let text = read(SALES2);
+    // 실무자 점검 DOCS-7: 자동 로그아웃은 [설정] ⑨에서 역할마다 켜고 시간을 골라요(관리자 30분만이 아니에요).
+    assert!(!text.contains("관리자 화면이 30분 동안"));
+    assert!(text.contains("⑨ 자동 로그아웃"));
+    assert!(pc_has("section('⑨ 자동 로그아웃'"));
+    // 실무자 점검 SLIP-6 · UX-2: 12시간이 끝나기 15분 전부터 화면 맨 위에 미리 알려 줘요. 안내와 화면이 같은 말이에요.
+    assert!(text.contains("끝나기 15분 전부터"));
+    assert!(text.contains("'로그인이 ○분 뒤(○○:○○)에 끝나요'"));
+    assert!(pc_has("EXPIRY_WARN_MIN = 15"));
+    assert!(pc_has(")에 끝나요`"));
     let heads: Vec<&str> = text.lines().filter(|l| l.starts_with("## ")).collect();
     let want = [
         "## 1. 무엇이 바뀌나요",
@@ -683,6 +767,10 @@ fn sales2_guide_safe_and_ordered() {
 #[test]
 fn sales3_guide_safe_and_ordered() {
     let text = read(SALES3);
+    // 실무자 점검 DOCS-3: 관리자 화면에서 ⑮ 서식지는 맨 아래가 아니에요(그 아래가 ⑯ 단가표). 맨 위 바로가기로 가요.
+    assert!(!text.contains("맨 아래 **⑮ 서식지**"));
+    assert!(text.contains("바로가기"));
+    assert!(pc_has("마디 바로가기"));
     let heads: Vec<&str> = text.lines().filter(|l| l.starts_with("## ")).collect();
     let want = [
         "## 1. 무엇이 바뀌나요",

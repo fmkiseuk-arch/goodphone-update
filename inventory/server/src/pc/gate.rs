@@ -1,9 +1,9 @@
 //! PC 문지기(약속 0-2, 1-10, 2-7). 처리기의 첫 인자로 이 차례를 봐요: `Origin`(바꾸는 요청) → 쓰기 멈춤
-//! (바꾸는 요청) → 쿠키 세션 → 역할. 본문을 받는 처리기는 `Result<Guard, ApiError>`로 받아 `pass`에 넘기고,
+//! (바꾸는 요청) → 쿠키 세션 → 자동 로그아웃(손 놓은 시간) → 역할. 본문을 받는 처리기는 `Result<Guard, ApiError>`로 받아 `pass`에 넘기고,
 //! 거절이면 `pass`가 본문을 읽어 버린 뒤 그 오류를 돌려줘요(약속 0-5). 주소 자리 값(`path_id`·`path_uuid`)도
 //! 여기서 봐요.
 
-use super::session::{cookie, find_pc_session, PcSession, PC_COOKIE};
+use super::session::{cookie, drop_ping, find_pc_session, held_ping, PcSession, PC_COOKIE};
 use crate::auth::key::{self, role_of};
 use crate::error::{ApiError, Code};
 use crate::events::Role;
@@ -41,6 +41,11 @@ pub type SalesGet = Guard<false, false, false, true>;
 pub type SalesWrite = Guard<true, true, false, true>;
 /// 누구나 되는 읽기(`GET session`): 판매 읽기와 같은 문지기예요.
 pub type AnyGet = SalesGet;
+/// 누구나 되는, 읽기로 치는 `POST`(`session/active`): `Origin` → 세션. 쓰기 멈춤 중에도 돼요.
+pub type AnyRead = Guard<true, false, false, true>;
+
+/// 자동 로그아웃의 여유: 화면은 손댄 것을 1분에 한 번까지만 알려서(`POST session/active`) 고른 시간에 2분을 더 봐요.
+const IDLE_GRACE_MS: i64 = 2 * 60_000;
 
 impl<const ORIGIN: bool, const WRITE: bool, const ADMIN: bool, const STAFF: bool>
     FromRequestParts<St> for Guard<ORIGIN, WRITE, ADMIN, STAFF>
@@ -57,8 +62,12 @@ impl<const ORIGIN: bool, const WRITE: bool, const ADMIN: bool, const STAFF: bool
         let token = cookie(&parts.headers, PC_COOKIE).ok_or_else(unauthorized)?;
         let now = st.clock.now_ms();
         let s = st.db.read(move |c| find_pc_session(c, &token, now)).await?;
+        if idle_over(st, &s, now) {
+            end_session(st, s.session_id, "idle", now).await;
+            return Err(unauthorized());
+        }
         if s.role == Role::Office && role_of(&st.settings, &s.name) != Role::Office {
-            end_for_role(st, s.session_id, now).await;
+            end_session(st, s.session_id, "role", now).await;
             return Err(unauthorized());
         }
         if !STAFF && s.role == Role::Staff {
@@ -71,21 +80,51 @@ impl<const ORIGIN: bool, const WRITE: bool, const ADMIN: bool, const STAFF: bool
     }
 }
 
-/// 개통실에서 빠진 사람의 세션을 끝내요(쓰기 멈춤이면 건너뛰어요. 그래도 답은 401이에요). 쓰기가 실패하면
-/// 로그 한 줄만 남겨요.
-async fn end_for_role(st: &St, session_id: i64, now: i64) {
+/// 그 역할의 자동 로그아웃을 켰고([설정] ⑨: 관리자는 `admin_idle_logout`, 개통실·직원은
+/// `office_staff_idle_logout`) 화면이 마지막으로 손댔다고 알린 때에서 고른 시간(`idle_logout_minutes`) + 여유 2분이
+/// 넘었는지. 껐으면 늘 거짓이에요(로그인 그대로, 12시간 기한만). 쓰기 멈춤 중에도 거짓이에요(그동안은 손댄 때를 DB에
+/// 적지 못해요). 한 번도 알리지 않은 세션도 거짓이에요: 서버를 업데이트하기 전부터 열려 있던 옛 화면은 알릴 줄 몰라서,
+/// 세면 일하는 중에 끊겨요(그 화면은 예전처럼 스스로 로그아웃하고, 새로 고치면 알리기 시작해요).
+fn idle_over(st: &St, s: &PcSession, now: i64) -> bool {
+    st.mode.write_stop().is_none() && idle_past(st, s, now)
+}
+
+/// 쓰기 멈춤인지는 보지 않는 `idle_over`. 마지막으로 손댄 때는 DB의 때와, 쓰기 멈춤 동안 서버가 기억해 둔 알림
+/// (`held_ping`) 가운데 늦은 쪽이에요(새 눈 점검 AUTH-1: 멈춤이 길면 그동안 일하던 사람도 풀리자마자 끊겼어요).
+pub fn idle_past(st: &St, s: &PcSession, now: i64) -> bool {
+    let Some(active_at) = s.active_at else {
+        return false;
+    };
+    let active_at = held_ping(st, s.session_id).map_or(active_at, |at| active_at.max(at));
+    let on = if s.is_admin() {
+        st.settings.admin_idle_logout()
+    } else {
+        st.settings.office_staff_idle_logout()
+    };
+    let limit = i64::try_from(st.settings.idle_logout_minutes())
+        .unwrap_or(i64::MAX)
+        .saturating_mul(60_000)
+        .saturating_add(IDLE_GRACE_MS);
+    on && now.saturating_sub(active_at) > limit
+}
+
+/// 손 놓은 지 오래됐거나(`idle`) 개통실에서 빠진(`role`) 사람의 세션을 끝내요(쓰기 멈춤이면 건너뛰어요. 그래도
+/// 답은 401이에요). 쓰기가 실패하면 로그 한 줄만 남겨요.
+async fn end_session(st: &St, session_id: i64, why: &'static str, now: i64) {
     if st.mode.write_stop().is_some() {
         return;
     }
+    drop_ping(st, session_id);
     let ended = st
         .db
-        .write(move |tx| Ok(key::end(tx, session_id, "role", now)?))
+        .write(move |tx| Ok(key::end(tx, session_id, why, now)?))
         .await;
     if let Err(e) = ended {
         st.log.line(
-            "pc_role_end",
+            "pc_session_end",
             &[
                 ("session_id", session_id.to_string()),
+                ("why", why.to_string()),
                 ("result", e.code.to_string()),
             ],
         );

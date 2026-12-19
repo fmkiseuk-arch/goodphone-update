@@ -8,11 +8,12 @@ use goodphone_server::pc;
 use goodphone_server::testkit::{body, seed, Http, Resp, TestServer};
 use serde_json::{json, Value};
 
-const ROUTES: [&str; 109] = [
+const ROUTES: [&str; 111] = [
     "POST /login",
     "POST /login/wait",
     "POST /logout",
     "GET /session",
+    "POST /session/active",
     "GET /lists",
     "GET /batches",
     "GET /batches/{batch_id}",
@@ -49,6 +50,7 @@ const ROUTES: [&str; 109] = [
     "GET /place-aliases",
     "PUT /place-aliases",
     "GET /roster",
+    "POST /roster/refresh",
     "GET /devices",
     "POST /devices/{device_id}/approve",
     "POST /devices/{device_id}/reject",
@@ -126,8 +128,8 @@ const ROUTES: [&str; 109] = [
     "PUT /price/conf",
 ];
 
-/// 관리자만 되는 42줄.
-const ADMIN_ONLY: [&str; 42] = [
+/// 관리자만 되는 43줄.
+const ADMIN_ONLY: [&str; 43] = [
     "GET /settings",
     "PATCH /settings",
     "GET /places",
@@ -136,6 +138,7 @@ const ADMIN_ONLY: [&str; 42] = [
     "GET /place-aliases",
     "PUT /place-aliases",
     "GET /roster",
+    "POST /roster/refresh",
     "GET /devices",
     "POST /devices/{device_id}/approve",
     "POST /devices/{device_id}/reject",
@@ -172,8 +175,9 @@ const ADMIN_ONLY: [&str; 42] = [
     "PUT /price/conf",
 ];
 
-/// 쓰기 멈춤에도 읽기로 치는 `POST` 셋.
-const READ_POSTS: [&str; 5] = [
+/// 쓰기 멈춤에도 읽기로 치는 `POST`들.
+const READ_POSTS: [&str; 6] = [
+    "POST /session/active",
     "POST /lookup",
     "POST /models/import",
     "POST /cost-wait/paste",
@@ -285,13 +289,14 @@ fn every_pc_route_guards_in_order() {
     assert_eq!(checked, 2 * 38);
 }
 
-/// 직원 세션이 되는 주소(약속 3-1·4-2): 세션·나가기·로그인 둘과 판매 읽기 넷(바뀐 것은 화면 U2), 판매 ② 접수
+/// 직원 세션이 되는 주소(약속 3-1·4-2): 세션·손댄 알림·나가기·로그인 둘과 판매 읽기 넷(바뀐 것은 화면 U2), 판매 ② 접수
 /// 다섯(약속 3장), 판매 ③ 서식지 읽기 넷과 다시 인쇄 값, 판매 ④ 상담용 단가표 받기.
-const STAFF_OK: [&str; 20] = [
+const STAFF_OK: [&str; 21] = [
     "POST /login",
     "POST /login/wait",
     "POST /logout",
     "GET /session",
+    "POST /session/active",
     "GET /sales/data",
     "GET /sales/admin",
     "GET /sales/detail",
@@ -323,6 +328,7 @@ fn staff_cookie_forbidden_everywhere_but_sales() {
     // 직원 주소는 문지기를 지나요(나가기는 세션을 끝내니 맨 끝에).
     for route in [
         "GET /session",
+        "POST /session/active",
         "GET /sales/data",
         "GET /sales/admin",
         "GET /sales/detail",

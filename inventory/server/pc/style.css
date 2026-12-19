@@ -519,6 +519,7 @@ table.sd-runs th, table.sd-chg th, table.grid th, table.grid .g-del { white-spac
 .slip-done .notice { font-weight: 600; }
 /* 판매 ② [내 접수]·[접수] 목록과 처음 입력 기록(설계 5-4) */
 .slips-head { align-items: center; justify-content: space-between; }
+.slips-asof { margin-right: 8px; }
 .slips-filter { align-items: center; gap: 12px; flex-wrap: wrap; }
 table.slips td { vertical-align: top; }
 table.slips td.nowrap, table.slips td.number, table.slips td.num { white-space: nowrap; }

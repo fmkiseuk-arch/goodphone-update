@@ -90,6 +90,9 @@ pub struct AppState {
     /// 로그인 차례 지도(Task 9): `ip:<주소>`·`who:<빈칸 뺀 이름>`마다 로그인을 하나씩 돌리는 잠금이에요.
     /// 아무도 쥐거나 기다리지 않는 칸은 지워요.
     pub login_locks: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
+    /// 쓰기 멈춤 동안 PC 화면이 알린 '손댔어요'(세션 번호 → 마지막으로 알린 때). 그동안은 DB에 적지 못해서 여기에
+    /// 기억해 두고, 멈춤이 풀리면 자동 로그아웃이 이때부터 세요(`pc::session`). 서버를 다시 켜면 비어요.
+    pub pc_pings: Mutex<HashMap<i64, i64>>,
     /// 서버 상태 자리(1B는 '아직 몰라요', 계획 3이 진짜를 넣어요)와 켠 때.
     pub ops: pc::ops::OpsCell,
     /// 운영 바탕(계획 3a): 윈도우 읽기, 프로그램 폴더, 재시작·오류 표, 끝 요청, 조용함.
@@ -292,6 +295,7 @@ pub fn build_state(parts: Parts) -> Result<St, StartError> {
         pending_alerts: AtomicUsize::new(0),
         roster_tries: AtomicUsize::new(0),
         login_locks: Mutex::new(HashMap::new()),
+        pc_pings: Mutex::new(HashMap::new()),
         ops: pc::ops::OpsCell::new(started_at),
         core,
         sales: Arc::new(sales::SalesCtx::new(sales_web)),

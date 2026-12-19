@@ -4,7 +4,7 @@
 // 판매 ③: 상세 창의 [서식지 다시 인쇄]는 접수에 붙은 인쇄 값 그대로 지금 위치표로 인쇄해요(설계 5-7).
 import { api } from './api.js';
 import { h, clear, toast, askYes } from './dom.js';
-import { fmtKst, officeLedgerText, slipsMoreText } from './logic.js';
+import { fmtKst, officeLedgerText, slipsMoreText, asOfText, autoReloadSkip } from './logic.js';
 import { ledgerText, usimPrintAsk } from './slip-fields.js';
 import { reprint, REPRINT_MSG } from './forms-print.js';
 import { priceFacts } from './price-box.js';
@@ -12,6 +12,10 @@ import { priceFacts } from './price-box.js';
 const FIRST_NOTE = '판매사가 처음 입력한 기록이에요. 장부에서 고친 값과 다를 수 있어요.';
 const KAKAO_NOTE = '고칠 것은 개통실에 카톡으로 알려 주세요.';
 const DAYS = [[7, '7일'], [31, '31일']];
+/** 목록을 스스로 다시 읽는 간격(실무자 점검 UX-6). */
+const AUTO_MS = 30_000;
+/** 표의 글을 골라 둔 채면 다시 읽기를 이만큼(2분)까지만 미뤄요: 골라 둔 채 자리를 떠도 목록이 멈춰 있지 않게요. */
+const SELECT_HOLD_TURNS = 4;
 
 const str = v => (v == null ? '' : String(v));
 const list = v => (Array.isArray(v) ? v : []);
@@ -156,23 +160,33 @@ function reprintButton(s, gen, msg) {
   return btn;
 }
 
-/** [다시 넣기](관리자, 장부에 아직 안 들어간 줄만). */
+/** [다시 넣기]의 답을 기다리는 접수번호들. 그동안 목록을 새로 그려도([새로 보기] · 기간 · 매장) 그 줄의 단추는 꺼져 있어요. */
+const resending = new Set();
+
+/** [다시 넣기](관리자, 장부에 아직 안 들어간 줄만). 답을 기다리는 동안에는 그 접수의 단추를 꺼 둬요(겹쳐 보내지 않게). */
 function resendButton(s, reload) {
+  const no = str(s.no);
   const b = h('button', {
     type: 'button',
+    class: 'slip-resend',
     on: {
       click: async () => {
+        if (resending.has(no)) return;
+        resending.add(no);
         b.disabled = true;
         try {
           const r = await api('POST', `/slips/${encodeURIComponent(s.no)}/resend`, {});
-          toast(`접수 ${str(s.no)} · ${ledgerText(r && r.slip && r.slip.ledger)}`);
+          toast(`접수 ${no} · ${ledgerText(r && r.slip && r.slip.ledger)}`);
         } catch (e) {
           toast(e.message);
+        } finally {
+          resending.delete(no);
         }
         await reload();
       },
     },
   }, '다시 넣기');
+  b.disabled = resending.has(no);
   return b;
 }
 
@@ -199,32 +213,97 @@ function slipTable(rows, opts) {
     }))));
 }
 
+/**
+ * 목록을 30초마다 스스로 다시 읽어요(실무자 점검 UX-6: 열어 둔 목록이 예전 그대로이던 것). area가 화면에서 빠지면 멈춰요.
+ * 만지는 중이면 그 차례는 건너뛰어요(autoReloadSkip): 창(접수 상세 · 묻기)이 떠 있거나, 매장 고르기를 만지거나,
+ * [다시 넣기]의 답을 기다리거나, 표의 글을 끌어 골라 뒀거나(2분까지), 표 위에서 마우스 단추를 누르고 있거나, 방금 표 위에서
+ * 마우스를 움직였을 때예요. again은 조용히 읽는 load(true)예요.
+ */
+function autoReload(area, again) {
+  let movedAt = null;
+  let selTurns = 0;
+  area.addEventListener('pointermove', () => {
+    movedAt = Date.now();
+  });
+  const timer = setInterval(() => {
+    if (!area.isConnected) {
+      clearInterval(timer);
+      return;
+    }
+    const el = document.activeElement;
+    const sel = document.getSelection();
+    const selected = Boolean(sel && !sel.isCollapsed && (area.contains(sel.anchorNode) || area.contains(sel.focusNode)));
+    selTurns = selected ? selTurns + 1 : 0;
+    if (autoReloadSkip({
+      dialog: document.querySelector('dialog[open]') !== null,
+      picking: Boolean(el && el.id === 'slips-store'),
+      busy: area.querySelector('button:disabled') !== null,
+      selecting: selected && selTurns <= SELECT_HOLD_TURNS,
+      pressing: area.matches(':active'),
+      movedAgo: movedAt === null ? null : Date.now() - movedAt,
+    })) return;
+    again();
+  }, AUTO_MS);
+}
+
+/** 목록을 새 것으로 바꿔요(빈 것 null은 건너뛰어요: 표 위 알림 줄이 없을 때). 표를 옆으로 민 자리와, 줄의 단추(접수번호 · [다시 넣기])에 있던 커서(같은 접수번호 줄)를 지켜요.
+ *  새 표의 그 줄에 [다시 넣기]가 없으면(장부에 들어갔어요) 그 줄의 접수번호로 가요. */
+function swapList(area, ...nodes) {
+  const box = area.querySelector('.scroll');
+  const x = box ? box.scrollLeft : 0;
+  const el = document.activeElement;
+  const row = el && el.tagName === 'BUTTON' && area.contains(el) ? el.closest('tr') : null;
+  const link = row ? row.querySelector('button.link') : null;
+  const no = link ? link.textContent : null;
+  const onResend = Boolean(el && el.classList.contains('slip-resend'));
+  clear(area).append(...nodes.filter(Boolean));
+  const next = area.querySelector('.scroll');
+  if (next && x) next.scrollLeft = x;
+  if (no === null) return;
+  for (const b of area.querySelectorAll('button.link')) {
+    if (b.textContent === no) {
+      const again = onResend ? b.closest('tr').querySelector('button.slip-resend:not(:disabled)') : null;
+      (again || b).focus({ preventScroll: true });
+      return;
+    }
+  }
+}
+
+/** [새로 보기] 옆 '14:05 기준' 글 칸. */
+function asOfSlot() {
+  return h('span', { class: 'muted slips-asof' });
+}
+
 /** [내 접수](직원): 오늘 포함 7일 동안 내가 낸 접수와 장부 상태. */
 export async function renderMySlips(root) {
   const area = h('div', {});
+  const asOf = asOfSlot();
   // 요청 차례: [새로 보기]를 빨리 두 번 눌러도 늦게 온 앞 답이 새 답을 덮지 않아요.
   let seq = 0;
-  const load = async () => {
+  // quiet(30초마다 스스로 읽기)면 못 읽었을 때 보던 표를 그대로 둬요.
+  const load = async (quiet = false) => {
     const my = ++seq;
     let r;
     try {
       r = await api('GET', '/slips/mine');
     } catch (e) {
-      if (my === seq) clear(area).append(h('p', { class: 'error' }, e.message));
+      if (my === seq && quiet !== true) clear(area).append(h('p', { class: 'error' }, e.message));
       return;
     }
     if (my !== seq) return;
     const rows = list(r && r.rows);
-    clear(area).append(rows.length
+    swapList(area, rows.length
       ? slipTable(rows, {})
       : h('p', { class: 'empty' }, '최근 7일에 낸 접수가 없어요'));
+    asOf.textContent = asOfText(Date.now());
   };
   root.append(h('section', { class: 'slips' },
     h('div', { class: 'row slips-head' },
       h('h2', {}, '내 접수'),
-      h('button', { type: 'button', on: { click: load } }, '새로 보기')),
+      h('span', { class: 'slips-fresh' }, asOf, h('button', { type: 'button', on: { click: () => load() } }, '새로 보기'))),
     h('p', { class: 'muted' }, `오늘을 넣어 7일 동안 내가 낸 접수예요. ${KAKAO_NOTE} 줄의 접수번호를 누르면 처음 입력한 기록을 봐요.`),
     area));
+  autoReload(area, () => load(true));
   await load();
 }
 
@@ -234,13 +313,15 @@ export async function renderSlips(root, ctx) {
   let days = DAYS[0][0];
   let store = '';
   const area = h('div', {});
+  const asOf = asOfSlot();
   const daysBox = h('div', { class: 'choices', role: 'group', 'aria-label': '기간' });
   const storeSel = h('select', { id: 'slips-store', 'aria-label': '매장' },
     h('option', { value: '' }, '모든 매장'));
 
   // 요청 차례: 기간·매장을 빨리 바꾸면 늦게 온 앞 답이 새 거르기를 덮지 않게 마지막 요청의 답만 그려요.
   let seq = 0;
-  const load = async () => {
+  // quiet(30초마다 스스로 읽기)면 못 읽었을 때 보던 표를 그대로 둬요. 기간 · 매장은 고른 그대로 읽어요.
+  const load = async (quiet = false) => {
     const my = ++seq;
     const q = `?days=${days}${store ? `&store=${encodeURIComponent(store)}` : ''}`;
     const shownDays = days;
@@ -248,18 +329,17 @@ export async function renderSlips(root, ctx) {
     try {
       r = await api('GET', `/slips${q}`);
     } catch (e) {
-      if (my === seq) clear(area).append(h('p', { class: 'error' }, e.message));
+      if (my === seq && quiet !== true) clear(area).append(h('p', { class: 'error' }, e.message));
       return;
     }
     if (my !== seq) return;
     const rows = list(r && r.rows);
-    const out = clear(area);
     // 한도에서 잘렸으면 먼저 알려요(오래된 못 넣은 접수가 말없이 빠지지 않게, 전체 점검 SLIP-4).
     const more = slipsMoreText(r);
-    if (more) out.append(h('p', { class: 'notice slips-more', role: 'status' }, more));
-    out.append(rows.length
-      ? slipTable(rows, admin ? { office: true, resend: true, reload: load } : { office: true })
+    swapList(area, more ? h('p', { class: 'notice slips-more', role: 'status' }, more) : null, rows.length
+      ? slipTable(rows, admin ? { office: true, resend: true, reload: () => load() } : { office: true })
       : h('p', { class: 'empty' }, `최근 ${shownDays}일에 접수가 없어요`));
+    asOf.textContent = asOfText(Date.now());
   };
   const drawDays = () => {
     clear(daysBox).append(...DAYS.map(([d, label]) => h('button', {
@@ -282,7 +362,7 @@ export async function renderSlips(root, ctx) {
   root.append(h('section', { class: 'slips' },
     h('div', { class: 'row slips-head' },
       h('h2', {}, '접수'),
-      h('button', { type: 'button', on: { click: load } }, '새로 보기')),
+      h('span', { class: 'slips-fresh' }, asOf, h('button', { type: 'button', on: { click: () => load() } }, '새로 보기'))),
     h('p', { class: 'muted' }, '장부에 못 넣은 것 → 넣는 중 → 경고 있는 것 → 나머지 차례예요. 줄의 접수번호를 누르면 처음 입력한 기록을 봐요.'),
     h('div', { class: 'row slips-filter' }, daysBox, storeSel),
     area));
@@ -296,5 +376,6 @@ export async function renderSlips(root, ctx) {
   } catch {
     // 목록 없이 '모든 매장'만.
   }
+  autoReload(area, () => load(true));
   await load();
 }

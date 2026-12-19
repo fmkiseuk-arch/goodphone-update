@@ -521,7 +521,8 @@ GET /api/v1/batches/recent
 | 주소 | 누가 | 하는 일 | 설계 |
 |---|---|---|---|
 | `POST login` · `POST login/wait` · `POST logout` | 누구나 / 대기표 / 쿠키 | 아래 2-8 | 4-4 |
-| `GET session` | 쿠키 | `{role, name, display, expires_at, server_version, public_url, notices[], idle_logout, idle_minutes}`. 없으면 401. `public_url`은 서버의 공개 주소예요(주소 QR에 써요, 이 문서 4-2). `idle_logout`은 그 역할의 자동 로그아웃 켜기/끄기(관리자는 `admin_idle_logout`, 개통실·직원은 `office_staff_idle_logout`), `idle_minutes`는 `idle_logout_minutes`예요(2026-12-19 더함) | 4-4 |
+| `GET session` | 쿠키 | `{role, name, display, expires_at, now, server_version, public_url, notices[], idle_logout, idle_minutes}`. 없으면 401. `public_url`은 서버의 공개 주소예요(주소 QR에 써요, 이 문서 4-2). `idle_logout`은 그 역할의 자동 로그아웃 켜기/끄기(관리자는 `admin_idle_logout`, 개통실·직원은 `office_staff_idle_logout`), `idle_minutes`는 `idle_logout_minutes`예요(2026-12-19 더함). `now`는 서버 시계의 지금(ms)이에요: 화면은 `expires_at - now`(남은 시간)로 끝나기 15분 전부터 '로그인이 ○분 뒤에 끝나요'를 보이고, 브라우저 시계와 견주지 않아요(실무자 점검 SLIP-6 · UX-2). 직원 답에도 있어요 | 4-4 |
+| `POST session/active` | 쿠키 | 화면이 '손댔어요'를 알려요 **[실무자 점검 AUTH-1]**. 몸 `{}` → `{}`. 그 세션의 `last_used_at`을 지금으로 적어요(쓰기 멈춤이면 DB에 적지 않고 200이고, 서버가 그때를 메모리에 기억해 둬요: 멈춤이 풀리면 DB의 때와 기억한 때 가운데 늦은 쪽부터 세요. 이미 손 놓은 지 오래된 세션의 알림은 기억하지 않고, 서버를 다시 켜면 기억은 사라져요). 화면은 로그인할 때 한 번, 그 뒤로는 손댈 때(마우스·키보드) 1분에 한 번까지 불러요. 30초 새로 고침은 부르지 않아요. 서버는 PC 요청마다(이 주소도) 쿠키 세션을 찾은 바로 뒤에 봐요: 그 역할의 자동 로그아웃이 켜져 있고(`idle_logout`) 마지막으로 알린 때부터 `idle_logout_minutes` + 2분이 지났으면 세션을 끝내고(`ended_why = idle`) 401이에요. 그래서 탭을 닫고 떠난 PC에서 주소를 직접 쳐도 못 들어와요. 한 번도 알리지 않은 세션(`last_used_at` = `created_at`: 알릴 줄 모르는 옛 화면이 만든 것)과 쓰기 멈춤 동안은 서버가 세지 않아요(화면은 그대로 세요). 자동 로그아웃을 껐으면 끝내지 않아요 | 4-4 |
 | `GET lists` | `office`·`admin` | 화면의 고르기 목록 `{places[{place_id, name}], carriers[], payment_methods[], receive_methods[]}`. 사용 중인 것만 줘요 **[정함]**(개통실이 위치·통신사·결제를 고칠 때 써요. `settings`·`places`는 관리자만 보니까요) | 6-2, 6-3, 7 |
 | `GET batches?state=` | `office`·`admin` | 묶음 목록 `{pending_count, batches[]}`. `pending`은 오래된 것부터 전부, `confirmed`·`rejected`는 마지막 확인·반려가 14일 안인 것 **[정함]**을 그때가 최근인 것부터. 화면이 30초마다 불러요. **[화면 U3]** `confirmed`은 거르기를 받아요: `from`·`to`(한국 날짜 `YYYY-MM-DD`, 둘 다 있거나 둘 다 없음. 하나만 오면 없는 쪽, 모양이 틀리면 그 칸, `to`가 `from`보다 앞이면 `to`, `from`이 서버 오늘보다 92일 넘게 앞이면 `from`으로 400) → 그 날들에 확인한 것(14일 대신), `supplier_id`(정수) → 그 거래처, `pk=todo` → 폰클 표시가 없는 것. 답에 `totals{batch_count, unit_count, cost_sum, cost_wait}`이 더해져요(고른 묶음의 지우지 않고 반려되지 않은 폰. `cost_sum`은 입고가 합, `cost_wait`는 입고가 없는 수. 시험 묶음은 목록에는 남고 `totals`의 네 수에서는 빠져요) | 6-1 |
 | `GET batches/{batch_id}` | `office`·`admin` | 묶음 보기(2-9) | 6-2 |
@@ -548,6 +549,7 @@ GET /api/v1/batches/recent
 | `GET places` · `POST places` · `PATCH places/{id}` | `admin` | 위치 `{place_id, name, sort, active}` | 9-3 |
 | `GET place-aliases` · `PUT place-aliases` | `admin` | 짝 맞춤 `{aliases[{store, place_id}], unmapped[]}` / `{store, place_id}` 하나씩 | 4-5 |
 | `GET roster` | `admin` | 출퇴근 명단 `{staff[{name, home_store, test}], stores[], fetched_at}`(개통실 고르기·짝 맞춤용) | 4-1 |
+| `POST roster/refresh` | `admin` | [명단 새로 받기] **[실무자 점검 DOOR-3]**. 몸 `{}` → 새 명단(`GET roster`와 같은 모양). 입구 `roster`를 지금 한 번 불러 명단 사본을 바꾸고, 한 시간마다 받을 때와 똑같이 명단에 없거나 세대 값이 달라진 사람의 열쇠를 끊어요(3-2). 입구가 안 되면 503 `attendance_down`이고 예전 사본은 그대로예요. 쓰기 멈춤이면 그 503이에요(입구를 부르지 않아요). `GET roster`·`GET place-aliases`는 입구를 부르지 않고 사본만 읽어요 | 4-1 |
 | `GET devices` · `POST devices/{id}/approve` · `reject` · `release` · `share` | `admin` | 폰·브라우저 승인·거절·해제·공용 폰으로(2-13) | 4-3, 4-4 |
 | `POST batches/{batch_id}/undo-confirm` · `undo-reject` · `POST units/{unit_id}/undo-reject` | `admin` | 되돌리기 `{reason}`(2-13). 폰클에서 들여온 묶음의 `undo-confirm`·`undo-reject`는 409 `bad_state`(폰클 들여오기 설계 2-7) | 6-4 |
 | `GET status` · `POST update-now` | `admin` | 서버 상태 / 지금 업데이트(2-13) | 6-1, 11-3 |
@@ -575,6 +577,7 @@ POST /pc/api/login  {"as":"office","name":"박시험","pin":"123456"}     또는
 - `admin`: 입구 `admin`으로 확인해요. 브라우저 승인은 없고 알림만 가요(6장 12번). 틀리면 401 `bad_credentials`(틀림으로 세요), 맞지만 너무 쉬우면 403 `weak_admin_pin`(틀림으로 안 세요), 막히면 429 `login_locked`예요. 기록의 이름은 `관리자`, 세대 값은 `null`이에요.
 - 새 브라우저에서 로그인이 되면(개통실은 승인 뒤 첫 로그인) 서버가 입구 `alert`의 `new_browser`를 보내요.
 - 잠금: (이름 또는 `관리자`, 브라우저 번호)마다 5번 → 10분, 주소마다 1시간 20번 → 429 `login_locked`(주소 제한은 로그인만 막아요, 1-10). 관리자 틀림이 하루 5번을 넘으면 `alert`의 `admin_fail`.
+- `관리자` 틀림은 더 봐요(**[실무자 점검 AUTH-4]**). `관리자`로 승인된 브라우저가 아니면, 그 주소의 `관리자` 틀림이 1시간에 5번이거나 모든 주소를 합친 `관리자` 틀림이 1시간에 5번이면 그다음 로그인은 입구에 묻지 않고 429 `login_locked`예요(입구의 '1시간 11번째부터 잠금'을 밖에서 여러 주소로 걸지 못하게요). `관리자`로 승인된 브라우저는 이 둘을 보지 않고, 그 브라우저 번호가 스스로 틀린 `관리자` 틀림만 세요: 1시간에 5번이면 같은 429예요(남이 다른 브라우저 · 주소에서 틀려도 사장님이 쓰던 브라우저는 들어가요). 그래서 새 브라우저 모두(5번)와 승인된 브라우저 한 대(5번)로는 입구의 11번째에 닿지 않아요. 승인된 브라우저 여러 대가 같이 틀리면 닿을 수 있어요. 이 1시간 한도들이 위의 (관리자, 브라우저 번호) 5번 → 10분보다 길어서, `관리자`는 다섯 번 틀리면 가장 이른 틀림이 1시간 창을 벗어날 때까지 막혀요. 주소 20번은 그대로 봐요. 틀림을 세는 것과 `admin_fail` 알림은 그대로예요.
 - 로그인은 그때부터 12시간이에요(쓴다고 늘어나지 않아요 **[정함]**).
 
 ### 2-9. PC의 묶음 · 폰 · 기록 모양 (6-1, 6-2)
@@ -732,7 +735,7 @@ POST <출퇴근 /exec 주소>      Content-Type: application/json
   | `bad_key`·`bad_request`·`unknown_op`·`internal`, JSON이 아닌 답(1-9), 답 없음·기한 넘음 | 출퇴근 연결이 안 된 것으로 다뤄요: 로그인은 503 `attendance_down`, [등록]은 같은 날 남긴 값(없으면 503 `attendance_down`, 2-5). `door.state`(1-9)와 PC 맨 위 줄 `door_down`에 까닭이 보여요 |
   | `no_public_url` | `probe`에서만 와요(설치 화면 ⑤, `cloudflared` 업데이트 뒤) |
 
-- `today`: 키만으로 돼요. `roster`: 재직 직원만 줘요(`예시직원`은 빼요). 재직 중 같은 이름이 둘이면 한 줄에 `dup:true`·`gen:null`이에요. `stores`는 [매장]의 매장 이름들이에요. 비밀번호·폰·텔레그램·시급은 안 보내요. 서버는 하루 한 번 받아서 세대 값이 달라졌거나 명단에 없는 사람의 열쇠를 끊어요(4-2).
+- `today`: 키만으로 돼요. `roster`: 재직 직원만 줘요(`예시직원`은 빼요). 재직 중 같은 이름이 둘이면 한 줄에 `dup:true`·`gen:null`이에요. `stores`는 [매장]의 매장 이름들이에요. 비밀번호·폰·텔레그램·시급은 안 보내요. 서버는 한 시간마다 받아서(**[실무자 점검 DOOR-3]** 전에는 하루 한 번이었어요. 관리자가 PC [설정]의 [명단 새로 받기]를 누르면 그때도 받아요, 2-7 `POST roster/refresh`) 세대 값이 달라졌거나 명단에 없는 사람의 열쇠를 끊어요(4-2).
 - `backup_part`: `data`는 조각 바이트의 base64, `sha256`은 조각 바이트의 것, `seq`는 1부터예요. 같은 (`backup_id`, `seq`)는 덮어써요(4-7). `backup_done`은 `manifest.parts`의 크기·SHA-256이 받은 조각과 모두 같을 때만 `manifest.json`을 쓰고, 오래된 백업을 정리해요(4-7). 조각 바이트를 다시 읽지 않고 받을 때 적어 둔 크기·SHA-256으로 견줘요(조각이 많아도 실행 한도 6분 안에 끝나게). `manifest.json`을 먼저 쓰고 정리는 그 뒤에 해요. 정리가 실패하거나 덜 끝나도 `backup_done`은 성공이에요(남은 정리는 다음 번에). 정리는 한 폴더가 안 지워져도 다음 폴더로 가고, 안 지워진 폴더는 Apps Script 기록(`console.error`)에 폴더 이름과 오류 글만 남겨요 **[정함]**(한 폴더 때문에 정리가 멈춰 드라이브가 말없이 차지 않게).
 - `backup_list`: `fulls`·`photos`의 한 줄과 `delta`는 `{backup_id, created_at, total_size, parts, chg_max, base_backup_id}`예요(`base_backup_id`는 `delta`만, 되살릴 때 맞는 `full`을 고르는 데 써요). `delta`는 그 판 번호의 두 자리 가운데 다 모인 더 새 것(없으면 `null`), `current_epoch`은 지금 재고 서버가 마지막에 알린 판 번호예요(되살리기의 기본 고름, 11-4). `manifest.json`이 없는 폴더는 안 나와요.
 - `update_info`: 폴더에서 판이 가장 높은 것의 `manifest`를 줘요(판은 숫자로 견줘요. 글로 견주면 `0.10.0`이 `0.9.0`보다 낮아져요). `available`은 판 정보와 `exe.gz`가 짝으로 있고 크기가 판 정보와 같고 사장님 것일 때만 참이에요. 지금 판보다 높은지는 서버가 봐요(4-6). `update_part`의 `data`는 `exe.gz`의 `(seq−1)×2MB` 자리부터 2MB까지의 바이트를 base64로 쓴 것이고(2MB는 base64로 바꾸기 전의 크기예요), `total`은 조각 수예요. `version`이 `숫자.숫자.숫자` 꼴이 아니거나 `seq`가 1~`total` 밖이면 `bad_request`, 없는 판이면 `no_update`예요.
@@ -777,7 +780,7 @@ POST <출퇴근 /exec 주소>      Content-Type: application/json
 | 대기표 | `gw1_` + 같은 모양 | 24시간 |
 | PC 쿠키 `__Host-gp_pc` | 같은 무작위 값(앞 글자 없이) | 로그인부터 12시간(4-4) |
 
-서버는 SHA-256만 저장해요(4-2). 세대 값이 달라지거나 명단에서 빠지거나 [해제]되면 그 열쇠는 바로 401 `unauthorized`예요. DB 판 번호가 새로 생기면 `pc` 범위 열쇠(쿠키)도 바로 401이에요(이 문서 4-3). 열쇠·비밀번호·공유 키는 기록과 로그에 남기지 않아요(9-5).
+서버는 SHA-256만 저장해요(4-2). [해제]되면 그 열쇠는 바로 401 `unauthorized`예요. 세대 값이 달라졌거나 명단에서 빠진 사람의 열쇠는 서버가 그것을 안 때부터 401이에요(**[실무자 점검 AUTH-2 · DOOR-4]**): 그 사람의 `me`·[등록]에서 입구에 새로 물은 답이 왔을 때, 그리고 한 시간마다(또는 [명단 새로 받기]로) 명단을 받았을 때예요. 그 사이에는 PC 쿠키와 개통실 앱 열쇠가 남을 수 있어요(길어야 한 시간쯤, 입구에 닿지 못하면 닿을 때까지). 바로 끊는 것은 [해제]와 [설정] ① 개통실 사람에서 빼기예요. `관리자` 쿠키는 명단으로 끊지 않아서, 관리자 비밀번호를 바꿔도 로그인부터 12시간까지 남아요(끊으려면 [해제], **[실무자 점검 AUTH-5]**). DB 판 번호가 새로 생기면 `pc` 범위 열쇠(쿠키)도 바로 401이에요(이 문서 4-3). 열쇠·비밀번호·공유 키는 기록과 로그에 남기지 않아요(9-5).
 
 ### 4-2. 공유 키 · 연결 정보 · 주소 QR
 - 공유 키 = 무작위 32바이트의 base64url(43자) **[정함]**. 입구는 스크립트 속성 `invKey`에, 서버는 DB 설정에 둬요(10장, 11-6). [새로 만들기]를 하면 예전 키는 바로 `bad_key`예요.

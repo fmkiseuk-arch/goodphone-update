@@ -176,7 +176,7 @@ pub async fn sweep_test_batches(st: &St) -> Result<usize, ApiError> {
         .await
 }
 
-/// 하루 명단(`roster::sweep`)을 바로 한 번, 그 뒤 `roster_every`마다 받아요. 입구가 안 됐거나, 쓰기 멈춤이었거나,
+/// 명단(`roster::sweep`)을 바로 한 번, 그 뒤 `roster_every`(한 시간)마다 받아요. 입구가 안 됐거나, 쓰기 멈춤이었거나,
 /// DB에 쓰지 못해서 받은 명단을 적용하지 못했으면 `hello_every` 뒤에 다시 해요.
 async fn daily_roster(st: &St, timing: Timing) {
     loop {

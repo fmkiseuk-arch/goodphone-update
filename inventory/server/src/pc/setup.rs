@@ -2,7 +2,7 @@
 //! `settings_changed` 기록을 남겨요(새로 만들면 `field: null`, 고치면 바뀐 칸마다 하나). 거래처를 고쳐도 이미
 //! 들어온 묶음·폰은 안 건드려요.
 
-use super::gate::{pass, path_id, AdminGet, AdminWrite, OfficeGet, OfficeWrite};
+use super::gate::{pass, path_id, write_ok, AdminGet, AdminWrite, OfficeGet, OfficeWrite};
 use super::input::{self, Patch};
 use super::record::setting;
 use crate::auth::roster::{self, ROSTER_KEY};
@@ -760,4 +760,39 @@ pub async fn put_alias(
 /// `GET /pc/api/roster`(관리자). 사본이 없으면 먼저 명단을 받아요.
 pub async fn get_roster(_g: AdminGet, State(st): State<St>) -> ApiResult {
     Ok(Out(roster_or_sweep(&st).await?))
+}
+
+/// `POST /pc/api/roster/refresh`(관리자) `{}`: 출퇴근 명단을 지금 다시 받아요([명단 새로 받기]: 출퇴근에 새로 넣은
+/// 사람·매장이 다음 명단 받기를 기다리지 않고 개통실 고르기·매장 짝·판매자 고르기에 보이게요). 때마다 받는 명단과
+/// 같은 일이라 명단과 맞지 않는 열쇠도 끊어요 → 새 명단(`GET roster`와 같은 모양). 입구가 안 되면 503
+/// `attendance_down`이고 예전 사본은 그대로예요.
+pub async fn refresh_roster(
+    g: Result<AdminWrite, ApiError>,
+    State(st): State<St>,
+    body: Body,
+) -> ApiResult {
+    let (_, body) = pass(g, body).await?;
+    let v = ApiJson::read(body).await?;
+    input::only_fields(input::obj(&v)?, &[])?;
+    match roster::sweep_once(&st).await {
+        Ok(Some(_)) => {}
+        // 받는 사이 쓰기 멈춤이 됐으면 그 503, DB에 적지 못했으면(로그는 `sweep_once`가 남겨요) 500이에요.
+        Ok(None) => {
+            write_ok(&st)?;
+            return Err(ApiError::of(Code::Internal));
+        }
+        Err(e) => {
+            let result = match e {
+                DoorErr::Refused { code, .. } => code,
+                DoorErr::Down(state) => state.as_str().to_string(),
+            };
+            st.log.line("pc_roster", &[("result", result)]);
+            return Err(ApiError::of(Code::AttendanceDown));
+        }
+    }
+    st.db
+        .read(|c| Ok(roster_json(c)?))
+        .await?
+        .map(Out)
+        .ok_or_else(|| ApiError::of(Code::AttendanceDown))
 }

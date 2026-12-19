@@ -250,6 +250,78 @@ export function activityStep(role, lastMs, nowMs, on = true, ms = IDLE_MS) {
   return on && idleOver(lastMs, nowMs, ms) ? 'logout' : 'mark';
 }
 
+/** 손댄 것을 서버에 알리는(`POST session/active`) 간격: 1분에 한 번까지. 서버는 고른 시간에 여유 2분을 더 봐요. */
+const PING_EVERY_MS = 60_000;
+
+/** 지금 서버에 '손댔어요'를 알릴 때인가요? 마지막으로 알린 때(lastMs)가 없거나(0), 시계가 뒤로 갔거나, 1분이 지났으면 참. */
+export function pingDue(lastMs, nowMs) {
+  if (!(lastMs > 0)) return true;
+  return nowMs < lastMs || nowMs - lastMs >= PING_EVERY_MS;
+}
+
+/** 로그인이 끝나기 이만큼(분) 전부터 알림 줄에 알려요(실무자 점검 SLIP-6 · UX-2). */
+const EXPIRY_WARN_MIN = 15;
+
+/** 로그인이 끝날 때(세션 답의 `expires_at`, ms)까지 남은 분(올림). 이미 끝났으면 0, 끝나는 때나 지금을 모르면 null. */
+export function minutesLeft(expiresAt, nowMs) {
+  if (typeof expiresAt !== 'number' || !Number.isFinite(expiresAt) || !Number.isFinite(nowMs)) return null;
+  return Math.max(0, Math.ceil((expiresAt - nowMs) / 60_000));
+}
+
+/**
+ * 로그인이 끝나는 때를 이 브라우저 시계로 바꿔요. 서버 PC와 이 PC의 시계가 달라도 남은 시간이 맞게, 세션 답을 받은
+ * 때(gotAt, 브라우저 시계)에 서버가 말한 남은 시간(`expires_at - now`, 둘 다 서버 시계)을 더해요. 셋 중 하나라도 숫자가
+ * 아니면 null이에요(브라우저 시계로 어림하지 않아요: 시계가 틀린 PC에서 '곧 끝나요'가 잘못 뜨지 않게).
+ */
+export function endsAtLocal(session, gotAt) {
+  const s = session || {};
+  const num = v => typeof v === 'number' && Number.isFinite(v);
+  if (!num(s.expires_at) || !num(s.now) || !num(gotAt)) return null;
+  return gotAt + (s.expires_at - s.now);
+}
+
+/**
+ * 알림 줄에 더할 '로그인이 곧 끝나요' 글: PC 로그인은 로그인한 때부터 12시간이고 써도 늘지 않아요. 끝나면 적던 접수가
+ * 지워져서, 끝나기 15분 전부터 알려요. 그 전이거나 끝나는 때를 모르면 빈 글이에요. 손님 값은 넣지 않아요.
+ */
+export function expiryNotice(expiresAt, nowMs) {
+  const left = minutesLeft(expiresAt, nowMs);
+  if (left === null || left > EXPIRY_WARN_MIN) return '';
+  const when = left > 0 ? `로그인이 ${left}분 뒤(${fmtKst(expiresAt).slice(-5)})에 끝나요` : '로그인이 곧 끝나요';
+  return `${when}(로그인은 12시간까지예요). 끝나면 적던 접수가 지워지니 접수를 먼저 마쳐 주세요. 새 접수는 다시 로그인한 뒤에 적어 주세요.`;
+}
+
+/**
+ * 서버가 로그인을 끝냈을 때(401) 로그인 화면에 보일 글(UX-2). 끝나는 때(expiresAt)가 됐거나 1분 안으로 남았으면 12시간이
+ * 다 된 것이고, 아니면 다른 까닭(기기 해제 · 개통실에서 빠짐 · 명단에서 빠짐 · 서버의 자동 로그아웃)이라 12시간을 말하지 않아요.
+ */
+export function loggedOutNote(expiresAt, nowMs) {
+  if (typeof expiresAt === 'number' && Number.isFinite(expiresAt) && nowMs >= expiresAt - 60_000) {
+    return '로그인한 지 12시간이 지나 로그인이 끝났어요. 다시 로그인해 주세요. 적던 접수는 지워졌어요.';
+  }
+  return '로그인이 끝났어요. 다시 로그인해 주세요.';
+}
+
+/** 목록을 읽은 때 글(UX-6): 한국 시각 'HH:mm 기준'. 때를 모르면 빈 글. */
+export function asOfText(ms) {
+  return Number.isFinite(ms) ? `${fmtKst(ms).slice(-5)} 기준` : '';
+}
+
+/** 방금 표 위에서 마우스를 움직였다고 보는 시간: 그 안에는 줄 차례를 바꾸지 않아요. */
+const AIM_MS = 2_000;
+
+/**
+ * 목록을 30초마다 스스로 다시 읽는 차례(UX-6)를 이번에 건너뛸지(새 눈 점검 UX-6). 표를 통째로 새 것으로 바꾸니, 만지는
+ * 중이면 건드리지 않아요: 창이 떠 있음(dialog) · 매장 고르기에 커서(picking) · 표 안 단추가 답을 기다리는 중(busy:
+ * [다시 넣기]) · 표의 글을 끌어 골라 둔 채(selecting) · 표 위에서 마우스 단추를 누르고 있음(pressing) · 표 위에서 마우스를
+ * 움직인 지 2초가 안 됨(movedAgo, ms. 움직인 적이 없으면 null).
+ */
+export function autoReloadSkip(now) {
+  const s = now || {};
+  if (s.dialog === true || s.picking === true || s.busy === true || s.selecting === true || s.pressing === true) return true;
+  return typeof s.movedAgo === 'number' && s.movedAgo >= 0 && s.movedAgo < AIM_MS;
+}
+
 /** 로그인 거절 글: 개통실로 골랐는데 개통실 사람이 아니면(forbidden) 직원 안내, 그 밖은 받은 글. */
 export function loginRefusalText(role, err) {
   if (!err) return '로그인하지 못했어요';
@@ -659,6 +731,140 @@ export function deviceActions(device) {
   if (device.state === 'approved' && device.kind === 'app' && !device.shared) return ['share', 'release'];
   if (device.state === 'approved' || device.state === 'rejected') return ['release'];
   return [];
+}
+
+/**
+ * [공용 폰으로]를 누르면 먼저 물을 글(실무자 점검 ADMIN-10): 누르면 그 폰의 열쇠가 사람을 잊어서 접수와 단가표 칸을 쓸 수
+ * 없고, 그 줄에는 [해제]만 남아요. 사람·모델을 모르면 '이 폰을'로 물어요.
+ */
+export function shareQuestion(device) {
+  const person = device && device.person;
+  const model = device && device.model;
+  const which = person ? `${person} 님의 폰${model ? `(${model})` : ''}을` : '이 폰을';
+  return `${which} 공용 폰으로 바꾸면 이 폰은 이름 없이 열리고 접수와 단가표 칸을 쓸 수 없어요. `
+    + '되돌리려면 [해제]한 뒤 그 폰에서 다시 로그인해야 해요. 바꿀까요?';
+}
+
+/**
+ * [설정] ④ 위치의 '쓰기'를 끌 때 물을 글(실무자 점검 ADMIN-12): 그 위치가 ⑤ 매장 짝으로 쓰이면(stores = 그 출퇴근 매장
+ * 이름들) 그 매장 직원은 재고 위치가 없는 것으로 돼요. 짝이 없으면 null(묻지 않아요).
+ */
+export function placeOffQuestion(placeName, stores) {
+  const list = [];
+  for (const s of Array.isArray(stores) ? stores : []) {
+    if (typeof s === 'string' && s && !list.includes(s)) list.push(s);
+  }
+  if (!list.length) return null;
+  return `'${placeName}' 위치는 출퇴근 매장 ${list.join(', ')}의 짝이에요. 쓰기를 끄면 그 매장 직원 앱에 `
+    + "'재고 위치와 이어지지 않았어요'가 나와요. 끌까요?";
+}
+
+/**
+ * [설정] ① 개통실 사람 저장에 보낼 이름: 고른 이름(checkedNames) 가운데 명단(rosterNames)에 있는 것만 보내고(send),
+ * 명단에 없는 것은 뺀 것(dropped)으로 돌려줘요. 서버는 명단에 없는 이름이 하나라도 섞이면 저장을 통째로 거절해요.
+ * 겹친 이름은 한 번만이에요.
+ */
+export function officeToSend(checkedNames, rosterNames) {
+  const roster = new Set(Array.isArray(rosterNames) ? rosterNames : []);
+  const send = [];
+  const dropped = [];
+  for (const name of Array.isArray(checkedNames) ? checkedNames : []) {
+    const to = roster.has(name) ? send : dropped;
+    if (!to.includes(name)) to.push(name);
+  }
+  return { send, dropped };
+}
+
+/** ① 개통실 사람을 저장한 뒤 글: 명단에 없어서 뺀 이름이 있으면 같이 알려요. */
+export function officeSavedText(dropped) {
+  const list = Array.isArray(dropped) ? dropped : [];
+  return list.length ? `저장했어요. 명단에 없는 ${list.join(', ')}은(는) 개통실에서 뺐어요` : '저장했어요';
+}
+
+/**
+ * ① 개통실 사람 체크 칸의 처음 값. 보통은 저장된 이름(saved)이면 체크예요. [명단 새로 받기]로 다시 그릴 때는 화면에 있던
+ * 체크(kept: 이름 → 참·거짓, 저장하지 않은 것까지)를 그대로 얹어요(새 눈 점검 DOOR-3: 체크만 해 둔 것이 말없이 풀렸어요).
+ * kept에 없는 이름(명단에 새로 들어온 사람)은 저장된 값이에요.
+ */
+export function officeChecked(name, saved, kept) {
+  if (kept instanceof Map && kept.has(name)) return kept.get(name) === true;
+  return Array.isArray(saved) && saved.includes(name);
+}
+
+const U32_MAX = 4_294_967_295;
+
+/** '숫자.숫자.숫자' → [a, b, c]. 그 꼴이 아니면 null(서버 `version_triplet`과 같아요: 숫자만, 칸마다 4294967295까지). */
+function versionTriplet(text) {
+  if (typeof text !== 'string') return null;
+  const parts = text.split('.');
+  if (parts.length !== 3 || !parts.every(p => /^[0-9]+$/.test(p))) return null;
+  const nums = parts.map(Number);
+  return nums.every(n => n <= U32_MAX) ? nums : null;
+}
+
+/** 판 둘을 견줘요: a가 낮으면 음수, 같으면 0, 높으면 양수(숫자로 견줘서 0.10.0이 0.9.0보다 높아요). */
+function versionCompare(a, b) {
+  for (let i = 0; i < 3; i += 1) if (a[i] !== b[i]) return a[i] < b[i] ? -1 : 1;
+  return 0;
+}
+
+/** 승인된 폰(공용 폰도)만. 브라우저와 대기·해제·거절된 기기는 최소 앱 버전과 상관없어요. */
+function approvedPhones(devices) {
+  return (Array.isArray(devices) ? devices : []).filter(d => d && d.kind === 'app' && d.state === 'approved');
+}
+
+/**
+ * [설정] ③ 최소 앱 버전을 저장하기 전에 봐요(실무자 점검 ADMIN-7: 0.7.3을 7.0.3으로 잘못 치면 모든 폰 앱이 막혀요).
+ * next는 저장할 글(앞뒤 빈칸을 뺀 것), saved는 지금 값, devices는 `GET devices`의 목록(읽지 못했으면 null)이에요.
+ * - 꼴이 틀리면 { error }: 저장하지 않아요.
+ * - 아니면 { blocked, unknown, question }: blocked는 마지막으로 본 앱 판이 next보다 낮은 승인된 폰 수, unknown은 판을
+ *   모르는(아직 입고·이동을 안 한) 승인된 폰 수예요. question은 저장 전에 물을 글이고, 물을 것이 없으면 null이에요:
+ *   지금 값과 같으면 묻지 않고, 막히는 폰이 있으면 묻고, 올리는데 판을 모르는 폰이 있거나 목록을 읽지 못했어도 물어요.
+ */
+export function minVersionCheck(next, saved, devices) {
+  const want = versionTriplet(next);
+  if (!want) return { error: '숫자.숫자.숫자로 적어 주세요(예: 0.7.3)' };
+  const phones = approvedPhones(devices);
+  let blocked = 0;
+  let unknown = 0;
+  for (const d of phones) {
+    const has = versionTriplet(d.app_version);
+    if (!has) unknown += 1;
+    else if (versionCompare(has, want) < 0) blocked += 1;
+  }
+  const now = versionTriplet(saved);
+  const same = now !== null && versionCompare(want, now) === 0;
+  const raising = now === null || versionCompare(want, now) > 0;
+  const more = raising && unknown > 0 ? ` 판을 모르는 폰 ${unknown}대도 막힐 수 있어요.` : '';
+  let question = null;
+  if (same) question = null;
+  else if (blocked > 0) {
+    question = `최소 앱 버전을 ${next}(으)로 저장하면 그보다 낮은 판인 폰 ${blocked}대는 업데이트할 때까지 앱을 쓸 수 없어요.${more} 저장할까요?`;
+  } else if (raising && unknown > 0) {
+    question = `최소 앱 버전을 ${next}(으)로 올리면 판을 모르는 폰 ${unknown}대가 막힐 수 있어요(그보다 낮은 판이면 앱을 쓸 수 없어요). 저장할까요?`;
+  } else if (raising && !Array.isArray(devices)) {
+    question = `폰들의 앱 판을 읽지 못했어요. 최소 앱 버전을 ${next}(으)로 올리면 그보다 낮은 판인 폰은 앱을 쓸 수 없어요. 저장할까요?`;
+  }
+  return { blocked, unknown, question };
+}
+
+/** ③ 최소 앱 버전 칸 옆의 '지금 폰 앱 판' 글: 승인된 폰을 판마다 세어 높은 판부터, 판을 모르는 폰은 맨 뒤에 '모름'. */
+export function appVersionsText(devices) {
+  if (!Array.isArray(devices)) return '읽지 못했어요';
+  const phones = approvedPhones(devices);
+  if (!phones.length) return '승인된 폰이 없어요';
+  const counts = new Map();
+  let unknown = 0;
+  for (const d of phones) {
+    const v = versionTriplet(d.app_version);
+    if (!v) unknown += 1;
+    else counts.set(v.join('.'), { v, n: (counts.get(v.join('.')) || { n: 0 }).n + 1 });
+  }
+  const parts = [...counts.entries()]
+    .sort((a, b) => versionCompare(b[1].v, a[1].v))
+    .map(([text, c]) => `${text} ${c.n}대`);
+  if (unknown) parts.push(`모름 ${unknown}대`);
+  return parts.join(' · ');
 }
 
 /** 모델 표 붙여넣기 답 → '새 모델명 1 · 새 색상 2 · 바뀜 1 · 그대로 1'. */
@@ -1114,6 +1320,22 @@ export function hideItems(snap, kind, car) {
   return out;
 }
 
+/**
+ * ⑥ 보이기·숨기기를 저장할 값(약속 1-2 `hide` 전체): 방금 다시 읽은 숨김 표(freshHide)에서 시작해 이 화면에서 바꾼
+ * 것(pending: 숨김 키 → 보이기 참·거짓)만 그 종류(kind)에 얹어요. 화면을 연 뒤 서버가 저절로 숨긴 새 항목과 다른
+ * 종류의 목록은 그대로 남아요(실무자 점검 ADMIN-5). 받은 값은 고치지 않고 새 값을 돌려줘요.
+ */
+export function hideValue(freshHide, kind, pending) {
+  const fresh = freshHide && typeof freshHide === 'object' && !Array.isArray(freshHide) ? freshHide : {};
+  const list = Array.isArray(fresh[kind]) ? [...fresh[kind]] : [];
+  for (const [key, show] of pending || []) {
+    const at = list.indexOf(key);
+    if (show && at >= 0) list.splice(at, 1);
+    if (!show && at < 0) list.push(key);
+  }
+  return { ...fresh, [kind]: list };
+}
+
 /** [파일로 넣기]: JSON 글 → 키 차례(약속 1-2 표)대로 { puts: [[키, 값]] } 또는 { error }. 값 검사는 서버가 해요. */
 export function importAdmin(text) {
   let v;
@@ -1127,6 +1349,48 @@ export function importAdmin(text) {
   const puts = ADMIN_KEYS.filter(k => Object.prototype.hasOwnProperty.call(v, k)).map(k => [k, v[k]]);
   if (!puts.length) return { error: '넣을 항목이 없어요' };
   return { puts };
+}
+
+/** 약속 1-2 키 → [자료] 화면의 마디 제목(④~⑫). */
+export const ADMIN_KEY_NAMES = {
+  set: '④ 통신사별 기본값', note: '⑤ 날 수', hide: '⑥ 보이기·숨기기', adds: '⑦ 부가서비스 칸', insfix: '⑧ 보험 분류',
+  combos: '⑨ 결합 할인 표', cardx: '⑩ 카드 신청 주소', xdev: '⑪ 직접 넣는 단말', xsup: '⑫ 직접 넣는 공시',
+};
+
+/**
+ * [지금 값 내려받기](실무자 점검 ADMIN-8): 관리 값(`GET sales/admin`의 `values`)을 [파일로 넣기]가 그대로 받는 JSON 글로.
+ * 아홉 키만 약속 1-2 차례로 넣어요(다른 칸이 섞이면 [파일로 넣기]가 '모르는 항목'으로 거절해요). 값은 고치지 않아요.
+ */
+export function exportAdmin(values) {
+  const v = values !== null && typeof values === 'object' && !Array.isArray(values) ? values : {};
+  const out = {};
+  for (const k of ADMIN_KEYS) {
+    if (Object.prototype.hasOwnProperty.call(v, k) && v[k] !== undefined) out[k] = v[k];
+  }
+  return JSON.stringify(out, null, 1);
+}
+
+/** 내려받는 관리 값 파일 이름: 'goodphone-admin-2026-12-19-1530.json'(한국 시각). 영문 · 숫자만 써요: 한글 이름은 글자
+ *  설정이 다른 PC의 브라우저가 적지 못하고 'download'로 바꿔 버려요. */
+export function adminFileName(nowMs) {
+  const d = new Date(nowMs + KST_MS);
+  const day = `${d.getUTCFullYear()}-${pad2(d.getUTCMonth() + 1)}-${pad2(d.getUTCDate())}`;
+  return `goodphone-admin-${day}-${pad2(d.getUTCHours())}${pad2(d.getUTCMinutes())}.json`;
+}
+
+/** [파일로 넣기] 확인 글: 바뀔 마디 이름을 말하고, [예]를 누르면 지금 값을 먼저 내려받아 둔다고 알려요. */
+export function importQuestion(puts) {
+  const names = (Array.isArray(puts) ? puts : []).map(([key]) => ADMIN_KEY_NAMES[key] || key);
+  return `관리 값 ${names.length}가지(${names.join(', ')})를 파일 값으로 바꿀까요? `
+    + '[예]를 누르면 지금 값을 먼저 파일로 내려받아 둬요.';
+}
+
+/**
+ * [파일로 넣기]가 끝난 뒤(도중에 멈췄을 때도) 보이는 글(새 눈 점검 ADMIN-8): 넣기 전 값을 받아 둔 파일 이름을 말해요.
+ * 브라우저가 저절로 내려받기를 막았거나 저장을 취소했을 수 있어서, 그 자리에서 다시 받는 단추도 알려요.
+ */
+export function importBackupNote(fileName) {
+  return `넣기 전 값은 ${fileName} 파일로 내려받아 뒀어요. 내려받기 폴더에 그 파일이 없으면 [넣기 전 값 다시 내려받기]를 눌러요.`;
 }
 
 /** 지난 때를 '…전' 글로: 1분 안 '방금 전', 그 뒤 'n분 전' · 'n시간 전' · 'n일 전'(내림). */

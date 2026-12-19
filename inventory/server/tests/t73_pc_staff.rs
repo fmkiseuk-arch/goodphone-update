@@ -328,6 +328,7 @@ fn staff_session_is_trimmed() {
             "idle_logout",
             "idle_minutes",
             "name",
+            "now",
             "role",
             "server_version"
         ]

@@ -695,6 +695,37 @@ fn lists_fetch_needs_set() {
     assert_eq!(saved.1, lists);
 }
 
+/// 출퇴근에 새로 넣은 판매자(실무자 점검 DOOR-3): 명단 사본에 없어서 개통실이 판매자로 고르지 못하다가, 관리자가
+/// [명단 새로 받기](`POST roster/refresh`)를 누르면 바로 고를 수 있고 그 사람 이름으로 접수가 돼요.
+#[test]
+fn new_seller_after_roster_refresh() {
+    const NEW: &str = "새판매";
+    let ts = server();
+    let admin = ts.pc_admin();
+    let office = ts.pc_office(PARK);
+    ts.door.add_person(NEW, Some("246813"), Some("창동"));
+    let seller_names = |v: &Value| -> Vec<String> {
+        v["as"]["sellers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|s| s["name"].as_str().unwrap().to_string())
+            .collect()
+    };
+    let mut b = office_body(&ts, "4812431");
+    b["as"]["seller"] = json!(NEW);
+    assert!(!seller_names(&ok(&office.get("/pc/api/slips/lists"))).contains(&NEW.to_string()));
+    let r = office.post("/pc/api/slips", &b);
+    assert_eq!((r.status, r.code()), (400, "bad_request".to_string()));
+    assert_eq!(r.json()["error"]["field"], "as.seller");
+
+    ok(&admin.post("/pc/api/roster/refresh", &json!({})));
+    let v = ok(&office.get("/pc/api/slips/lists"));
+    assert!(seller_names(&v).contains(&NEW.to_string()), "{}", v["as"]["sellers"]);
+    let s = ok(&office.post("/pc/api/slips", &b))["slip"].clone();
+    assert_eq!((s["store"].as_str(), s["seller"].as_str()), (Some("창동"), Some(NEW)));
+}
+
 #[test]
 fn notices_only_office_admin() {
     let ts = server();

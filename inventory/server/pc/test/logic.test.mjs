@@ -5,14 +5,16 @@ import fs from 'node:fs';
 import {
   titleFor, splitNumbers, fmtWon, parseMoney, fmtKst, fmtAgo, copyNumbers, confirmState,
   retryText, tabsFor, parseHash, shouldLogout, sameUser, defaultTab, headTitle,
-  menuFor, noticeLevel, badgeText, savedRole, IDLE_MS, IDLE_MINUTES, idleMs, idleMinutesText, idleOver, activityStep, idleLogoutOn, loginRefusalText, todayCards, monthMissingPlaces, monthStocktakes, monthStocktakeNotes,
+  menuFor, noticeLevel, badgeText, savedRole, IDLE_MS, IDLE_MINUTES, idleMs, idleMinutesText, idleOver, activityStep, idleLogoutOn, pingDue, minutesLeft, endsAtLocal, expiryNotice, loggedOutNote, asOfText, autoReloadSkip, loginRefusalText, todayCards, monthMissingPlaces, monthStocktakes, monthStocktakeNotes,
   markText, flagText, countText, supplierText, receiveText, stateText, modelText, appModelText, eventText,
   carrierText, eventLine, unitStateText, actionKindText, confirmDoneText, undoConfirmText,
   lookupHash, stockQuery, stockCellText, countCell, stockModelText, stockUnitsPath,
   moveStateText, moveCountText, resultText, checkKindText, checkCanDone, checkDetailText, checkUnitsText,
   unitButtons, stocktakeCountsText, stocktakePendingText, extraNowText, foundText, stocktakeManualText,
   statusRows, statusSummary, updateResultText, replacesQuestion, linesToList, deviceText, importText, addressText, deviceActions, pendingDevices, waitKindText,
-  runText, runSummary, changeKindOf, changeText, changeCount, GRID_COLS, gridRows, gridValue, hideItems, importAdmin,
+  officeToSend, officeSavedText, officeChecked, minVersionCheck, appVersionsText, shareQuestion, placeOffQuestion,
+  runText, runSummary, changeKindOf, changeText, changeCount, GRID_COLS, gridRows, gridValue, hideItems, hideValue, importAdmin,
+  ADMIN_KEYS, ADMIN_KEY_NAMES, exportAdmin, adminFileName, importQuestion, importBackupNote,
   costText, placeFixChoices, pickStart, unitErrText,
 } from '../logic.js';
 import { ledgerErrText, ledgerKeyText, ledgerFailText, ledgerStatusRows, agencyCar, nameChoices, agencyRows, officeLedgerText, slipsMoreText } from '../logic.js';
@@ -236,6 +238,110 @@ describe('메뉴와 틀(화면 U1)', () => {
       assert.equal(idleLogoutOn({ role }), false, role);
       assert.equal(idleLogoutOn({ role, idle_logout: 'yes' }), false, role);
     }
+  });
+  test('pingDue: 서버에 손댄 것을 알리는 것은 1분에 한 번까지(AUTH-1). 처음이거나 시계가 뒤로 갔으면 알려요', () => {
+    const now = 1_000_000_000;
+    assert.equal(pingDue(0, now), true);
+    assert.equal(pingDue(now, now), false);
+    assert.equal(pingDue(now - 59_999, now), false);
+    assert.equal(pingDue(now - 60_000, now), true);
+    assert.equal(pingDue(now + 5_000, now), true);
+  });
+  test('minutesLeft: 로그인이 끝날 때까지 남은 분(올림). 끝났으면 0, 끝나는 때를 모르면 null(SLIP-6)', () => {
+    const now = 1_796_360_703_000;
+    const MIN = 60_000;
+    assert.equal(minutesLeft(now + 16 * MIN, now), 16);
+    assert.equal(minutesLeft(now + 15 * MIN, now), 15);
+    assert.equal(minutesLeft(now + 14 * MIN + 1, now), 15);
+    assert.equal(minutesLeft(now + 1, now), 1);
+    assert.equal(minutesLeft(now, now), 0);
+    assert.equal(minutesLeft(now - 5 * MIN, now), 0);
+    for (const none of [undefined, null, '', 'x', NaN, Infinity, {}]) assert.equal(minutesLeft(none, now), null, String(none));
+    assert.equal(minutesLeft(now + MIN, NaN), null);
+  });
+  test('expiryNotice: 로그인이 끝나기 15분 전부터 알림 줄(SLIP-6 · UX-2). 그 전이나 끝나는 때를 모르면 빈 글', () => {
+    const now = 1_796_360_703_000; // 한국 시각 12-04 14:05:03
+    const MIN = 60_000;
+    assert.equal(expiryNotice(now + 16 * MIN, now), '');
+    assert.equal(expiryNotice(now + 15 * MIN + 1, now), '');
+    const at15 = expiryNotice(now + 15 * MIN, now);
+    assert.ok(at15.includes('15분 뒤') && at15.includes('(14:20)'), at15);
+    const at10 = expiryNotice(now + 10 * MIN, now);
+    assert.ok(at10.includes('10분 뒤') && at10.includes('(14:15)'), at10);
+    assert.ok(at10.includes('접수') && at10.includes('다시 로그인'), at10);
+    assert.ok(expiryNotice(now, now).startsWith('로그인이 곧 끝나요'));
+    assert.ok(expiryNotice(now - MIN, now).startsWith('로그인이 곧 끝나요'));
+    for (const none of [undefined, null, 'x', NaN]) assert.equal(expiryNotice(none, now), '', String(none));
+    // 손님 값은 알림 글에 들어갈 길이 없어요(받는 것이 두 때뿐이에요).
+    assert.equal(expiryNotice.length, 2);
+  });
+  test('loggedOutNote: 서버가 로그인을 끝냈을 때 로그인 화면에 보일 글(UX-2). 12시간이 다 됐을 때만 12시간을 말해요', () => {
+    const exp = 1_796_360_703_000;
+    assert.equal(loggedOutNote(exp, exp + 1), '로그인한 지 12시간이 지나 로그인이 끝났어요. 다시 로그인해 주세요. 적던 접수는 지워졌어요.');
+    assert.ok(loggedOutNote(exp, exp).includes('12시간'));
+    assert.ok(loggedOutNote(exp, exp - 60_000).includes('12시간'));
+    // 기기 해제 · 개통실에서 빠짐 · 명단에서 빠짐 같은 다른 까닭은 12시간이라고 하지 않아요.
+    assert.equal(loggedOutNote(exp, exp - 60_001), '로그인이 끝났어요. 다시 로그인해 주세요.');
+    assert.equal(loggedOutNote(exp, exp - 3_600_000), '로그인이 끝났어요. 다시 로그인해 주세요.');
+    for (const none of [undefined, null, 'x', NaN]) {
+      assert.equal(loggedOutNote(none, exp), '로그인이 끝났어요. 다시 로그인해 주세요.', String(none));
+    }
+  });
+  test('endsAtLocal: 로그인이 끝나는 때를 이 브라우저 시계로 — 서버가 말한 남은 시간(expires_at - now)을 받은 때에 더해요', () => {
+    const MIN = 60_000;
+    const server = 1_796_360_703_000;
+    // 시계가 같으면 그대로예요.
+    assert.equal(endsAtLocal({ expires_at: server + 10 * MIN, now: server }, server), server + 10 * MIN);
+    // 브라우저 시계가 서버보다 16일 빠르거나 3시간 늦어도 남은 시간은 같아요(시험 서버의 지어낸 시계, 시계가 틀린 PC).
+    for (const skew of [16 * 86_400_000, -3 * 3_600_000, 90_000]) {
+      const got = server + skew;
+      const ends = endsAtLocal({ expires_at: server + 10 * MIN, now: server }, got);
+      assert.equal(ends, got + 10 * MIN, String(skew));
+      assert.equal(minutesLeft(ends, got), 10);
+      assert.ok(expiryNotice(ends, got).startsWith('로그인이 10분 뒤('));
+      assert.equal(minutesLeft(ends, got + 4 * MIN), 6);
+      assert.equal(expiryNotice(endsAtLocal({ expires_at: server + 12 * 60 * MIN, now: server }, got), got), '');
+      assert.ok(loggedOutNote(ends, got + 10 * MIN).includes('12시간'));
+      assert.equal(loggedOutNote(ends, got), '로그인이 끝났어요. 다시 로그인해 주세요.');
+    }
+    // 이미 끝난 답(남은 시간이 0보다 작아요)도 그대로 셈해요.
+    assert.equal(endsAtLocal({ expires_at: server - MIN, now: server }, 5_000_000), 5_000_000 - MIN);
+    // 서버의 지금이나 끝나는 때, 받은 때를 모르면 null이에요(알림도 12시간 글도 없어요). 브라우저 시계로 어림하지 않아요.
+    for (const s of [undefined, null, {}, { expires_at: server }, { now: server }, { expires_at: 'x', now: server },
+      { expires_at: server, now: null }, { expires_at: NaN, now: server }, { expires_at: server, now: Infinity }]) {
+      assert.equal(endsAtLocal(s, server), null, JSON.stringify(s));
+    }
+    assert.equal(endsAtLocal({ expires_at: server, now: server }, NaN), null);
+    assert.equal(endsAtLocal({ expires_at: server, now: server }, undefined), null);
+    assert.equal(expiryNotice(endsAtLocal({ expires_at: server }, server), server), '');
+    assert.equal(loggedOutNote(endsAtLocal({ expires_at: server }, server), server + 1), '로그인이 끝났어요. 다시 로그인해 주세요.');
+  });
+  test('asOfText: 목록을 읽은 때 글(UX-6) — 한국 시각 HH:mm 기준', () => {
+    assert.equal(asOfText(1_796_360_703_000), '14:05 기준');
+    assert.equal(asOfText(1_796_360_703_000 + 9 * 3_600_000 + 20 * 60_000), '23:25 기준');
+    assert.equal(asOfText(NaN), '');
+    assert.equal(asOfText(undefined), '');
+  });
+  test('autoReloadSkip: 목록을 스스로 다시 읽는 차례를 건너뛸 때(새 눈 점검 UX-6)', () => {
+    // 아무 일도 없으면 읽어요.
+    assert.equal(autoReloadSkip({}), false);
+    assert.equal(autoReloadSkip({ dialog: false, picking: false, busy: false, selecting: false, pressing: false, movedAgo: 31_000 }), false);
+    assert.equal(autoReloadSkip(null), false);
+    // 창이 떠 있거나 매장 고르기를 만지는 중이면(전과 같아요).
+    assert.equal(autoReloadSkip({ dialog: true }), true);
+    assert.equal(autoReloadSkip({ picking: true }), true);
+    // [다시 넣기]의 답을 기다리는 중: 표를 바꾸면 같은 줄에 다시 눌리는 새 단추가 생겨요.
+    assert.equal(autoReloadSkip({ busy: true }), true);
+    // 표의 글(일련번호 · 전화)을 끌어 골라 둔 채: 표를 바꾸면 고른 것이 풀려요.
+    assert.equal(autoReloadSkip({ selecting: true }), true);
+    // 표 위에서 마우스 단추를 누르고 있는 중: 표를 바꾸면 누르던 것이 사라져요.
+    assert.equal(autoReloadSkip({ pressing: true }), true);
+    // 방금(2초 안) 표 위에서 마우스를 움직였으면: 누르려는 순간 줄 차례가 바뀌어 다른 접수가 열리지 않게요.
+    assert.equal(autoReloadSkip({ movedAgo: 0 }), true);
+    assert.equal(autoReloadSkip({ movedAgo: 1_999 }), true);
+    assert.equal(autoReloadSkip({ movedAgo: 2_000 }), false);
+    // 움직인 적이 없거나(때를 몰라요) 시계가 거꾸로 갔으면 읽어요.
+    for (const none of [undefined, null, NaN, -1, Infinity]) assert.equal(autoReloadSkip({ movedAgo: none }), false, String(none));
   });
   test('loginRefusalText: 개통실 거절이면 직원 안내', () => {
     assert.equal(loginRefusalText('office', { code: 'forbidden', message: 'm' }),
@@ -523,6 +629,128 @@ test('deviceActions: 기기 줄의 단추(거절된 줄도 해제할 수 있어�
   assert.deepEqual(deviceActions({ kind: 'pc', state: 'rejected', shared: false }), ['release']);
   assert.deepEqual(deviceActions({ kind: 'app', state: 'rejected', shared: false }), ['release']);
   assert.deepEqual(deviceActions({ kind: 'pc', state: 'released', shared: false }), []);
+});
+
+test('shareQuestion: [공용 폰으로]는 먼저 물어요(ADMIN-10: 누르면 그 폰이 이름을 잊고 되돌리는 단추가 없어요)', () => {
+  const q = shareQuestion({ person: '김직원', model: '가상폰' });
+  assert.equal(q, '김직원 님의 폰(가상폰)을 공용 폰으로 바꾸면 이 폰은 이름 없이 열리고 접수와 단가표 칸을 쓸 수 없어요. '
+    + '되돌리려면 [해제]한 뒤 그 폰에서 다시 로그인해야 해요. 바꿀까요?');
+  for (const words of ['김직원', '공용 폰', '해제']) assert.ok(q.includes(words), words);
+  assert.ok(shareQuestion({ person: '김직원', model: null }).startsWith('김직원 님의 폰을 공용 폰으로'));
+  for (const d of [{ person: null, model: '가상폰' }, { model: null }, null, undefined]) {
+    const text = shareQuestion(d);
+    assert.ok(text.startsWith('이 폰을 공용 폰으로 바꾸면') && text.includes('해제') && text.endsWith('바꿀까요?'), text);
+  }
+});
+
+test('placeOffQuestion: 매장 짝인 위치의 쓰기를 끌 때만 물어요(ADMIN-12)', () => {
+  assert.equal(placeOffQuestion('다산', ['다산점']),
+    "'다산' 위치는 출퇴근 매장 다산점의 짝이에요. 쓰기를 끄면 그 매장 직원 앱에 '재고 위치와 이어지지 않았어요'가 나와요. 끌까요?");
+  const two = placeOffQuestion('본점', ['가상1점', '가상2점']);
+  assert.ok(two.includes("'본점'") && two.includes('가상1점, 가상2점'), two);
+  assert.equal(placeOffQuestion('다산', []), null);
+  assert.equal(placeOffQuestion('다산', null), null);
+  assert.equal(placeOffQuestion('다산', undefined), null);
+  // 겹친 이름은 한 번만, 글이 아닌 것은 빼요.
+  assert.ok(placeOffQuestion('다산', ['다산점', '다산점', '', null]).includes('출퇴근 매장 다산점의 짝'));
+});
+
+test('officeToSend: 명단에 없는 이름은 보내지 않고 뺀 것으로 알려요(ADMIN-6: 하나라도 섞이면 서버가 저장을 통째로 거절해요)', () => {
+  assert.deepEqual(officeToSend(['박시험', '김새'], ['김새', '이직원']), { send: ['김새'], dropped: ['박시험'] });
+  assert.deepEqual(officeToSend(['김새', '이직원'], ['김새', '이직원']), { send: ['김새', '이직원'], dropped: [] });
+  assert.deepEqual(officeToSend([], ['김새']), { send: [], dropped: [] });
+  // 겹친 이름은 한 번만(서버는 겹친 이름도 거절해요).
+  assert.deepEqual(officeToSend(['김새', '김새', '박시험', '박시험'], ['김새']), { send: ['김새'], dropped: ['박시험'] });
+  assert.deepEqual(officeToSend(['박시험'], null), { send: [], dropped: ['박시험'] });
+  assert.deepEqual(officeToSend(null, ['김새']), { send: [], dropped: [] });
+});
+
+test('officeSavedText: 저장한 뒤 글 — 뺀 이름이 있으면 같이 알려요', () => {
+  assert.equal(officeSavedText([]), '저장했어요');
+  assert.equal(officeSavedText(['박시험']), '저장했어요. 명단에 없는 박시험은(는) 개통실에서 뺐어요');
+  assert.equal(officeSavedText(['박시험', '최시험']), '저장했어요. 명단에 없는 박시험, 최시험은(는) 개통실에서 뺐어요');
+});
+
+test('officeChecked: [명단 새로 받기]로 다시 그릴 때 저장하지 않은 체크를 그대로 얹어요(새 눈 점검 DOOR-3)', () => {
+  const saved = ['박시험', '김새'];
+  // 보통(저장한 뒤 · 처음 그릴 때): 저장된 이름이면 체크.
+  assert.equal(officeChecked('박시험', saved, null), true);
+  assert.equal(officeChecked('이직원', saved, null), false);
+  assert.equal(officeChecked('박시험', saved, undefined), true);
+  // 다시 그릴 때: 화면에 있던 체크가 저장된 값보다 먼저예요(체크만 하고 저장하지 않은 것 · 풀기만 한 것).
+  const kept = new Map([['이직원', true], ['박시험', false]]);
+  assert.equal(officeChecked('이직원', saved, kept), true);
+  assert.equal(officeChecked('박시험', saved, kept), false);
+  // 화면에 없던 이름(명단에 새로 들어온 사람 · 흐린 줄이던 사람)은 저장된 값이에요.
+  assert.equal(officeChecked('김새', saved, kept), true);
+  assert.equal(officeChecked('새사람', saved, kept), false);
+  // 저장된 값을 못 읽었거나 꼴이 다르면 체크하지 않아요.
+  assert.equal(officeChecked('박시험', null, null), false);
+  assert.equal(officeChecked('박시험', undefined, new Map()), false);
+  assert.equal(officeChecked('박시험', saved, new Map([['박시험', 'yes']])), false);
+});
+
+test('minVersionCheck: 최소 앱 버전을 저장하기 전에 막히는 폰을 세고 물을 글을 줘요(ADMIN-7)', () => {
+  const phone = (app_version, more = {}) => ({ kind: 'app', state: 'approved', shared: false, app_version, ...more });
+  const two = [phone('0.7.3'), phone('0.7.2')];
+  // 0.7.3을 치려다 7.0.3: 두 대 다 막혀요.
+  const typo = minVersionCheck('7.0.3', '0.7.2', two);
+  assert.equal(typo.error, undefined);
+  assert.equal(typo.blocked, 2);
+  assert.ok(typo.question.includes('7.0.3') && typo.question.includes('2대'), typo.question);
+  const one = minVersionCheck('0.7.3', '0.7.2', two);
+  assert.equal(one.blocked, 1);
+  assert.ok(one.question.includes('0.7.3') && one.question.includes('1대'), one.question);
+  // 막히는 폰이 없으면 묻지 않아요.
+  assert.deepEqual(minVersionCheck('0.7.2', '0.7.1', two), { blocked: 0, unknown: 0, question: null });
+  // 모양이 틀리면 저장하지 않고 알려요(빈 칸 · 숫자 둘 · 글자 · 앞뒤 빈칸 · v).
+  for (const bad of ['0.73', '', ' ', '1.2.3.4', 'a.b.c', '0.7.x', 'v0.7.3', '0.7.3 ', '0..3', '-1.0.0', '4294967296.0.0', null, undefined]) {
+    assert.deepEqual(minVersionCheck(bad, '0.7.2', two), { error: '숫자.숫자.숫자로 적어 주세요(예: 0.7.3)' }, String(bad));
+  }
+  // 숫자로 견줘요: 0.10.0은 0.9.0보다 높아요.
+  assert.equal(minVersionCheck('0.10.0', '0.9.0', [phone('0.9.0')]).blocked, 1);
+  assert.equal(minVersionCheck('0.9.0', '0.8.0', [phone('0.10.0')]).blocked, 0);
+  assert.equal(minVersionCheck('1.0.0', '0.9.0', [phone('0.99.99')]).blocked, 1);
+  // 브라우저 · 해제 · 거절 · 대기 기기는 세지 않아요. 공용 폰은 세요.
+  const mixed = [
+    { kind: 'pc', state: 'approved', app_version: '0.1.0' },
+    phone('0.1.0', { state: 'released' }), phone('0.1.0', { state: 'rejected' }), phone('0.1.0', { state: 'pending' }),
+    phone('0.1.0', { shared: true }),
+  ];
+  assert.equal(minVersionCheck('0.7.3', '0.7.2', mixed).blocked, 1);
+  // 지금 값과 같으면(바뀌는 것이 없어요) 묻지 않아요. 내려도 여전히 막히는 폰이 있으면 물어요.
+  assert.equal(minVersionCheck('0.7.3', '0.7.3', two).question, null);
+  assert.equal(minVersionCheck('0.7.3', '0.7.3', two).blocked, 1);
+  assert.ok(minVersionCheck('0.7.3', '7.0.3', two).question.includes('1대'));
+  // 판을 모르는 폰(아직 입고·이동을 안 한 폰): 올릴 때는 막힐 수 있다고 물어요. 내릴 때는 묻지 않아요.
+  const unknown = [phone(null), phone('0.7.3')];
+  const up = minVersionCheck('0.7.3', '0.7.2', unknown);
+  assert.deepEqual([up.blocked, up.unknown], [0, 1]);
+  assert.ok(up.question.includes('모르는 폰 1대'), up.question);
+  assert.equal(minVersionCheck('0.7.1', '0.7.2', unknown).question, null);
+  const both = minVersionCheck('0.7.4', '0.7.2', unknown);
+  assert.deepEqual([both.blocked, both.unknown], [1, 1]);
+  assert.ok(both.question.includes('폰 1대') && both.question.includes('모르는 폰 1대'), both.question);
+  // 지금 값이 없거나 모르는 꼴이면 올리는 것으로 봐요.
+  assert.ok(minVersionCheck('0.7.3', null, unknown).question);
+  // 기기 목록을 읽지 못했으면(null) 올릴 때 한 번 물어요.
+  const unread = minVersionCheck('7.0.3', '0.7.2', null);
+  assert.deepEqual([unread.blocked, unread.unknown], [0, 0]);
+  assert.ok(unread.question.includes('7.0.3') && unread.question.includes('읽지 못했어요'), unread.question);
+  assert.equal(minVersionCheck('0.7.1', '0.7.2', null).question, null);
+  assert.equal(minVersionCheck('0.7.2', '0.7.2', null).question, null);
+  // 승인된 폰이 하나도 없으면 묻지 않아요.
+  assert.equal(minVersionCheck('7.0.3', '0.7.2', []).question, null);
+});
+
+test('appVersionsText: 지금 폰 앱 판 한 줄(높은 판부터, 모르는 폰은 맨 뒤)', () => {
+  const phone = (app_version, state = 'approved') => ({ kind: 'app', state, shared: false, app_version });
+  assert.equal(appVersionsText([phone('0.7.2'), phone('0.10.0'), phone('0.7.2'), phone(null), { kind: 'pc', state: 'approved' },
+    phone('0.1.0', 'released')]), '0.10.0 1대 · 0.7.2 2대 · 모름 1대');
+  assert.equal(appVersionsText([phone('0.7.3')]), '0.7.3 1대');
+  assert.equal(appVersionsText([]), '승인된 폰이 없어요');
+  assert.equal(appVersionsText([{ kind: 'pc', state: 'approved' }]), '승인된 폰이 없어요');
+  assert.equal(appVersionsText(null), '읽지 못했어요');
 });
 
 // ── 2단계(계획 2B) ──
@@ -845,6 +1073,24 @@ test('hideItems: 숨김 키 모양(약속 1-2)', () => {
   }
 });
 
+test('hideValue: ⑥ 저장 값은 방금 다시 읽은 숨김 표에 이 화면에서 바꾼 것만 얹어요(ADMIN-5: 저절로 숨긴 새 항목이 다시 보이지 않게)', () => {
+  const fresh = { 부가: ['SK|새부가'], 단말: ['SK|X'] };
+  // 끄면(보이기 거짓) 숨김에 더하고, 그 사이 서버가 숨긴 'SK|새부가'와 다른 종류는 그대로예요.
+  assert.deepEqual(hideValue(fresh, '부가', new Map([['SK|A', false]])), { 부가: ['SK|새부가', 'SK|A'], 단말: ['SK|X'] });
+  // 켜면(보이기 참) 그 키만 숨김에서 빠져요.
+  assert.deepEqual(hideValue(fresh, '부가', new Map([['SK|새부가', true]])), { 부가: [], 단말: ['SK|X'] });
+  assert.deepEqual(hideValue(fresh, '단말', new Map([['SK|X', true], ['SK|Y', false]])), { 부가: ['SK|새부가'], 단말: ['SK|Y'] });
+  // 이미 그 상태면 그대로(겹쳐 넣지 않아요). 바꾼 것이 없으면 다시 읽은 값 그대로예요.
+  assert.deepEqual(hideValue(fresh, '부가', new Map([['SK|새부가', false], ['SK|없던것', true]])), fresh);
+  assert.deepEqual(hideValue(fresh, '부가', new Map()), fresh);
+  // 그 종류가 아직 없으면 새로 만들어요. 받은 값은 고치지 않아요.
+  assert.deepEqual(hideValue(fresh, '요금제', new Map([['KT|P', false]])), { 부가: ['SK|새부가'], 단말: ['SK|X'], 요금제: ['KT|P'] });
+  assert.deepEqual(fresh, { 부가: ['SK|새부가'], 단말: ['SK|X'] });
+  for (const none of [undefined, null, [], 'x']) {
+    assert.deepEqual(hideValue(none, '부가', new Map([['SK|A', false]])), { 부가: ['SK|A'] }, String(none));
+  }
+});
+
 test('importAdmin: 파일 글 → 키 차례대로 넣을 것', () => {
   assert.equal(importAdmin('[]').error, 'JSON 파일이 아니에요');
   assert.equal(importAdmin('x').error, 'JSON 파일이 아니에요');
@@ -853,6 +1099,57 @@ test('importAdmin: 파일 글 → 키 차례대로 넣을 것', () => {
   assert.deepEqual(importAdmin('{"adds":[],"set":{}}').puts.map(p => p[0]), ['set', 'adds']);
   assert.deepEqual(importAdmin('{"adds":[["SK","부가1","a",1,true,true]]}').puts, [['adds', [['SK', '부가1', 'a', 1, true, true]]]]);
   assert.equal(importAdmin('{}').error, '넣을 항목이 없어요');
+});
+
+test('exportAdmin: 지금 관리 값을 [파일로 넣기]가 그대로 받는 글로(ADMIN-8: 넣기 전에 내려받아 둬요)', () => {
+  const values = {
+    xsup: [['SK', 'SM-T000N', '', 100000, null, null, false]],
+    set: { '주요요금제 5G': ['가상요금제', '', ''] },
+    hide: { 단말: ['SK|T000'] },
+    adds: [['SK', '부가1', '가상부가1', 5500, false, true]],
+    note: {}, insfix: {}, combos: [], cardx: {}, xdev: [],
+  };
+  const text = exportAdmin(values);
+  // 내려받은 파일을 그대로 넣으면 아홉 가지가 약속 1-2 차례로, 값은 그대로예요.
+  assert.deepEqual(importAdmin(text).puts, ADMIN_KEYS.map(k => [k, values[k]]));
+  assert.deepEqual(Object.keys(JSON.parse(text)), ADMIN_KEYS);
+  // 아홉 키가 아닌 것(rev 등)은 파일에 넣지 않아요: 넣으면 [파일로 넣기]가 '모르는 항목'으로 거절해요.
+  const more = exportAdmin({ ...values, rev: 7, same: false, zz: 1 });
+  assert.deepEqual(Object.keys(JSON.parse(more)), ADMIN_KEYS);
+  assert.equal(importAdmin(more).error, undefined);
+  // 없는 키는 빼요(파일에 있는 항목만 바뀌어요).
+  assert.deepEqual(importAdmin(exportAdmin({ adds: [], zz: 1 })).puts, [['adds', []]]);
+  assert.deepEqual(Object.keys(JSON.parse(exportAdmin({ note: undefined, adds: [] }))), ['adds']);
+  for (const none of [null, undefined, [], 'x', 3]) assert.equal(exportAdmin(none), '{}', String(none));
+  // 받은 값은 고치지 않아요.
+  assert.deepEqual(values.adds, [['SK', '부가1', '가상부가1', 5500, false, true]]);
+});
+
+test('adminFileName: 내려받는 관리 값 파일 이름(한국 시각 날짜·시각). 영문 · 숫자 · 붙임표 · 점만 써요', () => {
+  assert.equal(adminFileName(1_796_360_703_000), 'goodphone-admin-2026-12-04-1405.json');
+  assert.equal(adminFileName(1_796_360_703_000 + 10 * 3_600_000), 'goodphone-admin-2026-12-05-0005.json');
+  // 한글 이름은 글자 설정이 다른 PC의 브라우저가 못 적어 'download'로 바꿔 버려요(되돌릴 파일을 찾기 어려워져요).
+  assert.match(adminFileName(Date.now()), /^[a-z0-9.-]+$/);
+});
+
+test('importQuestion: [파일로 넣기] 확인 글은 바뀔 마디 이름을 말해요(ADMIN-8)', () => {
+  assert.equal(importQuestion([['adds', []]]),
+    '관리 값 1가지(⑦ 부가서비스 칸)를 파일 값으로 바꿀까요? [예]를 누르면 지금 값을 먼저 파일로 내려받아 둬요.');
+  const all = importQuestion(ADMIN_KEYS.map(k => [k, null]));
+  assert.ok(all.startsWith('관리 값 9가지(④ 통신사별 기본값, ⑤ 날 수, ⑥ 보이기·숨기기, ⑦ 부가서비스 칸, ⑧ 보험 분류, '
+    + '⑨ 결합 할인 표, ⑩ 카드 신청 주소, ⑪ 직접 넣는 단말, ⑫ 직접 넣는 공시)를 파일 값으로 바꿀까요?'), all);
+  // 마디 이름은 [자료] 화면의 제목과 같아요.
+  assert.deepEqual(Object.keys(ADMIN_KEY_NAMES), ADMIN_KEYS);
+  const screen = fs.readFileSync(new URL('../view-salesdata.js', import.meta.url), 'utf8');
+  for (const name of Object.values(ADMIN_KEY_NAMES)) assert.ok(screen.includes(`'${name}'`), name);
+});
+
+test('importBackupNote: 넣은 뒤 글 — 넣기 전 값을 받아 둔 파일 이름과 다시 받는 단추를 알려요(새 눈 점검 ADMIN-8)', () => {
+  assert.equal(importBackupNote('goodphone-admin-2026-12-04-1405.json'),
+    '넣기 전 값은 goodphone-admin-2026-12-04-1405.json 파일로 내려받아 뒀어요. 내려받기 폴더에 그 파일이 없으면 [넣기 전 값 다시 내려받기]를 눌러요.');
+  // 단추 글은 화면의 단추와 같아요.
+  const screen = fs.readFileSync(new URL('../view-salesdata.js', import.meta.url), 'utf8');
+  assert.ok(screen.includes("'넣기 전 값 다시 내려받기'"));
 });
 
 describe('todayCards(화면 U1 [오늘])', () => {
