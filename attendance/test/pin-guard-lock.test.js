@@ -175,3 +175,24 @@ test('pin: change_pin_needs_own_phone — 폰확인을 하면 비밀번호 바�
   g.gs.changePin('김시험', '4826', '5937', other);
   assert.equal(pinCell(), '5937');
 });
+
+test('pin: change_pin_on_store_pc — 매장 PC에서 바꾸려 하면 PC에서는 못 바꾼다고 알려요(PC로 출근을 찍으라고 하지 않아요)', () => {
+  const g = world();
+  const mine = 'p'.repeat(16), pc = 'c'.repeat(16);
+  g.gs.setStaffCell_(2, '등록폰', g.gs.devCell_(mine, 'Android 크롬', '12/01 등록'));
+  g.gs.MEMO_ = {};
+  const cell = (h) => g.sheet('직원').rowDisplay(2)[g.gs.staffCols_()[h]];
+  for (const label of ['Windows 크롬', 'Mac 사파리']) {
+    let msg = '';
+    try { g.gs.changePin('김시험', '0123', '4826', pc, label); } catch (e) { msg = e.message; }
+    assert.match(msg, /매장 PC에서는 비밀번호를 바꿀 수 없어요/, label);
+    assert.match(msg, /PC로 출근을 찍지 마세요/, label);
+    assert.doesNotMatch(msg, /출근을 한 번 찍은 뒤/, label);
+  }
+  assert.equal(cell('PIN'), '0123', '비밀번호는 그대로');
+  assert.equal(cell('새폰요청'), '', '새 폰 승인 요청도 안 생겨요');
+  // 폰에서는 지금 안내 그대로(이 폰으로 출근을 찍어 승인받은 뒤)
+  g.gs.MEMO_ = {};
+  assert.throws(() => g.gs.changePin('김시험', '0123', '4826', 'q'.repeat(16), 'Android 카톡'), /이 폰으로 출근을 한 번 찍은 뒤/);
+  assert.equal(cell('PIN'), '0123');
+});

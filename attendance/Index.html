@@ -2164,7 +2164,7 @@
     if (!cur) return bad('위의 비밀번호 칸에 지금 비밀번호를 먼저 넣어주세요.');
     if (a !== b) return bad('새 비밀번호 두 개가 달라요.');
     $('pinChangeSend').disabled = true;
-    call('changePin', S.me.name, cur, a, deviceId()).then(function () {
+    call('changePin', S.me.name, cur, a, deviceId(), deviceLabel()).then(function () {
       $('pin').value = a;
       if ($('remember').checked) mem.set('att:pin:' + S.me.name, a);
       $('weakPin').hidden = true;
@@ -2612,9 +2612,11 @@
   if (onPC() && !mem.get('att:pcClean')) {
     var oldKeys = [];
     try { for (var ki = 0; ki < localStorage.length; ki++) oldKeys.push(localStorage.key(ki)); } catch (e) { /* 저장 공간을 못 읽으면 그냥 둬요 */ }
-    oldKeys.forEach(function (k) { if (/^att:(pin:|name$|draft$)/.test(k || '')) mem.set(k, null); });
+    oldKeys.forEach(function (k) { if (/^att:(pin:|name$|draft$|join$)/.test(k || '')) mem.set(k, null); });
     mem.set('att:pcClean', '1');
   }
+  /* 매장 PC: 입사 등록 기다리는 화면은 그 창에서만. 다시 열면(다음 사람) 앞사람 이름·반려 이유가 안 보이게 처음 화면부터 */
+  if (onPC()) mem.set('att:join', null);
   /* 빠르게 열기: 지난번에 받은 이름 목록이 있고 이 폰에서 고른 이름이 있으면, 목록을 다시 받기 전에 바로 내 화면을 열어요
      (내 오늘 기록과 이름 목록을 동시에 받아요). 새 목록이 오면 바뀐 것만 맞춰요 */
   var early = null;

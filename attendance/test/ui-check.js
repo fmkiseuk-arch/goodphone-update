@@ -1467,9 +1467,20 @@ async function seen(x, sel) {
   assert.deepEqual(await pinKeys(pcj), [], 'PC에는 비밀번호를 남기지 않아요: ' + JSON.stringify(pcMem));
   assert.equal(pcMem['att:name'], undefined, 'PC에는 이름도 남기지 않아요');
   assert.equal(pcMem['att:draft'], undefined, '보낸 뒤 쓰던 내용(주소·계좌)도 PC에서 지워요');
-  assert.equal(pcMem['att:join'], '삼신입', '기다리는 화면은 그대로 떠요');
-  await pcj.page.click('#waitBack');
-  assert.equal((await stored(pcj))['att:join'], undefined, '기다리는 화면을 닫으면 PC에서 등록 이름도 지워요');
+  assert.equal(pcMem['att:join'], '삼신입', '같은 창에서는 기다리는 화면이 그대로 떠요');
+  // 창을 닫았다 다시 열면(다음 사람) 앞사람의 기다리는 화면이 아니라 처음 화면이 떠요. 등록 이름도 PC에서 지워요
+  const pcjOpened = () => pcj.page.locator('#joinCard:not([hidden]), #waitCard:not([hidden])').first().waitFor();
+  await pcj.page.reload();
+  await pcjOpened();
+  assert.equal(await pcj.page.isHidden('#waitCard'), true, '앞사람 기다리는 화면이 안 떠요');
+  assert.equal((await stored(pcj))['att:join'], undefined, '다시 열면 PC에서 등록 이름을 지워요');
+  // 사장님이 반려해도 다음에 그 PC를 연 사람에게 앞사람 이름·반려 이유가 안 보여요
+  g.gs.adminJoin('582941', '삼신입', false, { reason: '가상 반려 이유' });
+  await pcj.page.reload();
+  await pcjOpened();
+  assert.equal(await pcj.page.isHidden('#waitCard'), true);
+  assert.equal(await pcj.page.inputValue('#jName'), '', '앞사람 이름이 채워지지 않아요');
+  assert.doesNotMatch(await pcj.page.textContent('#joinMsg'), /반려/, '앞사람 반려 이유가 안 보여요');
   assert.deepEqual(pcj.errors, []);
   await pcj.page.close();
   // 비밀번호가 없는 직원이 PC에서 [시작하기](처음 인사 정보 + 비밀번호 정하기)
@@ -1541,6 +1552,28 @@ async function seen(x, sel) {
   assert.equal(await pcf.page.inputValue('#pin'), '', '다시 골라도 비밀번호가 채워지지 않아요');
   assert.deepEqual(pcf.errors, []);
   await pcf.page.close();
+  // 매장 PC에서 [비밀번호 바꾸기]: 폰이 등록된 직원이면 PC에서는 못 바꾼다고 알려요(PC로 출근을 찍으라고 하지 않아요)
+  g.gs.MEMO_ = {};
+  const junPin = g.gs.staff_().find((x) => x.name === '박준호').pin;
+  const pcp = await open(browser, 'Index.html', g, { ...ON_PC, device: 'a6a6a6a6a6a6a6a6' });
+  await seen(pcp, '#lockCard:not([hidden])');
+  await pcp.page.fill('#scode', '7392');
+  await pcp.page.click('#scodeGo');
+  await pcp.page.getByRole('button', { name: '박준호' }).click();
+  await seen(pcp, '#me:not([hidden])');
+  await pcp.page.fill('#pin', junPin);
+  await pcp.page.click('#pinChangeBtn');
+  await pcp.page.fill('#newPin', '4826');
+  await pcp.page.fill('#newPin2', '4826');
+  await pcp.page.click('#pinChangeSend');
+  await pcp.page.waitForFunction(() => /바꿀 수|바꿨어요/.test(document.getElementById('pinChangeMsg').textContent));
+  const pcpMsg = await pcp.page.textContent('#pinChangeMsg');
+  assert.match(pcpMsg, /매장 PC에서는 비밀번호를 바꿀 수 없어요/, pcpMsg);
+  assert.doesNotMatch(pcpMsg, /출근을 한 번 찍은 뒤/);
+  g.gs.MEMO_ = {};
+  assert.equal(g.gs.staff_().find((x) => x.name === '박준호').pin, junPin, '비밀번호는 그대로');
+  assert.deepEqual(pcp.errors, []);
+  await pcp.page.close();
 
   // 가로 스크롤이 생기면 안 돼요
   for (const x of [s, far, pj, a, d, m, jn, jr]) {

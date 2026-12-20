@@ -1075,6 +1075,26 @@ test('지원 근무: 다른 매장에서 출근하면 휴무표에 매장 이름
   assert.ok(rows.some((x) => x[0] === '2026-11-19' && x[2] === '이지은' && x[4] === '왕십리'));
 });
 
+test('두 매장 점장 칸에 적힌 사람이 맡은 다른 매장에서 출근하면 [의심기록] 다른 매장에서 찍음이 안 남아요(일반 직원은 남아요)', () => {
+  const g = v3();
+  g.gs.adminSetPlace('582941', '가산', GASAN.lat, GASAN.lng);
+  g.sheet('매장').getRange(3, 8).setValue('박점장'); // 소속은 왕십리, 가산 점장 칸에도 적음
+  g.gs.MEMO_ = {};
+  g.setKst('2026-11-16 12:40');
+  const r = punch(g, '박점장', '246813', 'in', { ...GASAN, acc: 10 }, 'eeeeeeeeeeeeeeee');
+  assert.deepEqual([r.support, r.late], ['가산', 40], '지원 근무 집계와 지원 간 매장 시간 기준 지각은 그대로');
+  assert.deepEqual(suspects(g).filter((x) => x[2] === '다른 매장에서 찍음').map((x) => x[1]), [], '맡은 매장 출근은 계획된 근무예요');
+  punch(g, '김민우', '0123', 'in', { ...GASAN, acc: 10 });
+  assert.deepEqual(suspects(g).filter((x) => x[2] === '다른 매장에서 찍음').map((x) => x[1]), ['김민우'], '일반 직원은 그대로 남아요');
+});
+
+test('README [의심기록] 표에 다른 매장에서 찍음이 있어요(그 매장 점장은 빼요)', () => {
+  const text = require('fs').readFileSync(require('path').join(__dirname, '..', 'README.md'), 'utf8');
+  const a = text.indexOf('\n### [의심기록] 탭\n');
+  const table = text.slice(a, text.indexOf('\n### ', a + 1));
+  assert.match(table, /\n\| 다른 매장에서 찍음 \| [^\n]*계획 없이 다른 매장에서 출근[^\n]*그 매장 점장은 빼요[^\n]*\|\n/);
+});
+
 test('처음 한 번 동의해야 찍혀요. 동의한 날짜가 [직원] 동의 칸에 남아요', () => {
   const g = fresh();
   g.setKst('2026-11-16 09:58');
@@ -1418,6 +1438,59 @@ test('점장이 매장 위치를 150m 안으로 여러 번 나눠 옮겨도: 처
   g.gs.adminSetPlace('582941', '왕십리', STORE.lat, STORE.lng);
   g.gs.MEMO_ = {};
   assert.equal(g.gs.info_(g.gs.settings_()).stores.find((s) => s.name === '왕십리').placeFrom, '');
+});
+
+test('점장이 옮긴 매장 위치를 안내대로 시트 [매장] 탭에 예전 좌표를 적어 되돌리면: [설정]에 "다시 등록" 빨간 글 대신 되돌림이 보여요', () => {
+  const g = v3(); // 사장님이 앱으로 등록한 왕십리 위치는 37.5665, 126.978
+  tgOn(g);
+  g.setKst('2026-11-16 15:00');
+  g.gs.adminSetPlace(MGR, '왕십리', STORE.lat + 200 / 111195, STORE.lng, 10); // 북쪽으로 약 200m
+  const m = /예전 좌표: ([\d.]+), ([\d.]+)/.exec(sentTo(g, '555').at(-1));
+  assert.ok(m, sentTo(g, '555').at(-1));
+  const s0 = g.gs.storeOf_('왕십리');
+  g.sheet('매장').getRange(s0.row, s0.cLat + 1).setValue(m[1]); // 사장님이 시트에 예전 좌표를 다시 적음
+  g.sheet('매장').getRange(s0.row, s0.cLng + 1).setValue(m[2]);
+  g.gs.MEMO_ = {};
+  const st = plain(g.gs.adminToday('582941')).info.stores.find((s) => s.name === '왕십리');
+  assert.equal(st.typed, false, '앱으로 등록한 기록이 없는 좌표가 아니에요');
+  assert.match(st.placeBy, /예전 좌표로 되돌림/);
+  assert.equal(st.placeFrom, '');
+  // 그 뒤 점장이 다시 300m 옮기면 처음 위치는 되돌린 좌표예요
+  g.gs.adminSetPlace(MGR, '왕십리', STORE.lat + 300 / 111195, STORE.lng, 10);
+  g.gs.MEMO_ = {};
+  const base = g.gs.placeRecs_()['왕십리'].base;
+  assert.deepEqual([base.lat, base.lng], [m[1], m[2]]);
+  // 또 옮긴 걸 같은 좌표로 또 되돌려도 되돌림이에요(사장님이 앱으로 등록했던 좌표라서)
+  g.sheet('매장').getRange(s0.row, s0.cLat + 1).setValue(m[1]);
+  g.sheet('매장').getRange(s0.row, s0.cLng + 1).setValue(m[2]);
+  g.gs.MEMO_ = {};
+  const st2 = plain(g.gs.adminToday('582941')).info.stores.find((s) => s.name === '왕십리');
+  assert.equal(st2.typed, false);
+  assert.match(st2.placeBy, /예전 좌표로 되돌림/);
+});
+
+test('시트에 손으로 적은 좌표(앱으로 등록한 적 없음)로 되돌리면 되돌림으로 보지 않아요: [설정]에 "다시 등록" 빨간 글이 그대로', () => {
+  const g = v3();
+  tgOn(g);
+  g.setKst('2026-11-16 15:00');
+  const X = ['37.570097', '126.978000']; // 사장님이 지도에서 옮겨 적은 좌표(매장에서 북쪽으로 약 400m)
+  const s0 = g.gs.storeOf_('왕십리');
+  const put = (p) => { g.sheet('매장').getRange(s0.row, s0.cLat + 1).setValue(p[0]); g.sheet('매장').getRange(s0.row, s0.cLng + 1).setValue(p[1]); g.gs.MEMO_ = {}; };
+  const view = () => plain(g.gs.adminToday('582941')).info.stores.find((s) => s.name === '왕십리');
+  put(X);
+  assert.equal(view().typed, true, '손으로 적은 좌표');
+  g.gs.adminSetPlace(MGR, '왕십리', STORE.lat, STORE.lng, 10); // 점장이 매장 안에서 [다시 등록]
+  assert.match(sentTo(g, '555').at(-1), /예전 좌표: 37\.570097, 126\.978000/);
+  g.gs.MEMO_ = {};
+  assert.equal(view().typed, false);
+  put(X); // 알림을 보고 시트를 X로 되돌림
+  const st = view();
+  assert.equal(st.typed, true, '앱으로 등록한 기록이 없는 좌표예요(매장 안에서 [다시 등록]이 맞는 안내)');
+  assert.doesNotMatch(st.placeBy, /되돌림/);
+  // 점장이 또 옮긴 뒤 X로 되돌려도(처음 위치가 X) 그대로예요
+  g.gs.adminSetPlace(MGR, '왕십리', STORE.lat, STORE.lng, 10);
+  put(X);
+  assert.equal(view().typed, true);
 });
 
 test('직원 텔레그램 알림 켜기: 링크 → [시작] → 연결 확인. 사장님 연결은 직원 메시지를 건너뛰어요', () => {

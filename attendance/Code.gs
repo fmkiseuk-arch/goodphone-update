@@ -328,8 +328,9 @@ function punch(req) {
   var away = place.store && p.store && place.store !== p.store ? storeOf_(place.store) : null;
   var own = sched, changed = changes_().some(function (r) { return parseDate_(r[0]) === now.date && String(r[1]).trim() === p.name; });
   // 위치로만 잡힌 지원 출근인데 휴무표(지원 매장·대타)·근무변경에 계획이 없으면 [의심기록]에도 남겨요(찍은 뒤에. README '다른 매장에서 찍음')
+  // 그 매장 점장 칸에 적힌 사람(두 매장을 맡은 점장)이 맡은 매장에서 찍은 건 계획된 근무로 봐요
   var mk0 = type === 'in' && away && !changed ? String(dayMark_(p.name, now.date) || '') : '';
-  var unplanned = type === 'in' && away && !changed && mk0.indexOf('대타') < 0 && supportOf_(mk0, storeNames_()) !== away.name;
+  var unplanned = type === 'in' && away && !changed && mk0.indexOf('대타') < 0 && supportOf_(mk0, storeNames_()) !== away.name && (away.managers || []).indexOf(p.name) < 0;
   if (!away) {
     var ts = typedAway_(set, p, now.date, place, req);
     if (ts) { away = ts; place = { dist: place.dist, store: ts.name, memo: (place.memo ? place.memo + ', ' : '') + '휴무표에 적힌 지원 매장' }; }
@@ -1072,12 +1073,14 @@ function missingOut_(name, today) {
 }
 
 /** 직원이 직접 비밀번호 바꾸기. device: 이 폰 번호(폰확인을 하면 등록된 내 폰이어야 해요). */
-function changePin(name, pin, newPin, device) {
+function changePin(name, pin, newPin, device, label) {
   var p = person_(name);
   if (!p.pin) throw new Error('아직 비밀번호가 없어요. 출근을 찍을 때 정하면 돼요.');
   checkPin_(p, pin, false, device);
   // 폰확인을 하면 등록된 내 폰에서만 바꿔요(남이 맞혀 본 비밀번호로 자기 폰에서 바꾸면 내가 다음 출근 때 막혀요)
+  // 매장 PC에서 막히면 PC로 출근을 찍으라고 하지 않아요(PC가 '새 폰 승인 요청'으로 가요)
   if (settings_().device !== '안함' && (p.deviceIds || []).length && !hasDev_(p, cleanDevId_(device))) {
+    if (PC_LABEL_RE.test(String(label || ''))) throw new Error('매장 PC에서는 비밀번호를 바꿀 수 없어요. 등록된 내 폰의 직원 화면에서 [비밀번호 바꾸기]를 하거나 사장님께 말해 주세요(PC로 출근을 찍지 마세요).');
     throw new Error('비밀번호는 등록된 내 폰에서만 바꿀 수 있어요. 이 폰으로 출근을 한 번 찍은 뒤(새 폰이면 사장님 승인 뒤) 다시 해주세요. 급하면 사장님께 말하면 바로 바꿔 줘요.');
   }
   newPin = String(newPin == null ? '' : newPin).trim();
@@ -1550,8 +1553,10 @@ function adminSetPlace(cred, store, lat, lng, acc) {
   if (st.lat != null && st.lng != null) {
     moved = Math.round(distance_(st.lat, st.lng, lat, lng));
     var same = old && Math.abs(Number(old.lat) - st.lat) < 5e-7 && Math.abs(Number(old.lng) - st.lng) < 5e-7;
-    prev = { lat: st.lat.toFixed(6), lng: st.lng.toFixed(6), at: same ? old.at : '', by: same ? old.by || '' : '' };
-    base = same && old.base ? old.base : { lat: prev.lat, lng: prev.lng };
+    // 사장님이 안내대로 시트에 예전 좌표를 다시 적어 되돌린 곳이면 앱으로 등록했던 기록을 이어받아요(또 옮겼다 되돌려도 '손으로 적은 좌표'가 안 되게)
+    var back = same ? null : placeBack_(old, st.lat, st.lng);
+    prev = { lat: st.lat.toFixed(6), lng: st.lng.toFixed(6), at: same ? old.at : back ? back.at || '' : '', by: same ? old.by || '' : back ? back.by || '' : '' };
+    base = same && old.base ? old.base : { lat: prev.lat, lng: prev.lng, at: prev.at }; // at ''이면 손으로 적은 좌표(placeBack_)
     chk = same && old.chk ? old.chk : base;
     fromBase = distance_(Number(base.lat), Number(base.lng), lat, lng);
   }
@@ -1576,11 +1581,26 @@ function placeRecs_() {
   try { return JSON.parse(PropertiesService.getScriptProperties().getProperty('places') || '{}') || {}; } catch (err) { return {}; }
 }
 
+/**
+ * 시트 좌표(lat, lng)가 places 기록 r의 예전 좌표(prev)·처음 좌표(base) 중 앱으로 등록했던 곳과 같으면 그 기록(안내대로 시트에 다시 적어 되돌린 곳).
+ * 손으로 적었던 좌표(at '')로 되돌린 건 아니에요(그건 매장 안에서 [다시 등록]이 맞아요). at이 없는 예전 base 기록은 되돌림으로 봐요.
+ */
+function placeBack_(r, lat, lng) {
+  var at = function (x) { return x && Math.abs(Number(x.lat) - lat) < 5e-7 && Math.abs(Number(x.lng) - lng) < 5e-7; };
+  if (!r) return null;
+  if (at(r.prev)) return r.prev.at ? r.prev : null;
+  return at(r.base) && r.base.at !== '' ? r.base : null;
+}
+
 /** 매장 좌표가 앱으로 등록한 그대로인지 보고, [설정]에 보여 줄 말을 돌려줘요. 시트에서 손으로 적거나 바꾼 좌표는 typed. */
 function placeView_(st, recs, admin) {
   if (st.lat == null || st.lng == null) return { placeBy: '', typed: false };
   var r = recs[st.name];
   var same = r && Math.abs(Number(r.lat) - st.lat) < 5e-7 && Math.abs(Number(r.lng) - st.lng) < 5e-7;
+  // 옮긴 위치를 안내대로 시트에 예전(처음) 좌표를 다시 적어 되돌렸으면 '손으로 적은 좌표'가 아니에요(다시 등록하라고 하지 않아요)
+  if (!same && placeBack_(r, st.lat, st.lng)) {
+    return { placeBy: '예전 좌표로 되돌림 · ' + mmdd_(String(r.at).slice(0, 10)) + ' ' + (admin && r.by ? r.by + ' 점장이 ' : '') + '옮긴 위치에서', typed: false, from: '' };
+  }
   if (!same) return { placeBy: '', typed: true };
   // 사장님 화면: 점장이 처음 위치에서 150m 넘게 옮겼으면 처음 좌표를 보여줘요(잘못 옮겼으면 되돌릴 수 있게)
   var b = admin && r.base, d = b ? distance_(Number(b.lat), Number(b.lng), st.lat, st.lng) : 0;
@@ -10223,7 +10243,7 @@ function moveFrom_(r) { var m = r && r.kind === '바꾸기' ? /^(\d{4}-\d{2}-\d{
 /**
  * [출퇴근기록] 마지막 500줄. 이번 실행에서 한 번만 읽어요(기록을 쓰면 잊어요: logForget_).
  * 오늘·어제 줄은 늘 맨 아래에 붙어서 여기에 다 있어요(하루에 500줄 넘게 쓰지 않아요).
- * 단, 사장님이 탭을 이름순 등으로 정렬하면 오늘 줄이 위로 가요. 그래서 ordered(꼬리 줄이 날짜 순인지)를 같이 줘요.
+ * 단, 사장님이 탭을 이름순 등으로 정렬하면 오늘 줄이 위로 가요. 그래서 ordered(꼬리 줄이 날짜 순이고 오늘·어제 앱이 붙인 줄이 다 꼬리에 있는지)를 같이 줘요.
  * ordered가 false면 오늘·어제도 앞쪽 줄까지 찾아요(findLog_·logPick_ 등. 같은 날 줄이 또 생기거나 결근?이 적히지 않게).
  */
 function logTail_(sh) {
@@ -10233,8 +10253,60 @@ function logTail_(sh) {
     if (last < 2) return { first: 2, last: last, vals: [], ordered: true };
     var first = Math.max(2, last - 499);
     var vals = sh.getRange(first, 1, last - first + 1, LOG_HEAD.length).getDisplayValues();
-    return { first: first, last: last, vals: vals, ordered: logOrdered_(vals) };
+    return { first: first, last: last, vals: vals, ordered: logOrdered_(vals) && logKept_(vals) };
   });
+}
+
+/**
+ * 오늘·어제 앱이 맨 아래에 붙인 줄이 다 꼬리 안에 있는지.
+ * 매장·이름 칸으로 정렬했는데 맨 아래 묶음(한 매장·한 사람 줄)이 500줄을 넘으면 꼬리는 날짜 순이라 logOrdered_가 못 알아채요.
+ * 그래서 writeLog_가 줄을 붙일 때 날짜별로 센 수(logCount_)보다 꼬리의 그 날짜 줄이 적으면 탭 날짜 칸에서 그 날짜 줄을 한 번 세요.
+ * 탭에는 다 있는데 꼬리에 모자라면 정렬로 옮겨진 거예요. 탭에도 모자라면 사장님이 오늘·어제 줄을 지운 거라서
+ * 센 수를 탭에 남은 수로 낮추고(logUncount_. 다음부터 다시 세지 않게) 그 수로 봐요(지운 걸 정렬로 잘못 알리지 않게).
+ * 줄 자리는 안 봐요: 위쪽 옛 줄을 지우거나 날짜 칸으로 다시 정렬해 되돌리면 그대로 빠른 길이에요.
+ */
+function logKept_(vals) {
+  var day = logDay_(), n = {}, low = null;
+  vals.forEach(function (v) { var d = parseDate_(v[C.date]); if (d && day[d]) n[d] = (n[d] || 0) + 1; });
+  var ok = Object.keys(day).every(function (d) {
+    var k = n[d] || 0;
+    if (k >= day[d]) return true;
+    var all = logDates_().d.filter(function (x) { return x === d; }).length;
+    if (all >= day[d]) return false;
+    (low = low || {})[d] = [day[d], all];
+    return k >= all;
+  });
+  if (low) logUncount_(low);
+  return ok;
+}
+
+// 지운 줄만큼 센 수를 낮춰요: low {날짜: [본 수, 탭에 남은 수]}. 그 사이 다른 실행이 붙여 센 줄은 더하고, 더 낮춘 실행이 있으면 그대로 둬요
+function logUncount_(low) {
+  try {
+    var day = logDay_();
+    Object.keys(low).forEach(function (d) { if (day[d]) day[d] = Math.min(day[d], low[d][1] + Math.max(0, day[d] - low[d][0])); });
+    PropertiesService.getScriptProperties().setProperty('logDay', JSON.stringify(day));
+  } catch (err) { console.error(err); }
+}
+
+// 스크립트 속성 logDay {날짜: 앱이 맨 아래에 붙인 줄 수}에서 오늘·어제 것만
+function logDay_() {
+  var y = addDays_(nowKst_().date, -1), raw = null, out = {};
+  try { raw = JSON.parse(PropertiesService.getScriptProperties().getProperty('logDay') || '{}'); } catch (err) { raw = null; }
+  Object.keys(raw && typeof raw === 'object' ? raw : {}).forEach(function (d) { var k = Number(raw[d]); if (d >= y && k > 0) out[d] = k; });
+  return out;
+}
+
+// writeLog_가 맨 아래에 새 줄을 붙였을 때 그 날짜(오늘·어제만) 수를 하나 늘려요. '테스트' 줄은 [테스트 지우기]가 지우니까 안 세요.
+// 세기에 실패해도 기록은 이미 적혔으니 출퇴근을 막지 않아요(못 세면 정렬을 덜 알아챌 뿐이에요)
+function logCount_(v) {
+  try {
+    var d = parseDate_(v[C.date]);
+    if (!d || d < addDays_(nowKst_().date, -1) || String(v[C.name]).trim() === TEST_NAME) return;
+    var day = logDay_();
+    day[d] = (day[d] || 0) + 1;
+    PropertiesService.getScriptProperties().setProperty('logDay', JSON.stringify(day));
+  } catch (err) { console.error(err); }
 }
 
 /**
@@ -10281,12 +10353,15 @@ function findLog_(sh, date, name) {
 }
 
 function writeLog_(sh, row, v) {
+  // 맨 아래에 새 줄을 붙이면 날짜별로 세요(정렬 알아채기: logKept_)
+  var add = row > sh.getLastRow();
   if (row > sh.getMaxRows()) sh.insertRowsAfter(sh.getMaxRows(), 200);
   var out = v.slice();
   [C.dIn, C.dOut].forEach(function (c) { out[c] = out[c] === '' ? '' : toNum_(out[c]); });
   var rg = sh.getRange(row, 1, 1, LOG_HEAD.length);
   rg.setNumberFormats([LOG_FMT]);
   rg.setValues([out]);
+  if (add) logCount_(v);
   logForget_(); // 읽어 둔 기록은 이제 옛것이에요
 }
 
@@ -10364,7 +10439,7 @@ function auth_(cred) {
     if (!p.pin) throw new Error('아직 비밀번호가 없어요. 직원 화면에서 이름을 누르고 인사 정보를 넣으면서 비밀번호를 정해주세요(점장 화면은 6자리).');
     if (!String(cred.pin == null ? '' : cred.pin).trim()) throw new Error('비밀번호를 넣어주세요.');
     // 점장 화면은 직원 휴대폰 번호·대신 찍기가 있어서 6자리 비밀번호가 있어야 열려요(4자리는 맞혀 보기 쉬워요)
-    if (String(p.pin).length < 6) throw new Error('점장 화면은 비밀번호 6자리가 필요해요. 직원 화면 아래 [비밀번호 바꾸기]에서 6자리로 바꾼 뒤 들어와 주세요.');
+    if (String(p.pin).length < 6) throw new Error('점장 화면은 비밀번호 6자리가 필요해요. 내 폰의 직원 화면 아래 [비밀번호 바꾸기]에서 6자리로 바꾼 뒤 들어와 주세요.');
     var mdev = cleanDevId_(cred.dev), mok = String(cred.pin == null ? '' : cred.pin).trim() === p.pin;
     guardAll_('mgr:' + p.name, 10, mok, '점장 화면 비밀번호가 여러 번 틀려서 잠깐 막혔어요. 10분 뒤에 다시 해주세요.');
     guard_('mgr:' + p.name + ':' + (mdev || '-'), mok, '비밀번호가 틀렸어요.', function (n) {
@@ -11425,15 +11500,20 @@ function logRows_(prefix) {
   return memo_('log:' + prefix, function () { return logRows0_(prefix); });
 }
 
+/** [출퇴근기록] 날짜 칸 전체(줄마다 날짜, 못 읽으면 ''). 이번 실행에서 한 번만 읽어요(logPick_·logKept_). */
+function logDates_() {
+  return memo_('logDates', function () {
+    var sh = sheet_(SHEETS.log), n = sh.getLastRow();
+    return { sh: sh, d: n < 2 ? [] : sh.getRange(2, C.date + 1, n - 1, 1).getDisplayValues().map(function (r) { return parseDate_(r[0]) || ''; }) };
+  });
+}
+
 /** prefix에 맞는 [출퇴근기록] 줄(화면 글자 그대로). */
 function logPick_(prefix) {
   if (prefix.length === 10 && prefix >= addDays_(nowKst_().date, -1) && logTail_().ordered) { // 정렬돼 꼬리가 날짜 순이 아니면 날짜 칸으로 골라요
     return logTail_().vals.filter(function (v) { return parseDate_(v[C.date]) === prefix; });
   }
-  var idx = memo_('logDates', function () {
-    var sh = sheet_(SHEETS.log), n = sh.getLastRow();
-    return { sh: sh, d: n < 2 ? [] : sh.getRange(2, C.date + 1, n - 1, 1).getDisplayValues().map(function (r) { return parseDate_(r[0]) || ''; }) };
-  });
+  var idx = logDates_();
   // 맞는 줄들을 덩어리로 묶어서 읽어요(사이가 50줄 안이면 한 덩어리: 읽는 횟수를 줄여요)
   var runs = [], a = -1, b = -1;
   idx.d.forEach(function (d, i) {
