@@ -152,18 +152,19 @@ pub async fn slip_notices(st: &St) -> Vec<Value> {
 
 /// 출퇴근 연결이 안 될 때의 맨 위 글(코드는 늘 `door_down`): 까닭(연결 상태)마다 누가 무엇을 해야 하는지 말해요.
 /// 기다려도 안 풀리는 까닭(키·배포·접근 설정·사용량)은 사장님이 할 일이에요(점검 DOOR-2). 안내서 '문제 해결'이 이
-/// 글들을 그대로 옮겨요(`t57_guide`).
+/// 글들을 그대로 옮겨요(`t57_guide`). 키가 달라지면 설치 화면의 관리자 로그인도 안 돼서 설치.cmd 2로 여는 길을
+/// 말해요(2차 점검 MSEAMSRV-3). 닿지 않음은 출퇴근 쪽 오류일 때도 있어서 매장 인터넷 탓으로 말하지 않아요(MFLOWOPS-6).
 fn door_down_text(state: DoorState) -> &'static str {
     match state {
         DoorState::BadKey => {
-            "출퇴근 연결 키가 달라요. 사장님이 서버 PC 설치 화면 ①에 새 연결 정보를 넣어야 해요"
+            "출퇴근 연결 키가 달라요. 사장님이 서버 PC에서 설치.cmd 2(연결 다시 하기)로 설치 화면을 열고 ①에 새 연결 정보를 넣어야 해요"
         }
         DoorState::OldDeploy => {
             "출퇴근 코드가 예전 버전이에요. 사장님이 새 버전으로 다시 배포해야 해요"
         }
         DoorState::AccessSetting => "출퇴근 웹 앱 접근 설정이 바뀌었어요. 사장님께 알려 주세요",
         DoorState::Quota => "출퇴근(구글) 사용량이 넘쳤어요. 사장님께 알려 주세요",
-        DoorState::Unreachable => "출퇴근 연결이 안 돼요. 인터넷을 확인해 주세요",
+        DoorState::Unreachable => "출퇴근 연결이 안 돼요. 10분 넘게 그대로면 사장님께 알려 주세요",
         // 재고 서버가 아니라는 답은 바로 위 `not_active` 줄이 말해요.
         DoorState::NotActive | DoorState::Ok => "출퇴근 연결이 안 돼요",
     }
@@ -195,7 +196,20 @@ fn clock_message(diff: Option<i64>, clock_wrong: bool) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::clock_message;
+    use super::{clock_message, door_down_text};
+    use crate::door::DoorState;
+
+    /// 2차 점검 MFLOWOPS-6 · MSEAMSRV-3: 닿지 않는 까닭은 출퇴근 쪽 오류일 수도 있어서 모든 PC 사용자에게 '인터넷을
+    /// 확인'하라고 하지 않아요. 키가 달라졌으면 관리자 로그인이 안 되니 설치.cmd 2로 여는 길을 말해요.
+    #[test]
+    fn door_down_text_says_what_to_do() {
+        let far = door_down_text(DoorState::Unreachable);
+        assert!(!far.contains("인터넷을 확인"), "{far}");
+        assert!(far.contains("10분 넘게"), "{far}");
+        let key = door_down_text(DoorState::BadKey);
+        assert!(key.contains("설치.cmd 2(연결 다시 하기)"), "{key}");
+        assert!(key.contains("①"), "{key}");
+    }
 
     #[test]
     fn clock_message_table() {

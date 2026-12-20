@@ -145,15 +145,7 @@ pub fn build_car(c: &CarIn, base: &str) -> (Value, Vec<String>) {
             vecs.push(vec.clone());
             vecs.len() - 1
         });
-        devs.push(json!([
-            str_(g(d, "device_name")),
-            str_(g(d, "model_name")),
-            str_(g(d, "release_dt")),
-            jnum(num_(g(d, "factory_price"))),
-            str_(g(d, "manufacturer_name")),
-            at,
-            str_(g(d, "product_group")),
-        ]));
+        devs.push(dev_row(d, at));
     }
 
     let mut seen = HashSet::new();
@@ -200,6 +192,88 @@ pub fn build_car(c: &CarIn, base: &str) -> (Value, Vec<String>) {
         "cards": { "pre": pre, "post": post },
     });
     (car, imgs)
+}
+
+/// 단말 줄 7칸(약속 1-1): 단말 원문 + 공시 벡터 자리 `at`.
+fn dev_row(d: &Value, at: usize) -> Value {
+    json!([
+        str_(g(d, "device_name")),
+        str_(g(d, "model_name")),
+        str_(g(d, "release_dt")),
+        jnum(num_(g(d, "factory_price"))),
+        str_(g(d, "manufacturer_name")),
+        at,
+        str_(g(d, "product_group")),
+    ])
+}
+
+/// 요금제 목록을 끝내 못 받은 단말(`c.lists`의 `None`)을 앞 판 통신사 `prev`의 같은 단말 코드 줄의 공시로 채워요(2차
+/// 점검 SRVREST-2: 몇 대만 못 받으면 그 단말이 그날 [상담]에서 사라졌어요). 단말 줄은 이번 목록 것이고, 공시 벡터만
+/// 앞 판 것을 이번 요금제 차례로 옮겨요(앞 판에 없던 요금제는 `null`). 앞 판에도 없는 단말은 그대로 빠지고, 단말
+/// 차례는 목록 차례 그대로예요. `car`는 같은 `c`로 `build_car`가 만든 것이고, 채운 단말 코드를 돌려줘요.
+pub fn keep_prev_sups(car: &mut Value, c: &CarIn, prev: &Value) -> Vec<String> {
+    if c.lists.iter().all(Option::is_some) {
+        return Vec::new();
+    }
+    let plan_ids = |car: &Value| -> Vec<Option<i64>> {
+        g(car, "plans")
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|p| p[0].as_i64())
+            .collect()
+    };
+    let (ids, old_ids) = (plan_ids(car), plan_ids(prev));
+    let mut vecs: Vec<Value> = g(car, "vecs").as_array().cloned().unwrap_or_default();
+    let mut vidx: HashMap<String, usize> = vecs
+        .iter()
+        .enumerate()
+        .map(|(i, v)| (v.to_string(), i))
+        .collect();
+    let mut fresh = g(car, "devs")
+        .as_array()
+        .cloned()
+        .unwrap_or_default()
+        .into_iter();
+    let mut devs = Vec::new();
+    let mut kept = Vec::new();
+    for (d, list) in c.devs.iter().zip(&c.lists) {
+        if list.is_some() {
+            devs.extend(fresh.next());
+            continue;
+        }
+        let code = str_(g(d, "device_name"));
+        let old = g(prev, "devs")
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|row| !code.is_empty() && row[0].as_str() == Some(code.as_str()))
+            .and_then(|row| row[5].as_u64())
+            .and_then(|at| g(prev, "vecs").get(usize::try_from(at).ok()?))
+            .and_then(Value::as_array);
+        let Some(old) = old else { continue };
+        let vec: Vec<Value> = ids
+            .iter()
+            .map(|k| {
+                old_ids
+                    .iter()
+                    .position(|o| o.is_some() && o == k)
+                    .and_then(|at| old.get(at))
+                    .cloned()
+                    .unwrap_or(Value::Null)
+            })
+            .collect();
+        let vec = Value::from(vec);
+        let at = *vidx.entry(vec.to_string()).or_insert_with(|| {
+            vecs.push(vec.clone());
+            vecs.len() - 1
+        });
+        devs.push(dev_row(d, at));
+        kept.push(code);
+    }
+    car["devs"] = Value::from(devs);
+    car["vecs"] = Value::from(vecs);
+    kept
 }
 
 /// 카드 줄 19칸(약속 1-1). [14]~[18]은 비워 두고 `apply_card_info`가 채워요.

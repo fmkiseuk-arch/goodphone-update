@@ -424,6 +424,24 @@ fn spaces_in_name_share_one_counter() {
     assert!(failures(&ts).iter().all(|row| row.0 == "김시험"));
 }
 
+/// 새 눈 MFLOWADMIN-1: 앱 로그인의 이름 칸에 '관리자'(빈칸을 섞어도)를 넣고 틀리면 그 틀림이 관리자 틀림 줄로 남아 PC
+/// 관리자 로그인의 한도(모두의 열 번 · 새 브라우저 다섯 번)를 채우고 사장님께 '관리자 비밀번호를 틀렸어요' 알림까지
+/// 갔어요. 이제 이름 '관리자'는 입구에 묻지 않고 세지도 않고 이름이 틀렸을 때와 같은 401이에요.
+#[test]
+fn admin_word_as_a_name_is_not_counted() {
+    let ts = start_without_jobs();
+    let asked = ts.door.count("login");
+    for (k, name) in ["관리자", "관 리 자", "관리자\u{3000}"].iter().enumerate() {
+        let k = k as u32 + 1;
+        let r = login_from(&ts, &format!("203.0.113.{k}"), &install(k), name, WRONG);
+        assert_api_error(&r, 401, "bad_credentials");
+    }
+    assert_eq!(ts.door.count("login"), asked);
+    assert_eq!(failure_rows(&ts), 0);
+    ts.settle_alerts();
+    assert!(ts.door.alerts().is_empty());
+}
+
 #[test]
 fn who_key_drops_every_space() {
     assert_eq!(who_key("김 시험"), "김시험");
@@ -736,9 +754,11 @@ fn admin_alert_after_5_a_day() {
         })
         .unwrap()
     };
-    for i in 1..=5 {
+    for i in 1..=4 {
         assert_eq!(record(i), vec![], "{i}");
     }
+    // 2차 점검 MFLOWADMIN-2: 승인 안 된 브라우저 몫(한 시간 5번)이 차면 바로 알려요(한 시간에 한 번).
+    assert_eq!(record(5), vec![Alert::AdminFail { n: 5 }]);
     assert_eq!(record(6), vec![Alert::AdminFail { n: 6 }]);
     for i in 7..=12 {
         assert_eq!(record(i), vec![], "{i}");

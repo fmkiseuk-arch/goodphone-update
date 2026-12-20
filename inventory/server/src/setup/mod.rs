@@ -5,10 +5,12 @@
 pub mod gate;
 pub mod steps;
 
-use crate::door::{door_to_api, CallClass};
+use crate::auth::lockout::{self, Surface};
+use crate::door::{door_to_api, CallClass, DoorErr, DoorState};
 use crate::error::{ApiError, Code};
 use crate::http::scope;
 use crate::ids;
+use crate::pc::login::admin_wait;
 use crate::St;
 use axum::body::Bytes;
 use axum::extract::{FromRef, RawQuery, State};
@@ -199,8 +201,26 @@ async fn style(_g: SetupOpen) -> Response {
     file("text/css; charset=utf-8", STYLE)
 }
 
+/// 출퇴근 연결 키가 달라 설치 화면 관리자 로그인이 안 될 때의 글.
+const SETUP_BAD_KEY: &str = "출퇴근 연결 키가 달라 관리자 로그인이 안 돼요. 설치.cmd를 관리자 권한으로 실행해 2(연결 다시 하기)를 고르면 설치 화면이 비밀번호 없이 열려요";
+
+/// 설치 화면 로그인이 서버의 관리자 한도에 막혔을 때의 글: 남은 분과 비밀번호 없이 여는 길(새 눈 MSEAMSRV-1: 밖의 새
+/// 브라우저가 틀려도 막히는데, '조금 뒤에'만 나와 얼마나 기다릴지도 다른 길도 몰랐어요).
+fn setup_locked_text(secs: u64) -> String {
+    format!(
+        "관리자 비밀번호가 여러 번 틀려서 {}분 동안 막혔어요. 기다리기 어려우면 설치.cmd를 관리자 권한으로 실행해 2(연결 다시 하기)를 고르면 설치 화면이 비밀번호 없이 열려요",
+        secs.div_ceil(60).max(1)
+    )
+}
+
+/// 설치 화면 로그인의 틀림을 세는 브라우저 번호와 주소(이 화면은 서버 PC에서만 열려요).
+const SETUP_DEVICE_KEY: &str = "setup";
+const SETUP_IP: &str = "127.0.0.1";
+
 /// `POST /setup/api/login {admin_pin}`: 입구 `admin`(판 번호 없이, 사람이 기다림)이 맞다고 하면 세션 쿠키.
-/// 거절은 입구 답 그대로(`bad_credentials`·`weak_admin_pin`·`login_locked`·`attendance_down`).
+/// 거절은 입구 답 그대로(`bad_credentials`·`weak_admin_pin`·`login_locked`·`attendance_down`). 입구로 보내기 전에
+/// PC 관리자 로그인과 같은 막힘을 보고 틀림을 같이 세요(2차 점검 MSEAMSRV-1: 세지 않아 서버 PC에서 열한 번 틀리면
+/// 입구가 관리자 비밀번호를 한 시간 막았어요). 설치 화면은 관리자로 승인된 브라우저가 아니라 새 브라우저 몫으로 세요.
 async fn login(
     _g: SetupOpen,
     State(app): State<SetupApp>,
@@ -215,16 +235,58 @@ async fn login(
         .ok_or_else(|| ApiError::of(Code::BadRequest))?
         .to_string();
     let st = &app.st;
+    let turn = lockout::login_turn(st, SETUP_IP, lockout::ADMIN_WHO).await;
+    let now = st.clock.now_ms();
+    let wait = st
+        .db
+        .read(move |c| Ok(admin_wait(c, SETUP_DEVICE_KEY, SETUP_IP, now)?))
+        .await?;
+    if let Some((secs, _)) = wait {
+        st.log
+            .line("setup_login", &[("result", "login_locked".to_string())]);
+        return Err(ApiError::of(Code::LoginLocked)
+            .retry_after(secs)
+            .msg(setup_locked_text(secs)));
+    }
     if let Err(e) = st
         .door
         .call_without_epoch("admin", json!({ "pin": pin }), CallClass::Person)
         .await
     {
-        let err = door_to_api(&e);
+        if lockout::is_counted(&e) {
+            let now = st.clock.now_ms();
+            let alerts = st
+                .db
+                .write(move |tx| {
+                    Ok(lockout::record_failure(
+                        tx,
+                        lockout::ADMIN_WHO,
+                        SETUP_DEVICE_KEY,
+                        SETUP_IP,
+                        Surface::Pc,
+                        now,
+                    )?)
+                })
+                .await?;
+            drop(turn);
+            lockout::send_alerts(st, alerts);
+        }
+        let err = match &e {
+            // 2차 점검 MSEAMSRV-3: 키가 달라지면 입구가 관리자 비밀번호를 받지 않아요. '관리자에게 알려 주세요'
+            // 대신 비밀번호 없이 여는 길을 말해요(코드와 상태 503은 그대로).
+            DoorErr::Down(DoorState::BadKey) => {
+                ApiError::of(Code::AttendanceDown).msg(SETUP_BAD_KEY)
+            }
+            _ => door_to_api(&e),
+        };
         st.log
             .line("setup_login", &[("result", err.code.to_string())]);
         return Err(err);
     }
+    st.db
+        .write(|tx| Ok(lockout::clear_pair(tx, lockout::ADMIN_WHO, SETUP_DEVICE_KEY)?))
+        .await?;
+    drop(turn);
     let token = app.ctx.new_session(st.clock.now_ms());
     st.log
         .line("setup_login", &[("by", "admin_pin".to_string())]);

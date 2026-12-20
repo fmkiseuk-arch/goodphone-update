@@ -3,7 +3,7 @@
 //! 멈춰요. 못 받은 부분은 앞 판 것을 쓰고 `notes`·`cv`로 알려요. 로그에는 부르는 이름과 결과 종류만 적어요.
 
 use super::parse::{self, CarIn};
-use super::text::{cut, js_string, str_};
+use super::text::{js_string, str_};
 use super::web::{img_id, zn_url, SalesWeb};
 use super::{diff, newitems, store, CARS, CAR_SHORT, DEF_PLAN, WIRED, WTYPES};
 use crate::auth::lockout;
@@ -416,12 +416,26 @@ fn hide_new_items(tx: &rusqlite::Transaction, prev: &Value, snap: &Value, now: i
     };
     match store::admin_put(tx, "hide", &new, now) {
         Ok(Some(_)) => {
+            // 2차 점검 SRVREST-6: 숨긴 목록 전체의 앞 200자가 아니라 이번에 새로 숨긴 것만 묶음마다 적어요.
+            let mut added = Map::new();
+            for (group, items) in new.as_object().into_iter().flatten() {
+                let had = &old[group.as_str()];
+                let fresh: Vec<Value> = items
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter(|x| !had.as_array().is_some_and(|h| h.contains(x)))
+                    .cloned()
+                    .collect();
+                if !fresh.is_empty() {
+                    added.insert(group.clone(), Value::from(fresh));
+                }
+            }
             let data = json!({
                 "what": "sales_admin",
                 "field": "hide",
                 "by": "auto",
-                "before": cut(&old.to_string(), 200),
-                "after": cut(&new.to_string(), 200),
+                "added": added,
             });
             let r = crate::pc::record::record(
                 tx,
@@ -470,6 +484,17 @@ impl Prev<'_> {
 
     fn wired(&self, wcar: &str, t: &str) -> Option<&Value> {
         self.0?.get("wired")?.get(wcar)?.get(t)
+    }
+
+    /// `head`로 시작하는 앞 판 알림(앞 판도 앞 공시를 썼으면 그 날짜를 그대로 이어 써요).
+    fn note(&self, head: &str) -> Option<String> {
+        self.0?
+            .get("notes")?
+            .as_array()?
+            .iter()
+            .filter_map(Value::as_str)
+            .find(|n| n.starts_with(head))
+            .map(str::to_string)
     }
 }
 
@@ -566,7 +591,18 @@ fn go(st: &St, run: i64, base: &str, caller: &Caller) -> Done {
             pre: next(),
             post: next(),
         };
-        let (val, im) = parse::build_car(&input, base);
+        let (mut val, im) = parse::build_car(&input, base);
+        // 2차 점검 SRVREST-2: 공시를 못 받은 단말(1/3 아래)은 빼지 않고 앞 판 공시를 쓰고 상담 화면에 알려요.
+        if let Some(pc) = prev.car(car).filter(|_| miss > 0) {
+            let when = md_hm(&prev.when(car));
+            for code in parse::keep_prev_sups(&mut val, &input, pc) {
+                let head = format!("{s} {code} 공시는 ");
+                notes.push(
+                    prev.note(&head)
+                        .unwrap_or_else(|| format!("{head}{when} 자료예요")),
+                );
+            }
+        }
         imgs.extend(im);
         fresh_devs.push((car, devs));
         built.push(Built { car, val, failed });
@@ -668,9 +704,33 @@ fn go(st: &St, run: i64, base: &str, caller: &Caller) -> Done {
             }
             continue;
         }
+        // 2차 점검 SRVREST-1: 요금제가 크게 줄면(앞 10개 이상 → 절반 아래) 단말 규칙처럼 통신사를 통째로 앞 판으로 써요.
+        let np = val["plans"].as_array().map_or(0, Vec::len);
+        let pp = pc.and_then(|p| p["plans"].as_array()).map_or(0, Vec::len);
+        if pp >= 10 && np * 2 < pp {
+            problems.push(format!("{s} 요금제 {np}개(앞 {pp}개) → 앞 자료를 써요"));
+            let reason = format!("요금제가 {np}개로 줄어");
+            take_prev(car, &reason, &mut cars, &mut cv, &mut notes);
+            continue;
+        }
+        // 공시를 못 읽는 모양으로 바뀌면 모두 0원이 돼요: 앞 판은 아니었는데 절반 넘게 0원이면 알려요(자료는 그대로).
+        if zero_half(&val) == Some(true) && pc.and_then(zero_half) == Some(false) {
+            problems.push(format!(
+                "{s} 공시가 절반 넘게 0원이에요(앞 자료는 아니었어요)"
+            ));
+        }
         for k in LISTS {
             let failed = b.failed.contains(&k);
-            if !(failed || (k != "usim" && is_empty_list(list_of(&val, k)))) {
+            // 앞 10개 이상이던 목록이 절반 아래로 줄어도 빈 목록처럼 앞 판을 써요(유심은 비어도 돼서 빼요).
+            let n = list_of(&val, k)
+                .and_then(Value::as_array)
+                .map_or(0, Vec::len);
+            let p = pc
+                .and_then(|p| list_of(p, k))
+                .and_then(Value::as_array)
+                .map_or(0, Vec::len);
+            let shrunk = k != "usim" && n > 0 && p >= 10 && n * 2 < p;
+            if !(failed || shrunk || (k != "usim" && is_empty_list(list_of(&val, k)))) {
                 continue;
             }
             let Some(l) = prev_list(pc, k) else { continue };
@@ -678,6 +738,12 @@ fn go(st: &St, run: i64, base: &str, caller: &Caller) -> Done {
             if failed {
                 notes.push(format!(
                     "{s} {} 목록을 못 받아 {when} 자료를 써요",
+                    label(k)
+                ));
+            } else if shrunk {
+                problems.push(format!("{s} {} {n}개(앞 {p}개) → 앞 자료를 써요", label(k)));
+                notes.push(format!(
+                    "{s} {} 목록이 {n}개로 줄어 {when} 자료를 써요",
                     label(k)
                 ));
             } else {
@@ -897,6 +963,28 @@ fn list_mut<'a>(car: &'a mut Value, k: &str) -> &'a mut Value {
 /// 앞 판 통신사의 그 목록(비었으면 `None`).
 fn prev_list(pc: Option<&Value>, k: &str) -> Option<Value> {
     list_of(pc?, k).filter(|l| !is_empty_list(Some(l))).cloned()
+}
+
+/// 단말마다의 공시 칸(빈칸 빼고) 중 0원(세 유형 모두 0)이 절반 넘는지. 칸이 없으면 `None`(2차 점검 SRVREST-1).
+fn zero_half(car: &Value) -> Option<bool> {
+    let (mut cells, mut zeros) = (0usize, 0usize);
+    for d in car["devs"].as_array().into_iter().flatten() {
+        let Some(vec) = d[5]
+            .as_u64()
+            .and_then(|at| car["vecs"].get(usize::try_from(at).ok()?))
+            .and_then(Value::as_array)
+        else {
+            continue;
+        };
+        for cell in vec.iter().filter(|c| !c.is_null()) {
+            cells += 1;
+            let zero = |x: &Value| x.as_f64() == Some(0.0);
+            if zero(cell) || cell.as_array().is_some_and(|a| a.iter().all(zero)) {
+                zeros += 1;
+            }
+        }
+    }
+    (cells > 0).then_some(zeros * 2 > cells)
 }
 
 #[cfg(test)]

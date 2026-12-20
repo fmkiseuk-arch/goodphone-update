@@ -5,7 +5,7 @@
 // 로그인에 성공한 이름도 역할마다(개통실 · 직원) 기억해서 다음에 채워 두고 비밀번호 칸에서 시작해요. 비밀번호는 기억하지 않아요.
 import { api } from './api.js';
 import { h, clear } from './dom.js';
-import { retryText, savedRole, loginRefusalText } from './logic.js';
+import { lockedText, savedRole, loginRefusalText } from './logic.js';
 
 const WAIT_MS = 3000;
 const WAITING = '관리자 승인을 기다리고 있어요';
@@ -129,7 +129,7 @@ export function renderLogin(root, onDone, note = '') {
       pinInput.focus();
     }
     if (e && e.status === 429) {
-      show(retryText(e.retry_after_s));
+      show(lockedText(e));
     } else {
       show(loginRefusalText(role, e));
     }

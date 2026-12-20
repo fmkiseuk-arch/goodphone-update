@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import {
   titleFor, splitNumbers, fmtWon, parseMoney, fmtKst, fmtAgo, copyNumbers, confirmState,
-  retryText, tabsFor, parseHash, shouldLogout, sameUser, defaultTab, headTitle,
+  retryText, lockedText, tabsFor, parseHash, shouldLogout, sameUser, defaultTab, headTitle,
   menuFor, noticeLevel, badgeText, savedRole, IDLE_MS, IDLE_MINUTES, idleMs, idleMinutesText, idleOver, activityStep, idleLogoutOn, pingDue, minutesLeft, endsAtLocal, expiryNotice, loggedOutNote, asOfText, autoReloadSkip, loginRefusalText, todayCards, monthMissingPlaces, monthStocktakes, monthStocktakeNotes,
   markText, flagText, countText, supplierText, receiveText, stateText, modelText, appModelText, eventText,
   carrierText, eventLine, unitStateText, actionKindText, confirmDoneText, undoConfirmText,
@@ -127,6 +127,19 @@ test('retryText: 올림 분', () => {
   assert.equal(retryText(601), '11분 뒤에 다시 해 주세요');
   assert.equal(retryText(30), '1분 뒤에 다시 해 주세요');
   assert.equal(retryText(600), '10분 뒤에 다시 해 주세요');
+});
+
+test('lockedText: 처음 쓰는 브라우저 몫이 차서 막혔으면 이유와 할 일을 말해요(2차 점검 MFLOWADMIN-2)', () => {
+  assert.equal(lockedText({ status: 429, code: 'login_locked', retry_after_s: 2400, scope: 'new_browser' }),
+    '관리자 비밀번호가 여러 번 틀려서 처음 쓰는 브라우저는 관리자 로그인이 잠시 막혔어요. ' +
+    '전에 관리자로 로그인한 브라우저에서 하거나 40분 뒤에 다시 해 주세요');
+  // 여러 곳의 틀림을 합친 열 번이 찼으면(`scope: all`) 어느 브라우저로도 안 된다고 말해요(새 눈 MFLOWADMIN-2).
+  assert.equal(lockedText({ status: 429, code: 'login_locked', retry_after_s: 3600, scope: 'all' }),
+    '여러 곳에서 관리자 비밀번호가 여러 번 틀려서 모든 브라우저의 관리자 로그인이 잠시 막혔어요. 60분 뒤에 다시 해 주세요');
+  // 다른 잠금은 지금처럼 남은 분만 말해요.
+  assert.equal(lockedText({ status: 429, code: 'login_locked', retry_after_s: 601 }), '11분 뒤에 다시 해 주세요');
+  assert.equal(lockedText({ status: 429, retry_after_s: 30, scope: 'other' }), '1분 뒤에 다시 해 주세요');
+  assert.equal(lockedText(null), '1분 뒤에 다시 해 주세요');
 });
 
 test('tabsFor: 메뉴를 편 것(오늘 → 판매 → 입고 → 재고 → 관리, 화면 U1)', () => {

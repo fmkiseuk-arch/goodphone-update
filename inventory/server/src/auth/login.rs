@@ -86,6 +86,11 @@ pub async fn login(
     if let Some(secs) = left {
         return Err(ApiError::of(Code::LoginLocked).retry_after(secs));
     }
+    // 이름 '관리자'(빈칸을 빼고)는 PC 관리자 로그인과 같은 `who`라, 틀림을 적으면 관리자 틀림으로 세져 PC 관리자 한도를
+    // 채우고 `admin_fail` 알림까지 갔어요(새 눈 MFLOWADMIN-1). 입구에 묻지 않고 세지도 않고 이름이 틀렸을 때와 같은 답이에요.
+    if who == lockout::ADMIN_WHO {
+        return Err(ApiError::of(Code::BadCredentials));
+    }
     let reply = match st.door.login(&asked.name, &pin).await {
         Ok(reply) => reply,
         Err(e) => {

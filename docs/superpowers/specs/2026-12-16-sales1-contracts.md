@@ -161,7 +161,7 @@
 | `kind` | 언제 | `data` |
 |---|---|---|
 | `settings_changed`(있는 것) | 관리 값 고치기 | `what: "sales_admin"`, `field: <키>`, `before`·`after`는 **JSON 글 앞 200자**(값이 커서요) |
-| `settings_changed` | 새 항목 자동 숨김(1-2) | `what: "sales_admin"`, `field: "hide"`, `by: "auto"`, `before`·`after`는 JSON 글 앞 200자. 사람 없는 기록이에요 |
+| `settings_changed` | 새 항목 자동 숨김(1-2) | `what: "sales_admin"`, `field: "hide"`, `by: "auto"`, `added`는 이번에 새로 숨긴 것만 묶음마다(`{"부가": ["SK\|…"], …}`). 사람 없는 기록이에요 |
 | `settings_changed` | 제로노트 주소 고치기 | `what: "sales_source"`, `before`·`after`는 `"(바뀜)"`(주소 글을 기록에 남기지 않아요) |
 | `sales_fetch` | [지금 받기]를 누름 | `run` |
 

@@ -2,7 +2,7 @@
 
 use super::{bg, kit, store};
 use crate::error::{ApiError, Code};
-use crate::events::{FORMS_CHECK, FORMS_KIT};
+use crate::events::{FORMS_CHECK, FORMS_KIT, SETTINGS_CHANGED};
 use crate::http::scope::{drain, ApiJson, ApiResult, Out};
 use crate::limits::{DRAIN_MAX, FORMS_MEMO_MAX, FORMS_MOVE_MAX, JSON_MAX};
 use crate::pc::gate::{pass, AdminWrite, OfficeWrite, SalesGet};
@@ -327,7 +327,7 @@ pub async fn check_put(
 
 // ---------- 서식지 설정(약속 1-9) ----------
 
-/// 기록에 남기는 설정 글의 길이(JSON 글 앞부분).
+/// 기록에 남기는 바꾼 칸 값 하나의 길이.
 const CONF_LOG_MAX: usize = 200;
 
 /// `GET /pc/api/forms/conf`: 1-9 + `here`(직원이면 ② 접수와 같은 규칙의 오늘 매장, 아니면 `null`).
@@ -346,7 +346,8 @@ pub async fn conf_get(g: SalesGet, State(st): State<St>) -> ApiResult {
     Ok(Out(conf))
 }
 
-/// `PUT /pc/api/forms/conf`: 몸 = 1-9의 쓰는 칸만(보낸 칸만 바꿔요). 바뀐 게 있으면 기록 `settings_changed` 하나.
+/// `PUT /pc/api/forms/conf`: 몸 = 1-9의 쓰는 칸만(보낸 칸만 바꿔요). 바뀐 게 있으면 기록 `settings_changed` 하나
+/// (2차 점검 SRVREST-6: 설정 전체 글의 앞 200자가 아니라 바꾼 칸만 `changed: [{kind, k, before, after}]`로).
 pub async fn conf_put(
     g: Result<AdminWrite, ApiError>,
     State(st): State<St>,
@@ -359,16 +360,26 @@ pub async fn conf_put(
     let mut after = st
         .db
         .write(move |tx| {
-            let (before, after) = store::conf_put(tx, &v, now)?;
-            if before != after {
-                record::setting(
+            let (changed, after) = store::conf_put(tx, &v, now)?;
+            if !changed.is_empty() {
+                let changed: Vec<Value> = changed
+                    .iter()
+                    .map(|(kind, k, old, new)| {
+                        json!({"kind": kind, "k": k, "before": cut(old, CONF_LOG_MAX),
+                               "after": cut(new, CONF_LOG_MAX)})
+                    })
+                    .collect();
+                let data =
+                    json!({"what": "forms_conf", "id": null, "field": null, "changed": changed});
+                record::record(
                     tx,
+                    SETTINGS_CHANGED,
                     &actor,
-                    "forms_conf",
-                    Value::Null,
                     None,
-                    json!(cut(&before.to_string(), CONF_LOG_MAX)),
-                    json!(cut(&after.to_string(), CONF_LOG_MAX)),
+                    None,
+                    None,
+                    None,
+                    &data,
                     now,
                 )?;
             }

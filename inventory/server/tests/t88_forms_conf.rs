@@ -1,7 +1,7 @@
 //! 판매 ③ 계획 A Task 6: 서식지 설정(약속 1-9 · 2장 `forms/conf`). 매장·대리점·전화는 지어낸 값이에요.
 
 use goodphone_server::slip::names;
-use goodphone_server::testkit::{Http, Resp, TestServer};
+use goodphone_server::testkit::{seed, Http, Resp, TestServer};
 use serde_json::{json, Value};
 
 const KIM: &str = "김시험";
@@ -333,15 +333,59 @@ fn put_records_settings_changed() {
     ok(&put(&admin, &body));
     let ev = setting_events(&ts);
     assert_eq!(ev.len(), 1);
-    let before = ev[0]["before"].as_str().unwrap();
-    let after = ev[0]["after"].as_str().unwrap();
-    assert!(before.chars().count() <= 200 && after.chars().count() <= 200);
-    assert!(after.starts_with('{'), "JSON 글 앞부분이에요");
-    assert!(after.contains("에이비"));
-    assert_ne!(before, after);
+    let k = cd.to_string();
+    assert_eq!(
+        ev[0]["changed"],
+        json!([
+            {"kind": "store_name", "k": k, "before": "", "after": "굳폰 시험점"},
+            {"kind": "store_phone", "k": k, "before": "", "after": "02-000-0000"},
+            {"kind": "agency", "k": "SK|AB", "before": "", "after": "에이비"},
+        ]),
+        "바뀐 칸만 앞뒤 값으로 적어요"
+    );
     // 같은 몸은 바뀐 게 없어 기록도 없어요.
     ok(&put(&admin, &body));
     assert_eq!(setting_events(&ts).len(), 1);
+}
+
+/// 2차 점검 SRVREST-6: 기록이 설정 전체 JSON 글의 앞 200자였어서(대리점이 앞) 뒤쪽 매장 전화를 바꾸면 앞뒤 글이
+/// 같았어요. 이제 바뀐 칸만 그 매장 번호와 앞뒤 값으로 적어요.
+#[test]
+fn record_names_the_changed_store_phone() {
+    let ts = server();
+    for (i, name) in ["가상매장A", "가상매장B", "가상매장C"].iter().enumerate() {
+        seed::place(&ts, name, 10 + i as i64);
+    }
+    let admin = ts.pc_admin();
+    let stores = conf(&admin)["stores"].as_array().unwrap().clone();
+    assert_eq!(stores.len(), 6);
+    let all: Vec<Value> = stores
+        .iter()
+        .enumerate()
+        .map(|(i, s)| {
+            json!({"place_id": s["place_id"], "form_name": format!("가상서식지{i}"),
+                   "phone": format!("02-000-000{i}")})
+        })
+        .collect();
+    let body = json!({"stores": all, "agencies": {"SK": [{"name": "AB", "form": "에이비"}]}});
+    ok(&put(&admin, &body));
+    let id4 = stores[4]["place_id"].as_i64().unwrap();
+    ok(&put(
+        &admin,
+        &json!({"stores": [{"place_id": id4, "phone": "02-999-9999"}]}),
+    ));
+    let ev = setting_events(&ts);
+    assert_eq!(ev.len(), 2);
+    let last = ev.last().unwrap();
+    assert!(
+        last.to_string().contains("02-000-0004") && last.to_string().contains("02-999-9999"),
+        "{last}"
+    );
+    assert_eq!(
+        last["changed"],
+        json!([{"kind": "store_phone", "k": id4.to_string(), "before": "02-000-0004",
+                "after": "02-999-9999"}])
+    );
 }
 
 #[test]

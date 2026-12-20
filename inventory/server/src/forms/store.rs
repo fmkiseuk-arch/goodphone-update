@@ -305,8 +305,16 @@ fn entry<'a>(
     }
 }
 
-/// 몸(1-9의 쓰는 칸만)을 검사하고 바뀐 칸만 써요 → (앞, 뒤). 틀리면 아무것도 쓰지 않아요.
-pub fn conf_put(tx: &Transaction, body: &Value, now: i64) -> Result<(Value, Value), ApiError> {
+/// 바꾼 칸 하나: (종류, 열쇠, 앞 값, 새 값). 종류는 `store_name`·`store_phone`(열쇠는 위치 번호)·`agency`
+/// (열쇠는 `통신사|대리점`)예요.
+pub type ConfChange = (&'static str, String, String, String);
+
+/// 몸(1-9의 쓰는 칸만)을 검사하고 바뀐 칸만 써요 → (바꾼 칸들, 뒤). 틀리면 아무것도 쓰지 않아요.
+pub fn conf_put(
+    tx: &Transaction,
+    body: &Value,
+    now: i64,
+) -> Result<(Vec<ConfChange>, Value), ApiError> {
     let m = entry(body, "body", &["stores", "agencies"])?;
     let places: BTreeSet<i64> = {
         let mut stmt =
@@ -317,7 +325,7 @@ pub fn conf_put(tx: &Transaction, body: &Value, now: i64) -> Result<(Value, Valu
         ids
     };
     let live = names::agencies(tx)?;
-    let mut writes: Vec<(&str, String, String)> = Vec::new();
+    let mut writes: Vec<(&'static str, String, String)> = Vec::new();
     if let Some(stores) = m.get("stores") {
         let list = stores.as_array().ok_or_else(|| bad("stores"))?;
         for (i, e) in list.iter().enumerate() {
@@ -358,7 +366,7 @@ pub fn conf_put(tx: &Transaction, body: &Value, now: i64) -> Result<(Value, Valu
             }
         }
     }
-    let before = conf_get(tx)?;
+    let mut changed: Vec<ConfChange> = Vec::new();
     for (kind, k, v) in writes {
         let now_v: String = tx
             .query_row(
@@ -376,7 +384,13 @@ pub fn conf_put(tx: &Transaction, body: &Value, now: i64) -> Result<(Value, Valu
              ON CONFLICT(kind, k) DO UPDATE SET v = excluded.v, at = excluded.at, deleted = 0",
             params![kind, k, v, now],
         )?;
+        // 같은 칸이 몸에 두 번 오면 처음 앞 값과 마지막 새 값을 적어요.
+        match changed.iter_mut().find(|c| c.0 == kind && c.1 == k) {
+            Some(c) => c.3 = v,
+            None => changed.push((kind, k, now_v, v)),
+        }
     }
+    changed.retain(|c| c.2 != c.3);
     let after = conf_get(tx)?;
-    Ok((before, after))
+    Ok((changed, after))
 }

@@ -249,7 +249,7 @@
 |---|---|
 | `forms_kit` | `{"v","docs","pages","bgs"}` |
 | `forms_check` | `{"doc","page","state","dx","dy"}`(메모 글은 넣지 않아요) |
-| `settings_changed`(있는 것) | `what: "forms_conf"`, `before`·`after`는 JSON 글 앞 200자 |
+| `settings_changed`(있는 것) | `what: "forms_conf"`, `changed: [{kind, k, before, after}]`는 바꾼 칸만(값마다 200자까지, `kind`는 `store_name`·`store_phone`·`agency`) |
 
 ## 2. PC 주소 (`/pc/api`)
 

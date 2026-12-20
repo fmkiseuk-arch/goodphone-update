@@ -301,7 +301,7 @@ fn door_down_notice_says_why() {
     assert!(door_notice(&office).is_empty());
     let mut seen = Vec::new();
     for (mode, words) in [
-        (FakeMode::BadKey, vec!["키", "설치 화면 ①"]),
+        (FakeMode::BadKey, vec!["키", "설치.cmd 2", "①"]),
         (
             FakeMode::NonJson(DoorState::OldDeploy),
             vec!["예전 버전", "다시 배포"],
@@ -326,7 +326,7 @@ fn door_down_notice_says_why() {
     ts.hello_now();
     assert_eq!(
         door_notice(&office),
-        ["출퇴근 연결이 안 돼요. 인터넷을 확인해 주세요"]
+        ["출퇴근 연결이 안 돼요. 10분 넘게 그대로면 사장님께 알려 주세요"]
     );
     seen.extend(door_notice(&office));
     seen.sort();

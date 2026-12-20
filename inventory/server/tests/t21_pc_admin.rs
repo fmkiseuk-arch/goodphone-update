@@ -1,12 +1,14 @@
 //! PC 관리자 로그인 시험(약속 2-8, 설계 4-4): 아무 브라우저에서나, 쉬운 비밀번호는 403이고 세지 않음, 틀림 세기와
 //! `admin_fail` 알림, 입구의 1시간 10번 막힘, 주소마다 1시간 5번, 새 브라우저 모두의 1시간 5번(승인된 관리자
 //! 브라우저는 주소 한도와 이 한도를 보지 않고, 자기 틀림만 1시간 5번까지예요. 둘 다 (관리자, 브라우저) 10분 잠금보다
-//! 길어요), 입구가 안 될 때.
+//! 길어요), 모든 브라우저를 합쳐 1시간 10번(입구의 막힘에 닿지 않게), 입구가 안 될 때.
 //! 시험 값은 모두 지어낸 것이에요.
 
 use goodphone_server::door::fake::FakeMode;
+use goodphone_server::door::CallClass;
 use goodphone_server::ids;
-use goodphone_server::testkit::{Http, Resp, TestServer};
+use goodphone_server::ops;
+use goodphone_server::testkit::{Http, Opts, Resp, TestServer};
 use serde_json::{json, Value};
 use std::time::Duration;
 
@@ -173,33 +175,219 @@ fn wrong_admin_pin_counts_and_alerts() {
 }
 
 #[test]
-fn door_locks_admin_after_eleven() {
+fn server_stops_admin_tries_before_the_door_lock() {
+    // 2차 점검 MFLOWADMIN-1 · MTEST-1: 승인된 관리자 브라우저 셋(브라우저마다 네 번까지라 짝 잠금에도 한 대의 한도에도
+    // 걸리지 않아요)이면 입구의 열한 번째 틀림에 닿아 입구가 관리자 비밀번호를 한 시간 막았어요(백업 · 열쇠 · 장부도
+    // 같이). 이제 서버를 거친 관리자 틀림이 1시간에 열 번이면 어느 브라우저든 서버가 입구를 부르지 않고 막아요.
     let ts = TestServer::start();
-    // 새 브라우저는 서버가 다섯 번에서 막고 승인된 관리자 브라우저 한 대도 1시간에 다섯 번까지라, 그 둘로는 입구의
-    // 열한 번에 닿지 못해요(AUTH-4). 입구의 막힘은 승인된 관리자 브라우저 셋으로 가요(브라우저마다 네 번까지라 짝
-    // 잠금에도 한 대의 한도에도 걸리지 않아요).
     let browsers = [
         approved(&ts, "198.51.100.1"),
         approved(&ts, "198.51.100.2"),
         approved(&ts, "198.51.100.3"),
     ];
-    for i in 0..11 {
+    for i in 0..10 {
         let r = admin_login(&browsers[i % 3], "000000");
         assert_eq!(r.code(), "bad_credentials", "{i}");
     }
-    assert_eq!(ts.door.door_alerts(), vec!["admin_locked".to_string()]);
-    assert_eq!(ts.door.admin_fail_count(), 11);
-    // 세 번만 틀린 브라우저(짝 잠금 아님)가 맞는 비밀번호를 보내도 입구가 막아요.
+    let r = admin_login(&browsers[1], "000000");
+    assert_eq!(r.status, 429);
+    assert_eq!(r.code(), "login_locked");
+    assert_eq!(r.json()["error"]["message"], LOCKED_MESSAGE);
+    assert_eq!(r.json()["error"]["retry_after_s"], 3600);
+    // 이 브라우저가 스스로 막힐 만큼 틀린 것이 아니라 모두의 열 번이 찬 것이라, 그 까닭(`scope: "all"`)을 알려 화면이
+    // '다른 브라우저로도 안 돼요'를 말하게 해요(새 눈 MFLOWADMIN-2).
+    assert_eq!(r.json()["error"]["scope"], "all");
+    assert_eq!(ts.door.admin_fail_count(), 10);
+    assert!(ts.door.door_alerts().is_empty());
+    assert_eq!(failure_rows(&ts), 10);
+    // 맞는 비밀번호도 가장 이른 틀림이 창을 벗어날 때까지 기다려요(입구로 보냈다가 틀리면 열한 번째라서요).
     let h = &browsers[2];
     let r = admin_login(h, "735190");
     assert_eq!(r.status, 429);
     assert_eq!(r.code(), "login_locked");
-    assert_eq!(r.json()["error"]["retry_after_s"], 3600);
-    assert_eq!(ts.door.admin_fail_count(), 11);
-    assert_eq!(failure_rows(&ts), 11);
+    assert_eq!(r.json()["error"]["scope"], "all");
+    // 승인된 적 없는 브라우저도 같은 까닭이에요('전에 쓰던 브라우저에서 하라'는 말은 맞지 않아요).
+    let r = admin_login(&from(&ts, &ids::new_uuid_v4(), "192.0.2.77"), "735190");
+    assert_eq!(r.status, 429);
+    assert_eq!(r.json()["error"]["scope"], "all");
+    assert_eq!(ts.door.count("admin"), 13);
     // 뒤에서 보내는 알림이 끝난 뒤에 시계를 옮겨요(알림의 답이 옮긴 뒤에 오면 서버 시계의 구글 차이가 1시간으로 잡혀요).
     ts.advance(Duration::from_secs(3600));
     assert_eq!(admin_login(h, "735190").status, 200);
+    assert!(ts.door.door_alerts().is_empty());
+}
+
+/// 입구 자신의 막힘(서버를 거치지 않고 입구를 바로 두드린 열한 번)은 서버가 입구의 답대로 `login_locked`로 알려요.
+#[test]
+fn door_lock_itself_is_login_locked() {
+    let ts = TestServer::start();
+    for i in 0..11 {
+        let r = ts.run(async {
+            ts.state
+                .door
+                .call("admin", json!({"pin": "000000"}), CallClass::Person)
+                .await
+        });
+        assert!(r.is_err(), "{i}");
+    }
+    assert_eq!(ts.door.door_alerts(), vec!["admin_locked".to_string()]);
+    assert_eq!(ts.door.admin_fail_count(), 11);
+    let r = admin_login(&client(&ts), "735190");
+    assert_eq!(r.status, 429);
+    assert_eq!(r.code(), "login_locked");
+    assert_eq!(r.json()["error"]["retry_after_s"], 3600);
+    assert_eq!(failure_rows(&ts), 0);
+    ts.advance(Duration::from_secs(3600));
+    assert_eq!(admin_login(&client(&ts), "735190").status, 200);
+}
+
+/// 2차 점검 MSEC-1 · MSEAMSRV-1 · MFLOWADMIN-1: 새 브라우저 다섯 번 + 승인된 브라우저 A 다섯 번 + 승인된 브라우저 B
+/// 한 번이 입구의 열한 번째였어요(승인된 브라우저마다 다섯 번이라서요). 이제 B의 틀림은 서버가 막아요.
+#[test]
+fn two_approved_browsers_cannot_reach_the_door_lock() {
+    let ts = TestServer::start();
+    let a = approved(&ts, "192.0.2.1");
+    let b = approved(&ts, "192.0.2.2");
+    for i in 0..5 {
+        let ip = format!("198.51.100.{}", i + 1);
+        let r = admin_login(&from(&ts, &ids::new_uuid_v4(), &ip), "000000");
+        assert_eq!(r.code(), "bad_credentials", "{i}");
+    }
+    let mut refused = 0;
+    for h in [&a, &b] {
+        for _ in 0..6 {
+            let r = admin_login(h, "000000");
+            if r.status == 429 {
+                assert_eq!(r.code(), "login_locked");
+                refused += 1;
+            } else {
+                assert_eq!(r.code(), "bad_credentials");
+            }
+        }
+    }
+    assert_eq!(refused, 7, "A의 여섯 번째와 B의 여섯 번 모두");
+    assert_eq!(ts.door.admin_fail_count(), 10);
+    assert!(ts.door.door_alerts().is_empty());
+    assert_eq!(failure_rows(&ts), 10);
+}
+
+/// 새 눈 MFLOWADMIN-1: 개통실 · 직원 로그인의 이름 칸에 '관리자'(빈칸을 섞어도)를 넣고 틀리면 그 틀림이 관리자 틀림
+/// 줄로 남았어요. 공개 주소에서 브라우저 번호를 매번 새로 해 열 번 보내면 모두의 열 번이 차서 사장님이 쓰던 승인된
+/// 브라우저와 설치 화면까지 한 시간 막혔고, 사장님께 '관리자 비밀번호를 틀렸어요' 알림도 갔어요. 이제 이름 '관리자'는
+/// 입구에 묻지 않고 세지도 않고 이름이 틀렸을 때와 같은 답이에요.
+#[test]
+fn name_login_with_the_admin_word_is_not_an_admin_failure() {
+    let ts = TestServer::start_with(Opts {
+        setup: true,
+        jobs: false,
+        ..Opts::default()
+    });
+    let owner = approved(&ts, "192.0.2.1");
+    let asked = ts.door.count("login");
+    for i in 0..10 {
+        let (role, name) = if i % 2 == 0 {
+            ("staff", "관리자")
+        } else {
+            ("office", "관 리 자")
+        };
+        let ip = format!("198.51.100.{}", i + 1);
+        let r = from(&ts, &ids::new_uuid_v4(), &ip).post(
+            "/pc/api/login",
+            &json!({"as": role, "name": name, "pin": "000000"}),
+        );
+        assert_eq!(r.status, 401, "{i}");
+        assert_eq!(r.code(), "bad_credentials", "{i}");
+    }
+    assert_eq!(ts.door.count("login"), asked);
+    assert_eq!(failure_rows(&ts), 0);
+    assert_eq!(ts.door.admin_fail_count(), 0);
+    assert!(alerts_of(&ts, "admin_fail").is_empty());
+    let r = admin_login(&owner, "735190");
+    assert_eq!(r.status, 200, "{}", r.code());
+    let r = admin_login(&from(&ts, &ids::new_uuid_v4(), "192.0.2.9"), "735190");
+    assert_eq!(r.status, 200, "{}", r.code());
+    ops::mark_setup_done(&ts.state.cfg, ts.state.clock.now_ms()).expect("설치 끝");
+    let r = ts
+        .setup()
+        .post("/setup/api/login", &json!({"admin_pin": "735190"}));
+    assert_eq!(r.status, 200, "{}", r.code());
+}
+
+/// 2차 점검 MTEST-1: 여럿이 쓰는 승인된 관리자 브라우저(개통실 PC)에서 다섯 번 틀려도 새 브라우저 몫(다섯 번)은 차지
+/// 않아요. 전에는 그 다섯 번으로 사장님의 새 브라우저(새 노트북 · 지운 브라우저)가 한 시간 막혔어요.
+#[test]
+fn approved_browser_failures_do_not_fill_new_budget() {
+    let ts = TestServer::start();
+    let shared = approved(&ts, "192.0.2.1");
+    for i in 0..5 {
+        let r = admin_login(&shared, "000000");
+        assert_eq!(r.code(), "bad_credentials", "{i}");
+    }
+    let r = admin_login(&from(&ts, &ids::new_uuid_v4(), "192.0.2.9"), "735190");
+    assert_eq!(r.status, 200, "{}", r.code());
+}
+
+/// 새 눈 MTEST-1: 승인된 공용 PC가 다섯 번 틀려도 같은 주소(같은 매장 와이파이 · 터널의 같은 공인 주소)의 새 브라우저는
+/// 주소 한도(1시간 다섯 번)에 막히지 않아요. 주소 한도도 새 브라우저 몫처럼 승인된 관리자 브라우저의 틀림을 세지
+/// 않아요(승인된 브라우저는 자기 다섯 번과 모두의 열 번이 막아요).
+#[test]
+fn approved_browser_failures_do_not_fill_the_address_cap() {
+    let ts = TestServer::start();
+    let ip = "192.0.2.1";
+    let shared = approved(&ts, ip);
+    for i in 0..5 {
+        let r = admin_login(&shared, "000000");
+        assert_eq!(r.code(), "bad_credentials", "{i}");
+    }
+    let r = admin_login(&from(&ts, &ids::new_uuid_v4(), ip), "735190");
+    assert_eq!(r.status, 200, "{}", r.code());
+}
+
+/// 2차 점검 MFLOWADMIN-2: 새 브라우저 몫(1시간 다섯 번)이 차면 사장님의 맞는 비밀번호도 새 브라우저에서는 막혀요. 그
+/// 까닭(`scope`)을 알려 화면이 '전에 쓰던 브라우저에서 로그인'을 말하게 하고, 몫이 처음 찬 때 사장님께 한 번 알려요
+/// (하루 여섯 번째 알림만으로는 다섯 번에서 멈춘 사람을 몰랐어요).
+#[test]
+fn full_new_browser_budget_says_why_and_alerts_once() {
+    let ts = TestServer::start();
+    let owner = approved(&ts, "192.0.2.1");
+    let wrong_new = |n: usize| {
+        let ip = format!("198.51.100.{n}");
+        let r = admin_login(&from(&ts, &ids::new_uuid_v4(), &ip), "000000");
+        assert_eq!(r.code(), "bad_credentials", "{n}");
+    };
+    // 새 브라우저 틀림: 0분에 하나, 10분에 하나, 20분에 셋(다섯 번째에서 몫이 차요).
+    wrong_new(1);
+    ts.advance(Duration::from_secs(600));
+    wrong_new(2);
+    ts.advance(Duration::from_secs(600));
+    for n in 3..6 {
+        wrong_new(n);
+    }
+    let r = admin_login(&from(&ts, &ids::new_uuid_v4(), "198.51.100.9"), "735190");
+    assert_eq!(r.status, 429);
+    assert_eq!(r.code(), "login_locked");
+    assert_eq!(r.json()["error"]["scope"], "new_browser");
+    assert_eq!(r.json()["error"]["retry_after_s"], 3600 - 1200);
+    assert_eq!(
+        alerts_of(&ts, "admin_fail"),
+        vec![("admin_fail".to_string(), None, Some(5))]
+    );
+    // 사장님이 쓰던 승인된 브라우저는 들어가요.
+    let r = admin_login(&owner, "735190");
+    assert_eq!(r.status, 200, "{}", r.code());
+    // 가장 이른 틀림이 창을 벗어난 뒤 몫이 다시 차도, 알린 지 1시간 안이면 또 알리지 않아요(하루 여섯 번째 알림은
+    // 그대로예요).
+    ts.advance(Duration::from_secs(2401));
+    wrong_new(6);
+    ts.advance(Duration::from_secs(600));
+    wrong_new(7);
+    assert_eq!(
+        alerts_of(&ts, "admin_fail"),
+        vec![
+            ("admin_fail".to_string(), None, Some(5)),
+            ("admin_fail".to_string(), None, Some(6)),
+        ]
+    );
 }
 
 /// 한 브라우저가 주소를 바꿔 가며 다섯 번 틀리면 어느 주소에서 와도 막혀요. (관리자, 브라우저) 10분 잠금보다 1시간
@@ -216,11 +404,14 @@ fn admin_browser_locks_after_five_from_any_address() {
     assert_eq!(r.status, 429);
     assert_eq!(r.code(), "login_locked");
     assert_eq!(r.json()["error"]["retry_after_s"], 3600);
+    // 그 브라우저 스스로 10분 안에 다섯 번 틀렸으면 '전에 쓰던 브라우저' 안내(`scope`)는 없어요.
+    assert!(r.json()["error"].get("scope").is_none());
     assert_eq!(ts.door.count("admin"), 5);
     ts.advance(Duration::from_secs(601));
     let r = admin_login(&from(&ts, &bid, "192.0.2.50"), "735190");
     assert_eq!(r.status, 429);
     assert_eq!(r.json()["error"]["retry_after_s"], 2999);
+    assert_eq!(r.json()["error"]["scope"], "new_browser");
     assert_eq!(ts.door.count("admin"), 5);
 }
 
@@ -395,7 +586,8 @@ fn approved_admin_browser_alone_cannot_reach_the_door_lock() {
 }
 
 /// 새 브라우저 모두(다섯 번)와 승인된 브라우저 한 대(다섯 번)를 다 써도 입구 틀림은 1시간에 열 번이라 입구의 막힘
-/// (열한 번째)에 닿지 않아요. 그 뒤에도 사장님의 다른 승인된 브라우저는 맞는 비밀번호로 들어가요.
+/// (열한 번째)에 닿지 않아요. 열 번이 차면 사장님의 다른 승인된 브라우저도 가장 이른 틀림이 창을 벗어날 때까지
+/// 기다려요(2차 점검 MFLOWADMIN-1: 입구로 보냈다가 틀리면 열한 번째라 백업 · 열쇠 · 장부까지 한 시간 막혀요).
 #[test]
 fn new_browsers_and_one_approved_browser_stay_below_the_door_lock() {
     let ts = TestServer::start();
@@ -423,6 +615,12 @@ fn new_browsers_and_one_approved_browser_stay_below_the_door_lock() {
     assert_eq!(ts.door.admin_fail_count(), 10);
     assert_eq!(failure_rows(&ts), 10);
     assert!(ts.door.door_alerts().is_empty());
+    let r = admin_login(&owner, "735190");
+    assert_eq!((r.status, r.code()), (429, "login_locked".to_string()));
+    let wait = r.json()["error"]["retry_after_s"].as_u64().unwrap();
+    assert_eq!(wait, 3600 - 3 * 601);
+    assert_eq!(ts.door.admin_fail_count(), 10);
+    ts.advance(Duration::from_secs(wait));
     let r = admin_login(&owner, "735190");
     assert_eq!(r.status, 200, "{}", r.code());
 }

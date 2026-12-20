@@ -1,6 +1,7 @@
 //! 사진 시험: 묶음의 사진 목록(`GET /api/v1/batches/{batch_id}/photos`), 사진 받기(`PUT /api/v1/photos/{sha256}`),
 //! 켤 때 맞춰 보기(`photos::reconcile`). 시험 값과 사진 바이트는 모두 지어낸 것이에요.
 
+use goodphone_server::door::fake::FakeMode;
 use goodphone_server::events::{Actor, Role};
 use goodphone_server::ids::sha256_hex;
 use goodphone_server::intake::arrows::{self, Arrow};
@@ -506,6 +507,56 @@ fn disk_low_says_later_and_503() {
     assert_stored(&put(&ts, &kim, &a.sha, &a.bytes));
     ts.disk.set(DISK_MIN);
     assert_stored(&put(&ts, &kim, &b.sha, &b.bytes));
+}
+
+/// 2차 점검 FLOWS-7: 디스크 알림은 보내기 전에 '오늘 보냄'을 적어서, 그때 입구가 안 되면 그날은 사장님이 아무것도
+/// 못 들었어요. 이제 입구가 보냈다고 할 때만 적고, 못 보냈으면(닿지 않음 · `sent: false`) 10분 뒤의 거절 때 다시
+/// 보내요. 거절 답은 알림을 기다리지 않아요.
+#[test]
+fn disk_low_alert_retried_until_sent() {
+    let (ts, kim) = start();
+    let b = pic("B", 3000);
+    register(
+        &ts,
+        &kim,
+        &body_of(&ts, &batch_n(1), vec![unit_with(1, &[&b.sha])]),
+    );
+    let sent_date = |ts: &TestServer| -> Option<String> {
+        ts.read(|c| {
+            c.query_row(
+                "SELECT value FROM local_kv WHERE key = 'alert_disk_low_date'",
+                [],
+                |r| r.get(0),
+            )
+            .ok()
+        })
+    };
+    let refuse = |ts: &TestServer| {
+        assert_err(&put(ts, &kim, &b.sha, &b.bytes), 503, "disk_low");
+        ts.settle_alerts();
+    };
+    ts.disk.set(DISK_MIN - 1);
+    ts.door.set_op_mode("alert", FakeMode::NoAnswer);
+    refuse(&ts);
+    assert!(ts.door.alerts().is_empty());
+    assert_eq!(sent_date(&ts), None, "못 보냈으면 오늘 보냄을 적지 않아요");
+    ts.door.set_op_mode("alert", FakeMode::Normal);
+    ts.door.set_alert_sent(false);
+    ts.advance(Duration::from_secs(600));
+    refuse(&ts);
+    let one = ("disk_low".to_string(), None, Some(2047));
+    assert_eq!(ts.door.alerts(), vec![one.clone()]);
+    assert_eq!(sent_date(&ts), None, "입구가 보내지 못했다고 했어요");
+    refuse(&ts);
+    assert_eq!(ts.door.alerts().len(), 1, "10분 안에는 다시 묻지 않아요");
+    ts.door.set_alert_sent(true);
+    ts.advance(Duration::from_secs(600));
+    refuse(&ts);
+    assert_eq!(ts.door.alerts(), vec![one.clone(), one.clone()]);
+    assert!(sent_date(&ts).is_some());
+    ts.advance(Duration::from_secs(600));
+    refuse(&ts);
+    assert_eq!(ts.door.alerts().len(), 2, "보낸 날은 더 보내지 않아요");
 }
 
 #[test]

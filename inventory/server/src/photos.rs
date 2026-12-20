@@ -3,10 +3,11 @@
 //! 중에는 임시 폴더(`photos/tmp`)의 파일에 받아요. 사진 바이트와 열쇠는 로그에 쓰지 않아요.
 
 use crate::auth::key::Key;
-use crate::auth::lockout::spawn_alert;
+use crate::auth::lockout::Pending;
 use crate::clock::kst_date;
 use crate::config::ServerConfig;
 use crate::db::Db;
+use crate::door::DoorErr;
 use crate::error::{ApiError, Code};
 use crate::http::gate::Gate;
 use crate::http::scope::{drain, ApiResult, Out};
@@ -31,6 +32,10 @@ pub const DISK_RETRY_S: u64 = 600;
 const JPEG_HEAD: [u8; 3] = [0xFF, 0xD8, 0xFF];
 /// `local_kv`에서 `disk_low` 알림을 마지막으로 보낸 날(한국 날짜, JSON 글)의 열쇠.
 const DISK_ALERT_KEY: &str = "alert_disk_low_date";
+/// 디스크 알림을 마지막으로 보내 본 때(서버 시계 ms)의 열쇠. 보내는 동안 다른 거절이 또 보내지 않게 먼저 적어요.
+const DISK_ALERT_TRY_KEY: &str = "alert_disk_low_try_at";
+/// 디스크 알림을 못 보냈을 때 다시 보내 보기까지의 틈(10분).
+const DISK_ALERT_GAP_MS: i64 = 600_000;
 /// 알림 `disk_low`의 `n`은 MB예요.
 const MB: u64 = 1_048_576;
 /// 알림 `n`의 한도(약속 1-12).
@@ -310,37 +315,59 @@ pub async fn put(
     receive(&st, &sha256, body).await
 }
 
-/// 디스크가 모자라다는 알림(`disk_low`, `n` = 남은 MB)을 하루(한국 날짜)에 한 번 보내요. 보낸 날은 `local_kv`에
-/// 적어요. 알림은 답과 상관없이 뒤에서 보내요(실패는 로그만).
+/// 디스크가 모자라다는 알림(`disk_low`, `n` = 남은 MB)을 하루(한국 날짜)에 한 번 보내요. 알림은 답과 상관없이
+/// 뒤에서 보내고, 입구가 보냈다고(`sent`) 하면 그날을 `local_kv`에 적어요. 못 보냈으면(닿지 않음 · `sent: false`)
+/// 10분 뒤의 거절 때 다시 보내요(2차 점검 FLOWS-7: 보내기 전에 날짜를 적어서 그때 입구가 안 되면 그날은 알림이
+/// 없었어요). 보내 본 때를 먼저 적어서 보내는 동안의 다른 거절은 또 보내지 않아요.
 async fn alert_disk_low(st: &St, free: u64) {
     let now = st.clock.now_ms();
     let today = kst_date(now);
+    let day = today.clone();
     let due = st
         .db
         .write(move |tx| {
-            let last: Option<String> = tx
-                .query_row(
-                    "SELECT value FROM local_kv WHERE key = ?1",
-                    [DISK_ALERT_KEY],
-                    |r| r.get(0),
-                )
-                .optional()?;
-            let last = last.and_then(|text| serde_json::from_str::<Value>(&text).ok());
-            if last.as_ref().and_then(Value::as_str) == Some(today.as_str()) {
+            let last = crate::ops::kv_get(tx, DISK_ALERT_KEY)?;
+            if last.as_ref().and_then(Value::as_str) == Some(day.as_str()) {
                 return Ok(false);
             }
-            tx.execute(
-                "INSERT INTO local_kv(key, value, updated_at) VALUES (?1, ?2, ?3)
-                 ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
-                params![DISK_ALERT_KEY, Value::from(today).to_string(), now],
-            )?;
+            let tried = crate::ops::kv_get(tx, DISK_ALERT_TRY_KEY)?.and_then(|v| v.as_i64());
+            if tried.is_some_and(|at| at <= now && now - at < DISK_ALERT_GAP_MS) {
+                return Ok(false);
+            }
+            crate::ops::kv_set(tx, DISK_ALERT_TRY_KEY, &Value::from(now), now)?;
             Ok(true)
         })
         .await;
     match due {
         Ok(true) => {
             let n = i64::try_from((free / MB).min(ALERT_N_MAX)).unwrap_or(0);
-            spawn_alert(st, "disk_low", None, Some(n));
+            let pending = Pending::new(st);
+            tokio::spawn(async move {
+                let st = &pending.0;
+                let result = match st.door.alert("disk_low", None, Some(n)).await {
+                    Ok(true) => {
+                        let at = st.clock.now_ms();
+                        let saved = st
+                            .db
+                            .write(move |tx| {
+                                crate::ops::kv_set(tx, DISK_ALERT_KEY, &Value::from(today), at)?;
+                                Ok(())
+                            })
+                            .await;
+                        match saved {
+                            Ok(()) => return,
+                            Err(e) => e.code.to_string(),
+                        }
+                    }
+                    Ok(false) => "unsent".to_string(),
+                    Err(DoorErr::Refused { code, .. }) => code,
+                    Err(DoorErr::Down(state)) => state.as_str().to_string(),
+                };
+                st.log.line(
+                    "alert",
+                    &[("code", "disk_low".to_string()), ("result", result)],
+                );
+            });
         }
         Ok(false) => {}
         Err(e) => st.log.line(

@@ -133,6 +133,19 @@ export function retryText(seconds) {
   return `${min}분 뒤에 다시 해 주세요`;
 }
 
+/** 로그인 잠금(429) 글. 처음 쓰는 브라우저 몫이 차서 막혔으면(`scope: new_browser`) 이유와 할 일을 같이 말해요
+ * (2차 점검 MFLOWADMIN-2: 남은 분만 보여서 사장님이 왜 막혔는지 몰랐어요). 여러 곳의 틀림을 합친 몫이 차서
+ * 막혔으면(`scope: all`) 어느 브라우저로도 안 된다고 말해요(새 눈 MFLOWADMIN-2). */
+export function lockedText(e) {
+  const after = retryText(e && e.retry_after_s);
+  if (e && e.scope === 'all') {
+    return `여러 곳에서 관리자 비밀번호가 여러 번 틀려서 모든 브라우저의 관리자 로그인이 잠시 막혔어요. ${after}`;
+  }
+  if (!e || e.scope !== 'new_browser') return after;
+  return '관리자 비밀번호가 여러 번 틀려서 처음 쓰는 브라우저는 관리자 로그인이 잠시 막혔어요. ' +
+    `전에 관리자로 로그인한 브라우저에서 하거나 ${after}`;
+}
+
 // 왼쪽 메뉴(화면 U1): 오늘 → 판매 → 입고 → 재고 → 관리. badge는 숫자 표시의 열쇠예요
 // (pending 확인 대기 · cost 원가 대기 · checks 할 일 · devices 기기 기다림).
 const MENU_OFFICE = [

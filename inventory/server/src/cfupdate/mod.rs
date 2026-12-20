@@ -211,6 +211,15 @@ fn keep_copy(exe: &Path, work_dir: &Path, from: &str) -> io::Result<PathBuf> {
 
 /// 사본을 exe 자리에: 같은 폴더에 `.gp-new`로 복사 → 지금 exe를 `.gp-old`로 → `.gp-new`를 exe로.
 fn put_back(copy: &Path, exe: &Path) -> io::Result<()> {
+    put_back_with(copy, exe, |from, to| fs::rename(from, to))
+}
+
+/// `put_back`의 몸(`rename`을 바꿔 끼워 이름 바꾸기가 안 되는 때를 시험해요).
+fn put_back_with(
+    copy: &Path,
+    exe: &Path,
+    rename: impl Fn(&Path, &Path) -> io::Result<()>,
+) -> io::Result<()> {
     let with = |ext: &str| {
         let mut p = exe.as_os_str().to_os_string();
         p.push(ext);
@@ -224,9 +233,14 @@ fn put_back(copy: &Path, exe: &Path) -> io::Result<()> {
     fs::copy(copy, &new)?;
     let _ = fs::remove_file(&old);
     if exe.exists() {
-        fs::rename(exe, &old)?;
+        rename(exe, &old)?;
     }
-    fs::rename(&new, exe)
+    rename(&new, exe).inspect_err(|_| {
+        // 2차 점검 SRVREST-5: exe 자리가 비면 서비스가 설 수 없어요. 옮겨 둔 exe를 제자리에 돌려놔요.
+        if !exe.exists() && old.exists() {
+            let _ = rename(&old, exe);
+        }
+    })
 }
 
 /// 한 번 돌아요(`force`면 '때가 아님'만 건너뛰어요. 바쁜 때는 늘 안 해요). 사본·로그·상태 파일은 `work_dir`
@@ -324,7 +338,8 @@ pub fn run(host: &dyn CfHost, data_dir: &Path, work_dir: &Path, force: bool) -> 
     r
 }
 
-/// 9. 되돌림: 멈춤 → 사본을 exe 자리에 → 시작. 하나라도 안 되면 `Failed("rollback")`.
+/// 되돌림(9번): 멈춤 → 사본을 exe 자리에 → 시작. 하나라도 안 되면 `Failed("rollback")`. 사본을 제자리에 두지 못해도
+/// 시작은 늘 해 봐요(2차 점검 SRVREST-5: 멈춘 채 두면 밖에서 서버에 닿지 못해요).
 fn roll_back(
     host: &dyn CfHost,
     exe: &Path,
@@ -334,7 +349,9 @@ fn roll_back(
     why: &'static str,
 ) -> CfResult {
     let _ = host.stop_service();
-    if put_back(copy, exe).is_err() || host.start_service().is_err() {
+    let placed = put_back(copy, exe);
+    let started = host.start_service();
+    if placed.is_err() || started.is_err() {
         return CfResult::Failed("rollback");
     }
     CfResult::RolledBack {
@@ -428,4 +445,32 @@ pub async fn answer_probe_request(st: &St) -> bool {
         ],
     );
     true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 2차 점검 SRVREST-5: 되돌림의 마지막 이름 바꾸기(`.gp-new` → exe)가 안 되면 exe 자리가 비어 서비스가 설 수
+    /// 없었어요. `.gp-old`로 옮겨 둔 exe를 제자리에 돌려놔요(그것으로라도 서비스가 서게요). 결과는 그대로 실패예요.
+    #[test]
+    fn put_back_restores_exe_when_last_rename_fails() {
+        let tmp = tempfile::tempdir().unwrap();
+        let exe = tmp.path().join("cloudflared.exe");
+        let copy = tmp.path().join("cloudflared-2026.1.0.exe");
+        fs::write(&exe, b"v2").unwrap();
+        fs::write(&copy, b"v1").unwrap();
+        let failing = |from: &Path, to: &Path| {
+            if from.to_string_lossy().ends_with(".gp-new") {
+                Err(io::Error::other("held"))
+            } else {
+                fs::rename(from, to)
+            }
+        };
+        assert!(put_back_with(&copy, &exe, failing).is_err());
+        assert_eq!(fs::read(&exe).unwrap(), b"v2", "옮겨 둔 exe를 제자리에");
+        // 되면 사본이 exe 자리에 가요.
+        put_back(&copy, &exe).unwrap();
+        assert_eq!(fs::read(&exe).unwrap(), b"v1");
+    }
 }

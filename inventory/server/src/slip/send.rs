@@ -184,15 +184,23 @@ pub async fn tick(st: &St) -> Round {
     round
 }
 
+/// `local_kv`에서 입구가 멈춤 알림을 보내지 못했다고(`sent: false`) 마지막으로 답한 때(서버 시계 ms)의 열쇠.
+const STUCK_UNSENT_KEY: &str = "slip_stuck_unsent_at";
+
 /// 멈춤 알림(약속 0-3 · 4-6): 10분(`LEDGER_STUCK_MS`) 넘게 못 넣은 접수 가운데 아직 알리지 않은 것이 있으면 입구
-/// 알림 `ledger_stuck {n}`(n = 지금 멈춘 수 모두)을 보내요. 입구가 받으면 그 접수들에 알린 때를 적고, 못 보내면
-/// 다음 차례에 다시 해요. 알림을 보내 봤으면 참이에요.
+/// 알림 `ledger_stuck {n}`(n = 지금 멈춘 수 모두)을 보내요. 입구가 보냈다고(`sent`) 하면 그 접수들에 알린 때를
+/// 적고, 못 보내면 다음 차례에 다시 해요. 입구가 보내지 못했다고 답했으면 10분 뒤에 다시 물어요. 알림을 보내
+/// 봤으면 참이에요.
 pub async fn stuck_alert(st: &St) -> bool {
     let now = st.clock.now_ms();
     let since = now - LEDGER_STUCK_MS;
     let found = st
         .db
         .read(move |c| {
+            let unsent = crate::ops::kv_get(c, STUCK_UNSENT_KEY)?.and_then(|v| v.as_i64());
+            if unsent.is_some_and(|at| at <= now && now - at < LEDGER_STUCK_MS) {
+                return Ok((0, Vec::new()));
+            }
             let n: i64 = c.query_row(
                 "SELECT COUNT(*) FROM slips
                  WHERE ledger_state = 'wait' AND deleted = 0 AND created_at <= ?1",
@@ -217,7 +225,24 @@ pub async fn stuck_alert(st: &St) -> bool {
         return false;
     }
     match st.door.alert("ledger_stuck", None, Some(n)).await {
-        Ok(_) => {
+        // 2차 점검 FLOWS-2: 입구가 받았어도 보내지 못했으면(`sent: false`, 하루 상한 · 텔레그램 실패) 알린 때를 적지
+        // 않고 다음 차례에 다시 해요(입구의 하루 상한이 여러 번 보내기를 막아요).
+        Ok(false) => {
+            let at = st.clock.now_ms();
+            let saved = st
+                .db
+                .write(move |tx| {
+                    crate::ops::kv_set(tx, STUCK_UNSENT_KEY, &Value::from(at), at)?;
+                    Ok(())
+                })
+                .await;
+            if saved.is_err() {
+                st.log.line("slip_stuck_mark_failed", &[]);
+            }
+            st.log
+                .line("slip_stuck_alert_unsent", &[("n", n.to_string())]);
+        }
+        Ok(true) => {
             let at = st.clock.now_ms();
             let marked = st
                 .db

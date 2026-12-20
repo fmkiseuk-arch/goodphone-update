@@ -916,9 +916,10 @@ fn guide_explains_top_notices() {
         "서버를 옮기는 중이에요. 보기만 돼요",
         "백업에서 되살린 서버예요",
         "스마트 앱 컨트롤이 켜져 있어요",
-        // 출퇴근 연결이 안 되는 까닭마다의 글(DOOR-2).
-        "출퇴근 연결이 안 돼요. 인터넷을 확인해 주세요",
-        "출퇴근 연결 키가 달라요",
+        // 출퇴근 연결이 안 되는 까닭마다의 글(DOOR-2). 닿지 않음은 인터넷 탓만이 아니고(2차 점검 MFLOWOPS-6), 키가
+        // 달라지면 설치.cmd 2로 설치 화면을 열어요(MSEAMSRV-3).
+        "출퇴근 연결이 안 돼요. 10분 넘게 그대로면 사장님께 알려 주세요",
+        "출퇴근 연결 키가 달라요. 사장님이 서버 PC에서 설치.cmd 2(연결 다시 하기)로 설치 화면을 열고 ①에 새 연결 정보를 넣어야 해요",
         "출퇴근 코드가 예전 버전이에요",
         "출퇴근 웹 앱 접근 설정이 바뀌었어요",
         "출퇴근(구글) 사용량이 넘쳤어요",
@@ -953,7 +954,8 @@ fn guide_explains_top_notices() {
     let wait = "출퇴근 연결이 안 돼요. 잠시 뒤 다시 해 주세요";
     let tell = "출퇴근 연결이 안 돼요. 관리자에게 알려 주세요";
     assert!(code_has("error.rs", wait) && code_has("door/mod.rs", tell));
-    assert!(help_row(&text, "인터넷을 확인해 주세요").contains(wait));
+    assert!(help_row(&text, "10분 넘게 그대로면 사장님께 알려 주세요").contains(wait));
+    assert!(!help.contains("출퇴근 연결이 안 돼요. 인터넷을 확인해 주세요"));
     assert!(key.contains(tell), "{key}");
     let old = help_row(&text, "출퇴근 코드가 예전 버전이에요");
     assert!(

@@ -2,7 +2,7 @@
 //! 그림 등록 · 새 항목 숨기기 · 켤 때 정리 · 매일 09:15 받기.
 
 use goodphone_server::sales::fetch::{
-    self, req_cards, req_device_info, req_devices, req_plans, req_sups, req_wired, Why,
+    self, req_cards, req_device_info, req_devices, req_plans, req_sups, req_usim, req_wired, Why,
 };
 use goodphone_server::sales::web::WebErr;
 use goodphone_server::sales::{store, CARS, WIRED, WTYPES};
@@ -419,6 +419,151 @@ fn support_fail_threshold_boundaries() {
     );
 }
 
+/// 2차 점검 SRVREST-2: 공시 목록을 못 받은 단말이 몇 대뿐(1/3 아래)이면 그 단말이 그날 [상담]에서 사라졌어요. 앞 판에
+/// 그 단말이 있으면 단말 줄은 그대로 두고 공시만 앞 판 것을 쓰며, 상담 화면 알림에 그 단말 코드를 적어요.
+#[test]
+fn failed_plan_list_keeps_previous_support() {
+    let ts = server(10);
+    let fake = &ts.sales_web;
+    let r1 = fetch(&ts, Why::Daily);
+    let s1 = snap(&ts, r1);
+    assert_eq!(s1["car"]["SKT"]["devs"].as_array().unwrap().len(), 10);
+    let vec_of = |s: &Value, code: &str| -> Value {
+        let car = &s["car"]["SKT"];
+        let d = car["devs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|d| d[0] == code)
+            .unwrap_or_else(|| panic!("{code} 단말 줄"))
+            .clone();
+        car["vecs"][d[5].as_u64().unwrap() as usize].clone()
+    };
+    let lost = zn::code(4);
+    let kept = vec_of(&s1, &lost);
+    // 이튿날: SK 공시가 오르고, 4번 단말의 공시 목록은 끝내 못 받아요.
+    ts.clock.add(24 * HOUR);
+    zn::bump_support(fake, BASE, "SKT", 10_000);
+    fake.fail(&req_plans(BASE, "SKT", &zn::idx("SKT", 4)).url, WebErr::Net);
+    let r2 = fetch(&ts, Why::Daily);
+    let row = run_row(&ts, r2);
+    assert_eq!(row["result"], "partial", "{row}");
+    assert!(
+        problems(&row).contains(&"SK 단말 1개 공시 못 받음".to_string()),
+        "{:?}",
+        problems(&row)
+    );
+    let s2 = snap(&ts, r2);
+    assert_eq!(
+        codes(&s2, "SKT"),
+        codes(&s1, "SKT"),
+        "단말 열 대 그대로, 차례도 그대로"
+    );
+    assert_eq!(vec_of(&s2, &lost), kept, "못 받은 단말은 앞 판 공시");
+    assert_ne!(
+        vec_of(&s2, &zn::code(5)),
+        vec_of(&s1, &zn::code(5)),
+        "받은 단말은 새 공시"
+    );
+    assert_eq!(s2["cv"]["SKT"], s2["v"], "통신사는 이번 자료");
+    let when = s1["v"].as_str().unwrap().to_string();
+    let (date, hm) = when.split_once(' ').unwrap();
+    let mut md = date.split('-').skip(1).map(|x| x.parse::<u32>().unwrap());
+    let note = format!(
+        "SK {lost} 공시는 {}월 {}일 {hm} 자료예요",
+        md.next().unwrap(),
+        md.next().unwrap()
+    );
+    assert!(notes(&s2).contains(&note), "{:?}", notes(&s2));
+    // 사흘째에도 못 받으면 그대로 처음 받은 날 공시이고, 알림의 날짜도 그날이에요.
+    ts.clock.add(24 * HOUR);
+    let r3 = fetch(&ts, Why::Daily);
+    let s3 = snap(&ts, r3);
+    assert_eq!(codes(&s3, "SKT"), codes(&s1, "SKT"));
+    assert_eq!(vec_of(&s3, &lost), kept);
+    assert!(notes(&s3).contains(&note), "{:?}", notes(&s3));
+    // 받은 대로 바뀐 것: 앞 판과 같은 단말 줄이라 '단말 빠짐'이 아니에요.
+    let ch = ts.read(|c| store::changes_of(c, r2).unwrap());
+    assert!(!ch.iter().any(|x| x["what"] == "dev_del"), "{ch:?}");
+}
+
+/// 앞 판이 없거나 앞 판에도 없던 단말은 그대로 빠지고, 요금제가 바뀌었으면 앞 판 공시를 이번 요금제 차례로 옮겨요(앞
+/// 판에 없던 요금제는 빈칸).
+#[test]
+fn failed_plan_list_maps_previous_support_to_new_plans() {
+    let ts = server(10);
+    let fake = &ts.sales_web;
+    let r1 = fetch(&ts, Why::Daily);
+    let s1 = snap(&ts, r1);
+    ts.clock.add(24 * HOUR);
+    zn::add_items(fake, BASE, "SKT");
+    fake.fail(&req_plans(BASE, "SKT", &zn::idx("SKT", 4)).url, WebErr::Net);
+    // 단말 목록은 받았어요: 4번 단말의 출고가가 바뀌었어요.
+    let url = req_devices(BASE, "SKT").url;
+    let mut list: Value = serde_json::from_slice(&fake.answer_of(&url).unwrap()).unwrap();
+    for d in list["data"].as_array_mut().unwrap() {
+        if d["device_name"] == zn::code(4) {
+            d["factory_price"] = json!(990_000);
+        }
+    }
+    fake.answer(&url, &list.to_string());
+    let r2 = fetch(&ts, Why::Daily);
+    let s2 = snap(&ts, r2);
+    let car1 = &s1["car"]["SKT"];
+    let car2 = &s2["car"]["SKT"];
+    let plan_ids = |car: &Value| -> Vec<i64> {
+        car["plans"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|p| p[0].as_i64().unwrap())
+            .collect()
+    };
+    let (p1, p2) = (plan_ids(car1), plan_ids(car2));
+    assert_eq!(p2.len(), p1.len() + 1, "새 요금제 하나");
+    let row_of = |car: &Value, code: &str| -> Value {
+        car["devs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|d| d[0] == code)
+            .unwrap_or_else(|| panic!("{code} 단말 줄"))
+            .clone()
+    };
+    let lost = zn::code(4);
+    let v1 = &car1["vecs"][row_of(car1, &lost)[5].as_u64().unwrap() as usize];
+    let v2 = &car2["vecs"][row_of(car2, &lost)[5].as_u64().unwrap() as usize];
+    for (at, id) in p2.iter().enumerate() {
+        let want = match p1.iter().position(|k| k == id) {
+            Some(old) => v1[old].clone(),
+            None => Value::Null,
+        };
+        assert_eq!(v2[at], want, "요금제 {id}");
+    }
+    // 단말 정보(출고가 등)는 이번에 받은 단말 목록 것이에요(공시만 앞 판).
+    assert_eq!(row_of(car2, &lost)[3], json!(990_000));
+    assert_ne!(row_of(car1, &lost)[3], json!(990_000));
+    assert_eq!(row_of(car2, &lost)[1], row_of(car1, &lost)[1]);
+    // 앞 판에 없던 단말은 그대로 빠져요.
+    fake.fail(&req_plans(BASE, "KT", &zn::idx("KT", 4)).url, WebErr::Net);
+    zn::world_car(fake, BASE, "LGUPLUS", 11);
+    fake.fail(
+        &req_plans(BASE, "LGUPLUS", &zn::idx("LGUPLUS", 10)).url,
+        WebErr::Net,
+    );
+    ts.clock.add(24 * HOUR);
+    let r3 = fetch(&ts, Why::Daily);
+    let s3 = snap(&ts, r3);
+    assert!(codes(&s3, "KT").contains(&lost));
+    assert_eq!(
+        codes(&s3, "LGUPLUS").len(),
+        10,
+        "{:?}",
+        codes(&s3, "LGUPLUS")
+    );
+    assert!(!codes(&s3, "LGUPLUS").contains(&zn::code(10)));
+}
+
 #[test]
 fn colors_once() {
     let ts = server(3);
@@ -481,7 +626,10 @@ fn new_items_hidden_when_set_n() {
     assert_eq!(ev.len(), 1);
     assert_eq!(ev[0]["what"], "sales_admin");
     assert_eq!(ev[0]["field"], "hide");
-    assert!(ev[0]["after"].as_str().unwrap().chars().count() <= 200);
+    assert_eq!(
+        ev[0]["added"], vals2["hide"],
+        "처음 숨긴 것이라 더한 것이 전부예요"
+    );
     ts.clock.add(HOUR);
     fetch(&ts, Why::Manual);
     let (rev3, vals3) = hide_rev(&ts);
@@ -491,6 +639,40 @@ fn new_items_hidden_when_set_n() {
         "새 것이 없으면 그대로"
     );
     assert_eq!(auto_events(&ts).len(), 1);
+}
+
+/// 2차 점검 SRVREST-6: 숨긴 목록이 길면 기록이 전체의 앞 200자라 앞뒤가 같았어요. 이제 새로 숨긴 것만 적어요.
+#[test]
+fn auto_hide_record_lists_added_items() {
+    let ts = server(3);
+    let set = json!({"새 항목 보이기": {"SKT": "N", "KT": "Y", "LGUPLUS": ""}});
+    let old: Vec<String> = (0..30).map(|k| format!("SK|가상부가{k:02}")).collect();
+    let hide = json!({"부가": old.clone()});
+    ts.write(|tx| {
+        store::admin_put(tx, "set", &set, 0)?;
+        store::admin_put(tx, "hide", &hide, 0).map(|_| ())
+    })
+    .unwrap();
+    fetch(&ts, Why::Daily);
+    ts.clock.add(HOUR);
+    zn::add_items(&ts.sales_web, BASE, "SKT");
+    fetch(&ts, Why::Manual);
+    let ev: Vec<Value> = ts.read(|c| {
+        c.prepare("SELECT data FROM events WHERE kind = 'settings_changed'")
+            .unwrap()
+            .query_map([], |r| r.get::<_, String>(0))
+            .unwrap()
+            .map(|t| serde_json::from_str::<Value>(&t.unwrap()).unwrap())
+            .filter(|d| d["by"] == "auto")
+            .collect()
+    });
+    assert_eq!(ev.len(), 1);
+    assert!(ev[0].to_string().contains("SK|새부가-SKT"), "{}", ev[0]);
+    assert_eq!(
+        ev[0]["added"],
+        json!({"부가": ["SK|새부가-SKT"], "보험": ["SK|새보험-SKT"], "카드": ["SK|제휴카드|새카드-SKT"],
+               "유선": ["SKT|new-SKB"]})
+    );
 }
 
 #[test]
@@ -718,6 +900,143 @@ fn empty_plan_lists_without_previous_drop_carrier() {
         "{:?}",
         problems(&row)
     );
+}
+
+/// SK 단말 셋(0~2번)의 요금제 목록을 `n`개(지어낸 가상요금제, 번호 700부터)로, 공시는 모두 `sup`으로 바꿔요.
+fn skt_plans(ts: &TestServer, n: usize, sup: Value) {
+    let rows: Vec<Value> = (0..n)
+        .map(|k| {
+            json!({
+                "plan_idx": 700 + k, "plan_name": format!("가상요금제{k:02}"),
+                "price": 30_000 + k * 1_000, "data": "10GB", "voice": "무제한", "join_yn": "Y",
+                "support_money_mnp": sup, "support_money_change": sup, "support_money": sup,
+            })
+        })
+        .collect();
+    let body = json!({ "data": rows }).to_string();
+    for i in 0..3 {
+        ts.sales_web
+            .answer(&req_plans(BASE, "SKT", &zn::idx("SKT", i)).url, &body);
+    }
+}
+
+/// 2차 점검 SRVREST-1: 요금제 목록이 크게 줄어 오면(앞 10개 이상 → 절반 아래) 단말 규칙처럼 그 통신사는 앞 판을
+/// 통째로 쓰고 결과는 '일부 어제 자료'예요(빈 목록만 막아서 30개가 10개로 줄어도 그대로 저장됐어요).
+#[test]
+fn shrunk_plan_list_takes_whole_previous_carrier() {
+    let ts = server(3);
+    skt_plans(&ts, 30, json!(300_000));
+    let r1 = fetch(&ts, Why::Daily);
+    let s1 = snap(&ts, r1);
+    assert_eq!(s1["car"]["SKT"]["plans"].as_array().unwrap().len(), 30);
+    ts.clock.add(24 * HOUR);
+    skt_plans(&ts, 10, json!(300_000));
+    let r2 = fetch(&ts, Why::Daily);
+    let row = run_row(&ts, r2);
+    assert_eq!(row["result"], "partial", "{row}");
+    let s2 = snap(&ts, r2);
+    assert_eq!(s2["car"]["SKT"]["plans"].as_array().unwrap().len(), 30);
+    assert_eq!(s2["car"]["SKT"], s1["car"]["SKT"], "SK는 앞 판 그대로");
+    assert_eq!(s2["cv"]["SKT"], s1["v"]);
+    assert_eq!(s2["cv"]["KT"], s2["v"]);
+    assert!(
+        problems(&row).contains(&"SK 요금제 10개(앞 30개) → 앞 자료를 써요".to_string()),
+        "{:?}",
+        problems(&row)
+    );
+    assert!(
+        notes(&s2)
+            .iter()
+            .any(|n| n.starts_with("SK 요금제가 10개로 줄어 ")),
+        "{:?}",
+        notes(&s2)
+    );
+    // 절반 이상 남으면 줄어든 그대로 새 자료예요.
+    ts.clock.add(24 * HOUR);
+    skt_plans(&ts, 15, json!(300_000));
+    let r3 = fetch(&ts, Why::Daily);
+    let row = run_row(&ts, r3);
+    assert_eq!(row["result"], "ok", "{row}");
+    let s3 = snap(&ts, r3);
+    assert_eq!(s3["car"]["SKT"]["plans"].as_array().unwrap().len(), 15);
+}
+
+/// 부가·보험·카드 목록도 크게 줄어 오면(앞 10개 이상 → 절반 아래) 빈 목록처럼 그 목록만 앞 판을 써요. 유심은
+/// 비어도 되는 목록이라 줄어도 받은 그대로예요.
+#[test]
+fn shrunk_list_uses_previous_list() {
+    let ts = server(3);
+    let fake = &ts.sales_web;
+    let sups = |n: usize| {
+        let rows: Vec<Value> = (0..n)
+            .map(|k| json!({"service_name": format!("가상부가{k:02}"), "service_fee": 3300, "service_type": "부가"}))
+            .collect();
+        json!({ "data": rows }).to_string()
+    };
+    let usim = |n: usize| {
+        let rows: Vec<Value> = (0..n)
+            .map(|k| json!({"usim_type": format!("가상유심{k:02}"), "usim_fee": 7700}))
+            .collect();
+        json!({ "data": rows }).to_string()
+    };
+    fake.answer(&req_sups(BASE, "SKT").url, &sups(20));
+    fake.answer(&req_usim(BASE, "SKT").url, &usim(12));
+    let r1 = fetch(&ts, Why::Daily);
+    let s1 = snap(&ts, r1);
+    assert_eq!(s1["car"]["SKT"]["sups"].as_array().unwrap().len(), 20);
+    ts.clock.add(24 * HOUR);
+    fake.answer(&req_sups(BASE, "SKT").url, &sups(5));
+    fake.answer(&req_usim(BASE, "SKT").url, &usim(2));
+    let r2 = fetch(&ts, Why::Daily);
+    let row = run_row(&ts, r2);
+    assert_eq!(row["result"], "partial", "{row}");
+    let s2 = snap(&ts, r2);
+    assert_eq!(s2["car"]["SKT"]["sups"], s1["car"]["SKT"]["sups"]);
+    assert_eq!(s2["car"]["SKT"]["usim"].as_array().unwrap().len(), 2);
+    assert_eq!(
+        s2["cv"]["SKT"], s2["v"],
+        "목록 하나라서 통신사 시각은 이번 것"
+    );
+    assert!(
+        problems(&row).contains(&"SK 부가 5개(앞 20개) → 앞 자료를 써요".to_string()),
+        "{:?}",
+        problems(&row)
+    );
+    assert!(
+        notes(&s2)
+            .iter()
+            .any(|n| n.starts_with("SK 부가 목록이 5개로 줄어 ")),
+        "{:?}",
+        notes(&s2)
+    );
+    assert!(
+        !problems(&row).iter().any(|p| p.contains("유심")),
+        "{:?}",
+        problems(&row)
+    );
+}
+
+/// 공시를 읽을 수 없는 모양("500,000원")으로 보내면 모두 0원이 돼요. 앞 판은 아니었는데 공시 칸이 절반 넘게 0원이면
+/// '일부 어제 자료'로 적어 [자료]에서 알 수 있게 해요(받은 자료는 그대로 써요).
+#[test]
+fn support_turned_mostly_zero_is_partial() {
+    let ts = server(3);
+    skt_plans(&ts, 5, json!(300_000));
+    fetch(&ts, Why::Daily);
+    ts.clock.add(24 * HOUR);
+    skt_plans(&ts, 5, json!("500,000원"));
+    let r2 = fetch(&ts, Why::Daily);
+    let row = run_row(&ts, r2);
+    assert_eq!(row["result"], "partial", "{row}");
+    assert!(
+        problems(&row).contains(&"SK 공시가 절반 넘게 0원이에요(앞 자료는 아니었어요)".to_string()),
+        "{:?}",
+        problems(&row)
+    );
+    // 이튿날도 0원이면 앞 판도 0원이라 다시 적지 않아요.
+    ts.clock.add(24 * HOUR);
+    let r3 = fetch(&ts, Why::Daily);
+    assert_eq!(run_row(&ts, r3)["result"], "ok");
 }
 
 /// 마지막 점검 A2: 통신사 자료를 다 받은 뒤 고를 수 있는 단계(유선 15목록)가 연달아 실패해 멈춰도 받기를 버리지

@@ -337,6 +337,28 @@ fn failed_update_rolls_back() {
     assert_eq!(host.exe_bytes(), b"v1");
 }
 
+/// 2차 점검 SRVREST-5: 되돌림에서 사본을 제자리에 두지 못해도(디스크가 차거나 백신이 파일을 잡음) 멈춘 서비스를
+/// 다시 켜 봐요(전에는 켜지 않아 연결 프로그램이 꺼진 채 남았어요). 결과는 그대로 실패라 하루 뒤에 다시 해요.
+#[test]
+fn rollback_starts_service_even_if_put_back_fails() {
+    let tmp = tempfile::tempdir().unwrap();
+    let d = tmp.path().join("D");
+    let w = work(tmp.path());
+    let mut host = FakeHost::new(tmp.path());
+    host.probe = Some(false);
+    // `.gp-new` 자리에 폴더가 있어 사본을 그리로 복사하지 못해요.
+    let exe = host.exe.clone().unwrap();
+    fs::create_dir_all(exe.with_file_name("cloudflared.exe.gp-new").join("x")).unwrap();
+    assert_eq!(run(&host, &d, &w, false), CfResult::Failed("rollback"));
+    assert_eq!(
+        host.calls(),
+        ["update", "stop", "start", "probe", "stop", "start"]
+    );
+    assert_eq!(host.exe_bytes(), b"v2", "exe는 건드리지 못했어요");
+    assert_eq!(state(&w)["result"], json!("failed"));
+    assert_eq!(run(&host, &d, &w, false), CfResult::Skipped("not_due"));
+}
+
 /// `dir` 아래의 파일(폴더 빼고) 모두.
 fn files_under(dir: &Path) -> Vec<PathBuf> {
     let mut out = Vec::new();

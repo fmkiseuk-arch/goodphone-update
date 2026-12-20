@@ -1,5 +1,6 @@
 //! 계획 3a Task 12: 설치 화면 47181의 문지기(Host·전달 머리글·Origin·관리자 비밀번호·한 번 열쇠)와 화면 파일.
 
+use goodphone_server::door::fake::FakeMode;
 use goodphone_server::ops;
 use goodphone_server::setup::gate::{
     one_time_key_file, write_one_time_key, FORWARD_HEADERS, SETUP_COOKIE, SETUP_KEY_MS,
@@ -198,6 +199,93 @@ fn open_before_setup_then_pin() {
     let ts = ts.restart();
     let r = ts.setup().with_cookie(&cookie).get("/setup/api/ping");
     assert_eq!(r.status, 401);
+}
+
+/// 2차 점검 MSEAMSRV-1: 설치 화면 로그인은 관리자 비밀번호를 세지 않고 입구로 보내서, 서버 PC에서 열한 번 틀리면 입구가
+/// 관리자 비밀번호를 한 시간 막았어요(PC 관리자 · 백업 · 열쇠도 같이). 이제 PC 관리자 로그인과 같은 몫으로 세요.
+#[test]
+fn setup_login_tries_are_capped() {
+    let ts = server();
+    ops::mark_setup_done(&ts.state.cfg, ts.state.clock.now_ms()).expect("설치 끝");
+    let setup = ts.setup();
+    let asked = ts.door.count("admin");
+    for i in 0..5 {
+        let r = setup.post("/setup/api/login", &json!({"admin_pin": "123987"}));
+        assert_eq!(r.code(), "bad_credentials", "{i}");
+    }
+    let r = setup.post("/setup/api/login", &json!({"admin_pin": "123987"}));
+    assert_eq!(r.status, 429);
+    assert_eq!(r.code(), "login_locked");
+    assert_eq!(r.json()["error"]["retry_after_s"], 3600);
+    assert!(r.json()["error"].get("scope").is_none());
+    assert_eq!(ts.door.count("admin"), asked + 5);
+    assert_eq!(ts.door.admin_fail_count(), 5);
+    // 맞는 비밀번호도 기다려요. 가장 이른 틀림이 1시간 창을 벗어나면 다시 돼요.
+    let r = setup.post("/setup/api/login", &json!({"admin_pin": "735190"}));
+    assert_eq!(r.status, 429);
+    assert_eq!(ts.door.count("admin"), asked + 5);
+    ts.advance(std::time::Duration::from_secs(3600));
+    let r = setup.post("/setup/api/login", &json!({"admin_pin": "735190"}));
+    assert_eq!(r.status, 200);
+    let rows: i64 = ts.read(|c| {
+        c.query_row(
+            "SELECT COUNT(*) FROM login_failures WHERE who = '관리자' AND device_key = 'setup'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap()
+    });
+    assert_eq!(rows, 5);
+}
+
+/// 새 눈 MSEAMSRV-1: 설치 화면 로그인은 PC 관리자 로그인의 새 브라우저 몫을 같이 써서, 밖에서 새 브라우저가 관리자
+/// 비밀번호를 다섯 번 틀리면 서버 PC의 설치 화면도 막혀요. 그때 글이 '조금 뒤에'뿐이라 얼마나 기다릴지도, 다른 길이
+/// 있는지도 몰랐어요. 이제 남은 분과 비밀번호 없이 여는 길(설치.cmd 2)을 같이 알려요.
+#[test]
+fn setup_login_locked_says_minutes_and_menu_2() {
+    let ts = server();
+    ops::mark_setup_done(&ts.state.cfg, ts.state.clock.now_ms()).expect("설치 끝");
+    for i in 0..5 {
+        let r = ts
+            .pc()
+            .with_header("CF-Connecting-IP", &format!("198.51.100.{}", i + 1))
+            .post("/pc/api/login", &json!({"as": "admin", "pin": "123987"}));
+        assert_eq!(r.code(), "bad_credentials", "{i}");
+    }
+    let asked = ts.door.count("admin");
+    let r = ts
+        .setup()
+        .post("/setup/api/login", &json!({"admin_pin": "735190"}));
+    assert_eq!(r.status, 429);
+    assert_eq!(r.code(), "login_locked");
+    assert_eq!(r.json()["error"]["retry_after_s"], 3600);
+    let msg = r.json()["error"]["message"].as_str().unwrap().to_string();
+    assert!(msg.contains("60분"), "{msg}");
+    assert!(
+        msg.contains("설치.cmd") && msg.contains("2(연결 다시 하기)"),
+        "{msg}"
+    );
+    assert_eq!(ts.door.count("admin"), asked);
+}
+
+/// 2차 점검 MSEAMSRV-3: 출퇴근 연결 키가 바뀌면 설치 화면의 관리자 로그인은 입구가 받지 않아요. '관리자에게 알려
+/// 주세요'(사장님이 관리자예요) 대신 비밀번호 없이 여는 길(설치.cmd 2)을 알려요.
+#[test]
+fn setup_login_with_bad_key_points_to_menu_2() {
+    let ts = server();
+    ops::mark_setup_done(&ts.state.cfg, ts.state.clock.now_ms()).expect("설치 끝");
+    ts.door.set_mode(FakeMode::BadKey);
+    let r = ts
+        .setup()
+        .post("/setup/api/login", &json!({"admin_pin": "735190"}));
+    assert_eq!(r.status, 503);
+    assert_eq!(r.code(), "attendance_down");
+    let msg = r.json()["error"]["message"].as_str().unwrap().to_string();
+    assert!(
+        msg.contains("설치.cmd") && msg.contains("2(연결 다시 하기)"),
+        "{msg}"
+    );
+    assert!(!msg.contains("관리자에게 알려"), "{msg}");
 }
 
 #[test]

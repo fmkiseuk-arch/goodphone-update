@@ -126,11 +126,8 @@ async fn login_answer(
     }
 }
 
-/// 관리자 로그인(약속 2-8, 설계 4-4): (관리자, 브라우저) 잠금 → 주소 한도(1시간 5번, 계획에서 정함) → 새 브라우저
-/// 모두의 한도(1시간 5번) → 입구 `admin` → 맞으면 그 브라우저 줄을 승인하고 세션. 브라우저 승인은 없고 새
-/// 브라우저면 알림만 가요. 관리자로 승인된 적이 있는 브라우저는 주소 한도와 새 브라우저 한도를 보지 않아요(짝
-/// 잠금과 1A의 주소 잠금은 그대로 봐요): 남이 틀려 한도가 차도 사장님이 쓰던 브라우저로는 들어가요. 대신 그
-/// 브라우저가 스스로 틀린 것만 세는 한도(1시간 5번)를 봐요.
+/// 관리자 로그인(약속 2-8, 설계 4-4): 입구로 보내기 전의 막힘(`admin_wait`) → 입구 `admin` → 맞으면 그 브라우저 줄을
+/// 승인하고 세션. 브라우저 승인은 없고 새 브라우저면 알림만 가요.
 async fn admin(
     st: &St,
     v: &Value,
@@ -142,19 +139,16 @@ async fn admin(
     let turn = lockout::login_turn(st, &ip, lockout::ADMIN_WHO).await;
     let now = st.clock.now_ms();
     let (d, i) = (bid.clone(), ip.clone());
-    let (pair_left, ip_left) = st
+    let wait = st
         .db
-        .read(move |c| {
-            let pair_left = lockout::locked(c, lockout::ADMIN_WHO, &d, &i, now)?;
-            if admin_browser_approved(c, &d)? {
-                return Ok((pair_left, admin_own_locked(c, &d, now)?));
-            }
-            let caps = admin_ip_locked(c, &i, now)?.max(admin_new_locked(c, now)?);
-            Ok((pair_left, caps))
-        })
+        .read(move |c| Ok(admin_wait(c, &d, &i, now)?))
         .await?;
-    if let Some(secs) = pair_left.max(ip_left) {
-        return Err(ApiError::of(Code::LoginLocked).retry_after(secs));
+    if let Some((secs, scope)) = wait {
+        let e = ApiError::of(Code::LoginLocked).retry_after(secs);
+        return Err(match scope {
+            Some(scope) => e.with("scope", json!(scope)),
+            None => e,
+        });
     }
     if let Err(e) = st
         .door
@@ -210,6 +204,64 @@ async fn admin(
     answer(st, decided)
 }
 
+/// 관리자 비밀번호를 입구로 보내기 전에 보는 막힘 → (남은 초, 막힌 까닭 `scope`). 차례: (관리자, 브라우저) 짝
+/// 잠금과 1A의 주소 잠금 → 모든 곳을 합친 1시간 10번(`admin_all_locked`) → 관리자로 승인된 적이 있는 브라우저는 그
+/// 브라우저가 스스로 틀린 것만 세는 1시간 5번, 아니면 주소 한도(1시간 5번, 계획에서 정함)와 새 브라우저 모두의
+/// 한도(1시간 5번). 승인된 브라우저는 주소 한도와 새 브라우저 한도를 보지 않아서, 남이 틀려 그 한도가 차도 사장님이
+/// 쓰던 브라우저로는 들어가요. 그 브라우저가 스스로 막힐 만큼 틀리지 않았는데 막혔으면 까닭을 돌려 화면이 말하게
+/// 해요: 모두의 10번이면 `all`(새 눈 MFLOWADMIN-2: 어느 브라우저로도 안 돼요), 새 브라우저가 주소 한도나 새 브라우저
+/// 한도에 막혔으면 `new_browser`(2차 점검 MFLOWADMIN-2: 전에 쓰던 브라우저로는 돼요). 설치 화면 로그인도 브라우저
+/// 번호 `setup`으로 같이 써요.
+pub(crate) fn admin_wait(
+    conn: &Connection,
+    bid: &str,
+    ip: &str,
+    now_ms: i64,
+) -> rusqlite::Result<Option<(u64, Option<&'static str>)>> {
+    let pair = lockout::locked(conn, lockout::ADMIN_WHO, bid, ip, now_ms)?;
+    let all = admin_all_locked(conn, now_ms)?;
+    let approved = admin_browser_approved(conn, bid)?;
+    let caps = if approved {
+        admin_own_locked(conn, bid, now_ms)?
+    } else {
+        admin_ip_locked(conn, ip, now_ms)?.max(admin_new_locked(conn, now_ms)?)
+    };
+    let scope = if pair.is_some() || (approved && caps.is_some()) {
+        None
+    } else if all.is_some() {
+        Some("all")
+    } else if caps.is_some() {
+        Some("new_browser")
+    } else {
+        None
+    };
+    Ok(pair.max(all).max(caps).map(|secs| (secs, scope)))
+}
+
+/// 서버를 거쳐 입구로 간 관리자 틀림을 모두 합쳐(어느 브라우저 · 주소 · 설치 화면이든) 1시간에 둘 수 있는 수(2차
+/// 점검 MFLOWADMIN-1 · MSEC-1 · MTEST-1 · MSEAMSRV-1): 입구는 1시간 창의 열한 번째 틀림에서 관리자 비밀번호를 1시간
+/// 막아요(백업 · 열쇠 · 장부도 같이). 승인된 브라우저마다 다섯 번이라 승인된 브라우저 둘(새 브라우저 다섯 번 +
+/// 다섯 번 + 한 번)이면 거기에 닿았어요. 열 번이 차면 맞는 비밀번호도 가장 이른 틀림이 창을 벗어날 때까지 기다려요
+/// (보냈다가 틀리면 열한 번째라서요).
+pub const ADMIN_ALL_N: i64 = 10;
+
+/// 지난 1시간의 관리자 틀림(어디서든)이 10개 이상이면, 늦은 것부터 10번째 줄이 창을 벗어날 때까지 남은 초(올림, 1 이상).
+fn admin_all_locked(conn: &Connection, now_ms: i64) -> rusqlite::Result<Option<u64>> {
+    let nth: Option<i64> = conn
+        .query_row(
+            "SELECT at FROM login_failures
+             WHERE who = ?1 AND deleted = 0 AND at > ?2
+             ORDER BY at DESC LIMIT 1 OFFSET ?3",
+            params![lockout::ADMIN_WHO, now_ms - ADMIN_IP_MS, ADMIN_ALL_N - 1],
+            |r| r.get(0),
+        )
+        .optional()?;
+    Ok(nth
+        .and_then(|at| u64::try_from(at + ADMIN_IP_MS - now_ms).ok())
+        .filter(|&ms| ms > 0)
+        .map(|ms| ms.div_ceil(1000)))
+}
+
 /// 한 주소가 지난 1시간에 입구로 보낼 수 있는 `bad_admin_pin` 수 **[계획에서 정함]**(설계 4-4): 입구의 '1시간
 /// 10번' 막힘은 새어 나간 공유 키로 입구를 바로 두드릴 때를 위한 것이라, 서버를 거치는 아무나가 그것을 걸지
 /// 못하게 해요.
@@ -218,13 +270,23 @@ pub const ADMIN_IP_N: i64 = 5;
 pub const ADMIN_IP_MS: i64 = 3_600_000;
 
 /// 그 주소의 지난 1시간 관리자 틀림이 5개 이상이면, 늦은 것부터 5번째 줄이 창을 벗어날 때까지 남은 초(올림, 1 이상).
+/// 새 브라우저 몫처럼 승인된 관리자 브라우저의 틀림은 세지 않아요(새 눈 MTEST-1: 매장의 승인된 공용 PC에서 다섯 번
+/// 틀리면 같은 공인 주소의 새 PC도 한 시간 막혔어요. 승인된 브라우저는 자기 5번과 모두의 10번이 막아요).
 pub fn admin_ip_locked(conn: &Connection, ip: &str, now_ms: i64) -> rusqlite::Result<Option<u64>> {
     let fifth: Option<i64> = conn
         .query_row(
             "SELECT at FROM login_failures
              WHERE who = ?1 AND ip = ?2 AND deleted = 0 AND at > ?3
+               AND device_key NOT IN (SELECT install_id FROM devices
+                   WHERE kind = 'pc' AND person = ?5 AND state = 'approved')
              ORDER BY at DESC LIMIT 1 OFFSET ?4",
-            params![lockout::ADMIN_WHO, ip, now_ms - ADMIN_IP_MS, ADMIN_IP_N - 1],
+            params![
+                lockout::ADMIN_WHO,
+                ip,
+                now_ms - ADMIN_IP_MS,
+                ADMIN_IP_N - 1,
+                ADMIN_NAME
+            ],
             |r| r.get(0),
         )
         .optional()?;
@@ -236,13 +298,13 @@ pub fn admin_ip_locked(conn: &Connection, ip: &str, now_ms: i64) -> rusqlite::Re
 
 /// 관리자로 승인된 적 없는 브라우저 모두가 지난 1시간에 입구로 보낼 수 있는 `bad_admin_pin` 수(실무자 점검
 /// AUTH-4): 주소마다 5번이라 주소 셋(5 + 5 + 1)이면 입구의 '1시간 10번' 막힘이 걸려 사장님의 맞는 비밀번호도 한
-/// 시간 거절됐어요. 승인된 브라우저 한 대의 몫(`ADMIN_OWN_N`)과 더해도 입구의 10번을 넘지 않아야 해요(5 + 5).
-/// 주소 한도(`ADMIN_IP_N`)와 같은 수라, 지금은 주소 한도가 찰 때 이 한도도 같이 차요.
+/// 시간 거절됐어요. 승인된 브라우저가 여럿이어도 모두의 합은 `ADMIN_ALL_N`이 막아요. 이 한도가 처음 차면 사장님께
+/// `admin_fail`을 알려요(`lockout::record_failure`).
 pub const ADMIN_NEW_N: i64 = 5;
 /// 승인된 관리자 브라우저 한 대가 지난 1시간에 입구로 보낼 수 있는 `bad_admin_pin` 수(새 눈 점검 AUTH-4): 짝
 /// 잠금(10분)만 보면 한 대가 5번 → 10분 → 5번 → 10분 → 1번으로 22분 만에 입구의 열한 번째에 닿았어요(서버 PC처럼
 /// 여럿이 쓰는 승인된 브라우저 한 대로요). 그 브라우저가 스스로 틀린 것만 세서, 남이 다른 브라우저 · 주소에서 틀려도
-/// 사장님이 쓰던 브라우저는 그대로 들어가요.
+/// 모두의 합이 `ADMIN_ALL_N`에 닿기 전에는 사장님이 쓰던 브라우저는 그대로 들어가요.
 pub const ADMIN_OWN_N: i64 = 5;
 
 /// 그 브라우저 번호에 승인된 관리자 줄이 있는지(관리자 비밀번호로 로그인한 적이 있고 [해제]되지 않았어요).
@@ -274,14 +336,22 @@ fn admin_own_locked(conn: &Connection, bid: &str, now_ms: i64) -> rusqlite::Resu
 }
 
 /// 지난 1시간의 관리자 틀림(어느 주소든)이 5개 이상이면, 늦은 것부터 5번째 줄이 창을 벗어날 때까지 남은 초(올림,
-/// 1 이상). 승인된 관리자 브라우저의 틀림도 같이 세요(입구의 세기와 같은 쪽으로).
-fn admin_new_locked(conn: &Connection, now_ms: i64) -> rusqlite::Result<Option<u64>> {
+/// 1 이상). 승인된 관리자 브라우저의 틀림은 세지 않아요(2차 점검 MTEST-1: 여럿이 쓰는 승인된 개통실 PC에서 다섯 번
+/// 틀리면 사장님의 새 브라우저가 한 시간 막혔어요). 입구로 가는 틀림의 합은 `admin_all_locked`가 지켜요.
+pub(crate) fn admin_new_locked(conn: &Connection, now_ms: i64) -> rusqlite::Result<Option<u64>> {
     let nth: Option<i64> = conn
         .query_row(
             "SELECT at FROM login_failures
              WHERE who = ?1 AND deleted = 0 AND at > ?2
+               AND device_key NOT IN (SELECT install_id FROM devices
+                   WHERE kind = 'pc' AND person = ?4 AND state = 'approved')
              ORDER BY at DESC LIMIT 1 OFFSET ?3",
-            params![lockout::ADMIN_WHO, now_ms - ADMIN_IP_MS, ADMIN_NEW_N - 1],
+            params![
+                lockout::ADMIN_WHO,
+                now_ms - ADMIN_IP_MS,
+                ADMIN_NEW_N - 1,
+                ADMIN_NAME
+            ],
             |r| r.get(0),
         )
         .optional()?;
@@ -316,6 +386,12 @@ async fn person_login(
     }
     if !(pin.len() == 6 && pin.bytes().all(|b| b.is_ascii_digit())) {
         return Err(ApiError::of(Code::PinTooShort));
+    }
+    // 이름 '관리자'(빈칸을 빼고)는 관리자 로그인과 같은 `who`라, 틀림을 적으면 관리자 틀림으로 세져 관리자 한도(모두의
+    // 10번 · 새 브라우저 5번)를 채우고 `admin_fail` 알림까지 갔어요(새 눈 MFLOWADMIN-1). 입구에 묻지 않고 세지도 않고
+    // 이름이 틀렸을 때와 같은 답이에요.
+    if who == lockout::ADMIN_WHO {
+        return Err(ApiError::of(Code::BadCredentials));
     }
     let reply = match st.door.login(&name, &pin).await {
         Ok(reply) => reply,

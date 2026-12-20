@@ -319,6 +319,52 @@ fn stuck_alert_retried_when_door_fails() {
     );
 }
 
+/// 2차 점검 FLOWS-2: 입구가 받았지만 보내지 못했다고(`sent: false`, 하루 상한 · 텔레그램 실패) 답하면 알린 것으로
+/// 적지 않고 다시 해요. 같은 답이 30초마다 오가지 않게 10분 뒤에 다시 물어요.
+#[test]
+fn stuck_alert_unsent_is_retried() {
+    let (ts, tok) = server();
+    let alerted_at = |ts: &TestServer| -> Vec<Option<i64>> {
+        ts.read(|c| {
+            c.prepare(
+                "SELECT o.alerted_at FROM slips s LEFT JOIN slip_out o ON o.slip_id = s.slip_id
+                 ORDER BY s.created_at",
+            )
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap()
+        })
+    };
+    ts.door.ledger_fail("ledger_busy", 1000);
+    post(&ts, &tok, "4812325");
+    ts.door.set_alert_sent(false);
+    ts.advance(SEC * 600);
+    assert!(ts.tick().contains(&"ledger_stuck"));
+    assert_eq!(stuck_alerts(&ts), [Some(1)], "입구에 물어봤어요");
+    assert_eq!(
+        alerted_at(&ts),
+        [None],
+        "보내지 못했으면 알린 때를 적지 않아요"
+    );
+    ts.door.set_alert_sent(true);
+    ts.advance(SEC * 30);
+    assert!(!ts.tick().contains(&"ledger_stuck"));
+    assert_eq!(stuck_alerts(&ts), [Some(1)], "10분 안에는 다시 묻지 않아요");
+    ts.advance(SEC * 570);
+    assert!(ts.tick().contains(&"ledger_stuck"));
+    assert_eq!(
+        stuck_alerts(&ts),
+        [Some(1), Some(1)],
+        "보내지 못한 것은 10분 뒤에 다시"
+    );
+    assert!(alerted_at(&ts)[0].is_some());
+    ts.advance(SEC * 600);
+    ts.tick();
+    assert_eq!(stuck_alerts(&ts).len(), 2, "보낸 뒤로는 다시 알리지 않아요");
+}
+
 #[test]
 fn sent_never_resent() {
     let (ts, tok) = server();

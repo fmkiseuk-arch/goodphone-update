@@ -25,6 +25,8 @@ pub const ADMIN_WHO: &str = "관리자";
 const ALL_WINDOW_MS: i64 = 60 * 60 * 1000;
 /// `local_kv`에서 `login_fail_all`을 마지막으로 보낸 때(서버 시계 ms)의 열쇠.
 const ALL_SENT_KEY: &str = "alert_login_fail_all_at";
+/// `local_kv`에서 관리자의 새 브라우저 몫이 찼다고 `admin_fail`을 마지막으로 보낸 때(서버 시계 ms)의 열쇠.
+const ADMIN_NEW_SENT_KEY: &str = "alert_admin_new_full_at";
 
 /// 로그인한 곳(`login_failures.surface`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -111,7 +113,9 @@ pub fn locked(
 ///   관리자는 빼요).
 /// - 지난 1시간의 전체 틀림이 51개 이상이고, 마지막으로 보낸 지 1시간이 지났으면(보낸 적이 없어도)
 ///   `LoginFailAll`. 보낸 때를 `local_kv`에 적어요.
-/// - 관리자의 오늘 틀림이 정확히 6개가 되면 `AdminFail`.
+/// - 관리자의 오늘 틀림이 정확히 6개가 되면 `AdminFail`. 관리자의 새 브라우저 몫(PC 로그인의 1시간 5번)이 찼고
+///   그 알림을 보낸 지 1시간이 지났으면(보낸 적이 없어도) 그때도 `AdminFail`(2차 점검 MFLOWADMIN-2: 몫이 차면 사장님의
+///   새 브라우저도 막히는데, 다섯 번에서 멈추면 알림이 없었어요). 둘이 겹치면 하나만 보내요. 보낸 때를 `local_kv`에 적어요.
 pub fn record_failure(
     tx: &Transaction,
     who: &str,
@@ -133,7 +137,16 @@ pub fn record_failure(
         |r| r.get(0),
     )?;
     if who == ADMIN_WHO {
-        if today_n == ALERT_ADMIN_DAY + 1 {
+        let new_full = crate::pc::login::admin_new_locked(tx, now_ms)?.is_some()
+            && sent_long_ago(tx, ADMIN_NEW_SENT_KEY, now_ms)?;
+        if new_full {
+            tx.execute(
+                "INSERT INTO local_kv(key, value, updated_at) VALUES (?1, ?2, ?3)
+                 ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
+                params![ADMIN_NEW_SENT_KEY, now_ms.to_string(), now_ms],
+            )?;
+        }
+        if today_n == ALERT_ADMIN_DAY + 1 || new_full {
             alerts.push(Alert::AdminFail { n: today_n });
         }
     } else if today_n == ALERT_NAME_DAY + 1 {
@@ -187,12 +200,15 @@ fn roster_name(tx: &Transaction, who: &str) -> rusqlite::Result<Option<String>> 
 
 /// `login_fail_all`을 보낸 적이 없거나 보낸 지 1시간이 지났는지.
 fn all_alert_due(tx: &Transaction, now_ms: i64) -> rusqlite::Result<bool> {
+    sent_long_ago(tx, ALL_SENT_KEY, now_ms)
+}
+
+/// `local_kv`의 `key`에 적은 알림을 보낸 적이 없거나 보낸 지 1시간이 지났는지.
+fn sent_long_ago(tx: &Transaction, key: &str, now_ms: i64) -> rusqlite::Result<bool> {
     let saved: Option<String> = tx
-        .query_row(
-            "SELECT value FROM local_kv WHERE key = ?1",
-            [ALL_SENT_KEY],
-            |r| r.get(0),
-        )
+        .query_row("SELECT value FROM local_kv WHERE key = ?1", [key], |r| {
+            r.get(0)
+        })
         .optional()?;
     let last = saved
         .and_then(|text| serde_json::from_str::<Value>(&text).ok())
@@ -226,7 +242,7 @@ pub fn send_alerts(st: &St, alerts: Vec<Alert>) {
 
 /// 알림 하나를 답과 상관없이 뒤에서 보내요(`tokio::spawn`, 런타임 안에서 불러요). 보내는 동안
 /// `pending_alerts`가 1 커요. 실패는 로그 한 줄(코드와 결과, 이름은 빼요)만 쓰고 다시 보내지 않아요. 응답 뒤에
-/// 보내는 알림은 모두 이것으로 보내요.
+/// 보내는 알림은 모두 이것으로 보내요(답을 보고 할 일이 있는 디스크 알림만 `Pending`을 쥐고 따로 보내요).
 pub fn spawn_alert(st: &St, code: &'static str, name: Option<String>, n: Option<i64>) {
     let pending = Pending::new(st);
     tokio::spawn(async move {
@@ -244,11 +260,12 @@ pub fn spawn_alert(st: &St, code: &'static str, name: Option<String>, n: Option<
     });
 }
 
-/// 보내는 중인 알림 하나. 놓을 때(보내기를 마쳤거나, 런타임이 꺼지며 버려졌을 때) 수를 줄여요.
-struct Pending(St);
+/// 보내는 중인 알림 하나. 놓을 때(보내기를 마쳤거나, 런타임이 꺼지며 버려졌을 때) 수를 줄여요. 답을 보고 할 일이
+/// 있는 알림(디스크 알림)도 이것을 쥐고 보내요.
+pub(crate) struct Pending(pub(crate) St);
 
 impl Pending {
-    fn new(st: &St) -> Pending {
+    pub(crate) fn new(st: &St) -> Pending {
         st.pending_alerts.fetch_add(1, Ordering::SeqCst);
         Pending(Arc::clone(st))
     }
