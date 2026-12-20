@@ -429,6 +429,8 @@ async function main() {
 
     step = '5. 묶음 보기의 나쁜 글';
     // 화면 U3: 목록 줄의 첫 칸은 묶음 링크예요.
+    // 목록은 [확인 대기]로 간 뒤 서버에서 받아 와서 그려요: 왼쪽 메뉴가 바뀐 것만으로는 아직 줄이 없을 수 있어요(기계가 바쁠 때).
+    await page.locator('table.list tbody tr').first().waitFor();
     {
       const link = page.locator('table.list tbody tr').first().locator('a.row-link');
       check((await link.count()) === 1 && ((await link.getAttribute('href')) || '').startsWith('#batch/'),
