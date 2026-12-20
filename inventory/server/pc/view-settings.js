@@ -5,7 +5,7 @@ import { api } from './api.js';
 import { h, askText, askYes, toast, rowDirty, dirtyNote } from './dom.js';
 import {
   linesToList, deviceText, deviceActions, replacesQuestion, addressText, fmtKst, pendingDevices, waitKindText,
-  ledgerErrText, ledgerStatusRows, IDLE_MINUTES, idleMinutesText, officeToSend, officeSavedText, rosterRefreshText, officeChecked, minVersionCheck,
+  ledgerErrText, ledgerStatusRows, IDLE_MINUTES, idleMinutesText, officeToSend, officeSavedText, rosterRefreshText, rosterBarText, officeChecked, minVersionCheck,
   appVersionsText, shareQuestion, placeOffQuestion,
 } from './logic.js';
 
@@ -41,6 +41,10 @@ async function patchSettings(body, reload, okText = '저장했어요') {
   await reload();
 }
 
+/** 방금 [명단 새로 받기]의 결과 글(끊은 로그인 수). 토스트가 사라져도 다시 그린 ① · ⑤ 칸에 남아요(4차 점검 B6-roster-1).
+ *  설정 화면을 새로 열면 비워요. 수만 있고 손님 값은 없어요. */
+let rosterNote = '';
+
 /**
  * [명단 새로 받기] 줄(① 개통실 사람 · ⑤ 매장 짝, 실무자 점검 DOOR-3): 서버가 가진 출퇴근 명단을 받은 때와, 지금 새로
  * 받는 단추예요. 서버는 한 시간마다 저절로 받아요. 출퇴근에 새 사람·새 매장을 넣은 바로 뒤에 눌러요. 받으면 끊은 로그인 수를
@@ -52,15 +56,15 @@ function rosterBar(fetchedAt, after) {
   btn.addEventListener('click', async () => {
     btn.disabled = true;
     try {
-      toast(rosterRefreshText(await api('POST', '/roster/refresh', {})));
+      rosterNote = rosterRefreshText(await api('POST', '/roster/refresh', {}));
+      toast(rosterNote);
     } catch (e) {
+      rosterNote = '';
       toast(e.message);
     }
     await after();
   });
-  return h('div', { class: 'row roster-bar' }, btn,
-    h('span', { class: 'muted' },
-      Number.isFinite(fetchedAt) ? `출퇴근 명단 받은 때 ${fmtKst(fetchedAt)} · 한 시간마다 저절로 받아요` : '한 시간마다 저절로 받아요'));
+  return h('div', { class: 'row roster-bar' }, btn, h('span', { class: 'muted' }, rosterBarText(rosterNote, fetchedAt)));
 }
 
 /** ① 개통실 사람의 지금 체크(이름 → 참·거짓). 못 누르는 흐린 줄(명단에 없는 사람)은 빼요. */
@@ -511,6 +515,8 @@ function ledgerDraw() {
 
 /** 설정 화면(VIEWS.settings, 관리자). */
 export async function renderSettings(root, ctx) {
+  // 지난번에 연 설정 화면의 [명단 새로 받기] 결과 글은 남기지 않아요.
+  rosterNote = '';
   const counts = () => ctx.refreshTitle && ctx.refreshTitle();
   // 기기 단추를 누른 뒤: 기다림 칸과 ⑥ 표를 같이 다시 그리고 메뉴 숫자도 고쳐요.
   const done = async () => {

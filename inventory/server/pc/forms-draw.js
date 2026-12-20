@@ -259,9 +259,10 @@ function imgDone(img, ms) {
 
 /**
  * 바탕 그림이 다 열리길 15초까지(견적서·안내장 그림은 5초까지) 기다린 뒤 인쇄해요. 못 연 바탕 그림이 있으면 ask(못 연 수)가 참일 때만.
- * → 'printed' | 'cancelled'
+ * alive()가 거짓이면(기다리거나 묻는 사이 로그아웃으로 인쇄 창이 치워짐) 인쇄하지 않아요: 로그인 화면 위에 앞 사람 인쇄가 뜨지 않게
+ * (4차 점검 B8-floor-1). → 'printed' | 'cancelled'
  */
-export async function printNow(root, ask, waitMs = 15000) {
+export async function printNow(root, ask, waitMs = 15000, alive = () => true) {
   const imgs = Array.from(root.querySelectorAll('img.fp-bg'));
   // 견적서·안내장 그림(단말·카드·QR)은 5초까지만 기다리고, 못 열어도 묻지 않아요(그림 없이 나가요, 판매 ③-2 설계 5-5).
   const eps = Array.from(root.querySelectorAll('img.ep-img'));
@@ -269,8 +270,10 @@ export async function printNow(root, ask, waitMs = 15000) {
     Promise.all(imgs.map((im) => imgDone(im, waitMs))),
     Promise.all(eps.map((im) => imgDone(im, Math.min(waitMs, 5000)))),
   ]);
+  if (!alive()) return 'cancelled';
   const miss = oks.filter((x) => !x).length;
   if (miss > 0 && !(await ask(miss))) return 'cancelled';
+  if (!alive()) return 'cancelled';
   document.documentElement.classList.add(PRINTING);
   window.print();
   return 'printed';

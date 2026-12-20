@@ -845,6 +845,15 @@ fn guide_tells_how_to_cut_a_login_at_once() {
     assert!(!leaver.contains("한 번에 바로 끊겨요"), "{leaver}");
     // 새 눈 점검 A10-docs-2: '앞날'은 앞으로 올 날이에요. 어제보다 이른 날을 '그 앞날'로 쓰면 반대로 읽혀요.
     assert!(!leaver.contains("그 앞날"), "{leaver}");
+    // 4차 점검 B6-roster-1: 끊은 로그인 수는 4초 토스트 말고 ① 칸의 [명단 새로 받기] 옆 글에 남아요.
+    assert!(leaver.contains("[명단 새로 받기] 옆"), "{leaver}");
+    assert!(!leaver.contains("누른 뒤 뜨는 글"), "{leaver}");
+    // 4차 점검 B6-roster-2: 퇴사 예정인 개통실 사람을 오늘까지 두었으면 다음 날 ①의 [저장]을 한 번 더 눌러요(누르기 전까지는
+    // 서버가 그 이름을 개통실로 기억해요).
+    let keep_today = &leaver[leaver.find("체크를 풀고").expect("체크를 풀고")..];
+    for words in ["오늘까지 개통실로 두었으면", "다음 날", "'명단에 없음'", "**[저장]**", "개통실로 기억"] {
+        assert!(keep_today.contains(words), "{words}: {keep_today}");
+    }
     let app = read(APP_GUIDE);
     let leaver = app
         .lines()
@@ -867,6 +876,10 @@ fn guide_tells_how_to_cut_a_login_at_once() {
         "{leaver}"
     );
     assert!(!leaver.contains("그 앞날"), "{leaver}");
+    // 4차 점검 B6-roster-2: 개통실 사람이었으면 PC ①의 [저장]도(오늘까지 두었으면 다음 날 한 번 더) 눌러요.
+    for words in ["개통실 사람이었으면", "**[저장]**", "오늘까지 개통실로 두었으면", "다음 날"] {
+        assert!(leaver.contains(words), "{words}: {leaver}");
+    }
     assert!(pc_has("'명단 새로 받기'"));
     // [명단 새로 받기] 뒤 뜨는 글에 끊은 로그인 수가 나와요(0이면 이미 끊겼거나 퇴사 예정은 다음 날 끊긴다고 알려요).
     assert!(pc_has("이번에 새로 끊은 로그인은 없어요"));
@@ -1408,6 +1421,8 @@ fn sales2_guide_safe_and_ordered() {
         "30분 동안 입력이 없어서 적어 둔 손님·접수 정보를 지웠어요. 다시 적어 주세요.",
         // 전체 점검 2차 MFLOWSALE-1: 답을 못 받은 접수를 30분 뒤 지웠을 때는 [내 접수]부터 보라고 해요.
         "30분 동안 입력이 없어서 적어 둔 손님·접수 정보를 지웠어요. 보낸 접수가 들어갔을 수 있으니 다시 적기 전에 [내 접수]에서 먼저 확인해 주세요.",
+        // 4차 점검 B7-seams-1: 로그아웃 뒤 로그인 화면 글은 역할을 모르는 자리라 개통실·관리자의 [접수]도 같이 말해요.
+        "보낸 접수가 들어갔을 수 있으니 다시 적기 전에 [내 접수](개통실·관리자는 [접수])에서 먼저 확인해 주세요.",
     ] {
         assert!(seller.contains(said), "판매사 절에: {said}");
         assert!(pc_has(said), "화면 글과 달라요: {said}");

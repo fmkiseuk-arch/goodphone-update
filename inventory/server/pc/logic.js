@@ -346,11 +346,12 @@ export function loggedOutNote(expiresAt, nowMs) {
 /**
  * 로그아웃 뒤 로그인 화면 글(note)에, 지운 것 가운데 답을 못 받은 접수(서버에 들어갔을 수 있음)가 있었으면(unsure) [내 접수]부터
  * 보라는 말을 붙여요(3차 점검 A7-logout-4 · A9-seams-3): 다시 적어 보내면 유심만 · 개통실이 채워요 · 유선 접수는 서버가 겹침을
- * 못 봐서 두 번 들어가요. 손님 값은 넣지 않아요.
+ * 못 봐서 두 번 들어가요. 손님 값은 넣지 않아요. 로그인 화면은 아직 역할을 모르는 자리라, [내 접수]가 없는 개통실·관리자
+ * (대신 접수)에게도 맞게 [접수]를 같이 말해요(4차 점검 B7-seams-1).
  */
 export function outNoteWithUnsure(note, unsure) {
   if (!unsure) return note;
-  const more = '보낸 접수가 들어갔을 수 있으니 다시 적기 전에 [내 접수]에서 먼저 확인해 주세요.';
+  const more = '보낸 접수가 들어갔을 수 있으니 다시 적기 전에 [내 접수](개통실·관리자는 [접수])에서 먼저 확인해 주세요.';
   return note ? `${note} ${more}` : more;
 }
 
@@ -883,6 +884,15 @@ export function rosterRefreshText(r) {
   return n === 0
     ? '명단을 새로 받았어요. 이번에 새로 끊은 로그인은 없어요(이미 끊겼거나, 퇴사 예정인 사람은 마지막 근무일 다음 날 끊겨요)'
     : `명단을 새로 받았어요. 명단에서 빠졌거나 비밀번호가 바뀐 사람의 로그인 ${n}개를 끊었어요`;
+}
+
+/**
+ * [명단 새로 받기] 옆 흐린 글: 방금 받은 결과(note, rosterRefreshText)와 받은 때. 결과 글은 4초 토스트로만 띄우면 놓치고 다시
+ * 확인할 곳이 없어서, 다시 그린 ① · ⑤ 칸에도 남겨요(4차 점검 B6-roster-1). note가 비었으면 받은 때 글만이에요.
+ */
+export function rosterBarText(note, fetchedAt) {
+  const at = Number.isFinite(fetchedAt) ? `출퇴근 명단 받은 때 ${fmtKst(fetchedAt)} · 한 시간마다 저절로 받아요` : '한 시간마다 저절로 받아요';
+  return [note, at].filter(Boolean).join(' · ');
 }
 
 /**

@@ -131,6 +131,15 @@ export function printLayer() {
   return el;
 }
 
+/** 로그아웃 때(화면 틀의 wipeScreen): 인쇄를 기다리던 층을 비우고 인쇄 중 표시를 떼요(앞 사람 견적·서식이 남지 않게, 4차 점검 B8-floor-1). */
+export function printLayerClear() {
+  document.documentElement.classList.remove(PRINTING);
+  const el = document.getElementById('printLayer');
+  if (!el) return;
+  clear(el);
+  el.hidden = true;
+}
+
 /** 숫자 위치 번호(없으면 null). */
 const placeNum = (v) => (v === '' || v == null || !Number.isFinite(Number(v)) ? null : Number(v));
 
@@ -386,9 +395,11 @@ export function openPrint(input) {
           const ep = eps.length ? await noticeAfter(layer, eps, snap) : { over: [], failed: false };
           // 안내장을 못 그리면 서식지만 인쇄할지 물어요(안내장만 고른 인쇄는 멈춰요). 못 그린 글은 창 안 상태 줄에 남겨요.
           if (ep.failed) failMsg = EP_MSG.DRAW_FAIL;
-          let ok = !ep.failed || (docs.length > 0 && (await askYes(EP_MSG.FORMS_ONLY)));
+          // 기다리는 사이 로그아웃으로 창이 치워졌으면(wipeScreen) 로그인 화면 위에 묻거나 인쇄하지 않아요(4차 점검 B8-floor-1).
+          const alive = () => dlg.isConnected;
+          let ok = alive() && (!ep.failed || (docs.length > 0 && (await askYes(EP_MSG.FORMS_ONLY))));
           if (ok && ep.over.length) ok = await askYes(overText(ep.over));
-          if (ok) res = await printNow(layer, (n) => askYes(missingBgText(n)));
+          if (ok) res = await printNow(layer, (n) => askYes(missingBgText(n)), undefined, alive);
         } finally {
           busy = false;
           closeBtn.disabled = false;
@@ -525,8 +536,10 @@ export function openNotice(input) {
           const store = { name, phone: s ? s.phone || '' : '', seller: input.seller || '', on: storeOn };
           const ep = guardNotice(layer, (root) => drawNotice(root, noticeModel(noticeInput(input.notice, det, store), nk.kit, keys)).over);
           // 못 그리면 인쇄하지 않고 창 안 상태 줄에 알려요(모달 뒤 토스트는 흐리게 보여요).
+          // 기다리는 사이 로그아웃으로 창이 치워졌으면(wipeScreen) 로그인 화면 위에 묻거나 인쇄하지 않아요(4차 점검 B8-floor-1).
+          const alive = () => dlg.isConnected;
           if (ep.failed) failMsg = EP_MSG.DRAW_FAIL;
-          else if (!ep.over.length || (await askYes(overText(ep.over)))) res = await printNow(layer, (n) => askYes(missingBgText(n)));
+          else if (alive() && (!ep.over.length || (await askYes(overText(ep.over))))) res = await printNow(layer, (n) => askYes(missingBgText(n)), undefined, alive);
         } finally {
           busy = false;
           closeBtn.disabled = false;
@@ -566,9 +579,10 @@ export function reprintDocs(kit, docs) {
  * 접수 뒤 다시 인쇄(설계 5-7): 접수에 붙은 인쇄 값(form, 약속 1-7) 그대로 지금 위치표로 그려 인쇄해요.
  * 서식은 form.docs 중 지금 위치표에 있는 것만이고, 빠진 것이 있으면 인쇄 전에 물어요([아니요]면 인쇄하지 않아요).
  * say(글) = 알림을 보일 곳(기본은 토스트). 접수 상세 창은 창 안 글 줄에 쓰는 함수를 줘요(모달 뒤 토스트는 가려져요).
+ * alive()가 거짓이면(받거나 기다리는 사이 로그아웃함) 그리지도 인쇄하지도 않아요(4차 점검 B8-floor-1).
  * → 'printed' | 'cancelled' | null(위치표가 없거나 그릴 장이 없음, say로 알려요)
  */
-export async function reprint(form, say = toast) {
+export async function reprint(form, say = toast, alive = () => true) {
   let K;
   let checks;
   try {
@@ -582,6 +596,7 @@ export async function reprint(form, say = toast) {
     say(errText(e));
     return null;
   }
+  if (!alive()) return 'cancelled';
   const { keys, gone } = reprintDocs(K.kit, form && form.docs);
   const layer = printLayer();
   const drawn = keys.length ? drawPages(layer, K.kit, keys, form, { bgs: K.bgs, checks }) : { pages: 0 };
@@ -595,7 +610,7 @@ export async function reprint(form, say = toast) {
     clear(layer);
     return 'cancelled';
   }
-  const res = await printNow(layer, (n) => askYes(missingBgText(n)));
+  const res = await printNow(layer, (n) => askYes(missingBgText(n)), undefined, alive);
   if (res === 'printed') return 'printed';
   clear(layer);
   return 'cancelled';

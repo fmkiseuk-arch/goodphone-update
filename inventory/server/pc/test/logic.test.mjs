@@ -12,7 +12,7 @@ import {
   moveStateText, moveCountText, resultText, checkKindText, checkCanDone, checkDetailText, checkUnitsText,
   unitButtons, stocktakeCountsText, stocktakePendingText, extraNowText, foundText, stocktakeManualText,
   statusRows, statusSummary, updateResultText, replacesQuestion, linesToList, deviceText, importText, addressText, deviceActions, pendingDevices, waitKindText,
-  officeToSend, officeSavedText, rosterRefreshText, officeChecked, minVersionCheck, appVersionsText, shareQuestion, placeOffQuestion,
+  officeToSend, officeSavedText, rosterRefreshText, rosterBarText, officeChecked, minVersionCheck, appVersionsText, shareQuestion, placeOffQuestion,
   runText, runSummary, changeKindOf, changeText, changeCount, GRID_COLS, gridRows, gridValue, hideItems, hideValue, importAdmin,
   ADMIN_KEYS, ADMIN_KEY_NAMES, exportAdmin, adminFileName, importQuestion, importBackupNote,
   costText, placeFixChoices, pickStart, unitErrText, costAskText, pasteAskText,
@@ -340,7 +340,10 @@ describe('메뉴와 틀(화면 U1)', () => {
   });
   test('outNoteWithUnsure: 저절로 로그아웃될 때 답을 못 받은 접수가 있었으면 [내 접수]부터 보라는 말을 붙여요(3차 점검 A7-logout-4 · A9-seams-3)', () => {
     const IDLE_OUT = '오래 손대지 않아 자동으로 로그아웃됐어요. 적던 접수가 있었다면 지워졌어요. 다시 로그인해 주세요.';
-    const MORE = '보낸 접수가 들어갔을 수 있으니 다시 적기 전에 [내 접수]에서 먼저 확인해 주세요.';
+    // 로그인 화면은 아직 역할을 모르는 자리예요: [내 접수]가 없는 개통실·관리자(대신 접수)에게도 맞게 [접수]를 같이 말해요
+    // (4차 점검 B7-seams-1).
+    const MORE = '보낸 접수가 들어갔을 수 있으니 다시 적기 전에 [내 접수](개통실·관리자는 [접수])에서 먼저 확인해 주세요.';
+    assert.ok(outNoteWithUnsure('', true).includes('개통실·관리자는 [접수]'));
     assert.equal(outNoteWithUnsure(IDLE_OUT, true), `${IDLE_OUT} ${MORE}`);
     assert.equal(outNoteWithUnsure(IDLE_OUT, false), IDLE_OUT);
     const ended = loggedOutNote(null, 0);
@@ -768,6 +771,29 @@ test('rosterRefreshText: [명단 새로 받기] 뒤 글 — 끊은 로그인 수
   for (const odd of [{}, null, undefined, { ended: -1 }, { ended: 1.5 }, { ended: '2' }, { ended: null }]) {
     assert.equal(rosterRefreshText(odd), '명단을 새로 받았어요');
   }
+});
+
+test('rosterBarText: [명단 새로 받기] 옆 흐린 글에 방금 받은 결과(끊은 로그인 수)를 남겨요(4차 점검 B6-roster-1)', () => {
+  // 결과 글은 4초 토스트로만 뜨면 놓쳐요: ① · ⑤ 칸을 다시 그려도 받은 때 글 앞에 남아요.
+  const at = Date.UTC(2026, 11, 20, 1, 5);
+  const when = `출퇴근 명단 받은 때 ${fmtKst(at)} · 한 시간마다 저절로 받아요`;
+  const cut = rosterRefreshText({ ended: 1 });
+  assert.equal(rosterBarText(cut, at), `${cut} · ${when}`);
+  assert.ok(rosterBarText(cut, at).includes('로그인 1개를 끊었어요'));
+  assert.equal(rosterBarText(rosterRefreshText({ ended: 0 }), null), `${rosterRefreshText({ ended: 0 })} · 한 시간마다 저절로 받아요`);
+  // 아직 누르지 않았거나 받지 못했으면 지금처럼 받은 때 글만이에요.
+  assert.equal(rosterBarText('', at), when);
+  assert.equal(rosterBarText('', null), '한 시간마다 저절로 받아요');
+  assert.equal(rosterBarText('', undefined), '한 시간마다 저절로 받아요');
+  // 화면: 누르면 결과 글을 모듈 값에 두고(못 받으면 비움) 다시 그린 칸이 그 글을 그려요. 설정 화면을 새로 열면 비워요.
+  const view = fs.readFileSync(new URL('../view-settings.js', import.meta.url), 'utf8');
+  assert.ok(view.includes("let rosterNote = '';"), '모듈 값');
+  const bar = view.slice(view.indexOf('function rosterBar('), view.indexOf('function officeChecks('));
+  assert.match(bar, /rosterNote = rosterRefreshText\(await api\('POST', '\/roster\/refresh', \{\}\)\);\s*toast\(rosterNote\);/, '받으면 결과 글을 남기고 토스트도 띄워요');
+  assert.match(bar, /catch \(e\) \{\s*rosterNote = '';\s*toast\(e\.message\);/, '못 받으면 지난 결과 글을 비워요');
+  assert.ok(bar.includes('rosterBarText(rosterNote, fetchedAt)'), '다시 그린 칸이 결과 글을 그려요');
+  const open = view.slice(view.indexOf('export async function renderSettings('));
+  assert.match(open, /^export async function renderSettings\(root, ctx\) \{\s*(\/\/[^\n]*\s*)*rosterNote = '';/, '설정 화면을 새로 열면 비워요');
 });
 
 test('officeChecked: [명단 새로 받기]로 다시 그릴 때 저장하지 않은 체크를 그대로 얹어요(새 눈 점검 DOOR-3)', () => {

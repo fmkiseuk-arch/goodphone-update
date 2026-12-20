@@ -11,6 +11,7 @@ import { VIEWS } from './tabs.js';
 import { renderLogin } from './view-login.js';
 import { slipClear, slipDirty, slipBusy, slipLogoutOk, slipUnsure } from './view-slip.js';
 import { closeSlipDetails } from './view-slips.js';
+import { printLayerClear } from './forms-print.js';
 import { priceDraftClear, priceDirty } from './view-price.js';
 import { cartClear, consultClear } from './view-consult.js';
 
@@ -88,6 +89,8 @@ function wipeScreen() {
   }
   slipClear('all');
   closeSlipDetails();
+  // 인쇄를 기다리던 층도 비워요: 그림을 기다리던 인쇄는 창이 치워진 것을 보고 멈춰요(4차 점검 B8-floor-1).
+  printLayerClear();
   priceDraftClear();
   cartClear();
   consultClear();
@@ -526,10 +529,11 @@ window.addEventListener('gp-logout', () => {
 // 다른 탭에서 로그인 · 로그아웃했어요: 이 탭이 화면을 띄워 두고 있으면 앞 사람 화면을 비우고 세션을 다시 봐요.
 // 로그인 화면이면 그대로 둬요(두 탭이 서로 로그아웃을 다시 부르며 돌지 않게).
 // 이 탭에 답을 못 받은 접수가 있었으면 지우기 전에 읽어 로그인 화면 글에 [내 접수]부터 보라고 해요(탭마다 접수 칸이 따로라 다른
-// 탭의 [로그아웃]은 이 탭의 접수를 묻지 못해요, 3차 점검 A7-logout-4 다시 검토).
+// 탭의 [로그아웃]은 이 탭의 접수를 묻지 못해요, 3차 점검 A7-logout-4 다시 검토). 이 탭이 접수를 보내는 중이었어도 그래요:
+// 답을 기다리는 사이 서버에 들어갔을 수 있는데, 지우면 늦게 온 접수번호를 버려요(4차 점검 B3-logout-2).
 window.addEventListener('storage', e => {
   if (e.key === AUTH_KEY && frame) {
-    const unsure = slipUnsure();
+    const unsure = slipUnsure() || slipBusy();
     wipeScreen();
     start(unsure);
   }

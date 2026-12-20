@@ -3255,7 +3255,7 @@ async function main() {
     await ip.evaluate(() => window.dispatchEvent(new Event('gp-logout')));
     await ip.getByRole('button', { name: '로그인' }).waitFor();
     const ipOutNote = ((await ip.locator('.login-note').count()) ? await ip.locator('.login-note').textContent() : '') || '';
-    check2(ipOutNote.startsWith('로그인') && ipOutNote.endsWith('보낸 접수가 들어갔을 수 있으니 다시 적기 전에 [내 접수]에서 먼저 확인해 주세요.'),
+    check2(ipOutNote.startsWith('로그인') && ipOutNote.endsWith('보낸 접수가 들어갔을 수 있으니 다시 적기 전에 [내 접수](개통실·관리자는 [접수])에서 먼저 확인해 주세요.'),
       `답을 못 받은 접수가 있는 채 로그인이 끝났는데 로그인 화면 글에 [내 접수] 말이 없어요('${ipOutNote}')`);
     await ip.unroute('**/pc/api/slips');
     await ip.close();
@@ -3949,6 +3949,76 @@ async function main() {
     check2(fpLeft.open === 0 && fpLeft.fp === 0, `로그인이 끝났는데 인쇄 창이 남았어요(열린 창 ${fpLeft.open}개 · 인쇄 창 ${fpLeft.fp}개)`);
     check((await fp2.evaluate(() => window.__gp_prints)) === 0, '로그인이 끝나 닫은 인쇄 창이 인쇄했어요');
     await fp2.close();
+    // wipe_stops_waiting_print(4차 점검 B8-floor-1): 바탕 그림을 여는 동안(인쇄 준비 중) 로그인이 끝나면, 그림이 열린 뒤에도 로그인
+    // 화면 위에서 묻거나 인쇄하지 않고 인쇄 층도 비어 있어요.
+    {
+      const fp4 = await fpOpen();
+      await fp4.route('**/pc/forms/bg/**', async r => {
+        await new Promise(ok => setTimeout(ok, 3_000));
+        await r.continue().catch(() => {});
+      });
+      await pickQuote(fp4);
+      await fp4.locator('#typ').selectOption({ label: '이동' });
+      await fp4.locator('#pay').selectOption('할부');
+      await fp4.locator('#ins').selectOption({ index: 1 });
+      await fp4.locator('#csResult .cs-opt strong').first().waitFor();
+      await fpBtn(fp4).click();
+      const fpDlg4 = fp4.locator('dialog.fp-dlg');
+      await fpDlg4.getByRole('button', { name: '인쇄 (2장)' }).click();
+      await fpDlg4.locator('.fp-status', { hasText: '바탕 그림을 여는 중이에요' }).waitFor();
+      await fp4.evaluate(() => window.dispatchEvent(new Event('gp-logout')));
+      await fp4.getByRole('button', { name: '로그인' }).waitFor();
+      await fp4.waitForTimeout(5_000);
+      const fpLeft4 = await fp4.evaluate(() => ({
+        prints: window.__gp_prints,
+        layer: document.getElementById('printLayer') ? document.getElementById('printLayer').childElementCount : 0,
+        printing: document.documentElement.classList.contains('fp-printing'),
+        open: document.querySelectorAll('dialog[open]').length,
+      }));
+      check2(fpLeft4.prints === 0 && fpLeft4.layer === 0 && !fpLeft4.printing && fpLeft4.open === 0,
+        `그림을 기다리는 사이 로그인이 끝났는데 로그인 화면 위에서 인쇄가 이어졌어요(${JSON.stringify(fpLeft4)})`);
+      await fp4.unroute('**/pc/forms/bg/**');
+      await fp4.close();
+    }
+    // wipe_stops_waiting_test_print(4차 점검 B8-floor-1): [자료] 서식지의 [이 장 시험 인쇄]도 바탕 그림을 기다리는 사이 로그인이
+    // 끝나면 로그인 화면 위에서 묻거나 인쇄하지 않아요(개통실, 새 탭).
+    {
+      const fv5 = await page.context().newPage();
+      fv5.on('pageerror', e => errors.push(`pageerror: ${e.message}`));
+      await fv5.route('**/pc/forms/bg/**', async r => {
+        await new Promise(ok => setTimeout(ok, 3_000));
+        await r.continue().catch(() => {});
+      });
+      await fv5.goto(`${base}/pc/#salesdata`);
+      const fv5s = fv5.locator('#sdForms');
+      await fv5s.locator('.fv-head').waitFor();
+      await fv5.evaluate(() => {
+        window.__gp_prints = 0;
+        window.print = () => { window.__gp_prints += 1; };
+      });
+      await fv5s.locator('button.fv-pg[data-doc="SKT_NEW"][data-page="0"]').click();
+      await fv5s.locator('.fv-prev .fp-page').first().waitFor();
+      await fv5s.getByRole('button', { name: '이 장 시험 인쇄', exact: true }).click();
+      await fv5.locator('#printLayer .fp-page').first().waitFor({ state: 'attached' });
+      const fv5Waiting = await fv5.evaluate(() => {
+        const waiting = [...document.querySelectorAll('#printLayer img.fp-bg')].some(i => !i.complete);
+        window.dispatchEvent(new Event('gp-logout'));
+        return waiting;
+      });
+      check2(fv5Waiting, '[자료] 시험 인쇄가 바탕 그림을 기다리지 않아 이 걸음이 기다리는 때를 보지 못했어요');
+      await fv5.getByRole('button', { name: '로그인' }).waitFor();
+      await fv5.waitForTimeout(5_000);
+      const fvLeft5 = await fv5.evaluate(() => ({
+        prints: window.__gp_prints,
+        layer: document.getElementById('printLayer') ? document.getElementById('printLayer').childElementCount : 0,
+        printing: document.documentElement.classList.contains('fp-printing'),
+        open: document.querySelectorAll('dialog[open]').length,
+      }));
+      check2(fvLeft5.prints === 0 && fvLeft5.layer === 0 && !fvLeft5.printing && fvLeft5.open === 0,
+        `[자료] 시험 인쇄가 그림을 기다리는 사이 로그인이 끝났는데 로그인 화면 위에서 인쇄가 이어졌어요(${JSON.stringify(fvLeft5)})`);
+      await fv5.unroute('**/pc/forms/bg/**');
+      await fv5.close();
+    }
     step = '12-12. 판매 ③ [자료] 서식지(관리자): kit_bad_file_text · kit_put_new_version · conf_phone_prints';
     const fa = await openPage(browser, errors);
     await fa.page.goto(`${base}/pc`);
@@ -4505,14 +4575,15 @@ async function main() {
     // 있는 탭이 ① 같은 브라우저의 다른 탭 로그아웃으로 지워져도(탭마다 접수 칸이 따로라 다른 탭은 묻지 못해요), ② 인터넷이 끊겨
     // 로그아웃을 서버에 알리지 못해도, 로그인 화면 글 끝에 [내 접수]부터 보라는 말이 붙어요(다시 적어 보내면 두 번 들어갈 수 있어요).
     {
-      const MORE = '보낸 접수가 들어갔을 수 있으니 다시 적기 전에 [내 접수]에서 먼저 확인해 주세요.';
+      const MORE = '보낸 접수가 들어갔을 수 있으니 다시 적기 전에 [내 접수](개통실·관리자는 [접수])에서 먼저 확인해 주세요.';
       const lp = await staff.context.newPage();
       lp.on('pageerror', e => errors.push(`pageerror: ${e.message}`));
       await lp.route('**/pc/api/slips', r => (r.request().method() === 'POST' ? r.abort() : r.continue()));
       const lpSlip = lp.locator('section.slip');
       const lpGo = lpSlip.getByRole('button', { name: '접수', exact: true });
       const lpNote = async () => ((await lp.locator('.login-note').count()) ? await lp.locator('.login-note').textContent() : '') || '';
-      const lostAnswer = async () => {
+      // sendingOnly: [접수 확정]을 누른 뒤 답을 기다리지 않고 '보내는 중' 줄만 봐요(아래 ④).
+      const lostAnswer = async (sendingOnly = false) => {
         await lp.goto(`${base}/pc/#consult`);
         await pickQuote(lp);
         await lpGo.click();
@@ -4523,14 +4594,59 @@ async function main() {
         await lpSlip.getByRole('button', { name: '일련번호는 개통실이 채워요' }).click();
         await lpGo.click();
         await lpSlip.locator('.slip-sum').getByRole('button', { name: '접수 확정' }).click();
-        await lpSlip.getByRole('button', { name: '다시 보내기' }).waitFor({ timeout: 5_000 });
+        await (sendingOnly ? lpSlip.locator('.slip-sending') : lpSlip.getByRole('button', { name: '다시 보내기' })).waitFor({ timeout: 5_000 });
       };
+      const lpIn = async () => {
+        await lp.getByRole('button', { name: '직원', exact: true }).click();
+        await lp.getByLabel('이름').fill('직원가');
+        await lp.getByLabel('비밀번호(6자리)').fill('246813');
+        await lp.getByRole('button', { name: '로그인' }).click();
+        await lp.getByRole('link', { name: '내 접수', exact: true }).waitFor();
+      };
+      const lpAbortSlips = () => lp.route('**/pc/api/slips', r => (r.request().method() === 'POST' ? r.abort() : r.continue()));
       await lostAnswer();
       // ① 첫째 탭(적어 둔 것 없음)에서 로그아웃하면 묻지 않고 로그아웃하고, 둘째 탭은 지워지며 로그인 화면에 [내 접수] 말을 남겨요.
       await sp.getByRole('button', { name: '로그아웃' }).click();
       await lp.getByRole('button', { name: '로그인' }).waitFor({ timeout: 5_000 });
       check2((await lpNote()).endsWith(MORE), `다른 탭 로그아웃으로 답을 못 받은 접수가 지워졌는데 로그인 화면 글에 [내 접수] 말이 없어요('${await lpNote()}')`);
       check((await lp.locator('#slip-cust-name').count()) === 0, '다른 탭에서 로그아웃했는데 접수 칸이 남았어요');
+      // ③ [다시 보내기]로 접수번호를 받으면 들어간 것이 확실해요: [로그아웃]해도 로그인 화면에 [내 접수] 말을 붙이지 않아요
+      // (4차 점검 B3-logout-1). 서버에 접수를 남기지 않게 답은 지어낸 접수번호로 줘요.
+      await lpIn();
+      await lostAnswer();
+      await lp.unroute('**/pc/api/slips');
+      await lp.route('**/pc/api/slips', r => (r.request().method() === 'POST'
+        ? r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ slip: { no: '261220-0099', ledger: { state: 'wait' }, warn: [] } }) })
+        : r.continue()));
+      await lpSlip.getByRole('button', { name: '다시 보내기' }).click();
+      await lpSlip.locator('.slip-done').waitFor({ timeout: 5_000 });
+      await lp.getByRole('button', { name: '로그아웃' }).click();
+      await lp.getByRole('button', { name: '로그인' }).waitFor({ timeout: 5_000 });
+      check2(!(await lpNote()).includes('[내 접수]'), `[다시 보내기]로 접수번호를 받은 뒤 로그아웃했는데 로그인 화면 글에 [내 접수] 말이 붙었어요('${await lpNote()}')`);
+      await lp.unroute('**/pc/api/slips');
+      // ④ 이 탭이 접수를 보내는 중(답을 기다리는 사이 서버에 들어갔을 수 있음)에 다른 탭에서 로그아웃해도 [내 접수] 말을 남겨요
+      // (4차 점검 B3-logout-2). 답은 붙잡아 두었다가 로그인 화면을 본 뒤 끊어요(서버에 접수를 남기지 않아요).
+      let holdGo;
+      const holdGate = new Promise(ok => { holdGo = ok; });
+      let heldDone;
+      const held = new Promise(ok => { heldDone = ok; });
+      await lp.route('**/pc/api/slips', async r => {
+        if (r.request().method() !== 'POST') return r.continue();
+        await holdGate;
+        await r.abort().catch(() => {});
+        heldDone();
+      });
+      await lpIn();
+      await lostAnswer(true);
+      await sp.reload();
+      await sp.getByRole('button', { name: '로그아웃' }).click();
+      await lp.getByRole('button', { name: '로그인' }).waitFor({ timeout: 5_000 });
+      check2((await lpNote()).endsWith(MORE), `보내는 중에 다른 탭에서 로그아웃했는데 로그인 화면 글에 [내 접수] 말이 없어요('${await lpNote()}')`);
+      check((await lp.locator('#slip-cust-name').count()) === 0, '보내는 중에 다른 탭에서 로그아웃했는데 접수 칸이 남았어요');
+      holdGo();
+      await held;
+      await lp.unroute('**/pc/api/slips');
+      await lpAbortSlips();
       // ② 로그아웃 요청이 서버에 닿지 못해도(인터넷이 끊김) 알리지 못했다는 글 뒤에 [내 접수] 말을 붙여요.
       await lp.getByRole('button', { name: '직원', exact: true }).click();
       await lp.getByLabel('이름').fill('직원가');
@@ -5039,12 +5155,16 @@ async function main() {
     check((await aliasSec.locator('tr', { hasText: '새매장' }).count()) === 0, '[명단 새로 받기] 전인데 새 매장이 보여요');
     await aliasSec.getByRole('button', { name: '명단 새로 받기' }).click();
     // 3차 점검 A5-setup-1: 받은 뒤 글에 끊은 로그인 수가 같이 나와요(0이면 이미 끊겼거나 퇴사 예정은 다음 날 끊긴다고 해요).
-    await keep.page.getByText(/^명단을 새로 받았어요\. (이번에 새로 끊은 로그인은 없어요\(이미 끊겼거나, 퇴사 예정인 사람은 마지막 근무일 다음 날 끊겨요\)|명단에서 빠졌거나 비밀번호가 바뀐 사람의 로그인 [0-9]+개를 끊었어요)$/).first().waitFor();
+    // 4차 점검 B6-roster-1: 그 글은 4초 토스트가 사라진 뒤에도 다시 그린 ① · ⑤ 칸의 [명단 새로 받기] 옆 흐린 글에 남아요.
+    const cutText = /명단을 새로 받았어요\. (이번에 새로 끊은 로그인은 없어요\(이미 끊겼거나, 퇴사 예정인 사람은 마지막 근무일 다음 날 끊겨요\)|명단에서 빠졌거나 비밀번호가 바뀐 사람의 로그인 [0-9]+개를 끊었어요)/;
+    await officeSec.locator('.roster-bar', { hasText: cutText }).waitFor();
     await officeRow('새사람').waitFor();
     await aliasSec.locator('tr', { hasText: '새매장' }).getByText('짝 없음', { exact: true }).waitFor();
+    await keep.page.waitForTimeout(5_000);
     for (const sec of [officeSec, aliasSec]) {
       const bar = (await sec.locator('.roster-bar').textContent()) || '';
       check(/출퇴근 명단 받은 때 [0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}/.test(bar), `명단 받은 때 줄이 '${bar}'예요`);
+      check(cutText.test(bar), `토스트가 사라진 뒤 [명단 새로 받기] 옆에 끊은 로그인 수가 없어요('${bar}')`);
     }
     const backBox = officeRow('박시험').getByRole('checkbox');
     check((await backBox.isChecked()) && !(await backBox.isDisabled()), '명단을 새로 받았는데 박시험이 아직 명단에 없는 줄이에요');

@@ -296,13 +296,15 @@ export function formsSection(section, ctx) {
       }
     };
     const testPrint = async () => {
+      // 바탕 그림을 기다리는 사이 로그아웃으로 [자료] 마디가 치워졌으면 로그인 화면 위에서 인쇄하지 않아요(4차 점검 B8-floor-1).
+      const alive = () => msg.isConnected;
       const layer = printLayer();
       if (!drawOne(layer)) {
         clear(layer);
         msg.textContent = FV_MSG.NO_DRAW;
         return;
       }
-      if ((await printNow(layer, (n) => askYes(missingBgText(n)))) !== 'printed') clear(layer);
+      if ((await printNow(layer, (n) => askYes(missingBgText(n)), undefined, alive)) !== 'printed') clear(layer);
     };
     const box = h('div', { class: 'fv-prevbox' }, prev);
     edit.append(
@@ -454,12 +456,14 @@ export function formsSection(section, ctx) {
     const pvBtn = h('button', { type: 'button', on: { click: () => (printing ? null : show()) } }, '미리 보기');
     const testPrint = async () => {
       if (printing) return;
+      // 견본을 만들거나 그림을 기다리는 사이 로그아웃으로 [자료] 마디가 치워졌으면 묻거나 인쇄하지 않아요(4차 점검 B8-floor-1).
+      const alive = () => msg.isConnected;
       printing = true;
       tpBtn.disabled = true;
       pvBtn.disabled = true;
       try {
         await show();
-        if (!model) return;
+        if (!model || !alive()) return;
         const layer = printLayer();
         clear(layer);
         const r = guardNotice(layer, (root) => drawNotice(root, model).over);
@@ -471,7 +475,7 @@ export function formsSection(section, ctx) {
           clear(layer);
           return;
         }
-        if ((await printNow(layer, (n) => askYes(missingBgText(n)))) !== 'printed') clear(layer);
+        if ((await printNow(layer, (n) => askYes(missingBgText(n)), undefined, alive)) !== 'printed') clear(layer);
       } finally {
         printing = false;
         tpBtn.disabled = false;

@@ -150,7 +150,8 @@ function reprintButton(s, gen, msg) {
       if (gen !== detailGen) return;
       const r = await api('GET', `/slips/${encodeURIComponent(str(s.no))}/form`);
       if (gen !== detailGen) return;
-      await reprint(r && r.form, say);
+      // 그림을 기다리는 사이 로그아웃하면(detailGen이 바뀜) 로그인 화면 위에서 인쇄하지 않아요(4차 점검 B8-floor-1).
+      await reprint(r && r.form, say, () => gen === detailGen);
     } catch (e) {
       if (gen === detailGen) say(e && e.message ? e.message : REPRINT_MSG.NO_FORM);
     } finally {

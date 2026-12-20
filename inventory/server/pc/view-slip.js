@@ -1067,6 +1067,7 @@ async function send(dupOk) {
     SL.body = null;
     SL.req = null;
     SL.serialNote = '';
+    SL.unsure = false;
     render();
   } catch (e) {
     if (gen !== SL.gen) return;

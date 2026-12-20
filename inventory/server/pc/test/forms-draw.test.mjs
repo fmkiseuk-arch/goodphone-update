@@ -182,3 +182,60 @@ test('print_now_marks_html_while_printing', async () => {
     globalThis.document = saved.document;
   }
 });
+
+// 4차 점검 B8-floor-1: 그림을 기다리는 동안(또는 못 연 그림을 묻는 동안) 로그아웃으로 인쇄 창이 치워지면, 기다림이 끝나도
+// 로그인 화면 위에서 인쇄하지 않아요(alive()가 거짓이면 멈춰요).
+test('print_now_stops_when_not_alive', async () => {
+  const cls = new Set();
+  const saved = { window: globalThis.window, document: globalThis.document };
+  let prints = 0;
+  globalThis.document = { documentElement: { classList: { add: (c) => cls.add(c), remove: (c) => cls.delete(c), contains: (c) => cls.has(c) } } };
+  globalThis.window = { print() { prints += 1; } };
+  const fakeImg = () => {
+    const on = {};
+    return { on, complete: false, naturalWidth: 0, addEventListener: (t, f) => { on[t] = f; }, removeEventListener: () => {} };
+  };
+  try {
+    // ① 바탕 그림을 기다리는 사이 치워짐 → 그림이 열려도 인쇄하지 않아요.
+    let alive = true;
+    const img = fakeImg();
+    const root = { querySelectorAll: (sel) => (sel === 'img.fp-bg' ? [img] : []) };
+    const p = printNow(root, async () => true, 1000, () => alive);
+    alive = false;
+    img.naturalWidth = 10;
+    img.on.load();
+    assert.equal(await p, 'cancelled');
+    assert.equal(prints, 0, '치운 뒤에 window.print()를 불렀어요');
+    assert.equal(cls.has(PRINTING), false, '치운 뒤에 인쇄 중 표시가 붙었어요');
+    // ② 못 연 그림을 묻는 사이 치워짐 → [예]가 와도 인쇄하지 않아요.
+    let alive2 = true;
+    const bad = fakeImg();
+    const root2 = { querySelectorAll: (sel) => (sel === 'img.fp-bg' ? [bad] : []) };
+    const p2 = printNow(root2, async () => { alive2 = false; return true; }, 1000, () => alive2);
+    bad.on.error();
+    assert.equal(await p2, 'cancelled');
+    assert.equal(prints, 0, '묻는 사이 치웠는데 window.print()를 불렀어요');
+    assert.equal(cls.has(PRINTING), false);
+    // ②-1 그림을 기다리는 사이 치워졌고 그림도 못 열었음(로그아웃으로 바탕 그림 요청이 401) → 로그인 화면 위에서 묻지 않아요.
+    let alive3 = true;
+    let asked = 0;
+    const gone = fakeImg();
+    const p21 = printNow({ querySelectorAll: (sel) => (sel === 'img.fp-bg' ? [gone] : []) }, async () => { asked += 1; return true; }, 1000, () => alive3);
+    alive3 = false;
+    gone.on.error();
+    assert.equal(await p21, 'cancelled');
+    assert.equal(asked, 0, '치운 뒤에 못 연 그림을 물었어요');
+    assert.equal(prints, 0, '치운 뒤에 window.print()를 불렀어요');
+    assert.equal(cls.has(PRINTING), false);
+    // ③ 넷째 인자를 주지 않으면 지금처럼 인쇄해요.
+    const ok = fakeImg();
+    const p3 = printNow({ querySelectorAll: (sel) => (sel === 'img.fp-bg' ? [ok] : []) }, async () => true, 1000);
+    ok.naturalWidth = 10;
+    ok.on.load();
+    assert.equal(await p3, 'printed');
+    assert.equal(prints, 1);
+  } finally {
+    globalThis.window = saved.window;
+    globalThis.document = saved.document;
+  }
+});

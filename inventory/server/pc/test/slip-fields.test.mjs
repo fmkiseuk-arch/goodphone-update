@@ -737,8 +737,10 @@ test('screen_wiring_wipe: 지울 때 떠 있는 물음을 닫고 담은 견적�
   // 다른 탭에서 로그아웃해 이 탭을 지울 때도(storage → wipeScreen → start) 지우기 전에 읽어, 로그인 화면(401)이나 다시 하는
   // 로그아웃(LOGOUT_KEY)에 넘겨요. 세션이 있으면(다른 사람이 로그인함) 넘기지 않아요.
   const other = app.slice(app.indexOf("window.addEventListener('storage'"));
-  assert.ok(other.includes('const unsure = slipUnsure();') && other.indexOf('slipUnsure()') < other.indexOf('wipeScreen()'),
-    '다른 탭 로그아웃도 지우기 전에 slipUnsure()를 읽어요');
+  // 이 탭이 접수를 보내는 중이었어도(답을 기다리는 사이 서버에 들어갔을 수 있어요) 같은 말을 붙여요(4차 점검 B3-logout-2).
+  assert.ok(other.includes('const unsure = slipUnsure() || slipBusy();') && other.indexOf('slipUnsure()') < other.indexOf('wipeScreen()')
+    && other.indexOf('slipBusy()') < other.indexOf('wipeScreen()'),
+    '다른 탭 로그아웃도 지우기 전에 slipUnsure() · slipBusy()를 읽어요');
   assert.ok(other.includes('start(unsure);'), '다른 탭 로그아웃이 읽은 값을 start에 넘겨요');
   const st = app.slice(app.indexOf('async function start('), app.indexOf('async function logout('));
   assert.match(st, /^async function start\(unsure = false\) \{/, 'start가 지우기 전에 읽은 값을 받아요');
@@ -749,6 +751,16 @@ test('screen_wiring_wipe: 지울 때 떠 있는 물음을 닫고 담은 견적�
   const slip = read('view-slip.js');
   assert.match(slip, /export function slipUnsure\(\) \{\s*return SL\.stage === 'fail' \|\| !!SL\.unsure \|\| !!\(SL\.idleNote && SL\.idleUnsure\);\s*\}/,
     'view-slip.js: 답을 못 받은 접수(30분 지우기가 띄운 [내 접수] 줄 포함)');
+  // 4차 점검 B3-logout-1: [다시 보내기]로 접수번호를 받으면 '들어갔는지 모름'을 꺼요(앱과 같게). 안 끄면 로그아웃 글에
+  // 들어간 것이 확실한 접수까지 [내 접수]부터 보라는 말이 붙어요.
+  const doneWay = (src) => {
+    const body = src.slice(src.indexOf('async function send('));
+    const from = body.indexOf("SL.stage = 'done';");
+    return body.slice(from, body.indexOf('render();', from));
+  };
+  assert.ok(doneWay(slip).includes('SL.unsure = false;'), 'view-slip.js: 접수번호를 받으면 들어갔는지 모름을 꺼요');
+  const appSlip = fs.readFileSync(new URL('../../../app/ui/inv/slip.js', import.meta.url), 'utf8');
+  assert.ok(doneWay(appSlip).includes('SL.unsure = false;'), '앱 slip.js도 같은 자리에서 꺼요');
 });
 
 // 전체 점검 3차(SLIP-1 · UX-4 · UX-9): 다시 인쇄의 유심만 물음 · 목록 받는 동안 잠금 · 문제 칸 테두리 · 인쇄 값을 못 붙인 줄을

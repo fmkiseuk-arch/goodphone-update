@@ -4,8 +4,9 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import {
   buildForm, reprintDocs, goneText, REPRINT_MSG, formNow, loadKit, forgetKit, formFits, noticeInput,
-  goneAskText, reprint, PRINT_MSG,
+  goneAskText, reprint, PRINT_MSG, printLayerClear,
 } from '../forms-print.js';
+import { PRINTING } from '../forms-draw.js';
 import { loadNotice, forgetNotice, guardNotice, EP_MSG } from '../notice-print.js';
 
 const KIT = JSON.parse(fs.readFileSync(new URL('./forms-kit.json', import.meta.url), 'utf8'));
@@ -235,6 +236,85 @@ test('reprint_says_problems', async () => {
   }
   assert.deepEqual(says.splice(0), [REPRINT_MSG.NONE_LEFT]);
   forgetKit();
+});
+
+// 4차 점검 B8-floor-1: 위치표를 받는 사이 로그아웃했으면(alive가 거짓) 인쇄 층에 그리지도, 묻지도, 인쇄하지도 않아요.
+test('reprint_stops_after_logout', async () => {
+  const says = [];
+  forgetKit();
+  globalThis.fetch = async (url) => ({
+    ok: true, status: 200,
+    json: async () => (String(url).includes('/forms/kit') ? { v: 't-1', tag: '1-1', kit_text: KIT_TEXT, fps: {}, bgs: {} } : { rows: [] }),
+  });
+  const hadDoc = globalThis.document;
+  let touched = 0;
+  globalThis.document = { getElementById: () => { touched += 1; return { dataset: { after: '1' }, firstChild: null, hidden: true }; } };
+  try {
+    assert.equal(await reprint({ docs: ['OLD_DOC'] }, (t) => says.push(t), () => false), 'cancelled');
+  } finally {
+    globalThis.document = hadDoc;
+  }
+  assert.equal(touched, 0, '로그아웃 뒤에 인쇄 층을 열었어요');
+  assert.deepEqual(says, [], '로그아웃 뒤에 알림 글을 남겼어요');
+  forgetKit();
+});
+
+// 4차 점검 B8-floor-1: 로그아웃(wipeScreen) 때 인쇄를 기다리던 층을 비우고 인쇄 중 표시를 떼요.
+test('print_layer_clear_on_logout', () => {
+  const hadDoc = globalThis.document;
+  const cls = new Set([PRINTING]);
+  const kids = ['앞 사람 서식'];
+  const layer = { hidden: false, get firstChild() { return kids[0] || null; }, removeChild: () => kids.shift() };
+  globalThis.document = {
+    documentElement: { classList: { add: (c) => cls.add(c), remove: (c) => cls.delete(c), contains: (c) => cls.has(c) } },
+    getElementById: (id) => (id === 'printLayer' ? layer : null),
+  };
+  try {
+    printLayerClear();
+    assert.equal(kids.length, 0, '인쇄 층이 비지 않았어요');
+    assert.equal(layer.hidden, true);
+    assert.equal(cls.has(PRINTING), false, '인쇄 중 표시가 남았어요');
+    // 층을 한 번도 만들지 않았어도 그냥 지나가요.
+    globalThis.document.getElementById = () => null;
+    cls.add(PRINTING);
+    printLayerClear();
+    assert.equal(cls.has(PRINTING), false);
+  } finally {
+    globalThis.document = hadDoc;
+  }
+});
+
+// 4차 점검 B8-floor-1: 서식지 · 견적서·안내장 창과 다시 인쇄는 기다리는 사이 로그아웃으로 창이 치워졌으면 묻거나 인쇄하지 않아요.
+// 화면 틀(wipeScreen)은 인쇄 층을 비워요(움직임은 pc.e2e.cjs가 봐요).
+test('print_flows_stop_when_wiped', () => {
+  const read = (f) => fs.readFileSync(new URL(`../${f}`, import.meta.url), 'utf8');
+  const fp = read('forms-print.js');
+  const forms = fp.slice(fp.indexOf('export function openPrint('), fp.indexOf('export function openNotice('));
+  const notice = fp.slice(fp.indexOf('export function openNotice('), fp.indexOf('export const REPRINT_MSG'));
+  for (const [name, src] of [['서식지', forms], ['견적서·안내장', notice]]) {
+    const go = src.slice(src.indexOf('async function go()'));
+    assert.ok(go.includes('const alive = () => dlg.isConnected;'), `${name}: 창이 살아 있는지 봐요`);
+    assert.ok(go.includes('printNow(layer, (n) => askYes(missingBgText(n)), undefined, alive)'), `${name}: printNow에 넘겨요`);
+  }
+  // 서식지 창은 안내장 상세를 기다린 뒤, 묻기(FORMS_ONLY · 넘침) 전에 봐요.
+  assert.ok(forms.includes('let ok = alive() && (!ep.failed || (docs.length > 0 && (await askYes(EP_MSG.FORMS_ONLY))));'), '서식지: 묻기 전에 봐요');
+  assert.ok(notice.includes('else if (alive() && (!ep.over.length || (await askYes(overText(ep.over))))) res = await printNow('), '견적서·안내장: 묻기 전에 봐요');
+  assert.match(fp, /export async function reprint\(form, say = toast, alive = \(\) => true\) \{/, 'reprint가 alive를 받아요');
+  assert.ok(fp.includes('const res = await printNow(layer, (n) => askYes(missingBgText(n)), undefined, alive);'), 'reprint: printNow에 넘겨요');
+  assert.ok(read('view-slips.js').includes('await reprint(r && r.form, say, () => gen === detailGen);'), 'view-slips.js: 로그아웃(detailGen)이면 멈춰요');
+  // [자료]의 시험 인쇄 두 곳(서식지 한 장 · 안내장)도 [자료] 마디가 화면에서 치워졌으면(로그아웃) 인쇄하지 않아요.
+  const vf = read('view-forms.js');
+  const tps = vf.split('const testPrint = async () => {').slice(1).map((s) => s.slice(0, s.indexOf('\n    };')));
+  assert.equal(tps.length, 2, 'view-forms.js 시험 인쇄가 두 곳이에요');
+  for (const [i, tp] of tps.entries()) {
+    assert.ok(tp.includes('const alive = () => msg.isConnected;'), `view-forms.js 시험 인쇄 ${i + 1}: [자료] 마디가 살아 있는지 봐요`);
+    assert.ok(tp.includes('printNow(layer, (n) => askYes(missingBgText(n)), undefined, alive)'), `view-forms.js 시험 인쇄 ${i + 1}: printNow에 넘겨요`);
+  }
+  // 안내장 시험 인쇄는 견본을 만든(받기를 기다린) 뒤, 넘친 장을 묻기 전에 봐요.
+  assert.ok(tps[1].includes('if (!model || !alive()) return;'), 'view-forms.js 안내장 시험 인쇄: 묻기 전에 봐요');
+  const app = read('app.js');
+  const wipe = app.slice(app.indexOf('function wipeScreen()'), app.indexOf('function showLogin('));
+  assert.ok(wipe.includes('printLayerClear();'), 'wipeScreen이 인쇄 층을 비워요');
 });
 
 test('build_form_clips_long_text', () => {
