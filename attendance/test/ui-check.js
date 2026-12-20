@@ -1499,10 +1499,10 @@ async function seen(x, sel) {
     assert.equal(await pcj.page.isHidden('#joinCard'), false, '막힌 글은 그 카드에 그대로 보여요');
     assert.doesNotMatch(await pcj.page.textContent('#joinMsg'), /삼신입/, '앞사람 이름은 안 보여요');
     // 개인정보가 아닌 입사 코드(링크 값)·입사일(오늘)은 처음 열 때처럼 되돌려요(링크 속 코드를 다시 물어보지 않게)
-    assert.equal(await pcj.page.inputValue('#jCode'), '4821', '입사 코드는 링크 값으로 남아요');
-    assert.equal(await pcj.page.inputValue('#jStart'), pcToday, '입사일은 오늘로 남아요');
+    assert.equal(await pcj.page.inputValue('#jCode'), '4821', '입사 코드는 링크 값으로 다시 채워요');
+    assert.equal(await pcj.page.inputValue('#jStart'), pcToday, '입사일은 오늘로 다시 채워요');
   };
-  // PC의 [고쳐 보내기]에는 처음 정한 비밀번호를 그대로 넣으라는 안내가 보여요. 다른 번호를 넣으면 막혀서 쓴 칸을 비우지만 입사 코드·입사일은 남아요
+  // PC의 [고쳐 보내기]에는 처음 정한 비밀번호를 그대로 넣으라는 안내가 보여요. 다른 번호를 넣으면 막혀서 쓴 칸을 비우고, 입사 코드·입사일은 링크 값·오늘로 다시 채워요
   assert.equal(await pcj.page.isHidden('#jDraft'), false, '[고쳐 보내기] 안내가 보여요');
   assert.match(await pcj.page.textContent('#jDraft'), /처음 보낼 때 정한 비밀번호를 그대로/);
   const sam0 = { name: '삼신입', rrn1: '970505', rrn2: '2837465', phone: '010-3456-7890', addr: '서울 성동구 왕십리로 33', account: '123456-78-333333' };
@@ -1549,6 +1549,15 @@ async function seen(x, sel) {
   assert.equal(await pcj.page.isHidden('#waitCard'), true);
   assert.equal(await pcj.page.inputValue('#jName'), '', '앞사람 이름이 채워지지 않아요');
   assert.doesNotMatch(await pcj.page.textContent('#joinMsg'), /반려/, '앞사람 반려 이유가 안 보여요');
+  // 이 PC가 근무 중인 직원 폰으로 등록돼 있으면(등록폰이 빈 직원이 이 PC로 출근을 찍었어요) 무엇을 고쳐 보내도 막혀요: 쓴 칸을 비워요
+  const yu = g.gs.findStaff_('최유나'), yuDev = yu.device;
+  g.gs.setStaffCell_(yu.row, '등록폰', g.gs.devCell_('a7a7a7a7a7a7a7a7', 'Windows 크롬', '11/18 등록'));
+  g.gs.MEMO_ = {};
+  await pcFill({ ...next, name: '육신입', pin: '8264' });
+  await pcj.page.click('#jSend');
+  await pcEmptied('님 폰으로 등록돼 있어요');
+  g.gs.setStaffCell_(yu.row, '등록폰', yuDev);
+  g.gs.MEMO_ = {};
   assert.deepEqual(pcj.errors, []);
   await pcj.page.close();
   // 비밀번호가 없는 직원이 PC에서 [시작하기](처음 인사 정보 + 비밀번호 정하기)
@@ -1565,6 +1574,38 @@ async function seen(x, sel) {
   await pcf.page.click('#hrGateGo');
   await seen(pcf, '#joinCard:not([hidden])');
   assert.equal(await pcf.page.textContent('#jTitle'), '처음 시작하기 · 인사 정보');
+  // 이 PC가 근무 중인 직원 폰으로 등록돼 있으면 [시작하기]도 막혀요(고쳐도 통과 못 해요): 쓴 칸을 비우고, 입사일은 처음 열 때처럼 빈 칸이에요
+  const yf = g.gs.findStaff_('최유나'), yfDev = yf.device;
+  g.gs.setStaffCell_(yf.row, '등록폰', g.gs.devCell_('a8a8a8a8a8a8a8a8', 'Windows 크롬', '11/18 등록'));
+  g.gs.MEMO_ = {};
+  const pcfFill = [['#jRrn1', '980707'], ['#jRrn2', '1726354'], ['#jPhone', '010-5678-1234'], ['#jAddr', '서울 성동구 왕십리로 5'], ['#jBank', '국민'],
+    ['#jAccount', '123456-78-444444'], ['#jStart', '2026-11-20'], ['#jEmergency', '010-9999-6666 어머니'], ['#jPin', '8642'], ['#jPin2', '8642']];
+  for (const [id, v] of pcfFill) await pcf.page.fill(id, v);
+  await pcf.page.check('#jAgree');
+  await pcf.page.click('#jSend');
+  await pcf.page.locator('#joinMsg', { hasText: '최유나 님 폰으로 등록돼 있어요' }).waitFor();
+  for (const id of ['#jRrn1', '#jRrn2', '#jPhone', '#jAddr', '#jBank', '#jAccount', '#jStart', '#jEmergency', '#jPin', '#jPin2']) assert.equal(await pcf.page.inputValue(id), '', id + ' 칸을 비워요([시작하기])');
+  assert.equal(await pcf.page.getAttribute('#jRrn2', 'type'), 'password');
+  assert.equal(await pcf.page.isChecked('#jAgree'), false);
+  assert.equal(await pcf.page.isHidden('#joinCard'), false, '막힌 글은 그 카드에 그대로 보여요');
+  g.gs.setStaffCell_(yf.row, '등록폰', yfDev);
+  g.gs.MEMO_ = {};
+  // 같은 이름의 퇴사 기록이 있어서 사장님 확인이 필요해도 [시작하기]는 그 자리에서 고쳐 통과 못 해요: 사장님께 말하러 자리를 떠도 안 보이게 쓴 칸을 비워요
+  const oh = g.gs.hrFind_('오처음'), ohState = oh.state;
+  g.gs.hrWrite_(oh.row, { state: '퇴사' });
+  g.gs.MEMO_ = {};
+  for (const [id, v] of pcfFill) await pcf.page.fill(id, v);
+  await pcf.page.check('#jAgree');
+  await pcf.page.click('#jRrnShow'); // [보기]로 뒤 7자리를 보던 중이어도 가린 꼴로 돌아가요
+  await pcf.page.click('#jSend');
+  await pcf.page.locator('#joinMsg', { hasText: '같은 이름의 퇴사 기록이 있어서' }).waitFor();
+  for (const [id] of pcfFill) assert.equal(await pcf.page.inputValue(id), '', id + ' 칸을 비워요([시작하기] · 사장님 확인 중)');
+  assert.equal(await pcf.page.getAttribute('#jRrn2', 'type'), 'password');
+  assert.equal(await pcf.page.isChecked('#jAgree'), false);
+  assert.equal(await pcf.page.isHidden('#joinCard'), false, '막힌 글은 그 카드에 그대로 보여요');
+  g.gs.hrWrite_(oh.row, { state: ohState });
+  g.gs.MEMO_ = {};
+  assert.equal(g.gs.hrFind_('오처음').state, ohState, '시험 자료를 되돌렸어요');
   await pcf.page.fill('#jRrn1', '980707');
   await pcf.page.fill('#jRrn2', '1726354');
   await pcf.page.fill('#jPhone', '010-5678-1234');

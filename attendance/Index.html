@@ -2498,15 +2498,16 @@
       if (!join && r.punched) triedDone(r.punched, hrPin); // 인사 정보 때문에 막혔던 출근을 처음 누른 시각으로 찍었어요(60분 안)
     }).catch(function (err) {
       if (/님 폰으로 등록돼 있어요/.test(err.message)) mem.set('att:draft', null); // 남의 폰이었어요: 쓰던 내용을 이 폰에 남기지 않아요
-      // 매장 PC에서 고쳐도 통과 못 하는 막힘(폰으로 등록하러 자리를 떠요): 쓴 칸(주민번호·계좌 등)을 비워 다음 사람에게 안 보이게
-      if (onPC() && JOIN.mode === 'join' && /이 매장 PC로 보낸 입사 등록|같은 이름으로 승인을 기다리는|승인을 기다리는 등록이 너무 많아요/.test(err.message)) {
+      // 매장 PC에서 고쳐도 통과 못 하는 막힘(10분 잠금·(5/5)·사장님 확인·다른 폰이나 창이 있어야 함. 입사 등록·[시작하기]·내 인사 정보 모두): 쓴 칸(주민번호·계좌 등)을 비워 다음 사람에게 안 보이게
+      if (onPC() && /승인을 기다리|님 폰으로 등록돼|막혔어요|잠겼어요|5\/5\)|폰 확인이 안 돼요|방금 다른 폰에서|퇴사 기록이 있어서|내 인사 정보는|직원 코드를 먼저|명단에 없는 이름|시트가 없어요|열쇠가 없어서/.test(err.message)) {
         JF.forEach(function (id) { $(id).value = ''; });
         setPhoneRows('');
         $('jCash').checked = false; $('jCashUntil').value = ''; $('jAgree').checked = false; $('jAgreeLoc').checked = false;
         $('jRrn2').type = 'password';
+        $('jRrn1').placeholder = '앞 6자리';
         clearErrs();
         setLater();
-        $('jCode').value = LINK.code || ''; $('jStart').value = kstDate(0);
+        if (JOIN.mode === 'join') { $('jCode').value = LINK.code || ''; $('jStart').value = kstDate(0); }
       }
       joinMsg(err.message, true);
     }).then(function () { $('jSend').disabled = false; });

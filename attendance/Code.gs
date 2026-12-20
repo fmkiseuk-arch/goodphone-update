@@ -4091,6 +4091,8 @@ function joinSubmit(f) {
       } else if (invNameKey_(h.name) === invNameKey_(d.name)) throw new Error('같은 이름으로 승인을 기다리는 등록이 있어요. 사장님께 말씀해주세요.');
     });
     if (!mine && waiting >= 20) throw new Error('승인을 기다리는 등록이 너무 많아요. 사장님께 말씀해주세요.');
+    // 이 기기로 기다리는 등록이 없어요(앞 등록은 반려·승인됐어요): 앞 등록에서 비밀번호를 틀린 횟수가 새 등록에 이어지지 않게 지워요(guard_ 키는 'fail:' + 위 joinpin 키)
+    if (!mine) CacheService.getScriptCache().remove('fail:joinpin:' + (dev || 'n:' + d.name));
     PropertiesService.getScriptProperties().deleteProperty('joinNo:' + (dev || 'n:' + d.name)); // 반려된 뒤 다시 보내는 것
     // 고쳐서 다시 보내도 처음 보낸 시각은 그대로 둬요('등록 보낸 시각으로 출근'이 처음 온 시각이 되게)
     var firstReg = mine ? /^(\d{4}-\d{2}-\d{2} \d{1,2}:\d{2})/.exec(mine.reg || '') : null;
