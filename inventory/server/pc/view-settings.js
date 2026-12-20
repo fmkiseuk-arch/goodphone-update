@@ -5,7 +5,7 @@ import { api } from './api.js';
 import { h, askText, askYes, toast, rowDirty, dirtyNote } from './dom.js';
 import {
   linesToList, deviceText, deviceActions, replacesQuestion, addressText, fmtKst, pendingDevices, waitKindText,
-  ledgerErrText, ledgerStatusRows, IDLE_MINUTES, idleMinutesText, officeToSend, officeSavedText, officeChecked, minVersionCheck,
+  ledgerErrText, ledgerStatusRows, IDLE_MINUTES, idleMinutesText, officeToSend, officeSavedText, rosterRefreshText, officeChecked, minVersionCheck,
   appVersionsText, shareQuestion, placeOffQuestion,
 } from './logic.js';
 
@@ -43,16 +43,16 @@ async function patchSettings(body, reload, okText = '저장했어요') {
 
 /**
  * [명단 새로 받기] 줄(① 개통실 사람 · ⑤ 매장 짝, 실무자 점검 DOOR-3): 서버가 가진 출퇴근 명단을 받은 때와, 지금 새로
- * 받는 단추예요. 서버는 한 시간마다 저절로 받아요. 출퇴근에 새 사람·새 매장을 넣은 바로 뒤에 눌러요. 받은 뒤(못 받아도)
- * after()로 명단을 쓰는 마디들을 다시 그려요. fetchedAt을 모르면(null) 받은 때는 적지 않아요.
+ * 받는 단추예요. 서버는 한 시간마다 저절로 받아요. 출퇴근에 새 사람·새 매장을 넣은 바로 뒤에 눌러요. 받으면 끊은 로그인 수를
+ * 알려요(rosterRefreshText). 받은 뒤(못 받아도) after()로 명단을 쓰는 마디들을 다시 그려요. fetchedAt을 모르면(null) 받은 때는
+ * 적지 않아요.
  */
 function rosterBar(fetchedAt, after) {
   const btn = h('button', { type: 'button' }, '명단 새로 받기');
   btn.addEventListener('click', async () => {
     btn.disabled = true;
     try {
-      await api('POST', '/roster/refresh', {});
-      toast('명단을 새로 받았어요');
+      toast(rosterRefreshText(await api('POST', '/roster/refresh', {})));
     } catch (e) {
       toast(e.message);
     }

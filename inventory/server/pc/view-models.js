@@ -172,10 +172,12 @@ export async function renderModels(root, ctx) {
       }
     };
     // 이미 있는 모델명·색상으로 고치면 합칠 수 없다는 글과 할 일을 그 칸에 남겨요(4초 뒤 사라지지 않게, 점검 MFLOWSTOCK-6).
+    // [이름 바꾸기]는 재고·확인 대기 폰에만 있어서(unitNameable), 팔렸거나 옮겨진 폰은 그대로 두라고 해요(3차 점검 A6-stock-2).
     const dupNote = (cell, what) => {
       for (const old of cell.querySelectorAll('p.error')) old.remove();
       cell.append(h('p', { class: 'error' },
-        `같은 ${what}이 이미 있어요. 둘을 합칠 수는 없어요. 이 ${what}이 붙은 폰은 번호 찾기 → [묶음 보기]의 [이름 바꾸기]로 옮겨 주세요`));
+        `같은 ${what}이 이미 있어요. 둘을 합칠 수는 없어요. 재고·확인 대기 폰은 [재고 현황]에서 찾아 [번호 찾기] → [묶음 보기]의 `
+        + `[이름 바꾸기]로 옮겨 주세요. 이미 팔렸거나 이동중·고객분출인 폰은 그대로 둬도 돼요`));
     };
     // 잘못 적은 모델명을 고쳐요(점검 CRITIC-1). 이 줄의 저장 안 한 칸은 그대로 옮겨요.
     const fixName = async () => {

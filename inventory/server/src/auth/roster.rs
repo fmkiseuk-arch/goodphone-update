@@ -45,12 +45,12 @@ pub async fn check_gen(st: &St, person: &Person, seen: &Seen) -> Result<(), ApiE
 /// - 입구가 안 되면(직원이 하나도 없는 엉터리 답도요) 아무것도 끊지 않고 그 실패예요.
 /// - DB에 쓰지 못하면 로그 한 줄만 쓰고 `Ok(0)`이에요.
 pub async fn sweep(st: &St) -> Result<usize, DoorErr> {
-    Ok(sweep_once(st).await?.unwrap_or(0))
+    Ok(sweep_once(st).await?.map_or(0, |(ended, _)| ended))
 }
 
-/// `sweep`의 몸통. 받은 명단을 적용했으면 `Some(끝낸 수)`, 쓰기 멈춤이었거나 DB에 쓰지 못해 아무것도 하지
-/// 않았으면 `None`이에요(뒤의 일은 이것과 입구 실패를 보고 `hello_every` 뒤에 다시 해요).
-pub(crate) async fn sweep_once(st: &St) -> Result<Option<usize>, DoorErr> {
+/// `sweep`의 몸통. 받은 명단을 적용했으면 `Some((끝낸 수, 그 가운데 아직 쓸 수 있던 열쇠 수))`, 쓰기 멈춤이었거나
+/// DB에 쓰지 못해 아무것도 하지 않았으면 `None`이에요(뒤의 일은 이것과 입구 실패를 보고 `hello_every` 뒤에 다시 해요).
+pub(crate) async fn sweep_once(st: &St) -> Result<Option<(usize, usize)>, DoorErr> {
     if st.mode.write_stop().is_some() {
         return Ok(None);
     }
@@ -68,25 +68,33 @@ pub(crate) async fn sweep_once(st: &St) -> Result<Option<usize>, DoorErr> {
     }
 }
 
-/// 명단 사본을 남기고, 명단과 맞지 않는 살아 있는 열쇠·대기표를 끝내요.
-fn apply(tx: &Transaction, roster: &Roster, now_ms: i64) -> rusqlite::Result<usize> {
+/// 명단 사본을 남기고, 명단과 맞지 않는 살아 있는 열쇠·대기표를 끝내요. (끝낸 수, 그 가운데 기한이 남아 아직 쓸 수
+/// 있던 열쇠 수)예요. 뒤의 수는 [명단 새로 받기]가 '로그인 ○개를 끊었어요'로 알려요(3차 점검 새 눈: 기한이 지난 PC
+/// 로그인은 끝냄 표시 없이 남아 있어서, 매일 로그인하던 사람이 빠지면 지난 로그인까지 세어 수가 부풀었어요. 승인
+/// 대기표는 로그인이 아니에요).
+fn apply(tx: &Transaction, roster: &Roster, now_ms: i64) -> rusqlite::Result<(usize, usize)> {
     save(tx, roster, now_ms)?;
-    let live: Vec<(i64, String, Option<String>)> = {
+    let live: Vec<(i64, String, Option<String>, bool)> = {
         let mut stmt = tx.prepare(
-            "SELECT session_id, name, gen FROM sessions
+            "SELECT session_id, name, gen, kind = 'key' AND expires_at > ?2 FROM sessions
              WHERE ended_at IS NULL AND name IS NOT NULL AND name <> ?1",
         )?;
-        let rows = stmt.query_map([ADMIN_WHO], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+        let rows = stmt.query_map(params![ADMIN_WHO, now_ms], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+        })?;
         rows.collect::<rusqlite::Result<_>>()?
     };
-    let mut ended = 0;
-    for (session_id, name, gen) in live {
+    let (mut ended, mut usable) = (0, 0);
+    for (session_id, name, gen, in_use) in live {
         if !on_roster(roster, &name, gen.as_deref()) {
             key::end(tx, session_id, "roster", now_ms)?;
             ended += 1;
+            if in_use {
+                usable += 1;
+            }
         }
     }
-    Ok(ended)
+    Ok((ended, usable))
 }
 
 /// 명단에 그 이름 그대로인 줄이 꼭 하나 있고, 그 줄이 `dup`이 아니고, 세대 값이 열쇠의 것과 같은지.

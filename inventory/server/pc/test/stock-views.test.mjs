@@ -497,8 +497,12 @@ test('model_colour_rename_onto_existing_explains_and_stays', async () => {
     const row = page.root.querySelector('tr[data-model-name="3"]');
     const note = row.querySelector('p.error');
     assert.ok(note, '합칠 수 없다는 글이 줄에 남지 않았어요');
+    // 3차 점검 A6-stock-2: [이름 바꾸기]는 재고·확인 대기 폰에만 있어요. 찾는 길([재고 현황])과, 팔렸거나 옮겨진 폰은
+    // 그대로 둬도 된다는 말을 같이 해요.
     assert.equal(note.textContent,
-      '같은 색상이 이미 있어요. 둘을 합칠 수는 없어요. 이 색상이 붙은 폰은 번호 찾기 → [묶음 보기]의 [이름 바꾸기]로 옮겨 주세요');
+      '같은 색상이 이미 있어요. 둘을 합칠 수는 없어요. 재고·확인 대기 폰은 [재고 현황]에서 찾아 [번호 찾기] → [묶음 보기]의 '
+      + '[이름 바꾸기]로 옮겨 주세요. 이미 팔렸거나 이동중·고객분출인 폰은 그대로 둬도 돼요');
+    assert.ok(note.textContent.includes('[재고 현황]') && note.textContent.includes('그대로 둬도 돼요'), note.textContent);
     assert.deepEqual(page.toasts(), [], '4초 뒤 사라지는 글로만 알리지 않아요');
     // 다시 해도 글은 하나예요.
     const again = page.click(page.button('색상 고치기'));
@@ -521,8 +525,12 @@ test('model_name_rename_onto_existing_explains_and_stays', async () => {
     assert.deepEqual(page.sends(), [{ method: 'PATCH', path: '/model-names/3', body: { model_name: 'SM-T009N' } }]);
     const note = page.root.querySelector('tr[data-model-name="3"]').querySelector('p.error');
     assert.ok(note, '합칠 수 없다는 글이 줄에 남지 않았어요');
+    // 3차 점검 A6-stock-2: [이름 바꾸기]는 재고·확인 대기 폰에만 있어요. 찾는 길([재고 현황])과, 팔렸거나 옮겨진 폰은
+    // 그대로 둬도 된다는 말을 같이 해요.
     assert.equal(note.textContent,
-      '같은 모델명이 이미 있어요. 둘을 합칠 수는 없어요. 이 모델명이 붙은 폰은 번호 찾기 → [묶음 보기]의 [이름 바꾸기]로 옮겨 주세요');
+      '같은 모델명이 이미 있어요. 둘을 합칠 수는 없어요. 재고·확인 대기 폰은 [재고 현황]에서 찾아 [번호 찾기] → [묶음 보기]의 '
+      + '[이름 바꾸기]로 옮겨 주세요. 이미 팔렸거나 이동중·고객분출인 폰은 그대로 둬도 돼요');
+    assert.ok(note.textContent.includes('[재고 현황]') && note.textContent.includes('그대로 둬도 돼요'), note.textContent);
     assert.deepEqual(page.toasts(), []);
   });
 });

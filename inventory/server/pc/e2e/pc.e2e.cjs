@@ -954,7 +954,8 @@ async function main() {
       await askFix.locator('#ask-text').fill('블루');
       await askFix.getByRole('button', { name: '확인', exact: true }).click();
       await fix999.locator('p.error').getByText(
-        '같은 색상이 이미 있어요. 둘을 합칠 수는 없어요. 이 색상이 붙은 폰은 번호 찾기 → [묶음 보기]의 [이름 바꾸기]로 옮겨 주세요',
+        '같은 색상이 이미 있어요. 둘을 합칠 수는 없어요. 재고·확인 대기 폰은 [재고 현황]에서 찾아 [번호 찾기] → [묶음 보기]의 '
+        + '[이름 바꾸기]로 옮겨 주세요. 이미 팔렸거나 이동중·고객분출인 폰은 그대로 둬도 돼요',
         { exact: true }).waitFor();
       check((await fix999.locator('input[data-field="pet_name"]').inputValue()) === '남길펫', '이미 있는 색상으로 고치자 저장 안 한 펫네임이 사라졌어요');
       // 모델명: 이미 있는 이름으로는 못 고치고(그대로 둬요), 새 이름으로는 고쳐요. 색상 · 출고가는 그대로 따라와요.
@@ -965,7 +966,8 @@ async function main() {
       await askFix.locator('#ask-text').fill('SM-T999N');
       await askFix.getByRole('button', { name: '확인', exact: true }).click();
       await nameOf('SM-T998N').locator('p.error').getByText(
-        '같은 모델명이 이미 있어요. 둘을 합칠 수는 없어요. 이 모델명이 붙은 폰은 번호 찾기 → [묶음 보기]의 [이름 바꾸기]로 옮겨 주세요',
+        '같은 모델명이 이미 있어요. 둘을 합칠 수는 없어요. 재고·확인 대기 폰은 [재고 현황]에서 찾아 [번호 찾기] → [묶음 보기]의 '
+        + '[이름 바꾸기]로 옮겨 주세요. 이미 팔렸거나 이동중·고객분출인 폰은 그대로 둬도 돼요',
         { exact: true }).waitFor();
       await nameOf('SM-T998N').getByRole('button', { name: '모델명 고치기', exact: true }).click();
       await askFix.locator('#ask-text').fill('SM-T997N');
@@ -4916,7 +4918,8 @@ async function main() {
     check((await officeRow('새사람').count()) === 0, '[명단 새로 받기] 전인데 새 사람이 보여요');
     check((await aliasSec.locator('tr', { hasText: '새매장' }).count()) === 0, '[명단 새로 받기] 전인데 새 매장이 보여요');
     await aliasSec.getByRole('button', { name: '명단 새로 받기' }).click();
-    await keep.page.getByText('명단을 새로 받았어요', { exact: true }).first().waitFor();
+    // 3차 점검 A5-setup-1: 받은 뒤 글에 끊은 로그인 수가 같이 나와요(0이면 이미 끊겼거나 퇴사 예정은 다음 날 끊긴다고 해요).
+    await keep.page.getByText(/^명단을 새로 받았어요\. (이번에 새로 끊은 로그인은 없어요\(이미 끊겼거나, 퇴사 예정인 사람은 마지막 근무일 다음 날 끊겨요\)|명단에서 빠졌거나 비밀번호가 바뀐 사람의 로그인 [0-9]+개를 끊었어요)$/).first().waitFor();
     await officeRow('새사람').waitFor();
     await aliasSec.locator('tr', { hasText: '새매장' }).getByText('짝 없음', { exact: true }).waitFor();
     for (const sec of [officeSec, aliasSec]) {

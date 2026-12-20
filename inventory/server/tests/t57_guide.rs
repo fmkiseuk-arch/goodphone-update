@@ -11,6 +11,11 @@ const SALES1: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../docs/판매1-안�
 const SALES2: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../docs/판매2-안내.md");
 const SALES3: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../docs/판매3-안내.md");
 const SALES4: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../docs/판매4-안내.md");
+const STAGE2_GUIDE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../docs/2단계-안내.md");
+const APP_CONF: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../app/src-tauri/tauri.conf.json"
+);
 const SPEC_DESIGN: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/../../docs/superpowers/specs/2026-12-02-inventory-design.md"
@@ -505,6 +510,12 @@ fn guide_install_day_review() {
     let check = row.find("**[연결 확인]**").expect(row);
     assert!(menu2 < new_key && new_key < check, "{row}");
     assert!(row.contains("연결이 바로 끊겨요"), "{row}");
+    // 3차 점검 A10-docs-5: 직원도 쓰는 서버 PC에서 출퇴근 사장님 화면을 열었으니, 새 한 줄을 화면·클립보드에서 지우고
+    // [이 폰에서 로그아웃] 뒤 탭을 닫아요([연결 확인] 뒤에 해요).
+    for words in ["**[오늘]** 탭", "클립보드", "**[이 폰에서 로그아웃]**"] {
+        assert!(row.contains(words), "{words}: {row}");
+        assert!(check < row.find(words).unwrap(), "{words}: {row}");
+    }
     assert!(code_has(
         "setup/setup.js",
         "연결됐어요. 이 PC가 재고 서버예요."
@@ -819,9 +830,21 @@ fn guide_tells_how_to_cut_a_login_at_once() {
         "**[해제]** → **[예]**",
         "① 개통실 사람",
         "한 시간",
+        // 3차 점검 A5-setup-1 · A10-docs-2: 마지막 근무일이 오늘이나 앞날이면 '퇴사 예정'이라 출퇴근 명단에 남아서
+        // [명단 새로 받기]로 끊기지 않아요. 오늘 바로 막으려면 [비번]으로 새 번호를 정한 뒤 다시 눌러요.
+        "어제",
+        "퇴사 예정",
+        "**[비번]**",
+        "비워 두지",
+        "[대신 퇴근 찍기]",
+        // 새 눈 점검: 퇴사 예정인 개통실 사람은 ①에 그대로 체크돼 있어서, 오늘부터 빼려면 체크를 풀고 [저장]해요.
+        "체크를 풀고",
     ] {
         assert!(leaver.contains(words), "{words}: {leaver}");
     }
+    assert!(!leaver.contains("한 번에 바로 끊겨요"), "{leaver}");
+    // 새 눈 점검 A10-docs-2: '앞날'은 앞으로 올 날이에요. 어제보다 이른 날을 '그 앞날'로 쓰면 반대로 읽혀요.
+    assert!(!leaver.contains("그 앞날"), "{leaver}");
     let app = read(APP_GUIDE);
     let leaver = app
         .lines()
@@ -832,10 +855,21 @@ fn guide_tells_how_to_cut_a_login_at_once() {
         "**[명단 새로 받기]**",
         "**[해제]** → **[예]**",
         "한 시간",
+        "어제",
+        "퇴사 예정",
+        "**[비번]**",
+        "비워 두지",
     ] {
         assert!(leaver.contains(words), "{words}: {leaver}");
     }
+    assert!(
+        !leaver.contains("(그 사람의 폰은 바로 로그아웃돼요)"),
+        "{leaver}"
+    );
+    assert!(!leaver.contains("그 앞날"), "{leaver}");
     assert!(pc_has("'명단 새로 받기'"));
+    // [명단 새로 받기] 뒤 뜨는 글에 끊은 로그인 수가 나와요(0이면 이미 끊겼거나 퇴사 예정은 다음 날 끊긴다고 알려요).
+    assert!(pc_has("이번에 새로 끊은 로그인은 없어요"));
     // 점검 MDOCSA-5: 관리자PIN은 출퇴근 시트 [설정] 탭에서만 바꿔요. 먼저 바꾸고 그다음 [해제]해요.
     let stranger = text
         .lines()
@@ -855,6 +889,27 @@ fn guide_tells_how_to_cut_a_login_at_once() {
     assert!(pin < release, "{stranger}");
     assert!(pc_has("section('⑥ 폰 · 브라우저'") && pc_has("section('① 개통실 사람'"));
     assert!(pc_has("release: ['해제'"));
+}
+
+#[test]
+fn stage2_guide_min_app_version_is_the_app_version() {
+    // 3차 점검 A10-docs-7: '손입력 여부 모름(예전 앱)'은 최소 앱 버전으로 예전 앱을 막아야 더 안 생겨요. 그래서 2단계 1절
+    // 3번이 올리라는 최소 앱 버전은 지금 앱 판(tauri.conf.json)과 같아야 해요(앱 판을 올리면 안내서 숫자도 같이 올려요).
+    // 새 앱으로 올리기 전에 시작해 둔 조사는 그 뒤에 보내도 붙을 수 있어서 '새로 시작한 조사'에만 안 붙는다고 말해요.
+    let guide = read(STAGE2_GUIDE);
+    let conf: serde_json::Value = serde_json::from_str(&read(APP_CONF)).expect("tauri.conf.json");
+    let version = conf["version"].as_str().expect("앱 판");
+    let step = guide
+        .lines()
+        .find(|l| l.contains("**최소 앱 버전**"))
+        .expect("2단계 1절 3번");
+    assert!(step.contains(&format!("`{version}`")), "{version}: {step}");
+    let unknown = guide
+        .lines()
+        .find(|l| l.contains("'손입력 여부 모름(예전 앱)'"))
+        .expect("손입력 여부 모름 줄");
+    assert!(unknown.contains("새로 시작한 조사"), "{unknown}");
+    assert!(!unknown.contains("더 나오지 않아요"), "{unknown}");
 }
 
 #[test]

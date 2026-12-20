@@ -996,9 +996,12 @@ fn roster_refresh() {
 
     let r = admin.post("/pc/api/roster/refresh", &json!({}));
     assert_eq!(r.status, 200, "{}", r.code());
-    let v = r.json();
+    let mut v = r.json();
     assert_eq!(ts.door.count("roster"), before + 1);
-    assert_eq!(v.as_object().unwrap().len(), 3);
+    // 답은 `GET roster`와 같은 모양에 이번에 끊은 수(`ended`)를 더한 것이에요(3차 점검 A5-setup-1).
+    assert_eq!(v.as_object().unwrap().len(), 4);
+    assert_eq!(v["ended"], 0);
+    v.as_object_mut().unwrap().remove("ended");
     assert!(names_of(&v, "staff").contains(&"새직원".to_string()));
     assert!(has(&v, "stores", "새매장"));
     assert_eq!(v["fetched_at"], ts.state.clock.now_ms());
@@ -1024,4 +1027,87 @@ fn roster_refresh() {
     ts.state.mode.set_moving(false);
     assert_eq!(ts.door.count("roster"), before);
     assert_eq!(admin.get("/pc/api/roster").json(), v);
+}
+
+/// 3차 점검 A5-setup-1 · A10-docs-2: [명단 새로 받기]는 출퇴근 명단에 같은 세대 값으로 남은 사람(마지막 근무일이 오늘이나
+/// 앞날인 '퇴사 예정')의 로그인을 끊지 않아요. 비밀번호를 바꿔 세대 값이 달라지면 끊겨요. 답의 `ended`는 이번에 끊은
+/// 로그인 수라서 PC가 '로그인 ○개를 끊었어요'·'이번에 새로 끊은 로그인은 없어요'를 보여 줄 수 있어요.
+#[test]
+fn roster_refresh_tells_how_many_it_ended() {
+    let ts = TestServer::start_with(Opts {
+        jobs: false,
+        ..Opts::default()
+    });
+    ts.run(roster::sweep(&ts.state)).unwrap();
+    let admin = ts.pc_admin();
+    let office = ts.pc_office("박시험");
+    // 명단에 같은 세대 값으로 남아 있으면 눌러도 그대로예요.
+    let r = admin.post("/pc/api/roster/refresh", &json!({}));
+    assert_eq!(r.status, 200, "{}", r.code());
+    assert_eq!(r.json()["ended"], 0);
+    assert_eq!(ended_why(&ts, "박시험"), None);
+    assert_eq!(office.get("/pc/api/session").status, 200);
+    // 비밀번호를 바꾸면(세대 값이 달라져요) 그 사람의 로그인이 끊겨요.
+    ts.door.set_pin("박시험", "864209");
+    let r = admin.post("/pc/api/roster/refresh", &json!({}));
+    assert_eq!(r.status, 200, "{}", r.code());
+    assert_eq!(r.json()["ended"], 1);
+    assert_eq!(ended_why(&ts, "박시험").as_deref(), Some("roster"));
+    assert_eq!(office.get("/pc/api/session").status, 401);
+    // 다시 눌러도 더 끊을 것이 없고, 관리자 로그인은 그대로예요.
+    let r = admin.post("/pc/api/roster/refresh", &json!({}));
+    assert_eq!(r.status, 200, "{}", r.code());
+    assert_eq!(r.json()["ended"], 0);
+}
+
+/// 3차 점검 새 눈 A5-setup-1: `ended`는 누를 때 아직 쓸 수 있던 로그인(열쇠)만 세요. 기한(12시간)이 지나 이미 못 쓰는
+/// PC 로그인과 승인 대기표도 같이 끝내지만 세지는 않아요(매일 PC에 로그인하던 사람이 빠지면 지난 로그인까지 세어
+/// 수가 크게 부풀었어요).
+#[test]
+fn roster_refresh_counts_only_live_logins() {
+    let ts = TestServer::start_with(Opts {
+        jobs: false,
+        ..Opts::default()
+    });
+    ts.run(roster::sweep(&ts.state)).unwrap();
+    let yesterday = ts.pc_office("박시험");
+    ts.advance(Duration::from_millis(
+        u64::try_from(goodphone_server::limits::PC_SESSION_MS).unwrap() + 1,
+    ));
+    assert_eq!(yesterday.get("/pc/api/session").status, 401);
+    let today = ts.pc_office("박시험");
+    let admin = ts.pc_admin();
+    // 다른 브라우저에서 승인을 기다리는 대기표도 하나 있어요(로그인은 아니에요).
+    let (home_store, gen) = ts.door.who("박시험").unwrap();
+    let now = ts.state.clock.now_ms();
+    ts.write(|tx| {
+        tx.execute(
+            "INSERT INTO devices(kind, install_id, person, state, first_seen_at, last_seen_at)
+             VALUES ('pc', 'wait-browser', '박시험', 'pending', ?1, ?1)",
+            [now],
+        )?;
+        let device_id = tx.last_insert_rowid();
+        tx.execute(
+            "INSERT INTO sessions(token_hash, kind, scope, device_id, name, gen, role, home_store,
+                 created_at, last_used_at, expires_at)
+             VALUES ('hash-wait-pc', 'wait', 'pc', ?1, '박시험', ?2, 'office', ?3, ?4, ?4, ?5)",
+            rusqlite::params![device_id, gen, home_store, now, now + 60_000],
+        )
+    })
+    .unwrap();
+    ts.door.set_pin("박시험", "864209");
+    let r = admin.post("/pc/api/roster/refresh", &json!({}));
+    assert_eq!(r.status, 200, "{}", r.code());
+    assert_eq!(r.json()["ended"], 1);
+    // 세지 않은 것도 모두 끝냈어요.
+    let open: i64 = ts.read(|c| {
+        c.query_row(
+            "SELECT COUNT(*) FROM sessions WHERE name = '박시험' AND ended_at IS NULL",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap()
+    });
+    assert_eq!(open, 0);
+    assert_eq!(today.get("/pc/api/session").status, 401);
 }

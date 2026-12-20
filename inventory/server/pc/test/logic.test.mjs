@@ -12,7 +12,7 @@ import {
   moveStateText, moveCountText, resultText, checkKindText, checkCanDone, checkDetailText, checkUnitsText,
   unitButtons, stocktakeCountsText, stocktakePendingText, extraNowText, foundText, stocktakeManualText,
   statusRows, statusSummary, updateResultText, replacesQuestion, linesToList, deviceText, importText, addressText, deviceActions, pendingDevices, waitKindText,
-  officeToSend, officeSavedText, officeChecked, minVersionCheck, appVersionsText, shareQuestion, placeOffQuestion,
+  officeToSend, officeSavedText, rosterRefreshText, officeChecked, minVersionCheck, appVersionsText, shareQuestion, placeOffQuestion,
   runText, runSummary, changeKindOf, changeText, changeCount, GRID_COLS, gridRows, gridValue, hideItems, hideValue, importAdmin,
   ADMIN_KEYS, ADMIN_KEY_NAMES, exportAdmin, adminFileName, importQuestion, importBackupNote,
   costText, placeFixChoices, pickStart, unitErrText, costAskText, pasteAskText,
@@ -741,6 +741,19 @@ test('officeSavedText: 저장한 뒤 글 — 뺀 이름이 있으면 같이 알�
   assert.equal(officeSavedText([]), '저장했어요');
   assert.equal(officeSavedText(['박시험']), '저장했어요. 명단에 없는 박시험은(는) 개통실에서 뺐어요');
   assert.equal(officeSavedText(['박시험', '최시험']), '저장했어요. 명단에 없는 박시험, 최시험은(는) 개통실에서 뺐어요');
+});
+
+test('rosterRefreshText: [명단 새로 받기] 뒤 글 — 끊은 로그인 수를 알려요(3차 점검 A5-setup-1)', () => {
+  // 0이면 까닭을 단정하지 않아요(새 눈 점검: 비밀번호를 바꾼 사람의 앱이 먼저 끊겼어도 0이에요). 이미 끊겼거나, 퇴사 예정
+  // (마지막 근무일이 오늘이나 앞날)은 아직 명단에 있어서 다음 날 끊긴다고 같이 알려요.
+  assert.equal(rosterRefreshText({ ended: 0, staff: [] }),
+    '명단을 새로 받았어요. 이번에 새로 끊은 로그인은 없어요(이미 끊겼거나, 퇴사 예정인 사람은 마지막 근무일 다음 날 끊겨요)');
+  assert.equal(rosterRefreshText({ ended: 1 }), '명단을 새로 받았어요. 명단에서 빠졌거나 비밀번호가 바뀐 사람의 로그인 1개를 끊었어요');
+  assert.equal(rosterRefreshText({ ended: 3 }), '명단을 새로 받았어요. 명단에서 빠졌거나 비밀번호가 바뀐 사람의 로그인 3개를 끊었어요');
+  // 수를 모르면(이상한 답) 받았다는 말만 해요.
+  for (const odd of [{}, null, undefined, { ended: -1 }, { ended: 1.5 }, { ended: '2' }, { ended: null }]) {
+    assert.equal(rosterRefreshText(odd), '명단을 새로 받았어요');
+  }
 });
 
 test('officeChecked: [명단 새로 받기]로 다시 그릴 때 저장하지 않은 체크를 그대로 얹어요(새 눈 점검 DOOR-3)', () => {

@@ -549,7 +549,7 @@ GET /api/v1/batches/recent
 | `GET places` · `POST places` · `PATCH places/{id}` | `admin` | 위치 `{place_id, name, sort, active}` | 9-3 |
 | `GET place-aliases` · `PUT place-aliases` | `admin` | 짝 맞춤 `{aliases[{store, place_id}], unmapped[]}` / `{store, place_id}` 하나씩 | 4-5 |
 | `GET roster` | `admin` | 출퇴근 명단 `{staff[{name, home_store, test}], stores[], fetched_at}`(개통실 고르기·짝 맞춤용) | 4-1 |
-| `POST roster/refresh` | `admin` | [명단 새로 받기] **[실무자 점검 DOOR-3]**. 몸 `{}` → 새 명단(`GET roster`와 같은 모양). 입구 `roster`를 지금 한 번 불러 명단 사본을 바꾸고, 한 시간마다 받을 때와 똑같이 명단에 없거나 세대 값이 달라진 사람의 열쇠를 끊어요(3-2). 입구가 안 되면 503 `attendance_down`이고 예전 사본은 그대로예요. 쓰기 멈춤이면 그 503이에요(입구를 부르지 않아요). `GET roster`·`GET place-aliases`는 입구를 부르지 않고 사본만 읽어요 | 4-1 |
+| `POST roster/refresh` | `admin` | [명단 새로 받기] **[실무자 점검 DOOR-3]**. 몸 `{}` → 새 명단(`GET roster`와 같은 모양) + `ended`(이번에 끊은 로그인 수: 기한이 남아 아직 쓸 수 있던 열쇠만 세요. 기한이 지난 열쇠·승인 대기표도 끝내지만 세지 않아요. **[3차 점검 A5-setup-1]** PC가 '로그인 ○개를 끊었어요'·'이번에 새로 끊은 로그인은 없어요'로 알려요). 입구 `roster`를 지금 한 번 불러 명단 사본을 바꾸고, 한 시간마다 받을 때와 똑같이 명단에 없거나 세대 값이 달라진 사람의 열쇠를 끊어요(3-2). 입구가 안 되면 503 `attendance_down`이고 예전 사본은 그대로예요. 쓰기 멈춤이면 그 503이에요(입구를 부르지 않아요). `GET roster`·`GET place-aliases`는 입구를 부르지 않고 사본만 읽어요 | 4-1 |
 | `GET devices` · `POST devices/{id}/approve` · `reject` · `release` · `share` | `admin` | 폰·브라우저 승인·거절·해제·공용 폰으로(2-13) | 4-3, 4-4 |
 | `POST batches/{batch_id}/undo-confirm` · `undo-reject` · `POST units/{unit_id}/undo-reject` | `admin` | 되돌리기 `{reason}`(2-13). 폰클에서 들여온 묶음의 `undo-confirm`·`undo-reject`는 409 `bad_state`(폰클 들여오기 설계 2-7) | 6-4 |
 | `GET status` · `POST update-now` | `admin` | 서버 상태 / 지금 업데이트(2-13) | 6-1, 11-3 |

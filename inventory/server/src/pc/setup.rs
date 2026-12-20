@@ -781,7 +781,9 @@ pub async fn get_roster(_g: AdminGet, State(st): State<St>) -> ApiResult {
 
 /// `POST /pc/api/roster/refresh`(관리자) `{}`: 출퇴근 명단을 지금 다시 받아요([명단 새로 받기]: 출퇴근에 새로 넣은
 /// 사람·매장이 다음 명단 받기를 기다리지 않고 개통실 고르기·매장 짝·판매자 고르기에 보이게요). 때마다 받는 명단과
-/// 같은 일이라 명단과 맞지 않는 열쇠도 끊어요 → 새 명단(`GET roster`와 같은 모양). 입구가 안 되면 503
+/// 같은 일이라 명단과 맞지 않는 열쇠도 끊어요 → 새 명단(`GET roster`와 같은 모양)에 이번에 끊은 로그인 수
+/// `ended`를 더한 것(3차 점검 A5-setup-1: 퇴사 예정은 명단에 남아 안 끊겨서, PC가 끊은 수를 알려요). `ended`는 기한이
+/// 남아 아직 쓸 수 있던 열쇠만 세요(기한이 지난 것·승인 대기표도 끝내지만 세지 않아요). 입구가 안 되면 503
 /// `attendance_down`이고 예전 사본은 그대로예요.
 pub async fn refresh_roster(
     g: Result<AdminWrite, ApiError>,
@@ -791,8 +793,8 @@ pub async fn refresh_roster(
     let (_, body) = pass(g, body).await?;
     let v = ApiJson::read(body).await?;
     input::only_fields(input::obj(&v)?, &[])?;
-    match roster::sweep_once(&st).await {
-        Ok(Some(_)) => {}
+    let ended = match roster::sweep_once(&st).await {
+        Ok(Some((_, ended))) => ended,
         // 받는 사이 쓰기 멈춤이 됐으면 그 503, DB에 적지 못했으면(로그는 `sweep_once`가 남겨요) 500이에요.
         Ok(None) => {
             write_ok(&st)?;
@@ -806,10 +808,12 @@ pub async fn refresh_roster(
             st.log.line("pc_roster", &[("result", result)]);
             return Err(ApiError::of(Code::AttendanceDown));
         }
-    }
-    st.db
+    };
+    let mut v = st
+        .db
         .read(|c| Ok(roster_json(c)?))
         .await?
-        .map(Out)
-        .ok_or_else(|| ApiError::of(Code::AttendanceDown))
+        .ok_or_else(|| ApiError::of(Code::AttendanceDown))?;
+    v["ended"] = json!(ended);
+    Ok(Out(v))
 }
