@@ -4854,6 +4854,33 @@ async function main() {
       const m = document.getElementById('set-idle-minutes');
       return b && !b.checked && m && m.value === '30';
     });
+    // 3차 점검 A3-auth-3 · A7-logout-2: 예전 습관대로 바로 친 6자리는 골라 둔 이름 칸에 들어가요. Enter를 눌러도 보내지
+    // 않고 기억한 이름을 골라 둔 이름 칸으로 돌아가요(비밀번호 칸으로 가면 같이 쓰는 PC의 다음 사람이 앞사람 이름으로
+    // 보내요). 이름 뒤에 붙은 6자리('박시험123456')도 같아요. 숫자가 든 이름은 서버에도 틀림 줄에도 가지 않아요.
+    await page.getByRole('button', { name: '개통실' }).click();
+    let digitsSent = 0;
+    const countLogin = r => {
+      if (r.method() === 'POST' && r.url().endsWith('/pc/api/login')) digitsSent += 1;
+    };
+    const nameSelected = () => page.evaluate(() => {
+      const el = document.activeElement;
+      return !!el && el.id === 'login-name' && el.selectionStart === 0 && el.selectionEnd === el.value.length;
+    });
+    page.on('request', countLogin);
+    await page.keyboard.type('123456');
+    await page.keyboard.press('Enter');
+    await page.getByText('이름 칸에 숫자가 들어갔어요').waitFor();
+    check2((await page.locator('#login-name').inputValue()) === '박시험', `숫자를 친 뒤 이름 칸이 '${await page.locator('#login-name').inputValue()}'예요`);
+    check2(await nameSelected(), '숫자를 친 뒤 커서가 이름을 골라 둔 이름 칸이 아니에요');
+    check2((await page.locator('.login-message').textContent()).includes('같은 사람이면 Tab'), '숫자를 친 뒤 이름을 확인하라는 말이 없어요');
+    await page.keyboard.press('End');
+    await page.keyboard.type('123456');
+    check2((await page.locator('#login-name').inputValue()) === '박시험123456', `이름 뒤에 친 숫자가 '${await page.locator('#login-name').inputValue()}'예요`);
+    await page.keyboard.press('Enter');
+    await page.waitForFunction(() => document.getElementById('login-name').value === '박시험');
+    check2(await nameSelected(), '이름 뒤에 숫자를 친 뒤 커서가 이름을 골라 둔 이름 칸이 아니에요');
+    page.off('request', countLogin);
+    check2(digitsSent === 0, `이름 칸의 숫자로 로그인을 ${digitsSent}번 보냈어요`);
     // 다시 그린 로그인 화면에서 이름을 바로 치고 Tab으로 비밀번호 칸에 가서 Enter: 보낸 이름은 새로 친 이름이에요.
     await page.getByRole('button', { name: '개통실' }).click();
     const loginSent = page.waitForRequest(r => r.method() === 'POST' && r.url().endsWith('/pc/api/login'));

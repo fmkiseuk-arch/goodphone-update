@@ -4,7 +4,7 @@
 //! 비밀번호는 로그·답에 넣지 않아요.
 
 use super::gate::{self, SetupGuard, SetupOpen};
-use super::{session_cookie, SetupApp, PIN_MAX};
+use super::{session_cookie, SetupApp, PIN_MAX, SETUP_DEVICE_KEY, SETUP_IP};
 use crate::backup::photos::BUNDLE_MAGIC;
 use crate::backup::{self, last_run, make_manifest, photos_id, upload, BackupErr};
 use crate::db::settings::set_json;
@@ -16,6 +16,7 @@ use crate::jobs::{self, public_url_ok};
 use crate::limits::{gateway_blank, DRAIN_MAX};
 use crate::ops::status::send as send_status;
 use crate::ops::{busy, mark_setup_done, setup_done_at, PART_MAX};
+use crate::pc::login::setup_pin_call;
 use crate::pc::ops::{status_body, status_json};
 use crate::pc::setup::{aliases_json, settings_json};
 use crate::restore::{self, pick_from_list};
@@ -293,12 +294,14 @@ fn log_connect(st: &St, out: &Value) {
 /// `hello_once`(판 번호를 새로 만들고 '재고 서버 아님'에서 나와요) → `{claimed:true, mode}`.
 pub async fn claim(_g: SetupGuard, State(st): State<St>, ApiJson(v): ApiJson) -> ApiResult {
     let pin = admin_pin(&v)?;
-    let claimed = st
+    let call = st
         .door
-        .call_without_epoch("claim", json!({ "admin_pin": pin }), CallClass::Person)
-        .await;
-    if let Err(e) = claimed {
-        let err = door_to_api(&e);
+        .call_without_epoch("claim", json!({ "admin_pin": pin }), CallClass::Person);
+    // 관리자 비밀번호 틀림은 설치 화면 로그인과 같이 세요(3차 점검 A3-auth-2).
+    let claimed = setup_pin_call(&st, SETUP_DEVICE_KEY, SETUP_IP, call)
+        .await
+        .and_then(|r| r.map_err(|e| door_to_api(&e)));
+    if let Err(err) = claimed {
         st.log
             .line("setup_claim", &[("result", err.code.to_string())]);
         return Err(err);
@@ -314,15 +317,16 @@ pub async fn claim(_g: SetupGuard, State(st): State<St>, ApiJson(v): ApiJson) ->
     Ok(Out(json!({ "claimed": true, "mode": mode_word(&st) })))
 }
 
-/// 입구의 `backup_list`(판 번호 없이, 사람이 기다림).
+/// 입구의 `backup_list`(판 번호 없이, 사람이 기다림). 관리자 비밀번호 틀림은 설치 화면 로그인과 같이 세요(3차 점검
+/// A3-auth-2). 막힘은 설치 화면 세션의 것(`setup_pin_call`: 짝 잠금과 모두의 10번)만 봐요.
 async fn backup_list(st: &St, pin: &str) -> Result<Value, ApiError> {
-    st.door
-        .call_without_epoch(
-            "backup_list",
-            json!({ "admin_pin": pin }),
-            CallClass::Person,
-        )
-        .await
+    let call = st.door.call_without_epoch(
+        "backup_list",
+        json!({ "admin_pin": pin }),
+        CallClass::Person,
+    );
+    setup_pin_call(st, SETUP_DEVICE_KEY, SETUP_IP, call)
+        .await?
         .map_err(|e| door_to_api(&e))
 }
 
@@ -578,7 +582,9 @@ async fn fetch_back(st: &St, pin: &str, id: &str, sha: &str) -> Result<(), Strin
 
 /// `POST /setup/api/big-part-check {admin_pin}`(설치 끝 뒤에만, 아니면 409 `bad_state`): 4MB 사진 묶음 하나를
 /// 조각 하나로 올리고(`photos-<지금>`) 받아 봐요 → `{ok:true, up_ms, down_ms}` 또는 `{ok:false, code}`.
-/// 장부·사진 커서에는 남기지 않아요.
+/// 장부·사진 커서에는 남기지 않아요. 올리기 전에 관리자 비밀번호를 되살리기 목록(`backup_list`)으로 먼저 확인해요: 받아 보는
+/// `backup_get`도 입구가 관리자 창에서 세는데 서버 셈을 지나지 않아서, 서버 셈이 찬 뒤에도 이 길로 입구의 열한 번째에
+/// 닿았어요(새 눈 검토, 3차 점검 A3-auth-2). 틀리면 올리지 않고 입구 답 그대로(401), 막혔으면 429예요.
 pub async fn big_part_check(
     _g: SetupGuard,
     State(st): State<St>,
@@ -588,6 +594,7 @@ pub async fn big_part_check(
         return Err(ApiError::of(Code::BadState));
     }
     let pin = admin_pin(&v)?;
+    backup_list(&st, &pin).await?;
     let bytes = tokio::task::spawn_blocking(big_bundle)
         .await
         .map_err(|_| ApiError::of(Code::Internal))??;

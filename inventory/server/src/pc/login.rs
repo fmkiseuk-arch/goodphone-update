@@ -7,7 +7,7 @@ use super::record::record;
 use super::session::{bid_cookie, cookie, issue_pc_session, pc_cookie, ADMIN_NAME, BID_COOKIE};
 use crate::auth::key::{self, role_of};
 use crate::auth::lockout::{self, Surface};
-use crate::door::{door_to_api, CallClass, DoorPerson};
+use crate::door::{door_to_api, CallClass, DoorErr, DoorPerson};
 use crate::error::{ApiError, Code};
 use crate::events::{Actor, Role, PC_LOGIN};
 use crate::http::gate::client_ip;
@@ -31,6 +31,8 @@ const PIN_MAX: usize = 60;
 /// 대기표의 앞머리(약속 4-1).
 const WAIT_PREFIX: &str = "gw1_";
 const WAIT_MESSAGE: &str = "관리자 승인을 기다리고 있어요";
+/// 개통실 · 직원 칸에 이름 '관리자'를 넣었을 때의 글(3차 점검 A3-auth-4).
+const ADMIN_WORD_MESSAGE: &str = "관리자는 위의 [관리자]를 골라 관리자 비밀번호로 로그인해요";
 
 /// 새로 연 PC 세션. 쿠키 글이 들어 있어서 `Debug`를 만들지 않아요.
 pub struct Started {
@@ -207,7 +209,7 @@ async fn admin(
 /// 관리자 비밀번호를 입구로 보내기 전에 보는 막힘 → (남은 초, 막힌 까닭 `scope`). 차례: (관리자, 브라우저) 짝
 /// 잠금과 1A의 주소 잠금 → 모든 곳을 합친 1시간 10번(`admin_all_locked`) → 관리자로 승인된 적이 있는 브라우저는 그
 /// 브라우저가 스스로 틀린 것만 세는 1시간 5번, 아니면 주소 한도(1시간 5번, 계획에서 정함)와 새 브라우저 모두의
-/// 한도(1시간 5번). 승인된 브라우저는 주소 한도와 새 브라우저 한도를 보지 않아서, 남이 틀려 그 한도가 차도 사장님이
+/// 한도(1시간 4번). 승인된 브라우저는 주소 한도와 새 브라우저 한도를 보지 않아서, 남이 틀려 그 한도가 차도 사장님이
 /// 쓰던 브라우저로는 들어가요. 그 브라우저가 스스로 막힐 만큼 틀리지 않았는데 막혔으면 까닭을 돌려 화면이 말하게
 /// 해요: 모두의 10번이면 `all`(새 눈 MFLOWADMIN-2: 어느 브라우저로도 안 돼요), 새 브라우저가 주소 한도나 새 브라우저
 /// 한도에 막혔으면 `new_browser`(2차 점검 MFLOWADMIN-2: 전에 쓰던 브라우저로는 돼요). 설치 화면 로그인도 브라우저
@@ -236,6 +238,147 @@ pub(crate) fn admin_wait(
         None
     };
     Ok(pair.max(all).max(caps).map(|secs| (secs, scope)))
+}
+
+/// 관리자 비밀번호를 받아 입구로 보내는 로그인 밖의 길(PC [장부 연결] · [열쇠 다시 받기] · [열쇠 맡기기], 설치 화면의
+/// [이 PC를 재고 서버로] · 되살리기 목록)도 로그인과 같은 셈으로 지나게 해요(3차 점검 A3-auth-2): 관리자 로그인 차례를
+/// 쥐고 → 막혔으면(`admin_wait`) 입구에 묻지 않고 429 `login_locked`(`scope`) → 입구(`call`) → 세는 틀림
+/// (`bad_admin_pin`)이면 그 브라우저 번호(`device_key`) · 주소로 틀림 한 줄. 입구는 이 길들의 틀림도 로그인과 한 창에서
+/// 세서, 서버가 세지 않으면 서버 셈이 9~10번일 때 이 길의 틀림이 입구의 열한 번째가 됐어요. 입구의 답은 그대로
+/// 돌려줘서 부르는 곳이 전처럼 고쳐 써요. 비밀번호는 여기에 오지 않아요(`call` 안에만 있어요). 차례는 관리자 칸만 쥐어요
+/// (`lockout::admin_turn`: 주소 칸까지 쥐면 입구를 부르는 동안 같은 주소의 모든 로그인이 기다렸어요, 새 눈 검토).
+pub(crate) async fn admin_pin_call<T>(
+    st: &St,
+    device_key: &str,
+    ip: &str,
+    call: impl std::future::Future<Output = Result<T, DoorErr>>,
+) -> Result<Result<T, DoorErr>, ApiError> {
+    pin_call(st, device_key, ip, false, call).await
+}
+
+/// 설치 화면 세션의 `admin_pin_call`([이 PC를 재고 서버로] · 되살리기 · [큰 조각 시험]): 막힘은 `setup_pin_wait`로 봐요.
+pub(crate) async fn setup_pin_call<T>(
+    st: &St,
+    device_key: &str,
+    ip: &str,
+    call: impl std::future::Future<Output = Result<T, DoorErr>>,
+) -> Result<Result<T, DoorErr>, ApiError> {
+    pin_call(st, device_key, ip, true, call).await
+}
+
+async fn pin_call<T>(
+    st: &St,
+    device_key: &str,
+    ip: &str,
+    setup: bool,
+    call: impl std::future::Future<Output = Result<T, DoorErr>>,
+) -> Result<Result<T, DoorErr>, ApiError> {
+    let turn = lockout::admin_turn(st).await;
+    let now = st.clock.now_ms();
+    let (d, i) = (device_key.to_string(), ip.to_string());
+    let wait = st
+        .db
+        .read(move |c| {
+            Ok(if setup {
+                setup_pin_wait(c, &d, &i, now)?
+            } else {
+                admin_wait(c, &d, &i, now)?
+            })
+        })
+        .await?;
+    if let Some((secs, scope)) = wait {
+        return Err(pin_locked(secs, scope));
+    }
+    let out = call.await;
+    if let Err(e) = &out {
+        if lockout::is_counted(e) {
+            let now = st.clock.now_ms();
+            let (d, i) = (device_key.to_string(), ip.to_string());
+            let alerts = st
+                .db
+                .write(move |tx| {
+                    Ok(lockout::record_failure(
+                        tx,
+                        lockout::ADMIN_WHO,
+                        &d,
+                        &i,
+                        Surface::Pc,
+                        now,
+                    )?)
+                })
+                .await?;
+            drop(turn);
+            lockout::send_alerts(st, alerts);
+        }
+    }
+    Ok(out)
+}
+
+/// 설치 화면 세션(이미 믿는 자리: 설치 화면 로그인이나 설치.cmd 2로 열어요)이 관리자 비밀번호를 입구로 보내기 전에 보는
+/// 막힘: (관리자, `setup`) 짝 잠금과 1A의 주소 잠금, 모든 곳을 합친 1시간 10번만 봐요. 새 브라우저 몫(1시간 4번)은 보지
+/// 않아요(새 눈 검토: 그 몫으로 막으니 설치 중 네 번 틀리거나 밖의 새 브라우저가 네 번 틀려도 claim · 되살리기가 한 시간
+/// 막혔고, 설치.cmd 2로 열어도 그대로였어요). 모두의 10번이 입구의 열한 번째를 막아요. 틀림은 그대로 `setup`으로 적어서
+/// 새 브라우저 몫에는 세요.
+fn setup_pin_wait(
+    conn: &Connection,
+    bid: &str,
+    ip: &str,
+    now_ms: i64,
+) -> rusqlite::Result<Option<(u64, Option<&'static str>)>> {
+    let pair = lockout::locked(conn, lockout::ADMIN_WHO, bid, ip, now_ms)?;
+    let all = admin_all_locked(conn, now_ms)?;
+    let scope = if pair.is_none() && all.is_some() {
+        Some("all")
+    } else {
+        None
+    };
+    Ok(pair.max(all).map(|secs| (secs, scope)))
+}
+
+/// 관리자 비밀번호 길(장부 · 열쇠 · 설치 화면)이 막혔을 때의 429: 남은 분과 까닭을 글로 말해요. [설정]의 장부 · 열쇠 칸과
+/// 설치 화면은 서버 글을 그대로 보여 줘서, 기본 글('조금 뒤에')로는 얼마나 기다릴지 몰랐어요(새 눈 검토, 설치 화면 로그인의
+/// 새 눈 MSEAMSRV-1과 같은 까닭).
+fn pin_locked(secs: u64, scope: Option<&'static str>) -> ApiError {
+    let min = secs.div_ceil(60).max(1);
+    let text = match scope {
+        Some("all") => format!(
+            "여러 곳에서 관리자 비밀번호가 여러 번 틀려서 모든 곳(관리자 로그인 · 장부 · 열쇠 · 설치 화면)에서 {min}분 동안 막혔어요"
+        ),
+        Some(_) => format!(
+            "관리자 비밀번호가 여러 번 틀려서 처음 쓰는 브라우저는 {min}분 동안 막혔어요. 전에 관리자로 로그인한 브라우저에서 해 주세요"
+        ),
+        None => format!("관리자 비밀번호가 여러 번 틀려서 {min}분 동안 막혔어요"),
+    };
+    let e = ApiError::of(Code::LoginLocked).retry_after(secs).msg(text);
+    match scope {
+        Some(scope) => e.with("scope", json!(scope)),
+        None => e,
+    }
+}
+
+/// PC 관리자 세션이 `admin_pin_call`에 넘길 (브라우저 번호, 접속 주소): 그 세션 기기의 `install_id`(로그인한 브라우저
+/// 번호)와 `client_ip`예요.
+pub(crate) async fn admin_place(
+    st: &St,
+    device_id: i64,
+    headers: &HeaderMap,
+    peer: Option<Extension<ConnectInfo<SocketAddr>>>,
+) -> Result<(String, String), ApiError> {
+    let Some(Extension(ConnectInfo(peer))) = peer else {
+        return Err(ApiError::of(Code::Internal));
+    };
+    let ip = client_ip(headers, peer, st.cfg.trust_cf_ip);
+    let bid: String = st
+        .db
+        .read(move |c| {
+            Ok(c.query_row(
+                "SELECT install_id FROM devices WHERE device_id = ?1",
+                [device_id],
+                |r| r.get(0),
+            )?)
+        })
+        .await?;
+    Ok((bid, ip))
 }
 
 /// 서버를 거쳐 입구로 간 관리자 틀림을 모두 합쳐(어느 브라우저 · 주소 · 설치 화면이든) 1시간에 둘 수 있는 수(2차
@@ -296,11 +439,14 @@ pub fn admin_ip_locked(conn: &Connection, ip: &str, now_ms: i64) -> rusqlite::Re
         .map(|ms| ms.div_ceil(1000)))
 }
 
-/// 관리자로 승인된 적 없는 브라우저 모두가 지난 1시간에 입구로 보낼 수 있는 `bad_admin_pin` 수(실무자 점검
-/// AUTH-4): 주소마다 5번이라 주소 셋(5 + 5 + 1)이면 입구의 '1시간 10번' 막힘이 걸려 사장님의 맞는 비밀번호도 한
+/// 관리자로 승인된 적 없는 브라우저 모두(설치 화면도)가 지난 1시간에 입구로 보낼 수 있는 `bad_admin_pin` 수(실무자
+/// 점검 AUTH-4): 주소마다 5번이라 주소 셋(5 + 5 + 1)이면 입구의 '1시간 10번' 막힘이 걸려 사장님의 맞는 비밀번호도 한
 /// 시간 거절됐어요. 승인된 브라우저가 여럿이어도 모두의 합은 `ADMIN_ALL_N`이 막아요. 이 한도가 처음 차면 사장님께
-/// `admin_fail`을 알려요(`lockout::record_failure`).
-pub const ADMIN_NEW_N: i64 = 5;
+/// `admin_fail`을 알려요(`lockout::record_failure`). 승인된 브라우저 한 대의 몫(`ADMIN_OWN_N` 5번)과 더해도
+/// `ADMIN_ALL_N`(10번)에 못 닿게 4번이에요(3차 점검 A3-auth-1: 5번이면 승인된 공용 PC 한 대 5번 + 같은 PC 시크릿 창
+/// 5번으로 모두의 10번이 차서, 사장님의 다른 승인된 브라우저와 설치 화면까지 한 시간 막혔어요). 그래서 모두의 10번은
+/// 승인된 브라우저 둘 이상이 다 틀려야만 차요.
+pub const ADMIN_NEW_N: i64 = 4;
 /// 승인된 관리자 브라우저 한 대가 지난 1시간에 입구로 보낼 수 있는 `bad_admin_pin` 수(새 눈 점검 AUTH-4): 짝
 /// 잠금(10분)만 보면 한 대가 5번 → 10분 → 5번 → 10분 → 1번으로 22분 만에 입구의 열한 번째에 닿았어요(서버 PC처럼
 /// 여럿이 쓰는 승인된 브라우저 한 대로요). 그 브라우저가 스스로 틀린 것만 세서, 남이 다른 브라우저 · 주소에서 틀려도
@@ -335,8 +481,8 @@ fn admin_own_locked(conn: &Connection, bid: &str, now_ms: i64) -> rusqlite::Resu
         .map(|ms| ms.div_ceil(1000)))
 }
 
-/// 지난 1시간의 관리자 틀림(어느 주소든)이 5개 이상이면, 늦은 것부터 5번째 줄이 창을 벗어날 때까지 남은 초(올림,
-/// 1 이상). 승인된 관리자 브라우저의 틀림은 세지 않아요(2차 점검 MTEST-1: 여럿이 쓰는 승인된 개통실 PC에서 다섯 번
+/// 지난 1시간의 관리자 틀림(어느 주소든)이 `ADMIN_NEW_N`(4)개 이상이면, 늦은 것부터 그 번째 줄이 창을 벗어날 때까지
+/// 남은 초(올림, 1 이상). 승인된 관리자 브라우저의 틀림은 세지 않아요(2차 점검 MTEST-1: 여럿이 쓰는 승인된 개통실 PC에서 다섯 번
 /// 틀리면 사장님의 새 브라우저가 한 시간 막혔어요). 입구로 가는 틀림의 합은 `admin_all_locked`가 지켜요.
 pub(crate) fn admin_new_locked(conn: &Connection, now_ms: i64) -> rusqlite::Result<Option<u64>> {
     let nth: Option<i64> = conn
@@ -384,14 +530,15 @@ async fn person_login(
     if let Some(secs) = left {
         return Err(ApiError::of(Code::LoginLocked).retry_after(secs));
     }
+    // 이름 '관리자'(빈칸을 빼고)는 관리자 로그인과 같은 `who`라, 틀림을 적으면 관리자 틀림으로 세져 관리자 한도(모두의
+    // 10번 · 새 브라우저 4번)를 채우고 `admin_fail` 알림까지 갔어요(새 눈 MFLOWADMIN-1). 입구에 묻지 않고 세지도 않고
+    // 이름이 틀렸을 때와 같은 401이에요. 6자리 검사보다 먼저 보고 [관리자]를 고르라고 말해요(3차 점검 A3-auth-4:
+    // 관리자 비밀번호가 6자리 숫자가 아니면 '6자리로 바꿔 주세요'가 나왔어요). 정해진 낱말이라 새는 비밀이 없어요.
+    if who == lockout::ADMIN_WHO {
+        return Err(ApiError::of(Code::BadCredentials).msg(ADMIN_WORD_MESSAGE));
+    }
     if !(pin.len() == 6 && pin.bytes().all(|b| b.is_ascii_digit())) {
         return Err(ApiError::of(Code::PinTooShort));
-    }
-    // 이름 '관리자'(빈칸을 빼고)는 관리자 로그인과 같은 `who`라, 틀림을 적으면 관리자 틀림으로 세져 관리자 한도(모두의
-    // 10번 · 새 브라우저 5번)를 채우고 `admin_fail` 알림까지 갔어요(새 눈 MFLOWADMIN-1). 입구에 묻지 않고 세지도 않고
-    // 이름이 틀렸을 때와 같은 답이에요.
-    if who == lockout::ADMIN_WHO {
-        return Err(ApiError::of(Code::BadCredentials));
     }
     let reply = match st.door.login(&name, &pin).await {
         Ok(reply) => reply,
@@ -808,15 +955,21 @@ fn issue_wait(
 }
 
 /// `name`: 앞뒤 빈칸을 빼고 1~60자, 제어 글자 없음. 입구가 `bad_request`로 답할 이름(입구가 보기에 빈칸뿐이거나
-/// 빈칸을 뺀 UTF-16 길이가 60을 넘는 것)도 여기서 막아요(점검 DOOR-5).
+/// 빈칸을 뺀 UTF-16 길이가 60을 넘는 것)도 여기서 막아요(점검 DOOR-5). 숫자뿐인 이름이나 숫자 여섯 개가 이어진 이름은
+/// 이름 칸에 친 비밀번호라 입구에 묻지 않고 그 글로 돌려요(3차 점검 A3-auth-3: 틀림 줄에 비밀번호가 남았어요).
 fn read_name(v: &Value) -> Result<String, ApiError> {
-    v.get("name")
+    let name = v
+        .get("name")
         .and_then(Value::as_str)
         .map(str::trim)
         .filter(|n| fits(n, NAME_MAX) && !n.chars().any(char::is_control))
         .filter(|n| !gateway_blank(n) && gateway_name_len(n) <= NAME_MAX)
         .map(str::to_string)
-        .ok_or_else(|| bad("name"))
+        .ok_or_else(|| bad("name"))?;
+    if lockout::pin_in_name(&name) {
+        return Err(bad("name").msg(lockout::DIGITS_NAME_MESSAGE));
+    }
+    Ok(name)
 }
 
 /// `pin`: 1~60자이고 빈칸만이 아님(빈칸은 입구가 보는 대로: U+FEFF도 빈칸).

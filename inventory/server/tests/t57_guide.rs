@@ -931,6 +931,37 @@ fn sales1_guide_names_the_jump_row_and_the_download() {
     assert!(pc_has("(goodphone-admin-날짜-시각.json)"));
 }
 
+/// 3차 점검 A7-logout-6 · A9-seams-4 · A10-docs-4: PC 로그아웃(자동 로그아웃 포함)은 상담 입력과 담은 견적을 비워요
+/// (`wipeScreen`의 `consultClear` · `cartClear`). 안내서는 '상담 입력(금액)은 남아 있어요'라고 하면 안 돼요. 판매 ②
+/// 안내의 PC 로그아웃 줄은 보내는 중이면 로그아웃이 안 되는 것과 [내 접수] 확인 물음을 화면 글 그대로 적어요.
+/// 3차 점검 A3-auth-3 · A7-logout-2: 로그인 화면이 이름 칸에서 시작하니 같은 사람은 Tab으로 비밀번호 칸에 가요.
+#[test]
+fn sales_guides_say_what_pc_logout_clears() {
+    let text = read(SALES1);
+    let two = section(&text, "## 2. 매장 카운터 PC: 직원 로그인");
+    assert!(!text.contains("상담 입력(금액)은 남아 있어요"), "{two}");
+    assert!(two.contains("담은 견적도 비워져요"), "{two}");
+    assert!(two.contains("최근 견적과 즐겨찾기는"), "{two}");
+    assert!(two.contains("12시간 끝"), "{two}");
+    assert!(pc_has("cartClear();\n  consultClear();"));
+    assert!(two.contains("**Tab**"), "{two}");
+    // 숫자를 잡으면 커서는 이름 칸이에요(새 눈 검토: 비밀번호 칸으로 가면 다음 사람이 앞사람 이름으로 보내요).
+    let digits = "이름 칸에 숫자가 들어갔어요. 이름을 확인하고(같은 사람이면 Tab), 비밀번호는 아래 칸에 넣어 주세요";
+    assert!(two.contains(digits), "{two}");
+    assert!(pc_has(digits));
+    let text = read(SALES2);
+    let busy = "접수를 보내는 중이에요. 답을 받은 뒤 로그아웃해 주세요";
+    assert!(text.contains(busy));
+    assert!(pc_has(busy));
+    let ask = "[내 접수]에서 확인한 뒤 로그아웃할까요?";
+    assert!(text.contains(ask));
+    assert!(pc_has("[내 접수]에서 확인한 뒤 ${out ? '로그아웃할까요?'"));
+    // 손대지 않아 자동으로 로그아웃되면 로그인 화면에 남는 글(app.js `IDLE_OUT`)도 화면 글 그대로 적어요.
+    let idle = "오래 손대지 않아 자동으로 로그아웃됐어요. 적던 접수가 있었다면 지워졌어요";
+    assert!(text.contains(idle));
+    assert!(pc_has(idle));
+}
+
 #[test]
 fn sales1_guide_partial_row_tells_shrink_and_zero_rules() {
     // 3차 점검 A4-fetch-1 · A4-fetch-3: '일부 어제 자료' 줄은 크게 줄면 앞 자료(다음 받기에도 같으면 새 자료), 앞 공시

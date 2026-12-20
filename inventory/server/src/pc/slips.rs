@@ -3,6 +3,7 @@
 
 use super::gate::{pass, AdminGet, AdminWrite, OfficeGet, SalesGet, SalesWrite};
 use super::input;
+use super::login::{admin_pin_call, admin_place};
 use super::session::PcSession;
 use crate::clock::kst_date;
 use crate::db::settings;
@@ -18,12 +19,15 @@ use crate::slip::{api, create, lists, lock, names, send, store, Who};
 use crate::St;
 use axum::body::Body;
 use axum::extract::rejection::QueryRejection;
-use axum::extract::{Path, Query, State};
+use axum::extract::{ConnectInfo, Path, Query, State};
+use axum::http::HeaderMap;
+use axum::Extension;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine;
 use rusqlite::{params, OptionalExtension};
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -305,9 +309,11 @@ fn vault_refused(code: &str, msg: &str) -> ApiError {
 pub async fn ledger_key(
     g: Result<AdminWrite, ApiError>,
     State(st): State<St>,
+    peer: Option<Extension<ConnectInfo<SocketAddr>>>,
+    headers: HeaderMap,
     body: Body,
 ) -> ApiResult {
-    let (_, body) = pass(g, body).await?;
+    let (g, body) = pass(g, body).await?;
     let v = ApiJson::read(body).await?;
     let m = input::obj(&v)?;
     input::only_fields(m, &["admin_pin"])?;
@@ -317,7 +323,9 @@ pub async fn ledger_key(
         .filter(|p| !p.is_empty() && p.len() <= PIN_MAX)
         .ok_or_else(|| bad("admin_pin"))?
         .to_string();
-    let keys = match st.door.vault_get(&pin).await {
+    // 관리자 비밀번호 틀림은 로그인과 같이 세요(3차 점검 A3-auth-2).
+    let (bid, ip) = admin_place(&st, g.s.device_id, &headers, peer).await?;
+    let keys = match admin_pin_call(&st, &bid, &ip, st.door.vault_get(&pin)).await? {
         Ok(k) => k,
         Err(DoorErr::Refused { code, .. }) if code == "no_vault" => {
             return Err(vault_refused("no_vault", "입구에 맡긴 접수 열쇠가 없어요"));
@@ -377,9 +385,11 @@ pub async fn ledger_key(
 pub async fn ledger_key_put(
     g: Result<AdminWrite, ApiError>,
     State(st): State<St>,
+    peer: Option<Extension<ConnectInfo<SocketAddr>>>,
+    headers: HeaderMap,
     body: Body,
 ) -> ApiResult {
-    let (_, body) = pass(g, body).await?;
+    let (g, body) = pass(g, body).await?;
     let v = ApiJson::read(body).await?;
     let m = input::obj(&v)?;
     input::only_fields(m, &["admin_pin"])?;
@@ -399,7 +409,10 @@ pub async fn ledger_key_put(
             .msg("이 PC의 접수 열쇠가 지금 접수와 맞지 않아요. [열쇠 다시 받기]를 눌러 주세요")
             .with("key_code", json!("key_wrong")));
     }
-    let replaced = match st.door.vault_replace(&BASE64.encode(key), &pin).await {
+    let (bid, ip) = admin_place(&st, g.s.device_id, &headers, peer).await?;
+    let key64 = BASE64.encode(key);
+    let put = st.door.vault_replace(&key64, &pin);
+    let replaced = match admin_pin_call(&st, &bid, &ip, put).await? {
         Ok(r) => r,
         Err(e) => {
             if let DoorErr::Refused { code, .. } = &e {
@@ -425,6 +438,8 @@ pub async fn ledger_key_put(
 pub async fn ledger_put(
     g: Result<AdminWrite, ApiError>,
     State(st): State<St>,
+    peer: Option<Extension<ConnectInfo<SocketAddr>>>,
+    headers: HeaderMap,
     body: Body,
 ) -> ApiResult {
     let (g, body) = pass(g, body).await?;
@@ -449,7 +464,8 @@ pub async fn ledger_put(
         .filter(|p| !p.is_empty() && p.len() <= PIN_MAX)
         .ok_or_else(|| bad("admin_pin"))?
         .to_string();
-    let set = match st.door.ledger_set(&pin, &book, &tab).await {
+    let (bid, ip) = admin_place(&st, g.s.device_id, &headers, peer).await?;
+    let set = match admin_pin_call(&st, &bid, &ip, st.door.ledger_set(&pin, &book, &tab)).await? {
         Ok(set) => set,
         Err(DoorErr::Refused { code, missing, .. })
             if LEDGER_SET_REFUSALS.contains(&code.as_str()) =>

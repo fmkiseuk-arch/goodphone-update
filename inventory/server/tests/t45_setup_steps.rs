@@ -980,6 +980,52 @@ fn big_part_check_waits_like_restore() {
     assert_eq!(ts.door.count("backup_get"), 2);
 }
 
+/// 새 눈 검토(3차 점검 A3-auth-2): [큰 조각 시험]도 사람이 넣은 관리자 비밀번호를 입구(`backup_get`)로 보내요. 입구는
+/// 이 틀림도 관리자 창에서 세는데 서버는 막힘을 보지도 틀림을 적지도 않아서, 서버 셈이 찬 뒤에도 이 길로 입구의 열한
+/// 번째에 닿았어요. 이제 올리기 전에 비밀번호를 먼저 확인해요(설치 화면의 다른 길과 같은 셈). 틀리면 4MB를 올리지 않고
+/// 그 자리에서 401이고, 모두의 열 번이 차면 입구에 묻지 않고 429예요.
+#[test]
+fn big_part_check_counts_the_admin_pin() {
+    let ts = TestServer::start_with(Opts {
+        setup: true,
+        jobs: false,
+        ..Opts::default()
+    });
+    ops::mark_setup_done(&ts.state.cfg, ts.state.clock.now_ms()).expect("설치 끝");
+    let admin = admin_session(&ts);
+    let photos = |ts: &TestServer| {
+        ts.door
+            .drive_backups()
+            .into_iter()
+            .filter(|f| f.backup_id.starts_with("photos-"))
+            .count()
+    };
+    for round in 0..2 {
+        for i in 0..5 {
+            let r = admin.post(
+                "/setup/api/big-part-check",
+                &json!({ "admin_pin": "123987" }),
+            );
+            assert_eq!(r.status, 401, "{round} {i}: {}", r.code());
+            assert_eq!(r.code(), "bad_credentials", "{round} {i}");
+        }
+        // (관리자, 설치 화면) 짝 잠금은 10분이에요.
+        ts.advance(Duration::from_secs(601));
+    }
+    assert_eq!(ts.door.admin_fail_count(), 10);
+    let r = admin.post(
+        "/setup/api/big-part-check",
+        &json!({ "admin_pin": ADMIN_PIN }),
+    );
+    assert_eq!(r.status, 429, "{}", r.code());
+    assert_eq!(r.code(), "login_locked");
+    assert_eq!(r.json()["error"]["scope"], "all");
+    assert_eq!(ts.door.count("backup_get"), 0);
+    assert_eq!(photos(&ts), 0, "틀린 비밀번호로 4MB를 올렸어요");
+    assert_eq!(ts.door.admin_fail_count(), 10);
+    assert!(ts.door.door_alerts().is_empty());
+}
+
 #[test]
 fn admin_pin_not_logged() {
     let ts = new_server(None);

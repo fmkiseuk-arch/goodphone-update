@@ -14,6 +14,9 @@ const ROLE_KEY = 'gp.pc.role';
 /** 로그인에 성공한 이름: 이 글 + 역할(office · staff). 관리자는 이름이 없어요. */
 const NAME_KEY = 'gp.pc.name.';
 const NAME_MAX = 40;
+/** 이름 칸에 비밀번호를 친 것 같을 때의 글: 기억한 이름이 돌아왔을 때와 이름 칸이 빈 때(3차 점검 A3-auth-3). */
+const DIGITS_SAVED_NAME = '이름 칸에 숫자가 들어갔어요. 이름을 확인하고(같은 사람이면 Tab), 비밀번호는 아래 칸에 넣어 주세요';
+const DIGITS_NO_NAME = '이름 칸에 숫자가 들어갔어요. 이름을 넣고, 비밀번호는 아래 칸에 넣어 주세요';
 
 function readRole() {
   try {
@@ -168,8 +171,38 @@ export function renderLogin(root, onDone, note = '') {
     }
   }
 
+  // 개통실 · 직원은 보내기 전에 칸을 봐요(3차 점검 A3-auth-3 · A7-logout-2). 이름 칸에서 시작하니 전처럼 바로 친 6자리
+  // 비밀번호가 글자가 보이는 이름 칸에 들어갈 수 있어요. 숫자뿐인 이름이나 숫자 6개 이상이 이어진 이름(이름 뒤에 친
+  // 비밀번호, 명단에 없어요)은 보내지 않고 기억한 이름으로 되돌려요(서버도 받지 않아요). 커서는 그 이름을 골라 둔 이름
+  // 칸이에요: 비밀번호 칸으로 보내면 같이 쓰는 PC의 다음 사람이 안내대로 자기 비밀번호를 앞사람 이름으로 보내 앞사람의
+  // 틀림이 쌓여요(2차 점검 MFLOWADMIN-3 · MSEC-6과 같은 까닭). 빈 칸도 보내지 않고 무엇을 넣을지 말해요.
+  function fieldsReady() {
+    const name = nameInput.value.trim();
+    const compact = name.replace(/\s/g, '');
+    if (/^\d+$/.test(compact) || /\d{6}/.test(compact)) {
+      nameInput.value = readName(role);
+      pinInput.value = '';
+      nameInput.focus();
+      if (nameInput.value) nameInput.select();
+      show(nameInput.value ? DIGITS_SAVED_NAME : DIGITS_NO_NAME);
+      return false;
+    }
+    if (!name) {
+      nameInput.focus();
+      show('이름을 넣어 주세요');
+      return false;
+    }
+    if (!pinInput.value.trim()) {
+      pinInput.focus();
+      show('비밀번호 6자리를 넣어 주세요');
+      return false;
+    }
+    return true;
+  }
+
   async function submit() {
     if (busy) return;
+    if (role !== 'admin' && !fieldsReady()) return;
     stopWaiting();
     const gen = waitGen;
     sentName = role === 'admin' ? '' : nameInput.value.trim();

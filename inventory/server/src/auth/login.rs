@@ -29,6 +29,8 @@ const PIN_MAX: usize = 60;
 const MODEL_MAX: usize = 60;
 /// 대기표를 줄 때의 글(약속 2-2).
 const WAIT_MESSAGE: &str = "관리자 승인을 기다리고 있어요";
+/// 앱 로그인에 이름 '관리자'를 넣었을 때의 글(3차 점검 A3-auth-4).
+const ADMIN_WORD_MESSAGE: &str = "관리자는 PC 로그인 화면에서 [관리자]를 골라 로그인해요";
 
 /// 로그인 본문에서 비밀번호를 뺀 것. 이름은 앞뒤 빈칸을 뺀 글이에요.
 struct Asked {
@@ -87,9 +89,10 @@ pub async fn login(
         return Err(ApiError::of(Code::LoginLocked).retry_after(secs));
     }
     // 이름 '관리자'(빈칸을 빼고)는 PC 관리자 로그인과 같은 `who`라, 틀림을 적으면 관리자 틀림으로 세져 PC 관리자 한도를
-    // 채우고 `admin_fail` 알림까지 갔어요(새 눈 MFLOWADMIN-1). 입구에 묻지 않고 세지도 않고 이름이 틀렸을 때와 같은 답이에요.
+    // 채우고 `admin_fail` 알림까지 갔어요(새 눈 MFLOWADMIN-1). 입구에 묻지 않고 세지도 않고 이름이 틀렸을 때와 같은 401이에요.
+    // 앱에는 [관리자] 칸이 없으니 PC로 가라고 말해요(3차 점검 A3-auth-4).
     if who == lockout::ADMIN_WHO {
-        return Err(ApiError::of(Code::BadCredentials));
+        return Err(ApiError::of(Code::BadCredentials).msg(ADMIN_WORD_MESSAGE));
     }
     let reply = match st.door.login(&asked.name, &pin).await {
         Ok(reply) => reply,
@@ -158,6 +161,11 @@ fn read_login(v: &Value) -> Result<(Asked, String), ApiError> {
         // 길이가 한도를 넘는 것(점검 DOOR-5).
         .filter(|n| !gateway_blank(n) && gateway_name_len(n) <= NAME_MAX)
         .ok_or_else(|| bad("name"))?;
+    // 숫자뿐인 이름이나 숫자 여섯 개가 이어진 이름은 이름 칸에 친 비밀번호예요(명단에 없어요). 입구에 묻지 않아 틀림 줄에
+    // 남지 않아요(3차 점검 A3-auth-3).
+    if lockout::pin_in_name(name) {
+        return Err(bad("name").msg(lockout::DIGITS_NAME_MESSAGE));
+    }
     // 빈칸만 든 비밀번호는 입구가 `bad_request`로 답해 연결 상태까지 틀려지니 여기서 막아요(약속 3-2). 빈칸은 입구가
     // 보는 대로 봐요(U+FEFF도 빈칸).
     let pin = v

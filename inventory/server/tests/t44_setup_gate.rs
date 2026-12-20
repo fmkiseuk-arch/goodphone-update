@@ -209,7 +209,8 @@ fn setup_login_tries_are_capped() {
     ops::mark_setup_done(&ts.state.cfg, ts.state.clock.now_ms()).expect("설치 끝");
     let setup = ts.setup();
     let asked = ts.door.count("admin");
-    for i in 0..5 {
+    // 설치 화면은 새 브라우저 몫(1시간 네 번, 3차 점검 A3-auth-1)을 같이 써요.
+    for i in 0..4 {
         let r = setup.post("/setup/api/login", &json!({"admin_pin": "123987"}));
         assert_eq!(r.code(), "bad_credentials", "{i}");
     }
@@ -218,12 +219,12 @@ fn setup_login_tries_are_capped() {
     assert_eq!(r.code(), "login_locked");
     assert_eq!(r.json()["error"]["retry_after_s"], 3600);
     assert!(r.json()["error"].get("scope").is_none());
-    assert_eq!(ts.door.count("admin"), asked + 5);
-    assert_eq!(ts.door.admin_fail_count(), 5);
+    assert_eq!(ts.door.count("admin"), asked + 4);
+    assert_eq!(ts.door.admin_fail_count(), 4);
     // 맞는 비밀번호도 기다려요. 가장 이른 틀림이 1시간 창을 벗어나면 다시 돼요.
     let r = setup.post("/setup/api/login", &json!({"admin_pin": "735190"}));
     assert_eq!(r.status, 429);
-    assert_eq!(ts.door.count("admin"), asked + 5);
+    assert_eq!(ts.door.count("admin"), asked + 4);
     ts.advance(std::time::Duration::from_secs(3600));
     let r = setup.post("/setup/api/login", &json!({"admin_pin": "735190"}));
     assert_eq!(r.status, 200);
@@ -235,17 +236,106 @@ fn setup_login_tries_are_capped() {
         )
         .unwrap()
     });
-    assert_eq!(rows, 5);
+    assert_eq!(rows, 4);
+}
+
+/// 3차 점검 A3-auth-2: 설치 화면의 [이 PC를 재고 서버로](`claim`)와 되살리기(목록 `backup_list`)도 관리자 비밀번호를
+/// 입구로 보내요. 입구는 이 틀림도 로그인과 한 창에서 세는데 서버는 세지 않아서, 서버 셈이 찬 뒤에도 이 길로 입구의
+/// 열한 번째에 닿았어요. 이제 이 틀림도 설치 화면의 틀림으로 세고, 모두의 열 번이 차면 입구에 묻지 않아요. 설치 화면
+/// 세션은 이미 믿는 자리(설치 화면 로그인이나 설치.cmd 2)라 새 브라우저 몫(1시간 네 번)은 보지 않고 (관리자, 설치 화면)
+/// 짝 잠금(10분에 다섯 번)과 모두의 열 번만 봐요(새 눈 검토: 새 브라우저 몫으로 막으니 설치 중 네 번 틀리거나 밖의 새
+/// 브라우저가 네 번 틀려도 한 시간 막혔고, 설치.cmd 2로 열어도 그대로였어요). 막히면 남은 분을 말해요.
+#[test]
+fn setup_claim_and_restore_share_the_admin_budget() {
+    let ts = server();
+    let setup = ts.setup();
+    let wrong = |i: usize, path: &str| {
+        let r = setup.post(path, &json!({"admin_pin": "123987"}));
+        assert_eq!(r.code(), "bad_credentials", "{i} {path}");
+    };
+    let paths = [
+        "/setup/api/claim",
+        "/setup/api/restore/list",
+        "/setup/api/claim",
+        "/setup/api/restore/start",
+        "/setup/api/restore/list",
+    ];
+    for (i, path) in paths.iter().enumerate() {
+        wrong(i, path);
+    }
+    // 다섯 번 모두 입구에 갔어요(새 브라우저 몫 네 번에서 멈추지 않아요). 밖의 새 브라우저는 몫이 차서 막혀요.
+    assert_eq!(ts.door.admin_fail_count(), 5);
+    let r = ts
+        .pc()
+        .with_header("CF-Connecting-IP", "198.51.100.7")
+        .post("/pc/api/login", &json!({"as": "admin", "pin": "735190"}));
+    assert_eq!(r.code(), "login_locked");
+    assert_eq!(r.json()["error"]["scope"], "new_browser");
+    // 여섯 번째부터는 짝 잠금(10분)이에요. 입구에 묻지 않고 남은 분을 말해요.
+    let locked = |what: &str, secs: u64| {
+        let asked = (ts.door.count("claim"), ts.door.count("backup_list"));
+        for path in [
+            "/setup/api/claim",
+            "/setup/api/restore/list",
+            "/setup/api/restore/start",
+        ] {
+            let r = setup.post(path, &json!({"admin_pin": "735190"}));
+            assert_eq!(r.status, 429, "{what} {path}: {}", r.code());
+            assert_eq!(r.code(), "login_locked", "{what} {path}");
+            assert_eq!(r.json()["error"]["retry_after_s"], secs, "{what} {path}");
+            let message = r.json()["error"]["message"]
+                .as_str()
+                .unwrap_or_default()
+                .to_string();
+            let minutes = format!("{}분 동안", secs.div_ceil(60));
+            assert!(message.contains(&minutes), "{what} {path}: {message}");
+        }
+        assert_eq!(
+            (ts.door.count("claim"), ts.door.count("backup_list")),
+            asked,
+            "{what}"
+        );
+    };
+    locked("짝 잠금", 600);
+    // 10분이 지나면 맞는 비밀번호는 입구로 가요.
+    ts.advance(std::time::Duration::from_secs(601));
+    let r = setup.post("/setup/api/restore/list", &json!({"admin_pin": "735190"}));
+    assert_eq!(r.status, 200, "{}", r.code());
+    // 다섯 번을 더 틀리면 모두의 열 번이에요. 짝 잠금이 풀려도 가장 이른 틀림이 1시간 창을 벗어날 때까지 기다려요.
+    for (i, path) in paths.iter().enumerate() {
+        wrong(i + 5, path);
+    }
+    assert_eq!(ts.door.admin_fail_count(), 10);
+    ts.advance(std::time::Duration::from_secs(601));
+    locked("모두의 열 번", 3600 - 1202);
+    let r = setup.post("/setup/api/claim", &json!({"admin_pin": "735190"}));
+    assert_eq!(r.json()["error"]["scope"], "all");
+    let message = r.json()["error"]["message"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+    assert!(message.contains("모든 곳"), "{message}");
+    assert_eq!(ts.door.admin_fail_count(), 10);
+    assert!(ts.door.door_alerts().is_empty());
+    let rows: i64 = ts.read(|c| {
+        c.query_row(
+            "SELECT COUNT(*) FROM login_failures WHERE who = '관리자' AND device_key = 'setup'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap()
+    });
+    assert_eq!(rows, 10);
 }
 
 /// 새 눈 MSEAMSRV-1: 설치 화면 로그인은 PC 관리자 로그인의 새 브라우저 몫을 같이 써서, 밖에서 새 브라우저가 관리자
-/// 비밀번호를 다섯 번 틀리면 서버 PC의 설치 화면도 막혀요. 그때 글이 '조금 뒤에'뿐이라 얼마나 기다릴지도, 다른 길이
-/// 있는지도 몰랐어요. 이제 남은 분과 비밀번호 없이 여는 길(설치.cmd 2)을 같이 알려요.
+/// 비밀번호를 네 번(3차 점검 A3-auth-1) 틀리면 서버 PC의 설치 화면도 막혀요. 그때 글이 '조금 뒤에'뿐이라 얼마나
+/// 기다릴지도, 다른 길이 있는지도 몰랐어요. 이제 남은 분과 비밀번호 없이 여는 길(설치.cmd 2)을 같이 알려요.
 #[test]
 fn setup_login_locked_says_minutes_and_menu_2() {
     let ts = server();
     ops::mark_setup_done(&ts.state.cfg, ts.state.clock.now_ms()).expect("설치 끝");
-    for i in 0..5 {
+    for i in 0..4 {
         let r = ts
             .pc()
             .with_header("CF-Connecting-IP", &format!("198.51.100.{}", i + 1))

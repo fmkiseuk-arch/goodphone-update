@@ -442,6 +442,49 @@ fn admin_word_as_a_name_is_not_counted() {
     assert!(ts.door.alerts().is_empty());
 }
 
+/// 3차 점검 A3-auth-4: 앱에는 [관리자] 칸이 없어요. 이름 '관리자'는 401 `bad_credentials` 그대로이되, 관리자는 PC
+/// 로그인 화면의 [관리자]로 들어간다고 말해요(입구에 묻지도 세지도 않아요).
+#[test]
+fn admin_word_as_a_name_says_where_the_admin_logs_in() {
+    let ts = start_without_jobs();
+    let asked = ts.door.count("login");
+    let r = login_from(&ts, "203.0.113.1", &install(1), "관 리 자", "ab12cd");
+    assert_api_error(&r, 401, "bad_credentials");
+    let message = r.json()["error"]["message"].as_str().unwrap_or_default().to_string();
+    assert!(message.contains("PC") && message.contains("[관리자]"), "{message}");
+    assert_eq!(ts.door.count("login"), asked);
+    assert_eq!(failure_rows(&ts), 0);
+}
+
+/// 3차 점검 A3-auth-3: 이름 칸에 친 비밀번호(숫자뿐인 이름, 명단에 없어요)는 입구에 묻지 않고 400 `bad_request`
+/// (`field: name`)이에요. 틀림 줄(지우지 않는 표 · 백업)의 이름 자리에 비밀번호가 남지 않아요. 옛 앱(0.7.3)도 이 글을
+/// 그대로 보여요. 이름 뒤에 붙은 6자리('가나다123456', 새 눈 검토)도 이름 칸에 친 비밀번호라 같아요.
+#[test]
+fn digits_only_name_is_refused_before_the_door() {
+    let ts = start_without_jobs();
+    let asked = ts.door.count("login");
+    let names = [
+        "123456",
+        " 12 34\u{3000}56 ",
+        "가나다123456",
+        "가나다 12 3456",
+    ];
+    for (k, name) in names.iter().enumerate() {
+        let k = k as u32 + 1;
+        let r = login_from(&ts, &format!("203.0.113.{k}"), &install(k), name, "123456");
+        assert_api_error(&r, 400, "bad_request");
+        assert_eq!(r.json()["error"]["field"], "name", "{name:?}");
+        let message = r.json()["error"]["message"].as_str().unwrap_or_default().to_string();
+        assert!(message.contains("이름 칸에 숫자"), "{message}");
+    }
+    assert_eq!(ts.door.count("login"), asked);
+    assert_eq!(failure_rows(&ts), 0);
+    // 숫자가 다섯 개까지 이어진 이름은 그대로 입구에 물어요.
+    let r = login_from(&ts, "203.0.113.9", &install(9), "가나다12345", "123456");
+    assert_ne!(r.status, 400, "{}", r.code());
+    assert_eq!(ts.door.count("login"), asked + 1);
+}
+
 #[test]
 fn who_key_drops_every_space() {
     assert_eq!(who_key("김 시험"), "김시험");
@@ -754,11 +797,12 @@ fn admin_alert_after_5_a_day() {
         })
         .unwrap()
     };
-    for i in 1..=4 {
+    for i in 1..=3 {
         assert_eq!(record(i), vec![], "{i}");
     }
-    // 2차 점검 MFLOWADMIN-2: 승인 안 된 브라우저 몫(한 시간 5번)이 차면 바로 알려요(한 시간에 한 번).
-    assert_eq!(record(5), vec![Alert::AdminFail { n: 5 }]);
+    // 2차 점검 MFLOWADMIN-2: 승인 안 된 브라우저 몫(한 시간 4번, 3차 점검 A3-auth-1)이 차면 바로 알려요(한 시간에 한 번).
+    assert_eq!(record(4), vec![Alert::AdminFail { n: 4 }]);
+    assert_eq!(record(5), vec![]);
     assert_eq!(record(6), vec![Alert::AdminFail { n: 6 }]);
     for i in 7..=12 {
         assert_eq!(record(i), vec![], "{i}");

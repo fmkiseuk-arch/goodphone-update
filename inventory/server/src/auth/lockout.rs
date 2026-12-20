@@ -57,6 +57,25 @@ pub fn who_key(name: &str) -> String {
     name.chars().filter(|c| !c.is_whitespace()).collect()
 }
 
+/// 이름 칸에 비밀번호를 친 것 같은 이름의 400 글(3차 점검 A3-auth-3).
+pub const DIGITS_NAME_MESSAGE: &str =
+    "이름 칸에 숫자가 들어갔어요. 이름을 넣고, 비밀번호는 비밀번호 칸에 넣어 주세요";
+
+/// 이름 칸에 비밀번호를 친 것 같은지: 빈칸을 뺀 글이 숫자(0~9)뿐이거나, 숫자가 여섯 개 이상 이어져 있어요(골라 둔 이름
+/// 뒤에 친 6자리, 새 눈 검토). 명단 이름에는 이런 것이 없어서, 로그인(앱 · PC)은 이런 이름을 입구에 묻지 않고 400으로
+/// 돌려요(3차 점검 A3-auth-3). 세는 틀림이면 이름이 틀림 줄(지우지 않는 표 · 백업)의 `who`에 그대로 남아서, 이름 칸에 친
+/// 비밀번호가 남았어요.
+pub fn pin_in_name(name: &str) -> bool {
+    let who = who_key(name);
+    let digits_only = !who.is_empty() && who.bytes().all(|b| b.is_ascii_digit());
+    let mut run = 0;
+    let six_in_a_row = who.chars().any(|c| {
+        run = if c.is_ascii_digit() { run + 1 } else { 0 };
+        run >= 6
+    });
+    digits_only || six_in_a_row
+}
+
 /// 세는 틀림인지: 입구의 `no_such_name`·`sample_name`·`bad_pin`·`bad_admin_pin`(1B)뿐이에요. 같은 이름 둘·비밀번호
 /// 없음·입구의 이름 잠금·연결 안 됨은 세지 않아요.
 pub fn is_counted(e: &DoorErr) -> bool {
@@ -113,7 +132,7 @@ pub fn locked(
 ///   관리자는 빼요).
 /// - 지난 1시간의 전체 틀림이 51개 이상이고, 마지막으로 보낸 지 1시간이 지났으면(보낸 적이 없어도)
 ///   `LoginFailAll`. 보낸 때를 `local_kv`에 적어요.
-/// - 관리자의 오늘 틀림이 정확히 6개가 되면 `AdminFail`. 관리자의 새 브라우저 몫(PC 로그인의 1시간 5번)이 찼고
+/// - 관리자의 오늘 틀림이 정확히 6개가 되면 `AdminFail`. 관리자의 새 브라우저 몫(PC 로그인의 1시간 4번)이 찼고
 ///   그 알림을 보낸 지 1시간이 지났으면(보낸 적이 없어도) 그때도 `AdminFail`(2차 점검 MFLOWADMIN-2: 몫이 차면 사장님의
 ///   새 브라우저도 막히는데, 다섯 번에서 멈추면 알림이 없었어요). 둘이 겹치면 하나만 보내요. 보낸 때를 `local_kv`에 적어요.
 pub fn record_failure(
@@ -300,6 +319,18 @@ pub async fn login_turn(st: &St, ip: &str, who: &str) -> LoginTurn {
         turn.guards.push(slot.lock_owned().await);
     }
     turn
+}
+
+/// 관리자 비밀번호를 받는 로그인 밖의 길(장부 · 열쇠 · 설치 화면)의 차례: `who:관리자` 칸 하나만 잠가요. 이 길은 입구를
+/// 부르는 동안(뒤의 일이면 30초까지) 차례를 쥐어서, `login_turn`처럼 주소 칸까지 잡으면 같은 주소(매장 와이파이)의
+/// 직원 · 개통실 로그인과 폰 앱 로그인이 모두 기다렸어요(새 눈 검토). 관리자 비밀번호끼리는 이 칸에서 한 줄로 서니, 같이
+/// 보낸 관리자 비밀번호가 막힘 보기를 함께 지나지 못해요. 이 칸만 쥐고 다른 칸을 기다리지 않아서 서로 기다리다 멈추지 않아요.
+pub async fn admin_turn(st: &St) -> LoginTurn {
+    let slot = Arc::clone(slots(st).entry(format!("who:{ADMIN_WHO}")).or_default());
+    LoginTurn {
+        st: Arc::clone(st),
+        guards: vec![slot.lock_owned().await],
+    }
 }
 
 impl Drop for LoginTurn {
