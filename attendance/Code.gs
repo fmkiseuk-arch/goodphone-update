@@ -1556,7 +1556,9 @@ function adminSetPlace(cred, store, lat, lng, acc) {
     // 사장님이 안내대로 시트에 예전 좌표를 다시 적어 되돌린 곳이면 앱으로 등록했던 기록을 이어받아요(또 옮겼다 되돌려도 '손으로 적은 좌표'가 안 되게)
     var back = same ? null : placeBack_(old, st.lat, st.lng);
     prev = { lat: st.lat.toFixed(6), lng: st.lng.toFixed(6), at: same ? old.at : back ? back.at || '' : '', by: same ? old.by || '' : back ? back.by || '' : '' };
-    base = same && old.base ? old.base : { lat: prev.lat, lng: prev.lng, at: prev.at }; // at ''이면 손으로 적은 좌표(placeBack_)
+    // 예전 좌표로 되돌린 곳(back)도 처음 위치를 이어받아요(두 번 옮긴 걸 첫 번째로 옮긴 곳으로 되돌린 뒤 점장이 또 등록해도 처음 위치를 잊지 않게)
+    // base.at ''이면 손으로 적은 좌표(placeBack_)
+    base = (same || back) && old.base ? old.base : { lat: prev.lat, lng: prev.lng, at: prev.at };
     chk = same && old.chk ? old.chk : base;
     fromBase = distance_(Number(base.lat), Number(base.lng), lat, lng);
   }
@@ -1598,12 +1600,14 @@ function placeView_(st, recs, admin) {
   var r = recs[st.name];
   var same = r && Math.abs(Number(r.lat) - st.lat) < 5e-7 && Math.abs(Number(r.lng) - st.lng) < 5e-7;
   // 옮긴 위치를 안내대로 시트에 예전(처음) 좌표를 다시 적어 되돌렸으면 '손으로 적은 좌표'가 아니에요(다시 등록하라고 하지 않아요)
+  // 사장님 화면: 점장이 처음 위치에서 150m 넘게 옮겼으면 처음 좌표를 보여줘요(잘못 옮겼으면 되돌릴 수 있게)
+  // 두 번 연달아 옮긴 뒤 첫 번째로 옮긴 곳(알림의 예전 좌표)으로 되돌렸으면 그곳도 처음 위치에서 멀 수 있어서 되돌린 곳도 재요
+  var b = admin && r && r.base, d = b ? distance_(Number(b.lat), Number(b.lng), st.lat, st.lng) : 0;
   if (!same && placeBack_(r, st.lat, st.lng)) {
-    return { placeBy: '예전 좌표로 되돌림 · ' + mmdd_(String(r.at).slice(0, 10)) + ' ' + (admin && r.by ? r.by + ' 점장이 ' : '') + '옮긴 위치에서', typed: false, from: '' };
+    return { placeBy: '예전 좌표로 되돌림 · ' + mmdd_(String(r.at).slice(0, 10)) + ' ' + (admin && r.by ? r.by + ' 점장이 ' : '') + '옮긴 위치에서', typed: false,
+      from: d > 150 ? '되돌린 좌표도 처음 위치 ' + b.lat + ', ' + b.lng + '에서 약 ' + fmtDist_(d) + ' 떨어져 있어요. 잘못 옮긴 거면 시트 [매장] 탭 위도·경도에 처음 좌표를 적어주세요.' : '' };
   }
   if (!same) return { placeBy: '', typed: true };
-  // 사장님 화면: 점장이 처음 위치에서 150m 넘게 옮겼으면 처음 좌표를 보여줘요(잘못 옮겼으면 되돌릴 수 있게)
-  var b = admin && r.base, d = b ? distance_(Number(b.lat), Number(b.lng), st.lat, st.lng) : 0;
   return {
     placeBy: '앱으로 등록 · ' + mmdd_(String(r.at).slice(0, 10)) + ' ' + String(r.at).slice(11) + (r.acc != null ? ' · 오차 ' + r.acc + 'm' : '') +
       (admin && r.by ? ' · ' + r.by + ' 점장' : ''),
@@ -4061,10 +4065,14 @@ function joinSubmit(f) {
       var same = dev ? j.dev === dev : h.name === d.name;
       if (same && h.name !== d.name) {
         // 같은 폰인데 이름이 달라요: 다른 사람이 같은 폰으로 등록하면 앞사람 등록이 덮어써져서 막아요
+        // 매장 PC는 여럿이 같이 써요: 다음 사람에게 앞사람 이름이 안 보이게 이름 없이 막아요
+        // 같은 창의 [고쳐 보내기]로 내 이름 오타를 고쳐 보낸 것일 수도 있어서 '다른 분'으로 단정하지 않아요
+        if (PC_LABEL_RE.test(label)) throw new Error('이 매장 PC로 보낸 입사 등록이 아직 승인을 기다리고 있어요. 다른 분이면 내 폰에서 카톡 링크로 등록하거나, 사장님께 먼저 승인·반려해 달라고 말해 주세요. 내가 보낸 등록의 이름을 잘못 적은 거라면 사장님께 말하면 승인할 때 고쳐 줘요.');
         throw new Error('이 폰으로 이미 ' + h.name + ' 님 입사 등록을 보냈어요. 다른 분은 자기 폰으로 등록해 주세요. 이름을 잘못 적은 거라면 사장님께 말하면 승인할 때 고쳐 줘요.');
       }
-      if (same) mine = h; // 같은 폰에서 같은 이름으로 다시 보내면(고쳐서) 덮어써요
-      else if (invNameKey_(h.name) === invNameKey_(d.name)) throw new Error('같은 이름으로 승인을 기다리는 등록이 있어요. 사장님께 말씀해주세요.'); // 빈칸만 달라도 같은 이름(재고 앱은 빈칸을 빼고 사람을 찾아요)
+      // 같은 폰에서 같은 이름으로 다시 보내면(고쳐서) 덮어써요. 빈칸만 달라도 같은 이름(재고 앱은 빈칸을 빼고 사람을 찾아요)
+      if (same) mine = h;
+      else if (invNameKey_(h.name) === invNameKey_(d.name)) throw new Error('같은 이름으로 승인을 기다리는 등록이 있어요. 사장님께 말씀해주세요.');
     });
     if (!mine && waiting >= 20) throw new Error('승인을 기다리는 등록이 너무 많아요. 사장님께 말씀해주세요.');
     PropertiesService.getScriptProperties().deleteProperty('joinNo:' + (dev || 'n:' + d.name)); // 반려된 뒤 다시 보내는 것

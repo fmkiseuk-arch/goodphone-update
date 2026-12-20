@@ -1469,6 +1469,62 @@ test('점장이 옮긴 매장 위치를 안내대로 시트 [매장] 탭에 예�
   assert.match(st2.placeBy, /예전 좌표로 되돌림/);
 });
 
+test('점장이 매장 위치를 두 번 연달아 멀리 옮긴 뒤 알림의 예전 좌표(첫 번째로 옮긴 곳)로 되돌리면: 처음 위치에서 아직 멀어서 사장님 [설정]에 처음 좌표가 빨갛게 남아요', () => {
+  const g = v3(); // 사장님이 앱으로 등록한 왕십리 위치는 37.5665, 126.978
+  tgOn(g);
+  g.setKst('2026-11-16 15:00');
+  g.gs.adminSetPlace(MGR, '왕십리', STORE.lat + 300 / 111195, STORE.lng, 10); // 북쪽으로 약 300m(첫 번째로 옮긴 곳)
+  g.gs.MEMO_ = {};
+  g.gs.adminSetPlace(MGR, '왕십리', STORE.lat + 600 / 111195, STORE.lng, 10); // 또 약 300m
+  const m = /예전 좌표: ([\d.]+), ([\d.]+)/.exec(sentTo(g, '555').at(-1));
+  assert.ok(m, sentTo(g, '555').at(-1));
+  const s0 = g.gs.storeOf_('왕십리');
+  g.sheet('매장').getRange(s0.row, s0.cLat + 1).setValue(m[1]); // 사장님이 알림의 예전 좌표를 시트에 다시 적음
+  g.sheet('매장').getRange(s0.row, s0.cLng + 1).setValue(m[2]);
+  g.gs.MEMO_ = {};
+  const st = plain(g.gs.adminToday('582941')).info.stores.find((s) => s.name === '왕십리');
+  assert.equal(st.typed, false);
+  assert.match(st.placeBy, /예전 좌표로 되돌림/);
+  assert.match(st.placeFrom, /되돌린 좌표도 처음 위치 37\.5665\d*, 126\.978\d*에서 약 300m 떨어져 있어요.*처음 좌표/);
+  // 점장 화면에는 처음 좌표가 안 보여요
+  assert.equal(plain(g.gs.adminToday(MGR)).info.stores.find((s) => s.name === '왕십리').placeFrom, '');
+  // 처음 좌표를 적으면 빨간 줄이 없어져요
+  g.sheet('매장').getRange(s0.row, s0.cLat + 1).setValue('37.566500');
+  g.sheet('매장').getRange(s0.row, s0.cLng + 1).setValue('126.978000');
+  g.gs.MEMO_ = {};
+  const st2 = plain(g.gs.adminToday('582941')).info.stores.find((s) => s.name === '왕십리');
+  assert.equal(st2.typed, false);
+  assert.match(st2.placeBy, /예전 좌표로 되돌림/);
+  assert.equal(st2.placeFrom, '');
+});
+
+test('두 번 연달아 멀리 옮긴 걸 예전 좌표(첫 번째로 옮긴 곳)로 되돌린 뒤 점장이 그 근처에서 다시 등록해도: 처음 위치를 잊지 않고 빨간 줄·[의심기록]·알림이 이어져요', () => {
+  const g = v3(); // 사장님이 앱으로 등록한 왕십리 위치는 37.5665, 126.978
+  tgOn(g);
+  g.setKst('2026-11-16 15:00');
+  g.gs.adminSetPlace(MGR, '왕십리', STORE.lat + 300 / 111195, STORE.lng, 10); // 북쪽으로 약 300m(첫 번째로 옮긴 곳)
+  g.gs.MEMO_ = {};
+  g.gs.adminSetPlace(MGR, '왕십리', STORE.lat + 600 / 111195, STORE.lng, 10); // 또 약 300m
+  const m = /예전 좌표: ([\d.]+), ([\d.]+)/.exec(sentTo(g, '555').at(-1));
+  assert.ok(m, sentTo(g, '555').at(-1));
+  const s0 = g.gs.storeOf_('왕십리');
+  g.sheet('매장').getRange(s0.row, s0.cLat + 1).setValue(m[1]); // 사장님이 알림의 예전 좌표를 시트에 다시 적음
+  g.sheet('매장').getRange(s0.row, s0.cLng + 1).setValue(m[2]);
+  g.gs.MEMO_ = {};
+  // 다음 날 점장이 되돌린 곳에서 약 20m 떨어진 곳에서 [다시 등록]
+  g.setKst('2026-11-17 10:00');
+  g.gs.adminSetPlace(MGR, '왕십리', STORE.lat + 320 / 111195, STORE.lng, 10);
+  g.gs.MEMO_ = {};
+  const base = g.gs.placeRecs_()['왕십리'].base;
+  assert.deepEqual([base.lat, base.lng], ['37.566500', '126.978000'], '처음 위치는 사장님이 등록한 곳 그대로예요');
+  const st = plain(g.gs.adminToday('582941')).info.stores.find((s) => s.name === '왕십리');
+  assert.match(st.placeFrom, /처음 위치 37\.566500, 126\.978000에서 약 320m/);
+  const moved = g.gs.suspectsAll_('2026-11-17').filter((s) => s.kind === '매장 위치 이동');
+  assert.equal(moved.length, 1, JSON.stringify(moved));
+  assert.match(moved[0].detail, /처음 위치 37\.566500, 126\.978000에서 약 320m/);
+  assert.match(sentTo(g, '555').at(-1), /처음 위치 37\.566500, 126\.978000에서 약 320m/);
+});
+
 test('시트에 손으로 적은 좌표(앱으로 등록한 적 없음)로 되돌리면 되돌림으로 보지 않아요: [설정]에 "다시 등록" 빨간 글이 그대로', () => {
   const g = v3();
   tgOn(g);
@@ -2630,6 +2686,44 @@ test('입사 등록 확인: 동의·주민번호·연락처·계좌·이미 있�
   g.gs.joinSubmit(joinForm());
   assert.throws(() => g.gs.joinSubmit(joinForm({ device: 'gggggggggggggggg' })), /같은 이름으로 승인을 기다리는/);
   assert.equal(g.gs.hrRows_().filter((x) => x.state === '승인 대기').length, 1);
+});
+
+test('매장 PC로 앞사람 입사 등록이 승인을 기다리는 동안 다음 사람이 보내면: 앞사람 이름 없이 PC에 맞는 글로 막아요(폰은 그대로)', () => {
+  const D = '0d0d0d0d0d0d0d0d'; // 매장 PC는 여럿이 같은 기기 번호를 써요
+  const second = { name: '을신입', rrn: '960202-2345678', phone: '01077776666', device: D };
+  // 매장 PC
+  const g = v3();
+  assert.equal(g.gs.joinSubmit(joinForm({ name: '갑신입', device: D, label: 'Windows 크롬' })).ok, true);
+  assert.throws(() => g.gs.joinSubmit(joinForm({ ...second, label: 'Windows 크롬' })), (err) => {
+    assert.match(err.message, /매장 PC/);
+    assert.doesNotMatch(err.message, /갑신입/, '다음 사람에게 앞사람 이름이 안 보여요');
+    assert.doesNotMatch(err.message, /이 폰/);
+    return true;
+  });
+  // 같은 PC에서 같은 이름으로 고쳐 보내면 그 줄을 고쳐요(그대로)
+  assert.equal(g.gs.joinSubmit(joinForm({ name: '갑신입', device: D, label: 'Windows 크롬', addr: '서울 성동구 왕십리로 2' })).ok, true);
+  assert.equal(g.gs.hrRows_().filter((x) => x.state === '승인 대기').length, 1);
+  assert.equal(hrRow(g, '갑신입')['주소'], '서울 성동구 왕십리로 2');
+  // 폰은 지금처럼 막아요(그 폰 주인이 보낸 등록이라서)
+  const p = v3();
+  assert.equal(p.gs.joinSubmit(joinForm({ name: '갑신입', device: D, label: 'Android 크롬' })).ok, true);
+  assert.throws(() => p.gs.joinSubmit(joinForm({ ...second, label: 'Android 크롬' })), /이 폰으로 이미 갑신입 님 입사 등록을 보냈어요/);
+  assert.equal(p.gs.hrRows_().filter((x) => x.state === '승인 대기').length, 1);
+});
+
+test('매장 PC로 보낸 입사 등록의 이름 오타를 [고쳐 보내기]로 고쳐 보내면: 다른 분으로 단정하지 않고 이름은 사장님이 승인할 때 고쳐 준다고 알려요', () => {
+  const D = '0d0d0d0d0d0d0d0d';
+  const g = v3();
+  assert.equal(g.gs.joinSubmit(joinForm({ name: '갑신이', device: D, label: 'Windows 크롬' })).ok, true); // 이름 오타
+  assert.throws(() => g.gs.joinSubmit(joinForm({ name: '갑신입', device: D, label: 'Windows 크롬' })), (err) => {
+    assert.match(err.message, /매장 PC/);
+    assert.match(err.message, /이름을 잘못 적은 거라면 사장님께 말하면 승인할 때 고쳐 줘요/);
+    assert.doesNotMatch(err.message, /다른 분의 입사 등록/, '내가 보낸 등록일 수도 있어요');
+    assert.doesNotMatch(err.message, /갑신이/, '앞사람 이름은 여전히 안 보여요');
+    assert.doesNotMatch(err.message, /이 폰/);
+    return true;
+  });
+  assert.deepEqual(plain(g.gs.hrRows_().filter((x) => x.state === '승인 대기').map((x) => x.name)), ['갑신이']);
 });
 
 test('입사 승인: [직원]·휴무표(매장 묶음)에 들어가고, 등록한 폰과 비밀번호로 바로 찍혀요', () => {

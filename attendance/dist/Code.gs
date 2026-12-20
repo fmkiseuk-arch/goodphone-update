@@ -1306,7 +1306,7 @@ moved = Math.round(distance_(st.lat, st.lng, lat, lng));
 var same = old && Math.abs(Number(old.lat) - st.lat) < 5e-7 && Math.abs(Number(old.lng) - st.lng) < 5e-7;
 var back = same ? null : placeBack_(old, st.lat, st.lng);
 prev = { lat: st.lat.toFixed(6), lng: st.lng.toFixed(6), at: same ? old.at : back ? back.at || '' : '', by: same ? old.by || '' : back ? back.by || '' : '' };
-base = same && old.base ? old.base : { lat: prev.lat, lng: prev.lng, at: prev.at }; // at ''이면 손으로 적은 좌표(placeBack_)
+base = (same || back) && old.base ? old.base : { lat: prev.lat, lng: prev.lng, at: prev.at };
 chk = same && old.chk ? old.chk : base;
 fromBase = distance_(Number(base.lat), Number(base.lng), lat, lng);
 }
@@ -1340,11 +1340,12 @@ function placeView_(st, recs, admin) {
 if (st.lat == null || st.lng == null) return { placeBy: '', typed: false };
 var r = recs[st.name];
 var same = r && Math.abs(Number(r.lat) - st.lat) < 5e-7 && Math.abs(Number(r.lng) - st.lng) < 5e-7;
+var b = admin && r && r.base, d = b ? distance_(Number(b.lat), Number(b.lng), st.lat, st.lng) : 0;
 if (!same && placeBack_(r, st.lat, st.lng)) {
-return { placeBy: '예전 좌표로 되돌림 · ' + mmdd_(String(r.at).slice(0, 10)) + ' ' + (admin && r.by ? r.by + ' 점장이 ' : '') + '옮긴 위치에서', typed: false, from: '' };
+return { placeBy: '예전 좌표로 되돌림 · ' + mmdd_(String(r.at).slice(0, 10)) + ' ' + (admin && r.by ? r.by + ' 점장이 ' : '') + '옮긴 위치에서', typed: false,
+from: d > 150 ? '되돌린 좌표도 처음 위치 ' + b.lat + ', ' + b.lng + '에서 약 ' + fmtDist_(d) + ' 떨어져 있어요. 잘못 옮긴 거면 시트 [매장] 탭 위도·경도에 처음 좌표를 적어주세요.' : '' };
 }
 if (!same) return { placeBy: '', typed: true };
-var b = admin && r.base, d = b ? distance_(Number(b.lat), Number(b.lng), st.lat, st.lng) : 0;
 return {
 placeBy: '앱으로 등록 · ' + mmdd_(String(r.at).slice(0, 10)) + ' ' + String(r.at).slice(11) + (r.acc != null ? ' · 오차 ' + r.acc + 'm' : '') +
 (admin && r.by ? ' · ' + r.by + ' 점장' : ''),
@@ -3020,7 +3021,7 @@ STEP_FAILS_.push({ what: what, msg: String(err && err.message || err).slice(0, 2
 }
 
 
-var CODE_VER = '7db981bc';
+var CODE_VER = '21f1d1a4';
 var HEALTH_ = { beat: 'health:beat', setup: 'health:setupAt', seen: 'health:seen', tg: 'health:tg', ver: 'health:ver' };
 var HEALTH_STALE_MS = 30 * 60 * 1000; // 자동 실행이 이만큼 안 돌면 멈춘 거예요(10분마다 도니까 세 번 빠짐)
 var HEALTH_FIX_BEAT = ' 시트 메뉴 출퇴근 → setup 실행을 눌러 주세요. 그동안 미출근 알림과 밤 마감 정리가 멈춰 있어요.';
@@ -3497,10 +3498,11 @@ waiting++;
 var j = parseJoin_(h.join);
 var same = dev ? j.dev === dev : h.name === d.name;
 if (same && h.name !== d.name) {
+if (PC_LABEL_RE.test(label)) throw new Error('이 매장 PC로 보낸 입사 등록이 아직 승인을 기다리고 있어요. 다른 분이면 내 폰에서 카톡 링크로 등록하거나, 사장님께 먼저 승인·반려해 달라고 말해 주세요. 내가 보낸 등록의 이름을 잘못 적은 거라면 사장님께 말하면 승인할 때 고쳐 줘요.');
 throw new Error('이 폰으로 이미 ' + h.name + ' 님 입사 등록을 보냈어요. 다른 분은 자기 폰으로 등록해 주세요. 이름을 잘못 적은 거라면 사장님께 말하면 승인할 때 고쳐 줘요.');
 }
-if (same) mine = h; // 같은 폰에서 같은 이름으로 다시 보내면(고쳐서) 덮어써요
-else if (invNameKey_(h.name) === invNameKey_(d.name)) throw new Error('같은 이름으로 승인을 기다리는 등록이 있어요. 사장님께 말씀해주세요.'); // 빈칸만 달라도 같은 이름(재고 앱은 빈칸을 빼고 사람을 찾아요)
+if (same) mine = h;
+else if (invNameKey_(h.name) === invNameKey_(d.name)) throw new Error('같은 이름으로 승인을 기다리는 등록이 있어요. 사장님께 말씀해주세요.');
 });
 if (!mine && waiting >= 20) throw new Error('승인을 기다리는 등록이 너무 많아요. 사장님께 말씀해주세요.');
 PropertiesService.getScriptProperties().deleteProperty('joinNo:' + (dev || 'n:' + d.name)); // 반려된 뒤 다시 보내는 것
@@ -11307,4 +11309,4 @@ var PAGES = {
     "    $('tgOwnerOpen').hidden = !r.bot;\n    $('tgCodeBox').hidden = false;\n  }\n  function tgRun(fn, args, okText) {\n    $('tgMsg').className = 'msg';\n    $('tgMsg').textContent = '확인 중…';\n    return call.apply(null, [fn, A.cred].concat(args)).then(function (r) {\n      var info = r.info || r;\n      A.info = info;\n      renderSettings(info);\n      $('tgMsg').textContent = typeof okText === 'function' ? okText(r) : okText;\n    }).catch(function (e) {\n      $('tgMsg').className = 'msg bad';\n      $('tgMsg').textContent = e.message;\n    }).then(function () {\n      // '텔레그램 알림이 안 가요' 빨간 띠도 바로 다시 봐요(고쳤으면 사라지고, 안 되면 새 이유가 보여요)\n      if (fn === 'adminTelegramCheck' || $('health').querySelector('[data-health-key=\"tg\"]')) return loadToday();\n    });\n  }\n  $('tgCheck').addEventListener('click', function () {\n    tgRun('adminTelegramCheck', [], '연결돼 있어요! 텔레그램에 시험 메시지를 보냈어요.');\n  });\n  $('tgSave').addEventListener('click', function () {\n    var t = $('tgToken').value.trim();\n    if (!t) { $('tgMsg').className = 'msg bad'; $('tgMsg').textContent = '토큰을 붙여넣어 주세요.'; return; }\n    tgRun('adminTelegram', [t], function (r) {\n      $('tgToken').value = '';\n      showTgCode(r);\n      return '저장했어요' + (r.bot ? ' (@' + r.bot + ')' : '') + '. [텔레그램 열기]로 봇을 열어 [시작]을 누른 뒤 [연결 확인]을 누르세요.';\n    });\n  });\n  $('tgLink').addEventListener('click', function () {\n    tgRun('adminTelegramLink', [], function () {\n      A.tgCode = null;\n      $('tgCodeBox').hidden = true;\n      return '연결됐어요! 텔레그램에 시험 메시지를 보냈어요.';\n    });\n  });\n  $('tgOff').addEventListener('click', function () {\n    if (!confirm('텔레그램 알림을 끌까요? 메일 주소가 있으면 메일로 알림이 가요.')) return;\n" +
     "    tgRun('adminTelegramOff', [], '텔레그램 연결을 끊었어요.');\n  });\n\n  $('logout').addEventListener('click', function () {\n    if (!confirm('이 폰에서 로그아웃할까요? 다음에 들어올 때 비밀번호를 다시 넣어야 해요.')) return;\n    ss('att:admin', null);\n    ls('att:admin', null);\n    ls('att:admToday', null);\n    ss('att:typed', null);\n    location.reload();\n  });\n\n  var saved = ss('att:admin') || ls('att:admin');\n  if (saved) {\n    var cred = saved;\n    if (saved.charAt(0) === '{') { try { cred = JSON.parse(saved); } catch (e) { cred = null; } }\n    if (cred && typeof cred === 'object' && cred.name) setMode('mgr');\n    if (cred) showSaved(cred); // 마지막으로 본 [오늘]을 먼저(최신 내용이 오면 바꿔요)\n    login(cred);\n  }\n\n  /* 오늘 탭을 보고 있으면 1분마다 저절로 새로고침 */\n  setInterval(function () {\n    if (A.cred && current === 'today' && document.visibilityState === 'visible') loadToday(true);\n  }, 60000);\n</script>\n</body>\n</html>\n",
 };
-// ───── 여기가 끝이에요 (코드 버전 7db981bc) ─────
+// ───── 여기가 끝이에요 (코드 버전 21f1d1a4) ─────
