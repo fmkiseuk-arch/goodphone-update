@@ -24,7 +24,8 @@ var SHEET_ID = '';
 // 사장님 화면 [설정] → 테스트 → [테스트 지우기]로 이 이름의 기록을 통째로 지워요
 var TEST_NAME = '테스트';
 var SHEETS = { set: '설정', store: '매장', staff: '직원', change: '근무변경', log: '출퇴근기록', suspect: '의심기록', req: '요청', sub: '대체휴무', hr: '인사' };
-var MONTH_PREFIX = '휴무표 '; // 예전 휴무표 탭 이름 앞말('휴무표 2026-11'). 이제는 '26.11'처럼 짧게 만들고, 예전 탭은 이름을 바꿔요(monthRename_)
+// 예전 휴무표 탭 이름 앞말('휴무표 2026-11'). 이제는 '26.11'처럼 짧게 만들고, 예전 탭은 이름을 바꿔요(monthRename_)
+var MONTH_PREFIX = '휴무표 ';
 var RENAMED_ = false; // 이번 실행에서 예전 이름 탭을 바꿔 봤는지
 var DOW = ['일', '월', '화', '수', '목', '금', '토'];
 
@@ -401,7 +402,8 @@ function punchWrite_(set, p, type, now, place, sched, away, memo, needIn) {
   var lock = LockService.getScriptLock();
   if (!lock.tryLock(30000)) throw new Error('지금 찍는 사람이 많아서 잠깐 밀렸어요. 다시 한 번 눌러주세요.');
   try {
-    logForget_(); // 잠그기 전에 읽어 둔 기록(adminTryPunch·tryAfterHr_)은 그 사이 다른 실행이 출근을 적었을 수 있어요. 잠근 뒤 다시 읽어요
+    // 잠그기 전에 읽어 둔 기록(adminTryPunch·tryAfterHr_)은 그 사이 다른 실행이 출근을 적었을 수 있어요. 잠근 뒤 다시 읽어요
+    logForget_();
     var sh = sheet_(SHEETS.log);
     var found = findLog_(sh, now.date, p.name);
     if (type === 'out' && now.min < 5 * 60 && !(found && found.vals[C.tIn])) {
@@ -512,7 +514,8 @@ function proxyPunch(cred, name, type, reason) {
 /* ───── 막힌 출근: 처음 누른 시각으로 넣기 (새 폰 승인 대기·인사 정보 미입력) ───── */
 
 var TRY_WHY = { phone: '새 폰 승인 대기', hr: '인사 정보 미입력' };
-var TRY_MIN = 60; // 인사 정보를 다 넣은 때가 처음 누른 때부터 이 시간(분) 안이면 그 시각으로 저절로 출근을 찍어요
+// 인사 정보를 다 넣은 때가 처음 누른 때부터 이 시간(분) 안이면 그 시각으로 저절로 출근을 찍어요
+var TRY_MIN = 60;
 
 /**
  * 누른 곳이 매장 반경 안인지. checkPlace_와 같은 기준이에요(자기 매장 반경 안이면 자기 매장, 아니면 가장 가까운 매장, GPS 오차는 100m까지).
@@ -683,7 +686,8 @@ function tryAfterHr_(name, f, hrWas, out) {
     if (set.device !== '안함') {
       var dev = cleanDevId_(f && f.device);
       if (!dev || dev !== t.dev) return out; // 출근을 누른 그 폰에서 넣었을 때만
-      checkDevice_(set, p, { device: dev, label: f.label }, people); // 내 폰이면 통과, 폰이 하나도 없으면 지금 등록(직접 찍을 때와 같아요). 남의 폰·새 폰이면 막혀요
+      // 내 폰이면 통과, 폰이 하나도 없으면 지금 등록(직접 찍을 때와 같아요). 남의 폰·새 폰이면 막혀요
+      checkDevice_(set, p, { device: dev, label: f.label }, people);
     }
     var why = TRY_WHY[t.why] || '출근이 막힘';
     var w = tryWrite_(set, p, t, now, '처음 누른 시각으로 적음(' + why + ' · 인사 정보를 다 넣은 ' + now.time + '에 저절로)');
@@ -2337,7 +2341,8 @@ function makeRequest(req) {
   try {
     set = settings_();
     p = person_(req.name);
-    checkPin_(p, req.pin, false, req.device, true); // 등록된 내 폰이면 그 폰만의 잠금(남이 내 이름으로 틀려도 내 폰으로는 보낼 수 있어요). 잠금은 이미 잡았어요
+    // 등록된 내 폰이면 그 폰만의 잠금(남이 내 이름으로 틀려도 내 폰으로는 보낼 수 있어요). 잠금은 이미 잡았어요
+    checkPin_(p, req.pin, false, req.device, true);
     var kind = { fix: '정정', off: '휴무', swap: '대타', cancel: '취소', out: '외근', move: '바꾸기', quit: '퇴사', early: '조퇴' }[req.kind];
     if (kind === '휴무' && OFF_KINDS.indexOf(req.offType) >= 0) kind = req.offType;
     if (kind === '조퇴' && req.earlyType === '외출') kind = '외출';
@@ -2348,7 +2353,8 @@ function makeRequest(req) {
     if (isClosed_(date)) throw new Error(Number(date.slice(5, 7)) + '월은 마감한 달이라 요청을 보낼 수 없어요. 사장님께 직접 말해주세요.');
     var reason = clean_(req.reason, 100);
     if (kind === '기타' && (!reason || reason === '(안 적음)')) throw new Error('기타는 사유를 꼭 적어주세요. (예: 가족 일, 이사)');
-    var evRule = null; // 경조 휴가 규정([설정] 경조휴가): 어떤 경조사인지 고르고, 사유 맨 앞에 남겨요. 일수는 아래에서 근무일로 세요
+    // 경조 휴가 규정([설정] 경조휴가): 어떤 경조사인지 고르고, 사유 맨 앞에 남겨요. 일수는 아래에서 근무일로 세요
+    var evRule = null;
     if (kind === '경조' && set.leaveRules.length) {
       var evName = clean_(req.event, 20);
       set.leaveRules.forEach(function (x) { if (x.name === evName) evRule = x; });
@@ -3202,7 +3208,8 @@ function checkMissingRun_(e) {
       ml.releaseLock();
     }
   }
-  dataGuard_(set, now); // 주민번호 열쇠 확인·매주 새벽 드라이브 백업(줄 밖에서 해요. 복사가 오래 걸려도 출근 찍기를 안 막게)
+  // 주민번호 열쇠 확인·매주 새벽 드라이브 백업(줄 밖에서 해요. 복사가 오래 걸려도 출근 찍기를 안 막게)
+  dataGuard_(set, now);
   var props = PropertiesService.getScriptProperties();
   var sent = props.getProperties();
   // 자동 작업이 실패했으면 사장님께 알려요(같은 일은 하루 한 번). 실행 기록은 사장님이 보기 어려운 곳이라서요
@@ -3288,8 +3295,10 @@ function checkMissingRun_(e) {
     }
     if (logs.some(function (r) { return r.name === p.name && r.tIn; })) return;
     if (hol && !opened[p.store]) return;
-    if (ABSENT_RE.test(dayMark_(p.name, now.date))) return; // 사장님이 오늘 칸을 '결근'으로 정했어요: 출근 전·미출근 알림(본인·점장·사장님)을 안 보내요
-    if (offAsked_(p.name, now.date)) return; // 오늘 쉬겠다는 요청(병가·월차 등, 기다리는 중·승인)을 보낸 사람: 출근 전·미출근 알림을 안 보내요
+    // 사장님이 오늘 칸을 '결근'으로 정했어요: 출근 전·미출근 알림(본인·점장·사장님)을 안 보내요
+    if (ABSENT_RE.test(dayMark_(p.name, now.date))) return;
+    // 오늘 쉬겠다는 요청(병가·월차 등, 기다리는 중·승인)을 보낸 사람: 출근 전·미출근 알림을 안 보내요
+    if (offAsked_(p.name, now.date)) return;
     var ahead = lateGet_(p.name, now.date, sent); // [늦어요]로 알린 사람: 말한 시간 + 알림기준(분)까지 기다려요(출근 전 알림도 안 보내요)
     if (ahead && now.min < ahead.until + set.alertMin) return;
     var bt = tryParse_(sent['try:' + now.date + ':' + p.name]); // 매장에서 출근을 눌렀는데 막힌 사람(처음 누른 시각)
@@ -4063,16 +4072,23 @@ function joinSubmit(f) {
       waiting++;
       var j = parseJoin_(h.join);
       var same = dev ? j.dev === dev : h.name === d.name;
+      // 매장 PC 등록인지는 처음 등록의 라벨도 봐요(같은 PC 창에서 라벨만 폰으로 바꿔 보내도 똑같이 막게)
+      var pcj = PC_LABEL_RE.test(label) || PC_LABEL_RE.test(j.label || '');
       if (same && h.name !== d.name) {
         // 같은 폰인데 이름이 달라요: 다른 사람이 같은 폰으로 등록하면 앞사람 등록이 덮어써져서 막아요
         // 매장 PC는 여럿이 같이 써요: 다음 사람에게 앞사람 이름이 안 보이게 이름 없이 막아요
         // 같은 창의 [고쳐 보내기]로 내 이름 오타를 고쳐 보낸 것일 수도 있어서 '다른 분'으로 단정하지 않아요
-        if (PC_LABEL_RE.test(label)) throw new Error('이 매장 PC로 보낸 입사 등록이 아직 승인을 기다리고 있어요. 다른 분이면 내 폰에서 카톡 링크로 등록하거나, 사장님께 먼저 승인·반려해 달라고 말해 주세요. 내가 보낸 등록의 이름을 잘못 적은 거라면 사장님께 말하면 승인할 때 고쳐 줘요.');
+        if (pcj) throw new Error('이 매장 PC로 보낸 입사 등록이 아직 승인을 기다리고 있어요. 다른 분이면 내 폰에서 카톡 링크로 등록하거나, 사장님께 먼저 승인·반려해 달라고 말해 주세요. 내가 보낸 등록의 이름을 잘못 적은 거라면 사장님께 말하면 승인할 때 고쳐 줘요.');
         throw new Error('이 폰으로 이미 ' + h.name + ' 님 입사 등록을 보냈어요. 다른 분은 자기 폰으로 등록해 주세요. 이름을 잘못 적은 거라면 사장님께 말하면 승인할 때 고쳐 줘요.');
       }
       // 같은 폰에서 같은 이름으로 다시 보내면(고쳐서) 덮어써요. 빈칸만 달라도 같은 이름(재고 앱은 빈칸을 빼고 사람을 찾아요)
-      if (same) mine = h;
-      else if (invNameKey_(h.name) === invNameKey_(d.name)) throw new Error('같은 이름으로 승인을 기다리는 등록이 있어요. 사장님께 말씀해주세요.');
+      // 매장 PC는 여럿이 같이 써서 같은 이름이어도 남일 수 있어요: 처음 정한 비밀번호가 같아야 고쳐 보낸 걸로 받아요(앞사람 주민번호·계좌가 바뀌지 않게)
+      // 5번 틀리면 10분 잠가요(입사 코드만 알면 4자리를 차례로 넣어 맞히지 못하게). 잠금은 이미 잡았어요
+      if (same) {
+        if (pcj) guard_('joinpin:' + (dev || 'n:' + h.name), j.pin === pin, '이 매장 PC로 보낸 입사 등록이 아직 승인을 기다리고 있어요. 내가 보낸 등록을 고쳐 보내려면 처음 정한 비밀번호로 다시 보내 주세요. 다른 분이면 내 폰에서 카톡 링크로 등록해 주세요.', null,
+          '이 매장 PC로 보낸 입사 등록의 비밀번호를 여러 번 틀려서 10분 동안 막혔어요. 다른 분이면 내 폰에서 카톡 링크로 등록해 주세요.', true);
+        mine = h;
+      } else if (invNameKey_(h.name) === invNameKey_(d.name)) throw new Error('같은 이름으로 승인을 기다리는 등록이 있어요. 사장님께 말씀해주세요.');
     });
     if (!mine && waiting >= 20) throw new Error('승인을 기다리는 등록이 너무 많아요. 사장님께 말씀해주세요.');
     PropertiesService.getScriptProperties().deleteProperty('joinNo:' + (dev || 'n:' + d.name)); // 반려된 뒤 다시 보내는 것
@@ -4408,7 +4424,8 @@ function approveJoin_(h, opts) {
   if (j.kind === 'old') info.reg = addMove_(h.reg, '기존 직원으로 등록');
   var prev = hrFind_(h.name); // 예전에 다닌 기록(퇴사)이 있으면 그 줄에 합쳐요
   if (prev) {
-    var was = prev.reason ? '(' + prev.reason + ')' : ''; // 예전 퇴사 사유는 이동 기록에 남겨요(근로자 명부 이력. 다시 입사하면 퇴사 사유 칸은 비워져요)
+    // 예전 퇴사 사유는 이동 기록에 남겨요(근로자 명부 이력. 다시 입사하면 퇴사 사유 칸은 비워져요)
+    var was = prev.reason ? '(' + prev.reason + ')' : '';
     var before = (prev.start || prev.end ? (prev.start || '?') + '~' + (prev.end || '?') + ' ' : '') + (prev.store ? prev.store + ' 근무' + was + ', ' : was ? was + ', ' : '');
     info.moves = addMove_(prev.moves, before + info.start + ' 다시 입사(' + h.store + ')');
     info.docs = ''; // 새 근로계약서 등은 다시 받아야 해요
@@ -5191,7 +5208,8 @@ function retireDue_(set, now) {
   staff_().forEach(function (p) {
     var d = dates[p.name];
     if (!p.active || !d || !d.end || d.end >= now.date || p.name === TEST_NAME) return;
-    if (d.state === '퇴사') return; // [인사]는 이미 퇴사인데 [직원]에서 근무 중: 다시 온 사람이거나 이름만 같은 새 사람이에요(사장님 화면에 알려요)
+    // [인사]는 이미 퇴사인데 [직원]에서 근무 중: 다시 온 사람이거나 이름만 같은 새 사람이에요(사장님 화면에 알려요)
+    if (d.state === '퇴사') return;
     try { // 한 사람에서 오류가 나도 나머지 사람·10분 검사는 계속 돼요
       var note = retire_(p, d.end);
       n++;
@@ -5834,7 +5852,8 @@ function syncHr_(opts) {
   Object.keys(basis).forEach(function (name) {
     var p = basis[name];
     if (p.name === TEST_NAME || p.name === '예시직원') return; // 테스트·setup 예시 직원은 빼요
-    if (dups.indexOf(p.name) >= 0) return; // 근무 중인 같은 이름이 두 줄: 어느 쪽이 맞는지 몰라서 건드리지 않아요(사장님 화면에 알려줘요)
+    // 근무 중인 같은 이름이 두 줄: 어느 쪽이 맞는지 몰라서 건드리지 않아요(사장님 화면에 알려줘요)
+    if (dups.indexOf(p.name) >= 0) return;
     var h = by[p.name];
     var state = p.active ? '근무' : '퇴사';
     // [직원]에 같은 이름의 퇴사 줄과 근무 줄이 같이 있고 [인사]에는 퇴사 줄만 있어요: 다시 온 같은 사람인지, 이름만 같은 새 사람인지
@@ -8716,7 +8735,8 @@ function oldPlan_(parsed, year) {
           if (!cont) { p.quitDay = date; p.quitSure = !/\?|예정/.test(v); p.quitKind = qk; }
           p.quitRun = date;
         } else if (p.quitKind === 'q' && p.quitRun && addDays_(p.quitRun, 1) === date && OFF_RE.test(v)) {
-          p.quitRun = date; // 퇴사 칸 사이에 미리 적어 둔 휴무: 퇴사가 이어진 걸로 봐요(다음 퇴사 칸이 새 퇴사일이 되지 않게)
+          // 퇴사 칸 사이에 미리 적어 둔 휴무: 퇴사가 이어진 걸로 봐요(다음 퇴사 칸이 새 퇴사일이 되지 않게)
+          p.quitRun = date;
         }
         var kind = /\d{1,2}:\d{2}/.test(v) || OFF_RE.test(v) || /첫\s*출근|마지막\s*근무|대타|결근/.test(v) || supportOf_(v, known);
         if (!kind) plan.words[v] = (plan.words[v] || 0) + 1;
@@ -8872,7 +8892,8 @@ function oldImportMonth_(plan, mo, dry) {
   var g = monthGrid_(ym, true);
   if (g.cols.full < 0 && !dry) { addFullCol_(g, ym); g = monthGrid_(ym, true); }
   var d1 = g.cols.day1;
-  var mine = oldMade_().indexOf(ym) >= 0; // 지난번 가져오기가 만든 탭: 예전 파일과 똑같이 맞춰요(예전 파일에서 지운 칸은 여기서도 지움)
+  // 지난번 가져오기가 만든 탭: 예전 파일과 똑같이 맞춰요(예전 파일에서 지운 칸은 여기서도 지움)
+  var mine = oldMade_().indexOf(ym) >= 0;
   res.extra = 0; // 예전 파일에는 없는데 새 시트에 남는 칸(원래 있던 탭은 그대로 둬요)
   var diff = function (r, cur) { // 바꿀 칸: [{d, v}]
     var list = [];
@@ -10930,7 +10951,8 @@ function mgrAlertInfo_(set, a) {
 }
 
 var TG_WAITED_ = 0; // 이번 실행에서 텔레그램이 '잠깐 기다려'(429)라고 해서 기다린 시간(ms)
-var TG_BLOCK_KEY = 'tg:until'; // 텔레그램이 '기다려'라고 한 끝 시각(ms). 그때까지는 텔레그램을 안 불러요(부르면 더 길게 막힐 수 있어요)
+// 텔레그램이 '기다려'라고 한 끝 시각(ms). 그때까지는 텔레그램을 안 불러요(부르면 더 길게 막힐 수 있어요)
+var TG_BLOCK_KEY = 'tg:until';
 
 /** 텔레그램이 막아 둔 남은 시간(초). 안 막혔으면 0. */
 function tgBlocked_() {
@@ -11345,7 +11367,8 @@ function applyReq_(set, r) {
   if (!a || !b) throw new Error('대타 정보가 이상해요. 시트 [요청] 탭을 확인해주세요.');
   var endB = lastDay_(b.name);
   if (endB && r.date > endB) throw new Error(b.name + ' 님은 ' + whenOf_(endB) + '까지 근무해서(퇴사 예정) ' + whenOf_(r.date) + ' 대타를 할 수 없어요. ' + b.name + ' 님이 수락을 취소하거나, 이 요청은 거절해 주세요.');
-  var tk = dayMark_(r.taker, r.date); // 대타가 그날 병가·월차 같은 휴가를 받았으면 승인하지 않아요(휴가가 지워지고 그 사람이 근무로 잡혀요)
+  // 대타가 그날 병가·월차 같은 휴가를 받았으면 승인하지 않아요(휴가가 지워지고 그 사람이 근무로 잡혀요)
+  var tk = dayMark_(r.taker, r.date);
   if (fullOff_(tk) && tk !== '휴무') throw new Error(r.taker + ' 님은 그날 휴무표에 "' + tk + '"(으)로 쉬는 날이에요. 이 대타는 거절해 주세요(그래도 일하기로 했으면 그 휴가를 먼저 취소해 주세요).');
   var came = punchedIn_(r.date, r.name);
   if (came) throw new Error(r.name + ' 님이 ' + whenOf_(r.date) + ' ' + came + '에 이미 출근했어요. 이 대타는 거절해 주세요.');
@@ -11639,7 +11662,8 @@ function exportMonth_(ym) {
 
 var GRID_ = {}; // 한 번 실행하는 동안 읽은 휴무표를 기억해요
 var OUTBOX_ = null; // 밤 마감처럼 줄(잠금)을 오래 잡는 동안 보낼 알림을 모아 두는 곳(null이면 바로 보내요)
-var MEMO_ = {}; // 한 번 실행하는 동안 읽은 설정·직원·매장·근무변경을 기억해요(시트 읽기 횟수를 줄여서 빨라져요)
+// 한 번 실행하는 동안 읽은 설정·직원·매장·근무변경을 기억해요(시트 읽기 횟수를 줄여서 빨라져요)
+var MEMO_ = {};
 
 function memo_(key, fn) {
   if (!Object.prototype.hasOwnProperty.call(MEMO_, key)) MEMO_[key] = fn();

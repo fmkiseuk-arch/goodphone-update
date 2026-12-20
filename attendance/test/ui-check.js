@@ -1468,12 +1468,80 @@ async function seen(x, sel) {
   assert.equal(pcMem['att:name'], undefined, 'PC에는 이름도 남기지 않아요');
   assert.equal(pcMem['att:draft'], undefined, '보낸 뒤 쓰던 내용(주소·계좌)도 PC에서 지워요');
   assert.equal(pcMem['att:join'], '삼신입', '같은 창에서는 기다리는 화면이 그대로 떠요');
+  // [고쳐 보내기]: 비밀번호 칸은 비어서 열려요. 본인이 처음 정한 비밀번호를 다시 넣으면 지금처럼 그 등록을 고쳐요
+  await pcj.page.click('#waitEdit');
+  await seen(pcj, '#joinCard:not([hidden])');
+  assert.equal(await pcj.page.inputValue('#jName'), '삼신입');
+  assert.equal(await pcj.page.inputValue('#jPin'), '', '처음 정한 비밀번호가 채워져 있지 않아요');
+  assert.equal(await pcj.page.inputValue('#jPin2'), '');
+  assert.equal(await pcj.page.inputValue('#jAccount'), '');
+  const pcToday = await pcj.page.inputValue('#jStart');
+  const pcFill = async (o) => {
+    await pcj.page.$eval('#jCode', (el) => { el.value = '4821'; });
+    await pcj.page.fill('#jName', o.name);
+    await pcj.page.fill('#jRrn1', o.rrn1);
+    await pcj.page.fill('#jRrn2', o.rrn2);
+    await pcj.page.fill('#jPhone', o.phone);
+    await pcj.page.fill('#jAddr', o.addr);
+    await pcj.page.fill('#jBank', '국민');
+    await pcj.page.fill('#jAccount', o.account);
+    await pcj.page.fill('#jEmergency', '010-9999-7777 아버지');
+    await pcj.page.fill('#jStart', pcToday);
+    await pcj.page.fill('#jPin', o.pin);
+    await pcj.page.fill('#jPin2', o.pin);
+    await pcj.page.check('#jAgree');
+  };
+  const pcEmptied = async (why) => {
+    await pcj.page.locator('#joinMsg', { hasText: why }).waitFor();
+    for (const id of ['#jName', '#jRrn1', '#jRrn2', '#jPhone', '#jAddr', '#jBank', '#jAccount', '#jEmergency', '#jPin', '#jPin2']) assert.equal(await pcj.page.inputValue(id), '', id + ' 칸을 비워요');
+    assert.equal(await pcj.page.getAttribute('#jRrn2', 'type'), 'password', '주민번호 뒷자리 칸은 가린 꼴로 돌아가요');
+    assert.equal(await pcj.page.isChecked('#jAgree'), false);
+    assert.equal(await pcj.page.isHidden('#joinCard'), false, '막힌 글은 그 카드에 그대로 보여요');
+    assert.doesNotMatch(await pcj.page.textContent('#joinMsg'), /삼신입/, '앞사람 이름은 안 보여요');
+    // 개인정보가 아닌 입사 코드(링크 값)·입사일(오늘)은 처음 열 때처럼 되돌려요(링크 속 코드를 다시 물어보지 않게)
+    assert.equal(await pcj.page.inputValue('#jCode'), '4821', '입사 코드는 링크 값으로 남아요');
+    assert.equal(await pcj.page.inputValue('#jStart'), pcToday, '입사일은 오늘로 남아요');
+  };
+  // PC의 [고쳐 보내기]에는 처음 정한 비밀번호를 그대로 넣으라는 안내가 보여요. 다른 번호를 넣으면 막혀서 쓴 칸을 비우지만 입사 코드·입사일은 남아요
+  assert.equal(await pcj.page.isHidden('#jDraft'), false, '[고쳐 보내기] 안내가 보여요');
+  assert.match(await pcj.page.textContent('#jDraft'), /처음 보낼 때 정한 비밀번호를 그대로/);
+  const sam0 = { name: '삼신입', rrn1: '970505', rrn2: '2837465', phone: '010-3456-7890', addr: '서울 성동구 왕십리로 33', account: '123456-78-333333' };
+  await pcFill({ ...sam0, pin: '8264' });
+  await pcj.page.click('#jSend');
+  await pcEmptied('처음 정한 비밀번호');
+  assert.equal(await pcj.page.isHidden('#jDraft'), false, '막힌 뒤에도 안내가 그대로 보여요');
+  await pcFill({ ...sam0, pin: '7351' });
+  await pcj.page.click('#jSend');
+  await seen(pcj, '#waitCard:not([hidden])');
+  g.gs.MEMO_ = {};
+  assert.equal(g.gs.hrFind_('삼신입', '승인 대기').addr, '서울 성동구 왕십리로 33', '같은 비밀번호로 고쳐 보내면 그 등록을 고쳐요');
+  assert.deepEqual(await pinKeys(pcj), []);
   // 창을 닫았다 다시 열면(다음 사람) 앞사람의 기다리는 화면이 아니라 처음 화면이 떠요. 등록 이름도 PC에서 지워요
   const pcjOpened = () => pcj.page.locator('#joinCard:not([hidden]), #waitCard:not([hidden])').first().waitFor();
   await pcj.page.reload();
   await pcjOpened();
   assert.equal(await pcj.page.isHidden('#waitCard'), true, '앞사람 기다리는 화면이 안 떠요');
   assert.equal((await stored(pcj))['att:join'], undefined, '다시 열면 PC에서 등록 이름을 지워요');
+  // 앞사람(삼신입) 등록이 승인을 기다리는 동안 다음 사람이 같은 PC로 보내면 막혀요. 이름만 고치면 되는 오류는 쓴 칸을 그대로 두고,
+  // 양식을 고쳐도 통과 못 하는 막힘(폰으로 등록하러 자리를 떠요)이면 쓴 칸(주민번호·계좌 등)을 비워서 그다음 사람에게 안 보여요
+  const next = { rrn1: '990909', rrn2: '2918273', phone: '010-4567-8901', addr: '서울 성동구 다음사람 주소 4', account: '123456-78-555555' };
+  await pcFill({ ...next, name: '박준호', pin: '8264' });
+  await pcj.page.click('#jSend');
+  await pcj.page.locator('#joinMsg', { hasText: '이미 직원 명단' }).waitFor();
+  assert.equal(await pcj.page.inputValue('#jAccount'), '123456-78-555555', '이름만 고치면 되는 오류는 쓴 칸을 그대로 둬요');
+  assert.equal(await pcj.page.inputValue('#jRrn2'), '2918273');
+  await pcj.page.fill('#jName', '사신입');
+  await pcj.page.click('#jRrnShow'); // [보기]로 뒤 7자리를 보던 중이어도 가린 꼴로 돌아가요
+  await pcj.page.click('#jSend');
+  await pcEmptied('매장 PC');
+  // 같은 이름이어도 처음 정한 비밀번호가 다르면 막고 쓴 칸을 비워요. 앞사람 등록(계좌·비밀번호)은 그대로예요
+  await pcFill({ ...next, name: '삼신입', pin: '9517' });
+  await pcj.page.click('#jSend');
+  await pcEmptied('처음 정한 비밀번호');
+  g.gs.MEMO_ = {};
+  const sam = g.gs.hrFind_('삼신입', '승인 대기');
+  assert.equal(sam.account, '123456-78-333333', '앞사람 계좌가 그대로예요');
+  assert.equal(JSON.parse(sam.join).pin, '7351', '앞사람 비밀번호가 그대로예요');
   // 사장님이 반려해도 다음에 그 PC를 연 사람에게 앞사람 이름·반려 이유가 안 보여요
   g.gs.adminJoin('582941', '삼신입', false, { reason: '가상 반려 이유' });
   await pcj.page.reload();

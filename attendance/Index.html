@@ -2398,6 +2398,7 @@
         $('jDraft').hidden = false;
         $('jDraft').textContent = '쓰던 내용을 불러왔어요. 주민등록번호와 비밀번호만 다시 넣어주세요.';
       }
+      if (onPC() && mem.get('att:join')) { $('jDraft').hidden = false; $('jDraft').textContent = '고쳐 보낼 때는 처음 보낼 때 정한 비밀번호를 그대로 넣어 주세요(다르면 막혀요).'; }
       if (LINK.store && S.info.stores.indexOf(LINK.store) >= 0 && !$('jStore').value) $('jStore').value = LINK.store;
       setLater();
       setKind();
@@ -2497,6 +2498,16 @@
       if (!join && r.punched) triedDone(r.punched, hrPin); // 인사 정보 때문에 막혔던 출근을 처음 누른 시각으로 찍었어요(60분 안)
     }).catch(function (err) {
       if (/님 폰으로 등록돼 있어요/.test(err.message)) mem.set('att:draft', null); // 남의 폰이었어요: 쓰던 내용을 이 폰에 남기지 않아요
+      // 매장 PC에서 고쳐도 통과 못 하는 막힘(폰으로 등록하러 자리를 떠요): 쓴 칸(주민번호·계좌 등)을 비워 다음 사람에게 안 보이게
+      if (onPC() && JOIN.mode === 'join' && /이 매장 PC로 보낸 입사 등록|같은 이름으로 승인을 기다리는|승인을 기다리는 등록이 너무 많아요/.test(err.message)) {
+        JF.forEach(function (id) { $(id).value = ''; });
+        setPhoneRows('');
+        $('jCash').checked = false; $('jCashUntil').value = ''; $('jAgree').checked = false; $('jAgreeLoc').checked = false;
+        $('jRrn2').type = 'password';
+        clearErrs();
+        setLater();
+        $('jCode').value = LINK.code || ''; $('jStart').value = kstDate(0);
+      }
       joinMsg(err.message, true);
     }).then(function () { $('jSend').disabled = false; });
   });
