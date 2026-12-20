@@ -848,12 +848,18 @@ fn guide_tells_how_to_cut_a_login_at_once() {
     // 4차 점검 B6-roster-1: 끊은 로그인 수는 4초 토스트 말고 ① 칸의 [명단 새로 받기] 옆 글에 남아요.
     assert!(leaver.contains("[명단 새로 받기] 옆"), "{leaver}");
     assert!(!leaver.contains("누른 뒤 뜨는 글"), "{leaver}");
-    // 4차 점검 B6-roster-2: 퇴사 예정인 개통실 사람을 오늘까지 두었으면 다음 날 ①의 [저장]을 한 번 더 눌러요(누르기 전까지는
-    // 서버가 그 이름을 개통실로 기억해요).
+    // 5차 점검 G2-3: 못 받으면(출퇴근 연결이 안 됨) 아무 로그인도 끊지 못해요. 그 글도 옆에 남고, 보이면 잠시 뒤 다시 눌러요.
+    let failed = "명단을 받지 못해 로그인을 끊지 못했어요";
+    assert!(leaver.contains(failed), "{leaver}");
+    assert!(leaver.contains("잠시 뒤 다시 눌러요"), "{leaver}");
+    assert!(pc_has(failed));
+    // 4차 점검 B6-roster-2: 퇴사 예정인 개통실 사람을 마지막 근무일까지 두었으면 그다음 날 ①의 [저장]을 한 번 더 눌러요(누르기
+    // 전까지는 서버가 그 이름을 개통실로 기억해요). 5차 점검 G2-4: 마지막 근무일이 앞날이어도 맞게 '마지막 근무일까지 … 그다음 날'이에요.
     let keep_today = &leaver[leaver.find("체크를 풀고").expect("체크를 풀고")..];
-    for words in ["오늘까지 개통실로 두었으면", "다음 날", "'명단에 없음'", "**[저장]**", "개통실로 기억"] {
+    for words in ["마지막 근무일까지 개통실로 두었으면", "그다음 날", "'명단에 없음'", "**[저장]**", "개통실로 기억"] {
         assert!(keep_today.contains(words), "{words}: {keep_today}");
     }
+    assert!(!text.contains("오늘까지 개통실로 두었으면"), "{leaver}");
     let app = read(APP_GUIDE);
     let leaver = app
         .lines()
@@ -876,10 +882,11 @@ fn guide_tells_how_to_cut_a_login_at_once() {
         "{leaver}"
     );
     assert!(!leaver.contains("그 앞날"), "{leaver}");
-    // 4차 점검 B6-roster-2: 개통실 사람이었으면 PC ①의 [저장]도(오늘까지 두었으면 다음 날 한 번 더) 눌러요.
-    for words in ["개통실 사람이었으면", "**[저장]**", "오늘까지 개통실로 두었으면", "다음 날"] {
+    // 4차 점검 B6-roster-2: 개통실 사람이었으면 PC ①의 [저장]도(마지막 근무일까지 두었으면 그다음 날 한 번 더) 눌러요(5차 점검 G2-4).
+    for words in ["개통실 사람이었으면", "**[저장]**", "마지막 근무일까지 개통실로 두었으면", "그다음 날"] {
         assert!(leaver.contains(words), "{words}: {leaver}");
     }
+    assert!(!app.contains("오늘까지 개통실로 두었으면"), "{leaver}");
     assert!(pc_has("'명단 새로 받기'"));
     // [명단 새로 받기] 뒤 뜨는 글에 끊은 로그인 수가 나와요(0이면 이미 끊겼거나 퇴사 예정은 다음 날 끊긴다고 알려요).
     assert!(pc_has("이번에 새로 끊은 로그인은 없어요"));
@@ -969,6 +976,16 @@ fn sales_guides_say_what_pc_logout_clears() {
     let ask = "[내 접수]에서 확인한 뒤 로그아웃할까요?";
     assert!(text.contains(ask));
     assert!(pc_has("[내 접수]에서 확인한 뒤 ${out ? '로그아웃할까요?'"));
+    // 5차 점검 G2-2 · B7-seam-office-words: 개통실·관리자 메뉴에는 [내 접수]가 없어서 PC 화면은 같은 물음을 메뉴 이름으로
+    // 말해요(logic.js `slipListWord`). 접수 칸의 [접수] 단추와 헷갈리지 않게 '왼쪽 메뉴 [접수] 목록'이라고 해요.
+    assert!(
+        text.contains(&format!("{ask}'(개통실·관리자 화면은 [내 접수] 대신 '왼쪽 메뉴 [접수] 목록')라고 물어요")),
+        "로그아웃 물음 인용 뒤에 개통실·관리자 말"
+    );
+    assert!(pc_has("replaceAll('[내 접수]', '왼쪽 메뉴 [접수] 목록')"));
+    // 5차 점검 G2-1: 접수를 보내는 중에 로그인이 끝났을 때(401)도 로그인 화면 글에 [내 접수] 말이 붙어요.
+    assert!(text.contains("보내는 중에 로그인이 끝났을 때"));
+    assert!(pc_has("slipUnsure() || slipBusy()));"));
     // 손대지 않아 자동으로 로그아웃되면 로그인 화면에 남는 글(app.js `IDLE_OUT`)도 화면 글 그대로 적어요.
     let idle = "오래 손대지 않아 자동으로 로그아웃됐어요. 적던 접수가 있었다면 지워졌어요";
     assert!(text.contains(idle));

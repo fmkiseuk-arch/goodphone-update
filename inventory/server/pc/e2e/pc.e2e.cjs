@@ -3294,7 +3294,22 @@ async function main() {
     check(!(await ofGo.isDisabled()), '매장·판매자를 골랐는데 [접수]가 잠겨 있어요');
     check((await asNeed.count()) === 0, '매장·판매자를 골랐는데 까닭 줄이 남았어요');
     await ofGo.click();
+    // office_lost_answer_says_slips(5차 점검 G2-2 · B7-seam-office-words): 개통실·관리자 메뉴에는 [내 접수]가 없고 [접수]만 있어요.
+    // 대신 접수의 답을 못 받은 뒤 [로그아웃]을 누르면 왼쪽 메뉴 [접수] 목록에서 확인하라고 물어요(접수 칸의 [접수] 단추와 헷갈리지
+    // 않게 메뉴 자리를 말해요). [아니요]면 그대로고, [다시 보내기]로 마쳐요.
+    await page.route('**/pc/api/slips', r => (r.request().method() === 'POST' ? r.abort() : r.continue()));
     await ofs.locator('.slip-sum').getByRole('button', { name: '접수 확정' }).click();
+    const ofRetry = ofs.getByRole('button', { name: '다시 보내기' });
+    await ofRetry.waitFor({ timeout: 5_000 });
+    await page.getByRole('button', { name: '로그아웃' }).click();
+    const ofAsk = page.locator('dialog.ask', { hasText: '보낸 접수가 들어갔을 수 있어요.' });
+    await ofAsk.waitFor();
+    const ofAskText = (await ofAsk.locator('.ask-title').textContent()) || '';
+    check2(ofAskText === '보낸 접수가 들어갔을 수 있어요. 왼쪽 메뉴 [접수] 목록에서 확인한 뒤 로그아웃할까요?', `개통실의 답을 못 받은 뒤 [로그아웃] 물음이 '${ofAskText}'예요`);
+    await ofAsk.getByRole('button', { name: '아니요', exact: true }).click();
+    await ofAsk.waitFor({ state: 'detached' });
+    await page.unroute('**/pc/api/slips');
+    await ofRetry.click();
     await ofs.locator('.slip-done').waitFor();
     const ledgerRows = JSON.parse(await server.command('ledger rows'));
     check(ledgerRows.length === 3, `장부 줄이 ${ledgerRows.length}줄이에요`);
@@ -4646,6 +4661,30 @@ async function main() {
       holdGo();
       await held;
       await lp.unroute('**/pc/api/slips');
+      // ⑤ 보내는 중에 서버가 로그인을 끝내 다른 요청이 먼저 401을 받아도(gp-logout) [내 접수] 말을 남겨요(5차 점검 G2-1). 답은
+      // ④처럼 붙잡아 두었다가 로그인 화면을 본 뒤 끊어요.
+      let hold5Go;
+      const hold5Gate = new Promise(ok => { hold5Go = ok; });
+      let held5Done;
+      const held5 = new Promise(ok => { held5Done = ok; });
+      await lp.route('**/pc/api/slips', async r => {
+        if (r.request().method() !== 'POST') return r.continue();
+        await hold5Gate;
+        await r.abort().catch(() => {});
+        held5Done();
+      });
+      await lpIn();
+      await lostAnswer(true);
+      // 서버 쪽 로그인을 끝내고(브라우저 기억은 그대로라 다른 탭 길이 아니에요) 401을 받은 api가 하듯 gp-logout을 보내요.
+      check((await lp.evaluate(() => fetch('/pc/api/logout', { method: 'POST', credentials: 'same-origin', cache: 'no-store' }).then(r => r.status))) === 200,
+        '시험 준비: 서버 쪽 로그아웃이 안 됐어요');
+      await lp.evaluate(() => window.dispatchEvent(new Event('gp-logout')));
+      await lp.getByRole('button', { name: '로그인' }).waitFor({ timeout: 5_000 });
+      check2((await lpNote()).endsWith(MORE), `보내는 중에 로그인이 끝났는데 로그인 화면 글에 [내 접수] 말이 없어요('${await lpNote()}')`);
+      check((await lp.locator('#slip-cust-name').count()) === 0, '보내는 중에 로그인이 끝났는데 접수 칸이 남았어요');
+      hold5Go();
+      await held5;
+      await lp.unroute('**/pc/api/slips');
       await lpAbortSlips();
       // ② 로그아웃 요청이 서버에 닿지 못해도(인터넷이 끊김) 알리지 못했다는 글 뒤에 [내 접수] 말을 붙여요.
       await lp.getByRole('button', { name: '직원', exact: true }).click();
@@ -5196,6 +5235,14 @@ async function main() {
       officeRedrawn(() => officeSec.getByRole('button', { name: '명단 새로 받기' }).click()),
     ]);
     check(await newBox.isChecked(), '명단 받기에 실패했는데 ①에서 체크만 해 둔 것이 풀렸어요');
+    // roster_fail_note_stays(5차 점검 G2-3): 받기에 실패하면 아무 로그인도 끊지 못해요. 토스트가 사라져도 ① · ⑤의 [명단 새로 받기]
+    // 옆에 못 받아 끊지 못했다는 글이 남고(지난 결과 글은 지워요), 다음에 받으면 그 결과로 덮어써요.
+    const failNote = '명단을 받지 못해 로그인을 끊지 못했어요: 지어낸 명단 실패예요';
+    for (const sec of [officeSec, aliasSec]) {
+      await sec.locator('.roster-bar', { hasText: failNote }).waitFor();
+      const bar = (await sec.locator('.roster-bar').textContent()) || '';
+      check(!cutText.test(bar) && /출퇴근 명단 받은 때/.test(bar), `명단 받기에 실패했는데 [명단 새로 받기] 옆 글이 '${bar}'예요`);
+    }
     await keep.page.unroute('**/pc/api/roster/refresh');
     check(JSON.stringify((await settingsNow()).office_names) === JSON.stringify(['박시험']), '저장하지 않은 체크가 저장됐어요');
     await officeSec.getByRole('button', { name: '저장' }).click();
@@ -5203,6 +5250,10 @@ async function main() {
     await server.command('door remove 새사람');
     await officeSec.getByRole('button', { name: '명단 새로 받기' }).click();
     await officeRow('새사람').getByText(goneNote).waitFor();
+    {
+      const bar = (await officeSec.locator('.roster-bar').textContent()) || '';
+      check(cutText.test(bar) && !bar.includes('받지 못해'), `다시 받았는데 [명단 새로 받기] 옆 글이 '${bar}'예요`);
+    }
     const goneBox = officeRow('새사람').getByRole('checkbox');
     check((await goneBox.isDisabled()) && !(await goneBox.isChecked()), '명단에서 빠진 개통실 사람의 체크 칸이 눌려요');
     await aliasSec.locator('tr', { hasText: '새매장' }).waitFor({ state: 'detached' });

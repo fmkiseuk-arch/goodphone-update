@@ -523,8 +523,10 @@ window.addEventListener('beforeunload', e => {
 // 서버가 '로그인이 끝났어요'(401)라고 답했어요: 화면을 비우고 로그인 화면에 까닭을 적어요(SLIP-6 · UX-2). 12시간이 다
 // 됐을 때만 그렇게 말하고, 다른 까닭([해제] · 다른 곳에서 로그아웃 등)이면 끝났다고만 해요. 손님 값은 적지 않아요.
 // 답을 못 받은 접수가 있었으면 [내 접수]부터 보라는 말을 붙여요(지우기 전에 읽어요, 3차 점검 A7-logout-4 · A9-seams-3).
+// 접수를 보내는 중이었어도 그래요: 서버는 저장한 뒤 장부를 몇 초 기다렸다 답해서, 그 사이 다른 요청이 먼저 401을 받으면
+// 들어간 접수의 번호를 버려요(다른 탭 로그아웃 길과 같게, 5차 점검 G2-1).
 window.addEventListener('gp-logout', () => {
-  if (frame) showLogin(outNoteWithUnsure(loggedOutNote(frame.endsAt, Date.now()), slipUnsure()));
+  if (frame) showLogin(outNoteWithUnsure(loggedOutNote(frame.endsAt, Date.now()), slipUnsure() || slipBusy()));
 });
 // 다른 탭에서 로그인 · 로그아웃했어요: 이 탭이 화면을 띄워 두고 있으면 앞 사람 화면을 비우고 세션을 다시 봐요.
 // 로그인 화면이면 그대로 둬요(두 탭이 서로 로그아웃을 다시 부르며 돌지 않게).

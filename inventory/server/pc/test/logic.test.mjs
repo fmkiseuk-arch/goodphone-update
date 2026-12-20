@@ -5,14 +5,14 @@ import fs from 'node:fs';
 import {
   titleFor, splitNumbers, fmtWon, parseMoney, fmtKst, fmtAgo, copyNumbers, confirmState,
   retryText, lockedText, tabsFor, parseHash, shouldLogout, sameUser, defaultTab, headTitle,
-  menuFor, noticeLevel, badgeText, savedRole, IDLE_MS, IDLE_MINUTES, idleMs, idleMinutesText, idleOver, activityStep, idleLogoutOn, pingDue, minutesLeft, endsAtLocal, expiryNotice, loggedOutNote, outNoteWithUnsure, asOfText, autoReloadSkip, loginRefusalText, todayCards, monthMissingPlaces, monthStocktakes, monthStocktakeNotes,
+  menuFor, noticeLevel, badgeText, savedRole, IDLE_MS, IDLE_MINUTES, idleMs, idleMinutesText, idleOver, activityStep, idleLogoutOn, pingDue, minutesLeft, endsAtLocal, expiryNotice, loggedOutNote, outNoteWithUnsure, slipListWord, asOfText, autoReloadSkip, loginRefusalText, todayCards, monthMissingPlaces, monthStocktakes, monthStocktakeNotes,
   markText, flagText, countText, supplierText, receiveText, stateText, modelText, appModelText, eventText,
   carrierText, eventLine, unitStateText, actionKindText, confirmDoneText, undoConfirmText,
   lookupHash, stockQuery, stockCellText, countCell, stockModelText, stockUnitsPath,
   moveStateText, moveCountText, resultText, checkKindText, checkCanDone, checkDetailText, checkUnitsText,
   unitButtons, stocktakeCountsText, stocktakePendingText, extraNowText, foundText, stocktakeManualText,
   statusRows, statusSummary, updateResultText, replacesQuestion, linesToList, deviceText, importText, addressText, deviceActions, pendingDevices, waitKindText,
-  officeToSend, officeSavedText, rosterRefreshText, rosterBarText, officeChecked, minVersionCheck, appVersionsText, shareQuestion, placeOffQuestion,
+  officeToSend, officeSavedText, rosterRefreshText, rosterFailText, rosterBarText, officeChecked, minVersionCheck, appVersionsText, shareQuestion, placeOffQuestion,
   runText, runSummary, changeKindOf, changeText, changeCount, GRID_COLS, gridRows, gridValue, hideItems, hideValue, importAdmin,
   ADMIN_KEYS, ADMIN_KEY_NAMES, exportAdmin, adminFileName, importQuestion, importBackupNote,
   costText, placeFixChoices, pickStart, unitErrText, costAskText, pasteAskText,
@@ -354,6 +354,34 @@ describe('메뉴와 틀(화면 U1)', () => {
     assert.equal(outNoteWithUnsure('', false), '');
     // 손님 값은 들어갈 길이 없어요(받는 것이 글과 참/거짓뿐이에요).
     assert.equal(outNoteWithUnsure.length, 2);
+  });
+  test('slipListWord: 접수 칸 글의 [내 접수]를 개통실·관리자에게는 왼쪽 메뉴 [접수] 목록으로 보여요(5차 점검 G2-2 · B7-seam-office-words)', () => {
+    // 개통실·관리자 메뉴에는 [내 접수]가 없고 [판매 → 접수]만 있어요. 대신 접수할 때 보는 글(답을 못 받은 줄 · 30분 지우기 줄 ·
+    // [새 상담] · [이어서] · [로그아웃] 물음)도 메뉴 이름으로 말해요. 직원은 그대로예요(앱과 같이 쓰는 글을 바꾸지 않아요).
+    const ask = '보낸 접수가 들어갔을 수 있어요. [내 접수]에서 확인한 뒤 로그아웃할까요?';
+    const idle = '30분 동안 입력이 없어서 적어 둔 손님·접수 정보를 지웠어요. 보낸 접수가 들어갔을 수 있으니 다시 적기 전에 [내 접수]에서 먼저 확인해 주세요.';
+    // 접수 칸에는 이름이 같은 [접수] 단추가 바로 붙어 있어서, 그냥 '[접수]'라고 하면 그 단추를 가리키는 것처럼 읽혀요. 그래서 메뉴
+    // 자리가 드러나게 '왼쪽 메뉴 [접수] 목록'이라고 말해요(5차 점검 새 눈 검토).
+    assert.equal(slipListWord('office', ask), '보낸 접수가 들어갔을 수 있어요. 왼쪽 메뉴 [접수] 목록에서 확인한 뒤 로그아웃할까요?');
+    assert.equal(slipListWord('admin', ask), '보낸 접수가 들어갔을 수 있어요. 왼쪽 메뉴 [접수] 목록에서 확인한 뒤 로그아웃할까요?');
+    assert.equal(slipListWord('office', idle),
+      '30분 동안 입력이 없어서 적어 둔 손님·접수 정보를 지웠어요. 보낸 접수가 들어갔을 수 있으니 다시 적기 전에 왼쪽 메뉴 [접수] 목록에서 먼저 확인해 주세요.');
+    assert.equal(slipListWord('office', '앞에서 보낸 접수가 들어갔을 수 있어요. 값을 고쳐 다시 보내기 전에 [내 접수]에서 먼저 확인해 주세요'),
+      '앞에서 보낸 접수가 들어갔을 수 있어요. 값을 고쳐 다시 보내기 전에 왼쪽 메뉴 [접수] 목록에서 먼저 확인해 주세요');
+    for (const role of ['office', 'admin']) assert.ok(!slipListWord(role, ask).includes(' [접수]에서'), `${role}: 단추 이름만 말하지 않아요`);
+    assert.equal(slipListWord('staff', ask), ask);
+    assert.equal(slipListWord('staff', idle), idle);
+    // 역할을 모르면(접수 칸을 아직 그리지 않음) 직원 글 그대로예요.
+    for (const role of [undefined, null, '', 'nobody']) assert.equal(slipListWord(role, ask), ask, String(role));
+    // [내 접수]가 없는 글 · 여러 번 나오는 글.
+    assert.equal(slipListWord('office', '적던 접수가 지워져요. 로그아웃할까요?'), '적던 접수가 지워져요. 로그아웃할까요?');
+    assert.equal(slipListWord('admin', '[내 접수] · [내 접수]'), '왼쪽 메뉴 [접수] 목록 · 왼쪽 메뉴 [접수] 목록');
+    // 메뉴와 같은 말이에요: 개통실·관리자 메뉴에 [접수]가 있고 [내 접수]는 없어요.
+    for (const role of ['office', 'admin']) {
+      const labels = menuFor(role).flatMap(g => g.items.map(i => i.label));
+      assert.ok(labels.includes('접수') && !labels.includes('내 접수'), role);
+    }
+    assert.ok(menuFor('staff').flatMap(g => g.items.map(i => i.label)).includes('내 접수'));
   });
   test('endsAtLocal: 로그인이 끝나는 때를 이 브라우저 시계로 — 서버가 말한 남은 시간(expires_at - now)을 받은 때에 더해요', () => {
     const MIN = 60_000;
@@ -790,10 +818,27 @@ test('rosterBarText: [명단 새로 받기] 옆 흐린 글에 방금 받은 결�
   assert.ok(view.includes("let rosterNote = '';"), '모듈 값');
   const bar = view.slice(view.indexOf('function rosterBar('), view.indexOf('function officeChecks('));
   assert.match(bar, /rosterNote = rosterRefreshText\(await api\('POST', '\/roster\/refresh', \{\}\)\);\s*toast\(rosterNote\);/, '받으면 결과 글을 남기고 토스트도 띄워요');
-  assert.match(bar, /catch \(e\) \{\s*rosterNote = '';\s*toast\(e\.message\);/, '못 받으면 지난 결과 글을 비워요');
+  // 5차 점검 G2-3: 못 받으면 지난 결과 글 대신 못 받은 글을 남겨요(토스트만 띄우면 놓치고, 끊긴 줄 알고 자리를 떠요).
+  assert.match(bar, /catch \(e\) \{\s*(\/\/[^\n]*\s*)*rosterNote = rosterFailText\(e\);\s*toast\(e\.message\);/, '못 받으면 못 받은 글을 남겨요');
   assert.ok(bar.includes('rosterBarText(rosterNote, fetchedAt)'), '다시 그린 칸이 결과 글을 그려요');
   const open = view.slice(view.indexOf('export async function renderSettings('));
   assert.match(open, /^export async function renderSettings\(root, ctx\) \{\s*(\/\/[^\n]*\s*)*rosterNote = '';/, '설정 화면을 새로 열면 비워요');
+});
+
+test('rosterFailText: [명단 새로 받기]를 못 했으면 옆 흐린 글에 로그인을 끊지 못했다고 남겨요(5차 점검 G2-3)', () => {
+  // 서버가 출퇴근에 닿지 못하면(503 attendance_down) 아무 로그인도 끊지 않아요. 4초 토스트로만 띄우면 놓치고, 눌렀으니 끊긴 줄 알아요.
+  const down = { status: 503, code: 'attendance_down', message: '출퇴근 연결이 안 돼요. 잠시 뒤 다시 해 주세요' };
+  assert.equal(rosterFailText(down), '명단을 받지 못해 로그인을 끊지 못했어요: 출퇴근 연결이 안 돼요. 잠시 뒤 다시 해 주세요');
+  const net = { status: 0, code: 'network', message: '서버에 닿지 않아요. 잠깐 뒤 다시 해 주세요' };
+  assert.equal(rosterFailText(net), '명단을 받지 못해 로그인을 끊지 못했어요: 서버에 닿지 않아요. 잠깐 뒤 다시 해 주세요');
+  // 까닭 글이 없거나 이상하면 다시 누르라는 말만 해요.
+  for (const odd of [{}, null, undefined, { message: '' }, { message: '   ' }, { message: 3 }]) {
+    assert.equal(rosterFailText(odd), '명단을 받지 못해 로그인을 끊지 못했어요. 잠시 뒤 다시 눌러 주세요', JSON.stringify(odd));
+  }
+  // 받은 때 글과 같이 보여요(받은 때는 예전 그대로라, 이번에 받지 못한 것을 앞에 둬요).
+  const at = Date.UTC(2026, 11, 20, 1, 5);
+  assert.equal(rosterBarText(rosterFailText(down), at),
+    `명단을 받지 못해 로그인을 끊지 못했어요: 출퇴근 연결이 안 돼요. 잠시 뒤 다시 해 주세요 · 출퇴근 명단 받은 때 ${fmtKst(at)} · 한 시간마다 저절로 받아요`);
 });
 
 test('officeChecked: [명단 새로 받기]로 다시 그릴 때 저장하지 않은 체크를 그대로 얹어요(새 눈 점검 DOOR-3)', () => {

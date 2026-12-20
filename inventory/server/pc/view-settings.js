@@ -5,7 +5,7 @@ import { api } from './api.js';
 import { h, askText, askYes, toast, rowDirty, dirtyNote } from './dom.js';
 import {
   linesToList, deviceText, deviceActions, replacesQuestion, addressText, fmtKst, pendingDevices, waitKindText,
-  ledgerErrText, ledgerStatusRows, IDLE_MINUTES, idleMinutesText, officeToSend, officeSavedText, rosterRefreshText, rosterBarText, officeChecked, minVersionCheck,
+  ledgerErrText, ledgerStatusRows, IDLE_MINUTES, idleMinutesText, officeToSend, officeSavedText, rosterRefreshText, rosterFailText, rosterBarText, officeChecked, minVersionCheck,
   appVersionsText, shareQuestion, placeOffQuestion,
 } from './logic.js';
 
@@ -41,8 +41,8 @@ async function patchSettings(body, reload, okText = '저장했어요') {
   await reload();
 }
 
-/** 방금 [명단 새로 받기]의 결과 글(끊은 로그인 수). 토스트가 사라져도 다시 그린 ① · ⑤ 칸에 남아요(4차 점검 B6-roster-1).
- *  설정 화면을 새로 열면 비워요. 수만 있고 손님 값은 없어요. */
+/** 방금 [명단 새로 받기]의 결과 글(끊은 로그인 수, 못 받았으면 못 받은 글). 토스트가 사라져도 다시 그린 ① · ⑤ 칸에 남아요
+ *  (4차 점검 B6-roster-1 · 5차 점검 G2-3). 설정 화면을 새로 열면 비워요. 수와 까닭만 있고 손님 값은 없어요. */
 let rosterNote = '';
 
 /**
@@ -59,7 +59,8 @@ function rosterBar(fetchedAt, after) {
       rosterNote = rosterRefreshText(await api('POST', '/roster/refresh', {}));
       toast(rosterNote);
     } catch (e) {
-      rosterNote = '';
+      // 못 받았으면 아무 로그인도 끊지 못했어요: 토스트가 사라져도 옆에 남겨요(5차 점검 G2-3).
+      rosterNote = rosterFailText(e);
       toast(e.message);
     }
     await after();

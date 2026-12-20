@@ -9,6 +9,7 @@ import { openPrint, openNotice, formNow, formFits, kstDate, kstTime } from './fo
 import { fingerprint, stOf, printHead } from './forms-vals.js';
 import { ageOf, diffPrint } from './forms-kit.js';
 import { sumLines, paidOf } from './price-box.js';
+import { slipListWord } from './logic.js';
 
 const IDLE_MS = 30 * 60_000;
 const TICK_MS = 60_000;
@@ -182,7 +183,7 @@ export async function slipLeaveOk(what) {
   if (!F.dirty(SL, what)) return true;
   leaving = true;
   try {
-    return await askYes(F.leaveAsk(SL, what));
+    return await askYes(listWord(F.leaveAsk(SL, what)));
   } finally {
     leaving = false;
   }
@@ -199,7 +200,7 @@ export async function slipLogoutOk(price) {
   if (!slip && !price) return true;
   leaving = true;
   try {
-    return await askYes(F.leaveAsk(slip ? SL : null, 'logout', price));
+    return await askYes(listWord(F.leaveAsk(slip ? SL : null, 'logout', price)));
   } finally {
     leaving = false;
   }
@@ -243,6 +244,8 @@ const formsKey = fi => (!fi ? 'none' : fi.etc ? 'etc' : 'ok');
 /** 다시 그릴지 볼 열쇠: 보일 칸(판매구분·유형·통신사)과 [서식지 인쇄]를 켤지. */
 const viewKey = sale => keyOf(sale) + '#' + formsKey(formsOf());
 const office = () => !!cur && cur.ctx.session.role !== 'staff';
+/** 접수 칸 글의 [내 접수]를 지금 역할의 메뉴 이름으로(개통실·관리자는 왼쪽 메뉴 [접수] 목록, 5차 점검 G2-2 · B7-seam-office-words). */
+const listWord = text => slipListWord(cur ? cur.ctx.session.role : '', text);
 const wiredOf = sale => !!sale && sale.sk === '유선';
 const idOf = fid => 'slip-' + fid.replace('.', '-');
 
@@ -372,7 +375,7 @@ function draw() {
   cur.serialNote = null;
   const el = clear(cur.el);
   el.append(h('h2', { class: 'slip-h' }, '판매 접수'));
-  if (SL.idleNote) el.append(h('p', { class: 'notice slip-idle', role: 'status' }, SL.idleUnsure ? F.IDLE_UNSURE : F.IDLE_NOTE));
+  if (SL.idleNote) el.append(h('p', { class: 'notice slip-idle', role: 'status' }, listWord(SL.idleUnsure ? F.IDLE_UNSURE : F.IDLE_NOTE)));
   if (!SL.open) {
     const pr = printBtn();
     el.append(h('div', { class: 'slip-closed' },
@@ -717,7 +720,7 @@ function renderAct() {
     box.append(sumBox());
   }
   if (SL.err) box.append(h('p', { class: 'note err slip-err', role: 'alert' }, SL.err));
-  if (SL.unsure && SL.stage !== 'fail') box.append(h('p', { class: 'notice bad slip-unsure' }, UNSURE));
+  if (SL.unsure && SL.stage !== 'fail') box.append(h('p', { class: 'notice bad slip-unsure' }, listWord(UNSURE)));
   markFault();
 }
 

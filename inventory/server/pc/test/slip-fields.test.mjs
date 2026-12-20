@@ -694,7 +694,18 @@ test('screen_wiring: 접수 화면이 다듬기 · 필수 표시 · 저절로 �
   assert.ok(app.includes("'beforeunload'") && app.includes('slipDirty()'), '새로 고침 · 창 닫기 전에 브라우저가 물어요');
   // [로그아웃]도 한 번 물어요: 적던 접수 · 저장하지 않은 단가표 설정을 말하고, 보내는 중이면 묻지 않고 알려요(2차 점검 MSEAMPC-1 · MSEAMPC-2).
   assert.ok(app.includes('slipLogoutOk(priceDirty())') && app.includes('toast(LOGOUT_BUSY)'), '[로그아웃]도 한 번 물어요');
-  assert.ok(slip.includes("askYes(F.leaveAsk(slip ? SL : null, 'logout', price))"), 'view-slip.js: [로그아웃] 물음 글은 slip-fields.js에서');
+  assert.ok(slip.includes("askYes(listWord(F.leaveAsk(slip ? SL : null, 'logout', price)))"), 'view-slip.js: [로그아웃] 물음 글은 slip-fields.js에서');
+  // 5차 점검 G2-2 · B7-seam-office-words: 개통실·관리자 메뉴에는 [내 접수]가 없고 [접수]만 있어요. 대신 접수할 때 보는 글 네 곳
+  // (답을 못 받은 줄 · 30분 지우기 줄 · [새 상담]·[이어서] 물음 · [로그아웃] 물음)은 역할에 맞는 이름으로 바꿔 보여요(logic.js
+  // slipListWord). 앱과 같이 쓰는 slip-fields.js 글은 그대로예요.
+  assert.ok(slip.includes("import { slipListWord } from './logic.js';"), 'view-slip.js: slipListWord를 불러요');
+  assert.ok(slip.includes("const listWord = text => slipListWord(cur ? cur.ctx.session.role : '', text);"), 'view-slip.js: 지금 역할로 바꿔요');
+  assert.ok(slip.includes('askYes(listWord(F.leaveAsk(SL, what)))'), '[새 상담] · [이어서] 물음도 역할에 맞게');
+  assert.equal(slip.split('F.leaveAsk(').length, slip.split('listWord(F.leaveAsk(').length, '물음 글은 모두 역할에 맞게 바꿔요');
+  assert.ok(slip.includes('listWord(SL.idleUnsure ? F.IDLE_UNSURE : F.IDLE_NOTE)'), '30분 지우기 줄도 역할에 맞게');
+  assert.ok(slip.includes("h('p', { class: 'notice bad slip-unsure' }, listWord(UNSURE))"), '답을 못 받은 줄도 역할에 맞게');
+  assert.deepEqual(slip.match(/(?<![\w.])UNSURE\b/g), ['UNSURE', 'UNSURE'], 'UNSURE는 정의와 listWord(UNSURE) 두 곳뿐이에요');
+  assert.equal(slip.split('F.IDLE_UNSURE').length - 1, 1, 'IDLE_UNSURE는 listWord를 거치는 한 곳에서만 보여요');
   // [로그아웃]도 화면이 맡긴 '저장 안 한 줄'(ctx.setLeave → frame.leave)을 세어 메뉴로 떠날 때처럼 물어요(3차 점검 A7-logout-3).
   const onLogout = app.slice(app.indexOf('const onLogout = async () => {'), app.indexOf("const out = h('button'"));
   assert.match(onLogout, /const f0 = frame;\s*const rows = f0 && f0\.leave \? f0\.leave\(\) : 0;\s*if \(rows > 0 && !\(await askYes\(leaveAsk\(false, rows\)\)\)\) return;\s*if \(frame !== f0\) return;/,
@@ -733,7 +744,12 @@ test('screen_wiring_wipe: 지울 때 떠 있는 물음을 닫고 담은 견적�
     'logout이 앞에서 읽어 둔 값도 받아요');
   assert.ok(out.includes('showLogin(outNoteWithUnsure(done ? note : LOGOUT_FAILED, unsure))'), 'logout이 로그인 화면 글에 [내 접수] 말을 붙여요(알리지 못했을 때도)');
   const ended = app.slice(app.indexOf("window.addEventListener('gp-logout'"), app.indexOf("window.addEventListener('storage'"));
-  assert.ok(ended.includes('outNoteWithUnsure(loggedOutNote(frame.endsAt, Date.now()), slipUnsure())'), '로그인 끝남(gp-logout)도 [내 접수] 말을 붙여요');
+  // 접수를 보내는 중에 다른 요청이 먼저 401을 받아도(서버는 저장한 뒤 장부를 몇 초 기다렸다 답해요) 같은 말을 붙여요. 다른 탭
+  // 로그아웃 길처럼 slipBusy()도 읽어요. 글은 showLogin(→ wipeScreen)에 넘기기 전에 만들어서 지우기 전에 읽어요(5차 점검 G2-1).
+  assert.ok(ended.includes('showLogin(outNoteWithUnsure(loggedOutNote(frame.endsAt, Date.now()), slipUnsure() || slipBusy()))'),
+    '로그인 끝남(gp-logout)도 지우기 전에 slipUnsure() · slipBusy()를 읽어 [내 접수] 말을 붙여요');
+  assert.ok(!ended.includes('wipeScreen()'), 'gp-logout은 showLogin 안에서만 지워요(읽은 뒤)');
+  assert.match(app, /function showLogin\(note = ''\) \{\s*wipeScreen\(\);/, 'showLogin이 받은 글로 그리기 전에 화면을 지워요');
   // 다른 탭에서 로그아웃해 이 탭을 지울 때도(storage → wipeScreen → start) 지우기 전에 읽어, 로그인 화면(401)이나 다시 하는
   // 로그아웃(LOGOUT_KEY)에 넘겨요. 세션이 있으면(다른 사람이 로그인함) 넘기지 않아요.
   const other = app.slice(app.indexOf("window.addEventListener('storage'"));

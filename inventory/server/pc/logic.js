@@ -355,6 +355,16 @@ export function outNoteWithUnsure(note, unsure) {
   return note ? `${note} ${more}` : more;
 }
 
+/**
+ * 접수 칸 글(앱과 같이 쓰는 slip-fields.js 글 · 답을 못 받은 줄)의 '[내 접수]'를 역할의 메뉴 이름으로 바꿔요(5차 점검 G2-2 ·
+ * B7-seam-office-words): 개통실·관리자 메뉴에는 [내 접수]가 없고 [판매 → 접수]만 있어서, 대신 접수하는 개통실·관리자에게는
+ * '왼쪽 메뉴 [접수] 목록'으로 보여요. 접수 칸에는 이름이 같은 [접수] 단추가 바로 붙어 있어서, 그냥 '[접수]'라고 하면 그 단추를
+ * 가리키는 것처럼 읽혀요. 직원 · 역할을 모를 때는 그대로예요.
+ */
+export function slipListWord(role, text) {
+  return role === 'office' || role === 'admin' ? String(text).replaceAll('[내 접수]', '왼쪽 메뉴 [접수] 목록') : text;
+}
+
 /** 목록을 읽은 때 글(UX-6): 한국 시각 'HH:mm 기준'. 때를 모르면 빈 글. */
 export function asOfText(ms) {
   return Number.isFinite(ms) ? `${fmtKst(ms).slice(-5)} 기준` : '';
@@ -884,6 +894,16 @@ export function rosterRefreshText(r) {
   return n === 0
     ? '명단을 새로 받았어요. 이번에 새로 끊은 로그인은 없어요(이미 끊겼거나, 퇴사 예정인 사람은 마지막 근무일 다음 날 끊겨요)'
     : `명단을 새로 받았어요. 명단에서 빠졌거나 비밀번호가 바뀐 사람의 로그인 ${n}개를 끊었어요`;
+}
+
+/**
+ * [명단 새로 받기]를 못 했을 때 옆에 남길 글(5차 점검 G2-3): 서버가 출퇴근에 닿지 못하면(503) 아무 로그인도 끊지 못했어요. 4초
+ * 토스트로만 띄우면 놓치고 끊긴 줄 알아서, 못 받았다는 말과 서버가 준 까닭(무엇을 하면 되는지)을 남겨요. 까닭이 없으면 다시
+ * 누르라고만 해요.
+ */
+export function rosterFailText(e) {
+  const why = e && typeof e.message === 'string' ? e.message.trim() : '';
+  return why ? `명단을 받지 못해 로그인을 끊지 못했어요: ${why}` : '명단을 받지 못해 로그인을 끊지 못했어요. 잠시 뒤 다시 눌러 주세요';
 }
 
 /**
