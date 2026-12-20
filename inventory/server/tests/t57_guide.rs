@@ -583,6 +583,7 @@ fn guide_install_day_review_second_pass() {
     assert!(pc.contains("'로그아웃'"));
 }
 
+/// 윈도우 CI는 파일을 CRLF로 받아요: 여러 줄 글(`\n`)도 같게 찾도록 줄 끝을 `\n`으로 맞춰 읽어요.
 fn pc_has(words: &str) -> bool {
     let dir = format!("{}/pc", env!("CARGO_MANIFEST_DIR"));
     std::fs::read_dir(&dir)
@@ -592,6 +593,7 @@ fn pc_has(words: &str) -> bool {
         .any(|e| {
             std::fs::read_to_string(e.path())
                 .unwrap_or_default()
+                .replace("\r\n", "\n")
                 .contains(words)
         })
 }
