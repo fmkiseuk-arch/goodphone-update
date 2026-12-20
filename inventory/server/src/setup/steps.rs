@@ -197,18 +197,21 @@ pub async fn state(_g: SetupOpen, State(app): State<SetupApp>, headers: HeaderMa
 
 /// `POST /setup/api/connect {line}`: 주소·키를 한 쓰기로 넣고 다시 읽은 뒤 판 번호 없는 `hello`(사람이 기다림) →
 /// `{result: ok|not_active|bad_key|down}`(`down`이면 `door_state`도). 실패해도 넣은 값은 남아요.
-/// 다만 설치를 마쳤고 지금 연결이 되는 서버(재고 서버 자리, 연결 상태 `ok`)에 다른 한 줄을 넣으면, 먼저 그 한 줄로만
-/// `hello`를 해 보고 된 때만 넣어요. 안 되면 넣지 않고 답에 `kept_old: true`를 더해요(옛 카톡에 남은 한 줄 하나로
-/// 모든 매장이 끊기지 않게. 점검 MFLOWOPS-1 · MDOCSA-1). 예전 연결이 이미 안 되면(출퇴근에서 키를 새로 만든 때)
-/// 처음 설치처럼 넣고 나서 해 봐요.
+/// 다만 설치를 마쳤고 예전 연결이 틀렸다고 확인되지 않은 서버(재고 서버 자리, 연결 상태가 `bad_key`·`not_active`가
+/// 아님)에 다른 한 줄을 넣으면, 먼저 그 한 줄로만 `hello`를 해 보고 된 때만 넣어요. 안 되면 넣지 않고 답에
+/// `kept_old: true`를 더해요(옛 카톡에 남은 한 줄 하나로 모든 매장이 끊기지 않게. 점검 MFLOWOPS-1 · MDOCSA-1).
+/// 닿지 않거나 사용량이 넘쳐 해 보지도 못했으면 `checked: false`도 더해요(3차 점검 A5-setup-2). 예전 연결이 이미
+/// 틀렸으면(출퇴근에서 키를 새로 만든 때) 처음 설치처럼 넣고 나서 해 봐요.
 pub async fn connect(_g: SetupGuard, State(st): State<St>, ApiJson(v): ApiJson) -> ApiResult {
     let line = v
         .get("line")
         .and_then(Value::as_str)
         .ok_or_else(|| ApiError::of(Code::BadRequest).field("line"))?;
     let (url, key) = parse_line(line)?;
+    // 3차 점검 A5-setup-2: '닿지 않음'·사용량 넘침처럼 키가 틀린 것이 아닌 때에도 예전 연결은 살아 있을 수 있어요.
+    let old_state = st.door.status().state;
     let working = setup_done_at(&st.cfg).is_some()
-        && st.door.status().state == DoorState::Ok
+        && !matches!(old_state, DoorState::BadKey | DoorState::NotActive)
         && !st.mode.not_active()
         && st
             .settings
@@ -219,6 +222,13 @@ pub async fn connect(_g: SetupGuard, State(st): State<St>, ApiJson(v): ApiJson) 
         if let Err(e) = st.door.try_hello(&url, &key).await {
             let mut out = connect_failed(&st, e);
             out["kept_old"] = json!(true);
+            // 닿지 않음 · 사용량 넘침(잠깐 실패)이면 그 한 줄이 틀렸다고 확인한 것이 아니라 해 보지 못했어요(화면이
+            // '잠시 뒤 다시'라고 해요). 오래된 배포 · 접근 설정은 그 한 줄의 배포가 답한 것이라 확인한 거예요(검토 반영).
+            if out["result"] == json!("down")
+                && matches!(out["door_state"].as_str(), Some("unreachable" | "quota"))
+            {
+                out["checked"] = json!(false);
+            }
             log_connect(&st, &out);
             return Ok(Out(out));
         }
@@ -231,10 +241,12 @@ pub async fn connect(_g: SetupGuard, State(st): State<St>, ApiJson(v): ApiJson) 
         })
         .await?;
     st.settings.reload(&st.db).await?;
-    let reply = if working {
+    let reply = if working && old_state == DoorState::Ok {
         // 넣기 전에 그 한 줄로 이미 됐어요.
         Ok(())
     } else {
+        // 예전 상태가 `ok`가 아니었으면 넣은 값으로 한 번 더 불러 연결 상태도 새로 봐요(`try_hello`는 상태를 남기지
+        // 않아요. 3차 점검 A5-setup-2).
         st.door
             .call_without_epoch(
                 "hello",

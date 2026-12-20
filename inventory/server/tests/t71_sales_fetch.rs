@@ -487,6 +487,46 @@ fn failed_plan_list_keeps_previous_support() {
     assert!(!ch.iter().any(|x| x["what"] == "dev_del"), "{ch:?}");
 }
 
+/// 3차 점검 A4-fetch-1(검토 반영): 통신사를 통째로 앞 판으로 쓴 날에도 앞 판의 '… 공시는 ○월 ○일 자료예요' 알림을
+/// 옮겨요. 그래야 그다음 날 같은 단말 공시를 또 못 받아도 날짜가 처음 받은 날로 이어져요.
+#[test]
+fn whole_previous_carrier_keeps_support_note() {
+    let ts = server(12);
+    let fake = &ts.sales_web;
+    let r1 = fetch(&ts, Why::Daily);
+    let lost = zn::code(4);
+    let note = format!("SK {lost} 공시는 {} 자료예요", md(&snap(&ts, r1)["v"]));
+    // 둘째 날: 4번 단말 공시만 못 받아요.
+    ts.clock.add(24 * HOUR);
+    let plans4 = req_plans(BASE, "SKT", &zn::idx("SKT", 4)).url;
+    fake.fail(&plans4, WebErr::Net);
+    let r2 = fetch(&ts, Why::Daily);
+    let s2 = snap(&ts, r2);
+    assert!(notes(&s2).contains(&note), "{:?}", notes(&s2));
+    // 셋째 날: SK 단말 목록을 못 받아 SK 통째로 앞 판(둘째 날)을 써요. 4번 단말 공시는 여전히 첫날 것이에요.
+    ts.clock.add(24 * HOUR);
+    let devs = req_devices(BASE, "SKT").url;
+    fake.fail(&devs, WebErr::Status(500));
+    let r3 = fetch(&ts, Why::Daily);
+    let s3 = snap(&ts, r3);
+    assert!(notes(&s3).contains(&note), "{:?}", notes(&s3));
+    // 넷째 날: SK는 다시 받지만 4번 단말 공시는 또 못 받아요. 날짜는 둘째 날로 밀리지 않고 첫날이에요.
+    ts.clock.add(24 * HOUR);
+    fake.pass(&devs);
+    let r4 = fetch(&ts, Why::Daily);
+    let s4 = snap(&ts, r4);
+    assert_eq!(s4["cv"]["SKT"], s4["v"]);
+    assert!(notes(&s4).contains(&note), "{:?}", notes(&s4));
+    // 다섯째 날: 4번 단말 공시를 또 못 받고 SK 단말이 다섯으로 줄어 SK 통째로 앞 판을 써요. 같은 알림은 한 번만이에요.
+    ts.clock.add(24 * HOUR);
+    zn::world_car(fake, BASE, "SKT", 5);
+    let r5 = fetch(&ts, Why::Daily);
+    let s5 = snap(&ts, r5);
+    assert_eq!(s5["cv"]["SKT"], s4["v"], "SK는 앞 판");
+    let n5 = notes(&s5);
+    assert_eq!(n5.iter().filter(|n| **n == note).count(), 1, "{n5:?}");
+}
+
 /// 앞 판이 없거나 앞 판에도 없던 단말은 그대로 빠지고, 요금제가 바뀌었으면 앞 판 공시를 이번 요금제 차례로 옮겨요(앞
 /// 판에 없던 요금제는 빈칸).
 #[test]
@@ -961,6 +1001,36 @@ fn shrunk_plan_list_takes_whole_previous_carrier() {
     assert_eq!(s3["car"]["SKT"]["plans"].as_array().unwrap().len(), 15);
 }
 
+/// 3차 점검 A4-fetch-1: 요금제가 크게 줄어 앞 판을 쓴 다음 받기에도 같은 개수로 오면 정말 줄어든 것으로 보고 새
+/// 요금제를 써요(전에는 앞 판의 긴 목록과만 견줘 새 요금제가 끝내 들어오지 못했어요).
+#[test]
+fn shrunk_plan_list_taken_when_repeated() {
+    let ts = server(3);
+    skt_plans(&ts, 30, json!(300_000));
+    let r1 = fetch(&ts, Why::Daily);
+    let s1 = snap(&ts, r1);
+    ts.clock.add(24 * HOUR);
+    skt_plans(&ts, 10, json!(300_000));
+    let r2 = fetch(&ts, Why::Daily);
+    assert_eq!(run_row(&ts, r2)["result"], "partial");
+    let s2 = snap(&ts, r2);
+    assert_eq!(s2["car"]["SKT"]["plans"].as_array().unwrap().len(), 30);
+    assert_eq!(s2["cv"]["SKT"], s1["v"]);
+    // 둘째 10개: 줄어든 채 이어져서 새 요금제를 써요.
+    ts.clock.add(24 * HOUR);
+    let r3 = fetch(&ts, Why::Daily);
+    let row = run_row(&ts, r3);
+    assert_eq!(row["result"], "ok", "{row}");
+    let s3 = snap(&ts, r3);
+    assert_eq!(s3["car"]["SKT"]["plans"].as_array().unwrap().len(), 10);
+    assert_eq!(s3["cv"]["SKT"], s3["v"]);
+    assert!(
+        notes(&s3).contains(&"SK 요금제가 10개로 줄어든 채 이어져 새 요금제를 써요".to_string()),
+        "{:?}",
+        notes(&s3)
+    );
+}
+
 /// 부가·보험·카드 목록도 크게 줄어 오면(앞 10개 이상 → 절반 아래) 빈 목록처럼 그 목록만 앞 판을 써요. 유심은
 /// 비어도 되는 목록이라 줄어도 받은 그대로예요.
 #[test]
@@ -1016,6 +1086,137 @@ fn shrunk_list_uses_previous_list() {
     );
 }
 
+/// 자료 묶음의 `v`(`YYYY-MM-DD HH:mm`) → 알림 글의 `M월 D일 HH:mm`.
+fn md(v: &Value) -> String {
+    let s = v.as_str().expect("v");
+    let (date, hm) = s.split_once(' ').expect("날짜와 시각");
+    let mut it = date.split('-').skip(1);
+    let m: u32 = it.next().unwrap().parse().unwrap();
+    let d: u32 = it.next().unwrap().parse().unwrap();
+    format!("{m}월 {d}일 {hm}")
+}
+
+/// SK 부가 목록을 `n`개(지어낸 가상부가)로 바꿔요.
+fn skt_sups(ts: &TestServer, n: usize) {
+    let rows: Vec<Value> = (0..n)
+        .map(|k| json!({"service_name": format!("가상부가{k:02}"), "service_fee": 3300, "service_type": "부가"}))
+        .collect();
+    ts.sales_web.answer(
+        &req_sups(BASE, "SKT").url,
+        &json!({ "data": rows }).to_string(),
+    );
+}
+
+/// 3차 점검 A4-fetch-1: 앞 판 목록을 쓸 때 알림 날짜는 그 목록을 실제로 받은 날이에요(다음 날 앞 판의 받기 시각으로
+/// 밀리지 않아요). 크게 줄어든 목록이 다음 받기에도 같은 개수로 오면 정말 줄어든 것으로 보고 새 목록을 써요.
+#[test]
+fn shrunk_list_keeps_first_date_then_takes_repeat() {
+    let ts = server(3);
+    skt_sups(&ts, 20);
+    let r1 = fetch(&ts, Why::Daily);
+    let d1 = md(&snap(&ts, r1)["v"]);
+    // 둘째 날 5개: 앞 판(첫날) 20개를 써요.
+    ts.clock.add(24 * HOUR);
+    skt_sups(&ts, 5);
+    let r2 = fetch(&ts, Why::Daily);
+    assert_eq!(run_row(&ts, r2)["result"], "partial");
+    let s2 = snap(&ts, r2);
+    assert_eq!(s2["car"]["SKT"]["sups"].as_array().unwrap().len(), 20);
+    assert!(
+        notes(&s2).contains(&format!("SK 부가 목록이 5개로 줄어 {d1} 자료를 써요")),
+        "{:?}",
+        notes(&s2)
+    );
+    // 셋째 날 6개(앞 받기와 개수가 달라요): 그대로 앞 자료이고, 날짜는 둘째 날이 아니라 첫날이에요.
+    ts.clock.add(24 * HOUR);
+    skt_sups(&ts, 6);
+    let r3 = fetch(&ts, Why::Daily);
+    assert_eq!(run_row(&ts, r3)["result"], "partial");
+    let s3 = snap(&ts, r3);
+    assert_eq!(s3["car"]["SKT"]["sups"].as_array().unwrap().len(), 20);
+    assert!(
+        notes(&s3).contains(&format!("SK 부가 목록이 6개로 줄어 {d1} 자료를 써요")),
+        "{:?}",
+        notes(&s3)
+    );
+    // 넷째 날도 6개: 줄어든 채 이어져서 새 목록을 써요(결과는 성공, 상담 화면에 알려요).
+    ts.clock.add(24 * HOUR);
+    let r4 = fetch(&ts, Why::Daily);
+    let row = run_row(&ts, r4);
+    assert_eq!(row["result"], "ok", "{row}");
+    let s4 = snap(&ts, r4);
+    assert_eq!(s4["car"]["SKT"]["sups"].as_array().unwrap().len(), 6);
+    assert_eq!(s4["cv"]["SKT"], s4["v"]);
+    assert!(
+        notes(&s4).contains(&"SK 부가 목록이 6개로 줄어든 채 이어져 새 목록을 써요".to_string()),
+        "{:?}",
+        notes(&s4)
+    );
+    // 다섯째 날은 그대로 새 자료예요(알림 없음).
+    ts.clock.add(24 * HOUR);
+    let r5 = fetch(&ts, Why::Daily);
+    assert_eq!(run_row(&ts, r5)["result"], "ok");
+    assert!(
+        notes(&snap(&ts, r5)).is_empty(),
+        "{:?}",
+        notes(&snap(&ts, r5))
+    );
+    // 이틀 내리 못 받아도 날짜는 그 목록을 받은 날(다섯째 날)이에요.
+    ts.sales_web
+        .fail(&req_sups(BASE, "SKT").url, WebErr::Status(500));
+    let d5 = md(&snap(&ts, r5)["v"]);
+    ts.clock.add(24 * HOUR);
+    let r6 = fetch(&ts, Why::Daily);
+    let s6 = snap(&ts, r6);
+    assert!(
+        notes(&s6).contains(&format!("SK 부가 목록을 못 받아 {d5} 자료를 써요")),
+        "{:?}",
+        notes(&s6)
+    );
+    ts.clock.add(24 * HOUR);
+    let r7 = fetch(&ts, Why::Daily);
+    let s7 = snap(&ts, r7);
+    assert_eq!(s7["car"]["SKT"]["sups"].as_array().unwrap().len(), 6);
+    assert!(
+        notes(&s7).contains(&format!("SK 부가 목록을 못 받아 {d5} 자료를 써요")),
+        "{:?}",
+        notes(&s7)
+    );
+}
+
+/// 3차 점검 A4-fetch-1(검토 반영): 유선 목록도 이틀 넘게 못 받거나 비어 오면 알림 날짜는 그 목록을 실제로 받은
+/// 날이에요(앞 판의 받기 시각으로 날마다 하루씩 밀리지 않아요).
+#[test]
+fn wired_list_keeps_first_date() {
+    let ts = server(3);
+    let fake = &ts.sales_web;
+    let r1 = fetch(&ts, Why::Daily);
+    let s1 = snap(&ts, r1);
+    let d1 = md(&s1["v"]);
+    let url = req_wired(BASE, "KT", "INTERNET").url;
+    fake.fail(&url, WebErr::Status(500));
+    let want = format!("KT 유선 인터넷 목록을 못 받아 {d1} 자료를 써요");
+    for day in 2..=3 {
+        ts.clock.add(24 * HOUR);
+        let r = fetch(&ts, Why::Daily);
+        let s = snap(&ts, r);
+        assert_eq!(s["wired"]["KT"]["INTERNET"], s1["wired"]["KT"]["INTERNET"]);
+        assert!(notes(&s).contains(&want), "{day}일째 {:?}", notes(&s));
+    }
+    // 넷째 날은 빈 목록으로 와도 그대로 첫날 자료이고 날짜도 첫날이에요.
+    fake.pass(&url);
+    fake.answer(&url, r#"{"data":[]}"#);
+    ts.clock.add(24 * HOUR);
+    let r4 = fetch(&ts, Why::Daily);
+    let s4 = snap(&ts, r4);
+    assert_eq!(s4["wired"]["KT"]["INTERNET"], s1["wired"]["KT"]["INTERNET"]);
+    assert!(
+        notes(&s4).contains(&format!("KT 유선 인터넷 목록이 비어 {d1} 자료를 써요")),
+        "{:?}",
+        notes(&s4)
+    );
+}
+
 /// 공시를 읽을 수 없는 모양("500,000원")으로 보내면 모두 0원이 돼요. 앞 판은 아니었는데 공시 칸이 절반 넘게 0원이면
 /// '일부 어제 자료'로 적어 [자료]에서 알 수 있게 해요(받은 자료는 그대로 써요).
 #[test]
@@ -1033,10 +1234,43 @@ fn support_turned_mostly_zero_is_partial() {
         "{:?}",
         problems(&row)
     );
-    // 이튿날도 0원이면 앞 판도 0원이라 다시 적지 않아요.
+    // 3차 점검 A4-fetch-3: 상담 화면에도 알려요.
+    let warn = "SK 공시가 대부분 0원으로 왔어요. 공시를 확인하고 상담해요".to_string();
+    assert!(
+        notes(&snap(&ts, r2)).contains(&warn),
+        "{:?}",
+        notes(&snap(&ts, r2))
+    );
+    // 이튿날도 0원이면 앞 판도 0원이지만, 앞 판에 남긴 표시로 계속 '일부 어제 자료'와 알림이에요.
     ts.clock.add(24 * HOUR);
     let r3 = fetch(&ts, Why::Daily);
-    assert_eq!(run_row(&ts, r3)["result"], "ok");
+    let row = run_row(&ts, r3);
+    assert_eq!(row["result"], "partial", "{row}");
+    assert!(
+        problems(&row).contains(&"SK 공시가 절반 넘게 0원이에요(앞 자료도 그랬어요)".to_string()),
+        "{:?}",
+        problems(&row)
+    );
+    assert!(
+        notes(&snap(&ts, r3)).contains(&warn),
+        "{:?}",
+        notes(&snap(&ts, r3))
+    );
+    // 공시가 다시 읽히면 알림이 없어져요.
+    ts.clock.add(24 * HOUR);
+    skt_plans(&ts, 5, json!(300_000));
+    let r4 = fetch(&ts, Why::Daily);
+    assert_eq!(run_row(&ts, r4)["result"], "ok");
+    assert!(!notes(&snap(&ts, r4)).contains(&warn));
+    // 다시 0원이 되면 또 알리고, 이어지는 동안 계속 알려요.
+    ts.clock.add(24 * HOUR);
+    skt_plans(&ts, 5, json!(0));
+    let r5 = fetch(&ts, Why::Daily);
+    assert_eq!(run_row(&ts, r5)["result"], "partial");
+    ts.clock.add(24 * HOUR);
+    let r6 = fetch(&ts, Why::Daily);
+    assert_eq!(run_row(&ts, r6)["result"], "partial", "표시가 이어져요");
+    assert!(notes(&snap(&ts, r6)).contains(&warn));
 }
 
 /// 마지막 점검 A2: 통신사 자료를 다 받은 뒤 고를 수 있는 단계(유선 15목록)가 연달아 실패해 멈춰도 받기를 버리지

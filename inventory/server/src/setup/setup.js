@@ -254,7 +254,11 @@ async function connect() {
   // 설치를 마치고 연결이 되는 서버에서 새 한 줄이 안 되면 서버는 그 한 줄을 넣지 않아요(점검 MFLOWOPS-1).
   const kept = r.data.kept_old === true;
   const before = kept ? "새 한 줄로는 안 돼서 예전 연결을 그대로 뒀어요. " : "";
-  if (result === "down") {
+  if (kept && result === "down" && r.data.checked === false) {
+    // 닿지 않거나 사용량이 넘쳐 그 한 줄을 해 보지 못했어요(틀렸다고 확인한 것이 아니에요. 3차 점검 A5-setup-2).
+    // 오래된 배포 · 접근 설정은 그 한 줄의 배포가 답한 것이라 아래 '새 한 줄로는 안 돼서'예요.
+    say("connect-result", `새 한 줄을 확인하지 못했어요: ${downText(r.data.door_state)} 예전 연결을 그대로 뒀어요. 잠시 뒤 [연결 확인]을 다시 눌러요.`, true);
+  } else if (result === "down") {
     say("connect-result", before + downText(r.data.door_state), true);
   } else if (kept && result === "not_active") {
     say("connect-result", `${before}그 한 줄은 이 PC가 재고 서버가 아닌 출퇴근의 것이에요. 쓰는 출퇴근의 [연결 정보 보기]에서 한 줄을 다시 받아요.`, true);

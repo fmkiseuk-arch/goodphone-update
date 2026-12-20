@@ -25,7 +25,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-/// 작업 폴더의 결과 파일 `{v:1, last_at, result, from, to}`.
+/// 작업 폴더의 결과 파일 `{v:1, last_at, result, from, to, why?}`(`why`는 되돌림·실패의 까닭).
 pub const STATE_FILE: &str = "cloudflared-update.json";
 /// `<D>`의 `probe` 부탁 `{v:1, at}`.
 pub const PROBE_REQUEST: &str = "cloudflared-probe-request.json";
@@ -156,9 +156,30 @@ fn read_state(work_dir: &Path) -> Option<(i64, String)> {
     ))
 }
 
+/// 앞 번에 되돌림이 안 됐으면(`failed`·`rollback`) 그때의 (옛 판, 새 판). 3차 점검 A4-fetch-2.
+fn rollback_left(work_dir: &Path) -> Option<(String, String)> {
+    let v: Value =
+        serde_json::from_str(&fs::read_to_string(work_dir.join(STATE_FILE)).ok()?).ok()?;
+    if v.get("result")?.as_str()? != "failed" || v.get("why")?.as_str()? != "rollback" {
+        return None;
+    }
+    let from = v.get("from")?.as_str()?;
+    let to = v.get("to")?.as_str()?;
+    // 사본 이름에 넣는 판이라 판 글자만 받아요.
+    let plain = !from.is_empty()
+        && from
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-');
+    plain.then(|| (from.to_string(), to.to_string()))
+}
+
 /// 결과를 상태 파일과 로그에 남겨요.
 fn record(log: &Log, work_dir: &Path, now: i64, r: &CfResult, from: &str, to: &str) {
-    let v = json!({"v": 1, "last_at": now, "result": r.code(), "from": from, "to": to});
+    let mut v = json!({"v": 1, "last_at": now, "result": r.code(), "from": from, "to": to});
+    // 3차 점검 A4-fetch-2: 다음 번이 되돌림 실패를 알아보게 까닭도 적어요.
+    if let CfResult::RolledBack { why, .. } | CfResult::Failed(why) = r {
+        v["why"] = json!(why);
+    }
     if let Err(e) = write_checked(work_dir, STATE_FILE, &v.to_string()) {
         log.line("cfupdate_state", &[("kind", io_kind(&e))]);
     }
@@ -285,8 +306,24 @@ pub fn run(host: &dyn CfHost, data_dir: &Path, work_dir: &Path, force: bool) -> 
         record(&log, work_dir, now, &r, "", "");
         return r;
     };
+    // 3차 점검 A4-fetch-2: 앞 번에 되돌림이 안 됐고 그때의 새 판이 그대로면, 업데이트(사본 하나 규칙으로 옛 판 사본을
+    // 지워요) 대신 남은 옛 판 사본으로 되돌림을 다시 해 봐요.
+    let now_ver = host.version(&exe);
+    if let Some((old, new)) = rollback_left(work_dir) {
+        let copy = work_dir
+            .join("cloudflared")
+            .join(format!("cloudflared-{old}.exe"));
+        if now_ver.as_deref().unwrap_or_default() == new
+            && copy.is_file()
+            && refuse_reparse(work_dir, &copy).is_ok()
+        {
+            let r = roll_back(host, &exe, &copy, &old, &new, "retry");
+            record(&log, work_dir, now, &r, &old, &new);
+            return r;
+        }
+    }
     // 4. 지금 판.
-    let Some(from) = host.version(&exe) else {
+    let Some(from) = now_ver else {
         let r = CfResult::Failed("no_version");
         record(&log, work_dir, now, &r, "", "");
         return r;

@@ -356,7 +356,84 @@ fn rollback_starts_service_even_if_put_back_fails() {
     );
     assert_eq!(host.exe_bytes(), b"v2", "exe는 건드리지 못했어요");
     assert_eq!(state(&w)["result"], json!("failed"));
+    assert_eq!(state(&w)["why"], json!("rollback"));
     assert_eq!(run(&host, &d, &w, false), CfResult::Skipped("not_due"));
+    // 3차 점검 A4-fetch-2: 하루 뒤에는 새 업데이트가 아니라 남은 옛 판 사본으로 되돌림을 다시 해 봐요(옛 판 사본을
+    // 지우고 망가진 새 판을 사본으로 두지 않아요). 아직도 안 되면 그대로 실패이고 사본도 그대로예요.
+    host.now += RETRY_MS;
+    host.calls.borrow_mut().clear();
+    assert_eq!(run(&host, &d, &w, false), CfResult::Failed("rollback"));
+    assert_eq!(host.calls(), ["stop", "start"]);
+    assert_eq!(copies(&w), ["cloudflared-2026.1.0.exe"]);
+    assert_eq!(host.exe_bytes(), b"v2");
+    assert_eq!(state(&w)["why"], json!("rollback"));
+    // 막던 것이 풀리면 되돌려요.
+    fs::remove_dir_all(exe.with_file_name("cloudflared.exe.gp-new")).unwrap();
+    host.now += RETRY_MS;
+    host.calls.borrow_mut().clear();
+    assert_eq!(
+        run(&host, &d, &w, false),
+        CfResult::RolledBack {
+            from: "2026.1.0".to_string(),
+            to: "2026.2.0".to_string(),
+            why: "retry",
+        }
+    );
+    assert_eq!(host.calls(), ["stop", "start"]);
+    assert_eq!(host.exe_bytes(), b"v1");
+    assert_eq!(copies(&w), ["cloudflared-2026.1.0.exe"]);
+    assert_eq!(state(&w)["result"], json!("rolled_back"));
+}
+
+/// 3차 점검 A4-fetch-2: 새 판의 판을 읽지 못해(망가짐) 되돌리다 실패했으면, 하루 뒤에도 판을 못 읽는 그 exe를 옛 판
+/// 사본으로 되돌려 봐요(전에는 '판을 못 읽음'으로만 끝나 날마다 그대로였어요).
+#[test]
+fn unreadable_new_version_rollback_is_retried() {
+    let tmp = tempfile::tempdir().unwrap();
+    let d = tmp.path().join("D");
+    let w = work(tmp.path());
+    let mut host = FakeHost::new(tmp.path());
+    host.next = Some(b"broken".to_vec());
+    let exe = host.exe.clone().unwrap();
+    fs::create_dir_all(exe.with_file_name("cloudflared.exe.gp-new").join("x")).unwrap();
+    assert_eq!(run(&host, &d, &w, false), CfResult::Failed("rollback"));
+    assert_eq!(host.exe_bytes(), b"broken");
+    fs::remove_dir_all(exe.with_file_name("cloudflared.exe.gp-new")).unwrap();
+    host.now += RETRY_MS;
+    host.calls.borrow_mut().clear();
+    assert_eq!(
+        run(&host, &d, &w, false),
+        CfResult::RolledBack {
+            from: "2026.1.0".to_string(),
+            to: String::new(),
+            why: "retry",
+        }
+    );
+    assert_eq!(host.calls(), ["stop", "start"]);
+    assert_eq!(host.exe_bytes(), b"v1");
+    assert_eq!(copies(&w), ["cloudflared-2026.1.0.exe"]);
+    // 사람이 그 사이 다른 판을 깔았으면(앞 번의 새 판이 아니면) 되돌리지 않고 여느 때처럼 해요.
+    let tmp = tempfile::tempdir().unwrap();
+    let d = tmp.path().join("D");
+    let w = work(tmp.path());
+    let mut host = FakeHost::new(tmp.path());
+    host.probe = Some(false);
+    let exe = host.exe.clone().unwrap();
+    fs::create_dir_all(exe.with_file_name("cloudflared.exe.gp-new").join("x")).unwrap();
+    assert_eq!(run(&host, &d, &w, false), CfResult::Failed("rollback"));
+    fs::remove_dir_all(exe.with_file_name("cloudflared.exe.gp-new")).unwrap();
+    fs::write(&exe, b"v1").unwrap();
+    host.probe = Some(true);
+    host.now += RETRY_MS;
+    host.calls.borrow_mut().clear();
+    assert_eq!(
+        run(&host, &d, &w, false),
+        CfResult::Updated {
+            from: "2026.1.0".to_string(),
+            to: "2026.2.0".to_string(),
+        }
+    );
+    assert_eq!(host.calls(), ["update", "stop", "start", "probe"]);
 }
 
 /// `dir` 아래의 파일(폴더 빼고) 모두.

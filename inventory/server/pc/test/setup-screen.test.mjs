@@ -141,7 +141,11 @@ test('connect_kept_old_says_old_line_stays', async () => {
   // 그렇다고 말하고, '②로 가요'처럼 처음 설치의 말을 하지 않아요. 붙여 넣은 글도 지우지 않아요.
   for (const [answer, why] of [
     [{ result: 'bad_key', kept_old: true }, '연결 정보 보기'],
-    [{ result: 'down', door_state: 'unreachable', kept_old: true }, 'unreachable'],
+    [{ result: 'down', door_state: 'unreachable', kept_old: true, checked: false }, 'unreachable'],
+    [{ result: 'down', door_state: 'quota', kept_old: true, checked: false }, '출퇴근 사용량이 넘쳤어요'],
+    // 새 한 줄의 배포가 답했는데 안 된 것(오래된 배포 · 접근 설정)은 확인한 것이에요(검토 반영).
+    [{ result: 'down', door_state: 'access_setting', kept_old: true }, '출퇴근 접근 설정을 봐 주세요'],
+    [{ result: 'down', door_state: 'old_deploy', kept_old: true }, '출퇴근 배포가 오래됐어요'],
     [{ result: 'not_active', kept_old: true }, '재고 서버가 아닌'],
   ]) {
     const page = await boot((method, path) => {
@@ -156,6 +160,16 @@ test('connect_kept_old_says_old_line_stays', async () => {
     assert.ok(!text.includes('②로 가요'), text);
     assert.ok(page.$('connect-result').classes.has('bad'), `빨간 글: ${answer.result}`);
     assert.equal(page.$('line-input').value, '붙여 넣은 한 줄', '붙여 넣은 글은 그대로');
+    // 3차 점검 A5-setup-2: 닿지 않아 해 보지 못했으면 '안 돼서'가 아니라 '확인하지 못했어요 · 잠시 뒤 다시'예요.
+    // '새 한 줄로는 안 돼서'는 줄이 틀렸다고 분명할 때(bad_key · not_active)만 써요.
+    if (answer.checked === false) {
+      assert.ok(text.includes('새 한 줄을 확인하지 못했어요'), text);
+      assert.ok(text.includes('잠시 뒤'), text);
+      assert.ok(!text.includes('안 돼서'), text);
+    } else {
+      assert.ok(text.includes('새 한 줄로는 안 돼서'), text);
+      assert.ok(!text.includes('잠시 뒤'), text);
+    }
   }
 });
 

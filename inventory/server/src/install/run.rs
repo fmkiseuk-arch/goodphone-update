@@ -24,7 +24,8 @@ pub fn found_now(program_dir: &Path, data_dir: &Path) -> Found {
     }
 }
 
-/// `restore` 명령과 `설치.cmd` 메뉴 3의 몸: 폴더의 백업을 맞춰 두고, 윈도우에 서비스가 있으면 다시 켜서 바꿔 넣어요.
+/// `restore` 명령과 `설치.cmd` 메뉴 3(여벌 PC)의 몸: 폴더의 백업을 맞춰 두고, 윈도우에 서비스가 있으면 다시 켜서
+/// 바꿔 넣어요.
 pub fn restore_and_restart(
     folder: &Path,
     data_dir: &Path,
@@ -34,7 +35,67 @@ pub fn restore_and_restart(
     // 바꿔 넣을 때 지금 DB는 `db/before-restore-<때>/`로 옮겨져요(`restore::apply_pending`). 설치를 마친 PC일 때만
     // 그렇다고 말해요(여벌 PC의 서비스가 만든 빈 DB는 말할 자료가 아니에요. 설치 화면과 같은 기준. 점검 MFLOWOPS-7).
     let had_db = crate::ops::setup_done_at(&cfg).is_some();
-    let staged = restore::stage_from_folder(&cfg, folder, SystemClock.pc_now_ms())
+    stage_and_tell(&cfg, folder, out)?;
+    swap_in(&cfg, had_db, out)
+}
+
+/// 설치를 마친 PC의 메뉴 3(점검 OPS-1 · A5-setup-3): 먼저 맞추고 어느 때의 백업까지 되살리는지(건너뛴 것까지) 말한
+/// 뒤 그 때를 넣어 바꿀지 물어요. 묻는 동안은 `pending.json`을 옮겨 둬서 창을 닫거나 서비스가 다시 켜져도 바꿔 넣지
+/// 않아요(창을 닫아 남은 것은 서버가 다음에 켤 때 지워요). y면 되돌려 놓고 다시 켜서 바꿔 넣어요. y가 아니면 맞춘
+/// 것을 지워요.
+fn ask_then_restore(
+    cfg: &ServerConfig,
+    folder: &Path,
+    input: &mut dyn BufRead,
+    out: &mut dyn Write,
+) -> Result<(), String> {
+    let staged = stage_and_tell(cfg, folder, out)?;
+    if let Err(e) = restore::hold_staged(cfg) {
+        discard_or_say(cfg)?;
+        return Err(format!(
+            "맞춘 백업을 잠시 옮겨 두지 못해 그만뒀어요({}). 바뀐 것은 없어요. 메뉴 3을 다시 해요.",
+            crate::log::io_kind(&e)
+        ));
+    }
+    let _ = write!(
+        out,
+        "이 PC의 지금 자료를 {} 백업으로 바꿔요. 백업 뒤에 PC에서 한 확인·값 넣기는 사라지고 모두 다시 로그인해요. 바꿀까요? 바꾸려면 y, 아니면 엔터: ",
+        kst_point(staged.backup_at)
+    );
+    let _ = out.flush();
+    if !yes_choice(&read_line(input)) {
+        discard_or_say(cfg)?;
+        let _ = writeln!(out, "그만뒀어요. 바뀐 것은 없어요.");
+        return Ok(());
+    }
+    if let Err(e) = restore::release_staged(cfg) {
+        let _ = restore::discard_staged(cfg);
+        return Err(format!(
+            "맞춘 백업을 제자리에 두지 못했어요({}). 바뀐 것은 없어요. 메뉴 3을 다시 해요.",
+            crate::log::io_kind(&e)
+        ));
+    }
+    swap_in(cfg, true, out)
+}
+
+/// 맞춘 것을 지워요. `pending.json`을 지우지 못하면 다음에 켤 때 바뀌니 그렇다고 말해요.
+fn discard_or_say(cfg: &ServerConfig) -> Result<(), String> {
+    restore::discard_staged(cfg).map_err(|e| {
+        format!(
+            "맞춘 백업을 지우지 못했어요({}). 이대로 PC를 다시 시작하면 그 백업으로 바뀌어요. 이 줄을 글로 적어 개발자에게 보내요",
+            crate::log::io_kind(&e)
+        )
+    })
+}
+
+/// 폴더의 백업을 맞춰 두고(`pending.json`) 무엇을 되살리는지 말해요: 백업 이름, 어느 때까지, 건너뛴 사진 폴더, 온전하지
+/// 않아 건너뛴 가장 새 전체 백업이나 빠진 바뀐 줄.
+fn stage_and_tell(
+    cfg: &ServerConfig,
+    folder: &Path,
+    out: &mut dyn Write,
+) -> Result<restore::Staged, String> {
+    let staged = restore::stage_from_folder(cfg, folder, SystemClock.pc_now_ms())
         .map_err(|e| restore_error_text(e.as_str()))?;
     let _ = writeln!(out, "되살릴 준비가 됐어요({}).", staged.backup_id);
     let _ = writeln!(out, "{} 백업까지 되살려요.", kst_point(staged.backup_at));
@@ -60,6 +121,13 @@ pub fn restore_and_restart(
         let left = restore::deltas_left(folder, &staged.backup_id);
         let _ = writeln!(out, "{}", full_only_text(&left));
     }
+    Ok(staged)
+}
+
+/// 맞춰 둔 뒤: 윈도우에 서비스가 있으면 다시 켜서 바꿔 넣고, 없으면 맞춰 뒀다고만 해요.
+fn swap_in(cfg: &ServerConfig, had_db: bool, out: &mut dyn Write) -> Result<(), String> {
+    #[cfg(not(windows))]
+    let _ = cfg;
     #[cfg(windows)]
     {
         use crate::launcher::{hello_version, SERVICE_NAME};
@@ -71,7 +139,7 @@ pub fn restore_and_restart(
         ) {
             let wait = Duration::from_secs(60);
             // 다시 켜기 전에 있던 `db\restore-failed-…` 폴더들(뒤에 새로 생겼는지 봐요).
-            let failed_before = restore::failed_dirs(&cfg);
+            let failed_before = restore::failed_dirs(cfg);
             let _ = writeln!(out, "서비스를 다시 켜서 바꿔 넣어요 …");
             crate::winsvc::stop_service(SERVICE_NAME, wait)?;
             crate::winsvc::start_service(SERVICE_NAME, wait)?;
@@ -83,7 +151,7 @@ pub fn restore_and_restart(
                 }
                 std::thread::sleep(Duration::from_millis(500));
             }
-            return say_restarted(&cfg, &failed_before, had_db, out);
+            return say_restarted(cfg, &failed_before, had_db, out);
         }
     }
     let _ = writeln!(
@@ -167,9 +235,6 @@ fn restore_error_text(code: &str) -> String {
 
 /// 되살리기가 바꿔 넣은 뒤 예전 자료가 있는 곳(점검 OPS-1). 안내서 '문제 해결'의 되살리기 줄과 같은 글이에요.
 const OLD_DATA_KEPT: &str = r"예전 자료는 데이터 폴더의 db\before-restore-… 폴더에 그대로 있어요";
-
-/// 메뉴 3이 지금 자료를 바꾸기 전에 묻는 글(점검 OPS-1). 설치 화면의 [되살리기 시작]과 같은 뜻이에요.
-const REPLACE_ASK: &str = "이 PC의 지금 자료를 받은 백업으로 바꿔요. 백업 뒤에 PC에서 한 확인·값 넣기는 사라지고 모두 다시 로그인해요. 바꿀까요? 바꾸려면 y, 아니면 엔터: ";
 
 /// 연결 다시 하기(`setup-key`와 `설치.cmd` 메뉴 2): 한 번 열쇠(10분)를 만들어 윈도우면 그 주소로 브라우저를 열어요.
 /// 열쇠 글은 콘솔·로그·파일에 쓰지 않아요(파일에는 해시만).
@@ -274,18 +339,14 @@ pub fn install_flow(
                 let _ = out.flush();
                 return match folder_from_input(&read_line(input)) {
                     Some(folder) => {
-                        // 설치를 마친 PC는 바꾸기 전에 물어요. y가 아니면 아무것도 건드리지 않아요. 설치 화면의
-                        // [되살리기 시작]과 같은 기준이에요(여벌 PC의 빈 DB 파일로는 묻지 않아요. 점검 MFLOWOPS-7).
+                        // 설치를 마친 PC는 맞춘 것을 말한 뒤 바꾸기 전에 물어요. 설치 화면의 [되살리기 시작]과 같은
+                        // 기준이에요(여벌 PC의 빈 DB 파일로는 묻지 않아요. 점검 MFLOWOPS-7).
                         let cfg = ServerConfig::new(opts.data_dir.clone());
                         if crate::ops::setup_done_at(&cfg).is_some() {
-                            let _ = write!(out, "{REPLACE_ASK}");
-                            let _ = out.flush();
-                            if !yes_choice(&read_line(input)) {
-                                let _ = writeln!(out, "그만뒀어요. 바뀐 것은 없어요.");
-                                return Ok(());
-                            }
+                            ask_then_restore(&cfg, &folder, input, out)
+                        } else {
+                            restore_and_restart(&folder, &opts.data_dir, out)
                         }
-                        restore_and_restart(&folder, &opts.data_dir, out)
                     }
                     None => Ok(()),
                 };

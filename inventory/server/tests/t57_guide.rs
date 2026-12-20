@@ -877,6 +877,34 @@ fn sales1_guide_names_the_jump_row_and_the_download() {
 }
 
 #[test]
+fn sales1_guide_partial_row_tells_shrink_and_zero_rules() {
+    // 3차 점검 A4-fetch-1 · A4-fetch-3: '일부 어제 자료' 줄은 크게 줄면 앞 자료(다음 받기에도 같으면 새 자료), 앞 공시
+    // 이어 쓰기, 공시가 대부분 0원일 때 할 일을 말해요. 서버가 넣는 글과 같은 말이에요.
+    let text = read(SALES1);
+    let row = help_row(&text, "결과가 '일부 어제 자료'예요");
+    for words in [
+        "절반 아래로 줄어 오면 앞 자료",
+        "다음 받기에도 같은 개수",
+        "줄어든 채 이어져",
+        "공시는 ○월 ○일",
+        "공시가 절반 넘게 0원이에요",
+        "공시가 대부분 0원으로 왔어요",
+        "개발자에게 바로 알려요",
+    ] {
+        assert!(row.contains(words), "{words}: {row}");
+    }
+    for words in [
+        "줄어든 채 이어져 새 목록을 써요",
+        "줄어든 채 이어져 새 요금제를 써요",
+        " 공시는 ",
+        "공시가 절반 넘게 0원이에요",
+        "공시가 대부분 0원으로 왔어요",
+    ] {
+        assert!(code_has("sales/fetch.rs", words), "{words}");
+    }
+}
+
+#[test]
 fn guide_has_rows_for_red_lines() {
     // 점검 OPS-7: 사장님이 PC 화면에서 정말 보는 빨간 줄마다 '문제 해결'에 줄이 있어요. 같은 말이 화면 코드에도 있어야
     // 해요(화면 글을 바꾸면 이 시험이 떨어져서 안내서 줄이 혼자 남지 않아요).
@@ -1083,6 +1111,34 @@ fn guide_update_and_restore_rows() {
         "{big}"
     );
     assert!(big.contains("**[취소]**"), "{big}");
+}
+
+#[test]
+fn guide_menu3_tells_backup_before_asking() {
+    // 점검 A5-setup-3: 메뉴 3은 어느 때의 백업까지 되살리는지(가장 새 전체 백업이 온전하지 않다는 말까지) 먼저 말하고
+    // 그 때를 넣어 물어요. 다시 해야 하면 엔터로 그만둬요(바뀐 것은 없어요).
+    let text = read(GUIDE);
+    let folder = help_row(&text, "출퇴근에 닿지 않는데 되살려야 해요");
+    let at = |words: &str| {
+        folder
+            .find(words)
+            .unwrap_or_else(|| panic!("{words}: {folder}"))
+    };
+    assert!(at("백업까지 되살려요.") < at("바꿀까요?"), "{folder}");
+    assert!(at("'가장 새 전체 백업(db-…)") < at("바꿀까요?"), "{folder}");
+    assert!(
+        folder.contains("이 PC의 지금 자료를 ○월 ○일 ○시 ○분 백업으로 바꿔요"),
+        "{folder}"
+    );
+    assert!(
+        folder.contains("엔터만 눌러요(바뀐 것은 없어요)"),
+        "{folder}"
+    );
+    assert!(code_has(
+        "install/run.rs",
+        "이 PC의 지금 자료를 {} 백업으로 바꿔요"
+    ));
+    assert!(code_has("install/run.rs", "그만뒀어요. 바뀐 것은 없어요."));
 }
 
 #[test]

@@ -205,6 +205,45 @@ pub fn clear_download_dir(cfg: &ServerConfig) -> io::Result<()> {
     remove_dir(&download_dir(cfg))
 }
 
+/// `<D>/restore/pending-held.json`(메뉴 3이 바꿀지 묻는 동안 `pending.json`을 옮겨 두는 곳. 켤 때 바꿔 넣지 않고,
+/// 창을 닫아 남았으면 지워요: `clear_held`).
+fn held_file(cfg: &ServerConfig) -> PathBuf {
+    cfg.restore_dir().join("pending-held.json")
+}
+
+/// 메뉴 3이 맞춘 뒤 바꿀지 묻는 동안 `pending.json`을 옆으로 옮겨 둬요. 그 사이 창을 닫거나 서비스가 다시 켜져도
+/// 바꿔 넣지 않게요(점검 A5-setup-3).
+pub fn hold_staged(cfg: &ServerConfig) -> io::Result<()> {
+    fs::rename(pending_file(cfg), held_file(cfg))
+}
+
+/// y를 받으면 옮겨 둔 것을 `pending.json`으로 되돌려요(다음 켤 때 바꿔 넣어요).
+pub fn release_staged(cfg: &ServerConfig) -> io::Result<()> {
+    fs::rename(held_file(cfg), pending_file(cfg))
+}
+
+/// 메뉴 3에서 y가 아니면 맞춘 것을 지워요: `pending.json`을 먼저 지우고(실패하면 `Err`. 그대로면 켤 때 바꿔 넣어요),
+/// 옮겨 둔 것·`staged/`·받는 폴더는 남아도 바꿔 넣지 않으니 되는 데까지 지워요.
+pub fn discard_staged(cfg: &ServerConfig) -> io::Result<()> {
+    remove_file(&pending_file(cfg))?;
+    let _ = remove_file(&held_file(cfg));
+    let _ = remove_dir(&staged_dir(cfg));
+    let _ = clear_download_dir(cfg);
+    Ok(())
+}
+
+/// 켤 때: 메뉴 3이 묻다 만 것(`pending-held.json`만 있고 `pending.json`은 없음, 창을 닫은 때)이 남았으면 맞춘 것
+/// (`staged/`)과 그 파일을 지워요(백업 크기만큼 디스크에 말없이 남지 않게). 그때 아직 묻던 메뉴 3은 y를 받아도
+/// 제자리에 두지 못해 '바뀐 것은 없어요'로 끝나요(3차 점검 A5-setup-3 검토 반영).
+pub fn clear_held(cfg: &ServerConfig) -> io::Result<()> {
+    if !held_file(cfg).exists() || pending_file(cfg).exists() {
+        return Ok(());
+    }
+    // 맞춘 것을 먼저 지워요(못 지우면 `pending-held.json`이 남아 다음 켤 때 다시 해 봐요).
+    remove_dir(&staged_dir(cfg))?;
+    remove_file(&held_file(cfg))
+}
+
 /// 조각을 이어 쓰며 크기·SHA-256을 함께 세요.
 struct Joiner {
     file: File,

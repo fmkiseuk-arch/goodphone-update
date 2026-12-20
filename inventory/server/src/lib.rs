@@ -187,6 +187,9 @@ pub fn build_state(parts: Parts) -> Result<St, StartError> {
     if let Err(e) = restore::clear_download_dir(&cfg) {
         log.line("restore_download_clear", &[("kind", log::io_kind(&e))]);
     }
+    if let Err(e) = restore::clear_held(&cfg) {
+        log.line("restore_held_clear", &[("kind", log::io_kind(&e))]);
+    }
     let had_pending = cfg.restore_dir().join("pending.json").exists();
     let applied = restore::apply_pending(&cfg, clock.now_ms()).map_err(|code| {
         log.line("restore_apply", &[("code", code)]);

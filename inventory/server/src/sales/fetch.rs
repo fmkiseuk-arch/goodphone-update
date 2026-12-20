@@ -482,8 +482,36 @@ impl Prev<'_> {
             .to_string()
     }
 
+    /// 그 목록을 실제로 받은 때(앞 판도 앞 목록을 썼으면 `lv`에 적힌 그때, 없으면 그 통신사 때). 3차 점검 A4-fetch-1.
+    fn list_when(&self, car: &str, k: &str) -> String {
+        self.0
+            .and_then(|p| p.get("lv")?.get(car)?.get(k)?.as_str())
+            .map_or_else(|| self.when(car), str::to_string)
+    }
+
+    /// 앞 받기에서 그 목록(`plans`는 요금제)을 실제로 받은 개수(`ln`, 앞 판으로 바꿔 끼우기 전). 3차 점검 A4-fetch-1.
+    fn got(&self, car: &str, k: &str) -> Option<usize> {
+        let n = self.0?.get("ln")?.get(car)?.get(k)?.as_u64()?;
+        usize::try_from(n).ok()
+    }
+
+    /// 앞 판에서 공시가 대부분 0원이라 알린 통신사인지(`zw`). 3차 점검 A4-fetch-3.
+    fn zero_warned(&self, car: &str) -> bool {
+        self.0
+            .and_then(|p| p.get("zw")?.as_array())
+            .is_some_and(|l| l.iter().any(|c| c.as_str() == Some(car)))
+    }
+
     fn wired(&self, wcar: &str, t: &str) -> Option<&Value> {
         self.0?.get("wired")?.get(wcar)?.get(t)
+    }
+
+    /// 그 유선 목록을 실제로 받은 때(앞 판도 앞 목록을 썼으면 `lv.wired`에 적힌 그때, 없으면 앞 판 `v`). 3차 점검
+    /// A4-fetch-1(검토 반영).
+    fn wired_when(&self, wcar: &str, t: &str) -> String {
+        self.0
+            .and_then(|p| p.get("lv")?.get("wired")?.get(wcar)?.get(t)?.as_str())
+            .map_or_else(|| self.when(""), str::to_string)
     }
 
     /// `head`로 시작하는 앞 판 알림(앞 판도 앞 공시를 썼으면 그 날짜를 그대로 이어 써요).
@@ -514,6 +542,12 @@ fn go(st: &St, run: i64, base: &str, caller: &Caller) -> Done {
     let mut imgs: Vec<String> = Vec::new();
     let mut cars: Map<String, Value> = Map::new();
     let mut cv: Map<String, Value> = Map::new();
+    // 3차 점검 A4-fetch-1: 통신사마다 앞 판으로 바꿔 끼운 목록을 실제로 받은 때(`lv`)와 이번에 실제로 받은 개수(`ln`).
+    let mut lv: Map<String, Value> = Map::new();
+    let mut ln: Map<String, Value> = Map::new();
+    let mut fresh_cars: HashSet<&'static str> = HashSet::new();
+    // 3차 점검 A4-fetch-3: 공시가 대부분 0원이라 알린 통신사(`zw`).
+    let mut zw: Vec<Value> = Vec::new();
     let mut built: Vec<Built> = Vec::new();
     let mut fresh_devs: Vec<(&'static str, Vec<Value>)> = Vec::new();
 
@@ -533,6 +567,17 @@ fn go(st: &St, run: i64, base: &str, caller: &Caller) -> Done {
                 CAR_SHORT(car),
                 md_hm(&when)
             ));
+            // 앞 판의 단말별 '… 공시는 ○월 ○일 자료예요' 알림도 옮겨요(같은 자료라 그대로 맞고, 다음 받기가 그 처음
+            // 날짜를 이어 써요). 이번 받기가 이미 넣은 같은 줄은 다시 넣지 않아요. 3차 점검 A4-fetch-1(검토 반영).
+            let head = format!("{} ", CAR_SHORT(car));
+            let old = prev.0.and_then(|p| p.get("notes")?.as_array());
+            for n in old.into_iter().flatten().filter_map(Value::as_str) {
+                let sup =
+                    n.starts_with(&head) && n.contains(" 공시는 ") && n.ends_with(" 자료예요");
+                if sup && !notes.iter().any(|x| x == n) {
+                    notes.push(n.to_string());
+                }
+            }
         }
     };
 
@@ -666,7 +711,19 @@ fn go(st: &St, run: i64, base: &str, caller: &Caller) -> Done {
         let (car, mut val) = (b.car, b.val);
         let s = CAR_SHORT(car);
         let pc = prev.car(car);
-        let when = md_hm(&prev.when(car));
+        // 이번에 실제로 받은 개수(앞 판으로 바꿔 끼우기 전): 다음 받기가 '줄어든 채 이어짐'을 이것과 견줘요.
+        let mut got = Map::new();
+        got.insert(
+            "plans".to_string(),
+            json!(val["plans"].as_array().map_or(0, Vec::len)),
+        );
+        for k in LISTS.into_iter().filter(|k| !b.failed.contains(k)) {
+            let n = list_of(&val, k)
+                .and_then(Value::as_array)
+                .map_or(0, Vec::len);
+            got.insert(k.to_string(), json!(n));
+        }
+        ln.insert(car.to_string(), Value::Object(got));
         for k in &b.failed {
             let has = prev_list(pc, k).is_some();
             let tail = if has {
@@ -708,17 +765,34 @@ fn go(st: &St, run: i64, base: &str, caller: &Caller) -> Done {
         let np = val["plans"].as_array().map_or(0, Vec::len);
         let pp = pc.and_then(|p| p["plans"].as_array()).map_or(0, Vec::len);
         if pp >= 10 && np * 2 < pp {
-            problems.push(format!("{s} 요금제 {np}개(앞 {pp}개) → 앞 자료를 써요"));
-            let reason = format!("요금제가 {np}개로 줄어");
-            take_prev(car, &reason, &mut cars, &mut cv, &mut notes);
-            continue;
+            // 3차 점검 A4-fetch-1: 앞 받기에서도 같은 개수로 받았으면(줄어든 채 이어짐) 정말 줄어든 것이라 새 요금제를 써요.
+            if prev.got(car, "plans") == Some(np) {
+                notes.push(format!(
+                    "{s} 요금제가 {np}개로 줄어든 채 이어져 새 요금제를 써요"
+                ));
+            } else {
+                problems.push(format!("{s} 요금제 {np}개(앞 {pp}개) → 앞 자료를 써요"));
+                let reason = format!("요금제가 {np}개로 줄어");
+                take_prev(car, &reason, &mut cars, &mut cv, &mut notes);
+                continue;
+            }
         }
         // 공시를 못 읽는 모양으로 바뀌면 모두 0원이 돼요: 앞 판은 아니었는데 절반 넘게 0원이면 알려요(자료는 그대로).
-        if zero_half(&val) == Some(true) && pc.and_then(zero_half) == Some(false) {
-            problems.push(format!(
-                "{s} 공시가 절반 넘게 0원이에요(앞 자료는 아니었어요)"
-            ));
+        // 3차 점검 A4-fetch-3: 상담 화면에도 알리고, 판에 표시(`zw`)를 남겨 0원이 이어지는 동안 계속 알려요.
+        if zero_half(&val) == Some(true) {
+            let was = prev.zero_warned(car);
+            if was || pc.and_then(zero_half) == Some(false) {
+                let tail = if was {
+                    "도 그랬어요"
+                } else {
+                    "는 아니었어요"
+                };
+                problems.push(format!("{s} 공시가 절반 넘게 0원이에요(앞 자료{tail})"));
+                notes.push(zero_note(s));
+                zw.push(json!(car));
+            }
         }
+        let mut lv_car = Map::new();
         for k in LISTS {
             let failed = b.failed.contains(&k);
             // 앞 10개 이상이던 목록이 절반 아래로 줄어도 빈 목록처럼 앞 판을 써요(유심은 비어도 돼서 빼요).
@@ -730,11 +804,23 @@ fn go(st: &St, run: i64, base: &str, caller: &Caller) -> Done {
                 .and_then(Value::as_array)
                 .map_or(0, Vec::len);
             let shrunk = k != "usim" && n > 0 && p >= 10 && n * 2 < p;
+            // 3차 점검 A4-fetch-1: 앞 받기에서도 같은 개수로 받았으면(줄어든 채 이어짐) 새 목록을 써요.
+            if shrunk && prev.got(car, k) == Some(n) {
+                notes.push(format!(
+                    "{s} {} 목록이 {n}개로 줄어든 채 이어져 새 목록을 써요",
+                    label(k)
+                ));
+                continue;
+            }
             if !(failed || shrunk || (k != "usim" && is_empty_list(list_of(&val, k)))) {
                 continue;
             }
             let Some(l) = prev_list(pc, k) else { continue };
             *list_mut(&mut val, k) = l;
+            // 알림 날짜는 그 목록을 실제로 받은 때예요(다음 판에도 옮겨 적어 날마다 하루씩 밀리지 않게).
+            let at = prev.list_when(car, k);
+            let when = md_hm(&at);
+            lv_car.insert(k.to_string(), json!(at));
             if failed {
                 notes.push(format!(
                     "{s} {} 목록을 못 받아 {when} 자료를 써요",
@@ -751,9 +837,31 @@ fn go(st: &St, run: i64, base: &str, caller: &Caller) -> Done {
                 notes.push(format!("{s} {} 목록이 비어 {when} 자료를 써요", label(k)));
             }
         }
+        if !lv_car.is_empty() {
+            lv.insert(car.to_string(), Value::Object(lv_car));
+        }
         cars.insert(car.to_string(), val);
         cv.insert(car.to_string(), json!(v));
+        fresh_cars.insert(car);
         fresh_n += 1;
+    }
+    // 통신사를 통째로 앞 판으로 쓴 것은 앞 판의 목록 때(`lv`)와 공시 0원 표시(`zw`)도 그대로 옮겨요(3차 점검
+    // A4-fetch-1 · A4-fetch-3. 같은 자료라 0원도 그대로예요).
+    for car in CARS
+        .into_iter()
+        .filter(|c| !fresh_cars.contains(c) && cars.contains_key(*c))
+    {
+        if let Some(l) = prev
+            .0
+            .and_then(|p| p.get("lv")?.get(car))
+            .filter(|l| l.is_object())
+        {
+            lv.insert(car.to_string(), l.clone());
+        }
+        if prev.zero_warned(car) {
+            notes.push(zero_note(CAR_SHORT(car)));
+            zw.push(json!(car));
+        }
     }
     // 새로 받은 통신사가 하나도 없으면(모두 앞 판이거나 빠짐) 실패예요: 뒤 단계가 멈춰도 받기를 살리는 규칙(A2)이
     // 사이트가 내려간 날을 '일부 어제 자료'로 감추지 않게요.
@@ -779,7 +887,8 @@ fn go(st: &St, run: i64, base: &str, caller: &Caller) -> Done {
         grid[n / 5][n % 5] = a;
     }
     let mut wired = parse::build_wired(&grid);
-    let pwhen = md_hm(&prev.when(""));
+    // 앞 판으로 채운 유선 목록을 실제로 받은 때(`lv.wired`, 다음 판에도 옮겨 적어 날마다 하루씩 밀리지 않게).
+    let mut wlv: Map<String, Value> = Map::new();
     for (i, (wcar, wname)) in WIRED.iter().enumerate() {
         for (k, t) in WTYPES.iter().enumerate() {
             let kind = wired_kind(t);
@@ -790,6 +899,11 @@ fn go(st: &St, run: i64, base: &str, caller: &Caller) -> Done {
             match prev.wired(wcar, t).filter(|l| !is_empty_list(Some(l))) {
                 Some(l) => {
                     wired[*wcar][*t] = l.clone();
+                    let at = prev.wired_when(wcar, t);
+                    let pwhen = md_hm(&at);
+                    if let Value::Object(m) = wlv.entry(*wcar).or_insert_with(|| json!({})) {
+                        m.insert((*t).to_string(), json!(at));
+                    }
                     let why = if wfail[i][k] {
                         "목록을 못 받아"
                     } else {
@@ -802,6 +916,9 @@ fn go(st: &St, run: i64, base: &str, caller: &Caller) -> Done {
                 None => {}
             }
         }
+    }
+    if !wlv.is_empty() {
+        lv.insert("wired".to_string(), Value::Object(wlv));
     }
 
     // 색상: 이번 단말 코드 중 아직 안 받은 것(첫 통신사의 단말 번호로), 200개까지.
@@ -905,6 +1022,9 @@ fn go(st: &St, run: i64, base: &str, caller: &Caller) -> Done {
         "id": run,
         "v": v,
         "cv": cv,
+        "lv": lv,
+        "ln": ln,
+        "zw": zw,
         "notes": notes,
         "car": car_out,
         "wired": wired,
@@ -963,6 +1083,11 @@ fn list_mut<'a>(car: &'a mut Value, k: &str) -> &'a mut Value {
 /// 앞 판 통신사의 그 목록(비었으면 `None`).
 fn prev_list(pc: Option<&Value>, k: &str) -> Option<Value> {
     list_of(pc?, k).filter(|l| !is_empty_list(Some(l))).cloned()
+}
+
+/// 공시가 대부분 0원일 때 상담 화면 알림(3차 점검 A4-fetch-3).
+fn zero_note(s: &str) -> String {
+    format!("{s} 공시가 대부분 0원으로 왔어요. 공시를 확인하고 상담해요")
 }
 
 /// 단말마다의 공시 칸(빈칸 빼고) 중 0원(세 유형 모두 0)이 절반 넘는지. 칸이 없으면 `None`(2차 점검 SRVREST-1).

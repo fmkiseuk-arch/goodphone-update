@@ -460,6 +460,16 @@ fn flow(
     data_dir: &Path,
     found: &Found,
     input: &str,
+    exec: impl FnMut(&Step) -> Result<Option<String>, String>,
+) -> (String, Result<(), String>) {
+    flow_from(data_dir, found, &mut input.as_bytes(), exec)
+}
+
+/// `flow`와 같아요. 입력을 아무 `BufRead`로나 받아요.
+fn flow_from(
+    data_dir: &Path,
+    found: &Found,
+    input: &mut dyn std::io::BufRead,
     mut exec: impl FnMut(&Step) -> Result<Option<String>, String>,
 ) -> (String, Result<(), String>) {
     let opts = InstallOpts {
@@ -475,7 +485,7 @@ fn flow(
     let r = install_flow(
         opts,
         found,
-        &mut input.as_bytes(),
+        input,
         &mut out,
         &mut |steps: &[Step], out: &mut dyn std::io::Write| run_plan_with(steps, out, &mut exec),
     );
@@ -504,7 +514,8 @@ fn menu3_prompt_copy_path() {
 
 #[test]
 fn menu3_asks_before_replacing() {
-    // 점검 OPS-1: 자료가 이미 있는 PC에서 메뉴 3은 바꾸기 전에 물어요. y가 아니면 아무것도 맞춰 두지 않아요.
+    // 점검 OPS-1: 자료가 이미 있는 PC에서 메뉴 3은 바꾸기 전에 물어요. y가 아니면 맞춘 것을 지워 아무것도 남기지
+    // 않아요(점검 A5-setup-3: 어느 백업인지 먼저 말하려고 묻기 전에 맞춰요).
     let old = TestServer::start_with(Opts {
         jobs: false,
         ..Opts::default()
@@ -535,10 +546,19 @@ fn menu3_asks_before_replacing() {
     for no in ["\r\n", "n\r\n", ""] {
         let (text, r) = flow(&data, &found, &format!("{input}{no}"), |_| Ok(None));
         assert_eq!(r, Ok(()), "{no:?}: {text}");
-        assert!(text.contains("바꿀까요"), "{no:?}: {text}");
         assert!(text.contains("다시 로그인"), "{no:?}: {text}");
-        assert!(!text.contains("되살릴 준비가 됐어요"), "{no:?}: {text}");
+        let (told, ask) = (text.find("되살릴 준비가 됐어요"), text.find("바꿀까요"));
+        assert!(
+            told.is_some() && ask.is_some() && told < ask,
+            "{no:?}: {text}"
+        );
+        assert!(
+            text.contains("그만뒀어요. 바뀐 것은 없어요."),
+            "{no:?}: {text}"
+        );
+        assert!(!text.contains("맞춰 뒀어요"), "{no:?}: {text}");
         assert!(!pending.exists(), "{no:?}: 맞춰 두면 안 돼요");
+        assert!(empty(&data.join("restore")), "{no:?}: 맞춘 것을 지워요");
     }
     let (text, r) = flow(&data, &found, &format!("{input}y\r\n"), |_| Ok(None));
     assert_eq!(r, Ok(()), "{text}");
@@ -575,6 +595,158 @@ fn menu3_asks_before_replacing() {
         .join("restore")
         .join("pending.json")
         .is_file());
+}
+
+/// 읽힐 때마다 (`pending.json`이 있는지, `staged/`가 있는지)를 적는 입력(메뉴 3이 묻는 동안의 모습을 보려고).
+struct Spy<'a> {
+    rest: &'a [u8],
+    restore_dir: PathBuf,
+    seen: Vec<(bool, bool)>,
+}
+
+impl std::io::Read for Spy<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        use std::io::BufRead;
+        let n = self.fill_buf()?.len().min(buf.len());
+        buf[..n].copy_from_slice(&self.rest[..n]);
+        self.consume(n);
+        Ok(n)
+    }
+}
+
+impl std::io::BufRead for Spy<'_> {
+    fn fill_buf(&mut self) -> std::io::Result<&[u8]> {
+        self.seen.push((
+            self.restore_dir.join("pending.json").exists(),
+            self.restore_dir.join("staged").is_dir(),
+        ));
+        Ok(self.rest)
+    }
+    fn consume(&mut self, n: usize) {
+        self.rest = &self.rest[n..];
+    }
+}
+
+#[test]
+fn menu3_tells_older_full_before_asking() {
+    // 점검 A5-setup-3: 설치를 마친 PC에서 메뉴 3은 먼저 맞추고, 어느 때의 백업까지 되살리는지와 가장 새 전체
+    // 백업이 온전하지 않다는 말을 한 뒤에 그 때를 넣어 물어요. 묻는 동안에는 `pending.json`을 두지 않아요(창을 닫거나
+    // 서비스가 다시 켜져도 바꿔 넣지 않게). 엔터면 맞춘 것을 모두 지우고, y면 맞춰 둬요.
+    let old = TestServer::start_with(Opts {
+        jobs: false,
+        ..Opts::default()
+    });
+    let first = old
+        .run(full::run_full(&old.state))
+        .unwrap_or_else(|e| panic!("전체 백업: {e:?}"));
+    old.clock.add(24 * 3_600_000);
+    let newest = old
+        .run(full::run_full(&old.state))
+        .unwrap_or_else(|e| panic!("둘째 전체 백업: {e:?}"));
+    assert!(newest.backup_id > first.backup_id, "이름 차례 = 때 차례");
+    let folder = old.state.cfg.backup_dir().join("local");
+    fs::remove_file(folder.join(&newest.backup_id).join("part-00001")).expect("조각 지우기");
+    let live = TestServer::start_with(Opts {
+        jobs: false,
+        ..Opts::default()
+    });
+    ops::mark_setup_done(&live.state.cfg, 1).expect("설치 끝");
+    let data = live.state.cfg.data_dir.clone();
+    let restore_dir = data.join("restore");
+    let found = Found {
+        service: true,
+        current: Some(server_version().to_string()),
+        ..Found::default()
+    };
+    let broken = format!("가장 새 전체 백업({})이 온전하지 않아", newest.backup_id);
+    for answer in ["\r\n", "y\r\n"] {
+        let input = format!("3\r\n{}\r\n{answer}", folder.display());
+        let mut spy = Spy {
+            rest: input.as_bytes(),
+            restore_dir: restore_dir.clone(),
+            seen: Vec::new(),
+        };
+        let (text, r) = flow_from(&data, &found, &mut spy, |_| Ok(None));
+        assert_eq!(r, Ok(()), "{answer:?}: {text}");
+        let (told, ask) = (text.find(&broken), text.find("바꿀까요"));
+        assert!(
+            told.is_some() && ask.is_some() && told < ask,
+            "{answer:?}: {text}"
+        );
+        assert!(text.contains(&first.backup_id), "{answer:?}: {text}");
+        // 묻는 글에 되살릴 백업의 때(앞선 전체 백업)가 들어 있어요.
+        let point = text
+            .lines()
+            .find_map(|l| l.strip_suffix(" 백업까지 되살려요."))
+            .unwrap_or_else(|| panic!("때 줄: {text}"));
+        assert!(
+            text.contains(&format!("이 PC의 지금 자료를 {point} 백업으로 바꿔요")),
+            "{answer:?}: {text}"
+        );
+        // 답을 읽을 때: 맞춘 것은 있고 `pending.json`은 없어요. 그 앞에도 없었어요.
+        assert_eq!(
+            spy.seen.last(),
+            Some(&(false, true)),
+            "{answer:?}: {:?}",
+            spy.seen
+        );
+        assert!(
+            spy.seen.iter().all(|(p, _)| !p),
+            "{answer:?}: {:?}",
+            spy.seen
+        );
+        if answer == "y\r\n" {
+            assert!(text.contains("맞춰 뒀어요"), "{text}");
+            assert!(!text.contains("그만뒀어요"), "{text}");
+            assert!(restore_dir.join("pending.json").is_file(), "y면 맞춰 둬요");
+        } else {
+            assert!(text.contains("그만뒀어요. 바뀐 것은 없어요."), "{text}");
+            assert!(!text.contains("맞춰 뒀어요"), "{text}");
+            assert!(!restore_dir.join("pending.json").exists());
+            assert!(empty(&restore_dir), "맞춘 것을 모두 지워요");
+        }
+    }
+}
+
+#[test]
+fn menu3_closed_while_asking_is_cleared_on_start() {
+    // 3차 점검 A5-setup-3(검토 반영): 메뉴 3이 맞춘 뒤 묻는 중에 창을 닫으면 옮겨 둔 `pending-held.json`과 맞춘 것
+    // (`staged/`: DB 사본과 사진)이 남아요. 서버를 켤 때 그 둘을 지워요(디스크에 말없이 쌓이지 않게). 바꿔 넣지는
+    // 않아요. 그때 아직 묻는 중이던 메뉴 3은 y를 받아도 제자리에 두지 못해 '바뀐 것은 없어요'로 끝나요.
+    let old = TestServer::start_with(Opts {
+        jobs: false,
+        ..Opts::default()
+    });
+    old.run(full::run_full(&old.state))
+        .unwrap_or_else(|e| panic!("전체 백업: {e:?}"));
+    let folder = old.state.cfg.backup_dir().join("local");
+    let live = TestServer::start_with(Opts {
+        jobs: false,
+        ..Opts::default()
+    });
+    let cfg = live.state.cfg.clone();
+    let restore_dir = cfg.restore_dir();
+    let db_dir = cfg.db_path().parent().expect("db 폴더").to_path_buf();
+    // 메뉴 3이 묻는 동안의 모습: 맞춘 뒤 `pending.json`을 옆으로 옮겨 뒀어요.
+    restore::stage_from_folder(&cfg, &folder, live.state.clock.now_ms())
+        .unwrap_or_else(|e| panic!("맞추기: {e:?}"));
+    restore::hold_staged(&cfg).expect("옮겨 두기");
+    assert!(restore_dir.join("pending-held.json").is_file());
+    assert!(restore_dir.join("staged").join("restored.sqlite").is_file());
+    let live = live.restart();
+    let held = restore_dir.join("pending-held.json");
+    assert!(!held.exists(), "켤 때 지워요");
+    assert!(!restore_dir.join("staged").exists(), "맞춘 것도 지워요");
+    assert!(!restore_dir.join("pending.json").exists());
+    let names: Vec<String> = fs::read_dir(&db_dir)
+        .expect("db 폴더")
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .collect();
+    let swapped = names.iter().any(|n| n.starts_with("before-restore-"));
+    assert!(!swapped, "바꿔 넣지 않아요");
+    assert!(restore::release_staged(&cfg).is_err(), "묻던 메뉴 3의 y");
+    drop(live);
 }
 
 #[test]

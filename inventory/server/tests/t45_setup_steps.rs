@@ -561,6 +561,109 @@ fn connect_after_finish_when_old_is_broken_keeps_new() {
     assert_eq!(ts.state.settings.door_key().as_deref(), Some(KEY));
 }
 
+/// 3차 점검 A5-setup-2: 연결 상태가 '닿지 않음'처럼 키가 틀린 것이 아닌 때도, 다른 한 줄은 먼저 그 한 줄로 해 보고 된
+/// 때만 넣어요(예전 연결은 살아 있을 수 있어요). 해 보지도 못했으면 예전 연결을 그대로 두고 `checked: false`예요.
+/// 맞는 새 한 줄이 되면 넣고 연결 상태도 바로 새로 봐요.
+#[test]
+fn connect_bad_line_while_unreachable_keeps_old() {
+    let ts = new_server(None);
+    let admin = finished(&ts);
+    ts.door.set_mode(FakeMode::Normal);
+    ts.hello_now();
+    let epoch = ts.state.settings.epoch();
+    // 구글이 답하지 않아 '출퇴근 연결이 안 돼요' 띠가 떠요.
+    ts.door.set_mode(FakeMode::NoAnswer);
+    ts.hello_now();
+    assert_eq!(ts.state.door.status().state.as_str(), "unreachable");
+    // 예전에 시험하던 출퇴근 사본의 한 줄(지어낸 43자 키).
+    let stale_key = "staleDoorKey-9876543210_abcdefghijklmnopqrs";
+    assert_eq!(stale_key.len(), KEY.len());
+    let r = admin.post(
+        "/setup/api/connect",
+        &json!({ "line": format!("{URL}#gpinv1.{stale_key}") }),
+    );
+    assert_eq!(r.status, 200);
+    let v = r.json();
+    assert_eq!(v["result"], json!("down"), "{v}");
+    assert_eq!(v["door_state"], json!("unreachable"), "{v}");
+    assert_eq!(v["kept_old"], json!(true), "{v}");
+    assert_eq!(v["checked"], json!(false), "{v}");
+    assert_eq!(ts.state.settings.door_url().as_deref(), Some(URL));
+    assert_eq!(ts.state.settings.door_key().as_deref(), Some(KEY));
+    // 구글이 돌아오면 예전 연결로 그대로 돼요. 재고 서버 자리도 판 번호도 그대로예요.
+    ts.door.set_mode(FakeMode::Normal);
+    ts.hello_now();
+    let v = admin.get("/setup/api/state").json();
+    assert_eq!(v["door"]["state"], json!("ok"));
+    assert_eq!(v["mode"], json!("normal"));
+    assert_eq!(ts.state.settings.epoch(), epoch, "판 번호 그대로");
+    // 같은 때에 키가 정말 바뀌었으면(서버 키만 옛 값으로 돌려 만들어요) 맞는 새 한 줄은 해 본 뒤 넣고, 연결 상태도
+    // 바로 '됨'이에요.
+    let old_key = "oldDoorKey-9876543210_abcdefghijklmnopqrstu";
+    ts.write(|tx| {
+        tx.execute(
+            "UPDATE settings SET value = ?1 WHERE key = 'door_key'",
+            [json!(old_key).to_string()],
+        )
+    })
+    .expect("옛 키");
+    ts.run(ts.state.settings.reload(&ts.state.db))
+        .expect("다시 읽기");
+    ts.door.set_mode(FakeMode::NoAnswer);
+    ts.hello_now();
+    assert_eq!(ts.state.door.status().state.as_str(), "unreachable");
+    ts.door.set_mode(FakeMode::Normal);
+    let r = connect(&admin);
+    assert_eq!(r.json(), json!({ "result": "ok" }), "kept_old 없음");
+    assert_eq!(ts.state.settings.door_key().as_deref(), Some(KEY));
+    assert_eq!(ts.state.door.status().state.as_str(), "ok");
+    assert_eq!(ts.state.settings.epoch(), epoch, "판 번호 그대로");
+    assert!(!ts.state.mode.not_active(), "재고 서버 자리 그대로");
+    let lines = ts.log.lines().join("\n");
+    assert!(!lines.contains(KEY), "로그에 공유 키");
+    assert!(!lines.contains(stale_key), "로그에 붙여 넣은 키");
+}
+
+/// 3차 점검 A5-setup-2(검토 반영): 새 한 줄의 배포가 분명히 답했는데 그 한 줄로는 안 되는 때(오래된 배포 · 접근
+/// 설정)는 예전 연결을 두지만 '해 보지 못했어요'(`checked: false`)가 아니에요. 닿지 않음 · 사용량 넘침처럼 잠깐인
+/// 실패만 `checked: false`예요.
+#[test]
+fn connect_bad_line_answered_keeps_old_as_checked() {
+    use goodphone_server::door::DoorState;
+    let ts = new_server(None);
+    let admin = finished(&ts);
+    ts.door.set_mode(FakeMode::Normal);
+    ts.hello_now();
+    let stale_key = "staleDoorKey-9876543210_abcdefghijklmnopqrs";
+    let line = format!("{URL}#gpinv1.{stale_key}");
+    let unknown_op = json!({ "ok": false, "code": "unknown_op" });
+    for (mode, state, checked) in [
+        (
+            FakeMode::NonJson(DoorState::OldDeploy),
+            "old_deploy",
+            Value::Null,
+        ),
+        (FakeMode::Raw(unknown_op), "old_deploy", Value::Null),
+        (
+            FakeMode::NonJson(DoorState::AccessSetting),
+            "access_setting",
+            Value::Null,
+        ),
+        (FakeMode::NonJson(DoorState::Quota), "quota", json!(false)),
+        (FakeMode::NoAnswer, "unreachable", json!(false)),
+    ] {
+        ts.door.set_mode(mode);
+        let v = admin
+            .post("/setup/api/connect", &json!({ "line": line }))
+            .json();
+        assert_eq!(v["result"], json!("down"), "{v}");
+        assert_eq!(v["door_state"], json!(state), "{v}");
+        assert_eq!(v["kept_old"], json!(true), "{v}");
+        assert_eq!(v["checked"], checked, "{v}");
+        assert_eq!(ts.state.settings.door_key().as_deref(), Some(KEY));
+    }
+}
+
 #[test]
 fn restore_flow() {
     // 옛 서버: 설치 화면으로 연결 → claim → 공개 주소 → 묶음 → 끝내기(첫 백업).
