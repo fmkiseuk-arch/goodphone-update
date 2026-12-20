@@ -2,10 +2,11 @@
 //! 실행(`run_plan`)과 진짜 서비스 등록은 윈도우 끝에서 끝 시험(Task 7)이 봐요.
 
 use goodphone_server::cfupdate::WORK_DIR;
+use goodphone_server::config::synced_files;
 use goodphone_server::install::{
     acl_args, cf_token_from_paste, cfupdate_acl_args, clear_update_state, defender_args, keep_db,
-    must, pending_delete_under, pending_entries, plan, service_spec, Account, Found, InstallOpts,
-    ServiceSpec, Step, CF_TASK, DESCRIPTION, DISPLAY_NAME, DONE_LINE, NO_TUNNEL_LINE,
+    keep_db_with, must, pending_delete_under, pending_entries, plan, service_spec, Account, Found,
+    InstallOpts, ServiceSpec, Step, CF_TASK, DESCRIPTION, DISPLAY_NAME, DONE_LINE, NO_TUNNEL_LINE,
 };
 use goodphone_server::launcher::SERVICE_NAME;
 use goodphone_server::ops::runlog::{read_last_version, LAST_VERSION_FILE};
@@ -760,6 +761,12 @@ fn upgrade_keeps_db_copy_first() {
     );
     assert!(!first.join("goodphone.sqlite-shm").exists());
     assert_eq!(fs::read_dir(&first).unwrap().count(), 2);
+    // 복사한 파일은 쓰기로 열어 디스크에 내려요(`config::sync_file`. 윈도우는 읽기로 연 파일을 내리면 '접근 거부'로
+    // 실패해서 판 올리기가 늘 멈춰요. 점검 MFLOWOPS-2).
+    let synced = synced_files();
+    for name in ["goodphone.sqlite", "goodphone.sqlite-wal"] {
+        assert!(synced.contains(&first.join(name)), "{name} 내리기");
+    }
     assert_eq!(fs::read(db.join("goodphone.sqlite")).unwrap(), b"main-1");
     assert_eq!(fs::read(db.join("goodphone.sqlite-wal")).unwrap(), b"wal-1");
     // 다시 해도 앞의 사본을 덮어쓰지 않아요(때가 같아도 새 폴더예요).
@@ -783,6 +790,90 @@ fn upgrade_keeps_db_copy_first() {
     for bad in ["..", "0.1", r"0.1.0\x", "0.1.0/x", ""] {
         assert!(keep_db(tmp.path(), bad, AT).is_err(), "{bad:?}");
     }
+}
+
+/// `dir` 아래 `pre-install-…` 폴더들(이름 차례).
+fn pre_installs(dir: &Path) -> Vec<PathBuf> {
+    let mut out: Vec<PathBuf> = fs::read_dir(dir)
+        .expect("읽기")
+        .map(|e| e.expect("항목").path())
+        .filter(|p| {
+            p.file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.starts_with("pre-install-"))
+        })
+        .collect();
+    out.sort();
+    out
+}
+
+#[test]
+fn keep_db_cleans_up_and_keeps_newest_two() {
+    // 점검 MFLOWOPS-2: 사본을 만들다 실패하면(디스크가 꽉 참 등) 반쯤 만든 사본 폴더를 지우고 실패를 돌려줘요.
+    // 원본은 그대로예요.
+    const AT: i64 = 1_796_360_703_000;
+    let tmp = tempfile::tempdir().expect("임시");
+    let db = tmp.path().join("db");
+    fs::create_dir_all(&db).unwrap();
+    fs::write(db.join("goodphone.sqlite"), b"main-1").unwrap();
+    fs::write(db.join("goodphone.sqlite-wal"), b"wal-1").unwrap();
+    let mut copies = 0;
+    let err = keep_db_with(tmp.path(), "0.1.0", AT, &mut |from: &Path, to: &Path| {
+        copies += 1;
+        if copies == 2 {
+            return Err(std::io::Error::other("꽉 참"));
+        }
+        fs::copy(from, to).map(|_| ())
+    })
+    .expect_err("두 번째 파일에서 실패");
+    assert_eq!(err.to_string(), "꽉 참");
+    assert_eq!(copies, 2);
+    assert_eq!(pre_installs(&db), Vec::<PathBuf>::new(), "반쯤 만든 사본");
+    assert_eq!(fs::read(db.join("goodphone.sqlite")).unwrap(), b"main-1");
+    assert_eq!(fs::read(db.join("goodphone.sqlite-wal")).unwrap(), b"wal-1");
+
+    // 점검 MSEC-3: 사본은 방금 만든 것까지 가장 새 둘만 남겨요. 되살리기의 `before-restore-…`·`restore-failed-…`와
+    // 이름 꼴이 다른 폴더는 그대로 둬요.
+    for keep in [
+        "before-restore-20261201-040000",
+        "restore-failed-20261202-040000",
+        "pre-install-x",
+    ] {
+        fs::create_dir_all(db.join(keep)).unwrap();
+    }
+    let made: Vec<PathBuf> = (0..4)
+        .map(|i| {
+            keep_db(tmp.path(), "0.1.0", AT + i * 1000)
+                .expect("사본")
+                .expect("폴더")
+        })
+        .collect();
+    let mut want = vec![made[2].clone(), made[3].clone(), db.join("pre-install-x")];
+    want.sort();
+    assert_eq!(pre_installs(&db), want);
+    for keep in [
+        "before-restore-20261201-040000",
+        "restore-failed-20261202-040000",
+    ] {
+        assert!(db.join(keep).is_dir(), "{keep}");
+    }
+    // 같은 때에 두 번 만들면 뒤의 것(`-2`)이 더 새 것이에요.
+    let same = keep_db(tmp.path(), "0.1.0", AT + 3000)
+        .expect("사본")
+        .expect("폴더");
+    assert_eq!(same, db.join("pre-install-0.1.0-20261204-140506-2"));
+    assert!(!made[2].exists() && made[3].exists());
+    // 견주는 것은 판 이름이 아니라 때예요(글자 차례로는 0.0.9가 0.1.0보다 앞이에요).
+    let x = keep_db(tmp.path(), "0.0.9", AT + 10_000)
+        .expect("사본")
+        .expect("폴더");
+    let y = keep_db(tmp.path(), "0.1.0", AT + 11_000)
+        .expect("사본")
+        .expect("폴더");
+    let mut want = vec![x, y, db.join("pre-install-x")];
+    want.sort();
+    assert_eq!(pre_installs(&db), want);
+    assert_eq!(fs::read(db.join("goodphone.sqlite")).unwrap(), b"main-1");
 }
 
 #[test]

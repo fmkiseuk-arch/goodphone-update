@@ -12,7 +12,7 @@ use goodphone_server::launcher::SERVICE_NAME;
 use goodphone_server::restore;
 use goodphone_server::testkit::{update_keys, Opts, TestServer};
 use goodphone_server::update::{pack_cli, public_from_seed, verify_with, PACK_GZ_MAX};
-use goodphone_server::{ids, server_version};
+use goodphone_server::{ids, ops, server_version};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -374,6 +374,87 @@ fn run_plan_hello_failure_says_the_truth() {
     assert!(!text.contains("pre-install"), "{text}");
 }
 
+#[test]
+fn run_plan_failure_after_new_version_checks_hello() {
+    // 점검 MFLOWOPS-3: 새 판을 가리킨 뒤(`WriteCurrent`) 꼭 해야 하는 다른 단계가 실패해 서비스를 다시 켰으면, 켜진
+    // 새 판이 답하는지도 봐요. 답하지 않으면 '서버는 다시 켰어요'라고 하지 않아요.
+    let stop = Step::StopService {
+        name: SERVICE_NAME.to_string(),
+        wait_s: 60,
+    };
+    let start = Step::StartService {
+        name: SERVICE_NAME.to_string(),
+        wait_s: 60,
+    };
+    let hello = Step::WaitHello {
+        listen: "127.0.0.1:47180".parse().expect("주소"),
+        wait_s: 60,
+    };
+    let write = Step::WriteCurrent {
+        program_dir: PathBuf::from("P"),
+        version: "0.1.1".to_string(),
+    };
+    let icacls = Step::Run {
+        program: "icacls".to_string(),
+        args: vec!["P".to_string()],
+        must: true,
+    };
+    let tmp = tempfile::tempdir().expect("임시");
+    let old = Found {
+        service: true,
+        current: Some("0.0.1".to_string()),
+        ..Found::default()
+    };
+    let opts = InstallOpts {
+        source_exe: PathBuf::from(r"C:\Users\shop\Downloads\zip\goodphone-server.exe"),
+        version: server_version().to_string(),
+        program_dir: PathBuf::from(r"C:\Program Files\GoodphoneInventory"),
+        data_dir: tmp.path().to_path_buf(),
+        account: Account::Virtual,
+        open_setup: true,
+        cf_token: None,
+    };
+    let keep = plan(&opts, &old)
+        .expect("계획")
+        .into_iter()
+        .find(|s| format!("{s:?}").starts_with("KeepDb"))
+        .expect("자료 사본 단계");
+    let steps = vec![
+        stop,
+        keep,
+        write,
+        icacls,
+        start.clone(),
+        hello.clone(),
+        Step::Say(DONE_LINE.to_string()),
+    ];
+    let (seen, text, r) = run_steps(&steps, |s: &Step| match s {
+        Step::Run { .. } => Err("끝 코드 5".to_string()),
+        Step::WaitHello { .. } => Err("서버가 답하지 않아요".to_string()),
+        _ => Ok(None),
+    });
+    let err = r.expect_err("icacls 실패");
+    assert!(err.contains("끝 코드 5"), "돌려주는 실패는 그대로: {err}");
+    assert!(!text.contains("서버는 다시 켰어요"), "{text}");
+    assert!(
+        text.contains("서비스는 켰지만 서버가 답하지 않아요"),
+        "{text}"
+    );
+    assert!(text.contains(r"db\pre-install-"), "{text}");
+    assert!(!text.contains(DONE_LINE), "{text}");
+    assert_eq!(seen.iter().filter(|s| **s == start).count(), 1, "{seen:?}");
+    assert_eq!(seen.last(), Some(&hello), "{seen:?}");
+    // 답하면 그대로 '서버는 다시 켰어요'예요.
+    let (seen, text, r) = run_steps(&steps, |s: &Step| match s {
+        Step::Run { .. } => Err("끝 코드 5".to_string()),
+        _ => Ok(None),
+    });
+    assert!(r.is_err());
+    assert!(text.contains("서버는 다시 켰어요"), "{text}");
+    assert!(!text.contains("답하지 않아요"), "{text}");
+    assert_eq!(seen.last(), Some(&hello), "{seen:?}");
+}
+
 /// `설치.cmd`의 몸을 리눅스에서: `input`을 읽고 계획은 `exec`로 실행해 (콘솔 글, 결과).
 fn flow(
     data_dir: &Path,
@@ -441,6 +522,8 @@ fn menu3_asks_before_replacing() {
         live.state.cfg.db_path().is_file(),
         "지금 자료가 있어야 해요"
     );
+    // 설치를 마친 PC예요(설치 화면 [되살리기 시작]이 묻는 것과 같은 기준. 점검 MFLOWOPS-7).
+    ops::mark_setup_done(&live.state.cfg, 1).expect("설치 끝");
     let pending = data.join("restore").join("pending.json");
     let found = Found {
         service: true,
@@ -472,6 +555,26 @@ fn menu3_asks_before_replacing() {
     assert!(!text.contains("before-restore"), "{text}");
     assert!(text.contains("되살릴 준비가 됐어요"), "{text}");
     assert!(fresh.path().join("restore").join("pending.json").is_file());
+    // 점검 MFLOWOPS-7: 설치.cmd를 한 번 끝까지 돌린 여벌 PC는 서비스가 만든 빈 DB 파일만 있고 설치를 마치지 않았어요.
+    // 설치 화면처럼 묻지 않고, 예전 자료 이야기도 하지 않아요.
+    let spare = TestServer::start_with(Opts {
+        jobs: false,
+        ..Opts::default()
+    });
+    assert!(spare.state.cfg.db_path().is_file(), "DB 파일은 있어요");
+    assert_eq!(ops::setup_done_at(&spare.state.cfg), None);
+    let (text, r) = flow(&spare.state.cfg.data_dir, &found, &input, |_| Ok(None));
+    assert_eq!(r, Ok(()), "{text}");
+    assert!(!text.contains("바꿀까요"), "{text}");
+    assert!(!text.contains("before-restore"), "{text}");
+    assert!(text.contains("되살릴 준비가 됐어요"), "{text}");
+    assert!(spare
+        .state
+        .cfg
+        .data_dir
+        .join("restore")
+        .join("pending.json")
+        .is_file());
 }
 
 #[test]

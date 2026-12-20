@@ -422,6 +422,145 @@ fn connect_after_setup() {
     assert!(!lines.contains(old_key), "로그에 옛 키");
 }
 
+/// 점검 MFLOWOPS-1 · MDOCSA-1: 설치를 마치고 연결이 되는 서버에서 틀린 한 줄을 붙여 넣으면, 그 한 줄로 먼저 해 보고
+/// 안 되면 예전 연결을 그대로 둬요(`kept_old`). 재고 서버 자리도, 판 번호도 그대로예요.
+#[test]
+fn connect_bad_line_after_finish_keeps_old() {
+    let ts = new_server(None);
+    let admin = finished(&ts);
+    ts.door.set_mode(FakeMode::Normal);
+    ts.hello_now();
+    let epoch = ts.state.settings.epoch();
+    assert_eq!(ts.state.door.status().state.as_str(), "ok");
+    // 옛 카톡에 남은 다른 키의 한 줄(지어낸 43자).
+    let stale_key = "staleDoorKey-9876543210_abcdefghijklmnopqrs";
+    assert_eq!(stale_key.len(), KEY.len());
+    let r = admin.post(
+        "/setup/api/connect",
+        &json!({ "line": format!("{URL}#gpinv1.{stale_key}") }),
+    );
+    assert_eq!(r.status, 200);
+    assert_eq!(r.json(), json!({ "result": "bad_key", "kept_old": true }));
+    assert_eq!(ts.state.settings.door_url().as_deref(), Some(URL));
+    assert_eq!(ts.state.settings.door_key().as_deref(), Some(KEY));
+    let v = admin.get("/setup/api/state").json();
+    assert_eq!(v["door"]["state"], json!("ok"), "예전 연결은 그대로 돼요");
+    // 다른 배포 주소가 답이 없어도 예전 연결을 둬요.
+    ts.door.set_mode(FakeMode::NoAnswer);
+    let other = "https://script.google.com/macros/s/AKfycbOTHERDEPLOY_0-2/exec";
+    let r = admin.post(
+        "/setup/api/connect",
+        &json!({ "line": format!("{other}#gpinv1.{KEY}") }),
+    );
+    let v = r.json();
+    assert_eq!(v["result"], json!("down"));
+    assert_eq!(v["door_state"], json!("unreachable"));
+    assert_eq!(v["kept_old"], json!(true));
+    assert_eq!(ts.state.settings.door_url().as_deref(), Some(URL));
+    // 이 PC가 재고 서버가 아닌 다른 출퇴근(시험용 사본)의 한 줄: 서버는 '재고 서버 아님'이 되지 않아요.
+    ts.door.set_mode(FakeMode::NotActive);
+    let r = admin.post(
+        "/setup/api/connect",
+        &json!({ "line": format!("{other}#gpinv1.{KEY}") }),
+    );
+    assert_eq!(
+        r.json(),
+        json!({ "result": "not_active", "kept_old": true })
+    );
+    assert!(!ts.state.mode.not_active(), "재고 서버 자리 그대로");
+    assert_eq!(ts.state.settings.door_url().as_deref(), Some(URL));
+    // 다음 `hello`도 예전 연결로 되고, 판 번호를 새로 만들지 않아요(세션이 끝나지 않아요).
+    ts.door.set_mode(FakeMode::Normal);
+    ts.hello_now();
+    let v = admin.get("/setup/api/state").json();
+    assert_eq!(v["door"]["state"], json!("ok"));
+    assert_eq!(v["mode"], json!("normal"));
+    assert_eq!(ts.state.settings.epoch(), epoch, "판 번호 그대로");
+    let lines = ts.log.lines().join("\n");
+    assert!(!lines.contains(KEY), "로그에 공유 키");
+    assert!(!lines.contains(stale_key), "로그에 붙여 넣은 키");
+}
+
+/// 점검 MFLOWOPS-1: 설치를 마치고 연결이 아직 되는 서버(상태 `ok`)에 맞는 새 한 줄을 넣으면, 그 한 줄로 한 번만
+/// 해 보고 된 그 값을 넣어요. 출퇴근에서 [새 키 만들기]를 누르고 곧바로 [연결 확인]을 눌러 아직 입구 부름이 없던
+/// 때예요. 판 번호도, 재고 서버 자리도 그대로예요.
+#[test]
+fn connect_new_line_while_working_saves_it() {
+    let ts = new_server(None);
+    let admin = finished(&ts);
+    ts.door.set_mode(FakeMode::Normal);
+    ts.hello_now();
+    assert_eq!(ts.state.door.status().state.as_str(), "ok");
+    let epoch = ts.state.settings.epoch();
+    // 서버가 가진 키만 옛 값(지어낸 43자)으로 바꾸고 `hello`는 부르지 않아요: 상태는 아직 `ok`예요.
+    let old_key = "oldDoorKey-9876543210_abcdefghijklmnopqrstu";
+    assert_eq!(old_key.len(), KEY.len());
+    ts.write(|tx| {
+        tx.execute(
+            "UPDATE settings SET value = ?1 WHERE key = 'door_key'",
+            [json!(old_key).to_string()],
+        )
+    })
+    .expect("옛 키");
+    ts.run(ts.state.settings.reload(&ts.state.db))
+        .expect("다시 읽기");
+    assert_eq!(ts.state.settings.door_key().as_deref(), Some(old_key));
+    assert_eq!(ts.state.door.status().state.as_str(), "ok");
+    // 맞는 새 한 줄 → 그 한 줄로 `hello` 한 번(옛 키였다면 입구가 `bad_key`로 답해요) → 넣어요.
+    let hellos = ts.door.count("hello");
+    let r = connect(&admin);
+    assert_eq!(r.status, 200);
+    assert_eq!(r.json(), json!({ "result": "ok" }), "kept_old 없음");
+    assert_eq!(ts.door.count("hello"), hellos + 1, "hello는 한 번만");
+    assert_eq!(ts.state.settings.door_key().as_deref(), Some(KEY));
+    assert_eq!(ts.state.settings.door_url().as_deref(), Some(URL));
+    assert_eq!(ts.state.settings.epoch(), epoch, "판 번호 그대로");
+    assert!(!ts.state.mode.not_active(), "재고 서버 자리 그대로");
+    // 같은 키로 다른 배포 주소(주소만 바뀜)도 해 보고 된 주소를 넣어요.
+    let other = "https://script.google.com/macros/s/AKfycbOTHERDEPLOY_0-2/exec";
+    let r = admin.post(
+        "/setup/api/connect",
+        &json!({ "line": format!("{other}#gpinv1.{KEY}") }),
+    );
+    assert_eq!(r.status, 200);
+    assert_eq!(r.json(), json!({ "result": "ok" }));
+    assert_eq!(ts.door.count("hello"), hellos + 2, "hello는 한 번만");
+    assert_eq!(ts.state.settings.door_url().as_deref(), Some(other));
+    assert_eq!(ts.state.settings.door_key().as_deref(), Some(KEY));
+    assert_eq!(ts.state.settings.epoch(), epoch, "판 번호 그대로");
+    // 그 뒤의 입구 부름도 돼요.
+    ts.hello_now();
+    let v = admin.get("/setup/api/state").json();
+    assert_eq!(v["door"]["state"], json!("ok"));
+    assert_eq!(v["mode"], json!("normal"));
+    let lines = ts.log.lines().join("\n");
+    assert!(!lines.contains(KEY), "로그에 공유 키");
+    assert!(!lines.contains(old_key), "로그에 옛 키");
+}
+
+/// 점검 MDOCSA-1: 예전 연결이 이미 안 되면(출퇴근에서 [새 키 만들기]를 눌렀을 때) 붙여 넣은 한 줄은 처음 설치처럼
+/// 넣고 나서 해 봐요. 그 한 줄이 틀려도 넣은 값이 남아요(다시 붙여 넣으면 덮어써요).
+#[test]
+fn connect_after_finish_when_old_is_broken_keeps_new() {
+    let ts = new_server(None);
+    let admin = finished(&ts);
+    ts.door.set_mode(FakeMode::BadKey);
+    ts.hello_now();
+    assert_eq!(ts.state.door.status().state.as_str(), "bad_key");
+    let new_key = "newDoorKey-0123456789_abcdefghijklmnopqrstu";
+    assert_eq!(new_key.len(), KEY.len());
+    let r = admin.post(
+        "/setup/api/connect",
+        &json!({ "line": format!("{URL}#gpinv1.{new_key}") }),
+    );
+    assert_eq!(r.json(), json!({ "result": "bad_key" }), "kept_old 없음");
+    assert_eq!(ts.state.settings.door_key().as_deref(), Some(new_key));
+    // 맞는 한 줄 → 다시 닿아요.
+    ts.door.set_mode(FakeMode::Normal);
+    assert_eq!(connect(&admin).json(), json!({ "result": "ok" }));
+    assert_eq!(ts.state.settings.door_key().as_deref(), Some(KEY));
+}
+
 #[test]
 fn restore_flow() {
     // 옛 서버: 설치 화면으로 연결 → claim → 공개 주소 → 묶음 → 끝내기(첫 백업).

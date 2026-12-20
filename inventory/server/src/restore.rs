@@ -78,12 +78,16 @@ pub struct Pick {
     pub photos: Vec<String>,
 }
 
-/// 맞춘 결과: 쓴 마지막 백업의 이름·만든 때, 맞춘 사진 수.
+/// 맞춘 결과: 쓴 마지막 백업의 이름·만든 때, 맞춘 사진 수, 온전하지 않아 건너뛴 사진 폴더 이름들(폴더에서
+/// 되살릴 때만. 입구로 되살릴 때는 진행의 `photos_skipped`에 수를 남겨요), 온전하지 않아 건너뛴 더 새 전체 백업
+/// 폴더 가운데 가장 새 것의 이름(폴더에서 되살릴 때만. 점검 MFLOWOPS-5).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Staged {
     pub backup_id: String,
     pub backup_at: i64,
     pub photos: usize,
+    pub photos_skipped: Vec<String>,
+    pub skipped_newer_full: Option<String>,
 }
 
 /// 되살리기의 실패 코드: `bad_hash`·`parts_missing`·`bad_manifest`·`bad_gzip`·`integrity`·`schema_newer`·
@@ -713,6 +717,8 @@ fn stage_inner(
         backup_id: last.0,
         backup_at: last.1,
         photos: put,
+        photos_skipped: Vec::new(),
+        skipped_newer_full: None,
     })
 }
 
@@ -893,11 +899,13 @@ fn from_folder(cfg: &ServerConfig, folder: &Path, now_ms: i64) -> Result<Staged,
     clear_download_dir(cfg)?;
     let dl = download_dir(cfg);
     let bin = |p: &Path| dl.join(format!("{}.bin", name(p)));
-    // 전체: 이름이 늦은 것부터 이어지는 첫 것. 모두 안 되면 맨 처음(가장 늦은 것)의 실패.
+    // 전체: 이름이 늦은 것부터 이어지는 첫 것. 모두 안 되면 맨 처음(가장 늦은 것)의 실패. 앞선 것으로 되살리면
+    // 건너뛴 가장 새 것의 이름을 남겨요(메뉴 3이 말해요. 점검 MFLOWOPS-5).
     let mut fulls = of_kind("full");
     fulls.sort_by_key(|p| std::cmp::Reverse(name(p)));
     let mut full = None;
     let mut first_err = None;
+    let mut skipped_full = None;
     for p in fulls {
         let dest = bin(p);
         match join_folder(p, &dest) {
@@ -907,6 +915,7 @@ fn from_folder(cfg: &ServerConfig, folder: &Path, now_ms: i64) -> Result<Staged,
             }
             Err(e) => {
                 first_err.get_or_insert(e);
+                skipped_full.get_or_insert_with(|| name(p));
             }
         }
     }
@@ -930,13 +939,19 @@ fn from_folder(cfg: &ServerConfig, folder: &Path, now_ms: i64) -> Result<Staged,
         }
         None => None,
     };
+    // 사진 폴더는 입구로 되살릴 때처럼 `PHOTO_SKIP_MAX`개까지 온전하지 않아도(조각이 빠지거나 깨짐) 그 폴더만
+    // 건너뛰고 이름을 남겨요. 자료(전체·바뀐 줄) 폴더의 실패는 그대로 멈춰요(점검 MFLOWOPS-4).
     let mut photo_files = Vec::new();
+    let mut skipped = Vec::new();
     for p in of_kind("photos") {
         let dest = bin(p);
-        join_folder(p, &dest)?;
-        photo_files.push(dest);
+        match join_folder(p, &dest) {
+            Ok(_) => photo_files.push(dest),
+            Err(e) if skipped.len() >= PHOTO_SKIP_MAX => return Err(e),
+            Err(_) => skipped.push(name(p)),
+        }
     }
-    stage(
+    let mut staged = stage(
         cfg,
         current_door(cfg),
         full,
@@ -944,7 +959,10 @@ fn from_folder(cfg: &ServerConfig, folder: &Path, now_ms: i64) -> Result<Staged,
         photo_files,
         "folder",
         now_ms,
-    )
+    )?;
+    staged.photos_skipped = skipped;
+    staged.skipped_newer_full = skipped_full;
+    Ok(staged)
 }
 
 /// 폴더로 되살릴 때 쓰지 못한 바뀐 줄 폴더(`delta-…`)가 어떤 것이었는지(검토 OPS-4). 전체뿐으로 끝났을 때 `설치.cmd`

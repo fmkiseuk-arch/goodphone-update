@@ -31,14 +31,32 @@ pub fn restore_and_restart(
     out: &mut dyn Write,
 ) -> Result<(), String> {
     let cfg = ServerConfig::new(data_dir.to_path_buf());
-    // 바꿔 넣을 때 지금 DB는 `db/before-restore-<때>/`로 옮겨져요(`restore::apply_pending`). 있을 때만 그렇다고 말해요.
-    let had_db = cfg.db_path().is_file();
+    // 바꿔 넣을 때 지금 DB는 `db/before-restore-<때>/`로 옮겨져요(`restore::apply_pending`). 설치를 마친 PC일 때만
+    // 그렇다고 말해요(여벌 PC의 서비스가 만든 빈 DB는 말할 자료가 아니에요. 설치 화면과 같은 기준. 점검 MFLOWOPS-7).
+    let had_db = crate::ops::setup_done_at(&cfg).is_some();
     let staged = restore::stage_from_folder(&cfg, folder, SystemClock.pc_now_ms())
         .map_err(|e| restore_error_text(e.as_str()))?;
     let _ = writeln!(out, "되살릴 준비가 됐어요({}).", staged.backup_id);
     let _ = writeln!(out, "{} 백업까지 되살려요.", kst_point(staged.backup_at));
+    // 온전하지 않아 건너뛴 사진 폴더(점검 MFLOWOPS-4). 설치 화면의 '사진 묶음 ○개는 못 받았어요'와 같은 뜻이에요.
+    if !staged.photos_skipped.is_empty() {
+        let _ = writeln!(
+            out,
+            "사진 폴더 {}개는 온전하지 않아 건너뛰었어요({}). 자료는 그대로 되살려요. 폰에 남아 있는 사진은 다시 올라와요.",
+            staged.photos_skipped.len(),
+            staged.photos_skipped.join(", ")
+        );
+    }
+    // 가장 새 전체 백업 폴더가 온전하지 않아 앞선 것으로 되살리면 그 뒤 것이 모두 빠져요(점검 MFLOWOPS-5). 그때는
+    // 그 폴더를 다시 받으라고만 해요('이 전체 백업이 가장 새 백업이에요' 같은 말과 섞이지 않게).
     // 바뀐 줄을 얹었으면 이름이 `delta-…`예요. 전체(`db-…`)뿐이면 그 뒤에 바뀐 것은 빠져요(점검 OPS-4).
-    if staged.backup_id.starts_with("db-") {
+    if let Some(newest) = &staged.skipped_newer_full {
+        let _ = writeln!(
+            out,
+            "가장 새 전체 백업({newest})이 온전하지 않아 {} 백업까지만 되살려요. 그 폴더를 다시 내려받아 풀고 메뉴 3을 다시 해요.",
+            kst_point(staged.backup_at)
+        );
+    } else if staged.backup_id.starts_with("db-") {
         let left = restore::deltas_left(folder, &staged.backup_id);
         let _ = writeln!(out, "{}", full_only_text(&left));
     }
@@ -256,8 +274,10 @@ pub fn install_flow(
                 let _ = out.flush();
                 return match folder_from_input(&read_line(input)) {
                     Some(folder) => {
-                        // 자료가 이미 있는 PC는 바꾸기 전에 물어요. y가 아니면 아무것도 건드리지 않아요.
-                        if ServerConfig::new(opts.data_dir.clone()).db_path().is_file() {
+                        // 설치를 마친 PC는 바꾸기 전에 물어요. y가 아니면 아무것도 건드리지 않아요. 설치 화면의
+                        // [되살리기 시작]과 같은 기준이에요(여벌 PC의 빈 DB 파일로는 묻지 않아요. 점검 MFLOWOPS-7).
+                        let cfg = ServerConfig::new(opts.data_dir.clone());
+                        if crate::ops::setup_done_at(&cfg).is_some() {
                             let _ = write!(out, "{REPLACE_ASK}");
                             let _ = out.flush();
                             if !yes_choice(&read_line(input)) {
@@ -393,9 +413,18 @@ pub fn run_plan_with(
             Err(why) if super::must(step) => {
                 let _ = writeln!(out, "안 됐어요");
                 if let Some((name, wait_s)) = stopped {
+                    // 계획에 서버 답 기다리기가 있으면 다시 켠 서버가 답하는지도 봐요. 새 판을 가리킨 뒤(`WriteCurrent`)면
+                    // 켜진 것은 아직 확인하지 않은 새 판이에요(점검 MFLOWOPS-3).
+                    let hello = steps.iter().find(|s| matches!(s, Step::WaitHello { .. }));
                     match exec(&Step::StartService { name, wait_s }) {
                         Ok(_) => {
-                            let _ = writeln!(out, "서버는 다시 켰어요.");
+                            let answered = hello.is_none_or(|h| exec(h).is_ok());
+                            let said = if answered {
+                                "서버는 다시 켰어요."
+                            } else {
+                                NO_HELLO
+                            };
+                            let _ = writeln!(out, "{said}");
                         }
                         Err(e) => {
                             let _ = writeln!(
@@ -405,10 +434,7 @@ pub fn run_plan_with(
                         }
                     }
                 } else if matches!(step, Step::WaitHello { .. }) {
-                    let _ = writeln!(
-                        out,
-                        "서비스는 켰지만 서버가 답하지 않아요. 이 줄을 글로 적어 개발자에게 보내요."
-                    );
+                    let _ = writeln!(out, "{NO_HELLO}");
                 }
                 if kept_db {
                     let _ = writeln!(out, "{DB_KEPT}.");
@@ -422,6 +448,9 @@ pub fn run_plan_with(
     }
     Ok(())
 }
+
+/// 이 계획이 켠 서비스의 서버가 답하지 않을 때 하는 말(점검 OPS-2 · MFLOWOPS-3).
+const NO_HELLO: &str = "서비스는 켰지만 서버가 답하지 않아요. 이 줄을 글로 적어 개발자에게 보내요.";
 
 /// 판을 올리던 다시 설치가 실패했을 때, 올리기 전 자료 사본(`Step::KeepDb`)이 있는 곳.
 const DB_KEPT: &str =

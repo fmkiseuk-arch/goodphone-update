@@ -295,6 +295,52 @@ impl DoorClient {
         self.ask_with(op, fields, class, false, Some).await
     }
 
+    /// 설치를 마친 서버의 [연결 확인]: 붙여 넣은 한 줄의 주소·키로 판 번호 없는 `hello`를 한 번 해 봐요(사람이
+    /// 기다림). 설정의 주소·키는 쓰지 않고, 연결 상태도 남기지 않고, `not_active` 답에도 '재고 서버 아님'으로
+    /// 들어가지 않아요(틀린 한 줄 하나로 지금 되는 연결이 끊기지 않게. 점검 MFLOWOPS-1).
+    pub async fn try_hello(&self, url: &str, key: &str) -> Result<(), DoorErr> {
+        let req = ids::new_uuid_v4();
+        let started = Instant::now();
+        let fields = json!({ "server_version": crate::server_version() });
+        let reply = self
+            .exchange(
+                "hello",
+                &req,
+                fields,
+                None,
+                CallClass::Person,
+                Some((url, key)),
+            )
+            .await;
+        let not_active = matches!(&reply, Ok(r) if r.get("ok") == Some(&Value::Bool(false))
+            && r.get("code").and_then(Value::as_str) == Some("not_active"));
+        let outcome = if not_active {
+            Outcome {
+                result: Err(DoorErr::Refused {
+                    code: "not_active".to_string(),
+                    msg: String::new(),
+                    retry_after_s: None,
+                    missing: Vec::new(),
+                }),
+                state: None,
+                code: "not_active".to_string(),
+            }
+        } else {
+            self.judge("hello", reply, |_| Some(()))
+        };
+        // 봉투와 답의 본문은 쓰지 않아요(공유 키가 들어 있어요).
+        self.log.line(
+            "door",
+            &[
+                ("op", "hello_try".to_string()),
+                ("req", req),
+                ("ms", started.elapsed().as_millis().to_string()),
+                ("result", outcome.code),
+            ],
+        );
+        outcome.result
+    }
+
     /// `hello`(뒤에서). 성공하면 `code_ver`·`needs_redeploy`를 `status()`에 남겨요.
     /// `public_url`은 있을 때만 보내요.
     pub async fn hello(&self, public_url: Option<&str>) -> Result<HelloReply, DoorErr> {
@@ -529,7 +575,7 @@ impl DoorClient {
         let req = ids::new_uuid_v4();
         let started = Instant::now();
         let epoch = with_epoch.then(|| self.settings.epoch());
-        let reply = self.exchange(op, &req, fields, epoch, class).await;
+        let reply = self.exchange(op, &req, fields, epoch, class, None).await;
         let outcome = self.judge(op, reply, read);
         self.record(outcome.state);
         // 봉투와 답의 본문은 쓰지 않아요(비밀번호·공유 키가 들어 있어요).
@@ -547,7 +593,8 @@ impl DoorClient {
 
     /// 봉투를 만들어 기한 안에서 보내요. 답이 없으면 남은 시간이 `door_retry_floor` 이상일 때만
     /// 같은 봉투(같은 `req`)를 다시 보내요(모두 많아야 세 번). 자리를 기다리는 시간도 기한에 들어가요.
-    /// `epoch`이 `None`이면 봉투의 `epoch`은 JSON `null`이에요.
+    /// `epoch`이 `None`이면 봉투의 `epoch`은 JSON `null`이에요. `to`(주소, 키)가 있으면 설정 대신 그것으로
+    /// 보내요(`try_hello`).
     async fn exchange(
         &self,
         op: &str,
@@ -555,8 +602,13 @@ impl DoorClient {
         fields: Value,
         epoch: Option<String>,
         class: CallClass,
+        to: Option<(&str, &str)>,
     ) -> Result<Value, DoorState> {
-        let (Some(url), Some(key)) = (self.settings.door_url(), self.settings.door_key()) else {
+        let (url, key) = match to {
+            Some((url, key)) => (Some(url.to_string()), Some(key.to_string())),
+            None => (self.settings.door_url(), self.settings.door_key()),
+        };
+        let (Some(url), Some(key)) = (url, key) else {
             return Err(DoorState::Unreachable);
         };
         let mut envelope = match fields {

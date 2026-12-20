@@ -479,8 +479,9 @@ fn guide_install_day_review() {
     }
     assert!(help.contains("보낸 내용이 맞지 않아요"));
     assert!(code_has("error.rs", "보낸 내용이 맞지 않아요"));
-    // 점검 DOOR-1 · OPS-5: 연결 키를 바꾸는 진짜 순서(새 키 → 설치.cmd 메뉴 2 → ①에 새 한 줄 → [연결 확인]).
-    // 설치를 마친 뒤에도 ①이 보여야 이 순서가 돼요.
+    // 점검 DOOR-1 · OPS-5 · MDOCSA-3: 연결 키를 바꾸는 진짜 순서(설치.cmd 메뉴 2로 설치 화면을 먼저 열어 둠 → 새 키 →
+    // ①에 새 한 줄 → [연결 확인]). 새 키를 먼저 누르면 서버 PC에 갈 때까지 모든 매장이 끊겨요. 설치를 마친 뒤에도 ①이
+    // 보여야 이 순서가 돼요.
     let row = help_row(&text, "연결 키를 바꿔야 해요");
     for words in [
         "[새 키 만들기]",
@@ -502,7 +503,8 @@ fn guide_install_day_review() {
     let new_key = row.find("[새 키 만들기]").expect(row);
     let menu2 = row.find("메뉴 **2**").expect(row);
     let check = row.find("**[연결 확인]**").expect(row);
-    assert!(new_key < menu2 && menu2 < check, "{row}");
+    assert!(menu2 < new_key && new_key < check, "{row}");
+    assert!(row.contains("연결이 바로 끊겨요"), "{row}");
     assert!(code_has(
         "setup/setup.js",
         "연결됐어요. 이 PC가 재고 서버예요."
@@ -522,6 +524,12 @@ fn guide_install_day_review() {
     for words in ["`설치.cmd`", "메뉴 **2**", "연결 다시 하기", "[연결 확인]"] {
         assert!(step.contains(words), "{words}: {step}");
     }
+    // '새어 나갔을 때만' 뒤의 할 일도 메뉴 2 → [새 키 만들기] → [연결 확인] 차례예요(점검 MDOCSA-3).
+    let todo = &step[step.find("새어 나갔을 때만 눌러요").expect(step)..];
+    let new_key = todo.find("[새 키 만들기]").expect(todo);
+    let menu2 = todo.find("메뉴 **2**").expect(todo);
+    let check = todo.find("[연결 확인]").expect(todo);
+    assert!(menu2 < new_key && new_key < check, "{todo}");
     assert!(!step.contains("개발자에게 먼저 알려요"), "{step}");
     assert!(step.contains("0.7.5까지"), "{step}");
 }
@@ -746,7 +754,8 @@ fn guide_antivirus_section_matches_row() {
 }
 
 /// 전체 점검 2차 DOCS-11: '사본'은 처음 나올 때 무엇인지 풀어 쓰고, PC [손님 보기]를 안내서가 알려 줘요.
-/// 풀어 쓴 글에는 시트 · 회사 이름을 넣지 않아요(공개 저장소예요). 사본과 일부러 다르게 한 것은 여섯이에요(CONSULT-5).
+/// 풀어 쓴 글에는 시트 · 회사 이름을 넣지 않아요(공개 저장소예요). 사본과 일부러 다르게 한 것은 일곱이에요(CONSULT-5 ·
+/// 점검 MDOCSB-5: 3사 비교에서 다른 통신사 줄을 누르면 기기변경이 번호이동으로 바뀌어요).
 #[test]
 fn sales1_guide_copy_word_and_show_button() {
     let text = read(SALES1);
@@ -755,7 +764,7 @@ fn sales1_guide_copy_word_and_show_button() {
         "'사본'이 무엇인지 처음 나올 때 풀어 써요"
     );
     let first = text.find("사본").expect("사본");
-    let open = "사본(전에 쓰던 상담 시트의 사본)과 일부러 다르게 한 것이 여섯 있어요.";
+    let open = "사본(전에 쓰던 상담 시트의 사본)과 일부러 다르게 한 것이 일곱 있어요.";
     assert!(
         text[first..].starts_with(open),
         "풀어 쓴 자리가 처음 나오는 자리이고, 이름 없이 풀어 써요"
@@ -765,8 +774,12 @@ fn sales1_guide_copy_word_and_show_button() {
         "사본과 다르게 한 것 6번(추가지원금 칸 비우기)"
     );
     assert!(
-        text.contains("1번 · 4번 · 6번 자리는 금액이 달라도 정상이에요"),
-        "사본과 나란히 볼 때 금액이 다른 자리에 6번도 있어요"
+        text.contains("\n  7. 3사 비교에서 다른 통신사 줄을 누를 때 유형이 기기변경이면 번호이동으로 바뀌어요"),
+        "사본과 다르게 한 것 7번(다른 통신사 줄을 누르면 번호이동)"
+    );
+    assert!(
+        text.contains("1번 · 4번 · 6번 · 7번 자리는 금액이 달라도 정상이에요"),
+        "사본과 나란히 볼 때 금액이 다른 자리에 6번 · 7번도 있어요"
     );
     assert!(text.contains("**[손님 보기]**"), "PC [손님 보기] 안내");
     assert!(pc_has("'손님 보기'"), "화면의 [손님 보기] 단추");
@@ -793,6 +806,7 @@ fn guide_idle_logout_warns_about_typed_slips() {
 fn guide_tells_how_to_cut_a_login_at_once() {
     // 실무자 점검 AUTH-2 · DOOR-4: 그만둔 직원·새어 나간 비밀번호는 [해제]로 바로 끊고, 그냥 둬도 한 시간 안에
     // 명단으로 끊겨요. AUTH-5: 관리자 비밀번호만 바꾸면 이미 열린 관리자 로그인은 12시간까지 남아요.
+    // 점검 MDOCSA-4: 퇴사는 [명단 새로 받기] 한 번으로 그 사람의 로그인이 모두 끊겨요(줄마다 [해제]하지 않아요).
     let text = read(GUIDE);
     let leaver = text
         .lines()
@@ -800,6 +814,7 @@ fn guide_tells_how_to_cut_a_login_at_once() {
         .expect("그만둔 직원 줄");
     for words in [
         "퇴사",
+        "**[명단 새로 받기]**",
         "**[설정 → ⑥ 폰 · 브라우저]**",
         "**[해제]** → **[예]**",
         "① 개통실 사람",
@@ -812,21 +827,32 @@ fn guide_tells_how_to_cut_a_login_at_once() {
         .lines()
         .find(|l| l.contains("그만두"))
         .expect("앱 안내의 그만둔 직원 줄");
-    for words in ["퇴사", "**[해제]** → **[예]**", "한 시간"] {
+    for words in [
+        "퇴사",
+        "**[명단 새로 받기]**",
+        "**[해제]** → **[예]**",
+        "한 시간",
+    ] {
         assert!(leaver.contains(words), "{words}: {leaver}");
     }
+    assert!(pc_has("'명단 새로 받기'"));
+    // 점검 MDOCSA-5: 관리자PIN은 출퇴근 시트 [설정] 탭에서만 바꿔요. 먼저 바꾸고 그다음 [해제]해요.
     let stranger = text
         .lines()
         .find(|l| l.contains("내가 하지 않았는데"))
         .expect("모르는 관리자 로그인 줄");
     for words in [
-        "관리자 비밀번호를 바꾸고",
+        "[설정] 탭",
+        "관리자PIN",
         "**[설정 → ⑥ 폰 · 브라우저]**",
         "**[해제]** → **[예]**",
         "12시간",
     ] {
         assert!(stranger.contains(words), "{words}: {stranger}");
     }
+    let pin = stranger.find("관리자PIN").expect(stranger);
+    let release = stranger.find("[해제]").expect(stranger);
+    assert!(pin < release, "{stranger}");
     assert!(pc_has("section('⑥ 폰 · 브라우저'") && pc_has("section('① 개통실 사람'"));
     assert!(pc_has("release: ['해제'"));
 }
@@ -950,6 +976,7 @@ fn guide_explains_top_notices() {
     // '액세스: 모든 사용자', 사용량 → 기다리기.
     let key = help_row(&text, "출퇴근 연결 키가 달라요");
     assert!(key.contains("'연결 키를 바꿔야 해요'"), "{key}");
+    assert!(key.contains("[새 키 만들기]는 다시 누르지 않아요"), "{key}");
     // 직원 로그인 화면의 글: 기다리면 풀리는 까닭과 기다려도 안 풀리는 까닭이 달라요.
     let wait = "출퇴근 연결이 안 돼요. 잠시 뒤 다시 해 주세요";
     let tell = "출퇴근 연결이 안 돼요. 관리자에게 알려 주세요";
@@ -1009,15 +1036,22 @@ fn guide_update_and_restore_rows() {
         assert!(code_has("install/run.rs", words), "{words}");
     }
     // 검토 OPS-4 · 메뉴 3: 바뀐 줄 폴더를 다 넣었는데 쓰지 않은 까닭, 그리고 바꿔 넣은 자료가 열리지 않았을 때의 말.
+    // 점검 MFLOWOPS-5: 가장 새 전체 백업 폴더가 온전하지 않아 앞선 것으로 되살릴 때의 말.
     for words in [
         "앞선 것이라 쓰지 않았어요",
         "더 새 전체 백업의 것이라 쓰지 못했어요",
         "되살린 자료가 열리지 않아 예전 자료로 켰어요",
+        "이 온전하지 않아",
     ] {
         assert!(folder.contains(words), "{words}: {folder}");
         assert!(code_has("install/run.rs", words), "{words}");
     }
     assert!(folder.contains("다시 할 것은 없어요"), "{folder}");
+    assert!(folder.contains("'가장 새 전체 백업(db-…)"), "{folder}");
+    assert!(code_has("install/run.rs", "가장 새 전체 백업("));
+    // 점검 MFLOWOPS-7: 메뉴 3은 설치 화면처럼 설치를 마친 PC에서만 바꾸기 전에 물어요.
+    assert!(folder.contains("설치를 마친 PC면"), "{folder}");
+    assert!(!folder.contains("자료가 이미 있으면"), "{folder}");
     assert!(folder.contains("되살아나지 않은 것이에요"), "{folder}");
     assert!(folder.contains("한 폴더"), "{folder}");
     assert!(

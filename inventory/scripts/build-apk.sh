@@ -50,6 +50,8 @@ echo "== 1. 러스트 테스트 · 화면 글 테스트"
 (cd "$ROOT" && cargo test -p goodphone-client --locked -q)
 # 화면 글 테스트: 앱 쪽 복사본이 PC 정본과 같은 바이트인지, 화면이 부르는 명령이 등록돼 있는지 등을 봐요(CI 결과를 안 보고 빌드해도 걸러요).
 (cd "$ROOT" && node --test app/ui-test/static.test.mjs app/ui-test/app-extra.test.mjs app/ui-test/price-data.test.mjs)
+# 같이 쓰는 파일(돈 · 날짜 계산)의 PC 단위 시험: 양쪽을 같이 고쳐 바이트가 같아도 계산이 틀리면 여기서 멈춰요.
+(cd "$ROOT/server" && node --test pc/test/sales-calc.test.mjs pc/test/sales-text.test.mjs pc/test/consult-extra.test.mjs pc/test/slip-fields.test.mjs pc/test/price-calc.test.mjs pc/test/price-box.test.mjs)
 
 echo "== 2. 빌드(release, $MODE)"
 # 플러그인 Gradle 모듈 설정(gen/android/tauri.settings.gradle)은 이 빌드가 만들어요. 그래서 코틀린 테스트보다 먼저 해요.

@@ -759,6 +759,18 @@ test('build_apk_runs_screen_text_tests: build-apk.sh가 빌드 전에 화면 글
   assert.ok(step0 >= 0 && build > step0, '0번 · 2번 단계');
   assert.ok(strict < step0, 'set -euo pipefail 줄은 0번 단계보다 앞에 있어야 해요');
   for (const i of [node, core, client]) assert.ok(i > step0 && i < build, `${lines[i]}: 0번과 2번 사이에 있어야 해요`);
+  // 점검 MTEST-2: 같이 쓰는 파일(돈 · 날짜 계산)의 PC 단위 시험도 빌드 전에 돌려요. 시험 파일이 있는 것은 하나도 빠지지
+  // 않고, 시험 파일 이름 밖의 낱말(`|| true` 같은 꼬리)은 없어요.
+  const pcHead = '(cd "$ROOT/server" && node --test ';
+  const pc = lines.findIndex((l) => l.startsWith(pcHead) && l.endsWith(')'));
+  assert.ok(pc >= 0, 'build-apk.sh에 같이 쓰는 파일의 PC 단위 시험 줄이 없어요');
+  const pcArgs = lines[pc].slice(pcHead.length, -1).split(' ');
+  const pcTests = new Set(readdirSync(join(APP, '..', 'server', 'pc', 'test')));
+  const wanted = [...SHARED, ...SHARED_UI].map((f) => f.replace(/\.js$/, '.test.mjs')).filter((t) => pcTests.has(t));
+  assert.ok(wanted.length >= 6, `같이 쓰는 파일의 시험이 너무 적어요: ${wanted}`);
+  for (const t of wanted) assert.ok(pcArgs.includes(`pc/test/${t}`), `build-apk.sh가 pc/test/${t}을 안 돌려요`);
+  for (const a of pcArgs) assert.ok(/^pc\/test\/[a-z-]+\.test\.mjs$/.test(a) && pcTests.has(a.slice(8)), `${a}: ${lines[pc]}`);
+  assert.ok(pc > step0 && pc < build, `${lines[pc]}: 0번과 2번 사이에 있어야 해요`);
 });
 
 // ── 판매 ① 안내서(켜는 날 · 직원 로그인 · 폰 [상담]) ──

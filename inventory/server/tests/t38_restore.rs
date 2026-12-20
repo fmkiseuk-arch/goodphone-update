@@ -921,6 +921,174 @@ fn bad_part_refused() {
     assert!(left.is_empty(), "받는 폴더가 비어야 해요");
 }
 
+/// 점검 MFLOWOPS-4: 폴더로 되살릴 때(메뉴 3) 사진 폴더(photos-…) 하나가 온전하지 않아도(조각이 빠짐) 그 폴더만
+/// 건너뛰고 되살려요. 자료(DB)는 그대로 되살아나고, 메뉴 3은 건너뛴 폴더 이름을 말해요.
+#[test]
+fn folder_restore_skips_a_broken_photos_folder() {
+    let old = old_server();
+    // 두 번째 사진 묶음(바뀐 줄 백업 뒤에 받은 사진 하나).
+    let t = KST_1205 + 4 * HOUR + 3 * MIN;
+    old.ts.clock.set(t);
+    photo(&old.ts, "old-3", 1600, t);
+    let photos2 = old
+        .ts
+        .run(bundles::run_photos(&old.ts.state))
+        .unwrap_or_else(|e| panic!("사진 묶음: {e:?}"))
+        .expect("새 사진이 있어요");
+    assert_ne!(photos2.backup_id, old.photos.backup_id);
+    let copy = copy_local(&old);
+    fs::remove_file(copy.path().join(&photos2.backup_id).join("part-00001")).expect("조각 지우기");
+    let d = tempfile::tempdir().expect("임시 폴더");
+    let cfg = ServerConfig::new(d.path().to_path_buf());
+    let staged = restore::stage_from_folder(&cfg, copy.path(), T0)
+        .unwrap_or_else(|e| panic!("폴더에서: {e:?}"));
+    assert_eq!(staged.backup_id, old.delta.backup_id);
+    assert_eq!(staged.photos_skipped, vec![photos2.backup_id.clone()]);
+    let names = staged_photos(&cfg);
+    for sha in &old.photo_sha {
+        assert!(
+            names.contains(&format!("{sha}.jpg")),
+            "온전한 사진 폴더의 사진"
+        );
+    }
+    let ts3 = TestServer::start_with(Opts {
+        data_dir: Some(d.path().to_path_buf()),
+        world: false,
+        jobs: false,
+        door: Some(old.ts.door.clone()),
+        clock: Some(old.ts.clock.clone()),
+        ..Opts::default()
+    });
+    for table in ["units", "batches", "events", "suppliers"] {
+        assert_eq!(rows(&ts3, table), rows(&old.ts, table), "{table}");
+    }
+    drop(ts3);
+    // 메뉴 3(`restore` 명령)은 건너뛴 폴더를 말해요.
+    let d2 = tempfile::tempdir().expect("임시 폴더");
+    let (code, stdout, stderr) = restore_cli(copy.path(), d2.path());
+    assert_eq!(code, Some(0), "{stderr}");
+    assert!(stdout.contains("되살릴 준비가 됐어요"), "{stdout}");
+    assert!(stdout.contains("사진 폴더 1개"), "{stdout}");
+    assert!(stdout.contains(&photos2.backup_id), "{stdout}");
+    // 건너뛰는 것은 둘(입구로 되살릴 때와 같은 `PHOTO_SKIP_MAX`)까지예요. 셋째가 또 온전하지 않으면 지금처럼 멈춰요.
+    let t = t + MIN;
+    old.ts.clock.set(t);
+    photo(&old.ts, "old-4", 1650, t);
+    let photos3 = old
+        .ts
+        .run(bundles::run_photos(&old.ts.state))
+        .unwrap_or_else(|e| panic!("사진 묶음: {e:?}"))
+        .expect("새 사진이 있어요");
+    let broken = |ids: &[&str]| {
+        let dir = copy_local(&old);
+        for id in ids {
+            fs::remove_file(dir.path().join(id).join("part-00001")).expect("조각 지우기");
+        }
+        dir
+    };
+    let two = broken(&[&old.photos.backup_id, &photos3.backup_id]);
+    let d3 = tempfile::tempdir().expect("임시 폴더");
+    let staged =
+        restore::stage_from_folder(&ServerConfig::new(d3.path().to_path_buf()), two.path(), T0)
+            .unwrap_or_else(|e| panic!("폴더에서: {e:?}"));
+    assert_eq!(
+        staged.photos_skipped,
+        vec![old.photos.backup_id.clone(), photos3.backup_id.clone()]
+    );
+    let three = broken(&[
+        &old.photos.backup_id,
+        &photos2.backup_id,
+        &photos3.backup_id,
+    ]);
+    let d4 = tempfile::tempdir().expect("임시 폴더");
+    let cfg4 = ServerConfig::new(d4.path().to_path_buf());
+    assert_eq!(
+        restore::stage_from_folder(&cfg4, three.path(), T0).err(),
+        Some(RestoreErr::Code("parts_missing".to_string()))
+    );
+    assert!(!pending(&cfg4).exists());
+    // 자료 쪽 폴더(delta-…)가 깨진 것은 그대로 멈춰요.
+    let part = copy.path().join(&old.delta.backup_id).join("part-00001");
+    let mut bytes = fs::read(&part).expect("조각");
+    bytes[10] ^= 0x01;
+    fs::write(&part, bytes).expect("쓰기");
+    let d5 = tempfile::tempdir().expect("임시 폴더");
+    let cfg5 = ServerConfig::new(d5.path().to_path_buf());
+    assert_eq!(
+        restore::stage_from_folder(&cfg5, copy.path(), T0).err(),
+        Some(RestoreErr::Code("bad_hash".to_string()))
+    );
+}
+
+/// 점검 MFLOWOPS-5: 가장 새 전체 백업(db-…) 폴더가 온전하지 않아 앞선 전체와 그 바뀐 줄로 되살리면, 고르는 것은
+/// 그대로 두고 메뉴 3이 건너뛴 전체 백업의 이름과 어느 때까지만 되살리는지 말해요.
+#[test]
+fn folder_restore_names_a_broken_newer_full() {
+    let old = old_server();
+    let st = &old.ts.state;
+    // 다음 날 새벽의 전체 백업(B). 그 뒤 바뀐 줄은 없어서 폴더에는 A의 delta-…만 있어요.
+    old.ts.clock.set(KST_1205 + DAY + 4 * HOUR);
+    let full2 = old
+        .ts
+        .run(full::run_full(st))
+        .unwrap_or_else(|e| panic!("둘째 전체 백업: {e:?}"));
+    assert!(full2.backup_id > old.full.backup_id, "이름 차례 = 때 차례");
+    let copy = copy_local(&old);
+    fs::remove_file(copy.path().join(&full2.backup_id).join("part-00001")).expect("조각 지우기");
+    let d = tempfile::tempdir().expect("임시 폴더");
+    let cfg = ServerConfig::new(d.path().to_path_buf());
+    let staged = restore::stage_from_folder(&cfg, copy.path(), T0)
+        .unwrap_or_else(|e| panic!("폴더에서: {e:?}"));
+    assert_eq!(staged.backup_id, old.delta.backup_id, "고르는 것은 그대로");
+    assert_eq!(staged.skipped_newer_full, Some(full2.backup_id.clone()));
+    let d2 = tempfile::tempdir().expect("임시 폴더");
+    let (code, stdout, stderr) = restore_cli(copy.path(), d2.path());
+    assert_eq!(code, Some(0), "{stderr}");
+    assert!(stdout.contains(&old.delta.backup_id), "{stdout}");
+    assert!(
+        stdout.contains(&format!(
+            "가장 새 전체 백업({})이 온전하지 않아 12월 5일 4시 1분 백업까지만 되살려요",
+            full2.backup_id
+        )),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains("다시 내려받아 풀고 메뉴 3을 다시 해요"),
+        "{stdout}"
+    );
+    // 앞선 전체만으로 되살려도(바뀐 줄 폴더 없음) 같은 말만 해요. '가장 새 백업이에요'·'delta-…를 넣고' 같은 말과
+    // 섞지 않아요.
+    fs::remove_dir_all(copy.path().join(&old.delta.backup_id)).expect("바뀐 줄 폴더 지우기");
+    let d5 = tempfile::tempdir().expect("임시 폴더");
+    let (code, stdout, stderr) = restore_cli(copy.path(), d5.path());
+    assert_eq!(code, Some(0), "{stderr}");
+    assert!(stdout.contains(&old.full.backup_id), "{stdout}");
+    assert!(
+        stdout.contains(&format!(
+            "가장 새 전체 백업({})이 온전하지 않아 12월 5일 4시 0분 백업까지만 되살려요",
+            full2.backup_id
+        )),
+        "{stdout}"
+    );
+    assert!(!stdout.contains("못 찾아서"), "{stdout}");
+    assert!(!stdout.contains("가장 새 백업이에요"), "{stdout}");
+    // 온전한 폴더만 있으면 그 말은 하지 않아요.
+    let whole = copy_local(&old);
+    let d3 = tempfile::tempdir().expect("임시 폴더");
+    let staged = restore::stage_from_folder(
+        &ServerConfig::new(d3.path().to_path_buf()),
+        whole.path(),
+        T0,
+    )
+    .unwrap_or_else(|e| panic!("폴더에서: {e:?}"));
+    assert_eq!(staged.backup_id, full2.backup_id);
+    assert_eq!(staged.skipped_newer_full, None);
+    let d4 = tempfile::tempdir().expect("임시 폴더");
+    let (code, stdout, stderr) = restore_cli(whole.path(), d4.path());
+    assert_eq!(code, Some(0), "{stderr}");
+    assert!(!stdout.contains("온전하지 않아"), "{stdout}");
+}
+
 #[test]
 fn pick_rules() {
     let list = json!({

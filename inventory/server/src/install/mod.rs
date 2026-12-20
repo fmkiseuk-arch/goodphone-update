@@ -505,7 +505,22 @@ const DB_FILES: [&str; 3] = [
 /// `Step::KeepDb`의 몸: `<data_dir>/db`의 서버 DB 파일들(있는 것만)을 `db/pre-install-<from>-<한국 때>/`에 복사해요
 /// → 그 폴더. DB가 없으면 아무것도 만들지 않고 `None`이에요. 원본은 읽기만 해요. 같은 이름의 폴더가 이미 있으면
 /// 덮어쓰지 않고 `-2`·`-3`…을 붙여요. 서버가 멈춘 동안에만 불러요(도는 동안의 파일 복사는 온전하지 않아요).
+/// 복사가 실패하면 만든 폴더를 지워요. 다 되면 `pre-install-…` 사본은 방금 것까지 가장 새 둘만 남겨요.
 pub fn keep_db(data_dir: &Path, from: &str, now_ms: i64) -> io::Result<Option<PathBuf>> {
+    keep_db_with(data_dir, from, now_ms, &mut |src: &Path, to: &Path| {
+        fs::copy(src, to)?;
+        // 쓰기로 열어 내려요(윈도우는 읽기로 연 파일을 내리면 '접근 거부'예요. 점검 MFLOWOPS-2).
+        crate::config::sync_file(to)
+    })
+}
+
+/// `keep_db`의 몸. `copy`가 파일 하나를 복사해요(시험이 실패를 넣어요).
+pub fn keep_db_with(
+    data_dir: &Path,
+    from: &str,
+    now_ms: i64,
+    copy: &mut dyn FnMut(&Path, &Path) -> io::Result<()>,
+) -> io::Result<Option<PathBuf>> {
     if ids::version_triplet(from).is_none() {
         return Err(io::Error::new(io::ErrorKind::InvalidInput, "판 모양"));
     }
@@ -526,15 +541,60 @@ pub fn keep_db(data_dir: &Path, from: &str, now_ms: i64) -> io::Result<Option<Pa
             Err(e) => return Err(e),
         }
     }
-    for name in DB_FILES {
+    // 복사하다 실패하면(디스크가 꽉 참 등) 반쯤 만든 사본은 지우고 실패를 돌려줘요(남은 자리를 차지하지 않게.
+    // 점검 MFLOWOPS-2).
+    let copied = DB_FILES.iter().try_for_each(|name| {
         let src = db_dir.join(name);
         if src.is_file() {
-            let to = dest.join(name);
-            fs::copy(&src, &to)?;
-            fs::File::open(&to)?.sync_all()?;
+            copy(&src, &dest.join(name))?;
         }
+        Ok(())
+    });
+    if let Err(e) = copied {
+        let _ = fs::remove_dir_all(&dest);
+        return Err(e);
     }
+    prune_pre_install(&db_dir, &dest);
     Ok(Some(dest))
+}
+
+/// 판을 올리기 전 자료 사본(`pre-install-…`)을 남겨 두는 수(방금 만든 것까지). 손으로 메뉴 1을 할 때마다 DB가
+/// 통째로 하나씩 쌓이지 않게 더 옛 것은 지워요(점검 MFLOWOPS-2 · MSEC-3).
+const PRE_INSTALL_KEEP: usize = 2;
+
+/// `pre-install-<판>-<한국 때>[-<n>]` → (때, n). 꼴이 다르면 `None`(그 폴더는 건드리지 않아요).
+fn pre_install_order(name: &str) -> Option<(String, u32)> {
+    let (from, rest) = name.strip_prefix("pre-install-")?.split_once('-')?;
+    ids::version_triplet(from)?;
+    let (stamp, tail) = rest.split_at_checked(15)?;
+    let b = stamp.as_bytes();
+    if b[8] != b'-' || !b[..8].iter().chain(&b[9..]).all(u8::is_ascii_digit) {
+        return None;
+    }
+    let n = match tail {
+        "" => 1,
+        tail => tail.strip_prefix('-')?.parse().ok()?,
+    };
+    Some((stamp.to_string(), n))
+}
+
+/// `db_dir`의 `pre-install-…` 폴더 가운데 방금 만든 `made`와 그다음 새 것들만 남겨 `PRE_INSTALL_KEEP`개로 맞춰요.
+/// 새것·옛것은 이름의 때로 견줘요(판 글자 차례가 아니에요). 되살리기의 `before-restore-…`·`restore-failed-…`는
+/// 건드리지 않아요. 못 지워도 사본은 이미 남았으니 그대로 가요.
+fn prune_pre_install(db_dir: &Path, made: &Path) {
+    let Ok(entries) = fs::read_dir(db_dir) else {
+        return;
+    };
+    let mut older: Vec<((String, u32), PathBuf)> = entries
+        .filter_map(Result::ok)
+        .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()) && e.path() != made)
+        .filter_map(|e| Some((pre_install_order(e.file_name().to_str()?)?, e.path())))
+        .collect();
+    older.sort();
+    let extra = older.len().saturating_sub(PRE_INSTALL_KEEP - 1);
+    for (_, path) in older.into_iter().take(extra) {
+        let _ = fs::remove_dir_all(path);
+    }
 }
 
 fn run(program: &str, args: &[&str], must: bool) -> Step {

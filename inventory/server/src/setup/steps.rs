@@ -197,12 +197,32 @@ pub async fn state(_g: SetupOpen, State(app): State<SetupApp>, headers: HeaderMa
 
 /// `POST /setup/api/connect {line}`: 주소·키를 한 쓰기로 넣고 다시 읽은 뒤 판 번호 없는 `hello`(사람이 기다림) →
 /// `{result: ok|not_active|bad_key|down}`(`down`이면 `door_state`도). 실패해도 넣은 값은 남아요.
+/// 다만 설치를 마쳤고 지금 연결이 되는 서버(재고 서버 자리, 연결 상태 `ok`)에 다른 한 줄을 넣으면, 먼저 그 한 줄로만
+/// `hello`를 해 보고 된 때만 넣어요. 안 되면 넣지 않고 답에 `kept_old: true`를 더해요(옛 카톡에 남은 한 줄 하나로
+/// 모든 매장이 끊기지 않게. 점검 MFLOWOPS-1 · MDOCSA-1). 예전 연결이 이미 안 되면(출퇴근에서 키를 새로 만든 때)
+/// 처음 설치처럼 넣고 나서 해 봐요.
 pub async fn connect(_g: SetupGuard, State(st): State<St>, ApiJson(v): ApiJson) -> ApiResult {
     let line = v
         .get("line")
         .and_then(Value::as_str)
         .ok_or_else(|| ApiError::of(Code::BadRequest).field("line"))?;
     let (url, key) = parse_line(line)?;
+    let working = setup_done_at(&st.cfg).is_some()
+        && st.door.status().state == DoorState::Ok
+        && !st.mode.not_active()
+        && st
+            .settings
+            .door_url()
+            .zip(st.settings.door_key())
+            .is_some_and(|(old_url, old_key)| old_url != url || old_key != key);
+    if working {
+        if let Err(e) = st.door.try_hello(&url, &key).await {
+            let mut out = connect_failed(&st, e);
+            out["kept_old"] = json!(true);
+            log_connect(&st, &out);
+            return Ok(Out(out));
+        }
+    }
     st.db
         .write(move |tx| {
             set_json(tx, "door_url", &json!(url))?;
@@ -211,33 +231,50 @@ pub async fn connect(_g: SetupGuard, State(st): State<St>, ApiJson(v): ApiJson) 
         })
         .await?;
     st.settings.reload(&st.db).await?;
-    let reply = st
-        .door
-        .call_without_epoch(
-            "hello",
-            json!({ "server_version": server_version() }),
-            CallClass::Person,
-        )
-        .await;
+    let reply = if working {
+        // 넣기 전에 그 한 줄로 이미 됐어요.
+        Ok(())
+    } else {
+        st.door
+            .call_without_epoch(
+                "hello",
+                json!({ "server_version": server_version() }),
+                CallClass::Person,
+            )
+            .await
+            .map(|_| ())
+    };
     let out = match reply {
-        Ok(_) => json!({ "result": "ok" }),
-        Err(DoorErr::Refused { code, .. }) if code == "not_active" => {
-            json!({ "result": "not_active" })
-        }
-        Err(DoorErr::Down(DoorState::BadKey)) => json!({ "result": "bad_key" }),
-        Err(DoorErr::Down(state)) => json!({ "result": "down", "door_state": state.as_str() }),
-        Err(DoorErr::Refused { .. }) => {
+        Ok(()) => json!({ "result": "ok" }),
+        Err(e) => connect_failed(&st, e),
+    };
+    log_connect(&st, &out);
+    Ok(Out(out))
+}
+
+/// [연결 확인]이 안 됐을 때의 답.
+fn connect_failed(st: &St, e: DoorErr) -> Value {
+    match e {
+        DoorErr::Refused { code, .. } if code == "not_active" => json!({ "result": "not_active" }),
+        DoorErr::Down(DoorState::BadKey) => json!({ "result": "bad_key" }),
+        DoorErr::Down(state) => json!({ "result": "down", "door_state": state.as_str() }),
+        DoorErr::Refused { .. } => {
             json!({ "result": "down", "door_state": st.door.status().state.as_str() })
         }
-    };
+    }
+}
+
+fn log_connect(st: &St, out: &Value) {
     st.log.line(
         "setup_connect",
-        &[(
-            "result",
-            out["result"].as_str().unwrap_or_default().to_string(),
-        )],
+        &[
+            (
+                "result",
+                out["result"].as_str().unwrap_or_default().to_string(),
+            ),
+            ("kept_old", (out["kept_old"] == json!(true)).to_string()),
+        ],
     );
-    Ok(Out(out))
 }
 
 /// `POST /setup/api/claim {admin_pin}`: 입구 `claim`(판 번호 없이) → 거절은 입구 답 그대로 → 성공이면

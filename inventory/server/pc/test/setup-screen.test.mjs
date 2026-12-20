@@ -136,6 +136,29 @@ test('connect_down_says_why_in_words', async () => {
   assert.ok(text.includes('access_setting'), `개발자가 볼 코드도 남겨요: ${text}`);
 });
 
+test('connect_kept_old_says_old_line_stays', async () => {
+  // 점검 MFLOWOPS-1 · MDOCSA-1: 설치를 마친 서버에서 새 한 줄이 안 되면 서버는 예전 연결을 그대로 둬요. 화면은
+  // 그렇다고 말하고, '②로 가요'처럼 처음 설치의 말을 하지 않아요. 붙여 넣은 글도 지우지 않아요.
+  for (const [answer, why] of [
+    [{ result: 'bad_key', kept_old: true }, '연결 정보 보기'],
+    [{ result: 'down', door_state: 'unreachable', kept_old: true }, 'unreachable'],
+    [{ result: 'not_active', kept_old: true }, '재고 서버가 아닌'],
+  ]) {
+    const page = await boot((method, path) => {
+      if (path === '/setup/api/connect') return ok(answer);
+      return ok(state({ setup_done: true }));
+    });
+    page.$('line-input').value = '붙여 넣은 한 줄';
+    await page.click('connect-button');
+    const text = page.$('connect-result').textContent;
+    assert.ok(text.includes('예전 연결을 그대로 뒀어요'), text);
+    assert.ok(text.includes(why), text);
+    assert.ok(!text.includes('②로 가요'), text);
+    assert.ok(page.$('connect-result').classes.has('bad'), `빨간 글: ${answer.result}`);
+    assert.equal(page.$('line-input').value, '붙여 넣은 한 줄', '붙여 넣은 글은 그대로');
+  }
+});
+
 test('restore_on_finished_server_asks_first', async () => {
   // 점검 OPS-1: 설치를 마친 서버에서 [되살리기 시작]은 먼저 물어요. [취소]면 아무것도 보내지 않아요.
   const route = (method, path) => {
@@ -246,6 +269,23 @@ test('restore_swap_failure_is_not_called_success', async () => {
   // 설치를 마친 서버는 다시 로그인한 뒤 상태에서 알아요.
   const again = await boot(() => ok(state({ setup_done: true, restore_failed: true })));
   assert.ok(again.$('restore-result').textContent.includes('예전 자료로 켰어요'));
+});
+
+test('restore_swap_failure_is_said_once_per_page', async () => {
+  // 점검 MFLOWOPS-8: 서버가 다시 켜질 때까지 상태에 남는 restore_failed를 화면을 다시 그릴 때마다 다시 쓰면, 그 뒤에 쓴
+  // 되살리기 글(예: '드라이브에 백업이 없어요.')을 덮어요. 한 화면에서 한 번만 말해요.
+  const page = await boot((method, path) => {
+    if (path === '/setup/api/login') return ok({});
+    if (path === '/setup/api/status') return ok({});
+    if (path === '/setup/api/restore/list') return ok({ current_epoch: null, epochs: [], photos: [] });
+    return ok(state({ setup_done: true, restore_failed: true }));
+  });
+  assert.ok(page.$('restore-result').textContent.includes('예전 자료로 켰어요'));
+  await page.click('restore-list-button');
+  assert.equal(page.$('restore-result').textContent, '드라이브에 백업이 없어요.');
+  await page.$('login-form').handlers.submit({ preventDefault() {} });
+  await page.tick();
+  assert.equal(page.$('restore-result').textContent, '드라이브에 백업이 없어요.');
 });
 
 test('restart_without_restore_is_not_called_success', async () => {

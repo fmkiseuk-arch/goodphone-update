@@ -102,6 +102,9 @@ let restoreBefore = null;
 let restoreUnsaid = false;
 // 되살리는 동안 본 '못 받은 사진 묶음' 수(다시 켜진 뒤에도 말하려고 기억해요).
 let restoreSkipped = 0;
+// 상태의 restore_failed(서버가 다시 켜질 때까지 남아요)를 이 화면에서 이미 말했는지. 다시 그릴 때마다 쓰면 그 뒤의
+// 되살리기 글을 덮어서 한 번만 말해요(점검 MFLOWOPS-8).
+let swapFailedShown = false;
 
 const DOOR_WORDS = {
   ok: "연결됐어요",
@@ -172,7 +175,8 @@ function render(s) {
   if (inside && setupDone && $("status-rows").childElementCount === 0) loadStatus();
   if (s.restore) renderRestore(s.restore);
   // 바꿔 넣은 자료가 열리지 않아 예전 자료로 켠 서버(설치를 마친 서버는 다시 로그인한 뒤에야 알아요).
-  if (inside && s.restore_failed && (!s.restore || s.restore.state === "idle")) {
+  if (inside && s.restore_failed && !swapFailedShown && (!s.restore || s.restore.state === "idle")) {
+    swapFailedShown = true;
     say("restore-result", RESTORE_SWAP_FAILED, true);
   }
   // 다시 켜진 뒤 로그인을 기다리던 되살리기: 이제 새 상태가 보이니 되살렸는지 말해요.
@@ -247,12 +251,17 @@ async function connect() {
     return;
   }
   const result = r.data.result;
+  // 설치를 마치고 연결이 되는 서버에서 새 한 줄이 안 되면 서버는 그 한 줄을 넣지 않아요(점검 MFLOWOPS-1).
+  const kept = r.data.kept_old === true;
+  const before = kept ? "새 한 줄로는 안 돼서 예전 연결을 그대로 뒀어요. " : "";
   if (result === "down") {
-    say("connect-result", downText(r.data.door_state), true);
+    say("connect-result", before + downText(r.data.door_state), true);
+  } else if (kept && result === "not_active") {
+    say("connect-result", `${before}그 한 줄은 이 PC가 재고 서버가 아닌 출퇴근의 것이에요. 쓰는 출퇴근의 [연결 정보 보기]에서 한 줄을 다시 받아요.`, true);
   } else {
-    say("connect-result", CONNECT_WORDS[result] || String(result), result === "bad_key");
+    say("connect-result", before + (CONNECT_WORDS[result] || String(result)), result === "bad_key" || kept);
   }
-  if (result === "ok" || result === "not_active") $("line-input").value = "";
+  if (!kept && (result === "ok" || result === "not_active")) $("line-input").value = "";
   await refresh();
 }
 
