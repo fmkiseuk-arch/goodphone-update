@@ -43,8 +43,8 @@ fn every_request_carries_the_three_headers() {
     assert_eq!(seen[0].path, "/api/v1/me");
     assert_eq!(seen[0].header("authorization"), Some("Bearer gp1_x"));
     for r in &seen {
-        assert_eq!(r.header("x-gp-app-version"), Some("0.7.3"));
-        assert_eq!(r.header("user-agent"), Some("goodphone-inventory/0.7.3 (Android)"));
+        assert_eq!(r.header("x-gp-app-version"), Some("0.7.4"));
+        assert_eq!(r.header("user-agent"), Some("goodphone-inventory/0.7.4 (Android)"));
     }
     assert_eq!(seen[1].header("authorization"), None);
     assert_eq!(seen[2].method, "POST");

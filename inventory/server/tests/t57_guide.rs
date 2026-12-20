@@ -1764,3 +1764,62 @@ fn all_guides_have_no_real_looking_numbers() {
         );
     }
 }
+
+/// 제목 줄에서 `word` 바로 뒤에 붙은 판 번호들(예: '서버 0.7.6' → "0.7.6").
+fn versions_after<'a>(title: &'a str, word: &str) -> Vec<&'a str> {
+    title
+        .match_indices(word)
+        .filter_map(|(i, _)| {
+            let rest = &title[i + word.len()..];
+            let end = rest
+                .find(|c: char| !(c.is_ascii_digit() || c == '.'))
+                .unwrap_or(rest.len());
+            let v = rest[..end].trim_end_matches('.');
+            (!v.is_empty()).then_some(v)
+        })
+        .collect()
+}
+
+fn version_tuple(v: &str) -> (u32, u32, u32) {
+    let p: Vec<u32> = v.split('.').map(|x| x.parse().expect(v)).collect();
+    (p[0], p[1], p[2])
+}
+
+#[test]
+fn guide_titles_name_this_server_and_app_version() {
+    // 최종본 점검 MDOCSA-2: 안내서 맨 위 제목의 '서버 0.x.y' · '앱 0.x.y'는 지금 판(Cargo.toml · tauri.conf.json)과 같아야 해요.
+    // 판을 올릴 때 제목 하나를 빠뜨리면 사장님이 어느 판 안내인지 헷갈려요.
+    let server = env!("CARGO_PKG_VERSION");
+    let conf: serde_json::Value = serde_json::from_str(&read(APP_CONF)).expect("tauri.conf.json");
+    let app = conf["version"].as_str().expect("앱 판");
+    for path in [APP_GUIDE, STAGE2_GUIDE, SALES1, SALES2, SALES3, SALES4] {
+        let text = read(path);
+        let title = text.lines().next().expect(path);
+        let servers = versions_after(title, "서버 ");
+        let apps = versions_after(title, "앱 ");
+        assert!(!servers.is_empty() || !apps.is_empty(), "{path}: {title}");
+        for got in servers {
+            assert_eq!(got, server, "{path}: {title}");
+        }
+        for got in apps {
+            assert_eq!(got, app, "{path}: {title}");
+        }
+    }
+}
+
+#[test]
+fn this_release_is_newer_than_the_old_cutoff() {
+    // 최종본 점검 MTEST-3: 1단계-설치 · 출퇴근 안내서는 '0.7.5까지'를 옛 판(먼저 업데이트할 판)이라고 해요.
+    // 그러니 지금 서버 판은 0.7.5보다 커야 해요. 앱도 0.7.3을 낸 뒤 화면 코드가 바뀌었으니 0.7.3보다 커야 해요.
+    let server = env!("CARGO_PKG_VERSION");
+    assert!(
+        version_tuple(server) > (0, 7, 5),
+        "안내서는 0.7.5까지를 옛 판이라 해요: 판을 올려요 ({server})"
+    );
+    let conf: serde_json::Value = serde_json::from_str(&read(APP_CONF)).expect("tauri.conf.json");
+    let app = conf["version"].as_str().expect("앱 판");
+    assert!(
+        version_tuple(app) > (0, 7, 3),
+        "앱 0.7.3을 낸 뒤 앱 코드가 바뀌었어요: 앱 판을 올려요 ({app})"
+    );
+}

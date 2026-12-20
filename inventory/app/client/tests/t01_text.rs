@@ -109,7 +109,7 @@ fn version_matches_everywhere() {
     assert!(js.contains(&format!("const APP_VERSION = '{APP_VERSION}';")), "app.js의 APP_VERSION이 달라요");
     assert_eq!(USER_AGENT, format!("goodphone-inventory/{APP_VERSION} (Android)"));
     // 이번 판(U4)이에요. 판을 올리면 이 줄도 같이 바꿔요.
-    assert_eq!(APP_VERSION, "0.7.3");
+    assert_eq!(APP_VERSION, "0.7.4");
     assert_eq!(env!("CARGO_PKG_VERSION"), APP_VERSION, "client/Cargo.toml의 판이 달라요");
     let tauri = std::fs::read_to_string(root.join("../src-tauri/Cargo.toml")).unwrap();
     assert!(tauri.contains(&format!("\nversion = \"{APP_VERSION}\"\n")), "src-tauri/Cargo.toml의 판이 달라요");
