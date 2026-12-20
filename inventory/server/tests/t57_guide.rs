@@ -938,18 +938,14 @@ fn stage2_guide_min_app_version_is_the_app_version() {
 fn guides_say_new_attendance_code_goes_first() {
     // 7차 점검 VER-1(책임자 결정: 안내 한 줄): 재고 서버도 출퇴근 화면도 출퇴근 코드가 예전 것이라고 알려 주지 않아요
     // (출퇴근 needs_redeploy는 붙여 넣고 배포하지 않았을 때만 참). 그래서 새 판에 출퇴근 새 코드가 같이 나오면 서버보다 먼저
-    // 출퇴근 안내서 '코드를 고친 뒤 다시 배포하는 법'대로 붙여 넣고 새 버전으로 배포한다고 1단계-설치 '평소에는'의 업데이트 줄과
-    // 2단계 1절 차례 글이 말해요. 링크는 그 절로 가요(절 이름이 바뀌면 여기서 알아요).
-    let head = "## 코드를 고친 뒤 다시 배포하는 법";
-    assert!(
-        read(ATTENDANCE).lines().any(|l| l == head),
-        "출퇴근 안내서에 '{head}' 절"
-    );
-    let name = head.trim_start_matches("## ");
-    let link = format!(
-        "[출퇴근 안내서](../../attendance/README.md#{})의 '{name}'대로",
-        name.replace(' ', "-")
-    );
+    // 출퇴근 안내서 '재고 서버 연결' 1~3번(붙여넣기 → setup → 같은 배포의 새 버전)대로 한다고 1단계-설치 '평소에는'의 업데이트 줄과
+    // 2단계 1절 차례 글이 말해요. 마지막 점검 ver1-link-target: '코드를 고친 뒤 다시 배포하는 법' 절은 처음 들여올 때의 일회성
+    // 지시('이번 버전부터 …')가 남아 있어서 그리로 보내지 않아요. 같은 안내서 34줄 · 문제 해결 표와 같은 절이에요.
+    let att = read(ATTENDANCE);
+    let conn = section(&att, "## 재고 서버 연결 (재고 서버를 쓸 때만)");
+    assert!(conn.contains("그 뒤에 코드를 새로 올릴 때는 1~3번만 해요"), "{conn}");
+    assert!(conn.contains("\n2. 위쪽 함수 고르는 칸에서 `setup`을 고르고"), "{conn}");
+    let link = "[출퇴근 안내서](../../attendance/README.md) '재고 서버 연결'의 1~3번(새 `dist/Code.gs` 통째로 붙여넣기 → `setup` 실행 → 같은 배포의 새 버전으로 배포)대로";
     let text = read(GUIDE);
     let usual = section(&text, "## 평소에는");
     let update = usual
@@ -961,15 +957,18 @@ fn guides_say_new_attendance_code_goes_first() {
         "{update}"
     );
     assert!(
-        update.contains("서버보다 먼저") && update.contains(&link),
+        update.contains("서버보다 먼저") && update.contains(link),
         "{update}"
     );
+    for doc in [&text, &read(STAGE2_GUIDE)] {
+        assert!(!doc.contains("#코드를-고친-뒤-다시-배포하는-법"), "일회성 지시가 남은 절로 보내지 않아요");
+    }
     let stage2 = read(STAGE2_GUIDE);
     let one = section(&stage2, "## 1. 2단계로 올리기");
     let first = one
         .find("새 판에 출퇴근 새 코드가 같이 나오면 그것부터")
         .expect(one);
-    assert!(one[first..].contains(&link), "{one}");
+    assert!(one[first..].contains(link), "{one}");
     // 차례 글이라 번호 목록(1번 서버)보다 앞에 있어요. 번호 목록 짜임(1~3번)은 그대로예요.
     assert!(first < one.find("\n1. **서버**").expect(one), "{one}");
 }
@@ -1034,11 +1033,18 @@ fn sales_guides_say_what_pc_logout_clears() {
     assert!(text.contains("이미 로그인이 끝나 있었으면 서버가 그 접수를 받지 않아서 이 말이 붙지 않아요"));
     assert!(pc_has("api('POST', '/slips', body, { timeoutMs: SEND_MS, keepScreen: true })"));
     // 7차 점검 다시 검토: 앞에서 답을 못 받은 접수가 있으면 값을 고쳐 다시 [접수 확정]을 눌러도 그 표시(SL.unsure)가 남아서
-    // 첫 [접수 확정]의 401에도 말이 붙어요(slipUnsure가 stage 'fail' 말고 unsure도 봐요). 안내서는 그 경우를 빼고 말해요.
-    let unsure = "다만 앞에서 답을 못 받은 접수 없이 [접수 확정]을 누를 때 이미 로그인이 끝나 있었으면";
+    // 첫 [접수 확정]의 401에도 말이 붙어요(slipUnsure가 stage 'fail' 말고 unsure · 30분 지움 줄도 봐요). 마지막 점검 i2-doc-1-over:
+    // 그 표시는 [새 상담] · [이어서 …](slipClear)와 30분 지움 뒤 다시 적은 지 5초가 지나면 없어져요. 그래서 안내서는 '앞에서 답을 못
+    // 받은 접수'가 아니라 화면에 보이는 것(접수 칸의 [다시 보내기] · [내 접수]부터 보라는 줄)으로 말하고, 지운 뒤 다시 적은 경우는
+    // 말이 없어도 [내 접수]부터 보라고 따로 말해요.
+    let unsure = "다만 [접수 확정]을 누를 때 접수 칸에 **[다시 보내기]**도, [내 접수]에서 먼저 확인하라는 줄('앞에서 보낸 접수가 들어갔을 수 있어요' · '30분 동안 입력이 없어서 …')도 없었는데 이미 로그인이 끝나 있었으면";
     assert!(text.contains(unsure));
-    assert!(text.contains("([다시 보내기]를 누르다 끝났거나 앞에서 답을 못 받은 접수가 있었으면 말이 붙으니 [내 접수]부터 봐요)"));
-    assert!(pc_has("return SL.stage === 'fail' || !!SL.unsure"));
+    assert!(text.contains("그 전에 답을 못 받은 접수를 **[새 상담]**이나 '이어서 세컨 상담' · '이어서 유선 상담'으로 지웠거나 30분이 지나 지워진 뒤 다시 적은 것이면, 말이 없어도 **[내 접수]**부터 봐요(앞 접수가 들어갔을 수 있어요)."));
+    assert!(!text.contains("앞에서 답을 못 받은 접수가 있었으면 말이 붙으니"));
+    assert!(pc_has("return SL.stage === 'fail' || !!SL.unsure || !!(SL.idleNote && SL.idleUnsure)"));
+    assert!(pc_has("앞에서 보낸 접수가 들어갔을 수 있어요"));
+    assert!(pc_has("'30분 동안 입력이 없어서 적어 둔 손님·접수 정보를 지웠어요. 보낸 접수가 들어갔을 수 있으니 다시 적기 전에 [내 접수]에서 먼저 확인해 주세요.'"));
+    assert!(pc_has("SL.unsure = false;"));
     // 말이 붙는 경우를 한데 모으고 '[내 접수]부터 봐요'를 그 뒤에, 붙지 않는 경우(처음부터 적어 보내요)는 맨 끝에 둬요.
     let net = text.find("'로그아웃을 서버에 알리지 못했어요'가 나올 때도 그 뒤에 붙어요").expect("인터넷 끊김 줄");
     let then = text.find("말이 붙었으면 다시 로그인한 뒤 **[내 접수]**(개통실·관리자는 **[접수]**)부터 봐요.").expect("붙었으면 줄");
