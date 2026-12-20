@@ -537,6 +537,12 @@ fn go(st: &St, run: i64, base: &str, caller: &Caller) -> Done {
         .flatten();
     let prev_snap: Option<Value> = prev_id.and_then(|id| store::snap_read(&data_dir, id).ok());
     let prev = Prev(prev_snap.as_ref());
+    // 4차 점검 B4-fetch-1: '줄어든 채 이어짐'은 앞 판을 다른 날 받았을 때만이에요(같은 날 [지금 받기]를 한 번 더
+    // 눌러 잠깐 짧은 목록이 또 와도 앞 자료를 써요). `v`는 `YYYY-MM-DD HH:mm`이라 앞 10글자가 날짜예요.
+    let prev_other_day = prev
+        .0
+        .and_then(|p| p.get("v")?.as_str())
+        .is_some_and(|pv| pv.get(..10) != v.get(..10));
     let mut problems: Vec<String> = Vec::new();
     let mut notes: Vec<String> = Vec::new();
     let mut imgs: Vec<String> = Vec::new();
@@ -766,7 +772,8 @@ fn go(st: &St, run: i64, base: &str, caller: &Caller) -> Done {
         let pp = pc.and_then(|p| p["plans"].as_array()).map_or(0, Vec::len);
         if pp >= 10 && np * 2 < pp {
             // 3차 점검 A4-fetch-1: 앞 받기에서도 같은 개수로 받았으면(줄어든 채 이어짐) 정말 줄어든 것이라 새 요금제를 써요.
-            if prev.got(car, "plans") == Some(np) {
+            // 앞 받기가 다른 날일 때만이에요(4차 점검 B4-fetch-1).
+            if prev_other_day && prev.got(car, "plans") == Some(np) {
                 notes.push(format!(
                     "{s} 요금제가 {np}개로 줄어든 채 이어져 새 요금제를 써요"
                 ));
@@ -804,8 +811,9 @@ fn go(st: &St, run: i64, base: &str, caller: &Caller) -> Done {
                 .and_then(Value::as_array)
                 .map_or(0, Vec::len);
             let shrunk = k != "usim" && n > 0 && p >= 10 && n * 2 < p;
-            // 3차 점검 A4-fetch-1: 앞 받기에서도 같은 개수로 받았으면(줄어든 채 이어짐) 새 목록을 써요.
-            if shrunk && prev.got(car, k) == Some(n) {
+            // 3차 점검 A4-fetch-1: 앞 받기에서도 같은 개수로 받았으면(줄어든 채 이어짐) 새 목록을 써요. 앞 받기가 다른
+            // 날일 때만이에요(4차 점검 B4-fetch-1).
+            if shrunk && prev_other_day && prev.got(car, k) == Some(n) {
                 notes.push(format!(
                     "{s} {} 목록이 {n}개로 줄어든 채 이어져 새 목록을 써요",
                     label(k)

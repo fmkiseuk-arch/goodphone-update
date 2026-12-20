@@ -1031,6 +1031,46 @@ fn shrunk_plan_list_taken_when_repeated() {
     );
 }
 
+/// 4차 점검 B4-fetch-1: 요금제가 크게 줄어 앞 판을 쓴 날 [지금 받기]를 한 번 더 눌러 같은 개수로 와도 같은 날이라
+/// 그대로 앞 자료예요(잠깐 짧은 목록을 다시 받기 한 번으로 받아들이지 않아요). 다음 날 받기에도 같은 개수면 새
+/// 요금제를 써요.
+#[test]
+fn shrunk_plan_list_same_day_repeat_keeps_previous() {
+    let ts = server(3);
+    skt_plans(&ts, 30, json!(300_000));
+    let r1 = fetch(&ts, Why::Daily);
+    let s1 = snap(&ts, r1);
+    ts.clock.add(24 * HOUR);
+    skt_plans(&ts, 10, json!(300_000));
+    let r2 = fetch(&ts, Why::Daily);
+    assert_eq!(run_row(&ts, r2)["result"], "partial");
+    // 5분 뒤 [지금 받기]도 10개: 같은 날이라 그대로 첫날 요금제(30개)를 써요.
+    ts.clock.add(5 * 60_000);
+    let r3 = fetch(&ts, Why::Manual);
+    let row = run_row(&ts, r3);
+    assert_eq!(row["result"], "partial", "{row}");
+    let s3 = snap(&ts, r3);
+    assert_eq!(s3["car"]["SKT"]["plans"].as_array().unwrap().len(), 30);
+    assert_eq!(s3["cv"]["SKT"], s1["v"]);
+    assert!(
+        problems(&row).contains(&"SK 요금제 10개(앞 30개) → 앞 자료를 써요".to_string()),
+        "{:?}",
+        problems(&row)
+    );
+    // 다음 날도 10개: 줄어든 채 이어져서 새 요금제를 써요.
+    ts.clock.add(24 * HOUR);
+    let r4 = fetch(&ts, Why::Daily);
+    let row = run_row(&ts, r4);
+    assert_eq!(row["result"], "ok", "{row}");
+    let s4 = snap(&ts, r4);
+    assert_eq!(s4["car"]["SKT"]["plans"].as_array().unwrap().len(), 10);
+    assert!(
+        notes(&s4).contains(&"SK 요금제가 10개로 줄어든 채 이어져 새 요금제를 써요".to_string()),
+        "{:?}",
+        notes(&s4)
+    );
+}
+
 /// 부가·보험·카드 목록도 크게 줄어 오면(앞 10개 이상 → 절반 아래) 빈 목록처럼 그 목록만 앞 판을 써요. 유심은
 /// 비어도 되는 목록이라 줄어도 받은 그대로예요.
 #[test]
@@ -1181,6 +1221,44 @@ fn shrunk_list_keeps_first_date_then_takes_repeat() {
         notes(&s7).contains(&format!("SK 부가 목록을 못 받아 {d5} 자료를 써요")),
         "{:?}",
         notes(&s7)
+    );
+}
+
+/// 4차 점검 B4-fetch-1: 목록이 크게 줄어 앞 판을 쓴 날 [지금 받기]를 한 번 더 눌러 같은 개수로 와도 같은 날이라
+/// 그대로 앞 자료예요. 다음 날 받기에도 같은 개수면 새 목록을 써요.
+#[test]
+fn shrunk_list_same_day_repeat_keeps_previous() {
+    let ts = server(3);
+    skt_sups(&ts, 20);
+    let r1 = fetch(&ts, Why::Daily);
+    let d1 = md(&snap(&ts, r1)["v"]);
+    ts.clock.add(24 * HOUR);
+    skt_sups(&ts, 5);
+    let r2 = fetch(&ts, Why::Daily);
+    assert_eq!(run_row(&ts, r2)["result"], "partial");
+    // 5분 뒤 [지금 받기]도 5개: 같은 날이라 그대로 첫날 20개를 써요.
+    ts.clock.add(5 * 60_000);
+    let r3 = fetch(&ts, Why::Manual);
+    let row = run_row(&ts, r3);
+    assert_eq!(row["result"], "partial", "{row}");
+    let s3 = snap(&ts, r3);
+    assert_eq!(s3["car"]["SKT"]["sups"].as_array().unwrap().len(), 20);
+    assert!(
+        notes(&s3).contains(&format!("SK 부가 목록이 5개로 줄어 {d1} 자료를 써요")),
+        "{:?}",
+        notes(&s3)
+    );
+    // 다음 날도 5개: 줄어든 채 이어져서 새 목록을 써요.
+    ts.clock.add(24 * HOUR);
+    let r4 = fetch(&ts, Why::Daily);
+    let row = run_row(&ts, r4);
+    assert_eq!(row["result"], "ok", "{row}");
+    let s4 = snap(&ts, r4);
+    assert_eq!(s4["car"]["SKT"]["sups"].as_array().unwrap().len(), 5);
+    assert!(
+        notes(&s4).contains(&"SK 부가 목록이 5개로 줄어든 채 이어져 새 목록을 써요".to_string()),
+        "{:?}",
+        notes(&s4)
     );
 }
 

@@ -436,6 +436,70 @@ fn unreadable_new_version_rollback_is_retried() {
     assert_eq!(host.calls(), ["update", "stop", "start", "probe"]);
 }
 
+/// 4차 점검 B4-fetch-2: 되돌림이 실패한 다음 날 판을 잠깐 못 읽거나(백신이 exe를 잡아 `--version`이 끝나지 않음)
+/// 서비스를 잠깐 못 찾아도 되돌림 기록(실패·rollback)을 덮지 않아요. 그다음 날에도 옛 판 사본이 남아 다시 되돌려 봐요
+/// (전에는 기록이 덮여 그다음 날 옛 판 사본을 지우고 '이미 새 판'으로 28일 동안 보지 않았어요).
+#[test]
+fn rollback_left_kept_when_version_unreadable_or_service_missing() {
+    let back = CfResult::RolledBack {
+        from: "2026.1.0".to_string(),
+        to: "2026.2.0".to_string(),
+        why: "retry",
+    };
+    // ① 다음 날 판을 못 읽어요.
+    let tmp = tempfile::tempdir().unwrap();
+    let d = tmp.path().join("D");
+    let w = work(tmp.path());
+    let mut host = FakeHost::new(tmp.path());
+    host.probe = Some(false);
+    let exe = host.exe.clone().unwrap();
+    let held = exe.with_file_name("cloudflared.exe.gp-new");
+    fs::create_dir_all(held.join("x")).unwrap();
+    assert_eq!(run(&host, &d, &w, false), CfResult::Failed("rollback"));
+    fs::write(&exe, b"busy").unwrap();
+    host.now += RETRY_MS;
+    host.calls.borrow_mut().clear();
+    assert_eq!(run(&host, &d, &w, false), CfResult::Failed("rollback"));
+    assert_eq!(host.calls(), ["stop", "start"]);
+    assert_eq!(state(&w)["result"], json!("failed"));
+    assert_eq!(state(&w)["why"], json!("rollback"));
+    assert_eq!(copies(&w), ["cloudflared-2026.1.0.exe"]);
+    // 그다음 날 판이 읽히고 막던 것이 풀리면 옛 판으로 되돌려요(옛 판 사본이 남아 있어요).
+    fs::write(&exe, b"v2").unwrap();
+    fs::remove_dir_all(&held).unwrap();
+    host.now += RETRY_MS;
+    host.calls.borrow_mut().clear();
+    assert_eq!(run(&host, &d, &w, false), back);
+    assert_eq!(host.calls(), ["stop", "start"]);
+    assert_eq!(host.exe_bytes(), b"v1");
+    assert_eq!(copies(&w), ["cloudflared-2026.1.0.exe"]);
+    // ② 다음 날 서비스를 못 찾아요.
+    let tmp = tempfile::tempdir().unwrap();
+    let d = tmp.path().join("D");
+    let w = work(tmp.path());
+    let mut host = FakeHost::new(tmp.path());
+    host.probe = Some(false);
+    let exe = host.exe.clone().unwrap();
+    let held = exe.with_file_name("cloudflared.exe.gp-new");
+    fs::create_dir_all(held.join("x")).unwrap();
+    assert_eq!(run(&host, &d, &w, false), CfResult::Failed("rollback"));
+    host.exe = None;
+    host.now += RETRY_MS;
+    host.calls.borrow_mut().clear();
+    assert_eq!(run(&host, &d, &w, false), CfResult::Skipped("missing"));
+    assert!(host.calls().is_empty());
+    assert_eq!(state(&w)["result"], json!("failed"));
+    assert_eq!(state(&w)["why"], json!("rollback"));
+    // 그다음 날 서비스가 다시 보이면 '때가 아님'이 아니라 되돌림을 다시 해 봐요.
+    host.exe = Some(exe);
+    fs::remove_dir_all(&held).unwrap();
+    host.now += RETRY_MS;
+    assert_eq!(run(&host, &d, &w, false), back);
+    assert_eq!(host.calls(), ["stop", "start"]);
+    assert_eq!(host.exe_bytes(), b"v1");
+    assert_eq!(copies(&w), ["cloudflared-2026.1.0.exe"]);
+}
+
 /// `dir` 아래의 파일(폴더 빼고) 모두.
 fn files_under(dir: &Path) -> Vec<PathBuf> {
     let mut out = Vec::new();

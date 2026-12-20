@@ -964,14 +964,17 @@ fn sales_guides_say_what_pc_logout_clears() {
 
 #[test]
 fn sales1_guide_partial_row_tells_shrink_and_zero_rules() {
-    // 3차 점검 A4-fetch-1 · A4-fetch-3: '일부 어제 자료' 줄은 크게 줄면 앞 자료(다음 받기에도 같으면 새 자료), 앞 공시
-    // 이어 쓰기, 공시가 대부분 0원일 때 할 일을 말해요. 서버가 넣는 글과 같은 말이에요.
+    // 3차 점검 A4-fetch-1 · A4-fetch-3: '일부 어제 자료' 줄은 크게 줄면 앞 자료(다음 날 받기에도 같으면 새 자료),
+    // 앞 공시 이어 쓰기, 공시가 대부분 0원일 때 할 일을 말해요. 서버가 넣는 글과 같은 말이에요.
     let text = read(SALES1);
     let row = help_row(&text, "결과가 '일부 어제 자료'예요");
     for words in [
         "절반 아래로 줄어 오면 앞 자료",
-        "다음 받기에도 같은 개수",
+        "다음 날 받기에도 같은 개수",
         "줄어든 채 이어져",
+        // 4차 점검 B4-fetch-1: 같은 날 다시 받아도 앞 자료인 것은 또 줄어 온 때뿐이에요(못 받았던 것은 새 자료가 돼요).
+        "또 줄어 오면 그대로 앞 자료",
+        "못 받았던 부분이나 제 개수로 돌아온 부분은 다시 받으면 새 자료",
         "공시는 ○월 ○일",
         "공시가 절반 넘게 0원이에요",
         "공시가 대부분 0원으로 왔어요",
@@ -979,6 +982,7 @@ fn sales1_guide_partial_row_tells_shrink_and_zero_rules() {
     ] {
         assert!(row.contains(words), "{words}: {row}");
     }
+    assert!(!row.contains("다시 눌러도 그대로 앞 자료"), "{row}");
     for words in [
         "줄어든 채 이어져 새 목록을 써요",
         "줄어든 채 이어져 새 요금제를 써요",

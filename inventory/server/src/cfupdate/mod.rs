@@ -303,17 +303,24 @@ pub fn run(host: &dyn CfHost, data_dir: &Path, work_dir: &Path, force: bool) -> 
     // 3. 서비스가 없어요.
     let Some(exe) = host.exe() else {
         let r = CfResult::Skipped("missing");
+        // 4차 점검 B4-fetch-2: 앞 번 되돌림이 안 됐으면 상태 파일(실패·rollback)을 덮지 않고 로그만 남겨요(서비스를
+        // 잠깐 못 찾은 날 기록이 덮이면 28일 동안 보지 않고 그 뒤 옛 판 사본을 지워요). 하루 뒤 되돌림을 다시 해 봐요.
+        if rollback_left(work_dir).is_some() {
+            log.line("cfupdate", &[("result", "missing".to_string())]);
+            return r;
+        }
         record(&log, work_dir, now, &r, "", "");
         return r;
     };
     // 3차 점검 A4-fetch-2: 앞 번에 되돌림이 안 됐고 그때의 새 판이 그대로면, 업데이트(사본 하나 규칙으로 옛 판 사본을
-    // 지워요) 대신 남은 옛 판 사본으로 되돌림을 다시 해 봐요.
+    // 지워요) 대신 남은 옛 판 사본으로 되돌림을 다시 해 봐요. 4차 점검 B4-fetch-2: 판을 못 읽어도(백신이 exe를 잡음)
+    // 되돌려 봐요(못 읽는 exe일수록 되돌릴 까닭이 커요. 'no_version'으로 기록을 덮으면 옛 판 사본을 잃어요).
     let now_ver = host.version(&exe);
     if let Some((old, new)) = rollback_left(work_dir) {
         let copy = work_dir
             .join("cloudflared")
             .join(format!("cloudflared-{old}.exe"));
-        if now_ver.as_deref().unwrap_or_default() == new
+        if now_ver.as_deref().is_none_or(|v| v == new)
             && copy.is_file()
             && refuse_reparse(work_dir, &copy).is_ok()
         {
