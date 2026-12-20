@@ -1,6 +1,6 @@
 // [찍어서 처리](설계 4장): 박스를 찍으면 서버가 알려 준 할 일을 줄마다 눌러 처리해요. 줄 묶음·제목·번호 글은 Rust(look_view)가 만들어요.
 // 찍기 초안(inv_act_*)은 찍다가 앱이 꺼져도 이어요. 일 번호는 Rust가 만들어요(inv_new_id). 글은 늘 textContent로만 넣어요.
-import { call, scanner } from './api.js';
+import { call, lostScan, scanner } from './api.js';
 import { REASONS, confirmDetail, expectLeft, expectProgress, moreLabel, openCount } from './app-extra.js';
 import { $, choose, confirmOnce, fill, h, say, show } from './dom.js';
 import { askPerson } from './login.js';
@@ -476,11 +476,12 @@ export async function openAct({ scan = false, units = null, expect = null } = {}
 export async function resumeActScan() {
   let pending = null;
   try {
-    pending = await scanner('pending_result');
+    pending = await scanner('pending_result', { resume: true });
   } catch {
     pending = null;
   }
   const live = pending && pending.live;
+  const lost = lostScan(pending);
   let err = null;
   try {
     draft = await call('inv_act_attach', { scan: live || { phones: [] } });
@@ -491,7 +492,8 @@ export async function resumeActScan() {
   }
   return async () => {
     await openAct();
-    if (err) say($('act-msg'), err.message);
+    const note = [err && err.message, lost].filter(Boolean).join(' · '); // 붙이기 오류를 못 꺼낸 목록 알림이 가리지 않게
+    if (note) say($('act-msg'), note);
   };
 }
 

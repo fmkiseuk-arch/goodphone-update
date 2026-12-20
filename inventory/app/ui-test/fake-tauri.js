@@ -663,6 +663,36 @@
     fake.inv_status = () => status({ scan_for: state.scanFor });
     fake['plugin:boxscan|pending_result'] = () => ({ live: scan([phone({ number: '0000009' })], 'tok-refind'), import: null, unreadable: 0 });
   }
+  if (['stocktake-lost', 'refind-lost', 'act-lost', 'crash-lost'].includes(CASE)) {
+    // 2차 점검 SCAN-3: 찍다가 꺼진 뒤 오래돼서 폰이 찍던 목록을 꺼내지 못했어요(stale). 이어 받는 화면이 다시 찍으라고 알려요.
+    if (CASE === 'stocktake-lost') {
+      state.scanFor = 'stocktake';
+      state.stocktake = { stocktake_id: ST_ID, place_id: 3, supplier_id: null, started_at: 0, units: [{ brand: 'samsung', number: '0000005' }] };
+    }
+    if (CASE === 'refind-lost') {
+      state.scanFor = 'refind';
+      state.lastMissing = LAST_MISSING();
+      fake.inv_stocktake_last = () => stocktakeResult();
+    }
+    if (CASE === 'act-lost') state.scanFor = 'act';
+    if (CASE === 'crash-lost') state.draft = draft({ supplier_id: 4, carrier: 'SKT', scanning: true });
+    else fake.inv_status = () => status({ scan_for: state.scanFor });
+    fake['plugin:boxscan|pending_result'] = () => ({ live: null, import: null, unreadable: 0, stale: 1 });
+  }
+  if (CASE === 'stocktake-badimport' || CASE === 'act-lost-err') {
+    // SCAN-3 다시 보기: 깨진 것이 사진에서 읽기 결과뿐이면(live_unreadable 0) 다시 찍으라고 하지 않아요.
+    // 못 꺼낸 목록이 있으면서 붙이기도 실패했으면 두 알림을 같이 보여요(알림이 오류를 가리지 않게).
+    if (CASE === 'stocktake-badimport') {
+      state.scanFor = 'stocktake';
+      state.stocktake = { stocktake_id: ST_ID, place_id: 3, supplier_id: null, started_at: 0, units: [{ brand: 'samsung', number: '0000005' }] };
+      fake['plugin:boxscan|pending_result'] = () => ({ live: null, import: null, unreadable: 1, stale: 0, live_unreadable: 0 });
+    } else {
+      state.scanFor = 'act';
+      fake.inv_act_attach = () => reject({ code: 'storage', message: '폰에 저장하지 못했어요' });
+      fake['plugin:boxscan|pending_result'] = () => ({ live: null, import: null, unreadable: 1, stale: 0, live_unreadable: 1 });
+    }
+    fake.inv_status = () => status({ scan_for: state.scanFor });
+  }
   if (CASE === 'moves' || CASE === 'move-taken') {
     // 받을 이동 한 건(보낸 사람·위치 이름에 나쁜 글). 줄 글은 Rust(move_lines)가 만든 모양 그대로예요.
     fake.inv_status = () => status({ incoming: 1 });

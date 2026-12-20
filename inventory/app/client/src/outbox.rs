@@ -719,6 +719,10 @@ impl AppCore {
                 }
                 let mut d = it.draft.clone().unwrap_or_else(|| self.draft_from_body(&it));
                 d.scanning = false;
+                // 사진 종류가 없는 예전 초안 사본(이번 판 전에 [등록]한 묶음)도 묶음이 들고 있는 사진 종류로 채워요(marked가 label로 바뀌지 않게).
+                for h in &it.photos {
+                    d.photo_kinds.entry(h.sha256.clone()).or_insert_with(|| h.kind.clone());
+                }
                 // 7일 정리로 지운 사진 파일은 없는 것으로 해요.
                 for p in &mut d.phones {
                     if p.phone.photo.as_deref().map(|f| !std::path::Path::new(f).exists()).unwrap_or(false) {

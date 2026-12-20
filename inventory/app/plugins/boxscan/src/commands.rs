@@ -9,14 +9,16 @@ pub(crate) async fn scan_photo<R: Runtime>(app: AppHandle<R>) -> Result<PhotoSca
   app.boxscan().scan_photo().await
 }
 
+/// `test` = 0단계 시험 화면([찍기 시작])에서 열어요(시험 줄·[화면 저장]). 일하는 찍기는 빼요.
 #[command]
-pub(crate) async fn scan_live<R: Runtime>(app: AppHandle<R>) -> Result<LiveScan> {
-  app.boxscan().scan_live().await
+pub(crate) async fn scan_live<R: Runtime>(app: AppHandle<R>, test: Option<bool>) -> Result<LiveScan> {
+  app.boxscan().scan_live(LiveRequest { test: test.unwrap_or(false) }).await
 }
 
+/// `resume` = 찍다가 앱이 꺼진 일(재고조사·처리·입고 찍기)을 이어 받아요: 찍던 목록을 12시간이 넘었어도 7일까지 꺼내요.
 #[command]
-pub(crate) async fn pending_result<R: Runtime>(app: AppHandle<R>) -> Result<Pending> {
-  app.boxscan().pending_result().await
+pub(crate) async fn pending_result<R: Runtime>(app: AppHandle<R>, resume: Option<bool>) -> Result<Pending> {
+  app.boxscan().pending_result(PendingRequest { resume: resume.unwrap_or(false) }).await
 }
 
 #[command]

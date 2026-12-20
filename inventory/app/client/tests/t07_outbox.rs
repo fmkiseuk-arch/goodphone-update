@@ -254,7 +254,10 @@ fn back_to_draft_restores_snapshot() {
     let mut d = core.draft().unwrap();
     d.phones[1].shown = Some(goodphone_client::draft::AppModel { model: "고친 이름".into(), colour: "블랙".into(), capacity: "".into() });
     core.draft_save(&d).unwrap();
-    assert_eq!(core.register(&none()).ok().unwrap().fix.unwrap().code, "batch_blocked");
+    let first = core.register(&none()).ok().unwrap();
+    assert_eq!(first.fix.as_ref().unwrap().code, "batch_blocked");
+    let first_photos: Vec<Value> = first.body["units"].as_array().unwrap().iter().map(|u| u["photos"].clone()).collect();
+    assert!(first_photos.iter().all(|p| p.as_array().unwrap().len() == 1 && p[0]["kind"] == "label"));
     core.fix(&id, FixAction::BackToDraft).unwrap();
     assert!(core.item(&id).is_none());
     let back = core.draft().unwrap();
@@ -273,6 +276,86 @@ fn back_to_draft_restores_snapshot() {
     let it = core.register(&none()).ok().unwrap();
     assert_eq!(it.state, State::Received);
     assert_eq!(it.batch_id, id);
+    // 2차 점검 SCAN-2: 되돌린 초안의 사진(처음 [등록]이 만든 사본)도 처음 sha·종류 그대로 실려요(빠지면 라벨 사진이 서버에 안 가요).
+    assert_eq!(it.body["units"].as_array().unwrap().len(), 1);
+    assert_eq!(it.body["units"][0]["photos"], first_photos[1]);
+    assert_eq!(it.photos.iter().map(|p| (p.sha256.as_str(), p.kind.as_str())).collect::<Vec<_>>(), vec![(first_photos[1][0]["sha256"].as_str().unwrap(), "label")]);
+}
+
+// 2차 점검 SCAN-2: 손으로 넣은 폰([직접 넣기], 라벨 사진 있음)이 든 입고가 거절돼 [고치기 → 초안으로] 되돌린 뒤 다시 [등록]해도
+// "라벨 사진이 있어야 해요"로 막히지 않아요. [사진으로 읽기] 사진(marked)도 처음 종류 그대로 실려요.
+#[test]
+fn back_to_draft_keeps_manual_and_marked_photos() {
+    let mut kit = Kit::start(&[]);
+    let t = TempDir::new();
+    let scans = TempDir::new();
+    let (core, _c) = logged_in(&mut kit, t.path(), "김시험", "0420", true);
+    let sid = supplier_id(&core);
+    draft_with(&core, "SKT", vec![galaxy("0000093")], Some(sid));
+    core.register(&none()).ok().unwrap();
+    let mut by_hand = json!({"brand":"아이폰","number":"TESTSN0093","source":"직접"});
+    by_hand["photo"] = json!(jpeg(scans.path(), "label-x.jpg", 3).to_string_lossy());
+    let mut marked = galaxy("0000094");
+    marked["source"] = json!("사진");
+    marked["photo"] = json!(jpeg(scans.path(), "marked-photo-1.jpg", 4).to_string_lossy());
+    let id = draft_with(&core, "SKT", vec![galaxy("0000093"), by_hand, marked], Some(sid));
+    let typed: BTreeMap<String, String> = [("TESTSN0093".to_string(), "TESTSN0093".to_string())].into();
+    let first = core.register(&typed).ok().unwrap();
+    assert_eq!(first.fix.as_ref().unwrap().code, "batch_blocked");
+    assert_eq!(first.body["units"][1]["photos"][0]["kind"], "label");
+    assert_eq!(first.body["units"][2]["photos"][0]["kind"], "marked");
+    core.fix(&id, FixAction::BackToDraft).unwrap();
+    let mut d = core.draft().unwrap();
+    d.drop_phone("samsung", "0000093");
+    d.declared_count = Some(2);
+    core.draft_save(&d).unwrap();
+    let it = match core.register(&typed) {
+        Ok(it) => it,
+        Err(e) => panic!("되돌린 초안을 다시 등록하지 못했어요: {} {:?}", e.code, e.numbers),
+    };
+    assert_eq!(it.state, State::Received);
+    assert_eq!(it.body["units"][0]["read"], "manual");
+    assert_eq!(it.body["units"][0]["photos"], first.body["units"][1]["photos"]);
+    assert_eq!(it.body["units"][1]["photos"], first.body["units"][2]["photos"]);
+    let mut kinds: Vec<&str> = it.photos.iter().map(|p| p.kind.as_str()).collect();
+    kinds.sort();
+    assert_eq!(kinds, vec!["label", "marked"]);
+}
+
+// SCAN-2 다시 보기: 이번 판 전에 [등록]한 묶음(옛 앱이 남긴 초안 사본에는 사진 종류가 없어요)과 초안 사본이 없는 예전 묶음(본문으로
+// 다시 만들어요)도, 되돌린 뒤 다시 [등록]하면 [사진으로 읽기] 사진이 'marked' 그대로 가요(묶음이 들고 있는 사진 종류를 써요).
+#[test]
+fn back_to_draft_keeps_marked_kind_for_older_batches() {
+    for old in ["옛 초안 사본", "초안 사본 없음"] {
+        let mut kit = Kit::start(&[]);
+        let t = TempDir::new();
+        let scans = TempDir::new();
+        let (core, _c) = logged_in(&mut kit, t.path(), "김시험", "0420", true);
+        let sid = supplier_id(&core);
+        draft_with(&core, "SKT", vec![galaxy("0000095")], Some(sid));
+        core.register(&none()).ok().unwrap();
+        let mut marked = galaxy("0000096");
+        marked["source"] = json!("사진");
+        marked["photo"] = json!(jpeg(scans.path(), "marked-photo-2.jpg", 5).to_string_lossy());
+        let id = draft_with(&core, "SKT", vec![galaxy("0000095"), marked], Some(sid));
+        let first = core.register(&none()).ok().unwrap();
+        assert_eq!(first.fix.as_ref().unwrap().code, "batch_blocked");
+        assert_eq!(first.body["units"][1]["photos"][0]["kind"], "marked");
+        core.update_item(&id, |x| match old {
+            "옛 초안 사본" => x.draft.as_mut().unwrap().photo_kinds.clear(),
+            _ => x.draft = None,
+        })
+        .unwrap();
+        core.fix(&id, FixAction::BackToDraft).unwrap();
+        let mut d = core.draft().unwrap();
+        d.drop_phone("samsung", "0000095");
+        d.declared_count = Some(1);
+        core.draft_save(&d).unwrap();
+        let it = core.register(&none()).ok().unwrap();
+        assert_eq!(it.state, State::Received, "{old}");
+        assert_eq!(it.body["units"][0]["photos"], first.body["units"][1]["photos"], "{old}");
+        assert_eq!(it.photos.iter().map(|p| p.kind.as_str()).collect::<Vec<_>>(), vec!["marked"], "{old}");
+    }
 }
 
 #[test]

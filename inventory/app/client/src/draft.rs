@@ -55,6 +55,9 @@ pub struct Draft {
     pub label_marks: LabelMarks,
     pub scanning: bool,
     pub created_at: i64,
+    /// [등록]이 만든 사진 사본(sha) → 종류(`label`·`marked`). [고치기 → 초안으로]로 되돌린 초안을 다시 [등록]할 때
+    /// 그 사본을 처음 종류 그대로 실어요(2차 점검 SCAN-2). 없으면 `label`.
+    pub photo_kinds: std::collections::BTreeMap<String, String>,
 }
 
 fn same_name(a: &Value, b: &Value) -> bool {

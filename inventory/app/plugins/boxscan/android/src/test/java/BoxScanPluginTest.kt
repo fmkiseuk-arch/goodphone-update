@@ -236,14 +236,26 @@ class BoxScanPluginTest {
         .put("device", JSONObject().put("model", "T").put("sdk", 34)).put("reads", JSONArray()).put("photos", JSONArray())
         .put("phones", JSONArray(numbers.map { JSONObject().put("brand", "갤럭시").put("number", it).put("source", "자동") }))
 
-    private fun pending(): JSONObject {
+    private fun pending(args: JSONObject = JSONObject()): JSONObject {
         val reply = Reply()
-        plugin.pendingResult(call("pendingResult", JSONObject(), reply))
+        plugin.pendingResult(call("pendingResult", args, reply))
         assertNull(reply.error)
         return JSONObject(reply.ok!!)
     }
 
     private fun ack(token: String) = plugin.ackResult(call("ackResult", JSONObject().put("token", token), Reply()))
+
+    // 0단계 시험 화면([찍기 시작])에서 연 찍기만 시험 표시를 달아요(2차 점검 SCAN-1). 입고·재고조사 등 일하는 찍기는 인자가 없어요.
+    @Test fun only_the_test_entry_opens_the_scan_screen_in_test_mode() {
+        val test = plugin.liveIntent(call("scanLive", JSONObject().put("test", true), Reply()))
+        assertEquals(LiveScanActivity::class.java.name, test.component!!.className)
+        assertTrue(test.getBooleanExtra(LiveScanActivity.EXTRA_TEST, false))
+        for (args in listOf("{}", "{\"test\":false}", "null", "{\"test\":\"x\"}")) {
+            val work = plugin.liveIntent(Invoke(1L, "scanLive", 0L, 1L, { _, _ -> }, args, mapper))
+            assertEquals(LiveScanActivity::class.java.name, work.component!!.className)
+            assertFalse(args, work.getBooleanExtra(LiveScanActivity.EXTRA_TEST, false))
+        }
+    }
 
     // 찍다가 홈으로 나갔다가 앱 아이콘으로 돌아오면 안드로이드가 찍는 화면을 결과 없이 닫아요.
     // 그때는 임시로 적어 둔 목록을 돌려줘요(빈 결과가 아니라).
@@ -288,6 +300,71 @@ class BoxScanPluginTest {
         assertTrue(ScanJson.writeDraft(activity, liveJson("1234567", "7654321")))
         assertEquals(2, JSONObject(File(scans, ScanJson.DRAFT_FILE).readText()).getJSONArray("phones").length())
         assertTrue(scans.listFiles()!!.none { it.name.endsWith(".tmp") })
+    }
+
+    // 2차 점검 SCAN-3: 찍다가 꺼진 목록(배터리가 다 됨)을 12시간 넘어 앱을 켜서 이어 받을 때(resume)도 꺼내요(재고조사 80대가 '없는 것'이 되지 않게).
+    // 그냥 켤 때(0단계 첫 화면)는 12시간 넘은 목록을 갑자기 띄우지 않고, 건너뛴 찍기 결과 수(stale)만 알려 줘요.
+    @Test fun a_cut_off_list_older_than_12_hours_is_still_given_to_a_resume() {
+        val hours = 60 * 60 * 1000L
+        ScanJson.markRound(activity, System.currentTimeMillis() - 14 * hours) // 이번 찍기를 연 때(그 뒤에 적은 목록이 이번 찍기의 것)
+        ScanJson.writeDraft(activity, liveJson("1234567", "7654321"))
+        File(scans, ScanJson.DRAFT_FILE).setLastModified(System.currentTimeMillis() - 13 * hours)
+        val plain = pending()
+        assertTrue(plain.isNull("live"))
+        assertEquals("건너뛴 것을 알려요", 1, plain.getInt("stale"))
+        val parked = scans.listFiles()!!.single { it.name.startsWith("result-live-") }
+        assertEquals(2, ScanJson.pending(activity, "live", maxAgeMs = ScanJson.RESUME_MAX_AGE_MS)!!.second.getJSONArray("phones").length())
+        val resumed = pending(JSONObject().put("resume", true))
+        assertEquals(2, resumed.getJSONObject("live").getJSONArray("phones").length())
+        assertEquals(parked.name, resumed.getJSONObject("live").getString("ack"))
+        assertEquals(0, resumed.getInt("stale"))
+        ack(parked.name)
+        assertTrue(pending(JSONObject().put("resume", true)).isNull("live"))
+        // 7일(앱이 찍은 파일을 지우는 날수)보다 오래된 것은 이어 받기도 꺼내지 않고 건너뛴 수로 알려요
+        ScanJson.markRound(activity, System.currentTimeMillis() - 9 * 24 * hours)
+        ScanJson.writeDraft(activity, liveJson("1111111"))
+        File(scans, ScanJson.DRAFT_FILE).setLastModified(System.currentTimeMillis() - 8 * 24 * hours)
+        val tooOld = pending(JSONObject().put("resume", true))
+        assertTrue(tooOld.isNull("live"))
+        assertEquals(1, tooOld.getInt("stale"))
+        // 값을 못 읽으면(예전 판) 그냥 켤 때와 같아요
+        val reply = Reply()
+        plugin.pendingResult(Invoke(1L, "pendingResult", 0L, 1L, { fn, data -> if (fn == 0L) reply.ok = data else reply.error = data }, "null", mapper))
+        assertTrue(JSONObject(reply.ok!!).isNull("live"))
+    }
+
+    // SCAN-3 다시 보기: 이어 받기가 7일까지 꺼내는 것은 '이번에 꺼진 찍기'(마지막으로 찍기를 연 뒤에 적은 것)의 목록뿐이에요.
+    // 그 전에 다른 일(번호 찾기 등)에서 남은 받지 않은 목록은 12시간 규칙 그대로예요: 이번 찍기가 0대로 꺼졌을 때 사흘 전 다른 목록이
+    // 재고조사에 '찍음'으로 붙으면 안 되고, 이번 찍기에서 잃은 것도 없으니 "불러오지 못했어요"라고 알리지도 않아요.
+    @Test fun a_resume_never_takes_an_older_list_from_another_scan() {
+        val days = 24 * 60 * 60 * 1000L
+        ScanJson.writeDraft(activity, liveJson("1234567", "7654321"))
+        File(scans, ScanJson.DRAFT_FILE).setLastModified(System.currentTimeMillis() - 3 * days)
+        assertTrue("그냥 켤 때는 12시간이 넘어 건너뛰어요", pending().isNull("live"))
+        val other = scans.listFiles()!!.single { it.name.startsWith("result-live-") }
+        // 언제 찍기를 열었는지 모르면(예전 판에서 연 찍기) 오래된 목록을 붙이지 않고, 못 꺼냈다고 알려요
+        val unknown = pending(JSONObject().put("resume", true))
+        assertTrue(unknown.isNull("live"))
+        assertEquals(1, unknown.getInt("stale"))
+        // 사흘 뒤 재고조사 찍기를 열었는데 한 대도 찍기 전에 꺼졌어요
+        plugin.scanLive(call("scanLive", JSONObject(), Reply()))
+        val resumed = pending(JSONObject().put("resume", true))
+        assertTrue("다른 일의 목록을 붙이지 않아요", resumed.isNull("live"))
+        assertEquals("이번 찍기에서 잃은 것은 없어요", 0, resumed.getInt("stale"))
+        assertTrue("지우지는 않아요", other.isFile)
+    }
+
+    // SCAN-3 다시 보기: 이어 받는 화면은 찍던 목록(live)을 못 읽은 수(live_unreadable)만 봐요. 사진에서 읽기(import)의 깨진 파일은
+    // 전체 수(unreadable, 0단계 첫 화면이 알려요)에만 들어가요. 그것 때문에 재고조사에 "다시 찍어 주세요"가 뜨면 안 돼요.
+    @Test fun a_broken_photo_import_is_not_a_lost_scan_list() {
+        File(scans, "result-import-1.json").writeText("깨진 파일")
+        val photo = pending(JSONObject().put("resume", true))
+        assertEquals(1, photo.getInt("unreadable"))
+        assertEquals(0, photo.getInt("live_unreadable"))
+        File(scans, "result-live-2.json").writeText("깨진 파일")
+        val live = pending(JSONObject().put("resume", true))
+        assertEquals(1, live.getInt("unreadable"))
+        assertEquals(1, live.getInt("live_unreadable"))
     }
 
     // 결과를 받을 첫 화면이 그 사이에 새로 만들어졌으면(폰을 펼침, 시스템이 앱을 껐다 켬) 결과가 전해지지 못해요.
@@ -889,6 +966,31 @@ class BoxScanPluginTest {
         assertEquals(450, small.height)
         assertEquals(800, json.getInt("width"))
         assertTrue(Color.red(small.getPixel(400, 200)) > 150)
+    }
+
+    // 2차 점검 SCAN-2: [고치기 → 초안으로] 되돌린 입고 초안의 사진은 [등록]이 만든 사본(앱 폴더 inv/photos/<sha>.jpg)을 가리켜요.
+    // 그 폴더의 사진도 작은 그림으로 보여요(안 그러면 2/3 카드마다 '라벨 사진을 열지 못했어요').
+    @Test fun a_thumbnail_of_a_registered_copy_comes_back() {
+        val copies = File(activity.dataDir, "inv/photos").apply { mkdirs() }
+        val copy = File(copies, "a".repeat(64) + ".jpg")
+        Bitmap.createBitmap(400, 300, Bitmap.Config.ARGB_8888).apply { eraseColor(Color.rgb(30, 30, 200)) }.let { b ->
+            copy.outputStream().use { b.compress(Bitmap.CompressFormat.JPEG, 90, it) }
+        }
+        val reply = Reply()
+        plugin.thumb(call("thumb", JSONObject().put("path", copy.path).put("side", 480), reply))
+        waitFor(reply)
+        assertNull(reply.error)
+        assertTrue(JSONObject(reply.ok!!).getString("data").startsWith("data:image/jpeg;base64,"))
+        // 그 옆·위 폴더의 파일은 여전히 안 열어요
+        val beside = File(activity.dataDir, "inv/secret.jpg").apply { copy.copyTo(this, overwrite = true) }
+        val deeper = File(copies, "sub/x.jpg").apply { parentFile!!.mkdirs(); copy.copyTo(this, overwrite = true) }
+        for (path in listOf(beside.path, File(copies, "../secret.jpg").path, deeper.path)) {
+            val refused = Reply()
+            plugin.thumb(call("thumb", JSONObject().put("path", path).put("side", 480), refused))
+            waitFor(refused)
+            assertNull(path, refused.ok)
+            assertNotNull(path, refused.error)
+        }
     }
 
     // 사진 폴더 밖의 파일은 열지 않아요(웹 화면이 아무 파일이나 읽지 못하게).

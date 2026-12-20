@@ -78,6 +78,13 @@ pub struct Phone {
   pub self_dist: Option<bool>,
 }
 
+/// 찍기 열기. `test` = 0단계 시험 화면에서 열었어요(시험 줄·[화면 저장]을 보여요). 칸 이름은 코틀린 `LiveArgs`와 같아요.
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
+pub struct LiveRequest {
+  #[serde(default)]
+  pub test: bool,
+}
+
 /// 찍는 화면 결과. `reads`의 `bbox`는 그 프레임(또는 사진) 기준이에요.
 #[derive(Debug, Clone, Default, Deserialize, Serialize)]
 #[serde(default)]
@@ -108,6 +115,13 @@ pub struct LiveScan {
   pub text: Option<serde_json::Value>,
 }
 
+/// 못 받은 결과 묻기. `resume` = 찍다가 앱이 꺼진 일을 이어 받아요(찍던 목록을 7일까지 꺼내요). 칸 이름은 코틀린 `PendingArgs`와 같아요.
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
+pub struct PendingRequest {
+  #[serde(default)]
+  pub resume: bool,
+}
+
 /// 앱이 켜질 때 묻는 "결과 화면에 전해지지 못한 결과". `live` = 찍기, `import` = 사진에서 읽기. 없으면 비어 있어요.
 #[derive(Debug, Clone, Default, Deserialize, Serialize)]
 #[serde(default)]
@@ -116,6 +130,10 @@ pub struct Pending {
   pub import: Option<PhotoImport>,
   /// 폰에 남아 있지만 모양이 안 맞아 읽지 못한 결과의 수(화면이 알려 줘요). 보통은 0이에요.
   pub unreadable: u32,
+  /// 오래돼서 건너뛴 찍기 결과의 수(이어 받을 화면이 "불러오지 못했어요"라고 알려요). 보통은 0이에요.
+  pub stale: u32,
+  /// `unreadable` 가운데 찍기(`live`) 결과의 수. 이어 받을 화면은 이것만 봐요(사진에서 읽기 결과가 깨진 것과 섞지 않게).
+  pub live_unreadable: u32,
 }
 
 impl Pending {
@@ -134,9 +152,13 @@ impl Pending {
       }
     }
     let mut unreadable = reply.get("unreadable").and_then(|v| v.as_u64()).map_or(0, |n| n.min(u64::from(u32::MAX)) as u32);
+    let stale = reply.get("stale").and_then(|v| v.as_u64()).map_or(0, |n| n.min(u64::from(u32::MAX)) as u32);
+    let live_unreadable = reply.get("live_unreadable").and_then(|v| v.as_u64()).map_or(0, |n| n.min(u64::from(u32::MAX)) as u32);
+    let before = unreadable;
     let live = part(reply, "live", &mut unreadable);
+    let live_unreadable = live_unreadable.saturating_add(unreadable - before); // 찍기 결과의 모양이 안 맞은 것도 찍기 쪽에 세요
     let import = part(reply, "import", &mut unreadable);
-    Pending { live, import, unreadable }
+    Pending { live, import, unreadable, stale, live_unreadable }
   }
 }
 

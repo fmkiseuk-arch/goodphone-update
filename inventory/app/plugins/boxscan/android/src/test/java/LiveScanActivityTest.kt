@@ -2,6 +2,7 @@ package kr.goodphone.boxscan
 
 import android.app.Dialog
 import android.content.DialogInterface
+import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Canvas
@@ -10,6 +11,7 @@ import android.graphics.Paint
 import android.graphics.Rect
 import android.media.Image
 import android.os.Looper
+import android.provider.MediaStore
 import android.view.View
 import android.view.ViewGroup
 import android.widget.Button
@@ -166,7 +168,7 @@ class LiveScanActivityTest {
         val shown = texts(root(activity))
         assertTrue("$shown", shown.contains("아직 없어요"))
         assertTrue("$shown", shown.contains("0대 · 아이폰 0 · 갤럭시 0"))
-        for (label in listOf("1×", "2×", "3×", "손전등", "화면 저장", "목록", "직접 넣기", "사진으로 읽기", "완료")) button(root(activity), label)
+        for (label in listOf("1×", "2×", "3×", "손전등", "목록", "직접 넣기", "사진으로 읽기", "완료")) button(root(activity), label)
         assertFalse(button(root(activity), "목록").isEnabled) // 빈 목록
         val guide = overlay(activity)
         assertEquals("라벨을 네모 안에 크게 맞춰 주세요", guide.statusText)
@@ -730,6 +732,66 @@ class LiveScanActivityTest {
         idle()
         assertEquals(second, activity.evidence.pathOf("QW3RT5YU8P"))
         assertEquals("폰은 한 대", 1, done(activity).getJSONArray("phones").length())
+    }
+
+    // --- 시험용 화면 저장은 0단계 시험 화면에서 연 찍기에서만(2차 점검 SCAN-1): 일하는 폰의 사진첩에 영상이 쌓이지 않게 ---
+
+    /** 사진첩(MediaStore 사진)에 넣은 횟수. (로보렉트릭이 넣은 것을 보여 주는 길이 이것뿐이에요.) */
+    @Suppress("DEPRECATION")
+    private fun galleryInserts(activity: LiveScanActivity): Int =
+        shadowOf(activity.contentResolver).insertStatements.count { it.uri.toString().startsWith(MediaStore.Images.Media.EXTERNAL_CONTENT_URI.toString()) }
+
+    private fun frameFiles(activity: LiveScanActivity): Int = ScanJson.scansDir(activity).listFiles()!!.count { it.name.startsWith("frame-") }
+
+    /** 시험 줄("영상 640×480 · 바코드 …")이 보이는지. */
+    private fun diagShown(activity: LiveScanActivity): Boolean =
+        find(root(activity), TextView::class.java) { it.text.toString().startsWith("영상 ") }?.let { it.isShown } ?: false
+
+    /** 번호가 아닌 바코드(IMEI)만 [seconds]초 동안 보여요("더 가까이"가 떠 있는 상태). */
+    private fun stuckFor(activity: LiveScanActivity, engine: ScriptedEngine, seconds: Int) {
+        val bar = Box(60f, 300f, 420f, 320f)
+        engine.next = listOf(imei.copy(box = bar))
+        repeat(seconds * 4) {
+            ShadowSystemClock.advanceBy(Duration.ofMillis(250))
+            activity.analyze(Frame(bar, true))
+        }
+        activity.photoWorker.submit {}.get()
+        idle()
+    }
+
+    @Test fun a_work_scan_never_saves_frames_to_the_gallery_and_shows_no_test_tools() {
+        val engine = ScriptedEngine()
+        LiveScanActivity.engineFactory = { engine }
+        val activity = launch() // 입고·재고조사·번호 찾기·접수가 여는 찍기(시험 표시 없음)
+        assertNull("일하는 찍기에는 [화면 저장]이 없어요", find(root(activity), Button::class.java) { it.text.toString() == "화면 저장" })
+        stuckFor(activity, engine, 20)
+        assertEquals("영상을 저절로 남기지 않아요", 0, activity.savedFrames.get())
+        assertEquals(0, frameFiles(activity))
+        assertEquals("사진첩에 넣지 않아요", 0, galleryInserts(activity))
+        assertFalse("시험 줄이 안 보여요", diagShown(activity))
+        // 손전등·확대 버튼은 그대로예요
+        for (label in listOf("1×", "2×", "3×", "손전등")) assertTrue(button(root(activity), label).isShown)
+    }
+
+    @Test fun the_test_entry_keeps_the_save_button_and_only_a_pressed_save_goes_to_the_gallery() {
+        val engine = ScriptedEngine()
+        LiveScanActivity.engineFactory = { engine }
+        val intent = Intent(RuntimeEnvironment.getApplication(), LiveScanActivity::class.java).putExtra(LiveScanActivity.EXTRA_TEST, true)
+        val activity = Robolectric.buildActivity(LiveScanActivity::class.java, intent).setup().get()
+        // [화면 저장]을 누르면 다음 영상 한 장을 남기고 사진첩에도 넣어요
+        button(root(activity), "화면 저장").performClick()
+        activity.analyze(Frame(Box(60f, 300f, 420f, 320f), true))
+        activity.photoWorker.submit {}.get()
+        idle()
+        assertEquals(1, activity.savedFrames.get())
+        assertEquals(1, frameFiles(activity))
+        assertEquals(1, galleryInserts(activity))
+        // 안 읽혀 저절로 남기는 영상은 앱 안(scans)에만 두고 사진첩에는 넣지 않아요(7일 뒤 지워져요)
+        stuckFor(activity, engine, 20)
+        assertTrue("저절로도 남겨요: ${activity.savedFrames.get()}", activity.savedFrames.get() > 1)
+        assertEquals(activity.savedFrames.get(), frameFiles(activity))
+        assertEquals("누른 것만 사진첩에", 1, galleryInserts(activity))
+        assertTrue("시험 줄이 보여요", diagShown(activity))
     }
 
     // --- 찍던 목록을 잃지 않게: 목록이 바뀔 때마다, 그리고 화면을 떠나는 순간에 임시로 적어 둬요 ---

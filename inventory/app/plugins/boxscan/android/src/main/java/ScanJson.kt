@@ -149,6 +149,45 @@ object ScanJson {
     /** 못 받은 결과·임시 목록을 되살리는 한도. 이보다 오래된 것은 꺼내지 않아요(오래된 목록이 갑자기 뜨지 않게). */
     const val PENDING_MAX_AGE_MS = 12 * 60 * 60 * 1000L
 
+    /** 찍다가 꺼진 것을 이어 받을 때([pending]의 resume)의 한도: 앱이 찍은 파일을 지우는 날수([pruneScans] 7일)와 같아요. */
+    const val RESUME_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000L
+
+    /** 찍기를 마지막으로 연 때를 적어 두는 빈 파일(파일 시각만 써요). 결과 파일 이름([RESULT_NAME])과 겹치지 않아요. */
+    private const val ROUND_FILE = "live-round"
+
+    /** [roundStart]와 파일 시각을 견줄 때의 여유(파일 시각이 초 단위로 잘리거나 시계가 조금 움직여도 이번 찍기로 치게). */
+    private const val ROUND_SLACK_MS = 60 * 1000L
+
+    /**
+     * 찍는 화면을 열기 전에 불러요([BoxScanPlugin.scanLive]): 이번 찍기가 시작된 때를 적어요. 이어 받기는 이때 뒤에 적은 목록만
+     * 7일까지 꺼내요(그 전에 다른 일에서 남은 목록이 이어 받는 일에 붙지 않게, 2차 점검 SCAN-3 다시 보기).
+     * 못 적으면 예전 표시를 지워요: 모르는 것으로 치면 12시간 규칙 그대로예요.
+     */
+    fun markRound(context: Context, now: Long = System.currentTimeMillis()) {
+        val file = try {
+            File(scansDir(context), ROUND_FILE)
+        } catch (e: Exception) {
+            return
+        }
+        try {
+            if ((file.isFile || file.createNewFile()) && file.setLastModified(now)) return
+        } catch (e: Exception) {
+            // 아래에서 지워요
+        }
+        try {
+            file.delete()
+        } catch (e: Exception) {
+            // 못 지우면 예전 때로 남아요(그때 뒤의 목록만 이번 찍기로 쳐요)
+        }
+    }
+
+    /** 찍기를 마지막으로 연 때([markRound]). 모르면(예전 판에서 열었거나 못 적었으면) null. */
+    fun roundStart(context: Context): Long? = try {
+        File(scansDir(context), ROUND_FILE).takeIf { it.isFile }?.lastModified()?.takeIf { it > 0 }
+    } catch (e: Exception) {
+        null
+    }
+
     /** 받았다는 표시([ack])로 지울 수 있는 파일 이름: 이 앱이 만든 결과 파일뿐이에요. */
     private val RESULT_NAME = Regex("""result-(live|import)-\d+(-\d+)?\.json""")
 
@@ -330,12 +369,17 @@ object ScanJson {
      * 꺼내도 지우지 않아요: 화면이 실제로 띄운 뒤 [ack]로 알려 줘야 지워요(그 전에 화면이 사라져도 잃지 않게).
      * 찍는 화면의 임시 목록([DRAFT_FILE])이 남아 있으면 그것도 못 받은 결과예요. [maxAgeMs]보다 오래된 것은 건너뛰어요.
      * 파일에 적지 못해 들고 있는 목록이 있으면 그것부터 줘요. 읽지 못해 건너뛴 파일마다 [onUnreadable]을 불러요.
+     * 오래돼서 건너뛴 파일 수는 [onStale]로 알려요(찍던 것을 이어 받을 화면이 "불러오지 못했어요"라고 알리게, 2차 점검 SCAN-3).
+     * [since] = 이번 찍기가 시작된 때([roundStart]): 그 뒤에 적은 파일만 [maxAgeMs]까지 꺼내고, 그 전 파일은 12시간([PENDING_MAX_AGE_MS])
+     * 규칙 그대로예요. 건너뛴 수([onStale])에도 이번 찍기의 파일만 세요. 0이면 모든 파일이 [maxAgeMs]를 따라요.
      */
     fun pending(
         context: Context,
         kind: String,
         maxAgeMs: Long = PENDING_MAX_AGE_MS,
         now: Long = System.currentTimeMillis(),
+        since: Long = 0L,
+        onStale: (Int) -> Unit = {},
         onUnreadable: () -> Unit = {},
     ): Pair<String, JSONObject>? {
         if (kind == "live") {
@@ -347,7 +391,10 @@ object ScanJson {
         } catch (e: Exception) {
             null
         } ?: return null
-        for (file in files.filter { now - it.lastModified() <= maxAgeMs }.sortedByDescending { it.lastModified() }) {
+        val ours = { f: File -> f.lastModified() >= since - ROUND_SLACK_MS }
+        val (fresh, stale) = files.partition { now - it.lastModified() <= if (ours(it)) maxAgeMs else minOf(maxAgeMs, PENDING_MAX_AGE_MS) }
+        onStale(stale.count(ours))
+        for (file in fresh.sortedByDescending { it.lastModified() }) {
             val json = load(file, onUnreadable) ?: continue
             return file.name to json
         }

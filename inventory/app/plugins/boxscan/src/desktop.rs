@@ -18,11 +18,11 @@ impl<R: Runtime> Boxscan<R> {
     Err(crate::Error::AndroidOnly)
   }
 
-  pub async fn scan_live(&self) -> crate::Result<LiveScan> {
+  pub async fn scan_live(&self, _req: LiveRequest) -> crate::Result<LiveScan> {
     Err(crate::Error::AndroidOnly)
   }
 
-  pub async fn pending_result(&self) -> crate::Result<Pending> {
+  pub async fn pending_result(&self, _req: PendingRequest) -> crate::Result<Pending> {
     Ok(Pending::default())
   }
 

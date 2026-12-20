@@ -147,6 +147,7 @@ class PhotoImportActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        HideRecents.apply(this, HideRecents.wantedFor(this)) // 관리자 [설정] 최근 앱 화면 가리기(2차 점검 SCAN-4)
         returnsResult = callingActivity?.packageName == packageName
         summary = label("", 18f, INK, bold = true)
         val how = label("카톡에서 사진을 열고 [공유] → [굳폰 재고]를 누르거나, 아래 [사진 더 고르기]로 사진첩에서 골라요. 라벨이 사진에 크게 나올수록 잘 읽혀요. 읽은 사진을 누르면 어느 박스가 읽혔는지 초록으로 칠해서 크게 보여 줘요.", 13f, MUTED).apply {

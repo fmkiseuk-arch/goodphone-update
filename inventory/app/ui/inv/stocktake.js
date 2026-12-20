@@ -2,7 +2,7 @@
 // 조사 초안(inv_stocktake_*)은 찍다가 앱이 꺼져도 이어요. 결과 글은 Rust(stocktake_lines)가 만들어요. 글은 늘 textContent로만 넣어요.
 // 화면 U4: 찍은 목록을 모델별로 보이고 번호마다 [빼기], 찍을 때마다 새로·이미 찍음, 없는 것은 모델 차례,
 // 끝낸 뒤 [없는 것 다시 찾기](찾음·아직 표시)와 [찾은 것 알리기](공용 폰은 조사 번호로 이름을 받고 다시 보내요).
-import { call, scanner } from './api.js';
+import { call, lostScan, scanner } from './api.js';
 import { $, choose, confirmOnce, confirmTwice, fill, h, say, show, showing } from './dom.js';
 import { openAct } from './act.js';
 import { askPerson } from './login.js';
@@ -404,11 +404,12 @@ export async function openStocktake() {
 export async function resumeStocktakeScan() {
   let pending = null;
   try {
-    pending = await scanner('pending_result');
+    pending = await scanner('pending_result', { resume: true });
   } catch {
     pending = null;
   }
   const live = pending && pending.live;
+  const lost = lostScan(pending);
   named(live);
   let err = null;
   try {
@@ -420,7 +421,8 @@ export async function resumeStocktakeScan() {
   }
   return async () => {
     await openStocktake();
-    if (err) say($('stocktake-msg'), err.message);
+    const note = [err && err.message, lost].filter(Boolean).join(' · '); // 붙이기 오류를 못 꺼낸 목록 알림이 가리지 않게
+    if (note) say($('stocktake-msg'), note);
   };
 }
 
@@ -431,11 +433,12 @@ export async function resumeStocktakeScan() {
 export async function resumeRefindScan() {
   let pending = null;
   try {
-    pending = await scanner('pending_result');
+    pending = await scanner('pending_result', { resume: true });
   } catch {
     pending = null;
   }
   const live = pending && pending.live;
+  const lost = lostScan(pending);
   let err = null;
   try {
     await call('inv_stocktake_refind_attach', { scan: live || { phones: [] } });
@@ -445,8 +448,9 @@ export async function resumeRefindScan() {
   if (live) gp0().ack(live.ack);
   return async () => {
     await openStocktake();
-    if (err && $('refind-msg')) say($('refind-msg'), err.message);
-    else if (err) say($('stocktake-msg'), err.message);
+    const note = [err && err.message, lost].filter(Boolean).join(' · ');
+    if (note && $('refind-msg')) say($('refind-msg'), note);
+    else if (note) say($('stocktake-msg'), note);
   };
 }
 

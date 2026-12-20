@@ -675,6 +675,61 @@ test('ui_call_args_match_inv_rs: 화면이 넘기는 값의 이름이 inv.rs 명
   assert.deepEqual(wrong, []);
 });
 
+// 2차 점검 SCAN-1: 찍기 플러그인에 넘기는 값. 0단계 시험 화면의 [찍기 시작]만 test를 실어요(시험 줄·[화면 저장]).
+// 일하는 찍기(입고·찍어서 처리·재고조사·번호 찾기·접수)는 싣지 않아서 일하는 폰의 사진첩에 영상이 쌓이지 않아요.
+// 이름은 플러그인 명령(commands.rs)의 인자 이름과 같아요.
+test('scanner_args_match_plugin: 시험 표시는 0단계 [찍기 시작]만 싣고, 이름이 플러그인 인자와 같아요', () => {
+  const cmds = readFileSync(join(APP, 'plugins/boxscan/src/commands.rs'), 'utf8');
+  assert.match(cmds, /async fn scan_live<R: Runtime>\(app: AppHandle<R>, test: Option<bool>\)/, 'scan_live의 test 인자');
+  const app = readFileSync(join(UI, 'app.js'), 'utf8');
+  assert.deepEqual([...app.matchAll(/invoke\('plugin:boxscan\|scan_live'([^)]*)\)/g)].map((m) => m[1]), [', { test: true }'], 'app.js [찍기 시작]');
+  let work = 0;
+  for (const f of readdirSync(INV).filter((x) => x.endsWith('.js'))) {
+    const text = readFileSync(join(INV, f), 'utf8');
+    assert.ok(!/plugin:boxscan\|scan_live/.test(text), `ui/inv/${f}: 찍기는 scanner('scan_live')로 불러요`);
+    for (const m of text.matchAll(/scanner\('scan_live'([^)]*)\)/g)) {
+      work += 1;
+      assert.equal(m[1], '', `ui/inv/${f}: 일하는 찍기에 값을 실었어요`);
+    }
+  }
+  assert.ok(work >= 6, `일하는 찍기 부름이 너무 적어요: ${work}`);
+});
+
+// 2차 점검 SCAN-3: 찍다가 앱이 꺼진 일을 이어 받는 네 곳(입고·찍어서 처리·재고조사·다시 찾기)만 resume을 실어요(찍던 목록을
+// 12시간이 넘었어도 7일까지 꺼내요). 0단계 첫 화면(app.js)은 그대로 12시간이에요. 못 꺼냈으면 네 곳 모두 다시 찍으라고 알려요(lostScan).
+test('resume_args_match_plugin: 이어 받기 네 곳만 resume을 싣고, 못 꺼낸 목록을 알려요', () => {
+  const cmds = readFileSync(join(APP, 'plugins/boxscan/src/commands.rs'), 'utf8');
+  assert.match(cmds, /async fn pending_result<R: Runtime>\(app: AppHandle<R>, resume: Option<bool>\)/, 'pending_result의 resume 인자');
+  const app = readFileSync(join(UI, 'app.js'), 'utf8');
+  assert.deepEqual([...app.matchAll(/invoke\('plugin:boxscan\|pending_result'([^)]*)\)/g)].map((m) => m[1]), [''], 'app.js 첫 화면은 12시간 그대로');
+  const want = { 'act.js': 1, 'intake.js': 1, 'stocktake.js': 2 };
+  for (const f of readdirSync(INV).filter((x) => x.endsWith('.js'))) {
+    const text = readFileSync(join(INV, f), 'utf8');
+    const got = [...text.matchAll(/scanner\('pending_result'([^)]*)\)/g)].map((m) => m[1]);
+    assert.deepEqual(got, Array(want[f] || 0).fill(', { resume: true }'), `ui/inv/${f}: 이어 받기`);
+    assert.equal((text.match(/= lostScan\(pending\);/g) || []).length, want[f] || 0, `ui/inv/${f}: 못 꺼낸 목록 알림`);
+  }
+});
+
+// SCAN-3 다시 보기: 이어 받는 화면은 찍던 목록(live)을 못 꺼낸 것(오래됨 stale · 못 읽음 live_unreadable)만 알려요. 사진에서 읽기(import)의
+// 깨진 파일은 전체 수(unreadable)에만 들어가서, 그것 하나로 재고조사에 "다시 찍어 주세요"가 뜨면 안 돼요.
+test('lost_scan_counts_only_the_scan_list: 깨진 사진에서 읽기 결과로는 다시 찍으라고 하지 않아요', async () => {
+  globalThis.window = globalThis.window || { __TAURI__: {} }; // api.js가 불러올 때 읽어요(부르지는 않아요)
+  const { lostScan } = await import('../ui/inv/api.js');
+  const LOST = '앞에서 찍던 목록을 불러오지 못했어요. 다시 찍어 주세요';
+  assert.equal(lostScan({ live: null, import: null, unreadable: 1, stale: 0, live_unreadable: 0 }), null, '깨진 사진에서 읽기 결과만 있음');
+  assert.equal(lostScan({ live: null, import: null, unreadable: 1, stale: 0, live_unreadable: 1 }), LOST, '찍던 목록이 깨짐');
+  assert.equal(lostScan({ live: null, import: null, unreadable: 0, stale: 1, live_unreadable: 0 }), LOST, '찍던 목록이 오래됨');
+  assert.equal(lostScan({ live: { phones: [] }, unreadable: 0, stale: 1, live_unreadable: 1 }), null, '꺼낸 목록이 있음');
+  assert.equal(lostScan({ live: null, import: null, unreadable: 0, stale: 0, live_unreadable: 0 }), null);
+  assert.equal(lostScan(null), null);
+  // 붙이기가 실패한 진짜 까닭(attach err)도 같이 보여요: 못 꺼낸 목록 알림이 그것을 가리지 않아요
+  for (const f of ['act.js', 'stocktake.js']) {
+    const text = readFileSync(join(INV, f), 'utf8');
+    assert.ok(!/if \(lost\) say\([^;]*\);\s*else if \(err\)/.test(text), `ui/inv/${f}: 알림이 오류를 가려요`);
+  }
+});
+
 // 점검 TESTS-2: 가게 앱(APK)을 만드는 build-apk.sh도 빌드 전에 이 폴더의 화면 글 시험을 모두 돌려요(앱 쪽 복사본이 PC 정본과
 // 같은 바이트인지, 화면이 부르는 명령이 등록돼 있는지를 CI 결과를 안 보고 빌드해도 걸러요). core 시험도 잠금 파일 그대로 돌려요.
 test('build_apk_runs_screen_text_tests: build-apk.sh가 빌드 전에 화면 글 시험과 잠근 core 시험을 돌려요', () => {

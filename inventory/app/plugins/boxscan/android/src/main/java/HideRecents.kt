@@ -1,6 +1,7 @@
 package kr.goodphone.boxscan
 
 import android.app.Activity
+import android.content.Context
 import android.os.Build
 import android.view.Window
 import android.view.WindowManager.LayoutParams.FLAG_SECURE
@@ -12,6 +13,36 @@ import android.view.WindowManager.LayoutParams.FLAG_SECURE
  */
 object HideRecents {
     enum class Way { RECENTS, SECURE }
+
+    /**
+     * 첫 화면이 마지막으로 받은 설정 값([BoxScanPlugin.setHideRecents]). 플러그인이 여는 화면(찍기·한 장 찍기·사진에서 읽기)도
+     * 만들 때 이 값으로 가려요(2차 점검 SCAN-4: 가리기는 화면마다 따로라서 첫 화면에만 걸면 찍기 화면이 최근 앱 목록에 보여요).
+     */
+    @Volatile var wanted = false
+
+    /** 폰에 적어 두는 자리(작은 설정 파일). 앱이 꺼진 채 사진에서 읽기만 바로 열려도(카톡 [공유]) 지난 값으로 가리게요. */
+    private const val PREFS = "boxscan"
+    private const val KEY = "hide_recents"
+
+    /** 첫 화면이 받은 값을 메모리와 폰에 같이 적어요([BoxScanPlugin.setHideRecents]). 끈 값도 적어요. */
+    fun remember(context: Context, on: Boolean) {
+        wanted = on
+        try {
+            context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean(KEY, on).apply()
+        } catch (e: Exception) {
+            // 못 적으면 이번에 앱이 켜져 있는 동안만 메모리 값으로 가려요
+        }
+    }
+
+    /**
+     * 플러그인이 여는 화면(찍기·한 장 찍기·사진에서 읽기)이 만들 때 쓸 값: 이번에 받은 값, 아직 못 받았으면 폰에 적어 둔 지난 값
+     * (2차 점검 SCAN-4 다시 보기: 앱이 꺼진 채 카톡 [공유]로 사진에서 읽기만 열리면 첫 화면이 아직 값을 못 받았어요).
+     */
+    fun wantedFor(context: Context): Boolean = wanted || try {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(KEY, false)
+    } catch (e: Exception) {
+        false
+    }
 
     /** 이 안드로이드 판(API)에서 쓰는 방법. */
     fun way(sdk: Int): Way = if (sdk >= Build.VERSION_CODES.TIRAMISU) Way.RECENTS else Way.SECURE

@@ -77,7 +77,7 @@ import kotlin.math.max
  *   2배로 키워서(기울었으면 곧게 세우면서) 읽어요([readLabel]). 아이폰 일련번호 바코드는 3~4도만 기울어도 ①에서 안 읽혀요.
  * - 새 폰을 넣으면 1초 쉬어요(맞는지 볼 시간). 틀리면 [고치기]·[지우기], 안 읽히면 [직접 넣기]·[사진으로 읽기].
  *   '삑' + 진동은 그 폰의 이름이 나왔을 때예요(6초 안에 안 나오면 짧은 진동 두 번, 글씨 읽기를 못 쓰면 바로. 사장님 제안, [doneSignal]).
- * - 확대는 [1×][2×][3×] 버튼(처음 2배)과 두 손가락. 어두우면 [손전등]. 안 읽히면 [화면 저장]으로 그 순간 영상을 사진첩에 남겨요.
+ * - 확대는 [1×][2×][3×] 버튼(처음 2배)과 두 손가락. 어두우면 [손전등]. 0단계 시험 화면에서 열었으면 안 읽힐 때 [화면 저장]으로 그 순간 영상을 사진첩에 남겨요.
  * - 번호가 처음 읽힌 순간의 라벨 사진을 남겨요(사장님: 사진과 일련번호를 같이 보내기). 읽힌 바코드에 초록 음영과
  *   "✔ 번호"를 그려서 저장하고, 결과에 폰마다 사진 경로를 붙여요. [직접 넣기]는 누른 순간의 네모 안을 남겨요.
  * - [완료]·뒤로 가기: 목록과 읽은 바코드를 모두 돌려줘요(잃지 않게).
@@ -166,6 +166,12 @@ class LiveScanActivity : AppCompatActivity() {
         /** 카메라를 켤지. 시험에서는 꺼요(카메라 없이 화면 흐름만 확인해요). */
         @JvmStatic
         internal var useCamera = true
+
+        /**
+         * 0단계 시험 화면([찍기 시작])에서 열었다는 표시(2차 점검 SCAN-1). 이때만 시험 줄·[화면 저장]을 보이고 안 읽힌 영상을 남겨요.
+         * 일하는 찍기(입고·재고조사·번호 찾기·접수)는 이 표시가 없어서, 일하는 폰의 사진첩에 영상이 쌓이지 않아요.
+         */
+        const val EXTRA_TEST = "kr.goodphone.boxscan.TEST"
 
         /** 라벨 글씨 읽기 엔진을 만드는 일(0.0.14). 시험에서는 가짜를 끼워요(ML Kit은 폰에서만 돌아요). */
         @JvmStatic
@@ -291,7 +297,7 @@ class LiveScanActivity : AppCompatActivity() {
     private val noName = HashSet<String>()
     private val phones = PhoneList()
     private val started = SystemClock.elapsedRealtime()
-    private val savedFrames = AtomicInteger(0)
+    internal val savedFrames = AtomicInteger(0) // 시험용 화면 저장으로 남긴 영상 수
     internal val evidence = EvidenceBook() // 번호 → 그 번호가 읽힌 순간의 라벨 사진
     private val evidenceFails = AtomicInteger(0) // 라벨 사진 저장이 잇달아 실패한 횟수(저장 공간이 없을 때 헛돌지 않게)
     private val stills = mutableListOf<Still>() // [사진으로 읽기]로 찍은 사진들(닫을 때 '목록에 있는 번호'만 표시한 사본을 만들어요)
@@ -330,6 +336,7 @@ class LiveScanActivity : AppCompatActivity() {
     @Volatile private var guideView: Box? = null // 가이드 네모(화면 좌표)
     @Volatile private var viewWidth = 0f
     @Volatile private var saveRequested = false
+    @Volatile private var testMode = false // 0단계 시험 화면에서 열었는지([EXTRA_TEST])
     @Volatile private var grabManual = false // [직접 넣기]를 누른 순간의 화면을 잡아 달라는 표시
     @Volatile private var grabManualAt = 0L // 그 표시를 한 때
 
@@ -431,6 +438,8 @@ class LiveScanActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        HideRecents.apply(this, HideRecents.wantedFor(this)) // 관리자 [설정] 최근 앱 화면 가리기(2차 점검 SCAN-4)
+        testMode = intent?.getBooleanExtra(EXTRA_TEST, false) ?: false
         if (savedInstanceState != null) {
             // 시스템이 앱을 껐다가 이 화면을 다시 만든 경우예요(다른 앱을 오래 쓰다 돌아옴). 찍던 목록은 메모리에서 사라졌지만
             // 임시로 적어 둔 것이 있어요. 빈 화면으로 다시 시작하지 않고, 그 목록을 결과로 돌려주고 닫아요.
@@ -475,7 +484,10 @@ class LiveScanActivity : AppCompatActivity() {
         guideLayer = GuideOverlay(this)
         guideLayer.setStatus(IDLE_TEXT, GuideOverlay.WHITE)
 
-        diag = label("", 11f, Color.argb(210, 255, 255, 255)).apply { setPadding(dp(12), dp(6), dp(12), 0) }
+        diag = label("", 11f, Color.argb(210, 255, 255, 255)).apply {
+            setPadding(dp(12), dp(6), dp(12), 0)
+            if (!testMode) visibility = View.GONE // 시험 줄은 0단계 시험 화면에서만 보여요
+        }
         chips = ZOOMS.map { z -> chip("${z.toInt()}×") { setZoom(z) } }
         torch = chip("손전등") { toggleTorch() }
         val tools = LinearLayout(this).apply {
@@ -485,7 +497,7 @@ class LiveScanActivity : AppCompatActivity() {
             for (c in chips) addView(c, LinearLayout.LayoutParams(WRAP_CONTENT, dp(40)))
             addView(View(this@LiveScanActivity), LinearLayout.LayoutParams(0, 1, 1f))
             addView(torch, LinearLayout.LayoutParams(WRAP_CONTENT, dp(40)))
-            addView(chip("화면 저장") { requestSave() }, LinearLayout.LayoutParams(WRAP_CONTENT, dp(40)))
+            if (testMode) addView(chip("화면 저장") { requestSave() }, LinearLayout.LayoutParams(WRAP_CONTENT, dp(40)))
         }
         topBar = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -857,9 +869,9 @@ class LiveScanActivity : AppCompatActivity() {
                 else -> NOTHING
             }
 
-            // 시험용 저장: [화면 저장]을 눌렀거나, "더 가까이"가 떠 있을 때(3초에 한 장, 6장까지)
+            // 시험용 저장(0단계 시험 화면에서 연 찍기만): [화면 저장]을 눌렀거나, "더 가까이"가 떠 있을 때(3초에 한 장, 6장까지)
             val manual = saveRequested
-            if (manual || savePolicy.shouldSave(now, stuck)) {
+            if (manual || (testMode && savePolicy.shouldSave(now, stuck))) {
                 saveRequested = false
                 val plane = proxy.planes[0]
                 val bytes = packRows(plane.buffer, plane.rowStride, w, h)
@@ -1115,7 +1127,8 @@ class LiveScanActivity : AppCompatActivity() {
 
     /**
      * 영상(밝기만, 흑백)을 바로 세워서 JPEG로 저장해요(사진 작업 스레드). 앱 보고서에 넣고,
-     * 안드로이드 10 이상이면 사진첩 "Pictures/굳폰재고 시험"에도 넣어서 사장님이 바로 올릴 수 있게 해요.
+     * [화면 저장]을 누른 것([manual])만 안드로이드 10 이상이면 사진첩 "Pictures/굳폰재고 시험"에도 넣어서 사장님이 바로 올릴 수 있게 해요.
+     * 저절로 남긴 영상은 앱 안(scans)에만 둬요(7일 뒤 지워져요. 사진첩에 넣으면 앱이 지우지 못해요).
      */
     private fun saveFrame(luma: ByteArray, w: Int, h: Int, rotation: Int, manual: Boolean) {
         var inGallery = false
@@ -1135,7 +1148,7 @@ class LiveScanActivity : AppCompatActivity() {
             val file = File(ScanJson.scansDir(this), name)
             file.outputStream().use { bmp.compress(Bitmap.CompressFormat.JPEG, 92, it) }
             bmp.recycle()
-            if (Build.VERSION.SDK_INT >= 29) {
+            if (manual && Build.VERSION.SDK_INT >= 29) {
                 // 사진첩에 넣기가 실패해도(저장 공간 부족 등) 앱 안에 저장한 것은 살려요: 보고서로는 보내져요.
                 var uri: android.net.Uri? = null
                 try {

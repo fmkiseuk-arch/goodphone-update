@@ -1,6 +1,6 @@
 //! 미리 검사(`check`)와 [등록] → 보내기 대기. [등록]은 보내기 펌프와 같은 잠금을 잡아요(두 번 눌러도 하나씩).
 
-use crate::draft::unit_of;
+use crate::draft::{unit_of, Draft, DraftPhone};
 use crate::http::{shown, Shown};
 use crate::outbox::{item_name, HeldPhoto, Item, State};
 use crate::scan::{photo_kind, read_code};
@@ -55,6 +55,23 @@ impl AppCore {
         }
     }
 
+    /// 폰 한 대의 라벨 사진 `(경로, 종류, 사본의 sha)`. 찍은 사진(`label-`·`marked-`)은 아직 사본이 없어요(sha 없음).
+    /// [고치기 → 초안으로]가 되돌린 초안의 사진은 처음 [등록]이 만든 사본(`photos/<sha>.jpg`)이에요: 그 sha와 처음 종류를 써요
+    /// (2차 점검 SCAN-2: 사본 이름은 `label-`로 시작하지 않아서 사진이 빠지고, 손으로 넣은 폰은 등록이 막혔어요).
+    fn photo_of<'a>(&self, d: &Draft, p: &'a DraftPhone) -> Option<(&'a str, String, Option<String>)> {
+        let path = p.phone.photo.as_deref()?;
+        if let Some(kind) = photo_kind(path) {
+            return Some((path, kind.to_string(), None));
+        }
+        let sha = Path::new(path).file_stem()?.to_str()?;
+        let is_sha = sha.len() == 64 && sha.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
+        if !is_sha || self.store().photo_path(sha) != Path::new(path) {
+            return None;
+        }
+        let kind = if d.photo_kinds.get(sha).map(String::as_str) == Some("marked") { "marked" } else { "label" };
+        Some((path, kind.to_string(), Some(sha.to_string())))
+    }
+
     /// [등록]: 막을 것을 보고 → 사진 사본 → 보내기 대기에 저장 → 초안 지우기 → 한 번 보내 봐요.
     pub fn register(&self, retyped: &BTreeMap<String, String>) -> Result<Item, Refused> {
         let _g = self.pump_lock();
@@ -79,8 +96,8 @@ impl AppCore {
         }
         let no_photo: Vec<String> = manual
             .iter()
-            .filter(|p| match p.phone.photo.as_deref() {
-                Some(path) => photo_kind(path).is_none() || !Path::new(path).is_file(),
+            .filter(|p| match self.photo_of(&d, p) {
+                Some((path, _, _)) => !Path::new(path).is_file(),
                 None => true,
             })
             .map(|p| p.phone.number.clone())
@@ -144,17 +161,24 @@ impl AppCore {
         // 사진 사본과 폰마다의 칸.
         let mut held: Vec<HeldPhoto> = Vec::new();
         let mut snap = d.clone();
+        snap.photo_kinds.clear();
         let mut units = Vec::with_capacity(d.phones.len());
         for (i, p) in d.phones.iter().enumerate() {
             let mut photos = Vec::new();
             let mut copied = None;
-            if let Some((path, kind)) = p.phone.photo.as_deref().and_then(|path| photo_kind(path).map(|k| (path, k))) {
-                if let Ok(Some(sha)) = self.store().put_photo(Path::new(path)) {
+            if let Some((path, kind, copy)) = self.photo_of(&d, p) {
+                // 되돌린 초안의 사본은 이미 그 자리에 있어요(다시 만들지 않아요). 찍은 사진은 사본을 만들어요.
+                let sha = match copy {
+                    Some(sha) => Path::new(path).is_file().then_some(sha),
+                    None => self.store().put_photo(Path::new(path)).ok().flatten(),
+                };
+                if let Some(sha) = sha {
                     photos.push(json!({"sha256": sha, "kind": kind}));
                     if !held.iter().any(|h| h.sha256 == sha) {
-                        held.push(HeldPhoto { sha256: sha.clone(), kind: kind.to_string(), done: false, next_at: 0 });
+                        held.push(HeldPhoto { sha256: sha.clone(), kind: kind.clone(), done: false, next_at: 0 });
                     }
                     copied = Some(self.store().photo_path(&sha).to_string_lossy().into_owned());
+                    snap.photo_kinds.insert(sha, kind);
                 }
             }
             snap.phones[i].phone.photo = copied;

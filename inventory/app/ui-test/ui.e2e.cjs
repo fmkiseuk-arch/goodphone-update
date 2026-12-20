@@ -1373,6 +1373,28 @@ async function main() {
     check((await count('inv_stocktake_new')) === tfNews + 1, '[먼저 알리기] 뒤 [찍기]가 되지 않아요(화면이 얼었어요)');
     await clean(step);
 
+    step = '27e. 찍다가 꺼진 지 오래됨: 다시 찍으라고 알려요';
+    // 2차 점검 SCAN-3: 폰이 찍던 목록을 꺼내지 못했으면(오래됨·못 읽음) 이어 받는 네 곳 모두 그 화면에서 다시 찍으라고 알려요.
+    const lostScanText = '앞에서 찍던 목록을 불러오지 못했어요. 다시 찍어 주세요';
+    for (const [c, screen, box] of [['stocktake-lost', 'inv-stocktake', 'stocktake-msg'], ['refind-lost', 'inv-stocktake', 'refind-msg'], ['act-lost', 'inv-act', 'act-msg'], ['crash-lost', 'inv-intake1', 'intake1-msg']]) {
+      await open(c);
+      await visible(screen);
+      await page.locator(`#${box}`).getByText(lostScanText).waitFor({ timeout: 3000 }).catch(() => {});
+      check((await page.locator(`#${box}`).count()) === 1 && (await page.locator(`#${box}`).textContent()) === lostScanText, `${c}: 못 꺼낸 목록을 알리지 않았어요`);
+      const asked = (await calls()).filter((x) => x.name === 'plugin:boxscan|pending_result').map((x) => x.args);
+      check(asked.some((a) => a.resume === true), `${c}: 이어 받기로 묻지 않았어요: ${JSON.stringify(asked)}`);
+      check((await count('plugin:boxscan|ack_result')) === 0, `${c}: 받은 것이 없는데 받았다고 알렸어요`);
+    }
+    // 깨진 것이 사진에서 읽기 결과뿐이면 알리지 않고, 붙이기 오류는 못 꺼낸 목록 알림과 같이 보여요
+    await open('stocktake-badimport');
+    await visible('inv-stocktake');
+    check(await page.locator('#stocktake-msg').isHidden(), `stocktake-badimport: 사진에서 읽기 결과 때문에 다시 찍으라고 했어요: ${await page.locator('#stocktake-msg').textContent()}`);
+    await open('act-lost-err');
+    await visible('inv-act');
+    await page.locator('#act-msg').getByText(lostScanText).waitFor({ timeout: 3000 }).catch(() => {});
+    check((await page.locator('#act-msg').textContent()) === `폰에 저장하지 못했어요 · ${lostScanText}`, `act-lost-err: 붙이기 오류가 가려졌어요: ${await page.locator('#act-msg').textContent()}`);
+    await clean(step);
+
     step = '28. consult inputs: [상담] 입력 칸';
     await open('home');
     await visible('inv-home');

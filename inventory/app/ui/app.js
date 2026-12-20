@@ -131,7 +131,8 @@ async function start() {
   showError('');
   setBusy(true);
   try {
-    const scan = await invoke('plugin:boxscan|scan_live');
+    // 시험 화면에서 연 찍기만 시험 줄·[화면 저장]이 있어요(일하는 찍기는 사진첩에 영상을 남기지 않아요)
+    const scan = await invoke('plugin:boxscan|scan_live', { test: true });
     let notice = scan.draft ? closedNotice(scan) : '';
     if (scan.unreadable) {
       notice = UNREADABLE_NOTICE;

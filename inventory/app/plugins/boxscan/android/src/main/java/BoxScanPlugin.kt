@@ -67,11 +67,32 @@ class ImportArgs {
     var replace: Boolean = false
 }
 
+/** 찍기 열기. [test] = 0단계 시험 화면([찍기 시작])에서 열었어요(시험 줄·[화면 저장]을 보여요). 칸 이름은 러스트 `LiveRequest`와 같아요. */
+@InvokeArg
+class LiveArgs {
+    var test: Boolean = false
+}
+
+/**
+ * 못 받은 결과 묻기. [resume] = 찍다가 앱이 꺼진 일(재고조사·처리·입고 찍기)을 이어 받아요: 찍던 목록은 12시간이 넘었어도
+ * 앱이 찍은 파일을 지우는 7일까지 꺼내요(2차 점검 SCAN-3). 칸 이름은 러스트 `PendingRequest`와 같아요.
+ */
+@InvokeArg
+class PendingArgs {
+    var resume: Boolean = false
+}
+
 /** 최근 앱 목록 화면 가리기 켜기/끄기. 칸 이름은 러스트 `HideRecentsRequest`와 같아요. */
 @InvokeArg
 class HideRecentsArgs {
     var on: Boolean = false
 }
+
+/**
+ * 입고 사진 사본 폴더: 앱 클라이언트(러스트)가 [등록] 때 라벨 사진을 `<앱 데이터 폴더>/inv/photos/<sha>.jpg`로 옮겨 둬요
+ * (src-tauri lib.rs의 `app_data_dir().join("inv")`, 안드로이드에서 앱 데이터 폴더 = dataDir).
+ */
+internal fun storePhotosDir(context: Context): File = File(context.dataDir, "inv/photos")
 
 /** 이름표가 고치기를 거절한 까닭(화면에 그대로 보여요). */
 private class BookRefused(reason: String) : Exception(reason)
@@ -90,6 +111,7 @@ class BoxScanPlugin(private val activity: Activity) : Plugin(activity) {
             invoke.reject("화면 가리기 값을 읽지 못했어요")
             return
         }
+        HideRecents.remember(activity, on) // 찍기·사진 화면도 만들 때 이 값으로 가려요(폰에도 적어 둬요)
         activity.runOnUiThread {
             try {
                 HideRecents.apply(activity, on)
@@ -107,6 +129,7 @@ class BoxScanPlugin(private val activity: Activity) : Plugin(activity) {
 
     @Command
     fun scanLive(invoke: Invoke) {
+        ScanJson.markRound(activity) // 이번 찍기가 시작된 때(이어 받기가 이 뒤에 적은 목록만 7일까지 꺼내요)
         if (cameraGranted()) openLive(invoke) else requestPermissionForAlias("camera", invoke, "livePermission")
     }
 
@@ -123,8 +146,18 @@ class BoxScanPlugin(private val activity: Activity) : Plugin(activity) {
     private fun openPhoto(invoke: Invoke) =
         startActivityForResult(invoke, Intent(activity, PhotoScanActivity::class.java), "photoDone")
 
+    /** 찍는 화면을 여는 요청. 시험 표시는 `{test: true}`일 때만 달아요(인자가 없거나 못 읽으면 일하는 찍기예요, 2차 점검 SCAN-1). */
+    internal fun liveIntent(invoke: Invoke): Intent {
+        val test = try {
+            invoke.parseArgs(LiveArgs::class.java).test
+        } catch (e: Exception) {
+            false
+        }
+        return Intent(activity, LiveScanActivity::class.java).putExtra(LiveScanActivity.EXTRA_TEST, test)
+    }
+
     private fun openLive(invoke: Invoke) =
-        startActivityForResult(invoke, Intent(activity, LiveScanActivity::class.java), "liveDone")
+        startActivityForResult(invoke, liveIntent(invoke), "liveDone")
 
     @ActivityCallback
     fun photoDone(invoke: Invoke, result: ActivityResult) =
@@ -232,7 +265,8 @@ class BoxScanPlugin(private val activity: Activity) : Plugin(activity) {
     private val thumbWorker = Executors.newSingleThreadExecutor()
 
     /**
-     * 결과 화면에 보여 줄 작은 그림(JPEG, data URL). 앱이 만든 사진 폴더(scans) 안의 파일만 열어요.
+     * 결과 화면에 보여 줄 작은 그림(JPEG, data URL). 앱이 만든 사진 폴더(scans) 안의 파일과, [등록]이 만든 입고 사진 사본 폴더
+     * ([storePhotosDir], [고치기 → 초안으로] 되돌린 초안의 사진. 2차 점검 SCAN-2) 안의 파일만 열어요.
      * 큰 사진을 웹 화면에 그대로 올리면 무거워서, 줄여서 건네요.
      */
     @Command
@@ -241,9 +275,9 @@ class BoxScanPlugin(private val activity: Activity) : Plugin(activity) {
         try {
             thumbWorker.execute {
                 try {
-                    val dir = ScanJson.scansDir(activity).canonicalFile
+                    val dirs = listOf(ScanJson.scansDir(activity).canonicalFile, storePhotosDir(activity).canonicalFile)
                     val file = File(args.path).canonicalFile
-                    if (file.parentFile != dir || !file.isFile) {
+                    if (dirs.none { it == file.parentFile } || !file.isFile) {
                         invoke.reject("사진을 찾지 못했어요")
                         return@execute
                     }
@@ -274,14 +308,26 @@ class BoxScanPlugin(private val activity: Activity) : Plugin(activity) {
      * 앱이 켜질 때 물어요: 결과 화면에 전해지지 못한 결과가 있으면 돌려줘요(`live` = 찍기, `import` = 사진에서 읽기. 없으면 null).
      * 결과를 받을 첫 화면이 그 사이에 새로 만들어졌거나(폰을 펼침), 시스템이 앱을 껐다 켠 경우에 찍은 목록을 되살려요.
      * 여기서도 지우지 않아요: 화면이 띄운 뒤 [ackResult]로 알려 줘야 지워요.
+     * [PendingArgs.resume]이면 이번에 꺼진 찍기(마지막으로 찍기를 연 뒤, [ScanJson.markRound])의 목록을 7일까지 꺼내요(그 전 목록과
+     * 그냥 켤 때는 12시간. 언제 열었는지 모르면 12시간). `stale` = 오래돼서 건너뛴 찍기 결과 수(이어 받기는 이번 찍기의 것만),
+     * `live_unreadable` = 읽지 못한 찍기 결과 수(`unreadable`은 사진에서 읽기 결과까지 센 전체 수).
      */
     @Command
     fun pendingResult(invoke: Invoke) {
         val reply = JSObject()
         var unreadable = 0 // 있었는데 읽지 못한 결과의 수(화면이 알려 줘요)
+        var liveUnreadable = 0 // 그 가운데 찍기 결과의 수(이어 받을 화면이 알려 줘요)
+        var stale = 0 // 오래돼서 건너뛴 찍기 결과의 수(이어 받을 화면이 알려 줘요)
+        val resume = try { invoke.parseArgs(PendingArgs::class.java).resume } catch (e: Exception) { false }
         for (kind in listOf("live", "import")) {
+            val live = kind == "live"
+            val round = if (live && resume) ScanJson.roundStart(activity) else null
+            val maxAgeMs = if (round != null) ScanJson.RESUME_MAX_AGE_MS else ScanJson.PENDING_MAX_AGE_MS
             val found = try {
-                ScanJson.pending(activity, kind) { unreadable++ }
+                ScanJson.pending(activity, kind, maxAgeMs, since = round ?: 0L, onStale = { if (live) stale = it }) {
+                    unreadable++
+                    if (live) liveUnreadable++
+                }
             } catch (e: Exception) {
                 null
             }
@@ -292,6 +338,8 @@ class BoxScanPlugin(private val activity: Activity) : Plugin(activity) {
             }
         }
         reply.put("unreadable", unreadable)
+        reply.put("live_unreadable", liveUnreadable)
+        reply.put("stale", stale)
         invoke.resolve(reply)
     }
 

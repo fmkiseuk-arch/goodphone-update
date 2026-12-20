@@ -1,6 +1,6 @@
 // 입고 1/3(거래처·받은 방식·송장·대수·위치·비고·통신사) → [찍기] → 2/3(폰 목록·판정·통신사·불량·다시 치기) → 3/3([등록]).
 // 2/3의 폰 목록은 0단계 결과 화면의 카드·모델 이름·[이름 고치기]를 그대로 써요(gp0.renderPhones, 컨트롤러 결정 a).
-import { call, scanner } from './api.js';
+import { call, lostScan, scanner } from './api.js';
 import { $, brandCode, carrierName, confirmOnce, confirmTwice, fill, h, say, show } from './dom.js';
 import { askPerson } from './login.js';
 import { fixFirst, intakeBar } from './app-extra.js';
@@ -495,7 +495,7 @@ export async function resumeScan(d) {
   draft = d;
   let pending = null;
   try {
-    pending = await scanner('pending_result');
+    pending = await scanner('pending_result', { resume: true });
   } catch {
     pending = null;
   }
@@ -507,7 +507,11 @@ export async function resumeScan(d) {
   }
   draft.scanning = false;
   await save($('intake1-msg'));
-  return () => openStep1();
+  const lost = lostScan(pending);
+  return async () => {
+    await openStep1();
+    if (lost) say($('intake1-msg'), lost);
+  };
 }
 
 export function initIntake(a) {
