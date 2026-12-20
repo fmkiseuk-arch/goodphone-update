@@ -334,12 +334,13 @@ export function expiryNotice(expiresAt, nowMs) {
 /**
  * 서버가 로그인을 끝냈을 때(401) 로그인 화면에 보일 글(UX-2). 끝나는 때(expiresAt)가 됐거나 1분 안으로 남았으면 12시간이
  * 다 된 것이고, 아니면 다른 까닭(기기 해제 · 개통실에서 빠짐 · 명단에서 빠짐 · 서버의 자동 로그아웃)이라 12시간을 말하지 않아요.
+ * 어느 쪽이든 적던 접수는 지워졌어요(2차 점검 MFLOWADMIN-5).
  */
 export function loggedOutNote(expiresAt, nowMs) {
   if (typeof expiresAt === 'number' && Number.isFinite(expiresAt) && nowMs >= expiresAt - 60_000) {
     return '로그인한 지 12시간이 지나 로그인이 끝났어요. 다시 로그인해 주세요. 적던 접수는 지워졌어요.';
   }
-  return '로그인이 끝났어요. 다시 로그인해 주세요.';
+  return '로그인이 끝났어요. 다시 로그인해 주세요. 적던 접수가 있었다면 지워졌어요.';
 }
 
 /** 목록을 읽은 때 글(UX-6): 한국 시각 'HH:mm 기준'. 때를 모르면 빈 글. */

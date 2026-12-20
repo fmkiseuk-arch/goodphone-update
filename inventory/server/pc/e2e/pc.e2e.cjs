@@ -359,6 +359,19 @@ async function main() {
     step = '2. 브라우저';
     browser = await chromium.launch();
     const errors = [];
+    // 2차 점검 고침(로그아웃 · 자동 로그아웃 · 화면 지우기 · 로그인 이름 칸): 틀려도 끝까지 가며 모아 두고 맨 끝(10)에서 한 번에 알려요.
+    const fix2 = [];
+    const check2 = (ok, why) => {
+      if (!ok) fix2.push(`${step}: ${why}`);
+    };
+    // 2차 점검 MSEAMPC-4: 새 자료 한 판(LGUPLUS 공시 +100원)을 [다시 확인]으로 받아 [상담]을 다시 그려요(물음 창이 떠 있어도).
+    // 다시 그린 머리(data-old 없음)가 보일 때까지 기다려요.
+    const newDataNow = async p => {
+      await p.evaluate(() => { document.querySelector('.cs-head').dataset.old = '1'; });
+      await server.command('sales bump LGUPLUS 100');
+      await p.locator('.cs-head').getByRole('button', { name: '다시 확인' }).dispatchEvent('click');
+      await p.locator('.cs-head:not([data-old])').waitFor();
+    };
     // [견적 복사](14)가 클립보드를 읽어 보게 권한을 줘요.
     const { page } = await openPage(browser, errors, c =>
       c.grantPermissions(['clipboard-read', 'clipboard-write'], { origin: base }));
@@ -1323,7 +1336,7 @@ async function main() {
     await page.waitForFunction(() => !document.querySelector('.cs-list:not([hidden])'));
     const oneLabel = await devq.inputValue();
     check(oneLabel !== 'SM-T03' && oneLabel.includes(oneT), `Enter로 정한 뒤 단말 칸이 '${oneLabel}'예요(${oneT})`);
-    // Tab은 목록 줄(150줄까지)을 지나지 않고 목록을 닫아요. 칸에는 친 글이 아니라 지금 단말 이름이 보여요.
+    // Tab은 목록 줄(150줄까지)을 지나지 않고 목록을 닫아요.
     await devq.fill('');
     await devq.pressSequentially('시험');
     await devRows.nth(1).waitFor();
@@ -1331,7 +1344,10 @@ async function main() {
     await page.waitForFunction(() => !document.querySelector('.cs-list:not([hidden])'));
     check(await page.evaluate(() => document.activeElement.id !== 'devq' && !document.activeElement.closest('.cs-list')),
       'Tab을 눌렀는데 커서가 단말 칸이나 목록 줄에 있어요');
-    check((await devq.inputValue()) !== '시험' && (await devq.inputValue()) !== '', `Tab 뒤 단말 칸이 '${await devq.inputValue()}'예요`);
+    // 2차 점검 MFLOWSALE-5: 여러 단말이 맞아 못 정했으면 친 글을 그대로 두고 칸 아래에 목록에서 고르라고 알려요(다시 치지 않게).
+    check2(/^'시험'에 맞는 단말이 \d+개예요\. 칸을 눌러 목록에서 골라 주세요/.test(await page.locator('#devNote').textContent()),
+      `여러 단말이 맞는 글로 Tab을 눌렀는데 단말 칸 아래 글이 '${await page.locator('#devNote').textContent()}'예요`);
+    check2((await devq.inputValue()) === '시험', `여러 단말이 맞는 글로 Tab을 눌렀는데 친 글 대신 '${await devq.inputValue()}'이(가) 보여요`);
     // 전체 점검 2차 CONSULT-7: 판매구분을 잘못 눌렀다가 바로 돌아오면 고른 요금제 · 단말이 그대로예요(유선 · 세컨 모두).
     const planAuto = await page.locator('#plan').inputValue();
     const planPick = (await page.locator('#plan option').evaluateAll(os => os.map(o => o.value).filter(Boolean))).find(v => v !== planAuto);
@@ -1394,6 +1410,18 @@ async function main() {
     await supX.press('Tab');
     await page.waitForFunction(() => !document.getElementById('supX').classList.contains('ov'));
     check(!(await page.locator('#supNote').isVisible()), '공시를 되돌려도 고친 값 안내가 남았어요');
+    // 2차 점검 MFLOWSALE-6: 아홉 자리를 붙여 넣으면 받지 않고(금액 그대로) 공시지원금 칸 바로 아래에 까닭을 알려요.
+    {
+      const optSup = await page.locator('#csResult .cs-opt').textContent();
+      await supX.fill('123456789');
+      check2(await supNote.isVisible() && (await supNote.textContent()) === '공시지원금은 8자리까지예요',
+        `아홉 자리 공시지원금인데 칸 아래 글이 '${(await supNote.isVisible()) ? await supNote.textContent() : '(안 보임)'}'예요`);
+      check2(!(await supX.evaluate(e => e.classList.contains('ov'))) && (await page.locator('#csResult .cs-opt').textContent()) === optSup,
+        '받지 않은 아홉 자리 공시지원금이 금액에 들어갔어요');
+      await supX.fill('');
+      await supX.press('Tab');
+      check(!(await page.locator('#supNote').isVisible()), '공시지원금 칸을 비웠는데 8자리 안내가 남았어요');
+    }
     const cmpRows = page.locator('#csResult .cs-cmp tbody tr');
     const cmpText = await page.locator('#csResult .cs-cmp').textContent();
     check((await cmpRows.count()) === 3 || cmpText.includes('이 기종이 없어요'), '3사 비교 표에 줄이 셋이 아니에요');
@@ -1439,6 +1467,28 @@ async function main() {
       await a3.fill('');
       await page.waitForFunction(() => !document.querySelector('#csResult .brk').textContent.includes('부가3 ·'));
       check((await page.locator('.cs-bar-v').textContent()) === barBefore, '부가3을 지웠는데 월 납부가 돌아오지 않았어요');
+      await a3.press('Escape');
+      await a3.evaluate(e => e.blur());
+      check((await page.locator('.cs-list:not([hidden])').count()) === 0, '부가3 목록이 열린 채 남았어요');
+      // 2차 점검 MFLOWSALE-5: 이름을 보러 다른 창(카톡)으로 잠깐 가도(창이 초점을 잃어도) 치던 글은 그대로예요.
+      // 다른 칸으로 옮겨 갈 때는 전처럼 목록에 없는 글을 앞 값으로 돌리고 알려요.
+      await a3.click();
+      await a3.pressSequentially('부가');
+      await a3Rows.first().waitFor();
+      await a3.evaluate(e => {
+        document.hasFocus = () => false;
+        try {
+          e.dispatchEvent(new FocusEvent('blur'));
+        } finally {
+          delete document.hasFocus;
+        }
+      });
+      check2((await a3.inputValue()) === '부가', `창을 잠깐 떠났는데 부가3 칸의 치던 글이 '${await a3.inputValue()}'로 바뀌었어요`);
+      check2(await page.locator('#a3Note').isHidden(), '창을 잠깐 떠났는데 부가3 안내(목록에서 골라 주세요)가 나왔어요');
+      await a3.press('Tab');
+      check((await a3.inputValue()) === '', `목록에서 고르지 않고 다른 칸으로 갔는데 부가3 칸이 '${await a3.inputValue()}'예요`);
+      check(await page.locator('#a3Note').isVisible(), '목록에서 고르지 않고 다른 칸으로 갔는데 부가3 안내가 없어요');
+      await a3.fill('');
       await a3.press('Escape');
       await a3.evaluate(e => e.blur());
       check((await page.locator('.cs-list:not([hidden])').count()) === 0, '부가3 목록이 열린 채 남았어요');
@@ -1529,8 +1579,11 @@ async function main() {
     await page.waitForFunction(() => document.querySelectorAll('.cs-cart li').length === 2);
     await cartEmpty.click();
     await cartAsk.waitFor();
+    // 2차 점검 MSEAMPC-4: 묻는 사이 새 자료가 들어와 [상담]을 다시 그려도 [예]면 지금 보이는 묶음이 비어요.
+    await newDataNow(page);
     await cartAsk.getByRole('button', { name: '예', exact: true }).click();
-    await page.waitForFunction(() => document.querySelector('.cs-cart').hidden);
+    check2(await page.waitForFunction(() => document.querySelector('.cs-cart').hidden, null, { timeout: 5_000 }).then(() => true, () => false),
+      '[비우기] 물음 사이 새 자료가 들어왔는데 [예] 뒤에도 보이는 화면에 담은 견적이 남았어요');
     check((await page.evaluate(() => sessionStorage.getItem('gp_sales_cart'))) === '[]', '[예]인데 담은 견적이 남았어요');
     // 세컨에서도 [이어서 유선 상담]이 있어요(세컨 다음 세컨은 없어요).
     await page.locator('#sk').selectOption('s');
@@ -1597,6 +1650,60 @@ async function main() {
     check((await page.locator('#app .error').count()) === 0, '[상담]에 오류 글이 보여요');
 
     step = '15. consult info: [상담] 단말 사진 · 색상 · 요금제 정보 · 카드';
+    // 2차 점검 MFLOWSALE-4: 자료에 색상 목록이 없는 용량(512GB)으로 바꾸면, 고른 색상을 바로 지우지 않고 그 단말 상세가 온 뒤
+    // 다시 봐요. 상세에 그 색이 있으면 그대로 눌려 있고, 없으면 지워져요(전체 점검 CONSULT-1). 자료에서 SM-C512 색상을 빼고
+    // 그 상세 답은 붙잡아 뒀다가 놓아요. 새로 고침마다 상세 기억이 비어요. 끝나면 길을 풀고 아래 15가 다시 새로 고침해요.
+    {
+      let colList = ['블랙', '화이트'];
+      let colGo = null;
+      await page.route('**/pc/api/sales/data*', async r => {
+        const u = new URL(r.request().url());
+        u.searchParams.delete('have');
+        const res = await r.fetch({ url: u.toString() });
+        const j = await res.json();
+        if (j.snap && j.snap.colors) delete j.snap.colors['SM-C512'];
+        await r.fulfill({ response: res, json: j });
+      });
+      await page.route('**/pc/api/sales/detail?*', async r => {
+        const q = new URL(r.request().url()).searchParams;
+        if (q.get('kind') !== 'device' || q.get('code') !== 'SM-C512') return r.continue();
+        await new Promise(ok => { colGo = ok; });
+        await r.fulfill({ json: { detail: { name: '용량폰 512GB', maker: '삼성', net: '', spec: [], colors: colList.map(c => [c, null]) } } });
+      });
+      const colPressed = () => page.evaluate(() =>
+        [...document.querySelectorAll('.cs-f[data-f="devq"] ~ .cs-col button[aria-pressed="true"]')].map(b => b.textContent).join('|'));
+      const capTry = async () => {
+        colGo = null;
+        await page.reload();
+        await page.getByRole('link', { name: '상담', exact: true }).click();
+        await page.locator('#sk').selectOption('m');
+        await page.locator('#car').selectOption('SKT');
+        await devq.click();
+        await devq.fill('');
+        await devq.pressSequentially('용량');
+        await page.locator('.cs-list .cs-list-item', { hasText: '용량폰 256G' }).click();
+        await page.locator('.cs-f[data-f="devq"] ~ .cs-col button[data-col="블랙"]').click();
+        await page.waitForFunction(() => {
+          const b = document.querySelector('.cs-f[data-f="devq"] ~ .cs-col button[data-col="블랙"]');
+          return b && b.getAttribute('aria-pressed') === 'true';
+        });
+        await page.locator('.cs-f[data-f="devq"] ~ .cs-caps button[data-code="SM-C512"]').click();
+        await page.waitForFunction(() => document.getElementById('devq').value.includes('SM-C512'));
+        for (let i = 0; i < 100 && !colGo; i += 1) await page.waitForTimeout(50);
+        check(!!colGo, '512GB 단말 상세를 부르지 않았어요');
+        colGo();
+        await page.locator('.cs-f[data-f="devq"] ~ .cs-col button').first().waitFor();
+        return colPressed();
+      };
+      const kept = await capTry();
+      check2(kept === '블랙', `색상 목록을 아직 모르는 용량으로 바꿨는데 고른 색상이 지워졌어요(눌린 색 '${kept}')`);
+      colList = ['화이트'];
+      const dropped = await capTry();
+      check(dropped === '', `512GB 상세에 없는 색인데 '${dropped}'이(가) 눌려 있어요`);
+      check(await page.locator('.cs-f[data-f="devq"] ~ .cs-col .cs-col-hint').isVisible(), "색상이 지워졌는데 '색상을 골라 주세요'가 없어요");
+      await page.unroute('**/pc/api/sales/data*');
+      await page.unroute('**/pc/api/sales/detail?*');
+    }
     // 새로 고침으로 그림 기억을 비우고, 그 뒤 /pc/sales/img/ 요청을 세요(같은 사진은 한 번만 받아야 해요).
     let imgReq = 0;
     const onImgReq = r => {
@@ -2607,6 +2714,16 @@ async function main() {
     check((await sendingLine.count()) === 0, '답을 못 받은 뒤에도 보내는 중 줄이 남았어요');
     check(!(await sp.locator('#slip-deal-memo').isDisabled()), '못 보낸 뒤에도 메모 칸이 잠겨 있어요');
     check(slipPosts.length === 1, `[접수 확정] 한 번에 요청이 ${slipPosts.length}번이에요`);
+    // logout_after_lost_answer_says_my_slips(2차 점검 MSEAMPC-1): 답을 못 받은 접수가 있으면 [로그아웃]도 [내 접수]부터 보라고
+    // 물어요. [아니요]면 그대로예요.
+    await sp.getByRole('button', { name: '로그아웃' }).click();
+    const lostAsk = sp.locator('dialog.ask');
+    await lostAsk.waitFor();
+    const lostText = (await lostAsk.locator('.ask-title').textContent()) || '';
+    check2(lostText === '보낸 접수가 들어갔을 수 있어요. [내 접수]에서 확인한 뒤 로그아웃할까요?', `답을 못 받은 뒤 [로그아웃] 물음이 '${lostText}'예요`);
+    await lostAsk.getByRole('button', { name: '아니요', exact: true }).click();
+    await lostAsk.waitFor({ state: 'detached' });
+    check((await sp.locator('#slip-cust-name').inputValue()) === '손님시험', '[로그아웃] 물음에 [아니요]인데 접수 칸이 지워졌어요');
     await retry.click();
     await sp.waitForFunction(() => {
       const b = [...document.querySelectorAll('section.slip button')].find(x => x.textContent === '다시 보내기');
@@ -2646,10 +2763,36 @@ async function main() {
     const shown = await sum.locator('tr', { hasText: moneyRow[0] }).locator('td').textContent();
     check(shown === `${Number(moneyRow[1]).toLocaleString('ko-KR')}원`, `확인 한 장의 ${moneyRow[0]} ${shown}이 보낸 값과 달라요`);
     check(Object.keys(sale).length === 23 && sale.car === 'SK' && sale.typ === '기변', '보낸 sale 모양이 약속과 달라요');
+    // no_logout_while_sending(2차 점검 MSEAMPC-1): 보내는 중에 [로그아웃]을 누르면 묻지도 로그아웃하지도 않고 한 줄로 알려요
+    // (답을 버리면 접수했는지 모른 채 또 접수해요). 답이 오면 접수번호가 그대로 보여요.
+    let sendGo;
+    const sendGate = new Promise(ok => { sendGo = ok; });
+    await sp.route('**/pc/api/slips', async r => {
+      if (r.request().method() !== 'POST') return r.continue();
+      await sendGate;
+      return r.continue();
+    });
+    let busyOuts = 0;
+    const countBusyOut = r => {
+      if (r.method() === 'POST' && r.url().endsWith('/pc/api/logout')) busyOuts += 1;
+    };
+    sp.on('request', countBusyOut);
     // staff_slip_flow: 보내지면 접수번호와 장부 상태 한 줄, 손님 칸은 화면에서 사라져요.
     await retry.click();
+    await slip.locator('.slip-sending').waitFor();
+    await sp.getByRole('button', { name: '로그아웃' }).click();
+    const busyToast = sp.locator('.toast', { hasText: '접수를 보내는 중이에요. 답을 받은 뒤 로그아웃해 주세요' });
+    await busyToast.waitFor({ timeout: 3_000 }).catch(() => {});
+    check2((await busyToast.count()) === 1, '보내는 중에 [로그아웃]을 눌렀는데 알리지 않았어요');
+    const busyAsks = await sp.locator('dialog.ask').count();
+    check2(busyAsks === 0, '보내는 중인데 [로그아웃]이 물었어요');
+    if (busyAsks) await sp.locator('dialog.ask').getByRole('button', { name: '아니요', exact: true }).click();
+    sendGo();
     const done = slip.locator('.slip-done');
     await done.waitFor();
+    check2(busyOuts === 0, `보내는 중에 [로그아웃]을 눌렀는데 로그아웃 요청을 보냈어요(${busyOuts}번)`);
+    sp.off('request', countBusyOut);
+    await sp.unroute('**/pc/api/slips');
     const doneText = await done.textContent();
     check(/접수 \d{6}-\d{4} · 장부에 들어갔어요\(\d+줄\)/.test(doneText), `접수 결과 글이 '${doneText}'예요`);
     // done_says_where(전체 점검 CRITIC-2): 어느 매장 · 누구 이름으로 들어갔는지 한 줄(서버 답 그대로).
@@ -2687,7 +2830,15 @@ async function main() {
     await sp.locator('#slip-deal-memo').fill('둘째 메모');
     await toWired.click();
     await nextAsk.waitFor();
+    // 2차 점검 MSEAMPC-4: 묻는 사이 새 자료로 [상담]을 다시 그려도 [예]면 지금 보이는 화면이 다음 상담(유선)으로 가요.
+    await newDataNow(sp);
     await nextAsk.getByRole('button', { name: '예', exact: true }).click();
+    const nextShown = await sp.waitForFunction(() => document.getElementById('sk').value === 'w', null, { timeout: 5_000 }).then(() => true, () => false);
+    check2(nextShown, '[이어서] 물음 사이 새 자료가 들어왔는데 [예] 뒤 보이는 화면이 유선 상담으로 가지 않았어요');
+    if (!nextShown) {
+      // 옛 화면에만 그렸으면 한 번 더 받아 지금 상담으로 다시 그려요(뒤 걸음이 이어지게).
+      await newDataNow(sp);
+    }
     await sp.waitForFunction(() => document.getElementById('sk').value === 'w');
     check((await sp.locator('#slip-cust-name').inputValue()) === '손님시험' && (await sp.locator('#slip-deal-memo').inputValue()) === '',
       '[이어서 …] 물음에 [예]인데 접수 정보만 지워지지 않았어요');
@@ -2701,9 +2852,19 @@ async function main() {
     await leaveAsk.waitFor({ state: 'detached' });
     check((await sp.locator('#slip-cust-name').inputValue()) === '손님시험' && (await sp.locator('#sk').inputValue()) === 'w',
       '[새 상담] 물음에 [아니요]인데 손님 칸 · 상담이 지워졌어요');
+    // 2차 점검 MSEAMPC-4: 단말 견적을 담아 두고 손님 이름을 적은 채 [새 상담]을 눌러 묻는 사이 새 자료로 [상담]을 다시 그려도,
+    // [예]면 지금 보이는 화면이 비어요(앞 손님 단말 · 담은 견적 · [견적 복사]가 남지 않게).
+    await pickQuote(sp);
+    await sp.locator('.cs-bar').getByRole('button', { name: '담기', exact: true }).click();
+    await sp.locator('.cs-cart li').first().waitFor();
     await newBtn.click();
+    await leaveAsk.waitFor();
+    await newDataNow(sp);
     await leaveAsk.getByRole('button', { name: '예', exact: true }).click();
     await sp.locator('#slip-cust-name').waitFor({ state: 'detached' });
+    check2((await sp.locator('#devq').inputValue()) === '', `[새 상담] 물음 사이 새 자료가 들어왔는데 [예] 뒤 단말 칸에 '${await sp.locator('#devq').inputValue()}'이(가) 남았어요`);
+    check2(await sp.locator('.cs-cart').isHidden(), '[새 상담] 물음 사이 새 자료가 들어왔는데 [예] 뒤에도 담은 견적이 보여요');
+    check2(await sp.locator('.cs-bar').isHidden(), '[새 상담] 물음 사이 새 자료가 들어왔는데 [예] 뒤에도 앞 손님 견적 띠([견적 복사])가 보여요');
     // 새 손님 둘째 접수: 일련번호는 개통실이 채워요, [접수 확정] 두 번 빨리.
     await pickQuote(sp);
     await slipGo.click();
@@ -4010,8 +4171,13 @@ async function main() {
     await nk.page.route(ciImgUrl, r => r.fulfill({ contentType: 'image/png', body: ciPng }));
     const ciFull = await nk.page.evaluate(async ({ img, cut }) => {
       const { drawNotice } = await import('/pc/notice-draw.js');
-      const root = document.querySelector('#sdForms .fv-nprev');
-      root.replaceChildren();
+      // 화면의 미리 보기 칸(#sdForms .fv-nprev)은 마디를 다시 그리면(앞 단계의 넣기 · 받기 뒤 sec.reload()) 통째로 바뀌어,
+      // 거기에 그리면 재는 동안 장이 문서에서 떨어져 크기가 모두 0이 될 때가 있었어요({imgs:3, over:false, inPage:false}).
+      // 그래서 같은 클래스(.fv-prev .fv-nprev)의 시험 전용 칸을 문서 끝에 따로 만들어 그리고, 다 재면 지워요.
+      const root = document.createElement('div');
+      root.className = 'fv-prev fv-nprev';
+      document.body.append(root);
+      try {
       drawNotice(root, [{
         key: 'card-issue', title: '카드 발급 안내', car: 'SKT',
         head: { kick: 'SKT · 제휴카드', h1: '카드 발급 안내', store: '가상매장', who: '가상직원', date: '2026년 12월 19일' },
@@ -4032,7 +4198,11 @@ async function main() {
         over: pg.scrollHeight > pg.clientHeight + 2,
         inPage: !!line && box(line).height > 0 && box(line).bottom <= box(pg).bottom,
         above: !!line && boxes.length === 2 && boxes.every(b => box(line).bottom <= box(b).top),
+        attached: pg.isConnected,
       };
+      } finally {
+        root.remove();
+      }
     }, { img: ciImg, cut: CI_CUT });
     await nk.page.unroute(ciImgUrl);
     check(ciFull.imgs === 3 && ciFull.over, `가장 꽉 찬 카드 발급 안내 견본(그림 셋 · 장 넘침)이 아니에요: ${JSON.stringify(ciFull)}`);
@@ -4129,6 +4299,9 @@ async function main() {
       await sp2.locator('dialog.slip-detail').waitFor();
       // logout_asks_then_yes(전체 점검 UX-12): [상담]에 적어 둔 접수(손님셋)가 남아 있어 먼저 물어요. 답하기 전에는 로그아웃하지
       // 않고, [예]면 로그아웃해요.
+      // cart_cleared_on_logout(2차 점검 FLOWS-5): 앞 사람의 담은 견적은 로그아웃하면 지워져 다음 사람에게 남지 않아요.
+      await sp.evaluate(() => sessionStorage.setItem('gp_sales_cart', JSON.stringify(
+        [{ id: 'c-prev', label: '앞 사람 견적', total: 1000, text: '앞 사람 견적 글' }])));
       await sp.getByRole('button', { name: '로그아웃' }).click();
       const outYes = sp.locator('dialog.ask', { hasText: '적던 접수가 지워져요. 로그아웃할까요?' });
       await outYes.waitFor();
@@ -4140,6 +4313,7 @@ async function main() {
       await sp.getByLabel('관리자 비밀번호').fill('735190');
       await sp.getByRole('button', { name: '로그인' }).click();
       await sp.getByRole('link', { name: '설정', exact: true }).waitFor();
+      check2((await sp.evaluate(() => sessionStorage.getItem('gp_sales_cart'))) === null, '로그아웃하고 다른 사람이 들어왔는데 앞 사람의 담은 견적이 남았어요');
       check((await sp2.locator('dialog.slip-detail').count()) === 0, '다른 탭에서 다른 사람이 로그인했는데 앞 사람 상세 창이 남았어요');
       check(!(await sp2.evaluate(() => document.body.innerText)).includes('손님둘'), '다른 탭에서 다른 사람이 로그인했는데 앞 사람 손님 값이 보여요');
       await sp2.close();
@@ -4147,6 +4321,29 @@ async function main() {
       check(await sp.evaluate(() => window.dispatchEvent(new Event('beforeunload', { cancelable: true }))), '적어 둔 것이 없는데 새로 고침 · 창 닫기를 막아요');
       await sp.getByRole('button', { name: '로그아웃' }).click();
       check((await sp.locator('dialog.ask').count()) === 0, '적어 둔 것이 없는데 [로그아웃]이 물었어요');
+      await sp.getByRole('button', { name: '직원', exact: true }).click();
+      await sp.getByLabel('이름').fill('직원가');
+      await sp.getByLabel('비밀번호(6자리)').fill('246813');
+      await sp.getByRole('button', { name: '로그인' }).click();
+      await sp.getByRole('link', { name: '내 접수', exact: true }).waitFor();
+    }
+    // consult_cleared_on_logout(2차 점검 FLOWS-5 다시 검토): 앞 사람이 [상담]에 고른 단말 · 금액(지금 견적)도 로그아웃하면
+    // 지워져요. 같은 탭에서 다른 사람(관리자)이 [상담]을 열면 빈 상담이고, 앞 사람 견적을 복사하는 띠([견적 복사])도 없어요.
+    {
+      await sp.getByRole('link', { name: '상담', exact: true }).click();
+      await pickQuote(sp);
+      check2((await sp.locator('#devq').inputValue()) !== '' && (await sp.locator('.cs-bar').isVisible()),
+        '시험 준비: 로그아웃 전 [상담]에 고른 단말 · 견적 띠가 없어요');
+      await sp.getByRole('button', { name: '로그아웃' }).click();
+      await sp.getByRole('button', { name: '관리자' }).click();
+      await sp.getByLabel('관리자 비밀번호').fill('735190');
+      await sp.getByRole('button', { name: '로그인' }).click();
+      await sp.getByRole('link', { name: '설정', exact: true }).waitFor();
+      await sp.getByRole('link', { name: '상담', exact: true }).click();
+      await sp.locator('#devq').waitFor();
+      check2((await sp.locator('#devq').inputValue()) === '', `로그아웃하고 다른 사람이 [상담]을 열었는데 앞 사람 단말 '${await sp.locator('#devq').inputValue()}'이(가) 남았어요`);
+      check2(await sp.locator('.cs-bar').isHidden(), '로그아웃하고 다른 사람이 [상담]을 열었는데 앞 사람 견적 띠([견적 복사])가 보여요');
+      await sp.getByRole('button', { name: '로그아웃' }).click();
       await sp.getByRole('button', { name: '직원', exact: true }).click();
       await sp.getByLabel('이름').fill('직원가');
       await sp.getByLabel('비밀번호(6자리)').fill('246813');
@@ -4189,10 +4386,10 @@ async function main() {
     await sp.getByRole('button', { name: '로그인' }).waitFor();
     check((await sp.locator('dialog.slip-detail').count()) === 0, '로그아웃했는데 접수 상세 창이 남아 있어요');
     // logout_says_why(실무자 점검 SLIP-6 · UX-2): 서버가 로그인을 끝내 로그인 화면으로 오면 까닭을 적어요. 12시간이 다 된 것이
-    // 아니면(기기 해제 등) 끝났다고만 해요.
+    // 아니면(기기 해제 등) 끝났다고 하고, 적던 접수가 있었다면 지워졌다고 알려요(2차 점검 MFLOWADMIN-5).
     {
       const noteText = async () => (await sp.locator('.login-note').textContent()) || '';
-      check((await noteText()) === '로그인이 끝났어요. 다시 로그인해 주세요.', `로그인이 끝난 까닭 글이 '${await noteText()}'예요`);
+      check((await noteText()) === '로그인이 끝났어요. 다시 로그인해 주세요. 적던 접수가 있었다면 지워졌어요.', `로그인이 끝난 까닭 글이 '${await noteText()}'예요`);
       // login_ending_notice: 끝나기 15분 전부터 알림 줄에 알려요. 세션 답의 끝나는 때(expires_at)만 바꿔서 봐요.
       // 화면은 서버가 말한 남은 시간(expires_at - now)으로 세요: 시험 서버의 지어낸 시계가 브라우저 시계와 달라도
       // 평소에는 이 줄이 없어요(4-1의 '알림 줄이 남아요'가 지켜요).
@@ -4231,7 +4428,7 @@ async function main() {
         `로그인이 곧 끝난다는 알림 줄이 '${endText}'예요`);
       check(await ending.evaluate(e => e.classList.contains('warn')), '로그인이 곧 끝난다는 알림 줄이 노란 줄이 아니에요');
       await end401();
-      check((await noteText()) === '로그인이 끝났어요. 다시 로그인해 주세요.', `끝날 때가 멀었는데 까닭 글이 '${await noteText()}'예요`);
+      check((await noteText()) === '로그인이 끝났어요. 다시 로그인해 주세요. 적던 접수가 있었다면 지워졌어요.', `끝날 때가 멀었는데 까닭 글이 '${await noteText()}'예요`);
       check((await sp.locator('table.slips').count()) === 0, '로그인이 끝났는데 접수 목록이 남았어요');
       // twelve_hours_note: 12시간이 다 돼(1분 안) 끝났으면 그렇게 적고, 적던 접수가 지워졌다고 알려요.
       endsIn = 50_000;
@@ -4400,8 +4597,39 @@ async function main() {
     await idle.page.evaluate(() => localStorage.setItem('gp.pc.active', String(Date.now() - 31 * 60 * 1000)));
     await idle.page.reload();
     await idle.page.getByLabel('관리자 비밀번호').waitFor();
+    // idle_logout_says_why(2차 점검 MFLOWADMIN-5): 저절로 로그아웃된 까닭과 적던 접수가 지워졌을 수 있다는 것을 로그인 화면에 적어요.
+    const IDLE_NOTE = '오래 손대지 않아 자동으로 로그아웃됐어요. 적던 접수가 있었다면 지워졌어요. 다시 로그인해 주세요.';
+    const idleNote = async p => ((await p.locator('.login-note').count()) ? (await p.locator('.login-note').textContent()) : '') || '';
+    check2((await idleNote(idle.page)) === IDLE_NOTE, `자동 로그아웃 뒤 로그인 화면의 까닭 글이 '${await idleNote(idle.page)}'예요`);
     const idleSession = await idle.page.evaluate(() => fetch('/pc/api/session', { cache: 'no-store' }).then(r => r.status));
     check(idleSession === 401, `30분 로그아웃 뒤 세션 답이 ${idleSession}이에요(401이어야 해요)`);
+    // idle_touch_logout_says_why(2차 점검 MFLOWADMIN-5 다시 검토): 다시 열지 않고 띄워 둔 화면을 오래 뒤 만지면 그 손으로
+    // 로그아웃하고(서버에는 한 번만 알려요), 로그인 화면에 같은 까닭을 적어요.
+    {
+      const touchLoginPing = idle.page.waitForResponse(r => r.request().method() === 'POST' && r.url().endsWith('/pc/api/session/active'));
+      await idle.page.getByLabel('관리자 비밀번호').fill('735190');
+      await idle.page.getByRole('button', { name: '로그인' }).click();
+      await touchLoginPing;
+      await idle.page.locator('nav.side a.on[data-tab="today"]').waitFor();
+      // 다시 열어 이 탭이 기억한 손댄 때를 비우고(브라우저 기억만 남게), 다 그린 뒤에 31분 전으로 옮겨요.
+      await idle.page.reload();
+      await idle.page.locator('nav.side a.on[data-tab="today"]').waitFor();
+      await idle.page.evaluate(() => localStorage.setItem('gp.pc.active', String(Date.now() - 31 * 60 * 1000)));
+      let touchOuts = 0;
+      const countTouchOut = r => {
+        if (r.method() === 'POST' && r.url().endsWith('/pc/api/logout')) touchOuts += 1;
+      };
+      idle.page.on('request', countTouchOut);
+      // 그 손은 아래로 보내지 않아서(stopImmediatePropagation) Playwright의 locator.click은 손이 닿지 않았다고 다시 해요.
+      // 마우스를 바로 눌러요.
+      const sideBox = await idle.page.locator('nav.side').boundingBox();
+      await idle.page.mouse.click(sideBox.x + 5, sideBox.y + 5);
+      await idle.page.getByLabel('관리자 비밀번호').waitFor();
+      await idle.page.waitForTimeout(300);
+      idle.page.off('request', countTouchOut);
+      check2((await idleNote(idle.page)) === IDLE_NOTE, `띄워 둔 화면을 오래 뒤 만졌는데 로그인 화면의 까닭 글이 '${await idleNote(idle.page)}'예요`);
+      check2(touchOuts === 1, `띄워 둔 화면을 오래 뒤 만졌는데 로그아웃 요청을 ${touchOuts}번 보냈어요(한 번이어야 해요)`);
+    }
     // server_counts_idle(실무자 점검 AUTH-1): 탭을 닫고 떠났거나 브라우저 기억(gp.pc.active)을 지워도 서버가 손 놓은 시간을
     // 세요. 화면은 로그인할 때 한 번, 그 뒤로는 손댈 때 서버에 알리고(POST session/active), 서버는 마지막으로 알린 때부터 세요.
     const pingSeen = () => idle.page.waitForResponse(r => r.request().method() === 'POST' && r.url().endsWith('/pc/api/session/active'));
@@ -4491,9 +4719,16 @@ async function main() {
     await page.reload();
     await page.getByRole('button', { name: '로그인' }).waitFor();
     check((await officeStatus()) === 401, '개통실 자동 로그아웃(10분)을 켰는데 11분 뒤 열어도 세션이 남았어요');
-    // 점검 UX-10: 로그인에 성공했던 이름이 채워져 있고 커서는 비밀번호 칸이에요. 비밀번호는 어디에도 기억하지 않아요.
+    check2((await idleNote(page)) === IDLE_NOTE, `개통실 자동 로그아웃 뒤 로그인 화면의 까닭 글이 '${await idleNote(page)}'예요`);
+    // 점검 UX-10 · 2차 점검 MFLOWADMIN-3 · MSEC-6: 로그인에 성공했던 이름이 채워져 있고, 커서는 그 이름을 모두 골라 둔 이름 칸이에요
+    // (같이 쓰는 PC에서 다음 사람이 바로 자기 이름을 쳐서 바꿔요). 비밀번호는 어디에도 기억하지 않아요.
     check((await page.locator('#login-name').inputValue()) === '박시험', `다시 연 로그인 화면의 이름 칸이 '${await page.locator('#login-name').inputValue()}'예요`);
-    check(await page.evaluate(() => document.activeElement && document.activeElement.id === 'login-pin'), '이름이 채워진 로그인 화면의 커서가 비밀번호 칸이 아니에요');
+    check2(await page.evaluate(() => {
+      const el = document.activeElement;
+      return !!el && el.id === 'login-name' && el.selectionStart === 0 && el.selectionEnd === el.value.length;
+    }), '이름이 채워진 로그인 화면의 커서가 이름 전체를 골라 둔 이름 칸이 아니에요');
+    await page.keyboard.type('다른사람');
+    check2((await page.locator('#login-name').inputValue()) === '다른사람', `채워진 이름 위에 바로 친 이름 칸이 '${await page.locator('#login-name').inputValue()}'예요`);
     check(await page.evaluate(() => !Object.keys(localStorage).some(k => String(localStorage.getItem(k)).includes('735190'))), '비밀번호를 브라우저에 기억했어요');
     // 처음 값으로 되돌리고(뒤 걸음이 처음 값을 봐요) 개통실은 다시 로그인해요(이 브라우저는 승인돼 있어요).
     await officeBox.uncheck();
@@ -4504,10 +4739,20 @@ async function main() {
       const m = document.getElementById('set-idle-minutes');
       return b && !b.checked && m && m.value === '30';
     });
+    // 다시 그린 로그인 화면에서 이름을 바로 치고 Tab으로 비밀번호 칸에 가서 Enter: 보낸 이름은 새로 친 이름이에요.
     await page.getByRole('button', { name: '개통실' }).click();
-    await page.getByLabel('이름').fill('박시험');
-    await page.getByLabel('비밀번호(6자리)').fill('735190');
-    await page.getByRole('button', { name: '로그인' }).click();
+    const loginSent = page.waitForRequest(r => r.method() === 'POST' && r.url().endsWith('/pc/api/login'));
+    await page.keyboard.type('박시험');
+    await page.keyboard.press('Tab');
+    await page.keyboard.type('735190');
+    await page.keyboard.press('Enter');
+    const sentName = JSON.parse((await loginSent).postData() || '{}').name;
+    check2(sentName === '박시험', `채워진 이름 위에 친 이름이 아니라 '${sentName}'(으)로 로그인을 보냈어요`);
+    if (sentName !== '박시험') {
+      await page.getByLabel('이름').fill('박시험');
+      await page.getByLabel('비밀번호(6자리)').fill('735190');
+      await page.getByRole('button', { name: '로그인' }).click();
+    }
     await page.locator('nav.side').waitFor();
     // hide_recents_toggle_reaches_hello: [설정] ⑩ 폰 앱 화면 가리기는 처음 꺼짐이고, 켜고 저장하면 폰이 읽는 hello에 나와요.
     const hello = () => keep.page.evaluate(() => fetch('/api/v1/hello', { cache: 'no-store' }).then(r => r.json()).then(j => j.hide_recents));
@@ -4922,7 +5167,38 @@ async function main() {
       // 다시 적다가 로그아웃 → 다시 로그인: 적던 것이 없어요.
       await sec.getByRole('button', { name: '추가 조건 줄 더하기' }).click();
       await sec.getByLabel('추가 조건 2 기종').fill('가상폰 B');
+      // logout_asks_for_price_draft(2차 점검 MSEAMPC-2 · MFLOWADMIN-4): 손으로 누른 [로그아웃]은 저장하지 않은 단가표 설정이
+      // 지워진다고 먼저 물어요. [아니요]면 로그아웃하지 않고 적던 줄이 그대로예요.
+      let priceOuts = 0;
+      const countPriceOut = r => {
+        if (r.method() === 'POST' && r.url().endsWith('/pc/api/logout')) priceOuts += 1;
+      };
+      pp.on('request', countPriceOut);
+      const priceAsk = pp.locator('dialog.ask', { hasText: '저장하지 않은 단가표 설정이 지워져요. 로그아웃할까요?' });
       await pp.getByRole('button', { name: '로그아웃' }).click();
+      const priceAsked = await priceAsk.waitFor({ timeout: 5_000 }).then(() => true, () => false);
+      check2(priceAsked, '저장하지 않은 단가표 설정이 있는데 [로그아웃]이 묻지 않았어요');
+      if (priceAsked) {
+        await priceAsk.getByRole('button', { name: '아니요', exact: true }).click();
+        await priceAsk.waitFor({ state: 'detached' });
+        check2(priceOuts === 0 && (await pp.locator('nav.side').count()) === 1, '[로그아웃] 물음에 [아니요]인데 로그아웃했어요');
+        check2((await sec.getByLabel('추가 조건 2 기종').inputValue()) === '가상폰 B', '[로그아웃] 물음에 [아니요]인데 적던 추가 조건이 사라졌어요');
+        // stale_ask_closes_on_auto_logout(2차 점검 MSEAMPC-3): 물음을 띄운 채 두었는데 저절로 로그아웃되면(여기서는 같은 브라우저의
+        // 다른 탭에서 로그아웃) 물음도 닫혀요: 로그인 화면이나 다음 사람 화면 위에 앞 물음이 남지 않아요.
+        await pp.getByRole('button', { name: '로그아웃' }).click();
+        await priceAsk.waitFor();
+        const pp2 = await pv.context.newPage();
+        pp2.on('pageerror', e => errors.push(`pageerror: ${e.message}`));
+        await pp2.goto(`${base}/pc/#today`);
+        await pp2.locator('nav.side').waitFor();
+        await pp2.getByRole('button', { name: '로그아웃' }).click();
+        await pp2.getByLabel('관리자 비밀번호').waitFor();
+        await pp.getByLabel('관리자 비밀번호').waitFor();
+        check2((await pp.locator('dialog.ask').count()) === 0, '다른 탭에서 로그아웃했는데 앞 [로그아웃] 물음이 로그인 화면 위에 남았어요');
+        if (await pp.locator('dialog.ask').count()) await pp.locator('dialog.ask').getByRole('button', { name: '아니요', exact: true }).click();
+        await pp2.close();
+      }
+      pp.off('request', countPriceOut);
       await pp.getByRole('button', { name: '관리자' }).click();
       await pp.getByLabel('관리자 비밀번호').fill('735190');
       await pp.getByRole('button', { name: '로그인' }).click();
@@ -5441,6 +5717,7 @@ async function main() {
     }
 
     step = '10. 끼워 넣기·CSP·오류';
+    check(fix2.length === 0, `2차 점검 고침 ${fix2.length}개가 틀려요: ${fix2.join(' | ')}`);
     check((await page.evaluate(() => window.__gp_pwned)) === undefined, '나쁜 글이 실행됐어요');
     const csp = await page.evaluate(() => window.__gp_csp.length);
     check(csp === 0, `CSP 위반 ${csp}개`);

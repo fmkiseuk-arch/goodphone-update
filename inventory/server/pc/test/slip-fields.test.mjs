@@ -428,6 +428,17 @@ test('leave_ask:지우기 전에 묻는 글(답을 못 받은 접수가 있으�
   assert.equal(F.leaveAsk(sl({ unsure: true }), 'all'), '보낸 접수가 들어갔을 수 있어요. [내 접수]에서 확인한 뒤 새 상담을 할까요?');
   assert.equal(F.leaveAsk(sl(), 'deal'), '적어 둔 접수 정보를 지우고 이어서 상담할까요? 손님 정보는 그대로 둬요.');
   assert.equal(F.leaveAsk(sl({ stage: 'fail' }), 'deal'), '보낸 접수가 들어갔을 수 있어요. [내 접수]에서 확인한 뒤 이어서 상담할까요?');
+  // [로그아웃](2차 점검 MSEAMPC-1 · MSEAMPC-2): 답을 못 받은 접수가 있으면 [내 접수]부터, 저장하지 않은 단가표 설정(price)도 말해요.
+  assert.equal(F.leaveAsk(sl(), 'logout'), '적던 접수가 지워져요. 로그아웃할까요?');
+  assert.equal(F.leaveAsk(sl({ stage: 'sum' }), 'logout'), '적던 접수가 지워져요. 로그아웃할까요?');
+  assert.equal(F.leaveAsk(sl({ stage: 'fail' }), 'logout'), '보낸 접수가 들어갔을 수 있어요. [내 접수]에서 확인한 뒤 로그아웃할까요?');
+  assert.equal(F.leaveAsk(sl({ stage: 'sum', unsure: true }), 'logout'), '보낸 접수가 들어갔을 수 있어요. [내 접수]에서 확인한 뒤 로그아웃할까요?');
+  assert.equal(F.leaveAsk(null, 'logout', true), '저장하지 않은 단가표 설정이 지워져요. 로그아웃할까요?');
+  assert.equal(F.leaveAsk(sl(), 'logout', true), '적던 접수와 저장하지 않은 단가표 설정이 지워져요. 로그아웃할까요?');
+  assert.equal(F.leaveAsk(sl({ stage: 'fail' }), 'logout', true),
+    '저장하지 않은 단가표 설정도 지워져요. 보낸 접수가 들어갔을 수 있어요. [내 접수]에서 확인한 뒤 로그아웃할까요?');
+  // price는 [로그아웃]에서만 말해요([새 상담] · [이어서 …]는 단가표 설정을 지우지 않아요).
+  assert.equal(F.leaveAsk(sl(), 'all', true), '적어 둔 손님·접수 정보를 모두 지우고 새 상담을 할까요?');
   // 30분 지운 뒤의 알림 줄(UX-3 · SLIP-7): 손님 값은 넣지 않아요.
   assert.equal(F.IDLE_NOTE, '30분 동안 입력이 없어서 적어 둔 손님·접수 정보를 지웠어요. 다시 적어 주세요.');
 });
@@ -663,7 +674,26 @@ test('screen_wiring: 접수 화면이 다듬기 · 필수 표시 · 저절로 �
   assert.ok(!consult.includes('atText('), '최근 견적의 때도 다른 PC 목록과 같은 꼴(fmtKst)');
   const app = read('app.js');
   assert.ok(app.includes("'beforeunload'") && app.includes('slipDirty()'), '새로 고침 · 창 닫기 전에 브라우저가 물어요');
-  assert.ok(app.includes("askYes('적던 접수가 지워져요. 로그아웃할까요?')"), '[로그아웃]도 한 번 물어요');
+  // [로그아웃]도 한 번 물어요: 적던 접수 · 저장하지 않은 단가표 설정을 말하고, 보내는 중이면 묻지 않고 알려요(2차 점검 MSEAMPC-1 · MSEAMPC-2).
+  assert.ok(app.includes('slipLogoutOk(priceDirty())') && app.includes('toast(LOGOUT_BUSY)'), '[로그아웃]도 한 번 물어요');
+  assert.ok(slip.includes("askYes(F.leaveAsk(slip ? SL : null, 'logout', price))"), 'view-slip.js: [로그아웃] 물음 글은 slip-fields.js에서');
+});
+
+// 2차 점검(MSEAMPC-3 · MFLOWADMIN-5 · FLOWS-5): 화면 틀이 앞 사람 화면을 지울 때 떠 있는 물음 · 담은 견적까지 치우고, 자동 로그아웃
+// 세 길(손댈 때 · 30초마다 · 열 때)이 로그인 화면에 까닭을 남기는지 소스로 고정해요(움직임은 pc.e2e.cjs가 봐요).
+test('screen_wiring_wipe: 지울 때 떠 있는 물음을 닫고 담은 견적을 비워요 · 자동 로그아웃은 까닭을 남겨요', () => {
+  const read = (f) => fs.readFileSync(new URL(`../${f}`, import.meta.url), 'utf8');
+  const app = read('app.js');
+  const wipe = app.slice(app.indexOf('function wipeScreen()'), app.indexOf('function showLogin('));
+  assert.ok(wipe.includes("document.querySelectorAll('dialog.ask')") && wipe.includes("new Event('cancel', { cancelable: true })"),
+    'wipeScreen이 떠 있는 물음을 [아니요]로 닫아요');
+  assert.ok(wipe.includes('cartClear()'), 'wipeScreen이 담은 견적을 비워요');
+  assert.ok(read('view-consult.js').includes('export function cartClear()'), 'view-consult.js: cartClear');
+  // 지금 상담(고른 단말 · 손으로 넣은 금액)도 비워요: 다음 사람이 [상담]을 열면 새 상담이에요(FLOWS-5 다시 검토).
+  assert.ok(wipe.includes('consultClear()'), 'wipeScreen이 지금 상담 값을 비워요');
+  assert.match(read('view-consult.js'), /export function consultClear\(\) \{\s*S = calc\.newState\(\);\s*SD = null;\s*colorWait = '';\s*if \(PB\) PB\.reset\(\);\s*\}/,
+    'view-consult.js: consultClear가 상담 값 · 색상 기다림 · 단가표 칸을 새 상담처럼 비워요');
+  assert.equal(app.split('logout(IDLE_OUT)').length - 1, 3, '자동 로그아웃 세 길이 모두 까닭을 남겨요');
 });
 
 // 전체 점검 3차(SLIP-1 · UX-4 · UX-9): 다시 인쇄의 유심만 물음 · 목록 받는 동안 잠금 · 문제 칸 테두리 · 인쇄 값을 못 붙인 줄을

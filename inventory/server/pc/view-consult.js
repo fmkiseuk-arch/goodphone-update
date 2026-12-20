@@ -115,6 +115,11 @@ let unsub = null;
 /** 지금 그려 둔 화면 한 벌(`draw`·`status`). */
 let view = null;
 /**
+ * 색상 목록이 오기를 기다리는 단말의 상세 열쇠(`device|{car,code}`), 없으면 ''(2차 점검 MFLOWSALE-4). 같은 기종의 다른
+ * 용량·통신사로 바꿨는데 그 목록을 아직 모르면 고른 색을 두고, 목록이 오면 그때 있는지 봐요. 화면을 다시 지어도 남아요.
+ */
+let colorWait = '';
+/**
  * 판매 ④ 단가표 칸(설계 5-5). 상담 상태(S)처럼 화면을 다시 그려도 그대로 두어요: 판매사가 본 판을 [새로 보기] · [새 상담] ·
  * 새로 고침 전까지 지켜요(계획 B Review Focus 1).
  */
@@ -229,6 +234,29 @@ function store(kind) {
 }
 const localStore = store('local');
 const tabStore = store('session');
+
+/** 담은 견적을 비워요(app.js가 로그아웃 · 다른 사람 로그인 때 불러요: 앞 사람 견적이 다음 사람에게 남지 않게, 2차 점검 FLOWS-5). */
+export function cartClear() {
+  try {
+    window.sessionStorage.removeItem(CART_KEY);
+  } catch {
+    // 막힌 저장소: 담기도 안 돼요.
+  }
+}
+
+/**
+ * 지금 상담(고른 단말 · 요금제 · 손으로 넣은 금액 …)을 새로 고침(F5)한 것처럼 비워요. app.js가 로그아웃 · 다른 사람 로그인 때
+ * 불러요: 다음 사람이 같은 탭에서 [상담]을 열면 앞 사람 견적이 아니라 새 상담이에요(2차 점검 FLOWS-5 다시 검토). 단가표 칸은
+ * [새 상담]처럼 손으로 고른 것만 버려요. 지난 화면의 접수 칸 고리가 상담 값을 읽어도 멈추지 않게 null이 아닌 새 값을 둬요.
+ * 최근 견적 · 즐겨찾기(이 브라우저)는 그대로예요(설계).
+ */
+export function consultClear() {
+  S = calc.newState();
+  SD = null;
+  colorWait = '';
+  if (PB) PB.reset();
+}
+
 const newId = p => `${p}${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
 
 /** 화면 한 벌: 머리(자료 기준·새 자료 띠) · 입력 카드(맨 위 불러오기) · 오른쪽(월 납부 띠 · 담은 견적 · 결과 · 자세히). */
@@ -349,7 +377,27 @@ function build(root, ctx, D, banner) {
   function colorFix(was) {
     if (S.mode !== 'm' && S.mode !== 's') return;
     if (S.devc === was.devc && S.car === was.car) return;
-    S.color = colorKeep(S.devc ? knownColors(S.devc) : null, S.color);
+    colorWait = '';
+    const list = S.devc ? knownColors(S.devc) : null;
+    // 같은 기종의 다른 용량(용량 단추)·다른 통신사(3사 비교 줄)인데 새 단말의 색상 목록을 아직 모르면 고른 색을 두고
+    // 목록이 오면 다시 봐요(2차 점검 MFLOWSALE-4: 누를 때마다 색이 지워지지 않게). 목록에 없거나 못 받으면 그때 지워요.
+    // 이미 받아 봤는데 목록이 없었으면(못 받음 · 상세 없음) 기다릴 것이 없어 바로 지워요.
+    const key = `device|${JSON.stringify({ car: S.car, code: S.devc })}`;
+    if (list === null && S.color && !got.has(key) && sameFam(was)) {
+      colorWait = key;
+      return;
+    }
+    S.color = colorKeep(list, S.color);
+  }
+  /** 앞 단말과 지금 단말이 같은 기종(`fam`)인지. 둘 중 하나라도 목록에 없으면 아니에요. */
+  function sameFam(was) {
+    const find = (car, code) => {
+      const C = D.car && D.car[car];
+      return C && Array.isArray(C.list) ? C.list.find(d => d && d.code === code) : null;
+    };
+    const a = find(was.car, was.devc);
+    const b = find(S.car, S.devc);
+    return !!(a && b && a.fam && a.fam === b.fam);
   }
   /** 칸 하나가 바뀜. 계산 파일이 준 안내 글(없으면 빈 글)을 돌려줘요. */
   function change(id, value) {
@@ -364,8 +412,10 @@ function build(root, ctx, D, banner) {
       // 되살린 상담은 색상도 누르기 전 그대로예요(색상 목록을 아직 몰라도 지우지 않아요).
       if (!r.back) colorFix(was);
       if (calc.CAPPED.has(id)) setNote(NOTES[id], r.say);
-      else if (id === 'devq' || r.say) setNote('devNote', r.say);
+      else if (id === 'devq' || (r.say && id !== 'supX')) setNote('devNote', r.say);
       draw();
+      // 여덟 자리를 넘는 공시지원금은 받지 않아요: 그 칸 아래에 알려요(2차 점검 MFLOWSALE-6). 그리면서 쓴 글보다 먼저예요.
+      if (id === 'supX' && r.say) setNote(NOTES[id], r.say);
       // 출고가를 넘어 안 받은 금액은 칸 글도 바로 받아들인 값으로 되돌려요(사장님 기본 검사: 넘는 숫자가 남아 보이지 않게).
       if (calc.CAPPED.has(id) && r.say && lastF) {
         // 그리면서 칸 아래 글이 다른 안내로 바뀌었어도 '안 받았어요' 글이 먼저예요.
@@ -498,8 +548,12 @@ function build(root, ctx, D, banner) {
       const box = h('div', { class: 'cs-list', role: 'listbox' });
       box.hidden = true;
       // 고르면 그 글을 기억해 두고, 칸을 떠날 때 같은 글로 한 번 더 고르지 않아요.
-      /** 칸에 지금 단말 이름을 다시 보여요(커서가 있어도). */
+      // 마지막 고르기가 안내 글을 받았으면(여러 개가 맞음 · 없음) 친 글을 칸에 둬요(2차 점검 MFLOWSALE-5: 안내가
+      // 그 글로 목록에서 고르라는데 Tab으로 떠날 때 앞 단말 이름으로 바뀌면 다시 쳐야 해요). 다음에 정해지면 풀어요.
+      let kept = false;
+      /** 칸에 지금 단말 이름을 다시 보여요(커서가 있어도). 친 글을 두는 중이면 그대로 둬요. */
       const showNow = () => {
+        if (kept) return;
         if (lastF) el.value = lastF.value[id] === undefined || lastF.value[id] === null ? '' : String(lastF.value[id]);
         devqApplied = el.value;
       };
@@ -507,7 +561,13 @@ function build(root, ctx, D, banner) {
         devqApplied = v;
         // 단말이 정해졌으면(안내 글 없음) 목록을 닫고 칸에 그 단말 이름을 보여요(전체 점검 2차 CONSULT-14).
         // 여러 개가 맞아 못 정했으면 목록을 둔 채 고르게 해요.
-        if (change(id, v)) return;
+        kept = !!change(id, v);
+        if (kept) {
+          // Tab으로 떠날 때는 커서가 이미 칸을 떠나 그리기가 칸에 앞 단말 이름을 써요. 친 글로 되돌려요.
+          if (el.value !== v) el.value = v;
+          devqApplied = v;
+          return;
+        }
         closeList();
         showNow();
       };
@@ -548,7 +608,10 @@ function build(root, ctx, D, banner) {
           commit();
         }
       });
-      el.addEventListener('blur', commit);
+      // 창을 잠깐 떠날 때(다른 프로그램으로 감)도 blur가 와요. 그때는 친 글을 두고, 다른 칸으로 갈 때만 받아요(2차 점검 MFLOWSALE-5).
+      el.addEventListener('blur', () => {
+        if (document.hasFocus()) commit();
+      });
       return searchWrap(el, box, null);
     } else {
       el.addEventListener(f.ev, () => change(id, el.value));
@@ -936,6 +999,11 @@ function build(root, ctx, D, banner) {
     if (slipBusy()) return;
     // 접수 칸에 적어 둔 것이 있으면 지우기 전에 한 번 물어요(전체 점검 UX-1). 묻는 사이 보내기 시작했으면 그만둬요.
     if (!(await slipLeaveOk('all')) || slipBusy()) return;
+    // 묻는 사이 새 자료로 화면을 다시 지었으면 이 단추의 화면은 옛것이에요. 지금 보이는 화면이 비워요(2차 점검 MSEAMPC-4).
+    (view || here).newConsultNow();
+  }
+  /** [새 상담]에서 [예]를 누른 뒤 실제로 비우는 일이에요. */
+  function newConsultNow() {
     tabStore.write(CART_KEY, []);
     cartDraw();
     if (barStatus.textContent === CART_FULL) barStatus.textContent = '';
@@ -989,7 +1057,10 @@ function build(root, ctx, D, banner) {
     if (QW) {
       for (const [next, label] of nexts()) {
         list.push(btn(label, null, async () => {
-          if ((await slipLeaveOk('deal')) && nexts().some(([n]) => n === next)) goNext(next);
+          if (!(await slipLeaveOk('deal'))) return;
+          // 묻는 사이 새 자료로 화면을 다시 지었으면 지금 보이는 화면이 넘어가요(2차 점검 MSEAMPC-4).
+          const v = view || here;
+          if (v.nexts().some(([n]) => n === next)) v.goNext(next);
         }));
       }
     }
@@ -1070,6 +1141,12 @@ function build(root, ctx, D, banner) {
   const CART_FULL = '더 담을 수 없어요(20줄)';
   const cartBox = h('section', { class: 'cs-cart', 'aria-label': '담은 견적' });
   const cartMsg = h('span', { class: 'sub', role: 'status' });
+  /** 담은 견적을 모두 비워요([비우기]에서 물은 뒤). */
+  function cartEmpty() {
+    tabStore.write(CART_KEY, []);
+    if (barStatus.textContent === CART_FULL) barStatus.textContent = '';
+    cartDraw();
+  }
   function cartDraw() {
     clear(cartBox);
     const L = cartClean(tabStore.read(CART_KEY));
@@ -1097,9 +1174,8 @@ function build(root, ctx, D, banner) {
             click: async () => {
               const n = cartClean(tabStore.read(CART_KEY)).length;
               if (n >= 2 && !(await askYes(`담은 견적 ${n}개를 모두 비울까요?`))) return;
-              tabStore.write(CART_KEY, []);
-              if (barStatus.textContent === CART_FULL) barStatus.textContent = '';
-              cartDraw();
+              // 묻는 사이 새 자료로 화면을 다시 지었으면 지금 보이는 화면의 목록을 비워요(2차 점검 MSEAMPC-4).
+              (view || here).cartEmpty();
             },
           },
         }, '비우기'),
@@ -1183,6 +1259,20 @@ function build(root, ctx, D, banner) {
       asked.add(k);
       detail(kind, params).then(v => {
         got.set(k, v);
+        // 색을 두고 기다리던 단말의 목록이 왔어요(2차 점검 MFLOWSALE-4). 목록에 없거나 못 받았으면 이제 지우고, 지금 보이는
+        // 화면을 다시 그려요. 그사이 단말·상담 종류가 바뀌었으면 색은 건드리지 않아요.
+        if (colorWait && colorWait === k) {
+          colorWait = '';
+          const now = `device|${JSON.stringify({ car: S.car, code: S.devc })}`;
+          if ((S.mode === 'm' || S.mode === 's') && now === k) {
+            const keep = colorKeep(v && v !== 'down' && Array.isArray(v.colors) ? v.colors : null, S.color);
+            if (keep !== S.color) {
+              S.color = keep;
+              (view || here).draw();
+              return;
+            }
+          }
+        }
         if (info.isConnected) {
           drawInfo();
           drawDevCard();
@@ -1665,5 +1755,7 @@ function build(root, ctx, D, banner) {
     if (again && info.isConnected) drawInfo();
   }
 
-  return { draw, status };
+  // 묻는 창을 띄운 단추는 [예] 뒤의 일을 지금 보이는 화면(view)에 시켜요(2차 점검 MSEAMPC-4). 그래서 그 일들도 내놔요.
+  const here = { draw, status, newConsultNow, nexts, goNext, cartEmpty };
+  return here;
 }

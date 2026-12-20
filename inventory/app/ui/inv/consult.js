@@ -424,8 +424,10 @@ function build(root, D, bannerText) {
       // 되살린 상담은 색상도 누르기 전 그대로예요(색상 목록을 아직 몰라도 지우지 않아요).
       if (!r.back) colorFix(was);
       if (calc.CAPPED.has(fid)) setNote(NOTES[fid], r.say);
-      else if (fid === 'devq' || r.say) setNote('devNote', r.say);
+      else if (fid === 'devq' || (r.say && fid !== 'supX')) setNote('devNote', r.say);
       draw();
+      // 여덟 자리를 넘는 공시지원금은 받지 않아요: 그 칸 아래에 알려요(2차 점검 MFLOWSALE-6). 그리면서 쓴 글보다 먼저예요.
+      if (fid === 'supX' && r.say) setNote(NOTES[fid], r.say);
       // 출고가를 넘어 안 받은 금액은 칸 글도 바로 받아들인 값으로 되돌려요(사장님 기본 검사: 넘는 숫자가 남아 보이지 않게).
       if (calc.CAPPED.has(fid) && r.say && lastF) {
         // 그리면서 칸 아래 글이 다른 안내로 바뀌었어도 '안 받았어요' 글이 먼저예요.
@@ -999,7 +1001,10 @@ function build(root, D, bannerText) {
     if (QW) {
       for (const [next, label] of nexts()) {
         list.push(btn(label, null, async () => {
-          if ((await slipLeaveOk('deal')) && nexts().some(([n]) => n === next)) goNext(next);
+          if (!(await slipLeaveOk('deal'))) return;
+          // 묻는 사이 새 자료로 화면을 다시 지었으면 지금 보이는 화면이 넘어가요(2차 점검 MSEAMPC-4).
+          const v = ui || here;
+          if (v.nexts().some(([n]) => n === next)) v.goNext(next);
         }));
       }
     }
@@ -1011,6 +1016,11 @@ function build(root, D, bannerText) {
     if (slipBusy()) return;
     // 접수 칸에 적어 둔 것이 있으면 지우기 전에 한 번 물어요(전체 점검 APPSALES-3). 묻는 사이 보내기 시작했으면 그만둬요.
     if (!(await slipLeaveOk('all')) || slipBusy()) return;
+    // 묻는 사이 새 자료로 화면을 다시 지었으면 이 단추의 화면은 옛것이에요. 지금 보이는 화면이 비워요(2차 점검 MSEAMPC-4).
+    (ui || here).newConsultNow();
+  }
+  /** [새 상담]에서 [예]를 누른 뒤 실제로 비우는 일이에요. */
+  function newConsultNow() {
     tabStore.write(CART_KEY, []);
     cartDraw();
     skMem = null;
@@ -1456,6 +1466,11 @@ function build(root, D, bannerText) {
   const CART_FULL = '더 담을 수 없어요(20줄)';
   const cartBox = h('section', { class: 'cs-cart', 'aria-label': '담은 견적' });
   const cartMsg = h('span', { class: 'sub', role: 'status' });
+  /** 담은 견적을 모두 비워요([비우기]에서 물은 뒤). */
+  function cartEmpty() {
+    tabStore.write(CART_KEY, []);
+    cartDraw();
+  }
   function cartDraw() {
     const L = cartClean(tabStore.read(CART_KEY));
     cartBox.hidden = !L.length;
@@ -1484,8 +1499,8 @@ function build(root, D, bannerText) {
           onclick: async () => {
             const n = cartClean(tabStore.read(CART_KEY)).length;
             if (n >= 2 && !(await confirmOnce(`담은 견적 ${n}개를 모두 비울까요?`))) return;
-            tabStore.write(CART_KEY, []);
-            cartDraw();
+            // 묻는 사이 새 자료로 화면을 다시 지었으면 지금 보이는 화면의 목록을 비워요(2차 점검 MSEAMPC-4).
+            (ui || here).cartEmpty();
           },
         }, '비우기')),
       cartMsg);
@@ -1600,5 +1615,7 @@ function build(root, D, bannerText) {
   });
   // 단가표 칸은 견적 바로 아래(계획 C Task 4): 금액을 본 뒤 단가표 기준 받을 금액을 봐요.
   root.append(head, recentBox, form, result, PB.el, btnBox, cartBox, slipBox, info, favBox);
-  return { D, draw, notice, retry, copy };
+  // 묻는 창을 띄운 단추는 [예] 뒤의 일을 지금 보이는 화면(ui)에 시켜요(2차 점검 MSEAMPC-4). 그래서 그 일들도 내놔요.
+  const here = { D, draw, notice, retry, copy, newConsultNow, nexts, goNext, cartEmpty };
+  return here;
 }

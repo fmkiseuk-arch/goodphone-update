@@ -79,6 +79,11 @@ async function main() {
   let browser = null;
   let step = '브라우저';
   const errors = [];
+  // 2차 점검 고침(공시지원금 8자리 안내 · 물음 사이 새 자료): 틀려도 끝까지 가며 모아 두고 맨 끝(11)에서 한 번에 알려요.
+  const fix2 = [];
+  const check2 = (ok, why) => {
+    if (!ok) fix2.push(`${step}: ${why}`);
+  };
   try {
     browser = await chromium.launch();
     const context = await browser.newContext();
@@ -1614,6 +1619,18 @@ async function main() {
     await supX.press('Tab');
     await page.waitForFunction(() => !document.getElementById('supX').classList.contains('ov'));
     check(!(await page.locator('#supNote').isVisible()), '공시를 되돌려도 고친 값 안내가 남았어요');
+    // 2차 점검 MFLOWSALE-6: 아홉 자리를 붙여 넣으면 받지 않고(금액 그대로) 공시지원금 칸 바로 아래에 까닭을 알려요.
+    {
+      const optSup = await page.locator('#csResult .cs-opt').textContent();
+      await supX.fill('123456789');
+      check2(await supNote.isVisible() && (await supNote.textContent()) === '공시지원금은 8자리까지예요',
+        `아홉 자리 공시지원금인데 칸 아래 글: ${(await supNote.isVisible()) ? await supNote.textContent() : '(안 보임)'}`);
+      check2(!(await supX.evaluate((e) => e.classList.contains('ov'))) && (await page.locator('#csResult .cs-opt').textContent()) === optSup,
+        '받지 않은 아홉 자리 공시지원금이 금액에 들어갔어요');
+      await supX.fill('');
+      await supX.press('Tab');
+      check(!(await page.locator('#supNote').isVisible()), '공시지원금 칸을 비웠는데 8자리 안내가 남았어요');
+    }
     const csBand = page.locator('#consult-band');
     await csBand.waitFor({ state: 'visible' });
     check((await bandSum.textContent()).startsWith('월 납부 '), `월 납부 띠: ${await bandSum.textContent()}`);
@@ -2056,6 +2073,68 @@ async function main() {
     await page.locator('#inv-consult .cs-banner').waitFor({ timeout: 5000 });
     check((await count('inv_sales_sync')) > syncsBefore, '켜 둔 상담 화면이 확인하지 않았어요');
     check((await page.locator('#inv-consult .cs-banner').textContent()).includes('새 자료가 들어왔어요'), '새 자료 띠 글이 달라요');
+    await clean(step);
+
+    step = '31c. consult prompts(2차 점검 MSEAMPC-4): 물음이 떠 있는 사이 새 자료로 [상담]을 다시 그려도 답은 지금 보이는 화면에 해요';
+    {
+      const sheet = page.locator('#confirm-sheet');
+      const slipOpen = () => page.locator('#inv-consult section.slip').getByRole('button', { name: '접수', exact: true }).click();
+      /** 새로 연 [상담]: SKT 갤럭시 S25 256G 견적까지. */
+      const fresh = async () => {
+        await open('home');
+        await visible('inv-home');
+        await button('상담').click();
+        await visible('inv-consult');
+        await devq.click();
+        await devq.pressSequentially('S25');
+        await page.locator('#inv-consult .cs-list .cs-list-item', { hasText: '갤럭시 S25 256G' }).first().click();
+        await csOpts.first().waitFor();
+      };
+      /** 물음이 떠 있는 동안 새 자료(가짜 타우리 판 42)를 1분 확인으로 받아 [상담]을 다시 그려요. */
+      const newData = async () => {
+        await page.evaluate(() => { document.getElementById('consult-root').firstElementChild.dataset.old = '1'; });
+        await page.evaluate(() => window.__gp_sales_bump());
+        await page.clock.runFor(2 * 60_000);
+        await page.locator('#consult-root > :first-child:not([data-old])').waitFor({ state: 'attached', timeout: 5000 });
+      };
+      // [비우기]: 두 줄을 담고 물음 사이 새 자료 → [확인]이면 보이는 묶음이 비어요.
+      await fresh();
+      await button('담기').click();
+      await button('담기').click();
+      await page.waitForFunction(() => document.querySelectorAll('#inv-consult .cs-cart li').length === 2);
+      await page.locator('#inv-consult .cs-cart').getByRole('button', { name: '비우기', exact: true }).click();
+      await sheet.waitFor({ state: 'visible' });
+      await newData();
+      await page.locator('#btn-confirm-ok').click();
+      await sheet.waitFor({ state: 'hidden' });
+      check2(await page.waitForFunction(() => document.querySelector('#inv-consult .cs-cart').hidden, null, { timeout: 3000 }).then(() => true, () => false),
+        '[비우기] 물음 사이 새 자료가 들어왔는데 [확인] 뒤에도 보이는 화면에 담은 견적이 남았어요');
+      // [새 상담]: 손님 이름을 적고 한 줄 담아 둔 채 물음 사이 새 자료 → [지우고 새 상담]이면 보이는 화면이 비어요.
+      await fresh();
+      await button('담기').click();
+      await slipOpen();
+      await page.locator('#slip-cust-name').fill('손님셋');
+      await page.locator('#inv-consult').getByRole('button', { name: '새 상담', exact: true }).click();
+      await sheet.waitFor({ state: 'visible' });
+      await newData();
+      await sheet.getByRole('button', { name: '지우고 새 상담', exact: true }).click();
+      await page.locator('#slip-cust-name').waitFor({ state: 'detached' });
+      check2((await devq.inputValue()) === '', `[새 상담] 물음 사이 새 자료가 들어왔는데 단말 칸에 '${await devq.inputValue()}'이(가) 남았어요`);
+      check2(await page.locator('#inv-consult .cs-cart').isHidden(), '[새 상담] 물음 사이 새 자료가 들어왔는데 담은 견적이 보여요');
+      check2(await page.locator('#consult-band').isHidden(), '[새 상담] 물음 사이 새 자료가 들어왔는데 앞 손님 월 합계 띠가 보여요');
+      // [이어서 유선 상담]: 접수 정보를 적어 둔 채 물음 사이 새 자료 → [지우고 이어서]면 보이는 화면이 유선 상담이에요.
+      await fresh();
+      await slipOpen();
+      await page.locator('#slip-deal-memo').fill('메모');
+      await button('이어서 유선 상담').click();
+      await sheet.waitFor({ state: 'visible' });
+      await newData();
+      await sheet.getByRole('button', { name: '지우고 이어서', exact: true }).click();
+      await sheet.waitFor({ state: 'hidden' });
+      check2(await page.waitForFunction(() => document.getElementById('sk').value === 'w', null, { timeout: 3000 }).then(() => true, () => false),
+        '[이어서] 물음 사이 새 자료가 들어왔는데 보이는 화면이 유선 상담으로 가지 않았어요');
+      check((await page.locator('#slip-deal-memo').inputValue()) === '', '[지우고 이어서]인데 접수 정보가 남았어요');
+    }
     await clean(step);
 
     // 판매 ② 접수(계획 D Task 3): [상담] 아래 접수 칸. 손님 값은 메모리에만, 서버에 연결됐을 때만 보내요.
@@ -3220,6 +3299,7 @@ async function main() {
     await clean(step);
 
     step = '11. 끝';
+    check(fix2.length === 0, `2차 점검 고침 ${fix2.length}개가 틀려요: ${fix2.join(' | ')}`);
     check(errors.length === 0, errors.join(' / '));
     console.log('UI E2E 통과');
   } catch (e) {

@@ -456,8 +456,8 @@ function devSrc(q){const d0=curDev();q=String(q||'').trim();if(d0&&q==devLabel(d
       case 'ins':{const o=S.ins;S.ins=v;S.insAuto=false;fillIns();offDrop('ins',o);break;}
       case 'a1':case 'a2':{const o=S[id];S[id]=v;offDrop(id,o);break;}
       case 'a3':{const o=S.a3;S.a3=String(v==null?'':v).trim();offDrop('a3',o);break;}
-      /* 공시지원금 고치기: 이번 판매(지금 통신사·단말·요금제·유형)에만. 비우면 자동 값으로 */
-      case 'supX':{const d=digits(v);if(d.length>8)break;if(d===''){S.supOv=null;}else{S.supOv=+d;S.supK=supKey();}S.extAuto=true;break;}
+      /* 공시지원금 고치기: 이번 판매(지금 통신사·단말·요금제·유형)에만. 비우면 자동 값으로. 여덟 자리를 넘으면 받지 않고 알려요(2차 점검 MFLOWSALE-6) */
+      case 'supX':{const d=digits(v);if(d.length>8){say='공시지원금은 8자리까지예요';break;}if(d===''){S.supOv=null;}else{S.supOv=+d;S.supK=supKey();}S.extAuto=true;break;}
       case 'dcT':S.dc=v=='공시'?'공시':'선24';S.extAuto=true;break;
       case 'dcM':S.dc='선'+v;S.extAuto=true;break;
       case 'pay':S.pay=v;S.mon=S.pay=='할부'?+S.mons:0;break;

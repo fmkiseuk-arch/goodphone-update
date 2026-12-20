@@ -2,7 +2,8 @@
 // 직원은 판매 ① [상담]만 써요(약속 4-1).
 // 로그인 요청은 모두 keepScreen이라 어떤 401도 이 화면을 지우지 않아요.
 // 마지막으로 로그인한 역할을 이 브라우저에 기억해서 다음에 그 역할로 열어요(화면 U1). 기억을 못 읽으면 [개통실].
-// 로그인에 성공한 이름도 역할마다(개통실 · 직원) 기억해서 다음에 채워 두고 비밀번호 칸에서 시작해요. 비밀번호는 기억하지 않아요.
+// 로그인에 성공한 이름도 역할마다(개통실 · 직원) 기억해서 다음에 채워 두고, 그 이름을 골라 둔 채 이름 칸에서 시작해요.
+// 비밀번호는 기억하지 않아요.
 import { api } from './api.js';
 import { h, clear } from './dom.js';
 import { lockedText, savedRole, loginRefusalText } from './logic.js';
@@ -113,8 +114,14 @@ export function renderLogin(root, onDone, note = '') {
     }
     loginBtn = h('button', { type: 'submit', class: 'primary' }, '로그인');
     form.append(loginBtn);
-    // 기억한 이름이 채워져 있으면 비밀번호 칸에서, 아니면 이름 칸에서 시작해요.
-    (nameInput && !nameInput.value ? nameInput : pinInput).focus();
+    // 이름 칸에서 시작해요. 기억한 이름이 채워져 있으면 그 이름을 골라 둬요: 같은 사람은 Tab으로 비밀번호 칸에 가고, 다른 사람은
+    // 바로 자기 이름을 쳐서 바꿔요(같이 쓰는 PC에서 앞 사람 이름으로 비밀번호를 보내지 않게, 2차 점검 MFLOWADMIN-3 · MSEC-6).
+    if (nameInput) {
+      nameInput.focus();
+      if (nameInput.value) nameInput.select();
+    } else {
+      pinInput.focus();
+    }
   }
 
   function setBusy(on) {

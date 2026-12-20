@@ -2,16 +2,17 @@
 // 직원은 왼쪽 메뉴 없이 위 줄에 [상담] 링크 하나예요. 틀을 그리면 메뉴 숫자·창 제목을 바로 한 번 고치고,
 // 그 뒤 30초마다 숫자·제목·알림 줄과 (조용할 때) 목록 탭을 새로 그려요.
 import { api } from './api.js';
-import { h, clear, askYes } from './dom.js';
+import { h, clear, askYes, toast } from './dom.js';
 import {
   titleFor, menuFor, tabsFor, parseHash, defaultTab, headTitle, badgeText, noticeLevel, idleOver, pendingDevices,
   activityStep, idleLogoutOn, idleMs, sameUser, pingDue, expiryNotice, loggedOutNote, endsAtLocal, leaveAsk,
 } from './logic.js';
 import { VIEWS } from './tabs.js';
 import { renderLogin } from './view-login.js';
-import { slipClear, slipDirty } from './view-slip.js';
+import { slipClear, slipDirty, slipBusy, slipLogoutOk } from './view-slip.js';
 import { closeSlipDetails } from './view-slips.js';
-import { priceDraftClear } from './view-price.js';
+import { priceDraftClear, priceDirty } from './view-price.js';
+import { cartClear, consultClear } from './view-consult.js';
 
 const REFRESH_MS = 30_000;
 // 자동 로그아웃(화면 U1, [설정] ⑨): 마지막으로 손댄 때를 이 브라우저에 적어서 탭끼리 나눠 써요.
@@ -24,6 +25,10 @@ const AUTH_KEY = 'gp.pc.auth';
 const LOGOUT_KEY = 'gp.pc.logout_pending';
 const LOGOUT_WAIT_MS = 8_000;
 const LOGOUT_FAILED = '로그아웃을 서버에 알리지 못했어요. 인터넷 연결을 확인해 주세요. 이 화면을 다시 열면 로그아웃을 다시 해요.';
+// 자동 로그아웃(손대지 않음) 뒤 로그인 화면에 남기는 까닭(2차 점검 MFLOWADMIN-5). 손님 값은 넣지 않아요.
+const IDLE_OUT = '오래 손대지 않아 자동으로 로그아웃됐어요. 적던 접수가 있었다면 지워졌어요. 다시 로그인해 주세요.';
+// 접수를 보내는 중에 [로그아웃]을 누르면 띄우는 글(2차 점검 MSEAMPC-1).
+const LOGOUT_BUSY = '접수를 보내는 중이에요. 답을 받은 뒤 로그아웃해 주세요';
 // 30초마다 (조용할 때) 새로 그리는 탭: 목록 셋과 [오늘].
 const LIST_TABS = new Set(['pending', 'confirmed', 'rejected', 'today']);
 const root = document.getElementById('app');
@@ -62,12 +67,21 @@ function announceAuth() {
   remember(AUTH_KEY, `${Date.now()}-${Math.random()}`);
 }
 
-/** 앞 사람 화면을 모두 비워요: 틀 · 판매 접수 칸의 손님 값(모듈 값, 약속 6-2) · 접수 상세 창 · 적던 단가표 설정 · 본문. */
+/**
+ * 앞 사람 화면을 모두 비워요: 틀 · 판매 접수 칸의 손님 값(모듈 값, 약속 6-2) · 접수 상세 창 · 적던 단가표 설정 · 담은 견적
+ * (앞 사람 견적이 다음 사람의 [한 번에 복사]에 섞이지 않게, 2차 점검 FLOWS-5) · 지금 상담(고른 단말 · 금액) · 본문.
+ * 최근 견적은 이 브라우저에 남겨요(설계).
+ */
 function wipeScreen() {
   stopFrame();
+  // 떠 있는 물음([로그아웃] · [새 상담] · [비우기] …)은 [아니요]로 닫아요: 로그인 화면이나 다음 사람 화면 위에 남아 다음 사람이
+  // 답하지 않게(2차 점검 MSEAMPC-3). 물음을 기다리던 쪽은 모두 '아니요' 길로 가요.
+  for (const d of document.querySelectorAll('dialog.ask')) d.dispatchEvent(new Event('cancel', { cancelable: true }));
   slipClear('all');
   closeSlipDetails();
   priceDraftClear();
+  cartClear();
+  consultClear();
   clear(root);
 }
 
@@ -148,7 +162,7 @@ function onActivity(e) {
     e.stopImmediatePropagation();
     stopFrame();
     clear(root);
-    logout();
+    logout(IDLE_OUT);
   } else if (step === 'mark') {
     markActive();
   }
@@ -182,7 +196,7 @@ async function start() {
   }
   if (lastActive() === null) markActive(true);
   if (sessionIdle(session)) {
-    logout();
+    logout(IDLE_OUT);
     return;
   }
   drawFrame(session);
@@ -191,9 +205,9 @@ async function start() {
 /**
  * 로그아웃: 화면을 먼저 비우고(답을 기다리는 동안에도 손님 값이 보이지 않게) 서버에 알려요. 서버가 세션을 끝냈거나
  * 이미 끝난 세션(401)이거나 쓰기 멈춤으로 쿠키만 지웠으면(503) 끝이에요. 닿지 못했으면 로그인 화면에 알리고,
- * 다음에 열 때 다시 해요. 어느 쪽이든 다른 탭에 알려요.
+ * 다음에 열 때 다시 해요. 어느 쪽이든 다른 탭에 알려요. note는 끝났을 때 로그인 화면에 남기는 까닭이에요(자동 로그아웃).
  */
-async function logout() {
+async function logout(note = '') {
   wipeScreen();
   root.append(h('p', { class: 'sub' }, '로그아웃하는 중이에요…'));
   let done = false;
@@ -205,7 +219,7 @@ async function logout() {
   }
   remember(LOGOUT_KEY, done ? null : '1');
   announceAuth();
-  showLogin(done ? '' : LOGOUT_FAILED);
+  showLogin(done ? note : LOGOUT_FAILED);
 }
 
 function drawFrame(session) {
@@ -230,10 +244,15 @@ function drawFrame(session) {
     return a;
   };
   const who = h('span', { class: 'who' }, session.display);
-  // 손으로 누른 [로그아웃]은 적던 접수가 있으면 한 번 물어요(잘못 눌러 손님 값을 잃지 않게, 전체 점검 UX-12).
-  // 저절로 하는 로그아웃(입력 없음 · 다른 탭 · 서버가 세션을 끝냄)은 묻지 않고 바로 지워요.
+  // 손으로 누른 [로그아웃]은 적던 접수나 저장하지 않은 단가표 설정이 있으면 지워지는 것을 말하며 한 번 물어요(잘못 눌러 손님 값 ·
+  // 설정을 잃지 않게, 전체 점검 UX-12 · 2차 점검 MSEAMPC-1 · MSEAMPC-2). 접수를 보내는 중이면 로그아웃하지 않고 알려요(답을
+  // 버리면 접수했는지 모른 채 또 접수해요). 저절로 하는 로그아웃(입력 없음 · 다른 탭 · 서버가 세션을 끝냄)은 묻지 않고 바로 지워요.
   const onLogout = async () => {
-    if (slipDirty() && !(await askYes('적던 접수가 지워져요. 로그아웃할까요?'))) return;
+    if (slipBusy()) {
+      toast(LOGOUT_BUSY);
+      return;
+    }
+    if (!(await slipLogoutOk(priceDirty())) || slipBusy()) return;
     logout();
   };
   const out = h('button', { type: 'button', class: 'logout', on: { click: onLogout } }, '로그아웃');
@@ -441,7 +460,7 @@ async function tick() {
   const f = frame;
   if (!f) return;
   if (sessionIdle(f.session)) {
-    logout();
+    logout(IDLE_OUT);
     return;
   }
   await refreshCounts();

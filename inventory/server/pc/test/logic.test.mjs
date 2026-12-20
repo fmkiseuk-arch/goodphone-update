@@ -330,11 +330,12 @@ describe('메뉴와 틀(화면 U1)', () => {
     assert.equal(loggedOutNote(exp, exp + 1), '로그인한 지 12시간이 지나 로그인이 끝났어요. 다시 로그인해 주세요. 적던 접수는 지워졌어요.');
     assert.ok(loggedOutNote(exp, exp).includes('12시간'));
     assert.ok(loggedOutNote(exp, exp - 60_000).includes('12시간'));
-    // 기기 해제 · 개통실에서 빠짐 · 명단에서 빠짐 같은 다른 까닭은 12시간이라고 하지 않아요.
-    assert.equal(loggedOutNote(exp, exp - 60_001), '로그인이 끝났어요. 다시 로그인해 주세요.');
-    assert.equal(loggedOutNote(exp, exp - 3_600_000), '로그인이 끝났어요. 다시 로그인해 주세요.');
+    // 기기 해제 · 개통실에서 빠짐 · 명단에서 빠짐 · 서버의 자동 로그아웃 같은 다른 까닭은 12시간이라고 하지 않아요. 적던 접수가
+    // 지워졌을 수 있다는 것은 말해요(2차 점검 MFLOWADMIN-5).
+    assert.equal(loggedOutNote(exp, exp - 60_001), '로그인이 끝났어요. 다시 로그인해 주세요. 적던 접수가 있었다면 지워졌어요.');
+    assert.equal(loggedOutNote(exp, exp - 3_600_000), '로그인이 끝났어요. 다시 로그인해 주세요. 적던 접수가 있었다면 지워졌어요.');
     for (const none of [undefined, null, 'x', NaN]) {
-      assert.equal(loggedOutNote(none, exp), '로그인이 끝났어요. 다시 로그인해 주세요.', String(none));
+      assert.equal(loggedOutNote(none, exp), '로그인이 끝났어요. 다시 로그인해 주세요. 적던 접수가 있었다면 지워졌어요.', String(none));
     }
   });
   test('endsAtLocal: 로그인이 끝나는 때를 이 브라우저 시계로 — 서버가 말한 남은 시간(expires_at - now)을 받은 때에 더해요', () => {
@@ -352,7 +353,7 @@ describe('메뉴와 틀(화면 U1)', () => {
       assert.equal(minutesLeft(ends, got + 4 * MIN), 6);
       assert.equal(expiryNotice(endsAtLocal({ expires_at: server + 12 * 60 * MIN, now: server }, got), got), '');
       assert.ok(loggedOutNote(ends, got + 10 * MIN).includes('12시간'));
-      assert.equal(loggedOutNote(ends, got), '로그인이 끝났어요. 다시 로그인해 주세요.');
+      assert.equal(loggedOutNote(ends, got), '로그인이 끝났어요. 다시 로그인해 주세요. 적던 접수가 있었다면 지워졌어요.');
     }
     // 이미 끝난 답(남은 시간이 0보다 작아요)도 그대로 셈해요.
     assert.equal(endsAtLocal({ expires_at: server - MIN, now: server }, 5_000_000), 5_000_000 - MIN);
@@ -364,7 +365,7 @@ describe('메뉴와 틀(화면 U1)', () => {
     assert.equal(endsAtLocal({ expires_at: server, now: server }, NaN), null);
     assert.equal(endsAtLocal({ expires_at: server, now: server }, undefined), null);
     assert.equal(expiryNotice(endsAtLocal({ expires_at: server }, server), server), '');
-    assert.equal(loggedOutNote(endsAtLocal({ expires_at: server }, server), server + 1), '로그인이 끝났어요. 다시 로그인해 주세요.');
+    assert.equal(loggedOutNote(endsAtLocal({ expires_at: server }, server), server + 1), '로그인이 끝났어요. 다시 로그인해 주세요. 적던 접수가 있었다면 지워졌어요.');
   });
   test('asOfText: 목록을 읽은 때 글(UX-6) — 한국 시각 HH:mm 기준', () => {
     assert.equal(asOfText(1_796_360_703_000), '14:05 기준');

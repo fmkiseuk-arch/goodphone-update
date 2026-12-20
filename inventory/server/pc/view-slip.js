@@ -171,6 +171,23 @@ export async function slipLeaveOk(what) {
   }
 }
 
+/**
+ * [로그아웃]이 지워도 되는지(2차 점검 MSEAMPC-1 · MSEAMPC-2): 접수 칸에 적어 둔 것이나 price(저장하지 않은 단가표 설정)가
+ * 있으면 지워지는 것을 말하며 한 번 물어요. 답을 못 받은 접수가 있으면 [내 접수]부터 보라고 해요. 보내는 중이면 묻지 않고
+ * false예요(화면 틀이 알려요). 저절로 하는 로그아웃은 이 물음을 거치지 않아요.
+ */
+export async function slipLogoutOk(price) {
+  if (leaving || SL.busy) return false;
+  const slip = F.dirty(SL, 'all');
+  if (!slip && !price) return true;
+  leaving = true;
+  try {
+    return await askYes(F.leaveAsk(slip ? SL : null, 'logout', price));
+  } finally {
+    leaving = false;
+  }
+}
+
 /** [같은 손님으로 …]: 접수 정보만 비우고 손님 칸은 둔 채 펼쳐요. */
 export function slipNext() {
   slipClear('deal');

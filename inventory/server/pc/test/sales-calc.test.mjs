@@ -427,15 +427,18 @@ describe('apply', () => {
     assert.equal(calc.quote(D, S).cur.ext, 123000);
   });
   // 전체 점검 CALC-5: 아홉 자리 금액은 서버가 받지 않아 접수 끝에서 막혀요. 칸에서부터 받지 않아요.
-  test('supX_digits: 여덟 자리를 넘는 공시지원금은 받지 않고 앞 값 그대로예요', () => {
+  // 2차 점검 MFLOWSALE-6: 받지 않을 때는 말없이 넘기지 않고 '8자리까지'라고 알려요(붙여 넣은 아홉 자리가 칸에만 남지 않게).
+  test('supX_digits: 여덟 자리를 넘는 공시지원금은 받지 않고 앞 값 그대로, 까닭을 알려요', () => {
     const { D, S } = play(caseIn('m_cash_gongsi'));
     const cur0 = structuredClone(calc.quote(D, S).cur);
     const r = calc.apply(D, S, 'supX', '999999999');
-    assert.equal(r.say, '');
+    assert.equal(r.say, '공시지원금은 8자리까지예요');
     assert.equal(S.supOv, null);
     assert.deepEqual(calc.quote(D, S).cur, cur0);
-    calc.apply(D, S, 'supX', '420,000');
-    calc.apply(D, S, 'supX', '4,200,000,000');
+    assert.equal(calc.apply(D, S, 'supX', '123456789').say, '공시지원금은 8자리까지예요');
+    assert.equal(S.supOv, null);
+    assert.equal(calc.apply(D, S, 'supX', '420,000').say, '');
+    assert.equal(calc.apply(D, S, 'supX', '4,200,000,000').say, '공시지원금은 8자리까지예요');
     assert.equal(S.supOv, 420000);
     assert.equal(calc.quote(D, S).cur.sup, 420000);
     calc.apply(D, S, 'supX', '99,999,999');

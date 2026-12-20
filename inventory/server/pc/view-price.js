@@ -33,6 +33,11 @@ export function priceDraftClear() {
   dirty = false;
 }
 
+/** 저장하지 않은 단가표 설정이 있는지([로그아웃]이 지우기 전에 물어요, 2차 점검 MSEAMPC-2 · MFLOWADMIN-4). */
+export function priceDirty() {
+  return dirty;
+}
+
 /** 저장하지 않은 설정이 있으면 탭을 닫거나 새로 고칠 때 브라우저가 한 번 물어요. 한 번만 걸어요. */
 function guardLeave() {
   if (leaveGuard) return;

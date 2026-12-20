@@ -297,11 +297,20 @@ export function waitOr(p, ms, late) {
   });
 }
 
-/** 지우기 전에 묻는 글. 답을 못 받은 접수가 있으면 [내 접수]부터 보라고 해요. */
-export function leaveAsk(sl, what) {
+/**
+ * 지우기 전에 묻는 글. 답을 못 받은 접수가 있으면 [내 접수]부터 보라고 해요. what 'logout'은 PC [로그아웃]이에요(2차 점검
+ * MSEAMPC-1 · MSEAMPC-2): price(저장하지 않은 단가표 설정이 있음)도 지워진다고 말하고, sl이 null이면 접수 칸은 비어 있어요.
+ */
+export function leaveAsk(sl, what, price = false) {
   const next = what === 'deal';
+  const out = what === 'logout';
   if (sl && (sl.stage === 'fail' || sl.unsure)) {
-    return `보낸 접수가 들어갔을 수 있어요. [내 접수]에서 확인한 뒤 ${next ? '이어서 상담할까요?' : '새 상담을 할까요?'}`;
+    const also = out && price ? '저장하지 않은 단가표 설정도 지워져요. ' : '';
+    return `${also}보낸 접수가 들어갔을 수 있어요. [내 접수]에서 확인한 뒤 ${out ? '로그아웃할까요?' : next ? '이어서 상담할까요?' : '새 상담을 할까요?'}`;
+  }
+  if (out) {
+    const lost = !sl ? '저장하지 않은 단가표 설정이' : price ? '적던 접수와 저장하지 않은 단가표 설정이' : '적던 접수가';
+    return `${lost} 지워져요. 로그아웃할까요?`;
   }
   return next ? '적어 둔 접수 정보를 지우고 이어서 상담할까요? 손님 정보는 그대로 둬요.'
     : '적어 둔 손님·접수 정보를 모두 지우고 새 상담을 할까요?';
