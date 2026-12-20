@@ -462,6 +462,39 @@ test('의심기록: 비밀번호 틀림, 매장 밖, 위치 없음, 기록만 �
   assert.equal(g.gs.adminToday('582941').suspects[0].kind, '매장 밖에서 찍음', '최근 것이 위에');
 });
 
+test('의심기록: 기록만 모드의 매장 밖은 출퇴근 줄을 쓴 뒤에 남겨요(잠깐 밀려 화면이 다시 보내도 한 줄 · 이미 출근이라 막히면 안 남김)', () => {
+  const g = fresh();
+  g.gs.setSetting_('위치확인', '기록만');
+  g.setKst('2026-11-16 09:55');
+  // 비밀번호 확인(짧은 잠금)은 지나고, 기록을 쓰는 30초 잠금만 한 번 못 잡아요(11시처럼 사람이 몰림)
+  const ls = g.gs.LockService;
+  let busy = 1;
+  g.gs.LockService = { getScriptLock: () => { const l = ls.getScriptLock(); return { waitLock: (ms) => l.waitLock(ms), tryLock: (ms) => (ms === 30000 && busy-- > 0 ? false : l.tryLock(ms)), releaseLock: () => l.releaseLock() }; } };
+  const outside = () => suspects(g).filter((x) => x[2] === '매장 밖에서 찍음');
+  assert.throws(() => punch(g, '김민우', '0123', 'in', FAR), /잠깐 밀렸어요/);
+  assert.equal(busy, 0, '30초 잠금에서 밀렸어요');
+  assert.equal(outside().length, 0, '기록을 못 썼으면 아직 안 남겨요');
+  assert.equal(punch(g, '김민우', '0123', 'in', FAR).time, '09:55'); // 화면이 1.2초 뒤 같은 몸으로 다시 보내요
+  assert.equal(outside().length, 1, '한 번 누른 건 한 줄');
+  assert.match(outside()[0][3], /^가장 가까운 매장\(왕십리\)에서 1\.5km \(GPS 오차 20m\), 기록만 모드라 통과$/);
+  assert.equal(outside()[0][1], '김민우');
+  // 이미 출근을 찍어서 막히면 남기지 않아요(통과가 아니에요)
+  g.gs.LockService = ls;
+  g.setKst('2026-11-16 10:05');
+  assert.throws(() => punch(g, '김민우', '0123', 'in', FAR), /이미 09:55에 출근/);
+  assert.equal(outside().length, 1);
+  // 퇴근은 찍힌 뒤에 남아요
+  g.setKst('2026-11-16 20:00');
+  assert.equal(punch(g, '김민우', '0123', 'out', FAR).time, '20:00');
+  assert.equal(outside().length, 2);
+  // 휴무표에 적힌 지원 매장으로 바꿔 적는 날(위치로 매장을 모름)도 그대로 남아요
+  g.gs.setMark_('2026-11-17', '김민우', () => '가산');
+  g.setKst('2026-11-17 11:55');
+  assert.equal(punch(g, '김민우', '0123', 'in', FAR).support, '가산');
+  assert.equal(outside().length, 3);
+  assert.match(outside()[2][3], /^가장 가까운 매장\(왕십리\)에서 1\.5km .*기록만 모드라 통과$/);
+});
+
 test('예전 버전 시트에 setup을 다시 돌리면 등록폰 칸과 의심기록 탭이 생겨요', () => {
   const g = createGas({ now: Date.parse('2026-11-16T09:00:00+09:00') });
   const old = g.book.insertSheet('직원');
@@ -2976,7 +3009,10 @@ test('화면: 매장 PC 입사 등록이 양식을 고쳐도 통과할 수 없�
   assert.match(line, /직원 폰으로 등록돼/);
   assert.match(line, /입사 코드·직원 코드·비밀번호·주민번호를 여러 번 틀려 10분 동안 막힘\(다섯 번째로 틀린 때부터\)/);
   assert.match(line, /입사 등록·\[시작하기\]·내 인사 정보 모두 같아요/, '[시작하기]·내 인사 정보도 비워요');
-  for (const s of ['같은 이름의 퇴사 기록', '방금 다른 폰에서 이 이름의 비밀번호를 정함', '내 인사 정보는 내 폰에서만', '시크릿 창이라 폰 확인이 안 됨', '직원 코드를 먼저 받아야 함', '주민번호 열쇠가 없어짐(사장님이 되살려야 함)']) assert.ok(line.includes(s), s);
+  assert.match(line, /내 인사 정보는 비운 뒤 양식을 닫고 처음 화면에 막힌 이유를 보여 줘요/, '내 인사 정보는 빈 양식을 남기지 않아요');
+  // 내 인사 정보를 열 때 불러오기부터 막히면(내 폰에서만·잠김 등) 저장은 서버까지 안 가요. 그래도 매장 PC는 쓴 칸을 비우고 닫아요
+  assert.match(line, /내 인사 정보를 열 때 저장된 값을 불러오지 못했으면\(내 폰에서만·비밀번호를 여러 번 틀림·인터넷 끊김 등\) \[저장하기\]를 눌러도 저장하지 않아요\. 매장 PC에서는 그때 쓴 칸을 비우고 양식을 닫아 불러오지 못한 이유를 처음 화면에 보여 줘요/);
+  for (const s of ['같은 이름의 퇴사 기록', '방금 다른 폰에서 이 이름의 비밀번호를 정함', '화면을 연 뒤 이 이름의 비밀번호가 이미 정해짐', '내 인사 정보는 내 폰에서만', '시크릿 창이라 폰 확인이 안 됨', '직원 코드를 먼저 받아야 함', '주민번호 열쇠가 없어짐(사장님이 되살려야 함)']) assert.ok(line.includes(s), s);
   assert.match(line, /고쳐 보내면 되는 오류와, 인터넷이 끊기거나 사람이 많아 밀린 것처럼 다시 누르면 되는 실패는 쓴 칸을 그대로 둬요/);
   // 매장 PC 입사 등록을 고쳐 보낼 때 처음 정한 비밀번호가 다르면 한 번만 달라도 비워요(stuck[1]): '비밀번호를 처음 몇 번 틀린 것은 그대로'로 넓게 읽히지 않게
   assert.doesNotMatch(line, /입사 코드·주민번호·비밀번호를 처음 몇 번 틀린/);
@@ -2994,13 +3030,14 @@ test('화면: 매장 PC [시작하기]·내 인사 정보도 그 자리에서 �
   const i = c.indexOf('onPC()'), k = c.indexOf('joinMsg(err.message');
   const stmt = c.slice(c.lastIndexOf('if (', i), k);
   const JF = new Function('return ' + /var JF = (\[[^\]]*\]);/.exec(html)[1])();
-  // 막힌 뒤 하는 일(if 문 하나)을 가짜 칸으로 그대로 돌려 봐요. 칸을 하나도 안 건드리면 null
+  // 막힌 뒤 하는 일(if 문 하나)을 가짜 칸으로 그대로 돌려 봐요. 칸을 하나도 안 건드리면 null. went: 홈으로 돌아갔는지(pick)·홈에 보인 글(note)
   const after = (mode, message, onPC = true) => {
-    const el = {}, rows = [];
+    const el = {}, rows = [], went = [];
     const $ = (id) => (el[id] = el[id] || { value: 'x', checked: true, type: 'text', placeholder: '950101 (그대로)' });
-    new Function('onPC', 'JOIN', 'err', '$', 'JF', 'setPhoneRows', 'clearErrs', 'setLater', 'LINK', 'kstDate', stmt)(
-      () => onPC, { mode }, { message }, $, JF, (t) => rows.push(t), () => {}, () => {}, { code: '4821' }, () => '오늘');
-    return Object.keys(el).length ? { el, rows } : null;
+    new Function('onPC', 'JOIN', 'err', '$', 'JF', 'setPhoneRows', 'clearErrs', 'setLater', 'LINK', 'kstDate', 'pick', 'note', 'S', stmt)(
+      () => onPC, { mode }, { message }, $, JF, (t) => rows.push(t), () => {}, () => {}, { code: '4821' }, () => '오늘',
+      (n) => went.push(['pick', n]), (t) => went.push(['note', t]), { me: { name: '김민우' } });
+    return Object.keys(el).length || went.length ? { el, rows, went } : null;
   };
   const emptied = (mode, message) => {
     const r = after(mode, message);
@@ -3012,6 +3049,8 @@ test('화면: 매장 PC [시작하기]·내 인사 정보도 그 자리에서 �
     assert.equal(r.el.jRrn2.type, 'password', '주민번호 뒷자리 칸은 가린 꼴로 돌아가요');
     // 내 인사 정보가 불러와 둔 주민번호 앞자리 안내('950101 (그대로)', 곧 생년월일)도 처음 열 때 글로 돌려요
     assert.equal(r.el.jRrn1.placeholder, '앞 6자리', mode + ': 주민번호 앞칸 안내 글도 처음처럼: ' + message);
+    // 내 인사 정보는 비운 뒤 양식을 닫고 홈에 막힌 이유를 보여요([뒤로]와 같은 길). 빈 칸으로 다시 저장해 예금주·추가 휴대폰을 덮어쓰지 않게(다시 열면 저장된 값을 새로 불러와요)
+    assert.deepEqual(r.went, mode === 'mine' ? [['pick', '김민우'], ['note', message]] : [], mode + ': ' + message);
     assert.equal(after(mode, message, false), null, '폰에서는 그대로(본인 폰으로 다시 열면 돼요): ' + message);
   };
   const D = '0d0d0d0d0d0d0d0d', pc = { device: D, label: 'Windows 크롬' };
@@ -3026,6 +3065,9 @@ test('화면: 매장 PC [시작하기]·내 인사 정보도 그 자리에서 �
   for (let n = 0; n < 5; n++) assert.match(hr(sc, '이지은', '2468', { scode: '1111' }), /직원 코드를 먼저 넣어주세요/);
   const race = first();
   race.onLock = () => { race.onLock = null; race.sheet('직원').getRange(ROW.이지은, 3).setValue('9753'); }; // 저장하는 사이 다른 폰에서 먼저 이 이름의 비밀번호를 정했어요
+  // 하루 종일 켜 둔 매장 PC: 화면을 연 뒤 사장님이 [비번]으로 비밀번호를 정했는데(또는 본인이 폰으로 먼저 [시작하기]를 마침) PC는 [시작하기] 양식을 열었어요
+  const pinSet = first((g) => g.sheet('직원').getRange(ROW.이지은, 3).setValue('5791'));
+  const pinSus = suspects(pinSet).length;
   const firstStuck = [
     rrnMiss[4], // 다섯 번째로 달라서 이제 10분 잠겼어요(맞게 고쳐도 10분 동안 막혀요)
     hr(rw, '이지은', '2468'), // 그 잠금(사장님께 말씀해 주세요)
@@ -3039,7 +3081,32 @@ test('화면: 매장 PC [시작하기]·내 인사 정보도 그 자리에서 �
     hr(first((g) => g.sheet('직원').getRange(ROW.이지은, 12).setValue('X')), '이지은', '2468'), // 그사이 퇴사 처리돼서 명단에 없어요
     hr(first((g) => { g.sheet('인사').name = '인사(지움)'; }), '이지은', '2468'), // [인사] 탭이 없어졌어요
     hr(first((g) => g.props.delete('hrKey')), '이지은', '2468'), // 주민번호 열쇠가 없어졌어요: 사장님이 되살려야 해요(맞는지 못 견줘도 본인은 안 막고, 저장할 때 막혀요)
+    hr(pinSet, '이지은', '2468', { first: true }), // 화면이 [시작하기]로 보냈는데 그사이 비밀번호가 정해졌어요: 새로 정하려던 번호를 그 비밀번호와 견주지 않아요
   ];
+  assert.match(firstStuck[12], /^이 이름은 이미 비밀번호가 정해졌어요\. 화면을 새로고침한 뒤 다시 해 주세요\./);
+  for (let n = 0; n < 5; n++) assert.equal(hr(pinSet, '이지은', '2468', { first: true }), firstStuck[12], '틀린 횟수를 세지 않아요((3/5)가 붙거나 10분 잠기지 않아요)');
+  assert.equal(suspects(pinSet).length, pinSus, '[의심기록]에 비밀번호 틀림을 남기지 않아요');
+  // 옛 화면(f.first를 안 보내요)·[내 인사 정보]는 지금처럼: 사장님이 정한 번호로 저장돼요(잠기지도 않았어요)
+  assert.deepEqual(plain(pinSet.gs.hrSave('이지은', '5791', joinForm({ ...pc, rrn: '' }))), { ok: true, first: false });
+  pinSet.gs.MEMO_ = {};
+  assert.equal(pinSet.gs.findStaff_('이지은').pin, '5791', '비밀번호는 그대로');
+  assert.match(sub, /if \(!join\) \{[^}]*f\.first = first;/, '화면은 [시작하기]로 보낼 때 first를 같이 보내요');
+  // [시작하기] 저장은 끝났는데 폰 망이 끊겨 답을 못 받아 다시 눌렀어요: 방금 등록된 내 폰이면 원래 길로 저장돼요(막힘 글을 보이지 않아요)
+  const redo = first();
+  const own = { device: PHONE.이지은, label: 'iPhone 사파리', first: true, rrn: redo.gs.rrnDecrypt_(redo.gs.hrFind_('이지은').enc) };
+  assert.deepEqual(plain(redo.gs.hrSave('이지은', '2468', joinForm(own))), { ok: true, first: true });
+  redo.gs.MEMO_ = {};
+  const redoSus = suspects(redo).length;
+  assert.deepEqual(plain(redo.gs.hrSave('이지은', '2468', joinForm(own))), { ok: true, first: false }, '같은 몸으로 다시 보내도 저장돼요');
+  // 매장 PC·등록 안 된 폰은 지금처럼 막아요(틀린 횟수·[의심기록] 없이)
+  assert.match(hr(redo, '이지은', '1357', { first: true }), /^이 이름은 이미 비밀번호가 정해졌어요/);
+  assert.match(hr(redo, '이지은', '1357', { device: 'e1e1e1e1e1e1e1e1', label: 'Galaxy 크롬', first: true }), /^이 이름은 이미 비밀번호가 정해졌어요/);
+  assert.equal(suspects(redo).length, redoSus);
+  // 내 폰이어도 번호가 다르면 원래 길의 비밀번호 확인이 틀린 횟수를 세요(맞혀 보기 막기는 그대로)
+  assert.match(hr(redo, '이지은', '1357', own), /^비밀번호가 틀렸어요/);
+  assert.equal(suspects(redo).length, redoSus + 1);
+  redo.gs.MEMO_ = {};
+  assert.equal(redo.gs.findStaff_('이지은').pin, '2468', '비밀번호는 처음 정한 그대로');
   assert.match(rrnMiss[4], /주민등록번호가 사장님이 넣어 둔 것과 달라요.*\(5\/5\)/);
   assert.match(firstStuck[1], /^여러 번 틀려서 10분 동안 막혔어요/);
   assert.match(firstStuck[2], /직원 코드를 먼저 넣어주세요/);
@@ -3101,6 +3168,43 @@ test('화면: 매장 PC [시작하기]·내 인사 정보도 그 자리에서 �
   for (const m of [...firstFix, ...retry]) assert.equal(after('first', m), null, '[시작하기] 고치면 되는 오류: ' + m);
   for (const m of [...mineFix, ...retry]) assert.equal(after('mine', m), null, '내 인사 정보 고치면 되는 오류: ' + m);
   for (const m of retry) assert.equal(after('join', m), null, '입사 등록 다시 누르면 되는 실패: ' + m);
+  for (const m of [...firstStuck, ...mineStuck]) assert.deepEqual(after('join', m).went, [], '입사 등록은 양식을 그대로 둬요: ' + m);
+  // 내 인사 정보를 불러오지 못했으면(인터넷 끊김 등) 빈 양식으로 저장하지 않아요(예금주가 본인 이름으로, 추가 휴대폰이 빈칸으로 바뀌지 않게)
+  const g0 = sub.indexOf("if (JOIN.mode === 'mine' && !JOIN.loaded)");
+  assert.ok(g0 > 0, '불러오지 못한 내 인사 정보는 저장을 막아요');
+  const guard = sub.slice(g0, sub.indexOf('var r1 = ', g0));
+  const send = (j, pcOn) => {
+    const el = {}, rows = [], went = [], said = [];
+    const $ = (id) => (el[id] = el[id] || { value: 'x', type: 'text' });
+    const out = new Function('JOIN', 'joinMsg', 'onPC', '$', 'JF', 'setPhoneRows', 'pick', 'note', 'S', guard + '\nreturn \'보냄\';')(
+      j, (t, bad) => { said.push([t, bad]); }, () => pcOn, $, JF, (t) => { rows.push(t); }, (n) => { went.push(['pick', n]); }, (t) => { went.push(['note', t]); }, { me: { name: '김민우' } });
+    return { out, el, rows, went, said };
+  };
+  // 폰: 저장하지 않고 [뒤로]를 눌러 다시 열라고 해요(본인 폰이라 쓴 칸은 그대로)
+  for (const err of ['', 'NetworkError: Connection failure due to HTTP 0']) {
+    const r = send({ mode: 'mine', loaded: false, err }, false);
+    assert.equal(r.out, undefined);
+    assert.deepEqual([r.said, r.el, r.went], [[['저장된 정보를 아직 못 불러왔어요. [뒤로]를 누르고 다시 열어 주세요.', true]], {}, []]);
+  }
+  // 매장 PC: [내 인사 정보]를 열 때 hrGet 이 hrSave 와 같은 글로 먼저 막혀요(그래서 hrSave 까지 안 가요). 그 글을 못 보고 칸을 채워 저장을 눌러도
+  // 저장하지 않고 쓴 칸을 비운 뒤 양식을 닫아 불러오지 못한 이유를 처음 화면에 보여요(다음 사람에게 안 보이게. 다시 열면 새로 불러와요)
+  const got = (g, pin) => { try { g.gs.hrGet('김민우', pin, D, 'Windows 크롬'); } catch (e) { return e.message; } return assert.fail('막혀야 해요: ' + pin); };
+  const gw = v3(), gm = v3();
+  const getMiss = [1, 2, 3, 4, 5].map(() => got(gw, '1111'));
+  gm.gs.setStaffCell_(ROW.김민우, '등록폰', gm.gs.devCell_(PHONE.김민우, 'iPhone 사파리', '11/10 등록'));
+  const loadStuck = [getMiss[4], got(gw, '0123'), got(gm, '0123')];
+  assert.deepEqual(loadStuck, mineStuck.slice(0, 3), '불러올 때도 (5/5)·잠겼어요·내 폰에서만');
+  for (const err of [...loadStuck, getMiss[0], 'NetworkError: Connection failure due to HTTP 0', '']) {
+    const r = send({ mode: 'mine', loaded: false, err }, true);
+    assert.equal(r.out, undefined, err);
+    for (const id of JF) assert.equal(r.el[id].value, '', id + ' 칸을 비워요: ' + err);
+    assert.deepEqual(r.rows, ['']);
+    assert.deepEqual(r.went, [['pick', '김민우'], ['note', err || '저장된 정보를 아직 못 불러왔어요. 다시 열어 주세요.']], err);
+    assert.deepEqual(r.said, []);
+  }
+  for (const j of [{ mode: 'mine', loaded: true }, { mode: 'first' }, { mode: 'join' }]) for (const pcOn of [true, false]) assert.equal(send(j, pcOn).out, '보냄', JSON.stringify(j));
+  const oj = html.slice(html.indexOf('function openJoin('), html.indexOf("$('jCash').addEventListener('change'"));
+  assert.match(oj, /JOIN\.loaded = false; JOIN\.err = '';[\s\S]*call\('hrGet'[\s\S]*JOIN\.loaded = true;\s*\}\)\.catch\(function \(e\) \{ JOIN\.err = e\.message;/, '열 때 false, 다 불러온 뒤에 true, 못 불러온 이유는 남겨 둬요');
 });
 
 test('입사 승인: [직원]·휴무표(매장 묶음)에 들어가고, 등록한 폰과 비밀번호로 바로 찍혀요', () => {

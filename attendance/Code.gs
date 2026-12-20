@@ -308,7 +308,8 @@ function punch(req) {
   var set = settings_();
   var people = staff_();
   var p = person_(req.name, people);
-  if (!p.pin) staffCodeNeed_(set, req.scode, req.device, p); // 비밀번호가 없는 이름을 처음 차지할 때는 직원 코드도
+  // 비밀번호가 없는 이름을 처음 차지할 때는 직원 코드도
+  if (!p.pin) staffCodeNeed_(set, req.scode, req.device, p);
   checkPin_(p, req.pin, true, req.device);
   checkAgree_(p, req);
   // 인사 정보를 다 넣어야 출근이 찍혀요. 폰이 아직 없는 사람은 폰 확인 전에 막아요(막힌 시도·이름을 잘못 누른 시도에 폰이 묶이지 않게).
@@ -320,11 +321,15 @@ function punch(req) {
   // 막힌 출근(새 폰 승인 요청·인사 정보 미입력)은 매장 반경 안이면 처음 누른 시각을 기억해요(tryNote_. 기록 줄은 안 만들어요)
   try { checkDevice_(set, p, req, people); } catch (err) { if (type === 'in') tryNote_(set, p, req, now, 'phone', people); throw err; }
   if (hst.state !== 'ok' && type === 'in') throw new Error(tryBlock_(set, p, req, now, people, hst));
-  var needIn = hst.state !== 'ok' ? hrBlockMsg_(hst) : ''; // 퇴근은 그날(자정 넘기면 어제) 출근 기록을 닫을 때만
+  // 퇴근은 그날(자정 넘기면 어제) 출근 기록을 닫을 때만
+  var needIn = hst.state !== 'ok' ? hrBlockMsg_(hst) : '';
   var place = checkPlace_(set, req, p, now);
+  // 기록만 모드의 매장 밖(아래 typedAway_가 place를 바꿔도 남게 먼저 받아 둬요)
+  var outside = place.outside;
   // 직원 화면 위치 줄에 '가산까지 35m · 오차 ±12m'로 보여줘요(매장 위치가 틀렸는지 직원도 바로 알 수 있게)
   var gps = place.store && typeof place.dist === 'number' ? { store: place.store, dist: place.dist, acc: Math.round(Math.max(Number(req.acc) || 0, 0)) } : null;
-  var sched = schedFor_(p, now.date); // 오늘 근무시간도 미리 읽어 둬요
+  // 오늘 근무시간도 미리 읽어 둬요
+  var sched = schedFor_(p, now.date);
   // 지원 근무(다른 매장에서 찍음): 지각은 지원 간 매장 시간 기준이에요. 그날 [근무변경]으로 시간을 따로 정해 뒀으면 그걸 써요
   var away = place.store && p.store && place.store !== p.store ? storeOf_(place.store) : null;
   var own = sched, changed = changes_().some(function (r) { return parseDate_(r[0]) === now.date && String(r[1]).trim() === p.name; });
@@ -349,8 +354,10 @@ function punch(req) {
   }
   var w = punchWrite_(set, p, type, at, place, sched, away, tmemo, needIn);
   var v = w.v;
+  if (outside) logSuspect_(p.name, '매장 밖에서 찍음', outside + ', 기록만 모드라 통과');
   if (unplanned) {
-    var ownLate = own ? calc_(fmtTime_(own.start), '', at.time, '', 0, set.grace).late : 0; // 지원 간 매장 시간 때문에 지워진 지각
+    // 지원 간 매장 시간 때문에 지워진 지각
+    var ownLate = own ? calc_(fmtTime_(own.start), '', at.time, '', 0, set.grace).late : 0;
     logSuspect_(p.name, '다른 매장에서 찍음', place.store + ' 출근 ' + at.time + ' · 휴무표·근무변경에 계획 없음' + (ownLate ? ' · 자기 매장(' + p.store + ') 기준이면 지각 ' + ownLate + '분' : ''));
   }
   if (tmemo) {
@@ -365,13 +372,19 @@ function punch(req) {
   if (p.newPin) setStaffCell_(p.row, 'PIN', p.newPin);
   if (p.newAgree) setStaffCell_(p.row, '동의', now.date + ' ' + now.time);
   return {
-    type: type, time: at.time, first: tmemo ? 1 : 0, // first: 막혔던 출근을 처음 누른 시각으로 적었어요
+    // first: 막혔던 출근을 처음 누른 시각으로 적었어요
+    type: type, time: at.time, first: tmemo ? 1 : 0,
     late: toNum_(v[C.late]), early: toNum_(v[C.early]), work: v[C.work] === '' ? null : toNum_(v[C.work]),
-    today: w.prevDay ? todayFor_(p) : todayOf_(v), weakPin: weakPin_(p, people), place: place.memo || '', // 자정 넘긴 퇴근은 어제 줄에 적었으니 화면에는 오늘 상태를
-    support: type === 'in' && away ? away.name : '', // 다른 매장에서 출근 = 지원 근무로 적었어요
-    prevDay: w.prevDay, // 자정을 넘겨 찍은 퇴근이면 어제 날짜
-    gps: gps, // {store, dist, acc}: 위치로 찾은 매장까지 거리(m)와 GPS 오차(m). 위치를 안 봤으면 null
-    renewed: p.renewed || '', // 'ios': 아이폰 폰 번호를 새로 맞췄어요(내 전용 주소 안내) · 'pc': PC 대신 이 폰을 등록했어요
+    // 자정 넘긴 퇴근은 어제 줄에 적었으니 화면에는 오늘 상태를
+    today: w.prevDay ? todayFor_(p) : todayOf_(v), weakPin: weakPin_(p, people), place: place.memo || '',
+    // 다른 매장에서 출근 = 지원 근무로 적었어요
+    support: type === 'in' && away ? away.name : '',
+    // 자정을 넘겨 찍은 퇴근이면 어제 날짜
+    prevDay: w.prevDay,
+    // {store, dist, acc}: 위치로 찾은 매장까지 거리(m)와 GPS 오차(m). 위치를 안 봤으면 null
+    gps: gps,
+    // 'ios': 아이폰 폰 번호를 새로 맞췄어요(내 전용 주소 안내) · 'pc': PC 대신 이 폰을 등록했어요
+    renewed: p.renewed || '',
   };
 }
 
@@ -4153,9 +4166,13 @@ function hrGet(name, pin, device, label) {
 function hrSave(name, pin, f) {
   var p = person_(name);
   f = f || {};
+  // 화면이 [시작하기]로 보냈는데 그사이 비밀번호가 정해졌어요(매장 PC는 하루 종일 켜 둬요). 새로 정하려던 번호를 그 비밀번호와 견주지 않아요(틀린 횟수·[의심기록]·잠금 없이)
+  // 방금 이 [시작하기]로 등록된 내 폰이면 막지 않고 원래 길로 가요(저장은 됐는데 답이 끊겨 다시 누름. 번호가 다르면 아래 비밀번호 확인이 틀린 횟수를 세요)
+  if (f.first === true && p.pin && !hasDev_(p, cleanDevId_(f.device))) throw new Error('이 이름은 이미 비밀번호가 정해졌어요. 화면을 새로고침한 뒤 다시 해 주세요. 본인이 정한 게 아니면 사장님께 말씀해 주세요.');
   // 비밀번호가 아직 없는 직원: 출근 전에 인사 정보부터 넣고, 여기서 정한 번호가 비밀번호가 돼요(이 폰도 내 폰으로 등록)
   var first = !p.pin;
-  if (first) staffCodeNeed_(settings_(), f.scode, f.device, p); // 비밀번호가 없는 이름을 처음 차지할 때는 직원 코드도(링크가 새어도 남이 먼저 못 차지하게)
+  // 비밀번호가 없는 이름을 처음 차지할 때는 직원 코드도(링크가 새어도 남이 먼저 못 차지하게)
+  if (first) staffCodeNeed_(settings_(), f.scode, f.device, p);
   checkPin_(p, pin, first, f.device);
   if (first && EASY_PINS.indexOf(p.newPin) >= 0) throw new Error('너무 쉬운 비밀번호예요(1234, 0000 같은). 다른 번호로 정해주세요.');
   hrOwnPhone_(p, f.device, f.label);
@@ -4163,7 +4180,8 @@ function hrSave(name, pin, f) {
   var claimDev = first && set0.device !== '안함' && !hrExempt_(p.name);
   if (claimDev) {
     if (!dev) throw new Error('이 브라우저에서는 폰 확인이 안 돼요. 시크릿(사생활 보호) 모드를 끄고 다시 열어주세요.');
-    staff_().forEach(function (x) { // 동료 폰으로 남의 이름을 차지하지 못하게(사장님께 알림)
+    // 동료 폰으로 남의 이름을 차지하지 못하게(사장님께 알림)
+    staff_().forEach(function (x) {
       if (x.active && x.name !== p.name && hasDev_(x, dev)) {
         deny_(set0, p.name, '다른 직원 폰', x.name + ' 님 폰으로 인사 정보를 넣으려 함', '이 폰은 ' + x.name + ' 님 폰으로 등록돼 있어요. 본인 폰으로 넣어주세요.', true);
       }
@@ -4173,7 +4191,8 @@ function hrSave(name, pin, f) {
   var d = hrForm_(f, false);
   var now = nowKst_();
   if (d.start && d.start > addDays_(now.date, 31)) throw new Error('입사일을 확인해주세요. (한 달 넘게 뒤의 날짜예요)');
-  var hrWas = set0.hrMust === '안함' ? 'ok' : hrStatus_(p).state; // 인사 정보 때문에 출근이 막혀 있었는지(끝에서 tryAfterHr_)
+  // 인사 정보 때문에 출근이 막혀 있었는지(끝에서 tryAfterHr_)
+  var hrWas = set0.hrMust === '안함' ? 'ok' : hrStatus_(p).state;
   var lock = LockService.getScriptLock();
   lock.waitLock(30000);
   try {
@@ -4200,9 +4219,11 @@ function hrSave(name, pin, f) {
       phone: d.phone, addr: d.addr, bank: d.bank, account: d.account, holder: d.bank === CASH ? '' : d.holder || p.name,
       emergency: d.emergency, cashUntil: d.cashUntil, reg: now.date + ' ' + now.time + ' 본인 입력' + (first ? '(처음 · 비밀번호 정함)' : ''),
     };
-    if (f.phone2 !== undefined) rec.phone2 = d.phone2; // 추가 번호 칸을 보냈을 때만(지우면 지워져요)
+    // 추가 번호 칸을 보냈을 때만(지우면 지워져요)
+    if (f.phone2 !== undefined) rec.phone2 = d.phone2;
     if (d.rrn) { rec.rrn = rrnMask_(d.rrn); rec.enc = rrnEncrypt_(d.rrn); }
-    if (d.start && !(h && parseDate_(h.start))) rec.start = d.start; // 입사일은 비었거나 못 읽는 글자일 때만(사장님이 적은 날은 그대로)
+    // 입사일은 비었거나 못 읽는 글자일 때만(사장님이 적은 날은 그대로)
+    if (d.start && !(h && parseDate_(h.start))) rec.start = d.start;
     if (!h) { rec.name = p.name; rec.store = p.store; rec.state = p.active ? '근무' : '퇴사'; rec.first = p.store; }
     // 계좌·휴대폰이 바뀌면 사장님께 알려요(급여가 엉뚱한 계좌로 가지 않게. 남이 폰을 잠깐 빌려 바꾸는 것도 바로 알 수 있어요)
     var tail = function (x) { var d = String(x || '').replace(/\D/g, ''); return d ? '끝자리 ' + d.slice(-4) : '없음'; };
@@ -4220,19 +4241,22 @@ function hrSave(name, pin, f) {
       // PC(Windows·Mac)로 넣었으면 폰으로 등록하지 않아요. 그 사람 폰으로 처음 찍을 때 그 폰이 등록돼요
       if (claimDev && !(p.deviceIds || []).length && !PC_LABEL_RE.test(flabel)) setStaffCell_(p.row, '등록폰', devCell_(dev, flabel, mmdd_(now.date) + ' 인사 정보 입력'));
       if (f.agreeLoc === true && !p.agreed) setStaffCell_(p.row, '동의', now.date + ' ' + now.time + ' 인사 정보 입력');
-      setStaffCell_(p.row, 'PIN', p.newPin); // 비밀번호는 맨 끝에(위에서 막히면 이름이 묶이지 않게)
+      // 비밀번호는 맨 끝에(위에서 막히면 이름이 묶이지 않게)
+      setStaffCell_(p.row, 'PIN', p.newPin);
       forget_('staff');
     }
   } finally {
     lock.releaseLock();
   }
-  if (first) { // 처음 차지한 이름: 본인이 맞는지 사장님이 볼 수 있게(끝자리만)
+  // 처음 차지한 이름: 본인이 맞는지 사장님이 볼 수 있게(끝자리만)
+  if (first) {
     try { notify_(settings_(), '처음 인사 정보 입력', p.name + (p.store ? ' (' + p.store + ')' : '') + ' 님이 앱에서 처음 비밀번호를 정하고 인사 정보를 넣었어요.\n휴대폰 ' + tail(rec.phone) + ' · 계좌 ' + rec.bank + ' ' + tail(rec.account) + (claimDev ? '\n폰: ' + String(f.label || '폰').slice(0, 30) : '') + '\n본인이 아니면 [설정] → 직원 관리에서 [비번]·[폰 초기화]를 누르고, 인사 카드에서 휴대폰·계좌를 지운 뒤 본인이 [시작하기]에서 주민등록번호까지 다시 넣게 해 주세요.'); } catch (err) { console.error(err); }
   }
   if (changed.length) {
     try { notify_(settings_(), '인사 정보가 바뀌었어요', p.name + (p.store ? ' (' + p.store + ')' : '') + ' 님이 직접 고쳤어요.\n' + changed.join('\n') + '\n본인이 바꾼 게 맞는지 확인해 주세요.'); } catch (err) { console.error(err); }
   }
-  return tryAfterHr_(p.name, f, hrWas, { ok: true, first: first }); // 인사 정보 때문에 막혔던 출근이 60분 안이면 그 시각으로 찍어요
+  // 인사 정보 때문에 막혔던 출근이 60분 안이면 그 시각으로 찍어요
+  return tryAfterHr_(p.name, f, hrWas, { ok: true, first: first });
 }
 
 /** 오늘(새벽 5시 전이면 어제) 출근을 찍고 아직 퇴근을 안 찍었는지. 인사 정보를 다 안 넣은 직원도 그 기록은 닫을 수 있게요. */
@@ -10689,7 +10713,7 @@ function renewDev_(p, id, label, date) {
 
 /** 매장 근처인지 확인하고, 매장까지 거리(m)를 돌려줘요. 확인 안 하면 ''. */
 /**
- * 등록된 매장 중 가장 가까운 곳을 찾아요. 돌려주는 값: {dist: 거리(m) 또는 '', store: 찍은 매장, memo: 기록에 남길 말}
+ * 등록된 매장 중 가장 가까운 곳을 찾아요. 돌려주는 값: {dist: 거리(m) 또는 '', store: 찍은 매장, memo: 기록에 남길 말, outside: 기록만 모드에서 매장 밖이면 그 위치 설명}
  *  - 내 매장 위치가 아직 등록 전이면: 막지 않고 '매장 위치 미등록'으로 남겨요(11개 매장을 하나씩 등록하는 동안 출근이 막히지 않게)
  *  - 다른 매장 근처에서 찍으면: 통과는 되지만(지원 근무) [의심기록]에 '다른 매장에서 찍음'을 남겨요
  *    (출근만. 그날 휴무표에 그 매장·'대타'가 있거나 근무변경이 잡혀 있으면 계획된 근무라 안 남겨요. 남기는 건 punch가 찍은 뒤에 해요)
@@ -10745,8 +10769,8 @@ function checkPlace_(set, req, p, now) {
         (acc <= 50 ? '매장 안에서 눌렀는데도 계속 이 거리가 나오면 매장 위치가 잘못 등록된 거예요. 이 화면을 점장님이나 사장님께 보여 주세요.\n' : '') +
         '두세 번 해도 안 되면 점장님께 [대신 찍기]를 부탁하거나, 나중에 [기록 정정]으로 실제 시간을 보내세요. 지금 누른 시간은 기록에 남아요.');
     }
-    logSuspect_(name, '매장 밖에서 찍음', where + ', 기록만 모드라 통과');
-    return { dist: best.d, store: '', memo: '' };
+    // 기록만 모드: [의심기록] '매장 밖에서 찍음'은 punch가 출퇴근 줄을 쓴 뒤에 남겨요(잠깐 밀려 화면이 다시 보내도 한 줄. 이미 출근이라 막히면 안 남겨요)
+    return { dist: best.d, store: '', memo: '', outside: where };
   }
   var memo = '';
   if (own && best.st.name !== own.name) {

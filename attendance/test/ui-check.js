@@ -1412,6 +1412,8 @@ async function seen(x, sel) {
   await jump.page.locator('#me:not([hidden])').waitFor();
   assert.match(await jump.page.textContent('#who'), /박준호/);
   const sus0 = g.sheet('의심기록').getLastRow();
+  // 이 폰이 남긴 박준호의 '매장 밖' 줄만 세요(같은 가짜 서버를 쓰는 다른 열린 화면의 타이머가 그사이 다른 줄을 쓸 수 있어요. 두 번 보내면 여전히 늘어요)
+  const jumpFar = () => { const sh = g.sheet('의심기록'); let n = 0; for (let r = sus0 + 1; r <= sh.getLastRow(); r++) { const x = sh.rowDisplay(r); if (x[1] === '박준호' && x[2] === '매장 밖') n++; } return n; };
   const settled = () => jump.page.waitForFunction(() => {
     const el = document.getElementById('result');
     return !el.hidden && !el.classList.contains('busy') && /완료|떨어져 있어요|틀렸어요/.test(el.textContent);
@@ -1422,13 +1424,13 @@ async function seen(x, sel) {
   await settled();
   assert.match(await jump.page.textContent('#result'), /퇴근 완료/, '다시 재서 찍혀요: ' + (await jump.page.textContent('#result')));
   assert.match(await jump.page.textContent('#gpsLine'), /왕십리까지 \d+m/);
-  assert.equal(g.sheet('의심기록').getLastRow(), sus0 + 1, '처음 막힌 건 의심기록에 남아요');
+  assert.equal(jumpFar(), 1, '처음 막힌 건 의심기록에 남아요');
   // 다시 재도 같은 자리(30m 안)면 다시 보내지 않고 그대로 안내해요
   await jump.page.evaluate((st) => { window.__geoNext = [{ lat: st.latitude + 0.01, lng: st.longitude, acc: 20 }, { lat: st.latitude + 0.0101, lng: st.longitude, acc: 20 }]; }, STORE);
   await jump.page.click('#btnOut'); // '이미 퇴근을 찍었어요. 다시 찍을까요?'는 저절로 [확인]
   await settled();
   assert.match(await jump.page.textContent('#result'), /떨어져 있어요/);
-  assert.equal(g.sheet('의심기록').getLastRow(), sus0 + 2, '한 번만 보내요');
+  assert.equal(jumpFar(), 2, '한 번만 보내요');
   assert.deepEqual(jump.errors, []);
   await jump.page.close();
 
@@ -1683,6 +1685,115 @@ async function seen(x, sel) {
   assert.equal(g.gs.staff_().find((x) => x.name === '박준호').pin, junPin, '비밀번호는 그대로');
   assert.deepEqual(pcp.errors, []);
   await pcp.page.close();
+  // 하루 종일 켜 둔 매장 PC: 화면을 연 뒤 이름의 비밀번호가 정해졌어요(사장님 [비번] · 본인이 폰으로 [시작하기]). 이름 목록은 다시 안 받아요
+  g.sheet('직원').appendRow(['칠처음', '왕십리', '', 10320, '', '', '', '', '', '', '', '', '', '']);
+  g.gs.MEMO_ = {};
+  g.gs.syncHr_();
+  g.gs.MEMO_ = {};
+  const pcs = await open(browser, 'Index.html', g, { ...ON_PC, device: 'a5a5a5a5a5a5a5a5' });
+  await seen(pcs, '#lockCard:not([hidden])');
+  await pcs.page.fill('#scode', '7392');
+  await pcs.page.click('#scodeGo');
+  await pcs.page.getByRole('button', { name: '칠처음' }).click();
+  await seen(pcs, '#hrGate:not([hidden])');
+  await pcs.page.click('#hrGateGo');
+  await seen(pcs, '#joinCard:not([hidden])');
+  assert.equal(await pcs.page.textContent('#jTitle'), '처음 시작하기 · 인사 정보');
+  // [시작하기] 양식을 채우는 사이에 사장님이 [비번]으로 정했어요: 틀린 횟수·[의심기록] 없이 막고, 쓴 칸을 비워요
+  g.gs.adminSetPin('582941', '칠처음', '5791');
+  g.gs.MEMO_ = {};
+  const chilSus = () => { const sh = g.sheet('의심기록'); let n = 0; for (let r = 2; r <= sh.getLastRow(); r++) if (sh.rowDisplay(r)[1] === '칠처음') n++; return n; };
+  const pcsFill = [['#jRrn1', '990909'], ['#jRrn2', '1736455'], ['#jPhone', '010-6789-1234'], ['#jAddr', '서울 성동구 왕십리로 7'], ['#jBank', '국민'],
+    ['#jAccount', '123456-78-555555'], ['#jStart', '2026-11-20'], ['#jEmergency', '010-9999-5555 어머니']];
+  const pcsPut = async (list) => { for (const [id, v] of list) if (await pcs.page.isEditable(id)) await pcs.page.fill(id, v); }; // 사장님이 정한 입사일 칸은 못 고쳐요
+  await pcsPut([...pcsFill, ['#jPin', '8642'], ['#jPin2', '8642']]);
+  await pcs.page.check('#jAgree');
+  await pcs.page.click('#jSend'); // '칠처음 님 맞아요?'는 [확인]
+  await pcs.page.locator('#joinMsg', { hasText: '이 이름은 이미 비밀번호가 정해졌어요' }).waitFor();
+  for (const [id] of pcsFill) assert.equal(await pcs.page.inputValue(id), '', id + ' 칸을 비워요');
+  assert.equal(chilSus(), 0, '새로 정하려던 번호를 틀린 비밀번호로 세지 않아요');
+  // 이름을 다시 누르면 '새 비밀번호' 안내·[시작하기] 대신 비밀번호 칸이 떠요(사장님이 정해 준 번호로 들어가요)
+  await pcs.page.click('#joinBack');
+  await pcs.page.click('#change');
+  await pcs.page.getByRole('button', { name: '칠처음' }).click();
+  await pcs.page.waitForFunction(() => S.today && !S.busy);
+  assert.equal(await pcs.page.isHidden('#pinHint'), true, "'처음이에요! 비밀번호를 정해서' 안내는 숨어요");
+  assert.equal(await pcs.page.textContent('#pinLabel'), '비밀번호');
+  assert.equal(await pcs.page.isHidden('#hrGate'), true, '[시작하기]가 안 떠요');
+  await pcs.page.fill('#pin', '5791');
+  await pcs.page.check('#agree');
+  await pcs.page.click('#btnIn');
+  await seen(pcs, '#hrGate:not([hidden])');
+  assert.equal(await pcs.page.textContent('#hrGateGo'), '인사 정보 넣기', '[시작하기]가 아니에요');
+  await pcs.page.click('#hrGateGo');
+  await seen(pcs, '#joinCard:not([hidden])');
+  assert.equal(await pcs.page.textContent('#jTitle'), '내 인사 정보');
+  await pcs.page.waitForFunction(() => document.getElementById('joinMsg').hidden); // 불러오기가 끝났어요
+  await pcsPut([...pcsFill, ['#jHolder', '칠어머니']]);
+  await pcs.page.click('#jPhoneAdd');
+  await pcs.page.fill('#jPhones .xnum', '010-1111-2222');
+  await pcs.page.fill('#jPhones .xmemo', '업무용');
+  await pcs.page.check('#jAgree');
+  await pcs.page.click('#jSend');
+  await pcs.page.locator('#note', { hasText: '인사 정보를 저장했어요' }).waitFor();
+  g.gs.MEMO_ = {};
+  assert.deepEqual([g.gs.findStaff_('칠처음').pin, g.gs.hrFind_('칠처음').holder, g.gs.hrFind_('칠처음').phone2], ['5791', '칠어머니', '010-1111-2222 업무용'], '사장님이 정한 번호로 인사 정보가 저장돼요');
+  assert.equal(chilSus(), 0);
+  // [내 인사 정보]가 고쳐도 통과 못 하는 글(주민번호 열쇠가 없어짐)로 막히면 칸을 비우고 양식을 닫아요. 빈 양식으로 다시 저장해 예금주·추가 휴대폰을 덮어쓰지 않게
+  const hrKey = g.props.get('hrKey');
+  g.props.delete('hrKey');
+  await pcs.page.fill('#pin', '5791');
+  await pcs.page.click('#myInfoBtn');
+  await pcs.page.waitForFunction(() => document.getElementById('jHolder').value === '칠어머니' && document.querySelectorAll('#jPhones .xph').length === 1);
+  await pcs.page.fill('#jRrn1', '990909');
+  await pcs.page.fill('#jRrn2', '1736455');
+  await pcs.page.check('#jAgree');
+  await pcs.page.click('#jSend');
+  await pcs.page.locator('#note', { hasText: '주민번호 열쇠가 없어서' }).waitFor();
+  assert.equal(await pcs.page.isHidden('#joinCard'), true, '양식을 닫고 처음 화면으로 돌아가요');
+  assert.equal(await pcs.page.isVisible('#me'), true);
+  for (const id of ['#jRrn1', '#jRrn2', '#jHolder', '#jAccount']) assert.equal(await pcs.page.inputValue(id), '', id + ' 칸을 비워요');
+  g.props.set('hrKey', hrKey);
+  g.gs.MEMO_ = {};
+  await pcs.page.fill('#pin', '5791');
+  await pcs.page.click('#myInfoBtn');
+  await pcs.page.waitForFunction(() => document.getElementById('jHolder').value === '칠어머니' && document.querySelectorAll('#jPhones .xph').length === 1);
+  assert.equal(await pcs.page.inputValue('#jPhones .xnum'), '010-1111-2222', '다시 열면 저장된 값을 새로 불러와요');
+  // 내 인사 정보를 불러오지 못했으면 빈 양식으로 저장하지 않아요. 매장 PC는 그 글을 못 보고 칸을 채워 저장을 눌러도
+  // 쓴 칸을 비운 뒤 양식을 닫아 불러오지 못한 이유를 처음 화면에 보여요(다음 사람에게 안 보이게)
+  const pcsGone = async (text) => {
+    await pcs.page.locator('#joinMsg', { hasText: text }).waitFor(); // 이 글은 [저장하기] 아래에 떠서 못 보기 쉬워요
+    await pcsPut(pcsFill);
+    await pcs.page.check('#jAgree');
+    await pcs.page.click('#jSend');
+    await pcs.page.locator('#note', { hasText: text }).waitFor();
+    assert.equal(await pcs.page.isHidden('#joinCard'), true, '양식을 닫고 처음 화면으로 돌아가요: ' + text);
+    for (const [id] of pcsFill) assert.equal(await pcs.page.inputValue(id), '', id + ' 칸을 비워요: ' + text);
+  };
+  // 등록폰이 있는 직원: 불러오기부터 '내 인사 정보는 … 내 폰에서만'으로 막혀요(저장도 서버까지 안 가요)
+  await pcs.page.click('#joinBack');
+  const chilRow = g.gs.findStaff_('칠처음').row;
+  g.gs.setStaffCell_(chilRow, '등록폰', g.gs.devCell_('c7c7c7c7c7c7c7c7', 'iPhone 사파리', '11/20 등록'));
+  g.gs.MEMO_ = {};
+  await pcs.page.fill('#pin', '5791');
+  await pcs.page.click('#myInfoBtn');
+  await pcsGone('내 인사 정보는 출퇴근을 찍는 내 폰');
+  g.gs.setStaffCell_(chilRow, '등록폰', '');
+  g.gs.setStaffCell_(chilRow, '새폰요청', '');
+  g.gs.MEMO_ = {};
+  // 인터넷이 끊겨 못 불러왔어도 같아요
+  const hrGet0 = g.gs.hrGet;
+  g.gs.hrGet = () => { throw new Error('NetworkError: Connection failure due to HTTP 0'); };
+  await pcs.page.fill('#pin', '5791');
+  await pcs.page.click('#myInfoBtn');
+  await pcs.page.locator('#joinMsg', { hasText: 'NetworkError' }).waitFor();
+  g.gs.hrGet = hrGet0;
+  await pcsGone('NetworkError');
+  await pcs.page.waitForTimeout(400);
+  g.gs.MEMO_ = {};
+  assert.deepEqual([g.gs.hrFind_('칠처음').holder, g.gs.hrFind_('칠처음').phone2], ['칠어머니', '010-1111-2222 업무용'], '예금주·추가 휴대폰을 덮어쓰지 않아요');
+  assert.deepEqual(pcs.errors, []);
+  await pcs.page.close();
 
   // 가로 스크롤이 생기면 안 돼요
   for (const x of [s, far, pj, a, d, m, jn, jr]) {
