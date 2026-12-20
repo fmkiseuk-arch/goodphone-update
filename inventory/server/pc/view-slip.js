@@ -9,7 +9,7 @@ import { openPrint, openNotice, formNow, formFits, kstDate, kstTime } from './fo
 import { fingerprint, stOf, printHead } from './forms-vals.js';
 import { ageOf, diffPrint } from './forms-kit.js';
 import { sumLines, paidOf } from './price-box.js';
-import { slipListWord } from './logic.js';
+import { slipListWord, shouldLogout } from './logic.js';
 
 const IDLE_MS = 30 * 60_000;
 const TICK_MS = 60_000;
@@ -1054,7 +1054,8 @@ async function send(dupOk) {
   renderAct();
   lockFields(true);
   try {
-    const r = await api('POST', '/slips', body, { timeoutMs: SEND_MS });
+    // keepScreen: 이 요청의 401은 아래 catch가 '보내는 중'을 내린 뒤 로그인 화면으로 돌려요(6차 점검 G2-1-self401).
+    const r = await api('POST', '/slips', body, { timeoutMs: SEND_MS, keepScreen: true });
     if (gen !== SL.gen) return;
     SL.busy = false;
     // 빼고 다시 보낸 값(단가표 · 인쇄 값)은 끝난 칸에 한 줄씩 남겨요.
@@ -1076,6 +1077,12 @@ async function send(dupOk) {
     if (gen !== SL.gen) return;
     SL.busy = false;
     lockFields(false);
+    if (shouldLogout(e.status, e.code)) {
+      // 접수 자신이 받은 401은 서버가 세션 문지기에서 거절한 것이라 저장되지 않았어요: '보내는 중'으로 세지 않고 로그인 화면으로
+      // 가요(로그인 화면 글에 [내 접수] 말을 붙이지 않게). [다시 보내기]였으면 앞 시도의 답을 못 받았으니(fail) 말이 그대로 붙어요.
+      window.dispatchEvent(new Event('gp-logout'));
+      return;
+    }
     if (e.code === 'network' || !(e.status >= 400 && e.status < 500)) {
       // 4xx(서버가 안 받음)가 아니면 — 연결 끊김·5xx·200인데 몸이 깨짐 — 서버가 받았는지 모르니 같은 req를 둬요.
       // 서버는 같은 req에 처음 답을 그대로 줘요.

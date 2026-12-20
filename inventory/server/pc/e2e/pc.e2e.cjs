@@ -4597,8 +4597,8 @@ async function main() {
       const lpSlip = lp.locator('section.slip');
       const lpGo = lpSlip.getByRole('button', { name: '접수', exact: true });
       const lpNote = async () => ((await lp.locator('.login-note').count()) ? await lp.locator('.login-note').textContent() : '') || '';
-      // sendingOnly: [접수 확정]을 누른 뒤 답을 기다리지 않고 '보내는 중' 줄만 봐요(아래 ④).
-      const lostAnswer = async (sendingOnly = false) => {
+      // sendingOnly: [접수 확정]을 누른 뒤 답을 기다리지 않고 '보내는 중' 줄만 봐요(아래 ④). until: 그 대신 기다릴 것(아래 ⑥).
+      const lostAnswer = async (sendingOnly = false, until = null) => {
         await lp.goto(`${base}/pc/#consult`);
         await pickQuote(lp);
         await lpGo.click();
@@ -4609,7 +4609,7 @@ async function main() {
         await lpSlip.getByRole('button', { name: '일련번호는 개통실이 채워요' }).click();
         await lpGo.click();
         await lpSlip.locator('.slip-sum').getByRole('button', { name: '접수 확정' }).click();
-        await (sendingOnly ? lpSlip.locator('.slip-sending') : lpSlip.getByRole('button', { name: '다시 보내기' })).waitFor({ timeout: 5_000 });
+        await (until || (sendingOnly ? lpSlip.locator('.slip-sending') : lpSlip.getByRole('button', { name: '다시 보내기' }))).waitFor({ timeout: 5_000 });
       };
       const lpIn = async () => {
         await lp.getByRole('button', { name: '직원', exact: true }).click();
@@ -4684,6 +4684,32 @@ async function main() {
       check((await lp.locator('#slip-cust-name').count()) === 0, '보내는 중에 로그인이 끝났는데 접수 칸이 남았어요');
       hold5Go();
       await held5;
+      await lp.unroute('**/pc/api/slips');
+      // ⑥ 접수 자신이 401을 받으면 서버가 문지기에서 거절한 것이라 들어가지 않았어요: 첫 [접수 확정]이면 로그인 화면 글에
+      // [내 접수] 말을 붙이지 않아요. [다시 보내기]가 401을 받으면 앞 시도의 답을 못 받았으니 말을 그대로 붙여요(6차 점검
+      // G2-1-self401). 401은 지어내서 주고(서버에 접수를 남기지 않아요), 본 뒤 서버 쪽 로그인도 끝내요(진짜 401 뒤처럼).
+      const lp401 = () => lp.route('**/pc/api/slips', r => (r.request().method() === 'POST'
+        ? r.fulfill({ status: 401, contentType: 'application/json', body: JSON.stringify({ error: { code: 'unauthorized', message: '다시 로그인해 주세요' } }) })
+        : r.continue()));
+      const lpEnd = () => lp.evaluate(() => fetch('/pc/api/logout', { method: 'POST', credentials: 'same-origin', cache: 'no-store' }).then(r => r.status));
+      await lp401();
+      await lpIn();
+      await lostAnswer(false, lp.getByRole('button', { name: '로그인' }));
+      check2((await lpNote()).includes('로그인이 끝났어요') && !(await lpNote()).includes('[내 접수]'),
+        `첫 [접수 확정]이 401로 거절됐는데 로그인 화면 글에 [내 접수] 말이 붙었어요('${await lpNote()}')`);
+      check((await lp.locator('#slip-cust-name').count()) === 0, '첫 [접수 확정]이 401을 받았는데 접수 칸이 남았어요');
+      check((await lpEnd()) === 200, '시험 준비: 서버 쪽 로그아웃이 안 됐어요(⑥ 첫 접수)');
+      await lp.unroute('**/pc/api/slips');
+      await lpAbortSlips();
+      await lpIn();
+      await lostAnswer();
+      await lp.unroute('**/pc/api/slips');
+      await lp401();
+      await lpSlip.getByRole('button', { name: '다시 보내기' }).click();
+      await lp.getByRole('button', { name: '로그인' }).waitFor({ timeout: 5_000 });
+      check2((await lpNote()).endsWith(MORE), `[다시 보내기]가 401을 받았는데 로그인 화면 글에 [내 접수] 말이 없어요('${await lpNote()}')`);
+      check((await lp.locator('#slip-cust-name').count()) === 0, '[다시 보내기]가 401을 받았는데 접수 칸이 남았어요');
+      check((await lpEnd()) === 200, '시험 준비: 서버 쪽 로그아웃이 안 됐어요(⑥ 다시 보내기)');
       await lp.unroute('**/pc/api/slips');
       await lpAbortSlips();
       // ② 로그아웃 요청이 서버에 닿지 못해도(인터넷이 끊김) 알리지 못했다는 글 뒤에 [내 접수] 말을 붙여요.

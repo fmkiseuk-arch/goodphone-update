@@ -698,7 +698,7 @@ test('screen_wiring: 접수 화면이 다듬기 · 필수 표시 · 저절로 �
   // 5차 점검 G2-2 · B7-seam-office-words: 개통실·관리자 메뉴에는 [내 접수]가 없고 [접수]만 있어요. 대신 접수할 때 보는 글 네 곳
   // (답을 못 받은 줄 · 30분 지우기 줄 · [새 상담]·[이어서] 물음 · [로그아웃] 물음)은 역할에 맞는 이름으로 바꿔 보여요(logic.js
   // slipListWord). 앱과 같이 쓰는 slip-fields.js 글은 그대로예요.
-  assert.ok(slip.includes("import { slipListWord } from './logic.js';"), 'view-slip.js: slipListWord를 불러요');
+  assert.ok(slip.includes("import { slipListWord, shouldLogout } from './logic.js';"), 'view-slip.js: slipListWord를 불러요');
   assert.ok(slip.includes("const listWord = text => slipListWord(cur ? cur.ctx.session.role : '', text);"), 'view-slip.js: 지금 역할로 바꿔요');
   assert.ok(slip.includes('askYes(listWord(F.leaveAsk(SL, what)))'), '[새 상담] · [이어서] 물음도 역할에 맞게');
   assert.equal(slip.split('F.leaveAsk(').length, slip.split('listWord(F.leaveAsk(').length, '물음 글은 모두 역할에 맞게 바꿔요');
@@ -749,6 +749,15 @@ test('screen_wiring_wipe: 지울 때 떠 있는 물음을 닫고 담은 견적�
   assert.ok(ended.includes('showLogin(outNoteWithUnsure(loggedOutNote(frame.endsAt, Date.now()), slipUnsure() || slipBusy()))'),
     '로그인 끝남(gp-logout)도 지우기 전에 slipUnsure() · slipBusy()를 읽어 [내 접수] 말을 붙여요');
   assert.ok(!ended.includes('wipeScreen()'), 'gp-logout은 showLogin 안에서만 지워요(읽은 뒤)');
+  // 다만 접수 자신이 받은 401은 서버가 세션 문지기에서 거절해 저장되지 않았어요: 그 401로는 api가 바로 gp-logout을 보내지 않고
+  // (keepScreen), send()의 catch가 '보내는 중'(SL.busy)을 내린 뒤 보내요. 그래야 첫 [접수 확정]의 401에는 [내 접수] 말이 붙지 않고,
+  // [다시 보내기]의 401(stage 'fail')에는 slipUnsure()로 그대로 붙어요(6차 점검 G2-1-self401).
+  const slipSrc = read('view-slip.js');
+  const send = slipSrc.slice(slipSrc.indexOf('async function send(dupOk)'), slipSrc.indexOf('function doneBox('));
+  assert.ok(send.includes("await api('POST', '/slips', body, { timeoutMs: SEND_MS, keepScreen: true })"), '접수 자신의 401은 api가 바로 로그인 화면으로 돌리지 않아요');
+  assert.equal(slipSrc.split("'/slips',").length - 1, 1, '접수를 보내는 곳은 send() 한 곳뿐이에요');
+  assert.match(send, /\} catch \(e\) \{\s*if \(gen !== SL\.gen\) return;\s*SL\.busy = false;\s*lockFields\(false\);\s*if \(shouldLogout\(e\.status, e\.code\)\) \{[^}]*window\.dispatchEvent\(new Event\('gp-logout'\)\);\s*return;\s*\}/,
+    '접수 자신의 401은 보내는 중을 내린 뒤 로그인 화면으로 가요');
   assert.match(app, /function showLogin\(note = ''\) \{\s*wipeScreen\(\);/, 'showLogin이 받은 글로 그리기 전에 화면을 지워요');
   // 다른 탭에서 로그아웃해 이 탭을 지울 때도(storage → wipeScreen → start) 지우기 전에 읽어, 로그인 화면(401)이나 다시 하는
   // 로그아웃(LOGOUT_KEY)에 넘겨요. 세션이 있으면(다른 사람이 로그인함) 넘기지 않아요.
