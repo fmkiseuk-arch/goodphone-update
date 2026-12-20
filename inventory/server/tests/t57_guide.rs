@@ -945,6 +945,18 @@ fn guides_say_new_attendance_code_goes_first() {
     let conn = section(&att, "## 재고 서버 연결 (재고 서버를 쓸 때만)");
     assert!(conn.contains("그 뒤에 코드를 새로 올릴 때는 1~3번만 해요"), "{conn}");
     assert!(conn.contains("\n2. 위쪽 함수 고르는 칸에서 `setup`을 고르고"), "{conn}");
+    // 새 눈 재확인 t57-weak-guards: 링크 글이 약속하는 1번(새 dist/Code.gs 통째로)과 3번(같은 배포의 새 버전)도 지켜요.
+    assert!(conn.contains("(3번은 꼭 같은 배포의 새 버전으로)"), "{conn}");
+    let step = |n: &str, next: &str| -> String {
+        let at = conn.find(&format!("\n{n}. ")).unwrap_or_else(|| panic!("{n}번"));
+        let rest = &conn[at + 1..];
+        rest[..rest.find(&format!("\n{next}. ")).unwrap_or(rest.len())].to_string()
+    };
+    let one_step = step("1", "2");
+    assert!(one_step.contains("`dist/Code.gs`") && one_step.contains("통째로"), "{one_step}");
+    let three_step = step("3", "4");
+    assert!(three_step.contains("연필(수정) → 버전: 새 버전 → 배포"), "{three_step}");
+    assert!(three_step.contains("\"새 배포\"를 누르면 주소가 바뀌어서"), "{three_step}");
     let link = "[출퇴근 안내서](../../attendance/README.md) '재고 서버 연결'의 1~3번(새 `dist/Code.gs` 통째로 붙여넣기 → `setup` 실행 → 같은 배포의 새 버전으로 배포)대로";
     let text = read(GUIDE);
     let usual = section(&text, "## 평소에는");
@@ -971,6 +983,10 @@ fn guides_say_new_attendance_code_goes_first() {
     assert!(one[first..].contains(link), "{one}");
     // 차례 글이라 번호 목록(1번 서버)보다 앞에 있어요. 번호 목록 짜임(1~3번)은 그대로예요.
     assert!(first < one.find("\n1. **서버**").expect(one), "{one}");
+    // 새 눈 재확인 stage2-two-1to3: 출퇴근 쪽 1~3번과 이 안내의 1~3번이 한 문단에 붙어 나오니 어느 쪽인지 적어요.
+    assert!(one.contains("대로 한 뒤 아래 1번(서버)으로 가요."), "{one}");
+    assert!(one.contains("늘 아래 1~3번(서버 → 앱 → 최소 앱 버전)을 모두 이 차례로 해요."), "{one}");
+    assert!(!one.contains("대로 한 뒤 1번으로 가요.") && !one.contains("늘 1~3번을 모두"), "{one}");
 }
 
 #[test]
@@ -1037,9 +1053,20 @@ fn sales_guides_say_what_pc_logout_clears() {
     // 그 표시는 [새 상담] · [이어서 …](slipClear)와 30분 지움 뒤 다시 적은 지 5초가 지나면 없어져요. 그래서 안내서는 '앞에서 답을 못
     // 받은 접수'가 아니라 화면에 보이는 것(접수 칸의 [다시 보내기] · [내 접수]부터 보라는 줄)으로 말하고, 지운 뒤 다시 적은 경우는
     // 말이 없어도 [내 접수]부터 보라고 따로 말해요.
-    let unsure = "다만 [접수 확정]을 누를 때 접수 칸에 **[다시 보내기]**도, [내 접수]에서 먼저 확인하라는 줄('앞에서 보낸 접수가 들어갔을 수 있어요' · '30분 동안 입력이 없어서 …')도 없었는데 이미 로그인이 끝나 있었으면";
+    let unsure = "다만 [접수 확정]을 누를 때 접수 칸에 **[다시 보내기]**도, [내 접수](개통실·관리자는 왼쪽 메뉴 [접수] 목록)에서 먼저 확인하라는 줄('앞에서 보낸 접수가 들어갔을 수 있어요' · '30분 동안 입력이 없어서 …')도 없었는데 이미 로그인이 끝나 있었으면";
     assert!(text.contains(unsure));
-    assert!(text.contains("그 전에 답을 못 받은 접수를 **[새 상담]**이나 '이어서 세컨 상담' · '이어서 유선 상담'으로 지웠거나 30분이 지나 지워진 뒤 다시 적은 것이면, 말이 없어도 **[내 접수]**부터 봐요(앞 접수가 들어갔을 수 있어요)."));
+    // 새 눈 재확인 sales2-f5-missing · sales2-office-alias: 새로 고침(F5)·창 닫기도 그 표시를 말 없이 지워요(SL은 처음 값,
+    // 세션은 그대로). 개통실·관리자 화면은 [내 접수] 대신 [접수] 목록이에요(slipListWord).
+    assert!(text.contains("그 전에 답을 못 받은 접수를 **[새 상담]**이나 '이어서 세컨 상담' · '이어서 유선 상담'으로 지웠거나, 새로 고침(F5)·창 닫기를 했거나, 30분이 지나 지워진 뒤 다시 적은 것이면, 말이 없어도 **[내 접수]**(개통실·관리자는 **[접수]**)부터 봐요(앞 접수가 들어갔을 수 있어요)."));
+    assert!(text.contains("[내 접수](개통실·관리자는 왼쪽 메뉴 [접수] 목록)에서 먼저 확인하라는 줄"));
+    // 새 눈 재확인 t57-weak-guards: 그 표시를 지우는 곳(slipClear)과 30분 지움 줄을 5초 뒤 치우는 곳, 단추 이름을 코드와 맞춰 봐요.
+    let slip = read(concat!(env!("CARGO_MANIFEST_DIR"), "/pc/view-slip.js")).replace("\r\n", "\n");
+    let clear_at = slip.find("export function slipClear(what) {").expect("slipClear");
+    let clear = &slip[clear_at..clear_at + slip[clear_at..].find("\n}\n").expect("slipClear 끝")];
+    assert!(clear.contains("SL.unsure = false;") && clear.contains("SL.idleNote = 0;"), "{clear}");
+    assert!(slip.contains("const IDLE_NOTE_MS = 5_000;"));
+    assert!(slip.contains("if (SL.idleNote && SL.lastInput - SL.idleNote >= IDLE_NOTE_MS) {"));
+    assert!(pc_has("[['s', '이어서 세컨 상담'], ['w', '이어서 유선 상담']]"));
     assert!(!text.contains("앞에서 답을 못 받은 접수가 있었으면 말이 붙으니"));
     assert!(pc_has("return SL.stage === 'fail' || !!SL.unsure || !!(SL.idleNote && SL.idleUnsure)"));
     assert!(pc_has("앞에서 보낸 접수가 들어갔을 수 있어요"));
