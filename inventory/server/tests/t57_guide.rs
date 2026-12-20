@@ -935,6 +935,46 @@ fn stage2_guide_min_app_version_is_the_app_version() {
 }
 
 #[test]
+fn guides_say_new_attendance_code_goes_first() {
+    // 7차 점검 VER-1(책임자 결정: 안내 한 줄): 재고 서버도 출퇴근 화면도 출퇴근 코드가 예전 것이라고 알려 주지 않아요
+    // (출퇴근 needs_redeploy는 붙여 넣고 배포하지 않았을 때만 참). 그래서 새 판에 출퇴근 새 코드가 같이 나오면 서버보다 먼저
+    // 출퇴근 안내서 '코드를 고친 뒤 다시 배포하는 법'대로 붙여 넣고 새 버전으로 배포한다고 1단계-설치 '평소에는'의 업데이트 줄과
+    // 2단계 1절 차례 글이 말해요. 링크는 그 절로 가요(절 이름이 바뀌면 여기서 알아요).
+    let head = "## 코드를 고친 뒤 다시 배포하는 법";
+    assert!(
+        read(ATTENDANCE).lines().any(|l| l == head),
+        "출퇴근 안내서에 '{head}' 절"
+    );
+    let name = head.trim_start_matches("## ");
+    let link = format!(
+        "[출퇴근 안내서](../../attendance/README.md#{})의 '{name}'대로",
+        name.replace(' ', "-")
+    );
+    let text = read(GUIDE);
+    let usual = section(&text, "## 평소에는");
+    let update = usual
+        .split("\n- ")
+        .find(|b| b.starts_with("**업데이트**"))
+        .expect("'평소에는'의 업데이트 줄");
+    assert!(
+        update.contains("새 판에 출퇴근 새 코드가 같이 나오면"),
+        "{update}"
+    );
+    assert!(
+        update.contains("서버보다 먼저") && update.contains(&link),
+        "{update}"
+    );
+    let stage2 = read(STAGE2_GUIDE);
+    let one = section(&stage2, "## 1. 2단계로 올리기");
+    let first = one
+        .find("새 판에 출퇴근 새 코드가 같이 나오면 그것부터")
+        .expect(one);
+    assert!(one[first..].contains(&link), "{one}");
+    // 차례 글이라 번호 목록(1번 서버)보다 앞에 있어요. 번호 목록 짜임(1~3번)은 그대로예요.
+    assert!(first < one.find("\n1. **서버**").expect(one), "{one}");
+}
+
+#[test]
 fn sales1_guide_names_the_jump_row_and_the_download() {
     // 실무자 점검 DOCS-3: [자료] 맨 위 바로가기 단추. ADMIN-8: ⑬을 다시 하기 전에 지금 값을 먼저 내려받아요.
     let text = read(SALES1);
@@ -988,6 +1028,22 @@ fn sales_guides_say_what_pc_logout_clears() {
     // 5차 점검 G2-1: 접수를 보내는 중에 로그인이 끝났을 때(401)도 로그인 화면 글에 [내 접수] 말이 붙어요.
     assert!(text.contains("보내는 중에 로그인이 끝났을 때"));
     assert!(pc_has("slipUnsure() || slipBusy()));"));
+    // 7차 점검 i2-doc-1: [접수 확정]을 누를 때 이미 로그인이 끝나 있었으면 그 요청 자신이 401을 받아요. 서버가 문지기에서
+    // 거절해 접수가 들어가지 않았으니 [내 접수] 말이 붙지 않아요(view-slip.js가 접수 요청을 keepScreen으로 보내고, catch에서
+    // '보내는 중'을 내린 뒤 로그인 화면으로 가요, 6차 점검 G2-1-self401). 안내서도 그렇게 말해요.
+    assert!(text.contains("이미 로그인이 끝나 있었으면 서버가 그 접수를 받지 않아서 이 말이 붙지 않아요"));
+    assert!(pc_has("api('POST', '/slips', body, { timeoutMs: SEND_MS, keepScreen: true })"));
+    // 7차 점검 다시 검토: 앞에서 답을 못 받은 접수가 있으면 값을 고쳐 다시 [접수 확정]을 눌러도 그 표시(SL.unsure)가 남아서
+    // 첫 [접수 확정]의 401에도 말이 붙어요(slipUnsure가 stage 'fail' 말고 unsure도 봐요). 안내서는 그 경우를 빼고 말해요.
+    let unsure = "다만 앞에서 답을 못 받은 접수 없이 [접수 확정]을 누를 때 이미 로그인이 끝나 있었으면";
+    assert!(text.contains(unsure));
+    assert!(text.contains("([다시 보내기]를 누르다 끝났거나 앞에서 답을 못 받은 접수가 있었으면 말이 붙으니 [내 접수]부터 봐요)"));
+    assert!(pc_has("return SL.stage === 'fail' || !!SL.unsure"));
+    // 말이 붙는 경우를 한데 모으고 '[내 접수]부터 봐요'를 그 뒤에, 붙지 않는 경우(처음부터 적어 보내요)는 맨 끝에 둬요.
+    let net = text.find("'로그아웃을 서버에 알리지 못했어요'가 나올 때도 그 뒤에 붙어요").expect("인터넷 끊김 줄");
+    let then = text.find("말이 붙었으면 다시 로그인한 뒤 **[내 접수]**(개통실·관리자는 **[접수]**)부터 봐요.").expect("붙었으면 줄");
+    let but = text.find(unsure).expect("다만 줄");
+    assert!(net < then && then < but, "붙는 경우 → [내 접수]부터 → 다만(붙지 않음) 차례");
     // 손대지 않아 자동으로 로그아웃되면 로그인 화면에 남는 글(app.js `IDLE_OUT`)도 화면 글 그대로 적어요.
     let idle = "오래 손대지 않아 자동으로 로그아웃됐어요. 적던 접수가 있었다면 지워졌어요";
     assert!(text.contains(idle));

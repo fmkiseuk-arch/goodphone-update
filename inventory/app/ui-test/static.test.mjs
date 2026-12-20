@@ -314,6 +314,10 @@ test('stage2_guide_order: 서버 먼저, 앱 다음, 최소 앱 버전은 맨 �
   const app = one.indexOf('-0.7.4-');
   const min = one.indexOf('③ 최소 앱 버전');
   assert.ok(server >= 0 && app > server && min > app, `차례: 서버 ${server} · 앱 ${app} · 최소 ${min}`);
+  // 7차 점검 VER-2: '건너뛰기'는 2단계로 넘어갈 때만이에요. 예전 판에서 새 판으로 올릴 때(이번처럼)는 늘 1~3번을 다 해요.
+  // 건너뛰라는 말이 남으면 0.7.1 뒤 판으로 처음 깐 매장이 이번 업데이트에서 서버 · 앱을 건너뛰고 ③만 바꿔 폰이 멈춰요.
+  assert.ok(!one.includes('1번·2번을 건너뛰고'), '1절에 1번·2번을 건너뛰라는 말이 남았어요');
+  assert.ok(/새 판이 나오면\([^)]*예전 판에서 올릴 때\) 늘 1~3번을 모두 이 차례로 해요/.test(one), '1절에 새 판이면 1~3번을 모두 한다는 말');
   assert.ok(guide.includes('지우지 말고 그 위에'), '그 위에 깔기');
   for (const bad of ['앱을 지우고', '삭제 후', '지운 뒤 다시 깔']) assert.ok(!guide.includes(bad), bad);
 });

@@ -4537,6 +4537,16 @@ async function main() {
       await sp2.locator('dialog.slip-detail').waitFor();
       // logout_asks_then_yes(전체 점검 UX-12): [상담]에 적어 둔 접수(손님셋)가 남아 있어 먼저 물어요. 답하기 전에는 로그아웃하지
       // 않고, [예]면 로그아웃해요.
+      // 7차 점검 T-pce2e: 12-3에서 적어 둔 접수에 기대지 않고 [로그아웃] 바로 앞에서 고객명을 다시 적어요. page.clock은 컨텍스트
+      // 하나에 하나라서 12-4 · 12-6(ip · im · pt)이 앞으로 돌린 가짜 시계가 같은 직원 컨텍스트의 sp에도 걸려요. 그래서 그 사이에 sp의
+      // 1분 확인이 한 번이라도 돌면 설계대로 30분 무입력 지우기가 접수를 먼저 지워요(1분 확인이 언제 오는지에 따라 붙고 떨어졌어요).
+      // 두 번 적어요: 30분이 지난 뒤 처음 손대면 앞 손님 값을 먼저 지우고 끝나서 그 입력도 지워지고, 둘째 입력은 남아요.
+      await sp.getByRole('link', { name: '상담', exact: true }).click();
+      await sp.locator('#slip-cust-name').fill('손님셋');
+      await sp.locator('#slip-cust-name').fill('손님셋');
+      check((await sp.locator('#slip-cust-name').inputValue()) === '손님셋', '시험 준비: [로그아웃] 전에 접수 칸에 고객명을 다시 적지 못했어요');
+      await sp.getByRole('link', { name: '내 접수', exact: true }).click();
+      await sp.locator('table.slips tbody tr').first().waitFor();
       // cart_cleared_on_logout(2차 점검 FLOWS-5): 앞 사람의 담은 견적은 로그아웃하면 지워져 다음 사람에게 남지 않아요.
       await sp.evaluate(() => sessionStorage.setItem('gp_sales_cart', JSON.stringify(
         [{ id: 'c-prev', label: '앞 사람 견적', total: 1000, text: '앞 사람 견적 글' }])));
