@@ -568,6 +568,8 @@
     var standalone = navigator.standalone || (window.matchMedia && matchMedia('(display-mode: standalone)').matches);
     return os + ' ' + br + (standalone ? '(홈화면)' : '');
   }
+  /* 매장 PC(윈도우·맥)예요. 여럿이 같이 써서 비밀번호·이름을 기억하지 않아요(다음 사람이 남의 인사 정보·비밀번호를 못 건드리게). 서버의 PC 구분(PC_LABEL_RE)과 같아요 */
+  function onPC() { return /^(Windows|Mac)\b/.test(deviceLabel()); }
   /* 이 앱은 카카오톡 대화방에서 링크를 눌러 여는 게 기본이에요(폰은 브라우저마다 따로 기억돼서, 다른 브라우저로 열면 '새 폰'으로 보여요).
      카톡 안: '다른 브라우저로 열기'를 누르지 말라고 한 번 알려요([알겠어요]를 누르면 다시 안 떠요).
      카톡 밖(사파리·크롬·네이버앱 등) 폰: 이 브라우저에서 아직 이름을 고른 적이 없으면 카톡 링크로 열라고 알려요 */
@@ -654,6 +656,7 @@
     $('pinLabel').textContent = first ? '새 비밀번호 (숫자 4자리)' : '비밀번호';
     $('pinChangeBtn').hidden = first;
     $('agreeBox').hidden = !!S.me.agreed;
+    if (onPC()) $('remember').checked = false; // PC는 기억하기가 꺼진 채로(직접 켜면 그때만 기억해요)
   }
 
   function pick(name) {
@@ -1049,7 +1052,9 @@
     if (!S.me.agreed && !$('agree').checked) { result('bad', '아래 동의 칸에 체크해주세요', '처음 한 번만 하면 돼요.'); $('agreeBox').scrollIntoView({ block: 'center' }); return; }
     if (!S.me.pin && !confirm(S.me.name + ' 님 맞아요?\n지금 정한 비밀번호로 이 이름이 내 것으로 등록돼요. 다른 사람 이름이면 [취소]를 누르세요.')) return;
     var t = staleDay() ? null : S.today; // 지난 날짜 기록으로는 묻지 않아요
-    if (type === 'out' && t && t.sOut && !t.tOut && (t.tIn || nowMin() >= 300)) { // 새벽 5시 전에 오늘 출근 없이 찍는 퇴근은 어제 근무의 퇴근이에요
+    if (type === 'out' && t && !t.masked && !t.tIn && !t.tOut && nowMin() >= 300) { // 출근 버튼 옆 퇴근을 잘못 누른 것일 수 있어요(새벽 5시 전은 어제 근무의 퇴근)
+      if (!confirm('오늘 출근을 아직 안 찍었어요.\n그래도 퇴근을 찍을까요?')) return;
+    } else if (type === 'out' && t && t.sOut && !t.tOut && (t.tIn || nowMin() >= 300)) { // 새벽 5시 전에 오늘 출근 없이 찍는 퇴근은 어제 근무의 퇴근이에요
       var end = toMin(t.sOut), now = nowMin();
       if (end != null && now != null && now < end &&
           !confirm('퇴근 예정 시간(' + t.sOut + ')보다 일찍이에요.\n지금 퇴근을 찍을까요?')) return;
@@ -1397,7 +1402,11 @@
     var b = e.target.closest('[data-name]');
     if (b) pick(b.getAttribute('data-name'));
   });
-  $('change').addEventListener('click', function () { mem.set('att:name', null); show('pick'); });
+  $('change').addEventListener('click', function () {
+    if (S.me) mem.set('att:pin:' + S.me.name, null); // 다른 사람이 쓰면 이 사람 비밀번호가 채워지지 않게 지워요
+    mem.set('att:name', null);
+    show('pick');
+  });
   $('btnIn').addEventListener('click', function () { punch('in'); });
   $('btnOut').addEventListener('click', function () { punch('out'); });
   $('mineBtn').addEventListener('click', function () {
@@ -2155,7 +2164,7 @@
     if (!cur) return bad('위의 비밀번호 칸에 지금 비밀번호를 먼저 넣어주세요.');
     if (a !== b) return bad('새 비밀번호 두 개가 달라요.');
     $('pinChangeSend').disabled = true;
-    call('changePin', S.me.name, cur, a).then(function () {
+    call('changePin', S.me.name, cur, a, deviceId()).then(function () {
       $('pin').value = a;
       if ($('remember').checked) mem.set('att:pin:' + S.me.name, a);
       $('weakPin').hidden = true;
@@ -2230,10 +2239,11 @@
     m.className = 'rmsg' + (bad ? ' bad' : '');
     m.textContent = text || '';
   }
-  /* 쓰던 내용 임시 저장(입사 등록만): 전화가 오거나 앱을 바꿨다 와도 안 날아가요. 주민번호·비밀번호·입사 코드는 저장하지 않아요 */
+  /* 쓰던 내용 임시 저장(입사 등록만): 전화가 오거나 앱을 바꿨다 와도 안 날아가요. 주민번호·비밀번호·입사 코드는 저장하지 않아요.
+     매장 PC는 저장하지 않아요(보내기가 막히거나 [뒤로]를 눌러도 다음 사람에게 남의 주소·계좌가 채워지지 않게) */
   var DRAFT = ['jName', 'jPhone', 'jAddr', 'jBank', 'jAccount', 'jHolder', 'jEmergency', 'jStart'];
   function saveDraft() {
-    if (JOIN.mode !== 'join' || $('joinCard').hidden) return;
+    if (onPC() || JOIN.mode !== 'join' || $('joinCard').hidden) return;
     var d = { store: $('jStore').value, cash: $('jCash').checked, cashUntil: $('jCashUntil').value, kind: joinKind(), phones: phoneRows(), at: Date.now() };
     DRAFT.forEach(function (id) { d[id] = $(id).value; });
     mem.set('att:draft', JSON.stringify(d));
@@ -2317,6 +2327,7 @@
     var first = mode === 'first'; // 비밀번호가 없는 처음 온 직원: 인사 정보를 넣으면서 비밀번호를 정해요
     var mine = mode === 'mine' || first;
     JOIN.mode = mode;
+    if (onPC()) $('remember').checked = false; // 매장 PC에서는 정한 비밀번호를 기억하지 않아요
     var miss = (S.gate && S.gate.missing) || [];
     JOIN.hasRrn = first ? false : !mine; // 처음 차지할 때는 주민등록번호를 꼭 넣어요(사장님이 넣어 둔 것과 같아야 해요)
     JOIN.hasStart = first ? miss.indexOf('입사일') < 0 : false;
@@ -2375,6 +2386,7 @@
       $('jName').value = mem.get('att:join') || '';
       $('jStart').value = kstDate(0);
       $('jCode').value = LINK.code || '';
+      if (onPC()) mem.set('att:draft', null); // 매장 PC: 앞사람이 쓰던 내용(예전 판이 남긴 것)은 불러오지 않고 지워요
       var d = loadDraft();
       if (d) {
         DRAFT.forEach(function (id) { if (d[id]) $(id).value = d[id]; });
@@ -2461,15 +2473,19 @@
       $('jRrn1').value = ''; $('jRrn2').value = '';
       if (join) {
         mem.set('att:join', r.name);
-        mem.set('att:name', r.name);
-        mem.set('att:pin:' + r.name, f.pin); // 승인되면 바로 찍을 수 있게 이 폰에 기억(나중에 끌 수 있어요)
+        if (onPC()) {
+          mem.set('att:draft', null); // 매장 PC: 보낸 뒤 쓰던 내용(주소·계좌)과 이름·비밀번호를 남기지 않아요
+        } else {
+          mem.set('att:name', r.name);
+          if ($('remember').checked) mem.set('att:pin:' + r.name, f.pin); // 승인되면 바로 찍을 수 있게 이 폰에 기억(나중에 끌 수 있어요)
+        }
         showWait(r.name, r.store);
       } else if (first) {
         // 비밀번호가 정해졌고 이 폰이 등록됐어요. 이제 출근을 찍어요
         var who = S.me.name;
         S.me.pin = true;
         if (f.agreeLoc) S.me.agreed = true;
-        if ($('remember').checked) mem.set('att:pin:' + who, newPin);
+        if (!onPC() && $('remember').checked) mem.set('att:pin:' + who, newPin); // 매장 PC에는 남기지 않아요
         $('jPin').value = $('jPin2').value = '';
         pick(who);
         if ($('pin').value.trim() !== newPin) { $('pin').value = newPin; loadHome(); }
@@ -2549,7 +2565,10 @@
   }
   $('waitCheck').addEventListener('click', function () { note(''); checkJoin(false); });
   $('waitEdit').addEventListener('click', function () { openJoin('join'); });
-  $('waitBack').addEventListener('click', function () { show('pick'); });
+  $('waitBack').addEventListener('click', function () {
+    if (onPC()) mem.set('att:join', null); // 매장 PC: 다음 사람에게 남의 기다리는 화면이 뜨지 않게
+    show('pick');
+  });
   // 기다리는 화면을 켜 두면 30초마다(다른 앱에 갔다 오면 바로) 승인됐는지 저절로 확인해요
   function autoJoinCheck() { if (!$('waitCard').hidden && !document.hidden && mem.get('att:join')) checkJoin(true); }
   setInterval(autoJoinCheck, 30000);
@@ -2589,6 +2608,13 @@
   tick();
   setInterval(tick, 1000);
   paintInapp();
+  /* 매장 PC: 예전 판이 남긴 비밀번호·이름·쓰던 내용을 새 판으로 처음 열 때 한 번만 지워요(그 뒤 직접 [기억하기]를 켠 것은 그대로) */
+  if (onPC() && !mem.get('att:pcClean')) {
+    var oldKeys = [];
+    try { for (var ki = 0; ki < localStorage.length; ki++) oldKeys.push(localStorage.key(ki)); } catch (e) { /* 저장 공간을 못 읽으면 그냥 둬요 */ }
+    oldKeys.forEach(function (k) { if (/^att:(pin:|name$|draft$)/.test(k || '')) mem.set(k, null); });
+    mem.set('att:pcClean', '1');
+  }
   /* 빠르게 열기: 지난번에 받은 이름 목록이 있고 이 폰에서 고른 이름이 있으면, 목록을 다시 받기 전에 바로 내 화면을 열어요
      (내 오늘 기록과 이름 목록을 동시에 받아요). 새 목록이 오면 바뀐 것만 맞춰요 */
   var early = null;

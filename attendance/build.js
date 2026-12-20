@@ -19,6 +19,8 @@ function codeVersion(code, index, admin) {
  * 1MB가 넘으면 깃허브·앱 화면에서 뒷부분이 잘려서, 붙여넣을 때 '구문 오류'가 나요(2026-11-27).
  * 코드 뒤에 붙은 주석은 그대로 둬요(문자열 안의 // 와 헷갈리지 않게). @OnlyCurrentDoc 같은 Apps Script 표시는 남겨요.
  * Code.gs 는 ES5(문자열이 줄을 넘지 않아요)라서 줄 맨 앞의 // · /* 는 늘 주석이에요. 백틱(`)이 생기면 멈춰요.
+ * 코드 줄의 앞 들여쓰기도 빼요(상한까지 자리를 남기려고. 2026-12-20). 문자열이 줄을 넘지 않아서 뜻은 그대로예요.
+ * 줄 끝 \ 로 문자열을 다음 줄에 잇는 줄이 생기면 다음 줄 앞 빈칸이 문자열 안이라서 멈춰요.
  */
 function slim(code) {
   if (code.indexOf('`') >= 0) throw new Error('Code.gs 에 백틱(`)이 있어요. 여러 줄 문자열이 생기면 slim()이 주석을 잘못 뺄 수 있어서 멈췄어요.');
@@ -32,7 +34,11 @@ function slim(code) {
       if (KEEP.test(t)) out.push(line);
       continue;
     }
-    if (!t.startsWith('/*')) { out.push(line); continue; }
+    if (!t.startsWith('/*')) {
+      if (/\\$/.test(t)) throw new Error('Code.gs ' + (i + 1) + '번째 줄이 \\ 로 끝나요. 문자열을 다음 줄에 이으면 slim()이 앞 빈칸을 빼면서 글이 바뀌어서 멈췄어요.');
+      out.push(t);
+      continue;
+    }
     // 줄 맨 앞에서 시작하는 블록 주석: */ 가 나오는 줄까지
     const start = i;
     let rest = t.slice(2);

@@ -1012,21 +1012,26 @@ test('지원 근무: 다른 매장에서 출근하면 휴무표에 매장 이름
   const g = v3({ email: 'owner@example.com' });
   tgOn(g);
   g.gs.adminSetPlace('582941', '가산', GASAN.lat, GASAN.lng);
-  // 11/16: 김민우(왕십리 10:00)가 가산(12:00~21:00)으로 지원. 10:30 도착 → 지각 아님
-  g.setKst('2026-11-16 10:30');
+  // 11/16: 김민우(왕십리 10:00)가 계획 없이(휴무표·근무변경 없음) 가산(12:00~21:00) 반경에서 10:40에 출근 → 지각 아님
+  g.setKst('2026-11-16 10:40');
   const r1 = punch(g, '김민우', '0123', 'in', { ...GASAN, acc: 10 });
   assert.deepEqual([r1.late, r1.support], [0, '가산']);
   const row = g.sheet('출퇴근기록').rowDisplay(2);
   assert.deepEqual([row[3], row[4], row[14], row[15]], ['12:00', '21:00', '가산', '왕십리'], '예정 시간은 가산 기준, 찍은매장 가산, 소속 왕십리');
   assert.match(row[13], /다른 매장\(가산\)/);
   assert.equal(mark(g, '김민우', '2026-11-16'), '가산');
-  assert.equal(suspects(g).length, 0, '지원 근무는 의심 기록이 아니에요');
+  // 계획 없는 지원은 [의심기록]에 '다른 매장에서 찍음'과 자기 매장 기준 지각을 남겨요(집 근처 매장에서 찍고 늦게 가는 걸 사장님이 알게)
+  assert.deepEqual(suspects(g).map((x) => x[2]), ['다른 매장에서 찍음']);
+  assert.match(suspects(g)[0][3], /가산/);
+  assert.match(suspects(g)[0][3], /자기 매장\(왕십리\) 기준이면 지각 40분/);
   assert.equal(g.gs.adminToday('582941').list.find((x) => x.name === '김민우').place, '가산', '사장님 화면에 어디서 찍었는지 보여요');
-  // 11/17: 가산에 12:08 도착 → 지각 8분, 칸에는 '가산 12:08'
+  // 11/17: 사장님이 휴무표에 '가산'(지원)을 적어 둔 날. 가산에 12:08 도착 → 지각 8분, 칸에는 '가산 12:08', 의심기록은 안 남겨요
+  g.gs.setMark_('2026-11-17', '김민우', () => '가산');
   g.setKst('2026-11-17 12:08');
   const r2 = punch(g, '김민우', '0123', 'in', { ...GASAN, acc: 10 });
   assert.equal(r2.late, 8);
   assert.equal(mark(g, '김민우', '2026-11-17'), '가산 12:08');
+  assert.equal(suspects(g).length, 1, '계획된 지원은 의심 기록이 아니에요');
   // 정정이 승인돼 지각이 아니게 되면 시간만 지워지고 매장 이름은 남아요
   req(g, '김민우', '0123', 'fix', { date: '2026-11-17', type: 'in', time: '11:55', reason: '찍는 걸 깜빡함', to: 'admin' });
   g.gs.adminRequest('582941', reqRows(g)[0][0], true);
@@ -1037,6 +1042,7 @@ test('지원 근무: 다른 매장에서 출근하면 휴무표에 매장 이름
   const r3 = punch(g, '김민우', '0123', 'in', { ...GASAN, acc: 10 });
   assert.equal(r3.late, 5);
   assert.equal(mark(g, '김민우', '2026-11-18'), '가산 11:05');
+  assert.equal(suspects(g).length, 1, '근무변경이 잡힌 날도 의심 기록이 아니에요');
   // 쉬는 날(수요일 휴무인 이지은)이 왕십리로 지원: '휴무 왕십리'(쉬는 날 출근 대체휴무도 그대로)
   g.gs.setMark_('2026-11-19', '이지은', () => '휴무');
   g.setKst('2026-11-19 10:20');
@@ -1099,6 +1105,23 @@ test('기록 시간은 누른 순간: 줄이 너무 길면 오류 대신 "다시
   assert.throws(() => punch(g, '김민우', '0123', 'in'), /잠깐 밀렸어요. 다시 한 번 눌러주세요/);
   g.setLockBusy(false);
   assert.equal(punch(g, '김민우', '0123', 'in').time, '10:59');
+});
+
+test('기록 쓰기는 잠금을 잡은 뒤 [출퇴근기록]을 다시 읽어요: 잠금 전에 읽어 둔 사이 다른 실행이 출근을 적었으면 같은 날 줄을 또 만들지 않아요', () => {
+  const g = fresh();
+  g.setKst('2026-11-16 11:20');
+  const sh = g.sheet('출퇴근기록');
+  // 인사 정보 때문에 10:58에 막힌 출근(처음 누른 시각)
+  g.props.set('try:2026-11-16:김민우', JSON.stringify({ time: '10:58', min: 658, dist: 30, store: '왕십리', typed: 0, why: 'hr', dev: PHONE.김민우, ag: 1 }));
+  g.gs.MEMO_ = {};
+  // 이번 실행이 잠금 전에 기록을 읽어 둬요(adminTryPunch·tryAfterHr_처럼)
+  assert.equal(g.gs.findLog_(sh, '2026-11-16', '김민우'), null);
+  // 그 사이 다른 실행(직원이 인사 정보를 다 넣어서 저절로)이 10:58 출근을 적었어요
+  sh.getRange(sh.getLastRow() + 1, 1, 1, 16).setValues([['2026-11-16', '월', '김민우', '10:00', '20:00', '10:58', '', 58, 0, '', 11600, 30, '', '처음 누른 시각으로 적음', '왕십리', '왕십리']]);
+  const rows = sh.getLastRow();
+  const p = g.gs.person_('김민우'), t = JSON.parse(g.props.get('try:2026-11-16:김민우'));
+  assert.throws(() => g.gs.tryWrite_(g.gs.settings_(), p, t, g.gs.nowKst_(), '처음 누른 시각으로 적음(사장님이 11:20에 적음)'), /오늘은 이미 10:58에 출근을 찍었어요\./);
+  assert.equal(sh.getLastRow(), rows, '같은 날 줄이 또 생기지 않아요');
 });
 
 test('쉬운 비밀번호(1234 등)나 3명 이상 같은 번호면 바꾸라고 알려줘요', () => {
@@ -1327,13 +1350,74 @@ test('점장 화면: 자기 매장만 보고, 관리자 기능은 막혀요', ()
     () => g.gs.adminTelegram(MGR, TOKEN), () => g.gs.adminConfirmWishes(MGR, '')]) {
     assert.throws(f, /관리자\(사장님\)만/);
   }
-  g.gs.adminSetPlace(MGR, '왕십리', 37.5, 127.0);
+  g.gs.adminSetPlace(MGR, '왕십리', 37.5, 127.0, 10);
   assert.equal(g.gs.stores_()[0].lat, 37.5);
-  assert.throws(() => g.gs.adminSetPlace(MGR, '가산', 37.5, 127.0), /점장님 매장만/);
+  assert.throws(() => g.gs.adminSetPlace(MGR, '가산', 37.5, 127.0, 10), /점장님 매장만/);
   assert.throws(() => g.gs.adminToday({ name: '김민우', pin: '0123' }), /점장으로 등록돼 있지 않아요/);
   assert.throws(() => g.gs.adminToday({ name: '박점장', pin: '0000' }), /비밀번호가 틀렸어요/);
   assert.equal(suspects(g).at(-1)[2], '점장 화면 비밀번호 틀림');
   assert.equal(g.gs.adminToday('582941').role, 'admin');
+});
+
+test('점장이 매장 위치를 옮기면: 사장님 알림에 옮긴 거리, 150m 넘게 옮기면 [의심기록], 예전 위치는 남겨요. 오차를 안 보내면 안 받아요', () => {
+  const g = v3();
+  tgOn(g);
+  g.setKst('2026-11-16 15:00');
+  g.gs.adminSetPlace(MGR, '왕십리', 37.5, 127.0, 10);
+  g.gs.MEMO_ = {};
+  g.gs.adminSetPlace(MGR, '왕십리', 37.51, 127.0, 10); // 약 1.1km
+  const msg = sentTo(g, '555').at(-1);
+  assert.match(msg, /박점장 점장이 매장 위치를 다시 등록했어요/);
+  assert.match(msg, /예전 위치에서 약 1\.1km 옮김/);
+  g.gs.MEMO_ = {};
+  const moved = g.gs.suspectsAll_('2026-11-16').filter((s) => s.kind === '매장 위치 이동');
+  assert.ok(moved.length >= 1);
+  assert.equal(moved.at(-1).name, '박점장');
+  assert.match(moved.at(-1).detail, /왕십리 매장 위치를 약 1\.1km 옮김 \(예전 37\.500000, 127\.000000/);
+  const rec = g.gs.placeRecs_()['왕십리'];
+  assert.equal(rec.lat, '37.510000');
+  assert.deepEqual([rec.prev.lat, rec.prev.lng, rec.prev.by], ['37.500000', '127.000000', '박점장']);
+  // 조금(150m 안) 옮기면 알림에 거리만, [의심기록]은 안 늘어요
+  const n = moved.length;
+  g.gs.MEMO_ = {};
+  g.gs.adminSetPlace(MGR, '왕십리', 37.5105, 127.0, 10); // 약 56m
+  assert.match(sentTo(g, '555').at(-1), /예전 위치에서 약 56m 옮김/);
+  g.gs.MEMO_ = {};
+  assert.equal(g.gs.suspectsAll_('2026-11-16').filter((s) => s.kind === '매장 위치 이동').length, n);
+  // 점장은 오차(acc)를 꼭 보내야 해요(화면의 [다시 등록]은 늘 보내요. 직접 불러서 아무 좌표나 넣지 못하게)
+  for (const acc of [undefined, null, '']) assert.throws(() => g.gs.adminSetPlace(MGR, '왕십리', 37.6, 127.0, acc), /오차/);
+  g.gs.MEMO_ = {};
+  assert.equal(g.gs.placeRecs_()['왕십리'].lat, '37.510500', '막힌 건 안 바꿔요');
+  // 사장님은 그대로(오차 없이도 되고, 알림·[의심기록] 없음)
+  const sent = g.tg.sent.length;
+  g.gs.adminSetPlace('582941', '왕십리', STORE.lat, STORE.lng);
+  g.gs.MEMO_ = {};
+  assert.equal(g.tg.sent.length, sent);
+  assert.equal(g.gs.suspectsAll_('2026-11-16').filter((s) => s.kind === '매장 위치 이동').length, n);
+});
+
+test('점장이 매장 위치를 150m 안으로 여러 번 나눠 옮겨도: 처음 위치에서 멀어지면 [의심기록]·알림에 처음 좌표가 나오고, 사장님 [설정]에도 보여요', () => {
+  const g = v3(); // 사장님이 등록한 왕십리 위치는 37.5665, 126.978
+  tgOn(g);
+  g.setKst('2026-11-16 15:00');
+  const step = 140 / 111195; // 북쪽으로 약 140m(위도 1도 ≈ 111.2km)
+  let mgrInfo = null;
+  for (let i = 1; i <= 4; i++) { g.gs.MEMO_ = {}; mgrInfo = g.gs.adminSetPlace(MGR, '왕십리', STORE.lat + step * i, STORE.lng, 10); }
+  g.gs.MEMO_ = {};
+  const moved = g.gs.suspectsAll_('2026-11-16').filter((s) => s.kind === '매장 위치 이동');
+  assert.equal(moved.length, 2, '처음 위치(또는 지난번에 남긴 곳)에서 150m 넘게 멀어질 때마다 남겨요: ' + JSON.stringify(moved));
+  assert.match(moved[0].detail, /약 140m 옮김 .*처음 위치 37\.566500, 126\.978000에서 약 280m/);
+  assert.match(moved[1].detail, /처음 위치 37\.566500, 126\.978000에서 약 560m/);
+  const msgs = sentTo(g, '555').slice(-4);
+  assert.doesNotMatch(msgs[0], /처음 위치/, '처음 옮길 때는 예전 위치가 곧 처음 위치예요');
+  for (const t of msgs.slice(1)) assert.match(t, /처음 위치 37\.566500, 126\.978000에서 약 \d+m/);
+  // 사장님 [설정] 매장 줄에 처음 좌표(되돌릴 수 있게). 점장 화면에는 안 보여요
+  assert.match(g.gs.info_(g.gs.settings_()).stores.find((s) => s.name === '왕십리').placeFrom, /처음 위치 37\.566500, 126\.978000에서 약 560m/);
+  assert.equal(mgrInfo.stores[0].placeFrom, '');
+  // 사장님이 다시 등록하면 그곳이 처음 위치예요
+  g.gs.adminSetPlace('582941', '왕십리', STORE.lat, STORE.lng);
+  g.gs.MEMO_ = {};
+  assert.equal(g.gs.info_(g.gs.settings_()).stores.find((s) => s.name === '왕십리').placeFrom, '');
 });
 
 test('직원 텔레그램 알림 켜기: 링크 → [시작] → 연결 확인. 사장님 연결은 직원 메시지를 건너뛰어요', () => {
@@ -3573,6 +3657,30 @@ test('[직원]에 같은 이름이 두 줄: 퇴사 줄과 근무 줄이면 근�
   assert.deepEqual(plain(g.gs.adminToday('582941').dups), ['김민우']);
 });
 
+test('빈칸만 다른 이름(김민우·김 민우)은 이름 바꾸기·입사 등록·승인에서 막고, 이미 둘 다 있으면 [오늘]에 알려줘요(재고 앱은 빈칸을 빼고 사람을 찾아서 둘 다 로그인이 막혀요)', () => {
+  const g = v3();
+  g.setKst('2026-11-16 14:00');
+  assert.throws(() => g.gs.adminRename('582941', '이지은', '김 민우'), /이미 있는 이름/);
+  assert.throws(() => g.gs.joinSubmit(joinForm({ name: '김 민우' })), /이미 직원 명단에 있는 이름/);
+  g.gs.joinSubmit(joinForm()); // 한신입(승인 대기)
+  assert.throws(() => g.gs.joinSubmit(joinForm({ name: '한 신입', device: 'abababababababab' })), /같은 이름으로 승인을 기다리는 등록이 있어요/);
+  assert.throws(() => g.gs.adminJoin('582941', '한신입', true, { name: '김 민우' }), /이미 있는 이름/);
+  assert.throws(() => g.gs.adminRename('582941', '이지은', '한 신입'), /이미 있는 이름/, '승인 대기 이름도 봐요');
+  // 등록을 받은 뒤에 [직원]에 빈칸만 다른 사람이 생겼으면 그대로 승인해도 막혀요
+  const st = g.sheet('직원');
+  st.getRange(7, 1, 1, 3).setValues([['한 신입', '가산', '2468']]);
+  g.gs.MEMO_ = {};
+  assert.throws(() => g.gs.adminJoin('582941', '한신입', true), /빈칸만 다른/);
+  g.gs.MEMO_ = {};
+  assert.ok(g.gs.hrFind_('한신입', '승인 대기'), '승인 안 된 채 그대로 기다려요');
+  // 이미 둘 다 근무 중이면 [오늘]의 같은 이름 알림에 둘 다 보여요
+  st.getRange(8, 1, 1, 3).setValues([['이 지은', '가산', '2222']]);
+  g.gs.MEMO_ = {};
+  assert.deepEqual(plain(g.gs.adminToday('582941').dups).sort(), ['이 지은', '이지은'].sort(), '한 신입은 승인 대기와만 겹쳐서 [직원] 두 줄은 아니에요');
+  // 자기 이름의 빈칸만 고치는 건 돼요
+  assert.equal(plain(g.gs.adminRename('582941', '박점장', '박 점장')).name, '박 점장');
+});
+
 test("[인사] '승인 대기'를 손으로 '근무'로 바꾸면 앱에서 승인한 것처럼 처리해요. 안 되면 되돌리고 이유를 메모로", () => {
   const g = v3();
   g.setKst('2026-11-16 14:00');
@@ -3736,6 +3844,46 @@ test('자정을 넘겨 퇴근하면 어제 줄에 적고, 조퇴로 보지 않�
   // 정정으로 '퇴근 00:20'을 넣어도 조퇴가 아니에요
   assert.deepEqual(plain(g.gs.calc_('12:00', '21:00', '11:55', '00:20', 10000, 0)), { late: 0, early: 0, work: 745, deduct: 0 });
   assert.equal(g.gs.calc_('12:00', '21:00', '11:55', '20:00', 10000, 0).early, 60, '보통 조퇴는 그대로');
+});
+
+test('출근 전에 누른 퇴근은 출근을 찍으면 지워요(자정 넘긴 근무로 읽혀 23시간 넘게 일한 걸로 적히지 않게)', () => {
+  const g = fresh();
+  g.gs.setSetting_('퇴근확인', '함'); // 퇴근 안 찍음 알림·안내를 켠 가게
+  g.setKst('2026-11-16 09:55');
+  punch(g, '김민우', '0123', 'out'); // 출근 버튼 옆 퇴근을 잘못 누름
+  g.setKst('2026-11-16 09:56');
+  const r = punch(g, '김민우', '0123', 'in');
+  assert.equal(r.work, null, '근무시간은 퇴근을 찍어야 나와요');
+  const log = g.sheet('출퇴근기록');
+  assert.equal(log.getLastRow(), 2, '같은 줄이에요');
+  const row = log.rowDisplay(2);
+  assert.deepEqual([row[5], row[6], row[9], row[12]], ['09:56', '', '', ''], '출근 09:56, 퇴근·근무·퇴근거리는 비워요');
+  assert.match(row[13], /출근 전에 찍은 퇴근 09:55 지움/);
+  // 밤 마감: 퇴근 안 찍음으로 나와요
+  g.setKst('2026-11-16 23:40');
+  g.gs.MEMO_ = {};
+  const res = plain(g.gs.dailyClose_(g.gs.settings_(), '2026-11-16', { dry: true }));
+  assert.ok(res.noOut.some((x) => /김민우/.test(x)), res.text);
+});
+
+test('새 폰 출근 시도를 처음 누른 시각으로 나중에 적어도, 그 시각보다 늦게 찍은 진짜 퇴근은 지우지 않아요', () => {
+  const g = fresh();
+  g.setKst('2026-11-16 09:58');
+  punch(g, '김민우', '0123', 'in'); // 이 폰(iPhone)이 등록돼요
+  g.setKst('2026-11-16 20:00');
+  punch(g, '김민우', '0123', 'out');
+  g.setKst('2026-11-17 09:58');
+  assert.throws(() => punch(g, '김민우', '0123', 'in', NEAR, 'n0n0n0n0n0n0n0n0', 'Android 크롬'), /등록된 폰이 아니에요/);
+  g.setKst('2026-11-17 21:00');
+  punch(g, '김민우', '0123', 'out'); // 예전 폰으로 퇴근만 찍었어요
+  g.setKst('2026-11-17 21:30');
+  const r = plain(g.gs.adminTryPunch('582941', '김민우'));
+  assert.equal(r.tried.time, '09:58');
+  const log = g.sheet('출퇴근기록');
+  let row = null;
+  for (let i = 2; i <= log.getLastRow(); i++) { const v = log.rowDisplay(i); if (v[0] === '2026-11-17' && v[2] === '김민우') row = v; }
+  assert.deepEqual([row[5], row[6], row[9]], ['09:58', '21:00', String(21 * 60 - (9 * 60 + 58))], '출근 09:58, 퇴근 21:00 그대로, 근무시간도 계산돼요');
+  assert.doesNotMatch(row[13], /지움/);
 });
 
 test('휴무표 매장 칸: setup이 예전 매장 이름을 지금 이름으로 바꾸고, [직원] 탭과 다른 줄은 지금 매장 묶음으로 옮겨요', () => {

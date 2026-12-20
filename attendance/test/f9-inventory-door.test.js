@@ -3202,6 +3202,16 @@ test('빌드: 지금 dist는 상한 안이고, 넘으면 파일을 쓰기 전에
   const tail = src.slice(src.indexOf('require.main === module'));
   assert.ok(tail.indexOf('checkSize(') > 0);
   assert.ok(tail.indexOf('checkSize(') < tail.indexOf('writeFileSync'));
+  // 급한 고침 중에 상한에 막히지 않게 늘 2만 바이트 넘게 남겨 둬요(모자라면 지금 알게)
+  const n = Buffer.byteLength(build.bundle(), 'utf8');
+  assert.ok(n <= build.MAX_DIST_BYTES - 20000, 'dist/Code.gs ' + n + '바이트: 상한까지 2만 바이트도 안 남았어요');
+});
+
+test('빌드: 붙여넣을 파일은 줄 앞 빈칸도 빼고, 줄 끝 \\ 로 문자열을 잇는 줄이 생기면 멈춰요', () => {
+  const build = require('../build');
+  assert.equal(build.slim('function a() {\n  // 설명\n  var s = \'  안 빈칸\'; // 꼬리\n\treturn s;\n}\n'),
+    'function a() {\nvar s = \'  안 빈칸\'; // 꼬리\nreturn s;\n}\n');
+  assert.throws(() => build.slim('var s = \'가\\\n  나\';\n'), /\\/);
 });
 
 test('빌드: 맨 위 안내에 처음 설치와 코드 바꾼 뒤(새 버전)가 있어요', () => {

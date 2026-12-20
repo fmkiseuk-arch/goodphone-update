@@ -326,12 +326,16 @@ function punch(req) {
   var sched = schedFor_(p, now.date); // 오늘 근무시간도 미리 읽어 둬요
   // 지원 근무(다른 매장에서 찍음): 지각은 지원 간 매장 시간 기준이에요. 그날 [근무변경]으로 시간을 따로 정해 뒀으면 그걸 써요
   var away = place.store && p.store && place.store !== p.store ? storeOf_(place.store) : null;
+  var own = sched, changed = changes_().some(function (r) { return parseDate_(r[0]) === now.date && String(r[1]).trim() === p.name; });
+  // 위치로만 잡힌 지원 출근인데 휴무표(지원 매장·대타)·근무변경에 계획이 없으면 [의심기록]에도 남겨요(찍은 뒤에. README '다른 매장에서 찍음')
+  var mk0 = type === 'in' && away && !changed ? String(dayMark_(p.name, now.date) || '') : '';
+  var unplanned = type === 'in' && away && !changed && mk0.indexOf('대타') < 0 && supportOf_(mk0, storeNames_()) !== away.name;
   if (!away) {
     var ts = typedAway_(set, p, now.date, place, req);
     if (ts) { away = ts; place = { dist: place.dist, store: ts.name, memo: (place.memo ? place.memo + ', ' : '') + '휴무표에 적힌 지원 매장' }; }
   }
   // 원래 근무하는 날만 지원 간 매장 시간으로 봐요(쉬는 날 지원은 지각이 아니에요. 자기 매장에 나온 쉬는 날과 같게)
-  if (away && sched && away.open != null && !changes_().some(function (r) { return parseDate_(r[0]) === now.date && String(r[1]).trim() === p.name; })) {
+  if (away && sched && away.open != null && !changed) {
     sched = { start: away.open, end: away.close };
   }
   // 인사 정보 때문에 막혔던 출근이 풀린 뒤 그 폰으로 TRY_MIN분 안에 다시 누르면 처음 누른 시각으로 찍어요
@@ -343,6 +347,10 @@ function punch(req) {
   }
   var w = punchWrite_(set, p, type, at, place, sched, away, tmemo, needIn);
   var v = w.v;
+  if (unplanned) {
+    var ownLate = own ? calc_(fmtTime_(own.start), '', at.time, '', 0, set.grace).late : 0; // 지원 간 매장 시간 때문에 지워진 지각
+    logSuspect_(p.name, '다른 매장에서 찍음', place.store + ' 출근 ' + at.time + ' · 휴무표·근무변경에 계획 없음' + (ownLate ? ' · 자기 매장(' + p.store + ') 기준이면 지각 ' + ownLate + '분' : ''));
+  }
   if (tmemo) {
     tryDone_(now.date, p.name);
     logSuspect_(p.name, '처음 누른 시각으로 적음', '다시 눌러서 출근 ' + t0.time + '로 적음 (' + now.time + '에 · ' + (TRY_WHY[t0.why] || '출근이 막힘') + tryDist_(t0) + ')');
@@ -392,6 +400,7 @@ function punchWrite_(set, p, type, now, place, sched, away, memo, needIn) {
   var lock = LockService.getScriptLock();
   if (!lock.tryLock(30000)) throw new Error('지금 찍는 사람이 많아서 잠깐 밀렸어요. 다시 한 번 눌러주세요.');
   try {
+    logForget_(); // 잠그기 전에 읽어 둔 기록(adminTryPunch·tryAfterHr_)은 그 사이 다른 실행이 출근을 적었을 수 있어요. 잠근 뒤 다시 읽어요
     var sh = sheet_(SHEETS.log);
     var found = findLog_(sh, now.date, p.name);
     if (type === 'out' && now.min < 5 * 60 && !(found && found.vals[C.tIn])) {
@@ -415,6 +424,14 @@ function punchWrite_(set, p, type, now, place, sched, away, memo, needIn) {
     }
     if (type === 'in') {
       if (v[C.tIn]) throw new Error('오늘은 이미 ' + v[C.tIn] + '에 출근을 찍었어요.');
+      var o0 = parseTime_(v[C.tOut]);
+      // 출근 전에 찍은 퇴근(버튼을 잘못 누름 등): 그대로 두면 자정 넘긴 근무로 읽혀 23시간 넘게 일한 걸로 적혀요. 메모에 남기고 지워요
+      // 처음 누른 시각으로 나중에 적는 출근(tryWrite_)보다 늦은 퇴근은 진짜 퇴근이라 그대로 둬요
+      if (v[C.tOut] && (o0 == null || o0 <= now.min)) {
+        v[C.memo] = addMemo_(v[C.memo], '출근 전에 찍은 퇴근 ' + v[C.tOut] + ' 지움');
+        v[C.tOut] = '';
+        v[C.dOut] = '';
+      }
       v[C.tIn] = now.time;
       v[C.dIn] = place.dist;
       var ahead = lateMemo_(p.name, now.date); // [늦어요]로 미리 알린 날: 기록 메모에 '미리 알림: 20분'(지각은 평소처럼 적혀요)
@@ -1036,6 +1053,7 @@ function missingOut_(name, today) {
   var tail = logTail_();
   if (tail.last < 2) return null;
   var vals = tail.vals;
+  if (!tail.ordered) { vals = []; for (var k = 7; k >= 1; k--) vals = vals.concat(logPick_(addDays_(today, -k))); } // 정렬돼 날짜 순이 아니면 날짜로 골라요
   var asked = {};
   readReqs_().forEach(function (r) {
     if (r.name === name && r.kind === '정정' && r.state === '대기' && r.what.indexOf('퇴근') === 0) asked[r.date] = true;
@@ -1053,11 +1071,15 @@ function missingOut_(name, today) {
   return null;
 }
 
-/** 직원이 직접 비밀번호 바꾸기. */
-function changePin(name, pin, newPin) {
+/** 직원이 직접 비밀번호 바꾸기. device: 이 폰 번호(폰확인을 하면 등록된 내 폰이어야 해요). */
+function changePin(name, pin, newPin, device) {
   var p = person_(name);
   if (!p.pin) throw new Error('아직 비밀번호가 없어요. 출근을 찍을 때 정하면 돼요.');
-  checkPin_(p, pin);
+  checkPin_(p, pin, false, device);
+  // 폰확인을 하면 등록된 내 폰에서만 바꿔요(남이 맞혀 본 비밀번호로 자기 폰에서 바꾸면 내가 다음 출근 때 막혀요)
+  if (settings_().device !== '안함' && (p.deviceIds || []).length && !hasDev_(p, cleanDevId_(device))) {
+    throw new Error('비밀번호는 등록된 내 폰에서만 바꿀 수 있어요. 이 폰으로 출근을 한 번 찍은 뒤(새 폰이면 사장님 승인 뒤) 다시 해주세요. 급하면 사장님께 말하면 바로 바꿔 줘요.');
+  }
   newPin = String(newPin == null ? '' : newPin).trim();
   if (!/^\d{4,6}$/.test(newPin)) throw new Error('새 비밀번호는 숫자 4~6자리로 정해주세요.');
   if (newPin === p.pin) throw new Error('지금 비밀번호와 같아요. 다른 번호로 정해주세요.');
@@ -1353,7 +1375,7 @@ function adminToday(cred) {
     // 예전 휴무표를 아직 안 가져왔고 지난달 탭도 없어요: 월차(이월·부여)가 0부터 시작해요 → [오늘] 맨 위에 알려요
     noOld: admin && !oldInfo_() && !monthSheet_(prevYm_(now.ym)),
     gone: !admin ? [] : hrRows_().filter(function (h) { return h.state === '퇴사'; }).map(function (h) { return h.name; }),
-    dups: admin ? dupNames_() : [], // [직원] 탭에 근무 중인 같은 이름이 두 줄
+    dups: admin ? dupNames_(true) : [], // [직원] 탭에 근무 중인 같은 이름이 두 줄(빈칸만 다른 이름도)
     ghosts: admin ? sameAsGone_() : [], // 퇴사한 같은 이름 줄이 있는 새 직원(같은 사람인지 확인 필요)
     date: now.date, dow: DOW[now.dow], time: now.time, list: list, info: info_(set, a),
     holiday: holidays_()[now.date] || '',
@@ -1512,6 +1534,8 @@ function adminSetPlace(cred, store, lat, lng, acc) {
   var st = storeOf_(String(store == null ? '' : store).trim());
   if (!st) throw new Error('[매장] 탭에 없는 매장이에요: ' + store);
   if (a.role !== 'admin' && a.stores.indexOf(st.name) < 0) throw new Error('점장님 매장만 등록할 수 있어요.');
+  // 점장은 오차를 꼭 보내야 해요(화면의 [다시 등록]은 늘 보내요. 직접 불러서 아무 좌표나 넣지 못하게)
+  if (a.role !== 'admin' && acc == null) throw new Error('위치 오차를 몰라서 등록할 수 없어요. 매장 안에서 [다시 등록]을 눌러주세요.');
   var sh = sheet_(SHEETS.store);
   var la = lat.toFixed(6), ln = lng.toFixed(6);
   sh.getRange(st.row, st.cLat + 1).setNumberFormat('@').setValue(la);
@@ -1519,9 +1543,31 @@ function adminSetPlace(cred, store, lat, lng, acc) {
   forget_('stores');
   var now = nowKst_();
   var recs = placeRecs_();
-  recs[st.name] = { lat: la, lng: ln, at: now.date + ' ' + now.time, acc: acc == null ? null : Math.round(acc), by: a.role === 'admin' ? '' : a.name };
+  // 예전 위치(prev)를 남겨요(잘못 옮겼으면 되돌릴 수 있게). 얼마나 옮겼는지는 점장이 했을 때 사장님 알림·[의심기록]에
+  // 처음 위치(base): 사장님이 등록한 곳(시트에 손으로 적은 곳, 없으면 점장이 처음 옮기기 전 곳). 사장님이 다시 등록하면 그곳이 처음 위치예요
+  // 잰 곳(chk): 처음 위치, 또는 지난번에 [의심기록]에 남긴 곳. 150m 안으로 여러 번 나눠 옮겨도 여기서 150m 넘게 멀어지면 남겨요
+  var old = recs[st.name], prev = null, moved = null, base = null, chk = null, fromBase = null;
+  if (st.lat != null && st.lng != null) {
+    moved = Math.round(distance_(st.lat, st.lng, lat, lng));
+    var same = old && Math.abs(Number(old.lat) - st.lat) < 5e-7 && Math.abs(Number(old.lng) - st.lng) < 5e-7;
+    prev = { lat: st.lat.toFixed(6), lng: st.lng.toFixed(6), at: same ? old.at : '', by: same ? old.by || '' : '' };
+    base = same && old.base ? old.base : { lat: prev.lat, lng: prev.lng };
+    chk = same && old.chk ? old.chk : base;
+    fromBase = distance_(Number(base.lat), Number(base.lng), lat, lng);
+  }
+  // 150m 넘게 옮기면 매장이 아닌 곳에서 등록했을 수 있어요(위치 점검이 몇백 m 틀린 매장을 다시 등록하라고도 해서 막지는 않아요)
+  var far = a.role !== 'admin' && moved != null && (moved > 150 || (fromBase > 150 && distance_(Number(chk.lat), Number(chk.lng), lat, lng) > 150));
+  var mgr = a.role !== 'admin';
+  recs[st.name] = { lat: la, lng: ln, at: now.date + ' ' + now.time, acc: acc == null ? null : Math.round(acc), by: mgr ? a.name : '', prev: prev,
+    base: mgr ? base : null, chk: mgr ? (far ? { lat: la, lng: ln } : chk) : null };
   PropertiesService.getScriptProperties().setProperty('places', JSON.stringify(recs));
-  if (a.role !== 'admin') notify_(a.set, '[' + st.name + '] 매장 위치 등록', a.name + ' 점장이 매장 위치를 ' + (st.lat != null ? '다시 ' : '') + '등록했어요.');
+  if (mgr) {
+    var fromTxt = base && fromBase > 150 && (base.lat !== prev.lat || base.lng !== prev.lng) ? ' 처음 위치 ' + base.lat + ', ' + base.lng + '에서 약 ' + fmtDist_(fromBase) + '.' : '';
+    notify_(a.set, '[' + st.name + '] 매장 위치 등록', a.name + ' 점장이 매장 위치를 ' + (st.lat != null ? '다시 ' : '') + '등록했어요.' +
+      (moved != null ? ' 예전 위치에서 약 ' + fmtDist_(moved) + ' 옮김.' : '') + fromTxt +
+      (far ? '\n매장이 아닌 곳에서 등록했을 수 있어요. 예전 좌표: ' + prev.lat + ', ' + prev.lng + '(잘못 옮겼으면 시트 [매장] 탭 위도·경도에 다시 적어주세요)' : ''));
+    if (far) logSuspect_(a.name, '매장 위치 이동', st.name + ' 매장 위치를 약 ' + fmtDist_(moved) + ' 옮김 (예전 ' + prev.lat + ', ' + prev.lng + ' → ' + la + ', ' + ln + ' · 오차 ' + Math.round(acc) + 'm)' + fromTxt.replace(/\.$/, ''));
+  }
   return info_(settings_(), a);
 }
 
@@ -1536,10 +1582,13 @@ function placeView_(st, recs, admin) {
   var r = recs[st.name];
   var same = r && Math.abs(Number(r.lat) - st.lat) < 5e-7 && Math.abs(Number(r.lng) - st.lng) < 5e-7;
   if (!same) return { placeBy: '', typed: true };
+  // 사장님 화면: 점장이 처음 위치에서 150m 넘게 옮겼으면 처음 좌표를 보여줘요(잘못 옮겼으면 되돌릴 수 있게)
+  var b = admin && r.base, d = b ? distance_(Number(b.lat), Number(b.lng), st.lat, st.lng) : 0;
   return {
     placeBy: '앱으로 등록 · ' + mmdd_(String(r.at).slice(0, 10)) + ' ' + String(r.at).slice(11) + (r.acc != null ? ' · 오차 ' + r.acc + 'm' : '') +
       (admin && r.by ? ' · ' + r.by + ' 점장' : ''),
     typed: false,
+    from: d > 150 ? '점장이 처음 위치 ' + b.lat + ', ' + b.lng + '에서 약 ' + fmtDist_(d) + ' 옮겼어요. 잘못 옮겼으면 시트 [매장] 탭 위도·경도에 처음 좌표를 다시 적어주세요.' : '',
   };
 }
 
@@ -3373,6 +3422,7 @@ function dailyClose_(set, date, opts) {
   add('공휴일 출근', res.holWork, set.subMode === '휴무날·공휴일' ? piled : '');
   add('지원 근무(다른 매장에서 출근)', res.support);
   if (lines.length === 1) lines.push('빠진 기록 없이 모두 정상이에요.');
+  if (!logTail_().ordered) lines.push('', '[출퇴근기록] 줄 순서가 바뀌었어요 → 날짜 칸으로 오름차순(A→Z) 정렬해 주세요(그대로 두면 느려져요)');
   // 내일 사람이 모자란 매장([매장] 최소인원. 비우면 아무도 없는 매장만). 여기서 오류가 나도 마감 정리는 그대로 보내요
   try { res.thin = thinLines_(addDays_(date, 1), ctx); } catch (err) { console.error(err); res.thin = []; }
   if (res.thin.length) lines.push('', whenOf_(addDays_(date, 1)) + ' 사람이 모자란 매장 ' + res.thin.length + '곳 → 휴무를 다시 보거나 지원·대타를 정해 주세요', res.thin.join('\n'));
@@ -3980,7 +4030,7 @@ function joinSubmit(f) {
   lock.waitLock(30000);
   try {
     staff_().forEach(function (x) {
-      if (x.name === d.name && x.active) throw new Error('이미 직원 명단에 있는 이름이에요. 본인이면 처음 화면에서 이름을 누르세요. 동명이인이면 이름 뒤에 구분을 붙여주세요(예: ' + d.name + 'B).');
+      if (x.active && invNameKey_(x.name) === invNameKey_(d.name)) throw new Error('이미 직원 명단에 있는 이름이에요. 본인이면 처음 화면에서 이름을 누르세요. 동명이인이면 이름 뒤에 구분을 붙여주세요(예: ' + d.name + 'B).');
       if (dev && hasDev_(x, dev) && x.active) throw new Error('이 폰은 ' + x.name + ' 님 폰으로 등록돼 있어요. 본인 폰으로 등록해주세요.');
     });
     var mine = null, waiting = 0;
@@ -3994,7 +4044,7 @@ function joinSubmit(f) {
         throw new Error('이 폰으로 이미 ' + h.name + ' 님 입사 등록을 보냈어요. 다른 분은 자기 폰으로 등록해 주세요. 이름을 잘못 적은 거라면 사장님께 말하면 승인할 때 고쳐 줘요.');
       }
       if (same) mine = h; // 같은 폰에서 같은 이름으로 다시 보내면(고쳐서) 덮어써요
-      else if (h.name === d.name) throw new Error('같은 이름으로 승인을 기다리는 등록이 있어요. 사장님께 말씀해주세요.');
+      else if (invNameKey_(h.name) === invNameKey_(d.name)) throw new Error('같은 이름으로 승인을 기다리는 등록이 있어요. 사장님께 말씀해주세요.'); // 빈칸만 달라도 같은 이름(재고 앱은 빈칸을 빼고 사람을 찾아요)
     });
     if (!mine && waiting >= 20) throw new Error('승인을 기다리는 등록이 너무 많아요. 사장님께 말씀해주세요.');
     PropertiesService.getScriptProperties().deleteProperty('joinNo:' + (dev || 'n:' + d.name)); // 반려된 뒤 다시 보내는 것
@@ -4245,6 +4295,8 @@ function adminJoin(pin, name, ok, opts) {
         // 이름을 바꿔서 승인. 신입 폰은 등록한 폰으로 알아봐요
         if (!/^[가-힣A-Za-z][가-힣A-Za-z0-9 ]{0,19}$/.test(newName) || newName === TEST_NAME) throw new Error('이름을 확인해주세요. (한글·영문, 뒤에 숫자·영문 구분을 붙일 수 있어요)');
         if (findStaff_(newName) || hrFind_(newName) || hrFind_(newName, HR_WAIT)) throw new Error(newName + ' 은(는) 이미 있는 이름이에요. 다른 구분을 붙여주세요.');
+        var taken0 = nameTaken_(newName, null, h.row);
+        if (taken0) throw new Error(newName + ' 은(는) 이미 있는 이름이에요(' + taken0 + ' 님과 빈칸만 달라요). 다른 구분을 붙여주세요.');
         edit.name = newName;
       }
       var newStore = clean_(opts.store, 30);
@@ -4302,6 +4354,11 @@ function approveJoin_(h, opts) {
     if (x.name !== h.name && j.dev && hasDev_(x, j.dev) && x.active) throw new Error('이 폰은 ' + x.name + ' 님 폰으로 등록돼 있어서 승인할 수 없어요.');
   });
   if (old && old.active) throw new Error(h.name + ' 님은 이미 직원 명단에 있어요. 이 등록은 거절하고 [직원] 탭에서 정보를 확인해주세요.');
+  staff_().forEach(function (x) {
+    if (x.active && x.name !== h.name && invNameKey_(x.name) === invNameKey_(h.name)) {
+      throw new Error(h.name + ' 님과 빈칸만 다른 ' + x.name + ' 님이 이미 직원 명단에 있어요(재고 앱에서 둘 다 로그인이 막혀요). 이름 뒤에 구분을 붙여서 승인해 주세요. 예: ' + h.name + 'B');
+    }
+  });
   var row = old ? old.row : appendStaff_(h.name);
   var cells = {
     // 동의: 입사 등록 때 출퇴근 확인(위치) 동의도 했으면 적어요. 안 했으면 비워 둬서 첫 출근 때 다시 물어봐요(예전 등록은 한 칸 동의라 했다고 봐요)
@@ -5920,6 +5977,8 @@ function adminRename(pin, name, newName) {
   try {
     var h = hrNeedRow_(name);
     if (findStaff_(newName) || hrFind_(newName) || hrFind_(newName, HR_WAIT)) throw new Error(newName + ' 은(는) 이미 있는 이름이에요. 다른 구분을 붙여주세요.');
+    var taken = nameTaken_(newName, name, h.row); // 자기 이름의 빈칸만 고치는 건 돼요
+    if (taken) throw new Error(newName + ' 은(는) 이미 있는 이름이에요(' + taken + ' 님과 빈칸만 달라요). 다른 구분을 붙여주세요.');
     var now = nowKst_();
     staff_().forEach(function (p) { if (p.name === name) setStaffCell_(p.row, '이름', newName); });
     hrWrite_(h.row, { name: newName, moves: addMove_(h.moves, now.date + ' 이름 바꿈(' + name + ' → ' + newName + ')') });
@@ -6923,7 +6982,7 @@ function invLogIndex_(dates) {
       if (need[d]) idx[d + '|' + String(v[C.name]).trim()] = v;
     });
   }
-  if (tail.first > 2 && old) put(sheet_(SHEETS.log).getRange(2, 1, tail.first - 2, LOG_HEAD.length).getDisplayValues());
+  if (tail.first > 2 && (old || !tail.ordered)) put(sheet_(SHEETS.log).getRange(2, 1, tail.first - 2, LOG_HEAD.length).getDisplayValues()); // 정렬돼 날짜 순이 아니면 오늘 줄도 앞쪽에
   put(tail.vals);
   return idx;
 }
@@ -10050,12 +10109,29 @@ function findStaff_(name) {
   return p;
 }
 
-/** [직원] 탭에 근무 중인 같은 이름이 두 줄 이상인 이름들(기록이 이름으로 묶여서 섞여요. 구분 글자를 붙여야 해요). */
-function dupNames_() {
-  var n = {}, out = [];
-  staff_().forEach(function (p) { if (p.active) n[p.name] = (n[p.name] || 0) + 1; });
-  Object.keys(n).forEach(function (k) { if (n[k] > 1) out.push(k); });
+/** [직원] 탭에 근무 중인 같은 이름이 두 줄 이상인 이름들(기록이 이름으로 묶여서 섞여요. 구분 글자를 붙여야 해요).
+ * byKey: 빈칸만 다른 이름(김민우·김 민우)도 같은 이름으로 봐요(재고 앱은 빈칸을 빼고 사람을 찾아서 둘 다 로그인이 막혀요). 적힌 이름을 그대로 다 돌려줘요. */
+function dupNames_(byKey) {
+  var n = {}, names = {}, out = [];
+  staff_().forEach(function (p) {
+    if (!p.active) return;
+    var k = byKey ? invNameKey_(p.name) : p.name;
+    n[k] = (n[k] || 0) + 1;
+    names[k] = names[k] || [];
+    if (names[k].indexOf(p.name) < 0) names[k].push(p.name);
+  });
+  Object.keys(n).forEach(function (k) { if (n[k] > 1) out = out.concat(names[k]); });
   return out;
+}
+
+/** 빈칸만 다른 같은 이름이 이미 있으면 그 이름(없으면 ''). 근무 중인 [직원]과 [인사] 모든 줄(승인 대기 포함)을 봐요.
+ * 재고 앱은 이름의 빈칸을 빼고 사람을 찾아서, 김민우·김 민우가 같이 있으면 둘 다 로그인이 막혀요.
+ * exceptName: 이 이름의 줄은 빼요(이름을 바꾸는 그 사람). exceptRow: 이 [인사] 줄은 빼요(승인하며 이름을 바꾸는 등록). */
+function nameTaken_(newName, exceptName, exceptRow) {
+  var key = invNameKey_(newName), hit = '';
+  staff_().forEach(function (p) { if (!hit && p.active && p.name !== exceptName && invNameKey_(p.name) === key) hit = p.name; });
+  hrRows_().forEach(function (h) { if (!hit && h.row !== exceptRow && h.name !== exceptName && invNameKey_(h.name) === key) hit = h.name; });
+  return hit;
 }
 
 /** 매장 순서([매장] 탭 순서), 같은 매장은 [직원] 탭 순서. */
@@ -10147,15 +10223,33 @@ function moveFrom_(r) { var m = r && r.kind === '바꾸기' ? /^(\d{4}-\d{2}-\d{
 /**
  * [출퇴근기록] 마지막 500줄. 이번 실행에서 한 번만 읽어요(기록을 쓰면 잊어요: logForget_).
  * 오늘·어제 줄은 늘 맨 아래에 붙어서 여기에 다 있어요(하루에 500줄 넘게 쓰지 않아요).
+ * 단, 사장님이 탭을 이름순 등으로 정렬하면 오늘 줄이 위로 가요. 그래서 ordered(꼬리 줄이 날짜 순인지)를 같이 줘요.
+ * ordered가 false면 오늘·어제도 앞쪽 줄까지 찾아요(findLog_·logPick_ 등. 같은 날 줄이 또 생기거나 결근?이 적히지 않게).
  */
 function logTail_(sh) {
   return memo_('logTail', function () {
     sh = sh || sheet_(SHEETS.log);
     var last = sh.getLastRow();
-    if (last < 2) return { first: 2, last: last, vals: [] };
+    if (last < 2) return { first: 2, last: last, vals: [], ordered: true };
     var first = Math.max(2, last - 499);
-    return { first: first, last: last, vals: sh.getRange(first, 1, last - first + 1, LOG_HEAD.length).getDisplayValues() };
+    var vals = sh.getRange(first, 1, last - first + 1, LOG_HEAD.length).getDisplayValues();
+    return { first: first, last: last, vals: vals, ordered: logOrdered_(vals) };
   });
+}
+
+/**
+ * 꼬리 줄이 날짜 순인지. 위 줄보다 이른 날짜가 나오면 false예요.
+ * 정정 승인으로 나중에 붙은 지난 날짜 줄(메모에 '정정 승인')은 그 줄만 이른 날짜라서 괜찮아요.
+ */
+function logOrdered_(vals) {
+  var top = '';
+  for (var i = 0; i < vals.length; i++) {
+    var d = parseDate_(vals[i][C.date]);
+    if (!d) continue;
+    if (d >= top) top = d;
+    else if (String(vals[i][C.memo]).indexOf('정정 승인') < 0) return false;
+  }
+  return true;
 }
 
 /** 기록을 쓰거나 줄을 지웠을 때: 이번 실행에서 읽어 둔 [출퇴근기록]을 잊어요(다음에 다시 읽어요). */
@@ -10173,8 +10267,9 @@ function findLog_(sh, date, name) {
       return { row: first + i, vals: vals[i] };
     }
   }
-  if (first > 2 && date < nowKst_().date) {
+  if (first > 2 && (date < nowKst_().date || !tail.ordered)) {
     // 기록이 500줄 넘게 쌓여서 오래된 날짜는 앞쪽에 있어요: 날짜·이름 칸만 읽어서 찾아요(정정 승인이 같은 날 줄을 또 만들지 않게)
+    // 탭을 정렬해서 꼬리가 날짜 순이 아니면 오늘 줄도 앞쪽에 있을 수 있어요
     var keys = sh.getRange(2, 1, first - 2, Math.max(C.date, C.name) + 1).getDisplayValues();
     for (var j = keys.length - 1; j >= 0; j--) {
       if (parseDate_(keys[j][C.date]) === date && String(keys[j][C.name]).trim() === name) {
@@ -10244,9 +10339,13 @@ function checkPin_(p, pin, allowFirst, device, held) {
   var given = String(pin == null ? '' : pin).trim();
   if (!given) throw new Error('비밀번호를 넣어주세요.'); // 빈칸은 틀린 횟수에 안 넣어요(잠기지 않게)
   // 등록된 내 폰이면 그 폰만의 잠금을 써요: 남이 내 이름을 골라 일부러 5번 틀려도 내 폰으로는 출근을 찍을 수 있어요
-  var dev = cleanDevId_(device), key = 'pin:' + p.name + (dev && hasDev_(p, dev) ? ':' + dev : '');
+  var dev = cleanDevId_(device), mine = !!dev && hasDev_(p, dev), key = 'pin:' + p.name + (mine ? ':' + dev : '');
   guard_(key, given === p.pin, '비밀번호가 틀렸어요. 모르면 사장님께 말하면 바로 바꿔 줘요.', function (n) {
     logSuspect_(p.name, '비밀번호 틀림', n >= 5 ? '5번째, 10분 잠김' : n + '번째');
+    // 이름을 바꿔 가며 맞혀 보는 것: 등록 안 된 폰에서 틀린 것을 모두 세서 10분에 30번이면 사장님께 한 번 알려요(막지는 않아요)
+    if (!mine) failAlert_('staffpin', 30, held, function () {
+      try { notify_(settings_(), '직원 비밀번호가 여러 번 틀렸어요', '직원 비밀번호가 10분에 30번 넘게 틀렸어요. 누가 맞혀 보는 중일 수 있어요. 시트 [의심기록]에서 어느 이름인지 보고, 필요하면 그 직원 비밀번호를 바꿔 주세요.'); } catch (err) { console.error(err); }
+    });
   }, null, held);
 }
 
@@ -10363,6 +10462,23 @@ function guardAll_(key, limit, ok, lockMsg, onLimit) {
 }
 
 /**
+ * 막지 않고 세기만 하는 전체 틀림 칸(직원 비밀번호 맞혀 보기 알림): 10분 동안 limit번째 틀림에서 onLimit을 한 번 불러요.
+ * guardAll_와 달리 맞는 번호를 막지 않아요(폰확인=안함이면 등록된 폰이 없어서, 막으면 한 사람이 모두의 출근을 막을 수 있어요).
+ * 세다가 잠금을 못 잡으면 그 한 번은 건너뛰어요(알림 칸이라 직원에게 보이는 답은 그대로).
+ */
+function failAlert_(key, limit, held, onLimit) {
+  var cache = CacheService.getScriptCache(), k = 'fail:' + key + ':all', n = 0;
+  try {
+    n = failCount_(held, function () {
+      var m = Number(cache.get(k) || 0);
+      if (m < limit) cache.put(k, String(m + 1), 600);
+      return m + 1;
+    });
+  } catch (err) { console.error(err); }
+  if (n === limit && onLimit) onLimit();
+}
+
+/**
  * 비밀번호를 5번 틀리면 10분 동안 막아요. 틀릴 때마다 onFail(몇 번째)을 불러요(잠금 밖에서). 맞으면 횟수를 0으로.
  * 횟수 읽기·막힘 보기·올리기는 한 잠금 안에서 해요(held: 부른 쪽이 잠금을 잡고 있음, failCount_).
  */
@@ -10417,6 +10533,12 @@ function checkDevice_(set, p, req, people) {
   // (위에서 다른 직원 폰은 이미 막았어요)
   var rn = renewDev_(p, id, label, now.date);
   if (rn) {
+    // 오늘 이미 등록·갱신·승인된 칸이 또 다른 번호로 바뀌면(두 폰이 한 칸을 오감: 남이 내 비밀번호로 대신 찍기) [의심기록]에 남겨요.
+    // 하루 첫 갱신은 아이폰에서 흔해서 안 남겨요
+    var was = rn.why === 'ios' ? String(rn.old || '').split(' · ')[1] || '' : '';
+    if (was.indexOf(mmdd_(now.date) + ' ') === 0) {
+      logSuspect_(p.name, '아이폰 하루 두 번 바뀜', label + ' 번호 …' + devId_(rn.old).slice(-4) + ' → …' + id.slice(-4) + ' · 오늘 ' + was.slice(6) + ' 뒤 또 바뀜');
+    }
     setStaffCell_(p.row, '등록폰', rn.cell);
     if (devId_(p.request) && devLabel_(p.request) === label) setStaffCell_(p.row, '새폰요청', ''); // 같은 종류 폰으로 기다리던 요청은 필요 없어요
     p.device = rn.cell;
@@ -10447,8 +10569,9 @@ function renewDev_(p, id, label, date) {
   if (IOS_LABEL_RE.test(label)) {
     for (var i = 0; i < parts.length; i++) {
       if (devLabel_(parts[i]) === label) {
+        var old = parts[i];
         parts[i] = devCell_(id, label, mmdd_(date) + ' 자동 갱신(아이폰)');
-        return { cell: parts.join(' | '), why: 'ios' };
+        return { cell: parts.join(' | '), why: 'ios', old: old }; // old: 바꾸기 전 칸(같은 날 또 바뀌었는지 봐요)
       }
     }
   }
@@ -10463,7 +10586,7 @@ function renewDev_(p, id, label, date) {
  * 등록된 매장 중 가장 가까운 곳을 찾아요. 돌려주는 값: {dist: 거리(m) 또는 '', store: 찍은 매장, memo: 기록에 남길 말}
  *  - 내 매장 위치가 아직 등록 전이면: 막지 않고 '매장 위치 미등록'으로 남겨요(11개 매장을 하나씩 등록하는 동안 출근이 막히지 않게)
  *  - 다른 매장 근처에서 찍으면: 통과는 되지만(지원 근무) [의심기록]에 '다른 매장에서 찍음'을 남겨요
- *    (그날 휴무표에 '대타'가 있거나 근무변경이 잡혀 있으면 계획된 근무라 안 남겨요)
+ *    (출근만. 그날 휴무표에 그 매장·'대타'가 있거나 근무변경이 잡혀 있으면 계획된 근무라 안 남겨요. 남기는 건 punch가 찍은 뒤에 해요)
  */
 function checkPlace_(set, req, p, now) {
   var none = { dist: '', store: '', memo: '' };
@@ -10522,7 +10645,7 @@ function checkPlace_(set, req, p, now) {
   var memo = '';
   if (own && best.st.name !== own.name) {
     memo = '다른 매장(' + best.st.name + ')';
-    // 지원 근무로 봐요: 휴무표 그날 칸에 매장 이름이 적히고, 사장님 화면 [오늘]·밤 요약·지원 근무 집계에 나와요(의심 기록에는 안 넣어요)
+    // 지원 근무로 봐요: 휴무표 그날 칸에 매장 이름이 적히고, 사장님 화면 [오늘]·밤 요약·지원 근무 집계에 나와요(계획이 없던 출근이면 punch가 의심 기록에도 남겨요)
   }
   return { dist: best.d, store: best.st.name, memo: memo };
 }
@@ -11251,6 +11374,7 @@ function info_(set, a) {
         name: st.name, hasPlace: st.lat != null && st.lng != null, lat: st.lat, lng: st.lng,
         placeBy: pv.placeBy, // '앱으로 등록 · 11/27 16:20 · 오차 12m'
         typed: pv.typed, // 등록 기록과 다른 좌표(시트에 손으로 적었거나 예전에 등록): 매장 안에서 [다시 등록]을 권해요
+        placeFrom: pv.from || '', // 점장이 처음 위치에서 150m 넘게 옮김(사장님 화면만)
         radius: st.radius || set.radius, open: fmtTime_(st.open), close: fmtTime_(st.close), staff: used[st.name] || 0,
         managers: st.managers.filter(function (n) { return names[n]; }),
         badManagers: st.managers.filter(function (n) { return !names[n]; }), // [직원]에 없는 이름(오타 등)
@@ -11303,7 +11427,7 @@ function logRows_(prefix) {
 
 /** prefix에 맞는 [출퇴근기록] 줄(화면 글자 그대로). */
 function logPick_(prefix) {
-  if (prefix.length === 10 && prefix >= addDays_(nowKst_().date, -1)) {
+  if (prefix.length === 10 && prefix >= addDays_(nowKst_().date, -1) && logTail_().ordered) { // 정렬돼 꼬리가 날짜 순이 아니면 날짜 칸으로 골라요
     return logTail_().vals.filter(function (v) { return parseDate_(v[C.date]) === prefix; });
   }
   var idx = memo_('logDates', function () {

@@ -3,7 +3,7 @@
 // 실행: node --test attendance/test/pin-guard-lock.test.js
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { ADMIN, TOKEN, world } = require('./inv-world');
+const { ADMIN, TOKEN, plain, world } = require('./inv-world');
 
 // 같은 순간에 온 요청 흉내: 캐시 칸 key를 읽을 때마다(처음 k번) 다른 요청 하나(attempt)가 끼어들어요.
 // 스크립트 잠금을 누가 잡고 있으면 끼어든 요청은 잠금이 풀린 뒤에 돌아요(진짜 잠금처럼 기다려요). → 요청마다 'ok' 또는 오류 글
@@ -121,4 +121,57 @@ test('pin: callers_holding_lock_do_not_relock — 잠금을 잡은 채 비밀번
   assert.equal(g.cache.get('fail:hrfirst:이시험'), '1');
   assert.deepEqual(log.filter((x) => x === 'nested'), [], log.join(','));
   assert.equal(g.lockHeld, false);
+});
+
+test('pin: staff_guesses_alert_owner_once — 등록 안 된 폰으로 여러 이름을 10분에 30번 틀리면 사장님께 한 번만 알려요. 맞는 번호는 막지 않아요', () => {
+  const g = world();
+  g.gs.setSetting_('텔레그램토큰', TOKEN);
+  g.gs.setSetting_('텔레그램채팅ID', '555');
+  // 지어낸 직원 8명을 더해서 비밀번호가 있는 이름 10개(김시험·박시험 + 가상직원1~8)
+  const extra = Array.from({ length: 8 }, (_, i) => ['가상직원' + (i + 1), '가게하나', String(7031 + i * 11), 10320, '', '', '', '', '', '', '', '', '', '']);
+  g.sheet('직원').getRange(7, 1, extra.length, 14).setValues(extra);
+  g.gs.MEMO_ = {};
+  const names = ['김시험', '박시험', ...extra.map((r) => r[0])];
+  const alerts = () => g.tg.sent.filter((m) => String(m.chat_id) === '555' && /직원 비밀번호가 10분에 30번 넘게 틀렸어요/.test(m.text));
+  for (let i = 0; i < 29; i++) assert.throws(() => g.gs.getToday(names[i % 10], '0000'), /비밀번호가 틀렸어요/);
+  assert.equal(alerts().length, 0, '29번까지는 안 알려요');
+  assert.throws(() => g.gs.getToday(names[9], '0000'), /비밀번호가 틀렸어요/);
+  assert.equal(alerts().length, 1, '30번째에 한 번');
+  assert.match(alerts()[0].text, /누가 맞혀 보는 중일 수 있어요/);
+  for (let i = 0; i < 5; i++) assert.throws(() => g.gs.getToday(names[i], '0000'), /비밀번호가 틀렸어요/);
+  assert.equal(alerts().length, 1, '더 틀려도 또 보내지 않아요');
+  // 알림만 해요: 맞는 번호는 그대로 돼요(폰확인=안함이면 등록된 폰이 없어서, 막으면 한 사람이 모두의 출근을 막을 수 있어요)
+  assert.equal(g.gs.getToday('가상직원8', '7108').masked, undefined);
+  assert.equal(g.gs.getToday('김시험', '0123').masked, undefined);
+});
+
+test('pin: own_phone_misses_not_counted — 등록된 내 폰에서 틀린 것은 전체 알림 칸에 안 세요', () => {
+  const g = world();
+  const mine = 'p'.repeat(16);
+  g.gs.setStaffCell_(2, '등록폰', g.gs.devCell_(mine, 'Android 크롬', '12/01 등록'));
+  g.gs.MEMO_ = {};
+  const p = g.gs.person_('김시험');
+  assert.throws(() => g.gs.checkPin_(p, '1111', false, mine), /비밀번호가 틀렸어요/);
+  assert.equal(g.cache.get('fail:staffpin:all'), undefined);
+  assert.throws(() => g.gs.checkPin_(p, '1111', false, 'q'.repeat(16)), /비밀번호가 틀렸어요/);
+  assert.equal(g.cache.get('fail:staffpin:all'), '1');
+});
+
+test('pin: change_pin_needs_own_phone — 폰확인을 하면 비밀번호 바꾸기는 등록된 내 폰에서만 돼요(맞혀 본 비밀번호로 남의 폰에서 못 바꿔요)', () => {
+  const g = world();
+  const mine = 'p'.repeat(16), other = 'q'.repeat(16);
+  g.gs.setStaffCell_(2, '등록폰', g.gs.devCell_(mine, 'Android 크롬', '12/01 등록'));
+  g.gs.MEMO_ = {};
+  const pinCell = () => g.sheet('직원').rowDisplay(2)[2];
+  assert.throws(() => g.gs.changePin('김시험', '0123', '4826', other), /등록된 내 폰에서만/);
+  assert.throws(() => g.gs.changePin('김시험', '0123', '4826'), /등록된 내 폰에서만/);
+  assert.equal(pinCell(), '0123');
+  g.gs.MEMO_ = {};
+  assert.deepEqual(plain(g.gs.changePin('김시험', '0123', '4826', mine)), { ok: true });
+  assert.equal(pinCell(), '4826');
+  // 폰확인=안함이면 폰을 안 봐요. 등록된 폰이 없는 사람도 그대로예요
+  g.gs.setSetting_('폰확인', '안함');
+  g.gs.MEMO_ = {};
+  g.gs.changePin('김시험', '4826', '5937', other);
+  assert.equal(pinCell(), '5937');
 });

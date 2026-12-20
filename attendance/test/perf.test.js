@@ -22,7 +22,7 @@ function world(days = 120) {
     const d = g.gs.addDays_('2026-11-24', -k);
     for (let i = 0; i < 20; i++) rows.push([d, '월', '직원' + i, '10:00', '20:00', '09:55', k ? '20:05' : '', '', '', '545', '', '', '', '', '', '']);
   }
-  rows.push(['2026-10-03', '토', '직원5', '10:00', '20:00', '10:00', '20:00', '', '', '600', '', '', '', '정정으로 나중에 붙은 줄', '', '']); // 날짜 순서가 섞인 줄
+  rows.push(['2026-10-03', '토', '직원5', '10:00', '20:00', '10:00', '20:00', '', '', '600', '', '', '', '정정 승인: 출근 10:00(나중에 붙은 줄)', '', '']); // 날짜 순서가 섞인 줄(정정 승인은 지난 날짜 줄을 맨 아래에 붙여요)
   rows.push(['', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '']); // 빈 줄
   const lg = g.sheet('출퇴근기록');
   lg.maxRows = rows.length + 20;
@@ -87,6 +87,70 @@ test('같은 실행 안에서 기록을 쓰면 읽어 둔 것을 잊어요(출�
   // 같은 실행처럼(MEMO_를 안 비우고) 다시 읽어요
   assert.equal(plain(g.gs.logRows_('2026-11-25')).length, 1);
   assert.ok(g.gs.findLog_(g.sheet('출퇴근기록'), '2026-11-25', '직원0'));
+});
+
+// 사장님이 [출퇴근기록]을 필터 버튼으로 이름순(A→Z) 정렬한 것처럼 줄을 옮겨요(같은 이름은 원래 순서, 빈 줄은 맨 아래)
+function sortByName(g) {
+  const sh = g.sheet('출퇴근기록');
+  const rows = sh.getRange(2, 1, sh.getLastRow() - 1, 16).getValues();
+  const key = (v) => String(v[2]);
+  rows.sort((a, b) => (!key(a)) - (!key(b)) || (key(a) < key(b) ? -1 : key(a) > key(b) ? 1 : 0));
+  sh.getRange(2, 1, rows.length, 16).setValues(rows);
+  g.gs.MEMO_ = {}; g.gs.GRID_ = {};
+}
+const rowOf = (g, date, name) => {
+  const sh = g.sheet('출퇴근기록');
+  const out = [];
+  for (let r = 2; r <= sh.getLastRow(); r++) { const v = sh.rowDisplay(r); if (g.gs.parseDate_(v[0]) === date && v[2] === name) out.push(r); }
+  return out;
+};
+
+test('[출퇴근기록]을 이름순으로 정렬해 오늘 줄이 마지막 500줄 밖으로 가도: 퇴근은 그 줄에, 출근은 두 번 안 찍히고, 밤 마감에 결근?이 안 적혀요', () => {
+  const { g } = world(120);
+  g.gs.setSetting_('위치확인', '안함');
+  g.gs.setSetting_('폰확인', '안함');
+  g.gs.setSetting_('인사정보필수', '안함');
+  sortByName(g);
+  const lg = g.sheet('출퇴근기록');
+  const last = lg.getLastRow();
+  const [r0] = rowOf(g, '2026-11-24', '직원0');
+  assert.ok(r0 < last - 499, '오늘 줄(' + r0 + ')이 마지막 500줄 밖이에요');
+  assert.equal(g.gs.logTail_().ordered, false, '꼬리 줄이 날짜 순이 아니에요');
+  assert.equal(plain(g.gs.getToday('직원0', '100000')).tIn, '09:55', '화면에 오늘 출근이 보여요(출근 버튼이 다시 안 켜져요)');
+  assert.ok(g.gs.invLogIndex_(['2026-11-24'])['2026-11-24|직원0'], '재고 서버에도 출근한 걸로 보여요');
+  const [y0] = rowOf(g, '2026-11-23', '직원0');
+  lg.getRange(y0, 7).setValue(''); // 어제 퇴근을 안 찍었어요
+  g.gs.MEMO_ = {};
+  assert.equal(plain(g.gs.missingOut_('직원0', '2026-11-24')).date, '2026-11-23', '퇴근 누락 안내도 그대로');
+  // 같은 날 저녁 퇴근: 새 줄을 만들지 않고 그 줄에 적어요
+  g.setKst('2026-11-24 21:00');
+  g.gs.MEMO_ = {};
+  g.gs.punch({ name: '직원0', pin: '100000', type: 'out', device: 'd0d0d0d0d0d0d0d0', label: 'iPhone', agree: true });
+  assert.equal(lg.getLastRow(), last, '새 줄이 안 생겨요');
+  assert.deepEqual(rowOf(g, '2026-11-24', '직원0'), [r0]);
+  assert.equal(g.gs.fmtTime_(g.gs.parseTime_(lg.rowDisplay(r0)[6])), '21:00');
+  // 출근을 또 누르면 막아요
+  g.gs.MEMO_ = {};
+  assert.throws(() => g.gs.punch({ name: '직원0', pin: '100000', type: 'in', device: 'd0d0d0d0d0d0d0d0', label: 'iPhone', agree: true }),
+    /오늘은 이미 (오전 )?0?9:55(:00)?에 출근을 찍었어요/); // 가짜 시트는 시각 칸을 '오전 9:55:00'으로 보여줘요
+  // 오늘 줄 고르기(10분 알림·밤 마감)도 탭 전체를 읽은 것과 같아요
+  assert.deepEqual(pick(g, '2026-11-24'), fullScan(g, '2026-11-24'));
+  assert.deepEqual(pick(g, '2026-11-23'), fullScan(g, '2026-11-23'));
+  // 밤 마감(퇴근확인 안함): 출근한 사람에게 결근?을 안 적고, 사장님께 정렬을 되돌려 달라고 알려요
+  g.setKst('2026-11-24 23:30');
+  g.gs.MEMO_ = {}; g.gs.GRID_ = {};
+  const res = plain(g.gs.dailyClose_(g.gs.settings_(), '2026-11-24'));
+  assert.deepEqual(res.absent, [], res.text);
+  g.gs.GRID_ = {};
+  assert.notEqual(g.gs.dayMark_('직원0', '2026-11-24'), '결근?');
+  assert.match(res.text, /\[출퇴근기록\] 줄 순서가 바뀌었어요/);
+});
+
+test('정정 승인으로 지난 날짜 줄이 아래에 붙은 건 정렬이 아니에요(빠른 길 그대로, 밤 마감에 정렬 안내 없음)', () => {
+  const { g } = world(20);
+  assert.equal(g.gs.logTail_().ordered, true);
+  const res = plain(g.gs.dailyClose_(g.gs.settings_(), '2026-11-24', { dry: true }));
+  assert.doesNotMatch(res.text, /줄 순서가 바뀌었어요/);
 });
 
 test('승인 버튼은 빠르게: 한 일만 돌려주고 [오늘] 전체는 화면이 뒤에서 다시 받아요', () => {

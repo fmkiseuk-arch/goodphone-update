@@ -1419,6 +1419,32 @@ test('아이폰: 저장 정보가 지워져 번호만 바뀐 같은 종류 폰�
   assert.throws(() => punchDev(g, '정하나', '9898767654543232', 'Android 카톡'), /새 폰 승인/);
 });
 
+test('아이폰 자동 갱신: 같은 날 또 다른 번호로 바뀌면(두 폰이 한 칸을 오감) [의심기록]에 "아이폰 하루 두 번 바뀜"을 남겨요. 찍기는 그대로 돼요', () => {
+  const g = shop();
+  const X = 'abcd1234abcd1234', Y = 'efef5678efef5678';
+  const twice = () => suspectRows(g).filter((x) => x[2] === '아이폰 하루 두 번 바뀜');
+  g.setKst('2026-11-16 09:58');
+  assert.equal(plain(punchDev(g, '김민우', X, 'iPhone 사파리')).renewed, 'ios');
+  assert.deepEqual(twice(), [], '하루 첫 갱신은 안 남겨요(아이폰은 거의 매일 번호를 잃어요)');
+  g.gs.MEMO_ = {};
+  g.setKst('2026-11-16 20:03');
+  assert.equal(plain(punchDev(g, '김민우', Y, 'iPhone 사파리', 'out')).renewed, 'ios');
+  g.gs.MEMO_ = {};
+  g.setKst('2026-11-16 20:10');
+  assert.equal(plain(punchDev(g, '김민우', X, 'iPhone 사파리', 'out')).type, 'out');
+  const rows = twice();
+  assert.equal(rows.length, 2, '같은 날 두 번째부터는 바뀔 때마다');
+  assert.equal(rows[0][1], '김민우');
+  assert.match(rows[0][3], /iPhone 사파리 번호 …1234 → …5678 · 오늘 자동 갱신\(아이폰\) 뒤 또 바뀜/);
+  assert.match(rows[1][3], /…5678 → …1234/);
+  g.gs.MEMO_ = {};
+  assert.equal(devCellOf(g, '김민우'), '#' + X + ' iPhone 사파리 · 11/16 자동 갱신(아이폰)', '갱신은 그대로 해요');
+  // 다음 날 첫 갱신은 다시 안 남겨요
+  g.setKst('2026-11-17 09:58');
+  punchDev(g, '김민우', Y, 'iPhone 사파리');
+  assert.equal(twice().length, 2);
+});
+
 test('아이폰 자동 갱신도 다른 직원 폰 번호면 막아요', () => {
   const g = shop();
   assert.throws(() => punchDev(g, '김민우', PHONE.정하나, 'iPhone 사파리'), /정하나 님 폰으로 등록돼 있어요/);
