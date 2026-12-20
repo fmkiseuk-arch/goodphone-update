@@ -263,14 +263,14 @@ fn setup_claim_and_restore_share_the_admin_budget() {
     for (i, path) in paths.iter().enumerate() {
         wrong(i, path);
     }
-    // 다섯 번 모두 입구에 갔어요(새 브라우저 몫 네 번에서 멈추지 않아요). 밖의 새 브라우저는 몫이 차서 막혀요.
+    // 다섯 번 모두 입구에 갔어요(새 브라우저 몫 네 번에서 멈추지 않아요). 이 틀림은 새 브라우저 몫에 세지 않아서 밖의
+    // 새 브라우저도 들어가요(4차 점검 B2-login-1).
     assert_eq!(ts.door.admin_fail_count(), 5);
     let r = ts
         .pc()
         .with_header("CF-Connecting-IP", "198.51.100.7")
         .post("/pc/api/login", &json!({"as": "admin", "pin": "735190"}));
-    assert_eq!(r.code(), "login_locked");
-    assert_eq!(r.json()["error"]["scope"], "new_browser");
+    assert_eq!(r.status, 200, "{}", r.code());
     // 여섯 번째부터는 짝 잠금(10분)이에요. 입구에 묻지 않고 남은 분을 말해요.
     let locked = |what: &str, secs: u64| {
         let asked = (ts.door.count("claim"), ts.door.count("backup_list"));
@@ -319,13 +319,87 @@ fn setup_claim_and_restore_share_the_admin_budget() {
     assert!(ts.door.door_alerts().is_empty());
     let rows: i64 = ts.read(|c| {
         c.query_row(
-            "SELECT COUNT(*) FROM login_failures WHERE who = '관리자' AND device_key = 'setup'",
+            "SELECT COUNT(*) FROM login_failures WHERE who = '관리자' AND device_key = 'setup-step'",
             [],
             |r| r.get(0),
         )
         .unwrap()
     });
     assert_eq!(rows, 10);
+}
+
+/// 4차 점검 B2-login-1: 설치 화면 세션의 관리자 비밀번호 틀림([이 PC를 재고 서버로] · 되살리기 목록 · [큰 조각 시험])이
+/// 새 브라우저 몫(1시간 네 번)에 세져서, 첫 설치 날 ②에서 네 번 틀린 사장님의 첫 PC 관리자 로그인이 한 시간 막혔어요
+/// (전에 관리자로 로그인한 브라우저가 아직 하나도 없어요). 이제 이 틀림은 설치 화면 세션 몫(`setup-step`)으로 적어서
+/// 새 브라우저 몫과 주소 몫에 세지 않아요. 모두의 열 번은 그대로 모든 틀림을 세서 입구의 열한 번째에는 닿지 않아요.
+#[test]
+fn first_install_claim_typos_do_not_block_first_admin_login() {
+    let ts = server();
+    let setup = ts.setup();
+    for i in 0..4 {
+        let r = setup.post("/setup/api/claim", &json!({"admin_pin": "123987"}));
+        assert_eq!(r.status, 401, "{i}");
+        assert_eq!(r.code(), "bad_credentials", "{i}");
+    }
+    let r = setup.post("/setup/api/claim", &json!({"admin_pin": "735190"}));
+    assert_eq!(r.status, 200, "{}", r.code());
+    assert_eq!(ts.door.admin_fail_count(), 4);
+    let browser = |bid: &str, ip: &str| {
+        ts.pc()
+            .with_cookie(&format!("__Host-gp_bid={bid}"))
+            .with_header("CF-Connecting-IP", ip)
+    };
+    let login = |h: &Http, pin: &str| h.post("/pc/api/login", &json!({"as": "admin", "pin": pin}));
+    // 설치를 마친 뒤 처음 쓰는 브라우저로 [관리자] 로그인이 돼요.
+    let owner_bid = goodphone_server::ids::new_uuid_v4();
+    let owner = browser(&owner_bid, "198.51.100.7");
+    let r = login(&owner, "735190");
+    assert_eq!(r.status, 200, "{}", r.code());
+    // 새 브라우저 몫이 차지 않았으니 그 알림도 없어요(하루 여섯 번째 알림은 그대로예요).
+    ts.settle_alerts();
+    let admin_fail = |ts: &TestServer| {
+        ts.door
+            .alerts()
+            .into_iter()
+            .filter(|a| a.0 == "admin_fail")
+            .count()
+    };
+    assert_eq!(admin_fail(&ts), 0);
+    assert!(ts.door.door_alerts().is_empty());
+    // 서버 PC 주소(127.0.0.1)의 주소 몫(1시간 다섯 번)에도 세지 않아요: 설치 화면에서 한 번 더 틀려 다섯이 돼도
+    // 그 주소의 새 브라우저가 들어가요.
+    let r = setup.post("/setup/api/restore/list", &json!({"admin_pin": "123987"}));
+    assert_eq!(r.code(), "bad_credentials");
+    let local = browser(&goodphone_server::ids::new_uuid_v4(), "127.0.0.1");
+    let r = login(&local, "735190");
+    assert_eq!(r.status, 200, "{}", r.code());
+    // 모두의 열 번은 그대로예요: 설치 화면 다섯 + 새 브라우저 넷 + 사장님 브라우저 하나.
+    for i in 0..4 {
+        let other = browser(
+            &goodphone_server::ids::new_uuid_v4(),
+            &format!("203.0.113.{}", i + 1),
+        );
+        assert_eq!(login(&other, "123987").code(), "bad_credentials", "{i}");
+    }
+    assert_eq!(login(&owner, "123987").code(), "bad_credentials");
+    assert_eq!(ts.door.admin_fail_count(), 10);
+    // (관리자, 설치 화면 세션) 짝 잠금(10분)이 풀려도 가장 이른 틀림이 1시간 창을 벗어날 때까지 어디서든 막혀요.
+    ts.advance(std::time::Duration::from_secs(601));
+    let asked = ts.door.count("backup_list");
+    let r = setup.post("/setup/api/restore/list", &json!({"admin_pin": "735190"}));
+    assert_eq!(r.status, 429, "{}", r.code());
+    assert_eq!(r.json()["error"]["scope"], "all");
+    assert_eq!(ts.door.count("backup_list"), asked);
+    for h in [
+        owner,
+        browser(&goodphone_server::ids::new_uuid_v4(), "198.51.100.9"),
+    ] {
+        let r = login(&h, "735190");
+        assert_eq!(r.status, 429, "{}", r.code());
+        assert_eq!(r.json()["error"]["scope"], "all");
+    }
+    assert_eq!(ts.door.admin_fail_count(), 10);
+    assert!(ts.door.door_alerts().is_empty());
 }
 
 /// 새 눈 MSEAMSRV-1: 설치 화면 로그인은 PC 관리자 로그인의 새 브라우저 몫을 같이 써서, 밖에서 새 브라우저가 관리자

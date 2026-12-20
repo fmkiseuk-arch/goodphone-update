@@ -35,21 +35,23 @@ pub fn restore_and_restart(
     // 바꿔 넣을 때 지금 DB는 `db/before-restore-<때>/`로 옮겨져요(`restore::apply_pending`). 설치를 마친 PC일 때만
     // 그렇다고 말해요(여벌 PC의 서비스가 만든 빈 DB는 말할 자료가 아니에요. 설치 화면과 같은 기준. 점검 MFLOWOPS-7).
     let had_db = crate::ops::setup_done_at(&cfg).is_some();
-    stage_and_tell(&cfg, folder, out)?;
+    let staged = stage(&cfg, folder, out)?;
+    tell(&staged, folder, out);
     swap_in(&cfg, had_db, out)
 }
 
 /// 설치를 마친 PC의 메뉴 3(점검 OPS-1 · A5-setup-3): 먼저 맞추고 어느 때의 백업까지 되살리는지(건너뛴 것까지) 말한
-/// 뒤 그 때를 넣어 바꿀지 물어요. 묻는 동안은 `pending.json`을 옮겨 둬서 창을 닫거나 서비스가 다시 켜져도 바꿔 넣지
-/// 않아요(창을 닫아 남은 것은 서버가 다음에 켤 때 지워요). y면 되돌려 놓고 다시 켜서 바꿔 넣어요. y가 아니면 맞춘
-/// 것을 지워요.
+/// 뒤 그 때를 넣어 바꿀지 물어요. 맞추자마자 아무것도 찍기 전에 `pending.json`을 옮겨 둬서 말하고 묻는 동안 창을
+/// 닫거나 서비스가 다시 켜져도 바꿔 넣지 않아요(4차 점검 B5-setup-2: 요약을 찍는 동안은 그대로 있어서, 창을 눌러 찍기가
+/// 멈춘 사이 창을 닫으면 다음에 켤 때 묻지 않고 바꿔 넣었어요. 창을 닫아 남은 것은 서버가 다음에 켤 때 지워요). y면
+/// 되돌려 놓고 다시 켜서 바꿔 넣어요. n이면 맞춘 것을 지워요(`ask_change`).
 fn ask_then_restore(
     cfg: &ServerConfig,
     folder: &Path,
     input: &mut dyn BufRead,
     out: &mut dyn Write,
 ) -> Result<(), String> {
-    let staged = stage_and_tell(cfg, folder, out)?;
+    let staged = stage(cfg, folder, out)?;
     if let Err(e) = restore::hold_staged(cfg) {
         discard_or_say(cfg)?;
         return Err(format!(
@@ -57,13 +59,14 @@ fn ask_then_restore(
             crate::log::io_kind(&e)
         ));
     }
+    tell(&staged, folder, out);
     let _ = write!(
         out,
-        "이 PC의 지금 자료를 {} 백업으로 바꿔요. 백업 뒤에 PC에서 한 확인·값 넣기는 사라지고 모두 다시 로그인해요. 바꿀까요? 바꾸려면 y, 아니면 엔터: ",
+        "이 PC의 지금 자료를 {} 백업으로 바꿔요. 백업 뒤에 PC에서 한 확인·값 넣기는 사라지고 모두 다시 로그인해요. 바꿀까요? 바꾸려면 y, 그만두려면 n을 치고 엔터를 눌러요: ",
         kst_point(staged.backup_at)
     );
     let _ = out.flush();
-    if !yes_choice(&read_line(input)) {
+    if !ask_change(input, out) {
         discard_or_say(cfg)?;
         let _ = writeln!(out, "그만뒀어요. 바뀐 것은 없어요.");
         return Ok(());
@@ -88,15 +91,50 @@ fn discard_or_say(cfg: &ServerConfig) -> Result<(), String> {
     })
 }
 
-/// 폴더의 백업을 맞춰 두고(`pending.json`) 무엇을 되살리는지 말해요: 백업 이름, 어느 때까지, 건너뛴 사진 폴더, 온전하지
-/// 않아 건너뛴 가장 새 전체 백업이나 빠진 바뀐 줄.
-fn stage_and_tell(
+/// 바꿀지 묻는 물음의 답(4차 점검 B5-setup-1): y면 참, n이거나 입력이 끝나면 거짓이에요. 엔터만 친 줄(맞추는 동안 미리
+/// 누른 엔터는 콘솔이 쌓아 뒀다가 이 물음에 넘겨요)이나 y · n이 아닌 줄은 답으로 보지 않고 다시 물어요(엔터를 '아니요'로
+/// 보니 그 엔터 하나로 몇 분 맞춘 것이 지워졌어요).
+fn ask_change(input: &mut dyn BufRead, out: &mut dyn Write) -> bool {
+    loop {
+        let mut line = String::new();
+        match input.read_line(&mut line) {
+            Ok(0) | Err(_) => return false,
+            Ok(_) => {}
+        }
+        if yes_choice(&line) {
+            return true;
+        }
+        if matches!(line.trim(), "n" | "N" | "아니요" | "아니오") {
+            return false;
+        }
+        let _ = write!(out, "{ASK_AGAIN}");
+        let _ = out.flush();
+    }
+}
+
+/// `ask_change`가 다시 물을 때의 글.
+const ASK_AGAIN: &str =
+    "y나 n을 치고 엔터를 눌러요(한글로 쳐지면 한/영 키를 눌러요). 바꾸려면 y, 그만두려면 n: ";
+
+/// 맞추기 전에 하는 말(4차 점검 B5-setup-1: 맞추기는 사진이 많으면 몇 분 걸리는데 그동안 아무 글이 없어서 '멈췄나?' 하고
+/// 키를 눌렀어요).
+const STAGING_WAIT: &str = "백업을 맞추는 중이에요. 크기에 따라 몇 분 걸릴 수 있어요. 다음 글이 나올 때까지 키를 누르거나 창을 닫지 말고 기다려요.";
+
+/// 폴더의 백업을 맞춰 둬요(`pending.json`). 오래 걸릴 수 있어서 맞추기 전에 기다리라고 먼저 말해요.
+fn stage(
     cfg: &ServerConfig,
     folder: &Path,
     out: &mut dyn Write,
 ) -> Result<restore::Staged, String> {
-    let staged = restore::stage_from_folder(cfg, folder, SystemClock.pc_now_ms())
-        .map_err(|e| restore_error_text(e.as_str()))?;
+    let _ = writeln!(out, "{STAGING_WAIT}");
+    let _ = out.flush();
+    restore::stage_from_folder(cfg, folder, SystemClock.pc_now_ms())
+        .map_err(|e| restore_error_text(e.as_str()))
+}
+
+/// 맞춘 것이 무엇을 되살리는지 말해요: 백업 이름, 어느 때까지, 건너뛴 사진 폴더, 온전하지 않아 건너뛴 가장 새 전체
+/// 백업이나 빠진 바뀐 줄.
+fn tell(staged: &restore::Staged, folder: &Path, out: &mut dyn Write) {
     let _ = writeln!(out, "되살릴 준비가 됐어요({}).", staged.backup_id);
     let _ = writeln!(out, "{} 백업까지 되살려요.", kst_point(staged.backup_at));
     // 온전하지 않아 건너뛴 사진 폴더(점검 MFLOWOPS-4). 설치 화면의 '사진 묶음 ○개는 못 받았어요'와 같은 뜻이에요.
@@ -121,7 +159,6 @@ fn stage_and_tell(
         let left = restore::deltas_left(folder, &staged.backup_id);
         let _ = writeln!(out, "{}", full_only_text(&left));
     }
-    Ok(staged)
 }
 
 /// 맞춰 둔 뒤: 윈도우에 서비스가 있으면 다시 켜서 바꿔 넣고, 없으면 맞춰 뒀다고만 해요.

@@ -4,7 +4,7 @@
 //! 비밀번호는 로그·답에 넣지 않아요.
 
 use super::gate::{self, SetupGuard, SetupOpen};
-use super::{session_cookie, SetupApp, PIN_MAX, SETUP_DEVICE_KEY, SETUP_IP};
+use super::{session_cookie, SetupApp, PIN_MAX, SETUP_IP, SETUP_STEP_KEY};
 use crate::backup::photos::BUNDLE_MAGIC;
 use crate::backup::{self, last_run, make_manifest, photos_id, upload, BackupErr};
 use crate::db::settings::set_json;
@@ -223,8 +223,9 @@ pub async fn connect(_g: SetupGuard, State(st): State<St>, ApiJson(v): ApiJson) 
         if let Err(e) = st.door.try_hello(&url, &key).await {
             let mut out = connect_failed(&st, e);
             out["kept_old"] = json!(true);
-            // 닿지 않음 · 사용량 넘침(잠깐 실패)이면 그 한 줄이 틀렸다고 확인한 것이 아니라 해 보지 못했어요(화면이
-            // '잠시 뒤 다시'라고 해요). 오래된 배포 · 접근 설정은 그 한 줄의 배포가 답한 것이라 확인한 거예요(검토 반영).
+            // 닿지 않음 · 사용량 넘침이면 그 한 줄이 틀렸다고 확인한 것이 아니라 해 보지 못했어요(화면이 닿지 않음은
+            // '잠시 뒤 다시', 사용량은 '하루쯤 지나면 다시'라고 해요. 4차 점검 B5-setup-3). 오래된 배포 · 접근 설정은 그
+            // 한 줄의 배포가 답한 것이라 확인한 거예요(검토 반영).
             if out["result"] == json!("down")
                 && matches!(out["door_state"].as_str(), Some("unreachable" | "quota"))
             {
@@ -297,8 +298,8 @@ pub async fn claim(_g: SetupGuard, State(st): State<St>, ApiJson(v): ApiJson) ->
     let call = st
         .door
         .call_without_epoch("claim", json!({ "admin_pin": pin }), CallClass::Person);
-    // 관리자 비밀번호 틀림은 설치 화면 로그인과 같이 세요(3차 점검 A3-auth-2).
-    let claimed = setup_pin_call(&st, SETUP_DEVICE_KEY, SETUP_IP, call)
+    // 관리자 비밀번호 틀림을 설치 화면 세션 몫으로 세요(3차 점검 A3-auth-2 · 4차 점검 B2-login-1).
+    let claimed = setup_pin_call(&st, SETUP_STEP_KEY, SETUP_IP, call)
         .await
         .and_then(|r| r.map_err(|e| door_to_api(&e)));
     if let Err(err) = claimed {
@@ -317,15 +318,15 @@ pub async fn claim(_g: SetupGuard, State(st): State<St>, ApiJson(v): ApiJson) ->
     Ok(Out(json!({ "claimed": true, "mode": mode_word(&st) })))
 }
 
-/// 입구의 `backup_list`(판 번호 없이, 사람이 기다림). 관리자 비밀번호 틀림은 설치 화면 로그인과 같이 세요(3차 점검
-/// A3-auth-2). 막힘은 설치 화면 세션의 것(`setup_pin_call`: 짝 잠금과 모두의 10번)만 봐요.
+/// 입구의 `backup_list`(판 번호 없이, 사람이 기다림). 관리자 비밀번호 틀림은 설치 화면 세션 몫(`SETUP_STEP_KEY`)으로
+/// 세요(3차 점검 A3-auth-2 · 4차 점검 B2-login-1). 막힘은 설치 화면 세션의 것(`setup_pin_call`: 짝 잠금과 모두의 10번)만 봐요.
 async fn backup_list(st: &St, pin: &str) -> Result<Value, ApiError> {
     let call = st.door.call_without_epoch(
         "backup_list",
         json!({ "admin_pin": pin }),
         CallClass::Person,
     );
-    setup_pin_call(st, SETUP_DEVICE_KEY, SETUP_IP, call)
+    setup_pin_call(st, SETUP_STEP_KEY, SETUP_IP, call)
         .await?
         .map_err(|e| door_to_api(&e))
 }

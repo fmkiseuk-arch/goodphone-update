@@ -216,6 +216,10 @@ fn setup_locked_text(secs: u64) -> String {
 /// 설치 화면 로그인의 틀림을 세는 브라우저 번호와 주소(이 화면은 서버 PC에서만 열려요).
 const SETUP_DEVICE_KEY: &str = "setup";
 const SETUP_IP: &str = "127.0.0.1";
+/// 설치 화면 세션의 길([이 PC를 재고 서버로] · 되살리기 목록 · [큰 조각 시험])의 틀림을 세는 브라우저 번호. 로그인
+/// (`setup`)과 따로 적어서 PC의 새 브라우저 몫 · 주소 몫에 세지 않아요(4차 점검 B2-login-1: 첫 설치 날 ②에서 네 번
+/// 틀리면 사장님의 첫 PC 관리자 로그인이 한 시간 막혔어요). 모두의 10번에는 그대로 세요.
+pub(crate) const SETUP_STEP_KEY: &str = "setup-step";
 
 /// `POST /setup/api/login {admin_pin}`: 입구 `admin`(판 번호 없이, 사람이 기다림)이 맞다고 하면 세션 쿠키.
 /// 거절은 입구 답 그대로(`bad_credentials`·`weak_admin_pin`·`login_locked`·`attendance_down`). 입구로 보내기 전에

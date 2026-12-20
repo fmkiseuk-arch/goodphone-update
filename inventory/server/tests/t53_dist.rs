@@ -470,8 +470,21 @@ fn flow_from(
     data_dir: &Path,
     found: &Found,
     input: &mut dyn std::io::BufRead,
-    mut exec: impl FnMut(&Step) -> Result<Option<String>, String>,
+    exec: impl FnMut(&Step) -> Result<Option<String>, String>,
 ) -> (String, Result<(), String>) {
+    let mut out = Vec::new();
+    let r = flow_with(data_dir, found, input, &mut out, exec);
+    (String::from_utf8(out).expect("UTF-8"), r)
+}
+
+/// `flow_from`의 몸: 콘솔 글을 아무 `Write`로나 받아요.
+fn flow_with(
+    data_dir: &Path,
+    found: &Found,
+    input: &mut dyn std::io::BufRead,
+    out: &mut dyn std::io::Write,
+    mut exec: impl FnMut(&Step) -> Result<Option<String>, String>,
+) -> Result<(), String> {
     let opts = InstallOpts {
         source_exe: PathBuf::from(r"C:\Users\shop\Downloads\zip\goodphone-server.exe"),
         version: server_version().to_string(),
@@ -481,15 +494,13 @@ fn flow_from(
         open_setup: true,
         cf_token: None,
     };
-    let mut out = Vec::new();
-    let r = install_flow(
+    install_flow(
         opts,
         found,
         input,
-        &mut out,
+        out,
         &mut |steps: &[Step], out: &mut dyn std::io::Write| run_plan_with(steps, out, &mut exec),
-    );
-    (String::from_utf8(out).expect("UTF-8"), r)
+    )
 }
 
 #[test]
@@ -543,9 +554,20 @@ fn menu3_asks_before_replacing() {
     };
     let kept = r"예전 자료는 데이터 폴더의 db\before-restore-… 폴더에 그대로 있어요";
     let input = format!("3\r\n{}\r\n", folder.display());
-    for no in ["\r\n", "n\r\n", ""] {
+    // 4차 점검 B5-setup-1: 엔터만 친 줄(맞추는 동안 미리 누른 엔터)과 y · n이 아닌 줄(한글로 쳐진 'ㅛ')은 답으로 보지
+    // 않고 다시 물어요. n이거나 입력이 끝나면 그만둬요.
+    let again = "y나 n을 치고 엔터를 눌러요";
+    for (no, asked_again) in [
+        ("n\r\n", 0),
+        ("\r\nn\r\n", 1),
+        ("\r\n\r\n\r\n", 3),
+        ("ㅛ\r\n아니요\r\n", 1),
+        ("", 0),
+    ] {
         let (text, r) = flow(&data, &found, &format!("{input}{no}"), |_| Ok(None));
         assert_eq!(r, Ok(()), "{no:?}: {text}");
+        assert_eq!(text.matches(again).count(), asked_again, "{no:?}: {text}");
+        assert!(text.contains("그만두려면 n"), "{no:?}: {text}");
         assert!(text.contains("다시 로그인"), "{no:?}: {text}");
         let (told, ask) = (text.find("되살릴 준비가 됐어요"), text.find("바꿀까요"));
         assert!(
@@ -560,8 +582,13 @@ fn menu3_asks_before_replacing() {
         assert!(!pending.exists(), "{no:?}: 맞춰 두면 안 돼요");
         assert!(empty(&data.join("restore")), "{no:?}: 맞춘 것을 지워요");
     }
-    let (text, r) = flow(&data, &found, &format!("{input}y\r\n"), |_| Ok(None));
+    // 엔터만 두 번 친 뒤 y면 바꿔요.
+    let (text, r) = flow(&data, &found, &format!("{input}\r\n\r\ny\r\n"), |_| {
+        Ok(None)
+    });
     assert_eq!(r, Ok(()), "{text}");
+    assert_eq!(text.matches(again).count(), 2, "{text}");
+    assert!(!text.contains("그만뒀어요"), "{text}");
     assert!(text.contains("바꿀까요"), "{text}");
     assert!(text.contains("되살릴 준비가 됐어요"), "{text}");
     assert!(text.contains(&full.backup_id), "{text}");
@@ -631,7 +658,7 @@ impl std::io::BufRead for Spy<'_> {
 fn menu3_tells_older_full_before_asking() {
     // 점검 A5-setup-3: 설치를 마친 PC에서 메뉴 3은 먼저 맞추고, 어느 때의 백업까지 되살리는지와 가장 새 전체
     // 백업이 온전하지 않다는 말을 한 뒤에 그 때를 넣어 물어요. 묻는 동안에는 `pending.json`을 두지 않아요(창을 닫거나
-    // 서비스가 다시 켜져도 바꿔 넣지 않게). 엔터면 맞춘 것을 모두 지우고, y면 맞춰 둬요.
+    // 서비스가 다시 켜져도 바꿔 넣지 않게). n이면 맞춘 것을 모두 지우고, y면 맞춰 둬요.
     let old = TestServer::start_with(Opts {
         jobs: false,
         ..Opts::default()
@@ -659,7 +686,7 @@ fn menu3_tells_older_full_before_asking() {
         ..Found::default()
     };
     let broken = format!("가장 새 전체 백업({})이 온전하지 않아", newest.backup_id);
-    for answer in ["\r\n", "y\r\n"] {
+    for answer in ["n\r\n", "y\r\n"] {
         let input = format!("3\r\n{}\r\n{answer}", folder.display());
         let mut spy = Spy {
             rest: input.as_bytes(),
@@ -704,6 +731,133 @@ fn menu3_tells_older_full_before_asking() {
             assert!(!text.contains("맞춰 뒀어요"), "{text}");
             assert!(!restore_dir.join("pending.json").exists());
             assert!(empty(&restore_dir), "맞춘 것을 모두 지워요");
+        }
+    }
+}
+
+/// `OutSpy`가 적은 기록: 쓸 때마다 (쓴 글, `pending.json`이 있는지, `staged/`가 있는지).
+type Writes = Vec<(String, bool, bool)>;
+
+/// 쓸 때마다 (쓴 글, `pending.json`이 있는지, `staged/`가 있는지)를 적는 출력(메뉴 3이 언제 무엇을 말하는지 보려고).
+struct OutSpy {
+    restore_dir: PathBuf,
+    writes: Writes,
+}
+
+impl std::io::Write for OutSpy {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.writes.push((
+            String::from_utf8_lossy(buf).into_owned(),
+            self.restore_dir.join("pending.json").exists(),
+            self.restore_dir.join("staged").is_dir(),
+        ));
+        Ok(buf.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// `설치.cmd`의 몸을 `OutSpy`로 돌려 (쓴 기록, 결과).
+fn flow_spied(data_dir: &Path, found: &Found, input: &str) -> (Writes, Result<(), String>) {
+    let mut out = OutSpy {
+        restore_dir: data_dir.join("restore"),
+        writes: Vec::new(),
+    };
+    let r = flow_with(data_dir, found, &mut input.as_bytes(), &mut out, |_| {
+        Ok(None)
+    });
+    (out.writes, r)
+}
+
+/// 전체 백업 하나가 든 폴더를 만든 서버(폴더는 그 서버가 살아 있는 동안 있어요).
+fn backup_folder() -> (TestServer, PathBuf) {
+    let old = TestServer::start_with(Opts {
+        jobs: false,
+        ..Opts::default()
+    });
+    old.run(full::run_full(&old.state))
+        .unwrap_or_else(|e| panic!("전체 백업: {e:?}"));
+    let folder = old.state.cfg.backup_dir().join("local");
+    (old, folder)
+}
+
+#[test]
+fn menu3_says_wait_before_staging() {
+    // 4차 점검 B5-setup-1: 맞추기는 사진이 많으면 몇 분 걸리는데 그동안 검은 창이 조용해서, '멈췄나?' 하고 누른 엔터가
+    // '바꿀까요?'의 답이 돼 몇 분 맞춘 것이 지워졌어요. 이제 맞추기 전에 기다리라고 먼저 말해요(여벌 PC도 같아요).
+    let (_old, folder) = backup_folder();
+    let live = TestServer::start_with(Opts {
+        jobs: false,
+        ..Opts::default()
+    });
+    ops::mark_setup_done(&live.state.cfg, 1).expect("설치 끝");
+    let spare = tempfile::tempdir().expect("임시");
+    let found = Found {
+        service: true,
+        current: Some(server_version().to_string()),
+        ..Found::default()
+    };
+    let input = format!("3\r\n{}\r\nn\r\n", folder.display());
+    for data in [live.state.cfg.data_dir.clone(), spare.path().to_path_buf()] {
+        let (writes, r) = flow_spied(&data, &found, &input);
+        assert_eq!(r, Ok(()), "{writes:?}");
+        let at = |words: &str| {
+            writes
+                .iter()
+                .position(|(text, _, _)| text.contains(words))
+                .unwrap_or_else(|| panic!("{words}: {writes:?}"))
+        };
+        let wait = at("백업을 맞추는 중이에요");
+        assert!(!writes[wait].2, "맞추기 전에 말해요: {writes:?}");
+        assert!(wait < at("되살릴 준비가 됐어요"), "{writes:?}");
+        for words in ["몇 분", "키를 누르거나 창을 닫지 말고"] {
+            assert!(writes[wait].0.contains(words), "{words}: {writes:?}");
+        }
+    }
+}
+
+#[test]
+fn menu3_never_shows_with_pending_json() {
+    // 4차 점검 B5-setup-2: 맞춘 뒤 요약을 찍는 동안에는 `pending.json`이 그대로 있어서, 그때 창을 닫으면(창을 눌러
+    // '선택' 상태면 찍다가 멈춰요) 다음에 서버를 켤 때 사장님이 y를 누른 적 없는 백업으로 바꿔 넣었어요. 이제 맞추자마자
+    // 아무것도 찍기 전에 옮겨 둬요. y면 '맞춰 뒀어요'를 쓸 때에만 `pending.json`이 있어요.
+    let (_old, folder) = backup_folder();
+    let live = TestServer::start_with(Opts {
+        jobs: false,
+        ..Opts::default()
+    });
+    ops::mark_setup_done(&live.state.cfg, 1).expect("설치 끝");
+    let data = live.state.cfg.data_dir.clone();
+    let found = Found {
+        service: true,
+        current: Some(server_version().to_string()),
+        ..Found::default()
+    };
+    for answer in ["n\r\n", "y\r\n"] {
+        let input = format!("3\r\n{}\r\n{answer}", folder.display());
+        let (writes, r) = flow_spied(&data, &found, &input);
+        assert_eq!(r, Ok(()), "{answer:?}: {writes:?}");
+        assert!(
+            writes
+                .iter()
+                .any(|(t, _, _)| t.contains("되살릴 준비가 됐어요")),
+            "{answer:?}: {writes:?}"
+        );
+        let swapped = writes
+            .iter()
+            .position(|(text, _, _)| text.contains("맞춰 뒀어요"));
+        let before = swapped.unwrap_or(writes.len());
+        assert!(
+            writes[..before].iter().all(|(_, pending, _)| !pending),
+            "{answer:?}: {writes:?}"
+        );
+        if answer == "y\r\n" {
+            let at = swapped.unwrap_or_else(|| panic!("y면 맞춰 둬요: {writes:?}"));
+            assert!(writes[at].1, "{writes:?}");
+        } else {
+            assert_eq!(swapped, None, "{writes:?}");
+            assert!(!data.join("restore").join("pending.json").exists());
         }
     }
 }

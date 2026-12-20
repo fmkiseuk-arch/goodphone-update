@@ -162,7 +162,13 @@ test('connect_kept_old_says_old_line_stays', async () => {
     assert.equal(page.$('line-input').value, '붙여 넣은 한 줄', '붙여 넣은 글은 그대로');
     // 3차 점검 A5-setup-2: 닿지 않아 해 보지 못했으면 '안 돼서'가 아니라 '확인하지 못했어요 · 잠시 뒤 다시'예요.
     // '새 한 줄로는 안 돼서'는 줄이 틀렸다고 분명할 때(bad_key · not_active)만 써요.
-    if (answer.checked === false) {
+    // 4차 점검 B5-setup-3: 사용량 넘침은 하루쯤 지나야 풀려서(안내서 문제 해결 표와 같은 말) '잠시 뒤'라고 하지 않아요.
+    if (answer.checked === false && answer.door_state === 'quota') {
+      assert.ok(text.includes('새 한 줄을 확인하지 못했어요'), text);
+      assert.ok(text.includes('하루'), text);
+      assert.ok(!text.includes('잠시 뒤'), text);
+      assert.ok(!text.includes('안 돼서'), text);
+    } else if (answer.checked === false) {
       assert.ok(text.includes('새 한 줄을 확인하지 못했어요'), text);
       assert.ok(text.includes('잠시 뒤'), text);
       assert.ok(!text.includes('안 돼서'), text);

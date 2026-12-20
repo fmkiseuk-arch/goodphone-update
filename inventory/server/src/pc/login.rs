@@ -315,10 +315,10 @@ async fn pin_call<T>(
 }
 
 /// 설치 화면 세션(이미 믿는 자리: 설치 화면 로그인이나 설치.cmd 2로 열어요)이 관리자 비밀번호를 입구로 보내기 전에 보는
-/// 막힘: (관리자, `setup`) 짝 잠금과 1A의 주소 잠금, 모든 곳을 합친 1시간 10번만 봐요. 새 브라우저 몫(1시간 4번)은 보지
+/// 막힘: (관리자, 설치 화면 세션) 짝 잠금과 1A의 주소 잠금, 모든 곳을 합친 1시간 10번만 봐요. 새 브라우저 몫(1시간 4번)은 보지
 /// 않아요(새 눈 검토: 그 몫으로 막으니 설치 중 네 번 틀리거나 밖의 새 브라우저가 네 번 틀려도 claim · 되살리기가 한 시간
-/// 막혔고, 설치.cmd 2로 열어도 그대로였어요). 모두의 10번이 입구의 열한 번째를 막아요. 틀림은 그대로 `setup`으로 적어서
-/// 새 브라우저 몫에는 세요.
+/// 막혔고, 설치.cmd 2로 열어도 그대로였어요). 모두의 10번이 입구의 열한 번째를 막아요. 틀림은 `SETUP_STEP_KEY`로 적어서
+/// 새 브라우저 몫 · 주소 몫에도 세지 않아요(4차 점검 B2-login-1). 그 키의 짝 잠금(10분 5번)과 모두의 10번만 봐요.
 fn setup_pin_wait(
     conn: &Connection,
     bid: &str,
@@ -414,12 +414,13 @@ pub const ADMIN_IP_MS: i64 = 3_600_000;
 
 /// 그 주소의 지난 1시간 관리자 틀림이 5개 이상이면, 늦은 것부터 5번째 줄이 창을 벗어날 때까지 남은 초(올림, 1 이상).
 /// 새 브라우저 몫처럼 승인된 관리자 브라우저의 틀림은 세지 않아요(새 눈 MTEST-1: 매장의 승인된 공용 PC에서 다섯 번
-/// 틀리면 같은 공인 주소의 새 PC도 한 시간 막혔어요. 승인된 브라우저는 자기 5번과 모두의 10번이 막아요).
+/// 틀리면 같은 공인 주소의 새 PC도 한 시간 막혔어요. 승인된 브라우저는 자기 5번과 모두의 10번이 막아요). 설치 화면
+/// 세션의 길(`SETUP_STEP_KEY`)도 세지 않아요(4차 점검 B2-login-1, `admin_new_locked`와 같은 까닭).
 pub fn admin_ip_locked(conn: &Connection, ip: &str, now_ms: i64) -> rusqlite::Result<Option<u64>> {
     let fifth: Option<i64> = conn
         .query_row(
             "SELECT at FROM login_failures
-             WHERE who = ?1 AND ip = ?2 AND deleted = 0 AND at > ?3
+             WHERE who = ?1 AND ip = ?2 AND deleted = 0 AND at > ?3 AND device_key <> ?6
                AND device_key NOT IN (SELECT install_id FROM devices
                    WHERE kind = 'pc' AND person = ?5 AND state = 'approved')
              ORDER BY at DESC LIMIT 1 OFFSET ?4",
@@ -428,7 +429,8 @@ pub fn admin_ip_locked(conn: &Connection, ip: &str, now_ms: i64) -> rusqlite::Re
                 ip,
                 now_ms - ADMIN_IP_MS,
                 ADMIN_IP_N - 1,
-                ADMIN_NAME
+                ADMIN_NAME,
+                crate::setup::SETUP_STEP_KEY
             ],
             |r| r.get(0),
         )
@@ -483,12 +485,15 @@ fn admin_own_locked(conn: &Connection, bid: &str, now_ms: i64) -> rusqlite::Resu
 
 /// 지난 1시간의 관리자 틀림(어느 주소든)이 `ADMIN_NEW_N`(4)개 이상이면, 늦은 것부터 그 번째 줄이 창을 벗어날 때까지
 /// 남은 초(올림, 1 이상). 승인된 관리자 브라우저의 틀림은 세지 않아요(2차 점검 MTEST-1: 여럿이 쓰는 승인된 개통실 PC에서 다섯 번
-/// 틀리면 사장님의 새 브라우저가 한 시간 막혔어요). 입구로 가는 틀림의 합은 `admin_all_locked`가 지켜요.
+/// 틀리면 사장님의 새 브라우저가 한 시간 막혔어요). 설치 화면 세션의 길([이 PC를 재고 서버로] · 되살리기 목록 · [큰 조각
+/// 시험], `SETUP_STEP_KEY`)의 틀림도 세지 않아요(4차 점검 B2-login-1: 첫 설치 날 ②에서 네 번 틀리면 승인된 브라우저가
+/// 하나도 없는 사장님의 첫 PC 관리자 로그인이 한 시간 막혔어요). 설치 화면 로그인(`setup`)은 그대로 세요. 입구로 가는
+/// 틀림의 합은 `admin_all_locked`가 지켜요.
 pub(crate) fn admin_new_locked(conn: &Connection, now_ms: i64) -> rusqlite::Result<Option<u64>> {
     let nth: Option<i64> = conn
         .query_row(
             "SELECT at FROM login_failures
-             WHERE who = ?1 AND deleted = 0 AND at > ?2
+             WHERE who = ?1 AND deleted = 0 AND at > ?2 AND device_key <> ?5
                AND device_key NOT IN (SELECT install_id FROM devices
                    WHERE kind = 'pc' AND person = ?4 AND state = 'approved')
              ORDER BY at DESC LIMIT 1 OFFSET ?3",
@@ -496,7 +501,8 @@ pub(crate) fn admin_new_locked(conn: &Connection, now_ms: i64) -> rusqlite::Resu
                 lockout::ADMIN_WHO,
                 now_ms - ADMIN_IP_MS,
                 ADMIN_NEW_N - 1,
-                ADMIN_NAME
+                ADMIN_NAME,
+                crate::setup::SETUP_STEP_KEY
             ],
             |r| r.get(0),
         )

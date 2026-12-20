@@ -256,8 +256,12 @@ async function connect() {
   const before = kept ? "새 한 줄로는 안 돼서 예전 연결을 그대로 뒀어요. " : "";
   if (kept && result === "down" && r.data.checked === false) {
     // 닿지 않거나 사용량이 넘쳐 그 한 줄을 해 보지 못했어요(틀렸다고 확인한 것이 아니에요. 3차 점검 A5-setup-2).
-    // 오래된 배포 · 접근 설정은 그 한 줄의 배포가 답한 것이라 아래 '새 한 줄로는 안 돼서'예요.
-    say("connect-result", `새 한 줄을 확인하지 못했어요: ${downText(r.data.door_state)} 예전 연결을 그대로 뒀어요. 잠시 뒤 [연결 확인]을 다시 눌러요.`, true);
+    // 오래된 배포 · 접근 설정은 그 한 줄의 배포가 답한 것이라 아래 '새 한 줄로는 안 돼서'예요. 사용량 넘침은 하루쯤
+    // 지나야 풀려서 '잠시 뒤'라고 하지 않아요(4차 점검 B5-setup-3, 안내서 문제 해결 표의 사용량 줄과 같은 말).
+    const retry = r.data.door_state === "quota"
+      ? "구글 사용량은 하루쯤 지나면 풀려요. 그때 [연결 확인]을 다시 눌러요."
+      : "잠시 뒤 [연결 확인]을 다시 눌러요.";
+    say("connect-result", `새 한 줄을 확인하지 못했어요: ${downText(r.data.door_state)} 예전 연결을 그대로 뒀어요. ${retry}`, true);
   } else if (result === "down") {
     say("connect-result", before + downText(r.data.door_state), true);
   } else if (kept && result === "not_active") {

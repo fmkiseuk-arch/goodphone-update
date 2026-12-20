@@ -1148,7 +1148,9 @@ fn guide_update_and_restore_rows() {
         "photos-… 폴더",
         "전체 백업까지만 되살려요",
         "백업까지 되살려요.",
-        "바꿀까요? 바꾸려면 y, 아니면 엔터",
+        "바꿀까요? 바꾸려면 y, 그만두려면 n을 치고 엔터를 눌러요",
+        // 4차 점검 B5-setup-1: 맞추는 동안 기다리라는 말.
+        "백업을 맞추는 중이에요",
     ] {
         assert!(folder.contains(words), "{words}: {folder}");
         assert!(code_has("install/run.rs", words), "{words}");
@@ -1206,7 +1208,7 @@ fn guide_update_and_restore_rows() {
 #[test]
 fn guide_menu3_tells_backup_before_asking() {
     // 점검 A5-setup-3: 메뉴 3은 어느 때의 백업까지 되살리는지(가장 새 전체 백업이 온전하지 않다는 말까지) 먼저 말하고
-    // 그 때를 넣어 물어요. 다시 해야 하면 엔터로 그만둬요(바뀐 것은 없어요).
+    // 그 때를 넣어 물어요. 다시 해야 하면 n으로 그만둬요(바뀐 것은 없어요). 엔터만 누르면 다시 물어요(4차 점검 B5-setup-1).
     let text = read(GUIDE);
     let folder = help_row(&text, "출퇴근에 닿지 않는데 되살려야 해요");
     let at = |words: &str| {
@@ -1217,11 +1219,24 @@ fn guide_menu3_tells_backup_before_asking() {
     assert!(at("백업까지 되살려요.") < at("바꿀까요?"), "{folder}");
     assert!(at("'가장 새 전체 백업(db-…)") < at("바꿀까요?"), "{folder}");
     assert!(
+        at("백업을 맞추는 중이에요") < at("백업까지 되살려요."),
+        "{folder}"
+    );
+    assert!(
+        folder.contains("다른 키를 누르지 말고 기다려요"),
+        "{folder}"
+    );
+    assert!(
         folder.contains("이 PC의 지금 자료를 ○월 ○일 ○시 ○분 백업으로 바꿔요"),
         "{folder}"
     );
     assert!(
-        folder.contains("엔터만 눌러요(바뀐 것은 없어요)"),
+        folder.contains("`n`을 치고 엔터를 눌러요(바뀐 것은 없어요)"),
+        "{folder}"
+    );
+    assert!(folder.contains("엔터만 누르면 다시 물어요"), "{folder}");
+    assert!(
+        !folder.contains("엔터만 눌러요(바뀐 것은 없어요)"),
         "{folder}"
     );
     assert!(code_has(
