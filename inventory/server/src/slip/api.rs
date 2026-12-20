@@ -156,7 +156,13 @@ pub async fn serial(st: &St, who: &Who, n: Option<&str>) -> Result<Value, ApiErr
                 _ => None,
             };
             let dup = store::last_by_serial(c, &n, now - SLIP_DUP_DAYS * DAY_MS)?;
-            Ok(json!({ "n": n, "stock": stock, "out": out, "dup": dup }))
+            // 꼴을 모르는 번호는 재고에서 찾지 않았다고 알려요(화면이 '재고에 없는 번호예요'라고 하지 않게, 2차 FLOWS-4).
+            let shape = if brand.is_some() {
+                Value::Null
+            } else {
+                json!("unknown")
+            };
+            Ok(json!({ "n": n, "stock": stock, "out": out, "dup": dup, "shape": shape }))
         })
         .await
 }

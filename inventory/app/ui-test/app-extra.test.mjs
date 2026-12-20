@@ -8,6 +8,7 @@ import {
   REASONS, byModel, carrierFollow, confirmDetail, eventLine, expectLeft, expectProgress, fixFirst, homeDoing, homeTodo, intakeBar, missingSorted, modelSummary, moreLabel, navStep,
   openCount, roundText, sellConfirmText, sendConfirmText, stateLine,
 } from '../ui/inv/app-extra.js';
+import { choose, confirmOnce, dismissAsk } from '../ui/inv/dom.js';
 import { eventText } from '../../server/pc/logic.js';
 
 const FILE = join(dirname(fileURLToPath(import.meta.url)), '..', 'ui', 'inv', 'app-extra.js');
@@ -196,6 +197,93 @@ test('navStep: 기록은 늘 한 칸(첫 화면 위에 화면 하나)', () => {
   assert.equal(navStep('inv-act', 'inv-login'), 'back');
   assert.equal(navStep(null, 'inv-login'), 'none');
   assert.equal(navStep('inv-login', 'inv-home'), 'back');
+});
+
+/**
+ * 물음 시트(index.html #confirm-sheet)만 흉내 낸 아주 작은 화면: 단추 click()은 DOM처럼 누를 때의 듣는 함수 목록을 돌되,
+ * 도는 사이 떼어 낸 함수는 부르지 않아요. 돌려주는 by(id)로 요소를 봐요.
+ */
+function fakeSheet() {
+  const node = (text = '') => {
+    const ls = [];
+    return {
+      textContent: text, hidden: true, disabled: false, dataset: {},
+      addEventListener: (type, f) => { if (type === 'click' && !ls.includes(f)) ls.push(f); },
+      removeEventListener: (type, f) => { const i = ls.indexOf(f); if (type === 'click' && i >= 0) ls.splice(i, 1); },
+      click() { for (const f of [...ls]) if (ls.includes(f)) f(); },
+    };
+  };
+  const els = {
+    'confirm-sheet': node(), 'confirm-text': node(), 'btn-confirm-ok': node('확인'), 'btn-confirm-cancel': node('취소'),
+  };
+  globalThis.document = { getElementById: (id) => els[id] || null };
+  return (id) => els[id];
+}
+
+// 전체 점검 2차 MSEAMAPP-1: 물음 시트는 하나라서, 앞 물음에 답하기 전에 새 물음이 오면 한 번 톡이 두 물음에 함께 답했고
+// (보이지 않던 [새 상담] 물음이 '예'가 되어 손님 값을 지움) 단추 글도 앞 물음의 글로 남았어요.
+test('choose: 앞 물음이 떠 있는데 새 물음이 오면 앞 물음은 거짓으로 닫고, 한 번 톡은 새 물음에만 답해요(MSEAMAPP-1)', async () => {
+  const by = fakeSheet();
+  const tick = () => new Promise((r) => setTimeout(r, 0));
+  // 아직 답이 없는 물음은 '답 없음'(시험이 멈추지 않게).
+  const now = (p) => Promise.race([p, tick().then(() => '답 없음')]);
+  try {
+    const a = choose('A', 'a1', 'a2');
+    assert.deepEqual([by('confirm-text').textContent, by('btn-confirm-ok').textContent, by('btn-confirm-cancel').textContent], ['A', 'a1', 'a2']);
+    const b = choose('B', 'b1', 'b2');
+    await tick();
+    // 앞 물음은 어느 답도 아닌 null로 닫혔고(아무도 고르지 않았어요, 2차 MFLOWAPP-3), 보이는 것은 새 물음과 그 단추 글이에요
+    // (앞 물음의 뒷정리가 새 물음의 단추 글을 덮지 않아요).
+    assert.equal(await now(a), null);
+    assert.equal(by('confirm-sheet').hidden, false);
+    assert.deepEqual([by('confirm-text').textContent, by('btn-confirm-ok').textContent, by('btn-confirm-cancel').textContent], ['B', 'b1', 'b2']);
+    by('btn-confirm-ok').click();
+    assert.equal(await now(b), true);
+    await tick();
+    assert.equal(by('confirm-sheet').hidden, true);
+    assert.deepEqual([by('btn-confirm-ok').textContent, by('btn-confirm-cancel').textContent], ['확인', '취소'], '물은 뒤 단추 글은 [확인]·[취소]');
+    // 다음 한 번 묻기는 [확인]·[취소]로 보이고, 남은 듣는 함수가 없어 한 번 톡에 한 번만 답해요.
+    const c = confirmOnce('C');
+    assert.deepEqual([by('btn-confirm-ok').textContent, by('btn-confirm-cancel').textContent], ['확인', '취소']);
+    by('btn-confirm-cancel').click();
+    assert.equal(await now(c), false);
+    // 앞 물음에 답한 뒤 새로 묻는 것은 그대로예요(닫힌 물음을 또 닫지 않아요).
+    const d = choose('D', 'd1', 'd2');
+    by('btn-confirm-ok').click();
+    assert.equal(await now(d), true);
+    const e = confirmOnce('E');
+    by('btn-confirm-ok').click();
+    assert.equal(await now(e), true);
+    await tick();
+    assert.deepEqual([by('btn-confirm-ok').textContent, by('btn-confirm-cancel').textContent], ['확인', '취소']);
+  } finally {
+    delete globalThis.document;
+  }
+});
+
+// 전체 점검 2차 MFLOWAPP-3 · MSEAMAPP-2: 폰 뒤로 가기 · [처음]으로 닫힌 물음은 [취소]를 누른 것과 달라요. [취소]는 false,
+// 닫힘은 어느 답도 아닌 null이라, 미성년 물음처럼 두 단추가 모두 일을 하는 물음이 닫힘에 아무것도 바꾸지 않게 해요.
+test('dismissAsk: 뒤로 가기로 닫힌 물음은 null, [취소]는 false, 떠 있는 물음이 없으면 아무 일도 없어요(MFLOWAPP-3)', async () => {
+  const by = fakeSheet();
+  const tick = () => new Promise((r) => setTimeout(r, 0));
+  const now = (p) => Promise.race([p, tick().then(() => '답 없음')]);
+  try {
+    const a = choose('A', 'a1', 'a2');
+    dismissAsk();
+    assert.equal(await now(a), null);
+    assert.equal(by('confirm-sheet').hidden, true);
+    assert.deepEqual([by('btn-confirm-ok').textContent, by('btn-confirm-cancel').textContent], ['확인', '취소']);
+    // 닫힌 뒤의 단추 톡은 아무 물음에도 답하지 않고, 물음이 없을 때의 닫기도 아무 일이 없어요.
+    dismissAsk();
+    const b = choose('B', 'b1', 'b2');
+    by('btn-confirm-cancel').click();
+    assert.equal(await now(b), false);
+    const c = choose('C', 'c1', 'c2');
+    by('btn-confirm-ok').click();
+    assert.equal(await now(c), true);
+  } finally {
+    delete globalThis.document;
+  }
 });
 
 test('expectLeft · moreLabel: 받을 이동에 남은 폰이 있으면 [남은 폰 찍기](전체 점검 U4-4)', () => {

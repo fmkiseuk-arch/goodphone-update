@@ -318,6 +318,11 @@ export function leaveAsk(sl, what, price = false) {
 
 /** 30분 동안 손대지 않아 지운 뒤 접수 칸에 남기는 한 줄(전체 점검 UX-3 · SLIP-7). 손님 값은 넣지 않아요. */
 export const IDLE_NOTE = '30분 동안 입력이 없어서 적어 둔 손님·접수 정보를 지웠어요. 다시 적어 주세요.';
+/**
+ * 답을 못 받은 접수(서버에 들어갔을 수 있음)를 30분 지우기가 지웠을 때의 한 줄(전체 점검 2차 MFLOWSALE-1): 다시 적어 보내면 새
+ * 접수라, 유심만 · 개통실이 채워요 · 유선 접수는 겹침을 못 봐서 두 번 들어가요. 그래서 [내 접수]부터 보라고 해요.
+ */
+export const IDLE_UNSURE = '30분 동안 입력이 없어서 적어 둔 손님·접수 정보를 지웠어요. 보낸 접수가 들어갔을 수 있으니 다시 적기 전에 [내 접수]에서 먼저 확인해 주세요.';
 
 /** 숫자를 끝 keep자리만 두고 *로(숫자 아닌 글자는 그대로). */
 function starsDigits(s, keep) {
@@ -396,6 +401,8 @@ export function check(body) {
     }
     if (!d.usim_only) {
       const n = (k) => Number(s[k]) || 0;
+      // 추가지원금은 출고가 − 공시지원금까지예요(계산 파일의 한도, 서버와 같아요, 전체 점검 2차 MFLOWSALE-2).
+      if (n('ext') > Math.max(0, n('price') - n('sup'))) return fail('sale.ext', '추가지원금이 출고가 − 공시지원금보다 커요. 상담을 다시 계산해 주세요');
       // 계산 파일처럼 출고가 − 공시 − 추가가 0 아래면 0이에요(지원금이 출고가보다 큰 단말).
       const left = Math.max(0, n('price') - n('sup') - n('ext')) - n('cardAmt') - n('cash');
       // 현금 결제는 계산 파일이 10원 아래를 버려서(사장님 기본 검사) 0~9원 남을 수 있어요. 할부는 꼭 맞아요.
@@ -522,14 +529,20 @@ function stockText(st, placeName) {
   return `다른 매장(${place}) 재고예요`;
 }
 
-/** 일련번호 칸 아래 한 줄(약속 2-4의 답): 재고 자리(없으면 나간 폰) · 30일 안 겹침. 막지 않아요(설계 5-3). 답이 없으면 ''. */
+/**
+ * 일련번호 칸 아래 한 줄(약속 2-4의 답): 재고 자리(없으면 나간 폰) · 30일 안 겹침. 막지 않아요(설계 5-3). 답이 없으면 ''.
+ * 번호 꼴로 브랜드를 모르면(shape: 'unknown') 서버가 재고에서 찾지 않았으니 '재고에 없는 번호예요'(오타 · 입고부터)라고 하지
+ * 않고 꼴이 달라 맞춰 보지 못했다고 해요(전체 점검 2차 FLOWS-4).
+ */
 export function serialText(ans, placeName) {
   if (!ans) return '';
   const st = ans.stock;
   const out = ans.out;
   const parts = st
     ? [stockText(st, str(placeName))]
-    : [out ? `이미 나간 번호예요(${OUT_KIND_TEXT[out.kind] || str(out.kind)})` : '재고에 없는 번호예요', '그대로 접수할 수 있어요'];
+    : ans.shape === 'unknown'
+      ? ['갤럭시 7자리 · 아이폰 10자리가 아니라 재고와 맞춰 보지 못했어요(워치·태블릿이면 그대로 접수해요)']
+      : [out ? `이미 나간 번호예요(${OUT_KIND_TEXT[out.kind] || str(out.kind)})` : '재고에 없는 번호예요', '그대로 접수할 수 있어요'];
   if (ans.dup) parts.push(`이미 접수된 번호예요(${str(ans.dup.no)})`);
   return parts.join(' · ');
 }

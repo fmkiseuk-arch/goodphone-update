@@ -144,8 +144,9 @@ pub fn insert(tx: &Transaction, s: &NewSlip, key: &[u8; 32]) -> Result<Saved, Ap
         |r| r.get(0),
     )?;
     if seq > SEQ_MAX {
-        // '잠깐 뒤 다시'가 아니라 까닭을 알려요: 오늘은 다시 해도 안 돼요(전체 점검 AUTH-6). 코드는 그대로 503 `busy`.
-        return Err(ApiError::of(Code::Busy).msg(SEQ_USED_UP));
+        // '잠깐 뒤 다시'가 아니라 까닭을 알려요: 오늘은 다시 해도 안 돼요(전체 점검 AUTH-6). 503 `busy`면 화면이 '들어갔을
+        // 수 있어요 · [다시 보내기]'로 읽어서, 받지 않았다고 분명한 409 `seq_used_up`으로 답해요(전체 점검 2차 MDOCSB-2).
+        return Err(ApiError::of(Code::SeqUsedUp).msg(SEQ_USED_UP));
     }
     let no = format!("{}-{seq:04}", yymmdd(&s.kst_date));
     let rid = loop {

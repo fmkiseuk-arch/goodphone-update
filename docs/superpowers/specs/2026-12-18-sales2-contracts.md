@@ -98,7 +98,7 @@
    - 전화(`phone`·`agent_phone`): 하이픈·빈칸을 뺀 숫자가 10~11자리이고 0으로 시작.
    - 주민번호(`rrn`, 법인이 아닌 `agent_rrn`): 하이픈·빈칸을 뺀 숫자 13자리, 7번째가 1~8, 앞 6자리가 있는 날짜(7번째 1·2·5·6 → 1900년대, 3·4·7·8 → 2000년대). 법인(`kind = 법인`)의 `rrn`은 법인번호 숫자 13자리(날짜 안 봐요).
    - 일련번호: 빈칸·하이픈을 빼고 대문자로 바꾼 글이 영문·숫자 4~20자.
-4. 금액 맞음(모바일·세컨, `usim_only`가 아닐 때): `max(0, price − sup − ext) − cardAmt − cash`(계산 파일처럼 지원금이 출고가보다 크면 0)가 `pay = 현금`이면 0, 할부면 `P`. 아니면 400 `slip_bad` `field: "sale"`(계산 파일과 다르게 보낸 화면의 버그를 막아요).
+4. 금액 맞음(모바일·세컨, `usim_only`가 아닐 때): 먼저 `ext > max(0, price − sup)`이면 400 `slip_bad` `field: "sale.ext"` "추가지원금이 출고가 − 공시지원금보다 커요. 상담을 다시 계산해 주세요"(계산 파일의 추가지원금 한도와 같아요) **[전체 점검 2차에서 더함]**. 옛 앱 0.7.3은 이 한도가 없어서, 손으로 친 추가지원금이 출고가 − 공시지원금보다 크면 이제 접수가 막혀요(자동 계산 값은 괜찮아요). 그다음 `max(0, price − sup − ext) − cardAmt − cash`(계산 파일처럼 지원금이 출고가보다 크면 0)가 `pay = 현금`이면 0, 할부면 `P`. 아니면 400 `slip_bad` `field: "sale"`(계산 파일과 다르게 보낸 화면의 버그를 막아요).
 5. 대리점: `deal.agency`가 이 통신사(1-3의 통신사 짧은 글)의 켜진 대리점(이름표 `agency`)에 있어야 해요 → 아니면 400 `slip_bad` `field: "deal.agency"`.
 6. 같은 일련번호(이 문서 2-4): 직원은 409 `slip_dup`, 개통실·관리자는 `dup_ok`가 없으면 409 `slip_dup`. 유선 · `serial_later` · `usim_only` 접수는 일련번호를 장부에 안 보내므로 남기지도(빈 글) 겹침을 보지도 않아요.
 7. 저장(이 문서 1-6의 잠금 포함) → 장부 넣기 시작 → 6초까지 기다려 답.
@@ -224,7 +224,7 @@
 | 개통실(앱·PC) · 관리자(PC) | `as.place_id`(쓰는 위치여야 해요, 아니면 400 `field: "as.place_id"`) | `as.seller`: 출퇴근 명단 사본(`local_kv`의 `roster`)의 `staff` 이름. `dup`·`test`인 사람은 안 돼요 → 아니면 400 `field: "as.seller"` | 됨 |
 
 ### 2-2. `POST /api/v1/slips`
-몸 1-1 → 200 `{"slip": SlipView}`. 실패: 400 `bad_request`·`slip_bad`, 403 `need_person`, 409 `not_working`·`place_unmapped`·`slip_dup`, 413, 503 `slip_key_missing`·`moving`(쓰기 멈춤).
+몸 1-1 → 200 `{"slip": SlipView}`. 실패: 400 `bad_request`·`slip_bad`, 403 `need_person`, 409 `not_working`·`place_unmapped`·`slip_dup`·`seq_used_up`(그날 접수번호를 다 씀, **[전체 점검 2차에서 더함]**), 413, 503 `slip_key_missing`·`moving`(쓰기 멈춤).
 409 `slip_dup`의 덧붙임: `{"no": "261210-0003", "at": ms, "store": "창동"}`.
 
 ### 2-3. `GET /api/v1/slips/mine`
@@ -236,6 +236,7 @@
 - `stock`: 7자리 숫자는 갤럭시, 영문·숫자 10자는 아이폰 규칙으로 살아 있는 폰(`numbers::find_live`)을 찾아요. `here`는 내 근무 위치(개통실은 `as`가 없어서 `false`)와 같은지. 상태 글은 재고 상태 그대로(`pending`·`stock`·`transit`·`customer_out`).
 - `dup`: 그 일련번호의 접수 가운데 30일 안의 가장 최근 것.
 - `out`: `stock`이 없을 때 같은 규칙의 나간(`out`) 폰 가운데 마지막 것의 나감 종류(`numbers::last_out`, 없으면 `sale`)와 나간 때. 없으면 `null`. **[전체 점검에서 더함]**
+- `shape`: 번호 꼴로 브랜드를 모르면(7자리 숫자도 10자도 아님: 워치 · 태블릿 · 긴 S/N · IMEI) `"unknown"`, 알면 `null`. `"unknown"`이면 `stock`·`out`은 늘 `null`이라, 화면은 '재고에 없는 번호예요' 대신 재고와 맞춰 보지 못했다고 말해요. 접수 만들기(1-1)도 같은 번호에 경고 한 줄 '재고 번호 꼴이 아니에요(갤럭시 7자리 · 아이폰 10자리)'을 남겨요(막지 않아요). 옛 앱은 이 칸을 모르고 그대로 '재고에 없는 번호예요'예요. **[전체 점검 2차에서 더함]**
 - 근무 판단: 직원의 `here`는 `work::sure`로 봐요(10분 기억이 '일하지 않음'이고 5초보다 오래됐으면 입구에 한 번 더 물어요). 접수 만들기(1-1)의 근무 판단도 같아요. **[전체 점검에서 더함]**
 
 ### 2-5. `GET /api/v1/slips/lists`
@@ -343,6 +344,7 @@
 | `slip_bad` | 400 | (칸마다 화면 글. 기본 "접수 내용을 확인해 주세요") |
 | `slip_dup` | 409 | 이미 접수된 일련번호예요. 개통실에 카톡으로 알려 주세요 |
 | `slip_key_missing` | 503 | 접수 열쇠가 없어요. 관리자에게 알려 주세요 |
+| `seq_used_up` | 409 | 오늘 접수번호를 다 썼어요. 관리자에게 알려 주세요 (그날은 다시 보내도 안 돼요. 받지 않았다고 분명한 답이라 화면에 [다시 보내기]가 없어요. 전에는 503 `busy`, **[전체 점검 2차에서 바꿈]**) |
 | `ledger_not_set` | 409 | 판매 장부가 아직 연결되지 않았어요 (`POST ledger/lists/fetch`가 장부 없이 불릴 때) |
 
 입구 거절을 화면으로: `PUT ledger`에서 `bad_admin_pin`·`admin_locked`·`weak_admin_pin`은 지금 `door_to_api` 그대로, `ledger_access`·`ledger_no_tab`·`ledger_shape`는 409 `bad_state`에 `door_code`와 `missing`을 붙여요. 입구가 안 되면 503 `attendance_down`.

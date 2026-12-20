@@ -2669,6 +2669,32 @@ async function main() {
     check(/^공시지원금을 직접 고쳤어요: 자료 [\d,]+원 → 123,000원$/.test(supWarnT), `확인 한 장의 공시 고침 줄: ${supWarnT}`);
     const supNoteT = await supSum.locator('tr', { hasText: '특이사항' }).locator('td').textContent();
     check(/^\[공시 고침: 자료 [\d,]+원 → 123,000원\]$/.test(supNoteT), `공시를 고친 접수의 특이사항: ${supNoteT}`);
+    // usim_only_no_sup_mark(2차 점검 MSEAMPC-5): 유심만 접수는 그 단말 돈을 보내지 않으니 공시 고침 줄도, 특이사항 맨 앞 표시도 없어요.
+    // 서버에는 남기지 않아요(아래 접수 수를 바꾸지 않게): 보낸 몸만 잡고 지어낸 거절을 준 뒤 그 한 번은 세지 않아요.
+    await sp.locator('#slip-deal-usim_only').check();
+    await supSum.waitFor({ state: 'detached' });
+    await slipGo.click();
+    await supSum.waitFor();
+    check((await supSum.locator('.slip-sup-warn').count()) === 0 && (await supSum.locator('tr', { hasText: '특이사항' }).count()) === 0,
+      `유심만 접수인데 확인 한 장에 공시 고침 표시가 있어요: ${await supSum.textContent()}`);
+    let usimSupBody = null;
+    await sp.route('**/pc/api/slips', r => {
+      if (r.request().method() !== 'POST') return r.continue();
+      usimSupBody = r.request().postDataJSON();
+      return r.fulfill({ status: 400, contentType: 'application/json',
+        body: JSON.stringify({ error: { code: 'bad_request', message: '시험이라 받지 않아요' } }) });
+    });
+    await supSum.getByRole('button', { name: '접수 확정' }).click();
+    await slip.locator('.slip-err', { hasText: '시험이라 받지 않아요' }).waitFor();
+    await sp.unroute('**/pc/api/slips');
+    check(!!usimSupBody && usimSupBody.deal.usim_only === true && !String(usimSupBody.deal.note).startsWith('[공시 고침'),
+      `유심만 접수로 보낸 특이사항: ${usimSupBody && JSON.stringify(usimSupBody.deal.note)}`);
+    check(slipPosts.length === 1, `유심만 시험 접수 요청이 ${slipPosts.length}번이에요`);
+    slipPosts.pop();
+    await sp.locator('#slip-deal-usim_only').uncheck();
+    await slipGo.click();
+    await supSum.waitFor();
+    check((await supSum.locator('.slip-sup-warn').count()) === 1, '유심만을 끈 뒤 공시 고침 줄이 돌아오지 않았어요');
     await sp.locator('#supX').fill('');
     await sp.locator('#supX').press('Tab');
     await supSum.waitFor({ state: 'detached' });
@@ -3144,6 +3170,66 @@ async function main() {
     await ipRetry.click();
     await ipSlip.locator('.slip-done', { hasText: '접수 261204-9999 · 장부에 들어갔어요(9줄)' }).waitFor({ timeout: 5_000 });
     check(ipReqs.length === 2 && !!ipReqs[0] && ipReqs[1] === ipReqs[0], `30초 뒤 [다시 보내기]가 같은 req가 아니에요(${ipReqs.length}번)`);
+    await ip.unroute('**/pc/api/slips');
+    // next_same_after_30_min_clears(전체 점검 2차 MSEAMPC-6): 끝난 칸을 띄운 채 30분 넘게 두었다가 [같은 손님으로 …]를
+    // 눌러도 다음 상담으로 넘기지 않고 먼저 지워요(앱과 같게). 상담은 그대로 둬요.
+    const ipSk = await ip.locator('#sk').inputValue();
+    await ip.clock.setSystemTime((await ip.evaluate(() => Date.now())) + 31 * 60_000);
+    await ipSlip.locator('.slip-done').getByRole('button', { name: '같은 손님으로 세컨 상담', exact: true }).click();
+    await ipSlip.locator('.slip-done').waitFor({ state: 'detached', timeout: 5_000 });
+    check((await ipName()) === '' && (await ip.locator('#sk').inputValue()) === ipSk,
+      `30분 넘게 멈춘 뒤 [같은 손님으로 세컨 상담]이 다음 상담으로 넘겼어요(상담 ${await ip.locator('#sk').inputValue()})`);
+    // idle_after_lost_answer_says_check_first(전체 점검 2차 MFLOWSALE-1): 답을 못 받은 접수를 30분 넘게 두면 지우되, 다시
+    // 적기 전에 [내 접수]부터 보라고 해요(보낸 접수가 들어갔을 수 있어요). 저절로 다시 보내지도 않아요.
+    let ipLost = 0;
+    await ip.route('**/pc/api/slips', r => {
+      if (r.request().method() !== 'POST') return r.continue();
+      ipLost += 1;
+      return r.abort();
+    });
+    await ip.locator('#slip-cust-name').fill('끊긴손님');
+    await ip.locator('#slip-cust-phone').fill('010-2222-3333');
+    await ip.locator('#slip-cust-rrn').fill('900101-1000000');
+    await ip.locator('#slip-deal-agency').selectOption('AB');
+    await ipSlip.getByRole('button', { name: '일련번호는 개통실이 채워요' }).click();
+    await ipGo.click();
+    await ipSum.waitFor();
+    await ipSum.getByRole('button', { name: '접수 확정' }).click();
+    await ipRetry.waitFor({ timeout: 5_000 });
+    await ip.clock.setSystemTime((await ip.evaluate(() => Date.now())) + 31 * 60_000);
+    await ip.clock.runFor(61_000);
+    await ip.waitForFunction(() => {
+      const el = document.getElementById('slip-cust-name');
+      return el === null || el.value === '';
+    });
+    const ipLostNote = (await ipIdle.count()) ? await ipIdle.textContent() : '';
+    check(ipLostNote.includes('[내 접수]') && !ipLostNote.includes('다시 적어 주세요') && ipLost === 1,
+      `답을 못 받은 접수를 30분 뒤 지웠는데 [내 접수]부터 보라는 줄이 없거나 다시 보냈어요(${ipLostNote || '줄 없음'} · ${ipLost}번)`);
+    // leave_after_lost_answer_keeps_note(2차 새 눈 MFLOWSALE-1): 30분이 지나 1분 확인이 돌기 전에 [새 상담]을 눌러도, 답을 못 받은 접수를
+    // 지운 자리에 머물러 '[내 접수]부터' 줄을 보여요(곧바로 칸을 비워 그 줄까지 없애지 않아요). 한 번 더 누르면 새 상담이에요.
+    await ip.clock.setSystemTime((await ip.evaluate(() => Date.now())) + 6_000);
+    await ip.locator('#slip-cust-name').fill('나간손님');
+    check((await ipIdle.count()) === 0, '다시 적기 시작했는데 앞 알림 줄이 남았어요');
+    await ip.locator('#slip-cust-phone').fill('010-2222-3333');
+    await ip.locator('#slip-cust-rrn').fill('900101-1000000');
+    await ip.locator('#slip-deal-agency').selectOption('AB');
+    await ipSlip.getByRole('button', { name: '일련번호는 개통실이 채워요' }).click();
+    await ipGo.click();
+    await ipSum.waitFor();
+    await ipSum.getByRole('button', { name: '접수 확정' }).click();
+    await ipRetry.waitFor({ timeout: 5_000 });
+    const ipDevLeave = await ip.locator('#devq').inputValue();
+    const ipNew = ip.locator('#csResult').getByRole('button', { name: '새 상담', exact: true });
+    await ip.clock.setSystemTime((await ip.evaluate(() => Date.now())) + 31 * 60_000);
+    await ipNew.click();
+    await ip.waitForTimeout(300);
+    const ipLeaveNote = (await ipIdle.count()) ? await ipIdle.textContent() : '';
+    check(ipLeaveNote.includes('[내 접수]') && (await ipName()) === '' && ipLost === 2,
+      `답을 못 받은 접수를 [새 상담]이 30분 뒤 지웠는데 [내 접수]부터 보라는 줄이 없거나 다시 보냈어요(${ipLeaveNote || '줄 없음'} · ${ipLost}번)`);
+    check((await ip.locator('#devq').inputValue()) === ipDevLeave, '[내 접수] 줄을 보여 주는 [새 상담]이 상담까지 비웠어요');
+    await ipNew.click();
+    await ipIdle.waitFor({ state: 'detached', timeout: 5_000 });
+    check((await ip.locator('dialog.ask[open]').count()) === 0, '두 번째 [새 상담]이 지우기 물음을 띄웠어요');
     await ip.unroute('**/pc/api/slips');
     await ip.close();
 
@@ -3991,6 +4077,11 @@ async function main() {
       const rfErr = await rf.locator('section.slip .slip-err').count() ? await rf.locator('section.slip .slip-err').textContent() : '';
       softCheck((await rf.locator('section.slip .slip-done').count()) === 1, `서버가 인쇄 값만 막았는데 접수가 안 됐어요: ${rfErr}`);
       softCheck(JSON.stringify(rfPosts) === '[true,false]', `다시 보낼 때 인쇄 값을 뺐어야 해요: ${JSON.stringify(rfPosts)}`);
+      // 서버가 인쇄 값을 받지 않아 뺐다는 것도 끝난 칸에 한 줄로 알려요(나중에 [서식지 다시 인쇄]가 안 되는 까닭, 2차 점검 MDOCSB-6).
+      const rfDone = (await rf.locator('section.slip .slip-done').count()) ? await rf.locator('section.slip .slip-done').textContent() : '';
+      // 접수가 이미 들어간 뒤라 지난 일로 말해요(지금 보내는 중처럼 읽혀 [접수]를 또 누르지 않게, 2차 새 눈 MDOCSB-6).
+      softCheck(rfDone.includes('인쇄 값은 서버가 받지 않아 빼고 접수했어요. 이 접수는 서식지 다시 인쇄가 안 돼요') && !rfDone.includes('빼고 보내요'),
+        `서버가 인쇄 값을 막았는데 끝난 칸에 알림 줄이 없거나 지금 보내는 말이에요: ${rfDone}`);
     }
     await rf.unroute('**/pc/api/slips');
     await rf.close();
@@ -4254,6 +4345,28 @@ async function main() {
     await nq.waitForFunction(() => window.__gp_prints === 1);
     const nqDocs = await nq.$$eval('#printLayer .fp-page', els => els.map(e => e.dataset.doc));
     check(JSON.stringify(nqDocs) === '["est","n1","n3"]', `[견적서·안내장] 인쇄 장이 틀려요: ${JSON.stringify(nqDocs)}`);
+    const nqEst = () => nq.locator('#printLayer .fp-page[data-doc="est"]').textContent();
+    check(!(await nqEst()).includes('(직접 입력)'), '공시지원금을 고치지 않았는데 견적서에 직접 입력 표시가 있어요');
+    // est_sup_edit_printed(2차 새 눈 MFLOWSALE-3): 상담에서 공시지원금을 손으로 고치면 종이 견적서에도 '공시지원금 (직접 입력)'으로
+    // 찍혀요(통신사 공시로 읽지 않게). 칸을 비우면 다시 '공시지원금'이에요. 화면 → 견적서 값 연결을 봐요.
+    const nqPrintEst = async n => {
+      await nqDlg.waitFor({ state: 'detached' });
+      await nqBtn.click();
+      await nqDlg.locator('.fp-ep input[type=checkbox]').first().waitFor();
+      await nqDlg.getByRole('button', { name: /^인쇄 \(\d+장\)$/ }).click();
+      await nq.waitForFunction(k => window.__gp_prints === k, n);
+      return nqEst();
+    };
+    await nq.locator('#supX').fill('123000');
+    await nq.locator('#supX').press('Tab');
+    await nq.waitForFunction(() => document.getElementById('supX').classList.contains('ov'));
+    const nqEdited = await nqPrintEst(2);
+    check(nqEdited.includes('공시지원금 (직접 입력)'), `공시지원금을 고쳤는데 견적서에 직접 입력 표시가 없어요: ${nqEdited.slice(0, 200)}`);
+    await nq.locator('#supX').fill('');
+    await nq.locator('#supX').press('Tab');
+    await nq.waitForFunction(() => !document.getElementById('supX').classList.contains('ov'));
+    const nqBack = await nqPrintEst(3);
+    check(nqBack.includes('공시지원금') && !nqBack.includes('(직접 입력)'), '공시지원금 칸을 비웠는데 견적서에 직접 입력 표시가 남았어요');
     await nq.close();
     // kit_fail_forms_print: 문구 파일을 못 받으면 한 줄 알림만 보이고 서식지는 그대로 인쇄돼요.
     const nf = await fpOpen();
@@ -5591,6 +5704,12 @@ async function main() {
         const backRegion = await pg.locator('#pb-region').inputValue();
         check(backRegion === '서울', `[새 상담] 뒤 단가표 지역이 ${backRegion}예요(매장 지역 서울이어야 해요)`);
         await waitPb('.pb-base .pb-v', '-7만');
+        // no_warn_when_all_match(전체 점검 2차 MTEST-4): 매장 지역(서울) · 손으로 고른 조건(월정액이 없는 둘째 블록 17줄) · 받은 돈 =
+        // 받을 금액이면 칸의 알림 줄도, 확인 한 장의 단가표 경고도 없어요(늘 붙는 경고에 무뎌지지 않게). 아래 거절 시험이 이 접수를 이어 써요.
+        await pg.locator('#pb-row').selectOption('17');
+        await waitPb('.pb-base .pb-v', '20만');
+        check((await box.locator('.pb-note').count()) === 0,
+          `손으로 고른 조건 · 매장 지역인데 칸에 알림 줄이 있어요(${(await box.locator('.pb-note').allTextContents()).join(' / ')})`);
         // price_refused_still_sends(마지막 점검 5): 서버가 단가표 값만 받지 않으면(400 price) 값을 빼고 다시 보내 접수는 돼요.
         let refused = 0;
         await pg.route('**/pc/api/slips', r => {
@@ -5606,9 +5725,16 @@ async function main() {
         await pg.locator('#slip-deal-agency').selectOption('AB');
         await pg.locator('#slip-deal-prev_car').selectOption('KT');
         await ss.getByRole('button', { name: '일련번호는 개통실이 채워요' }).click();
-        await pg.locator('#slip-deal-cash_in').fill('100000');
+        // (위 no_warn_when_all_match) 받은 돈을 칸의 받을 금액과 같게 적어요.
+        const allTotal = await pbText('.pb-total .pb-v');
+        const allMan = /^(\d+)만$/.exec(allTotal || '');
+        check(!!allMan, `받을 금액 글이 만 단위가 아니에요(${allTotal})`);
+        await pg.locator('#slip-deal-cash_in').fill(String(allMan ? Number(allMan[1]) * 10000 : 0));
         await go.click();
         await sum.waitFor();
+        const allWarns = await sum.locator('.slip-price-warn').allTextContents();
+        check(allWarns.length === 0 && (await box.locator('.pb-note').count()) === 0,
+          `같은 지역 · 같은 돈 · 손으로 고른 조건인데 경고가 있어요(${allWarns.join(' / ')})`);
         const resent = pg.waitForResponse(r => r.request().method() === 'POST' && /\/pc\/api\/slips$/.test(r.url()) && r.status() === 200);
         await sum.getByRole('button', { name: '접수 확정' }).click();
         const res2 = await resent;

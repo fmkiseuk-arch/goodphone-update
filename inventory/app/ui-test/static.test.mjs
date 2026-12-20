@@ -543,6 +543,9 @@ test('slip_screen_wiring: 앱 접수 칸 — 숫자 자판 · 업데이트 안�
   assert.ok(slip.includes(`'${UPDATE}'`), '접수 칸 업데이트 안내도 같은 글');
   assert.ok(slip.includes("SL.listsCode === 'app_too_old'"), '대리점 칸 아래 글이 연결 탓을 하지 않아요');
   assert.match(slip, /const DEFINITE = new Set\(\[[^\]]*'app_too_old'/, 'app_too_old는 서버가 받지 않았다고 분명히 답한 실패 그대로');
+  // 전체 점검 2차 MDOCSB-2: 그날 접수번호를 다 쓴 답(409 seq_used_up)도 받지 않았다는 분명한 답이라 [다시 보내기]가 없어요.
+  assert.match(slip, /const DEFINITE = new Set\(\[[^\]]*'seq_used_up'/, 'seq_used_up은 서버가 받지 않았다고 분명히 답한 실패');
+  assert.ok(slip.includes("SL.err = e.code === 'app_too_old' ? UPDATE : e.message;"), '[접수 확정]의 app_too_old도 업데이트 안내 글(MSEAMAPP-3)');
   assert.ok(slip.includes("f.kind === 'rrn' || f.id === 'deal.account'"), '주민번호 · 계좌는 숫자 자판');
   assert.ok(slip.includes("if (f.id === 'deal.serial') attrs.autocapitalize = 'characters';"), '일련번호는 대문자 자판');
   for (const need of ['F.cleanGroup(SL.cust)', "F.cleanGroup(SL.deal, ['note', 'memo'])", "F.typeFilter(f.id, v, SL.cust.kind === '법인')",
@@ -559,10 +562,47 @@ test('slip_minor_ask_wiring: 앱 [접수]의 미성년 물음 · 문제 칸 테�
   const ask = pc.match(/const MINOR_ASK = '([^']+)';/)[1];
   assert.ok(slip.includes(`const MINOR_ASK = '${ask}';`), 'PC와 같은 물음 글');
   assert.ok(slip.includes('F.minorAsAdult(body.cust, todayKst(Date.now()))'), '주민번호로 미성년자인지 봐요(한국 날짜로)');
-  assert.ok(slip.includes("await choose(MINOR_ASK, '그대로 접수', '구분 바꾸기')"), '물음의 두 단추');
+  // 전체 점검 2차 MSEAMAPP-2 · MDOCSB-3 · MFLOWAPP-3: 파란 단추는 [구분 바꾸기](PC처럼 먼저), 뒤로 가기로 닫히면(null) 아무것도 안 바꿔요.
+  assert.ok(slip.includes("await choose(MINOR_ASK, '구분 바꾸기', '그대로 접수')"), '물음의 두 단추([구분 바꾸기]가 파란 단추)');
   assert.ok(slip.includes("SL.cust.kind = '미성년자';"), '[구분 바꾸기]는 구분을 미성년자로');
+  assert.match(slip, /if \(pick === true\) \{\s*SL\.cust\.kind = '미성년자';/, '구분은 [구분 바꾸기]를 눌렀을 때만 바꿔요');
+  assert.ok(slip.includes('if (pick !== false) return;'), '답 없이 닫힌 물음(null)은 확인 한 장으로 가지 않아요');
+  const main = readFileSync(join(INV, 'main.js'), 'utf8');
+  assert.ok(main.includes("if (!$('confirm-sheet').hidden) dismissAsk();"), '[처음] · 뒤로 가기는 물음을 답 없이 닫아요([취소]를 누르지 않아요)');
   const css = readFileSync(join(UI, 'style.css'), 'utf8');
   assert.match(css, /\.slip \.slip-f \[aria-invalid="true"\] \{ border-color: var\(--error\); outline: 2px solid var\(--error\); \}/, '문제 칸 테두리');
+});
+
+// 전체 점검 2차(MSEAMAPP-4 · MFLOWAPP-4 · MDOCSB-4 · MSEC-5 · MSEAMPC-6 · MSEAMAPP-1): PC에만 들어갔던 접수 칸 고침이 앱에도 있어요
+// — 필수 표시 · 개통실 잠금 까닭 · [새 손님 접수] · 로그아웃 전 물음 · 물음 중 지우기 물음 막기(움직임은 ui.e2e.cjs가 봐요).
+test('slip_pc_parity_wiring: 앱 접수 칸도 PC처럼 필수 표시 · 잠금 까닭 · [새 손님 접수] · 로그아웃 물음을 해요', () => {
+  const slip = readFileSync(join(INV, 'slip.js'), 'utf8');
+  const pc = readFileSync(join(APP, '../server/pc/view-slip.js'), 'utf8');
+  assert.ok(slip.includes("F.mustFill(f.id, SL.deal) ? h('span', { class: 'slip-req' }, '필수') : null"), '칸 이름 옆 필수(PC와 같은 규칙)');
+  const asNeed = pc.match(/const AS_NEED = '([^']+)';/)[1];
+  assert.ok(slip.includes(`const AS_NEED = '${asNeed}';`), '개통실 잠금 까닭은 PC와 같은 글');
+  assert.ok(slip.includes("btn('새 손님 접수', null, newCustomer)"), '접수가 끝난 칸의 [새 손님 접수]');
+  assert.ok(slip.includes('export function slipDirty()'), '로그아웃 전에 물을지 보는 도우미');
+  assert.match(slip, /export async function slipLeaveOk\(what\) \{\s*(\/\/[^\n]*\s*)*if \(leaving \|\| SL\.busy \|\| SL\.checking \|\| asking\) return false;/,
+    '[접수]가 목록을 받거나 보내거나 미성년 물음 중이면 지우기 물음을 띄우지 않아요');
+  const settings = readFileSync(join(INV, 'settings.js'), 'utf8');
+  assert.ok(settings.includes("slipDirty() && !(await confirmOnce('적던 접수가 지워져요. 로그아웃할까요?'))"), '[로그아웃]도 PC처럼 한 번 물어요');
+  const css = readFileSync(join(UI, 'style.css'), 'utf8');
+  assert.match(css, /\.slip \.slip-req \{[^}]*color: var\(--error\);[^}]*\}/, '필수 표시 모양');
+});
+
+// 전체 점검 2차 새 눈(MFLOWSALE-1): 답 못 받은 접수를 지운 [새 상담] · [이어서 …]는 그 자리에 머물러요. [접수] · [접수 확정] ·
+// [다시 보내기]를 누른 것은 상담 화면 전체의 누름 듣기(slipAlive)가 손댄 것으로 쳐요: 단추가 먼저 30분을 보고, 그다음 시계를 새로
+// 세요(PC는 이 듣기가 없어 submit · send에서 직접 세요). 움직임은 ui.e2e.cjs가 봐요.
+test('slip_idle_wiring: 지운 자리에 머묾 · 누른 것도 손댄 것', () => {
+  const slip = readFileSync(join(INV, 'slip.js'), 'utf8');
+  assert.match(slip, /export async function slipLeaveOk\(what\) \{[^]*?return false;\s*(\/\/[^\n]*\s*)*if \(idleTick\(\) && SL\.idleNote && SL\.idleUnsure\) return false;\s*if \(!F\.dirty\(SL, what\)\) return true;/,
+    '30분 지우기가 답 못 받은 접수를 지워 [내 접수] 줄을 띄웠으면 넘어가지 않아요(부른 쪽이 그 줄까지 지우지 않게)');
+  assert.match(slip, /export function slipAlive\(\) \{\s*(\/\/[^\n]*\s*)*if \(idleTick\(\)\) return;\s*if \(SL\.lastInput\) SL\.lastInput = Date\.now\(\);/,
+    '누르면 먼저 30분을 보고 시계를 새로 세요');
+  const consult = readFileSync(join(INV, 'consult.js'), 'utf8');
+  assert.ok(consult.includes("for (const t of ['click', 'input', 'change']) $('consult-root').addEventListener(t, slipAlive);"), '상담 화면 전체의 누름 듣기');
+  assert.match(consult, /root\.append\([^)]*\bslipBox\b[^)]*\);/, '접수 칸은 그 듣기 안(consult-root)에 있어요');
 });
 
 /** 글의 `open` 자리(여는 괄호)에서 짝이 맞는 닫는 괄호 자리. 따옴표·백틱 글 안의 괄호는 세지 않아요. `rust`면 `'`는 수명 표시(`'_`)예요. */

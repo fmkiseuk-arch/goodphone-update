@@ -508,6 +508,7 @@ details.cs-recentbox > summary { font-size: 16px; font-weight: 600; cursor: poin
 button.slip-scan { display: block; width: 100%; margin-top: 6px; }
 .slip-serial-note:empty { display: none; }
 .slip-err { margin-top: 8px; color: var(--error); font-weight: 600; }
+.slip .slip-req { margin-left: 6px; color: var(--error); font-size: 13px; font-weight: 600; }
 /* 문제가 있는 칸은 테두리로도 보여요(글만으로는 어느 칸인지 놓쳐요, 전체 점검 UX-4 · APPSALES-1). */
 .slip .slip-f [aria-invalid="true"] { border-color: var(--error); outline: 2px solid var(--error); }
 .slip .notice { margin: 0; }

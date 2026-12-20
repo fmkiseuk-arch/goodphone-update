@@ -143,7 +143,8 @@ function estPage(input, ctx, car) {
 
   const instRows = [
     row('출고가', W(c.price)),
-    row(S.dc === '공시' ? '공시지원금' : '공시지원금 (선택약정이라 없음)', minus(c.sup)),
+    // 손으로 고친 공시지원금은 통신사 공시 금액으로 읽지 않게 '직접 입력'을 붙여요(카톡 견적 · 접수와 같게, 전체 점검 2차 MFLOWSALE-3).
+    row(S.dc === '공시' ? (input.supEdit ? '공시지원금 (직접 입력)' : '공시지원금') : '공시지원금 (선택약정이라 없음)', minus(c.sup)),
     row('추가지원금', minus(c.ext)),
     ...(S.card === '제휴카드' ? [row(`제휴카드 할부 (${c.cardName || '카드'})`, minus(card))] : []),
     row(n ? '현금 선납' : '현금 결제', n ? minus(c.cash) : W(c.cash)),

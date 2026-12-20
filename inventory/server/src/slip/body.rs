@@ -729,6 +729,14 @@ pub fn check(b: &SlipBody) -> Option<(String, &'static str)> {
             }
         }
         if !d.usim_only {
+            // 추가지원금은 출고가 − 공시지원금까지예요(계산 파일의 한도, 전체 점검 CALC-3). 옛 앱 · 손으로 만든 몸이 더 크게
+            // 보내면 장부의 할부원금이 0 아래로 가요(전체 점검 2차 MFLOWSALE-2). 공시가 출고가보다 큰 것은 알리기만 해요(CALC-5).
+            if s.ext > (s.price - s.sup).max(0) {
+                return fail(
+                    "sale.ext",
+                    "추가지원금이 출고가 − 공시지원금보다 커요. 상담을 다시 계산해 주세요",
+                );
+            }
             // 계산 파일처럼 출고가 − 공시 − 추가가 0 아래면 0이에요(지원금이 출고가보다 큰 단말).
             let left = (s.price - s.sup - s.ext).max(0) - s.card_amt - s.cash;
             // 현금 결제는 계산 파일이 10원 아래를 버려서(사장님 기본 검사) 0~9원 남을 수 있어요. 할부는 꼭 맞아요.

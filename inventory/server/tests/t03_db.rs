@@ -1367,7 +1367,7 @@ fn new_epoch_ends_pc_sessions_only() {
 }
 
 /// 약속 1-10의 표를 한 번 더 적었어요: (코드, `code` 글, HTTP 상태, 기본 글).
-const TABLE: [(Code, &str, u16, &str); 61] = [
+const TABLE: [(Code, &str, u16, &str); 62] = [
     (Code::BadRequest, "bad_request", 400, "보낸 내용이 맞지 않아요"),
     (Code::BadNumber, "bad_number", 400, "번호 규칙에 안 맞는 번호가 있어요"),
     (Code::BadCarrier, "bad_carrier", 400, "통신사를 골라 주세요"),
@@ -1549,6 +1549,12 @@ const TABLE: [(Code, &str, u16, &str); 61] = [
         "접수 열쇠가 없어요. 관리자에게 알려 주세요",
     ),
     (
+        Code::SeqUsedUp,
+        "seq_used_up",
+        409,
+        "오늘 접수번호를 다 썼어요. 관리자에게 알려 주세요",
+    ),
+    (
         Code::LedgerNotSet,
         "ledger_not_set",
         409,
@@ -1684,6 +1690,7 @@ fn in_table(code: Code) -> bool {
         | Code::SlipBad
         | Code::SlipDup
         | Code::SlipKeyMissing
+        | Code::SeqUsedUp
         | Code::LedgerNotSet
         | Code::FormsNoKit
         | Code::FormsKitBad
@@ -1757,6 +1764,6 @@ fn api_error_body_shape() {
     }
     // 2단계에서 `action_blocked`가, 판매 ①(3B Task 1)에서 판매 코드 넷이, 판매 ②(계획 A Task 6)에서 접수
     // 코드 넷이, 판매 ③(계획 A Task 3)에서 서식지 코드 넷이, 판매 ③-2(Task 1)에서 안내장 코드 둘이, 폰클
-    // 들여오기에서 코드 다섯이, 판매 ④에서 단가표 코드가 더해졌어요.
-    assert_eq!(names.len(), 61);
+    // 들여오기에서 코드 다섯이, 판매 ④에서 단가표 코드가, 전체 점검 2차(MDOCSB-2)에서 `seq_used_up`이 더해졌어요.
+    assert_eq!(names.len(), 62);
 }

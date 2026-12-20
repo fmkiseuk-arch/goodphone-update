@@ -7,7 +7,7 @@ import fs from 'node:fs';
 import * as calc from '../sales-calc.js';
 import { plain } from '../notice-kit.js';
 import { NOTICE_DOCS, noticeDefault, noticeShow, noticeModel, noticeSample } from '../notice-vals.js';
-import { recentState, snapOf } from '../consult-extra.js';
+import { recentState, snapOf, supEdit } from '../consult-extra.js';
 import { drawNotice } from '../notice-draw.js';
 
 const FX = JSON.parse(fs.readFileSync(new URL('./sales-fixture.json', import.meta.url), 'utf8'));
@@ -87,6 +87,20 @@ test('est_money_rows', () => {
   assert.equal(e2.inst.rows.at(-1).v, '—');
   assert.deepEqual([e2.inst.big.ks, e2.inst.big.v], ['', '0원']);
   assert.match(e2.fee.rows[1].vs, /^\(12개월 /);
+});
+
+// 손으로 고친 공시지원금은 견적서에도 '(직접 입력)'을 붙여요(전체 점검 2차 MFLOWSALE-3: 손님이 통신사 공시 금액으로 읽지
+// 않게, 카톡 견적 · 접수와 같게). 금액은 고친 값 그대로예요. 고치지 않았거나 선택약정이면 줄 이름도 그대로예요.
+test('est_sup_edit_marked', () => {
+  const E = quoteOf({ devc: 'SM-S931N', addAuto: false, a1: 'T 우주패스 mini' }, [['typ', 'mnp'], ['pay', '할부'], ['supX', '600000']]);
+  const edit = supEdit(E.S, E.Q);
+  assert.deepEqual(edit, { auto: 500000, now: 600000 });
+  const est = page(noticeModel(inputOf(E, { supEdit: edit }), KIT, ['est']), 'est');
+  assert.deepEqual([est.inst.rows[1].k, est.inst.rows[1].v], ['공시지원금 (직접 입력)', '− 600,000원']);
+  assert.equal(page(noticeModel(inputOf(M1), KIT, ['est']), 'est').inst.rows[1].k, '공시지원금');
+  assert.equal(page(noticeModel(inputOf(M1, { supEdit: null }), KIT, ['est']), 'est').inst.rows[1].k, '공시지원금');
+  assert.equal(page(noticeModel(inputOf(M3, { supEdit: { auto: 500000, now: 600000 } }), KIT, ['est']), 'est').inst.rows[1].k,
+    '공시지원금 (선택약정이라 없음)');
 });
 
 test('est_bill_prorate', () => {
@@ -410,7 +424,8 @@ test('default_keys', () => {
 });
 
 test('no_customer_keys', () => {
-  const allowed = new Set(['mode', 'cur', 'S', 'D', 'planRow', 'dev', 'detail', 'usim', 'store', 'today']);
+  // supEdit은 손님 값이 아니라 공시지원금을 손으로 고친 견적의 {auto, now}예요(전체 점검 2차 MFLOWSALE-3).
+  const allowed = new Set(['mode', 'cur', 'S', 'D', 'planRow', 'dev', 'detail', 'usim', 'store', 'today', 'supEdit']);
   const read = new Set();
   const planted = '손님홍길동시험';
   const base = inputOf(M1, { cust: { name: planted, phone: planted }, deal: { name: planted }, name: planted });

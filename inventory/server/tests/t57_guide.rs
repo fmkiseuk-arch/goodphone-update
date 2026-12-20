@@ -1211,6 +1211,12 @@ fn sales2_guide_safe_and_ordered() {
     // 전체 점검 UX-11 · SLIP-11: 접수 뒤 단추는 '같은 손님으로 …'(다음 상담마다 하나)이고, PC에는 [새 손님 접수]가 있어요.
     assert!(!text.contains("같은 손님으로 다음 상품"));
     assert!(text.contains("**[새 손님 접수]**") && pc_has("'새 손님 접수'"));
+    // 전체 점검 2차 새 눈 MDOCSB-1: 폰 앱 [새 손님 접수]도 담은 견적 · 단가표 칸을 남겨요(PC 절과 같게). 폰 앱의 물음은 뒤로 가기 ·
+    // [처음]으로 닫히면 첫 화면으로 가요(적던 칸으로 돌아가지 않아요).
+    let app_part = &seller[..seller.find("### PC").unwrap()];
+    let new_cust = &app_part[app_part.find("**[새 손님 접수]**").unwrap()..];
+    assert!(new_cust.contains("**담은 견적**") && new_cust.contains("먼저 비워요"), "폰 앱 [새 손님 접수]가 남기는 것");
+    assert!(app_part.contains("폰 앱은 뒤로 가기 · **[처음]**으로 닫히고 첫 화면으로 가요"), "폰 앱 물음을 닫으면");
     // 전체 점검 3차(AUTH-6 · SLIP-5 · SLIP-8 · UX-3): 뒤에 생긴 막는 글 둘 · 경고 글 넷 · 물음 · 알림 줄도 서버 · 화면 글
     // 그대로 말해요(무슨 뜻이고 무엇을 하면 되는지).
     let table = section(&text, "## 5. 이럴 땐");
@@ -1228,6 +1234,8 @@ fn sales2_guide_safe_and_ordered() {
         "다른 매장(",
         "이미 나간 번호예요(",
         "주민번호로는 미성년자인데 구분이 개인이에요",
+        // 전체 점검 2차 FLOWS-4: 꼴을 모르는 번호(워치 · 태블릿 · 긴 S/N · IMEI)는 재고와 맞춰 보지 못했다고 한 줄 남아요.
+        "재고 번호 꼴이 아니에요(갤럭시 7자리 · 아이폰 10자리)",
     ] {
         assert!(office.contains(warn), "개통실 절에 경고 글: {warn}");
         assert!(code_has("slip/create.rs", warn), "서버 글과 달라요: {warn}");
@@ -1237,6 +1245,8 @@ fn sales2_guide_safe_and_ordered() {
         "적어 둔 손님·접수 정보를 모두 지우고 새 상담을 할까요?",
         "적어 둔 접수 정보를 지우고 이어서 상담할까요? 손님 정보는 그대로 둬요.",
         "30분 동안 입력이 없어서 적어 둔 손님·접수 정보를 지웠어요. 다시 적어 주세요.",
+        // 전체 점검 2차 MFLOWSALE-1: 답을 못 받은 접수를 30분 뒤 지웠을 때는 [내 접수]부터 보라고 해요.
+        "30분 동안 입력이 없어서 적어 둔 손님·접수 정보를 지웠어요. 보낸 접수가 들어갔을 수 있으니 다시 적기 전에 [내 접수]에서 먼저 확인해 주세요.",
     ] {
         assert!(seller.contains(said), "판매사 절에: {said}");
         assert!(pc_has(said), "화면 글과 달라요: {said}");

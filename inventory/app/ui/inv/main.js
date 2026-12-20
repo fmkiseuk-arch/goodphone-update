@@ -5,7 +5,7 @@
 import { initAct, openAct, resumeActScan } from './act.js';
 import { initConsult, openConsult, recheck } from './consult.js';
 import { call, onChanged } from './api.js';
-import { $, show, showing } from './dom.js';
+import { $, dismissAsk, show, showing } from './dom.js';
 import { initHome, renderHome } from './home.js';
 import { initIntake, openStep2, resumeScan, startIntake } from './intake.js';
 import { initLogin, showLogin } from './login.js';
@@ -96,10 +96,13 @@ const app = {
   openDraft: (d) => openStep2(d),
 };
 
-/** 이름 넣기·두 번 확인 시트가 열려 있으면 [취소]로 닫아요(기다리던 쪽은 취소로 받아요). */
+/**
+ * 이름 넣기 시트는 [취소]로, 물음 시트는 답 없이 닫아요(기다리던 쪽은 취소 · null로 받아요: 미성년 물음의 [그대로 접수]처럼
+ * 일을 하는 [취소]를 누른 셈이 되지 않게, 전체 점검 2차 MFLOWAPP-3).
+ */
 function closeSheets() {
   if (!$('person-sheet').hidden) $('btn-person-cancel').click();
-  if (!$('confirm-sheet').hidden) $('btn-confirm-cancel').click();
+  if (!$('confirm-sheet').hidden) dismissAsk();
 }
 
 /**

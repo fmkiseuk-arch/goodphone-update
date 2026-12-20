@@ -2353,9 +2353,25 @@ async function main() {
     await leaveSheet.waitFor({ state: 'visible' });
     check((await page.locator('#confirm-text').textContent()) === '주민번호로 보면 미성년자예요. 구분을 미성년자로 바꾸고 법정대리인을 적어야 해요',
       `미성년 물음 글: ${await page.locator('#confirm-text').textContent()}`);
-    check((await sheetBtns()) === '그대로 접수/구분 바꾸기', `미성년 물음 단추 글: ${await sheetBtns()}`);
+    // minor_fix_is_primary(전체 점검 2차 MSEAMAPP-2 · MDOCSB-3): 파란 [확인] 자리는 [구분 바꾸기]예요(PC처럼 먼저, 한 번 톡에 그대로 가지 않게).
+    check((await sheetBtns()) === '구분 바꾸기/그대로 접수', `미성년 물음 단추 글: ${await sheetBtns()}`);
     check((await slipSum.count()) === 0, '미성년 물음에 답하기 전인데 확인 한 장이 떴어요');
-    await leaveSheet.getByRole('button', { name: '구분 바꾸기', exact: true }).click();
+    // minor_back_changes_nothing(전체 점검 2차 MFLOWAPP-3): 물음 중 폰 뒤로 가기는 어느 답도 아니에요. PC에서 물음 창을 닫은 것처럼
+    // 구분은 개인 그대로, 대리인 칸도 확인 한 장도 없어요. 돌아와 [접수]를 다시 누르면 또 물어요.
+    await page.goBack();
+    await visible('inv-home');
+    await leaveSheet.waitFor({ state: 'hidden' });
+    await button('상담').click();
+    await visible('inv-consult');
+    await page.locator('#slip-cust-kind').waitFor();
+    check((await page.locator('#slip-cust-kind').inputValue()) === '개인', `물음 중 뒤로 가기가 구분을 '${await page.locator('#slip-cust-kind').inputValue()}'(으)로 바꿨어요`);
+    check((await page.locator('#slip-cust-agent').count()) === 0 && (await slipSum.count()) === 0 && (await count('inv_slip_post')) === minorPosts,
+      '물음 중 뒤로 가기 뒤에 대리인 칸이나 확인 한 장이 생겼거나 접수를 보냈어요');
+    check((await page.locator('#slip-cust-name').inputValue()) === '손님둘', '물음 중 뒤로 가기가 손님 값을 지웠어요');
+    await slipGo.click();
+    await leaveSheet.waitFor({ state: 'visible' });
+    check((await page.locator('#btn-confirm-ok').textContent()) === '구분 바꾸기', `다시 물은 미성년 물음의 파란 단추: ${await page.locator('#btn-confirm-ok').textContent()}`);
+    await page.locator('#btn-confirm-ok').click();
     await leaveSheet.waitFor({ state: 'hidden' });
     check((await page.locator('#slip-cust-kind').inputValue()) === '미성년자', `[구분 바꾸기]인데 구분이 '${await page.locator('#slip-cust-kind').inputValue()}'예요`);
     check(await page.evaluate(() => document.activeElement && document.activeElement.id === 'slip-cust-agent'), '[구분 바꾸기] 뒤 대리인 칸에 초점이 없어요');
@@ -2826,6 +2842,241 @@ async function main() {
     check((await page.locator('#slip-cust-name').inputValue()) === '', '열쇠가 없어졌다 다시 로그인했는데 앞 손님 이름이 남았어요');
     await clean(step);
 
+    step = '39b. 판매 ② 2차 점검: one_question_at_a_time · required_marks · new_customer_keeps_consult · logout_asks_when_typed · idle_after_lost_answer · leave_after_lost_answer_keeps_note · press_counts_as_touch · office_lock_says_why';
+    // one_question_at_a_time(전체 점검 2차 MSEAMAPP-1): 목록 없이 펼친 접수 칸에서 [접수]가 목록을 받는 동안 [새 상담]을 눌러도
+    // 지우기 물음을 띄우지 않아요(물음 시트는 하나라, 늦게 온 목록 뒤의 미성년 물음에 한 번 톡 하면 보이지 않던 지우기 물음에도
+    // '예'가 되어 손님 값이 지워졌어요). 늦게 온 목록 뒤에는 미성년 물음만 떠 있고, [그대로 접수]는 손님 값을 지우지 않아요.
+    await open('home');
+    await visible('inv-home');
+    await page.evaluate(() => {
+      window.__listsReal = window.__fake.inv_slip_lists;
+      window.__fake.inv_slip_lists = () => Promise.reject({ code: 'offline', message: '서버에 닿지 않아요. 인터넷을 확인해 주세요' });
+    });
+    await button('상담').click();
+    await visible('inv-consult');
+    await slipQuote();
+    await slipGo.click();
+    await page.locator('#slip-cust-name').waitFor();
+    await slip.locator('.slip-off').waitFor();
+    // required_marks(전체 점검 2차 MFLOWAPP-4 · MSEC-5 · MSEAMAPP-4 · MDOCSB-4 · MSEAMPC-6): 꼭 채울 칸 이름 옆에 '필수'(PC와 같은
+    // 규칙 F.mustFill). 구분에는 없고, 일련번호는 [일련번호는 개통실이 채워요]를 켜면 빠져요.
+    const labelOf = (fid) => slip.locator(`label[for="slip-${fid}"]`).textContent();
+    for (const fid of ['cust-name', 'cust-phone', 'cust-rrn', 'deal-agency', 'deal-serial']) {
+      check((await labelOf(fid)).includes('필수'), `${fid} 칸 이름에 '필수'가 없어요: ${await labelOf(fid)}`);
+    }
+    check(!(await labelOf('cust-kind')).includes('필수') && !(await labelOf('deal-memo')).includes('필수'), '구분 · 판매 메모 칸 이름에 필수가 붙었어요');
+    check((await slip.locator('.slip-req').count()) >= 5 && (await slip.locator('.slip-req').first().textContent()) === '필수', '필수 표시가 따로 된 글이 아니에요');
+    await page.locator('#slip-cust-name').fill('겹친물음손님');
+    await page.locator('#slip-cust-phone').fill('010-2222-3333');
+    const kidYy2 = String(((await page.evaluate(() => new Date().getFullYear())) - 10) % 100).padStart(2, '0');
+    await page.locator('#slip-cust-rrn').fill(`${kidYy2}0505-3000000`);
+    await slip.getByRole('button', { name: '일련번호는 개통실이 채워요' }).click();
+    check(!(await labelOf('deal-serial')).includes('필수'), `[일련번호는 개통실이 채워요]인데 일련번호 칸 이름에 필수가 있어요: ${await labelOf('deal-serial')}`);
+    await page.evaluate(() => {
+      window.__fake.inv_slip_lists = (a) => new Promise((ok) => { window.__listsGo = () => ok(window.__listsReal(a)); });
+    });
+    await slipGo.click();
+    await slip.locator('.slip-checking').waitFor();
+    await page.locator('#inv-consult').getByRole('button', { name: '새 상담', exact: true }).click();
+    await page.waitForTimeout(200);
+    check(await leaveSheet.isHidden(), `[접수]가 목록을 받는 동안 [새 상담]이 지우기 물음을 띄웠어요: ${await page.locator('#confirm-text').textContent()}`);
+    await page.evaluate(() => {
+      window.__listsGo();
+      window.__fake.inv_slip_lists = window.__listsReal;
+    });
+    await leaveSheet.waitFor({ state: 'visible' });
+    check((await page.locator('#confirm-text').textContent()) === '주민번호로 보면 미성년자예요. 구분을 미성년자로 바꾸고 법정대리인을 적어야 해요',
+      `늦게 온 목록 뒤 물음 글: ${await page.locator('#confirm-text').textContent()}`);
+    check((await sheetBtns()) === '구분 바꾸기/그대로 접수', `늦게 온 목록 뒤 물음 단추 글: ${await sheetBtns()}`);
+    await leaveSheet.getByRole('button', { name: '그대로 접수', exact: true }).click();
+    await slipSum.waitFor();
+    check((await page.locator('#slip-cust-name').inputValue()) === '겹친물음손님' && (await page.locator('#sk').inputValue()) === 'm',
+      '미성년 물음에 [그대로 접수]를 눌렀는데 손님 값 · 상담이 지워졌어요');
+    check(await leaveSheet.isHidden() && (await sheetBtns()) === '확인/취소', `물음 뒤 물음 창이 남았거나 단추 글이 [확인]·[취소]가 아니에요: ${await sheetBtns()}`);
+    // new_customer_keeps_consult(전체 점검 2차 MSEAMAPP-4 · MSEAMPC-6): 접수가 끝난 칸의 [새 손님 접수]는 앞 손님 값만 지우고 접수 칸을
+    // 다시 펼쳐요(고객명에 초점). 상담(단말 · 요금제)은 그대로라 다음 손님 상담을 먼저 만든 판매사가 잃지 않아요(PC와 같게).
+    await slipSum.getByRole('button', { name: '접수 확정' }).click();
+    await slipDone.waitFor();
+    const doneBtns = await slipDone.locator('button').allTextContents();
+    check(doneBtns.includes('새 손님 접수') && doneBtns.includes('새 상담'), `접수가 끝난 칸의 단추: ${JSON.stringify(doneBtns)}`);
+    const devNewCust = await page.locator('#devq').inputValue();
+    await slipDone.getByRole('button', { name: '새 손님 접수', exact: true }).click();
+    await page.locator('#slip-cust-name').waitFor();
+    check((await page.locator('#slip-cust-name').inputValue()) === '' && (await page.locator('#slip-cust-rrn').inputValue()) === '', '[새 손님 접수]인데 앞 손님 값이 남았어요');
+    check(await page.evaluate(() => document.activeElement && document.activeElement.id === 'slip-cust-name'), '[새 손님 접수] 뒤 고객명 칸에 초점이 없어요');
+    check((await page.locator('#sk').inputValue()) === 'm' && (await page.locator('#typ').inputValue()) === 'chg' && (await page.locator('#devq').inputValue()) === devNewCust
+      && (await csOpts.count()) > 0, '[새 손님 접수]가 상담을 지웠어요');
+    check(await leaveSheet.isHidden(), '[새 손님 접수]가 물음을 띄웠어요');
+    // logout_asks_when_typed(전체 점검 2차 MSEAMAPP-4, PC UX-12와 같게): 적던 접수가 있으면 [로그아웃]이 지우기 전에 한 번 물어요.
+    // [취소]면 로그아웃하지 않고 손님 값도 그대로예요.
+    await page.locator('#slip-cust-name').fill('로그아웃손님');
+    await page.locator('#inv-consult .back').click();
+    await visible('inv-home');
+    await button('설정').click();
+    await visible('inv-settings');
+    const outsBefore = await count('inv_logout');
+    await page.locator('#btn-logout').click();
+    await leaveSheet.waitFor({ state: 'visible' });
+    check((await page.locator('#confirm-text').textContent()) === '적던 접수가 지워져요. 로그아웃할까요?', `[로그아웃] 물음 글: ${await page.locator('#confirm-text').textContent()}`);
+    check((await sheetBtns()) === '확인/취소', `[로그아웃] 물음 단추 글: ${await sheetBtns()}`);
+    await leaveSheet.getByRole('button', { name: '취소', exact: true }).click();
+    await leaveSheet.waitFor({ state: 'hidden' });
+    check((await count('inv_logout')) === outsBefore, '[로그아웃] 물음에 [취소]인데 로그아웃을 불렀어요');
+    await page.locator('#inv-settings .back').click();
+    await visible('inv-home');
+    await button('상담').click();
+    await visible('inv-consult');
+    await page.locator('#slip-cust-name').waitFor();
+    check((await page.locator('#slip-cust-name').inputValue()) === '로그아웃손님', '[로그아웃] 물음에 [취소]인데 손님 이름이 지워졌어요');
+    await page.locator('#inv-consult .back').click();
+    await visible('inv-home');
+    await button('설정').click();
+    await visible('inv-settings');
+    await page.locator('#btn-logout').click();
+    await leaveSheet.getByRole('button', { name: '확인', exact: true }).click();
+    await page.waitForFunction((k) => window.__calls.filter((c) => c.name === 'inv_logout').length > k, outsBefore, { timeout: 3000 }).catch(() => {});
+    check((await calls()).filter((c) => c.name === 'inv_logout').slice(-1)[0]?.args.confirms === 0, '[로그아웃] 물음에 [확인]인데 로그아웃을 부르지 않았어요');
+    await clean(step);
+    // idle_after_lost_answer(전체 점검 2차 MFLOWSALE-1): 답을 못 받은 접수(들어갔을 수 있음)를 30분 지우기가 지웠으면, 다시 적으라고만
+    // 하지 않고 [내 접수]에서 먼저 확인하라고 해요(유심만 · 개통실이 채워요 접수는 서버가 겹침을 못 봐서 두 번 들어가요). 다시 보내지 않아요.
+    await open('home');
+    await visible('inv-home');
+    await button('상담').click();
+    await visible('inv-consult');
+    await slipQuote();
+    await slipGo.click();
+    await slipCust('잃은답손님');
+    await slip.getByRole('button', { name: '일련번호는 개통실이 채워요' }).click();
+    await slipGo.click();
+    await page.evaluate(() => {
+      window.__fake.inv_slip_post = () => Promise.reject({ status: null, code: 'offline', message: '서버에 닿지 않아요. 인터넷을 확인해 주세요' });
+    });
+    await slipSum.getByRole('button', { name: '접수 확정' }).click();
+    await retryReady();
+    const lostPosts = await count('inv_slip_post');
+    await page.clock.setSystemTime((await page.evaluate(() => Date.now())) + 31 * 60_000);
+    await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+    const idleLost = slip.locator('.slip-idle');
+    await idleLost.waitFor();
+    check((await idleLost.textContent()) === '30분 동안 입력이 없어서 적어 둔 손님·접수 정보를 지웠어요. 보낸 접수가 들어갔을 수 있으니 다시 적기 전에 [내 접수]에서 먼저 확인해 주세요.',
+      `답을 못 받은 접수를 지운 뒤 알림 줄: ${await idleLost.textContent()}`);
+    check((await page.locator('#slip-cust-name').inputValue()) === '' && (await count('inv_slip_post')) === lostPosts, '30분 지우기가 손님 값을 남겼거나 다시 보냈어요');
+    // leave_after_lost_answer_keeps_note(전체 점검 2차 새 눈 MFLOWSALE-1): 30분이 지나 1분 확인이 돌기 전에 [새 상담]을 눌러도, 답을 못
+    // 받은 접수를 지운 자리에 머물러 '[내 접수]부터' 줄을 보여요(곧바로 칸을 비워 그 줄까지 없애지 않아요). 한 번 더 누르면 새 상담이에요.
+    await page.clock.setSystemTime((await page.evaluate(() => Date.now())) + 6_000);
+    await slipCust('나간답손님');
+    check((await idleLost.count()) === 0, '다시 적기 시작했는데 앞 알림 줄이 남았어요');
+    await slip.getByRole('button', { name: '일련번호는 개통실이 채워요' }).click();
+    await slipGo.click();
+    await slipSum.getByRole('button', { name: '접수 확정' }).click();
+    await retryReady();
+    const leavePosts = await count('inv_slip_post');
+    const leaveDev = await page.locator('#devq').inputValue();
+    const leaveNew = page.locator('#inv-consult').getByRole('button', { name: '새 상담', exact: true });
+    await page.clock.setSystemTime((await page.evaluate(() => Date.now())) + 31 * 60_000);
+    await leaveNew.click();
+    await page.waitForTimeout(300);
+    const leaveNote = (await idleLost.count()) ? await idleLost.textContent() : '';
+    check(leaveNote.includes('[내 접수]') && (await page.locator('#slip-cust-name').inputValue()) === '' && (await count('inv_slip_post')) === leavePosts,
+      `답을 못 받은 접수를 [새 상담]이 30분 뒤 지웠는데 [내 접수]부터 보라는 줄이 없거나 다시 보냈어요: ${leaveNote || '줄 없음'}`);
+    check((await page.locator('#devq').inputValue()) === leaveDev && await leaveSheet.isHidden(), '[내 접수] 줄을 보여 주는 [새 상담]이 상담까지 비웠거나 물음을 띄웠어요');
+    await leaveNew.click();
+    await idleLost.waitFor({ state: 'detached', timeout: 5000 });
+    check(await leaveSheet.isHidden(), '두 번째 [새 상담]이 지우기 물음을 띄웠어요');
+    // press_counts_as_touch(전체 점검 2차 새 눈 MFLOWSALE-1, PC와 같게): [접수] · [접수 확정]을 누른 것도 손댄 것이라(상담 화면 전체의
+    // 누름 듣기), 마지막으로 칸을 친 때부터 30분이 지나도 방금 [접수 확정]한 접수의 [다시 보내기]는 지우지 않고 같은 req로 다시 보내요.
+    await slipQuote();
+    await slipGo.click();
+    await page.locator('#slip-cust-name').waitFor();
+    await slipCust('누른손님');
+    await slip.getByRole('button', { name: '일련번호는 개통실이 채워요' }).click();
+    await page.clock.setSystemTime((await page.evaluate(() => Date.now())) + 29 * 60_000);
+    await slipGo.click();
+    await slipSum.getByRole('button', { name: '접수 확정' }).click();
+    await retryReady();
+    const pressPosts = await slipPosts();
+    await page.clock.setSystemTime((await page.evaluate(() => Date.now())) + 2 * 60_000);
+    await slipRetry.click();
+    await page.waitForFunction((k) => window.__calls.filter((c) => c.name === 'inv_slip_post').length > k, pressPosts.length, { timeout: 3000 }).catch(() => {});
+    const pressAfter = await slipPosts();
+    check(pressAfter.length === pressPosts.length + 1 && pressAfter[pressAfter.length - 1].req === pressPosts[pressPosts.length - 1].req
+      && (await page.locator('#slip-cust-name').inputValue()) === '누른손님' && (await idleLost.count()) === 0,
+      `[접수 확정]을 누르고 2분 뒤 [다시 보내기]가 지웠거나 같은 req로 다시 보내지 않았어요(${pressAfter.length - pressPosts.length}번)`);
+    await retryReady();
+    await clean(step);
+    // office_lock_says_why(전체 점검 2차 MDOCSB-4 · MSEAMAPP-4): 개통실은 매장 · 판매자를 고르기 전에 [접수]가 잠겨 있고, 그 까닭을
+    // 단추 아래에 알려요(PC와 같은 글). 고르면 사라져요.
+    await open('slip-office');
+    await visible('inv-home');
+    await button('상담').click();
+    await visible('inv-consult');
+    await slipQuote();
+    await slipGo.click();
+    await page.locator('#slip-as-place').waitFor();
+    const asNeed = slip.locator('.slip-as-need');
+    check(await slipGo.isDisabled() && (await asNeed.count()) === 1 && (await asNeed.textContent()) === '위에서 매장과 판매자를 먼저 골라 주세요',
+      `매장 · 판매자를 고르기 전 [접수] 아래 글: ${(await asNeed.count()) ? await asNeed.textContent() : '없음'}`);
+    await page.locator('#slip-as-place').selectOption({ label: '창동' });
+    check((await asNeed.count()) === 1, '판매자를 고르기 전인데 까닭 줄이 사라졌어요');
+    await page.locator('#slip-as-seller').selectOption('김시험');
+    check(!(await slipGo.isDisabled()) && (await asNeed.count()) === 0, '매장 · 판매자를 골랐는데 [접수]가 잠겼거나 까닭 줄이 남았어요');
+    await clean(step);
+
+    step = '39c. 판매 ② 2차 점검(둘째): update_text_on_send · usim_only_no_sup_mark';
+    // update_text_on_send(전체 점검 2차 MSEAMAPP-3): 목록은 받아 둔 채 낮에 서버가 이 판의 앱을 받지 않게 됐어요. [접수 확정]의
+    // app_too_old에도 목록 때와 같은 긴 글(어디서 받아 지우지 말고 까는지, 첫 화면 알림과 같은 글)을 보여요.
+    await open('home');
+    await visible('inv-home');
+    await button('상담').click();
+    await visible('inv-consult');
+    await slipQuote();
+    await slipGo.click();
+    await slipCust('업데이트손님');
+    await slip.getByRole('button', { name: '일련번호는 개통실이 채워요' }).click();
+    await slipGo.click();
+    await slipSum.waitFor();
+    await page.evaluate(() => {
+      window.__fake.inv_slip_post = () => Promise.reject({ code: 'app_too_old', message: '앱을 업데이트해 주세요' });
+    });
+    await slipSum.getByRole('button', { name: '접수 확정' }).click();
+    await slipSum.waitFor({ state: 'detached' });
+    const updErr = slip.locator('.slip-err');
+    await updErr.waitFor();
+    const homeUpdate = await page.locator('#home-update').textContent();
+    check(homeUpdate.includes('구글 드라이브') && (await updErr.textContent()) === homeUpdate,
+      `[접수 확정]이 app_too_old를 받은 뒤 글: ${await updErr.textContent()}`);
+    check((await slipRetry.count()) === 0, 'app_too_old인데 [다시 보내기]가 보여요');
+    await clean(step);
+    // usim_only_no_sup_mark(전체 점검 2차 MSEAMPC-5): 상담에서 공시지원금을 손으로 고쳤어도 유심만 접수는 그 단말 돈을 보내지 않아요.
+    // 확인 한 장에 공시 고침 줄이 없고, 보낸 특이사항 앞에도 '[공시 고침 …]'이 붙지 않아요(단말을 파는 접수에는 그대로 붙어요).
+    await open('home');
+    await visible('inv-home');
+    await button('상담').click();
+    await visible('inv-consult');
+    await slipQuote();
+    await page.locator('#supX').fill('123000');
+    await page.locator('#supX').press('Tab');
+    await page.waitForFunction(() => document.getElementById('supX').classList.contains('ov'));
+    await slipGo.click();
+    await slipCust('유심만손님');
+    await slip.getByRole('button', { name: '일련번호는 개통실이 채워요' }).click();
+    await page.locator('#slip-deal-note').fill('유심만 메모');
+    await slipGo.click();
+    await slipSum.waitFor();
+    check((await slipSum.locator('.slip-sup-warn').count()) === 1, '단말을 파는 접수인데 확인 한 장에 공시 고침 줄이 없어요');
+    await page.locator('#slip-deal-usim_only').check();
+    await slipSum.waitFor({ state: 'detached' });
+    await slipGo.click();
+    await slipSum.waitFor();
+    check((await slipSum.locator('.slip-sup-warn').count()) === 0, `유심만 접수인데 확인 한 장에 공시 고침 줄: ${(await slipSum.locator('.slip-sup-warn').allTextContents()).join(' / ')}`);
+    check((await slipSum.locator('tr', { hasText: '특이사항' }).locator('td').textContent()) === '유심만 메모', '유심만 접수의 특이사항에 표시가 붙었어요');
+    const usimPosts = (await slipPosts()).length;
+    await slipSum.getByRole('button', { name: '접수 확정' }).click();
+    await slipDone.waitFor();
+    const usimBody = (await slipPosts())[usimPosts];
+    check(usimBody && usimBody.deal.usim_only === true && usimBody.deal.note === '유심만 메모', `유심만 접수로 보낸 특이사항: ${usimBody && usimBody.deal.note}`);
+    await clean(step);
+
     // 판매 ④ 단가표 칸(계획 C Task 4): PC와 같은 바이트의 칸이 앱 [상담] 견적 바로 아래에 보여요.
     const pbText = (q) => page.evaluate((s) => {
       const e = document.querySelector(`#csPrice ${s}`);
@@ -3051,6 +3302,20 @@ async function main() {
       check((await sumPriceRow()) === '10만', `확인 한 장의 단가표 줄이 달라요(${await sumPriceRow()})`);
       const warns0 = await slipSum.locator('.slip-price-warn').allTextContents();
       check(JSON.stringify(warns0) === JSON.stringify(await pbNotes()), `같은 지역 · 같은 돈인데 단가표 경고가 칸의 알림 줄과 달라요(${warns0.join(' / ')})`);
+      // no_warn_when_all_match(전체 점검 2차 MTEST-4): 조건 줄을 손으로 고르면(상담 요금제 89,000원 ≥ 조건 77,000원) 칸의 알림 줄이
+      // 없고, 매장 지역 · 같은 돈이라 확인 한 장에도 단가표 경고가 하나도 없어요(늘 붙는 경고에 무뎌지지 않게). 다른 줄을 거쳐 맨 위
+      // 줄로 돌아와요(같은 줄 · 같은 돈). 지역을 바꾸면 손으로 고른 줄은 풀려요(아래 price_change_reopens_edit).
+      const handRows = await page.locator('#pb-row option').evaluateAll((os) => os.map((o) => o.value));
+      await page.locator('#pb-row').selectOption(handRows[1]);
+      await slipSum.waitFor({ state: 'detached', timeout: 5000 });
+      await page.locator('#pb-row').selectOption(handRows[0]);
+      await waitPb('.pb-total .pb-v', '10만');
+      check((await page.locator('#csPrice .pb-note').count()) === 0,
+        `손으로 고른 조건인데 칸에 알림 줄이 있어요(${(await page.locator('#csPrice .pb-note').allTextContents()).join(' / ')})`);
+      await slipGo.click();
+      await slipSum.waitFor();
+      check((await sumPriceRow()) === '10만' && (await slipSum.locator('.slip-price-warn').count()) === 0,
+        `같은 지역 · 같은 돈 · 맞는 조건인데 경고가 있어요(${(await slipSum.locator('.slip-price-warn').allTextContents()).join(' / ')})`);
       // price_change_reopens_edit: 확인 한 장 뒤 칸에서 지역을 바꾸면 보낼 값이 바뀌어 입력으로 돌아가요.
       await page.locator('#pb-region').selectOption('충청');
       await waitPb('.pb-total .pb-v', '11만');

@@ -1,6 +1,7 @@
 // 설정: 서버 주소(글 칸 또는 [QR 찍기]) · 로그인한 이름 · [로그아웃](안 보낸 입고·판매·이동이 있으면 빨간 단추 + 두 번 확인) · 판 번호 · 다시 보낸 영수증.
 import { call, scanner } from './api.js';
-import { $, confirmTwice, say, show, when } from './dom.js';
+import { $, confirmOnce, confirmTwice, say, show, when } from './dom.js';
+import { slipDirty } from './slip.js';
 
 let app = null;
 
@@ -83,7 +84,12 @@ export function initSettings(a) {
   });
   $('btn-address-save').addEventListener('click', () => setAddress($('in-address').value));
   $('btn-address-qr').addEventListener('click', scanAddress);
-  $('btn-logout').addEventListener('click', () => logout(0));
+  // 적던 접수가 있으면 손으로 누른 [로그아웃]은 한 번 물어요(잘못 눌러 손님 값을 잃지 않게, PC와 같은 글 — 전체 점검 2차 MSEAMAPP-4).
+  // 열쇠가 없어져 저절로 로그아웃될 때는 묻지 않고 지워요. [안 보낸 … 버려요]는 이미 두 번 물어요.
+  $('btn-logout').addEventListener('click', async () => {
+    if (slipDirty() && !(await confirmOnce('적던 접수가 지워져요. 로그아웃할까요?'))) return;
+    await logout(0);
+  });
   $('btn-logout-force').addEventListener('click', async () => {
     if (!(await confirmTwice('보내지 않은 입고·판매·이동을 모두 버리고 로그아웃해요'))) return;
     await logout(2);

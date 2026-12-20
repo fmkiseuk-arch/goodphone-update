@@ -50,6 +50,7 @@ pub enum Code {
     SlipBad,
     SlipDup,
     SlipKeyMissing,
+    SeqUsedUp,
     LedgerNotSet,
     FormsNoKit,
     FormsKitBad,
@@ -209,6 +210,12 @@ impl Code {
                 "slip_key_missing",
                 503,
                 "접수 열쇠가 없어요. 관리자에게 알려 주세요",
+            ),
+            // 그날은 다시 보내도 안 되니 '받았는지 모름(5xx)'이 아니라 받지 않았다고 분명히 답해요(전체 점검 2차 MDOCSB-2).
+            Code::SeqUsedUp => (
+                "seq_used_up",
+                409,
+                "오늘 접수번호를 다 썼어요. 관리자에게 알려 주세요",
             ),
             Code::LedgerNotSet => ("ledger_not_set", 409, "판매 장부가 아직 연결되지 않았어요"),
             Code::FormsNoKit => (

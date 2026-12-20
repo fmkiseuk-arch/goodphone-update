@@ -441,6 +441,10 @@ test('leave_ask:지우기 전에 묻는 글(답을 못 받은 접수가 있으�
   assert.equal(F.leaveAsk(sl(), 'all', true), '적어 둔 손님·접수 정보를 모두 지우고 새 상담을 할까요?');
   // 30분 지운 뒤의 알림 줄(UX-3 · SLIP-7): 손님 값은 넣지 않아요.
   assert.equal(F.IDLE_NOTE, '30분 동안 입력이 없어서 적어 둔 손님·접수 정보를 지웠어요. 다시 적어 주세요.');
+  // 답을 못 받은 접수(들어갔을 수 있음)를 지웠을 때(전체 점검 2차 MFLOWSALE-1): 다시 적기 전에 [내 접수]부터 보라고 해요
+  // (유심만 · 개통실이 채워요 · 유선 접수는 서버가 겹침을 못 봐서, 다시 적어 보내면 두 번 들어가요). 손님 값은 넣지 않아요.
+  assert.equal(F.IDLE_UNSURE, '30분 동안 입력이 없어서 적어 둔 손님·접수 정보를 지웠어요. 보낸 접수가 들어갔을 수 있으니 다시 적기 전에 [내 접수]에서 먼저 확인해 주세요.');
+  assert.ok(F.IDLE_UNSURE.includes('[내 접수]') && !F.IDLE_UNSURE.includes('다시 적어 주세요'));
 });
 
 test('car_short: 대리점 목록 열쇠는 서버 car_short와 같아요(모바일·세컨은 car, 유선은 wcar)', () => {
@@ -472,6 +476,20 @@ test('serial_text_more: 이동 중·고객분출·나간 폰·개통실이 고�
   assert.equal(F.serialText(st('stock', '창동'), '다산'), '다른 매장(창동) 재고예요');
   assert.equal(F.serialText({ n: 'A', stock: null, out: { kind: 'sale', at: 1 }, dup: null }), '이미 나간 번호예요(판매) · 그대로 접수할 수 있어요');
   assert.equal(F.serialText({ n: 'A', stock: null, out: { kind: 'lost', at: 1 }, dup: null }), '이미 나간 번호예요(분실) · 그대로 접수할 수 있어요');
+});
+
+// 전체 점검 2차 FLOWS-4: 번호 꼴로 브랜드를 모르는 번호(워치 · 태블릿 · 갤럭시 긴 S/N · IMEI)는 서버가 재고에서 찾지 않아요
+// (shape: 'unknown'). '재고에 없는 번호예요'(오타 · 입고부터)라고 하지 않고 꼴이 달라 맞춰 보지 못했다고 알려요.
+test('serial_text_unknown_shape: 꼴을 모르는 번호는 재고와 맞춰 보지 못했다고 알려요(FLOWS-4)', () => {
+  const SHAPE = '갤럭시 7자리 · 아이폰 10자리가 아니라 재고와 맞춰 보지 못했어요(워치·태블릿이면 그대로 접수해요)';
+  assert.equal(F.serialText({ n: 'A', stock: null, out: null, dup: null, shape: 'unknown' }), SHAPE);
+  assert.equal(
+    F.serialText({ n: 'A', stock: null, out: null, dup: { no: '261210-0003', at: 1, store: '창동' }, shape: 'unknown' }),
+    `${SHAPE} · 이미 접수된 번호예요(261210-0003)`,
+  );
+  // 꼴을 아는 번호(shape 없음 · null)는 그대로예요.
+  assert.equal(F.serialText({ n: 'A', stock: null, out: null, dup: null }), '재고에 없는 번호예요 · 그대로 접수할 수 있어요');
+  assert.equal(F.serialText({ n: 'A', stock: null, out: null, dup: null, shape: null }), '재고에 없는 번호예요 · 그대로 접수할 수 있어요');
 });
 
 test('ledger_text: 접수 결과의 장부 상태 글', () => {
@@ -714,4 +732,15 @@ test('screen_wiring_3: 유심만 다시 인쇄 물음 · 목록 받는 동안 [�
   assert.ok(slip.includes('else if (SL.formLost) rows.push(FORM_LOST);'), '확인 한 장에 줄');
   const css = read('style.css');
   assert.match(css, /\.slip-f \[aria-invalid="true"\] \{ border-color: var\(--bad\); outline: 2px solid var\(--bad\); \}/, '문제 칸 테두리');
+});
+
+// 전체 점검 2차 새 눈(MFLOWSALE-1 · MDOCSB-6 · MFLOWSALE-3): 답 못 받은 접수를 지운 [새 상담] · [이어서 …]는 그 자리에 머물러요 ·
+// 끝난 칸의 인쇄 값 뺌 줄은 지난 일로 · 견적서·안내장에 공시 고침을 넘겨요(움직임은 pc.e2e.cjs가 봐요).
+test('screen_wiring_4: 지운 자리에 머묾 · 인쇄 값 뺌 끝난 줄 · 견적서 공시 고침', () => {
+  const slip = fs.readFileSync(new URL('../view-slip.js', import.meta.url), 'utf8');
+  assert.match(slip, /export async function slipLeaveOk\(what\) \{\s*if \(leaving\) return false;\s*(\/\/[^\n]*\s*)*if \(idleTick\(\) && SL\.idleNote && SL\.idleUnsure\) return false;\s*if \(!F\.dirty\(SL, what\)\) return true;/,
+    '30분 지우기가 답 못 받은 접수를 지워 [내 접수] 줄을 띄웠으면 넘어가지 않아요(부른 쪽이 그 줄까지 지우지 않게)');
+  assert.ok(slip.includes("const FORM_DROPPED = '인쇄 값은 서버가 받지 않아 빼고 접수했어요. 이 접수는 서식지 다시 인쇄가 안 돼요';"), '끝난 칸의 인쇄 값 뺌 글');
+  assert.ok(slip.includes('...(SL.formDrop ? [FORM_DROPPED] : [])') && !slip.includes('FORM_LOST[1]'), '끝난 칸에는 확인 한 장의 지금 글을 쓰지 않아요');
+  assert.match(slip, /function noticeOf\(fi\) \{[^}]*supEdit: supEditOf\(cur\.getSale\(\)\),/, '견적서·안내장에 공시 고침을 넘겨요');
 });

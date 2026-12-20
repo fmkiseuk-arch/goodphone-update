@@ -403,6 +403,43 @@ fn rejected_is_not_saved() {
     assert_eq!(slip_count(&ts), 1);
 }
 
+/// 전체 점검 2차 MFLOWSALE-2: 추가지원금은 출고가 − 공시지원금까지예요(화면 계산 파일의 CALC-3 한도와 같아요). 옛 앱이나
+/// 손으로 만든 몸이 더 큰 추가지원금을 보내면 받지 않아요(장부의 할부원금이 0 아래로 가지 않게). 공시지원금이 출고가보다
+/// 큰 것은 그대로 받아요(CALC-5: 알리기만 해요).
+#[test]
+fn ext_above_price_minus_sup_is_400() {
+    let ts = server();
+    let kim = staff(&ts, KIM, "창동");
+    let money = |sup: i64, ext: i64| {
+        let mut b = body("1234567");
+        let s = &mut b["sale"];
+        s["dc"] = json!("공시");
+        s["pay"] = json!("현금");
+        s["price"] = json!(1_000_000);
+        s["sup"] = json!(sup);
+        s["ext"] = json!(ext);
+        s["cardAmt"] = json!(0);
+        s["cash"] = json!(0);
+        s["P"] = json!(0);
+        b
+    };
+    let r = post(&ts, &kim, &money(600_000, 900_000));
+    assert_eq!((r.status, r.code().as_str()), (400, "slip_bad"));
+    assert_eq!(r.json()["error"]["field"], "sale.ext");
+    assert_eq!(
+        r.json()["error"]["message"],
+        "추가지원금이 출고가 − 공시지원금보다 커요. 상담을 다시 계산해 주세요"
+    );
+    assert_eq!(slip_count(&ts), 0);
+    // 한도와 같으면 받아요(할부원금 0).
+    ok(&post(&ts, &kim, &money(600_000, 400_000)));
+    // 공시지원금이 출고가보다 커도 추가지원금이 0이면 그대로 받아요.
+    let mut over = money(1_200_000, 0);
+    over["deal"]["serial"] = json!("1234568");
+    ok(&post(&ts, &kim, &over));
+    assert_eq!(slip_count(&ts), 2);
+}
+
 /// 지어낸 접수 줄을 `by` 이름으로 오늘 날짜에 `n`건 넣어요(차례 `from_seq`부터). 손님 값 자리에는 지어낸 바이트예요.
 fn fill_slips(ts: &TestServer, by: &str, role: &str, from_seq: i64, n: i64) {
     let now = ts.state.clock.now_ms();
@@ -487,7 +524,8 @@ fn day_cap_per_person() {
     ok(&post(&ts, &kim, &body("1234506")));
 }
 
-/// 전체 점검 AUTH-6: 하루 접수번호(9,999)를 다 쓰면 '잠깐 뒤 다시'가 아니라 까닭을 알려요(503 `busy` 그대로).
+/// 전체 점검 AUTH-6: 하루 접수번호(9,999)를 다 쓰면 '잠깐 뒤 다시'가 아니라 까닭을 알려요. 전체 점검 2차 MDOCSB-2: 그날은 다시
+/// 보내도 안 되니 '들어갔을 수 있어요 · [다시 보내기]'가 되지 않게 서버가 받지 않았다고 분명히 답해요(409 `seq_used_up`).
 #[test]
 fn day_numbers_used_up_says_why() {
     let ts = server();
@@ -495,7 +533,7 @@ fn day_numbers_used_up_says_why() {
     ok(&post(&ts, &kim, &body("1234500")));
     fill_slips(&ts, "박시험", "office", 9_999, 1);
     let r = post(&ts, &kim, &body("1234501"));
-    assert_eq!((r.status, r.code().as_str()), (503, "busy"));
+    assert_eq!((r.status, r.code().as_str()), (409, "seq_used_up"));
     assert_eq!(
         r.json()["error"]["message"],
         "오늘 접수번호를 다 썼어요. 관리자에게 알려 주세요"
@@ -962,6 +1000,17 @@ fn serial_lookup_out_phone() {
         (v["stock"].clone(), v["out"].clone()),
         (Value::Null, Value::Null)
     );
+    // 전체 점검 2차 FLOWS-4: 번호 꼴로 브랜드를 아는 번호는 `shape`이 없고(null), 모르는 꼴(워치 · 태블릿 · 긴 S/N ·
+    // IMEI)은 `shape: "unknown"`이에요. 화면이 '재고에 없는 번호예요' 대신 꼴이 달라 맞춰 보지 못했다고 알려요.
+    assert_eq!(v["shape"], Value::Null);
+    let v = ok(&get(&ts, &kim, "/api/v1/slips/serial?n=ABCDE12345"));
+    assert_eq!(v["shape"], Value::Null);
+    let v = ok(&get(&ts, &kim, "/api/v1/slips/serial?n=123456789012345"));
+    assert_eq!(v["shape"], "unknown");
+    assert_eq!(
+        (v["stock"].clone(), v["out"].clone()),
+        (Value::Null, Value::Null)
+    );
 }
 
 /// 접수 답의 경고 줄들 가운데 재고와 맞춰 본 줄(장부 이름표 경고는 빼요).
@@ -976,8 +1025,8 @@ fn warns(v: &Value) -> Vec<String> {
 }
 
 /// 전체 점검 SLIP-8: 저장하는 일련번호가 재고와 맞지 않으면 접수 경고에 한 줄을 남겨요(개통실 목록의 '경고 있는
-/// 것'으로 올라와요). 막지 않고 재고도 바꾸지 않아요. 접수 매장의 재고(고객분출 포함) · 번호 꼴로 브랜드를 모르는
-/// 번호 · 장부에 안 보내는 일련번호(개통실이 채움 · 유심만)는 줄이 없어요.
+/// 것'으로 올라와요). 막지 않고 재고도 바꾸지 않아요. 접수 매장의 재고(고객분출 포함) · 장부에 안 보내는 일련번호
+/// (개통실이 채움 · 유심만)는 줄이 없어요. 번호 꼴로 브랜드를 모르는 번호는 '재고 번호 꼴이 아니에요' 줄이에요(2차 FLOWS-4).
 #[test]
 fn stock_mismatch_warns() {
     let ts = server();
@@ -1022,9 +1071,12 @@ fn stock_mismatch_warns() {
     assert_eq!(filed(&body("4810004")), none, "접수 매장의 고객분출");
     assert_eq!(filed(&body("4810005")), ["이동 중인 폰이에요(창동에서)"]);
     assert_eq!(filed(&body("4810006")), ["다산 고객분출 폰이에요"]);
-    // 번호 꼴로 브랜드를 모르면(7자리 숫자 · 10자가 아님) 재고를 보지 않아요.
-    assert_eq!(filed(&body("R58N12")), none);
-    assert_eq!(filed(&body("12345678")), none);
+    // 번호 꼴로 브랜드를 모르면(7자리 숫자 · 10자가 아님) 재고와 맞춰 보지 못해요. 막지 않지만 개통실이 알게 한 줄을 남겨요
+    // (워치 · 태블릿이거나 갤럭시를 긴 S/N · IMEI로 적은 것, 전체 점검 2차 FLOWS-4).
+    const SHAPE: &str = "재고 번호 꼴이 아니에요(갤럭시 7자리 · 아이폰 10자리)";
+    assert_eq!(filed(&body("R58N12")), [SHAPE]);
+    assert_eq!(filed(&body("12345678")), [SHAPE]);
+    assert_eq!(filed(&body("123456789012345")), [SHAPE], "15자리 IMEI");
     // 장부에 안 보내는 일련번호는 보지 않아요.
     let mut later = body("4810098");
     later["deal"]["serial_later"] = json!(true);

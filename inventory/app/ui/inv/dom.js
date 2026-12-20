@@ -60,13 +60,32 @@ let askGen = 0;
 /** 둘째 물음의 [확인]을 잠가 두는 시간: 같은 자리를 두 번 톡 해도 넘어가지 않게(전체 다시 점검 A3). */
 const SECOND_WAIT_MS = 600;
 
-function ask(text, step) {
+/**
+ * 떠 있는 물음을 닫는 함수(없으면 null). 물음 시트는 하나라서, 앞 물음에 답하기 전에 새 물음이 오면 앞 물음을 먼저 닫아요(답은
+ * 어느 쪽도 아닌 null): 한 번 톡이 보이지 않는 앞 물음에도 '예'로 답하거나(손님 값을 지움) 앞 물음의 단추 글이 남지 않게요
+ * (전체 점검 MSEAMAPP-1).
+ */
+let pending = null;
+
+/**
+ * 떠 있는 물음을 답 없이 닫아요(폰 뒤로 가기 · [처음], main.js). 기다리던 쪽은 null을 받아요: [취소](false)와 달라서, 두 단추가
+ * 모두 일을 하는 물음(미성년 물음)이 닫힘에 아무것도 바꾸지 않아요(전체 점검 2차 MFLOWAPP-3). 떠 있는 물음이 없으면 아무 일도 없어요.
+ */
+export function dismissAsk() {
+  if (pending) pending(null);
+}
+
+/** 묻기. yes · no는 이 물음의 단추 글이고, 닫을 때 단추 글은 늘 [확인]·[취소]로 돌아와요. */
+function ask(text, step, yes = '확인', no = '취소') {
   const sheet = $('confirm-sheet');
   const t = $('confirm-text');
   const ok = $('btn-confirm-ok');
   const cancel = $('btn-confirm-cancel');
+  if (pending) pending(null);
   t.textContent = text;
   t.dataset.step = step;
+  ok.textContent = yes;
+  cancel.textContent = no;
   const mine = ++askGen;
   ok.disabled = step === '2';
   if (ok.disabled) {
@@ -77,15 +96,19 @@ function ask(text, step) {
   sheet.hidden = false;
   return new Promise((resolve) => {
     const done = (v) => {
+      if (pending === done) pending = null;
       sheet.hidden = true;
-      ok.removeEventListener('click', yes);
-      cancel.removeEventListener('click', no);
+      ok.textContent = '확인';
+      cancel.textContent = '취소';
+      ok.removeEventListener('click', onYes);
+      cancel.removeEventListener('click', onNo);
       resolve(v);
     };
-    const yes = () => done(true);
-    const no = () => done(false);
-    ok.addEventListener('click', yes);
-    cancel.addEventListener('click', no);
+    const onYes = () => done(true);
+    const onNo = () => done(false);
+    ok.addEventListener('click', onYes);
+    cancel.addEventListener('click', onNo);
+    pending = done;
   });
 }
 
@@ -100,19 +123,13 @@ export function confirmOnce(text) {
   return ask(text, '1');
 }
 
-/** 두 갈래로 물어요: [yes]면 참, [no]나 뒤로 가기면 거짓(지우지 않는 쪽을 `no`에 둬요). 물은 뒤 단추 글은 [확인]·[취소]로 돌아와요. */
-export async function choose(text, yes, no) {
-  const ok = $('btn-confirm-ok');
-  const cancel = $('btn-confirm-cancel');
-  const before = [ok.textContent, cancel.textContent];
-  ok.textContent = yes;
-  cancel.textContent = no;
-  try {
-    return await ask(text, '1');
-  } finally {
-    ok.textContent = before[0];
-    cancel.textContent = before[1];
-  }
+/**
+ * 두 갈래로 물어요: [yes]면 참, [no]면 거짓, 답 없이 닫히면(뒤로 가기 · [처음] · 새 물음) null(지우지 않는 쪽을 `no`에 둬요: 거짓과
+ * null은 둘 다 '아니요'로 읽혀요). 물은 뒤 단추 글은 [확인]·[취소]로 돌아와요(앞 글로 되돌리지 않아요: 겹친 물음의 글이 남지 않게,
+ * 전체 점검 MSEAMAPP-1).
+ */
+export function choose(text, yes, no) {
+  return ask(text, '1', yes, no);
 }
 
 const pad = (n) => String(n).padStart(2, '0');

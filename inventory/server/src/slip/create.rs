@@ -23,6 +23,8 @@ const DAY_MS: i64 = 86_400_000;
 const AGENCY_OFF: &str = "이 통신사에 켜진 대리점이 아니에요. 대리점을 다시 골라 주세요";
 /// 구분이 개인인데 주민번호로는 만 19세가 안 될 때 접수에 남기는 경고(손님 값은 넣지 않아요).
 const MINOR_AS_ADULT: &str = "주민번호로는 미성년자인데 구분이 개인이에요";
+/// 번호 꼴로 브랜드를 모르는 일련번호의 경고(재고와 맞춰 보지 못했어요, 전체 점검 2차 FLOWS-4).
+const SHAPE_UNKNOWN: &str = "재고 번호 꼴이 아니에요(갤럭시 7자리 · 아이폰 10자리)";
 /// 판매사 한 사람의 하루 접수 한도를 넘었을 때(전체 점검 AUTH-6).
 const DAY_CAP: &str = "오늘 접수를 너무 많이 보냈어요. 개통실에 알려 주세요";
 
@@ -69,15 +71,19 @@ fn price_of(
 }
 
 /// 저장하는 일련번호를 재고와 맞춰 본 경고 한 줄(전체 점검 SLIP-8). 판매사에게 잠깐 보이는 일련번호 알림 줄
-/// (약속 2-4)과 같은 규칙 · 같은 글이에요: 번호 꼴로 브랜드를 아는 것만 보고, 접수 매장(개통실은 고른 매장)의
-/// 재고 · 고객분출이면 줄이 없어요. 막지 않고 재고도 바꾸지 않아요. 빈 번호(장부에 안 보내는 것)는 보지 않아요.
+/// (약속 2-4)과 같은 규칙 · 같은 글이에요: 번호 꼴로 브랜드를 아는 것만 재고에서 찾고, 접수 매장(개통실은 고른 매장)의
+/// 재고 · 고객분출이면 줄이 없어요. 꼴을 모르는 번호(워치 · 태블릿 · 갤럭시 긴 S/N · IMEI)는 재고와 맞춰 보지 못했다고
+/// 한 줄 남겨요(전체 점검 2차 FLOWS-4). 막지 않고 재고도 바꾸지 않아요. 빈 번호(장부에 안 보내는 것)는 보지 않아요.
 fn stock_line(
     tx: &rusqlite::Transaction,
     serial: &str,
     place_id: i64,
 ) -> rusqlite::Result<Option<String>> {
-    let Some(brand) = api::serial_brand(serial) else {
+    if serial.is_empty() {
         return Ok(None);
+    }
+    let Some(brand) = api::serial_brand(serial) else {
+        return Ok(Some(SHAPE_UNKNOWN.to_string()));
     };
     if let Some(u) = numbers::find_live(tx, brand, serial)? {
         return Ok(match u.state.as_str() {
