@@ -304,7 +304,7 @@ POST /api/v1/stocktakes
 - 기록 `expected` = 그 위치의 재고(정상·불량) 수. `missing` = 그중 안 찍힌 것. `extra` = 찍혔는데 그 위치의 재고·확인대기가 아닌 것(줄은 `look`의 줄과 같은 칸). `pending_seen`·`pending_missing` = 그 위치 확인대기의 찍힘·안 찍힘. `customer_out` = 그 위치 고객분출(찍혔든 안 찍혔든). `incoming` = 그 위치로 오는 이동중.
 - `changed`: 그 폰의 `state_at`이 `started_at`보다 늦으면 참이에요(조사 중에 바뀜).
 - 같은 번호가 두 번이면 한 번으로 세요(400이 아니에요. 여러 번 이어 찍기 때문이에요).
-- `units[i].read`(없어도 돼요): `manual`·`corrected`면 박스를 찍지 않고 손으로 넣거나 고친 번호예요. 찍힘으로 세는 것은 같고, `counts.manual`(그 수)과 결과의 `manual:[{brand, number}]`에 남아요. 같은 번호가 `read` 없는 줄로도 왔으면 찍힌 것으로 봐요. 다른 값은 그냥 지나가요. `read`를 안 보내는 예전 앱은 `counts.manual`이 0이에요(예전에 저장한 결과에는 이 두 칸이 없어요).
+- `units[i].read`(없어도 돼요): `manual`·`corrected`면 박스를 찍지 않고 손으로 넣거나 고친 번호예요. 찍힘으로 세는 것은 같고, `counts.manual`(그 수)과 결과의 `manual:[{brand, number}]`에 남아요. 같은 번호가 `read` 없는 줄로도 왔으면 찍힌 것으로 봐요. 다른 값은 그냥 지나가요. `read`를 안 보내는 예전 앱은 `counts.manual`이 0이에요(예전에 저장한 결과에는 이 두 칸이 없어요). 새 앱(0.7.4부터)은 찍은 번호에도 `read: "scan"`을 보내요. `counts.manual_known`은 모든 줄에 `read` 글이 있으면 참, 한 줄이라도 없으면 거짓(예전 앱이라 손입력 여부를 몰라요)이에요. PC는 거짓이면 '손입력 여부 모름(예전 앱)'을 보여요(점검 MFLOWSTOCK-4).
 - 결과는 저장하고 기록 `stocktake_done`(폰 없음)을 남겨요. 재고를 바꾸지 않아요.
 - 쓰기예요(쓰기 멈춤 중엔 503).
 

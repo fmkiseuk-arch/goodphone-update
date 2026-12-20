@@ -171,6 +171,12 @@ export async function renderModels(root, ctx) {
         toast(e.message);
       }
     };
+    // 이미 있는 모델명·색상으로 고치면 합칠 수 없다는 글과 할 일을 그 칸에 남겨요(4초 뒤 사라지지 않게, 점검 MFLOWSTOCK-6).
+    const dupNote = (cell, what) => {
+      for (const old of cell.querySelectorAll('p.error')) old.remove();
+      cell.append(h('p', { class: 'error' },
+        `같은 ${what}이 이미 있어요. 둘을 합칠 수는 없어요. 이 ${what}이 붙은 폰은 번호 찾기 → [묶음 보기]의 [이름 바꾸기]로 옮겨 주세요`));
+    };
     // 잘못 적은 모델명을 고쳐요(점검 CRITIC-1). 이 줄의 저장 안 한 칸은 그대로 옮겨요.
     const fixName = async () => {
       const name = await askText('모델명 고치기', {
@@ -185,7 +191,8 @@ export async function renderModels(root, ctx) {
       try {
         row = await api('PATCH', `/model-names/${n.model_name_id}`, { model_name: name });
       } catch (e) {
-        toast(e.message);
+        if (e.code === 'duplicate') dupNote(nameCell, '모델명');
+        else toast(e.message);
         return;
       }
       toast('모델명을 고쳤어요');
@@ -213,7 +220,8 @@ export async function renderModels(root, ctx) {
       try {
         r = await api('PATCH', `/models/${target.model_id}`, { colour });
       } catch (e) {
-        toast(e.message);
+        if (e.code === 'duplicate') dupNote(colourCell, '색상');
+        else toast(e.message);
         return;
       }
       toast('색상을 고쳤어요');
@@ -221,19 +229,21 @@ export async function renderModels(root, ctx) {
         .sort((a, b) => (a.colour < b.colour ? -1 : a.colour > b.colour ? 1 : 0));
       swap({ ...n, colours: list }, edits());
     };
+    // 나란한 단추 둘은 .row 안에 둬요(틈 없이 붙어 옆 단추를 잘못 누르지 않게).
+    const colourCell = h('td', {}, (n.colours || []).map(c => c.colour).join(', '),
+      h('div', { class: 'row' },
+        h('button', { type: 'button', on: { click: addColour } }, '색상 더하기'),
+        (n.colours || []).length
+          ? h('button', { type: 'button', on: { click: fixColour } }, '색상 고치기') : null));
+    const nameCell = h('td', {},
+      h('div', { class: 'row' },
+        h('button', { type: 'button', class: 'primary', on: { click: save } }, '저장'),
+        h('button', { type: 'button', on: { click: fixName } }, '모델명 고치기')));
     tr = h('tr', { 'data-model-name': n.model_name_id, 'data-priced': n.release_price === null ? '0' : '1' },
       h('td', { class: 'number' }, n.model_name),
       h('td', {}, pet), h('td', {}, cap), h('td', {}, kind), h('td', {}, price),
-      // 나란한 단추 둘은 .row 안에 둬요(틈 없이 붙어 옆 단추를 잘못 누르지 않게).
-      h('td', {}, (n.colours || []).map(c => c.colour).join(', '),
-        h('div', { class: 'row' },
-          h('button', { type: 'button', on: { click: addColour } }, '색상 더하기'),
-          (n.colours || []).length
-            ? h('button', { type: 'button', on: { click: fixColour } }, '색상 고치기') : null)),
-      h('td', {},
-        h('div', { class: 'row' },
-          h('button', { type: 'button', class: 'primary', on: { click: save } }, '저장'),
-          h('button', { type: 'button', on: { click: fixName } }, '모델명 고치기'))));
+      colourCell,
+      nameCell);
     rowDirty(tr, checks.map(([input, , changed]) => [input, changed]));
     applyNoPrice(tr);
     return tr;
@@ -314,6 +324,7 @@ export async function renderModels(root, ctx) {
           click: async ev => {
             const btn = ev.currentTarget;
             btn.disabled = true; // 두 번 눌러도 한 번만 보내요.
+            const atClick = paste.value;
             if (!(await okToDrop())) {
               btn.disabled = false;
               return;
@@ -323,7 +334,8 @@ export async function renderModels(root, ctx) {
               toast('넣었어요');
               turn += 1; // 넣는 사이 누른 [미리 보기]의 늦은 답은 버려요(빈 칸 아래에 옛 미리 보기가 다시 생기지 않게).
               clear(pasteOut);
-              paste.value = '';
+              // 누른 뒤 칸에 새로 적은 글은 지우지 않아요(점검 MFLOWSTOCK-8).
+              if (paste.value === atClick) paste.value = '';
               await fillOffer();
             } catch (e) {
               toast(e.message);

@@ -11,8 +11,8 @@ use rusqlite::{params, params_from_iter, Connection, OptionalExtension, Row};
 use serde_json::{json, Map, Value};
 
 /// 목록 줄의 칸들. `marks`는 묶음마다 하위 질의로 세요(원가 대기는 '원가 없음 + 반려 아님', 예전에 나감은 같은
-/// 번호·같은 시험 표시의 나간 폰이 앞서 있는 폰, 나머지는 `pending`·`stock` 폰만. 새 모델·통신사 모름은 [확인]을
-/// 막는 확인 전에 팔린 폰도 세요).
+/// 번호·같은 시험 표시의 나간 폰이 앞서 있는 폰, 나머지는 `pending`·`stock` 폰만. 새 모델·통신사 모름·손입력은
+/// 확인 전에 팔린 폰도 세요: 새 모델·통신사 모름은 [확인]을 막고, 손입력은 판 뒤에도 목록에서 보이게요).
 const ROW_SELECT: &str = "
     SELECT b.batch_id, b.state, b.place_id, p.name, b.reg_display, b.registered_at, b.in_date,
            b.supplier_id, s.name, b.supplier_name, b.receive_method, b.tracking_no,
@@ -23,7 +23,8 @@ const ROW_SELECT: &str = "
                AND (u.state IN ('pending','stock') OR (u.state = 'out' AND u.confirmed_at IS NULL))
                AND u.model_id IS NULL),
            (SELECT COUNT(*) FROM units u WHERE u.batch_id = b.batch_id AND u.deleted = 0
-               AND u.state IN ('pending','stock') AND u.read_how IN ('manual','corrected')),
+               AND (u.state IN ('pending','stock') OR (u.state = 'out' AND u.confirmed_at IS NULL))
+               AND u.read_how IN ('manual','corrected')),
            (SELECT COUNT(*) FROM units u WHERE u.batch_id = b.batch_id AND u.deleted = 0
                AND (u.state IN ('pending','stock') OR (u.state = 'out' AND u.confirmed_at IS NULL))
                AND u.carrier = 'unknown'),
@@ -570,7 +571,8 @@ pub fn list(
                 args.push(id);
             }
             if filter.pk_todo {
-                cond.push_str(" AND b.pk_done_at IS NULL");
+                // 시험 묶음은 폰클에 넣지 않으니 할 일이 아니에요(점검 MFLOWSTOCK-7).
+                cond.push_str(" AND b.pk_done_at IS NULL AND b.test = 0");
             }
             (cond, "b.confirmed_at DESC, b.batch_id")
         }

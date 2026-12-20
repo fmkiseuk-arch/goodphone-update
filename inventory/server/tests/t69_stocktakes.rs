@@ -134,7 +134,8 @@ fn stocktake_counts_every_bucket() {
     assert_eq!(
         v["counts"],
         json!({ "expected": 5, "seen": 4, "missing": 1, "extra": 2, "pending_seen": 1,
-                "pending_missing": 1, "customer_out": 1, "incoming": 1, "changed": 0, "manual": 0 })
+                "pending_missing": 1, "customer_out": 1, "incoming": 1, "changed": 0, "manual": 0,
+                "manual_known": false })
     );
     assert_eq!(v["manual"], json!([]));
     let missing = &v["missing"][0];
@@ -745,6 +746,50 @@ fn typed_numbers_are_marked_manual() {
     assert_eq!(missing[0]["found"]["manual"], true, "{one}");
     assert_eq!(missing[1]["found"]["manual"], false, "{one}");
     assert!(missing[1]["found"]["at"].as_i64().unwrap() > 0);
+}
+
+/// 점검 MFLOWSTOCK-4: 새 앱은 번호마다 `read`(`scan`·`manual`)를 늘 보내요. 한 줄이라도 `read`가 없으면 예전 앱이라
+/// 손입력 여부를 몰라요(`counts.manual_known` 거짓). 찍힘으로 세는 것은 그대로예요. PC 목록에도 그대로 나와요.
+#[test]
+fn old_app_body_marks_manual_unknown() {
+    let ts = TestServer::start();
+    for n in ["0000001", "0000002"] {
+        put(&ts, "창동", "stock", n);
+    }
+    let kim = at(&ts, "김시험", "0420", "창동");
+    // read가 없는 본문(예전 앱): 손입력 여부 모름.
+    let old = take(&ts, "창동", &["0000001", "0000002"]);
+    let v = ok(&post(&ts, &kim, &old));
+    assert_eq!(v["counts"]["manual_known"], false, "{v}");
+    assert_eq!(v["counts"]["seen"], 2);
+    assert_eq!(v["counts"]["manual"], 0);
+    // 모든 줄에 read가 있으면(찍음) 앎.
+    let mut scanned = take(&ts, "창동", &["0000001", "0000002"]);
+    scanned["units"][0]["read"] = json!("scan");
+    scanned["units"][1]["read"] = json!("scan");
+    let v = ok(&post(&ts, &kim, &scanned));
+    assert_eq!(v["counts"]["manual_known"], true, "{v}");
+    assert_eq!(v["counts"]["manual"], 0);
+    assert_eq!(v["counts"]["seen"], 2);
+    // 한 줄만 read가 있어도 모름이에요(손으로 넣은 줄은 세요).
+    let mut mixed = take(&ts, "창동", &["0000001", "0000002"]);
+    mixed["units"][1]["read"] = json!("manual");
+    let v = ok(&post(&ts, &kim, &mixed));
+    assert_eq!(v["counts"]["manual_known"], false, "{v}");
+    assert_eq!(v["counts"]["manual"], 1);
+    // PC 목록의 수에도 그대로예요.
+    let list = ok(&ts.pc_office("박시험").get(PC_TAKES));
+    let row = |id: &Value| {
+        list["stocktakes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["stocktake_id"] == *id)
+            .unwrap()["counts"]["manual_known"]
+            .clone()
+    };
+    assert_eq!(row(&old["stocktake_id"]), json!(false));
+    assert_eq!(row(&scanned["stocktake_id"]), json!(true));
 }
 
 /// 찍기를 시작한 뒤 앱으로 새로 등록된 폰(확인대기)도 바뀜 표시가 붙어요: 등록 때 `state_at`을 받은 때로 적어요

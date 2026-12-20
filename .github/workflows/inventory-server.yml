@@ -65,6 +65,9 @@ jobs:
       - name: 서식지 인쇄 논리 시험
         working-directory: inventory/server
         run: node --test pc/test/forms-kit.test.mjs pc/test/forms-vals.test.mjs pc/test/forms-draw.test.mjs pc/test/forms-print.test.mjs pc/test/view-forms.test.mjs
+      - name: 입고 화면 시험(가짜 화면)
+        working-directory: inventory/server
+        run: node --test pc/test/stock-views.test.mjs
       - name: 가짜 출퇴근 끝에서 끝
         working-directory: inventory/server
         run: cargo test --locked --features e2e --test t55_e2e

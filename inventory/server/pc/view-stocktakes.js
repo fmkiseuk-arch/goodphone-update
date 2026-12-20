@@ -32,6 +32,9 @@ const seenText = line => (line.seen ? '찍힘' : '안 찍힘');
 /** 조사 중에 바뀐 폰 표시(찍기를 시작한 뒤 판매·이동됨). */
 const changedTag = line => (line.changed ? h('span', { class: 'tag' }, '조사 중 바뀜') : null);
 
+/** 남는 것 묶음의 알림(앱과 같은 글): 찍은 뒤에 팔리거나 옮겨진 폰은 따로 처리하지 않아도 돼요(점검 MFLOWSTOCK-5). */
+const EXTRA_CHANGED_NOTE = '조사 중에 바뀜이 붙은 폰은 찍은 뒤에 팔리거나 옮겨진 폰이에요. 처리하지 않아도 돼요';
+
 /** 조사 머리 글: '12-15 14:05 · 창동 · 전체 · 김시험'. */
 function stocktakeHead(s) {
   return [fmtKst(s.done_at), s.place?.name, s.supplier ? s.supplier.name : '전체 거래처', s.actor]
@@ -113,10 +116,12 @@ async function renderOne(root, ctx, id) {
       ['보낸 곳', line => line.from?.name ?? ''],
       ['찍힘', seenText],
     ]),
+    // 남는 것도 모델을 보여요(앱과 같게). 등록 안 된 번호는 모델 칸이 비어요(점검 MFLOWSTOCK-5).
     group('남는 것', s.extra || [], [
       ['번호', number],
+      ['모델', line => (line.state === 'unknown' ? '' : modelText(line.model))],
       ['지금 기록', extraNowText],
-    ]),
+    ], (s.extra || []).some(l => l.changed) ? h('p', { class: 'muted' }, EXTRA_CHANGED_NOTE) : null),
     h('div', { class: 'row' },
       h('button', { type: 'button', on: { click: () => ctx.go('#stocktakes') } }, '목록으로'))));
 }

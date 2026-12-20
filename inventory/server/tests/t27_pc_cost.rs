@@ -347,6 +347,11 @@ fn paste_preview_then_apply() {
         &ts,
         "UPDATE units SET cost = 1150000 WHERE number = 'TESTSN0001'",
     );
+    // 맞은 줄에는 그 폰 모델의 출고가도 와요(화면이 [넣기] 전에 너무 다른 값을 물어요, 점검 SRVREST-4).
+    sql(
+        &ts,
+        "UPDATE model_names SET release_price = 1000000 WHERE model_name = 'SM-A175N_128G'",
+    );
     let (u1, u2) = (unit_id(&ts, "0000001"), unit_id(&ts, "TESTSN0001"));
     let text = "0000001\t300000\nTESTSN0001\t1200000\n9999999\t100";
     let h = ts.pc_office("박시험");
@@ -354,7 +359,7 @@ fn paste_preview_then_apply() {
     assert_eq!(r.status, 200);
     let want = |applied: bool| {
         json!({"applied": applied,
-               "matched": [{"unit_id": u1, "number": "0000001", "cost": 300000}],
+               "matched": [{"unit_id": u1, "number": "0000001", "cost": 300000, "release_price": 1000000}],
                "has_value": [{"unit_id": u2, "number": "TESTSN0001", "cost": 1150000}],
                "not_found": ["9999999"],
                "bad_lines": []})
@@ -434,6 +439,8 @@ fn excel_paste_variants_never_500() {
             ("0000009".to_string(), 1_200_000),
         ]
     );
+    // 출고가를 모르는 모델이면 `release_price`는 null이에요(칸은 늘 있어요).
+    assert_eq!(v["matched"][0].get("release_price"), Some(&json!(null)));
     assert_eq!(
         v["bad_lines"],
         json!([{"line": 7, "why": "번호와 입고가 두 칸이 아니에요"},

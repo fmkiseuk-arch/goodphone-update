@@ -149,6 +149,36 @@ fn marks_count_sold_unconfirmed_units_that_block_confirm() {
     assert_eq!(v["marks"]["carrier_unknown"], 1, "{}", v["marks"]);
 }
 
+/// 점검 MSEAMSRV-2: 손으로 친 번호의 폰을 [확인] 전에 팔아도 확인 대기 목록의 '손입력' 표시에 그대로 세요
+/// (새 모델·통신사 모름과 같게). 확인이 끝난 나간 폰은 세지 않아요.
+#[test]
+fn manual_mark_counts_sold_unconfirmed_unit() {
+    let ts = TestServer::start();
+    seed_a17(&ts);
+    let id = ts.app_batch(
+        "김시험",
+        "0420",
+        vec![
+            g("0000001"),
+            body::unit_manual("TESTSN0001"),
+            body::unit_manual("TESTSN0002"),
+        ],
+    );
+    seed::mark_out(&ts, "TESTSN0001", "sale", false);
+    seed::mark_out(&ts, "TESTSN0002", "sale", true);
+    let list = ts.pc_office("박시험").get("/pc/api/batches?state=pending");
+    assert_eq!(list.status, 200);
+    let list = list.json();
+    let row = list["batches"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|b| b["batch_id"] == id.as_str())
+        .cloned()
+        .unwrap();
+    assert_eq!(row["marks"]["manual"], 1, "{}", row["marks"]);
+}
+
 /// 점검 STOCK-1: 확인 전에 팔린 이름 없는 폰도 그 자리에서 이름을 붙일 수 있어야 [확인]이 풀려요(판매는 그대로).
 /// 확인이 끝난 나간 폰은 여전히 이름을 못 바꿔요.
 #[test]

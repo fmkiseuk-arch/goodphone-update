@@ -1,9 +1,9 @@
 // 입고 1/3(거래처·받은 방식·송장·대수·위치·비고·통신사) → [찍기] → 2/3(폰 목록·판정·통신사·불량·다시 치기) → 3/3([등록]).
 // 2/3의 폰 목록은 0단계 결과 화면의 카드·모델 이름·[이름 고치기]를 그대로 써요(gp0.renderPhones, 컨트롤러 결정 a).
 import { call, lostScan, scanner } from './api.js';
-import { $, brandCode, carrierName, confirmOnce, confirmTwice, fill, h, say, show } from './dom.js';
+import { $, brandCode, carrierName, choose, confirmOnce, confirmTwice, fill, h, say, show } from './dom.js';
 import { askPerson } from './login.js';
-import { fixFirst, intakeBar } from './app-extra.js';
+import { carrierFollow, fixFirst, intakeBar } from './app-extra.js';
 
 /** 미리 검사 판정의 화면 글(약속 1-7). */
 const VERDICT = {
@@ -28,6 +28,8 @@ let who = null;
 let checked = null;
 /** 위치 칸: office(늘 고름) · work(근무 위치, [매장이 달라요]면 고름) · unmapped(늘 고름) · unknown(보이지만 안 골라도 돼요: 서버가 소속으로 정해요). */
 let placeNeed = 'work';
+/** 1/3을 열 때의 통신사: 초안 값(stored, 찍은 폰이 받은 값)과 칸에 보인 값(shown, 바꿨는지 보려고요). */
+let carrierFrom = null;
 /** 고른 폰(brand|number). */
 const picked = new Set();
 /** 2/3 카드 차례(카드 data-i → 초안 phones 번호): 고칠 카드(막힘·번호 규칙·모델 모름)가 앞이에요(화면 U4). */
@@ -113,8 +115,24 @@ function fillStep1() {
   $('in-note').value = d.note || '';
   fillCarriers($('in-carrier'), d.carrier || defaultCarrier(d.supplier_id) || 'unknown');
   fillPlace();
+  carrierFrom = { stored: d.carrier, shown: $('in-carrier').value };
   // 찍은 폰이 있으면(2/3에서 돌아왔으면) 다시 찍지 않고 2/3으로 갈 수 있어요.
   $('btn-to-2').hidden = !d.phones.length;
+}
+
+/**
+ * 1/3에서 통신사를 바꿨으면, 전 통신사로 찍은 폰도 바꿀지 한 번 물어요(점검 MFLOWAPP-2).
+ * 폰마다 찍을 때 통신사를 받으니 1/3 칸만 바꾸면 찍은 폰은 그대로예요. [바꾸기]면 초안만 고치고 저장은 부른 쪽이 해요.
+ * 칸이 빠져 다시 눌러도, 물은 뒤 저장이 안 돼 다시 눌러도 같은 바뀜은 한 번만 물어요.
+ */
+async function followCarrier() {
+  const from = carrierFrom;
+  if (!from || draft.carrier === from.shown) return;
+  carrierFrom = { stored: draft.carrier, shown: draft.carrier };
+  const f = carrierFollow(draft.phones, from.stored, draft.carrier);
+  if (f && (await choose(f.question, '바꾸기', '그대로 두기'))) {
+    for (const dp of f.phones) dp.carrier = draft.carrier;
+  }
 }
 
 /** 1/3의 칸을 초안에 옮겨요. 빠진 것이 있으면 그 글. */
@@ -543,6 +561,7 @@ export function initIntake(a) {
     btn.disabled = true;
     say(msg, '');
     try {
+      await followCarrier();
       if (await scanRound(draft.carrier, msg)) await openStep2();
     } catch (e) {
       say(msg, e.message);
@@ -572,6 +591,7 @@ export function initIntake(a) {
       return;
     }
     say(msg, '');
+    await followCarrier();
     if (await save(msg)) await openStep2();
   });
   $('intake-phones').addEventListener('click', (e) => {

@@ -6,7 +6,7 @@ import { api } from './api.js';
 import { h, clear, askText, askYes, toast } from './dom.js';
 import {
   fmtKst, fmtWon, parseMoney, copyNumbers, confirmState, countText, markText, flagText, receiveMethodText,
-  unitStateText, modelText, carrierText, eventLine, confirmDoneText, undoConfirmText, costText,
+  unitStateText, modelText, carrierText, eventLine, confirmDoneText, undoConfirmText, costText, costAskText,
 } from './logic.js';
 import { openNaming } from './view-naming.js';
 import {
@@ -532,7 +532,7 @@ export async function renderBatch(root, ctx) {
   }
 
   /**
-   * 모델별 입고가: 모델 붙은 살아 있는 폰을 모델마다 한 줄로 보여 주고, 그 모델의 빈 칸에만 한 번에 넣어요.
+   * 모델별 입고가: 모델 붙은 반려 아닌 폰(판매·이동된 폰도)을 모델마다 한 줄로 보여 주고, 그 모델의 빈 칸에만 한 번에 넣어요.
    * [출고가로]·지난번 [같게]는 칸만 채워요. 반려 묶음이나 무리가 없으면 빈 상자(숨김)예요.
    */
   function drawModelCosts(v) {
@@ -568,6 +568,13 @@ export async function renderBatch(root, ctx) {
               return;
             }
             applyBtn.disabled = true;
+            // 0원 · 출고가와 너무 다른 값은 빈 칸 모두에 넣기 전에 물어요(점검 SRVREST-4, [원가 대기]와 같아요).
+            const ask = costAskText(g.empty.length, cost, price);
+            if (ask && !(await askYes(ask))) {
+              applyBtn.disabled = false;
+              input.focus();
+              return;
+            }
             try {
               const r = await api('POST', '/cost-wait/apply', { unit_ids: g.empty, cost });
               typedCosts.delete(key);
@@ -585,7 +592,7 @@ export async function renderBatch(root, ctx) {
       const numbersBtn = h('button', {
         type: 'button',
         on: {
-          // 무리(g.units)는 살아 있는 폰만이라, 그 모델의 판매·이동된 폰까지 묶음에서 다시 골라요(점검 STOCK-2).
+          // 그 모델의 판매·이동된 폰까지 지금 묶음에서 다시 골라요(점검 STOCK-2).
           click: () => copyOut(copyNumbers(modelUnits(view.units, g.model)), area, '번호',
             n => `번호 ${n}개를 복사했어요`),
         },
@@ -605,13 +612,28 @@ export async function renderBatch(root, ctx) {
 
   /**
    * 폰클 줄(확인한 묶음만): 안 넣었으면 [폰클에 넣었어요], 넣었으면 누가·언제와 [표시 지우기]. 옆에 늘 [대량입고 파일].
-   * 시험 묶음은 파일에 넣을 폰이 없어서 [대량입고 파일]을 숨겨요.
+   * 시험 묶음은 폰클에 올리지 않아서 넣는 단추 없이 알림 줄만 둬요(목록·서버와 같게, 점검 MFLOWSTOCK-7). 예전에 찍힌
+   * 넣음 표시가 있으면 그 옆에 [표시 지우기]만 둬요.
    */
   function drawPk(v) {
     if (v.state !== 'confirmed') return null;
     const text = pkText(v);
+    const clearBtn = () => h('button', {
+      type: 'button',
+      on: {
+        click: async () => {
+          if (!(await askYes('폰클 넣음 표시를 지울까요?'))) return;
+          await change('POST', `${path}/pk-done`, { done: false });
+        },
+      },
+    }, '표시 지우기');
+    if (!pkListPick([v]).ids.length) {
+      const note = '시험 묶음은 폰클에 넣지 않아요';
+      if (!text) return h('p', { class: 'muted pk-row' }, note);
+      return h('div', { class: 'row pk-row' },
+        h('span', { class: 'muted' }, note), h('span', { class: 'pk-done' }, text), clearBtn());
+    }
     const fileBtn = h('button', { type: 'button', class: 'pk-file' }, '대량입고 파일');
-    fileBtn.hidden = !pkListPick([v]).ids.length;
     fileBtn.addEventListener('click', async () => {
       fileBtn.disabled = true;
       try {
@@ -627,18 +649,7 @@ export async function renderBatch(root, ctx) {
         type: 'button', on: { click: () => change('POST', `${path}/pk-done`, { done: true }) },
       }, '폰클에 넣었어요'), fileBtn);
     }
-    return h('div', { class: 'row pk-row' },
-      h('span', { class: 'pk-done' }, text),
-      fileBtn,
-      h('button', {
-        type: 'button',
-        on: {
-          click: async () => {
-            if (!(await askYes('폰클 넣음 표시를 지울까요?'))) return;
-            await change('POST', `${path}/pk-done`, { done: false });
-          },
-        },
-      }, '표시 지우기'));
+    return h('div', { class: 'row pk-row' }, h('span', { class: 'pk-done' }, text), fileBtn, clearBtn());
   }
 
   /** 표 아래 단추 줄: [번호 복사]·[표 복사]·[목록으로] · 통신사 한꺼번에 · 폰클 줄 · 관리자 되돌리기. 누를 때의 묶음(view)을 써요. */

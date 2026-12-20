@@ -4,7 +4,7 @@
 use super::gate::{pass, path_id, path_uuid, AdminGet, AdminWrite};
 use super::input;
 use super::view;
-use crate::auth::devices;
+use crate::auth::{devices, key};
 use crate::error::{ApiError, Code};
 use crate::http::scope::{drain, ApiJson, ApiResult, Out};
 use crate::intake::arrows::{self, Arrow};
@@ -15,9 +15,9 @@ use axum::extract::{Path, State};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::{json, Value};
 
-/// 기기 하나(`?1`)의 마지막 앱 판: 그 기기가 등록한 묶음과 한 일 가운데 가장 늦게 받은 것의 판(화면 U1).
+/// 기기 하나(`?1`)의 마지막 일의 앱 판과 받은 때: 그 기기가 등록한 묶음과 한 일 가운데 가장 늦게 받은 것(화면 U1).
 /// 표마다 기기 번호 찾아보기(판 4)로 가장 늦은 한 줄만 읽고 둘 가운데 늦은 것을 골라요(표 전체를 훑지 않아요).
-pub const APP_VERSION_SQL: &str = "SELECT app_version FROM (
+pub const APP_VERSION_SQL: &str = "SELECT app_version, at FROM (
      SELECT * FROM (SELECT app_version, received_at AS at FROM batches
                      WHERE reg_device_id = ?1 AND app_version IS NOT NULL
                      ORDER BY received_at DESC LIMIT 1)
@@ -103,10 +103,23 @@ pub fn device_row(conn: &Connection, device_id: i64) -> rusqlite::Result<Option<
         first_seen
     };
     row["requested_at"] = json!(requested_at);
-    // 마지막 앱 판(화면 U1): 그 기기가 등록한 묶음과 한 일 가운데 가장 늦게 받은 것의 판. 없으면 null.
-    let app_version = conn
-        .query_row(APP_VERSION_SQL, [device_id], |r| r.get::<_, String>(0))
+    // 마지막 앱 판(화면 U1, 점검 MFLOWADMIN-6): 앱이 요청에 보낸 판(판이 바뀐 때)과 그 기기가 등록한 묶음·한 일의 판
+    // 가운데 늦게 받은 것(같은 때면 요청의 판). 요청의 판이 그 기기를 처음 본 때보다 먼저 적혔으면(예전에 같은 번호를
+    // 쓴 기기의 것) 보지 않아요. 없으면 null.
+    let work = conn
+        .query_row(APP_VERSION_SQL, [device_id], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))
+        })
         .optional()?;
+    let first_seen_at = row["first_seen_at"].as_i64().unwrap_or(i64::MAX);
+    let seen = key::seen_app_version(conn, device_id)?.filter(|(_, at)| *at >= first_seen_at);
+    let app_version = match (seen, work) {
+        (Some((seen, seen_at)), Some((work, work_at))) => {
+            Some(if work_at > seen_at { work } else { seen })
+        }
+        (Some((seen, _)), None) => Some(seen),
+        (None, work) => work.map(|(work, _)| work),
+    };
     row["app_version"] = json!(app_version);
     Ok(Some(row))
 }

@@ -10,10 +10,10 @@ export const REASONS = Object.freeze({
   place: Object.freeze(['다른 매장으로 감', '매장을 잘못 고름']),
 });
 
-/** 요약·무리가 세는 폰: 확인 전이거나 재고인 폰. */
+/** 확인 전이거나 재고인 폰(요약의 입고가 수가 세는 폰). */
 const live = u => u.state === 'pending' || u.state === 'stock';
 
-/** [번호 복사]·[표 복사]에 들어가는 폰: 반려만 빼고 모두(판매·이동중·고객분출도 들어온 폰이에요, 대량입고 파일과 같아요). */
+/** [번호 복사]·[표 복사]·모델별 입고가에 들어가는 폰: 반려만 빼고 모두(판매·이동중·고객분출도 들어온 폰이에요, 대량입고 파일과 같아요). */
 const arrived = u => u.state !== 'rejected';
 
 /** 폰 줄의 입고가·통신사·비고 칸을 고칠 수 있는지: 반려만 빼고 어느 상태든(서버 `PATCH /units`와 같아요). */
@@ -61,17 +61,19 @@ function countBy(items, labelOf) {
 
 /**
  * 작업 줄 요약: 모델(처음 나온 차례, 이름 없는 폰은 끝에 '이름 없음'), 통신사, 빈 입고가(손으로 넣어야 하는 칸),
- * 확인하면 출고가가 들어갈 칸, 넣은 입고가 합계.
+ * 확인하면 출고가가 들어갈 칸, 넣은 입고가 합계. 모델·통신사는 [확인]이 보는 폰(확인 전에 팔린 폰도, 점검
+ * MFLOWSTOCK-2)을 세서 막힘 글과 맞고, 입고가 수는 확인 전·재고 폰만 세요.
  */
 export function batchSummary(units, rule) {
   const alive = (units || []).filter(live);
-  const named = alive.filter(u => u.model);
+  const toName = (units || []).filter(unitNameable);
+  const named = toName.filter(u => u.model);
   const models = countBy(named, u => u.model.model_id).map(m => ({
     label: modelText(named.find(u => u.model.model_id === m.label).model), n: m.n,
   }));
-  const unnamed = alive.length - named.length;
+  const unnamed = toName.length - named.length;
   if (unnamed) models.push({ label: '이름 없음', n: unnamed });
-  const carriers = countBy(alive, u => carrierText(u.carrier));
+  const carriers = countBy(toName, u => carrierText(u.carrier));
   let empty = 0;
   let auto = 0;
   let sum = 0;
@@ -95,11 +97,14 @@ export function summaryText(s) {
   return { models: list(s.models), carriers: list(s.carriers), cost: cost.join(' · ') };
 }
 
-/** 모델별 입고가 무리: 모델 있는 살아 있는 폰을 모델마다(처음 나온 차례). `empty`는 빈 칸 폰 번호예요. */
+/**
+ * 모델별 입고가 무리: 모델 있는 반려 아닌 폰(판매·이동중·고객분출도)을 모델마다(처음 나온 차례). `empty`는 빈 칸 폰
+ * 번호예요. 서버 [원가 대기]·목록 표시와 같은 폰이라 [넣기]가 팔린 폰의 빈 칸도 채워요(점검 MFLOWSTOCK-1).
+ */
 export function modelGroups(units) {
   const out = [];
   const at = new Map();
-  for (const u of (units || []).filter(x => live(x) && x.model)) {
+  for (const u of (units || []).filter(x => arrived(x) && x.model)) {
     const id = u.model.model_id;
     if (!at.has(id)) {
       at.set(id, out.length);
@@ -112,7 +117,7 @@ export function modelGroups(units) {
   return out;
 }
 
-/** 모델별 [번호 복사]에 들어가는 폰: 묶음에서 그 모델이 붙은 반려 아닌 폰 모두(무리의 `units`는 살아 있는 폰만이에요). */
+/** 모델별 [번호 복사]에 들어가는 폰: 묶음에서 그 모델이 붙은 반려 아닌 폰 모두(무리의 `units`와 같아요). */
 export function modelUnits(units, model) {
   return (units || []).filter(u => arrived(u) && u.model && u.model.model_id === model.model_id);
 }
@@ -172,6 +177,12 @@ export function staleAutoCost(u) {
 export function pkText(v) {
   if (!v || v.pk_done_at === null || v.pk_done_at === undefined) return '';
   return `폰클 넣음 · ${v.pk_done_by ?? ''} · ${fmtKst(v.pk_done_at)}`;
+}
+
+/** [최근 확인] 목록의 폰클 칸: 시험 묶음은 폰클에 넣지 않으니 '시험'(점검 MFLOWSTOCK-7), 아니면 '넣음' · '안 넣음'. */
+export function pkCellText(b) {
+  if ((b.flags || []).includes('test')) return '시험';
+  return b.pk_done_at === null || b.pk_done_at === undefined ? '안 넣음' : '넣음';
 }
 
 /**

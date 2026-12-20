@@ -14,6 +14,7 @@ use axum::extract::FromRequestParts;
 use axum::http::header::AUTHORIZATION;
 use axum::http::request::Parts;
 use rusqlite::{params, Connection, OptionalExtension, Transaction};
+use serde_json::Value;
 
 /// 앱 열쇠의 앞머리(약속 4-1).
 const KEY_PREFIX: &str = "gp1_";
@@ -21,6 +22,11 @@ const KEY_PREFIX: &str = "gp1_";
 const WAIT_PREFIX: &str = "gw1_";
 /// 묶음 열쇠의 24시간이 지났을 때 401에 쓰는 글(약속 1-10).
 const BATCH_EXPIRED: &str = "입고를 시작한 지 24시간이 지났어요. 다시 로그인해 주세요";
+/// 앱이 요청에 보낸 앱 버전을 기기마다 적어 두는 `local_kv` 열쇠의 앞머리(뒤에 기기 번호, 점검 MFLOWADMIN-6).
+/// 값은 판 글(JSON 글)이고 `updated_at`은 그 판을 처음 본 때예요(판이 바뀔 때만 적어요). 표 판은 그대로예요.
+const APP_SEEN_PREFIX: &str = "app_seen.";
+/// 앱 버전 머리글(약속 1-1, `http::gate`가 최소 버전을 보는 그 머리글).
+const APP_VERSION_HEADER: &str = "x-gp-app-version";
 
 /// 열쇠의 사람(입구 `login`이 준 명단의 이름·세대 값·소속·시험 계정). 소속이 없으면 `home_store`가 `None`이에요.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -103,24 +109,43 @@ impl Key {
 /// `Authorization: Bearer gp1_…`의 SHA-256으로 열쇠를 찾아요. 없거나 끝났거나 기한이 지났거나 그 기기가
 /// 승인된 것이 아니면 401 `unauthorized`. 기기 열쇠는 마지막으로 쓴 때에서 1시간이 지났고 쓰기 멈춤이
 /// 아니면 짧은 쓰기 하나로 '마지막으로 쓴 때'·기한·기기를 마지막으로 본 때를 고쳐요(약속 1-10의 '읽는
-/// 요청이 곁들여 하는 쓰기'. 실패해도 로그 한 줄만 쓰고 요청은 그대로 가요).
+/// 요청이 곁들여 하는 쓰기'. 실패해도 로그 한 줄만 쓰고 요청은 그대로 가요). 요청의 앱 버전(판 꼴일 때)이
+/// 그 기기에 적어 둔 판과 다르면 같은 쓰기로 적어요([설정]의 폰 앱 판, 점검 MFLOWADMIN-6).
 impl FromRequestParts<St> for Key {
     type Rejection = ApiError;
 
     async fn from_request_parts(parts: &mut Parts, st: &St) -> Result<Key, ApiError> {
         let hash = bearer_hash(parts).ok_or_else(unauthorized)?;
+        let version = header_version(parts);
         let now = st.clock.now_ms();
-        let found = st.db.read(move |c| lookup(c, &hash, now)).await?;
+        let (found, seen) = st
+            .db
+            .read(move |c| {
+                let found = lookup(c, &hash, now)?;
+                let seen = seen_app_version(c, found.key.device_id)?;
+                Ok((found, seen))
+            })
+            .await?;
         let mut key = found.key;
-        let due = now - found.last_used_at >= TOUCH_EVERY_MS;
-        if key.scope == Scope::Device && due && st.mode.write_stop().is_none() {
+        let due = key.scope == Scope::Device && now - found.last_used_at >= TOUCH_EVERY_MS;
+        let new_version = version.filter(|v| seen.as_ref().map(|(s, _)| s) != Some(v));
+        if (due || new_version.is_some()) && st.mode.write_stop().is_none() {
             let (session_id, device_id) = (key.session_id, key.device_id);
             match st
                 .db
-                .write(move |tx| Ok(touch(tx, session_id, device_id, now)?))
+                .write(move |tx| {
+                    if due {
+                        touch(tx, session_id, device_id, now)?;
+                    }
+                    if let Some(v) = &new_version {
+                        remember_app_version(tx, device_id, v, now)?;
+                    }
+                    Ok(())
+                })
                 .await
             {
-                Ok(()) => key.expires_at = now + KEY_DEVICE_IDLE_MS,
+                Ok(()) if due => key.expires_at = now + KEY_DEVICE_IDLE_MS,
+                Ok(()) => {}
                 Err(e) => st.log.line(
                     "key_touch",
                     &[
@@ -239,6 +264,52 @@ fn touch(tx: &Transaction, session_id: i64, device_id: i64, now_ms: i64) -> rusq
     tx.execute(
         "UPDATE devices SET last_seen_at = ?1 WHERE device_id = ?2",
         params![now_ms, device_id],
+    )?;
+    Ok(())
+}
+
+/// 요청의 앱 버전 머리글이 판 꼴(`a.b.c`)이면 그 판(숫자를 다시 쓴 글), 아니면 `None`이에요.
+fn header_version(parts: &Parts) -> Option<String> {
+    let text = parts.headers.get(APP_VERSION_HEADER)?.to_str().ok()?;
+    let (major, minor, patch) = ids::version_triplet(text)?;
+    Some(format!("{major}.{minor}.{patch}"))
+}
+
+/// 그 기기의 앱이 요청에 보낸 마지막 앱 버전과 그 판을 처음 본 때(점검 MFLOWADMIN-6). 없거나 모양이 틀리면 `None`.
+pub(crate) fn seen_app_version(
+    conn: &Connection,
+    device_id: i64,
+) -> rusqlite::Result<Option<(String, i64)>> {
+    let row: Option<(String, i64)> = conn
+        .query_row(
+            "SELECT value, updated_at FROM local_kv WHERE key = ?1",
+            [format!("{APP_SEEN_PREFIX}{device_id}")],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?;
+    Ok(
+        row.and_then(|(text, at)| match serde_json::from_str(&text) {
+            Ok(Value::String(version)) => Some((version, at)),
+            _ => None,
+        }),
+    )
+}
+
+/// 그 기기의 앱 버전을 적어요(`local_kv`, 바뀜 번호 없음·10분 백업에 들지 않음).
+fn remember_app_version(
+    tx: &Transaction,
+    device_id: i64,
+    version: &str,
+    now_ms: i64,
+) -> rusqlite::Result<()> {
+    tx.execute(
+        "INSERT INTO local_kv(key, value, updated_at) VALUES (?1, ?2, ?3)
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
+        params![
+            format!("{APP_SEEN_PREFIX}{device_id}"),
+            Value::from(version).to_string(),
+            now_ms
+        ],
     )?;
     Ok(())
 }

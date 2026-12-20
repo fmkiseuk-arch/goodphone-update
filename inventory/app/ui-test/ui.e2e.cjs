@@ -605,6 +605,55 @@ async function main() {
     check((await lastDraftSave()).declared_count === 2, `고친 대수가 초안에 없어요: ${(await lastDraftSave()).declared_count}`);
     await clean(step);
 
+    step = '5e. 1/3에서 통신사를 바꾸면 찍은 폰도 바꿀지 물어요';
+    // intake_carrier_follows(점검 MFLOWAPP-2): 폰은 찍을 때 통신사를 받아요. [← 1/3으로] 뒤 통신사를 바꾸면 찍은 폰에도 줄지 한 번 묻고, [바꾸기]면 바꿔요.
+    await open('intake');
+    await visible('inv-home');
+    await button('입고').click();
+    await visible('inv-intake1');
+    await page.locator('#in-supplier').selectOption('4');
+    await page.locator('#in-declared').fill('2');
+    await button('찍기').click();
+    await visible('inv-intake2');
+    await checkedNow();
+    const cardCarriers = async () => JSON.stringify(await page.locator('#intake-phones article.card .carrier').allTextContents());
+    const savedCarriers = async () => { const d = await lastDraftSave(); return JSON.stringify([d.carrier, ...d.phones.map((p) => p.carrier)]); };
+    check((await cardCarriers()) === JSON.stringify(['통신사 SKT', '통신사 SKT']), `찍은 폰의 통신사(시험 전제): ${await cardCarriers()}`);
+    const followSheet = page.locator('#confirm-sheet');
+    await button('← 1/3으로').click();
+    await visible('inv-intake1');
+    await page.locator('#in-carrier').selectOption('KT');
+    await button('2/3으로').click();
+    await followSheet.waitFor({ state: 'visible' });
+    check((await page.locator('#confirm-text').textContent()) === '찍은 폰 2대의 통신사도 KT로 바꿀까요?', `통신사 물음 글: ${await page.locator('#confirm-text').textContent()}`);
+    check((await page.locator('#btn-confirm-ok').textContent()) === '바꾸기' && (await page.locator('#btn-confirm-cancel').textContent()) === '그대로 두기',
+      `통신사 물음 단추: ${await page.locator('#btn-confirm-ok').textContent()} · ${await page.locator('#btn-confirm-cancel').textContent()}`);
+    await page.locator('#btn-confirm-ok').click();
+    await visible('inv-intake2');
+    await page.waitForFunction(() => document.querySelector('#carrier-line').textContent === '통신사별 · KT 2대');
+    check((await cardCarriers()) === JSON.stringify(['통신사 KT', '통신사 KT']), `[바꾸기] 뒤 카드의 통신사: ${await cardCarriers()}`);
+    check((await savedCarriers()) === JSON.stringify(['KT', 'KT', 'KT']), `[바꾸기] 뒤 초안의 통신사: ${await savedCarriers()}`);
+    // [그대로 두기]: 찍은 폰은 그대로, 다음에 찍을 통신사만 바뀌어요. 같은 바뀜은 다시 묻지 않아요.
+    await button('← 1/3으로').click();
+    await visible('inv-intake1');
+    check((await page.locator('#in-carrier').inputValue()) === 'KT', `돌아온 1/3의 통신사: ${await page.locator('#in-carrier').inputValue()}`);
+    await page.locator('#in-carrier').selectOption('LG U+');
+    await button('2/3으로').click();
+    await followSheet.waitFor({ state: 'visible' });
+    check((await page.locator('#confirm-text').textContent()) === '찍은 폰 2대의 통신사도 LG U+로 바꿀까요?', `통신사 물음 글: ${await page.locator('#confirm-text').textContent()}`);
+    await page.locator('#btn-confirm-cancel').click();
+    await visible('inv-intake2');
+    check((await page.locator('#carrier-line').textContent()) === '통신사별 · KT 2대', `[그대로 두기] 뒤 통신사별: ${await page.locator('#carrier-line').textContent()}`);
+    check((await savedCarriers()) === JSON.stringify(['LG U+', 'KT', 'KT']), `[그대로 두기] 뒤 초안의 통신사: ${await savedCarriers()}`);
+    check((await page.locator('#btn-confirm-ok').textContent()) === '확인' && (await page.locator('#btn-confirm-cancel').textContent()) === '취소', '물음 단추 글이 원래대로 돌아오지 않았어요');
+    await button('← 1/3으로').click();
+    await visible('inv-intake1');
+    await button('2/3으로').click();
+    await visible('inv-intake2');
+    check(await followSheet.isHidden(), '통신사를 안 바꿨는데 물었어요');
+    check((await count('plugin:boxscan|scan_live')) === 1, '1/3을 다녀오면서 다시 찍었어요');
+    await clean(step);
+
     step = '7. 찍다가 꺼짐';
     await open('crash');
     await visible('inv-intake2');

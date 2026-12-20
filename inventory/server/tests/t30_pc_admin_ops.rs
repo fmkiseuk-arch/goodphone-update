@@ -693,6 +693,62 @@ fn device_app_version_is_latest_work() {
     assert_eq!(version_of(a), json!("0.3.0"));
 }
 
+/// 점검 MFLOWADMIN-6: 상담·접수만 쓰는 폰도, 업데이트한 뒤 아직 입고·이동을 안 한 폰도 앱이 서버에 닿을 때 보낸 판이
+/// 보여요(앱 버전 머리글). 판 일을 보낸 판보다 그 뒤에 닿은 판이 늦으면 그것이에요.
+#[test]
+fn device_app_version_from_any_request() {
+    let ts = TestServer::start();
+    let (token, a, b, _) = three_devices(&ts);
+    let h = ts.pc_admin();
+    let version_of = |id: i64| {
+        let v = h.get("/pc/api/devices").json();
+        v["devices"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|d| d["device_id"] == id)
+            .unwrap()["app_version"]
+            .clone()
+    };
+    let app = |v: &str| ts.http().with_token(&token).with_version(Some(v));
+    assert_eq!(version_of(a), Value::Null);
+    // 상담 자료만 읽는 폰(0.7.2): 답이 무엇이든 열쇠가 맞으면 그 판이에요.
+    let r = app("0.7.2").get("/api/v1/sales/data");
+    assert_ne!(r.status, 401, "{:?}", r.code());
+    assert_eq!(version_of(a), json!("0.7.2"));
+    // 0.7.1로 판 일을 보내면 그 판, 업데이트한 0.7.3으로 읽기만 해도 그 뒤라 0.7.3이에요.
+    ts.advance(std::time::Duration::from_secs(60));
+    seed::batch(
+        &ts,
+        "창동",
+        "stock",
+        &[("samsung", "0000001", None)],
+        "2026-12-01",
+    );
+    ts.work_today("김시험", "창동");
+    let body = ts.action_body("sell", &["0000001"], json!({}));
+    let r = app("0.7.1").post("/api/v1/actions", &body);
+    assert_eq!(r.status, 200, "{:?}", r.code());
+    assert_eq!(version_of(a), json!("0.7.1"));
+    ts.advance(std::time::Duration::from_secs(60));
+    let r = app("0.7.3").get("/api/v1/sales/data");
+    assert_ne!(r.status, 401, "{:?}", r.code());
+    assert_eq!(version_of(a), json!("0.7.3"));
+    // 판 꼴이 아닌 머리글은 적지 않아요(gate가 막아요).
+    let r = app("0.7").get("/api/v1/sales/data");
+    assert_ne!(r.status, 200);
+    assert_eq!(version_of(a), json!("0.7.3"));
+    // 그 기기를 처음 본 때보다 먼저 적힌 값(예전에 같은 번호를 쓴 기기의 것)은 보지 않아요.
+    ts.write(|tx| {
+        tx.execute(
+            "INSERT INTO local_kv(key, value, updated_at) VALUES (?1, '\"0.6.0\"', 0)",
+            [format!("app_seen.{b}")],
+        )
+    })
+    .unwrap();
+    assert_eq!(version_of(b), Value::Null);
+}
+
 /// 해제한 브라우저가 다시 로그인을 기다리면 요청 시각은 새 대기 때이고, 처음 본 때는 그대로예요(화면 U1).
 #[test]
 fn device_requested_at_after_release() {

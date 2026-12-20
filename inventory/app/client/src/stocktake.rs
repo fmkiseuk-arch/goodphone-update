@@ -31,6 +31,9 @@ pub struct StocktakeDraft {
     /// 조사를 만든 때(서버 시각). 그 뒤에 바뀐 폰은 결과에 표시돼요.
     pub started_at: i64,
     pub units: Vec<Value>,
+    /// 이 앱이 만든 초안이면 참: 손으로 넣은 번호에 `manual` 표시가 붙어서, 표시가 없는 번호는 찍은 번호예요.
+    /// 예전 앱이 폰에 남긴 초안은 거짓이에요(보낼 때 찍은 번호에 `read`를 붙이지 않아요, 점검 MFLOWSTOCK-4).
+    pub marks: bool,
 }
 
 /// 마지막 조사(`stocktake_id`)의 없는 것 중 나중에 찾은 번호. `sent`는 서버에 알린 번호예요.
@@ -196,6 +199,17 @@ fn sent_unit(brand: &Value, number: &Value, manual: bool) -> Value {
     u
 }
 
+/// 재고조사 본문의 번호 한 줄: 찍은 번호는 `read: "scan"`, 손으로 넣은 번호는 `read: "manual"`이에요. 서버는 모든 줄에
+/// `read`가 있어야 손으로 넣은 수를 믿어요(점검 MFLOWSTOCK-4). 예전 앱의 초안(`marks` 거짓)은 찍은 번호에 붙이지 않아요.
+fn stocktake_unit(u: &Value, marks: bool) -> Value {
+    let manual = is_manual(u);
+    let mut out = sent_unit(&u["brand"], &u["number"], manual);
+    if marks && !manual {
+        out["read"] = json!("scan");
+    }
+    out
+}
+
 /// 다시 찾기 화면 `{stocktake_id, found:[{brand, number, line, sent}], still:[{brand, number, line}], sent}`(없는 것 순서).
 /// `stocktake_id`는 공용 폰이 [찾은 것 알리기] 전에 이름을 받을 때 써요.
 /// `sent`는 찾은 것이 있고 모두 알렸을 때만 참이에요.
@@ -272,7 +286,7 @@ impl AppCore {
         if self.stocktake_get().is_some() {
             return Err(Shown::new("stocktake_exists", "하던 재고조사가 있어요. [끝내기]하거나 버려 주세요"));
         }
-        let d = StocktakeDraft { stocktake_id: uuid_v4(), place_id, supplier_id, started_at: self.server_now_ms(), units: Vec::new() };
+        let d = StocktakeDraft { stocktake_id: uuid_v4(), place_id, supplier_id, started_at: self.server_now_ms(), units: Vec::new(), marks: true };
         self.store().write(DRAFT, &d).map_err(storage)?;
         Ok(d)
     }
@@ -326,7 +340,7 @@ impl AppCore {
             "place_id": d.place_id,
             "supplier_id": d.supplier_id,
             "started_at": d.started_at,
-            "units": d.units.iter().map(|u| sent_unit(&u["brand"], &u["number"], is_manual(u))).collect::<Vec<_>>(),
+            "units": d.units.iter().map(|u| stocktake_unit(u, d.marks)).collect::<Vec<_>>(),
         });
         let a = self.post("/api/v1/stocktakes", Some(&key), &body, false);
         if !a.ok() {

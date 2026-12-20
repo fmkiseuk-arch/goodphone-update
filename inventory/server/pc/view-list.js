@@ -5,7 +5,7 @@
 import { api } from './api.js';
 import { h, clear, askYes, toast } from './dom.js';
 import { fmtKst, fmtAgo, fmtWon, supplierText, receiveText, countText, markText, flagText } from './logic.js';
-import { rangeDates, minDate, pkListPick } from './intake-extra.js';
+import { rangeDates, minDate, pkListPick, pkCellText } from './intake-extra.js';
 import { downloadPkFile } from './view-pkimport.js';
 import { pkListNote } from './pk-logic.js';
 
@@ -102,7 +102,7 @@ const PK_GOT = { key: '' };
 
 /**
  * '폰클 안 넣음만' 목록의 줄(설계 4-3): [이 목록 대량입고 파일] → 받은 뒤 [이 목록 모두 폰클에 넣었어요].
- * 시험 묶음은 둘 다에서 빼요(줄은 목록에 남아요). 시험 묶음뿐이면 단추를 꺼 둬요.
+ * 시험 묶음은 이 목록에 오지 않지만(서버가 빼요), 섞여 와도 둘 다에서 빼요. 시험 묶음뿐이면 단추를 꺼 둬요.
  */
 function pkListRow(rows, redraw) {
   const { ids, note: testNote } = pkListPick(rows);
@@ -201,7 +201,7 @@ export async function renderList(root, ctx) {
         ? [last.by, fmtKst(last.at), last.reason].filter(x => x !== null && x !== undefined && x !== '').join(' · ')
         : '');
     }
-    if (tab === 'confirmed') cells.push(b.pk_done_at === null || b.pk_done_at === undefined ? '안 넣음' : '넣음');
+    if (tab === 'confirmed') cells.push(pkCellText(b));
     // 링크를 누른 것은 링크가 가요(줄 누르기는 건너뛰어요).
     return h('tr', { class: 'click', on: { click: e => { if (!e.target.closest('a')) ctx.go(href); } } },
       cells.map(c => h('td', {}, c)));

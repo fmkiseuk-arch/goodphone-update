@@ -42,6 +42,15 @@ pub struct StocktakeIn {
     pub units: Vec<(String, String)>,
     /// 박스를 찍지 않고 손으로 넣은 번호(`units[i].read`가 `manual`·`corrected`). 예전 앱은 `read`를 안 보내요(빈 모음).
     pub manual: HashSet<(String, String)>,
+    /// 모든 줄에 `read`가 있어서 손으로 넣었는지 알 수 있는지(점검 MFLOWSTOCK-4). 새 앱은 찍은 번호에도 `scan`을
+    /// 보내요. 한 줄이라도 없으면 예전 앱이라 손으로 넣은 수(`manual`)를 믿을 수 없어요.
+    pub manual_known: bool,
+}
+
+/// 본문의 번호 줄이 모두 `read` 글을 들고 왔는지(빈 목록이면 참). 모양 검사는 `body::parse_scanned`가 해요.
+fn read_on_every_unit(v: Option<&Value>) -> bool {
+    v.and_then(Value::as_array)
+        .is_some_and(|list| list.iter().all(|u| u["read"].is_string()))
 }
 
 /// 손으로 넣은 번호의 짝들: `read`가 `manual`·`corrected`인 줄이에요. 같은 번호가 찍힌 줄(`read`가 없거나 다른 값)로도
@@ -70,6 +79,7 @@ pub fn parse(raw: &Value) -> Result<StocktakeIn, ApiError> {
         started_at: body::int(raw.get("started_at"), "started_at")?,
         units: body::parse_scanned(raw.get("units"))?,
         manual: manual_pairs(raw.get("units")),
+        manual_known: read_on_every_unit(raw.get("units")),
     })
 }
 
@@ -299,6 +309,7 @@ pub fn run(tx: &Transaction, a: &StocktakeIn, doer: &Doer, now: i64) -> Result<V
         "incoming": incoming_lines.len(),
         "changed": changed_count,
         "manual": manual.len(),
+        "manual_known": a.manual_known,
     });
     let result = json!({
         "stocktake_id": a.stocktake_id,

@@ -5,7 +5,7 @@ import { api } from './api.js';
 import { h, clear, askYes } from './dom.js';
 import {
   titleFor, menuFor, tabsFor, parseHash, defaultTab, headTitle, badgeText, noticeLevel, idleOver, pendingDevices,
-  activityStep, idleLogoutOn, idleMs, sameUser, pingDue, expiryNotice, loggedOutNote, endsAtLocal,
+  activityStep, idleLogoutOn, idleMs, sameUser, pingDue, expiryNotice, loggedOutNote, endsAtLocal, leaveAsk,
 } from './logic.js';
 import { VIEWS } from './tabs.js';
 import { renderLogin } from './view-login.js';
@@ -28,7 +28,8 @@ const LOGOUT_FAILED = '로그아웃을 서버에 알리지 못했어요. 인터�
 const LIST_TABS = new Set(['pending', 'confirmed', 'rejected', 'today']);
 const root = document.getElementById('app');
 
-// 지금 화면 틀: {session, endsAt, notices, links, badges, title, body, timer, current, gen}. 로그인 화면이면 null.
+// 지금 화면 틀: {session, endsAt, notices, links, badges, title, body, timer, current, gen, leave, hash, asking}. 로그인 화면이면 null.
+// leave는 지금 화면이 맡긴 '저장 안 한 줄 수' 함수, hash는 그 화면의 주소, asking은 떠날지 묻는 중인지예요.
 // endsAt은 로그인이 끝나는 때를 이 브라우저 시계로 바꾼 값이에요(모르면 null, logic.js endsAtLocal).
 // links는 메뉴 링크들, badges는 숫자 표시 열쇠('pending'·'cost'·'checks'·'devices') → 그 span. gen은 그리기마다 커요.
 let frame = null;
@@ -267,7 +268,7 @@ function drawFrame(session) {
   }
   frame = {
     session, endsAt: endsAtLocal(session, Date.now()), notices, links, badges, title, body, timer: null,
-    current: { tab: defaultTab(session.role), batchId: null }, gen: 0,
+    current: { tab: defaultTab(session.role), batchId: null }, gen: 0, leave: null, hash: '', asking: false,
   };
   drawNotices(noticesOf(frame));
   route();
@@ -310,12 +311,41 @@ function go(hash) {
   else location.hash = hash;
 }
 
+/**
+ * 지금 화면에 저장 안 한 줄이 있으면(화면이 ctx.setLeave로 맡긴 수) 떠나기 전에 한 번 물어요(점검 FLOWS-6). 물었으면 참이고
+ * 그동안 그리지 않아요. [예]면 지금 주소대로 그리고, [아니요]면 주소만 그 화면의 주소로 되돌려요(hashchange 없이).
+ * 30초 새로 고침은 묻지 않아요.
+ */
+function askLeave(f, refresh) {
+  if (refresh) return false;
+  if (f.asking) return true;
+  const question = leaveAsk(refresh, f.leave ? f.leave() : 0);
+  if (!question) return false;
+  f.asking = true;
+  askYes(question).then(yes => {
+    f.asking = false;
+    if (frame !== f) return;
+    if (yes) {
+      f.leave = null;
+      route();
+    } else if (location.hash !== f.hash) {
+      history.replaceState(null, '', f.hash || location.pathname + location.search);
+    }
+  });
+  return true;
+}
+
 /** 주소의 '#…'대로 본문을 그려요. 그릴 때마다 새 칸에 그려서, 늦게 끝난 예전 그리기는 보이지 않아요.
  *  refresh(30초 새로 고침)면 지금 화면을 둔 채 화면 밖에서 다 그린 뒤 한 번에 바꾸고 스크롤 자리를 지켜요. 그 사이
  *  다른 그리기가 시작됐거나 실패하면 지금 화면을 그대로 둬요. */
 function route(refresh = false) {
   const f = frame;
   if (!f) return;
+  if (askLeave(f, refresh)) return;
+  if (!refresh) {
+    f.leave = null;
+    f.hash = location.hash;
+  }
   // 그 역할에 없는 탭(직원이 '#stock'을 친 것 등)은 parseHash가 기본 탭으로 돌려줘요.
   const { tab, batchId, sub } = parseHash(location.hash, f.session.role);
   f.current = { tab, batchId };
@@ -342,7 +372,11 @@ function route(refresh = false) {
     return;
   }
   // 화면들은 일을 한 뒤 ctx.refreshTitle()로 메뉴 숫자·창 제목을 바로 고쳐요.
-  const ctx = { session: f.session, tab, batchId, sub, go, refreshTitle: refreshCounts };
+  // 저장 안 한 줄이 있는 화면은 ctx.setLeave(수를 세는 함수)로 맡겨요: 메뉴로 떠날 때 물어요(askLeave).
+  const setLeave = fn => {
+    if (frame === f && f.gen === gen) f.leave = fn;
+  };
+  const ctx = { session: f.session, tab, batchId, sub, go, refreshTitle: refreshCounts, setLeave };
   Promise.resolve()
     .then(() => view(host, ctx))
     .then(() => {

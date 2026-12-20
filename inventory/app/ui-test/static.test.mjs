@@ -360,6 +360,10 @@ test('wrong_sale_says_what_to_do: 잘못 누른 판매는 관리자가 PC [나�
   const logic = read('server/pc/logic.js');
   assert.ok(logic.includes("label: '번호 찾기'"), 'PC [번호 찾기] 탭');
   assert.ok(logic.includes("role === 'admin') out.push({ id: 'cancel_out', label: '나감 취소' })"), 'PC [나감 취소]는 관리자만');
+  // 같은 잘못에 다른 길을 알려 주지 않아요: [철회 재입고]의 사유 단추에 '잘못 판매'가 없어요(점검 MSEAMAPP-5 · MFLOWAPP-1).
+  const revive = read('app/ui/inv/app-extra.js').split('\n').find((l) => l.trim().startsWith('revive:'));
+  assert.ok(revive, 'app-extra.js의 revive 사유 줄');
+  assert.ok(!revive.includes('잘못 판매'), revive);
 });
 
 test('stocktake_one_phone_per_store: 재고조사는 한 매장을 한 폰으로 끝까지 찍는다고 화면과 안내가 말해요(APPSTOCK-4)', () => {

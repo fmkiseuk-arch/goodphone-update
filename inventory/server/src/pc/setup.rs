@@ -363,7 +363,22 @@ pub async fn create_supplier(
     Ok(Out(row))
 }
 
-/// `PATCH /pc/api/suppliers/{supplier_id}` → 거래처 줄. `default_carrier`만 비울 수 있어요.
+/// 그 거래처의 확인 대기 묶음 가운데 입고가 없는 폰([확인]이 입고가를 정할 폰)이 있는 묶음 수.
+fn pending_batches(conn: &Connection, supplier_id: i64) -> rusqlite::Result<i64> {
+    conn.query_row(
+        "SELECT COUNT(*) FROM batches b
+         WHERE b.supplier_id = ?1 AND b.state = 'pending' AND b.deleted = 0
+           AND EXISTS (SELECT 1 FROM units u WHERE u.batch_id = b.batch_id AND u.deleted = 0
+                         AND u.cost IS NULL
+                         AND (u.state = 'pending' OR (u.state = 'out' AND u.confirmed_at IS NULL)))",
+        [supplier_id],
+        |r| r.get(0),
+    )
+}
+
+/// `PATCH /pc/api/suppliers/{supplier_id}` → 거래처 줄 + `pending_batches`(확인 대기 묶음 가운데 입고가 없는 폰이
+/// 있는 수: 입고가 정하는 법을 바꾸면 그 묶음은 [확인] 때 새 방법을 따라요, 점검 FLOWS-3). `default_carrier`만
+/// 비울 수 있어요.
 pub async fn patch_supplier(
     g: Result<OfficeWrite, ApiError>,
     State(st): State<St>,
@@ -424,7 +439,9 @@ pub async fn patch_supplier(
                 changes,
                 now,
             )?;
-            supplier_row(tx, id)?.ok_or_else(|| ApiError::of(Code::Internal))
+            let mut row = supplier_row(tx, id)?.ok_or_else(|| ApiError::of(Code::Internal))?;
+            row["pending_batches"] = json!(pending_batches(tx, id)?);
+            Ok(row)
         })
         .await?;
     Ok(Out(row))

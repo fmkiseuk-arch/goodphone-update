@@ -142,7 +142,7 @@ async function drawVersion(body, reload) {
       h('button', { type: 'button', class: 'primary', on: { click: save } }, '저장')),
     h('p', { class: 'muted', id: 'set-app-versions' }, `지금 폰 앱 판: ${appVersionsText(devices)}`),
     h('p', { class: 'muted' },
-      '폰이 마지막으로 입고·이동 같은 일을 보낸 때의 앱 판이에요. 최소 앱 버전보다 낮은 판의 폰은 앱을 업데이트할 때까지 쓸 수 없어요.'));
+      '폰 앱이 마지막으로 서버에 닿았을 때의 앱 판이에요. 최소 앱 버전보다 낮은 판의 폰은 앱을 업데이트할 때까지 쓸 수 없어요.'));
 }
 
 /**

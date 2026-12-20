@@ -42,11 +42,13 @@ export function navStep(stateScreen, id) {
   return stateScreen ? 'replace' : 'push';
 }
 
-/** [찍어서 처리] 사유 칸 위의 자주 쓰는 사유 단추(설계 5-6, 9장: 글은 만드는 사람 몫). 누르면 칸을 채우고 고칠 수 있어요. */
+/** [찍어서 처리] 사유 칸 위의 자주 쓰는 사유 단추(설계 5-6, 9장: 글은 만드는 사람 몫). 누르면 칸을 채우고 고칠 수 있어요.
+ *  잘못 누른 판매는 관리자가 PC [나감 취소]로 되돌려요(판매 뒤 글 · 안내와 같은 길). 그래서 [철회 재입고]에 그 사유 단추를 두지 않아요
+ *  (점검 MSEAMAPP-5 · MFLOWAPP-1). */
 export const REASONS = {
   receive_other: ['다른 매장 박스였어요', '받을 매장이 바뀌었어요'],
   take_over: ['다른 매장 재고를 가져왔어요', '매장끼리 옮겼어요'],
-  revive: ['개통 철회', '손님이 돌려줬어요', '잘못 판매로 눌렀어요'],
+  revive: ['개통 철회', '손님이 돌려줬어요'],
   cancel_send: ['잘못 보냈어요', '보낼 일이 취소됐어요'],
 };
 
@@ -219,4 +221,28 @@ export function intakeBar({ scanned, put, blocked }) {
 export function fixFirst(phones) {
   const rank = (p) => (p && p.blocked ? 0 : p && p.unnamed ? 1 : 2);
   return (Array.isArray(phones) ? phones : []).map((p, i) => ({ p, i })).sort((a, b) => rank(a.p) - rank(b.p) || a.i - b.i).map((x) => x.p);
+}
+
+/** 이름 뒤 '로'/'으로'(받침이 없거나 ㄹ이면 '로'). 한글이 아니면 읽는 소리로: M·N·0·3·6으로 끝나면 '으로'. */
+function roParticle(word) {
+  const last = String(word).slice(-1);
+  const c = last.charCodeAt(0);
+  if (c >= 0xac00 && c <= 0xd7a3) {
+    const jong = (c - 0xac00) % 28;
+    return jong === 0 || jong === 8 ? '로' : '으로';
+  }
+  return /[MmNn036]/.test(last) ? '으로' : '로';
+}
+
+/**
+ * 입고 [← 1/3으로] 뒤 1/3 통신사를 `before` → `now`로 바꿨을 때 따라 바꿀 폰과 물음(점검 MFLOWAPP-2).
+ * 따라가는 폰: 그 통신사(`before`)로 찍은 폰. 상자가 자급제라 자급제가 된 폰과 2/3에서 따로 고친 폰은 그대로예요.
+ * 바꿀 폰이 없으면 null. 받은 배열·폰은 바꾸지 않아요.
+ */
+export function carrierFollow(phones, before, now) {
+  if (!Array.isArray(phones) || !now || before === now) return null;
+  const follow = phones.filter((dp) => dp && dp.carrier === before && !(dp.carrier === '자급제' && dp.phone && dp.phone.self_dist === true));
+  if (!follow.length) return null;
+  const name = now === 'unknown' ? '모름' : now;
+  return { phones: follow, question: `찍은 폰 ${follow.length}대의 통신사도 ${name}${roParticle(name)} 바꿀까요?` };
 }

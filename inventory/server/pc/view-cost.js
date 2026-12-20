@@ -1,8 +1,8 @@
 // 원가 대기: 무리(거래처 × 입고일 × 모델, 화면 U3)마다 입고가를 한 번에 넣고, 엑셀에서 '일련번호 ⇥ 입고가'를 붙여
 // 넣어요. 무리 하나에 넣으면 그 무리만 빼고 숫자를 줄여요(화면을 다시 그리지 않아 쓰던 자리가 그대로예요).
 import { api } from './api.js';
-import { h, clear, toast } from './dom.js';
-import { fmtWon, parseMoney, modelText, carrierText } from './logic.js';
+import { h, clear, toast, askYes } from './dom.js';
+import { fmtWon, parseMoney, modelText, carrierText, costAskText, pasteAskText } from './logic.js';
 import { mergeCostGroups } from './intake-extra.js';
 
 /** 무리의 묶음 링크는 5개까지 보여요. */
@@ -34,7 +34,14 @@ export async function renderCost(root, ctx) {
         toast('입고가는 숫자로 넣어 주세요');
         return;
       }
+      // 0원 · 출고가와 너무 다른 값은 무리 전체에 넣기 전에 물어요(점검 SRVREST-4).
       busy = true;
+      const ask = costAskText(g.units.length, cost, price);
+      if (ask && !(await askYes(ask))) {
+        busy = false;
+        input.focus();
+        return;
+      }
       let a;
       try {
         a = await api('POST', '/cost-wait/apply', { unit_ids: g.units.map(u => u.unit_id), cost });
@@ -122,7 +129,13 @@ export async function renderCost(root, ctx) {
         type: 'button', class: 'primary',
         on: {
           click: async ev => {
-            ev.currentTarget.disabled = true; // 두 번 눌러도 한 번만 보내요(다시 그릴 때까지 꺼 둬요).
+            const btn = ev.currentTarget;
+            btn.disabled = true; // 두 번 눌러도 한 번만 보내요(다시 그릴 때까지 꺼 둬요).
+            const ask = pasteAskText(a.matched);
+            if (ask && !(await askYes(ask))) {
+              btn.disabled = false;
+              return;
+            }
             try {
               const done = await api('POST', '/cost-wait/paste', { text: sent, apply: true });
               toast(`${done.matched.length}대에 넣었어요`);

@@ -189,6 +189,66 @@ fn suppliers_crud() {
     assert_eq!(ts.pc().get("/pc/api/suppliers").status, 401);
 }
 
+/// 점검 FLOWS-3: 거래처를 고친 답에 확인 대기 묶음 수(입고가 없는 폰이 있는 것)를 줘요. 화면이 '[확인] 때 새
+/// 방법으로 정해져요'라고 알려요. [확인]은 지금처럼 그때의 거래처 방법으로 입고가를 정해요.
+#[test]
+fn supplier_patch_reports_pending_batches() {
+    let ts = TestServer::start();
+    let model = seed::model(&ts, "SM-T100N", "블랙", None, None);
+    seed::model_key(&ts, "gtin", "8800000000015", model);
+    ts.write(|tx| tx.execute("UPDATE model_names SET release_price = 319000", []))
+        .unwrap();
+    let unit = |number: &str| {
+        let mut u = goodphone_server::testkit::body::unit_auto(number);
+        u["gtin"] = json!("8800000000015");
+        u
+    };
+    let sup = seed::supplier_id(&ts, "시험거래처");
+    let h = ts.pc_office("박시험");
+    let path = format!("/pc/api/suppliers/{sup}");
+    let r = h.patch(&path, &json!({"cost_rule": "cost_wait"}));
+    assert_eq!(r.status, 200, "{}", r.code());
+    assert_eq!(r.json()["pending_batches"], 0);
+    let waiting = ts.app_batch("김시험", "0420", vec![unit("0000001"), unit("0000002")]);
+    // 입고가가 모두 있는 확인 대기 묶음은 세지 않아요.
+    ts.app_batch("박시험", "735190", vec![unit("0000003")]);
+    ts.write(|tx| {
+        tx.execute(
+            "UPDATE units SET cost = 300000 WHERE number = '0000003'",
+            [],
+        )
+    })
+    .unwrap();
+    let r = h.patch(&path, &json!({"cost_rule": "release_price"}));
+    assert_eq!(r.status, 200, "{}", r.code());
+    assert_eq!(r.json()["cost_rule"], "release_price");
+    assert_eq!(r.json()["pending_batches"], 1);
+    // 다른 칸만 고쳐도 같은 수를 줘요.
+    assert_eq!(
+        h.patch(&path, &json!({"default_carrier": "KT"})).json()["pending_batches"],
+        1
+    );
+    let r = h.post(&format!("/pc/api/batches/{waiting}/confirm"), &json!({}));
+    assert_eq!(r.status, 200, "{}", r.code());
+    assert_eq!(r.json()["cost_wait_count"], 0);
+    let costs: Vec<(Option<i64>, i64)> = ts.read(|c| {
+        let mut stmt = c
+            .prepare("SELECT cost, cost_auto FROM units WHERE number IN ('0000001', '0000002')")
+            .unwrap();
+        let rows = stmt
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap()
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .unwrap();
+        rows
+    });
+    assert_eq!(costs, vec![(Some(319_000), 1), (Some(319_000), 1)]);
+    assert_eq!(
+        h.patch(&path, &json!({"cost_rule": "cost_wait"})).json()["pending_batches"],
+        0
+    );
+}
+
 #[test]
 fn settings_admin_only_and_validated() {
     let ts = start();

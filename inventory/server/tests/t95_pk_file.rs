@@ -211,6 +211,125 @@ fn test_batch_units_stay_out() {
     assert_eq!(r.header("x-gp-no-model").as_deref(), Some("0"));
 }
 
+/// 점검 MFLOWSTOCK-7: 시험 묶음은 폰클에 올리지 않으니 '폰클 넣음' 표시도 받지 않아요(목록의 [모두 폰클에
+/// 넣었어요]와 같게). 진짜 묶음은 그대로 돼요.
+#[test]
+fn test_batch_refuses_pk_done() {
+    let ts = TestServer::start();
+    let trial = seed::test_batch(
+        &ts,
+        "다산",
+        "stock",
+        &[("samsung", "0000201", None)],
+        "2026-12-01",
+    );
+    let real = seed::batch(
+        &ts,
+        "다산",
+        "stock",
+        &[("samsung", "0000101", None)],
+        "2026-12-01",
+    );
+    let h = ts.pc_office("박시험");
+    let r = h.post(
+        &format!("/pc/api/batches/{trial}/pk-done"),
+        &json!({"done": true}),
+    );
+    assert_err(&r, 409, "bad_state");
+    let at: Option<i64> = ts.read(|c| {
+        c.query_row(
+            "SELECT pk_done_at FROM batches WHERE batch_id = ?1",
+            [&trial],
+            |r| r.get(0),
+        )
+        .unwrap()
+    });
+    assert_eq!(at, None);
+    let r = h.post(
+        &format!("/pc/api/batches/{real}/pk-done"),
+        &json!({"done": true}),
+    );
+    assert_eq!(r.status, 200, "{}", r.code());
+    assert!(r.json()["pk_done_at"].is_i64());
+}
+
+/// 점검 MFLOWSTOCK-7(검토): 이번 판 전에 '폰클 넣음'이 찍힌 시험 묶음은 표시를 지울 수 있어요(`done:false`는
+/// 받고, `done:true`만 막아요). 시험 묶음은 '폰클 안 넣음만'(`pk=todo`) 목록에 나오지 않아요.
+#[test]
+fn test_batch_old_pk_mark_can_be_cleared() {
+    let ts = TestServer::start();
+    let trial = seed::test_batch(
+        &ts,
+        "다산",
+        "stock",
+        &[("samsung", "0000201", None)],
+        "2026-12-01",
+    );
+    let real = seed::batch(
+        &ts,
+        "다산",
+        "stock",
+        &[("samsung", "0000101", None)],
+        "2026-12-01",
+    );
+    let now = ts.state.clock.now_ms();
+    ts.write(|tx| {
+        tx.execute(
+            "UPDATE batches SET confirmed_at = ?1 WHERE batch_id IN (?2, ?3)",
+            rusqlite::params![now, real, trial],
+        )?;
+        tx.execute(
+            "UPDATE batches SET pk_done_at = ?1, pk_done_by = '사무실 박시험' WHERE batch_id = ?2",
+            rusqlite::params![now, trial],
+        )
+    })
+    .unwrap();
+    let h = ts.pc_office("박시험");
+    let pk_at = |id: &str| -> Option<i64> {
+        ts.read(|c| {
+            c.query_row(
+                "SELECT pk_done_at FROM batches WHERE batch_id = ?1",
+                [id],
+                |r| r.get(0),
+            )
+            .unwrap()
+        })
+    };
+    let todo_ids = || -> Vec<String> {
+        let v = h.get("/pc/api/batches?state=confirmed&pk=todo").json();
+        v["batches"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|b| b["batch_id"].as_str().unwrap().to_string())
+            .collect()
+    };
+    let pk = |done: bool| {
+        h.post(
+            &format!("/pc/api/batches/{trial}/pk-done"),
+            &json!({ "done": done }),
+        )
+    };
+    // 시험 묶음은 '폰클 안 넣음만' 목록에 없어요(표시가 있든 없든).
+    assert_eq!(todo_ids(), vec![real.clone()]);
+    assert_err(&pk(true), 409, "bad_state");
+    let r = pk(false);
+    assert_eq!(r.status, 200, "{}", r.code());
+    assert!(r.json()["pk_done_at"].is_null());
+    assert_eq!(pk_at(&trial), None);
+    // 이미 지웠으면 그대로예요. 다시 넣음은 여전히 막아요.
+    assert_eq!(pk(false).status, 200);
+    assert_err(&pk(true), 409, "bad_state");
+    assert_eq!(pk_at(&trial), None);
+    assert_eq!(todo_ids(), vec![real.clone()]);
+    // `done`이 참/거짓이 아니면 400이에요(시험 묶음도).
+    let r = h.post(
+        &format!("/pc/api/batches/{trial}/pk-done"),
+        &json!({ "done": 1 }),
+    );
+    assert_err(&r, 400, "bad_request");
+}
+
 #[test]
 fn refusals() {
     let ts = TestServer::start();

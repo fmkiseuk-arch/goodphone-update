@@ -59,6 +59,22 @@ describe('작업 줄 요약', () => {
     assert.equal(s.sum, 250000);
     assert.equal(UNITS[0].cost, 250000, '받은 값은 그대로');
   });
+  test('확인 전에 팔린 폰도 모델·통신사 수에 세요([확인]을 막는 폰과 같게, 점검 MFLOWSTOCK-2)', () => {
+    const units = confirmed => [
+      unit(1, { model: M1, carrier: 'SKT' }),
+      unit(2, { state: 'out', confirmed, model: null, carrier: 'unknown' }),
+      unit(3, { state: 'out', confirmed, model: M2, carrier: 'KT' }),
+    ];
+    const s = X.batchSummary(units(false), 'cost_wait');
+    assert.deepEqual(s.models, [{ label: 'M1 · 펫 · 그레이', n: 1 }, { label: 'M2 · 블랙', n: 1 }, { label: '이름 없음', n: 1 }]);
+    assert.deepEqual(s.carriers, [{ label: 'SKT', n: 1 }, { label: '모름', n: 1 }, { label: 'KT', n: 1 }]);
+    // 확인이 끝난 나간 폰은 세지 않아요.
+    const done = X.batchSummary(units(true), 'cost_wait');
+    assert.deepEqual(done.models, [{ label: 'M1 · 펫 · 그레이', n: 1 }]);
+    assert.deepEqual(done.carriers, [{ label: 'SKT', n: 1 }]);
+    // 입고가 수는 그대로 확인 전·재고 폰만이에요.
+    assert.equal(s.empty, 1);
+  });
   test('글', () => {
     const t = X.summaryText(X.batchSummary(UNITS, 'release_price'));
     assert.equal(t.models, 'M1 · 펫 · 그레이 2대 · M2 · 블랙 1대 · 이름 없음 1대');
@@ -70,12 +86,28 @@ describe('작업 줄 요약', () => {
 });
 
 describe('모델별 입고가', () => {
-  test('모델 있는 살아 있는 폰만, 처음 나온 차례 · 빈 칸 번호', () => {
+  test('모델 있는 반려 아닌 폰만, 처음 나온 차례 · 빈 칸 번호', () => {
     const g = X.modelGroups(UNITS);
     assert.deepEqual(g.map(x => x.model.model_id), [11, 21]);
     assert.deepEqual(g[0].units.map(u => u.unit_id), [1, 2]);
     assert.deepEqual(g[0].empty, [2]);
     assert.deepEqual(g[1].empty, [3]);
+  });
+  test('판매·이동중·고객분출 폰도 무리에 들어가 [넣기]가 빈 칸을 채워요(반려만 빼요, 점검 MFLOWSTOCK-1)', () => {
+    const units = [
+      unit(1, { model: M1 }),
+      unit(2, { model: M1, state: 'out', confirmed: true }),
+      unit(3, { model: M1, state: 'transit' }),
+      unit(4, { model: M1, state: 'rejected' }),
+      unit(5, { model: M1, state: 'customer_out', cost: 250000 }),
+      unit(6, { state: 'out', confirmed: false }),
+    ];
+    const g = X.modelGroups(units);
+    assert.equal(g.length, 1);
+    assert.deepEqual(g[0].units.map(u => u.unit_id), [1, 2, 3, 5]);
+    assert.deepEqual(g[0].empty, [1, 2, 3]);
+    // 모델의 폰이 모두 팔렸어도 줄이 있어요.
+    assert.deepEqual(X.modelGroups([unit(7, { model: M2, state: 'out', confirmed: true })])[0].empty, [7]);
   });
   test('지난 입고가는 모델명으로 찾아요', () => {
     const lc = [{ model_name_id: 2, cost: 190000, at: 5 }, { model_name_id: 1, cost: 300000, at: 7 }];
@@ -132,7 +164,7 @@ describe('표 복사', () => {
     assert.equal(X.copyTable([unit(7)]), '0000007\t\t\tSKT\t\t');
     assert.equal(X.copyTable([unit(3, { state: 'rejected' })]), '');
   });
-  test('모델별 [번호 복사]: 그 모델의 반려 아닌 폰 모두(요약·빈 칸 수는 살아 있는 폰만 그대로)', () => {
+  test('모델별 [번호 복사]: 그 모델의 반려 아닌 폰 모두(요약의 입고가 수는 살아 있는 폰만 그대로)', () => {
     const units = [
       unit(1, { model: M1 }),
       unit(2, { model: M1, state: 'out' }),
@@ -144,8 +176,8 @@ describe('표 복사', () => {
     assert.deepEqual(X.modelUnits(units, M1).map(u => u.unit_id), [1, 2, 3]);
     assert.deepEqual(X.modelUnits(units, M2).map(u => u.unit_id), [5]);
     assert.deepEqual(X.modelUnits(null, M1), []);
-    // 무리(입고가 상자)는 여전히 살아 있는 폰만 세요.
-    assert.deepEqual(X.modelGroups(units)[0].units.map(u => u.unit_id), [1]);
+    // 무리(입고가 상자)도 같은 폰이에요(점검 MFLOWSTOCK-1).
+    assert.deepEqual(X.modelGroups(units)[0].units.map(u => u.unit_id), [1, 2, 3]);
   });
 });
 
@@ -193,6 +225,13 @@ describe('통신사 한꺼번에 · 다음 묶음 · 폰클', () => {
     assert.equal(X.pkText({ pk_done_at: null, pk_done_by: null }), '');
     assert.equal(X.pkText({ pk_done_at: at(2026, 12, 17, 15), pk_done_by: '사무실(왕) 박시험' }),
       '폰클 넣음 · 사무실(왕) 박시험 · 12-17 15:00');
+  });
+  test('목록의 폰클 칸: 시험 묶음은 넣음 표시와 상관없이 \'시험\'(점검 MFLOWSTOCK-7)', () => {
+    assert.equal(X.pkCellText({ flags: [], pk_done_at: null }), '안 넣음');
+    assert.equal(X.pkCellText({ flags: ['place_guess'], pk_done_at: 5 }), '넣음');
+    assert.equal(X.pkCellText({ pk_done_at: undefined }), '안 넣음');
+    assert.equal(X.pkCellText({ flags: ['test'], pk_done_at: null }), '시험');
+    assert.equal(X.pkCellText({ flags: ['phone_clock', 'test'], pk_done_at: 5 }), '시험');
   });
   test('대량입고 파일에 넣을 묶음: 시험 묶음은 빼요', () => {
     const rows = [

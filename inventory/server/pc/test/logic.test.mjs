@@ -15,9 +15,10 @@ import {
   officeToSend, officeSavedText, officeChecked, minVersionCheck, appVersionsText, shareQuestion, placeOffQuestion,
   runText, runSummary, changeKindOf, changeText, changeCount, GRID_COLS, gridRows, gridValue, hideItems, hideValue, importAdmin,
   ADMIN_KEYS, ADMIN_KEY_NAMES, exportAdmin, adminFileName, importQuestion, importBackupNote,
-  costText, placeFixChoices, pickStart, unitErrText,
+  costText, placeFixChoices, pickStart, unitErrText, costAskText, pasteAskText,
 } from '../logic.js';
 import { ledgerErrText, ledgerKeyText, ledgerFailText, ledgerStatusRows, agencyCar, nameChoices, agencyRows, officeLedgerText, slipsMoreText } from '../logic.js';
+import { leaveAsk, supplierBody } from '../logic.js';
 
 test('titleFor: 확인 대기 수가 제목이 돼요', () => {
   assert.equal(titleFor(3), '(3) 확인 대기');
@@ -73,6 +74,42 @@ test('parseMoney: 쉼표·빈칸·끝의 원을 빼요', () => {
   assert.ok(Number.isNaN(parseMoney('12만')));
   assert.ok(Number.isNaN(parseMoney('1.5')));
   assert.ok(Number.isNaN(parseMoney('-5')));
+});
+
+test('costAskText: 0원이거나 출고가와 너무 다른 입고가는 넣기 전에 물어요(점검 SRVREST-4)', () => {
+  assert.equal(costAskText(40, 0, 1000000), '40대에 입고가 0원을 넣을까요? (출고가 1,000,000원)');
+  assert.equal(costAskText(2, 0, null), '2대에 입고가 0원을 넣을까요?');
+  assert.equal(costAskText(3, 95, 1000000), '3대에 입고가 95원을 넣을까요? (출고가 1,000,000원)');
+  assert.equal(costAskText(3, 99999, 1000000), '3대에 입고가 99,999원을 넣을까요? (출고가 1,000,000원)');
+  assert.equal(costAskText(3, 100000, 1000000), '');
+  assert.equal(costAskText(3, 1500000, 1000000), '');
+  assert.equal(costAskText(3, 1500001, 1000000), '3대에 입고가 1,500,001원을 넣을까요? (출고가 1,000,000원)');
+  assert.equal(costAskText(1, 2900000, 290000), '1대에 입고가 2,900,000원을 넣을까요? (출고가 290,000원)');
+  // 출고가를 모르면 0원만 물어요.
+  assert.equal(costAskText(5, 95, null), '');
+  assert.equal(costAskText(5, 95, undefined), '');
+  assert.equal(costAskText(5, 95, 0), '');
+});
+
+test('pasteAskText: 붙여넣기 [넣기] 전에 0원이거나 출고가와 너무 다른 줄을 물어요(번호는 3개까지, 점검 SRVREST-4)', () => {
+  const ask = n => `입고가가 0원이거나 출고가와 많이 다른 줄이 ${n}`;
+  assert.equal(pasteAskText([{ number: 'A1', cost: 300000, release_price: 1000000 }]), '');
+  assert.equal(pasteAskText([]), '');
+  assert.equal(pasteAskText(undefined), '');
+  assert.equal(pasteAskText([{ number: 'A1', cost: 0, release_price: null }, { number: 'A2', cost: 5, release_price: null }]),
+    `${ask(1)}개 있어요(A1). 그래도 넣을까요?`);
+  // '95'(95만원을 줄여 친 값)와 0을 하나 더 친 값은 출고가를 알 때 물어요. 경계(10% · 150%)는 묻지 않아요.
+  assert.equal(pasteAskText([
+    { number: 'A1', cost: 95, release_price: 1000000 },
+    { number: 'A2', cost: 100000, release_price: 1000000 },
+    { number: 'A3', cost: 1500000, release_price: 1000000 },
+    { number: 'A4', cost: 9500000, release_price: 1000000 },
+  ]), `${ask(2)}개 있어요(A1, A4). 그래도 넣을까요?`);
+  // 출고가를 모르면(없음 · 0) 0원만 물어요. 예전 답처럼 release_price 칸이 없어도 0원은 물어요.
+  assert.equal(pasteAskText([{ number: 'A1', cost: 95, release_price: null }, { number: 'A2', cost: 95, release_price: 0 }]), '');
+  assert.equal(pasteAskText([{ number: 'A1', cost: 0 }]), `${ask(1)}개 있어요(A1). 그래도 넣을까요?`);
+  const many = ['A1', 'A2', 'A3', 'A4', 'A5'].map(number => ({ number, cost: 0, release_price: 1000000 }));
+  assert.equal(pasteAskText(many), `${ask(5)}개 있어요(A1, A2, A3 외 2개). 그래도 넣을까요?`);
 });
 
 test('parseMoney: 엑셀 돈 칸의 앞 ₩·￦를 빼요', () => {
@@ -962,6 +999,11 @@ test('stocktakeCountsText: 조사 결과 한 줄', () => {
     '기록 190대 중 찍힘 183 · 없는 것 7 · 남는 것 2 · 손으로 넣음 3');
   assert.equal(stocktakeCountsText({ expected: 190, seen: 183, missing: 7, extra: 2, manual: 0 }),
     '기록 190대 중 찍힘 183 · 없는 것 7 · 남는 것 2');
+  // 점검 MFLOWSTOCK-4: 예전 앱(번호마다 read를 안 보냄)의 조사는 손으로 넣었는지 몰라요. 알면(참) · 칸이 없으면 그대로예요.
+  assert.equal(stocktakeCountsText({ expected: 190, seen: 183, missing: 7, extra: 2, manual: 0, manual_known: false }),
+    '기록 190대 중 찍힘 183 · 없는 것 7 · 남는 것 2 · 손입력 여부 모름(예전 앱)');
+  assert.equal(stocktakeCountsText({ expected: 190, seen: 183, missing: 7, extra: 2, manual: 0, manual_known: true }),
+    '기록 190대 중 찍힘 183 · 없는 것 7 · 남는 것 2');
 });
 
 test('stocktakeManualText: 조사 보기의 손으로 넣은 번호 줄(APPSTOCK-2)', () => {
@@ -1342,25 +1384,25 @@ describe('todayCards(화면 U1 [오늘])', () => {
       counts: { expected: seen + missing, seen, missing }, ...o,
     });
     // 한 상자만 찍고 끝낸 조사: 한 것으로는 치되 일부만 찍은 곳으로 알려요.
-    assert.deepEqual(monthStocktakes(places, [row(1, 1, 189), row(2, 50, 3)], NOW), { missing: [], partial: ['가'] });
+    assert.deepEqual(monthStocktakes(places, [row(1, 1, 189), row(2, 50, 3)], NOW), { missing: [], partial: ['가'], typed: [] });
     // 이번 달에 제대로 찍은 조사가 하나라도 있으면 일부가 아니에요.
     assert.deepEqual(monthStocktakes(places, [row(1, 1, 189), row(1, 180, 10), row(2, 50, 3)], NOW),
-      { missing: [], partial: [] });
-    assert.deepEqual(monthStocktakes(places, [row(1, 1, 189), row(1, 180, 10)], NOW), { missing: ['나'], partial: [] });
+      { missing: [], partial: [], typed: [] });
+    assert.deepEqual(monthStocktakes(places, [row(1, 1, 189), row(1, 180, 10)], NOW), { missing: ['나'], partial: [], typed: [] });
     // 찍은 것과 없는 것이 같거나, 재고가 없는 매장(0대)은 일부가 아니에요.
-    assert.deepEqual(monthStocktakes(places, [row(1, 5, 5), row(2, 0, 0)], NOW), { missing: [], partial: [] });
+    assert.deepEqual(monthStocktakes(places, [row(1, 5, 5), row(2, 0, 0)], NOW), { missing: [], partial: [], typed: [] });
     // 시험·거래처로 좁힌 조사·지난달 조사·안 쓰는 위치는 보지 않아요.
     assert.deepEqual(monthStocktakes(places, [
       row(1, 1, 189, { test: true }),
       row(2, 1, 189, { supplier: { supplier_id: 1, name: '가상거래처' } }),
       row(3, 1, 189),
-    ], NOW), { missing: ['가', '나(거래처별 조사만)'], partial: [] });
+    ], NOW), { missing: ['가', '나(거래처별 조사만)'], partial: [], typed: [] });
     assert.deepEqual(monthStocktakes(places, [row(1, 1, 189, { done_at: Date.UTC(2026, 10, 30, 14, 30) })], NOW),
-      { missing: ['가', '나'], partial: [] });
+      { missing: ['가', '나'], partial: [], typed: [] });
     // 수가 없는 줄은 일부로 치지 않아요.
     assert.deepEqual(monthStocktakes(places, [{ place: { place_id: 1 }, done_at: NOW - H }, row(2, 9, 0)], NOW),
-      { missing: [], partial: [] });
-    assert.deepEqual(monthStocktakes(null, null, NOW), { missing: [], partial: [] });
+      { missing: [], partial: [], typed: [] });
+    assert.deepEqual(monthStocktakes(null, null, NOW), { missing: [], partial: [], typed: [] });
   });
   test('monthStocktakeNotes: 재고조사 탭 맨 위 줄(점검 STOCK-3)', () => {
     const places = [{ place_id: 1, name: '가', active: true }, { place_id: 2, name: '나', active: true }];
@@ -1413,6 +1455,48 @@ describe('todayCards(화면 U1 [오늘])', () => {
     assert.equal(c.value, '모두 함');
     assert.equal(c.sub, '이번 달 조사를 다 했어요');
     assert.equal(c.level, 'ok');
+  });
+  // 점검 MFLOWSTOCK-3: 박스를 찍지 않고 번호를 손으로 넣어 끝낸 조사(손으로 넣음이 찍힘의 절반 이상)만 있는 매장은
+  // 맨 위 줄과 [오늘] 카드에 따로 알리고 초록이 아니에요. 찍힘으로 세는 것(서버)은 그대로예요.
+  test('monthStocktakes: 손으로 넣은 번호가 많은 조사만 있는 매장(점검 MFLOWSTOCK-3)', () => {
+    const places = [{ place_id: 1, name: '가', active: true }, { place_id: 2, name: '나', active: true }];
+    const row = (id, seen, missing, manual) => ({
+      place: { place_id: id }, supplier: null, test: false, done_at: NOW - 24 * H,
+      counts: { expected: seen + missing, seen, missing, manual },
+    });
+    assert.deepEqual(monthStocktakes(places, [row(1, 50, 0, 50), row(2, 9, 0, 0)], NOW),
+      { missing: [], partial: [], typed: ['가'] });
+    // 절반이면 많은 것이고, 절반보다 적거나 0이면(또는 수가 없으면, 예전 조사) 아니에요.
+    assert.deepEqual(monthStocktakes(places, [row(1, 50, 0, 25), row(2, 50, 0, 24)], NOW),
+      { missing: [], partial: [], typed: ['가'] });
+    assert.deepEqual(monthStocktakes(places, [row(1, 50, 0, 0), row(2, 50, 0, undefined)], NOW),
+      { missing: [], partial: [], typed: [] });
+    // 이번 달에 찍어서 한 조사가 하나라도 있으면 아니에요.
+    assert.deepEqual(monthStocktakes(places, [row(1, 50, 0, 50), row(1, 50, 0, 1), row(2, 9, 0, 0)], NOW),
+      { missing: [], partial: [], typed: [] });
+  });
+  test('monthStocktakeNotes · 재고조사 카드: 손으로 넣은 번호가 많은 매장(점검 MFLOWSTOCK-3)', () => {
+    const places = [{ place_id: 1, name: '가', active: true }];
+    const typed = [{
+      place: { place_id: 1, name: '가' }, supplier: null, test: false, done_at: NOW - 24 * H,
+      counts: { expected: 50, seen: 50, missing: 0, manual: 50 },
+    }];
+    assert.deepEqual(monthStocktakeNotes(places, typed, NOW), [
+      { kind: 'missing', ok: false, text: '이번 달은 모든 매장에서 조사했어요' },
+      { kind: 'typed', ok: false, text: '손으로 넣은 번호가 많은 매장(찍힘의 절반 이상을 손으로 넣었어요): 가' },
+    ]);
+    const i = empty();
+    i.places = { places };
+    i.stocktakes = { stocktakes: typed };
+    const c = card(todayCards(i, 'admin', NOW), 'stocktakes');
+    assert.notEqual(c.level, 'ok');
+    assert.equal(c.value, '손입력 1곳');
+    assert.equal(c.sub, '손으로 넣은 번호가 많아요: 가');
+    // 안 한 곳 · 일부만 찍은 곳과 같이 있으면 뒤에 붙여요.
+    i.places = { places: [...places, { place_id: 2, name: '나', active: true }] };
+    const s = card(todayCards(i, 'admin', NOW), 'stocktakes');
+    assert.equal(s.value, '1곳');
+    assert.equal(s.sub, '이번 달 안 함: 나 · 손으로 넣음: 가');
   });
 });
 
@@ -1607,4 +1691,28 @@ test('판매 ②: agency_rows — 대리점 켜기 표(장부 목록 + 켠 이�
   ]);
   assert.deepEqual(rows[1], { car: 'SK', agency: 'GH', key: 'SK|GH', on: false });
   assert.deepEqual(agencyRows(null, []), []);
+});
+
+test('supplierBody: 거래처 줄 [저장]은 바뀐 칸만 보내고, 이름을 비우면 보내지 않아요(점검 FLOWS-6)', () => {
+  const s = { supplier_id: 5, name: '가상대리점', cost_rule: 'cost_wait', default_payment: '여신', default_carrier: null, active: true };
+  const same = { name: '가상대리점', cost_rule: 'cost_wait', default_payment: '여신', default_carrier: '', active: true };
+  assert.deepEqual(supplierBody(s, same), { error: null, body: {} });
+  assert.deepEqual(supplierBody(s, { ...same, name: '  가상대리점2 ', default_carrier: 'SKT', active: false }),
+    { error: null, body: { name: '가상대리점2', default_carrier: 'SKT', active: false } });
+  assert.deepEqual(supplierBody(s, { ...same, cost_rule: 'release_price' }), { error: null, body: { cost_rule: 'release_price' } });
+  // 기본 결제는 비울 수 없어요(고르지 않음은 보내지 않아요). 기본 통신사 '없음'은 null로 보내요.
+  assert.deepEqual(supplierBody(s, { ...same, default_payment: '' }), { error: null, body: {} });
+  assert.deepEqual(supplierBody({ ...s, default_carrier: 'KT' }, same), { error: null, body: { default_carrier: null } });
+  // 이름을 지웠으면(빈칸뿐이어도) 다른 칸을 고쳤어도 아무것도 보내지 않고 그 글이에요.
+  for (const name of ['', '   ']) {
+    assert.deepEqual(supplierBody(s, { ...same, name, cost_rule: 'release_price' }), { error: '거래처 이름을 적어 주세요', body: null });
+  }
+});
+
+test('leaveAsk: 저장 안 한 줄이 있는 화면에서 메뉴로 떠날 때만 물어요 — 30초 새로 고침은 묻지 않아요(점검 FLOWS-6)', () => {
+  assert.equal(leaveAsk(false, 3), '저장 안 한 줄 3개의 고친 값이 사라져요. 계속할까요?');
+  assert.equal(leaveAsk(false, 1), '저장 안 한 줄 1개의 고친 값이 사라져요. 계속할까요?');
+  assert.equal(leaveAsk(true, 3), null);
+  assert.equal(leaveAsk(false, 0), null);
+  assert.equal(leaveAsk(false, undefined), null);
 });

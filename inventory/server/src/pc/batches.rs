@@ -265,8 +265,8 @@ pub async fn reject(
 }
 
 /// `POST /pc/api/batches/{batch_id}/pk-done` `{done}`(화면 U3): 확인된 묶음에 '폰클 넣음' 표시를 하거나 지워요.
-/// 없음 404 → 확인 전 409 `bad_state` → `done`이 참/거짓이 아님 400 `done` → 같은 값이면 그대로(기록 없음) →
-/// 표시 `pk_done_at`·`pk_done_by` 또는 둘 다 지움 + `pk_done` 기록 → 묶음 보기.
+/// 없음 404 → 확인 전 409 `bad_state` → `done`이 참/거짓이 아님 400 `done` → 시험 묶음에 넣음 409 `bad_state`(지우기는
+/// 돼요) → 같은 값이면 그대로(기록 없음) → 표시 `pk_done_at`·`pk_done_by` 또는 둘 다 지움 + `pk_done` 기록 → 묶음 보기.
 pub async fn pk_done(
     g: Result<OfficeWrite, ApiError>,
     State(st): State<St>,
@@ -283,20 +283,25 @@ pub async fn pk_done(
     let v = st
         .db
         .write(move |tx| {
-            let found: Option<(String, Option<i64>)> = tx
+            let found: Option<(String, Option<i64>, bool)> = tx
                 .query_row(
-                    "SELECT state, pk_done_at FROM batches WHERE batch_id = ?1 AND deleted = 0",
+                    "SELECT state, pk_done_at, test FROM batches WHERE batch_id = ?1 AND deleted = 0",
                     [&batch_id],
-                    |r| Ok((r.get(0)?, r.get(1)?)),
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
                 )
                 .optional()?;
-            let (state, at) = found.ok_or_else(|| ApiError::of(Code::NotFound))?;
+            let (state, at, test) = found.ok_or_else(|| ApiError::of(Code::NotFound))?;
             if state != "confirmed" {
                 return Err(ApiError::of(Code::BadState));
             }
             let Some(Value::Bool(done)) = done else {
                 return Err(ApiError::of(Code::BadRequest).field("done"));
             };
+            // 시험 묶음은 폰클에 올리지 않아요(대량입고 파일·목록의 넣음 표시와 같게, 점검 MFLOWSTOCK-7). 예전에
+            // 찍힌 표시는 지울 수 있어요.
+            if test && done {
+                return Err(ApiError::of(Code::BadState));
+            }
             if done != at.is_some() {
                 let actor = viewer.actor();
                 if done {

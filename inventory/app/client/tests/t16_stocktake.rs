@@ -113,7 +113,10 @@ fn attach_keeps_scan_name() {
     assert_eq!(d.units[1]["name"], "갤럭시 A17 그레이 128GB");
     s.push(Reply::json(200, sample()));
     core.stocktake_finish().unwrap();
-    assert_eq!(s.seen()[0].json()["units"], json!([{"brand":"samsung","number":"0000001"},{"brand":"samsung","number":"0000002"}]));
+    assert_eq!(
+        s.seen()[0].json()["units"],
+        json!([{"brand":"samsung","number":"0000001","read":"scan"},{"brand":"samsung","number":"0000002","read":"scan"}])
+    );
 }
 
 /// APPSTOCK-2: [직접 넣기]로 친 번호도 찍은 박스처럼 세지만 '손으로 넣음' 표시가 따라가요(초안 `manual`, 서버로는 `read: "manual"`).
@@ -155,12 +158,38 @@ fn typed_numbers_carry_manual_mark() {
     assert_eq!(
         s.seen()[0].json()["units"],
         json!([
-            {"brand":"samsung","number":"0000001"},
+            {"brand":"samsung","number":"0000001","read":"scan"},
             {"brand":"samsung","number":"0000002","read":"manual"},
-            {"brand":"samsung","number":"0000003"},
-            {"brand":"samsung","number":"0000004"},
+            {"brand":"samsung","number":"0000003","read":"scan"},
+            {"brand":"samsung","number":"0000004","read":"scan"},
             {"brand":"samsung","number":"0000005","read":"manual"},
-            {"brand":"samsung","number":"0000006"}
+            {"brand":"samsung","number":"0000006","read":"scan"}
+        ])
+    );
+}
+
+/// 점검 MFLOWSTOCK-4: 서버가 예전 앱(손입력 여부 모름)과 모두 찍은 조사를 가를 수 있게, 이 앱은 번호마다 `read`를 늘 보내요
+/// (찍음 `scan`, 손으로 넣음 `manual`). 예전 앱이 폰에 남긴 초안(손으로 넣은 표시가 없어요)은 찍었는지 몰라서 `read` 없이 보내요.
+#[test]
+fn old_app_draft_is_sent_without_read() {
+    let s = Stub::start(vec![]);
+    let t = TempDir::new();
+    let core = stub_core(&s.base(), t.path(), TestClock::at(T0));
+    let sid = "6f1c2c1e-7a55-4c3e-9d7e-0a5b2c3d4e5f";
+    let old = json!({"stocktake_id": sid, "place_id": 3, "supplier_id": null, "started_at": T0,
+                     "units": [{"brand":"samsung","number":"0000001"},{"brand":"samsung","number":"0000002"}]});
+    core.store().write("stocktake.json", &old).unwrap();
+    // 예전 초안에 이어 찍은 번호도 그 조사 안이라 같은 규칙이에요(찍은 것인지 섞여서 몰라요).
+    core.stocktake_attach(json!({"phones":[phone("0000003", "자동"), phone("0000004", "직접")]})).unwrap();
+    s.push(Reply::json(200, sample()));
+    core.stocktake_finish().unwrap();
+    assert_eq!(
+        s.seen()[0].json()["units"],
+        json!([
+            {"brand":"samsung","number":"0000001"},
+            {"brand":"samsung","number":"0000002"},
+            {"brand":"samsung","number":"0000003"},
+            {"brand":"samsung","number":"0000004","read":"manual"}
         ])
     );
 }
@@ -188,7 +217,7 @@ fn finish_body_exact() {
     assert_eq!(keys, vec!["place_id", "started_at", "stocktake_id", "supplier_id", "units"]);
     assert_eq!(body["stocktake_id"], d.stocktake_id.as_str());
     assert_eq!((body["place_id"].as_i64(), body["supplier_id"].as_i64(), body["started_at"].as_i64()), (Some(3), Some(7), Some(T0 - 1200)));
-    assert_eq!(body["units"], json!([{"brand":"samsung","number":"0000001"}]));
+    assert_eq!(body["units"], json!([{"brand":"samsung","number":"0000001","read":"scan"}]));
     assert_eq!(v["counts"]["expected"], 190);
     assert!(core.stocktake_get().is_none());
     assert_eq!(core.stocktake_last(), Some(v));
@@ -223,7 +252,7 @@ fn set_place_rewrites_only_place_and_supplier() {
     let body = seen[0].json();
     assert_eq!((body["place_id"].as_i64(), body["supplier_id"].as_i64(), body["started_at"].as_i64()), (Some(5), Some(9), Some(T0)));
     assert_eq!(body["stocktake_id"], d.stocktake_id.as_str());
-    assert_eq!(body["units"], json!([{"brand":"samsung","number":"0000001"},{"brand":"samsung","number":"0000002","read":"manual"}]));
+    assert_eq!(body["units"], json!([{"brand":"samsung","number":"0000001","read":"scan"},{"brand":"samsung","number":"0000002","read":"manual"}]));
 }
 
 #[test]

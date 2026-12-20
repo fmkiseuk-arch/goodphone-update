@@ -578,7 +578,7 @@ fn confirmed_filters_and_totals() {
 }
 
 /// 확인까지 해 본 시험 묶음은 [최근 확인]에 '시험' 표시로 보이지만, 합계(묶음·대수·입고가 합·원가 대기)에서는
-/// 빠져요(시험 묶음은 숫자에서 빠져요).
+/// 빠져요(시험 묶음은 숫자에서 빠져요). 폰클에 넣지 않으니 '폰클 안 넣음만'(`pk=todo`)에도 없어요(점검 MFLOWSTOCK-7).
 #[test]
 fn confirmed_totals_skip_test_batches() {
     let ts = TestServer::start();
@@ -615,8 +615,12 @@ fn confirmed_totals_skip_test_batches() {
             .json();
         let mut ids = ids_of(&v);
         ids.sort();
-        assert_eq!(ids, sorted(&[real.as_str(), trial.as_str()]), "{q}");
-        assert_eq!(row_of(&v, &trial).unwrap()["flags"], json!(["test"]));
+        if q.is_empty() {
+            assert_eq!(ids, sorted(&[real.as_str(), trial.as_str()]), "{q}");
+            assert_eq!(row_of(&v, &trial).unwrap()["flags"], json!(["test"]));
+        } else {
+            assert_eq!(ids, sorted(&[real.as_str()]), "{q}");
+        }
         assert_eq!(
             v["totals"],
             json!({"batch_count": 1, "unit_count": 2, "cost_sum": 300_000, "cost_wait": 1}),

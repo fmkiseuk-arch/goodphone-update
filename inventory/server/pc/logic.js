@@ -73,6 +73,33 @@ export function parseMoney(text) {
   return Number.isSafeInteger(n) ? n : NaN;
 }
 
+/**
+ * 입고가를 한꺼번에 넣기 전에 물을 글(점검 SRVREST-4): 0원이거나, 출고가를 알 때 출고가의 10%보다 작거나 150%보다
+ * 크면 'n대에 입고가 ○원을 넣을까요? (출고가 ○원)', 아니면 ''(묻지 않아요). 잘못 친 값(0 · 줄여 친 값 · 0 하나 더)을 막아요.
+ */
+export function costAskText(n, cost, price) {
+  const priced = typeof price === 'number' && price > 0;
+  if (!oddCost(cost, price)) return '';
+  return `${n}대에 입고가 ${fmtWon(cost)}을 넣을까요?${priced ? ` (출고가 ${fmtWon(price)})` : ''}`;
+}
+
+/** 물어야 할 입고가인지: 0원이거나, 출고가를 알 때 출고가의 10%보다 작거나 150%보다 커요. */
+function oddCost(cost, price) {
+  const priced = typeof price === 'number' && price > 0;
+  return cost === 0 || (priced && (cost < price * 0.1 || cost > price * 1.5));
+}
+
+/**
+ * 붙여넣기 [넣기] 전에 물을 글: 넣을 줄(matched, 줄마다 그 폰 모델의 release_price)에 costAskText와 같은 기준으로
+ * 걸리는 줄이 있으면 그 수와 번호(3개까지), 없으면 ''(점검 SRVREST-4).
+ */
+export function pasteAskText(matched) {
+  const odd = (matched || []).filter(m => oddCost(m.cost, m.release_price)).map(m => m.number);
+  if (!odd.length) return '';
+  const shown = odd.slice(0, 3).join(', ') + (odd.length > 3 ? ` 외 ${odd.length - 3}개` : '');
+  return `입고가가 0원이거나 출고가와 많이 다른 줄이 ${odd.length}개 있어요(${shown}). 그래도 넣을까요?`;
+}
+
 const KST_MS = 9 * 3600 * 1000;
 const pad2 = n => String(n).padStart(2, '0');
 
@@ -439,6 +466,30 @@ export function supplierText(row) {
   if (row.supplier) return row.supplier.name;
   if (row.supplier_name) return `${row.supplier_name} (목록에 없음)`;
   return '거래처 없음';
+}
+
+/**
+ * [거래처] 줄 [저장]의 PATCH 몸: 바뀐 칸만(`s` = 지금 줄, `v` = 칸 값). 이름을 비웠으면 보내지 않고 할 일을 말해요
+ * (서버는 빈 이름을 받지 않아 '보낸 내용이 맞지 않아요'만 나왔어요, 점검 FLOWS-6). 기본 결제는 고르지 않으면 보내지 않고,
+ * 기본 통신사 '없음'('')은 null이에요. 몸이 비었으면 바뀐 것이 없는 거예요.
+ */
+export function supplierBody(s, v) {
+  const name = String(v.name ?? '').trim();
+  if (!name) return { error: '거래처 이름을 적어 주세요', body: null };
+  const body = {};
+  if (name !== s.name) body.name = name;
+  if (v.cost_rule !== s.cost_rule) body.cost_rule = v.cost_rule;
+  if (v.default_payment && v.default_payment !== s.default_payment) body.default_payment = v.default_payment;
+  const carrier = v.default_carrier || null;
+  if (carrier !== s.default_carrier) body.default_carrier = carrier;
+  if (v.active !== s.active) body.active = v.active;
+  return { error: null, body };
+}
+
+/** 메뉴·주소로 화면을 떠날 때 물을 글: 저장 안 한 줄이 있을 때만이고, 30초 새로 고침(`refresh`)은 묻지 않아요(점검 FLOWS-6). */
+export function leaveAsk(refresh, unsaved) {
+  if (refresh || !(unsaved > 0)) return null;
+  return `저장 안 한 줄 ${unsaved}개의 고친 값이 사라져요. 계속할까요?`;
 }
 
 const RECEIVE_TEXT = { parcel: '택배', quick: '퀵', direct: '직접', other: '기타' };
@@ -1036,7 +1087,9 @@ export function unitButtons(u, role) {
 export function stocktakeCountsText(counts) {
   const c = counts || {};
   const text = `기록 ${c.expected ?? 0}대 중 찍힘 ${c.seen ?? 0} · 없는 것 ${c.missing ?? 0} · 남는 것 ${c.extra ?? 0}`;
-  return c.manual > 0 ? `${text} · 손으로 넣음 ${c.manual}` : text;
+  const manual = c.manual > 0 ? `${text} · 손으로 넣음 ${c.manual}` : text;
+  // 예전 앱은 번호마다 찍었는지 손으로 넣었는지를 안 보내서 몰라요(점검 MFLOWSTOCK-4, 칸이 없는 예전 조사는 그대로).
+  return c.manual_known === false ? `${manual} · 손입력 여부 모름(예전 앱)` : manual;
 }
 
 /** 조사 보기의 손으로 넣은 번호 줄(앱에서 손으로 치거나 고친 번호): '손으로 넣은 번호 2대(찍어서 읽은 번호가 아니에요): 0000002 · 0000009', 없으면 ''. */
@@ -1442,12 +1495,20 @@ function thinStocktake(s) {
   return Boolean(c) && typeof c.seen === 'number' && typeof c.missing === 'number' && c.missing > c.seen;
 }
 
+/** 박스를 찍지 않고 손으로 넣은 번호가 찍힘의 절반 이상인 조사인지(점검 MFLOWSTOCK-3). 손으로 넣은 수가 없거나 0이면 아니에요. */
+function typedStocktake(s) {
+  const c = s.counts;
+  return Boolean(c) && typeof c.seen === 'number' && typeof c.manual === 'number' && c.manual > 0
+    && c.manual * 2 >= c.seen;
+}
+
 /**
  * 이번 달(한국 시각) 재고조사를 매장마다 봐요: places({place_id, name, active}) 가운데 쓰는 중(active)인 곳을 차례대로,
  * stocktakes({place:{place_id}, supplier, test, done_at, counts:{seen, missing}})의 이번 달 조사와 견줘요.
  * 시험 계정의 조사(test)는 없는 것과 같고, 거래처로 좁힌 조사(supplier)는 매장 조사로 치지 않아요(점검 STOCK-3).
  * missing은 매장 전체 조사가 없는 곳(좁힌 조사만 있으면 '이름(거래처별 조사만)'), partial은 전체 조사는 했지만
- * 모두 찍은 것보다 없는 것이 많은 곳의 이름들이에요.
+ * 모두 찍은 것보다 없는 것이 많은 곳, typed는 전체 조사가 모두 손으로 넣은 번호가 많은 조사(찍힘의 절반 이상)인
+ * 곳의 이름들이에요(점검 MFLOWSTOCK-3).
  */
 export function monthStocktakes(places, stocktakes, nowMs) {
   const month = kstMonthKey(nowMs);
@@ -1455,15 +1516,19 @@ export function monthStocktakes(places, stocktakes, nowMs) {
     && typeof s.done_at === 'number' && kstMonthKey(s.done_at) === month);
   const missing = [];
   const partial = [];
+  const typed = [];
   for (const p of places || []) {
     if (p.active === false) continue;
     const name = String(p.name ?? '');
     const mine = takes.filter(s => s.place.place_id === p.place_id);
     const whole = mine.filter(s => !s.supplier);
     if (!whole.length) missing.push(mine.length ? `${name}(거래처별 조사만)` : name);
-    else if (whole.every(thinStocktake)) partial.push(name);
+    else {
+      if (whole.every(thinStocktake)) partial.push(name);
+      if (whole.every(typedStocktake)) typed.push(name);
+    }
   }
-  return { missing, partial };
+  return { missing, partial, typed };
 }
 
 /** 이번 달(한국 시각) 매장 전체 재고조사를 안 한 곳의 이름들(`monthStocktakes`의 missing). places 차례 그대로예요. */
@@ -1472,17 +1537,23 @@ export function monthMissingPlaces(places, stocktakes, nowMs) {
 }
 
 /**
- * 재고조사 탭 맨 위 줄들 [{kind('missing'|'partial'), ok, text}]: 안 한 매장(없으면 '모든 매장에서 조사했어요')과,
- * 있으면 일부만 찍은 매장. ok는 초록으로 보여도 되는 줄이에요(일부만 찍은 곳이 있으면 초록이 아니에요).
+ * 재고조사 탭 맨 위 줄들 [{kind('missing'|'partial'|'typed'), ok, text}]: 안 한 매장(없으면 '모든 매장에서
+ * 조사했어요')과, 있으면 일부만 찍은 매장 · 손으로 넣은 번호가 많은 매장. ok는 초록으로 보여도 되는 줄이에요(일부만
+ * 찍은 곳이나 손으로 넣은 번호가 많은 곳이 있으면 초록이 아니에요).
  */
 export function monthStocktakeNotes(places, stocktakes, nowMs) {
-  const { missing, partial } = monthStocktakes(places, stocktakes, nowMs);
+  const { missing, partial, typed } = monthStocktakes(places, stocktakes, nowMs);
   const notes = [missing.length
     ? { kind: 'missing', ok: false, text: `이번 달 조사 안 한 매장: ${missing.join(' · ')}` }
-    : { kind: 'missing', ok: partial.length === 0, text: '이번 달은 모든 매장에서 조사했어요' }];
+    : { kind: 'missing', ok: partial.length === 0 && typed.length === 0, text: '이번 달은 모든 매장에서 조사했어요' }];
   if (partial.length) {
     notes.push({
       kind: 'partial', ok: false, text: `일부만 찍은 매장(없는 것이 찍은 것보다 많아요): ${partial.join(' · ')}`,
+    });
+  }
+  if (typed.length) {
+    notes.push({
+      kind: 'typed', ok: false, text: `손으로 넣은 번호가 많은 매장(찍힘의 절반 이상을 손으로 넣었어요): ${typed.join(' · ')}`,
     });
   }
   return notes;
@@ -1572,13 +1643,18 @@ export function todayCards(input, role, nowMs) {
     if (input.stocktakes === null || input.places === null) failed('stocktakes', '재고조사', '#stocktakes');
     else if ((input.stocktakes.stocktakes || []).length && input.places) {
       // 일부만 찍은 곳(찍은 것보다 없는 것이 많은 조사뿐)이 있으면 초록 '모두 함'이 아니에요(점검 STOCK-3).
-      const { missing, partial } = monthStocktakes(input.places.places, input.stocktakes.stocktakes, nowMs);
+      // 손으로 넣은 번호가 많은 조사뿐인 곳도 마찬가지예요(점검 MFLOWSTOCK-3).
+      const { missing, partial, typed } = monthStocktakes(input.places.places, input.stocktakes.stocktakes, nowMs);
+      const typedTail = typed.length ? ` · 손으로 넣음: ${namesText(typed)}` : '';
       if (missing.length) {
         const thin = partial.length ? ` · 일부만 찍음: ${namesText(partial)}` : '';
-        add('stocktakes', '재고조사', '#stocktakes', `${missing.length}곳`, `이번 달 안 함: ${namesText(missing)}${thin}`);
+        add('stocktakes', '재고조사', '#stocktakes', `${missing.length}곳`,
+          `이번 달 안 함: ${namesText(missing)}${thin}${typedTail}`);
       } else if (partial.length) {
         add('stocktakes', '재고조사', '#stocktakes', `일부만 ${partial.length}곳`,
-          `없는 것이 찍은 것보다 많아요: ${namesText(partial)}`);
+          `없는 것이 찍은 것보다 많아요: ${namesText(partial)}${typedTail}`);
+      } else if (typed.length) {
+        add('stocktakes', '재고조사', '#stocktakes', `손입력 ${typed.length}곳`, `손으로 넣은 번호가 많아요: ${namesText(typed)}`);
       } else add('stocktakes', '재고조사', '#stocktakes', '모두 함', '이번 달 조사를 다 했어요', 'ok');
     }
   }

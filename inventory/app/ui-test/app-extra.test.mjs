@@ -5,7 +5,7 @@ import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
-  REASONS, byModel, confirmDetail, eventLine, expectLeft, expectProgress, fixFirst, homeDoing, homeTodo, intakeBar, missingSorted, modelSummary, moreLabel, navStep,
+  REASONS, byModel, carrierFollow, confirmDetail, eventLine, expectLeft, expectProgress, fixFirst, homeDoing, homeTodo, intakeBar, missingSorted, modelSummary, moreLabel, navStep,
   openCount, roundText, sellConfirmText, sendConfirmText, stateLine,
 } from '../ui/inv/app-extra.js';
 import { eventText } from '../../server/pc/logic.js';
@@ -54,8 +54,10 @@ test('openCount: 3대까지는 펼쳐 둬요', () => {
 
 test('REASONS: 사유가 필요한 일 넷, 글은 1~40자이고 확인이 아니에요', () => {
   assert.deepEqual(Object.keys(REASONS).sort(), ['cancel_send', 'receive_other', 'revive', 'take_over']);
-  // 잘못 누른 판매를 되살릴 때 거짓 사유를 고르지 않게, 솔직한 사유도 한 번에 눌러요(APPSTOCK-5). 첫 단추는 그대로 '개통 철회'.
-  assert.deepEqual(REASONS.revive, ['개통 철회', '손님이 돌려줬어요', '잘못 판매로 눌렀어요']);
+  // 잘못 누른 판매는 관리자가 PC [나감 취소]로 되돌려요(판매 뒤 글 · 안내와 같은 한 길). [철회 재입고] 사유 단추에는
+  // '잘못 판매'가 없어요(점검 MSEAMAPP-5 · MFLOWAPP-1). 첫 단추는 그대로 '개통 철회'.
+  assert.deepEqual(REASONS.revive, ['개통 철회', '손님이 돌려줬어요']);
+  assert.ok(!REASONS.revive.some(t => t.includes('잘못 판매')));
   for (const list of Object.values(REASONS)) {
     assert.ok(list.length >= 2);
     for (const t of list) {
@@ -222,4 +224,28 @@ test('app-extra.js는 화면·저장소·시계를 쓰지 않아요(순수 규�
   for (const bad of ['document', 'window', 'localStorage', 'sessionStorage', 'Date.now', 'new Date()']) {
     assert.ok(!text.includes(bad), `app-extra.js에 ${bad}`);
   }
+});
+
+test('carrierFollow: 1/3 통신사를 바꾸면 그 통신사로 찍은 폰만 따라가요(자급제 상자·따로 고친 폰은 그대로, 점검 MFLOWAPP-2)', () => {
+  const dp = (number, carrier, self_dist = null) => ({ phone: { brand: 'samsung', number, self_dist }, carrier });
+  const phones = [dp('0000001', 'SKT'), dp('0000002', 'SKT'), dp('0000003', '자급제', true), dp('0000004', 'LG U+')];
+  const out = carrierFollow(phones, 'SKT', 'KT');
+  assert.deepEqual(out.phones.map((p) => p.phone.number), ['0000001', '0000002']);
+  assert.equal(out.question, '찍은 폰 2대의 통신사도 KT로 바꿀까요?');
+  assert.equal(phones[0].carrier, 'SKT', '묻기 전에는 아무것도 바꾸지 않아요');
+  // 통신사를 안 바꿨거나, 그 통신사로 찍은 폰이 없으면 묻지 않아요.
+  assert.equal(carrierFollow(phones, 'SKT', 'SKT'), null);
+  assert.equal(carrierFollow(phones, 'KT', 'SKT'), null);
+  assert.equal(carrierFollow([], 'SKT', 'KT'), null);
+  assert.equal(carrierFollow(null, 'SKT', 'KT'), null);
+  // 1/3을 자급제로 찍었으면 손으로 자급제가 된 폰은 따라가고, 상자가 자급제인 폰은 그대로예요.
+  const all = [dp('0000005', '자급제'), dp('0000006', '자급제', true)];
+  const back = carrierFollow(all, '자급제', 'SKT');
+  assert.deepEqual(back.phones.map((p) => p.phone.number), ['0000005']);
+  assert.equal(back.question, '찍은 폰 1대의 통신사도 SKT로 바꿀까요?');
+  // 받침에 맞춘 조사: 모름 → '모름으로', LG U+ → 'LG U+로'.
+  assert.equal(carrierFollow([dp('0000007', 'SKT')], 'SKT', 'unknown').question, '찍은 폰 1대의 통신사도 모름으로 바꿀까요?');
+  assert.equal(carrierFollow([dp('0000008', 'unknown')], 'unknown', 'LG U+').question, '찍은 폰 1대의 통신사도 LG U+로 바꿀까요?');
+  assert.equal(carrierFollow([dp('0000009', 'SKT')], 'SKT', '알뜰').question, '찍은 폰 1대의 통신사도 알뜰로 바꿀까요?');
+  assert.equal(carrierFollow([dp('0000010', 'SKT')], 'SKT', '선불폰').question, '찍은 폰 1대의 통신사도 선불폰으로 바꿀까요?');
 });

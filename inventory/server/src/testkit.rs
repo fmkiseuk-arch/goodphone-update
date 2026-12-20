@@ -941,9 +941,10 @@ impl TestServer {
             "place_id": dasan,
             "supplier_id": null,
             "started_at": self.state.clock.now_ms(),
+            // 새 앱처럼 번호마다 찍었는지(`read`)를 보내요(점검 MFLOWSTOCK-4: 없으면 PC에 '손입력 여부 모름'이 붙어요).
             "units": [
-                { "brand": "samsung", "number": "0000002" },
-                { "brand": "samsung", "number": "0000009" },
+                { "brand": "samsung", "number": "0000002", "read": "scan" },
+                { "brand": "samsung", "number": "0000009", "read": "scan" },
             ],
         });
         let r = self

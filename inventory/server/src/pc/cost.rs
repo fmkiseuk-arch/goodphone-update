@@ -280,9 +280,9 @@ pub fn parse_paste(text: &str) -> Result<(Vec<PasteLine>, Vec<Value>), ApiError>
     Ok((lines, bad_lines))
 }
 
-/// 맞추기 결과: (`matched`의 (폰, 번호, 붙인 값), `has_value`, `not_found`).
+/// 맞추기 결과: (`matched`의 (폰, 번호, 붙인 값, 그 모델의 출고가), `has_value`, `not_found`).
 struct Matches {
-    matched: Vec<(i64, String, i64)>,
+    matched: Vec<(i64, String, i64, Option<i64>)>,
     has_value: Vec<Value>,
     not_found: Vec<String>,
 }
@@ -294,21 +294,26 @@ fn match_lines(conn: &Connection, lines: &[PasteLine]) -> rusqlite::Result<Match
         has_value: Vec::new(),
         not_found: Vec::new(),
     };
+    // 출고가는 화면이 [넣기] 전에 너무 다른 입고가를 물을 때 써요(점검 SRVREST-4).
     let mut stmt = conn.prepare(
-        "SELECT unit_id, number, cost FROM units
-         WHERE number = ?1 AND state <> 'rejected' AND test = 0 AND deleted = 0
-         ORDER BY unit_id",
+        "SELECT u.unit_id, u.number, u.cost, n.release_price FROM units u
+         LEFT JOIN models m ON m.model_id = u.model_id
+         LEFT JOIN model_names n ON n.model_name_id = m.model_name_id
+         WHERE u.number = ?1 AND u.state <> 'rejected' AND u.test = 0 AND u.deleted = 0
+         ORDER BY u.unit_id",
     )?;
     for line in lines {
-        let units: Vec<(i64, String, Option<i64>)> = stmt
-            .query_map([&line.number], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+        let units: Vec<(i64, String, Option<i64>, Option<i64>)> = stmt
+            .query_map([&line.number], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+            })?
             .collect::<rusqlite::Result<_>>()?;
         if units.is_empty() {
             out.not_found.push(line.number.clone());
         }
-        for (unit_id, number, cost) in units {
+        for (unit_id, number, cost, price) in units {
             match cost {
-                None => out.matched.push((unit_id, number, line.cost)),
+                None => out.matched.push((unit_id, number, line.cost, price)),
                 Some(cost) => out.has_value.push(json!({
                     "unit_id": unit_id,
                     "number": number,
@@ -341,7 +346,7 @@ pub async fn paste(g: Result<OfficeRead, ApiError>, State(st): State<St>, body: 
         st.db
             .write(move |tx| {
                 let found = match_lines(tx, &lines)?;
-                for (unit_id, _, cost) in &found.matched {
+                for (unit_id, _, cost, _) in &found.matched {
                     put_cost(tx, &actor, *unit_id, *cost, now)?;
                 }
                 Ok(found)
@@ -353,9 +358,9 @@ pub async fn paste(g: Result<OfficeRead, ApiError>, State(st): State<St>, body: 
     let matched: Vec<Value> = found
         .matched
         .into_iter()
-        .map(
-            |(unit_id, number, cost)| json!({ "unit_id": unit_id, "number": number, "cost": cost }),
-        )
+        .map(|(unit_id, number, cost, price)| {
+            json!({ "unit_id": unit_id, "number": number, "cost": cost, "release_price": price })
+        })
         .collect();
     Ok(Out(json!({
         "applied": apply,
