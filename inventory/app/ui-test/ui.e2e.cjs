@@ -668,6 +668,22 @@ async function main() {
     check(await page.locator('#result').isHidden(), '0단계 결과 화면이 떴어요');
     await clean(step);
 
+    step = '7a. 찍다가 꺼짐: 붙이기 실패';
+    // 3차 점검 A2-scan-1: 이어 받는 붙이기가 실패하면(폰 저장 공간이 꽉 참) 첫 화면으로 말없이 가지 않고 입고 화면에서 알려요.
+    // 받았다고 알리지 않고 scanning도 끄지 않아서, 다음에 앱을 켤 때 다시 붙여 봐요.
+    await open('crash-attach-err');
+    await visible('inv-intake1');
+    const attachMsg = page.locator('#intake1-msg');
+    await attachMsg.getByText('폰에 저장하지 못했어요', { exact: false }).waitFor({ timeout: 3000 }).catch(() => {});
+    check((await attachMsg.textContent()) === '폰에 저장하지 못했어요 · 앱을 껐다 켜면 찍던 목록을 다시 불러와요' && await attachMsg.isVisible(),
+      `붙이기 오류 알림: ${await attachMsg.textContent()}`);
+    check((await count('inv_draft_attach')) === 1, '이어 받기에서 붙이기를 부르지 않았어요');
+    check((await count('plugin:boxscan|ack_result')) === 0, '붙이지 못했는데 받았다고 알렸어요');
+    check((await calls()).filter((c) => c.name === 'inv_draft_save' && c.args.draft && c.args.draft.scanning === false).length === 0,
+      '붙이지 못했는데 scanning을 끄고 저장했어요');
+    check(await page.locator('#result').isHidden(), '0단계 결과 화면이 떴어요');
+    await clean(step);
+
     step = '8. 공용 폰';
     await open('shared');
     await visible('inv-home');
@@ -2937,6 +2953,68 @@ async function main() {
     await page.waitForFunction((k) => window.__calls.filter((c) => c.name === 'inv_logout').length > k, outsBefore, { timeout: 3000 }).catch(() => {});
     check((await calls()).filter((c) => c.name === 'inv_logout').slice(-1)[0]?.args.confirms === 0, '[로그아웃] 물음에 [확인]인데 로그아웃을 부르지 않았어요');
     await clean(step);
+    // no_logout_while_sending(3차 점검 A8-slip-2 · A9-seams-2 · A10-docs-3, PC MSEAMPC-1과 같게): 접수를 보내는 중에 [처음] → [설정] →
+    // [로그아웃]을 누르면 묻지도 로그아웃하지도 않고 한 줄로 알려요(답을 버리면 접수했는지 모른 채 또 접수해요). 답이 오면 접수번호가 보여요.
+    await open('home');
+    await visible('inv-home');
+    await button('상담').click();
+    await visible('inv-consult');
+    await slipQuote();
+    await slipGo.click();
+    await slipCust('보내는중손님');
+    await slip.getByRole('button', { name: '일련번호는 개통실이 채워요' }).click();
+    await slipGo.click();
+    await page.evaluate(() => {
+      window.__slipReal = window.__fake.inv_slip_post;
+      window.__fake.inv_slip_post = (a) => new Promise((ok) => { window.__slipGo = () => ok(window.__slipReal(a)); });
+    });
+    await slipSum.getByRole('button', { name: '접수 확정' }).click();
+    await slip.locator('.slip-sending').waitFor();
+    await page.locator('#inv-consult .back').click();
+    await visible('inv-home');
+    await button('설정').click();
+    await visible('inv-settings');
+    const busyOuts = await count('inv_logout');
+    await page.locator('#btn-logout').click();
+    await page.waitForTimeout(300);
+    check(await leaveSheet.isHidden(), `보내는 중인데 [로그아웃]이 물었어요: ${await page.locator('#confirm-text').textContent()}`);
+    check((await count('inv_logout')) === busyOuts, '보내는 중에 [로그아웃]을 눌렀는데 로그아웃을 불렀어요');
+    check((await page.locator('#logout-msg').textContent()) === '접수를 보내는 중이에요. 답을 받은 뒤 로그아웃해 주세요' && await page.locator('#logout-msg').isVisible(),
+      `보내는 중 [로그아웃] 알림: ${await page.locator('#logout-msg').textContent()}`);
+    await page.evaluate(() => {
+      window.__slipGo();
+      window.__fake.inv_slip_post = window.__slipReal;
+    });
+    await page.locator('#inv-settings .back').click();
+    await visible('inv-home');
+    await button('상담').click();
+    await visible('inv-consult');
+    await slipDone.waitFor({ timeout: 5000 });
+    check((await slipDone.textContent()).includes('접수 ') && (await count('inv_logout')) === busyOuts, '보내는 중 [로그아웃] 뒤 접수번호가 안 보이거나 로그아웃했어요');
+    // logout_after_lost_answer_says_my_slips(같은 지적, PC와 같은 글): 답을 못 받은 접수가 있으면 [로그아웃]이 [내 접수]에서 먼저
+    // 확인하라고 물어요. [취소]면 그대로예요.
+    await slipDone.getByRole('button', { name: '새 손님 접수', exact: true }).click();
+    await slipCust('끊긴답손님');
+    await slip.getByRole('button', { name: '일련번호는 개통실이 채워요' }).click();
+    await slipGo.click();
+    await page.evaluate(() => {
+      window.__fake.inv_slip_post = () => Promise.reject({ status: null, code: 'offline', message: '서버에 닿지 않아요. 인터넷을 확인해 주세요' });
+    });
+    await slipSum.getByRole('button', { name: '접수 확정' }).click();
+    await retryReady();
+    await page.locator('#inv-consult .back').click();
+    await visible('inv-home');
+    await button('설정').click();
+    await visible('inv-settings');
+    const lostOuts = await count('inv_logout');
+    await page.locator('#btn-logout').click();
+    await leaveSheet.waitFor({ state: 'visible' });
+    check((await page.locator('#confirm-text').textContent()) === '보낸 접수가 들어갔을 수 있어요. [내 접수]에서 확인한 뒤 로그아웃할까요?',
+      `답을 못 받은 뒤 [로그아웃] 물음 글: ${await page.locator('#confirm-text').textContent()}`);
+    await leaveSheet.getByRole('button', { name: '취소', exact: true }).click();
+    await leaveSheet.waitFor({ state: 'hidden' });
+    check((await count('inv_logout')) === lostOuts, '답을 못 받은 뒤 [로그아웃] 물음에 [취소]인데 로그아웃을 불렀어요');
+    await clean(step);
     // idle_after_lost_answer(전체 점검 2차 MFLOWSALE-1): 답을 못 받은 접수(들어갔을 수 있음)를 30분 지우기가 지웠으면, 다시 적으라고만
     // 하지 않고 [내 접수]에서 먼저 확인하라고 해요(유심만 · 개통실이 채워요 접수는 서버가 겹침을 못 봐서 두 번 들어가요). 다시 보내지 않아요.
     await open('home');
@@ -2961,6 +3039,25 @@ async function main() {
     check((await idleLost.textContent()) === '30분 동안 입력이 없어서 적어 둔 손님·접수 정보를 지웠어요. 보낸 접수가 들어갔을 수 있으니 다시 적기 전에 [내 접수]에서 먼저 확인해 주세요.',
       `답을 못 받은 접수를 지운 뒤 알림 줄: ${await idleLost.textContent()}`);
     check((await page.locator('#slip-cust-name').inputValue()) === '' && (await count('inv_slip_post')) === lostPosts, '30분 지우기가 손님 값을 남겼거나 다시 보냈어요');
+    // logout_after_idle_lost_asks(3차 점검 A9-seams-2 다시 검토, PC와 같게): 30분 지우기가 답을 못 받은 접수를 지워 손님 칸이 빈 채여도
+    // [로그아웃]은 [내 접수]에서 먼저 확인하라고 물어요(로그아웃이 그 줄까지 지우면 다시 로그인해 같은 접수를 또 보내요). [취소]면 그대로예요.
+    await page.locator('#inv-consult .back').click();
+    await visible('inv-home');
+    await button('설정').click();
+    await visible('inv-settings');
+    const idleOuts = await count('inv_logout');
+    await page.locator('#btn-logout').click();
+    await leaveSheet.waitFor({ state: 'visible' });
+    check((await page.locator('#confirm-text').textContent()) === '보낸 접수가 들어갔을 수 있어요. [내 접수]에서 확인한 뒤 로그아웃할까요?',
+      `30분 지우기 뒤 [로그아웃] 물음 글: ${await page.locator('#confirm-text').textContent()}`);
+    await leaveSheet.getByRole('button', { name: '취소', exact: true }).click();
+    await leaveSheet.waitFor({ state: 'hidden' });
+    check((await count('inv_logout')) === idleOuts, '30분 지우기 뒤 [로그아웃] 물음에 [취소]인데 로그아웃을 불렀어요');
+    await page.locator('#inv-settings .back').click();
+    await visible('inv-home');
+    await button('상담').click();
+    await visible('inv-consult');
+    check((await idleLost.count()) === 1, '[로그아웃]에 [취소]하고 돌아왔는데 [내 접수] 줄이 사라졌어요');
     // leave_after_lost_answer_keeps_note(전체 점검 2차 새 눈 MFLOWSALE-1): 30분이 지나 1분 확인이 돌기 전에 [새 상담]을 눌러도, 답을 못
     // 받은 접수를 지운 자리에 머물러 '[내 접수]부터' 줄을 보여요(곧바로 칸을 비워 그 줄까지 없애지 않아요). 한 번 더 누르면 새 상담이에요.
     await page.clock.setSystemTime((await page.evaluate(() => Date.now())) + 6_000);

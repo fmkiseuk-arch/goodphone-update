@@ -519,7 +519,19 @@ export async function resumeScan(d) {
   }
   const live = pending && pending.live;
   if (live) {
-    draft = await call('inv_draft_attach', { scan: live });
+    try {
+      draft = await call('inv_draft_attach', { scan: live });
+    } catch (e) {
+      // 붙이기를 못 했으면(폰 저장 공간이 꽉 참 등) 말없이 첫 화면으로 가지 않고 입고 화면에서 알려요. 받았다고 알리지 않고
+      // scanning도 그대로 둬서, 다음에 앱을 켤 때 다시 붙여 봐요(3차 점검 A2-scan-1).
+      const note = [e.message, '앱을 껐다 켜면 찍던 목록을 다시 불러와요'].filter(Boolean).join(' · ');
+      const two = Array.isArray(draft.phones) && draft.phones.length > 0;
+      return async () => {
+        if (two) await openStep2();
+        else await openStep1();
+        say($(two ? 'intake2-msg' : 'intake1-msg'), note);
+      };
+    }
     gp0().ack(live.ack);
     return () => openStep2();
   }

@@ -5,11 +5,11 @@ import { api } from './api.js';
 import { h, clear, askYes, toast } from './dom.js';
 import {
   titleFor, menuFor, tabsFor, parseHash, defaultTab, headTitle, badgeText, noticeLevel, idleOver, pendingDevices,
-  activityStep, idleLogoutOn, idleMs, sameUser, pingDue, expiryNotice, loggedOutNote, endsAtLocal, leaveAsk,
+  activityStep, idleLogoutOn, idleMs, sameUser, pingDue, expiryNotice, loggedOutNote, endsAtLocal, leaveAsk, outNoteWithUnsure,
 } from './logic.js';
 import { VIEWS } from './tabs.js';
 import { renderLogin } from './view-login.js';
-import { slipClear, slipDirty, slipBusy, slipLogoutOk } from './view-slip.js';
+import { slipClear, slipDirty, slipBusy, slipLogoutOk, slipUnsure } from './view-slip.js';
 import { closeSlipDetails } from './view-slips.js';
 import { priceDraftClear, priceDirty } from './view-price.js';
 import { cartClear, consultClear } from './view-consult.js';
@@ -77,6 +77,15 @@ function wipeScreen() {
   // 떠 있는 물음([로그아웃] · [새 상담] · [비우기] …)은 [아니요]로 닫아요: 로그인 화면이나 다음 사람 화면 위에 남아 다음 사람이
   // 답하지 않게(2차 점검 MSEAMPC-3). 물음을 기다리던 쪽은 모두 '아니요' 길로 가요.
   for (const d of document.querySelectorAll('dialog.ask')) d.dispatchEvent(new Event('cancel', { cancelable: true }));
+  // body에 붙는 다른 창(서식지 인쇄 · 견적서·안내장 · 사진 · 이름 붙이기 …)도 앞 사람 견적 값이 남지 않게 닫아요(3차 점검
+  // A7-logout-7). [닫기]를 받지 않는 창(인쇄 중)도 닫고 치워요.
+  for (const d of document.querySelectorAll('dialog[open]')) {
+    d.dispatchEvent(new Event('cancel', { cancelable: true }));
+    if (d.isConnected && d.open) {
+      d.close();
+      d.remove();
+    }
+  }
   slipClear('all');
   closeSlipDetails();
   priceDraftClear();
@@ -171,12 +180,16 @@ for (const type of ['pointerdown', 'keydown', 'wheel', 'input']) {
   window.addEventListener(type, onActivity, { capture: true, passive: true });
 }
 
-/** 켤 때와 로그인한 뒤: 세션이 있으면 틀, 401이면 로그인 화면. */
-async function start() {
+/**
+ * 켤 때와 로그인한 뒤: 세션이 있으면 틀, 401이면 로그인 화면. unsure는 다른 탭 로그아웃으로 이 탭을 지우기 전에 읽은 '답을 못 받은
+ * 접수가 있었는지'예요: 로그인 화면(401)이나 다시 하는 로그아웃 글에 [내 접수]부터 보라는 말을 붙여요(3차 점검 A7-logout-4 다시 검토).
+ * 세션이 있으면(다른 사람이 로그인함) 붙이지 않아요.
+ */
+async function start(unsure = false) {
   stopFrame();
   // 앞에서 로그아웃을 서버에 못 알렸으면 그 세션으로 들어가지 않고 로그아웃부터 다시 해요(새 눈 점검 2-2).
   if (remembered(LOGOUT_KEY)) {
-    logout();
+    logout('', unsure);
     return;
   }
   let session;
@@ -184,13 +197,13 @@ async function start() {
     session = await api('GET', '/session', undefined, { keepScreen: true });
   } catch (e) {
     if (e.status === 401) {
-      showLogin();
+      showLogin(outNoteWithUnsure('', unsure));
       return;
     }
     clear(root);
     root.append(
       h('p', { class: 'error' }, e.message),
-      h('button', { type: 'button', on: { click: start } }, '다시 해 보기'),
+      h('button', { type: 'button', on: { click: () => start(unsure) } }, '다시 해 보기'),
     );
     return;
   }
@@ -206,8 +219,12 @@ async function start() {
  * 로그아웃: 화면을 먼저 비우고(답을 기다리는 동안에도 손님 값이 보이지 않게) 서버에 알려요. 서버가 세션을 끝냈거나
  * 이미 끝난 세션(401)이거나 쓰기 멈춤으로 쿠키만 지웠으면(503) 끝이에요. 닿지 못했으면 로그인 화면에 알리고,
  * 다음에 열 때 다시 해요. 어느 쪽이든 다른 탭에 알려요. note는 끝났을 때 로그인 화면에 남기는 까닭이에요(자동 로그아웃).
+ * 지운 것에 답을 못 받은 접수가 있었으면 그 글에 [내 접수]부터 보라는 말을 붙여요(지우기 전에 읽어요, 3차 점검 A7-logout-4 · A9-seams-3).
+ * 서버에 알리지 못했을 때(LOGOUT_FAILED)도 붙여요: 답을 못 받은 접수는 대개 인터넷이 끊겨서 생겨요. wasUnsure는 이미 지운 뒤에
+ * 부를 때(다른 탭 로그아웃 → start) 지우기 전에 읽어 둔 값이에요.
  */
-async function logout(note = '') {
+async function logout(note = '', wasUnsure = false) {
+  const unsure = wasUnsure || slipUnsure();
   wipeScreen();
   root.append(h('p', { class: 'sub' }, '로그아웃하는 중이에요…'));
   let done = false;
@@ -219,7 +236,7 @@ async function logout(note = '') {
   }
   remember(LOGOUT_KEY, done ? null : '1');
   announceAuth();
-  showLogin(done ? note : LOGOUT_FAILED);
+  showLogin(outNoteWithUnsure(done ? note : LOGOUT_FAILED, unsure));
 }
 
 function drawFrame(session) {
@@ -247,11 +264,16 @@ function drawFrame(session) {
   // 손으로 누른 [로그아웃]은 적던 접수나 저장하지 않은 단가표 설정이 있으면 지워지는 것을 말하며 한 번 물어요(잘못 눌러 손님 값 ·
   // 설정을 잃지 않게, 전체 점검 UX-12 · 2차 점검 MSEAMPC-1 · MSEAMPC-2). 접수를 보내는 중이면 로그아웃하지 않고 알려요(답을
   // 버리면 접수했는지 모른 채 또 접수해요). 저절로 하는 로그아웃(입력 없음 · 다른 탭 · 서버가 세션을 끝냄)은 묻지 않고 바로 지워요.
+  // 화면이 맡긴 '저장 안 한 줄'([거래처] 등, ctx.setLeave)이 있으면 메뉴로 떠날 때처럼 먼저 물어요(3차 점검 A7-logout-3).
   const onLogout = async () => {
     if (slipBusy()) {
       toast(LOGOUT_BUSY);
       return;
     }
+    const f0 = frame;
+    const rows = f0 && f0.leave ? f0.leave() : 0;
+    if (rows > 0 && !(await askYes(leaveAsk(false, rows)))) return;
+    if (frame !== f0) return;
     if (!(await slipLogoutOk(priceDirty())) || slipBusy()) return;
     logout();
   };
@@ -497,15 +519,19 @@ window.addEventListener('beforeunload', e => {
 });
 // 서버가 '로그인이 끝났어요'(401)라고 답했어요: 화면을 비우고 로그인 화면에 까닭을 적어요(SLIP-6 · UX-2). 12시간이 다
 // 됐을 때만 그렇게 말하고, 다른 까닭([해제] · 다른 곳에서 로그아웃 등)이면 끝났다고만 해요. 손님 값은 적지 않아요.
+// 답을 못 받은 접수가 있었으면 [내 접수]부터 보라는 말을 붙여요(지우기 전에 읽어요, 3차 점검 A7-logout-4 · A9-seams-3).
 window.addEventListener('gp-logout', () => {
-  if (frame) showLogin(loggedOutNote(frame.endsAt, Date.now()));
+  if (frame) showLogin(outNoteWithUnsure(loggedOutNote(frame.endsAt, Date.now()), slipUnsure()));
 });
 // 다른 탭에서 로그인 · 로그아웃했어요: 이 탭이 화면을 띄워 두고 있으면 앞 사람 화면을 비우고 세션을 다시 봐요.
 // 로그인 화면이면 그대로 둬요(두 탭이 서로 로그아웃을 다시 부르며 돌지 않게).
+// 이 탭에 답을 못 받은 접수가 있었으면 지우기 전에 읽어 로그인 화면 글에 [내 접수]부터 보라고 해요(탭마다 접수 칸이 따로라 다른
+// 탭의 [로그아웃]은 이 탭의 접수를 묻지 못해요, 3차 점검 A7-logout-4 다시 검토).
 window.addEventListener('storage', e => {
   if (e.key === AUTH_KEY && frame) {
+    const unsure = slipUnsure();
     wipeScreen();
-    start();
+    start(unsure);
   }
 });
 

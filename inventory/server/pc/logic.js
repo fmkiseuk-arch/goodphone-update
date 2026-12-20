@@ -343,6 +343,17 @@ export function loggedOutNote(expiresAt, nowMs) {
   return '로그인이 끝났어요. 다시 로그인해 주세요. 적던 접수가 있었다면 지워졌어요.';
 }
 
+/**
+ * 로그아웃 뒤 로그인 화면 글(note)에, 지운 것 가운데 답을 못 받은 접수(서버에 들어갔을 수 있음)가 있었으면(unsure) [내 접수]부터
+ * 보라는 말을 붙여요(3차 점검 A7-logout-4 · A9-seams-3): 다시 적어 보내면 유심만 · 개통실이 채워요 · 유선 접수는 서버가 겹침을
+ * 못 봐서 두 번 들어가요. 손님 값은 넣지 않아요.
+ */
+export function outNoteWithUnsure(note, unsure) {
+  if (!unsure) return note;
+  const more = '보낸 접수가 들어갔을 수 있으니 다시 적기 전에 [내 접수]에서 먼저 확인해 주세요.';
+  return note ? `${note} ${more}` : more;
+}
+
 /** 목록을 읽은 때 글(UX-6): 한국 시각 'HH:mm 기준'. 때를 모르면 빈 글. */
 export function asOfText(ms) {
   return Number.isFinite(ms) ? `${fmtKst(ms).slice(-5)} 기준` : '';

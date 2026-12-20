@@ -695,6 +695,12 @@ test('screen_wiring: 접수 화면이 다듬기 · 필수 표시 · 저절로 �
   // [로그아웃]도 한 번 물어요: 적던 접수 · 저장하지 않은 단가표 설정을 말하고, 보내는 중이면 묻지 않고 알려요(2차 점검 MSEAMPC-1 · MSEAMPC-2).
   assert.ok(app.includes('slipLogoutOk(priceDirty())') && app.includes('toast(LOGOUT_BUSY)'), '[로그아웃]도 한 번 물어요');
   assert.ok(slip.includes("askYes(F.leaveAsk(slip ? SL : null, 'logout', price))"), 'view-slip.js: [로그아웃] 물음 글은 slip-fields.js에서');
+  // [로그아웃]도 화면이 맡긴 '저장 안 한 줄'(ctx.setLeave → frame.leave)을 세어 메뉴로 떠날 때처럼 물어요(3차 점검 A7-logout-3).
+  const onLogout = app.slice(app.indexOf('const onLogout = async () => {'), app.indexOf("const out = h('button'"));
+  assert.match(onLogout, /const f0 = frame;\s*const rows = f0 && f0\.leave \? f0\.leave\(\) : 0;\s*if \(rows > 0 && !\(await askYes\(leaveAsk\(false, rows\)\)\)\) return;\s*if \(frame !== f0\) return;/,
+    '[로그아웃]이 저장 안 한 줄을 세어 물어요');
+  assert.ok(onLogout.indexOf('slipBusy()') < onLogout.indexOf('f0.leave') && onLogout.indexOf('f0.leave') < onLogout.indexOf('slipLogoutOk('),
+    '보내는 중 검사 → 저장 안 한 줄 물음 → 접수 칸 물음 차례예요');
 });
 
 // 2차 점검(MSEAMPC-3 · MFLOWADMIN-5 · FLOWS-5): 화면 틀이 앞 사람 화면을 지울 때 떠 있는 물음 · 담은 견적까지 치우고, 자동 로그아웃
@@ -705,6 +711,11 @@ test('screen_wiring_wipe: 지울 때 떠 있는 물음을 닫고 담은 견적�
   const wipe = app.slice(app.indexOf('function wipeScreen()'), app.indexOf('function showLogin('));
   assert.ok(wipe.includes("document.querySelectorAll('dialog.ask')") && wipe.includes("new Event('cancel', { cancelable: true })"),
     'wipeScreen이 떠 있는 물음을 [아니요]로 닫아요');
+  // 3차 점검 A7-logout-7: 물음 말고도 body에 붙는 창(서식지 인쇄 · 견적서·안내장 · 사진 · 이름 붙이기)이 로그인 화면이나 다음 사람
+  // 화면 위에 남지 않게, 떠 있는 창을 모두 닫아요. 인쇄 중이라 [닫기]를 받지 않는 창도 닫고 치워요.
+  assert.match(wipe, /for \(const d of document\.querySelectorAll\('dialog\[open\]'\)\) \{\s*d\.dispatchEvent\(new Event\('cancel', \{ cancelable: true \}\)\);\s*if \(d\.isConnected && d\.open\) \{\s*d\.close\(\);\s*d\.remove\(\);\s*\}\s*\}/,
+    'wipeScreen이 떠 있는 창을 모두 닫아요');
+  assert.ok(wipe.indexOf("querySelectorAll('dialog.ask')") < wipe.indexOf("querySelectorAll('dialog[open]')"), '물음을 먼저 [아니요]로 닫은 뒤 남은 창을 닫아요');
   assert.ok(wipe.includes('cartClear()'), 'wipeScreen이 담은 견적을 비워요');
   assert.ok(read('view-consult.js').includes('export function cartClear()'), 'view-consult.js: cartClear');
   // 지금 상담(고른 단말 · 손으로 넣은 금액)도 비워요: 다음 사람이 [상담]을 열면 새 상담이에요(FLOWS-5 다시 검토).
@@ -712,6 +723,32 @@ test('screen_wiring_wipe: 지울 때 떠 있는 물음을 닫고 담은 견적�
   assert.match(read('view-consult.js'), /export function consultClear\(\) \{\s*S = calc\.newState\(\);\s*SD = null;\s*colorWait = '';\s*if \(PB\) PB\.reset\(\);\s*\}/,
     'view-consult.js: consultClear가 상담 값 · 색상 기다림 · 단가표 칸을 새 상담처럼 비워요');
   assert.equal(app.split('logout(IDLE_OUT)').length - 1, 3, '자동 로그아웃 세 길이 모두 까닭을 남겨요');
+  // 3차 점검 A7-logout-4 · A9-seams-3: 지우기(wipeScreen) 전에 답을 못 받은 접수가 있었는지 읽어, 로그인 화면 글에
+  // [내 접수]부터 보라는 말을 붙여요(자동 로그아웃 세 길 · 로그인 끝남 gp-logout).
+  const out = app.slice(app.indexOf('async function logout('), app.indexOf('function drawFrame('));
+  assert.ok(out.includes('slipUnsure()') && out.indexOf('slipUnsure()') < out.indexOf('wipeScreen()'), 'logout이 지우기 전에 slipUnsure()를 읽어요');
+  // 로그아웃을 서버에 알리지 못한 길(인터넷이 끊김, LOGOUT_FAILED)에도 붙여요: 답을 못 받은 접수는 대개 인터넷이 끊겨서 생겨요
+  // (3차 점검 새 눈 다시 검토). 다른 탭 로그아웃으로 이 탭을 지운 뒤 다시 하는 로그아웃은 지우기 전에 읽은 값(wasUnsure)을 받아요.
+  assert.match(out, /^async function logout\(note = '', wasUnsure = false\) \{\s*const unsure = wasUnsure \|\| slipUnsure\(\);/,
+    'logout이 앞에서 읽어 둔 값도 받아요');
+  assert.ok(out.includes('showLogin(outNoteWithUnsure(done ? note : LOGOUT_FAILED, unsure))'), 'logout이 로그인 화면 글에 [내 접수] 말을 붙여요(알리지 못했을 때도)');
+  const ended = app.slice(app.indexOf("window.addEventListener('gp-logout'"), app.indexOf("window.addEventListener('storage'"));
+  assert.ok(ended.includes('outNoteWithUnsure(loggedOutNote(frame.endsAt, Date.now()), slipUnsure())'), '로그인 끝남(gp-logout)도 [내 접수] 말을 붙여요');
+  // 다른 탭에서 로그아웃해 이 탭을 지울 때도(storage → wipeScreen → start) 지우기 전에 읽어, 로그인 화면(401)이나 다시 하는
+  // 로그아웃(LOGOUT_KEY)에 넘겨요. 세션이 있으면(다른 사람이 로그인함) 넘기지 않아요.
+  const other = app.slice(app.indexOf("window.addEventListener('storage'"));
+  assert.ok(other.includes('const unsure = slipUnsure();') && other.indexOf('slipUnsure()') < other.indexOf('wipeScreen()'),
+    '다른 탭 로그아웃도 지우기 전에 slipUnsure()를 읽어요');
+  assert.ok(other.includes('start(unsure);'), '다른 탭 로그아웃이 읽은 값을 start에 넘겨요');
+  const st = app.slice(app.indexOf('async function start('), app.indexOf('async function logout('));
+  assert.match(st, /^async function start\(unsure = false\) \{/, 'start가 지우기 전에 읽은 값을 받아요');
+  assert.ok(st.includes("logout('', unsure);") && st.includes("showLogin(outNoteWithUnsure('', unsure));"),
+    'start가 다시 하는 로그아웃 · 로그인 화면(401)에 [내 접수] 말을 넘겨요');
+  assert.ok(st.includes('on: { click: () => start(unsure) }') && !st.includes('on: { click: start }'),
+    '[다시 해 보기]가 누른 일(Event)을 start에 넘기지 않고 읽은 값을 그대로 넘겨요');
+  const slip = read('view-slip.js');
+  assert.match(slip, /export function slipUnsure\(\) \{\s*return SL\.stage === 'fail' \|\| !!SL\.unsure \|\| !!\(SL\.idleNote && SL\.idleUnsure\);\s*\}/,
+    'view-slip.js: 답을 못 받은 접수(30분 지우기가 띄운 [내 접수] 줄 포함)');
 });
 
 // 전체 점검 3차(SLIP-1 · UX-4 · UX-9): 다시 인쇄의 유심만 물음 · 목록 받는 동안 잠금 · 문제 칸 테두리 · 인쇄 값을 못 붙인 줄을

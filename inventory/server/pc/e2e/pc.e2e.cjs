@@ -871,6 +871,13 @@ async function main() {
       check((await carrier0.inputValue()) === picked, "메뉴 물음에 '아니요' 뒤 고른 통신사가 사라졌어요");
       check((await page.evaluate(() => location.hash)) === '#suppliers', `'아니요' 뒤 주소가 ${await page.evaluate(() => location.hash)}예요`);
       check((await page.getByRole('link', { name: '거래처', exact: true }).getAttribute('aria-current')) === 'page', "'아니요' 뒤 메뉴 표시가 거래처가 아니에요");
+      // 3차 점검 A7-logout-3: 저장 안 한 줄이 있으면 [로그아웃]도 먼저 물어요. '아니요'면 로그아웃하지 않고 고친 값과 주소가 그대로예요.
+      await page.getByRole('button', { name: '로그아웃' }).click();
+      await askLeave.getByText('저장 안 한 줄 1개의 고친 값이 사라져요. 계속할까요?', { exact: true }).waitFor({ timeout: 5_000 });
+      await askLeave.getByRole('button', { name: '아니요', exact: true }).click();
+      await page.waitForFunction(() => !document.querySelector('dialog[open]'));
+      check((await carrier0.inputValue()) === picked, "[로그아웃] 물음에 '아니요' 뒤 고른 통신사가 사라졌어요");
+      check((await page.evaluate(() => location.hash)) === '#suppliers', `[로그아웃] 물음에 '아니요' 뒤 주소가 ${await page.evaluate(() => location.hash)}예요`);
 
       // 붙여넣기 [넣기]: 고친 줄이 있으면 먼저 물어요('예'). 채울 원가 대기가 없으면 더 묻지 않아요.
       // 거래처의 저장 안 한 줄은 메뉴 물음에 '예'로 버리고 떠나요.
@@ -3232,6 +3239,24 @@ async function main() {
     await ipNew.click();
     await ipIdle.waitFor({ state: 'detached', timeout: 5_000 });
     check((await ip.locator('dialog.ask[open]').count()) === 0, '두 번째 [새 상담]이 지우기 물음을 띄웠어요');
+    // logged_out_after_lost_answer_says_my_slips(3차 점검 A7-logout-4 · A9-seams-3): 답을 못 받은 접수가 있는 채 저절로 로그아웃되면
+    // (서버가 로그인을 끝냄) 로그인 화면 글에 [내 접수]부터 보라는 말이 붙어요(다시 적어 보내면 두 번 들어갈 수 있어요).
+    await pickQuote(ip);
+    await ipGo.click();
+    await ip.locator('#slip-cust-name').fill('끝난손님');
+    await ip.locator('#slip-cust-phone').fill('010-2222-3333');
+    await ip.locator('#slip-cust-rrn').fill('900101-1000000');
+    await ip.locator('#slip-deal-agency').selectOption('AB');
+    await ipSlip.getByRole('button', { name: '일련번호는 개통실이 채워요' }).click();
+    await ipGo.click();
+    await ipSum.waitFor();
+    await ipSum.getByRole('button', { name: '접수 확정' }).click();
+    await ipRetry.waitFor({ timeout: 5_000 });
+    await ip.evaluate(() => window.dispatchEvent(new Event('gp-logout')));
+    await ip.getByRole('button', { name: '로그인' }).waitFor();
+    const ipOutNote = ((await ip.locator('.login-note').count()) ? await ip.locator('.login-note').textContent() : '') || '';
+    check2(ipOutNote.startsWith('로그인') && ipOutNote.endsWith('보낸 접수가 들어갔을 수 있으니 다시 적기 전에 [내 접수]에서 먼저 확인해 주세요.'),
+      `답을 못 받은 접수가 있는 채 로그인이 끝났는데 로그인 화면 글에 [내 접수] 말이 없어요('${ipOutNote}')`);
     await ip.unroute('**/pc/api/slips');
     await ip.close();
 
@@ -3912,6 +3937,17 @@ async function main() {
     check((await fp2.evaluate(() => window.__gp_prints)) === 0, '[아니요]인데 인쇄했어요');
     await fpDlg2.getByRole('button', { name: '닫기' }).click();
     await fpDlg2.waitFor({ state: 'detached' });
+    // wipe_closes_print_dialog(3차 점검 A7-logout-7): 인쇄 창을 띄운 채(인쇄하며 묻는 중이라 [닫기]를 받지 않는 때) 로그인이 끝나면,
+    // 로그인 화면 위에 앞 상담의 인쇄 창이 남지 않고 인쇄도 하지 않아요.
+    await fpBtn(fp2).click();
+    await fpDlg2.getByRole('button', { name: '인쇄 (2장)' }).click();
+    await fpAsk.waitFor({ timeout: 30_000 });
+    await fp2.evaluate(() => window.dispatchEvent(new Event('gp-logout')));
+    await fp2.getByRole('button', { name: '로그인' }).waitFor();
+    await fp2.waitForTimeout(300);
+    const fpLeft = await fp2.evaluate(() => ({ open: document.querySelectorAll('dialog[open]').length, fp: document.querySelectorAll('.fp-dlg').length }));
+    check2(fpLeft.open === 0 && fpLeft.fp === 0, `로그인이 끝났는데 인쇄 창이 남았어요(열린 창 ${fpLeft.open}개 · 인쇄 창 ${fpLeft.fp}개)`);
+    check((await fp2.evaluate(() => window.__gp_prints)) === 0, '로그인이 끝나 닫은 인쇄 창이 인쇄했어요');
     await fp2.close();
     step = '12-12. 판매 ③ [자료] 서식지(관리자): kit_bad_file_text · kit_put_new_version · conf_phone_prints';
     const fa = await openPage(browser, errors);
@@ -4459,6 +4495,63 @@ async function main() {
       check2((await sp.locator('#devq').inputValue()) === '', `로그아웃하고 다른 사람이 [상담]을 열었는데 앞 사람 단말 '${await sp.locator('#devq').inputValue()}'이(가) 남았어요`);
       check2(await sp.locator('.cs-bar').isHidden(), '로그아웃하고 다른 사람이 [상담]을 열었는데 앞 사람 견적 띠([견적 복사])가 보여요');
       await sp.getByRole('button', { name: '로그아웃' }).click();
+      await sp.getByRole('button', { name: '직원', exact: true }).click();
+      await sp.getByLabel('이름').fill('직원가');
+      await sp.getByLabel('비밀번호(6자리)').fill('246813');
+      await sp.getByRole('button', { name: '로그인' }).click();
+      await sp.getByRole('link', { name: '내 접수', exact: true }).waitFor();
+    }
+    // lost_answer_note_other_tab_and_failed_logout(3차 점검 A7-logout-4 · A9-seams-3 다시 검토): 답을 못 받은 접수([다시 보내기])가
+    // 있는 탭이 ① 같은 브라우저의 다른 탭 로그아웃으로 지워져도(탭마다 접수 칸이 따로라 다른 탭은 묻지 못해요), ② 인터넷이 끊겨
+    // 로그아웃을 서버에 알리지 못해도, 로그인 화면 글 끝에 [내 접수]부터 보라는 말이 붙어요(다시 적어 보내면 두 번 들어갈 수 있어요).
+    {
+      const MORE = '보낸 접수가 들어갔을 수 있으니 다시 적기 전에 [내 접수]에서 먼저 확인해 주세요.';
+      const lp = await staff.context.newPage();
+      lp.on('pageerror', e => errors.push(`pageerror: ${e.message}`));
+      await lp.route('**/pc/api/slips', r => (r.request().method() === 'POST' ? r.abort() : r.continue()));
+      const lpSlip = lp.locator('section.slip');
+      const lpGo = lpSlip.getByRole('button', { name: '접수', exact: true });
+      const lpNote = async () => ((await lp.locator('.login-note').count()) ? await lp.locator('.login-note').textContent() : '') || '';
+      const lostAnswer = async () => {
+        await lp.goto(`${base}/pc/#consult`);
+        await pickQuote(lp);
+        await lpGo.click();
+        await lp.locator('#slip-cust-name').fill('탭손님');
+        await lp.locator('#slip-cust-phone').fill('010-2222-3333');
+        await lp.locator('#slip-cust-rrn').fill('900101-1000000');
+        await lp.locator('#slip-deal-agency').selectOption('AB');
+        await lpSlip.getByRole('button', { name: '일련번호는 개통실이 채워요' }).click();
+        await lpGo.click();
+        await lpSlip.locator('.slip-sum').getByRole('button', { name: '접수 확정' }).click();
+        await lpSlip.getByRole('button', { name: '다시 보내기' }).waitFor({ timeout: 5_000 });
+      };
+      await lostAnswer();
+      // ① 첫째 탭(적어 둔 것 없음)에서 로그아웃하면 묻지 않고 로그아웃하고, 둘째 탭은 지워지며 로그인 화면에 [내 접수] 말을 남겨요.
+      await sp.getByRole('button', { name: '로그아웃' }).click();
+      await lp.getByRole('button', { name: '로그인' }).waitFor({ timeout: 5_000 });
+      check2((await lpNote()).endsWith(MORE), `다른 탭 로그아웃으로 답을 못 받은 접수가 지워졌는데 로그인 화면 글에 [내 접수] 말이 없어요('${await lpNote()}')`);
+      check((await lp.locator('#slip-cust-name').count()) === 0, '다른 탭에서 로그아웃했는데 접수 칸이 남았어요');
+      // ② 로그아웃 요청이 서버에 닿지 못해도(인터넷이 끊김) 알리지 못했다는 글 뒤에 [내 접수] 말을 붙여요.
+      await lp.getByRole('button', { name: '직원', exact: true }).click();
+      await lp.getByLabel('이름').fill('직원가');
+      await lp.getByLabel('비밀번호(6자리)').fill('246813');
+      await lp.getByRole('button', { name: '로그인' }).click();
+      await lp.getByRole('link', { name: '내 접수', exact: true }).waitFor();
+      await lostAnswer();
+      await lp.route('**/pc/api/logout', r => r.abort());
+      await lp.getByRole('button', { name: '로그아웃' }).click();
+      const lpAsk = lp.locator('dialog.ask', { hasText: '보낸 접수가 들어갔을 수 있어요. [내 접수]에서 확인한 뒤 로그아웃할까요?' });
+      await lpAsk.waitFor();
+      await lpAsk.getByRole('button', { name: '예', exact: true }).click();
+      await lp.getByText('로그아웃을 서버에 알리지 못했어요', { exact: false }).waitFor();
+      check2((await lpNote()).startsWith('로그아웃을 서버에 알리지 못했어요') && (await lpNote()).endsWith(MORE),
+        `로그아웃을 서버에 알리지 못했는데 로그인 화면 글에 [내 접수] 말이 없어요('${await lpNote()}')`);
+      await lp.unroute('**/pc/api/logout');
+      await lp.unroute('**/pc/api/slips');
+      await lp.close();
+      // 첫째 탭을 다시 열면 남은 로그아웃을 마치고(새 눈 점검 2-2) 직원으로 다시 들어가요.
+      await sp.reload();
+      await sp.getByRole('button', { name: '로그인' }).waitFor();
       await sp.getByRole('button', { name: '직원', exact: true }).click();
       await sp.getByLabel('이름').fill('직원가');
       await sp.getByLabel('비밀번호(6자리)').fill('246813');

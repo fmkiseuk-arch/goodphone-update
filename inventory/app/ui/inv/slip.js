@@ -164,6 +164,17 @@ export function slipDirty() {
   return F.dirty(SL, 'all');
 }
 
+/**
+ * 손으로 누른 [로그아웃]이 물을 글(PC slipLogoutOk와 같은 글, 3차 점검 A8-slip-2 · A9-seams-2 · A10-docs-3): 적어 둔 것이 없으면 ''
+ * (묻지 않아요), 답을 못 받은 접수가 있으면 [내 접수]에서 먼저 확인하라고 해요. 보내는 중인지는 설정 화면이 먼저 봐요(slipBusy).
+ * 30분 지우기가 답을 못 받은 접수를 지우고 [내 접수] 줄을 띄워 둔 채(손님 칸은 빔)여도 똑같이 물어요: 로그아웃이 그 줄까지 지우면
+ * 다시 로그인해 같은 접수를 또 보내요(PC slipUnsure와 같게, 3차 점검 A9-seams-2 다시 검토).
+ */
+export function slipLogoutAsk() {
+  if (slipDirty()) return F.leaveAsk(SL, 'logout');
+  return SL.idleNote && SL.idleUnsure ? F.leaveAsk({ unsure: true }, 'logout') : '';
+}
+
 /** 지우기 전 물음이 떠 있는 중(두 번 톡 해도 한 번만 물어요). */
 let leaving = false;
 /**

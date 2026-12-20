@@ -586,7 +586,19 @@ test('slip_pc_parity_wiring: 앱 접수 칸도 PC처럼 필수 표시 · 잠금 
   assert.match(slip, /export async function slipLeaveOk\(what\) \{\s*(\/\/[^\n]*\s*)*if \(leaving \|\| SL\.busy \|\| SL\.checking \|\| asking\) return false;/,
     '[접수]가 목록을 받거나 보내거나 미성년 물음 중이면 지우기 물음을 띄우지 않아요');
   const settings = readFileSync(join(INV, 'settings.js'), 'utf8');
-  assert.ok(settings.includes("slipDirty() && !(await confirmOnce('적던 접수가 지워져요. 로그아웃할까요?'))"), '[로그아웃]도 PC처럼 한 번 물어요');
+  // 3차 점검 A8-slip-2 · A9-seams-2 · A10-docs-3: [로그아웃]도 PC(slipLogoutOk)와 같은 규칙 · 같은 글이에요. 보내는 중이면 묻지도
+  // 로그아웃하지도 않고 알리고(답을 버리면 접수했는지 모른 채 또 접수해요), 답을 못 받은 접수가 있으면 [내 접수]부터 보라고 물어요.
+  // 30분 지우기가 답을 못 받은 접수를 지운 뒤([내 접수] 줄이 떠 있음, 손님 칸은 빔)에도 [내 접수]부터 보라고 물어요(PC slipUnsure와
+  // 같게, 3차 점검 새 눈 다시 검토): 로그아웃이 그 줄까지 지우면 다시 로그인해 같은 접수를 또 보내요.
+  assert.match(slip, /export function slipLogoutAsk\(\) \{\s*if \(slipDirty\(\)\) return F\.leaveAsk\(SL, 'logout'\);\s*return SL\.idleNote && SL\.idleUnsure \? F\.leaveAsk\(\{ unsure: true \}, 'logout'\) : '';\s*\}/,
+    'slip.js: [로그아웃] 물음 글은 slip-fields.js leaveAsk에서(적어 둔 것도 지운 답 못 받은 접수도 없으면 묻지 않아요)');
+  assert.ok(settings.includes("import { slipBusy, slipLogoutAsk } from './slip.js';"), 'settings.js가 보내는 중 · 물음 글 도우미를 가져와요');
+  assert.match(settings, /if \(slipBusy\(\)\) \{\s*say\(\$\('logout-msg'\), LOGOUT_BUSY\);\s*return;\s*\}\s*const q = slipLogoutAsk\(\);\s*if \(q && !\(await confirmOnce\(q\)\)\) return;\s*if \(slipBusy\(\)\) return;\s*await logout\(0\);/,
+    '[로그아웃]: 보내는 중이면 알리고 멈춰요 → 물음 → 그사이 보내기 시작했으면 멈춰요');
+  const pcApp = readFileSync(join(APP, '../server/pc/app.js'), 'utf8');
+  const busyText = pcApp.match(/const LOGOUT_BUSY = '([^']+)';/)[1];
+  assert.ok(settings.includes(`const LOGOUT_BUSY = '${busyText}';`), '보내는 중 알림은 PC와 같은 글');
+  assert.ok(!settings.includes('적던 접수가 지워져요'), '물음 글을 화면 파일에 따로 적지 않아요(PC와 같은 slip-fields.js 글)');
   const css = readFileSync(join(UI, 'style.css'), 'utf8');
   assert.match(css, /\.slip \.slip-req \{[^}]*color: var\(--error\);[^}]*\}/, '필수 표시 모양');
 });
@@ -753,6 +765,30 @@ test('resume_args_match_plugin: 이어 받기 네 곳만 resume을 싣고, 못 �
     assert.deepEqual(got, Array(want[f] || 0).fill(', { resume: true }'), `ui/inv/${f}: 이어 받기`);
     assert.equal((text.match(/= lostScan\(pending\);/g) || []).length, want[f] || 0, `ui/inv/${f}: 못 꺼낸 목록 알림`);
   }
+});
+
+// 3차 점검 A2-scan-1: 이어 받는 네 곳 모두 붙이기를 try로 감싸요. 붙이기가 실패하면(폰 저장 공간이 꽉 참 등) 첫 화면으로 말없이
+// 가지 않고 그 화면에서 오류를 보여요. 입고는 받았다고 알리지 않고 scanning도 그대로 둬요(다음에 켤 때 다시 붙여 봐요).
+test('resume_attach_caught: 이어 받기의 붙이기 오류를 그 화면에서 보여요(입고 · 찍어서 처리 · 재고조사 · 다시 찾기)', () => {
+  const body = (text, head) => {
+    const at = text.indexOf(head);
+    assert.ok(at !== -1, head);
+    const next = text.indexOf('\nexport ', at + head.length);
+    return text.slice(at, next === -1 ? undefined : next);
+  };
+  for (const [f, head, attach] of [
+    ['intake.js', 'export async function resumeScan(', 'inv_draft_attach'],
+    ['act.js', 'export async function resumeActScan(', 'inv_act_attach'],
+    ['stocktake.js', 'export async function resumeStocktakeScan(', 'inv_stocktake_attach'],
+    ['stocktake.js', 'export async function resumeRefindScan(', 'inv_stocktake_refind_attach'],
+  ]) {
+    const fn = body(readFileSync(join(INV, f), 'utf8'), head);
+    assert.match(fn, new RegExp(`try \\{\\s*(draft = )?await call\\('${attach}'`), `ui/inv/${f}: ${attach}를 try 안에서 불러요`);
+  }
+  const fn = body(readFileSync(join(INV, 'intake.js'), 'utf8'), 'export async function resumeScan(');
+  // 붙이기에 성공한 뒤에만 받았다고 알려요(실패하면 다음에 켤 때 다시 붙여 봐요).
+  assert.match(fn, /try \{\s*draft = await call\('inv_draft_attach', \{ scan: live \}\);\s*\} catch \(e\) \{[^]*?return async \(\) => \{[^]*?\}\s*gp0\(\)\.ack\(live\.ack\);/,
+    'intake.js: 붙이기에 실패하면 받았다고 알리지 않고 화면을 열어 오류를 보여요');
 });
 
 // SCAN-3 다시 보기: 이어 받는 화면은 찍던 목록(live)을 못 꺼낸 것(오래됨 stale · 못 읽음 live_unreadable)만 알려요. 사진에서 읽기(import)의

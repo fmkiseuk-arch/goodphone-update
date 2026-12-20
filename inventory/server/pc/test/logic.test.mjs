@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import {
   titleFor, splitNumbers, fmtWon, parseMoney, fmtKst, fmtAgo, copyNumbers, confirmState,
   retryText, lockedText, tabsFor, parseHash, shouldLogout, sameUser, defaultTab, headTitle,
-  menuFor, noticeLevel, badgeText, savedRole, IDLE_MS, IDLE_MINUTES, idleMs, idleMinutesText, idleOver, activityStep, idleLogoutOn, pingDue, minutesLeft, endsAtLocal, expiryNotice, loggedOutNote, asOfText, autoReloadSkip, loginRefusalText, todayCards, monthMissingPlaces, monthStocktakes, monthStocktakeNotes,
+  menuFor, noticeLevel, badgeText, savedRole, IDLE_MS, IDLE_MINUTES, idleMs, idleMinutesText, idleOver, activityStep, idleLogoutOn, pingDue, minutesLeft, endsAtLocal, expiryNotice, loggedOutNote, outNoteWithUnsure, asOfText, autoReloadSkip, loginRefusalText, todayCards, monthMissingPlaces, monthStocktakes, monthStocktakeNotes,
   markText, flagText, countText, supplierText, receiveText, stateText, modelText, appModelText, eventText,
   carrierText, eventLine, unitStateText, actionKindText, confirmDoneText, undoConfirmText,
   lookupHash, stockQuery, stockCellText, countCell, stockModelText, stockUnitsPath,
@@ -337,6 +337,20 @@ describe('메뉴와 틀(화면 U1)', () => {
     for (const none of [undefined, null, 'x', NaN]) {
       assert.equal(loggedOutNote(none, exp), '로그인이 끝났어요. 다시 로그인해 주세요. 적던 접수가 있었다면 지워졌어요.', String(none));
     }
+  });
+  test('outNoteWithUnsure: 저절로 로그아웃될 때 답을 못 받은 접수가 있었으면 [내 접수]부터 보라는 말을 붙여요(3차 점검 A7-logout-4 · A9-seams-3)', () => {
+    const IDLE_OUT = '오래 손대지 않아 자동으로 로그아웃됐어요. 적던 접수가 있었다면 지워졌어요. 다시 로그인해 주세요.';
+    const MORE = '보낸 접수가 들어갔을 수 있으니 다시 적기 전에 [내 접수]에서 먼저 확인해 주세요.';
+    assert.equal(outNoteWithUnsure(IDLE_OUT, true), `${IDLE_OUT} ${MORE}`);
+    assert.equal(outNoteWithUnsure(IDLE_OUT, false), IDLE_OUT);
+    const ended = loggedOutNote(null, 0);
+    assert.equal(outNoteWithUnsure(ended, true), `${ended} ${MORE}`);
+    assert.equal(outNoteWithUnsure(ended, false), ended);
+    // 손으로 누른 [로그아웃](까닭 글 없음)도 답을 못 받은 접수가 있었으면 그 말만 남겨요.
+    assert.equal(outNoteWithUnsure('', true), MORE);
+    assert.equal(outNoteWithUnsure('', false), '');
+    // 손님 값은 들어갈 길이 없어요(받는 것이 글과 참/거짓뿐이에요).
+    assert.equal(outNoteWithUnsure.length, 2);
   });
   test('endsAtLocal: 로그인이 끝나는 때를 이 브라우저 시계로 — 서버가 말한 남은 시간(expires_at - now)을 받은 때에 더해요', () => {
     const MIN = 60_000;

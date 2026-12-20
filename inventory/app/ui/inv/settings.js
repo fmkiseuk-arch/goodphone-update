@@ -1,7 +1,10 @@
 // 설정: 서버 주소(글 칸 또는 [QR 찍기]) · 로그인한 이름 · [로그아웃](안 보낸 입고·판매·이동이 있으면 빨간 단추 + 두 번 확인) · 판 번호 · 다시 보낸 영수증.
 import { call, scanner } from './api.js';
 import { $, confirmOnce, confirmTwice, say, show, when } from './dom.js';
-import { slipDirty } from './slip.js';
+import { slipBusy, slipLogoutAsk } from './slip.js';
+
+// 접수를 보내는 중에 [로그아웃]을 누르면 띄우는 글(PC와 같은 글, 3차 점검 A8-slip-2 · A9-seams-2).
+const LOGOUT_BUSY = '접수를 보내는 중이에요. 답을 받은 뒤 로그아웃해 주세요';
 
 let app = null;
 
@@ -85,9 +88,17 @@ export function initSettings(a) {
   $('btn-address-save').addEventListener('click', () => setAddress($('in-address').value));
   $('btn-address-qr').addEventListener('click', scanAddress);
   // 적던 접수가 있으면 손으로 누른 [로그아웃]은 한 번 물어요(잘못 눌러 손님 값을 잃지 않게, PC와 같은 글 — 전체 점검 2차 MSEAMAPP-4).
+  // 답을 못 받은 접수가 있으면 [내 접수]부터 보라고 묻고, 보내는 중이면 묻지도 로그아웃하지도 않고 알려요(답을 버리면 접수했는지
+  // 모른 채 또 접수해요, PC와 같게 — 3차 점검 A8-slip-2 · A9-seams-2 · A10-docs-3).
   // 열쇠가 없어져 저절로 로그아웃될 때는 묻지 않고 지워요. [안 보낸 … 버려요]는 이미 두 번 물어요.
   $('btn-logout').addEventListener('click', async () => {
-    if (slipDirty() && !(await confirmOnce('적던 접수가 지워져요. 로그아웃할까요?'))) return;
+    if (slipBusy()) {
+      say($('logout-msg'), LOGOUT_BUSY);
+      return;
+    }
+    const q = slipLogoutAsk();
+    if (q && !(await confirmOnce(q))) return;
+    if (slipBusy()) return;
     await logout(0);
   });
   $('btn-logout-force').addEventListener('click', async () => {

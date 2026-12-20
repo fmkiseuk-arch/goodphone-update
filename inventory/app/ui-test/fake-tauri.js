@@ -579,6 +579,12 @@
     state.draft = draft({ supplier_id: 4, carrier: 'SKT', scanning: true });
     fake['plugin:boxscan|pending_result'] = () => ({ live: scan([galaxy, phone({ number: '0000002', raw: 'SMA175AA00000026' })], 'tok-crash'), import: null, unreadable: 0 });
   }
+  if (CASE === 'crash-attach-err') {
+    // 3차 점검 A2-scan-1: 찍다가 꺼진 입고를 이어 받는데 붙이기가 실패해요(폰 저장 공간이 꽉 참).
+    state.draft = draft({ supplier_id: 4, carrier: 'SKT', scanning: true });
+    fake['plugin:boxscan|pending_result'] = () => ({ live: scan([galaxy], 'tok-crash'), import: null, unreadable: 0 });
+    fake.inv_draft_attach = () => reject({ code: 'storage', message: '폰에 저장하지 못했어요' });
+  }
   if (CASE === 'shared') {
     // 화면 U4: 이 폰에서 로그인한 최근 이름(최근 것부터).
     fake.inv_status = () => status({ me: sharedMe, work_line: '공용 폰', recent_names: ['김시험', `${BAD}이시험`] });
