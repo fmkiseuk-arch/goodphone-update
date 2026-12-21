@@ -3239,6 +3239,63 @@ test('화면: 매장 PC [시작하기]·내 인사 정보도 그 자리에서 �
   assert.match(html, /var who = S\.me\.name;\s*S\.me\.pin = true; S\.pinAt = Date\.now\(\);/);
 });
 
+test('화면: 답이 오기 전에 이름을 바꿔 골랐으면 앞사람 답을 지금 화면에 쓰지 않고, 옛 이름 목록이어도 기억된 번호로 불러와요', () => {
+  const fs = require('fs');
+  const path = require('path');
+  const html = fs.readFileSync(path.join(__dirname, '..', 'Index.html'), 'utf8');
+  // 빠르게 열기: 폰에 남은 옛 이름 목록이 '비밀번호 없음'이어도(정한 다음 날) 폰에 기억된 번호는 붙여 보내요. 직접 치던 새 번호(pinFromMem 아님)는 안 보내요
+  assert.match(html, /call\('getHome', S\.me\.name, S\.me\.pin \|\| S\.pinFromMem \? pin : ''\)/);
+  const sends = (had, fromMem) => new Function('S', 'pin', "return S.me.pin || S.pinFromMem ? pin : '';")({ me: { pin: had }, pinFromMem: fromMem }, '4826');
+  assert.deepEqual([sends(true, false), sends(true, true), sends(false, true), sends(false, false)], ['4826', '4826', '4826', '']);
+  // [출근]·[퇴근]: 누른 사람 이름을 잡아 두고 그 이름으로 보내요. 답(성공·실패)이 왔을 때 다른 이름 화면이면 화면·기억·비밀번호 정한 때를 건드리지 않아요
+  const pu = html.slice(html.indexOf('function punch(type)'), html.indexOf("$('myLinkBtn').addEventListener"));
+  assert.match(pu, /setBusy\(true\);\s*var who = S\.me\.name;/, '누른 사람');
+  assert.match(pu, /name: who, pin: pin, type: type,/, '위치를 재는 사이에 이름이 바뀌어도 누른 사람 이름으로 보내요');
+  assert.match(pu, /\}\)\.then\(function \(r\) \{\s*if \(S\.me\.name !== who\) return;[^\n]*\n\s*mem\.set\('att:pin:' \+ S\.me\.name/, '성공 답');
+  assert.match(pu, /\}\)\.catch\(function \(e\) \{\s*if \(S\.me\.name !== who\) return;\s*var msg = String\(e\.message\);/, '실패 답');
+  assert.match(pu, /\}\)\.then\(function \(\) \{\s*setBusy\(false\);\s*if \(S\.today\) renderToday\(\);\s*\}\);\s*\}/, '그래도 누름 막기는 풀고 지금 사람의 오늘 기록을 그려요');
+  // [저장하기]·[저장하고 시작하기]: 입사 등록(이름을 고르기 전)은 그대로, 내 정보 저장은 보낸 사람 화면일 때만 답을 써요
+  const sv = html.slice(html.indexOf("$('joinForm').addEventListener('submit'"), html.indexOf('function triedDone('));
+  assert.match(sv, /var by = !join && S\.me\.name;[^\n]*\n\s*\(join \? call\('joinSubmit', f\) : call\('hrSave', S\.me\.name,[^\n]*\)\)\.then\(function \(r\) \{\s*if \(by && S\.me\.name !== by\) return;\s*\$\('jRrn1'\)\.value = '';/, '성공 답');
+  assert.match(sv, /\}\)\.catch\(function \(err\) \{\s*if \(by && S\.me\.name !== by\) return;\s*if \(\/님 폰으로 등록돼 있어요\//, '실패 답');
+  assert.match(sv, /\}\)\.then\(function \(\) \{ \$\('jSend'\)\.disabled = false; \}\);/, '그래도 [저장] 단추는 풀어요');
+  const guard = (by, now) => new Function('by', 'S', "if (by && S.me.name !== by) return '버림'; return '씀';")(by, { me: { name: now } });
+  assert.deepEqual([guard('칠처음', '칠처음'), guard('칠처음', '김민우'), guard(false, '김민우')], ['씀', '버림', '씀']);
+});
+
+test('화면: 비밀번호 없이 받은 가려진 오늘 기록이 먼저 왔어도, 뒤에 온 온전한 답(출근·퇴근 시각)을 써요', () => {
+  const fs = require('fs');
+  const path = require('path');
+  const html = fs.readFileSync(path.join(__dirname, '..', 'Index.html'), 'utf8');
+  // 빠르게 열기: getHome(이름, 번호)을 보낸 바로 뒤에 화면이 getToday(이름, '')도 보내요. 가벼운 그 답(가려짐)이 먼저 오면
+  // S.loadedAt 이 getHome 을 보낸 때보다 늦어져, 온전한 답을 '찍는 사이에 온 옛 답'으로 알고 버렸어요(출근 시각이 안 보이고 [출근]이 살아 있음)
+  const m = /return call\('getHome', [^\n]*\n\s*if \(!S\.me \|\| S\.me\.name !== who\) return;\n[^\n]*\n\s*if \(([^\n]*)\) \{\n\s*S\.today = keepTimes\(h\.today\);\n\s*S\.loadedAt = Date\.now\(\);\n\s*renderToday\(\);\n\s*\} else if \(!S\.today\) \{/.exec(html);
+  assert.ok(m, 'loadHome 의 오늘 기록 받기 줄');
+  assert.equal(m[1], '!S.busy && (S.loadedAt <= at || S.today && S.today.masked && !h.today.masked)');
+  const takes = (S, hMasked) => !!new Function('S', 'at', 'h', 'return ' + m[1] + ';')(S, 1000, { today: hMasked ? { masked: true } : { tIn: '09:58' } });
+  const full = { tIn: '09:58' }, masked = { masked: true };
+  assert.deepEqual([
+    takes({ busy: false, loadedAt: 900, today: full }, false), // 보통: 보낸 뒤 달라진 게 없어요
+    takes({ busy: false, loadedAt: 1000, today: null }, true),
+    takes({ busy: false, loadedAt: 1500, today: masked }, false), // 가려진 답이 먼저 온 뒤의 온전한 답: 써요
+    takes({ busy: false, loadedAt: 1500, today: masked }, true), // 둘 다 가려졌으면 먼저 온 것 그대로
+    takes({ busy: false, loadedAt: 1500, today: full }, false), // 보낸 뒤 출근·퇴근을 찍었어요: 찍은 결과가 맞아요
+    takes({ busy: false, loadedAt: 1500, today: null }, false),
+    takes({ busy: true, loadedAt: 900, today: masked }, false), // 찍는 중
+  ], [true, true, true, false, false, false, false]);
+  // 찍은 결과와 [시작하기] 뒤에 찍힌 출근은 서버가 가리지 않고 줘요(그래서 위 줄이 찍은 결과를 덮지 않아요). 가리는 것은 비밀번호 없는 getToday · getHome 뿐이에요
+  const code = fs.readFileSync(path.join(__dirname, '..', 'Code.gs'), 'utf8');
+  assert.equal(code.split('maskToday_(').length - 1, 3, 'maskToday_ 는 정의 · getToday · getHome 세 곳뿐');
+  const g = v3();
+  g.setKst('2026-11-17 09:58');
+  const r = g.gs.punch({ name: '김민우', pin: g.gs.findStaff_('김민우').pin, type: 'in', lat: NEAR.lat, lng: NEAR.lng, acc: NEAR.acc, device: g.gs.findStaff_('김민우').deviceId || NEWPHONE, label: 'Galaxy 크롬', agree: true });
+  assert.equal(r.today.masked, undefined);
+  assert.ok(r.today.tIn);
+  assert.equal(g.gs.getToday('김민우', '').masked, true);
+  assert.equal(g.gs.getHome('김민우', '').today.masked, true);
+  assert.equal(g.gs.getHome('김민우', g.gs.findStaff_('김민우').pin).today.tIn, r.today.tIn);
+});
+
 test('입사 승인: [직원]·휴무표(매장 묶음)에 들어가고, 등록한 폰과 비밀번호로 바로 찍혀요', () => {
   const g = v3();
   g.setKst('2026-11-16 14:00');

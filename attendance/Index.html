@@ -708,10 +708,10 @@
     $('today').textContent = '오늘 기록 불러오는 중…';
     var pin = $('pin').value.trim();
     var at = Date.now(), who = S.me.name;
-    return call('getHome', S.me.name, S.me.pin ? pin : '').then(function (h) {
+    return call('getHome', S.me.name, S.me.pin || S.pinFromMem ? pin : '').then(function (h) {
       if (!S.me || S.me.name !== who) return;
-      // 불러오는 사이에 출근·퇴근을 찍었으면(또는 찍는 중이면) 오늘 기록은 그 결과가 맞아요
-      if (!S.busy && S.loadedAt <= at) {
+      // 불러오는 사이에 출근·퇴근을 찍었으면(또는 찍는 중이면) 오늘 기록은 그 결과가 맞아요. 가려진 답만 먼저 왔으면 이 답을 써요
+      if (!S.busy && (S.loadedAt <= at || S.today && S.today.masked && !h.today.masked)) {
         S.today = keepTimes(h.today);
         S.loadedAt = Date.now();
         renderToday();
@@ -721,7 +721,7 @@
       S.homePartial = !h.requests; // 비밀번호 없이·틀린 채로 불러왔어요(퇴근 누락·인사 정보 안내 등이 빠져 있어요)
       S.pinOk = !!h.requests && $('pin').value.trim() === pin; // 이 번호가 맞다고 확인됐어요
       if (h.pinWrong && S.pinFromMem && $('pin').value.trim() === pin) {
-        // 폰에 기억된 옛 비밀번호예요(사장님이 바꿔 줬거나 본인이 다른 폰에서 바꿈). 지워서 열 때마다 틀린 횟수가 쌓이지 않게 해요
+        // 폰에 기억된 옛 비밀번호예요(사장님이나 본인이 바꿈). 지워서 열 때마다 틀린 횟수가 쌓이지 않게 해요
         mem.set('att:pin:' + S.me.name, null);
         $('pin').value = '';
         S.pinFromMem = false;
@@ -736,7 +736,7 @@
       renderNotices(h.notices || []);
       renderWishBar(h.wish);
       renderTg(h.tg, h.pre || null);
-      // 화면을 연 뒤 비밀번호가 정해졌거나 비워졌어요(비워졌으면 폰에 기억된 옛 번호도 지워요). 방금 여기서 정한 뒤에 온 늦은 답은 버려요
+      // 연 뒤에 비밀번호가 정해졌거나 비워졌어요(비워졌으면 기억된 옛 번호도 지워요). 방금 여기서 정한 뒤의 늦은 답은 버려요
       if (!(h.first && S.pinAt > at) && (!!S.me.pin === !!h.first || h.first && S.pinFromMem)) { S.me.pin = !h.first; if (h.first) { mem.set('att:pin:' + S.me.name, null); $('pin').value = ''; S.pinFromMem = false; } renderPinBox(); }
       if ('hr' in h) S.gate = { first: !!h.first, hr: !!h.hr, missing: h.hrMissing || [], wait: !!h.hrWait, block: h.hrBlock !== false };
       renderGate();
@@ -907,7 +907,7 @@
       if ($('reqForm').hidden && $('pinChange').hidden) { loadHome(); return; }
     }
     var who = S.me.name;
-    // 출근·퇴근 시각은 비밀번호가 맞을 때만 와요. 맞다고 확인된 번호만 보내요(틀린 번호로 몇 번씩 불러 잠기지 않게)
+    // 출근·퇴근 시각은 비밀번호가 맞을 때만 와요. 확인된 번호만 보내요(틀린 번호로 여러 번 불러 잠기지 않게)
     call('getToday', who, S.pinOk ? $('pin').value.trim() : '').then(function (t) {
       if (!S.me || S.me.name !== who || S.busy) return;
       S.today = keepTimes(t);
@@ -1065,6 +1065,7 @@
         !confirm('오늘 ' + t.tOut + '에 이미 퇴근을 찍었어요.\n지금 시간으로 다시 찍을까요?')) return;
 
     setBusy(true);
+    var who = S.me.name; // 누른 사람(답이 오기 전에 이름을 바꿔 골랐으면 그 답은 버려요)
     var label = type === 'in' ? '출근' : '퇴근';
     // 테스트 직원은 위치를 안 봐요(사장님이 어디서든 시험해 볼 수 있게)
     var fix = null; // 이번에 잰 위치(막혔을 때 위치 줄에 보여요)
@@ -1083,7 +1084,7 @@
     }).then(function (pos) {
       result('busy', label + ' 기록 중…');
       var body = {
-        name: S.me.name, pin: pin, type: type,
+        name: who, pin: pin, type: type,
         lat: pos ? pos.lat : null, lng: pos ? pos.lng : null, acc: pos ? pos.acc : null, age: pos ? pos.age : null,
         device: deviceId(), label: deviceLabel(), agree: S.me.agreed || $('agree').checked,
         scode: mem.get('att:scode') || '', // 비밀번호가 없는 이름을 처음 찍을 때 직원 코드
@@ -1098,7 +1099,7 @@
       };
       return send(body).catch(function (err) {
         // '매장에서 약 1.1km 떨어져 있어요': 폰이 처음 잡은 위치가 튀었을 수 있어요(아산: 1.1km로 막히고 1분 뒤 다시 누르니 17m).
-        // 위치를 한 번 더 새로 재서, 처음과 30m 넘게 다른 자리가 잡히면 그 위치로 한 번만 다시 보내요. 같은 자리면 그대로 안내해요
+        // 한 번 더 재서 처음과 30m 넘게 다른 자리면 그 위치로 한 번만 다시 보내요. 같은 자리면 그대로 안내해요
         if (!pos || !/떨어져 있어요/.test(err.message)) throw err;
         result('busy', '위치를 한 번 더 재는 중…', '처음 잡힌 위치가 튀었을 수 있어서 다시 확인해요.');
         gpsLine('다시 재는 중…');
@@ -1115,6 +1116,7 @@
         }, function () { throw err; });
       });
     }).then(function (r) {
+      if (S.me.name !== who) return;
       mem.set('att:pin:' + S.me.name, $('remember').checked && pin ? pin : null);
       S.pinOk = $('pin').value.trim() === pin;
       var firstTime = !S.me.pin;
@@ -1148,6 +1150,7 @@
       if (S.homePartial) loadHome(); // 처음에 비밀번호 없이 열었으면 안내·요청을 이제 다 불러와요
       else if (!REQ.data || firstTime) loadReqs();
     }).catch(function (e) {
+      if (S.me.name !== who) return;
       var msg = String(e.message);
       // 매장 밖: '가산에서 약 235m 떨어져 있어요. (허용 반경 70m · GPS 오차 ±14m)'를 위치 줄에도 짧게 남겨요
       var far = /^(.+?)에서 약 ([\d.]+k?m) 떨어져 있어요\. \(허용 반경 (\d+)m · GPS 오차 ±(\d+)m\)/.exec(msg);
@@ -1244,7 +1247,7 @@
     if (!$('ahead')) return;
     var t = S.today, me = S.me, gt = S.gate || {};
     var stale = staleDay();
-    // 비밀번호를 아직 안 넣어 출근 시각이 가려져 있어도 보여요(늦을 때 바로 찾게). 보낼 때 비밀번호를 묻고, 이미 출근했으면 서버가 알려줘요
+    // 비밀번호 전이라 출근 시각이 가려져 있어도 보여요(늦을 때 바로 찾게). 보낼 때 비밀번호를 묻고, 이미 출근했으면 서버가 알려줘요
     var on = !!(me && !me.test && me.pin && t && !stale && t.sIn && !t.tIn) && !aheadAsked();
     var lateOn = on && !(gt.block && (gt.hr || gt.wait)) && aheadLeft().length > 0;
     $('ahBtns').hidden = !on;
@@ -2253,7 +2256,7 @@
   function loadDraft() {
     var d = null;
     try { d = JSON.parse(mem.get('att:draft') || 'null'); } catch (e) { d = null; }
-    // 하루가 지난 임시 저장은 버려요(점장 폰에서 대신 써 준 남의 계좌·주소가 다음 사람에게 보이지 않게)
+    // 하루가 지난 임시 저장은 버려요(대신 써 준 남의 계좌·주소가 다음 사람에게 안 보이게)
     if (d && !(d.at && Date.now() - d.at < 24 * 3600 * 1000)) { mem.set('att:draft', null); return null; }
     return d;
   }
@@ -2481,7 +2484,9 @@
     joinMsg(join ? '보내는 중…' : '저장하는 중…');
     if (!join) { f.device = deviceId(); f.label = deviceLabel(); f.first = first; }
     var hrPin = first ? newPin : $('pin').value.trim(); // 처음 누른 시각으로 출근이 찍히면 이 번호를 화면에 다시 넣어 둬요(triedDone)
+    var by = !join && S.me.name; // 보낸 사람
     (join ? call('joinSubmit', f) : call('hrSave', S.me.name, first ? newPin : $('pin').value.trim(), f)).then(function (r) {
+      if (by && S.me.name !== by) return;
       $('jRrn1').value = ''; $('jRrn2').value = '';
       if (join) {
         mem.set('att:join', r.name);
@@ -2508,8 +2513,9 @@
       }
       if (!join && r.punched) triedDone(r.punched, hrPin); // 인사 정보 때문에 막혔던 출근을 처음 누른 시각으로 찍었어요(60분 안)
     }).catch(function (err) {
+      if (by && S.me.name !== by) return;
       if (/님 폰으로 등록돼 있어요/.test(err.message)) mem.set('att:draft', null); // 남의 폰이었어요: 쓰던 내용을 이 폰에 남기지 않아요
-      // 매장 PC에서 고쳐도 통과 못 하는 막힘(10분 잠금·(5/5)·사장님 확인·다른 폰이나 창이 있어야 함. 입사 등록·[시작하기]·내 인사 정보 모두): 쓴 칸(주민번호·계좌 등)을 비워 다음 사람에게 안 보이게
+      // 매장 PC에서 고쳐도 못 넘는 막힘(잠금·사장님 확인·다른 폰이나 창이 있어야 함): 쓴 칸(주민번호·계좌 등)을 비워 다음 사람에게 안 보이게
       if (onPC() && /승인을 기다리|님 폰으로 등록돼|막혔어요|잠겼어요|5\/5\)|폰 확인이 안 돼요|이미 비밀번호가 정해졌어요|퇴사 기록이 있어서|내 인사 정보는|직원 코드를 먼저|명단에 없는 이름|시트가 없어요|열쇠가 없어서/.test(err.message)) {
         JF.forEach(function (id) { $(id).value = ''; });
         setPhoneRows('');
@@ -2530,7 +2536,7 @@
     S.loadedAt = Date.now();
     renderToday();
     if (pin && $('pin').value.trim() !== pin) {
-      // 맞는 비밀번호예요(저장이 됐으니까). 직접 출근을 찍었을 때처럼 넣어 두고, 요청 등 나머지도 다시 불러와요
+      // 맞는 비밀번호예요(저장이 됐으니까). 출근을 찍었을 때처럼 넣어 두고 나머지도 다시 불러와요
       $('pin').value = pin;
       S.pinFromMem = false;
       mem.set('att:pin:' + S.me.name, $('remember').checked ? pin : null);
@@ -2554,7 +2560,7 @@
     if (!name) return show('pick');
     return call('joinStatus', name, deviceId()).then(function (r) {
       if (r.name && r.name !== name) {
-        // 사장님이 이름을 바꿔 승인했어요(같은 이름이 있어서 구분을 붙임). 이 폰에 기억된 이름·비밀번호도 새 이름으로
+        // 사장님이 이름을 바꿔 승인했어요(같은 이름이 있어서). 이 폰에 기억된 이름·비밀번호도 새 이름으로
         mem.set('att:pin:' + r.name, mem.get('att:pin:' + name));
         mem.set('att:pin:' + name, null);
         if (r.state === 'wait') mem.set('att:join', r.name);
