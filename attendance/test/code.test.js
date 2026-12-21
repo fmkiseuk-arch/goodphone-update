@@ -3247,20 +3247,148 @@ test('화면: 답이 오기 전에 이름을 바꿔 골랐으면 앞사람 답�
   assert.match(html, /call\('getHome', S\.me\.name, S\.me\.pin \|\| S\.pinFromMem \? pin : ''\)/);
   const sends = (had, fromMem) => new Function('S', 'pin', "return S.me.pin || S.pinFromMem ? pin : '';")({ me: { pin: had }, pinFromMem: fromMem }, '4826');
   assert.deepEqual([sends(true, false), sends(true, true), sends(false, true), sends(false, false)], ['4826', '4826', '4826', '']);
-  // [출근]·[퇴근]: 누른 사람 이름을 잡아 두고 그 이름으로 보내요. 답(성공·실패)이 왔을 때 다른 이름 화면이면 화면·기억·비밀번호 정한 때를 건드리지 않아요
+  // 보낸 사람 화면(seat) = [다른 사람]을 누른 횟수 + 지금 이름. 답이 왔을 때 이게 달라졌으면 그 답은 쓰지 않아요(here)
+  assert.match(html, /var S = \{[^\n]*\bleft: 0 \};/);
+  const sh = /function seat\(\) \{[^\n]*\}\n\s*function here\(f, s\) \{[^\n]*\}/.exec(html);
+  assert.ok(sh, 'seat · here');
+  const mk = (me) => { const S = { left: 0, me: me }; const o = new Function('S', sh[0] + '\nreturn { seat: seat, here: here };')(S); o.S = S; return o; };
+  let o = mk({ name: '칠처음' }), got = [];
+  let h = o.here((x) => { got.push(x); return 'ran'; });
+  assert.deepEqual([h('답'), got], ['ran', ['답']], '같은 사람 화면이면 그대로 써요');
+  o.S.me = { name: '김민우' };
+  assert.deepEqual([h('늦은 답'), got], [undefined, ['답']], '이름을 바꿔 골랐으면 버려요');
+  o = mk({ name: '칠처음' }); got = [];
+  h = o.here((x) => got.push(x));
+  o.S.left++; // [다른 사람]을 눌러 이름 목록이 떠 있어요(S.me 는 아직 그대로예요)
+  assert.deepEqual([h('늦은 답'), got], [undefined, []], '[다른 사람]을 눌렀으면 다음 이름을 고르기 전에도 버려요');
+  o.S.me = { name: '칠처음' };
+  assert.deepEqual([h('늦은 답'), got], [undefined, []], '같은 이름을 다시 골라도 떠나기 전에 보낸 답은 버려요(지운 비밀번호가 되살아나지 않게)');
+  assert.equal(o.here(() => 'ran')(), 'ran', '다시 고른 뒤에 보낸 것은 써요');
+  o = mk(null);
+  h = o.here(() => 'ran');
+  assert.equal(h(), 'ran', '이름을 고르기 전에도 탈이 없어요');
+  o.S.me = { name: '김민우' };
+  assert.equal(h(), undefined);
+  // 보낸 때의 자리를 넘겨받으면(증빙 사진: 요청 답이 온 뒤에 올려요) 그 자리가 지금 화면일 때만 써요
+  o = mk({ name: '김민우' });
+  const sentAt = o.seat();
+  o.S.left++; o.S.me = { name: '칠처음' };
+  assert.equal(o.here(() => 'ran', sentAt)(), undefined, '넘겨받은 자리가 지금 화면이 아니면 버려요(지금 자리로 새로 잡지 않아요)');
+  assert.equal(o.here(() => 'ran')(), 'ran');
+  o.S.left--; o.S.me = { name: '김민우' };
+  assert.equal(o.here(() => 'ran', sentAt)(), 'ran');
+  // [다른 사람]: 기억된 번호·이름을 지우고 자리 번호를 올려요. 다른 이름을 고르면 앞사람이 체크한 동의 칸을 풀어요
+  const ch = html.slice(html.indexOf("$('change').addEventListener('click'"), html.indexOf("$('btnIn').addEventListener('click'"));
+  assert.match(ch, /mem\.set\('att:name', null\);\s*S\.left\+\+;[^\n]*\n\s*show\('pick'\);/);
+  assert.match(html, /if \(!S\.me \|\| S\.me\.name !== name\) \$\('agree'\)\.checked = false;[^\n]*\n\s*S\.me = p;/, '앞사람이 체크한 동의를 다음 사람에게 넘기지 않아요');
+  const pk = html.slice(html.indexOf('function pick(name)'), html.indexOf('function loadHome()'));
+  assert.match(pk, /REQ\.data = null;\s*reqMsg\(''\); \$\('myReqs'\)\.innerHTML = \$\('swaps'\)\.innerHTML = '';[^\n]*\n\s*loadHome\(\);/, '앞사람 요청 목록·대타 구함·요청 칸 글을 새 사람 것이 오기 전에 지워요');
+  // 앞사람이 다 불러온 상태(homePartial·pinOk)·불러온 때·잠긴 [출근]·맨 위 안내 글도 넘기지 않아요
+  assert.match(pk, /S\.me = p;\s*S\.today = null;\s*S\.homePartial = true; S\.pinOk = false; S\.loadedAt = 0; S\.cut = S\.homeN;[^\n]*\n\s*setBusy\(S\.busy\);\s*note\(''\);/,
+    '새 사람 것을 받기 전에는 아직 아무것도 안 불러온 상태예요. 같은 이름으로 다시 열어도([내 인사 정보] → [뒤로]) 그 전에 보낸 온전한 답은 안 그려요(그 사이 찍었을 수 있어요)');
+  // 근무표: 앞사람이 저장 안 하고 고른 날·적은 사유(기타)·고르던 종류, 만근 줄·매장·요약·달력·저장 띠·글, 텔레그램 글
+  assert.match(pk, /SCH\.data = null;\s*SCH\.picks = \{\}; SCH\.whys = \{\}; SCH\.why = ''; SCH\.mode = '휴무'; SCH\.ekind = '병가';\s*\$\('fullLine'\)\.hidden = \$\('wishInfo'\)\.hidden = \$\('wishSave'\)\.hidden = true;\s*\$\('schedStore'\)\.textContent = \$\('fullLine'\)\.textContent = \$\('schedSum'\)\.innerHTML = \$\('wishInfo'\)\.innerHTML = \$\('cal'\)\.innerHTML = '';\s*schedMsg\(''\); tgMsg\(''\);\s*show\('me'\);/, '앞사람 휴무 사유·고른 날이 다음 사람 근무표에 미리 채워지지 않아요');
+  assert.match(html, /var SCH = \{[^\n]*\bmode: '휴무', ekind: '병가', why: '', picks: \{\}, whys: \{\} \};/, '처음 값과 같게 되돌려요');
+  // [출근]·[퇴근]: 누른 사람 이름·동의를 잡아 두고 그대로 보내요. 답(성공·실패)과 진행 글은 누른 사람 화면일 때만 써요
   const pu = html.slice(html.indexOf('function punch(type)'), html.indexOf("$('myLinkBtn').addEventListener"));
-  assert.match(pu, /setBusy\(true\);\s*var who = S\.me\.name;/, '누른 사람');
+  assert.match(pu, /setBusy\(true\);\s*var who = S\.me\.name, agree = S\.me\.agreed \|\| \$\('agree'\)\.checked;\s*var mine = here\(function \(\) \{ return 1; \}\);[^\n]*\n\s*var say = function \(a, b\) \{ if \(mine\(\)\) result\('busy', a, b\); \};\s*var gps = function \(a, b\) \{ if \(mine\(\)\) gpsLine\(a, b\); \};/, '누른 사람');
   assert.match(pu, /name: who, pin: pin, type: type,/, '위치를 재는 사이에 이름이 바뀌어도 누른 사람 이름으로 보내요');
-  assert.match(pu, /\}\)\.then\(function \(r\) \{\s*if \(S\.me\.name !== who\) return;[^\n]*\n\s*mem\.set\('att:pin:' \+ S\.me\.name/, '성공 답');
-  assert.match(pu, /\}\)\.catch\(function \(e\) \{\s*if \(S\.me\.name !== who\) return;\s*var msg = String\(e\.message\);/, '실패 답');
-  assert.match(pu, /\}\)\.then\(function \(\) \{\s*setBusy\(false\);\s*if \(S\.today\) renderToday\(\);\s*\}\);\s*\}/, '그래도 누름 막기는 풀고 지금 사람의 오늘 기록을 그려요');
+  assert.match(pu, /device: deviceId\(\), label: deviceLabel\(\), agree: agree,/, '보낼 때 지금 화면의 동의 칸(다음 사람 것)을 읽지 않아요');
+  const mid = pu.slice(pu.indexOf('var getPos ='), pu.indexOf('}).then(function (r) {'));
+  assert.ok(mid.length > 1500 && /say\(label \+ ' 기록 중…'\);/.test(mid), '위치를 재고 보내는 구간');
+  assert.doesNotMatch(mid, /\bresult\(|\bgpsLine\(/, "그 구간의 진행 글('위치 확인 중…' · '기록 중…' · 위치 줄)은 say · gps 로만 그려요(이름이 바뀌었으면 안 그려요)");
+  assert.match(pu, /\}\)\.then\(function \(r\) \{\s*if \(!mine\(\)\) return;\s*mem\.set\('att:pin:' \+ S\.me\.name/, '성공 답');
+  assert.match(pu, /\}\)\.catch\(function \(e\) \{\s*if \(!mine\(\)\) return;\s*var msg = String\(e\.message\);/, '실패 답');
+  const cl = /\}\)\.then\(function \(\) \{\s*setBusy\(false\);\s*if \(!mine\(\) && S\.me\.name === who\) \{ ([^\n]*) \} \/\/[^\n]*\n\s*if \(S\.today\) renderToday\(\);\s*\}\);\s*\}/.exec(pu);
+  assert.ok(cl, '그래도 누름 막기는 풀고 지금 사람의 오늘 기록을 그려요. 같은 이름을 다시 골라 내 찍기 답을 버렸으면, 그 전에 보낸 getHome 답은 찍기 전 것일 수 있어 다시 받아요');
+  // Index.html 에서 꺼낸 그 줄을 돌려 봐요: 번호가 확인돼 있으면 다시 받고, 아니면(번호 칸을 다시 건드림) 넣어 둔 찍기 전 시각을 지우고 번호를 넣을 때 다시 불러오게 해요
+  const drop = (S) => { let n = 0; new Function('S', 'again', cl[1])(S, () => { n++; }); return [S.cut, !!S.homePartial, n, S.today && [S.today.masked, S.today.tIn, S.today.tOut]]; };
+  assert.deepEqual([
+    drop({ homeN: 4, pinOk: true, homePartial: false, today: { sIn: '10:00', tIn: '09:58', tOut: '18:00' } }),
+    drop({ homeN: 4, pinOk: false, homePartial: false, today: { sIn: '10:00', tIn: '09:58', tOut: '18:00' } }),
+    drop({ homeN: 4, pinOk: false, homePartial: false, today: null }),
+  ], [[4, false, 1, [undefined, '09:58', '18:00']], [4, true, 0, [true, '', '']], [4, true, 0, null]], '버린 찍기 답 뒤에 찍기 전 퇴근 시각이 지금 기록처럼 남지 않아요');
+  assert.match(html, /function again\(\) \{ S\.loadedAt = S\.triedAt = 0; freshen\(\); \}/);
   // [저장하기]·[저장하고 시작하기]: 입사 등록(이름을 고르기 전)은 그대로, 내 정보 저장은 보낸 사람 화면일 때만 답을 써요
   const sv = html.slice(html.indexOf("$('joinForm').addEventListener('submit'"), html.indexOf('function triedDone('));
-  assert.match(sv, /var by = !join && S\.me\.name;[^\n]*\n\s*\(join \? call\('joinSubmit', f\) : call\('hrSave', S\.me\.name,[^\n]*\)\)\.then\(function \(r\) \{\s*if \(by && S\.me\.name !== by\) return;\s*\$\('jRrn1'\)\.value = '';/, '성공 답');
-  assert.match(sv, /\}\)\.catch\(function \(err\) \{\s*if \(by && S\.me\.name !== by\) return;\s*if \(\/님 폰으로 등록돼 있어요\//, '실패 답');
+  const gs = /var by = join \? JOIN\.gen : seat\(\);[^\n]*\n[^\n]*\n\s*var gone = function \(\) \{ return ([^\n]*); \};\n\s*\(join \? call\('joinSubmit', f\) : call\('hrSave', S\.me\.name,[^\n]*\)\)\.then\(function \(r\) \{\s*if \(gone\(\)\) return;\s*\$\('jRrn1'\)\.value = '';/.exec(sv);
+  assert.ok(gs, '성공 답');
+  assert.match(sv, /\}\)\.catch\(function \(err\) \{\s*if \(gone\(\)\) return;\s*if \(\/님 폰으로 등록돼 있어요\//, '실패 답');
+  // 답이 오기 전에 떠났는지: 내 정보 저장은 보낸 사람 화면이 아니면, 입사 등록은 양식을 다시 열었거나 [뒤로] 뒤에 누가 이름을 골라 그 사람 화면이 떠 있으면
+  const left = (join, by, st) => !!new Function('join', 'by', 'JOIN', 'seat', '$', 'return ' + gs[1] + ';')(join, by, { gen: st.gen }, () => st.seat, (id) => ({ hidden: !(st.shown || []).includes(id) }));
+  assert.deepEqual([
+    left(false, '0/칠처음', { seat: '0/칠처음', shown: ['me'] }), // 내 정보 저장: 같은 사람 화면
+    left(false, '0/칠처음', { seat: '1/칠처음', shown: ['pick'] }),
+    left(false, '0/칠처음', { seat: '1/김민우', shown: ['me'] }),
+    left(true, 3, { gen: 3, shown: ['joinCard'] }), // 입사 등록: 보낸 양식 그대로
+    left(true, 3, { gen: 5, shown: ['joinCard'] }), // [뒤로] 뒤에 양식을 다시 열었어요(다른 사람이 쓰는 중일 수 있어요)
+    left(true, 3, { gen: 4, shown: ['pick'] }), // [뒤로]만: 이름 목록이면 기다리는 화면으로 넘어가요
+    left(true, 3, { gen: 4, shown: ['lockCard'] }),
+    left(true, 3, { gen: 4, shown: ['waitCard'] }),
+    left(true, 3, { gen: 4, shown: ['me'] }), // [뒤로] 뒤에 누가 이름을 골랐어요: 그 사람 화면을 바꾸지 않아요
+  ], [false, true, true, false, true, false, false, false, true]);
   assert.match(sv, /\}\)\.then\(function \(\) \{ \$\('jSend'\)\.disabled = false; \}\);/, '그래도 [저장] 단추는 풀어요');
-  const guard = (by, now) => new Function('by', 'S', "if (by && S.me.name !== by) return '버림'; return '씀';")(by, { me: { name: now } });
-  assert.deepEqual([guard('칠처음', '칠처음'), guard('칠처음', '김민우'), guard(false, '김민우')], ['씀', '버림', '씀']);
+});
+
+test('화면: 사람마다 다른 답을 받는 호출은 모두 보낸 사람 화면일 때만 답을 써요(새 호출을 넣으면 여기서 정해요)', () => {
+  const fs = require('fs');
+  const path = require('path');
+  const html = fs.readFileSync(path.join(__dirname, '..', 'Index.html'), 'utf8');
+  const js = html.slice(html.indexOf('<script>'), html.lastIndexOf('</script>'));
+  // 답이 오기 전에 [다른 사람]을 누르거나 이름을 바꿔 고르면, 앞사람 답(요청 목록 · 새 비밀번호 · 오류 글)이 다음 사람 화면에 그려져요 → here 로 감싸요
+  const PERSON = ['getHome', 'noticeRead', 'getToday', 'lateNote', 'lateNotice', 'offToday', 'getMyMonth', 'getSchedule', 'makeRequest', 'getLeave', 'wishSave',
+    'staffTgStart', 'staffTgCheck', 'staffTgTest', 'staffTgOff', 'getRequests', 'changePin'];
+  const OTHER = {
+    punch: 'punch() 가 mine() 으로 성공 · 실패 · 진행 글을 막아요',
+    reqProof: 'sendProof 가 누른 사람 이름·번호로 보내고, 글은 보낸 때의 자리(by)일 때만 써요',
+    hrGet: 'JOIN.gen 으로 막아요([뒤로] · 다시 열기)',
+    hrSave: '보낸 사람 화면일 때만 써요(gone)',
+    joinSubmit: '양식을 다시 열었거나 누가 이름을 골랐으면 안 써요(gone)',
+    joinStatus: '누가 이름을 골랐거나 양식을 열었거나 기다리는 화면을 떠났으면 안 써요(gone)',
+    getStaffList: '이름 목록(늦게 와도 [다른 사람] 뒤에는 앞사람 화면을 다시 열지 않아요)',
+  };
+  const seen = {};
+  js.split('\n').forEach((line, i) => {
+    const re = /(?<![.\w])call\('(\w+)'/g;
+    let m;
+    while ((m = re.exec(line))) {
+      const fn = m[1];
+      seen[fn] = (seen[fn] || 0) + 1;
+      if (/^\s*call\('makeRequest', body\)\.then\(function \(d\) \{$/.test(line)) { seen.reqForm = (seen.reqForm || 0) + 1; continue; } // 요청 양식: 아래에서 모양을 따로 봐요
+      if (PERSON.includes(fn)) assert.ok(line.includes("call('" + fn + "'") && /\)\.then\(here\(/.test(line.slice(m.index)), fn + ': 답을 here 로 감싸요 — ' + line.trim().slice(0, 80));
+      else assert.ok(OTHER[fn], fn + ': 새 호출이에요. 사람마다 다른 답이면 .then(here(…)).catch(here(…)) 로 감싸고 PERSON 에, 아니면 이유와 함께 OTHER 에 넣어요 (' + (i + 1) + '째 줄)');
+    }
+  });
+  PERSON.concat(Object.keys(OTHER)).forEach((fn) => assert.ok(seen[fn] >= 1, fn + ': 호출이 없어졌으면 목록에서도 빼요'));
+  assert.deepEqual([seen.makeRequest, seen.punch, seen.reqForm], [2, 2, 1]);
+  Object.keys(OTHER).forEach((fn) => assert.equal(seen[fn], fn === 'punch' ? 2 : 1, fn + ': 호출 자리가 늘었으면 그 자리도 막았는지 보고 여기 수를 고쳐요'));
+  // 이름 목록은 staffList() 로 불러요(위에서 센 것은 그 안의 한 줄). 부르는 자리 4곳: 입사 승인 확인(checkJoin, 떠났으면 버림) · 직원 코드 넣기(잠금 화면이 떠 있을 때만 이름 목록으로) ·
+  // 처음 열기 2곳(그 사이 [다른 사람]을 눌렀으면 앞사람 화면을 다시 열지 않음). 자리가 늘면 늦은 답이 남의 화면을 바꾸지 않는지 보고 이 수를 고쳐요
+  assert.equal(js.split('staffList(').length - 1, 5, 'staffList( 는 정의 1 + 부르는 자리 4');
+  assert.match(js, /staffList\(code\)\.then\(function \(info\) \{[\s\S]{0,700}?renderNames\(\);\n\s*\$\('lockCard'\)\.hidden \|\| show\('pick'\);\n/, '직원 코드 답이 오기 전에 [입사 등록]을 눌러 연 양식을 닫지 않아요');
+  // 요청 양식: 같이 고른 증빙 사진은 답이 오기 전에 이름을 바꿔도 보낸 사람 것으로 올려요(조용히 빠지지 않게). 화면에 쓰는 것은 보낸 사람 화면일 때만
+  assert.match(js, /var by = seat\(\);\n\s*call\('makeRequest', body\)\.then\(function \(d\) \{\n\s*if \(proofPick && d\.made && d\.made\.length\) sendProof\(d\.made, proofPick, body\.pin, body\.name, by\);[^\n]*\n\s*return d;\n\s*\}\)\.then\(here\(function \(d\) \{\n\s*renderReqs\(d\);\n\s*closeForm\(\);/);
+  // 이름을 글자로 안 쓰는 호출은 대타 수락 · 요청 취소 하나뿐이에요
+  const loose = js.match(/(?<![.\w])call\((?!')[^\n]{0,40}/g);
+  assert.deepEqual(loose.map((x) => x.slice(0, 12)), ['call(fn) {', "call(take ? "]);
+  assert.match(js, /call\(take \? 'takeSwap' : 'cancelRequest', S\.me\.name, pin, id, deviceId\(\)\)\.then\(here\(function \(d\) \{/);
+  assert.match(js, /function sendProof\(ids, file, pin, who, by\) \{[^\n]*\n\s*who = who \|\| S\.me\.name; pin = pin \|\| \$\('pin'\)\.value\.trim\(\); by = by \|\| seat\(\);\n\s*here\(reqMsg, by\)\('증빙 사진을 올리는 중…'\);\n\s*return shrinkPhoto\(file\)\.then\(function \(data\) \{\n\s*return call\('reqProof', who, pin, ids, data, deviceId\(\)\);\n\s*\}\)\.then\(here\(function \(d\) \{\n[^\n]*\n[^\n]*\n\s*\}, by\)\)\.catch\(here\(function \(err\) \{[^\n]*\}, by\)\);\n/,
+    '증빙 사진: 누른 때의 이름·번호로 보내고(사진을 줄이는 사이 이름이 바뀌어도), 글은 누른 사람 화면일 때만 써요');
+  // 오류 답도 같아요: here 로 감싸거나, 아래처럼 따로 막았거나, 이름을 고르기 전 흐름이에요
+  const rest = js
+    .replace(/\.catch\(here\(/g, '')
+    .replace(/\}\)\)\.catch\(function \(\) \{ \/\* 다음에 다시 해요 \*\/ \}\);/, '') // getToday: 아무것도 안 그려요
+    .replace(/return call\('punch', b\)\.catch\(function \(err\) \{/, '').replace(/return send\(body\)\.catch\(function \(err\) \{/, '') // punch() 안의 다시 보내기
+    .replace(/\}\)\.catch\(function \(e\) \{\s*if \(!mine\(\)\) return;/, '')
+    .replace(/\}\)\.catch\(function \(e\) \{ if \(JOIN\.gen !== gen\) return;/, '')
+    .replace(/\}\)\.catch\(function \(err\) \{\s*if \(gone\(\)\) return;/, '')
+    .replace(/\}\)\.catch\(function \(e\) \{ if \(!gone\(\)\) note\(e\.message\); \}\);/, '') // 입사 등록 확인
+    .replace(/\}\)\.catch\(function \(e\) \{ note\(e\.message\); \}\);/, '') // 처음 열기(이름 목록)
+    .replace(/\}\)\.catch\(function \(err\) \{ m\.className = 'rmsg bad'; m\.textContent = err\.message; \}\)/, ''); // 직원 코드 넣기
+  assert.deepEqual(rest.match(/[^\n]*\.catch\([^\n]*/g) || [], [], '막지 않은 오류 답이 있어요');
+  assert.equal((js.match(/\.catch\(here\(/g) || []).length, 19);
+  // 오류 답을 .then 의 둘째 인자로 받으면 위 검사를 비켜 가요: here 로 감싼 답 뒤에는 쓰지 않아요
+  assert.doesNotMatch(js, /\}\), function\b|here\(\w+\), function\b|here\(\w+, \w+\), function\b|\}, \w+\)\), function\b/);
 });
 
 test('화면: 비밀번호 없이 받은 가려진 오늘 기록이 먼저 왔어도, 뒤에 온 온전한 답(출근·퇴근 시각)을 써요', () => {
@@ -3269,20 +3397,54 @@ test('화면: 비밀번호 없이 받은 가려진 오늘 기록이 먼저 왔�
   const html = fs.readFileSync(path.join(__dirname, '..', 'Index.html'), 'utf8');
   // 빠르게 열기: getHome(이름, 번호)을 보낸 바로 뒤에 화면이 getToday(이름, '')도 보내요. 가벼운 그 답(가려짐)이 먼저 오면
   // S.loadedAt 이 getHome 을 보낸 때보다 늦어져, 온전한 답을 '찍는 사이에 온 옛 답'으로 알고 버렸어요(출근 시각이 안 보이고 [출근]이 살아 있음)
-  const m = /return call\('getHome', [^\n]*\n\s*if \(!S\.me \|\| S\.me\.name !== who\) return;\n[^\n]*\n\s*if \(([^\n]*)\) \{\n\s*S\.today = keepTimes\(h\.today\);\n\s*S\.loadedAt = Date\.now\(\);\n\s*renderToday\(\);\n\s*\} else if \(!S\.today\) \{/.exec(html);
+  const m = /var at = Date\.now\(\), n = S\.homeN = \(S\.homeN \|\| 0\) \+ 1;\n\s*return call\('getHome', [^\n]*\.then\(here\(function \(h\) \{\n(\s*if \(n < S\.homeGot\) return;)[^\n]*\n(\s*S\.homeGot = n;)\n[^\n]*\n\s*var old = ([^;\n]*);[^\n]*\n\s*var full = ([^\n]*);\n\s*if \(([^\n]*)\) \{\n\s*S\.today = keepTimes\(h\.today\);\n\s*S\.loadedAt = Date\.now\(\);\n\s*renderToday\(\);\n\s*\} else if \(([^\n]*)\) \{\n\s*S\.today = h\.today;/.exec(html);
   assert.ok(m, 'loadHome 의 오늘 기록 받기 줄');
-  assert.equal(m[1], '!S.busy && (S.loadedAt <= at || S.today && S.today.masked && !h.today.masked)');
-  const takes = (S, hMasked) => !!new Function('S', 'at', 'h', 'return ' + m[1] + ';')(S, 1000, { today: hMasked ? { masked: true } : { tIn: '09:58' } });
-  const full = { tIn: '09:58' }, masked = { masked: true };
+  // Index.html 에서 꺼낸 조건 그대로 돌려 봐요(1000 에, n 번째로 보낸 getHome 답이 왔을 때)
+  const does = (S, hToday, n) => new Function('S', 'at', 'n', 'h', 'var old = ' + m[3] + ';\nvar full = ' + m[4] + ";\nif (" + m[5] + ") return '그림';\nelse if (" + m[6] + ") return '넣어 둠';\nreturn '버림';")(S, 1000, n || 9, { today: hToday });
+  const whole = { sIn: '10:00', tIn: '09:58' }, old = { sIn: '10:00' }, masked = { sIn: '10:00', masked: true };
   assert.deepEqual([
-    takes({ busy: false, loadedAt: 900, today: full }, false), // 보통: 보낸 뒤 달라진 게 없어요
-    takes({ busy: false, loadedAt: 1000, today: null }, true),
-    takes({ busy: false, loadedAt: 1500, today: masked }, false), // 가려진 답이 먼저 온 뒤의 온전한 답: 써요
-    takes({ busy: false, loadedAt: 1500, today: masked }, true), // 둘 다 가려졌으면 먼저 온 것 그대로
-    takes({ busy: false, loadedAt: 1500, today: full }, false), // 보낸 뒤 출근·퇴근을 찍었어요: 찍은 결과가 맞아요
-    takes({ busy: false, loadedAt: 1500, today: null }, false),
-    takes({ busy: true, loadedAt: 900, today: masked }, false), // 찍는 중
-  ], [true, true, true, false, false, false, false]);
+    does({ busy: false, loadedAt: 900, today: old }, whole), // 보통: 보낸 뒤 달라진 게 없어요
+    does({ busy: false, loadedAt: 1000, today: null }, masked),
+    does({ busy: false, loadedAt: 1500, today: masked }, whole), // 가려진 답이 먼저 온 뒤의 온전한 답: 써요
+    does({ busy: false, loadedAt: 1500, today: masked }, { sIn: '10:00', masked: true }), // 둘 다 가려졌으면 먼저 온 것 그대로
+    does({ busy: false, loadedAt: 1500, today: whole }, old), // 보낸 뒤 출근·퇴근을 찍었어요: 찍은 결과가 맞아요
+    does({ busy: false, loadedAt: 1500, today: { sIn: '10:00', masked: true, tIn: '09:58' } }, old), // 찍은 뒤 다시 가려진 기록(찍은 시각은 남겨 둠)을 옛 답이 덮지 않아요
+    does({ busy: false, loadedAt: 1500, today: { sIn: '10:00', masked: true, tOut: '18:02' } }, old),
+    does({ busy: true, loadedAt: 900, today: masked }, whole), // 찍는 중: 가려진 기록뿐이면 온전한 답을 넣어 둬요(찍기가 실패해도 가려진 채로 남지 않게)
+    does({ busy: true, loadedAt: 900, today: null }, whole),
+    does({ busy: true, loadedAt: 900, today: whole }, old),
+    does({ busy: true, loadedAt: 900, today: { sIn: '10:00', masked: true, tIn: '09:58' } }, old),
+  ], ['그림', '그림', '그림', '버림', '버림', '버림', '버림', '넣어 둠', '넣어 둠', '버림', '버림']);
+  assert.equal(does({ busy: false, loadedAt: 1500, today: null }, whole), '그림', "오늘 기록이 아직 없으면 그려요('불러오는 중…'에 멈추지 않게)");
+  // 내 찍기 답을 버렸을 때(누른 뒤 [다른 사람] → 같은 이름): 그때까지 보낸 getHome(cut 번째까지)의 온전한 답은 찍기 전 기록일 수 있어 안 써요
+  assert.deepEqual([
+    does({ busy: false, loadedAt: 0, today: null, cut: 5 }, whole, 5),
+    does({ busy: false, loadedAt: 900, today: masked, cut: 5 }, whole, 4),
+    does({ busy: false, loadedAt: 0, today: null, cut: 5 }, { sIn: '10:00', masked: true }, 5), // 가려진 답에는 찍은 시각이 없어서 그대로 써요
+    does({ busy: false, loadedAt: 0, today: null, cut: 5 }, whole, 6), // 버린 뒤에 보낸 것은 써요
+  ], ['버림', '버림', '그림', '그림']);
+  assert.match(html, /S\.homePartial = !h\.requests \|\| old;[^\n]*\n\s*S\.pinOk = !!h\.requests && \$\('pin'\)\.value\.trim\(\) === pin;[^\n]*\n\s*if \(old && S\.pinOk\) again\(\);/, '안 쓴 대신 확인된 번호로 오늘 기록을 다시 받아요(번호가 바뀌었으면 넣을 때 다시 불러와요)');
+  // 먼저 보낸 getHome 답이 뒤에 보낸 것의 답보다 늦게 오면 버려요(번호 없이 받은 옛 답이 안내 띠·요청 목록을 다시 접지 않게)
+  const seq = (S, n) => new Function('S', 'n', m[1] + m[2] + "return '씀';")(S, n) || '버림';
+  const sq = {};
+  assert.deepEqual([seq(sq, 1), seq(sq, 3), seq(sq, 2), seq(sq, 3), seq(sq, 4), sq.homeGot], ['씀', '씀', '버림', '씀', '씀', 4]);
+  // 먼저 보낸 getHome 이 늦게 '오류'로 끝나도 같아요: 더 뒤에 보낸 답으로 그린 오늘 기록 줄을 오류 글로 덮지 않아요
+  const ce = /\}\)\)\.catch\(here\(function \(e\) \{ ([^\n]*) \}\)\);\n\s*\}\n\s*function loadToday\(\)/.exec(html);
+  assert.ok(ce, 'loadHome 의 오류 처리 줄');
+  const fail = (n, got) => { const el = { textContent: '출근 09:58' }; new Function('n', 'S', '$', 'e', ce[1])(n, { homeGot: got }, () => el, { message: '연결이 끊겼어요' }); return el.textContent; };
+  assert.deepEqual([fail(1, undefined), fail(2, 2), fail(3, 2), fail(1, 2)], ['연결이 끊겼어요', '연결이 끊겼어요', '연결이 끊겼어요', '출근 09:58'], '더 뒤에 보낸 답을 이미 받았으면 늦은 오류는 안 써요');
+  // 요청 목록을 따로 받는 것(loadReqs)은 번호 칸이 보낸 때 그대로일 때만 해요: 답을 기다리는 사이 치고 있던 번호(두 자리쯤)를 서버에 보내 틀린 번호로 세지 않아요
+  const lr = /\} else if \(([^\n]*)\) loadReqs\(\);[^\n]*\n\s*\}\)\)\.catch\(here\(function \(e\) \{ if \(!\(n < S\.homeGot\)\)/.exec(html);
+  assert.ok(lr, 'loadHome 끝의 요청 목록 받기 줄(번호 칸이 그대로일 때만)');
+  const reqs = (box, pin) => !!new Function('$', 'pin', 'return ' + lr[1] + ';')(() => ({ value: box }), pin);
+  assert.deepEqual([reqs('', ''), reqs('12', ''), reqs(' 4826 ', '4826'), reqs('48', '4826')], [true, false, true, false], '치는 중인 번호는 안 보내요(다 넣고 칸을 떠나면 그때 다시 불러와요)');
+  // 조용히 다시 받는 getToday 답도 같아요: 보낸 뒤에 찍었거나 더 새 기록을 받았으면 버려요(찍은 뒤 옛 '가려진' 답이 덮고, 그걸 또 옛 getHome 답이 덮지 않게)
+  const fr = html.slice(html.indexOf('function freshen()'), html.indexOf("$('pin').addEventListener('input'"));
+  const fm = /var at = Date\.now\(\);\n[^\n]*\n\s*call\('getToday', S\.me\.name, S\.pinOk \? \$\('pin'\)\.value\.trim\(\) : ''\)\.then\(here\(function \(t\) \{\n\s*if \(([^\n]*)\) return;[^\n]*\n\s*S\.today = keepTimes\(t\);\n\s*S\.loadedAt = Date\.now\(\);\n\s*renderToday\(\);/.exec(fr);
+  assert.ok(fm, 'freshen 의 getToday 답 받기 줄');
+  const drops = (S) => !!new Function('S', 'at', 'return ' + fm[1] + ';')(S, 1000);
+  assert.deepEqual([drops({ busy: false, loadedAt: 900 }), drops({ busy: false, loadedAt: 1000 }), drops({ busy: false, loadedAt: 0 }), drops({ busy: false, loadedAt: 1500 }), drops({ busy: true, loadedAt: 900 })],
+    [false, false, false, true, true], '보낸 뒤에 찍었거나(찍는 중이거나) 더 새 기록을 받았을 때만 버려요');
   // 찍은 결과와 [시작하기] 뒤에 찍힌 출근은 서버가 가리지 않고 줘요(그래서 위 줄이 찍은 결과를 덮지 않아요). 가리는 것은 비밀번호 없는 getToday · getHome 뿐이에요
   const code = fs.readFileSync(path.join(__dirname, '..', 'Code.gs'), 'utf8');
   assert.equal(code.split('maskToday_(').length - 1, 3, 'maskToday_ 는 정의 · getToday · getHome 세 곳뿐');
@@ -3294,6 +3456,38 @@ test('화면: 비밀번호 없이 받은 가려진 오늘 기록이 먼저 왔�
   assert.equal(g.gs.getToday('김민우', '').masked, true);
   assert.equal(g.gs.getHome('김민우', '').today.masked, true);
   assert.equal(g.gs.getHome('김민우', g.gs.findStaff_('김민우').pin).today.tIn, r.today.tIn);
+});
+
+test('화면: 늦게 온 이름 목록·입사 등록 확인 답이, 그 사이 [다른 사람]을 누르거나 이름을 고른 화면을 바꾸지 않아요', () => {
+  const fs = require('fs');
+  const path = require('path');
+  const html = fs.readFileSync(path.join(__dirname, '..', 'Index.html'), 'utf8');
+  const view = (shown) => (id) => ({ hidden: !shown.includes(id) });
+  // 빠르게 열기: 옛 이름 목록으로 내 화면을 연 뒤 [다른 사람]을 눌렀으면, 늦게 온 새 목록이 (매장·비밀번호 유무가 달라졌다고) 앞사람 화면을 다시 열지 않아요
+  const bt = /if \(early && S\.me\) \{\n[^\n]*\n\s*if \(([^\n]*)\) return \$\('pick'\)\.hidden \|\| show\('pick'\);\n[^\n]*\n\s*var meNow = null;/.exec(html);
+  assert.ok(bt, '처음 열기의 [다른 사람] 확인 줄');
+  const away = (shown, mode) => !!new Function('$', 'JOIN', 'return ' + bt[1] + ';')(view(shown), { mode: mode });
+  assert.deepEqual([away(['me'], 'join'), away(['pick'], 'join'), away(['lockCard'], 'mine'), away(['waitCard'], 'join'), away(['joinCard'], 'join'), away(['joinCard'], 'mine'), away(['joinCard'], 'first')],
+    [false, true, true, true, true, false, false], '내 화면·내 인사 정보 양식이 떠 있을 때만 바뀐 내 정보를 맞춰요');
+  // 입사 등록 확인(joinStatus): 답이 오기 전에 누가 이름을 골랐거나 양식을 열었거나, 기다리는 화면에서 [처음 화면]을 눌렀으면 그 화면을 바꾸지 않아요
+  const cj = html.slice(html.indexOf('function checkJoin(quiet)'), html.indexOf("$('waitCheck').addEventListener"));
+  const gm = /var w = !\$\('waitCard'\)\.hidden, gone = function \(\) \{ return ([^\n]*); \};\n\s*return call\('joinStatus', name, deviceId\(\)\)\.then\(function \(r\) \{\n\s*if \(gone\(\)\) return;\n/.exec(cj);
+  assert.ok(gm, 'checkJoin 의 떠났는지 확인 줄');
+  const gone = (w, shown) => !!new Function('$', 'w', 'return ' + gm[1] + ';')(view(shown), w);
+  assert.deepEqual([gone(true, ['waitCard']), gone(true, ['pick']), gone(true, ['me']), gone(true, ['joinCard']), gone(false, []), gone(false, ['pick']), gone(false, ['waitCard']), gone(false, ['me']), gone(false, ['joinCard'])],
+    [false, true, true, true, false, false, false, true, true]);
+  assert.match(cj, /S\.info = info;\s*renderNames\(\);\s*if \(gone\(\)\) return;\s*pick\(name\);/, '승인됐어도 이름 목록을 다시 받는 사이에 떠났으면 그 사람 화면을 열지 않아요');
+  assert.match(cj, /\}\)\.catch\(function \(e\) \{ if \(!gone\(\)\) note\(e\.message\); \}\);/, '늦은 오류 글도요');
+  // 사장님이 이름을 바꿔 승인했을 때: 확인을 겹쳐 보내(앱으로 돌아오자마자 [승인됐는지 확인]) 답이 두 번 와도, 방금 새 이름으로 옮긴 비밀번호를 두 번째 답이 지우지 않아요
+  const mv = /if \(r\.name && r\.name !== name\) \{\n[^\n]*\n([\s\S]*?)\n\s*if \(r\.state === 'wait'\) mem\.set\('att:join', r\.name\);/.exec(cj);
+  assert.ok(mv, '이름이 바뀌어 승인됐을 때 기억된 비밀번호를 옮기는 줄');
+  const box = { 'att:pin:옛이름': '4826' };
+  const fmem = { get: (k) => (k in box ? box[k] : null), set: (k, v) => { if (v == null) delete box[k]; else box[k] = v; } };
+  const move = () => new Function('mem', 'name', 'r', mv[1])(fmem, '옛이름', { name: '새이름' });
+  move();
+  assert.deepEqual(box, { 'att:pin:새이름': '4826' }, '기억된 비밀번호를 새 이름으로 옮겨요');
+  move(); // 겹쳐 보낸 두 번째 답(같은 옛 이름으로 물어본 것)
+  assert.deepEqual(box, { 'att:pin:새이름': '4826' }, '두 번째 답이 방금 옮긴 비밀번호를 지우지 않아요');
 });
 
 test('입사 승인: [직원]·휴무표(매장 묶음)에 들어가고, 등록한 폰과 비밀번호로 바로 찍혀요', () => {
