@@ -1792,6 +1792,68 @@ async function seen(x, sel) {
   await pcs.page.waitForTimeout(400);
   g.gs.MEMO_ = {};
   assert.deepEqual([g.gs.hrFind_('칠처음').holder, g.gs.hrFind_('칠처음').phone2], ['칠어머니', '010-1111-2222 업무용'], '예금주·추가 휴대폰을 덮어쓰지 않아요');
+  // 거울 쪽: 화면을 연 뒤 사장님이 [비번]을 비우고 인사 칸도 지웠어요(남이 차지한 것 같아서). 이름 목록은 다시 안 받아도 이름을 누르면 [시작하기]가 떠요.
+  // 그사이 [내 인사 정보]를 열어 둔 채 늦게 온 앞 양식의 답은 새 [시작하기] 양식 칸을 채우지 않아요
+  const chilRows = () => { const sh = g.sheet('의심기록'); const out = []; for (let r = 2; r <= sh.getLastRow(); r++) if (sh.rowDisplay(r)[1] === '칠처음') out.push(sh.rowDisplay(r)[2] + ': ' + sh.rowDisplay(r)[3]); return out; };
+  const chilBefore = chilRows().length; // 앞 걸음의 '새 폰 승인 요청' 줄은 그대로 있어요
+  await pcs.page.evaluate(() => localStorage.setItem('__slow:hrGet', '2500'));
+  await pcs.page.fill('#pin', '5791');
+  await pcs.page.click('#myInfoBtn');
+  await seen(pcs, '#joinCard:not([hidden])');
+  await pcs.page.waitForTimeout(400); // 서버는 이미 답했어요(화면에 늦게 와요)
+  await pcs.page.evaluate(() => localStorage.removeItem('__slow:hrGet'));
+  g.gs.adminSetPin('582941', '칠처음', '');
+  g.gs.hrWrite_(g.gs.hrFind_('칠처음').row, { phone: '', account: '' });
+  g.gs.MEMO_ = {};
+  await pcs.page.click('#joinBack');
+  await seen(pcs, '#hrGate:not([hidden])');
+  await pcs.page.waitForFunction(() => S.today && !S.busy);
+  assert.equal(await pcs.page.textContent('#hrGateGo'), '시작하기', "'인사 정보 넣기'가 아니에요(그러면 '아직 비밀번호가 없어요'로 막혀 맴돌아요)");
+  assert.equal(await pcs.page.textContent('#pinLabel'), '새 비밀번호 (숫자 4자리)');
+  await pcs.page.click('#hrGateGo');
+  await seen(pcs, '#joinCard:not([hidden])');
+  assert.equal(await pcs.page.textContent('#jTitle'), '처음 시작하기 · 인사 정보');
+  await pcs.page.waitForTimeout(2600); // 앞 양식의 늦은 답이 왔어요
+  for (const id of ['#jPhone', '#jAddr', '#jAccount', '#jHolder', '#jEmergency']) assert.equal(await pcs.page.inputValue(id), '', id + ': 앞 양식의 늦은 답이 채우지 않아요');
+  assert.equal(await pcs.page.evaluate(() => JOIN.loaded), false);
+  assert.equal(await pcs.page.isHidden('#joinMsg'), true, '늦은 답이 새 양식의 글도 건드리지 않아요');
+  await pcsPut([...pcsFill, ['#jPin', '4826'], ['#jPin2', '4826']]);
+  await pcs.page.check('#jAgree');
+  if (await pcs.page.isVisible('#jAgreeLoc')) await pcs.page.check('#jAgreeLoc');
+  await pcs.page.click('#jSend');
+  await pcs.page.locator('#note', { hasText: '비밀번호가 정해졌어요. 이제 출근을 누르세요' }).waitFor();
+  g.gs.MEMO_ = {};
+  assert.deepEqual([g.gs.findStaff_('칠처음').pin, g.gs.hrFind_('칠처음').phone], ['4826', '010-6789-1234'], '[시작하기]로 새 비밀번호와 인사 정보가 저장돼요');
+  assert.deepEqual(chilRows().slice(chilBefore), [], '비워진 뒤 새로 정한 번호를 틀린 비밀번호로 세지 않아요([의심기록] 새 줄 없음)');
+  // 새 눈 재확인 A5: [뒤로]로 닫은 뒤 늦게 온 답은 닫힌 양식 칸(매장 PC에 남의 전화·계좌)을 채우지 않아요
+  await pcs.page.evaluate(() => localStorage.setItem('__slow:hrGet', '2500'));
+  await pcs.page.fill('#pin', '4826');
+  await pcs.page.click('#myInfoBtn');
+  await seen(pcs, '#joinCard:not([hidden])');
+  await pcs.page.waitForTimeout(400);
+  await pcs.page.evaluate(() => localStorage.removeItem('__slow:hrGet'));
+  await pcs.page.click('#joinBack');
+  await pcs.page.waitForTimeout(2700); // 닫은 양식의 늦은 답이 왔어요
+  assert.deepEqual(await pcs.page.evaluate(() => [document.getElementById('jPhone').value, document.getElementById('jAccount').value, JOIN.loaded, JOIN.err]), ['', '', false, ''], '[뒤로] 뒤에 온 답은 버려요');
+  // 늦게 온 '오류' 답도 그 뒤에 연 양식에 빨간 글을 띄우거나 못 불러온 이유(JOIN.err)로 남지 않아요
+  const realGet = g.gs.hrGet;
+  g.gs.hrGet = () => { throw new Error('시험용 늦은 오류'); };
+  await pcs.page.evaluate(() => localStorage.setItem('__slow:hrGet', '2500'));
+  await pcs.page.fill('#pin', '4826');
+  await pcs.page.click('#myInfoBtn');
+  await seen(pcs, '#joinCard:not([hidden])');
+  await pcs.page.waitForTimeout(400); // 서버는 이미 오류로 답했어요(화면에 늦게 와요)
+  g.gs.hrGet = realGet;
+  await pcs.page.evaluate(() => localStorage.removeItem('__slow:hrGet'));
+  await pcs.page.click('#joinBack');
+  await pcs.page.fill('#pin', '4826');
+  await pcs.page.click('#myInfoBtn');
+  await pcs.page.waitForFunction(() => JOIN.loaded === true);
+  assert.equal(await pcs.page.inputValue('#jPhone'), '010-6789-1234');
+  await pcs.page.waitForTimeout(2700); // 앞 양식의 늦은 오류가 왔어요
+  assert.deepEqual(await pcs.page.evaluate(() => [JOIN.err, JOIN.loaded, document.getElementById('joinMsg').hidden]), ['', true, true], '늦은 오류는 지금 양식에 닿지 않아요');
+  await pcs.page.click('#joinBack');
+  assert.deepEqual(chilRows().slice(chilBefore), [], '[의심기록] 새 줄 없음');
   assert.deepEqual(pcs.errors, []);
   await pcs.page.close();
 

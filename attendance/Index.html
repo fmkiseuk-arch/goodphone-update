@@ -736,7 +736,8 @@
       renderNotices(h.notices || []);
       renderWishBar(h.wish);
       renderTg(h.tg, h.pre || null);
-      if (!S.me.pin && !h.first) { S.me.pin = true; renderPinBox(); } // 화면을 연 뒤 비밀번호가 정해졌어요([시작하기] 대신 비밀번호 칸)
+      // 화면을 연 뒤 비밀번호가 정해졌거나 비워졌어요(비워졌으면 폰에 기억된 옛 번호도 지워요). 방금 여기서 정한 뒤에 온 늦은 답은 버려요
+      if (!(h.first && S.pinAt > at) && (!!S.me.pin === !!h.first || h.first && S.pinFromMem)) { S.me.pin = !h.first; if (h.first) { mem.set('att:pin:' + S.me.name, null); $('pin').value = ''; S.pinFromMem = false; } renderPinBox(); }
       if ('hr' in h) S.gate = { first: !!h.first, hr: !!h.hr, missing: h.hrMissing || [], wait: !!h.hrWait, block: h.hrBlock !== false };
       renderGate();
       if (h.requests) renderReqs(h.requests);
@@ -1120,7 +1121,7 @@
       if (!S.me.pin || !S.me.agreed) { S.me.pin = true; S.me.agreed = true; renderPinBox(); }
       $('weakPin').hidden = !r.weakPin;
       S.today = r.today;
-      S.loadedAt = Date.now();
+      S.pinAt = S.loadedAt = Date.now();
       S.pinFromMem = false;
       var sub;
       if (r.type === 'in') {
@@ -2328,6 +2329,7 @@
     var first = mode === 'first'; // 비밀번호가 없는 처음 온 직원: 인사 정보를 넣으면서 비밀번호를 정해요
     var mine = mode === 'mine' || first;
     JOIN.mode = mode;
+    var gen = JOIN.gen = (JOIN.gen || 0) + 1; // 늦게 온 앞 양식의 답은 버려요
     JOIN.loaded = false; JOIN.err = '';
     if (onPC()) $('remember').checked = false; // 매장 PC에서는 정한 비밀번호를 기억하지 않아요
     var miss = (S.gate && S.gate.missing) || [];
@@ -2370,6 +2372,7 @@
       setLater();
       joinMsg('불러오는 중…');
       call('hrGet', S.me.name, $('pin').value.trim(), deviceId(), deviceLabel()).then(function (h) {
+        if (JOIN.gen !== gen) return;
         joinMsg('');
         JOIN.hasRrn = !!h.rrn;
         JOIN.hasStart = !!h.start;
@@ -2382,7 +2385,7 @@
         if (h.cash && !$('jBank').value && !$('jAccount').value) { $('jCash').checked = true; $('jCashUntil').value = h.cashUntil || ''; setLater(); }
         if (h.rrn) $('jRrn1').placeholder = h.rrn.slice(0, 6) + ' (그대로)';
         JOIN.loaded = true;
-      }).catch(function (e) { JOIN.err = e.message; joinMsg(e.message, true); });
+      }).catch(function (e) { if (JOIN.gen !== gen) return; JOIN.err = e.message; joinMsg(e.message, true); });
     } else {
       // 지점은 저절로 골라지지 않게 빈 칸부터(링크에 지점이 있으면 그 지점)
       $('jStore').innerHTML = '<option value="">지점을 골라주세요</option>' + S.info.stores.map(function (st) { return '<option>' + esc(st) + '</option>'; }).join('');
@@ -2430,6 +2433,7 @@
   $('hrGo').addEventListener('click', function () { openJoin(S.me && S.me.pin ? 'mine' : 'first'); });
   $('myInfoBtn').addEventListener('click', function () { openJoin(S.me && S.me.pin ? 'mine' : 'first'); });
   $('joinBack').addEventListener('click', function () {
+    JOIN.gen++;
     JF.forEach(function (id) { $(id).value = ''; }); // 주민번호를 화면에 남기지 않아요
     setPhoneRows('');
     clearErrs();
@@ -2440,7 +2444,7 @@
     e.preventDefault();
     if (JOIN.mode === 'mine' && !JOIN.loaded) { // 빈 칸으로 예금주·추가 번호를 덮어쓰지 않게
       if (onPC()) { JF.forEach(function (id) { $(id).value = ''; }); setPhoneRows(''); pick(S.me.name); return note(JOIN.err || '저장된 정보를 아직 못 불러왔어요. 다시 열어 주세요.'); } // 매장 PC: 쓴 칸을 비우고 닫아요
-      return joinMsg('저장된 정보를 아직 못 불러왔어요. [뒤로]를 누르고 다시 열어 주세요.', true);
+      return joinMsg((JOIN.err ? JOIN.err + ' ' : '저장된 정보를 아직 못 불러왔어요. ') + '[뒤로]를 누르고 다시 열어 주세요.', true);
     }
     var r1 = $('jRrn1').value.replace(/\D/g, ''), r2 = $('jRrn2').value.replace(/\D/g, '');
     var f = {
@@ -2491,7 +2495,7 @@
       } else if (first) {
         // 비밀번호가 정해졌고 이 폰이 등록됐어요. 이제 출근을 찍어요
         var who = S.me.name;
-        S.me.pin = true;
+        S.me.pin = true; S.pinAt = Date.now();
         if (f.agreeLoc) S.me.agreed = true;
         if (!onPC() && $('remember').checked) mem.set('att:pin:' + who, newPin); // 매장 PC에는 남기지 않아요
         $('jPin').value = $('jPin2').value = '';
@@ -2506,7 +2510,7 @@
     }).catch(function (err) {
       if (/님 폰으로 등록돼 있어요/.test(err.message)) mem.set('att:draft', null); // 남의 폰이었어요: 쓰던 내용을 이 폰에 남기지 않아요
       // 매장 PC에서 고쳐도 통과 못 하는 막힘(10분 잠금·(5/5)·사장님 확인·다른 폰이나 창이 있어야 함. 입사 등록·[시작하기]·내 인사 정보 모두): 쓴 칸(주민번호·계좌 등)을 비워 다음 사람에게 안 보이게
-      if (onPC() && /승인을 기다리|님 폰으로 등록돼|막혔어요|잠겼어요|5\/5\)|폰 확인이 안 돼요|방금 다른 폰에서|이미 비밀번호가 정해졌어요|퇴사 기록이 있어서|내 인사 정보는|직원 코드를 먼저|명단에 없는 이름|시트가 없어요|열쇠가 없어서/.test(err.message)) {
+      if (onPC() && /승인을 기다리|님 폰으로 등록돼|막혔어요|잠겼어요|5\/5\)|폰 확인이 안 돼요|이미 비밀번호가 정해졌어요|퇴사 기록이 있어서|내 인사 정보는|직원 코드를 먼저|명단에 없는 이름|시트가 없어요|열쇠가 없어서/.test(err.message)) {
         JF.forEach(function (id) { $(id).value = ''; });
         setPhoneRows('');
         $('jCash').checked = false; $('jCashUntil').value = ''; $('jAgree').checked = false; $('jAgreeLoc').checked = false;

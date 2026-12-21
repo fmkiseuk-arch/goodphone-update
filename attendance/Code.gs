@@ -4168,7 +4168,8 @@ function hrSave(name, pin, f) {
   f = f || {};
   // 화면이 [시작하기]로 보냈는데 그사이 비밀번호가 정해졌어요(매장 PC는 하루 종일 켜 둬요). 새로 정하려던 번호를 그 비밀번호와 견주지 않아요(틀린 횟수·[의심기록]·잠금 없이)
   // 방금 이 [시작하기]로 등록된 내 폰이면 막지 않고 원래 길로 가요(저장은 됐는데 답이 끊겨 다시 누름. 번호가 다르면 아래 비밀번호 확인이 틀린 횟수를 세요)
-  if (f.first === true && p.pin && !hasDev_(p, cleanDevId_(f.device))) throw new Error('이 이름은 이미 비밀번호가 정해졌어요. 화면을 새로고침한 뒤 다시 해 주세요. 본인이 정한 게 아니면 사장님께 말씀해 주세요.');
+  var taken = '이 이름은 이미 비밀번호가 정해졌어요. 화면을 새로고침한 뒤 비밀번호로 들어가세요. 방금 [저장하고 시작하기]가 됐다면 그때 정한 번호예요. 모르면 사장님께 물어보세요.';
+  if (f.first === true && p.pin && !hasDev_(p, cleanDevId_(f.device))) throw new Error(taken);
   // 비밀번호가 아직 없는 직원: 출근 전에 인사 정보부터 넣고, 여기서 정한 번호가 비밀번호가 돼요(이 폰도 내 폰으로 등록)
   var first = !p.pin;
   // 비밀번호가 없는 이름을 처음 차지할 때는 직원 코드도(링크가 새어도 남이 먼저 못 차지하게)
@@ -4200,7 +4201,8 @@ function hrSave(name, pin, f) {
       // 두 폰이 같은 이름을 동시에 차지하려 하면 먼저 저장한 쪽만
       forget_('staff');
       var again = person_(p.name);
-      if (again.pin) throw new Error('방금 다른 폰에서 이 이름의 비밀번호를 정했어요. 본인이 아니면 사장님께 말씀해 주세요.');
+      // 저장하는 사이 정해졌어요(다른 폰이 먼저, 또는 답이 끊겨 다시 누른 내 앞 요청). 잠금 밖 막기와 같은 글이에요
+      if (again.pin) throw new Error(taken);
       again.newPin = p.newPin;
       p = again;
     }

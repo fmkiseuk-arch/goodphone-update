@@ -3012,7 +3012,8 @@ test('화면: 매장 PC 입사 등록이 양식을 고쳐도 통과할 수 없�
   assert.match(line, /내 인사 정보는 비운 뒤 양식을 닫고 처음 화면에 막힌 이유를 보여 줘요/, '내 인사 정보는 빈 양식을 남기지 않아요');
   // 내 인사 정보를 열 때 불러오기부터 막히면(내 폰에서만·잠김 등) 저장은 서버까지 안 가요. 그래도 매장 PC는 쓴 칸을 비우고 닫아요
   assert.match(line, /내 인사 정보를 열 때 저장된 값을 불러오지 못했으면\(내 폰에서만·비밀번호를 여러 번 틀림·인터넷 끊김 등\) \[저장하기\]를 눌러도 저장하지 않아요\. 매장 PC에서는 그때 쓴 칸을 비우고 양식을 닫아 불러오지 못한 이유를 처음 화면에 보여 줘요/);
-  for (const s of ['같은 이름의 퇴사 기록', '방금 다른 폰에서 이 이름의 비밀번호를 정함', '화면을 연 뒤 이 이름의 비밀번호가 이미 정해짐', '내 인사 정보는 내 폰에서만', '시크릿 창이라 폰 확인이 안 됨', '직원 코드를 먼저 받아야 함', '주민번호 열쇠가 없어짐(사장님이 되살려야 함)']) assert.ok(line.includes(s), s);
+  for (const s of ['같은 이름의 퇴사 기록', '화면을 연 뒤나 저장하는 사이에 이 이름의 비밀번호가 이미 정해짐', '내 인사 정보는 내 폰에서만', '시크릿 창이라 폰 확인이 안 됨', '직원 코드를 먼저 받아야 함', '주민번호 열쇠가 없어짐(사장님이 되살려야 함)']) assert.ok(line.includes(s), s);
+  assert.ok(!line.includes('방금 다른 폰에서'), line);
   assert.match(line, /고쳐 보내면 되는 오류와, 인터넷이 끊기거나 사람이 많아 밀린 것처럼 다시 누르면 되는 실패는 쓴 칸을 그대로 둬요/);
   // 매장 PC 입사 등록을 고쳐 보낼 때 처음 정한 비밀번호가 다르면 한 번만 달라도 비워요(stuck[1]): '비밀번호를 처음 몇 번 틀린 것은 그대로'로 넓게 읽히지 않게
   assert.doesNotMatch(line, /입사 코드·주민번호·비밀번호를 처음 몇 번 틀린/);
@@ -3083,7 +3084,8 @@ test('화면: 매장 PC [시작하기]·내 인사 정보도 그 자리에서 �
     hr(first((g) => g.props.delete('hrKey')), '이지은', '2468'), // 주민번호 열쇠가 없어졌어요: 사장님이 되살려야 해요(맞는지 못 견줘도 본인은 안 막고, 저장할 때 막혀요)
     hr(pinSet, '이지은', '2468', { first: true }), // 화면이 [시작하기]로 보냈는데 그사이 비밀번호가 정해졌어요: 새로 정하려던 번호를 그 비밀번호와 견주지 않아요
   ];
-  assert.match(firstStuck[12], /^이 이름은 이미 비밀번호가 정해졌어요\. 화면을 새로고침한 뒤 다시 해 주세요\./);
+  // 폰확인 '안함' 가게·매장 PC는 [시작하기] 저장이 됐는데 답이 끊겨 다시 눌러도 이 글이에요: 방금 정한 번호일 수 있다고 말하고, 남이 차지한 것처럼 겁주지 않아요
+  assert.equal(firstStuck[12], '이 이름은 이미 비밀번호가 정해졌어요. 화면을 새로고침한 뒤 비밀번호로 들어가세요. 방금 [저장하고 시작하기]가 됐다면 그때 정한 번호예요. 모르면 사장님께 물어보세요.');
   for (let n = 0; n < 5; n++) assert.equal(hr(pinSet, '이지은', '2468', { first: true }), firstStuck[12], '틀린 횟수를 세지 않아요((3/5)가 붙거나 10분 잠기지 않아요)');
   assert.equal(suspects(pinSet).length, pinSus, '[의심기록]에 비밀번호 틀림을 남기지 않아요');
   // 옛 화면(f.first를 안 보내요)·[내 인사 정보]는 지금처럼: 사장님이 정한 번호로 저장돼요(잠기지도 않았어요)
@@ -3111,7 +3113,9 @@ test('화면: 매장 PC [시작하기]·내 인사 정보도 그 자리에서 �
   assert.match(firstStuck[1], /^여러 번 틀려서 10분 동안 막혔어요/);
   assert.match(firstStuck[2], /직원 코드를 먼저 넣어주세요/);
   assert.match(firstStuck[3], /직원 코드를 여러 번 틀려서 10분 동안 막혔어요/);
-  assert.match(firstStuck[4], /방금 다른 폰에서 이 이름의 비밀번호를 정했어요/);
+  // 새 눈 재확인 A4: 저장하는 사이(잠금 안) 정해진 것도 같은 글이에요. 답이 끊겨 다시 누른 본인에게 남이 차지한 것처럼 읽히지 않게요
+  assert.equal(firstStuck[4], firstStuck[12]);
+  assert.ok(!html.includes('방금 다른 폰에서') && !fs.readFileSync(path.join(__dirname, '..', 'Code.gs'), 'utf8').includes('방금 다른 폰에서'), "옛 글 '방금 다른 폰에서'는 어디에도 없어요");
   assert.match(firstStuck[5], /같은 이름의 퇴사 기록이 있어서 사장님이 확인하는 중이에요/);
   assert.match(firstStuck[6], /이 브라우저에서는 폰 확인이 안 돼요/);
   assert.match(firstStuck[7], /^내 인사 정보는 출퇴근을 찍는 내 폰\(등록된 폰\)에서만 볼 수 있어요\. 이 폰을 쓰려면 사장님 승인이/);
@@ -3164,7 +3168,8 @@ test('화면: 매장 PC [시작하기]·내 인사 정보도 그 자리에서 �
   busy.setLockBusy(true);
   const retry = [hr(busy, '김민우', '0123'), 'NetworkError: Connection failure due to HTTP 0', 'Lock timeout: another process was holding the lock for too long.', 'Exceeded maximum execution time'];
   assert.match(retry[0], /잠깐 밀렸어요/);
-  for (const list of [firstStuck, mineStuck, firstFix, mineFix, retry]) assert.equal(list.length, new Set(list).size, '장면마다 다른 글이에요: ' + list.join(' / '));
+  for (const list of [mineStuck, firstFix, mineFix, retry]) assert.equal(list.length, new Set(list).size, '장면마다 다른 글이에요: ' + list.join(' / '));
+  assert.equal(new Set(firstStuck).size, firstStuck.length - 1, '[시작하기] 막힘은 비밀번호가 이미 정해진 두 장면(화면을 연 뒤 · 저장하는 사이)만 같은 글이에요');
   for (const m of [...firstFix, ...retry]) assert.equal(after('first', m), null, '[시작하기] 고치면 되는 오류: ' + m);
   for (const m of [...mineFix, ...retry]) assert.equal(after('mine', m), null, '내 인사 정보 고치면 되는 오류: ' + m);
   for (const m of retry) assert.equal(after('join', m), null, '입사 등록 다시 누르면 되는 실패: ' + m);
@@ -3181,10 +3186,11 @@ test('화면: 매장 PC [시작하기]·내 인사 정보도 그 자리에서 �
     return { out, el, rows, went, said };
   };
   // 폰: 저장하지 않고 [뒤로]를 눌러 다시 열라고 해요(본인 폰이라 쓴 칸은 그대로)
-  for (const err of ['', 'NetworkError: Connection failure due to HTTP 0']) {
+  // 못 불러온 이유(내 폰에서만 · 잠겼어요 · 인터넷)가 있으면 그 이유를 먼저 보이고, 할 일([뒤로] → 다시 열기)은 늘 붙여요(새 눈 재확인 A3: 비밀번호 틀림·인터넷 끊김은 그게 해결책이에요)
+  for (const err of ['', 'NetworkError: Connection failure due to HTTP 0', '내 인사 정보는 출퇴근을 찍는 내 폰에서만 볼 수 있어요.']) {
     const r = send({ mode: 'mine', loaded: false, err }, false);
     assert.equal(r.out, undefined);
-    assert.deepEqual([r.said, r.el, r.went], [[['저장된 정보를 아직 못 불러왔어요. [뒤로]를 누르고 다시 열어 주세요.', true]], {}, []]);
+    assert.deepEqual([r.said, r.el, r.went], [[[(err ? err + ' ' : '저장된 정보를 아직 못 불러왔어요. ') + '[뒤로]를 누르고 다시 열어 주세요.', true]], {}, []], err);
   }
   // 매장 PC: [내 인사 정보]를 열 때 hrGet 이 hrSave 와 같은 글로 먼저 막혀요(그래서 hrSave 까지 안 가요). 그 글을 못 보고 칸을 채워 저장을 눌러도
   // 저장하지 않고 쓴 칸을 비운 뒤 양식을 닫아 불러오지 못한 이유를 처음 화면에 보여요(다음 사람에게 안 보이게. 다시 열면 새로 불러와요)
@@ -3204,7 +3210,33 @@ test('화면: 매장 PC [시작하기]·내 인사 정보도 그 자리에서 �
   }
   for (const j of [{ mode: 'mine', loaded: true }, { mode: 'first' }, { mode: 'join' }]) for (const pcOn of [true, false]) assert.equal(send(j, pcOn).out, '보냄', JSON.stringify(j));
   const oj = html.slice(html.indexOf('function openJoin('), html.indexOf("$('jCash').addEventListener('change'"));
-  assert.match(oj, /JOIN\.loaded = false; JOIN\.err = '';[\s\S]*call\('hrGet'[\s\S]*JOIN\.loaded = true;\s*\}\)\.catch\(function \(e\) \{ JOIN\.err = e\.message;/, '열 때 false, 다 불러온 뒤에 true, 못 불러온 이유는 남겨 둬요');
+  assert.match(oj, /JOIN\.loaded = false; JOIN\.err = '';[\s\S]*call\('hrGet'[\s\S]*JOIN\.loaded = true;\s*\}\)\.catch\(function \(e\) \{ if \(JOIN\.gen !== gen\) return; JOIN\.err = e\.message;/, '열 때 false, 다 불러온 뒤에 true, 못 불러온 이유는 남겨 둬요');
+  // 늦게 온 앞 양식의 답(다른 사람 · 다른 양식)은 지금 열린 양식 칸을 채우거나 저장 막기를 풀지 않아요
+  assert.match(oj, /var gen = JOIN\.gen = \(JOIN\.gen \|\| 0\) \+ 1;[\s\S]*call\('hrGet'[^\n]*\.then\(function \(h\) \{\s*if \(JOIN\.gen !== gen\) return;/, '열 때마다 번호를 올리고, 답이 오면 번호부터 봐요');
+  const jb = html.slice(html.indexOf("$('joinBack').addEventListener"), html.indexOf("$('joinForm').addEventListener('submit'"));
+  assert.match(jb, /JOIN\.gen\+\+;/, '[뒤로]로 닫아도 앞 답을 버려요');
+  // 화면을 연 뒤 비밀번호가 정해졌거나(사장님 [비번] · 다른 폰 [시작하기]) 사장님이 비웠어요: 이름 목록을 다시 안 받아도 양쪽 다 바로잡아요.
+  // 비워졌으면 [시작하기]·'새 비밀번호' 칸으로(그대로 두면 [내 인사 정보]가 '아직 비밀번호가 없어요'로 막혀 새로고침 전까지 맴돌아요)
+  const lh = html.slice(html.indexOf('function loadHome('), html.indexOf('function loadToday('));
+  const fix = lh.match(/\n\s*(if \(!\(h\.first && S\.pinAt > at\) && \(!!S\.me\.pin === !!h\.first \|\| h\.first && S\.pinFromMem\)\) \{[^\n]*renderPinBox\(\); \})/);
+  assert.ok(fix, '정해짐 · 비워짐 양쪽을 봐요');
+  const sync = (had, first, o) => {
+    const S = { me: { name: '김민우', pin: had }, pinFromMem: !o || o.fromMem !== false, pinAt: o && o.pinAt }, el = { pin: { value: '1234' } }, mem = {}, drew = [];
+    new Function('S', 'h', '$', 'mem', 'renderPinBox', 'at', fix[1])(S, { first }, (id) => el[id], { set: (k, v) => { mem[k] = v; } }, () => drew.push(1), 1000);
+    return [S.me.pin, el.pin.value, 'att:pin:김민우' in mem ? mem['att:pin:김민우'] : '그대로', S.pinFromMem, drew.length];
+  };
+  assert.deepEqual(sync(false, undefined), [true, '1234', '그대로', true, 1], '화면을 연 뒤 정해졌어요');
+  assert.deepEqual(sync(true, true), [false, '', null, false, 1], '비워졌어요: 옛 비밀번호 칸·기억을 지우고 다시 그려요');
+  assert.deepEqual(sync(true, undefined), [true, '1234', '그대로', true, 0]);
+  assert.deepEqual(sync(false, true, { fromMem: false }), [false, '1234', '그대로', false, 0], '처음 온 직원이 직접 넣던 새 번호는 그대로');
+  // 새 눈 재확인 A1: 방금 이 화면에서 비밀번호를 정했는데([출근] · [저장하고 시작하기]) 그 전에 보낸 늦은 답(first)이 오면 방금 기억한 번호를 지우지 않아요
+  assert.deepEqual(sync(true, true, { pinAt: 1001 }), [true, '1234', '그대로', true, 0], '늦은 답은 버려요');
+  assert.deepEqual(sync(true, true, { pinAt: 999 }), [false, '', null, false, 1], '정한 뒤에 보낸 답이면 진짜 비워진 거예요');
+  // 새 눈 재확인 A2: 이름 목록이 이미 '비밀번호 없음'으로 온 길(다시 열기)에서도 폰에 기억된 옛 번호를 '새 비밀번호' 칸에 남기지 않아요
+  assert.deepEqual(sync(false, true), [false, '', null, false, 1], '사장님이 비운 옛 번호가 그대로 다시 비밀번호가 되지 않게');
+  // 이 화면에서 비밀번호가 정해진 때를 적어 둬요([출근]으로 정함 · [저장하고 시작하기])
+  assert.match(html, /if \(!S\.me\.pin \|\| !S\.me\.agreed\) \{ S\.me\.pin = true; S\.me\.agreed = true; renderPinBox\(\); \}\s*\$\('weakPin'\)\.hidden = !r\.weakPin;\s*S\.today = r\.today;\s*S\.pinAt = S\.loadedAt = Date\.now\(\);/);
+  assert.match(html, /var who = S\.me\.name;\s*S\.me\.pin = true; S\.pinAt = Date\.now\(\);/);
 });
 
 test('입사 승인: [직원]·휴무표(매장 묶음)에 들어가고, 등록한 폰과 비밀번호로 바로 찍혀요', () => {
