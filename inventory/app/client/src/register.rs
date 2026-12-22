@@ -1,4 +1,5 @@
-//! 미리 검사(`check`)와 [등록] → 보내기 대기. [등록]은 보내기 펌프와 같은 잠금을 잡아요(두 번 눌러도 하나씩).
+//! 미리 검사(`check`)와 [등록] → 보내기 대기. [등록]의 저장은 `intake_lock`으로 하나씩 하고(두 번 눌러도 하나), 보내기만 펌프 잠금을
+//! 기다려요: 펌프가 앞 입고의 사진을 올리는 중이어도 입고는 바로 보내기 대기에 남아요(설계 5-1).
 
 use crate::draft::{unit_of, Draft, DraftPhone};
 use crate::http::{shown, Shown};
@@ -10,9 +11,13 @@ use serde::Serialize;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::path::Path;
+use std::time::Duration;
 
 /// 한 묶음의 가장 많은 대수(약속 0-5).
 pub const UNITS_MAX: usize = 500;
+
+/// [등록]이 저장한 뒤 보낼 차례(펌프 잠금)를 기다리는 시간. 바로 포기하지 않는 까닭: 받은 답의 화면에만 [카톡으로 보내기]가 있어요.
+const SEND_WAIT: Duration = Duration::from_secs(10);
 
 /// 앱이 [등록] 전에 막은 까닭.
 #[derive(Debug, Serialize)]
@@ -27,6 +32,9 @@ fn refuse(code: &str, message: &str) -> Refused {
 }
 
 const WARN_CLOCK_IN: &str = "출근을 찍었는지 확인해 주세요";
+
+/// 라벨 사진이 없는 손으로 넣은 번호: 같은 번호를 사진과 같이 한 번 더 넣으면 그 사진이 붙어요(`Draft::attach`).
+const MANUAL_PHOTO: &str = "손으로 넣은 번호는 라벨 사진이 있어야 해요. [← 2/3으로] → [더 찍기] → 라벨을 네모에 맞추고 [직접 넣기]로 같은 번호를 한 번 더 넣어 주세요";
 
 fn is_manual(source: &str) -> bool {
     matches!(read_code(source), Some("manual") | Some("corrected") | None)
@@ -73,8 +81,22 @@ impl AppCore {
     }
 
     /// [등록]: 막을 것을 보고 → 사진 사본 → 보내기 대기에 저장 → 초안 지우기 → 한 번 보내 봐요.
+    /// 보낼 차례가 `SEND_WAIT` 안에 오지 않으면 보내는 중인 줄을 그대로 돌려줘요(다음 펌프가 남은 사진보다 먼저 보내요).
     pub fn register(&self, retyped: &BTreeMap<String, String>) -> Result<Item, Refused> {
-        let _g = self.pump_lock();
+        let item = self.register_save(retyped)?;
+        if let Some(_g) = self.pump_lock_within(SEND_WAIT) {
+            // 기다리는 동안 펌프가 먼저 보냈으면(받음·고칠 것 있음·로그인 기다림) 또 보내지 않아요.
+            if self.item(&item.batch_id).map(|x| x.state == State::Sending && x.hold.is_none()).unwrap_or(false) {
+                self.send_one(&item.batch_id);
+            }
+        }
+        Ok(self.item(&item.batch_id).unwrap_or(item))
+    }
+
+    /// [등록]의 저장까지(통신하지 않아요). 초안을 읽고 보내기 대기에 옮길 때까지 `intake_lock`을 잡아서, 두 번 눌러도 둘째는
+    /// 초안이 없어요(`empty`). 줄을 먼저 저장하고 초안을 지워서, 그 사이에 앱이 꺼져도 입고는 보내기 대기에 남아요.
+    fn register_save(&self, retyped: &BTreeMap<String, String>) -> Result<Item, Refused> {
+        let _g = self.intake_lock();
         let d = match self.draft() {
             Some(d) if !d.phones.is_empty() => d,
             _ => return Err(refuse("empty", "찍은 폰이 없어요")),
@@ -103,7 +125,7 @@ impl AppCore {
             .map(|p| p.phone.number.clone())
             .collect();
         if !no_photo.is_empty() {
-            return Err(Refused { numbers: no_photo, ..refuse("manual_photo", "손으로 넣은 번호는 라벨 사진이 있어야 해요") });
+            return Err(Refused { numbers: no_photo, ..refuse("manual_photo", MANUAL_PHOTO) });
         }
         let declared = match d.declared_count {
             Some(n) if n <= 9999 => n,
@@ -229,9 +251,8 @@ impl AppCore {
                 None => Some(item.clone()),
             })
             .map_err(save_err)?;
-        let _ = self.store().remove("draft.json");
-        self.send_one(&d.batch_id);
-        Ok(self.item(&d.batch_id).unwrap_or(item))
+        let _ = self.store().remove_if::<Draft>("draft.json", |x| x.batch_id == d.batch_id);
+        Ok(item)
     }
 
     /// 한 번만 띄울 경고: 묶음이 보내는 중으로 남았고 오늘 출근 기록이 없으면 "출근을 찍었는지 확인해 주세요".

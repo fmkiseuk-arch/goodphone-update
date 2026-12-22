@@ -14,7 +14,9 @@ use serde_json::{json, Map, Value};
 use std::collections::HashMap;
 use std::io;
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, RwLock};
+use std::time::{Duration, Instant};
 
 /// 공용 폰 최근 이름 단추 수(화면 U4).
 pub const RECENT_NAMES_MAX: usize = 5;
@@ -89,14 +91,45 @@ pub struct LogoutBlocked {
 
 const WAIT_MESSAGE: &str = "관리자 승인을 기다리고 있어요";
 
+/// 그 일의 열쇠가 끝났나(공용 폰의 일 열쇠는 24시간). 언제 끝나는지 모르면 끝나지 않은 것으로 봐요.
+pub(crate) fn batch_ended(me: Option<&Value>, now_ms: i64) -> bool {
+    let until = me.and_then(|m| m["session"]["expires_at"].as_i64()).unwrap_or(0);
+    until > 0 && until <= now_ms
+}
+
+/// 펌프 잠금을 기한을 두고 기다릴 때 다시 잡아 보는 사이.
+const PUMP_POLL: Duration = Duration::from_millis(20);
+
+/// 펌프 잠금을 기다리는 동안 세워 두는 표시(잡았거나 그만두면 내려요).
+struct PumpWait<'a>(&'a AtomicUsize);
+
+impl PumpWait<'_> {
+    fn new(n: &AtomicUsize) -> PumpWait<'_> {
+        n.fetch_add(1, Ordering::SeqCst);
+        PumpWait(n)
+    }
+}
+
+impl Drop for PumpWait<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
 pub struct AppCore {
     store: Store,
     api: RwLock<Arc<Api>>,
     clock: Arc<dyn PhoneClock>,
     timeouts: Timeouts,
     pump: Mutex<()>,
+    /// 펌프 잠금을 기다리는 쪽의 수.
+    pump_waits: AtomicUsize,
+    /// 펌프 잠금을 못 잡아 다음 펌프에 맡긴 줄이 있나.
+    pump_left: AtomicBool,
+    intake: Mutex<()>,
     epoch: Mutex<()>,
     sales: Mutex<()>,
+    stocktake: Mutex<()>,
     calls: Mutex<HashMap<String, u32>>,
 }
 
@@ -198,8 +231,12 @@ impl AppCore {
             clock,
             timeouts: t,
             pump: Mutex::new(()),
+            pump_waits: AtomicUsize::new(0),
+            pump_left: AtomicBool::new(false),
+            intake: Mutex::new(()),
             epoch: Mutex::new(()),
             sales: Mutex::new(()),
+            stocktake: Mutex::new(()),
             calls: Mutex::new(HashMap::new()),
         })
     }
@@ -239,9 +276,50 @@ impl AppCore {
         *self.api.write().unwrap_or_else(|e| e.into_inner()) = api;
     }
 
-    /// 보내기 펌프·고치기·로그아웃·[등록]을 하나씩 하게 하는 잠금.
+    /// 보내기 펌프·고치기·로그아웃과 [등록]의 보내기를 하나씩 하게 하는 잠금. 펌프는 기다리는 쪽이 있으면 줄 사이(`pump_waited`)와
+    /// 사진 사이(`pump_wanted`)에서 비켜 줘요.
     pub fn pump_lock(&self) -> MutexGuard<'_, ()> {
+        let _w = PumpWait::new(&self.pump_waits);
         self.pump.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// 펌프 잠금을 `limit`까지만 기다려서 잡아요. 그때까지 못 잡으면 `None`.
+    pub(crate) fn pump_lock_within(&self, limit: Duration) -> Option<MutexGuard<'_, ()>> {
+        let _w = PumpWait::new(&self.pump_waits);
+        let t0 = Instant::now();
+        loop {
+            if let Some(g) = self.try_pump_lock() {
+                return Some(g);
+            }
+            if t0.elapsed() >= limit {
+                self.set_pump_left(true);
+                return None;
+            }
+            std::thread::sleep(PUMP_POLL);
+        }
+    }
+
+    /// 펌프 잠금을 지금 기다리는 쪽이 있나.
+    pub(crate) fn pump_waited(&self) -> bool {
+        self.pump_waits.load(Ordering::SeqCst) > 0
+    }
+
+    /// 남은 사진보다 먼저 할 것이 있나: 지금 기다리는 쪽이나, 다음 펌프에 맡긴 줄.
+    pub(crate) fn pump_wanted(&self) -> bool {
+        self.pump_waited() || self.pump_left.load(Ordering::SeqCst)
+    }
+
+    /// 펌프 잠금을 못 잡은 [등록]·[처리]가 그 줄을 다음 펌프에 맡겨요(`true`): 사진을 올리던 펌프는 거기서 멈춰요. 새로 시작한 펌프는 줄부터
+    /// 보내니까 내려요(`false`).
+    pub(crate) fn set_pump_left(&self, left: bool) {
+        self.pump_left.store(left, Ordering::SeqCst);
+    }
+
+    /// 입고를 초안 ↔ 보내기 대기로 옮기는 일, 초안 고치기, 사진 파일 지우기를 하나씩 하게 하는 잠금: 같은 초안을 두 번 옮기거나,
+    /// 옮기는 중에 붙은 폰을 초안과 같이 지우거나, 옮기는 중인 입고의 사진 사본을 지우지 않게 해요. 로그아웃 말고는 통신하는 동안
+    /// 잡지 않아요([등록]이 사진 올리기를 기다리지 않게). 펌프 잠금과 같이 잡을 때는 펌프 잠금이 먼저예요.
+    pub fn intake_lock(&self) -> MutexGuard<'_, ()> {
+        self.intake.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     /// 판 번호 기록(`seen_epochs`·`jobs.json`)을 하나씩 고치게 하는 잠금. 통신하는 동안에는 잡지 않아요.
@@ -252,6 +330,11 @@ impl AppCore {
     /// 상담 자료 확인(받기·폰에 쓰기)을 하나씩 하게 하는 잠금(앱을 켤 때 미리 받기와 [상담] 확인이 겹치지 않게).
     pub(crate) fn sales_lock(&self) -> MutexGuard<'_, ()> {
         self.sales.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// 재고조사 초안을 읽고 고쳐 쓰는 일을 하나씩 하게 하는 잠금. 통신하는 동안에는 잡지 않아요.
+    pub(crate) fn stocktake_lock(&self) -> MutexGuard<'_, ()> {
+        self.stocktake.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     /// 펌프 잠금을 기다리지 않고 잡아 봐요.
@@ -376,6 +459,22 @@ impl AppCore {
         }
     }
 
+    /// 끝난 일 열쇠와 그 `me`를 치워요(펌프 끝에 불러요). 두면 일마다 하나씩 쌓여서, 답마다 다시 쓰는 `local.json`이 계속 커져요.
+    /// 그 일이 보내기 대기에 있으면 서버가 끝난 열쇠를 거절한 때처럼 이름·비밀번호를 다시 기다려요.
+    pub(crate) fn prune_batch_keys(&self) {
+        let now = self.server_now_ms();
+        let keys = self.store.keys().batch;
+        let ended: Vec<String> =
+            self.store.local().batch_me.iter().filter(|(_, m)| batch_ended(Some(m), now)).map(|(b, _)| b.clone()).collect();
+        if ended.is_empty() {
+            return;
+        }
+        // 그사이 다시 로그인해서 새로 받은 열쇠와 `me`는 남겨요.
+        if self.store.update_keys(|k| k.batch.retain(|b, t| !ended.contains(b) || keys.get(b) != Some(t))).is_ok() {
+            let _ = self.store.update_local(|l| l.batch_me.retain(|b, m| !ended.contains(b) || !batch_ended(Some(m), now)));
+        }
+    }
+
     /// 공용 폰: 그 묶음의 batch 열쇠, 아니면 기기 열쇠.
     pub fn key_for(&self, batch_id: Option<&str>) -> Option<Key> {
         let k = self.store.keys();
@@ -387,7 +486,7 @@ impl AppCore {
         k.device.map(Key)
     }
 
-    /// 기기 열쇠, 없으면 기한이 가장 늦은 batch 열쇠(그 묶음 번호와 같이).
+    /// 기기 열쇠, 없으면 아직 안 끝난 것 중 기한이 가장 늦은 batch 열쇠(그 묶음 번호와 같이).
     fn pick_key(&self) -> Option<(Key, Option<String>)> {
         let k = self.store.keys();
         if let Some(d) = k.device {
@@ -395,13 +494,15 @@ impl AppCore {
         }
         let local = self.store.local();
         let expires = |b: &str| local.batch_me.get(b).and_then(|m| m["session"]["expires_at"].as_i64()).unwrap_or(0);
+        let now = self.server_now_ms();
         k.batch
             .iter()
+            .filter(|(b, _)| !batch_ended(local.batch_me.get(*b), now))
             .max_by_key(|(b, _)| expires(b))
             .map(|(b, t)| (Key(t.clone()), Some(b.clone())))
     }
 
-    /// 기기 열쇠, 없으면 `local.batch_me`의 `session.expires_at`이 가장 늦은 batch 열쇠.
+    /// 기기 열쇠, 없으면 아직 안 끝난 것 중 `local.batch_me`의 `session.expires_at`이 가장 늦은 batch 열쇠.
     pub fn any_key(&self) -> Option<Key> {
         self.pick_key().map(|(k, _)| k)
     }
@@ -422,12 +523,13 @@ impl AppCore {
         let io_err = |_| Shown::new("storage", "폰에 저장하지 못했어요. 저장 공간을 확인해 주세요");
         match &batch {
             Some(b) => {
-                self.store.update_keys(|k| {
-                    k.batch.insert(b.clone(), token.to_string());
-                })
-                .map_err(io_err)?;
+                // `me`를 먼저 적어요: 끝난 열쇠를 치우는 쪽(`prune_batch_keys`)이 앞 `me`를 보고 새 열쇠를 지우지 않게.
                 self.store.update_local(|l| {
                     l.batch_me.insert(b.clone(), me_v.clone());
+                })
+                .map_err(io_err)?;
+                self.store.update_keys(|k| {
+                    k.batch.insert(b.clone(), token.to_string());
                 })
                 .map_err(io_err)?;
             }
@@ -448,8 +550,14 @@ impl AppCore {
             l.me = Some(me_v.clone());
             if has_person {
                 l.work_day = work.map(|w| (day, w));
+            } else {
+                // 공용 폰의 기기 열쇠로는 받을 이동 수를 다시 물을 수 없어요: 앞 사람의 수를 남기지 않아요.
+                l.incoming = None;
             }
         });
+        if let Some(shared) = me.device["shared"].as_bool() {
+            self.align_rows(shared, has_person);
+        }
     }
 
     /// 이름·비밀번호 로그인(60초까지 기다려요). 저절로 다시 보내지 않아요.
@@ -570,6 +678,8 @@ impl AppCore {
     /// 서버의 답과 상관없이 폰의 열쇠를 지워요(설치 번호는 그대로).
     pub fn logout(&self, discard_confirms: u8) -> Result<(), LogoutBlocked> {
         let _g = self.pump_lock();
+        // 저장하는 중인 [등록]은 끝난 뒤에 세고, 세고 나서 열쇠를 지울 때까지 새로 저장하지 못하게 해요.
+        let _i = self.intake_lock();
         let mut unsent = Vec::new();
         let mut unreadable = Vec::new();
         let mut actions = 0;
@@ -623,6 +733,7 @@ impl AppCore {
             l.me = None;
             l.batch_me.clear();
             l.work_day = None;
+            l.incoming = None;
         });
         Ok(())
     }
@@ -688,6 +799,7 @@ impl AppCore {
         if !is_uuid_v4(&d.batch_id) {
             return Err(Shown::new("bad_request", "입고 번호가 틀려요"));
         }
+        let _g = self.intake_lock();
         let outbox = self.store.dir().join(format!("outbox/{}.json", d.batch_id));
         let mut registered = false;
         self.store
@@ -708,6 +820,7 @@ impl AppCore {
 
     /// 스캐너를 열기 전에 이번 라운드의 통신사와 `scanning`을 먼저 저장해요.
     pub fn draft_begin_scan(&self, carrier: &str) -> Result<Draft, Shown> {
+        let _g = self.intake_lock();
         let now = self.now_ms();
         self.store
             .update_if::<Draft>("draft.json", |cur| {
@@ -734,6 +847,7 @@ impl AppCore {
         if let Some(model) = scan.device.as_ref().and_then(|d| d.model.as_deref()).and_then(|m| clean_text(m, NAME_MAX)) {
             let _ = self.store.update_local(|l| l.device_model = Some(model));
         }
+        let _g = self.intake_lock();
         let now = self.now_ms();
         self.store
             .update_if::<Draft>("draft.json", |cur| {

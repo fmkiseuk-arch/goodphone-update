@@ -3,8 +3,9 @@ mod support;
 
 use goodphone_client::draft::AppModel;
 use goodphone_client::extra::kakao_header;
+use goodphone_client::ids::uuid_v4;
 use goodphone_client::outbox::State;
-use goodphone_client::session::{kst_date, kst_md_hm};
+use goodphone_client::session::{kst_date, kst_md_hm, LoginOutcome};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use support::app::{device_key, direct, draft_with, galaxy, jpeg, logged_in, me_value, received, stub_core, supplier_id};
@@ -190,6 +191,82 @@ fn status_counts_unreadable() {
     assert_eq!(st["outbox"]["unreadable"], 1, "{st}");
     assert_eq!(st["version"], "0.7.4");
     assert_eq!(st["signed_in"], true);
+}
+
+/// APPCLIENT-X1: [해제]된 공용 폰은 기기 열쇠가 없어요. 지난 일 열쇠가 남아 있어도 로그인한 것이 아니에요(로그인 화면이 열려야 해요).
+#[test]
+fn signed_in_needs_the_device_key() {
+    let t = TempDir::new();
+    let core = stub_core(&closed_base(), t.path(), TestClock::at(T0));
+    core.store()
+        .update_keys(|k| {
+            k.batch.insert("일".into(), "gp1_job".into());
+        })
+        .unwrap();
+    assert_eq!(core.status()["signed_in"], true);
+    core.store().update_keys(|k| k.device = None).unwrap();
+    assert_eq!(core.status()["signed_in"], false);
+    assert_eq!(core.store().keys().batch.len(), 1, "일 열쇠는 그대로 둬요");
+}
+
+/// APPCLIENT-3: 공용 폰의 일 열쇠는 24시간이면 끝나요. 끝난 열쇠로 [최근 입고]를 물어 '입고를 시작한 지 24시간이 지났어요'를 띄우지 않고,
+/// 펌프가 치워서 폰의 파일이 일마다 커지지 않아요.
+#[test]
+fn ended_job_keys_are_not_used_and_are_cleared() {
+    let mut kit = Kit::start(&[]);
+    let t = TempDir::new();
+    let (core, clock) = logged_in(&mut kit, t.path(), "김시험", "0420", true);
+    let dev = kit.device_id(&core.store().install_id().unwrap());
+    kit.cmd(&format!("device share {dev}"));
+    core.me().ok().unwrap();
+    for _ in 0..2 {
+        assert!(matches!(core.login("김시험", "0420", Some(&uuid_v4())), Ok(LoginOutcome::Ok(_))));
+    }
+    // 23시간 뒤: 아직 써요.
+    kit.cmd("clock add 82800000");
+    clock.add(82_800_000);
+    core.pump();
+    assert_eq!((core.store().keys().batch.len(), core.store().local().batch_me.len()), (2, 2));
+    assert!(core.recent().is_ok());
+    // 25시간 뒤
+    kit.cmd("clock add 7200000");
+    clock.add(7_200_000);
+    let e = core.recent().unwrap_err();
+    assert_eq!(e.code, "need_person", "{}", e.message);
+    core.pump();
+    assert_eq!((core.store().keys().batch.len(), core.store().local().batch_me.len()), (0, 0));
+    assert!(core.store().keys().device.is_some(), "기기 열쇠는 그대로예요");
+}
+
+/// 아직 안 끝난 열쇠와 언제 끝나는지 모르는 열쇠는 치우지 않아요.
+#[test]
+fn only_ended_job_keys_are_cleared() {
+    let t = TempDir::new();
+    let core = stub_core(&closed_base(), t.path(), TestClock::at(T0));
+    let until = |ms: i64| {
+        let mut m = me_value("이시험", "staff", true);
+        m["session"] = json!({"scope":"batch","batch_id":null,"expires_at":ms,"register_until_at":null});
+        m
+    };
+    core.store()
+        .update_keys(|k| {
+            k.device = None;
+            k.batch = ["끝남", "남음", "모름"].map(|b| (b.to_string(), format!("gp1_{b}"))).into();
+        })
+        .unwrap();
+    core.store().update_local(|l| l.batch_me = [("끝남".to_string(), until(T0)), ("남음".to_string(), until(T0 + 1))].into()).unwrap();
+    core.pump();
+    assert_eq!(core.store().keys().batch.into_keys().collect::<Vec<_>>(), vec!["남음", "모름"]);
+    assert_eq!(core.store().local().batch_me.into_keys().collect::<Vec<_>>(), vec!["남음"]);
+
+    // 펌프가 치우기 전에도 끝난 열쇠는 고르지 않아요.
+    core.store()
+        .update_keys(|k| {
+            k.batch = [("끝남".to_string(), "gp1_끝남".to_string())].into();
+        })
+        .unwrap();
+    core.store().update_local(|l| l.batch_me = [("끝남".to_string(), until(T0))].into()).unwrap();
+    assert!(core.any_key().is_none());
 }
 
 // ---- 화면 U4 Task 2: 첫 화면 '하던 일' 수(입고 초안 폰 · 처리 초안 번호 · 조사 초안 번호) ----

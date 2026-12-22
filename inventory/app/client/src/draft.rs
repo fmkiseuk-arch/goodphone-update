@@ -4,6 +4,7 @@ use crate::scan::{brand_code, read_code, ScanPhone, ScanResult};
 use crate::text::{clean_raw, clean_text, FIELD_MAX, NUMBER_MAX, RAW_MAX};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
+use std::path::Path;
 
 /// 화면이 정한 라벨 표시(0단계 `current.dropped`·`rejected`의 번호들).
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
@@ -81,17 +82,25 @@ impl Draft {
         self.scanning = true;
     }
 
-    fn has(&self, brand: &str, number: &str) -> bool {
-        self.phones.iter().any(|p| brand_code(&p.phone.brand) == Some(brand) && p.phone.number == number)
+    fn find(&mut self, brand: &str, number: &str) -> Option<&mut DraftPhone> {
+        self.phones.iter_mut().find(|p| brand_code(&p.phone.brand) == Some(brand) && p.phone.number == number)
     }
 
-    /// 스캔 결과를 붙여요. 이미 있는 폰은 건너뛰어요(먼저 찍은 라운드의 통신사가 남아요). 더한 대수를 돌려줘요.
+    /// 스캔 결과를 붙여요. 이미 있는 폰은 건너뛰어요(먼저 찍은 라운드의 통신사가 남아요). 다만 그 폰에 라벨 사진이 없으면(손으로 넣은 번호를
+    /// 고쳤을 때, 오래돼 지워졌을 때) 이번 라운드의 사진만 붙여요. 더한 대수를 돌려줘요.
     pub fn attach(&mut self, scan: &ScanResult, carriers: &[String]) -> usize {
         let jageup = carriers.iter().any(|c| c == "자급제");
         let mut added = 0;
         for p in &scan.phones {
             let Some(brand) = brand_code(&p.brand) else { continue };
-            if p.number.is_empty() || self.has(brand, &p.number) {
+            if p.number.is_empty() {
+                continue;
+            }
+            if let Some(old) = self.find(brand, &p.number) {
+                let has_photo = old.phone.photo.as_deref().map(|f| Path::new(f).is_file()).unwrap_or(false);
+                if !has_photo && p.photo.is_some() {
+                    old.phone.photo = p.photo.clone();
+                }
                 continue;
             }
             let carrier = if p.self_dist == Some(true) && jageup { "자급제".to_string() } else { self.carrier.clone() };

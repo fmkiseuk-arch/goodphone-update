@@ -443,6 +443,7 @@ impl AppCore {
     /// 다른 펌프·[등록]·고치기가 잠금을 잡고 있으면 바로 돌아가요.
     pub fn pump(&self) -> Pump {
         let Some(_g) = self.try_pump_lock() else { return Pump::default() };
+        self.set_pump_left(false);
         let mut p = Pump::default();
         for it in self.items() {
             if self.store().local().update_needed.as_deref() == Some(APP_VERSION) {
@@ -453,6 +454,11 @@ impl AppCore {
             }
             if it.next_at > self.now_ms() || self.is_behind(&it) {
                 continue;
+            }
+            // 펌프 잠금을 기다리는 쪽이 있으면 줄 사이에서 비켜 줘요(줄마다 기한을 다 기다리게 돼요). 하나는 꼭 보내고, 남은 줄은 다음
+            // 펌프가 차례대로 보내요.
+            if p.sent > 0 && self.pump_waited() {
+                break;
             }
             p.sent += 1;
             match self.send_one(&it.batch_id) {
@@ -470,8 +476,8 @@ impl AppCore {
         }
         if self.store().local().update_needed.as_deref() != Some(APP_VERSION) {
             for it in self.items() {
-                if it.state == State::Received && it.photos.iter().any(|p| !p.done) {
-                    self.photos_step(&it.batch_id);
+                if it.state == State::Received && it.photos.iter().any(|p| !p.done) && self.photos_step(&it.batch_id) {
+                    break;
                 }
             }
         }
@@ -489,6 +495,7 @@ impl AppCore {
                 self.drop_orphan_photos(&shas);
             }
         }
+        self.prune_batch_keys();
         p.left = self.items().iter().filter(|i| i.state == State::Sending).count() as u32;
         p
     }
@@ -513,6 +520,33 @@ impl AppCore {
             if release {
                 let _ = self.update_item(&it.batch_id, |x| x.hold = None);
             }
+        }
+    }
+
+    /// 폰이 [공용 폰으로] 바뀌거나 [해제]돼 한 사람의 폰이 됐으면, 안 끝난 줄도 지금 폰에 맞는 열쇠로 보내게 해요(공용 폰은 그 줄의
+    /// 이름·비밀번호, 개인 폰은 기기 열쇠). 그대로 두면 [로그인]을 해도 줄이 보는 열쇠가 생기지 않아요. 등록한 사람과 내용은 그대로라서,
+    /// 다른 사람의 폰이 됐으면 보내지 않고 물어요(`owner_changed`). 그렇게 묻던 줄은 공용 폰이 되면 다시 보내는 중이에요: 공용 폰의 기기에는
+    /// 사람이 없어서 [내 이름으로]가 늘 막혀요. `rev`가 올라가서 보내던 중이던 답은 안 적히고, 같은 번호로 다시 보내면 서버가 처음 결과를 줘요.
+    pub(crate) fn align_rows(&self, shared: bool, has_person: bool) {
+        let open = |x: &Item| matches!(x.state, State::Sending | State::NeedsFix) && x.shared != shared;
+        let keys = self.store().keys().batch;
+        for it in self.items().iter().filter(|it| open(it)) {
+            let _ = self.update_item(&it.batch_id, |x| {
+                if !open(x) {
+                    return;
+                }
+                x.shared = shared;
+                if shared && x.fix.as_ref().is_some_and(|f| f.code == "owner_changed") {
+                    x.state = State::Sending;
+                    x.fix = None;
+                    x.next_at = 0;
+                }
+                x.hold = match x.state {
+                    State::Sending if shared && !keys.contains_key(&x.batch_id) => Some(Hold::BatchLogin),
+                    State::Sending if !shared && !has_person => Some(Hold::Login),
+                    _ => None,
+                };
+            });
         }
     }
 
@@ -583,9 +617,10 @@ impl AppCore {
         })
     }
 
-    /// 사진이 다른 묶음·초안에 안 쓰이면 지워요.
+    /// 사진이 다른 묶음·초안에 안 쓰이면 지워요([등록]이 저장하는 중이면 끝난 뒤에 봐요).
     fn drop_orphan_photos(&self, shas: &[String]) {
         for sha in shas {
+            let _g = self.intake_lock();
             if !self.photo_in_use(sha, None) {
                 self.store().drop_photo(sha);
             }
@@ -714,6 +749,8 @@ impl AppCore {
                 .map_err(store_err)?;
             }
             FixAction::BackToDraft => {
+                // 초안을 쓰고 줄을 지울 때까지 [등록]의 저장이 끼어들지 못하게 해요(그 초안을 또 옮기면 둘 다 사라져요).
+                let _i = self.intake_lock();
                 if self.draft().is_some() {
                     return Err(Shown::new("draft_exists", "만들던 입고를 먼저 [등록]하거나 버려 주세요"));
                 }

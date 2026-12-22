@@ -188,19 +188,44 @@ fn can_do(u: &Value, kind: &str) -> bool {
     u.get("can").and_then(Value::as_array).map(|a| a.iter().any(|k| k.as_str() == Some(kind))).unwrap_or(false)
 }
 
+fn place_id_of(u: &Value) -> Option<i64> {
+    u.get("place").and_then(|p| p.get("place_id")).and_then(Value::as_i64)
+}
+
+/// 폰들을 위치마다 나눠요(나온 차례).
+fn by_place<'a>(units: &[&'a Value]) -> Vec<Vec<&'a Value>> {
+    let mut out: Vec<Vec<&'a Value>> = Vec::new();
+    for u in units.iter().copied() {
+        match out.iter_mut().find(|same| place_id_of(same[0]) == place_id_of(u)) {
+            Some(same) => same.push(u),
+            None => out.push(vec![u]),
+        }
+    }
+    out
+}
+
 /// `look`의 답을 줄로 묶어요(빈 묶음은 줄이 없어요). 모르는 `group`은 `unknown`으로 봐요.
+/// 개통실이 위치를 고르지 않았으면(`place` 없음) 여러 매장의 재고가 `stock_here` 하나로 와요. 보내기는 한 위치의 폰만 되니까
+/// (섞이면 서버가 모두 거절해요) 위치마다 한 줄로 나눠요.
 pub fn group_rows(look: &Value) -> Vec<Value> {
     let all: Vec<&Value> = look.get("units").and_then(Value::as_array).map(|a| a.iter().collect()).unwrap_or_default();
     let group_of = |u: &Value| -> &'static str {
         let g = u.get("group").and_then(Value::as_str).unwrap_or("");
         GROUPS.iter().find(|(name, _)| *name == g).map(|(name, _)| *name).unwrap_or("unknown")
     };
-    let mut rows = Vec::new();
+    let no_place = look.get("place").map(Value::is_null).unwrap_or(true);
+    let mut parts = Vec::new();
     for (group, base) in GROUPS {
         let units: Vec<&Value> = all.iter().copied().filter(|u| group_of(u) == group).collect();
-        if units.is_empty() {
-            continue;
+        let places = by_place(&units);
+        if group == "stock_here" && no_place && places.len() > 1 {
+            parts.extend(places.into_iter().map(|p| (group, base, p, true)));
+        } else if !units.is_empty() {
+            parts.push((group, base, units, false));
         }
+    }
+    let mut rows = Vec::new();
+    for (group, base, units, split) in parts {
         let n = units.len();
         let extras = APP_KINDS.iter().copied().filter(|k| !base.contains(k));
         let buttons: Vec<Value> = base
@@ -232,14 +257,19 @@ pub fn group_rows(look: &Value) -> Vec<Value> {
                 json!({"brand": u.get("brand"), "number": u.get("number"), "line": unit_line(u), "name": unit_name(u), "model": model})
             })
             .collect();
-        rows.push(json!({
+        let mut row = json!({
             "group": group,
-            "title": title(group, n, &units),
+            "title": if split { format!("{} 재고 {n}대", place_names(&units, "place")) } else { title(group, n, &units) },
             "count": n,
             "units": shown_units,
             "buttons": buttons,
             "note": note,
-        }));
+        });
+        if group == "stock_here" {
+            // 폰들의 지금 위치(하나일 때만): 화면이 [다른 매장으로 보내기]의 받을 곳에서 빼요.
+            row["place"] = json!(if by_place(&units).len() == 1 { place_id_of(units[0]) } else { None });
+        }
+        rows.push(row);
     }
     rows
 }
@@ -368,7 +398,8 @@ impl AppCore {
         Ok(json!({"place": place, "offline": false, "shared": shared, "note": note, "rows": group_rows(&look)}))
     }
 
-    /// 일을 보내기 대기에 넣고(먼저 폰에 남겨요) 펌프가 쉬고 있으면 한 번 보내 봐요. 같은 일 번호 줄이 있으면 그 줄을 그대로 돌려줘요.
+    /// 일을 보내기 대기에 넣고(먼저 폰에 남겨요) 펌프가 쉬고 있으면 한 번 보내 봐요. 같은 일 번호로 같은 일을 다시 부르면 그 줄을 그대로
+    /// 돌려주고, 다른 일이면 `action_used`예요(`act_again`).
     pub fn act(&self, req: ActRequest) -> Result<Value, Shown> {
         if !is_uuid_v4(&req.action_id) {
             return Err(Shown::new("bad_request", "일 번호가 잘못됐어요"));
@@ -376,9 +407,7 @@ impl AppCore {
         if !APP_KINDS.contains(&req.kind.as_str()) {
             return Err(Shown::new("bad_kind", "이 폰에는 그 일을 할 수 없어요"));
         }
-        if let Some(it) = self.item(&req.action_id) {
-            return Ok(self.act_out(&it));
-        }
+        let to_place_id = if req.kind == "send" { req.to_place_id } else { None };
         let mut units: Vec<Value> = Vec::new();
         let mut names: BTreeMap<String, String> = BTreeMap::new();
         for u in &req.units {
@@ -396,6 +425,9 @@ impl AppCore {
             }
             units.push(v);
         }
+        if let Some(it) = self.item(&req.action_id) {
+            return self.act_again(&it, &req.kind, &units, to_place_id);
+        }
         if units.is_empty() {
             return Err(Shown::new("empty", "처리할 폰이 없어요"));
         }
@@ -406,7 +438,6 @@ impl AppCore {
         if needs_reason(&req.kind) && reason.is_none() {
             return Err(Shown::new("reason", "사유를 넣어 주세요"));
         }
-        let to_place_id = if req.kind == "send" { req.to_place_id } else { None };
         if req.kind == "send" && to_place_id.is_none() {
             return Err(Shown::new("to_place", "받을 곳을 골라 주세요"));
         }
@@ -451,12 +482,17 @@ impl AppCore {
             names,
             ..Item::default()
         };
+        let mut first = None;
         self.store()
-            .update_if::<Item>(&item_name(&req.action_id), |cur| match cur {
-                Some(_) => None,
-                None => Some(item.clone()),
+            .update_if::<Item>(&item_name(&req.action_id), |cur| {
+                first = cur;
+                first.is_none().then(|| item.clone())
             })
             .map_err(|_| Shown::new("storage", STORAGE))?;
+        if let Some(it) = first {
+            // 위에서 본 뒤에 같은 번호의 줄이 먼저 남았어요(두 줄을 거의 같이 눌렀어요).
+            return self.act_again(&it, &req.kind, &units, to_place_id);
+        }
         // 처리한 번호는 찍기 초안에서 빼요(화면 U4): 판 폰이 '⚠ 철회 재입고'로, 보낸 폰이 '우리 매장 재고'로 다시 뜨지 않게.
         // 받을 이동을 맞춰 보는 중이면 이 받기의 일 번호를 그 이동의 `acts`에 남겨요. 받음·보내기 대기는
         // `act_draft_view`가 그 일 줄의 상태로 세요(서버가 막은 받기를 받음으로 세지 않게).
@@ -485,12 +521,24 @@ impl AppCore {
             if !self.is_behind(&item) {
                 self.send_one(&req.action_id);
             }
+        } else {
+            self.set_pump_left(true);
         }
         Ok(self.act_out(&self.item(&req.action_id).unwrap_or(item)))
     }
 
     fn act_out(&self, it: &Item) -> Value {
         json!({"row": self.row_view(it), "answer": it.answer.clone()})
+    }
+
+    /// 그 일 번호로 이미 남은 줄: 같은 일(종류 · 번호 · 받을 곳)을 다시 부른 것이면 그 줄을 그대로 돌려주고, 다른 일이면 막아요. 공용 폰은
+    /// 이름을 한 번 넣은 줄들이 번호 하나를 같이 써서, 앞 일의 줄을 돌려주면 하지 않은 일이 '했어요'로 보여요.
+    fn act_again(&self, it: &Item, kind: &str, units: &[Value], to_place_id: Option<i64>) -> Result<Value, Shown> {
+        let same = it.body["kind"] == kind && it.body["units"] == json!(units) && it.body["to_place_id"] == json!(to_place_id);
+        if !same {
+            return Err(Shown::new("action_used", "이름을 다시 넣고 처리해 주세요"));
+        }
+        Ok(self.act_out(it))
     }
 
     /// 찍기 초안(없거나 깨졌으면 빈 초안). 화면에는 `act_draft_view`를 줘요.

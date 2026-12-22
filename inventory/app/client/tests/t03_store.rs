@@ -117,6 +117,19 @@ fn updates_do_not_lose_each_other() {
     assert!(tmp_files(t.path()).is_empty());
 }
 
+/// 지울 것이 그사이 다른 것으로 바뀌었으면 남겨요(예: [등록]한 초안을 지우려는데 이미 새 초안이 있음).
+#[test]
+fn remove_if_only_removes_what_was_meant() {
+    let t = TempDir::new();
+    let s = Store::open(t.path()).unwrap();
+    s.write("draft.json", &Value::from("새 초안")).unwrap();
+    assert!(!s.remove_if::<Value>("draft.json", |v| v == "앞 초안").unwrap());
+    assert_eq!(s.read::<Value>("draft.json").unwrap(), Some(Value::from("새 초안")));
+    assert!(s.remove_if::<Value>("draft.json", |v| v == "새 초안").unwrap());
+    assert_eq!(s.read::<Value>("draft.json").unwrap(), None);
+    assert!(!s.remove_if::<Value>("draft.json", |_| true).unwrap(), "없는 파일은 지운 것이 아니에요");
+}
+
 #[test]
 fn put_photo_checks_jpeg_and_size() {
     let t = TempDir::new();

@@ -1,16 +1,18 @@
 //! Task 8: 사진 올리기 · 목록 다시 묻기 · 7일 정리.
 mod support;
 
+use goodphone_client::act::{ActRequest, ActUnit};
 use goodphone_client::ids::sha256_hex;
-use goodphone_client::outbox::{Item, State};
+use goodphone_client::outbox::{item_name, FixAction, HeldPhoto, Item, State};
 use goodphone_client::photos::{LATER_DEFAULT_S, PHOTO_ASK_MS, PHOTO_KEEP_MS};
 use goodphone_client::session::AppCore;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::path::Path;
-use support::app::{device_key, direct, draft_with, galaxy, jpeg, logged_in, received, stub_core, supplier_id};
+use std::time::{Duration, Instant};
+use support::app::{action_ok, device_key, direct, draft_with, galaxy, jpeg, logged_in, put_batch, received, stub_core, supplier_id};
 use support::kit::{Kit, T0};
-use support::stub::{Reply, Stub, TestClock};
+use support::stub::{closed_base, Reply, Stub, TestClock};
 use support::TempDir;
 
 fn none() -> BTreeMap<String, String> {
@@ -59,6 +61,19 @@ fn stub_received(core: &AppCore, s: &Stub, scans: &Path, number: &str, seed: u8)
     core.register(&none()).ok().unwrap();
     assert_eq!(core.item(&id).unwrap().state, State::Received);
     (id, sha)
+}
+
+/// 폰마다 사진 하나씩인 묶음 하나를 스텁에 받게 하고(사진은 모두 기다리는 중) 돌려줘요.
+fn stub_received_many(core: &AppCore, s: &Stub, scans: &Path, numbers: &[&str], seed: u8) -> (String, Vec<String>) {
+    let files: Vec<_> = numbers.iter().zip(seed..).map(|(n, k)| (*n, jpeg(scans, &format!("label-{n}.jpg"), k))).collect();
+    let shas: Vec<String> = files.iter().map(|(_, p)| sha_of(p)).collect();
+    let id = draft_with(core, "SKT", files.iter().map(|(n, p)| with_photo(n, p)).collect(), Some(7));
+    let mut ans = received(&id);
+    ans["missing_photos"] = json!(shas);
+    s.push(Reply::json(200, ans));
+    core.register(&none()).ok().unwrap();
+    assert_eq!(core.item(&id).unwrap().state, State::Received);
+    (id, shas)
 }
 
 /// 앱을 열어요: `hello`·`me`는 503, 그다음 사진 목록에 `list`.
@@ -163,6 +178,137 @@ fn photo_failures_never_touch_the_batch() {
     assert_eq!(core.item(&id).unwrap().state, State::Received);
 }
 
+/// 서버에 닿지 않으면 남은 사진마다 기한을 다 기다리지 않고 그 펌프의 사진 올리기를 끝내요(다른 묶음의 사진도).
+/// 사진은 모두 기다리는 중으로 남아서, 다음 펌프가 이어서 다 올려요.
+#[test]
+fn photo_pass_stops_at_the_first_dead_connection() {
+    let s = Stub::start(vec![]);
+    let t = TempDir::new();
+    let scans = TempDir::new();
+    let core = stub_core(&s.base(), t.path(), TestClock::at(T0));
+    let (id, shas) = stub_received_many(&core, &s, scans.path(), &["0000251", "0000252", "0000253"], 51);
+    let (id2, sha2) = stub_received(&core, &s, scans.path(), "0000254", 54);
+    let rows = |core: &AppCore| -> Vec<(bool, i64)> {
+        shas.iter().map(|x| held(core, &id, x)).chain([held(core, &id2, &sha2)]).collect()
+    };
+
+    core.set_api(&closed_base());
+    core.pump();
+    assert_eq!(core.calls("PUT"), 1, "첫 연결 실패에서 멈춰야 해요");
+    assert_eq!(rows(&core), vec![(false, 0); 4]);
+    assert_eq!(core.item(&id).unwrap().state, State::Received);
+
+    core.set_api(&s.base());
+    for _ in 0..4 {
+        s.push(Reply::json(200, json!({"stored":true})));
+    }
+    core.pump();
+    assert_eq!(core.calls("PUT"), 5);
+    assert_eq!(rows(&core), vec![(true, 0); 4]);
+}
+
+/// 앞 입고의 사진을 올리는 중에 [등록]하면 펌프가 사진 사이에서 비켜 줘요: 새 입고를 남은 사진보다 먼저 보내고, 남은 사진은 다음
+/// 펌프가 빠짐없이 올려요.
+#[test]
+fn register_goes_in_between_two_photos() {
+    let s0 = Stub::start(vec![]);
+    let t = TempDir::new();
+    let scans = TempDir::new();
+    let core = stub_core(&s0.base(), t.path(), TestClock::at(T0));
+    let numbers = ["0000261", "0000262", "0000263", "0000264", "0000265"];
+    let (id, shas) = stub_received_many(&core, &s0, scans.path(), &numbers, 61);
+    let id2 = draft_with(&core, "SKT", vec![galaxy("0000266")], Some(7));
+    // 사진에도 새 입고에도 맞는 답을 요청마다 조금 늦게 줘요.
+    let mut both = received(&id2);
+    both["stored"] = json!(true);
+    let s = Stub::with_fallback(vec![], Reply::json(200, both).delay_ms(700));
+    core.set_api(&s.base());
+
+    std::thread::scope(|sc| {
+        let p = sc.spawn(|| core.pump());
+        let t0 = Instant::now();
+        while s.seen().is_empty() && t0.elapsed() < Duration::from_secs(5) {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(core.register(&none()).ok().unwrap().state, State::Received);
+        p.join().unwrap();
+    });
+    let methods = |s: &Stub| -> Vec<String> { s.seen().iter().map(|x| x.method.clone()).collect() };
+    let seen = methods(&s);
+    assert_eq!(seen.last().map(String::as_str), Some("POST"), "{seen:?}");
+    assert!(seen.len() < 1 + shas.len(), "사진을 모두 올린 뒤에야 [등록]했어요: {seen:?}");
+
+    core.pump();
+    let seen = methods(&s);
+    assert_eq!(seen.iter().filter(|m| *m == "PUT").count(), shas.len(), "{seen:?}");
+    assert_eq!(seen.iter().filter(|m| *m == "POST").count(), 1);
+    assert!(shas.iter().all(|x| held(&core, &id, x) == (true, 0)));
+}
+
+/// 사진 다섯 장을 올리는 펌프가 첫 장을 올리는 동안 줄 하나를 남겨요([등록] 또는 [처리]). 그 줄은 이 펌프가 보내지 못하지만, 펌프는 남은 사진을
+/// 다 올리지 않고 거기서 멈춰요. 다음 펌프가 그 줄을 남은 사진보다 먼저 보내고, 사진도 빠짐없이 올려요.
+fn row_saved_during_photos_goes_first(register: bool) {
+    let s0 = Stub::start(vec![]);
+    let (t, scans) = (TempDir::new(), TempDir::new());
+    let core = stub_core(&s0.base(), t.path(), TestClock::at(T0));
+    let (photos, shas) = stub_received_many(&core, &s0, scans.path(), &["0000271", "0000272", "0000273", "0000274", "0000275"], 71);
+    // 사진에도 그 줄에도 맞는 답. 첫 장만 오래 걸려요: [등록]은 10초를 기다리다 그만두고, [처리]는 기다리지 않아요.
+    let (id, mut ok, first_ms) = if register {
+        let id = draft_with(&core, "SKT", vec![galaxy("0000276")], Some(7));
+        let ok = received(&id);
+        (id, ok, 14_000)
+    } else {
+        let id = "00000000-0000-4000-8000-0000000000a1".to_string();
+        let ok = action_ok(&id, "sell");
+        (id, ok, 1_500)
+    };
+    ok["stored"] = json!(true);
+    let ok = Reply::json(200, ok);
+    let s = Stub::with_fallback(vec![ok.clone().delay_ms(first_ms)], ok);
+    core.set_api(&s.base());
+    std::thread::scope(|sc| {
+        let p = sc.spawn(|| core.pump());
+        let t0 = Instant::now();
+        while s.seen().is_empty() && t0.elapsed() < Duration::from_secs(5) {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        if register {
+            core.register(&none()).ok().unwrap();
+        } else {
+            let units = vec![ActUnit { brand: "samsung".into(), number: "0000276".into(), name: None }];
+            core.act(ActRequest {
+                action_id: id.clone(),
+                kind: "sell".into(),
+                units,
+                to_place_id: None,
+                reason: None,
+                note: None,
+                place_id: None,
+                place_reason: None,
+            })
+            .unwrap();
+        }
+        assert_eq!(core.item(&id).unwrap().state, State::Sending);
+        p.join().unwrap();
+    });
+    let methods = || s.seen().iter().map(|x| x.method.clone()).collect::<Vec<_>>();
+    assert_eq!(methods(), ["PUT"], "남은 사진을 모두 올릴 때까지 새 줄이 기다렸어요");
+    core.pump();
+    assert_eq!(methods(), ["PUT", "POST", "PUT", "PUT", "PUT", "PUT"]);
+    assert_eq!(core.item(&id).unwrap().state, State::Received);
+    assert!(shas.iter().all(|x| held(&core, &photos, x) == (true, 0)));
+}
+
+#[test]
+fn register_that_gave_up_goes_before_the_remaining_photos() {
+    row_saved_during_photos_goes_first(true);
+}
+
+#[test]
+fn act_during_photos_goes_before_the_remaining_photos() {
+    row_saved_during_photos_goes_first(false);
+}
+
 #[test]
 fn list_asked_hourly_on_open() {
     let s = Stub::with_fallback(vec![], Reply::text(500, "text/plain", "x"));
@@ -220,6 +366,46 @@ fn photos_dropped_when_done_or_after_7_days() {
     assert_eq!(core.item(&id2).unwrap().state, State::Received, "영수증은 14일까지 남아요");
     assert!(core.store().photo_path(&sha3).exists(), "초안이 가리키는 사진은 남아요");
     assert!(core.item(&id3).is_some());
+}
+
+/// [등록]은 사진 사본을 만든 뒤 줄을 저장해요. 그 사이에 같은 사진을 쓰던 다른 입고를 버리거나 7일 정리를 해도 그 사진은 남아요
+/// ([등록]은 이제 펌프 잠금 없이 저장하니, 사진 지우기가 저장이 끝나기를 기다려요).
+#[test]
+fn photos_of_an_intake_being_saved_are_kept() {
+    let (old_id, new_id) = ("00000000-0000-4000-8000-0000000000b1", "00000000-0000-4000-8000-0000000000b2");
+    for by_pump in [false, true] {
+        let t = TempDir::new();
+        let scans = TempDir::new();
+        let core = stub_core(&closed_base(), t.path(), TestClock::at(T0));
+        let p = jpeg(scans.path(), "label-same.jpg", 71);
+        let sha = sha_of(&p);
+        let with_the_photo = |mut it: Item| {
+            it.photos = vec![HeldPhoto { sha256: sha.clone(), kind: "label".into(), done: true, next_at: 0 }];
+            core.store().write(&item_name(&it.batch_id), &it).unwrap();
+        };
+        assert_eq!(core.store().put_photo(&p).unwrap(), Some(sha.clone()));
+        let mut old = put_batch(&core, old_id, &["0000271"], if by_pump { State::Received } else { State::NeedsFix }, T0);
+        old.received_at = by_pump.then_some(T0 - PHOTO_KEEP_MS - 1);
+        with_the_photo(old);
+        std::thread::scope(|sc| {
+            // [등록]이 저장하는 중: 사본은 이미 있어서 그대로 쓰고, 조금 뒤에 줄을 저장해요.
+            let g = core.intake_lock();
+            assert_eq!(core.store().put_photo(&p).unwrap(), Some(sha.clone()));
+            let h = sc.spawn(|| {
+                if by_pump {
+                    core.pump();
+                } else {
+                    core.fix(old_id, FixAction::Discard { confirms: 2 }).unwrap();
+                }
+            });
+            std::thread::sleep(Duration::from_millis(500));
+            with_the_photo(put_batch(&core, new_id, &["0000272"], State::NeedsFix, T0));
+            drop(g);
+            h.join().unwrap();
+        });
+        assert!(core.store().photo_path(&sha).exists(), "저장하는 중인 입고의 사진을 지웠어요(펌프 {by_pump})");
+        assert_eq!(core.item(old_id).is_some(), by_pump);
+    }
 }
 
 #[test]

@@ -2,13 +2,14 @@
 mod support;
 
 use goodphone_client::act::{group_rows, offline_rows, units_from_scan, ActDraft, ActRequest, ActUnit};
+use goodphone_client::http::Shown;
 use goodphone_client::ids::uuid_v4;
-use goodphone_client::outbox::{item_name, FixAction, State};
+use goodphone_client::outbox::{item_name, FixAction, RowKind, State};
 use goodphone_client::session::{AppCore, LoginOutcome};
 use goodphone_core::{analyze_live, share_text, Listed};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
-use support::app::{action_ok, draft_with, galaxy, logged_in, me_value, stub_core, supplier_id};
+use support::app::{action_ok, draft_with, galaxy, kit_app_login, logged_in, me_value, place_id, put_batch, stub_core, supplier_id};
 use support::kit::{Kit, T0};
 use support::stub::{closed_base, Reply, Stub, TestClock};
 use support::TempDir;
@@ -132,6 +133,38 @@ fn defect_buttons_follow_can() {
     assert_eq!(off["label"], "정상 1대");
     assert_eq!(off["units"][0]["number"], "0000002");
     assert_eq!(stock["buttons"][0]["label"], "판매(개통)");
+}
+
+/// SRVSTOCK-2: 개통실이 위치를 고르지 않고 보면 여러 매장의 재고가 같이 와요. 보내기는 한 위치의 폰만 되니까(서버가 모두 거절해요) 위치마다
+/// 한 줄로 나누고, 줄마다 그 위치(`place`)를 알려 줘요. 한 위치뿐이거나 위치를 골랐으면 앞과 같아요.
+#[test]
+fn stock_of_two_places_becomes_two_rows() {
+    let at = |number: &str, id: i64, name: &str| {
+        let mut u = line(number, "stock", "stock_here", &["sell", "customer_out", "send", "defect_on"]);
+        u["place"] = json!({"place_id":id,"name":name});
+        u
+    };
+    let pending = line("0000004", "pending", "pending_here", &["sell"]);
+    let units = json!([pending, at("0000001", 1, "본점"), at("0000002", 3, "창동"), at("0000003", 1, "본점")]);
+    let stock = |look: Value| -> Vec<Value> { group_rows(&look).into_iter().filter(|r| r["group"] == "stock_here").collect() };
+
+    let rows = stock(json!({"place":null,"units":units}));
+    let heads: Vec<Value> = rows.iter().map(|r| json!([r["title"], r["count"], r["place"]])).collect();
+    assert_eq!(heads, vec![json!(["본점 재고 2대", 2, 1]), json!(["창동 재고 1대", 1, 3])]);
+    for (r, numbers) in rows.iter().zip([vec!["0000001", "0000003"], vec!["0000002"]]) {
+        let of = |v: &Value| v.as_array().unwrap().iter().map(|u| u["number"].as_str().unwrap().to_string()).collect::<Vec<_>>();
+        assert_eq!(of(&r["units"]), numbers);
+        assert_eq!(kinds(r), vec!["sell", "customer_out", "send", "defect_on"]);
+        assert_eq!((r["buttons"][2]["label"].as_str(), of(&r["buttons"][2]["units"])), (Some("다른 매장으로 보내기"), numbers.iter().map(|n| n.to_string()).collect()));
+    }
+    // 다른 줄의 차례와 수는 그대로예요.
+    let groups: Vec<Value> = group_rows(&json!({"place":null,"units":units})).iter().map(|r| r["group"].clone()).collect();
+    assert_eq!(groups, vec!["stock_here", "stock_here", "pending_here"]);
+
+    let chosen = stock(json!({"place":{"place_id":3,"name":"창동"},"units":units}));
+    assert_eq!((chosen.len(), chosen[0]["title"].as_str()), (1, Some("우리 매장 재고 3대")));
+    let one = stock(json!({"place":null,"units":[at("0000001", 1, "본점"), at("0000003", 1, "본점")]}));
+    assert_eq!((one.len(), one[0]["title"].as_str(), one[0]["place"].as_i64()), (1, Some("우리 매장 재고 2대"), Some(1)));
 }
 
 #[test]
@@ -259,6 +292,29 @@ fn act_saves_while_pump_busy() {
     assert_eq!(core.item(A1).unwrap().state, State::Received);
 }
 
+/// 안 보낸 줄이 여럿일 때 [처리]를 눌러도 펌프는 남은 줄을 이어서 다 보내요: [처리]는 기다리지 않아서 비켜 줘도 빨라지지 않고, 멈추면 남은 줄만
+/// 다음 펌프까지 늦어져요.
+#[test]
+fn act_during_a_pump_does_not_stop_the_remaining_rows() {
+    let s = Stub::with_fallback(vec![], Reply::json(503, json!({"error":{"code":"maintenance","message":"잠시 멈췄어요"}})).delay_ms(700));
+    let t = TempDir::new();
+    let core = stub_core(&s.base(), t.path(), TestClock::at(T0));
+    let ids = ["00000000-0000-4000-8000-0000000000b1", "00000000-0000-4000-8000-0000000000b2", "00000000-0000-4000-8000-0000000000b3"];
+    for ((id, number), at) in ids.iter().zip(["0000001", "0000002", "0000003"]).zip(T0..) {
+        put_batch(&core, id, &[number], State::Sending, at);
+    }
+    std::thread::scope(|sc| {
+        let h = sc.spawn(|| core.pump());
+        let t0 = std::time::Instant::now();
+        while s.seen().is_empty() && t0.elapsed() < std::time::Duration::from_secs(5) {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert_eq!(core.act(req(A1, "sell", &["0000009"])).unwrap()["row"]["state"], "sending");
+        let p = h.join().unwrap();
+        assert_eq!((p.sent, p.left), (3, 4));
+    });
+}
+
 fn req(id: &str, kind: &str, numbers: &[&str]) -> ActRequest {
     ActRequest {
         action_id: id.into(),
@@ -307,6 +363,58 @@ fn act_body_exact_and_sent_once() {
     assert_eq!(s.seen().len(), 1);
     let it = core.item(A1).unwrap();
     assert_eq!(it.names.get("0000001").map(String::as_str), Some("SM-A175N 그레이"));
+}
+
+fn action_used(r: Result<Value, Shown>) {
+    let e = r.expect_err("하지 않은 일을 앞 일의 답으로 돌려줬어요");
+    assert_eq!((e.code.as_str(), e.message.as_str()), ("action_used", "이름을 다시 넣고 처리해 주세요"));
+}
+
+/// SRVSTOCK-2 · RACE-1: 공용 폰은 이름을 한 번 넣으면 그 화면의 줄들이 일 번호 하나를 같이 써요. 앞 줄의 답이 오기 전에 다른 줄을 눌러도
+/// 앞 일의 줄을 돌려주지 않아요(하지 않은 일이 '했어요'로 보이고 번호가 목록에서 빠져요). 같은 일을 다시 부르면 그 줄이에요.
+#[test]
+fn one_action_id_is_one_job() {
+    let s = Stub::start(vec![Reply::json(200, action_ok(A1, "sell")), Reply::json(200, action_ok(A2, "send"))]);
+    let t = TempDir::new();
+    let core = stub_core(&s.base(), t.path(), TestClock::at(T0));
+    let n = |x: &str| json!({"brand":"samsung","number":x});
+    core.act_set(&ActDraft { units: ["0000001", "0000002", "0000006"].map(n).to_vec(), ..ActDraft::default() }).unwrap();
+    assert_eq!(core.act(req(A1, "sell", &["0000001"])).unwrap()["row"]["state"], "received");
+    action_used(core.act(ActRequest { reason: Some("지원 나옴".into()), ..req(A1, "take_over", &["0000006"]) }));
+    action_used(core.act(req(A1, "sell", &["0000006"])));
+    action_used(core.act(req(A1, "sell", &["0000001", "0000006"])));
+    let send = |to: i64| core.act(ActRequest { to_place_id: Some(to), ..req(A2, "send", &["0000002"]) });
+    assert_eq!(send(5).unwrap()["row"]["state"], "received");
+    action_used(send(7));
+    assert_eq!(send(5).unwrap()["row"]["state"], "received");
+    assert_eq!(s.seen().len(), 2, "막힌 일도, 다시 부른 같은 일도 보내지 않아요");
+    assert_eq!(core.items().len(), 2);
+    assert_eq!(core.act_draft().units, vec![n("0000006")], "안 한 일의 번호는 찍기 초안에 남아요");
+}
+
+/// 위와 같은데 두 줄을 거의 같이 눌러 둘 다 '아직 없는 번호'로 봤어도, 하나만 남고 진 쪽의 번호는 찍기 초안에 남아요.
+#[test]
+fn two_jobs_at_once_on_one_action_id_keep_the_other_numbers() {
+    let base = closed_base();
+    let n = |x: &str| json!({"brand":"samsung","number":x});
+    for round in 0..40 {
+        let t = TempDir::new();
+        let core = stub_core(&base, t.path(), TestClock::at(T0));
+        core.act_set(&ActDraft { units: ["0000001", "0000002"].map(n).to_vec(), ..ActDraft::default() }).unwrap();
+        let go = std::sync::Barrier::new(2);
+        let press = |x: &'static str| {
+            go.wait();
+            core.act(req(A1, "sell", &[x]))
+        };
+        let (a, b) = std::thread::scope(|sc| {
+            let (a, b) = (sc.spawn(|| press("0000001")), sc.spawn(|| press("0000002")));
+            (a.join().unwrap(), b.join().unwrap())
+        });
+        let (won, lost, refused) = if a.is_ok() { ("0000001", "0000002", b) } else { ("0000002", "0000001", a) };
+        action_used(refused);
+        assert_eq!(core.item(A1).unwrap().body["units"], json!([n(won)]), "{round}번째");
+        assert_eq!(core.act_draft().units, vec![n(lost)], "{round}번째");
+    }
 }
 
 #[test]
@@ -513,6 +621,87 @@ fn sell_then_blocked() {
     assert_eq!(fix.code, "action_blocked");
     assert!(!fix.late);
     assert_eq!(fix.units[0]["number"], "0000001");
+}
+
+/// 개통실 박시험의 앱: 창동 재고 0000001·0000002, 본점 재고 0000003.
+fn office_two_places(kit: &mut Kit, staff_dir: &std::path::Path, dir: &std::path::Path) -> AppCore {
+    stock_two(kit, staff_dir);
+    let office = kit_app_login(kit, dir, "박시험", "735190");
+    let bid = draft_with(&office, "SKT", vec![galaxy("0000003")], Some(supplier_id(&office)));
+    let mut d = office.draft().unwrap();
+    d.place_id = Some(place_id(&office, "본점"));
+    office.draft_save(&d).unwrap();
+    assert_eq!(office.register(&none()).ok().unwrap().state, State::Received);
+    kit.cmd(&format!("batch confirm {bid}"));
+    office
+}
+
+/// 그 줄의 [다른 매장으로 보내기]를 눌러요.
+fn send_row(core: &AppCore, id: &str, r: &Value, to: i64) -> Result<Value, Shown> {
+    let send = r["buttons"].as_array().unwrap().iter().find(|b| b["kind"] == "send").unwrap();
+    let numbers: Vec<&str> = send["units"].as_array().unwrap().iter().map(|u| u["number"].as_str().unwrap()).collect();
+    core.act(ActRequest { to_place_id: Some(to), ..req(id, "send", &numbers) })
+}
+
+/// SRVSTOCK-2: 개통실이 두 매장의 재고를 같이 찍어도, 줄마다 [다른 매장으로 보내기]를 진짜 서버가 받아요.
+#[test]
+fn office_sends_each_place_from_its_own_row() {
+    let mut kit = Kit::start(&[]);
+    let (t, t2) = (TempDir::new(), TempDir::new());
+    let office = office_two_places(&mut kit, t.path(), t2.path());
+    let [main, changdong, dasan] = ["본점", "창동", "다산"].map(|n| place_id(&office, n));
+
+    let scanned = ["0000001", "0000003", "0000002"].map(|n| json!({"brand":"samsung","number":n}));
+    let v = office.look_view(&scanned, None, None).unwrap();
+    assert!(v["place"].is_null());
+    let rows = v["rows"].as_array().unwrap();
+    let mut heads: Vec<Value> = Vec::new();
+    for r in rows {
+        heads.push(json!([r["title"], r["place"]]));
+        let id = uuid_v4();
+        let out = send_row(&office, &id, r, dasan).unwrap();
+        assert_eq!(out["row"]["state"], "received", "{} {:?}", r["title"], office.item(&id).unwrap().fix);
+    }
+    assert_eq!(heads, vec![json!(["창동 재고 2대", changdong]), json!(["본점 재고 1대", main])]);
+}
+
+/// 공용 폰에서는 이름을 한 번 넣으면 두 매장의 줄이 일 번호 하나를 같이 써요. 첫 줄을 보낸 뒤 둘째 줄을 그대로 보내면 `action_used`로 막히고
+/// 그 번호는 찍기 초안에 남아요. 이름을 다시 넣으면 새 번호로 보내져요(앞에는 '1대 했어요'라고 하고 아무 데도 남지 않았어요).
+#[test]
+fn shared_phone_second_place_asks_for_the_name_again() {
+    let mut kit = Kit::start(&[]);
+    let (t, t2) = (TempDir::new(), TempDir::new());
+    let office = office_two_places(&mut kit, t.path(), t2.path());
+    let dasan = place_id(&office, "다산");
+    let dev = kit.device_id(&office.store().install_id().unwrap());
+    kit.cmd(&format!("device share {dev}"));
+    assert!(office.me().ok().unwrap().person.is_none());
+
+    let units = ["0000001", "0000003", "0000002"].map(|n| json!({"brand":"samsung","number":n})).to_vec();
+    office.act_set(&ActDraft { units, ..ActDraft::default() }).unwrap();
+    // [이름 넣고 처리]: 새 일 번호로 로그인하고, 그 번호로 다시 본 줄들.
+    let named = || {
+        let id = uuid_v4();
+        assert!(matches!(office.login("박시험", "735190", Some(&id)), Ok(LoginOutcome::Ok(_))));
+        let v = office.look_view(&office.act_draft().units, None, Some(&id)).unwrap();
+        let rows = v["rows"].as_array().unwrap().clone();
+        let titles: Vec<String> = rows.iter().map(|r| r["title"].as_str().unwrap().to_string()).collect();
+        (id, rows, titles)
+    };
+    let (id, rows, titles) = named();
+    assert_eq!(titles, vec!["창동 재고 2대", "본점 재고 1대"]);
+    assert_eq!(send_row(&office, &id, &rows[0], dasan).unwrap()["row"]["state"], "received");
+    action_used(send_row(&office, &id, &rows[1], dasan));
+    let sent = || office.items().iter().filter(|x| x.kind == RowKind::Action).count();
+    assert_eq!(sent(), 1);
+    assert_eq!(office.act_draft().units, vec![json!({"brand":"samsung","number":"0000003"})]);
+
+    let (id, rows, titles) = named();
+    assert_eq!(titles, vec!["우리 매장 재고 1대"]);
+    let out = send_row(&office, &id, &rows[0], dasan).unwrap();
+    assert_eq!(out["row"]["state"], "received", "{:?}", office.item(&id).unwrap().fix);
+    assert_eq!(sent(), 2);
+    assert!(office.act_draft().units.is_empty());
 }
 
 #[test]

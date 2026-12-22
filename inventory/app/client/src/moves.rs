@@ -143,9 +143,10 @@ impl AppCore {
         Ok(stock_lines(&Value::Object(a.json.unwrap_or_default())))
     }
 
-    /// 받을 이동(기기 열쇠). 받은 수를 첫 화면 단추용으로 `local.incoming`에 적어요.
-    pub fn incoming(&self) -> Result<Value, Shown> {
-        let Some(key) = self.key_for(None) else { return Err(Shown::new("unauthorized", "로그인해 주세요")) };
+    /// 받을 이동. 공용 폰은 이름·비밀번호를 넣은 일 번호(`action_id`)의 열쇠로, 아니면 기기 열쇠로 물어요. 기기 열쇠로 물었을 때만
+    /// 받은 수를 첫 화면 단추용으로 `local.incoming`에 적어요(그사이 사람이 없는 폰이 됐으면 고칠 사람이 없으니 적지 않아요).
+    pub fn incoming(&self, action_id: Option<&str>) -> Result<Value, Shown> {
+        let Some(key) = self.key_for(action_id) else { return Err(Shown::new("unauthorized", "로그인해 주세요")) };
         let a = self.get("/api/v1/moves/incoming", Some(&key));
         if !a.ok() {
             return Err(shown(&a));
@@ -153,14 +154,15 @@ impl AppCore {
         let v = Value::Object(a.json.unwrap_or_default());
         let place = v.get("place").cloned().unwrap_or(Value::Null);
         let moves: Vec<Value> = v.get("moves").and_then(Value::as_array).into_iter().flatten().map(move_lines).collect();
-        let n = moves.len() as u32;
-        let _ = self.store().update_local(|l| l.incoming = Some(n));
-        let staff = self
-            .store()
-            .local()
-            .me
-            .and_then(|m| m["person"]["role"].as_str().map(|r| r != "office"))
-            .unwrap_or(true);
+        if action_id.is_none() {
+            let n = moves.len() as u32;
+            let _ = self.store().update_local(|l| {
+                if l.me.as_ref().map(|m| !m["person"].is_null()).unwrap_or(false) {
+                    l.incoming = Some(n);
+                }
+            });
+        }
+        let staff = self.me_for(action_id).0.and_then(|m| m.person).map(|p| p.role != "office").unwrap_or(true);
         let note = (place.is_null() && staff).then_some(NO_PLACE);
         Ok(json!({"place": place, "note": note, "moves": moves}))
     }

@@ -75,7 +75,7 @@ fn tell(app: &AppHandle, core: &AppCore, moved: bool) {
 fn refresh_incoming(core: &AppCore) {
     let person = core.store().local().me.map(|m| !m["person"].is_null()).unwrap_or(false);
     if person && core.store().keys().device.is_some() {
-        let _ = core.incoming();
+        let _ = core.incoming(None);
     }
 }
 
@@ -382,11 +382,13 @@ pub async fn inv_act_attach(core: Core<'_>, scan: Value) -> Answer {
         .map_err(|_| join_failed())?
 }
 
-/// 받을 이동 `{place, note, moves}`(이동마다 `title`·`sub`·폰마다 `line`).
+/// 받을 이동 `{place, note, moves}`(이동마다 `title`·`sub`·폰마다 `line`). 공용 폰이면 이름·비밀번호를 넣은 일 번호를 같이 줘요.
 #[tauri::command]
-pub async fn inv_incoming(core: Core<'_>) -> Answer {
+pub async fn inv_incoming(core: Core<'_>, action_id: Option<String>) -> Answer {
     let core = core_of(&core)?;
-    tauri::async_runtime::spawn_blocking(move || core.incoming().map_err(shown)).await.map_err(|_| join_failed())?
+    tauri::async_runtime::spawn_blocking(move || core.incoming(action_id.as_deref()).map_err(shown))
+        .await
+        .map_err(|_| join_failed())?
 }
 
 /// 모델 찾기 `{place, rows:[{title, places, extra}], more_note}`. 글이 짧거나 길면 서버를 부르지 않고 `bad_query`.

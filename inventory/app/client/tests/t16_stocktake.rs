@@ -6,9 +6,10 @@ use goodphone_client::session::{AppCore, LoginOutcome};
 use goodphone_client::stocktake::stocktake_lines;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
+use std::time::{Duration, Instant};
 use support::app::{draft_with, galaxy, logged_in, place_id, stub_core, supplier_id};
 use support::kit::{Kit, T0};
-use support::stub::{closed_base, Reply, Stub, TestClock};
+use support::stub::{closed_base, Forward, Reply, Stub, TestClock};
 use support::TempDir;
 
 fn none() -> BTreeMap<String, String> {
@@ -267,6 +268,174 @@ fn finish_offline_keeps_draft() {
     assert_eq!(core.stocktake_finish().unwrap_err().code, "offline");
     assert_eq!(core.stocktake_get().unwrap().units.len(), 1);
     assert!(core.stocktake_last().is_none());
+}
+
+/// 서버 PC가 꺼졌을 때 터널이 주는 답(그 전에 서버가 저장했을 수도 있어요).
+fn tunnel_page() -> Reply {
+    Reply::text(502, "text/html", "<html>bad gateway</html>")
+}
+
+/// SRVSTOCK-1 · APPCLIENT-4: [끝내기]의 답을 못 받아도 서버에는 남았을 수 있고, 서버는 같은 조사 번호에 처음 결과를 그대로 줘요.
+/// 그래서 그 뒤에 바꾼 초안에는 새 조사 번호를 붙여요(바꾼 것이 말없이 빠지지 않게). 시작한 때와 찍은 번호는 그대로예요.
+#[test]
+fn changed_draft_after_lost_answer_gets_new_id() {
+    for what in ["더 찍기", "손으로 넣은 번호를 찍기", "빼기", "위치", "거래처"] {
+        let s = Stub::start(vec![tunnel_page()]);
+        let t = TempDir::new();
+        let core = stub_core(&s.base(), t.path(), TestClock::at(T0));
+        core.stocktake_new(3, None).unwrap();
+        let first = core.stocktake_attach(json!({"phones":[phone("0000001", "자동"), phone("0000002", "직접")]})).unwrap();
+        assert!(core.stocktake_finish().is_err());
+        assert_eq!(core.stocktake_get().unwrap().stocktake_id, first.stocktake_id, "{what}: 바꾸기 전에는 그대로예요");
+        let now = match what {
+            "더 찍기" => core.stocktake_attach(scan(&["0000003"])),
+            "손으로 넣은 번호를 찍기" => core.stocktake_attach(scan(&["0000002"])),
+            "빼기" => core.stocktake_remove("samsung", "0000002"),
+            "위치" => core.stocktake_set_place(5, None),
+            _ => core.stocktake_set_place(3, Some(9)),
+        }
+        .unwrap();
+        assert_ne!(now.stocktake_id, first.stocktake_id, "{what}: 앞 결과를 또 받아요");
+        assert_eq!((now.stocktake_id.len(), now.started_at), (36, T0), "{what}");
+        assert_eq!(core.stocktake_get().unwrap(), now, "{what}: 화면이 받은 초안과 폰에 남은 초안이 같아요");
+        // 아직 안 보낸 번호면 또 바꿔도 그대로예요.
+        let more = core.stocktake_attach(scan(&["0000004"])).unwrap();
+        assert_eq!(more.stocktake_id, now.stocktake_id, "{what}");
+        s.push(Reply::json(200, sample()));
+        core.stocktake_finish().unwrap();
+        let sent: Vec<Value> = s.seen().iter().map(|x| x.json()).collect();
+        assert_eq!(sent.len(), 2);
+        assert_eq!(sent[0]["stocktake_id"], first.stocktake_id.as_str(), "{what}");
+        assert_eq!(sent[1]["stocktake_id"], now.stocktake_id.as_str(), "{what}");
+        assert_eq!(sent[1]["units"].as_array().unwrap().len(), more.units.len(), "{what}");
+        assert!(core.stocktake_get().is_none());
+    }
+}
+
+/// 보낼 것이 바뀌지 않았으면 같은 조사 번호로 다시 보내요(한 조사가 둘이 되지 않게).
+#[test]
+fn unchanged_retry_keeps_the_stocktake_id() {
+    let s = Stub::start(vec![tunnel_page(), tunnel_page()]);
+    let t = TempDir::new();
+    let core = stub_core(&s.base(), t.path(), TestClock::at(T0));
+    core.stocktake_new(3, None).unwrap();
+    let first = core.stocktake_attach(json!({"phones":[phone("0000001", "자동"), phone("0000002", "직접")]})).unwrap();
+    assert!(core.stocktake_finish().is_err());
+    assert!(core.stocktake_finish().is_err());
+    let id = |d: goodphone_client::stocktake::StocktakeDraft| d.stocktake_id;
+    // 이미 있는 번호를 같은 방식으로 또 넣기 · 모델 이름만 채우기 · 없는 번호 빼기 · 같은 위치 고르기 · 너무 많아서 못 붙임
+    let named = json!({"phones":[{"brand":"갤럭시","number":"0000001","source":"자동","shown_text":"갤럭시 A17 그레이 128GB"}, phone("0000002", "직접")]});
+    let had = core.stocktake_attach(named).unwrap();
+    assert!(had.units[0].get("name").is_some());
+    assert_eq!(id(had), first.stocktake_id);
+    assert_eq!(id(core.stocktake_remove("samsung", "0000009").unwrap()), first.stocktake_id);
+    assert_eq!(id(core.stocktake_set_place(3, None).unwrap()), first.stocktake_id);
+    let many: Vec<String> = (0..2000).map(|i| format!("{:07}", i + 100)).collect();
+    let many: Vec<&str> = many.iter().map(String::as_str).collect();
+    assert_eq!(core.stocktake_attach(scan(&many)).unwrap_err().code, "too_many");
+    assert_eq!(id(core.stocktake_get().unwrap()), first.stocktake_id);
+    s.push(Reply::json(200, sample()));
+    core.stocktake_finish().unwrap();
+    assert!(s.seen().iter().all(|x| x.json()["stocktake_id"] == first.stocktake_id.as_str()));
+    assert_eq!(s.seen().len(), 3);
+}
+
+/// 답을 기다리는 동안 초안이 바뀌면 새 번호가 붙은 그 초안은 지우지 않아요: 바꾼 것까지 다시 [끝내기]할 수 있어요.
+#[test]
+fn draft_changed_while_sending_is_kept() {
+    let s = Stub::start(vec![Reply::json(200, sample()).delay_ms(700)]);
+    let t = TempDir::new();
+    let core = stub_core(&s.base(), t.path(), TestClock::at(T0));
+    core.stocktake_new(3, None).unwrap();
+    core.stocktake_attach(scan(&["0000001"])).unwrap();
+    std::thread::scope(|sc| {
+        let h = sc.spawn(|| core.stocktake_finish());
+        let t0 = Instant::now();
+        while s.seen().is_empty() && t0.elapsed() < Duration::from_secs(5) {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        core.stocktake_attach(scan(&["0000002"])).unwrap();
+        h.join().unwrap().unwrap();
+    });
+    assert!(core.stocktake_last().is_some());
+    assert_eq!(core.stocktake_get().expect("보내는 동안 찍은 것이 사라졌어요").units.len(), 2);
+    s.push(Reply::json(200, sample()));
+    core.stocktake_finish().unwrap();
+    assert!(core.stocktake_get().is_none());
+    assert_ne!(s.seen()[0].json()["stocktake_id"], s.seen()[1].json()["stocktake_id"]);
+}
+
+/// [끝내기]를 누른 바로 그때 찍은 것이 붙어도 그 번호는 사라지지 않아요: 보낸 것에 들어 있거나, 새 조사 번호의 초안에 남아요.
+#[test]
+fn number_attached_as_finish_starts_is_never_lost() {
+    for _ in 0..40 {
+        let s = Stub::with_fallback(vec![], tunnel_page());
+        let t = TempDir::new();
+        let core = stub_core(&s.base(), t.path(), TestClock::at(T0));
+        core.stocktake_new(3, None).unwrap();
+        core.stocktake_attach(scan(&["0000001"])).unwrap();
+        let go = std::sync::Barrier::new(2);
+        std::thread::scope(|sc| {
+            sc.spawn(|| {
+                go.wait();
+                assert!(core.stocktake_finish().is_err());
+            });
+            sc.spawn(|| {
+                go.wait();
+                core.stocktake_attach(scan(&["0000002"])).unwrap();
+            });
+        });
+        let d = core.stocktake_get().unwrap();
+        assert_eq!(d.units.len(), 2, "붙인 번호가 초안에서 사라졌어요");
+        let sent = s.seen()[0].json();
+        assert!(
+            sent["units"].as_array().unwrap().len() == 2 || sent["stocktake_id"] != d.stocktake_id.as_str(),
+            "보낸 조사 번호로 또 보내면 서버가 붙인 번호를 말없이 빼요"
+        );
+    }
+}
+
+/// 보냈다는 표시를 폰에 못 남기면 보내지 않아요(보낸 줄 모르고 바꾸면 앞 결과를 또 받아요).
+#[test]
+fn finish_is_not_sent_when_the_mark_cannot_be_saved() {
+    let s = Stub::start(vec![Reply::json(200, sample())]);
+    let t = TempDir::new();
+    let core = stub_core(&s.base(), t.path(), TestClock::at(T0));
+    core.stocktake_new(3, None).unwrap();
+    core.stocktake_attach(scan(&["0000001"])).unwrap();
+    // 임시 파일 이름마다 폴더를 만들어 둬서 초안을 쓰지 못하게 해요(root로 돌려도 막혀요).
+    let blocks: Vec<_> = (0..300).map(|k| t.path().join(format!("stocktake.json.{}-{k}.tmp", std::process::id()))).collect();
+    blocks.iter().for_each(|b| std::fs::create_dir_all(b).unwrap());
+    let e = core.stocktake_finish().unwrap_err();
+    assert_eq!((e.code.as_str(), e.message.as_str()), ("storage", "폰에 저장하지 못했어요. 저장 공간을 확인해 주세요"));
+    assert!(s.seen().is_empty(), "표시를 못 남겼는데 보냈어요");
+    assert_eq!(core.stocktake_get().unwrap().units.len(), 1);
+    blocks.iter().for_each(|b| {
+        let _ = std::fs::remove_dir_all(b);
+    });
+    core.stocktake_finish().unwrap();
+    assert!(core.stocktake_get().is_none());
+}
+
+/// 진짜 서버로: 서버는 저장했는데 답을 잃은 뒤 한 대를 더 찍고 [끝내기]하면 결과에 그 폰도 들어 있어요.
+#[test]
+fn numbers_added_after_a_lost_answer_are_counted() {
+    let mut kit = Kit::start(&[]);
+    let t = TempDir::new();
+    let (core, _c) = logged_in(&mut kit, t.path(), "김시험", "0420", true);
+    let sid = supplier_id(&core);
+    let bid = draft_with(&core, "SKT", vec![galaxy("0000001"), galaxy("0000002")], Some(sid));
+    assert_eq!(core.register(&none()).ok().unwrap().state, State::Received);
+    kit.cmd(&format!("batch confirm {bid}"));
+    core.stocktake_new(place_id(&core, "창동"), None).unwrap();
+    core.stocktake_attach(scan(&["0000001"])).unwrap();
+    let fwd = Forward::start(&kit.base, 1);
+    core.set_api(&fwd.base());
+    assert_eq!(core.stocktake_finish().unwrap_err().code, "offline");
+    assert_eq!(fwd.forwarded(), 1, "서버는 받았어요");
+    core.stocktake_attach(scan(&["0000002"])).unwrap();
+    let v = core.stocktake_finish().unwrap();
+    assert_eq!((&v["counts"]["seen"], &v["counts"]["missing"]), (&json!(2), &json!(0)), "{v}");
 }
 
 #[test]

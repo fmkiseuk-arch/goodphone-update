@@ -7,7 +7,9 @@ use goodphone_client::ids::is_uuid_v4;
 use goodphone_client::scan::{photo_kind, ScanPhone, ScanResult};
 use goodphone_client::session::AppCore;
 use serde_json::{json, Value};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use support::app::jpeg;
 use support::kit::T0;
 use support::stub::TestClock;
 use support::{apple_raw, galaxy_raw, TempDir};
@@ -50,6 +52,40 @@ fn more_scan_carrier_sticks_to_that_round() {
     assert_eq!(carrier_of(&d, "0000002"), "unknown");
     d.drop_phone("samsung", "0000001");
     assert_eq!(d.phones.len(), 2);
+}
+
+/// APPSCAN-1: 손으로 넣은 번호에 라벨 사진이 없으면, [더 찍기]에서 같은 번호를 한 번 더 넣을 때의 사진을 그 폰에 붙여요. 앞에는 이미 있는
+/// 번호라고 건너뛰어서 [등록]이 '라벨 사진이 있어야 해요'로 계속 막혔어요. 대수·통신사·넣은 방법은 그대로고, 있는 사진은 바꾸지 않아요.
+#[test]
+fn typed_phone_without_photo_takes_the_photo_of_a_later_round() {
+    let t = TempDir::new();
+    let first = jpeg(t.path(), "label-TESTSN0002-1.jpg", 1);
+    let second = jpeg(t.path(), "label-TESTSN0002-2.jpg", 2);
+    let round = |d: &mut Draft, source: &str, photo: Option<&Path>| {
+        d.begin_scan("KT");
+        d.attach(&scan(vec![json!({"brand":"아이폰","number":"TESTSN0002","source":source,"photo":photo})]), &carriers())
+    };
+    let photo_of = |d: &Draft| d.phones[0].phone.photo.clone().map(PathBuf::from);
+
+    let mut d = Draft::new("0b6f6f0e-3c1a-4d5e-9a7b-2f1e8c9d0a11".into(), T0);
+    assert_eq!(round(&mut d, "직접", None), 1);
+    d.phones[0].carrier = "SKT".into();
+    d.phones[0].retyped = Some("TESTSN0002".into());
+    assert_eq!(round(&mut d, "자동", Some(&first)), 0, "더한 대수는 없어요");
+    assert_eq!((d.phones.len(), photo_of(&d)), (1, Some(first.clone())));
+    let kept = &d.phones[0];
+    assert_eq!((kept.carrier.as_str(), kept.phone.source.as_str(), kept.retyped.as_deref()), ("SKT", "직접", Some("TESTSN0002")));
+
+    // 사진이 있으면 바꾸지도, 사진 없이 다시 넣었다고 지우지도 않아요.
+    assert_eq!(round(&mut d, "직접", Some(&second)), 0);
+    assert_eq!(photo_of(&d), Some(first.clone()));
+    assert_eq!(round(&mut d, "직접", None), 0);
+    assert_eq!(photo_of(&d), Some(first.clone()));
+
+    // 찍은 지 오래돼 지워진 사진은 없는 것과 같아요.
+    std::fs::remove_file(&first).unwrap();
+    assert_eq!(round(&mut d, "직접", Some(&second)), 0);
+    assert_eq!((d.phones.len(), photo_of(&d)), (1, Some(second)));
 }
 
 #[test]

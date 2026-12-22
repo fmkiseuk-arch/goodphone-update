@@ -28,9 +28,10 @@ impl AppCore {
         in_items || self.draft().map(|d| points(&d.phones)).unwrap_or(false)
     }
 
-    /// 그 묶음의 사진 파일을 지워요(다른 곳이 쓰는 것은 남겨요).
+    /// 그 묶음의 사진 파일을 지워요(다른 곳이 쓰는 것은 남겨요. [등록]이 저장하는 중이면 끝난 뒤에 봐요).
     fn drop_files_of(&self, batch_id: &str, shas: &[String]) {
         for sha in shas {
+            let _g = self.intake_lock();
             if !self.photo_in_use(sha, Some(batch_id)) {
                 self.store().drop_photo(sha);
             }
@@ -45,17 +46,22 @@ impl AppCore {
         });
     }
 
-    /// 펌프 차례: `done`이 아니고 때가 된 사진을 기기 열쇠로(공용 폰도) 올려요.
-    pub fn photos_step(&self, batch_id: &str) {
-        let Some(it) = self.item(batch_id) else { return };
+    /// 펌프 차례: `done`이 아니고 때가 된 사진을 기기 열쇠로(공용 폰도) 올려요. 서버에 닿지 못했거나(남은 사진마다 기한을 다
+    /// 기다리게 돼요) 먼저 할 것이 있으면(`pump_wanted`) 거기서 멈추고 참을 돌려줘요. 남은 사진은 다음 펌프가 이어서 올려요.
+    pub fn photos_step(&self, batch_id: &str) -> bool {
+        let Some(it) = self.item(batch_id) else { return false };
         if it.state != State::Received {
-            return;
+            return false;
         }
-        let Some(key) = self.photo_key() else { return };
-        let mut ask = false;
+        let Some(key) = self.photo_key() else { return false };
+        let (mut ask, mut stop) = (false, false);
         for p in it.photos.iter().filter(|p| !p.done) {
             if p.next_at > self.now_ms() {
                 continue;
+            }
+            if self.pump_wanted() {
+                stop = true;
+                break;
             }
             let Ok(bytes) = std::fs::read(self.store().photo_path(&p.sha256)) else {
                 // 파일이 없으면 보낼 수 없어요.
@@ -82,13 +88,19 @@ impl AppCore {
                     let next = self.now_ms() + wait * 1000;
                     self.set_photo(batch_id, &p.sha256, |h| h.next_at = next);
                 }
-                // 연결 실패·그 밖: 다음 펌프에 다시 해요.
+                // 연결 실패: 이 사진과 남은 사진을 다음 펌프에 다시 해요.
+                (None, _) => {
+                    stop = true;
+                    break;
+                }
+                // 그 밖: 다음 펌프에 다시 해요.
                 _ => {}
             }
         }
         if ask {
             self.ask_photo_list(batch_id);
         }
+        stop
     }
 
     /// 서버의 그 묶음 사진 목록(`GET /api/v1/batches/{id}/photos`)대로 할 일을 고쳐요.

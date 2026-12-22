@@ -34,6 +34,19 @@ pub struct StocktakeDraft {
     /// 이 앱이 만든 초안이면 참: 손으로 넣은 번호에 `manual` 표시가 붙어서, 표시가 없는 번호는 찍은 번호예요.
     /// 예전 앱이 폰에 남긴 초안은 거짓이에요(보낼 때 찍은 번호에 `read`를 붙이지 않아요, 점검 MFLOWSTOCK-4).
     pub marks: bool,
+    /// 이 조사 번호로 [끝내기]를 보낸 적이 있으면 참: 답을 못 받았어도 서버에는 남았을 수 있어요.
+    pub sent: bool,
+}
+
+impl StocktakeDraft {
+    /// 보낼 것(번호 · 위치 · 거래처)을 바꿀 때 불러요: 보낸 적이 있으면 새 조사 번호를 붙여요. 서버는 같은 번호에 처음 결과를 그대로
+    /// 줘서, 그대로 두면 바꾼 것이 말없이 빠져요. 앞 조사가 서버에 남았으면 PC에 따로 보여요.
+    fn renew_if_sent(&mut self) {
+        if self.sent {
+            self.stocktake_id = uuid_v4();
+            self.sent = false;
+        }
+    }
 }
 
 /// 마지막 조사(`stocktake_id`)의 없는 것 중 나중에 찾은 번호. `sent`는 서버에 알린 번호예요.
@@ -286,7 +299,7 @@ impl AppCore {
         if self.stocktake_get().is_some() {
             return Err(Shown::new("stocktake_exists", "하던 재고조사가 있어요. [끝내기]하거나 버려 주세요"));
         }
-        let d = StocktakeDraft { stocktake_id: uuid_v4(), place_id, supplier_id, started_at: self.server_now_ms(), units: Vec::new(), marks: true };
+        let d = StocktakeDraft { stocktake_id: uuid_v4(), place_id, supplier_id, started_at: self.server_now_ms(), units: Vec::new(), marks: true, sent: false };
         self.store().write(DRAFT, &d).map_err(storage)?;
         Ok(d)
     }
@@ -300,9 +313,11 @@ impl AppCore {
     /// 손으로 넣었던 번호가 나중에 진짜로 찍히면 손으로 넣음 표시(`manual`)를 지워요.
     /// 합이 2,000을 넘으면 초안은 그대로예요. 어느 쪽이든 표시를 지워요.
     pub fn stocktake_attach(&self, scan: Value) -> Result<StocktakeDraft, Shown> {
+        let _g = self.stocktake_lock();
         let out = match self.stocktake_get() {
             None => Err(no_stocktake()),
             Some(mut d) => {
+                let mut changed = false;
                 for u in named_units(&scan) {
                     match d.units.iter_mut().find(|x| x.get("brand") == u.get("brand") && x.get("number") == u.get("number")) {
                         Some(had) => {
@@ -313,12 +328,18 @@ impl AppCore {
                             }
                             if !is_manual(&u) {
                                 if let Some(o) = had.as_object_mut() {
-                                    o.remove("manual");
+                                    changed |= o.remove("manual").is_some();
                                 }
                             }
                         }
-                        None => d.units.push(u),
+                        None => {
+                            changed = true;
+                            d.units.push(u);
+                        }
                     }
+                }
+                if changed {
+                    d.renew_if_sent();
                 }
                 if d.units.len() > UNITS_MAX {
                     Err(Shown::new("too_many", "한 번에 2,000대까지예요"))
@@ -331,9 +352,12 @@ impl AppCore {
         out
     }
 
-    /// [끝내기]: 조사 열쇠(공용 폰) 또는 기기 열쇠로 보내요. 200이면 결과를 남기고 초안을 지워요.
+    /// [끝내기]: 조사 열쇠(공용 폰) 또는 기기 열쇠로 보내요. 200이면 결과를 남기고 초안을 지워요(보내는 동안 바뀌어 새 번호가
+    /// 붙은 초안은 남겨요). 보냈다는 표시를 폰에 못 남기면 보내지 않아요.
     pub fn stocktake_finish(&self) -> Result<Value, Shown> {
-        let Some(d) = self.stocktake_get().filter(|d| !d.units.is_empty()) else { return Err(Shown::new("empty", EMPTY)) };
+        // 표시를 남긴 바로 그 초안을 보내요: 그 뒤에 붙는 것은 새 조사 번호를 받아요.
+        let g = self.stocktake_lock();
+        let Some(mut d) = self.stocktake_get().filter(|d| !d.units.is_empty()) else { return Err(Shown::new("empty", EMPTY)) };
         let Some(key) = self.key_for(Some(&d.stocktake_id)) else { return Err(Shown::new("unauthorized", "로그인해 주세요")) };
         let body = json!({
             "stocktake_id": d.stocktake_id,
@@ -342,6 +366,11 @@ impl AppCore {
             "started_at": d.started_at,
             "units": d.units.iter().map(|u| stocktake_unit(u, d.marks)).collect::<Vec<_>>(),
         });
+        if !d.sent {
+            d.sent = true;
+            self.store().write(DRAFT, &d).map_err(storage)?;
+        }
+        drop(g);
         let a = self.post("/api/v1/stocktakes", Some(&key), &body, false);
         if !a.ok() {
             return Err(shown(&a));
@@ -349,28 +378,32 @@ impl AppCore {
         let v = Value::Object(a.json.unwrap_or_default());
         self.store().write(LAST, &v).map_err(storage)?;
         let _ = self.store().remove(REFOUND);
-        self.store().remove(DRAFT).map_err(storage)?;
+        self.store().remove_if::<StocktakeDraft>(DRAFT, |x| x.stocktake_id == d.stocktake_id).map_err(storage)?;
         Ok(v)
     }
 
     /// [빼기]: 찍은 목록에서 번호 하나를 빼요(번호는 대문자로 맞춰요). 없는 번호면 그대로예요.
     pub fn stocktake_remove(&self, brand: &str, number: &str) -> Result<StocktakeDraft, Shown> {
+        let _g = self.stocktake_lock();
         let Some(mut d) = self.stocktake_get() else { return Err(no_stocktake()) };
         let before = d.units.len();
         d.units.retain(|u| !same_unit(u, brand, number));
         if d.units.len() != before {
+            d.renew_if_sent();
             self.store().write(DRAFT, &d).map_err(storage)?;
         }
         Ok(d)
     }
 
-    /// 위치·거래처를 다시 골라요: 초안의 그 두 칸만 바꿔요. 조사 번호·시작한 때·찍은 번호는 그대로예요
-    /// (서버는 위치·거래처를 [끝내기] 때만 읽어요). 하던 조사가 없으면 `no_stocktake`.
+    /// 위치·거래처를 다시 골라요: 초안의 그 두 칸만 바꿔요. 시작한 때·찍은 번호는 그대로예요. 조사 번호도 그대로인데, [끝내기]를 보낸
+    /// 적이 있으면 새로 붙여요(답을 못 받았어도 서버에 남았을 수 있어요). 하던 조사가 없으면 `no_stocktake`.
     pub fn stocktake_set_place(&self, place_id: i64, supplier_id: Option<i64>) -> Result<StocktakeDraft, Shown> {
+        let _g = self.stocktake_lock();
         let Some(mut d) = self.stocktake_get() else { return Err(no_stocktake()) };
         if (d.place_id, d.supplier_id) != (place_id, supplier_id) {
             d.place_id = place_id;
             d.supplier_id = supplier_id;
+            d.renew_if_sent();
             self.store().write(DRAFT, &d).map_err(storage)?;
         }
         Ok(d)

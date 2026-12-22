@@ -7,8 +7,8 @@ use goodphone_client::session::{AppCore, LoginOutcome};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::sync::Arc;
-use std::time::Duration;
-use support::app::{draft_with, galaxy, jpeg, logged_in, me_value, place_id, received, stub_core, supplier_id};
+use std::time::{Duration, Instant};
+use support::app::{draft_with, galaxy, jpeg, logged_in, me_value, place_id, put_batch, received, stub_core, supplier_id};
 use support::kit::{Kit, T0};
 use support::stub::{closed_base, Forward, Reply, Stub, TestClock};
 use support::TempDir;
@@ -419,6 +419,170 @@ fn shared_phone_uses_the_batch_key() {
     assert_eq!(core.item(&b2).unwrap().state, State::Received);
 }
 
+/// APPCLIENT-5: 개인 폰에 안 보낸 줄이 있을 때 관리자가 [공용 폰으로]를 누르면, 그 줄도 이름·비밀번호를 넣어 보내요. 앞에는 줄이 기기
+/// 열쇠만 봐서 [로그인]을 해도(공용 폰은 사람 없는 열쇠를 줘요) '로그인하면 보내요'로 되돌아오고 [버리기]만 남았어요.
+#[test]
+fn unsent_rows_follow_the_phone_when_it_is_shared() {
+    for by_login in [false, true] {
+        let mut kit = Kit::start(&[]);
+        let t = TempDir::new();
+        let (core, _c) = logged_in(&mut kit, t.path(), "김시험", "0420", false);
+        let sid = supplier_id(&core);
+        // 출근 전에 [등록]해서 '고칠 것 있음'인 줄과, 서버에 못 닿아 보내는 중인 줄.
+        let fixing = draft_with(&core, "SKT", vec![galaxy("0000221")], Some(sid));
+        assert_eq!(core.register(&none()).ok().unwrap().fix.unwrap().code, "not_working");
+        kit.cmd("door clock_in 김시험 2026-12-04 창동");
+        core.set_api(&closed_base());
+        let sending = draft_with(&core, "SKT", vec![galaxy("0000222")], Some(sid));
+        assert_eq!(core.register(&none()).ok().unwrap().state, State::Sending);
+        core.set_api(&kit.base);
+        let dev = kit.device_id(&core.store().install_id().unwrap());
+        kit.cmd(&format!("device share {dev}"));
+        if by_login {
+            // 공용 폰이 된 줄 모르고 보냈다가 로그인을 기다리게 된 줄: [로그인]을 하면 그 줄의 이름·비밀번호를 기다려요.
+            core.pump();
+            assert_eq!(core.item(&sending).unwrap().hold, Some(Hold::Login));
+            assert!(matches!(core.login("김시험", "0420", None), Ok(LoginOutcome::Ok(_))));
+        } else {
+            core.me().ok().unwrap();
+        }
+        assert_eq!(row(&core, &sending)["hold"], "batch_login", "[로그인] {by_login}");
+        core.fix(&fixing, FixAction::Resend).unwrap();
+        assert_eq!(row(&core, &fixing)["hold"], "batch_login", "[로그인] {by_login}");
+        for id in [&fixing, &sending] {
+            assert!(matches!(core.login("김시험", "0420", Some(id)), Ok(LoginOutcome::Ok(_))));
+        }
+        core.pump();
+        for id in [&fixing, &sending] {
+            let it = core.item(id).unwrap();
+            assert_eq!(it.state, State::Received, "{:?} {:?}", it.hold, it.fix);
+            assert_eq!(it.answer.unwrap()["registered_label"], "다산 김시험");
+        }
+    }
+}
+
+/// APPCLIENT-5의 반대: 공용 폰에 안 보낸 줄이 있을 때 [해제]돼 한 사람의 폰이 되면, 그 줄도 그 사람의 기기 열쇠로 보내요.
+/// 다른 사람의 폰이 됐으면 그 사람 이름으로 말없이 보내지 않고 물어요.
+#[test]
+fn unsent_rows_follow_the_phone_when_it_becomes_personal() {
+    for (name, pin, by_row) in [("이시험", "1357", false), ("이시험", "1357", true), ("김시험", "0420", false)] {
+        let mut kit = Kit::start(&[]);
+        kit.cmd("door clock_in 이시험 2026-12-04 창동");
+        let t = TempDir::new();
+        let (core, _c) = logged_in(&mut kit, t.path(), "김시험", "0420", true);
+        let sid = supplier_id(&core);
+        let dev = kit.device_id(&core.store().install_id().unwrap());
+        kit.cmd(&format!("device share {dev}"));
+        core.me().ok().unwrap();
+        let id = core.draft_new().batch_id;
+        assert!(matches!(core.login("이시험", "1357", Some(&id)), Ok(LoginOutcome::Ok(_))));
+        core.set_api(&closed_base());
+        draft_with(&core, "SKT", vec![galaxy("0000223")], Some(sid));
+        assert_eq!(core.register(&none()).ok().unwrap().state, State::Sending);
+        core.set_api(&kit.base);
+        kit.cmd(&format!("device release {dev}"));
+        core.pump();
+        assert_eq!(row(&core, &id)["hold"], "batch_login");
+        // [로그인] 또는 그 줄의 [이름·비밀번호 넣기]: 개인 폰이라 둘 다 기기 열쇠를 줘요.
+        assert!(matches!(core.login(name, pin, by_row.then_some(id.as_str())), Ok(LoginOutcome::Ok(_))));
+        assert!(row(&core, &id)["hold"].is_null(), "{name} {by_row}");
+        core.pump();
+        let it = core.item(&id).unwrap();
+        if name == "이시험" {
+            assert_eq!(it.state, State::Received, "{:?} {:?}", it.hold, it.fix);
+        } else {
+            assert_eq!((it.state, it.fix.unwrap().code.as_str()), (State::NeedsFix, "owner_changed"));
+        }
+    }
+}
+
+/// 개인 폰의 주인이 바뀌어 '김시험 님이 [등록]한 입고예요'로 멈춘 줄이 있을 때 [공용 폰으로] 바뀌면, 그 줄도 이름·비밀번호를 넣어 보내요.
+/// 공용 폰의 기기에는 사람이 없어서 [내 이름으로 등록]은 늘 막혀요: 그대로 두면 [버리기]만 남아요.
+#[test]
+fn row_of_another_person_asks_for_a_name_when_the_phone_is_shared() {
+    let mut kit = Kit::start(&[]);
+    kit.cmd("door clock_in 이시험 2026-12-04 창동");
+    let t = TempDir::new();
+    let (core, _c) = logged_in(&mut kit, t.path(), "김시험", "0420", true);
+    let sid = supplier_id(&core);
+    core.set_api(&closed_base());
+    let id = draft_with(&core, "SKT", vec![galaxy("0000225")], Some(sid));
+    assert_eq!(core.register(&none()).ok().unwrap().state, State::Sending);
+    core.set_api(&kit.base);
+    let dev = kit.device_id(&core.store().install_id().unwrap());
+    kit.cmd(&format!("device release {dev}"));
+    assert!(matches!(core.login("이시험", "1357", None), Ok(LoginOutcome::Ok(_))));
+    core.pump();
+    assert_eq!(core.item(&id).unwrap().fix.unwrap().code, "owner_changed");
+    assert_eq!(actions(&core, &id), vec!["as_me", "discard"]);
+
+    let dev = kit.device_id(&core.store().install_id().unwrap());
+    kit.cmd(&format!("device share {dev}"));
+    assert!(core.me().ok().unwrap().person.is_none());
+    let r = row(&core, &id);
+    assert_eq!((r["state"].as_str(), r["hold"].as_str()), (Some("sending"), Some("batch_login")), "{:?}", core.item(&id).unwrap().fix);
+    assert!(matches!(core.login("이시험", "1357", Some(&id)), Ok(LoginOutcome::Ok(_))));
+    core.pump();
+    let it = core.item(&id).unwrap();
+    assert_eq!(it.state, State::Received, "{:?} {:?}", it.hold, it.fix);
+    assert_eq!(it.answer.unwrap()["registered_label"], "창동 이시험");
+}
+
+/// 보내는 중에 공용 폰이 되면, 사람 없는 열쇠로 보낸 그 줄의 늦은 거절이 '로그인하면 보내요'로 되돌리지 않아요.
+#[test]
+fn late_answer_does_not_undo_the_switch_to_shared() {
+    let s = Stub::start(vec![err(403, "need_person", json!({})).delay_ms(700)]);
+    let t = TempDir::new();
+    let core = stub_core(&closed_base(), t.path(), TestClock::at(T0));
+    let id = draft_with(&core, "SKT", vec![galaxy("0000224")], Some(7));
+    core.register(&none()).ok().unwrap();
+    let mut me = me_value("김시험", "staff", true);
+    me["person"] = Value::Null;
+    let s2 = Stub::start(vec![Reply::json(200, me)]);
+    core.set_api(&s.base());
+    std::thread::scope(|sc| {
+        let h = sc.spawn(|| core.pump());
+        let t0 = Instant::now();
+        while s.seen().is_empty() && t0.elapsed() < Duration::from_secs(5) {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        core.set_api(&s2.base());
+        core.me().ok().unwrap();
+        h.join().unwrap();
+    });
+    let it = core.item(&id).unwrap();
+    assert_eq!((it.state, it.shared, it.hold), (State::Sending, true, Some(Hold::BatchLogin)));
+}
+
+/// 안 보낸 줄이 여럿이고 인터넷이 답을 늦게 줘도 [버리기]·[다시 보내기]·[로그아웃]은 보내던 줄 하나만 기다려요(APPCLIENT-2). 앞에는 남은
+/// 줄마다 기한을 다 기다렸어요. 못 보낸 줄은 그대로 남아 다음 펌프가 차례대로 보내요.
+#[test]
+fn a_waiting_button_goes_in_between_two_rows() {
+    let slow = Stub::with_fallback(vec![], err(503, "busy", json!({})).delay_ms(1_500));
+    let t = TempDir::new();
+    let core = stub_core(&slow.base(), t.path(), TestClock::at(T0));
+    let ids = ["00000000-0000-4000-8000-0000000000b1", "00000000-0000-4000-8000-0000000000b2", "00000000-0000-4000-8000-0000000000b3"];
+    for ((id, number), at) in ids.iter().zip(["0000226", "0000227", "0000228"]).zip(T0..) {
+        put_batch(&core, id, &[number], State::Sending, at);
+    }
+    std::thread::scope(|sc| {
+        let h = sc.spawn(|| core.pump());
+        let t0 = Instant::now();
+        while slow.seen().is_empty() && t0.elapsed() < Duration::from_secs(5) {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        core.fix(ids[2], FixAction::Discard { confirms: 2 }).unwrap();
+        assert_eq!(slow.seen().len(), 1, "[버리기]가 안 보낸 줄을 모두 기다렸어요");
+        let p = h.join().unwrap();
+        assert_eq!((p.sent, p.left), (1, 3));
+    });
+    let s = Stub::with_fallback(vec![], err(503, "busy", json!({})));
+    core.set_api(&s.base());
+    assert_eq!(core.pump().sent, 2);
+    let sent: Vec<Value> = s.seen().iter().map(|x| x.json()["batch_id"].clone()).collect();
+    assert_eq!(sent, vec![json!(ids[0]), json!(ids[1])]);
+}
+
 #[test]
 fn concurrent_writers_lose_nothing() {
     let s = Stub::with_fallback(vec![], err(503, "busy", json!({})).delay_ms(20));
@@ -632,6 +796,27 @@ fn back_to_draft_refused_after_unsure_then_owner_changed() {
     assert_eq!(row(&core, &id)["maybe_on_pc"], true);
     assert_eq!(core.fix(&id, FixAction::BackToDraft).err().unwrap().message, NO_BUTTON);
     assert!(core.item(&id).is_some());
+}
+
+/// [고치기]가 초안을 쓰고 보내기 대기의 줄을 지우는 사이에 그 초안을 [등록]하면 둘 다 사라질 수 있어요. 그래서 [등록]의 저장과
+/// 같은 잠금을 기다려요([등록]은 이제 펌프 잠금 없이 저장해요).
+#[test]
+fn back_to_draft_waits_for_a_register_being_saved() {
+    let t = TempDir::new();
+    let core = stub_core(&closed_base(), t.path(), TestClock::at(T0));
+    let id = "00000000-0000-4000-8000-0000000000b1";
+    put_batch(&core, id, &["0000172"], State::NeedsFix, T0);
+    std::thread::scope(|sc| {
+        let g = core.intake_lock();
+        let h = sc.spawn(|| core.fix(id, FixAction::BackToDraft));
+        std::thread::sleep(Duration::from_millis(500));
+        let untouched = core.draft().is_none() && core.item(id).is_some();
+        drop(g);
+        h.join().unwrap().unwrap();
+        assert!(untouched, "[등록]이 저장하는 동안 초안으로 되돌렸어요");
+    });
+    assert_eq!(core.draft().unwrap().batch_id, id);
+    assert!(core.item(id).is_none());
 }
 
 /// 없는 일의 단추: 입고만이 아니라 판매·이동 줄에도 나오는 글이라 '입고'라고 하지 않아요(APPSTOCK-8).

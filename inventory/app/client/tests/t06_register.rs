@@ -8,6 +8,8 @@ use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
+use support::app::received;
 use support::kit::{kit_app, Kit, T0};
 use support::stub::{closed_base, Reply, Stub, TestClock};
 use support::{apple_raw, galaxy_raw, TempDir};
@@ -143,6 +145,148 @@ fn double_tap_and_lost_answer_make_one_batch() {
     assert_eq!(core.items().len(), 1);
 }
 
+/// `f`가 참이 될 때까지 `limit`까지만 기다려요.
+fn wait_for(limit: Duration, f: &dyn Fn() -> bool) -> bool {
+    let t0 = Instant::now();
+    while !f() && t0.elapsed() < limit {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    f()
+}
+
+/// 펌프가 앞 입고의 사진을 올리느라 잠금을 오래 잡고 있어도 [등록]은 바로 보내기 대기에 남아요(t14 act_saves_while_pump_busy의 짝).
+/// 10초쯤 기다려도 차례가 안 오면 보내는 중인 줄로 돌아오고, 그 묶음은 펌프가 보내요(그사이 앱이 꺼졌다 켜져도).
+#[test]
+fn register_saves_while_pump_busy() {
+    let s = Stub::start(vec![]);
+    let t = TempDir::new();
+    let core = stub_core(&s.base(), t.path(), "staff");
+    draft_with(&core, vec![galaxy("0000061")], Some(7));
+    let id = core.draft().unwrap().batch_id;
+    std::thread::scope(|sc| {
+        let g = core.pump_lock();
+        let h = sc.spawn(|| core.register(&none()));
+        let saved = wait_for(Duration::from_secs(5), &|| core.item(&id).is_some() && core.draft().is_none());
+        let returned = wait_for(Duration::from_secs(20), &|| h.is_finished());
+        drop(g);
+        let out = h.join().unwrap();
+        assert!(saved, "펌프가 잠금을 잡은 동안 입고가 보내기 대기에 남지 않았어요");
+        assert!(returned, "펌프가 잠금을 잡은 동안 [등록]이 돌아오지 않았어요");
+        assert_eq!(out.ok().unwrap().state, State::Sending);
+    });
+    assert!(s.seen().is_empty(), "잠금 없이는 보내지 않아요");
+    drop(core);
+    let core = AppCore::open(t.path(), Some(&s.base()), Timeouts::default(), Arc::new(TestClock::at(T0))).unwrap();
+    s.push(Reply::json(200, received(&id)));
+    assert_eq!(core.pump().received, 1);
+    assert_eq!(core.item(&id).unwrap().state, State::Received);
+    assert_eq!(s.seen().len(), 1);
+}
+
+/// 펌프가 곧 끝나면 [등록]은 포기하지 않고 기다렸다 보내서 받은 답으로 돌아와요([카톡으로 보내기]는 받은 답의 화면에만 있어요).
+#[test]
+fn register_waits_for_a_short_pump_then_sends() {
+    let s = Stub::start(vec![]);
+    let t = TempDir::new();
+    let core = stub_core(&s.base(), t.path(), "staff");
+    draft_with(&core, vec![galaxy("0000062")], Some(7));
+    let id = core.draft().unwrap().batch_id;
+    s.push(Reply::json(200, received(&id)));
+    std::thread::scope(|sc| {
+        let g = core.pump_lock();
+        let h = sc.spawn(|| core.register(&none()));
+        wait_for(Duration::from_secs(5), &|| core.item(&id).is_some());
+        std::thread::sleep(Duration::from_secs(1));
+        assert!(!h.is_finished(), "차례를 기다리지 않고 바로 포기했어요");
+        drop(g);
+        assert_eq!(h.join().unwrap().ok().unwrap().state, State::Received);
+    });
+    assert_eq!(s.seen().len(), 1);
+}
+
+/// 차례를 기다리는 동안 펌프가 그 묶음을 먼저 보냈으면 또 보내지 않아요. 받았든 고칠 것이 있든 그 결과로 돌아와요.
+#[test]
+fn register_does_not_resend_what_the_pump_sent() {
+    let blocked = json!({"error":{"code":"batch_blocked","message":"막힌 번호가 있어요","units":[{"brand":"samsung","number":"0000063","message":"이미 있는 번호예요"}]}});
+    for state in [State::Received, State::NeedsFix] {
+        let s = Stub::start(vec![]);
+        let t = TempDir::new();
+        let core = stub_core(&s.base(), t.path(), "staff");
+        draft_with(&core, vec![galaxy("0000063")], Some(7));
+        let id = core.draft().unwrap().batch_id;
+        s.push(if state == State::Received { Reply::json(200, received(&id)) } else { Reply::json(409, blocked.clone()) });
+        std::thread::scope(|sc| {
+            let g = core.pump_lock();
+            let h = sc.spawn(|| core.register(&none()));
+            wait_for(Duration::from_secs(5), &|| core.item(&id).is_some());
+            // 펌프가 하는 일(잠금은 위에서 잡고 있어요).
+            core.send_one(&id);
+            drop(g);
+            assert_eq!(h.join().unwrap().ok().unwrap().state, state);
+        });
+        assert_eq!(s.seen().len(), 1, "{state:?}: 한 번만 보내요");
+        assert_eq!(core.items().len(), 1);
+        assert!(core.draft().is_none());
+    }
+}
+
+/// [등록]이 사진 사본을 만드는 바로 그때 찍은 것이 붙어도 그 폰은 사라지지 않아요: 등록한 입고에 들어 있거나, 새 초안에 남아요.
+#[test]
+fn phone_attached_while_registering_is_never_lost() {
+    for round in 0..30 {
+        let t = TempDir::new();
+        let core = stub_core(&closed_base(), t.path(), "staff");
+        let mut phones = Vec::new();
+        for i in 0..5u8 {
+            let mut p = galaxy(&format!("000008{i}"));
+            p["photo"] = json!(jpeg(t.path(), &format!("label-000008{i}-1.jpg"), i));
+            phones.push(p);
+        }
+        draft_with(&core, phones, Some(7));
+        // 붙은 것이 먼저여도 대수가 다르다고 막히지 않게 사유를 넣어 둬요.
+        let mut d = core.draft().unwrap();
+        d.count_reason = Some("한 대 더 왔어요".into());
+        core.draft_save(&d).unwrap();
+        let go = std::sync::Barrier::new(2);
+        let item = std::thread::scope(|sc| {
+            let h = sc.spawn(|| {
+                go.wait();
+                core.register(&none())
+            });
+            go.wait();
+            std::thread::sleep(Duration::from_millis(round % 10));
+            core.draft_attach(json!({"phones":[galaxy("0000090")]})).unwrap();
+            h.join().unwrap().expect("등록")
+        });
+        let in_row = item.body["units"].to_string().contains("0000090");
+        let left = core.draft();
+        let in_draft = left.as_ref().map(|d| d.phones.iter().any(|p| p.phone.number == "0000090")).unwrap_or(false);
+        assert!(in_row != in_draft, "{round}: 찍은 폰이 사라졌거나 두 곳에 있어요(입고 {in_row}, 초안 {in_draft})");
+        assert!(left.map(|d| d.batch_id != item.batch_id && d.phones.len() == 1).unwrap_or(in_row), "{round}");
+        assert_eq!(core.items().len(), 1);
+    }
+}
+
+/// 보내기 대기에 저장하자마자 앱이 꺼져 같은 번호의 초안이 남아도 묶음은 하나예요: 먼저 저장한 것을 그대로 보내고 초안을 치워요.
+#[test]
+fn register_after_a_crash_keeps_the_saved_item() {
+    let t = TempDir::new();
+    let core = stub_core(&closed_base(), t.path(), "staff");
+    draft_with(&core, vec![galaxy("0000064")], Some(7));
+    let left = core.draft().unwrap();
+    let first = core.register(&none()).ok().unwrap();
+    core.store().write("draft.json", &left).unwrap();
+    drop(core);
+    let s = Stub::start(vec![Reply::json(200, received(&left.batch_id))]);
+    let core = AppCore::open(t.path(), Some(&s.base()), Timeouts::default(), Arc::new(TestClock::at(T0 + 60_000))).unwrap();
+    assert_eq!(core.draft_save(&left).unwrap_err().code, "already_registered");
+    let again = core.register(&none()).ok().unwrap();
+    assert_eq!(again.state, State::Received);
+    assert_eq!(again.body, first.body);
+    assert_eq!((core.items().len(), core.draft().is_none()), (1, true));
+    assert_eq!(s.seen().len(), 1);
+}
+
 #[test]
 fn odd_scanner_values_are_accepted_by_the_server() {
     let mut kit = Kit::start(&[]);
@@ -162,6 +306,29 @@ fn odd_scanner_values_are_accepted_by_the_server() {
     core.draft_save(&d).unwrap();
     let item = core.register(&none()).ok().expect("등록");
     assert_eq!(item.state, State::Received, "fix: {:?}", item.fix);
+}
+
+/// APPSCAN-1: 라벨 사진 없이 손으로 넣은 번호로 [등록]이 막히면, 글이 알려 주는 대로 [더 찍기]에서 같은 번호를 한 번 더 넣으면 등록돼요.
+#[test]
+fn typed_phone_registers_after_a_round_with_its_photo() {
+    let mut kit = Kit::start(&[]);
+    let t = TempDir::new();
+    let (core, _c, sid) = logged_in(&mut kit, t.path(), true);
+    let typed = |photo: Option<PathBuf>| json!({"brand":"아이폰","number":"TESTSN0012","source":"직접","photo":photo});
+    draft_with(&core, vec![typed(None)], Some(sid));
+    let retyped: BTreeMap<String, String> = [("TESTSN0012".to_string(), "TESTSN0012".to_string())].into();
+    let e = core.register(&retyped).expect_err("막혀야 해요");
+    assert_eq!((e.code.as_str(), e.numbers), ("manual_photo", vec!["TESTSN0012".to_string()]));
+    assert_eq!(
+        e.message,
+        "손으로 넣은 번호는 라벨 사진이 있어야 해요. [← 2/3으로] → [더 찍기] → 라벨을 네모에 맞추고 [직접 넣기]로 같은 번호를 한 번 더 넣어 주세요"
+    );
+    core.draft_begin_scan("SKT").unwrap();
+    core.draft_attach(json!({ "phones": [typed(Some(jpeg(t.path(), "label-TESTSN0012-1.jpg", 7)))] })).unwrap();
+    let item = core.register(&retyped).expect("등록");
+    assert_eq!(item.state, State::Received, "fix: {:?}", item.fix);
+    let units = item.body["units"].as_array().unwrap();
+    assert_eq!((units.len(), units[0]["photos"].as_array().unwrap().len()), (1, 1));
 }
 
 #[test]

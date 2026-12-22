@@ -260,6 +260,15 @@ impl Store {
         }
     }
 
+    /// 잠금 안에서 다시 읽고 `f`가 참일 때만 지워요(그사이 다른 것으로 바뀌었으면 남겨요). 지웠으면 참.
+    pub fn remove_if<T: DeserializeOwned>(&self, name: &str, f: impl FnOnce(&T) -> bool) -> io::Result<bool> {
+        let _g = self.guard();
+        match self.reread::<T>(name)? {
+            Some(v) if f(&v) => fs::remove_file(self.path(name)).map(|_| true),
+            _ => Ok(false),
+        }
+    }
+
     pub fn remove(&self, name: &str) -> io::Result<()> {
         let _g = self.guard();
         self.mark_shape(name, false);

@@ -3,7 +3,7 @@
 use crate::address::address_ok;
 use crate::http::{shown, Api, Key, Shown};
 use crate::outbox::{source_of, RowKind, State};
-use crate::session::{hello_ok, kst_date, kst_md_hm, AppCore, Work};
+use crate::session::{batch_ended, hello_ok, kst_date, kst_md_hm, AppCore, Work};
 use crate::text::normalize_number;
 use crate::{build_domain, APP_VERSION};
 use goodphone_core::{analyze_live, share_text, Listed};
@@ -102,7 +102,7 @@ impl AppCore {
         self.store().keys().device.map(Key)
     }
 
-    /// 사람이 있는 열쇠: 사람이 있는 기기 열쇠, 공용 폰이면 기한이 가장 늦은 묶음 열쇠.
+    /// 사람이 있는 열쇠: 사람이 있는 기기 열쇠, 공용 폰이면 아직 안 끝난 것 중 기한이 가장 늦은 묶음 열쇠(없으면 사람 없는 기기 열쇠).
     fn person_key(&self) -> Option<Key> {
         let keys = self.store().keys();
         let local = self.store().local();
@@ -111,7 +111,9 @@ impl AppCore {
             return Some(Key(d));
         }
         let expires = |b: &str| local.batch_me.get(b).and_then(|m| m["session"]["expires_at"].as_i64()).unwrap_or(0);
-        keys.batch.iter().max_by_key(|(b, _)| expires(b)).map(|(_, t)| Key(t.clone())).or(keys.device.map(Key))
+        let now = self.server_now_ms();
+        let live = keys.batch.iter().filter(|(b, _)| !batch_ended(local.batch_me.get(*b), now));
+        live.max_by_key(|(b, _)| expires(b)).map(|(_, t)| Key(t.clone())).or(keys.device.map(Key))
     }
 
     fn answer_of(a: crate::http::Answer) -> Result<Value, Shown> {
@@ -245,7 +247,8 @@ impl AppCore {
         json!({
             "version": APP_VERSION,
             "base_url": self.base(),
-            "signed_in": self.any_key().is_some(),
+            // 기기 열쇠가 있을 때만요: [해제]된 공용 폰에 지난 일 열쇠가 남아 있어도 다시 로그인해야 해요.
+            "signed_in": self.store().keys().device.is_some(),
             // 관리자 승인 기다림(대기표가 남아 있어요). 화면은 앱을 다시 켜도 비밀번호 없이 다시 물어요.
             "waiting": self.store().keys().wait.is_some(),
             "me": local.me,

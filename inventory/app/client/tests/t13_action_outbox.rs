@@ -5,6 +5,7 @@ use goodphone_client::http::Sort;
 use goodphone_client::outbox::{actions_of, item_name, FixAction, RowKind, State, RECEIPT_KEEP_MS};
 use goodphone_client::session::AppCore;
 use serde_json::{json, Value};
+use std::time::Duration;
 use support::app::{action_ok, blocked, me_value, put_action, put_batch, received, stub_core};
 use support::kit::T0;
 use support::stub::{closed_base, Reply, Seen, Stub, TestClock};
@@ -227,6 +228,24 @@ fn logout_counts_actions() {
     put_action(&core, A3, "sell", &["0000004"], T0);
     core.update_item(A3, |x| x.state = State::Passed).unwrap();
     assert!(core.logout(0).is_ok());
+}
+
+/// [등록]이 저장하는 중에 로그아웃을 누르면 저장이 끝난 뒤에 세요: 막 저장한 입고를 못 보고 열쇠를 지우지 않아요([등록]은 이제
+/// 펌프 잠금 없이 저장해요).
+#[test]
+fn logout_counts_an_intake_being_saved() {
+    let t = TempDir::new();
+    let core = stub_core(&closed_base(), t.path(), TestClock::at(T0));
+    std::thread::scope(|sc| {
+        let g = core.intake_lock();
+        let h = sc.spawn(|| core.logout(0));
+        std::thread::sleep(Duration::from_millis(500));
+        put_batch(&core, B1, &["0000001"], State::Sending, T0);
+        drop(g);
+        let e = h.join().unwrap().expect_err("막 저장한 입고를 못 보고 로그아웃했어요");
+        assert_eq!(e.message, "아직 안 보낸 입고 1건이 있어요");
+    });
+    assert!(core.store().keys().device.is_some());
 }
 
 /// 받은 줄로 바꿔 영수증을 적어 둬요.

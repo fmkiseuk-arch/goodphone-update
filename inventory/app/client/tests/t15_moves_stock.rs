@@ -8,6 +8,7 @@ use goodphone_client::outbox::State;
 use goodphone_client::session::LoginOutcome;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
+use std::time::{Duration, Instant};
 use support::app::{draft_with, galaxy, logged_in, place_id, stub_core, supplier_id};
 use support::kit::{kit_app, Kit, T0};
 use support::stub::{Reply, Stub, TestClock};
@@ -54,13 +55,56 @@ fn incoming_count_in_status() {
     let t = TempDir::new();
     let core = stub_core(&s.base(), t.path(), TestClock::at(T0));
     assert!(core.status()["incoming"].is_null(), "아직 모르면 null");
-    let v = core.incoming().unwrap();
+    let v = core.incoming(None).unwrap();
     assert_eq!(s.seen()[0].path, "/api/v1/moves/incoming");
     assert_eq!(v["moves"].as_array().unwrap().len(), 2);
     assert!(v["note"].is_null());
     assert_eq!(v["moves"][0]["move_id"], "00000000-0000-4000-8000-0000000000b1");
     assert_eq!(v["moves"][0]["title"], "창동 → 다산 · 2대 · 0일째 · 이동");
     assert_eq!(core.status()["incoming"], 2);
+    core.logout(0).unwrap();
+    assert!(core.status()["incoming"].is_null(), "로그아웃한 폰에 앞 사람의 수가 남았어요");
+}
+
+/// 묻는 사이에 공용 폰이 되면(사람이 없어지면) 늦게 온 수를 적지 않아요: 그 뒤로는 고칠 사람이 없어서 계속 남아요.
+#[test]
+fn late_incoming_count_is_not_kept_without_a_person() {
+    let s = Stub::start(vec![Reply::json(200, json!({"place":null,"moves":[sample_move()]})).delay_ms(700)]);
+    let t = TempDir::new();
+    let core = stub_core(&s.base(), t.path(), TestClock::at(T0));
+    std::thread::scope(|sc| {
+        let h = sc.spawn(|| core.incoming(None));
+        let t0 = Instant::now();
+        while s.seen().is_empty() && t0.elapsed() < Duration::from_secs(5) {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        core.store().update_local(|l| l.me.as_mut().unwrap()["person"] = Value::Null).unwrap();
+        assert_eq!(h.join().unwrap().unwrap()["moves"].as_array().unwrap().len(), 1);
+    });
+    assert!(core.status()["incoming"].is_null());
+}
+
+/// 공용 폰([공용 폰으로] 뒤의 기기 열쇠에는 사람이 없어요): 사람이 있던 때의 '받을 이동 n건'은 지워요. 받을 이동은 이름·비밀번호를
+/// 넣은 그 일 번호의 열쇠로 묻고, 그 사람의 수는 첫 화면에 남기지 않아요.
+#[test]
+fn shared_phone_asks_incoming_with_the_name_given() {
+    let mut kit = Kit::start(&[]);
+    let t = TempDir::new();
+    let (core, _c) = logged_in(&mut kit, t.path(), "김시험", "0420", true);
+    core.incoming(None).unwrap();
+    assert_eq!(core.status()["incoming"], 0);
+    let dev = kit.device_id(&core.store().install_id().unwrap());
+    kit.cmd(&format!("device share {dev}"));
+    assert!(core.me().ok().unwrap().person.is_none());
+    assert!(core.status()["incoming"].is_null(), "공용 폰에 앞 사람의 수가 남았어요");
+    assert_eq!(core.incoming(None).unwrap_err().code, "need_person");
+
+    let id = uuid_v4();
+    assert!(matches!(core.login("김시험", "0420", Some(&id)), Ok(LoginOutcome::Ok(_))));
+    let v = core.incoming(Some(&id)).unwrap();
+    assert_eq!(v["place"]["name"], "창동");
+    assert!(v["moves"].as_array().unwrap().is_empty());
+    assert!(core.status()["incoming"].is_null(), "이름을 넣은 사람의 수가 첫 화면에 남았어요");
 }
 
 #[test]
@@ -68,7 +112,7 @@ fn incoming_no_place() {
     let s = Stub::start(vec![Reply::json(200, json!({"place":null,"moves":[]}))]);
     let t = TempDir::new();
     let core = stub_core(&s.base(), t.path(), TestClock::at(T0));
-    let v = core.incoming().unwrap();
+    let v = core.incoming(None).unwrap();
     assert_eq!(v["note"], "근무 매장을 몰라서 받을 이동을 못 찾았어요. 출근을 찍었는지 확인해 주세요");
     assert!(v["moves"].as_array().unwrap().is_empty());
     assert_eq!(core.status()["incoming"], 0);
@@ -109,7 +153,7 @@ fn send_then_incoming() {
     let t2 = TempDir::new();
     let (other, _c2) = kit_app(&kit, t2.path());
     assert!(matches!(other.login("이시험", "1357", None), Ok(LoginOutcome::Ok(_))));
-    let v = other.incoming().unwrap();
+    let v = other.incoming(None).unwrap();
     assert_eq!(v["place"]["name"], "다산");
     let moves = v["moves"].as_array().unwrap();
     assert_eq!(moves.len(), 1);
