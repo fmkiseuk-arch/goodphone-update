@@ -22,6 +22,7 @@ import {
   favPut,
   favDrop,
   changedText,
+  favPlanNote,
   estimateCash,
   estimateSup,
 } from './sales-text.js';
@@ -178,12 +179,52 @@ export async function renderConsult(root, ctx) {
     }
     const before = { ...S };
     const oldD = SD;
+    const caret = caretOf(wrap);
     S = calc.settle(newD, S);
     SD = newD;
     clear(wrap);
-    view = build(wrap, ctx, newD, changedText(oldD, newD, before));
+    view = build(wrap, ctx, newD, changedText(oldD, newD, before, S));
     view.draw();
+    caretBack(wrap, caret);
   });
+}
+
+/**
+ * 새 자료로 화면을 새로 그리기 전에, 커서가 있던 칸(id)과 글 속 자리를 기억해요(설치 전 점검 PCCONSULT-6: 적는 중에 새 자료가
+ * 들어오면 그 뒤에 친 글자가 어디에도 들어가지 않았어요). 커서가 이 화면 밖이나 id 없는 칸에 있으면 null이에요.
+ */
+function caretOf(wrap) {
+  const a = document.activeElement;
+  if (!a || !a.id || !wrap.contains(a)) return null;
+  let s = null;
+  try {
+    s = typeof a.selectionStart === 'number' ? [a.selectionStart, a.selectionEnd].map(n => a.value.length - n) : null;
+  } catch {
+    s = null;
+  }
+  return { id: a.id, s, half: view.half(a) };
+}
+
+/**
+ * 새로 그린 같은 칸에 커서를 돌려놔요(칸이 없어졌거나 잠겼으면 그대로 둬요). 치다 만 글(half)은 다시 넣고, 자리는 글 끝에서부터
+ * 세요: 새로 그리면 금액에 쉼표가 들어가 앞에서 센 자리가 달라져요.
+ */
+function caretBack(wrap, c) {
+  const n = c && document.getElementById(c.id);
+  if (!n || !wrap.contains(n) || n.disabled) return;
+  // 접힌 카드 안의 칸이면 펴요(적고 있던 칸이라 펴져 있었어요).
+  for (let d = n.closest('details'); d; d = d.parentElement.closest('details')) d.open = true;
+  n.focus();
+  if (c.half !== null) n.value = c.half;
+  if (c.s) {
+    try {
+      n.setSelectionRange(...c.s.map(k => Math.max(0, n.value.length - k)));
+    } catch {
+      // 고를 수 없는 칸
+    }
+  }
+  // 찾던 목록도 새 자료로 다시 열어요.
+  if (c.half) n.dispatchEvent(new Event('input'));
 }
 
 const FAV_KEY = 'gp_sales_fav';
@@ -282,6 +323,11 @@ function build(root, ctx, D, banner) {
    * 다른 칸을 바꾸거나 새 상담 · 이어서 · 불러오기 · 3사 비교 줄 · 용량 단추로 상담이 바뀌면 버려요.
    */
   let skMem = null;
+  /**
+   * 3사 비교에서 기변 손님에게 다른 통신사 줄을 눌러 유형이 이동으로 바뀌기 전의 통신사(설치 전 점검 PCCONSULT-10). 표에서 이 통신사로
+   * 바로 돌아오면 유형도 기변으로 되돌려요. `skMem`처럼 다른 칸을 바꾸거나 상담이 바뀌면 버려요.
+   */
+  let chgCar = null;
 
   // ---------- 머리: 자료 기준 · 다시 확인 ----------
   const asof = asofText(D);
@@ -402,12 +448,13 @@ function build(root, ctx, D, banner) {
   /** 칸 하나가 바뀜. 계산 파일이 준 안내 글(없으면 빈 글)을 돌려줘요. */
   function change(id, value) {
     if (PLAIN.includes(id)) {
-      skMem = null;
+      skMem = chgCar = null;
       S[id] = id === 'inetXFee' || id === 'tvXFee' ? calc.unum(value) : value;
     } else {
       const was = devWas();
       const r = id === 'sk' ? skSwitch(D, S, skMem, value) : calc.apply(D, S, id, value);
       skMem = id === 'sk' ? r.mem : null;
+      chgCar = null;
       S = r.S;
       // 되살린 상담은 색상도 누르기 전 그대로예요(색상 목록을 아직 몰라도 지우지 않아요).
       if (!r.back) colorFix(was);
@@ -572,9 +619,23 @@ function build(root, ctx, D, banner) {
         showNow();
       };
       el.addEventListener('input', () => listUnder(el, box, calc.findDevices(D, S, el.value), pick));
+      // 안내대로 칸을 누르면 친 글에 맞는 목록을 다시 펴요(설치 전 점검 APPSALE-X1). 고른 단말 이름이 보일 때는 펴지 않아요.
+      el.addEventListener('click', () => {
+        if (kept && box.hidden && el.value !== ((lastF && lastF.value[id]) || '')) {
+          listUnder(el, box, calc.findDevices(D, S, el.value), pick);
+        }
+      });
       el.addEventListener('keydown', e => listKey(e, box));
-      el.addEventListener('change', () => {
-        if (el.value !== devqApplied) pick(el.value);
+      // 칸을 떠나면 친 글로 단말을 정해요. 새 자료로 이 화면을 지울 때도 change · blur가 오는데(그때는 D가 옛 자료예요), 치다 만 글로는
+      // 정하지 않아요: 새 화면이 그 글을 되살려요(caretBack).
+      const leave = () => {
+        if (D === SD && el.value !== devqApplied) pick(el.value);
+      };
+      el.addEventListener('change', leave);
+      // 되살린 글은 프로그램이 넣은 값이라 떠나도 change가 오지 않아요. 앞 단말 이름으로 말없이 돌아가지 않게 blur에서도 봐요(설치 전
+      // 점검 PCCONSULT-6). 창을 잠깐 떠날 때는 친 글을 그대로 둬요.
+      el.addEventListener('blur', () => {
+        if (document.hasFocus()) leave();
       });
       return searchWrap(el, box, showNow);
     } else if (id === 'a3') {
@@ -890,7 +951,13 @@ function build(root, ctx, D, banner) {
       tr.addEventListener('click', () => {
         const was = devWas();
         skMem = null;
+        // 기변 손님에게 다른 통신사를 보여 주고 본래 통신사 줄로 돌아오면 유형도 기변으로 돌려놓아요(설치 전 점검 PCCONSULT-10).
+        if (S.typ === 'chg' && row.car !== S.car) chgCar = S.car;
         S = calc.plan3(D, S, row);
+        if (S.car === chgCar && S.typ === 'mnp') {
+          S = calc.apply(D, S, 'typ', 'chg').S;
+          chgCar = null;
+        }
         colorFix(was);
         draw();
       });
@@ -1007,7 +1074,7 @@ function build(root, ctx, D, banner) {
     tabStore.write(CART_KEY, []);
     cartDraw();
     if (barStatus.textContent === CART_FULL) barStatus.textContent = '';
-    skMem = null;
+    skMem = chgCar = null;
     S = calc.apply(D, S, 'csClr').S;
     setNote('devNote', '');
     setNote('a3Note', '');
@@ -1037,7 +1104,7 @@ function build(root, ctx, D, banner) {
   function goNext(next) {
     if (slipBusy()) return false;
     if (cartPut(true) === 'full') return false;
-    skMem = null;
+    skMem = chgCar = null;
     S = calc.nextSale(D, S, lastQW, next);
     setNote('devNote', '');
     setNote('a3Note', '');
@@ -1314,17 +1381,27 @@ function build(root, ctx, D, banner) {
   const colBox = h('div', { class: 'cs-col', role: 'group', 'aria-label': '색상' });
   capBox.hidden = true;
   colBox.hidden = true;
-  /** 용량 단추: 고른 요금제 · 보험 · 손으로 넣은 추가지원금은 그대로 두고 용량만 바꿔요(전체 점검 CONSULT-6). */
+  /** 용량 단추: 고른 요금제 · 보험 · 손으로 넣은 추가지원금 · 카드가는 그대로 두고 용량만 바꿔요(전체 점검 CONSULT-6). */
   function capPick(v) {
     const was = devWas();
-    skMem = null;
+    skMem = chgCar = null;
     const r = capSwitch(D, S, v);
     S = r.S;
     colorFix(was);
     setNote('devNote', r.say);
     draw();
   }
+  /** 단추 줄 box를 새로 그리기 전에 불러요: 커서(초점)가 그 안에 있었으면, 그린 뒤 key 값이 같은 단추에 돌려놓는 일을 줘요(설치 전 점검 PCCONSULT-11). */
+  function keepFocus(box, key) {
+    const at = document.activeElement;
+    const v = box.contains(at) ? at.getAttribute(key) : null;
+    return () => {
+      const to = v === null ? null : [...box.children].find(b => b.getAttribute(key) === v);
+      if (to) to.focus({ preventScroll: true });
+    };
+  }
   function drawDevCard() {
+    const focusBack = [keepFocus(capBox, 'data-code'), keepFocus(colBox, 'data-col')];
     clear(capBox);
     clear(colBox);
     const Q = lastQW && S.mode !== 'w' ? lastQW : null;
@@ -1356,6 +1433,7 @@ function build(root, ctx, D, banner) {
       colBox.append(h('span', { class: 'sub cs-col-hint' }, '색상을 골라 주세요'));
     }
     colBox.hidden = !(colors && colors.length);
+    for (const back of focusBack) back();
   }
 
   /** 요금제 기본 정보: 지금 요금제와 변경 계획의 새 요금제마다(사본 piOf). */
@@ -1518,11 +1596,13 @@ function build(root, ctx, D, banner) {
   }
   function recentLoad(it) {
     // 그날 다시 부르면 고친 변경일 · 해지일도 그대로, 다른 날이면 오늘 기준으로 다시 잡아요(전체 점검 PAPER-1).
-    skMem = null;
+    skMem = chgCar = null;
     S = recentState(D, it.o, sameKstDay(it.at, Date.now()));
     setNote('devNote', '');
     setNote('a3Note', '');
     for (const k of calc.CAPPED) setNote(NOTES[k], '');
+    // 단가표 칸도 새 상담처럼: 앞 손님에게 고른 조건 · 부가 · 공통 조건이 이 견적에 섞이지 않게(설치 전 점검 PCCONSULT-1).
+    PB.reset();
     draw();
     if (!lastQW) recentMsg.textContent = S.mode === 'w' ? '그때 상품이 오늘 자료에 없어요' : '그때 단말이 오늘 자료에 없어요';
     else recentMsg.textContent = recentDiff(it.total, lastQW.cur.total) || `불러왔어요 · ${it.label}`;
@@ -1573,13 +1653,16 @@ function build(root, ctx, D, banner) {
           on: {
             click: () => {
               // 앞 손님 값(현금가 · 추가지원금 · 변경 계획 · 결합 · 색상) 위에 얹지 않고 새 상담에 불러와요(전체 점검 CONSULT-4).
-              skMem = null;
+              skMem = chgCar = null;
               S = favState(D, S, f.o);
               setNote('devNote', '');
               setNote('a3Note', '');
               for (const k of calc.CAPPED) setNote(NOTES[k], '');
+              // 단가표 칸의 조건 · 부가 · 공통 조건도 앞 손님 것을 버려요(설치 전 점검 PCCONSULT-1).
+              PB.reset();
               draw();
-              favMsg.textContent = `즐겨찾기 불러옴 · ${f.name}`;
+              // 저장한 요금제가 오늘 자료에 없어 다른 요금제로 열렸으면 그렇게 알려요(설치 전 점검 PCCONSULT-4).
+              favMsg.textContent = `즐겨찾기 불러옴 · ${f.name}${favPlanNote(f.o, S, lastQW && lastQW.cur.plan)}`;
             },
           },
         }, '불러오기'),
@@ -1738,6 +1821,13 @@ function build(root, ctx, D, banner) {
     const dl = wired ? null : (C.list || []).find(d => d.code === S.devc && grp.includes(d.grp));
     return { mode: S.mode, cur: lastQW.cur, S, D, planRow, card, dev: dl ? { maker: dl.maker, grp: dl.grp, code: dl.code } : null };
   }
+  /** 칸에만 있고 상담 상태(S)에는 없는, 치다 만 글(단말 · 부가3 찾기, 즐겨찾기 이름). 그런 글이 아니면 null. */
+  function half(el) {
+    if (el === favName) return el.value || null;
+    if (el !== els.devq && el !== els.a3) return null;
+    const v = lastF ? lastF.value[el.id] : null;
+    return el.value === (v === undefined || v === null ? '' : String(v)) ? null : el.value;
+  }
   /**
    * 확인이 끝났는데 자료가 그대로일 때: 머리 줄을 새로 쓰고, 서버에 닿으면 못 받은 상세('down')·사진을 잊어 다시 불러요
    * (서버는 실패를 기억하지 않아요, 약속 5-6).
@@ -1758,6 +1848,6 @@ function build(root, ctx, D, banner) {
   }
 
   // 묻는 창을 띄운 단추는 [예] 뒤의 일을 지금 보이는 화면(view)에 시켜요(2차 점검 MSEAMPC-4). 그래서 그 일들도 내놔요.
-  const here = { draw, status, newConsultNow, nexts, goNext, cartEmpty };
+  const here = { draw, status, newConsultNow, nexts, goNext, cartEmpty, half };
   return here;
 }

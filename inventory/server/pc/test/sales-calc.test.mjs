@@ -464,6 +464,55 @@ describe('apply', () => {
     calc.apply(D, S, 'typ', 'chg');
     assert.equal(calc.quote(D, S).cur.ext, 70000);
   });
+  // 설치 전 점검 PCCONSULT-12: 돈 칸에 '20만'을 치면 말없이 20원이 됐어요(관리자 설정의 추가지원금 기본값은 '20만'을 읽어요).
+  test('man_won: 상담 돈 칸은 20만 · 12.5만처럼 숫자와 만만 적은 글을 그 금액으로 읽어요', () => {
+    const { snap, admin } = dataFor({});
+    const D = calc.prepare(snap, admin);
+    const start = (...steps) => {
+      const S = calc.settle(D, calc.newState());
+      for (const [id, v] of [['devq', 'SM-S931N'], ...steps]) calc.apply(D, S, id, v);
+      return S;
+    };
+    // [칸, 상태 이름, 앞 걸음]
+    const F = {
+      ext: ['ext', []],
+      pre: ['pre', [['pay', '할부']]],
+      cardAmt: ['cardAmt', [['card', '제휴카드']]],
+      supX: ['supOv', []],
+      csCombAmt: ['csCombMan', []],
+    };
+    const read = (id, v) => {
+      const S = start(...F[id][1]);
+      const { say } = calc.apply(D, S, id, v);
+      return [S[F[id][0]], say, S];
+    };
+    for (const id of Object.keys(F)) {
+      for (const [v, won] of [['20만', 200000], ['12.5만', 125000], ['1만', 10000], ['20만원', 200000], [' 20 만', 200000]]) {
+        assert.deepEqual(read(id, v).slice(0, 2), [won, ''], `${id} ${v}`);
+      }
+      // 한글을 치는 중간 글과 그 밖의 글은 지금까지처럼 숫자만 읽고, 안내로 막지 않아요(막으면 '만'을 칠 수 없어요).
+      for (const [v, won] of [['20', 20], ['20ㅁ', 20], ['20마', 20], ['12.5마', 125], ['200,000', 200000], ['200,000원', 200000], ['30만5천', 305], ['만', 0]]) {
+        if (id === 'supX' && v === '만') continue; // 숫자가 없는 공시지원금 글은 빈칸과 같아요(자동 값)
+        assert.deepEqual(read(id, v).slice(0, 2), [won, ''], `${id} ${v}`);
+      }
+    }
+    assert.equal(calc.quote(D, read('pre', '20만')[2]).cur.cash, 200000, '할부 선납에 그대로 들어가요');
+    // 빈칸은 그대로 자동 값이에요.
+    assert.deepEqual([read('ext', '')[2].extAuto, read('ext', '')[2].extMan], [true, false]);
+    assert.equal(read('supX', '')[0], null);
+    // 출고가 · 여덟 자리 끝은 바꾼 금액으로 봐요: 넘으면 앞 값 그대로, 까닭을 알려요.
+    const price = calc.won(calc.quote(D, start()).cur.price);
+    for (const [id, what] of [['ext', '추가지원금은'], ['pre', '현금가는'], ['cardAmt', '카드가는']]) {
+      const S = start(...F[id][1], [id, '50,000']);
+      assert.equal(calc.apply(D, S, id, '999만').say, `${what} 출고가 ${price}원까지예요`);
+      assert.equal(S[id], 50000, id);
+    }
+    const S = start(['supX', '50만']);
+    assert.equal(calc.apply(D, S, 'supX', '99999만').say, '공시지원금은 8자리까지예요');
+    assert.equal(S.supOv, 500000);
+    // 터무니없이 긴 숫자에 '만'을 붙여도 앞 숫자 몇 개만 남아 작은 금액이 되지 않아요.
+    assert.equal(calc.apply(D, S, 'ext', `${'9'.repeat(24)}만`).say, `추가지원금은 출고가 ${price}원까지예요`);
+  });
   // 전체 점검 2차 CONSULT-8: 연도가 다섯·여섯 자리인 날짜는 종이가 못 읽어 기본 날짜로 찍혀요. 칸에서부터 받지 않아요.
   test('date_shape: 변경일 · 해지일은 빈 글이나 YYYY-MM-DD만 받고, 아니면 앞 값 그대로예요', () => {
     const { D, S } = play(caseIn('cs_plan1'));
@@ -825,6 +874,122 @@ describe('consult', () => {
     assert.ok(!calc.consult(D, S, Q, g.today).warn.includes(W_ADD));
     assert.ok(!calc.form(D, S, Q, g.today).note.chAddNote.includes('빠른 날짜'));
   });
+  // 설치 전 점검 PCCONSULT-9: 통신사를 바꾸거나 3사 비교의 다른 통신사 줄을 누르면 보험 · 부가가 그 통신사 것으로 바뀌는데, 앞 보험에 건
+  // 해지 체크와 날짜가 새 보험에 붙어 아무도 정하지 않은 해지가 표와 종이에 나왔어요.
+  test('off_gone: 통신사를 바꾸거나 3사 비교 줄을 눌러 보험 · 부가가 바뀌면 해지 체크 · 해지일도 지워요', () => {
+    const { snap, admin } = dataFor({});
+    const D = calc.prepare(snap, admin);
+    const today = '2026-12-16';
+    const start = () => {
+      const S = calc.settle(D, calc.newState());
+      calc.apply(D, S, 'devq', 'SM-S931N');
+      calc.apply(D, S, 'a1', 'T 우주패스 mini');
+      for (const k of ['ins', 'a1']) {
+        calc.apply(D, S, 'chOff', [k, true]);
+        calc.apply(D, S, 'chOffD', [k, '2027-06-01']);
+      }
+      assert.ok(S.ins && S.a1, '보험 · 부가가 있어야 이 시험이 뭔가를 봐요');
+      assert.deepEqual(calc.consult(D, S, calc.quote(D, S), today).head.length, 2);
+      return S;
+    };
+    const none = S => {
+      assert.equal(S.ins, 'VVIP');
+      assert.deepEqual([S.chOff, S.chOffD], [[], {}]);
+      const C = calc.consult(D, S, calc.quote(D, S), today);
+      assert.deepEqual(C.head, ['개통 시', '변경 후']);
+      assert.deepEqual(C.dates, []);
+    };
+    const S = start();
+    calc.apply(D, S, 'car', 'KT');
+    none(S);
+    const S3 = start();
+    const row = calc.compare3(D, S3, calc.quote(D, S3)).find(r => r.car === 'KT');
+    calc.plan3(D, S3, row);
+    none(S3);
+    // 이름이 그대로인 것(다른 통신사에도 같은 이름)은 체크도 그대로예요.
+    const same = start();
+    calc.apply(D, same, 'car', 'SKT');
+    assert.deepEqual([same.ins, same.chOff.includes('ins'), same.chOffD.ins], [start().ins, true, '2027-06-01']);
+  });
+  // 새 눈 검토(PCCONSULT-9): 통신사는 그대로 두고 단말 검색으로 다른 단말을 골라도, 판매구분을 다녀와도 기본 보험이 바뀌어요.
+  test('off_gone: 단말 검색 · 판매구분으로 보험이 바뀌어도 해지 체크 · 해지일을 지워요(이름이 그대로인 줄은 그대로)', () => {
+    const { snap, admin } = dataFor({});
+    snap.car.SKT.ins.push(['가상 케어', 5000, '갤럭시 S25', '가상']);
+    const D = calc.prepare(snap, admin);
+    const today = '2026-12-16', day = '2027-06-01';
+    const S = calc.settle(D, calc.newState());
+    calc.apply(D, S, 'devq', 'SM-S931N');
+    calc.apply(D, S, 'a1', 'T 우주패스 mini');
+    for (const k of ['ins', 'a1']) { calc.apply(D, S, 'chOff', [k, true]); calc.apply(D, S, 'chOffD', [k, day]); }
+    // 같은 단말 · 못 찾은 글 · 지운 글 · 기본 보험이 같은 단말(용량만 다름)이면 그대로예요.
+    const ins = S.ins;
+    for (const v of ['SM-S931N', '없는단말', '', 'SM-S931N512']) {
+      calc.apply(D, S, 'devq', v);
+      assert.deepEqual([S.ins, S.chOff, S.chOffD], [ins, ['ins', 'a1'], { ins: day, a1: day }], `단말 칸 '${v}'`);
+    }
+    // 폴드7은 기본 보험이 달라요: 보험 줄의 체크 · 날짜만 지워지고, 그대로인 부가 줄은 남아요.
+    calc.apply(D, S, 'devq', D.car.SKT.list.find(d => d.name.includes('폴드7')).code);
+    assert.equal(S.ins, 'T 올케어플러스 6 폴드');
+    assert.deepEqual([S.chOff, S.chOffD], [['a1'], { a1: day }]);
+    assert.deepEqual(calc.consult(D, S, calc.quote(D, S), today).head, ['개통 시', '27.06.01 부가1 해지']);
+    // 모바일 → 유선 → 모바일: 손으로 고른 보험이 기본 보험으로 돌아가요. 앞 보험의 해지가 따라오지 않아요.
+    const W = calc.settle(D, calc.newState());
+    calc.apply(D, W, 'devq', 'SM-S931N');
+    calc.apply(D, W, 'ins', '가상 케어');
+    calc.apply(D, W, 'chOff', ['ins', true]);
+    calc.apply(D, W, 'chOffD', ['ins', day]);
+    calc.apply(D, W, 'sk', 'w');
+    calc.apply(D, W, 'sk', 'm');
+    assert.deepEqual([W.ins, W.chOff, W.chOffD], [ins, [], {}]);
+  });
+  // 새 눈 검토 두 번째(PCCONSULT-9): 유선에는 보험 · 부가 칸이 없어 잠깐 비는 것이지 지운 것이 아니에요. 유선 상품을 보고 모바일로 돌아오면
+  // 같은 보험이 다시 나오는데 해지 체크와 날짜만 말없이 사라져서, 요금 변경표와 종이에서 '보험 해지'가 빠졌어요.
+  test('off_gone: 유선을 보고 돌아오면 이름이 그대로인 줄의 해지 체크 · 해지일은 남고, 달라진 줄만 지워요', () => {
+    const { snap, admin } = dataFor({});
+    const D = calc.prepare(snap, admin);
+    const today = '2026-12-16', day = '2027-06-01';
+    const start = () => {
+      const S = calc.settle(D, calc.newState());
+      calc.apply(D, S, 'devq', 'SM-S931N');
+      calc.apply(D, S, 'a1', 'T 우주패스 mini');
+      for (const k of ['ins', 'a1']) { calc.apply(D, S, 'chOff', [k, true]); calc.apply(D, S, 'chOffD', [k, day]); }
+      return S;
+    };
+    const S = start(), ins = S.ins, keys = Object.keys(S).sort();
+    calc.apply(D, S, 'sk', 'w');
+    calc.apply(D, S, 'inet', calc.choices(D, S).inet[1][0]);
+    // 유선에 있는 동안은 유선 표에 나오지 않아요. 같은 단추를 한 번 더 눌러도 잊지 않아요.
+    assert.ok(!/보험|부가/.test(JSON.stringify(calc.consultWired(D, S, calc.quoteWired(D, S), today))));
+    calc.apply(D, S, 'sk', 'w');
+    calc.apply(D, S, 'sk', 'm');
+    // 기본 보험은 같은 이름으로 돌아와요. 손으로 고른 부가1은 기본값(없음)으로 돌아가니 그 줄의 해지만 지워요.
+    assert.deepEqual([S.ins, S.a1, S.chOff, S.chOffD], [ins, '', ['ins'], { ins: day }]);
+    assert.deepEqual(calc.consult(D, S, calc.quote(D, S), today).head, ['개통 시', '27.06.01 보험 해지']);
+    assert.deepEqual(Object.keys(S).sort(), keys, '돌아온 상담에 다른 칸이 남지 않아요');
+    // 체크를 풀어 둔 줄에 적어 둔 날짜도 같아요: 보험 것은 남고, 부가1 것은 지워요.
+    const U = start();
+    for (const k of ['ins', 'a1']) calc.apply(D, U, 'chOff', [k, false]);
+    calc.apply(D, U, 'sk', 'w');
+    calc.apply(D, U, 'sk', 'm');
+    assert.deepEqual([U.chOff, U.chOffD], [[], { ins: day }]);
+    // 유선에서 세컨으로: 세컨은 보험 칸이 있고 '미가입'으로 시작하니 그때 지워요.
+    const X = start();
+    calc.apply(D, X, 'sk', 'w');
+    calc.apply(D, X, 'sk', 's');
+    assert.deepEqual([X.ins, X.chOff, X.chOffD], ['', [], {}]);
+    // 유선에서 [새 상담]: 앞 손님의 해지가 다음 손님의 같은 보험으로 넘어가지 않아요.
+    const N = start();
+    calc.apply(D, N, 'sk', 'w');
+    calc.apply(D, N, 'csClr');
+    calc.apply(D, N, 'sk', 'm');
+    calc.apply(D, N, 'devq', 'SM-S931N');
+    assert.deepEqual([N.ins, N.chOff, N.chOffD], [ins, [], {}]);
+    // 해지를 체크하지 않았으면 유선 상담 값은 전과 똑같아요(최근 견적에서 같은 견적이 두 줄이 되지 않게).
+    const P = calc.settle(D, calc.newState());
+    calc.apply(D, P, 'devq', 'SM-S931N');
+    calc.apply(D, P, 'sk', 'w');
+    assert.deepEqual(Object.keys(P).sort(), keys);
+  });
 });
 
 /* 일부러 다른 것 2(약속 5-4): 유지일보다 이른 변경일은 warn. 금액은 날짜만 바뀌고 같아요 */
@@ -912,6 +1077,65 @@ describe('변경 계획 도우미', () => {
     const K = calc.csCombCalc(m.D, m.S, m.Q.cur.fee);
     assert.equal(K.pct, 10);
     assert.equal(K.amt, Math.floor(m.Q.cur.fee * 10 / 1000) * 10);
+  });
+  // 설치 전 점검 PCCONSULT-2: 자격((만 65세 이상) · (복지) …)이 붙은 줄만 있는 요금제도 목록에는 자격을 뺀 이름으로 나와요.
+  // 골랐는데 그 요금제를 못 찾아 말없이 '변동 없음'이면 안 돼요.
+  test('plan_only_qualified: 자격이 붙은 줄만 있는 요금제를 바꿀 요금제로 고르면 그 요금으로 계산해요(1차 · 2차)', () => {
+    const { snap, admin } = dataFor({});
+    const C = snap.car.SKT;
+    C.plans.push([2999, '5G 시니어(만 65세 이상)', 45000, '10GB', '무제한', 'S']);
+    C.vecs = C.vecs.map(v => [...v, v[6]]);
+    const D = calc.prepare(snap, admin);
+    const today = '2026-12-16';
+    const start = () => {
+      const S = calc.settle(D, calc.newState());
+      calc.apply(D, S, 'devq', 'SM-S931N');
+      assert.equal(S.devc, 'SM-S931N');
+      return S;
+    };
+    const S = start();
+    assert.ok(calc.choices(D, S).chPlan.some(o => o[0] === '5G 시니어'), '목록에는 자격을 뺀 이름으로 있어요');
+    calc.apply(D, S, 'chPlan', '5G 시니어');
+    const Q = calc.quote(D, S);
+    assert.equal((calc.csNewPlan(D, S, Q) || [])[0], 2999);
+    const K = calc.consult(D, S, Q, today);
+    assert.equal(K.head.length, 2);
+    assert.ok(K.head[1].endsWith(' 요금제 변경'), K.head[1]);
+    assert.equal(K.tot[0] - K.tot[1], Q.cur.fee - 45000);
+    assert.equal(calc.form(D, S, Q, today).off.chBen, false, '바꿀 요금제 혜택 칸도 열려요');
+    const S2 = start();
+    calc.apply(D, S2, 'chPlan', '5GX 슬림');
+    calc.apply(D, S2, 'chPlan2', '5G 시니어');
+    const Q2 = calc.quote(D, S2);
+    assert.equal((calc.csNewPlan(D, S2, Q2, '2') || [])[0], 2999);
+    assert.deepEqual(calc.consult(D, S2, Q2, today).head.slice(1).map(h => h.replace(/^(날짜 없음|\S+) /, '')), ['요금제 1차 변경', '요금제 2차 변경']);
+    // 자격이 없는 줄이 있는 요금제는 전처럼 그 줄만이에요(청년 · 복지 줄이 혜택 칸에 끼지 않게).
+    const S3 = start();
+    calc.apply(D, S3, 'chPlan', '베스트 109');
+    assert.deepEqual(calc.csPlanVars(D, S3, '').map(p => p[0]), [2905]);
+  });
+  // 새 눈 검토(PCCONSULT-2): 자격만 다른 줄이 둘 이상이면 [바꿀 요금제 혜택] 목록이 '혜택 없음'만 여러 줄이라 어느 자격인지 알 수 없었어요.
+  test('plan_only_qualified: 자격이 다른 줄이 여럿이면 바꿀 요금제 혜택 목록(1차 · 2차)에 자격이 보여요', () => {
+    const { snap, admin } = dataFor({});
+    const C = snap.car.SKT;
+    for (const [id, name, fee] of [[2997, '5G 시니어(만 65세 이상)', 45000], [2998, '5G 시니어(만 80세 이상)', 33000], [2999, '(가상 혜택) 5G 시니어(만 80세 이상)', 39000]]) {
+      C.plans.push([id, name, fee, '10GB', '무제한', 'S']);
+      C.vecs = C.vecs.map(v => [...v, v[6]]);
+    }
+    const D = calc.prepare(snap, admin);
+    const S = calc.settle(D, calc.newState());
+    calc.apply(D, S, 'devq', 'SM-S931N');
+    calc.apply(D, S, 'chPlan', '5G 시니어');
+    calc.apply(D, S, 'chPlan2', '5G 시니어');
+    const want = [['2997', '(만 65세 이상) [45,000]'], ['2998', '(만 80세 이상) [33,000]'], ['2999', '가상 혜택 (만 80세 이상) [39,000]']];
+    assert.deepEqual(calc.choices(D, S).chBen, want);
+    assert.deepEqual(calc.choices(D, S).chBen2, want);
+    // 본 요금제의 혜택 목록과 같은 글이에요.
+    calc.apply(D, S, 'plan', '5G 시니어');
+    assert.deepEqual(calc.choices(D, S).benefit.slice().sort(), want);
+    // 자격이 없는 줄은 글이 전과 같아요.
+    calc.apply(D, S, 'chPlan', '5GX 슬림');
+    assert.deepEqual(calc.choices(D, S).chBen.map(o => o[1].replace(/\[.*/, '')), ['혜택 없음 ']);
   });
 });
 

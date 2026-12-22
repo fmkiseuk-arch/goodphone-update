@@ -1,7 +1,7 @@
 // 판매 ④ 단가표 계산 파일(정본). PC [상담]·[접수] 화면과 (계획 C) 앱이 같이 써요.
 // 서버 `src/price/calc.rs`와 같은 규칙이고, 둘이 같은지는 정답 표 `pc/test/price-calc.json`으로 맞춰요.
 // 화면(DOM)·저장소를 읽지 않아요. 돈은 원 단위 정수로 더하고 화면엔 '만'으로 보여요(0.5만 = 5,000원).
-import { devNz, capOf } from './sales-calc.js';
+import { devNz, capOf, famOf } from './sales-calc.js';
 
 export const REGIONS = ['서울', '충청', '세종'];
 export const CARS = ['SK', 'KT', 'LG'];
@@ -79,10 +79,39 @@ function famCap(name) {
   return [nz(fam), cap];
 }
 
+/** 단가표 이름 끝의 꼬리: `중가` · `저가` · `69,000원` · `중가 69,000원`(괄호 1 · 2 = 그 금액). */
+const TIER = /\s+(?:(?:중가|저가)\s*(?:(\d{1,3}(?:,\d{3})+)원)?|(\d{1,3}(?:,\d{3})+)원)\s*$/;
+
+/**
+ * 단가표 이름 끝에 붙은 `중가` · `저가` · `69,000원` · `중가 69,000원`을 떼요(없으면 그대로). 시세표는 같은 기종을 중가 묶음에
+ * '가상폰 FE 중가 69,000원'처럼 다른 이름으로 또 적어요(설계 5-2 10번).
+ */
+export const dropTier = name => String(name).replace(TIER, '');
+
+/** 이름 끝에 적힌 요금제 월정액(원), 안 적혔으면 null. */
+function tierFee(name) {
+  const m = TIER.exec(String(name));
+  const won = m && (m[1] || m[2]);
+  return won ? Number(won.replace(/,/g, '')) : null;
+}
+
+/**
+ * 그 통신사 단말 모두 → [{code, fam, cap}](가장 작은 용량인지 볼 때). 상담 목록에서 숨긴 단말(품절 …)도 들어요: 용량을 안 적은
+ * 단가표 줄은 '남은 것 가운데'가 아니라 그 기종의 가장 작은 용량 값이에요(설치 전 점검 PCCONSULT-3).
+ */
+export function allDevs(C) {
+  if (!C) return null;
+  return [...(C.list || []), ...(C.devs || []).map(d => ({ code: d[0], fam: famOf(d[1]), cap: capOf(d[1]) }))];
+}
+
 /**
  * 상담 단말에 맞는 단가표 줄들(블록 차례). dev = {name, cap, minCap}. 짝(matches)이 있으면 그 이름이 같은 줄,
- * 없으면 다듬은 이름이 같고 용량이 같은 줄(단가표 이름에 용량이 없으면 그 기종의 가장 작은 용량일 때만).
- * → {rows: [{row, name, head, cond, fee}], why}
+ * 없으면 다듬은 이름이 같고 용량이 같은 줄(단가표 이름에 용량이 없으면 그 기종의 가장 작은 용량일 때만). 둘 다 이름 끝의
+ * 중가 · 저가 · 요금(dropTier)은 떼고도 견줘요: 싼 요금제 묶음의 줄도 조건으로 고를 수 있게(설치 전 점검 SRVSALES-3).
+ * fee(조건 월정액)는 이름 끝에 적힌 금액이 먼저예요: 그 줄만의 조건이라 블록 머리의 월정액과 다르거나 머리에는 없을 수 있어요.
+ * 둘 다 적혀 있고 다르면 머리의 월정액을 alt로 같이 줘요(아니면 null): 충청 · 세종은 통신사 셋이 이름 칸 하나를 같이 써서 이름의
+ * 금액이 그 통신사 것이 아닐 수 있어요.
+ * → {rows: [{row, name, head, cond, fee, alt}], why}
  */
 export function rowsFor(book, region, car, dev, matches) {
   const R = book && book.regions && own(book.regions, region) ? book.regions[region] : null;
@@ -96,24 +125,27 @@ export function rowsFor(book, region, car, dev, matches) {
       const name = r.names[car];
       if (!name) continue;
       let ok;
-      if (pair) ok = name === pair.name;
+      if (pair) ok = name === pair.name || dropTier(name) === pair.name;
       else {
-        const [tFam, tCap] = famCap(name);
+        const [tFam, tCap] = famCap(dropTier(name));
         if (tFam !== dFam) continue;
         famHit = true;
         ok = tCap ? tCap === dCap : !!dev.minCap;
       }
-      if (ok) rows.push({ row: r.row, name, head: b.head, cond: own(b.cond, car) ? b.cond[car] : null, fee: own(b.fee, car) ? b.fee[car] : null });
+      if (!ok) continue;
+      const top = own(b.fee, car) ? b.fee[car] : null;
+      const fee = tierFee(name) ?? top;
+      rows.push({ row: r.row, name, head: b.head, cond: own(b.cond, car) ? b.cond[car] : null, fee, alt: top !== fee ? top : null });
     }
   }
   if (rows.length) return { rows, why: null };
   return { rows: [], why: famHit ? NO_CAP : NO_DEV };
 }
 
-/** 처음 고를 줄: 조건 월정액이 상담 요금제 월정액과 같은 줄, 없으면 맨 위. */
+/** 처음 고를 줄: 조건 월정액(fee)이 상담 요금제 월정액과 같은 줄 → 머리의 다른 월정액(alt)이 같은 줄 → 맨 위. */
 export function pickRow(rows, planFee) {
   if (!rows || !rows.length) return null;
-  return rows.find(r => r.fee === planFee) || rows[0];
+  return rows.find(r => r.fee === planFee) || rows.find(r => r.alt === planFee) || rows[0];
 }
 
 const bare = s => String(s || '').replace(/\s+/g, '');

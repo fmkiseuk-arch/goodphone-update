@@ -93,10 +93,16 @@ export function capsFor(D, S) {
 /**
  * 용량 단추로 같은 기종의 다른 용량을 골라요(전체 점검 CONSULT-6). 단말 검색(`apply('devq')`)은 요금제 · 보험 ·
  * 추가지원금을 기본값으로 되돌리지만, 용량만 바꿀 때는 손으로 고른 요금제(그 용량에도 있을 때) · 보험(목록에 있을 때) ·
- * 손으로 넣은 추가지원금(새 출고가 안일 때)을 그대로 둬요. 자동이던 칸은 자동 그대로예요. `apply`처럼 `{ S, say }`.
+ * 손으로 넣은 추가지원금 · 제휴카드 카드가(새 출고가 안일 때, 카드가는 설치 전 점검 PCCONSULT-7)를 그대로 둬요. 자동이던
+ * 칸은 자동 그대로예요. 해지 체크 · 해지일은 단말 검색이 기본 보험을 거치며 지우니, 끝에 이름이 그대로인 줄만 되살려요
+ * (설치 전 점검 PCCONSULT-9). `apply`처럼 `{ S, say }`.
  */
 export function capSwitch(D, S, v) {
-  const was = { devc: S.devc, plan: S.plan, planAuto: S.planAuto, ins: S.ins, insAuto: S.insAuto, ext: +S.ext || 0, extMan: S.extMan };
+  const was = {
+    devc: S.devc, plan: S.plan, planAuto: S.planAuto, ins: S.ins, insAuto: S.insAuto, ext: +S.ext || 0, extMan: S.extMan,
+    cardAmt: +S.cardAmt || 0, cardAuto: S.cardAuto,
+    chOff: S.chOff || [], chOffD: { ...S.chOffD }, off: { a1: S.a1, a2: S.a2, a3: S.a3, ins: S.ins },
+  };
   const r = calc.apply(D, S, 'devq', v);
   const C = D.car && D.car[S.car];
   const dev = C && Array.isArray(C.list) ? C.list.find(d => d.code === S.devc) : null;
@@ -114,6 +120,13 @@ export function capSwitch(D, S, v) {
     S.extMan = true;
     S.extAuto = false;
   }
+  if (S.card === '제휴카드' && !was.cardAuto && was.cardAmt <= (+dev.price || 0)) {
+    S.cardAmt = was.cardAmt;
+    S.cardAuto = false;
+  }
+  const same = k => S[k] === was.off[k];
+  S.chOff = was.chOff.filter(same);
+  S.chOffD = Object.fromEntries(Object.entries(was.chOffD).filter(([k]) => same(k)));
   return r;
 }
 
@@ -347,6 +360,8 @@ export function showView(S, Q) {
     : `${Q.bw === '공시' ? '공시지원금' : '선택약정'}이 ${wonText(Q.diff)}원 유리해요 (${Q.H}개월 기준)`;
   const p = payShow(Q.sel, Q.n);
   const lines = [verdict, `${p.k} ${wonText(p.v)}원`];
+  // 할부면 선납은 오늘 현금으로 내는 돈이에요. 할부원금만 보면 낼 돈이 그만큼 적어 보여서 같이 알려요(설치 전 점검 PCCONSULT-8).
+  if (Q.n > 0 && Q.sel.cash > 0) lines.push(`선납 현금 ${wonText(Q.sel.cash)}원`);
   // 제휴카드로 내는 기기값은 현금가 · 할부원금에서 빠져 0원으로 보여요. 손님이 공짜 폰으로 읽지 않게 카드 몫을 알려요(전체 점검 CALC-4).
   if (Q.sel.card > 0) lines.push(`제휴카드 할부 ${wonText(Q.sel.card)}원 (카드사 24개월 · 월 약 ${wonText(Q.cardM)}원)`);
   return {

@@ -1,6 +1,9 @@
 // 판매 ④ 계획 B Task 4: [상담] 단가표 칸의 순수 부분(price-box.js). 값은 모두 지어낸 것이에요.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import * as calc from '../sales-calc.js';
+import { rowsFor } from '../price-calc.js';
 import {
   stateFor, reqOf, whyText, totalText, savedText, PB_MSG, devOf, boxInput, sumLines, priceFacts, storeRegionOf, paidOf, rowLabels,
   boxNotes, tableDays, oldText,
@@ -50,6 +53,33 @@ test('state_plan_change_repicks_unhand_row', () => {
   assert.deepEqual(stateFor(s, input({ consultAdds: ['가상부가2'] }), '서울', ROWS, ADDONS).joined, { 가상부가1: false, 가상부가2: true });
 });
 
+// 설치 전 점검 PCCONSULT-5: 칸에서 부가 하나를 손으로 체크하면 모든 체크가 굳어서, 그 뒤 상담에서 고른 부가가 '안 든 부가'로 남아 받을
+// 금액이 그만큼 비싸게 나왔어요. 손으로 고친 체크는 그대로 두고, 상담에서 바뀐 그 부가만 따라가요.
+test('state_hand_tick_then_consult_addon: 손으로 체크한 뒤 상담에서 고른 부가도 가입으로 따라가요', () => {
+  let s = stateFor(null, input({ consultAdds: [] }), '서울', ROWS, ADDONS);
+  assert.deepEqual(s.joined, { 가상부가1: false, 가상부가2: false });
+  s = { ...s, joined: { ...s.joined, 가상부가2: true }, joinHand: true };
+  s = stateFor(s, input({ consultAdds: ['가상부가1'] }), '서울', ROWS, ADDONS);
+  assert.deepEqual(s.joined, { 가상부가1: true, 가상부가2: true });
+  assert.equal(s.joinHand, true);
+  // 상담에서 그 부가를 빼면 그 체크만 꺼져요(손으로 켠 것은 그대로).
+  const off = stateFor(s, input({ consultAdds: [] }), '서울', ROWS, ADDONS);
+  assert.deepEqual(off.joined, { 가상부가1: false, 가상부가2: true });
+  // 상담 부가가 그대로면(다시 그리기 · 요금제 바꿈) 손으로 끈 체크가 다시 켜지지 않아요.
+  const hand = { ...s, joined: { 가상부가1: false, 가상부가2: true } };
+  assert.deepEqual(stateFor(hand, input({ consultAdds: ['가상부가1'], planFee: 109000 }), '서울', ROWS, ADDONS).joined, { 가상부가1: false, 가상부가2: true });
+  // 받은 상태는 고치지 않아요(앞 상태의 체크 · 처음 값 그대로).
+  assert.deepEqual(hand.joined, { 가상부가1: false, 가상부가2: true });
+  // 단말을 바꾸면 전처럼 처음 값부터예요.
+  assert.deepEqual(stateFor(hand, input({ dev: { name: '가상폰 B', cap: '', minCap: true }, consultAdds: [] }), '서울', ROWS, ADDONS).joined,
+    { 가상부가1: false, 가상부가2: false });
+  // 보험도 같아요: 손으로 체크한 뒤 상담에서 보험을 고르면 보험 부가가 가입으로 바뀌어요.
+  const ins = [...ADDONS, { car: 'SK', name: '가상보험', add: 10000 }];
+  let t = stateFor(null, input({ consultAdds: [] }), '서울', ROWS, ins);
+  t = { ...t, joined: { ...t.joined, 가상부가2: true }, joinHand: true };
+  assert.deepEqual(stateFor(t, input({ consultAdds: [], hasIns: true }), '서울', ROWS, ins).joined, { 가상부가1: false, 가상부가2: true, 가상보험: true });
+});
+
 test('state_region_change_resets_row_and_addons_keeps_conds', () => {
   let s = stateFor(null, input(), '서울', ROWS, ADDONS);
   s = { ...s, row: 6, rowHand: true, joinHand: true, joined: {}, conds: ['할부'] };
@@ -79,6 +109,8 @@ test('req_of: 접수에 보낼 고른 값(서버 모양)', () => {
 // 점검 CONSULT-11: 상담 요금제 · 부가와 단가표 칸에서 고른 조건 · 체크가 어긋나면 알림 줄(경고만, 막지 않아요).
 const LOW = '상담 요금제(월 69,000원)가 조건 요금제(월 109,000원)보다 낮아요';
 const FALLBACK = '요금제에 맞는 조건이 없어 맨 위 조건을 보여요. 조건을 확인해 주세요';
+/** 이름과 조건의 월정액이 다르고 상담 요금제가 한쪽에만 맞을 때(SRVSALES-3). */
+const both = (a, b) => `고른 단가표 줄은 이름에 월 ${a}원, 조건에 월 ${b}원으로 적혀 있어요. 상담 요금제에 맞는지 확인해 주세요`;
 
 test('box_notes_plan_below_cond: 상담 요금제가 고른 조건 요금제보다 낮으면 한 줄', () => {
   // 손으로 높은 요금제 조건(109,000)을 골랐는데 상담 요금제는 69,000.
@@ -118,6 +150,64 @@ test('box_notes_fallback: 맞는 조건이 없어 맨 위 줄을 저절로 골�
   assert.deepEqual(boxNotes(input({ planFee: 130000 }), ROWS[0], [ROWS[0]], one, ADDONS), []);
 });
 
+// 새 눈 검토(SRVSALES-3): 이름 끝에 금액이 적힌 줄(중가 묶음)은 블록 머리의 월정액이 없거나 달라도 그 금액으로 견줘 알려요.
+test('box_notes_tier_row: 중가 69,000원 줄은 이름에 적힌 월정액으로 알려요', () => {
+  const row = (row, name) => ({ row, names: { SK: name, LG: name }, cells: {} });
+  const book = { regions: { 서울: { blocks: [
+    { head: 5, cond: {}, fee: { SK: 109000, LG: 115000 }, rows: [row(6, '가상폰 A')] },
+    { head: 15, cond: {}, fee: { SK: null, LG: 61000 }, rows: [row(16, '가상폰 A 중가 69,000원')] },
+  ], addons: [] } } };
+  const see = (car, planFee, hand) => {
+    const i = input({ car, planFee, consultAdds: [] });
+    const { rows } = rowsFor(book, '서울', car, i.dev, []);
+    const s = { ...stateFor(null, i, '서울', rows, []), ...hand };
+    return [s.row, boxNotes(i, rows.find(r => r.row === s.row), rows, s, [])];
+  };
+  const low = (a, b) => `상담 요금제(월 ${a}원)가 조건 요금제(월 ${b}원)보다 낮아요`;
+  const hand = { row: 16, rowHand: true };
+  for (const car of ['SK', 'LG']) {
+    // 손으로 고른 그 줄: 더 싼 요금제면 알리고, 같거나 비싼 요금제면 조용해요. 69,000원은 저절로 그 줄이에요.
+    assert.deepEqual(see(car, 60000, hand), [16, [low('60,000', '69,000')]], car);
+    assert.deepEqual(see(car, 89000, hand), [16, []], car);
+    assert.deepEqual(see(car, 69000), [16, []], car);
+  }
+  assert.deepEqual(see('SK', 61000, hand), [16, [low('61,000', '69,000')]]);
+  assert.deepEqual(see('SK', 61000), [6, [FALLBACK, low('61,000', '109,000')]]);
+  // LG 머리에는 61,000원이라고 따로 적혀 있어요: 61,000원 손님도 그 줄이 맞지만, 말없이 고르지 않고 두 금액을 그대로 알려요.
+  assert.deepEqual(see('LG', 61000), [16, [both('69,000', '61,000')]]);
+  assert.deepEqual(see('LG', 61000, hand), [16, [both('69,000', '61,000')]]);
+});
+
+// 새 눈 검토 두 번째(SRVSALES-3): 이름의 금액과 블록 머리의 금액이 다른 줄. 둘 다 못 미치면 '낮아요', 둘 다 되면 조용하고,
+// 한쪽만 되면 어느 쪽이 맞는지 화면이 알 수 없어요. '낮아요'라고 잘못 말하지도, 말없이 넘기지도 않고 적힌 대로 알려요.
+test('box_notes_two_fees: 이름과 조건의 월정액이 다른 줄은 한쪽만 맞을 때 두 금액을 그대로 알려요', () => {
+  const row = (row, name) => ({ row, names: { LG: name }, cells: {} });
+  const see = (head, planFee, hand) => {
+    const book = { regions: { 충청: { blocks: [
+      { head: 5, cond: {}, fee: { LG: 115000 }, rows: [row(6, '가상폰 A')] },
+      { head: 15, cond: {}, fee: { LG: head }, rows: [row(16, '가상폰 A 중가 69,000원')] },
+    ], addons: [] } } };
+    const i = input({ car: 'LG', planFee, consultAdds: [] });
+    const { rows } = rowsFor(book, '충청', 'LG', i.dev, []);
+    const s = { ...stateFor(null, i, '충청', rows, []), ...(hand ? { row: 16, rowHand: true } : null) };
+    return [s.row, boxNotes(i, rows.find(r => r.row === s.row), rows, s, [])];
+  };
+  const low = (a, b) => `상담 요금제(월 ${a}원)가 조건 요금제(월 ${b}원)보다 낮아요`;
+  // 머리가 더 싸요(61,000): 그 사이 요금제(65,000)는 저절로 고르지 않고, 손으로 고르면 두 금액을 알려요.
+  assert.deepEqual(see(61000, 61000), [16, [both('69,000', '61,000')]]);
+  assert.deepEqual(see(61000, 65000), [6, [FALLBACK, low('65,000', '115,000')]]);
+  assert.deepEqual(see(61000, 65000, true), [16, [both('69,000', '61,000')]]);
+  assert.deepEqual(see(61000, 69000), [16, []], '둘 다 되는 요금제');
+  assert.deepEqual(see(61000, 60000, true), [16, [low('60,000', '69,000')]], '둘 다 못 미치는 요금제');
+  // 머리가 더 비싸요(75,000): 이름과 같은 69,000원이어도 머리에는 못 미치니 말없이 고르지 않아요.
+  assert.deepEqual(see(75000, 69000), [16, [both('69,000', '75,000')]]);
+  assert.deepEqual(see(75000, 75000), [16, []]);
+  assert.deepEqual(see(75000, 60000, true), [16, [low('60,000', '69,000')]]);
+  // 이름과 머리가 같으면 전과 같아요.
+  assert.deepEqual(see(69000, 69000), [16, []]);
+  assert.deepEqual(see(69000, 61000, true), [16, [low('61,000', '69,000')]]);
+});
+
 test('box_notes_addons: 상담에 없는 부가를 가입으로 체크했으면 한 줄', () => {
   const s = stateFor(null, input(), '서울', ROWS, ADDONS);
   assert.deepEqual(boxNotes(input(), ROWS[1], ROWS, s, ADDONS), [], '처음 값 그대로');
@@ -125,7 +215,8 @@ test('box_notes_addons: 상담에 없는 부가를 가입으로 체크했으면 
   assert.deepEqual(boxNotes(input(), ROWS[1], ROWS, all, ADDONS), ['상담에 없는 부가를 가입으로 체크했어요: 가상부가2']);
   const none = boxNotes(input({ consultAdds: [] }), ROWS[1], ROWS, all, ADDONS);
   assert.deepEqual(none, ['상담에 없는 부가를 가입으로 체크했어요: 가상부가1 · 가상부가2']);
-  // 가입을 끈 것(안 든 부가가 늘어남)은 손님에게 불리하지 않아서 알리지 않아요. 다른 통신사 부가는 보지 않아요.
+  // 가입을 끈 것은 알리지 않아요: '안 들면 +5만' 줄과 '안 든 부가' 금액이 칸에 그대로 보여요(안 든 부가는 받을 금액이 늘어나는
+  // 쪽이라 손님에게 불리해요. 상담에서 나중에 고른 부가는 stateFor가 따라가요, 설치 전 점검 PCCONSULT-5). 다른 통신사 부가는 보지 않아요.
   const off = { ...s, joined: { 가상부가1: false, 가상부가2: false }, joinHand: true };
   assert.deepEqual(boxNotes(input(), ROWS[1], ROWS, off, ADDONS), []);
   // 보험 이름 부가는 상담 보험이 있을 때만 가입이 처음 값이에요.
@@ -199,6 +290,29 @@ test('box_input: 모바일 견적만 칸 입력이 돼요', () => {
   assert.deepEqual(boxInput(D, { ...S, mode: 's' }, Q), { mode: 's' });
   assert.deepEqual(boxInput(D, { ...S, mode: 'w' }, null), { mode: 'w' });
   assert.deepEqual(boxInput(D, null, null), { mode: '' });
+});
+
+// 설치 전 점검 PCCONSULT-3: [자료]에서 작은 용량 단말만 숨기면(품절 …) 큰 용량이 '가장 작은 용량'이 되어, 용량을 안 적은
+// 단가표 줄(가장 작은 용량의 값)이 말없이 붙었어요. 숨긴 단말도 세요.
+test('box_input_hidden_cap: 작은 용량을 숨겨도 큰 용량은 가장 작은 용량이 아니에요', () => {
+  const FX = JSON.parse(fs.readFileSync(new URL('./sales-fixture.json', import.meta.url), 'utf8'));
+  const devIn = (hide, code) => {
+    const admin = { ...FX.admin, hide: { ...FX.admin.hide, 단말: [...((FX.admin.hide || {}).단말 || []), ...hide] } };
+    const D = calc.prepare(FX.snap, admin);
+    const S = calc.settle(D, calc.newState());
+    calc.apply(D, S, 'devq', code);
+    assert.equal(S.devc, code);
+    return boxInput(D, S, calc.quote(D, S)).dev;
+  };
+  assert.deepEqual(devIn([], 'SM-S931N512'), { name: '갤럭시 S25 512GB', cap: '512GB', minCap: false });
+  const hid = devIn(['SK|SM-S931N'], 'SM-S931N512');
+  assert.equal(hid.minCap, false, '256GB를 숨겼어도 512GB는 가장 작은 용량이 아니에요');
+  assert.equal(devIn([], 'SM-S931N').minCap, true);
+  // 그래서 용량을 안 적은 단가표 줄은 붙지 않고 까닭을 보여요.
+  const row = { row: 6, names: { SK: '갤럭시 S25' }, cells: { SK: { mnp: -70000 } } };
+  const book = { regions: { 서울: { blocks: [{ head: 5, cond: {}, fee: {}, rows: [row] }], addons: [] } } };
+  assert.deepEqual(rowsFor(book, '서울', 'SK', hid, []), { rows: [], why: '단가표에 이 용량이 없어요' });
+  assert.equal(rowsFor(book, '서울', 'SK', devIn([], 'SM-S931N'), []).rows.length, 1);
 });
 
 // ---- 계획 B Task 5: [접수] ----

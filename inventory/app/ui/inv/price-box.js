@@ -7,7 +7,7 @@
 import { h } from './dom.js';
 import { loadPrice } from './price-data.js';
 import {
-  REGIONS, typOf, rowsFor, pickRow, addonInit, condsFor, regionOf, quote, readReq, manText, signMan, paidWarn,
+  REGIONS, typOf, rowsFor, allDevs, pickRow, addonInit, condsFor, regionOf, quote, readReq, manText, signMan, paidWarn,
 } from './price-calc.js';
 
 export const PB_MSG = Object.freeze({
@@ -54,9 +54,10 @@ export function totalText(total) {
 }
 
 /**
- * 상담 입력이 바뀐 뒤 칸 상태 {key, region, row, rowHand, joined, joinHand, conds}. 단말 · 통신사 · 유형(key)이 바뀌면
+ * 상담 입력이 바뀐 뒤 칸 상태 {key, region, row, rowHand, joined, joinHand, init, conds}. 단말 · 통신사 · 유형(key)이 바뀌면
  * 줄 · 부가 · 조건을 처음 값으로 되돌려요. 지역이 바뀌면 줄 · 부가만. 손으로 고른 줄 · 체크는 요금제 · 상담 부가가 바뀌어도
- * 그대로예요(그 줄이 사라지면 다시 골라요).
+ * 그대로예요(그 줄이 사라지면 다시 골라요). 손으로 체크한 뒤에도 상담에서 고르거나 뺀 바로 그 부가는 따라가요(init = 상담 값으로
+ * 정한 앞 체크, 설치 전 점검 PCCONSULT-5).
  */
 export function stateFor(prev, input, region, rows, addons) {
   const key = [input.car, input.typ, input.dev.name, input.dev.cap || ''].join('|');
@@ -73,7 +74,10 @@ export function stateFor(prev, input, region, rows, addons) {
     s.row = p ? p.row : null;
     s.rowHand = false;
   }
-  if (!s.joinHand) s.joined = addonInit(addons, input.car, input.consultAdds, input.hasIns);
+  const init = addonInit(addons, input.car, input.consultAdds, input.hasIns);
+  if (!s.joinHand) s.joined = { ...init };
+  else for (const n of Object.keys(init)) if (s.init && s.init[n] !== init[n]) s.joined[n] = init[n];
+  s.init = init;
   return s;
 }
 
@@ -91,17 +95,21 @@ export function reqOf(st, tableId, input, addons) {
 
 /**
  * 칸의 알림 줄(경고만, 막지 않아요): 상담 요금제 · 부가와 칸에서 고른 것이 어긋날 때. row = 고른 줄(rows 가운데 하나).
- * ① 맞는 조건이 없어 맨 위 줄을 저절로 골랐을 때 ② 상담 요금제가 고른 조건 요금제보다 낮을 때(조건 월정액을 알 때만)
- * ③ 상담에 없는 부가(addonInit이 가입으로 보지 않는 부가)를 가입으로 체크했을 때. → 글 목록(없으면 []).
+ * ① 맞는 조건이 없어 맨 위 줄을 저절로 골랐을 때 ② 상담 요금제가 고른 조건 요금제보다 낮을 때(조건 월정액을 알 때만. 이름과 블록
+ * 머리의 월정액이 다른 줄(alt)에서 한쪽만 낮으면 어느 쪽이 맞는지 몰라 두 금액을 적힌 대로 알려요) ③ 상담에 없는 부가(addonInit이
+ * 가입으로 보지 않는 부가)를 가입으로 체크했을 때. → 글 목록(없으면 []).
  */
 export function boxNotes(input, row, rows, st, addons) {
   if (!input || !row || !st) return [];
   const out = [];
   const fee = Math.round(Number(input.planFee) || 0);
-  if (!st.rowHand && (rows || []).length > 1 && !rows.some(r => r.fee === input.planFee)) {
+  if (!st.rowHand && (rows || []).length > 1 && !rows.some(r => r.fee === input.planFee || r.alt === input.planFee)) {
     out.push('요금제에 맞는 조건이 없어 맨 위 조건을 보여요. 조건을 확인해 주세요');
   }
-  if (typeof row.fee === 'number' && fee < row.fee) {
+  const under = v => typeof v === 'number' && fee < v;
+  if (typeof row.alt === 'number' && under(row.fee) !== under(row.alt)) {
+    out.push(`고른 단가표 줄은 이름에 월 ${comma(row.fee)}원, 조건에 월 ${comma(row.alt)}원으로 적혀 있어요. 상담 요금제에 맞는지 확인해 주세요`);
+  } else if (under(row.fee)) {
     out.push(`상담 요금제(월 ${comma(fee)}원)가 조건 요금제(월 ${comma(row.fee)}원)보다 낮아요`);
   }
   const init = addonInit(addons, input.car, input.consultAdds, input.hasIns);
@@ -200,7 +208,7 @@ export function boxInput(D, S, Q) {
     mode,
     car: Q.carName,
     typ: Q.typ,
-    dev: devOf(Q.dev, C && C.list),
+    dev: devOf(Q.dev, allDevs(C)),
     planFee: Math.round(Number(Q.pl[2]) || 0),
     consultAdds: [S.a1, S.a2, S.a3].map(x => String(x || '').trim()).filter(Boolean),
     hasIns: !!String(S.ins || '').trim(),
@@ -363,7 +371,19 @@ export function priceBox(opts = {}) {
     return b;
   };
 
+  /**
+   * 칸을 다시 그려요. 고르기 · 체크가 모두 새것이 되므로, 커서(초점)가 이 칸 안에 있었으면 그린 뒤 같은 것(id · data-key)에
+   * 돌려놓아요(설치 전 점검 PCCONSULT-11: 키보드로 하나 고를 때마다 화면 맨 위로 돌아가지 않게). 칸 밖의 커서는 건드리지 않아요.
+   */
   function draw() {
+    const nameOf = x => x.id || x.dataset.key || '';
+    const at = el.contains(document.activeElement) ? nameOf(document.activeElement) : '';
+    paint();
+    const to = at ? [...el.querySelectorAll('select, input')].find(x => nameOf(x) === at) : null;
+    if (to) to.focus({ preventScroll: true });
+  }
+
+  function paint() {
     el.replaceChildren();
     el.hidden = !mobile();
     if (!mobile()) return;
@@ -430,7 +450,7 @@ export function priceBox(opts = {}) {
       el.append(h('div', { class: 'pb-checks', role: 'group', 'aria-label': '단가표 부가서비스' },
         h('span', { class: 'pb-k' }, '부가서비스'),
         mine.map(a => {
-          const box = h('input', { type: 'checkbox', checked: !!st.joined[a.name] });
+          const box = h('input', { type: 'checkbox', checked: !!st.joined[a.name], 'data-key': `add:${a.name}` });
           box.addEventListener('change', () => {
             st = { ...st, joined: { ...st.joined, [a.name]: box.checked }, joinHand: true };
             changed();
@@ -449,7 +469,7 @@ export function priceBox(opts = {}) {
         h('span', { class: 'pb-k' }, '공통 조건'),
         names.map(n => {
           const c = q.conds.find(x => x.name === n) || shown.find(x => x.name === n) || { name: n, add: null, memo: '' };
-          const box = h('input', { type: 'checkbox', checked: st.conds.includes(n) });
+          const box = h('input', { type: 'checkbox', checked: st.conds.includes(n), 'data-key': `cond:${n}` });
           box.addEventListener('change', () => {
             const conds = box.checked ? [...st.conds, n] : st.conds.filter(x => x !== n);
             st = { ...st, conds };

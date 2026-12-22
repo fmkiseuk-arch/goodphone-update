@@ -93,6 +93,26 @@ describe('판매구분 잘못 누름 되돌리기', () => {
     assert.deepEqual(b.S, P);
     assert.equal(b.mem.mode, 'w');
   });
+  // 새 눈 검토 두 번째(PCCONSULT-9): 유선에서 상품을 하나 고르면 되살리기 기억은 버려져요. 그때도 같은 보험의 해지 체크는 남아야 해요.
+  test('유선에서 상품을 고르고 돌아와도, 되살린 유선에서 다시 나와도 이름이 그대로인 보험의 해지 체크 · 해지일은 남아요', () => {
+    const D = data();
+    const S = startM(D, { devc: 'SM-S931N' });
+    const day = '2027-06-01';
+    calc.apply(D, S, 'chOff', ['ins', true]);
+    calc.apply(D, S, 'chOffD', ['ins', day]);
+    const ins = S.ins;
+    assert.ok(ins, '보험이 있어야 이 시험이 뭔가를 봐요');
+    const kept = x => assert.deepEqual([x.mode, x.ins, x.chOff, x.chOffD], ['m', ins, ['ins'], { ins: day }]);
+    const a = X.skSwitch(D, S, null, 'w');
+    calc.apply(D, a.S, 'inet', 'skb-i500');
+    const b = X.skSwitch(D, a.S, null, 'm');
+    assert.equal(b.back, false);
+    kept(b.S);
+    const c = X.skSwitch(D, b.S, b.mem, 'w');
+    assert.deepEqual([c.back, c.S.inet], [true, 'skb-i500'], '바로 돌아가면 유선 상담이 그대로 되살아나요');
+    calc.apply(D, c.S, 'inet', '');
+    kept(X.skSwitch(D, c.S, null, 'm').S);
+  });
   test('바로 앞 판매구분이 아니면 되살리지 않고, 그 걸음을 새로 기억해요', () => {
     const D = data();
     const a = X.skSwitch(D, full(D), null, 'w');
@@ -217,6 +237,76 @@ describe('용량 단추', () => {
     X.capSwitch(D, off, v);
     assert.equal(off.extOff, true);
     assert.equal(calc.quote(D, off).cur.ext, 0);
+  });
+  // 설치 전 점검 PCCONSULT-9: 통신사가 바뀔 때 해지 체크를 지우는 고침이 용량 단추까지 번지면 안 돼요(단말 검색은 기본 보험을 먼저 넣고,
+  // 용량 단추가 손으로 고른 보험을 되살려요. 그 사이에 체크가 지워지면 안 돼요).
+  test('capSwitch: 손으로 고른 보험에 건 해지 체크와 해지일은 용량을 바꿔도 그대로예요', () => {
+    const snap = structuredClone(FX.snap);
+    snap.car.SKT.ins.push(['가상 케어', 5000, '갤럭시 S25', '가상']);
+    const D = calc.prepare(snap, structuredClone(FX.admin));
+    const S = startM(D, { devc: 'SM-S931N' });
+    const auto = S.ins;
+    calc.apply(D, S, 'ins', '가상 케어');
+    assert.deepEqual([S.ins, S.ins === auto], ['가상 케어', false], '기본 보험이 아닌 것을 골라야 이 시험이 뭔가를 봐요');
+    calc.apply(D, S, 'chOff', ['ins', true]);
+    calc.apply(D, S, 'chOffD', ['ins', '2027-06-01']);
+    X.capSwitch(D, S, X.capsFor(D, S)[1].v);
+    assert.deepEqual([S.devc, S.ins, S.chOff, S.chOffD], ['SM-S931N512', '가상 케어', ['ins'], { ins: '2027-06-01' }]);
+  });
+  // 새 눈 검토(PCCONSULT-9): 그 용량에 없는 보험이라 기본 보험으로 바뀌면 앞 보험의 해지 체크는 따라가지 않아요. 그대로인 부가 줄은 남아요.
+  test('capSwitch: 용량을 바꿔 보험이 바뀌면 그 해지 체크 · 해지일만 지워요', () => {
+    const snap = structuredClone(FX.snap);
+    snap.car.SKT.ins.push(['가상 케어', 5000, '갤럭시 S25 (출고가 120만원 미만)', '가상']);
+    const D = calc.prepare(snap, structuredClone(FX.admin));
+    const S = startM(D, { devc: 'SM-S931N' });
+    const auto = S.ins;
+    calc.apply(D, S, 'ins', '가상 케어');
+    calc.apply(D, S, 'a1', 'T 우주패스 mini');
+    for (const k of ['a1', 'ins']) {
+      calc.apply(D, S, 'chOff', [k, true]);
+      calc.apply(D, S, 'chOffD', [k, '2027-06-01']);
+    }
+    assert.equal(S.ins, '가상 케어', '256GB에는 있는 보험이어야 이 시험이 뭔가를 봐요');
+    X.capSwitch(D, S, X.capsFor(D, S)[1].v);
+    assert.deepEqual([S.devc, S.ins], ['SM-S931N512', auto]);
+    assert.deepEqual([S.chOff, S.chOffD], [['a1'], { a1: '2027-06-01' }]);
+  });
+  // 설치 전 점검 PCCONSULT-7: 손으로 넣은 제휴카드 카드가도 그대로예요(전에는 새 용량 기기값 전부로 바뀌어 현금가가 0원으로 보였어요).
+  test('capSwitch: 손으로 넣은 제휴카드 카드가는 그대로, 자동이던 카드가는 자동 그대로예요', () => {
+    const D = data();
+    const at = (from, amt) => {
+      const S = startM(D, { devc: from });
+      calc.apply(D, S, 'card', '제휴카드');
+      if (amt !== null) calc.apply(D, S, 'cardAmt', amt);
+      return S;
+    };
+    const go = (S, cap) => X.capSwitch(D, S, X.capsFor(D, S).find(c => c.cap === cap).v);
+    const S = at('SM-S931N', '300000');
+    const before = calc.quote(D, S).sel;
+    assert.deepEqual([before.card, before.cash], [300000, 205000]);
+    go(S, '512GB');
+    assert.equal(S.devc, 'SM-S931N512');
+    assert.deepEqual([S.cardAmt, S.cardAuto], [300000, false]);
+    const sel = calc.quote(D, S).sel;
+    assert.deepEqual([sel.card, sel.cash], [300000, 359000]);
+    // 되돌아와도 그대로예요.
+    go(S, '256GB');
+    assert.deepEqual([S.cardAmt, S.cardAuto, calc.quote(D, S).sel.cash], [300000, false, 205000]);
+    // 자동이던 카드가는 새 용량의 기기값으로 자동이에요(전과 같아요).
+    const auto = at('SM-S931N', null);
+    go(auto, '512GB');
+    assert.equal(auto.cardAuto, true);
+    assert.equal(calc.quote(D, auto).sel.cash, 0);
+    // 새 출고가보다 큰 카드가는 넣을 수 없는 값이라 자동으로 돌아가요.
+    const price = D.car.SKT.list.find(d => d.code === 'SM-S931N').price;
+    const big = at('SM-S931N512', String(price + 10000));
+    assert.equal(big.cardAmt, price + 10000);
+    go(big, '256GB');
+    assert.equal(big.cardAuto, true);
+    // 카드를 제휴카드로 쓰지 않으면 전과 같아요.
+    const none = startM(D, { devc: 'SM-S931N' });
+    go(none, '512GB');
+    assert.deepEqual([none.card, none.cardAuto], ['없음', true]);
   });
 });
 
@@ -542,6 +632,30 @@ describe('[손님 보기] 글', () => {
     const S = startM(D, { devc: 'SM-S931N' });
     calc.apply(D, S, 'card', 'DC카드');
     assert.equal(X.showView(S, calc.quote(D, S)).lines.length, 2, 'DC카드는 기기값을 카드로 내지 않아요');
+  });
+  // 설치 전 점검 PCCONSULT-8: 할부에서 오늘 낼 선납 현금이 손님 화면에 없어, 손님이 할부원금만 내면 되는 줄 알았어요.
+  test('할부 선납: 오늘 낼 선납 현금 줄이 있어요, 현금 · 선납 없음은 전과 같아요', () => {
+    const D = data();
+    const S = startM(D, { devc: 'SM-S931N' });
+    calc.apply(D, S, 'pay', '할부');
+    calc.apply(D, S, 'pre', '300000');
+    const Q = calc.quote(D, S);
+    assert.deepEqual([Q.sel.cash, Q.sel.P], [300000, 205000]);
+    assert.deepEqual(X.showView(S, Q).lines.slice(1), ['할부원금 205,000원', '선납 현금 300,000원']);
+    // 제휴카드와 같이 써도 두 줄 다 보여요(선납 먼저).
+    calc.apply(D, S, 'card', '제휴카드');
+    calc.apply(D, S, 'cardAmt', '100000');
+    const Q2 = calc.quote(D, S);
+    const l2 = X.showView(S, Q2).lines;
+    assert.equal(l2.length, 4);
+    assert.equal(l2[2], '선납 현금 300,000원');
+    assert.ok(l2[3].startsWith('제휴카드 할부 100,000원 '), l2[3]);
+    // 현금이면 기기값이 이미 '현금가' 줄이에요. 할부인데 선납이 없으면 줄이 없어요.
+    const cash = startM(D, { devc: 'SM-S931N' });
+    assert.ok(!X.showView(cash, calc.quote(D, cash)).lines.some(l => l.includes('선납')));
+    const zero = startM(D, { devc: 'SM-S931N' });
+    calc.apply(D, zero, 'pay', '할부');
+    assert.equal(X.showView(zero, calc.quote(D, zero)).lines.length, 2);
   });
   test('유선: 월 요금 · 설치비', () => {
     const D = data();

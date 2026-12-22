@@ -89,7 +89,7 @@ test('rows_for: 블록마다 같은 기종 · 가장 작은 용량 · 짝 · 못
   const small = P.rowsFor(B, '서울', 'SK', { name: '갤럭시 가상폰 A 256GB', cap: '256GB', minCap: true }, []);
   assert.equal(small.why, null);
   assert.deepEqual(small.rows.map(r => r.row), [6, 21]);
-  assert.deepEqual(small.rows[0], { row: 6, name: '가상폰 A', head: 5, cond: '가상요금제 (109,000)', fee: 109000 });
+  assert.deepEqual(small.rows[0], { row: 6, name: '가상폰 A', head: 5, cond: '가상요금제 (109,000)', fee: 109000, alt: null });
   const big = P.rowsFor(B, '서울', 'SK', { name: '갤럭시 가상폰 A 512GB', cap: '512GB', minCap: false }, []);
   assert.deepEqual(big.rows.map(r => r.row), [7]);
   const mid = P.rowsFor(B, '서울', 'SK', { name: '갤럭시 가상폰 A 1TB', cap: '1TB', minCap: false }, []);
@@ -100,6 +100,101 @@ test('rows_for: 블록마다 같은 기종 · 가장 작은 용량 · 짝 · 못
   assert.deepEqual(paired.rows.map(r => r.row), [8]);
   assert.deepEqual(P.rowsFor(B, '충청', 'SK', { name: '가상폰 A', cap: '', minCap: true }, []).why, '단가표에서 이 기종을 찾지 못했어요');
   assert.deepEqual(P.rowsFor(B, '부산', 'SK', { name: '가상폰 A', cap: '', minCap: true }, []).why, '단가표에서 이 기종을 찾지 못했어요');
+});
+
+// 설치 전 점검 SRVSALES-3: 시세표는 같은 기종을 중가 묶음에 '이름 + 중가 69,000원'으로 또 적어요(설계 5-2 10번). 그 줄이 안 잡혀
+// 싼 요금제 손님에게 비싼 요금제 줄 값만 나왔어요. 이름 끝의 '중가' · '저가' · 'NN,NNN원'은 떼고 견줘요.
+test('rows_for_tier_tail: 이름 끝에 중가 · 저가 · 요금이 붙은 줄도 같은 기종이에요(저절로 · 짝 모두)', () => {
+  const row = (row, name) => ({ row, names: { SK: name }, cells: { SK: { mnp: row * 10000 } } });
+  const block = (head, fee, rows) => ({ head, cond: { SK: `가상요금제 (${fee})` }, fee: { SK: fee }, rows });
+  const book = blocks => ({ regions: { 서울: { tab: '시세표 서울', blocks, addons: [], skipped: [], skip_n: 0 } } });
+  const B = book([
+    block(5, 109000, [row(6, '가상폰 FE'), row(7, '가상폰 FE Plus'), row(8, '가상폰 A 512G'), row(9, '가상폰 17 프로'), row(10, '가상워치 40MM')]),
+    block(20, 69000, [row(21, '가상폰 FE 중가 69,000원'), row(22, '가상폰 A 512G 중가 69,000원')]),
+    block(30, 33000, [row(31, '가상폰 FE 저가'), row(32, '가상폰 FE 33,000원'), row(33, '가상폰 중가'), row(34, '가상폰 FE중가')]),
+  ]);
+  const at = (name, cap, minCap, matches) => P.rowsFor(B, '서울', 'SK', { name, cap, minCap }, matches || []).rows;
+  const fe = at('갤럭시 가상폰 FE 256GB', '256GB', true);
+  assert.deepEqual(fe.map(r => r.row), [6, 21, 31, 32]);
+  assert.equal(P.pickRow(fe, 69000).row, 21);
+  assert.equal(P.pickRow(fe, 109000).row, 6);
+  assert.equal(P.pickRow(fe, 55000).row, 6, '맞는 월정액이 없으면 맨 위 그대로');
+  assert.equal(fe[1].name, '가상폰 FE 중가 69,000원', '보이는 이름은 단가표 글 그대로예요');
+  // [기종 맞추기] 짝: 짝 이름이 같은 줄 + 그 이름에 꼬리가 붙은 줄. 꼬리까지 적은 짝은 그 줄만이에요(전과 같아요).
+  const pair = name => [{ dev: '시험폰', name }];
+  assert.deepEqual(at('시험폰', '', true, pair('가상폰 FE')).map(r => r.row), [6, 21, 31, 32]);
+  assert.deepEqual(at('시험폰', '', true, pair('가상폰 FE 중가 69,000원')).map(r => r.row), [21]);
+  // 다른 기종 · 용량 규칙은 그대로예요.
+  assert.deepEqual(at('가상폰 FE Plus', '', true).map(r => r.row), [7]);
+  assert.deepEqual(at('가상폰 A 512GB', '512GB', false).map(r => r.row), [8, 22]);
+  assert.deepEqual(at('가상폰 A 256GB', '256GB', true).map(r => r.row), []);
+  assert.deepEqual(at('가상폰 17 프로', '', true).map(r => r.row), [9]);
+  assert.deepEqual(at('가상워치 40MM', '', true).map(r => r.row), [10]);
+});
+
+// 새 눈 검토(SRVSALES-3): 이름 끝에 적힌 금액이 그 줄의 월정액이에요. 블록 머리의 월정액을 쓰면 더 싼 요금제 손님에게 '중가 69,000원'
+// 줄이 알림 없이 골라지고, 머리에 월정액이 없으면 69,000원 손님에게도 맨 위 비싼 요금제 줄이 처음 값으로 남았어요.
+// 머리에 다른 금액이 적혀 있으면 그것도 그 줄의 조건이라 버리지 않고 `alt`로 같이 줘요(알림은 칸의 boxNotes가 해요).
+test('rows_for_tier_fee: 이름 끝에 금액이 있으면 그 금액이 월정액, 없을 때만 블록 월정액(다르면 alt로 같이)', () => {
+  const CARS = ['SK', 'KT', 'LG'];
+  const each = v => Object.fromEntries(CARS.map(c => [c, v]));
+  const row = (row, name) => ({ row, names: each(name), cells: each({ mnp: row * 10000 }) });
+  const block = (head, fee, rows) => ({ head, cond: each('가상 조건'), fee, rows });
+  const book = blocks => ({ regions: { 서울: { tab: '시세표 서울', blocks, addons: [], skipped: [], skip_n: 0 } } });
+  const at = (B, car, name) => P.rowsFor(B, '서울', car, { name, cap: '', minCap: true }, []).rows;
+  const pick = (B, car, name, fee) => P.pickRow(at(B, car, name), fee).row;
+  // 중가 블록 머리의 월정액이 통신사마다 달라요: SK 없음 · KT 69,000 · LG 61,000. 같은 블록에 꼬리 없는 이름도 있어요.
+  const top = block(5, { SK: 109000, KT: 110000, LG: 115000 }, [row(6, '가상폰 A')]);
+  const mid = { SK: null, KT: 69000, LG: 61000 };
+  const B = book([top, block(15, mid, [row(16, '가상폰 A 중가 69,000원'), row(17, '가상폰 A')])]);
+  for (const car of CARS) assert.equal(pick(B, car, '가상폰 A', 69000), 16, `${car} · 69,000원`);
+  assert.equal(pick(B, 'LG', '가상폰 A', 61000), 17, '61,000원은 꼬리 없는 줄(블록 월정액)이에요');
+  assert.equal(pick(B, 'SK', '가상폰 A', 61000), 6);
+  assert.deepEqual(at(B, 'SK', '가상폰 A').map(r => r.fee), [109000, 69000, null]);
+  assert.deepEqual(at(B, 'LG', '가상폰 A').map(r => r.fee), [115000, 69000, 61000]);
+  // alt는 이름의 금액과 머리의 금액이 둘 다 있고 서로 다를 때만 있어요.
+  assert.deepEqual(at(B, 'SK', '가상폰 A').map(r => r.alt), [null, null, null], 'SK 머리에는 월정액이 없어요');
+  assert.deepEqual(at(B, 'KT', '가상폰 A').map(r => r.alt), [null, null, null], 'KT는 이름과 머리가 같아요');
+  assert.deepEqual(at(B, 'LG', '가상폰 A').map(r => r.alt), [null, 61000, null]);
+  // 설계 5-2 10번의 꼴: 중가 블록에는 꼬리 붙은 이름만 있어요. 머리에 61,000원이라고 적혀 있으니 61,000원 손님도 그 줄이에요.
+  const S = book([block(5, { LG: 115000 }, [row(6, '가상폰 FE')]), block(15, { LG: 61000 }, [row(16, '가상폰 FE 중가 69,000원')])]);
+  assert.equal(pick(S, 'LG', '가상폰 FE', 61000), 16);
+  assert.equal(pick(S, 'LG', '가상폰 FE', 69000), 16);
+  assert.equal(pick(S, 'LG', '가상폰 FE', 65000), 6, '이름에도 머리에도 없는 월정액은 맨 위');
+  // 금액 없는 꼬리(중가 · 저가)는 블록 월정액, 금액만 붙은 꼬리는 그 금액이에요.
+  const L = book([block(5, { SK: 33000 }, [row(6, '가상폰 C 저가'), row(7, '가상폰 C 중가'), row(8, '가상폰 C 109,000원'), row(9, '가상폰 C 저가 9,900원')])]);
+  assert.deepEqual(at(L, 'SK', '가상폰 C').map(r => r.fee), [33000, 33000, 109000, 9900]);
+});
+
+// 새 눈 검토 두 번째(SRVSALES-3): 충청 · 세종 꼴의 시세표는 이름 칸이 하나라 통신사 셋이 '… 중가 69,000원'을 같이 쓰고, 월정액은 블록
+// 머리에 통신사마다 달라요(LG 61,000원). 이름의 금액만 믿으면 LG 61,000원 손님이 맨 위 비싼 요금제 줄로 가서 돌려줄 돈이 부풀었어요.
+test('rows_for_shared_name: 이름 칸을 통신사 셋이 같이 쓰는 시세표는 블록 머리의 통신사별 월정액으로도 골라요', () => {
+  const each = v => ({ SK: v, KT: v, LG: v });
+  const row = (row, name, won) => ({ row, names: each(name), cells: each({ mnp: won }) });
+  const B = { regions: { 충청: { tab: '시세표 충청', blocks: [
+    { head: 5, cond: each('가상 고가 조건'), fee: { SK: 109000, KT: 110000, LG: 115000 }, rows: [row(6, '가상폰 FE', -70000)] },
+    { head: 15, cond: each('가상 중가 조건'), fee: { SK: null, KT: 69000, LG: 61000 }, rows: [row(16, '가상폰 FE 중가 69,000원', 50000)] },
+  ], addons: [], skipped: [], skip_n: 0 } } };
+  const base1 = (car, fee) => {
+    const { rows } = P.rowsFor(B, '충청', car, { name: '가상폰 FE', cap: '', minCap: true }, []);
+    const p = P.pickRow(rows, fee);
+    return P.quote(B, 0, null, { ...base(), region: '충청', car, row: p.row, plan_fee: fee }, '').base;
+  };
+  for (const [car, fee, won] of [
+    ['LG', 61000, 50000], ['LG', 69000, 50000], ['LG', 115000, -70000], ['LG', 60000, -70000],
+    ['KT', 69000, 50000], ['KT', 61000, -70000], ['KT', 110000, -70000],
+    ['SK', 69000, 50000], ['SK', 61000, -70000], ['SK', 109000, -70000],
+  ]) assert.equal(base1(car, fee), won, `${car} · ${fee}원`);
+});
+
+test('drop_tier: 단가표 이름 끝의 중가 · 저가 · 요금만 떼요', () => {
+  for (const [from, to] of [
+    ['가상폰 FE 중가 69,000원', '가상폰 FE'], ['가상폰 FE 69,000원', '가상폰 FE'], ['가상폰 FE 중가', '가상폰 FE'], ['가상폰 FE 저가', '가상폰 FE'],
+    ['가상폰 FE  중가\n69,000원 ', '가상폰 FE'], ['가상폰 FE 109,000원', '가상폰 FE'],
+    ['가상폰 A 512G', '가상폰 A 512G'], ['가상폰 17 프로', '가상폰 17 프로'], ['가상워치 40MM', '가상워치 40MM'],
+    ['가상폰 FE', '가상폰 FE'], ['중가', '중가'], ['69,000원', '69,000원'], ['가상폰중가', '가상폰중가'], ['가상폰 중가형', '가상폰 중가형'],
+    ['가상폰 FE 69,000', '가상폰 FE 69,000'], ['가상폰 1,000원 FE', '가상폰 1,000원 FE'],
+  ]) assert.equal(P.dropTier(from), to, from);
 });
 
 test('pick_row: 월정액이 같은 줄, 없으면 맨 위', () => {

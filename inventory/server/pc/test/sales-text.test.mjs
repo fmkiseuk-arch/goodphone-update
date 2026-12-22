@@ -21,6 +21,7 @@ import {
   favPut,
   favDrop,
   changedText,
+  favPlanNote,
   estimateCash,
   estimateSup,
 } from '../sales-text.js';
@@ -271,6 +272,58 @@ test('changedText: selected_device_removed — 고른 단말이 새 자료에서
   assert.ok(t.endsWith(' · 고른 단말이 자료에서 빠졌어요'), t);
   const none = { v: '2026-12-17 09:15', car: {} };
   assert.ok(changedText(oldD, none, { mode: 's', car: 'SKT', devc: 'SM-B' }).endsWith('빠졌어요'));
+});
+
+// 설치 전 점검 PCCONSULT-4: 손으로 고른(또는 즐겨찾기에 저장한) 요금제가 오늘 자료에 없으면 기본 요금제로 바뀌는데(계산은 그대로), 그 말이
+// 없어 판매사가 고르지 않은 요금제로 상담을 이어 갔어요. 글로만 알려요.
+test('changedText: selected_plan_removed — 손으로 고른 요금제가 새 자료에서 빠지면 끝에 알려요', async () => {
+  const calc = await import('../sales-calc.js');
+  const fx = JSON.parse(readFileSync(new URL('./sales-fixture.json', import.meta.url), 'utf8'));
+  const D = calc.prepare(fx.snap, fx.admin);
+  // 레귤러(2917 · 2906 · 2918)를 신규 가입이 안 되는 요금제('N')로 바꾼 새 자료.
+  const snap = JSON.parse(JSON.stringify(fx.snap));
+  for (const p of snap.car.SKT.plans) if ([2917, 2906, 2918].includes(p[0])) p[5] = 'N';
+  const D2 = calc.prepare(snap, fx.admin);
+  const plain = changedText(D, D2, { mode: 'w', car: 'SKT', devc: '' });
+  const picked = plan => {
+    const S = calc.settle(D, calc.newState());
+    calc.apply(D, S, 'devq', 'SM-S931N');
+    if (plan) Object.assign(S, { plan, planAuto: false });
+    return calc.settle(D, S);
+  };
+  const run = (S, next) => {
+    const before = { ...S };
+    const after = calc.settle(next, S);
+    return [changedText(D, next, before, after), before.plan, after.plan];
+  };
+  const [gone, was, now] = run(picked(2917), D2);
+  assert.equal(was, 2917);
+  assert.notEqual(now, 2917, '계산은 전처럼 기본 요금제로 바뀌어요');
+  assert.equal(gone, `${plain} · 고른 요금제가 자료에서 빠져 기본 요금제로 바뀌었어요`);
+  // 그 요금제가 새 자료에도 있으면 글은 그대로예요.
+  assert.equal(run(picked(2901), D2)[0], plain);
+  assert.equal(run(picked(2917), calc.prepare(fx.snap, fx.admin))[0], plain);
+  // 저절로 고른 요금제(planAuto)가 바뀐 것은 고른 요금제가 빠진 것이 아니에요.
+  const auto = { ...picked(null), plan: 2917 };
+  assert.equal(auto.planAuto, true);
+  assert.equal(run(auto, D2)[0], plain);
+  // 단말이 같이 빠졌으면 단말 글만, settle 뒤 상태를 안 주면(3개 인자) 전과 같아요.
+  const noDev = JSON.parse(JSON.stringify(snap));
+  noDev.car.SKT.devs = noDev.car.SKT.devs.filter(d => d[0] !== 'SM-S931N');
+  assert.equal(run(picked(2917), calc.prepare(noDev, fx.admin))[0], `${plain} · 고른 단말이 자료에서 빠졌어요`);
+  assert.equal(changedText(D, D2, picked(2917)), plain);
+});
+
+test('favPlanNote: 즐겨찾기에 저장한 요금제가 오늘 자료에 없어 바뀌었으면 덧붙일 글', () => {
+  const o = { mode: 'm', car: 'SKT', devc: 'SM-A', plan: 2917 };
+  assert.equal(favPlanNote(o, { plan: 2901 }, '5GX 프라임'), ' · 저장한 요금제가 오늘 자료에 없어 5GX 프라임(으)로 바뀌었어요');
+  assert.equal(favPlanNote({ ...o, mode: 's' }, { plan: 2901 }, '가상 워치'), ' · 저장한 요금제가 오늘 자료에 없어 가상 워치(으)로 바뀌었어요');
+  assert.equal(favPlanNote(o, { plan: 2917 }, '5GX 레귤러'), '', '그대로 있으면 빈 글');
+  assert.equal(favPlanNote({ ...o, plan: '2917' }, { plan: 2917 }, '5GX 레귤러'), '', '글로 저장된 번호도 같은 요금제예요');
+  assert.equal(favPlanNote(o, { plan: 2901 }, ''), '', '견적이 없으면(단말이 없음) 요금제 말은 하지 않아요');
+  assert.equal(favPlanNote({ ...o, mode: 'w' }, { plan: null }, '가상 인터넷'), '', '유선은 요금제가 없어요');
+  assert.equal(favPlanNote({ mode: 'm' }, { plan: 2901 }, '5GX 프라임'), '', '요금제가 없는 옛 저장 값');
+  assert.equal(favPlanNote(null, { plan: 2901 }, '5GX 프라임'), '');
 });
 
 test('consult-fields: 공시 고친 값 안내(supNote)는 공시지원금 칸(supX) 바로 아래 — 추가지원금 칸 아래가 아니에요', async () => {

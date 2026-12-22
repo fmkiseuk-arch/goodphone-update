@@ -162,9 +162,10 @@ export function favDrop(list, id) {
 
 /**
  * 새 자료 알림 글. `S`는 `settle` 앞의 상태예요(`settle`이 없어진 단말의 `devc`를 비워서). 모바일·세컨에서 고른
- * 단말이 앞 자료엔 있고 새 자료엔 없으면 끝에 ' · 고른 단말이 자료에서 빠졌어요'를 붙여요.
+ * 단말이 앞 자료엔 있고 새 자료엔 없으면 끝에 ' · 고른 단말이 자료에서 빠졌어요'를 붙여요. `after`(`settle` 뒤의 상태)를
+ * 주면, 단말은 그대로인데 손으로 고른 요금제가 새 자료에 없어 기본 요금제로 바뀐 것도 붙여요(설치 전 점검 PCCONSULT-4).
  */
-export function changedText(oldD, newD, S) {
+export function changedText(oldD, newD, S, after) {
   const when = asofText(newD).line.replace(/ 기준$/, '');
   let t = `새 자료가 들어왔어요 · ${when} 기준으로 다시 계산했어요`;
   const has = (D, car, code) => {
@@ -173,8 +174,20 @@ export function changedText(oldD, newD, S) {
   };
   if (S && (S.mode === 'm' || S.mode === 's') && S.devc && has(oldD, S.car, S.devc) && !has(newD, S.car, S.devc)) {
     t += ' · 고른 단말이 자료에서 빠졌어요';
+  } else if (S && after && (S.mode === 'm' || S.mode === 's') && S.devc && S.devc === after.devc
+    && S.plan != null && !S.planAuto && String(S.plan) !== String(after.plan)) {
+    t += ' · 고른 요금제가 자료에서 빠져 기본 요금제로 바뀌었어요';
   }
   return t;
+}
+
+/**
+ * 즐겨찾기를 불러왔는데 저장한 요금제(`o.plan`)가 오늘 자료에 없어 다른 요금제로 바뀌었으면 알림에 덧붙일 글, 아니면 빈 글
+ * (설치 전 점검 PCCONSULT-4). `S`는 불러온 뒤의 상태, `now`는 지금 견적의 요금제 이름이에요(견적이 없으면 빈 글).
+ */
+export function favPlanNote(o, S, now) {
+  if (!o || !S || !now || (o.mode !== 'm' && o.mode !== 's') || o.plan == null || String(o.plan) === String(S.plan)) return '';
+  return ` · 저장한 요금제가 오늘 자료에 없어 ${now}(으)로 바뀌었어요`;
 }
 
 /**
