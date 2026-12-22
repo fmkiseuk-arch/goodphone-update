@@ -410,7 +410,8 @@ test('words_left: 접수할 때 있던 약속 글이 상담 칸에 그대로 남
 // 설치 전 최종 점검 LEFT-12: 유선 [추가판매] 글만 손으로 지우면 딸린 월 요금 · 해지 칸이 안 보이기만 하고 값은 남아서, 다음 손님 글을 적으면
 // 앞 손님 요금이 되살아났어요. 글을 비운 채 칸을 떠날 때 같이 비워요. PC와 앱이 같은 규칙이에요(PC의 움직임은 pc.e2e.cjs가 봐요).
 test('wx_leave_blank: 추가판매 글을 비우고 칸을 떠나면 월 요금 · 해지 · 해지일도 비워요(PC와 앱)', () => {
-  const read = (f) => fs.readFileSync(new URL(f, import.meta.url), 'utf8');
+  // 윈도우에서 받은 파일은 줄 끝이 \r\n이에요.
+  const read = (f) => fs.readFileSync(new URL(f, import.meta.url), 'utf8').replace(/\r\n/g, '\n');
   const old = { chWxFee: 30000, chWx: true, chWdX: '2026-07-01' };
   const fresh = calc.newState();
   const none = { chWxFee: fresh.chWxFee, chWx: fresh.chWx, chWdX: fresh.chWdX };
