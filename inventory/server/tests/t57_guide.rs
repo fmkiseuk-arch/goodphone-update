@@ -547,15 +547,19 @@ fn guide_install_day_review() {
 
 /// 문제 해결 표에서 '보이는 것' 칸에 `what`이 든 줄.
 fn help_row<'a>(text: &'a str, what: &str) -> &'a str {
-    section(text, "## 문제 해결")
-        .lines()
+    row_in(section(text, "## 문제 해결"), what)
+}
+
+/// 어느 절의 표든 첫 칸에 `what`이 든 줄.
+fn row_in<'a>(part: &'a str, what: &str) -> &'a str {
+    part.lines()
         .find(|l| {
             l.starts_with('|')
                 && l.split('|')
                     .nth(1)
                     .is_some_and(|first| first.contains(what))
         })
-        .unwrap_or_else(|| panic!("문제 해결에 '{what}' 줄이 없어요"))
+        .unwrap_or_else(|| panic!("표에 '{what}' 줄이 없어요"))
 }
 
 #[test]
@@ -1544,6 +1548,159 @@ fn sales2_guide_safe_and_ordered() {
     assert!(pc_has(
         "유심만 접수예요. ${doc}에 상담에서 고른 단말·할부 금액이 찍혀요. 그래도 인쇄할까요?"
     ));
+}
+
+/// 설치 전 최종 점검(GUIDE2-1 · 2 · 3 · 6 · SRVSLIP-1 · LEDGERREAL): 판매 ② 안내가 켜는 날 정말 보는 경고 · 알림 줄을 화면
+/// 그대로 옮겨 적고, 하는 차례가 화면이 되는 차례와 같아요.
+#[test]
+fn sales2_guide_final_check_before_install() {
+    let text = read(SALES2);
+    // GUIDE2-1: 장부 이름표를 채우기 전에는 거의 모든 접수에 붙는 경고예요. 판매사에게 물을 것이 아니라고 말해요.
+    let office = section(&text, "## 3. 개통실");
+    for warn in ["장부 이름이 없어서 우리 이름 그대로 넣었어요: ", "장부 이름이 없어서 장부 목록에서 자동으로 맞췄어요: "] {
+        assert!(office.contains(warn), "개통실 절에: {warn}");
+        assert!(code_has("slip/row.rs", warn), "서버 글과 달라요: {warn}");
+    }
+    for warn in ["장부에 없는 칸이라 못 넣었어요: ", "겹친 일련번호를 알고 넣었어요(앞 접수 "] {
+        assert!(office.contains(warn), "개통실 절에: {warn}");
+        assert!(pc_has(warn), "화면 글과 달라요: {warn}");
+    }
+    assert!(office.contains("재고 번호 경고와 미성년 경고는 대리점에 접수하기 전에"), "무엇만 카톡으로 묻는지");
+    // GUIDE2-6 · GUIDE2-2: 접수가 막히거나 맨 위 줄이 안 없어질 때의 길이 '이럴 땐'에 있어요.
+    let table = section(&text, "## 5. 이럴 땐");
+    for (file, said) in [
+        ("error.rs", "재고 위치와 이어지지 않았어요"),
+        ("error.rs", "출퇴근 연결이 안 돼요. 잠시 뒤 다시 해 주세요"),
+    ] {
+        assert!(code_has(file, said), "서버 글과 달라요: {said}");
+        let row = row_in(table, said);
+        assert!(row.contains("대신 접수"), "{row}");
+    }
+    let gone = row_in(table, "장부에 없는 칸이 있어요");
+    assert!(code_has("pc/notices.rs", "장부에 없는 칸이 있어요"));
+    assert!(gone.contains("**[연결]**") && gone.contains("한 번 더"), "{gone}");
+    // 4절의 차례: 머리글 · 드롭다운이 [연결]보다 먼저, '장부 이름이 없는 값'은 시험 접수 뒤에요(접수를 해야 나와요).
+    let admin = section(&text, "## 4. 관리자");
+    let at = |what: &str| admin.find(what).unwrap_or_else(|| panic!("관리자 절에 '{what}'가 없어요"));
+    assert!(at("머리글을 먼저") < at("**[연결]**"), "머리글이 먼저예요");
+    assert!(at("경고 표시") < at("**[연결]**"), "드롭다운이 먼저예요");
+    assert!(at("시험 접수를 하나") < at("장부 이름이 없는 값"), "접수를 해야 나와요");
+    assert!(pc_has("장부 이름이 없는 값"));
+    // 시험 줄은 보고 나서 지워요. 줄째 지우고, 칸만 비우지 않아요(깔린 식이 지워져요).
+    for words in ["할부원금", "자동검수", "**마감장부**", "[행 삭제]", "Delete 키로 칸만 비우지 않아요"] {
+        assert!(at(words) > at("시험 접수를 하나"), "{words}");
+    }
+    assert!(at("자동검수") < at("[행 삭제]"), "지우기 전에 봐요");
+    let guide = read(GUIDE);
+    // OPSSAFE-5: 되살린 뒤 빠진 접수는 장부에서 먼저 찾고, 없을 때만 다시 접수해요. 재고 안내의 같은 줄도 같은 말이에요.
+    for row in [row_in(table, "백업에서 되살렸어요"), help_row(&guide, "백업에서 되살린 서버예요")] {
+        assert!(row.contains("장부에 있으면 다시 접수하지"), "{row}");
+        assert!(row.contains("없을 때만 다시 접수해요"), "{row}");
+    }
+    // APPSCAN-3: 일련번호는 팔 폰 한 대만 찍어요.
+    let seller = section(&text, "## 2. 판매사");
+    let step4 = seller.lines().find(|l| l.contains("**[일련번호 찍기]**")).expect("일련번호 차례");
+    assert!(step4.contains("한 대만"), "{step4}");
+}
+
+/// 설치 전 최종 점검(GUIDE2-4 · 5 · 7): 2단계 · 판매 ④ 안내가 화면에 없는 것을 말하지 않고, 누가 할 일인지 말해요.
+#[test]
+fn stage2_and_sales4_final_check_before_install() {
+    let two = read(STAGE2_GUIDE);
+    let cards = two.lines().find(|l| l.contains("남은 일이 카드로")).expect("[오늘] 줄");
+    assert!(cards.contains("관리자에게는 승인 기다림 · 재고조사"), "{cards}");
+    let today = read(concat!(env!("CARGO_MANIFEST_DIR"), "/pc/view-today.js"));
+    let only = &today[today.find("ADMIN_ONLY").expect("ADMIN_ONLY")..];
+    let only = &only[..only.find(']').expect("목록 끝")];
+    assert!(only.contains("'devices'") && only.contains("'stocktakes'"), "{only}");
+    let four = read(SALES4);
+    let row = row_in(&four, "단가표에 이 용량이 없어요");
+    assert!(pc_has("단가표에 이 용량이 없어요"));
+    assert!(row.contains("대리점에 물어"), "{row}");
+}
+
+/// 설치 전 최종 점검(SECPRIV-1 · 2 · 3): 손님 자료와 그것을 여는 열쇠가 남는 자리마다 누가 · 언제 지우는지 말해요. 지금 쓰는
+/// 재고 서버의 자료를 지우게 하는 글은 없어요.
+#[test]
+fn guide_says_who_can_open_the_data_and_when_to_wipe_it() {
+    let text = read(GUIDE);
+    let two = section(&text, "## 2. ");
+    for words in ["일반 계정(표준 사용자)", "계정 추가", "주민번호", "데이터 폴더", "로그인하지 않아도"] {
+        assert!(two.contains(words), "2절에 '{words}'가 없어요");
+    }
+    let wipe = section(&text, "## 지우기");
+    let head = wipe.find("**자료까지 지우기**").expect("자료까지 지우기");
+    let part = &wipe[head..];
+    let at = |what: &str| part.find(what).unwrap_or_else(|| panic!("'{what}'가 없어요"));
+    assert!(at("절대 하지 않아요") < at("GoodphoneInventory"), "지금 쓰는 서버에서는 안 한다는 말이 먼저예요");
+    assert!(at("먼저 확인해요") < at("GoodphoneInventory"), "되살아난 것을 먼저 봐요");
+    assert!(at("`지우기.cmd`") < at("GoodphoneInventory"));
+    assert!(part.contains("휴지통을 비워요"));
+    assert!(code_has("install/mod.rs", "DIR_NAME: &str = \"GoodphoneInventory\""), "폴더 이름이 코드와 달라요");
+    // PC를 바꾼 뒤와 되살리기 연습 뒤: 본 PC를 확인한 다음 옛 PC(남는 PC)에서만 지워요.
+    let moved = help_row(&text, "PC를 바꿔요");
+    assert!(moved.contains("**옛 PC에서만**") && moved.contains("'자료까지 지우기'"), "{moved}");
+    let drill = section(&text, "## 되살리기 연습");
+    assert!(drill.contains("**남는 PC에서만**") && drill.contains("'자료까지 지우기'"));
+    // 받은 백업 폴더도 확인한 뒤 지워요.
+    let folder = help_row(&text, "출퇴근에 닿지 않는데 되살려야 해요");
+    assert!(folder.contains("휴지통을 비워요") && folder.contains("데이터 폴더는 지우지 않아요"), "{folder}");
+}
+
+/// 설치 전 최종 점검(CFREAL-1 · 2 · OPSSAFE-3 · 4 · OPSINSTALL-2 · WINREAL-1 · PCADMIN-1 · 3 · GASREAL-1 · 3): 막혔을 때의 첫 길이
+/// 정말 고쳐지는 길이에요.
+#[test]
+fn guide_final_check_before_install() {
+    let text = read(GUIDE);
+    // CFREAL-1: 밖에서 안 열리면 먼저 3절 4번(주소 짝 · Healthy), 그다음이 3절 0번이에요. 숫자마다 뜻이 있어요.
+    let five = section(&text, "## 5. ");
+    let from = five.find("[밖에서 닿는지 확인]").expect("5절 ③");
+    let outside = &five[from..];
+    for part in [outside, help_row(&text, "밖에서 안 열려요(530")] {
+        let at = |what: &str| part.find(what).unwrap_or_else(|| panic!("'{what}'가 없어요: {part}"));
+        assert!(at("3절 4번") < at("3절 0번"), "{part}");
+        for words in ["530", "502", "Healthy", "`http://127.0.0.1:47180`", "빈칸"] {
+            assert!(part.contains(words), "{words}: {part}");
+        }
+    }
+    assert!(five.contains("502") && code_has("setup/setup.js", "밖에서 안 열려요("), "화면 글과 달라요");
+    let down = "재고 서버는 켜져 있는데 밖에서 주소가 안 열려요. 연결 프로그램을 확인해 주세요";
+    let door = read(concat!(env!("CARGO_MANIFEST_DIR"), "/../../attendance/Code.gs"));
+    assert!(door.contains(down), "텔레그램 글과 달라요");
+    let row = help_row(&text, down);
+    assert!(row.contains("다시 시작") && row.contains("'멈춤'"), "{row}");
+    // CFREAL-2: 고친 옛 PC가 다시 붙으면 PC 화면이 자꾸 로그아웃돼요. 인터넷부터 끊어요.
+    let two = "재고 서버가 아닌 PC가 연결하고 있어요";
+    assert!(door.contains(two), "텔레그램 글과 달라요");
+    let both = help_row(&text, "연결이 둘");
+    assert!(both.contains(two) && both.contains("로그아웃") && both.contains("인터넷을 끊고"), "{both}");
+    let broken = help_row(&text, "PC가 고장 났어요");
+    assert!(broken.contains("인터넷(랜선·와이파이)을 끊고") && broken.contains("`지우기.cmd`"), "{broken}");
+    // OPSSAFE-3: 되살릴 때 [새로 시작]을 누르지 않아요.
+    assert!(broken.contains("**[새로 시작]**은 누르지 않아요"), "{broken}");
+    assert!(code_has("setup/setup.js", "\"새로 시작\""));
+    // OPSSAFE-4: ⑤ [끝내기]를 누르기 전에는 백업을 하지 않아요.
+    let stale = help_row(&text, "백업이 하루 넘게");
+    assert!(stale.contains("**[끝내기]**") && stale.contains("'아직 설치 중이에요'"), "{stale}");
+    assert!(code_has("setup/setup.js", "아직 설치 중이에요"));
+    // OPSINSTALL-2: 파일 복사에서 막히면 한 번 더 해 봐요.
+    let failed = text.lines().find(|l| l.contains("'설치를 마치지 못했어요: …'면")).expect("설치 실패 줄");
+    assert!(failed.contains("'파일 복사'") && failed.contains("1분 뒤"), "{failed}");
+    // WINREAL-1: 메뉴 2로 설치 화면이 비밀번호 없이 열리는지 설치하는 날 봐 두고, 폴더 창이 열릴 때의 길도 있어요.
+    assert!(section(&text, "## 6. ").contains("메뉴 2를 한 번 해 봐요"));
+    let key = help_row(&text, "연결 키를 바꿔야 해요");
+    assert!(key.contains("폴더 창이 열리면") && key.contains("`http://127.0.0.1:47181`"), "{key}");
+    assert!(help_row(&text, "출퇴근 연결 키가 달라요").contains("폴더 창"), "키가 이미 다를 때의 길");
+    // PCADMIN-1 · 3: 켜 둔 화면이 언제 바뀌는지, 브라우저가 비밀번호를 저장할지 물으면 어떻게 하는지.
+    assert!(text.contains("켜 둔 PC 화면은 다음에 로그인할 때 새 화면으로 바뀌어요"));
+    assert!(!read(STAGE2_GUIDE).contains("저절로 새로 열리지 않아요"));
+    assert!(five.contains("**[안 함]**"));
+    assert!(section(&read(SALES1), "## 2. ").contains("**[안 함]**"));
+    // GASREAL-3 · 1: 구글이 잠깐 탈이 난 것이면 기다리면 풀려요. '휴지통으로 보냈어요'는 그날 안에 알려요.
+    let old = help_row(&text, "출퇴근 코드가 예전 버전이에요");
+    assert!(old.contains("10분 기다려도 그대로일 때만"), "{old}");
+    let trash = read(ATTENDANCE);
+    assert!(row_in(&trash, "휴지통으로 보냈어요").contains("오늘 안에"));
 }
 
 /// 판매 ③ 서식지 안내(계획 B Task 9): 절 차례(바뀌는 것 → 처음 한 번 → 인쇄 → 다시 인쇄 → 어긋나면 → 이럴 땐), 꼭 있는 글,

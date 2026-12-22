@@ -102,7 +102,9 @@ cargo build --release --locked
 
 - `.github/workflows/inventory-server.yml`(이름 **재고 서버**)은 이 가지에 push 하거나 손으로 돌릴 때만 돌아요. 릴리스·태그는 만들지 않아요.
 - Actions → **재고 서버** → 마지막 실행의 Actions 꾸러미 `goodphone-server-<판>`(파일 셋: `goodphone-server-<판>.exe.gz`, `.json`, `.zip`)을 받아요.
-- 개발자(관리 세션)가 Google Drive 커넥터로 사장님 드라이브 [재고 서버 업데이트]에 exe.gz·json·zip을 올려요. 커넥터로 만든 파일이라 출퇴근 `invMine_`이 받아들여요. 사장님은 올리지 않아요.
+- 개발자(관리 세션)가 Google Drive 커넥터로 사장님 드라이브 [재고 서버 업데이트]에 올려요. 커넥터로 만든 파일이라 출퇴근 `invMine_`이 받아들여요. 사장님은 올리지 않아요.
+- 올리는 차례: **exe.gz → zip → json(맨 끝)**. 서버는 json을 보고 새 판을 알아채서, json이 먼저 있으면 exe.gz를 못 찾아요.
+- 폴더에는 이름마다 파일이 **하나씩만** 있어야 해요. 같은 이름을 다시 올리게 되면 앞의 것을 먼저 휴지통에 넣어요(둘이면 서버가 새 판을 받지 못해요).
 - 비밀값 `YOUKEY`가 아직 없으면 `package` 작업은 알림만 남기고 꾸러미를 만들지 않아요(작업은 빨갛게 되지 않아요).
 
 **시험 명령**

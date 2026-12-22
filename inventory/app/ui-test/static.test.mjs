@@ -273,6 +273,37 @@ function stage2Texts() {
   return { INVENTORY, guide, screens };
 }
 
+// 설치 전 최종 점검(ANDREAL-1 · 6): 갤럭시의 '보안 위험 자동 차단'이 켜져 있으면 '이 출처 허용'까지 가지 못해요. 그래서 그보다 앞에
+// 말해요. Play 프로텍트가 [앱 검사]를 보일 때 누를 것과 누르지 않을 것도 말해요.
+test('app_guide_galaxy_install: 갤럭시 보안 위험 자동 차단 · Play 프로텍트에서 무엇을 누르는지 알려 줘요', () => {
+  const INVENTORY = join(APP, '..');
+  const guide = readFileSync(join(INVENTORY, 'docs/1단계-앱-안내.md'), 'utf8');
+  const one = guide.slice(guide.indexOf('## 1. 설치'), guide.indexOf('## 2.'));
+  assert.ok(one.length > 100, '1절');
+  const block = one.indexOf('보안 위험 자동 차단');
+  assert.ok(block >= 0 && block < one.indexOf('이 출처 허용'), "'이 출처 허용'보다 먼저");
+  assert.ok(one.includes('설치가 끝나면 다시 켜요'), '끈 것은 다시 켜요');
+  assert.ok(one.includes('앱을 새 판으로 올릴 때도 같아요'));
+  assert.ok(one.includes('**[앱 검사]**') && /\*\*\[앱 설치 안함\]\*\*은 누르지 않아요/.test(one), 'Play 프로텍트');
+  const two = readFileSync(join(INVENTORY, 'docs/2단계-안내.md'), 'utf8');
+  const app = two.split('\n').find((l) => l.startsWith('2. **앱**'));
+  assert.ok(app.includes('보안 위험 자동 차단') && app.includes('(1단계-앱-안내.md)'), app);
+});
+
+// 설치 전 최종 점검(PCADMIN-3 · SRVCORE-1): 여럿이 쓰는 폰에 비밀번호를 남기지 않아요. 이름을 바꾼 직원은 폰 줄을 풀어야 새 이름으로
+// 들어가요. 순서와 단추 이름이 PC 화면 그대로예요.
+test('app_guide_password_and_rename: 비밀번호를 폰에 저장하지 않고, 이름을 바꾼 직원의 폰은 이 차례로 풀어요', () => {
+  const INVENTORY = join(APP, '..');
+  const guide = readFileSync(join(INVENTORY, 'docs/1단계-앱-안내.md'), 'utf8');
+  assert.ok(guide.includes('폰이 비밀번호를 저장할지 물으면 저장하지 않아요'));
+  const line = guide.split('\n').find((l) => l.includes('**[이름 바꾸기]**'));
+  assert.ok(line, '이름을 바꿨을 때');
+  const at = (w) => { const i = line.indexOf(w); assert.ok(i >= 0, `${w}: ${line}`); return i; };
+  assert.ok(at('**[명단 새로 받기]**') < at('**[저장]**') && at('**[저장]**') < at('**[해제]**'), '차례');
+  const pc = readFileSync(join(INVENTORY, 'server/pc/view-settings.js'), 'utf8');
+  for (const w of ['명단 새로 받기', '① 개통실 사람', '⑥ 폰 · 브라우저', '해제']) assert.ok(pc.includes(w), `PC 화면: ${w}`);
+});
+
 test('stage2_guide_buttons_exist: 안내서의 **[단추]**는 화면 글에 그대로 있어요', () => {
   const { guide, screens } = stage2Texts();
   // '[이렇게]'는 안내 첫머리의 표기 설명이에요.
