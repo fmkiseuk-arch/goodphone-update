@@ -358,6 +358,29 @@ test('못 구한 대타: 전날 18시부터 한 번, 요청한 사람·그 매�
   assert.equal(nobody(g, 9004).length, 1);
 });
 
+test('10분 자동 실행: 못 구한 대타·퇴사 처리·지점 이동 알림은 줄(잠금)을 푼 뒤에 보내요(텔레그램이 느려도 출근 찍기가 안 밀리게)', () => {
+  const g = world();
+  tgOn(g, { 정하나: '9004', 박점장: '9005', 이지은: '9003' });
+  g.setKst('2026-11-25 09:30');
+  req(g, '정하나', 'swap', { date: '2026-11-26' });
+  g.gs.adminRetire(ADMIN, '최유나', '2026-11-25', '자진 퇴사');
+  g.gs.adminMove(ADMIN, '이지은', '왕십리', '2026-11-26');
+  const run = (when) => {
+    g.setKst(when);
+    const n = g.tg.sent.length;
+    g.calls.fetch = g.calls.fetchInLock = 0;
+    g.gs.checkMissing();
+    return g.tg.sent.slice(n).map((m) => m.chat_id + ' ' + m.text.split('\n')[0].replace(/^\[.*?\] /, '')).sort();
+  };
+  assert.deepEqual(run('2026-11-25 18:05'), ['555 대타를 아직 못 구했어요', '9004 대타를 아직 못 구했어요', '9005 [왕십리] 대타를 아직 못 구했어요']);
+  assert.deepEqual([g.calls.fetch >= 3, g.calls.fetchInLock], [true, 0]);
+  const dawn = run('2026-11-26 05:05');
+  assert.ok(dawn.includes('555 퇴사 처리') && dawn.includes('555 지점 이동') && dawn.includes('9003 오늘부터 왕십리 지점이에요'), dawn.join(' | '));
+  assert.equal(g.calls.fetchInLock, 0);
+  // 모아 둔 걸 다 보냈으면 그 뒤의 알림은 바로 가요
+  assert.equal(g.gs.OUTBOX_, null);
+});
+
 test('못 구한 대타: 받은 사람이 있으면 안 보내고, 밤에는 아침까지, 방금 올린 건 1시간 뒤, 근무가 시작됐으면 안 보내요', () => {
   const g = world();
   tgOn(g, { 정하나: '9004', 박점장: '9005' });

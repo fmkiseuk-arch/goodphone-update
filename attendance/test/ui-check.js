@@ -81,10 +81,16 @@ const BRIDGE = () => {
           const ready = new Promise((res) => { const t = () => (typeof window.__gas === 'function' ? res() : setTimeout(t, 10)); t(); });
           // 느린 서버 흉내: localStorage '__slow:함수이름'(ms)만큼 더 기다려요(먼저 보여 주기 확인용)
           const slow = Number(localStorage.getItem('__slow:' + prop) || 0);
-          ready.then(() => window.__gas(prop, args)).then((r) => setTimeout(() => {
-            // 진짜 구글(V8)처럼 오류 글 앞에 'Error: '를 붙여서 줘요(화면이 떼는지 확인)
-            if (r.err) { if (no) no(new Error('Error: ' + r.err)); } else if (ok) ok(r.ok);
-          }, 120 + slow));
+          // 답 붙잡기: window.__hold[함수이름]이 있으면 그 함수의 다음 답 하나를 __held에 넣어 두고, 시험이 부를 때 화면에 줘요(늦게 온 답 확인용)
+          const hold = window.__hold && window.__hold[prop];
+          if (hold) delete window.__hold[prop];
+          ready.then(() => window.__gas(prop, args)).then((r) => {
+            const give = () => {
+              // 진짜 구글(V8)처럼 오류 글 앞에 'Error: '를 붙여서 줘요(화면이 떼는지 확인)
+              if (r.err) { if (no) no(new Error('Error: ' + r.err)); } else if (ok) ok(r.ok);
+            };
+            if (hold) (window.__held = window.__held || {})[prop] = give; else setTimeout(give, 120 + slow);
+          });
         };
       },
     });
@@ -173,6 +179,241 @@ async function seen(x, sel) {
     throw e;
   }
 }
+
+// ── 인사 카드: 늦게 온 답 ── 한 함수의 다음 답을 붙잡아 두고(hold), 서버가 답한 걸 보고(held), 다른 카드로 간 뒤에 화면에 줘요(release)
+const hold = (x, fn) => x.page.evaluate((f) => { (window.__hold = window.__hold || {})[f] = 1; }, fn);
+const held = (x, fn) => x.page.waitForFunction((f) => !!(window.__held || {})[f], fn);
+const release = (x, fn) => x.page.evaluate(async (f) => { const give = window.__held[f]; delete window.__held[f]; give(); await new Promise((ok) => setTimeout(ok, 50)); }, fn);
+/** 새 세상(seed)에서 사장님으로 들어간 화면. said: 그 화면에 뜬 창의 글(확인·알림) */
+async function hrDesk(browser, prep) {
+  const g = seed();
+  if (prep) prep(g);
+  const x = await open(browser, 'Admin.html', g);
+  const said = [];
+  x.page.on('dialog', (d) => said.push(d.message()));
+  await x.page.fill('#apin', '582941');
+  await x.page.click('#loginForm button');
+  await x.page.locator('#people .person').first().waitFor();
+  return Object.assign(x, {
+    g, said,
+    val: (sel) => x.page.inputValue(sel),
+    hr: (name) => { g.gs.MEMO_ = {}; return g.gs.hrFind_(name); },
+    tab: async () => { await x.page.click('[data-tab=hr]'); await seen(x, '#hrList .hrp'); },
+    list: async () => { await x.page.click('#hrBack'); await seen(x, '#hrListCard:not([hidden]) #hrList .hrp'); },
+    card: async (name) => {
+      await x.page.click('[data-hr="' + name + '"]');
+      await x.page.waitForFunction((n) => !document.getElementById('hrCard').hidden && document.getElementById('hrName').textContent.indexOf(n) === 0, name);
+    },
+  });
+}
+const LATE_HR = {
+  '주민번호 전체 보기의 늦은 답이 다른 사람 카드에 들어가지 않아요': async (browser) => {
+    const x = await hrDesk(browser), g = x.g;
+    const was = g.gs.rrnDecrypt_(x.hr('이지은').enc);
+    await x.tab();
+    await x.card('김민우');
+    await hold(x, 'adminHrRrn');
+    await x.page.click('#hRrnShow');
+    await held(x, 'adminHrRrn');
+    await x.list();
+    await x.card('이지은');
+    const masked = await x.val('#hRrn');
+    assert.match(masked, /^\d{6}-\d\*{6}$/);
+    await release(x, 'adminHrRrn');
+    assert.equal(await x.val('#hRrn'), masked, '이지은 카드에는 이지은의 가린 번호가 그대로 있어요');
+    await x.page.fill('#hMemo', '서류 확인');
+    await x.page.click('#hSave');
+    await x.page.getByText('저장했어요.').waitFor();
+    assert.equal(x.hr('이지은').memo, '서류 확인');
+    assert.equal(g.gs.rrnDecrypt_(x.hr('이지은').enc), was, '이지은의 보관된 번호가 그대로예요');
+    return x;
+  },
+  '저장의 늦은 답이 다른 사람 카드에 쓰던 글을 안 지워요': async (browser) => {
+    const x = await hrDesk(browser);
+    await x.tab();
+    await x.card('김민우');
+    await x.page.fill('#hMemo', '열쇠 있음');
+    await hold(x, 'adminHrSave');
+    await x.page.click('#hSave');
+    await held(x, 'adminHrSave');
+    await x.list();
+    await x.card('이지은');
+    await x.page.fill('#hBank', '신한');
+    await release(x, 'adminHrSave');
+    assert.match(await x.page.textContent('#hrName'), /^이지은/, '열어 둔 카드가 그대로예요');
+    assert.equal(await x.val('#hBank'), '신한', '쓰던 은행이 그대로예요');
+    assert.equal(await x.page.textContent('#hMsg'), '', '김민우를 저장한 말이 이지은 카드에 안 떠요');
+    assert.deepEqual(x.said, [], '잘 된 저장은 조용해요');
+    assert.equal(x.hr('김민우').memo, '열쇠 있음', '김민우 저장은 됐어요');
+    await x.page.fill('#hAccount', '999-888-777');
+    await x.page.click('#hSave');
+    await x.page.getByText('저장했어요.').waitFor();
+    assert.deepEqual([x.hr('이지은').bank, x.hr('이지은').account, x.hr('김민우').bank], ['신한', '999-888-777', '국민'], '이지은에게만 저장돼요');
+    return x;
+  },
+  '먼저 누른 사람의 늦은 답이 나중에 연 카드를 안 바꿔요': async (browser) => {
+    const x = await hrDesk(browser);
+    await x.tab();
+    await hold(x, 'adminHrGet');
+    await x.page.click('[data-hr="박준호"]');
+    await held(x, 'adminHrGet');
+    await x.card('최유나');
+    await release(x, 'adminHrGet');
+    assert.match(await x.page.textContent('#hrName'), /^최유나/);
+    return x;
+  },
+  '목록으로 돌아온 뒤 온 저장 답은 목록 위에 카드를 안 띄워요': async (browser) => {
+    const x = await hrDesk(browser);
+    await x.tab();
+    await x.card('김민우');
+    await hold(x, 'adminHrSave');
+    await x.page.click('#hSave');
+    await held(x, 'adminHrSave');
+    await x.list();
+    await x.page.waitForFunction(() => document.getElementById('hrMsg').textContent === ''); // 목록을 다 불러왔어요
+    await release(x, 'adminHrSave');
+    assert.deepEqual([await x.page.isVisible('#hrCard'), await x.page.isVisible('#hrList')], [false, true]);
+    assert.equal(await x.page.evaluate(() => !!HR.list), true, "'지난 퇴사자도'를 눌러도 목록이 다시 그려져요");
+    return x;
+  },
+  '카드를 떠난 뒤 저장이 안 됐으면 이름을 붙여 알려요': async (browser) => {
+    const x = await hrDesk(browser);
+    await x.tab();
+    await x.card('김민우');
+    await x.page.fill('#hPhone', '1234');
+    await x.page.click('#hSave');
+    await x.page.getByText('휴대폰 번호를 확인해주세요. (010-0000-0000)').waitFor(); // 카드에 그대로 있으면 전처럼 카드에
+    assert.deepEqual(x.said, []);
+    await hold(x, 'adminHrSave');
+    await x.page.click('#hSave');
+    await held(x, 'adminHrSave');
+    await x.list();
+    await x.card('이지은');
+    await x.page.fill('#hBank', '신한');
+    await release(x, 'adminHrSave');
+    assert.deepEqual(x.said, ['김민우 님 카드: 휴대폰 번호를 확인해주세요. (010-0000-0000)']);
+    assert.equal(await x.page.textContent('#hMsg'), '', '이지은 카드에는 김민우의 오류가 안 떠요');
+    assert.deepEqual([await x.page.textContent('#hrName').then((t) => t.slice(0, 3)), await x.val('#hBank')], ['이지은', '신한']);
+    // 다른 탭으로 가도 마찬가지예요
+    await x.list();
+    await x.card('김민우');
+    await x.page.fill('#hPhone', '1234');
+    await hold(x, 'adminHrSave');
+    await x.page.click('#hSave');
+    await held(x, 'adminHrSave');
+    await x.page.click('[data-tab=today]');
+    await release(x, 'adminHrSave');
+    assert.equal(x.said.length, 2, '[오늘] 탭으로 갔어도 안 된 걸 알려요');
+    return x;
+  },
+  '이동·퇴사일 고치기의 늦은 답: 카드는 그대로, 알릴 말은 이름을 붙여서': async (browser) => {
+    const x = await hrDesk(browser, (g) => g.gs.adminRetire('582941', '최유나', '2026-11-15', '계약 만료'));
+    await x.tab();
+    await x.card('김민우');
+    await x.page.selectOption('#hMoveStore', '가산');
+    await hold(x, 'adminMove');
+    await x.page.click('#hMove');
+    await held(x, 'adminMove');
+    await x.list();
+    await x.card('이지은');
+    x.said.length = 0;
+    await release(x, 'adminMove');
+    assert.match(await x.page.textContent('#hrName'), /^이지은/);
+    assert.match(x.said.join('|'), /^김민우 님 카드: [^|]*가산\(으\)로 옮겼어요/);
+    // 퇴사한 사람의 마지막 근무일 고치기
+    await x.list();
+    await x.card('최유나');
+    await x.page.fill('#hEndDate', '2026-11-14');
+    await hold(x, 'adminRetire');
+    await x.page.click('#hEndFix');
+    await held(x, 'adminRetire');
+    await x.list();
+    await x.card('이지은');
+    x.said.length = 0;
+    await release(x, 'adminRetire');
+    assert.match(await x.page.textContent('#hrName'), /^이지은/);
+    assert.match(x.said.join('|'), /^최유나 님 카드: ./);
+    assert.equal(x.hr('최유나').end, '2026-11-14');
+    // 카드에서 보낸 일은 모두 이 문지기를 지나요: 카드를 그리는 곳은 renderHr 자신 · 카드 열기 · hrDo 셋뿐이에요
+    const html = fs.readFileSync(path.join(__dirname, '..', 'Admin.html'), 'utf8');
+    assert.equal(html.match(/\brenderHr\(/g).length, 3, '답을 받아 바로 그리는 곳이 더 있어요. hrDo로 보내 주세요');
+    return x;
+  },
+  '연락처 저장의 늦은 답이 다른 사람 카드에 안 들어가요': async (browser) => {
+    const x = await hrDesk(browser);
+    await x.tab();
+    await x.card('김민우');
+    await hold(x, 'adminContact');
+    await x.page.click('#hContact');
+    await held(x, 'adminContact');
+    await x.list();
+    await x.card('이지은');
+    await release(x, 'adminContact');
+    assert.equal(await x.page.textContent('#hContactOut'), '');
+    // 목록의 [모두 저장]은 카드를 열었다 와도 그대로 나와요
+    await x.list();
+    await hold(x, 'adminContact');
+    await x.page.click('#hrAllContact');
+    await held(x, 'adminContact');
+    await x.card('이지은');
+    await release(x, 'adminContact');
+    assert.match(await x.page.textContent('#hrAllOut'), /연락처 열기/);
+    return x;
+  },
+  '[오늘]의 곧 끝나는 수습 → 이름: 지점 목록과 오늘 날짜가 온 뒤에 카드를 열어요': async (browser) => {
+    const x = await hrDesk(browser, (g) => g.gs.hrWrite_(g.gs.hrFind_('김민우').row, { probEnd: '2026-12-10' }));
+    await seen(x, '[data-due="김민우"]');
+    await hold(x, 'adminHrList');
+    await x.page.click('[data-due="김민우"]');
+    await held(x, 'adminHrList');
+    await x.page.waitForTimeout(400); // 카드 답은 벌써 왔을 때예요
+    await release(x, 'adminHrList');
+    await seen(x, '#hrCard:not([hidden])');
+    assert.match(await x.page.textContent('#hrName'), /^김민우/);
+    assert.deepEqual(await x.page.locator('#hMoveStore option').allTextContents(), ['가산', '사무실']);
+    assert.deepEqual([await x.val('#hMoveDate'), await x.val('#hAwayFrom'), await x.val('#hRetireDate')], ['2026-11-18', '2026-11-18', '2026-11-18']);
+    // 두 번째부터는 기다리지 않고 바로 열어요
+    await x.page.click('[data-tab=today]');
+    await hold(x, 'adminHrList');
+    await x.page.click('[data-due="김민우"]');
+    await seen(x, '#hrCard:not([hidden])');
+    await release(x, 'adminHrList');
+    assert.equal(await x.page.isVisible('#hrCard'), true, '늦게 온 목록이 카드를 안 닫아요');
+    // 옮길 지점이 없으면 말없이 넘어가지 않아요
+    await x.page.evaluate(() => { document.getElementById('hMoveStore').innerHTML = ''; });
+    await x.page.click('#hMove');
+    assert.equal(await x.page.textContent('#hMsg'), '옮길 지점을 골라주세요.');
+    return x;
+  },
+  '저장은 고친 칸만 보내요: 카드를 열어 둔 사이 직원이 바꾼 계좌가 그대로예요': async (browser) => {
+    const x = await hrDesk(browser), g = x.g, sent = [], real = g.gs.adminHrSave;
+    g.gs.adminHrSave = (pin, name, f) => { sent.push(f); return real(pin, name, f); };
+    const save = async () => { await x.page.click('#hSave'); await x.page.getByText('저장했어요.').waitFor(); return sent.pop(); };
+    await x.tab();
+    await x.card('김민우');
+    g.gs.hrSave('김민우', '0123', { rrn: '', phone: '010-4444-5555', addr: '서울 새집', bank: '신한', account: '110-98-7654', holder: '', emergency: '010-9999-1111 누나', start: '', agree: true, device: PHONE.김민우 });
+    await x.page.fill('#hMemo', '보건증');
+    await x.page.check('#hDocs input[value="근로계약서"]');
+    assert.deepEqual(await save(), { memo: '보건증', docs: ['근로계약서'] });
+    const h = x.hr('김민우');
+    assert.deepEqual([h.bank, h.account, h.addr, h.phone, h.memo], ['신한', '110-98-7654', '서울 새집', '010-4444-5555', '보건증']);
+    assert.equal(await x.val('#hAccount'), '110-98-7654', '저장하면 카드에도 새 계좌가 보여요');
+    // 은행·계좌·예금주·현금·기한은 서버가 같이 봐서, 하나만 고쳐도 다섯을 같이 보내요
+    await x.page.fill('#hAccount', '110-11-2222');
+    const pay = await save();
+    assert.deepEqual([Object.keys(pay).sort(), pay.account, pay.bank, pay.cash], [['account', 'bank', 'cash', 'cashUntil', 'holder'], '110-11-2222', '신한', false]);
+    assert.deepEqual(await save(), {}, '고친 게 없으면 아무 칸도 안 보내요');
+    // 시트에 날짜 아닌 글로 적힌 입사일은 카드에 빈칸으로 보여요. 다른 칸만 고쳐 저장해도 안 지워요
+    await x.list();
+    g.gs.hrWrite_(x.hr('김민우').row, { start: '2020년 봄' });
+    await x.card('김민우');
+    assert.equal(await x.val('#hStart'), '');
+    await x.page.fill('#hMemo', '');
+    assert.deepEqual(await save(), { memo: '' });
+    assert.deepEqual([x.hr('김민우').start, x.hr('김민우').memo], ['2020년 봄', '']);
+    return x;
+  },
+};
 
 (async () => {
   const srv = await serve();
@@ -461,6 +702,7 @@ async function seen(x, sel) {
   await m.page.click('[data-tab=set]');
   assert.equal(await m.page.isVisible('#tgStatus'), false, '점장은 텔레그램 설정 안 보여요');
   assert.equal(await m.page.isVisible('#devices'), false, '직원 관리도 안 보여요');
+  assert.equal(await m.page.textContent('#codeVer'), '', '코드 버전은 사장님만');
   assert.match(await m.page.textContent('#stores'), /왕십리.*점장 박준호/);
   assert.doesNotMatch(await m.page.textContent('#stores'), /가산/);
   await m.page.click('[data-tab=month]');
@@ -703,6 +945,7 @@ async function seen(x, sel) {
   assert.ok(yearOver <= 0, '1년 표가 휴대폰에서 잘려요: ' + yearOver);
 
   await a.page.click('[data-tab=set]');
+  assert.match(await a.page.textContent('#codeVer'), /^출퇴근 코드 버전 dev \(붙여넣은 파일 맨 끝 줄의 번호와 같아야 해요\)$/, '[설정] 맨 아래: 지금 웹 앱의 코드 버전');
   assert.match(await a.page.textContent('#stores'), /왕십리.*위치 등록됨.*가산.*위치 등록됨.*사무실.*직원별 시간/);
   // 정확한 위치가 꺼진 폰(오차 500m)으로는 매장 위치를 등록하지 않아요
   await a.ctx.setGeolocation({ ...STORE, accuracy: 500 });
@@ -1042,14 +1285,21 @@ async function seen(x, sel) {
   assert.equal(await jr.page.isVisible('#wjCashUntil'), true, '언제까지 칸');
   await jr.page.click('#jSend');
   await jr.page.getByText('언제까지 현금으로 받는지(계좌를 만들어 알려줄 날) 골라주세요.').waitFor();
+  // 입사일에 저절로 채운 오늘이 그대로면 처음 입사한 날을 물어봐요(몇 년 일한 사람이 오늘 입사한 걸로 등록되지 않게). 신규 입사는 오늘이어도 그대로 보내요(한신입)
+  assert.match(await jr.page.locator('#wjStart .ferr').allTextContents().then((x) => x.join()), /처음 입사한 날을 골라주세요\. 오늘 처음 출근하면 위에서 \[신규 입사\]를 고르세요/);
+  assert.deepEqual(await jr.page.evaluate(() => { const d = JSON.parse(localStorage.getItem('att:draft')); return [d.kind, d.jStart]; }), ['old', ''], '쓰던 내용에도 저절로 채운 오늘은 안 남겨요(내일 이어 써도 다시 물어봐요)');
   await jr.page.fill('#jCashUntil', '2026-12-31');
   await jr.page.fill('#jPin', '5937');
   await jr.page.fill('#jPin2', '5937');
   await jr.page.fill('#jEmergency', '010-9999-8888 아버지');
   await jr.page.check('#jAgree');
   await jr.page.click('#jSend');
+  assert.deepEqual([await jr.page.locator('#joinForm .ferr').count(), await jr.page.locator('#wjStart .ferr').count()], [1, 1], '남은 건 입사일 하나');
+  await jr.page.fill('#jStart', '2023-03-02');
+  await jr.page.click('#jSend');
   await seen(jr, '#waitCard:not([hidden])');
   g.gs.MEMO_ = {};
+  assert.equal(g.gs.hrFind_('두신입', '승인 대기').start, '2023-03-02');
   assert.equal(g.gs.hrFind_('두신입', '승인 대기').bank, '현금');
   assert.equal(g.gs.hrFind_('두신입', '승인 대기').cashUntil, '2026-12-31');
   // 사장님 [오늘] 입사 카드: 기존 직원·현금 표시
@@ -1175,6 +1425,12 @@ async function seen(x, sel) {
   await a.page.click('#hMoveCancel');
   await a.page.getByText(/지점 이동 예약\(.*왕십리\)을 취소했어요/).waitFor();
   assert.equal(await a.page.isVisible('#hMoveDue'), false);
+  // 늦게 온 답(걸음마다 새 세상에서 따로)
+  for (const name of Object.keys(LATE_HR)) {
+    const x = await LATE_HR[name](browser).catch((e) => { e.message = '[' + name + '] ' + e.message; throw e; });
+    assert.deepEqual(x.errors, [], name);
+    await x.page.close();
+  }
   await ase.page.click('[data-tab=hr]');
   await seen(ase, '#hrList .hrp');
   const hrOver = await ase.page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
@@ -1505,6 +1761,7 @@ async function seen(x, sel) {
   assert.equal(await pcj.page.inputValue('#jAddr'), '', '앞사람 주소가 채워지지 않아요');
   assert.equal(await pcj.page.isHidden('#jDraft'), true);
   assert.equal((await stored(pcj))['att:draft'], undefined, '앞사람이 쓰던 내용을 지워요');
+  await pcj.page.check('input[name=jkind][value=new]'); // 오늘 처음 출근해요([명단에 내 이름이 없어요]로 열면 기존 직원이 골라져 있어요)
   await pcj.page.fill('#jName', '삼신입');
   await pcj.page.fill('#jRrn1', '970505');
   await pcj.page.fill('#jRrn2', '2837465');
@@ -1536,6 +1793,7 @@ async function seen(x, sel) {
   const pcToday = await pcj.page.inputValue('#jStart');
   const pcFill = async (o) => {
     await pcj.page.$eval('#jCode', (el) => { el.value = '4821'; });
+    await pcj.page.check('input[name=jkind][value=new]');
     await pcj.page.fill('#jName', o.name);
     await pcj.page.fill('#jRrn1', o.rrn1);
     await pcj.page.fill('#jRrn2', o.rrn2);

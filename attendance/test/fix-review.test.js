@@ -538,6 +538,58 @@ test('근로자 명부: 입사일을 고친 뒤 다시 만들어도 적어 둔 �
   assert.ok(!out.warn.some((w) => /계약 기간을 옮기지 못한/.test(w)));
 });
 
+test('근로자 명부: 이름을 바꾼 뒤 다시 만들어도 적어 둔 계약 기간이 그 사람 줄에 남아요', () => {
+  const g = shop();
+  g.setKst('2026-11-16 09:00');
+  g.gs.adminRoster(ADMIN);
+  const sh = g.sheet('근로자 명부');
+  const cT = sh.rowDisplay(2).indexOf('계약 기간') + 1;
+  const find = (n) => { for (let r = 3; r <= sh.getLastRow(); r++) if (sh.rowDisplay(r)[0] === n) return r; return 0; };
+  const term = (n) => sh.rowDisplay(find(n))[cT - 1];
+  sh.getRange(find('김민우'), cT).setValue('2026-03-02 ~ 2027-03-01');
+  g.gs.adminRename(ADMIN, '김민우', '김민우B');
+  g.gs.adminRoster(ADMIN);
+  assert.equal(find('김민우'), 0);
+  assert.equal(term('김민우B'), '2026-03-02 ~ 2027-03-01');
+  // 명부를 안 만든 사이에 두 번 바꿔도 이어져요
+  g.gs.adminRename(ADMIN, '김민우B', '김민우C');
+  g.gs.adminRename(ADMIN, '김민우C', '김민우');
+  g.gs.adminRoster(ADMIN);
+  assert.equal(term('김민우'), '2026-03-02 ~ 2027-03-01');
+  assert.equal(term('정하나'), '', '다른 사람 줄에는 안 들어가요');
+  // 이름과 입사일이 같이 바뀌면 그 사람 줄인지 알 수 없어요: 말없이 지우지 않고 알려요
+  g.gs.adminRename(ADMIN, '김민우', '김민우B');
+  g.gs.hrWrite_(g.gs.hrFind_('김민우B').row, { start: '2020-01-02' });
+  g.gs.MEMO_ = {};
+  const lost = () => plain(g.gs.adminRoster(ADMIN)).warn.filter((w) => /계약 기간을 옮기지 못한/.test(w));
+  assert.match(lost().join(), /: 김민우B\. 명부 탭에 다시 적어 주세요/);
+  assert.deepEqual(lost(), [], '한 번 알린 뒤에는 되풀이하지 않아요');
+});
+
+test('근로자 명부: 이름이 같은 퇴사자가 있어도, 이름을 바꾼 사람과 퇴사자가 저마다 자기 계약 기간을 지켜요', () => {
+  const g = shop();
+  g.setKst('2026-11-16 09:00');
+  g.gs.adminRetire(ADMIN, '정하나', '2026-11-10', '계약 만료');
+  const st = g.sheet('직원');
+  st.getRange(st.getLastRow() + 1, 1, 1, 2).setValues([['정하나', '가산']]); // 이름이 같은 새 직원
+  g.gs.hrWrite_(0, { name: '정하나', store: '가산', state: '근무', start: '2026-11-12', first: '가산' });
+  g.gs.MEMO_ = {};
+  g.gs.adminRoster(ADMIN);
+  const sh = g.sheet('근로자 명부');
+  const [cS, cT] = ['고용 연월일', '계약 기간'].map((t) => sh.rowDisplay(2).indexOf(t));
+  const rows = () => {
+    const out = [];
+    for (let r = 3; r <= sh.getLastRow(); r++) if (/^정하나/.test(sh.rowDisplay(r)[0])) out.push(r);
+    return out.map((r) => [sh.rowDisplay(r)[0], sh.rowDisplay(r)[cS], sh.rowDisplay(r)[cT]].join('|'));
+  };
+  const gone = rows().find((x) => !/2026-11-12/.test(x)).split('|')[1]; // 퇴사한 정하나의 입사일
+  for (let r = 3; r <= sh.getLastRow(); r++) if (sh.rowDisplay(r)[0] === '정하나') sh.getRange(r, cT + 1).setValue(sh.rowDisplay(r)[cS] === gone ? '퇴사자 기간' : '새 직원 기간');
+  g.gs.adminRename(ADMIN, '정하나', '정하나B');
+  const out = plain(g.gs.adminRoster(ADMIN));
+  assert.deepEqual(rows().sort(), ['정하나B|2026-11-12|새 직원 기간', '정하나|' + gone + '|퇴사자 기간'].sort());
+  assert.ok(!out.warn.some((w) => /계약 기간을 옮기지 못한/.test(w)));
+});
+
 test('지점 이동을 예약해 두면, 그날부터 매장 인원은 새 지점으로 세요', () => {
   const g = shop();
   g.setKst('2026-11-16 09:00');
@@ -1008,6 +1060,42 @@ test('증빙 사진: 내 요청에 사진을 올리면 드라이브 [출퇴근 �
   assert.equal(g.drive.namesIn(folder).length, 0);
   // 끝난(거절·취소) 요청에는 못 올려요
   assert.throws(() => g.gs.reqProof('김민우', PINS.김민우, [ids[0]], JPG, PHONE.김민우), /취소된 요청/);
+});
+
+test('증빙 사진: 점장이 돌려보낸 요청과 퇴사 정리로 취소된 요청의 사진도 휴지통으로 가요(같은 사진을 쓰는 날이 살아 있으면 그대로)', () => {
+  const g = shop();
+  const MGR = { name: '박점장', pin: PINS.박점장 };
+  const left = () => g.drive.namesIn(g.drive.folders.find((f) => f.name === '출퇴근 증빙')).length;
+  const states = (ids) => ids.map((id) => reqRows(g).find((x) => x[0] === id)[7]);
+  const sick = (name, date, dateTo) => {
+    req(g, name, 'off', { offType: '병가', date, dateTo, reason: '독감', device: PHONE[name] });
+    const ids = reqRows(g).filter((x) => x[2] === name && x[3] === '병가' && x[7] === '대기').map((x) => x[0]);
+    g.gs.reqProof(name, PINS[name], ids, JPG, PHONE[name]);
+    return ids;
+  };
+  // 점장 [돌려보내기]: 이틀을 하루씩
+  const two = sick('김민우', '2026-11-18', '2026-11-19');
+  g.gs.mgrReturn(MGR, two[0], '진단서가 흐려요');
+  assert.deepEqual([states(two), left()], [['돌려보냄', '대기'], 1], '다른 날이 아직 기다리는 중이면 사진을 남겨요');
+  g.gs.mgrReturn(MGR, two[1], '진단서가 흐려요');
+  assert.deepEqual([states(two), left()], [['돌려보냄', '돌려보냄'], 0]);
+  // 고쳐서 다시 보낸 묶음도 한 번에 돌려보내면 사진이 가요
+  const again = sick('김민우', '2026-11-18', '2026-11-19');
+  assert.equal(left(), 1);
+  g.gs.mgrReturn(MGR, again, '날짜를 다시 봐 주세요');
+  assert.equal(left(), 0);
+  // 퇴사 정리: 마지막 근무일(11/18) 뒤의 요청은 취소되고 사진도 가요
+  const hana = sick('정하나', '2026-11-19', '2026-11-20');
+  const yuna = sick('최유나', '2026-11-18', '2026-11-20');
+  assert.deepEqual([yuna.length, left()], [3, 2]);
+  g.setKst('2026-11-19 10:00');
+  g.gs.adminRetire(ADMIN, '정하나', '2026-11-18', '자진 퇴사');
+  assert.deepEqual([states(hana), left()], [['취소', '취소'], 1]);
+  // 마지막 근무일까지의 날은 사장님이 처리할 요청이라 사진도 그때까지 남아요
+  g.gs.adminRetire(ADMIN, '최유나', '2026-11-18', '자진 퇴사');
+  assert.deepEqual([states(yuna), left()], [['대기', '취소', '취소'], 1]);
+  g.gs.adminRequest(ADMIN, yuna[0], false);
+  assert.equal(left(), 0);
 });
 
 test('증빙 사진: 승인된 요청에도 나중에 올릴 수 있고, 승인 뒤 30일이 지나면 못 올려요', () => {

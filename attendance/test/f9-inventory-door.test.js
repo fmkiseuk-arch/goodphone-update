@@ -3113,6 +3113,7 @@ const kinds = ['key', 'post', 'deploy', 'folder', 'write', 'delete', 'space'];
 
 test('확인 버튼: 다 되면 ok와 일곱 줄', () => {
   const g = selftestWorld();
+  g.gs.CODE_VER = 'abcd1234';
   const r = g.gs.adminInvTest(ADMIN);
   assert.equal(r.ok, true, JSON.stringify(r.lines));
   assert.deepEqual(plain(r.lines.map((l) => l.k)), kinds);
@@ -3120,6 +3121,8 @@ test('확인 버튼: 다 되면 ok와 일곱 줄', () => {
   assert.equal(JSON.parse(g.web.calls[0].opts.payload).op, 'selftest');
   assert.equal(JSON.stringify(r).includes('KEY'), false);
   assert.equal(JSON.stringify(r).includes(KEY), false);
+  // 예전 파일을 다시 붙여넣고 배포하면 앱은 알 수 없어서, 견줄 번호를 보여 줘요
+  assert.equal(r.lines.find((l) => l.k === 'deploy').text, '배포가 최신이에요. (코드 버전 abcd1234 · 붙여넣은 파일 맨 끝 줄의 번호와 같아야 해요)');
   const dir = g.drive.folders.find((f) => f.name === '재고 백업');
   assert.ok(dir);
   assert.equal(g.drive.files.filter((f) => f.name === '연결확인.txt' && !f.trashed).length, 0);
@@ -3285,6 +3288,33 @@ function readmeSection(title) {
   return text.slice(a, b < 0 ? text.length : b);
 }
 
+test('README: 코드를 올린 뒤 코드 버전을 견주는 곳(setup 글 · 사장님 화면 [설정] 맨 아래)을 알려 줘요', () => {
+  const admin = fs.readFileSync(path.join(__dirname, '..', 'Admin.html'), 'utf8');
+  assert.ok(admin.includes('출퇴근 코드 버전 '));
+  for (const title of ['## 코드를 고친 뒤 다시 배포하는 법', '## 재고 서버 연결 (재고 서버를 쓸 때만)']) {
+    const s = readmeSection(title);
+    assert.ok(s.includes('[설정] 맨 아래 **출퇴근 코드 버전**'), title);
+    assert.ok(/설정 완료![^\n]*코드 버전/.test(s), title);
+  }
+});
+
+test('README: 코드 올리는 장의 1~3번에는 옛 버전에서 올릴 때만 할 일이 섞여 있지 않아요', () => {
+  const s = readmeSection('## 코드를 고친 뒤 다시 배포하는 법');
+  assert.ok(!s.includes('이번 버전부터'), '다음에 올릴 때 읽으면 틀린 말이 돼요');
+  ['새 버전', '권한을 다시 물으면 허용하세요', '3번을 빼먹으면'].forEach((w) => assert.ok(s.includes(w), w));
+  const old = s.indexOf('2026년 12월 1일 전 버전에서 올릴 때만');
+  assert.ok(old > s.indexOf('3번을 빼먹으면'), '옛 버전 얘기는 1~3번 뒤에 따로');
+  // 이미 잘 도는 인사정보필수를 업데이트 때마다 끄게 하면 안 돼요
+  assert.ok(s.indexOf('인사정보필수') > old, '인사정보필수');
+  assert.ok(s.indexOf('매주 백업') > old, '드라이브 권한');
+});
+
+test('README 문제 해결: 구글이 보낸 Apps Script 실패 메일이 무슨 뜻이고 무엇을 하면 되는지 적어요', () => {
+  const line = readmeSection('## 문제 해결').split('\n').find((l) => /^- \*\*.*Apps Script.*실패.*메일.*\*\*:/.test(l));
+  assert.ok(line, '메일 얘기가 한 줄로 있어요');
+  ['10분마다', '저절로 다시', '빨간 띠', '개발자'].forEach((w) => assert.ok(line.includes(w), w));
+});
+
 test('README: 사장님 확인 순서가 있어요', () => {
   const s = readmeSection('## 재고 서버 연결 (재고 서버를 쓸 때만)');
   ['배포 관리', '새 버전', '새 배포', '권한', '키 만들기', '[확인]', '휴지통'].forEach(w => assert.ok(s.includes(w), w));
@@ -3344,7 +3374,7 @@ test('README: 새 눈 확인(12-14) — 사장님 화면 단추 이름과 실제
   // 한 줄 칸은 [설정]이 아닌 탭으로 가야 지워져요.
   assert.ok(/if \(t !== 'set'\) \{ \$\('invLink'\)\.value = ''/.test(admin));
   assert.ok(s.includes('**[오늘]** 탭'), '[오늘] 탭');
-  // setup은 실행 로그와 시트 알림에 '설정 완료!'를 보여요. 끝의 '웹 앱으로 배포하세요'는 3번(새 버전)으로 해요.
+  // setup은 실행 로그와 시트 알림에 '설정 완료!'를 보여요. 끝의 '처음이면 … 웹 앱으로 배포하세요'는 처음 설치 얘기라, 코드를 올릴 때는 3번(새 버전)으로 해요.
   assert.ok(code.includes('console.log(msg);') && code.includes('웹 앱으로 배포하세요'));
   assert.ok(s.includes('실행 로그') && s.includes('웹 앱으로 배포하세요'), '실행 로그');
   // 사장님 화면 주소 찾는 곳(시트 메뉴)

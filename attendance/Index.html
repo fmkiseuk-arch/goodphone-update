@@ -2253,6 +2253,7 @@
     if (onPC() || JOIN.mode !== 'join' || $('joinCard').hidden) return;
     var d = { store: $('jStore').value, cash: $('jCash').checked, cashUntil: $('jCashUntil').value, kind: joinKind(), phones: phoneRows(), at: Date.now() };
     DRAFT.forEach(function (id) { d[id] = $(id).value; });
+    if (d.kind === 'old' && d.jStart === kstDate(0)) d.jStart = ''; // 저절로 채운 오늘(내일 이어 써도 처음 입사한 날을 물어보게)
     mem.set('att:draft', JSON.stringify(d));
   }
   function loadDraft() {
@@ -2320,6 +2321,7 @@
     if (digits('jEmergency').length < 9) bad.push({ id: 'jEmergency', msg: '비상연락처(가족 등 급할 때 연락할 사람의 전화번호)를 넣어주세요.' });
     if (join && !$('jStore').value) bad.push({ id: 'jStore', msg: '근무할 지점을 골라주세요.' });
     if ((join || !JOIN.hasStart) && !$('jStart').value) bad.push({ id: 'jStart', msg: '입사일(첫 출근 날)을 골라주세요.' });
+    else if (join && joinKind() === 'old' && $('jStart').value === kstDate(0)) bad.push({ id: 'jStart', msg: '기존 직원이면 처음 입사한 날을 골라주세요. 오늘 처음 출근하면 위에서 [신규 입사]를 고르세요.' });
     if (join || first) {
       var pin = v('jPin');
       if (!/^\d{4,6}$/.test(pin)) bad.push({ id: 'jPin', msg: '비밀번호는 숫자 4자리로 정해주세요.' });
