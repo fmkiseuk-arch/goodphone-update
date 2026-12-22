@@ -481,6 +481,10 @@ describe('apply', () => {
       cardAmt: ['cardAmt', [['card', '제휴카드']]],
       supX: ['supOv', []],
       csCombAmt: ['csCombMan', []],
+      // 셋째 점검 MONEYDIFF-1: 유선의 돈 칸 셋도 같아요('3만'이 3원이 됐어요).
+      inetXFee: ['inetXFee', []],
+      tvXFee: ['tvXFee', []],
+      chWxFee: ['chWxFee', []],
     };
     const read = (id, v) => {
       const S = start(...F[id][1]);

@@ -4430,6 +4430,20 @@ async function main() {
     check(!(await page.locator('#inv-consult details[data-g="유선 변경 시"]').evaluate((d) => d.open)), '추가판매를 적기 전인데 [유선 변경 시]가 펴져 있어요');
     await page.locator('#wx').fill('전화');
     await page.locator('#chWxFee').waitFor({ state: 'visible', timeout: 5000 });
+    // man_won(셋째 점검 MONEYDIFF-1): 유선의 월 요금 칸도 '2만'을 2원이 아니라 20,000원으로 읽어요('기타' 통신사의 칸은 계산 파일을 거치지 않는 길이에요).
+    const man28 = async (id, v) => {
+      await page.locator(id).fill(v);
+      await page.locator(id).press('Tab');
+      return page.locator(id).inputValue();
+    };
+    check((await man28('#chWxFee', '2만')) === '20,000', `추가판매 월 요금에 '2만'을 쳤는데 '${await page.locator('#chWxFee').inputValue()}'예요`);
+    const wcar28 = await page.locator('#wcar').inputValue();
+    await page.locator('#wcar').selectOption('ETC');
+    await page.locator('#inetX').fill('가상 인터넷');
+    check((await man28('#inetXFee', '3.3만')) === '33,000', `인터넷 월요금에 '3.3만'을 쳤는데 '${await page.locator('#inetXFee').inputValue()}'예요`);
+    await page.locator('#inetXFee').fill('');
+    await page.locator('#inetX').fill('');
+    await page.locator('#wcar').selectOption(wcar28);
     await page.locator('#wx').fill('');
     await page.locator('#sk').selectOption('m');
     await page.locator('#inv-consult [data-g="단말"]').waitFor({ state: 'visible' });

@@ -391,7 +391,7 @@ impl Core {
             }
             if seen
                 .get(code)
-                .is_some_and(|&at| now_ms - at < CONDITION_EVERY_MS)
+                .is_some_and(|&at| (0..CONDITION_EVERY_MS).contains(&(now_ms - at)))
             {
                 return;
             }
@@ -418,7 +418,8 @@ impl Core {
         lock(&self.status_failed)
             .get(reason)
             .is_some_and(|&(at, fresh_then)| {
-                now_ms - at < RETRY_MS && !(reason == "error" && fresh > fresh_then)
+                (0..RETRY_MS).contains(&(now_ms - at))
+                    && !(reason == "error" && fresh > fresh_then)
             })
     }
 

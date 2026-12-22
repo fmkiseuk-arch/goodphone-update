@@ -169,7 +169,7 @@ pub async fn escrow(st: &St) -> bool {
         .escrow_fail
         .lock()
         .unwrap_or_else(PoisonError::into_inner);
-    if failed_at.is_some_and(|at| now - at < LEDGER_RETRY_MAX_MS) {
+    if failed_at.is_some_and(|at| (0..LEDGER_RETRY_MAX_MS).contains(&(now - at))) {
         return false;
     }
     escrow_now(st).await

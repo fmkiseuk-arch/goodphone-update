@@ -153,6 +153,7 @@ pub struct Round {
 
 /// 바깥 보내기(약속 0-3, 뒤의 일 시계마다): 보낼 때가 된 접수를 오래된 것부터 `LEDGER_PER_TICK`개까지 보내요.
 /// 한 건이라도 못 넣으면 이 차례는 거기서 멈춰요(장부 차례가 접수 차례와 같게, 막힌 입구를 두드리지 않게).
+/// 다시 할 때가 가장 긴 쉼보다 멀면 PC 시계가 앞서 있을 때 적은 것이라, 그날을 기다리지 않아요.
 pub async fn tick(st: &St) -> Round {
     let now = st.clock.now_ms();
     let cap = i64::try_from(LEDGER_PER_TICK).unwrap_or(i64::MAX);
@@ -161,11 +162,12 @@ pub async fn tick(st: &St) -> Round {
         .read(move |c| {
             let mut s = c.prepare(
                 "SELECT s.slip_id FROM slips s LEFT JOIN slip_out o ON o.slip_id = s.slip_id
-                 WHERE s.ledger_state = 'wait' AND s.deleted = 0 AND COALESCE(o.next_try_at, 0) <= ?1
+                 WHERE s.ledger_state = 'wait' AND s.deleted = 0
+                   AND (COALESCE(o.next_try_at, 0) <= ?1 OR o.next_try_at > ?1 + ?3)
                  ORDER BY s.created_at, s.slip_id LIMIT ?2",
             )?;
             let ids = s
-                .query_map(params![now, cap], |r| r.get::<_, i64>(0))?
+                .query_map(params![now, cap, LEDGER_RETRY_MAX_MS], |r| r.get::<_, i64>(0))?
                 .collect::<Result<Vec<_>, _>>()?;
             Ok(ids)
         })

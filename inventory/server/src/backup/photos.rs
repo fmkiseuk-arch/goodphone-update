@@ -258,7 +258,7 @@ pub fn photos_due(st: &St, now_ms: i64) -> bool {
     }
     match last {
         Some(r) if clock::kst_date(r.started_at) == today => {
-            r.ok != Some(true) && now_ms - r.started_at >= RETRY_MS
+            r.ok != Some(true) && !(0..RETRY_MS).contains(&(now_ms - r.started_at))
         }
         _ => true,
     }

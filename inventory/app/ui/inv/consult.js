@@ -452,7 +452,7 @@ function build(root, D, bannerText) {
     if (['sk', 'car', 'typ', 'devq'].includes(fid)) chgCar = null;
     if (PLAIN.includes(fid)) {
       skMem = null;
-      S[fid] = fid === 'inetXFee' || fid === 'tvXFee' ? calc.unum(value) : value;
+      S[fid] = fid === 'inetXFee' || fid === 'tvXFee' ? calc.wonSet(value) : value;
     } else {
       const was = devWas();
       const r = fid === 'sk' ? skSwitch(D, S, skMem, value) : calc.apply(D, S, fid, value);

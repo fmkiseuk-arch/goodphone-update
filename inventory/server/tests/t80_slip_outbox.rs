@@ -268,6 +268,23 @@ fn retry_bookkeeping_is_not_a_staff_write() {
     assert_eq!((chg(), ts.state.db.write_count()), before);
 }
 
+/// PC 시계가 며칠 앞서 있을 때 못 넣은 접수도 시계가 바로잡히면 다음 차례에 넣어요. 그때 적은 '다시 할 때'는 그날이
+/// 와야 되던 때라, 접수가 며칠 동안 장부에서 빠져 있었어요(셋째 점검 SEAMSRV-1).
+#[test]
+fn wrong_future_clock_does_not_hold_the_ledger() {
+    let (ts, tok) = server();
+    ts.door.ledger_fail("ledger_busy", 1000);
+    post(&ts, &tok, "4812330");
+    ts.advance(SEC * 86_400 * 5);
+    ts.tick();
+    assert_eq!(slips(&ts)[0].3, 2, "앞선 시계로 한 번 더 못 넣었어요");
+    ts.clock.add(-(5 * 86_400_000) + 120_000);
+    ts.door.ledger_fail("ledger_busy", 0);
+    ts.tick();
+    assert_eq!(ts.door.ledger_rows().len(), 1);
+    assert_eq!(slips(&ts)[0].2, "sent");
+}
+
 #[test]
 fn per_tick_cap_5() {
     let (ts, tok) = server();

@@ -1994,7 +1994,7 @@ async function main() {
     // 않아요. 칸을 떠나지 않고 모두 지우고 새로 치면 그대로예요.
     const wxHad = async () => `${await page.locator('#chWxFee').inputValue()} · ${await page.locator('#chWx').isChecked()}`;
     await page.locator('#wx').fill('정수기 렌탈');
-    await page.locator('#chWxFee').fill('30000');
+    await page.locator('#chWxFee').fill('3만'); // man_won(MONEYDIFF-1): 3원이 아니라 30,000원
     await page.locator('#chWx').check();
     await page.locator('#wx').fill('');
     await page.locator('#wx').fill('인터넷 전화');
@@ -2009,7 +2009,7 @@ async function main() {
     // etc_table_same(설치 전 점검 HANDSELL-3): '기타' 통신사에 이름 · 요금을 적고 아무것도 안 바꾸면 변경 후도 같은 금액이에요(0원으로 줄지 않아요).
     const wcarWas = await page.locator('#wcar').inputValue();
     await page.locator('#wcar').selectOption('ETC');
-    const etcVals = [['inetX', '가상 인터넷'], ['inetXFee', '33000'], ['tvX', '가상 TV'], ['tvXFee', '16500']];
+    const etcVals = [['inetX', '가상 인터넷'], ['inetXFee', '3.3만'], ['tvX', '가상 TV'], ['tvXFee', '16500']];
     for (const [id, v] of etcVals) await page.locator(`#${id}`).fill(v);
     await page.locator('#tvXFee').press('Tab');
     const etcTot = (await page.locator('#csResult .cs-planbox .cs-tot').textContent()).replace(/\s+/g, ' ');

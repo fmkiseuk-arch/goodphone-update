@@ -1,5 +1,5 @@
 //! 연결 프로그램(`cloudflared`) 업데이트(설계 11-3, 계획 3b Task 6). 예약 작업이 매일 05:20 시스템 권한으로
-//! `cloudflared-update`를 부르면, 마지막 성공에서 28일(실패면 하루)이 지났고 바쁜 때가 아닐 때만: 지금 exe를 사본으로
+//! `cloudflared-update`를 부르면, 마지막 성공에서 28일(실패면 12시간)이 지났고 바쁜 때가 아닐 때만: 지금 exe를 사본으로
 //! 두고 → `cloudflared update` → 판이 바뀌었으면 서비스를 다시 켜고 → 도는 서버에 `probe`를 부탁해 밖에서 닿는지
 //! 봐요. 서비스가 서지 않거나·밖에서 안 닿거나·답이 없으면 사본으로 되돌려요. 차례는 `CfHost` 위의 순수한
 //! 흐름이라 모든 OS에서 시험하고, 진짜 윈도우 쪽은 `win`(`WinCfHost`)이에요.
@@ -33,8 +33,9 @@ pub const PROBE_REQUEST: &str = "cloudflared-probe-request.json";
 pub const PROBE_RESULT: &str = "cloudflared-probe-result.json";
 /// 마지막 성공에서 다시 하기까지(28일).
 pub const EVERY_MS: i64 = 2_419_200_000;
-/// 실패 뒤 다시 하기까지(하루).
-pub const RETRY_MS: i64 = 86_400_000;
+/// 실패 뒤 다시 하기까지(12시간): 예약은 하루 한 번이라, 꼭 하루로 두면 몇 초 일찍 켜진 날을 건너뛰어요. 다음 날 05:20 차례에는
+/// 꼭 다시 해요.
+pub const RETRY_MS: i64 = 43_200_000;
 /// `probe` 답을 기다리는 가장 긴 때.
 pub const PROBE_WAIT: Duration = Duration::from_secs(180);
 /// 새 판으로 다시 켠 뒤 밖에서 닿는지 물어보는 가장 많은 횟수(사이는 `CfHost::pause`).

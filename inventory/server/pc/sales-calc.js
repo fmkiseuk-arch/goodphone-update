@@ -427,7 +427,7 @@ function devSrc(q){const d0=curDev();q=String(q||'').trim();if(d0&&q==devLabel(d
     S.pre=0;saleDefaults(S);S.onestop='OFF';if(!keep){S.mob='';S.mobFee=0;}fillCard();}
   function clearProducts(){S.devc='';S.plan=null;S.ins='';S.a1=S.a2=S.a3='';S.ext=0;WPARTS.forEach(([k])=>S[k]='');S.comb='';S.combC='';S.combDisc=0;autoAll();fillAll();}
   const digits=v=>String(v==null?'':v).replace(/[^\d]/g,'');
-  /* 상담 돈 칸(공시 · 추가지원금 · 현금가 · 카드가 · 결합 할인)의 글: '20만' · '12.5만'처럼 숫자와 '만'만 적었으면 그 금액으로 바꿔요(설치 전 점검 PCCONSULT-12, 관리자 설정과 같은 wonSet).
+  /* 상담 돈 칸(공시 · 추가지원금 · 현금가 · 카드가 · 결합 할인. 유선의 월 요금 칸 셋은 wonSet)의 글: '20만' · '12.5만'처럼 숫자와 '만'만 적었으면 그 금액으로 바꿔요(설치 전 점검 PCCONSULT-12, 관리자 설정과 같은 wonSet).
      그 밖의 글은 그대로 두고 막지도 않아요: 한글을 치는 중간 글('20ㅁ' · '20마')마다 와서, 막으면 '만'을 칠 수 없어요 */
   const manIn=v=>{const t=String(v==null?'':v).replace(/[,\s원]/g,'');return /^\d{1,9}(\.\d+)?만$/.test(t)?String(wonSet(t)):v;};
   /* 날짜 칸은 빈 글이나 YYYY-MM-DD만 받아요(전체 점검 2차 CONSULT-8: 연도 다섯·여섯 자리는 종이가 못 읽어 기본 날짜로 찍혀요) */
@@ -502,13 +502,13 @@ function devSrc(q){const d0=curDev();q=String(q||'').trim();if(d0&&q==devLabel(d
       case 'onestop':S.onestop=v===true||v=='ON'?'ON':'OFF';break;
       /* 기타 통신사·추가판매 적는 칸(사본은 화면 칸을 읽음). 돈 칸은 숫자로 */
       case 'inetX':case 'tvX':case 'wcarX':case 'combX':case 'wx':S[id]=String(v==null?'':v);break;
-      case 'inetXFee':case 'tvXFee':S[id]=unum(v);break;
+      case 'inetXFee':case 'tvXFee':S[id]=wonSet(v);break;
       /* 유선 변경 계획 무리 (사본 chInet·chTv·chTv2·chComb·chCombC·chWx·chWxFee·날짜 칸 처리기). 바꾸지 않음 = '-' */
       case 'chInet':case 'chTv':case 'chTv2':S[id]=v;break;
       case 'chComb':S.chComb=v;S.chCombC='';break;
       case 'chCombC':S.chCombC=v;break;
       case 'chWx':S.chWx=!!v;break;
-      case 'chWxFee':S.chWxFee=unum(v);break;
+      case 'chWxFee':S.chWxFee=wonSet(v);break;
       case 'chWdI':case 'chWdT':case 'chWdT2':case 'chWdX':case 'chWdC':if(ymdOk(v))S[id]=v;break;
       default:return {S,say:''};}
     return {S,say};}

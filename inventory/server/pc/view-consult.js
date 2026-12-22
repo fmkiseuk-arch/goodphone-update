@@ -457,7 +457,7 @@ function build(root, ctx, D, banner) {
     if (['sk', 'car', 'typ', 'devq'].includes(id)) chgCar = null;
     if (PLAIN.includes(id)) {
       skMem = null;
-      S[id] = id === 'inetXFee' || id === 'tvXFee' ? calc.unum(value) : value;
+      S[id] = id === 'inetXFee' || id === 'tvXFee' ? calc.wonSet(value) : value;
     } else {
       const was = devWas();
       const r = id === 'sk' ? skSwitch(D, S, skMem, value) : calc.apply(D, S, id, value);

@@ -209,15 +209,19 @@ fn due_rules() {
     );
     assert_eq!(state(&w)["last_at"], json!(QUIET));
     assert_eq!(EVERY_MS, 28 * DAY);
-    // 실패 뒤 하루.
-    write_state(&w, QUIET - 23 * HOUR, "rolled_back");
+    // 실패 뒤에는 다음 날 차례에 꼭 다시 해요. 예약은 하루 한 번이라 두 차례의 사이가 하루에서 몇 초 모자랄 때가
+    // 있어요. 꼭 하루를 쉬면 그런 날은 건너뛰어 하루를 더 못 써요(셋째 점검 SEAMSRV-2).
+    write_state(&w, QUIET - 11 * HOUR, "rolled_back");
     assert_eq!(run(&host, &d, &w, false), CfResult::Skipped("not_due"));
-    write_state(&w, QUIET - 24 * HOUR, "rolled_back");
-    assert_eq!(
-        run(&host, &d, &w, false),
-        CfResult::Current("2026.1.0".to_string())
-    );
-    assert_eq!(RETRY_MS, DAY);
+    for (gap, result) in [(DAY - 5_000, "failed"), (DAY, "rolled_back"), (12 * HOUR, "failed")] {
+        write_state(&w, QUIET - gap, result);
+        assert_eq!(
+            run(&host, &d, &w, false),
+            CfResult::Current("2026.1.0".to_string()),
+            "{gap} {result}"
+        );
+    }
+    assert_eq!(RETRY_MS, 12 * HOUR);
     // 마지막 확인이 앞날이면(PC 시계가 앞서 있던 때) 그날을 기다리지 않고 해요(최종 점검 LEFT-5와 같은 꼴).
     write_state(&w, QUIET + 300 * DAY, "current");
     assert_eq!(

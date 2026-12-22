@@ -118,7 +118,7 @@ pub fn due(st: &St) -> bool {
     if st
         .slip
         .lists_tried_at()
-        .is_some_and(|at| now - at < LEDGER_RETRY_MAX_MS)
+        .is_some_and(|at| (0..LEDGER_RETRY_MAX_MS).contains(&(now - at)))
     {
         return false;
     }
