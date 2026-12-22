@@ -2,7 +2,7 @@
 // 버튼마다 사유(와 거래처·위치)를 묻고 보내요. 성공이든 실패든 onDone을 불러 그 폰을 다시 그려요(그 사이 다른 곳에서
 // 상태가 바뀌어 409가 와도 새 상태의 버튼만 보이게).
 import { api } from './api.js';
-import { h, askText, askPick, toast } from './dom.js';
+import { h, askText, askPick, toast, once } from './dom.js';
 import { unitButtons, placeFixChoices, pickStart, unitErrText } from './logic.js';
 
 /** 요청 하나를 보내고 onDone(답 또는 실패면 null)을 불러요. */
@@ -75,16 +75,15 @@ export function unitActionBar(u, ctx, opts) {
   const skip = opts.skip || [];
   const buttons = unitButtons(u, ctx.session.role).filter(b => !skip.includes(b.id));
   if (!buttons.length) return null;
+  // 한 줄의 단추들이 같이 써요: 하나를 누른 일이 끝날 때까지 다른 누름은 무시해요(물음 창이 겹쳐 뜨지 않게, 점검 HANDOFFICE-6).
+  const run = once(async id => {
+    try {
+      await act(id, u, opts);
+    } catch (e) {
+      toast(e.message);
+    }
+  });
   return h('div', { class: 'row unit-actions' }, buttons.map(b => h('button', {
-    type: 'button',
-    on: {
-      click: async () => {
-        try {
-          await act(b.id, u, opts);
-        } catch (e) {
-          toast(e.message);
-        }
-      },
-    },
+    type: 'button', on: { click: () => run(b.id) },
   }, b.label)));
 }

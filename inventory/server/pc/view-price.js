@@ -8,7 +8,7 @@ import { bytesToBase64 } from './pk-logic.js';
 import { forgetPrice, loadPrice } from './price-data.js';
 import {
   CARS, TYPS, confForm, formBody, summaryLines, blankRow, tableLine, sizeText, fileCheck, upErrText,
-  skipLine, staleNames, bookNames, upQuestion, useQuestion, resultWarns, upDoneText,
+  skipLine, staleNames, bookNames, upQuestion, useQuestion, resultWarns, upDoneText, bigAddQuestion,
 } from './price-admin.js';
 
 export const PV_MSG = Object.freeze({
@@ -18,6 +18,7 @@ export const PV_MSG = Object.freeze({
   NO_TABLE: '아직 올린 단가표가 없어요',
   STALE: '지금 단가표에 없는 이름이에요',
   DIRTY: '저장하지 않은 설정이 있어요',
+  RELOAD: '저장하지 않은 단가표 설정이 지워져요. 다시 불러올까요?',
 });
 
 // 적던 설정(실무자 점검 ADMIN-11): 다른 메뉴에 다녀와도 남게 모듈에 둬요. F는 설정 입력 글(confForm 꼴)이고, dirty면
@@ -26,11 +27,19 @@ export const PV_MSG = Object.freeze({
 let F = null;
 let dirty = false;
 let leaveGuard = false;
+// 방금 올린 결과: 못 찾은 지역 탭 · 읽지 못한 줄 경고를 다른 메뉴에 다녀와도 다시 보게 모듈에 둬요(점검 PCADMIN-9).
+let last = null;
+// 비운 차례: 올리는 사이 로그아웃했으면 늦게 온 결과를 다음 사람에게 보이지 않아요.
+let cleared = 0;
+// 지금 화면의 ⑯ 마디: 올리는 사이 다른 메뉴에 다녀왔으면 새로 그린 마디에 결과를 그려요.
+let shown = null;
 
-/** 적던 단가표 설정을 버려요(app.js가 로그아웃 · 다른 사람 로그인 때 불러요). */
+/** 적던 단가표 설정과 올린 결과를 버려요(app.js가 로그아웃 · 다른 사람 로그인 때 불러요). */
 export function priceDraftClear() {
   F = null;
   dirty = false;
+  last = null;
+  cleared += 1;
 }
 
 /** 저장하지 않은 단가표 설정이 있는지([로그아웃]이 지우기 전에 물어요, 2차 점검 MSEAMPC-2 · MFLOWADMIN-4). */
@@ -72,8 +81,6 @@ function pick(label, opts, value, onChange) {
 /** ⑯ 단가표 마디(관리자만). section은 view-salesdata의 마디 만들기예요. → {el, body, msg, reload} */
 export function priceSection(section) {
   guardLeave();
-  /** 방금 올린 결과(다시 그려도 보여요). */
-  let last = null;
   /** 올린 바로 뒤에 적은 알림 글. 올린 뒤 첫 다시 그리기에서 없는 이름 경고까지 보고 끝말을 다시 정해요(그 뒤에는 ''). */
   let upMsg = '';
   /** 줄 객체 → {칸: 입력 요소}. 저장 오류를 그 칸에 표시해요. */
@@ -137,17 +144,22 @@ export function priceSection(section) {
       if (!(await askYes(upQuestion(f.name)))) return;
       btn.disabled = true;
       msg.textContent = '올리는 중이에요…';
+      const n0 = cleared;
+      let done;
       try {
-        last = await api('POST', '/price-tables', { file: b64, name: [...f.name].slice(0, NAME_MAX).join('') });
+        done = await api('POST', '/price-tables', { file: b64, name: [...f.name].slice(0, NAME_MAX).join('') });
       } catch (e) {
         btn.disabled = false;
         msg.textContent = upErrText(e);
         return;
       }
+      btn.disabled = false;
       forgetPrice();
+      if (cleared !== n0) return;
+      last = done;
       upMsg = upDoneText(last, null);
       msg.textContent = upMsg;
-      sec.reload();
+      shown.reload();
     });
     return h('div', { class: 'row pv-up' }, btn, file,
       h('span', { class: 'sub' }, "엑셀 파일(.xlsx · .xlsm, 16MB까지)에서 '시세표 서울' · '시세표 충청' · '시세표 세종' 탭만 읽어요."));
@@ -396,6 +408,8 @@ export function priceSection(section) {
       el.focus();
     };
 
+    // 다른 곳에서 먼저 저장해 '다시 불러와 주세요'(409)라고 했으면 [다시 불러오기]가 또 묻지 않아요.
+    let conflict = false;
     const saveBtn = h('button', { type: 'button', class: 'primary', id: 'pv-save' }, '설정 저장');
     saveBtn.addEventListener('click', async () => {
       unmark();
@@ -405,7 +419,12 @@ export function priceSection(section) {
         mark(err.field);
         return;
       }
+      const big = bigAddQuestion(body);
+      if (big && !(await askYes(big))) return;
       saveBtn.disabled = true;
+      const mine = F;
+      const sent = JSON.stringify(F);
+      const n0 = cleared;
       let after;
       try {
         after = await api('PUT', '/price/conf', body);
@@ -413,22 +432,33 @@ export function priceSection(section) {
         saveBtn.disabled = false;
         if (e.status === 409 || e.code === 'price_conf_changed') {
           msg.textContent = PV_MSG.CONFLICT;
+          conflict = true;
         } else {
           msg.textContent = e.message + (e.field ? ` (${e.field})` : '');
           mark(e.field);
         }
         return;
       }
-      F = confForm(after);
-      dirty = false;
       forgetPrice();
-      msg.textContent = PV_MSG.SAVED;
-      sec.reload();
+      if (cleared !== n0) return;
+      // 그사이 다른 메뉴에 다녀왔으면 지금 보이는 마디(shown)에 알리고 그려요.
+      shown.msg.textContent = PV_MSG.SAVED;
+      if (JSON.stringify(F) === sent) {
+        F = confForm(after);
+        dirty = false;
+      } else if (F === mine) {
+        // 저장하는 사이 더 적은 것은 그대로 두고 판만 맞춰요: 다음 [설정 저장]이 '다른 곳에서 먼저 저장했어요'가 되지 않게요(점검
+        // PCADMIN-5).
+        F.v = after.v;
+      }
+      if (dirty) saveBtn.disabled = false;
+      else shown.reload();
     });
     const reloadBtn = h('button', {
       type: 'button',
       on: {
-        click: () => {
+        click: async () => {
+          if (dirty && !conflict && !(await askYes(PV_MSG.RELOAD))) return;
           F = null;
           dirty = false;
           msg.textContent = '';
@@ -458,5 +488,8 @@ export function priceSection(section) {
       h('div', { class: 'buttons' }, reloadBtn, saveBtn));
   }
 
+  // 적던 설정이 있으면 다시 그리기가 실패해도 앞 몸을 그대로 둬요(점검 PCADMIN-5).
+  sec.unsaved = () => (dirty ? 1 : 0);
+  shown = sec;
   return sec;
 }

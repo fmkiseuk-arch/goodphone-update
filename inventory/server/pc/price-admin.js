@@ -3,7 +3,10 @@
 import { manText, REGIONS } from './price-calc.js';
 import { fmtKst } from './logic.js';
 
-const MONEY_MAX = 100_000_000;
+/** 금액의 끝(원). 서버 `slip::body::MONEY_MAX`와 같아요: 꼭 1억 원(10000만)도 화면에서 먼저 막아요(점검 PCADMIN-10). */
+const MONEY_MAX = 99_999_999;
+/** 추가금이 이보다 크면(원) 저장하기 전에 한 번 물어요: 5천 원을 5000으로 적으면 5,000만 원이 돼요. */
+const ADD_ASK = 2_000_000;
 /** 추가 조건 요금제 월정액의 가장 작은 값(원). 77처럼 만원으로 적은 값을 걸러요(서버 `conf_put`과 같아요). */
 const FEE_MIN = 1000;
 const NAME_MAX = 80;
@@ -13,7 +16,7 @@ export const CARS = ['SK', 'KT', 'LG'];
 export const TYPS = [['all', '모두'], ['mnp', '이동'], ['chg', '기변']];
 const TYP_KEYS = TYPS.map(t => t[0]);
 
-/** 만원 글 → 원(소수 넷째 자리까지, ±1억 원 안). `15만`·`+2`도 받아요. 틀리면 null. */
+/** 만원 글 → 원(소수 넷째 자리까지, ±1억 원 아래). `15만`·`+2`도 받아요. 틀리면 null. */
 export function manToWon(text) {
   const t = String(text ?? '').replace(/[,\s]/g, '').replace(/만$/, '');
   const m = t.match(/^([+-]?)(\d+)(?:\.(\d{1,4}))?$/);
@@ -118,6 +121,14 @@ export function formBody(form, placeIds) {
     conds.push({ name, car, agency, typ, add: a, memo });
   });
   return { body: { v: form.v || 0, store_region, matches, extra, conds }, err };
+}
+
+/** 저장할 몸(formBody의 body)에 200만 원이 넘는 추가금이 있으면 저장하기 전에 물을 글, 없으면 ''(점검 PCADMIN-10). */
+export function bigAddQuestion(body) {
+  const big = [...body.extra, ...body.conds].map(r => r.add).filter(won => Math.abs(won) > ADD_ASK);
+  if (!big.length) return '';
+  const texts = [...new Set(big)].map(won => `${(won / 10_000).toLocaleString('ko-KR', { maximumFractionDigits: 4 })}만 원`);
+  return `추가금 ${texts.join(' · ')}이 맞나요? 추가금은 만원 단위예요(5천 원은 0.5)`;
 }
 
 /** 올린 결과 → 보여 줄 줄들(지역마다 수, 마지막 줄은 지난 판과 견준 것). */

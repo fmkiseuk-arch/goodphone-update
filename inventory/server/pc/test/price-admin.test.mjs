@@ -24,6 +24,22 @@ test('man_to_won: 만원 글 → 원', () => {
   assert.equal(A.manToWon(''), null);
   assert.equal(A.manToWon('가'), null);
   assert.equal(A.manToWon('10001'), null, '1억 원 넘음');
+  // 점검 PCADMIN-10: 서버가 받는 끝은 99,999,999원이에요. 꼭 1억 원(10000)도 화면에서 먼저 막아요.
+  assert.equal(A.manToWon('10000'), null, '1억 원은 서버가 받지 않아요');
+  assert.equal(A.manToWon('-10000'), null);
+  assert.equal(A.manToWon('9999'), 99990000);
+  assert.equal(A.manToWon('9999.9999'), 99999999);
+});
+
+test('big_add_question: 추가금이 200만 원을 넘으면 저장하기 전에 한 번 물어요(점검 PCADMIN-10: 5천 원을 5000으로 적은 것)', () => {
+  const body = (extra, conds) => ({ extra: extra.map(add => ({ add })), conds: conds.map(add => ({ add })) });
+  assert.equal(A.bigAddQuestion(body([], [])), '');
+  assert.equal(A.bigAddQuestion(body([30000, -5000], [2_000_000, -2_000_000])), '', '200만 원까지는 묻지 않아요');
+  assert.equal(A.bigAddQuestion(body([], [50_000_000])), '추가금 5,000만 원이 맞나요? 추가금은 만원 단위예요(5천 원은 0.5)');
+  assert.equal(A.bigAddQuestion(body([], [-2_005_000])), '추가금 -200.5만 원이 맞나요? 추가금은 만원 단위예요(5천 원은 0.5)');
+  // 여럿이면 모두 말해요(같은 금액은 한 번). 추가 조건이 먼저예요.
+  assert.equal(A.bigAddQuestion(body([30_000_000, 30000], [50_000_000, 30_000_000])),
+    '추가금 3,000만 원 · 5,000만 원이 맞나요? 추가금은 만원 단위예요(5천 원은 0.5)');
 });
 
 test('won_of: 원 글 → 원', () => {

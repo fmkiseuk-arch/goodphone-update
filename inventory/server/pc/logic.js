@@ -232,7 +232,7 @@ export function defaultTab(role) {
 }
 
 // 일이 멈추는 알림(빨강). 나머지는 주의(노랑)예요.
-const BAD_NOTICES = new Set(['not_active', 'clock_off', 'disk_low', 'door_down']);
+const BAD_NOTICES = new Set(['not_active', 'clock_off', 'disk_low', 'door_down', 'server_off']);
 
 /** 알림 코드 → 단계: 'bad'(일이 멈춰요) 또는 'warn'(알아 두세요). */
 export function noticeLevel(code) {
@@ -329,6 +329,18 @@ export function expiryNotice(expiresAt, nowMs) {
   if (left === null || left > EXPIRY_WARN_MIN) return '';
   const when = left > 0 ? `로그인이 ${left}분 뒤(${fmtKst(expiresAt).slice(-5)})에 끝나요` : '로그인이 곧 끝나요';
   return `${when}(로그인은 12시간까지예요). 끝나면 적던 접수가 지워지니 접수를 먼저 마쳐 주세요. 새 접수는 다시 로그인한 뒤에 적어 주세요.`;
+}
+
+/**
+ * 30초 새로 고침이 서버에 닿지 못했을 때 알림 줄 맨 위에 더할 빨간 줄(점검 PCADMIN-2). 메뉴 숫자 · [오늘] · 목록은 앞서 읽은
+ * 그대로 남으니 언제 것인지 말해요. okAt은 마지막으로 답을 받은 때(ms)이고, 하루가 바뀌었으면 날짜도 적어요. 직원 화면에는
+ * 그 숫자가 없어서(상담 자료의 때는 상담 화면이 말해요) 할 일만 말해요.
+ */
+export function serverOffNotice(role, okAt, nowMs) {
+  const at = fmtKst(okAt);
+  const when = at.slice(0, 5) === fmtKst(nowMs).slice(0, 5) ? at.slice(-5) : at;
+  const tail = role === 'staff' ? '인터넷 연결을 확인해 주세요' : `아래 숫자는 ${when} 것이에요`;
+  return { code: 'server_off', message: `서버에 닿지 않아요. ${tail}` };
 }
 
 /**
@@ -716,7 +728,8 @@ function mbText(mb) {
 }
 
 /** 서버 상태 → 가장 급한 것 한 줄 {level, text}. 차례: 모드 → 출퇴근 연결 → 업데이트 실패(문제) → 남은 디스크
- *  → 전체 백업(실패·하루 넘음) → 스마트 앱 컨트롤(주의) → '서버 정상'. '하루'는 상태의 sent_at(서버 시각) 기준이에요. */
+ *  → 전체 백업(실패·하루 넘음) → 10분 백업·사진 백업(실패) → 스마트 앱 컨트롤(주의) → '서버 정상'. '하루'는 상태의
+ *  sent_at(서버 시각) 기준이에요. */
 export function statusSummary(status) {
   const s = status || {};
   const door = s.door || {};
@@ -738,6 +751,13 @@ export function statusSummary(status) {
   if (Number.isFinite(backup.full_at) && Number.isFinite(s.sent_at) && s.sent_at - backup.full_at > DAY_MS) {
     return { level: 'warn', text: '전체 백업이 하루 넘게 없어요' };
   }
+  // 전체 백업은 되는데 10분 백업 · 사진 백업만 안 될 수 있어요(점검 CONTRACT-1 · OPSSAFE-2). 전체 백업보다 먼저 실패한 10분
+  // 백업은 말하지 않아요: 바뀐 것이 그 전체 백업에 다 들어 있고, 다음에 바뀔 때까지 실패로 남아 있을 뿐이에요.
+  if (backup.delta_ok === false && Number.isFinite(backup.delta_at) && Number.isFinite(backup.full_at)
+    && backup.delta_at > backup.full_at) {
+    return { level: 'warn', text: '10분 백업이 실패했어요' };
+  }
+  if (backup.photos_ok === false) return { level: 'warn', text: '사진 백업이 실패했어요' };
   if (sac === 'on' || sac === 'eval') return { level: 'warn', text: `스마트 앱 컨트롤: ${SAC_TEXT[sac]}` };
   return { level: 'ok', text: '서버 정상' };
 }
@@ -877,6 +897,21 @@ export function officeToSend(checkedNames, rosterNames) {
   return { send, dropped };
 }
 
+/**
+ * ① 개통실 사람을 저장할 때 보낼 이름(점검 PCADMIN-8: 화면을 연 뒤 다른 PC가 넣은 사람을 이 화면의 [저장]이 말없이 뺐어요). 저장하기 바로
+ * 전에 다시 읽은 저장된 이름(saved)에 이 화면에서 바꾼 체크(changed: [이름, 참·거짓] 짝들)만 얹고 명단(rosterNames) 차례로 세워요.
+ * 돌려주는 꼴은 officeToSend와 같아요.
+ */
+export function officeMerge(saved, changed, rosterNames) {
+  const on = new Set(Array.isArray(saved) ? saved : []);
+  for (const [name, checked] of changed || []) {
+    if (checked) on.add(name);
+    else on.delete(name);
+  }
+  const roster = Array.isArray(rosterNames) ? rosterNames : [];
+  return officeToSend([...roster.filter(name => on.has(name)), ...on], roster);
+}
+
 /** ① 개통실 사람을 저장한 뒤 글: 명단에 없어서 뺀 이름이 있으면 같이 알려요. */
 export function officeSavedText(dropped) {
   const list = Array.isArray(dropped) ? dropped : [];
@@ -917,8 +952,8 @@ export function rosterBarText(note, fetchedAt) {
 
 /**
  * ① 개통실 사람 체크 칸의 처음 값. 보통은 저장된 이름(saved)이면 체크예요. [명단 새로 받기]로 다시 그릴 때는 화면에 있던
- * 체크(kept: 이름 → 참·거짓, 저장하지 않은 것까지)를 그대로 얹어요(새 눈 점검 DOOR-3: 체크만 해 둔 것이 말없이 풀렸어요).
- * kept에 없는 이름(명단에 새로 들어온 사람)은 저장된 값이에요.
+ * 체크(kept: 이름 → 참·거짓, 저장하지 않은 것)를 그대로 얹어요(새 눈 점검 DOOR-3: 체크만 해 둔 것이 말없이 풀렸어요).
+ * kept에 없는 이름(바꾸지 않은 사람 · 명단에 새로 들어온 사람)은 저장된 값이에요.
  */
 export function officeChecked(name, saved, kept) {
   if (kept instanceof Map && kept.has(name)) return kept.get(name) === true;
@@ -1338,6 +1373,13 @@ export function gridRows(key, value, keys) {
   }
   const cols = GRID_COLS[key];
   return v.map(r => cols.map((_, i) => cellText(r[i])));
+}
+
+/** 두 값이 같은 JSON인지(객체 열쇠의 차례는 보지 않아요: 서버가 보낸 것과 다른 차례로 돌려줘요). */
+export function sameJson(a, b) {
+  const sorted = (_, v) => (v && typeof v === 'object' && !Array.isArray(v)
+    ? Object.fromEntries(Object.keys(v).sort().map(k => [k, v[k]])) : v);
+  return JSON.stringify(a, sorted) === JSON.stringify(b, sorted);
 }
 
 /** 받침이 있으면 '이', 없으면 '가'(한글이 아닌 끝 글자는 '이(가)'). */

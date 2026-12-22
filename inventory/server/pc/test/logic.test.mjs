@@ -5,15 +5,15 @@ import fs from 'node:fs';
 import {
   titleFor, splitNumbers, fmtWon, parseMoney, fmtKst, fmtAgo, copyNumbers, confirmState,
   retryText, lockedText, tabsFor, parseHash, shouldLogout, sameUser, defaultTab, headTitle,
-  menuFor, noticeLevel, badgeText, savedRole, IDLE_MS, IDLE_MINUTES, idleMs, idleMinutesText, idleOver, activityStep, idleLogoutOn, pingDue, minutesLeft, endsAtLocal, expiryNotice, loggedOutNote, outNoteWithUnsure, slipListWord, asOfText, autoReloadSkip, loginRefusalText, todayCards, monthMissingPlaces, monthStocktakes, monthStocktakeNotes,
+  menuFor, noticeLevel, badgeText, savedRole, IDLE_MS, IDLE_MINUTES, idleMs, idleMinutesText, idleOver, activityStep, idleLogoutOn, pingDue, minutesLeft, endsAtLocal, expiryNotice, serverOffNotice, loggedOutNote, outNoteWithUnsure, slipListWord, asOfText, autoReloadSkip, loginRefusalText, todayCards, monthMissingPlaces, monthStocktakes, monthStocktakeNotes,
   markText, flagText, countText, supplierText, receiveText, stateText, modelText, appModelText, eventText,
   carrierText, eventLine, unitStateText, actionKindText, confirmDoneText, undoConfirmText,
   lookupHash, stockQuery, stockCellText, countCell, stockModelText, stockUnitsPath,
   moveStateText, moveCountText, resultText, checkKindText, checkCanDone, checkDetailText, checkUnitsText,
   unitButtons, stocktakeCountsText, stocktakePendingText, extraNowText, foundText, stocktakeManualText,
   statusRows, statusSummary, updateResultText, replacesQuestion, linesToList, deviceText, importText, addressText, deviceActions, pendingDevices, waitKindText,
-  officeToSend, officeSavedText, rosterRefreshText, rosterFailText, rosterBarText, officeChecked, minVersionCheck, appVersionsText, shareQuestion, placeOffQuestion,
-  runText, runSummary, changeKindOf, changeText, changeCount, GRID_COLS, gridRows, gridValue, hideItems, hideValue, importAdmin,
+  officeToSend, officeMerge, officeSavedText, rosterRefreshText, rosterFailText, rosterBarText, officeChecked, minVersionCheck, appVersionsText, shareQuestion, placeOffQuestion,
+  runText, runSummary, changeKindOf, changeText, changeCount, GRID_COLS, gridRows, gridValue, sameJson, hideItems, hideValue, importAdmin,
   ADMIN_KEYS, ADMIN_KEY_NAMES, exportAdmin, adminFileName, importQuestion, importBackupNote,
   costText, placeFixChoices, pickStart, unitErrText, costAskText, pasteAskText,
 } from '../logic.js';
@@ -214,6 +214,17 @@ describe('메뉴와 틀(화면 U1)', () => {
   test('noticeLevel: 멈추는 일은 문제, 나머지는 주의', () => {
     for (const c of ['not_active', 'clock_off', 'disk_low', 'door_down']) assert.equal(noticeLevel(c), 'bad');
     for (const c of ['moving', 'backup_stale', 'restored', 'sac_on', 'zzz', undefined]) assert.equal(noticeLevel(c), 'warn');
+  });
+  test('serverOffNotice: 30초 새로 고침이 서버에 닿지 못하면 빨간 줄로 숫자가 언제 것인지 말해요(점검 PCADMIN-2)', () => {
+    const at = 1796360703000; // 한국 시각 12-04 14:05
+    const n = serverOffNotice('office', at, at + 3_600_000);
+    assert.deepEqual(n, { code: 'server_off', message: '서버에 닿지 않아요. 아래 숫자는 14:05 것이에요' });
+    assert.equal(noticeLevel(n.code), 'bad');
+    assert.deepEqual(serverOffNotice('admin', at, at), n);
+    // 하루가 바뀌었으면 어제 14:05를 오늘 것으로 읽지 않게 날짜도 말해요.
+    assert.equal(serverOffNotice('admin', at, at + 86_400_000).message, '서버에 닿지 않아요. 아래 숫자는 12-04 14:05 것이에요');
+    // 직원 화면에는 그 숫자가 없어요(상담 금액은 자료 때를 상담 화면이 따로 말해요): 할 일만 말해요.
+    assert.deepEqual(serverOffNotice('staff', at, at), { code: 'server_off', message: '서버에 닿지 않아요. 인터넷 연결을 확인해 주세요' });
   });
   test('badgeText: 0·음수·숫자 아님은 빈 글, 100부터 99+', () => {
     assert.deepEqual([0, -1, null, undefined, 'x', 1, 99, 100, 2.5].map(badgeText), ['', '', '', '', '', '1', '99', '99+', '2']);
@@ -711,6 +722,20 @@ test('statusSummary: 가장 급한 것 한 줄', () => {
     { level: 'warn', text: '전체 백업이 하루 넘게 없어요' });
   assert.equal(statusSummary({ ...ok, backup: { ...ok.backup, full_at: T - 86_400_000 } }).level, 'ok');
   assert.equal(statusSummary({ ...ok, backup: { ...NO_OPS.backup } }).level, 'ok');
+  // 점검 CONTRACT-1 · OPSSAFE-2: 전체 백업은 되는데 10분 백업이나 사진 백업이 안 되면 '서버 정상'이라고 하지 않아요(주의).
+  const bak = more => ({ ...ok, backup: { ...ok.backup, ...more } });
+  assert.deepEqual(statusSummary(bak({ delta_at: T - 600_000, delta_ok: false })), { level: 'warn', text: '10분 백업이 실패했어요' });
+  assert.deepEqual(statusSummary(bak({ photos_at: T - 600_000, photos_ok: false })), { level: 'warn', text: '사진 백업이 실패했어요' });
+  // 전체 백업보다 먼저 실패한 10분 백업은 그 전체 백업에 다 들어 있어요: 다음에 바뀔 때까지 남는 옛 실패로 아침마다 묻지 않아요.
+  assert.equal(statusSummary(bak({ delta_at: T - 7_200_000, delta_ok: false })).level, 'ok');
+  assert.equal(statusSummary(bak({ delta_at: null, delta_ok: false })).level, 'ok');
+  assert.equal(statusSummary(bak({ full_at: null, full_ok: null, delta_at: T - 600_000, delta_ok: false })).level, 'ok');
+  // 전체 백업의 일이 먼저예요.
+  assert.equal(statusSummary(bak({ full_ok: false, delta_at: T - 600_000, delta_ok: false, photos_ok: false })).text, '마지막 전체 백업이 실패했어요');
+  assert.equal(statusSummary(bak({ full_at: T - 90_000_000, delta_at: T - 600_000, delta_ok: false })).text, '전체 백업이 하루 넘게 없어요');
+  // 다 됐거나 아직 모르면(처음 설치) 조용해요.
+  assert.deepEqual(statusSummary(bak({ delta_at: T - 600_000, delta_ok: true, photos_at: T - 600_000, photos_ok: true })), { level: 'ok', text: '서버 정상' });
+  assert.deepEqual(statusSummary(bak({ delta_at: T - 1000, delta_ok: null, photos_at: T - 1000, photos_ok: null })), { level: 'ok', text: '서버 정상' });
   assert.deepEqual(statusSummary({ ...ok, windows: { ...ok.windows, smart_app_control: 'on' } }),
     { level: 'warn', text: '스마트 앱 컨트롤: 켜짐' });
   assert.deepEqual(statusSummary({ ...ok, windows: { ...ok.windows, smart_app_control: 'eval' } }),
@@ -783,6 +808,20 @@ test('officeToSend: 명단에 없는 이름은 보내지 않고 뺀 것으로 �
   assert.deepEqual(officeToSend(['김새', '김새', '박시험', '박시험'], ['김새']), { send: ['김새'], dropped: ['박시험'] });
   assert.deepEqual(officeToSend(['박시험'], null), { send: [], dropped: ['박시험'] });
   assert.deepEqual(officeToSend(null, ['김새']), { send: [], dropped: [] });
+});
+
+test('officeMerge: 방금 읽은 저장된 이름에 이 화면에서 바꾼 체크만 얹어요(PCADMIN-8: 다른 PC가 넣은 사람을 빼지 않게)', () => {
+  const roster = ['김새', '박시험', '이직원', '최시험'];
+  // 다른 PC가 넣은 최시험은 그대로 두고, 여기서 켠 사람은 더하고 끈 사람은 빼요. 차례는 명단 차례예요.
+  assert.deepEqual(officeMerge(['최시험', '박시험'], [['이직원', true], ['박시험', false]], roster),
+    { send: ['이직원', '최시험'], dropped: [] });
+  // 바꾼 것이 없으면 저장된 그대로예요. 이미 저장된 대로인 체크도 그대로예요.
+  assert.deepEqual(officeMerge(['박시험'], [], roster), { send: ['박시험'], dropped: [] });
+  assert.deepEqual(officeMerge(['박시험'], [['박시험', true], ['김새', false]], roster), { send: ['박시험'], dropped: [] });
+  // 그사이 명단에서 빠진 사람은 보내지 않고 뺀 것으로 알려요(officeToSend와 같아요).
+  assert.deepEqual(officeMerge(['박시험', '나간이'], [['또나간이', true], ['김새', true]], roster),
+    { send: ['김새', '박시험'], dropped: ['나간이', '또나간이'] });
+  assert.deepEqual(officeMerge(null, null, null), { send: [], dropped: [] });
 });
 
 test('officeSavedText: 저장한 뒤 글 — 뺀 이름이 있으면 같이 알려요', () => {
@@ -1198,6 +1237,16 @@ test('gridValue(gridRows(v)): 표 줄로 바꿨다 되돌리면 같은 값', () 
     const want = Object.fromEntries(Object.entries(v).filter(([, o]) => ['SKT', 'KT', 'LGUPLUS'].some(c => (o[c] ?? '') !== '')));
     assert.deepEqual(gridValue(key, gridRows(key, v)), { value: want }, key);
   }
+});
+
+test('sameJson: 객체 열쇠의 차례는 보지 않고 견줘요(PCADMIN-8: 서버는 열쇠를 가나다 차례로 돌려줘요)', () => {
+  assert.equal(sameJson({ b: { KT: '1', SKT: '' }, a: [1, null] }, { a: [1, null], b: { SKT: '', KT: '1' } }), true);
+  assert.equal(sameJson([{ x: 1, y: 2 }], [{ y: 2, x: 1 }]), true);
+  // 줄 차례와 값 · 종류가 다르면 달라요.
+  assert.equal(sameJson([['SK', 1], ['KT', 2]], [['KT', 2], ['SK', 1]]), false);
+  assert.equal(sameJson({ a: '1' }, { a: 1 }), false);
+  assert.equal(sameJson({ a: 1 }, { a: 1, b: null }), false);
+  assert.equal(sameJson([], undefined), false);
 });
 
 test('gridValue: 숫자 칸 · 속도 칸 · 빈 줄', () => {

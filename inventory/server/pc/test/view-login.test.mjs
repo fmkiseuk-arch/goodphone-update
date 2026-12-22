@@ -93,6 +93,16 @@ test('login_first_focus_without_name: 기억한 이름이 없으면 빈 이름 �
   assert.equal(admin.doc.activeElement, admin.byId('login-admin-pin'));
 });
 
+test('login_pins_not_offered_to_browser: 비밀번호 칸은 브라우저가 저장하자고 묻지 않는 칸이에요(점검 PCADMIN-3 · WEBREAL-1)', () => {
+  // 같이 쓰는 PC에서 브라우저가 비밀번호를 저장하면 다음 사람이 [로그인]만 눌러도 앞 사람으로 들어가요. autocomplete가 'off'면
+  // 크롬이 그래도 저장할지 물어요('one-time-code'면 묻지 않아요). 글자를 가리는 칸(password)은 그대로예요.
+  for (const [role, id] of [['office', 'login-pin'], ['staff', 'login-pin'], ['admin', 'login-admin-pin']]) {
+    const pin = draw({ 'gp.pc.role': role }).byId(id);
+    assert.equal(pin.attrs.type, 'password', role);
+    assert.equal(pin.attrs.autocomplete, 'one-time-code', role);
+  }
+});
+
 /**
  * 가짜 화면에 로그인 화면을 그리고 [로그인](submit)까지 눌러 봐요. 가짜 fetch는 부른 횟수와 보낸 몸을 세고 400을
  * 돌려줘요. fill(byId)로 칸을 채운 뒤 보내고, 끝나면 브라우저 값들을 되돌려요.
@@ -202,4 +212,48 @@ test('login_normal_submit_sends_once: 이름과 비밀번호가 있으면 그대
   });
   assert.equal(admin.sent.length, 1);
   assert.deepEqual(admin.sent[0].body, { as: 'admin', pin: 'abc12345' });
+});
+
+test('login_says_it_is_working: 답을 기다리는 동안 로그인하는 중이라고 말하고, 30초 뒤에는 그만두고 까닭을 말해요(점검 PCADMIN-7)', async () => {
+  const keep = {
+    document: globalThis.document, Node: globalThis.Node, localStorage: globalThis.localStorage, fetch: globalThis.fetch,
+    setTimeout: globalThis.setTimeout,
+  };
+  const doc = { activeElement: null, title: '' };
+  doc.createElement = tag => new FakeNode(doc, tag);
+  doc.createTextNode = text => new FakeNode(doc, '#text', text);
+  globalThis.document = doc;
+  globalThis.Node = FakeNode;
+  globalThis.localStorage = { getItem: k => (k === 'gp.pc.role' ? 'staff' : null), setItem() {} };
+  // 답이 오지 않는 줄: 그만두라는 신호(AbortController)가 와야 실패로 끝나요.
+  let sent = 0;
+  globalThis.fetch = (url, init) => new Promise((_, no) => {
+    sent += 1;
+    init.signal?.addEventListener('abort', () => no(new Error('abort')));
+  });
+  const timers = [];
+  globalThis.setTimeout = (fn, ms) => timers.push([fn, ms]);
+  const settle = async () => { for (let i = 0; i < 5; i += 1) await new Promise(r => keep.setTimeout.call(globalThis, r, 0)); };
+  try {
+    const root = new FakeNode(doc, 'root');
+    renderLogin(root, () => {});
+    const byId = id => root.all().find(el => el.id === id);
+    byId('login-name').value = '가나다';
+    byId('login-pin').value = '135790';
+    const btn = root.all().find(el => el.tag === 'button' && el.attrs.type === 'submit');
+    const message = root.all().find(el => el.attrs.class === 'login-message');
+    root.all().find(el => el.tag === 'form').handlers.submit({ preventDefault() {} });
+    await settle();
+    assert.equal(sent, 1);
+    assert.equal(message.textContent, '로그인하는 중이에요…');
+    assert.equal(btn.disabled, true);
+    // 시간 제한은 출퇴근을 기다리는 8초보다 넉넉한 30초예요.
+    assert.deepEqual(timers.map(t => t[1]), [30_000]);
+    timers[0][0]();
+    await settle();
+    assert.equal(message.textContent, '서버에 닿지 않아요. 잠깐 뒤 다시 해 주세요');
+    assert.equal(btn.disabled, false);
+  } finally {
+    Object.assign(globalThis, keep);
+  }
 });

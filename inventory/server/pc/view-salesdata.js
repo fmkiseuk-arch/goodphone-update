@@ -5,7 +5,7 @@ import { api } from './api.js';
 import { h, clear, askYes, downloadBlob } from './dom.js';
 import {
   runText, runSummary, changeKindOf, changeText, GRID_COLS, gridRows, gridValue, hideItems, importAdmin,
-  fmtKst, nameChoices, agencyRows, hideValue, exportAdmin, adminFileName, importQuestion, importBackupNote,
+  fmtKst, nameChoices, agencyRows, hideValue, exportAdmin, adminFileName, importQuestion, importBackupNote, sameJson,
 } from './logic.js';
 import { gridEditor } from './sales-grid.js';
 import { sales, load } from './sales-data.js';
@@ -18,11 +18,15 @@ const POLL_MS = 3000;
 
 /** 마디 하나: 제목 + (몸 밖에 남는 알림 글) + 몸. reload()가 몸만 다시 그려요.
  *  다시 그리기가 겹치면(빨리 두 번 저장 등) 마지막 것만 몸에 붙어요: 그리기에는 몸 대신 `append`·`isConnected`만
- *  있는 창을 주고, 더 새 그리기가 시작되면 앞 창은 붙이지 않고 `isConnected`도 거짓이에요(앞 그리기의 타이머도 멈춰요). */
+ *  있는 창을 주고, 더 새 그리기가 시작되면 앞 창은 붙이지 않고 `isConnected`도 거짓이에요(앞 그리기의 타이머도 멈춰요).
+ *  못 그렸으면 그 까닭을 몸에 적어요. 저장 안 한 것이 있는 마디(unsaved)면 앞 몸을 도로 보여 주고 까닭은 알림 글에 붙여요(점검
+ *  PCADMIN-5: 적던 칸과 [저장]이 사라지고 되돌릴 길이 없었어요). */
 function section(id, title, draw) {
   const msg = h('p', { class: 'sub', id: `${id}Msg`, role: 'status' });
   const body = h('div', { class: 'section-body' });
   let gen = 0;
+  // 끝까지 그린 마지막 몸.
+  let drawn = [];
   const reload = async () => {
     const my = ++gen;
     clear(body);
@@ -36,11 +40,19 @@ function section(id, title, draw) {
     };
     try {
       await draw(view, msg);
+      if (my === gen) drawn = [...body.childNodes];
     } catch (e) {
-      if (my === gen) body.append(h('p', { class: 'error' }, e.message));
+      if (my !== gen) return;
+      if (drawn.length && sec.unsaved && sec.unsaved() > 0) {
+        body.replaceChildren(...drawn);
+        msg.textContent = [msg.textContent, `화면을 다시 읽지 못했어요: ${e.message}`].filter(Boolean).join(' · ');
+        return;
+      }
+      body.append(h('p', { class: 'error' }, e.message));
     }
   };
-  return { el: h('section', { class: 'settings sd', id }, h('h2', {}, title), msg, body), body, msg, reload };
+  const sec = { el: h('section', { class: 'settings sd', id }, h('h2', {}, title), msg, body), body, msg, reload };
+  return sec;
 }
 
 /** 받기 기록 표: 줄마다 시작 · 누가 · 결과 · 걸린 시간 · 받기 수 · 달라진 것, 문제 글은 그 줄 아래 작은 글. */
@@ -123,6 +135,9 @@ const HIDE_KINDS = ['단말', '요금제', '카드', '보험', '부가', '유선
 const HIDE_CARS = [['SKT', 'SK'], ['KT', 'KT'], ['LGUPLUS', 'LG']];
 const HIDE_WCARS = [['SKB', 'SK 유선'], ['KT', 'KT 유선'], ['LGUPLUS', 'LG 유선']];
 
+/** ④~⑫ 표를 연 뒤 다른 PC · 다른 탭이 그 표를 저장했을 때(점검 PCADMIN-8 · SRVSALES-9): 저장하지 않고, 적던 줄은 그대로 둬요. */
+const GRID_CHANGED = '다른 곳에서 먼저 저장했어요. 이 표를 적어 둔 뒤 화면을 다시 열어 주세요';
+
 const cellText = v => (v === null || v === undefined ? '' : String(v));
 
 /** ⑧ 보험 줄: 자료의 보험 전부(insfix·숨김 없이 계산한 자동 값을 흐린 글로) + 자료에 없는 고친 줄. */
@@ -159,7 +174,11 @@ function adminSections() {
   };
 
   const grids = GRID_SECTIONS.map(([id, title, key, note]) => {
+    let grid = null;
     const sec = section(id, title, async (body, msg) => {
+      grid = null;
+      // 이 표를 그린 값(과 여기서 보냈는데 답을 못 받은 값). 서버 값이 이 가운데 없으면 다른 곳에서 먼저 저장한 거예요.
+      let mine = [vals[key]];
       let rows = gridRows(key, vals[key]);
       let ph = null;
       if (key === 'insfix') ({ rows, ph } = insRows(vals));
@@ -169,24 +188,44 @@ function adminSections() {
         body.append(h('p', { class: 'empty' }, '자료를 아직 받지 않아서 보험 줄이 없어요'));
         return;
       }
-      body.append(gridEditor({
+      grid = gridEditor({
         cols: GRID_COLS[key], rows, ph, fixedRows,
-        onSave: async r => {
+        onSave: async (r, saved) => {
           const g = gridValue(key, r);
           if (g.error) {
             msg.textContent = g.error;
             return;
           }
-          if (await saveKey(key, g.value, msg)) sec.reload();
+          // 저장은 표를 통째로 바꿔요. 바로 앞에 다시 읽어 견줘서, 다른 곳이 넣은 줄을 말없이 지우지 않아요.
+          let fresh;
+          try {
+            fresh = (await api('GET', '/sales/admin')).values || {};
+          } catch (e) {
+            msg.textContent = e.message;
+            return;
+          }
+          if (!mine.some(v => sameJson(v, fresh[key]))) {
+            msg.textContent = GRID_CHANGED;
+            return;
+          }
+          mine.push(g.value);
+          if (!(await saveKey(key, g.value, msg))) return;
+          mine = [g.value];
+          // 저장하는 사이 더 적은 줄이 있으면 다시 그리지 않아요(그 줄이 사라져요).
+          if (!saved()) sec.reload();
         },
-      }));
+      });
+      body.append(grid);
     });
+    sec.unsaved = () => (grid ? grid.unsaved() : 0);
     return sec;
   });
 
   // ⑥이 그려지면 채워요: 아직 저장하지 않은 체크가 있는지, 지금 고른 종류·통신사·찾기 글 그대로 목록만 다시 그리기.
   let hideDirty = () => false;
   let hideRedraw = () => {};
+  // ⑥에서 저장된 것과 다르게 바꾸고 아직 저장하지 않은 체크 수(떠날 때 물어요).
+  let hideUnsaved = () => 0;
 
   const hide = section('sdHide', '⑥ 보이기·숨기기', async (body, msg) => {
     const kind = h('select', { id: 'sdHideKind', 'aria-label': '종류' }, HIDE_KINDS.map(k => h('option', { value: k }, k)));
@@ -235,6 +274,10 @@ function adminSections() {
     car.addEventListener('change', pick);
     find.addEventListener('input', draw);
     const save = async () => {
+      // 누른 때의 종류와 체크만 저장해요. 답을 기다리는 사이 다른 종류를 고르거나 더 바꾼 체크는 섞이지 않고 그대로 남아요(점검
+      // PCADMIN-5: 누른 바로 뒤 종류를 바꾸면 '저장했어요'라면서 저장되지 않았어요).
+      const at = kind.value;
+      const sent = new Map(pending);
       // 화면을 연 뒤 받기(또는 다른 창)가 숨긴 항목이 다시 보이지 않게, 저장 바로 앞에 관리 값을 다시 읽고
       // 여기서 바꾼 체크만 얹어요(실무자 점검 ADMIN-5).
       let fresh;
@@ -245,12 +288,18 @@ function adminSections() {
         return;
       }
       vals = fresh;
-      if (await saveKey('hide', hideValue(vals.hide, kind.value, pending), msg)) pending.clear();
+      if ((await saveKey('hide', hideValue(vals.hide, at, sent), msg)) && kind.value === at) {
+        for (const [key, on] of sent) if (pending.get(key) === on) pending.delete(key);
+      }
       if (!body.isConnected) return;
       items = hideItems(sales.snap, kind.value, car.value);
       draw();
     };
     hideDirty = () => pending.size > 0;
+    hideUnsaved = () => {
+      const hid = hiddenNow();
+      return [...pending].filter(([k, on]) => on === hid.has(k)).length;
+    };
     hideRedraw = () => {
       if (!body.isConnected) return;
       items = hideItems(sales.snap, kind.value, car.value);
@@ -385,6 +434,8 @@ function adminSections() {
       vals = fresh;
       hideRedraw();
     },
+    /** ④~⑫에서 고치고 아직 저장하지 않은 줄 · 체크 수. */
+    unsaved: () => grids.reduce((n, g) => n + g.unsaved(), hideUnsaved()),
   };
 }
 
@@ -482,8 +533,15 @@ function namesSection() {
       }, label)));
     };
 
-    // 저장하는 동안 [저장]을 잠가요(빨리 두 번 눌러도 한 번만 보내요).
+    /** 지금 표에 적은 것(저장 답이 온 뒤 누른 때와 견줘요). */
+    const typedNow = () => JSON.stringify([rows, [...agencyOn].sort()]);
+    // 저장하는 동안 [저장]과 종류 단추를 잠가요: 빨리 두 번 눌러도 한 번만 보내고, 답이 오기 전에 다른 종류에 다녀와 저장하기 전 이름을
+    // 보거나(그대로 저장하면 되돌아가요) 물음 창이 떠 있는 사이 표가 새로 그려져 보이는 표와 보내는 종류가 달라지지 않게요(점검 PCADMIN-5).
     let saving = false;
+    const lock = (on, btn) => {
+      saving = on;
+      for (const b of [...kinds.childNodes, btn]) if (b) b.disabled = on;
+    };
     const save = async ev => {
       if (saving) return;
       let out;
@@ -497,16 +555,22 @@ function namesSection() {
         }
         out = filled;
       }
-      saving = true;
       const btn = ev && ev.currentTarget;
-      if (btn) btn.disabled = true;
+      lock(true, btn);
+      const at = kind;
+      const sent = typedNow();
       try {
-        const r = await api('PUT', `/ledger/names/${encodeURIComponent(kind)}`, { rows: out });
+        const r = await api('PUT', `/ledger/names/${encodeURIComponent(at)}`, { rows: out });
         msg.textContent = `저장했어요(${r.n}줄)`;
       } catch (e) {
         msg.textContent = e.message;
-        saving = false;
-        if (btn) btn.disabled = false;
+        lock(false, btn);
+        return;
+      }
+      // 저장하는 사이 더 적은 줄이 있으면 다시 그리지 않아요(그 줄이 사라져요, 점검 PCADMIN-5).
+      if (typedNow() !== sent) {
+        data.names[at] = out;
+        lock(false, btn);
         return;
       }
       dirty = false;
@@ -624,6 +688,7 @@ function namesSection() {
       h('p', { class: 'sub' }, '장부의 식은 장부가 쓰는 짧은 이름으로 찾아요. 이름표가 비어도 접수는 되고, 그 칸에는 우리 이름이 그대로 들어가요.'),
       head, kinds, area);
   });
+  sec.unsaved = () => (dirty ? 1 : 0);
   return sec;
 }
 
@@ -722,31 +787,45 @@ export async function renderSalesData(root, ctx) {
   };
   // ⑮ 서식지(판매 ③): 개통실은 장 확인, 관리자는 위치표 넣기·설정까지.
   const forms = formsSection(section, ctx);
+  // 저장 안 한 줄 수를 맡겨요: 메뉴로 떠날 때 · [로그아웃] · 창을 닫을 때 물어요(점검 PCADMIN-4 · SRVSALES-X1 · HANDOFFICE-2).
+  // ⑯ 단가표 설정은 다른 메뉴에 다녀와도 남아서 여기서는 세지 않아요(ADMIN-11, 로그아웃과 창 닫기는 따로 물어요).
+  const typed = [forms.unsaved];
+  if (ctx.setLeave) ctx.setLeave(() => typed.reduce((n, count) => n + count(), 0));
   addJumps([runs.el, changes.el]);
   root.append(h('h2', { class: 'sd-title' }, '자료 · 제로노트 받기'), summary, jumps, runs.el, changes.el);
 
   if (admin) {
+    let sourceTyped = () => 0;
     const source = section('sdSource', '③ 제로노트 주소', async (body, msg) => {
+      sourceTyped = () => 0;
       const s = await api('GET', '/sales/source');
       const input = h('input', {
         id: 'sdBase', type: 'text', autocomplete: 'off', maxlength: 200, value: s.base || '', placeholder: '사이트 주소',
       });
+      const now = h('span', { class: 'sd-now' }, s.base || '(비어 있음)');
+      sourceTyped = () => (input.value.trim() !== (s.base || '') ? 1 : 0);
       const save = async () => {
+        const sent = input.value.trim();
         try {
-          await api('PUT', '/sales/source', { base: input.value.trim() });
+          await api('PUT', '/sales/source', { base: sent });
           msg.textContent = '저장했어요';
         } catch (e) {
           msg.textContent = e.status === 400 ? '주소 모양이 맞지 않아요 — https로 시작하는 사이트 주소만 적어요' : e.message;
           return;
         }
-        source.reload();
+        if (input.value.trim() === sent) source.reload();
+        else {
+          // 저장하는 사이 더 고친 주소가 있으면 다시 그리지 않아요(그 글이 사라져요, 점검 PCADMIN-5).
+          s.base = sent;
+          now.textContent = sent || '(비어 있음)';
+        }
         runs.reload();
       };
       input.addEventListener('keydown', e => {
         if (e.key === 'Enter') save();
       });
       body.append(
-        h('p', {}, '지금 값: ', h('span', { class: 'sd-now' }, s.base || '(비어 있음)')),
+        h('p', {}, '지금 값: ', now),
         h('div', { class: 'row' },
           h('label', { for: 'sdBase', class: 'inline' }, '주소'), input,
           h('button', { type: 'button', class: 'primary', on: { click: save } }, '저장')),
@@ -756,6 +835,7 @@ export async function renderSalesData(root, ctx) {
     onFetchEnd = parts.fetched;
     const names = namesSection();
     const price = priceSection(section);
+    typed.push(() => sourceTyped(), parts.unsaved, names.unsaved);
     addJumps([source.el, ...parts.els, names.el, forms.el, price.el]);
     root.append(source.el, h('h2', { class: 'sd-title' }, '관리 값 고치기(관리자)'), ...parts.els,
       h('h2', { class: 'sd-title' }, '판매 장부(관리자)'), names.el, h('h2', { class: 'sd-title' }, '서식지 인쇄'), forms.el,

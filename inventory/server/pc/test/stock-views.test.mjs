@@ -83,6 +83,7 @@ class FakeNode {
   }
   replaceWith(kid) {
     const p = this.parent;
+    if (!p) return;
     if (kid.parent) kid.parent.removeChild(kid);
     kid.parent = p;
     p.children[p.children.indexOf(this)] = kid;
@@ -1653,6 +1654,410 @@ test('model_rename_other_errors_still_toast', async () => {
   });
 });
 
+/** [모델 표]를 띄워요(가상폰 A 한 줄). 고치면 고친 줄과 채울 수 있는 원가 대기 수(fill)를 답해요. */
+function modelsRoute(fill = 0) {
+  return (method, path, sent) => {
+    if (method === 'GET' && path.startsWith('/models')) return { status: 200, data: { model_names: [modelName(['블랙'])] } };
+    if (method === 'PATCH' && path === '/model-names/3') {
+      return { status: 200, data: { ...modelName(['블랙']), ...sent, cost_wait_fill: fill } };
+    }
+    if (method === 'POST' && path === '/model-names') {
+      return { status: 200, data: { model_name_id: 9, capacity: null, ...sent, colours: [], cost_wait_fill: 0 } };
+    }
+    if (method === 'POST' && path === '/models/import') {
+      return { status: 200, data: { add_names: 1, add_colours: 1, change: 0, same: 0, bad: [] } };
+    }
+    throw new Error(`모르는 요청이에요: ${method} ${path}`);
+  };
+}
+
+test('models_register_unsaved_count_for_menu_leave', async () => {
+  // 설치 전 점검 PCADMIN-4 · PCSTOCK-4 · HANDOFFICE-2: [거래처]처럼 저장 안 한 줄 수를 맡겨서, 메뉴 · [로그아웃] · 창 닫기 때 물어요.
+  // 붙여넣기 칸의 글과 새 모델명 칸에 적은 것도 하나씩 세요. 저장했거나 비웠으면 세지 않아요(거짓으로 묻지 않게).
+  const { renderModels } = await import('../view-models.js');
+  await withPage(modelsRoute(), async page => {
+    let leave = null;
+    await renderModels(page.root, { ...CTX, setLeave: fn => { leave = fn; } });
+    assert.equal(typeof leave, 'function');
+    assert.equal(leave(), 0);
+    page.type(page.root.querySelector('input[data-field="release_price"]'), '1200000');
+    assert.equal(leave(), 1);
+    await page.click(page.button('저장'));
+    await page.settle();
+    assert.deepEqual(page.sends(), [{ method: 'PATCH', path: '/model-names/3', body: { release_price: 1200000 } }]);
+    assert.equal(leave(), 0, '저장한 줄은 세지 않아요');
+    const paste = page.root.querySelector('#models-paste');
+    page.type(paste, 'SM-T002N | 가상폰 B | 블랙 | 900000');
+    assert.equal(leave(), 1, '붙여넣기 칸에 적은 글');
+    page.type(paste, '  \n');
+    assert.equal(leave(), 0);
+    for (const id of ['new-model-name', 'new-model-pet', 'new-model-cap', 'new-model-price']) {
+      const input = page.root.querySelector(`#${id}`);
+      page.type(input, '가');
+      assert.equal(leave(), 1, `${id}에 적은 글`);
+      page.type(input, '');
+    }
+    assert.equal(leave(), 0);
+    // 새 모델명을 만들면 칸이 비어서 묻지 않아요.
+    page.type(page.root.querySelector('#new-model-name'), 'SM-T003N');
+    assert.equal(leave(), 1);
+    await page.click(page.button('새 모델명'));
+    await page.settle();
+    assert.equal(leave(), 0);
+  });
+  await withPage(modelsRoute(), async page => {
+    await renderModels(page.root, CTX);
+    assert.equal(page.root.querySelector('p.error'), null);
+  });
+});
+
+test('model_paste_over_500_lines_says_to_split', async () => {
+  // 설치 전 점검 PCADMIN-11: 서버는 빈 줄이 아닌 줄을 500개까지 받아요. 넘으면 보내지 않고 나눠 넣으라고 말해요(전에는
+  // '보낸 내용이 맞지 않아요'뿐이라 틀린 줄을 찾았어요).
+  const { renderModels } = await import('../view-models.js');
+  await withPage(modelsRoute(), async page => {
+    await renderModels(page.root, CTX);
+    const label = page.root.querySelectorAll('label').find(el => el.attrs.for === 'models-paste');
+    assert.equal(label.textContent, '한 줄에 모델명 | 펫네임 | 색상 | 출고가 (한 번에 500줄까지)');
+    const lines = n => Array.from({ length: n }, (_, i) => `SM-T${String(i).padStart(3, '0')}N | 가상폰 | 블랙 | 900000`);
+    const paste = page.root.querySelector('#models-paste');
+    page.type(paste, lines(501).join('\n'));
+    await page.click(page.button('미리 보기'));
+    await page.settle();
+    assert.deepEqual(page.sends(), [], '500줄이 넘으면 보내지 않아요');
+    const out = page.root.querySelector('div.paste-result');
+    assert.equal(out.textContent, '한 번에 500줄까지 넣을 수 있어요(지금 501줄). 나눠서 넣어 주세요');
+    assert.equal(paste.value.split('\n').length, 501, '붙여 넣은 글은 그대로 있어요');
+    // 빈 줄은 세지 않아요(서버와 같아요).
+    const ok = `\n${lines(500).join('\r\n')}\n  \n\n`;
+    page.type(paste, ok);
+    await page.click(page.button('미리 보기'));
+    await page.settle();
+    assert.deepEqual(page.sends(), [{ method: 'POST', path: '/models/import', body: { text: ok, apply: false } }]);
+  });
+});
+
+test('model_blank_new_name_says_and_sends_nothing', async () => {
+  // 설치 전 점검 HANDOFFICE-9: 모델명을 비우고 [새 모델명]을 누르면 무엇을 적어야 하는지 말하고 보내지 않아요.
+  const { renderModels } = await import('../view-models.js');
+  await withPage(modelsRoute(), async page => {
+    await renderModels(page.root, CTX);
+    page.type(page.root.querySelector('#new-model-name'), '   ');
+    page.type(page.root.querySelector('#new-model-price'), '900000');
+    await page.click(page.button('새 모델명'));
+    await page.settle();
+    assert.deepEqual(page.sends(), []);
+    assert.deepEqual(page.toasts(), ['모델명을 적어 주세요']);
+    assert.equal(page.root.querySelector('#new-model-price').value, '900000', '적던 다른 칸은 그대로예요');
+  });
+});
+
+test('model_double_clicks_do_one_thing', async () => {
+  // 설치 전 점검 HANDOFFICE-6: 빨리 두 번 눌러도 한 번만 보내고 물음 창도 하나예요. [찾기]를 두 번 눌러도 표는 하나예요.
+  const { renderModels } = await import('../view-models.js');
+  await withPage(modelsRoute(3), async page => {
+    await renderModels(page.root, CTX);
+    page.type(page.root.querySelector('input[data-field="release_price"]'), '1200000');
+    const save = page.button('저장');
+    const first = page.click(save);
+    const second = page.click(save);
+    await page.settle();
+    assert.equal(page.sends().filter(c => c.method === 'PATCH').length, 1);
+    assert.equal(page.body.children.filter(el => el.tag === 'dialog').length, 1, '원가 대기를 묻는 창은 하나예요');
+    await page.click(page.button('아니요', page.dialog()));
+    await Promise.all([first, second]);
+    await page.settle();
+    assert.equal(page.dialog(), null);
+    assert.deepEqual(page.toasts(), ['저장했어요']);
+    // 끝난 뒤에는 다시 누를 수 있어요.
+    page.type(page.root.querySelector('input[data-field="release_price"]'), '1300000');
+    const again = page.click(page.button('저장'));
+    await page.settle();
+    await page.click(page.button('아니요', page.dialog()));
+    await again;
+    assert.equal(page.sends().filter(c => c.method === 'PATCH').length, 2);
+  });
+  await withPage(modelsRoute(), async page => {
+    await renderModels(page.root, CTX);
+    page.type(page.root.querySelector('#new-model-name'), 'SM-T003N');
+    const create = page.button('새 모델명');
+    await Promise.all([page.click(create), page.click(create)]);
+    await page.settle();
+    assert.equal(page.sends().length, 1);
+    assert.deepEqual(page.toasts(), ['새 모델명을 만들었어요']);
+    const find = page.button('찾기');
+    await Promise.all([page.click(find), page.click(find)]);
+    await page.settle();
+    assert.equal(page.root.querySelectorAll('table.models').length, 1);
+  });
+});
+
+/** 보내는 요청(method)의 답을 붙드는 route. route.saveHeld(page, more, text): 단추(처음은 [저장])를 누르고, 답을 기다리는 사이 more()를
+ *  한 뒤 답해요. 물음 창이 뜨는 단추면 more()가 창에 답해요. */
+function heldRoute(method, answer) {
+  let held = null;
+  const route = async (m, path, sent) => {
+    if (m === method) await held;
+    return answer(m, path, sent);
+  };
+  route.saveHeld = async (page, more, text = '저장') => {
+    let release;
+    held = new Promise(done => { release = done; });
+    const saving = page.click(page.button(text));
+    await page.settle();
+    await more();
+    release();
+    await saving;
+    await page.settle();
+  };
+  return route;
+}
+
+test('model_typed_while_saving_stays', async () => {
+  // 설치 전 점검 PCADMIN-5: [저장]의 답을 기다리는 사이 그 줄에 더 적은 칸은 새 줄에 그대로 옮겨요(전에는 말없이 옛 값으로 돌아가고
+  // 떠날 때도 묻지 않았어요). 다음 [저장]은 남은 칸만 보내요.
+  const { renderModels } = await import('../view-models.js');
+  let saved = modelName(['블랙']);
+  const route = heldRoute('PATCH', (method, path, sent) => {
+    if (method === 'GET') return { status: 200, data: { model_names: [saved] } };
+    saved = { ...saved, ...sent };
+    return { status: 200, data: { ...saved, cost_wait_fill: 0 } };
+  });
+  await withPage(route, async page => {
+    let leave = null;
+    await renderModels(page.root, { ...CTX, setLeave: fn => { leave = fn; } });
+    const cell = field => page.root.querySelector(`input[data-field="${field}"]`);
+    const sent = () => page.sends().at(-1).body;
+    page.type(cell('release_price'), '1200000');
+    await route.saveHeld(page, () => {
+      page.type(cell('capacity'), '512GB');
+      globalThis.document.activeElement = cell('capacity');
+    });
+    assert.deepEqual(sent(), { release_price: 1200000 });
+    assert.equal(cell('capacity').value, '512GB', '저장하는 사이 적은 용량이 옛 값으로 돌아갔어요');
+    assert.equal(cell('capacity').focused, true, '적던 칸에서 커서가 빠졌어요');
+    assert.equal(cell('release_price').value, '1200000');
+    assert.equal(leave(), 1, '떠날 때 묻지 않아요');
+    assert.equal(page.root.querySelector('p.dirty-note').textContent, '저장 안 한 줄 1개');
+    // 같은 칸을 더 고쳐도 남아요.
+    await route.saveHeld(page, () => page.type(cell('capacity'), '1TB'));
+    assert.deepEqual(sent(), { capacity: '512GB' });
+    assert.equal(cell('capacity').value, '1TB');
+    assert.equal(leave(), 1);
+    // 누른 뒤 손대지 않은 칸은 저장된 값이에요(그사이 다른 PC에서 바꾼 펫네임). 저장 안 한 것으로 세지 않아요.
+    saved = { ...saved, pet_name: '가상폰 A2' };
+    await route.saveHeld(page, () => {});
+    assert.deepEqual(sent(), { capacity: '1TB' });
+    assert.equal(cell('pet_name').value, '가상폰 A2');
+    assert.equal(leave(), 0);
+    assert.equal(page.root.querySelector('p.dirty-note').textContent, '');
+  });
+});
+
+test('model_typed_while_saving_is_not_hidden_by_no_price_filter', async () => {
+  // '출고가가 없는 것만'을 켠 채 출고가를 저장하면 그 줄은 숨어요. 저장하는 사이 더 적은 칸이 있으면 숨기지 않아요(보이지 않는 줄을 저장
+  // 안 했다고 묻지 않게).
+  const { renderModels } = await import('../view-models.js');
+  let saved = { ...modelName(['블랙']), release_price: null };
+  const route = heldRoute('PATCH', (method, path, sent) => {
+    if (method === 'GET') return { status: 200, data: { model_names: [saved] } };
+    saved = { ...saved, ...sent };
+    return { status: 200, data: { ...saved, cost_wait_fill: 0 } };
+  });
+  await withPage(route, async page => {
+    await renderModels(page.root, CTX);
+    const cell = field => page.root.querySelector(`input[data-field="${field}"]`);
+    const hidden = () => page.root.querySelector('tr[data-model-name="3"]').classList.contains('gone');
+    const only = page.root.querySelector('#models-noprice');
+    only.checked = true;
+    only.dispatchEvent({ type: 'change', bubbles: true });
+    assert.equal(hidden(), false);
+    page.type(cell('release_price'), '1200000');
+    await route.saveHeld(page, () => page.type(cell('capacity'), '512GB'));
+    assert.equal(cell('capacity').value, '512GB');
+    assert.equal(hidden(), false, '저장 안 한 칸이 있는 줄을 숨겼어요');
+    await route.saveHeld(page, () => {});
+    assert.equal(hidden(), true, '모두 저장했으면 전처럼 숨어요');
+  });
+});
+
+test('new_model_typed_while_creating_stays', async () => {
+  // 설치 전 점검 PCADMIN-5: [새 모델명]의 답을 기다리는 사이 적기 시작한 다음 모델명은 지우지 않아요. 손대지 않은 칸만 비워요.
+  const { renderModels } = await import('../view-models.js');
+  const route = heldRoute('POST', modelsRoute());
+  await withPage(route, async page => {
+    let leave = null;
+    await renderModels(page.root, { ...CTX, setLeave: fn => { leave = fn; } });
+    const cell = id => page.root.querySelector(`#new-model-${id}`);
+    page.type(cell('name'), 'SM-T003N');
+    page.type(cell('price'), '900000');
+    page.type(cell('kind'), '태블릿');
+    await route.saveHeld(page, () => page.type(cell('name'), 'SM-T004N'), '새 모델명');
+    assert.equal(page.sends()[0].body.model_name, 'SM-T003N');
+    assert.equal(cell('name').value, 'SM-T004N', '만드는 사이 적은 다음 모델명이 지워졌어요');
+    assert.deepEqual([cell('price').value, cell('kind').value], ['', '휴대폰']);
+    assert.equal(leave(), 1);
+    await route.saveHeld(page, () => page.type(cell('kind'), '워치'), '새 모델명');
+    assert.deepEqual([cell('name').value, cell('kind').value], ['', '워치']);
+    assert.equal(leave(), 0);
+  });
+});
+
+/** 가상폰 A(3번) 한 줄뿐인 [모델 표]에서 붙여넣기를 해 봐요. db.names는 다음에 읽을 표, db.down(method, path)이 참이면 그 요청만 503이에요.
+ *  page.put(more, asks): 가상폰 B(4번)를 붙여 넣고 [넣기]를 누른 뒤, 답이 오기 전에 more()를 해요(asks면 고친 줄을 버릴지 묻는 창에 [예]). */
+async function pasteOnModels(work) {
+  const { renderModels } = await import('../view-models.js');
+  const added = { ...modelName(['블랙']), model_name_id: 4, model_name: 'SM-T002N', pet_name: '가상폰 B' };
+  const db = { added, names: [modelName(['블랙'])], down: () => false };
+  const route = heldRoute('POST', (method, path, sent) => {
+    if (db.down(method, path)) return { status: 503, data: { error: { code: 'busy', message: '잠깐 뒤 다시 해 주세요' } } };
+    if (method === 'GET' && path.startsWith('/models')) return { status: 200, data: { model_names: db.names } };
+    if (method === 'GET' && path === '/cost-wait') return { status: 200, data: { total: 0, groups: [] } };
+    if (method === 'GET' && path === '/suppliers') return { status: 200, data: { suppliers: [] } };
+    return modelsRoute()(method, path, sent);
+  });
+  await withPage(route, async page => {
+    await renderModels(page.root, { ...CTX, setLeave: fn => { page.leave = fn; } });
+    page.row = id => page.root.querySelector(`tr[data-model-name="${id}"]`);
+    page.cell = (field, id = 3) => page.row(id).querySelector(`input[data-field="${field}"]`);
+    page.order = () => page.root.querySelectorAll('tr[data-model-name]').map(tr => tr.dataset.modelName);
+    page.put = async (more, asks = false) => {
+      page.type(page.root.querySelector('#models-paste'), 'SM-T002N | 가상폰 B | 블랙 | 900000');
+      await page.click(page.button('미리 보기'));
+      await page.settle();
+      await route.saveHeld(page, async () => {
+        assert.equal(page.dialog() !== null, asks, '고친 줄을 버릴지 묻는 창');
+        if (asks) await page.click(page.button('예', page.dialog()));
+        await page.settle();
+        more();
+      }, '넣기');
+    };
+    await work(page, db);
+  });
+}
+
+test('model_typed_while_pasting_stays', async () => {
+  // 설치 전 점검 PCADMIN-5: 붙여넣기 [넣기]가 끝나면 표를 다시 읽어요. 누른 뒤 표에 적은 칸은 새 표의 그 줄에 그대로 있어요(전에는 말없이
+  // 사라졌고 떠날 때도 묻지 않았어요). 누르기 전에 고친 값은 전처럼 먼저 묻고, [예]면 버려요.
+  await pasteOnModels(async (page, db) => {
+    page.type(page.cell('pet_name'), '버릴 이름');
+    await page.put(() => {
+      page.type(page.cell('capacity'), '512GB');
+      globalThis.document.activeElement = page.cell('capacity');
+      db.names = [db.added, { ...modelName(['블랙']), release_price: 1100000 }];
+    }, true);
+    assert.deepEqual(page.toasts(), ['넣었어요']);
+    assert.deepEqual(page.order(), ['4', '3'], '넣은 모델이 표에 없어요');
+    assert.equal(page.cell('capacity').value, '512GB', '넣는 사이 적은 용량이 사라졌어요');
+    assert.equal(page.cell('capacity').focused, true, '적던 칸에서 커서가 빠졌어요');
+    assert.equal(page.cell('pet_name').value, '가상폰 A', '[예]로 버린 값이에요');
+    assert.equal(page.cell('release_price').value, '1100000', '손대지 않은 칸은 새로 읽은 값이에요');
+    assert.equal(page.leave(), 1, '떠날 때 묻지 않아요');
+    assert.equal(page.root.querySelector('p.dirty-note').textContent, '저장 안 한 줄 1개');
+    await page.click(page.button('저장', page.row(3)));
+    await page.settle();
+    assert.deepEqual(page.sends().at(-1).body, { capacity: '512GB' });
+    assert.equal(page.leave(), 0);
+  });
+});
+
+test('model_typed_while_pasting_stays_when_its_row_is_not_in_the_new_table', async () => {
+  // 찾는 글을 바꿔 적어 둔 채 [넣기]를 누르면 새 표에 그 줄이 없을 수 있어요. 적던 줄은 맨 위에 그대로 남고, 저장도 돼요.
+  await pasteOnModels(async (page, db) => {
+    await page.put(() => {
+      page.type(page.cell('capacity'), '512GB');
+      db.names = [db.added];
+    });
+    assert.deepEqual(page.order(), ['3', '4']);
+    assert.equal(page.cell('capacity').value, '512GB', '새 표에 없는 줄에 적은 용량이 사라졌어요');
+    assert.equal(page.leave(), 1);
+    await page.click(page.button('저장', page.row(3)));
+    await page.settle();
+    assert.deepEqual(page.sends().at(-1).body, { capacity: '512GB' });
+    assert.equal(page.leave(), 0);
+    // 적은 것이 없는 줄은 남기지 않아요.
+    await page.put(() => {});
+    assert.deepEqual(page.order(), ['4']);
+  });
+});
+
+test('model_paste_failures_keep_what_was_typed', async () => {
+  // 넣기는 됐는데 표를 다시 읽지 못하면: 적던 줄이 있는 앞 표를 그대로 두고 까닭을 띄워요.
+  const why = '잠깐 뒤 다시 해 주세요';
+  await pasteOnModels(async (page, db) => {
+    await page.put(() => {
+      page.type(page.cell('capacity'), '512GB');
+      db.down = method => method === 'GET';
+    });
+    assert.deepEqual(page.toasts(), ['넣었어요', why]);
+    assert.equal(page.cell('capacity').value, '512GB', '표를 다시 읽지 못하니 적던 용량이 사라졌어요');
+    assert.equal(page.leave(), 1);
+  });
+  // 넣지 못했으면 [예]로 버리기로 한 값도 버리지 않아요.
+  await pasteOnModels(async (page, db) => {
+    page.type(page.cell('pet_name'), '버릴 이름');
+    await page.put(() => { db.down = method => method === 'POST'; }, true);
+    assert.deepEqual(page.toasts(), [why]);
+    assert.equal(page.cell('pet_name').value, '버릴 이름', '넣지 못했는데 고친 값이 사라졌어요');
+    assert.equal(page.button('넣기').disabled, false, '다시 누를 수 없어요');
+  });
+  // 저장 안 한 것이 없는데 표를 읽지 못하면 전처럼 그 자리에 까닭을 적어요.
+  await pasteOnModels(async (page, db) => {
+    await page.put(() => { db.down = method => method === 'GET'; });
+    assert.deepEqual(page.order(), []);
+    assert.equal(page.root.querySelector('p.error').textContent, why);
+  });
+});
+
+// ── 한 대 단추 (설치 전 점검 HANDOFFICE-6) ─────────────────────────────────
+
+test('unit_buttons_double_click_opens_one_dialog', async () => {
+  const { unitActionBar } = await import('../unit-actions.js');
+  const unit = { unit_id: 'u-1', state: 'stock', defect: false, place_id: 1, supplier: { supplier_id: 5 } };
+  const route = (method, path) => {
+    if (method === 'GET' && path === '/suppliers') {
+      return { status: 200, data: { suppliers: [{ supplier_id: 5, name: '가상대리점', active: true }] } };
+    }
+    if (method === 'GET' && path === '/lists') {
+      return { status: 200, data: { places: [{ place_id: 1, name: '가상매장' }, { place_id: 2, name: '가상창고' }] } };
+    }
+    if (method === 'POST' && path === '/units/u-1/return') return { status: 200, data: {} };
+    throw new Error(`모르는 요청이에요: ${method} ${path}`);
+  };
+  await withPage(route, async page => {
+    let drawn = 0;
+    page.root.append(unitActionBar(unit, { session: { role: 'office' } }, { onDone: async () => { drawn += 1; } }));
+    const back = page.button('반품');
+    // [반품]을 두 번 누르고, 거래처를 읽는 사이 [위치 고치기]도 눌러요.
+    const runs = [page.click(back), page.click(back), page.click(page.button('위치 고치기'))];
+    await page.settle();
+    const dialogs = () => page.body.children.filter(el => el.tag === 'dialog');
+    assert.equal(dialogs().length, 1, '물음 창은 하나예요');
+    assert.deepEqual(page.calls.map(c => c.path), ['/suppliers']);
+    page.dialog().querySelector('select').value = '5';
+    await page.click(page.button('확인', page.dialog()));
+    await page.settle();
+    const reason = page.dialog().querySelector('input');
+    page.type(reason, '가상 사유');
+    await page.click(page.button('확인', page.dialog()));
+    await Promise.all(runs);
+    await page.settle();
+    assert.equal(dialogs().length, 0, '답한 뒤 같은 물음이 남지 않아요');
+    assert.deepEqual(page.sends(), [{ method: 'POST', path: '/units/u-1/return', body: { supplier_id: 5, reason: '가상 사유' } }]);
+    assert.equal(drawn, 1);
+    // 끝난 뒤에는(취소했어도) 다시 누를 수 있어요.
+    const cancel = page.click(page.button('위치 고치기'));
+    await page.settle();
+    await page.click(page.button('취소', page.dialog()));
+    await cancel;
+    const more = page.click(back);
+    await page.settle();
+    assert.equal(dialogs().length, 1);
+    await page.click(page.button('취소', page.dialog()));
+    await more;
+  });
+});
+
 // ── [거래처] (점검 FLOWS-3) ────────────────────────────────────────────────
 
 const SUPPLIER = {
@@ -1731,6 +2136,117 @@ test('supplier_registers_unsaved_count_for_menu_leave', async () => {
   await withPage(supplierRoute(0), async page => {
     await renderSuppliers(page.root, CTX);
     assert.equal(page.root.querySelector('p.error'), null);
+  });
+});
+
+test('supplier_typed_while_saving_stays_and_double_click_saves_once', async () => {
+  // 설치 전 점검 PCADMIN-5: [저장]의 답을 기다리는 사이 그 줄에 더 고친 칸은 그대로 남고, 떠날 때 세요. HANDOFFICE-6: 두 번 눌러도 한
+  // 번만 보내요.
+  const { renderSuppliers } = await import('../view-suppliers.js');
+  let saved = { ...SUPPLIER };
+  const route = heldRoute('PATCH', (method, path, sent) => {
+    if (method === 'GET' && path === '/suppliers') return { status: 200, data: { suppliers: [saved] } };
+    if (method === 'GET') return { status: 200, data: { payment_methods: ['여신', '현금'], carriers: ['SKT', 'KT'] } };
+    saved = { ...saved, ...sent };
+    return { status: 200, data: { ...saved, pending_batches: 0 } };
+  });
+  await withPage(route, async page => {
+    let leave = null;
+    await renderSuppliers(page.root, { ...CTX, setLeave: fn => { leave = fn; } });
+    const cell = field => page.root.querySelector(`[data-field="${field}"]`);
+    const pick = (field, value) => {
+      cell(field).value = value;
+      cell(field).dispatchEvent({ type: 'change', bubbles: true });
+    };
+    page.type(cell('name'), ' 가상대리점2 ');
+    await route.saveHeld(page, () => {
+      pick('default_carrier', 'KT');
+      page.click(page.button('저장'));
+    });
+    assert.deepEqual(page.sends(), [{ method: 'PATCH', path: '/suppliers/5', body: { name: '가상대리점2' } }]);
+    assert.equal(page.toasts().length, 1);
+    assert.equal(cell('default_carrier').value, 'KT', '저장하는 사이 고른 통신사가 옛 값으로 돌아갔어요');
+    assert.equal(cell('name').value, '가상대리점2', '저장한 칸은 저장된 글이에요');
+    assert.equal(leave(), 1);
+    // 누른 뒤 손대지 않은 칸은 저장된 값이에요(그사이 다른 PC에서 바꾼 것). 저장 안 한 것으로 세지 않아요.
+    saved = { ...saved, cost_rule: 'release_price', default_payment: '현금', active: false };
+    await route.saveHeld(page, () => {});
+    assert.deepEqual(page.sends().at(-1).body, { default_carrier: 'KT' });
+    assert.deepEqual([cell('cost_rule').value, cell('default_payment').value, cell('active').checked], ['release_price', '현금', false]);
+    assert.equal(leave(), 0);
+    assert.equal(page.root.querySelector('p.dirty-note').textContent, '');
+    // 이 화면을 연 뒤 다른 PC가 새로 만든 결제 방법 · 통신사도 고르는 칸에 끼워 넣어요(없으면 칸이 비어서 다음 [저장]이 '없음'을 보내요).
+    saved = { ...saved, default_payment: '가상결제', default_carrier: '가상통신' };
+    page.type(cell('name'), '가상대리점3');
+    await route.saveHeld(page, () => {});
+    for (const [field, value] of [['default_payment', '가상결제'], ['default_carrier', '가상통신']]) {
+      assert.equal(cell(field).value, value);
+      const options = cell(field).querySelectorAll('option').map(o => o.value);
+      assert.equal(options.filter(v => v === value).length, 1, `${field} 칸에 '${value}'이(가) 없어요: ${options}`);
+    }
+    assert.equal(leave(), 0);
+  });
+});
+
+test('new_supplier_adds_its_row_and_keeps_what_was_typed', async () => {
+  // 설치 전 점검 PCADMIN-5: [새 거래처]는 만든 줄만 맨 위에 더해요. 적던 줄도, 답을 기다리는 사이 적은 줄도 그대로라서 '사라져요'라고
+  // 묻지 않아요(전에는 화면을 다시 그려서 기다리는 사이 적은 이름이 말없이 사라졌고, '이미 있는 이름이에요'일 때도 그랬어요).
+  const { renderSuppliers } = await import('../view-suppliers.js');
+  let taken = false;
+  const route = heldRoute('POST', (method, path, sent) => {
+    if (method !== 'POST') return supplierRoute(0)(method, path, sent);
+    return taken ? DUP : { status: 200, data: { ...SUPPLIER, supplier_id: 6, name: sent.name, cost_rule: 'release_price' } };
+  });
+  await withPage(route, async page => {
+    let leave = null;
+    await renderSuppliers(page.root, { ...CTX, setLeave: fn => { leave = fn; } });
+    const names = () => page.root.querySelectorAll('input[data-field="name"]');
+    const [first] = names();
+    page.type(first, '적던 이름');
+    // [새 거래처] → 이름을 적고 [확인] → 답이 오기 전에 첫 줄에 더 적어요.
+    const make = (name, typed) => route.saveHeld(page, async () => {
+      assert.equal(page.dialog().querySelector('p.ask-title').textContent, '거래처 이름', '잃을 것이 없는데 물어요');
+      await answer(page, name);
+      page.type(first, typed);
+    }, '새 거래처');
+    await make('가상대리점 새것', '적던 이름 둘');
+    assert.deepEqual(page.sends(), [{ method: 'POST', path: '/suppliers', body: { name: '가상대리점 새것' } }]);
+    assert.deepEqual(page.toasts(), ['새 거래처를 만들었어요']);
+    assert.deepEqual(names().map(el => el.value), ['가상대리점 새것', '적던 이름 둘'], '만드는 사이 적은 이름이 사라졌어요');
+    assert.ok(names()[1] === first, '적던 칸이 새 칸으로 바뀌어 커서가 빠져요');
+    assert.equal(leave(), 1);
+    assert.equal(page.root.querySelector('p.dirty-note').textContent, '저장 안 한 줄 1개');
+    taken = true;
+    await make('가상대리점 새것', '적던 이름 셋');
+    assert.equal(page.toasts().at(-1), '이미 있는 이름이에요');
+    assert.deepEqual(names().map(el => el.value), ['가상대리점 새것', '적던 이름 셋'], '못 만들었는데 적던 이름이 사라졌어요');
+    assert.equal(leave(), 1);
+  });
+});
+
+test('first_supplier_replaces_the_empty_text', async () => {
+  // 새 서버에는 거래처가 없어요(설치하는 날). 첫 거래처를 만들면 '거래처가 없어요' 대신 표가 나오고, 둘째도 그 표에 더해져요.
+  const { renderSuppliers } = await import('../view-suppliers.js');
+  const made = [];
+  const route = (method, path, sent) => {
+    if (method === 'GET' && path === '/suppliers') return { status: 200, data: { suppliers: [...made] } };
+    if (method !== 'POST') return supplierRoute(0)(method, path, sent);
+    made.push({ ...SUPPLIER, supplier_id: made.length + 1, name: sent.name });
+    return { status: 200, data: made.at(-1) };
+  };
+  await withPage(route, async page => {
+    await renderSuppliers(page.root, CTX);
+    assert.equal(page.root.querySelector('p.empty').textContent, '거래처가 없어요');
+    for (const name of ['가상대리점', '가상대리점2']) {
+      const making = page.click(page.button('새 거래처'));
+      await answer(page, name);
+      await making;
+      await page.settle();
+    }
+    assert.equal(page.root.querySelector('p.empty'), null);
+    assert.equal(page.root.querySelectorAll('table.suppliers').length, 1);
+    assert.deepEqual(page.root.querySelectorAll('input[data-field="name"]').map(el => el.value).sort(), ['가상대리점', '가상대리점2']);
+    assert.equal(page.button('새 거래처', page.root).textContent, '새 거래처');
   });
 });
 

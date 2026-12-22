@@ -6,6 +6,7 @@ import { h, clear, askYes, toast } from './dom.js';
 import {
   titleFor, menuFor, tabsFor, parseHash, defaultTab, headTitle, badgeText, noticeLevel, idleOver, pendingDevices,
   activityStep, idleLogoutOn, idleMs, sameUser, pingDue, expiryNotice, loggedOutNote, endsAtLocal, leaveAsk, outNoteWithUnsure,
+  serverOffNotice,
 } from './logic.js';
 import { VIEWS } from './tabs.js';
 import { renderLogin } from './view-login.js';
@@ -16,6 +17,8 @@ import { priceDraftClear, priceDirty } from './view-price.js';
 import { cartClear, consultClear } from './view-consult.js';
 
 const REFRESH_MS = 30_000;
+/** 30초 새로 고침이 세션 답을 기다리는 시간: 줄이 멈춰도 다음 새로 고침 전에 '서버에 닿지 않아요'를 보여요(점검 PCADMIN-2). */
+const REFRESH_WAIT_MS = 15_000;
 // 자동 로그아웃(화면 U1, [설정] ⑨): 마지막으로 손댄 때를 이 브라우저에 적어서 탭끼리 나눠 써요.
 // 손댄 것은 15초에 한 번까지만 적어요. 30초 새로 고침은 손댄 것으로 치지 않아요.
 const ACTIVE_KEY = 'gp.pc.active';
@@ -34,8 +37,16 @@ const LOGOUT_BUSY = '접수를 보내는 중이에요. 답을 받은 뒤 로그�
 const LIST_TABS = new Set(['pending', 'confirmed', 'rejected', 'today']);
 const root = document.getElementById('app');
 
-// 지금 화면 틀: {session, endsAt, notices, links, badges, title, body, timer, current, gen, leave, hash, asking}. 로그인 화면이면 null.
+// 이 화면 파일을 준 서버의 판(점검 PCADMIN-1): 창을 며칠씩 켜 두면 서버가 밤에 업데이트돼도 화면은 옛 파일로 돌아요. 그래서
+// 로그인한 뒤 판을 견줘 달라졌으면 새로 고쳐요(start). 창을 열고 이만큼(PAGE_FRESH_MS) 안에 처음 본 판이면 이 화면의 판으로 쳐요.
+// 로그인 화면으로 더 오래 있었으면 그 사이 업데이트됐는지 알 수 없어서 새로 고쳐요.
+const PAGE_FRESH_MS = 10 * 60_000;
+const loadedAt = Date.now();
+let pageVer = null;
+
+// 지금 화면 틀: {session, endsAt, notices, links, badges, title, body, timer, current, gen, leave, hash, asking, okAt, off}. 로그인 화면이면 null.
 // leave는 지금 화면이 맡긴 '저장 안 한 줄 수' 함수, hash는 그 화면의 주소, asking은 떠날지 묻는 중인지예요.
+// okAt은 30초 새로 고침이 마지막으로 답을 받은 때, off는 지금 서버에 닿지 않는지예요.
 // endsAt은 로그인이 끝나는 때를 이 브라우저 시계로 바꾼 값이에요(모르면 null, logic.js endsAtLocal).
 // links는 메뉴 링크들, badges는 숫자 표시 열쇠('pending'·'cost'·'checks'·'devices') → 그 span. gen은 그리기마다 커요.
 let frame = null;
@@ -210,6 +221,15 @@ async function start(unsure = false) {
     );
     return;
   }
+  // 서버가 그 사이 업데이트됐으면 새 화면 파일을 받아요(점검 PCADMIN-1). 여기는 창을 열 때와 로그인한 바로 뒤(화면이 비어 있을
+  // 때)뿐이라 적던 것이 사라지지 않아요. 새로 고친 화면은 처음 본 판을 자기 판으로 쳐서 되풀이하지 않아요.
+  const ver = session.server_version ?? null;
+  if (pageVer === null && Date.now() - loadedAt < PAGE_FRESH_MS) {
+    pageVer = ver;
+  } else if (ver !== null && ver !== pageVer) {
+    location.reload();
+    return;
+  }
   if (lastActive() === null) markActive(true);
   if (sessionIdle(session)) {
     logout(IDLE_OUT);
@@ -231,6 +251,8 @@ async function logout(note = '', wasUnsure = false) {
   wipeScreen();
   root.append(h('p', { class: 'sub' }, '로그아웃하는 중이에요…'));
   let done = false;
+  // 답을 기다리는 동안(8초까지) 창을 닫아도 다음에 열 때 로그아웃을 다시 하게 먼저 적어 둬요(점검 PCADMIN-6).
+  remember(LOGOUT_KEY, '1');
   try {
     await api('POST', '/logout', undefined, { keepScreen: true, timeoutMs: LOGOUT_WAIT_MS });
     done = true;
@@ -313,6 +335,7 @@ function drawFrame(session) {
   frame = {
     session, endsAt: endsAtLocal(session, Date.now()), notices, links, badges, title, body, timer: null,
     current: { tab: defaultTab(session.role), batchId: null }, gen: 0, leave: null, hash: '', asking: false,
+    okAt: Date.now(), off: false,
   };
   drawNotices(noticesOf(frame));
   route();
@@ -336,11 +359,13 @@ function closeMenu() {
 }
 
 /** 알림 줄에 그릴 것: 서버가 준 알림에, 로그인이 끝나기 15분 전부터는 '곧 끝나요' 줄을 붙여요(SLIP-6 · UX-2).
- *  끝나는 때(f.endsAt)는 세션 답의 남은 시간으로 셈해 둔 값이고, 12시간 규칙과 끝날 때 화면을 비우는 것은 그대로예요. */
+ *  끝나는 때(f.endsAt)는 세션 답의 남은 시간으로 셈해 둔 값이고, 12시간 규칙과 끝날 때 화면을 비우는 것은 그대로예요.
+ *  서버에 닿지 않는 동안에는 맨 위에 빨간 줄을 둬요: 아래 숫자가 언제 것인지 말해요(점검 PCADMIN-2). */
 function noticesOf(f) {
   const list = Array.isArray(f.session.notices) ? f.session.notices : [];
+  const off = f.off ? [serverOffNotice(f.session.role, f.okAt, Date.now())] : [];
   const ending = expiryNotice(f.endsAt, Date.now());
-  return ending ? [...list, { code: 'login_ending', message: ending }] : list;
+  return [...off, ...list, ...(ending ? [{ code: 'login_ending', message: ending }] : [])];
 }
 
 /** 알림 줄: 일이 멈추는 것은 빨강(bad), 나머지는 노랑(warn)이에요. */
@@ -488,13 +513,16 @@ async function tick() {
     logout(IDLE_OUT);
     return;
   }
-  await refreshCounts();
+  // 세션부터 봐요: 줄이 멈춘 PC에서 메뉴 숫자의 답을 기다리느라 여기까지 못 오던 것을 막아요(점검 PCADMIN-2).
   let session;
   try {
-    session = await api('GET', '/session');
-  } catch {
-    // 세션이 끝났으면 api가 gp-logout을 보내요. 서버에 닿지 못했을 뿐이면 아는 값으로 '곧 끝나요' 줄만 고쳐요.
-    if (frame === f) drawNotices(noticesOf(f));
+    session = await api('GET', '/session', undefined, { timeoutMs: REFRESH_WAIT_MS });
+  } catch (e) {
+    // 세션이 끝났으면 api가 gp-logout을 보내요. 서버에 닿지 못했을 뿐이면 화면은 그대로 두고, 닿지 않는다는 빨간 줄과
+    // (아는 값으로) '곧 끝나요' 줄만 고쳐요.
+    if (frame !== f) return;
+    if (e.code === 'network' || e.status >= 500) f.off = true;
+    drawNotices(noticesOf(f));
     return;
   }
   if (frame !== f) return;
@@ -507,15 +535,19 @@ async function tick() {
   }
   f.session = session;
   f.endsAt = endsAtLocal(session, Date.now());
+  f.off = false;
+  f.okAt = Date.now();
   drawNotices(noticesOf(f));
+  refreshCounts();
   if (LIST_TABS.has(f.current.tab) && f.current.batchId === null && !busyEditing()) route(true);
 }
 
 window.addEventListener('hashchange', () => route());
 // 적던 접수가 있을 때 새로 고침(F5) · 창 닫기를 하면 브라우저가 '나갈까요?'를 물어요(전체 점검 UX-12). 손님 값은 어디에도
-// 적어 두지 않아요: 묻기만 해요. 로그아웃은 화면을 먼저 비우니 묻지 않아요.
+// 적어 두지 않아요: 묻기만 해요. 로그아웃은 화면을 먼저 비우니 묻지 않아요. 화면이 맡긴 '저장 안 한 줄'(ctx.setLeave)이 있을
+// 때도 물어요(설치 전 점검 PCADMIN-4).
 window.addEventListener('beforeunload', e => {
-  if (!frame || !slipDirty()) return;
+  if (!frame || !(slipDirty() || (frame.leave && frame.leave() > 0))) return;
   e.preventDefault();
   // 예전 브라우저는 이 값이 있어야 물어요.
   e.returnValue = true;

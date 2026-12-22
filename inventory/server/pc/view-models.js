@@ -3,10 +3,12 @@
 // 저장하면 그 줄만 답으로 바꿔요(다른 줄에 고친 값이 그대로예요, 화면 U3). 저장 안 한 줄은 칸·줄 표시와 표 위 글로
 // 보여 주고, 표를 다시 읽기 전에 먼저 물어요. 출고가를 넣은 답에 채울 수 있는 원가 대기가 있으면 채울지 물어요.
 import { api } from './api.js';
-import { h, clear, askText, askYes, askPick, toast, rowDirty, dirtyNote } from './dom.js';
+import { h, clear, askText, askYes, askPick, toast, rowDirty, dirtyNote, once } from './dom.js';
 import { parseMoney, importText } from './logic.js';
 
 const DEFAULT_KIND = '휴대폰';
+/** 한 번에 붙여 넣을 수 있는 줄 수(빈 줄 빼고, 서버 `UNITS_MAX`와 같아요). */
+const PASTE_MAX = 500;
 
 /** 출고가를 넣은 답 뒤: 채울 수 있는 원가 대기가 있으면 묻고 채워요. */
 async function offerFill(row) {
@@ -74,6 +76,14 @@ export async function renderModels(root, ctx) {
   const noPrice = h('input', { id: 'models-noprice', type: 'checkbox' });
   const syncNote = () => dirtyNote(table, note);
   table.addEventListener('gp-dirty', syncNote);
+  // 저장 안 한 줄 수에 붙여넣기 칸과 새 모델명 칸에 적던 것을 더해 맡겨요: 메뉴로 떠날 때와 [로그아웃]할 때 물어요(점검 PCADMIN-4 ·
+  // PCSTOCK-4). 아래의 '새 모델명' 칸들과 붙여넣기 칸이 만들어진 뒤에만 불려요.
+  if (ctx.setLeave) {
+    ctx.setLeave(() => {
+      const typed = [fresh.model_name, fresh.pet_name, fresh.capacity, fresh.release_price].some(el => el.value.trim());
+      return syncNote() + (paste.value.trim() ? 1 : 0) + (typed ? 1 : 0);
+    });
+  }
 
   /** 저장 안 한 줄이 있으면 사라진다고 먼저 물어요. 계속해도 되면 true. */
   async function okToDrop() {
@@ -87,14 +97,64 @@ export async function renderModels(root, ctx) {
   }
   noPrice.addEventListener('change', () => table.querySelectorAll('tr[data-model-name]').forEach(applyNoPrice));
 
-  async function load() {
-    clear(table);
+  /** 저장 안 한 칸(keep: [서버 이름, 적힌 글])을 새로 그린 줄에 그대로 옮겨 적어요. 그런 줄은 '출고가 없는 것만'이어도 숨기지 않아요. */
+  function retype(tr, keep) {
+    for (const [field, value] of keep) {
+      const input = tr.querySelector(`input[data-field="${field}"]`);
+      if (!input) continue;
+      input.value = value;
+      input.dispatchEvent(new Event('input'));
+    }
+    if (keep.length) tr.classList.remove('gone');
+  }
+
+  /** 앞 표의 저장 안 한 칸을 새 줄들(rows)에 옮겨 적어요(버리기로 한 dropped 그대로인 칸은 빼요). 새 표에 없는 줄은 앞 줄을 맨 위에
+   *  남겨요. 앞 표에 커서가 있었으면 그 자리의 새 칸을 돌려줘요. */
+  function carry(rows, dropped) {
+    const left = [];
+    let spot = null;
+    for (const old of table.querySelectorAll('tr[data-model-name]')) {
+      const cells = [...old.querySelectorAll('input')];
+      const keep = cells.filter(el => el.classList.contains('changed') && dropped.get(el) !== el.value);
+      const at = cells.find(el => el === document.activeElement);
+      if (!keep.length && !at) continue;
+      let next = rows.find(tr => tr.dataset.modelName === old.dataset.modelName);
+      if (next) {
+        retype(next, keep.map(el => [el.dataset.field, el.value]));
+      } else if (keep.length) {
+        next = old;
+        left.push(old);
+      }
+      if (next && at) spot = next.querySelector(`input[data-field="${at.dataset.field}"]`);
+    }
+    rows.unshift(...left);
+    return spot;
+  }
+
+  // 다시 읽기가 겹치면(빨리 두 번 누른 [찾기]) 가장 나중 것만 그려요: 표가 두 번 그려지지 않게(점검 HANDOFFICE-6).
+  let loads = 0;
+  /** 표를 다시 읽어요. dropped(버리기로 한 칸 → 그 글)를 주면 답이 올 때까지 앞 표를 두고, 그 밖의 저장 안 한 칸은 새 표에 옮겨 적어요
+   *  (붙여넣기를 넣는 사이 표에 적은 글이 말없이 사라졌어요, 점검 PCADMIN-5). */
+  async function load(dropped = null) {
+    loads += 1;
+    const mine = loads;
+    if (!dropped) clear(table);
     try {
       const q = query.value.trim();
       const r = await api('GET', q ? `/models?q=${encodeURIComponent(q)}` : '/models');
-      drawTable(r.model_names || []);
+      if (mine !== loads) return;
+      const rows = (r.model_names || []).map(rowOf);
+      const spot = dropped && carry(rows, dropped);
+      clear(table);
+      drawTable(rows);
+      if (spot) spot.focus();
     } catch (e) {
-      table.append(h('p', { class: 'error' }, e.message));
+      if (mine !== loads) return;
+      if (dropped && syncNote()) {
+        toast(e.message);
+        return;
+      }
+      clear(table).append(h('p', { class: 'error' }, e.message));
     }
     syncNote();
   }
@@ -118,19 +178,16 @@ export async function renderModels(root, ctx) {
     /** 저장 안 한 칸의 [서버 이름, 적힌 글]. */
     const edits = () => checks.filter(([, , changed]) => changed()).map(([input, field]) => [field, input.value]);
     let tr = null;
-    /** 이 줄을 새 답으로 바꿔요. keep(저장 안 한 칸)은 새 줄에 그대로 옮겨 적어요. */
+    /** 이 줄을 새 답으로 바꿔요. keep(저장 안 한 칸)은 새 줄에 그대로 옮겨 적고, 적던 칸이면 커서도 옮겨요. */
     const swap = (fresh, keep = []) => {
       const next = rowOf(fresh);
-      for (const [field, value] of keep) {
-        const input = next.querySelector(`input[data-field="${field}"]`);
-        if (!input) continue;
-        input.value = value;
-        input.dispatchEvent(new Event('input'));
-      }
+      const at = checks.find(([input]) => input === document.activeElement);
+      retype(next, keep);
       tr.replaceWith(next);
+      if (at) next.querySelector(`input[data-field="${at[1]}"]`).focus();
       syncNote();
     };
-    const save = async () => {
+    const save = once(async () => {
       const body = {};
       const text = (input, field) => {
         const v = textOf(input);
@@ -149,6 +206,7 @@ export async function renderModels(root, ctx) {
         toast('바뀐 것이 없어요');
         return;
       }
+      const sent = checks.map(([input]) => input.value);
       let row;
       try {
         row = await api('PATCH', `/model-names/${n.model_name_id}`, body);
@@ -157,9 +215,10 @@ export async function renderModels(root, ctx) {
         return;
       }
       toast('저장했어요');
-      swap(row);
+      // 답을 기다리는 사이 더 적은 칸은 그대로 옮겨요(점검 PCADMIN-5: 말없이 옛 값으로 돌아갔어요).
+      swap(row, checks.filter(([input], i) => input.value !== sent[i]).map(([input, field]) => [field, input.value]));
       await offerFill(row);
-    };
+    });
     const addColour = async () => {
       const colour = await askText('색상', { max: 60 });
       if (colour === null) return;
@@ -255,14 +314,14 @@ export async function renderModels(root, ctx) {
     return tr;
   }
 
-  function drawTable(names) {
-    if (!names.length) {
+  function drawTable(rows) {
+    if (!rows.length) {
       table.append(h('p', { class: 'empty' }, '모델이 없어요'));
       return;
     }
     table.append(h('div', { class: 'scroll' }, h('table', { class: 'models' },
       h('thead', {}, h('tr', {}, ['모델명', '펫네임', '용량', '종류', '출고가', '색상', ''].map(t => h('th', {}, t)))),
-      h('tbody', {}, names.map(rowOf)))));
+      h('tbody', {}, rows))));
   }
 
   // 새 모델명.
@@ -273,7 +332,11 @@ export async function renderModels(root, ctx) {
     kind: h('input', { id: 'new-model-kind', type: 'text', maxlength: 60, autocomplete: 'off', value: DEFAULT_KIND }),
     release_price: h('input', { id: 'new-model-price', type: 'text', inputmode: 'numeric', autocomplete: 'off' }),
   };
-  const createName = async () => {
+  const createName = once(async () => {
+    if (!fresh.model_name.value.trim()) {
+      toast('모델명을 적어 주세요');
+      return;
+    }
     const price = parseMoney(fresh.release_price.value);
     if (Number.isNaN(price)) {
       toast('출고가는 숫자로 넣어 주세요');
@@ -286,6 +349,7 @@ export async function renderModels(root, ctx) {
       kind: fresh.kind.value.trim(),
       release_price: price,
     };
+    const sent = Object.values(fresh).map(input => [input, input.value]);
     let row;
     try {
       row = await api('POST', '/model-names', body);
@@ -294,14 +358,14 @@ export async function renderModels(root, ctx) {
       return;
     }
     toast('새 모델명을 만들었어요');
-    for (const input of [fresh.model_name, fresh.pet_name, fresh.capacity, fresh.release_price]) input.value = '';
-    fresh.kind.value = DEFAULT_KIND;
+    // 답을 기다리는 사이 적기 시작한 다음 모델명은 지우지 않아요(점검 PCADMIN-5).
+    for (const [input, text] of sent) if (input.value === text) input.value = input === fresh.kind ? DEFAULT_KIND : '';
     // 표를 다시 읽지 않고 맨 위에 그 줄만 더해요(다른 줄의 고친 값이 그대로예요).
     const tbody = table.querySelector('tbody');
     if (tbody) tbody.prepend(rowOf({ colours: [], ...row }));
     else await load();
     await offerFill(row);
-  };
+  });
   const label = (input, text) => h('div', {}, h('label', { for: input.id }, text), input);
 
   // 붙여넣기: 미리 보기 → [넣기]. [넣기]는 미리 본 글(sent)만 보내요. 칸을 고치면 옛 미리 보기와 [넣기]를 지워서
@@ -318,6 +382,12 @@ export async function renderModels(root, ctx) {
     turn += 1;
     const mine = turn;
     const sent = paste.value;
+    // 서버가 받는 줄 수를 넘으면 보내지 않고 나눠 넣으라고 말해요(점검 PCADMIN-11).
+    const n = sent.split('\n').filter(l => l.trim()).length;
+    if (n > PASTE_MAX) {
+      pasteOut.append(h('p', { class: 'error' }, `한 번에 ${PASTE_MAX}줄까지 넣을 수 있어요(지금 ${n}줄). 나눠서 넣어 주세요`));
+      return;
+    }
     try {
       const a = await api('POST', '/models/import', { text: sent, apply: false });
       if (mine !== turn) return;
@@ -335,6 +405,8 @@ export async function renderModels(root, ctx) {
               btn.disabled = false;
               return;
             }
+            // [예]로 버리기로 한 값이에요. 이 뒤에 표에 적은 것은 다시 읽은 표에 옮겨요.
+            const dropped = new Map([...table.querySelectorAll('input.changed')].map(el => [el, el.value]));
             try {
               await api('POST', '/models/import', { text: sent, apply: true });
               toast('넣었어요');
@@ -346,8 +418,9 @@ export async function renderModels(root, ctx) {
             } catch (e) {
               toast(e.message);
               btn.disabled = false;
+              dropped.clear(); // 못 넣었으면 버리지 않아요.
             }
-            await load();
+            await load(dropped);
           },
         },
       }, '넣기'));
@@ -378,7 +451,7 @@ export async function renderModels(root, ctx) {
       label(fresh.kind, '종류'), label(fresh.release_price, '출고가')),
     h('div', { class: 'row' }, h('button', { type: 'button', class: 'primary', on: { click: createName } }, '새 모델명')),
     h('h2', {}, '붙여넣기'),
-    h('label', { for: 'models-paste' }, '한 줄에 모델명 | 펫네임 | 색상 | 출고가'),
+    h('label', { for: 'models-paste' }, `한 줄에 모델명 | 펫네임 | 색상 | 출고가 (한 번에 ${PASTE_MAX}줄까지)`),
     paste,
     h('div', { class: 'row' }, h('button', { type: 'button', on: { click: preview } }, '미리 보기')),
     pasteOut);

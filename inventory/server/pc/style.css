@@ -273,7 +273,7 @@ button.chip { padding: 4px 10px; border-radius: 999px; font-size: 13px; }
 button.chip.on { background: var(--primary); border-color: var(--primary); color: #fff; }
 /* 화면 U3: 사유 단추 · 고친 칸 · 저장 안 한 줄 */
 .ask-choices { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0 4px; }
-input.changed, select.changed, input.need { border-color: var(--warn-line); background: var(--warn-bg); }
+input.changed, select.changed, textarea.changed, input.need { border-color: var(--warn-line); background: var(--warn-bg); }
 tr.dirty > td:first-child { box-shadow: inset 3px 0 0 var(--warn-line); }
 p.dirty-note { margin: 6px 0; color: var(--warn-ink); font-weight: 600; }
 p.dirty-note:empty { display: none; }

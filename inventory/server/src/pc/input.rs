@@ -112,11 +112,11 @@ pub fn patch_id(m: &Map<String, Value>, field: &str) -> Result<Patch<i64>, ApiEr
     })
 }
 
-/// 돈: 0부터 `MONEY_MAX`까지의 JSON 정수(약속 0-5). 아니면 400 `field`.
+/// 돈: 0부터 `MONEY_MAX`까지의 JSON 정수(약속 0-5). 아니면 400 `field`이고, 글로 얼마까지 되는지 말해요(점검 HANDOFFICE-9).
 pub fn money(v: &Value, field: &str) -> Result<i64, ApiError> {
     match v.as_i64() {
         Some(n) if (0..=MONEY_MAX).contains(&n) => Ok(n),
-        _ => Err(bad(field)),
+        _ => Err(bad(field).msg("금액은 0원부터 1억원까지 넣을 수 있어요")),
     }
 }
 
@@ -180,6 +180,13 @@ mod tests {
         assert!(patch_id(m, "e").is_err());
         assert!(money(&json!(MONEY_MAX + 1), "cost").is_err());
         assert_eq!(money(&json!(MONEY_MAX), "cost").ok(), Some(MONEY_MAX));
+        // 점검 HANDOFFICE-9: 금액이 넘으면 얼마까지 되는지 말해요(코드와 400, 칸 이름은 그대로).
+        let e = money(&json!(MONEY_MAX + 1), "cost").unwrap_err();
+        assert_eq!(e.status, 400);
+        assert_eq!(
+            e.body()["error"],
+            json!({"code": "bad_request", "field": "cost", "message": "금액은 0원부터 1억원까지 넣을 수 있어요"})
+        );
         let e = only_fields(m, &["a", "b", "c", "d", "e"]).unwrap_err();
         assert_eq!(e.body()["error"]["field"], "f");
     }

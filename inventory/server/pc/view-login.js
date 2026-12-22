@@ -5,10 +5,12 @@
 // 로그인에 성공한 이름도 역할마다(개통실 · 직원) 기억해서 다음에 채워 두고, 그 이름을 골라 둔 채 이름 칸에서 시작해요.
 // 비밀번호는 기억하지 않아요.
 import { api } from './api.js';
-import { h, clear } from './dom.js';
+import { h, clear, PIN_AUTOCOMPLETE } from './dom.js';
 import { lockedText, savedRole, loginRefusalText } from './logic.js';
 
 const WAIT_MS = 3000;
+/** [로그인]의 답을 기다리는 시간. 서버가 출퇴근을 기다리는 8초보다 넉넉해요(점검 PCADMIN-7). */
+const LOGIN_WAIT_MS = 30_000;
 const WAITING = '관리자 승인을 기다리고 있어요';
 const ROLE_KEY = 'gp.pc.role';
 /** 로그인에 성공한 이름: 이 글 + 역할(office · staff). 관리자는 이름이 없어요. */
@@ -105,14 +107,14 @@ export function renderLogin(root, onDone, note = '') {
       nameInput = h('input', { id: 'login-name', type: 'text', maxlength: NAME_MAX, autocomplete: 'off' });
       nameInput.value = readName(role);
       pinInput = h('input', {
-        id: 'login-pin', type: 'password', inputmode: 'numeric', maxlength: 6, autocomplete: 'off',
+        id: 'login-pin', type: 'password', inputmode: 'numeric', maxlength: 6, autocomplete: PIN_AUTOCOMPLETE,
       });
       form.append(
         h('label', { for: 'login-name' }, '이름'), nameInput,
         h('label', { for: 'login-pin' }, '비밀번호(6자리)'), pinInput,
       );
     } else {
-      pinInput = h('input', { id: 'login-admin-pin', type: 'password', maxlength: 64, autocomplete: 'off' });
+      pinInput = h('input', { id: 'login-admin-pin', type: 'password', maxlength: 64, autocomplete: PIN_AUTOCOMPLETE });
       form.append(h('label', { for: 'login-admin-pin' }, '관리자 비밀번호'), pinInput);
     }
     loginBtn = h('button', { type: 'submit', class: 'primary' }, '로그인');
@@ -209,10 +211,11 @@ export function renderLogin(root, onDone, note = '') {
     const body = role === 'admin'
       ? { as: 'admin', pin: pinInput.value }
       : { as: role, name: sentName, pin: pinInput.value };
-    show('');
+    // 답을 기다리는 동안 하는 일을 말해요(출퇴근 명단을 보느라 몇 초 걸려요). 줄이 멈췄으면 그만두고 까닭을 말해요(점검 PCADMIN-7).
+    show('로그인하는 중이에요…');
     setBusy(true);
     try {
-      const r = await api('POST', '/login', body, { keepScreen: true });
+      const r = await api('POST', '/login', body, { keepScreen: true, timeoutMs: LOGIN_WAIT_MS });
       answered(r, gen);
     } catch (e) {
       if (onScreen() && gen === waitGen) fail(e);

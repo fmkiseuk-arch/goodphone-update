@@ -52,6 +52,13 @@ export function h(tag, attrs, ...children) {
   return el;
 }
 
+/**
+ * 비밀번호 칸의 autocomplete 값(점검 PCADMIN-3 · WEBREAL-1). 'off'면 크롬과 엣지가 그래도 '비밀번호를 저장할까요?'를 묻고, 누가
+ * 저장하면 같이 쓰는 PC에서 다음 사람이 [로그인]만 눌러도 앞 사람으로 들어가요. 한 번 쓰는 번호 칸이면 묻지 않아요. 글자를
+ * 가리는 것(type password)은 그대로 둬요.
+ */
+export const PIN_AUTOCOMPLETE = 'one-time-code';
+
 /** 자식을 모두 지워요. */
 export function clear(el) {
   while (el.firstChild) el.removeChild(el.firstChild);
@@ -170,6 +177,23 @@ export function askChoice(title, options) {
       h('div', { class: 'buttons' }, h('button', { type: 'button', on: { click: () => done(null) } }, '취소')),
     );
   });
+}
+
+/**
+ * 누른 일(fn)이 끝날 때까지 다시 누른 것을 무시해요(점검 HANDOFFICE-6: 빨리 두 번 누르면 물음 창이 겹쳐 뜨거나, 된 바로 뒤에 '지금
+ * 상태에서는 할 수 없어요'가 나왔어요). 단추 여러 개가 같은 것을 나눠 쓰면 서로도 막아요. 끝나면(틀려도) 다시 누를 수 있어요.
+ */
+export function once(fn) {
+  let busy = false;
+  return async arg => {
+    if (busy) return;
+    busy = true;
+    try {
+      await fn(arg);
+    } finally {
+      busy = false;
+    }
+  };
 }
 
 /** 받은 파일(Blob)을 내려받아요: 숨은 링크를 한 번 누르고 1분 뒤 주소를 버려요. */

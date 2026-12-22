@@ -136,6 +136,10 @@ export function formsSection(section, ctx) {
   let pollTimer = null;
   /** 그리기 차례: 겹친 다시 그리기에서 늦게 끝난 앞 것은 붙이지 않아요. */
   let gen = 0;
+  /** 서식지 설정에 적고 아직 저장하지 않은 글(칸 열쇠 → 글). 마디를 다시 그려도([맞음] · [지금 다 받기] · 파일 넣기) 그대로 얹어요
+   *  (점검 PCADMIN-5 · HANDOFFICE-4 · SRVSALES-8). confSaved는 그 칸들의 저장된 글이에요. */
+  const drafts = new Map();
+  const confSaved = new Map();
 
   const sec = section('sdForms', '⑮ 서식지', async (body, msg) => {
     clearTimeout(pollTimer);
@@ -177,13 +181,17 @@ export function formsSection(section, ctx) {
 
     async function fetchAll() {
       fetchBtn.disabled = true;
+      let ok = false;
       try {
         const r = await api('POST', '/forms/bg/fetch', {});
         msg.textContent = r.started ? '바탕 그림 받기를 시작했어요' : '이미 받는 중이에요';
+        ok = true;
       } catch (e) {
         msg.textContent = e.message;
       }
-      if (body.isConnected) sec.reload();
+      fetchBtn.disabled = false;
+      // 못 받았으면 다시 그리지 않아요: 서버에 닿지 않을 때 다시 그리다 적던 칸과 [저장]까지 사라졌어요(점검 PCADMIN-5).
+      if (ok && fetchBtn.isConnected) sec.reload();
     }
   });
 
@@ -233,8 +241,8 @@ export function formsSection(section, ctx) {
 
   function pick(key, i, redraw) {
     const row = checks[key + '/' + i];
-    const saved = { dx: row ? row.dx || 0 : 0, dy: row ? row.dy || 0 : 0 };
-    open = { doc: key, page: i, dx: saved.dx, dy: saved.dy, saved, memo: row ? String(row.memo || '') : '' };
+    const saved = { dx: row ? row.dx || 0 : 0, dy: row ? row.dy || 0 : 0, memo: row ? String(row.memo || '') : '' };
+    open = { doc: key, page: i, dx: saved.dx, dy: saved.dy, saved, memo: saved.memo };
     redraw();
   }
 
@@ -283,13 +291,14 @@ export function formsSection(section, ctx) {
     });
     const save = async (state) => {
       const fp = K.fps && K.fps[open.doc] ? K.fps[open.doc][open.page] : '';
+      // 보내는 사이 다른 장을 눌러도 보낸 장에만 적어요.
+      const at = open;
+      const sent = { dx: at.dx, dy: at.dy, memo: String(memo.value || '').slice(0, 200) };
       try {
-        const row = await api('PUT', `/forms/checks/${encodeURIComponent(open.doc)}/${open.page}`, {
-          fp, state, dx: open.dx, dy: open.dy, memo: String(memo.value || '').slice(0, 200),
-        });
-        msg.textContent = `${doc.n} ${open.page + 1}장: ${STATE_TEXT[state]}(으)로 저장했어요`;
-        checks[open.doc + '/' + open.page] = row;
-        open.saved = { dx: open.dx, dy: open.dy };
+        const row = await api('PUT', `/forms/checks/${encodeURIComponent(at.doc)}/${at.page}`, { fp, state, ...sent });
+        msg.textContent = `${doc.n} ${at.page + 1}장: ${STATE_TEXT[state]}(으)로 저장했어요`;
+        checks[at.doc + '/' + at.page] = row;
+        at.saved = sent;
         await sec.reload();
       } catch (e) {
         msg.textContent = e && e.code === 'forms_stale' ? FV_MSG.STALE : (e && e.message) || FV_MSG.STALE;
@@ -532,28 +541,53 @@ export function formsSection(section, ctx) {
   async function confBox(msg) {
     const conf = await api('GET', '/forms/conf');
     const fmt = K ? String(K.kit.store_fmt || '{매장}') : '{매장}';
+    confSaved.clear();
+    /** 칸 하나: 저장된 글(text)을 적어 두고, 저장하지 않은 글(drafts)이 있으면 그것을 보여요. */
+    const input = (key, text, attrs) => {
+      confSaved.set(key, text);
+      const el = h('input', { type: 'text', value: drafts.has(key) ? drafts.get(key) : text, ...attrs });
+      el.addEventListener('input', () => {
+        if (el.value.trim() === confSaved.get(key)) drafts.delete(key);
+        else drafts.set(key, el.value);
+      });
+      return el;
+    };
     const stores = (conf.stores || []).map((s) => ({
       s,
-      name: h('input', { type: 'text', class: 'fv-sname', maxlength: 40, value: s.form_name || '', placeholder: fmt.replace('{매장}', s.name), 'aria-label': `${s.name} 서식지 매장명`, 'data-place': String(s.place_id) }),
-      phone: h('input', { type: 'text', class: 'fv-sphone', maxlength: 20, value: s.phone || '', inputmode: 'tel', 'aria-label': `${s.name} 매장 전화`, 'data-place': String(s.place_id) }),
+      name: input(`name ${s.place_id}`, s.form_name || '', { class: 'fv-sname', maxlength: 40, placeholder: fmt.replace('{매장}', s.name), 'aria-label': `${s.name} 서식지 매장명`, 'data-place': String(s.place_id) }),
+      phone: input(`phone ${s.place_id}`, s.phone || '', { class: 'fv-sphone', maxlength: 20, inputmode: 'tel', 'aria-label': `${s.name} 매장 전화`, 'data-place': String(s.place_id) }),
     }));
     const ags = [];
     for (const [car, list] of Object.entries(conf.agencies || {})) {
       for (const a of list || []) {
-        ags.push({ car, a, form: h('input', { type: 'text', class: 'fv-aform', maxlength: 40, value: a.form || '', 'aria-label': `${car} ${a.name} 서식지 이름`, 'data-car': car, 'data-name': a.name }) });
+        ags.push({ car, a, form: input(`form ${car} ${a.name}`, a.form || '', { class: 'fv-aform', maxlength: 40, 'aria-label': `${car} ${a.name} 서식지 이름`, 'data-car': car, 'data-name': a.name }) });
       }
     }
+    // 그사이 꺼진 매장 · 대리점에 적던 글은 넣을 칸이 없어요.
+    for (const key of drafts.keys()) if (!confSaved.has(key)) drafts.delete(key);
     const save = async () => {
+      // 바꾼 칸만 보내요: 이 화면을 연 뒤 다른 PC가 저장한 칸을 옛 값으로 되돌리지 않아요(점검 SRVSALES-9).
+      const sent = new Map([...drafts].map(([key, text]) => [key, text.trim()]));
+      const put = (row, field, key) => (sent.has(key) ? { ...row, [field]: sent.get(key) } : row);
       const agencies = {};
-      for (const g of ags) (agencies[g.car] = agencies[g.car] || []).push({ name: g.a.name, form: g.form.value.trim() });
+      for (const g of ags) {
+        const key = `form ${g.car} ${g.a.name}`;
+        if (sent.has(key)) (agencies[g.car] = agencies[g.car] || []).push({ name: g.a.name, form: sent.get(key) });
+      }
       try {
         await api('PUT', '/forms/conf', {
-          stores: stores.map((x) => ({ place_id: x.s.place_id, form_name: x.name.value.trim(), phone: x.phone.value.trim() })),
+          stores: stores.map(({ s }) => put(put({ place_id: s.place_id }, 'form_name', `name ${s.place_id}`), 'phone', `phone ${s.place_id}`))
+            .filter((row) => Object.keys(row).length > 1),
           agencies,
         });
-        msg.textContent = '서식지 설정을 저장했어요';
       } catch (e) {
         msg.textContent = e.message + (e.field ? ` (${e.field})` : '');
+        return;
+      }
+      msg.textContent = '서식지 설정을 저장했어요';
+      for (const [key, text] of sent) {
+        confSaved.set(key, text);
+        if (drafts.has(key) && drafts.get(key).trim() === text) drafts.delete(key);
       }
     };
     return h('div', { class: 'fv-conf' },
@@ -570,5 +604,10 @@ export function formsSection(section, ctx) {
       h('div', { class: 'buttons' }, h('button', { type: 'button', class: 'primary', on: { click: save } }, '저장')));
   }
 
+  /** 서식지 설정과 고른 장(옮긴 양 · 메모)에서 고치고 아직 저장하지 않은 칸 수(떠날 때 물어요, 점검 PCADMIN-4). */
+  sec.unsaved = () => {
+    const moved = open && (open.dx !== open.saved.dx || open.dy !== open.saved.dy || open.memo.trim() !== open.saved.memo.trim());
+    return drafts.size + (moved ? 1 : 0);
+  };
   return sec;
 }
