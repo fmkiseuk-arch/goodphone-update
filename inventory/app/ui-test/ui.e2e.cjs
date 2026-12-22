@@ -250,6 +250,26 @@ async function main() {
     check((await count('inv_login')) === 1, `엔터 두 번에 로그인을 ${await count('inv_login')}번 보냈어요`);
     await clean(step);
 
+    step = '2c. 앱의 글이 5초 넘게 안 켜지면 안내를 보이고, 늦게라도 켜지면 지워요(old-webview.js)';
+    {
+      const note = page.locator('#old-webview');
+      let start = null;
+      await page.route('**/inv/main.js', async (route) => {
+        await new Promise((r) => { start = r; });
+        await route.fallback();
+      });
+      await page.goto(`${base}/index.html?case=home`, { waitUntil: 'commit' });
+      await note.waitFor({ state: 'attached' });
+      check(await note.isHidden(), '앱을 켜자마자 안내가 보여요');
+      await note.waitFor({ state: 'visible', timeout: 10000 });
+      check(await page.evaluate(() => document.body.innerText.trim() === document.getElementById('old-webview').textContent), '안내 말고 다른 것도 보여요');
+      start();
+      await visible('inv-home');
+      check(await note.isHidden(), '앱이 켜졌는데 안내가 남았어요');
+      await page.unroute('**/inv/main.js');
+      await clean(step);
+    }
+
     step = '3. 첫 화면';
     await open('home');
     await visible('inv-home');
@@ -761,6 +781,48 @@ async function main() {
         check(edges.length === 3 && edges.every(([, l, r]) => l >= 0 && r <= 360), `글씨 ${k}배: 0단계 단추가 화면 밖이에요 ${JSON.stringify(edges)}`);
       }
       await page.setViewportSize(vpFont);
+      await clean(step);
+    }
+
+    step = '3g. 폰의 뒤로 가기: 앱 겉(BackPress.kt)의 물음에 첫 화면과 로그인만 0(앱에서 물러나요), 나머지는 1(첫 화면으로)';
+    {
+      const ASK = /const val ASK = "(.*)"/.exec(fs.readFileSync(path.join(APP, 'plugins/boxscan/android/src/main/java/BackPress.kt'), 'utf8'))[1];
+      const back = async (want, id, where) => {
+        const said = await page.evaluate(ASK);
+        check(said === want, `${where}: 답이 ${said}이에요`);
+        await page.waitForFunction(() => !history.state); // 걷는 일은 조금 뒤에 와요
+        await visible(id);
+      };
+      await open('login');
+      await visible('inv-login');
+      await back(0, 'inv-login', '로그인');
+      await open('home');
+      await visible('inv-home');
+      await back(0, 'inv-home', '첫 화면');
+      await button('모델 찾기').click();
+      await visible('inv-stock');
+      await back(1, 'inv-home', '모델 찾기');
+      await back(0, 'inv-home', '모델 찾기에서 돌아온 첫 화면');
+      // 0단계 화면은 스스로 기록을 두지 않아요. [설정]의 한 칸이 남아 있어서 첫 화면으로 와요.
+      await button('설정').click();
+      await visible('inv-settings');
+      await page.locator('#btn-stage0').click();
+      await visible('home');
+      await back(1, 'inv-home', '0단계');
+      // 첫 화면 위의 시트: 시트만 닫혀요. [취소]로 닫아 한 칸이 남았으면 그 칸만 걷고 첫 화면에 있어요(다음에 물러나요).
+      const personSheet = page.locator('#person-sheet');
+      await open('shared');
+      await visible('inv-home');
+      await button('입고').click();
+      await personSheet.waitFor({ state: 'visible' });
+      await back(1, 'inv-home', '첫 화면 위의 시트');
+      check(await personSheet.isHidden(), '시트가 안 닫혔어요');
+      await button('입고').click();
+      await personSheet.waitFor({ state: 'visible' });
+      await page.locator('#btn-person-cancel').click();
+      await personSheet.waitFor({ state: 'hidden' });
+      await back(1, 'inv-home', '[취소]로 닫은 시트의 남은 칸');
+      await back(0, 'inv-home', '남은 칸을 걷은 첫 화면');
       await clean(step);
     }
 
@@ -7349,6 +7411,93 @@ async function main() {
       await slipSum.waitFor();
       warns = await slipSum.locator('.slip-price-warn').allTextContents();
       check(JSON.stringify(warns) === JSON.stringify(await pbNotes()), `설정에 없는 본점(서울)인데 지역 경고가 있어요(${warns.join(' / ')})`);
+      await clean(step);
+    }
+
+    step = '42. 키보드가 올라와 화면이 낮아져도 치던 칸이 보여요(키보드 · 맨 아래 띠에 안 가려요)';
+    {
+      const vp = page.viewportSize();
+      const TALL = { width: 360, height: 752 };
+      const LOW = { width: 360, height: 420 };
+      // 낮아졌다는 알림(resize)을 앱이 받은 뒤까지 기다려요. 늦게 단 이 알림은 앱의 것 다음에 와요. 앞의 높아졌다는 알림이 이제야 오기도 해서 높이를 봐요.
+      const low = async () => {
+        await page.evaluate((h) => { window.__low = new Promise((r) => { window.addEventListener('resize', () => window.innerHeight === h && r()); }); }, LOW.height);
+        await page.setViewportSize(LOW);
+        await page.evaluate(() => window.__low);
+      };
+      /**
+       * 보이는 칸마다 초점을 주고, 낮아지면 키보드 뒤나 띠 뒤가 되는 자리에 놓은 다음 화면을 낮춰요. want: 꼭 봐야 하는 칸.
+       * 초점이 옮겨 가면 화면을 다시 그리는 칸도 있어서, 몇째 칸인지는 그때마다 다시 세요.
+       */
+      const typing = async (name, want) => {
+        const seen = new Set();
+        const focusOn = ({ n, bottom }) => {
+          const el = [...document.querySelectorAll('input:not([type="checkbox"]):not([type="radio"]), textarea')].filter((e) => e.offsetParent && !e.disabled)[n];
+          if (!el) return false;
+          el.focus({ preventScroll: true });
+          window.scrollBy(0, el.getBoundingClientRect().bottom - bottom);
+          return true;
+        };
+        for (const bottom of [LOW.height + 200, LOW.height - 10]) {
+          for (let n = 0; ; n += 1) {
+            await page.setViewportSize(TALL);
+            if (!await page.evaluate(focusOn, { n, bottom })) break;
+            await low();
+            const at = await page.evaluate(() => {
+              const el = document.activeElement;
+              const r = el.getBoundingClientRect();
+              const hit = [r.top + 2, (r.top + r.bottom) / 2, r.bottom - 2].map((y) => document.elementFromPoint(r.left + r.width / 2, y));
+              return { el: el.id || el.className, top: Math.round(r.top), bottom: Math.round(r.bottom), over: hit.filter((x) => x !== el).map((x) => (x ? x.id || x.className || x.tagName : '화면 밖')) };
+            });
+            check(at.el && at.over.length === 0, `${name}: 키보드가 올라오면 치던 칸이 가려요 ${JSON.stringify(at)}`);
+            seen.add(at.el);
+          }
+        }
+        for (const id of want) check(seen.has(id), `${name}에서 ${id} 칸을 못 봤어요: ${[...seen]}`);
+      };
+      await open('login');
+      await visible('inv-login');
+      await typing('로그인', ['login-name', 'login-pin']);
+      await open('shared');
+      await visible('inv-home');
+      await button('입고').click();
+      await page.locator('#person-sheet').waitFor({ state: 'visible' });
+      await typing('이름 · 비밀번호 시트', ['person-name', 'person-pin']);
+      await open('intake');
+      await visible('inv-home');
+      await button('입고').click();
+      await visible('inv-intake1');
+      await typing('입고 1/3', ['in-declared']);
+      await page.locator('#in-supplier').selectOption('4');
+      await page.getByLabel('몇 대 왔나요', { exact: true }).fill('5');
+      await button('찍기').click();
+      await visible('inv-intake2');
+      await typing('입고 2/3', ['retype-box', 'in-count-reason']);
+      await open('home');
+      await visible('inv-home');
+      await button('상담').click();
+      await visible('inv-consult');
+      await slipQuote();
+      await slipGo.click();
+      await page.locator('#slip-cust-rrn').waitFor();
+      await typing('상담과 접수', ['devq', 'slip-cust-name', 'slip-cust-rrn', 'slip-deal-serial']);
+      // 단말 칸은 목록의 첫 줄까지 보여야 골라요. 목록은 띠 위로 떠요.
+      await devq.click();
+      await devq.fill('');
+      await devq.pressSequentially('S25');
+      const first = page.locator('#inv-consult .cs-f[data-f="devq"] .cs-list-item').first();
+      await first.waitFor();
+      for (const bottom of [LOW.height + 200, LOW.height - 10]) {
+        await page.setViewportSize(TALL);
+        await page.evaluate((b) => window.scrollBy(0, document.getElementById('devq').getBoundingClientRect().bottom - b), bottom);
+        await low();
+        const row = await first.evaluate((el) => {
+          const r = el.getBoundingClientRect();
+          return { top: Math.round(r.top), bottom: Math.round(r.bottom), seen: [r.top + 2, r.bottom - 2].every((y) => el.contains(document.elementFromPoint(r.left + r.width / 2, y))) };
+        });
+        check(row.seen, `단말 목록의 첫 줄이 가려요 ${JSON.stringify(row)}`);
+      }
+      await page.setViewportSize(vp);
       await clean(step);
     }
 

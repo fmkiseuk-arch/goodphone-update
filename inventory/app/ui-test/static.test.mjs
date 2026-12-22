@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import { readFileSync, readdirSync, statSync } from 'node:fs';
 import { dirname, join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import vm from 'node:vm';
 
 const APP = join(dirname(fileURLToPath(import.meta.url)), '..');
 const UI = join(APP, 'ui');
@@ -866,6 +867,125 @@ test('webview_stays_out_of_autofill: 폰이 이름과 비밀번호를 저장할�
   const own = /override fun dispatchProvideAutofillStructure\([^)]*\) \{([^}]*)\}/.exec(frame);
   assert.ok(own, '틀이 물음에 스스로 답하지 않아요');
   assert.ok(!own[1].includes('super'), 'super를 부르면 안쪽 웹 화면까지 물어요');
+});
+
+// 가상 폰 시험에서 찾음: 뒤로 가기로 앱을 끝내면 꺼지는 사이에 다시 켠 앱까지 죽었고(가3), 옛 웹뷰에서는 [찍기]와 치는 칸이 시스템 막대 · 키보드에
+// 가렸어요. 규칙은 코틀린 시험(BackPressTest · InsetsTest)이 보고, 여기서는 앱 겉이 그 둘을 맞는 차례로 쓰는지 봐요.
+test('app_shell_leaves_and_makes_room: 앱 겉이 뒤로 가기에 끝나지 않고, 막대 · 키보드 자리를 비워요', () => {
+  const code = (path) => readFileSync(join(APP, path), 'utf8').replace(/\/\*[^]*?\*\//g, '').replace(/\/\/.*$/gm, '');
+  const kt = code('src-tauri/gen/android/app/src/main/java/kr/goodphone/inventory/MainActivity.kt');
+  const at = (want) => {
+    assert.ok(kt.includes(want), `MainActivity.kt에 ${want}이(가) 없어요`);
+    return kt.indexOf(want);
+  };
+  const start = at('super.onCreate(savedInstanceState)');
+  assert.ok(at('BackPress.on(this) { page }') < start, '뒤로 가기는 super.onCreate보다 먼저 넣어요. 나중에 넣으면 타우리의 것보다 먼저 불려요');
+  assert.ok(at('page = webView') > at('super.onWebViewCreate(webView)'), '뒤로 가기가 물어볼 페이지를 이어요');
+  assert.ok(start < at('padForWebPage(findViewById(android.R.id.content))'), '웹 화면의 자리를 비워요');
+  at('SystemBarStyle.light(Color.TRANSPARENT,');
+  assert.ok(at('enableEdgeToEdge(light, light)') < start, '밝은 막대로 고정해요(어두운 모드에서 시계가 흰색이 돼요)');
+  assert.doesNotMatch(kt, /\bfinish\w*\(/, '앱 겉이 스스로 끝나면 안 돼요');
+
+  const manifest = readFileSync(join(APP, 'src-tauri/gen/android/app/src/main/AndroidManifest.xml'), 'utf8');
+  const main = manifest.split('<activity').find((a) => a.includes('android:name=".MainActivity"'));
+  assert.match(main, /android:windowSoftInputMode="adjustResize"/, '안드로이드 10까지는 이것이 있어야 키보드 높이를 알아요');
+
+  // 비운 자리와 페이지 · 아래 띠의 색이 같아요.
+  const css = readFileSync(join(UI, 'style.css'), 'utf8');
+  const bg = /--bg: (#[0-9a-f]{6});/.exec(css)[1];
+  assert.equal(/const val PAGE_COLOR = 0xFF([0-9A-F]{6})\.toInt\(\)/.exec(code('plugins/boxscan/android/src/main/java/Insets.kt'))[1].toLowerCase(), bg.slice(1));
+  assert.match(css, /\nbody \{[^}]*background: var\(--bg\)/);
+  assert.match(css, /\n\.bar \{[^}]*background: var\(--bg\)/);
+});
+
+/** old-webview.js를 가짜 창에서 돌려요. later: 맡긴 일(시간) 목록. */
+function oldWebview(element = { prototype: { replaceChildren() {} } }) {
+  const note = { hidden: true };
+  const later = [];
+  const window = { Element: element };
+  vm.runInNewContext(readFileSync(join(UI, 'old-webview.js'), 'utf8'), {
+    window,
+    document: { getElementById: (id) => (id === 'old-webview' ? note : null) },
+    setTimeout: (run, ms) => later.push({ run, ms }),
+    clearTimeout: (n) => { later[n - 1].run = () => {}; },
+  });
+  return { note, later, window };
+}
+
+test('old_webview_notice: 웹뷰가 앱의 글을 못 읽으면 5초 뒤 안내를 보이고, 늦게라도 켜지면 지워요', () => {
+  const old = oldWebview();
+  assert.equal(old.note.hidden, true, '처음부터 보이면 안 돼요');
+  assert.deepEqual(old.later.map((x) => x.ms), [5000]);
+  old.later[0].run();
+  assert.equal(old.note.hidden, false, '앱이 안 켜졌으면 안내를 보여요');
+  old.window.gpStarted();
+  assert.equal(old.note.hidden, true, '늦게 켜졌으면 지워요');
+
+  const now = oldWebview();
+  now.window.gpStarted();
+  now.later[0].run();
+  assert.equal(now.note.hidden, true, '켜진 앱에는 안내가 안 떠요');
+
+  const html = readFileSync(join(UI, 'index.html'), 'utf8');
+  assert.ok(html.includes('<p id="old-webview" class="notice" hidden>이 폰의 화면 부품이 오래돼서 앱을 못 켜요. Play 스토어에서 "Android System WebView"와 "Chrome"을 업데이트한 다음 다시 켜 주세요.</p>'));
+  const order = [...html.matchAll(/<script [^>]*src="([^"]+)"/g)].map((m) => m[1]);
+  assert.deepEqual(order, ['old-webview.js', 'app.js', 'inv/main.js'], '안내가 먼저예요');
+  // 켜졌다는 표시는 모듈의 맨 앞(들여오기 다음)이에요. 폰 켜기 · 서버를 기다린 뒤에 하면 느린 폰에서 안내가 떠요.
+  const main = readFileSync(join(INV, 'main.js'), 'utf8').replace(/^import [^]*?;$/gm, '').replace(/\/\/.*$/gm, '').trim();
+  assert.match(main, /^const gp0 = window\.gp0;\s*if \(window\.gpStarted\) window\.gpStarted\(\);/);
+});
+
+test('old_webview_file_is_old_js: 안내 파일은 옛 문법(ES5)만 쓰고, 옛 웹뷰에 없는 것을 채워요', () => {
+  const js = readFileSync(join(UI, 'old-webview.js'), 'utf8').replace(/\/\/.*$/gm, '').replace(/'[^'\n]*'/g, "''");
+  const late = /\b(?:let|const|class|async|await|import|export|of)\b|=>|`|\?\.|\?\?|\.\.\.|\*\*/.exec(js);
+  assert.equal(late, null, `old-webview.js에 새 문법: ${late && late[0]}`);
+
+  // 있으면 그대로 두고, 없으면(웹뷰 80~85) 같은 일을 하게 채워요.
+  const own = () => {};
+  const have = { prototype: { replaceChildren: own } };
+  oldWebview(have);
+  assert.equal(have.prototype.replaceChildren, own);
+  const lack = { prototype: { append(...xs) { this.kids.push(...xs); }, set textContent(v) { assert.equal(v, ''); this.kids.length = 0; } } };
+  oldWebview(lack);
+  const el = Object.assign(Object.create(lack.prototype), { kids: ['앞'] });
+  el.replaceChildren('가', '나');
+  assert.deepEqual(el.kids, ['가', '나']);
+  el.replaceChildren();
+  assert.deepEqual(el.kids, []);
+});
+
+// 이름은 그것이 처음 생긴 크롬(웹뷰)의 판이에요. 새것을 쓰면 옛 웹뷰의 폰에서 앱이 안 켜지거나 그 자리만 안 돼요.
+const SINCE = [
+  [80, /\?\.(?!\d)|\?\?(?!=)/], [84, /\.#\w|#\w+\s*[=;(]/], [85, /\?\?=|\|\|=|&&=|\.replaceAll\(|Promise\.any\b/], [86, /\.replaceChildren\(/],
+  [92, /\.at\(|\.randomUUID\(/], [93, /Object\.hasOwn\b|\bstatic\s*\{/], [97, /\.findLast(?:Index)?\(/], [98, /\bstructuredClone\b/],
+  [99, /\.showPicker\(/], [103, /AbortSignal\.timeout\b/], [110, /\.to(?:Sorted|Reversed|Spliced)\(|\.with\(/], [117, /\.groupBy\(/], [119, /Promise\.withResolvers\b/],
+];
+const CSS_SINCE = [
+  [79, /\b(?:max|min|clamp)\(/], [80, /overflow-wrap: anywhere/], [86, /:focus-visible/], [87, /[;{\s]inset(?:-\w+)*:/], [88, /aspect-ratio:|:is\(|:where\(/],
+  [90, /overflow(?:-[xy])?: clip/], [93, /accent-color:/], [105, /:has\(|@container/], [108, /\d(?:dvh|svh|lvh)\b/], [111, /color-mix\(/], [112, /&\s*[.:#\[]/], [114, /text-wrap:/],
+];
+// 이미 챙긴 것: replaceChildren은 old-webview.js가 채우고, randomUUID는 slip.js가 있을 때만 불러요.
+const COVERED = { '.replaceChildren(': /P\.replaceChildren = function/, '.randomUUID(': /if \(typeof crypto\.randomUUID === 'function'\) return crypto\.randomUUID\(\);/ };
+
+test('needs_webview: README에 적은 가장 낮은 웹뷰가 화면 코드가 쓰는 것과 같아요', () => {
+  const need = [];
+  for (const p of walk(UI).filter((x) => /\.(js|css)$/.test(x))) {
+    const text = readFileSync(p, 'utf8');
+    const css = p.endsWith('.css');
+    // 주석과 따옴표 안의 글은 빼고 코드만 봐요.
+    let code = text.replace(/\/\*[^]*?\*\//g, '');
+    if (!css) code = code.replace(/(^|[^:'"`\\])\/\/.*$/gm, '$1').replace(/'(?:[^'\\\n]|\\.)*'/g, "''");
+    for (const [since, re] of css ? CSS_SINCE : SINCE) {
+      const hit = re.exec(code);
+      if (!hit) continue;
+      const guard = COVERED[hit[0]];
+      if (guard && (guard.test(text) || guard.test(readFileSync(join(UI, 'old-webview.js'), 'utf8')))) continue;
+      need.push([since, `${relative(UI, p)}의 ${hit[0].trim()}`]);
+    }
+  }
+  const top = need.sort((a, b) => b[0] - a[0])[0];
+  const said = Number(/Chrome\)은 \*\*(\d+)부터\*\* 돼요/.exec(readFileSync(join(APP, '..', 'README.md'), 'utf8'))[1]);
+  assert.equal(said, top[0], `코드에서 찾은 가장 낮은 판은 ${top[0]}예요(${top[1]}). README는 ${said}`);
 });
 
 // 점검 TESTS-2: 가게 앱(APK)을 만드는 build-apk.sh도 빌드 전에 이 폴더의 화면 글 시험을 모두 돌려요(앱 쪽 복사본이 PC 정본과

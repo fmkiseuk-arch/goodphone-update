@@ -102,6 +102,18 @@ export function dropSecondTap(ev) {
   tapped = { el: ev.target, x: ev.clientX, y: ev.clientY, at: ev.timeStamp, sign };
 }
 
+/**
+ * 치던 칸이 가려졌으면 화면 가운데로 데려와요. 키보드가 올라오면 화면이 그만큼 낮아지는데(MainActivity), 웹뷰는 화면 밖으로 나간 칸만
+ * 데려와요. 맨 아래 띠(.bar) 뒤에 들어간 칸은 보이는 줄 알고 그대로 둬요.
+ */
+export function showTyped() {
+  const el = document.activeElement;
+  if (!el || !el.matches('input, textarea')) return;
+  const r = el.getBoundingClientRect();
+  const seen = (y) => document.elementFromPoint(r.left + r.width / 2, y) === el;
+  if (!seen(r.top + 1) || !seen(r.bottom - 1)) el.scrollIntoView({ block: 'center' });
+}
+
 /** 물음 차례: 둘째 물음의 [확인] 잠금을 그 물음에서만 풀어요. */
 let askGen = 0;
 /** 둘째 물음의 [확인]을 잠가 두는 시간: 같은 자리를 두 번 톡 해도 넘어가지 않게(전체 다시 점검 A3). */

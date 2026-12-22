@@ -5,7 +5,7 @@
 import { initAct, openAct, resumeActScan } from './act.js';
 import { initConsult, openConsult, recheck } from './consult.js';
 import { call, onChanged } from './api.js';
-import { $, dismissAsk, dropSecondTap, say, show, showing } from './dom.js';
+import { $, dismissAsk, dropSecondTap, say, show, showing, showTyped } from './dom.js';
 import { initHome, renderHome } from './home.js';
 import { initIntake, openStep2, redrawIntake, resumeScan, startIntake } from './intake.js';
 import { initLogin, showLogin } from './login.js';
@@ -19,6 +19,8 @@ import { slipClear, slipOutNote } from './slip.js';
 import { closeMySlips, initMySlips, openMySlips } from './myslips.js';
 
 const gp0 = window.gp0;
+// 여기까지 왔으면 웹뷰가 이 글을 읽을 수 있어요(old-webview.js가 안내를 띄우지 않게, 띄웠으면 지우게 알려요).
+if (window.gpStarted) window.gpStarted();
 
 /** 로그인 뒤에 열 화면(되살린 입고). */
 let afterLogin = null;
@@ -163,6 +165,7 @@ function wire() {
   window.addEventListener('popstate', () => {
     if (showing() !== 'inv-login') app.goHome();
   });
+  window.addEventListener('resize', showTyped);
   $('btn-inv-back').addEventListener('click', async () => {
     await app.refresh();
     app.goHome();

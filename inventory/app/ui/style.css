@@ -24,6 +24,8 @@
 }
 
 * { box-sizing: border-box; }
+/* 가려진 칸을 웹뷰가 저절로 보이게 밀 때 맨 아래 띠(.bar, 높아야 108px) 자리를 남기고 밀어요. */
+html { scroll-padding-bottom: 116px; }
 /* hidden 속성이 항상 이기게 해요(.field { display: block } 때문에 메모 칸이 늘 보였어요). */
 [hidden] { display: none !important; }
 
@@ -122,6 +124,7 @@ details.raw-all { margin: 8px 0 4px; font-size: 13px; color: var(--muted); font-
 .card .near { margin-top: 4px; font-size: 13px; color: var(--muted); }
 /* 찍던 목록을 되살렸을 때의 알림 */
 .notice { margin: 0 0 12px; padding: 10px 12px; border-radius: 10px; background: #fff4d6; border: 1px solid #f0d58a; font-size: 15px; }
+#old-webview { margin: 24px 16px; font-size: 17px; word-break: keep-all; }
 /* 글처럼 보이는 작은 버튼(보내기를 처음부터 다시) */
 button.link { display: block; margin: 0 0 6px; padding: 6px 2px; border: 0; background: none; color: var(--primary); font-size: 15px; text-decoration: underline; }
 
@@ -230,8 +233,8 @@ main > button.link.back, #btn-back-1, #btn-back-2, #btn-inv-back { margin: 0 0 4
 .row-card .error { margin-top: 4px; }
 .row-card .row-models { margin-top: 2px; color: var(--ink); }
 /* 아래에서 올라오는 시트(공용 폰 이름·비밀번호, 두 번 확인) */
-.sheet { position: fixed; inset: 0; background: rgba(23, 32, 46, 0.45); display: flex; align-items: flex-end; justify-content: center; z-index: 10; }
-.sheet-box { width: 100%; max-width: 560px; background: var(--card); border-radius: 16px 16px 0 0; padding: 18px 16px max(18px, env(safe-area-inset-bottom)); }
+.sheet { position: fixed; top: 0; right: 0; bottom: 0; left: 0; background: rgba(23, 32, 46, 0.45); display: flex; align-items: flex-end; justify-content: center; z-index: 10; }
+.sheet-box { width: 100%; max-width: 560px; max-height: 100%; overflow-y: auto; background: var(--card); border-radius: 16px 16px 0 0; padding: 18px 16px max(18px, env(safe-area-inset-bottom)); }
 /* 이름 · 비밀번호 시트는 위에서 떠요: 안드로이드 7~9는 자판이 떠도 화면이 줄지 않아 아래에 뜨면 칸과 [확인]이 자판에 가려요(ANDREAL-2).
    두 칸을 나란히 둬서 최근 이름이 두 줄이거나 까닭 글이 보여도 [확인]까지 자판 위예요. */
 #person-sheet { align-items: flex-start; }
