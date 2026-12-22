@@ -1255,6 +1255,14 @@ async function seen(x, sel) {
   assert.match(await a.page.textContent('#reqs'), /휴무 바꾸기[\s\S]*김민우[\s\S]*11\/24\(화\) [\d:-]+ 근무를 쉬고, 대신 11\/28 쉬는 날에 출근하고 싶어요/);
   await a.page.locator('[data-rq-no]').first().click();
   await a.page.waitForFunction(() => document.getElementById('reqCard').hidden);
+  // 밤 마감이 지난 쉬는 날(11/14 토)의 출근 정정: 대체휴무는 저절로 안 쌓인다고 카드에 빨간 글로 알려요 → 거절
+  g.gs.makeRequest({ name: '김민우', pin: '0123', kind: 'fix', date: '2026-11-14', type: 'in', time: '10:00', reason: '찍기를 잊음', to: 'admin' });
+  await a.page.click('#refresh');
+  await a.page.locator('#reqCard:not([hidden])').waitFor();
+  assert.equal(await a.page.locator('#reqs .red').first().textContent(), '※ 쉬는 날 출근이에요. 승인해도 대체휴무는 저절로 안 쌓여요. 줄 거면 [대체휴무] 탭에 적립 줄을 적어 주세요');
+  await a.page.locator('#reqCard').screenshot({ path: path.join(OUT, '41b-사장님-쉬는날-정정.png') });
+  await a.page.locator('[data-rq-no]').first().click();
+  await a.page.waitForFunction(() => document.getElementById('reqCard').hidden);
 
   // 공지: 사장님이 올리면 직원 화면 맨 위에 보이고, [확인했어요]를 누르면 누가 읽었는지 남아요
   await a.page.fill('#nText', '토요일은 재고 조사라\n30분 일찍 출근해 주세요.');

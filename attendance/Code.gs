@@ -483,6 +483,8 @@ function punchWrite_(set, p, type, now, place, sched, away, memo, needIn) {
         }
       }
     }
+    // 새 줄을 더했으면 다 쓴 뒤에 잠금을 놓아요(바로 뒤에 찍은 사람이 이 줄을 못 보고 덮어쓰지 않게). 있던 줄은 줄 번호가 정해져 있어 그대로 둬요
+    if (!found) SpreadsheetApp.flush();
   } finally {
     lock.releaseLock();
   }
@@ -2378,7 +2380,8 @@ function makeRequest(req) {
     var what, more = [];
     var hd0 = hrDates_()[p.name];
     if (hd0 && hd0.start && date < hd0.start) throw new Error('입사일(' + hd0.start + ') 전 날짜예요. 입사일이 틀렸으면 사장님께 말해 고쳐 주세요.');
-    var endAt = lastDay_(p.name); // 퇴사 예정이면 그 뒤 날짜는 요청할 수 없어요(정정·취소·퇴사 신청은 돼요)
+    // 퇴사 예정이면 그 뒤 날짜는 요청할 수 없어요(정정·취소·퇴사 신청은 돼요)
+    var endAt = lastDay_(p.name);
     if (endAt && date > endAt && kind !== '정정' && kind !== '취소' && kind !== '퇴사') throw new Error('마지막 근무일(' + endAt + ') 뒤 날짜예요.');
 
     if (kind === '정정') {
@@ -2421,7 +2424,8 @@ function makeRequest(req) {
         if (r.date === from && isDayOffKind_(r.kind)) throw new Error(whenOf_(from) + '은 ' + KIND_NAME[r.kind] + ' 요청으로 받은 휴무라서 바꿀 수 없어요. 원래 쉬는 날만 바꿀 수 있어요.');
         if (r.kind === '바꾸기' && r.state !== '승인' && moveFrom_(r) === from) throw new Error(mmdd_(from) + '을(를) 바꾸는 요청을 이미 보냈어요.');
       });
-      what = from + ' 출근 ' + fmtSched_(sB); // 예: '2026-11-24 출근 10:00-20:00' (원래 쉬는 날, 그날 일할 시간)
+      // 예: '2026-11-24 출근 10:00-20:00' (원래 쉬는 날, 그날 일할 시간)
+      what = from + ' 출근 ' + fmtSched_(sB);
     } else if (kind === '외근') {
       // 외근·교육·회의: 그날은 매장 밖에서 일해요. 승인되면 그날은 위치 확인 없이 찍혀요
       var far = daysBetween_(now.date, date);
@@ -2448,7 +2452,8 @@ function makeRequest(req) {
       });
       what = KIND_NAME[cur] + ' 취소';
     } else if (kind === '퇴사') {
-      what = quitAsk_(p, date, reason, all, now); // 퇴사 신청: 마지막 근무일(오늘부터 60일 안)과 이유
+      // 퇴사 신청: 마지막 근무일(오늘부터 60일 안)과 이유
+      what = quitAsk_(p, date, reason, all, now);
     } else if (kind === '조퇴' || kind === '외출') {
       what = earlyAsk_(p, kind, date, req, reason, all, now);
     } else {
@@ -2456,14 +2461,16 @@ function makeRequest(req) {
       // 여러 날 한 번에(여름휴가·경조 등): dateTo까지 근무하는 날마다 한 줄씩 요청을 만들어요.
       // 원래 쉬는 날·이미 요청한 날은 건너뛰고(첫 날이어도), 지난 날은 휴무표에 결근으로 적힌 날만(14일 안) 넣어요
       var dateTo = kind !== '대타' && kind !== '반차' ? parseDate_(req.dateTo) : '';
-      if (dateTo && endAt && dateTo > endAt) dateTo = endAt; // 여러 날 묶음은 마지막 근무일까지만
+      // 여러 날 묶음은 마지막 근무일까지만
+      if (dateTo && endAt && dateTo > endAt) dateTo = endAt;
       var days = [];
       if (dateTo && dateTo > date) {
         if (daysBetween_(date, dateTo) > 30) throw new Error('한 번에 31일까지만 신청할 수 있어요.');
         if (daysBetween_(now.date, dateTo) > 60) throw new Error('오늘부터 60일 안의 날짜만 고를 수 있어요.');
         for (var dx = date; dx <= dateTo; dx = addDays_(dx, 1)) {
           var ago = daysBetween_(dx, now.date);
-          if (ago > 0 && (ago > 14 || !ABSENT_RE.test(dayMark_(p.name, dx)))) continue; // 지난 날 중 실제로 일한 날은 빼요
+          // 지난 날 중 실제로 일한 날은 빼요
+          if (ago > 0 && (ago > 14 || !ABSENT_RE.test(dayMark_(p.name, dx)))) continue;
           var sx = schedFor_(p, dx, { absentOk: true });
           if (sx && !dupOn(dx)) days.push({ date: dx, s: sx });
         }
@@ -2492,7 +2499,8 @@ function makeRequest(req) {
       }
       if (!days.length) {
         all.forEach(function (r) {
-          if (r.name === p.name && r.date === date && isDayOffKind_(r.kind) && reqLive_(r) && !swapPair_(kind, r.kind, date, now.date)) { // 오늘은 병가·월차 등과 대타를 같이 보낼 수 있어요
+          // 오늘은 병가·월차 등과 대타를 같이 보낼 수 있어요
+          if (r.name === p.name && r.date === date && isDayOffKind_(r.kind) && reqLive_(r) && !swapPair_(kind, r.kind, date, now.date)) {
             throw new Error(mmdd_(date) + '은 이미 ' + KIND_NAME[r.kind] + ' 요청이 있어요.');
           }
         });
@@ -2516,7 +2524,8 @@ function makeRequest(req) {
     var taken = function (x) { return all.some(function (q) { return q.id === x || q.id.indexOf(x + '.') === 0; }); };
     while (taken(id)) id = base + '-' + n++;
     r = {
-      id: more.length ? id + '.1' : id, // 여러 날 묶음은 번호가 R….1, R….2 … (사장님 화면에서 한 카드로 묶여요)
+      // 여러 날 묶음은 번호가 R….1, R….2 … (사장님 화면에서 한 카드로 묶여요)
+      id: more.length ? id + '.1' : id,
       at: now.date + ' ' + now.time, name: p.name, kind: kind, date: date, what: what, reason: reason, state: '대기',
       route: route,
     };
@@ -2527,7 +2536,10 @@ function makeRequest(req) {
     });
     r.days = more.length + 1;
     r.lastDate = more.length ? more[more.length - 1].date : date;
-    r.made = [r.id].concat(more.map(function (x, i) { return id + '.' + (i + 2); })); // 만든 요청 번호(화면이 증빙 사진을 붙여요)
+    // 만든 요청 번호(화면이 증빙 사진을 붙여요)
+    r.made = [r.id].concat(more.map(function (x, i) { return id + '.' + (i + 2); }));
+    // 새 줄을 시트에 다 쓴 뒤에 잠금을 놓아요(안 그러면 바로 뒤에 들어온 요청이 이 줄을 못 보고 같은 줄에 덮어써요)
+    SpreadsheetApp.flush();
   } finally {
     lock.releaseLock();
   }
@@ -2549,8 +2561,10 @@ function makeRequest(req) {
   }
   var res = reqsFor_(p.name);
   res.made = r.made;
-  if (toMgr) res.toMgr = true; // 결재 알림이 점장 텔레그램에 실제로 갔어요([오늘 못 나가요]가 사장님께 따로 알릴지 정해요)
-  if (r.kind !== '대타') res.sentTo = toMgr || !!sentTo; // 결재 알림이 누구에게든 갔는지
+  // 결재 알림이 점장 텔레그램에 실제로 갔어요([오늘 못 나가요]가 사장님께 따로 알릴지 정해요)
+  if (toMgr) res.toMgr = true;
+  // 결재 알림이 누구에게든 갔는지
+  if (r.kind !== '대타') res.sentTo = toMgr || !!sentTo;
   return res;
 }
 
@@ -4117,6 +4131,8 @@ function joinSubmit(f) {
       // loc: 출퇴근 확인(위치) 동의를 같이 했는지. kind: 'old' = 예전부터 일했는데 명단에 없는 기존 직원(사장님 승인 카드에 보여요)
       reg: regText, join: JSON.stringify({ pin: pin, dev: dev, label: label, loc: f.agreeLoc === true, kind: f.kind === 'old' ? 'old' : 'new' }),
     });
+    // 다 쓴 뒤에 잠금을 놓아요(바로 뒤에 들어온 신입 등록이 같은 줄에 적혀 두 사람 정보가 섞이지 않게)
+    SpreadsheetApp.flush();
   } finally {
     lock.releaseLock();
   }
@@ -7778,6 +7794,7 @@ function invOpProbe_(c) {
 /* ───── 판매 장부(약속 판매② 4장): 재고 서버가 판매 접수를 '굳폰' 탭에 한 줄씩 넣어요 ───── */
 
 // need: 꼭 칸(1-3 표의 '꼭') · cols: 1-3 표의 보내는 이름(차례대로) · alias: 장부에서 다른 이름으로 쓰는 칸(오른쪽에 더한 대리인 칸)
+// office: 개통실이 손으로 적는 칸(설계 5-1 표의 '개통실 칸'). 새 줄에서는 비워 둬요
 // ridCol: 줄 번호 칸(B칸. 머리글 글은 보지 않아요) · ridShape: 장부 B칸에 이미 있는 줄 번호 꼴(영문 소문자·숫자 8자리)
 // lockMs: 넣기가 스크립트 잠금을 기다리는 길이 · maxCells: 한 줄에 받는 칸 수 상한
 // listMax·valMax: ledger_lists 답의 한 목록 값 수 상한·한 값의 글자 상한(약속 0-2, 넘는 것은 입구가 잘라요)
@@ -7789,6 +7806,7 @@ var INV_LEDGER_ = {
     '판매루트', '판매일자', '특이사항', '요금제/인터넷', '요금혜택/결합', '보험/원스톱', '부가1/tv요금', '부가2/1세탑', '부가3/2세탑요금제',
     '현금/할부', '공시/선약', '출고가', '공통지원금', '추가지원금', '기타지원금', '현금가', '판매 메모', '현금', '이체', '추입', '은행', '계좌', '예금주',
     '고객구분', '대리인', '대리인관계', '대리인 연락처', '대리인 주민번호'],
+  office: ['접수시간', '메모시간', '결합선약', '개통시간', '검수', '계좌확인', '추입확인', '유선RB', '유선마진'],
   alias: { '대리인': '대리인/대표', '대리인 연락처': '대리인/대표 연락처', '대리인 주민번호': '대리인/대표 주민번호' },
   ridCol: 2, ridShape: /^[0-9a-z]{8}$/, lockMs: 20000, maxCells: 60, listMax: 1000, valMax: 60, pend: '~', scan: 50,
   tries: 3, sentMax: 300, sentBytes: 7000,
@@ -7927,8 +7945,8 @@ function invLedgerSpot_(sh, last, width) {
   return r;
 }
 
-/** r줄의 칸마다 식(R1C1 꼴, 없으면 빈 글). */
-function invLedgerFx_(sh, r, width) { return sh.getRange(r, 1, 1, width).getFormulasR1C1()[0]; }
+/** r줄의 칸마다 식(R1C1 꼴, 없으면 빈 글). 구글은 식이 없는 칸을 빈 글이 아니라 null로 줘서 여기서 빈 글로 맞춰요. */
+function invLedgerFx_(sh, r, width) { return sh.getRange(r, 1, 1, width).getFormulasR1C1()[0].map(function (f) { return f || ''; }); }
 
 /** 식 목록에 식이 하나라도 있는지. */
 function invLedgerAny_(list) { return list.some(function (f) { return f !== ''; }); }
@@ -7966,7 +7984,7 @@ function invLedgerCheck_(sh, rid, mark, missing) {
 /**
  * 넣기 한 번(약속 4-2 ④~⑦): B칸에 rid가 있으면 already(빠진 칸은 그 줄로 다시 셈). B칸에 넣는 중 표시(~rid)가 있으면 그 줄을 마저 채워요.
  * 둘 다 없으면 B칸이 찬 마지막 줄 아래의 첫 빈 줄에(손으로 친 줄은 건너뛰고, 표 끝이면 줄을 더하고, 식이 없는 새 줄이면 위 줄의 서식과
- * 우리가 쓰지 않는 칸의 식을 복사) 써요. 쓰기 바로 전에 B칸(위 손님 줄 ~ 넣을 줄)을 다시 읽어 고른 뒤 줄이 밀렸으면 처음부터 다시
+ * 식 칸의 식만 복사) 써요. 쓰기 바로 전에 B칸(위 손님 줄 ~ 넣을 줄)을 다시 읽어 고른 뒤 줄이 밀렸으면 처음부터 다시
  * 골라요(tries번까지, 계속 밀리면 null). 차례: B칸에 넣는 중 표시 → 식이 없는 칸의 값(글 칸만 서식 @, 수·날짜 칸 서식은 그대로)
  * → 마지막에 B칸 rid. 그래서 중간에 실패하면 already가 되지 않고 다음 번에 그 줄을 마저 채워요. 쓴 뒤 확인은 invLedgerCheck_.
  */
@@ -7992,8 +8010,11 @@ function invLedgerPut_(sh, heads, rid, row) {
     var missing = invLedgerMiss_(heads, row, tf);
     if (lf && invLedgerAny_(lf)) {
       sh.getRange(last, 1, 1, width).copyTo(sh.getRange(to, 1, 1, width), SpreadsheetApp.CopyPasteType.PASTE_FORMAT, false);
+      // 식 칸의 식만 옮겨요. 판매사 칸 · 개통실 칸에 있는 식과 숫자뿐인 식(=50000+30000)은 앞 손님 줄에 손으로 친 것이라, 옮기면 남의 금액이 들어가요.
+      // 이번에 값이 안 온 판매사 칸(0원인 이체 등)도 옮기지 않고 비워 둬요
+      var hand = INV_LEDGER_.cols.concat(INV_LEDGER_.office, Object.keys(row)).map(function (n) { return invLedgerCol_(heads, n); });
       lf.forEach(function (f, j) {
-        if (f !== '' && j + 1 !== INV_LEDGER_.ridCol && !Object.prototype.hasOwnProperty.call(want, j + 1)) {
+        if (/[A-Z가-힣]/i.test(f) && j + 1 !== INV_LEDGER_.ridCol && hand.indexOf(j + 1) < 0) {
           sh.getRange(to, j + 1).setFormulaR1C1(f);
           tf[j] = f;
         }
@@ -10469,16 +10490,22 @@ function checkPin_(p, pin, allowFirst, device, held) {
     return;
   }
   var given = String(pin == null ? '' : pin).trim();
-  if (!given) throw new Error('비밀번호를 넣어주세요.'); // 빈칸은 틀린 횟수에 안 넣어요(잠기지 않게)
+  // 빈칸은 틀린 횟수에 안 넣어요(잠기지 않게)
+  if (!given) throw new Error('비밀번호를 넣어주세요.');
   // 등록된 내 폰이면 그 폰만의 잠금을 써요: 남이 내 이름을 골라 일부러 5번 틀려도 내 폰으로는 출근을 찍을 수 있어요
   var dev = cleanDevId_(device), mine = !!dev && hasDev_(p, dev), key = 'pin:' + p.name + (mine ? ':' + dev : '');
-  guard_(key, given === p.pin, '비밀번호가 틀렸어요. 모르면 사장님께 말하면 바로 바꿔 줘요.', function (n) {
+  try { guard_(key, given === p.pin, '비밀번호가 틀렸어요. 모르면 사장님께 말하면 바로 바꿔 줘요.', function (n) {
     logSuspect_(p.name, '비밀번호 틀림', n >= 5 ? '5번째, 10분 잠김' : n + '번째');
     // 이름을 바꿔 가며 맞혀 보는 것: 등록 안 된 폰에서 틀린 것을 모두 세서 10분에 30번이면 사장님께 한 번 알려요(막지는 않아요)
     if (!mine) failAlert_('staffpin', 30, held, function () {
       try { notify_(settings_(), '직원 비밀번호가 여러 번 틀렸어요', '직원 비밀번호가 10분에 30번 넘게 틀렸어요. 누가 맞혀 보는 중일 수 있어요. 시트 [의심기록]에서 어느 이름인지 보고, 필요하면 그 직원 비밀번호를 바꿔 주세요.'); } catch (err) { console.error(err); }
     });
-  }, null, held);
+  }, null, held); } catch (err) {
+    // 등록된 내 폰 + 맞는 비밀번호 + 틀린 기록 0번이면, 앞사람 일이 길어 5초 안에 잠금을 못 잡은 것뿐일 때는 지나가요(더하거나 지울 횟수가 없어요).
+    // 여기서 돌려보내면 화면이 다시 보내면서 '누른 시각'이 늦어져 가짜 지각이 적혀요.
+    // 처음부터 건너뛰지 않고 줄은 먼저 서요: 한꺼번에 여러 개를 맞혀 볼 때 맞는 번호가 틀린 횟수보다 먼저 빠져나가지 못하게
+    if (!mine || given !== p.pin || err.message !== FAIL_BUSY_MSG_ || CacheService.getScriptCache().get('fail:' + key)) throw err;
+  }
 }
 
 /**
@@ -11180,17 +11207,21 @@ function quitHidden_(q, a) { return !!a && a.role !== 'admin' && q.kind === '퇴
 /** 아직 끝나지 않은 요청. 점장(a.role 'manager')에게는 자기 매장 직원 것만. */
 function openReqsForAdmin_(today, a) {
   var people = staff_();
-  var crews = {}; // 날짜별 매장 인원(승인 카드 인원 줄을 날마다 한 번만 세요)
+  // 날짜별 매장 인원(승인 카드 인원 줄을 날마다 한 번만 세요)
+  var crews = {};
   return readReqs_().filter(function (r) {
     if (r.state !== '대기' && r.state !== '수락') return false;
     if (!a || a.role === 'admin') return true;
-    if (quitHidden_(r, a)) return false; // 관리자에게 바로 보낸 퇴사 신청은 점장에게 안 보여요
+    // 관리자에게 바로 보낸 퇴사 신청은 점장에게 안 보여요
+    if (quitHidden_(r, a)) return false;
     var p = findStaff_(r.name);
     return !!p && a.stores.indexOf(p.store) >= 0;
   }).map(function (r) {
     var v = reqView_(r, true);
-    v.proof = !r.proof ? '' : !a || a.role === 'admin' ? r.proof : '있음'; // 증빙 사진: 사장님은 보기 주소, 점장은 있다는 것만(건강 서류 등)
-    if (r.kind === '퇴사') v.note = quitNote_(r); // 이미 퇴사 예정이 있으면 알려요
+    // 증빙 사진: 사장님은 보기 주소, 점장은 있다는 것만(건강 서류 등)
+    v.proof = !r.proof ? '' : !a || a.role === 'admin' ? r.proof : '있음';
+    // 이미 퇴사 예정이 있으면 알려요
+    if (r.kind === '퇴사') v.note = quitNote_(r);
     if ((OFF_KINDS.indexOf(r.kind) >= 0 || r.kind === '바꾸기') && r.kind !== '반차' && v.store) {
       // 그날 같은 매장에 이미 쉬는 사람
       var offs = offNames_(v.store, r.date, r.name);
@@ -11212,7 +11243,8 @@ function openReqsForAdmin_(today, a) {
       var lv = mr ? String(mr.vals[mg.cols.left] || '').trim() : '';
       if (/^-?\d+(\.\d+)?$/.test(lv)) {
         var nleft = Number(lv);
-        v.left = nleft; // 여러 날 묶음이면 화면이 날 수와 견줘요
+        // 여러 날 묶음이면 화면이 날 수와 견줘요
+        v.left = nleft;
         v.note = (v.note ? v.note + ' · ' : '') + (nleft >= 1 ? '남은 월차 ' + nleft + '개' : '남은 월차가 없어요(잔여 ' + nleft + ')');
       }
     }
@@ -11237,7 +11269,14 @@ function openReqsForAdmin_(today, a) {
     }
     var endQ = lastDay_(r.name), lateQ = moveFrom_(r) > r.date ? moveFrom_(r) : r.date;
     if (endQ && lateQ > endQ && r.kind !== '정정' && r.kind !== '취소' && r.kind !== '퇴사') v.note = r.name + ' 님은 ' + whenOf_(endQ) + '까지 근무해요(퇴사 예정). 그 뒤 날짜라 승인할 수 없어요. 거절해 주세요';
-    v.thin = thinOnCard_(r, a, crews); // 승인하면 그날 그 매장에 몇 명이 일하는지([매장] 최소인원보다 적으면 빨갛게)
+    // 밤 마감이 지난 쉬는 날에 일했어요: 대체휴무는 마감 때만 쌓여서, 지금 승인(정정)하거나 거절(바꾸기)해도 저절로 안 쌓여요. 손으로 적게 알려요
+    var fx = r.kind === '정정', sd = fx ? r.date : moveFrom_(r);
+    if (subMissed_(r.name, sd) && (fx || punchedIn_(sd, r.name))) {
+      v.note = (v.note ? v.note + ' · ' : '') + (fx ? '쉬는 날 출근이에요. 승인해도' : '거절하면 ' + whenOf_(sd) + '에 일한') + ' 대체휴무는 저절로 안 쌓여요. ' +
+        (a && a.role !== 'admin' ? '사장님께 말해 주세요' : '줄 거면 [대체휴무] 탭에 적립 줄을 적어 주세요');
+    }
+    // 승인하면 그날 그 매장에 몇 명이 일하는지([매장] 최소인원보다 적으면 빨갛게)
+    v.thin = thinOnCard_(r, a, crews);
     v.past = r.kind !== '정정' && r.date < today;
     return v;
   });
@@ -12876,6 +12915,19 @@ function openedStores_(logs) {
 
 function subCredited_(date, name) {
   return subRows_().some(function (r) { return r.date === date && r.name === name && /적립/.test(r.kind); });
+}
+
+/**
+ * 쉬는 날인데 그날 밤 마감이 이미 지났고 대체휴무가 안 쌓인 날인지. 적립은 마감 때 한 번뿐이라 나중에 들어온 출근은 저절로 안 쌓여요(승인 카드 안내).
+ * 마감이 아직 돌 수 있는 날(오늘, 새벽 6시 전의 어제)은 마감을 마쳤을 때만 봐요.
+ * 쉬는 날 기준은 dailyClose_와 같고(휴직 날은 빼요), 근무일에 적은 '무단'은 쉬는 날이 아니라 안 나온 걸로 적은 날이라 빼요(absentOk).
+ * [설정] 대체휴무적립이 안함이면 늘 false예요. 공휴일 출근은 보지 않아요.
+ */
+function subMissed_(name, date) {
+  var p = findStaff_(name), now = nowKst_();
+  if (!p || !date || settings_().subMode === '안함') return false;
+  if (date >= addDays_(now.date, now.min < 360 ? -1 : 0) && !PropertiesService.getScriptProperties().getProperty('close:' + date)) return false;
+  return !schedFor_(p, date, { absentOk: true }) && !awayOn_(name, date) && offDayKnown_(p, date) && !subCredited_(date, name);
 }
 
 /** 그날 그 사람 적립이 아직 없을 때만 적어요(마감 정리가 두 번 돌아도 한 번만). 적었으면 true. */

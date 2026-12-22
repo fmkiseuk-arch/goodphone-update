@@ -46,8 +46,9 @@ class Range {
   getSheet() { return this.sh; }
   getDisplayValue() { return this.getDisplayValues()[0][0]; }
   getFormulas() { return this.getValues().map((row) => row.map((v) => (typeof v === 'string' && v.startsWith('=') ? v : ''))); }
-  // 식을 R1C1 꼴로: 가짜 시트는 식 글을 받은 그대로 두어서 getFormulas와 같은 글을 줘요(판매 장부 넣기가 위 줄 식을 그대로 옮길 때)
-  getFormulasR1C1() { return this.getFormulas(); }
+  // 식을 R1C1 꼴로: 가짜 시트는 식 글을 받은 그대로 두어서 getFormulas와 같은 글을 줘요(판매 장부 넣기가 위 줄 식을 그대로 옮길 때).
+  // 진짜 구글처럼 식이 없는 칸은 빈 글이 아니라 null이에요(getFormulas만 빈 글을 줘요)
+  getFormulasR1C1() { return this.getFormulas().map((row) => row.map((f) => f || null)); }
   setFormulaR1C1(f) { return this.setFormula(f); }
   // 칸마다 식(빈 글이면 그 칸을 비워요)
   setFormulasR1C1(fs2) {

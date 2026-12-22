@@ -9,15 +9,15 @@ const { ADMIN, T0, TOKEN, plain, world, post } = require('./inv-world');
 
 /* ───── 시험 도구: 가짜 시트의 식·서식·잠금 ───── */
 
-test('도구: mock_r1c1_round_trip — 식 칸은 R1C1 글 그대로, setFormulaR1C1 뒤 getFormulas에 보여요', () => {
+test('도구: mock_r1c1_round_trip — 식 칸은 R1C1 글 그대로(식이 없는 칸은 진짜 구글처럼 null), setFormulaR1C1 뒤 getFormulas에 보여요', () => {
   const g = createGas({ now: T0 });
   const b = g.addBook('BOOK_tool_0123456789abcdefgh', { 탭: [['머리', '줄', '값'], ['', '', '=R[0]C[-1]*2']] }, '도구');
   const sh = b.getSheetByName('탭');
-  assert.deepEqual(plain(sh.getRange(2, 1, 1, 3).getFormulasR1C1()), [['', '', '=R[0]C[-1]*2']]);
+  assert.deepEqual(plain(sh.getRange(2, 1, 1, 3).getFormulasR1C1()), [[null, null, '=R[0]C[-1]*2']]);
   sh.getRange(3, 3).setFormulaR1C1('=R[-1]C');
   assert.deepEqual(plain(sh.getRange(3, 3).getFormulas()), [['=R[-1]C']]);
   sh.getRange(4, 1, 1, 2).setFormulasR1C1([['=1', '']]);
-  assert.deepEqual(plain(sh.getRange(4, 1, 1, 2).getFormulasR1C1()), [['=1', '']]);
+  assert.deepEqual(plain(sh.getRange(4, 1, 1, 2).getFormulasR1C1()), [['=1', null]]);
 });
 
 test('도구: mock_number_formats — 기본은 빈 글, setNumberFormats 뒤 그대로 읽혀요', () => {
@@ -282,6 +282,33 @@ test('ledger_add: grid_end_adds_row_with_format_and_formulas — 빈 줄이 다 
   assert.equal(sh.getRange(22, colOf('판매일자')).getNumberFormats()[0][0], 'yyyy. m. d');
   assert.equal(at(sh, 22, '줄'), RID);
   assert.equal(at(sh, 21, '줄'), 'f0000019');
+});
+
+test('ledger_add: cleared_row_gets_formulas_back — 손님 줄을 칸까지 통째로 지운(Delete) 자리에 넣어도 위 줄의 번호 식·할부원금 식을 다시 깔아요', () => {
+  const g = world();
+  // 할부원금: 우리가 보내지 않는 식 칸. 2~4줄 손님 줄, 5~7줄은 식만 깔린 빈 줄
+  const heads = HEADS.concat(['할부원금']), won = '=R[0]C[-5]*2';
+  const laid = () => HEADS.map((_, i) => (i ? '' : '=ROW()-1')).concat([won]);
+  const rows = [0, 1, 2].map((i) => custRow(i).concat([won])).concat([laid(), laid(), laid()]);
+  const sh = ledger(g, { heads, rows }).getSheetByName(TAB);
+  sh.getRange(4, colOf('판매일자')).setNumberFormat('yyyy. m. d');
+  setLedger(g);
+  assert.deepEqual([add(g, { rid: 'f1a2b3c4' }).row, add(g, { rid: 'f2a3b4c5' }).row], [5, 6], '식이 깔린 빈 줄에 차례로');
+  // 개통실이 잘못 넣은 두 줄을 골라 Delete 키로 지워요: 값도 식도 다 없어져요
+  sh.getRange(5, 1, 2, heads.length).setValues([0, 1].map(() => heads.map(() => '')));
+  const laidWith = [];
+  wrapRange(sh, (x) => {
+    const sf = x.setFormulaR1C1.bind(x);
+    x.setFormulaR1C1 = (f) => { laidWith.push(f); return sf(f); };
+    return x;
+  });
+  const r = add(g);
+  assert.deepEqual(plain(r), { ok: true, row: 5, missing: [], already: false, now: T0 }, '지운 첫 줄에 들어가요');
+  assert.deepEqual([formulaAt(sh, 5, 1), formulaAt(sh, 5, colOf('할부원금', heads))], ['=ROW()-1', won], '위 줄의 식을 옮겨요');
+  assert.deepEqual(laidWith, ['=ROW()-1', won], '식이 있는 칸만 옮겨요(식이 없는 칸에 빈 식을 넣지 않아요)');
+  assert.deepEqual(['줄', '고객명', '전화번호', '일련번호', '매장'].map((n) => at(sh, 5, n)), [RID, '손님새', '010-1234-5678', 'SER00099', '가게하나']);
+  assert.equal(sh.getRange(5, colOf('판매일자')).getNumberFormats()[0][0], 'yyyy. m. d', '서식도 위 줄에서');
+  assert.equal(formulaAt(sh, 4, colOf('할부원금', heads)), won, '위 손님 줄은 그대로');
 });
 
 test('ledger_add: text_cells_get_at_format — 글 칸은 @, 정수 칸은 서식 그대로 숫자', () => {
@@ -787,13 +814,52 @@ test('ledger_add: number_formats_untouched_except_text — 글 칸만 @로 바�
 
 test('ledger_add: copy_skips_columns_we_write — 위 줄을 복사할 때 우리가 쓸 칸에는 그 줄의 식을 옮기지 않아요', () => {
   const g = world();
-  const sh = ledger(g).getSheetByName(TAB);
+  const heads = HEADS.concat(['새칸']);
+  const sh = ledger(g, { heads }).getSheetByName(TAB);
   sh.getRange(5, colOf('색상')).setValue('=1+1'); // 앞 손님 칸에 손으로 친 식
+  sh.getRange(5, colOf('새칸', heads)).setValue('=R[0]C[-1]&"값"'); // 1-3 표에 없는 이름이어도 값이 오면 우리가 쓸 칸이에요
   setLedger(g);
-  assert.equal(add(g).row, 6);
+  assert.deepEqual(plain(add(g, { row: { ...ROW, 새칸: '값새' } })), { ok: true, row: 6, missing: [], already: false, now: T0 });
   assert.equal(at(sh, 6, '색상'), '블랙');
+  assert.equal(at(sh, 6, '새칸', heads), '값새');
   assert.equal(formulaAt(sh, 6, 1), '=ROW()-1', '번호 식은 옮겨요');
   assert.equal(at(sh, 5, '색상'), '=1+1');
+});
+
+test('ledger_add: copy_moves_only_laid_formulas — 위 줄에서는 식 칸의 식만 옮겨요. 앞 손님 줄에 손으로 친 식(값이 안 온 판매사 칸 · 개통실 칸 · 숫자뿐인 식)은 새 손님 줄에 안 들어가요', () => {
+  // 설계 5-1의 칸 묶음: 판매사 칸(통신사~현금가 · 이체) · 식 칸(번호 · 할부원금 · 모델명 · 요금제단가) · 개통실 칸 아홉, 그리고 어느 묶음에도 없는 칸(덤)
+  const office = ['접수시간', '메모시간', '결합선약', '개통시간', '검수', '계좌확인', '추입확인', '유선RB', '유선마진'];
+  const heads = ['번호', '줄', '통신사', '고객명', '단말', '일련번호', '매장', '판매일자', '출고가', '공통지원금', '현금가', '할부원금', '이체', '모델명', '덤', '요금제단가'].concat(office);
+  const laid = { 번호: '=ROW()-1', 할부원금: '=R[0]C[-3]-R[0]C[-2]-R[0]C[-1]', 모델명: '=R[0]C[-11]&R[0]C[-9]', 요금제단가: '=기본단가*2' }; // 기본단가: 이름 붙인 칸
+  // 앞 손님 줄에 손으로 친 식: 숫자뿐인 것과 다른 칸을 가리키는 것
+  const nums = { 이체: '=50000+30000', 유선마진: '=120000-20000', 덤: '=3000*2' };
+  const refs = { 현금가: '=R[0]C[-2]-R[0]C[-1]' };
+  office.forEach((n) => { refs[n] = '=R[0]C[-1]&"값"'; });
+  const line = (o) => heads.map((h) => (h in o ? o[h] : ''));
+  const cust = (rid, typed) => line({ 줄: rid, 통신사: 'SK', 고객명: '손님앞', 단말: '단말가', 일련번호: 'SER00001', 매장: '가게하나', 판매일자: '2026-12-01', ...laid, ...typed });
+  const wired = { 통신사: 'SK', 고객명: '손님새', 단말: '단말나', 매장: '가게하나', 판매일자: { date: '2026-12-18' } }; // 유선은 출고가~현금가가 안 와요
+  const mobile = { ...wired, 일련번호: 'SER00099', 출고가: 1000000, 공통지원금: 0, 현금가: 0 }; // 0원인 이체는 안 와요
+  // 4줄부터 차례로 넣고, 새 줄마다 줄 번호 · 식 칸의 식 · 보낸 값만 있는지 줄 전체를 봐요
+  const check = (typed, below, sent) => {
+    const g = world();
+    const rows = [cust(RIDS[0], {}), cust(RIDS[1], typed)].concat(below);
+    const sh = ledger(g, { heads, rows }).getSheetByName(TAB);
+    const rowAt = (r) => plain(sh.getRange(r, 1, 1, heads.length).getValues()[0]);
+    sh.maxRows = rows.length + 1;
+    setLedger(g);
+    sent.forEach((row, i) => {
+      const rid = 'e5f6a7b' + i;
+      assert.deepEqual(plain(add(g, { rid, row })), { ok: true, row: 4 + i, missing: [], already: false, now: T0 });
+      assert.deepEqual(rowAt(4 + i), line({ 줄: rid, ...laid, ...row, 판매일자: '2026-12-17T15:00:00.000Z' }));
+    });
+    assert.deepEqual(rowAt(3), rows[1], '앞 손님 줄은 그대로');
+  };
+  // 표 끝: 넣은 줄이 다음 줄의 위 줄이 되니 이어서 넣어 봐요
+  check(nums, [], [mobile, wired, { ...mobile, 이체: 40000 }]);
+  check(refs, [], [wired, mobile]);
+  // Delete 키로 통째로 비운 줄(그 아래는 식만 깔린 빈 줄)
+  check(nums, [line({}), line(laid)], [mobile]);
+  check(refs, [line({}), line(laid)], [wired]);
 });
 
 /* ───── 리뷰 고치기(u13): 줄을 고른 뒤 밀림 · 옮겨 간 줄 · 다시 보낼 때 빠진 칸 · 식 칸 · 반쯤 친 줄 ───── */
