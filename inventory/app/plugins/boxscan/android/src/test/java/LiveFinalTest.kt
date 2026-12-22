@@ -333,6 +333,28 @@ class LiveFinalTest {
         assertEquals(listOf(MarkKind.NUMBER), marks(activity, "7778889"))
     }
 
+    @Test fun aBoxNotInTheListYetIsNotGreenWhenTextReadingIsUnavailable() {
+        // 최종 점검 APPSCAN-2: 박스 여럿을 한꺼번에 비추면 한 번에 한 대씩 1초 간격으로 넣어요. 글씨 읽기를 못 쓰는 동안(첫날 부품을 내려받는 중 등)
+        // 아직 안 들어간 박스까지 초록 ✔면 다 된 줄 알고 넘어가서 그 박스가 빠져요. 들어갈 때까지는 "읽는 중"이에요
+        for (state in listOf(TextState.UNAVAILABLE, TextState.PREPARING)) {
+            reader = FakeTextReader(state, emptyList())
+            val activity = launch()
+            val two = listOf(bar("CT85M7778889", cy = 200f), bar("CT85M4445556", cy = 500f))
+            activity.onFrame(two, 0.5f, LiveScanActivity.NUMBER)
+            idle()
+            assertTrue("$state ${texts(root(activity))}", texts(root(activity)).contains("1대 · 아이폰 0 · 갤럭시 1"))
+            assertEquals("$state", listOf(MarkKind.NUMBER), marks(activity, "7778889"))
+            assertEquals("$state 아직 목록에 없는 박스", listOf(MarkKind.PENDING), marks(activity, "4445556"))
+            assertEquals("✔ 갤럭시 7778889", overlay(activity).statusText)
+            advance(1100)
+            activity.onFrame(two, 0.5f, LiveScanActivity.NUMBER)
+            idle()
+            assertTrue("$state ${texts(root(activity))}", texts(root(activity)).contains("2대 · 아이폰 0 · 갤럭시 2"))
+            assertEquals("$state", listOf(MarkKind.NUMBER), marks(activity, "7778889"))
+            assertEquals("$state", listOf(MarkKind.NUMBER), marks(activity, "4445556"))
+        }
+    }
+
     @Test fun smallLabelIsNotReadUntilItComesCloser() {
         // 멀어서 라벨 글씨가 작으면 읽지 않고(틀리게 읽은 표가 쌓이지 않게) 가까이 대라고 해요
         reader = FakeTextReader(TextState.READY, FakeTextReader.A17_GREY)

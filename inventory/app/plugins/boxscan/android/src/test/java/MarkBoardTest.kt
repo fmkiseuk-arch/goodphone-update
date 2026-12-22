@@ -77,6 +77,17 @@ class MarkBoardTest {
         assertEquals(MarkKind.NUMBER, numberMark(removed = false, textReady = false, named = false, cut = true, closer = true))
     }
 
+    @Test fun a_number_not_in_the_list_yet_is_never_green_without_text_reading() {
+        // 최종 점검 APPSCAN-2: 글씨 읽기를 못 쓸 때도 목록에 들어간 박스만 초록이에요. 아직이면 들어갈 때까지 "읽는 중"이에요
+        assertEquals(MarkKind.PENDING, numberMark(removed = false, textReady = false, named = false, cut = true, closer = true, listed = false))
+        assertEquals(MarkKind.NUMBER, numberMark(removed = false, textReady = false, named = false, cut = true, closer = true, listed = true))
+        assertEquals(MarkKind.REMOVED, numberMark(removed = true, textReady = false, named = false, cut = false, closer = false, listed = false))
+        // 글씨를 읽을 수 있으면 목록에 있든 없든 전과 같아요
+        assertEquals(MarkKind.CUT, numberMark(removed = false, textReady = true, named = false, cut = true, closer = true, listed = false))
+        assertEquals(MarkKind.CLOSER, numberMark(removed = false, textReady = true, named = false, cut = false, closer = true, listed = false))
+        assertEquals(MarkKind.PENDING, numberMark(removed = false, textReady = true, named = false, cut = false, closer = false, listed = false))
+    }
+
     @Test fun mark_tags_say_what_to_do() {
         assertEquals("✔ 1234567", markTag(MarkKind.NUMBER, "1234567"))
         assertEquals("읽는 중 1234567", markTag(MarkKind.PENDING, "1234567"))

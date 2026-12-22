@@ -61,9 +61,12 @@ class MarkBoard(private val keepMs: Long = 1200, private val otherKeepMs: Long =
  * 찍는 화면에서 읽힌 폰 번호의 표시(완성본). 지운 번호면 [MarkKind.REMOVED]. 이름이 다 나왔거나([named]) 글씨 읽기를 못 쓰면
  * (![textReady]: 기다려도 소용없어요) 초록 [MarkKind.NUMBER]. 아직이면 라벨 글씨 칸이 화면 밖으로 잘린 박스([cut])는 [MarkKind.CUT],
  * 더 가까이 대야 하는 박스([closer]: 라벨이 작게 보이거나 여러 번 읽어도 안 정해져요)는 [MarkKind.CLOSER], 그 밖에는 읽는 중 [MarkKind.PENDING].
+ * 글씨 읽기를 못 쓸 때도 아직 목록에 안 들어간 박스([listed]가 false)는 들어갈 때까지 [MarkKind.PENDING]이에요: 여럿을 비추면 한 번에 한 대씩
+ * 1초 간격으로 넣는데, 초록이면 다 된 줄 알고 넘어가서 그 박스가 빠져요(최종 점검 APPSCAN-2).
  */
-fun numberMark(removed: Boolean, textReady: Boolean, named: Boolean, cut: Boolean, closer: Boolean): MarkKind = when {
+fun numberMark(removed: Boolean, textReady: Boolean, named: Boolean, cut: Boolean, closer: Boolean, listed: Boolean = true): MarkKind = when {
     removed -> MarkKind.REMOVED
+    !textReady && !listed -> MarkKind.PENDING
     named || !textReady -> MarkKind.NUMBER
     cut -> MarkKind.CUT
     closer -> MarkKind.CLOSER

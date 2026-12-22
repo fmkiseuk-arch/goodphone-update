@@ -61,6 +61,7 @@ import androidx.core.widget.TextViewCompat
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.util.IdentityHashMap
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 import java.util.concurrent.RejectedExecutionException
@@ -368,6 +369,12 @@ class LiveScanActivity : AppCompatActivity() {
     private var messageUntil = 0L
     private var manualShot: EvidencePiece? = null // [직접 넣기] 창이 떠 있는 동안 들고 있는 화면 조각
     private var manualOpen = false
+
+    /**
+     * 직접 넣은 폰 → 넣은 순간에 찍은 그 박스의 사진(저장 스레드만 써요). 번호를 고칠 때는 이 사진을 써요: [evidence]의 사진은 번호의 것이라, 그 번호가 진짜인
+     * 옆 박스를 네모에 비추면 옆 박스의 사진으로 바뀌어요. 같은 번호를 다른 박스에 또 넣을 수 있어서 번호가 아니라 폰(같은 객체)으로 찾아요.
+     */
+    private val manualPhotos = IdentityHashMap<Phone, String>()
     internal var snapshotBusy = false // [사진으로 읽기]: 사진을 찍고 읽는 중
     private var closedAt = 0L
     private var closingDialog: AlertDialog? = null
@@ -1100,22 +1107,57 @@ class LiveScanActivity : AppCompatActivity() {
         manualShot = piece
     }
 
-    /** 직접 넣은 번호에 그 순간의 화면을 붙여요(안 읽히는 라벨도 사진과 같이 보낼 수 있게). 이미 사진이 있는 번호면 그대로 둬요. */
+    /**
+     * 직접 넣은 번호에 그 순간의 화면을 붙여요(안 읽히는 라벨도 사진과 같이 보낼 수 있게). 바코드로 읽힌 사진이 이미 있는 번호면 그 사진을 그대로 둬요.
+     * 그때도 이 화면은 저장해 둬요: 잘못 넣은 번호라 고치면 이 박스의 사진이 있어야 해요([manualPhotos]).
+     */
     private fun saveManualShot(p: Phone) {
-        val piece = manualShot ?: return
+        val piece = manualShot
         manualShot = null
-        if (evidence.pathOf(p.number) != null) {
-            piece.bitmap.recycle()
-            return
-        }
         val file = File(ScanJson.scansDir(this), evidenceName(p.number, System.currentTimeMillis()))
         try {
             photoWorker.execute {
-                if (EvidenceMaker.saveLabel(piece, emptyList(), null, "직접 넣음 · ${p.brand} ${p.number}", file) && evidence.put(p.number, file.absolutePath)) ui.post(evidenceSaved)
+                val saved = piece != null && EvidenceMaker.saveLabel(piece, emptyList(), null, "직접 넣음 · ${p.brand} ${p.number}", file)
+                if (saved) manualPhotos[p] = file.absolutePath
+                putManual(p.number, file.takeIf { saved })
             }
         } catch (e: RejectedExecutionException) {
-            piece.bitmap.recycle()
+            piece?.bitmap?.recycle()
         }
+    }
+
+    /**
+     * 직접 넣은 폰([from])의 번호를 고쳐 [p]가 됐을 때: 넣은 순간에 찍은 그 박스의 사진은 그대로 두고, 아래에 "고쳐 넣음 · 고친 번호"를 한 줄 더 적은
+     * 새 사진을 고친 번호에 붙여요. 손으로 넣은 번호는 라벨 사진이 있어야 입고가 등록돼서 사진을 버리면 안 돼요(최종 점검 APPSCAN-1).
+     * 앞 사진이 아직 저장 중일 수 있어서 저장 스레드에서 찾아요(맡긴 순서대로 하나씩 해요). 고친 번호에 바코드로 읽힌 사진이 있으면 그 사진을 그대로 둬요.
+     * 읽힌 번호를 고친 폰([manualPhotos]에 없어요)은 처음 읽힌 번호의 사진을 그대로 써요([resultJson]). 고친 번호에 남은 앞 화면만 빼요([putManual]).
+     */
+    private fun restampManualShot(from: Phone, p: Phone) {
+        if (from.number == p.number) return
+        val file = File(ScanJson.scansDir(this), evidenceName(p.number, System.currentTimeMillis()))
+        try {
+            photoWorker.execute {
+                val old = manualPhotos[from]
+                if (old != null) {
+                    manualPhotos[p] = old // 또 고쳐도 넣은 순간의 사진에서 만들어요
+                    if (evidence.pathOf(p.number) == old) return@execute // 처음 넣은 번호로 되돌렸어요(그 사진이 그대로 있어요)
+                }
+                val picture = old?.let { PhotoDecoder.preview(File(it), 1600) }
+                val saved = picture != null && EvidenceMaker.saveLabel(EvidencePiece(picture, 0f, 0f), emptyList(), null, "고쳐 넣음 · ${p.brand} ${p.number}", file)
+                putManual(p.number, file.takeIf { saved })
+            }
+        } catch (e: RejectedExecutionException) {
+            // 화면이 닫히는 중이에요
+        }
+    }
+
+    /**
+     * 저장 스레드: 손으로 넣거나 고친 번호에 이 박스의 사진([file])을 붙여요. 없으면(null) 앞서 그 번호를 넣었던 다른 박스의 화면이 남지 않게 빼요:
+     * 화면을 못 잡았거나 저장하지 못한 박스는 사진 없음이 맞아요(등록할 때 다시 찍으라고 알려 줘요).
+     */
+    private fun putManual(number: String, file: File?) {
+        val changed = if (file != null) evidence.put(number, file.absolutePath, manual = true) else evidence.dropManual(number)
+        if (changed) ui.post(evidenceSaved)
     }
 
     private fun dropManualShot() {
@@ -1313,6 +1355,7 @@ class LiveScanActivity : AppCompatActivity() {
                             // 완성본 검토 S1: 조금 잘린 채 읽는 박스가 안 정해지면 "가까이"가 아니라 "라벨 잘림"이에요(더 가까이 대면 더 잘려요)
                             cut = number in textBlocked || (closer && number in textPartial),
                             closer = closer,
+                            listed = phones.items.any { it.number == number },
                         )
                     }
                     Seen(r.raw, Box(r.box.l * k, r.box.t * k, r.box.r * k, r.box.b * k), kind, number ?: "")
@@ -1560,10 +1603,11 @@ class LiveScanActivity : AppCompatActivity() {
     private fun editAt(index: Int) {
         val p = phones.items.getOrNull(index) ?: return
         askNumber("폰클 번호 고치기", p.number) { text ->
-            // 읽힌 번호를 고쳤으면 그 라벨 사진을 고친 번호에도 붙여요(그 박스의 사진이고, 보내는 글에 "읽힌 번호 …"가 같이 나가요).
-            // 직접 넣은 번호의 사진은 붙이지 않아요: 사진 띠에 "직접 넣음 · 고치기 전 번호"가 적혀 있어서 틀린 번호를 보여 주게 돼요.
+            // 읽힌 번호를 고쳤으면 처음 읽힌 번호의 라벨 사진이 그대로 나가요(그 박스의 사진이고, 보내는 글에 "읽힌 번호 …"가 같이 나가요). 고친 번호로 옮겨
+            // 붙이지는 않아요: 되돌리거나 지운 뒤 그 번호를 다른 박스에 넣으면 앞 박스의 사진이 남아요.
+            // 직접 넣은 번호의 사진은 띠에 "직접 넣음 · 고치기 전 번호"만 적혀 있어서, 고친 번호를 더 적은 사진을 새로 만들어 붙여요(넣은 순간에 찍은 그 박스의 사진으로).
             phones.edit(index, text).also { error ->
-                if (error == null && p.source != "직접") phones.items.getOrNull(index)?.let { evidence.carry(p.number, it.number) }
+                if (error == null) phones.items.getOrNull(index)?.let { restampManualShot(p, it) }
                 if (error == null) listChanged()
             }
         }
@@ -1920,6 +1964,7 @@ class LiveScanActivity : AppCompatActivity() {
     private fun resultJson(s: ListSnapshot): JSONObject {
         val list = JSONArray().apply {
             s.phones.forEach { p ->
+                // 읽힌 번호를 고친 폰: 고친 번호가 바코드로 읽힌 적이 있으면 그 사진, 아니면 처음 읽힌 번호의 사진(그 박스의 라벨)이에요
                 val photo = evidence.pathOf(p.number) ?: p.original?.let { evidence.pathOf(it) }
                 put(
                     JSONObject().put("brand", p.brand).put("number", p.number).put("source", p.source)

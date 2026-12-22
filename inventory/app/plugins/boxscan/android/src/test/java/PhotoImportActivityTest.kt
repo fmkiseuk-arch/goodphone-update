@@ -29,10 +29,13 @@ import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
+import org.robolectric.android.controller.ActivityController
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
+import org.robolectric.shadows.ShadowDialog
 import java.io.ByteArrayInputStream
 import java.io.File
+import java.util.concurrent.CountDownLatch
 
 /**
  * 사진 파일에서 읽기 화면을 폰 없이 처음부터 끝까지 돌려 봐요(Robolectric): 카톡 [공유]로 열림 → 사진을 앱 폴더로 옮김
@@ -120,7 +123,9 @@ class PhotoImportActivityTest {
         return null
     }
 
-    private fun launch(uris: List<Uri>, fromApp: Boolean): PhotoImportActivity {
+    private fun launch(uris: List<Uri>, fromApp: Boolean): PhotoImportActivity = open(uris, fromApp).get()
+
+    private fun open(uris: List<Uri>, fromApp: Boolean): ActivityController<PhotoImportActivity> {
         val intent = Intent(app, PhotoImportActivity::class.java).apply {
             type = "image/*"
             if (uris.size == 1) {
@@ -134,7 +139,7 @@ class PhotoImportActivityTest {
         val controller = Robolectric.buildActivity(PhotoImportActivity::class.java, intent)
         // 앱 첫 화면이 열었을 때만 결과를 돌려줘요. 다른 앱의 공유로 열리면 부른 쪽이 없어요.
         if (fromApp) shadowOf(controller.get()).setCallingActivity(ComponentName(app.packageName, "kr.goodphone.Main"))
-        return controller.setup().get()
+        return controller.setup()
     }
 
     private fun texts(view: View, out: MutableList<String> = mutableListOf()): List<String> {
@@ -215,6 +220,84 @@ class PhotoImportActivityTest {
         assertEquals(1, json.getJSONArray("photos").length())
         assertTrue(json.getJSONArray("photos").getJSONObject(0).getBoolean("failed"))
         assertEquals(0, json.getJSONArray("phones").length())
+    }
+
+    // --- 최종 점검 APPSCAN-4: 아직 읽는 사진이 있는데 [완료]·뒤로를 누르면 말없이 빼고 닫지 않고 물어봐요 ---
+
+    /** 두 장 가운데 첫 장은 다 읽었고, 둘째 장은 [gate]가 열릴 때까지 읽는 중인 화면. */
+    private fun halfRead(gate: CountDownLatch): ActivityController<PhotoImportActivity> {
+        PhotoImportActivity.decoder = { file -> fakeDecoder(file).also { if (it.width == 800) gate.await() } }
+        val screen = open(listOf(shared("label.jpg", photo(1200, 900)), shared("desk.jpg", photo(800, 600))), fromApp = true)
+        settle(screen.get(), 1)
+        return screen
+    }
+
+    /** 떠 있는 물음 창(하나뿐이어야 해요)에서 [label] 버튼을 눌러요. 창의 글을 돌려줘요. */
+    private fun answer(label: String): List<String> {
+        shadowOf(Looper.getMainLooper()).idle()
+        val view = ShadowDialog.getShownDialogs().single { it.isShowing }.window!!.decorView
+        val shown = texts(view)
+        (button(view, label) ?: throw AssertionError("[$label] 버튼이 없어요: $shown")).performClick()
+        shadowOf(Looper.getMainLooper()).idle()
+        return shown
+    }
+
+    private fun result(activity: PhotoImportActivity) = JSONObject(ScanJson.readResult(shadowOf(activity).resultIntent)!!.first)
+
+    @Test fun finishing_while_photos_are_still_being_read_asks_and_can_wait() {
+        val gate = CountDownLatch(1)
+        val activity = halfRead(gate).get()
+        val root = activity.findViewById<View>(android.R.id.content)
+        try {
+            button(root, "완료")!!.performClick()
+            button(root, "완료")!!.performClick() // 급하게 두 번 눌러도 창은 하나예요
+            assertFalse("읽는 중인 사진을 말없이 빼고 닫지 않아요", activity.isFinishing)
+            val shown = answer("더 기다리기")
+            assertTrue("$shown", shown.any { it.contains("아직 1장을 읽는 중") })
+            assertFalse(activity.isFinishing)
+            // 뒤로 가기도 똑같이 물어봐요
+            activity.onBackPressedDispatcher.onBackPressed()
+            assertFalse(activity.isFinishing)
+            answer("더 기다리기")
+            assertFalse(activity.isFinishing)
+        } finally {
+            gate.countDown()
+        }
+        settle(activity, 2)
+        button(root, "완료")!!.performClick() // 다 읽었으면 묻지 않고 바로 끝나요
+        assertTrue(activity.isFinishing)
+        assertEquals(2, result(activity).getJSONArray("photos").length())
+    }
+
+    @Test fun finishing_now_returns_only_the_photos_read_so_far() {
+        val gate = CountDownLatch(1)
+        val activity = halfRead(gate).get()
+        try {
+            button(activity.findViewById(android.R.id.content), "완료")!!.performClick()
+            assertFalse("읽는 중인 사진을 말없이 빼고 닫지 않아요", activity.isFinishing)
+            answer("지금 끝내기")
+            assertTrue(activity.isFinishing)
+            val json = result(activity)
+            assertEquals(1, json.getJSONArray("photos").length())
+            assertEquals("QW3RT5YU8P", json.getJSONArray("phones").getJSONObject(0).getString("number"))
+        } finally {
+            gate.countDown()
+        }
+    }
+
+    // 물음 창이 떠 있는 채로 시스템이 화면을 닫아도(다른 앱을 오래 쓴 뒤 등) 창이 남거나 앱이 꺼지지 않아요.
+    @Test fun the_question_goes_away_with_the_screen() {
+        val gate = CountDownLatch(1)
+        val screen = halfRead(gate)
+        try {
+            button(screen.get().findViewById(android.R.id.content), "완료")!!.performClick()
+            shadowOf(Looper.getMainLooper()).idle()
+            val dialog = ShadowDialog.getShownDialogs().single { it.isShowing }
+            screen.pause().stop().destroy()
+            assertFalse("물음 창이 남지 않아요", dialog.isShowing)
+        } finally {
+            gate.countDown()
+        }
     }
 
     @Test fun photo_rows_show_model_names() {

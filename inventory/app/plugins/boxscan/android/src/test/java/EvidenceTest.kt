@@ -73,6 +73,23 @@ class EvidenceTest {
         assertTrue(book.claim("7654321", inGuide = true))
     }
 
+    // 같은 번호를 또 직접 넣는 것은 앞의 것을 지우거나 고친 뒤예요. 앞서 직접 넣은 화면은 다른 박스의 것일 수 있어서 새 화면으로 바꿔요.
+    // 바코드로 읽힌 사진은 그 번호의 박스라 직접 넣은 화면으로 바꾸지 않아요.
+    @Test fun a_hand_typed_picture_replaces_only_an_earlier_hand_typed_one() {
+        val book = EvidenceBook()
+        assertTrue(book.put("1140566", "/scans/typed.jpg", manual = true))
+        assertFalse(book.put("1140566", "/scans/far.jpg"))
+        assertTrue(book.put("1140566", "/scans/typed-again.jpg", manual = true))
+        assertEquals("/scans/typed-again.jpg", book.pathOf("1140566"))
+        assertTrue(book.claim("1140566", inGuide = true))
+        assertTrue(book.put("1140566", "/scans/near.jpg", inGuide = true)) // 네모 안에서 읽히면 그 사진으로
+        assertFalse(book.put("1140566", "/scans/typed-late.jpg", manual = true))
+        assertEquals("/scans/near.jpg", book.pathOf("1140566"))
+        book.put("7654321", "/scans/far.jpg") // 네모 밖에서 읽힌 사진도 그 번호의 박스예요
+        assertFalse(book.put("7654321", "/scans/typed.jpg", manual = true))
+        assertEquals("/scans/far.jpg", book.pathOf("7654321"))
+    }
+
     @Test fun inside_the_guide_means_fully_inside_the_widened_guide() {
         val guide = Box(72f, 400f, 1368f, 1120f)
         assertTrue(insideGuide(Box(300f, 700f, 900f, 730f), guide, 1440, 1920))
@@ -82,17 +99,18 @@ class EvidenceTest {
         assertFalse(insideGuide(Box(300f, 700f, 900f, 730f), null, 1440, 1920))
     }
 
-    @Test fun a_corrected_number_keeps_the_photo_of_the_label() {
+    // 그 번호가 다른 폰의 것이 됐는데 붙일 사진이 없으면, 앞서 직접 넣은 화면(다른 박스)은 빼고 바코드로 읽힌 사진(그 번호의 박스)은 둬요.
+    @Test fun only_a_hand_typed_picture_is_dropped() {
         val book = EvidenceBook()
-        book.put("1140566", "/scans/a.jpg")
-        book.carry("1140566", "1140568") // [고치기]: 그 라벨 사진은 그대로 그 박스의 사진이에요
-        assertEquals("/scans/a.jpg", book.pathOf("1140568"))
-        book.carry("0000000", "1111111") // 사진이 없던 번호를 고치면 아무 일도 없어요
-        assertNull(book.pathOf("1111111"))
-        // 고친 번호에 이미 사진이 있으면 그것을 지켜요
-        book.put("2222222", "/scans/b.jpg")
-        book.carry("1140566", "2222222")
-        assertEquals("/scans/b.jpg", book.pathOf("2222222"))
+        assertFalse(book.dropManual("1140566"))
+        book.put("1140566", "/scans/typed.jpg", manual = true)
+        assertTrue(book.dropManual("1140566"))
+        assertNull(book.pathOf("1140566"))
+        assertFalse(book.dropManual("1140566"))
+        assertTrue(book.claim("1140566")) // 이제 바코드로 읽히면 그 사진을 붙여요
+        assertTrue(book.put("1140566", "/scans/a.jpg"))
+        assertFalse(book.dropManual("1140566"))
+        assertEquals("/scans/a.jpg", book.pathOf("1140566"))
     }
 
     // 저장하는 사진에는 바코드마다 얇은 초록 테두리만 두르고, 번호는 사진 아래 띠에 적어요.

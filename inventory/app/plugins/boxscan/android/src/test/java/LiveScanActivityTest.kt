@@ -22,6 +22,7 @@ import androidx.camera.core.ImageInfo
 import androidx.camera.core.ImageProxy
 import org.json.JSONObject
 import org.junit.After
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -383,12 +384,12 @@ class LiveScanActivityTest {
         val shown = texts(root(activity))
         assertTrue("$shown", shown.contains("아이폰 QW3RT5YU8X"))
         assertTrue("$shown", shown.contains("고쳤어요 (읽힌 번호 QW3RT5YU8P)"))
-        assertEquals("/scans/label-QW3RT5YU8P-1.jpg", activity.evidence.pathOf("QW3RT5YU8X"))
         // 고치기 전 번호는 다시 비춰도 자동으로 안 들어가요
         ShadowSystemClock.advanceBy(Duration.ofMillis(2000))
         activity.onFrame(listOf(iphone), 0.5f, LiveScanActivity.NUMBER)
         assertTrue(texts(root(activity)).contains("1대 · 아이폰 1 · 갤럭시 0"))
         assertEquals("지운 번호예요(QW3RT5YU8P) · 넣으려면 [직접 넣기]", overlay(activity).statusText)
+        assertEquals("/scans/label-QW3RT5YU8P-1.jpg", done(activity).getJSONArray("phones").getJSONObject(0).getString("photo"))
     }
 
     @Test fun a_number_can_be_deleted_and_typed_in_by_hand() {
@@ -409,17 +410,363 @@ class LiveScanActivityTest {
         assertTrue("$shown", shown.contains("1대 · 아이폰 0 · 갤럭시 1"))
     }
 
-    // 직접 넣은 번호의 사진에는 띠에 "직접 넣음 · 그 번호"가 적혀 있어요. 그 번호를 고치면 사진의 글이 틀린 번호가 되므로
-    // 고친 번호에는 그 사진을 붙이지 않아요(검토에서 찾음). 읽힌 번호를 고친 경우는 글에 "읽힌 번호 …"가 같이 나가서 괜찮아요.
-    @Test fun the_photo_of_a_hand_typed_number_does_not_follow_a_correction() {
+    // 직접 넣은 번호의 사진에는 띠에 "직접 넣음 · 그 번호"가 적혀 있어요. 그 번호를 고치면 사진을 버리지 않고(손으로 넣은 번호는 라벨 사진이 있어야
+    // 입고가 등록돼요, 최종 점검 APPSCAN-1), 같은 사진 아래에 "고쳐 넣음 · 고친 번호"를 한 줄 더 적어서 고친 번호에 붙여요.
+    // 읽힌 번호를 고친 경우는 글에 "읽힌 번호 …"가 같이 나가서 그 사진 그대로예요.
+    @Test fun the_photo_of_a_hand_typed_number_is_stamped_again_after_a_correction() {
         val activity = launch()
-        button(root(activity), "직접 넣기").performClick()
-        typeAndSave("1234567")
-        activity.evidence.put("1234567", "/scans/label-1234567-1.jpg") // 띠에 "직접 넣음 · 갤럭시 1234567"이 적힌 사진
+        val bar = barInGuide(activity, 0.5f)
+        typeByHand(activity, bar, "1234567")
+        val old = File(activity.evidence.pathOf("1234567")!!) // 직접 넣은 순간의 라벨 사진
         button(root(activity), "고치기").performClick()
         typeAndSave("1234568")
         assertTrue(texts(root(activity)).contains("갤럭시 1234568"))
-        assertNull(activity.evidence.pathOf("1234568"))
+        val phone = done(activity).getJSONArray("phones").getJSONObject(0)
+        assertEquals("1234568", phone.getString("number"))
+        assertEquals("직접", phone.getString("source"))
+        assertFalse("고친 번호에도 라벨 사진이 있어야 해요", phone.isNull("photo"))
+        val photo = File(phone.getString("photo"))
+        assertTrue("$photo", photo.isFile && photo.name.startsWith("label-1234568-") && photo.parentFile == ScanJson.scansDir(activity))
+        // 그 박스의 사진은 그대로이고, 맨 아래에 고친 번호를 적은 띠가 더 붙어요(틀린 번호만 적힌 사진은 붙이지 않아요)
+        val before = BitmapFactory.decodeFile(old.absolutePath)
+        val after = BitmapFactory.decodeFile(photo.absolutePath)
+        assertEquals(before.width, after.width)
+        assertTrue("띠가 더 붙어요: ${before.height} → ${after.height}", after.height > before.height)
+        assertTrue("라벨의 막대", shows(activity, photo.absolutePath, bar))
+        assertTrue("새 띠", Color.red(after.getPixel(3, after.height - 3)) < 60)
+        // 새 띠에 적힌 번호는 고친 번호예요: 앞 사진에 그 글을 적어 만든 사진과 바이트까지 같아요
+        val want = File(ScanJson.scansDir(activity), "want.jpg")
+        assertTrue(EvidenceMaker.saveLabel(EvidencePiece(PhotoDecoder.preview(old, 1600)!!, 0f, 0f), emptyList(), null, "고쳐 넣음 · 갤럭시 1234568", want))
+        assertArrayEquals("띠의 번호", want.readBytes(), photo.readBytes())
+    }
+
+    // 잘못 넣은 번호가 진짜인 옆 박스를 네모에 비추면("이미 목록에 있어요") 그 번호의 사진은 옆 박스 것으로 바뀌어요. 그 뒤에 고쳐도 고친 번호에는
+    // 직접 넣은 그 박스의 사진이 붙어요(고친 코드 검토에서 찾음: 옆 박스 사진에 "고쳐 넣음"을 적어 붙이고 있었어요).
+    @Test fun a_corrected_hand_typed_number_keeps_its_own_box_after_the_next_box_was_scanned() {
+        val engine = ScriptedEngine()
+        LiveScanActivity.engineFactory = { engine }
+        val activity = launch()
+        val mine = barInGuide(activity, 0.25f) // 안 읽히는 박스(진짜 번호 1234568)
+        val next = barInGuide(activity, 0.75f) // 옆 박스(진짜 번호 1234567)
+        typeByHand(activity, mine, "1234567") // 끝자리를 틀려서 옆 박스의 번호를 넣었어요
+        val typed = activity.evidence.pathOf("1234567")!!
+        ShadowSystemClock.advanceBy(Duration.ofMillis(3000))
+        Thread.sleep(5) // 파일 이름(시각)이 달라지게
+        engine.next = listOf(galaxy.copy(box = next))
+        activity.analyze(Frame(next, true))
+        settle(activity)
+        assertEquals("이미 목록에 있어요 · 갤럭시 1234567", overlay(activity).statusText)
+        assertTrue("시험 전제: 그 번호의 사진이 옆 박스 것으로 바뀌어요", activity.evidence.pathOf("1234567") != typed && shows(activity, activity.evidence.pathOf("1234567")!!, next))
+        button(root(activity), "고치기").performClick()
+        typeAndSave("1234568")
+        typeByHand(activity, next, "1234567") // 고치기 전 번호는 자동으로 안 들어가서 옆 박스도 직접 넣어요
+        val phones = done(activity).getJSONArray("phones")
+        assertEquals(listOf("1234568", "1234567"), (0 until phones.length()).map { phones.getJSONObject(it).getString("number") })
+        val corrected = phones.getJSONObject(0).getString("photo")
+        assertTrue("고친 번호의 사진은 직접 넣은 그 박스예요", shows(activity, corrected, mine))
+        assertFalse("옆 박스가 아니에요", shows(activity, corrected, next))
+        assertTrue("옆 박스의 번호에는 옆 박스 사진", shows(activity, phones.getJSONObject(1).getString("photo"), next))
+    }
+
+    // 넣은 번호에 이미 바코드로 읽힌 옆 박스의 사진이 있어도(한 대를 넣고 쉬는 1초나 번호를 넣는 창이 떠 있는 동안에도 읽힌 번호의 사진은 남겨요)
+    // 직접 넣은 순간의 화면을 버리지 않아요: 고치면 그 화면에서 사진을 만들어요.
+    @Test fun a_corrected_hand_typed_number_keeps_its_own_box_when_the_typed_number_already_had_a_photo() {
+        val activity = launch()
+        val mine = barInGuide(activity, 0.25f)
+        val next = photoFile(activity, "label-1234567-1.jpg", 480, 300, emptyList()) // 먼저 읽힌 옆 박스(진짜 번호 1234567)
+        activity.evidence.put("1234567", next.absolutePath, inGuide = true)
+        typeByHand(activity, mine, "1234567")
+        assertEquals("바코드로 읽힌 사진은 그대로 둬요", next.absolutePath, activity.evidence.pathOf("1234567"))
+        button(root(activity), "고치기").performClick()
+        typeAndSave("1234568")
+        val phone = done(activity).getJSONArray("phones").getJSONObject(0)
+        assertFalse("고친 번호에도 라벨 사진이 있어야 해요", phone.isNull("photo"))
+        assertTrue("고친 번호의 사진은 직접 넣은 그 박스예요", shows(activity, phone.getString("photo"), mine))
+    }
+
+    // 잘못 넣은 번호를 고치거나 지운 뒤 그 번호가 진짜인 박스에 다시 직접 넣으면(자동으로는 안 들어가는 번호예요) 새로 잡은 화면이 그 번호의 사진이에요.
+    // 앞 박스의 사진이 남아 있으면 번호와 사진이 서로 다른 박스예요. 그 번호도 틀려서 또 고치면 이 박스의 사진이 따라가요.
+    @Test fun a_number_typed_again_for_another_box_takes_the_new_picture() {
+        for (how in listOf("고치기", "지우기")) {
+            val activity = launch()
+            val first = barInGuide(activity, 0.25f)
+            val second = barInGuide(activity, 0.75f)
+            typeByHand(activity, first, "1234567")
+            button(root(activity), how).performClick()
+            if (how == "고치기") typeAndSave("1234568") else dialog().getButton(DialogInterface.BUTTON_POSITIVE).performClick()
+            settle(activity)
+            Thread.sleep(5) // 파일 이름(시각)이 달라지게
+            typeByHand(activity, second, "1234567")
+            val again = activity.evidence.pathOf("1234567")!!
+            assertTrue("$how 뒤 다시 넣은 박스의 사진", shows(activity, again, second) && !shows(activity, again, first))
+            button(root(activity), "고치기").performClick()
+            typeAndSave("1234569")
+            val phones = done(activity).getJSONArray("phones")
+            val last = phones.getJSONObject(phones.length() - 1)
+            assertEquals("1234569", last.getString("number"))
+            val photo = last.getString("photo")
+            assertTrue("$how 또 고친 번호의 사진", shows(activity, photo, second) && !shows(activity, photo, first))
+            if (how == "고치기") assertTrue("앞 박스는 그대로", shows(activity, phones.getJSONObject(0).getString("photo"), first))
+        }
+    }
+
+    // 고친 번호가 앞서 다른 박스에 잘못 넣었던 번호여도, 그 다른 박스의 사진이 아니라 이 박스의 사진이 붙어요.
+    @Test fun a_correction_to_a_number_once_typed_for_another_box_takes_its_own_picture() {
+        val activity = launch()
+        val other = barInGuide(activity, 0.25f)
+        val mine = barInGuide(activity, 0.75f)
+        typeByHand(activity, other, "1234568")
+        button(root(activity), "고치기").performClick()
+        typeAndSave("1234569")
+        typeByHand(activity, mine, "1234567")
+        Thread.sleep(5) // 파일 이름(시각)이 달라지게
+        button(root(activity), "고치기").performClick()
+        typeAndSave("1234568")
+        val phones = done(activity).getJSONArray("phones")
+        assertEquals(listOf("1234569", "1234568"), (0 until phones.length()).map { phones.getJSONObject(it).getString("number") })
+        assertTrue(shows(activity, phones.getJSONObject(0).getString("photo"), other))
+        val photo = phones.getJSONObject(1).getString("photo")
+        assertTrue("이 박스의 사진", shows(activity, photo, mine) && !shows(activity, photo, other))
+    }
+
+    // 고친 번호도 틀려서 또 고치면 그 박스의 사진이 끝까지 따라가요.
+    @Test fun a_hand_typed_number_corrected_twice_still_has_its_photo() {
+        val activity = launch()
+        val bar = barInGuide(activity, 0.25f)
+        typeByHand(activity, bar, "1234567")
+        for (number in listOf("1234568", "1234569")) {
+            button(root(activity), "고치기").performClick()
+            typeAndSave(number)
+        }
+        val phone = done(activity).getJSONArray("phones").getJSONObject(0)
+        assertEquals("1234569", phone.getString("number"))
+        assertTrue(File(phone.getString("photo")).name.startsWith("label-1234569-"))
+        assertTrue(shows(activity, phone.getString("photo"), bar))
+    }
+
+    // 화면을 못 잡은 채 넣은 번호(영상이 아직 안 왔을 때)를 고치면, 앞서 같은 번호를 넣었던 다른 박스의 사진을 빌려 오지 않아요(사진 없음이 맞아요).
+    @Test fun a_correction_never_borrows_the_picture_of_another_box() {
+        val activity = launch()
+        typeByHand(activity, barInGuide(activity, 0.25f), "1234567")
+        button(root(activity), "고치기").performClick()
+        typeAndSave("1234568")
+        button(root(activity), "직접 넣기").performClick()
+        typeAndSave("1234567")
+        button(root(activity), "고치기").performClick()
+        typeAndSave("1234569")
+        val phones = done(activity).getJSONArray("phones")
+        assertEquals(listOf("1234568", "1234569"), (0 until phones.length()).map { phones.getJSONObject(it).getString("number") })
+        assertFalse(phones.getJSONObject(0).isNull("photo"))
+        assertTrue("다른 박스의 사진이에요", phones.getJSONObject(1).isNull("photo"))
+    }
+
+    // 고치거나 지운 번호를 다른 박스에 다시 직접 넣을 때 화면을 못 잡으면(사진을 찍는 중이라 영상이 안 와요) 사진 없음이 맞아요. 그 번호에 앞 박스의
+    // 화면이 남아 있으면 번호와 사진이 서로 다른 박스인데도 말없이 등록돼요(고친 코드 검토에서 찾음). 사진이 없으면 등록할 때 다시 찍으라고 알려 줘요.
+    @Test fun a_number_typed_again_without_a_picture_does_not_keep_the_picture_of_another_box() {
+        for (how in listOf("고치기", "지우기")) {
+            val activity = launch()
+            typeByHand(activity, barInGuide(activity, 0.25f), "1234567")
+            button(root(activity), how).performClick()
+            if (how == "고치기") typeAndSave("1234568") else dialog().getButton(DialogInterface.BUTTON_POSITIVE).performClick()
+            settle(activity)
+            button(root(activity), "직접 넣기").performClick()
+            typeAndSave("1234567")
+            val phones = done(activity).getJSONArray("phones")
+            val last = phones.getJSONObject(phones.length() - 1)
+            assertEquals("1234567", last.getString("number"))
+            assertTrue("$how 뒤 다시 넣은 번호에 앞 박스의 사진이 남았어요", last.isNull("photo"))
+            if (how == "고치기") assertFalse("앞 박스의 사진은 그대로", phones.getJSONObject(0).isNull("photo"))
+        }
+    }
+
+    // 화면은 잡았는데 사진 파일을 못 만들었을 때도(저장 공간이 없음) 앞 박스의 화면을 남겨 두지 않아요.
+    @Test fun a_picture_that_could_not_be_saved_does_not_leave_the_picture_of_another_box() {
+        val activity = launch()
+        typeByHand(activity, barInGuide(activity, 0.25f), "1234567")
+        button(root(activity), "지우기").performClick()
+        dialog().getButton(DialogInterface.BUTTON_POSITIVE).performClick()
+        val gate = CountDownLatch(1)
+        activity.photoWorker.execute { gate.await() } // 저장하기 전에 사진 폴더를 치워 둬요
+        button(root(activity), "직접 넣기").performClick()
+        activity.analyze(Frame(barInGuide(activity, 0.75f), true))
+        typeAndSave("1234567")
+        val scans = ScanJson.scansDir(activity)
+        val away = File(scans.parentFile, "scans-away")
+        assertTrue(scans.renameTo(away))
+        gate.countDown()
+        settle(activity)
+        assertTrue(away.renameTo(scans))
+        val phone = done(activity).getJSONArray("phones").getJSONObject(0)
+        assertEquals("1234567", phone.getString("number"))
+        assertTrue("다른 박스의 사진이에요", phone.isNull("photo"))
+    }
+
+    // 이 박스의 사진이 없는데(화면을 못 잡았거나 사진 파일을 못 열어요) 앞서 다른 박스에 넣었던 번호로 고쳐도, 그 번호에 남아 있던 다른 박스의 사진이 붙지 않아요.
+    @Test fun a_correction_without_its_own_picture_does_not_take_one_left_by_another_box() {
+        for (why in listOf("화면을 못 잡음", "사진을 못 엶")) {
+            val activity = launch()
+            typeByHand(activity, barInGuide(activity, 0.25f), "1234568")
+            button(root(activity), "고치기").performClick()
+            typeAndSave("1234569")
+            if (why == "화면을 못 잡음") {
+                button(root(activity), "직접 넣기").performClick()
+                typeAndSave("1234567")
+            } else {
+                typeByHand(activity, barInGuide(activity, 0.75f), "1234567")
+                assertTrue(File(activity.evidence.pathOf("1234567")!!).delete())
+            }
+            button(root(activity), "고치기").performClick()
+            typeAndSave("1234568")
+            val phones = done(activity).getJSONArray("phones")
+            assertEquals(listOf("1234569", "1234568"), (0 until phones.length()).map { phones.getJSONObject(it).getString("number") })
+            assertFalse(phones.getJSONObject(0).isNull("photo"))
+            assertTrue("$why: 다른 박스의 사진이에요", phones.getJSONObject(1).isNull("photo"))
+        }
+    }
+
+    // 읽힌 번호를, 앞서 다른 박스에 직접 넣었던 번호로 고쳐도 읽힌 그 박스의 사진이 따라가요. [사진으로 읽기]로 읽은 번호의 사진은 닫을 때 만들어서
+    // 고치는 순간에는 아직 없지만, 그때도 다른 박스의 사진이 남지 않고 닫을 때 만든 이 박스의 사진이 붙어요.
+    @Test fun a_corrected_read_number_takes_its_own_picture_not_one_typed_for_another_box() {
+        for (how in listOf("영상", "사진으로 읽기")) {
+            val engine = ScriptedEngine()
+            LiveScanActivity.engineFactory = { engine }
+            val activity = launch()
+            val other = barInGuide(activity, 0.25f)
+            val mine = barInGuide(activity, 0.75f)
+            typeByHand(activity, other, "1234568")
+            button(root(activity), "고치기").performClick()
+            typeAndSave("1234569")
+            settle(activity)
+            if (how == "영상") {
+                ShadowSystemClock.advanceBy(Duration.ofMillis(3000))
+                engine.next = listOf(galaxy.copy(box = mine))
+                activity.analyze(Frame(mine, true))
+                settle(activity)
+            } else {
+                val bar = Box(300f, 450f, 900f, 490f)
+                val photo = photoFile(activity, "photo-1.jpg", 1200, 900, listOf(bar))
+                activity.onSnapshot(PhotoResult(1200, 900, listOf(galaxy.copy(box = bar)), 10, listOf(1, 0)), photo, null)
+            }
+            assertTrue("시험 전제: 읽혀서 들어갔어요", texts(root(activity)).contains("갤럭시 1234567"))
+            button(root(activity), "고치기").performClick()
+            typeAndSave("1234568")
+            val phones = done(activity).getJSONArray("phones")
+            assertEquals(listOf("1234569", "1234568"), (0 until phones.length()).map { phones.getJSONObject(it).getString("number") })
+            assertTrue("직접 넣은 박스의 사진은 그대로", shows(activity, phones.getJSONObject(0).getString("photo"), other))
+            val photo = phones.getJSONObject(1).getString("photo")
+            if (how == "영상") assertTrue("읽힌 그 박스의 사진", shows(activity, photo, mine) && !shows(activity, photo, other))
+            else assertEquals("읽힌 그 사진", "marked-photo-1.jpg", File(photo).name)
+        }
+    }
+
+    // 네모 밖에서 읽힌 번호를 옆 박스의 번호로 잘못 고친 뒤 그 옆 박스를 네모에 비추면, 그 번호의 사진은 옆 박스 것으로 바뀌어요.
+    // 그 뒤에 제대로 고치면 처음에 읽힌 번호의 사진(이 박스)이 붙어요.
+    @Test fun a_read_number_corrected_twice_keeps_its_own_box_after_the_next_box_was_scanned() {
+        val engine = ScriptedEngine()
+        LiveScanActivity.engineFactory = { engine }
+        val activity = launch()
+        val low = Box(60f, 600f, 420f, 620f) // 영상 맨 아래쪽(네모 밖)
+        engine.next = listOf("SMA175AA7654321".let { RawRead(it + check43(it), "CODE_128", low) })
+        activity.analyze(Frame(low, true))
+        settle(activity)
+        val own = activity.evidence.pathOf("7654321")!!
+        button(root(activity), "고치기").performClick()
+        typeAndSave("1234567")
+        val next = barInGuide(activity, 0.5f)
+        ShadowSystemClock.advanceBy(Duration.ofMillis(3000))
+        engine.next = listOf(galaxy.copy(box = next))
+        activity.analyze(Frame(next, true))
+        settle(activity)
+        assertTrue("시험 전제: 그 번호의 사진이 옆 박스 것으로 바뀌어요", activity.evidence.pathOf("1234567") != own)
+        button(root(activity), "고치기").performClick()
+        typeAndSave("1234568")
+        val phone = done(activity).getJSONArray("phones").getJSONObject(0)
+        assertEquals("1234568", phone.getString("number"))
+        assertEquals("이 박스의 사진", own, phone.getString("photo"))
+    }
+
+    // 줄을 잘못 골라 읽힌 번호를 옆 박스의 번호로 고쳤다가 되돌리거나 지우면, 옆 박스의 번호는 이제 자동으로 안 들어가서 직접 넣어요.
+    // 그 번호에 앞 박스의 라벨 사진이 남지 않고, 직접 넣은 순간의 옆 박스가 붙어요(화면을 못 잡았으면 사진 없음).
+    @Test fun a_number_typed_after_a_mistaken_correction_does_not_keep_the_picture_of_the_first_box() {
+        for (how in listOf("고치기", "지우기")) for (caught in listOf(true, false)) {
+            val engine = ScriptedEngine()
+            LiveScanActivity.engineFactory = { engine }
+            val activity = launch()
+            val first = barInGuide(activity, 0.25f)
+            val next = barInGuide(activity, 0.75f)
+            engine.next = listOf(galaxy.copy(box = first))
+            activity.analyze(Frame(first, true))
+            settle(activity)
+            engine.next = emptyList()
+            button(root(activity), "고치기").performClick()
+            typeAndSave("1234568") // 옆 박스의 번호를 이 줄에 넣었어요
+            button(root(activity), how).performClick()
+            if (how == "고치기") typeAndSave("1234567") else dialog().getButton(DialogInterface.BUTTON_POSITIVE).performClick()
+            settle(activity)
+            if (caught) typeByHand(activity, next, "1234568") else {
+                button(root(activity), "직접 넣기").performClick()
+                typeAndSave("1234568")
+            }
+            val phones = done(activity).getJSONArray("phones")
+            val typed = phones.getJSONObject(phones.length() - 1)
+            assertEquals("1234568", typed.getString("number"))
+            if (caught) assertTrue("$how 뒤 직접 넣은 번호의 사진은 옆 박스예요", shows(activity, typed.getString("photo"), next) && !shows(activity, typed.getString("photo"), first))
+            else assertTrue("$how 뒤 직접 넣은 번호에 앞 박스의 사진이 남았어요", typed.isNull("photo"))
+            if (how == "고치기") assertTrue("앞 박스는 그대로", shows(activity, phones.getJSONObject(0).getString("photo"), first))
+        }
+    }
+
+    // 고친 번호가 바코드로 읽힌 적이 있으면 그 사진이 그 번호의 박스예요: 읽힌 번호의 사진보다 먼저 써요.
+    @Test fun a_corrected_number_that_was_read_before_keeps_its_own_label_picture() {
+        val activity = launch()
+        activity.onFrame(listOf(iphone), 0.5f, LiveScanActivity.NUMBER)
+        activity.evidence.put("QW3RT5YU8P", "/scans/label-QW3RT5YU8P-1.jpg")
+        activity.evidence.put("QW3RT5YU8X", "/scans/label-QW3RT5YU8X-1.jpg")
+        button(root(activity), "고치기").performClick()
+        typeAndSave("QW3RT5YU8X")
+        assertEquals("/scans/label-QW3RT5YU8X-1.jpg", done(activity).getJSONArray("phones").getJSONObject(0).getString("photo"))
+    }
+
+    // 직접 넣은 순간의 화면이 아직 저장되는 중에 바로 고쳐도 사진을 잃지 않아요(저장 스레드는 맡긴 순서대로 하나씩 해요).
+    @Test fun a_correction_right_after_typing_keeps_the_picture_that_is_still_being_saved() {
+        val activity = launch()
+        val gate = CountDownLatch(1)
+        activity.photoWorker.execute { gate.await() } // 저장 스레드가 다른 일로 바쁜 중
+        button(root(activity), "직접 넣기").performClick()
+        activity.analyze(Frame(Box(100f, 300f, 380f, 320f), true)) // 번호를 넣는 동안의 화면
+        typeAndSave("1234567")
+        button(root(activity), "고치기").performClick()
+        typeAndSave("1234568")
+        assertNull("아직 저장하기 전이에요", activity.evidence.pathOf("1234567"))
+        gate.countDown()
+        val phone = done(activity).getJSONArray("phones").getJSONObject(0)
+        assertEquals("1234568", phone.getString("number"))
+        assertFalse("고친 번호에도 라벨 사진이 있어야 해요", phone.isNull("photo"))
+        val photo = File(phone.getString("photo"))
+        assertTrue("$photo", photo.isFile && photo.name.startsWith("label-1234568-"))
+    }
+
+    // 고쳤다가 처음 번호로 되돌리면 처음 사진 그대로예요(이 박스의 처음 사진이 붙어 있는 번호에는 새로 만들지 않아요).
+    @Test fun correcting_a_hand_typed_number_back_keeps_its_first_photo() {
+        val activity = launch()
+        typeByHand(activity, barInGuide(activity, 0.5f), "1234567")
+        val first = activity.evidence.pathOf("1234567")!!
+        for (number in listOf("1234568", "1234567")) {
+            button(root(activity), "고치기").performClick()
+            typeAndSave(number)
+        }
+        val phone = done(activity).getJSONArray("phones").getJSONObject(0)
+        assertEquals("1234567", phone.getString("number"))
+        assertEquals(first, phone.getString("photo"))
+    }
+
+    // 고치기 전 번호의 사진을 못 열면(지워졌거나 깨짐) 사진 없이 둬요: 틀린 번호만 적힌 사진을 대신 붙이지 않고, 화면도 꺼지지 않아요.
+    @Test fun a_corrected_hand_typed_number_has_no_photo_when_the_old_one_cannot_be_opened() {
+        val activity = launch()
+        typeByHand(activity, barInGuide(activity, 0.5f), "1234567")
+        assertTrue(File(activity.evidence.pathOf("1234567")!!).delete())
+        button(root(activity), "고치기").performClick()
+        typeAndSave("1234568")
         val phone = done(activity).getJSONArray("phones").getJSONObject(0)
         assertEquals("1234568", phone.getString("number"))
         assertTrue(phone.isNull("photo"))
@@ -639,6 +986,35 @@ class LiveScanActivityTest {
         val g = view.shownGuide!!
         val k = 480f / shownPreviewWidth(view.width.toFloat(), view.height.toFloat(), 4f / 3f)
         return Box(g.l * k, g.t * k, g.r * k, g.b * k)
+    }
+
+    /** 가이드 네모 안의 가로 막대(위에서 [at]만큼 내려온 자리, 바로 선 영상 좌표). 박스마다 자리를 다르게 둬서 어느 박스를 찍은 사진인지 알아봐요. */
+    private fun barInGuide(activity: LiveScanActivity, at: Float): Box {
+        val guide = guideInFrame(activity)
+        val y = guide.t + (guide.b - guide.t) * at
+        return Box(guide.l + 60f, y - 10f, guide.r - 60f, y + 10f)
+    }
+
+    /** 라벨 사진(가이드 네모를 10% 넓힌 범위)에 영상의 [bar] 자리 막대가 찍혔는지. */
+    private fun shows(activity: LiveScanActivity, photo: String, bar: Box): Boolean {
+        val guide = guideInFrame(activity)
+        val top = Math.floor((guide.t - (guide.b - guide.t) / 10f).toDouble()).toInt().coerceAtLeast(0) // 조각의 맨 위가 영상에서 어디인지
+        return Color.red(BitmapFactory.decodeFile(photo).getPixel(240, ((bar.t + bar.b) / 2f).toInt() - top)) < 60
+    }
+
+    /** 저장 스레드에 맡긴 일이 끝나고 화면에 반영될 때까지 기다려요. */
+    private fun settle(activity: LiveScanActivity) {
+        idle()
+        activity.photoWorker.submit {}.get()
+        idle()
+    }
+
+    /** [직접 넣기]로 [number]를 넣어요: 누른 순간의 화면에는 막대가 [bar]에 있는 박스가 보이고, 그 화면이 사진으로 저장될 때까지 기다려요. */
+    private fun typeByHand(activity: LiveScanActivity, bar: Box, number: String) {
+        button(root(activity), "직접 넣기").performClick()
+        activity.analyze(Frame(bar, true))
+        typeAndSave(number)
+        settle(activity)
     }
 
     @Test fun a_number_read_in_a_frame_is_added_and_its_label_picture_is_saved_and_returned() {
@@ -905,6 +1281,24 @@ class LiveScanActivityTest {
         saved(activity)
         val phone = JSONObject(draftFile(activity).readText()).getJSONArray("phones").getJSONObject(0)
         assertEquals(activity.evidence.pathOf("QW3RT5YU8P"), phone.getString("photo"))
+    }
+
+    // 앞 박스의 화면은 저장 스레드가 빼요(그 화면이 아직 저장 중일 수 있어서 맡긴 순서대로 해요). 그 전에 적어 둔 목록에도 남지 않게, 빼고 나면 다시 적어요.
+    @Test fun a_picture_of_another_box_is_dropped_from_the_saved_list_too() {
+        val activity = launch()
+        typeByHand(activity, barInGuide(activity, 0.25f), "1234567")
+        button(root(activity), "지우기").performClick()
+        dialog().getButton(DialogInterface.BUTTON_POSITIVE).performClick()
+        val gate = CountDownLatch(1)
+        activity.photoWorker.execute { gate.await() } // 저장 스레드가 사진을 찍고 읽느라 바쁜 중(그래서 영상도 안 와요)
+        button(root(activity), "직접 넣기").performClick()
+        typeAndSave("1234567")
+        saved(activity)
+        gate.countDown()
+        settle(activity)
+        saved(activity)
+        assertEquals(listOf("1234567"), draftNumbers(activity))
+        assertTrue("다른 박스의 사진이에요", JSONObject(draftFile(activity).readText()).getJSONArray("phones").getJSONObject(0).isNull("photo"))
     }
 
     @Test fun an_empty_list_leaves_nothing_behind() {

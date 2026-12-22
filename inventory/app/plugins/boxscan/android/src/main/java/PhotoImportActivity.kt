@@ -43,6 +43,7 @@ import java.util.concurrent.atomic.AtomicInteger
  * - 라벨 글씨(0.0.14): 번호를 읽은 사진마다 그 번호들의 라벨 글씨를 읽어([PhotoText]) 모델·색상·용량을 찾아요. 찍는 화면과 같은 표 모으기·이름 찾는 순서예요.
  *   사진 한 장에 한 번이라 갤럭시 아는 색일 때만 바로 정해져요. 같은 사진(내용이 같은 파일)은 글씨를 한 번만 읽어요.
  * - [완료]·뒤로 가기: 읽는 중인 라벨 글씨를 마저 읽고, 배운 이름표에 적고, 앱에서 열었으면 결과(JSON)를 돌려줘요. 공유로 열렸으면 그냥 닫혀요.
+ *   아직 읽는 사진이 있으면 기다릴지 지금 끝낼지 먼저 물어봐요.
  */
 class PhotoImportActivity : AppCompatActivity() {
     companion object {
@@ -88,6 +89,7 @@ class PhotoImportActivity : AppCompatActivity() {
     private var seq = 0
     @Volatile private var finished = false
     private var delivered = false
+    private var unreadDialog: AlertDialog? = null // 아직 읽는 사진이 있는데 끝내려고 할 때의 물음 창([askUnread])
 
     /** 모델 열쇠 표 모으기: 사진은 크고 또렷해서 한 장에 두 표(화면 스레드). */
     private val modelKeys = KeyTracker()
@@ -429,11 +431,16 @@ class PhotoImportActivity : AppCompatActivity() {
     /**
      * [완료]·뒤로 가기. 읽는 중이거나 줄 서 있는 라벨 글씨가 있으면 마저 읽고 끝내요(설계 점검 1.7: 끊지 않고 [FINISH_WAIT_MS]까지 기다려요.
      * 끊으면 그 박스는 모델 모름이 돼요). 기다리는 동안 한 번 더 누르면 읽은 데까지로 바로 끝내요.
+     * 아직 읽는 사진이 있으면 끝내지 않고 먼저 물어봐요([askUnread]). [dropUnread] = 그 사진은 빼고 지금 끝내기를 골랐어요.
      */
-    private fun finishWithResult() {
+    private fun finishWithResult(dropUnread: Boolean = false) {
         if (delivered) return
         if (finished) {
             deliver() // 글씨를 기다리는 중에 한 번 더 눌렀어요
+            return
+        }
+        if (waiting > 0 && !dropUnread) {
+            askUnread()
             return
         }
         finished = true
@@ -451,6 +458,16 @@ class PhotoImportActivity : AppCompatActivity() {
             }
             runOnUiThread { deliver() }
         }.start()
+    }
+
+    /** 아직 읽는 사진이 있는데 끝내려고 할 때: 말없이 빼고 닫지 않고, 기다릴지 지금 끝낼지 물어봐요(최종 점검 APPSCAN-4). */
+    private fun askUnread() {
+        if (unreadDialog?.isShowing == true) return // 급하게 두 번 눌러도 창은 하나예요
+        unreadDialog = AlertDialog.Builder(this)
+            .setMessage("아직 ${waiting}장을 읽는 중이에요. 지금 끝내면 그 사진은 결과에 없어요")
+            .setPositiveButton("지금 끝내기") { _, _ -> finishWithResult(dropUnread = true) }
+            .setNegativeButton("더 기다리기", null)
+            .show()
     }
 
     /** 화면 스레드: 배운 이름표에 적고, 앱에서 열었으면 결과(JSON)를 돌려주고 닫아요. 한 번만 해요. */
@@ -501,6 +518,7 @@ class PhotoImportActivity : AppCompatActivity() {
 
     override fun onDestroy() {
         finished = true
+        unreadDialog?.dismiss() // 물음 창이 떠 있는 채로 시스템이 화면을 닫을 때 창이 남지 않게
         worker.shutdownNow()
         viewer.shutdownNow()
         texter.shutdownNow() // 결과를 돌려준 뒤(또는 화면이 사라질 때) 남은 글씨 읽기는 그만해요

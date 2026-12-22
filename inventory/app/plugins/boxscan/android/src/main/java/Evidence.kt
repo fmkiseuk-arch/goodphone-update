@@ -11,7 +11,7 @@ import kotlin.math.max
  * 그 밖의 사진만 있는 번호가 나중에 네모 안에서 읽히면 한 번 더 찍어서 바꿔요.
  */
 class EvidenceBook {
-    private class Entry(var path: String? = null, var inGuide: Boolean = false, var busy: Boolean = false)
+    private class Entry(var path: String? = null, var inGuide: Boolean = false, var manual: Boolean = false, var busy: Boolean = false)
 
     private val entries = HashMap<String, Entry>()
 
@@ -31,25 +31,29 @@ class EvidenceBook {
         entries[number]?.busy = false
     }
 
-    /** 사진을 적어 둬요. 이미 같은 급이거나 더 좋은 사진이 있으면 그것을 지키고 false. */
-    @Synchronized fun put(number: String, path: String, inGuide: Boolean = false): Boolean {
+    /**
+     * 사진을 적어 둬요. 이미 같은 급이거나 더 좋은 사진이 있으면 그것을 지키고 false.
+     * 직접 넣은 번호의 화면([manual])은 앞서 직접 넣은 화면도 바꿔요: 같은 번호를 또 직접 넣는 것은 앞의 것을 지우거나 고친 뒤라, 앞 화면은 다른 박스의 것일 수 있어요.
+     */
+    @Synchronized fun put(number: String, path: String, inGuide: Boolean = false, manual: Boolean = false): Boolean {
         val e = entries.getOrPut(number) { Entry() }
         e.busy = false
-        if (e.path != null && (e.inGuide || !inGuide)) return false
+        if (e.path != null && (e.inGuide || !inGuide) && !(manual && e.manual)) return false
         e.path = path
         e.inGuide = inGuide
+        e.manual = manual
         return true
     }
 
-    /** 번호를 손으로 고쳤을 때: 그 라벨 사진은 그대로 그 박스의 사진이라 고친 번호에도 붙여요. */
-    @Synchronized fun carry(from: String, to: String) {
-        val source = entries[from] ?: return
-        val path = source.path ?: return
-        val target = entries.getOrPut(to) { Entry() }
-        if (target.path == null) {
-            target.path = path
-            target.inGuide = source.inGuide
-        }
+    /**
+     * 앞서 직접 넣은 화면이 남아 있으면 빼요. 그 번호가 이제 다른 폰의 것이 됐는데 붙일 사진이 없을 때 써요: 남은 화면은 앞서 그 번호를 넣었던
+     * 다른 박스의 것이에요. 바코드로 읽힌 사진은 그 번호의 박스라 그대로 둬요. 뺐으면 true.
+     */
+    @Synchronized fun dropManual(number: String): Boolean {
+        val e = entries[number]?.takeIf { it.manual } ?: return false
+        e.path = null
+        e.manual = false
+        return true
     }
 
     @Synchronized fun pathOf(number: String): String? = entries[number]?.path
