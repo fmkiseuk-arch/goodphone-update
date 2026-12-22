@@ -582,13 +582,16 @@ async function toastsAfterNaming({ price, was = 290000, now, auto, busy = false,
     dlg.querySelector('#naming-new-price').value = String(price);
     await page.click(page.button('만들고 붙이기', dlg));
     await page.settle();
-    left = page.toasts();
+    // 이어 뜬 알림은 앞 알림을 지우지 않고 쌓여요: 이름을 붙였다는 글이 먼저 있고, 그 뒤에 더 할 말이 와요.
+    const [first, ...rest] = page.toasts();
+    assert.equal(first, '1대에 이름을 붙였어요');
+    left = rest;
   });
   return left;
 }
 
 test('naming_says_price_and_auto_cost_in_one_toast', async () => {
-  // 설치 전 점검 SRVSLIP-X2: 새 알림은 앞 알림을 바로 치워요. 이름을 붙인 뒤 할 말이 둘이면 한 알림에 모아야 앞 글이 사라지지 않아요.
+  // 설치 전 점검 SRVSLIP-X2: 이름을 붙인 뒤 할 말이 둘이면 한 알림에 모아요(4초 안에 알림이 여럿 뜨면 다 읽기 어려워요).
   const stale = '입고가 290,000원은 바꾸기 전 모델 출고가로 저절로 들어간 값이에요. 맞는지 봐 주세요';
   // 붙은 모델에 이미 다른 출고가가 있어요.
   assert.deepEqual(await toastsAfterNaming({ price: 500000, now: 319000, auto: 290000 }),
@@ -603,8 +606,8 @@ test('naming_says_price_and_auto_cost_in_one_toast', async () => {
   // 할 말이 하나뿐이면 지금까지와 같은 글이에요.
   assert.deepEqual(await toastsAfterNaming({ price: 500000, now: null, auto: null }), ['출고가 500,000원을 넣었어요']);
   assert.deepEqual(await toastsAfterNaming({ price: 319000, now: 319000, auto: 290000 }), [stale]);
-  // 할 말이 없으면 이름을 붙였다는 글이 그대로 남아요.
-  assert.deepEqual(await toastsAfterNaming({ price: 319000, now: 319000, auto: null }), ['1대에 이름을 붙였어요']);
+  // 할 말이 없으면 이름을 붙였다는 글뿐이에요.
+  assert.deepEqual(await toastsAfterNaming({ price: 319000, now: 319000, auto: null }), []);
   // 새로 적은 출고가는 새로 붙은 모델(4번)에 넣어요.
   const patched = [];
   await toastsAfterNaming({ price: 500000, now: null, auto: null, patched });
@@ -1463,7 +1466,7 @@ function modelName(colours) {
 }
 
 test('model_paste_fill_says_how_many_models_failed', async () => {
-  // 설치 전 점검 SRVSLIP-X2: 원가 대기를 출고가로 채우다 일부 모델이 실패하면, 실패 글이 마지막 '넣었어요'에 바로 치워지지 않게 한 알림으로 말해요.
+  // 설치 전 점검 SRVSLIP-X2: 원가 대기를 출고가로 채우다 일부 모델이 실패하면, 몇 대에 넣었고 모델 몇 개를 못 넣었는지 한 알림으로 말해요.
   const { renderModels } = await import('../view-models.js');
   const wait = (id, n, supplier) => ({
     supplier: { supplier_id: supplier, name: '가상대리점' }, in_date: '2026-12-01', batch_id: `b-${id}`,
@@ -1504,7 +1507,9 @@ test('model_paste_fill_says_how_many_models_failed', async () => {
     });
     // 한 모델이 실패해도 나머지 모델은 그대로 채워요.
     assert.deepEqual(out.sent, ['/model-names/3/fill-cost', '/model-names/4/fill-cost']);
-    return out.toasts;
+    // 표를 넣었다는 글이 먼저 있고(쌓여요), 그 뒤에 채운 결과가 와요.
+    assert.equal(out.toasts[0], '넣었어요');
+    return out.toasts.slice(1);
   };
   assert.deepEqual(await fill([4]), ['3대에 넣었어요 · 모델 1개는 못 넣었어요: 잠깐 뒤 다시 해 주세요']);
   assert.deepEqual(await fill([3]), ['2대에 넣었어요 · 모델 1개는 못 넣었어요: 잠깐 뒤 다시 해 주세요']);

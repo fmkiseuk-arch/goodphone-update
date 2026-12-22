@@ -3846,7 +3846,7 @@ async function main() {
     check(ledgerRows[2]['판매자'] === '직원가' && ledgerRows[2]['고객명'] === '손님넷', '개통실 접수의 장부 판매자가 고른 사람이 아니에요');
 
     // 판매 ② [내 접수]·[접수](설계 5-4): 손님 값은 가리지 않고 그대로(사장님 결정 2026-12-19), 고치기·취소 단추는 어디에도 없어요.
-    step = '12-6. 판매 ② 목록: my_slips_lists_mine_only · staff_has_no_resend · detail_is_open · detail_warnings_readable · no_edit_or_cancel_buttons · office_list_stuck_first · office_stuck_shows_reason · stuck_says_no_hand_typing · detail_opens_once · late_list_answer_ignored · admin_resend_button_only_for_unsent · resend_says_not_yet · toast_replaces_older';
+    step = '12-6. 판매 ② 목록: my_slips_lists_mine_only · staff_has_no_resend · detail_is_open · detail_warnings_readable · no_edit_or_cancel_buttons · office_list_stuck_first · office_stuck_shows_reason · stuck_says_no_hand_typing · detail_opens_once · late_list_answer_ignored · admin_resend_button_only_for_unsent · resend_says_not_yet';
     // 장부가 막힌 채 개통실이 하나 더 접수 → 10분 넘게 지나면 '못 넣음'(stuck).
     await server.command('ledger fail ledger_busy 1000');
     await ofs.locator('.slip-done').getByRole('button', { name: '새 상담', exact: true }).click();
@@ -4011,14 +4011,6 @@ async function main() {
     await adm.page.locator('table.slips tbody tr', { hasText: '손님다섯' }).filter({ hasText: '장부에 들어갔어요' }).waitFor();
     check((await adm.page.getByRole('button', { name: '다시 넣기' }).count()) === 0, '다시 넣은 뒤에도 [다시 넣기]가 있어요');
     check(!(await adm.page.locator('section.slips').textContent()).includes(handText), '장부에 다 들어갔는데 표 위에 손으로 적지 말라는 줄이 남았어요');
-    // toast_replaces_older(설치 전 점검 SRVSLIP-X2): 4초 안에 알림이 또 나면 앞 알림을 치워요(같은 자리에 겹쳐 그려져 두 글이 섞였어요).
-    const toasts = await adm.page.evaluate(async () => {
-      const { toast } = await import('/pc/dom.js');
-      toast('가상 알림 하나: 먼저 뜬 조금 더 긴 글이에요');
-      toast('가상 알림 둘');
-      return [...document.querySelectorAll('.toast')].map(t => t.textContent);
-    });
-    check(toasts.join('|') === '가상 알림 둘', `알림 둘이 겹쳐 보여요: ${toasts.join('|')}`);
     await closeChecked(adm.context, adm.page, '접수 관리자');
     step = '12-6-0. 판매 ② 목록(실무자 점검 UX-6): list_reloads_itself · keeps_filter_on_reload · as_of_text · no_reload_under_detail · quiet_fail_keeps_table · resend_focus_kept · no_reload_while_resending · no_reload_while_selected · no_reload_while_pressed · no_reload_while_aiming';
     {
