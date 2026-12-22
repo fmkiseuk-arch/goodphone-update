@@ -421,3 +421,115 @@ test('못 구한 대타: 받은 사람이 있으면 안 보내고, 밤에는 아
   g.gs.checkMissing();
   assert.equal(nobody(g, 555).filter((x) => /김민우/.test(x)).length, 0);
 });
+
+test('맡기로 한 사람이 빠진 대타: 요청한 사람과 확인하는 사람에게 바로 알리고, 이미 보냈던 못 구한 알림도 한 번 더 가요', () => {
+  const g = world();
+  tgOn(g, { 정하나: '9004', 박점장: '9005', 김민우: '9002' });
+  g.setKst('2026-11-24 10:00');
+  const id = req(g, '정하나', 'swap', { date: '2026-11-26' }).mine[0].id; // 11/26(목) 왕십리 10:00-20:00, 점장에게
+  g.setKst('2026-11-25 18:10');
+  g.gs.checkMissing();
+  assert.equal(nobody(g, 9004).length, 1);
+  g.setKst('2026-11-25 19:00');
+  g.gs.takeSwap('김민우', PIN.김민우, id);
+  assert.match(sentTo(g, 9004).at(-1), /대타를 구했어요[\s\S]*김민우 님이 해주기로 했어요/);
+  const quiet = sentTo(g, 9002).length;
+  g.setKst('2026-11-25 21:00');
+  assert.ok(Array.isArray(plain(g.gs.cancelRequest('김민우', PIN.김민우, id)).mine), '화면에 돌려주는 값은 그대로');
+  assert.match(sentTo(g, 9004).at(-1), /대타가 취소됐어요\n11\/26\(목\) 10:00-20:00 · 김민우 님이 못 하게 됐어요\. 다시 구하는 중이에요\./);
+  assert.match(sentTo(g, 9005).at(-1), /\[왕십리\] 대타가 취소됐어요\n정하나 · 11\/26\(목\) 10:00-20:00 · 김민우 님이 못 하게 됐어요/);
+  assert.doesNotMatch(sentTo(g, 9005).at(-1), /올리기/, '할 일이 없는 소식이에요');
+  assert.equal(sentTo(g, 9002).length, quiet, '취소한 본인에게는 안 보내요');
+  assert.equal(nobody(g, 9004).length, 1);
+  for (const at of ['2026-11-25 21:10', '2026-11-25 21:20', '2026-11-26 08:00']) {
+    g.setKst(at);
+    g.gs.checkMissing();
+  }
+  assert.deepEqual([555, 9004, 9005].map((c) => nobody(g, c).length), [2, 2, 2], '다시 못 구한 채면 한 번만 더');
+  // 관리자에게 보낸 요청이면 사장님께 가요. 지난 날의 대타는 다시 구할 수 없어서 안 알려요
+  const g2 = world();
+  tgOn(g2, { 정하나: '9004' });
+  g2.setKst('2026-11-24 10:00');
+  const a = req(g2, '정하나', 'swap', { date: '2026-11-26', to: 'admin' }).mine[0].id;
+  g2.gs.takeSwap('김민우', PIN.김민우, a);
+  g2.gs.cancelRequest('김민우', PIN.김민우, a);
+  assert.match(sentTo(g2, 555).at(-1), /\[왕십리\] 대타가 취소됐어요[\s\S]*정하나 · 11\/26\(목\)/);
+  g2.gs.takeSwap('김민우', PIN.김민우, a);
+  g2.setKst('2026-11-27 10:00');
+  const before = [555, 9004].map((c) => sentTo(g2, c).length);
+  g2.gs.cancelRequest('김민우', PIN.김민우, a);
+  assert.deepEqual([555, 9004].map((c) => sentTo(g2, c).length), before);
+});
+
+test('요청한 사람이 받은 사람 있는 대타를 취소하면 받은 사람에게 한 번 알려요(아무도 안 받았으면 안 보내요)', () => {
+  const g = world();
+  tgOn(g, { 정하나: '9004', 김민우: '9002' });
+  g.setKst('2026-11-24 10:00');
+  const gone = () => sentTo(g, 9002).filter((x) => /대타가 취소됐어요/.test(x));
+  const a = req(g, '정하나', 'swap', { date: '2026-11-26' }).mine[0].id;
+  g.gs.cancelRequest('정하나', PIN.정하나, a);
+  assert.equal(gone().length, 0);
+  const b = req(g, '정하나', 'swap', { date: '2026-11-27' }).mine[0].id;
+  g.gs.takeSwap('김민우', PIN.김민우, b);
+  const own = sentTo(g, 9004).length;
+  g.gs.cancelRequest('정하나', PIN.정하나, b);
+  assert.equal(gone().length, 1);
+  assert.match(gone()[0], /대타가 취소됐어요\n11\/27\(금\) 10:00-20:00 · 정하나 님이 대타 요청을 취소했어요\. 근무는 없던 일이 됐어요\./);
+  assert.equal(sentTo(g, 9004).length, own, '취소한 본인에게는 안 보내요');
+});
+
+test('점장이 맡았던 대타를 취소하면 승인할 사장님께 알려요(취소한 점장 본인에게는 안 보내요)', () => {
+  const g = world();
+  tgOn(g, { 정하나: '9004', 박점장: '9005' });
+  g.setKst('2026-11-24 10:00');
+  const id = req(g, '정하나', 'swap', { date: '2026-11-26' }).mine[0].id; // 점장에게 보낸 요청을 그 점장이 맡아요
+  g.gs.takeSwap('박점장', PIN.박점장, id);
+  g.gs.cancelRequest('박점장', PIN.박점장, id);
+  const gone = (c) => sentTo(g, c).filter((x) => /대타가 취소됐어요/.test(x));
+  assert.deepEqual([555, 9004, 9005].map((c) => gone(c).length), [1, 1, 0]);
+  assert.match(gone(555)[0], /\[왕십리\] 대타가 취소됐어요[\s\S]*\n정하나 · 11\/26\(목\) 10:00-20:00 · 박점장 님이 못 하게 됐어요\. 다시 구하는 중이에요\./);
+});
+
+test('대타를 맡기로 한 사람이 그 전에 퇴사하면: 다시 구하는 중이 됐다고 요청한 사람에게 알리고, 못 구한 알림이 다시 가요', () => {
+  const g = world();
+  tgOn(g, { 정하나: '9004', 김민우: '9002' });
+  g.setKst('2026-11-24 10:00');
+  const id = req(g, '정하나', 'swap', { date: '2026-11-26' }).mine[0].id;
+  g.setKst('2026-11-25 18:10');
+  g.gs.checkMissing();
+  assert.equal(nobody(g, 9004).length, 1);
+  g.gs.takeSwap('김민우', PIN.김민우, id);
+  g.setKst('2026-11-25 19:00');
+  g.gs.adminRetire(ADMIN, '김민우', '2026-11-24', '자진 퇴사');
+  assert.match(sentTo(g, 9004).at(-1), /대타가 취소됐어요\n11\/26\(목\) 10:00-20:00 · 김민우 님이 못 하게 됐어요\. 다시 구하는 중이에요\./);
+  g.setKst('2026-11-25 19:10');
+  g.gs.checkMissing();
+  g.gs.checkMissing();
+  assert.equal(nobody(g, 9004).length, 2);
+});
+
+test('대타를 맡기로 한 사람이 퇴사할 때 요청한 사람에게 가는 알림: 새벽에 저절로 되는 퇴사 처리면 소리 없이, 낮에 사장님이 누르면 소리 나게', () => {
+  const silent = (retire) => {
+    const g = world();
+    tgOn(g, { 정하나: '9004' });
+    g.setKst('2026-11-24 10:00');
+    const id = req(g, '정하나', 'swap', { date: '2026-11-27' }).mine[0].id;
+    g.gs.takeSwap('김민우', PIN.김민우, id);
+    retire(g);
+    assert.equal(g.gs.findStaff_('김민우').active, false);
+    const m = g.tg.sent.filter((x) => String(x.chat_id) === '9004' && /대타가 취소됐어요/.test(x.text));
+    assert.equal(m.length, 1);
+    return m[0].disable_notification;
+  };
+  // [인사] 탭에 마지막 근무일(11/25)을 적어 둔 사람은 다음 날 새벽 5시 뒤 첫 검사 때 퇴사 처리돼요
+  assert.equal(silent((g) => {
+    g.gs.hrWrite_(g.gs.hrFind_('김민우').row, { end: '2026-11-25' });
+    reset(g);
+    g.setKst('2026-11-26 05:05');
+    g.gs.checkMissing();
+  }), true);
+  assert.equal(silent((g) => {
+    g.setKst('2026-11-25 14:00');
+    g.gs.adminRetire(ADMIN, '김민우', '2026-11-24', '자진 퇴사');
+  }), false);
+});

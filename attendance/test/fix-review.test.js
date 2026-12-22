@@ -862,6 +862,30 @@ test('휴무 고르기: 월차는 다음 달에 쓸 수 있는 개수까지만, 
   assert.throws(() => g.gs.wishSave('김민우', PINS.김민우, [{ date: '2026-12-10', v: '휴무' }], PHONE.김민우), /고를 기간이 지났어요/);
 });
 
+test('휴무 고르기: 병가로 먼저 저장했다가 휴무·월차로 바꿔도 하루 최대 인원을 지켜요. 이미 고른 휴무와 월차끼리는 바꿀 수 있어요', () => {
+  const g = shop();
+  g.sheet('매장').getRange(2, 9, 1, 2).setValues([['1', '']]); // 왕십리 하루 최대 1명
+  g.setKst('2026-11-21 10:00');
+  g.gs.MEMO_ = {};
+  g.gs.makeMonth_('2026-12');
+  const mk = (n) => { g.gs.GRID_ = {}; g.gs.MEMO_ = {}; return g.gs.dayMark_(n, '2026-12-08'); };
+  const save = (n, v, why) => plain(g.gs.wishSave(n, PINS[n], [{ date: '2026-12-08', v, why }], PHONE[n]));
+  assert.equal(save('정하나', '휴무').saved.length, 1);
+  assert.match(save('김민우', '휴무').errors[0].msg, /이미 정하나 님이 쉬어요/);
+  assert.equal(save('김민우', '병가', '검진').saved.length, 1, '병가 같은 건 인원과 상관없이 고를 수 있어요');
+  for (const v of ['휴무', '월차']) {
+    const r = save('김민우', v);
+    assert.equal(r.saved.length, 0);
+    assert.match(r.errors[0].msg, /이미 정하나 님이 쉬어요\. \(왕십리 하루 최대 1명\)/);
+  }
+  assert.equal(mk('김민우'), '병가?', '고른 병가는 그대로');
+  // 먼저 고른 사람은 꽉 찬 날에도 휴무 ↔ 월차를 바꿀 수 있어요
+  assert.equal(save('정하나', '월차').saved.length, 1);
+  assert.equal(mk('정하나'), '월차?');
+  assert.equal(save('정하나', '휴무').saved.length, 1);
+  assert.equal(mk('정하나'), '휴무?');
+});
+
 /* ───── 쉬는 날 종류를 여러 가지로(휴무·월차·기타 + 이유) ───── */
 
 const noteOf = (g, ym, name, day) => {
@@ -986,12 +1010,14 @@ test('조퇴 요청: 나갈 시각·사유를 보내고, 승인되면 그날 예
   assert.throws(() => early({ earlyType: '조퇴', time: '20:30', reason: '병원' }), /근무 시간\(10:00-20:00\) 안/);
   assert.throws(() => early({ earlyType: '조퇴', time: '16:00', reason: '' }), /사유/);
   early({ earlyType: '조퇴', time: '16:00', reason: '병원' });
-  assert.throws(() => early({ earlyType: '조퇴', time: '15:00', reason: '병원' }), /이미 조퇴 요청/);
+  assert.throws(() => early({ earlyType: '조퇴', time: '15:00', reason: '병원' }), /이미 조퇴 요청을 보냈어요[\s\S]*취소하고 다시/);
   const id = idOf(g, '조퇴', '2026-11-16');
   assert.ok(id);
   const c = card(g, id);
   assert.match(c.what, /16:00에 퇴근 \(원래 10:00-20:00\)/);
   g.gs.adminRequest(ADMIN, id, true);
+  // 승인된 요청은 직원이 취소할 수 없어서, 다시 보내면 사장님께 말하라고 해요(더 늦은 시각도 '근무 시간 안'이 아니라 이 말로)
+  for (const time of ['15:00', '17:00']) assert.throws(() => early({ earlyType: '조퇴', time, reason: '병원' }), /이미 조퇴가 승인됐어요\. 바꾸려면 사장님께 말해 주세요/);
   g.gs.MEMO_ = {};
   const s = g.gs.schedFor_(g.gs.person_('김민우'), '2026-11-16');
   assert.equal(g.gs.fmtSched_(s), '10:00-16:00');

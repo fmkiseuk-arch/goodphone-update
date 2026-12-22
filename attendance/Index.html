@@ -849,7 +849,7 @@
     if (!list.length) return;
     box.innerHTML = list.map(function (a) {
       var day = a.date.slice(5).replace('-', '/') + '(' + esc(a.dow) + ')';
-      return '<div class="abs"><b>' + day + '이 휴무표에 \'결근?\'으로 적혔어요.</b> ' + a.until.slice(5).replace('-', '/') + '까지 알려주세요(그대로 두면 이번 달 만근이 깨져요).' +
+      return '<div class="abs"><b>' + day + '이 휴무표에 \'결근?\'으로 적혔어요.</b> ' + a.until.slice(5).replace('-', '/') + '까지 알려주세요(그대로 두면 ' + Number(a.date.slice(5, 7)) + '월 만근이 깨져요).' +
         '<div class="two" style="margin-top:8px"><button class="sbtn go" type="button" data-abs-fix="' + esc(a.date) + '">일했어요 (시간 알려주기)</button>' +
         '<button class="sbtn ghost" type="button" data-abs-off="' + esc(a.date) + '">못 나왔어요 (월차·무급으로)</button></div></div>';
     }).join('');

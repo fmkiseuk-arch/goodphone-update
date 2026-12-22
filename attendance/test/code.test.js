@@ -277,8 +277,84 @@ test('월별 합계, 내 기록, 정산 시트', () => {
   assert.equal(sh.rowDisplay(5)[0], '날짜');
   assert.equal(sh.rowDisplay(6)[5], '10:00', '정산 시트의 시간도 그대로 보여요');
   // 다시 만들어도 한 벌만
-  g.gs.adminExport('582941', '2026-11');
+  g.gs.adminExport('582941', '2026-11', true);
   assert.equal(g.book.getSheets().filter((s) => s.getName() === '정산 2026-11').length, 1);
+});
+
+test('시급이 비어 있을 때 적힌 지각은 차감 참고액이 0원이라고 [월별]과 정산 시트에 알려줘요(시급을 안 쓰는 가게·점장 화면에는 안 떠요)', () => {
+  const g = v3();
+  const wage = (n, w) => { g.sheet('직원').getRange(ROW[n], 4).setValue(w); g.gs.MEMO_ = {}; };
+  const who = (n, cred = '582941') => plain(g.gs.adminMonth(cred, '2026-11')).staff.find((s) => s.name === n);
+  const whys = (cred = '582941') => { g.gs.MEMO_ = {}; return plain(g.gs.adminMonth(cred, '2026-11')).rows.filter((r) => /시급/.test(r.memo)).map((r) => [r.name, r.date.slice(8), r.memo]); };
+  const late = (n, pin, at) => { g.setKst(at); assert.ok(punch(g, n, pin, 'in').late > 0); };
+  g.gs.setSetting_('위치확인', '안함');
+  wage('김민우', ''); // 입사 카드에는 시급 칸이 없어서, 새로 온 사람은 사장님이 채우기 전까지 비어 있어요
+  late('김민우', '0123', '2026-11-16 10:30');
+  late('김민우', '0123', '2026-11-17 10:30');
+  late('이지은', '5678', '2026-11-17 12:20');
+  // 표의 이름 칸은 줄이 안 바뀌어서 길면 폰에서 차감 칸이 옆으로 밀려요: 이름 아래에는 짧게, 까닭은 날짜별 기록의 그날 줄에 적어요
+  assert.deepEqual([who('김민우').deduct, who('김민우').store], [0, '왕십리 · 시급 빈칸 2일']);
+  const why = '시급이 비어 있을 때 적혀서 차감 참고액이 0원이에요. 시급 × 분 ÷ 60으로 더해 주세요';
+  assert.deepEqual(whys(), [['김민우', '16', why], ['김민우', '17', why]], '늦은 날 줄마다 까닭이 보여요(시급이 있는 이지은은 안 떠요)');
+  assert.deepEqual(whys(), [['김민우', '16', why], ['김민우', '17', why]], '다시 열어도 한 번만 붙어요(시트의 메모 칸에는 안 적어요)');
+  assert.deepEqual(whys(MGR), [], '점장에게는 안 보여요');
+  assert.equal(who('이지은').store, '가산', '시급이 있는 사람은 그대로');
+  assert.equal(who('최유나').store, '가산', '지각이 없는 사람도 그대로');
+  const md = plain(g.gs.monthData_('2026-11')).staff;
+  assert.deepEqual(['김민우', '이지은'].map((n) => md.find((s) => s.name === n).noWage), [2, 0]);
+  assert.equal(md.find((s) => s.name === '김민우').store, '왕십리', '정산 시트·마감 장부의 매장 칸에는 안 섞여요');
+  assert.deepEqual([who('김민우', MGR).store, who('김민우', MGR).noWage], ['왕십리', undefined], '점장에게는 시급 이야기를 안 해요');
+  // 시급을 채워도 이미 적힌 날은 그대로라(오른 시급으로 지난 날을 다시 세지 않게) 알림도 남아요
+  wage('김민우', 12000);
+  late('김민우', '0123', '2026-11-18 10:30');
+  assert.deepEqual([who('김민우').deduct, who('김민우').store], [6000, '왕십리 · 시급 빈칸 2일']);
+  assert.deepEqual(whys().map((x) => x[1]), ['16', '17']);
+  g.gs.adminExport('582941', '2026-11');
+  const ex = g.sheet('정산 2026-11');
+  assert.deepEqual(ex.rowDisplay(2).slice(0, 2), ['김민우', '왕십리']);
+  assert.match(ex.rowDisplay(1)[11], /참고 숫자예요/);
+  assert.match(ex.rowDisplay(2)[11], /시급이 비어 있을 때 적힌 지각·조퇴는 차감 참고액이 0원이에요: 김민우 2일\. [\s\S]*\[직원\] 탭[\s\S]*시급/);
+  // 아무도 시급을 안 쓰는 가게에는 안 떠요
+  for (const n of ['김민우', '이지은', '박점장', '최유나']) wage(n, '');
+  assert.equal(who('김민우').store, '왕십리');
+  assert.deepEqual(whys(), []);
+  g.gs.adminExport('582941', '2026-11', true);
+  assert.equal(ex.rowDisplay(2)[11] || '', '');
+});
+
+test('정산 시트가 이미 있으면 먼저 알려줘요: 처음 누르면 안내만 하고, 10분 안에 한 번 더 눌러야 새로 써요. 시트 메뉴도 물어봐요', () => {
+  const g = v3();
+  g.setKst('2026-11-16 10:12');
+  punch(g, '김민우', '0123', 'in');
+  assert.equal(g.gs.adminExport('582941', '2026-11').name, '정산 2026-11', '처음 만들 때는 안 물어요');
+  const sh = g.sheet('정산 2026-11');
+  const mine = () => [sh.rowDisplay(1)[10] || '', sh.rowDisplay(2)[10] || ''];
+  const type = () => { sh.getRange(1, 11).setValue('수당'); sh.getRange(2, 11).setValue('50000'); };
+  type();
+  const ask = /'정산 2026-11' 시트가 이미 있어요\. [\s\S]*직접 적은 칸과 메모도 지워져요[\s\S]*10분 안에 한 번 더 눌러/;
+  assert.throws(() => g.gs.adminExport('582941', '2026-11'), ask);
+  assert.deepEqual(mine(), ['수당', '50000'], '안내만 하고 그대로 둬요');
+  g.setKst('2026-11-16 10:30');
+  assert.throws(() => g.gs.adminExport('582941', '2026-11'), ask, '10분이 지나면 다시 물어요');
+  g.setKst('2026-11-16 10:31');
+  g.gs.adminExport('582941', '2026-11');
+  assert.deepEqual(mine(), ['', ''], '한 번 더 누르면 새로 써요');
+  type();
+  assert.throws(() => g.gs.adminExport('582941', '2026-11'), ask, '새로 쓴 뒤에는 처음부터 다시 물어요');
+  assert.throws(() => g.gs.adminExport(MGR, '2026-11'), /관리자/);
+  // 시트 메뉴: [취소]면 그대로, [확인]이면 새로
+  let answer = 'CANCEL';
+  const asked = [];
+  g.gs.SpreadsheetApp.getUi = () => ({ Button: { OK: 'OK', CANCEL: 'CANCEL' }, ButtonSet: { OK_CANCEL: 'OK_CANCEL', OK: 'OK' }, alert: (t, m) => { asked.push(m); return answer; } });
+  g.gs.menuExportThis();
+  assert.match(asked[0], /'정산 2026-11' 시트가 이미 있어요\. [\s\S]*직접 적은 칸과 메모도 지워져요/);
+  assert.deepEqual(mine(), ['수당', '50000']);
+  answer = 'OK';
+  g.gs.menuExportThis();
+  assert.deepEqual(mine(), ['', '']);
+  g.gs.menuExportPrev();
+  assert.equal(asked.length, 2, '처음 만드는 달은 안 물어요');
+  assert.ok(g.sheet('정산 2026-10'));
 });
 
 test('사장님이 시트에서 출근 시간을 고치면 지각·차감이 다시 계산돼요', () => {
@@ -590,6 +666,80 @@ test('정정 요청 검사: 미래, 14일 넘음, 사유 없음, 같은 요청 �
   assert.equal(reqRows(g).length, 2);
 });
 
+test('오전·오후를 잘못 고른 시각(퇴근이 출근보다 빠름)은 막아요: 정정 요청·승인·사장님이 넣는 시간 모두. 자정을 넘긴 퇴근(새벽 5시 전)은 돼요', () => {
+  const g = v3();
+  const fix = (date, type, time) => req(g, '김민우', '0123', 'fix', { date, type, time, reason: '깜빡함', to: 'admin' });
+  const row = (date) => { g.gs.MEMO_ = {}; return g.gs.findLog_(g.sheet('출퇴근기록'), date, '김민우').vals.slice(5, 10).map(String); };
+  const ok = (r) => g.gs.adminRequest('582941', r[0], true);
+  const slip = /퇴근\(08:30\)이 출근\(10:00\)보다 빨라요\. 오전·오후를 확인해 주세요\./;
+  g.setKst('2026-11-18 10:00');
+  punch(g, '김민우', '0123', 'in');
+  g.setKst('2026-11-19 10:00');
+  punch(g, '김민우', '0123', 'in');
+  g.setKst('2026-11-19 20:00');
+  punch(g, '김민우', '0123', 'out');
+  // 1) 오후 8:30을 오전 8:30으로 고른 퇴근 정정: 22시간 30분 일한 걸로 적히지 않게 보낼 때 막아요
+  assert.throws(() => fix('2026-11-18', 'out', '08:30'), slip);
+  assert.throws(() => fix('2026-11-19', 'in', '22:00'), /아직 지나지 않은/);
+  g.setKst('2026-11-20 09:00');
+  assert.throws(() => fix('2026-11-19', 'in', '22:00'), /퇴근\(20:00\)이 출근\(22:00\)보다 빨라요/, '거꾸로 출근을 늦게 고쳐도');
+  assert.equal(reqRows(g).length, 0);
+  // 2) 사장님 [퇴근 시간 넣기]
+  assert.throws(() => g.gs.adminSetTime('582941', '김민우', '2026-11-18', 'out', '08:30'), slip);
+  // 3) 예전 코드일 때 이미 보내 둔 요청은 승인할 때 막고, 기록은 그대로예요
+  fix('2026-11-18', 'out', '20:30');
+  g.sheet('요청').getRange(2, 6).setValue('퇴근 08:30');
+  assert.throws(() => ok(reqRows(g)[0]), slip);
+  assert.deepEqual(row('2026-11-18'), ['10:00', '', '', '', '']);
+  assert.equal(reqRows(g)[0][7], '대기');
+  g.gs.adminRequest('582941', reqRows(g)[0][0], false);
+  // 4) 자정을 넘긴 퇴근은 그대로 돼요(14시간 20분)
+  fix('2026-11-18', 'out', '00:20');
+  ok(reqRows(g).at(-1));
+  assert.deepEqual(row('2026-11-18'), ['10:00', '00:20', '', '', '860']);
+  // 5) 저녁에 [퇴근] 대신 [출근]을 누른 날(20:05): 출근 10:00·퇴근 20:00을 함께 고칠 수 있어요. 퇴근을 먼저 승인해도 돼요
+  g.setKst('2026-11-23 20:05');
+  punch(g, '김민우', '0123', 'in');
+  g.setKst('2026-11-24 09:00');
+  assert.throws(() => fix('2026-11-23', 'out', '20:00'), /퇴근\(20:00\)이 출근\(20:05\)보다 빨라요[\s\S]*출근 기록이 틀렸으면 출근 정정을 먼저 보내주세요/);
+  fix('2026-11-23', 'in', '10:00');
+  fix('2026-11-23', 'out', '20:00');
+  const [a, b] = reqRows(g).slice(-2);
+  ok(b);
+  ok(a);
+  assert.deepEqual(row('2026-11-23'), ['10:00', '20:00', '', '', '600']);
+  // 6) 사장님이 넣을 때도 같이 기다리는 출근 정정을 봐요
+  g.setKst('2026-11-24 20:05');
+  punch(g, '김민우', '0123', 'in');
+  g.setKst('2026-11-25 09:00');
+  fix('2026-11-24', 'in', '10:00');
+  g.gs.adminSetTime('582941', '김민우', '2026-11-24', 'out', '20:00');
+  ok(reqRows(g).at(-1));
+  assert.deepEqual(row('2026-11-24'), ['10:00', '20:00', '', '', '600']);
+});
+
+test('사장님이 넣은 시간이 막히면(퇴근이 출근보다 빠름) 틀린 기록을 어디서 고치는지도 알려줘요. 그대로 하면 들어가요', () => {
+  const g = v3();
+  const put = (which, time) => { g.gs.MEMO_ = {}; return g.gs.adminSetTime('582941', '김민우', '2026-11-18', which, time); };
+  const log = () => { g.gs.MEMO_ = {}; return g.gs.findLog_(g.sheet('출퇴근기록'), '2026-11-18', '김민우'); };
+  const tip = (bad, side) => new RegExp(bad + '보다 빨라요\\. 오전·오후를 확인해 주세요\\. ' + side + ' 기록이 틀렸으면 시트 \\[출퇴근기록\\]에서 그날 칸을 먼저 고쳐 주세요\\. ' +
+    '그날 기다리는 정정 요청이 있으면 먼저 승인하거나 거절해 주세요\\.');
+  // 퇴근하면서 [출근]을 누른 날(20:05)
+  g.setKst('2026-11-18 20:05');
+  punch(g, '김민우', '0123', 'in');
+  g.setKst('2026-11-19 09:00');
+  assert.throws(() => put('out', '20:00'), tip('출근\\(20:05\\)', '출근'));
+  g.sheet('출퇴근기록').getRange(log().row, 6).setValue('10:00'); // F열 = 출근
+  // 직원이 잘못 고른 정정(밤 10시 출근)이 기다리고 있으면 그것부터 거절해요
+  req(g, '김민우', '0123', 'fix', { date: '2026-11-18', type: 'in', time: '22:00', reason: '깜빡함', to: 'admin' });
+  assert.throws(() => put('out', '20:00'), tip('출근\\(22:00\\)', '출근'));
+  g.gs.adminRequest('582941', reqRows(g)[0][0], false);
+  put('out', '20:00');
+  assert.deepEqual(log().vals.slice(5, 10).map(String), ['10:00', '20:00', '', '', '600']);
+  // 출근 시간을 넣을 때는 퇴근 칸을 보라고 해요
+  assert.throws(() => put('in', '22:00'), tip('출근\\(22:00\\)', '퇴근'));
+});
+
 test('휴무 요청: 승인하면 휴무표 그날 칸에 휴무가 들어가요, 거절·취소', () => {
   const g = fresh();
   g.setKst('2026-11-16 15:00');
@@ -685,6 +835,89 @@ test('대타: 수락한 사람이 취소하면 다시 구하는 중, 요청자�
   g.gs.cancelRequest('이지은', '5678', id);
   assert.equal(g.gs.getRequests('김민우', '0123').swaps.length, 0);
   assert.throws(() => g.gs.takeSwap('김민우', '0123', id), /끝난 요청/);
+});
+
+test('대타로 받은 휴무는 취소 요청을 막고 까닭을 말해요(대신 근무하기로 한 사람이 그대로 남아 헛걸음하지 않게). 대타를 없앤 뒤와 그냥 휴무는 돼요', () => {
+  const g = v3();
+  tgOn(g, { 김민우: '9002', 최유나: '9006' });
+  g.setKst('2026-11-16 10:00');
+  const last = () => reqRows(g).at(-1)[0];
+  const cancel = (date) => req(g, '김민우', '0123', 'cancel', { date, to: 'admin' });
+  // 김민우(왕십리)가 구한 11/20 대타를 최유나(가산)가 맡아 승인됨
+  const swap = (date) => {
+    req(g, '김민우', '0123', 'swap', { date, reason: '집안일', to: 'admin' });
+    g.gs.takeSwap('최유나', '1357', last());
+    g.gs.adminRequest('582941', last(), true);
+  };
+  swap('2026-11-20');
+  assert.deepEqual([mark(g, '김민우', '2026-11-20'), mark(g, '최유나', '2026-11-20')], ['휴무', '대타 왕십리']);
+  const n = reqRows(g).length;
+  assert.throws(() => cancel('2026-11-20'), /11\/20은 대타로 받은 휴무예요\. 최유나 님이 대신 근무하기로 했으니[\s\S]*사장님께 말해 주세요/);
+  assert.equal(reqRows(g).length, n, '요청이 안 생겨요');
+  // 예전 코드 때 이미 보낸 요청은 승인할 때 막고, 무엇을 먼저 할지 말해요
+  g.sheet('요청').appendRow(['옛취소1', '2026-11-16 10:00', '김민우', '취소', '2026-11-20', '휴무 취소', '', '대기', '', '', '관리자', '', '']);
+  assert.throws(() => g.gs.adminRequest('582941', '옛취소1', true), /대타로 받은 휴무예요[\s\S]*두 사람 다 근무로 남아요[\s\S]*\[근무변경\] 탭에서 최유나 님 그날 대타 줄을 지우고[\s\S]*거절해 주세요/);
+  assert.deepEqual([mark(g, '김민우', '2026-11-20'), mark(g, '최유나', '2026-11-20')], ['휴무', '대타 왕십리']);
+  // 그대로 따라 하면: 대타 줄을 지우고 칸을 지운 뒤에는 승인돼요
+  const ch = g.sheet('근무변경');
+  for (let r = ch.getLastRow(); r > 1; r--) if (ch.rowDisplay(r)[1] === '최유나') ch.deleteRow(r);
+  g.gs.adminSetMark('582941', '2026-11', '최유나', 20, '', '대타 왕십리');
+  assert.match(sentTo(g, 9006).at(-1), /11\/20\(금\) '대타 왕십리' 표시를 지웠어요\. 그날은 12:00-21:00 근무예요/, '대타를 맡았던 사람도 알아요');
+  g.gs.adminRequest('582941', '옛취소1', true);
+  assert.equal(mark(g, '김민우', '2026-11-20'), '');
+  assert.equal(g.gs.fmtSched_(g.gs.schedFor_(g.gs.findStaff_('김민우'), '2026-11-20')), '10:00-20:00');
+  // 사장님이 대타 칸을 쉬는 말로 바꾼 날도 요청할 수 있어요
+  swap('2026-11-24');
+  g.gs.adminSetMark('582941', '2026-11', '최유나', 24, '휴무', '대타 왕십리');
+  cancel('2026-11-24');
+  g.gs.adminRequest('582941', last(), true);
+  assert.equal(mark(g, '김민우', '2026-11-24'), '');
+  // 대타와 상관없는 휴무 취소는 예전 그대로
+  req(g, '김민우', '0123', 'off', { date: '2026-11-25', reason: '병원', to: 'admin' });
+  g.gs.adminRequest('582941', last(), true);
+  cancel('2026-11-25');
+  g.gs.adminRequest('582941', last(), true);
+  assert.equal(mark(g, '김민우', '2026-11-25'), '');
+});
+
+test('대타가 대신 근무하기로 한 휴무를 사장님이 [근무표]에서 지우면, 두 사람 다 근무가 됐다고 알려줘요. 쉬는 날에 대타를 맡은 사람은 휴무로 되돌리라고 해요', () => {
+  const g = v3();
+  g.setKst('2026-11-16 10:00');
+  const set = (name, day, v) => { g.gs.MEMO_ = {}; return g.gs.adminSetMark('582941', '2026-11', name, day, v).done; };
+  const hours = (name, day) => { g.gs.MEMO_ = {}; g.gs.GRID_ = {}; return g.gs.fmtSched_(g.gs.schedFor_(g.gs.findStaff_(name), '2026-11-' + day)); };
+  const swap = (day) => {
+    req(g, '김민우', '0123', 'swap', { date: '2026-11-' + day, reason: '집안일', to: 'admin' });
+    const id = reqRows(g).at(-1)[0];
+    g.gs.takeSwap('최유나', '1357', id);
+    g.gs.adminRequest('582941', id, true);
+  };
+  const still = /대타를 맡은 최유나 님도 그대로 근무예요\. 안 나와도 되면 \[근무표\]에서 최유나 님 칸도 고쳐 주세요\(원래 쉬는 날이었으면 휴무\)\./;
+  // 최유나는 11/20(금)에 휴무였는데 대타를 맡았어요
+  g.gs.setMark_('2026-11-20', '최유나', () => '휴무');
+  swap(20);
+  assert.doesNotMatch(set('김민우', 20, '월차'), /그대로 근무예요/, '아직 쉬는 날이에요');
+  assert.match(set('김민우', 20, ''), still);
+  assert.deepEqual([hours('김민우', 20), hours('최유나', 20)], ['10:00-20:00', '10:00-20:00'], '두 사람 다 근무');
+  assert.doesNotMatch(set('김민우', 20, '결근'), /그대로 근무예요/, '안 나온 날로 적을 때는 상관없어요');
+  assert.match(set('김민우', 20, ''), still);
+  // 안내대로 대타 칸을 휴무로 고치면 그 사람은 다시 쉬고, 그 뒤로는 안 물어요
+  set('최유나', 20, '휴무');
+  assert.equal(hours('최유나', 20), '');
+  set('김민우', 20, '휴무');
+  assert.doesNotMatch(set('김민우', 20, ''), /그대로 근무예요/);
+  // 지난 날은 이미 끝난 일이라 안 붙여요
+  swap(24);
+  g.setKst('2026-11-25 10:00');
+  assert.doesNotMatch(set('김민우', 24, ''), /그대로 근무예요/);
+  // 취소 요청의 승인을 막을 때도 두 경우를 나눠 말해요. 쉬는 날이던 사람은 휴무로 바꾸면 바로 승인돼요(칸을 지우면 근무일이 돼서 그날 밤 '결근?'이 적혀요)
+  g.gs.setMark_('2026-11-27', '최유나', () => '휴무');
+  swap(27);
+  g.sheet('요청').appendRow(['옛취소2', '2026-11-25 10:00', '김민우', '취소', '2026-11-27', '휴무 취소', '', '대기', '', '', '관리자', '', '']);
+  g.gs.MEMO_ = {};
+  assert.throws(() => g.gs.adminRequest('582941', '옛취소2', true), /최유나 님이 원래 쉬는 날이었으면 \[근무표\]에서 최유나 님 칸을 휴무로 바꾸고, 원래 근무하는 날이었으면 시트 \[근무변경\] 탭에서 최유나 님 그날 대타 줄을 지우고 \[근무표\]에서 그 칸을 지운 뒤 승인해 주세요/);
+  set('최유나', 27, '휴무');
+  g.gs.adminRequest('582941', '옛취소2', true);
+  assert.deepEqual([hours('김민우', 27), hours('최유나', 27)], ['10:00-20:00', '']);
 });
 
 test('오늘 대타가 승인되면 이미 찍은 출근 기록의 예정 시간도 바뀌어요', () => {
@@ -1106,6 +1339,90 @@ test('지원 근무: 다른 매장에서 출근하면 휴무표에 매장 이름
   assert.deepEqual(rows[1].slice(0, 5), ['이름', '소속 매장', '합계', '왕십리(으)로', '가산(으)로']);
   assert.deepEqual(rows[2].slice(0, 5), ['김민우', '왕십리', '3', '', '3']);
   assert.ok(rows.some((x) => x[0] === '2026-11-19' && x[2] === '이지은' && x[4] === '왕십리'));
+});
+
+test('지원 근무 날을 나중에 다시 세도(조퇴 승인·칸 고치기·기록 정정) 지원 간 매장 시간 기준 그대로예요', () => {
+  const g = v3();
+  g.gs.adminSetPlace('582941', '가산', GASAN.lat, GASAN.lng);
+  const row = (name, date) => { g.gs.MEMO_ = {}; g.gs.GRID_ = {}; return g.gs.findLog_(g.sheet('출퇴근기록'), date, name).vals; };
+  const early = (name, pin, date, time) => req(g, name, pin, 'early', { date, earlyType: '조퇴', time, reason: '병원', to: 'admin' });
+  const ok = () => g.gs.adminRequest('582941', reqRows(g).at(-1)[0], true);
+  // 1) 11/16: 김민우(왕십리 10:00~20:00)가 가산(12:00~21:00)에서 11:55 출근 → 16:00 조퇴 승인
+  g.setKst('2026-11-16 11:55');
+  assert.equal(punch(g, '김민우', '0123', 'in', { ...GASAN, acc: 10 }).late, 0);
+  assert.throws(() => early('김민우', '0123', '2026-11-16', '11:30'), /근무 시간\(12:00-21:00\) 안/, '자기 매장이 아니라 지원 간 매장 시간으로 봐요');
+  early('김민우', '0123', '2026-11-16', '16:00');
+  assert.match(reqRows(g).at(-1)[5], /16:00에 퇴근 \(원래 12:00-21:00\)/);
+  ok();
+  let v = row('김민우', '2026-11-16');
+  assert.deepEqual([v[3], v[4], v[7], v[8], v[10]].map(String), ['12:00', '16:00', '', '', ''], '제때 온 사람이 조퇴 승인으로 지각이 되지 않아요');
+  assert.equal(mark(g, '김민우', '2026-11-16'), '가산');
+  assert.deepEqual(changeRows(g).at(-1).slice(0, 3), ['2026-11-16', '김민우', '12:00-16:00']);
+  // 2) 11/17: '가산' 계획, 12:08 출근(지각 8분). 사장님이 칸을 지워도 8분 그대로
+  g.gs.setMark_('2026-11-17', '김민우', () => '가산');
+  g.setKst('2026-11-17 12:08');
+  assert.equal(punch(g, '김민우', '0123', 'in', { ...GASAN, acc: 10 }).late, 8);
+  g.gs.adminSetMark('582941', '2026-11', '김민우', 17, '', '가산 12:08');
+  v = row('김민우', '2026-11-17');
+  assert.deepEqual([v[3], v[4], v[7], v[10]].map((x) => String(x).replace(',', '')), ['12:00', '21:00', '8', '1600']);
+  assert.equal(mark(g, '김민우', '2026-11-17'), '가산 12:08');
+  // 3) 11/18: '가산' 계획인데 찍는 걸 깜빡 → 정정 11:55 승인(기록 줄이 없던 날)
+  g.gs.setMark_('2026-11-18', '김민우', () => '가산');
+  g.setKst('2026-11-19 09:00');
+  req(g, '김민우', '0123', 'fix', { date: '2026-11-18', type: 'in', time: '11:55', reason: '깜빡함', to: 'admin' });
+  ok();
+  v = row('김민우', '2026-11-18');
+  assert.deepEqual([v[3], v[4], v[5], v[7], v[15]].map(String), ['12:00', '21:00', '11:55', '', '왕십리'], '소속은 자기 매장 그대로');
+  assert.equal(mark(g, '김민우', '2026-11-18'), '가산');
+  // 4) 앞으로 갈 지원 날의 조퇴: 20:30(왕십리로는 끝난 뒤)도 받아요. 그날 찍으면 그 시간 기준
+  g.gs.setMark_('2026-11-20', '김민우', () => '가산');
+  early('김민우', '0123', '2026-11-20', '20:30');
+  ok();
+  g.setKst('2026-11-20 12:00');
+  assert.equal(punch(g, '김민우', '0123', 'in', { ...GASAN, acc: 10 }).late, 0);
+  assert.deepEqual(row('김민우', '2026-11-20').slice(3, 5), ['12:00', '20:30']);
+  // 5) 지원 매장이 적힌 날인데 자기 매장에서 찍었으면 자기 매장 시간(찍은 곳이 먼저)
+  g.gs.setMark_('2026-11-23', '김민우', () => '가산');
+  g.setKst('2026-11-23 10:20');
+  assert.equal(punch(g, '김민우', '0123', 'in').late, 20);
+  g.gs.adminSetMark('582941', '2026-11', '김민우', 23, '', mark(g, '김민우', '2026-11-23'));
+  assert.deepEqual([3, 4, 7].map((k) => String(row('김민우', '2026-11-23')[k])), ['10:00', '20:00', '20']);
+});
+
+test('지점을 옮긴 사람의 옮기기 전 날짜를 다시 세면(기록 정정·조퇴 승인) 그때 소속 매장 시간이에요', () => {
+  const g = v3();
+  const row = (name, date) => { g.gs.MEMO_ = {}; g.gs.GRID_ = {}; return g.gs.findLog_(g.sheet('출퇴근기록'), date, name).vals.map(String); };
+  const ok = () => g.gs.adminRequest('582941', reqRows(g).at(-1)[0], true);
+  const fix = (name, pin, date, time) => { req(g, name, pin, 'fix', { date, type: 'in', time, reason: '깜빡함', to: 'admin' }); ok(); };
+  // 11/17: 이지은(가산 12:00)이 11:55에 출근. 11/18에 왕십리(10:00)로 옮긴 뒤 그날 조퇴를 승인
+  g.setKst('2026-11-17 11:55');
+  assert.equal(punch(g, '이지은', '5678', 'in').late, 0);
+  g.setKst('2026-11-18 09:00');
+  g.gs.adminMove('582941', '이지은', '왕십리', '2026-11-18');
+  req(g, '이지은', '5678', 'early', { date: '2026-11-17', earlyType: '조퇴', time: '20:30', reason: '병원', to: 'admin' });
+  ok();
+  let v = row('이지은', '2026-11-17');
+  assert.deepEqual([v[3], v[4], v[7], v[15]], ['12:00', '20:30', '', '가산']);
+  // 같은 달 옮기기 전(11/16)에 안 찍은 날의 정정
+  fix('이지은', '5678', '2026-11-16', '11:55');
+  v = row('이지은', '2026-11-16');
+  assert.deepEqual([v[3], v[4], v[7], v[15]], ['12:00', '21:00', '', '가산'], '새 줄의 매장도 그때 소속');
+  // 옮긴 뒤는 새 매장 시간
+  g.setKst('2026-11-20 09:00');
+  fix('이지은', '5678', '2026-11-19', '10:07');
+  v = row('이지은', '2026-11-19');
+  assert.deepEqual([v[3], v[4], v[7], v[15]], ['10:00', '20:00', '7', '왕십리']);
+  // 다음 달 1일에 옮기면 지난달에는 이동 기록이 없어요: 지난달 휴무표 줄의 매장으로 봐요
+  g.setKst('2026-12-01 09:00');
+  g.gs.adminMove('582941', '최유나', '왕십리', '2026-12-01');
+  fix('최유나', '1357', '2026-11-28', '11:55');
+  v = row('최유나', '2026-11-28');
+  assert.deepEqual([v[3], v[4], v[7], v[15]], ['12:00', '21:00', '', '가산']);
+  // 반대로 옮긴 사람의 진짜 지각도 없어지지 않아요
+  g.gs.adminMove('582941', '김민우', '가산', '2026-12-01');
+  fix('김민우', '0123', '2026-11-27', '10:40');
+  v = row('김민우', '2026-11-27');
+  assert.deepEqual([v[3], v[4], v[7], v[15]], ['10:00', '20:00', '40', '왕십리']);
 });
 
 test('두 매장 점장 칸에 적힌 사람이 맡은 다른 매장에서 출근하면 [의심기록] 다른 매장에서 찍음이 안 남아요(일반 직원은 남아요)', () => {
@@ -1801,6 +2118,19 @@ test('하루 마감 정리: 못 한 밤을 뒤늦게 할 때는 그날까지 다
   }
 });
 
+test("하루 마감 정리: 달의 마지막 밤을 다음 달에 정리해도 '결근?' 알림은 그날이 든 달의 만근을 말해요", () => {
+  for (const [how, ...times] of [['제때', '2026-11-30 23:35'], ['다음 달 1일 새벽', '2026-12-01 00:10'], ['다음 달 1일 오후', '2026-12-01 09:00', '2026-12-01 13:05']]) {
+    const g = v3();
+    tgOn(g, { 이지은: '9003' });
+    runAt(g, '2026-11-29 23:35');
+    for (const t of times) runAt(g, t);
+    const dm = sentTo(g, 9003).filter((x) => /11\/30\(월\) 출퇴근 기록이 없어요/.test(x));
+    assert.equal(dm.length, 1, how);
+    assert.match(dm[0], /그대로 두면 11월 만근이 깨져요\./, how);
+    assert.doesNotMatch(dm[0], /이번 달/, how);
+  }
+});
+
 test('하루 마감 정리: 못 한 밤을 뒤늦게 할 때 그사이 끝난 휴직의 날도 제때 한 것과 같게 휴직으로 봐요(대체휴무 적립도, 본인에게 가는 결근? 알림도 없어요)', () => {
   // 휴직 11/17~11/19의 마지막 날(목): 최유나는 다른 매장에 나와 일했고, 박점장은 병가가 먼저 적힌 날에 나왔고, 이지은은 외근이 먼저 적힌 날인데 쉬었어요
   for (const [how, ...times] of [['제때', '2026-11-19 23:35'], ['새벽', '2026-11-20 00:10'], ['다음 날 오후', '2026-11-20 09:00', '2026-11-20 13:05']]) {
@@ -1821,6 +2151,9 @@ test('하루 마감 정리: 못 한 밤을 뒤늦게 할 때 그사이 끝난 �
     const sum = sentTo(g, 555).filter((x) => x.split('\n')[0].endsWith('하루 마감 정리') && x.split('\n')[2].startsWith('11/19(목)'));
     assert.equal(sum.length, 1, how);
     assert.match(sum[0], /\n휴직 중인데 출근 2명[^\n]*\n\[왕십리\] 박점장\n\[가산\] 최유나\n/, how);
+    // 아직 휴직 중이면 [휴직 끝내기]를, 이미 끝난 휴직이면 그 단추가 없으니 할 수 있는 일을 말해요
+    if (how === '제때') assert.match(sum[0], /2명 → 복직이면 인사 카드에서 \[휴직 끝내기\]를 눌러 주세요\n/, how);
+    else assert.match(sum[0], /2명 → 휴직은 이미 끝났어요\. 복직한 날이면 \[근무표\]에서 그날 칸의 '휴직'을 지워 주세요\n/, how);
     assert.doesNotMatch(sum[0], /쉬는 날 출근|이지은/, how);
     g.gs.MEMO_ = {};
     assert.deepEqual(['박점장', '최유나'].map((n) => g.gs.subBalance_(n).got), [0, 0], how);
@@ -2377,6 +2710,49 @@ test('검토: "대체근무 12-21"처럼 근무를 적은 건 쉬는 날이 아�
   g.gs.setMark_('2026-11-19', '박점장', () => '대체');
   g.setKst('2026-11-19 09:00');
   assert.equal(g.gs.getToday('박점장').sIn, '', '"대체"만 적힌 날은 쉬는 날');
+});
+
+test("대체휴무를 쓴 날 다른 매장에 나와서 일하면(칸 '대체 가산') 쉬는 날 출근이라 하루를 돌려받아요. 사장님이 그 칸을 고쳐도 쓴 날과 쌓인 날이 맞아요", () => {
+  const g = v3({ email: 'owner@example.com' });
+  g.gs.adminSetPlace('582941', '가산', GASAN.lat, GASAN.lng);
+  const left = () => { g.gs.MEMO_ = {}; return g.gs.subBalance_('박점장').left; };
+  const set = (v) => { g.gs.MEMO_ = {}; return g.gs.adminSetMark('582941', '2026-11', '박점장', 17, v).done; };
+  const off = (day) => { g.gs.MEMO_ = {}; g.gs.GRID_ = {}; const p = g.gs.findStaff_('박점장'), d = '2026-11-' + day; return [!g.gs.schedFor_(p, d), g.gs.offDayKnown_(p, d)]; };
+  g.setKst('2026-11-16 10:00');
+  g.gs.addSub_('2026-11-07', '박점장', '적립', 1, '휴무날 출근');
+  set('대체');
+  assert.equal(left(), 0);
+  // 왕십리 점장이 대체휴무 날에 가산(12:00-21:00)에 나와서 12:20~18:00에 일했어요
+  g.setKst('2026-11-17 12:20');
+  punch(g, '박점장', '246813', 'in', { ...GASAN, acc: 10 });
+  g.setKst('2026-11-17 18:00');
+  punch(g, '박점장', '246813', 'out', { ...GASAN, acc: 10 });
+  g.setKst('2026-11-17 23:35');
+  g.gs.checkMissing();
+  assert.equal(mark(g, '박점장', '2026-11-17'), '대체 가산');
+  assert.match(g.mails.at(-1).body, /쉬는 날 출근 1명 → 대체휴무로 쌓았어요\n\[왕십리\] 박점장 5시간 40분/);
+  assert.equal(left(), 1);
+  g.setKst('2026-11-18 10:00');
+  assert.deepEqual(off(17), [true, true]);
+  // 지우면 보통 근무일: 쌓인 것도 쓴 것도 되돌려요. 다시 대체로 바꾸면 둘 다 돌아와요
+  assert.match(set(''), /쓴 대체휴무 1일을 되돌렸어요\(남은 대체휴무 1일\)\. 쌓였던 대체휴무 1일을 되돌렸어요\(남은 대체휴무 1일\)\./);
+  assert.equal(mark(g, '박점장', '2026-11-17'), '가산 12:20');
+  assert.match(set('대체'), /대체휴무 1일을 쓴 걸로 적었어요\(남은 대체휴무 1일\)\. 되돌렸던 대체휴무 1일을 다시 쌓았어요/);
+  assert.deepEqual([mark(g, '박점장', '2026-11-17'), left()], ['대체 가산', 1]);
+  // '대체 가산'에서 대체를 또 골라도 두 번 쓴 걸로 적지 않아요
+  assert.doesNotMatch(set('대체'), /쓴 걸로 적었어요/);
+  assert.equal(left(), 1);
+  assert.match(set('휴무'), /쓴 대체휴무 1일을 되돌렸어요\(남은 대체휴무 2일\)/, '휴무로 바꾸면 대체휴무를 안 쓴 날이에요');
+  // 손으로 '대체'에 다른 말을 붙여 적은 칸은 예전처럼 근무하는 날이에요(대체휴무를 쓴 날이 아니면 매장 이름이어도)
+  for (const word of ['대체 가산', '대체 민우', '대체 근무', '대체 12-21']) {
+    g.gs.setMark_('2026-11-19', '박점장', () => word);
+    assert.deepEqual(off(19), [false, false], word);
+  }
+  g.gs.addSub_('2026-11-19', '박점장', '사용', 1, '');
+  for (const word of ['대체 민우', '대체 근무', '대체 12-21']) {
+    g.gs.setMark_('2026-11-19', '박점장', () => word);
+    assert.deepEqual(off(19), [false, false], word);
+  }
 });
 
 test('검토: 점장이 두 명인 매장에서도 점장은 자기 요청·자기가 맡은 대타를 처리 못 해요', () => {
@@ -5091,6 +5467,38 @@ test("요청만 보내고 안 나온 날: 거절·취소되면 그날 칸에 '�
   assert.equal(mark(g2, '김민우', '2026-11-19'), '');
 });
 
+test("조퇴·외출을 보내 놓고 안 나온 날: 나중에 승인해도 그날 칸에 '결근?'이 적히고 사장님·본인이 알아요. 나온 날과 마감 전 승인은 그대로예요", () => {
+  const g = v3({ email: 'owner@example.com' });
+  tgOn(g, { 김민우: '9002', 이지은: '9003' });
+  g.gs.setSetting_('위치확인', '안함');
+  const early = (name, pin, extra) => { req(g, name, pin, 'early', { date: '2026-11-16', earlyType: '조퇴', reason: '병원', to: 'admin', ...extra }); return reqRows(g).at(-1)[0]; };
+  const ok = (id) => plain(g.gs.adminRequest('582941', id, true, true)).doneNote;
+  g.setKst('2026-11-16 08:30');
+  const a = early('김민우', '0123', { time: '16:00' }); // 아침에 조퇴를 보내 놓고 안 나왔어요
+  const b = early('이지은', '5678', { earlyType: '외출', time: '14:00', time2: '15:00' }); // 외출도 같아요
+  const c = early('박점장', '246813', { time: '16:00' }); // 나온 사람
+  g.setKst('2026-11-16 10:00');
+  punch(g, '박점장', '246813', 'in');
+  g.setKst('2026-11-16 23:40');
+  g.gs.checkMissing();
+  assert.deepEqual(['김민우', '이지은', '박점장'].map((n) => mark(g, n, '2026-11-16')), ['', '', ''], '요청 처리를 기다리는 동안은 안 적어요');
+  g.setKst('2026-11-17 09:00');
+  assert.match(ok(a), /그날 출퇴근 기록이 없어서 휴무표에 '결근\?'으로 적었어요/);
+  assert.match(sentTo(g, 9002).at(-1), /조퇴 요청이 승인됐어요[\s\S]*휴무표에 '결근\?'으로 적혔어요/);
+  assert.match(ok(b), /결근\?/);
+  assert.equal(ok(c), '', '나온 날은 예전 그대로');
+  assert.deepEqual(['김민우', '이지은', '박점장'].map((n) => mark(g, n, '2026-11-16')), ['결근?', '결근?', '']);
+  assert.deepEqual(plain(g.gs.adminIssues('582941', '')).absent.map((x) => x.name).sort(), ['김민우', '이지은', '최유나'], '[확인할 것]에 떠요(최유나는 아무 요청 없이 안 나온 사람)');
+  // 그날 마감 전에 승인하면 그때는 안 적고, 밤 마감이 적어요
+  g.setKst('2026-11-17 09:30');
+  const d = early('김민우', '0123', { date: '2026-11-17', time: '16:00' });
+  assert.equal(ok(d), '');
+  assert.equal(mark(g, '김민우', '2026-11-17'), '');
+  g.setKst('2026-11-17 23:40');
+  g.gs.checkMissing();
+  assert.equal(mark(g, '김민우', '2026-11-17'), '결근?');
+});
+
 test('자정을 넘겨 퇴근하면 어제 줄에 적고, 조퇴로 보지 않아요', () => {
   const g = v3();
   g.setKst('2026-11-16 11:55');
@@ -5270,6 +5678,255 @@ test('승인된 휴무 취소 요청: 승인되면 그날 칸이 비워지고, �
   assert.throws(() => req(g, '김민우', '0123', 'cancel', { date: '2026-11-10' }), /지난 날짜의 휴무는 취소할 수 없어요/);
 });
 
+test('휴무 취소를 그날이 지나 승인: 일했으면 밤 마감이 쌓은 대체휴무를 되돌리고, 안 나왔으면 승인이 막혀요', () => {
+  const D = '2026-11-25'; // 수요일(김민우가 근무하는 요일)
+  // was: 그날 칸의 휴무 · at: 취소 요청을 보낸 때 · work: 그날 출근했는지 · hol: 그날이 공휴일이고 공휴일 출근도 쌓는 가게
+  const sent = (was, { at = D + ' 09:00', work = true, hol = false } = {}) => {
+    const g = v3();
+    if (hol) { g.gs.setSetting_('공휴일추가', D + ' 회사창립일'); g.gs.setSetting_('대체휴무적립', '휴무날·공휴일'); }
+    g.setKst('2026-11-16 10:00');
+    if (was === '대체') { // 남은 대체휴무 1일을 그날 쓰기로 승인
+      g.gs.addSub_('2026-11-01', '김민우', '적립', 1, '휴무날 출근');
+      req(g, '김민우', '0123', 'off', { offType: '대체', date: D, reason: '쉬고 싶어요', to: 'admin' });
+      g.gs.adminRequest('582941', reqRows(g).at(-1)[0], true);
+    } else g.gs.setMark_(D, '김민우', () => was);
+    g.setKst(at);
+    req(g, '김민우', '0123', 'cancel', { date: D, to: 'admin' });
+    const id = reqRows(g).at(-1)[0];
+    if (work) {
+      g.setKst(D + ' 09:58');
+      punch(g, '김민우', '0123', 'in');
+      g.setKst(D + ' 20:01');
+      punch(g, '김민우', '0123', 'out');
+    }
+    return {
+      g, left: () => { g.gs.MEMO_ = {}; return g.gs.subBalance_('김민우').left; },
+      close: () => { g.setKst(D + ' 23:35'); g.gs.checkMissing(); },
+      decide: (ok, when = '2026-11-26 10:00') => { g.setKst(when); g.gs.adminRequest('582941', id, ok); },
+    };
+  };
+  // 나와서 일한 날: 승인하면 보통 근무일이라 마감이 '쉬는 날 출근'으로 쌓은 1일을 되돌려요
+  for (const was of ['월차', '휴무']) {
+    const a = sent(was);
+    a.close();
+    assert.equal(a.left(), 1, was + ': 승인 전에는 쉬는 날 출근이라 쌓여요');
+    a.decide(true);
+    assert.deepEqual([mark(a.g, '김민우', D), a.left()], ['', 0], was + ': 하루를 두 번 받지 않아요');
+    assert.match(a.g.sheet('대체휴무').rowDisplay(3).join('|'), /2026-11-25\|김민우\|적립\|-1\|휴무 취소 승인으로 적립 취소/);
+  }
+  // 대체로 쉬려던 날: 쓴 1일은 돌아오고(1), 쌓인 1일은 없어져요
+  const b = sent('대체');
+  b.close();
+  b.decide(true);
+  assert.deepEqual([mark(b.g, '김민우', D), b.left()], ['', 1]);
+  // 되돌린 날은 '이미 쌓은 날'이 아니에요(다시 쉬는 날이 되면 쌓을 수 있어요)
+  assert.equal(b.g.gs.addSubOnce_(D, '김민우', 1, '휴무날 출근'), true);
+  assert.equal(b.g.gs.addSubOnce_(D, '김민우', 1, '휴무날 출근'), false);
+  // 안 나온 날: 승인하면 쉰 휴가가 되돌아오니까 막아요. 거절하면 칸은 그대로예요
+  for (const was of ['월차', '대체']) {
+    const c = sent(was, { at: D + ' 22:00', work: false });
+    c.close();
+    assert.throws(() => c.decide(true, D + ' 23:50'), /그날 출근 기록이 없어요/, was + ': 밤 마감 뒤면 그날 밤에도 막아요');
+    assert.throws(() => c.decide(true), /11\/25\(수\)이 이미 지났는데 그날 출근 기록이 없어요\. 일했으면 출근 기록을 먼저 넣고, 안 나왔으면 이 요청은 거절해 주세요\./);
+    assert.deepEqual([mark(c.g, '김민우', D), c.left()], [was, 0]);
+    c.decide(false);
+    assert.deepEqual([mark(c.g, '김민우', D), c.left()], [was, 0], was + ': 거절하면 쉰 날 그대로');
+  }
+  // 그날 밤 마감 전에 승인하면 예전 그대로예요: 일한 날은 안 쌓이고, 안 나왔으면 마감이 '결근?'을 적어요
+  const d = sent('월차');
+  d.decide(true, D + ' 21:00');
+  d.close();
+  assert.deepEqual([mark(d.g, '김민우', D), d.left()], ['', 0]);
+  const e = sent('월차', { at: D + ' 09:00', work: false });
+  e.decide(true, D + ' 09:30');
+  e.close();
+  assert.equal(mark(e.g, '김민우', D), '결근?');
+  // 반차는 반만 쉬는 날이라 마감이 안 쌓아요: 사장님이 그날 몫으로 직접 적어 준 대체휴무는 안 건드려요
+  const i = sent('반차');
+  i.close();
+  assert.equal(i.left(), 0);
+  i.g.gs.addSub_(D, '김민우', '적립', 1, '행사 도와줘서');
+  i.decide(true);
+  assert.deepEqual([mark(i.g, '김민우', D), i.left()], ['', 1]);
+  // 일했는데 거절하면 쉬는 날 출근이 맞아서 쌓인 1일이 남아요
+  const f = sent('월차');
+  f.close();
+  f.decide(false);
+  assert.deepEqual([mark(f.g, '김민우', D), f.left()], ['월차', 1]);
+  // 공휴일 출근도 쌓는 가게의 공휴일: 근무일이 돼도 쌓이는 날이라 그대로 둬요
+  const h = sent('월차', { hol: true });
+  h.close();
+  h.decide(true);
+  assert.deepEqual([mark(h.g, '김민우', D), h.left()], ['', 1]);
+});
+
+test("휴무표에 손으로 적은 '대체'(장부에 '사용'이 없어요)는 취소를 승인해도 대체휴무가 공짜로 안 생겨요", () => {
+  const g = v3();
+  g.setKst('2026-11-16 10:00');
+  g.gs.setMark_('2026-11-25', '김민우', () => '대체');
+  req(g, '김민우', '0123', 'cancel', { date: '2026-11-25', to: 'admin' });
+  g.gs.adminRequest('582941', reqRows(g).at(-1)[0], true);
+  assert.equal(mark(g, '김민우', '2026-11-25'), '');
+  assert.equal(g.gs.subBalance_('김민우').left, 0);
+  assert.equal(g.sheet('대체휴무').getLastRow(), 1, "'사용 -1' 줄을 안 적어요");
+});
+
+test('쉬는 날 맡은 대타를 밤 마감 뒤에 승인해도 대체휴무가 안 남아요(마감 전에 승인한 것과 같아요)', () => {
+  const run = (late) => {
+    const g = v3();
+    g.setKst('2026-11-16 10:00');
+    req(g, '박점장', '246813', 'swap', { date: '2026-11-21', reason: '집안일', to: 'admin' }); // 토요일: 김민우는 쉬는 요일
+    const id = reqRows(g).at(-1)[0];
+    g.gs.takeSwap('김민우', '0123', id);
+    if (!late) g.gs.adminRequest('582941', id, true);
+    g.setKst('2026-11-21 09:58');
+    punch(g, '김민우', '0123', 'in');
+    g.setKst('2026-11-21 20:01');
+    punch(g, '김민우', '0123', 'out');
+    g.setKst('2026-11-21 23:35');
+    g.gs.checkMissing();
+    const mid = g.gs.subBalance_('김민우').left;
+    g.setKst('2026-11-22 10:00');
+    if (late) g.gs.adminRequest('582941', id, true);
+    assert.equal(mark(g, '김민우', '2026-11-21'), '대타');
+    g.gs.MEMO_ = {};
+    return [mid, g.gs.subBalance_('김민우').left];
+  };
+  assert.deepEqual(run(false), [0, 0]);
+  assert.deepEqual(run(true), [1, 0], '승인하면 보통 근무일이라 쌓인 1일을 되돌려요');
+  // 원래 근무하는 날이던 사람(최유나)의 대타: 사장님이 그날 몫으로 직접 적어 준 대체휴무는 안 건드려요
+  const g = v3();
+  g.setKst('2026-11-16 10:00');
+  req(g, '박점장', '246813', 'swap', { date: '2026-11-21', reason: '집안일', to: 'admin' });
+  const id = reqRows(g).at(-1)[0];
+  g.gs.takeSwap('최유나', '1357', id);
+  g.setKst('2026-11-22 10:00');
+  g.gs.addSub_('2026-11-21', '최유나', '적립', 1, '두 매장을 봐 줘서');
+  g.gs.adminRequest('582941', id, true);
+  assert.equal(mark(g, '최유나', '2026-11-21'), '대타 왕십리');
+  g.gs.MEMO_ = {};
+  assert.equal(g.gs.subBalance_('최유나').left, 1);
+});
+
+test('사장님이 [근무표]에서 일한 쉬는 날을 근무하는 날로 바꾸면 그날 쌓인 대체휴무를 되돌리고 말해 줘요', () => {
+  const worked = (name, pin, was, hol) => {
+    const g = v3();
+    if (hol) { g.gs.setSetting_('공휴일추가', '2026-11-21 회사창립일'); g.gs.setSetting_('대체휴무적립', '휴무날·공휴일'); }
+    g.gs.setMark_('2026-11-21', name, () => was);
+    if (was === '대체') { g.gs.addSub_('2026-11-01', name, '적립', 1, '휴무날 출근'); g.gs.addSub_('2026-11-21', name, '사용', 1, '대체휴무 신청 승인'); }
+    g.setKst('2026-11-21 09:58');
+    punch(g, name, pin, 'in');
+    g.setKst('2026-11-21 20:01');
+    punch(g, name, pin, 'out');
+    g.setKst('2026-11-21 23:35');
+    g.gs.checkMissing();
+    g.setKst('2026-11-22 10:00');
+    return { g, set: (v) => g.gs.adminSetMark('582941', '2026-11', name, 21, v, was).done, left: () => { g.gs.MEMO_ = {}; return g.gs.subBalance_(name).left; } };
+  };
+  // 박점장은 토요일이 근무하는 요일이에요: 지우기·반차는 근무하는 날
+  for (const v of ['', '반차']) {
+    const a = worked('박점장', '246813', '휴무');
+    assert.equal(a.left(), 1);
+    assert.match(a.set(v), /쌓였던 대체휴무 1일을 되돌렸어요\(남은 대체휴무 0일\)\./);
+    assert.equal(a.left(), 0);
+  }
+  // 대체 → 지우기: 쓴 1일은 돌아오고 쌓인 1일은 없어져요. 남은 일수는 두 말이 같아요
+  const b = worked('박점장', '246813', '대체');
+  assert.equal(b.left(), 1);
+  assert.match(b.set(''), /쓴 대체휴무 1일을 되돌렸어요\(남은 대체휴무 1일\)\. 쌓였던 대체휴무 1일을 되돌렸어요\(남은 대체휴무 1일\)\./);
+  assert.equal(b.left(), 1);
+  // 아직 쉬는 날이면 그대로 둬요: 다른 쉬는 말로 바꿈, 요일로 쉬는 날(김민우 토요일)의 칸 지우기
+  const c = worked('박점장', '246813', '휴무');
+  assert.doesNotMatch(c.set('월차'), /되돌렸어요/);
+  assert.equal(c.left(), 1);
+  const d = worked('김민우', '0123', '휴무');
+  assert.doesNotMatch(d.set(''), /되돌렸어요/);
+  assert.equal(d.left(), 1);
+  // 원래 근무하는 날(반차는 반만 쉬는 날)이면 사장님이 직접 적어 준 대체휴무를 안 건드려요
+  const w = worked('박점장', '246813', '반차');
+  assert.equal(w.left(), 0, '반차 날은 마감이 안 쌓아요');
+  w.g.gs.addSub_('2026-11-21', '박점장', '적립', 1, '행사 도와줘서');
+  assert.doesNotMatch(w.set(''), /되돌렸어요/);
+  assert.equal(w.left(), 1);
+  // 공휴일 출근도 쌓는 가게의 공휴일은 근무일이어도 쌓이는 날이에요
+  const e = worked('박점장', '246813', '휴무', true);
+  assert.doesNotMatch(e.set(''), /되돌렸어요/);
+  assert.equal(e.left(), 1);
+});
+
+test('[근무표]에서 잘못 눌러 없어진 대체휴무는, 그날을 다시 쉬는 날로 바꾸면 되돌린 만큼 다시 쌓여요', () => {
+  // 11/21(토)에 일하고 밤 마감이 끝난 뒤, 일요일에 사장님이 [근무표]에서 바꿔요. set = [결과 글, 남은 대체휴무]
+  const after = (g, name) => {
+    const left = () => { g.gs.MEMO_ = {}; return g.gs.subBalance_(name).left; };
+    return { g, left, set: (v) => [g.gs.adminSetMark('582941', '2026-11', name, 21, v).done, left()] };
+  };
+  const work = (g, name, pin, out = '20:01') => {
+    g.setKst('2026-11-21 09:58');
+    punch(g, name, pin, 'in');
+    g.setKst('2026-11-21 ' + out);
+    punch(g, name, pin, 'out');
+    g.setKst('2026-11-21 23:35');
+    g.gs.checkMissing();
+    g.setKst('2026-11-22 10:00');
+  };
+  const worked = (was, out) => { // 박점장은 토요일이 근무하는 요일이에요
+    const g = v3();
+    if (was) g.gs.setMark_('2026-11-21', '박점장', () => was);
+    work(g, '박점장', '246813', out);
+    return after(g, '박점장');
+  };
+  const again = /되돌렸던 대체휴무 1일을 다시 쌓았어요\(남은 대체휴무 1일\)\./;
+  // 잘못 눌렀다가 되돌리기: 몇 번을 해도 처음 그대로 1일
+  const a = worked('휴무');
+  assert.equal(a.left(), 1);
+  for (const [wrong, back] of [['', '휴무'], ['결근', '월차'], ['반차', '휴무']]) {
+    assert.equal(a.set(wrong)[1], 0, wrong);
+    const [done, n] = a.set(back);
+    assert.match(done, again);
+    assert.equal(n, 1, back);
+  }
+  assert.doesNotMatch(a.set('무급')[0], /다시 쌓았어요/, '쉬는 날끼리 바꾸면 쌓인 그대로');
+  assert.equal(a.left(), 1);
+  assert.equal(a.g.gs.addSubOnce_('2026-11-21', '박점장', 1, '휴무날 출근'), false, '마감이 또 돌아도 두 번 안 쌓여요');
+  a.set('');
+  assert.equal(a.set('결근')[1], 0, '근무하는 날끼리 바꾸면 안 쌓여요');
+  // 그사이 사장님이 장부에 직접 적립을 적었으면 또 쌓지 않아요
+  a.g.gs.addSub_('2026-11-21', '박점장', '적립', 1, '사장님이 적음');
+  assert.equal(a.set('휴무')[1], 1);
+  a.set('');
+  // 그사이 사장님이 그날 출근 기록을 지웠으면(시트) 일한 날이 아니라서 안 쌓여요
+  const log = a.g.sheet('출퇴근기록');
+  log.getRange(a.g.gs.findLog_(log, '2026-11-21', '박점장').row, 6, 1, 2).setValues([['', '']]);
+  assert.equal(a.set('휴무')[1], 0);
+  // 지웠다가 '대체'로: 다시 쌓은 1일을 그날 쓴 거예요
+  const b = worked('휴무');
+  b.set('');
+  const [done, n] = b.set('대체');
+  assert.match(done, /대체휴무 1일을 쓴 걸로 적었어요\(남은 대체휴무 0일\)\. 되돌렸던 대체휴무 1일을 다시 쌓았어요\(남은 대체휴무 0일\)\./);
+  assert.equal(n, 0);
+  // 4시간이 안 돼서 0.5일이 쌓였던 날은 0.5일만
+  const c = worked('휴무', '13:00');
+  assert.deepEqual([c.left(), c.set('')[1], c.set('휴무')[1]], [0.5, 0, 0.5]);
+  // 되돌린 적이 없는 날(처음부터 근무일)은 쉬는 날로 바꿔도 저절로 안 쌓여요
+  const d = worked('');
+  const [plainDone, none] = d.set('휴무');
+  assert.doesNotMatch(plainDone, /쌓았어요/);
+  assert.equal(none, 0);
+  // 대타를 잘못 승인해서 0일이 된 날도 휴무로 되돌리면 돌아와요(김민우는 토요일이 쉬는 요일)
+  const g = v3();
+  g.setKst('2026-11-16 10:00');
+  req(g, '박점장', '246813', 'swap', { date: '2026-11-21', reason: '집안일', to: 'admin' });
+  const id = reqRows(g).at(-1)[0];
+  g.gs.takeSwap('김민우', '0123', id);
+  work(g, '김민우', '0123');
+  g.gs.adminRequest('582941', id, true);
+  const e = after(g, '김민우');
+  assert.equal(e.left(), 0);
+  const [swapDone, back] = e.set('휴무');
+  assert.match(swapDone, again);
+  assert.equal(back, 1);
+});
+
 test('예전 휴무표 가져오기(검토에서 나온 것): 퇴사 뒤 빈 줄, 같은 이름 두 줄, 중간에 빠진 달, 다시 가져오기', () => {
   const g = v3();
   g.gs.setSetting_('앱시작일', '');
@@ -5398,6 +6055,163 @@ test("검토에서 나온 것(요청): 대타를 구하다 안 나온 날, 쉬�
   const t2 = plain(g.gs.adminToday('582941'));
   g.gs.adminRequest('582941', t2.requests.find((x) => x.name === '김민우' && x.date === '2026-12-25').id, false);
   assert.equal(mark(g, '김민우', '2026-12-25'), '', '그 매장에 아무도 안 나온 공휴일은 결근이 아니에요');
+});
+
+test('대타·외근·지원이라고 적힌 날 출퇴근 기록이 없으면: 칸을 그대로 두고 본인·사장님께 사실만 알려요(결근?으로 적었다고 하지 않아요)', () => {
+  const g = v3({ email: 'owner@example.com' });
+  tgOn(g, { 김민우: '9002', 이지은: '9003', 박점장: '9005', 최유나: '9006' });
+  g.setKst('2026-11-16 10:00');
+  const ok = () => g.gs.adminRequest('582941', reqRows(g).at(-1)[0], true);
+  // 11/19(목): 최유나는 다른 매장 대타, 이지은은 외근, 김민우는 빈칸(예전 그대로 결근?)
+  req(g, '박점장', '246813', 'swap', { date: '2026-11-19', reason: '집안일', to: 'admin' });
+  g.gs.takeSwap('최유나', '1357', reqRows(g).at(-1)[0]);
+  ok();
+  req(g, '이지은', '5678', 'out', { date: '2026-11-19', reason: '본사 교육', to: 'admin' });
+  ok();
+  // 11/20(금): 박점장은 같은 매장 대타, 이지은은 손으로 적은 지원 매장, 최유나는 사장님이 이미 결근으로 정한 날
+  req(g, '김민우', '0123', 'swap', { date: '2026-11-20', reason: '집안일', to: 'admin' });
+  g.gs.takeSwap('박점장', '246813', reqRows(g).at(-1)[0]);
+  ok();
+  g.gs.setMark_('2026-11-20', '이지은', () => '왕십리');
+  g.gs.setMark_('2026-11-20', '최유나', () => '결근');
+  const night = (d) => {
+    for (const k of [9002, 9003, 9005, 9006]) g.tg.sent.forEach((m) => { if (String(m.chat_id) === String(k)) m.chat_id = 'old'; });
+    g.setKst(d + ' 23:35');
+    // 미리 보기는 아무것도 안 바꾸고, 아직 안 한 일로 말해요
+    const pv = plain(g.gs.adminClosePreview('582941', 'today')).text;
+    assert.match(pv, /대타·외근·지원 등이 적힌 날인데 출퇴근 기록 없음 2명 → 칸은 그대로 둬요/);
+    g.gs.checkMissing();
+    return sentTo(g, 555).filter((x) => /하루 마감 정리/.test(x)).at(-1);
+  };
+  const a = night('2026-11-19');
+  assert.deepEqual(['최유나', '이지은', '김민우'].map((n) => mark(g, n, '2026-11-19')), ['대타 왕십리', '외근', '결근?']);
+  assert.match(a, /결근\? \(기록 없음\) 1명 → 휴무표에 "결근\?"으로 적었어요\n\[왕십리\] 김민우 \(예정 10:00\)/);
+  assert.match(a, /대타·외근·지원 등이 적힌 날인데 출퇴근 기록 없음 2명 → 칸은 그대로 뒀어요\. 안 나왔으면 \[근무표\]에서 그날을 결근으로 바꿔 주세요\n\[가산\] 이지은 \(외근, 예정 12:00\)\n\[가산\] 최유나 \(대타 왕십리, 예정 10:00\)/);
+  assert.match(sentTo(g, 9002).at(-1), /휴무표에 '결근\?'으로 적혔어요[\s\S]*만근이 깨져요/, '빈칸이던 사람은 예전 알림 그대로');
+  for (const [who, word] of [[9006, '대타 왕십리'], [9003, '외근']]) {
+    const m = sentTo(g, who).at(-1);
+    assert.match(m, new RegExp("출퇴근 기록이 없어요\\n11/19\\(목\\)은 휴무표에 '" + word + "'\\(으\\)로 적힌 날인데"));
+    assert.match(m, /\[기록 정정\]을 12\/03까지 보내주세요/);
+    assert.doesNotMatch(m, /결근|만근/);
+  }
+  // 다시 돌아도(중간에 끊겼다 다시 하는 등) 본인에게 두 번 안 보내요
+  const n = sentTo(g, 9006).length;
+  g.gs.dailyClose_(g.gs.settings_(), '2026-11-19');
+  assert.equal(sentTo(g, 9006).length, n);
+  const b = night('2026-11-20');
+  assert.deepEqual(['박점장', '이지은', '최유나'].map((x) => mark(g, x, '2026-11-20')), ['대타', '왕십리', '결근']);
+  assert.match(b, /출퇴근 기록 없음 2명[^\n]*\n\[왕십리\] 박점장 \(대타, 예정 10:00\)\n\[가산\] 이지은 \(왕십리, 예정 12:00\)/);
+  assert.doesNotMatch(b, /결근\? \(기록 없음\)/);
+  assert.match(b, /결근 \(사장님이 정함\) 1명\n\[가산\] 최유나/);
+  assert.equal(sentTo(g, 9006).filter((x) => /기록이 없어요/.test(x)).length, 0, '사장님이 결근으로 정한 날은 본인에게 안 알려요');
+});
+
+test('[확인할 것]: 공휴일에 외근이라고 적힌 날은 그날 소속 매장이 열었는지로 봐요(그 뒤에 지점을 옮겨도)', () => {
+  const g = v3({ email: 'owner@example.com' });
+  g.gs.setSetting_('앱시작일', '2026-11-10');
+  g.gs.setSetting_('공휴일추가', '2026-11-13 회사창립일');
+  g.gs.setSetting_('위치확인', '안함');
+  g.gs.setMark_('2026-11-13', '박점장', () => '외근'); // 왕십리: 그날 연 매장
+  g.gs.setMark_('2026-11-13', '이지은', () => '외근'); // 가산: 그날 쉰 매장
+  g.setKst('2026-11-13 10:00');
+  punch(g, '김민우', '0123', 'in');
+  g.setKst('2026-11-18 09:00');
+  g.gs.adminMove('582941', '박점장', '가산', '2026-11-18');
+  g.gs.adminMove('582941', '이지은', '왕십리', '2026-11-18');
+  g.gs.MEMO_ = {};
+  assert.deepEqual(['박점장', '이지은'].map((n) => g.gs.findStaff_(n).store), ['가산', '왕십리']);
+  assert.deepEqual(plain(g.gs.adminIssues('582941', '')).absent.map((x) => [x.name, x.date.slice(8), x.kept || '']), [['박점장', '13', '외근']]);
+});
+
+test("[확인할 것]·월 마감: 대타·외근·지원이라고 적혔는데 출퇴근 기록이 없는 날도 보여요. 기록이 생기거나 칸을 결근·휴무로 바꾸면 없어져요", () => {
+  const g = v3({ email: 'owner@example.com' });
+  g.gs.setSetting_('앱시작일', '2026-11-10');
+  g.gs.setSetting_('공휴일추가', '2026-11-13 회사창립일');
+  const put = (name, d, word) => g.gs.setMark_('2026-11-' + d, name, () => word);
+  // 안 세는 날: 시작 전(9일) · 아무도 안 나온 공휴일(13일) · 휴직(최유나 16~17일. 18일에 일찍 복직) · 퇴사 뒤(이지은 18일부터) · 쉬는 요일(김민우 14일 토) · 아직 안 온 날(27일)
+  put('김민우', '09', '가산');
+  put('김민우', '13', '외근');
+  put('최유나', '16', '외근');
+  g.setKst('2026-11-15 10:00');
+  g.gs.adminAway('582941', '최유나', '2026-11-16', '2026-11-30', '개인 사정');
+  put('최유나', '17', '왕십리');
+  put('이지은', '18', '왕십리');
+  g.gs.adminRetire('582941', '이지은', '2026-11-17', '자진 퇴사');
+  put('김민우', '14', '가산');
+  put('김민우', '27', '외근');
+  put('박점장', '16', '첫출근'); // 사장님이 손으로 적는 다른 말도 안 세요
+  put('박점장', '17', '11:8'); // 손으로 적은 출근 시간(나온 날이에요)
+  // 세는 날: 대타 · 외근 · 지원
+  put('김민우', '11', '대타');
+  put('박점장', '11', '외근');
+  put('박점장', '12', '가산');
+  put('최유나', '12', '결근?');
+  g.setKst('2026-11-18 09:00');
+  g.gs.adminAwayEnd('582941', '최유나', '2026-11-17');
+  g.setKst('2026-11-19 10:00');
+  g.gs.planDue_(g.gs.settings_(), g.gs.nowKst_()); // 끝난 휴직은 예약에서 지워져요(이동 기록에만 남아요)
+  put('최유나', '18', '외근');
+  put('박점장', '19', '외근'); // 오늘은 밤 마감이 끝난 뒤부터
+  const list = (ym) => { g.gs.MEMO_ = {}; return plain(g.gs.adminIssues('582941', ym || '')).absent.map((x) => [x.name, x.date.slice(8), x.kept || '']); };
+  const check = (ym) => { g.gs.MEMO_ = {}; g.gs.GRID_ = {}; return plain(g.gs.closeCheck_(ym || '2026-11')); };
+  assert.deepEqual(list(), [['김민우', '11', '대타'], ['박점장', '11', '외근'], ['박점장', '12', '가산'], ['최유나', '12', ''], ['최유나', '18', '외근']]);
+  assert.deepEqual(check(), { pending: 0, absent: 1, kept: 4 }, "'결근?' 칸 수와 따로 세요");
+  put('최유나', '18', '휴무'); // [근무표]에서 휴무로 바꾼 날
+  const row = plain(g.gs.adminIssues('582941', '')).absent[0];
+  assert.equal(row.store, '왕십리 · 출퇴근 기록 없음(칸: 대타)', '화면에 왜 떴는지가 같이 보여요');
+  // 요청이 와 있으면 표시해요. 점장도 자기 매장 것을 봐요
+  req(g, '박점장', '246813', 'fix', { date: '2026-11-11', type: 'in', time: '10:00', reason: '교육장에서 못 찍음', to: 'admin' });
+  assert.equal(plain(g.gs.adminIssues('582941', '')).absent.find((x) => x.name === '박점장').asked, '기록 정정');
+  assert.deepEqual(plain(g.gs.adminIssues(MGR, '')).absent.map((x) => x.name), ['김민우', '박점장', '박점장']);
+  // 1) 기록이 생기면 없어져요(칸의 말은 그대로)
+  g.gs.adminRequest('582941', reqRows(g).at(-1)[0], true);
+  assert.equal(mark(g, '박점장', '2026-11-11'), '외근');
+  assert.deepEqual(list(), [['김민우', '11', '대타'], ['박점장', '12', '가산'], ['최유나', '12', '']]);
+  // 2) [확인할 것]에서 [결근 확정]·[휴무로]. 전에 적혀 있던 말은 칸 메모에 남아요
+  assert.throws(() => g.gs.adminFixAbsent('582941', [{ name: '김민우', date: '2026-11-11' }], ''), /대타·외근·지원이 적힌 칸은 지우지 않아요[\s\S]*기록 정정/);
+  assert.equal(mark(g, '김민우', '2026-11-11'), '대타');
+  g.gs.addChange_('2026-11-11', '김민우', '10:00-20:00', '박점장 님 대신 대타'); // 대타로 정한 근무 시간
+  let is = plain(g.gs.adminFixAbsent('582941', [{ name: '김민우', date: '2026-11-11' }, { name: '박점장', date: '2026-11-12' }], '결근', '연락 안 됨'));
+  assert.equal(is.done, 2);
+  assert.deepEqual([mark(g, '김민우', '2026-11-11'), mark(g, '박점장', '2026-11-12')], ['결근', '결근']);
+  assert.match(g.sheet('26.11').notes[monthRowOf(g, '2026-11', '김민우').r + ',' + (10 + 11)], /11\/19 10:00 사장님: 대타 → 결근 \(연락 안 됨\)/);
+  assert.deepEqual(list(), [['최유나', '12', '']]);
+  put('김민우', '11', '대타');
+  is = plain(g.gs.adminFixAbsent('582941', [{ name: '김민우', date: '2026-11-11' }, { name: '최유나', date: '2026-11-12' }], '휴무', ''));
+  assert.equal(is.done, 2);
+  g.gs.MEMO_ = {};
+  assert.equal(g.gs.schedFor_(g.gs.findStaff_('김민우'), '2026-11-11'), null, '정해 둔 대타 시간이 있어도 쉬는 날이 돼요');
+  assert.deepEqual(list(), []);
+  // 3) 오늘 것은 밤 마감이 끝나면 보여요
+  g.setKst('2026-11-19 23:35');
+  g.gs.checkMissing();
+  assert.deepEqual(list().filter((x) => x[2]), [['박점장', '19', '외근']]);
+  // 4) 월 마감: 막지 않고 끝난 뒤에 몇 건인지 알려줘요. [지난달을 아직 마감하지 않았어요]에도 수가 있어요
+  g.setKst('2026-12-01 10:00');
+  put('김민우', '27', ''); // 앞에서 적어 본 칸
+  assert.equal(plain(g.gs.adminIssues('582941', '')).prevOpen.kept, 1);
+  const done = plain(g.gs.adminMonthClose('582941', '2026-11', true)).done;
+  assert.match(done, /11월을 마감했어요\..*대타·외근·지원 날인데 출퇴근 기록이 없는 날이 1건 있어요\(결근으로 안 셌어요\)\. 안 나온 날이면 \[마감 취소\]/);
+});
+
+test("[확인할 것]에서 '결근?'과 대타·외근·지원 날을 같이 골라 [지우기] 하면, 안 지운 날이 몇 건이고 어떻게 하는지 말해 줘요", () => {
+  const g = v3();
+  g.gs.setSetting_('앱시작일', '2026-11-10');
+  g.setKst('2026-11-19 10:00');
+  const put = (name, d, word) => g.gs.setMark_('2026-11-' + d, name, () => word);
+  const fix = (to, ...rows) => { g.gs.MEMO_ = {}; return plain(g.gs.adminFixAbsent('582941', rows.map(([name, d]) => ({ name, date: '2026-11-' + d })), to, '')).done; };
+  put('김민우', '11', '대타');
+  put('박점장', '11', '외근');
+  put('최유나', '12', '결근?');
+  // 화면은 done 뒤에 '건을 바꿨어요.'를 붙여서 보여줘요
+  assert.ok(require('fs').readFileSync(require('path').join(__dirname, '..', 'Admin.html'), 'utf8').includes("issueMsg(r.done + '건을 바꿨어요.');"));
+  assert.equal(fix('', ['김민우', '11'], ['박점장', '11'], ['최유나', '12']) + '건을 바꿨어요.',
+    '대타·외근·지원이 적힌 칸은 지우지 않아요. 나온 날이면 직원이 앱에서 [기록 정정]을 보내고 승인하면 목록에서 없어져요. 안 나온 날이면 [결근 확정]을 눌러 주세요. 그 2건을 빼고 1건을 바꿨어요.');
+  assert.deepEqual([mark(g, '김민우', '2026-11-11'), mark(g, '박점장', '2026-11-11'), mark(g, '최유나', '2026-11-12')], ['대타', '외근', '']);
+  // 고른 걸 다 바꿨으면 예전처럼 수만 줘요
+  put('최유나', '12', '결근?');
+  assert.equal(fix('', ['최유나', '12']), 1);
+  assert.equal(fix('결근', ['김민우', '11'], ['박점장', '11']), 2);
 });
 
 test('검토에서 나온 것(입사일·퇴사일): 입사일보다 먼저 나온 신입은 입사일을 당기고, 연도 없는 퇴사일은 올해로, 못 읽는 날짜는 표시해요', () => {
@@ -6248,6 +7062,148 @@ test('휴무 바꾸기: 휴무표에 휴무로 적힌 날도 바꿀 수 있고, 
   assert.throws(() => g.gs.adminRequest(MGR, id2, true), /관리자/);
 });
 
+test('휴무 바꾸기: 밤 마감이 이미 쌓은 뒤에 보낸 요청도 승인하면 쌓인 대체휴무를 되돌려요(공휴일 출근도 쌓는 가게의 공휴일은 그대로)', () => {
+  for (const hol of [false, true]) {
+    const g = v3();
+    if (hol) { g.gs.setSetting_('공휴일추가', '2026-11-21 회사창립일'); g.gs.setSetting_('대체휴무적립', '휴무날·공휴일'); }
+    g.setKst('2026-11-21 10:00'); // 토요일: 김민우가 원래 쉬는 요일
+    punch(g, '김민우', '0123', 'in');
+    g.setKst('2026-11-21 20:00');
+    punch(g, '김민우', '0123', 'out');
+    g.setKst('2026-11-21 23:35');
+    g.gs.checkMissing();
+    assert.equal(g.gs.subBalance_('김민우').left, 1);
+    g.setKst('2026-11-21 23:50');
+    req(g, '김민우', '0123', 'move', { dateFrom: '2026-11-21', date: '2026-11-24', reason: '오늘 나왔어요', to: 'admin' });
+    g.setKst('2026-11-22 10:00');
+    g.gs.adminRequest('582941', reqRows(g).at(-1)[0], true);
+    assert.equal(mark(g, '김민우', '2026-11-24'), '쉼');
+    g.gs.MEMO_ = {};
+    assert.equal(g.gs.subBalance_('김민우').left, hol ? 1 : 0);
+  }
+});
+
+test('휴무 바꾸기: 원래 쉬는 날에 다른 매장에서 일했으면 지각은 그 매장 시간으로 세요(휴무로 적힌 날·요일로 쉬는 날, 승인이 나중이든 먼저든)', () => {
+  // 왕십리(10:00-20:00) 사람이 11/21(토) 대신 11/24(화)에 쉬기로 하고, 토요일에 가산(12:00-21:00)에서 일해요
+  const move = (name, pin, was) => {
+    const g = v3();
+    g.gs.adminSetPlace('582941', '가산', GASAN.lat, GASAN.lng);
+    if (was) g.gs.setMark_('2026-11-21', name, () => was);
+    g.setKst('2026-11-16 09:00');
+    req(g, name, pin, 'move', { dateFrom: '2026-11-21', date: '2026-11-24', reason: '모임', to: 'admin' });
+    return {
+      g, ok: () => g.gs.adminRequest('582941', reqRows(g).at(-1)[0], true),
+      come: () => { g.setKst('2026-11-21 11:55'); return punch(g, name, pin, 'in', { ...GASAN, acc: 10 }).late; },
+      leave: () => { g.setKst('2026-11-21 21:00'); punch(g, name, pin, 'out', { ...GASAN, acc: 10 }); g.setKst('2026-11-22 10:00'); },
+      row: () => { // 예정출근 · 예정퇴근 · 지각 · 조퇴 · 차감
+        g.gs.MEMO_ = {};
+        const v = g.gs.findLog_(g.sheet('출퇴근기록'), '2026-11-21', name).vals.map(String);
+        return [v[3], v[4], v[7], v[8], v[10]];
+      },
+      marks: () => [mark(g, name, '2026-11-21'), mark(g, name, '2026-11-24')],
+    };
+  };
+  const fine = ['12:00', '21:00', '', '', ''];
+  // 박점장은 토요일이 근무하는 요일이라 휴무표의 '휴무'로 쉬고, 김민우는 요일로 쉬어요
+  for (const [name, pin, was, off] of [['박점장', '246813', '휴무', '휴무'], ['김민우', '0123', '', '쉼']]) {
+    for (const first of [false, true]) {
+      const a = move(name, pin, was), say = name + (first ? ': 먼저 승인' : ': 일한 뒤 승인');
+      if (first) a.ok();
+      assert.equal(a.come(), 0, say);
+      a.leave();
+      if (!first) a.ok();
+      assert.deepEqual(a.row(), fine, say);
+      assert.deepEqual(a.marks(), ['가산', off], say + ' - 일한 날에는 휴무 글자가 안 남아요');
+      // 먼저 승인된 날은 보통 근무일과 같아요: 지원 계획 없이 다른 매장에서 찍었으면 자기 매장 기준 지각을 [의심기록]에 남겨요
+      if (first) {
+        assert.deepEqual(suspects(a.g).map((x) => x.slice(1, 4)),
+          [[name, '다른 매장에서 찍음', '가산 출근 11:55 · 휴무표·근무변경에 계획 없음 · 자기 매장(왕십리) 기준이면 지각 115분']]);
+      }
+    }
+  }
+  // 승인한 뒤에 사장님이 [근무변경]에 그날 시간을 따로 정했으면 그 시간이에요
+  const b = move('김민우', '0123', '');
+  b.ok();
+  b.g.gs.addChange_('2026-11-21', '김민우', '11:00-20:00', '사장님이 정함');
+  assert.equal(b.come(), 55);
+  assert.equal(suspects(b.g).length, 0, '사장님이 정한 날은 계획된 근무예요');
+  // 폰이 고장 나서 대신 찍어 줄 때도 같아요(휴무표에 지원 매장을 적어 둔 날)
+  const c = move('김민우', '0123', '');
+  c.ok();
+  c.g.gs.setMark_('2026-11-21', '김민우', () => '가산');
+  c.g.setKst('2026-11-21 11:55');
+  c.g.gs.proxyPunch('582941', '김민우', 'in', '폰 고장');
+  assert.deepEqual(c.row(), fine);
+});
+
+test('지원 간 매장 시간: 휴무 바꾸기·휴무 취소로 나온 날은 [근무표]에서 잘못 눌렀다 지우거나 월차를 취소해도 그대로고, 사장님이 정한 시간은 그 시간이에요', () => {
+  // 왕십리(10:00-20:00) 사람이 요일로 쉬는 11/21(토)에 가산(12:00-21:00)에서 11:55~21:01 일해요
+  const SAT = '2026-11-21';
+  const world = () => {
+    const g = v3();
+    g.gs.adminSetPlace('582941', '가산', GASAN.lat, GASAN.lng);
+    g.setKst('2026-11-16 09:00');
+    const send = (kind, extra) => { req(g, '김민우', '0123', kind, { reason: '모임', to: 'admin', ...extra }); g.gs.adminRequest('582941', reqRows(g).at(-1)[0], true); };
+    return {
+      g,
+      swap: () => send('move', { dateFrom: SAT, date: '2026-11-24' }),
+      leave: () => send('off', { date: SAT, offType: '월차' }),
+      cancel: () => send('cancel', { date: SAT }),
+      tap: (...words) => words.forEach((w) => g.gs.adminSetMark('582941', '2026-11', '김민우', 21, w)), // 사장님이 [근무표]에서 차례로 눌러요('' = 지우기)
+      work: () => {
+        g.setKst(SAT + ' 11:55');
+        punch(g, '김민우', '0123', 'in', { ...GASAN, acc: 10 });
+        g.setKst(SAT + ' 21:01');
+        punch(g, '김민우', '0123', 'out', { ...GASAN, acc: 10 });
+        g.setKst('2026-11-22 10:00');
+      },
+      row: () => { // 예정출근 · 예정퇴근 · 지각 · 차감
+        g.gs.MEMO_ = {};
+        const v = g.gs.findLog_(g.sheet('출퇴근기록'), SAT, '김민우').vals.map(String);
+        return [v[3], v[4], v[7], v[10]];
+      },
+    };
+  };
+  const fine = ['12:00', '21:00', '', ''];
+  // 1) 바꾸기로 나온 날을 다음 날 사장님이 잘못 눌렀다가 되돌려요
+  for (const words of [['휴무', ''], ['월차', ''], ['반차', ''], ['대체', ''], ['휴무', '결근'], ['휴무', '', '월차', '결근', '']]) {
+    const a = world();
+    a.swap();
+    a.work();
+    assert.deepEqual(a.row(), fine);
+    a.tap(...words);
+    assert.deepEqual(a.row(), fine, words.map((w) => w || '지우기').join(' → '));
+  }
+  // 2) 바꾸기 → 그날 월차 → 취소: 앱이 되살린 시간은 앱이 채운 시간이에요
+  const b = world();
+  b.swap();
+  b.leave();
+  b.cancel();
+  b.work();
+  assert.deepEqual(b.row(), fine);
+  assert.equal(mark(b.g, '김민우', SAT), '가산');
+  assert.deepEqual(suspects(b.g).map((x) => x[3]), ['가산 출근 11:55 · 휴무표·근무변경에 계획 없음 · 자기 매장(왕십리) 기준이면 지각 115분'], '다른 근무일처럼 [의심기록]에 남아요');
+  // 3) 요일로 쉬는데 칸에도 '휴무'가 적힌 날의 취소
+  const c = world();
+  c.g.gs.setMark_(SAT, '김민우', () => '휴무');
+  c.cancel();
+  c.work();
+  assert.deepEqual(c.row(), fine);
+  // 4) 사장님이 [근무변경]에 따로 정한 시간이면, 휴무로 눌렀다 지우거나 월차를 취소해서 되살린 줄도 그 시간이에요
+  const own = ['11:00', '20:00', '55', '11,000'];
+  for (const back of [(w) => w.tap('휴무', ''), (w) => { w.leave(); w.cancel(); }, (w) => { w.leave(); w.cancel(); w.tap('휴무', '결근', ''); }]) {
+    for (const first of [false, true]) { // 바꾸기로 나온 날에 정한 시간도
+      const d = world();
+      if (first) d.swap();
+      d.g.gs.addChange_(SAT, '김민우', '11:00-20:00', '사장님이 정함');
+      back(d);
+      d.work();
+      assert.deepEqual(d.row(), own);
+      assert.equal(suspects(d.g).length, 0, '시간을 정해 둔 날은 계획된 근무예요');
+    }
+  }
+});
+
 test('공지: 올리면 대상 직원 화면 맨 위에 보이고, [확인했어요]를 누르면 누가 언제 읽었는지 남아요', () => {
   const g = v3({ email: 'owner@example.com' });
   tgOn(g, { 김민우: '9002', 최유나: '9006' });
@@ -6689,6 +7645,174 @@ test('마지막 확인 고침(휴무 바꾸기): 대체휴무 두 번 받기·�
   punch(g, '최유나', '1357', 'in');
   g.setKst('2026-11-24 10:00');
   assert.throws(() => g.gs.adminRequest('582941', reqRows(g).find((r) => r[2] === '최유나' && r[3] === '바꾸기')[0], true), /대신 쉴 날\)에 이미 출근했어요/);
+});
+
+test('휴무 바꾸기 되돌리기: 앱이 알려준 그대로 거꾸로 보내면 받아 주고, 승인하면 두 날이 원래대로 돌아가요', () => {
+  const g = v3();
+  g.gs.setSetting_('위치확인', '안함');
+  g.setKst('2026-11-16 09:00');
+  const hours = (d) => { g.gs.MEMO_ = {}; g.gs.GRID_ = {}; return g.gs.fmtSched_(g.gs.schedFor_(g.gs.findStaff_('김민우'), d)); };
+  const move = (dateFrom, date) => { req(g, '김민우', '0123', 'move', { dateFrom, date, reason: '모임', to: 'admin' }); return reqRows(g).at(-1)[0]; };
+  const cancel = (date) => req(g, '김민우', '0123', 'cancel', { date, reason: '', to: 'admin' });
+  const ok = (id) => g.gs.adminRequest('582941', id, true);
+  // 1) 요일로 쉬는 토요일(11/21)과 화요일(11/24)을 바꿨다가 되돌리기
+  ok(move('2026-11-21', '2026-11-24'));
+  assert.deepEqual([hours('2026-11-21'), hours('2026-11-24'), mark(g, '김민우', '2026-11-24')], ['10:00-20:00', '', '쉼']);
+  assert.throws(() => cancel('2026-11-24'), /\[휴무 바꾸기\]로 이날 출근하고 11\/21에 쉬겠다고 보내주세요/);
+  assert.throws(() => move('2026-11-24', '2026-11-25'), /휴무 바꾸기 요청으로 받은 휴무라서/, '또 다른 날로 옮기는 건 예전대로 안 돼요');
+  ok(move('2026-11-24', '2026-11-21'));
+  assert.deepEqual([hours('2026-11-21'), hours('2026-11-24')], ['', '10:00-20:00']);
+  assert.deepEqual([mark(g, '김민우', '2026-11-21'), mark(g, '김민우', '2026-11-24')], ['쉼', '']);
+  // 2) 휴무표에 '휴무'로 적힌 날(11/26)도 같아요
+  g.gs.setMark_('2026-11-26', '김민우', () => '휴무');
+  ok(move('2026-11-26', '2026-11-30'));
+  assert.deepEqual([mark(g, '김민우', '2026-11-26'), mark(g, '김민우', '2026-11-30')], ['', '휴무']);
+  ok(move('2026-11-30', '2026-11-26'));
+  assert.deepEqual([mark(g, '김민우', '2026-11-26'), mark(g, '김민우', '2026-11-30')], ['휴무', '']);
+  assert.deepEqual([hours('2026-11-26'), hours('2026-11-30')], ['', '10:00-20:00']);
+  // 되돌린 화요일에 일해도 '쉬는 날 출근'이 아니에요(대체휴무가 안 쌓여요)
+  g.setKst('2026-11-24 10:00');
+  punch(g, '김민우', '0123', 'in');
+  g.setKst('2026-11-24 23:40');
+  g.gs.checkMissing();
+  assert.equal(g.gs.subBalance_('김민우').left, 0);
+  // 3) 휴무 요청으로 받은 날은 그대로 못 바꿔요
+  g.setKst('2026-11-25 09:00');
+  req(g, '김민우', '0123', 'off', { date: '2026-11-27', offType: '휴무', reason: '병원', to: 'admin' });
+  ok(reqRows(g).at(-1)[0]);
+  assert.throws(() => move('2026-11-27', '2026-11-30'), /휴무 요청으로 받은 휴무라서/);
+  // 4) 원래 쉬는 날에 벌써 일한 뒤에는 되돌릴 날이 지나서, 될 수 없는 방법을 알려주지 않아요
+  ok(move('2026-11-28', '2026-12-01'));
+  g.setKst('2026-11-29 09:00');
+  assert.throws(() => cancel('2026-12-01'), /휴무 바꾸기로 받은 휴무예요\. 원래 쉬는 날\(11\/28\)이 지나서 앱에서는 되돌릴 수 없어요\. 사장님께 말해 주세요/);
+});
+
+test('휴무 바꾸기를 되돌린 날은 다시 원래 쉬는 날이에요: 다른 날과 또 바꿀 수 있고, 취소할 때 엉뚱한 날에 쉬라고 하지 않아요', () => {
+  const g = v3();
+  g.setKst('2026-11-16 09:00');
+  const hours = (...days) => days.map((d) => { g.gs.MEMO_ = {}; g.gs.GRID_ = {}; return g.gs.fmtSched_(g.gs.schedFor_(g.gs.findStaff_('김민우'), '2026-11-' + d)); });
+  const last = () => reqRows(g).at(-1)[0];
+  const move = (from, to) => req(g, '김민우', '0123', 'move', { dateFrom: '2026-11-' + from, date: '2026-11-' + to, reason: '모임', to: 'admin' });
+  const cancel = (day) => req(g, '김민우', '0123', 'cancel', { date: '2026-11-' + day, reason: '', to: 'admin' });
+  const swap = (from, to) => { move(from, to); g.gs.adminRequest('582941', last(), true); };
+  // 요일로 쉬는 11/21(토)을 11/24(화)와 바꿨다가 되돌려요
+  swap(21, 24);
+  swap(24, 21);
+  assert.throws(() => cancel(21), /11\/21은 승인된 휴무\(휴무·월차·반차·대체·무급\)가 아니에요/, '11/24에 쉬겠다고 보내라고 하지 않아요');
+  swap(21, 25);
+  assert.deepEqual(hours(21, 24, 25), ['10:00-20:00', '10:00-20:00', '']);
+  // 또 되돌린 뒤 처음 그날과 다시 바꿔도 돼요
+  swap(25, 21);
+  swap(21, 24);
+  assert.deepEqual(hours(21, 24, 25), ['10:00-20:00', '', '10:00-20:00']);
+  // 이번 11/24는 바꿔서 받은 휴무라, 예전대로 다른 날로는 못 옮기고 취소하면 되돌리는 방법을 알려줘요
+  assert.throws(() => move(24, 26), /휴무 바꾸기 요청으로 받은 휴무라서/);
+  assert.throws(() => cancel(24), /\[휴무 바꾸기\]로 이날 출근하고 11\/21에 쉬겠다고 보내주세요/);
+  // 휴무표에 '휴무'로 적힌 날(11/26)은 바꾸기 전처럼 취소할 수도 있어요
+  g.gs.setMark_('2026-11-26', '김민우', () => '휴무');
+  swap(26, 30);
+  swap(30, 26);
+  cancel(26);
+  g.gs.adminRequest('582941', last(), true);
+  assert.deepEqual([mark(g, '김민우', '2026-11-26'), ...hours(26, 30)], ['', '10:00-20:00', '10:00-20:00']);
+});
+
+test('휴무 바꾸기를 되돌린 뒤 같은 날을 다른 쉬는 날과 또 바꿔도: [취소]가 이번에 바꾼 날을 알려주고, 그대로 보내면 되돌아가요', () => {
+  const g = v3();
+  g.setKst('2026-11-16 09:00');
+  const hours = (...days) => days.map((d) => { g.gs.MEMO_ = {}; g.gs.GRID_ = {}; return g.gs.fmtSched_(g.gs.schedFor_(g.gs.findStaff_('김민우'), '2026-11-' + d)); });
+  const move = (from, to) => req(g, '김민우', '0123', 'move', { dateFrom: '2026-11-' + from, date: '2026-11-' + to, reason: '모임', to: 'admin' });
+  const cancel = (day) => req(g, '김민우', '0123', 'cancel', { date: '2026-11-' + day, reason: '', to: 'admin' });
+  const swap = (from, to) => { move(from, to); g.gs.adminRequest('582941', reqRows(g).at(-1)[0], true); };
+  // 요일로 쉬는 11/21(토)을 11/24(화)와 바꿨다가 되돌리고, 이번에는 11/22(일)을 11/24와 바꿔요
+  swap(21, 24);
+  swap(24, 21);
+  swap(22, 24);
+  assert.deepEqual(hours(21, 22, 24), ['', '10:00-20:00', '']);
+  assert.throws(() => cancel(24), /\[휴무 바꾸기\]로 이날 출근하고 11\/22에 쉬겠다고 보내주세요/, '벌써 되돌린 11/21이 아니라 이번에 바꾼 11/22');
+  assert.throws(() => move(24, 25), /휴무 바꾸기 요청으로 받은 휴무라서/, '또 다른 날로 옮기는 건 예전대로 안 돼요');
+  swap(24, 22);
+  assert.deepEqual(hours(21, 22, 24), ['', '', '10:00-20:00']);
+  // 되돌린 뒤 같은 날끼리 다시 바꿔도 같아요
+  swap(22, 24);
+  assert.throws(() => cancel(24), /11\/22에 쉬겠다고 보내주세요/);
+  swap(24, 22);
+  assert.deepEqual(hours(22, 24), ['', '10:00-20:00']);
+  // 다 되돌린 11/24가 나중에 원래 쉬는 날이 되면(휴무표에 '휴무'), 받은 휴무가 아니라서 바꾸거나 취소할 수 있어요
+  g.gs.setMark_('2026-11-24', '김민우', () => '휴무');
+  swap(24, 26);
+  assert.deepEqual(hours(24, 26), ['10:00-20:00', '']);
+  swap(26, 24);
+  cancel(24);
+  g.gs.adminRequest('582941', reqRows(g).at(-1)[0], true);
+  assert.deepEqual([mark(g, '김민우', '2026-11-24'), ...hours(24, 26)], ['', '10:00-20:00', '10:00-20:00']);
+  // 원래 쉬는 날(11/28)에 다시 쉬게 됐으면 그대로 보내도 막혀요: 될 수 없는 방법 대신 사장님께 말하라고 해요
+  swap(28, 25);
+  swap(29, 28);
+  assert.throws(() => cancel(25), /휴무 바꾸기로 받은 휴무예요\. 원래 쉬는 날\(11\/28\)에 이미 쉬게 돼 있어서 앱에서는 되돌릴 수 없어요\. 사장님께 말해 주세요/);
+  swap(28, 29);
+  assert.throws(() => cancel(25), /11\/28에 쉬겠다고 보내주세요/, '11/28에 다시 출근하게 되면 되돌릴 수 있어요');
+  swap(25, 28);
+  assert.deepEqual(hours(25, 28, 29), ['10:00-20:00', '', '']);
+  // 원래 쉬는 날(11/21)에 벌써 출근했으면 그날 쉬겠다고 보내도 승인이 안 돼요
+  g.gs.setSetting_('위치확인', '안함');
+  swap(21, 27);
+  g.setKst('2026-11-21 10:00');
+  assert.throws(() => cancel(27), /11\/21에 쉬겠다고 보내주세요/);
+  punch(g, '김민우', '0123', 'in');
+  assert.throws(() => cancel(27), /원래 쉬는 날\(11\/21\)에 이미 출근해서 앱에서는 되돌릴 수 없어요\. 사장님께 말해 주세요/);
+});
+
+test('휴무 바꾸기는 그날 휴무를 마지막으로 준 요청만 봐요: 벌써 취소했거나 사장님이 지운 휴무 때문에 되돌리기나 취소가 막히지 않아요', () => {
+  const g = v3();
+  g.setKst('2026-11-16 09:00');
+  const hours = (...days) => days.map((d) => { g.gs.MEMO_ = {}; g.gs.GRID_ = {}; return g.gs.fmtSched_(g.gs.schedFor_(g.gs.findStaff_('김민우'), '2026-11-' + d)); });
+  const ok = () => g.gs.adminRequest('582941', reqRows(g).at(-1)[0], true);
+  const off = (day) => req(g, '김민우', '0123', 'off', { date: '2026-11-' + day, offType: '휴무', reason: '병원', to: 'admin' });
+  const move = (from, to) => req(g, '김민우', '0123', 'move', { dateFrom: '2026-11-' + from, date: '2026-11-' + to, reason: '모임', to: 'admin' });
+  const cancel = (day) => req(g, '김민우', '0123', 'cancel', { date: '2026-11-' + day, reason: '', to: 'admin' });
+  const swap = (from, to) => { move(from, to); ok(); };
+  const owner = (day, word) => g.gs.adminSetMark('582941', '2026-11', '김민우', day, word); // 사장님이 [근무표]에서
+  // 1) 휴무를 받았다가 취소한 11/24를, 휴무표에 '휴무'로 적힌 11/29와 바꿔서 다시 받아요
+  owner(29, '휴무');
+  off(24);
+  ok();
+  assert.throws(() => move(24, 26), /11\/24\(화\)은 휴무 요청으로 받은 휴무라서/, '신청해서 받은 휴무는 예전대로 못 바꿔요');
+  cancel(24);
+  ok();
+  swap(29, 24);
+  assert.throws(() => cancel(24), /11\/29에 쉬겠다고 보내주세요/);
+  swap(24, 29);
+  assert.deepEqual([mark(g, '김민우', '2026-11-29'), ...hours(24, 29)], ['휴무', '10:00-20:00', '']);
+  // 2) 그 11/24를 사장님이 휴무로 정했으면 원래 쉬는 날이에요
+  owner(24, '휴무');
+  swap(24, 26);
+  assert.deepEqual(hours(24, 26), ['10:00-20:00', '']);
+  // 3) 바꿔서 받은 11/26을 사장님이 지운 뒤 휴무 요청으로 새로 받았으면, 바꾸기로 받은 휴무가 아니에요
+  owner(26, '');
+  off(26);
+  ok();
+  assert.throws(() => move(26, 24), /11\/26\(목\)은 휴무 요청으로 받은 휴무라서/);
+  cancel(26);
+  ok();
+  assert.deepEqual([mark(g, '김민우', '2026-11-26'), ...hours(26)], ['', '10:00-20:00']);
+  owner(26, '휴무');
+  swap(26, 24);
+  assert.deepEqual(hours(24, 26), ['', '10:00-20:00'], '취소한 휴무 요청은 이제 안 봐요');
+  // 4) 11/28 ↔ 11/25로 바꾸고 그 11/28을 11/22와 또 바꿔서 받았다가 사장님이 지웠어도, 되돌린 11/28은 원래 쉬는 날이에요
+  swap(28, 25);
+  swap(22, 28);
+  owner(28, '');
+  swap(25, 28);
+  swap(28, 27);
+  assert.deepEqual(hours(22, 25, 27, 28), ['10:00-20:00', '10:00-20:00', '', '10:00-20:00']);
+  // 5) 승인할 때도 같아요: 보낸 뒤 사장님이 11/29를 지워서 휴무 요청으로 새로 받은 날이 됐으면 못 바꿔요
+  move(29, 23);
+  const id = reqRows(g).at(-1)[0];
+  owner(29, '');
+  off(29);
+  ok();
+  assert.throws(() => g.gs.adminRequest('582941', id, true), /11\/29\(일\)은 휴무 요청으로 받은 휴무라서 바꿀 수 없어요\. 이 요청은 거절해 주세요/);
 });
 
 test('마지막 확인 고침(휴무 바꾸기): 요청 뒤 지점을 옮기면 지금 지점 시간으로 출근이 잡혀요', () => {
@@ -7336,6 +8460,21 @@ test('요청 보내기: 앞사람이 잠금을 놓자마자 기다리던 사람 
     const mine = t.frees.filter((x) => x.wrote.includes('요청'));
     assert.equal(mine.length, 4);
     assert.deepEqual(mine.filter((x) => x.left.length), [], '잠금을 놓을 때 아직 안 들어간 줄이 없어요');
+  } finally { t.close(); }
+});
+
+test('대타 수락: 두 사람이 거의 같이 눌러도 먼저 누른 한 사람만 맡아요(수락을 다 쓴 뒤에 잠금을 놓아요)', () => {
+  const g = v3();
+  g.setKst('2026-11-16 09:00');
+  req(g, '김민우', '0123', 'swap', { date: '2026-11-18', reason: '집안일' });
+  const id = reqRows(g)[0][0];
+  const t = lateSheet(g);
+  try {
+    const take = (n, pin) => { try { g.gs.takeSwap(n, pin, id); return '맡음'; } catch (e) { return e.message; } };
+    assert.deepEqual(t.both('요청', () => take('박점장', '246813'), () => take('이지은', '5678')),
+      ['맡음', '이미 다른 사람이 수락했거나 끝난 요청이에요.']);
+    assert.deepEqual(reqRows(g).map((r) => [r[7], r[8]]), [['수락', '박점장']], '먼저 누른 사람이 그대로 남아요');
+    assert.deepEqual(t.frees.filter((x) => x.left.includes('요청')), [], '잠금을 놓을 때 아직 안 들어간 줄이 없어요');
   } finally { t.close(); }
 });
 

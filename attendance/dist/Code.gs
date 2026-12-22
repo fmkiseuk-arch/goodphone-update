@@ -257,7 +257,7 @@ var outside = place.outside;
 var gps = place.store && typeof place.dist === 'number' ? { store: place.store, dist: place.dist, acc: Math.round(Math.max(Number(req.acc) || 0, 0)) } : null;
 var sched = schedFor_(p, now.date);
 var away = place.store && p.store && place.store !== p.store ? storeOf_(place.store) : null;
-var own = sched, changed = changes_().some(function (r) { return parseDate_(r[0]) === now.date && String(r[1]).trim() === p.name; });
+var own = sched, changed = hoursSet_(p.name, now.date);
 var mk0 = type === 'in' && away && !changed ? String(dayMark_(p.name, now.date) || '') : '';
 var unplanned = type === 'in' && away && !changed && mk0.indexOf('대타') < 0 && supportOf_(mk0, storeNames_()) !== away.name && (away.managers || []).indexOf(p.name) < 0;
 if (!away) {
@@ -400,7 +400,7 @@ var ts = type === 'in' ? typedAway_(set, p, now.date, pl, null) : null;
 if (ts) {
 aw = ts;
 pl = { dist: '', store: ts.name, memo: '휴무표에 적힌 지원 매장' };
-if (sch && ts.open != null && !changes_().some(function (r) { return parseDate_(r[0]) === now.date && String(r[1]).trim() === p.name; })) sch = { start: ts.open, end: ts.close };
+if (sch && ts.open != null && !hoursSet_(p.name, now.date)) sch = { start: ts.open, end: ts.close };
 }
 var pst = a.role === 'admin' || set.hrMust === '안함' ? { state: 'ok', missing: [] } : hrStatus_(p);
 if (pst.state !== 'ok' && type === 'in') throw new Error(p.name + ' 님은 인사 정보를 아직 다 안 넣어서 점장님이 대신 출근을 찍을 수 없어요' + (pst.missing.length ? '(아직: ' + pst.missing.join(', ') + ')' : '') + '. 본인 폰에서 인사 정보를 넣거나 사장님께 말씀해 주세요.');
@@ -509,7 +509,7 @@ var store = String(t.store || ''), other = !!(store && p.store && store !== p.st
 var place = { dist: t.dist === '' || t.dist == null ? '' : Number(t.dist), store: store, memo: t.typed ? '휴무표에 적힌 지원 매장' : other ? '다른 매장(' + store + ')' : '' };
 var sched = schedFor_(p, now.date);
 var away = other ? storeOf_(store) : null;
-if (away && sched && away.open != null && !changes_().some(function (r) { return parseDate_(r[0]) === now.date && String(r[1]).trim() === p.name; })) {
+if (away && sched && away.open != null && !hoursSet_(p.name, now.date)) {
 sched = { start: away.open, end: away.close };
 }
 return punchWrite_(set, p, 'in', at, place, sched, away, memo, '');
@@ -1002,7 +1002,7 @@ if (wk && !parseSchedule_(wk)) throw new Error(day + '은 원래 쉬는 날이�
 if (it.v === '기타' && !it.why) throw new Error(day + ': 기타는 이유를 적어주세요. (예: 가족 일, 이사)');
 var basic = it.v === '휴무' || it.v === '월차';
 if (basic && blockedDay_(set, it.date)) throw new Error(day + '은 휴무를 고를 수 없는 날이에요. (사장님이 막아 둔 날)');
-if (basic && !cur) {
+if (basic && cur !== '휴무?' && cur !== '월차?') {
 var offs = offNames_(p.store, it.date, p.name);
 if (st && st.maxOff > 0 && offs.length >= st.maxOff) throw new Error(day + '은 이미 ' + offs.join(', ') + ' 님이 쉬어요. (' + p.store + ' 하루 최대 ' + st.maxOff + '명)');
 }
@@ -1263,20 +1263,42 @@ return adminToday(pin);
 function adminMonth(cred, ym) {
 var a = auth_(cred);
 ym = validYm_(ym) || nowKst_().ym;
-if (a.role === 'admin') return monthData_(ym);
+if (a.role === 'admin') {
+var all = monthData_(ym);
+all.staff.forEach(function (s) {
+if (!s.noWage) return;
+s.store = (s.store ? s.store + ' · ' : '') + '시급 빈칸 ' + s.noWage + '일';
+all.rows.forEach(function (r) {
+if (r.name === s.name && noPay_(r)) r.memo = (r.memo ? r.memo + ' · ' : '') + '시급이 비어 있을 때 적혀서 차감 참고액이 0원이에요. 시급 × 분 ÷ 60으로 더해 주세요';
+});
+});
+return all;
+}
 var names = staff_().filter(function (p) { return canSee_(a, p); }).map(function (p) { return p.name; });
 var mg0 = monthGrid_(ym);
 if (mg0) Object.keys(mg0.rows).forEach(function (n) { if (!findStaff_(n) && canSee_(a, { store: String(mg0.rows[n].vals[mg0.cols.store] || '').trim() })) names.push(n); });
 var d = monthData_(ym, names);
-d.staff.forEach(function (s) { s.deduct = 0; });
+d.staff.forEach(function (s) { s.deduct = 0; delete s.noWage; });
 d.rows.forEach(function (r) { r.deduct = 0; });
 d.noMoney = true;
 return d;
 }
 
-function adminExport(pin, ym) {
+function adminExport(pin, ym, force) {
 adminAuth_(pin);
-return exportMonth_(validYm_(ym) || nowKst_().ym);
+ym = validYm_(ym) || nowKst_().ym;
+var ask = exportAsk_(ym), cache = CacheService.getScriptCache(), key = 'export:' + ym;
+if (ask && !force && Date.now() - Number(cache.get(key) || 0) > 600000) {
+cache.put(key, String(Date.now()), 600);
+throw new Error(ask + ' 그래도 새로 쓰려면 10분 안에 한 번 더 눌러 주세요.');
+}
+cache.remove(key);
+return exportMonth_(ym);
+}
+
+function exportAsk_(ym) {
+var name = '정산 ' + ym;
+return book_().getSheetByName(name) ? "'" + name + "' 시트가 이미 있어요. 다시 만들면 처음부터 새로 써서, 그 시트에 직접 적은 칸과 메모도 지워져요(남길 것은 시트를 복사해 두세요)." : '';
 }
 
 function adminSetPlace(cred, store, lat, lng, acc) {
@@ -2027,6 +2049,8 @@ if (ago < 0 || ago > 14) throw new Error('정정은 오늘부터 14일 전까지
 if (ago === 0 && t > now.min) throw new Error('아직 지나지 않은 시간이에요.');
 if (!reason) throw new Error('사유를 적어주세요. (예: 퇴근 찍는 걸 깜빡함)');
 what = (req.type === 'out' ? '퇴근 ' : '출근 ') + fmtTime_(t);
+var f0 = findLog_(sheet_(SHEETS.log), date, p.name), pair = req.type === 'out' ? '출근' : '퇴근';
+pmSlip_(date, p.name, req.type === 'out', t, f0 && f0.vals, all, ' ' + pair + ' 기록이 틀렸으면 ' + pair + ' 정정을 먼저 보내주세요.');
 if (req.type !== 'out' && set.hrMust !== '안함') { var hs0 = hrStatus_(p); if (hs0.state !== 'ok') throw new Error(hrBlockMsg_(hs0)); }
 all.forEach(function (r) {
 if (r.name === p.name && r.kind === '정정' && r.date === date && r.state === '대기' && r.what.slice(0, 2) === what.slice(0, 2)) {
@@ -2050,10 +2074,12 @@ if (mkA && !/^(휴무\??|쉼)$/.test(mkA)) throw new Error(whenOf_(from) + '은 
 var sB = schedFor_(p, date);
 if (!sB) throw new Error(whenOf_(date) + '은 원래 쉬는 날이에요. 근무하는 날을 골라주세요.');
 if (!reason) throw new Error('사유를 적어주세요.');
+var gave = offBy_(p.name, all)[from];
 all.forEach(function (r) {
 if (r.name !== p.name || !reqLive_(r)) return;
 if (r.date === date && isDayOffKind_(r.kind)) throw new Error(mmdd_(date) + '은 이미 ' + KIND_NAME[r.kind] + ' 요청이 있어요.');
-if (r.date === from && isDayOffKind_(r.kind)) throw new Error(whenOf_(from) + '은 ' + KIND_NAME[r.kind] + ' 요청으로 받은 휴무라서 바꿀 수 없어요. 원래 쉬는 날만 바꿀 수 있어요.');
+var stop = r.state !== '승인' || (r === gave && moveFrom_(r) !== date);
+if (r.date === from && isDayOffKind_(r.kind) && stop) throw new Error(whenOf_(from) + '은 ' + KIND_NAME[r.kind] + ' 요청으로 받은 휴무라서 바꿀 수 없어요. 원래 쉬는 날만 바꿀 수 있어요.');
 if (r.kind === '바꾸기' && r.state !== '승인' && moveFrom_(r) === from) throw new Error(mmdd_(from) + '을(를) 바꾸는 요청을 이미 보냈어요.');
 });
 what = from + ' 출근 ' + fmtSched_(sB);
@@ -2067,13 +2093,16 @@ if (r.name === p.name && r.date === date && r.kind === '외근' && /대기|수�
 what = '외근';
 } else if (kind === '취소') {
 if (daysBetween_(now.date, date) < 0) throw new Error('지난 날짜의 휴무는 취소할 수 없어요.');
-all.forEach(function (r) {
-if (r.name === p.name && r.kind === '바꾸기' && r.date === date && reqLive_(r)) {
-throw new Error(mmdd_(date) + '은 휴무 바꾸기로 받은 휴무예요. 되돌리려면 [휴무 바꾸기]로 이날 출근하고 ' + mmdd_(moveFrom_(r)) + '에 쉬겠다고 보내주세요.');
+var cur = dayMark_(p.name, date), got = moveFrom_(offBy_(p.name, all)[date]);
+if (got && (cur === '휴무' || cur === '쉼')) {
+var stuck = got < now.date ? '이 지나서' : punchedIn_(got, p.name) ? '에 이미 출근해서' : schedFor_(p, got) ? '' : '에 이미 쉬게 돼 있어서';
+throw new Error(mmdd_(date) + '은 휴무 바꾸기로 받은 휴무예요. ' + (stuck
+? '원래 쉬는 날(' + mmdd_(got) + ')' + stuck + ' 앱에서는 되돌릴 수 없어요. 사장님께 말해 주세요.'
+: '되돌리려면 [휴무 바꾸기]로 이날 출근하고 ' + mmdd_(got) + '에 쉬겠다고 보내주세요.'));
 }
-});
-var cur = dayMark_(p.name, date);
 if (OFF_KINDS.indexOf(cur) < 0) throw new Error(mmdd_(date) + '은 승인된 휴무(휴무·월차·반차·대체·무급)가 아니에요.');
+var sub1 = coverOf_(p.name, date, all);
+if (sub1) throw new Error(mmdd_(date) + '은 대타로 받은 휴무예요. ' + sub1 + ' 님이 대신 근무하기로 했으니, 다시 근무하려면 사장님께 말해 주세요.');
 all.forEach(function (r) {
 if (r.name === p.name && r.date === date && r.kind === '취소' && (r.state === '대기' || r.state === '수락')) {
 throw new Error(mmdd_(date) + ' 취소 요청을 이미 보냈어요.');
@@ -2199,6 +2228,7 @@ r.state = '수락';
 r.taker = p.name;
 r.done = nowKst_().date + ' ' + nowKst_().time + ' 수락';
 putReq_(reqSheet_(), r.row, r);
+SpreadsheetApp.flush();
 } finally {
 lock.releaseLock();
 }
@@ -2277,17 +2307,20 @@ try { DriveApp.getFileById(fid).setTrashed(true); } catch (err) { console.error(
 function cancelRequest(name, pin, id, device) {
 var lock = LockService.getScriptLock();
 lock.waitLock(15000);
+var p, r, had, out;
 try {
-var p = person_(name);
+p = person_(name);
 checkPin_(p, pin, false, device, true);
-var r = findReq_(id);
+r = findReq_(id);
 if (!r) throw new Error('요청을 찾을 수 없어요. 새로고침 해주세요.');
+had = r.state === '수락' ? r.taker : '';
 if (r.name === p.name && (r.state === '대기' || r.state === '수락')) {
 r.state = '취소';
 r.done = nowKst_().date + ' ' + nowKst_().time;
 } else if (r.taker === p.name && r.state === '수락') {
 r.state = '대기';
 r.taker = '';
+swapReopen_(r);
 r.done = nowKst_().date + ' ' + nowKst_().time + ' 수락 취소';
 if (/^올림/.test(r.mgr || '')) {
 var asker = findStaff_(r.name);
@@ -2299,10 +2332,27 @@ throw new Error('이미 처리된 요청이라 취소할 수 없어요.');
 }
 putReq_(reqSheet_(), r.row, r);
 if (r.state === '취소') { absentAfter_(settings_(), r); proofDrop_(r); }
-return reqsFor_(p.name);
+out = reqsFor_(p.name);
 } finally {
 lock.releaseLock();
 }
+if (r.state === '대기') swapLost_(settings_(), r, had, true);
+else if (had) {
+notifyStaff_(settings_(), findStaff_(had), '대타가 취소됐어요', whenOf_(r.date) + ' ' + r.what + ' · ' + r.name + ' 님이 대타 요청을 취소했어요. 근무는 없던 일이 됐어요.');
+}
+return out;
+}
+
+function swapReopen_(r) { PropertiesService.getScriptProperties().deleteProperty('dm:' + r.date + ':swap:' + r.id); }
+
+function swapLost_(set, r, who, boss, opts) {
+if (r.date < nowKst_().date) return;
+var asker = findStaff_(r.name), text = whenOf_(r.date) + ' ' + r.what + ' · ' + who + ' 님이 못 하게 됐어요. 다시 구하는 중이에요.';
+notifyStaff_(set, asker, '대타가 취소됐어요', text, opts);
+if (!boss) return;
+var q = Object.create(r);
+q.taker = who;
+toApprover_(set, q, asker || { name: r.name, store: '' }, '대타가 취소됐어요', r.name + ' · ' + text, true);
 }
 
 function adminRequest(cred, id, ok, light) {
@@ -2334,6 +2384,10 @@ r.state = '거절';
 r.done = nowKst_().date + ' ' + nowKst_().time;
 putReq_(reqSheet_(), r.row, r);
 if (!ok) { r.absent = absentAfter_(set, r); proofDrop_(r); }
+else if (r.kind === '조퇴' || r.kind === '외출') {
+r.absent = absentAfter_(set, r);
+if (r.absent) r.note = "그날 출퇴근 기록이 없어서 휴무표에 '결근?'으로 적었어요.";
+}
 } finally {
 lock.releaseLock();
 }
@@ -2500,11 +2554,14 @@ notifyStaff_(set, findStaff_(r.taker), '대타가 취소됐어요', when + ' ' +
 function earlyAsk_(p, kind, date, req, reason, all, now) {
 var dd = daysBetween_(now.date, date);
 if (dd < -14 || dd > 60) throw new Error('14일 전부터 60일 뒤까지의 날짜만 고를 수 있어요.');
-var se = schedFor_(p, date);
+var le = findLog_(sheet_(SHEETS.log), date, p.name), se = dayHours_(p, date, le && le.vals).s;
 if (!se) throw new Error(whenOf_(date) + '은 근무가 없는 날이에요.');
 var hm = function (x) { x = String(x == null ? '' : x).trim(); return /^\d{1,2}:\d{2}$/.test(x) ? parseTime_(x) : null; };
 var t1 = hm(req.time), t2 = hm(req.time2);
 if (t1 == null) throw new Error('나갈 시각을 넣어주세요.');
+if (all.some(function (r) { return r.name === p.name && r.date === date && r.kind === kind && r.state === '승인'; })) {
+throw new Error(whenOf_(date) + '은 이미 ' + kind + (kind === '조퇴' ? '가' : '이') + ' 승인됐어요. 바꾸려면 사장님께 말해 주세요.');
+}
 if (!(t1 > se.start && (se.end == null || t1 < se.end))) throw new Error('나갈 시각은 그날 근무 시간(' + fmtSched_(se) + ') 안이어야 해요.');
 if (kind === '외출' && (t2 == null || t2 <= t1 || (se.end != null && t2 > se.end))) {
 throw new Error('돌아올 시각을 나갈 시각 뒤로, 그날 근무 시간(' + fmtSched_(se) + ') 안에서 넣어주세요.');
@@ -2512,7 +2569,7 @@ throw new Error('돌아올 시각을 나갈 시각 뒤로, 그날 근무 시간(
 if (!reason) throw new Error('사유를 적어주세요. (예: 병원, 은행)');
 all.forEach(function (r) {
 if (r.name !== p.name || r.date !== date) return;
-if (r.kind === kind && /대기|승인/.test(r.state)) throw new Error(whenOf_(date) + '은 이미 ' + kind + ' 요청을 보냈어요. 바꾸려면 먼저 보낸 요청을 취소하고 다시 보내주세요.');
+if (r.kind === kind && r.state === '대기') throw new Error(whenOf_(date) + '은 이미 ' + kind + ' 요청을 보냈어요. 바꾸려면 먼저 보낸 요청을 취소하고 다시 보내주세요.');
 if (isDayOffKind_(r.kind) && r.kind !== '반차' && reqLive_(r)) throw new Error(whenOf_(date) + '은 이미 ' + KIND_NAME[r.kind] + ' 요청이 있어요.');
 });
 return kind === '조퇴' ? fmtTime_(t1) + '에 퇴근 (원래 ' + fmtSched_(se) + ')' : fmtTime_(t1) + '~' + fmtTime_(t2) + ' 외출 (원래 ' + fmtSched_(se) + ')';
@@ -2682,7 +2739,9 @@ ui.alert('하루 마감 정리 미리 보기', res.text + '\n\n※ 미리 보기
 }
 
 function exportFromMenu_(ym) {
-SpreadsheetApp.getUi();
+var ui = SpreadsheetApp.getUi();
+var ask = exportAsk_(ym);
+if (ask && ui.alert('정산 시트 만들기', ask + ' 계속할까요?', ui.ButtonSet.OK_CANCEL) !== ui.Button.OK) return;
 var r = exportMonth_(ym);
 book_().setActiveSheet(book_().getSheetByName(r.name));
 book_().toast("'" + r.name + "' 시트를 만들었어요.");
@@ -2957,7 +3016,7 @@ var opened = openedStores_(logs);
 var ctx = { changes: changes_(), stores: stores_(), past: true };
 var reqs = readReqs_();
 var hol = holidays_()[date] || '';
-var res = { absent: [], sure: [], holNone: [], noOut: [], noIn: [], offWork: [], holWork: [], support: [], came: 0, late: 0, credit: 0 };
+var res = { absent: [], kept: [], sure: [], holNone: [], noOut: [], noIn: [], offWork: [], holWork: [], awayWork: [], awayDone: [], support: [], came: 0, late: 0, credit: 0 };
 sortByStore_(staff_().filter(function (p) { return p.active; }).concat(date < nowKst_().date ? goneSince_(date) : []).map(function (p) { return homeThen_(p, date); }), ctx.stores).forEach(function (p) {
 var s = schedFor_(p, date, ctx);
 var r = null;
@@ -2975,11 +3034,17 @@ if (asked) {
 res.sure.push(tag);
 } else if (hol && !opened[p.store]) {
 res.holNone.push(tag);
+} else if (mk0 && mk0.indexOf('결근?') < 0) {
+var kk = 'dm:' + date + ':abs:' + p.name, word0 = mk0.slice(0, 20);
+if (!dry && !props.getProperty(kk) && notifyStaff_(set, p, '출퇴근 기록이 없어요', whenOf_(date) + "은 휴무표에 '" + word0 + "'(으)로 적힌 날인데 출근·퇴근이 안 찍혔어요.\n일했다면 출퇴근 앱에서 [기록 정정]을 " + mmdd_(addDays_(date, 14)) + '까지 보내주세요. 못 나왔다면 사장님께 말해 주세요.', { silent: true })) {
+props.setProperty(kk, '1');
+}
+res.kept.push(tag + ' (' + word0 + ', 예정 ' + fmtTime_(s.start) + ')');
 } else {
 if (!dry) {
 setMark_(date, p.name, function (old) { return old || '결근?'; });
 var ak = 'dm:' + date + ':abs:' + p.name;
-if (!props.getProperty(ak) && notifyStaff_(set, p, "휴무표에 '결근?'으로 적혔어요", whenOf_(date) + ' 출퇴근 기록이 없어요.\n일했다면 출퇴근 앱에서 [기록 정정]을, 못 나왔다면 [휴무 신청]에서 그날을 월차·대체휴무·무급으로 바꿔 달라고 ' + mmdd_(addDays_(date, 14)) + '까지 보내주세요. 그대로 두면 이번 달 만근이 깨져요.', { silent: true })) {
+if (!props.getProperty(ak) && notifyStaff_(set, p, "휴무표에 '결근?'으로 적혔어요", whenOf_(date) + ' 출퇴근 기록이 없어요.\n일했다면 출퇴근 앱에서 [기록 정정]을, 못 나왔다면 [휴무 신청]에서 그날을 월차·대체휴무·무급으로 바꿔 달라고 ' + mmdd_(addDays_(date, 14)) + '까지 보내주세요. 그대로 두면 ' + Number(ym.slice(5)) + '월 만근이 깨져요.', { silent: true })) {
 props.setProperty(ak, '1');
 }
 }
@@ -2995,7 +3060,7 @@ props.setProperty(dm, '1');
 }
 if (r && !r.tIn && r.tOut) res.noIn.push(tag + ' (퇴근 ' + r.tOut + ')');
 if (!(r && r.tIn)) return;
-if (!s && awayThen_(p.name, date)) { res.awayWork = (res.awayWork || []).concat([tag]); return; }
+if (!s && awayThen_(p.name, date)) { (awayOn_(p.name, date) ? res.awayWork : res.awayDone).push(tag); return; }
 if (!s && reqs.some(function (q) { return q.name === p.name && q.kind === '바꾸기' && moveFrom_(q) === date && (q.state === '대기' || q.state === '수락'); })) return;
 var offDay = !s && offDayKnown_(p, date, ctx.changes);
 if (!offDay && !hol) return;
@@ -3011,13 +3076,15 @@ if (addSubOnce_(date, p.name, days, why + (r.tOut ? ' ' + hm_(r.work) : ' · 퇴
 var lines = [whenOf_(date) + (hol ? ' ' + hol : '') + ' · 출근 ' + res.came + '명' + (res.late ? ', 지각 ' + res.late + '명' : '')];
 var add = function (title, list, tail) { if (list.length) lines.push('', title + ' ' + list.length + '명' + (tail || ''), list.join('\n')); };
 add('결근? (기록 없음)', res.absent, ' → 휴무표에 "결근?"으로 ' + (dry ? '적어요' : '적었어요'));
+add('대타·외근·지원 등이 적힌 날인데 출퇴근 기록 없음', res.kept, ' → 칸은 그대로 ' + (dry ? '둬요' : '뒀어요') + '. 안 나왔으면 [근무표]에서 그날을 결근으로 바꿔 주세요');
 add('결근 (사장님이 정함)', res.sure);
 add('공휴일에 아무도 출근 안 한 매장이라 결근?으로 안 적음', res.holNone);
 add('퇴근 안 찍음', res.noOut);
 add('출근 안 찍음', res.noIn);
 var piled = dry ? ' → 대체휴무로 쌓아요' : ' → 대체휴무로 쌓았어요';
 add('쉬는 날 출근', res.offWork, set.subMode !== '안함' ? piled : '');
-add('휴직 중인데 출근', res.awayWork || [], '복직이면 인사 카드에서 [휴직 끝내기]를 눌러주세요');
+add('휴직 중인데 출근', res.awayWork, ' → 복직이면 인사 카드에서 [휴직 끝내기]를 눌러 주세요');
+add('휴직 중인데 출근', res.awayDone, " → 휴직은 이미 끝났어요. 복직한 날이면 [근무표]에서 그날 칸의 '휴직'을 지워 주세요");
 add('공휴일 출근', res.holWork, set.subMode === '휴무날·공휴일' ? piled : '');
 add('지원 근무(다른 매장에서 출근)', res.support);
 if (lines.length === 1) lines.push('빠진 기록 없이 모두 정상이에요.');
@@ -3065,7 +3132,7 @@ STEP_FAILS_.push({ what: what, msg: String(err && err.message || err).slice(0, 2
 }
 
 
-var CODE_VER = '3d156a0b';
+var CODE_VER = '74ab97b9';
 var HEALTH_ = { beat: 'health:beat', setup: 'health:setupAt', seen: 'health:seen', tg: 'health:tg', ver: 'health:ver' };
 var HEALTH_STALE_MS = 30 * 60 * 1000;
 var HEALTH_FIX_BEAT = ' 시트 메뉴 출퇴근 → setup 실행을 눌러 주세요. 그동안 미출근 알림과 밤 마감 정리가 멈춰 있어요.';
@@ -4512,7 +4579,7 @@ console.error(err);
 });
 if (removed.length) out.push(removed.join('·') + ' 휴무표에서 줄을 뺐어요.');
 if (kept.length) out.push(kept.join('·') + ' 휴무표에는 이미 기록이 있어서 줄을 그대로 뒀어요.');
-var sh2 = reqSheet_(), canceled = 0, reopened = 0, stay = 0, late = [], stamp = now.date + ' ' + now.time;
+var sh2 = reqSheet_(), canceled = 0, reopened = 0, stay = 0, late = [], lost = [], stamp = now.date + ' ' + now.time;
 readReqsNow_().forEach(function (r) {
 if (r.state === '승인' && r.kind === '대타' && r.taker === name && r.date > date && r.date >= now.date) late.push(whenOf_(r.date) + ' ' + r.name);
 if (r.state !== '대기' && r.state !== '수락') return;
@@ -4531,6 +4598,8 @@ r.state = '대기';
 r.taker = '';
 putReq_(sh2, r.row, r);
 reopened++;
+swapReopen_(r);
+lost.push(r);
 }
 });
 if (canceled) out.push('기다리던 요청 ' + canceled + '건을 취소했어요.');
@@ -4539,6 +4608,7 @@ if (stay) out.push('마지막 근무일까지의 요청 ' + stay + '건은 그�
 if (late.length) out.push(name + ' 님이 마지막 근무일 뒤에 맡기로 한 대타(' + late.join(', ') + ' 님 대신)가 승인돼 있어요. 그날 근무를 [근무표]에서 다시 정해 주세요.');
 var dropped = dropManager_(name);
 if (dropped.length) out.push(dropped.join('·') + ' 점장 칸에서 뺐어요. 새 점장을 [매장] 탭에 적어주세요.');
+lost.forEach(function (r) { swapLost_(settings_(), r, name, false, { silent: now.min < 7 * 60 || now.min >= 23 * 60 }); });
 return out;
 }
 
@@ -7834,18 +7904,19 @@ return by[name] ? canSee_(a, by[name]) : !!store && canSee_(a, { store: store })
 };
 var reqs = readReqs_();
 var g = monthGrid_(ym);
-var absent = [], left = {};
+var absent = [], left = {}, kept = {};
+keptDays_(ym).forEach(function (k) { kept[k.date + k.name] = k.word; });
 if (g) {
 Object.keys(g.rows).forEach(function (name) {
 var r = g.rows[name];
 if (!see(name, String(r.vals[g.cols.store] || '').trim())) return;
 var lv = String(r.vals[g.cols.left] || '').trim();
 for (var d = 1; d <= daysIn_(ym); d++) {
-if (String(r.vals[g.cols.day1 + d - 1] || '').trim() !== '결근?') continue;
-var date = ym + '-' + pad2_(d);
+var date = ym + '-' + pad2_(d), word = kept[date + name] || '';
+if (!word && String(r.vals[g.cols.day1 + d - 1] || '').trim() !== '결근?') continue;
 var asked = '';
 reqs.forEach(function (q) { if (q.name === name && q.date === date && (q.state === '대기' || q.state === '수락') && !quitHidden_(q, a)) asked = KIND_NAME[q.kind] || q.kind; });
-absent.push({ name: name, store: String(r.vals[g.cols.store] || '').trim(), date: date, dow: DOW[dowOf_(date)], asked: asked });
+absent.push({ name: name, store: String(r.vals[g.cols.store] || '').trim() + (word ? ' · 출퇴근 기록 없음(칸: ' + word + ')' : ''), date: date, dow: DOW[dowOf_(date)], asked: asked, kept: word });
 if (/^-?\d+(\.\d+)?$/.test(lv)) left[name] = Number(lv);
 }
 });
@@ -7861,7 +7932,7 @@ var block = closeBlock_(ym, now);
 var prevOpen = null, pm = prevYm_(now.ym);
 if (a.role === 'admin' && ym === now.ym && !isClosed_(pm) && monthSheet_(pm) && started_(a.set, pm + '-' + pad2_(daysIn_(pm)))) {
 var pc = closeCheck_(pm);
-prevOpen = { ym: pm, absent: pc.absent, pending: pc.pending };
+prevOpen = { ym: pm, absent: pc.absent, pending: pc.pending, kept: pc.kept };
 }
 return {
 ym: ym, admin: a.role === 'admin', absent: absent.sort(byDate), noOut: noOut, noIn: noIn, left: left,
@@ -7878,28 +7949,38 @@ if (['무급', '휴무', '월차', '결근', ''].indexOf(to) < 0) throw new Erro
 why = clean_(why, 60);
 var list = [].concat(items || []).slice(0, 100);
 if (!list.length) throw new Error('바꿀 날을 골라주세요.');
-var now = nowKst_(), done = 0, ym0 = '';
+var now = nowKst_(), done = 0, ym0 = '', keeps = {}, stay = 0;
+var isKept = function (name, date) {
+var m = date.slice(0, 7);
+keeps[m] = keeps[m] || keptDays_(m);
+return keeps[m].some(function (k) { return k.name === name && k.date === date; });
+};
 var lock = LockService.getScriptLock();
 lock.waitLock(30000);
 try {
 list.forEach(function (it) {
 var name = String((it && it.name) || '').trim(), date = parseDate_(it && it.date);
-if (!name || !date || dayMark_(name, date) !== '결근?') return;
+var was = name && date ? dayMark_(name, date) : '', other = was !== '결근?';
+if (!was || (other && !isKept(name, date))) return;
+if (other && !to) { stay++; return; }
 needOpen_(date);
 ym0 = ym0 || date.slice(0, 7);
-setMark_(date, name, function () { return to; });
+if (other && to !== '결근') setOff_(date, name, to, '사장님이 [확인할 것]에서 ' + markRo_(to) + ' 바꿈');
+else setMark_(date, name, function () { return to; });
 var g = monthGrid_(date.slice(0, 7)), r = g && g.rows[name];
 if (r) {
 g.sh.getRange(r.row, g.cols.day1 + Number(date.slice(8))).setNote(
-mmdd_(now.date) + ' ' + now.time + ' 사장님: 결근? → ' + (to || '지움') + (why ? ' (' + why + ')' : ''));
+mmdd_(now.date) + ' ' + now.time + ' 사장님: ' + was + ' → ' + (to || '지움') + (why ? ' (' + why + ')' : ''));
 }
 done++;
 });
 } finally {
 lock.releaseLock();
 }
+var keep = '대타·외근·지원이 적힌 칸은 지우지 않아요. 나온 날이면 직원이 앱에서 [기록 정정]을 보내고 승인하면 목록에서 없어져요. 안 나온 날이면 [결근 확정]을 눌러 주세요.';
+if (!done && stay) throw new Error(keep);
 var out = adminIssues(pin, ym0 || now.ym);
-out.done = done;
+out.done = stay ? keep + ' 그 ' + stay + '건을 빼고 ' + done : done;
 return out;
 }
 
@@ -7920,6 +8001,8 @@ if (!f) throw new Error('그날 기록이 없어요. 새로고침 해주세요.'
 var v = f.vals.slice();
 var col = which === 'in' ? C.tIn : C.tOut, label = which === 'in' ? '출근' : '퇴근';
 var before = fmtTime_(parseTime_(v[col]));
+pmSlip_(date, name, col === C.tOut, t, v, readReqs_(), ' ' + (which === 'in' ? '퇴근' : '출근') +
+' 기록이 틀렸으면 시트 [출퇴근기록]에서 그날 칸을 먼저 고쳐 주세요. 그날 기다리는 정정 요청이 있으면 먼저 승인하거나 거절해 주세요.');
 v[col] = fmtTime_(t);
 v[C.memo] = addMemo_(v[C.memo], '사장님이 ' + label + ' 시간 넣음: ' + fmtTime_(t) + (before ? '(이전 ' + before + ')' : ''));
 var p = findStaff_(name);
@@ -8345,6 +8428,29 @@ var ym = String(date || '').slice(0, 7);
 if (isClosed_(ym)) throw new Error(Number(ym.slice(5)) + '월은 마감한 달이라 바꿀 수 없어요. 꼭 고쳐야 하면 사장님 화면 [월별]에서 마감을 취소한 뒤 해주세요.');
 }
 
+function keptDays_(ym) {
+var g = monthGrid_(ym), set = settings_(), now = nowKst_(), hol = holidays_(), names = storeNames_(), out = [], recs = null;
+if (!g) return out;
+var end = PropertiesService.getScriptProperties().getProperty('close:' + now.date) ? now.date : addDays_(now.date, -1);
+Object.keys(g.rows).forEach(function (n) {
+var p = n === TEST_NAME || n === '예시직원' ? null : findStaff_(n), hd = hrDates_()[n];
+if (!p || (!p.active && !(hd && hd.end))) return;
+for (var d = 1; d <= daysIn_(ym); d++) {
+var word = String(g.rows[n].vals[g.cols.day1 + d - 1] || '').trim(), date = ym + '-' + pad2_(d);
+if (!word || date > end || OFF_RE.test(word) || ABSENT_RE.test(word)) continue;
+if (!/대타|외근/.test(word) && !supportOf_(word, names)) continue;
+if (!started_(set, date) || !employedOn_(n, date) || awayThen_(n, date) || !schedFor_(p, date)) continue;
+if (!recs) {
+recs = {};
+monthRows_(ym).forEach(function (r) { if (r.tIn || r.tOut) recs[r.date + r.name] = true; });
+}
+if (recs[date + n] || (hol[date] && !openedStores_(logRows_(date))[homeThen_(p, date).store])) continue;
+out.push({ name: n, date: date, word: word.slice(0, 20) });
+}
+});
+return out;
+}
+
 function closeCheck_(ym) {
 var pending = 0, absent = 0;
 readReqs_().forEach(function (r) { if ((r.state === '대기' || r.state === '수락') && String(r.date).slice(0, 7) === ym) pending++; });
@@ -8355,7 +8461,7 @@ if (n === TEST_NAME || n === '예시직원') return;
 for (var d = 1; d <= daysIn_(ym); d++) if (String(g.rows[n].vals[g.cols.day1 + d - 1] || '').trim() === '결근?') absent++;
 });
 }
-return { pending: pending, absent: absent };
+return { pending: pending, absent: absent, kept: keptDays_(ym).length };
 }
 
 function closeBlock_(ym, now) {
@@ -8404,7 +8510,8 @@ console.error(err);
 lock.releaseLock();
 }
 var res = adminIssues(pin, ym);
-res.done = Number(ym.slice(5)) + '월을 마감했어요. ' + out.people + '명의 숫자를 [' + out.name + '] 탭에 적어 뒀어요.';
+res.done = Number(ym.slice(5)) + '월을 마감했어요. ' + out.people + '명의 숫자를 [' + out.name + '] 탭에 적어 뒀어요.' +
+(chk.kept ? ' 대타·외근·지원 날인데 출퇴근 기록이 없는 날이 ' + chk.kept + '건 있어요(결근으로 안 셌어요). 안 나온 날이면 [마감 취소]를 누르고 위 목록에서 결근으로 바꾼 뒤 다시 마감해 주세요.' : '');
 res.ledgerUrl = out.url;
 return res;
 }
@@ -8904,12 +9011,43 @@ if (parseDate_(r[0]) === date && String(r[1]).trim() === p.name) txt = r[2];
 if (txt !== null) return parseSchedule_(txt);
 if (ctx.past ? awayThen_(p.name, date) : awayOn_(p.name, date)) return null;
 var mk = dayMark_(p.name, date);
-if (OFF_RE.test(mk) && !(ctx.absentOk && ABSENT_RE.test(mk))) return null;
+if (offMark_(mk, p.name, date) && !(ctx.absentOk && ABSENT_RE.test(mk))) return null;
 var w = String((p.week && p.week[dowOf_(date)]) || '').trim();
 if (w) return parseSchedule_(w);
 var st = null;
 (ctx.stores || stores_()).forEach(function (x) { if (x.name === p.store) st = x; });
 return st && st.open != null ? { start: st.open, end: st.close } : null;
+}
+
+function offMark_(mk, name, date) {
+return OFF_RE.test(mk) || (/^대체\s/.test(mk) && !!storeNames_()[mk.slice(2).trim()] && subDay_(date, name, '사용') > 0);
+}
+
+function dayHours_(p, date, v) {
+var g = monthGrid_(date.slice(0, 7)), r = g && g.rows[p.name], names = storeNames_();
+var home = homeAt_(p.name, date, String((v && v[C.store]) || (r && r.vals[g.cols.store]) || '').trim());
+home = names[home] || home;
+var q = Object.create(p);
+if (storeOf_(home)) q.store = home;
+var s = schedFor_(q, date), at = String((v && v[C.place]) || '').trim() || supportOf_(dayMark_(p.name, date), names);
+var st = at ? storeOf_(names[at] || at) : null;
+if (s && st && st.name !== q.store && st.open != null && !hoursSet_(p.name, date)) {
+s = { start: st.open, end: st.close };
+}
+return { store: q.store, s: s };
+}
+
+function hoursSet_(name, date) {
+var last = false, own = false;
+changes_().forEach(function (c) {
+if (parseDate_(c[0]) !== date || String(c[1]).trim() !== name) return;
+var memo = String(c[3] || '');
+if (/^휴무 바꾸기: /.test(memo)) own = false;
+else if (!parseSchedule_(c[2])) { last = true; return; }
+else if (!/^(휴무 취소 승인: |사장님이 근무표에서 (칸을 지움|결근으로 바꿈))/.test(memo)) own = true;
+last = own;
+});
+return last;
 }
 
 function newLogRow_(date, p, s) {
@@ -8939,6 +9077,18 @@ if (r.kind === '바꾸기') return mk === '휴무' || mk === '쉼';
 return true;
 }
 
+function coverOf_(name, date, reqs) {
+var who = '';
+reqs.forEach(function (q) {
+if (q.kind !== '대타' || q.state !== '승인' || q.name !== name || q.date !== date) return;
+var b = findStaff_(q.taker);
+if (b && employedOn_(b.name, date) && schedFor_(b, date) && changes_().some(function (c) {
+return parseDate_(c[0]) === date && String(c[1]).trim() === b.name && String(c[3] || '').indexOf(name + ' 님 대신 대타') === 0;
+})) who = b.name;
+});
+return who;
+}
+
 function setOff_(date, name, word, memo) {
 setMark_(date, name, function () { return word; });
 var last = null;
@@ -8947,6 +9097,18 @@ if (last !== null && parseSchedule_(last)) addChange_(date, name, word, memo);
 }
 
 function moveFrom_(r) { var m = r && r.kind === '바꾸기' ? /^(\d{4}-\d{2}-\d{2}) 출근/.exec(r.what) : null; return m ? m[1] : ''; }
+
+function offBy_(name, all) {
+var by = {};
+all.forEach(function (r) {
+if (r.name !== name || r.state !== '승인') return;
+var from = moveFrom_(r), back = from && moveFrom_(by[from]) === r.date;
+if (from) delete by[from];
+if (back || r.kind === '취소') delete by[r.date];
+else if (isDayOffKind_(r.kind)) by[r.date] = r;
+});
+return by;
+}
 
 function logTail_(sh) {
 return memo_('logTail', function () {
@@ -9073,6 +9235,19 @@ if (b != null && o2 != null && b > o2) early = b - o2;
 if (i != null && o != null) work = o >= i ? o - i : o + 1440 - i;
 var deduct = Math.floor((Number(wage) || 0) * (late + early) / 60);
 return { late: late, early: early, work: work, deduct: deduct };
+}
+
+function pmSlip_(date, name, isOut, t, row, reqs, tip) {
+var other = parseTime_(row ? row[isOut ? C.tIn : C.tOut] : '');
+reqs.forEach(function (r) {
+if (r.name !== name || r.date !== date || r.kind !== '정정' || r.state !== '대기') return;
+var m = /^(출근|퇴근)\s+(\d{1,2}:\d{2})/.exec(r.what);
+if (m && (m[1] === '출근') === isOut) other = parseTime_(m[2]);
+});
+var i = isOut ? other : t, o = isOut ? t : other;
+if (i != null && o != null && o < i && o >= 5 * 60) {
+throw new Error('퇴근(' + fmtTime_(o) + ')이 출근(' + fmtTime_(i) + ')보다 빨라요. 오전·오후를 확인해 주세요.' + (tip || ''));
+}
 }
 
 function checkPin_(p, pin, allowFirst, device, held) {
@@ -9754,10 +9929,12 @@ row = f.row;
 v = f.vals.slice();
 } else {
 row = Math.max(sh.getLastRow(), 1) + 1;
-v = newLogRow_(r.date, p || { name: r.name }, p ? schedFor_(p, r.date) : null);
+var dh = p ? dayHours_(p, r.date) : {};
+v = newLogRow_(r.date, { name: r.name, store: dh.store }, dh.s);
 }
 var col = m[1] === '출근' ? C.tIn : C.tOut;
 var before = fmtTime_(parseTime_(v[col]));
+pmSlip_(r.date, r.name, col === C.tOut, parseTime_(m[2]), v, readReqs_(), ' 잘못 보낸 요청이면 거절하고 다시 보내 달라고 해 주세요.');
 v[col] = m[2];
 v[C.memo] = addMemo_(v[C.memo], '정정 승인: ' + m[1] + ' ' + m[2] + (before ? '(이전 ' + before + ')' : '') +
 (r.reason ? ' ' + r.reason : ''));
@@ -9785,23 +9962,20 @@ if (bl && bl.vals[C.tIn]) throw new Error(whenOf_(r.date) + '(대신 쉴 날)에
 var nowB = schedFor_(pm, r.date);
 if (!nowB) throw new Error(whenOf_(r.date) + '은 이미 쉬는 날로 바뀌어 있어요. 이 요청은 거절해 주세요.');
 if (schedFor_(pm, from)) throw new Error(whenOf_(from) + '은 이미 근무하는 날로 바뀌어 있어요. 이 요청은 거절해 주세요.');
-readReqs_().forEach(function (q) {
-if (q.name === r.name && q.date === from && isDayOffKind_(q.kind) && q.state === '승인' && reqLive_(q)) {
-throw new Error(whenOf_(from) + '은 ' + KIND_NAME[q.kind] + ' 요청으로 받은 휴무라서 바꿀 수 없어요. 이 요청은 거절해 주세요.');
+var gave = offBy_(r.name, readReqs_())[from];
+if (gave && reqLive_(gave) && moveFrom_(gave) !== r.date) {
+throw new Error(whenOf_(from) + '은 ' + KIND_NAME[gave.kind] + ' 요청으로 받은 휴무라서 바꿀 수 없어요. 이 요청은 거절해 주세요.');
 }
-});
 var markA = dayMark_(r.name, from);
-var word = /^휴무\??$/.test(markA) ? '휴무' : '쉼';
+var word = /^휴무\??(\s|$)/.test(markA) ? '휴무' : '쉼';
 setOff_(r.date, r.name, word, '휴무 바꾸기 승인 (' + r.id + ')');
-setMark_(from, r.name, function (old) { return /^(휴무\??|쉼)$/.test(old) ? '' : old; });
+setMark_(from, r.name, function (old) { return old.replace(/^(휴무\??|쉼)(?=\s|$)/, ''); });
 if (!schedFor_(pm, from)) {
 var st0 = storeOf_(pm.store);
 var hrs = nowB || hours || (st0 && st0.open != null ? { start: st0.open, end: st0.close } : null);
 addChange_(from, r.name, hrs ? fmtSched_(hrs) : '출근', '휴무 바꾸기: ' + whenOf_(r.date) + ' 대신 출근 (' + r.id + ')');
 }
-var credited = 0;
-subRows_().forEach(function (x) { if (x.date === from && x.name === r.name && /적립/.test(x.kind)) credited += x.days; });
-if (credited > 0) addSub_(from, r.name, '적립', -credited, '휴무 바꾸기 승인으로 적립 취소 (' + r.id + ')');
+dropCredit_(set, from, r.name, '휴무 바꾸기 승인으로 적립 취소 (' + r.id + ')');
 resyncLog_(set, r.date, r.name);
 resyncLog_(set, from, r.name);
 return;
@@ -9809,7 +9983,7 @@ return;
 
 if (r.kind === '조퇴' || r.kind === '외출') {
 var pe = find(r.name);
-var se2 = pe ? schedFor_(pe, r.date) : null;
+var le = findLog_(sheet_(SHEETS.log), r.date, r.name), se2 = pe ? dayHours_(pe, r.date, le && le.vals).s : null;
 if (!se2) throw new Error(whenOf_(r.date) + '은 이제 근무가 없는 날이에요. 이 요청은 거절해 주세요.');
 var mt = /^(\d{1,2}:\d{2})(?:~(\d{1,2}:\d{2}))?/.exec(r.what);
 var t1e = mt ? parseTime_(mt[1]) : null;
@@ -9834,9 +10008,18 @@ var was = '';
 OFF_KINDS.forEach(function (k) { if (KIND_NAME[k] + ' 취소' === r.what) was = k; });
 var now2 = dayMark_(r.name, r.date);
 if (!was || now2 !== was) throw new Error('휴무표 그날 칸이 이미 "' + (now2 || '빈칸') + '"(으)로 바뀌어 있어요. 이 요청은 거절해 주세요.');
+var sub1 = coverOf_(r.name, r.date, readReqs_());
+if (sub1) {
+throw new Error(whenOf_(r.date) + '은 대타로 받은 휴무예요. ' + sub1 + ' 님이 대신 근무하기로 돼 있어서 이대로 승인하면 두 사람 다 근무로 남아요. ' + sub1 + ' 님이 원래 쉬는 날이었으면 [근무표]에서 ' + sub1 +
+' 님 칸을 휴무로 바꾸고, 원래 근무하는 날이었으면 시트 [근무변경] 탭에서 ' + sub1 + ' 님 그날 대타 줄을 지우고 [근무표]에서 그 칸을 지운 뒤 승인해 주세요. 아니면 이 요청은 거절해 주세요.');
+}
+var today1 = nowKst_().date;
+if ((r.date < today1 || (r.date === today1 && PropertiesService.getScriptProperties().getProperty('close:' + r.date))) && !punchedIn_(r.date, r.name)) {
+throw new Error(whenOf_(r.date) + '이 이미 지났는데 그날 출근 기록이 없어요. 일했으면 출근 기록을 먼저 넣고, 안 나왔으면 이 요청은 거절해 주세요.');
+}
 setMark_(r.date, r.name, function () { return ''; });
 if (WHY_KINDS.indexOf(was) >= 0) setWhy_(r.date, r.name, '');
-if (was === '대체') addSub_(r.date, r.name, '사용', -1, '대체휴무 취소 승인 (' + r.id + ')');
+if (was === '대체' && subDay_(r.date, r.name, '사용') > 0) addSub_(r.date, r.name, '사용', -1, '대체휴무 취소 승인 (' + r.id + ')');
 var pc = find(r.name);
 if (pc && !schedFor_(pc, r.date)) {
 var prevSched = null;
@@ -9845,6 +10028,7 @@ var stc = storeOf_(pc.store);
 var back = prevSched || (stc && stc.open != null ? fmtSched_({ start: stc.open, end: stc.close }) : '');
 if (back) addChange_(r.date, r.name, back, '휴무 취소 승인: 그날 근무 (' + r.id + ')');
 }
+if (was !== '반차') dropCredit_(set, r.date, r.name, '휴무 취소 승인으로 적립 취소 (' + r.id + ')');
 resyncLog_(set, r.date, r.name);
 return;
 }
@@ -9878,12 +10062,14 @@ var away = swapAway_(findStaff_(r.name), b), own = away ? schedFor_(b, r.date) :
 var sb = away ? null : schedFor_(b, r.date);
 var start = sb ? Math.min(sb.start, a.start) : a.start;
 var end = sb && sb.end != null && a.end != null ? Math.max(sb.end, a.end) : (a.end != null ? a.end : sb ? sb.end : null);
+var offB = offDayKnown_(b, r.date);
 var had = dayMark_(r.name, r.date);
 if (!(fullOff_(had) && had !== '휴무')) setOff_(r.date, r.name, '휴무', '대타 승인: ' + r.taker + ' 님이 대신 (' + r.id + ')');
 setMark_(r.date, r.taker, function (old) { return !old || OFF_RE.test(old) ? '대타' + (away ? ' ' + away : '') : old; });
 addChange_(r.date, r.taker, fmtSched_({ start: start, end: end }),
 r.name + ' 님 대신 대타' + (sb ? ' (원래 ' + fmtSched_(sb) + ' 근무와 합침)' : '') +
 (away ? ' (' + away + ' 근무' + (own ? ', 원래 ' + b.store + ' ' + fmtSched_(own) + ' 근무는 빠짐' : '') + ')' : ''));
+if (offB) dropCredit_(set, r.date, r.taker, '대타 승인으로 적립 취소 (' + r.id + ')');
 resyncLog_(set, r.date, r.name);
 resyncLog_(set, r.date, r.taker);
 }
@@ -9925,7 +10111,7 @@ var f = findLog_(log, date, name);
 if (!f) return;
 var p = null;
 staff_().forEach(function (x) { if (x.name === name) p = x; });
-var s = p ? schedFor_(p, date) : null;
+var s = p ? dayHours_(p, date, f.vals).s : null;
 var v = f.vals.slice();
 v[C.sIn] = s ? fmtTime_(s.start) : '';
 v[C.sOut] = s ? fmtTime_(s.end) : '';
@@ -10068,6 +10254,8 @@ if (!r.tIn && r.tOut) t.noIn++;
 return t;
 }
 
+function noPay_(r) { return r.late + r.early > 0 && !r.deduct; }
+
 function monthData_(ym, only) {
 var keep = function (n) { return n !== TEST_NAME && (!only || only.indexOf(n) >= 0); };
 var rows = monthRows_(ym).filter(function (r) { return keep(r.name); });
@@ -10082,10 +10270,12 @@ sortByStore_(people).forEach(function (p, i) { storeOf[p.name] = { store: p.stor
 names.sort(function (a, b) {
 return (storeOf[a] ? storeOf[a].i : 9999) - (storeOf[b] ? storeOf[b].i : 9999);
 });
+var paid = people.some(function (p) { return p.active && p.wage > 0; });
 var staff = names.map(function (n) {
 var mine = rows.filter(function (r) { return r.name === n; });
 var t = total_(mine, today);
 t.name = n;
+t.noWage = paid ? mine.filter(noPay_).length : 0;
 t.store = storeOf[n] ? storeOf[n].store : mg && mg.rows[n] ? String(mg.rows[n].vals[mg.cols.store] || '').trim() : '';
 return t;
 }).filter(function (t) {
@@ -10109,6 +10299,11 @@ sh.getRange(1, 1, 1, head.length).setValues([head]).setFontWeight('bold').setBac
 var DEDUCT_NOTE = '차감 참고액은 늦게 온·일찍 간 시간 × 시급으로 센 참고 숫자예요. 더 일한 시간·휴게시간·사장님이 일찍 보낸 날은 빼지 않았어요. 급여에 반영하기 전에 꼭 확인하세요.';
 sh.getRange(1, 8).setNote(DEDUCT_NOTE);
 sh.getRange(1, head.length + 2).setValue(DEDUCT_NOTE).setFontColor('#b91c1c');
+var noWage = data.staff.filter(function (s) { return s.noWage; }).map(function (s) { return s.name + ' ' + s.noWage + '일'; });
+if (noWage.length) {
+sh.getRange(2, head.length + 2).setFontColor('#b91c1c').setValue('시급이 비어 있을 때 적힌 지각·조퇴는 차감 참고액이 0원이에요: ' + noWage.join(', ') +
+'. [직원] 탭에 시급을 적으면 그다음 기록부터 계산돼요. 이미 적힌 날은 시급 × 분 ÷ 60으로 직접 더해 주세요.');
+}
 if (sum.length) {
 sh.getRange(2, 1, sum.length, 2).setNumberFormat('@');
 sh.getRange(2, 1, sum.length, head.length).setValues(sum);
@@ -10587,7 +10782,7 @@ if (parseDate_(r[0]) === date && String(r[1]).trim() === p.name) chg = String(r[
 });
 if (chg !== null) return !parseSchedule_(chg) && (OFF_RE.test(chg) || /off/i.test(chg));
 var mark = dayMark_(p.name, date);
-if (mark) return OFF_RE.test(mark) && !/반차/.test(mark) && !WISH_RE.test(mark);
+if (mark) return offMark_(mark, p.name, date) && !/반차/.test(mark) && !WISH_RE.test(mark);
 var w = String(p.week[dowOf_(date)] || '').trim();
 return !!w && (OFF_RE.test(w) || /off/i.test(w));
 }
@@ -10700,6 +10895,7 @@ changes_().forEach(function (c) { if (parseDate_(c[0]) === date && String(c[1]).
 if (/^대타/.test(old) && swapHours) throw new Error(who + '은 승인된 대타 날이에요(' + swapHours + ' 근무). 칸만 지우면 대타 시간이 그대로 남아요. 쉬게 하려면 휴무 같은 쉬는 말을 고르고, 대타를 없애려면 시트 [근무변경] 탭에서 그날 대타 줄을 지운 뒤 칸을 지워 주세요.');
 }
 if (!stale && old !== value) {
+var wasOff = p && date <= now.date && offDayKnown_(p, date);
 if (value && value !== '결근') {
 setOff_(date, name, value, '사장님이 근무표에서 ' + markRo_(value) + ' 바꿈');
 } else {
@@ -10711,16 +10907,22 @@ hours = hours || schedFor_(p, date, { changes: [] });
 if (hours) addChange_(date, name, fmtSched_(hours), '사장님이 근무표에서 ' + (value ? markRo_(value) + ' 바꿈' : '칸을 지움'));
 }
 }
-if (value === '대체') {
+var gave = wasOff ? dropCredit_(set, date, name, '사장님이 근무표에서 근무하는 날로 바꿈') : 0;
+var again = p && !wasOff ? backCredit_(p, date) : 0;
+if (value === '대체' && subDay_(date, name, '사용') <= 0) {
 addSub_(date, name, '사용', 1, '사장님이 근무표에서 대체로 바꿈');
 subMsg = '대체휴무 1일을 쓴 걸로 적었어요(남은 대체휴무 ' + fmtDays_(subBalance_(name).left) + '일).';
-} else if (old === '대체') {
+} else if (value !== '대체' && /^대체(\s|$)/.test(old)) {
 var used = 0;
 subRows_().forEach(function (x) { if (x.date === date && x.name === name && /사용/.test(x.kind)) used += x.days; });
 if (used > 0) {
 addSub_(date, name, '사용', -1, '사장님이 근무표에서 대체를 ' + (value ? markRo_(value) + ' 바꿈' : '지움'));
 subMsg = '쓴 대체휴무 1일을 되돌렸어요(남은 대체휴무 ' + fmtDays_(subBalance_(name).left) + '일).';
 }
+}
+if (gave || again) {
+subMsg += (subMsg ? ' ' : '') + (gave ? '쌓였던 대체휴무 ' + fmtDays_(gave) + '일을 되돌렸어요' : '되돌렸던 대체휴무 ' + fmtDays_(again) + '일을 다시 쌓았어요') +
+'(남은 대체휴무 ' + fmtDays_(subBalance_(name).left) + '일).';
 }
 if (date <= now.date) resyncLog_(set, date, name);
 var g2 = monthGrid_(ym), r2 = g2 && g2.rows[name];
@@ -10746,9 +10948,10 @@ res.told = false;
 res.stale = stale;
 return res;
 }
-var told = false, tell = date >= now.date;
+var told = false, tell = date >= now.date, cover = '';
 if (tell && p) {
 var after = schedFor_(p, date);
+if (after && value !== '결근') cover = coverOf_(name, date, readReqs_());
 told = notifyStaff_(set, p, '근무표가 바뀌었어요',
 (value ? whenOf_(date) + ' ' + markRo_(value) + ' 바뀌었어요.' : whenOf_(date) + " '" + old + "' 표시를 지웠어요." + (after ? ' 그날은 ' + fmtSched_(after) + ' 근무예요.' : '')) +
 '\n앱 [근무표 · 휴무]에서 볼 수 있어요.', { silent: true });
@@ -10756,6 +10959,7 @@ told = notifyStaff_(set, p, '근무표가 바뀌었어요',
 var done = value ? who + ' ' + markRo_(value) + ' 바꿨어요.' : who + ' 칸을 지웠어요.';
 if (fin && fin !== value) done += " 그날 출근 기록이 있어서 칸에는 '" + fin + "'(으)로 적혀 있어요.";
 if (subMsg) done += ' ' + subMsg;
+if (cover) done += ' 대타를 맡은 ' + cover + ' 님도 그대로 근무예요. 안 나와도 되면 [근무표]에서 ' + cover + ' 님 칸도 고쳐 주세요(원래 쉬는 날이었으면 휴무).';
 if (told) done += ' 본인에게 텔레그램으로 알렸어요.';
 else if (tell) done += p && p.tg ? ' 본인에게 텔레그램을 못 보냈어요. 따로 알려 주세요.' : ' 본인이 텔레그램 알림을 안 켜서 따로 알려 주세요.';
 res = adminGrid(cred, ym, store);
@@ -11155,8 +11359,27 @@ if (q) out[q.store] = true;
 return out;
 }
 
-function subCredited_(date, name) {
-return subRows_().some(function (r) { return r.date === date && r.name === name && /적립/.test(r.kind); });
+function subDay_(date, name, kind) {
+var n = 0;
+subRows_().forEach(function (r) { if (r.date === date && r.name === name && r.kind.indexOf(kind) >= 0) n += r.days; });
+return n;
+}
+
+function subCredited_(date, name) { return subDay_(date, name, '적립') > 0; }
+
+function dropCredit_(set, date, name, why) {
+var n = subDay_(date, name, '적립'), p = findStaff_(name);
+if (!(n > 0) || (p && offDayKnown_(p, date)) || (set.subMode === '휴무날·공휴일' && holidays_()[date])) return 0;
+addSub_(date, name, '적립', -n, why);
+return n;
+}
+
+function backCredit_(p, date) {
+var n = 0;
+subRows_().forEach(function (r) { if (r.date === date && r.name === p.name && /적립/.test(r.kind) && r.days < 0) n = -r.days; });
+if (!n || subCredited_(date, p.name) || !offDayKnown_(p, date) || !punchedIn_(date, p.name)) return 0;
+addSub_(date, p.name, '적립', n, '사장님이 근무표에서 다시 쉬는 날로 바꿈');
+return n;
 }
 
 function subMissed_(name, date) {
@@ -11316,7 +11539,7 @@ var PAGES = {
     "    return call('getHome', S.me.name, S.me.pin || S.pinFromMem ? pin : '').then(here(function (h) {\n      if (n < S.homeGot) return; // 더 뒤에 보낸 답을 이미 받았어요\n      S.homeGot = n;\n      // 보낸 뒤에 찍었으면(찍는 중이면) 그 결과가 맞아요. 시각 없는 가려진 답만 와 있으면 이 답을 써요\n      var old = n <= S.cut && !h.today.masked; // 버린 내 찍기 답보다 먼저 보낸 것(찍기 전 기록일 수 있어요): 안 쓰고 다시 받아요\n      var full = S.today && S.today.masked && !S.today.tIn && !S.today.tOut && !h.today.masked;\n      if (!old && !S.busy && (!S.today || S.loadedAt <= at || full)) {\n        S.today = keepTimes(h.today);\n        S.loadedAt = Date.now();\n        renderToday();\n      } else if (!old && (!S.today || full)) {\n        S.today = h.today; // 찍는 중이에요: 찍기가 실패해도 화면이 '불러오는 중'에 멈추지 않게 넣어만 둬요\n      }\n      S.homePartial = !h.requests || old; // 비밀번호 없이·틀린 채로 불러왔어요(퇴근 누락·인사 정보 안내 등이 빠져 있어요)\n      S.pinOk = !!h.requests && $('pin').value.trim() === pin; // 이 번호가 맞다고 확인됐어요\n      if (old && S.pinOk) again();\n      if (h.pinWrong && S.pinFromMem && $('pin').value.trim() === pin) {\n        // 폰에 기억된 옛 비밀번호예요(사장님이나 본인이 바꿈). 지워서 열 때마다 틀린 횟수가 쌓이지 않게 해요\n        mem.set('att:pin:' + S.me.name, null);\n        $('pin').value = '';\n        S.pinFromMem = false;\n        h.pinError = '이 폰에 기억된 비밀번호가 지금 비밀번호와 달라요. 새 비밀번호를 넣어주세요. (모르면 사장님께 물어보세요)';\n      }\n      $('weakPin').hidden = !h.weakPin;\n      renderMissOut(h.missingOut);\n      S.absent = h.absent || [];\n      renderAbsent(S.absent);\n      S.leave = h.leave || null;\n      S.late = h.late || null; // [늦어요]로 오늘 알린 것\n      renderNotices(h.notices || []);\n      renderWishBar(h.wish);\n      renderTg(h.tg, h.pre || null);\n      // 연 뒤에 비밀번호가 정해졌거나 비워졌어요. 방금 여기서 정한 뒤의 늦은 답은 버려요\n      if (!(h.first && S.pinAt > at) && (!!S.me.pin === !!h.first || h.first && S.pinFromMem)) { S.me.pin = !h.first; if (h.first) { mem.set('att:pin:' + S.me.name, null); $('pin').value = ''; S.pinFromMem = false; } renderPinBox(); }\n      if ('hr' in h) S.gate = { first: !!h.first, hr: !!h.hr, missing: h.hrMissing || [], wait: !!h.hrWait, block: h.hrBlock !== false };\n      renderGate();\n      if (h.requests) renderReqs(h.requests);\n      else if (h.pinError) {\n        $('myReqs').innerHTML = '<p class=\"hint\">' + esc(h.pinError) + '</p>';\n        $('swaps').innerHTML = '';\n" +
     "      } else if ($('pin').value.trim() === pin) loadReqs(); // 치는 중인 번호는 안 보내요\n    })).catch(here(function (e) { if (!(n < S.homeGot)) $('today').textContent = e.message; }));\n  }\n  function loadToday() { return loadHome(); }\n\n  /* 인사 정보를 다 넣기 전에는 출근 버튼 대신 안내(서버도 막아요). 퇴근 버튼은 그대로 */\n  function renderGate() {\n    var gt = S.gate || {};\n    var block = !!gt.block && (gt.hr || gt.wait);\n    var firstForm = block && gt.hr && !(S.me && S.me.pin); // 비밀번호가 없는 처음 온 직원: 양식에서 비밀번호도 정해요\n    $('hrGate').hidden = !block;\n    if (block) {\n      if (gt.wait) {\n        $('hrGateText').innerHTML = '<b>사장님 확인이 필요해요.</b> 같은 이름의 예전 기록이 있어서, 사장님이 확인하기 전에는 출근이 안 찍혀요. 사장님께 말씀해 주세요.';\n        $('hrGateGo').hidden = false;\n        $('hrGateGo').textContent = '다시 확인';\n      } else if (firstForm) {\n        $('hrGateText').innerHTML = '<b>처음이에요! 출근하기 전에 인사 정보를 한 번 넣어주세요(3분쯤).</b> 앞으로 쓸 비밀번호도 여기서 정해요. 준비물: 주민등록번호, 급여 받을 통장(계좌번호)';\n        $('hrGateGo').hidden = false;\n        $('hrGateGo').textContent = '시작하기';\n      } else {\n        $('hrGateText').innerHTML = '<b>출근 전에 인사 정보를 다 넣어주세요.</b> 다 넣어야 출근이 찍혀요.' + (gt.missing && gt.missing.length ? ' 아직: ' + esc(gt.missing.join(', ')) : '') +\n          '<br>매장에 왔으면 [출근]을 먼저 눌러 두세요. 누른 시각을 기억했다가 1시간 안에 다 넣으면 그 시각으로 찍혀요.';\n        $('hrGateGo').hidden = false;\n        $('hrGateGo').textContent = '인사 정보 넣기';\n      }\n    }\n    $('pinBox').hidden = firstForm;\n    $('pinHint').hidden = block || !!(S.me && S.me.pin); // '비밀번호를 정하고 출근을 누르세요'는 막혀 있지 않을 때만\n    $('btnIn').hidden = block && !(gt.hr && !gt.wait && S.me && S.me.pin); // 비밀번호가 있으면 눌러 볼 수 있어요(서버가 막고 처음 누른 시각을 기억해요)\n    $('btnOut').hidden = firstForm;\n    var soft = !!gt.hr && !gt.block; // [설정]에서 막지 않기로 했을 때: 안내만\n    $('hrBar').hidden = !soft;\n    if (soft) $('hrBarText').textContent = gt.missing && gt.missing.length ? '아직: ' + gt.missing.join(', ') : '급여·4대보험에 필요한 정보예요.';\n    renderAhead(); // 출근이 막혀 있으면 [늦어요]는 숨겨요\n  }\n  $('hrGateGo').addEventListener('click', function () {\n    if (S.gate && S.gate.wait) return loadHome(); // 사장님이 확인했는지 다시 봐요\n    openJoin(S.me && S.me.pin ? 'mine' : 'first');\n  });\n" +
     "\n  function renderMissOut(m) {\n    var box = $('missOut');\n    box.hidden = !m;\n    if (!m) return;\n    box.innerHTML = '<b>' + esc(m.date.slice(5).replace('-', '/')) + '(' + esc(m.dow) + ') 퇴근을 안 찍었어요.</b> 출근 ' + esc(m.tIn) +\n      '. 실제 퇴근 시간을 사장님께 알려주세요.<button class=\"sbtn go\" type=\"button\" id=\"missGo\">퇴근 시간 알려주기</button>';\n    $('missGo').onclick = function () {\n      if (REQ.kind) closeForm(); // 열려 있던 양식이 닫히지 않고 새로 열리게\n      openForm('fix');\n      $('fDateFix').value = m.date;\n      var out = document.querySelector('input[name=ftype][value=out]');\n      if (out) out.checked = true;\n      $('fReason').value = '퇴근 찍는 걸 깜빡함';\n      $('fTime').focus();\n      $('reqCard').scrollIntoView({ behavior: 'smooth', block: 'start' });\n    };\n  }\n\n  /* 공지: 안 읽은 것은 펼쳐 두고 [확인했어요], 읽은 것은 '지난 공지'로 접어 둬요 */\n  function renderNotices(list) {\n    S.notices = list;\n    var box = $('noticeBar');\n    var fresh = list.filter(function (n) { return !n.read; }), old = list.filter(function (n) { return n.read; });\n    box.hidden = !list.length;\n    if (!list.length) { box.innerHTML = ''; return; }\n    var item = function (n, btn) {\n      return '<div class=\"nt\"><div class=\"nh\"><b>공지</b> · ' + esc(n.by) + ' · ' + esc(String(n.at).slice(5, 10).replace('-', '/')) + '</div>' +\n        '<p class=\"nb\">' + esc(n.text) + '</p>' + (btn ? '<button class=\"sbtn go\" type=\"button\" data-nread=\"' + esc(n.id) + '\">확인했어요</button>' : '') + '</div>';\n    };\n    box.innerHTML = fresh.map(function (n) { return item(n, true); }).join('') +\n      (old.length ? '<details class=\"nt old\"' + (fresh.length ? '' : ' style=\"border-top:0;padding-top:0;margin-top:0\"') + '><summary>지난 공지 ' + old.length + '개</summary>' +\n        old.map(function (n) { return item(n, false); }).join('') + '</details>' : '');\n  }\n  $('noticeBar').addEventListener('click', function (e) {\n    var b = e.target.closest('[data-nread]');\n    if (!b) return;\n    var pin = $('pin').value.trim();\n    if (!pin) { alert('비밀번호를 먼저 넣어주세요.'); $('pin').focus(); return; }\n    b.disabled = true;\n" +
-    "    call('noticeRead', S.me.name, pin, b.getAttribute('data-nread')).then(here(renderNotices))\n      .catch(here(function (err) { b.disabled = false; alert(err.message); }));\n  });\n\n  /* 휴무표에 '결근?'으로 적힌 날: 일했으면 기록 정정, 못 나왔으면 월차·무급으로 바꿔 달라고 요청 */\n  function renderAbsent(list) {\n    var box = $('absBar');\n    box.hidden = !list.length;\n    if (!list.length) return;\n    box.innerHTML = list.map(function (a) {\n      var day = a.date.slice(5).replace('-', '/') + '(' + esc(a.dow) + ')';\n      return '<div class=\"abs\"><b>' + day + '이 휴무표에 \\'결근?\\'으로 적혔어요.</b> ' + a.until.slice(5).replace('-', '/') + '까지 알려주세요(그대로 두면 이번 달 만근이 깨져요).' +\n        '<div class=\"two\" style=\"margin-top:8px\"><button class=\"sbtn go\" type=\"button\" data-abs-fix=\"' + esc(a.date) + '\">일했어요 (시간 알려주기)</button>' +\n        '<button class=\"sbtn ghost\" type=\"button\" data-abs-off=\"' + esc(a.date) + '\">못 나왔어요 (월차·무급으로)</button></div></div>';\n    }).join('');\n  }\n  $('absBar').addEventListener('click', function (e) {\n    var fix = e.target.closest('[data-abs-fix]'), off = e.target.closest('[data-abs-off]');\n    if (!fix && !off) return;\n    if (REQ.kind) closeForm();\n    if (fix) {\n      openForm('fix');\n      $('fDateFix').value = fix.getAttribute('data-abs-fix');\n      var inEl = document.querySelector('input[name=ftype][value=in]');\n      if (inEl) inEl.checked = true; // 결근?은 출근 기록이 없어서 생겨요. 출근 시간을 알려줘야 지워져요\n      $('fReason').value = '출근 찍는 걸 깜빡함';\n      $('fTime').focus();\n    } else {\n      openForm('off');\n      // 남은 월차가 있으면 월차, 없으면 무급을 먼저 골라 둬요(바꿀 수 있어요)\n      var want = S.leave && S.leave.monthly > 0 ? '월차' : '무급';\n      var radio = document.querySelector('input[name=foff][value=\"' + want + '\"]');\n      if (radio) { radio.checked = true; radio.dispatchEvent(new Event('change')); }\n      $('fDate').min = kstDate(-14);\n      $('fDate').value = off.getAttribute('data-abs-off');\n      $('fReason').focus();\n    }\n    $('reqCard').scrollIntoView({ behavior: 'smooth', block: 'start' });\n  });\n\n" +
+    "    call('noticeRead', S.me.name, pin, b.getAttribute('data-nread')).then(here(renderNotices))\n      .catch(here(function (err) { b.disabled = false; alert(err.message); }));\n  });\n\n  /* 휴무표에 '결근?'으로 적힌 날: 일했으면 기록 정정, 못 나왔으면 월차·무급으로 바꿔 달라고 요청 */\n  function renderAbsent(list) {\n    var box = $('absBar');\n    box.hidden = !list.length;\n    if (!list.length) return;\n    box.innerHTML = list.map(function (a) {\n      var day = a.date.slice(5).replace('-', '/') + '(' + esc(a.dow) + ')';\n      return '<div class=\"abs\"><b>' + day + '이 휴무표에 \\'결근?\\'으로 적혔어요.</b> ' + a.until.slice(5).replace('-', '/') + '까지 알려주세요(그대로 두면 ' + Number(a.date.slice(5, 7)) + '월 만근이 깨져요).' +\n        '<div class=\"two\" style=\"margin-top:8px\"><button class=\"sbtn go\" type=\"button\" data-abs-fix=\"' + esc(a.date) + '\">일했어요 (시간 알려주기)</button>' +\n        '<button class=\"sbtn ghost\" type=\"button\" data-abs-off=\"' + esc(a.date) + '\">못 나왔어요 (월차·무급으로)</button></div></div>';\n    }).join('');\n  }\n  $('absBar').addEventListener('click', function (e) {\n    var fix = e.target.closest('[data-abs-fix]'), off = e.target.closest('[data-abs-off]');\n    if (!fix && !off) return;\n    if (REQ.kind) closeForm();\n    if (fix) {\n      openForm('fix');\n      $('fDateFix').value = fix.getAttribute('data-abs-fix');\n      var inEl = document.querySelector('input[name=ftype][value=in]');\n      if (inEl) inEl.checked = true; // 결근?은 출근 기록이 없어서 생겨요. 출근 시간을 알려줘야 지워져요\n      $('fReason').value = '출근 찍는 걸 깜빡함';\n      $('fTime').focus();\n    } else {\n      openForm('off');\n      // 남은 월차가 있으면 월차, 없으면 무급을 먼저 골라 둬요(바꿀 수 있어요)\n      var want = S.leave && S.leave.monthly > 0 ? '월차' : '무급';\n      var radio = document.querySelector('input[name=foff][value=\"' + want + '\"]');\n      if (radio) { radio.checked = true; radio.dispatchEvent(new Event('change')); }\n      $('fDate').min = kstDate(-14);\n      $('fDate').value = off.getAttribute('data-abs-off');\n      $('fReason').focus();\n    }\n    $('reqCard').scrollIntoView({ behavior: 'smooth', block: 'start' });\n  });\n\n" +
     "  function renderToday() {\n    var t = S.today;\n    renderAhead(); // [늦어요]·[오늘 못 나가요]: 근무하는 날 출근 전에만\n    if (staleDay()) {\n      // 앱을 켜 둔 채 날짜가 바뀌었어요. 어제 기록 때문에 출근 버튼이 잠기면 안 돼요\n      $('today').textContent = '날짜가 바뀌었어요. 오늘 기록을 다시 불러오는 중…';\n      $('btnIn').disabled = false;\n      $('btnOut').disabled = false;\n      return;\n    }\n    var parts = [t.sIn ? '오늘 근무 <b>' + esc(t.sIn) + (t.sOut ? ' ~ ' + esc(t.sOut) : ' 출근') + '</b>' : '오늘은 쉬는 날이에요'];\n    if (t.tIn) parts.push('출근 <b>' + esc(t.tIn) + '</b>');\n    if (t.tOut) parts.push('퇴근 <b>' + esc(t.tOut) + '</b>');\n    $('today').innerHTML = parts.join(' · ');\n    $('btnIn').disabled = !!t.tIn;\n    $('btnOut').disabled = false;\n  }\n\n  /* 다른 앱에 갔다 오거나 켜 둔 채 시간이 지나면 다시 불러와요: 날짜가 바뀌었으면 바로, 5분이 넘었으면 오늘 기록만 조용히 */\n  /* 비밀번호 확인 전(가린) 오늘 기록이면, 같은 날 이미 받아 둔 출근·퇴근 시각은 그대로 둬요 */\n  function keepTimes(t) {\n    if (t && t.masked && S.today && S.today.date === t.date) { t.tIn = S.today.tIn; t.tOut = S.today.tOut; }\n    return t;\n  }\n  function again() { S.loadedAt = S.triedAt = 0; freshen(); } // 바로 다시 받아요\n  function freshen() {\n    if (!S.me || S.busy || document.hidden || $('me').hidden) return;\n    var stale = staleDay();\n    var gated = !!(S.gate && S.gate.block && (S.gate.hr || S.gate.wait)); // 인사 정보 때문에 출근이 막혀 있어요\n    if (!stale && !gated && Date.now() - S.loadedAt < 5 * 60 * 1000) return;\n    if (Date.now() - S.triedAt < 20000) return; // 너무 자주 안 불러요\n    S.triedAt = Date.now();\n    if (gated && $('reqForm').hidden && $('pinChange').hidden) { loadHome(); return; } // 사장님이 인사 카드를 채웠는지 다시 봐요\n    if (stale) {\n      renderToday();\n      if (Date.now() - (S.resultAt || 0) > 5 * 60 * 1000) $('result').hidden = true; // 방금 띄운 결과(자정 넘긴 퇴근 안내 등)는 그대로 둬요\n      if ($('reqForm').hidden && $('pinChange').hidden) { loadHome(); return; }\n    }\n    var at = Date.now();\n    // 출근·퇴근 시각은 비밀번호가 맞을 때만 와요. 확인된 번호만 보내요(틀린 번호로 여러 번 불러 잠기지 않게)\n" +
     "    call('getToday', S.me.name, S.pinOk ? $('pin').value.trim() : '').then(here(function (t) {\n      if (S.busy || S.loadedAt > at) return; // 보낸 뒤에 찍었거나 더 새 기록을 받았으면 버려요\n      S.today = keepTimes(t);\n      S.loadedAt = Date.now();\n      renderToday();\n    })).catch(function () { /* 다음에 다시 해요 */ });\n  }\n  $('pin').addEventListener('input', function () { S.pinFromMem = false; S.pinOk = false; }); // 직접 넣은 번호는 '기억된 번호'가 아니에요(맞는지도 아직 몰라요)\n  document.addEventListener('visibilitychange', freshen);\n  window.addEventListener('pageshow', freshen);\n  window.addEventListener('focus', freshen);\n  setInterval(freshen, 60000);\n\n  /* 위치: 새로 잡은 것만 여러 번 받아 튄 값은 빼요(pickFix). 25m 안 두 번이면 바로, 늦어도 8초 */\n  function fixOf(p) {\n    var age = Math.round((Date.now() - p.timestamp) / 1000);\n    if (!isFinite(age) || age < 0 || age > 86400) age = 0; // 폰 시계가 이상하면 나이는 안 봐요\n    return { lat: p.coords.latitude, lng: p.coords.longitude, acc: p.coords.accuracy, age: age, at: p.timestamp };\n  }\n  function gapM(a, b) {\n    var dy = (a.lat - b.lat) * 111320, dx = (a.lng - b.lng) * 111320 * Math.cos(a.lat * Math.PI / 180);\n    return Math.sqrt(dx * dx + dy * dy);\n  }\n  // 오차 good m 안(없으면 전부)에서 서로 가까운(두 오차 합, 최대 50m) 값이 가장 많은 것 → 오차 작은 것 → 나중 것\n  function pickFix(list, good) {\n    var pool = list.filter(function (f) { return f.acc <= good; });\n    if (!pool.length) pool = list;\n    var best = null, top = -1;\n    pool.forEach(function (f) {\n      var votes = pool.filter(function (g) { return gapM(f, g) <= Math.min(50, f.acc + g.acc); }).length;\n      if (votes > top || (votes === top && (f.acc < best.acc || (f.acc === best.acc && f.at > best.at)))) { best = f; top = votes; }\n    });\n    return best ? { fix: best, votes: top } : null;\n  }\n  function locate(onFix) {\n    return new Promise(function (ok, no) {\n      var geo = navigator.geolocation;\n      if (!geo) return no({ code: 0 });\n      var list = [], done = false, id = null, timers = [], t2 = false, t3 = false;\n      function stop() {\n" +
     "        done = true;\n        if (id != null) geo.clearWatch(id);\n        timers.forEach(clearTimeout);\n      }\n      function give(f) { var o = {}; for (var k in f) o[k] = f[k]; o.n = Math.max(list.length, 1); ok(o); }\n      function finish() {\n        if (done) return;\n        stop();\n        var b = pickFix(list, 25);\n        if (b) return give(b.fix);\n        // 정밀 위치를 못 잡았어요: 대략 위치로 한 번 더(10초 안에 잡은 것까지만)\n        geo.getCurrentPosition(function (p) { give(fixOf(p)); }, no, { enableHighAccuracy: false, timeout: 8000, maximumAge: 10000 });\n      }\n      function check() {\n        if (done) return;\n        var b = pickFix(list, 25);\n        if (!b) return;\n        if ((b.votes >= 2 && b.fix.acc <= 25) || (t2 && b.fix.acc <= 25) || (t3 && b.fix.acc <= 60)) finish();\n      }\n      id = geo.watchPosition(function (p) {\n        if (done) return;\n        var f = fixOf(p);\n        if (f.age > 15) return; // 예전에 잡아 둔 위치는 안 써요\n        if (list.some(function (g) { return g.at === f.at && g.lat === f.lat && g.lng === f.lng; })) return; // 같은 값이 또 왔어요\n        list.push(f);\n        if (list.length > 12) list.shift();\n        var b = pickFix(list, 25);\n        if (onFix && b) onFix(b.fix, list.length);\n        check();\n      }, function (e) {\n        if (done) return;\n        if (e && e.code === 1) { stop(); return no(e); } // 권한 거부는 다시 물어도 소용없어요\n        finish(); // 위치를 못 잡음·시간 초과: 지금까지 가장 나은 값, 없으면 대략 위치로\n      }, { enableHighAccuracy: true, timeout: 10000, maximumAge: 0 });\n      timers.push(setTimeout(function () { t2 = true; check(); }, 2000), setTimeout(function () { t3 = true; check(); }, 3000), setTimeout(finish, 8000));\n    });\n  }\n  /* 위치 줄: 재는 중 · 찍힘('가산까지 35m · 오차 ±12m') · 막힘 */\n  function gpsLine(text, kind) {\n    var el = $('gpsLine');\n" +
@@ -11435,4 +11658,4 @@ var PAGES = {
     "    return call.apply(null, [fn, A.cred].concat(args)).then(function (r) {\n      var info = r.info || r;\n      A.info = info;\n      renderSettings(info);\n      $('tgMsg').textContent = typeof okText === 'function' ? okText(r) : okText;\n    }).catch(function (e) {\n      $('tgMsg').className = 'msg bad';\n      $('tgMsg').textContent = e.message;\n    }).then(function () {\n      // '텔레그램 알림이 안 가요' 빨간 띠도 바로 다시 봐요(고쳤으면 사라지고, 안 되면 새 이유가 보여요)\n      if (fn === 'adminTelegramCheck' || $('health').querySelector('[data-health-key=\"tg\"]')) return loadToday();\n    });\n  }\n  $('tgCheck').addEventListener('click', function () {\n    tgRun('adminTelegramCheck', [], '연결돼 있어요! 텔레그램에 시험 메시지를 보냈어요.');\n  });\n  $('tgSave').addEventListener('click', function () {\n    var t = $('tgToken').value.trim();\n    if (!t) { $('tgMsg').className = 'msg bad'; $('tgMsg').textContent = '토큰을 붙여넣어 주세요.'; return; }\n    tgRun('adminTelegram', [t], function (r) {\n      $('tgToken').value = '';\n      showTgCode(r);\n      return '저장했어요' + (r.bot ? ' (@' + r.bot + ')' : '') + '. [텔레그램 열기]로 봇을 열어 [시작]을 누른 뒤 [연결 확인]을 누르세요.';\n    });\n  });\n  $('tgLink').addEventListener('click', function () {\n    tgRun('adminTelegramLink', [], function () {\n      A.tgCode = null;\n      $('tgCodeBox').hidden = true;\n      return '연결됐어요! 텔레그램에 시험 메시지를 보냈어요.';\n    });\n  });\n  $('tgOff').addEventListener('click', function () {\n    if (!confirm('텔레그램 알림을 끌까요? 메일 주소가 있으면 메일로 알림이 가요.')) return;\n    tgRun('adminTelegramOff', [], '텔레그램 연결을 끊었어요.');\n  });\n\n  $('logout').addEventListener('click', function () {\n    if (!confirm('이 폰에서 로그아웃할까요? 다음에 들어올 때 비밀번호를 다시 넣어야 해요.')) return;\n    ss('att:admin', null);\n" +
     "    ls('att:admin', null);\n    ls('att:admToday', null);\n    ss('att:typed', null);\n    location.reload();\n  });\n\n  var saved = ss('att:admin') || ls('att:admin');\n  if (saved) {\n    var cred = saved;\n    if (saved.charAt(0) === '{') { try { cred = JSON.parse(saved); } catch (e) { cred = null; } }\n    if (cred && typeof cred === 'object' && cred.name) setMode('mgr');\n    if (cred) showSaved(cred); // 마지막으로 본 [오늘]을 먼저(최신 내용이 오면 바꿔요)\n    login(cred);\n  }\n\n  /* 오늘 탭을 보고 있으면 1분마다 저절로 새로고침 */\n  setInterval(function () {\n    if (A.cred && current === 'today' && document.visibilityState === 'visible') loadToday(true);\n  }, 60000);\n</script>\n</body>\n</html>\n",
 };
-// ───── 여기가 끝이에요 (코드 버전 3d156a0b) ─────
+// ───── 여기가 끝이에요 (코드 버전 74ab97b9) ─────
