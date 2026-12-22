@@ -16,11 +16,11 @@ export function normalizeQuery(text) {
   return String(text).replace(QUERY_DROP, '').toUpperCase();
 }
 
-/** 붙여 넣은 글 → 번호 목록: 줄·쉼표로 나누고 맞춘 뒤 빈 것·겹친 것을 빼요(처음 차례를 지켜요). */
+/** 붙여 넣은 글 → 번호 목록: 줄·쉼표·탭(엑셀의 옆 칸)으로 나누고 맞춘 뒤 빈 것·겹친 것을 빼요(처음 차례를 지켜요). */
 export function splitNumbers(text) {
   const out = [];
   const seen = new Set();
-  for (const part of String(text).split(/[\n,]/)) {
+  for (const part of String(text).split(/[\n\t,]/)) {
     const n = normalizeQuery(part);
     if (n && !seen.has(n)) {
       seen.add(n);

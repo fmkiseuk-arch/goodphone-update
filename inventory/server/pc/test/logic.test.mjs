@@ -29,6 +29,9 @@ test('splitNumbers: 줄·쉼표로 나누고 서버처럼 맞춰요', () => {
   assert.deepEqual(splitNumbers(' 0000001\r\ntestsn0001, 0000-002\n\n0000001\t'),
     ['0000001', 'TESTSN0001', '0000002']);
   assert.deepEqual(splitNumbers(' \n , '), []);
+  // 엑셀에서 옆으로 나란한 칸을 붙이면 사이가 탭이에요(최종 점검 PCSTOCK-7). 번호 안의 빈칸은 지금처럼 빼고 하나로 봐요.
+  assert.deepEqual(splitNumbers('1000201\t1000202\r\n1000203'), ['1000201', '1000202', '1000203']);
+  assert.deepEqual(splitNumbers('1000 201'), ['1000201']);
 });
 
 test('costText: 입고가 — 있으면 원, 없으면 거절된 폰만 \'없음\'이고 나머지는 [원가 대기] 목록과 같이 \'원가 대기\'', () => {

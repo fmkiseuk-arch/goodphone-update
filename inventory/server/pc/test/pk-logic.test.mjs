@@ -3,7 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   pkSkipRows, pkHeadline, pkBadRowText, pkFileError, pkChoicesBody, pkCanCommit, pkAskText, pkDoneText,
-  pkImportCells, fileNameOf, bytesToBase64, pkNoModelText, pkListNote,
+  pkImportCells, fileNameOf, bytesToBase64, pkNoModelText, pkListNote, pkGotPick,
 } from '../pk-logic.js';
 import { menuFor, tabsFor, eventText } from '../logic.js';
 
@@ -108,4 +108,11 @@ test('pkListNote: 목록 대량입고 파일은 200묶음까지', () => {
   assert.equal(pkListNote(1), '');
   assert.equal(pkListNote(200), '');
   assert.equal(pkListNote(201), '한 번에 200묶음까지 받아요. 날짜를 좁혀 주세요');
+});
+
+test('pkGotPick: 받은 파일에 든 묶음 가운데 지금 목록에 있는 것만, 받은 차례대로', () => {
+  assert.deepEqual(pkGotPick(['c', 'a', 'b'], ['a', 'b']), ['a', 'b'], '새로 확인한 c는 받은 파일에 없어요');
+  assert.deepEqual(pkGotPick(['b'], ['a', 'b']), ['b'], '다른 데서 먼저 표시한 a는 빼요');
+  assert.deepEqual(pkGotPick(['c'], ['a', 'b']), []);
+  assert.deepEqual(pkGotPick(['a', 'b'], []), [], '파일을 받기 전이에요');
 });

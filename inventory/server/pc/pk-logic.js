@@ -117,3 +117,12 @@ export function pkListNote(n) {
   if (n > PK_FILE_MAX) return `한 번에 ${PK_FILE_MAX}묶음까지 받아요. 날짜를 좁혀 주세요`;
   return '';
 }
+
+/**
+ * 받은 대량입고 파일에 든 묶음(got) 가운데 지금 목록(ids)에 있는 것, 받은 차례대로. 받은 뒤 목록에 새 묶음이 늘거나 다른
+ * 데서 먼저 표시해도, 파일에 든 묶음만 '폰클 넣음'으로 표시하게요.
+ */
+export function pkGotPick(ids, got) {
+  const now = new Set(ids);
+  return got.filter(id => now.has(id));
+}

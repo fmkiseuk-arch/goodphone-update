@@ -1,7 +1,8 @@
 // 묶음 보기: 머리(거래처·받은 방식·송장·결제·비고·위치) · 늘 위에 붙는 작업 줄([확인]·[반려]·[다음 묶음]·요약·막힘) ·
 // 모델별 입고가 · 폰 표 · [번호 복사]·[표 복사]·통신사 한꺼번에·폰클 넣음 · 기록.
-// 칸을 바꾸면 그 칸만 서버에 보내고 답으로 다시 그려요. 폰 한 대의 답은 그 줄만 제자리에서 고쳐서, 사람이 쓰고
-// 있는 칸의 커서와 글은 그대로예요. 서버가 준 글은 모두 h(=textContent)나 value로만 넣어요.
+// 칸을 바꾸면 그 칸만 서버에 보내고 답으로 다시 그려요. 폰 한 대의 답은 그 줄만 제자리에서 고치고, 묶음을 통째로 다시
+// 그릴 때도 커서가 있는 글 칸은 떼지 않고 둘레만 바꿔서, 사람이 쓰고 있는 칸의 커서와 글은 그대로예요. 서버가 준 글은
+// 모두 h(=textContent)나 value로만 넣어요.
 import { api } from './api.js';
 import { h, clear, askText, askYes, toast } from './dom.js';
 import {
@@ -11,7 +12,7 @@ import {
 import { openNaming } from './view-naming.js';
 import {
   batchSummary, summaryText, costHint, bulkCarrier, REASONS, modelGroups, lastCostOf, lastText, copyTable, nextPending,
-  pkText, staleAutoCost, unitEditable, unitNameable, modelUnits, pkListPick,
+  pkText, pkAgainText, staleAutoCost, unitEditable, unitNameable, modelUnits, pkListPick,
 } from './intake-extra.js';
 import { unitActionBar } from './unit-actions.js';
 import { downloadPkFile } from './view-pkimport.js';
@@ -84,9 +85,25 @@ export async function renderBatch(root, ctx) {
   }
   suppliers = suppliers.suppliers || [];
 
-  async function reload() {
+  // 사람이 글을 친 칸들. 커서만 두고 아직 안 친 칸은 다시 그릴 때 서버 값으로 맞춰도 돼요(draw).
+  const typed = new WeakSet();
+  root.addEventListener('input', ev => typed.add(ev.target));
+
+  /** 이 화면에서 지금 커서가 있는 글 칸, 없으면 null. */
+  function focusBox() {
+    const el = document.activeElement;
+    return el && el.tagName === 'INPUT' && el.type === 'text' && root.contains(el) ? el : null;
+  }
+
+  /** 요청을 보낼 때 커서가 있던 글 칸과 그 글(Enter로 보내면 커서가 그 칸에 남아요), 없으면 null. draw의 sent예요. */
+  function sentBox() {
+    const el = focusBox();
+    return el && { el, text: el.value };
+  }
+
+  async function reload(sent) {
     try {
-      draw(await api('GET', path));
+      draw(await api('GET', path), sent);
     } catch (e) {
       toast(e.message);
     }
@@ -94,14 +111,15 @@ export async function renderBatch(root, ctx) {
 
   /** 바꾸는 요청 하나: 성공하면 답(또는 다시 읽은 묶음)으로 그리고, 실패하면 글을 띄우고 다시 그려요. */
   async function change(method, p, body, after) {
+    const sent = sentBox();
     try {
       const r = await api(method, p, body);
       if (after) after(r);
-      if (r && Array.isArray(r.units) && r.batch_id === view.batch_id) draw(r);
-      else await reload();
+      if (r && Array.isArray(r.units) && r.batch_id === view.batch_id) draw(r, sent);
+      else await reload(sent);
     } catch (e) {
       toast(e.message);
-      await reload();
+      await reload(sent);
     }
   }
 
@@ -173,12 +191,13 @@ export async function renderBatch(root, ctx) {
 
   /** 폰 한 대 고치기: 답으로 그 줄만 고치고, 실패하면 글을 띄우고 묶음을 다시 그려요. */
   async function patchUnit(u, body) {
+    const sent = sentBox();
     let r;
     try {
       r = await api('PATCH', `/units/${u.unit_id}`, body);
     } catch (e) {
       toast(e.message);
-      await reload();
+      await reload(sent);
       return;
     }
     if (r && r.unit_id === u.unit_id && putUnit(r)) await refreshAside();
@@ -372,8 +391,8 @@ export async function renderBatch(root, ctx) {
         id: `${idp}-cost`, type: 'text', inputmode: 'numeric', autocomplete: 'off', class: 'money',
         value: u.cost === null ? '' : String(u.cost), placeholder: hint,
       });
-      // 안내 없는 빈 칸은 '채울 칸' 표시예요.
-      const need = () => cost.classList.toggle('need', cost.value.trim() === '' && hint === '');
+      // 안내 없는 빈 칸은 '채울 칸' 표시예요(안내는 draw가 칸을 둔 채 바꾸기도 해서 칸에 있는 것을 봐요).
+      const need = () => cost.classList.toggle('need', cost.value.trim() === '' && !cost.placeholder);
       need();
       cost.addEventListener('input', need);
       cost.addEventListener('keydown', moveCost);
@@ -473,7 +492,8 @@ export async function renderBatch(root, ctx) {
     clear(slot);
     const btn = nextButton();
     if (btn) slot.append(btn);
-    if (focusNext && btn) btn.focus();
+    // 그사이 글 칸을 치고 있으면 커서를 빼앗지 않아요(빼앗으면 치다 만 글이 저장돼요).
+    if (focusNext && btn && !focusBox()) btn.focus();
     focusNext = false;
   }
 
@@ -484,6 +504,9 @@ export async function renderBatch(root, ctx) {
       type: 'button', class: 'primary', disabled: !state.enabled,
       on: {
         click: async () => {
+          // 적고 [넣기]를 안 한 값은 [확인]이 쓰지 않아요. 모르고 확인하면 출고가가 들어가서 먼저 물어요(최종 점검 PCSTOCK-2).
+          const left = modelGroups(view.units).some(g => g.empty.length && (typedCosts.get(g.model.model_id) ?? '').trim());
+          if (left && !(await askYes('모델별 입고가에 적은 값을 아직 안 넣었어요. 그대로 확인할까요?'))) return;
           confirmBtn.disabled = true;
           try {
             const r = await api('POST', `${path}/confirm`, {});
@@ -493,6 +516,7 @@ export async function renderBatch(root, ctx) {
             toast(e.message);
           }
           await reload();
+          confirmBtn.disabled = false; // 다시 읽기도 끊기면 이 단추가 화면에 그대로 남아요.
           ctx.refreshTitle();
         },
       },
@@ -509,14 +533,22 @@ export async function renderBatch(root, ctx) {
         },
       },
     }, '반려') : null;
-    const sum = summaryText(batchSummary(v.units, ruleOf(v)));
+    // 다 확인한 묶음: 요약은 이동중 · 판매 폰까지 들어온 폰 모두라 모델별 입고가 · [최근 확인]의 합계와 같고, 빨간 막힘 글 대신
+    // 한 줄만 보여요(최종 점검 HANDOFFICE-11). 확인 전에 팔린 폰이 남아 있으면 아직 확인할 것이 있는 묶음이에요.
+    const finished = v.state === 'confirmed' && (v.confirm_blockers || []).includes('not_pending');
+    const counted = finished ? v.units.filter(u => u.state !== 'rejected').map(u => ({ ...u, state: 'stock' })) : v.units;
+    const sum = summaryText(batchSummary(counted, ruleOf(v)));
+    // 다시 확인했다는 폰클 줄은 폰 표 아래라 화면 밖이에요. 늘 보이는 이 줄에서도 알려요(최종 점검 SRVOFFICE-2).
+    const again = finished && pkAgainText(v);
     return h('div', { class: 'batch-bar' },
       h('div', { class: 'row' }, confirmBtn, rejectBtn, h('span', { class: 'next-slot' }, nextButton())),
       h('p', { class: 'bar-sum' },
         sum.models ? h('span', { class: 'bar-models' }, sum.models) : null,
         sum.carriers ? h('span', { class: 'bar-carriers' }, sum.carriers) : null,
         h('span', { class: 'bar-cost' }, sum.cost)),
-      state.reasons.length ? h('ul', { class: 'blocked' }, state.reasons.map(r => h('li', {}, r))) : null);
+      again ? h('p', { class: 'notice bar-done' }, '폰클에 넣은 뒤에 다시 확인한 묶음이에요. 아래 폰클 줄을 봐 주세요')
+        : finished ? h('p', { class: 'muted bar-done' }, '이미 확인한 묶음이에요')
+        : state.reasons.length ? h('ul', { class: 'blocked' }, state.reasons.map(r => h('li', {}, r))) : null);
   }
 
   /**
@@ -547,12 +579,23 @@ export async function renderBatch(root, ctx) {
     const area = h('div', { class: 'copy-area' });
     const rows = groups.map((g, i) => {
       const key = g.model.model_id;
-      const input = h('input', {
-        id: `mc-${i}`, type: 'text', inputmode: 'numeric', autocomplete: 'off', class: 'money',
+      // 커서가 있던 칸은 다시 그려도 그 칸이 그대로 남아서(draw), 단추는 누를 때 화면에 있는 이 모델의 칸을 써요.
+      const box = () => root.querySelector(`input[data-model="${key}"]`);
+      const mc = h('input', {
+        id: `mc-${i}`, type: 'text', inputmode: 'numeric', autocomplete: 'off', class: 'money', 'data-model': key,
         'aria-label': `${modelText(g.model)} 입고가`, value: typedCosts.get(key) ?? '',
-        on: { input: () => typedCosts.set(key, input.value) },
+        on: {
+          input: () => typedCosts.set(key, mc.value),
+          // [원가 대기]처럼 Enter가 [넣기]예요. 이 칸은 다시 그려도 남아서 지금 옆에 있는 단추를 눌러요(최종 점검 PCSTOCK-2).
+          keydown: ev => {
+            if (ev.key !== 'Enter' || ev.isComposing) return;
+            ev.preventDefault();
+            mc.parentNode.querySelector('.mc-apply').click();
+          },
+        },
       });
       const fill = n => {
+        const input = box();
         input.value = String(n);
         typedCosts.set(key, input.value);
         input.focus();
@@ -560,13 +603,14 @@ export async function renderBatch(root, ctx) {
       const price = g.model.release_price;
       const last = lastCostOf(v.last_costs, g.model);
       const applyBtn = h('button', {
-        type: 'button',
+        type: 'button', class: 'mc-apply',
         on: {
           click: async () => {
             if (!g.empty.length) {
               toast('빈 입고가가 없어요');
               return;
             }
+            const input = box();
             const cost = parseMoney(input.value);
             if (cost === null || Number.isNaN(cost)) {
               toast('입고가는 숫자로 넣어 주세요');
@@ -581,17 +625,21 @@ export async function renderBatch(root, ctx) {
               input.focus();
               return;
             }
+            const sent = { el: input, text: input.value };
             try {
               const r = await api('POST', '/cost-wait/apply', { unit_ids: g.empty, cost });
-              typedCosts.delete(key);
+              if (typedCosts.get(key) === sent.text) typedCosts.delete(key); // 답을 기다리는 사이 새로 친 값은 둬요.
               const skipped = (r.skipped || []).length;
               toast(`${r.updated}대에 넣었어요${skipped ? ` · 건너뜀 ${skipped}대` : ''}`);
             } catch (e) {
               toast(e.message);
             }
-            await reload();
+            await reload(sent);
+            applyBtn.disabled = false; // 다시 읽기도 끊기면 이 단추가 화면에 그대로 남아요.
             const next = root.querySelector(`#mc-${i + 1}`);
-            if (next) next.focus();
+            // 그사이 다른 칸을 치고 있거나 이 모델에 안 넣은 값(다시 친 값 · 못 넣은 값)이 있으면 커서를 빼앗지 않아요.
+            const at = focusBox();
+            if (next && !typedCosts.has(key) && (!at || at === input)) next.focus();
           },
         },
       }, '넣기');
@@ -605,7 +653,7 @@ export async function renderBatch(root, ctx) {
       }, '번호 복사');
       return h('div', { class: 'mc-row' },
         h('span', { class: 'mc-name' }, `${modelText(g.model)} · ${g.units.length}대 · 빈 ${g.empty.length}`),
-        input,
+        mc,
         price !== null && price !== undefined
           ? h('button', { type: 'button', on: { click: () => fill(price) } }, '출고가로') : null,
         last ? h('span', { class: 'mc-last' }, lastText(last)) : null,
@@ -655,7 +703,9 @@ export async function renderBatch(root, ctx) {
         type: 'button', on: { click: () => change('POST', `${path}/pk-done`, { done: true }) },
       }, '폰클에 넣었어요'), fileBtn);
     }
-    return h('div', { class: 'row pk-row' }, h('span', { class: 'pk-done' }, text), fileBtn, clearBtn());
+    const again = pkAgainText(v);
+    return [h('div', { class: 'row pk-row' }, h('span', { class: 'pk-done' }, text), fileBtn, clearBtn()),
+      again ? h('p', { class: 'notice pk-again' }, again) : null];
   }
 
   /** 표 아래 단추 줄: [번호 복사]·[표 복사]·[목록으로] · 통신사 한꺼번에 · 폰클 줄 · 관리자 되돌리기. 누를 때의 묶음(view)을 써요. */
@@ -721,20 +771,52 @@ export async function renderBatch(root, ctx) {
       : h('p', { class: 'empty' }, '기록이 없어요');
   }
 
-  function draw(v) {
+  /** 화면의 box는 떼지 않고 그 둘레(윗마디들의 형제까지 모두)를 새로 그린 next의 것으로 바꿔요. same은 next 안의 같은 칸이에요. */
+  function swapAround(box, same, next) {
+    for (let a = box, b = same; a !== root && b !== next; a = a.parentNode, b = b.parentNode) {
+      while (a.previousSibling) a.previousSibling.remove();
+      while (a.nextSibling) a.nextSibling.remove();
+      while (b.previousSibling) a.parentNode.prepend(b.previousSibling);
+      while (b.nextSibling) a.parentNode.append(b.nextSibling);
+    }
+  }
+
+  /**
+   * 묶음을 모두 그려요. 글 칸에 커서가 있으면 그 칸은 화면에서 떼지 않고 둘레만 바꿔요: 떼면 브라우저가 치다 만 글을
+   * '다 적었다'고 알려서 잘린 입고가가 저장되고, 나머지 글자는 사라졌어요(최종 점검 HANDOFFICE-1 · PCSTOCK-1).
+   * sent는 이 답을 부른 칸과 그때의 글이에요(sentBox): 그 뒤로 더 치지 않았으면 그 칸도 서버 값으로 맞춰요.
+   */
+  function draw(v, sent) {
     view = v;
     asideGen += 1; // 늦게 온 표 밖 그리기는 버려요.
-    clear(root);
     const table = h('table', { class: 'units' },
       h('thead', {}, h('tr', {},
         ['번호', '라벨 사진', '모델', '통신사', '상태', '입고가', '비고', '손입력', ''].map(t => h('th', {}, t)))),
       h('tbody', {}, v.units.map(unitRow)));
-    barEl = drawBar(v);
-    costsEl = drawModelCosts(v);
-    eventsEl = drawEvents(v);
     // 넓은 표는 제 상자 안에서만 옆으로 넘겨요(390px 폰에서 페이지가 밀리지 않게).
-    root.append(drawHead(v), barEl, costsEl, h('div', { class: 'scroll' }, table), drawActions(v), h('h2', {}, '기록'),
-      eventsEl);
+    const next = h('div', {}, drawHead(v), drawBar(v), drawModelCosts(v), h('div', { class: 'scroll' }, table),
+      drawActions(v), h('h2', {}, '기록'), drawEvents(v));
+    // 모델별 입고가의 차례(mc-n)는 무리가 늘면 바뀌어서, 그 칸은 모델로 찾아요.
+    const box = focusBox();
+    const same = box && next.querySelector(box.dataset.model ? `input[data-model="${box.dataset.model}"]` : `#${box.id}`);
+    if (same) {
+      swapAround(box, same, next);
+      box.id = same.id;
+      box.placeholder = same.placeholder;
+      if (!typed.has(box) || (sent && sent.el === box && sent.text === box.value)) {
+        typed.delete(box);
+        box.className = same.className;
+        // 앞뒤 빈칸만 다르면(떼고 저장해요) 그대로 둬요: 골라 두면 이어 친 글이 저장된 앞 글을 지워요.
+        if (box.value.trim() !== same.value.trim()) {
+          box.value = same.value;
+          box.select(); // 이어서 치면 이 값 뒤에 붙지 않고 새 값이 돼요.
+        }
+      }
+    } else {
+      clear(root);
+      root.append(...next.children);
+    }
+    [, barEl, costsEl, , , , eventsEl] = root.children;
     loadNext();
   }
 

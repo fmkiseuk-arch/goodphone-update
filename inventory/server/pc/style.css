@@ -168,8 +168,18 @@ dialog input { width: 100%; }
 .ask-title { margin: 0 0 8px; font-weight: 600; }
 .buttons { display: flex; justify-content: flex-end; gap: 8px; margin-top: 16px; }
 .toast {
-  position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%);
+  position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%); width: max-content; max-width: calc(100vw - 32px);
   padding: 10px 18px; border-radius: 8px; background: var(--ink); color: #fff; z-index: 10;
+}
+/* 이어 뜬 알림은 겹치지 않게 쌓아요: 새 알림이 맨 아래, 앞 알림은 한 칸씩 위예요. */
+.toast:has(~ .toast) { bottom: 76px; }
+.toast:has(~ .toast ~ .toast) { bottom: 128px; }
+.toast:has(~ .toast ~ .toast ~ .toast) { bottom: 180px; }
+/* 좁은 화면에서는 긴 알림이 두 줄이라 한 칸을 더 높여요. */
+@media (max-width: 760px) {
+  .toast:has(~ .toast) { bottom: 99px; }
+  .toast:has(~ .toast ~ .toast) { bottom: 174px; }
+  .toast:has(~ .toast ~ .toast ~ .toast) { bottom: 249px; }
 }
 
 /* 개통실 화면 */
@@ -181,8 +191,11 @@ label.inline { display: inline-flex; align-items: center; gap: 4px; margin: 0; }
 .fields input, .fields select { width: 100%; }
 .batch-meta, .marks { margin: 4px 0; }
 .marks { color: var(--warn-ink); }
-table.units input.money, input.money { width: 110px; text-align: right; }
+input.money { width: 110px; text-align: right; }
+table.units input.money { width: 170px; } /* 빈 칸의 '확인하면 1,319,000원'이 다 보이는 너비예요. */
 table.units td input[type="text"] { min-width: 90px; }
+/* 1280 화면: 입고가 칸을 넓힌 만큼 비고 칸을 줄여서 표가 옆으로 밀리지 않아요. */
+@media (max-width: 1340px) { table.units input[id$="-note"] { width: 180px; } }
 .number { font-family: ui-monospace, "Cascadia Mono", Consolas, monospace; font-weight: 600; }
 .state { color: var(--bad); font-weight: 600; }
 img.thumb { max-width: 96px; max-height: 96px; cursor: zoom-in; border: 1px solid var(--line); border-radius: 4px; }
@@ -195,7 +208,7 @@ img.photo-big { max-width: 80vw; max-height: 75vh; display: block; }
 .bar-sum { margin: 6px 0 0; font-size: 13px; color: var(--muted); }
 .bar-sum span + span::before { content: ' | '; color: var(--field); }
 .bar-cost { color: var(--ink); font-weight: 600; }
-.batch-bar ul.blocked { margin: 6px 0 0; }
+.batch-bar ul.blocked, .batch-bar .bar-done { margin: 6px 0 0; }
 .next-slot:empty { display: none; }
 .batch-bar .next-slot { margin-left: auto; }
 /* 화면 U3: 모델별 입고가 상자 · 폰클 줄 */

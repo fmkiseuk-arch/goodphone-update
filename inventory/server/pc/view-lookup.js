@@ -4,6 +4,7 @@ import { h } from './dom.js';
 import {
   splitNumbers, unitStateText, modelText, carrierText, supplierText, eventLine, costText,
 } from './logic.js';
+import { lostZero } from './intake-extra.js';
 import { photoCell } from './view-batch.js';
 import { unitActionBar } from './unit-actions.js';
 
@@ -49,7 +50,8 @@ export async function renderLookup(root, ctx) {
       nodes = [];
       for (const res of r.results || []) {
         nodes.push(h('h3', {}, res.query));
-        if (!res.units.length) nodes.push(h('p', { class: 'empty' }, '찾지 못했어요'));
+        const none = lostZero(res.query) ? '찾지 못했어요. 갤럭시 번호는 7자리예요. 엑셀에서 앞의 0이 빠졌는지 봐요' : '찾지 못했어요';
+        if (!res.units.length) nodes.push(h('p', { class: 'empty' }, none));
         else nodes.push(...res.units.map(u => unitBlock(u, ctx, again)));
       }
     } catch (e) {

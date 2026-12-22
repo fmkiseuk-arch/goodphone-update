@@ -226,6 +226,18 @@ describe('통신사 한꺼번에 · 다음 묶음 · 폰클', () => {
     assert.equal(X.pkText({ pk_done_at: at(2026, 12, 17, 15), pk_done_by: '사무실(왕) 박시험' }),
       '폰클 넣음 · 사무실(왕) 박시험 · 12-17 15:00');
   });
+  test('폰클에 넣은 뒤에 다시 확인한 묶음 알림(최종 점검 SRVOFFICE-2)', () => {
+    const v = (confirmed, pk, state = 'confirmed') => ({ state, confirmed, pk_done_at: pk });
+    const again = X.pkAgainText(v({ by: '사무실 박시험', at: 200 }, 100));
+    assert.ok(again.startsWith('폰클에 넣은 뒤에 다시 확인한 묶음이에요'), again);
+    assert.ok(again.includes('이번에 확인한 폰만'), '묶음을 통째로 다시 올리면 나머지 폰이 두 번 들어가요');
+    assert.equal(X.pkAgainText(v({ by: '사무실 박시험', at: 100 }, 200)), '', '확인하고 나서 넣은 보통 묶음이에요');
+    assert.equal(X.pkAgainText(v({ by: '사무실 박시험', at: 200 }, null)), '', '아직 안 넣은 묶음이에요');
+    assert.equal(X.pkAgainText(v(null, 100)), '');
+    assert.equal(X.pkAgainText({ state: 'confirmed', pk_done_at: 100 }), '');
+    assert.equal(X.pkAgainText(v({ by: '사무실 박시험', at: 200 }, 100, 'pending')), '', '다시 확인하기 전이에요');
+    assert.equal(X.pkAgainText({ ...v({ by: '사무실 박시험', at: 200 }, 100), flags: ['test'] }), '', '시험 묶음은 폰클에 넣지 않아요');
+  });
   test('목록의 폰클 칸: 시험 묶음은 넣음 표시와 상관없이 \'시험\'(점검 MFLOWSTOCK-7)', () => {
     assert.equal(X.pkCellText({ flags: [], pk_done_at: null }), '안 넣음');
     assert.equal(X.pkCellText({ flags: ['place_guess'], pk_done_at: 5 }), '넣음');

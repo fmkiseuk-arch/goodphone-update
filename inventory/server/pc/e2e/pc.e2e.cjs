@@ -458,6 +458,21 @@ async function main() {
       const two = await page.locator('tr', { hasText: '0000002' }).getAttribute('data-unit');
       const hint = await page.locator(`#u${one}-cost`).getAttribute('placeholder');
       check(hint === '확인하면 319,000원', `0000001 입고가 안내가 '${hint}'예요`);
+      // 안내 글이 칸 안에 다 보이고(백만 원이 넘어도), 넓힌 칸 때문에 표가 옆으로 밀리지 않아요(최종 점검 HANDOFFICE-8).
+      const fit = await page.locator(`#u${one}-cost`).evaluate(e => {
+        const st = getComputedStyle(e);
+        const pen = document.createElement('canvas').getContext('2d');
+        pen.font = st.font;
+        const side = k => parseFloat(st[`border${k}Width`]) + parseFloat(st[`padding${k}`]);
+        const room = e.offsetWidth - side('Left') - side('Right');
+        const wrap = e.closest('.scroll');
+        return {
+          cut: ['확인하면 319,000원', '확인하면 1,319,000원'].filter(t => pen.measureText(t).width > room),
+          slides: wrap.scrollWidth > wrap.clientWidth,
+        };
+      });
+      check(fit.cut.length === 0, `입고가 안내가 칸에서 잘려요(${fit.cut.join(' · ')})`);
+      check(!fit.slides, '묶음의 폰 표가 옆으로 밀려요');
       check(await page.locator(`#u${two}-cost`).evaluate(e => e.classList.contains('need')),
         '이름 없는 0000002 입고가 칸이 채울 칸 표시가 아니에요');
     }
@@ -514,9 +529,25 @@ async function main() {
       await zeroAsk.getByRole('button', { name: '아니요', exact: true }).click();
       await zeroAsk.waitFor({ state: 'detached' });
       check((await page.locator(`#u${two}-cost`).inputValue()) === '', '[아니요] 뒤에도 0원이 들어갔어요');
+      // 적고 아직 [넣기]를 안 한 값이 있으면 [확인]이 먼저 물어요(안 물으면 이 거래처는 출고가가 조용히 들어가요, 최종 점검 PCSTOCK-2).
       await page.locator('#mc-0').fill('300000');
-      await box.getByRole('button', { name: '넣기', exact: true }).click();
+      const posts = [];
+      const onPost = r => { if (r.method() === 'POST') posts.push([new URL(r.url()).pathname.replace(/^.*\//, ''), r.postDataJSON()]); };
+      page.on('request', onPost);
+      await page.locator('.batch-bar').getByRole('button', { name: '확인', exact: true }).click();
+      const leftAsk = page.locator('dialog[open]');
+      await leftAsk.getByText('모델별 입고가에 적은 값을 아직 안 넣었어요. 그대로 확인할까요?', { exact: true }).waitFor();
+      await leftAsk.getByRole('button', { name: '아니요', exact: true }).click();
+      await leftAsk.waitFor({ state: 'detached' });
+      await page.getByRole('heading', { name: '묶음 · 확인 대기', exact: true }).waitFor();
+      check(posts.length === 0, `[아니요] 뒤에도 요청을 보냈어요(${JSON.stringify(posts)})`);
+      check((await page.locator('#mc-0').inputValue()) === '300000', '[아니요] 뒤 적어 둔 입고가가 사라졌어요');
+      // [원가 대기]처럼 Enter가 [넣기]예요. 넣고 나면 [확인]은 묻지 않아요(8번 걸음).
+      await page.locator('#mc-0').press('Enter');
       await page.getByText('1대에 넣었어요', { exact: true }).waitFor();
+      check(JSON.stringify(posts) === JSON.stringify([['apply', { unit_ids: [Number(two)], cost: 300000 }]]),
+        `Enter가 [넣기]를 한 번 하지 않았어요(${JSON.stringify(posts)})`);
+      page.off('request', onPost);
       await page.waitForFunction(id => {
         const el = document.getElementById(`u${id}-cost`);
         return el !== null && el.value === '300000';
@@ -619,6 +650,225 @@ async function main() {
     }
     await page.locator('ul.events').getByText('폰클에 넣음').first().waitFor();
 
+    step = '8-1b. 묶음을 다시 그리는 답이 와도 치던 칸은 그대로: 잘린 값이 저장되거나 글자가 사라지지 않아요';
+    {
+      // 최종 점검 HANDOFFICE-1 · PCSTOCK-1: 송장 답이 오며 화면을 다시 그리면 치다 만 입고가('310')가 저장되고 나머지 글자는 사라졌어요.
+      const batchPath = `/pc/api/batches/${encodeURIComponent(batchId)}`;
+      const patches = [];
+      const onRequest = r => {
+        if (r.method() === 'PATCH') patches.push([new URL(r.url()).pathname, r.postDataJSON()]);
+      };
+      page.on('request', onRequest);
+      const sentTo = p => patches.filter(([at]) => at === p).map(([, body]) => body);
+      /** 그 주소의 요청을 붙잡아 둬요. 돌려주는 함수를 부르면 놓아 주고, 화면이 그 답으로 다시 그려질 때까지 기다려요. */
+      const hold = async (method, pathname) => {
+        let release;
+        const gate = new Promise(resolve => { release = resolve; });
+        const pattern = `**${pathname}`;
+        const handler = async route => {
+          if (route.request().method() === method) await gate;
+          await route.continue();
+        };
+        await page.route(pattern, handler);
+        return async () => {
+          await page.evaluate(() => { document.querySelector('.batch-bar').__gp_old = true; });
+          release();
+          await page.waitForFunction(() => {
+            const bar = document.querySelector('.batch-bar');
+            return bar !== null && bar.__gp_old !== true;
+          });
+          await page.unroute(pattern, handler);
+        };
+      };
+      /** 칸을 눌러 있던 글을 모두 고른 뒤 쳐요(사람처럼 한 글자씩). */
+      const typeInto = async (id, text) => {
+        await page.locator(`#${id}`).click();
+        await page.keyboard.press('Control+A');
+        await page.keyboard.type(text);
+      };
+      /** 치던 칸이 커서를 그대로 갖고 있는지 본 뒤, 마저 치고 Tab으로 나가요. 그 답까지 기다려요. */
+      const finish = async (id, rest, pathname, why) => {
+        const now = await page.evaluate(() => document.activeElement.id);
+        check(now === id, `${why}: 치던 칸이 커서를 잃었어요(지금 '${now || '없음'}')`);
+        const saved = page.waitForResponse(r => r.request().method() === 'PATCH' && new URL(r.url()).pathname === pathname);
+        await page.keyboard.type(rest);
+        await page.keyboard.press('Tab');
+        check((await saved).status() === 200, `${why}: 저장하지 못했어요`);
+      };
+      const batchNow = () => page.evaluate(async p => (await fetch(p, { cache: 'no-store' })).json(), batchPath);
+      const costNow = async id => (await batchNow()).units.find(u => String(u.unit_id) === id).cost;
+
+      // ① 송장을 고치고 바로 입고가 칸으로 가서 쳐요. 송장의 답은 치는 도중에 와요.
+      let go = await hold('PATCH', batchPath);
+      await page.locator('#b-tracking').fill('T-100');
+      await typeInto(`u${id1}-cost`, '310');
+      await go();
+      check((await page.locator('#b-tracking').inputValue()) === 'T-100', '송장이 새 값으로 그려지지 않았어요');
+      await finish(`u${id1}-cost`, '000', unitPath(id1), '송장 뒤 입고가');
+      check(JSON.stringify(sentTo(unitPath(id1))) === JSON.stringify([{ cost: 310000 }]),
+        `입고가를 한 번에 다 친 값으로 보내지 않았어요(${JSON.stringify(sentTo(unitPath(id1)))})`);
+      check((await costNow(id1)) === 310000, '송장 뒤에 친 입고가가 서버에 다 들어가지 않았어요');
+
+      // ② 송장을 고치고 바로 묶음 비고를 쳐요(같은 머리 안의 칸).
+      patches.length = 0;
+      go = await hold('PATCH', batchPath);
+      await page.locator('#b-tracking').fill('T-101');
+      await typeInto('b-note', '상자');
+      await go();
+      await finish('b-note', ' 두 개', batchPath, '송장 뒤 묶음 비고');
+      check(JSON.stringify(sentTo(batchPath)) === JSON.stringify([{ tracking_no: 'T-101' }, { note: '상자 두 개' }]),
+        `묶음 비고를 한 번에 다 친 글로 보내지 않았어요(${JSON.stringify(sentTo(batchPath))})`);
+      check((await batchNow()).note === '상자 두 개', '송장 뒤에 친 묶음 비고가 서버에 다 들어가지 않았어요');
+
+      // ②-1 빈칸으로 끝난 글을 Enter로 보내요(앞뒤 빈칸은 떼고 저장해요). 답이 온 뒤 이어 친 글이 저장된 앞 글을 지우지 않아요.
+      for (const [id, key, text, rest] of [['b-note', 'note', '상자 ', '세 개'], ['b-tracking', 'tracking_no', 'T-102 ', '9']]) {
+        patches.length = 0;
+        go = await hold('PATCH', batchPath);
+        await typeInto(id, text);
+        await page.keyboard.press('Enter');
+        await go();
+        await finish(id, rest, batchPath, '빈칸으로 끝난 글을 보낸 뒤');
+        check(JSON.stringify(sentTo(batchPath)) === JSON.stringify([{ [key]: text.trim() }, { [key]: text + rest }]),
+          `이어 친 글이 저장된 앞 글을 지웠어요(${JSON.stringify(sentTo(batchPath))})`);
+        check((await batchNow())[key] === text + rest, '빈칸 뒤에 이어 친 글이 서버에 다 들어가지 않았어요');
+      }
+
+      // ③ 1번 줄에 너무 큰 값을 넣고 Enter, 2번 줄을 치는 사이 거절 답이 와요. 1번 줄은 저장된 값으로 돌아가요.
+      patches.length = 0;
+      go = await hold('PATCH', unitPath(id1));
+      await typeInto(`u${id1}-cost`, '3100000000');
+      await page.keyboard.press('Enter');
+      await page.keyboard.type('320');
+      await go();
+      await finish(`u${id2}-cost`, '000', unitPath(id2), '윗줄이 거절된 뒤 입고가');
+      check(JSON.stringify(sentTo(unitPath(id2))) === JSON.stringify([{ cost: 320000 }]),
+        `2번 줄 입고가를 한 번에 다 친 값으로 보내지 않았어요(${JSON.stringify(sentTo(unitPath(id2)))})`);
+      check((await page.locator(`#u${id1}-cost`).inputValue()) === '310000',
+        `거절된 1번 줄이 저장된 값으로 돌아가지 않았어요(${await page.locator(`#u${id1}-cost`).inputValue()})`);
+
+      // ④ 맨 아랫줄에서 Enter로 보낸 값이 거절되면 커서가 그 칸에 있어도 저장된 값으로 돌아가요.
+      go = await hold('PATCH', unitPath(id2));
+      await typeInto(`u${id2}-cost`, '3200000000');
+      await page.keyboard.press('Enter');
+      await go();
+      check((await page.locator(`#u${id2}-cost`).inputValue()) === '320000',
+        `거절된 맨 아랫줄이 저장된 값으로 돌아가지 않았어요(${await page.locator(`#u${id2}-cost`).inputValue()})`);
+
+      // ⑤ 이름을 붙인 뒤 묶음을 다시 읽는 사이 다른 줄 입고가를 쳐요.
+      patches.length = 0;
+      await page.locator(`tr[data-unit="${id1}"]`).getByRole('button', { name: '이름 바꾸기', exact: true }).click();
+      const dlg = page.locator('dialog.naming');
+      await dlg.getByRole('button', { name: '고르기' }).first().waitFor();
+      go = await hold('GET', batchPath);
+      await dlg.getByRole('button', { name: '고르기' }).first().click();
+      await dlg.waitFor({ state: 'detached' });
+      await typeInto(`u${id2}-cost`, '330');
+      await page.evaluate(id => { document.querySelector(`tr[data-unit="${id}"]`).__gp_old = true; }, id1);
+      await go();
+      await finish(`u${id2}-cost`, '000', unitPath(id2), '이름을 붙인 뒤 입고가');
+      check(JSON.stringify(sentTo(unitPath(id2))) === JSON.stringify([{ cost: 330000 }]),
+        `이름을 붙인 뒤 입고가를 한 번에 다 친 값으로 보내지 않았어요(${JSON.stringify(sentTo(unitPath(id2)))})`);
+      check((await costNow(id2)) === 330000, '이름을 붙인 뒤에 친 입고가가 서버에 다 들어가지 않았어요');
+      check(await page.evaluate(id => document.querySelector(`tr[data-unit="${id}"]`).__gp_old !== true, id1),
+        '이름을 붙인 줄이 다시 그려지지 않았어요');
+      await page.locator(`tr[data-unit="${id1}"]`).getByText(MODEL_TEXT, { exact: true }).waitFor();
+
+      // ⑥ 모델별 입고가 [넣기]의 답을 기다리며 다른 줄 입고가를 쳐요. 모델 두 줄에 입고가가 빈 묶음처럼 보이게 답만 바꿔요
+      // (진짜 폰은 입고가가 있어서 서버의 [넣기]는 건너뛰기만 해요).
+      let seen = b => {
+        for (const u of b.units) u.cost = null;
+        const other = b.units.find(u => String(u.unit_id) === id2);
+        other.model = { ...other.model, model_id: 990001, model_name: 'GP-T002N' };
+      };
+      const onBatch = async route => {
+        if (route.request().method() !== 'GET') return route.fallback();
+        const response = await route.fetch();
+        const json = await response.json();
+        seen(json);
+        return route.fulfill({ response, json });
+      };
+      await page.route(`**${batchPath}`, onBatch);
+      const applyPath = '/pc/api/cost-wait/apply';
+      patches.length = 0;
+      await page.reload();
+      await page.locator('#mc-1').waitFor();
+      go = await hold('POST', applyPath);
+      await typeInto('mc-0', '300000');
+      await page.keyboard.press('Enter');
+      await typeInto(`u${id2}-cost`, '340');
+      await go();
+      await finish(`u${id2}-cost`, '000', unitPath(id2), '[넣기]의 답이 온 뒤 입고가');
+      check(JSON.stringify(sentTo(unitPath(id2))) === JSON.stringify([{ cost: 340000 }]),
+        `[넣기]의 답이 온 뒤 입고가를 한 번에 다 친 값으로 보내지 않았어요(${JSON.stringify(sentTo(unitPath(id2)))})`);
+      // 답이 오기 전에 같은 칸을 고쳐 치면 나머지 글자도 그 칸에 들어가요. 고쳐 치지 않았으면 다음 모델 칸으로 가요(PCSTOCK-2).
+      await page.reload();
+      await page.locator('#mc-1').waitFor();
+      go = await hold('POST', applyPath);
+      await typeInto('mc-0', '300000');
+      await page.keyboard.press('Enter');
+      await typeInto('mc-0', '29');
+      await go();
+      await page.keyboard.type('0000');
+      const modelCosts = await page.locator('.model-costs input.money').evaluateAll(els => els.map(e => e.value));
+      check(JSON.stringify(modelCosts) === JSON.stringify(['290000', '']),
+        `고쳐 치던 모델별 입고가가 다음 모델 칸으로 넘어갔어요(${JSON.stringify(modelCosts)})`);
+      await page.keyboard.press('Enter');
+      await page.waitForFunction(() => document.activeElement.id === 'mc-1');
+
+      // ⑦ [확인] 뒤 [다음 묶음]을 찾는 답이 늦게 와도 치던 칸에서 커서를 빼앗지 않아요. [확인]은 서버에 보내지 않고 답만 줘요.
+      // 폰클에 넣은 뒤 다시 확인한 묶음이라, 늘 보이는 작업 줄이 그렇다고 알려요(SRVOFFICE-2).
+      let confirmed = false;
+      let showNext;
+      const nextGate = new Promise(resolve => { showNext = resolve; });
+      seen = b => {
+        if (confirmed) b.confirmed = { ...b.confirmed, at: b.pk_done_at + 60_000 };
+        else Object.assign(b, { state: 'pending', confirm_blockers: [] });
+      };
+      const onConfirm = route => {
+        confirmed = true;
+        return route.fulfill({ json: { state: 'confirmed', stock_count: 2, sold_count: 0, cost_wait_count: 0 } });
+      };
+      const onList = async route => {
+        if (!confirmed) return route.fallback();
+        await nextGate;
+        return route.fulfill({ json: { batches: [{ batch_id: 'b-next', registered_at: 0, mine: false }] } });
+      };
+      const listUrl = /\/pc\/api\/batches\?state=pending$/;
+      await page.route(`**${batchPath}/confirm`, onConfirm);
+      await page.route(listUrl, onList);
+      patches.length = 0;
+      await page.reload();
+      await page.locator('.batch-bar').getByRole('button', { name: '확인', exact: true }).click();
+      const again = page.locator('.batch-bar .notice');
+      await again.waitFor();
+      check((await again.innerText()).startsWith('폰클에 넣은 뒤에 다시 확인한 묶음이에요'), `작업 줄의 글이 달라요(${await again.innerText()})`);
+      check(await again.evaluate(e => {
+        const r = e.getBoundingClientRect();
+        return r.top >= 0 && r.bottom <= window.innerHeight;
+      }), '다시 확인한 묶음이라는 알림이 화면 밖이에요');
+      await typeInto(`u${id2}-cost`, '350');
+      showNext();
+      await page.locator('.next-slot .next-batch').waitFor();
+      await finish(`u${id2}-cost`, '000', unitPath(id2), '[다음 묶음]이 나온 뒤 입고가');
+      check(JSON.stringify(sentTo(unitPath(id2))) === JSON.stringify([{ cost: 350000 }]),
+        `[다음 묶음]이 나온 뒤 입고가를 한 번에 다 친 값으로 보내지 않았어요(${JSON.stringify(sentTo(unitPath(id2)))})`);
+      await page.unroute(listUrl, onList);
+      await page.unroute(`**${batchPath}/confirm`, onConfirm);
+      await page.unroute(`**${batchPath}`, onBatch);
+      await page.reload();
+      await page.locator('.batch-bar').getByText('이미 확인한 묶음이에요', { exact: true }).waitFor();
+
+      // 뒤 단계가 쓰는 값으로 되돌려요.
+      page.off('request', onRequest);
+      for (const [sel, value, pathname] of [[`#u${id1}-cost`, '250000', unitPath(id1)], [`#u${id2}-cost`, '260000', unitPath(id2)],
+        ['#b-tracking', '', batchPath], ['#b-note', BAD_NOTE, batchPath]]) {
+        const saved = page.waitForResponse(r => r.request().method() === 'PATCH' && new URL(r.url()).pathname === pathname);
+        await page.locator(sel).fill(value);
+        await page.keyboard.press('Tab');
+        check((await saved).status() === 200, `${sel} 값을 되돌리지 못했어요`);
+      }
+    }
+
     step = '8-2. 최근 확인: 폰클 칸 · 합계 · 폰클·날짜·거래처 거르기 · 링크로 열기';
     await page.getByRole('link', { name: '최근 확인', exact: true }).click();
     {
@@ -643,6 +893,20 @@ async function main() {
       await page.locator('.list-filter').getByRole('button', { name: '보기', exact: true }).click();
       await rows.first().waitFor();
       check((await rows.count()) === 1, `2026-12-04 하루 줄이 ${await rows.count()}개예요`);
+      // 거꾸로 고른 날짜와 92일보다 오래된 날짜는 까닭을 알려 주고, 거래처 고르기는 그대로예요(최종 점검 HANDOFFICE-10).
+      const suppliers = await page.locator('#lf-supplier option').count();
+      for (const [from, to, why] of [
+        ['2026-12-04', '2026-12-01', '끝 날짜가 시작 날짜보다 앞이에요'], ['2026-08-01', '2026-12-04', '최근 92일 안에서 골라 주세요'],
+      ]) {
+        await page.locator('#lf-from').fill(from);
+        await page.locator('#lf-to').fill(to);
+        await page.locator('.list-filter').getByRole('button', { name: '보기', exact: true }).click();
+        await page.locator('#app').getByText(why, { exact: true }).waitFor();
+        check(suppliers > 1 && (await page.locator('#lf-supplier option').count()) === suppliers, `'${why}' 뒤 거래처 고르기가 줄었어요`);
+      }
+      await page.locator('#lf-from').fill('2026-12-04');
+      await page.locator('.list-filter').getByRole('button', { name: '보기', exact: true }).click();
+      await rows.first().waitFor();
       await page.locator('#lf-supplier').selectOption({ label: '시험거래처' });
       await empty.waitFor();
       await page.locator('#lf-supplier').selectOption('');
@@ -787,6 +1051,49 @@ async function main() {
       });
       await page.getByText('1대에 넣었어요', { exact: true }).waitFor();
       check((await page.locator('#cost-paste').inputValue()) === '', '넣은 뒤 다시 그린 붙여넣기 칸이 비지 않았어요');
+
+      // 못 넣으면 붙여 넣은 글 · 미리 보기 · 다른 무리에 치던 입고가가 그대로고, 넣은 뒤에는 못 찾은 번호와 치던 값이 보던 자리에 남아요
+      // (최종 점검 PCSTOCK-6). 넣기 요청은 여기서도 서버에 보내지 않아요.
+      const paste = page.locator('#cost-paste');
+      const out = page.locator('.paste-result');
+      const putBtn = out.getByRole('button', { name: '넣기', exact: true });
+      const typedBox = page.locator('section.cost-group input.money').first();
+      const lines = `${left}\t123000\nT000009\t123000`;
+      await typedBox.fill('870000');
+      await paste.fill(lines);
+      await page.getByRole('button', { name: '미리 보기', exact: true }).click();
+      await putBtn.waitFor();
+      let status = 503;
+      const onApply = route => {
+        if (route.request().postDataJSON().apply !== true) return route.fallback();
+        const body = status === 200
+          ? { applied: true, matched: [{ unit_id: 0, number: left, cost: 123000 }], has_value: [], not_found: ['T000009'], bad_lines: [] }
+          : { error: { code: 'busy', message: '지금은 넣을 수 없어요' } };
+        return route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) });
+      };
+      await page.route('**/pc/api/cost-wait/paste', onApply);
+      await putBtn.click();
+      await page.getByText('지금은 넣을 수 없어요', { exact: true }).waitFor();
+      check((await paste.inputValue()) === lines, '못 넣었는데 붙여 넣은 글이 사라졌어요');
+      check((await typedBox.inputValue()) === '870000', '못 넣었는데 다른 무리에 치던 입고가가 사라졌어요');
+      check(await putBtn.isEnabled(), '못 넣은 뒤 [넣기]를 다시 누를 수 없어요');
+      status = 200;
+      await putBtn.click();
+      await out.getByText('넣음 1 · 이미 있음 0 · 못 찾음 1 · 못 읽음 0', { exact: true }).waitFor();
+      await page.unroute('**/pc/api/cost-wait/paste', onApply);
+      check((await paste.inputValue()) === '' && (await putBtn.count()) === 0, '넣은 뒤 붙여 넣은 글이나 [넣기]가 남아 있어요');
+      check((await typedBox.inputValue()) === '870000', '넣은 뒤 다른 무리에 치던 입고가가 사라졌어요');
+      const missing = out.locator('tr', { hasText: 'T000009' }).getByText('못 찾음', { exact: true });
+      check(await missing.evaluate(e => {
+        const r = e.getBoundingClientRect();
+        return r.top >= 0 && r.bottom <= window.innerHeight;
+      }), '넣은 뒤 화면이 위로 올라가 못 찾은 번호가 안 보여요');
+      // 그 번호를 보며 마저 칠 수 있게, 붙여넣기 칸에 치기 시작해도 남아요.
+      await paste.click();
+      await page.keyboard.type('0');
+      check(await missing.isVisible(), '붙여넣기 칸에 한 글자 치자 못 찾은 번호가 사라졌어요');
+      await paste.fill('');
+      await typedBox.fill('');
     }
 
     step = '9-4. 표에서 그 줄만 저장: 모델 표 · 거래처 · 출고가 없는 것만 · 붙여넣기 뒤 채우기';
@@ -1139,6 +1446,13 @@ async function main() {
       await transitRow().getByRole('button', { name: '불량으로', exact: true }).waitFor();
       check((await page.locator(`#u${tid}-cost`).inputValue()) === '255000', '다시 열자 이동중 폰의 고친 입고가가 사라졌어요');
       await page.locator('ul.events').getByText('입고가: 250,000원 → 255,000원').first().waitFor();
+      // 다 확인한 묶음의 작업 줄은 이동중 폰까지 세고, 빨간 막힘 글 대신 한 줄만 보여요(최종 점검 HANDOFFICE-11).
+      const doneBar = page.locator('.batch-bar');
+      await doneBar.getByText('이미 확인한 묶음이에요', { exact: true }).waitFor();
+      check((await doneBar.locator('.bar-models').innerText()).endsWith(' 2대')
+        && (await doneBar.locator('.bar-cost').innerText()).endsWith('합계 515,000원'),
+      `확인한 묶음의 요약이 이동중 폰을 빠뜨려요(${await doneBar.locator('.bar-sum').innerText()})`);
+      check((await doneBar.locator('ul.blocked').count()) === 0, '확인한 묶음의 작업 줄에 빨간 막힘 글이 있어요');
       // [표 복사]는 반려만 빼고 모두예요(이동중 0000001도 한 줄). 모델별 [번호 복사]도 같아요.
       const before = await page.evaluate(() => navigator.clipboard.readText());
       await page.locator('.batch-actions').getByRole('button', { name: '표 복사', exact: true }).click();
@@ -1147,6 +1461,29 @@ async function main() {
         `이동중 폰이 있는 묶음의 [표 복사] 글이 달라요(${lines.length}줄)`);
       await page.locator('section.model-costs .mc-row').first().getByRole('button', { name: '번호 복사', exact: true }).click();
       await page.locator('.toast', { hasText: '번호 2개를 복사했어요' }).first().waitFor();
+      // 이어 뜬 알림은 서로 가리지 않아요: 새 알림이 맨 아래이고 앞 알림은 위로 올라가요(최종 점검 HANDOFFICE-7).
+      await page.locator('.batch-actions').getByRole('button', { name: '표 복사', exact: true }).click();
+      await page.locator('.batch-actions').getByRole('button', { name: '번호 복사', exact: true }).click();
+      await page.waitForFunction(() => document.querySelectorAll('.toast').length > 1);
+      const tops = await page.locator('.toast').evaluateAll(els => els.slice(-4).map(e => {
+        const r = e.getBoundingClientRect();
+        return [Math.round(r.top), Math.round(r.bottom)];
+      }));
+      check(tops.every(([, bottom], i) => i === tops.length - 1 || bottom <= tops[i + 1][0]),
+        `이어 뜬 알림이 겹쳐 보여요(${JSON.stringify(tops)})`);
+      // 폰처럼 좁은 화면에서 긴 알림이 이어 떠도 앞 알림을 가리지 않아요.
+      const wide = page.viewportSize();
+      await page.setViewportSize({ width: 390, height: 800 });
+      const covered = await page.evaluate(async () => {
+        const { toast } = await import('/pc/dom.js');
+        document.querySelectorAll('.toast').forEach(e => e.remove());
+        toast('이 모델은 출고가가 이미 1,000,000원이에요. 모델 표에서 고쳐 주세요');
+        toast('입고가 1,000,000원은 바꾸기 전 모델 출고가로 저절로 들어간 값이에요. 맞는지 봐 주세요');
+        const [a, b] = [...document.querySelectorAll('.toast')].map(e => e.getBoundingClientRect());
+        return Math.round(a.bottom - b.top);
+      });
+      check(covered <= 0, `좁은 화면에서 새 알림이 앞 알림을 ${covered}px 가려요`);
+      await page.setViewportSize(wide);
       // 뒤 단계를 위해 입고가를 되돌려요.
       const back = patched();
       await page.locator(`#u${tid}-cost`).fill('250000');
@@ -5854,7 +6191,14 @@ async function main() {
       await pp.locator('table.pk-stores tbody tr', { hasText: '가상매장' }).waitFor();
       await pp.locator('.pk-bad-rows summary').click();
       await pp.getByText('5번 줄: 번호 모양이 맞지 않아요', { exact: true }).waitFor();
+      // 위치를 고르다 터널이 502를 한 번 줘도(서버의 오류 글이 없는 답) 고른 위치가 남고, [다시 해 보기]로 이어서 해요(최종 점검 HANDOFFICE-5).
+      await pp.route('**/pc/api/pk-import/preview',
+        route => route.fulfill({ status: 502, contentType: 'text/html', body: '<p>502 Bad Gateway</p>' }), { times: 1 });
       await pp.locator('#pk-store-0').selectOption({ label: '창동' });
+      const retry = pp.locator('#pk-msg').getByRole('button', { name: '다시 해 보기', exact: true });
+      await retry.waitFor();
+      check((await pp.locator('#pk-store-0').evaluate(e => e.selectedOptions[0].textContent)) === '창동', '502 답 한 번에 고른 위치가 사라졌어요');
+      await retry.click();
       await pp.waitForFunction(() => {
         const b = document.getElementById('pk-commit');
         return b !== null && !b.disabled;
@@ -5908,13 +6252,71 @@ async function main() {
       const [dl2] = await Promise.all([pp.waitForEvent('download'), listFile.click()]);
       const got2 = fs.readFileSync(await dl2.path());
       check(got2[0] === 0x50 && got2[1] === 0x4b, '목록 대량입고 파일이 xlsx(zip)가 아니에요');
-      await pp.locator('#lf-pk-done').waitFor({ state: 'visible' });
+      const doneBtn = pp.locator('#lf-pk-done');
+      await doneBtn.waitFor({ state: 'visible' });
+      check((await doneBtn.innerText()) === '이 목록 모두 폰클에 넣었어요', `받은 뒤 단추 글이 달라요(${await doneBtn.innerText()})`);
       await shot(pp, 'pk-list');
-      await pp.locator('#lf-pk-done').click();
-      await ask.getByText(/묶음 모두 폰클에 넣었다고 표시할까요\?$/).waitFor();
+      // 파일을 받은 뒤 다른 PC가 묶음 하나를 더 확인해요. 그 묶음은 받은 파일에 없어서 넣음으로 표시하면 안 돼요(최종 점검 SRVOFFICE-1 · PCSTOCK-5).
+      const listRows = pp.locator('table.list tbody tr');
+      const had = await listRows.count();
+      const added = await pp.evaluate(async () => {
+        const call = async (method, p, body) => {
+          const r = await fetch(`/pc/api${p}`, {
+            method, cache: 'no-store', ...(body ? { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) } : {}),
+          });
+          if (!r.ok) throw new Error(`${method} ${p.split('/')[1]} ${r.status}`);
+          return r.json();
+        };
+        const list = await call('GET', '/batches?state=pending');
+        const b = await call('GET', `/batches/${list.batches[0].batch_id}`);
+        const sup = (await call('GET', '/suppliers')).suppliers.find(x => x.active);
+        const name = (await call('GET', '/models?q=SM-A175N')).model_names[0];
+        await call('PATCH', `/batches/${b.batch_id}`, { supplier_id: sup.supplier_id });
+        for (const u of b.units) {
+          await call('POST', `/units/${u.unit_id}/model`, { model_id: name.colours[0].model_id, rebind: false });
+          await call('PATCH', `/units/${u.unit_id}`, { carrier: 'SKT' });
+        }
+        await call('POST', `/batches/${b.batch_id}/confirm`, {});
+        return b.batch_id;
+      });
+      await pp.locator('.list-filter').getByRole('button', { name: '최근 2주', exact: true }).click();
+      await listRows.nth(had).waitFor();
+      await doneBtn.waitFor({ state: 'visible' });
+      check((await doneBtn.innerText()) === `받은 파일의 ${had}묶음 폰클에 넣었어요`, `목록이 늘어난 뒤 단추 글이 달라요(${await doneBtn.innerText()})`);
+      await pp.locator('.pk-list-row').getByText('나머지 1묶음은 받은 파일에 없어요', { exact: true }).waitFor();
+      await doneBtn.click();
+      await ask.getByText(`${had}묶음 모두 폰클에 넣었다고 표시할까요?`, { exact: true }).waitFor();
+      await ask.getByRole('button', { name: '예' }).click();
+      await pp.waitForFunction(() => document.querySelectorAll('table.list tbody tr').length === 1);
+      check((await listRows.first().locator('a.row-link').getAttribute('href')) === `#batch/${added}`
+        && (await listRows.first().locator('td').last().innerText()) === '안 넣음', '받은 파일에 없던 묶음까지 폰클 넣음으로 표시했어요');
+      check(!(await doneBtn.isVisible()), '받은 파일의 묶음을 다 표시한 뒤에도 넣음 단추가 있어요');
+      // 남은 묶음도 파일을 받으면 목록 모두를 표시해요.
+      await Promise.all([pp.waitForEvent('download'), listFile.click()]);
+      await doneBtn.waitFor({ state: 'visible' });
+      check((await doneBtn.innerText()) === '이 목록 모두 폰클에 넣었어요', `다시 받은 뒤 단추 글이 달라요(${await doneBtn.innerText()})`);
+      await doneBtn.click();
+      await ask.getByText('1묶음 모두 폰클에 넣었다고 표시할까요?', { exact: true }).waitFor();
       await ask.getByRole('button', { name: '예' }).click();
       await pp.getByText('고른 조건에 맞는 묶음이 없어요', { exact: true }).waitFor();
       check((await pp.locator('#app .error').count()) === 0, '대량입고 파일 뒤 오류 글이 보여요');
+      // 들여온 폰을 한 대라도 썼으면 [되돌리기] 대신 까닭이 보여요(최종 점검 GUIDE2-4). 되돌린 파일은 다시 들여올 수 있어요.
+      // 시험 서버의 시계는 멈춰 있어서 1초 보내요(같은 때에 들여온 둘은 어느 것이 맨 위인지 정해지지 않아요).
+      await server.command('clock add 1000');
+      await pp.getByRole('link', { name: '폰클 가져오기', exact: true }).click();
+      await pp.locator('#pk-file').setInputFiles(file);
+      await pp.locator('#pk-store-0').selectOption({ label: '창동' });
+      await pp.waitForFunction(() => {
+        const b = document.getElementById('pk-commit');
+        return b !== null && !b.disabled;
+      });
+      await pp.locator('#pk-commit').click();
+      await ask.getByRole('button', { name: '예' }).click();
+      await importRow.getByRole('button', { name: '되돌리기', exact: true }).waitFor();
+      await server.command('seed sold 7700001');
+      await pp.reload();
+      await importRow.getByText('이미 쓴 폰이 있어서 되돌릴 수 없어요', { exact: true }).waitFor();
+      check((await importRow.getByRole('button').count()) === 0, '쓴 폰이 있는 들여오기에 [되돌리기]가 있어요');
       await closeChecked(pk.context, pp, '폰클 가져오기');
     }
 

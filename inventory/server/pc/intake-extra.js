@@ -179,6 +179,17 @@ export function pkText(v) {
   return `폰클 넣음 · ${v.pk_done_by ?? ''} · ${fmtKst(v.pk_done_at)}`;
 }
 
+/**
+ * '폰클 넣음'을 찍은 뒤에 다시 확인한 묶음이면 알림 글, 아니면 ''. 되돌리기([빼기 취소] · [확인 취소]) 뒤 다시 [확인]해도
+ * 예전 표시는 그대로라, 이번 폰을 폰클에 따로 넣으라고 알려요(최종 점검 SRVOFFICE-2). 시험 묶음은 폰클에 넣지 않아서 ''예요.
+ */
+export function pkAgainText(v) {
+  if ((v.flags || []).includes('test')) return '';
+  if (v.state !== 'confirmed' || !v.pk_done_at || !v.confirmed || !(v.confirmed.at > v.pk_done_at)) return '';
+  return '폰클에 넣은 뒤에 다시 확인한 묶음이에요. 이번에 확인한 폰만 폰클에 따로 넣거나 고쳐 주세요(대량입고 파일에는 이 묶음의 폰이 다 들어 있어요). '
+    + '다 했으면 [표시 지우기] 뒤 [폰클에 넣었어요]를 다시 눌러 주세요';
+}
+
 /** [최근 확인] 목록의 폰클 칸: 시험 묶음은 폰클에 넣지 않으니 '시험'(점검 MFLOWSTOCK-7), 아니면 '넣음' · '안 넣음'. */
 export function pkCellText(b) {
   if ((b.flags || []).includes('test')) return '시험';
@@ -229,6 +240,11 @@ export function rangeDates(range, nowMs) {
 /** 날짜 칸에서 고를 수 있는 가장 앞 날(오늘 − 92일, 서버 RECENT_MAX_DAYS와 같아요). */
 export function minDate(nowMs) {
   return dayText(kstDay(nowMs) - 92);
+}
+
+/** 못 찾은 번호가 7자리보다 짧은 숫자뿐이면 true: 엑셀을 거치며 앞의 0이 빠진 갤럭시 번호일 수 있어요(최종 점검 PCSTOCK-7). */
+export function lostZero(number) {
+  return /^\d{1,6}$/.test(String(number));
 }
 
 /** 원가 대기 무리를 거래처·입고일·모델로 합쳐요(처음 나온 차례). 열쇠는 'supplier_id|in_date|model_id', 없는 값은 '-'. */
