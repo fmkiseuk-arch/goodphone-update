@@ -4,15 +4,15 @@
 # 넣는 값(앞의 셋은 꼭):
 #   GP_SERVER_BIN   시험 서버(inventory/server의 testkit_server)
 #   GP_APK_RELEASE  내보내는 판, GP_APK_DEBUG 시험 판(둘 다 x86_64, 박힌 주소는 http://10.0.2.2:<GP_PORT>)
-#   GP_API          안드로이드 판(34)
+#   GP_API          안드로이드 판(34. 17부터는 37.0처럼 점까지)
 #   GP_PORT         앱에 박힌 포트(18311)
 #   GP_OUT          그림과 기록을 남길 폴더(inventory/target/android-e2e)
-#   GP_END          이 시각(date +%s)까지 끝내요(지금부터 21분)
+#   GP_END          이 시각(date +%s)까지 끝내요(지금부터 30분)
 # 끝 상태: 모두 되면 0, 떨어진 걸음이나 걸리는 점이 있으면 1, 가상 폰을 못 켜면 3.
 set -uo pipefail
 cd "$(dirname "$0")" || exit 2
 
-export GP_API="${GP_API:-34}" GP_PORT="${GP_PORT:-18311}" GP_END="${GP_END:-$(($(date +%s) + 21 * 60))}"
+export GP_API="${GP_API:-34}" GP_PORT="${GP_PORT:-18311}" GP_END="${GP_END:-$(($(date +%s) + 30 * 60))}"
 export GP_OUT="${GP_OUT:-$(cd ../.. && pwd)/target/android-e2e}"
 export GP_SERIAL=emulator-5554
 SDK="${ANDROID_HOME:?안드로이드 SDK 자리를 ANDROID_HOME에 넣어 주세요}"
@@ -51,6 +51,8 @@ trap 'exit 130' INT TERM
 
 make_phone() {
   echo no | avdmanager --silent create avd --force --name gp --package "$IMAGE" || return 1
+  # 깃허브의 avdmanager(12.0)는 점이 든 판(37.0)을 몰라서 0이라고 적어요. 가상 폰은 이 숫자로 켜는 방법을 골라서, 바로 적어 줘요.
+  sed -i "s/^target=.*/target=android-${GP_API%%.*}/" "$ANDROID_AVD_HOME/gp.ini" || return 1
   local conf="$ANDROID_AVD_HOME/gp.avd/config.ini" kv
   # 요즘 매장 폰과 비슷한 화면(360×800dp). 화면 키보드가 뜨게 진짜 자판은 없는 것으로 해요.
   for kv in hw.lcd.width=720 hw.lcd.height=1600 hw.lcd.density=320 skin.name=720x1600 skin.path=720x1600 skin.dynamic=yes showDeviceFrame=no \
@@ -126,7 +128,8 @@ node app.e2e.cjs main
 code=$?
 kill -0 "$EMU" 2>/dev/null || { echo "시험하는 동안 가상 폰이 꺼졌어요"; tail -n 40 "$GP_OUT"/가상폰-1-*.log; }
 
-# 되면 좋은 것(나9): 카메라에 라벨 그림을 비춰 다시 켜요. 떨어져도 알리기만 해요(가상 카메라가 그림을 어떻게 돌려 보여 줄지는 판마다 달라요).
+# 되면 좋은 것(나9): 카메라에 라벨 그림을 비춰 다시 켜요. 아직은 떨어져도 알리기만 해요(가상 카메라가 그림을 보여 주는 모양이 판마다 달라요).
+# 네 판 모두에서 두 번 잇달아 되면, 아래 app.e2e.cjs camera 줄이 떨어질 때 code=1이 되게 고쳐요.
 if [ "$(left)" -gt 270 ]; then
   stop_phone
   label="$ANDROID_AVD_HOME/label.png"

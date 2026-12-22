@@ -117,22 +117,22 @@ function parseInsets(text) {
   return got;
 }
 
-/** 날것 screencap(가로 · 세로 · 꼴 머리말 뒤에 RGBA)에서 그 자리의 까맣지 않은 점의 비율(0~1). 카메라 화면이 나왔는지 볼 때 써요. */
-function litShare(raw, area) {
+/** 날것 screencap(가로 · 세로 · 꼴 머리말 뒤에 RGBA)에서 그 자리(화면의 비율)의 점 가운데 fits(빨강, 초록, 파랑)에 맞는 것의 비율(0~1). */
+function share(raw, area, fits, every) {
   const w = raw.readUInt32LE(0);
   const h = raw.readUInt32LE(4);
   const head = raw.length - w * h * 4;
   if (head < 12 || head > 64) throw new Error(`screencap 꼴이 달라요(${w}×${h}, ${raw.length}바이트)`);
   let all = 0;
-  let lit = 0;
-  for (let y = Math.floor(h * area.t); y < h * area.b; y += 7) {
-    for (let x = Math.floor(w * area.l); x < w * area.r; x += 7) {
+  let fit = 0;
+  for (let y = Math.floor(h * area.t); y < h * area.b; y += every) {
+    for (let x = Math.floor(w * area.l); x < w * area.r; x += every) {
       const at = head + (y * w + x) * 4;
       all += 1;
-      if (Math.max(raw[at], raw[at + 1], raw[at + 2]) > 20) lit += 1;
+      if (fits(raw[at], raw[at + 1], raw[at + 2])) fit += 1;
     }
   }
-  return all ? lit / all : 0;
+  return all ? fit / all : 0;
 }
 
 /** 가상 폰 한 대. */
@@ -241,16 +241,42 @@ class Phone {
     return true;
   }
 
-  async lit(area) {
-    return litShare(await this.adb(['exec-out', 'screencap'], { raw: true, limit: 30_000 }), area);
+  async share(area, fits, every = 7) {
+    return share(await this.adb(['exec-out', 'screencap'], { raw: true, limit: 30_000 }), area, fits, every);
   }
 
-  /** 켜기(누른 것과 같은 MAIN/LAUNCHER). */
-  async launch() {
-    const out = await this.sh(`am start -W -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -n ${this.pkg}/.MainActivity`, { limit: 90_000 });
-    if (/Error|Exception/.test(out)) throw new Error(`앱이 안 켜져요: ${out.trim().slice(0, 300)}`);
+  /** 앱 화면이 시스템에 알린 막대 모양(dumpsys window의 apr=…): 'LIGHT_STATUS_BARS'면 시계를, 'LIGHT_NAVIGATION_BARS'면 아래 단추를 어두운 색으로 그려요. 화면을 못 찾으면 null. */
+  async lightBars() {
+    const out = await this.sh('dumpsys window windows', { limit: 30_000 });
+    const mine = out.split(/^\s*Window #\d+ /m).find((w) => w.slice(0, 200).includes(`${this.pkg}/${this.pkg}.MainActivity`));
+    return mine ? [...new Set(mine.match(/\bLIGHT_(?:STATUS|NAVIGATION)_BARS\b/g))] : null;
+  }
+
+  /** 켜는 말. 'home'은 홈 화면에서 그림을 누른 것과 같은 길, 다른 것은 설치 화면의 [열기]나 알림에서 켠 것과 같은 길이에요. */
+  start(how) {
+    return how === 'home' ? `monkey -p ${this.pkg} -c android.intent.category.LAUNCHER --pct-syskeys 0 1`
+      : `am start -W -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -n ${this.pkg}/.MainActivity`;
+  }
+
+  async launch(how) {
+    const out = await this.sh(this.start(how), { limit: 90_000 });
+    if (/Error|Exception|aborted/.test(out)) throw new Error(`앱이 안 켜져요: ${out.trim().slice(0, 300)}`);
     await until('앱이 켜짐', () => this.pid(), 30_000);
     return out;
+  }
+
+  /** 뒤로 가기 → 앱이 물러나 홈 화면이 앞에 옴 → 0.3초 뒤 다시 켜기. 컴퓨터와 주고받느라 틈이 벌어지지 않게 폰 안에서 한 번에 해요. */
+  async outAndIn(how) {
+    const out = await this.sh(`input keyevent KEYCODE_BACK
+      n=0
+      until dumpsys activity activities | grep -m 1 ResumedActivity | grep -q auncher; do
+        n=$((n + 1)); [ $n -lt 60 ] || break; sleep 0.1
+      done
+      echo "left=$n"; sleep 0.3
+      ${this.start(how)}`, { limit: 90_000 });
+    const n = Number((/left=(\d+)/.exec(out) || [])[1]);
+    if (!(n < 60)) throw new Error(`뒤로 가기를 눌렀는데 앱이 물러나지 않아요: ${out.trim().slice(0, 200)}`);
+    await until('다시 켠 앱이 앞에 나옴', async () => (await this.top()).startsWith(`${this.pkg}/`), 30_000);
   }
 
   async stop() {
@@ -454,8 +480,8 @@ class PwPage {
   }
 }
 
-/** 웹뷰에 붙어요: 앱 번호(pid)의 개발자 도구 소켓을 기다려 컴퓨터 포트로 잇고, Playwright → 안 되면 바로 CDP. */
-async function attachWeb(phone, say = () => {}) {
+/** 웹뷰에 붙어요: 앱 번호(pid)의 개발자 도구 소켓을 기다려 컴퓨터 포트로 잇고, Playwright → 안 되면 바로 CDP. last가 'CDP'면(앞에서 Playwright가 안 됐으면) 바로 CDP로 해요. */
+async function attachWeb(phone, say = () => {}, last = '') {
   const pid = await until('앱 번호', () => phone.pid(), 30_000);
   const sock = `webview_devtools_remote_${pid}`;
   await until('웹뷰가 뜸', async () => new RegExp(`@${sock}\\s*$`, 'm').test(await phone.sh('cat /proc/net/unix', { loose: true })), 60_000);
@@ -463,6 +489,7 @@ async function attachWeb(phone, say = () => {}) {
   let page = null;
   let kind = 'Playwright';
   try {
+    if (last === 'CDP') throw new Error('앞에서도 못 붙었어요');
     page = await PwPage.open(port);
     await page.eval((x) => x, 1); // 붙기는 했는데 옛 웹뷰라 말을 못 알아듣는지도 봐요
   } catch (e) {
@@ -476,7 +503,7 @@ async function attachWeb(phone, say = () => {}) {
     await Promise.race([Promise.resolve(close()).catch(() => {}), sleep(5000)]);
     await phone.adb(['forward', '--remove', `tcp:${port}`], { loose: true }).catch(() => {});
   };
-  return { page, kind, pid };
+  return { page, kind, pid, port };
 }
 
 // ---- 시험 서버 ----
@@ -695,14 +722,14 @@ const CRC = Array.from({ length: 256 }, (_, n) => {
 });
 const crc32 = (buf) => (buf.reduce((c, b) => CRC[(c ^ b) & 0xff] ^ (c >>> 8), 0xffffffff) ^ 0xffffffff) >>> 0;
 
-/** 라벨 한 장: 흰 종이 가운데에 바코드. unit은 가장 얇은 줄의 px. */
-function labelPng(text, { w = 1600, h = 1200, unit = 6, tall = 260 } = {}) {
+/** 라벨 한 장: 흰 종이에 바코드(가로는 가운데, 세로 가운데는 mid). unit은 가장 얇은 줄의 px. */
+function labelPng(text, { w = 1600, h = 1200, unit = 6, tall = 260, mid = h / 2 } = {}) {
   const bars = code128(text);
   const width = bars.reduce((a, b) => a + b, 0) * unit;
   if (width + unit * 20 > w) throw new Error('바코드가 종이보다 넓어요');
   const gray = Buffer.alloc(w * h, 255);
   let x = Math.floor((w - width) / 2);
-  const top = Math.floor((h - tall) / 2);
+  const top = Math.floor(mid - tall / 2);
   bars.forEach((n, i) => {
     if (i % 2 === 0) for (let y = top; y < top + tall; y += 1) gray.fill(0, y * w + x, y * w + x + n * unit);
     x += n * unit;
@@ -721,13 +748,14 @@ function maskFolder(dir) {
 }
 
 module.exports = {
-  Logcat, Pc, Phone, TestServer, attachWeb, forwarder, labelPng, mask, outline, said, sleep, until,
+  Logcat, Pc, Phone, RawPage, TestServer, attachWeb, forwarder, labelPng, mask, outline, said, sleep, until,
 };
 
 if (require.main === module) {
   const [what, a, b, kind] = process.argv.slice(2);
-  // 카메라에 비출 그림은 네모 안에 들어오게 바코드를 작게 그려요
-  if (what === 'label') fs.writeFileSync(b, labelPng(a, kind === 'camera' ? { w: 1600, h: 1200, unit: 4, tall: 160 } : {}));
+  // 카메라에 비출 그림: 가상 카메라는 그림을 세운 화면(3:4)에 꽉 차게 늘리고 왼쪽 위부터 보여 줘요(찍는 화면의 2배 확대는 안 먹어요. 첫 실행의
+  // 그림에서 쟀어요). 그래서 같은 3:4 종이에, 찍는 화면의 네모 가운데가 되는 높이(위에서 45%)에 네모보다 조금 좁게 그려요.
+  if (what === 'label') fs.writeFileSync(b, labelPng(a, kind === 'camera' ? { w: 1200, h: 1600, unit: 6, tall: 200, mid: 713 } : {}));
   else if (what === 'mask') maskFolder(a);
   else {
     console.error('쓰는 법: node phone.cjs label <번호 글> <파일.png> [camera] · node phone.cjs mask <폴더>');

@@ -7,7 +7,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const {
-  Logcat, Pc, Phone, TestServer, attachWeb, forwarder, labelPng, mask, outline, said, sleep, until,
+  Logcat, Pc, Phone, RawPage, TestServer, attachWeb, forwarder, labelPng, mask, outline, said, sleep, until,
 } = require('./phone.cjs');
 
 const PKG = 'kr.goodphone.inventory';
@@ -31,16 +31,22 @@ const KIM = { name: '김시험', pin: '0420' };
 const SUPPLIER = '시험거래처';
 /** 시스템 막대에 이만큼(CSS px) 넘게 겹치면 가린 것으로 봐요. 글자 상자는 글자보다 조금 커요. */
 const OVERLAP = 4;
+/** 앱 화면이 켜지는 가장 낮은 웹뷰(README의 '쓸 수 있는 폰'. 코드와 맞는지는 ui-test가 봐요). 더 옛것이면 안내와 네이티브 화면만 봐요. */
+const OLDEST = Number(/Chrome\)은 \*\*(\d+)부터/.exec(fs.readFileSync(path.join(__dirname, '../../README.md'), 'utf8'))[1]);
+/** 이 웹뷰부터 시스템 막대를 스스로도 피해요. 그래야 앱이 비운 자리를 또 비우는지(두 번 띄는지) 볼 수 있어요. */
+const PADS_ITSELF = 144;
 
 fs.mkdirSync(OUT, { recursive: true });
 const phone = new Phone({ out: OUT, pkg: PKG });
-const web = { page: null, box: null, buttons: true };
+const web = { page: null, kind: '', port: 0, box: null, buttons: true, version: 0, old: false, quiet: false };
 const results = [];
 const issues = [];
 const problems = [];
+const unseen = []; // 이 판에서는 못 보는 것(끝에 적어요)
 let server = null;
 let pc = null;
 let logcat = null;
+let sdk = 0;
 let now = '준비';
 let from = 0; // 지금 걸음이 시작할 때의 logcat 자리
 const began = Date.now();
@@ -59,9 +65,9 @@ async function issue(text) {
   say(`  그림: ${await phone.shot(`걸림-${text.slice(0, 24)}`)}`);
 }
 
-/** 화면에서 난 오류 · CSP 거절 · 타우리 거절. 마지막 걸음(나1)이 하나도 없는지 봐요. */
+/** 화면에서 난 오류 · CSP 거절 · 타우리 거절. 나1이 하나도 없는지 봐요. */
 function problem(text) {
-  if (problems.some((x) => x.text === text)) return;
+  if (web.quiet || problems.some((x) => x.text === text)) return;
   problems.push({ step: now, text });
   say(`  [화면 오류] ${text}`);
 }
@@ -103,6 +109,16 @@ const textOf = (sel) => web.page.eval((s) => {
   return e && !e.hidden ? e.textContent.trim() : '';
 }, sel);
 const valueOf = (sel) => web.page.eval((s) => document.querySelector(s).value, sel);
+/** 그 칸(줄)의 위 · 가운데 · 아래를 덮은 것들. 안 가렸으면 비어 있어요. */
+const covers = (sel) => web.page.eval((s) => {
+  const el = document.querySelector(s);
+  const r = el.getBoundingClientRect();
+  return [r.top + 2, (r.top + r.bottom) / 2, r.bottom - 2].map((y) => {
+    const at = document.elementFromPoint(r.left + r.width / 2, y);
+    if (at && el.contains(at)) return '';
+    return at ? at.id || at.className || at.tagName : '화면 밖';
+  }).filter(Boolean);
+}, sel);
 const invoke = (name, args) => web.page.eval(([n, a]) => window.__TAURI__.core.invoke(n, a), [name, args || {}]);
 
 /** 화면의 크기와 칸 자리(CSS px, 보이는 창 기준). */
@@ -158,9 +174,10 @@ async function measure() {
 /** 웹뷰에 붙어 화면이 다 뜰 때까지 기다려요. */
 async function attach() {
   if (web.page) await web.page.close();
-  const got = await attachWeb(phone, say);
+  const got = await attachWeb(phone, say, web.kind);
   web.page = got.page;
   web.kind = got.kind;
+  web.port = got.port;
   await web.page.watch(problem);
   await until('화면이 다 뜸(invReady)', () => web.page.eval(() => document.body && document.body.dataset.invReady === '1'), 60_000);
   await web.page.eval(watchPage);
@@ -226,17 +243,63 @@ async function go(sel, name, screen, limit = 20_000) {
   await until(`${name} → #${screen}`, async () => (await showing()) === screen, limit);
 }
 
-/** 키보드가 떠 있을 때 그 칸이 다 보이는지. 화면이 밀려 올라올 시간은 줘요. */
+/** 웹뷰가 화면에 알려 주는 막대 높이(CSS의 safe-area-inset). 앱이 자리를 비우니 0이어야 해요. 아니면 화면이 같은 자리를 또 비워요. */
+const safeArea = () => web.page.eval(() => {
+  const e = document.createElement('div');
+  e.style.padding = 'env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left)';
+  document.body.append(e);
+  const { padding } = getComputedStyle(e);
+  e.remove();
+  return padding;
+});
+
+/**
+ * 앱이 비운 자리가 맞는지: 웹뷰가 시스템 막대 사이(키보드가 떠 있으면 그 위)에 꼭 맞고, 그 안에서 또 비우지 않아요.
+ * 맞으면 빈 글, 아니면 무엇이 다른지.
+ */
+async function room() {
+  await measure();
+  const { status, nav, ime } = await phone.insets();
+  check(status && nav, '시스템 막대의 자리를 못 읽었어요(dumpsys window)');
+  const all = [status, nav, ime].filter(Boolean);
+  const want = { l: 0, t: status.shown ? status.b : 0, r: Math.max(...all.map((x) => x.r)), b: Math.max(...all.map((x) => x.b)) };
+  if (nav.shown) {
+    if (nav.r - nav.l > nav.b - nav.t) want.b = nav.t;
+    else if (nav.l > 0) want.r = nav.l; // 옆으로 돌린 폰은 막대가 옆에 있어요
+    else want.l = nav.r;
+  }
+  if (ime && ime.shown) want.b = Math.min(want.b, ime.t);
+  const box = (x) => `[${x.l},${x.t}][${x.r},${x.b}]`;
+  const p = await place();
+  const safe = await safeArea();
+  return [
+    ['l', 't', 'r', 'b'].some((k) => Math.abs(web.box[k] - want[k]) > 2) && `웹 화면이 ${box(web.box)}에 있어요. 막대와 키보드를 피하면 ${box(want)}예요`,
+    safe !== '0px' && `화면이 안에서 막대 자리를 또 비워요(${safe})`,
+    Math.abs(p.see * p.scale - p.inner) > 1 && `화면 안의 보이는 창이 또 줄었어요(${Math.round(p.see)}, 전체 ${p.inner} CSS px)`,
+  ].filter(Boolean).join(' · ');
+}
+
+/** 자리가 맞는지 봐요. 막 돌리거나 켠 뒤에는 그리는 동안 다를 수 있어서 조금 기다려요. */
+async function fits(name) {
+  let off = '';
+  await until(name, async () => {
+    off = await room();
+    return !off;
+  }, 8000, 500).catch((e) => { off = off || e.message; });
+  if (off) await issue(`${name}: ${off}`);
+}
+
+/** 키보드가 떠 있을 때 그 칸이 다 보이는지: 키보드에도, 맨 아래 띠나 다른 것에도 안 가려요. 자리를 옮길 시간은 줘요. */
 async function overKeyboard(sel, name) {
   let line = '';
   const ok = await until(name, async () => {
-    await measure();
+    const off = await room();
     const p = await place(sel);
-    const { status, ime } = await phone.insets();
-    const top = toScreen(p, 0, p.t).y;
-    const low = toScreen(p, 0, p.b).y;
-    line = `칸 ${Math.round(top)}~${Math.round(low)}px · 키보드 ${ime && ime.shown ? `${ime.t}px부터` : '자리 모름'} · 보이는 창 높이 ${Math.round(p.see)}(전체 ${p.inner}) CSS px`;
-    return (!ime || !ime.shown || low <= ime.t + 1) && (!status || top >= status.b - 1) && p.b <= p.see + 1 && p.t >= -1;
+    const { ime } = await phone.insets();
+    const over = await covers(sel);
+    line = `칸 ${Math.round(toScreen(p, 0, p.t).y)}~${Math.round(toScreen(p, 0, p.b).y)}px · 키보드 ${ime && ime.shown ? `${ime.t}px부터` : '자리 모름'}`
+      + `${over.length ? ` · 덮은 것 ${over.join(', ')}` : ''}${off ? ` · ${off}` : ''}`;
+    return !off && !over.length && p.b <= p.see + 1 && p.t >= -1;
   }, 8000, 500).catch(() => false);
   say(`  ${name}: ${line}`);
   if (!ok) await issue(`키보드가 올라오면 ${name}이 가려요: ${line}`);
@@ -254,27 +317,16 @@ async function typeWeb(sel, name, text, { korean = false, keep = false } = {}) {
   if (!keep) await phone.hideKeyboard();
 }
 
-/** 웹뷰가 화면에 알려 주는 막대 높이(CSS의 safe-area-inset). 실제 막대와 다르면 화면은 피할 수가 없어요(옛 웹뷰는 0이에요). */
-const safeArea = () => web.page.eval(() => {
-  const e = document.createElement('div');
-  e.style.paddingTop = 'env(safe-area-inset-top)';
-  e.style.paddingBottom = 'env(safe-area-inset-bottom)';
-  document.body.append(e);
-  const { paddingTop, paddingBottom } = getComputedStyle(e);
-  e.remove();
-  return `위 ${paddingTop} · 아래 ${paddingBottom}`;
-});
-
-/** 위아래 시스템 막대에 글자나 단추가 가리지 않는지(그림도 남겨요). */
+/** 위아래 시스템 막대에 글자나 단추가 가리지 않고, 비운 자리가 맞는지(그림도 남겨요). */
 async function bars(name) {
-  await measure();
+  await fits(name);
   const p = await place();
   const { status, nav } = await phone.insets();
   const css = (px) => px / p.dpr / p.scale;
   const top = status && status.shown ? css(Math.max(0, status.b - web.box.t)) : 0;
   const low = navTop(nav) ? css(Math.max(0, web.box.b - navTop(nav))) : 0;
   const hits = await web.page.eval(underBars, { top, low, over: OVERLAP });
-  say(`  ${name}: 시스템 막대 위 ${Math.round(top)} · 아래 ${Math.round(low)} CSS px(웹뷰가 아는 것은 ${await safeArea()}), 겹친 것 ${hits.length} · 그림 ${await phone.shot(name)}`);
+  say(`  ${name}: 웹뷰 [${web.box.l},${web.box.t}][${web.box.r},${web.box.b}], 막대와 겹친 것 ${hits.length} · 그림 ${await phone.shot(name)}`);
   if (hits.length) await issue(`${name}: 시스템 막대에 글자나 단추가 가려요: ${hits.slice(0, 6).join(' / ')}`);
 }
 
@@ -360,7 +412,7 @@ async function byHand(number, shots = false) {
   // [직접 넣기]를 누른 순간의 카메라 화면이 라벨 사진이 돼요: 카메라 화면이 나올 때까지 기다려요(한 번 안 나왔으면 다음부터는 짧게)
   let lit = 0;
   await until('카메라 화면이 나옴', async () => {
-    lit = await phone.lit({ l: 0.15, r: 0.85, t: 0.14, b: 0.4 });
+    lit = await phone.share({ l: 0.15, r: 0.85, t: 0.14, b: 0.4 }, (r, g, b) => Math.max(r, g, b) > 20);
     return lit > 0.3;
   }, darkCamera ? 5_000 : 45_000, 1000).catch((e) => {
     darkCamera = true;
@@ -495,10 +547,33 @@ async function install(apk) {
   check(/Success/.test(out), `깔리지 않아요: ${out.trim().slice(0, 300)}`);
 }
 
+/**
+ * 뒤로 가기로 나갔다가 바로 다시 켜기를 다섯 번씩, 켜는 두 길로. 앱이 한 번도 새로 뜨지 않고(앱 번호가 그대로) 보던 화면이 남아 있어야 해요.
+ * 뒤로 가기에 앱을 끝내면, 꺼지는 사이에 다시 켠 앱까지 같이 죽어요(첫 실행의 가3 · 나7). 처음 켠 길에 따라 안드로이드가 끝낼지가 달라서 둘 다 봐요.
+ */
+async function inAndOut(up) {
+  for (const [how, name] of [['am', '설치 화면 · 알림에서 켠 것처럼'], ['home', '홈 화면에서 켠 것처럼']]) {
+    await phone.stop();
+    await phone.launch(how);
+    await up();
+    const pid = await phone.pid();
+    const t0 = Date.now();
+    for (let i = 1; i <= 5; i += 1) {
+      await phone.outAndIn(how);
+      const now5 = await phone.pid();
+      check(now5 === pid, `${name}: ${i}번째에 앱이 새로 떴어요(앱 번호 ${pid} → ${now5 || '없음'})`);
+    }
+    await up();
+    check((await phone.pid()) === pid, `${name}: 다섯 번 뒤에 앱이 새로 떴어요`);
+    say(`  ${name}: 5번(${Math.round((Date.now() - t0) / 1000)}초), 앱 번호 그대로 ${pid}`);
+  }
+}
+
 // ---- 가. 내보내는 판(R8) ----
 
 async function releaseStage() {
   const isBox = (n) => n.cls.endsWith('EditText');
+  const loginUp = () => phone.node('로그인 화면의 글', (n) => said(n).includes('이름과 비밀번호로 로그인'), 90_000);
   /** 첫 화면의 [찍어서 처리]. 누르면 나오는 화면의 제목도 같은 글이라, 첫 화면에만 있는 [재고조사]도 같이 봐요. */
   const homeUp = () => until('첫 화면([찍어서 처리])', async () => {
     const all = await phone.nodes();
@@ -508,12 +583,21 @@ async function releaseStage() {
   const ok = await step('가1 내보내는 판(R8)이 깔리고, 켜면 로그인 화면이 보여요', async () => {
     await install(APK.release);
     say(`  ${(await phone.launch()).trim().split('\n').join(' · ')}`);
-    await phone.node('로그인 화면의 글', (n) => said(n).includes('이름과 비밀번호로 로그인'), 90_000);
+    await loginUp();
     await phone.node('[로그인]', saying('로그인'));
     check((await phone.nodes()).filter(isBox).length === 2, '이름 · 비밀번호 칸이 둘이 아니에요');
     await phone.shot('내보내는 판 로그인');
   });
   if (!ok) return;
+  const shared = () => step('가6 라벨 사진을 공유하면 내보내는 판도 읽어요(줄일 때 바코드 읽기가 안 지워졌어요)', () => shareLabel('GPTEST0006', 'release'));
+  if (sdk >= 37) {
+    // 안드로이드 17부터는 가게 안 주소(10.… · 192.168.…)로 가려면 허락을 선언해야 해요. 시험 서버가 그런 주소(10.0.2.2)라 내보내는 판은 못 닿아요.
+    // 진짜 서버는 인터넷 주소라 상관없어요. 시험 판에는 그 선언이 있어서 로그인부터는 나에서 봐요.
+    unseen.push('가2 · 가4 · 가5: 안드로이드 17에서는 내보내는 판이 시험 서버(가게 안 주소)에 못 닿아요. 로그인과 찍기는 시험 판(나)으로 봤고, 카메라 허락 물음은 못 봤어요');
+    await step('가3 로그인 화면에서 뒤로 가기로 나갔다 바로 다시 켜기를 5번씩 해도 앱이 안 죽어요', () => inAndOut(loginUp));
+    await shared();
+    return;
+  }
   if (!await step('가2 이름 · 비밀번호를 치고 로그인하면 첫 화면이 보여요', async () => {
     await phone.tap(await phone.node('이름 칸', isBox));
     await until('키보드가 올라옴', () => phone.keyboard(), 40_000);
@@ -530,12 +614,7 @@ async function releaseStage() {
     await homeUp();
     await phone.shot('내보내는 판 첫 화면');
   })) return;
-  await step('가3 뒤로 가기로 나갔다 다시 켜도 로그인이 남아 있어요', async () => {
-    await phone.key('KEYCODE_BACK');
-    await until('앱이 뒤로 물러남', () => phone.away(), 20_000);
-    await phone.launch();
-    await homeUp();
-  });
+  await step('가3 뒤로 가기로 나갔다 바로 다시 켜기를 5번씩 해도 앱이 안 죽고 로그인이 남아 있어요', () => inAndOut(homeUp));
   await step('가4 앱을 죽였다 켜도 로그인이 남아 있어요', async () => {
     await phone.stop();
     await phone.launch();
@@ -556,13 +635,18 @@ async function releaseStage() {
     await phone.key('KEYCODE_BACK');
     await homeUp();
   });
-  await step('가6 라벨 사진을 공유하면 내보내는 판도 읽어요(줄일 때 바코드 읽기가 안 지워졌어요)', () => shareLabel('GPTEST0006', 'release'));
+  await shared();
 }
 
 // ---- 나. 시험 판(웹뷰에 붙어서) ----
 
-async function debugStart() {
+async function installDebug() {
   await install(APK.debug);
+  if (sdk >= 37) await phone.sh(`pm grant ${PKG} android.permission.ACCESS_LOCAL_NETWORK`); // 시험 서버(10.0.2.2)에 닿게
+}
+
+async function debugStart() {
+  await installDebug();
   await phone.launch();
   await attach();
   // 처음 뜰 때의 거절까지 보게, 지켜보는 것을 맨 먼저 넣고 한 번 새로 그려요
@@ -602,8 +686,13 @@ async function debugStage() {
     }, 15_000).catch((e) => {
       throw new Error(`${e.message}: 앞 ${before.see}/${before.inner} → 뒤 ${after && after.see}/${after && after.inner} CSS px`);
     });
+    // 로그인 화면은 기록을 두지 않아요: 뒤로 가기는 물러나기만 하고, 다시 켜면 그 화면이에요
+    const pid = await phone.pid();
+    await phone.outAndIn();
+    check((await phone.pid()) === pid && (await showing()) === 'inv-login', '로그인 화면에서 뒤로 가기로 나갔다 오니 앱이 새로 떴거나 다른 화면이에요');
   });
   if (!await step('나2 한글 이름과 비밀번호로 로그인하면 첫 화면이 보여요', async () => {
+    await showing().catch(attach); // 앞 걸음에서 앱이 새로 떴으면 다시 붙어요
     await login();
     await until('근무 매장 줄', async () => (await textOf('#home-work')).includes('창동'), 20_000);
     await bars('첫 화면');
@@ -678,11 +767,8 @@ async function debugStage() {
     await until('뒤로 가기 → 첫 화면', async () => (await showing()) === 'inv-home', 15_000);
     check((await phone.top()).startsWith(PKG), '입고 1단계에서 뒤로 가기에 앱이 닫혔어요');
     const pid = await phone.pid();
-    await phone.key('KEYCODE_BACK');
-    await until('앱이 뒤로 물러남', () => phone.away(), 20_000);
-    await phone.launch();
-    if ((await phone.pid()) !== pid) say('  물러난 사이에 앱이 새로 떴어요');
-    if ((await phone.pid()) !== pid || !(await showing().catch(() => ''))) await attach();
+    await phone.outAndIn();
+    check((await phone.pid()) === pid, '첫 화면에서 뒤로 물러났다 오니 앱이 새로 떴어요');
     await until('돌아온 첫 화면', async () => (await showing()) === 'inv-home', 30_000);
     await phone.shot('돌아온 첫 화면');
   });
@@ -692,7 +778,10 @@ async function debugStage() {
     await go('#btn-consult', '[상담]', 'inv-consult');
     await until('기준 날짜 줄', async () => (await textOf('#inv-consult .cs-asof')).includes('기준'), 60_000);
     await typeWeb('#devq', '단말 칸', '시험폰', { korean: true, keep: true });
-    await phone.shot('상담 단말 목록');
+    const row = '#inv-consult .cs-list:not([hidden]) .cs-list-item';
+    await until('단말 목록', () => web.page.eval((s) => !!document.querySelector(s), row), 10_000);
+    await overKeyboard(row, '단말 목록의 첫 줄');
+    say(`  그림 ${await phone.shot('상담 단말 목록')}`);
     await tapWeb('#inv-consult .cs-list .cs-list-item', '단말 목록의 시험폰', { text: '시험폰' });
     const price = await until('계산한 금액', () => web.page.eval(() => {
       const t = [...document.querySelectorAll('#csResult .cs-opt strong')].map((e) => e.textContent.trim());
@@ -705,27 +794,152 @@ async function debugStage() {
     await until('접수 칸', () => web.page.eval(() => !!document.querySelector('#slip-cust-name')), 20_000);
     await phone.hideKeyboard();
     await bars('접수 화면');
+    await typeWeb('#slip-cust-rrn', '주민번호 칸', '900101', { keep: true });
+    await phone.shot('접수 주민번호 칸과 키보드');
+    await phone.hideKeyboard();
   });
+
+  await step('나10 어두운 모드에서도 시계와 아래 단추가 보이고, 옆으로 돌렸다 와도 자리가 맞아요', async () => {
+    await phone.sh('cmd uimode night yes');
+    try {
+      await restart(); // 막대의 색은 켤 때 정해요
+      await barsAreLight();
+      await turn(1);
+      await fits('옆으로 돌린 첫 화면');
+      say(`  그림 ${await phone.shot('옆으로 돌린 첫 화면')}`);
+      await turn(0);
+      await bars('옆으로 돌렸다 온 첫 화면');
+    } finally {
+      await phone.sh('cmd uimode night no; settings put system user_rotation 0');
+    }
+  });
+
+  // 안드로이드 16부터 큰 화면(가로 600dp부터)에서는 세로로 못 박은 화면도 돌아가요. 가상 폰의 글자 크기를 줄여 큰 화면인 것처럼 봐요.
+  if (sdk >= 36) {
+    await step('나11 큰 화면에서도 첫 화면과 찍는 화면이 열리고, 옆으로 돌려도 단추가 보여요', async () => {
+      await phone.stop(); // 켜 둔 채로 바꾸면 안드로이드가 화면을 새로 만들어요. 여기서 볼 것이 아니에요
+      await phone.sh('wm density 190');
+      try {
+        await restart();
+        await bars('큰 화면의 첫 화면');
+        await tapWeb('#btn-act', '[찍어서 처리]');
+        await phone.node('찍는 화면(직접 넣기 단추)', saying('직접 넣기'), 60_000);
+        for (const side of [0, 1, 0]) {
+          await rotate(side);
+          await sleep(2000);
+          say(`  그림 ${await phone.shot(`큰 화면의 찍는 화면 ${side ? '가로' : '세로'}`)}`);
+          for (const name of ['직접 넣기', '완료']) await phone.node(`[${name}]`, (n) => said(n) === name && n.box.b > n.box.t, 15_000);
+        }
+        await scanDone();
+      } finally {
+        await phone.stop();
+        await phone.sh('wm density reset; settings put system user_rotation 0');
+      }
+    });
+  }
 
   await step('나1 끝까지 화면 오류 · CSP 거절 · 타우리 권한 거절이 하나도 없어요', async () => {
     for (const l of logcat.since(0, / E Tauri\/Console: /)) problem(`logcat: ${l.replace(/^.*Tauri\/Console: /, '')}`);
     check(!problems.length, `${problems.length}개 있어요\n${problems.map((p) => `   [${p.step}] ${p.text}`).join('\n')}`);
   });
+
+  // 옛 웹뷰에서 앱의 글이 안 켜진 것처럼, 모듈 하나를 못 받게 막고 새로 그려요. 그래서 나는 오류는 세지 않게 나1 뒤에 봐요.
+  await step('나12 웹뷰가 앱의 글을 못 읽으면 빈 화면 대신 업데이트하라는 안내가 보이고, 읽으면 사라져요', async () => {
+    await restart();
+    const raw = await RawPage.open(web.port);
+    web.quiet = true;
+    try {
+      await raw.send('Network.enable');
+      await raw.send('Network.setBlockedURLs', { urls: ['*inv/main.js*'] });
+      await raw.reload();
+      await phone.node('안내', isNotice, 40_000);
+      say(`  그림 ${await phone.shot('옛 웹뷰 안내')}`);
+      check(!await web.page.eval(() => document.body.dataset.invReady), '막았는데 앱이 켜졌어요');
+    } finally {
+      await raw.send('Network.setBlockedURLs', { urls: [] }).catch(() => {});
+      await raw.close();
+    }
+    await web.page.reload();
+    await until('안내가 사라지고 첫 화면', () => web.page.eval(() => document.body && document.body.dataset.invReady === '1' && document.querySelector('#old-webview').hidden), 60_000);
+    web.quiet = false;
+  });
+}
+
+/** 시험 판을 껐다 켜서 첫 화면까지. */
+async function restart() {
+  await phone.stop();
+  await phone.launch();
+  await attach();
+  await until('첫 화면', async () => (await showing()) === 'inv-home', 30_000);
+}
+
+/** 폰을 옆으로(1) · 바로(0). 저절로 돌리기는 꺼요(monkey가 켜 두고 가요). */
+const rotate = (side) => phone.sh(`settings put system accelerometer_rotation 0; settings put system user_rotation ${side}`);
+
+/** 폰을 돌리고, 웹 화면이 그 모양이 될 때까지 기다려요. */
+async function turn(side) {
+  await rotate(side);
+  await until(side ? '화면이 옆으로 돌아감' : '화면이 바로 돌아옴', async () => {
+    await measure();
+    return (web.box.r - web.box.l > web.box.b - web.box.t) === !!side;
+  }, 20_000, 500);
+}
+
+/** 위아래 막대가 페이지와 같은 밝은 색이고, 그 위의 시계 · 배터리 · 단추가 어두운 색이에요(흰색이면 안 보여요). */
+async function barsAreLight() {
+  await fits('어두운 모드의 첫 화면');
+  const told = await phone.lightBars();
+  const { status, nav } = await phone.insets();
+  const dark = (r, g, b) => Math.max(r, g, b) < 160;
+  const page = (r, g, b) => Math.abs(r - 0xf5) < 6 && Math.abs(g - 0xf7) < 6 && Math.abs(b - 0xfa) < 6;
+  const h = nav.b;
+  const seen = [];
+  for (const [name, t, b] of [['위 막대', 0, status.b / h], ['아래 막대', nav.t / h, 1]]) {
+    const area = { l: 0, r: 1, t, b };
+    seen.push([name, await phone.share(area, dark, 2), await phone.share(area, page, 2)]);
+  }
+  say(`  어두운 모드: 앱이 알린 것 ${told ? told.join(' · ') || '없음' : '모름'} · ${seen.map(([name, d, p]) => `${name} 어두운 점 ${(d * 100).toFixed(1)}%, 페이지 색 ${Math.round(p * 100)}%`).join(' · ')} · 그림 ${await phone.shot('어두운 모드의 첫 화면')}`);
+  check(!told || told.length === 2, `앱이 두 막대가 다 밝다고 알려야 해요(알린 것: ${told && (told.join(' · ') || '없음')})`);
+  for (const [name, d, p] of seen) check(d > 0.002 && p > 0.5, `${name}의 그림이 안 보이거나 뒤가 페이지 색이 아니에요(어두운 점 ${(d * 100).toFixed(1)}%, 페이지 색 ${Math.round(p * 100)}%)`);
+}
+
+const isNotice = (n) => said(n).includes('이 폰의 화면 부품이 오래돼서 앱을 못 켜요');
+
+/** 웹뷰가 앱의 글을 못 읽을 만큼 옛것인 폰: 안내와, 웹 화면 없이 열리는 사진 공유만 봐요(찍는 화면은 앱 화면의 단추로만 열려요). */
+async function oldStage() {
+  await step('가1 웹뷰가 너무 옛것이면 빈 화면 대신 업데이트하라는 안내가 보이고, 뒤로 가기로 나갔다 와도 그대로예요', async () => {
+    await install(APK.release);
+    await phone.launch();
+    await phone.node('안내', isNotice, 60_000);
+    await phone.shot('옛 웹뷰 안내');
+    await phone.outAndIn();
+    await phone.node('다시 켠 뒤의 안내', isNotice, 30_000);
+  });
+  await step('가6 라벨 사진을 공유하면 읽어요', () => shareLabel('GPTEST0006', 'release'));
 }
 
 // ---- 나9. 카메라에 비춘 라벨 ----
 
 async function cameraStage() {
   await step('나9 카메라에 비춘 라벨을 찍는 화면이 스스로 읽어 목록에 넣어요', async () => {
-    await install(APK.debug);
+    await installDebug();
     await phone.sh(`pm grant ${PKG} android.permission.CAMERA`);
     await phone.launch();
     await attach();
     await login();
     await tapWeb('#btn-act', '[찍어서 처리]');
     await phone.node('찍는 화면', saying('직접 넣기'), 60_000);
+    const read = (limit) => phone.node('스스로 읽은 GPTEST0009', saysNumber('GPTEST0009'), limit);
+    await sleep(3000);
     await phone.shot('카메라에 비춘 라벨');
-    await phone.node('스스로 읽은 GPTEST0009', saysNumber('GPTEST0009'), 60_000);
+    // 처음은 2배예요. 확대가 먹는 판이면 라벨이 네모 밖까지 커져서, 사람이 하듯 1배로 바꿔 다시 봐요
+    await read(25_000).catch(async (e) => {
+      say(`  ${e.message}`);
+      await phone.tap(await phone.node('[1×]', saying('1×')));
+      await sleep(3000);
+      await phone.shot('1배로 비춘 라벨');
+      await read(45_000);
+    });
     await phone.shot('스스로 읽은 라벨');
     await scanDone();
     await until('앱 목록에 GPTEST0009', async () => (await textOf('#act-rows')).includes('GPTEST0009'), 30_000);
@@ -751,7 +965,13 @@ async function prepare() {
   await until('가상 폰에서 시험 서버에 닿음', reachable, 90_000, 2000)
     .catch(async (e) => say(`${e.message}\n${await phone.sh(`timeout 8 nc -w 3 10.0.2.2 ${PORT} </dev/null; echo "nc $?"; ip addr; ip route show table all | head -n 20`, { loose: true })}`));
   say(`시험 서버 준비됨 · 폰 화면 ${(await phone.sh('wm size; wm density')).trim().split('\n').join(' · ')}`);
-  say(`웹뷰 ${(await phone.sh('dumpsys webviewupdate', { loose: true })).split('\n').find((l) => l.includes('Current WebView package'))?.trim() || '판 모름'}`);
+  sdk = Number(await phone.sh('getprop ro.build.version.sdk'));
+  const view = (await phone.sh('dumpsys webviewupdate', { loose: true })).split('\n').find((l) => l.includes('Current WebView package')) || '';
+  web.version = Number((/(\d+)(?:\.\d+){3}/.exec(view) || [])[1] || 0);
+  say(`안드로이드 API ${sdk} · 웹뷰 ${view.trim() || '판 모름'} · 앱 화면은 ${OLDEST}부터`);
+  web.old = web.version > 0 && web.version < OLDEST;
+  if (web.old) unseen.push(`안내와 사진 공유 말고 모두: 이 웹뷰(${web.version})로는 앱 화면이 안 켜져요(${OLDEST}부터). 찍는 화면은 앱 화면의 단추로만 열려요`);
+  else if (STAGE === 'main' && web.version < PADS_ITSELF) unseen.push(`막대 자리를 두 번 띄는지: 이 웹뷰(${web.version || '판 모름'})는 스스로 띄지 않아요(${PADS_ITSELF}부터)`);
   web.buttons = (await phone.sh('settings get secure navigation_mode', { loose: true })).trim() !== '2';
   say(`시스템 막대 ${JSON.stringify(await phone.insets())} · 아래 막대는 ${web.buttons ? '단추 셋' : '손짓'}`);
 }
@@ -759,14 +979,15 @@ async function prepare() {
 function report() {
   const bad = results.filter((r) => !r.ok);
   const line = (r) => `[${r.ok ? '됐어요' : '안 됐어요'}] ${r.name} (${r.took})${r.ok ? '' : `\n    ${r.why.split('\n').slice(0, 6).join('\n    ')}`}`;
-  const text = ['', `==== 결과(${STAGE}) ====`, ...results.map(line), '', `걸리는 점 ${issues.length}개`, ...issues.map((x) => `- [${x.step.split(' ')[0]}] ${x.text}`)].join('\n');
+  const text = ['', `==== 결과(${STAGE}) ====`, ...results.map(line), '', `걸리는 점 ${issues.length}개`, ...issues.map((x) => `- [${x.step.split(' ')[0]}] ${x.text}`),
+    ...(unseen.length ? ['이 판에서 못 본 것', ...unseen.map((x) => `- ${x}`)] : [])].join('\n');
   console.log(mask(text));
   fs.writeFileSync(path.join(OUT, '결과.txt'), mask(text));
   if (process.env.GITHUB_STEP_SUMMARY) {
     fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, mask([
       `### 안드로이드 ${process.env.GP_API || ''} · ${STAGE}: ${bad.length || issues.length ? `안 된 걸음 ${bad.length} · 걸리는 점 ${issues.length}` : '모두 됐어요'}`, '',
       ...results.map((r) => `- ${r.ok ? '됐어요' : '**안 됐어요**'} ${r.name}${r.ok ? '' : `: ${r.why.split('\n')[0]}`}`),
-      ...issues.map((x) => `- **걸리는 점** ${x.text}`), '', '',
+      ...issues.map((x) => `- **걸리는 점** ${x.text}`), ...unseen.map((x) => `- 못 본 것: ${x}`), '', '',
     ].join('\n')));
   }
   return bad.length || issues.length || !results.length ? 1 : 0;
@@ -792,7 +1013,10 @@ async function finish() {
   }, Math.max(1000, END * 1000 - Date.now())).unref();
   try {
     await prepare();
-    if (STAGE === 'camera') await cameraStage();
+    if (STAGE === 'camera') {
+      if (web.old) results.push({ name: '나9 카메라에 비춘 라벨', ok: true, why: '', took: '웹뷰가 너무 옛것이라 안 봤어요' });
+      else await cameraStage();
+    } else if (web.old) await oldStage();
     else {
       await releaseStage();
       await debugStage();

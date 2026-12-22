@@ -193,15 +193,15 @@ jobs:
     # 앱을 만들었으면 검사나 코틀린 시험이 떨어졌어도 가상 폰에서 봐요(한 번에 다 알게요).
     if: ${{ !cancelled() && (needs.plan.outputs.apps == 'true' || needs.build.outputs.apps == 'true') }}
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 35
     strategy:
       fail-fast: false
       matrix:
-        # 34(안드로이드 14)가 되는 것을 본 뒤에 30(11)과 36(16)을 더해요.
-        api: [34]
+        # 안드로이드 11 · 14 · 16 · 17. 왜 이 넷인지는 맨 위에 적은 README.md에 있어요. 37.0은 숫자로 적으면 37이 돼서 따옴표로 싸요.
+        api: ['30', '34', '36', '37.0']
     steps:
       - name: 언제까지 끝낼지(그래야 기록을 올릴 시간이 남아요)
-        run: echo "GP_END=$(($(date +%s) + 21 * 60))" >> "$GITHUB_ENV"
+        run: echo "GP_END=$(($(date +%s) + 30 * 60))" >> "$GITHUB_ENV"
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
