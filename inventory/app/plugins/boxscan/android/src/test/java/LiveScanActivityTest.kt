@@ -9,17 +9,21 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Rect
+import android.graphics.drawable.ColorDrawable
 import android.media.Image
 import android.os.Looper
 import android.provider.MediaStore
+import android.util.TypedValue
 import android.view.View
 import android.view.ViewGroup
 import android.widget.Button
 import android.widget.EditText
+import android.widget.ScrollView
 import android.widget.TextView
 import androidx.appcompat.app.AlertDialog
 import androidx.camera.core.ImageInfo
 import androidx.camera.core.ImageProxy
+import androidx.core.graphics.ColorUtils
 import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertArrayEquals
@@ -153,6 +157,13 @@ class LiveScanActivityTest {
         val d: Dialog = ShadowDialog.getLatestDialog() ?: throw AssertionError("창이 안 떴어요")
         assertTrue(d.isShowing)
         return d as AlertDialog
+    }
+
+    /** 창 [d]의 글 [t]가 바탕에서 얼마나 또렷한지(명암비, 작은 글씨는 4.5부터 읽기 쉬워요). 바탕은 위로 올라가며 처음 만나는 색이고, 없으면 창의 바탕색이에요. */
+    private fun contrast(d: AlertDialog, t: TextView): Double {
+        val own = generateSequence<View>(t) { it.parent as? View }.mapNotNull { (it.background as? ColorDrawable)?.color }.firstOrNull { Color.alpha(it) == 255 }
+        val under = own ?: TypedValue().also { assertTrue(d.context.theme.resolveAttribute(androidx.appcompat.R.attr.colorBackgroundFloating, it, true)) }.data
+        return ColorUtils.calculateContrast(t.currentTextColor, under)
     }
 
     private fun typeAndSave(text: String): AlertDialog {
@@ -867,6 +878,33 @@ class LiveScanActivityTest {
         val shown = texts(list.window!!.decorView)
         assertTrue("$shown", shown.contains("읽은 폰 2대"))
         assertTrue("$shown", shown.contains("아이폰 QW3RT5YU8P") && shown.contains("갤럭시 1234567"))
+        // 이 화면의 창은 어두운 바탕이에요. 목록 글씨는 짙은 색이라, 밝은 바탕을 깔지 않으면 번호와 ✕가 거의 안 보여요(설치 전 최종 점검 ANDREAL-4)
+        for (text in listOf("아이폰 QW3RT5YU8P", "갤럭시 1234567", "✕", "읽은 폰 2대", "닫기")) {
+            val ratio = contrast(list, find(list.window!!.decorView, TextView::class.java) { it.text.toString() == text }!!)
+            assertTrue("'$text' 글씨가 바탕에서 잘 안 보여요: 명암비 $ratio", ratio >= 4.5)
+        }
+    }
+
+    // 스무 대 넘게 찍으면 [목록]이 한 화면에 다 안 들어가요. 줄이 딱 떨어지면 잘린 줄도 없어서, 아래에 더 있다는 표시는 오른쪽 막대뿐이에요.
+    // 막대 색은 테마에서 와요: 어두운 테마의 흰 막대를 흰 바탕에 그리면 안 보여서, 목록이 거기서 끝난 줄 알아요(설치 전 최종 점검 ANDREAL-4 검토)
+    @Test fun a_long_list_shows_its_scroll_bar() {
+        val activity = launch()
+        for (i in 1..25) {
+            val body = "SMA175AA%07d".format(1000000 + i)
+            activity.onFrame(listOf(RawRead(body + check43(body), "CODE_128", Box(100f, 500f, 420f, 530f), 2400)), 0.5f, LiveScanActivity.NUMBER)
+            ShadowSystemClock.advanceBy(Duration.ofMillis(1100))
+        }
+        button(root(activity), "목록").performClick()
+        val shown = dialog().window!!.decorView
+        assertTrue("${texts(shown)}", texts(shown).contains("읽은 폰 25대"))
+        val list = find(shown, ScrollView::class.java)!!
+        assertTrue("목록이 한 화면보다 길어야 막대를 볼 수 있어요", list.canScrollVertically(1))
+        val shot = Bitmap.createBitmap(list.width, list.height, Bitmap.Config.ARGB_8888).also { list.draw(Canvas(it)) }
+        // 오른쪽 끝 4dp에는 막대만 그려져요(글과 ✕는 더 안쪽이에요): 막대가 있는 곳과 없는 곳의 밝기가 눈에 띄게 달라야 해요
+        val x = list.width - (2 * list.resources.displayMetrics.density).toInt()
+        val light = (0 until list.height).map { ColorUtils.calculateLuminance(shot.getPixel(x, it)) }
+        val ratio = (light.max() + 0.05) / (light.min() + 0.05)
+        assertTrue("[목록]의 오른쪽 막대가 바탕에서 안 보여요: 명암비 $ratio", ratio >= 1.5)
     }
 
     // --- [완료]는 하던 일을 마저 하고 닫아요(검토에서 찾음: 바로 닫으면 읽던 사진의 번호와 저장 중인 라벨 사진이 말없이 빠져요) ---

@@ -24,6 +24,7 @@ import android.text.InputType
 import android.text.TextUtils
 import android.util.Size
 import android.util.TypedValue
+import android.view.ContextThemeWrapper
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.OrientationEventListener
@@ -1522,7 +1523,9 @@ class LiveScanActivity : AppCompatActivity() {
         }
         val dialog = AlertDialog.Builder(this)
             .setTitle("읽은 폰 ${phones.size}대")
-            .setView(ScrollView(this).apply { addView(box) })
+            // 이 화면의 창은 어두운 바탕이라, 짙은 글씨(INK · MUTED)가 보이게 흰 바탕을 깔아요(설치 전 최종 점검 ANDREAL-4).
+            // 오른쪽 막대의 색은 테마에서 와요: 화면의 어두운 테마에서는 흰 막대라 흰 바탕에서 안 보여서, 이 칸만 밝은 테마로 만들어요
+            .setView(ScrollView(ContextThemeWrapper(this, androidx.appcompat.R.style.Theme_AppCompat_Light)).apply { setBackgroundColor(Color.WHITE); addView(box) })
             .setPositiveButton("닫기", null)
             .create()
         val items = phones.items

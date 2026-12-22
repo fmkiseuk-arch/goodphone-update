@@ -847,6 +847,27 @@ test('lost_scan_counts_only_the_scan_list: 깨진 사진에서 읽기 결과로�
   }
 });
 
+// 설치 전 최종 점검(ANDREAL-3): 안드로이드 8부터는 웹 화면의 글 칸도 폰의 비밀번호 저장(구글 · 삼성 패스)이 봐요. 여럿이 쓰는 폰에 앞사람의
+// 이름과 비밀번호가 남지 않게, 앱 겉(MainActivity)이 웹 화면을 통째로 자동 채우기에서 빼요. 8보다 낮은 폰에는 그 설정이 없어서(부르면
+// 앱이 꺼져요) 판을 보고 불러요. 코틀린은 CI에서 돌지 않아서 글로 지켜요.
+test('webview_stays_out_of_autofill: 폰이 이름과 비밀번호를 저장할지 묻지 않게 웹 화면을 자동 채우기에서 빼요', () => {
+  const code = (path) => readFileSync(join(APP, path), 'utf8').replace(/\/\*[^]*?\*\//g, '').replace(/\/\/.*$/gm, ''); // 주석 말고 진짜 코드만 봐요
+  const kt = code('src-tauri/gen/android/app/src/main/java/kr/goodphone/inventory/MainActivity.kt');
+  const at = kt.indexOf('override fun onWebViewCreate(webView: WebView) {');
+  assert.ok(at >= 0, 'MainActivity.kt가 웹 화면이 만들어질 때(onWebViewCreate)를 받지 않아요');
+  const body = kt.slice(at, kt.indexOf('\n  }', at));
+  assert.ok(body.includes('super.onWebViewCreate(webView)'), body);
+  assert.match(body, /if \(Build\.VERSION\.SDK_INT >= 26\) \{?\s*webView\.importantForAutofill = View\.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS\b/);
+  // 검토에서 찾음: 안드로이드 17은 그 표시가 있어도 웹 화면을 물어요. 그래서 웹 화면을 올릴 때 안쪽을 알리지 않는 틀로 한 겹 감싸요.
+  // 틀이 안드로이드 14와 17에서 진짜로 막는지는 코틀린 시험(NoAutofillFrameTest)이 봐요. 여기서는 앱 겉이 그 틀을 쓰는지와, 틀이 막는 두 가지를 그대로 두었는지 봐요.
+  assert.match(kt, /override fun setContentView\(view: View\?\) \{\s*super\.setContentView\(if \(Build\.VERSION\.SDK_INT >= 26 && view is WebView\) NoAutofillFrame\(view\) else view\)\s*\}/, 'MainActivity.kt가 웹 화면을 틀로 감싸지 않아요');
+  const frame = code('plugins/boxscan/android/src/main/java/NoAutofillFrame.kt');
+  assert.match(frame, /\bimportantForAutofill = View\.IMPORTANT_FOR_AUTOFILL_YES\b/, "틀이 '중요하지 않음'이면 안드로이드가 틀을 건너뛰고 안쪽을 바로 물어요");
+  const own = /override fun dispatchProvideAutofillStructure\([^)]*\) \{([^}]*)\}/.exec(frame);
+  assert.ok(own, '틀이 물음에 스스로 답하지 않아요');
+  assert.ok(!own[1].includes('super'), 'super를 부르면 안쪽 웹 화면까지 물어요');
+});
+
 // 점검 TESTS-2: 가게 앱(APK)을 만드는 build-apk.sh도 빌드 전에 이 폴더의 화면 글 시험을 모두 돌려요(앱 쪽 복사본이 PC 정본과
 // 같은 바이트인지, 화면이 부르는 명령이 등록돼 있는지를 CI 결과를 안 보고 빌드해도 걸러요). core 시험도 잠금 파일 그대로 돌려요.
 test('build_apk_runs_screen_text_tests: build-apk.sh가 빌드 전에 화면 글 시험과 잠근 core 시험을 돌려요', () => {
