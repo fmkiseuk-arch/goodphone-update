@@ -565,13 +565,17 @@ test('next_same_label: [같은 손님으로 …] 단추 이름', () => {
 test('wait_or: 정한 시간 안에 답이 오면 그 답, 아니면 대신 값(늦게 온 답 · 실패는 버려요)', async () => {
   assert.equal(await F.waitOr(Promise.resolve('답'), 50, null), '답');
   assert.equal(await F.waitOr('바로 값', 50, null), '바로 값');
-  const slow = new Promise((r) => setTimeout(() => r('늦은 답'), 60));
+  // 늦은 답 · 실패는 시계가 아니라 여기서 직접 보내요(기계가 바쁜 날에도 차례가 안 뒤바뀌어요).
+  let sendLate, failLate;
+  const slow = new Promise((r) => { sendLate = r; });
   assert.equal(await F.waitOr(slow, 10, null), null, '기다리다 그만둬요');
+  sendLate('늦은 답');
   await assert.rejects(F.waitOr(Promise.reject(new Error('실패')), 50, null), /실패/, '그 안에 온 실패는 그대로');
-  const lateFail = new Promise((_, rej) => setTimeout(() => rej(new Error('늦은 실패')), 30));
+  const lateFail = new Promise((_, rej) => { failLate = rej; });
   assert.equal(await F.waitOr(lateFail, 5, '대신'), '대신');
+  failLate(new Error('늦은 실패'));
   // 늦게 온 실패가 '아무도 받지 않은 실패'로 터지지 않아요.
-  await new Promise((r) => setTimeout(r, 60));
+  await new Promise((r) => setTimeout(r, 20));
 });
 
 test('leave_ask:지우기 전에 묻는 글(답을 못 받은 접수가 있으면 [내 접수]부터 보라고 해요)', () => {

@@ -5497,8 +5497,14 @@ async function main() {
     const idleBox = idleSec.getByLabel('관리자 화면 자동 로그아웃');
     await idleBox.waitFor();
     check(await idleBox.isChecked(), '처음에 관리자 자동 로그아웃이 꺼져 있어요(켜져 있어야 해요)');
+    // [저장]은 서버 답까지 기다려요. 체크 표시는 누르자마자 바뀌어 있어서, 그것만 보고 넘어가면 바쁜 날 저장 전에 다음 걸음으로 가요.
+    const saveIdle = async () => {
+      const saved = keep.page.waitForResponse(r => r.request().method() === 'PATCH' && r.url().endsWith('/pc/api/settings'));
+      await idleSec.getByRole('button', { name: '저장' }).click();
+      check((await saved).status() === 200, '자동 로그아웃 저장이 안 됐어요');
+    };
     await idleBox.uncheck();
-    await idleSec.getByRole('button', { name: '저장' }).click();
+    await saveIdle();
     await keep.page.getByText('저장했어요', { exact: true }).first().waitFor();
     await keep.page.evaluate(() => localStorage.setItem('gp.pc.active', String(Date.now() - 31 * 60 * 1000)));
     await keep.page.reload();
@@ -5513,7 +5519,7 @@ async function main() {
     check(keepSession === 200, `자동 로그아웃을 껐는데 세션 답이 ${keepSession}이에요`);
     // 다시 켜 둬요(뒤 걸음이 처음 값을 봐요).
     await idleBox.check();
-    await idleSec.getByRole('button', { name: '저장' }).click();
+    await saveIdle();
     await keep.page.waitForFunction(() => {
       const b = document.getElementById('set-idle-logout');
       return b && b.checked;
@@ -5536,7 +5542,7 @@ async function main() {
     check((await officeStatus()) === 200, '개통실 자동 로그아웃이 꺼져 있는데 세션이 끝났어요');
     await officeBox.check();
     await minutesSel.selectOption('10');
-    await idleSec.getByRole('button', { name: '저장' }).click();
+    await saveIdle();
     await keep.page.waitForFunction(() => {
       const b = document.getElementById('set-idle-office');
       const m = document.getElementById('set-idle-minutes');
@@ -5560,7 +5566,7 @@ async function main() {
     // 처음 값으로 되돌리고(뒤 걸음이 처음 값을 봐요) 개통실은 다시 로그인해요(이 브라우저는 승인돼 있어요).
     await officeBox.uncheck();
     await minutesSel.selectOption('30');
-    await idleSec.getByRole('button', { name: '저장' }).click();
+    await saveIdle();
     await keep.page.waitForFunction(() => {
       const b = document.getElementById('set-idle-office');
       const m = document.getElementById('set-idle-minutes');
