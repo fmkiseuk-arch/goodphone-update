@@ -2,7 +2,8 @@
 // 보기 · 옮기기 · 맞음/고칠 것) · '고칠 것' 목록 · 위치표 넣기와 설정(관리자). [자료]는 개통실·관리자만 봐요.
 // DOM은 h와 CSSOM으로만 만들어요. 서버가 준 글은 모두 글자로만 넣어요.
 import { api } from './api.js';
-import { h, clear, askYes } from './dom.js';
+import { h, clear, askYes, once, toast } from './dom.js';
+import { sameJson } from './logic.js';
 import { checkKit, KIT_CARS } from './forms-kit.js';
 import { testForm } from './forms-vals.js';
 import { drawPages, printNow } from './forms-draw.js';
@@ -133,6 +134,11 @@ export function formsSection(section, ctx) {
   let K = null;
   let checks = {};
   let open = null;
+  /** 마지막에 누른 장 확인 저장. 누른 차례대로 하나씩 해요: 앞 것의 다시 읽기가 늦어도 나중에 누른 것이 남아요(점검 RACE-4). */
+  let saving = Promise.resolve();
+  /** 저장이 끝나지 않은 장들. 그사이 그 장을 다시 누르면 저장하던 값 그대로 열어요: 옛 줄로 새로 열면 방금 내가 저장한 것을 다른 사람의 것으로
+   *  보고 막거나, 옛 값으로 지웠어요(점검 RACE-4). */
+  const sending = new Set();
   let pollTimer = null;
   /** 그리기 차례: 겹친 다시 그리기에서 늦게 끝난 앞 것은 붙이지 않아요. */
   let gen = 0;
@@ -242,8 +248,15 @@ export function formsSection(section, ctx) {
   function pick(key, i, redraw) {
     const row = checks[key + '/' + i];
     const saved = { dx: row ? row.dx || 0 : 0, dy: row ? row.dy || 0 : 0, memo: row ? String(row.memo || '') : '' };
-    open = { doc: key, page: i, dx: saved.dx, dy: saved.dy, saved, memo: saved.memo };
+    // base는 이 값이 온 줄이에요. 저장하기 전에 다시 읽은 줄과 견줘요(점검 RACE-4).
+    open = [...sending].find(o => o.doc === key && o.page === i)
+      || { doc: key, page: i, dx: saved.dx, dy: saved.dy, saved, memo: saved.memo, base: row };
     redraw();
+  }
+
+  /** 연 장에서 옮기거나 적고 아직 저장하지 않았는지. */
+  function edited(o) {
+    return o.dx !== o.saved.dx || o.dy !== o.saved.dy || o.memo.trim() !== o.saved.memo.trim();
   }
 
   /** 한 장만 그려요(시험 값 + 지금 옮긴 양). → 그린 장 수 */
@@ -289,19 +302,52 @@ export function formsSection(section, ctx) {
     memo.addEventListener('input', () => {
       open.memo = memo.value;
     });
+    /** 저장되지 않았다는 알림 글(msg)을 화면 가운데로 불러오고 잠깐 뜨는 알림으로도 보여요: 단추가 맨 위 알림 글보다 한참 아래라 안 보이면
+     *  저장된 줄 알고 다음 장으로 가요(점검 RACE-4). */
+    const notSaved = () => {
+      msg.scrollIntoView({ block: 'center' });
+      toast(msg.textContent);
+    };
     const save = async (state) => {
       const fp = K.fps && K.fps[open.doc] ? K.fps[open.doc][open.page] : '';
       // 보내는 사이 다른 장을 눌러도 보낸 장에만 적어요.
       const at = open;
       const sent = { dx: at.dx, dy: at.dy, memo: String(memo.value || '').slice(0, 200) };
+      // 앞에 누른 저장이 끝난 뒤에 해요.
+      const before = saving;
+      let done;
+      const turn = new Promise(ok => { done = ok; });
+      saving = turn;
+      sending.add(at);
+      await before;
       try {
+        // 이 장을 연 뒤 다른 사람이 저장했으면 보내지 않고 그 값을 보여 줘요. 그대로 보내면 그 사람의 옮긴 양과 메모가 말없이 지워졌어요
+        // (점검 RACE-4). 내가 적던 것은 다시 적을 수 있게 알림 글에 남겨요.
+        const now = await loadChecks();
+        const theirs = now[at.doc + '/' + at.page];
+        if (theirs && !sameJson(theirs, at.base)) {
+          const mine = edited(at) ? ` · 적던 것: ${[at.memo.trim(), shiftText(at.dx, at.dy)].filter(Boolean).join(' · ')}` : '';
+          checks = now;
+          sending.delete(at);
+          if (open === at) pick(at.doc, at.page, redraw);
+          msg.textContent = `${doc.n} ${at.page + 1}장: 그 사이 ${theirs.by}님이 이 장을 저장했어요. 새 값을 보고 다시 눌러 주세요${mine}`;
+          await sec.reload();
+          notSaved();
+          return;
+        }
         const row = await api('PUT', `/forms/checks/${encodeURIComponent(at.doc)}/${at.page}`, { fp, state, ...sent });
         msg.textContent = `${doc.n} ${at.page + 1}장: ${STATE_TEXT[state]}(으)로 저장했어요`;
         checks[at.doc + '/' + at.page] = row;
         at.saved = sent;
+        at.base = row;
         await sec.reload();
       } catch (e) {
         msg.textContent = e && e.code === 'forms_stale' ? FV_MSG.STALE : (e && e.message) || FV_MSG.STALE;
+        notSaved();
+      } finally {
+        // 뒤에 기다리는 저장이 있으면 아직 비우지 않아요.
+        if (saving === turn) sending.clear();
+        done();
       }
     };
     const testPrint = async () => {
@@ -325,10 +371,10 @@ export function formsSection(section, ctx) {
         h('span', { class: 'sub' }, '한 번에 1px, Shift는 5px')),
       h('div', { class: 'row fv-acts' },
         h('button', { type: 'button', on: { click: testPrint } }, '이 장 시험 인쇄'),
-        h('button', { type: 'button', class: 'primary', on: { click: () => save('ok') } }, '맞음')),
+        h('button', { type: 'button', class: 'primary', on: { click: once(() => save('ok')) } }, '맞음')),
       h('div', { class: 'row fv-fix' },
         h('label', { for: 'fv-memo', class: 'inline' }, '메모'), memo,
-        h('button', { type: 'button', on: { click: () => save('fix') } }, '고칠 것')));
+        h('button', { type: 'button', on: { click: once(() => save('fix')) } }, '고칠 것')));
     // 화살표 키: 미리 보기에 초점이 있을 때(Shift = 5px).
     box.tabIndex = 0;
     box.setAttribute('aria-label', '미리 보기 · 화살표 키로 옮겨요');
@@ -605,9 +651,6 @@ export function formsSection(section, ctx) {
   }
 
   /** 서식지 설정과 고른 장(옮긴 양 · 메모)에서 고치고 아직 저장하지 않은 칸 수(떠날 때 물어요, 점검 PCADMIN-4). */
-  sec.unsaved = () => {
-    const moved = open && (open.dx !== open.saved.dx || open.dy !== open.saved.dy || open.memo.trim() !== open.saved.memo.trim());
-    return drafts.size + (moved ? 1 : 0);
-  };
+  sec.unsaved = () => drafts.size + (open && edited(open) ? 1 : 0);
   return sec;
 }

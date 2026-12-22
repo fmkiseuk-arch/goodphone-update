@@ -188,6 +188,12 @@ export async function renderModels(root, ctx) {
       syncNote();
     };
     const save = once(async () => {
+      // 종류는 비울 수 없어요. 보내면 '보낸 내용이 맞지 않아요'뿐이라 어느 칸인지 몰랐어요(점검 TEXT-4).
+      if (textOf(kind) === null) {
+        toast('종류를 넣어 주세요');
+        kind.focus();
+        return;
+      }
       const body = {};
       const text = (input, field) => {
         const v = textOf(input);
@@ -333,9 +339,12 @@ export async function renderModels(root, ctx) {
     release_price: h('input', { id: 'new-model-price', type: 'text', inputmode: 'numeric', autocomplete: 'off' }),
   };
   const createName = once(async () => {
-    if (!fresh.model_name.value.trim()) {
-      toast('모델명을 적어 주세요');
-      return;
+    for (const [input, text] of [[fresh.model_name, '모델명을 넣어 주세요'], [fresh.kind, '종류를 넣어 주세요']]) {
+      if (!input.value.trim()) {
+        toast(text);
+        input.focus();
+        return;
+      }
     }
     const price = parseMoney(fresh.release_price.value);
     if (Number.isNaN(price)) {

@@ -146,6 +146,9 @@ export async function renderBatch(root, ctx) {
   let focusNext = false;
   // 모델별 입고가 상자에 적어 둔 값(모델 번호 → 글). 상자를 다시 그려도 남고, [넣기]가 되면 지워요(점검).
   const typedCosts = new Map();
+  // [통신사 한꺼번에]에서 고른 통신사(안 골랐으면 null)와 '모름만'을 끈 것. 다시 그려도 남고, 넣으면 처음 값으로 돌아가요(점검 LEFT-3).
+  let bulkPick = null;
+  let bulkAll = false;
 
   /** 폰 한 대의 답: 그 줄만 제자리에서 고쳐요. 커서가 있는 칸은 두어서 쓰던 글과 커서가 그대로예요. 줄이 없으면 false. */
   function putUnit(r) {
@@ -269,8 +272,17 @@ export async function renderBatch(root, ctx) {
       opts.push([String(v.supplier.supplier_id), v.supplier.name]);
     }
     if (!v.supplier) opts.unshift(['', '거래처를 골라 주세요']);
-    const supplierSel = selectBox('b-supplier', opts, v.supplier ? String(v.supplier.supplier_id) : '',
-      value => { if (value) patchBatch({ supplier_id: Number(value) }); }, !editable);
+    const supplierSel = selectBox('b-supplier', opts, v.supplier ? String(v.supplier.supplier_id) : '', async (value, sel) => {
+      if (!value) return;
+      // '입고가 나중에' 거래처로 바꾸면 서버가 저절로 들어간 입고가를 모두 지워요. 그때만 몇 대인지 말하고 먼저 물어요(점검 NEWEYE-5).
+      const wait = (suppliers.find(s => s.supplier_id === Number(value)) || {}).cost_rule === 'cost_wait';
+      const gone = wait ? view.units.filter(u => u.cost_auto && u.cost !== null).length : 0;
+      if (gone && !(await askYes(`저절로 들어간 입고가 ${gone}대가 지워져요. 거래처를 바꿀까요?`))) {
+        sel.value = v.supplier ? String(v.supplier.supplier_id) : '';
+        return;
+      }
+      patchBatch({ supplier_id: Number(value) });
+    }, !editable);
 
     const receive = (lists.receive_methods || []).map(m => [m, receiveMethodText(m)]);
     if (!receive.some(([m]) => m === v.receive_method)) receive.push([v.receive_method, receiveMethodText(v.receive_method)]);
@@ -724,16 +736,26 @@ export async function renderBatch(root, ctx) {
     const fixable = v.units.some(unitNameable);
     let bulk = null;
     if (fixable && (lists.carriers || []).length) {
-      const sel = selectBox('b-bulk-carrier', lists.carriers.map(c => [c, c]), bulkCarrier(supplierOf(v), lists.carriers));
-      const only = h('input', { id: 'b-bulk-only', type: 'checkbox', checked: true });
+      const sel = selectBox('b-bulk-carrier', lists.carriers.map(c => [c, c]),
+        bulkPick ?? bulkCarrier(supplierOf(v), lists.carriers), value => { bulkPick = value; });
+      const only = h('input', {
+        id: 'b-bulk-only', type: 'checkbox', checked: !bulkAll, on: { change: () => { bulkAll = !only.checked; } },
+      });
       bulk = h('div', { class: 'bulk' },
         h('label', { for: 'b-bulk-carrier', class: 'inline' }, '통신사 한꺼번에'), sel,
         h('label', { for: 'b-bulk-only', class: 'inline' }, only, ' 모름만'),
         h('button', {
           type: 'button',
           on: {
-            click: () => change('POST', `${path}/carrier`, { carrier: sel.value, only_unknown: only.checked },
-              r => toast(`${r.updated}대에 넣었어요`)),
+            click: () => {
+              const sent = { carrier: sel.value, only_unknown: only.checked };
+              return change('POST', `${path}/carrier`, sent, r => {
+                // 답을 기다리는 사이 새로 고른 것은 둬요.
+                if (bulkPick === sent.carrier) bulkPick = null;
+                if (bulkAll !== sent.only_unknown) bulkAll = false;
+                toast(`${r.updated}대에 넣었어요`);
+              });
+            },
           },
         }, '통신사 넣기'));
     }

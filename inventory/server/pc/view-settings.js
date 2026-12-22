@@ -164,7 +164,14 @@ async function drawLists(body) {
     const ta = h('textarea', { id, rows: 5, value: saved });
     const save = async () => {
       const sent = ta.value;
-      const r = await patchSettings({ [field]: linesToList(sent) });
+      const list = linesToList(sent);
+      // 빈 목록은 서버가 받지 않아요. 보내면 '보낸 내용이 맞지 않아요'뿐이었어요(점검 TEXT-4).
+      if (!list.length) {
+        toast('하나는 남겨 주세요');
+        ta.focus();
+        return;
+      }
+      const r = await patchSettings({ [field]: list });
       if (!r) return;
       saved = (r[field] || []).join('\n');
       if (ta.value === sent) ta.value = saved; // 저장하는 사이 더 적은 글은 지우지 않아요.
@@ -371,15 +378,27 @@ async function drawAliases(body, reload, rosterDone) {
     }
     const sel = h('select', {}, opts.map(([value, text]) => h('option', { value }, text)));
     sel.value = current === null ? '' : String(current);
-    sel.addEventListener('change', () => {
-      if (sel.value) put(store, Number(sel.value));
+    // 짝 하나가 그 매장 직원 모두의 접수와 입고를 정해요. 있던 짝을 바꾸거나 지울 때는 먼저 물어요(점검 NEWEYE-5).
+    sel.addEventListener('change', async () => {
+      if (!sel.value) return;
+      const [, name] = opts.find(([v]) => v === sel.value);
+      if (current !== null && !(await askYes(`출퇴근 매장 '${store}'의 짝을 '${name}'(으)로 바꾸면 이제부터 그 매장 직원의 `
+        + '입고와 접수가 그 위치로 들어가요. 바꿀까요?'))) {
+        sel.value = String(current);
+        return;
+      }
+      put(store, Number(sel.value));
     });
     return sel;
+  };
+  const unpair = async store => {
+    if (await askYes(`출퇴근 매장 '${store}'의 짝을 지우면 다시 맞출 때까지 그 매장 직원은 접수를 할 수 없고, `
+      + '입고도 위치와 사유를 따로 넣어야 해요. 지울까요?')) await put(store, null);
   };
   const rows = [
     ...(r.aliases || []).map(a => h('tr', {},
       h('td', {}, a.store), h('td', {}, picker(a.store, a.place_id)),
-      h('td', {}, h('button', { type: 'button', on: { click: once(() => put(a.store, null)) } }, '짝 지우기')))),
+      h('td', {}, h('button', { type: 'button', on: { click: once(() => unpair(a.store)) } }, '짝 지우기')))),
     ...(r.unmapped || []).map(store => h('tr', {},
       h('td', {}, store), h('td', {}, picker(store, null)), h('td', { class: 'muted' }, '짝 없음'))),
   ];
@@ -544,12 +563,20 @@ function ledgerDraw() {
       await reload();
     });
     let keyBox = null;
+    // 열쇠 단추 둘: 비밀번호가 빈칸이면 보내지 않고 무엇을 넣을지 말하고 그 칸으로 가요(LEFT-2). [연결]은 까닭 글이 따로 있어요.
+    const noPin = box => {
+      if (box.value.trim()) return false;
+      toast('관리자 비밀번호를 넣어 주세요');
+      box.focus();
+      return true;
+    };
     if (s.key === 'missing' || s.key === 'wrong') {
       const kpin = h('input', {
         id: 'ledger-key-pin', type: 'password', autocomplete: PIN_AUTOCOMPLETE, inputmode: 'numeric', maxlength: 64,
       });
       const fetchKey = h('button', { type: 'button' }, '열쇠 다시 받기');
       fetchKey.addEventListener('click', async () => {
+        if (noPin(kpin)) return;
         fetchKey.disabled = true;
         const admin_pin = kpin.value;
         kpin.value = '';
@@ -571,6 +598,7 @@ function ledgerDraw() {
       });
       const putKey = h('button', { type: 'button' }, '이 PC 열쇠 맡기기');
       putKey.addEventListener('click', async () => {
+        if (noPin(kpin)) return;
         if (!(await askYes('입구에 맡긴 열쇠를 이 PC 열쇠로 바꿔요. 옛 열쇠도 입구에 남아 [열쇠 다시 받기]가 맞는 것을 찾아요. 바꿀까요?'))) return;
         putKey.disabled = true;
         const admin_pin = kpin.value;

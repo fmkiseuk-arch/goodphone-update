@@ -858,6 +858,20 @@ async function main() {
       await page.reload();
       await page.locator('.batch-bar').getByText('이미 확인한 묶음이에요', { exact: true }).waitFor();
 
+      // ⑧ 송장의 답이 오기 전에 고른 [통신사 한꺼번에]와 끈 '모름만'도 그대로예요(설치 전 점검 LEFT-3: 처음 값으로 돌아가 엉뚱한 통신사를
+      // 넣을 수 있었어요).
+      const bulkSel = page.locator('#b-bulk-carrier');
+      const bulkOnly = page.locator('#b-bulk-only');
+      const otherCarrier = await bulkSel.evaluate(s => [...s.options].map(o => o.value).find(v => v !== s.value));
+      go = await hold('PATCH', batchPath);
+      await page.locator('#b-tracking').fill('T-103');
+      await page.keyboard.press('Tab');
+      await bulkSel.selectOption(otherCarrier);
+      await bulkOnly.uncheck();
+      await go();
+      check((await bulkSel.inputValue()) === otherCarrier, `송장의 답이 오자 고른 통신사가 '${await bulkSel.inputValue()}'(으)로 돌아갔어요`);
+      check(!(await bulkOnly.isChecked()), "송장의 답이 오자 끈 '모름만'이 다시 켜졌어요");
+
       // 뒤 단계가 쓰는 값으로 되돌려요.
       page.off('request', onRequest);
       for (const [sel, value, pathname] of [[`#u${id1}-cost`, '250000', unitPath(id1)], [`#u${id2}-cost`, '260000', unitPath(id2)],
@@ -1099,6 +1113,28 @@ async function main() {
     step = '9-4. 표에서 그 줄만 저장: 모델 표 · 거래처 · 출고가 없는 것만 · 붙여넣기 뒤 채우기';
     {
       await page.getByRole('link', { name: '모델 표', exact: true }).click();
+      // model_blank_box_says_which(설치 전 점검 TEXT-4): 모델명이나 종류를 비우고 [새 모델명]을 누르면 무엇을 넣을지 말하고 그 칸으로
+      // 가요. 보내지 않아요(전에는 '보낸 내용이 맞지 않아요'뿐이라 어느 칸인지 몰랐어요).
+      {
+        let posts = 0;
+        const onPost = r => { if (r.method() === 'POST' && new URL(r.url()).pathname === '/pc/api/model-names') posts += 1; };
+        page.on('request', onPost);
+        const kindBox = page.locator('#new-model-kind');
+        const kindWas = await kindBox.inputValue();
+        for (const [name, kind, text, id] of [
+          ['', kindWas, '모델명을 넣어 주세요', 'new-model-name'], ['SM-T998N', '', '종류를 넣어 주세요', 'new-model-kind'],
+        ]) {
+          await page.locator('#new-model-name').fill(name);
+          await kindBox.fill(kind);
+          await page.getByRole('button', { name: '새 모델명', exact: true }).click();
+          await page.locator('.toast', { hasText: text }).first().waitFor();
+          const at = await page.evaluate(() => document.activeElement.id);
+          check(at === id, `'${text}' 뒤 커서가 '${at || '없음'}'에 있어요`);
+        }
+        page.off('request', onPost);
+        check(posts === 0, `빈칸인데 새 모델명을 ${posts}번 보냈어요`);
+        await kindBox.fill(kindWas);
+      }
       await page.locator('#new-model-name').fill('SM-T998N');
       await page.getByRole('button', { name: '새 모델명', exact: true }).click();
       const t998 = page.locator('table.models tbody tr', { hasText: 'SM-T998N' });
@@ -1480,6 +1516,19 @@ async function main() {
       await pay.fill(payWas);
       await payBtn.click();
       await payIn(false);
+      // settings_blank_list_says(설치 전 점검 TEXT-4): 목록을 다 지우고 [저장]하면 하나는 남기라고 말하고 그 칸으로 가요. 보내지 않아요.
+      {
+        let patches = 0;
+        const onPatch = r => { if (r.method() === 'PATCH' && new URL(r.url()).pathname === '/pc/api/settings') patches += 1; };
+        ap.on('request', onPatch);
+        await car.fill('');
+        await secOf('② 결제 방식').getByRole('button', { name: '저장', exact: true }).nth(1).click();
+        await ap.locator('.toast', { hasText: '하나는 남겨 주세요' }).first().waitFor();
+        check((await ap.evaluate(() => document.activeElement.id)) === 'set-carriers', "'하나는 남겨 주세요' 뒤 커서가 통신사 칸에 없어요");
+        ap.off('request', onPatch);
+        check(patches === 0, '통신사 목록이 비었는데 보냈어요');
+        await car.fill(carWas);
+      }
       await ap.waitForFunction(() => window.dispatchEvent(new Event('beforeunload', { cancelable: true })));
     }
 
@@ -1531,6 +1580,23 @@ async function main() {
     await page.locator('dialog[open]').getByRole('button', { name: '확인', exact: true }).click();
     await page.getByText('확인할 것이 없어요', { exact: true }).waitFor();
     await page.waitForFunction(() => !document.title.includes('확인할 것'));
+    // moves_last_pressed_wins(설치 전 점검 RACE-3): [최근 끝난 이동]의 답이 늦는 사이 [이동중]을 다시 누르면 늦게 온 답은 그리지 않아요
+    // (전에는 켜진 [이동중] 아래에 '이동중인 폰이 없어요'가 나왔어요).
+    {
+      const slowDone = /\/pc\/api\/moves\?state=done$/;
+      await page.route(slowDone, async route => {
+        await new Promise(r => setTimeout(r, 1_000));
+        await route.continue();
+      });
+      const lateDone = page.waitForResponse(r => slowDone.test(r.url()));
+      await page.getByRole('button', { name: '최근 끝난 이동', exact: true }).click();
+      await page.getByRole('button', { name: '이동중', exact: true }).click();
+      await lateDone;
+      await page.waitForTimeout(300);
+      const lit = await page.locator('.moves .choices button.on').innerText();
+      check(lit === '이동중' && (await moveRow.count()) === 1, `늦게 온 [최근 끝난 이동]의 답이 [${lit}] 아래에 그려졌어요(이동중인 줄 ${await moveRow.count()}개)`);
+      await page.unroute(slowDone);
+    }
 
     await page.getByRole('link', { name: '재고조사', exact: true }).click();
     // 위치 칸이 딱 '다산'인 줄이에요(누가 칸에도 매장 이름이 들어가요. 화면 U4에서 창동 조사가 하나 더 생겼어요).
@@ -5087,6 +5153,63 @@ async function main() {
       const both = (await confNow()).stores;
       softCheck(both[0].phone === '02-555-0123' && both[1].phone === '02-555-0124',
         `두 창에서 저장한 매장 전화가 둘 다 남지 않았어요(${both[0].phone} · ${both[1].phone})`);
+      // forms_check_two_windows(설치 전 점검 RACE-4): 두 창이 같은 장을 열어 둔 채 한 창이 메모를 적고 [고칠 것]을 누르면, 다른 창의
+      // [맞음]은 그 메모를 지우지 않아요: 누가 저장했는지 말하고 새 값을 보여 주고, 다시 누르면 그때 저장해요. 그 말은 단추에서 한참 위에
+      // 있어서, 매장 노트북 크기(1366x768)에서 단추가 화면 가운데여도 화면 안에 보여야 해요.
+      {
+        const insBtn = p => p.locator('#sdForms button.fv-pg[data-doc="SKT_INS"][data-page="0"]');
+        const memoOf = p => p.locator('#fv-memo');
+        const press = (p, name) => p.locator('#sdForms .fv-edit').getByRole('button', { name, exact: true }).click();
+        const rowNow = () => pa.page.evaluate(() => fetch('/pc/api/forms/checks', { cache: 'no-store' }).then(r => r.json())
+          .then(j => j.rows.find(x => x.doc === 'SKT_INS' && x.page === 0)));
+        const pbDrawn = async (name, between) => {
+          await pb.locator('#sdForms .fv-conf').evaluate(e => { e.__gp_old = true; });
+          await press(pb, name);
+          if (between) await between();
+          await pb.waitForFunction(() => {
+            const e = document.querySelector('#sdForms .fv-conf');
+            return e !== null && e.__gp_old !== true;
+          });
+          return (await pb.locator('#sdFormsMsg').textContent()) || '';
+        };
+        let puts = 0;
+        pb.on('request', r => { if (r.method() === 'PUT' && r.url().includes('/pc/api/forms/checks/')) puts += 1; });
+        const memo0 = ((await rowNow()) || { memo: '' }).memo; // 새 위치표 뒤라 아직 확인하지 않은 장일 수 있어요.
+        await insBtn(pb).click();
+        await insBtn(pa.page).click();
+        await memoOf(pa.page).fill('가상 메모 둘');
+        await redrawn(() => press(pa.page, '고칠 것'));
+        await pb.setViewportSize({ width: 1366, height: 768 });
+        await pb.locator('#sdForms .fv-acts').evaluate(e => e.scrollIntoView({ block: 'center' }));
+        const told = await pbDrawn('맞음');
+        const at = await pb.locator('#sdFormsMsg').evaluate(e => {
+          const r = e.getBoundingClientRect();
+          return { top: Math.round(r.top), bottom: Math.round(r.bottom), high: window.innerHeight };
+        });
+        softCheck(at.top >= 0 && at.bottom <= at.high, `다른 창이 저장한 장이라 저장하지 않았다는 말이 화면 밖이에요(${at.top}~${at.bottom}px, 화면 높이 ${at.high}px)`);
+        softCheck(told.includes('그 사이 관리자님이 이 장을 저장했어요. 새 값을 보고 다시 눌러 주세요'), `다른 창이 저장한 장을 [맞음]으로 누른 뒤 알림 글이 '${told}'예요`);
+        softCheck(puts === 0 && (await rowNow()).memo === '가상 메모 둘', '다른 창이 저장한 메모를 묻지 않고 지웠어요');
+        softCheck((await memoOf(pb).inputValue()) === '가상 메모 둘', '다른 창이 저장한 새 메모가 보이지 않아요');
+        // 그 답이 오기 전에 같은 장을 다시 눌러 둬요(아래에서 한 번 더 저장해요).
+        let answer;
+        const held = new Promise(ok => { answer = ok; });
+        await pb.route('**/pc/api/forms/checks/**', async r => {
+          await held;
+          await r.continue();
+        });
+        const again = await pbDrawn('맞음', async () => {
+          await insBtn(pb).click();
+          answer();
+        });
+        await pb.unroute('**/pc/api/forms/checks/**');
+        const row = await rowNow();
+        softCheck(again.endsWith('맞음(으)로 저장했어요') && row.state === 'ok' && row.memo === '가상 메모 둘',
+          `새 값을 보고 다시 누르니 '${again}'이고 ${row.state} · '${row.memo}'(으)로 남았어요`);
+        // 처음 값으로 되돌려요. 내가 방금 저장한 장은, 저장하는 사이 다시 눌러 연 것이어도 남이 저장했다고 하지 않아요.
+        await memoOf(pb).fill(memo0);
+        const undone = await pbDrawn('고칠 것');
+        softCheck(undone.endsWith('고칠 것(으)로 저장했어요') && puts === 2, `방금 저장한 장을 다시 저장하니 '${undone}'예요(보낸 수 ${puts})`);
+      }
       await pb.close();
       const back = await pa.page.evaluate(v => fetch('/pc/api/forms/conf', {
         method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(v),
@@ -6021,6 +6144,10 @@ async function main() {
     // ledger_connect_shape_error_text: 꼭 칸(고객명)이 없는 장부 → 약속 4-5 글 + 그 칸 이름.
     await led.locator('#ledger-link').fill(LINK);
     check((await led.locator('#ledger-tab').inputValue()) === '굳폰', '탭 칸의 기본값이 굳폰이 아니에요');
+    // ledger_pin_not_cut(설치 전 점검 TEXT-9): 스무 글자가 넘는 관리자 비밀번호도 말없이 잘리지 않아요(로그인 칸 · 서버처럼 64자까지).
+    const longPin = 'abcde'.repeat(6);
+    await led.locator('#ledger-pin').fill(longPin);
+    check((await led.locator('#ledger-pin').inputValue()).length === longPin.length, '판매 장부의 관리자 비밀번호 칸이 긴 비밀번호를 말없이 잘라요');
     // ledger_failure_keeps_tab(설치 전 점검 PCADMIN-5): 연결이 실패해도 적은 링크와 탭은 그대로예요(다시 할 때 다른 탭에 연결하지 않게).
     await led.locator('#ledger-tab').fill('2026판매');
     await led.locator('#ledger-pin').fill('735190');
@@ -6053,6 +6180,20 @@ async function main() {
     const keyRow = led.locator('table.ledger-status tr', { hasText: '접수 열쇠' });
     check((await keyRow.textContent()).includes('[이 PC 열쇠 맡기기]'), `열쇠 줄에 맡기기 안내가 없어요: ${await keyRow.textContent()}`);
     await lp.locator('.notice', { hasText: '[이 PC 열쇠 맡기기]를 눌러 주세요' }).first().waitFor();
+    // ledger_key_blank_pin_says(설치 전 점검 LEFT-2): 비밀번호를 비우고 누르면 묻거나 보내지 않고 무엇을 넣을지 말하고 그 칸으로 가요.
+    {
+      let keyPosts = 0;
+      const onKeyPost = r => { if (r.method() === 'POST' && r.url().includes('/pc/api/ledger/key')) keyPosts += 1; };
+      lp.on('request', onKeyPost);
+      await led.getByRole('button', { name: '이 PC 열쇠 맡기기', exact: true }).click();
+      await lp.locator('.toast', { hasText: '관리자 비밀번호를 넣어 주세요' }).first().waitFor();
+      check((await lp.evaluate(() => document.activeElement.id)) === 'ledger-key-pin', '빈칸으로 [이 PC 열쇠 맡기기]를 누른 뒤 커서가 비밀번호 칸에 없어요');
+      check((await lp.locator('dialog[open]').count()) === 0, '비밀번호가 비었는데 열쇠를 바꿀지 물어요');
+      lp.off('request', onKeyPost);
+      check(keyPosts === 0, '비밀번호가 비었는데 열쇠를 맡기려고 보냈어요');
+      await led.locator('#ledger-key-pin').fill(longPin);
+      check((await led.locator('#ledger-key-pin').inputValue()).length === longPin.length, '열쇠 단추의 관리자 비밀번호 칸이 긴 비밀번호를 말없이 잘라요');
+    }
     await led.locator('#ledger-key-pin').fill('735190');
     await led.getByRole('button', { name: '이 PC 열쇠 맡기기', exact: true }).click();
     // key_put_asks_first: 입구의 열쇠를 바꾸기 전에 한 번 물어요. [아니요]면 아무것도 안 바꿔요(새 눈 I2).
@@ -6374,8 +6515,8 @@ async function main() {
     const hideSec = keep.page.locator('section.settings', { has: keep.page.locator('h2', { hasText: '폰 앱 화면 가리기' }) });
     await hideBox.check();
     await hideSec.getByRole('button', { name: '저장' }).click();
-    await keep.page.waitForFunction(() => document.getElementById('set-hide-recents') && document.getElementById('set-hide-recents').checked);
-    check((await hello()) === true, '화면 가리기를 켰는데 hello의 hide_recents가 참이 아니에요');
+    // 체크 표시는 누르자마자 바뀌어 있어서 그것만 보면 저장 전에 hello를 읽어요. 끄는 쪽처럼 hello가 바뀔 때까지 기다려요.
+    await keep.page.waitForFunction(async () => (await fetch('/api/v1/hello', { cache: 'no-store' }).then(r => r.json())).hide_recents === true);
     await hideBox.uncheck();
     await hideSec.getByRole('button', { name: '저장' }).click();
     await keep.page.waitForFunction(async () => (await fetch('/api/v1/hello', { cache: 'no-store' }).then(r => r.json())).hide_recents === false);
@@ -6573,6 +6714,30 @@ async function main() {
         const j = await fetch('/pc/api/places', { cache: 'no-store' }).then(r => r.json());
         return j.places.some(p => p.place_id === id && p.sort === n);
       }, [pair.place_id, paired.sort]);
+      // pair_change_asks_first(설치 전 점검 NEWEYE-5): ⑤에서 [짝 지우기]를 누르거나 있던 짝을 다른 위치로 바꾸면 그 매장 이름을 말하며
+      // 먼저 물어요. [아니요]면 보내지 않고 고르개도 있던 위치로 돌아가요.
+      const pairRow = aliasSec.locator('tr', { has: keep.page.locator('td', { hasText: new RegExp(`^${pair.store}$`) }) });
+      const pairSel = pairRow.locator('select');
+      let pairPuts = 0;
+      const onPairPut = r => { if (r.method() === 'PUT' && new URL(r.url()).pathname === '/pc/api/place-aliases') pairPuts += 1; };
+      keep.page.on('request', onPairPut);
+      for (const [press, says] of [
+        [() => pairRow.getByRole('button', { name: '짝 지우기', exact: true }).click(), '의 짝을 지우면'],
+        [async () => pairSel.selectOption(await pairSel.evaluate(s => [...s.options].map(o => o.value).find(v => v && v !== s.value))), '(으)로 바꾸면'],
+      ]) {
+        await press();
+        const askPair = keep.page.locator('dialog.ask', { hasText: says });
+        await askPair.waitFor();
+        const pairText = (await askPair.textContent()) || '';
+        check(pairText.includes(`출퇴근 매장 '${pair.store}'의 짝을`), `매장 짝을 바꾸기 전에 묻는 글이 '${pairText}'예요`);
+        await askPair.getByRole('button', { name: '아니요', exact: true }).click();
+        await askPair.waitFor({ state: 'detached' });
+        await keep.page.waitForTimeout(200);
+        check(pairPuts === 0, '[아니요]인데 매장 짝을 바꿨어요');
+        check((await pairSel.inputValue()) === String(pair.place_id), '[아니요] 뒤 매장 짝 고르개가 있던 위치로 돌아오지 않았어요');
+      }
+      keep.page.off('request', onPairPut);
+      check((await pairsNow()).some(a => a.store === pair.store && a.place_id === pair.place_id), '[아니요]인데 매장 짝이 바뀌었어요');
     }
     await closeChecked(keep.context, keep.page, '자동 로그아웃 끄기');
 
@@ -6730,6 +6895,61 @@ async function main() {
       await pp.reload();
       await importRow.getByText('이미 쓴 폰이 있어서 되돌릴 수 없어요', { exact: true }).waitFor();
       check((await importRow.getByRole('button').count()) === 0, '쓴 폰이 있는 들여오기에 [되돌리기]가 있어요');
+      // supplier_change_asks_when_costs_go(설치 전 점검 NEWEYE-5): 확인한 묶음의 거래처를 '입고가 나중에' 거래처로 바꾸면 저절로 들어간
+      // 입고가가 지워져요. 몇 대인지 말하며 먼저 묻고, [아니요]면 거래처도 입고가도 그대로예요.
+      await server.command('seed batches 1');
+      const auto = await pp.evaluate(async () => {
+        const call = async (method, p, body) => {
+          const r = await fetch(`/pc/api${p}`, {
+            method, cache: 'no-store', ...(body ? { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) } : {}),
+          });
+          if (!r.ok) throw new Error(`${method} ${p.split('/')[1]} ${r.status}`);
+          return r.json();
+        };
+        const own = await call('POST', '/suppliers', { name: '가상출고가거래처', cost_rule: 'release_price' });
+        const wait = await call('POST', '/suppliers', { name: '가상나중거래처', cost_rule: 'cost_wait' });
+        const name = (await call('GET', '/models?q=SM-A175N')).model_names[0];
+        // 방금 넣은 묶음(입고가가 아직 없는 것)에 이름을 붙이고 확인해요: 출고가가 저절로 들어가요.
+        for (const { batch_id } of (await call('GET', '/batches?state=pending')).batches.reverse()) {
+          const b = await call('GET', `/batches/${batch_id}`);
+          if (b.units.some(u => u.cost !== null || u.state !== 'pending')) continue;
+          await call('PATCH', `/batches/${batch_id}`, { supplier_id: own.supplier_id });
+          for (const u of b.units) {
+            await call('POST', `/units/${u.unit_id}/model`, { model_id: name.colours[0].model_id, rebind: false });
+            await call('PATCH', `/units/${u.unit_id}`, { carrier: 'SKT' });
+          }
+          await call('POST', `/batches/${batch_id}/confirm`, {});
+          const done = await call('GET', `/batches/${batch_id}`);
+          return { id: batch_id, own: own.supplier_id, wait: wait.supplier_id, n: done.units.filter(u => u.cost_auto && u.cost !== null).length };
+        }
+        return null;
+      });
+      check(auto !== null && auto.n > 0, `시험 준비: 저절로 들어간 입고가가 없어요(${JSON.stringify(auto)})`);
+      const batchNow = () => pp.evaluate(id => fetch(`/pc/api/batches/${id}`, { cache: 'no-store' }).then(r => r.json()), auto.id);
+      await pp.evaluate(id => { location.hash = `#batch/${id}`; }, auto.id);
+      const supSel = pp.locator('#b-supplier');
+      await supSel.waitFor();
+      const costAsk = `저절로 들어간 입고가 ${auto.n}대가 지워져요. 거래처를 바꿀까요?`;
+      await supSel.selectOption(String(auto.wait));
+      await ask.getByText(costAsk, { exact: true }).waitFor();
+      await ask.getByRole('button', { name: '아니요', exact: true }).click();
+      await ask.waitFor({ state: 'detached' });
+      await pp.waitForTimeout(200);
+      check((await supSel.inputValue()) === String(auto.own), '[아니요] 뒤 거래처 고르개가 있던 거래처로 돌아오지 않았어요');
+      const kept = await batchNow();
+      check(kept.supplier.supplier_id === auto.own && kept.units.every(u => u.cost !== null), '[아니요]인데 거래처가 바뀌었거나 입고가가 지워졌어요');
+      await supSel.selectOption(String(auto.wait));
+      await ask.getByText(costAsk, { exact: true }).waitFor();
+      await ask.getByRole('button', { name: '예', exact: true }).click();
+      await pp.getByText(`저절로 들어간 입고가 ${auto.n}대를 지웠어요`, { exact: true }).waitFor();
+      check((await batchNow()).supplier.supplier_id === auto.wait, '[예]인데 거래처가 바뀌지 않았어요');
+      // 지울 입고가가 없으면 묻지 않아요(하루에 여러 번 고르는 칸이에요).
+      await supSel.selectOption(String(auto.own));
+      await pp.waitForFunction(async ([id, own]) => {
+        const b = await fetch(`/pc/api/batches/${id}`, { cache: 'no-store' }).then(r => r.json());
+        return b.supplier.supplier_id === own;
+      }, [auto.id, auto.own]);
+      check((await ask.count()) === 0, '지울 입고가가 없는데 거래처를 바꿀지 물어요');
       await closeChecked(pk.context, pp, '폰클 가져오기');
     }
 

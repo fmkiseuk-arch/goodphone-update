@@ -111,15 +111,21 @@ export async function renderMoves(root, ctx) {
   let movesDone = false;
   const checksArea = h('div', { class: 'checks' });
   const movesArea = h('div', { class: 'moves' });
+  // 두 갈래 단추를 빨리 오가면 늦게 온 앞 목록이 뒤에 누른 단추 아래에 그려졌어요. 가장 나중 답만 그려요(점검 RACE-3).
+  let checksGen = 0;
+  let movesGen = 0;
 
   async function loadChecks() {
+    const my = ++checksGen;
     let r;
     try {
       r = await api('GET', `/checks?done=${checksDone ? 1 : 0}`);
     } catch (e) {
+      if (my !== checksGen) return;
       clear(checksArea).append(h('p', { class: 'error' }, e.message));
       return;
     }
+    if (my !== checksGen) return;
     const list = r.checks || [];
     // 목록·빈 값(null)은 h()가 받아요(네이티브 append는 배열·null을 글로 바꿔요).
     clear(checksArea).append(h('div', {},
@@ -134,13 +140,16 @@ export async function renderMoves(root, ctx) {
   }
 
   async function loadMoves() {
+    const my = ++movesGen;
     let r;
     try {
       r = await api('GET', `/moves?state=${movesDone ? 'done' : 'open'}`);
     } catch (e) {
+      if (my !== movesGen) return;
       clear(movesArea).append(h('p', { class: 'error' }, e.message));
       return;
     }
+    if (my !== movesGen) return;
     const list = r.moves || [];
     clear(movesArea).append(h('div', {},
       h('h2', {}, '이동'),

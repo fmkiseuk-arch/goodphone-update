@@ -151,7 +151,8 @@ class FakeNode {
   }
   focus() { this.focused = true; }
   select() {}
-  scrollIntoView() {}
+  /** 화면 안으로 불러온 때의 글이에요. */
+  scrollIntoView() { this.shown = this.textContent; }
   getContext() { return { measureText: () => ({ width: 0 }) }; }
   showModal() { this.open = true; }
   close() { this.open = false; }
@@ -269,6 +270,7 @@ function settingsServer(change = {}) {
     ledger: { set: true, tab: '굳폰', key: 'ok' },
     devices: [],
     aliases: [],
+    unmapped: [],
     before: async () => {},
     fail: () => false,
     ...change,
@@ -290,9 +292,11 @@ function settingsServer(change = {}) {
     }
     const place = method === 'PATCH' && db.places.find(p => path === `/places/${p.place_id}`);
     if (place) return { status: 200, data: Object.assign(place, sent) };
-    if (path === '/place-aliases' && method === 'GET') return { status: 200, data: { aliases: db.aliases, unmapped: [] } };
+    if (path === '/place-aliases' && method === 'GET') return { status: 200, data: { aliases: db.aliases, unmapped: db.unmapped } };
     if (path === '/place-aliases') {
       db.aliases = db.aliases.filter(a => a.store !== sent.store);
+      db.unmapped = db.unmapped.filter(store => store !== sent.store);
+      if (sent.place_id !== null) db.aliases.push(sent);
       return { status: 200, data: {} };
     }
     if (path === '/devices') return { status: 200, data: { devices: db.devices } };
@@ -640,6 +644,34 @@ test('settings_pins_not_offered_to_browser', async () => {
   }
 });
 
+test('settings_ledger_key_buttons_say_blank_pin', async () => {
+  // LEFT-2: ⑧ 열쇠 단추 둘은 비밀번호 칸이 비면 '보낸 내용이 맞지 않아요'만 나왔어요. 이제 보내기 전에 무엇을 넣을지 말하고 그 칸에 커서를 둬요.
+  // [이 PC 열쇠 맡기기]는 빈칸이면 바꿀지 묻지도 않아요.
+  for (const [ledger, label, path] of [
+    [{ set: true, tab: '굳폰', key: 'missing' }, '열쇠 다시 받기', '/ledger/key'],
+    [{ set: true, tab: '굳폰', key: 'unescrowed', escrow_clash: true }, '이 PC 열쇠 맡기기', '/ledger/key/put'],
+  ]) {
+    await settingsPage(settingsServer({ ledger }), async page => {
+      for (const blank of ['', '  ']) {
+        page.type(page.one('#ledger-key-pin'), blank);
+        page.one('#ledger-key-pin').focused = false;
+        page.click(page.button(label));
+        await page.settle();
+        assert.deepEqual(page.sends(), [], `${label}: 빈칸을 보냈어요`);
+        assert.equal(page.dialogs().length, 0, `${label}: 빈칸인데 물었어요`);
+        assert.equal(page.toasts().pop(), '관리자 비밀번호를 넣어 주세요');
+        assert.equal(page.one('#ledger-key-pin').focused, true, `${label}: 커서가 비밀번호 칸에 없어요`);
+      }
+      // 넣고 누르면 그대로 보내요.
+      page.type(page.one('#ledger-key-pin'), '000000');
+      page.click(page.button(label));
+      await page.settle();
+      if (path.endsWith('/put')) await page.answer('예');
+      assert.deepEqual(page.sends(), [{ method: 'POST', path, body: { admin_pin: '000000' } }]);
+    });
+  }
+});
+
 test('settings_place_blank_name_says_and_sends_nothing', async () => {
   // HANDOFFICE-9: 위치 이름을 지우고 [저장]하면 무엇을 적어야 하는지 말하고 보내지 않아요.
   await settingsPage(settingsServer(), async page => {
@@ -648,6 +680,25 @@ test('settings_place_blank_name_says_and_sends_nothing', async () => {
     await page.settle();
     assert.deepEqual(page.sends(), []);
     assert.deepEqual(page.toasts(), ['위치 이름을 적어 주세요']);
+  });
+});
+
+test('settings_blank_list_says_and_sends_nothing', async () => {
+  // TEXT-4: ②에서 결제 방식이나 통신사를 모두 지우고 [저장]하면 '보낸 내용이 맞지 않아요'뿐이었어요. 이제 하나는 남기라고 말하고 그 칸으로 가요.
+  await settingsPage(settingsServer(), async page => {
+    for (const id of ['#set-payments', '#set-carriers']) {
+      page.type(page.one(id), ' \n\n');
+      await page.click(saveOf(page, id));
+      await page.settle();
+      assert.equal(page.toasts().at(-1), '하나는 남겨 주세요');
+      assert.equal(page.one(id).focused, true, `${id} 칸으로 가지 않았어요`);
+    }
+    assert.deepEqual(page.sends(), []);
+    assert.equal(page.toasts().length, 2);
+    page.type(page.one('#set-carriers'), 'KT');
+    await page.click(saveOf(page, '#set-carriers'));
+    await page.settle();
+    assert.deepEqual(page.sends().map(c => c.body), [{ carriers: ['KT'] }]);
   });
 });
 
@@ -808,15 +859,59 @@ test('settings_place_save_double_click_asks_and_sends_once', async () => {
 });
 
 test('settings_unpair_double_click_sends_once', async () => {
-  // HANDOFFICE-6: ⑤ [짝 지우기]도 두 번 누르면 한 번만 보내고 한 번만 알려요.
+  // HANDOFFICE-6: ⑤ [짝 지우기]도 두 번 누르면 한 번만 묻고, 한 번만 보내고 한 번만 알려요.
   const server = settingsServer({ aliases: [{ store: '가상출퇴근', place_id: 1 }] });
   await settingsPage(server, async page => {
     const unpair = page.button('짝 지우기');
-    await Promise.all([page.click(unpair), page.click(unpair)]);
+    const runs = [page.click(unpair), page.click(unpair)];
+    await page.settle();
+    assert.equal(page.dialogs().length, 1, '물음 창이 하나가 아니에요');
+    await page.answer('예');
+    await Promise.all(runs);
     await page.settle();
     assert.deepEqual(page.sends(), [{ method: 'PUT', path: '/place-aliases', body: { store: '가상출퇴근', place_id: null } }]);
     assert.deepEqual(page.toasts(), ['짝을 지웠어요']);
     assert.equal(page.button('짝 지우기'), undefined);
+  });
+});
+
+test('settings_pair_change_asks_first', async () => {
+  // 설치 전 점검 NEWEYE-5: ⑤에서 [짝 지우기]를 한 번 누르거나 위치를 잘못 고르면 바로 저장돼서, 그 매장 직원 모두의 접수가 막히거나 다른
+  // 위치로 들어갔어요. 이제 매장 이름과 어떻게 되는지를 말하고 먼저 물어요. 처음 맞추는 짝은 묻지 않아요.
+  const place = (id, name) => ({ place_id: id, name, sort: id, active: true });
+  const server = settingsServer({
+    places: [place(1, '가상매장'), place(2, '가상매장2')], aliases: [{ store: '가상출퇴근', place_id: 1 }], unmapped: ['가상출퇴근2'],
+  });
+  await settingsPage(server, async page => {
+    const row = store => page.root.querySelectorAll('tr').find(tr => tr.querySelector('td')?.textContent === store);
+    const sel = store => row(store).querySelector('select');
+    const asked = () => page.dialogs().map(d => d.querySelector('p.ask-title').textContent);
+    page.click(page.button('짝 지우기'));
+    await page.settle();
+    assert.deepEqual(page.sends(), [], '묻지 않고 짝을 지웠어요');
+    assert.deepEqual(asked(),
+      ["출퇴근 매장 '가상출퇴근'의 짝을 지우면 다시 맞출 때까지 그 매장 직원은 접수를 할 수 없고, 입고도 위치와 사유를 따로 넣어야 해요. 지울까요?"]);
+    await page.answer('아니요');
+    page.pick(sel('가상출퇴근'), '2');
+    await page.settle();
+    assert.deepEqual(page.sends(), [], '묻지 않고 짝을 바꿨어요');
+    assert.deepEqual(asked(),
+      ["출퇴근 매장 '가상출퇴근'의 짝을 '가상매장2'(으)로 바꾸면 이제부터 그 매장 직원의 입고와 접수가 그 위치로 들어가요. 바꿀까요?"]);
+    await page.answer('아니요');
+    assert.deepEqual(page.sends(), []);
+    assert.equal(sel('가상출퇴근').value, '1', '[아니요]인데 고른 위치가 칸에 남아 있어요');
+    assert.ok(page.button('짝 지우기', row('가상출퇴근')), '짝이 사라졌어요');
+    page.pick(sel('가상출퇴근'), '2');
+    await page.settle();
+    await page.answer('예');
+    assert.deepEqual(page.sends(), [{ method: 'PUT', path: '/place-aliases', body: { store: '가상출퇴근', place_id: 2 } }]);
+    assert.equal(sel('가상출퇴근').value, '2');
+    // 짝이 없던 매장을 처음 맞출 때는 지금까지처럼 바로 저장해요.
+    page.pick(sel('가상출퇴근2'), '1');
+    await page.settle();
+    assert.equal(page.dialogs().length, 0);
+    assert.deepEqual(page.sends().at(-1).body, { store: '가상출퇴근2', place_id: 1 });
+    assert.deepEqual(page.toasts(), ['짝을 맞췄어요', '짝을 맞췄어요']);
   });
 });
 
@@ -1440,6 +1535,217 @@ test('forms_page_check_keeps_settings_text_and_page_edits_are_counted', async ()
     assert.equal(page.one('#fv-memo').value, '', '다른 장에 앞 장의 메모가 들어갔어요');
     assert.equal(page.leave(), 1, '열기만 한 장을 고친 것으로 세요');
     assert.deepEqual(server.db.checks.map(r => [r.page, r.state]), [[0, 'ok']]);
+  });
+});
+
+/** ⑮ 장 확인을 띄워요. chip(n)은 n째 장 단추, press(글)는 고른 장의 [맞음] · [고칠 것], puts()는 보낸 장 확인들이에요. */
+async function formsPage(work) {
+  const server = salesServer({ kit: fs.readFileSync(new URL('./forms-kit.json', import.meta.url), 'utf8') });
+  await salesPage(server, async page => {
+    page.chip = n => page.root.querySelectorAll('#sdForms button.fv-pg')[n];
+    page.act = text => page.button(text, page.one('#sdForms .fv-edit'));
+    page.press = async text => {
+      await page.click(page.act(text));
+      await page.settle();
+    };
+    page.puts = () => page.sends().filter(c => c.method === 'PUT').map(c => c.body);
+    await work(page, server);
+  });
+}
+
+test('forms_page_check_stops_when_someone_saved_meanwhile', async () => {
+  // 설치 전 점검 RACE-4: 둘이 나눠 장을 볼 때, 먼저 연 화면의 [맞음] · [고칠 것]이 그사이 다른 사람이 적은 옮긴 양과 메모를 말없이 지웠어요.
+  // 이제 저장하기 전에 다시 읽어서, 다르면 보내지 않고 누가 저장했는지와 그 값을 보여 줘요. 보고 다시 누르면 그 값으로 저장해요.
+  await formsPage(async (page, server) => {
+    await page.click(page.chip(0));
+    server.db.checks = [{ doc: 'SKT_NEW', page: 0, fp: 'f', state: 'fix', dx: 5, dy: 1, memo: '칸이 밀려요', by: '김시험', at: 1000 }];
+    await page.press('맞음');
+    assert.deepEqual(page.puts(), [], '다른 사람이 저장한 장을 덮어썼어요');
+    assert.equal(page.msg('sdForms'), '가입신청서 (시험) 1장: 그 사이 김시험님이 이 장을 저장했어요. 새 값을 보고 다시 눌러 주세요');
+    assert.equal(page.one('#fv-memo').value, '칸이 밀려요');
+    assert.equal(page.one('#sdForms .fv-shift').textContent, '오른쪽 5 · 아래 1');
+    assert.equal(page.chip(0).textContent, '1장 · 고칠 것');
+    assert.equal(page.root.querySelectorAll('#sdForms .fv-fixlist li').length, 1);
+    assert.equal(page.leave(), 0, '불러온 값을 고친 것으로 세요');
+    // 보고 다시 누르면 그 값으로 한 번만 보내요.
+    await page.press('맞음');
+    assert.deepEqual(page.puts(), [{ fp: '', state: 'ok', dx: 5, dy: 1, memo: '칸이 밀려요' }]);
+    assert.equal(page.msg('sdForms'), '가입신청서 (시험) 1장: 맞음(으)로 저장했어요');
+    // 내가 저장한 줄은 다른 사람이 저장한 것으로 보지 않아요. 빨리 두 번 눌러도 한 번만 보내요.
+    const again = page.act('고칠 것');
+    await Promise.all([page.click(again), page.click(again)]);
+    await page.settle();
+    assert.equal(page.puts().length, 2);
+    assert.equal(page.msg('sdForms'), '가입신청서 (시험) 1장: 고칠 것(으)로 저장했어요');
+    // [맞음]을 잘못 누르고 바로 [고칠 것]을 누르면 나중에 누른 것이 남아요.
+    await Promise.all([page.click(page.act('맞음')), page.click(page.act('고칠 것'))]);
+    await page.settle();
+    assert.deepEqual(server.db.checks.map(r => r.state), ['fix']);
+    assert.equal(page.puts().length, 4);
+  });
+});
+
+test('forms_page_check_quick_presses_go_in_order', async () => {
+  // RACE-4: [맞음]을 잘못 누르고 바로 [고칠 것]을 누르면 앞 저장이 끝난 뒤에 해요. 앞 것의 다시 읽기가 늦어도 나중에 누른 것이 남고, 그사이 다른
+  // 사람이 저장한 장이면 뒤에 누른 것도 보내지 않아요(그 값을 아직 못 봤어요).
+  await formsPage(async (page, server) => {
+    await page.click(page.chip(0));
+    let release;
+    const slow = new Promise(done => { release = done; });
+    let reads = 0;
+    server.db.before = async (method, path) => {
+      if (method === 'GET' && path === '/forms/checks' && (reads += 1) === 1) await slow;
+    };
+    let runs = [page.click(page.act('맞음')), page.click(page.act('고칠 것'))];
+    await page.settle();
+    release();
+    await Promise.all(runs);
+    await page.settle();
+    assert.deepEqual(page.puts().map(b => b.state), ['ok', 'fix'], '나중에 누른 것이 남지 않아요');
+    assert.equal(page.msg('sdForms'), '가입신청서 (시험) 1장: 고칠 것(으)로 저장했어요');
+    server.db.checks = [{ ...server.db.checks[0], state: 'fix', dx: 5, memo: '칸이 밀려요', by: '김시험', at: 1000 }];
+    runs = [page.click(page.act('맞음')), page.click(page.act('고칠 것'))];
+    await Promise.all(runs);
+    await page.settle();
+    assert.equal(page.puts().length, 2, '앞 단추가 보여 준 다른 사람의 값을 뒤 단추가 말없이 덮어썼어요');
+    assert.match(page.msg('sdForms'), /그 사이 김시험님이 이 장을 저장했어요/);
+    assert.equal(page.one('#fv-memo').value, '칸이 밀려요');
+    // 앞 저장을 기다리는 사이 다른 장을 열어도, 뒤에 누른 것은 누를 때 열려 있던 장에 저장해요.
+    runs = [page.click(page.act('맞음')), page.click(page.act('고칠 것'))];
+    page.click(page.chip(1));
+    await Promise.all(runs);
+    await page.settle();
+    assert.deepEqual(page.puts().slice(2), [{ fp: '', state: 'ok', dx: 5, dy: 0, memo: '칸이 밀려요' }, { fp: '', state: 'fix', dx: 5, dy: 0, memo: '칸이 밀려요' }]);
+    assert.deepEqual(page.sends().filter(c => c.method === 'PUT').map(c => c.path), Array(4).fill('/forms/checks/SKT_NEW/0'));
+  });
+});
+
+test('forms_page_check_reopened_while_saving_stays_mine', async () => {
+  // RACE-4: 저장이 끝나기 전에 같은 장을 다시 누르면 옛 줄로 새로 열려서, 그다음 누른 것이 방금 내가 저장한 것을 다른 사람의 것으로 보고 막혔어요.
+  // 막지만 않으면 옛 값(옮기지 않음 · 빈 메모)이 방금 저장한 것을 말없이 지워요. 그래서 저장하는 장을 다시 누르면 저장하던 값 그대로 열려요.
+  await formsPage(async (page, server) => {
+    /** 그 요청의 답이 오기 전에 할 일이에요. 같은 요청이 여러 번이면 차례대로 하나씩 해요. */
+    const meanwhile = (what, ...steps) => {
+      server.db.before = async (method, path) => {
+        if (`${method} ${path}` === what && steps.length) await steps.shift()();
+      };
+    };
+    const PUT = 'PUT /forms/checks/SKT_NEW/0';
+    const reopen = () => page.click(page.chip(0));
+    const write = text => page.type(page.one('#fv-memo'), text);
+    const seen = () => [page.one('#sdForms .fv-shift').textContent, page.one('#fv-memo').value];
+    const puts = () => page.puts().map(b => [b.state, b.dx, b.memo]);
+    const SAVED = '가입신청서 (시험) 1장: 고칠 것(으)로 저장했어요';
+    await reopen();
+    await page.click(page.one('#sdForms').all().find(el => el.attrs['aria-label'] === '오른쪽으로'));
+    write('메모 하나');
+    meanwhile(PUT, reopen);
+    await page.press('맞음');
+    assert.deepEqual(seen(), ['오른쪽 1', '메모 하나'], '방금 저장한 값이 보이지 않아요');
+    assert.equal(page.leave(), 0);
+    write('메모 둘');
+    await page.press('고칠 것');
+    assert.equal(page.msg('sdForms'), SAVED, '내가 저장한 것을 다른 사람이 저장한 것으로 봤어요');
+    assert.deepEqual(puts(), [['ok', 1, '메모 하나'], ['fix', 1, '메모 둘']]);
+    // 다른 서식의 1장에 다녀와서 눌러도, 잇달아 누른 둘 가운데 뒤 것이 가는 사이에 다시 눌러도 같아요.
+    let other;
+    meanwhile(PUT, async () => {
+      await page.click(page.chip(2));
+      other = seen();
+      await reopen();
+      page.click(page.act('고칠 것'));
+    }, reopen);
+    await page.press('맞음');
+    assert.deepEqual(other, ['옮기지 않음', ''], '다른 서식의 1장에 저장하는 장의 값이 보였어요');
+    write('메모 셋');
+    await page.press('고칠 것');
+    assert.equal(page.msg('sdForms'), SAVED, '내가 저장한 것을 다른 사람이 저장한 것으로 봤어요');
+    assert.deepEqual(puts().slice(2), [['ok', 1, '메모 둘'], ['fix', 1, '메모 둘'], ['fix', 1, '메모 셋']]);
+    // 저장이 끝난 장을 다시 누르면 전처럼 저장된 값으로 열려요(저장하지 않은 메모는 버려요).
+    write('버릴 메모');
+    await reopen();
+    assert.deepEqual(seen(), ['오른쪽 1', '메모 셋']);
+    // 견주려고 다시 읽는 사이 같은 장을 다시 눌러도, 그사이 다른 사람이 저장한 장이면 보내지 않고 그 사람의 값을 보여 줘요.
+    server.db.checks = [{ ...server.db.checks[0], dx: 5, memo: '칸이 밀려요', by: '김시험', at: 1000 }];
+    meanwhile('GET /forms/checks', reopen);
+    await page.press('맞음');
+    assert.equal(puts().length, 5, '다른 사람이 저장한 장을 덮어썼어요');
+    assert.match(page.msg('sdForms'), /그 사이 김시험님이 이 장을 저장했어요\. 새 값을 보고 다시 눌러 주세요/);
+    assert.deepEqual(seen(), ['오른쪽 5', '칸이 밀려요'], '새 값을 보라면서 옛 값을 보여 줘요');
+  });
+});
+
+test('forms_page_check_brings_not_saved_text_into_view', async () => {
+  // RACE-4: [맞음] · [고칠 것]은 맨 위 알림 글보다 한참 아래에 있어요. 저장되지 않았다는 말(그 사이 다른 사람이 저장함 · 서버에 닿지 않음)은 화면
+  // 안으로 불러오고 잠깐 뜨는 알림으로도 보여요: 안 보이면 저장된 줄 알고 다음 장으로 가요. 저장되면 화면을 움직이지 않아요. 진짜 자리는
+  // pc.e2e.cjs의 forms_check_two_windows가 재요.
+  await formsPage(async (page, server) => {
+    const note = page.one('#sdFormsMsg');
+    await page.click(page.chip(0));
+    page.type(page.one('#fv-memo'), '내 메모');
+    await page.press('고칠 것');
+    assert.equal(page.puts().length, 1);
+    assert.equal(note.shown, undefined, '저장됐는데 화면을 움직였어요');
+    assert.deepEqual(page.toasts(), []);
+    server.db.checks = [{ ...server.db.checks[0], memo: '다른 메모', by: '김시험', at: 1000 }];
+    await page.press('맞음');
+    const told = '가입신청서 (시험) 1장: 그 사이 김시험님이 이 장을 저장했어요. 새 값을 보고 다시 눌러 주세요';
+    assert.equal(note.shown, told, '저장되지 않았다는 말이 화면 밖에 있어요');
+    assert.deepEqual(page.toasts(), [told]);
+    server.db.fail = () => true;
+    await page.press('맞음');
+    assert.equal(note.shown, OFF.data.error.message, '저장하지 못한 까닭이 화면 밖에 있어요');
+    assert.deepEqual(page.toasts(), [told, OFF.data.error.message]);
+    assert.equal(page.puts().length, 1);
+  });
+});
+
+test('forms_page_check_meanwhile_says_what_was_typed', async () => {
+  // RACE-4: 내가 옮기거나 적던 것은 화면에서 그 사람의 값으로 바뀌니, 알림 글에 남겨 다시 적을 수 있게 해요. 다른 장을 누가 저장한 것은 막지 않아요.
+  await formsPage(async (page, server) => {
+    const right = () => page.one('#sdForms').all().find(el => el.attrs['aria-label'] === '오른쪽으로');
+    const row = (n, more) => ({ doc: 'SKT_NEW', page: n, fp: 'f', state: 'ok', dx: 0, dy: 0, memo: '', by: '박시험', at: 1000, ...more });
+    await page.click(page.chip(1));
+    await page.click(right());
+    await page.click(right());
+    page.type(page.one('#fv-memo'), '내 메모');
+    server.db.checks = [row(1, { dy: 3 })];
+    await page.press('고칠 것');
+    assert.deepEqual(page.puts(), []);
+    assert.equal(page.msg('sdForms'),
+      '가입신청서 (시험) 2장: 그 사이 박시험님이 이 장을 저장했어요. 새 값을 보고 다시 눌러 주세요 · 적던 것: 내 메모 · 오른쪽 2');
+    assert.equal(page.one('#fv-memo').value, '');
+    assert.equal(page.one('#sdForms .fv-shift').textContent, '아래 3');
+    // 다른 장(1장)을 누가 저장했어도 이 장은 그대로 저장돼요.
+    server.db.checks = [...server.db.checks, row(0, { memo: '다른 장' })];
+    await page.press('맞음');
+    assert.deepEqual(page.puts(), [{ fp: '', state: 'ok', dx: 0, dy: 3, memo: '' }]);
+    // 그사이 마디를 다시 그려 왼쪽 목록이 새 값이어도, 오른쪽에 열어 둔 것은 앞 값이라 똑같이 막아요.
+    server.db.checks = server.db.checks.map(r => (r.page === 1 ? row(1, { state: 'fix', dx: -4, memo: '왼쪽으로', by: '이시험', at: 2000 }) : r));
+    await page.click(page.button('지금 다 받기'));
+    await page.settle();
+    assert.equal(page.chip(1).textContent, '2장 · 고칠 것');
+    await page.press('맞음');
+    assert.equal(page.puts().length, 1, '다시 그린 뒤에는 다른 사람의 값을 덮어썼어요');
+    assert.match(page.msg('sdForms'), /그 사이 이시험님이 이 장을 저장했어요/);
+    assert.equal(page.one('#fv-memo').value, '왼쪽으로');
+    // 읽는 사이 다른 장을 눌렀으면 그 장은 건드리지 않아요.
+    server.db.checks = server.db.checks.map(r => (r.page === 1 ? { ...r, memo: '또 고침', at: 3000 } : r));
+    const run = page.click(page.act('맞음'));
+    await page.click(page.chip(0));
+    await run;
+    await page.settle();
+    assert.equal(page.puts().length, 1);
+    assert.match(page.msg('sdForms'), /^가입신청서 \(시험\) 2장: 그 사이 이시험님이/);
+    assert.equal(page.one('#fv-memo').value, '다른 장');
+    assert.equal(page.leave(), 0);
+    // 다시 읽지 못하면 보내지 않고 까닭을 말해요. 적던 메모는 그대로예요.
+    page.type(page.one('#fv-memo'), '적던 메모');
+    server.db.fail = (method, path) => method === 'GET' && path === '/forms/checks';
+    await page.press('고칠 것');
+    assert.equal(page.puts().length, 1, '견줄 줄을 못 읽었는데 저장했어요');
+    assert.equal(page.msg('sdForms'), OFF.data.error.message);
+    assert.equal(page.one('#fv-memo').value, '적던 메모');
   });
 });
 

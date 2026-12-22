@@ -30,6 +30,7 @@ class FakeNode {
     this.handlers = {};
     this.parent = null;
     this.value = '';
+    this.checked = false;
     this.disabled = false;
     this.hidden = false;
     this.open = false;
@@ -907,6 +908,61 @@ test('batch_redraw_untouched_box_follows_the_server', async () => {
   });
 });
 
+test('batch_redraw_keeps_the_picked_bulk_carrier', async () => {
+  // LEFT-3: 통신사를 고르고 누르기 바로 전에 앞선 저장의 답이 오면 화면을 다시 그리며 [통신사 한꺼번에]가 처음 값으로 돌아가서, 그대로 누르면
+  // 엉뚱한 통신사가 들어갔어요. 고른 통신사와 '모름만'은 넣을 때까지 남고, 넣으면 처음 값이에요.
+  const { renderBatch } = await import('../view-batch.js');
+  const now = () => pendingBatch([pendingUnit(1, MODEL_A, { carrier: 'unknown' })]);
+  let answer = null;
+  const live = liveBatch(now, (method, path) => {
+    if (path !== '/batches/b-1' && path !== '/batches/b-1/carrier') throw new Error(`모르는 요청이에요: ${method} ${path}`);
+    return answer;
+  });
+  const lists = { receive_methods: ['parcel'], carriers: ['SKT', 'KT', 'LG'], places: [], payment_methods: [] };
+  await withPage((method, path, sent) => (path === '/lists' ? { status: 200, data: lists } : live(method, path, sent)), async page => {
+    await renderBatch(page.root, BATCH_CTX);
+    const sel = () => page.root.querySelector('#b-bulk-carrier');
+    const only = () => page.root.querySelector('#b-bulk-only');
+    const pick = (value, unknown) => {
+      sel().value = value;
+      sel().dispatchEvent({ type: 'change' });
+      only().checked = unknown;
+      only().dispatchEvent({ type: 'change' });
+    };
+    const shown = () => [sel().value, only().checked];
+    const press = async () => {
+      page.click(page.button('통신사 넣기'));
+      await page.settle();
+    };
+    const tracking = heldAnswer();
+    answer = tracking.wait;
+    editTracking(page);
+    pick('KT', false);
+    tracking.give({ status: 200, data: now() });
+    await page.settle();
+    assert.deepEqual(shown(), ['KT', false], '앞선 저장의 답이 오자 고른 통신사가 처음 값으로 돌아갔어요');
+    // 못 넣었으면 고른 것이 그대로라 다시 누르면 돼요.
+    answer = BUSY;
+    await press();
+    assert.deepEqual(shown(), ['KT', false]);
+    // 넣으면 처음 값이에요.
+    answer = { status: 200, data: { updated: 1 } };
+    await press();
+    assert.deepEqual(shown(), ['SKT', true], '넣은 뒤에도 고른 값이 남아 있어요');
+    // 답을 기다리는 사이 새로 고른 것은 그대로예요.
+    pick('KT', true);
+    const late = heldAnswer();
+    answer = late.wait;
+    await press();
+    pick('LG', false);
+    late.give({ status: 200, data: { updated: 1 } });
+    await page.settle();
+    assert.deepEqual(shown(), ['LG', false], '답을 기다리는 사이 고른 통신사가 사라졌어요');
+    assert.deepEqual(page.sends().filter(c => c.path.endsWith('/carrier')).map(c => c.body),
+      [{ carrier: 'KT', only_unknown: false }, { carrier: 'KT', only_unknown: false }, { carrier: 'KT', only_unknown: true }]);
+  });
+});
+
 // ── 모델별 입고가에 적고 안 넣은 값 (최종 점검 PCSTOCK-2) ────────────────────
 
 /** 그 칸에서 Enter를 눌러요. preventDefault를 불렀는지 돌려줘요. */
@@ -1099,6 +1155,80 @@ test('batch_confirm_asks_when_a_typed_model_cost_was_not_applied', async () => {
     page.type(page.root.querySelector('#mc-1'), '410000');
     assert.equal(await press('예'), null, '넣을 데가 없는 값까지 물어요');
     assert.equal(page.sends().length, 2);
+  });
+});
+
+test('supplier_change_that_clears_costs_asks_first', async () => {
+  // 설치 전 점검 NEWEYE-5: 확인한 묶음에서 거래처를 '입고가 나중에' 거래처로 잘못 고르면(칸에서 ↓ 한 번이면 돼요) 저절로 들어간 입고가가 모두
+  // 지워지고 나서야 알려 줬어요. 이제 몇 대가 지워지는지 말하고 먼저 물어요. 지워질 것이 없으면 묻지 않아요.
+  const { renderBatch } = await import('../view-batch.js');
+  const list = [
+    { supplier_id: 1, name: '가상대리점', active: true, cost_rule: 'release_price' },
+    { supplier_id: 2, name: '가상대리점2', active: true, cost_rule: 'cost_wait' },
+    { supplier_id: 3, name: '가상대리점3', active: true, cost_rule: 'release_price' },
+  ];
+  const auto = { state: 'stock', confirmed: true, cost: 319000, cost_auto: true };
+  // 저절로 든 것 셋(반려된 폰의 것도 서버가 지워요), 손으로 넣은 것 하나, 빈 것 하나.
+  let units = [
+    pendingUnit(1, MODEL_A, auto), pendingUnit(2, MODEL_A, auto), pendingUnit(3, MODEL_A, { ...auto, state: 'rejected' }),
+    pendingUnit(4, MODEL_A, { ...auto, cost_auto: false }), pendingUnit(5, MODEL_A, { state: 'stock', confirmed: true }),
+  ];
+  let supplier = list[0];
+  const now = () => ({ ...confirmedBatch([]), units, unit_count: units.length, supplier: { supplier_id: supplier.supplier_id, name: supplier.name } });
+  const live = liveBatch(now, (method, path, sent) => {
+    if (method !== 'PATCH' || path !== '/batches/b-1') throw new Error(`모르는 요청이에요: ${method} ${path}`);
+    supplier = list.find(x => x.supplier_id === sent.supplier_id);
+    const gone = supplier.cost_rule === 'cost_wait' ? units.filter(u => u.cost_auto) : [];
+    units = units.map(u => (gone.includes(u) ? { ...u, cost: null, cost_auto: false } : u));
+    return { status: 200, data: { ...now(), cost_cleared: gone.length } };
+  });
+  const route = (method, path, sent) => (path === '/suppliers' ? { status: 200, data: { suppliers: list } } : live(method, path, sent));
+  await withPage(route, async page => {
+    await renderBatch(page.root, BATCH_CTX);
+    const sel = () => page.root.querySelector('#b-supplier');
+    const pick = async id => {
+      sel().value = String(id);
+      sel().dispatchEvent({ type: 'change' });
+      await page.settle();
+    };
+    const say = async text => {
+      await page.click(page.button(text, page.dialog()));
+      await page.settle();
+    };
+    await pick(2);
+    assert.deepEqual(page.sends(), [], '묻지 않고 거래처를 바꿨어요');
+    assert.equal(page.dialog().querySelector('p.ask-title').textContent, '저절로 들어간 입고가 3대가 지워져요. 거래처를 바꿀까요?');
+    await say('아니요');
+    assert.deepEqual(page.sends(), []);
+    assert.equal(sel().value, '1', '[아니요]인데 고른 거래처가 칸에 남아 있어요');
+    // 지워질 것이 없는 거래처는 묻지 않아요.
+    await pick(3);
+    assert.equal(page.dialog(), null);
+    assert.deepEqual(page.sends().map(c => c.body), [{ supplier_id: 3 }]);
+    await pick(2);
+    await say('예');
+    assert.deepEqual(page.sends().map(c => c.body), [{ supplier_id: 3 }, { supplier_id: 2 }]);
+    assert.deepEqual(page.toasts(), ['저절로 들어간 입고가 3대를 지웠어요']);
+    assert.equal(sel().value, '2');
+    // 저절로 든 것이 하나도 없으면 같은 거래처여도 묻지 않아요(손으로 넣은 입고가는 지워지지 않아요).
+    await pick(1);
+    await pick(2);
+    assert.equal(page.dialog(), null);
+    assert.equal(page.sends().length, 4);
+  });
+  // 거래처를 아직 안 고른 묶음에서 [아니요]면 '거래처를 골라 주세요'로 돌아가요.
+  const none = { ...confirmedBatch([]), units: [pendingUnit(1, MODEL_A, auto)], unit_count: 1 };
+  const bare = liveBatch(() => none, () => { throw new Error('보내는 요청이 없어야 해요'); });
+  await withPage((method, path, sent) => (path === '/suppliers' ? { status: 200, data: { suppliers: list } } : bare(method, path, sent)), async page => {
+    await renderBatch(page.root, BATCH_CTX);
+    const sel = page.root.querySelector('#b-supplier');
+    sel.value = '2';
+    sel.dispatchEvent({ type: 'change' });
+    await page.settle();
+    await page.click(page.button('아니요', page.dialog()));
+    await page.settle();
+    assert.equal(sel.value, '');
+    assert.deepEqual(page.sends(), []);
   });
 });
 
@@ -1738,17 +1868,55 @@ test('model_paste_over_500_lines_says_to_split', async () => {
 });
 
 test('model_blank_new_name_says_and_sends_nothing', async () => {
-  // 설치 전 점검 HANDOFFICE-9: 모델명을 비우고 [새 모델명]을 누르면 무엇을 적어야 하는지 말하고 보내지 않아요.
+  // 설치 전 점검 HANDOFFICE-9 · TEXT-4: 모델명이나 종류를 비우고 [새 모델명]을 누르면 무엇을 넣어야 하는지 말하고 그 칸으로 가요. 보내지 않아요.
   const { renderModels } = await import('../view-models.js');
   await withPage(modelsRoute(), async page => {
     await renderModels(page.root, CTX);
-    page.type(page.root.querySelector('#new-model-name'), '   ');
+    const name = page.root.querySelector('#new-model-name');
+    const kind = page.root.querySelector('#new-model-kind');
+    page.type(name, '   ');
     page.type(page.root.querySelector('#new-model-price'), '900000');
     await page.click(page.button('새 모델명'));
     await page.settle();
     assert.deepEqual(page.sends(), []);
-    assert.deepEqual(page.toasts(), ['모델명을 적어 주세요']);
+    assert.deepEqual(page.toasts(), ['모델명을 넣어 주세요']);
+    assert.equal(globalThis.document.activeElement, name, '빈 모델명 칸으로 가지 않았어요');
     assert.equal(page.root.querySelector('#new-model-price').value, '900000', '적던 다른 칸은 그대로예요');
+    page.type(name, 'SM-T003N');
+    page.type(kind, ' ');
+    await page.click(page.button('새 모델명'));
+    await page.settle();
+    assert.deepEqual(page.sends(), []);
+    assert.equal(page.toasts().at(-1), '종류를 넣어 주세요');
+    assert.equal(globalThis.document.activeElement, kind, '빈 종류 칸으로 가지 않았어요');
+    page.type(kind, '태블릿');
+    await page.click(page.button('새 모델명'));
+    await page.settle();
+    assert.deepEqual(page.sends().map(c => c.body), [
+      { model_name: 'SM-T003N', pet_name: null, capacity: null, kind: '태블릿', release_price: 900000 },
+    ]);
+  });
+});
+
+test('model_blank_kind_in_row_says_and_sends_nothing', async () => {
+  // 설치 전 점검 TEXT-4: 표의 종류 칸을 지우고 [저장]하면 '보낸 내용이 맞지 않아요'뿐이라 어느 칸이 문제인지 몰랐어요. 이제 종류를 넣으라고 말하고
+  // 그 칸으로 가요. 보내지 않고, 같이 고친 칸도 그대로예요.
+  const { renderModels } = await import('../view-models.js');
+  await withPage(modelsRoute(), async page => {
+    await renderModels(page.root, CTX);
+    const cell = field => page.root.querySelector(`input[data-field="${field}"]`);
+    page.type(cell('kind'), '  ');
+    page.type(cell('capacity'), '512GB');
+    await page.click(page.button('저장'));
+    await page.settle();
+    assert.deepEqual(page.sends(), []);
+    assert.deepEqual(page.toasts(), ['종류를 넣어 주세요']);
+    assert.equal(globalThis.document.activeElement, cell('kind'), '빈 종류 칸으로 가지 않았어요');
+    assert.equal(cell('capacity').value, '512GB');
+    page.type(cell('kind'), '태블릿');
+    await page.click(page.button('저장'));
+    await page.settle();
+    assert.deepEqual(page.sends().map(c => c.body), [{ capacity: '512GB', kind: '태블릿' }]);
   });
 });
 
@@ -1790,6 +1958,38 @@ test('model_double_clicks_do_one_thing', async () => {
     await page.settle();
     assert.equal(page.root.querySelectorAll('table.models').length, 1);
   });
+});
+
+test('model_late_search_answer_is_dropped', async () => {
+  // 설치 전 점검 RACE-3: 낱말을 바꿔 다시 찾았는데 앞 낱말의 답(또는 실패)이 나중에 와도 표는 하나고 뒤 낱말의 모델만 있어요.
+  const { renderModels } = await import('../view-models.js');
+  const waiting = [];
+  const route = (method, path) => {
+    if (method !== 'GET') throw new Error('보내는 요청이 없어야 해요');
+    if (path === '/models') return { status: 200, data: { model_names: [] } };
+    return new Promise(done => waiting.push({ path, done }));
+  };
+  const found = name => ({ status: 200, data: { model_names: [{ ...modelName(['블랙']), model_name: name }] } });
+  for (const late of [found('SM-T001N'), BUSY]) {
+    await withPage(route, async page => {
+      await renderModels(page.root, CTX);
+      const q = page.root.querySelector('#models-q');
+      for (const word of ['T001', 'T002']) {
+        page.type(q, word);
+        pressEnter(q);
+        await page.settle();
+      }
+      const [first, second] = waiting.splice(0);
+      assert.deepEqual([first.path, second.path], ['/models?q=T001', '/models?q=T002']);
+      second.done(found('SM-T002N'));
+      await page.settle();
+      first.done(late);
+      await page.settle();
+      assert.equal(page.root.querySelectorAll('table.models').length, 1, '표가 하나가 아니에요');
+      assert.deepEqual(page.root.querySelectorAll('td.number').map(td => td.textContent), ['SM-T002N']);
+      assert.equal(page.root.querySelector('p.error'), null, '늦게 온 앞 낱말의 실패가 보여요');
+    });
+  }
 });
 
 /** 보내는 요청(method)의 답을 붙드는 route. route.saveHeld(page, more, text): 단추(처음은 [저장])를 누르고, 답을 기다리는 사이 more()를
@@ -2248,6 +2448,70 @@ test('first_supplier_replaces_the_empty_text', async () => {
     assert.deepEqual(page.root.querySelectorAll('input[data-field="name"]').map(el => el.value).sort(), ['가상대리점', '가상대리점2']);
     assert.equal(page.button('새 거래처', page.root).textContent, '새 거래처');
   });
+});
+
+// ── [이동]의 두 갈래 단추 (점검 RACE-3) ───────────────────────────────────
+
+/** 이동 한 줄(보낸 곳 → 받을 곳, 1대). */
+function moveRow(id, from, to, state) {
+  return {
+    move_id: id, phoneclick: '이동', from: { place_id: 1, name: from }, to: { place_id: 2, name: to }, sent_at: 0,
+    sent_by: '김시험', count: 1, state, note: null, late: false, test: false,
+  };
+}
+
+test('moves_toggles_draw_only_the_last_pressed_list', async () => {
+  // 설치 전 점검 RACE-3: [최근 끝난 이동]을 누르고 답이 오기 전에 [이동중]으로 돌아오면, 늦게 온 답 때문에 [이동중]에 불이 켜진 채 끝난 이동이
+  // 보였어요(없으면 '이동중인 폰이 없어요'라고 했어요). 이제 가장 나중에 누른 쪽만 그려요. 늦은 실패도 그린 목록을 덮지 않아요.
+  // [최근 확인한 것] · [열린 것]도 같아요.
+  const { renderMoves } = await import('../view-moves.js');
+  const check = { check_id: 1, kind: 'take_over', at: 0, actor: '김시험', place_name: '다산', units: [], test: false };
+  const answers = {
+    '/checks?done=0': { checks: [{ ...check, reason: '열린 사유' }], open_count: 1 },
+    '/checks?done=1': { checks: [{ ...check, reason: '확인한 사유', done_at: 0, done_by: '박시험' }], open_count: 1 },
+    '/moves?state=open': { moves: [moveRow('m-1', '창동', '다산', 'open')] },
+    '/moves?state=done': { moves: [moveRow('m-2', '다산', '창동', 'done')] },
+  };
+  const cases = [
+    { area: 'div.moves', other: '최근 끝난 이동', back: '이동중', late: '/moves?state=done', want: '창동→다산', not: '다산→창동' },
+    { area: 'div.checks', other: '최근 확인한 것', back: '열린 것 1', late: '/checks?done=1', want: '열린 사유', not: '확인한 사유' },
+  ];
+  for (const { area, other, back, late, want, not } of cases) {
+    for (const answer of [{ status: 200, data: answers[late] }, BUSY]) {
+      let release = null;
+      const route = (method, path) => {
+        if (method !== 'GET' || !(path in answers)) throw new Error(`모르는 요청이에요: ${method} ${path}`);
+        if (path === late) return new Promise(done => { release = () => done(answer); });
+        return { status: 200, data: answers[path] };
+      };
+      await withPage(route, async page => {
+        await renderMoves(page.root, { ...CTX, sub: null });
+        const box = page.root.querySelector(area);
+        const lit = () => box.querySelectorAll('button.on').map(b => b.textContent);
+        page.click(page.button(other, box));
+        await page.settle();
+        page.click(page.button(back, box));
+        await page.settle();
+        assert.equal(typeof release, 'function', '시험 준비: 앞 단추의 답을 붙들지 못했어요');
+        release();
+        await page.settle();
+        assert.deepEqual(lit(), [back]);
+        assert.ok(box.textContent.includes(want), `${back}: 그 목록이 안 보여요(${box.textContent})`);
+        assert.ok(!box.textContent.includes(not), `${back}: 늦게 온 ${other}이 보여요`);
+        assert.equal(box.querySelector('p.error'), null);
+        // 다시 누르면 그쪽을 보여요(답을 버리기만 하고 단추가 먹통이 되지 않아요).
+        page.click(page.button(other, box));
+        await page.settle();
+        release();
+        await page.settle();
+        if (answer === BUSY) assert.equal(box.querySelector('p.error').textContent, '잠깐 뒤 다시 해 주세요');
+        else {
+          assert.deepEqual(lit(), [other]);
+          assert.ok(box.textContent.includes(not) && !box.textContent.includes(want));
+        }
+      });
+    }
+  }
 });
 
 // ── [재고조사] 보기 (점검 MFLOWSTOCK-5) ────────────────────────────────────
