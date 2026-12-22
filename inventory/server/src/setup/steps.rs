@@ -319,13 +319,15 @@ pub async fn claim(_g: SetupGuard, State(st): State<St>, ApiJson(v): ApiJson) ->
     Ok(Out(json!({ "claimed": true, "mode": mode_word(&st) })))
 }
 
-/// 입구의 `backup_list`(판 번호 없이, 사람이 기다림). 관리자 비밀번호 틀림은 설치 화면 세션 몫(`SETUP_STEP_KEY`)으로
-/// 세요(3차 점검 A3-auth-2 · 4차 점검 B2-login-1). 막힘은 설치 화면 세션의 것(`setup_pin_call`: 짝 잠금과 모두의 10번)만 봐요.
+/// 입구의 `backup_list`(판 번호 없이, 사람이 기다림). 입구가 드라이브에 쌓인 백업 폴더마다 하나씩 물어서, 한 달쯤 지나면
+/// 사람 한도(8초)를 넘기 쉬워요. 그래서 조각 올리기와 같은 긴 기한(120초)과 백업만의 자리로 물어요(검토 GASREAL-2).
+/// 관리자 비밀번호 틀림은 설치 화면 세션 몫(`SETUP_STEP_KEY`)으로 세요(3차 점검 A3-auth-2 · 4차 점검 B2-login-1). 막힘은
+/// 설치 화면 세션의 것(`setup_pin_call`: 짝 잠금과 모두의 10번)만 봐요.
 async fn backup_list(st: &St, pin: &str) -> Result<Value, ApiError> {
     let call = st.door.call_without_epoch(
         "backup_list",
         json!({ "admin_pin": pin }),
-        CallClass::Person,
+        CallClass::BackupPart,
     );
     setup_pin_call(st, SETUP_STEP_KEY, SETUP_IP, call)
         .await?

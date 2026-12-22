@@ -145,6 +145,31 @@ pub fn setup_done_at(cfg: &ServerConfig) -> Option<i64> {
     v.get("done_at").and_then(Value::as_i64)
 }
 
+/// 이 PC가 재고 서버가 된 때(`local_kv`, 서버 시계 ms). 설치를 끝내기 전에만 적어요. 되살리면 지워지고 새로 세요.
+pub const CLAIMED_KEY: &str = "ops_claimed_at";
+
+/// 입구가 이 PC를 재고 서버라고 답했어요. 아직 [끝내기] 전이면 그때를 한 번 적어 둬요: 36시간이 넘도록 [끝내기]를 안
+/// 누르면 맨 위 줄이 알려요(점검 OPSSAFE-4). `anew`('재고 서버 아님'에서 막 나왔음)면 새로 적어요. 못 적으면 다음
+/// `hello`가 다시 해요.
+pub async fn note_claimed(st: &crate::St, anew: bool) {
+    if setup_done_at(&st.cfg).is_some() {
+        return;
+    }
+    if !anew
+        && !matches!(
+            st.db.read(|c| Ok(kv_get(c, CLAIMED_KEY)?)).await,
+            Ok(None)
+        )
+    {
+        return;
+    }
+    let now = st.clock.now_ms();
+    let _ = st
+        .db
+        .write(move |tx| Ok(kv_set(tx, CLAIMED_KEY, &json!(now), now)?))
+        .await;
+}
+
 /// 설치 화면을 끝냈다고 적어요(`{"v":1,"done_at":<ms>}`).
 pub fn mark_setup_done(cfg: &ServerConfig, now_ms: i64) -> io::Result<()> {
     std::fs::create_dir_all(&cfg.data_dir)?;

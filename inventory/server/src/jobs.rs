@@ -8,6 +8,7 @@ use crate::door::{DoorErr, DoorState};
 use crate::error::ApiError;
 use crate::intake::arrows;
 use crate::limits::TEST_BATCH_MS;
+use crate::ops::note_claimed;
 use crate::St;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
@@ -46,7 +47,8 @@ impl JobsHandle {
 /// - 답 `ok:true`: '재고 서버 아님'이었으면 먼저 판 번호를 새로 만들고(`pc` 범위 열쇠도 끝나요) 그 상태에서
 ///   나온 뒤, 새 판 번호로 `hello`를 한 번 더 해요(그 답은 보지 않아요). 그다음 문을 열어요. 나오기는
 ///   `core.leaving` 차례 안에서 다시 보고 해서, 겹친 `hello_once`가 판 번호를 두 번 만들지 않아요.
-///   판 번호를 새로 만들지 못하면 '재고 서버 아님'에 남아요(다음 `hello`가 다시 해 봐요).
+///   판 번호를 새로 만들지 못하면 '재고 서버 아님'에 남아요(다음 `hello`가 다시 해 봐요). 설치를 끝내기 전이면
+///   재고 서버가 된 때를 적어 둬요(`note_claimed`).
 /// - 답 `not_active`: 상태는 입구 부르기가 이미 바꿨어요. 문을 열어요.
 /// - 답이 없음(입구의 `bad_request`·`internal` 답도 같아요): 문은 그대로예요. 켠 뒤의 타이머가 열어요.
 /// - 그 밖의 실패(키·배포·접근 설정·할당량, 다른 거절): 입구가 답한 것이라 문을 열어요.
@@ -64,7 +66,8 @@ pub async fn hello_once(st: &St) -> HelloOutcome {
             } else {
                 None
             };
-            if st.mode.not_active() {
+            let anew = st.mode.not_active();
+            if anew {
                 if let Err(e) = rotate_epoch(st).await {
                     st.log.line(
                         "mode",
@@ -82,6 +85,7 @@ pub async fn hello_once(st: &St) -> HelloOutcome {
                 let _ = st.door.hello(public_url.as_deref()).await;
             }
             st.mode.open_gate();
+            note_claimed(st, anew).await;
             HelloOutcome::Ok
         }
         Err(DoorErr::Refused { code, .. }) if code == "not_active" => {

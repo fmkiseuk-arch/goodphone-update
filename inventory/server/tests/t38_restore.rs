@@ -59,6 +59,8 @@ fn old_server() -> Old {
         &[("samsung", "6660001", None), ("samsung", "6660002", None)],
         "2026-12-01",
     );
+    ts.write(|tx| ops::kv_set(tx, ops::CLAIMED_KEY, &json!(T0), T0))
+        .expect("재고 서버가 된 때");
     let photo_at = vec![t - 2 * HOUR, t - HOUR];
     let photo_sha = vec![
         photo(&ts, "old-1", 1500, photo_at[0]),
@@ -339,8 +341,10 @@ fn restore_from_door_round_trip() {
     assert_eq!(restored.as_object().map(|o| o.len()), Some(2), "{restored}");
     assert!(!pending(&ts2.state.cfg).exists());
     assert!(!ts2.state.cfg.restore_dir().join("staged").exists());
-    // 장부와 운영 값은 새로 시작해요.
+    // 장부와 운영 값은 새로 시작해요. 예전 PC가 재고 서버가 된 때도 따라오지 않아요: 되살려 설치하는 중인 PC에
+    // '설치가 아직 안 끝나서'가 바로 뜨지 않게요(점검 OPSSAFE-4).
     assert_eq!(count(&ts2, "backup_runs"), 0);
+    assert_eq!(kv(&ts2, ops::CLAIMED_KEY), None);
 }
 
 #[test]
@@ -1089,6 +1093,336 @@ fn folder_restore_names_a_broken_newer_full() {
     assert!(!stdout.contains("온전하지 않아"), "{stdout}");
 }
 
+/// 드라이브에 다 모인 백업들의 이름(이름 차례).
+fn complete_on_drive(ts: &TestServer, prefix: &str) -> Vec<String> {
+    ts.door
+        .drive_backups()
+        .into_iter()
+        .filter(|f| f.manifest.is_some() && f.backup_id.starts_with(prefix))
+        .map(|f| f.backup_id)
+        .collect()
+}
+
+/// 새벽 전체(F2)는 드라이브에 다 올라갔는데 마침(`backup_done`)의 답만 못 받아 PC 장부에는 실패로 남고, 그날의 10분
+/// 백업이 앞선 전체(F1 = `old.full`)를 바탕으로 한 때(점검 OPSSAFE-1). → (옛 서버, F2의 이름, 그 뒤의 10분 백업)
+fn lost_done_answer() -> (Old, String, Manifest) {
+    let old = old_server();
+    let st = &old.ts.state;
+    let t = KST_1205 + DAY + 4 * HOUR;
+    old.ts.clock.set(t);
+    seed::supplier(&old.ts, "밤사이거래처", None);
+    old.ts.door.set_op_mode("backup_done", FakeMode::LostAnswer);
+    let code = old.ts.run(full::run_full(st)).err().map(|e| e.code());
+    assert_eq!(code.as_deref(), Some("unreachable"));
+    old.ts.door.set_op_mode("backup_done", FakeMode::Normal);
+    let fulls = complete_on_drive(&old.ts, "db-");
+    assert_eq!(fulls.len(), 2, "F2도 드라이브에는 다 모였어요: {fulls:?}");
+    let full2 = fulls[1].clone();
+    assert!(full2 > old.full.backup_id);
+    let t = t + 20 * MIN;
+    old.ts.clock.set(t);
+    seed::supplier(&old.ts, "마지막거래처", None);
+    let plan = delta::delta_due(st, t).expect("바뀜 있음");
+    let delta2 = old
+        .ts
+        .run(delta::run_delta(st, plan))
+        .unwrap_or_else(|e| panic!("바뀐 줄 백업: {e:?}"));
+    assert_eq!(
+        delta2.base_backup_id.as_deref(),
+        Some(old.full.backup_id.as_str()),
+        "PC는 F2가 실패한 줄 알아서 F1을 바탕으로 해요"
+    );
+    (old, full2, delta2)
+}
+
+/// 되살린 서버의 자료가 옛 서버의 지금 자료와 같아요(마지막 10분 백업 때까지).
+fn same_as_live(back: &TestServer, old: &Old) {
+    for table in TABLES {
+        assert_eq!(rows(back, table), rows(&old.ts, table), "{table}");
+    }
+    assert!(
+        rows(back, "suppliers")
+            .iter()
+            .any(|r| r.contains("마지막거래처")),
+        "마지막 10분 백업의 줄이 빠졌어요"
+    );
+}
+
+/// 데이터 폴더에 맞춰 둔 것을 켜요(같은 가짜 입구 · 시계).
+fn boot(old: &Old, data: &Path) -> TestServer {
+    TestServer::start_with(Opts {
+        data_dir: Some(data.to_path_buf()),
+        world: false,
+        jobs: false,
+        door: Some(old.ts.door.clone()),
+        clock: Some(old.ts.clock.clone()),
+        ..Opts::default()
+    })
+}
+
+/// 점검 OPSSAFE-1: 마침의 답만 못 받은 새 전체(F2)로 되살려도, 앞선 전체(F1)를 바탕으로 한 그날의 10분 백업까지 더해요.
+#[test]
+fn restore_from_door_keeps_the_delta_of_an_older_full() {
+    let (old, full2, delta2) = lost_done_answer();
+    let ts2 = new_server(&old);
+    set_door(&ts2, DOOR_URL, DOOR_KEY);
+    let list = ts2
+        .run(ts2.state.door.call_without_epoch(
+            "backup_list",
+            json!({"admin_pin": ADMIN_PIN}),
+            CallClass::Person,
+        ))
+        .expect("목록");
+    let pick = restore::pick_from_list(&list, None).expect("고를 것");
+    assert_eq!(pick.full, full2);
+    assert_eq!(pick.delta.as_deref(), Some(delta2.backup_id.as_str()));
+    let p = start_and_wait(&ts2, pick);
+    assert_eq!(p.state, "staged", "{:?}", p.error);
+    let lines = ts2.log.lines();
+    assert!(
+        !lines.iter().any(|l| l.contains("restore_delta_skipped")),
+        "{lines:?}"
+    );
+    wait_until("멈춤 3", 10, || {
+        ts2.state.core.exit_requested() == Some(3)
+    });
+    let ts2 = ts2.restart();
+    same_as_live(&ts2, &old);
+    let restored = kv(&ts2, "ops_restored").expect("ops_restored");
+    assert_eq!(restored["backup_at"], json!(delta2.created_at));
+}
+
+/// 점검 OPSSAFE-1: 메뉴 3(폴더)도 같아요. 앞선 전체(F1) 폴더를 받지 않았어도(안내서는 '가장 새 db-… 폴더'만 받으라고
+/// 해요) 10분 백업을 더하고, '다시 할 것은 없어요'라고 하지 않아요.
+#[test]
+fn folder_restore_keeps_the_delta_of_an_older_full() {
+    let (old, full2, delta2) = lost_done_answer();
+    let copy = copy_local(&old);
+    assert!(copy.path().join(&full2).join("manifest.json").is_file());
+    let check = |what: &str| {
+        let d = tempfile::tempdir().expect("임시 폴더");
+        let (code, stdout, stderr) = restore_cli(copy.path(), d.path());
+        assert_eq!(code, Some(0), "{what}: {stderr}");
+        assert!(
+            stdout.contains(&format!("되살릴 준비가 됐어요({}).", delta2.backup_id)),
+            "{what}: {stdout}"
+        );
+        assert!(stdout.contains("12월 6일 4시 20분"), "{what}: {stdout}");
+        assert!(!stdout.contains("다시 할 것은 없어요"), "{what}: {stdout}");
+        assert!(!stdout.contains("전체 백업까지만"), "{what}: {stdout}");
+        same_as_live(&boot(&old, d.path()), &old);
+    };
+    check("F1 폴더도 있음");
+    fs::remove_dir_all(copy.path().join(&old.full.backup_id)).expect("F1 폴더 지우기");
+    check("F1 폴더가 없음");
+
+    // 그 바뀐 줄 폴더가 깨졌으면(쓸 것인데 온전하지 않음) 전체만으로 되살리지 않고 멈춰요. 다시 내려받으면 돼요.
+    let part = copy.path().join(&delta2.backup_id).join("part-00001");
+    let mut bytes = fs::read(&part).expect("조각");
+    bytes[10] ^= 0x01;
+    fs::write(&part, bytes).expect("쓰기");
+    let d = tempfile::tempdir().expect("임시 폴더");
+    let cfg = ServerConfig::new(d.path().to_path_buf());
+    assert_eq!(
+        restore::stage_from_folder(&cfg, copy.path(), T0).err(),
+        Some(RestoreErr::Code("bad_hash".to_string()))
+    );
+    assert!(!pending(&cfg).exists());
+}
+
+/// 점검 OPSSAFE-1: 고른 전체보다 뒤에서 시작한 바뀐 줄(`from_chg`가 그 전체의 `chg_max`보다 큼)은 사이가 비어서 더하지
+/// 않아요. 실패로 만들지 않고 전체만으로 되살리고, 로그에 한 줄을 남겨요.
+#[test]
+fn a_delta_that_starts_after_the_full_is_not_applied() {
+    let old = old_server();
+    let st = &old.ts.state;
+    // 둘째 날: 바뀐 것 → 전체(F2) → 바뀐 것 → 10분 백업(바탕 F2). F2는 드라이브에서 사람이 지웠어요.
+    let t = KST_1205 + DAY + 4 * HOUR;
+    old.ts.clock.set(t);
+    seed::supplier(&old.ts, "밤사이거래처", None);
+    let full2 = old
+        .ts
+        .run(full::run_full(st))
+        .unwrap_or_else(|e| panic!("둘째 전체 백업: {e:?}"));
+    old.ts.clock.set(t + MIN);
+    seed::supplier(&old.ts, "마지막거래처", None);
+    let plan = delta::delta_due(st, t + MIN).expect("바뀜 있음");
+    let delta2 = old
+        .ts
+        .run(delta::run_delta(st, plan))
+        .unwrap_or_else(|e| panic!("둘째 바뀐 줄 백업: {e:?}"));
+    assert_eq!(
+        delta2.base_backup_id.as_deref(),
+        Some(full2.backup_id.as_str())
+    );
+    let ts2 = new_server_gap(&old, Duration::from_millis(20));
+    set_door(&ts2, DOOR_URL, DOOR_KEY);
+    let pick = Pick {
+        epoch: old.ts.state.settings.epoch(),
+        full: old.full.backup_id.clone(),
+        delta: Some(delta2.backup_id.clone()),
+        photos: Vec::new(),
+    };
+    let p = start_and_wait(&ts2, pick);
+    assert_eq!(p.state, "staged", "{:?}", p.error);
+    let text = fs::read_to_string(pending(&ts2.state.cfg)).expect("pending.json");
+    let v: Value = serde_json::from_str(&text).expect("JSON");
+    assert_eq!(v["backup_id"], json!(old.full.backup_id), "전체만으로");
+    assert_eq!(v["backup_at"], json!(old.full.created_at));
+    let lines = ts2.log.lines();
+    let told: Vec<&String> = lines
+        .iter()
+        .filter(|l| l.contains("restore_delta_skipped"))
+        .collect();
+    assert_eq!(told.len(), 1, "{lines:?}");
+    assert!(told[0].contains(&delta2.backup_id), "{told:?}");
+    wait_until("멈춤 3", 10, || {
+        ts2.state.core.exit_requested() == Some(3)
+    });
+    let ts2 = ts2.restart();
+    let names = rows(&ts2, "suppliers");
+    for gone in ["되살림거래처", "밤사이거래처", "마지막거래처"] {
+        assert!(!names.iter().any(|r| r.contains(gone)), "{gone}: {names:?}");
+    }
+
+    // 폴더로도 같아요: 앞선 전체(F1)와 뒤에서 시작한 바뀐 줄만 있으면 전체만으로 되살리고 빠진 db-… 폴더를 말해요. 쓸 수
+    // 있는 앞선 바뀐 줄(F1의 것)이 같이 있으면, 못 쓰는 더 새 것에 가려지지 않고 그것을 더해요.
+    let local = st.cfg.backup_dir().join("local");
+    let part = tempfile::tempdir().expect("임시 폴더");
+    for id in [&old.full.backup_id, &delta2.backup_id] {
+        copy_dir(&local.join(id), &part.path().join(id));
+    }
+    let stage = |folder: &Path| {
+        let d = tempfile::tempdir().expect("임시 폴더");
+        restore::stage_from_folder(&ServerConfig::new(d.path().to_path_buf()), folder, T0)
+            .unwrap_or_else(|e| panic!("폴더에서: {e:?}"))
+            .backup_id
+    };
+    assert_eq!(stage(part.path()), old.full.backup_id);
+    assert_eq!(
+        restore::deltas_left(part.path(), &old.full.backup_id),
+        restore::DeltaLeft::Newer(full2.backup_id.clone())
+    );
+    copy_dir(
+        &local.join(&old.delta.backup_id),
+        &part.path().join(&old.delta.backup_id),
+    );
+    assert_eq!(stage(part.path()), old.delta.backup_id);
+    // 그 못 쓰는 것이 깨져 있어도(더 새 전체 폴더도 목록 파일이 깨짐) 멈추지 않고 앞선 것으로 되살려요(예전 그대로).
+    let piece = part.path().join(&delta2.backup_id).join("part-00001");
+    let mut bytes = fs::read(&piece).expect("조각");
+    bytes[10] ^= 0x01;
+    fs::write(&piece, bytes).expect("쓰기");
+    assert_eq!(stage(part.path()), old.delta.backup_id);
+    let broken = part.path().join(&full2.backup_id);
+    fs::create_dir_all(&broken).expect("폴더");
+    fs::write(broken.join("manifest.json"), b"{").expect("쓰기");
+    assert_eq!(stage(part.path()), old.delta.backup_id);
+}
+
+/// 점검 OPSSAFE-1: 시계가 앞섰던 날에 지은 전체는 이름이 앞날이라 이름 차례로는 늘 맨 앞이에요. 이름이 아니라 바뀜
+/// 번호(`chg_max`)가 가장 큰 전체를 골라요(입구 · 폴더 모두).
+#[test]
+fn a_full_named_in_the_future_does_not_win() {
+    let old = old_server();
+    let st = &old.ts.state;
+    // PC 시계가 이틀 앞선 채로 전체 하나 → 시계를 고친 뒤 바뀐 것 → 제 날짜의 전체.
+    let t = KST_1205 + 5 * HOUR;
+    old.ts.clock.set(t + 2 * DAY);
+    let future = old
+        .ts
+        .run(full::run_full(st))
+        .unwrap_or_else(|e| panic!("앞날 이름의 전체: {e:?}"));
+    old.ts.clock.set(t);
+    seed::supplier(&old.ts, "마지막거래처", None);
+    let right = old
+        .ts
+        .run(full::run_full(st))
+        .unwrap_or_else(|e| panic!("제 날짜의 전체: {e:?}"));
+    assert!(future.backup_id > right.backup_id, "이름 차례로는 앞날이 먼저");
+    assert!(future.chg_max < right.chg_max);
+    let list = old
+        .ts
+        .run(st.door.call_without_epoch(
+            "backup_list",
+            json!({"admin_pin": ADMIN_PIN}),
+            CallClass::Person,
+        ))
+        .expect("목록");
+    let pick = restore::pick_from_list(&list, None).expect("고를 것");
+    assert_eq!(pick.full, right.backup_id);
+    assert_eq!(pick.delta, None, "그 전체보다 앞선 바뀐 줄은 받지 않아요");
+    let copy = copy_local(&old);
+    let d = tempfile::tempdir().expect("임시 폴더");
+    let (code, stdout, stderr) = restore_cli(copy.path(), d.path());
+    assert_eq!(code, Some(0), "{stderr}");
+    assert!(stdout.contains(&right.backup_id), "{stdout}");
+    assert!(stdout.contains("가장 새 백업이에요"), "{stdout}");
+    same_as_live(&boot(&old, d.path()), &old);
+    // 가장 새 것(제 날짜)이 온전하지 않으면 그 이름을 말하고 다음으로 바뀜 번호가 큰 것을 써요.
+    fs::remove_file(copy.path().join(&right.backup_id).join("part-00001")).expect("조각 지우기");
+    let d = tempfile::tempdir().expect("임시 폴더");
+    let staged = restore::stage_from_folder(
+        &ServerConfig::new(d.path().to_path_buf()),
+        copy.path(),
+        T0,
+    )
+    .unwrap_or_else(|e| panic!("폴더에서: {e:?}"));
+    assert_eq!(staged.backup_id, future.backup_id);
+    assert_eq!(staged.skipped_newer_full, Some(right.backup_id.clone()));
+}
+
+/// 손으로 지은 목록 파일로 백업 폴더 하나(조각 없음). `deltas_left`는 목록 파일만 봐요.
+fn fake_folder(root: &Path, m: Value) {
+    let dir = root.join(m["backup_id"].as_str().expect("이름"));
+    fs::create_dir_all(&dir).expect("폴더");
+    fs::write(dir.join("manifest.json"), m.to_string()).expect("쓰기");
+}
+
+/// 점검 OPSSAFE-1: '다시 할 것은 없어요'(`Older`)는 바뀐 줄이 정말 고른 전체보다 앞선 것(`chg_max <= 전체의 chg_max`)일
+/// 때만이에요. 바탕 전체의 이름으로 짐작하지 않아요. 숫자가 없는 옛 백업은 예전처럼 이름 차례로 봐요.
+#[test]
+fn deltas_left_goes_by_number() {
+    let e = "a".repeat(32);
+    let full_name = |day: &str| format!("db-{day}-030000-{e}");
+    let manifest = |id: &str, kind: &str, chg: Option<i64>, base: Option<&str>| {
+        json!({
+            "v": 1, "kind": kind, "backup_id": id, "epoch": e, "server": "b".repeat(32),
+            "server_version": "0.0.0", "schema_version": 1, "created_at": T0, "chg_max": chg,
+            "base_backup_id": base, "parts": [], "total_size": 0, "sha256": "c".repeat(64)
+        })
+    };
+    let (f1, f2, f3) = (
+        full_name("20261205"),
+        full_name("20261206"),
+        full_name("20261207"),
+    );
+    let (a, b) = (format!("delta-{e}-A"), format!("delta-{e}-B"));
+    let left = |full_chg: Option<i64>, deltas: &[(&str, Option<i64>, &str)]| {
+        let d = tempfile::tempdir().expect("임시 폴더");
+        fake_folder(d.path(), manifest(&f2, "full", full_chg, None));
+        for (id, chg, base) in deltas {
+            fake_folder(d.path(), manifest(id, "delta", *chg, Some(base)));
+        }
+        restore::deltas_left(d.path(), &f2)
+    };
+    use restore::DeltaLeft::{Newer, Older};
+    // 바탕의 이름은 앞섰어도 바뀐 줄이 전체보다 새것이면 '앞선 것'이 아니에요.
+    assert_eq!(left(Some(10), &[(&a, Some(12), &f1)]), Newer(f1.clone()));
+    // 바탕의 이름이 뒤여도(시계가 앞섰던 날의 이름) 바뀐 줄이 전체보다 앞서면 앞선 것이에요.
+    assert_eq!(left(Some(10), &[(&a, Some(9), &f3)]), Older);
+    assert_eq!(left(Some(10), &[(&a, Some(10), &f1)]), Older);
+    // 새것이 둘이면 가장 새 바뀐 줄의 바탕을 말해요(그 폴더를 받아야 가장 새 것까지 돌아와요).
+    assert_eq!(
+        left(Some(10), &[(&a, Some(11), &f3), (&b, Some(12), &f1)]),
+        Newer(f1.clone())
+    );
+    // 숫자가 없으면 이름 차례예요(예전 그대로).
+    assert_eq!(left(None, &[(&a, Some(12), &f1)]), Older);
+    assert_eq!(left(Some(10), &[(&a, None, &f1)]), Older);
+    assert_eq!(left(Some(10), &[(&a, None, &f3)]), Newer(f3.clone()));
+}
+
 #[test]
 fn pick_rules() {
     let list = json!({
@@ -1122,6 +1456,42 @@ fn pick_rules() {
         restore::pick_from_list(&other, None).and_then(|p| p.delta),
         None
     );
+    // 점검 OPSSAFE-1: 바탕이 앞선 전체여도, 바뀐 줄이 고른 전체보다 새것이면(바뀜 번호 `chg_max`) 받아요.
+    let numbered = |fulls: &[Option<i64>], delta: Option<i64>, base: &str| {
+        let mut l = other.clone();
+        let group = &mut l["epochs"][1];
+        for (i, chg) in fulls.iter().enumerate() {
+            group["fulls"][i]["chg_max"] = json!(chg);
+        }
+        group["delta"]["chg_max"] = json!(delta);
+        group["delta"]["base_backup_id"] = json!(base);
+        restore::pick_from_list(&l, None)
+            .map(|p| (p.full, p.delta))
+            .expect("고를 것")
+    };
+    let (new, older) = ("db-20261205-030500-e2", "db-20261204-030500-e2");
+    let full_and = |full: &str| (full.to_string(), Some("delta-e2-A".to_string()));
+    let only = |full: &str| (full.to_string(), None);
+    assert_eq!(numbered(&[Some(20), Some(10)], Some(25), older), full_and(new));
+    // 바뀐 줄이 고른 전체보다 새것이 아니면(같거나 앞섬), 또는 숫자를 모르면 전체만이에요.
+    assert_eq!(numbered(&[Some(20), Some(10)], Some(20), older), only(new));
+    assert_eq!(numbered(&[Some(20), Some(10)], Some(15), older), only(new));
+    assert_eq!(numbered(&[Some(20), Some(10)], None, older), only(new));
+    assert_eq!(numbered(&[None, Some(10)], Some(25), older), only(new));
+    // 바탕이 고른 전체면 숫자가 없어도 예전 그대로 받아요.
+    assert_eq!(numbered(&[None, None], None, new), full_and(new));
+    assert_eq!(numbered(&[Some(20), Some(10)], Some(25), new), full_and(new));
+    // 바탕이 목록에 없으면(지워졌어요) 일단 받아요. 묶음을 푼 뒤 다시 봐요.
+    assert_eq!(
+        numbered(&[Some(20), Some(10)], Some(25), "db-20261203-030500-e2"),
+        full_and(new)
+    );
+    // 전체는 이름이 아니라 바뀜 번호가 가장 큰 것(시계가 앞섰던 날의 이름에 속지 않아요). 같거나 모르면 맨 앞이에요.
+    assert_eq!(numbered(&[Some(10), Some(20)], Some(25), older), full_and(older));
+    assert_eq!(numbered(&[Some(10), Some(20)], Some(25), new), full_and(older));
+    assert_eq!(numbered(&[Some(20), Some(20)], Some(25), older), full_and(new));
+    assert_eq!(numbered(&[None, Some(20)], None, new), full_and(new));
+    assert_eq!(numbered(&[Some(10), None], Some(5), older), only(new));
     // 판 번호를 주면 그것
     let e1 = restore::pick_from_list(&list, Some("e1")).expect("e1");
     assert_eq!(

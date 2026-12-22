@@ -1,5 +1,5 @@
-//! 출퇴근 입구를 부르는 쪽(약속 3-1, 3-2): 봉투, 기한, 같은 요청 번호로 다시 보내기, 동시에 2개까지,
-//! 답 나눠 보기와 엄격한 읽기, 서버 시계 맞추기, 연결 상태, API 실패로 바꾸기.
+//! 출퇴근 입구를 부르는 쪽(약속 3-1, 3-2): 봉투, 기한, 같은 요청 번호로 다시 보내기, 동시에 2개까지(백업은
+//! 따로 하나 더), 답 나눠 보기와 엄격한 읽기, 서버 시계 맞추기, 연결 상태, API 실패로 바꾸기.
 //! 입구는 늘 트랜잭션 밖에서 불러요(`Db::write`의 클로저 안에서 부르지 않아요).
 
 #[cfg(any(test, feature = "testkit"))]
@@ -23,7 +23,7 @@ use tokio::time::Instant;
 
 /// 한 번 부를 때 보내는 횟수의 한도(처음 하나 + 다시 보내기 둘).
 const MAX_SENDS: usize = 3;
-/// 입구를 동시에 부르는 수(약속 3-1).
+/// 입구를 동시에 부르는 수(약속 3-1). 백업(`BackupPart`·`BackupDone`)은 여기에 들지 않고 따로 하나예요.
 const AT_ONCE: usize = 2;
 /// 봉투의 `epoch`을 `null`로 보내도 되는 기능(약속 3-1). 그 밖의 기능은 늘 판 번호를 보내요.
 pub const NO_EPOCH_OPS: [&str; 6] = [
@@ -67,9 +67,9 @@ impl DoorState {
 pub enum RawReply {
     /// JSON 객체.
     Json(Value),
-    /// JSON이 아닌 답을 나눠 본 연결 상태(`OldDeploy`·`AccessSetting`·`Quota`).
+    /// JSON이 아닌 답을 나눠 본 연결 상태(`OldDeploy`·`AccessSetting`·`Quota`·`Unreachable`).
     NonJson(DoorState),
-    /// 연결 실패·기한 넘음·TLS 실패. 같은 봉투를 다시 보내도 돼요.
+    /// 연결 실패·기한 넘음·TLS 실패·구글의 429나 5xx 화면. 같은 봉투를 다시 보내도 돼요.
     NoAnswer,
 }
 
@@ -103,6 +103,18 @@ pub enum CallClass {
     Background,
     /// `probe`(`door_probe_deadline`, 75초). `Background`와 같은 '한 번에 하나' 자리를 써요.
     Probe,
+    /// `backup_part`와 설치 화면의 `backup_list`(`door_backup_part_deadline`, 120초). 백업만의 자리 하나를 써요: 백업이
+    /// 길어져도 장부 넣기·명단·`hello`(뒤쪽 자리)와 직원 로그인이 기다리지 않게요(점검 GASREAL-2 · OPSSAFE-1).
+    BackupPart,
+    /// `backup_done`(`door_backup_done_deadline`, 300초). 자리는 `BackupPart`와 같아요. 답이 없어도 다시 보내지 않아요
+    /// (입구가 아직 그 일을 하는 중일 수 있어요. 다음 백업이 처음부터 해요).
+    BackupDone,
+}
+
+impl CallClass {
+    fn is_backup(self) -> bool {
+        matches!(self, CallClass::BackupPart | CallClass::BackupDone)
+    }
 }
 
 /// `ledger_add`의 답(약속 4-2).
@@ -215,13 +227,16 @@ pub struct DoorClient {
     all: Arc<Semaphore>,
     /// 뒤에서 하는 일(`Background`·`Probe`)이 함께 쓰는 자리 하나.
     background: Arc<Semaphore>,
+    /// 백업(`BackupPart`·`BackupDone`)만의 자리 하나.
+    backup: Arc<Semaphore>,
     status: Mutex<DoorStatus>,
 }
 
 /// 부르는 동안 쥐고 있는 자리. 막는 `send`가 정말 끝날 때까지 놓지 않아요.
 struct Slots {
-    _background: Option<OwnedSemaphorePermit>,
-    _all: OwnedSemaphorePermit,
+    /// 뒤의 일이나 백업의 '한 번에 하나' 자리.
+    _one: Option<OwnedSemaphorePermit>,
+    _all: Option<OwnedSemaphorePermit>,
 }
 
 /// 한 번 부른 결과, 상태에 남길 연결 상태(`None`이면 그대로 둬요), 로그의 결과 코드.
@@ -239,6 +254,20 @@ impl<T> Outcome<T> {
             code: code.to_string(),
         }
     }
+}
+
+/// `f`를 스레드 하나를 띄워 돌리고 끝나기를 기다려요. 서버를 끌 때 `spawn_blocking`은 돌던 일이 끝나기를 기다리지만
+/// 이 스레드는 기다리지 않아요: 몇 분 걸리는 백업 부르기가 끄기 · 되살린 뒤 다시 켜기 · 업데이트를 붙잡지 않게요(점검
+/// OPSSAFE-1). 띄우지 못했거나 `f`가 panic 하면 `None`이에요.
+async fn on_own_thread<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> Option<T> {
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    std::thread::Builder::new()
+        .name("backup-send".to_string())
+        .spawn(move || {
+            let _ = tx.send(f());
+        })
+        .ok()?;
+    rx.await.ok()
 }
 
 impl DoorClient {
@@ -261,6 +290,7 @@ impl DoorClient {
             log,
             all: Arc::new(Semaphore::new(AT_ONCE)),
             background: Arc::new(Semaphore::new(1)),
+            backup: Arc::new(Semaphore::new(1)),
             status: Mutex::new(DoorStatus {
                 state: DoorState::Ok,
                 last_ok_at: None,
@@ -592,7 +622,8 @@ impl DoorClient {
     }
 
     /// 봉투를 만들어 기한 안에서 보내요. 답이 없으면 남은 시간이 `door_retry_floor` 이상일 때만
-    /// 같은 봉투(같은 `req`)를 다시 보내요(모두 많아야 세 번). 자리를 기다리는 시간도 기한에 들어가요.
+    /// 같은 봉투(같은 `req`)를 다시 보내요(모두 많아야 세 번, `BackupDone`은 한 번만). 자리를 기다리는 시간도 기한에
+    /// 들어가요.
     /// `epoch`이 `None`이면 봉투의 `epoch`은 JSON `null`이에요. `to`(주소, 키)가 있으면 설정 대신 그것으로
     /// 보내요(`try_hello`).
     async fn exchange(
@@ -628,7 +659,11 @@ impl DoorClient {
             Ok(Some(slots)) => slots,
             _ => return Err(DoorState::Unreachable),
         };
-        for sent in 0..MAX_SENDS {
+        let sends = match class {
+            CallClass::BackupDone => 1,
+            _ => MAX_SENDS,
+        };
+        for sent in 0..sends {
             let left = deadline.saturating_duration_since(Instant::now());
             if left.is_zero() || (sent > 0 && left < self.timing.door_retry_floor) {
                 break;
@@ -636,11 +671,14 @@ impl DoorClient {
             let door = Arc::clone(&self.door);
             let (url, envelope) = (Arc::clone(&url), Arc::clone(&envelope));
             // 자리를 같이 넘겨서, 기다리던 쪽이 사라져도 `send`가 끝날 때까지 자리를 쥐고 있어요.
-            let task =
-                tokio::task::spawn_blocking(move || (door.send(&url, &envelope, left), slots));
-            let (reply, back) = match task.await {
-                Ok(done) => done,
-                Err(_) => return Err(DoorState::Unreachable),
+            let send = move || (door.send(&url, &envelope, left), slots);
+            let done = if class.is_backup() {
+                on_own_thread(send).await
+            } else {
+                tokio::task::spawn_blocking(send).await.ok()
+            };
+            let Some((reply, back)) = done else {
+                return Err(DoorState::Unreachable);
             };
             slots = back;
             match reply {
@@ -652,17 +690,25 @@ impl DoorClient {
         Err(DoorState::Unreachable)
     }
 
-    /// 자리를 받아요. 뒤의 일은 '한 번에 하나' 자리를 먼저 받아서, 기다리는 동안 사람의 자리를 잡지 않아요.
+    /// 자리를 받아요. 뒤의 일은 '한 번에 하나' 자리를 먼저 받아서, 기다리는 동안 사람의 자리를 잡지 않아요. 백업은
+    /// 백업만의 자리만 받아요.
     async fn slots(&self, class: CallClass) -> Option<Slots> {
-        let background = match class {
+        let one = match class {
             CallClass::Person => None,
-            CallClass::Background | CallClass::Probe => {
-                Some(Arc::clone(&self.background).acquire_owned().await.ok()?)
-            }
+            CallClass::Background | CallClass::Probe => Some(&self.background),
+            CallClass::BackupPart | CallClass::BackupDone => Some(&self.backup),
         };
-        let all = Arc::clone(&self.all).acquire_owned().await.ok()?;
+        let one = match one {
+            Some(slot) => Some(Arc::clone(slot).acquire_owned().await.ok()?),
+            None => None,
+        };
+        let all = if class.is_backup() {
+            None
+        } else {
+            Some(Arc::clone(&self.all).acquire_owned().await.ok()?)
+        };
         Some(Slots {
-            _background: background,
+            _one: one,
             _all: all,
         })
     }
@@ -672,6 +718,8 @@ impl DoorClient {
             CallClass::Person => self.timing.door_deadline,
             CallClass::Background => self.timing.door_background_deadline,
             CallClass::Probe => self.timing.door_probe_deadline,
+            CallClass::BackupPart => self.timing.door_backup_part_deadline,
+            CallClass::BackupDone => self.timing.door_backup_done_deadline,
         }
     }
 

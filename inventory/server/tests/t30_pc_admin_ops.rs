@@ -533,13 +533,14 @@ fn ops_notices_line() {
     let ts = TestServer::start();
     ts.state.ops.set(fake(
         false,
-        vec!["sac_on", "backup_stale", "restored", "what"],
+        vec!["sac_on", "backup_stale", "restored", "what", "setup_open"],
     ));
     let h = ts.pc_office("박시험");
     let v = h.get("/pc/api/session").json();
     assert_eq!(
         v["notices"],
         json!([
+            {"code": "setup_open", "message": "설치가 아직 안 끝나서 백업을 안 하고 있어요. 서버 PC의 설치 화면에서 ⑤ [끝내기]를 눌러 주세요"},
             {"code": "backup_stale", "message": "백업이 하루 넘게 안 됐어요"},
             {"code": "restored", "message": "백업에서 되살린 서버예요. 서버 상태를 확인해 주세요"},
             {"code": "sac_on", "message": "스마트 앱 컨트롤이 켜져 있어요. 업데이트가 막힐 수 있어요"},
@@ -552,7 +553,10 @@ fn ops_notices_line() {
         .iter()
         .map(|n| n["code"].as_str().unwrap().to_string())
         .collect();
-    assert_eq!(codes, ["moving", "backup_stale", "restored", "sac_on"]);
+    assert_eq!(
+        codes,
+        ["moving", "setup_open", "backup_stale", "restored", "sac_on"]
+    );
 }
 
 /// `d`의 `M{x},{y}` 모음.

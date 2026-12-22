@@ -1,5 +1,6 @@
 //! 계획 3a Task 13: 설치 화면 단계(연결 확인 · `claim` · 되살리기 · 공개 주소 · 밖에서 확인 · 확인 · 끝).
 
+use goodphone_server::backup::full;
 use goodphone_server::clock::TestClock;
 use goodphone_server::config::Timing;
 use goodphone_server::door::fake::{FakeDoor, FakeMode};
@@ -1069,6 +1070,43 @@ fn big_part_check_waits_like_restore() {
     let v = r.json();
     assert_eq!(v["ok"], json!(true), "사람 한도보다 늦어도 받아요: {v}");
     assert_eq!(ts.door.count("backup_get"), 2);
+}
+
+/// 검토 GASREAL-2: 백업 목록(`backup_list`)은 드라이브에 쌓인 폴더마다 이름 · 휴지통 · 설명을 하나씩 물어서, 한 달쯤
+/// 지나면 사람 한도(8초)를 넘기 쉬워요. 그러면 되살리기 목록 · [되살리기 시작] · [큰 조각 시험]이 모두 503이라 아예
+/// 되살릴 수 없었어요. 이제 조각 올리기와 같은 긴 기한(2분)과 백업만의 자리로 기다려요. 시간은 줄여서 봐요: 사람 한도
+/// 0.5초 < 입구의 늦은 답 1초 < 조각 올리기의 기한.
+#[test]
+fn backup_list_waits_longer_than_a_person() {
+    let ts = TestServer::start_with(Opts {
+        setup: true,
+        jobs: false,
+        timing: Timing {
+            door_deadline: Duration::from_millis(500),
+            ..Opts::default().timing
+        },
+        ..Opts::default()
+    });
+    ops::mark_setup_done(&ts.state.cfg, ts.state.clock.now_ms()).expect("설치 끝");
+    ts.run(full::run_full(&ts.state)).expect("전체 백업");
+    let admin = admin_session(&ts);
+    ts.door
+        .set_delay(Some("backup_list"), None, Duration::from_secs(1));
+    let post = |path: &str| {
+        let r = admin.post(path, &json!({ "admin_pin": ADMIN_PIN }));
+        assert_eq!(r.status, 200, "{path}: {}", r.code());
+        r.json()
+    };
+    let list = post("/setup/api/restore/list");
+    assert_eq!(list["epochs"][0]["fulls"].as_array().map_or(0, Vec::len), 1);
+    let v = post("/setup/api/big-part-check");
+    assert_eq!(v["ok"], json!(true), "{v}");
+    let v = post("/setup/api/restore/start");
+    assert_eq!(v["started"], json!(true), "{v}");
+    assert_eq!(ts.door.count("backup_list"), 3, "한 번씩만 물어요");
+    wait_until("되살리기 맞춤", Duration::from_secs(30), || {
+        admin.get("/setup/api/restore/progress").json()["state"] == json!("staged")
+    });
 }
 
 /// 새 눈 검토(3차 점검 A3-auth-2): [큰 조각 시험]도 사람이 넣은 관리자 비밀번호를 입구(`backup_get`)로 보내요. 입구는

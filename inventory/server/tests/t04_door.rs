@@ -16,12 +16,13 @@ use goodphone_server::ids;
 use goodphone_server::limits;
 use goodphone_server::log::Log;
 use goodphone_server::mode::ModeCtl;
+use goodphone_server::slip::row::Cell;
 use serde_json::{json, Value};
 use std::fs;
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -1186,6 +1187,178 @@ async fn probe_waits_longer_than_background() {
     assert_eq!(w.fake.count("probe"), 2);
 }
 
+/// 뒤의 일의 기한(300ms)보다 늦지만 백업의 기한 안에 답하는 입구.
+fn slow_backup_world() -> World {
+    let timing = Timing {
+        door_deadline: Duration::from_millis(600),
+        door_background_deadline: Duration::from_millis(300),
+        door_backup_part_deadline: Duration::from_secs(4),
+        door_backup_done_deadline: Duration::from_secs(5),
+        ..Timing::default()
+    };
+    let w = world_with(timing, json!(DOOR_URL), json!(DOOR_KEY));
+    for op in ["backup_part", "backup_done"] {
+        w.fake
+            .set_op_mode(op, FakeMode::Raw(json!({"ok": true, "now": T0})));
+    }
+    w
+}
+
+/// 점검 GASREAL-2 · OPSSAFE-1: 드라이브에 폴더가 쌓이면 백업 마침은 30초를 넘겨요. 백업만의 긴 기한으로 기다려요.
+#[tokio::test]
+async fn backup_calls_wait_longer_than_background() {
+    let w = slow_backup_world();
+    w.fake
+        .set_delay(Some("backup_part"), None, Duration::from_millis(700));
+    w.fake
+        .set_delay(Some("backup_done"), None, Duration::from_millis(900));
+    for (op, class) in [
+        ("backup_part", CallClass::BackupPart),
+        ("backup_done", CallClass::BackupDone),
+    ] {
+        w.door
+            .call(op, json!({}), class)
+            .await
+            .unwrap_or_else(|e| panic!("{op}: {e:?}"));
+        assert_eq!(w.fake.count(op), 1, "{op}: 한 번만 보내요");
+    }
+    assert_eq!(w.door.status().state, DoorState::Ok);
+    // 기한은 등급마다 따로예요: 조각의 기한(4초)보다 늦으면 조각은 실패하고 마침(5초)은 돼요.
+    let timing = Timing {
+        door_backup_part_deadline: Duration::from_millis(300),
+        door_backup_done_deadline: Duration::from_secs(4),
+        ..Timing::default()
+    };
+    let w = world_with(timing, json!(DOOR_URL), json!(DOOR_KEY));
+    w.fake.set_op_mode(
+        "backup_done",
+        FakeMode::Raw(json!({"ok": true, "now": T0})),
+    );
+    w.fake.set_delay(None, None, Duration::from_millis(800));
+    assert_eq!(
+        w.door
+            .call("backup_part", json!({}), CallClass::BackupPart)
+            .await
+            .unwrap_err(),
+        DoorErr::Down(DoorState::Unreachable)
+    );
+    w.door
+        .call("backup_done", json!({}), CallClass::BackupDone)
+        .await
+        .unwrap();
+}
+
+/// 점검 GASREAL-2 · OPSSAFE-1: 긴 백업 마침이 도는 동안에도 장부 넣기 · `hello` · 명단(뒤쪽 자리)과 직원 로그인(사람의
+/// 자리)은 기다리지 않아요. 백업은 자기만의 자리 하나를 따로 써요.
+#[tokio::test]
+async fn a_long_backup_holds_up_nobody() {
+    let w = slow_backup_world();
+    w.fake.add_person("김시험", Some("0420"), Some("다산"));
+    let long = Duration::from_millis(1500);
+    w.fake.set_delay(Some("backup_done"), None, long);
+    let started = Instant::now();
+    let quick = |what: &'static str| {
+        let took = started.elapsed();
+        assert!(took < Duration::from_millis(1000), "{what}: {took:?}");
+    };
+    let backup = w.door.call("backup_done", json!({}), CallClass::BackupDone);
+    let others = async {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        // 뒤의 일은 차례로(자리 하나), 사람은 그 옆에서.
+        let ledger = async {
+            let row = [("고객명".to_string(), Cell::Text("홍길동".to_string()))];
+            // 장부를 이어 두지 않아 거절이지만, 입구가 바로 답했어요.
+            let sent = w.door.ledger_add("0a1b2c3d", &row).await;
+            assert!(matches!(&sent, Err(DoorErr::Refused { .. })), "{sent:?}");
+            w.door.hello(None).await.unwrap();
+            w.door.roster().await.unwrap();
+            quick("장부 · hello · 명단");
+        };
+        let people = async {
+            let (a, b) = tokio::join!(
+                w.door.login("김시험", "0420"),
+                w.door.login("김시험", "0420")
+            );
+            a.unwrap();
+            b.unwrap();
+            quick("로그인");
+        };
+        tokio::join!(ledger, people);
+    };
+    let (done, ()) = tokio::join!(backup, others);
+    done.unwrap();
+    assert!(started.elapsed() >= long);
+    for op in ["ledger_add", "hello", "roster", "login"] {
+        assert!(w.fake.overlapped("backup_done", op), "{op}");
+    }
+    // 백업끼리는 한 번에 하나예요(백업의 자리는 하나).
+    let w = slow_backup_world();
+    w.fake.set_delay(None, None, Duration::from_millis(300));
+    let (a, b) = tokio::join!(
+        w.door.call("backup_part", json!({}), CallClass::BackupPart),
+        w.door.call("backup_done", json!({}), CallClass::BackupDone)
+    );
+    a.unwrap();
+    b.unwrap();
+    assert!(!w.fake.overlapped("backup_part", "backup_done"));
+}
+
+/// 점검 OPSSAFE-1: 백업 마침은 답이 없어도 다시 보내지 않아요(입구가 아직 그 일을 하는 중일 수 있어요). 조각은 예전처럼
+/// 같은 요청 번호로 다시 보내요.
+#[tokio::test]
+async fn backup_done_is_sent_once() {
+    let w = slow_backup_world();
+    w.fake.fail_next(1);
+    assert_eq!(
+        w.door
+            .call("backup_done", json!({}), CallClass::BackupDone)
+            .await
+            .unwrap_err(),
+        DoorErr::Down(DoorState::Unreachable)
+    );
+    assert_eq!(w.fake.count("backup_done"), 1);
+    w.fake.fail_next(1);
+    w.door
+        .call("backup_part", json!({}), CallClass::BackupPart)
+        .await
+        .unwrap();
+    let reqs: Vec<String> = w
+        .fake
+        .seen()
+        .into_iter()
+        .filter(|s| s.op == "backup_part")
+        .map(|s| s.req)
+        .collect();
+    assert_eq!(reqs.len(), 2);
+    assert_eq!(reqs[0], reqs[1]);
+}
+
+/// 점검 OPSSAFE-1: 몇 분 걸리는 백업 부르기가 서버 끄기를 붙잡지 않아요(되살리기 · 업데이트의 다시 켜기도 같아요).
+/// 실행기를 놓으면(서버가 끝날 때) 도는 `send`를 기다리지 않고 바로 끝나요.
+#[test]
+fn a_long_backup_does_not_hold_the_exit() {
+    let w = slow_backup_world();
+    w.fake.set_delay(None, None, Duration::from_secs(3));
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .unwrap();
+    let door = w.door.clone();
+    rt.spawn(async move {
+        let _ = door.call("backup_done", json!({}), CallClass::BackupDone).await;
+    });
+    let until = Instant::now() + Duration::from_secs(2);
+    while w.fake.count("backup_done") == 0 && Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(w.fake.count("backup_done"), 1, "보내는 중");
+    let started = Instant::now();
+    drop(rt);
+    let took = started.elapsed();
+    assert!(took < Duration::from_millis(1500), "{took:?}");
+}
+
 #[tokio::test]
 async fn fake_delay_can_target_one_name() {
     let w = world();
@@ -1564,8 +1737,8 @@ async fn door_log_has_op_req_ms_and_result_only() {
 
 #[test]
 fn classify_non_json_kinds() {
-    use DoorState::{AccessSetting, OldDeploy, Quota};
-    let cases: [(u16, Option<&str>, &str, DoorState); 13] = [
+    use DoorState::{AccessSetting, OldDeploy, Quota, Unreachable};
+    let cases: [(u16, Option<&str>, &str, DoorState); 25] = [
         (
             302,
             Some("https://accounts.google.com/ServiceLogin?continue=x"),
@@ -1609,7 +1782,52 @@ fn classify_non_json_kinds() {
         (200, None, "오늘 할당량을 넘었어요", Quota),
         // 로그인 화면이 사용량 글보다 먼저예요.
         (200, None, "accounts.google.com quota", AccessSetting),
-        (500, None, "", OldDeploy),
+        // 구글이 잠깐 탈 난 화면은 '예전 버전'이 아니라 '닿지 않아요'예요(점검 GASREAL-3: 기다리면 풀리는데 사장님께 다시
+        // 배포하라고 했어요). 상태 번호는 200일 때도 있어요.
+        (500, None, "", Unreachable),
+        (502, None, "<html>502. That’s an error.</html>", Unreachable),
+        (429, None, "<html>Too Many Requests</html>", Unreachable),
+        (
+            200,
+            None,
+            "There are too many scripts running simultaneously for this Google user account.",
+            Unreachable,
+        ),
+        (
+            200,
+            None,
+            "<html>Server error occurred, please try again.</html>",
+            Unreachable,
+        ),
+        (
+            404,
+            None,
+            "<p>Sorry, unable to open the file at this time.</p>",
+            Unreachable,
+        ),
+        (200, None, "<html></html>", Unreachable),
+        // 진짜 예전 배포: 함수 이름은 어느 말의 화면에나 있어요. 승인이 필요한 화면도 다시 배포·`setup`이 풀어요.
+        (
+            200,
+            None,
+            "<html>Script function not found: doPost</html>",
+            OldDeploy,
+        ),
+        (500, None, "Script function not found: DOPOST", OldDeploy),
+        (
+            200,
+            None,
+            "<p>Authorization is required to perform that action.</p>",
+            OldDeploy,
+        ),
+        (
+            200,
+            None,
+            "<p>이 작업을 하려면 승인이 필요합니다.</p>",
+            OldDeploy,
+        ),
+        (307, Some("https://example.invalid/x"), "", OldDeploy),
+        (302, None, "", OldDeploy),
     ];
     for (status, location, body, want) in cases {
         assert_eq!(
@@ -1672,8 +1890,12 @@ impl Answer {
     }
 
     fn html(text: &str) -> Answer {
+        Answer::page("200 OK", text)
+    }
+
+    fn page(status: &'static str, text: &str) -> Answer {
         Answer::Send {
-            status: "200 OK",
+            status,
             headers: vec![(
                 "Content-Type".to_string(),
                 "text/html; charset=utf-8".to_string(),
@@ -1961,6 +2183,15 @@ fn http_door_sorts_direct_answers() {
             let limit = usize::try_from(limits::DOOR_REPLY_MAX).unwrap();
             Answer::json(&json!({"ok": true, "now": 1, "data": "A".repeat(limit)}))
         }
+        "/busy" => Answer::html("There are too many scripts running simultaneously."),
+        "/502" => Answer::page("502 Bad Gateway", "<html>502. That’s an error.</html>"),
+        "/503" => Answer::page("503 Service Unavailable", ""),
+        "/429" => Answer::page("429 Too Many Requests", "<html>Too Many Requests</html>"),
+        "/500-old" => Answer::page("500 Internal Server Error", "not found: doPost"),
+        "/500-json" => Answer::page(
+            "500 Internal Server Error",
+            r#"{"ok": false, "code": "bad_key", "now": 1}"#,
+        ),
         _ => Answer::HangUp,
     });
     let env = envelope("hello", json!({}));
@@ -1975,6 +2206,8 @@ fn http_door_sorts_direct_answers() {
         ("/quota", DoorState::Quota),
         ("/login", DoorState::AccessSetting),
         ("/big", DoorState::OldDeploy),
+        ("/busy", DoorState::Unreachable),
+        ("/500-old", DoorState::OldDeploy),
     ] {
         let reply = send(path);
         assert!(
@@ -1982,8 +2215,75 @@ fn http_door_sorts_direct_answers() {
             "{path}: {reply:?}"
         );
     }
+    // 구글이 잠깐 못 받은 것(429 · 5xx)은 답이 없는 것과 같아요: 부르는 쪽이 같은 요청 번호로 다시 보내요(점검 GASREAL-3).
+    for path in ["/502", "/503", "/429"] {
+        let reply = send(path);
+        assert!(matches!(reply, RawReply::NoAnswer), "{path}: {reply:?}");
+    }
+    let reply = send("/500-json");
+    assert!(
+        matches!(&reply, RawReply::Json(v) if v["code"] == "bad_key"),
+        "{reply:?}"
+    );
     let reply = send("/hangup");
     assert!(matches!(reply, RawReply::NoAnswer), "{reply:?}");
+}
+
+/// 진짜 HTTP 입구로 `server`를 부르는 쪽(설정의 입구 주소가 그 받는 쪽이에요).
+fn http_client(server: &MiniServer) -> (World, Arc<DoorClient>) {
+    let w = world_with(
+        Timing::default(),
+        json!(server.url("/exec")),
+        json!(DOOR_KEY),
+    );
+    let door = DoorClient::new(
+        Arc::new(local_door()),
+        w.settings.clone(),
+        SERVER_ID.to_string(),
+        w.clock.clone(),
+        w.mode.clone(),
+        Timing::default(),
+        w.log.clone(),
+    );
+    (w, door)
+}
+
+/// 점검 GASREAL-3: 구글이 한 번 502 화면을 주고 바로 나으면, 같은 요청 번호로 다시 보낸 것이 되고 연결 상태도 그대로예요
+/// (예전에는 한 번만 보내고 모든 PC에 '출퇴근 코드가 예전 버전이에요'를 띄웠어요).
+#[tokio::test]
+async fn a_google_hiccup_is_sent_again() {
+    let tries = AtomicUsize::new(0);
+    let server = MiniServer::start(move |_, _| match tries.fetch_add(1, Ordering::SeqCst) {
+        0 => Answer::page("502 Bad Gateway", "<html>502. That’s an error.</html>"),
+        _ => Answer::json(
+            &json!({"ok": true, "now": T0, "code_ver": "1", "needs_redeploy": false}),
+        ),
+    });
+    let (_w, door) = http_client(&server);
+    let hello = door
+        .hello(None)
+        .await
+        .unwrap_or_else(|e| panic!("hello: {e:?}"));
+    assert_eq!(hello.code_ver, "1");
+    assert_eq!(door.status().state, DoorState::Ok);
+    let reqs: Vec<Value> = server
+        .got()
+        .iter()
+        .map(|got| serde_json::from_slice::<Value>(&got.body).unwrap()["req"].clone())
+        .collect();
+    assert_eq!(reqs.len(), 2);
+    assert_eq!(reqs[0], reqs[1], "같은 요청 번호");
+
+    // 계속 그러면 '닿지 않아요'예요. '예전 버전이에요'라고 하지 않아요.
+    let busy = MiniServer::start(|_, _| {
+        Answer::html("There are too many scripts running simultaneously.")
+    });
+    let (_w, door) = http_client(&busy);
+    assert_eq!(
+        door.hello(None).await.unwrap_err(),
+        DoorErr::Down(DoorState::Unreachable)
+    );
+    assert_eq!(door.status().state, DoorState::Unreachable);
 }
 
 #[test]

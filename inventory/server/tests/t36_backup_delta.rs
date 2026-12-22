@@ -7,6 +7,7 @@ use goodphone_server::db::settings;
 use goodphone_server::door::CallClass;
 use goodphone_server::ids;
 use goodphone_server::ops;
+use goodphone_server::restore::pick_from_list;
 use goodphone_server::testkit::{seed, Opts, TestServer, T0};
 use rusqlite::{params, Connection};
 use serde_json::{json, Map, Value};
@@ -14,6 +15,7 @@ use std::fs;
 use std::path::Path;
 
 const MIN: i64 = 60_000;
+const DAY: i64 = 86_400_000;
 
 /// 뒤의 일(`hello`·명단)이 DB를 건드리지 않게 끄고 띄워요. 설치는 끝난 것으로 해요.
 fn server() -> TestServer {
@@ -302,6 +304,75 @@ fn full_plus_delta_equals_live() {
     assert!(restored == live);
 }
 
+/// 점검 OPSSAFE-1: 되살릴 전체(F2)가 바뀐 줄의 바탕(F1)보다 새것이어도 더한 결과가 지금 DB와 똑같아요. 바뀐 줄에는 F1
+/// 뒤에 바뀐 줄이 모두 들어 있어서, F2에도 이미 있는 줄은 그대로 두고 그 뒤의 것만 새로 들어가요.
+#[test]
+fn older_base_delta_on_a_newer_full_equals_live() {
+    let ts = server();
+    seed::batch(
+        &ts,
+        "창동",
+        "stock",
+        &[("samsung", "5550001", None), ("samsung", "5550002", None)],
+        "2026-12-01",
+    );
+    let (x, y) = (unit_id(&ts, "5550001"), unit_id(&ts, "5550002"));
+    let number = |unit: i64, to: &'static str| {
+        ts.write(move |tx| {
+            tx.execute(
+                "UPDATE units SET number = ?1 WHERE unit_id = ?2",
+                params![to, unit],
+            )
+        })
+        .expect("번호");
+    };
+    let note = |text: &'static str| {
+        ts.write(move |tx| {
+            tx.execute(
+                "INSERT INTO events(at, kind, actor_role, reason) VALUES (?1, 'test_note', 'system', ?2)",
+                params![T0, text],
+            )
+        })
+        .expect("기록");
+    };
+    let f1 = full(&ts);
+    // F1과 F2 사이: F2에도, F1을 바탕으로 한 바뀐 줄에도 똑같이 들어 있는 줄들이에요.
+    number(x, "5550003");
+    seed::supplier(&ts, "사이거래처", None);
+    note("사이");
+    ts.clock.add(MIN);
+    let f2 = full(&ts);
+    assert_ne!(f1.backup_id, f2.backup_id);
+    // F2 뒤: 바뀐 줄에만 있어요. 사이에 바뀐 폰(x)도 한 번 더 바뀌고, 두 폰의 번호가 맞물려요.
+    number(y, "5550004");
+    number(x, "5550002");
+    seed::supplier(&ts, "뒤거래처", None);
+    note("뒤");
+    let after = f1.chg_max.expect("chg_max");
+    let (bundle, chg_max) = ts.read(move |c| delta::collect(c, after)).expect("모으기");
+    let f2_chg = f2.chg_max.expect("chg_max");
+    assert!(
+        after < f2_chg && f2_chg < chg_max,
+        "{after} {f2_chg} {chg_max}"
+    );
+    let live = ts.read(dump);
+
+    let dir = tempfile::tempdir().expect("임시 폴더");
+    let path = dir.path().join("restored.sqlite");
+    restore_full(&ts, &f2, &path);
+    let mut conn = open(&path);
+    delta::apply(&mut conn, &bundle).unwrap_or_else(|e| panic!("더하기: {e:?}"));
+    let restored = dump(&conn);
+    for (table, rows) in live.as_object().expect("표") {
+        assert!(
+            restored[table] == *rows,
+            "{table}이(가) 달라요\n되살린 것: {}\n지금 것: {rows}",
+            restored[table]
+        );
+    }
+    assert!(restored == live);
+}
+
 #[test]
 fn delta_due_rules() {
     let ts = server();
@@ -334,6 +405,79 @@ fn delta_due_rules() {
         delta::delta_due(st, t2 + 30 * MIN).is_none(),
         "새 판 번호의 full 전"
     );
+}
+
+/// 점검 LONGRUN-4 · SRVCORE-2: 시계가 앞섰을 때의 바뀐 줄 백업이 앞날로 남아도 그 뒤의 10분 백업을 막지 않고, 10분 쉼도
+/// 그대로 지켜요.
+#[test]
+fn a_delta_dated_ahead_does_not_block_or_loop() {
+    let ts = server();
+    let st = &ts.state;
+    full(&ts);
+    let run = |at: i64| {
+        ts.clock.set(at);
+        let plan = delta::delta_due(st, at).expect("바뀜 있음");
+        ts.run(delta::run_delta(st, plan))
+            .unwrap_or_else(|e| panic!("delta: {e:?}"))
+    };
+    seed::supplier(&ts, "앞날바뀜", None);
+    assert_eq!(run(T0 + 2 * DAY).backup_id, format!("delta-{}-A", epoch(&ts)));
+    // 시계가 맞았어요. 바뀐 것이 없으면 안 하고, 있으면 해요.
+    let t = T0 + 5 * MIN;
+    ts.clock.set(t);
+    assert!(delta::delta_due(st, t).is_none(), "바뀜 없음");
+    seed::supplier(&ts, "바뀜1", None);
+    assert_eq!(run(t).backup_id, format!("delta-{}-B", epoch(&ts)));
+    seed::supplier(&ts, "바뀜2", None);
+    assert!(delta::delta_due(st, t + 9 * MIN).is_none(), "10분 안");
+    assert!(delta::delta_due(st, t + 11 * MIN).is_some(), "11분 뒤");
+}
+
+/// 검토 SRVCORE-2: 되살리기 목록은 판 번호마다 두 자리 가운데 `created_at`이 큰 것 하나만 줘요. 시계가 앞섰을 때 올린 것이
+/// 앞날로 남아 있으면 시계를 맞춘 뒤의 새것이 목록에 안 나와서, 되살리면 그 사이에 한 일이 말없이 빠졌어요. 이제 새 바뀐
+/// 줄의 `created_at`은 늘 다른 자리의 것보다 커요. 두 자리가 다 앞날이어도 바로 다음 것부터 맞아요.
+#[test]
+fn the_newest_delta_is_listed_after_the_clock_is_right() {
+    let ts = server();
+    let st = &ts.state;
+    full(&ts);
+    let run = |at: i64, name: &str| {
+        ts.clock.set(at);
+        seed::supplier(&ts, name, None);
+        let plan = delta::delta_due(st, at).expect("바뀜 있음");
+        ts.run(delta::run_delta(st, plan))
+            .unwrap_or_else(|e| panic!("{name}: {e:?}"))
+    };
+    // 목록에도, 되살리기가 고르는 것에도 방금 올린 것이 나와요.
+    let picked = |m: &Manifest| {
+        let list = ts
+            .run(st.door.call_without_epoch(
+                "backup_list",
+                json!({"admin_pin": "735190"}),
+                CallClass::BackupPart,
+            ))
+            .expect("목록");
+        let pick = pick_from_list(&list, Some(&epoch(&ts))).expect("고르기");
+        assert_eq!(pick.delta.as_deref(), Some(m.backup_id.as_str()));
+        assert_eq!(
+            list["epochs"][0]["delta"]["chg_max"],
+            json!(ts.read(meta_chg))
+        );
+    };
+    let ahead = run(T0 + 2 * DAY, "앞날바뀜1");
+    assert_eq!(ahead.created_at, T0 + 2 * DAY, "보통 때는 그때 그대로");
+    picked(&ahead);
+    // 시계가 맞았어요: 다른 자리에 올린 새것이 나와요.
+    picked(&run(T0 + 5 * MIN, "바뀜1"));
+    // 두 자리가 다 앞날이에요.
+    run(T0 + 3 * DAY, "앞날바뀜2");
+    run(T0 + 3 * DAY + 11 * MIN, "앞날바뀜3");
+    picked(&run(T0 + 20 * MIN, "바뀜2"));
+    picked(&run(T0 + 31 * MIN, "바뀜3"));
+    // 진짜 때가 앞날로 적힌 때를 지나면 다시 그때 그대로예요.
+    let later = run(T0 + 4 * DAY, "바뀜4");
+    assert_eq!(later.created_at, T0 + 4 * DAY);
+    picked(&later);
 }
 
 #[test]

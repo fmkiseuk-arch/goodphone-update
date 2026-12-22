@@ -150,7 +150,7 @@
   - 하나를 못 읽어도 다른 숫자는 보여요.
 - **알림 줄 단계:** 서버 알림 코드로 단계를 정해요(서버는 안 바꿔요).
   - 문제(빨강): `not_active`, `clock_off`, `disk_low`, `door_down`
-  - 주의(노랑): `moving`, `backup_stale`, `restored`, `sac_on`
+  - 주의(노랑): `moving`, `setup_open`, `backup_stale`, `restored`, `sac_on`
   - 모르는 코드: 주의
 - **로그인**
   - 마지막으로 고른 역할(직원·개통실·관리자)을 이 브라우저에 기억해요(localStorage). 다음에 그 역할로 열려요. 기억이 없거나 못 읽으면 지금처럼 [개통실]이에요.

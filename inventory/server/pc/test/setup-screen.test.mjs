@@ -20,7 +20,7 @@ function fakeEl() {
   return el;
 }
 
-/** 설치 화면을 켜요. `route(method, path, body)` → `{status, data}`(던지면 연결 실패). */
+/** 설치 화면을 켜요. `route(method, path, body)` → `{status, data}`나 그 약속(늦게 오는 답). 던지면 연결 실패예요. */
 async function boot(route, opts = {}) {
   const els = new Map();
   const $ = (id) => {
@@ -36,7 +36,7 @@ async function boot(route, opts = {}) {
   const fetch = async (path, init) => {
     const body = init.body === undefined ? undefined : JSON.parse(init.body);
     calls.push({ method: init.method, path, body });
-    const r = route(init.method, path, body);
+    const r = await route(init.method, path, body);
     return { status: r.status, json: async () => r.data };
   };
   const setInterval = (fn, ms) => {
@@ -206,6 +206,87 @@ test('restore_on_finished_server_asks_first', async () => {
   await yes.click('restore-start-button');
   assert.equal(yes.confirms.length, 1);
   assert.equal(yes.posts('/setup/api/restore/start').length, 1);
+});
+
+test('restore_point_goes_by_number', async () => {
+  // 점검 OPSSAFE-1: 묻는 글의 '어느 때 백업'은 서버가 고르는 법(`pick_from_list`)과 같아요: 전체는 바뀜 번호(chg_max)가
+  // 가장 큰 것, 바뀐 줄은 바탕이 앞선 전체여도 고른 전체보다 새것이면 더해요.
+  const F1 = 'db-20261205-040000-e2', F2 = 'db-20261206-040000-e2';
+  const DAY = 86_400_000, HOUR = 3_600_000;
+  const asks = async (fulls, delta) => {
+    const list = { current_epoch: 'e2', epochs: [{ epoch: 'e2', fulls, delta }], photos: [] };
+    const page = await boot((method, path) => {
+      if (path === '/setup/api/restore/list') return ok(list);
+      return ok(state({ setup_done: true }));
+    }, { confirm: false });
+    await page.click('restore-list-button');
+    await page.click('restore-start-button');
+    assert.equal(page.confirms.length, 1);
+    return page.confirms[0];
+  };
+  const full = (backup_id, created_at, chg_max) => ({ backup_id, created_at, chg_max });
+  const delta = (base_backup_id, chg_max) => ({
+    backup_id: 'delta-e2-A', base_backup_id, created_at: FULL_AT + DAY + 9 * HOUR, chg_max,
+  });
+  const both = [full(F2, FULL_AT + DAY, 20), full(F1, FULL_AT, 10)];
+  const [with_delta, only_f2, only_f1] = ['12월 6일 13시 0분 백업', '12월 6일 4시 0분 백업', '12월 5일 4시 0분 백업'];
+  for (const [fulls, d, want, why] of [
+    [both, delta(F1, 25), with_delta, '바탕은 앞선 전체여도 더 새 바뀐 줄'],
+    [both, delta(F1, 20), only_f2, '고른 전체보다 새것이 아님'],
+    [both, delta(F1, null), only_f2, '번호를 모르는 바뀐 줄'],
+    [both, delta('db-20261204-040000-e2', 25), with_delta, '바탕이 목록에 없음'],
+    [both, delta(F2, 25), with_delta, '바탕이 고른 전체'],
+    [both, null, only_f2, '바뀐 줄이 없음'],
+    // 시계가 앞섰던 날의 이름(F2)이 맨 앞이어도 바뀜 번호가 큰 전체(F1)로 되살려요.
+    [[full(F2, FULL_AT + DAY, 5), full(F1, FULL_AT, 10)], null, only_f1, '이름이 앞날인 전체'],
+    [[full(F2, FULL_AT + DAY, 5), full(F1, FULL_AT, 10)], delta(F2, 12), with_delta, '바탕이 더 앞선 번호'],
+    [[full(F2, FULL_AT + DAY), full(F1, FULL_AT, 10)], delta(F1, 25), only_f2, '번호가 없는 옛 전체는 예전 그대로'],
+    [[full(F2, FULL_AT + DAY), full(F1, FULL_AT)], delta(F2), with_delta, '번호가 하나도 없는 옛 백업'],
+  ]) {
+    const text = await asks(fulls, d);
+    assert.ok(text.includes(want), `${why}: ${text}`);
+  }
+  // 고르는 칸의 때도 되살릴 전체의 것이에요(맨 앞 이름의 때가 아니에요).
+  const page = await boot((method, path) => {
+    if (path === '/setup/api/restore/list') {
+      const fulls = [full(F2, FULL_AT + DAY, 5), full(F1, FULL_AT, 10)];
+      return ok({ current_epoch: 'e2', epochs: [{ epoch: 'e2', fulls, delta: null }], photos: [] });
+    }
+    return ok(state());
+  });
+  await page.click('restore-list-button');
+  const option = page.$('restore-epoch').children[0].textContent;
+  assert.ok(option.includes('12. 5.'), option);
+});
+
+test('restore_says_the_list_can_take_long', async () => {
+  // 검토 GASREAL-2: 백업이 많이 쌓이면 목록을 받는 데 2분까지 걸려요. [백업에서 되살리기] · [되살리기 시작]을 누르면 답이
+  // 올 때까지 말없이 있지 않고 바로 그렇다고 말해요.
+  const WAIT = '백업 목록을 받는 중이에요. 2분까지 걸릴 수 있어요.';
+  let answer = null;
+  const late = (data) => new Promise((done) => { answer = () => done(ok(data)); });
+  const route = (method, path) => {
+    if (path === '/setup/api/restore/list') return late(LIST);
+    if (path === '/setup/api/restore/start') return late({ started: true });
+    return ok(state({ setup_done: true }));
+  };
+  const page = await boot(route);
+  const result = page.$('restore-result');
+  for (const [button, after] of [['restore-list-button', ''], ['restore-start-button', '받는 중이에요…']]) {
+    await page.click(button);
+    assert.equal(result.textContent, WAIT, button);
+    assert.equal(result.hidden, false, button);
+    assert.ok(!result.classes.has('bad'), button);
+    assert.equal(page.$(button).disabled, true, `${button}: 기다리는 동안 또 누르지 못해요`);
+    answer();
+    await page.tick();
+    assert.equal(page.$(button).disabled, false, button);
+    assert.equal(result.textContent, after, button);
+  }
+  // 묻는 글에서 [취소]면 아무것도 기다리지 않아요.
+  const no = await boot(route, { confirm: false });
+  await no.click('restore-start-button');
+  assert.equal(no.$('restore-result').textContent, '');
 });
 
 test('restore_on_new_pc_does_not_ask', async () => {

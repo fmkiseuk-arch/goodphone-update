@@ -198,6 +198,39 @@ pub fn write_local(dir: &Path, m: &Manifest, bytes: &[u8]) -> io::Result<()> {
     crate::config::write_whole_file(&dir.join("manifest.json"), &text)
 }
 
+/// 올리기에 실패한 그날의 옛 사본을 지워요: 계속 실패하면 30분마다 하나씩 쌓여 디스크가 차요(점검 OPSSAFE-6). 새 사본
+/// `id`(전체나 사진 묶음)를 PC에 다 쓴 뒤에만 불러요. 같은 종류 · 같은 판 번호 · 같은 날(이름의 한국 날짜)의 것 가운데
+/// 장부에 실패로 적힌 것만 지워요. `id`와 성공한 것 · 끝이 적히지 않은 것 · 다른 날 것은 그대로예요(7일 규칙이 지워요).
+/// 사진 묶음은 올렸을 때만 커서가 움직여서 새것이 옛것에 든 사진을 다 담아요(이번에 처음 읽지 못한 사진이 있으면 부르지
+/// 않아요. 앞 묶음부터 건너뛰던 사진은 다음 묶음이 다시 넣어 봐요). 못 지워도 백업의 결과는 같아요.
+async fn drop_failed_of_day(st: &St, kind: &'static str, id: &str) {
+    // `db-YYYYMMDD-`·`photos-YYYYMMDD-`
+    let day: String = id.split_inclusive('-').take(2).collect();
+    let (me, epoch) = (id.to_string(), st.settings.epoch());
+    let failed = st
+        .db
+        .read(move |c| {
+            let mut stmt = c.prepare(
+                "SELECT DISTINCT backup_id FROM backup_runs AS r
+                 WHERE kind = ?1 AND epoch = ?2 AND backup_id <> ?3
+                   AND substr(backup_id, 1, length(?4)) = ?4
+                   AND NOT EXISTS (SELECT 1 FROM backup_runs AS o
+                                   WHERE o.backup_id = r.backup_id AND o.ok IS NOT 0)",
+            )?;
+            let ids = stmt.query_map(params![kind, epoch, me, day], |r| r.get::<_, String>(0))?;
+            Ok(ids.collect::<rusqlite::Result<Vec<_>>>()?)
+        })
+        .await
+        .unwrap_or_default();
+    let dirs: Vec<_> = failed.iter().map(|old| full::local_dir(st, old)).collect();
+    let _ = tokio::task::spawn_blocking(move || {
+        for dir in dirs {
+            let _ = fs::remove_dir_all(dir);
+        }
+    })
+    .await;
+}
+
 /// PC 안 사본을 읽어요: `manifest.json` → 조각마다 크기·SHA → 이은 전체의 크기·SHA. 파일이 없으면
 /// `Bad("parts_missing")`, 다르면 `Bad("bad_hash")`, 목록 파일이 깨졌으면 `Bad("bad_manifest")`.
 pub fn read_folder(dir: &Path) -> Result<(Manifest, Vec<u8>), BackupErr> {
@@ -229,8 +262,8 @@ pub fn read_folder(dir: &Path) -> Result<(Manifest, Vec<u8>), BackupErr> {
     Ok((m, all))
 }
 
-/// 입구에 올려요: 조각마다 `backup_part` → `backup_done`(모두 뒤에서). 하나라도 실패하면 거기서 멈춰요(다음 번에
-/// 처음부터 해요).
+/// 입구에 올려요: 조각마다 `backup_part` → `backup_done`(모두 뒤에서, 백업만의 자리와 긴 기한으로. 점검 GASREAL-2 ·
+/// OPSSAFE-1). 하나라도 실패하면 거기서 멈춰요(다음 번에 처음부터 해요).
 pub async fn upload(st: &St, m: &Manifest, bytes: &[u8]) -> Result<(), BackupErr> {
     let mut at = 0usize;
     for p in &m.parts {
@@ -241,7 +274,7 @@ pub async fn upload(st: &St, m: &Manifest, bytes: &[u8]) -> Result<(), BackupErr
             "backup_id": m.backup_id, "seq": p.seq, "sha256": p.sha256, "data": BASE64.encode(chunk)
         });
         st.door
-            .call("backup_part", fields, CallClass::Background)
+            .call("backup_part", fields, CallClass::BackupPart)
             .await
             .map_err(door_err)?;
     }
@@ -250,7 +283,7 @@ pub async fn upload(st: &St, m: &Manifest, bytes: &[u8]) -> Result<(), BackupErr
         .call(
             "backup_done",
             json!({"backup_id": m.backup_id, "manifest": manifest}),
-            CallClass::Background,
+            CallClass::BackupDone,
         )
         .await
         .map_err(door_err)?;
@@ -272,7 +305,8 @@ pub struct Run {
     pub base_backup_id: Option<String>,
 }
 
-/// 그 종류·판 번호의 마지막 시도(`ok_only`면 마지막 성공). 시작한 때가 늦은 것이에요.
+/// 그 종류·판 번호의 마지막 시도(`ok_only`면 마지막 성공). 장부에 가장 나중에 넣은 줄이에요. 시작한 때로 고르지 않아요:
+/// 시계가 앞섰을 때의 줄이 앞날로 남으면 그날이 올 때까지 늘 '마지막'이 돼요(점검 LONGRUN-4 · SRVCORE-2).
 pub fn last_run(
     conn: &Connection,
     kind: &str,
@@ -282,7 +316,7 @@ pub fn last_run(
     let sql = format!(
         "SELECT run_id, kind, backup_id, epoch, slot, started_at, finished_at, ok, chg_max, base_backup_id
          FROM backup_runs WHERE kind = ?1 AND epoch = ?2 {}
-         ORDER BY started_at DESC, run_id DESC LIMIT 1",
+         ORDER BY run_id DESC LIMIT 1",
         if ok_only { "AND ok = 1" } else { "" }
     );
     conn.query_row(&sql, params![kind, epoch], |r| {

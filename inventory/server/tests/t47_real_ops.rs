@@ -1,6 +1,7 @@
 //! 계획 3a Task 15: 진짜 `Ops`(1B 서버 상태 · 지금 업데이트 · 맨 위 알림).
 
 use goodphone_server::backup::{delta, full};
+use goodphone_server::jobs::{self, HelloOutcome};
 use goodphone_server::ops::{self, kv_set, status};
 use goodphone_server::pc::notices::restored_text;
 use goodphone_server::pc::ops::{NoOps, Ops};
@@ -28,7 +29,7 @@ const OPS_KEYS: [&str; 8] = [
     "restored",
 ];
 const RESTORED_TAIL: &str =
-    "백업에서 되살렸어요. 그 뒤 입고는 폰에서 다시 오는 중이에요. 그 뒤에 한 확인·값 넣기는 다시 해 주세요. 그 뒤 접수는 판매 장부에만 있어요(다시 접수하지 마세요).";
+    "백업에서 되살렸어요. 그 뒤 입고는 폰에서 다시 오는 중이에요. 그 뒤에 한 확인·값 넣기는 다시 해 주세요. 그 뒤 접수는 판매 장부에서 먼저 찾아봐요. 장부에 있으면 다시 접수하지 않아요. 장부에 없을 때만 다시 접수해요.";
 
 fn server() -> TestServer {
     TestServer::start_with(Opts {
@@ -134,6 +135,46 @@ fn notices_line() {
     assert!(codes(&ts).contains(&"sac_on".to_string()));
     ts.win.set_sac("off");
     assert!(!codes(&ts).contains(&"sac_on".to_string()));
+}
+
+/// 점검 OPSSAFE-4: 재고 서버가 된 지 36시간이 넘도록 ⑤ [끝내기]를 안 눌렀으면 맨 위 줄이 까닭과 할 일을 말해요(백업도
+/// 업데이트도 [끝내기] 뒤에만 해요). 새로 설치하는 중인 PC(36시간 안)와 '재고 서버 아님'에서는 나오지 않아요.
+#[test]
+fn unfinished_setup_is_told_after_36_hours() {
+    let ts = server();
+    let hello = |ts: &TestServer| ts.run(jobs::hello_once(&ts.state));
+    // 새로 깐 PC: 출퇴근이 아직 재고 서버라고 한 적이 없어요. 며칠을 두어도 조용해요.
+    ts.clock.add(100 * HOUR);
+    assert!(codes(&ts).is_empty(), "{:?}", codes(&ts));
+    // 재고 서버가 됐어요. 10분마다 하는 hello가 때를 뒤로 미루지 않아요.
+    assert_eq!(hello(&ts), HelloOutcome::Ok);
+    ts.clock.add(35 * HOUR);
+    assert_eq!(hello(&ts), HelloOutcome::Ok);
+    assert!(codes(&ts).is_empty(), "36시간 안: {:?}", codes(&ts));
+    ts.clock.add(2 * HOUR);
+    let line = json!({
+        "code": "setup_open",
+        "message": "설치가 아직 안 끝나서 백업을 안 하고 있어요. 서버 PC의 설치 화면에서 ⑤ [끝내기]를 눌러 주세요",
+    });
+    assert_eq!(notices(&ts), vec![line.clone()]);
+    // 서버를 다시 켜도 처음부터 세지 않아요. 알림만 하고 백업은 여전히 [끝내기] 뒤에만 해요.
+    let ts = ts.restart();
+    assert_eq!(notices(&ts), vec![line]);
+    let now = ts.state.clock.now_ms();
+    assert!(!full::full_due(&ts.state, now));
+    assert!(delta::delta_due(&ts.state, now).is_none());
+    // '재고 서버 아님'에서는 안 나와요. 다시 재고 서버가 되면 그때부터 새로 세요.
+    assert!(ts.state.mode.enter_not_active(now));
+    assert_eq!(codes(&ts), ["not_active"]);
+    assert_eq!(hello(&ts), HelloOutcome::Ok);
+    assert!(codes(&ts).is_empty(), "{:?}", codes(&ts));
+    ts.clock.add(37 * HOUR);
+    assert_eq!(codes(&ts), ["setup_open"]);
+    // [끝내기]를 누르면 사라지고, 그 뒤는 평소의 백업 알림이에요.
+    ops::mark_setup_done(&ts.state.cfg, ts.state.clock.now_ms()).expect("설치 끝");
+    assert!(codes(&ts).is_empty(), "{:?}", codes(&ts));
+    ts.clock.add(37 * HOUR);
+    assert_eq!(codes(&ts), ["backup_stale"]);
 }
 
 #[test]

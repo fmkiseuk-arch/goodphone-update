@@ -6,7 +6,7 @@
 //! 새로 만들어요. 서버 상태를 `Weak`로 들고 있어서 서로 붙잡지 않아요. 상태가 사라졌으면 `NoOps`의 값이에요.
 
 use super::status::{backup_part, update_part};
-use super::{kv_get, setup_done_at, RESTORED_NOTICE_MS, STALE_MS};
+use super::{kv_get, setup_done_at, CLAIMED_KEY, RESTORED_NOTICE_MS, STALE_MS};
 use crate::backup::last_run;
 use crate::error::{ApiError, Code};
 use crate::pc::ops::{NoOps, Ops};
@@ -36,6 +36,8 @@ struct Snapshot {
     restored: Value,
     /// 설치 끝 때.
     setup_done_at: Option<i64>,
+    /// 재고 서버가 된 때(설치를 끝내기 전에만 적혀요).
+    claimed_at: Option<i64>,
     /// 지금 판 번호의 마지막 성공한 full이 끝난 때.
     last_full_ok_at: Option<i64>,
     /// 받아 둔 새 판이 지금보다 높고, 되돌린 판보다 높고, 그 exe가 있는지.
@@ -63,10 +65,12 @@ impl Snapshot {
                     kv_get(c, RESTORED_KEY)?,
                     last_run(c, "full", &epoch, true)?,
                     kv_get(c, UPDATE_KEY)?,
+                    kv_get(c, CLAIMED_KEY)?,
                 ))
             })
             .ok();
-        let (drive, restored, last_full, stored_update) = kv.unwrap_or((None, None, None, None));
+        let (drive, restored, last_full, stored_update, claimed) =
+            kv.unwrap_or((None, None, None, None, None));
         let stored_update = stored_update.unwrap_or(Value::Null);
         let drive = drive.unwrap_or(Value::Null);
         let restored = restored
@@ -105,6 +109,7 @@ impl Snapshot {
             }),
             restored,
             setup_done_at: setup_done_at(&st.cfg),
+            claimed_at: claimed.and_then(|v| v.as_i64()),
             last_full_ok_at: last_full.map(|r| r.finished_at.unwrap_or(r.started_at)),
             staged_ready,
             reboot_pending,
@@ -134,10 +139,6 @@ impl RealOps {
             .unwrap_or_else(PoisonError::into_inner)
             .clone()
     }
-
-    fn now(&self) -> Option<i64> {
-        self.st.upgrade().map(|st| st.clock.now_ms())
-    }
 }
 
 impl Ops for RealOps {
@@ -158,17 +159,27 @@ impl Ops for RealOps {
         })
     }
 
-    /// `backup_stale` → `restored` → `sac_on`(해당하는 것만).
+    /// `setup_open`이나 `backup_stale` → `restored` → `sac_on`(해당하는 것만). `setup_open`은 재고 서버가 된 지
+    /// 36시간이 넘도록 [끝내기]를 안 눌러 백업을 안 하고 있음이에요(점검 OPSSAFE-4). '재고 서버 아님'에서는 안 줘요.
     fn notices(&self) -> Vec<&'static str> {
-        let Some(now) = self.now() else {
+        let Some(st) = self.st.upgrade() else {
             return Vec::new();
         };
+        let now = st.clock.now_ms();
         let s = self.snap();
         let mut out = Vec::new();
-        if let Some(done) = s.setup_done_at {
-            let since = done.max(s.last_full_ok_at.unwrap_or(i64::MIN));
-            if now - since > STALE_MS {
-                out.push("backup_stale");
+        match s.setup_done_at {
+            Some(done) => {
+                let since = done.max(s.last_full_ok_at.unwrap_or(i64::MIN));
+                if now - since > STALE_MS {
+                    out.push("backup_stale");
+                }
+            }
+            None if st.mode.not_active() => {}
+            None => {
+                if s.claimed_at.is_some_and(|at| now - at > STALE_MS) {
+                    out.push("setup_open");
+                }
             }
         }
         if s.restored["at"]

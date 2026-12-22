@@ -131,6 +131,9 @@ fn timing_defaults() {
     assert_eq!(t.door_retry_floor, Duration::from_secs(3));
     assert_eq!(t.door_background_deadline, Duration::from_secs(30));
     assert_eq!(t.door_probe_deadline, Duration::from_secs(75));
+    // 백업은 조각 하나 2분, 마침 5분(점검 GASREAL-2 · OPSSAFE-1). 구글의 실행 한도 6분 안이에요.
+    assert_eq!(t.door_backup_part_deadline, Duration::from_secs(120));
+    assert_eq!(t.door_backup_done_deadline, Duration::from_secs(300));
     assert_eq!(t.hello_every, Duration::from_secs(600));
     assert_eq!(t.hello_retry, Duration::from_secs(30));
     // 명단은 한 시간마다 받아요(실무자 점검 DOOR-3: 새 사람·새 매장이 하루를 기다리지 않게).

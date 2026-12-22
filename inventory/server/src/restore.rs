@@ -69,7 +69,7 @@ impl Progress {
     }
 }
 
-/// 드라이브 목록에서 고른 것: 판 번호, 전체, (그 전체 위의) 바뀐 줄, 사진 묶음들.
+/// 드라이브 목록에서 고른 것: 판 번호, 전체, (그 전체 위에 더할) 바뀐 줄, 사진 묶음들.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Pick {
     pub epoch: String,
@@ -80,7 +80,8 @@ pub struct Pick {
 
 /// 맞춘 결과: 쓴 마지막 백업의 이름·만든 때, 맞춘 사진 수, 온전하지 않아 건너뛴 사진 폴더 이름들(폴더에서
 /// 되살릴 때만. 입구로 되살릴 때는 진행의 `photos_skipped`에 수를 남겨요), 온전하지 않아 건너뛴 더 새 전체 백업
-/// 폴더 가운데 가장 새 것의 이름(폴더에서 되살릴 때만. 점검 MFLOWOPS-5).
+/// 폴더 가운데 가장 새 것의 이름(폴더에서 되살릴 때만. 점검 MFLOWOPS-5), 받았지만 그 전체 위에 더할 수 없어 쓰지 않은
+/// 바뀐 줄의 이름(`delta_fits`, 점검 OPSSAFE-1).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Staged {
     pub backup_id: String,
@@ -88,6 +89,7 @@ pub struct Staged {
     pub photos: usize,
     pub photos_skipped: Vec<String>,
     pub skipped_newer_full: Option<String>,
+    pub delta_skipped: Option<String>,
 }
 
 /// 되살리기의 실패 코드: `bad_hash`·`parts_missing`·`bad_manifest`·`bad_gzip`·`integrity`·`schema_newer`·
@@ -131,9 +133,64 @@ impl From<rusqlite::Error> for RestoreErr {
     }
 }
 
+/// 고를 전체의 자리(이름이 늦은 것부터 늘어놓은 `chg_max`들에서): 바뀜 번호가 가장 큰 것. 같거나 맨 앞의 번호를 모르면
+/// 맨 앞(이름이 가장 뒤)이에요. 이름은 그때의 시계로 지어서, 시계가 앞섰던 날의 전체가 늘 맨 앞에 와요. 바뀜 번호는 한
+/// 판 번호 안에서 늘기만 하니 그것으로 가장 새 것을 골라요(점검 OPSSAFE-1). `setup.js`의 `newestFull`과 같아요.
+fn newest_full(chg: &[Option<i64>]) -> usize {
+    let mut best = 0;
+    for (i, at) in chg.iter().enumerate() {
+        if matches!((chg[best], at), (Some(top), Some(at)) if *at > top) {
+            best = i;
+        }
+    }
+    best
+}
+
+/// 바뀐 줄을 고른 전체(이름, `chg_max`)에 더해 볼 만한지, 묶음 속을 보기 전에(점검 OPSSAFE-1): 바탕이 그 전체이거나,
+/// 바뀐 줄이 그 전체보다 새것이면서(`chg_max`) 바탕은 그 전체보다 새것이 아닐 때예요. 바탕의 번호를 모르면(목록에
+/// 없음) 일단 받아서 묶음을 푼 뒤 `delta_fits`로 정확히 봐요. 번호가 없는 옛 백업은 바탕이 같을 때만이에요. 같은 판
+/// 번호의 것만 물어요. `setup.js`의 `deltaUsable`과 같아요.
+fn delta_usable(
+    (full_id, full_chg): (&str, Option<i64>),
+    delta_chg: Option<i64>,
+    base_id: Option<&str>,
+    base_chg: Option<i64>,
+) -> bool {
+    if base_id == Some(full_id) {
+        return true;
+    }
+    match (full_chg, delta_chg) {
+        (Some(full), Some(delta)) => delta > full && base_chg.is_none_or(|base| base <= full),
+        _ => false,
+    }
+}
+
+/// 푼 바뀐 줄 묶음을 이 전체 위에 더해도 되는지(점검 OPSSAFE-1). 묶음에는 `from_chg`보다 뒤에 바뀐 줄이 모두 들어
+/// 있어요. 그래서 같은 판 번호이고 `from_chg <= 전체의 chg_max < 묶음의 chg_max`면, 바탕이 다른 전체여도 더한 것이
+/// 묶음을 만든 때의 자료와 같아요. `from_chg`가 더 크면 그 사이에 바뀐 줄이 어디에도 없어서 더하지 않아요.
+fn delta_fits(full: &Manifest, delta: &Manifest, bundle: &Value) -> bool {
+    if delta.base_backup_id.as_deref() == Some(full.backup_id.as_str()) {
+        return true;
+    }
+    let (Some(full_chg), Some(from), Some(top)) = (
+        full.chg_max,
+        bundle["from_chg"].as_i64(),
+        bundle["chg_max"].as_i64(),
+    ) else {
+        return false;
+    };
+    delta.epoch == full.epoch && from <= full_chg && top > full_chg
+}
+
+/// 받은 바뀐 줄 파일을 풀어 읽어요.
+fn read_bundle(path: &Path) -> Result<Value, RestoreErr> {
+    let bytes = backup::gunzip(&fs::read(path)?, RESTORE_DB_MAX as usize)?;
+    serde_json::from_slice(&bytes).map_err(|_| RestoreErr::code("delta_shape"))
+}
+
 /// 입구의 `backup_list` 답에서 고르기: 판 번호 = 준 것(목록에 없으면 `None`), 없으면 `current_epoch`(목록에 없으면
-/// 맨 앞), 그것도 없으면 `epochs[0]`. 그 판 번호의 `fulls[0]`이 전체예요(없으면 `None`). 바뀐 줄은 그 판 번호의
-/// `delta`가 있고 그 바탕이 고른 전체일 때만. 사진 묶음은 목록의 모두.
+/// 맨 앞), 그것도 없으면 `epochs[0]`. 전체는 그 판 번호의 `fulls` 가운데 가장 새 것(`newest_full`. 없으면 `None`).
+/// 바뀐 줄은 그 판 번호의 `delta`가 그 전체에 더해 볼 만할 때만(`delta_usable`). 사진 묶음은 목록의 모두.
 pub fn pick_from_list(list: &Value, epoch: Option<&str>) -> Option<Pick> {
     let epochs = list.get("epochs")?.as_array()?;
     let by_epoch = |e: &str| epochs.iter().find(|g| g["epoch"].as_str() == Some(e));
@@ -146,10 +203,20 @@ pub fn pick_from_list(list: &Value, epoch: Option<&str>) -> Option<Pick> {
             .or_else(|| epochs.first())?,
     };
     let epoch = group["epoch"].as_str()?.to_string();
-    let full = group["fulls"].get(0)?["backup_id"].as_str()?.to_string();
+    let fulls = group["fulls"].as_array()?;
+    let chg: Vec<Option<i64>> = fulls.iter().map(|f| f["chg_max"].as_i64()).collect();
+    let at = newest_full(&chg);
+    let full = fulls.get(at)?["backup_id"].as_str()?.to_string();
     let delta = group
         .get("delta")
-        .filter(|d| d["base_backup_id"].as_str() == Some(full.as_str()))
+        .filter(|d| {
+            let base = d["base_backup_id"].as_str();
+            let base_chg = fulls
+                .iter()
+                .find(|f| base.is_some() && f["backup_id"].as_str() == base)
+                .and_then(|f| f["chg_max"].as_i64());
+            delta_usable((&full, chg[at]), d["chg_max"].as_i64(), base, base_chg)
+        })
         .and_then(|d| d["backup_id"].as_str())
         .map(str::to_string);
     let photos = list
@@ -556,6 +623,9 @@ async fn from_door(st: &St, admin_pin: &str, pick: &Pick) -> Result<Staged, Rest
     })
     .await
     .map_err(|_| RestoreErr::code("io"))??;
+    if let Some(id) = &staged.delta_skipped {
+        st.log.line("restore_delta_skipped", &[("id", id.clone())]);
+    }
     take_slip_key(st, admin_pin).await;
     Ok(staged)
 }
@@ -632,8 +702,9 @@ fn vault_wins(db: &Path, had: Option<&[u8; 32]>, vault: &[u8; 32]) -> bool {
 }
 
 /// 맞추기(모두 `<D>/restore/staged/` 안): 전체를 흘려 풀어 `restored.sqlite` → 표 버전·`integrity_check` → 지금 판으로
-/// 올리기 → 바뀐 줄 더하기 → DB의 `photos`에 있는 사진만 묶음에서 풀기 → 판 번호·운영 값·입구 설정·`ops_restored`·
-/// 사진 커서 → 받는 폴더 비우기 → 맨 뒤에 `pending.json`. 실패하면 맞추던 것과 받은 것을 지워요.
+/// 올리기 → 바뀐 줄 더하기(`delta_fits`가 아니면 더하지 않고 `delta_skipped`에 이름만 남겨요) → DB의 `photos`에 있는
+/// 사진만 묶음에서 풀기 → 판 번호·운영 값·입구 설정·`ops_restored`·사진 커서 → 받는 폴더 비우기 → 맨 뒤에
+/// `pending.json`. 실패하면 맞추던 것과 받은 것을 지워요.
 pub fn stage(
     cfg: &ServerConfig,
     keep_door: Option<(String, String)>,
@@ -678,15 +749,16 @@ fn stage_inner(
     integrity(&conn)?;
     // 판 1 전체 위에 판 2 바뀐 줄을 더할 수 있게, 바뀐 줄보다 먼저 지금 판으로 올려요(2단계 설계 11-1).
     prepare_staged(&mut conn)?;
-    // ④ 바뀐 줄(그 전체 위의 것만).
+    // ④ 바뀐 줄(그 전체 위에 더해도 되는 것만).
     let mut last = (full.backup_id.clone(), full.created_at);
+    let mut delta_skipped = None;
     if let Some((dm, dpath)) = delta {
-        if dm.base_backup_id.as_deref() == Some(full.backup_id.as_str()) {
-            let bytes = backup::gunzip(&fs::read(&dpath)?, RESTORE_DB_MAX as usize)?;
-            let v: Value =
-                serde_json::from_slice(&bytes).map_err(|_| RestoreErr::code("delta_shape"))?;
-            delta::apply(&mut conn, &v)?;
+        let bundle = read_bundle(&dpath)?;
+        if delta_fits(&full, &dm, &bundle) {
+            delta::apply(&mut conn, &bundle)?;
             last = (dm.backup_id.clone(), dm.created_at);
+        } else {
+            delta_skipped = Some(dm.backup_id.clone());
         }
         remove_file(&dpath)?;
     }
@@ -758,6 +830,7 @@ fn stage_inner(
         photos: put,
         photos_skipped: Vec::new(),
         skipped_newer_full: None,
+        delta_skipped,
     })
 }
 
@@ -875,6 +948,11 @@ fn backup_kind(name: &str) -> Option<&'static str> {
     stamp(s).then_some("photos")
 }
 
+/// 전체 백업 이름(`db-YYYYMMDD-HHMMSS-<epoch>`) 속의 판 번호.
+fn epoch_in(full_name: &str) -> &str {
+    full_name.rsplit('-').next().unwrap_or_default()
+}
+
 /// `root` 아래(자신 포함) `FOLDER_DEPTH`까지에서 이름이 백업 이름 꼴이고 `manifest.json`이 있는 폴더들(이름 차례).
 /// 백업 폴더 안으로는 더 내려가지 않고, 링크는 따라가지 않아요.
 pub fn find_backup_folders(root: &Path) -> Vec<PathBuf> {
@@ -906,9 +984,9 @@ pub fn find_backup_folders(root: &Path) -> Vec<PathBuf> {
     out
 }
 
-/// 받은 폴더에서 되살릴 것을 맞춰요: 이름이 가장 늦은 `db-…`부터 이어지는 것 하나, 그 이름을 바탕으로 한 `delta-…`
-/// 가운데 `created_at`이 가장 큰 것, 모든 `photos-…`. 모두 받는 폴더에 이어 `stage(…, "folder")`. 전체가 없으면
-/// `no_full`.
+/// 받은 폴더에서 되살릴 것을 맞춰요: 이름이 가장 늦은 `db-…`의 판 번호에서 가장 새 전체(`newest_full`)부터 이어지는 것
+/// 하나, 그 위에 더할 수 있는 `delta-…`(`delta_usable`·`delta_fits`) 가운데 가장 새 것, 모든 `photos-…`. 모두 받는
+/// 폴더에 이어 `stage(…, "folder")`. 전체가 없으면 `no_full`.
 pub fn stage_from_folder(
     cfg: &ServerConfig,
     folder: &Path,
@@ -938,14 +1016,29 @@ fn from_folder(cfg: &ServerConfig, folder: &Path, now_ms: i64) -> Result<Staged,
     clear_download_dir(cfg)?;
     let dl = download_dir(cfg);
     let bin = |p: &Path| dl.join(format!("{}.bin", name(p)));
-    // 전체: 이름이 늦은 것부터 이어지는 첫 것. 모두 안 되면 맨 처음(가장 늦은 것)의 실패. 앞선 것으로 되살리면
-    // 건너뛴 가장 새 것의 이름을 남겨요(메뉴 3이 말해요. 점검 MFLOWOPS-5).
-    let mut fulls = of_kind("full");
-    fulls.sort_by_key(|p| std::cmp::Reverse(name(p)));
+    // 전체: 이름이 가장 늦은 것의 판 번호에서 바뀜 번호가 가장 큰 것부터 이어지는 첫 것(바뀜 번호는 판 번호마다 따로라
+    // 다른 판 번호의 것과는 견주지 않아요). 모두 안 되면 맨 처음(가장 새 것)의 실패. 앞선 것으로 되살리면 건너뛴 가장 새
+    // 것의 이름을 남겨요(메뉴 3이 말해요. 점검 MFLOWOPS-5).
+    let mut fulls: Vec<(String, Option<i64>, &PathBuf)> = of_kind("full")
+        .into_iter()
+        .map(|p| (name(p), read_manifest(p).ok().and_then(|m| m.chg_max), p))
+        .collect();
+    fulls.sort_by(|a, b| b.0.cmp(&a.0));
+    let known: HashMap<String, i64> = fulls
+        .iter()
+        .filter_map(|(n, chg, _)| Some((n.clone(), (*chg)?)))
+        .collect();
+    let base_chg = |m: &Manifest| known.get(m.base_backup_id.as_deref()?).copied();
     let mut full = None;
     let mut first_err = None;
     let mut skipped_full = None;
-    for p in fulls {
+    while let Some((front, _, _)) = fulls.first() {
+        let epoch = epoch_in(front).to_string();
+        let same: Vec<usize> = (0..fulls.len())
+            .filter(|i| epoch_in(&fulls[*i].0) == epoch)
+            .collect();
+        let chg: Vec<Option<i64>> = same.iter().map(|i| fulls[*i].1).collect();
+        let (id, _, p) = fulls.remove(same[newest_full(&chg)]);
         let dest = bin(p);
         match join_folder(p, &dest) {
             Ok(m) => {
@@ -954,30 +1047,41 @@ fn from_folder(cfg: &ServerConfig, folder: &Path, now_ms: i64) -> Result<Staged,
             }
             Err(e) => {
                 first_err.get_or_insert(e);
-                skipped_full.get_or_insert_with(|| name(p));
+                skipped_full.get_or_insert(id);
             }
         }
     }
     let Some(full) = full else {
         return Err(first_err.unwrap_or_else(|| RestoreErr::code("no_full")));
     };
-    // 바뀐 줄: 그 전체를 바탕으로 한 것 가운데 `created_at`이 큰 것.
-    let mut deltas: Vec<(i64, &PathBuf)> = of_kind("delta")
+    // 바뀐 줄: 그 전체 위에 더할 수 있는 것 가운데 가장 새 것(바뀜 번호, 그다음 만든 때). 묶음 속까지 보고 골라서, 쓸 수
+    // 없는 더 새 것이 쓸 수 있는 것을 가리지 않아요(점검 OPSSAFE-1).
+    let full_id = full.0.backup_id.as_str();
+    let mut deltas: Vec<(Manifest, &PathBuf)> = of_kind("delta")
         .into_iter()
-        .filter_map(|p| {
-            let m = read_manifest(p).ok()?;
-            (m.base_backup_id.as_deref() == Some(full.0.backup_id.as_str()))
-                .then_some((m.created_at, p))
+        .filter_map(|p| Some((read_manifest(p).ok()?, p)))
+        .filter(|(m, _)| {
+            let (base, of) = (m.base_backup_id.as_deref(), (full_id, full.0.chg_max));
+            m.epoch == full.0.epoch && delta_usable(of, m.chg_max, base, base_chg(m))
         })
         .collect();
-    deltas.sort_by_key(|(at, _)| std::cmp::Reverse(*at));
-    let delta = match deltas.first() {
-        Some((_, p)) => {
-            let dest = bin(p);
-            Some((join_folder(p, &dest)?, dest))
+    deltas.sort_by_key(|(m, _)| std::cmp::Reverse((m.chg_max, m.created_at)));
+    let mut delta = None;
+    for (m, p) in deltas {
+        let dest = bin(p);
+        match join_folder(p, &dest) {
+            Ok(dm) if delta_fits(&full.0, &dm, &read_bundle(&dest)?) => {
+                delta = Some((dm, dest));
+                break;
+            }
+            Ok(_) => remove_file(&dest)?,
+            // 온전하지 않아 묶음 속을 못 보는데, 바탕이 이름으로 더 새 전체이고 그 번호도 모르면(폴더가 없거나 목록
+            // 파일이 깨짐) 어차피 못 쓰는 것이라 넘어가요(메뉴 3이 그 전체 폴더를 말해요). 그 밖에는 쓸 것이 깨진
+            // 것이라 멈춰요.
+            Err(_) if m.base_backup_id.as_deref() > Some(full_id) && base_chg(&m).is_none() => {}
+            Err(e) => return Err(e),
         }
-        None => None,
-    };
+    }
     // 사진 폴더는 입구로 되살릴 때처럼 `PHOTO_SKIP_MAX`개까지 온전하지 않아도(조각이 빠지거나 깨짐) 그 폴더만
     // 건너뛰고 이름을 남겨요. 자료(전체·바뀐 줄) 폴더의 실패는 그대로 멈춰요(점검 MFLOWOPS-4).
     let mut photo_files = Vec::new();
@@ -1010,38 +1114,59 @@ fn from_folder(cfg: &ServerConfig, folder: &Path, now_ms: i64) -> Result<Staged,
 pub enum DeltaLeft {
     /// 바뀐 줄 폴더가 하나도 없었어요.
     Nothing,
-    /// 있었지만 모두 고른 전체보다 앞선 전체의 것이에요(고른 전체 뒤에 백업된 바뀐 줄이 없어요).
+    /// 있었지만 모두 고른 전체보다 앞선 것이에요(고른 전체 뒤에 백업된 바뀐 줄이 없어요).
     Older,
     /// 목록 파일(`manifest.json`)을 읽지 못한 것이 있어요.
     Unreadable,
-    /// 고른 전체보다 더 새 전체(이 이름)의 것이 있어요. 그 전체 폴더가 빠졌거나 온전하지 않아요.
+    /// 고른 전체보다 새것인데 그 뒤에서 시작해서(더 새 전체 = 이 이름의 것) 더하지 못한 것이 있어요. 그 전체 폴더가
+    /// 빠졌거나 온전하지 않아요.
     Newer(String),
 }
 
-/// `folder`의 바뀐 줄 폴더 가운데 고른 전체(`full_id`)를 바탕으로 하지 않아 쓰지 못한 것을 봐요. 더 새 전체의 것 →
-/// 못 읽은 것 → 앞선 것 차례로 하나만 말해요. 전체는 이름 차례가 곧 때 차례예요(`from_folder`가 고르는 법과 같아요).
+/// `folder`의 바뀐 줄 폴더 가운데 고른 전체(`full_id`)에 더하지 못한 것을 봐요. 더 새 것 → 못 읽은 것 → 앞선 것 차례로
+/// 하나만 말해요. 앞선 것인지는 바뀜 번호로 봐요(바뀐 줄의 `chg_max`가 전체의 것보다 크지 않으면. 점검 OPSSAFE-1:
+/// 바탕의 이름으로 짐작하면 더 새 바뀐 줄을 두고 '다시 할 것은 없어요'라고 했어요). 판 번호가 다르거나 번호가 없는 옛
+/// 백업은 전체의 이름 차례로 봐요. 더 새 것이 여럿이면 바뀜 번호가 가장 큰 것의 바탕을 말해요.
 pub fn deltas_left(folder: &Path, full_id: &str) -> DeltaLeft {
-    let kind_of = |p: &Path| p.file_name().and_then(|n| n.to_str()).and_then(backup_kind);
-    let (mut newer, mut unreadable, mut older) = (None::<String>, false, false);
-    for p in find_backup_folders(folder) {
-        if kind_of(&p) != Some("delta") {
+    let name_of = |p: &Path| p.file_name().and_then(|n| n.to_str()).map(str::to_string);
+    let found = find_backup_folders(folder);
+    let full = found
+        .iter()
+        .find(|p| name_of(p).as_deref() == Some(full_id))
+        .and_then(|p| read_manifest(p).ok());
+    let (mut newer, mut unreadable, mut older) = (None::<(i64, String)>, false, false);
+    for p in &found {
+        if name_of(p).as_deref().and_then(backup_kind) != Some("delta") {
             continue;
         }
-        match read_manifest(&p).ok().and_then(|m| m.base_backup_id) {
-            // 고른 전체의 것은 쓴 것이에요.
-            Some(base) if base == full_id => {}
-            Some(base) if backup_kind(&base) != Some("full") => unreadable = true,
-            Some(base) if base.as_str() > full_id => {
-                if newer.as_ref().is_none_or(|n| *n < base) {
-                    newer = Some(base);
-                }
-            }
-            Some(_) => older = true,
-            None => unreadable = true,
+        let Some((m, base)) = read_manifest(p)
+            .ok()
+            .and_then(|m| m.base_backup_id.clone().map(|base| (m, base)))
+            .filter(|(_, base)| backup_kind(base) == Some("full"))
+        else {
+            unreadable = true;
+            continue;
+        };
+        // 고른 전체의 것은 쓴 것이에요.
+        if base == full_id {
+            continue;
+        }
+        let numbers = full
+            .as_ref()
+            .filter(|f| f.epoch == m.epoch)
+            .and_then(|f| Some((m.chg_max?, f.chg_max?)));
+        let (ahead, chg) = match numbers {
+            Some((delta, full)) => (delta > full, delta),
+            None => (base.as_str() > full_id, i64::MIN),
+        };
+        if ahead {
+            newer = newer.max(Some((chg, base)));
+        } else {
+            older = true;
         }
     }
     match newer {
-        Some(base) => DeltaLeft::Newer(base),
+        Some((_, base)) => DeltaLeft::Newer(base),
         None if unreadable => DeltaLeft::Unreadable,
         None if older => DeltaLeft::Older,
         None => DeltaLeft::Nothing,

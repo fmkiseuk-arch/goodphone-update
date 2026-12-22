@@ -308,7 +308,11 @@ function sizeText(bytes) {
   return kb < 1024 ? ` · ${Math.ceil(kb)}KB` : ` · ${(kb / 1024).toFixed(1)}MB`;
 }
 
+// 백업이 쌓일수록 목록을 받는 데 오래 걸려요(서버는 2분까지 기다려요, 검토 GASREAL-2). [되살리기 시작]도 목록부터 다시 받아요.
+const LIST_WAIT = "백업 목록을 받는 중이에요. 2분까지 걸릴 수 있어요.";
+
 async function restoreList() {
+  say("restore-result", LIST_WAIT);
   const r = await api("POST", "/setup/api/restore/list", { admin_pin: workPin() });
   if (r.status !== 200 || !r.data) {
     say("restore-result", errorText(r, "백업 목록을 받지 못했어요."), true);
@@ -322,8 +326,8 @@ async function restoreList() {
   for (const group of epochs) {
     const option = document.createElement("option");
     option.value = String(group.epoch);
-    const fulls = Array.isArray(group.fulls) ? group.fulls : [];
-    const newest = fulls.length > 0 ? kst(fulls[0].created_at) + sizeText(fulls[0].total_size) : "전체 백업 없음";
+    const full = newestFull(group);
+    const newest = full ? kst(full.created_at) + sizeText(full.total_size) : "전체 백업 없음";
     const current = group.epoch === r.data.current_epoch ? " (지금)" : "";
     option.textContent = `${String(group.epoch).slice(0, 8)}… ${newest}${current}`;
     option.selected = group.epoch === r.data.current_epoch;
@@ -342,16 +346,41 @@ async function restoreList() {
   say("restore-result", epochs.length > 0 ? "" : "드라이브에 백업이 없어요.", epochs.length === 0);
 }
 
+/** 그 판 번호의 가장 새 전체(없으면 null): 바뀜 번호(chg_max)가 가장 큰 것, 같거나 맨 앞의 번호를 모르면 맨 앞(이름이
+ *  가장 뒤). 이름은 그때의 시계로 지어서 앞날일 수 있어요. 서버(restore.rs의 newest_full)와 같아요. */
+function newestFull(group) {
+  const fulls = group && Array.isArray(group.fulls) ? group.fulls : [];
+  let best = fulls[0] || null;
+  for (const full of fulls) {
+    if (above(full.chg_max, best.chg_max)) best = full;
+  }
+  return best;
+}
+
+/** 두 바뀜 번호를 다 알고 앞의 것이 더 큰지. */
+function above(a, b) {
+  return typeof a === "number" && typeof b === "number" && a > b;
+}
+
+/** 그 판 번호의 바뀐 줄을 그 전체에 더하는지. 서버(restore.rs의 delta_usable)와 같아요: 바탕이 그 전체이거나, 바탕이 다른
+ *  전체여도(그 전체보다 새것만 아니면) 바뀐 줄이 그 전체보다 새것일 때. */
+function deltaUsable(group, full) {
+  const delta = group.delta;
+  if (!delta) return false;
+  if (delta.base_backup_id === full.backup_id) return true;
+  const base = group.fulls.find((f) => f.backup_id === delta.base_backup_id);
+  return above(delta.chg_max, full.chg_max) && !(base && above(base.chg_max, full.chg_max));
+}
+
 /** 고른 판 번호로 되살리면 어느 때의 백업이 되는지(ms). 서버가 고르는 법과 같아요: 그 판 번호의 가장 새 전체,
- *  그 전체 위의 바뀐 줄이 있으면 그것. 판 번호를 안 골랐으면 지금 판 번호(없으면 맨 앞). 모르면 null. */
+ *  그 위에 더할 바뀐 줄이 있으면 그것. 판 번호를 안 골랐으면 지금 판 번호(없으면 맨 앞). 모르면 null. */
 function restorePointAt(epoch) {
   const group = epoch === ""
     ? restoreGroups.find((g) => g.epoch === restoreCurrent) || restoreGroups[0]
     : restoreGroups.find((g) => String(g.epoch) === epoch);
-  const full = group && Array.isArray(group.fulls) ? group.fulls[0] : null;
+  const full = newestFull(group);
   if (!full) return null;
-  const delta = group.delta;
-  const at = delta && delta.base_backup_id === full.backup_id ? delta.created_at : full.created_at;
+  const at = deltaUsable(group, full) ? group.delta.created_at : full.created_at;
   return typeof at === "number" ? at : null;
 }
 
@@ -367,6 +396,7 @@ async function restoreStart() {
     );
     if (!sure) return;
   }
+  say("restore-result", LIST_WAIT);
   const r = await api("POST", "/setup/api/restore/start", {
     admin_pin: workPin(),
     epoch: epoch || null,

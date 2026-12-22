@@ -62,8 +62,9 @@ fn schema_bumped(c: &Connection) -> rusqlite::Result<bool> {
 }
 
 /// 지금 전체를 할 때인지: 설치 끝 · '재고 서버 아님' 아님 · 바쁜 때 아님 · 그 판 번호의 마지막 시도(성공 여부
-/// 상관없이)가 30분보다 전 · 그리고 (표 판을 올린 뒤 아직 전체가 없음, 또는 그 판 번호에 성공한 전체가 없음, 또는
-/// 한국 03:00 뒤이고 오늘(한국) 시작한 성공한 전체가 없음).
+/// 상관없이)가 30분 안이 아님(앞날로 적힌 시도는 시계가 앞섰던 때의 것이라 쉬지 않아요, 점검 LONGRUN-4) · 그리고 (표
+/// 판을 올린 뒤 아직 전체가 없음, 또는 그 판 번호에 성공한 전체가 없음, 또는 한국 03:00 뒤이고 오늘(한국) 시작한
+/// 성공한 전체가 없음).
 pub fn full_due(st: &St, now_ms: i64) -> bool {
     if ops::setup_done_at(&st.cfg).is_none() || st.mode.not_active() || ops::busy(now_ms) {
         return false;
@@ -79,7 +80,7 @@ pub fn full_due(st: &St, now_ms: i64) -> bool {
     let Ok((last, last_ok, after_schema)) = runs else {
         return false;
     };
-    if last.is_some_and(|r| now_ms - r.started_at < RETRY_MS) {
+    if last.is_some_and(|r| (0..RETRY_MS).contains(&(now_ms - r.started_at))) {
         return false;
     }
     if after_schema {
@@ -95,7 +96,8 @@ pub fn full_due(st: &St, now_ms: i64) -> bool {
 }
 
 /// 전체 하나: 장부 시작 → 사본 → gzip → PC 안 사본(`<D>/backup/local/<id>/`) → 입구에 올리기 → 장부 끝. 실패하면
-/// 오류 표에 `backup_full`을 남겨요. 때는 보지 않아요(`full_due`가 봐요).
+/// 오류 표에 `backup_full`을 남겨요. 올리기만 실패했으면 PC 안에는 그날 실패한 것 가운데 이 사본만 남겨요. 때는 보지
+/// 않아요(`full_due`가 봐요).
 pub async fn run_full(st: &St) -> Result<Manifest, BackupErr> {
     let started = st.clock.now_ms();
     let epoch = st.settings.epoch();
@@ -167,7 +169,10 @@ async fn full_body(st: &St, id: &str) -> Result<Manifest, BackupErr> {
             .map_err(|_| BackupErr::Bad("internal"))?
     };
     local?;
-    upload(st, &m, &gz).await?;
+    if let Err(e) = upload(st, &m, &gz).await {
+        super::drop_failed_of_day(st, "full", id).await;
+        return Err(e);
+    }
     Ok(m)
 }
 
@@ -271,7 +276,7 @@ pub fn prune_local(st: &St, now_ms: i64) -> io::Result<usize> {
 }
 
 /// 폴더의 `manifest.json`의 `created_at`.
-fn created_at(dir: &Path) -> Option<i64> {
+pub(super) fn created_at(dir: &Path) -> Option<i64> {
     let text = fs::read_to_string(dir.join("manifest.json")).ok()?;
     serde_json::from_str::<Value>(&text)
         .ok()?

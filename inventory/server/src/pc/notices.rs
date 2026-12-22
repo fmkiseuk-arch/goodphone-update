@@ -14,7 +14,11 @@ pub const CLOCK_NOTICE_MS: i64 = 300_000;
 /// 접수가 돌려받은 빠진 칸을 알림 줄에 남겨 두는 기간(7일).
 pub const MISSING_RECENT_MS: i64 = 7 * 86_400_000;
 /// `Ops`가 주는 알림(계획 3): 이 차례로, 이 글로 더해요. 모르는 코드는 버려요.
-const OPS_NOTICES: [(&str, &str); 3] = [
+const OPS_NOTICES: [(&str, &str); 4] = [
+    (
+        "setup_open",
+        "설치가 아직 안 끝나서 백업을 안 하고 있어요. 서버 PC의 설치 화면에서 ⑤ [끝내기]를 눌러 주세요",
+    ),
     ("backup_stale", "백업이 하루 넘게 안 됐어요"),
     (
         "restored",
@@ -28,8 +32,8 @@ const OPS_NOTICES: [(&str, &str); 3] = [
 /// 저장이 멈춘 시계 알림 뒤에 붙는 글.
 const CLOCK_STOP: &str = ". 고칠 때까지 저장이 멈춰요";
 
-/// 화면 맨 위 줄: 재고 서버 아님 → 옮기는 중 → 서버 PC 시계 → 디스크 → 출퇴근 연결 → `Ops`의 것(백업 → 되살림 →
-/// 스마트 앱 컨트롤).
+/// 화면 맨 위 줄: 재고 서버 아님 → 옮기는 중 → 서버 PC 시계 → 디스크 → 출퇴근 연결 → `Ops`의 것(설치 안 끝남 → 백업 →
+/// 되살림 → 스마트 앱 컨트롤).
 pub fn notices(st: &St) -> Vec<Value> {
     let mut out = Vec::new();
     let mut push =
@@ -171,12 +175,13 @@ fn door_down_text(state: DoorState) -> &'static str {
 }
 
 /// 되살림 맨 위 글(설계 11-4): 그 백업의 때를 한국 `M월 D일 H시`(앞 0 없음, 시는 0~23)로 넣어요.
-/// 백업 뒤 접수는 장부에 이미 들어갔을 수 있어 다시 접수하지 말라고 붙여요(전체 점검 이음새 6).
+/// 백업 뒤 접수는 장부에 이미 들어갔을 수 있어요(전체 점검 이음새 6). 출퇴근 연결이 끊긴 채 고장 났으면 백업에도 장부에도
+/// 없을 수 있어서, 장부에서 찾아보고 없을 때만 다시 접수하라고 해요(점검 OPSSAFE-5).
 pub fn restored_text(backup_at_ms: i64) -> String {
     let md = clock::kst_md(backup_at_ms);
     let (month, day) = md.split_once('/').unwrap_or((md.as_str(), ""));
     format!(
-        "{month}월 {day}일 {}시 백업에서 되살렸어요. 그 뒤 입고는 폰에서 다시 오는 중이에요. 그 뒤에 한 확인·값 넣기는 다시 해 주세요. 그 뒤 접수는 판매 장부에만 있어요(다시 접수하지 마세요).",
+        "{month}월 {day}일 {}시 백업에서 되살렸어요. 그 뒤 입고는 폰에서 다시 오는 중이에요. 그 뒤에 한 확인·값 넣기는 다시 해 주세요. 그 뒤 접수는 판매 장부에서 먼저 찾아봐요. 장부에 있으면 다시 접수하지 않아요. 장부에 없을 때만 다시 접수해요.",
         clock::kst_hour(backup_at_ms)
     )
 }

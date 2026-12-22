@@ -1,11 +1,11 @@
 //! 계획 3a Task 3: 매일 전체 백업(DB 사본·gzip·4MB 조각·PC 안 7일·입구에 올리기)과 그 때.
 
-use goodphone_server::backup::{self, full, last_run};
+use goodphone_server::backup::{self, full, last_run, photos};
 use goodphone_server::clock;
 use goodphone_server::db::settings;
 use goodphone_server::door::fake::FakeMode;
 use goodphone_server::ops;
-use goodphone_server::testkit::{seed, TestServer, T0};
+use goodphone_server::testkit::{seed, Opts, TestServer, T0};
 use rusqlite::Connection;
 use serde_json::json;
 use std::fs;
@@ -149,6 +149,56 @@ fn full_due_rules() {
     assert!(full::full_due(st, t + 31 * MIN));
 }
 
+/// 점검 LONGRUN-4 · SRVCORE-2: 서버 PC 시계가 이틀 앞섰을 때 한 백업이 장부에 앞날로 남아도, 시계가 맞은 뒤의 백업을 막지
+/// 않아요. 그 앞날 줄이 늘 '마지막'으로 남아 30초마다(뒤의 일 시계마다) 끝없이 올리지도 않아요.
+#[test]
+fn a_run_dated_ahead_does_not_block_or_loop() {
+    let ts = TestServer::start_with(Opts {
+        jobs: false,
+        ..Opts::default()
+    });
+    let st = &ts.state;
+    ops::mark_setup_done(&st.cfg, T0).expect("설치 끝");
+    let run = |at: i64| {
+        ts.clock.set(at);
+        ts.run(full::run_full(st))
+            .unwrap_or_else(|e| panic!("전체 백업: {e:?}"));
+    };
+    let ahead = KST_1205 + 2 * DAY + 4 * HOUR;
+    run(ahead);
+    ts.run(photos::run_photos(st)).expect("사진 백업");
+    // 시계가 맞았어요(진짜 날의 03:00 뒤).
+    let t = KST_1205 + 4 * HOUR;
+    ts.clock.set(t);
+    assert!(full::full_due(st, t), "앞날 줄이 오늘 백업을 막지 않아요");
+    assert!(!photos::photos_due(st, t), "오늘 전체가 먼저예요");
+    run(t);
+    assert!(photos::photos_due(st, t + MIN));
+    ts.clock.set(t + MIN);
+    ts.run(photos::run_photos(st)).expect("사진 백업");
+    for later in [MIN, 31 * MIN, 5 * HOUR, 12 * HOUR] {
+        assert!(!full::full_due(st, t + later), "전체 {later}");
+        assert!(!photos::photos_due(st, t + MIN + later), "사진 {later}");
+    }
+    // 다음 날은 평소대로예요(앞날 줄의 그날이 와도 같아요).
+    for day in [1, 2] {
+        let next = KST_1205 + day * DAY + 3 * HOUR;
+        assert!(full::full_due(st, next), "{day}일 뒤");
+        run(next);
+        assert!(!full::full_due(st, next + 5 * HOUR), "{day}일 뒤 한 번만");
+    }
+    // 앞날로 실패한 줄도 30분 쉼을 늘리지 않아요. 진짜 실패의 30분 쉼은 그대로예요.
+    ts.door.set_op_mode("backup_part", FakeMode::NoAnswer);
+    let t = KST_1205 + 3 * DAY + 4 * HOUR;
+    ts.clock.set(t + 2 * DAY);
+    assert!(ts.run(full::run_full(st)).is_err());
+    assert!(full::full_due(st, t));
+    ts.clock.set(t);
+    assert!(ts.run(full::run_full(st)).is_err());
+    assert!(!full::full_due(st, t + 29 * MIN));
+    assert!(full::full_due(st, t + 31 * MIN));
+}
+
 /// 지어낸 무작위 바이트(xorshift).
 fn noise(n: usize) -> Vec<u8> {
     let mut x: u64 = 0x9E37_79B9_7F4A_7C15;
@@ -256,4 +306,63 @@ fn upload_failure_recorded() {
         .errors()
         .iter()
         .any(|r| r.code == "backup_full"));
+}
+
+/// 점검 OPSSAFE-6: 올리기가 며칠 계속 실패해도 PC 안 사본이 30분마다 하나씩 쌓이지 않아요. 그날 실패한 것은 가장 새것
+/// 하나만 남아요. 성공한 것과 다른 날 것은 그대로고, 새 사본을 다 쓰지 못했으면 옛것을 지우지 않아요.
+#[test]
+fn failed_copies_of_a_day_do_not_pile_up() {
+    let ts = TestServer::start_with(Opts {
+        jobs: false,
+        ..Opts::default()
+    });
+    let st = &ts.state;
+    let e = epoch(&ts);
+    let local = st.cfg.backup_dir().join("local");
+    let id_at = |at: i64| backup::full_id(at, &e);
+    let names = || -> Vec<String> {
+        let mut names: Vec<String> = fs::read_dir(&local)
+            .expect("PC 안 사본")
+            .map(|d| d.expect("폴더").file_name().into_string().expect("이름"))
+            .collect();
+        names.sort();
+        names
+    };
+    let run = |at: i64, ok: bool| {
+        ts.door.set_op_mode(
+            "backup_part",
+            if ok {
+                FakeMode::Normal
+            } else {
+                FakeMode::NoAnswer
+            },
+        );
+        ts.clock.set(at);
+        assert_eq!(ts.run(full::run_full(st)).is_ok(), ok, "{at}");
+    };
+    // 어제: 실패 하나와 성공 하나.
+    let (bad_yesterday, ok_yesterday) = (KST_1205 - 20 * HOUR, KST_1205 - 19 * HOUR);
+    run(bad_yesterday, false);
+    run(ok_yesterday, true);
+    // 오늘: 성공 하나 뒤에 30분마다 세 번 실패해요.
+    let ok_today = KST_1205 + 3 * HOUR;
+    run(ok_today, true);
+    let mut last = 0;
+    for n in 1..=3 {
+        last = ok_today + n * 30 * MIN;
+        run(last, false);
+        assert_eq!(
+            names(),
+            [bad_yesterday, ok_yesterday, ok_today, last].map(id_at),
+            "{n}번째 실패"
+        );
+    }
+    // 남은 것은 온전한 사본이에요.
+    let (m, bytes) = backup::read_folder(&local.join(id_at(last))).expect("PC 안 사본");
+    assert_eq!(m.total_size, bytes.len() as u64);
+    // 새 사본을 쓰지 못했으면(폴더 자리에 파일이 있어요) 옛것이 그대로예요.
+    let blocked = last + 30 * MIN;
+    fs::write(local.join(id_at(blocked)), b"x").expect("막기");
+    run(blocked, false);
+    assert!(local.join(id_at(last)).join("manifest.json").is_file());
 }

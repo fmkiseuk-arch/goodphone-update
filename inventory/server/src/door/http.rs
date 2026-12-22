@@ -136,7 +136,9 @@ fn location(reply: &Response<Body>) -> Option<String> {
         .map(str::to_string)
 }
 
-/// 답을 `DOOR_REPLY_MAX`(8MB)까지 읽어요. 넘기는 답이 아니고 본문이 JSON 객체면 `Json`, 아니면 나눠 봐요.
+/// 답을 `DOOR_REPLY_MAX`(8MB)까지 읽어요. 넘기는 답이 아니고 본문이 JSON 객체면 `Json`, 아니면 나눠 봐요. 너무 크거나
+/// 객체가 아닌 JSON은 입구의 답 꼴이 아니라 `OldDeploy`예요. 구글이 잠깐 못 받은 것(429 · 5xx의 화면)은 답이 없는 것과
+/// 같아요: 부르는 쪽이 기한 안에서 같은 `req`로 다시 보내요(점검 GASREAL-3).
 fn finish(mut reply: Response<Body>) -> RawReply {
     let status = reply.status().as_u16();
     let location = location(&reply);
@@ -150,25 +152,34 @@ fn finish(mut reply: Response<Body>) -> RawReply {
         Err(ureq::Error::BodyExceedsLimit(_)) => return RawReply::NonJson(DoorState::OldDeploy),
         Err(_) => return RawReply::NoAnswer,
     };
+    let json = serde_json::from_slice::<Value>(&body).ok();
     if !(300..400).contains(&status) {
-        if let Ok(json @ Value::Object(_)) = serde_json::from_slice::<Value>(&body) {
+        if let Some(json @ Value::Object(_)) = json {
             return RawReply::Json(json);
         }
     }
-    RawReply::NonJson(classify_non_json(
+    match classify_non_json(
         status,
         location.as_deref(),
         &String::from_utf8_lossy(&body),
-    ))
+    ) {
+        DoorState::Unreachable if json.is_some() => RawReply::NonJson(DoorState::OldDeploy),
+        DoorState::Unreachable if status == 429 || status >= 500 => RawReply::NoAnswer,
+        state => RawReply::NonJson(state),
+    }
 }
 
 /// JSON이 아닌 답을 나눠 봐요(약속 1-9). 먼저 맞는 것:
 /// ① 구글 로그인 화면으로 넘기거나(`Location`이 `accounts.google.com`) 본문에 `accounts.google.com`·
 /// `ServiceLogin`이 있음 → `AccessSetting`(웹 앱 액세스 설정)
 /// ② 본문에 사용량 초과의 글(대소문자 무시) → `Quota`
-/// ③ 그 밖(다른 곳으로 넘기는 302, '함수를 찾을 수 없음' 웹 페이지 등) → `OldDeploy`(새 버전으로 배포).
+/// ③ 다른 곳으로 넘기거나, 본문에 `doPost`('함수를 찾을 수 없음' 화면. 함수 이름은 어느 말의 화면에나 있어요)나 승인이
+/// 필요하다는 글이 있음 → `OldDeploy`(새 버전으로 배포)
+/// ④ 그 밖(구글이 잠깐 탈 난 화면: 5xx, '스크립트가 너무 많이 돌아요' 등) → `Unreachable`. 기다리면 풀리는 것이라 다시
+/// 배포하라고 하지 않아요(점검 GASREAL-3).
 pub fn classify_non_json(status: u16, location: Option<&str>, body: &str) -> DoorState {
-    let to_login = (300..400).contains(&status)
+    let moved = (300..400).contains(&status);
+    let to_login = moved
         && location
             .and_then(url_host)
             .is_some_and(|host| host.eq_ignore_ascii_case("accounts.google.com"));
@@ -182,7 +193,13 @@ pub fn classify_non_json(status: u16, location: Option<&str>, body: &str) -> Doo
     {
         return DoorState::Quota;
     }
-    DoorState::OldDeploy
+    let old = ["dopost", "authorization is required", "승인이 필요"]
+        .iter()
+        .any(|words| lower.contains(words));
+    if moved || old {
+        return DoorState::OldDeploy;
+    }
+    DoorState::Unreachable
 }
 
 /// 주소의 호스트(`https://사용자@호스트:포트/길` → `호스트`).

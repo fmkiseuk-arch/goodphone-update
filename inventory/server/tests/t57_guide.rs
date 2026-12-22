@@ -1245,7 +1245,22 @@ fn guide_explains_top_notices() {
     assert!(code_has("setup/page.html", ">옮기기 취소<"));
     let restored = help_row(&text, "백업에서 되살린 서버예요");
     assert!(restored.contains("(판매2-안내.md)"), "{restored}");
-    assert!(read(SALES2).contains("백업에서 되살렸어요"));
+    // 점검 OPSSAFE-5: 되살린 뒤의 접수는 장부에서 찾아보고, 없을 때만 다시 접수해요. 화면과 안내서가 같은 말을 해요
+    // (출퇴근 연결이 끊긴 채 PC가 고장 나면 그 접수는 백업에도 장부에도 없어요).
+    let sales2 = read(SALES2);
+    let back = sales2
+        .lines()
+        .find(|l| l.starts_with('|') && l.contains("백업에서 되살렸어요"))
+        .expect("판매 ② 안내의 되살림 줄");
+    for words in [
+        "그 뒤 접수는 판매 장부에서 먼저 찾아봐요",
+        "장부에 있으면 다시 접수하지 않아요",
+        "장부에 없을 때만 다시 접수해요",
+    ] {
+        assert!(code_has("pc/notices.rs", words), "{words}");
+        assert!(back.contains(words), "{words}: {back}");
+    }
+    assert!(!back.contains("이미 판매 장부에 들어가 있어요"), "{back}");
     let sac = help_row(&text, "스마트 앱 컨트롤이 켜져 있어요");
     assert!(sac.contains("2절"), "{sac}");
 }

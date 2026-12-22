@@ -23,6 +23,11 @@ pub struct Timing {
     pub door_background_deadline: Duration,
     /// `probe`의 기한(입구가 밖을 열어 보느라 60초 넘게 걸려요).
     pub door_probe_deadline: Duration,
+    /// `backup_part`(조각 하나 올리기)와 `backup_list`(되살리기 목록. 쌓인 폴더마다 하나씩 물어요)의 기한.
+    pub door_backup_part_deadline: Duration,
+    /// `backup_done`(백업 마침)의 기한. 입구가 조각을 하나씩 다시 보고 오래된 백업을 정리한 뒤 답해서, 드라이브에 폴더가
+    /// 쌓일수록 오래 걸려요(구글의 실행 한도는 6분. 점검 GASREAL-2 · OPSSAFE-1).
+    pub door_backup_done_deadline: Duration,
     /// `hello` 간격.
     pub hello_every: Duration,
     /// `hello`에 답이 없을 때 다시 묻는 간격.
@@ -45,6 +50,8 @@ impl Default for Timing {
             door_retry_floor: Duration::from_secs(3),
             door_background_deadline: Duration::from_secs(30),
             door_probe_deadline: Duration::from_secs(75),
+            door_backup_part_deadline: Duration::from_secs(120),
+            door_backup_done_deadline: Duration::from_secs(300),
             hello_every: Duration::from_secs(10 * 60),
             hello_retry: Duration::from_secs(30),
             roster_every: Duration::from_secs(60 * 60),

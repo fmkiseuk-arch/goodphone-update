@@ -5,7 +5,7 @@
 //! `events` 맨 뒤, 칸은 `PRAGMA table_info` 차례, 줄은 `chg` 차례예요. BLOB 칸(판매 ② `slips.secret`)은
 //! `{"b64": "<base64>"}`로 담아요.
 
-use super::full::local_dir;
+use super::full::{created_at, local_dir};
 use super::{
     gzip, last_run, ledger_finish, ledger_start, make_manifest, upload, write_local, BackupErr,
     Manifest, Run,
@@ -174,8 +174,10 @@ fn sql_value(v: &Value) -> Option<SqlValue> {
 
 /// 묶음을 한 트랜잭션으로 더해요 → 바뀐 줄 수: ① 고유 색인(`CREATE UNIQUE INDEX …`)을 적어 두고 지워요(번호를
 /// 서로 바꾼 줄이 더하는 동안 잠깐 겹쳐요) ② 표 차례로 `INSERT … ON CONFLICT (기본 키) DO UPDATE SET <나머지 칸>`
-/// (`chg`도 그대로라 `*_chg_keep_*` 트리거가 `meta.chg`를 올려요), `events`는 `DO NOTHING` ③ 색인을 다시 만들어요
-/// (겹치면 `Bad("delta_conflict")`) ④ `PRAGMA integrity_check`. 실패하면 모두 되돌려요.
+/// (`chg`도 그대로라 `*_chg_keep_*` 트리거가 `meta.chg`를 올려요), `events`는 `DO NOTHING`. 이미 똑같은 줄은 그대로
+/// 둬요: 바탕보다 새 전체에 더하면(점검 OPSSAFE-1) 그 전체에 이미 든 줄이 또 오는데, 같은 `chg`로 고치면 '바뀐
+/// 줄' 트리거가 새 번호를 찍어요 ③ 색인을 다시 만들어요(겹치면 `Bad("delta_conflict")`) ④ `PRAGMA
+/// integrity_check`. 실패하면 모두 되돌려요.
 pub fn apply(conn: &mut Connection, delta: &Value) -> Result<usize, BackupErr> {
     let plans = shape(conn, delta)?;
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -200,16 +202,23 @@ pub fn apply(conn: &mut Connection, delta: &Value) -> Result<usize, BackupErr> {
         let cols: Vec<String> = plan.columns.iter().map(quoted).collect();
         let marks: Vec<String> = (1..=cols.len()).map(|i| format!("?{i}")).collect();
         let keys: Vec<String> = plan.pk.iter().map(quoted).collect();
-        let sets: Vec<String> = plan
+        let rest: Vec<&String> = plan
             .columns
             .iter()
             .filter(|c| !plan.pk.contains(c))
-            .map(|c| format!("\"{c}\" = excluded.\"{c}\""))
             .collect();
-        let action = if plan.name == EVENTS || sets.is_empty() {
+        let each = |f: &dyn Fn(&String) -> String| -> String {
+            rest.iter().map(|c| f(c)).collect::<Vec<_>>().join(", ")
+        };
+        let action = if plan.name == EVENTS || rest.is_empty() {
             "DO NOTHING".to_string()
         } else {
-            format!("DO UPDATE SET {}", sets.join(", "))
+            format!(
+                "DO UPDATE SET {} WHERE ({}) IS NOT ({})",
+                each(&|c| format!("\"{c}\" = excluded.\"{c}\"")),
+                each(&|c| format!("\"{}\".\"{c}\"", plan.name)),
+                each(&|c| format!("excluded.\"{c}\"")),
+            )
         };
         let sql = format!(
             "INSERT INTO \"{}\" ({}) VALUES ({}) ON CONFLICT ({}) {action}",
@@ -243,7 +252,7 @@ pub struct DeltaPlan {
 }
 
 /// 지금 바뀐 줄을 올릴 때인지: 설치 끝 · '재고 서버 아님' 아님 · 그 판 번호의 마지막 성공한 전체(`base`)가 있음 ·
-/// 마지막 delta 시도가 10분보다 전 · `meta.chg`가 `max(base.chg_max, 그 base의 마지막 성공한 delta의 chg_max)`보다 큼.
+/// 마지막 delta 시도가 10분 안이 아님(앞날로 적힌 것은 쉬지 않아요, 점검 LONGRUN-4) · `meta.chg`가 `max(base.chg_max, 그 base의 마지막 성공한 delta의 chg_max)`보다 큼.
 /// 자리는 그 판 번호의 마지막 성공한 delta가 `A`면 `B`, 아니면 `A`예요.
 pub fn delta_due(st: &St, now_ms: i64) -> Option<DeltaPlan> {
     if ops::setup_done_at(&st.cfg).is_none() || st.mode.not_active() {
@@ -263,7 +272,7 @@ pub fn delta_due(st: &St, now_ms: i64) -> Option<DeltaPlan> {
         })
         .ok()?;
     let base = base?;
-    if last.is_some_and(|r| now_ms - r.started_at < DELTA_EVERY_MS) {
+    if last.is_some_and(|r| (0..DELTA_EVERY_MS).contains(&(now_ms - r.started_at))) {
         return None;
     }
     let done = last_ok
@@ -329,6 +338,9 @@ pub async fn run_delta(st: &St, plan: DeltaPlan) -> Result<Manifest, BackupErr> 
     Ok(m)
 }
 
+/// 입구의 목록은 두 자리 가운데 `created_at`이 큰 것만 보여 줘요. 그래서 새것의 `created_at`은 늘 다른 자리에 올린 것보다
+/// 크게 적어요(PC 안 사본의 목록 파일을 봐요): 시계가 앞섰던 날의 것이 앞날로 남아 있으면 시계를 맞춘 뒤의 새것이 목록에
+/// 안 나왔어요(검토 SRVCORE-2). 진짜 때가 그 앞날을 지나면 다시 그때 그대로예요.
 async fn delta_body(st: &St, plan: &DeltaPlan, id: &str) -> Result<Manifest, BackupErr> {
     let after = plan.base.chg_max.unwrap_or(0);
     let (bundle, chg_max) =
@@ -339,11 +351,18 @@ async fn delta_body(st: &St, plan: &DeltaPlan, id: &str) -> Result<Manifest, Bac
                 rusqlite::Error::InvalidColumnType(_, _, Type::Blob) => BackupErr::Bad("blob"),
                 _ => BackupErr::Bad("db"),
             })?;
-    let gz = tokio::task::spawn_blocking(move || gzip(bundle.to_string().as_bytes()))
-        .await
-        .map_err(|_| BackupErr::Bad("internal"))?;
+    let other = if plan.slot == 'A' { 'B' } else { 'A' };
+    let other = local_dir(st, &super::delta_id(&plan.base.epoch, other));
+    let (gz, prev) = tokio::task::spawn_blocking(move || {
+        (gzip(bundle.to_string().as_bytes()), created_at(&other))
+    })
+    .await
+    .map_err(|_| BackupErr::Bad("internal"))?;
     let base_id = plan.base.backup_id.as_deref();
-    let m = make_manifest(st, "delta", id, Some(chg_max), base_id, &gz);
+    let mut m = make_manifest(st, "delta", id, Some(chg_max), base_id, &gz);
+    if let Some(prev) = prev {
+        m.created_at = m.created_at.max(prev.saturating_add(1));
+    }
     let dir = local_dir(st, id);
     let (local, gz) = {
         let m = m.clone();

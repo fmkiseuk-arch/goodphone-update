@@ -107,6 +107,8 @@ pub enum FakeMode {
     BadKey,
     /// 답이 없어요(연결 실패처럼 바로 돌아와요).
     NoAnswer,
+    /// 일은 규칙대로 다 하는데 답만 못 받아요(구글이 일을 마친 뒤 끊기거나 늦어요. 점검 OPSSAFE-1).
+    LostAnswer,
     /// JSON이 아닌 답(그 연결 상태로 나눠 본 것).
     NonJson(DoorState),
     /// 이 JSON을 그대로 답해요(`now`도 더하지 않아요).
@@ -641,10 +643,13 @@ impl FakeDoor {
             FakeMode::NoAnswer => return RawReply::NoAnswer,
             FakeMode::NonJson(state) => return RawReply::NonJson(state),
             FakeMode::Raw(reply) => return RawReply::Json(reply),
-            FakeMode::Normal | FakeMode::NotActive | FakeMode::BadKey => {}
+            FakeMode::Normal | FakeMode::NotActive | FakeMode::BadKey | FakeMode::LostAnswer => {}
         }
         let now = self.clock.pc_now_ms().saturating_add(inner.skew_ms);
         let mut reply = inner.reply(op, envelope, &mode, &self.key, now);
+        if mode == FakeMode::LostAnswer {
+            return RawReply::NoAnswer;
+        }
         if let Value::Object(fields) = &mut reply {
             fields.insert("now".to_string(), Value::from(now));
         }
