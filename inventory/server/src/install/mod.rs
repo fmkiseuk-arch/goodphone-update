@@ -263,12 +263,19 @@ pub enum Step {
     },
 }
 
-/// 설치 화면 주소. 한 번 열쇠가 있으면 `?k=<열쇠>`를 붙여요(그 화면이 주소에서 열쇠를 지워요).
+/// 설치 화면 주소. 한 번 열쇠가 있으면 `?k.<열쇠>`를 붙여요(그 화면이 주소에서 열쇠를 지워요). `=`를 쓰지 않는 까닭은
+/// `browser_arg`와 같아요(화면은 옛 꼴 `?k=<열쇠>`도 받아요).
 pub fn setup_url(key: Option<&str>) -> String {
     match key {
-        Some(key) => format!("{SETUP_BASE}?k={key}"),
+        Some(key) => format!("{SETUP_BASE}?k.{key}"),
         None => SETUP_BASE.to_string(),
     }
+}
+
+/// `explorer.exe`에 그대로(`raw_arg`) 넘기는 주소 글: 큰따옴표로 감싸요. explorer.exe는 따옴표 밖의 `=`와 `,`를 칸
+/// 나눔표로 봐서, 그냥 주면 브라우저 대신 폴더 창을 열어요(설치 전 점검 WINREAL-1). 주소 안에는 큰따옴표가 없어요.
+pub fn browser_arg(url: &str) -> String {
+    format!("\"{url}\"")
 }
 
 /// 지우기 계획: 서비스 멈추고 지우기 → 예약 작업 지우기 → (고르면) 연결 프로그램 서비스 지우기 → 프로그램 폴더
@@ -307,8 +314,10 @@ pub fn uninstall_plan(
         steps.push(Step::RemoveDir(data_dir.to_path_buf()));
         steps.push(Step::Say("다 지웠어요.".to_string()));
     } else {
+        // 여기서 지우거나 지울지 묻지 않아요. 진짜 서버도 다시 설치하기 전에 지우기.cmd를 쓰고, 열쇠가 여기에만 있을 수도
+        // 있어요(설치 전 점검 SECPRIV-1).
         steps.push(Step::Say(format!(
-            "데이터 폴더({})는 남겨 뒀어요. 다른 PC로 옮겼고 백업이 드라이브에 있으면 손으로 지워도 돼요.",
+            "데이터 폴더({})는 남겨 뒀어요. 이 안에 손님 접수(주민번호·계좌)와 그것을 여는 열쇠가 있어요. 이 PC에 다시 설치할 거면 그대로 둬요. 이 PC를 더는 재고 서버로 쓰지 않으면, 새 서버에서 예전 접수의 손님 이름이 보이는지 확인한 뒤 이 폴더를 지우고 휴지통을 비워요.",
             text(data_dir)
         )));
     }
@@ -771,6 +780,9 @@ pub fn plan(o: &InstallOpts, f: &Found) -> Result<Vec<Step>, String> {
         &["config", "w32time", "start=", "auto"],
         false,
     ));
+    // 도메인에 들지 않은 PC에서는 '자동'이어도 윈도우의 기본 방아쇠가 켤 때마다 시계 서비스를 멈춰요. 그 방아쇠를 지워요
+    // (설치 전 점검 WINREAL-3). 두 번째 설치부터는 지울 것이 없어 건너뛰어요.
+    steps.push(run("sc.exe", &["triggerinfo", "w32time", "delete"], false));
     for value in ["MaxPosPhaseCorrection", "MaxNegPhaseCorrection"] {
         steps.push(run(
             "reg",

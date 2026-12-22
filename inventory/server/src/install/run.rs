@@ -10,6 +10,7 @@ use crate::config::ServerConfig;
 use crate::restore;
 use std::io::{BufRead, Write};
 use std::path::Path;
+use std::time::Duration;
 
 /// 이 PC에서 찾은 것(윈도우만 뜻이 있어요. 다른 OS는 `Found::default()`).
 pub fn found_now(program_dir: &Path, data_dir: &Path) -> Found {
@@ -224,6 +225,11 @@ pub fn say_restarted(
     if had_db {
         let _ = writeln!(out, "{OLD_DATA_KEPT}.");
     }
+    // 내려받은 백업은 데이터 폴더 밖의 보통 폴더에 남아 이 윈도우를 쓰는 사람이 열 수 있어요(설치 전 점검 SECPRIV-3).
+    let _ = writeln!(
+        out,
+        "되살아난 것을 확인했으면 내려받은 백업 폴더(db-…, delta-…, photos-…)를 지우고 휴지통을 비워요."
+    );
     Ok(())
 }
 
@@ -285,6 +291,10 @@ pub fn rekey(data_dir: &Path, out: &mut dyn Write) -> Result<(), String> {
             "브라우저를 못 열었어요. 설치.cmd를 다시 실행해 2를 골라요.".to_string()
         })?;
         let _ = writeln!(out, "설치 화면을 열었어요. 10분 안에, 한 번만 열려요.");
+        let _ = writeln!(
+            out,
+            "브라우저가 아니라 폴더 창이 떴으면 개발자에게 알려 주세요."
+        );
     }
     #[cfg(not(windows))]
     {
@@ -563,6 +573,30 @@ pub fn decode_output(bytes: &[u8], oem: &dyn Fn(&[u8]) -> Option<String>) -> Str
     }
 }
 
+/// 막힌 이름 바꾸기를 해 보는 횟수와 그 사이(모두 10초쯤).
+pub const RENAME_TRIES: u32 = 20;
+const RENAME_PAUSE: Duration = Duration::from_millis(500);
+
+/// 파일 이름을 바꿔요. 백신이 막 쓴 파일을 잠깐 붙들었거나 옛 파일이 아직 덜 놓였으면(윈도우 오류 5 · 32 · 33) 조금
+/// 쉬었다 다시 해 봐요(설치 전 점검 OPSINSTALL-2: 한 번만 해 봐서 그 잠깐에 설치가 멈췄어요). 다른 오류는 바로 돌려줘요.
+pub fn rename_with_wait(
+    from: &Path,
+    to: &Path,
+    rename: &mut dyn FnMut(&Path, &Path) -> std::io::Result<()>,
+    pause: &mut dyn FnMut(Duration),
+) -> std::io::Result<()> {
+    let mut left = RENAME_TRIES;
+    loop {
+        left -= 1;
+        match rename(from, to) {
+            Err(e) if left > 0 && matches!(e.raw_os_error(), Some(5 | 32 | 33)) => {
+                pause(RENAME_PAUSE);
+            }
+            done => return done,
+        }
+    }
+}
+
 #[cfg(windows)]
 pub use win::{oem_code_page, run_quiet};
 
@@ -714,7 +748,7 @@ mod win {
         }
     }
 
-    /// 임시 이름으로 복사한 뒤 이름을 바꿔요.
+    /// 임시 이름으로 복사한 뒤 이름을 바꿔요(잠깐 막히면 기다려요. `rename_with_wait`).
     fn copy_file(from: &Path, to: &Path) -> Result<(), String> {
         let kind = |e: std::io::Error| crate::log::io_kind(&e);
         if let Some(dir) = to.parent() {
@@ -724,7 +758,13 @@ mod win {
         tmp.push(".tmp");
         let tmp = PathBuf::from(tmp);
         fs::copy(from, &tmp).map_err(kind)?;
-        fs::rename(&tmp, to).map_err(|e| {
+        super::rename_with_wait(
+            &tmp,
+            to,
+            &mut |a, b| fs::rename(a, b),
+            &mut std::thread::sleep,
+        )
+        .map_err(|e| {
             let _ = fs::remove_file(&tmp);
             kind(e)
         })

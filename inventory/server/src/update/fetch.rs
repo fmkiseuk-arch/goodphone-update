@@ -142,9 +142,18 @@ pub async fn check_and_fetch(st: &St) -> Result<FetchOutcome, String> {
         Ok(info) => info,
         Err(e) => return fail(st, now, &door_code(e)),
     };
-    if info.get("available") != Some(&Value::Bool(true))
-        || info.get("manifest").is_none_or(Value::is_null)
-    {
+    if info.get("manifest").is_none_or(Value::is_null) {
+        return Ok(FetchOutcome::NoUpdate);
+    }
+    if info.get("available") != Some(&Value::Bool(true)) {
+        // 판 정보는 있는데 짝이 안 맞아요(exe.gz가 없거나 둘이거나 크기가 달라요. 드라이브에 올리다 어긋난 것). 저절로
+        // 낫지 않으니 우리가 서명한 새 판이면 오류로 남겨 개발자가 알게 해요(설치 전 점검 CIBUILD-1). 지금 판은 그대로예요.
+        let ours = verify_with(&st.core.update_key(), &info["manifest"], server_version());
+        if ours.is_ok_and(|m| !rolled_back_blocks(&read_update(st), &m.version)) {
+            st.core.note_error(UPDATE_ERROR, now);
+            st.log
+                .line("update_fetch", &[("code", "pair_broken".to_string())]);
+        }
         return Ok(FetchOutcome::NoUpdate);
     }
     let m = match verify_with(&st.core.update_key(), &info["manifest"], server_version()) {

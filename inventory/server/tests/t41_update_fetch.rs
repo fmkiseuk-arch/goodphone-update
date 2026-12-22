@@ -195,6 +195,57 @@ fn bad_update_keeps_current() {
     assert!(!p.join("current").exists());
 }
 
+/// 설치 전 점검 CIBUILD-1: 드라이브에 올린 새 판의 짝이 안 맞으면(exe.gz가 없거나 둘이거나 크기가 달라요) 입구는
+/// `available:false`에 판 정보를 같이 줘요. '새 판 없음'과 똑같이 조용히 넘기지 않고 오류와 로그를 남겨요. 결과는 그대로
+/// `NoUpdate`이고, 화면이 모르는 새 `last_result`를 만들지 않아요.
+#[test]
+fn broken_pair_is_noted() {
+    let tmp = tempfile::tempdir().expect("임시");
+    let p = program_dir(&tmp);
+    let ts = server_at(T0, Some(&p));
+    let gz = backup_gz(b"some new version bytes");
+    let short = &gz[..gz.len() - 1];
+    let lines = || {
+        ts.log
+            .lines()
+            .iter()
+            .filter(|l| l.contains(" update_fetch ") && l.contains("code=pair_broken"))
+            .count()
+    };
+    let quiet = |what: &str, errors: i64| {
+        assert_eq!(fetch(&ts), Ok(FetchOutcome::NoUpdate), "{what}");
+        assert_eq!(error_count(&ts, "update_check"), errors, "{what}");
+        assert_eq!(lines(), errors as usize, "{what}");
+        assert_eq!(kv_update(&ts)["last_result"], Value::Null, "{what}");
+        assert_eq!(ts.door.count("update_part"), 0, "{what}");
+    };
+    quiet("빈 입구(판 정보도 없음)", 0);
+    // 가짜 입구도 가장 높은 판만 봐서 낮은 판부터 넣어요.
+    let current = goodphone_server::server_version();
+    ts.door
+        .put_update(current, short, ts.signed_update(current, &gz));
+    quiet("지금과 같은 판", 0);
+    let mut other_seed = [0u8; 32];
+    SystemRandom::new().fill(&mut other_seed).expect("무작위");
+    let other_public = update::public_from_seed(&other_seed);
+    let sha = ids::sha256_hex(&gz);
+    ts.door.put_update(
+        "99.0.0",
+        short,
+        signed_with(&other_seed, &other_public, "99.0.0", gz.len() as u64, &sha),
+    );
+    quiet("다른 열쇠로 서명한 판 정보", 0);
+    ts.door
+        .put_update("99.0.1", short, ts.signed_update("99.0.1", &gz));
+    quiet("짝이 안 맞는 새 판", 1);
+    // 시작 프로그램이 되돌린 판은 어차피 받지 않으니 적지 않아요.
+    let mut u = kv_update(&ts);
+    u["bad_version"] = json!("99.0.1");
+    ts.write(|tx| ops::kv_set(tx, "ops_update", &u, T0))
+        .expect("local_kv");
+    quiet("되돌린 판", 1);
+}
+
 fn backup_gz(bytes: &[u8]) -> Vec<u8> {
     goodphone_server::backup::gzip(bytes)
 }

@@ -118,6 +118,32 @@ jobs:
           $v = (& .\target\release\goodphone-server.exe version).Trim()
           if ($v -notmatch '^\d+\.\d+\.\d+$') { throw 'bad version' }
           "v=$v" >> $env:GITHUB_OUTPUT
+      - name: 배포용 exe 켜 보기
+        # 시험 작업들은 디버그 exe만 켜 봐요. 서명해서 올리는 이 exe가 가게 PC에서 처음 켜지는 일이 없게 여기서 한 번 켜 봐요.
+        if: env.HAS_SIGNING_KEY == 'true'
+        working-directory: inventory/server
+        shell: pwsh
+        run: |
+          $v = '${{ steps.ver.outputs.v }}'
+          $exe = (Resolve-Path .\target\release\goodphone-server.exe).Path
+          $data = Join-Path $env:RUNNER_TEMP 'gp-smoke'
+          $flags = @('run', '--data-dir', $data, '--listen', '127.0.0.1:47180', '--setup-listen', '127.0.0.1:47181')
+          $p = Start-Process -FilePath $exe -ArgumentList $flags -PassThru
+          try {
+            $hello = $null
+            for ($i = 0; ($i -lt 60) -and ($null -eq $hello); $i++) {
+              if ($p.HasExited) { throw 'exe exited' }
+              try { $hello = Invoke-RestMethod -Uri 'http://127.0.0.1:47180/api/v1/hello' -TimeoutSec 5 } catch { Start-Sleep -Seconds 1 }
+            }
+            if ($null -eq $hello) { throw 'no hello' }
+            if ($hello.server_version -ne $v) { throw "wrong version $($hello.server_version)" }
+            foreach ($page in @('http://127.0.0.1:47180/pc', 'http://127.0.0.1:47181/')) {
+              $r = Invoke-WebRequest -Uri $page -TimeoutSec 10
+              if ($r.StatusCode -ne 200) { throw "bad page $page" }
+            }
+          } finally {
+            if (-not $p.HasExited) { Stop-Process -Id $p.Id -Force }
+          }
       - name: 서명 도구 빌드
         if: env.HAS_SIGNING_KEY == 'true'
         working-directory: inventory/server

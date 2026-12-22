@@ -1,6 +1,7 @@
 //! 계획 3a Task 12: 설치 화면 47181의 문지기(Host·전달 머리글·Origin·관리자 비밀번호·한 번 열쇠)와 화면 파일.
 
 use goodphone_server::door::fake::FakeMode;
+use goodphone_server::install::{setup_url, SETUP_BASE};
 use goodphone_server::ops;
 use goodphone_server::setup::gate::{
     one_time_key_file, write_one_time_key, FORWARD_HEADERS, SETUP_COOKIE, SETUP_KEY_MS,
@@ -486,6 +487,81 @@ fn one_time_key_once_10min() {
     let r = setup.get(&format!("/?k={key2}"));
     assert_eq!(r.status, 200);
     assert!(r.set_cookies().is_empty());
+    assert!(!one_time_key_file(cfg).exists());
+    let lines = ts.log.lines().join("\n");
+    assert!(!lines.contains(&key), "로그에 열쇠 글이 있어요");
+    assert!(!lines.contains(&key2), "로그에 열쇠 글이 있어요");
+}
+
+#[test]
+fn one_time_key_uses_the_pc_clock_on_both_sides() {
+    // 설치 전 점검 OPSSAFE-7: 설치.cmd 메뉴 2는 PC 시계로 '10분 뒤까지'를 적어요. 서버가 구글로 고친 시계로 견주면, PC
+    // 시계가 15분 늦은 PC에서는 새 열쇠가 늘 지난 것이 되어 화면이 비밀번호 없이 열리지 않아요. 빠른 PC에서는 10분이
+    // 지나도 열려요. 둘 다 PC 시계로 견줘요.
+    const QUARTER: i64 = 15 * 60_000;
+    for google_ahead in [QUARTER, -QUARTER] {
+        let ts = server();
+        let cfg = &ts.state.cfg;
+        ops::mark_setup_done(cfg, ts.state.clock.now_ms()).expect("설치 끝");
+        ts.door.set_skew_ms(google_ahead);
+        ts.hello_now();
+        assert_eq!(
+            ts.state.clock.now_ms() - ts.state.clock.pc_now_ms(),
+            google_ahead
+        );
+        let setup = ts.setup();
+        let key = write_one_time_key(cfg, ts.state.clock.pc_now_ms()).expect("한 번 열쇠");
+        let r = setup.get(&format!("/?k.{key}"));
+        assert_eq!(r.status, 303, "구글이 {google_ahead}ms 앞");
+        let cookie = session_cookie(&r);
+        // 받은 세션은 서버 시계로 살아 있어요.
+        assert_eq!(
+            setup.with_cookie(&cookie).get("/setup/api/ping").status,
+            200,
+            "구글이 {google_ahead}ms 앞"
+        );
+        // PC 시계로 10분이 지나면 안 되고 파일을 지워요.
+        let key = write_one_time_key(cfg, ts.state.clock.pc_now_ms()).expect("한 번 열쇠");
+        ts.clock.add(SETUP_KEY_MS);
+        let r = setup.get(&format!("/?k.{key}"));
+        assert_eq!(r.status, 200, "구글이 {google_ahead}ms 앞");
+        assert!(r.set_cookies().is_empty());
+        assert!(!one_time_key_file(cfg).exists());
+    }
+}
+
+#[test]
+fn one_time_key_works_in_the_menu_2_address() {
+    // 설치 전 점검 WINREAL-1 · OPSINSTALL-1: 설치.cmd 메뉴 2가 여는 주소(`setup_url`)는 `=` 없이 `/?k.<열쇠>`예요
+    // (explorer.exe가 `=`에서 주소를 자르지 못하게요). 그 주소 그대로 한 번만 열려요.
+    let ts = server();
+    let cfg = &ts.state.cfg;
+    ops::mark_setup_done(cfg, ts.state.clock.now_ms()).expect("설치 끝");
+    let setup = ts.setup();
+    let key = write_one_time_key(cfg, ts.state.clock.now_ms()).expect("한 번 열쇠");
+    let url = setup_url(Some(&key));
+    let path = format!("/{}", url.strip_prefix(SETUP_BASE).expect("설치 화면 주소"));
+    assert_eq!(path, format!("/?k.{key}"));
+    let r = setup.get(&path);
+    assert_eq!(r.status, 303);
+    assert_eq!(r.header("location").as_deref(), Some("/"));
+    let cookie = session_cookie(&r);
+    assert!(!one_time_key_file(cfg).exists());
+    assert_eq!(
+        setup.with_cookie(&cookie).get("/setup/api/ping").status,
+        200
+    );
+    // 두 번째는 안 돼요.
+    let r = setup.get(&path);
+    assert_eq!(r.status, 200);
+    assert!(r.set_cookies().is_empty());
+    // 틀린 열쇠는 안 되고 파일을 남겨요. 옛 꼴(`?k=`)도 계속 받아요.
+    let key2 = write_one_time_key(cfg, ts.state.clock.now_ms()).expect("한 번 열쇠");
+    let r = setup.get(&format!("/?k.{}", "c".repeat(43)));
+    assert_eq!(r.status, 200);
+    assert!(r.set_cookies().is_empty());
+    assert!(one_time_key_file(cfg).exists());
+    assert_eq!(setup.get(&format!("/?k={key2}")).status, 303);
     assert!(!one_time_key_file(cfg).exists());
     let lines = ts.log.lines().join("\n");
     assert!(!lines.contains(&key), "로그에 열쇠 글이 있어요");

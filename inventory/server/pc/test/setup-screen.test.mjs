@@ -220,6 +220,181 @@ test('restore_on_new_pc_does_not_ask', async () => {
   assert.equal(page.posts('/setup/api/restore/start').length, 1);
 });
 
+test('restore_box_stays_after_new_start', async () => {
+  // 설치 전 점검 OPSSAFE-3: 고장 난 PC를 바꾸면서 [새로 시작]을 먼저 눌러도 [끝내기] 전에는 되살리기 칸과 관리자
+  // 비밀번호 칸이 남아 있어요(전에는 둘 다 사라져서 빈 서버로 끝내는 길만 남았어요).
+  const page = await boot((method, path) => {
+    if (path === '/setup/api/restore/list') return ok(LIST);
+    return ok(state());
+  });
+  assert.equal(page.$('claim-box').hidden, true, '②는 이미 했어요');
+  assert.equal(page.$('restore-box').hidden, false);
+  assert.equal(page.$('pin-box').hidden, false);
+  page.$('work-pin').value = '735190';
+  await page.click('restore-list-button');
+  assert.deepEqual(page.posts('/setup/api/restore/list').map((c) => c.body), [{ admin_pin: '735190' }]);
+  assert.equal(page.$('restore-pick').hidden, false);
+  // ①이 되기 전에는 둘 다 숨겨요. 한 줄을 안 넣은 새 서버도 연결 상태는 `ok`로 와서 `door_set`도 봐요.
+  for (const over of [{ door_set: false }, { door: { state: 'bad_key' } }, { door: { state: 'unreachable' } }]) {
+    const before = await boot(() => ok(state(over)));
+    assert.equal(before.$('connect-box').hidden, false);
+    assert.equal(before.$('restore-box').hidden, true, JSON.stringify(over));
+    assert.equal(before.$('pin-box').hidden, true, JSON.stringify(over));
+  }
+});
+
+test('restore_after_new_start_keeps_its_words_when_door_drops', async () => {
+  // 되살리는 중이거나 막 끝났으면 출퇴근이 잠깐 끊겨도 칸이 사라지지 않아요(글이 그 안에 있어요).
+  let phase = 'before';
+  const page = await boot((method, path) => {
+    if (path === '/setup/api/restore/progress') {
+      return phase === 'before' ? ok({ ...IDLE, state: 'running', done: 1, total: 3 }) : ok(IDLE);
+    }
+    return ok(state({
+      door: { state: 'unreachable' },
+      restore: phase === 'before' ? { ...IDLE, state: 'running', done: 1, total: 3 } : IDLE,
+      restored_at: phase === 'before' ? null : FULL_AT + 60_000,
+    }));
+  });
+  assert.equal(page.$('restore-box').hidden, false);
+  assert.equal(page.$('restore-result').textContent, '받는 중이에요(1/3)');
+  phase = 'after';
+  await page.tick();
+  assert.equal(page.$('restore-box').hidden, false);
+  assert.equal(page.$('restore-result').textContent, '되살렸어요. 다시 켰어요.');
+});
+
+test('restore_on_claimed_server_asks_first', async () => {
+  // [끝내기] 전이라도 ②를 누른 PC는 이미 재고 서버라 그 사이에 넣은 자료가 있을 수 있어요. 바꾸기 전에 물어요.
+  const page = await boot((method, path) => {
+    if (path === '/setup/api/restore/list') return ok(LIST);
+    return ok(state());
+  }, { confirm: false });
+  await page.click('restore-list-button');
+  await page.click('restore-start-button');
+  assert.equal(page.confirms.length, 1);
+  assert.ok(page.confirms[0].includes('12월 5일 5시 30분 백업으로 바꿔요'), page.confirms[0]);
+  assert.deepEqual(page.posts('/setup/api/restore/start'), []);
+});
+
+test('restore_list_shows_sizes', async () => {
+  // 설치 전 점검 OPSSAFE-3: 빈 서버의 백업이 빈 것으로 보이게 때 옆에 크기를 써요. 크기를 모르면 쓰지 않아요.
+  const full = (epoch, size) => ({
+    epoch, fulls: [{ backup_id: `db-20261205-040000-${epoch}`, created_at: FULL_AT, total_size: size }], delta: null,
+  });
+  const page = await boot((method, path) => {
+    if (path === '/setup/api/restore/list') {
+      return ok({ current_epoch: 'e2', epochs: [full('e2', 21_504), full('e1', 7_654_321), full('e0', null)], photos: [] });
+    }
+    return ok(state());
+  });
+  await page.click('restore-list-button');
+  const options = page.$('restore-epoch').children.map((o) => o.textContent);
+  assert.ok(options[0].endsWith(' · 21KB (지금)'), options[0]);
+  assert.ok(options[1].endsWith(' · 7.3MB'), options[1]);
+  assert.ok(!options[2].includes('B'), options[2]);
+  const lines = page.$('restore-fulls').children.map((o) => o.textContent);
+  assert.ok(lines[0].endsWith(' · 21KB'), lines[0]);
+  assert.ok(lines[1].endsWith(' · 7.3MB'), lines[1]);
+  assert.ok(!lines[2].includes('B'), lines[2]);
+});
+
+test('claim_message_is_outside_the_box_that_hides', async () => {
+  // [새로 시작]이 되면 ② 칸은 숨어요. 안내서 5절 ②가 나온다고 한 "이 PC가 재고 서버가 됐어요."는 그 칸 밖에 있어야
+  // 보여요(되살리기 칸은 이제 남아 있어서, 글이 없으면 안 된 줄 알아요. 설치 전 점검 OPSSAFE-3).
+  const html = fs.readFileSync(new URL('../../src/setup/page.html', import.meta.url), 'utf8');
+  const start = html.indexOf('<section id="claim-box"');
+  assert.ok(start > 0);
+  const box = html.slice(start, html.indexOf('</section>', start));
+  assert.ok(box.includes('id="claim-button"'), box);
+  assert.ok(!box.includes('id="claim-result"'), box);
+  assert.equal(html.split('id="claim-result"').length, 2, '한 곳에만 있어요');
+  // 되살리거나 해서 ②의 단추가 다시 나오면 예전 '됐어요'는 지워요. 안 된 까닭은 다시 그려도 남아요.
+  let button = 'new';
+  let refuse = true;
+  const page = await boot((method, path) => {
+    if (path === '/setup/api/claim') {
+      if (refuse) return { status: 403, data: { error: { message: '비밀번호가 달라요' } } };
+      button = null;
+      return ok({});
+    }
+    if (path === '/setup/api/public-url') return ok({});
+    return ok(state({ claim_button: button }));
+  });
+  await page.click('claim-button');
+  await page.click('public-button');
+  assert.equal(page.$('claim-result').textContent, '비밀번호가 달라요');
+  refuse = false;
+  await page.click('claim-button');
+  assert.equal(page.$('claim-box').hidden, true);
+  assert.equal(page.$('claim-result').textContent, '이 PC가 재고 서버가 됐어요.');
+  assert.equal(page.$('claim-result').hidden, false);
+  await page.click('public-button');
+  assert.equal(page.$('claim-result').hidden, false, '다른 단추를 눌러도 남아요');
+  button = 'this_pc';
+  await page.click('public-button');
+  assert.equal(page.$('claim-box').hidden, false);
+  assert.equal(page.$('claim-result').textContent, '');
+  assert.equal(page.$('claim-result').hidden, true);
+});
+
+test('claim_with_late_hello_says_press_again', async () => {
+  // 검토 OPSSAFE-3: 출퇴근에는 이 PC로 적혔는데 바로 뒤의 연결 확인이 늦으면 서버는 `mode: 'not_active'`로 답하고 ②의
+  // 단추가 그대로 남아요. 비밀번호 칸만 비고 글이 없으면 눌러도 아무 일이 없는 것 같아서, 한 번 더 누르라고 말해요.
+  for (const kind of ['new', 'this_pc']) {
+    let button = kind;
+    let late = true;
+    let locked = false;
+    const open = () => boot((method, path) => {
+      if (path === '/setup/api/claim') {
+        if (!late) button = null;
+        return ok({ claimed: true, mode: late ? 'not_active' : 'normal' });
+      }
+      if (path === '/setup/api/public-url') return ok({});
+      if (locked) return ok({ setup_done: true, need_login: true, server_version: '0.0.0' });
+      return ok(state(button
+        ? { claim_button: button, door: { state: 'unreachable' }, mode: 'not_active' }
+        : {}));
+    });
+    const said = (page, bad, words) => {
+      const el = page.$('claim-result');
+      assert.equal(el.hidden, false, `${kind}: 글이 보여요`);
+      assert.equal(el.classes.has('bad'), bad, el.textContent);
+      for (const word of words) assert.ok(el.textContent.includes(word), `${kind} ${word}: ${el.textContent}`);
+      return el.textContent;
+    };
+    const page = await open();
+    page.$('work-pin').value = '735190';
+    await page.click('claim-button');
+    const text = said(page, true, ['아직', '관리자 비밀번호를 다시 넣고', '②의 단추를 한 번 더 눌러요']);
+    assert.ok(!text.includes('재고 서버가 됐어요'), text);
+    assert.equal(page.$('work-pin').value, '');
+    assert.equal(page.$('claim-box').hidden, false, '다시 누를 단추가 있어요');
+    assert.equal(page.$('pin-box').hidden, false, '비밀번호를 다시 넣을 칸도 있어요');
+    // 다른 단추를 눌러 다시 그려도 남아요. 로그인을 기다리는 화면은 단추를 몰라서 '됐어요'라고 하지 않아요.
+    await page.click('public-button');
+    assert.equal(said(page, true, []), text);
+    locked = true;
+    await page.click('public-button');
+    assert.equal(said(page, true, []), text);
+    locked = false;
+    // 기다리는 동안 서버가 스스로 마치면 단추가 없어져요. '한 번 더 눌러요'가 남지 않고 '됐어요'로 바뀌어요.
+    button = null;
+    await page.click('public-button');
+    assert.equal(page.$('claim-box').hidden, true);
+    assert.equal(said(page, false, []), '이 PC가 재고 서버가 됐어요.');
+    // 말한 대로 한 번 더 눌러도 돼요.
+    button = kind;
+    const again = await open();
+    await again.click('claim-button');
+    said(again, true, ['한 번 더 눌러요']);
+    late = false;
+    await again.click('claim-button');
+    assert.equal(again.$('claim-box').hidden, true);
+    assert.equal(said(again, false, []), '이 PC가 재고 서버가 됐어요.');
+  }
+});
+
 test('restore_on_spare_pc_ends_with_next_step', async () => {
   // 점검 OPS-3: 남는 PC에서 되살린 뒤 화면이 '다시 켜는 중이에요'에 멈추지 않고, ②가 새 상태로 다시 그려져요.
   let phase = 'before';

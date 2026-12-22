@@ -160,7 +160,15 @@ function render(s) {
     $("claim-button").textContent = "이 PC를 재고 서버로";
     $("claim-help").textContent = "이 PC의 재고 자료로 다시 재고 서버가 돼요.";
   }
-  const restoreOn = Boolean(button) || (inside && setupDone);
+  // ②의 단추가 다시 나오면(되살린 뒤) 예전 '됐어요' 글은 지워요. 안 된 까닭은 그대로 둬요.
+  if (button && $("claim-result").textContent === CLAIMED) say("claim-result", "");
+  // 늦던 마무리를 서버가 뒤에서 마치면 단추가 없어져요. 그때 '한 번 더 눌러요'를 남기지 않아요.
+  if (inside && !button && $("claim-result").textContent === CLAIM_LATE) say("claim-result", CLAIMED);
+  // [새로 시작]을 먼저 누른 새 PC도 [끝내기] 전에 되살릴 수 있게, ①이 된 뒤에는 계속 보여요(설치 전 점검 OPSSAFE-3). 한 줄을
+  // 안 넣은 새 서버도 연결 상태는 `ok`라 `door_set`도 봐요. 되살리는 글이 이 칸 안에 있어서, 그동안은 출퇴근이 끊겨도 둬요.
+  const connected = Boolean(s.door_set && s.door && s.door.state === "ok");
+  const restoring = restoreUnsaid || Boolean(s.restore && s.restore.state !== "idle");
+  const restoreOn = Boolean(button) || (inside && (setupDone || connected || restoring));
   show("restore-box", restoreOn);
   show("pin-box", restoreOn);
   show("public-box", inside && !setupDone);
@@ -275,6 +283,12 @@ async function connect() {
   await refresh();
 }
 
+// ②가 된 글. ② 칸은 되면 숨어서, 이 글은 그 칸 밖에 있어요.
+const CLAIMED = "이 PC가 재고 서버가 됐어요.";
+// 출퇴근에는 이 PC로 적혔는데 바로 뒤의 연결 확인이 늦거나 안 돼서 서버가 아직 '재고 서버 아님'인 때의 글. ②의 단추가 그대로
+// 남고, 다시 누르면 이어서 마쳐요(검토 OPSSAFE-3).
+const CLAIM_LATE = "출퇴근에는 이 PC로 적었는데 아직 마무리가 안 됐어요. 잠시 뒤 관리자 비밀번호를 다시 넣고 ②의 단추를 한 번 더 눌러요.";
+
 async function claim() {
   const r = await api("POST", "/setup/api/claim", { admin_pin: workPin() });
   if (r.status !== 200) {
@@ -282,8 +296,16 @@ async function claim() {
     return;
   }
   $("work-pin").value = "";
-  say("claim-result", "이 PC가 재고 서버가 됐어요.");
+  const late = Boolean(r.data) && r.data.mode === "not_active";
+  say("claim-result", late ? CLAIM_LATE : CLAIMED, late);
   await refresh();
+}
+
+/** 전체 백업의 크기 글(빈 서버의 백업은 눈에 띄게 작아요). 모르면 빈 글. */
+function sizeText(bytes) {
+  if (typeof bytes !== "number") return "";
+  const kb = bytes / 1024;
+  return kb < 1024 ? ` · ${Math.ceil(kb)}KB` : ` · ${(kb / 1024).toFixed(1)}MB`;
 }
 
 async function restoreList() {
@@ -301,7 +323,7 @@ async function restoreList() {
     const option = document.createElement("option");
     option.value = String(group.epoch);
     const fulls = Array.isArray(group.fulls) ? group.fulls : [];
-    const newest = fulls.length > 0 ? kst(fulls[0].created_at) : "전체 백업 없음";
+    const newest = fulls.length > 0 ? kst(fulls[0].created_at) + sizeText(fulls[0].total_size) : "전체 백업 없음";
     const current = group.epoch === r.data.current_epoch ? " (지금)" : "";
     option.textContent = `${String(group.epoch).slice(0, 8)}… ${newest}${current}`;
     option.selected = group.epoch === r.data.current_epoch;
@@ -312,7 +334,7 @@ async function restoreList() {
   for (const group of epochs) {
     for (const full of Array.isArray(group.fulls) ? group.fulls : []) {
       const item = document.createElement("li");
-      item.textContent = `${String(group.epoch).slice(0, 8)}… 전체 ${kst(full.created_at)}`;
+      item.textContent = `${String(group.epoch).slice(0, 8)}… 전체 ${kst(full.created_at)}${sizeText(full.total_size)}`;
       list.append(item);
     }
   }
@@ -335,8 +357,9 @@ function restorePointAt(epoch) {
 
 async function restoreStart() {
   const epoch = $("restore-epoch").value;
-  // 설치를 마친 서버는 지금 자료가 바뀌니까 먼저 물어요(설치 전의 PC는 바뀔 자료가 없어서 묻지 않아요).
-  if (lastState && lastState.setup_done) {
+  // 설치를 마친 서버와 ②를 이미 누른 서버는 지금 자료가 바뀌니까 먼저 물어요(②를 누르기 전의 PC는 바뀔 자료가 없어서 묻지
+  // 않아요).
+  if (lastState && (lastState.setup_done || !lastState.claim_button)) {
     const at = restorePointAt(epoch);
     const point = at === null ? "고른" : kstWords(at);
     const sure = window.confirm(

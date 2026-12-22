@@ -561,10 +561,12 @@ pub fn start_service(name: &str, wait: Duration) -> Result<(), String> {
     Ok(())
 }
 
-/// 평소 브라우저로 주소를 열어요(`explorer.exe <주소>`). 프로세스가 떠지면 `Ok`예요(끝 코드는 안 봐요).
+/// 평소 브라우저로 주소를 열어요(`explorer.exe "<주소>"`). 주소는 큰따옴표로 감싼 글을 그대로 넘겨요(`browser_arg`).
+/// 프로세스가 떠지면 `Ok`예요(끝 코드는 안 봐요).
 pub fn open_browser(url: &str) -> Result<(), String> {
+    use std::os::windows::process::CommandExt;
     std::process::Command::new("explorer.exe")
-        .arg(url)
+        .raw_arg(crate::install::browser_arg(url))
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())

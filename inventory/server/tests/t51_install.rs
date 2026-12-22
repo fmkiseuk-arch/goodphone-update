@@ -3,6 +3,7 @@
 
 use goodphone_server::cfupdate::WORK_DIR;
 use goodphone_server::config::synced_files;
+use goodphone_server::install::run::{rename_with_wait, RENAME_TRIES};
 use goodphone_server::install::{
     acl_args, cf_token_from_paste, cfupdate_acl_args, clear_update_state, defender_args, keep_db,
     keep_db_with, must, pending_delete_under, pending_entries, plan, service_spec, Account, Found,
@@ -13,8 +14,10 @@ use goodphone_server::ops::runlog::{read_last_version, LAST_VERSION_FILE};
 use goodphone_server::server_version;
 use goodphone_server::testkit::{Opts, TestServer};
 use std::fs;
+use std::io;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 const VA: &str = r"NT SERVICE\GoodphoneInventory";
 
@@ -156,6 +159,7 @@ fn fresh_plan_order() {
     want.extend(
         [
             "Run(sc.exe)",
+            "Run(sc.exe)",
             "Run(reg)",
             "Run(reg)",
             "Run(net)",
@@ -245,6 +249,75 @@ fn fresh_plan_order() {
         .filter(|s| matches!(s, Step::CopyFile { .. }))
         .collect();
     assert_eq!(copies.len(), 2, "{copies:?}");
+}
+
+#[test]
+fn clock_service_survives_a_restart() {
+    // 설치 전 점검 WINREAL-3: 도메인에 들지 않은 PC의 시계 서비스는 '자동'이어도 켤 때마다 바로 멈춰요(윈도우의 기본
+    // 방아쇠). 그 방아쇠를 지워야 다시 시작한 뒤에도 시계를 맞춰요. 실패해도(두 번째 설치부터는 지울 것이 없어요) 이어 가요.
+    let steps = plan(&opts("0.1.0"), &Found::default()).expect("계획");
+    let at = |program: &str, args: &[&str]| {
+        position(&steps, |s| {
+            *s == Step::Run {
+                program: program.to_string(),
+                args: args.iter().map(|a| a.to_string()).collect(),
+                must: false,
+            }
+        })
+    };
+    let auto = at("sc.exe", &["config", "w32time", "start=", "auto"]);
+    let trigger = at("sc.exe", &["triggerinfo", "w32time", "delete"]);
+    let start = at("net", &["start", "w32time"]);
+    assert_eq!(trigger, auto + 1);
+    assert!(trigger < start, "{trigger} {start}");
+}
+
+#[test]
+fn copy_waits_while_an_antivirus_holds_the_file() {
+    // 설치 전 점검 OPSINSTALL-2: 백신이 막 쓴 exe를 잠깐 붙들면 이름 바꾸기가 막혀요(윈도우 오류 5 · 32 · 33). 한 번만
+    // 해 보면 설치가 통째로 멈춰서, 10초쯤 다시 해 봐요. 다른 오류는 기다리지 않고 바로 돌려줘요.
+    let from = Path::new("goodphone-server.exe.tmp");
+    let to = Path::new("goodphone-server.exe");
+    let go = |held: &dyn Fn(u32) -> Option<i32>| {
+        let (mut calls, mut waited) = (0, Duration::ZERO);
+        let r = rename_with_wait(
+            from,
+            to,
+            &mut |a, b| {
+                assert_eq!((a, b), (from, to));
+                calls += 1;
+                held(calls).map_or(Ok(()), |code| Err(io::Error::from_raw_os_error(code)))
+            },
+            &mut |t| waited += t,
+        );
+        (r.map_err(|e| e.raw_os_error()), calls, waited)
+    };
+    for code in [5, 32, 33] {
+        let (r, calls, waited) = go(&|n| (n <= 2).then_some(code));
+        assert_eq!((r, calls), (Ok(()), 3), "{code}: 풀리면 돼요");
+        assert!(waited <= Duration::from_secs(2), "{waited:?}");
+        let (r, calls, waited) = go(&|_| Some(code));
+        assert_eq!(
+            (r, calls),
+            (Err(Some(code)), RENAME_TRIES),
+            "{code}: 한도까지만"
+        );
+        assert!((8..=12).contains(&waited.as_secs()), "{waited:?}");
+    }
+    let (r, calls, waited) = go(&|_| Some(2));
+    assert_eq!((r, calls, waited), (Err(Some(2)), 1, Duration::ZERO));
+    let (r, calls, waited) = go(&|_| None);
+    assert_eq!((r, calls, waited), (Ok(()), 1, Duration::ZERO));
+    // 진짜 복사(윈도우에서만 빌드돼요)가 이것을 쓰는지는 코드 글로 봐요.
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/src/install/run.rs");
+    let code = fs::read_to_string(path).expect("run.rs");
+    let body = &code[code.find("fn copy_file").expect("copy_file")..];
+    let body = &body[..body.find("\n    }").expect("copy_file의 끝")];
+    assert!(body.contains("rename_with_wait("), "{body}");
+    assert!(
+        body.contains("remove_file(&tmp)"),
+        "끝내 안 되면 임시 파일을 지워요: {body}"
+    );
 }
 
 #[test]

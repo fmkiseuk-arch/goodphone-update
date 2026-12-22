@@ -2,13 +2,13 @@
 //! (`tick`의 `cf_probe`), `cfupdate-` 로그 정리, 다른 OS의 명령. Review Focus 4: 업데이트가 안 되면 옛 파일로 되돌려요.
 
 use goodphone_server::cfupdate::{
-    read_probe_result, run, write_probe_request, CfHost, CfResult, EVERY_MS, PROBE_REQUEST,
-    PROBE_RESULT, RETRY_MS, STATE_FILE, WORK_DIR,
+    read_probe_result, run, update_exit_ok, write_probe_request, CfHost, CfResult, EVERY_MS,
+    PROBE_REQUEST, PROBE_RESULT, PROBE_TRIES, RETRY_MS, STATE_FILE, WORK_DIR,
 };
 use goodphone_server::ops::{self, runlog};
 use goodphone_server::testkit::{fake_cloudflared_bytes, Opts, TestServer};
 use serde_json::{json, Value};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -28,10 +28,18 @@ struct FakeHost {
     /// `run_update`가 exe에 쓰는 바이트(없으면 그대로).
     next: Option<Vec<u8>>,
     update_ok: bool,
+    /// 진짜 `cloudflared update`는 새 판이 있으면 서비스를 스스로 멈춰요. 켜지 못하고 끝나면 멈춘 채예요.
+    update_stops: bool,
+    /// 서비스가 지금 도는지.
+    running: Cell<bool>,
     stop_ok: bool,
     /// `start_service`의 결과 차례(비면 `Ok`).
     starts: RefCell<VecDeque<Result<(), String>>>,
+    /// `probe`의 답 차례(비면 `probe`).
+    probes: RefCell<VecDeque<Option<bool>>>,
     probe: Option<bool>,
+    /// 물음 사이에 쉰 횟수.
+    pauses: Cell<u32>,
     calls: RefCell<Vec<&'static str>>,
 }
 
@@ -45,9 +53,13 @@ impl FakeHost {
             exe: Some(exe),
             next: Some(b"v2".to_vec()),
             update_ok: true,
+            update_stops: false,
+            running: Cell::new(true),
             stop_ok: true,
             starts: RefCell::new(VecDeque::new()),
+            probes: RefCell::new(VecDeque::new()),
             probe: Some(true),
+            pauses: Cell::new(0),
             calls: RefCell::new(Vec::new()),
         }
     }
@@ -83,6 +95,9 @@ impl CfHost for FakeHost {
         if let Some(next) = &self.next {
             fs::write(exe, next).unwrap();
         }
+        if self.update_stops {
+            self.running.set(false);
+        }
         if self.update_ok {
             Ok(())
         } else {
@@ -90,9 +105,14 @@ impl CfHost for FakeHost {
         }
     }
 
+    fn service_running(&self) -> bool {
+        self.running.get()
+    }
+
     fn stop_service(&self) -> Result<(), String> {
         self.calls.borrow_mut().push("stop");
         if self.stop_ok {
+            self.running.set(false);
             Ok(())
         } else {
             Err("stop".to_string())
@@ -101,13 +121,27 @@ impl CfHost for FakeHost {
 
     fn start_service(&self) -> Result<(), String> {
         self.calls.borrow_mut().push("start");
-        self.starts.borrow_mut().pop_front().unwrap_or(Ok(()))
+        let r = self.starts.borrow_mut().pop_front().unwrap_or(Ok(()));
+        self.running.set(r.is_ok());
+        r
     }
 
     fn probe(&self, _data_dir: &Path) -> Option<bool> {
         self.calls.borrow_mut().push("probe");
-        self.probe
+        self.probes.borrow_mut().pop_front().unwrap_or(self.probe)
     }
+
+    fn pause(&self) {
+        self.pauses.set(self.pauses.get() + 1);
+    }
+}
+
+/// 새 판으로 다시 켠 뒤 밖에서 끝내 안 닿아 되돌릴 때의 부름 차례.
+fn probed_to_the_end() -> Vec<&'static str> {
+    let mut want = vec!["update", "stop", "start"];
+    want.extend(vec!["probe"; PROBE_TRIES as usize]);
+    want.extend(["stop", "start"]);
+    want
 }
 
 /// 시험의 `<P>\cfupdate\work`(SYSTEM·관리자만 쓰는 곳. 사본·로그·상태 파일이 여기 있어요).
@@ -233,6 +267,90 @@ fn same_version_is_current() {
     assert_eq!(state(&w2)["result"], json!("failed"));
 }
 
+/// 설치 전 점검 CFREAL-4: `cloudflared update`는 새 판이 없으면 0, 바꿨으면 11, 못 받았으면 10으로 끝나요. 끝 코드를
+/// 안 보면 인터넷이 끊긴 날도 '이미 새 판'으로 적어 28일 뒤에야 다시 했어요.
+#[test]
+fn update_exit_codes() {
+    for code in [Some(0), Some(11)] {
+        assert!(update_exit_ok(code), "{code:?}");
+    }
+    for code in [Some(10), Some(1), Some(2), Some(-1), None] {
+        assert!(!update_exit_ok(code), "{code:?}");
+    }
+    // 진짜 윈도우 쪽(여기서는 빌드되지 않아요)이 이 규칙을 쓰는지는 코드 글로 봐요.
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/src/cfupdate/win.rs");
+    let code = fs::read_to_string(path).expect("win.rs");
+    let body = &code[code.find("fn run_update").expect("run_update")..];
+    let body = &body[..body.find("\n    }").expect("run_update의 끝")];
+    assert!(body.contains("update_exit_ok(status.code())"), "{body}");
+    // 실패로 끝나고 판이 그대로면 하루 뒤에 다시 해요.
+    let tmp = tempfile::tempdir().unwrap();
+    let d = tmp.path().join("D");
+    let w = work(tmp.path());
+    let mut host = FakeHost::new(tmp.path());
+    host.next = None;
+    host.update_ok = false;
+    assert_eq!(run(&host, &d, &w, false), CfResult::Failed("update"));
+    assert_eq!(host.calls(), ["update"], "도는 서비스는 건드리지 않아요");
+    host.now += RETRY_MS;
+    assert_eq!(run(&host, &d, &w, false), CfResult::Failed("update"));
+}
+
+/// 설치 전 점검 WINREAL-2: 진짜 `cloudflared update`는 서비스를 스스로 멈추고 파일을 바꾼 뒤 바로 켜요. 파일을 못 바꾸고
+/// (백신이 잡음) 켜기도 너무 이르면, 판은 그대로인데 서비스가 멈춘 채 남아 모든 매장이 끊겨요. 판이 그대로여도 전에 돌던
+/// 서비스가 멈춰 있으면 다시 켜요. 사람이 전부터 멈춰 둔 서비스는 켜지 않아요.
+#[test]
+fn same_version_starts_the_service_the_update_left_stopped() {
+    let tmp = tempfile::tempdir().unwrap();
+    let d = tmp.path().join("D");
+    let host_with = |update_ok: bool| {
+        let mut host = FakeHost::new(tmp.path());
+        host.next = None;
+        host.update_stops = true;
+        host.update_ok = update_ok;
+        host
+    };
+    let work_at = |name: &str| tmp.path().join(name).join("cfupdate").join(WORK_DIR);
+    let current = CfResult::Current("2026.1.0".to_string());
+    // ① 업데이트는 됐다는데 판이 그대로고 서비스가 멈췄어요.
+    let (host, w) = (host_with(true), work_at("P1"));
+    assert_eq!(run(&host, &d, &w, false), current);
+    assert_eq!(host.calls(), ["update", "stop", "start"]);
+    assert!(host.running.get(), "다시 켜 뒀어요");
+    assert_eq!(state(&w)["result"], json!("current"));
+    // ② 업데이트가 실패했어도 똑같이 켜요(결과는 실패라 하루 뒤에 다시 해요).
+    let (host, w) = (host_with(false), work_at("P2"));
+    assert_eq!(run(&host, &d, &w, false), CfResult::Failed("update"));
+    assert_eq!(host.calls(), ["update", "stop", "start"]);
+    assert!(host.running.get(), "다시 켜 뒀어요");
+    // ③ 켜지지 않으면 실패로 적고, 하루 뒤에(그때는 처음부터 멈춰 있어요) 다시 켜 봐요.
+    for update_ok in [true, false] {
+        let (mut host, w) = (host_with(update_ok), work_at(&format!("P3{update_ok}")));
+        host.starts.borrow_mut().push_back(Err("start".to_string()));
+        assert_eq!(run(&host, &d, &w, false), CfResult::Failed("service"));
+        assert_eq!(host.calls(), ["update", "stop", "start"]);
+        assert_eq!(state(&w)["result"], json!("failed"));
+        assert_eq!(state(&w)["why"], json!("service"));
+        assert_eq!(run(&host, &d, &w, false), CfResult::Skipped("not_due"));
+        host.now += RETRY_MS;
+        host.update_stops = false;
+        host.update_ok = true;
+        host.calls.borrow_mut().clear();
+        assert!(!host.running.get());
+        assert_eq!(run(&host, &d, &w, false), current);
+        assert_eq!(host.calls(), ["update", "stop", "start"]);
+        assert!(host.running.get(), "하루 뒤에 다시 켰어요");
+    }
+    // ④ 전부터 멈춰 있던 서비스는 그대로 둬요.
+    for update_ok in [true, false] {
+        let (host, w) = (host_with(update_ok), work_at(&format!("P4{update_ok}")));
+        host.running.set(false);
+        run(&host, &d, &w, false);
+        assert_eq!(host.calls(), ["update"]);
+        assert!(!host.running.get(), "일부러 멈춘 것은 켜지 않아요");
+    }
+}
+
 #[test]
 fn good_update_probes() {
     let tmp = tempfile::tempdir().unwrap();
@@ -294,10 +412,7 @@ fn failed_update_rolls_back() {
     let mut host = FakeHost::new(tmp.path());
     host.probe = Some(false);
     assert_eq!(run(&host, &d, &w, false), rolled("probe"));
-    assert_eq!(
-        host.calls(),
-        ["update", "stop", "start", "probe", "stop", "start"]
-    );
+    assert_eq!(host.calls(), probed_to_the_end());
     assert_eq!(host.exe_bytes(), b"v1");
     // ③ 서버가 답하지 않아요.
     let tmp = tempfile::tempdir().unwrap();
@@ -337,6 +452,52 @@ fn failed_update_rolls_back() {
     assert_eq!(host.exe_bytes(), b"v1");
 }
 
+/// 설치 전 점검 CFREAL-3: 새 판으로 다시 켠 연결 프로그램은 밖에 이어지는 데 1~2분 걸릴 수 있어요(UDP가 막힌 곳은 몇 번
+/// 해 본 뒤에야 HTTP/2로 바꿔요). 한 번 안 닿는다고 바로 되돌리지 않고 쉬어 가며 다시 물어요.
+#[test]
+fn probe_is_repeated_while_the_tunnel_reconnects() {
+    let updated = CfResult::Updated {
+        from: "2026.1.0".to_string(),
+        to: "2026.2.0".to_string(),
+    };
+    for early in [
+        vec![Some(false), Some(false)],
+        // 구글이 한 번 답하지 않은 것도 다시 물어요.
+        vec![None, Some(false)],
+        vec![Some(false); PROBE_TRIES as usize - 1],
+    ] {
+        let tmp = tempfile::tempdir().unwrap();
+        let d = tmp.path().join("D");
+        let w = work(tmp.path());
+        let host = FakeHost::new(tmp.path());
+        let waits = early.len();
+        host.probes.borrow_mut().extend(early);
+        assert_eq!(run(&host, &d, &w, false), updated);
+        assert_eq!(host.exe_bytes(), b"v2");
+        let mut want = vec!["update", "stop", "start"];
+        want.extend(vec!["probe"; waits + 1]);
+        assert_eq!(host.calls(), want, "닿으면 더 묻지 않아요");
+        assert_eq!(host.pauses.get() as usize, waits, "물음 사이에만 쉬어요");
+        assert_eq!(state(&w)["result"], json!("updated"));
+    }
+    // 끝내 안 닿으면 되돌려요(마지막 답이 까닭이에요). 마지막 물음 뒤에는 쉬지 않아요.
+    for (last, why) in [(Some(false), "probe"), (None, "no_answer")] {
+        let tmp = tempfile::tempdir().unwrap();
+        let d = tmp.path().join("D");
+        let w = work(tmp.path());
+        let mut host = FakeHost::new(tmp.path());
+        host.probe = last;
+        let r = run(&host, &d, &w, false);
+        assert!(
+            matches!(&r, CfResult::RolledBack { why: got, .. } if *got == why),
+            "{r:?}"
+        );
+        assert_eq!(host.calls(), probed_to_the_end());
+        assert_eq!(host.pauses.get(), PROBE_TRIES - 1);
+        assert_eq!(host.exe_bytes(), b"v1");
+    }
+}
+
 /// 2차 점검 SRVREST-5: 되돌림에서 사본을 제자리에 두지 못해도(디스크가 차거나 백신이 파일을 잡음) 멈춘 서비스를
 /// 다시 켜 봐요(전에는 켜지 않아 연결 프로그램이 꺼진 채 남았어요). 결과는 그대로 실패라 하루 뒤에 다시 해요.
 #[test]
@@ -350,10 +511,7 @@ fn rollback_starts_service_even_if_put_back_fails() {
     let exe = host.exe.clone().unwrap();
     fs::create_dir_all(exe.with_file_name("cloudflared.exe.gp-new").join("x")).unwrap();
     assert_eq!(run(&host, &d, &w, false), CfResult::Failed("rollback"));
-    assert_eq!(
-        host.calls(),
-        ["update", "stop", "start", "probe", "stop", "start"]
-    );
+    assert_eq!(host.calls(), probed_to_the_end());
     assert_eq!(host.exe_bytes(), b"v2", "exe는 건드리지 못했어요");
     assert_eq!(state(&w)["result"], json!("failed"));
     assert_eq!(state(&w)["why"], json!("rollback"));

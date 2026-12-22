@@ -4,7 +4,8 @@
 //!
 //! - `--version` → `cloudflared version <판> (built fake)`
 //! - `update` → 같은 폴더에 `fake-next.bin`이 있으면 자기 exe를 `<exe>.old`로 이름 바꾸고 그 파일을 exe 자리에
-//!   복사해요. 끝 코드는 늘 0이에요.
+//!   복사해요. 끝 코드는 진짜와 같아요: 새 것이 없으면 0, 바꿨으면 11, 못 받았으면(`fake-fail`이 있으면) 10.
+//!   `fake-stop`이 있으면 진짜의 배치가 파일을 못 바꾼 것처럼 서비스만 멈춰 두고 11로 끝나요.
 //! - `service` → 윈도우 서비스로 돌아요: `broken`이면 바로 실패로 끝나고, 아니면 멈춤까지 기다려요. 다른 OS는 2.
 
 use std::fs;
@@ -15,6 +16,8 @@ use std::process::ExitCode;
 const TAIL: u64 = 64;
 const MARK: &str = "GPFAKECF:";
 const NEXT: &str = "fake-next.bin";
+const FAIL: &str = "fake-fail";
+const STOP: &str = "fake-stop";
 
 /// 자기 exe 꼬리의 (판, ok).
 fn read_tail(exe: &Path) -> Option<(String, bool)> {
@@ -44,6 +47,15 @@ fn update(exe: &Path) -> ExitCode {
     let Some(dir) = exe.parent() else {
         return ExitCode::SUCCESS;
     };
+    if dir.join(FAIL).is_file() {
+        return ExitCode::from(10);
+    }
+    if dir.join(STOP).is_file() {
+        let _ = std::process::Command::new("sc.exe")
+            .args(["stop", "Cloudflared"])
+            .output();
+        return ExitCode::from(11);
+    }
     let next = dir.join(NEXT);
     if !next.is_file() {
         return ExitCode::SUCCESS;
@@ -56,7 +68,7 @@ fn update(exe: &Path) -> ExitCode {
     if fs::rename(exe, &old).is_ok() && fs::copy(&next, exe).is_err() {
         let _ = fs::rename(&old, exe);
     }
-    ExitCode::SUCCESS
+    ExitCode::from(11)
 }
 
 #[cfg(windows)]

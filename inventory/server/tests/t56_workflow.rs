@@ -238,6 +238,50 @@ fn package_is_plain_signed_build() {
     assert!(!package.contains("--features"));
 }
 
+/// 설치 전 점검 CIBUILD-2: 시험 작업들은 디버그로 빌드한 exe만 켜 봐요. 서명해서 올리는 배포용 exe(최적화 · CRT 정적)도
+/// 서명하기 전에 한 번 켜서 판과 화면을 봐요. 안 켜지면 서명하지 않아요.
+#[test]
+fn package_starts_release_exe_before_signing() {
+    let package_steps = steps(&job("package"));
+    let at = |needle: &str| {
+        package_steps
+            .iter()
+            .position(|s| has(s, needle))
+            .unwrap_or_else(|| panic!("{needle:?} 단계가 없어요"))
+    };
+    let smoke_at = package_steps
+        .iter()
+        .position(|s| has(s, r"target\release\goodphone-server.exe") && has(s, "/api/v1/hello"))
+        .expect("배포용 exe를 켜 보는 단계가 없어요");
+    let build = at("run: cargo build --locked --release");
+    let sign = at("update_key.exe pack");
+    let version = at("id: ver");
+    assert!(build < version && version < smoke_at && smoke_at < sign);
+    let smoke = &package_steps[smoke_at];
+    for want in [
+        "'run'",
+        "'--data-dir'",
+        "'--listen', '127.0.0.1:47180'",
+        "'--setup-listen', '127.0.0.1:47181'",
+        "http://127.0.0.1:47180/pc",
+        "http://127.0.0.1:47181/",
+        "${{ steps.ver.outputs.v }}",
+        "throw",
+        "Stop-Process -Id $p.Id",
+    ] {
+        assert!(has(smoke, want), "{want}");
+    }
+    for line in [GATED, "working-directory: inventory/server", "shell: pwsh"] {
+        assert!(smoke.iter().any(|l| l.trim() == line), "{line}");
+    }
+    // `hello`가 판을 주는 칸 이름이에요(서버가 이름을 바꾸면 이 단계도 같이 바꿔요).
+    assert!(has(smoke, "$hello.server_version -ne $v"));
+    for bad in ["secrets.", "continue-on-error", "--features", "-Name"] {
+        assert!(!has(smoke, bad), "{bad}");
+    }
+    assert!(!has_key(smoke));
+}
+
 #[test]
 fn e2e_job_runs_lifecycle() {
     let e2e = job("windows-e2e");

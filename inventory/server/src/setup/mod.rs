@@ -163,20 +163,21 @@ pub(crate) fn session_cookie(token: &str) -> Option<HeaderValue> {
     .ok()
 }
 
-/// 주소 뒤 `?`의 `k=` 값(첫 것).
+/// 주소 뒤 `?`의 `k.` 값(첫 것). 설치.cmd 메뉴 2가 여는 꼴이에요(`install::setup_url`). 옛 꼴 `k=`도 받아요.
 fn query_key(query: Option<&str>) -> Option<&str> {
     query?
         .split('&')
-        .find_map(|pair| pair.strip_prefix("k="))
+        .find_map(|pair| pair.strip_prefix("k.").or_else(|| pair.strip_prefix("k=")))
         .filter(|k| !k.is_empty())
 }
 
-/// `GET /`: 화면. `?k=<한 번 열쇠>`가 맞으면 세션 쿠키를 주고 303 `Location: /`(주소에서 열쇠를 지워요).
+/// `GET /`: 화면. `?k.<한 번 열쇠>`가 맞으면 세션 쿠키를 주고 303 `Location: /`(주소에서 열쇠를 지워요).
 async fn page(_g: SetupOpen, State(app): State<SetupApp>, RawQuery(query): RawQuery) -> Response {
     if let Some(key) = query_key(query.as_deref()) {
-        let now = app.st.clock.now_ms();
-        if gate::take_one_time_key(&app.st.cfg, key, now) {
-            let token = app.ctx.new_session(now);
+        // 열쇠의 끝나는 때는 설치.cmd가 PC 시계로 적어서 PC 시계로 견줘요(구글로 고친 서버 시계로 견주면 PC 시계가 10분 넘게
+        // 늦을 때 새 열쇠도 늘 지난 것이 돼요. 설치 전 점검 OPSSAFE-7). 세션은 서버 시계예요.
+        if gate::take_one_time_key(&app.st.cfg, key, app.st.clock.pc_now_ms()) {
+            let token = app.ctx.new_session(app.st.clock.now_ms());
             app.st
                 .log
                 .line("setup_login", &[("by", "one_time_key".to_string())]);

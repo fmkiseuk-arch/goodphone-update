@@ -2,7 +2,10 @@
 //! --version`·`<exe> update`를 창 없이 부르고, 서비스를 `winsvc`로 멈추고 켜요. `probe`는 도는 서버에 부탁 파일로
 //! 물어요. `ImagePath`에는 토큰이 있어서 그 글은 어디에도 남기지 않아요.
 
-use super::{read_probe_result, remove_probe_request, write_probe_request, CfHost, PROBE_WAIT};
+use super::{
+    read_probe_result, remove_probe_request, update_exit_ok, write_probe_request, CfHost,
+    PROBE_WAIT,
+};
 use crate::clock::{Clock, SystemClock};
 use crate::log::{io_kind, Log};
 use crate::ops::win::{exe_from_image_path, CLOUDFLARED_SERVICE};
@@ -20,6 +23,8 @@ const UPDATE_WAIT: Duration = Duration::from_secs(300);
 const SERVICE_WAIT: Duration = Duration::from_secs(60);
 /// 답 파일을 다시 보는 사이.
 const PROBE_POLL: Duration = Duration::from_secs(2);
+/// 밖에서 안 닿을 때 다시 묻기 전에 쉬는 때.
+const PROBE_PAUSE: Duration = Duration::from_secs(20);
 
 /// 진짜 윈도우의 연결 프로그램 서비스.
 pub struct WinCfHost {
@@ -75,8 +80,14 @@ impl CfHost for WinCfHost {
         let started = Instant::now();
         loop {
             match child.try_wait() {
-                // 끝 코드는 보지 않아요(판으로 판단해요).
-                Ok(Some(_)) => return Ok(()),
+                // 판이 바뀌었는지는 부른 쪽이 판으로 봐요. 여기서는 받기에 실패한 것만 가려요.
+                Ok(Some(status)) => {
+                    return if update_exit_ok(status.code()) {
+                        Ok(())
+                    } else {
+                        Err("exit".to_string())
+                    }
+                }
                 Ok(None) if started.elapsed() < UPDATE_WAIT => {
                     std::thread::sleep(Duration::from_millis(200))
                 }
@@ -87,6 +98,10 @@ impl CfHost for WinCfHost {
                 }
             }
         }
+    }
+
+    fn service_running(&self) -> bool {
+        service_state(&self.service) == Some("running")
     }
 
     fn stop_service(&self) -> Result<(), String> {
@@ -110,5 +125,9 @@ impl CfHost for WinCfHost {
         // 답이 없으면 부탁을 거둬요(늦게 답하지 않게).
         let _ = remove_probe_request(data_dir);
         None
+    }
+
+    fn pause(&self) {
+        std::thread::sleep(PROBE_PAUSE);
     }
 }

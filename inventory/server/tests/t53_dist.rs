@@ -695,6 +695,8 @@ fn menu3_tells_older_full_before_asking() {
         };
         let (text, r) = flow_from(&data, &found, &mut spy, |_| Ok(None));
         assert_eq!(r, Ok(()), "{answer:?}: {text}");
+        // 아직 바뀌지 않았어요. 그 폴더를 다시 쓸 수 있어서 지우라고 하지 않아요(설치 전 점검 SECPRIV-3).
+        assert!(!text.contains("내려받은 백업 폴더"), "{answer:?}: {text}");
         let (told, ask) = (text.find(&broken), text.find("바꿀까요"));
         assert!(
             told.is_some() && ask.is_some() && told < ask,
@@ -921,7 +923,11 @@ fn menu3_after_restart_tells_if_swap_failed() {
         (String::from_utf8(out).expect("UTF-8"), r)
     };
     let kept = r"예전 자료는 데이터 폴더의 db\before-restore-… 폴더에 그대로 있어요";
+    // 설치 전 점검 SECPRIV-3: 내려받은 백업은 누구나 여는 폴더에 남아요(매입가·연결 키가 들어 있어요). 되살아난 것을 본 뒤
+    // 지우라고 맨 끝에 말해요. 되살아나지 않았으면 그 폴더를 다시 써야 해서 말하지 않아요.
+    let clean = "되살아난 것을 확인했으면 내려받은 백업 폴더(db-…, delta-…, photos-…)를 지우고 휴지통을 비워요.";
     let (text, r) = say(true);
+    assert_eq!(text.lines().last(), Some(clean), "{text}");
     assert_eq!(r, Ok(()), "{text}");
     assert!(
         text.contains("되살렸어요. 설치 화면에서 확인해요"),
@@ -932,6 +938,7 @@ fn menu3_after_restart_tells_if_swap_failed() {
     assert_eq!(r, Ok(()), "{text}");
     assert!(text.contains("되살렸어요."), "{text}");
     assert!(!text.contains("before-restore"), "{text}");
+    assert_eq!(text.lines().last(), Some(clean), "{text}");
     // 이번에 다시 켜면서 새로 생겼으면 되살아나지 않은 것이에요.
     fs::create_dir_all(db_dir.join("restore-failed-20261219-101500")).expect("폴더");
     for had_db in [true, false] {
@@ -946,6 +953,11 @@ fn menu3_after_restart_tells_if_swap_failed() {
         assert!(!text.contains("되살렸어요"), "{text}");
         assert!(!text.contains("before-restore"), "{text}");
         assert!(!err.contains("before-restore"), "{err}");
+        let all = format!("{text}{err}");
+        assert!(
+            !all.contains("내려받은 백업 폴더") && !all.contains("휴지통"),
+            "{all}"
+        );
     }
     // 데이터 폴더에 db 폴더가 아직 없어도 돼요(빈 목록).
     let empty = tempfile::tempdir().expect("임시");

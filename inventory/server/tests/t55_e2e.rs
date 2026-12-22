@@ -885,7 +885,7 @@ mod win {
 
         // 11. 연결 프로그램 업데이트가 망가지면 되돌려요. 사본·상태 파일은 작업 폴더에 있고 D에는 없어요.
         let work = p.join("cfupdate").join(WORK_DIR);
-        let cf_update = |step: u8| {
+        let cf_update = |step: u8, code: i32| {
             let out = Command::new(p.join("cfupdate").join("goodphone-server.exe"))
                 .args(["cloudflared-update", "--data-dir"])
                 .arg(&d)
@@ -897,7 +897,7 @@ mod win {
             let text = String::from_utf8_lossy(&out.stdout).into_owned();
             ensure(
                 step,
-                out.status.code() == Some(0),
+                out.status.code() == Some(code),
                 format!("cloudflared-update: {text}"),
             );
             read_json(&work.join(STATE_FILE)).unwrap_or_else(|| fail(step, "결과 파일이 없어요"))
@@ -912,7 +912,7 @@ mod win {
             fake_cloudflared_bytes(&fake_bytes, "2026.2.0", false),
         )
         .unwrap_or_else(|e| fail(11, e));
-        let result = cf_update(11);
+        let result = cf_update(11, 0);
         ensure(
             11,
             result["result"] == json!("rolled_back"),
@@ -941,7 +941,7 @@ mod win {
         )
         .unwrap_or_else(|e| fail(12, e));
         door.fake.set_probe(true, 200, Some(&e2));
-        let result = cf_update(12);
+        let result = cf_update(12, 0);
         ensure(
             12,
             result["result"] == json!("updated"),
@@ -949,6 +949,28 @@ mod win {
         );
         let v = cf_version(12);
         ensure(12, v.contains("2026.3.0"), format!("판: {v}"));
+        // 못 받았으면(진짜처럼 끝 코드 10) '이미 새 판'이 아니라 실패로 적어 하루 뒤에 다시 해요(설치 전 점검 CFREAL-4).
+        let mark = cf_dir.join("fake-fail");
+        fs::write(&mark, b"").unwrap_or_else(|e| fail(12, e));
+        let result = cf_update(12, 1);
+        fs::remove_file(&mark).unwrap_or_else(|e| fail(12, e));
+        ensure(
+            12,
+            result["result"] == json!("failed") && result["why"] == json!("update"),
+            format!("결과: {result}"),
+        );
+        ensure(12, state(CF) == "running", "도는 서비스를 멈췄어요");
+        // 업데이트가 판은 그대로 두고 서비스만 멈춰 놓으면 다시 켜요(설치 전 점검 WINREAL-2).
+        let mark = cf_dir.join("fake-stop");
+        fs::write(&mark, b"").unwrap_or_else(|e| fail(12, e));
+        let result = cf_update(12, 0);
+        fs::remove_file(&mark).unwrap_or_else(|e| fail(12, e));
+        ensure(
+            12,
+            result["result"] == json!("current"),
+            format!("결과: {result}"),
+        );
+        wait_state(12, CF, "running", Duration::from_secs(10));
 
         // 13. 예약 작업을 SYSTEM으로 한 번 돌려요(검토 M10): `<P>`의 빈칸과 /TR 따옴표, 작업 폴더 권한을 진짜로
         // 거쳐요. 방금 업데이트해서 '때가 아님'(가게 시간이면 '바쁨')으로 끝나고, 그 줄을 작업 폴더 로그에 써요.

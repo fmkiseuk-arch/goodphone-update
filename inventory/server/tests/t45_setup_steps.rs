@@ -302,6 +302,28 @@ fn claim_rotates_once() {
     assert!(!ts.state.mode.not_active());
 }
 
+/// 입구의 `claim`은 됐는데 바로 뒤의 `hello`가 안 되면 답은 200에 `mode: "not_active"`이고 단추는 그대로예요. 설치 화면은
+/// 이 `mode`를 보고 '한 번 더 눌러요'라고 해요(검토 OPSSAFE-3). 말한 대로 다시 누르면 이어서 돼요.
+#[test]
+fn claim_with_late_hello_can_be_pressed_again() {
+    let ts = new_server(None);
+    let setup = ts.setup();
+    ts.door.set_mode(FakeMode::NotActive);
+    connect(&setup);
+    ts.door.set_op_mode("hello", FakeMode::NoAnswer);
+    let r = setup.post("/setup/api/claim", &json!({ "admin_pin": ADMIN_PIN }));
+    assert_eq!(r.status, 200);
+    assert_eq!(r.json(), json!({ "claimed": true, "mode": "not_active" }));
+    let v = setup.get("/setup/api/state").json();
+    assert_eq!(v["claim_button"], json!("new"), "{v}");
+    assert_eq!(v["door"]["state"], json!("unreachable"), "{v}");
+    ts.door.set_op_mode("hello", FakeMode::Normal);
+    let r = setup.post("/setup/api/claim", &json!({ "admin_pin": ADMIN_PIN }));
+    assert_eq!(r.json(), json!({ "claimed": true, "mode": "normal" }));
+    let v = setup.get("/setup/api/state").json();
+    assert_eq!(v["claim_button"], Value::Null, "{v}");
+}
+
 #[test]
 fn finish_refused_until_ready() {
     let ts = new_server(None);
@@ -764,6 +786,75 @@ fn restore_flow() {
     let p = ts2.setup().get("/setup/api/restore/progress");
     assert_eq!(p.status, 200);
     assert_eq!(p.json()["state"], json!("idle"));
+}
+
+/// 설치 전 점검 OPSSAFE-3: 고장 난 PC를 바꾸면서 ②의 [새로 시작]을 먼저 눌러도 [끝내기] 전에는 되살릴 수 있어요. 빈 서버의
+/// 백업이 아직 없어서, 판 번호를 안 골라도 옛 PC의 백업을 골라요.
+#[test]
+fn restore_after_new_start_picks_the_old_backup() {
+    let ts1 = new_server(None);
+    seed::place(&ts1, "본점", 0);
+    seed::batch(
+        &ts1,
+        "본점",
+        "stock",
+        &[("samsung", "8880011", None)],
+        "2026-12-04",
+    );
+    finished(&ts1);
+    let epoch1 = ts1.state.settings.epoch();
+
+    let ts2 = new_server(Some((&ts1.door, &ts1.clock)));
+    let setup2 = ts2.setup();
+    ts2.door.set_mode(FakeMode::NotActive);
+    assert_eq!(connect(&setup2).json()["result"], json!("not_active"));
+    assert_eq!(
+        setup2.get("/setup/api/state").json()["claim_button"],
+        json!("new")
+    );
+    let r = setup2.post("/setup/api/claim", &json!({ "admin_pin": ADMIN_PIN }));
+    assert_eq!(r.status, 200);
+    let v = setup2.get("/setup/api/state").json();
+    assert_eq!(v["claim_button"], Value::Null);
+    assert_eq!(v["setup_done"], json!(false));
+    // 설치 화면은 이 두 값으로 되살리기 칸을 계속 보여요.
+    assert_eq!(v["door_set"], json!(true));
+    assert_eq!(v["door"]["state"], json!("ok"));
+    let r = setup2.post(
+        "/setup/api/restore/list",
+        &json!({ "admin_pin": ADMIN_PIN }),
+    );
+    assert_eq!(r.status, 200);
+    let list = r.json();
+    let epochs = list["epochs"].as_array().expect("판 번호들");
+    assert_eq!(epochs.len(), 1, "{list}");
+    assert_eq!(epochs[0]["epoch"], json!(epoch1));
+    // 화면이 빈 백업을 알아보게 쓰는 크기.
+    assert!(
+        epochs[0]["fulls"][0]["total_size"]
+            .as_u64()
+            .is_some_and(|n| n > 0),
+        "{list}"
+    );
+    let r = setup2.post(
+        "/setup/api/restore/start",
+        &json!({ "admin_pin": ADMIN_PIN, "epoch": null }),
+    );
+    assert_eq!(r.status, 200);
+    assert_eq!(r.json()["pick"]["epoch"], json!(epoch1));
+    wait_until("다시 켜기 요청", Duration::from_secs(30), || {
+        ts2.state.core.exit_requested() == Some(3)
+    });
+    let ts2 = ts2.restart();
+    let v = ts2.setup().get("/setup/api/state").json();
+    assert!(v["restored_at"].is_i64(), "{v}");
+    assert_eq!(v["setup_done"], json!(false));
+    let numbers: Vec<String> = ts2.read(|c| {
+        let mut stmt = c.prepare("SELECT number FROM units").expect("문");
+        let rows = stmt.query_map([], |r| r.get(0)).expect("읽기");
+        rows.collect::<Result<_, _>>().expect("줄")
+    });
+    assert_eq!(numbers, ["8880011"]);
 }
 
 #[test]

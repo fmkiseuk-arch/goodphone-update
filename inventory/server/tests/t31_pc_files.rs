@@ -2,9 +2,13 @@
 //! 답에 CSP·`nosniff`·`no-store`가 붙어요. 모르는 파일은 404 JSON이에요. 화면 파일에는 HTML 끼워 넣기·인라인
 //! 스크립트·바깥 주소가 없고, 디스크의 `pc/` 파일과 내장 파일이 바이트까지 같아요.
 
+use goodphone_server::db::settings;
 use goodphone_server::pc::files::{ADDR_CSP, CSP, FILES, POSTCODE_JS};
 use goodphone_server::testkit::{Resp, TestServer};
+use serde_json::{json, Value};
 use std::collections::BTreeSet;
+use std::io::{Read, Write};
+use std::net::TcpStream;
 use std::path::Path;
 
 const APP_SCRIPT: &str = r#"<script type="module" src="/pc/app.js"></script>"#;
@@ -12,6 +16,17 @@ const APP_SCRIPT: &str = r#"<script type="module" src="/pc/app.js"></script>"#;
 fn header(r: &Resp, name: &str) -> String {
     r.header(name)
         .unwrap_or_else(|| panic!("머리글 {name}이 없어요(상태 {})", r.status))
+}
+
+/// 머리글을 글 그대로 보내고(같은 이름 둘도 돼요) 답을 통째로 읽어요.
+fn raw_get(ts: &TestServer, path: &str, headers: &str) -> String {
+    let addr = ts.base.strip_prefix("http://").expect("서버 주소");
+    let mut s = TcpStream::connect(addr).expect("연결");
+    let ask = format!("GET {path} HTTP/1.1\r\nHost: {addr}\r\n{headers}Connection: close\r\n\r\n");
+    s.write_all(ask.as_bytes()).expect("보내기");
+    let mut text = String::new();
+    s.read_to_string(&mut text).expect("읽기");
+    text
 }
 
 /// 화면 파일 답의 공통 머리글.
@@ -46,6 +61,74 @@ fn pc_page_headers() {
     assert_file_headers(&http.get("/pc/icon.svg"), "image/svg+xml");
     let index = FILES.iter().find(|f| f.path == "index.html").unwrap();
     assert_eq!(http.get("/pc").body, index.bytes);
+}
+
+/// 설치 전 점검 CFREAL-6: 밖에서 `http://`로 연 화면(클라우드플레어가 `X-Forwarded-Proto: http`로 알려요)은 https 공개
+/// 주소로 보내요. 그대로 주면 비밀번호가 잠기지 않은 채 나가고 로그인도 안 돼요. 공개 주소가 아직 없거나(설치 전) 전달
+/// 머리글이 없으면(이 PC에서 127.0.0.1로 연 것) 지금까지와 똑같아요.
+#[test]
+fn pc_page_moves_http_visitors_to_https() {
+    let ts = TestServer::start();
+    let http = ts.http();
+    let public = |url: Value| {
+        ts.write(|tx| settings::set_json(tx, "public_url", &url))
+            .expect("공개 주소");
+        ts.run(ts.state.settings.reload(&ts.state.db))
+            .expect("설정 다시 읽기");
+    };
+    let hsts = "strict-transport-security";
+    let plain = |r: &Resp, what: &str| {
+        assert_file_headers(r, "text/html; charset=utf-8");
+        assert!(r.header(hsts).is_none(), "{what}");
+        assert!(r.header("location").is_none(), "{what}");
+    };
+    let by = |proto: &str| http.with_header("x-forwarded-proto", proto);
+    // 설치 전(공개 주소 없음)과 https가 아닌 공개 주소(시험용): 무엇이 붙어 와도 그대로예요.
+    for url in [Value::Null, json!("http://127.0.0.1:47180")] {
+        public(url.clone());
+        for path in ["/pc", "/pc/"] {
+            plain(&http.get(path), &format!("{url} {path}"));
+            for proto in ["http", "https"] {
+                plain(&by(proto).get(path), &format!("{url} {path} {proto}"));
+            }
+        }
+    }
+    public(json!("https://inv.example.com"));
+    for path in ["/pc", "/pc/"] {
+        // 이 PC에서 연 것과 모르는 값은 그대로예요.
+        plain(&http.get(path), path);
+        for proto in ["", "HTTP", "http, https", "https, http", "ws"] {
+            plain(&by(proto).get(path), &format!("{path} {proto:?}"));
+        }
+        // 같은 머리글이 둘이면 어느 쪽인지 몰라서 그대로예요.
+        let two = "X-Forwarded-Proto: http\r\nX-Forwarded-Proto: https\r\n";
+        let text = raw_get(&ts, path, two);
+        assert!(text.starts_with("HTTP/1.1 200 "), "{path}");
+        assert!(!text.to_ascii_lowercase().contains(hsts), "{path}");
+        // http로 온 사람만 보내요. http 답에는 HSTS를 붙이지 않아요(브라우저도 받지 않아요).
+        let r = by("http").get(path);
+        assert_eq!(r.status, 308, "{path}");
+        assert_eq!(header(&r, "location"), "https://inv.example.com/pc");
+        assert!(r.body.is_empty(), "{path}");
+        assert!(r.header(hsts).is_none(), "{path}");
+        assert_eq!(header(&r, "x-content-type-options"), "nosniff");
+        assert_eq!(header(&r, "cache-control"), "no-store");
+        // https로 온 사람은 화면 그대로 + 다음부터 이 주소는 https로만(홈페이지가 같이 쓰는 도메인은 건드리지 않아요).
+        let r = by("https").get(path);
+        assert_file_headers(&r, "text/html; charset=utf-8");
+        assert_eq!(header(&r, hsts), "max-age=2592000", "{path}");
+        assert!(r.header("location").is_none(), "{path}");
+    }
+    // 화면 파일 · 앱 · PC API는 그대로예요(앱은 늘 https 주소를 써요).
+    for path in ["/pc/app.js", "/api/v1/hello", "/pc/api/me"] {
+        let want = http.get(path).status;
+        for proto in ["http", "https"] {
+            let r = by(proto).get(path);
+            assert_eq!(r.status, want, "{path} {proto}");
+            assert!(r.header(hsts).is_none(), "{path} {proto}");
+            assert!(r.header("location").is_none(), "{path} {proto}");
+        }
+    }
 }
 
 /// 사장님 기본 검사 ⑥: 택배주소 찾기 창은 다음 주소 검색 스크립트 하나만 바깥에서 받고, 서버 주소·폼 보내기·

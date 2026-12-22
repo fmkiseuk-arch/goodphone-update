@@ -37,10 +37,18 @@ pub const EVERY_MS: i64 = 2_419_200_000;
 pub const RETRY_MS: i64 = 86_400_000;
 /// `probe` 답을 기다리는 가장 긴 때.
 pub const PROBE_WAIT: Duration = Duration::from_secs(180);
+/// 새 판으로 다시 켠 뒤 밖에서 닿는지 물어보는 가장 많은 횟수(사이는 `CfHost::pause`).
+pub const PROBE_TRIES: u32 = 8;
 /// 이보다 오래된 부탁은 답하지 않고 지워요(10분).
 pub const REQUEST_FRESH_MS: i64 = 600_000;
 /// `<P>\cfupdate\` 안의 작업 폴더 이름.
 pub const WORK_DIR: &str = "work";
+
+/// `<exe> update`의 끝 코드가 성공인지: 0(새 판이 없어요)과 11(바꿨어요)만 성공이에요. 못 받으면 10이에요(설치 전 점검
+/// CFREAL-4: 안 보면 인터넷이 끊긴 날도 '이미 새 판'으로 적어 28일 뒤에야 다시 해요). 판이 바뀌었는지는 판으로 봐요.
+pub fn update_exit_ok(code: Option<i32>) -> bool {
+    matches!(code, Some(0 | 11))
+}
 
 /// 업데이트가 하는 바깥 일(진짜는 윈도우 서비스·레지스트리, 시험은 가짜).
 pub trait CfHost {
@@ -48,13 +56,17 @@ pub trait CfHost {
     /// 연결 프로그램 exe(서비스가 없으면 `None`).
     fn exe(&self) -> Option<PathBuf>;
     fn version(&self, exe: &Path) -> Option<String>;
-    /// `<exe> update`(5분).
+    /// `<exe> update`(5분). 끝 코드가 성공(`update_exit_ok`)이 아니면 `Err`.
     fn run_update(&self, exe: &Path) -> Result<(), String>;
+    /// 서비스가 지금 실행 중인지(못 물으면 거짓).
+    fn service_running(&self) -> bool;
     fn stop_service(&self) -> Result<(), String>;
     /// 60초 안에 실행 중이 되고 5초 뒤에도 실행 중이어야 `Ok`.
     fn start_service(&self) -> Result<(), String>;
     /// 부탁 파일 → 답 파일. `None` = 3분 안에 답 없음.
     fn probe(&self, data_dir: &Path) -> Option<bool>;
+    /// 다음 `probe`까지 쉬어요(20초).
+    fn pause(&self);
 }
 
 /// 한 번 돈 결과.
@@ -171,6 +183,17 @@ fn rollback_left(work_dir: &Path) -> Option<(String, String)> {
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-');
     plain.then(|| (from.to_string(), to.to_string()))
+}
+
+/// 앞 번에 업데이트가 멈춰 둔 서비스를 다시 켜지 못했는지(`failed`·`service`). 그때는 다음 번 처음부터 멈춰 있어도 다시
+/// 켜 봐요(설치 전 점검 WINREAL-2).
+fn left_stopped(work_dir: &Path) -> bool {
+    let why = || {
+        let v: Value =
+            serde_json::from_str(&fs::read_to_string(work_dir.join(STATE_FILE)).ok()?).ok()?;
+        Some(v.get("result")?.as_str()? == "failed" && v.get("why")?.as_str()? == "service")
+    };
+    why().unwrap_or(false)
 }
 
 /// 결과를 상태 파일과 로그에 남겨요.
@@ -345,16 +368,28 @@ pub fn run(host: &dyn CfHost, data_dir: &Path, work_dir: &Path, force: bool) -> 
             return r;
         }
     };
-    // 6. 업데이트.
+    // 6. 업데이트. 진짜 `cloudflared update`는 새 판이 있으면 서비스를 스스로 멈추고 파일을 바꾼 뒤 바로 켜요.
+    let was_running = host.service_running() || left_stopped(work_dir);
     let updated = host.run_update(&exe);
     let to = host.version(&exe);
     let (r, to_text) = match to {
         Some(to) if to == from => {
-            if updated.is_err() {
-                (CfResult::Failed("update"), to)
-            } else {
-                (CfResult::Current(from.clone()), to)
+            // 설치 전 점검 WINREAL-2: 파일을 못 바꾸고 켜기도 너무 이르면, 판은 그대로인데 서비스가 멈춘 채 남아 밖에서
+            // 서버에 닿지 못해요. 전에 돌던 서비스가 멈춰 있으면 다 멈추기를 기다려 다시 켜요(전부터 멈춰 있던 것은
+            // 사람이 멈춘 것일 수 있어서 켜지 않아요).
+            let mut back = Ok(());
+            if was_running && !host.service_running() {
+                let _ = host.stop_service();
+                back = host.start_service();
             }
+            let r = if back.is_err() {
+                CfResult::Failed("service")
+            } else if updated.is_err() {
+                CfResult::Failed("update")
+            } else {
+                CfResult::Current(from.clone())
+            };
+            (r, to)
         }
         // 판을 못 읽으면 바뀐 exe가 망가진 것이에요: 되돌려요.
         None => (
@@ -366,7 +401,7 @@ pub fn run(host: &dyn CfHost, data_dir: &Path, work_dir: &Path, force: bool) -> 
             let restarted = host.stop_service().and_then(|()| host.start_service());
             let r = match restarted {
                 Err(_) => roll_back(host, &exe, &copy, &from, &to, "service"),
-                Ok(()) => match host.probe(data_dir) {
+                Ok(()) => match probe_outside(host, data_dir) {
                     Some(true) => CfResult::Updated {
                         from: from.clone(),
                         to: to.clone(),
@@ -380,6 +415,21 @@ pub fn run(host: &dyn CfHost, data_dir: &Path, work_dir: &Path, force: bool) -> 
     };
     record(&log, work_dir, now, &r, &from, &to_text);
     r
+}
+
+/// 밖에서 닿는지(8번): 닿을 때까지 쉬어 가며 `PROBE_TRIES`번 묻고, 끝내 안 되면 마지막 답이에요. 새 판의 연결 프로그램이
+/// 밖에 이어지는 데 1~2분 걸릴 수 있어서(UDP가 막힌 곳은 몇 번 해 본 뒤 HTTP/2로 바꿔요) 한 번만 묻고 되돌리면 새 판을
+/// 영영 못 깔아요(설치 전 점검 CFREAL-3).
+fn probe_outside(host: &dyn CfHost, data_dir: &Path) -> Option<bool> {
+    let mut last = host.probe(data_dir);
+    for _ in 1..PROBE_TRIES {
+        if last == Some(true) {
+            break;
+        }
+        host.pause();
+        last = host.probe(data_dir);
+    }
+    last
 }
 
 /// 되돌림(9번): 멈춤 → 사본을 exe 자리에 → 시작. 하나라도 안 되면 `Failed("rollback")`. 사본을 제자리에 두지 못해도
