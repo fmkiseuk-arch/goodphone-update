@@ -1,7 +1,7 @@
 // 로그인 화면과 공용 폰의 이름·비밀번호 시트(askPerson). 실패하면 그 글을 보이고 비밀번호 칸을 비워요. 저절로 다시 보내지 않아요.
 // 관리자 승인을 기다리는 동안은 이름·비밀번호 칸을 숨기고 어디서 승인하는지 보여요(화면 U4).
 import { call } from './api.js';
-import { $, fill, h, say, show } from './dom.js';
+import { $, fill, h, say, sheetStep, show } from './dom.js';
 
 export const WAITING = '로그인하는 중이에요. 같은 매장 폰이 같이 로그인하면 차례로 해서 1분까지 걸릴 수 있어요.';
 const WAIT_EVERY_MS = 30_000;
@@ -103,7 +103,8 @@ async function submit() {
   }
 }
 
-export function showLogin() {
+/** 로그인 화면. `note`는 로그인이 저절로 끝난 까닭(main.js)이에요: 재고 쪽을 못 열었거나 승인을 기다리는 중이면 그 글이 먼저예요. */
+export function showLogin(note = '') {
   show('inv-login');
   if (app && app.off) {
     say($('login-msg'), app.off);
@@ -111,6 +112,7 @@ export function showLogin() {
     return;
   }
   if (app && app.status && app.status.waiting && !waitTimer) resumeWaiting();
+  else if (note && !waitTimer && !busy) say($('login-msg'), note);
 }
 
 export function initLogin(a) {
@@ -162,8 +164,13 @@ export function askPerson(batchId, text = PERSON_TEXT) {
   recentNames();
   say(msg, '');
   sheet.hidden = false;
+  // 앞에서 닫은 시트의 로그인이 아직 답을 기다려도 이 시트의 [확인]은 눌려요.
+  ok.disabled = false;
+  sheetStep();
   return new Promise((resolve) => {
+    let open = true;
     const close = (v) => {
+      open = false;
       sheet.hidden = true;
       ok.removeEventListener('click', go);
       cancel.removeEventListener('click', stop);
@@ -180,14 +187,17 @@ export function askPerson(batchId, text = PERSON_TEXT) {
       say(msg, WAITING, 'wait');
       try {
         const r = await call('inv_login', { name, pin, batchId });
+        // 기다리는 사이 닫았으면 늦은 답은 버려요: 그 뒤에 새로 연 시트를 닫거나 적던 것을 지우지 않아요.
+        if (!open) return;
         $('person-pin').value = '';
         if (r.state === 'ok') close(r.me);
         else say(msg, r.message, 'wait');
       } catch (e) {
+        if (!open) return;
         say(msg, failText(e));
         $('person-pin').value = '';
       } finally {
-        ok.disabled = false;
+        if (open) ok.disabled = false;
       }
     }
     function stop() {

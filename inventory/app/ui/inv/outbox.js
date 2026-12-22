@@ -1,7 +1,7 @@
 // 보내기 대기: 아직 서버가 받지 않은 줄(입고 묶음·[찍어서 처리]의 일; 보내는 중·고칠 것 있음·넘김)마다 상태·서버 글·고치는 단추
 // (inv_outbox의 actions 그대로). 일 줄은 Rust가 준 제목(title)을 쓰고, 넘긴 일은 단추 없는 회색 줄이에요.
 import { call } from './api.js';
-import { $, confirmTwice, fill, h, say, show, when } from './dom.js';
+import { $, confirmTwice, fill, h, say, show, showing, when } from './dom.js';
 import { askPerson } from './login.js';
 
 const HOLD = {
@@ -11,14 +11,19 @@ const HOLD = {
 
 let app = null;
 
+/** 상태를 새로 받고, 보내기 대기를 아직 보고 있으면 다시 그려요. 답이 늦는 사이에 [상담] 같은 다른 화면으로 갔으면 그 화면은 그대로 둬요(APPSTOCK-6). */
+async function redraw() {
+  await app.refresh();
+  if (showing() === 'inv-outbox') await openOutbox();
+}
+
 /** 단추 하나의 일: 됐으면 목록을 다시 그려요. 실패면 그 글. */
 async function run(row, action, msgEl) {
   say(msgEl, '하는 중이에요…', 'wait');
   try {
     await call('inv_fix', { batchId: row.batch_id, action });
     say(msgEl, '');
-    await app.refresh();
-    await openOutbox();
+    await redraw();
     return true;
   } catch (e) {
     say(msgEl, e.message);
@@ -74,7 +79,8 @@ async function backToDraft(row, msgEl) {
   const r = await run(row, 'BackToDraft', msgEl);
   if (r !== true) return;
   const d = await call('inv_draft_get').catch(() => null);
-  if (d) await app.openDraft(d);
+  // 그 사이에 다른 화면으로 갔으면 열지 않아요. 그 입고는 첫 화면의 하던 일에 있어요.
+  if (d && showing() === 'inv-outbox') await app.openDraft(d);
 }
 
 /** 보내는 중이었거나 서버에 갔을 수도 있는 입고(inv_outbox의 maybe_on_pc)를 버릴 때 붙이는 글. */
@@ -141,8 +147,7 @@ function rowCard(row, status) {
       onclick: async () => {
         if (await askPerson(row.batch_id)) {
           await call('inv_pump').catch(() => {});
-          await app.refresh();
-          await openOutbox();
+          await redraw();
         }
       },
     }, '이름·비밀번호 넣기');

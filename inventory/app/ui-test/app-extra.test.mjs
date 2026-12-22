@@ -216,7 +216,7 @@ function fakeSheet() {
   const els = {
     'confirm-sheet': node(), 'confirm-text': node(), 'btn-confirm-ok': node('확인'), 'btn-confirm-cancel': node('취소'),
   };
-  globalThis.document = { getElementById: (id) => els[id] || null };
+  globalThis.document = { getElementById: (id) => els[id] || null, querySelectorAll: () => [] };
   return (id) => els[id];
 }
 

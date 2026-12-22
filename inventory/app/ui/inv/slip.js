@@ -1043,3 +1043,14 @@ function newCustomer() {
   slipClear('all');
   openPanel();
 }
+
+/**
+ * 로그인이 저절로 끝나(열쇠가 없어짐) 접수 칸을 지울 때, 로그인 화면의 까닭 뒤에 붙일 말(main.js, PC outNoteWithUnsure와 같은 글, 전체
+ * 점검 APPSALE-4): 적던 것이 있었으면 지워졌다고, 보낸 접수가 들어갔을 수 있으면(보내는 중 · 답을 못 받음) [내 접수]부터 보라고 해요.
+ * 없으면 ''. 무엇이 있었는지 봐야 해서 지우기 전에 불러요. 손님 값은 넣지 않아요.
+ */
+export function slipOutNote() {
+  const unsure = SL.busy || SL.stage === 'fail' || SL.unsure || (SL.idleNote && SL.idleUnsure);
+  return (slipDirty() ? ' 적던 접수가 있었다면 지워졌어요.' : '')
+    + (unsure ? ' 보낸 접수가 들어갔을 수 있으니 다시 적기 전에 [내 접수]에서 먼저 확인해 주세요.' : '');
+}

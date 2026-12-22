@@ -20,6 +20,16 @@ let busy = false;
 let round = null;
 /** 결과의 없는 것 줄(모델 차례) `[{line, unit:{brand, number}}]`: 다시 찾기 표시를 붙여요. */
 let missing = [];
+/** 앞에서 받은 위치·거래처 목록(다시 열 때 답을 기다리지 않고 바로 그려요). */
+let lists = null;
+/** 화면을 연 차례: 늦게 온 목록의 답이 그 뒤에 다시 연 화면을 건드리지 않게 봐요(APPSTOCK-4). */
+let openGen = 0;
+/** 마지막으로 받기 시작한 목록(loadLists, 고르기를 새로 채우는 것까지): [끝내기]가 위치 이름을 물음에 넣으려고 기다려요. */
+let listing = null;
+/** 지금의 busy가 [끝내기]가 위치 이름을 기다리는 것인가요: 화면을 다시 열면 풀어요. */
+let naming = false;
+const LISTS_WAIT = '목록을 받는 중이에요…';
+const PLACE_WAIT = '고른 위치(이름을 아직 못 받았어요)';
 
 const sameUnit = (a, b) => !!a && !!b && a.brand === b.brand && String(a.number).trim().toUpperCase() === String(b.number).trim().toUpperCase();
 /** 찍기 결과의 번호 수(같은 번호는 한 번). */
@@ -44,7 +54,7 @@ function renderDraft() {
   if (has) {
     place.value = String(draft.place_id);
     supplier.value = draft.supplier_id == null ? '' : String(draft.supplier_id);
-  }
+  } else if (!lists) fillSelects(); // 끝난 조사의 '고른 위치' 줄을 치워요: 이름도 모르는 위치로 새 조사를 시작하지 않게요
   const n = has ? (draft.units || []).length : 0;
   const count = $('stocktake-count');
   count.textContent = has ? `찍은 수 ${n}` : '';
@@ -103,24 +113,28 @@ async function setPlace() {
   }
 }
 
-/** 위치(기본: 근무 매장, 모르면 '위치를 골라 주세요')·거래처(`전체` + 목록) 고르기를 채워요. */
-async function fillSelects() {
-  let lists = null;
-  try {
-    lists = await call('inv_lists');
-  } catch (e) {
-    say($('stocktake-msg'), `위치 목록을 받지 못했어요: ${e.message}`);
-  }
+/**
+ * 위치(기본: 근무 매장, 모르면 '위치를 골라 주세요')·거래처(`전체` + 목록) 고르기를 채워요. 하던 조사가 있으면 그 값이에요.
+ * `keep`이면 목록만 바꾸고 지금 고른 값은 그대로 둬요(늦게 온 목록이 그 사이에 고른 위치를 되돌리지 않게, APPSTOCK-4).
+ * 목록을 아직 못 받았으면 하던 조사가 고른 것을 한 줄로 둬요(빈 칸이나 '전체'로 보이지 않게).
+ */
+function fillSelects(keep = false) {
+  const place = $('stocktake-place');
+  const supplier = $('stocktake-supplier');
+  const [placeNow, supplierNow] = keep ? [place.value, supplier.value] : ['', ''];
   const places = (lists && lists.places) || [];
   const suppliers = (lists && lists.suppliers) || [];
   const me = app.status && app.status.me;
   const here = (me && me.work && me.work.place_id) || (me && me.default_place_id);
   const known = here != null && places.some((p) => p.place_id === here);
   // 근무 매장도 소속 매장도 모르면 목록의 첫 매장을 저절로 고르지 않아요: 빈 칸을 두고 고르게 해요.
-  fill($('stocktake-place'), known ? null : h('option', { value: '' }, '위치를 골라 주세요'),
-    places.map((p) => h('option', { value: String(p.place_id) }, p.name)));
-  fill($('stocktake-supplier'), h('option', { value: '' }, '전체'), suppliers.map((s) => h('option', { value: String(s.supplier_id) }, s.name)));
-  $('stocktake-place').value = known ? String(here) : '';
+  fill(place, known ? null : h('option', { value: '' }, '위치를 골라 주세요'),
+    places.map((p) => h('option', { value: String(p.place_id) }, p.name)),
+    draft && !lists ? h('option', { value: String(draft.place_id) }, PLACE_WAIT) : null);
+  fill(supplier, h('option', { value: '' }, '전체'), suppliers.map((s) => h('option', { value: String(s.supplier_id) }, s.name)),
+    draft && draft.supplier_id != null && !lists ? h('option', { value: String(draft.supplier_id) }, '고른 거래처(이름을 아직 못 받았어요)') : null);
+  place.value = draft ? String(draft.place_id) : placeNow || (known ? String(here) : '');
+  supplier.value = draft ? String(draft.supplier_id ?? '') : supplierNow;
 }
 
 /** 없는 것 묶음: 줄은 모델 차례, 그 아래 [없는 것 다시 찾기]·[찾은 것 알리기]·알림 글. */
@@ -344,9 +358,23 @@ async function finish() {
     return;
   }
   say(msg, '');
-  // 어느 매장을 끝내는지 물음에 보여요(초안의 위치 이름. 목록을 못 받아 이름을 모르면 빼요).
-  const placeOption = [...$('stocktake-place').options].find((o) => o.value === String(draft.place_id));
-  const where = placeOption ? `${placeOption.textContent} · ` : '';
+  // 어느 매장을 끝내는지 물음에 보여요(초안의 위치 이름). 이름을 아직 모르면 받는 중인 목록을 기다렸다가 물어요: 끝내 못 받았으면
+  // 못 받았다고 말해요(APPSTOCK-4).
+  if (!lists) {
+    const mine = openGen;
+    let err = null;
+    busy = naming = true;
+    say(msg, '위치 이름을 받는 중이에요…', 'wait');
+    try {
+      err = await listing;
+    } finally {
+      if (mine === openGen) busy = naming = false;
+    }
+    if (mine !== openGen || showing() !== 'inv-stocktake' || !draft) return; // 그 사이에 나갔어요
+    say(msg, err || '');
+  }
+  const place = lists ? (lists.places || []).find((p) => p.place_id === draft.place_id) : { name: PLACE_WAIT };
+  const where = place ? `${place.name} · ` : '';
   if (!(await confirmOnce(`${where}찍은 ${n}대로 재고조사를 끝낼까요?`))) return;
   const me = app.status && app.status.me;
   if (me && me.device && me.device.shared && !(await askPerson(draft.stocktake_id, PERSON_TEXT))) return;
@@ -379,22 +407,53 @@ async function drop() {
   renderDraft();
 }
 
-/** 재고조사 화면을 열어요: 하던 조사가 있으면 그대로, 없으면 지난 결과를 보여요. */
-export async function openStocktake() {
+/**
+ * 재고조사 화면을 열어요: 하던 조사가 있으면 그대로, 없으면 지난 결과를 보여요.
+ * `note`(찍다가 꺼진 목록의 알림)는 화면과 같이 `at` 줄(그 줄이 없으면 위 글 줄)에 보여요: 목록을 기다렸다 보이면 단추가 먼저 눌려서 못 보거나
+ * 새로 찍은 결과를 덮어요(APPSTOCK-4).
+ */
+export async function openStocktake(note = '', at = 'stocktake-msg') {
+  const msg = $('stocktake-msg');
+  const mine = ++openGen;
+  if (naming) busy = naming = false; // 나가기 전의 [끝내기]를 기다리지 않고 단추가 바로 눌려요
   show('inv-stocktake');
-  say($('stocktake-msg'), '');
+  say(msg, '');
   renderResult(null);
-  await fillSelects();
   try {
     draft = await call('inv_stocktake_get');
   } catch (e) {
     draft = null;
-    say($('stocktake-msg'), e.message);
+    say(msg, e.message);
   }
+  // 하던 조사·지난 결과와 고르기는 앞에서 받은 목록으로 바로 그리고, 새 목록이 오면 고르는 목록만 바꿔요(APPSTOCK-4).
+  fillSelects();
   renderDraft();
-  if (draft) return;
-  renderResult(await call('inv_stocktake_last').catch(() => null));
+  if (!draft) renderResult(await call('inv_stocktake_last').catch(() => null));
+  if (note) say($(at) || msg, note);
   if (missing.length) renderRefind(await call('inv_stocktake_refind_view').catch(() => null));
+  if (!lists && !msg.textContent) say(msg, LISTS_WAIT, 'wait');
+  listing = loadLists(mine, note);
+  await listing;
+}
+
+/**
+ * 새 목록을 받아 고르는 목록만 바꿔요. 답이 늦는 사이에 나갔거나 다시 열었으면(`mine`) 그 화면은 그대로 둬요(APPSTOCK-4).
+ * 못 받았으면 그 글을 돌려줘요. 위 글 줄에 `note`가 아직 보이면 가리지 않고 같이 보여요.
+ */
+async function loadLists(mine, note) {
+  const msg = $('stocktake-msg');
+  const had = JSON.stringify(lists);
+  let err = null;
+  try {
+    lists = await call('inv_lists');
+  } catch (e) {
+    err = `위치 목록을 받지 못했어요: ${e.message}`;
+  }
+  if (mine !== openGen || showing() !== 'inv-stocktake') return err;
+  if (err) say(msg, note && msg.textContent === note ? `${note} · ${err}` : err);
+  else if (msg.textContent === LISTS_WAIT) say(msg, '');
+  if (JSON.stringify(lists) !== had) fillSelects(true);
+  return err;
 }
 
 /**
@@ -419,11 +478,8 @@ export async function resumeStocktakeScan() {
     err = e;
     if (live && (e.code === 'too_many' || e.code === 'no_stocktake')) gp0().ack(live.ack);
   }
-  return async () => {
-    await openStocktake();
-    const note = [err && err.message, lost].filter(Boolean).join(' · '); // 붙이기 오류를 못 꺼낸 목록 알림이 가리지 않게
-    if (note) say($('stocktake-msg'), note);
-  };
+  const note = [err && err.message, lost].filter(Boolean).join(' · '); // 붙이기 오류를 못 꺼낸 목록 알림이 가리지 않게
+  return () => openStocktake(note);
 }
 
 /**
@@ -446,12 +502,8 @@ export async function resumeRefindScan() {
     err = e;
   }
   if (live) gp0().ack(live.ack);
-  return async () => {
-    await openStocktake();
-    const note = [err && err.message, lost].filter(Boolean).join(' · ');
-    if (note && $('refind-msg')) say($('refind-msg'), note);
-    else if (note) say($('stocktake-msg'), note);
-  };
+  const note = [err && err.message, lost].filter(Boolean).join(' · ');
+  return () => openStocktake(note, 'refind-msg');
 }
 
 export function initStocktake(a) {

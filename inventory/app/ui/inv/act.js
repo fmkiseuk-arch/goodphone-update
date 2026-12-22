@@ -33,6 +33,11 @@ let lookGen = 0;
 /** 단추 글에서 ` k대`(줄의 일부)를 뺀 글. */
 const baseLabel = (b) => b.label.replace(/ \d+대$/, '');
 const sameUnit = (a, b) => a.brand === b.brand && a.number === b.number;
+/** 보내기 대기에 넣은 줄의 글. 앱이 옛 판이라 서버가 안 받으면 연결돼도 못 보내요(APPSTOCK-9). 상태를 새로 받은 뒤에 불러요. */
+function queued(kind) {
+  const text = kind === 'send' ? QUEUED_SEND : QUEUED;
+  return app.status && app.status.update_needed ? text.replace('연결되면', '앱을 업데이트하면') : text;
+}
 const bare = (u) => ({ brand: u.brand, number: u.number });
 
 async function saveDraft() {
@@ -166,8 +171,11 @@ function askInBox(box, msgEl, field, input, goText, read, above = null) {
   });
 }
 
-/** [다른 매장으로 보내기]의 받을 곳(위치 목록에서 일하는 곳을 뺀 것): `{id, name}`, [취소]면 null. */
-async function pickPlace(box, msgEl) {
+/**
+ * [다른 매장으로 보내기]의 받을 곳(위치 목록에서 일하는 곳을 뺀 것): `{id, name}`, [취소]면 null. 개통실·공용 폰은 보기에 일하는 곳이
+ * 없어서 그 줄의 지금 위치(`row.place`)를 빼요: 지금 있는 곳을 고르면 서버가 거절해요(전체 점검 SRVSTOCK-2). 둘 다 없으면(옛 답) 모두 보여요.
+ */
+async function pickPlace(box, msgEl, row) {
   let lists;
   try {
     lists = await call('inv_lists');
@@ -175,7 +183,7 @@ async function pickPlace(box, msgEl) {
     say(msgEl, `위치 목록을 받지 못했어요: ${e.message}`);
     return null;
   }
-  const here = view && view.place ? view.place.place_id : null;
+  const here = view && view.place ? view.place.place_id : row.place;
   const places = (lists.places || []).filter((p) => p.place_id !== here);
   const sel = h('select', {}, h('option', { value: '' }, '받을 곳을 골라 주세요'), places.map((p) => h('option', { value: p.place_id }, p.name)));
   return askInBox(box, msgEl, '받을 곳', sel, '보내기', () => {
@@ -235,7 +243,7 @@ function showResult(b, r, ctx) {
     fill(ctx.buttons, drop);
   } else {
     fill(ctx.buttons);
-    say(ctx.msgEl, b.kind === 'send' ? QUEUED_SEND : QUEUED, '');
+    say(ctx.msgEl, queued(b.kind), '');
   }
 }
 
@@ -266,8 +274,8 @@ async function dropBlocked(b, row, ctx) {
     const left = b.units.filter((u) => !((row.fix && row.fix.units) || []).some((x) => x && sameUnit(x, u)));
     await reloadExpect(b);
     renderExpect();
-    showResult({ ...b, units: left }, { row: now }, ctx);
     await app.refresh();
+    showResult({ ...b, units: left }, { row: now }, ctx);
   } catch (e) {
     say(ctx.msgEl, e.message);
   }
@@ -279,7 +287,7 @@ async function press(b, ctx) {
   let to = null;
   let reason = null;
   if (b.kind === 'send') {
-    to = await pickPlace(ctx.box, ctx.msgEl);
+    to = await pickPlace(ctx.box, ctx.msgEl, ctx.row);
     if (to === null) return;
   }
   if (b.reason) {
@@ -305,10 +313,10 @@ async function press(b, ctx) {
     doneAny = true;
     setMore();
     renderExpect();
+    await app.refresh();
     showResult(b, r, ctx);
     // 공용 폰: 그 일 열쇠는 이 일 하나에만 써요. 같이 받은 다른 줄은 다시 물어요.
     if (ctx.bound) for (const c of ctx.bound.cards) if (c.card !== ctx.card) rearm(c);
-    await app.refresh();
   } catch (e) {
     for (const x of ctx.buttons.querySelectorAll('button')) x.disabled = false;
     say(ctx.msgEl, e.message);

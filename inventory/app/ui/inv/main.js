@@ -5,9 +5,9 @@
 import { initAct, openAct, resumeActScan } from './act.js';
 import { initConsult, openConsult, recheck } from './consult.js';
 import { call, onChanged } from './api.js';
-import { $, dismissAsk, show, showing } from './dom.js';
+import { $, dismissAsk, say, show, showing } from './dom.js';
 import { initHome, renderHome } from './home.js';
-import { initIntake, openStep2, resumeScan, startIntake } from './intake.js';
+import { initIntake, openStep2, redrawIntake, resumeScan, startIntake } from './intake.js';
 import { initLogin, showLogin } from './login.js';
 import { initLookup, openLookup, openRecent } from './lookup.js';
 import { initMoves, openMoves } from './moves.js';
@@ -15,13 +15,17 @@ import { initStock, openStock } from './stock.js';
 import { initStocktake, openStocktake, resumeRefindScan, resumeStocktakeScan } from './stocktake.js';
 import { initOutbox, openOutbox } from './outbox.js';
 import { initSettings, openSettings } from './settings.js';
-import { slipClear } from './slip.js';
+import { slipClear, slipOutNote } from './slip.js';
 import { closeMySlips, initMySlips, openMySlips } from './myslips.js';
 
 const gp0 = window.gp0;
 
 /** 로그인 뒤에 열 화면(되살린 입고). */
 let afterLogin = null;
+/** 앱을 켠 뒤 로그인한 것을 봤어요. 손으로 [로그아웃]하면 거짓: 처음 켤 때와 그 뒤에는 '로그인이 끝났어요'라고 하지 않아요. */
+let hadKey = false;
+/** 로그인이 저절로 끝난 까닭(로그인 화면의 글). 다시 로그인할 때까지 처음 것을 둬요. */
+let outNote = '';
 
 const app = {
   status: null,
@@ -34,7 +38,9 @@ const app = {
       // 상태를 못 받아도 앞의 상태로 계속 써요
       if (e.code === 'inv_off') app.off = e.message;
     }
+    if (app.signedIn()) hadKey = true;
     renderHome(app.status);
+    redrawIntake();
     return app.status;
   },
   signedIn() {
@@ -44,14 +50,18 @@ const app = {
   goHome() {
     closeSheets();
     if (!app.signedIn()) {
-      showLogin();
+      noteKeyGone();
+      showLogin(outNote);
       return;
     }
     show('inv-home');
+    // 앞 입고의 결과 글(intake.js)은 첫 화면에 다시 오면 지워요.
+    say($('home-msg'), '');
     renderHome(app.status);
     app.refresh().catch(() => {});
   },
   async loggedIn() {
+    outNote = '';
     // 새로 로그인하면 앞의 접수 칸·[내 접수] 값은 남기지 않아요(앞 사람의 손님 값, 약속 6-2).
     slipClear('all');
     closeMySlips();
@@ -64,6 +74,9 @@ const app = {
   },
   async loggedOut() {
     afterLogin = null;
+    hadKey = false;
+    outNote = '';
+    $('login-name').value = ''; // 폰을 넘겨받은 사람이 앞 사람 이름으로 비밀번호를 넣지 않게요
     // 판매 ② 접수 칸·[내 접수]의 손님 값은 로그아웃하면 지워요(약속 6-2).
     slipClear('all');
     closeMySlips();
@@ -121,6 +134,15 @@ function keyGone(status) {
   return !(status.me && status.me.device && status.me.device.shared);
 }
 
+/**
+ * 로그인이 저절로 끝났으면(비밀번호를 바꿈 · 관리자가 이 폰을 해제함 등) 로그인 화면에 적을 까닭을 만들어 둬요(APPSTOCK-10 · APPSALE-4).
+ * 접수 칸을 지우기 전에 불러요: 적던 접수 · 답을 못 받은 접수가 있었는지 그때만 알아요. 손님 값은 넣지 않아요.
+ */
+function noteKeyGone() {
+  if (!hadKey || outNote || !keyGone(app.status)) return;
+  outNote = `로그인이 끝났어요. 다시 로그인해 주세요.${slipOutNote()} 찍던 목록과 보내기 대기는 남아 있어요.`;
+}
+
 function wire() {
   initLogin(app);
   initHome(app);
@@ -146,6 +168,7 @@ function wire() {
   });
   document.addEventListener('visibilitychange', async () => {
     if (document.visibilityState !== 'visible') return;
+    redrawIntake(); // 밤새 1/3·3/3을 열어 뒀으면 새 답을 기다리지 않고 어제 매장을 치우고 찍기 시작한 날을 보여요
     // 상담 화면이 보이면 자료를 확인해요(60초 규칙은 consult.js가 지켜요).
     const again = recheck();
     if (again) again.catch(() => {});
@@ -158,13 +181,16 @@ function wire() {
   });
   onChanged((status) => {
     if (status && typeof status === 'object') app.status = status;
+    if (app.signedIn()) hadKey = true;
     renderHome(app.status);
+    redrawIntake();
     if (keyGone(app.status)) {
+      noteKeyGone();
       slipClear('all');
       closeMySlips();
     }
     if (signedOutHere(app.status)) {
-      showLogin();
+      showLogin(outNote);
       return;
     }
     // 보내기 대기를 보고 있으면 다시 그려요(고치는 칸을 열어 둔 동안은 그대로 둬요)

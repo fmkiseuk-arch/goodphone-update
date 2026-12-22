@@ -55,6 +55,15 @@ export function showing() {
   return m ? m.id : '';
 }
 
+/**
+ * 시트(물음 · 이름 넣기)를 열 때 불러요. 첫 화면에는 걷을 기록이 없어서 그대로 두면 폰 뒤로 가기가 시트를 닫지 않고 앱을 나가요: 한 칸을
+ * 둬서 시트만 닫고 첫 화면에 있게 해요(전체 점검 APPSTOCK-11). 단추로 닫을 때 걷지는 않아요: 걷는 일은 나중에 와서(popstate) 바로 뒤에
+ * 뜬 물음까지 닫아요. 남은 한 칸은 다음 화면이 이어 써요(navStep).
+ */
+export function sheetStep() {
+  if (showing() === 'inv-home' && !history.state) history.pushState({ s: 'sheet' }, '');
+}
+
 /** 물음 차례: 둘째 물음의 [확인] 잠금을 그 물음에서만 풀어요. */
 let askGen = 0;
 /** 둘째 물음의 [확인]을 잠가 두는 시간: 같은 자리를 두 번 톡 해도 넘어가지 않게(전체 다시 점검 A3). */
@@ -94,6 +103,7 @@ function ask(text, step, yes = '확인', no = '취소') {
     }, SECOND_WAIT_MS);
   }
   sheet.hidden = false;
+  sheetStep();
   return new Promise((resolve) => {
     const done = (v) => {
       if (pending === done) pending = null;

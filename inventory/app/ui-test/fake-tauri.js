@@ -15,7 +15,8 @@
   const BATCH = '0b6f6f0e-3c1a-4d5e-9a7b-2f1e8c9d0a11';
   const session = { scope: 'device', batch_id: null, expires_at: 0, register_until_at: null };
   const person = { name: '김시험', gen: 'g1', role: 'staff', home_store: '다산', display: '다산 김시험 · 창동', test: false };
-  const work = { working: true, place_id: 3, place_name: '창동', store: '창동', guess: false, unmapped: false, source: 'live', as_of: 0 };
+  // as_of는 서버가 근무를 물어본 때예요: 화면은 오늘 것일 때만 오늘 근무 매장으로 보여요.
+  const work = { working: true, place_id: 3, place_name: '창동', store: '창동', guess: false, unmapped: false, source: 'live', as_of: Date.now() };
   const me = { person, device: { device_id: 1, shared: false }, session, work, default_place_id: null };
   const sharedMe = { person: null, device: { device_id: 2, shared: true }, session, work: null, default_place_id: null };
   const lists = {
@@ -37,9 +38,10 @@
     duration_ms: 1000, scans_dir: '/scans', device: { model: 'SM-TEST', sdk: 34 }, reads: [], phones, photos: [],
     draft: false, ack, unreadable: 0, slim: false, label_keys: {},
   });
+  // 새 초안의 통신사는 Rust Draft::new처럼 'unknown'(모름)이에요.
   const draft = (o = {}) => ({
     batch_id: BATCH, supplier_id: null, supplier_name: null, receive_method: 'parcel', tracking_no: null, declared_count: null,
-    count_reason: null, note: null, place_id: null, place_reason: null, carrier: '', phones: [], label_keys: {}, label_blocked: [],
+    count_reason: null, note: null, place_id: null, place_reason: null, carrier: 'unknown', phones: [], label_keys: {}, label_blocked: [],
     label_marks: { dropped: [], rejected: [] }, scanning: false, created_at: 0, ...o,
   });
   const status = (o = {}) => ({
@@ -60,6 +62,9 @@
   const state = {
     slips: [],
     draft: null,
+    // 만든 입고 초안 수(묶음 번호가 하나씩 달라요)와 [등록]한 묶음 번호.
+    drafts: 0,
+    registered: [],
     book: [],
     registers: 0,
     act: { units: [], place_id: null, place_reason: null },
@@ -168,8 +173,9 @@
   const actUnit = (number, extra = '') => ({ brand: 'samsung', number, line: `${number} · ${MODEL} · SKT${extra}`, name: SM, model: MODEL });
   const btn = (kind, label, number, o = {}) => ({ kind, label, reason: false, warn: false, units: [{ brand: 'samsung', number, name: SM, model: MODEL }], ...o });
   const actRow = (group, title, number, buttons, note = null) => ({ group, title, count: 1, units: [actUnit(number)], buttons, note });
+  // `stock_here` 줄의 `place`는 그 폰들의 지금 위치(여러 곳이면 null, 옛 앱의 답에는 없어요).
   const actRows = () => [
-    actRow('stock_here', '우리 매장 재고 1대', '0000001', [btn('sell', '판매(개통)', '0000001'), btn('customer_out', '고객분출', '0000001'), btn('send', '다른 매장으로 보내기', '0000001'), btn('defect_on', '불량', '0000001')]),
+    { place: 3, ...actRow('stock_here', '우리 매장 재고 1대', '0000001', [btn('sell', '판매(개통)', '0000001'), btn('customer_out', '고객분출', '0000001'), btn('send', '다른 매장으로 보내기', '0000001'), btn('defect_on', '불량', '0000001')]) },
     actRow('incoming_here', `우리 매장으로 오는 중 1대(${BAD}왕십리에서)`, '0000002', [btn('receive', '받기', '0000002'), btn('sell', '판매(개통)', '0000002')]),
     actRow('outgoing_here', '우리 매장에서 보낸 박스 1대(→다산)', '0000003', [btn('cancel_send', '보내기 취소', '0000003', { reason: true })]),
     actRow('customer_out_here', '고객분출 1대', '0000004', [btn('sell', '판매(개통)', '0000004'), btn('customer_back', '되돌림', '0000004')]),
@@ -257,11 +263,17 @@
     inv_pump: () => ({ sent: 0, received: 0, needs_fix: 0, left: 0 }),
     inv_take_warning: () => null,
     inv_draft_get: () => state.draft,
+    // Rust draft_new처럼: 만들던 초안이 있으면 그대로, 없으면 새 묶음 번호로 만들어요(첫 묶음은 BATCH).
     inv_draft_new: () => {
-      state.draft = state.draft || draft();
+      if (!state.draft) {
+        state.drafts += 1;
+        state.draft = draft(state.drafts > 1 ? { batch_id: `0b6f6f0e-3c1a-4d5e-9a7b-${String(state.drafts).padStart(12, '0')}` } : {});
+      }
       return state.draft;
     },
+    // Rust draft_save처럼: 이미 [등록]한 묶음이면 거절해요(늦게 온 저장이 초안을 되살리지 않게).
     inv_draft_save: ({ draft: d }) => {
+      if (state.registered.includes(d.batch_id)) return reject({ code: 'already_registered', message: '이미 [등록]한 입고예요', retry_after_s: null });
       state.draft = clone(d);
       return null;
     },
@@ -286,9 +298,12 @@
       }
       return { units, counts };
     },
+    // Rust register()처럼: 보내기 대기에 넣으면 초안(draft.json)은 바로 지워져요. 서버의 답은 그 뒤에 와요.
     inv_register: () => {
       state.registers += 1;
       const d = state.draft;
+      state.draft = null;
+      state.registered.push(d.batch_id);
       return { batch_id: d.batch_id, state: 'received', hold: null, fix: null, actions: [], units: d.phones.length, supplier: '시험거래처', registered_at: 0, received_at: 0, by: '김시험', answer: { registered_label: '다산 김시험', registered_at: 0, place: { place_id: 3, name: '창동' }, flags: [] } };
     },
     inv_kakao: () => '[입고] 창동 · 다산 김시험 · 12/4 14:04\n시험거래처 · 택배 · 2대(SKT 2)\n\n갤럭시 0000001',
@@ -628,6 +643,14 @@
       return { ...actView(), rows: actRows().filter((r) => r.units.some((u) => want.has(u.number))) };
     };
   }
+  if (CASE === 'act-office') {
+    // 개통실(오늘 매장 없음): look의 place가 없고 여러 매장의 재고는 위치마다 한 줄이에요(Rust group_rows). 셋째 줄은 place가 없는 옛 앱의 답.
+    const office = (title, number) => actRow('stock_here', title, number, [btn('send', '다른 매장으로 보내기', number)]);
+    fake.inv_look = () => ({
+      place: null, offline: false, shared: false, note: null,
+      rows: [{ ...office('본점 재고 1대', '0000001'), place: 1 }, { ...office('창동 재고 1대', '0000002'), place: 3 }, office('우리 매장 재고 1대', '0000003')],
+    });
+  }
   if (CASE === 'act-resume') {
     // 찍어서 처리를 찍다가 앱이 꺼졌어요: 켜면 남은 찍기 결과를 그 초안에 붙이고 그 화면을 열어요.
     state.scanFor = 'act';
@@ -685,6 +708,13 @@
     else fake.inv_status = () => status({ scan_for: state.scanFor });
     fake['plugin:boxscan|pending_result'] = () => ({ live: null, import: null, unreadable: 0, stale: 1 });
   }
+  if (new URLSearchParams(location.search).has('hold-lists')) {
+    // 이어 받는 화면은 켜자마자 저절로 열려요: 목록(inv_lists)의 답을 켤 때부터 붙들어 두고, 시험이 __letLists()로 놓아줘요(참이면 못 받은 답).
+    const real = fake.inv_lists;
+    const held = [];
+    fake.inv_lists = () => new Promise((ok, no) => held.push([ok, no]));
+    window.__letLists = (fail) => held.splice(0).forEach(([ok, no]) => (fail ? no({ code: 'offline', message: '서버에 닿지 않아요' }) : ok(real())));
+  }
   if (CASE === 'stocktake-badimport' || CASE === 'act-lost-err') {
     // SCAN-3 다시 보기: 깨진 것이 사진에서 읽기 결과뿐이면(live_unreadable 0) 다시 찍으라고 하지 않아요.
     // 못 꺼낸 목록이 있으면서 붙이기도 실패했으면 두 알림을 같이 보여요(알림이 오류를 가리지 않게).
@@ -699,7 +729,7 @@
     }
     fake.inv_status = () => status({ scan_for: state.scanFor });
   }
-  if (CASE === 'moves' || CASE === 'move-taken') {
+  if (CASE === 'moves' || CASE === 'move-taken' || CASE === 'moves-shared') {
     // 받을 이동 한 건(보낸 사람·위치 이름에 나쁜 글). 줄 글은 Rust(move_lines)가 만든 모양 그대로예요.
     fake.inv_status = () => status({ incoming: 1 });
     fake.inv_incoming = () => ({
@@ -711,6 +741,12 @@
         units: [{ brand: 'samsung', number: '0000001', line: `0000001 · ${BAD}갤럭시 A17 · 아직`, open: true }, { brand: 'samsung', number: '0000002', line: '0000002 · 모델 모름 · 아직', open: true }],
       }],
     });
+  }
+  if (CASE === 'moves-shared') {
+    // 공용 폰(사람 없는 기기 열쇠): 건수는 모르고, 이동 목록은 이름을 넣은 뒤에만 와요(아래 공용 폰 묶음).
+    fake.inv_status = () => status({ me: sharedMe, work_line: '오늘 근무 위치를 아직 못 받았어요', incoming: null });
+    fake.inv_me = () => sharedMe;
+    fake.inv_login = ({ batchId }) => ({ state: 'ok', me: { ...sharedMe, person, session: { ...session, scope: 'batch', batch_id: batchId } } });
   }
   if (CASE === 'move-taken') {
     // 받을 이동을 찍는 사이 다른 폰이 0000002를 먼저 받았어요: 받기 일은 막힘(고칠 것 있음)으로 와요.
@@ -795,8 +831,17 @@
       one(4, '이시험', { state: 'sent', row: 42, at, missing: [], err: null }),
     );
   }
-  if (CASE === 'shared' || CASE === 'act-shared' || CASE === 'shared-found') {
+  if (CASE === 'shared' || CASE === 'act-shared' || CASE === 'shared-found' || CASE === 'moves-shared') {
     const np = { code: 'need_person', message: '이름과 비밀번호를 넣어 주세요', retry_after_s: null };
+    // 받을 이동(서버 moves.rs `key.person()?`)은 이름을 넣어 로그인한 그 번호(actionId)의 열쇠로만 답해요.
+    const signed = new Set();
+    const login = fake.inv_login;
+    const incoming = fake.inv_incoming;
+    fake.inv_login = (a) => {
+      signed.add(a.batchId);
+      return login(a);
+    };
+    fake.inv_incoming = (a) => (a && signed.has(a.actionId) ? incoming(a) : reject(np));
     // 단가표 받기도 사람 열쇠만(서버 app_get · t99 app_price_needs_person).
     for (const name of ['inv_slip_post', 'inv_slip_mine', 'inv_slip_get', 'inv_slip_serial', 'inv_slip_lists', 'inv_price']) fake[name] = () => reject(np);
   }

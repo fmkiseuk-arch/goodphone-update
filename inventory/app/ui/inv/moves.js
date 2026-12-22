@@ -3,6 +3,9 @@
 import { openAct } from './act.js';
 import { call } from './api.js';
 import { $, fill, h, say, show } from './dom.js';
+import { askPerson } from './login.js';
+
+const PERSON_TEXT = '받을 이동을 볼 사람의 이름과 비밀번호를 넣어 주세요';
 
 let app = null;
 
@@ -29,8 +32,22 @@ function expectOf(m) {
   return { move_id: m.move_id, title: m.title || '', units, done: [] };
 }
 
-/** 받을 이동 화면을 열어요(열 때마다 서버에 다시 물어요). */
+/**
+ * 받을 이동 화면을 열어요(열 때마다 서버에 다시 물어요). 공용 폰은 기기 열쇠에 사람이 없어 서버가 보여 주지 않아요: 볼 사람의 이름을 먼저 묻고
+ * 그 번호의 열쇠로 물어요(닫으면 첫 화면 그대로, 전체 점검 APPCLIENT-1). 개인 폰은 묻지 않아요.
+ */
 export async function openMoves() {
+  const me = app.status && app.status.me;
+  let id = null;
+  if (me && me.device && me.device.shared) {
+    try {
+      id = await call('inv_new_id');
+    } catch (e) {
+      say($('home-msg'), e.message);
+      return;
+    }
+    if (!(await askPerson(id, PERSON_TEXT))) return;
+  }
   show('inv-moves');
   const msg = $('moves-msg');
   say($('moves-note'), '');
@@ -38,7 +55,7 @@ export async function openMoves() {
   say(msg, '알아보는 중이에요…', 'wait');
   let v;
   try {
-    v = await call('inv_incoming');
+    v = await call('inv_incoming', { actionId: id });
   } catch (e) {
     say(msg, e.message);
     return;
