@@ -3207,11 +3207,65 @@ test('빌드: 지금 dist는 상한 안이고, 넘으면 파일을 쓰기 전에
   assert.ok(n <= build.MAX_DIST_BYTES - 20000, 'dist/Code.gs ' + n + '바이트: 상한까지 2만 바이트도 안 남았어요');
 });
 
-test('빌드: 붙여넣을 파일은 줄 앞 빈칸도 빼고, 줄 끝 \\ 로 문자열을 잇는 줄이 생기면 멈춰요', () => {
+test('빌드: 붙여넣을 파일은 줄 앞 빈칸과 코드 뒤 설명도 빼고, 줄 끝 \\ 로 문자열을 잇는 줄이 생기면 멈춰요', () => {
   const build = require('../build');
   assert.equal(build.slim('function a() {\n  // 설명\n  var s = \'  안 빈칸\'; // 꼬리\n\treturn s;\n}\n'),
-    'function a() {\nvar s = \'  안 빈칸\'; // 꼬리\nreturn s;\n}\n');
+    'function a() {\nvar s = \'  안 빈칸\';\nreturn s;\n}\n');
   assert.throws(() => build.slim('var s = \'가\\\n  나\';\n'), /\\/);
+});
+
+test('빌드: 코드 뒤 설명을 뺄 때 문자열·정규식 안의 // 와 따옴표는 건드리지 않아요', () => {
+  const build = require('../build');
+  const same = [
+    "var u = 'https://inv.example.com/a'; var v = \"x // y\";",
+    "var q = 'it\\'s // 안 설명'; var w = \"\\\" // 안\";",
+    "s = s.replace(/https?:\\/\\//g, '');",
+    "s = s.replace(/[/'\"]/g, '').replace(/\\//g, '//');",
+    "if (/^\\/\\/ '/.test(s)) return /['\"]\\/\\//.exec(s);",
+    "var n = (a + b) / 2 / c, m = d[0] / e, k = 10 / 5;",
+    "var r = a.length / 2; var t = x ? /'/ : /\"/;",
+    "return /a\\/\\/b/.test(x) && y / z > 1;",
+  ];
+  same.forEach(l => assert.equal(build.slim(l + '\n'), l + '\n', l));
+  same.forEach(l => assert.equal(build.slim('  ' + l + '   // 꼬리 \'한쪽 따옴표 \" / ` 아님'.replace('`', '') + '\n'), l + '\n', l));
+  // 코드 사이의 짧은 블록 설명은 빈칸 하나로, Apps Script 표시는 그대로
+  assert.equal(build.slim('f(a, /* 둘째 */ b); /* 끝 */\n'), 'f(a,  b);\n');
+  assert.equal(build.slim('var a = 1; // @OnlyCurrentDoc\n'), 'var a = 1; // @OnlyCurrentDoc\n');
+  // 따옴표가 줄 안에서 안 닫히면(정규식을 잘못 알아봤을 때) 조용히 넘어가지 않고 멈춰요
+  assert.throws(() => build.slim("var s = 'abc;\n"), /따옴표/);
+});
+
+test('빌드: 설명을 뺀 코드도 원본과 같은 뜻이에요(함수마다 낱말 차례가 같아요)', () => {
+  const vm = require('vm');
+  const build = require('../build');
+  const code = fs.readFileSync(path.join(__dirname, '..', 'Code.gs'), 'utf8');
+  const slim = build.slim(code);
+  new vm.Script(slim); // 문법
+  const run = (text) => { const c = vm.createContext({}); vm.runInContext(text, c); return c; };
+  const a = run(code), b = run(slim);
+  const names = Object.keys(a).filter(k => typeof a[k] === 'function');
+  assert.ok(names.length > 300, String(names.length));
+  // 함수 본문에서 설명과 빈칸을 뺀 글이 같은지: 원본 쪽 설명은 slim()이 아니라 여기서 한 글자씩 따로 빼요
+  const strip = (f) => {
+    const s = String(f);
+    let out = '', i = 0, prev = '';
+    const re = () => /[(,=:[!&|?{};+\-*%~^<>]/.test(prev) || prev === '' || /(?:^|[^\w$.])(?:return|typeof|case|in|of|delete|void|throw|new|else|do)$/.test(out);
+    while (i < s.length) {
+      const c = s[i], d = s[i + 1];
+      if (c === '/' && d === '/') { while (i < s.length && s[i] !== '\n') i++; continue; }
+      if (c === '/' && d === '*') { i = s.indexOf('*/', i) + 2; continue; }
+      if (c === "'" || c === '"' || (c === '/' && re())) {
+        let j = i + 1, cls = false;
+        for (; s[j] !== c || cls; j++) { if (s[j] === '\\') j++; else if (c === '/' && s[j] === '[') cls = true; else if (c === '/' && s[j] === ']') cls = false; }
+        out += s.slice(i, j + 1); prev = c === '/' ? 'x' : c; i = j + 1; continue;
+      }
+      if (/\s/.test(c)) { i++; continue; }
+      out += c; prev = c; i++;
+    }
+    return out;
+  };
+  names.forEach(k => assert.equal(strip(b[k]), strip(a[k]), k));
+  assert.ok(Buffer.byteLength(slim) < Buffer.byteLength(code) * 0.75, String(Buffer.byteLength(slim)));
 });
 
 test('빌드: 맨 위 안내에 처음 설치와 코드 바꾼 뒤(새 버전)가 있어요', () => {

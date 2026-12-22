@@ -15,28 +15,63 @@ function codeVersion(code, index, admin) {
 }
 
 /*
- * 붙여넣을 파일을 줄여요: 줄 맨 앞에서 시작하는 설명 주석(// …, /* … *\/)만 빼요.
+ * 붙여넣을 파일을 줄여요: 설명 주석(줄 맨 앞의 것, 코드 뒤에 붙은 것)과 코드 줄의 앞뒤 빈칸을 빼요.
  * 1MB가 넘으면 깃허브·앱 화면에서 뒷부분이 잘려서, 붙여넣을 때 '구문 오류'가 나요(2026-11-27).
- * 코드 뒤에 붙은 주석은 그대로 둬요(문자열 안의 // 와 헷갈리지 않게). @OnlyCurrentDoc 같은 Apps Script 표시는 남겨요.
- * Code.gs 는 ES5(문자열이 줄을 넘지 않아요)라서 줄 맨 앞의 // · /* 는 늘 주석이에요. 백틱(`)이 생기면 멈춰요.
- * 코드 줄의 앞 들여쓰기도 빼요(상한까지 자리를 남기려고. 2026-12-20). 문자열이 줄을 넘지 않아서 뜻은 그대로예요.
- * 줄 끝 \ 로 문자열을 다음 줄에 잇는 줄이 생기면 다음 줄 앞 빈칸이 문자열 안이라서 멈춰요.
+ * 코드 뒤 설명은 2026-12-23부터 빼요(자리 17만 바이트). 문자열과 정규식 안의 // 는 한 글자씩 읽어 가려요(codeOf).
+ * @OnlyCurrentDoc 같은 Apps Script 표시가 있는 설명은 남겨요.
+ * Code.gs 는 ES5(문자열이 줄을 넘지 않아요)예요. 백틱(`)이 생기거나, 줄 끝 \ 로 문자열을 다음 줄에 이으면 멈춰요.
  */
+const KEEP = /@(OnlyCurrentDoc|NotOnlyCurrentDoc|customfunction)\b/;
+// 이 글자나 낱말 바로 뒤의 / 는 나누기가 아니라 정규식의 시작이에요
+const RE_AFTER = /(?:^|[(,=:[!&|?{};+\-*%~^<>]|(?:^|[^\w$.])(?:return|typeof|case|in|of|delete|void|throw|new|else|do|instanceof))$/;
+
+/* 코드 한 줄에서 설명을 뺀 글. 여러 줄 블록 설명이 이 줄에서 열리면 open: true 예요. 따옴표나 정규식이 줄 안에서 안 닫히면 멈춰요. */
+function codeOf(line, no) {
+  let out = '';
+  for (let i = 0; i < line.length; i++) {
+    const c = line[i], d = line[i + 1];
+    if (c === '/' && d === '/') return KEEP.test(line.slice(i)) ? { text: out + line.slice(i) } : { text: out };
+    if (c === '/' && d === '*') {
+      const k = line.indexOf('*/', i + 2);
+      if (k < 0) return { text: out, open: true };
+      if (KEEP.test(line.slice(i, k))) out += line.slice(i, k + 2);
+      i = k + 1;
+      continue;
+    }
+    if (c === "'" || c === '"' || (c === '/' && RE_AFTER.test(out.trimEnd()))) {
+      let j = i + 1, set = false;
+      while (j < line.length && (set || line[j] !== c)) {
+        if (line[j] === '\\') j++;
+        else if (c === '/' && line[j] === '[') set = true;
+        else if (c === '/' && line[j] === ']') set = false;
+        j++;
+      }
+      if (j >= line.length) throw new Error('Code.gs ' + no + '번째 줄에서 ' + (c === '/' ? '정규식이' : '따옴표가') + ' 안 닫혀요. slim()이 설명을 잘못 뺄 수 있어서 멈췄어요.');
+      out += line.slice(i, j + 1);
+      i = j;
+      continue;
+    }
+    out += c;
+  }
+  return { text: out };
+}
+
 function slim(code) {
   if (code.indexOf('`') >= 0) throw new Error('Code.gs 에 백틱(`)이 있어요. 여러 줄 문자열이 생기면 slim()이 주석을 잘못 뺄 수 있어서 멈췄어요.');
-  const KEEP = /@(OnlyCurrentDoc|NotOnlyCurrentDoc|customfunction)\b/;
   const lines = code.split('\n');
   const out = [];
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
-    const t = line.trimStart();
+    const t = line.trim();
     if (t.startsWith('//')) {
       if (KEEP.test(t)) out.push(line);
       continue;
     }
     if (!t.startsWith('/*')) {
       if (/\\$/.test(t)) throw new Error('Code.gs ' + (i + 1) + '번째 줄이 \\ 로 끝나요. 문자열을 다음 줄에 이으면 slim()이 앞 빈칸을 빼면서 글이 바뀌어서 멈췄어요.');
-      out.push(t);
+      const got = codeOf(t, i + 1);
+      if (got.open) throw new Error('Code.gs ' + (i + 1) + '번째 줄: 코드 뒤에서 여러 줄 설명(/*)이 열려요. 설명을 위 줄로 옮겨 주세요.');
+      out.push(got.text.trimEnd());
       continue;
     }
     // 줄 맨 앞에서 시작하는 블록 주석: */ 가 나오는 줄까지
@@ -47,7 +82,7 @@ function slim(code) {
     if (k < 0) throw new Error('닫히지 않은 주석: Code.gs ' + (start + 1) + '번째 줄');
     if (KEEP.test(lines.slice(start, i + 1).join('\n'))) { out.push.apply(out, lines.slice(start, i + 1)); continue; }
     const after = rest.slice(k + 2);
-    if (after.trim()) out.push(after); // */ 뒤에 코드가 있으면 남겨요
+    if (after.trim()) out.push(codeOf(after.trim(), i + 1).text.trimEnd()); // */ 뒤에 코드가 있으면 남겨요
   }
   return out.join('\n');
 }
