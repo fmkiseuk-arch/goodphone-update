@@ -39,6 +39,11 @@ let syncing = null;
 /** 새 자료 알림 글(다음에 화면을 새로 만들 때 한 번 보여요). */
 let banner = '';
 /**
+ * 색상 목록이 오기를 기다리는 단말의 상세 열쇠(`device|{car,code}`), 없으면 ''(2차 점검 MFLOWSALE-4, PC와 같은 규칙). 같은 기종의
+ * 다른 용량 · 통신사로 바꿨는데 그 목록을 아직 모르면 고른 색을 두고, 목록이 오면 그때 있는지 봐요. 화면을 다시 지어도 남아요.
+ */
+let colorWait = '';
+/**
  * 판매 ④ 단가표 칸(설계 5-5): 상담 상태처럼 화면 한 벌을 다시 만들어도 그대로 두어요. 판매사가 본 판을 [새로 보기] ·
  * [새 상담] · 앱을 다시 켤 때까지 지켜요(계획 C Review Focus 3).
  */
@@ -224,13 +229,24 @@ function sync() {
       D = calc.prepare(snap, values);
       S = calc.settle(D, S || calc.newState());
       // 보던 자료가 바뀌었으면 알려요. before는 settle 앞(없어진 단말을 settle이 비워서).
-      if (old) banner = changedText(old, D, before);
+      if (old) banner = changedText(old, D, before) + planGoneText(before, S);
     }
     return { changed: fresh && !!snap, old, before };
   })().finally(() => {
     syncing = null;
   });
   return syncing;
+}
+
+/**
+ * 손으로 고른 요금제가 새 자료에서 빠져 계산 파일이 기본 요금제를 넣었으면 새 자료 띠 끝에 붙일 글, 아니면 빈 글(설치 전 점검 PCCONSULT-4:
+ * 고르지 않은 요금제로 말없이 바뀌지 않게). `before`는 `settle` 앞, `now`는 뒤의 상담이에요. 단말이 빠졌으면 단말 글(changedText)이 있어요.
+ */
+function planGoneText(before, now) {
+  if (!before || (before.mode !== 'm' && before.mode !== 's') || before.planAuto || before.plan == null) return '';
+  if (!now.devc || now.devc !== before.devc || now.car !== before.car || String(now.plan) === String(before.plan)) return '';
+  // 기본 요금제가 없는 단말(태블릿 등)은 요금제 칸이 비어요.
+  return now.plan == null ? ' · 고른 요금제가 자료에서 빠졌어요' : ' · 고른 요금제가 자료에서 빠져 기본 요금제로 바뀌었어요';
 }
 
 /**
@@ -352,6 +368,12 @@ function build(root, D, bannerText) {
    * 다른 칸을 바꾸거나 새 상담 · 이어서 · 불러오기 · 3사 비교 줄 · 용량 단추로 상담이 바뀌면 버려요.
    */
   let skMem = null;
+  /**
+   * 기변 상담에서 3사 비교 카드로 다른 통신사를 보러 나온 처음 통신사, 없으면 null(설치 전 점검 PCCONSULT-10). 계산 파일이 나갈 때 유형을
+   * 이동으로 바꾸니(전체 점검 CONSULT-3), 카드로 그 통신사에 돌아오면 기변으로 되돌려요. 거기서 요금제 · 보험 · 색상 · 용량을 바꿔 보는 것은
+   * 견주는 중이라 그대로 기억해요. 판매구분 · 통신사 · 유형 · 단말을 손으로 바꾸거나 새 상담 · 이어서 · 불러오기면 버려요.
+   */
+  let chgCar = null;
 
   // ---------- 기준 줄 · [다시 확인] · 알림 ----------
   const asof = asofText(D);
@@ -409,10 +431,31 @@ function build(root, D, bannerText) {
   function colorFix(was) {
     if (S.mode !== 'm' && S.mode !== 's') return;
     if (S.devc === was.devc && S.car === was.car) return;
-    S.color = colorKeep(S.devc ? knownColors(S.devc) : null, S.color);
+    colorWait = '';
+    const list = S.devc ? knownColors(S.devc) : null;
+    // 같은 기종의 다른 용량(용량 단추) · 다른 통신사(3사 비교 카드)인데 새 단말의 색상 목록을 아직 모르면 고른 색을 두고
+    // 목록이 오면 다시 봐요(누를 때마다 색이 지워지지 않게). 목록에 없거나 못 받으면 그때 지워요.
+    // 이미 받아 봤는데 목록이 없었으면(못 받음 · 상세 없음) 기다릴 것이 없어 바로 지워요.
+    const key = `device|${JSON.stringify({ car: S.car, code: S.devc })}`;
+    if (list === null && S.color && !got.has(key) && sameFam(was)) {
+      colorWait = key;
+      return;
+    }
+    S.color = colorKeep(list, S.color);
+  }
+  /** 앞 단말과 지금 단말이 같은 기종(`fam`)인지. 둘 중 하나라도 목록에 없으면 아니에요. */
+  function sameFam(was) {
+    const find = (car, code) => {
+      const C = D.car && D.car[car];
+      return C && Array.isArray(C.list) ? C.list.find((d) => d && d.code === code) : null;
+    };
+    const a = find(was.car, was.devc);
+    const b = find(S.car, S.devc);
+    return !!(a && b && a.fam && a.fam === b.fam);
   }
   /** 칸 하나가 바뀜. 계산 파일이 준 안내 글(없으면 빈 글)을 돌려줘요. */
   function change(fid, value) {
+    if (['sk', 'car', 'typ', 'devq'].includes(fid)) chgCar = null;
     if (PLAIN.includes(fid)) {
       skMem = null;
       S[fid] = fid === 'inetXFee' || fid === 'tvXFee' ? calc.unum(value) : value;
@@ -532,8 +575,12 @@ function build(root, D, bannerText) {
       const box = h('div', { class: 'cs-list', role: 'listbox' });
       box.hidden = true;
       // 고르면 그 글을 기억해 두고, 칸을 떠날 때 같은 글로 한 번 더 고르지 않아요.
-      /** 칸에 지금 단말 이름을 다시 보여요(손가락이 있어도). */
+      // 마지막 고르기가 안내 글을 받았으면(여러 개가 맞음 · 없음) 친 글을 칸에 둬요(2차 점검 MFLOWSALE-5, PC와 같은 규칙: 안내가
+      // 그 글로 목록에서 고르라는데 떠날 때 앞 단말 이름으로 바뀌면 다시 쳐야 해요). 다음에 정해지면 풀어요.
+      let kept = false;
+      /** 칸에 지금 단말 이름을 다시 보여요(손가락이 있어도). 친 글을 두는 중이면 그대로 둬요. */
       const showNow = () => {
+        if (kept) return;
         if (lastF) el.value = lastF.value[fid] === undefined || lastF.value[fid] === null ? '' : String(lastF.value[fid]);
         devqApplied = el.value;
       };
@@ -541,16 +588,28 @@ function build(root, D, bannerText) {
         devqApplied = v;
         // 단말이 정해졌으면(안내 글 없음) 목록을 닫고 칸에 그 단말 이름을 보여요(전체 점검 2차 CONSULT-14).
         // 여러 개가 맞아 못 정했으면 목록을 둔 채 고르게 해요.
-        if (!change(fid, v)) {
-          closeList();
-          showNow();
+        kept = !!change(fid, v);
+        if (kept) {
+          // 칸을 떠날 때는 초점이 이미 나가 그리기가 칸에 앞 단말 이름을 써요. 친 글로 되돌려요. 화면은 그 자리예요: 결과 칸에는 앞
+          // 단말의 견적이 있어서, 내려가면 까닭 · 목록이 안 보이고 그 금액을 찾던 단말의 것으로 읽어요(설치 전 점검 APPSALE-1).
+          if (el.value !== v) el.value = v;
+          devqApplied = v;
+          return;
         }
-        // 단말을 골랐으면 결과 칸으로 내려가요(화면 U4). 요금제가 아직이면 칸에 머물러요.
-        if (lastQW) result.scrollIntoView({ block: 'start' });
+        closeList();
+        showNow();
+        // 단말을 골랐으면 결과 칸으로 내려가요(화면 U4). 요금제가 아직이거나 칸을 비우기만 했으면 칸에 머물러요.
+        if (lastQW && v.trim()) result.scrollIntoView({ block: 'start' });
       };
       el.addEventListener('input', () => listUnder(el, box, calc.findDevices(D, S, el.value), pick));
       el.addEventListener('change', () => {
         if (el.value !== devqApplied) pick(el.value);
+      });
+      // 못 정한 글이 남은 칸을 누르면 그 글로 목록을 다시 열어요(칸 아래 글이 '칸을 눌러 목록에서 골라 주세요'라고 해요, 설치 전 점검
+      // APPSALE-X1). 지금 단말 이름이 보이는 칸은 눌러도 열지 않아요(그사이 다시 그려져 이름이 돌아왔을 때도).
+      el.addEventListener('click', () => {
+        const now = lastF && lastF.value[fid] ? String(lastF.value[fid]) : '';
+        if (kept && box.hidden && el.value !== now) listUnder(el, box, calc.findDevices(D, S, el.value), pick);
       });
       return searchWrap(el, box, showNow);
     } else if (fid === 'a3') {
@@ -583,7 +642,10 @@ function build(root, D, bannerText) {
           commit();
         }
       });
-      el.addEventListener('blur', commit);
+      // 앱을 잠깐 떠날 때(카톡 · 알림창)도 blur가 와요. 그때는 친 글을 두고, 다른 칸으로 갈 때만 받아요(2차 점검 MFLOWSALE-5, PC와 같은 규칙).
+      el.addEventListener('blur', () => {
+        if (document.hasFocus()) commit();
+      });
       return searchWrap(el, box, null);
     } else {
       el.addEventListener(f.ev, () => change(fid, el.value));
@@ -880,7 +942,12 @@ function build(root, D, bannerText) {
         onclick: () => {
           const was = devWas();
           skMem = null;
+          if (S.typ === 'chg' && row.car !== S.car) chgCar = S.car;
           S = calc.plan3(D, S, row);
+          if (S.car === chgCar && S.typ === 'mnp') {
+            S = calc.apply(D, S, 'typ', 'chg').S;
+            chgCar = null;
+          }
           colorFix(was);
           draw();
         },
@@ -1024,6 +1091,7 @@ function build(root, D, bannerText) {
     tabStore.write(CART_KEY, []);
     cartDraw();
     skMem = null;
+    chgCar = null;
     S = calc.apply(D, S, 'csClr').S;
     setNote('devNote', '');
     setNote('a3Note', '');
@@ -1048,6 +1116,7 @@ function build(root, D, bannerText) {
     if (slipBusy()) return false;
     if (cartPut(true) === 'full') return false;
     skMem = null;
+    chgCar = null;
     S = calc.nextSale(D, S, lastQW, next);
     setNote('devNote', '');
     setNote('a3Note', '');
@@ -1140,6 +1209,20 @@ function build(root, D, bannerText) {
       asked.add(k);
       detailOf(kind, params).then((v) => {
         got.set(k, v);
+        // 색을 두고 기다리던 단말의 목록이 왔어요(2차 점검 MFLOWSALE-4). 목록에 없거나 못 받았으면 이제 지우고, 지금 보이는
+        // 화면을 다시 그려요. 그사이 단말 · 판매구분이 바뀌었으면 색은 건드리지 않아요.
+        if (colorWait && colorWait === k) {
+          colorWait = '';
+          const now = `device|${JSON.stringify({ car: S.car, code: S.devc })}`;
+          if ((S.mode === 'm' || S.mode === 's') && now === k) {
+            const keep = colorKeep(v && v !== 'down' && Array.isArray(v.colors) ? v.colors : null, S.color);
+            if (keep !== S.color) {
+              S.color = keep;
+              (ui || here).draw();
+              return;
+            }
+          }
+        }
         if (info.isConnected) {
           drawInfo();
           drawDevCard();
@@ -1408,12 +1491,17 @@ function build(root, D, bannerText) {
           onclick: () => {
             // 앞 손님 값(현금가 · 추가지원금 · 변경 계획 · 결합 · 색상) 위에 얹지 않고 새 상담에 불러와요(전체 점검 CONSULT-4).
             skMem = null;
+            chgCar = null;
             S = favState(D, S, f.o);
             setNote('devNote', '');
             setNote('a3Note', '');
             for (const k of calc.CAPPED) setNote(NOTES[k], '');
+            // 단가표 칸에서 고른 것(공통 조건 · 부가 체크 · 조건 줄 · 지역)도 앞 손님 것이라 비워요(접수에도 붙는 값, 설치 전 점검 PCCONSULT-1).
+            PB.reset();
             draw();
-            favMsg.textContent = `즐겨찾기 불러옴 · ${f.name}`;
+            // 저장한 요금제가 오늘 자료에 없으면 기본 요금제가 들어가요. 말없이 바뀌지 않게 알려요(설치 전 점검 PCCONSULT-4).
+            const gone = (f.o.mode === 'm' || f.o.mode === 's') && f.o.plan != null && lastQW && String(S.plan) !== String(f.o.plan);
+            favMsg.textContent = `즐겨찾기 불러옴 · ${f.name}${gone ? ` · 저장한 요금제가 오늘 자료에 없어 ${lastQW.cur.plan}(으)로 바뀌었어요` : ''}`;
           },
         }, '불러오기'),
         h('button', {
@@ -1543,10 +1631,13 @@ function build(root, D, bannerText) {
   function recentLoad(it) {
     // 그날 다시 부르면 고친 변경일 · 해지일도 그대로, 다른 날이면 오늘 기준으로 다시 잡아요(전체 점검 PAPER-1).
     skMem = null;
+    chgCar = null;
     S = recentState(D, it.o, sameKstDay(it.at, Date.now()));
     setNote('devNote', '');
     setNote('a3Note', '');
     for (const k of calc.CAPPED) setNote(NOTES[k], '');
+    // 단가표 칸에서 고른 것도 앞 손님 것이라 비워요([새 상담] · 즐겨찾기와 같아요, 설치 전 점검 PCCONSULT-1).
+    PB.reset();
     draw();
     if (!lastQW) recentMsg.textContent = S.mode === 'w' ? '그때 상품이 오늘 자료에 없어요' : '그때 단말이 오늘 자료에 없어요';
     else recentMsg.textContent = recentDiff(it.total, lastQW.cur.total) || `불러왔어요 · ${it.label}`;

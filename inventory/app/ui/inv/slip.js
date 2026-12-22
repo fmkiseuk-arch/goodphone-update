@@ -667,23 +667,27 @@ function serialFlagChanged(key) {
 }
 
 /**
- * 찍은 폰들 가운데 일련번호(약속 · 계획 D '정한 것'): 갤럭시는 7자리 숫자, 아이폰은 영문·숫자 10자. 첫 것만, 없으면 ''.
- * IMEI(15자리)만 읽혔으면 ''예요.
+ * 찍은 폰들의 번호 → 일련번호 칸에 넣는 꼴인지(약속 · 계획 D '정한 것': 갤럭시는 7자리 숫자, 아이폰은 영문·숫자 10자). 찍힌 차례대로,
+ * 같은 번호는 한 번만. 옛 아이폰(12자리)은 넣는 꼴이 아니어도 폰 한 대라 들어 있고, IMEI(15자리)는 폰으로 세지 않아요.
  */
-function serialOf(phones) {
+function scannedSerials(phones) {
+  const out = new Map();
   for (const p of Array.isArray(phones) ? phones : []) {
     const n = String((p && p.number) || '').trim().toUpperCase();
     const brand = String(brandCode(p && p.brand) || '').toLowerCase();
-    if (brand === 'samsung' && /^[0-9]{7}$/.test(n)) return n;
-    if (brand === 'apple' && /^[A-Z0-9]{10}$/.test(n)) return n;
+    if (n && !/^[0-9]{15}$/.test(n)) out.set(n, (brand === 'samsung' && /^[0-9]{7}$/.test(n)) || (brand === 'apple' && /^[A-Z0-9]{10}$/.test(n)));
   }
-  return '';
+  return out;
 }
 
 /** [일련번호 찍기]가 찍기 화면을 연 중(두 번 톡 해도 한 번만, 전체 다시 점검 A5). */
 let scanning = false;
 
-/** [일련번호 찍기]: 카메라로 찍어 첫 일련번호를 칸에 넣고, 찍은 결과는 받았다고 알려요(다음에 0단계 결과로 되살아나지 않게). */
+/**
+ * [일련번호 찍기]: 카메라로 찍은 일련번호를 칸에 넣고, 찍은 결과는 받았다고 알려요(다음에 0단계 결과로 되살아나지 않게).
+ * 다른 번호가 둘 넘게 찍혔으면 어느 폰인지 알 수 없어요(옆 박스가 먼저 읽힐 수 있어요). 하나를 말없이 고르지 않고, 칸은 그대로
+ * 둔 채 한 대만 찍으라고 해요(설치 전 점검 APPSCAN-3).
+ */
 async function scanSerial() {
   if (SL.busy || scanning || idleTick()) return;
   const gen = SL.gen;
@@ -699,8 +703,13 @@ async function scanSerial() {
   }
   if (s && s.ack) gp0().ack(s.ack);
   if (gen !== SL.gen || SL.busy) return;
-  const n = serialOf(s && s.phones);
-  if (!n) {
+  const found = scannedSerials(s && s.phones);
+  const [n] = found.keys();
+  if (found.size > 1) {
+    setSerialNote(`${found.size}대가 찍혔어요(${[...found.keys()].join(' · ')}). 팔 폰 한 대만 찍어 주세요. 옆 박스가 들어가면 찍는 화면 [목록]에서 ✕로 지워요`);
+    return;
+  }
+  if (!found.get(n)) {
     setSerialNote(NOT_SERIAL);
     return;
   }

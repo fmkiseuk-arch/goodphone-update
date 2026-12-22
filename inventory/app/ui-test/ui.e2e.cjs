@@ -1595,6 +1595,87 @@ async function main() {
     // 화면 U4: 단말을 고르면 결과 칸으로 내려가요(맨 위 0~80px).
     const resTop = await page.evaluate(() => Math.round(document.getElementById('csResult').getBoundingClientRect().top));
     check(resTop >= 0 && resTop <= 80, `단말을 골라도 결과로 가지 않았어요(top ${resTop})`);
+    // dev_miss_stays(설치 전 점검 APPSALE-1 · APPSALE-2 · APPSALE-X1): 단말을 못 정한 글(여러 개가 맞음 · 없음)이면 앞 단말의 결과로 내려가지
+    // 않아요. 친 글 · 까닭 · 목록이 그 자리에 있고, 칸을 누르면 목록이 다시 열려요. 단말이 정해지면 전처럼 결과로 내려가요.
+    {
+      const vpMiss = page.viewportSize();
+      await page.setViewportSize({ width: 390, height: 800 });
+      const devRows = page.locator('#inv-consult .cs-f[data-f="devq"] .cs-list .cs-list-item');
+      const devFull = await devq.inputValue();
+      const spots = () => page.evaluate(() => {
+        const at = (e) => {
+          const r = e && !e.hidden ? e.getBoundingClientRect() : null;
+          return r && r.height > 0 ? [Math.round(r.top), Math.round(r.bottom)] : null;
+        };
+        const list = document.querySelector('#inv-consult .cs-f[data-f="devq"] .cs-list');
+        return { h: window.innerHeight, devq: at(document.getElementById('devq')), note: at(document.getElementById('devNote')), list: at(list), result: at(document.getElementById('csResult'))[0] };
+      });
+      const inside = (p, r) => !!r && r[0] >= 0 && r[1] <= p.h;
+      /** 단말 칸을 화면 위쪽에 두고 글을 쳐요. */
+      const typeDev = async (text) => {
+        await page.evaluate(() => window.scrollBy(0, document.getElementById('devq').getBoundingClientRect().top - 200));
+        await devq.fill('');
+        await devq.pressSequentially(text);
+      };
+      const stays = async (name, text, note, rows) => {
+        const p = await spots();
+        check(inside(p, p.devq) && inside(p, p.note) && p.result > p.h, `${name}: 단말을 못 정했는데 화면이 앞 단말의 결과로 갔어요(${JSON.stringify(p)})`);
+        check(rows ? inside(p, p.list) && (await devRows.count()) >= 2 : p.list === null, `${name}: 목록 자리가 이상해요(${JSON.stringify(p)})`);
+        check((await page.locator('#devNote').textContent()).startsWith(note), `${name}: 단말 칸 아래 글이 '${await page.locator('#devNote').textContent()}'예요`);
+        check((await devq.inputValue()) === text, `${name}: 친 글 '${text}'이(가) 아니라 '${await devq.inputValue()}'이(가) 보여요`);
+      };
+      await typeDev('아이폰');
+      await devq.press('Enter');
+      await stays('여러 개 · 완료', '아이폰', "'아이폰'에 맞는 단말이 ", true);
+      await typeDev('아이폰 99');
+      await devq.press('Enter');
+      await stays('없음 · 완료', '아이폰 99', "'아이폰 99'에 맞는 단말이 없어요", false);
+      // 자판을 내리려고 칸 이름 줄을 눌러도 같아요.
+      await typeDev('아이폰');
+      await page.locator('#inv-consult label[for="devq"]').click();
+      await stays('여러 개 · 칸 이름 누름', '아이폰', "'아이폰'에 맞는 단말이 ", true);
+      // 칸을 떠나도(자판 내림 · 다른 칸) 친 글이 남아요. 떠날 때 닫힌 목록은 칸을 누르면 다시 열려요(칸 아래 글이 시키는 대로).
+      await typeDev('아이폰');
+      await devq.evaluate((e) => e.blur());
+      check((await devq.inputValue()) === '아이폰' && await page.locator('#devNote').isVisible(), `칸을 떠났더니 친 글이 '${await devq.inputValue()}'로 바뀌었어요`);
+      await devq.click();
+      await typeDev('아이폰');
+      await devq.press('Tab');
+      await page.waitForFunction(() => !document.querySelector('#inv-consult .cs-list:not([hidden])'));
+      check((await devq.inputValue()) === '아이폰', `다른 칸으로 갔더니 친 글이 '${await devq.inputValue()}'로 바뀌었어요`);
+      await devq.click();
+      check((await devRows.count()) >= 2 && await devRows.nth(1).isVisible(), '안내대로 단말 칸을 눌렀는데 목록이 열리지 않아요');
+      // 그 목록에서 고르면 칸에 그 단말 이름이 보이고 결과로 내려가요.
+      await devRows.nth(1).click();
+      await page.waitForFunction(() => !document.querySelector('#inv-consult .cs-list:not([hidden])'));
+      check(/\[아이폰 .+\]$/.test(await devq.inputValue()) && await page.locator('#devNote').isHidden(), `목록에서 고른 뒤 단말 칸이 '${await devq.inputValue()}'예요`);
+      // 하나뿐인 글은 전처럼 정해지고 결과로 내려가요.
+      await typeDev('SM-S931N');
+      await devq.press('Enter');
+      check((await devq.inputValue()) === devFull, `완료로 정한 뒤 단말 칸이 '${await devq.inputValue()}'예요(${devFull})`);
+      const oneTop = (await spots()).result;
+      check(oneTop >= 0 && oneTop <= 80, `단말 하나로 정했는데 결과로 가지 않았어요(top ${oneTop})`);
+      // 정해진 단말이 보일 때는 칸을 눌러도 목록이 열리지 않아요. 못 정한 채 다른 단추를 눌러 단말 이름이 돌아왔을 때도 같아요.
+      await devq.evaluate((e) => e.blur());
+      await devq.click();
+      check((await devRows.count()) === 0 || await devRows.first().isHidden(), '정해진 단말이 있는데 칸을 누르니 목록이 열렸어요');
+      await typeDev('아이폰');
+      await devq.press('Tab');
+      await page.locator('#inv-consult .cs-f[data-f="typ"] .seg button[data-v="chg"]').click();
+      await page.waitForFunction((t) => document.getElementById('devq').value === t, devFull);
+      await devq.click();
+      check((await devRows.count()) === 0 || await devRows.first().isHidden(), '앞 단말 이름이 돌아온 칸을 누르니 목록이 열렸어요');
+      await page.locator('#inv-consult .cs-f[data-f="typ"] .seg button[data-v="mnp"]').click();
+      await page.waitForFunction(() => document.getElementById('typ').value === 'mnp');
+      // 칸을 비우고 떠나면 고른 것이 없어요: 앞 단말 이름만 돌아오고 화면은 그 자리예요.
+      await typeDev('아');
+      await devq.fill('');
+      await devq.press('Enter');
+      const empty = await spots();
+      check((await devq.inputValue()) === devFull && inside(empty, empty.devq) && empty.result > empty.h, `단말 칸을 비우고 떠났는데 화면이 결과로 갔어요(${JSON.stringify(empty)})`);
+      await devq.evaluate((e) => e.blur());
+      await page.setViewportSize(vpMiss);
+    }
     // 오늘 자료면 노란 줄이 없어요.
     check((await page.locator('#inv-consult .cs-stale:visible').count()) === 0, '오늘 자료인데 노란 줄이 있어요');
     // 현금이면 큰 칸 작은 글은 현금가, 아래 띠는 '월 납부 ○원 · 현금가 ○원'
@@ -1675,6 +1756,26 @@ async function main() {
       await a3.evaluate((e) => e.blur());
       await page.evaluate(() => document.body.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true })));
       check((await page.locator('#inv-consult .cs-list:not([hidden])').count()) === 0, '부가3 목록이 열린 채 남았어요');
+      // a3_app_switch(설치 전 점검 APPSALE-2, PC와 같은 규칙): 이름을 보러 카톡 · 알림창에 잠깐 가도(앱이 초점을 잃어도) 치던 글은
+      // 그대로예요. 다른 칸으로 옮겨 갈 때는 전처럼 목록에 없는 글을 앞 값으로 돌리고 알려요.
+      await a3.click();
+      await a3.pressSequentially('컬러');
+      await a3Rows.first().waitFor();
+      await a3.evaluate((e) => {
+        document.hasFocus = () => false;
+        try {
+          e.dispatchEvent(new FocusEvent('blur'));
+        } finally {
+          delete document.hasFocus;
+        }
+      });
+      check((await a3.inputValue()) === '컬러', `앱을 잠깐 떠났는데 부가3 칸의 치던 글이 '${await a3.inputValue()}'로 바뀌었어요`);
+      check(await page.locator('#a3Note').isHidden(), '앱을 잠깐 떠났는데 부가3 안내(목록에서 골라 주세요)가 나왔어요');
+      await a3.press('Tab');
+      check((await a3.inputValue()) === '' && await page.locator('#a3Note').isVisible(), `목록에서 고르지 않고 다른 칸으로 갔는데 부가3 칸이 '${await a3.inputValue()}'예요`);
+      await a3.fill('');
+      await a3.evaluate((e) => e.blur());
+      check((await page.locator('#inv-consult .cs-list:not([hidden])').count()) === 0, '부가3 목록이 열린 채 남았어요');
     }
     const cmpCards = page.locator('#csResult .cs-cmpcard');
     check((await cmpCards.count()) === 3, `3사 비교 카드가 ${await cmpCards.count()}장이에요`);
@@ -1684,6 +1785,75 @@ async function main() {
     await page.locator('#csResult button.cs-cmpcard[data-c="KT"]').click();
     await page.waitForFunction(() => document.getElementById('car').value === 'KT');
     check((await page.locator('#typ').inputValue()) === 'mnp', `기변인 채 다른 통신사 카드를 눌렀는데 유형이 '${await page.locator('#typ').inputValue()}'예요`);
+    // cmp_back_keeps_chg(설치 전 점검 PCCONSULT-10): 기변 손님이 다른 통신사 카드를 보고 제 통신사 카드로 돌아오면 유형도 기변으로 돌아와요(둘을
+    // 거쳐도, 거기서 요금제 · 보험 · 색상 · 용량을 바꿔 봐도). 다녀오는 사이 유형 · 통신사 · 단말을 손으로 골랐으면 그대로 둬요. 끝나면 다시
+    // KT · 이동이에요(아래 걸음이 KT 견적을 봐요).
+    {
+      const goCard = async (car) => {
+        await page.locator(`#csResult button.cs-cmpcard[data-c="${car}"]`).click();
+        await page.waitForFunction((c) => document.getElementById('car').value === c, car);
+        return page.locator('#typ').inputValue();
+      };
+      const typBtn = (v) => page.locator(`#inv-consult .cs-f[data-f="typ"] .seg button[data-v="${v}"]`);
+      check((await goCard('LGUPLUS')) === 'mnp', 'KT 카드 다음에 LG 카드를 눌렀는데 유형이 이동이 아니에요');
+      const back = await goCard('SKT');
+      check(back === 'chg' && (await typBtn('chg').getAttribute('aria-pressed')) === 'true', `기변 손님이 다른 통신사 카드를 보고 돌아왔는데 유형이 '${back}'예요`);
+      check((await page.locator('#csInfo .cs-dev .sub').first().textContent()).includes('기변'), `돌아온 뒤 견적의 유형: ${await page.locator('#csInfo .cs-dev .sub').first().textContent()}`);
+      check((await goCard('KT')) === 'mnp', '다시 KT 카드를 눌렀는데 유형이 이동이 아니에요');
+      const pickOther = async (id) => page.locator(`#${id}`)
+        .selectOption(await page.locator(`#${id}`).evaluate((e) => [...e.options].map((o) => o.value).find((v) => v && v !== e.value)));
+      const capOther = () => page.locator('#inv-consult .cs-f[data-f="devq"] .cs-caps button[aria-pressed="false"]').first().click();
+      const devKt = await devq.inputValue();
+      for (const [what, tryIt] of [
+        ['요금제를 바꿔', () => pickOther('plan')],
+        ['보험을 바꿔', () => pickOther('ins')],
+        ['색상을 골라', () => page.locator('#inv-consult .cs-col button').first().click()],
+        ['용량 단추를 눌러', capOther],
+      ]) {
+        await tryIt();
+        const typBack = await goCard('SKT');
+        check(typBack === 'chg', `기변 손님이 KT 카드에서 ${what} 보고 SK 카드로 돌아왔는데 유형이 '${typBack}'예요`);
+        check((await goCard('KT')) === 'mnp', `${what} 보고 다시 KT 카드를 눌렀는데 유형이 이동이 아니에요`);
+      }
+      await capOther();
+      check((await devq.inputValue()) === devKt, `용량 단추로 되돌린 단말이 '${await devq.inputValue()}'예요(${devKt})`);
+      await typBtn('new').click();
+      await page.waitForFunction(() => document.getElementById('typ').value === 'new');
+      await typBtn('mnp').click();
+      await page.waitForFunction(() => document.getElementById('typ').value === 'mnp');
+      check((await goCard('SKT')) === 'mnp', '유형을 손으로 골랐는데 제 통신사 카드가 유형을 바꿨어요');
+      check((await goCard('KT')) === 'mnp', '이동인 채 KT 카드를 눌렀는데 유형이 바뀌었어요');
+      // 판매구분 · 통신사 단추를 손으로 누르거나 단말을 새로 고르면(다음 손님일 수 있어요) 기변이었다는 기억을 버려요.
+      for (const [what, byHand] of [
+        ['판매구분을 세컨으로 바꿨다 왔는데', async () => {
+          await page.locator('#sk').selectOption('s');
+          await page.waitForFunction(() => document.getElementById('devq').value === '');
+          await page.locator('#sk').selectOption('m');
+          await page.waitForFunction((d) => document.getElementById('devq').value === d, devKt);
+        }],
+        ['통신사 단추로 LG를 골랐는데', async () => {
+          await page.locator('#inv-consult .cs-f[data-f="car"] .seg button[data-v="LGUPLUS"]').click();
+          await page.waitForFunction(() => document.getElementById('car').value === 'LGUPLUS');
+        }],
+        ['단말을 새로 골랐는데', async () => {
+          await devq.fill('');
+          await devq.pressSequentially('S25');
+          await page.locator('#inv-consult .cs-list .cs-list-item', { hasText: '갤럭시 S25 512G' }).first().click();
+          await page.waitForFunction(() => document.getElementById('devq').value.includes('512'));
+        }],
+      ]) {
+        await goCard('SKT');
+        await typBtn('chg').click();
+        await page.waitForFunction(() => document.getElementById('typ').value === 'chg');
+        await goCard('KT');
+        await byHand();
+        const typHand = await goCard('SKT');
+        check(typHand === 'mnp', `${what} SK 카드가 유형을 '${typHand}'로 바꿨어요`);
+      }
+      await goCard('KT');
+      await capOther();
+      check((await devq.inputValue()) === devKt && (await page.locator('#typ').inputValue()) === 'mnp', `끝난 뒤 KT 견적의 단말이 '${await devq.inputValue()}'예요(${devKt})`);
+    }
     const bandCash = await csBand.textContent();
     await page.locator('#pay').selectOption('할부');
     await page.waitForFunction((t) => document.getElementById('consult-band').textContent !== t, bandCash);
@@ -1941,6 +2111,74 @@ async function main() {
     await page.locator('#csInfo .cs-pi .wit .ptx').first().waitFor();
     check((await page.locator('#csInfo .cs-pi h4').first().textContent()) === '인터넷·TV 상품 정보', '유선 정보 제목이 달라요');
     check((await page.locator('#csInfo .cs-pi .wit .ptx').first().textContent()).endsWith(' 안내'), '인터넷 상품 설명이 없어요');
+    // color_waits_for_list(설치 전 점검 APPSALE-3, PC와 같은 규칙): 같은 기종의 다른 용량 · 통신사로 바꿨는데 색상 목록을 아직 모르면 고른 색을 바로
+    // 지우지 않고, 상세가 온 뒤 다시 봐요. 자료에서 512GB의 색상을 빼고 그 상세 답은 붙잡아 뒀다가 놓아요. 못 받으면(null) 지워요.
+    {
+      const pressed = () => page.locator('#inv-consult .cs-f[data-f="devq"] .cs-col button[aria-pressed="true"]').allTextContents();
+      const capBtn = (code) => page.locator(`#inv-consult .cs-f[data-f="devq"] .cs-caps button[data-code="${code}"]`);
+      const colTry = async (list) => {
+        await open('home');
+        await visible('inv-home');
+        await page.evaluate((cols) => {
+          const c = window.__gp_sales.snap.colors;
+          c['SM-S931N'] = [['블랙', null], ['화이트', null]];
+          delete c['SM-S931N512'];
+          const real = window.__fake.inv_sales_detail;
+          window.__fake.inv_sales_detail = (a) => (a.kind === 'device' && a.params.code === 'SM-S931N512'
+            ? new Promise((ok, no) => {
+              window.__colGo = () => {
+                window.__colGo = null;
+                if (cols) ok({ name: '갤럭시 S25 512GB', maker: '삼성', net: '5G', spec: [], colors: cols.map((x) => [x, null]) });
+                else no({ code: 'offline', message: '서버에 연결하지 못했어요', retry_after_s: null });
+              };
+            })
+            : real(a));
+        }, list);
+        await button('상담').click();
+        await visible('inv-consult');
+        await page.locator('#car').selectOption('SKT');
+        await devq.click();
+        await devq.pressSequentially('S25');
+        await page.locator('#inv-consult .cs-list .cs-list-item', { hasText: '갤럭시 S25 256G' }).first().click();
+        await page.locator('#inv-consult .cs-f[data-f="devq"] .cs-col button[data-col="블랙"]').click();
+        await capBtn('SM-S931N512').click();
+        await page.waitForFunction(() => document.getElementById('devq').value.includes('SM-S931N512') && !!window.__colGo);
+        await page.evaluate(() => window.__colGo());
+      };
+      await colTry(['블랙', '화이트']);
+      await colBtns.first().waitFor();
+      check(JSON.stringify(await pressed()) === JSON.stringify(['블랙']), `색상 목록을 아직 모르는 용량으로 바꿨는데 고른 색상이 지워졌어요(눌린 색 ${JSON.stringify(await pressed())})`);
+      check((await colHint.count()) === 0, "고른 색상이 그대로인데 '색상을 골라 주세요'가 보여요");
+      // 3사 비교 카드로 같은 기종의 다른 통신사로 가도 같아요.
+      await page.locator('#csResult button.cs-cmpcard[data-c="LGUPLUS"]').click();
+      await page.waitForFunction(() => document.getElementById('car').value === 'LGUPLUS' && !!window.__colGo);
+      await page.evaluate(() => window.__colGo());
+      await colBtns.first().waitFor();
+      check(JSON.stringify(await pressed()) === JSON.stringify(['블랙']), `3사 비교로 통신사를 바꿨는데 고른 색상이 지워졌어요(눌린 색 ${JSON.stringify(await pressed())})`);
+      // 온 목록에 없는 색이면 그때 지우고 고르라고 해요(접수로 가지 않게 정말 지워서, 256GB로 돌아가도 눌린 색이 없어요).
+      await colTry(['화이트']);
+      await colBtns.first().waitFor();
+      check((await pressed()).length === 0 && await colHint.isVisible(), `512GB에 없는 색인데 그대로예요(눌린 색 ${JSON.stringify(await pressed())})`);
+      await capBtn('SM-S931N').click();
+      await colBtns.nth(1).waitFor();
+      check((await pressed()).length === 0 && await colHint.isVisible(), `512GB에 없던 색이 지워지지 않고 남아 있었어요(눌린 색 ${JSON.stringify(await pressed())})`);
+      // 못 받으면 있는 색인지 알 수 없어 지워요.
+      await colTry(null);
+      await page.waitForFunction(() => document.querySelector('#csInfo .cs-dev .noimg') && document.querySelector('#csInfo .cs-dev .noimg').textContent === '사진 없음');
+      await capBtn('SM-S931N').click();
+      await colBtns.first().waitFor();
+      check((await pressed()).length === 0 && await colHint.isVisible(), `색상 목록을 못 받았는데 앞 색상이 남았어요(눌린 색 ${JSON.stringify(await pressed())})`);
+      // 다른 기종으로 바꾸면 목록을 아직 몰라도 색은 따라가지 않아요(그 기종에 같은 이름의 색이 있어도 다시 골라요).
+      await colBtns.first().click();
+      check(JSON.stringify(await pressed()) === JSON.stringify(['블랙']), '256GB에서 블랙이 눌리지 않았어요');
+      await devq.click();
+      await devq.fill('');
+      await devq.pressSequentially('울트라');
+      await page.locator('#inv-consult .cs-list .cs-list-item', { hasText: '갤럭시 S25 울트라' }).first().click();
+      await page.waitForFunction(() => document.getElementById('devq').value.includes('SM-S938N'));
+      await colBtns.first().waitFor();
+      check((await pressed()).length === 0 && await colHint.isVisible(), `다른 기종인데 앞 색상이 따라갔어요(눌린 색 ${JSON.stringify(await pressed())})`);
+    }
     await clean(step);
 
     step = '31. consult refresh: 새 자료 알림 · 즐겨찾기 · 다시 앞으로 올 때 확인';
@@ -2025,6 +2263,81 @@ async function main() {
       return [b - a, n() - b];
     });
     check(reSync[0] === 0 && reSync[1] === 1, `다시 앞으로 올 때 확인 수: ${JSON.stringify(reSync)}`);
+    // plan_gone_says(설치 전 점검 PCCONSULT-4): 손으로 고른 요금제 · 즐겨찾기에 저장한 요금제가 오늘 자료에 없으면 기본 요금제가 들어가요. 말없이
+    // 바뀌지 않게 새 자료 띠 · 즐겨찾기 글에 알려요. 요금제가 그대로 있거나 기본 요금제를 쓰던 상담이면 전과 같은 글이에요.
+    {
+      await open('home');
+      await visible('inv-home');
+      await page.evaluate(() => {
+        // 판 번호(__planId)와 닫을 SKT 요금제 이름(__planShut)을 시험이 정해요(닫힘 = 줄의 여섯째 값 'N').
+        const real = window.__fake.inv_sales_sync;
+        window.__planId = 41;
+        window.__planShut = [];
+        window.__fake.inv_sales_sync = (a) => {
+          const r = real({ haveId: null, haveRev: a.haveRev });
+          r.id = r.snap.id = window.__planId;
+          for (const p of r.snap.car.SKT.plans) if (window.__planShut.some((n) => p[1].startsWith(n))) p[5] = 'N';
+          if (a.haveId === r.id) delete r.snap;
+          return r;
+        };
+      });
+      await button('상담').click();
+      await visible('inv-consult');
+      const pickFold = async () => {
+        await page.locator('#car').selectOption('SKT');
+        await devq.click();
+        await devq.fill('');
+        await devq.pressSequentially('폴드7');
+        await page.locator('#inv-consult .cs-list .cs-list-item', { hasText: '갤럭시 Z 폴드7' }).first().click();
+        await csOpts.first().waitFor();
+      };
+      /** 새 자료(판 번호 · 닫은 요금제)를 받고 새 자료 띠 글을 돌려줘요. */
+      const feed = async (planId, shut) => {
+        await page.evaluate(([i, x]) => { window.__planId = i; window.__planShut = x; }, [planId, shut]);
+        await page.locator('#inv-consult .cs-again').click();
+        await csBanner.waitFor();
+        const text = await csBanner.locator('span').textContent();
+        await csBanner.getByRole('button', { name: '닫기', exact: true }).click();
+        return text;
+      };
+      const PLAIN_BANNER = /^새 자료가 들어왔어요 · .+ 기준으로 다시 계산했어요$/;
+      const loadRegular = async () => {
+        await page.locator('#inv-consult .cs-favs li', { hasText: '레귤러세트' }).getByRole('button', { name: '불러오기', exact: true }).click();
+        await page.waitForFunction(() => document.getElementById('devq').value.includes('폴드7'));
+        return favMsg.textContent();
+      };
+      await pickFold();
+      const planAuto = await page.locator('#plan').inputValue();
+      await page.locator('#plan').selectOption('5GX 레귤러');
+      check(planAuto === '5GX 프라임', `폴드7의 기본 요금제가 5GX 프라임이 아니에요(${planAuto})`);
+      await page.locator('#favName').fill('레귤러세트');
+      await button('즐겨찾기 저장').click();
+      await page.locator('#favMsg', { hasText: '즐겨찾기 저장 · 레귤러세트' }).waitFor();
+      const openText = await feed(42, []);
+      check(PLAIN_BANNER.test(openText) && (await page.locator('#plan').inputValue()) === '5GX 레귤러', `요금제가 그대로 있는데 새 자료 띠: ${openText}`);
+      check((await loadRegular()) === '즐겨찾기 불러옴 · 레귤러세트', `요금제가 그대로 있는데 불러오기 글: ${await favMsg.textContent()}`);
+      const goneText = await feed(43, ['5GX 레귤러']);
+      check((await page.locator('#plan').inputValue()) === '5GX 프라임', `닫힌 요금제 대신 들어간 요금제: ${await page.locator('#plan').inputValue()}`);
+      check(/ 기준으로 다시 계산했어요 · 고른 요금제가 자료에서 빠져 기본 요금제로 바뀌었어요$/.test(goneText), `고른 요금제가 빠졌는데 새 자료 띠: ${goneText}`);
+      check((await loadRegular()) === '즐겨찾기 불러옴 · 레귤러세트 · 저장한 요금제가 오늘 자료에 없어 5GX 프라임(으)로 바뀌었어요', `저장한 요금제가 빠졌는데 불러오기 글: ${await favMsg.textContent()}`);
+      // 기본 요금제를 쓰던 상담(손으로 고르지 않음)은 새 기본 요금제로 바뀌어도 전과 같은 글이에요.
+      await button('새 상담').click();
+      await page.locator('#csResult .cs-empty').waitFor();
+      await pickFold();
+      const autoText = await feed(44, ['5GX 레귤러', '5GX 프라임']);
+      check(PLAIN_BANNER.test(autoText) && (await page.locator('#plan').inputValue()) !== '5GX 프라임', `기본 요금제를 쓰던 상담인데 새 자료 띠: ${autoText}`);
+      // 기본 요금제가 없는 단말(키즈)은 요금제 칸이 비어요. 바뀌었다고 하지 않고 빠졌다고만 해요.
+      await feed(45, []);
+      await devq.click();
+      await devq.fill('');
+      await devq.pressSequentially('포켓몬');
+      await page.locator('#inv-consult .cs-list .cs-list-item', { hasText: '포켓몬' }).first().click();
+      await page.waitForFunction(() => document.getElementById('devq').value.includes('ZEM-3') && document.getElementById('plan').value === '');
+      const kidPlan = await page.locator('#plan option').evaluateAll((os) => os.map((o) => o.value).filter(Boolean)[0]);
+      await page.locator('#plan').selectOption(kidPlan);
+      const kidText = await feed(46, [kidPlan]);
+      check(/ 기준으로 다시 계산했어요 · 고른 요금제가 자료에서 빠졌어요$/.test(kidText) && (await page.locator('#plan').inputValue()) === '', `기본 요금제가 없는 단말의 새 자료 띠: ${kidText}`);
+    }
     await clean(step);
 
     step = '32. consult offline: 인터넷 없이 마지막 자료로 계산';
@@ -2268,6 +2581,28 @@ async function main() {
     await slipScan.click();
     await slip.locator('.slip-serial-note', { hasText: '일련번호 바코드를 찍어 주세요' }).waitFor();
     check((await page.locator('#slip-deal-serial').inputValue()) === '', 'IMEI가 일련번호 칸에 들어갔어요');
+    // scan_two_phones_not_silent: 다른 일련번호가 둘 찍혔으면 첫 것을 말없이 쓰지 않아요. 칸은 그대로 두고 한 대만 찍으라고 해요(설치 전 점검 APPSCAN-3).
+    await page.evaluate(() => { window.__fakeState.nextScan = [{ number: '0000111' }, { number: '0000777' }]; });
+    await slipScan.click();
+    await slip.locator('.slip-serial-note', { hasText: '2대가 찍혔어요' }).waitFor({ timeout: 3000 }).catch(() => {});
+    check((await page.locator('#slip-deal-serial').inputValue()) === '', `두 대를 찍었는데 일련번호 칸에 하나가 들어갔어요: ${await page.locator('#slip-deal-serial').inputValue()}`);
+    check((await slip.locator('.slip-serial-note').textContent()) === '2대가 찍혔어요(0000111 · 0000777). 팔 폰 한 대만 찍어 주세요. 옆 박스가 들어가면 찍는 화면 [목록]에서 ✕로 지워요',
+      `두 대를 찍었을 때 알림 줄: ${await slip.locator('.slip-serial-note').textContent()}`);
+    // 옛 아이폰(12자리)은 칸에 못 넣는 꼴이지만 폰 한 대예요: 옆 박스 번호만 맞는 꼴이라고 그 번호를 말없이 넣지 않아요.
+    await page.evaluate(() => { window.__fakeState.nextScan = [{ number: '0000111' }, { brand: '아이폰', number: 'TESTSN000712' }]; });
+    await slipScan.click();
+    await page.waitForFunction(() => window.__fakeState.nextScan === null);
+    await slip.locator('.slip-serial-note', { hasText: 'TESTSN000712' }).waitFor({ timeout: 3000 }).catch(() => {});
+    check((await page.locator('#slip-deal-serial').inputValue()) === '', `옛 아이폰과 옆 박스를 찍었는데 옆 박스 번호가 들어갔어요: ${await page.locator('#slip-deal-serial').inputValue()}`);
+    check((await slip.locator('.slip-serial-note').textContent()).startsWith('2대가 찍혔어요(0000111 · TESTSN000712). 팔 폰 한 대만 찍어 주세요.'),
+      `옛 아이폰과 옆 박스를 찍었을 때 알림 줄: ${await slip.locator('.slip-serial-note').textContent()}`);
+    await page.locator('#slip-deal-serial').fill('');
+    // 같은 번호가 두 번 찍힌 것은 한 대예요: 지금처럼 칸에 넣어요.
+    await page.evaluate(() => { window.__fakeState.nextScan = [{ number: '0000777' }, { number: '0000777' }]; });
+    await slipScan.click();
+    await slip.locator('.slip-serial-note', { hasText: '이 매장 재고예요' }).waitFor();
+    check((await page.locator('#slip-deal-serial').inputValue()) === '0000777', '같은 번호가 두 번 찍혔는데 칸에 넣지 않았어요');
+    await page.locator('#slip-deal-serial').fill('');
     // scan_fills_serial: 갤럭시 7자리 → 칸에 넣고 재고·겹침 한 줄, 찍은 결과는 받았다고 알려요.
     await page.evaluate(() => { window.__fakeState.nextScan = [{ number: '0000777' }]; });
     await slipScan.click();
@@ -3277,6 +3612,67 @@ async function main() {
     await slipQuote();
     await waitPb('.pb-base .pb-v', '3만');
     check((await page.locator('#pb-region').inputValue()) === '서울', '새 상담인데 앞 손님이 고른 지역이 남았어요');
+    // load_starts_clean(설치 전 점검 PCCONSULT-1): 즐겨찾기 · 최근 견적 [불러오기]도 다음 손님이에요. 앞 손님의 공통 조건 · 부가 체크 · 손으로 고른
+    // 조건 줄 · 지역이 칸에 남지 않아요(칸 값은 접수에도 붙어요).
+    {
+      const cleanTotal = await pbText('.pb-total .pb-v');
+      const cleanRow = await page.locator('#pb-row').inputValue();
+      await page.locator('#favName').fill('칸 시험');
+      await button('즐겨찾기 저장').click();
+      await page.locator('#favMsg', { hasText: '즐겨찾기 저장 · 칸 시험' }).waitFor();
+      await page.locator('#btn-band-copy').click();
+      await page.locator('#csCopied', { hasText: '복사했어요' }).waitFor();
+      /** 앞 손님: 지역을 바꾸고, 공통 조건 · 부가를 하나씩 체크하고, 조건 줄을 손으로 골라요. */
+      const lastBuyer = async () => {
+        await page.locator('#pb-region').selectOption('충청');
+        await pbCheck('가상 할부 개통').check();
+        await pbCheck('가상부가2').check();
+        await page.locator('#pb-row').selectOption(pbRows[1]);
+        await page.waitForFunction(([t, r]) => document.getElementById('pb-row').value === r
+          && document.querySelector('#csPrice .pb-total .pb-v').textContent !== t, [cleanTotal, pbRows[1]]);
+      };
+      const isClean = async (how) => {
+        const on = await page.locator('#csPrice .pb-checks[aria-label="단가표 공통 조건"] input:checked').count();
+        const got = [await page.locator('#pb-region').inputValue(), await page.locator('#pb-row').inputValue(), await pbCheck('가상부가2').isChecked(), on, await pbText('.pb-total .pb-v')];
+        check(JSON.stringify(got) === JSON.stringify(['서울', cleanRow, false, 0, cleanTotal]), `${how} 뒤 단가표 칸에 앞 손님 값이 남았어요(지역 · 조건 줄 · 부가2 · 공통 조건 · 받을 금액 ${JSON.stringify(got)})`);
+      };
+      await lastBuyer();
+      await page.locator('#inv-consult .cs-favs li', { hasText: '칸 시험' }).getByRole('button', { name: '불러오기', exact: true }).click();
+      await page.locator('#favMsg', { hasText: '즐겨찾기 불러옴 · 칸 시험' }).waitFor();
+      await isClean('즐겨찾기 [불러오기]');
+      await lastBuyer();
+      await page.locator('details.cs-recentbox > summary').click();
+      await page.locator('details.cs-recentbox').getByRole('button', { name: '불러오기', exact: true }).first().click();
+      await page.locator('#recentMsg', { hasText: '불러왔어요' }).waitFor();
+      await isClean('최근 견적 [불러오기]');
+      // 한 상담 안에서 요금제만 바꾸면 전처럼 손으로 고른 것이 그대로예요.
+      await pbCheck('가상 할부 개통').check();
+      const planOther = await page.locator('#plan').evaluate((e) => [...e.options].map((o) => o.value).find((v) => v && v !== e.value));
+      await page.locator('#plan').selectOption(planOther);
+      check(await pbCheck('가상 할부 개통').isChecked(), '요금제만 바꿨는데 체크한 공통 조건이 풀렸어요');
+      // 앞 손님이 기변이었다는 기억(cmp_back_keeps_chg)도 불러오면 버려요: 이동으로 불러온 견적에서 SK 카드를 눌러도 기변이 되지 않아요.
+      const card = async (car) => {
+        await page.locator(`#csResult button.cs-cmpcard[data-c="${car}"]`).click();
+        await page.waitForFunction((c) => document.getElementById('car').value === c, car);
+      };
+      for (const how of ['즐겨찾기', '최근 견적']) {
+        await slipQuote();
+        await card('KT');
+        if (how === '즐겨찾기') {
+          await page.locator('#favName').fill('KT 이동');
+          await button('즐겨찾기 저장').click();
+          await page.locator('#favMsg', { hasText: '즐겨찾기 저장 · KT 이동' }).waitFor();
+          await page.locator('#inv-consult .cs-favs li', { hasText: 'KT 이동' }).getByRole('button', { name: '불러오기', exact: true }).click();
+          await page.locator('#favMsg', { hasText: '즐겨찾기 불러옴 · KT 이동' }).waitFor();
+        } else {
+          await page.locator('#btn-band-copy').click();
+          await page.waitForFunction(() => document.querySelector('.cs-recent li .t') && document.querySelector('.cs-recent li').textContent.includes('KT'));
+          await page.locator('details.cs-recentbox').getByRole('button', { name: '불러오기', exact: true }).first().click();
+        }
+        await card('SKT');
+        check((await page.locator('#typ').inputValue()) === 'mnp', `${how}을(를) 이동으로 불러왔는데 앞 손님의 기변이 되살아났어요`);
+      }
+    }
     // hidden_for_second: 세컨 상담이면 칸이 숨어요.
     await page.locator('#sk').selectOption('s');
     await page.waitForFunction(() => document.getElementById('csPrice').hidden);
