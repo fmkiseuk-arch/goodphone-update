@@ -144,8 +144,9 @@ fn unit_ids(v: Option<&Value>) -> Result<Vec<i64>, ApiError> {
         .collect()
 }
 
-/// `POST /pc/api/cost-wait/apply` `{unit_ids, cost}` → `{updated, skipped[{unit_id, why}]}`(`skipped`는 받은
-/// 차례). 없는 번호가 하나라도 있으면 400이고 아무것도 안 바꿔요.
+/// `POST /pc/api/cost-wait/apply` `{unit_ids, cost, model_id?}` → `{updated, skipped[{unit_id, why}]}`(`skipped`는 받은
+/// 차례). 없는 번호가 하나라도 있으면 400이고 아무것도 안 바꿔요. `model_id`는 화면이 본 그 무리의 모델(없으면 `null`)이에요:
+/// 그 사이 동료가 모델을 고친 폰은 다른 모델의 입고가라 넣지 않아요(`changed`, 최종 점검 RACE-2). 칸이 없으면 견주지 않아요.
 pub async fn apply(
     g: Result<OfficeWrite, ApiError>,
     State(st): State<St>,
@@ -156,6 +157,11 @@ pub async fn apply(
     let m = input::obj(&v)?;
     let ids = unit_ids(m.get("unit_ids"))?;
     let cost = input::money(m.get("cost").unwrap_or(&Value::Null), "cost")?;
+    let seen_model: Option<Option<i64>> = match m.get("model_id") {
+        None => None,
+        Some(Value::Null) => Some(None),
+        Some(v) => Some(Some(v.as_i64().ok_or_else(|| bad("model_id"))?)),
+    };
     let now = st.clock.now_ms();
     let actor = g.s.actor();
     let v = st
@@ -175,16 +181,18 @@ pub async fn apply(
             let mut skipped = Vec::new();
             for id in &ids {
                 // 같은 번호가 두 번 오면 앞에서 넣은 값을 봐요.
-                let (state, now_cost): (String, Option<i64>) = tx.query_row(
-                    "SELECT state, cost FROM units WHERE unit_id = ?1",
+                let (state, now_cost, model): (String, Option<i64>, Option<i64>) = tx.query_row(
+                    "SELECT state, cost, model_id FROM units WHERE unit_id = ?1",
                     [id],
-                    |r| Ok((r.get(0)?, r.get(1)?)),
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
                 )?;
                 // 원가 대기는 '원가 없음 + 반려 아님'이에요(2단계 설계 7장). 코드 글은 1단계 그대로예요.
                 if state == "rejected" {
                     skipped.push(json!({ "unit_id": id, "why": "not_stock" }));
                 } else if now_cost.is_some() {
                     skipped.push(json!({ "unit_id": id, "why": "has_value" }));
+                } else if seen_model.is_some_and(|seen| seen != model) {
+                    skipped.push(json!({ "unit_id": id, "why": "changed" }));
                 } else {
                     put_cost(tx, &actor, *id, cost, now)?;
                     updated += 1;
@@ -262,7 +270,10 @@ pub fn parse_paste(text: &str) -> Result<(Vec<PasteLine>, Vec<Value>), ApiError>
         .map(|(i, l)| (i + 1, l))
         .collect();
     if rows.len() > UNITS_MAX {
-        return Err(bad("text"));
+        return Err(bad("text").msg(format!(
+            "한 번에 {UNITS_MAX}줄까지예요(지금 {}줄). 나눠서 넣어 주세요",
+            rows.len()
+        )));
     }
     let mut lines: Vec<PasteLine> = Vec::new();
     let mut seen: Vec<String> = Vec::new();

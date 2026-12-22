@@ -216,6 +216,54 @@ fn approve_reject_release_share() {
     assert_eq!(states.last(), Some(&"rejected"));
 }
 
+/// 최종 점검 ROLE-2: [승인]을 묻는 동안 다른 사람이 그 폰으로 로그인하면, 화면에 보인 사람이 아니라 그 사람이 승인되고 그
+/// 사람의 원래 폰이 풀렸어요. 화면이 보낸 이름과 지금 기다리는 사람이 다르면 승인하지 않아요.
+#[test]
+fn approve_refuses_when_the_waiting_person_changed() {
+    let ts = TestServer::start();
+    ts.login("김시험", "0420");
+    let lee = ts.login("이시험", "1357");
+    for (name, pin) in [("김시험", "0420"), ("이시험", "1357")] {
+        let r = ts.login_on(INSTALL_B, name, pin, None);
+        assert_eq!(r.json()["status"], "pending", "{name}");
+    }
+    ts.settle_alerts();
+    let lee_old = device_of(
+        &ts,
+        "kind = 'app' AND state = 'approved' AND person = '이시험'",
+    );
+    let b = device_of(&ts, &format!("install_id = '{INSTALL_B}'"));
+    let h = ts.pc_admin();
+    let url = format!("/pc/api/devices/{b}/approve");
+    let me = || ts.http().with_token(&lee).get("/api/v1/me").status;
+    let state = |id: i64| -> String {
+        ts.read(|c| {
+            c.query_row(
+                "SELECT state FROM devices WHERE device_id = ?1",
+                [id],
+                |r| r.get(0),
+            )
+            .unwrap()
+        })
+    };
+    let r = h.post(&url, &json!({"person": "김시험"}));
+    assert_err(&r, 409, "bad_state");
+    assert_eq!(
+        r.json()["error"]["message"],
+        "그 사이 다른 사람이 이 폰으로 승인을 요청했어요. 목록을 다시 보고 눌러 주세요"
+    );
+    assert_eq!(
+        (state(b).as_str(), state(lee_old).as_str()),
+        ("pending", "approved")
+    );
+    assert_eq!(me(), 200);
+    let r = h.post(&url, &json!({"person": "이시험"}));
+    assert_eq!(r.status, 200, "{}", r.code());
+    assert_eq!(r.json()["state"], "approved");
+    assert_eq!(r.json()["released_device_id"], lee_old);
+    assert_eq!(me(), 401);
+}
+
 /// 갤럭시 A17(출고가 319000)과 그 바코드.
 fn seed_a17(ts: &TestServer) {
     let m = goodphone_server::testkit::seed::model(
@@ -533,7 +581,14 @@ fn ops_notices_line() {
     let ts = TestServer::start();
     ts.state.ops.set(fake(
         false,
-        vec!["sac_on", "backup_stale", "restored", "what", "setup_open"],
+        vec![
+            "rolled_back",
+            "sac_on",
+            "backup_stale",
+            "restored",
+            "what",
+            "setup_open",
+        ],
     ));
     let h = ts.pc_office("박시험");
     let v = h.get("/pc/api/session").json();
@@ -543,6 +598,7 @@ fn ops_notices_line() {
             {"code": "setup_open", "message": "설치가 아직 안 끝나서 백업을 안 하고 있어요. 서버 PC의 설치 화면에서 ⑤ [끝내기]를 눌러 주세요"},
             {"code": "backup_stale", "message": "백업이 하루 넘게 안 됐어요"},
             {"code": "restored", "message": "백업에서 되살린 서버예요. 서버 상태를 확인해 주세요"},
+            {"code": "rolled_back", "message": "새 판이 안 돼서 업데이트 전 자료로 돌아간 서버예요. 서버 상태를 확인해 주세요"},
             {"code": "sac_on", "message": "스마트 앱 컨트롤이 켜져 있어요. 업데이트가 막힐 수 있어요"},
         ])
     );
@@ -555,7 +611,14 @@ fn ops_notices_line() {
         .collect();
     assert_eq!(
         codes,
-        ["moving", "setup_open", "backup_stale", "restored", "sac_on"]
+        [
+            "moving",
+            "setup_open",
+            "backup_stale",
+            "restored",
+            "rolled_back",
+            "sac_on"
+        ]
     );
 }
 

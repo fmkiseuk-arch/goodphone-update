@@ -641,7 +641,7 @@ POST /pc/api/models/import  {"text":"SM-A175N_128G | 갤럭시 A17 | 그레이 |
 
 GET /pc/api/cost-wait → {"total":2,"groups":[{"supplier":{"supplier_id":4,"name":"시험거래처"},"in_date":"2026-12-04","batch_id":"0b6f6f0e-…",
     "model":{ …폰의 model과 같은 모양… },"units":[{"unit_id":101,"brand":"samsung","number":"0000001","carrier":"SKT"}]}]}
-POST /pc/api/cost-wait/apply  {"unit_ids":[101,102],"cost":300000} → {"updated":2,"skipped":[]}
+POST /pc/api/cost-wait/apply  {"unit_ids":[101,102],"cost":300000,"model_id":7} → {"updated":2,"skipped":[]}
 POST /pc/api/cost-wait/paste  {"text":"0000001\t300000\nTESTSN0001\t1200000\n9999999\t100","apply":false}
 → {"applied":false,"matched":[{"unit_id":101,"number":"0000001","cost":300000,"release_price":1200000}],"has_value":[{"unit_id":77,"number":"TESTSN0001","cost":1150000}],"not_found":["9999999"],"bad_lines":[]}
 
@@ -652,7 +652,7 @@ POST /pc/api/lookup  {"numbers":["0000001","TESTSN0001"]}
 - 두 붙여넣기 모두 `apply:false`가 미리 보기이고, 같은 글을 `apply:true`로 보내면 넣어요. 모델 표의 줄은 `모델명 | 펫네임 | 색상 | 출고가`(6-3), 원가 대기의 줄은 `일련번호 ⇥ 입고가`(탭, 7장)예요.
 - 모델 표 붙여넣기 **[정함]**: 줄에는 용량·종류 칸이 없어요. 새 모델명은 `kind`가 `휴대폰`, `capacity`가 빈 값으로 들어가고(모델 표에서 손으로 고쳐요), 이미 있는 모델명의 용량·종류는 건드리지 않아요. 펫네임·색상·출고가는 비워 둘 수 있고, 빈 칸은 있던 값을 안 바꿔요. `add_names`는 새로 생기는 모델명 줄, `add_colours`는 새로 생기는 모델명 + 색상, `change`는 펫네임이나 출고가가 바뀌는 모델명 줄, `same`은 더하거나 바꿀 것이 없는 줄, `bad`는 못 읽은 줄이에요(`bad`가 있어도 `apply:true`는 나머지 줄을 넣어요). 출고가가 들어가도 입고가는 저절로 채우지 않아요(채우기는 `fill-cost`, 2-7).
 - 원가 대기 = `stock`인데 입고가가 `null`인 폰이에요. `matched` = 원가 대기인 폰과 맞는 번호, `has_value` = 재고인데 이미 값이 있음(그 `cost`는 지금 들어 있는 값이고, `matched`의 `cost`는 붙여넣은 값이에요. `matched`의 `release_price`는 그 폰 모델의 출고가(모르면 `null`)이고, 화면이 [넣기] 전에 0원이거나 출고가와 너무 다른 줄을 물을 때 써요 **[점검 SRVREST-4]**), `not_found` = 그 번호의 재고 폰이 없음(확인 대기·반려뿐이어도요). `apply:true`는 `matched`만 넣어요. 두 붙여넣기의 `apply:true` 답은 미리 보기와 같은 모양에 `applied:true`예요(그때 실제로 넣은 것) **[정함]**. 입고가·결제를 바꾸면 기록에 전 값 → 새 값이 남아요.
-- 한꺼번에 넣기(`cost-wait/apply`, 붙여넣기의 `apply:true`, `fill-cost`)는 원가 대기인 폰에만 넣어요 **[정함]**(있는 값을 고치는 것은 `PATCH units`뿐이에요). `cost-wait/apply`는 이미 값이 있거나 `stock`이 아닌 폰을 안 바꾸고 `skipped[{unit_id, why}]`로 돌려줘요(`why`는 `has_value` · `not_stock`). `unit_ids`가 비었거나 500개를 넘거나 없는 번호가 섞였으면 400 `bad_request`이고 아무것도 안 바꿔요. `fill-cost`가 넣은 값은 `cost_auto: true`, `cost-wait/apply`와 붙여넣기가 넣은 값은 사람이 넣은 값(`cost_auto: false`)이에요.
+- 한꺼번에 넣기(`cost-wait/apply`, 붙여넣기의 `apply:true`, `fill-cost`)는 원가 대기인 폰에만 넣어요 **[정함]**(있는 값을 고치는 것은 `PATCH units`뿐이에요). `cost-wait/apply`는 이미 값이 있거나 `stock`이 아닌 폰을 안 바꾸고 `skipped[{unit_id, why}]`로 돌려줘요(`why`는 `has_value` · `not_stock` · `changed`). `model_id`(빼도 돼요)는 화면이 본 그 무리의 모델(모델 없는 무리는 `null`)이고, 지금 모델이 그것과 다른 폰은 `changed`로 건너뛰어요 **[최종 점검 RACE-2]**. `unit_ids`가 비었거나 500개를 넘거나 없는 번호가 섞였으면 400 `bad_request`이고 아무것도 안 바꿔요. `fill-cost`가 넣은 값은 `cost_auto: true`, `cost-wait/apply`와 붙여넣기가 넣은 값은 사람이 넣은 값(`cost_auto: false`)이에요.
 - PC 번호 찾기는 사진·입고가·묶음 번호와 모든 기록을 줘요(8장). 그 번호의 관찰 기록도 `events`에 넣어요(5-2).
 
 ### 2-13. 기기 · 되돌리기 · 서버 상태
@@ -660,15 +660,15 @@ POST /pc/api/lookup  {"numbers":["0000001","TESTSN0001"]}
 ```jsonc
 GET /pc/api/devices → {"devices":[{"device_id":12,"kind":"app","person":"김시험","state":"pending","shared":false,"model":"SM-A000X","first_seen_at":1796360000000,"last_seen_at":1796360700000,"approved_by":null,
    "replaces":{"device_id":7,"model":"SM-B000X"}}]}
-POST /pc/api/devices/12/approve → { …위 devices의 한 줄("state":"approved")…, "released_device_id":7}
+POST /pc/api/devices/12/approve  {"person":"김시험"} → { …위 devices의 한 줄("state":"approved")…, "released_device_id":7}
 ```
 
-- `approve`: `pending` → `approved`. 앱 기기면 그 사람의 예전 폰은 저절로 `released`가 돼요(한 사람 한 폰, 16장, 6장 3번). 그래서 대기 중인 앱 기기의 줄에는 `replaces`(승인하면 해제될 그 사람의 지금 폰. 없으면 `null`)가 오고, 화면은 승인 전에 "승인하면 ○○ 님의 예전 폰(모델)이 해제돼요"를 물어요. 답의 `released_device_id`는 해제된 폰이에요(없으면 `null`). PC 브라우저는 `replaces`가 늘 `null`이에요.
+- `approve`: `pending` → `approved`. 앱 기기면 그 사람의 예전 폰은 저절로 `released`가 돼요(한 사람 한 폰, 16장, 6장 3번). 그래서 대기 중인 앱 기기의 줄에는 `replaces`(승인하면 해제될 그 사람의 지금 폰. 없으면 `null`)가 오고, 화면은 승인 전에 "승인하면 ○○ 님의 예전 폰(모델)이 해제돼요"를 물어요. 답의 `released_device_id`는 해제된 폰이에요(없으면 `null`). 몸의 `person`(빼도 돼요)은 화면에 보인 사람이고, 지금 기다리는 사람과 다르면 409 `bad_state`이고 아무것도 안 바꿔요 **[최종 점검 ROLE-2]**. PC 브라우저는 `replaces`가 늘 `null`이에요.
 - `reject`: `pending` → `rejected`(그 뒤의 로그인은 403 `device_rejected`, 2-2). `release`: 어느 상태에서든 → `released`(그 기기의 열쇠를 바로 끊어요, 4-3). 해제된 기기만 '처음 보는 기기'로 돌아가요.
 - `share`: 승인된 앱 기기 → `shared:true`. 그 기기의 열쇠는 사람 없는 열쇠가 돼요(폰에서 다시 로그인하지 않아도 공용 폰으로 열려 있게, 6장 4번). 공용을 풀려면 `release`예요.
-- `undo-confirm`: 그 묶음의 `stock` 폰 → `pending`. 입고가와 `cost_auto`, 폰에 따로 넣은 결제(`payment_own`)는 그대로 남아요(따로 넣지 않은 폰은 계속 묶음의 결제를 따라가요). 묶음 `undo-reject`: 그 묶음의 [반려]로 반려된 폰만 → `pending`(따로 [빼기]한 폰은 한 대씩 되돌려요, 6장 13번). 폰 `undo-reject`: [빼기]한 그 한 대 → `pending`. 그 번호가 다른 곳에 살아 있으면 409 `number_alive`예요(묶음이면 하나라도 그럴 때 아무것도 안 바꿔요). 사유는 꼭 있어야 하고, 기록은 `undone`이에요(6-4).
+- `undo-confirm`: 그 묶음의 `stock` 폰 → `pending`. 입고가와 `cost_auto`, 폰에 따로 넣은 결제(`payment_own`)는 그대로 남아요(따로 넣지 않은 폰은 계속 묶음의 결제를 따라가요). 묶음 `undo-reject`: 그 묶음의 [반려]로 반려된 폰만 → `pending`(따로 [빼기]한 폰은 한 대씩 되돌려요, 6장 13번). 폰 `undo-reject`: [빼기]한 그 한 대 → `pending`. 그 번호가 다른 곳에 살아 있으면 409 `number_alive`예요(묶음이면 하나라도 그럴 때 아무것도 안 바꿔요). 살아 있는 곳은 없어도 그 번호가 뒤에 다시 들어와 나간(`out`) 기록이 있으면 409 `bad_state`예요: 되돌려 [확인]하면 손님이 가진 폰이 재고가 돼요. 이 기록보다 앞서 나간 것은 안 막아요(묶음이면 하나라도 그럴 때 아무것도 안 바꾸고 글에 그 번호를 붙여요. **[최종 점검 NEWEYE-3]**). 사유는 꼭 있어야 하고, 기록은 `undone`이에요(6-4).
 - `GET status` → 4-8의 상태 칸에 `drive{used_mb, free_mb}`(입구가 마지막에 알려 준 값)·`door{state, last_ok_at, code_ver, needs_redeploy}`(1-9. 뒤의 둘은 마지막 `hello`가 준 값이에요, 3-2)·`can_update_now`·`restored{backup_at, at}`를 더한 것이에요. `POST update-now` → `{"started":true}`. 받아 둔 새 판이 없거나 윈도우가 재시작을 기다리면 409 `bad_state`예요(11-3).
-- `notices[]`(PC 화면 맨 위 줄)는 `{code, message}`이고 `code`는 `setup_open`·`backup_stale`·`restored`·`clock_off`·`disk_low`·`door_down`·`sac_on`·`not_active`·`moving`이에요(11-4, 11-5). `setup_open`은 재고 서버가 된 지 36시간이 넘도록 설치 화면 ⑤ [끝내기]를 안 눌러 백업을 안 하고 있음이에요('재고 서버 아님'에서는 안 줘요. **[점검 OPSSAFE-4]**). 화면은 모르는 코드도 `message`를 그대로 보여 줘요.
+- `notices[]`(PC 화면 맨 위 줄)는 `{code, message}`이고 `code`는 `setup_open`·`backup_stale`·`restored`·`rolled_back`·`clock_off`·`disk_low`·`door_down`·`sac_on`·`not_active`·`moving`이에요(11-4, 11-5). `setup_open`은 재고 서버가 된 지 36시간이 넘도록 설치 화면 ⑤ [끝내기]를 안 눌러 백업을 안 하고 있음이에요('재고 서버 아님'에서는 안 줘요. **[점검 OPSSAFE-4]**). `rolled_back`은 새 판이 안 돼서 판을 되돌리면서 DB도 업데이트 직전 사본으로 돌아갔음이에요: 되살린 뒤처럼 72시간 동안 그 사본의 때와 되돌린 때, 그 사이에 넣은 것 가운데 다시 할 일을 말해요(DB를 되돌리지 않았으면 안 줘요. **[최종 점검 CRASH-1]**). 화면은 모르는 코드도 `message`를 그대로 보여 줘요.
 
 ## 3. 출퇴근 입구 규약 (10장)
 

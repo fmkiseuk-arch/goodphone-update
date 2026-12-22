@@ -87,6 +87,12 @@ fn connect_line_rules() {
         assert_eq!(r.status, 400, "{l}");
         assert_eq!(r.code(), "bad_request", "{l}");
         assert_eq!(error_field(&r), json!("line"), "{l}");
+        // 무엇을 할지 말해요(최종 점검 TEXT-5: 전에는 '보낸 내용이 맞지 않아요'뿐이었어요).
+        assert_eq!(
+            r.json()["error"]["message"],
+            "연결 정보 한 줄이 맞지 않아요. 칸을 비우고(Ctrl+A → Delete) [연결 정보 보기]의 한 줄을 통째로 다시 붙여 넣어 주세요",
+            "{l}"
+        );
     }
     assert!(ts.state.settings.door_url().is_none());
     // 앞뒤 빈칸은 빼요. 구글 워크스페이스 주소(`/a/macros/<도메인>/`)도 돼요.
@@ -98,6 +104,15 @@ fn connect_line_rules() {
     assert_eq!(r.status, 200);
     assert_eq!(r.json(), json!({ "result": "not_active" }));
     assert_eq!(ts.state.settings.door_url().as_deref(), Some(URL));
+    // 줄 가운데가 끊겨 붙어도(줄바꿈 · 빈칸) 같은 줄이에요. 주소와 키에는 빈칸이 없어요.
+    let whole = line();
+    let (head, tail) = whole.split_at(60);
+    for broken in [format!("{head}\n{tail}"), format!("{head} \r\n\t{tail}")] {
+        let r = setup.post("/setup/api/connect", &json!({ "line": broken }));
+        assert_eq!(r.status, 200, "{}", r.code());
+        assert_eq!(ts.state.settings.door_url().as_deref(), Some(URL));
+        assert_eq!(ts.state.settings.door_key().as_deref(), Some(KEY));
+    }
     assert!(ts.state.mode.not_active(), "서버도 재고 서버 아님");
     let last = ts.door.seen().pop().expect("부른 것");
     assert_eq!(last.op, "hello");
@@ -262,6 +277,16 @@ fn claim_button_rules() {
         let r = admin.post("/setup/api/claim", &json!({ "admin_pin": pin }));
         assert_eq!(r.status, 400, "{pin:?}");
         assert_eq!(error_field(&r), json!("admin_pin"), "{pin:?}");
+        assert_eq!(
+            r.json()["error"]["message"],
+            "관리자 비밀번호를 넣어 주세요"
+        );
+        let r = setup.post("/setup/api/login", &json!({ "admin_pin": pin }));
+        assert_eq!(r.status, 400, "{pin:?}");
+        assert_eq!(
+            r.json()["error"]["message"],
+            "관리자 비밀번호를 넣어 주세요"
+        );
     }
     assert_eq!(ts.door.count("claim"), asked);
     let r = admin.post("/setup/api/claim", &json!({ "admin_pin": "123987" }));

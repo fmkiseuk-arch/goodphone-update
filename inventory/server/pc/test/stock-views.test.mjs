@@ -91,6 +91,7 @@ class FakeNode {
     this.parent = null;
   }
   get firstChild() { return this.children[0] ?? null; }
+  get childNodes() { return [...this.children]; }
   get parentNode() { return this.parent; }
   get previousSibling() { return this.parent ? this.parent.children[this.parent.children.indexOf(this) - 1] ?? null : null; }
   get nextSibling() { return this.parent ? this.parent.children[this.parent.children.indexOf(this) + 1] ?? null : null; }
@@ -255,7 +256,7 @@ test('cost_far_from_release_price_asks_and_yes_sends', async () => {
     await page.click(page.button('예', dlg));
     await done;
     await page.settle();
-    assert.deepEqual(page.sends(), [{ method: 'POST', path: '/cost-wait/apply', body: { unit_ids: [100, 101], cost: 9500000 } }]);
+    assert.deepEqual(page.sends(), [{ method: 'POST', path: '/cost-wait/apply', body: { unit_ids: [100, 101], cost: 9500000, model_id: 7 } }]);
     assert.deepEqual(page.toasts(), ['2대에 넣었어요']);
   });
 });
@@ -281,6 +282,39 @@ test('cost_plausible_sends_without_asking', async () => {
     await page.settle();
     assert.equal(page.dialog(), null, '출고가 가까운 값은 묻지 않아요');
     assert.deepEqual(page.sends().map(c => c.body.cost), [900000]);
+  });
+});
+
+// 최종 점검 RACE-2: 화면을 열어 둔 사이 동료가 모델을 고친 폰은 서버가 넣지 않아요(changed). 무리의 모델을 같이 보내고, 안 넣은
+// 폰은 아직 원가 대기라 숫자에 남아요. 다른 무리에 치던 값이 지워지지 않게 화면은 다시 그리지 않아요.
+test('cost_sends_the_model_and_tells_when_it_changed', async () => {
+  const changed = ids => ({ status: 200, data: { updated: 3 - ids.length, skipped: ids.map(unit_id => ({ unit_id, why: 'changed' })) } });
+  await withPage(costRoute(3, (method, path) => (path === '/cost-wait/apply' ? changed([102]) : null)), async page => {
+    await renderCost(page.root, CTX);
+    page.type(page.root.querySelector('input.money'), '900000');
+    await page.click(page.button('넣기'));
+    await page.settle();
+    assert.deepEqual(page.sends().map(c => c.body), [{ unit_ids: [100, 101, 102], cost: 900000, model_id: 7 }]);
+    assert.deepEqual(page.toasts(), ['2대에 넣었어요 · 모델이 바뀐 1대는 넣지 않았어요. [원가 대기]를 다시 열어 주세요']);
+    assert.equal(page.root.querySelector('h2').textContent, '원가 대기 1대');
+    assert.equal(page.root.querySelectorAll('section.cost-group').length, 0);
+    assert.equal(page.root.querySelector('p.empty').textContent, '모델이 바뀐 폰이 남아 있어요. [원가 대기]를 다시 열어 주세요');
+  });
+  // 모델이 없는 무리는 null을 보내요. 값이 있던 폰(건너뜀)은 예전처럼 숫자에서 빼고 따로 말해요.
+  const none = costWait(3);
+  none.groups[0].model = null;
+  const mixed = { updated: 1, skipped: [{ unit_id: 101, why: 'has_value' }, { unit_id: 102, why: 'changed' }] };
+  await withPage(costRoute(3, (method, path) => {
+    if (path === '/cost-wait') return { status: 200, data: none };
+    return path === '/cost-wait/apply' ? { status: 200, data: mixed } : null;
+  }), async page => {
+    await renderCost(page.root, CTX);
+    page.type(page.root.querySelector('input.money'), '900000');
+    await page.click(page.button('넣기'));
+    await page.settle();
+    assert.equal(page.sends()[0].body.model_id, null);
+    assert.deepEqual(page.toasts(), ['1대에 넣었어요 · 건너뜀 1대 · 모델이 바뀐 1대는 넣지 않았어요. [원가 대기]를 다시 열어 주세요']);
+    assert.equal(page.root.querySelector('h2').textContent, '원가 대기 1대');
   });
 });
 
@@ -510,6 +544,61 @@ test('short_number_not_found_hints_at_lost_zero', async () => {
     await renderLookup(page.root, { sub: '101,1000999,T101', go() {} });
     assert.deepEqual(page.root.querySelectorAll('p.empty').map(p => p.textContent),
       ['찾지 못했어요. 갤럭시 번호는 7자리예요. 엑셀에서 앞의 0이 빠졌는지 봐요', '찾지 못했어요', '찾지 못했어요']);
+  });
+});
+
+// ── [번호 찾기]는 500개씩 나눠 보내요 (최종 점검 TEXT-3) ──────────────────────
+
+test('lookup_sends_500_at_a_time_and_joins', async () => {
+  const { renderLookup } = await import('../view-lookup.js');
+  const numbers = Array.from({ length: 501 }, (_, i) => String(1000000 + i));
+  const route = (method, path, sent) => ({ status: 200, data: { results: sent.numbers.map(query => ({ query, units: [] })) } });
+  await withPage(route, async page => {
+    await renderLookup(page.root, { sub: numbers.join(','), go() {} });
+    assert.deepEqual(page.sends().map(c => [c.path, c.body.numbers.length]), [['/lookup', 500], ['/lookup', 1]]);
+    assert.deepEqual(page.root.querySelectorAll('h3').map(n => n.textContent), numbers);
+  });
+  // 너무 긴 줄이 하나 섞이면 몇 번째인지 말해요. 500개 뒤에 있어도 온 목록의 차례예요.
+  await withPage(route, async page => {
+    await renderLookup(page.root, { sub: [...numbers, 'A'.repeat(41)].join(','), go() {} });
+    assert.equal(page.root.querySelector('p.error').textContent, '502번째 번호가 너무 길어요. 40자까지예요');
+    assert.equal(page.root.querySelectorAll('h3').length, 0);
+    page.type(page.root.querySelector('#lookup-text'), 'A'.repeat(40));
+    await page.click(page.button('찾기'));
+    assert.deepEqual(page.root.querySelectorAll('h3').map(n => n.textContent), ['A'.repeat(40)]);
+  });
+  // 뒤쪽 500개를 찾다가 끊기면 반만 보여 주지 않고 까닭을 말해요.
+  await withPage((method, path, sent) => (sent.numbers.length === 500 ? route(method, path, sent) : BUSY), async page => {
+    await renderLookup(page.root, { sub: numbers.join(','), go() {} });
+    assert.equal(page.root.querySelector('p.error').textContent, BUSY.data.error.message);
+    assert.equal(page.root.querySelectorAll('h3').length, 0);
+  });
+});
+
+// ── [설정]의 [승인]은 화면에 보인 사람에게만 (최종 점검 ROLE-2) ─────────────────
+
+test('approve_sends_the_person_on_the_screen', async () => {
+  // 묻는 동안 다른 사람이 그 폰으로 로그인하면 서버가 이름을 견줘 거절해요. 그러면 까닭을 보이고 목록을 다시 읽어요.
+  const { renderSettings } = await import('../view-settings.js');
+  const device = {
+    device_id: 9, kind: 'app', person: '가상직원1', state: 'pending', shared: false, model: null, first_seen_at: 0,
+    last_seen_at: 0, approved_by: null, replaces: null, as: null, requested_at: 0, app_version: null,
+  };
+  const why = '그 사이 다른 사람이 이 폰으로 승인을 요청했어요. 목록을 다시 보고 눌러 주세요';
+  const route = (method, path) => {
+    if (path.endsWith('/approve')) return { status: 409, data: { error: { code: 'bad_state', message: why } } };
+    if (path === '/devices') return { status: 200, data: { devices: [device] } };
+    return method === 'GET' ? BUSY : { status: 200, data: {} };
+  };
+  await withPage(route, async page => {
+    await renderSettings(page.root, { ...CTX, session: { public_url: null } });
+    const box = () => page.root.querySelector('section.wait-box');
+    const reads = page.calls.length;
+    await page.click(page.button('승인', box()));
+    await page.settle();
+    assert.deepEqual(page.sends(), [{ method: 'POST', path: '/devices/9/approve', body: { person: '가상직원1' } }]);
+    assert.deepEqual(page.toasts(), [why]);
+    assert.ok(page.calls.slice(reads).some(c => c.path === '/devices'), '목록을 다시 읽지 않았어요');
   });
 });
 
@@ -811,7 +900,7 @@ test('batch_redraw_keeps_the_typing_box_with_its_model', async () => {
     page.type(box, '950000');
     await page.click(page.button('넣기', box.parentNode));
     await page.settle();
-    assert.deepEqual(page.sends().map(c => c.body), [{ tracking_no: 'T-1' }, { unit_ids: [1], cost: 950000 }]);
+    assert.deepEqual(page.sends().map(c => c.body), [{ tracking_no: 'T-1' }, { unit_ids: [1], cost: 950000, model_id: 7 }]);
     assert.equal(box.value, '', '넣은 뒤에도 적은 값이 남아 있어요');
   });
 });
@@ -991,7 +1080,7 @@ test('model_cost_enter_applies_like_the_button', async () => {
     assert.equal(pressEnter(box), true);
     pressEnter(box); // 답을 기다리는 사이 한 번 더 눌러도 한 번만 보내요.
     await page.settle();
-    assert.deepEqual(page.sends().map(c => c.body), [{ unit_ids: [1], cost: 950000 }]);
+    assert.deepEqual(page.sends().map(c => c.body), [{ unit_ids: [1], cost: 950000, model_id: 7 }]);
     assert.deepEqual(page.toasts(), ['1대에 넣었어요']);
     assert.equal(globalThis.document.activeElement, page.root.querySelector('#mc-1'), '다음 모델 칸으로 가지 않았어요');
     // 그 칸에 다시 적고 Enter를 눌러도 먹어요(빈 칸이 없으면 그렇다고 알려요).
@@ -1002,6 +1091,28 @@ test('model_cost_enter_applies_like_the_button', async () => {
     await page.settle();
     assert.equal(page.toasts().pop(), '빈 입고가가 없어요');
     assert.equal(page.sends().length, 1);
+  });
+});
+
+test('model_cost_sends_the_model_and_tells_when_it_changed', async () => {
+  // 최종 점검 RACE-2: 묶음을 열어 둔 사이 동료가 모델을 고친 폰은 넣지 않아요. 바로 다시 읽어서 그 폰이 바뀐 모델 줄로 가요.
+  const { renderBatch } = await import('../view-batch.js');
+  let model = MODEL_A;
+  const now = () => pendingBatch([pendingUnit(1, MODEL_A), pendingUnit(2, model)]);
+  const send = (method, path) => {
+    if (path !== '/cost-wait/apply') throw new Error(`모르는 요청이에요: ${method} ${path}`);
+    model = MODEL_B;
+    return { status: 200, data: { updated: 1, skipped: [{ unit_id: 2, why: 'changed' }] } };
+  };
+  await withPage(liveBatch(now, send), async page => {
+    await renderBatch(page.root, BATCH_CTX);
+    const box = page.root.querySelector('#mc-0');
+    page.type(box, '950000');
+    pressEnter(box);
+    await page.settle();
+    assert.deepEqual(page.sends().map(c => c.body), [{ unit_ids: [1, 2], cost: 950000, model_id: 7 }]);
+    assert.deepEqual(page.toasts(), ['1대에 넣었어요 · 모델이 바뀐 1대는 넣지 않았어요. 바뀐 모델 줄에서 넣어 주세요']);
+    assert.equal(page.root.querySelectorAll('div.mc-row').length, 2);
   });
 });
 

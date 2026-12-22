@@ -77,7 +77,7 @@ pub fn set_json(tx: &Transaction, key: &str, v: &Value) -> rusqlite::Result<()> 
 }
 
 /// 새 DB 판 번호를 `settings.epoch`에 쓰고, 같은 트랜잭션에서 아직 열린 `pc` 범위 열쇠를 모두
-/// 끝내요(약속 4-3). 판 번호를 새로 만드는 길은 이 함수 하나예요.
+/// 끝내고(약속 4-3) 그날 접수번호를 건너뛰어요(`slip::store::skip_seq`). 판 번호를 새로 만드는 길은 이 함수 하나예요.
 pub fn new_epoch(tx: &Transaction, now_ms: i64) -> rusqlite::Result<String> {
     let epoch = ids::new_hex32();
     set_json(tx, EPOCH, &Value::from(epoch.as_str()))?;
@@ -86,6 +86,7 @@ pub fn new_epoch(tx: &Transaction, now_ms: i64) -> rusqlite::Result<String> {
          WHERE scope = 'pc' AND ended_at IS NULL",
         [now_ms],
     )?;
+    crate::slip::store::skip_seq(tx, now_ms)?;
     Ok(epoch)
 }
 

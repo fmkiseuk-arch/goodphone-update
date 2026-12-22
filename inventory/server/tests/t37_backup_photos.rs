@@ -548,3 +548,64 @@ fn photos_wait_for_full() {
     assert_eq!(cursor, None, "실패하면 커서를 옮기지 않아요");
     assert!(st.core.errors().iter().any(|r| r.code == "backup_photos"));
 }
+
+/// 최종 점검 LEFT-4: PC 시계가 앞서 있을 때 받은 사진이 백업되면 커서가 앞날이 돼서, 시계를 맞춘 뒤 받은 사진이 그날이 지날
+/// 때까지(그 사이에 받은 것은 끝까지) 드라이브에 안 갔어요. 앞선 채로 백업까지 했어도, 하루만 앞서 있었어도(그때는 다음 날
+/// 백업이 '오늘 했음'이라 하루 늦어요) 이틀 안에 넣어요. 같은 날 다시 하지 않고, 다 넣은 뒤에는 되풀이하지 않아요.
+#[test]
+fn photos_taken_after_the_clock_was_set_back_are_backed_up() {
+    for ahead in [3 * DAY, DAY] {
+        let ts = server();
+        let st = &ts.state;
+        ops::mark_setup_done(&st.cfg, T0).expect("설치 끝");
+        let night = KST_1205 + 4 * HOUR;
+        // 그 새벽의 백업: 전체 → 사진. 올린 사진들을 돌려줘요(사진 백업을 할 때가 아니면 `None`).
+        let backup = |now: i64| {
+            ts.clock.set(now - MIN);
+            ts.run(full::run_full(st))
+                .unwrap_or_else(|e| panic!("전체 백업: {e:?}"));
+            ts.clock.set(now);
+            if !photos::photos_due(st, now) {
+                return None;
+            }
+            let got = sent(&ts).unwrap_or_default();
+            assert!(!photos::photos_due(st, now + HOUR), "그날 안에는 다시 안 해요");
+            Some(got)
+        };
+        // 시계가 앞선 채 낮에 한 장 받고 새벽에 백업했어요(둘 다 앞날로 적혀요).
+        let (early, _) = photo(&ts, "ahead", 500, night - 14 * HOUR + ahead);
+        assert_eq!(backup(night + ahead), Some(vec![early]));
+        // 시계를 맞추고 그날 낮에 한 장, 다음 날 낮에 또 한 장 받았어요.
+        let (first, _) = photo(&ts, "first", 600, night + 7 * HOUR);
+        let mut got = backup(night + DAY).unwrap_or_default();
+        let (second, _) = photo(&ts, "second", 700, night + DAY + 7 * HOUR);
+        got.extend(backup(night + 2 * DAY).expect("그다음 날의 사진 백업"));
+        for (what, sha) in [("첫", &first), ("둘째", &second)] {
+            let n = got.iter().filter(|s| *s == sha).count();
+            assert_eq!(n, 1, "{ahead}: 시계를 맞춘 뒤의 {what} 사진");
+        }
+        // 앞날이 지나면 새 사진이 없는 날은 올릴 것이 없어요.
+        backup(night + 5 * DAY).expect("앞날이 지난 뒤의 사진 백업");
+        assert_eq!(backup(night + 6 * DAY), Some(Vec::new()), "{ahead}");
+    }
+}
+
+/// 되살린 서버: 커서는 되살린 사진 가운데 가장 나중 것이에요. 그 사진이 앞날에 받은 것으로 적혀 있어도(그때 PC 시계가
+/// 앞섰어요) 되살린 뒤 받은 사진을 묶음에 넣어요.
+#[test]
+fn a_cursor_from_the_future_does_not_hide_new_photos() {
+    let ts = server();
+    let t = KST_1205 + 4 * HOUR;
+    ts.clock.set(t);
+    let future = serde_json::json!(t + 30 * DAY);
+    ts.write(|tx| ops::kv_set(tx, "ops_photos_cursor", &future, t))
+        .expect("앞날의 커서");
+    let (sha, _) = photo(&ts, "after", 500, t - HOUR);
+    assert_eq!(sent(&ts), Some(vec![sha]));
+    let cursor = ts
+        .read(|c| ops::kv_get(c, "ops_photos_cursor"))
+        .expect("커서");
+    assert!(cursor.and_then(|v| v.as_i64()).expect("커서") <= t, "커서는 지금까지만");
+    ts.clock.set(t + DAY);
+    assert_eq!(sent(&ts), None, "한 번만 넣어요");
+}

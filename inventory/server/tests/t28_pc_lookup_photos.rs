@@ -345,6 +345,17 @@ fn lookup_paste_variants() {
         assert_eq!(r.json()["error"]["field"], "numbers", "{bad}");
     }
     assert_eq!(lookup(&h, json!(["A".repeat(40)])).status, 200);
+    // 무엇이 잘못됐는지 말해요: 너무 많음은 몇 개까지인지, 너무 긴 번호는 몇 번째인지(최종 점검 TEXT-3).
+    let why = |numbers: Value| lookup(&h, numbers).json()["error"]["message"].clone();
+    let many: Vec<String> = (0..501).map(|i| format!("{i:07}")).collect();
+    assert_eq!(
+        why(json!(many)),
+        "번호는 한 번에 500개까지예요(지금 501개). 나눠서 찾아 주세요"
+    );
+    assert_eq!(
+        why(json!(["0000001", "0000001", "A".repeat(41), "0000002"])),
+        "3번째 번호가 너무 길어요. 40자까지예요"
+    );
     ts.state.mode.set_moving(true);
     assert_eq!(lookup(&h, json!(["0000001"])).status, 200);
     ts.state.mode.set_moving(false);

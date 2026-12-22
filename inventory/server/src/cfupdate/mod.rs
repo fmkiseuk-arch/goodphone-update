@@ -317,7 +317,8 @@ pub fn run(host: &dyn CfHost, data_dir: &Path, work_dir: &Path, force: bool) -> 
                 "current" | "updated" | "missing" => EVERY_MS,
                 _ => RETRY_MS,
             };
-            if now - last_at < every {
+            // 앞날이면(PC 시계가 앞서 있던 때 적은 것) 그날을 기다리지 않아요.
+            if (0..every).contains(&(now - last_at)) {
                 log.line("cfupdate", &[("result", "not_due".to_string())]);
                 return CfResult::Skipped("not_due");
             }
@@ -370,6 +371,13 @@ pub fn run(host: &dyn CfHost, data_dir: &Path, work_dir: &Path, force: bool) -> 
     };
     // 6. 업데이트. 진짜 `cloudflared update`는 새 판이 있으면 서비스를 스스로 멈추고 파일을 바꾼 뒤 바로 켜요.
     let was_running = host.service_running() || left_stopped(work_dir);
+    // 최종 점검 CRASH-3: 파일을 바꾸는 사이에 전기가 나가면 맨 끝의 `record`까지 못 가요. '되돌림이 남음'을 먼저 적어 두면 다음
+    // 번이 망가진 exe를 방금 만든 사본으로 되돌려요(새 판이 멀쩡하면 여느 때처럼 가요). 끝까지 가면 `record`가 덮어요.
+    // `left_stopped`가 같은 파일을 읽어서 꼭 그 뒤에 써요.
+    let unfinished = json!({
+        "v": 1, "last_at": now, "result": "failed", "why": "rollback", "from": from, "to": "",
+    });
+    let _ = write_checked(work_dir, STATE_FILE, &unfinished.to_string());
     let updated = host.run_update(&exe);
     let to = host.version(&exe);
     let (r, to_text) = match to {

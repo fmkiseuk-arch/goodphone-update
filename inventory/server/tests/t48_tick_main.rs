@@ -579,6 +579,74 @@ fn tick_reads_update_result() {
     assert_eq!(ops_update(&ts)["last_result"], json!("rolled_back"));
 }
 
+/// 최종 점검 CRASH-1 · NEWEYE-2: 시작 프로그램이 새 판을 되돌리면 DB도 업데이트 직전 사본으로 돌아가요. 그 사이에 한
+/// 접수 · 확인 · PC 입고는 서버에서 사라지고 되돌리기 전 DB는 `db/before-rollback-…`에 남아요. 되살린 뒤처럼 3일 동안 맨
+/// 위 줄이 언제 자료로 돌아갔는지, 언제 되돌렸는지와 그 사이 것 가운데 다시 할 일을 말해요.
+#[test]
+fn rollback_tells_when_the_data_is_from() {
+    let ts = server_at(KST_1205 + 14 * HOUR + 35 * MIN);
+    ops::mark_setup_done(&ts.state.cfg, ts.state.clock.now_ms()).expect("설치 끝");
+    run_full(&ts);
+    send_status(&ts, "start");
+    let aside = |name: &str, at: i64, db: bool| {
+        let dir = ts
+            .state
+            .cfg
+            .data_dir
+            .join("db")
+            .join(format!("before-rollback-{name}-{}", ops::kst_stamp(at)));
+        fs::create_dir_all(&dir).expect("되돌리기 전 폴더");
+        if db {
+            fs::write(dir.join("goodphone.sqlite"), b"x").expect("되돌리기 전 DB");
+        }
+    };
+    let result = |r: &str| {
+        let v = json!({ "v": 1, "result": r, "version": "99.0.0" });
+        fs::write(
+            ts.state.cfg.data_dir.join("update-result.json"),
+            v.to_string(),
+        )
+        .expect("결과 파일");
+        assert!(ts.tick().contains(&"update_result"));
+    };
+    let told = || -> Option<String> {
+        let v = ts.pc_admin().get("/pc/api/session").json();
+        v["notices"]
+            .as_array()
+            .expect("notices")
+            .iter()
+            .find(|n| n["code"] == json!("rolled_back"))
+            .map(|n| n["message"].as_str().expect("message").to_string())
+    };
+    // DB를 되돌리지 않았으면(그만둔 되돌리기는 옮겨 둔 DB를 제자리로 돌려놔요) 말하지 않아요. 다른 판의 폴더도 아니에요.
+    let day = KST_1205;
+    aside("0.7.6-to-99.0.0", day + 14 * HOUR + 20 * MIN, false);
+    aside("0.7.5-to-0.7.6", day + 14 * HOUR + 10 * MIN, true);
+    result("rolled_back");
+    assert_eq!(told(), None);
+    // 그 판의 폴더 가운데 DB가 든 가장 새 것의 때예요.
+    aside("0.7.6-to-99.0.0", day + 9 * HOUR, true);
+    aside("0.7.6-to-99.0.0", day + 14 * HOUR + 3 * MIN, true);
+    result("installed");
+    assert_eq!(told(), None, "잘 된 업데이트에는 말하지 않아요");
+    result("rolled_back");
+    let text = told().expect("되돌림 줄이 없어요");
+    for words in [
+        "12월 5일 14시 3분 자료로 돌아갔어요(14시 35분에 되돌렸어요)",
+        "그 사이 폰 앱 입고는 폰에서 다시 오는 중",
+        "그 사이 PC에서 한 입고·확인·값 넣기는 다시",
+        "판매 장부에서 먼저 찾아봐요",
+        "다시 접수하지",
+    ] {
+        assert!(text.contains(words), "{words}: {text}");
+    }
+    // 되살림 줄처럼 72시간 뒤에는 사라져요.
+    ts.clock.add(71 * HOUR);
+    assert_eq!(told(), Some(text), "71시간");
+    ts.clock.add(2 * HOUR);
+    assert_eq!(told(), None, "73시간");
+}
+
 /// 시작 프로그램이 바꾸기 요청을 거절하면(`refused`) '요청함'을 풀어서 다음에 다시 할 수 있어요. 받아 둔 판과
 /// 마지막 결과는 그대로이고 오류 표에 `update_install`을 남겨요(점검 O3).
 #[test]

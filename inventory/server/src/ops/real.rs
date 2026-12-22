@@ -6,7 +6,9 @@
 //! 새로 만들어요. 서버 상태를 `Weak`로 들고 있어서 서로 붙잡지 않아요. 상태가 사라졌으면 `NoOps`의 값이에요.
 
 use super::status::{backup_part, update_part};
-use super::{kv_get, setup_done_at, CLAIMED_KEY, RESTORED_NOTICE_MS, STALE_MS};
+use super::{
+    kv_get, setup_done_at, CLAIMED_KEY, RESTORED_NOTICE_MS, ROLLED_BACK_KEY, STALE_MS,
+};
 use crate::backup::last_run;
 use crate::error::{ApiError, Code};
 use crate::pc::ops::{NoOps, Ops};
@@ -34,6 +36,8 @@ struct Snapshot {
     cloudflared: Value,
     drive: Value,
     restored: Value,
+    /// 새 판을 되돌리면서 DB도 돌아간 기록(`{data_at, at}`). 맨 위 줄만 써요.
+    rolled_back: Value,
     /// 설치 끝 때.
     setup_done_at: Option<i64>,
     /// 재고 서버가 된 때(설치를 끝내기 전에만 적혀요).
@@ -66,16 +70,20 @@ impl Snapshot {
                     last_run(c, "full", &epoch, true)?,
                     kv_get(c, UPDATE_KEY)?,
                     kv_get(c, CLAIMED_KEY)?,
+                    kv_get(c, ROLLED_BACK_KEY)?,
                 ))
             })
             .ok();
-        let (drive, restored, last_full, stored_update, claimed) =
-            kv.unwrap_or((None, None, None, None, None));
+        let (drive, restored, last_full, stored_update, claimed, rolled_back) =
+            kv.unwrap_or((None, None, None, None, None, None));
         let stored_update = stored_update.unwrap_or(Value::Null);
         let drive = drive.unwrap_or(Value::Null);
         let restored = restored
             .filter(|r| r["backup_at"].is_i64() && r["at"].is_i64())
             .map(|r| json!({ "backup_at": r["backup_at"], "at": r["at"] }))
+            .unwrap_or(Value::Null);
+        let rolled_back = rolled_back
+            .filter(|r| r["data_at"].is_i64() && r["at"].is_i64())
             .unwrap_or(Value::Null);
         let update = update_part(st);
         let staged_ready = match (
@@ -108,6 +116,7 @@ impl Snapshot {
                 "free_mb": drive["free_mb"].as_u64(),
             }),
             restored,
+            rolled_back,
             setup_done_at: setup_done_at(&st.cfg),
             claimed_at: claimed.and_then(|v| v.as_i64()),
             last_full_ok_at: last_full.map(|r| r.finished_at.unwrap_or(r.started_at)),
@@ -156,10 +165,11 @@ impl Ops for RealOps {
             "cloudflared": s.cloudflared,
             "drive": s.drive,
             "restored": s.restored,
+            "rolled_back": s.rolled_back,
         })
     }
 
-    /// `setup_open`이나 `backup_stale` → `restored` → `sac_on`(해당하는 것만). `setup_open`은 재고 서버가 된 지
+    /// `setup_open`이나 `backup_stale` → `restored` → `rolled_back` → `sac_on`(해당하는 것만). `setup_open`은 재고 서버가 된 지
     /// 36시간이 넘도록 [끝내기]를 안 눌러 백업을 안 하고 있음이에요(점검 OPSSAFE-4). '재고 서버 아님'에서는 안 줘요.
     fn notices(&self) -> Vec<&'static str> {
         let Some(st) = self.st.upgrade() else {
@@ -182,11 +192,13 @@ impl Ops for RealOps {
                 }
             }
         }
-        if s.restored["at"]
-            .as_i64()
-            .is_some_and(|at| now - at < RESTORED_NOTICE_MS)
-        {
-            out.push("restored");
+        for (code, record) in [("restored", &s.restored), ("rolled_back", &s.rolled_back)] {
+            if record["at"]
+                .as_i64()
+                .is_some_and(|at| now - at < RESTORED_NOTICE_MS)
+            {
+                out.push(code);
+            }
         }
         if matches!(s.sac, "on" | "eval") {
             out.push("sac_on");

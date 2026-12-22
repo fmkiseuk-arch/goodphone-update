@@ -3,6 +3,8 @@
 use super::body::phone_shape;
 use super::{lock, row};
 use crate::auth::roster::ROSTER_KEY;
+use crate::clock;
+use crate::db::settings;
 use crate::error::{ApiError, Code};
 use crate::ids;
 use crate::limits::LEDGER_STUCK_MS;
@@ -11,6 +13,12 @@ use serde_json::{json, Value};
 
 /// 하루 접수번호의 끝(약속 0-1: 하루 9,999건까지).
 const SEQ_MAX: i64 = 9_999;
+/// 그날 접수번호의 바닥(`settings`, `{date: 한국 날짜, seq}`): 그날의 다음 번호는 이보다 커요. `skip_seq`·`skip_shown`이 적어요.
+const SEQ_FLOOR_KEY: &str = "slip_seq_floor";
+/// 판 번호가 바뀔 때 건너뛰는 수(지금 DB가 모르는 그날 접수보다 넉넉히 커요).
+const SEQ_SKIP: i64 = 500;
+/// 바닥의 끝. 하루에 판 번호가 몇 번 바뀌어도 그날 번호를 다 써 버리지 않아요.
+const SEQ_FLOOR_MAX: i64 = 9_000;
 /// 하루 접수번호를 다 썼을 때의 글.
 const SEQ_USED_UP: &str = "오늘 접수번호를 다 썼어요. 관리자에게 알려 주세요";
 
@@ -136,13 +144,47 @@ pub fn last_by_serial(
     .optional()
 }
 
-/// 저장(쓰기 안에서): 그날 차례로 접수번호, 겹치지 않는 줄 번호, 그 줄 번호를 덧붙임 자료로 잠근 `secret`.
-pub fn insert(tx: &Transaction, s: &NewSlip, key: &[u8; 32]) -> Result<Saved, ApiError> {
-    let seq: i64 = tx.query_row(
-        "SELECT COALESCE(MAX(seq), 0) + 1 FROM slips WHERE kst_date = ?1",
-        [&s.kst_date],
+/// 그날 마지막으로 쓴 차례: 그날 접수의 가장 큰 `seq`와 그날 바닥 가운데 큰 것(둘 다 없으면 0).
+pub fn last_seq(c: &Connection, kst_date: &str) -> rusqlite::Result<i64> {
+    let used: i64 = c.query_row(
+        "SELECT COALESCE(MAX(seq), 0) FROM slips WHERE kst_date = ?1",
+        [kst_date],
         |r| r.get(0),
     )?;
+    let floor = settings::get_json(c, SEQ_FLOOR_KEY)?
+        .filter(|v| v["date"].as_str() == Some(kst_date))
+        .and_then(|v| v["seq"].as_i64());
+    Ok(used.max(floor.unwrap_or(0)))
+}
+
+/// 판 번호가 바뀔 때(`settings::new_epoch`: 되살리기 · 새 판 되돌리기 · '재고 서버 아님'에서 나오기) 그날 접수번호를 넉넉히
+/// 건너뛰어요. 지금 DB가 모르는 접수의 번호가 이미 카톡으로 오갔을 수 있어서, 같은 번호를 다른 손님에게 다시 주지 않게요
+/// (최종 점검 NEWEYE-1). 접수가 하나도 없으면(첫 설치) 0001부터예요.
+pub fn skip_seq(tx: &Transaction, now_ms: i64) -> rusqlite::Result<()> {
+    if !has_any(tx)? {
+        return Ok(());
+    }
+    let day = clock::kst_date(now_ms);
+    let floor = (last_seq(tx, &day)? + SEQ_SKIP).min(SEQ_FLOOR_MAX);
+    settings::set_json(tx, SEQ_FLOOR_KEY, &json!({"date": day, "seq": floor}))
+}
+
+/// 되살릴 때 `new_epoch` 바로 뒤에: 지금 쓰던 DB가 그날 `shown`번까지 보여 줬으면 그 번호도 넉넉히 건너뛰어요. 되살리는 DB는
+/// 백업 뒤에 낸 번호를 하나도 몰라서, 그 DB만 보면 같은 백업으로 하루에 두 번 되살릴 때 같은 자리로 돌아와요(새 눈 NEWEYE-1).
+/// 되살리는 DB에 접수가 하나도 없어도 건너뛰어요. `shown`이 0이면 그대로 둬요.
+pub fn skip_shown(tx: &Transaction, now_ms: i64, shown: i64) -> rusqlite::Result<()> {
+    let day = clock::kst_date(now_ms);
+    // 위쪽 끝(`SEQ_FLOOR_MAX`)보다 뒤까지 보여 줬으면 그 번호 바로 뒤부터예요.
+    let floor = (shown + SEQ_SKIP).min(SEQ_FLOOR_MAX).max(shown);
+    if shown > 0 && floor > last_seq(tx, &day)? {
+        settings::set_json(tx, SEQ_FLOOR_KEY, &json!({"date": day, "seq": floor}))?;
+    }
+    Ok(())
+}
+
+/// 저장(쓰기 안에서): 그날 차례로 접수번호, 겹치지 않는 줄 번호, 그 줄 번호를 덧붙임 자료로 잠근 `secret`.
+pub fn insert(tx: &Transaction, s: &NewSlip, key: &[u8; 32]) -> Result<Saved, ApiError> {
+    let seq = last_seq(tx, &s.kst_date)? + 1;
     if seq > SEQ_MAX {
         // '잠깐 뒤 다시'가 아니라 까닭을 알려요: 오늘은 다시 해도 안 돼요(전체 점검 AUTH-6). 503 `busy`면 화면이 '들어갔을
         // 수 있어요 · [다시 보내기]'로 읽어서, 받지 않았다고 분명한 409 `seq_used_up`으로 답해요(전체 점검 2차 MDOCSB-2).

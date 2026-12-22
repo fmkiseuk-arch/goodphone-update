@@ -15,6 +15,7 @@ use crate::error::{ApiError, Code};
 use crate::ids;
 use crate::ops::{self, EXIT_RESTART};
 use crate::photos::path_of;
+use crate::slip::store::{last_seq, skip_shown};
 use crate::St;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine;
@@ -795,6 +796,11 @@ fn stage_inner(
     {
         let tx = conn.transaction()?;
         settings::new_epoch(&tx, now_ms)?;
+        // 지금 쓰던 DB가 오늘 보여 준 접수번호도 건너뛰어요(없거나 못 읽으면 되살리는 DB의 것만).
+        let shown = open_current(cfg)
+            .and_then(|c| last_seq(&c, &crate::clock::kst_date(now_ms)).ok())
+            .unwrap_or(0);
+        skip_shown(&tx, now_ms, shown)?;
         tx.execute(
             "DELETE FROM local_kv WHERE key LIKE 'ops\\_%' ESCAPE '\\'",
             [],
@@ -865,6 +871,11 @@ pub async fn fix_restored_stamp(st: &St) {
             else {
                 return Ok(false);
             };
+            // 되살릴 때는 PC 시계의 날짜로 접수번호를 건너뛰었어요. 그 날짜가 틀렸으면 고친 날짜로 다시 건너뛰어요.
+            let day = crate::clock::kst_date;
+            if r["at"].as_i64().map(day) != Some(day(now)) {
+                crate::slip::store::skip_seq(tx, now)?;
+            }
             ops::kv_set(
                 tx,
                 RESTORED_KEY,
@@ -1173,17 +1184,22 @@ pub fn deltas_left(folder: &Path, full_id: &str) -> DeltaLeft {
     }
 }
 
-/// 지금 DB의 `door_url`·`door_key`(둘 다 글일 때만). DB를 읽기 전용으로 열어요(없으면 `None`).
-pub fn current_door(cfg: &ServerConfig) -> Option<(String, String)> {
+/// 지금 DB를 읽기 전용으로 열어요(없거나 못 열면 `None`).
+fn open_current(cfg: &ServerConfig) -> Option<Connection> {
     let path = cfg.db_path();
     if !path.is_file() {
         return None;
     }
-    let conn = Connection::open_with_flags(
+    Connection::open_with_flags(
         &path,
         OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
     )
-    .ok()?;
+    .ok()
+}
+
+/// 지금 DB의 `door_url`·`door_key`(둘 다 글일 때만). DB를 읽기 전용으로 열어요(없으면 `None`).
+pub fn current_door(cfg: &ServerConfig) -> Option<(String, String)> {
+    let conn = open_current(cfg)?;
     let text = |key: &str| {
         settings::get_json(&conn, key)
             .ok()
@@ -1206,7 +1222,7 @@ pub enum Applied {
 
 /// 켤 때(`Db::open` 앞): `pending.json`이 있으면 맞춘 DB를 제자리로(옛 것은 `db/before-restore-<때>/`로), 맞춘
 /// 사진을 `path_of` 자리로(없을 때만) 옮기고 `staged/`를 지운 뒤 맨 뒤에 `pending.json`을 지워요. 있는지 보고
-/// 하니까 중간에 꺼져도 다시 켜면 남은 것부터 해요. 실패하면 `Err(<코드>)`이고 `pending.json`은 남아요. 끝에 DB
+/// 하니까 중간에 꺼져도 다시 켜면 남은 것부터 해요(옛 DB는 앞 번에 옮기던 폴더에 이어서). 실패하면 `Err(<코드>)`이고 `pending.json`은 남아요. 끝에 DB
 /// 파일이 없으면 `pending.json`을 남겨요(부르는 쪽이 `restore_db_missing`으로 켜지 않고, 다음 켤 때도 빈 DB를
 /// 만들지 않게).
 pub fn apply_pending(cfg: &ServerConfig, now_ms: i64) -> Result<Applied, String> {
@@ -1225,7 +1241,16 @@ pub fn apply_pending(cfg: &ServerConfig, now_ms: i64) -> Result<Applied, String>
         .unwrap_or_else(|| cfg.data_dir.join("db"));
     let mut before = None;
     if restored.is_file() {
-        let dir = db_dir.join(format!("before-restore-{}", ops::kst_stamp(now_ms)));
+        // 앞 번에 옛 DB를 옮기고 맞춘 DB를 놓기 전에 꺼졌으면(제자리에 DB가 없고 앞 폴더에 있어요) 그 폴더에 이어서 옮겨요.
+        // 새 빈 폴더를 `before`로 주면 맞춘 DB가 열리지 않을 때 되돌릴 옛 DB가 없어 빈 DB로 켜져요(최종 점검 CRASH-4).
+        let cut = if db_path.exists() {
+            None
+        } else {
+            last_before(&db_dir)
+        };
+        let dir = cut.unwrap_or_else(|| {
+            db_dir.join(format!("before-restore-{}", ops::kst_stamp(now_ms)))
+        });
         fs::create_dir_all(&dir).map_err(|_| "before_dir".to_string())?;
         move_db_files(&db_dir, &dir).map_err(|_| "db_move".to_string())?;
         fs::rename(&restored, &db_path).map_err(|_| "db_move".to_string())?;
@@ -1240,6 +1265,21 @@ pub fn apply_pending(cfg: &ServerConfig, now_ms: i64) -> Result<Applied, String>
         Some(before) => Applied::Applied { before },
         None => Applied::Resumed,
     })
+}
+
+/// `db_dir`의 `before-restore-<때>/` 가운데 DB가 든 가장 새 것(이름의 때 차례).
+fn last_before(db_dir: &Path) -> Option<PathBuf> {
+    fs::read_dir(db_dir)
+        .ok()?
+        .flatten()
+        .filter(|e| {
+            let name = e.file_name();
+            name.to_str()
+                .is_some_and(|n| n.starts_with("before-restore-"))
+        })
+        .map(|e| e.path())
+        .filter(|p| p.join(DB_FILES[0]).is_file())
+        .max()
 }
 
 /// `from`의 서버 DB 파일들(있는 것만)을 `to`로 옮겨요.

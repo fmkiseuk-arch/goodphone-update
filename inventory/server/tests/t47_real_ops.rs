@@ -3,7 +3,7 @@
 use goodphone_server::backup::{delta, full};
 use goodphone_server::jobs::{self, HelloOutcome};
 use goodphone_server::ops::{self, kv_set, status};
-use goodphone_server::pc::notices::restored_text;
+use goodphone_server::pc::notices::{restored_text, rolled_back_text};
 use goodphone_server::pc::ops::{NoOps, Ops};
 use goodphone_server::server_version;
 use goodphone_server::testkit::{seed, Opts, TestServer};
@@ -28,8 +28,9 @@ const OPS_KEYS: [&str; 8] = [
     "drive",
     "restored",
 ];
-const RESTORED_TAIL: &str =
-    "백업에서 되살렸어요. 그 뒤 입고는 폰에서 다시 오는 중이에요. 그 뒤에 한 확인·값 넣기는 다시 해 주세요. 그 뒤 접수는 판매 장부에서 먼저 찾아봐요. 장부에 있으면 다시 접수하지 않아요. 장부에 없을 때만 다시 접수해요.";
+/// 되살림 줄의 뒤쪽.
+const REDO_TAIL: &str =
+    "그 뒤 폰 앱 입고는 폰에서 다시 오는 중이에요. PC에서 한 입고·확인·값 넣기는 다시 해 주세요. 그 뒤 접수는 판매 장부에서 먼저 찾아봐요. 장부에 있으면 다시 접수하지 않아요. 장부에 없을 때만 다시 접수해요.";
 
 fn server() -> TestServer {
     TestServer::start_with(Opts {
@@ -197,14 +198,30 @@ fn restored_banner_text() {
         .expect("restored 줄");
     assert_eq!(
         restored["message"],
-        json!(format!("12월 4일 21시 {RESTORED_TAIL}"))
+        json!(format!("12월 4일 21시 백업에서 되살렸어요. {REDO_TAIL}"))
     );
     assert_eq!(
         restored_text(KST_1204_2105),
-        format!("12월 4일 21시 {RESTORED_TAIL}")
+        format!("12월 4일 21시 백업에서 되살렸어요. {REDO_TAIL}")
     );
     assert!(restored_text(KST_0109_0859).starts_with("1월 9일 8시 백업에서"));
     assert!(restored_text(KST_1205).starts_with("12월 5일 0시 백업에서"));
+    // 되돌림 줄(최종 점검 CRASH-1)은 분까지 말해요. 사흘 동안 보이는 줄이라 되돌린 때도 말해요: '그 뒤'라고만 하면 되돌린 뒤에
+    // 잘 저장한 것까지 다시 하라는 말로 읽혀요(새 눈 CRASH-1).
+    let min = 60_000;
+    assert_eq!(
+        rolled_back_text(KST_0109_0859, KST_0109_0859 + 4 * min),
+        "새 판이 안 돼서 1월 9일 8시 59분 자료로 돌아갔어요(9시 3분에 되돌렸어요). 그 사이 폰 앱 입고는 폰에서 다시 오는 중이에요. 그 사이 PC에서 한 입고·확인·값 넣기는 다시 해 주세요. 그 사이 접수는 판매 장부에서 먼저 찾아봐요. 장부에 있으면 다시 접수하지 않아요. 장부에 없을 때만 다시 접수해요."
+    );
+    // 자정을 넘겼으면 되돌린 날짜도 말해요.
+    assert!(
+        rolled_back_text(KST_1205 - 2 * min, KST_1205 + min).starts_with(
+            "새 판이 안 돼서 12월 4일 23시 58분 자료로 돌아갔어요(12월 5일 0시 1분에 되돌렸어요). "
+        )
+    );
+    // 켠 바로 뒤에는 아직 고치지 않은 PC 시계라 자료의 때보다 앞설 수 있어요. 그래도 거꾸로 말하지 않아요.
+    assert!(rolled_back_text(KST_1205, KST_1205 - min)
+        .starts_with("새 판이 안 돼서 12월 5일 0시 0분 자료로 돌아갔어요(0시 0분에 되돌렸어요). "));
     let v = status_of(&ts);
     assert_eq!(
         v["restored"],

@@ -1,13 +1,18 @@
 //! 판매 ② 계획 A Task 7: 바깥 보내기(다시 넣기 간격·오래된 것부터·한 번에 5개) · 멈춤 알림 · 장부 목록 매일
 //! 받기(약속 0-3 · 4-6). 손님·장부 값은 모두 지어낸 것이에요.
 
+use goodphone_server::backup::full;
 use goodphone_server::db::settings;
 use goodphone_server::door::fake::FakeMode;
+use goodphone_server::jobs;
+use goodphone_server::restore;
 use goodphone_server::slip::row::COLS;
 use goodphone_server::slip::{lists, names};
 use goodphone_server::testkit::{seed, Opts, Resp, TestServer, T0};
 use rusqlite::params;
 use serde_json::{json, Value};
+use std::fs;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 const KIM: (&str, &str) = ("김시험", "0420");
@@ -441,4 +446,186 @@ fn lists_failed_retries_after_10_min() {
         .count("ledger_lists")
         == 2));
     assert_eq!(lists_at(&ts), None);
+}
+
+/// 접수번호의 뒤쪽(그날 차례).
+fn seq_of(no: &str) -> i64 {
+    no.rsplit_once('-').unwrap().1.parse().unwrap()
+}
+
+/// 최종 점검 NEWEYE-1: 되돌리기 · 되살리기 뒤의 DB는 그 앞에 낸 접수를 몰라서, 이미 카톡으로 오간 접수번호를 다른 손님에게
+/// 다시 줬어요. 판 번호가 바뀌면 그날 번호를 넉넉히 건너뛰어요. 그 뒤로는 하나씩이고, 다음 날은 0001부터예요.
+#[test]
+fn numbers_shown_before_a_rollback_or_restore_are_not_reused() {
+    // 되돌리기: 시작 프로그램이 업데이트 직전 사본을 제자리에 두고 `rotate-epoch`를 남겨요.
+    let dir = tempfile::tempdir().unwrap();
+    let ts = TestServer::start_with(Opts {
+        data_dir: Some(dir.path().to_path_buf()),
+        ..Opts::default()
+    });
+    prepare(&ts);
+    ts.work_today(KIM.0, "창동");
+    let tok = ts.login(KIM.0, KIM.1);
+    assert_eq!(post(&ts, &tok, "1111111"), "261204-0001");
+    let copy = dir.path().join("before-update.sqlite");
+    full::snapshot(&ts.state, &copy).unwrap_or_else(|e| panic!("사본: {}", e.code()));
+    assert_eq!(post(&ts, &tok, "2222222"), "261204-0002");
+    let shown = post(&ts, &tok, "3333333");
+    let db = ts.state.cfg.db_path();
+    let (clock, door) = (Arc::clone(&ts.clock), Arc::clone(&ts.door));
+    drop(ts);
+    for beside in ["sqlite-wal", "sqlite-shm"] {
+        let _ = fs::remove_file(db.with_extension(beside));
+    }
+    fs::rename(&copy, &db).unwrap();
+    fs::write(dir.path().join("rotate-epoch"), b"").unwrap();
+    let ts = TestServer::start_with(Opts {
+        data_dir: Some(dir.path().to_path_buf()),
+        world: false,
+        clock: Some(clock),
+        door: Some(door),
+        ..Opts::default()
+    });
+    assert_eq!(slips(&ts).len(), 1, "업데이트 직전 사본이에요");
+    let next = post(&ts, &tok, "4444444");
+    assert!(seq_of(&next) > seq_of(&shown), "{next}: 이미 보인 번호예요");
+    assert!(next.starts_with("261204-"), "{next}");
+    assert_eq!(seq_of(&post(&ts, &tok, "5555555")), seq_of(&next) + 1);
+
+    // 되살리기: 두 번째 접수 앞의 백업으로 돌아가요. 앞에서 건너뛴 번호보다도 커요.
+    ts.run(full::run_full(&ts.state))
+        .unwrap_or_else(|e| panic!("백업: {}", e.code()));
+    let shown = post(&ts, &tok, "6666666");
+    let cfg = ts.state.cfg.clone();
+    let now = ts.state.clock.now_ms();
+    restore::stage_from_folder(&cfg, &cfg.backup_dir().join("local"), now)
+        .unwrap_or_else(|e| panic!("맞추기: {e:?}"));
+    let ts = ts.restart();
+    assert_eq!(slips(&ts).len(), 3, "되살린 자료예요");
+    let next = post(&ts, &tok, "7777777");
+    assert!(seq_of(&next) > seq_of(&shown), "{next}: 이미 보인 번호예요");
+    assert_eq!(seq_of(&post(&ts, &tok, "8888888")), seq_of(&next) + 1);
+
+    // 판 번호가 하루에 몇 번 바뀌어도 그날 번호(9,999까지)를 다 써 버리지 않아요.
+    for _ in 0..30 {
+        ts.write(|tx| settings::new_epoch(tx, now)).unwrap();
+    }
+    let last = post(&ts, &tok, "9999999");
+    assert!(seq_of(&last) > seq_of(&next) + 1 && seq_of(&last) < 9_500, "{last}");
+
+    // 다음 날은 0001부터예요.
+    ts.advance(Duration::from_millis((10 * HOUR) as u64));
+    ts.work_today(KIM.0, "창동");
+    assert_eq!(post(&ts, &tok, "1212121"), "261205-0001");
+}
+
+/// PC 안의 백업(`backup/local`)으로 되살려 다시 켜요. 되살린 자료의 접수 수가 `slips_in_backup`이어야 해요.
+fn restored(ts: TestServer, slips_in_backup: usize) -> TestServer {
+    let cfg = ts.state.cfg.clone();
+    let now = ts.state.clock.now_ms();
+    restore::stage_from_folder(&cfg, &cfg.backup_dir().join("local"), now)
+        .unwrap_or_else(|e| panic!("맞추기: {e:?}"));
+    let ts = ts.restart();
+    assert_eq!(slips(&ts).len(), slips_in_backup, "되살린 자료예요");
+    ts
+}
+
+/// 새 눈 NEWEYE-1: 되살릴 백업은 그 뒤에 보인 번호를 하나도 몰라요. 백업만 보고 건너뛰면 하루에 두 번째부터는 같은 자리로
+/// 돌아와서, 지금 쓰던 서버가 보여 준 번호까지 넘어가야 해요. 되돌린 뒤에 되돌리기 앞의 백업으로 되살려도 같아요.
+#[test]
+fn restoring_the_same_backup_again_does_not_reuse_numbers() {
+    let (ts, tok) = server();
+    post(&ts, &tok, "1111111");
+    ts.run(full::run_full(&ts.state))
+        .unwrap_or_else(|e| panic!("백업: {}", e.code()));
+    let shown = post(&ts, &tok, "2222222");
+
+    // 같은 백업으로 하루에 두 번.
+    let ts = restored(ts, 1);
+    let first = post(&ts, &tok, "3333333");
+    assert!(
+        seq_of(&first) > seq_of(&shown),
+        "{first}: 이미 보인 번호예요"
+    );
+    let shown = post(&ts, &tok, "4444444");
+    let ts = restored(ts, 1);
+    let next = post(&ts, &tok, "5555555");
+    assert!(seq_of(&next) > seq_of(&shown), "{next}: 이미 보인 번호예요");
+    assert_eq!(seq_of(&post(&ts, &tok, "6666666")), seq_of(&next) + 1);
+
+    // 새 판을 되돌린 뒤(시작 프로그램이 `rotate-epoch`를 남겨요) 그 앞의 백업으로.
+    fs::write(ts.state.cfg.data_dir.join("rotate-epoch"), b"").unwrap();
+    let ts = ts.restart();
+    post(&ts, &tok, "7777777");
+    let shown = post(&ts, &tok, "8888888");
+    let ts = restored(ts, 1);
+    let next = post(&ts, &tok, "9999999");
+    assert!(seq_of(&next) > seq_of(&shown), "{next}: 이미 보인 번호예요");
+
+    // 건너뛰기의 위쪽 끝까지 가도 이미 보인 번호로 돌아가지 않아요.
+    let now = ts.state.clock.now_ms();
+    for _ in 0..30 {
+        ts.write(|tx| settings::new_epoch(tx, now)).unwrap();
+    }
+    post(&ts, &tok, "1212121");
+    let shown = post(&ts, &tok, "1313131");
+    let ts = restored(ts, 1);
+    let next = post(&ts, &tok, "1414141");
+    assert!(seq_of(&next) > seq_of(&shown), "{next}: 이미 보인 번호예요");
+    assert!(
+        seq_of(&next) < 9_500,
+        "{next}: 그날 번호를 다 써 버리지 않아요"
+    );
+}
+
+/// 새 눈 NEWEYE-1: 접수가 하나도 없던 때(쓰기 시작한 날)의 백업으로 되살려도, 그 뒤에 보인 번호를 다시 주지 않아요. 보인
+/// 번호가 없으면 0001부터예요.
+#[test]
+fn restoring_a_backup_without_slips_skips_the_numbers_already_shown() {
+    let (ts, tok) = server();
+    ts.run(full::run_full(&ts.state))
+        .unwrap_or_else(|e| panic!("백업: {}", e.code()));
+    let ts = restored(ts, 0);
+    assert_eq!(post(&ts, &tok, "1111111"), "261204-0001");
+    let shown = post(&ts, &tok, "2222222");
+    let ts = restored(ts, 0);
+    let next = post(&ts, &tok, "3333333");
+    assert!(seq_of(&next) > seq_of(&shown), "{next}: 이미 보인 번호예요");
+    assert_eq!(seq_of(&post(&ts, &tok, "4444444")), seq_of(&next) + 1);
+}
+
+/// 폴더에서 되살릴 때(`설치.cmd` 메뉴 3)는 출퇴근에 닿기 전이라 PC 시계밖에 몰라요. 새 PC의 시계가 이틀 늦어도, 켠 뒤
+/// 고친 날짜로 건너뛰어요.
+#[test]
+fn folder_restore_with_a_wrong_pc_clock_skips_on_the_right_day() {
+    let (ts, tok) = server();
+    post(&ts, &tok, "1111111");
+    ts.run(full::run_full(&ts.state))
+        .unwrap_or_else(|e| panic!("백업: {}", e.code()));
+    let shown = post(&ts, &tok, "2222222");
+    let cfg = ts.state.cfg.clone();
+    let pc_now = ts.state.clock.now_ms() - 48 * HOUR;
+    restore::stage_from_folder(&cfg, &cfg.backup_dir().join("local"), pc_now)
+        .unwrap_or_else(|e| panic!("맞추기: {e:?}"));
+    let ts = ts.restart();
+    ts.run(jobs::hello_once(&ts.state));
+    assert_eq!(slips(&ts).len(), 1, "되살린 자료예요");
+    let next = post(&ts, &tok, "3333333");
+    assert!(seq_of(&next) > seq_of(&shown), "{next}: 이미 보인 번호예요");
+}
+
+/// 접수가 하나도 없는 서버(첫 설치)는 판 번호가 바뀌어도 0001부터예요. 접수가 있던 서버는 오늘 것이 없어도 건너뛰어요
+/// (오늘 낸 접수를 되살린 자료가 모를 수 있어요).
+#[test]
+fn first_install_starts_at_0001_after_a_new_epoch() {
+    let (ts, tok) = server();
+    let now = ts.state.clock.now_ms();
+    ts.write(|tx| settings::new_epoch(tx, now)).unwrap();
+    assert_eq!(post(&ts, &tok, "1111111"), "261204-0001");
+    ts.advance(Duration::from_millis((10 * HOUR) as u64));
+    ts.work_today(KIM.0, "창동");
+    let now = ts.state.clock.now_ms();
+    ts.write(|tx| settings::new_epoch(tx, now)).unwrap();
+    let next = post(&ts, &tok, "2222222");
+    assert!(next.starts_with("261205-") && seq_of(&next) > 100, "{next}");
 }

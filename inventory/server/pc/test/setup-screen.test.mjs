@@ -136,6 +136,36 @@ test('connect_down_says_why_in_words', async () => {
   assert.ok(text.includes('access_setting'), `개발자가 볼 코드도 남겨요: ${text}`);
 });
 
+test('outside_check_says_what_really_happened', async () => {
+  // 최종 점검 TEXT-6: 출퇴근이 밖에서 열어 보지도 못했는데 '밖에서 안 열려요(unreachable)'라고 해서, 멀쩡한 클라우드플레어를
+  // 다시 보게 했어요. 열어 보지 못했으면 그렇다고 하고 할 일을 말해요. '밖에서 안 열려요'는 정말 열어 봤을 때만 써요.
+  const notTried = '밖에서 열리는지 확인하지 못했어요: ';
+  for (const [answer, want] of [
+    [{ reachable: false, reason: 'no_public_url' }, '출퇴근이 아직 이 주소를 몰라요. [저장]을 다시 누르고 확인해 주세요'],
+    [{ reachable: false, reason: 'unreachable' }, `${notTried}출퇴근에 닿지 않아요(unreachable). 잠시 뒤 다시 눌러 주세요`],
+    // 사용량은 하루쯤 지나야 풀려요([연결 확인]과 같은 말). 키 · 배포 · ② 는 기다려도 안 풀려요.
+    [{ reachable: false, reason: 'quota' }, `${notTried}출퇴근 사용량이 넘쳤어요(quota). 구글 사용량은 하루쯤 지나면 풀려요. 그때 다시 눌러 주세요`],
+    [{ reachable: false, reason: 'bad_key' }, `${notTried}연결 키가 달라요(bad_key). ①부터 다시 해 주세요`],
+    [{ reachable: false, reason: 'not_active' }, `${notTried}이 PC는 아직 재고 서버가 아니에요(not_active). ②부터 해 주세요`],
+    [{ reachable: false, http: 403, ms: 9, ours: false }, '밖에서 안 열려요(403)'],
+    [{ reachable: false, http: 0, ms: 9, ours: false }, '밖에서 안 열려요(연결 안 됨)'],
+  ]) {
+    const page = await boot((method, path) => ok(path === '/setup/api/probe' ? answer : state()));
+    await page.click('probe-button');
+    assert.equal(page.$('public-result').textContent, want);
+    assert.ok(page.$('public-result').classes.has('bad'), want);
+  }
+  const open = await boot((method, path) => ok(path === '/setup/api/probe' ? { reachable: true, http: 200, ms: 9, ours: true } : state()));
+  await open.click('probe-button');
+  assert.equal(open.$('public-result').textContent, '밖에서 열려요(9ms)');
+  // [큰 조각 시험]도 아는 까닭이면 말을 앞에 붙여요. 모르는 코드는 지금처럼 괄호 안에만 둬요.
+  for (const [code, want] of [['unreachable', '안 돼요: 출퇴근에 닿지 않아요(unreachable)'], ['bad_hash', '안 돼요(bad_hash)']]) {
+    const page = await boot((method, path) => ok(path === '/setup/api/big-part-check' ? { ok: false, code } : state({ setup_done: true })));
+    await page.click('big-part-button');
+    assert.equal(page.$('ops-result').textContent, want);
+  }
+});
+
 test('connect_kept_old_says_old_line_stays', async () => {
   // 점검 MFLOWOPS-1 · MDOCSA-1: 설치를 마친 서버에서 새 한 줄이 안 되면 서버는 예전 연결을 그대로 둬요. 화면은
   // 그렇다고 말하고, '②로 가요'처럼 처음 설치의 말을 하지 않아요. 붙여 넣은 글도 지우지 않아요.

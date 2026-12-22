@@ -901,6 +901,12 @@ pub fn run_pc(tx: &Transaction, actor: &Actor, ask: &PcAsk, now: i64) -> Result<
             });
             return Err(ApiError::of(Code::NumberAlive).with("units", json!([line])));
         }
+        // 나갔다가 다시 들어와 또 나간 번호는 가장 새 기록만 취소해요(옛 기록을 살리면 손님이 가진 폰이 재고가 돼요).
+        if numbers::last_out_unit(tx, &brand, &number)? != Some(ask.unit_id) {
+            return Err(ApiError::of(Code::BadState).msg(
+                "이 번호는 뒤에 다시 들어와 나간 기록이 있어요. 가장 새 기록에서 해 주세요",
+            ));
+        }
     }
     let a = ActionIn {
         action_id: crate::ids::new_uuid_v4(),

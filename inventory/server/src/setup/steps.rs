@@ -4,7 +4,7 @@
 //! 비밀번호는 로그·답에 넣지 않아요.
 
 use super::gate::{self, SetupGuard, SetupOpen};
-use super::{session_cookie, SetupApp, PIN_MAX, SETUP_IP, SETUP_STEP_KEY};
+use super::{session_cookie, SetupApp, PIN_EMPTY, PIN_MAX, SETUP_IP, SETUP_STEP_KEY};
 use crate::backup::photos::BUNDLE_MAGIC;
 use crate::backup::{self, last_run, make_manifest, photos_id, upload, BackupErr};
 use crate::db::settings::set_json;
@@ -39,12 +39,18 @@ const LINE_MARK: &str = "#gpinv1.";
 /// 공유 키의 글자 수.
 const KEY_LEN: usize = 43;
 
-/// 연결 정보 한 줄 → (exec 주소, 공유 키). 앞뒤 빈칸을 빼고 `#gpinv1.`로 정확히 한 번 나눠요. 주소는
+/// 연결 정보 한 줄 → (exec 주소, 공유 키). 빈칸 · 줄바꿈을 모두 빼고(가운데가 끊겨 붙어도 같은 줄이에요: 주소와 키에는 빈칸이
+/// 없어요) `#gpinv1.`로 정확히 한 번 나눠요. 주소는
 /// `^https://script\.google\.com/(a/macros/[A-Za-z0-9.-]+|macros)/s/[A-Za-z0-9_-]+/exec$`, 키는
-/// `^[A-Za-z0-9_-]{43}$`. 아니면 400 `bad_request` `field: "line"`.
+/// `^[A-Za-z0-9_-]{43}$`. 아니면 400 `bad_request` `field: "line"`과 무엇을 할지의 글(최종 점검 TEXT-5).
 pub fn parse_line(line: &str) -> Result<(String, String), ApiError> {
-    let bad = || ApiError::of(Code::BadRequest).field("line");
-    let mut parts = line.trim().split(LINE_MARK);
+    let bad = || {
+        ApiError::of(Code::BadRequest).field("line").msg(
+            "연결 정보 한 줄이 맞지 않아요. 칸을 비우고(Ctrl+A → Delete) [연결 정보 보기]의 한 줄을 통째로 다시 붙여 넣어 주세요",
+        )
+    };
+    let line: String = line.split_whitespace().collect();
+    let mut parts = line.split(LINE_MARK);
     let (Some(url), Some(key), None) = (parts.next(), parts.next(), parts.next()) else {
         return Err(bad());
     };
@@ -97,7 +103,11 @@ fn admin_pin(v: &Value) -> Result<String, ApiError> {
         .and_then(Value::as_str)
         .filter(|p| !gateway_blank(p) && p.len() <= PIN_MAX)
         .map(str::to_string)
-        .ok_or_else(|| ApiError::of(Code::BadRequest).field("admin_pin"))
+        .ok_or_else(|| {
+            ApiError::of(Code::BadRequest)
+                .field("admin_pin")
+                .msg(PIN_EMPTY)
+        })
 }
 
 /// 쓰기 멈춤 까닭 → 상태 글(`not_active` → `moving` → `clock_wrong` → `normal`). 설치 화면은 설치 전에도

@@ -482,8 +482,14 @@ fn guide_install_day_review() {
         assert!(help.contains(words), "{words}");
         assert!(code_has(file, words), "코드에 없는 글: {words}");
     }
-    assert!(help.contains("보낸 내용이 맞지 않아요"));
-    assert!(code_has("error.rs", "보낸 내용이 맞지 않아요"));
+    // 최종 점검 TEXT-5: 설치 화면이 이제 무엇이 틀렸는지 말해요. 표의 줄도 그 글로 찾아요.
+    for (words, file) in [
+        ("연결 정보 한 줄이 맞지 않아요", "setup/steps.rs"),
+        ("관리자 비밀번호를 넣어 주세요", "setup/mod.rs"),
+    ] {
+        help_row(&text, words);
+        assert!(code_has(file, words), "코드에 없는 글: {words}");
+    }
     // 점검 DOOR-1 · OPS-5 · MDOCSA-3: 연결 키를 바꾸는 진짜 순서(설치.cmd 메뉴 2로 설치 화면을 먼저 열어 둠 → 새 키 →
     // ①에 새 한 줄 → [연결 확인]). 새 키를 먼저 누르면 서버 PC에 갈 때까지 모든 매장이 끊겨요. 설치를 마친 뒤에도 ①이
     // 보여야 이 순서가 돼요.
@@ -1261,6 +1267,35 @@ fn guide_explains_top_notices() {
         assert!(back.contains(words), "{words}: {back}");
     }
     assert!(!back.contains("이미 판매 장부에 들어가 있어요"), "{back}");
+    // 최종 점검 CRASH-1 · NEWEYE-2: 새 판을 되돌리면 새 판으로 일하던 사이에 넣은 것이 빠져요. 되살린 뒤처럼 무엇을 다시 하는지와
+    // 되돌리기 전 자료가 어디 있는지 말해요. PC에서 한 입고도 폰처럼 다시 오지 않아요. 되돌린 뒤에 한 것은 그대로라 '그 사이'라고 해요.
+    let undone = help_row(&text, "이전 판으로 되돌림");
+    for words in [
+        "자료로 돌아갔어요(○시 ○분에 되돌렸어요). …",
+        "되돌린 뒤에 넣은 것은 그대로예요",
+        r"`db\before-rollback-…`",
+        "그대로 있어요",
+    ] {
+        assert!(undone.contains(words), "{words}: {undone}");
+    }
+    assert!(code_has("launcher.rs", "before-rollback-"));
+    assert!(code_has("pc/notices.rs", "자료로 돌아갔어요("));
+    assert!(code_has("pc/notices.rs", "분에 되돌렸어요). "));
+    assert!(code_has("pc/notices.rs", "PC에서 한 입고·확인·값 넣기는 다시"));
+    for (row, slips) in [
+        (undone, "그 사이 접수는 판매 장부에서 먼저 찾아봐요"),
+        (restored, "그 뒤 접수는 판매 장부에서 먼저 찾아봐요"),
+    ] {
+        assert!(code_has("pc/notices.rs", slips), "{slips}");
+        for words in [
+            "PC에서 한 입고·확인·값 넣기는 다시",
+            slips,
+            "장부에 있으면 다시 접수하지 않아요",
+            "장부에 없을 때만 다시 접수해요",
+        ] {
+            assert!(row.contains(words), "{words}: {row}");
+        }
+    }
     let sac = help_row(&text, "스마트 앱 컨트롤이 켜져 있어요");
     assert!(sac.contains("2절"), "{sac}");
 }
@@ -1679,6 +1714,12 @@ fn guide_final_check_before_install() {
         }
     }
     assert!(five.contains("502") && code_has("setup/setup.js", "밖에서 안 열려요("), "화면 글과 달라요");
+    // 최종 점검 TEXT-6: 밖에서 열어 보지도 못한 것이면 3절을 다시 보지 않아요. 그 글을 5절 ③과 표에서 찾을 수 있어요.
+    for words in ["출퇴근이 아직 이 주소를 몰라요", "밖에서 열리는지 확인하지 못했어요", "연결 안 됨"] {
+        assert!(outside.contains(words), "{words}: {outside}");
+        help_row(&text, words);
+        assert!(code_has("setup/setup.js", words), "화면 글과 달라요: {words}");
+    }
     let down = "재고 서버는 켜져 있는데 밖에서 주소가 안 열려요. 연결 프로그램을 확인해 주세요";
     let door = read(concat!(env!("CARGO_MANIFEST_DIR"), "/../../attendance/Code.gs"));
     assert!(door.contains(down), "텔레그램 글과 달라요");

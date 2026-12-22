@@ -8,6 +8,10 @@ import { lostZero } from './intake-extra.js';
 import { photoCell } from './view-batch.js';
 import { unitActionBar } from './unit-actions.js';
 
+/** 서버가 한 번에 찾는 번호 수와 번호 하나의 글자 수(src/limits.rs UNITS_MAX, src/pc/lookup.rs NUMBER_MAX). */
+const AT_ONCE = 500;
+const NUMBER_MAX = 40;
+
 function unitBlock(u, ctx, again) {
   const rows = [
     ['상태', unitStateText(u)],
@@ -40,15 +44,23 @@ export async function renderLookup(root, ctx) {
   const out = h('div', { class: 'lookup-results' });
   let searched = [];
   let gen = 0;
-  /** 번호들을 찾아 결과를 한 번에 바꿔요(다 받은 뒤 바꿔서 그 사이 화면이 줄지 않아요). 늦게 온 예전 답은 버려요. */
+  /** 번호들을 찾아 결과를 한 번에 바꿔요(다 받은 뒤 바꿔서 그 사이 화면이 줄지 않아요). 늦게 온 예전 답은 버려요.
+   *  500개가 넘으면 나눠 찾아 이어 붙여요(실사의 [모두 번호 찾기]처럼 많은 번호로도 와요, 최종 점검 TEXT-3). */
   const show = async (numbers, keepScroll) => {
     const my = ++gen;
     const y = window.scrollY;
     let nodes;
     try {
-      const r = await api('POST', '/lookup', { numbers });
+      const long = numbers.findIndex(n => [...n].length > NUMBER_MAX);
+      if (long >= 0) throw new Error(`${long + 1}번째 번호가 너무 길어요. ${NUMBER_MAX}자까지예요`);
+      const results = [];
+      for (let i = 0; i < numbers.length; i += AT_ONCE) {
+        const r = await api('POST', '/lookup', { numbers: numbers.slice(i, i + AT_ONCE) });
+        if (my !== gen) return;
+        results.push(...(r.results || []));
+      }
       nodes = [];
-      for (const res of r.results || []) {
+      for (const res of results) {
         nodes.push(h('h3', {}, res.query));
         const none = lostZero(res.query) ? '찾지 못했어요. 갤럭시 번호는 7자리예요. 엑셀에서 앞의 0이 빠졌는지 봐요' : '찾지 못했어요';
         if (!res.units.length) nodes.push(h('p', { class: 'empty' }, none));

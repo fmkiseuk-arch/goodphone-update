@@ -66,8 +66,10 @@ pub const CONDITION_EVERY_MS: i64 = 3_600_000;
 pub const LOG_KEEP_DAYS: i64 = 30;
 /// 백업이 오래됐다고 보는 때(36시간).
 pub const STALE_MS: i64 = 129_600_000;
-/// 되살린 뒤 맨 위 알림을 두는 때(72시간).
+/// 되살린 뒤 · 새 판을 되돌린 뒤 맨 위 알림을 두는 때(72시간).
 pub const RESTORED_NOTICE_MS: i64 = 259_200_000;
+/// 새 판을 되돌리면서 DB도 업데이트 직전 사본으로 돌아간 기록(`{data_at: 그 사본의 때, at: 알게 된 때}`, `tick`이 적어요).
+pub const ROLLED_BACK_KEY: &str = "ops_rolled_back";
 
 const MINUTE_MS: i64 = 60_000;
 const DAY_MS: i64 = 86_400_000;
@@ -111,6 +113,21 @@ pub fn kst_stamp(now_ms: i64) -> String {
         secs % 3600 / 60,
         secs % 60
     )
+}
+
+/// `kst_stamp`의 거꾸로: `YYYYMMDD-HHMMSS` → 그 시각(ms). 모양이 다르거나 없는 때면 `None`이에요.
+pub fn kst_stamp_ms(stamp: &str) -> Option<i64> {
+    let b = stamp.as_bytes();
+    if b.len() != 15 || b[8] != b'-' || !b[..8].iter().chain(&b[9..]).all(u8::is_ascii_digit) {
+        return None;
+    }
+    let date = format!("{}-{}-{}", &stamp[..4], &stamp[4..6], &stamp[6..8]);
+    let two = |at: usize| i64::from(b[at] - b'0') * 10 + i64::from(b[at + 1] - b'0');
+    let (h, m, s) = (two(9), two(11), two(13));
+    if h > 23 || m > 59 || s > 59 {
+        return None;
+    }
+    Some(clock::kst_day_start_ms(&date)? + (h * 3600 + m * 60 + s) * 1000)
 }
 
 /// `local_kv`의 값(JSON). 없거나 JSON이 아니면 `None`이에요.

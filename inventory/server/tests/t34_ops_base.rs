@@ -35,6 +35,10 @@ fn busy_windows() {
     assert_eq!(ops::kst_minute(kst(9, 40, 0)), 580);
     assert_eq!(ops::kst_minute(kst(23, 59, 59)), 1439);
     assert_eq!(ops::kst_stamp(kst(3, 4, 5)), "20261205-030405");
+    assert_eq!(ops::kst_stamp_ms("20261205-030405"), Some(kst(3, 4, 5)));
+    for bad in ["", "20261205-0304", "20261305-030405", "20261205-240000", "2026120가-0304"] {
+        assert_eq!(ops::kst_stamp_ms(bad), None, "{bad}");
+    }
 }
 
 #[test]

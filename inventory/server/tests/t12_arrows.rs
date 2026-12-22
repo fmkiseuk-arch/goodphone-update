@@ -399,6 +399,111 @@ fn undo_reject_unit_is_refused_when_number_is_alive_elsewhere() {
     assert_eq!(unit_state(&ts, a[0]), "rejected");
 }
 
+/// 최종 점검 NEWEYE-3과 같은 구멍: [빼기]한 번호가 다시 들어와 팔렸으면 살아 있는 곳은 없지만, 옛 기록을 되돌려 [확인]하면
+/// 손님이 가진 폰이 재고가 돼요. 가장 새 기록에서만 고쳐요.
+#[test]
+fn undo_reject_unit_is_refused_when_the_number_was_sold_later() {
+    let (ts, t) = start();
+    let a = register(
+        &ts,
+        &t,
+        BATCH_A,
+        vec![unit_auto("0000001"), unit_manual("TESTSN0001")],
+    );
+    apply(
+        &ts,
+        BATCH_A,
+        Some(a[0]),
+        Arrow::RemoveUnit,
+        Some("박스 없음"),
+    )
+    .unwrap();
+    let b = register(&ts, &t, BATCH_B, vec![unit_auto("0000001")]);
+    apply(&ts, BATCH_B, None, Arrow::Confirm, None).unwrap();
+    seed::mark_out(&ts, "0000001", "sale", true);
+
+    let events = events_of(&ts, BATCH_A);
+    let e = apply(
+        &ts,
+        BATCH_A,
+        Some(a[0]),
+        Arrow::UndoRejectUnit,
+        Some("사유"),
+    )
+    .unwrap_err();
+    assert_eq!((e.status, e.code), (409, "bad_state"));
+    assert_eq!(
+        e.message,
+        "이 번호는 뒤에 다시 들어와 나간 기록이 있어요. 가장 새 기록에서 해 주세요"
+    );
+    assert_eq!(unit_state(&ts, a[0]), "rejected");
+    assert_eq!(unit_state(&ts, b[0]), "out");
+    assert_eq!(events_of(&ts, BATCH_A), events);
+}
+
+/// 묶음 [반려]를 되돌릴 때도 같아요: 하나라도 뒤에 나갔으면 아무것도 바꾸지 않고, 어느 번호인지 말해요.
+#[test]
+fn undo_reject_batch_is_refused_when_a_number_was_sold_later() {
+    let (ts, t) = start();
+    let a = register(
+        &ts,
+        &t,
+        BATCH_A,
+        vec![unit_auto("0000001"), unit_manual("TESTSN0001")],
+    );
+    apply(
+        &ts,
+        BATCH_A,
+        None,
+        Arrow::RejectBatch,
+        Some("다른 매장 박스"),
+    )
+    .unwrap();
+    let b = register(&ts, &t, BATCH_B, vec![unit_manual("TESTSN0001")]);
+    // [확인] 전에 팔린 폰도 같아요.
+    seed::mark_out(&ts, "TESTSN0001", "sale", false);
+
+    let events = events_of(&ts, BATCH_A);
+    let e = apply(&ts, BATCH_A, None, Arrow::UndoRejectBatch, Some("사유")).unwrap_err();
+    assert_eq!((e.status, e.code), (409, "bad_state"));
+    assert_eq!(
+        e.message,
+        "TESTSN0001: 이 번호는 뒤에 다시 들어와 나간 기록이 있어요. 가장 새 기록에서 해 주세요"
+    );
+    assert_eq!(batch_state(&ts, BATCH_A), "rejected");
+    assert!(a.iter().all(|u| unit_state(&ts, *u) == "rejected"));
+    assert_eq!(unit_state(&ts, b[0]), "out");
+    assert_eq!(events_of(&ts, BATCH_A), events);
+}
+
+/// 나갔다가 다시 들어온 폰을 잘못 뺀 것은 그대로 되돌려요: 앞서 나간 기록은 막지 않아요.
+#[test]
+fn undo_reject_unit_ignores_an_older_sale_of_the_number() {
+    let (ts, t) = start();
+    register(&ts, &t, BATCH_A, vec![unit_auto("0000001")]);
+    apply(&ts, BATCH_A, None, Arrow::Confirm, None).unwrap();
+    seed::mark_out(&ts, "0000001", "sale", true);
+    let b = register(&ts, &t, BATCH_B, vec![unit_auto("0000001")]);
+    apply(
+        &ts,
+        BATCH_B,
+        Some(b[0]),
+        Arrow::RemoveUnit,
+        Some("박스 없음"),
+    )
+    .unwrap();
+    let changed = apply(
+        &ts,
+        BATCH_B,
+        Some(b[0]),
+        Arrow::UndoRejectUnit,
+        Some("사유"),
+    )
+    .unwrap();
+    assert_eq!(changed, vec![b[0]]);
+    assert_eq!(unit_state(&ts, b[0]), "pending");
+}
+
 #[test]
 fn undo_reject_batch_leaves_removed_units() {
     let (ts, t) = start();

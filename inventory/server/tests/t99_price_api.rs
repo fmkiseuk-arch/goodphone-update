@@ -559,5 +559,10 @@ fn app_price_needs_person() {
     ts.write(|tx| goodphone_server::auth::devices::share(tx, device_id, &admin, at))
         .unwrap();
     assert_err(&app_get(&ts, &tok, "/api/v1/price"), 403, "need_person");
+    // 공용 폰에서 일 하나에만 쓰는 열쇠도 단가표를 못 봐요(최종 점검 ROLE-1).
+    let batch = goodphone_server::ids::new_uuid_v4();
+    let v = ok(&ts.login_on(&install, KIM, KIM_PIN, Some(&batch)));
+    let one_job = v["token"].as_str().unwrap();
+    assert_err(&app_get(&ts, one_job, "/api/v1/price"), 403, "need_person");
     assert_err(&ts.http().get("/api/v1/price"), 401, "unauthorized");
 }

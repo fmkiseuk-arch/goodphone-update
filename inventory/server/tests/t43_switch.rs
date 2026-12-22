@@ -274,6 +274,14 @@ fn switch_to_good_version_confirms() {
         rig.hello().expect("hello")["server_version"],
         json!("0.7.6")
     );
+    // 새 판 exe는 이름을 바꾸기 전에 디스크에 내려요(바꾼 직후 전기가 나가도 빈 exe가 남아 멀쩡한 판을 되돌리지 않게, 최종
+    // 점검 CRASH-2).
+    let mut tmp = child_exe(&rig.p, "0.7.6").into_os_string();
+    tmp.push(".tmp");
+    assert!(
+        synced_files().contains(&PathBuf::from(tmp)),
+        "새 판 exe를 디스크에 내리지 않았어요"
+    );
     assert_eq!(rig.stop_within(Duration::from_secs(10)), Ok(()));
     let log = rig.log_text();
     assert!(log.contains("child_start version=0.7.6"), "{log}");

@@ -542,10 +542,11 @@ async function main() {
       await page.getByRole('heading', { name: '묶음 · 확인 대기', exact: true }).waitFor();
       check(posts.length === 0, `[아니요] 뒤에도 요청을 보냈어요(${JSON.stringify(posts)})`);
       check((await page.locator('#mc-0').inputValue()) === '300000', '[아니요] 뒤 적어 둔 입고가가 사라졌어요');
-      // [원가 대기]처럼 Enter가 [넣기]예요. 넣고 나면 [확인]은 묻지 않아요(8번 걸음).
+      // [원가 대기]처럼 Enter가 [넣기]예요. 넣고 나면 [확인]은 묻지 않아요(8번 걸음). 화면이 본 모델도 같이 보내요(최종 점검 RACE-2).
+      const model = Number(await page.locator('#mc-0').getAttribute('data-model'));
       await page.locator('#mc-0').press('Enter');
       await page.getByText('1대에 넣었어요', { exact: true }).waitFor();
-      check(JSON.stringify(posts) === JSON.stringify([['apply', { unit_ids: [Number(two)], cost: 300000 }]]),
+      check(JSON.stringify(posts) === JSON.stringify([['apply', { unit_ids: [Number(two)], cost: 300000, model_id: model }]]),
         `Enter가 [넣기]를 한 번 하지 않았어요(${JSON.stringify(posts)})`);
       page.off('request', onPost);
       await page.waitForFunction(id => {
@@ -1108,6 +1109,40 @@ async function main() {
       check(await missing.isVisible(), '붙여넣기 칸에 한 글자 치자 못 찾은 번호가 사라졌어요');
       await paste.fill('');
       await typedBox.fill('');
+
+      // 화면을 열어 둔 사이 동료가 모델을 고친 폰(최종 점검 RACE-2): 화면이 본 모델이 지금과 다르면 서버가 넣지 않고, 화면은 그렇다고
+      // 말하고 그 폰을 숫자에 남겨요. 뒤 단계의 폰을 바꾸지 않게, 화면이 받는 목록의 모델 번호만 다른 것으로 바꿔요.
+      const named = await page.evaluate(async () => {
+        const r = await fetch('/pc/api/cost-wait', { cache: 'no-store' });
+        const g = (await r.json()).groups.find(x => x.model);
+        return g ? { number: g.units[0].number, price: g.model.release_price ?? 450000 } : null;
+      });
+      check(named !== null, '모델이 있는 원가 대기 폰이 없어요');
+      const listUrl = /\/pc\/api\/cost-wait$/;
+      const oldModel = async route => {
+        const response = await route.fetch();
+        const json = await response.json();
+        for (const g of json.groups) if (g.model) g.model.model_id += 990000;
+        return route.fulfill({ response, json });
+      };
+      const menu = page.getByRole('link', { name: '원가 대기', exact: true });
+      const stale = page.locator('section.cost-group', { hasText: `${named.number} (` });
+      await page.route(listUrl, oldModel);
+      await menu.click();
+      await page.waitForFunction(() => {
+        const d = document.querySelector('.paste-result');
+        return d !== null && !d.firstChild; // 새로 그린 화면(앞의 붙여넣기 결과가 없어요)
+      });
+      const waiting = await head.innerText();
+      const count = Number(((await stale.locator('h3').innerText()).match(/(\d+)대$/) || [])[1]);
+      await stale.locator('input.money').fill(String(named.price));
+      await stale.getByRole('button', { name: '넣기', exact: true }).click();
+      await page.getByText(`0대에 넣었어요 · 모델이 바뀐 ${count}대는 넣지 않았어요. [원가 대기]를 다시 열어 주세요`, { exact: true }).waitFor();
+      await stale.waitFor({ state: 'detached' });
+      check((await head.innerText()) === waiting, `안 넣은 폰이 원가 대기 숫자에서 빠졌어요(${waiting} → ${await head.innerText()})`);
+      await page.unroute(listUrl, oldModel);
+      await menu.click();
+      await stale.waitFor();
     }
 
     step = '9-4. 표에서 그 줄만 저장: 모델 표 · 거래처 · 출고가 없는 것만 · 붙여넣기 뒤 채우기';
@@ -1707,6 +1742,11 @@ async function main() {
       '번호 칸에서 Enter가 새 줄이 아니에요(찾기가 돌았거나 줄이 안 생겼어요)');
     await page.keyboard.press('Control+Enter');
     await page.locator('.lookup-results h3', { hasText: '0000002' }).waitFor({ timeout: 5_000 });
+    // 최종 점검 TEXT-3: 500개가 넘는 번호(실사의 [모두 번호 찾기])도 나눠 찾아 한 번에 보여 줘요.
+    await page.evaluate(() => {
+      location.hash = `#lookup/${Array.from({ length: 501 }, (_, i) => `T9${String(i).padStart(5, '0')}`).join(',')}`;
+    });
+    await page.waitForFunction(() => document.querySelectorAll('.lookup-results h3').length === 501);
     await page.evaluate(() => { location.hash = '#lookup/0000002,0000001'; });
     const movingBlock = page.locator('.lookup-unit', { hasText: '이동중(창동→다산)' });
     const toDefect = movingBlock.getByRole('button', { name: '불량으로', exact: true });

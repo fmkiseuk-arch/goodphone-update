@@ -247,6 +247,19 @@ export function lostZero(number) {
   return /^\d{1,6}$/.test(String(number));
 }
 
+/** 입고가 [넣기] 답({updated, skipped})에서, 그 사이 동료가 모델을 고쳐 넣지 않은 폰 수(최종 점검 RACE-2). */
+export function costChanged(answer) {
+  return (answer.skipped || []).filter(s => s.why === 'changed').length;
+}
+
+/** 입고가 [넣기] 뒤의 글. next는 모델이 바뀐 폰이 있을 때 이어서 할 일이에요(화면마다 달라요). */
+export function costDoneText(answer, next) {
+  const changed = costChanged(answer);
+  const skipped = (answer.skipped || []).length - changed;
+  return `${answer.updated}대에 넣었어요${skipped ? ` · 건너뜀 ${skipped}대` : ''}`
+    + (changed ? ` · 모델이 바뀐 ${changed}대는 넣지 않았어요. ${next}` : '');
+}
+
 /** 원가 대기 무리를 거래처·입고일·모델로 합쳐요(처음 나온 차례). 열쇠는 'supplier_id|in_date|model_id', 없는 값은 '-'. */
 export function mergeCostGroups(groups) {
   const out = [];

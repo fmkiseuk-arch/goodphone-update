@@ -286,6 +286,75 @@ fn apply_skips_and_refuses() {
     assert_eq!(datas(&ts, "cost_set").len(), 2);
 }
 
+/// 최종 점검 RACE-2: [원가 대기]나 묶음을 열어 둔 사이 동료가 모델을 고친 폰에는 앞 모델의 입고가를 넣지 않아요. 화면이 보낸
+/// `model_id`와 지금 모델이 다르면 건너뛰어요(`changed`). 안 보내면(열려 있던 예전 화면) 예전처럼 넣어요.
+#[test]
+fn apply_skips_units_whose_model_changed() {
+    let ts = TestServer::start();
+    let (x, y) = models(&ts);
+    let wait = wait_supplier(&ts);
+    batch(
+        &ts,
+        "stock",
+        wait,
+        &[
+            ("samsung", "0000001", Some(x)),
+            ("samsung", "0000002", Some(x)),
+            ("samsung", "0000003", Some(x)),
+            ("samsung", "0000004", None),
+            ("samsung", "0000005", Some(x)),
+        ],
+        "2026-12-04",
+    );
+    sql(&ts, "UPDATE units SET cost = 5000 WHERE number = '0000003'");
+    let [a, b, c, d, e] =
+        ["0000001", "0000002", "0000003", "0000004", "0000005"].map(|n| unit_id(&ts, n));
+    // 동료가 두 대를 다른 모델로 고쳤어요.
+    sql(
+        &ts,
+        &format!("UPDATE units SET model_id = {y} WHERE number IN ('0000002', '0000003')"),
+    );
+    let h = ts.pc_office("박시험");
+    let apply = |ids: Value, model: Value| {
+        h.post(
+            "/pc/api/cost-wait/apply",
+            &json!({"unit_ids": ids, "cost": 300000, "model_id": model}),
+        )
+    };
+    let r = apply(json!([a, b, c]), json!(x));
+    assert_eq!(r.status, 200, "{}", r.code());
+    assert_eq!(
+        r.json(),
+        json!({"updated": 1, "skipped": [{"unit_id": b, "why": "changed"},
+                                         {"unit_id": c, "why": "has_value"}]})
+    );
+    assert_eq!(cost_of(&ts, "0000001"), (Some(300_000), 0));
+    assert_eq!(cost_of(&ts, "0000002"), (None, 0));
+    assert_eq!(cost_of(&ts, "0000003"), (Some(5000), 0));
+    // 모델이 없는 무리(`null`): 그 사이 모델이 붙은 폰은 건너뛰어요. 모델을 보냈는데 모델이 없는 폰도 달라요.
+    let r = apply(json!([d, e]), json!(x));
+    assert_eq!(
+        r.json(),
+        json!({"updated": 1, "skipped": [{"unit_id": d, "why": "changed"}]})
+    );
+    sql(&ts, "UPDATE units SET cost = NULL WHERE number = '0000005'");
+    let r = apply(json!([d, e]), json!(null));
+    assert_eq!(
+        r.json(),
+        json!({"updated": 1, "skipped": [{"unit_id": e, "why": "changed"}]})
+    );
+    for bad in [json!("1"), json!(1.5), json!(true)] {
+        let r = apply(json!([b]), bad.clone());
+        assert_eq!(r.status, 400, "{bad}");
+        assert_eq!(r.json()["error"]["field"], "model_id", "{bad}");
+    }
+    let r = h.post(
+        "/pc/api/cost-wait/apply",
+        &json!({"unit_ids": [b, e], "cost": 300000}),
+    );
+    assert_eq!(r.json(), json!({"updated": 2, "skipped": []}));
+}
+
 /// 화면 U3 묶음 보기의 모델별 [넣기]는 확인 전 묶음의 빈 칸도 이 주소로 채워요(원가 대기 = 원가 없음 + 반려 아님).
 #[test]
 fn apply_fills_pending_batch() {
@@ -469,6 +538,11 @@ fn paste_line_limits() {
     let r = paste(&h, &lines, false);
     assert_eq!(r.status, 400);
     assert_eq!(r.json()["error"]["field"], "text");
+    // 몇 줄까지인지와 지금 몇 줄인지를 말해요(최종 점검 TEXT-3).
+    assert_eq!(
+        r.json()["error"]["message"],
+        "한 번에 500줄까지예요(지금 501줄). 나눠서 넣어 주세요"
+    );
     // 빈 줄은 세지 않아요.
     let ok = format!("{}\n\n\n", vec!["0000001\t1"; 500].join("\n"));
     assert_eq!(paste(&h, &ok, false).status, 200);

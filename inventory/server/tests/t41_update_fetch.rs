@@ -325,6 +325,15 @@ fn check_due_rules() {
     assert_eq!(kv_update(&ts)["last_check_at"], json!(checked));
     assert!(!fetch::check_due(&ts.state, checked + 5 * HOUR + 59 * MIN));
     assert!(fetch::check_due(&ts.state, checked + 6 * HOUR));
+    // 최종 점검 LEFT-5: 마지막 확인이 앞날이면(PC 시계가 앞서 있던 때) 그날을 기다리지 않고 확인해요. 켠 때도 같아요.
+    let in_two_days = json!({ "last_check_at": checked + 48 * HOUR });
+    ts.write(|tx| ops::kv_set(tx, "ops_update", &in_two_days, checked))
+        .expect("앞날");
+    assert!(fetch::check_due(&ts.state, checked + 11 * MIN));
+    assert!(fetch::check_due(&ts.state, started - 24 * HOUR));
+    assert_eq!(fetch(&ts), Ok(FetchOutcome::NoUpdate));
+    assert_eq!(kv_update(&ts)["last_check_at"], json!(checked));
+    assert!(!fetch::check_due(&ts.state, checked + 11 * MIN), "되풀이하지 않아요");
     // 바쁜 때(한국 10:00)는 안 해요.
     assert!(!fetch::check_due(&ts.state, KST_1205 + 10 * HOUR));
     assert!(fetch::check_due(&ts.state, KST_1205 + 11 * HOUR + 20 * MIN));

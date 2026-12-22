@@ -27,8 +27,12 @@ fn bad(field: &str) -> ApiError {
     ApiError::of(Code::BadRequest).field(field)
 }
 
-/// 앱 열쇠의 사람(역할은 설정 `office_names`로 그때그때).
+/// 앱 열쇠의 사람(역할은 설정 `office_names`로 그때그때). 공용 폰에서 일 하나(입고 · 할 일)에만 쓰라고 준 열쇠는 사람이
+/// 있어도 사람 없는 공용 폰 열쇠와 같은 답이에요(1단계 설계 4-3, 최종 점검 ROLE-1). 단가표(`price::api`)도 이것을 써요.
 pub fn app_who(st: &St, key: &Key) -> Result<Who, ApiError> {
+    if key.scope == key::Scope::Batch {
+        return Err(ApiError::of(Code::NeedPerson));
+    }
     let p = key.person()?;
     Ok(Who {
         name: p.name.clone(),

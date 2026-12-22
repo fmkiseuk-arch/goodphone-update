@@ -412,7 +412,8 @@ async function drawAliases(body, reload, rosterDone) {
 function deviceButtons(d, done) {
   const act = async action => {
     try {
-      await api('POST', `/devices/${d.device_id}/${action}`, {});
+      // 승인은 화면에 보인 사람을 같이 보내요: 묻는 동안 다른 사람이 그 폰으로 로그인했으면 서버가 거절해요(최종 점검 ROLE-2).
+      await api('POST', `/devices/${d.device_id}/${action}`, action === 'approve' ? { person: d.person ?? null } : {});
       toast('바꿨어요');
     } catch (e) {
       toast(e.message);

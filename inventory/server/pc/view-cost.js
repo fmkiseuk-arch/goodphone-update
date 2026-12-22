@@ -4,7 +4,7 @@
 import { api } from './api.js';
 import { h, clear, toast, askYes } from './dom.js';
 import { fmtWon, parseMoney, modelText, carrierText, costAskText, pasteAskText } from './logic.js';
-import { mergeCostGroups, lostZero } from './intake-extra.js';
+import { mergeCostGroups, lostZero, costChanged, costDoneText } from './intake-extra.js';
 
 /** 무리의 묶음 링크는 5개까지 보여요. */
 const LINKS = 5;
@@ -46,24 +46,27 @@ export async function renderCost(root, ctx, kept = { answer: null, boxes: new Ma
       }
       let a;
       try {
-        a = await api('POST', '/cost-wait/apply', { unit_ids: g.units.map(u => u.unit_id), cost });
+        a = await api('POST', '/cost-wait/apply',
+          { unit_ids: g.units.map(u => u.unit_id), cost, model_id: g.model ? g.model.model_id : null });
       } catch (e) {
         toast(e.message);
         busy = false;
         return;
       }
-      const skipped = (a.skipped || []).length;
-      toast(`${a.updated}대에 넣었어요${skipped ? ` · 건너뜀 ${skipped}대` : ''}`);
-      // 넣은 폰도 건너뛴 폰(이미 값이 있음·반려)도 이제 원가 대기가 아니라 무리째 빼요. 다음 무리 칸에 초점을 줘요.
+      const again = '[원가 대기]를 다시 열어 주세요';
+      toast(costDoneText(a, again));
+      // 넣은 폰도 건너뛴 폰(이미 값이 있음·반려)도 이제 원가 대기가 아니라 무리째 빼요. 다음 무리 칸에 초점을 줘요. 그 사이
+      // 모델이 바뀐 폰은 아직 원가 대기라 숫자에 남겨요. 다른 무리에 치던 값이 지워지지 않게 여기서 다시 그리지는 않아요.
       const all = [...root.querySelectorAll('section.cost-group')];
       const k = all.indexOf(section);
       const next = all[k + 1] || all[k - 1] || null;
       section.remove();
       boxes.delete(g.key);
-      total = Math.max(0, total - g.units.length);
+      const changed = costChanged(a);
+      total = Math.max(0, total - g.units.length + changed);
       head.textContent = `원가 대기 ${total}대`;
       if (next) next.querySelector('input.money').focus();
-      else head.after(h('p', { class: 'empty' }, '원가 대기 폰이 없어요'));
+      else head.after(h('p', { class: 'empty' }, total ? `모델이 바뀐 폰이 남아 있어요. ${again}` : '원가 대기 폰이 없어요'));
       ctx.refreshTitle();
     };
     input.addEventListener('keydown', ev => {

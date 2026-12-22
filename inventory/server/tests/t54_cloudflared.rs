@@ -11,6 +11,7 @@ use serde_json::{json, Value};
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::fs;
+use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 
 const MIN: i64 = 60_000;
@@ -30,6 +31,8 @@ struct FakeHost {
     update_ok: bool,
     /// 진짜 `cloudflared update`는 새 판이 있으면 서비스를 스스로 멈춰요. 켜지 못하고 끝나면 멈춘 채예요.
     update_stops: bool,
+    /// 파일을 바꾼 바로 뒤에 전기가 나가요(`run`이 거기서 끊겨요).
+    power_cut: bool,
     /// 서비스가 지금 도는지.
     running: Cell<bool>,
     stop_ok: bool,
@@ -54,6 +57,7 @@ impl FakeHost {
             next: Some(b"v2".to_vec()),
             update_ok: true,
             update_stops: false,
+            power_cut: false,
             running: Cell::new(true),
             stop_ok: true,
             starts: RefCell::new(VecDeque::new()),
@@ -95,6 +99,7 @@ impl CfHost for FakeHost {
         if let Some(next) = &self.next {
             fs::write(exe, next).unwrap();
         }
+        assert!(!self.power_cut, "전기가 나갔어요");
         if self.update_stops {
             self.running.set(false);
         }
@@ -213,6 +218,13 @@ fn due_rules() {
         CfResult::Current("2026.1.0".to_string())
     );
     assert_eq!(RETRY_MS, DAY);
+    // 마지막 확인이 앞날이면(PC 시계가 앞서 있던 때) 그날을 기다리지 않고 해요(최종 점검 LEFT-5와 같은 꼴).
+    write_state(&w, QUIET + 300 * DAY, "current");
+    assert_eq!(
+        run(&host, &d, &w, false),
+        CfResult::Current("2026.1.0".to_string())
+    );
+    assert_eq!(state(&w)["last_at"], json!(QUIET));
     // force는 '때가 아님'을 건너뛰어요.
     write_state(&w, QUIET - HOUR, "current");
     assert_eq!(
@@ -541,6 +553,48 @@ fn rollback_starts_service_even_if_put_back_fails() {
     assert_eq!(host.exe_bytes(), b"v1");
     assert_eq!(copies(&w), ["cloudflared-2026.1.0.exe"]);
     assert_eq!(state(&w)["result"], json!("rolled_back"));
+}
+
+/// 최종 점검 CRASH-3: 업데이트가 파일을 바꾸는 사이에 전기가 나가면 끝에서야 적는 상태 파일이 지난달 것 그대로라, 망가진
+/// exe를 날마다 '판을 못 읽음'으로만 끝내고 바로 옆의 옛 판 사본을 쓰지 않았어요. 업데이트 앞에 '덜 끝남'을 적어 두고 다음
+/// 날 옛 판을 되돌려요. 새 판이 멀쩡하면 하던 대로 해요.
+#[test]
+fn interrupted_update_puts_old_copy_back() {
+    let rolled_back = CfResult::RolledBack {
+        from: "2026.1.0".to_string(),
+        to: String::new(),
+        why: "retry",
+    };
+    let current = CfResult::Current("2026.2.0".to_string());
+    let (stop_start, update) = (vec!["stop", "start"], vec!["update"]);
+    for (written, next_day, code, calls, exe) in [
+        (&b"broken"[..], rolled_back, "rolled_back", stop_start, b"v1"),
+        (&b"v2"[..], current, "current", update, b"v2"),
+    ] {
+        let tmp = tempfile::tempdir().unwrap();
+        let d = tmp.path().join("D");
+        let w = work(tmp.path());
+        write_state(&w, QUIET - EVERY_MS, "updated");
+        let mut host = FakeHost::new(tmp.path());
+        host.next = Some(written.to_vec());
+        host.power_cut = true;
+        let cut = catch_unwind(AssertUnwindSafe(|| run(&host, &d, &w, false)));
+        assert!(cut.is_err(), "도중에 끊겨야 해요");
+        let s = state(&w);
+        assert_eq!(s["result"], json!("failed"));
+        assert_eq!(s["why"], json!("rollback"));
+        assert_eq!(s["from"], json!("2026.1.0"));
+        assert_eq!(s["last_at"], json!(QUIET));
+        // 다시 켠 다음 날.
+        host.power_cut = false;
+        host.next = None;
+        host.now += RETRY_MS;
+        host.calls.borrow_mut().clear();
+        assert_eq!(run(&host, &d, &w, false), next_day);
+        assert_eq!(host.calls(), calls);
+        assert_eq!(host.exe_bytes(), exe);
+        assert_eq!(state(&w)["result"], json!(code));
+    }
 }
 
 /// 3차 점검 A4-fetch-2: 새 판의 판을 읽지 못해(망가짐) 되돌리다 실패했으면, 하루 뒤에도 판을 못 읽는 그 exe를 옛 판

@@ -680,6 +680,61 @@ fn public_key_needs_person() {
     assert_eq!(slip_count(&ts), 0);
 }
 
+/// 최종 점검 ROLE-1: 공용 폰에서 일 하나(입고 · 할 일)에만 쓰라고 준 열쇠는 접수 주소를 열지 못해요. 전에는 그 열쇠로 그
+/// 사람의(개통실이면 어느 매장이든) 접수와 손님 값을 보고 새 접수도 넣을 수 있었어요.
+#[test]
+fn one_job_key_cannot_touch_slips() {
+    let ts = server();
+    let lee = staff(&ts, LEE, "창동");
+    let no = ok(&post(&ts, &lee, &body("1234567")))["slip"]["no"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    // 김시험의 폰을 공용으로 바꿔요. 그 뒤 그 폰의 로그인은 일 하나짜리 열쇠를 받아요.
+    let install = goodphone_server::ids::new_uuid_v4();
+    ts.work_today(KIM.0, "창동");
+    assert_eq!(ts.login_on(&install, KIM.0, KIM.1, None).status, 200);
+    let admin = goodphone_server::events::Actor {
+        name: Some("관리자".to_string()),
+        gen: None,
+        role: goodphone_server::events::Role::Admin,
+        display: Some("관리자".to_string()),
+        device_id: None,
+    };
+    let at = ts.state.clock.now_ms();
+    ts.write(|tx| {
+        let id = tx.query_row(
+            "SELECT device_id FROM devices WHERE install_id = ?1",
+            [&install],
+            |r| r.get(0),
+        )?;
+        goodphone_server::auth::devices::share(tx, id, &admin, at)
+    })
+    .unwrap();
+    let one_job = |who: (&str, &str)| {
+        let id = goodphone_server::ids::new_uuid_v4();
+        let v = ok(&ts.login_on(&install, who.0, who.1, Some(&id)));
+        assert_eq!(v["me"]["session"]["scope"], "batch", "{v}");
+        v["token"].as_str().unwrap().to_string()
+    };
+    let one = format!("/api/v1/slips/{no}");
+    let tok = one_job(KIM);
+    for r in [
+        post(&ts, &tok, &body("7654321")),
+        get(&ts, &tok, "/api/v1/slips/mine"),
+        get(&ts, &tok, "/api/v1/slips/lists"),
+        get(&ts, &tok, "/api/v1/slips/serial?n=1234567"),
+        get(&ts, &tok, &one),
+        // 개통실 사람은 어느 매장 접수든 봐요. 그 사람의 일 하나짜리 열쇠도 안 돼요.
+        get(&ts, &one_job(PARK), &one),
+    ] {
+        assert_eq!((r.status, r.code().as_str()), (403, "need_person"));
+    }
+    assert_eq!(slip_count(&ts), 1);
+    // 자기 폰의 열쇠는 그대로 돼요.
+    ok(&get(&ts, &lee, &one));
+}
+
 #[test]
 fn serial_dup_staff_409() {
     let ts = server();

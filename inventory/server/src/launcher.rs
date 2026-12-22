@@ -1111,7 +1111,9 @@ impl Launcher {
     }
 }
 
-/// exe를 임시 이름으로 복사한 뒤 이름을 바꿔요(유닉스는 0o755).
+/// exe를 임시 이름으로 복사해 디스크에 내린 뒤 이름을 바꿔요(유닉스는 0o755). 바로 뒤에 쓰는 `launcher-state.json`은
+/// 디스크에 내려서, exe를 안 내리면 전기가 나갔을 때 빈 exe만 남아 멀쩡한 판을 되돌리고 다시 받지 않아요(최종 점검
+/// CRASH-2). 내리기는 되는 만큼만 해요(백신이 새 파일을 잠깐 잡고 있어도 판 바꾸기를 그만두지 않게).
 fn copy_exe(from: &Path, to: &Path) -> io::Result<()> {
     let dir = to
         .parent()
@@ -1126,6 +1128,7 @@ fn copy_exe(from: &Path, to: &Path) -> io::Result<()> {
         use std::os::unix::fs::PermissionsExt;
         fs::set_permissions(&tmp, fs::Permissions::from_mode(0o755))?;
     }
+    let _ = sync_file(&tmp);
     fs::rename(&tmp, to)
 }
 

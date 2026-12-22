@@ -472,6 +472,40 @@ fn cancel_out_number_alive_409() {
     assert_eq!(unit_by_id(&ts, old).0, "out");
 }
 
+/// 최종 점검 NEWEYE-3: 나갔다가 다시 들어와 또 나간 번호는 기록이 둘이에요. 옛 기록의 [나감 취소]는 손님이 가진 폰을 재고로
+/// 되살려서, 가장 새 기록에서만 돼요.
+#[test]
+fn cancel_out_only_on_the_newest_record_of_a_number() {
+    let ts = TestServer::start();
+    stock(&ts, "창동", "0000001");
+    seed::mark_out(&ts, "0000001", "return", true);
+    let old = uid(&ts, "0000001");
+    stock(&ts, "다산", "0000001");
+    ts.advance(Duration::from_secs(60));
+    seed::mark_out(&ts, "0000001", "sale", true);
+    let new = uid(&ts, "0000001");
+    assert_ne!(old, new);
+    let cancel = |id: i64| {
+        pc_post(
+            &ts,
+            true,
+            id,
+            "cancel-out",
+            json!({ "reason": "잘못 처리했어요" }),
+        )
+    };
+    let e = err(&cancel(old), 409, "bad_state");
+    assert_eq!(
+        e["message"],
+        "이 번호는 뒤에 다시 들어와 나간 기록이 있어요. 가장 새 기록에서 해 주세요"
+    );
+    assert_eq!(unit_by_id(&ts, old).0, "out");
+    assert_eq!(unit_by_id(&ts, new).0, "out");
+    ok(&cancel(new));
+    assert_eq!(unit_by_id(&ts, old).0, "out");
+    assert_eq!(unit_by_id(&ts, new).0, "stock");
+}
+
 #[test]
 fn fix_place_moves_stock_and_pending() {
     let ts = TestServer::start();

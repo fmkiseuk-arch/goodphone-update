@@ -25,6 +25,8 @@ use std::time::Duration;
 pub const BUNDLE_MAGIC: &[u8] = b"GPPB1\n";
 /// 다음 묶음이 어디서 시작할지(마지막으로 올린 사진의 `received_at`).
 const CURSOR_KEY: &str = "ops_photos_cursor";
+/// 마지막 묶음을 만들 때의 바뀜 번호(`meta.chg`). 그 뒤에 온 사진은 이보다 커요. 받은 때와 달리 PC 시계를 타지 않아요.
+const SEEN_KEY: &str = "ops_photos_chg";
 /// 읽지 못해 건너뛴 사진들(SHA-256의 JSON 배열). 커서가 지나간 사진은 다시 안 보여서 따로 적어 둬요(검토 OPSSAFE-2).
 const SKIPPED_KEY: &str = "ops_photos_skipped";
 /// 적어 둔 사진은 커서보다 이만큼 전에 받은 것까지만 다시 봐요(드라이브의 사진 묶음도 2주만 남아요).
@@ -34,11 +36,13 @@ const REREAD_WAIT: Duration = Duration::from_millis(300);
 /// 묶음 하나에서 쉬는 수의 상한. 읽는 동안 DB 읽기 자리 하나를 쥐고 있어서, 사진이 다 잠겨 있어도 오래 쉬지 않아요.
 const REREAD_WAITS: u32 = 20;
 
-/// 사진 묶음 하나: 바이트, 다음 묶음이 시작할 곳(`cursor`: 넣은 마지막 새 사진의 `received_at`), 사진 수, 이번에 처음 읽지
-/// 못한 사진 수, 다음 묶음에 먼저 넣어 볼 사진들(`skipped`: 읽지 못한 것, 적어 뒀는데 상한에 걸린 것).
+/// 사진 묶음 하나: 바이트, 다음 묶음이 시작할 곳(`cursor`: 넣은 마지막 새 사진의 `received_at`), 이 묶음을 만들 때의 바뀜
+/// 번호(`seen`), 사진 수, 이번에 처음 읽지 못한 사진 수, 다음 묶음에 먼저 넣어 볼 사진들(`skipped`: 읽지 못한 것, 적어 뒀는데
+/// 상한에 걸린 것).
 pub struct Bundle {
     pub bytes: Vec<u8>,
     pub cursor: i64,
+    pub seen: i64,
     pub count: usize,
     pub unreadable: usize,
     pub skipped: Vec<String>,
@@ -52,6 +56,9 @@ pub struct Bundle {
 ///
 /// 앞 묶음이 건너뛴 사진(`ops_photos_skipped`)은 커서가 지나갔어도 맨 앞에 다시 넣어요. 그때도 읽지 못하면 `skipped`에
 /// 그대로 두지만, 이미 알린 것이라 `unreadable`로 세지 않고 오류로도 보지 않아요(검토 OPSSAFE-2).
+///
+/// 앞 묶음 뒤에 온 사진(`ops_photos_chg`보다 바뀜 번호가 큼)은 받은 때가 커서보다 앞이어도 넣어요: PC 시계가 앞서 있다가
+/// 맞으면 새 사진의 받은 때가 커서보다 앞이라 드라이브에 가지 않았어요(최종 점검 LEFT-4).
 pub fn bundle(
     cfg: &ServerConfig,
     conn: &Connection,
@@ -62,9 +69,15 @@ pub fn bundle(
         .map_err(io::Error::other)?
         .and_then(|v| serde_json::from_value(v).ok())
         .unwrap_or_default();
-    let mut rows =
-        received_after(conn, after_received_at - SKIPPED_MS).map_err(io::Error::other)?;
-    rows.retain(|(sha, _, at)| *at > after_received_at || told.contains(sha));
+    let last_seen = seen_chg(conn).map_err(io::Error::other)?.unwrap_or(i64::MAX);
+    let seen: i64 = conn
+        .query_row("SELECT chg FROM meta", [], |r| r.get(0))
+        .map_err(io::Error::other)?;
+    let mut rows = received_after(conn, after_received_at - SKIPPED_MS, last_seen)
+        .map_err(io::Error::other)?;
+    rows.retain(|(sha, _, at, chg)| {
+        *at > after_received_at || *chg > last_seen || told.contains(sha)
+    });
     let mut out = BUNDLE_MAGIC.to_vec();
     let mut count = 0usize;
     let mut cursor: Option<i64> = None;
@@ -74,7 +87,7 @@ pub fn bundle(
     let mut first_err = None;
     let mut skipped = Vec::new();
     let mut waits = REREAD_WAITS;
-    for (sha, size, at) in rows {
+    for (sha, size, at, _) in rows {
         let path = path_of(cfg, &sha);
         let known = told.contains(&sha);
         let read = if known {
@@ -128,6 +141,7 @@ pub fn bundle(
         (Some(cursor), _) => Ok(Some(Bundle {
             bytes: out,
             cursor,
+            seen,
             count,
             unreadable,
             skipped,
@@ -155,17 +169,24 @@ fn read_again(
     read()
 }
 
-/// `after` 뒤에 받은 사진 (sha256, size, received_at) — `received_at`, `sha256` 차례.
-fn received_after(
-    conn: &Connection,
-    after: i64,
-) -> rusqlite::Result<Vec<(String, Option<i64>, i64)>> {
+/// 마지막 묶음을 만들 때의 바뀜 번호. 아직 묶은 적이 없으면(되살린 뒤 처음도) `None`.
+fn seen_chg(conn: &Connection) -> rusqlite::Result<Option<i64>> {
+    Ok(ops::kv_get(conn, SEEN_KEY)?.and_then(|v| v.as_i64()))
+}
+
+/// 사진 한 줄 (sha256, size, received_at, chg).
+type Row = (String, Option<i64>, i64, i64);
+
+/// `after` 뒤에 받았거나 바뀜 번호가 `seen`보다 큰 사진 — `received_at`, `sha256` 차례.
+fn received_after(conn: &Connection, after: i64, seen: i64) -> rusqlite::Result<Vec<Row>> {
     let mut stmt = conn.prepare(
-        "SELECT sha256, size, received_at FROM photos
-         WHERE received_at > ?1 AND received_at IS NOT NULL AND deleted = 0
+        "SELECT sha256, size, received_at, chg FROM photos
+         WHERE (received_at > ?1 OR chg > ?2) AND received_at IS NOT NULL AND deleted = 0
          ORDER BY received_at, sha256",
     )?;
-    let rows = stmt.query_map(params![after], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+    let rows = stmt.query_map(params![after, seen], |r| {
+        Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+    })?;
     rows.collect()
 }
 
@@ -244,9 +265,10 @@ pub fn photos_due(st: &St, now_ms: i64) -> bool {
 }
 
 /// 사진 묶음 하나: 장부(`photos`) → `bundle(ops_photos_cursor 또는 0, 200MB)` → 없으면 장부를 성공(`parts = 0`)으로
-/// 닫고 `Ok(None)` → 목록 파일(gzip 없이) → PC 안 사본 → 입구에 올리기 → 성공한 뒤에만 커서를 옮기고 건너뛴 사진들을
-/// 적고 장부를 닫아요(한 트랜잭션). 실패하거나 이번에 처음 읽지 못한 사진이 있으면 오류 표에 `backup_photos`를 남겨요.
-/// 때는 보지 않아요(`photos_due`가 봐요).
+/// 닫고 `Ok(None)` → 목록 파일(gzip 없이) → PC 안 사본 → 입구에 올리기 → 성공한 뒤에만 커서와 바뀜 번호를 옮기고 건너뛴
+/// 사진들을 적고 장부를 닫아요(한 트랜잭션). 커서는 이 일을 시작한 때보다 뒤로 적지 않아요: 앞날에 받은 것으로 적힌 사진(PC
+/// 시계가 앞서 있었어요) 몇 장은 그날이 지날 때까지 하루 한 번 다시 올라가요. 실패하거나 이번에 처음 읽지 못한 사진이 있으면
+/// 오류 표에 `backup_photos`를 남겨요. 때는 보지 않아요(`photos_due`가 봐요).
 pub async fn run_photos(st: &St) -> Result<Option<Manifest>, BackupErr> {
     let started = st.clock.now_ms();
     let epoch = st.settings.epoch();
@@ -257,7 +279,7 @@ pub async fn run_photos(st: &St) -> Result<Option<Manifest>, BackupErr> {
             .write(move |tx| Ok(ledger_start(tx, "photos", &id, &epoch, None, started)?))
             .await?
     };
-    let result = photos_body(st, &id).await;
+    let result = photos_body(st, &id, started).await;
     let now = st.clock.now_ms();
     let code = result.as_ref().err().map(BackupErr::code);
     let done = result.as_ref().ok().cloned();
@@ -265,8 +287,9 @@ pub async fn run_photos(st: &St) -> Result<Option<Manifest>, BackupErr> {
         .db
         .write(move |tx| {
             match (&done, &code) {
-                (Some(Some((m, cursor, skipped))), _) => {
+                (Some(Some((m, cursor, seen, skipped))), _) => {
                     ops::kv_set(tx, CURSOR_KEY, &json!(cursor), now)?;
+                    ops::kv_set(tx, SEEN_KEY, &json!(seen), now)?;
                     ops::kv_set(tx, SKIPPED_KEY, &json!(skipped), now)?;
                     ledger_finish(tx, run_id, Ok(m), now)?;
                 }
@@ -310,8 +333,10 @@ pub async fn run_photos(st: &St) -> Result<Option<Manifest>, BackupErr> {
     Ok(made.map(|(m, ..)| m))
 }
 
-/// 올린 묶음의 (목록 파일, 커서, 건너뛴 사진들). 묶을 것이 없으면 `None`.
-async fn photos_body(st: &St, id: &str) -> Result<Option<(Manifest, i64, Vec<String>)>, BackupErr> {
+/// 올린 묶음의 (목록 파일, 커서, 바뀜 번호, 건너뛴 사진들). 묶을 것이 없으면 `None`.
+type Done = (Manifest, i64, i64, Vec<String>);
+
+async fn photos_body(st: &St, id: &str, started: i64) -> Result<Option<Done>, BackupErr> {
     let cfg = st.cfg.clone();
     let made = st
         .db
@@ -319,7 +344,14 @@ async fn photos_body(st: &St, id: &str) -> Result<Option<(Manifest, i64, Vec<Str
             let cursor = ops::kv_get(c, CURSOR_KEY)?
                 .and_then(|v| v.as_i64())
                 .unwrap_or(0);
-            Ok(bundle(&cfg, c, cursor, PHOTO_BUNDLE_MAX))
+            // 앞날의 커서는 지금까지로 봐요. 바뀜 번호를 아직 모르면(되살린 사진의 받은 때가 앞날이었어요) 그 커서 뒤로 온
+            // 사진을 가릴 수 없어서 2주 전부터 다시 봐요.
+            let after = if cursor > started && seen_chg(c)?.is_none() {
+                started - SKIPPED_MS
+            } else {
+                cursor.min(started)
+            };
+            Ok(bundle(&cfg, c, after, PHOTO_BUNDLE_MAX))
         })
         .await??;
     let Some(b) = made else {
@@ -350,7 +382,7 @@ async fn photos_body(st: &St, id: &str) -> Result<Option<(Manifest, i64, Vec<Str
         }
         return Err(e);
     }
-    Ok(Some((m, b.cursor, b.skipped)))
+    Ok(Some((m, b.cursor.min(started), b.seen, b.skipped)))
 }
 
 #[cfg(test)]

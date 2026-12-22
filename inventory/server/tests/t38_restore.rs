@@ -904,6 +904,87 @@ fn bad_restored_db_falls_back() {
     assert_eq!(state["restored_at"], Value::Null, "{state}");
 }
 
+/// 최종 점검 CRASH-4: 바꿔 넣다가(옛 DB는 `before-restore-…`로 옮겼고 맞춘 DB는 아직) 전기가 나간 뒤 다시 켰는데 맞춘 DB도
+/// 열리지 않으면, 새로 만든 빈 폴더를 되돌려서 빈 DB로 켜졌어요(설치 화면은 '예전 자료로 켰어요'라고 했어요). 옛 DB가 든 앞
+/// 폴더에서 되돌려요.
+#[test]
+fn interrupted_swap_then_bad_db_brings_old_back() {
+    let old = old_server();
+    let d = tempfile::tempdir().expect("임시 폴더");
+    let start = |world: bool| {
+        TestServer::start_with(Opts {
+            jobs: false,
+            world,
+            data_dir: Some(d.path().to_path_buf()),
+            ..Opts::default()
+        })
+    };
+    let ts2 = start(true);
+    let phone = [("samsung", "8880001", None)];
+    seed::batch(&ts2, "창동", "stock", &phone, "2026-12-01");
+    let units_before = count(&ts2, "units");
+    assert!(units_before > 0);
+    let cfg = ts2.state.cfg.clone();
+    let (f, delta, b) = joined(&old, &cfg);
+    restore::stage(&cfg, None, f, Some(delta), b, "door", T0)
+        .unwrap_or_else(|e| panic!("맞추기: {e:?}"));
+    let staged = cfg.restore_dir().join("staged").join("restored.sqlite");
+    fs::write(staged, [7u8; 4096]).expect("깨뜨리기");
+    drop(ts2);
+    let db_dir = d.path().join("db");
+    let moved = db_dir.join("before-restore-20261205-020000");
+    fs::create_dir_all(&moved).expect("앞 폴더");
+    fs::rename(cfg.db_path(), moved.join("goodphone.sqlite")).expect("옛 DB 옮기기");
+    let ts2 = start(false);
+    assert_eq!(count(&ts2, "units"), units_before, "옛 자료가 아니에요");
+    assert_eq!(restore::failed_dirs(&cfg).len(), 1);
+    assert!(!pending(&cfg).exists());
+    assert_eq!(dirs_starting(&db_dir, "before-restore-"), [moved]);
+}
+
+/// 앞 번에 옮기다 꺼졌으면 그 폴더에 이어서 옮겨요(남은 `-wal`도 그 DB의 것이에요). 제자리에 DB가 있으면(끊기지 않은 여느
+/// 되살리기) 앞 되살리기의 폴더를 건드리지 않고 새 폴더로 옮겨요.
+#[test]
+fn swap_goes_on_in_the_folder_it_started() {
+    for cut in [true, false] {
+        let d = tempfile::tempdir().expect("임시 폴더");
+        let cfg = ServerConfig::new(d.path().to_path_buf());
+        let db_dir = d.path().join("db");
+        let first = db_dir.join("before-restore-20261201-020000");
+        let last = db_dir.join("before-restore-20261205-020000");
+        let staged = cfg.restore_dir().join("staged");
+        for dir in [&first, &last, &staged] {
+            fs::create_dir_all(dir).expect("폴더");
+        }
+        let put = |path: PathBuf, text: &str| fs::write(path, text).expect("쓰기");
+        put(pending(&cfg), "{}");
+        put(staged.join("restored.sqlite"), "restored");
+        put(first.join("goodphone.sqlite"), "first");
+        put(last.join("goodphone.sqlite"), "last");
+        put(db_dir.join("goodphone.sqlite-wal"), "wal");
+        if !cut {
+            put(cfg.db_path(), "live");
+        }
+        let applied = restore::apply_pending(&cfg, T0).expect("바꿔 넣기");
+        let restore::Applied::Applied { before } = applied else {
+            panic!("{applied:?}");
+        };
+        let read = |path: PathBuf| fs::read_to_string(path).expect("읽기");
+        assert_eq!(before == last, cut, "{}", before.display());
+        assert_eq!(
+            read(before.join("goodphone.sqlite")),
+            if cut { "last" } else { "live" }
+        );
+        assert_eq!(read(before.join("goodphone.sqlite-wal")), "wal");
+        assert_eq!(read(cfg.db_path()), "restored");
+        assert_eq!(read(last.join("goodphone.sqlite")), "last");
+        assert_eq!(read(first.join("goodphone.sqlite")), "first");
+        let dirs = dirs_starting(&db_dir, "before-restore-").len();
+        assert_eq!(dirs, if cut { 2 } else { 3 }, "빈 폴더를 남기지 않아요");
+        assert!(!pending(&cfg).exists());
+    }
+}
+
 #[test]
 fn bad_part_refused() {
     let old = old_server();

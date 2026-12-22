@@ -23,17 +23,24 @@ fn bad() -> ApiError {
 }
 
 /// `numbers` 칸 → 맞추고(`normalize_query`) 빈 것과 앞에서 나온 것을 뺀 번호들(처음 차례). 글의 목록이 아니거나,
-/// 500개를 넘거나, 맞춘 번호가 40자를 넘거나, 남은 것이 없으면 400 `field: "numbers"`.
+/// 500개를 넘거나, 맞춘 번호가 40자를 넘거나, 남은 것이 없으면 400 `field: "numbers"`(너무 많음 · 너무 긺은 무엇이 잘못됐는지
+/// 글로 말해요, 최종 점검 TEXT-3).
 pub fn lookup_numbers(v: &Value) -> Result<Vec<String>, ApiError> {
     let list = v.as_array().ok_or_else(bad)?;
     if list.len() > UNITS_MAX {
-        return Err(bad());
+        return Err(bad().msg(format!(
+            "번호는 한 번에 {UNITS_MAX}개까지예요(지금 {}개). 나눠서 찾아 주세요",
+            list.len()
+        )));
     }
     let mut out: Vec<String> = Vec::new();
-    for x in list {
+    for (i, x) in list.iter().enumerate() {
         let n = normalize_query(x.as_str().ok_or_else(bad)?);
         if n.chars().count() > NUMBER_MAX {
-            return Err(bad());
+            return Err(bad().msg(format!(
+                "{}번째 번호가 너무 길어요. {NUMBER_MAX}자까지예요",
+                i + 1
+            )));
         }
         if !n.is_empty() && !out.contains(&n) {
             out.push(n);

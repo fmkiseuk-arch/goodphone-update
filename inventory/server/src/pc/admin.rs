@@ -161,8 +161,9 @@ enum DeviceAction {
     Share,
 }
 
-/// 문지기 → 본문 읽어 버리기 → 주소 자리 → `auth::devices`의 그 일 → 기기 줄(`approve`는 `released_device_id`
-/// 를 더해요).
+/// 문지기 → 본문 읽기 → 주소 자리 → `auth::devices`의 그 일 → 기기 줄(`approve`는 `released_device_id`를 더해요).
+/// 본문은 `approve`의 `person`(화면에 보인 사람)만 봐요. 묻는 동안 다른 사람이 그 폰으로 로그인했으면 승인하지 않아요
+/// (최종 점검 ROLE-2). 없거나 읽지 못하면 견주지 않아요(열려 있던 예전 화면). 나머지 셋은 읽어 버려요.
 async fn device_action(
     g: Result<AdminWrite, ApiError>,
     st: St,
@@ -171,13 +172,38 @@ async fn device_action(
     action: DeviceAction,
 ) -> ApiResult {
     let (g, body) = pass(g, body).await?;
-    drain(body, DRAIN_MAX).await;
+    let shown: Option<String> = match action {
+        DeviceAction::Approve => ApiJson::read(body)
+            .await
+            .ok()
+            .and_then(|v| v["person"].as_str().map(str::to_string)),
+        _ => {
+            drain(body, DRAIN_MAX).await;
+            None
+        }
+    };
     let id = path_id(&raw)?;
     let now = st.clock.now_ms();
     let actor = g.s.actor();
     let v = st
         .db
         .write(move |tx| {
+            if let Some(shown) = &shown {
+                let waiting: Option<String> = tx
+                    .query_row(
+                        "SELECT person FROM devices
+                         WHERE device_id = ?1 AND state = 'pending' AND deleted = 0",
+                        [id],
+                        |r| r.get(0),
+                    )
+                    .optional()?
+                    .flatten();
+                if waiting.is_some_and(|w| w != *shown) {
+                    return Err(ApiError::of(Code::BadState).msg(
+                        "그 사이 다른 사람이 이 폰으로 승인을 요청했어요. 목록을 다시 보고 눌러 주세요",
+                    ));
+                }
+            }
             let released = match action {
                 DeviceAction::Approve => Some(devices::approve(tx, id, &actor, now)?),
                 DeviceAction::Reject => {

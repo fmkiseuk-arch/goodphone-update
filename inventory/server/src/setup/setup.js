@@ -538,6 +538,22 @@ async function savePublic() {
   await refresh();
 }
 
+// 밖에서 열어 보지 못했을 때 할 일. 여기 없는 까닭은 기다리면 풀려서 '잠시 뒤'예요(사용량은 [연결 확인]과 같은 말).
+const NOT_TRIED_NEXT = {
+  bad_key: "①부터 다시 해 주세요",
+  old_deploy: "①부터 다시 해 주세요",
+  access_setting: "①부터 다시 해 주세요",
+  not_active: "②부터 해 주세요",
+  quota: "구글 사용량은 하루쯤 지나면 풀려요. 그때 다시 눌러 주세요",
+};
+
+/** 출퇴근이 그 주소를 밖에서 열어 보지도 못했을 때의 글(최종 점검 TEXT-6). 주소나 클라우드플레어가 틀린 것이 아니에요. */
+function notTriedText(reason) {
+  if (reason === "no_public_url") return "출퇴근이 아직 이 주소를 몰라요. [저장]을 다시 누르고 확인해 주세요";
+  const why = reason === "not_active" ? `${DOOR_WORDS.not_active}(${reason}).` : downText(reason);
+  return `밖에서 열리는지 확인하지 못했어요: ${why} ${NOT_TRIED_NEXT[reason] || "잠시 뒤 다시 눌러 주세요"}`;
+}
+
 async function probe() {
   say("public-result", "밖에서 열어 보는 중이에요…");
   const r = await api("POST", "/setup/api/probe", {});
@@ -550,9 +566,10 @@ async function probe() {
     say("public-result", `밖에서 열려요(${v.ms}ms)`);
   } else if (v.reachable) {
     say("public-result", "다른 PC가 답해요", true);
+  } else if (v.reason !== undefined) {
+    say("public-result", notTriedText(v.reason), true);
   } else {
-    const why = v.reason !== undefined ? v.reason : v.http;
-    say("public-result", `밖에서 안 열려요(${why})`, true);
+    say("public-result", `밖에서 안 열려요(${v.http || "연결 안 됨"})`, true);
   }
 }
 
@@ -783,7 +800,8 @@ async function bigPart() {
   if (r.data.ok) {
     say("ops-result", `4MB 조각이 오가요(올림 ${r.data.up_ms}ms, 받음 ${r.data.down_ms}ms)`);
   } else {
-    say("ops-result", `안 돼요(${r.data.code})`, true);
+    const word = DOOR_WORDS[r.data.code];
+    say("ops-result", `안 돼요${word ? `: ${word}` : ""}(${r.data.code})`, true);
   }
 }
 

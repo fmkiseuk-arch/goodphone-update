@@ -65,18 +65,19 @@ fn read_update(st: &St) -> Value {
 }
 
 /// 지금 확인할 때인지: 프로그램 폴더 있음 · 설치 끝 · '재고 서버 아님' 아님 · 바쁜 때 아님 · 켠 지 10분 지남 ·
-/// 마지막 확인이 없거나 6시간보다 전.
+/// 마지막 확인이 없거나 6시간보다 전. 켠 때 · 마지막 확인이 앞날이면(PC 시계가 앞서 있던 때 적은 것) 그날을 기다리지 않아요
+/// (최종 점검 LEFT-5).
 pub fn check_due(st: &St, now_ms: i64) -> bool {
     if st.cfg.program_dir.is_none()
         || setup_done_at(&st.cfg).is_none()
         || st.mode.not_active()
         || busy(now_ms)
-        || now_ms - st.core.started_at < UPDATE_FIRST_MS
+        || (0..UPDATE_FIRST_MS).contains(&(now_ms - st.core.started_at))
     {
         return false;
     }
     match read_update(st)["last_check_at"].as_i64() {
-        Some(at) => now_ms - at >= UPDATE_CHECK_MS,
+        Some(at) => !(0..UPDATE_CHECK_MS).contains(&(now_ms - at)),
         None => true,
     }
 }

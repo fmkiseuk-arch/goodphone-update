@@ -84,6 +84,23 @@ pub fn last_out(
     .optional()
 }
 
+/// 그 번호의 나간(`out`) 진짜 폰 가운데 마지막 것(`last_out`과 같은 차례)의 폰 번호. [나감 취소]는 이 기록만 되고, 이보다
+/// 앞서 반려한 기록은 되돌리지 않아요.
+pub fn last_out_unit(
+    conn: &Connection,
+    brand: &str,
+    number: &str,
+) -> rusqlite::Result<Option<i64>> {
+    conn.query_row(
+        "SELECT unit_id FROM units
+         WHERE brand = ?1 AND number = ?2 AND test = 0 AND state = 'out' AND deleted = 0
+         ORDER BY COALESCE(out_at, state_at, 0) DESC, unit_id DESC LIMIT 1",
+        params![brand, number],
+        |r| r.get(0),
+    )
+    .optional()
+}
+
 /// 예전에 반려된 기록.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Rejected {

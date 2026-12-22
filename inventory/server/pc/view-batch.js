@@ -12,7 +12,7 @@ import {
 import { openNaming } from './view-naming.js';
 import {
   batchSummary, summaryText, costHint, bulkCarrier, REASONS, modelGroups, lastCostOf, lastText, copyTable, nextPending,
-  pkText, pkAgainText, staleAutoCost, unitEditable, unitNameable, modelUnits, pkListPick,
+  pkText, pkAgainText, staleAutoCost, unitEditable, unitNameable, modelUnits, pkListPick, costDoneText,
 } from './intake-extra.js';
 import { unitActionBar } from './unit-actions.js';
 import { downloadPkFile } from './view-pkimport.js';
@@ -639,10 +639,9 @@ export async function renderBatch(root, ctx) {
             }
             const sent = { el: input, text: input.value };
             try {
-              const r = await api('POST', '/cost-wait/apply', { unit_ids: g.empty, cost });
+              const r = await api('POST', '/cost-wait/apply', { unit_ids: g.empty, cost, model_id: key });
               if (typedCosts.get(key) === sent.text) typedCosts.delete(key); // 답을 기다리는 사이 새로 친 값은 둬요.
-              const skipped = (r.skipped || []).length;
-              toast(`${r.updated}대에 넣었어요${skipped ? ` · 건너뜀 ${skipped}대` : ''}`);
+              toast(costDoneText(r, '바뀐 모델 줄에서 넣어 주세요'));
             } catch (e) {
               toast(e.message);
             }

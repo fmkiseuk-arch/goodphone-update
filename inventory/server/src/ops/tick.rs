@@ -7,7 +7,7 @@
 //! 읽는 판단(`*_due`·살피기·정리)은 막는 일 자리(`spawn_blocking`)에서 해요.
 
 use super::runlog;
-use super::{kv_get, kv_set, status, QUIET_NOW_MS};
+use super::{kst_stamp_ms, kv_get, kv_set, status, QUIET_NOW_MS, ROLLED_BACK_KEY};
 use crate::backup::{delta, full, photos as photo_backup};
 use crate::door::DoorState;
 use crate::log::io_kind;
@@ -262,7 +262,8 @@ fn read_result(st: &St) -> Option<Option<UpdateResult>> {
 /// 그 판을 `bad_version`으로 적고(그 판과 그보다 낮은 판은 다시 받지도 바꾸지도 않아요) 오류 표에 남겨요. 모양이
 /// 틀린 파일은 적지 않고 지워요. DB에 적지 못했으면 파일을 두고 다음 `tick`에 다시 해요. `refused`(시작 프로그램이
 /// 바꾸기 요청을 거절함, 점검 O3)는 `ops_update`를 그대로 두고 '요청함'만 풀어 다음에 다시 하게 하고 오류 표에
-/// `update_install`을 남겨요.
+/// `update_install`을 남겨요. 되돌리기로 DB도 업데이트 직전 사본으로 돌아갔으면 그 사본의 때를 같이 적어요(맨 위 줄
+/// `rolled_back`이 그 뒤에 넣은 것을 다시 하라고 말해요, 최종 점검 CRASH-1).
 async fn apply_result(st: &St, result: Option<UpdateResult>) {
     let path = st.cfg.data_dir.join(RESULT_FILE);
     let Some((result, version)) = result else {
@@ -279,9 +280,22 @@ async fn apply_result(st: &St, result: Option<UpdateResult>) {
             .line("update_result", &[("result", result.to_string())]);
         return;
     }
+    let data_at = match (&version, result) {
+        (Some(v), "rolled_back") => {
+            let v = v.clone();
+            blocking(st, move |st| rolled_back_data_at(st, &v))
+                .await
+                .flatten()
+        }
+        _ => None,
+    };
     let written = st
         .db
         .write(move |tx| {
+            if let Some(data_at) = data_at {
+                let v = json!({ "data_at": data_at, "at": now });
+                kv_set(tx, ROLLED_BACK_KEY, &v, now)?;
+            }
             let mut u = match kv_get(tx, UPDATE_KEY)? {
                 Some(Value::Object(m)) => m,
                 _ => Map::new(),
@@ -307,6 +321,24 @@ async fn apply_result(st: &St, result: Option<UpdateResult>) {
     }
     st.log
         .line("update_result", &[("result", result.to_string())]);
+}
+
+/// `version`을 되돌리면서 DB도 바꿨으면 지금 자료의 때(업데이트 직전 사본을 뜬 때). 시작 프로그램이 되돌리기 전 DB를
+/// `<D>/db/before-rollback-<옛 판>-to-<version>-<한국 때>/`로 옮겨 두니(`launcher::rollback_aside_dir`), DB가 든 그런
+/// 폴더 가운데 가장 새 것의 이름에 든 때예요. 되돌리기를 그만뒀으면 DB를 제자리로 돌려놔서 없어요.
+fn rolled_back_data_at(st: &St, version: &str) -> Option<i64> {
+    let db = st.cfg.db_path();
+    let to = format!("-to-{version}-");
+    std::fs::read_dir(db.parent()?)
+        .ok()?
+        .flatten()
+        .filter(|e| e.path().join(db.file_name().unwrap_or_default()).is_file())
+        .filter_map(|e| {
+            let name = e.file_name();
+            let rest = name.to_str()?.strip_prefix("before-rollback-")?;
+            kst_stamp_ms(rest.split_once(to.as_str())?.1)
+        })
+        .max()
 }
 
 fn remove_result(st: &St, path: &std::path::Path) {

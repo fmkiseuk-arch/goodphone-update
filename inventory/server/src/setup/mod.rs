@@ -40,6 +40,8 @@ const STYLE: &str = include_str!("setup.css");
 
 /// 관리자 비밀번호 글자 상한(넘으면 `bad_request`).
 pub(crate) const PIN_MAX: usize = 64;
+/// 관리자 비밀번호 칸이 비었을 때의 글(최종 점검 TEXT-5).
+pub(crate) const PIN_EMPTY: &str = "관리자 비밀번호를 넣어 주세요";
 
 /// 47181의 함께 쓰는 값: 들은 포트와 세션(`sha256(토큰)` → 끝나는 때).
 pub struct SetupCtx {
@@ -237,7 +239,7 @@ async fn login(
         .and_then(Value::as_str)
         // 빈칸뿐인 값은 입구가 `bad_request`로 답하니 보내지 않아요(점검 DOOR-5).
         .filter(|p| !crate::limits::gateway_blank(p) && p.len() <= PIN_MAX)
-        .ok_or_else(|| ApiError::of(Code::BadRequest))?
+        .ok_or_else(|| ApiError::of(Code::BadRequest).msg(PIN_EMPTY))?
         .to_string();
     let st = &app.st;
     let turn = lockout::login_turn(st, SETUP_IP, lockout::ADMIN_WHO).await;

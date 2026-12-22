@@ -118,10 +118,23 @@ fn sold_blocks_reject(n: i64) -> ApiError {
     ))
 }
 
+/// 반려를 되돌리려는 번호가 뒤에 다시 들어와 나갔을 때의 글([나감 취소]와 같은 글). 묶음이면 어느 번호인지 앞에 붙여요.
+fn sold_later(p: &Pick, single: bool) -> ApiError {
+    let which = if single {
+        String::new()
+    } else {
+        format!("{}: ", p.number)
+    };
+    bad_state().msg(format!(
+        "{which}이 번호는 뒤에 다시 들어와 나간 기록이 있어요. 가장 새 기록에서 해 주세요"
+    ))
+}
+
 /// 화살표를 적용해요. 안 되면 아무것도 바꾸지 않아요(바꿀 폰을 먼저 모두 고르고 검사한 뒤에 바꿔요).
 /// - 확인: `pending` 폰은 `stock`으로, 확인 전으로 나간 폰은 나감 그대로 확인 표시만. 둘 다 없으면 `bad_state`.
 /// - 반려·빼기: 그 묶음에 확인 전으로 나간 폰이 있으면 `bad_state`(글에 그 수).
 /// - 확인 취소: 2단계 일이 없었던 `stock` 폰만 `pending`으로. 돌릴 폰이 없으면 `bad_state`.
+/// - 반려·빼기 취소: 그 번호가 다른 곳에 살아 있으면 `number_alive`, 뒤에 다시 들어와 나갔으면 `bad_state`.
 /// - 상태가 바뀐 폰은 모두 `state_at`이 지금이에요.
 pub fn apply(
     tx: &Transaction,
@@ -213,6 +226,14 @@ pub fn apply(
         }
         if !alive.is_empty() {
             return Err(ApiError::of(Code::NumberAlive).with("units", Value::Array(alive)));
+        }
+        // 뒤에 다시 들어와 나간 번호도 안 돼요: 되돌려 [확인]하면 손님이 가진 폰이 재고가 돼요([나감 취소]와 같은 구멍, 최종 점검
+        // NEWEYE-3). 이 기록보다 앞서 나간 것은 나갔다가 다시 들어온 폰이라 막지 않아요.
+        for p in picked.iter().filter(|p| !p.test) {
+            let last_out = numbers::last_out_unit(tx, &p.brand, &p.number)?;
+            if last_out.is_some_and(|id| id > p.unit_id) {
+                return Err(sold_later(p, single));
+            }
         }
     }
 

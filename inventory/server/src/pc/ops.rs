@@ -61,8 +61,9 @@ pub const STATUS_KEYS: [&str; 20] = [
 /// 서버 PC 쪽 일(계획 3이 진짜를 넣어요).
 pub trait Ops: Send + Sync + 'static {
     /// `{restarts, errors, backup, update, windows, cloudflared, drive, restored}`. 빠진 칸은 `NoOps`의 값이에요.
+    /// 진짜 `Ops`는 `rolled_back{data_at, at}`도 줘요(맨 위 줄만 쓰고 상태 답에는 안 실어요).
     fn report(&self) -> Value;
-    /// 화면 맨 위 줄에 더할 코드: `setup_open`·`backup_stale`·`restored`·`sac_on` 가운데.
+    /// 화면 맨 위 줄에 더할 코드: `setup_open`·`backup_stale`·`restored`·`rolled_back`·`sac_on` 가운데.
     fn notices(&self) -> Vec<&'static str>;
     /// 받아 둔 새 판이 있고 윈도우가 재시작을 기다리지 않는지.
     fn can_update_now(&self) -> bool;
