@@ -1627,7 +1627,7 @@ const RUNS_STALE_MS = 25 * 3_600_000;
  * [오늘] 카드들(화면 U1, 설계 5-2). input의 칸은 주소마다의 답이에요: 못 읽은 주소는 null(그 카드는
  * '읽지 못했어요'), 그 역할이 부르지 않는 주소는 undefined(카드 없음). 카드는
  * {id, title, value, sub, level('ok'|'warn'|'bad'|'none'), go('#탭'), failed}이고, allClear는 주의·문제·못 읽은
- * 카드가 하나도 없을 때예요. 이동은 열린 것이 없으면, 짝 없는 매장은 0곳이면, 재고조사는 조사 기록이 없으면 숨겨요.
+ * 카드가 하나도 없을 때예요. 이동은 열린 것이 없으면, 짝 없는 매장은 0곳이면, 재고조사는 한 번도 안 했으면(ever) 숨겨요.
  */
 export function todayCards(input, role, nowMs) {
   const cards = [];
@@ -1696,7 +1696,7 @@ export function todayCards(input, role, nowMs) {
   }
   if (input.stocktakes !== undefined) {
     if (input.stocktakes === null || input.places === null) failed('stocktakes', '재고조사', '#stocktakes');
-    else if ((input.stocktakes.stocktakes || []).length && input.places) {
+    else if (((input.stocktakes.stocktakes || []).length || input.stocktakes.ever) && input.places) {
       // 일부만 찍은 곳(찍은 것보다 없는 것이 많은 조사뿐)이 있으면 초록 '모두 함'이 아니에요(점검 STOCK-3).
       // 손으로 넣은 번호가 많은 조사뿐인 곳도 마찬가지예요(점검 MFLOWSTOCK-3).
       const { missing, partial, typed } = monthStocktakes(input.places.places, input.stocktakes.stocktakes, nowMs);

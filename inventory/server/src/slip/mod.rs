@@ -172,6 +172,11 @@ pub async fn escrow(st: &St) -> bool {
     if failed_at.is_some_and(|at| now - at < LEDGER_RETRY_MAX_MS) {
         return false;
     }
+    escrow_now(st).await
+}
+
+/// [`escrow`]와 같은 일을 10분 쉬지 않고 바로 해요: 사람이 [PC 옮기기]를 눌렀을 때예요(다시 누르면 다시 해 봐야 해요).
+pub async fn escrow_now(st: &St) -> bool {
     let Some(key) = lock::read_key(&st.cfg.data_dir) else {
         return false;
     };

@@ -12,8 +12,8 @@ use crate::error::{ApiError, Code};
 use crate::events::{self, NewEvent, LEDGER_NAMES, LEDGER_SET, SLIP_RESEND};
 use crate::http::scope::{ApiJson, ApiResult, Out};
 use crate::limits::{
-    LEDGER_NAMES_MAX, LEDGER_NAME_LEN, LEDGER_NEEDED_DAYS, LEDGER_STUCK_MS, SLIP_BODY_MAX,
-    SLIP_LIST_DAYS, SLIP_LIST_DAYS_MAX, SLIP_LIST_MAX, SLIP_WAIT_MS,
+    gateway_blank, LEDGER_NAMES_MAX, LEDGER_NAME_LEN, LEDGER_NEEDED_DAYS, LEDGER_STUCK_MS,
+    SLIP_BODY_MAX, SLIP_LIST_DAYS, SLIP_LIST_DAYS_MAX, SLIP_LIST_MAX, SLIP_WAIT_MS,
 };
 use crate::slip::{api, create, lists, lock, names, send, store, Who};
 use crate::St;
@@ -320,7 +320,7 @@ pub async fn ledger_key(
     let pin = m
         .get("admin_pin")
         .and_then(Value::as_str)
-        .filter(|p| !p.is_empty() && p.len() <= PIN_MAX)
+        .filter(|p| !gateway_blank(p) && p.len() <= PIN_MAX)
         .ok_or_else(|| bad("admin_pin"))?
         .to_string();
     // 관리자 비밀번호 틀림은 로그인과 같이 세요(3차 점검 A3-auth-2).
@@ -396,7 +396,7 @@ pub async fn ledger_key_put(
     let pin = m
         .get("admin_pin")
         .and_then(Value::as_str)
-        .filter(|p| !p.is_empty() && p.len() <= PIN_MAX)
+        .filter(|p| !gateway_blank(p) && p.len() <= PIN_MAX)
         .ok_or_else(|| bad("admin_pin"))?
         .to_string();
     let key = lock::read_key(&st.cfg.data_dir).ok_or_else(|| {
@@ -461,7 +461,7 @@ pub async fn ledger_put(
     let pin = m
         .get("admin_pin")
         .and_then(Value::as_str)
-        .filter(|p| !p.is_empty() && p.len() <= PIN_MAX)
+        .filter(|p| !gateway_blank(p) && p.len() <= PIN_MAX)
         .ok_or_else(|| bad("admin_pin"))?
         .to_string();
     let (bid, ip) = admin_place(&st, g.s.device_id, &headers, peer).await?;

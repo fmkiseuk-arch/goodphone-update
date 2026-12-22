@@ -6,15 +6,18 @@ use base64::Engine;
 use goodphone_server::backup::{self, delta, full};
 use goodphone_server::db::settings;
 use goodphone_server::door::fake::FakeMode;
-use goodphone_server::door::CallClass;
+use goodphone_server::door::{CallClass, DoorState};
 use goodphone_server::ops;
 use goodphone_server::restore::{self, Pick};
+use goodphone_server::setup::gate::SETUP_COOKIE;
 use goodphone_server::slip::lock;
 use goodphone_server::slip::row::COLS;
 use goodphone_server::slip::{lists, names};
-use goodphone_server::testkit::{seed, Opts, Resp, TestServer, DOOR_KEY, T0};
+use goodphone_server::testkit::{seed, Http, Opts, Resp, TestServer, DOOR_KEY, T0};
 use rusqlite::params;
 use serde_json::{json, Value};
+use std::io::Write;
+use std::net::TcpStream;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
@@ -279,7 +282,8 @@ fn restore_with_key(old: &TestServer, pre: Option<[u8; 32]>) -> TestServer {
         ))
         .expect("목록");
     let pick: Pick = restore::pick_from_list(&list, None).expect("고를 것");
-    assert!(pick.delta.is_some());
+    // [PC 옮기기]의 마지막 백업은 전체 하나로 끝날 수 있어요(그 뒤에 바뀐 줄이 없으면).
+    assert!(pick.delta.is_some() || old.state.mode.moving());
     let st = ts2.state.clone();
     ts2.run(async move { restore::start(&st, ADMIN_PIN.to_string(), pick) })
         .expect("시작");
@@ -713,4 +717,229 @@ fn key_put_refuses_without_fitting_key() {
     let r = admin.post("/pc/api/ledger/key/put", &json!({"admin_pin": ADMIN_PIN}));
     assert_eq!((r.status, r.code()), (409, "bad_state".to_string()));
     assert_eq!(ts.door.count("vault_put"), n);
+}
+
+/// 설치를 마친 서버(설치 화면도 켜요) → (서버, 출근한 직원의 열쇠, 설치 화면 세션 쿠키).
+fn finished_server() -> (TestServer, String, String) {
+    let ts = TestServer::start_with(Opts {
+        setup: true,
+        jobs: false,
+        ..Opts::default()
+    });
+    prepare(&ts);
+    ops::mark_setup_done(&ts.state.cfg, T0).expect("설치 끝");
+    ts.work_today(KIM.0, "창동");
+    let tok = ts.login(KIM.0, KIM.1);
+    let r = ts
+        .setup()
+        .post("/setup/api/login", &json!({ "admin_pin": ADMIN_PIN }));
+    assert_eq!(r.status, 200, "설치 화면 로그인");
+    let cookie = format!("{SETUP_COOKIE}={}", r.cookie(SETUP_COOKIE).expect("쿠키"));
+    (ts, tok, cookie)
+}
+
+/// 설치 화면의 [PC 옮기기].
+fn press_move(setup: &Http) -> Resp {
+    setup.post("/setup/api/move", &json!({ "on": true }))
+}
+
+/// [PC 옮기기]를 누르고, 서버가 열쇠를 맡기기 시작하면 답을 기다리지 않고 화면을 닫아요.
+fn press_move_and_close(ts: &TestServer, cookie: &str) {
+    let base = ts.setup_base.clone().expect("설치 화면");
+    let host = base.trim_start_matches("http://");
+    let body = json!({ "on": true }).to_string();
+    let mut s = TcpStream::connect(host).expect("연결");
+    let head = format!(
+        "POST /setup/api/move HTTP/1.1\r\nHost: {host}\r\nOrigin: {base}\r\nCookie: {cookie}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n",
+        body.len()
+    );
+    s.write_all(format!("{head}{body}").as_bytes())
+        .expect("보내기");
+    wait_until("맡기기 시작", 10, || ts.door.count("vault_put") > 0);
+    assert!(ts.state.mode.moving());
+}
+
+fn message(r: &Resp) -> String {
+    r.json()["error"]["message"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string()
+}
+
+fn wait_last_backup(setup: &Http) {
+    wait_until("마지막 백업", 20, || {
+        setup.get("/setup/api/state").json()["last_full"]["ok"] == json!(true)
+    });
+}
+
+/// 첫 접수 바로 뒤(뒤의 일 시계가 돌기 전)에 [PC 옮기기]를 눌러도, 마지막 백업보다 먼저 접수 열쇠를 입구에 한 번
+/// 맡겨요. 그래서 새 PC가 그 접수를 읽어요(BRIDGE-1).
+#[test]
+fn moving_escrows_the_key_before_the_last_backup() {
+    let (ts, tok, cookie) = finished_server();
+    let setup = ts.setup().with_cookie(&cookie);
+    post(&ts, &tok, "4812401");
+    let key = key_of(&ts);
+    assert_eq!((ts.door.vault(), escrow_mark(&ts)), (None, None));
+    let r = press_move(&setup);
+    assert_eq!(r.status, 200, "{} {}", r.code(), message(&r));
+    assert_eq!(r.json(), json!({ "moving": true, "backup": "running" }));
+    wait_last_backup(&setup);
+    assert!(ts.state.mode.moving());
+    assert_eq!(ts.door.vault(), Some(BASE64.encode(key)));
+    assert_eq!(escrow_mark(&ts), Some(lock::fingerprint(&key)));
+    let ops: Vec<String> = ts.door.seen().into_iter().map(|s| s.op).collect();
+    let put: Vec<usize> = (0..ops.len()).filter(|i| ops[*i] == "vault_put").collect();
+    let backup = ops.iter().position(|op| op.starts_with("backup_"));
+    assert_eq!(put.len(), 1, "{ops:?}");
+    assert!(backup.is_some_and(|at| put[0] < at), "{ops:?}");
+    // 새 PC에서 되살리면 접수 열쇠도 와요.
+    let ts2 = restore_on_new_pc(&ts);
+    assert_eq!(key_of(&ts2), key);
+    let v = ts2.pc_admin().get("/pc/api/ledger").json();
+    assert_eq!(v["key"], "ok");
+}
+
+/// 접수를 한 번도 안 받았으면 맡길 열쇠가 없어요: 입구를 부르지 않고 그대로 옮겨요(BRIDGE-1).
+#[test]
+fn moving_without_slips_has_no_key_to_escrow() {
+    let (ts, _tok, cookie) = finished_server();
+    let setup = ts.setup().with_cookie(&cookie);
+    ts.door.set_op_mode("vault_put", FakeMode::NoAnswer);
+    assert_eq!(press_move(&setup).status, 200);
+    wait_last_backup(&setup);
+    assert!(ts.state.mode.moving());
+    assert_eq!(ts.door.count("vault_put"), 0);
+    assert!(!key_path(&ts).exists());
+}
+
+/// 접수 열쇠를 못 맡기면 옮기지 않고 까닭과 할 일을 말해요. 서버는 평소대로 접수를 받고, 다시 누르면 10분을 기다리지
+/// 않고 바로 다시 맡겨 봐요(BRIDGE-1).
+#[test]
+fn moving_stops_when_the_key_cannot_be_escrowed() {
+    let (ts, tok, cookie) = finished_server();
+    let setup = ts.setup().with_cookie(&cookie);
+    ts.door.set_op_mode("vault_put", FakeMode::NoAnswer);
+    post(&ts, &tok, "4812401");
+    // 뒤의 일이 이미 한 번 실패했어요(그 뒤 10분은 다시 안 해 봐요).
+    ts.tick();
+    assert!(ts.state.slip.escrow_failed());
+    let backups = ts.door.drive_backups().len();
+    let r = press_move(&setup);
+    assert_eq!((r.status, r.code()), (503, "attendance_down".to_string()));
+    assert_eq!(
+        message(&r),
+        "접수 열쇠를 출퇴근에 맡기지 못해서 옮기기를 시작하지 않았어요. 인터넷과 출퇴근 연결을 확인하고 [PC 옮기기]를 다시 눌러 주세요"
+    );
+    assert!(!ts.state.mode.moving());
+    let v = setup.get("/setup/api/state").json();
+    assert_eq!(
+        (&v["mode"], &v["moving_since"]),
+        (&json!("normal"), &Value::Null)
+    );
+    post(&ts, &tok, "4812402");
+    assert_eq!(ts.door.drive_backups().len(), backups);
+    // 연결이 돌아온 뒤 다시 눌러요.
+    ts.door.set_op_mode("vault_put", FakeMode::Normal);
+    let r = press_move(&setup);
+    assert_eq!(r.status, 200, "{} {}", r.code(), message(&r));
+    wait_last_backup(&setup);
+    assert_eq!(ts.door.vault(), Some(BASE64.encode(key_of(&ts))));
+}
+
+/// 입구에 다른 열쇠가 있어 못 맡기면 어디서 무엇을 눌러야 하는지 말해요. 누르면 옮길 수 있어요(BRIDGE-1).
+#[test]
+fn moving_says_where_to_put_the_key_when_another_is_there() {
+    let (ts, tok, cookie) = finished_server();
+    let setup = ts.setup().with_cookie(&cookie);
+    ts.run(ts.state.door.vault_put(&BASE64.encode([7u8; 32])))
+        .expect("다른 열쇠");
+    post(&ts, &tok, "4812401");
+    let r = press_move(&setup);
+    assert_eq!((r.status, r.code()), (409, "bad_state".to_string()));
+    assert_eq!(
+        message(&r),
+        "출퇴근에 다른 접수 열쇠가 있어서 옮기기를 시작하지 않았어요. PC 화면 [설정] ⑧ 판매 장부 연결에서 [이 PC 열쇠 맡기기]를 누르고 [PC 옮기기]를 다시 눌러 주세요"
+    );
+    assert!(!ts.state.mode.moving());
+    ok(&ts
+        .pc_admin()
+        .post("/pc/api/ledger/key/put", &json!({"admin_pin": ADMIN_PIN})));
+    assert_eq!(press_move(&setup).status, 200);
+    wait_last_backup(&setup);
+}
+
+/// 접수에 맞지 않는 열쇠 파일(`wrong`)은 맡겨도 새 PC에 쓸모가 없어요. 맞는 열쇠는 입구에 있으니 옮기기를 막지
+/// 않아요(BRIDGE-1).
+#[test]
+fn moving_is_not_stopped_by_a_wrong_key_file() {
+    let (ts, tok, cookie) = finished_server();
+    let setup = ts.setup().with_cookie(&cookie);
+    post(&ts, &tok, "4812401");
+    ts.tick();
+    let key = key_of(&ts);
+    std::fs::write(key_path(&ts), [9u8; 32]).unwrap();
+    assert_eq!(press_move(&setup).status, 200);
+    wait_last_backup(&setup);
+    assert_eq!(ts.door.vault(), Some(BASE64.encode(key)));
+}
+
+/// 맡기는 동안 입구가 '재고 서버가 아니에요'라고 하면 그 말을 해요(인터넷 탓이 아니에요, BRIDGE-1).
+#[test]
+fn moving_says_not_active_when_the_door_says_so() {
+    let (ts, tok, cookie) = finished_server();
+    let setup = ts.setup().with_cookie(&cookie);
+    post(&ts, &tok, "4812401");
+    ts.door.set_op_mode("vault_put", FakeMode::NotActive);
+    let r = press_move(&setup);
+    assert_eq!((r.status, r.code()), (503, "not_active".to_string()));
+    assert!(ts.state.mode.not_active());
+    assert!(!ts.state.mode.moving());
+}
+
+/// 맡기는 답을 기다리다 설치 화면을 닫아도(연결 끊김), 못 맡겼으면 옮기는 중에서 나와요. 아니면 접수가 까닭 없이
+/// 막힌 채로 남아요(BRIDGE-1).
+#[test]
+fn moving_lets_go_when_the_screen_is_closed() {
+    let (ts, tok, cookie) = finished_server();
+    post(&ts, &tok, "4812401");
+    ts.door.set_op_mode("vault_put", FakeMode::NoAnswer);
+    ts.door
+        .set_delay(Some("vault_put"), None, Duration::from_millis(500));
+    press_move_and_close(&ts, &cookie);
+    wait_until("옮기는 중에서 나오기", 20, || {
+        !ts.state.mode.moving()
+    });
+    post(&ts, &tok, "4812402");
+}
+
+/// 맡기는 답을 기다리다 화면을 다시 열어 [옮기기 취소] 뒤 [PC 옮기기]를 또 누르면, 먼저 누른 것이 늦게 실패해도 새로
+/// 시작한 옮기기는 풀리지 않아요. 풀리면 '옮기는 중'이라고 답하고도 입고를 받아서, 그 입고가 새 PC에 없어요(BRIDGE-1).
+#[test]
+fn moving_again_is_not_undone_by_the_first_try() {
+    let (ts, tok, cookie) = finished_server();
+    let setup = ts.setup().with_cookie(&cookie);
+    post(&ts, &tok, "4812401");
+    ts.door
+        .set_op_mode("vault_put", FakeMode::NonJson(DoorState::Unreachable));
+    ts.door
+        .set_delay(Some("vault_put"), None, Duration::from_millis(700));
+    press_move_and_close(&ts, &cookie);
+    let r = setup.post("/setup/api/move", &json!({ "on": false }));
+    assert_eq!(r.status, 200);
+    ts.clock.add(1_000);
+    let r = std::thread::scope(|s| {
+        // 두 번째 맡기기가 나간 뒤(첫 번째는 이미 실패했어요)부터 입구가 다시 돼요.
+        s.spawn(|| {
+            wait_until("두 번째 맡기기", 10, || {
+                ts.door.count("vault_put") > 1
+            });
+            ts.door.set_op_mode("vault_put", FakeMode::Normal);
+        });
+        press_move(&setup)
+    });
+    assert_eq!(r.status, 200, "{} {}", r.code(), message(&r));
+    assert!(ts.state.mode.moving());
+    wait_last_backup(&setup);
+    assert!(ts.state.mode.moving());
 }

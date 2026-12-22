@@ -234,6 +234,48 @@ fn send_rules_400() {
     assert_eq!(unit(&ts, "0000002").0, "stock");
 }
 
+/// 최종 점검 SRVSTOCK-2: 개통실에는 어느 매장 폰이든 '우리 매장 재고' 한 줄로 보여서, 위치가 섞인 채 보내면 '보낸 내용이
+/// 맞지 않아요'만 나오고 무엇이 틀렸는지 알 길이 없었어요. 까닭과 할 일을 글로 말해요(코드와 칸은 그대로).
+#[test]
+fn send_refusals_say_where_the_phones_are() {
+    let ts = TestServer::start();
+    for number in ["0000001", "0000002", "0000003"] {
+        stock(&ts, "본점", number);
+    }
+    stock(&ts, "창동", "0000004");
+    stock(&ts, "다산", "0000005");
+    let park = ts.login("박시험", "735190");
+    let message = |r: &Resp, field: &str| {
+        bad(r, field);
+        r.json()["error"]["message"].as_str().unwrap().to_string()
+    };
+    // 많은 곳부터, 같으면 이름 차례로 말해요.
+    let all = ["0000004", "0000001", "0000005", "0000002", "0000003"];
+    let r = post(&ts, &park, &send_body(&ts, &all[..2], "다산"));
+    assert_eq!(
+        message(&r, "units"),
+        "보내는 폰의 위치가 서로 달라요: 본점 1대 · 창동 1대. 위치가 같은 폰끼리 나눠 보내 주세요"
+    );
+    let r = post(&ts, &park, &send_body(&ts, &all, "창동"));
+    assert_eq!(
+        message(&r, "units"),
+        "보내는 폰의 위치가 서로 달라요: 본점 3대 · 다산 1대 · 창동 1대. 위치가 같은 폰끼리 나눠 보내 주세요"
+    );
+    let r = post(&ts, &park, &send_body(&ts, &["0000004"], "창동"));
+    assert_eq!(message(&r, "to_place_id"), "받을 곳이 지금 위치와 같아요");
+    // 매장 직원이 지금 매장으로 보내도 같은 글이에요.
+    let kim = at(&ts, "김시험", "0420", "창동");
+    let r = post(&ts, &kim, &send_body(&ts, &["0000004"], "창동"));
+    assert_eq!(message(&r, "to_place_id"), "받을 곳이 지금 위치와 같아요");
+    // 받을 곳이 빠졌거나 쓰지 않는 위치면 앱이 잘못 보낸 것이라 예전 글 그대로예요.
+    let none = ts.action_body("send", &["0000001"], json!({}));
+    let r = post(&ts, &park, &none);
+    assert_eq!(message(&r, "to_place_id"), "보낸 내용이 맞지 않아요");
+    for number in all {
+        assert_eq!(unit(&ts, number).0, "stock", "{number}");
+    }
+}
+
 #[test]
 fn receive_at_destination_then_move_done() {
     let ts = TestServer::start();

@@ -479,6 +479,30 @@ fn other_person_on_my_phone_is_device_owned() {
     assert_eq!(me(&ts, &token).status, 200);
 }
 
+/// 출퇴근에서 이름을 바꾼 사람은 자기 폰인데도 '다른 사람 폰'으로 막혀요. 글이 '공용 폰'만 말하면 관리자가 그 폰을 공용으로
+/// 바꿔 버려서, 이름이 바뀌었으면 [해제]라고 말해요. 해제하면 새 이름으로 바로 들어가요(SRVCORE-1).
+#[test]
+fn renamed_person_is_told_to_ask_for_release() {
+    let ts = TestServer::start();
+    login_ok(&ts, INSTALL_A, "김시험", "0420");
+    ts.door.remove_person("김시험");
+    ts.door.add_person("김시험B", Some("0420"), Some("다산"));
+    let r = ts.login_on(INSTALL_A, "김시험B", "0420", None);
+    assert_api_error(&r, 403, "device_owned");
+    let message = r.json()["error"]["message"].as_str().unwrap().to_string();
+    assert!(message.contains("김시험 님 폰"), "{message}");
+    assert!(
+        message.contains("이름이나 폰 주인이 바뀌었으면"),
+        "{message}"
+    );
+    assert!(message.contains("[해제]"), "{message}");
+    let a = device_id_of(&ts, INSTALL_A);
+    release(&ts, a);
+    login_ok(&ts, INSTALL_A, "김시험B", "0420");
+    assert_eq!(state_of(&ts, a), "approved");
+    assert_eq!(person_of(&ts, a).as_deref(), Some("김시험B"));
+}
+
 #[test]
 fn rejected_phone_stays_rejected_until_release() {
     let ts = TestServer::start();

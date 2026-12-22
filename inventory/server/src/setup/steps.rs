@@ -20,6 +20,7 @@ use crate::pc::login::setup_pin_call;
 use crate::pc::ops::{status_body, status_json};
 use crate::pc::setup::{aliases_json, settings_json};
 use crate::restore::{self, pick_from_list};
+use crate::slip;
 use crate::{server_version, St};
 use axum::body::Body;
 use axum::extract::State;
@@ -496,7 +497,8 @@ pub async fn finish(
     Ok(res)
 }
 
-/// `POST /setup/api/move {on}`(PC 옮기기): `on: true` → 옮기는 중(파일에 남아요)으로 들어가고 뒤에서 마지막 백업 →
+/// `POST /setup/api/move {on}`(PC 옮기기): `on: true` → 옮기는 중(파일에 남아요)으로 들어가고, 아직 안 맡긴 접수 열쇠를
+/// 입구에 맡긴 뒤([`leave_slip_key`]. 못 맡기면 옮기는 중에서 나와 까닭을 답해요) 뒤에서 마지막 백업 →
 /// `{moving:true, backup:"running"}`. '재고 서버 아님'이면 409 `bad_state`. `on: false` → 옮기는 중에서 나와요 →
 /// `{moving:false}`. `on`이 참·거짓이 아니면 400 `field: "on"`.
 pub async fn move_mode(_g: SetupGuard, State(st): State<St>, ApiJson(v): ApiJson) -> ApiResult {
@@ -508,15 +510,58 @@ pub async fn move_mode(_g: SetupGuard, State(st): State<St>, ApiJson(v): ApiJson
         st.log.line("moving", &[("on", "false".to_string())]);
         return Ok(Out(json!({ "moving": false })));
     }
-    if !st.mode.enter_moving(st.clock.now_ms()) {
+    let since = st.clock.now_ms();
+    if !st.mode.enter_moving(since) {
         return Err(ApiError::of(Code::BadState));
     }
     st.log.line("moving", &[("on", "true".to_string())]);
+    // 맡기는 답을 기다리다 설치 화면을 닫아도 끝까지 하게 따로 띄워요(못 맡겼으면 옮기는 중에서 꼭 나와야 해요).
     let job = Arc::clone(&st);
-    tokio::spawn(async move {
-        let _ = backup::full::move_backup(&job).await;
+    let ready = tokio::spawn(async move {
+        if let Err(e) = leave_slip_key(&job).await {
+            // 그사이 취소하고 다시 눌러 새로 시작한 옮기기는 풀지 않아요.
+            if job.mode.moving_since() == Some(since) {
+                job.mode.leave_moving();
+                job.log.line(
+                    "moving",
+                    &[
+                        ("on", "false".to_string()),
+                        ("reason", "slip_key".to_string()),
+                    ],
+                );
+            }
+            return Err(e);
+        }
+        tokio::spawn(async move {
+            let _ = backup::full::move_backup(&job).await;
+        });
+        Ok(())
     });
+    ready.await.map_err(|_| ApiError::of(Code::Internal))??;
     Ok(Out(json!({ "moving": true, "backup": "running" })))
+}
+
+/// 옮기기의 마지막 백업 바로 앞에서 접수 열쇠를 입구에 맡겨요(BRIDGE-1). 열쇠는 백업에 없어서, 맡기지 않고 옮기면 새
+/// PC가 접수의 손님 칸을 못 읽어요. 열쇠가 없거나(접수를 한 번도 안 받음) 이미 맡겼으면 아무 일도 없고, 접수에 맞는
+/// 열쇠가 있는데 못 맡겼을 때만 실패예요(까닭과 할 일을 말해요).
+async fn leave_slip_key(st: &St) -> Result<(), ApiError> {
+    slip::escrow_now(st).await;
+    let dir = st.cfg.data_dir.clone();
+    let key = st.db.read(move |c| Ok(slip::lock::state(c, &dir)?)).await?;
+    if key != "unescrowed" {
+        return Ok(());
+    }
+    Err(if st.mode.not_active() {
+        ApiError::of(Code::NotActive)
+    } else if st.slip.escrow_clash() {
+        ApiError::of(Code::BadState).msg(
+            "출퇴근에 다른 접수 열쇠가 있어서 옮기기를 시작하지 않았어요. PC 화면 [설정] ⑧ 판매 장부 연결에서 [이 PC 열쇠 맡기기]를 누르고 [PC 옮기기]를 다시 눌러 주세요",
+        )
+    } else {
+        ApiError::of(Code::AttendanceDown).msg(
+            "접수 열쇠를 출퇴근에 맡기지 못해서 옮기기를 시작하지 않았어요. 인터넷과 출퇴근 연결을 확인하고 [PC 옮기기]를 다시 눌러 주세요",
+        )
+    })
 }
 
 /// `GET /setup/api/status` → 1B의 서버 상태(약속 2-13의 칸 차례).

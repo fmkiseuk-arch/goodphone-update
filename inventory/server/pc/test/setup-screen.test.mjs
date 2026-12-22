@@ -500,6 +500,42 @@ test('update_now_asks_and_says_when', async () => {
   assert.ok(yes.$('ops-result').classes.has('bad'));
 });
 
+test('move_refusal_says_why', async () => {
+  // BRIDGE-1: 접수 열쇠를 못 맡겨 서버가 옮기기를 시작하지 않으면 그 까닭을 빨갛게 말하고, 바로 다시 누를 수 있어요.
+  const why = '접수 열쇠를 출퇴근에 맡기지 못해서 옮기기를 시작하지 않았어요. 인터넷과 출퇴근 연결을 확인하고 [PC 옮기기]를 다시 눌러 주세요';
+  const page = await boot((method, path) => {
+    if (path === '/setup/api/status') return ok({});
+    if (path === '/setup/api/move') return { status: 503, data: { error: { code: 'attendance_down', message: why } } };
+    return ok(state({ setup_done: true }));
+  });
+  await page.click('move-button');
+  assert.deepEqual(page.posts('/setup/api/move').map((c) => c.body), [{ on: true }]);
+  assert.equal(page.$('ops-result').textContent, why);
+  assert.ok(page.$('ops-result').classes.has('bad'));
+  assert.equal(page.$('move-button').hidden, false);
+  assert.equal(page.$('move-button').disabled, false);
+  assert.equal(page.$('move-cancel-button').hidden, true);
+});
+
+test('move_says_it_is_getting_ready', async () => {
+  // BRIDGE-1: 서버가 접수 열쇠를 먼저 맡기느라 답이 30초까지 늦을 수 있어요. 그동안 멈춘 화면처럼 보이지 않게 말해요.
+  let waiting;
+  let since = null;
+  const page = await boot((method, path) => {
+    if (path === '/setup/api/status') return ok({});
+    if (path === '/setup/api/move') {
+      waiting = { text: page.$('ops-result').textContent, locked: page.$('move-button').disabled };
+      since = 1;
+      return ok({ moving: true, backup: 'running' });
+    }
+    return ok(state({ setup_done: true, moving_since: since }));
+  });
+  await page.click('move-button');
+  assert.deepEqual(waiting, { text: '옮길 준비를 하는 중이에요…', locked: true });
+  assert.equal(page.$('ops-result').textContent, '');
+  assert.equal(page.$('move-text').textContent, '마지막 백업을 만드는 중이에요');
+});
+
 /** [끝내기]를 누를 수 있는 화면. `full()`이 그때그때의 마지막 전체 백업을 돌려줘요. */
 async function finishPage(full, backup = 'running') {
   let done = false;

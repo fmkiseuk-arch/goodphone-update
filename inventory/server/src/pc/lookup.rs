@@ -3,7 +3,7 @@
 
 use super::gate::{pass, OfficeRead};
 use super::input;
-use super::view::{events_of_unit, unit_json};
+use super::view::{events_of_unit, observed_events, unit_json, Observed};
 use crate::config::ServerConfig;
 use crate::error::{ApiError, Code};
 use crate::http::scope::{ApiJson, ApiResult, Out};
@@ -52,6 +52,7 @@ fn units_of(
     cfg: &ServerConfig,
     number: &str,
     now_ms: i64,
+    observed: &Observed,
 ) -> rusqlite::Result<Vec<Value>> {
     type Row = (
         i64,
@@ -98,7 +99,7 @@ fn units_of(
             _ => Value::Null,
         };
         u["supplier_name"] = json!(supplier_name);
-        u["events"] = Value::Array(events_of_unit(conn, unit_id)?);
+        u["events"] = Value::Array(events_of_unit(conn, unit_id, observed)?);
         out.push(u);
     }
     Ok(out)
@@ -119,9 +120,10 @@ pub async fn lookup(
     let results = st
         .db
         .read(move |c| {
+            let observed = observed_events(c, &numbers)?;
             let mut results = Vec::with_capacity(numbers.len());
             for n in numbers {
-                let units = units_of(c, &cfg, &n, now)?;
+                let units = units_of(c, &cfg, &n, now, &observed)?;
                 results.push(json!({ "query": n, "units": units }));
             }
             Ok(results)

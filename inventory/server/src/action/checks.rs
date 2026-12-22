@@ -245,16 +245,20 @@ fn computed(
     })
 }
 
-/// 고객분출이 4일 넘은 폰마다 한 줄. 누가·사유는 그 폰을 마지막으로 바꾼 일(고객분출)에서 와요. 일이 없는
-/// 폰클 들여온 폰은 누가 칸이 `폰클에서 가져옴`이에요(폰클 들여오기 설계 2-6).
+/// 고객분출이 4일 넘은 폰마다 한 줄. 누가·사유는 그 폰의 마지막 고객분출 일에서 와요(나중에 불량으로 표시한 사람이
+/// 아니에요. 최종 점검 SRVSTOCK-5). 그런 일이 없는 폰클 들여온 폰은 누가 칸이 `폰클에서 가져옴`이에요(폰클 들여오기
+/// 설계 2-6).
 fn customer_out_long(conn: &Connection, now: i64) -> rusqlite::Result<Vec<Value>> {
     let mut stmt = conn.prepare(
-        "SELECT u.unit_id, u.brand, u.number, u.place_id, u.state_at, u.last_action_id,
+        "SELECT u.unit_id, u.brand, u.number, u.place_id, u.state_at, a.action_id,
                 COALESCE(a.actor_display,
-                         CASE WHEN u.last_action_id IS NULL AND b.import_id IS NOT NULL
+                         CASE WHEN a.action_id IS NULL AND b.import_id IS NOT NULL
                               THEN ?2 END),
                 a.reason, u.test
-         FROM units u LEFT JOIN actions a ON a.action_id = u.last_action_id
+         FROM units u LEFT JOIN actions a ON a.action_id =
+                  (SELECT e.action_id FROM events e
+                   WHERE e.unit_id = u.unit_id AND e.kind = 'unit_customer_out'
+                   ORDER BY e.event_id DESC LIMIT 1)
               JOIN batches b ON b.batch_id = u.batch_id
          WHERE u.state = 'customer_out' AND u.deleted = 0 AND u.state_at < ?1
          ORDER BY u.state_at, u.unit_id",

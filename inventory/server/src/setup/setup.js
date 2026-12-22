@@ -213,6 +213,8 @@ async function startMoving() {
     "옮기는 중에는 입고·확인이 멈춰요. 새 PC에서 되살린 뒤 이 PC의 서버와 연결 프로그램을 지워요. 옮길까요?",
   );
   if (!sure) return;
+  // 서버가 접수 열쇠를 먼저 맡기느라 답이 30초까지 늦을 수 있어요(BRIDGE-1).
+  say("ops-result", "옮길 준비를 하는 중이에요…");
   const r = await api("POST", "/setup/api/move", { on: true });
   if (r.status !== 200) {
     say("ops-result", errorText(r, "옮기기를 시작하지 못했어요."), true);

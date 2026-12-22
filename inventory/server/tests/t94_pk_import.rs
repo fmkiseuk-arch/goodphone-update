@@ -532,6 +532,13 @@ fn customer_out_check_says_from_pk() {
     assert_eq!(lines[0]["kind"], "customer_out_long");
     assert_eq!(lines[0]["actor"], "폰클에서 가져옴");
     assert_eq!(lines[0]["place_name"], "다산");
+    // 나중에 개통실이 앱에서 불량으로 표시해도 내보낸 사람은 여전히 폰클에서 온 거예요(최종 점검 SRVSTOCK-5).
+    let park = ts.login("박시험", "735190");
+    let r = ts.app_action(&park, "defect_on", &["0000101"], json!({}));
+    assert_eq!(r.status, 200, "{}", r.code());
+    let checks = ts.pc_admin().get("/pc/api/checks").json();
+    assert_eq!(checks["checks"][0]["actor"], "폰클에서 가져옴", "{checks}");
+    assert_eq!(checks["checks"][0]["reason"], Value::Null);
 }
 
 #[test]

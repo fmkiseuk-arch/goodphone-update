@@ -68,6 +68,18 @@ fn by_of(actor: &Actor) -> String {
         .unwrap_or_else(|| "서버".to_string())
 }
 
+/// `pick`의 물음(`extra`는 위의 고정 조건 하나). `+state`: SQLite가 상태 찾아보기를 고르면 지금까지 팔린 폰을 모두 읽어서,
+/// 묶음 번호로 찾게 해요(최종 점검 LONGRUN-1).
+pub fn pick_sql(extra: &str) -> String {
+    format!(
+        "SELECT unit_id, brand, number, place_id, test FROM units
+         WHERE batch_id = ?1 AND +state = ?2
+           AND (?3 IS NULL OR rejected_via = ?3)
+           AND (?4 IS NULL OR unit_id = ?4){extra}
+         ORDER BY unit_id"
+    )
+}
+
 /// 그 묶음의 폰 가운데 조건에 맞는 것을 모두 골라요(`extra`는 위의 고정 조건 하나).
 fn pick(
     tx: &Transaction,
@@ -77,13 +89,7 @@ fn pick(
     only: Option<i64>,
     extra: &str,
 ) -> rusqlite::Result<Vec<Pick>> {
-    let mut st = tx.prepare(&format!(
-        "SELECT unit_id, brand, number, place_id, test FROM units
-         WHERE batch_id = ?1 AND state = ?2
-           AND (?3 IS NULL OR rejected_via = ?3)
-           AND (?4 IS NULL OR unit_id = ?4){extra}
-         ORDER BY unit_id"
-    ))?;
+    let mut st = tx.prepare(&pick_sql(extra))?;
     let rows = st.query_map(params![batch_id, state, via, only], |r| {
         Ok(Pick {
             unit_id: r.get(0)?,
@@ -96,13 +102,13 @@ fn pick(
     rows.collect()
 }
 
+/// `sold_unconfirmed`의 물음(`+state`는 `pick_sql`과 같은 까닭이에요).
+pub const SOLD_UNCONFIRMED_SQL: &str =
+    "SELECT COUNT(*) FROM units WHERE batch_id = ?1 AND +state = 'out' AND confirmed_at IS NULL";
+
 /// 그 묶음에서 확인 전으로 나간 폰 수.
 pub fn sold_unconfirmed(tx: &Transaction, batch_id: &str) -> rusqlite::Result<i64> {
-    tx.query_row(
-        "SELECT COUNT(*) FROM units WHERE batch_id = ?1 AND state = 'out' AND confirmed_at IS NULL",
-        [batch_id],
-        |r| r.get(0),
-    )
+    tx.query_row(SOLD_UNCONFIRMED_SQL, [batch_id], |r| r.get(0))
 }
 
 /// [반려]·[빼기]가 확인 전 판매 때문에 안 될 때의 글(2단계 약속 1-10).

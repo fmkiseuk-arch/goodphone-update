@@ -595,9 +595,11 @@ pub async fn list_places(_g: AdminGet, State(st): State<St>) -> ApiResult {
     Ok(Out(json!({ "places": rows })))
 }
 
-/// `sort` 칸: JSON 정수.
+/// `sort` 칸: JSON 정수(±10억까지). 더 크면 `create_place`의 '가장 큰 `sort` + 1'이 넘쳐 500이 돼요(APIFUZZ-4).
 fn sort_of(v: &Value) -> Result<i64, ApiError> {
-    v.as_i64().ok_or_else(|| bad("sort"))
+    v.as_i64()
+        .filter(|n| (-1_000_000_000..=1_000_000_000).contains(n))
+        .ok_or_else(|| bad("sort"))
 }
 
 /// `POST /pc/api/places`(관리자) `{name, sort?}` → 위치 줄. `sort`가 없으면 지금 가장 큰 `sort` + 1이에요.

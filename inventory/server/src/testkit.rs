@@ -999,6 +999,20 @@ impl TestServer {
         f(&conn)
     }
 
+    /// 그 SQL이 표를 어떻게 찾는지(`EXPLAIN QUERY PLAN`의 글 줄들). 인자 자리는 비워 둬요.
+    pub fn plan(&self, sql: &str) -> Vec<String> {
+        self.read(|c| {
+            let mut st = c.prepare(&format!("EXPLAIN QUERY PLAN {sql}"))?;
+            let mut rows = st.raw_query();
+            let mut out = Vec::new();
+            while let Some(r) = rows.next()? {
+                out.push(r.get(3)?);
+            }
+            Ok(out)
+        })
+        .unwrap_or_else(|e: rusqlite::Error| panic!("물음을 살펴보지 못했어요: {e}"))
+    }
+
     /// DB에 써요. 부를 때마다 자기 연결을 열어 `BEGIN IMMEDIATE`(서버의 쓰기를 `busy_timeout`만큼
     /// 기다려요) → `f` → `Ok`면 커밋, `Err`면 되돌려요.
     pub fn write<T, E>(&self, f: impl FnOnce(&Transaction) -> Result<T, E>) -> Result<T, E> {

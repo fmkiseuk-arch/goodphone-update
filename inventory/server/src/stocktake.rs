@@ -600,6 +600,8 @@ pub async fn found_post(
 /// PC 재고조사 목록(약속 3-1): 최근 30일, 최근 것부터. 시험 조사도 `test: true`로 나와요.
 /// 31일까지 있는 달의 말일에도 1일 조사가 빠지지 않게 이번 달(한국 날짜) 1일부터는 늘 넣어요.
 /// 화면의 '이번 달 조사 안 한 매장'이 이 목록으로 세기 때문이에요(점검 STOCK-3).
+/// `ever`는 언제든 조사를 한 번이라도 했는지예요(시험 조사는 빼요). 목록이 비었을 때 [오늘] 화면이 '오래 안 함'과
+/// '아직 안 씀'을 이것으로 갈라요(LONGRUN-3).
 pub fn pc_list(conn: &Connection, now: i64) -> Result<Value, ApiError> {
     let month_start = clock::kst_day_start_ms(&format!("{}01", &clock::kst_date(now)[..8]));
     let since = (now - STOCKTAKE_LIST_MS).min(month_start.unwrap_or(i64::MAX));
@@ -632,7 +634,12 @@ pub fn pc_list(conn: &Connection, now: i64) -> Result<Value, ApiError> {
             "test": test,
         }));
     }
-    Ok(json!({ "stocktakes": out }))
+    let ever: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM stocktakes WHERE deleted = 0 AND test = 0)",
+        [],
+        |r| r.get(0),
+    )?;
+    Ok(json!({ "stocktakes": out, "ever": ever }))
 }
 
 /// PC 재고조사 보기: 앱에 준 결과 + 사람(`actor`)·찍기 시작한 때(`started_at`)·시험 표시. 없으면 `None`.

@@ -157,6 +157,47 @@ fn admin_pin_blank_for_the_gateway_is_400() {
     assert_eq!(ts.door.admin_fail_count(), 0);
 }
 
+/// APIFUZZ-2: [설정] ⑧의 [연결] · [열쇠 다시 받기] · [이 PC 열쇠 맡기기]도 비밀번호 칸에 빈칸뿐이면 입구에 묻지 않고
+/// 400이에요. 전에는 입구가 `bad_request`로 답해 연결 상태가 '안 닿음'이 되고, 모든 PC 맨 위에 '출퇴근 연결이 안 돼요'가
+/// 떴어요.
+#[test]
+fn ledger_admin_pin_blank_for_the_gateway_is_400() {
+    let ts = TestServer::start();
+    let owner = admin_session(&ts, "192.0.2.2");
+    // [열쇠 맡기기]는 이 PC에 열쇠 파일이 있고 입구에 다른 열쇠가 있어야 입구가 비밀번호를 봐요.
+    let now = ts.state.clock.now_ms();
+    goodphone_server::slip::lock::replace_key(&ts.state.cfg.data_dir, &[7u8; 32], now)
+        .expect("열쇠 파일");
+    ts.door.set_vault(Some(
+        "CAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAg=".to_string(),
+    ));
+    let ops = ["vault_get", "vault_put", "ledger_set"];
+    let asked = ops.map(|op| ts.door.count(op));
+    let state = ts.state.door.status().state;
+    let book = "https://docs.google.com/spreadsheets/d/FAKEBOOK_abcdefghijklmnopqrstu/edit#gid=0";
+    for pin in [" ", "\u{feff}"] {
+        let tries = [
+            owner.post("/pc/api/ledger/key", &json!({ "admin_pin": pin })),
+            owner.post("/pc/api/ledger/key/put", &json!({ "admin_pin": pin })),
+            owner.put(
+                "/pc/api/ledger",
+                &json!({"link": book, "tab": "굳폰", "admin_pin": pin}),
+            ),
+        ];
+        for (i, r) in tries.iter().enumerate() {
+            assert_eq!(
+                (r.status, r.code()),
+                (400, "bad_request".to_string()),
+                "{i} {pin:?}"
+            );
+            assert_eq!(r.json()["error"]["field"], "admin_pin", "{i} {pin:?}");
+        }
+    }
+    assert_eq!(ops.map(|op| ts.door.count(op)), asked);
+    assert_eq!(ts.state.door.status().state, state);
+    assert_eq!(ts.door.admin_fail_count(), 0);
+}
+
 #[test]
 fn wrong_admin_pin_counts_and_alerts() {
     let ts = TestServer::start();

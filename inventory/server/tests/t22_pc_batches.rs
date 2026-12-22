@@ -5,10 +5,12 @@
 use goodphone_server::clock::{kst_date, kst_day_start_ms, kst_prev_date};
 use goodphone_server::events::{Actor, Role};
 use goodphone_server::intake::arrows::{self, Arrow};
+use goodphone_server::pc::view::ROW_SELECT;
 use goodphone_server::photos;
 use goodphone_server::testkit::{body, seed, TestServer};
 use rusqlite::params;
 use serde_json::{json, Value};
+use std::time::{Duration, Instant};
 
 const DAY_MS: i64 = 86_400_000;
 
@@ -281,6 +283,95 @@ fn recent_tabs_are_14_days() {
     for state in ["confirmed", "rejected"] {
         let v = office.get(&format!("/pc/api/batches?state={state}")).json();
         assert!(v["batches"].as_array().unwrap().is_empty(), "{state}");
+    }
+}
+
+/// 팔린 폰이 2만 대 쌓인 세상: 60일 전에 확인한 묶음 194개에 100대씩, 지난 14일 안에 확인한 묶음 200개에 3대씩.
+/// 줄마다 바뀜 번호를 찍는 트리거가 돌지 않게 `chg`를 1로 넣어요.
+fn seed_sold_20000(ts: &TestServer) {
+    let place = seed::place_id(ts, "다산");
+    let now = ts.state.clock.now_ms();
+    ts.write(|tx| {
+        tx.execute(
+            "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 394)
+             INSERT INTO batches(batch_id, state, place_id, receive_method, declared_count,
+                 unit_count, reg_name, reg_gen, reg_role, reg_display, reg_label, registered_at,
+                 phone_registered_at, clock_offset_ms, received_at, in_date, content_hash,
+                 first_result, confirmed_by, confirmed_at, chg)
+             SELECT printf('00000000-0000-4000-8000-%012d', i), 'confirmed', ?1, 'parcel', 3, 3,
+                 '김시험', 'g', 'staff', '다산 김시험', '다산 김시험', at, at, 0, at, '2026-12-01',
+                 'x', '{}', '사무실(왕) 박시험', at, 1
+             FROM (SELECT i, CASE WHEN i <= 194 THEN ?2 - 60 * ?3 ELSE ?2 - i * 60000 END AS at
+                   FROM n)",
+            params![place, now, DAY_MS],
+        )?;
+        tx.execute(
+            "WITH RECURSIVE n(j) AS (SELECT 0 UNION ALL SELECT j + 1 FROM n WHERE j < 19999)
+             INSERT INTO units(batch_id, brand, number, state, place_id, carrier, read_how,
+                 confirmed_at, out_kind, out_at, state_at, chg)
+             SELECT printf('00000000-0000-4000-8000-%012d',
+                           CASE WHEN j < 19400 THEN 1 + j / 100 ELSE 195 + (j - 19400) / 3 END),
+                 'samsung', printf('T%06d', j), 'out', ?1, 'SKT', 'auto', ?2, 'sale', ?2, ?2, 1
+             FROM n",
+            params![place, now - 60 * DAY_MS],
+        )
+    })
+    .unwrap();
+}
+
+/// 최종 점검 LONGRUN-1: 묶음 목록의 하위 물음 하나가 팔린 폰 모두를 줄마다 훑어서, 몇 달 뒤면 [최근 확인]이 몇 초씩
+/// 걸리고 그동안 다른 매장도 기다렸어요. 묶음의 폰은 상태가 아니라 묶음 번호로 찾아야 해요.
+#[test]
+fn list_queries_find_units_by_batch() {
+    let ts = TestServer::start();
+    for cond in [
+        "b.batch_id = ?1",
+        "b.state = 'pending' ORDER BY b.registered_at, b.received_at, b.batch_id",
+        "b.state = 'confirmed' AND b.confirmed_at > ? ORDER BY b.confirmed_at DESC, b.batch_id",
+        "b.state = 'confirmed' AND b.confirmed_at >= ? AND b.confirmed_at < ? AND b.supplier_id = ?
+             AND b.pk_done_at IS NULL AND b.test = 0 ORDER BY b.confirmed_at DESC, b.batch_id",
+        "b.state = 'rejected' AND b.rejected_at > ? AND b.import_id IS NULL
+             ORDER BY b.rejected_at DESC, b.batch_id",
+    ] {
+        let plan = ts.plan(&format!("{ROW_SELECT} WHERE b.deleted = 0 AND {cond}"));
+        let units: Vec<&String> = plan.iter().filter(|l| l.contains(" u ")).collect();
+        assert_eq!(units.len(), 8, "{cond}: {plan:?}");
+        for line in units {
+            assert!(line.starts_with("SEARCH u "), "{cond}: {plan:?}");
+            assert!(line.contains("units_batch_number"), "{cond}: {plan:?}");
+        }
+        assert!(
+            !plan.iter().any(|l| l.contains("units_state_place")),
+            "{cond}: {plan:?}"
+        );
+    }
+}
+
+/// 같은 지적의 걸리는 시간: 팔린 폰 2만 대에서 최근 확인 묶음 200개도, 확인 대기 묶음 50개도 1초 안에 답해요(고치기
+/// 전에는 줄마다 2만 줄을 읽어 몇 초였어요). 기계가 바쁠 수 있어서 세 번 가운데 가장 빠른 것을 봐요.
+#[test]
+fn lists_stay_fast_with_20000_sold_phones() {
+    let ts = TestServer::start();
+    seed_sold_20000(&ts);
+    for i in 0..50 {
+        seed::batch(
+            &ts,
+            "다산",
+            "pending",
+            &[("samsung", &format!("P{i:06}"), None)],
+            "2026-12-04",
+        );
+    }
+    let office = ts.pc_office("박시험");
+    for (state, rows) in [("confirmed", 200), ("pending", 50)] {
+        let mut best = Duration::MAX;
+        for _ in 0..3 {
+            let started = Instant::now();
+            let v = office.get(&format!("/pc/api/batches?state={state}")).json();
+            best = best.min(started.elapsed());
+            assert_eq!(v["batches"].as_array().unwrap().len(), rows, "{state}");
+        }
+        assert!(best < Duration::from_secs(1), "{state}: {best:?}");
     }
 }
 

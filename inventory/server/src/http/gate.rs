@@ -15,7 +15,7 @@ use axum::http::{HeaderMap, HeaderName, Method};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use serde_json::Value;
-use std::net::SocketAddr;
+use std::net::{Ipv6Addr, SocketAddr};
 
 /// 앱이 자기 판 번호를 보내는 머리글.
 const X_GP_APP_VERSION: HeaderName = HeaderName::from_static("x-gp-app-version");
@@ -126,6 +126,7 @@ fn check(parts: &Parts, st: &St, is_read: bool, stop: Option<Code>) -> Result<()
 
 /// 로그인 잠금이 세는 접속 주소(약속 1-10). `trust_cf`가 참이고 `CF-Connecting-IP`가 있으면 그 값(앞뒤 빈칸을 빼고
 /// 64자까지), 아니면 접속한 주소(포트 없이)예요. 비었거나 보이는 ASCII가 아닌 머리글은 없는 것과 같아요.
+/// 머리글의 IPv6는 앞 64비트만 써요(APIFUZZ-3): 한 회선이 뒷부분을 마음대로 바꿔서, 그대로 세면 잠기지 않아요.
 pub fn client_ip(headers: &HeaderMap, peer: SocketAddr, trust_cf: bool) -> String {
     let forwarded = headers
         .get(&CF_CONNECTING_IP)
@@ -134,9 +135,21 @@ pub fn client_ip(headers: &HeaderMap, peer: SocketAddr, trust_cf: bool) -> Strin
         .map(str::trim)
         .filter(|v| !v.is_empty());
     match forwarded {
-        Some(ip) => ip.chars().take(IP_MAX).collect(),
+        Some(ip) => match ip.parse::<Ipv6Addr>() {
+            Ok(v6) => v6_line(v6),
+            Err(_) => ip.chars().take(IP_MAX).collect(),
+        },
         None => peer.ip().to_string(),
     }
+}
+
+/// IPv6 회선 하나를 세는 글(`2001:db8:1:2::/64`). IPv4를 감싼 주소(`::ffff:…`)는 그 IPv4예요.
+fn v6_line(ip: Ipv6Addr) -> String {
+    if let Some(v4) = ip.to_ipv4_mapped() {
+        return v4.to_string();
+    }
+    let [a, b, c, d, ..] = ip.segments();
+    format!("{}/64", Ipv6Addr::new(a, b, c, d, 0, 0, 0, 0))
 }
 
 #[cfg(test)]

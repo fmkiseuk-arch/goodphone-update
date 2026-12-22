@@ -496,6 +496,117 @@ fn place_change_leaves_phones_already_moved_elsewhere() {
     assert_eq!(edited[0].0["after"], dasan);
 }
 
+/// 최종 점검 SRVSTOCK-4: 한 대를 [빼기]한 뒤 묶음 위치를 바꾸고 [빼기 취소]하면, 그 한 대만 옛 매장에 남아 재고조사에서
+/// 없는 것이 됐어요. [빼기]한 폰도 묶음을 따라가요. 언제 바뀌었는지(`state_at`)는 [빼기 취소]가 적어요.
+#[test]
+fn place_change_moves_removed_phones_too() {
+    let ts = TestServer::start();
+    world(&ts);
+    let id = ts.app_batch(
+        "김시험",
+        "0420",
+        vec![g("0000001"), g("0000002"), g("0000003")],
+    );
+    let dasan = seed::place_id(&ts, "다산");
+    let main = seed::place_id(&ts, "본점");
+    // 셋째는 [빼기]하기 전에 이미 본점으로 옮겨진 폰이에요(그 자리에 남아요).
+    seed::set_unit(&ts, "0000003", &format!("place_id = {main}"));
+    let h = ts.pc_office("박시험");
+    let admin = ts.pc_admin();
+    for number in ["0000002", "0000003"] {
+        let r = h.post(
+            &format!("/pc/api/units/{}/remove", unit_id(&ts, number)),
+            &json!({ "reason": "박스가 비었어요" }),
+        );
+        assert_eq!(r.status, 200, "{}", r.code());
+    }
+    let state_at = |number: &str| -> i64 {
+        ts.read(|c| {
+            c.query_row(
+                "SELECT state_at FROM units WHERE number = ?1",
+                [number],
+                |r| r.get(0),
+            )
+            .unwrap()
+        })
+    };
+    let removed_at = state_at("0000002");
+    ts.clock.add(60_000);
+    let r = patch_batch(
+        &h,
+        &id,
+        &json!({ "place_id": dasan, "reason": "잘못 고름" }),
+    );
+    assert_eq!(r.status, 200, "{}", r.code());
+    assert_eq!(state_at("0000002"), removed_at);
+    ts.clock.add(60_000);
+    for number in ["0000002", "0000003"] {
+        let r = admin.post(
+            &format!("/pc/api/units/{}/undo-reject", unit_id(&ts, number)),
+            &json!({ "reason": "박스 안에 있었어요" }),
+        );
+        assert_eq!(r.status, 200, "{}", r.code());
+    }
+    let r = h.post(&format!("/pc/api/batches/{id}/confirm"), &json!({}));
+    assert_eq!(r.status, 200, "{}", r.code());
+    let places: Vec<(String, String, i64)> = ts.read(|c| {
+        let mut st = c
+            .prepare("SELECT number, state, place_id FROM units ORDER BY number")
+            .unwrap();
+        st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .unwrap()
+            .map(|r| r.unwrap())
+            .collect()
+    });
+    let want = |number: &str, place: i64| (number.to_string(), "stock".to_string(), place);
+    assert_eq!(
+        places,
+        vec![
+            want("0000001", dasan),
+            want("0000002", dasan),
+            want("0000003", main)
+        ]
+    );
+}
+
+/// 같은 지적의 둘째: 창동을 세는 동안 확인 대기 묶음의 위치를 다산으로 바꾸면, 창동에서 찍힌 박스가 '조사 중에 바뀜' 표시
+/// 없이 남는 것으로만 나왔어요. 위치가 바뀐 때도 `state_at`에 적어요.
+#[test]
+fn place_change_during_a_stocktake_is_marked_changed() {
+    let ts = TestServer::start();
+    world(&ts);
+    let id = ts.app_batch("김시험", "0420", vec![g("0000001")]);
+    let changdong = seed::place_id(&ts, "창동");
+    let dasan = seed::place_id(&ts, "다산");
+    ts.clock.add(3_600_000);
+    let started_at = ts.state.clock.now_ms();
+    ts.clock.add(60_000);
+    let r = patch_batch(
+        &ts.pc_office("박시험"),
+        &id,
+        &json!({ "place_id": dasan, "reason": "잘못 고름" }),
+    );
+    assert_eq!(r.status, 200, "{}", r.code());
+    ts.clock.add(60_000);
+    ts.work_today("이시험", "창동");
+    let lee = ts.login("이시험", "1357");
+    let r = ts.http().with_token(&lee).post(
+        "/api/v1/stocktakes",
+        &json!({
+            "stocktake_id": goodphone_server::ids::new_uuid_v4(),
+            "place_id": changdong,
+            "supplier_id": null,
+            "started_at": started_at,
+            "units": [{ "brand": "samsung", "number": "0000001" }],
+        }),
+    );
+    assert_eq!(r.status, 200, "{}", r.code());
+    let v = r.json();
+    assert_eq!(v["extra"][0]["number"], "0000001");
+    assert_eq!(v["extra"][0]["changed"], true, "{v}");
+    assert_eq!(v["counts"]["changed"], 1, "{v}");
+}
+
 #[test]
 fn rejected_batch_and_field_limits() {
     let ts = TestServer::start();

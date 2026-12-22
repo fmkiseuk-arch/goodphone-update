@@ -778,6 +778,27 @@ fn office_removed_while_logged_in_is_cut() {
     assert_eq!(admin.get("/pc/api/session").status, 200);
 }
 
+/// APIFUZZ-4: 터무니없이 큰 순서를 받아 두면 그 뒤로 순서 없이 위치를 더할 때마다 500이었어요(가장 큰 순서 + 1이 넘쳐요).
+/// 그런 순서는 처음부터 받지 않아요.
+#[test]
+fn place_order_stays_in_range() {
+    let ts = start();
+    let h = ts.pc_admin();
+    let path = format!("/pc/api/places/{}", seed::place_id(&ts, "창동"));
+    for sort in [i64::MAX, i64::MIN, 1_000_000_001, -1_000_000_001] {
+        let r = h.post("/pc/api/places", &json!({"name": "먼위치", "sort": sort}));
+        assert_bad(&r, "sort");
+        assert_bad(&h.patch(&path, &json!({ "sort": sort })), "sort");
+    }
+    let r = h.post("/pc/api/places", &json!({"name": "새위치"}));
+    assert_eq!(r.status, 200, "{}", r.code());
+    assert_eq!(r.json()["sort"], 3);
+    let r = h.patch(&path, &json!({"sort": 1_000_000_000}));
+    assert_eq!(r.status, 200, "{}", r.code());
+    let r = h.post("/pc/api/places", &json!({"name": "맨끝위치"}));
+    assert_eq!(r.status, 200, "{}", r.code());
+}
+
 #[test]
 fn places_and_aliases() {
     let ts = start();

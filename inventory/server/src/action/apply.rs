@@ -20,7 +20,7 @@ use crate::numbers;
 use rusqlite::types::Type;
 use rusqlite::{params, Connection, OptionalExtension, Transaction};
 use serde_json::{json, Map, Value};
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 /// '방금' 나갔다고 말하는 길이(1시간).
 const JUST_NOW_MS: i64 = 60 * 60 * 1000;
@@ -675,13 +675,23 @@ pub fn run(
     // 폰보다 먼저 넣어요.
     let mut sent = None;
     if a.kind == Kind::Send {
-        let froms: BTreeSet<i64> = found.iter().map(|(_, _, f)| f.now.place_id).collect();
-        let (Some(&from), 1) = (froms.iter().next(), froms.len()) else {
-            return Err(bad("units"));
+        let mut froms: BTreeMap<i64, usize> = BTreeMap::new();
+        for (_, _, f) in &found {
+            *froms.entry(f.now.place_id).or_default() += 1;
+        }
+        let (Some((&from, _)), 1) = (froms.iter().next(), froms.len()) else {
+            // 개통실에는 위치가 섞인 채 한 줄로 보여서, 어디에 몇 대인지 많은 곳부터 말해요(최종 점검 SRVSTOCK-2).
+            let mut list: Vec<_> = froms.iter().map(|(&id, &n)| (n, name_of(id))).collect();
+            list.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+            let list: Vec<String> = list.iter().map(|(n, p)| format!("{p} {n}대")).collect();
+            return Err(bad("units").msg(format!(
+                "보내는 폰의 위치가 서로 달라요: {}. 위치가 같은 폰끼리 나눠 보내 주세요",
+                list.join(" · ")
+            )));
         };
         let to = a.to_place_id.unwrap_or(from);
         if to == from {
-            return Err(bad("to_place_id"));
+            return Err(bad("to_place_id").msg("받을 곳이 지금 위치와 같아요"));
         }
         tx.execute(
             "INSERT INTO moves(move_id, from_place_id, to_place_id, unit_count, sent_at, sent_by, note, test)

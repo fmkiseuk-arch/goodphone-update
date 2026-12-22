@@ -80,6 +80,12 @@ fn more_of(conn: &Connection, unit_id: i64) -> rusqlite::Result<More> {
     )
 }
 
+/// `rejected_only`의 물음. `+state`: SQLite가 상태 찾아보기를 고르면 번호마다 반려된 폰을 모두 읽어서, 번호로 찾게
+/// 해요(최종 점검 LONGRUN-1).
+pub const REJECTED_ONLY_SQL: &str =
+    "SELECT 1 FROM units WHERE brand = ?1 AND number = ?2 AND test = ?3 AND deleted = 0
+         AND +state = 'rejected' LIMIT 1";
+
 /// 살아 있는 폰도 나간 폰도 없을 때, 반려된 폰만 있는지(약속 1-3의 `unknown`, 안내 글만 달라요).
 fn rejected_only(
     conn: &Connection,
@@ -88,12 +94,7 @@ fn rejected_only(
     test: bool,
 ) -> rusqlite::Result<bool> {
     Ok(conn
-        .query_row(
-            "SELECT 1 FROM units WHERE brand = ?1 AND number = ?2 AND test = ?3 AND deleted = 0
-                 AND state = 'rejected' LIMIT 1",
-            params![brand, number, test],
-            |_| Ok(()),
-        )
+        .query_row(REJECTED_ONLY_SQL, params![brand, number, test], |_| Ok(()))
         .optional()?
         .is_some())
 }

@@ -188,6 +188,47 @@ fn customer_out_long_after_4_days() {
     assert_eq!(v["open_count"], 0);
 }
 
+/// 최종 점검 SRVSTOCK-5: 고객분출한 폰을 나중에 개통실이 앱에서 [불량]으로 바꾸면, 확인할 것의 누가·사유가 내보낸 사람이
+/// 아니라 불량을 누른 사람으로 바뀌었어요. 마지막 고객분출 일의 것이어야 해요.
+#[test]
+fn customer_out_long_keeps_who_gave_it_out() {
+    let ts = TestServer::start();
+    stock(&ts, "창동", "0000001");
+    let give = |token: &str, reason: &str| -> String {
+        let body = ts.action_body("customer_out", &["0000001"], json!({ "reason": reason }));
+        ok(&post(&ts, token, &body));
+        body["action_id"].as_str().unwrap().to_string()
+    };
+    let row = || {
+        let v = checks(&ts, 0);
+        let rows = lines(&v, "customer_out_long");
+        assert_eq!(rows.len(), 1, "{v}");
+        rows[0].clone()
+    };
+    let kim = at(&ts, "김시험", "0420", "창동");
+    let park = ts.login("박시험", "735190");
+    let first = give(&kim, "손님이 먼저 가져감");
+    ts.advance(Duration::from_secs(DAY));
+    ok(&ts.app_action(&park, "defect_on", &["0000001"], json!({})));
+    ts.advance(Duration::from_secs(3 * DAY + MINUTE));
+    let c = row();
+    assert_eq!(c["actor"], "다산 김시험 · 창동", "{c}");
+    assert_eq!(c["reason"], "손님이 먼저 가져감");
+    assert_eq!(c["action_id"], first.as_str());
+
+    // 돌아왔다가 다른 사람이 다시 내보내면 그 사람이에요.
+    ts.work_today("김시험", "창동");
+    ok(&ts.app_action(&kim, "customer_back", &["0000001"], json!({})));
+    let lee = at(&ts, "이시험", "1357", "창동");
+    let second = give(&lee, "개통 먼저 함");
+    ok(&ts.app_action(&park, "defect_off", &["0000001"], json!({})));
+    ts.advance(Duration::from_secs(4 * DAY + MINUTE));
+    let c = row();
+    assert!(c["actor"].as_str().unwrap().contains("이시험"), "{c}");
+    assert_eq!(c["reason"], "개통 먼저 함");
+    assert_eq!(c["action_id"], second.as_str());
+}
+
 #[test]
 fn move_late_after_24h() {
     let ts = TestServer::start();

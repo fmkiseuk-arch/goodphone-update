@@ -306,6 +306,28 @@ fn refused_arrows() {
     assert_eq!(unit_state(&ts, b[0]), "rejected");
 }
 
+/// 최종 점검 LONGRUN-1: 화살표도 묶음의 폰을 상태가 아니라 묶음 번호로 찾아요(상태로 찾으면 지금까지 팔린 폰을 모두
+/// 읽어서 몇 달 뒤에 느려져요).
+#[test]
+fn arrow_queries_find_units_by_batch() {
+    let ts = TestServer::start();
+    let mut queries = vec![arrows::SOLD_UNCONFIRMED_SQL.to_string()];
+    for extra in [
+        "",
+        " AND confirmed_at IS NULL",
+        " AND last_action_id IS NULL",
+    ] {
+        queries.push(arrows::pick_sql(extra));
+    }
+    for sql in queries {
+        let plan = ts.plan(&sql);
+        assert!(
+            plan[0].contains("INDEX units_batch_number (batch_id=?)"),
+            "{sql}: {plan:?}"
+        );
+    }
+}
+
 #[test]
 fn undo_reject_is_refused_when_number_is_alive_elsewhere() {
     let (ts, t) = start();

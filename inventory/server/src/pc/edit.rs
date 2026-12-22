@@ -280,8 +280,15 @@ fn apply_batch_patch(
         )?;
         // 묶음의 옛 위치에 그대로 있는 폰만 따라가요(이관·위치 고치기로 이미 옮긴 폰은 그 자리에 둬요).
         tx.execute(
-            "UPDATE units SET place_id = ?2
+            "UPDATE units SET place_id = ?2, state_at = ?4
              WHERE batch_id = ?1 AND state = 'pending' AND deleted = 0 AND place_id = ?3",
+            params![batch_id, id, cur.place_id, now],
+        )?;
+        // [빼기]한 폰도 따라가요: [빼기 취소]를 하면 그 한 대만 옛 매장에 남지 않게요(최종 점검 SRVSTOCK-4).
+        tx.execute(
+            "UPDATE units SET place_id = ?2
+             WHERE batch_id = ?1 AND +state = 'rejected' AND rejected_via = 'remove'
+               AND deleted = 0 AND place_id = ?3",
             params![batch_id, id, cur.place_id],
         )?;
         edited("place_id", json!(cur.place_id), json!(id), Some(reason))?;

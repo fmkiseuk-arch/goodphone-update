@@ -9,11 +9,15 @@ use crate::limits::{PHOTO_LOST_MS, RECENT_MS};
 use crate::photos;
 use rusqlite::{params, params_from_iter, Connection, OptionalExtension, Row};
 use serde_json::{json, Map, Value};
+use std::cmp::Reverse;
+use std::collections::HashMap;
 
 /// 목록 줄의 칸들. `marks`는 묶음마다 하위 질의로 세요(원가 대기는 '원가 없음 + 반려 아님', 예전에 나감은 같은
 /// 번호·같은 시험 표시의 나간 폰이 앞서 있는 폰, 나머지는 `pending`·`stock` 폰만. 새 모델·통신사 모름·손입력은
 /// 확인 전에 팔린 폰도 세요: 새 모델·통신사 모름은 [확인]을 막고, 손입력은 판 뒤에도 목록에서 보이게요).
-const ROW_SELECT: &str = "
+/// 상태가 하나로 정해진 곳은 `+u.state`로 적어요: 안 그러면 SQLite가 상태 찾아보기(`units_state_place`)를 골라 줄마다
+/// 지금까지 팔린 폰을 모두 읽어요(최종 점검 LONGRUN-1. 시험이 이 글의 찾는 길을 봐요).
+pub const ROW_SELECT: &str = "
     SELECT b.batch_id, b.state, b.place_id, p.name, b.reg_display, b.registered_at, b.in_date,
            b.supplier_id, s.name, b.supplier_name, b.receive_method, b.tracking_no,
            b.declared_count, b.unit_count, b.count_reason,
@@ -38,7 +42,7 @@ const ROW_SELECT: &str = "
                WHERE u.batch_id = b.batch_id AND u.deleted = 0 AND up.deleted = 0
                  AND u.state IN ('pending','stock') AND ph.received_at IS NOT NULL),
            (SELECT COUNT(*) FROM units u WHERE u.batch_id = b.batch_id AND u.deleted = 0
-               AND u.state = 'out' AND u.confirmed_at IS NULL),
+               AND +u.state = 'out' AND u.confirmed_at IS NULL),
            (SELECT COUNT(*) FROM units u WHERE u.batch_id = b.batch_id AND u.deleted = 0
                AND EXISTS (SELECT 1 FROM units o WHERE o.number = u.number AND o.brand = u.brand
                            AND o.test = u.test AND o.state = 'out' AND o.deleted = 0
@@ -49,7 +53,7 @@ const ROW_SELECT: &str = "
     LEFT JOIN suppliers s ON s.supplier_id = b.supplier_id";
 
 /// 기록 한 줄의 칸들.
-const EVENT_SELECT: &str = "
+pub const EVENT_SELECT: &str = "
     SELECT e.event_id, e.at, e.kind, e.actor_name, e.actor_display, e.actor_role, e.actor_gen,
            e.actor_device_id, e.batch_id, e.unit_id, e.reason, e.data
     FROM events e";
@@ -494,9 +498,45 @@ pub fn events_of_batch(conn: &Connection, batch_id: &str) -> rusqlite::Result<Ve
     rows.collect()
 }
 
-/// 그 폰의 기록: 그 폰의 기록 + 그 묶음의 폰 없는 기록(관찰 기록 빼고) + 그 번호의 관찰 기록. 최근 것부터.
+/// `events_of_unit`의 물음(앞에 `EVENT_SELECT`): 그 폰의 기록 + 그 묶음의 폰 없는 기록(관찰 기록 빼고).
+pub const UNIT_EVENTS: &str = "
+    WHERE e.unit_id = ?1 OR (e.batch_id = ?2 AND e.unit_id IS NULL AND e.kind <> ?3)
+    ORDER BY e.at DESC, e.event_id DESC";
+
+/// `observed_events`의 물음(앞에 `EVENT_SELECT`). 관찰 기록에는 늘 `obs_key`가 있어서(`intake::judge`) `> ''`로 그
+/// 찾아보기(`events_obs`)만 읽어요.
+pub const OBSERVED_EVENTS: &str = "
+    WHERE e.obs_key > '' AND e.kind = ?1
+      AND json_extract(e.data, '$.number') IN (SELECT value FROM json_each(?2))";
+
+/// (브랜드, 번호)마다 그 번호의 관찰 기록.
+pub type Observed = HashMap<(String, String), Vec<Value>>;
+
+/// 그 번호들의 관찰 기록(같은 번호 다른 모델). 폰의 것이 아니라 번호로만 찾을 수 있어서, 찾는 번호가 몇 개든 한 번만
+/// 읽어 두고 `events_of_unit`에 넘겨요(폰마다 찾으면 기록 전체를 폰마다 훑어요. 최종 점검 LONGRUN-2).
+pub fn observed_events(conn: &Connection, numbers: &[String]) -> rusqlite::Result<Observed> {
+    let mut stmt = conn.prepare(&format!("{EVENT_SELECT}{OBSERVED_EVENTS}"))?;
+    let rows = stmt.query_map(
+        params![OBS_SAME_NUMBER_OTHER_MODEL, json!(numbers).to_string()],
+        event_of,
+    )?;
+    let mut out = Observed::new();
+    for row in rows {
+        let e = row?;
+        let word = |key: &str| e["data"][key].as_str().unwrap_or_default().to_string();
+        let key = (word("brand"), word("number"));
+        out.entry(key).or_default().push(e);
+    }
+    Ok(out)
+}
+
+/// 그 폰의 기록: 그 폰의 기록 + 그 묶음의 폰 없는 기록(관찰 기록 빼고) + 그 번호의 관찰 기록(`observed`). 최근 것부터.
 /// 없는 폰이면 빈 목록이에요.
-pub fn events_of_unit(conn: &Connection, unit_id: i64) -> rusqlite::Result<Vec<Value>> {
+pub fn events_of_unit(
+    conn: &Connection,
+    unit_id: i64,
+    observed: &Observed,
+) -> rusqlite::Result<Vec<Value>> {
     let unit: Option<(String, String, String)> = conn
         .query_row(
             "SELECT batch_id, brand, number FROM units WHERE unit_id = ?1",
@@ -507,26 +547,17 @@ pub fn events_of_unit(conn: &Connection, unit_id: i64) -> rusqlite::Result<Vec<V
     let Some((batch_id, brand, number)) = unit else {
         return Ok(Vec::new());
     };
-    let sql = format!(
-        "{EVENT_SELECT}
-         WHERE e.unit_id = ?1
-            OR (e.batch_id = ?2 AND e.unit_id IS NULL AND e.kind <> ?3)
-            OR (e.kind = ?3 AND json_extract(e.data, '$.brand') = ?4
-                AND json_extract(e.data, '$.number') = ?5)
-         ORDER BY e.at DESC, e.event_id DESC"
-    );
-    let mut stmt = conn.prepare(&sql)?;
+    let mut stmt = conn.prepare(&format!("{EVENT_SELECT}{UNIT_EVENTS}"))?;
     let rows = stmt.query_map(
-        params![
-            unit_id,
-            batch_id,
-            OBS_SAME_NUMBER_OTHER_MODEL,
-            brand,
-            number
-        ],
+        params![unit_id, batch_id, OBS_SAME_NUMBER_OTHER_MODEL],
         event_of,
     )?;
-    rows.collect()
+    let mut events: Vec<Value> = rows.collect::<rusqlite::Result<_>>()?;
+    if let Some(seen) = observed.get(&(brand, number)) {
+        events.extend(seen.iter().cloned());
+        events.sort_by_key(|e| Reverse((e["at"].as_i64(), e["event_id"].as_i64())));
+    }
+    Ok(events)
 }
 
 /// [최근 확인]의 거르기(화면 U3): 확인 시각 `[시작, 끝)`(없으면 `RECENT_MS`), 거래처, 폰클 안 넣음만.

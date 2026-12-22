@@ -3,10 +3,13 @@
 //! 시험 안에서 만든 무늬예요. 시험 값은 모두 지어낸 것이에요.
 
 use goodphone_server::db::settings;
+use goodphone_server::events::{self, Actor, NewEvent};
 use goodphone_server::ids::{self, sha256_hex};
 use goodphone_server::pc::photos::thumb;
+use goodphone_server::pc::view::{EVENT_SELECT, OBSERVED_EVENTS, UNIT_EVENTS};
 use goodphone_server::photos::path_of;
 use goodphone_server::testkit::{body, seed, Http, Resp, TestServer};
+use rusqlite::params;
 use serde_json::{json, Value};
 
 const GTIN_A: &str = "8800000000015";
@@ -164,6 +167,137 @@ fn lookup_gives_everything_newest_first() {
     assert!(k.contains(&"batch_rejected".to_string()), "{k:?}");
     assert!(!k.contains(&"cost_set".to_string()), "{k:?}");
     assert!(!k.contains(&"payment_set".to_string()), "{k:?}");
+}
+
+/// 최종 점검 LONGRUN-2: 번호 찾기가 폰마다 기록 전체를 훑어서, 기록이 쌓일수록 여러 번호를 붙여 넣으면 몇 초씩
+/// 걸렸어요(기록은 지우지 않아요). 폰과 묶음의 기록도, 관찰 기록도 찾아보기로 찾아야 해요.
+#[test]
+fn lookup_queries_never_scan_all_events() {
+    let ts = TestServer::start();
+    let units = ts.plan(&format!("{EVENT_SELECT}{UNIT_EVENTS}"));
+    assert!(!units.iter().any(|l| l.starts_with("SCAN e")), "{units:?}");
+    for index in ["events_unit (unit_id=?)", "events_batch (batch_id=?)"] {
+        assert!(units.iter().any(|l| l.contains(index)), "{units:?}");
+    }
+    let observed = ts.plan(&format!("{EVENT_SELECT}{OBSERVED_EVENTS}"));
+    assert!(
+        observed[0].contains("events_obs (obs_key>?)"),
+        "{observed:?}"
+    );
+}
+
+/// 번호 여럿을 한 번에 찾아도 폰마다 나오는 기록과 차례가 예전 물음(폰마다 기록 전체를 보던 것)과 똑같아요.
+#[test]
+fn lookup_gives_each_phone_its_own_events() {
+    let ts = TestServer::start();
+    let a = seed::batch(
+        &ts,
+        "다산",
+        "stock",
+        &[("samsung", "0000001", None), ("samsung", "0000002", None)],
+        "2026-12-01",
+    );
+    let b = seed::batch(
+        &ts,
+        "창동",
+        "stock",
+        &[("apple", "0000001", None), ("apple", "TESTSN0003", None)],
+        "2026-12-02",
+    );
+    let ids: Vec<i64> = ["0000001", "0000002", "TESTSN0003"]
+        .into_iter()
+        .flat_map(|n| unit_ids(&ts, n))
+        .collect();
+    assert_eq!(ids.len(), 4);
+    let now = ts.state.clock.now_ms();
+    let other = ids::new_uuid_v4();
+    ts.write(|tx| {
+        let add = |at: i64, kind: &str, batch: &str, unit: Option<i64>, data: Option<Value>| {
+            let obs_key = (kind == events::OBS_SAME_NUMBER_OTHER_MODEL)
+                .then(|| format!("{batch}|{}", data.as_ref().unwrap()));
+            events::append(
+                tx,
+                &NewEvent {
+                    at,
+                    kind,
+                    batch_id: Some(batch),
+                    unit_id: unit,
+                    actor: &Actor::system(),
+                    place_id: None,
+                    reason: None,
+                    data: data.as_ref(),
+                    obs_key: obs_key.as_deref(),
+                },
+            )
+            .map(|_| ())
+        };
+        let seen = |brand: &str, number: &str| Some(json!({ "brand": brand, "number": number }));
+        let obs = events::OBS_SAME_NUMBER_OTHER_MODEL;
+        add(now, events::BATCH_REGISTERED, &a, None, None)?;
+        add(now + 1, events::BATCH_REGISTERED, &b, None, None)?;
+        // 관찰 기록: 있지도 않은 묶음에서, 그 폰의 묶음에서, 같은 번호 다른 브랜드로, 찾지 않는 번호로.
+        add(now + 5, obs, &other, None, seen("samsung", "0000001"))?;
+        add(now + 3, obs, &a, None, seen("samsung", "0000001"))?;
+        add(now + 4, obs, &other, None, seen("apple", "0000001"))?;
+        add(now + 4, obs, &a, None, seen("samsung", "0000002"))?;
+        add(now + 4, obs, &a, None, seen("samsung", "0000009"))?;
+        for &id in &ids {
+            add(now + 4, events::UNIT_DEFECT, &other, Some(id), None)?;
+            add(now + 2, events::COST_SET, &other, Some(id), None)?;
+        }
+        add(now + 4, events::PAYMENT_SET, &a, None, None)?;
+        Ok::<_, rusqlite::Error>(())
+    })
+    .unwrap();
+    let before = |unit_id: i64| -> Vec<i64> {
+        ts.read(|c| {
+            let mut st = c
+                .prepare(
+                    "SELECT e.event_id FROM events e JOIN units u ON u.unit_id = ?1
+                     WHERE e.unit_id = u.unit_id
+                        OR (e.batch_id = u.batch_id AND e.unit_id IS NULL AND e.kind <> ?2)
+                        OR (e.kind = ?2 AND json_extract(e.data, '$.brand') = u.brand
+                            AND json_extract(e.data, '$.number') = u.number)
+                     ORDER BY e.at DESC, e.event_id DESC",
+                )
+                .unwrap();
+            st.query_map(params![unit_id, events::OBS_SAME_NUMBER_OTHER_MODEL], |r| {
+                r.get(0)
+            })
+            .unwrap()
+            .map(|r| r.unwrap())
+            .collect()
+        })
+    };
+    let h = ts.pc_office("박시험");
+    let v = lookup(&h, json!(["TESTSN0003", "0000001", "7777777", "0000002"])).json();
+    let mut seen = 0;
+    for unit in v["results"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .flat_map(|r| r["units"].as_array().unwrap())
+    {
+        let got: Vec<i64> = unit["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|e| e["event_id"].as_i64().unwrap())
+            .collect();
+        assert_eq!(got, before(unit["unit_id"].as_i64().unwrap()), "{unit}");
+        let observed = kinds(&unit["events"])
+            .iter()
+            .filter(|k| *k == events::OBS_SAME_NUMBER_OTHER_MODEL)
+            .count();
+        let want = match (unit["brand"].as_str(), unit["number"].as_str()) {
+            (Some("samsung"), Some("0000001")) => 2,
+            (_, Some("TESTSN0003")) => 0,
+            _ => 1,
+        };
+        assert_eq!(observed, want, "{unit}");
+        seen += 1;
+    }
+    assert_eq!(seen, 4);
 }
 
 #[test]

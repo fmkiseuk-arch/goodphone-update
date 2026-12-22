@@ -898,6 +898,40 @@ fn client_ip_rules() {
     assert_eq!(client_ip(&headers, peer, true), "198.51.100.4");
     let v6: SocketAddr = "[2001:db8::7]:443".parse().unwrap();
     assert_eq!(client_ip(&HeaderMap::new(), v6, true), "2001:db8::7");
+    // 한 회선이 마음대로 바꾸는 IPv6 뒷부분은 떼고 앞 64비트로 세요(APIFUZZ-3). IPv4를 감싼 IPv6는 IPv4예요.
+    let mut key = |ip: &str| {
+        headers.insert("cf-connecting-ip", HeaderValue::from_str(ip).unwrap());
+        client_ip(&headers, peer, true)
+    };
+    assert_eq!(key("2001:db8:1:2::1"), "2001:db8:1:2::/64");
+    assert_eq!(key("2001:db8:1:2:aaaa::9"), "2001:db8:1:2::/64");
+    assert_eq!(key("2001:0DB8:0001:0002:0:0:0:1"), "2001:db8:1:2::/64");
+    assert_eq!(key("2001:db8:1:3::1"), "2001:db8:1:3::/64");
+    assert_eq!(key("2001:db8::7"), "2001:db8::/64");
+    assert_eq!(key("::ffff:203.0.113.50"), "203.0.113.50");
+    // 머리글을 믿지 않으면 접속한 주소 그대로예요.
+    assert_eq!(client_ip(&headers, peer, false), "198.51.100.4");
+}
+
+/// APIFUZZ-3: 집 인터넷이나 폰 한 회선은 IPv6 주소를 앞 64비트만 같게 얼마든지 바꿔요. 주소와 기기 번호를 매번 바꿔도
+/// IPv4 한 주소처럼 21번째 틀림 뒤에는 막혀요. 다른 회선은 막지 않아요.
+#[test]
+fn one_ipv6_line_shares_one_count() {
+    let ts = start_without_jobs();
+    for i in 1..=21u32 {
+        wrong_from(
+            &ts,
+            &format!("2001:db8:1:2:{i:x}::{i:x}"),
+            &install(100 + i),
+            &format!("없는사람{i}"),
+        );
+    }
+    let asked = ts.door.count("login");
+    let r = login_from(&ts, "2001:db8:1:2:ffff::1", INSTALL_A, "김시험", "0420");
+    assert_api_error(&r, 429, "login_locked");
+    assert_eq!(ts.door.count("login"), asked);
+    let r = login_from(&ts, "2001:db8:1:3::1", INSTALL_A, "김시험", "0420");
+    assert_eq!(r.status, 200, "{}", r.code());
 }
 
 // ---- `me`의 세대 값 ----

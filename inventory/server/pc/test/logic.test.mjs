@@ -1436,6 +1436,20 @@ describe('todayCards(화면 U1 [오늘])', () => {
     i.status = { mode: 'normal', door: { state: 'ok' }, disk_free_mb: 100 };
     assert.equal(card(todayCards(i, 'admin', NOW), 'status').level, 'warn');
   });
+  test('재고조사: 마지막 조사가 한 달 넘게 지나 목록이 비어도 카드가 남아요. 한 번도 안 했으면 숨겨요', () => {
+    // LONGRUN-3: 서버 목록은 최근 30일뿐이라, 가장 밀렸을 때 오히려 카드가 사라졌어요. 한 번이라도 했는지(ever)로 갈라요.
+    const i = empty();
+    i.places = { places: [{ place_id: 1, name: '가', active: true }, { place_id: 2, name: '나', active: true }] };
+    i.stocktakes = { stocktakes: [], ever: true };
+    const c = card(todayCards(i, 'admin', NOW), 'stocktakes');
+    assert.equal(c?.value, '2곳');
+    assert.equal(c.sub, '이번 달 안 함: 가, 나');
+    assert.equal(c.go, '#stocktakes');
+    for (const none of [{ stocktakes: [], ever: false }, { stocktakes: [] }]) {
+      i.stocktakes = none;
+      assert.equal(card(todayCards(i, 'admin', NOW), 'stocktakes'), undefined);
+    }
+  });
   test('못 읽은 주소의 카드만 읽지 못했어요', () => {
     const i = empty();
     i.cost = null;

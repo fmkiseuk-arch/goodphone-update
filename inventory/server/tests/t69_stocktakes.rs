@@ -445,6 +445,31 @@ fn pc_list_keeps_this_month_from_the_first_day() {
         .is_empty());
 }
 
+/// LONGRUN-3: 목록은 최근 것만 주지만, 조사를 한 번이라도 했는지(`ever`)는 오래돼도 알려 줘요. [오늘] 화면이 이것으로
+/// '아직 안 쓰는 기능'과 '오래 안 한 조사'를 갈라요. 시험 조사는 세지 않아요.
+#[test]
+fn pc_list_says_if_anyone_ever_counted() {
+    let ts = TestServer::start();
+    let pc = ts.pc_office("박시험");
+    let v = ok(&pc.get(PC_TAKES));
+    assert_eq!((&v["stocktakes"], &v["ever"]), (&json!([]), &json!(false)));
+
+    put(&ts, "창동", "stock", "0000001");
+    let t = at(&ts, "테스트", "2468", "창동");
+    ok(&post(&ts, &t, &take(&ts, "창동", &[])));
+    let v = ok(&pc.get(PC_TAKES));
+    assert_eq!(v["stocktakes"][0]["test"], true);
+    assert_eq!(v["ever"], false);
+
+    let kim = at(&ts, "김시험", "0420", "창동");
+    ok(&post(&ts, &kim, &take(&ts, "창동", &["0000001"])));
+    assert_eq!(ok(&pc.get(PC_TAKES))["ever"], true);
+
+    ts.advance(Duration::from_secs(47 * DAY));
+    let v = ok(&ts.pc_office("박시험").get(PC_TAKES));
+    assert_eq!((&v["stocktakes"], &v["ever"]), (&json!([]), &json!(true)));
+}
+
 #[test]
 fn needs_person_and_stops_while_moving() {
     let ts = TestServer::start();

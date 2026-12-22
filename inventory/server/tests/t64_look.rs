@@ -1,5 +1,6 @@
 //! 찍으면 할 일을 알려 주는 `look`(계획 2A Task 7 · 2단계 약속 2-2·1-3·1-5·1-6 · 설계 4-1·4-2).
 
+use goodphone_server::action::look::REJECTED_ONLY_SQL;
 use goodphone_server::events::{Actor, Role};
 use goodphone_server::testkit::{seed, Resp, TestServer};
 use serde_json::{json, Value};
@@ -445,6 +446,18 @@ fn look_limits() {
     let r = look_raw(&ts, &kim, &json!({ "units": units(&refs[..500]) }));
     assert_eq!(r.status, 200, "{}", r.code());
     assert_eq!(r.json()["units"].as_array().unwrap().len(), 500);
+}
+
+/// 최종 점검 LONGRUN-1: 모르는 번호가 반려된 폰인지도 상태가 아니라 번호로 찾아요(상태로 찾으면 번호마다 지금까지
+/// 반려된 폰을 모두 읽어요. 폰클 들여오기를 되돌리면 한 번에 수천 대예요).
+#[test]
+fn rejected_only_query_finds_units_by_number() {
+    let ts = TestServer::start();
+    let plan = ts.plan(REJECTED_ONLY_SQL);
+    assert!(
+        plan[0].contains("INDEX units_number (number=?)"),
+        "{plan:?}"
+    );
 }
 
 #[test]
