@@ -565,7 +565,7 @@ button.slip-row { display: grid; gap: 3px; width: 100%; margin: 0; padding: 12px
 .todo-k { display: block; margin: 0 0 6px; color: var(--muted); font-size: 13px; }
 .todo-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 8px; }
 /* 폰의 글씨를 크게 쓰면 두 줄이 돼요: '…'로 자르면 몇 건이 남았는지 안 보여요(HANDAPP-13). */
-button.todo-btn { min-width: 0; padding: 10px 6px; font-size: 15px; font-weight: 600; white-space: normal; word-break: keep-all; }
+button.todo-btn { min-width: 0; padding: 10px 4px; font-size: 15px; font-weight: 600; white-space: normal; word-break: keep-all; }
 /* 하던 일: 줄마다 [이어 하기] */
 .doing { margin: 0 0 10px; padding: 6px 10px; background: var(--warn-bg); border: 1px solid var(--warn-line); border-left-width: 4px; border-radius: 10px; }
 .doing-k { display: block; color: var(--warn-ink); font-size: 13px; }

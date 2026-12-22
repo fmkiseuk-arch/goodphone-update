@@ -284,8 +284,11 @@ async function main() {
     await page.locator('#home-doing').getByText('입고 초안 12대').waitFor();
     over = await overflow();
     check(over.side <= 0, `긴 이름에 화면이 옆으로 ${over.side}px 밀려요`);
-    for (const id of ['home-work', 'btn-home-moves', 'btn-outbox']) check((await lines(id)) === 1, `${id} 글이 한 줄이 아니에요(${await lines(id)}줄)`);
+    for (const id of ['home-work', 'btn-home-moves']) check((await lines(id)) === 1, `${id} 글이 한 줄이 아니에요(${await lines(id)}줄)`);
     check((await page.locator('#btn-outbox').textContent()) === '⚠ 보내기 대기 120건', `큰 수 글: ${await page.locator('#btn-outbox').textContent()}`);
+    // 글자 폭은 폰의 글꼴마다 달라요: ⚠와 세 자리 건수가 겹치면 두 줄까지는 돼요. 셋째 줄이 되거나 잘리면 안 돼요(HANDAPP-13).
+    const cut3a = await page.locator('#btn-outbox').evaluate((e) => [e.scrollWidth - e.clientWidth, e.scrollHeight - e.clientHeight]);
+    check((await lines('btn-outbox')) <= 2 && cut3a.every((n) => n <= 0), `btn-outbox 글이 세 줄이거나 잘려요(${await lines('btn-outbox')}줄, ${cut3a})`);
     await shot('home-longname');
     await page.setViewportSize(wide0);
     await clean(step);
