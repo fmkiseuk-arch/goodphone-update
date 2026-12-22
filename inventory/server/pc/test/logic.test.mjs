@@ -1725,10 +1725,24 @@ test('판매 ②: ledger_key_text · ledger_fail_text — 열쇠 상태와 못 �
   assert.equal(ledgerFailText('ledger_unset'), '아직 판매 장부가 연결되지 않았어요.');
   assert.equal(ledgerFailText('key_missing'), '접수 열쇠가 없어서 못 넣었어요.');
   assert.equal(ledgerFailText('odd_code'), '실패 코드 odd_code');
+  // 설치 전 점검 SRVSLIP-X1: 출퇴근 연결이 끊겨 못 넣은 것(가장 흔한 까닭)은 영어 코드가 아니라 연결 상태와 같은 글로 말해요.
+  assert.equal(ledgerFailText('unreachable'), '출퇴근 연결: 닿지 않아요(인터넷 확인). 풀리면 저절로 다시 넣어요');
+  assert.equal(ledgerFailText('quota', true), '출퇴근 연결: 구글 사용량이 넘쳤어요. 풀리면 저절로 다시 넣어요');
+  for (const code of ['unreachable', 'quota', 'old_deploy', 'access_setting', 'bad_key', 'not_active']) {
+    for (const stuck of [false, true]) {
+      const text = ledgerFailText(code, stuck);
+      assert.ok(text.startsWith('출퇴근 연결: ') && !text.includes('실패 코드') && !text.includes(code), text);
+    }
+  }
+  assert.equal(officeLedgerText({ state: 'stuck', err: 'quota' }), '장부에 못 넣었어요 · 출퇴근 연결: 구글 사용량이 넘쳤어요. 풀리면 저절로 다시 넣어요');
 });
 
 test('판매 ②: office_ledger_text — [접수](개통실·관리자)의 못 넣은 줄은 까닭을 보여요(직원 글 \'개통실에 알려 주세요\' 대신)', () => {
-  assert.equal(officeLedgerText({ state: 'stuck', err: 'ledger_busy' }), '장부에 못 넣었어요 · 판매 장부가 바빠요. 잠깐 뒤 다시 넣어요.');
+  // 설치 전 점검 SRVSLIP-1: 장부 칸이 값을 거절해도(드롭다운 '잘못된 값은 거부' · 보호된 칸) 입구는 '바빠요'로 답해요. 10분 넘게 못 넣었으면
+  // 기다리라는 글 대신 볼 곳을 알려요. 넣는 중(wait)은 그대로예요.
+  const busy = officeLedgerText({ state: 'stuck', err: 'ledger_busy' });
+  assert.equal(busy, '장부에 못 넣었어요 · 장부가 값을 받지 않는 것 같아요. 관리자가 장부 그 칸의 드롭다운(잘못된 값은 거부)이나 보호된 칸을 확인해 주세요');
+  assert.ok(busy.includes('드롭다운') && !busy.includes('잠깐 뒤 다시 넣어요'));
   assert.equal(officeLedgerText({ state: 'stuck', err: null }), '장부에 못 넣었어요');
   assert.equal(officeLedgerText({ state: 'wait', err: 'ledger_busy' }), '장부에 넣는 중이에요 · 판매 장부가 바빠요. 잠깐 뒤 다시 넣어요.');
   assert.equal(officeLedgerText({ state: 'wait', err: null }), null);
@@ -1757,7 +1771,14 @@ test('판매 ②: ledger_status_rows — [설정] 판매 장부 연결 상태 �
   assert.equal(m['넣는 중'], '1건');
   assert.equal(m['못 넣음(10분 넘음)'], '2건');
   assert.equal(m['마지막으로 넣은 때'], '12-18 10:05');
-  assert.equal(m['마지막 실패'], '판매 장부가 바빠요. 잠깐 뒤 다시 넣어요.');
+  // 못 넣은 것이 있으면(10분 넘음) '바빠요'가 아니라 볼 곳을, 없으면 그대로 '바빠요'예요(설치 전 점검 SRVSLIP-1).
+  assert.equal(m['마지막 실패'], '장부가 값을 받지 않는 것 같아요. 관리자가 장부 그 칸의 드롭다운(잘못된 값은 거부)이나 보호된 칸을 확인해 주세요');
+  const one = Object.fromEntries(ledgerStatusRows({ set: true, stuck: 1, last_err: 'ledger_busy' }));
+  assert.equal(one['마지막 실패'], m['마지막 실패']);
+  const none = Object.fromEntries(ledgerStatusRows({ set: true, wait: 1, stuck: 0, last_err: 'ledger_busy' }));
+  assert.equal(none['마지막 실패'], '판매 장부가 바빠요. 잠깐 뒤 다시 넣어요.');
+  const access = Object.fromEntries(ledgerStatusRows({ set: true, stuck: 1, last_err: 'ledger_access' }));
+  assert.equal(access['마지막 실패'], '판매 장부를 열 수 없어요. 출퇴근 스크립트 계정에 장부 편집 권한이 있어야 해요.', '다른 까닭은 그대로');
   assert.equal(m['장부 목록 받은 때'], '아직 안 받았어요');
   assert.equal(m['접수 열쇠'], '맞아요');
   const unset = Object.fromEntries(ledgerStatusRows({ set: false, missing: [], wait: 0, stuck: 0, key: 'ok' }));

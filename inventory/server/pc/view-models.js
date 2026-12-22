@@ -51,15 +51,19 @@ async function fillOffer() {
     names.add(g.model.model_name_id);
   }
   if (!n || !(await askYes(`원가 대기 ${n}대를 출고가로 채울까요?`))) return;
+  // 못 넣은 모델은 세었다가 끝에 한 알림으로 말해요: 새 알림은 앞 알림을 바로 치워서, 따로 띄운 실패 글은 보이지 않아요(설치 전 점검 SRVSLIP-X2).
   let sum = 0;
+  let bad = 0;
+  let why = '';
   for (const id of names) {
     try {
       sum += (await api('POST', `/model-names/${id}/fill-cost`, {})).updated;
     } catch (e) {
-      toast(e.message);
+      bad += 1;
+      why = e.message;
     }
   }
-  toast(`${sum}대에 넣었어요`);
+  toast(bad ? `${sum}대에 넣었어요 · 모델 ${bad}개는 못 넣었어요: ${why}` : `${sum}대에 넣었어요`);
 }
 
 /** 모델 표 화면(VIEWS.models). */

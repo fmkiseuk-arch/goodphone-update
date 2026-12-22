@@ -1703,6 +1703,8 @@ function build(root, D, bannerText) {
     priceAgency: () => PB.redraw(),
     // 공시지원금을 손으로 고쳐 공시로 파는 접수면 { auto, now }(전체 점검 CONSULT-15 · CALC-5).
     supEdit: () => (S.dc === '공시' ? supEdit(S, lastQW) : null),
+    // 유선 추가판매 글: 접수 몸에 칸이 없어 특이사항 맨 앞에 붙여 보내요(설치 전 점검 PCSLIP-2).
+    wextra: () => (lastQW && lastQW.cur && lastQW.cur.wextra) || '',
   });
   // 단가표 칸은 견적 바로 아래(계획 C Task 4): 금액을 본 뒤 단가표 기준 받을 금액을 봐요.
   root.append(head, recentBox, form, result, PB.el, btnBox, cartBox, slipBox, info, favBox);

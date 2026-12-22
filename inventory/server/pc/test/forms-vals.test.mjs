@@ -343,7 +343,7 @@ test('wired_minor_kind_only', () => {
 test('fingerprint_shape', () => {
   const fp = fingerprint(mobileInput(M1));
   assert.deepEqual(Object.keys(fp), [
-    '연령', '통신사', '유형', '대리점', '단말', '일련번호', '유심', '요금제', '월 요금', '보험', '부가', '할인', '출고가', '지원금',
+    '연령', '통신사', '유형', '전 통신사', '대리점', '단말', '일련번호', '유심', '요금제', '월 요금', '보험', '부가', '할인', '출고가', '지원금',
     '추가지원금', '카드', '선납', '할부원금', '할부개월', '월 할부금',
   ]);
   assert.equal(fp['연령'], '성인');
@@ -363,8 +363,8 @@ test('fingerprint_shape', () => {
   assert.equal(fingerprint(mobileInput(M2))['할부개월'], '현금');
   for (const v of Object.values(fp)) assert.equal(typeof v, 'string');
   const w = fingerprint(wiredInput());
-  assert.deepEqual(Object.keys(w), ['연령', '통신사', '유형', '대리점', '인터넷', 'TV', 'TV2', '결합', '월 요금']);
-  assert.deepEqual(Object.values(w), ['성인', 'SKT', '단품', '에이비대리점', '시험인터넷', '시험TV', '', '시험결합', '47,300']);
+  assert.deepEqual(Object.keys(w), ['연령', '통신사', '유형', '대리점', '인터넷', 'TV', 'TV2', '결합', '원스톱', '추가판매', '월 요금']);
+  assert.deepEqual(Object.values(w), ['성인', 'SKT', '단품', '에이비대리점', '시험인터넷', '시험TV', '', '시험결합', '없음', '없음', '47,300']);
 });
 
 // 점검 PAPER-2: 인쇄한 뒤 보험 · 부가 · 카드가 생기거나 빠지면 [접수] 때 '인쇄한 서식지와 달라요'가 떠야 해요.
@@ -386,6 +386,27 @@ test('fingerprint_ins_adds_card: 인쇄 뒤 보험 · 부가 · 카드가 생기
   const blank = fingerprint(mobileInput(A, { agencyForm: '', deal: { serial: '', usim: '' } }));
   assert.deepEqual([blank['대리점'], blank['일련번호']], ['', '']);
   assert.deepEqual(diffPrint(blank, a).filter((k) => ['대리점', '일련번호', '유심'].includes(k)), []);
+});
+
+// 설치 전 점검(PCSLIP-3): 번호이동의 전 통신사 체크, 유선 원스톱(전환 신청서를 고르는 값) · 추가판매 글도 종이에 나가요. 인쇄한 뒤 바뀌면
+// [접수] 때 물어요.
+test('fingerprint_prev_onestop_wextra: 인쇄 뒤 전 통신사 · 원스톱 · 추가판매가 바뀌면 지문이 달라요', () => {
+  const prev = (v, q = M1) => fingerprint(mobileInput(q, { deal: { prev_car: v } }));
+  assert.equal(prev('SK')['전 통신사'], 'SK');
+  assert.deepEqual(diffPrint(prev('SK'), prev('KT')), ['전 통신사']);
+  assert.deepEqual(diffPrint(prev(''), prev('KT')), [], '비운 채 인쇄한 뒤 고른 것은 묻지 않아요(종이에는 빈칸)');
+  assert.deepEqual(diffPrint(prev('KT'), prev('KT')), []);
+  // 기변은 전 통신사를 찍지 않아요: 앞에서 고른 값이 남아 있다가 바뀌어도 묻지 않아요.
+  assert.equal(prev('SK', M2)['전 통신사'], '');
+  assert.deepEqual(diffPrint(prev('SK', M2), prev('KT', M2)), []);
+  const wired = (S, cur) => fingerprint(wiredInput({ S: { mode: 'w', wcar: 'SKB', wtyp: '단품', car: 'SKT', ...S }, cur: { ...WCUR, ...cur } }));
+  assert.equal(wired({ onestop: 'ON' })['원스톱'], '원스톱');
+  assert.deepEqual(diffPrint(wired(), wired({ onestop: 'ON' })), ['원스톱'], '없이 인쇄 → 접수 때 생김');
+  assert.deepEqual(diffPrint(wired({ onestop: 'ON' }), wired({ onestop: '' })), ['원스톱'], '넣고 인쇄 → 접수 때 빠짐');
+  assert.equal(wired({}, { wextra: '인터넷 전화' })['추가판매'], '인터넷 전화');
+  assert.deepEqual(diffPrint(wired(), wired({}, { wextra: '인터넷 전화' })), ['추가판매']);
+  assert.deepEqual(diffPrint(wired({}, { wextra: '인터넷 전화' }), wired({}, { wextra: '홈케어' })), ['추가판매']);
+  assert.deepEqual(diffPrint(wired({ onestop: 'ON' }, { wextra: '홈케어' }), wired({ onestop: 'ON' }, { wextra: '홈케어' })), [], '바뀐 것이 없으면 묻지 않아요');
 });
 
 test('testForm_covers_page', () => {

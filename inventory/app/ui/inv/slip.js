@@ -77,7 +77,9 @@ const SL = {
   // checking: [접수]가 목록을 받는 중(두 번 톡 해도 한 번만). listsCode: 목록을 못 받은 까닭의 코드(받았으면 '').
   // agencyAuto: 대리점이 하나뿐이라 화면이 저절로 고른 값(사람이 고르면 ''. 적어 둔 것으로 세지 않아요, 전체 점검 UX-8).
   // agencyOff: 사람이 일부러 [고르기]로 되돌린 하나뿐인 대리점(다시 저절로 고르지 않아요).
+  // wextra: 확인 한 장을 만들 때의 유선 추가판매 글(body.sale에 없는 값이라 따로 둬요, 설치 전 점검 PCSLIP-2).
   errAt: '', idleNote: 0, idleUnsure: false, checking: false, listsCode: '', agencyAuto: '', agencyOff: '',
+  wextra: '',
 };
 /** 지금 그린 접수 칸: {el, getSale, hooks, saleKey, act, serialNote}. */
 let cur = null;
@@ -85,10 +87,11 @@ let ticking = false;
 
 /**
  * 접수 칸을 만들어요. getSale()은 지금 견적의 saleOf 값(없으면 null),
- * hooks = {nexts(), goNext(mode), newConsult(), me(), price(), priceRegion(placeId), priceAgency(), supEdit()}
+ * hooks = {nexts(), goNext(mode), newConsult(), me(), price(), priceRegion(placeId), priceAgency(), supEdit(), wextra()}
  * (me = 지금 상태의 me: 사람 없으면 공용 폰). 판매 ④: price()는 단가표 칸의 지금 값({req, q} · {why} · null),
  * priceRegion(placeId)는 접수 매장의 지역, priceAgency()는 고른 대리점이 바뀌었다고 칸에 알려요(PC와 같은 이름).
  * supEdit()은 공시지원금을 손으로 고친 견적이면 {auto, now}(자료 값 · 고친 값), 아니면 null이에요.
+ * wextra()는 유선 견적의 추가판매 글(없으면 '')이에요.
  */
 export function slipPanel(getSale, hooks) {
   const el = h('section', { class: 'slip', 'aria-label': '판매 접수' });
@@ -220,8 +223,10 @@ export function slipSaleChanged(fromBox = false) {
   // 들어갔을 때 같은 접수가 또 생길 수 있어요(마지막 점검 1).
   const priceMoved = (SL.stage === 'sum' || fromBox)
     && JSON.stringify(priceReqOf(sale)) !== JSON.stringify((SL.body && SL.body.price) || null);
+  // 유선 추가판매 글은 sale이 아니라 특이사항 맨 앞 표시로 가요: 그 글만 고쳐도 확인 한 장을 닫아요(설치 전 점검 PCSLIP-2).
+  const wextraMoved = wextraOf(sale) !== SL.wextra;
   if ((SL.stage === 'sum' || SL.stage === 'fail') && !SL.busy
-    && (JSON.stringify(sale) !== JSON.stringify(SL.body && SL.body.sale) || priceMoved)) {
+    && (JSON.stringify(sale) !== JSON.stringify(SL.body && SL.body.sale) || priceMoved || wextraMoved)) {
     toEdit();
     again = true;
   }
@@ -289,6 +294,16 @@ function supEditOf(sale) {
  */
 function sentSupOf(sale) {
   return SL.deal.usim_only ? null : supEditOf(sale);
+}
+
+/** 상담에서 적은 유선 추가판매 글(유선이 아니면 ''). 접수 몸의 sale에는 칸이 없어요. */
+function wextraOf(sale) {
+  return (wiredOf(sale) && cur && cur.hooks.wextra && cur.hooks.wextra()) || '';
+}
+
+/** 이 접수의 특이사항 맨 앞에 붙일 표시들: 공시 고침 · 제휴카드 카드가 · 유선 추가판매 · TV2 셋톱(slip-fields.js noteMarks). */
+function marksOf(sale) {
+  return F.noteMarks(sale, SL.deal, { sup: sentSupOf(sale), wextra: wextraOf(sale) });
 }
 
 /** 접수 몸에 붙일 단가표 값(서버 `price`). 계산하지 못했으면 null(접수는 막지 않아요). */
@@ -782,7 +797,10 @@ function sumBox() {
     ? btn('다시 보내기', 'primary', () => send(false), { disabled: SL.busy })
     : btn('접수 확정', 'primary', () => send(false), { disabled: SL.busy });
   // 표시를 붙이느라 특이사항 끝이 잘렸으면 같은 줄에서 알려요(판매사가 적은 글 = SL.deal.note 로 세요).
-  const supW = F.supWarn(sentSupOf(SL.body.sale), SL.deal.note);
+  const marks = marksOf(SL.body.sale);
+  const supW = F.supWarn(sentSupOf(SL.body.sale), SL.deal.note, marks);
+  const cutW = supW ? '' : F.markWarn(SL.deal.note, marks);
+  const insW = F.usimInsWarn(SL.body.sale, SL.deal);
   return h('div', { class: 'slip-sum' },
     h('h3', null, '보내기 전에 한 번 더 봐 주세요'),
     h('table', { class: 'slip-sum-t' }, h('tbody', null, rows.map(([k, v]) => h('tr', null, h('th', null, k), h('td', null, v))))),
@@ -790,6 +808,9 @@ function sumBox() {
     ps.warns.map((w) => h('p', { class: 'cs-warn slip-price-warn' }, w)),
     // 공시지원금을 손으로 고친 접수도 알리기만 해요(특이사항 맨 앞에 같은 표시가 붙어 개통실도 봐요).
     supW ? h('p', { class: 'cs-warn slip-sup-warn' }, supW) : null,
+    cutW ? h('p', { class: 'cs-warn slip-mark-warn' }, cutW) : null,
+    // 유심만인데 저절로 고른 보험이 들어가는 접수도 알리기만 해요(설치 전 점검 PCSLIP-4).
+    insW ? h('p', { class: 'cs-warn slip-ins-warn' }, insW) : null,
     h('p', { class: 'notice slip-lock' }, LOCK_NOTE),
     h('div', { class: 'slip-btns' }, last),
     // 답을 기다리는 동안 눌렸다는 것을 알려요(느린 연결에서 멈춘 것처럼 보이지 않게, 전체 점검 UX-9). 단추 이름은 그대로예요.
@@ -812,8 +833,9 @@ function bodyOf(sale) {
   if (cust.kind !== '미성년자' && cust.kind !== '법인') for (const k of AGENT) cust[k.split('.')[1]] = '';
   const deal = F.cleanGroup(SL.deal, ['note', 'memo']);
   for (const k of MONEY) deal[k] = moneyOf(deal[k]);
-  // 공시지원금을 손으로 고친 접수는 특이사항 맨 앞에 표시를 붙여요(접수 몸의 칸은 그대로, 전체 점검 CONSULT-15 · CALC-5).
-  deal.note = F.supMark(deal.note, sentSupOf(sale));
+  // 공시지원금을 손으로 고친 접수(전체 점검 CONSULT-15 · CALC-5)와 장부에 칸이 없는 것(제휴카드 카드가 · 유선 추가판매 · TV2 셋톱,
+  // 설치 전 점검 PCSLIP-2 · 8)은 특이사항 맨 앞에 표시를 붙여요(접수 몸의 다른 칸은 그대로).
+  deal.note = F.markNote(deal.note, marksOf(sale));
   if (wiredOf(sale)) {
     Object.assign(deal, { prev_car: '', serial: '', serial_later: false, usim_only: false, usim: '' });
   } else {
@@ -904,6 +926,7 @@ async function submit() {
   const region = cur.hooks.priceRegion ? cur.hooks.priceRegion(office() ? SL.as.place_id : null) : null;
   SL.psum = sumLines(priceOf(sale), region, paidOf(body.deal));
   SL.priceDrop = false;
+  SL.wextra = wextraOf(sale);
   SL.body = body;
   SL.stage = 'sum';
   renderAct();

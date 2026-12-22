@@ -453,10 +453,25 @@ export function summary(body) {
   const usim = !wired && !!d.usim_only;
   add('상품', [`${str(s.car)} ${str(s.typ)}`.trim(), ...(usim ? ['유심만'] : [str(s.dev), str(s.color)])].filter(Boolean).join(' · '));
   add('요금제', str(s.planFull) || str(s.plan));
+  // 접수하면 고칠 수 없으니 고른 상품을 다 보여요(설치 전 점검): 유선은 TV · 셋톱 · 결합 · 원스톱까지(PCSLIP-2), 모바일·세컨은
+  // 보험(없으면 '없음')과 고른 부가까지(PCSLIP-4). 보험은 단말에 맞춰 저절로 골라지고 유심만이어도 장부에 들어가요.
+  if (wired) {
+    add('TV', str(s.ins));
+    add('셋톱', str(s.a1));
+    add('TV2', str(s.a2));
+    add('TV2 셋톱', str(s.a3));
+    add('결합', str(s.benefit));
+    add('원스톱', str(s.chg) ? '적용' : '');
+  } else {
+    add('보험', str(s.ins) || '없음');
+    add('부가', [str(s.a1), str(s.a2), str(s.a3)].filter(Boolean).join(' · '));
+  }
   if (!wired && !usim) {
     add('결제', [str(s.pay), str(s.dc)].filter(Boolean).join(' · '));
     if (s.pay === '현금') add('현금가', won(s.cash) + '원');
     else add('할부원금', won(s.P) + '원');
+    // 카드사 할부로 빠진 금액이 보여야 할부원금 · 현금가가 왜 그만큼인지 알아요(PCSLIP-8).
+    if (Number(s.cardAmt) > 0) add('제휴카드', won(s.cardAmt) + '원(카드사 할부)');
   }
   add('대리점', str(d.agency));
   if (!wired) {
@@ -477,34 +492,74 @@ export function summary(body) {
 }
 
 const supAmt = (edit) => `자료 ${won(Math.round(Number(edit.auto) || 0))}원 → ${won(Math.round(Number(edit.now) || 0))}원`;
+const supTag = (edit) => `[공시 고침: ${supAmt(edit)}]`;
 
 /**
- * 공시지원금을 손으로 고친 접수의 특이사항(전체 점검 CONSULT-15 · CALC-5): `edit`가 `{ auto, now }`(자료 값 · 고친 값)이면
- * 맨 앞에 '[공시 고침: 자료 ○원 → ○원]'을 붙여요. 접수 몸은 그대로라 개통실이 확인 한 장 · 접수 상세 · 장부 특이사항에서 봐요.
- * 서버 상한(500자)에 맞춰 뒤를 잘라요. 이미 붙어 있으면 다시 붙이지 않고, 고치지 않았으면(`edit` 없음) 받은 글 그대로예요.
+ * 특이사항 맨 앞에 붙일 표시들(붙일 차례대로, 없으면 빈 목록). 장부에 자리가 없어 말없이 빠지던 것을 판매사가 적은 글 앞에 붙여 보내요.
+ * 접수 몸의 다른 칸은 그대로라 개통실이 확인 한 장 · 접수 상세 · 장부 특이사항에서 봐요:
+ * - 공시 고침: 공시지원금을 손으로 고쳐 `opt.sup`가 `{ auto, now }`(자료 값 · 고친 값)일 때(전체 점검 CONSULT-15 · CALC-5)
+ * - 제휴카드 카드가: 모바일·세컨에서 카드사 할부로 빠진 금액이 있을 때. 유심만은 단말 돈을 보내지 않아 빼요(설치 전 점검 PCSLIP-8)
+ * - 추가판매 글(`opt.wextra`) · TV2 셋톱: 유선만(PCSLIP-2)
+ * 모두 '['로 시작해서 '='로 시작하는 글을 적어도 장부가 셈으로 읽지 않아요.
  */
-export function supMark(note, edit) {
-  if (!edit) return note;
-  return supFull(note, edit).slice(0, 500).join('');
+export function noteMarks(sale, deal, opt) {
+  const s = sale || {}, o = opt || {};
+  const marks = o.sup ? [supTag(o.sup)] : [];
+  if (s.sk === '유선') {
+    const more = cleanText(o.wextra).trim();
+    if (more) marks.push(`[추가판매: ${more}]`);
+    if (str(s.a3)) marks.push(`[TV2 셋톱: ${s.a3}]`);
+  } else if (Number(s.cardAmt) > 0 && !(deal && deal.usim_only)) marks.push(`[제휴카드 카드가 ${won(s.cardAmt)}원]`);
+  return marks;
 }
 
-/** 표시를 맨 앞에 붙인 글의 글자들(자르기 전). */
-function supFull(note, edit) {
-  const mark = `[공시 고침: ${supAmt(edit)}]`;
-  const t = str(note);
-  return Array.from(t.startsWith(mark) ? t : (t ? `${mark} ${t}` : mark));
+/** 표시들을 맨 앞에 붙인 글의 글자들(자르기 전). 이미 맨 앞에 있는 표시는 떼고 붙여서 두 번 붙지 않아요. */
+function markFull(note, marks) {
+  let t = str(note);
+  for (;;) {
+    const m = marks.find((x) => t.startsWith(x));
+    if (!m) break;
+    t = t.slice(m.length).replace(/^ /, '');
+  }
+  return Array.from([...marks, t].filter(Boolean).join(' '));
+}
+
+/** 표시들(noteMarks)을 맨 앞에 붙인 특이사항. 서버 상한(500자)에 맞춰 뒤를 잘라요. 표시가 없으면 받은 글 그대로예요. */
+export function markNote(note, marks) {
+  const list = (marks || []).filter(Boolean);
+  return list.length ? markFull(note, list).slice(0, 500).join('') : note;
+}
+
+/**
+ * 표시를 붙이느라 500자를 넘어 끝이 잘릴 때의 알림 줄, 아니면 빈 글(접수하면 고칠 수 없으니 보내기 전에 줄일 수 있게요).
+ * 공시 고침 줄(supWarn)이 있으면 화면은 그 줄에 같이 알려서 이 줄은 쓰지 않아요.
+ */
+export function markWarn(note, marks) {
+  const list = (marks || []).filter(Boolean);
+  const cut = list.length ? markFull(note, list).length - 500 : 0;
+  return cut > 0 ? `특이사항 맨 앞에 표시를 붙이느라 끝 ${cut}자가 잘렸어요. 특이사항을 줄여 주세요.` : '';
 }
 
 /**
  * 확인 한 장의 알림 줄: 공시지원금을 손으로 고쳤을 때만 글, 아니면 빈 글(알리기만 해요, 접수는 막지 않아요).
  * `note`(판매사가 적은 특이사항)를 주면, 표시를 붙이느라 500자를 넘어 끝이 잘릴 때 몇 자가 잘렸는지도 알려요
- * (접수하면 고칠 수 없으니 보내기 전에 줄일 수 있게요).
+ * (접수하면 고칠 수 없으니 보내기 전에 줄일 수 있게요). `marks`는 같이 붙는 표시 전부(없으면 공시 고침 하나)예요.
  */
-export function supWarn(edit, note) {
+export function supWarn(edit, note, marks) {
   if (!edit) return '';
-  const cut = supFull(note, edit).length - 500;
+  const cut = markFull(note, marks || [supTag(edit)]).length - 500;
   return `공시지원금을 직접 고쳤어요: ${supAmt(edit)}`
     + (cut > 0 ? ` · 이 표시를 붙이느라 특이사항 끝 ${cut}자가 잘렸어요. 특이사항을 줄여 주세요.` : '');
+}
+
+/**
+ * 유심만 접수에 보험이 들어갈 때 확인 한 장의 알림 줄, 아니면 빈 글(설치 전 점검 PCSLIP-4). 보험은 상담에서 고른 단말에 맞춰 저절로
+ * 골라져요. 자급제 단말이면 유심만 개통에도 들 수 있어서 저절로 빼지 않고 알리기만 해요. 유선의 ins 칸은 TV라 보지 않아요.
+ */
+export function usimInsWarn(sale, deal) {
+  const s = sale || {};
+  if (s.sk === '유선' || !str(s.ins) || !(deal && deal.usim_only)) return '';
+  return `유심만 접수인데 보험(${s.ins})이 들어가요. 아니면 상담에서 보험을 빼 주세요`;
 }
 
 const WCAR_SHORT = { SKB: 'SK', KT: 'KT', LGUPLUS: 'LG' };

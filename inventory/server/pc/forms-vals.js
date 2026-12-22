@@ -372,8 +372,9 @@ export function formVals(input) {
 
 /**
  * 지문(설계 5-6): 인쇄한 값 중 [접수] 때 다시 볼 것. 값은 찍는 글과 같은 모양이에요.
- * 모바일·세컨 20칸, 유선 9칸(이 차례). 보험 · 부가 · 카드 · 할부개월은 없을 때도 빈 글이 아니라 '없음' · '현금'이에요
- * (견주기 diffPrint가 인쇄 때 빈 칸은 건너뛰어서, 없이 인쇄한 뒤 생긴 것을 놓치지 않게).
+ * 모바일·세컨 21칸, 유선 11칸(이 차례). 보험 · 부가 · 카드 · 할부개월 · 원스톱 · 추가판매는 없을 때도 빈 글이 아니라 '없음' · '현금'이에요
+ * (견주기 diffPrint가 인쇄 때 빈 칸은 건너뛰어서, 없이 인쇄한 뒤 생긴 것을 놓치지 않게). 전 통신사는 번호이동만 넣고, 비운 채 인쇄한
+ * 뒤 고른 것은 묻지 않아요(대리점 · 일련번호 · 유심처럼).
  */
 export function fingerprint(input) {
   const r = formVals(input);
@@ -384,7 +385,8 @@ export function fingerprint(input) {
   if ((input.mode || S.mode) === 'w') {
     return {
       연령: age, 통신사: String(c.car || ''), 유형: String(S.wtyp || c.typ || ''), 대리점: v.agency || String(input.agencyForm || ''),
-      인터넷: v.inet, TV: v.tv, TV2: v.tv2, 결합: v.comb, '월 요금': v.wtot,
+      인터넷: v.inet, TV: v.tv, TV2: v.tv2, 결합: v.comb, 원스톱: S.onestop === 'ON' ? '원스톱' : '없음', 추가판매: String(c.wextra || '') || '없음',
+      '월 요금': v.wtot,
     };
   }
   const usim = r.c.usimN ? v.usim : r.c.esim ? 'eSIM' : r.c.usimO ? '기존' : '';
@@ -392,6 +394,7 @@ export function fingerprint(input) {
     연령: age,
     통신사: String(c.car || ''),
     유형: String(c.typ || ''),
+    '전 통신사': S.typ === 'mnp' ? String((input.deal && input.deal.prev_car) || '') : '',
     대리점: v.agency,
     단말: v.model,
     일련번호: v.serial,

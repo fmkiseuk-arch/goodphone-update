@@ -4,6 +4,7 @@ import { h, clear, askYes, toast } from './dom.js';
 import { api } from './api.js';
 import { checkKit, listDocs, pickDocs, storeName, agencyForm } from './forms-kit.js';
 import { formVals } from './forms-vals.js';
+import { cleanText } from './slip-fields.js';
 import { layout, drawPages, printNow, PRINTING } from './forms-draw.js';
 import { noticeModel } from './notice-vals.js';
 import { drawNotice, overText } from './notice-draw.js';
@@ -46,9 +47,9 @@ export function formFits(form) {
   return new TextEncoder().encode(JSON.stringify(form)).length <= FORM_MAX_BYTES;
 }
 
-/** 값 글을 200자(글자 단위)까지로. */
+/** 값 글을 200자(글자 단위)까지로. 서버가 받지 않는 보이지 않는 글자(붙여 넣은 TAB 등)도 접수 몸처럼 다듬어요(설치 전 점검 PCSLIP-7). */
 const clip = (v) => {
-  const t = String(v == null ? '' : v);
+  const t = cleanText(String(v == null ? '' : v), true);
   const cs = Array.from(t);
   return cs.length > FORM_TEXT_MAX ? cs.slice(0, FORM_TEXT_MAX).join('') : t;
 };
@@ -213,11 +214,12 @@ export async function formNow(o) {
 
 /**
  * 인쇄 창(설계 5-5). input = {st, head, base, auto: {age, why}, place_id, carShort, mem, notice}.
- * mem(앞 인쇄 기억 {docs, age, place_id, storeOn}, 없으면 null)의 서식이 지금 상품 목록에 다 있으면 그때 고른 것으로 열어요
- * (전체 점검 F3-7, [접수]의 formNow와 같은 규칙).
+ * mem(앞 인쇄 기억 {docs, auto, age, place_id, storeOn}, 없으면 null)의 서식이 지금 상품 목록에 다 있으면 그때 고른 것으로 열어요
+ * (전체 점검 F3-7, [접수]의 formNow와 같은 규칙). auto는 그때 규칙이 고른 서식이에요: 사람이 바꾼 서식(auto와 다른 것)만 그대로 두고,
+ * 나머지는 지금 값의 규칙을 따라요(인쇄 뒤 보험을 넣으면 보험 신청서도 골라져 있게, 설치 전 점검 PCSLIP-X1).
  * base는 formVals에 넣을 값에서 연령·매장(who.store·who.phone)·storeOn·agencyForm을 뺀 것이에요.
  * notice(판매 ③-2 상담 값, notice-vals 입력)가 있으면 서식 목록 아래 견적서·안내장 체크 넷을 보이고 서식지 뒤에 같이 그려요.
- * 인쇄했으면 {docs, age, place_id, storeOn, input(그때 formVals 입력), form(약속 1-7 모양)}, 닫았으면 null
+ * 인쇄했으면 {docs, auto, age, place_id, storeOn, input(그때 formVals 입력), form(약속 1-7 모양)}, 닫았으면 null
  * (견적서·안내장만 인쇄했을 때도 null이에요: 서식지 인쇄 기억은 그대로, 설계 5-5-5).
  */
 export function openPrint(input) {
@@ -275,7 +277,10 @@ export function openPrint(input) {
       let storeOn = memOk ? mem.storeOn !== false : true;
       const manual = new Map();
       if (memOk) {
-        for (const row of listDocs(K.kit, stAt(input.st, age, auto)).rows) manual.set(row.key, mem.docs.includes(row.key));
+        for (const row of listDocs(K.kit, stAt(input.st, age, auto)).rows) {
+          const on = mem.docs.includes(row.key);
+          if (on !== mem.auto.includes(row.key)) manual.set(row.key, on);
+        }
       }
       let made = null;
       const today = kstDate();
@@ -380,7 +385,7 @@ export function openPrint(input) {
         const eps = nb ? nb.keys() : [];
         if (!docs.length && !eps.length) return;
         // 누른 때의 값을 찍어 둬요: 인쇄되는 것도, 돌려주는 기억도 이것이에요.
-        const snap = { docs, age, place_id: place, storeOn, input: made.vin, form: made.form };
+        const snap = { docs, auto: pickDocs(K.kit, made.st), age, place_id: place, storeOn, input: made.vin, form: made.form };
         const layer = printLayer();
         clear(layer);
         busy = true;

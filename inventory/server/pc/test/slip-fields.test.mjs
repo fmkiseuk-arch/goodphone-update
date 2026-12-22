@@ -157,6 +157,7 @@ test('summary_rows: 확인 한 장(가리지 않은 값), 일련번호 나중이
     ['주민번호', '900101-1000000'],
     ['상품', 'SK 이동 · 갤럭시 S25 256GB · 아이시 블루'],
     ['요금제', '5GX 프라임(T 우주)'],
+    ['보험', '없음'],
     ['결제', '할부24 · 선약24'],
     ['할부원금', '955,000원'],
     ['대리점', 'AB'],
@@ -200,22 +201,83 @@ test('summary_rows: 확인 한 장(가리지 않은 값), 일련번호 나중이
   assert.equal(F.summary(corp).find((r) => r[0] === '법인번호')[1], '900101-1000000');
 });
 
+// 설치 전 점검(PCSLIP-2 · 4 · 8): 접수하면 고칠 수 없으니, 저절로 골라진 보험 · 부가와 카드 · 유선 상품을 확인 한 장에 다 보여요.
+test('summary_ins_adds: 보험은 없어도 "없음"으로 보이고, 고른 부가는 한 줄이에요(PCSLIP-4)', () => {
+  const get = (body, k) => (F.summary(body).find((r) => r[0] === k) || [])[1];
+  const b = clone(FXC.base);
+  assert.equal(get(b, '보험'), '없음');
+  assert.equal(get(b, '부가'), undefined, '고른 부가가 없으면 줄이 없어요');
+  Object.assign(b.sale, { ins: '가상보험 파손', a1: '가상부가1', a3: '가상부가3' });
+  assert.equal(get(b, '보험'), '가상보험 파손');
+  assert.equal(get(b, '부가'), '가상부가1 · 가상부가3');
+  // 차례: 요금제 바로 뒤.
+  assert.deepEqual(F.summary(b).map((r) => r[0]).slice(4, 9), ['상품', '요금제', '보험', '부가', '결제']);
+  // 세컨도 같아요.
+  b.sale.sk = '세컨';
+  assert.equal(get(b, '보험'), '가상보험 파손');
+  b.sale.ins = '';
+  assert.equal(get(b, '보험'), '없음');
+});
+
+test('summary_card_row: 제휴카드 카드가는 할부원금 · 현금가 바로 뒤 한 줄, 없거나 유심만이면 없어요(PCSLIP-8)', () => {
+  const rowsOf = (body) => F.summary(body).filter((r) => ['결제', '할부원금', '현금가', '제휴카드'].includes(r[0]));
+  const b = clone(FXC.base);
+  Object.assign(b.sale, { price: 1000000, sup: 153000, ext: 200000, dc: '공시', cardAmt: 647000, P: 0 });
+  assert.equal(F.check(b), null, '바탕 몸이 검사를 지나야 이 시험이 뜻이 있어요');
+  assert.deepEqual(rowsOf(b), [['결제', '할부24 · 공시'], ['할부원금', '0원'], ['제휴카드', '647,000원(카드사 할부)']]);
+  Object.assign(b.sale, { pay: '현금', cardAmt: 600000, cash: 47000 });
+  assert.deepEqual(rowsOf(b), [['결제', '현금 · 공시'], ['현금가', '47,000원'], ['제휴카드', '600,000원(카드사 할부)']]);
+  b.deal.usim_only = true;
+  assert.deepEqual(rowsOf(b), [], '유심만: 자리만 채운 단말의 돈이에요');
+  const none = clone(FXC.base);
+  assert.equal(rowsOf(none).some((r) => r[0] === '제휴카드'), false);
+});
+
+test('summary_wired_rows: 유선은 TV · 셋톱 · TV2 · TV2 셋톱 · 결합 · 원스톱을 고른 것만 보여요(PCSLIP-2)', () => {
+  const w = clone(FXC.base);
+  w.sale = { ...clone(FXC.wired), dev: '인터넷+TV+TV+기타', benefit: '가상결합', a2: '가상TV 둘째', a3: '가상셋톱 둘째' };
+  const rows = F.summary(w);
+  const at = rows.findIndex((r) => r[0] === '요금제');
+  assert.deepEqual(rows.slice(at, at + 8), [
+    ['요금제', '광랜 500M'],
+    ['TV', 'B tv 이코노미'],
+    ['셋톱', '스마트3'],
+    ['TV2', '가상TV 둘째'],
+    ['TV2 셋톱', '가상셋톱 둘째'],
+    ['결합', '가상결합'],
+    ['원스톱', '적용'],
+    ['대리점', 'AB'],
+  ]);
+  for (const k of ['보험', '부가', '제휴카드']) assert.equal(rows.find((r) => r[0] === k), undefined, `유선에는 ${k} 줄이 없어요`);
+  // 인터넷만: 고르지 않은 것은 줄이 없어요.
+  const i = clone(FXC.base);
+  i.sale = { ...clone(FXC.wired), dev: '인터넷', ins: '', a1: '', chg: '' };
+  const keys = F.summary(i).map((r) => r[0]);
+  for (const k of ['TV', '셋톱', 'TV2', 'TV2 셋톱', '결합', '원스톱']) assert.ok(!keys.includes(k), k);
+  // 모바일에는 유선 줄이 없어요(부가1~3은 '부가' 한 줄).
+  const m = clone(FXC.base);
+  Object.assign(m.sale, { a1: '가상부가1', a2: '가상부가2', a3: '가상부가3', chg: '' });
+  const mk = F.summary(m).map((r) => r[0]);
+  for (const k of ['TV', '셋톱', 'TV2', 'TV2 셋톱', '결합', '원스톱']) assert.ok(!mk.includes(k), k);
+});
+
 test('sup_mark: 공시지원금을 손으로 고친 접수는 특이사항 맨 앞에 표시를 붙여요(전체 점검 CONSULT-15 · CALC-5)', () => {
+  const supMark = (note, e) => F.markNote(note, F.noteMarks(null, null, { sup: e }));
   const edit = { auto: 500000, now: 600000 };
   const mark = '[공시 고침: 자료 500,000원 → 600,000원]';
-  assert.equal(F.supMark('메모', edit), `${mark} 메모`);
-  assert.equal(F.supMark('', edit), mark);
-  assert.equal(F.supMark(`${mark} 메모`, edit), `${mark} 메모`, '두 번 붙이지 않아요');
+  assert.equal(supMark('메모', edit), `${mark} 메모`);
+  assert.equal(supMark('', edit), mark);
+  assert.equal(supMark(`${mark} 메모`, edit), `${mark} 메모`, '두 번 붙이지 않아요');
   // 서버 상한 500자(글자 수): 표시는 남기고 뒤를 잘라요. 두 칸짜리 글자도 반으로 자르지 않아요.
-  const long = F.supMark('가'.repeat(500), edit);
+  const long = supMark('가'.repeat(500), edit);
   assert.equal(Array.from(long).length, 500);
   assert.ok(long.startsWith(`${mark} 가`));
-  const wide = Array.from(F.supMark('\u{1F600}'.repeat(500), edit));
+  const wide = Array.from(supMark('\u{1F600}'.repeat(500), edit));
   assert.equal(wide.length, 500);
   assert.equal(wide[499], '\u{1F600}');
   // 고치지 않았으면 받은 글 그대로
-  assert.equal(F.supMark('메모', null), '메모');
-  assert.equal(F.supMark('', null), '');
+  assert.equal(supMark('메모', null), '메모');
+  assert.equal(supMark('', null), '');
   // 확인 한 장의 경고 줄
   assert.equal(F.supWarn(edit), '공시지원금을 직접 고쳤어요: 자료 500,000원 → 600,000원');
   assert.equal(F.supWarn(null), '');
@@ -233,9 +295,95 @@ test('sup_mark: 공시지원금을 손으로 고친 접수는 특이사항 맨 �
   assert.equal(F.supWarn(null, '가'.repeat(500)), '', '고치지 않았으면 자를 것도 없어요');
   // 접수 몸에 넣어도 검사는 그대로 통과하고 확인 한 장 특이사항에 보여요
   const body = clone(FXC.base);
-  body.deal.note = F.supMark('메모', edit);
+  body.deal.note = supMark('메모', edit);
   assert.equal(F.check(body), null);
   assert.equal(F.summary(body).find((r) => r[0] === '특이사항')[1], `${mark} 메모`);
+});
+
+// 설치 전 점검(PCSLIP-2 · 8): 장부에 자리가 없어 말없이 빠지던 것(유선 추가판매 글 · TV2 셋톱, 제휴카드 카드가)을 특이사항 맨 앞에 붙여요.
+test('note_marks: 유선 추가판매 · TV2 셋톱, 제휴카드 카드가 표시를 만들어요(유심만 · 다른 상품에는 안 붙어요)', () => {
+  const w = { ...clone(FXC.wired), dev: '인터넷+TV+TV+기타', a2: '가상TV 둘째', a3: '가상셋톱 둘째' };
+  const deal = clone(FXC.base.deal);
+  assert.deepEqual(F.noteMarks(w, deal, { wextra: '인터넷 전화 2회선' }), ['[추가판매: 인터넷 전화 2회선]', '[TV2 셋톱: 가상셋톱 둘째]']);
+  assert.deepEqual(F.noteMarks(clone(FXC.wired), deal, { wextra: '' }), [], '추가판매 · TV2 셋톱이 없는 유선');
+  assert.deepEqual(F.noteMarks(clone(FXC.wired), deal, {}), []);
+  // 붙여 넣은 TAB · 조절 글자는 서버가 거절해서 다듬어요. 앞뒤 빈칸도 빼요.
+  assert.deepEqual(F.noteMarks(clone(FXC.wired), deal, { wextra: ' 추가TV\t2대\u0007 ' }), ['[추가판매: 추가TV 2대]']);
+  assert.deepEqual(F.noteMarks(clone(FXC.wired), deal, { wextra: ' \t ' }), [], '빈칸뿐인 글');
+  // 모바일 · 세컨: 제휴카드 카드가. 추가판매 글이 남아 있어도(유선에서 넘어옴) 붙지 않고, 부가3은 TV2 셋톱이 아니에요.
+  const m = { ...clone(FXC.base.sale), cardAmt: 647000, a3: '가상부가3' };
+  assert.deepEqual(F.noteMarks(m, deal, { wextra: '남은 글' }), ['[제휴카드 카드가 647,000원]']);
+  assert.deepEqual(F.noteMarks({ ...m, sk: '세컨' }, deal, {}), ['[제휴카드 카드가 647,000원]']);
+  assert.deepEqual(F.noteMarks({ ...m, cardAmt: 0 }, deal, {}), []);
+  assert.deepEqual(F.noteMarks(m, { ...deal, usim_only: true }, {}), [], '유심만: 단말 돈을 보내지 않아요');
+  // 유선은 유심만이 켜진 채 남아 있어도 그대로 붙어요(유선에는 유심만 칸이 없어요).
+  assert.deepEqual(F.noteMarks(w, { ...deal, usim_only: true }, { wextra: '홈케어' }), ['[추가판매: 홈케어]', '[TV2 셋톱: 가상셋톱 둘째]']);
+  // 공시 고침이 맨 앞이에요.
+  assert.deepEqual(F.noteMarks(m, deal, { sup: { auto: 500000, now: 600000 } }),
+    ['[공시 고침: 자료 500,000원 → 600,000원]', '[제휴카드 카드가 647,000원]']);
+  assert.deepEqual(F.noteMarks(null, null, null), []);
+});
+
+test('note_mark: 표시들을 특이사항 맨 앞에 한 번만 붙이고 500자에 맞춰 뒤를 잘라요', () => {
+  const marks = ['[추가판매: 인터넷 전화 2회선]', '[TV2 셋톱: 가상셋톱 둘째]'];
+  const head = marks.join(' ');
+  assert.equal(F.markNote('메모', marks), `${head} 메모`);
+  assert.equal(F.markNote('', marks), head);
+  assert.equal(F.markNote('첫 줄\n둘째 줄', marks), `${head} 첫 줄\n둘째 줄`, '적은 줄은 그대로');
+  assert.equal(F.markNote('메모', []), '메모', '표시가 없으면 받은 글 그대로');
+  assert.equal(F.markNote('', []), '');
+  // 두 번 붙지 않아요: 이미 붙은 글 · 하나만 붙은 글 · 차례가 다른 글.
+  assert.equal(F.markNote(`${head} 메모`, marks), `${head} 메모`);
+  assert.equal(F.markNote(head, marks), head);
+  assert.equal(F.markNote(`${marks[1]} 메모`, marks), `${head} 메모`);
+  assert.equal(F.markNote(`${marks[1]} ${marks[0]} 메모`, marks), `${head} 메모`);
+  assert.equal(F.markNote('메모', ['', marks[0]]), `${marks[0]} 메모`, '빈 표시는 건너뛰어요');
+  // 서버 상한 500자(글자 수): 표시는 남기고 뒤를 잘라요. 두 칸짜리 글자도 반으로 자르지 않아요.
+  const long = F.markNote('가'.repeat(500), marks);
+  assert.equal(Array.from(long).length, 500);
+  assert.ok(long.startsWith(`${head} 가`));
+  const wide = Array.from(F.markNote('\u{1F600}'.repeat(500), marks));
+  assert.equal(wide.length, 500);
+  assert.equal(wide[499], '\u{1F600}');
+  // '='처럼 장부가 셈으로 읽는 글자로 시작하지 않아요: 표시는 늘 '['로 시작해요.
+  const odd = F.markNote('=1+1', F.noteMarks(clone(FXC.wired), {}, { wextra: '=SUM(A1)' }));
+  assert.equal(odd, '[추가판매: =SUM(A1)] =1+1');
+  for (const x of ['=1', '+1', '-1', '@a']) assert.equal(F.noteMarks(clone(FXC.wired), {}, { wextra: x })[0][0], '[');
+  // 접수 몸에 넣어도 검사는 그대로 통과하고 확인 한 장 특이사항에 보여요.
+  const body = clone(FXC.base);
+  body.sale = clone(FXC.wired);
+  body.deal.note = F.markNote('메모', marks);
+  assert.equal(F.check(body), null);
+  assert.equal(F.summary(body).find((r) => r[0] === '특이사항')[1], `${head} 메모`);
+});
+
+test('mark_warn: 표시를 붙이느라 특이사항 끝이 잘리면 몇 자인지 알려요(공시 고침이 있으면 그 줄에 붙여요)', () => {
+  const card = '[제휴카드 카드가 647,000원]';
+  const over = Array.from(card).length + 1;
+  const say = (n) => `특이사항 맨 앞에 표시를 붙이느라 끝 ${n}자가 잘렸어요. 특이사항을 줄여 주세요.`;
+  assert.equal(F.markWarn('가'.repeat(500), [card]), say(over));
+  assert.equal(F.markWarn('가'.repeat(501 - over), [card]), say(1));
+  assert.equal(F.markWarn('가'.repeat(500 - over), [card]), '', '딱 500자면 잘리지 않아요');
+  assert.equal(F.markWarn('메모', [card]), '');
+  assert.equal(F.markWarn('가'.repeat(500), []), '', '표시가 없으면 자를 것도 없어요');
+  // 공시 고침과 제휴카드가 같이 붙으면 둘 다 센 글자 수예요.
+  const sup = { auto: 500000, now: 600000 };
+  const both = ['[공시 고침: 자료 500,000원 → 600,000원]', card];
+  const n = Array.from(both.join(' ')).length + 1;
+  assert.equal(F.supWarn(sup, '가'.repeat(500), both),
+    `공시지원금을 직접 고쳤어요: 자료 500,000원 → 600,000원 · 이 표시를 붙이느라 특이사항 끝 ${n}자가 잘렸어요. 특이사항을 줄여 주세요.`);
+  assert.equal(F.supWarn(sup, '메모', both), '공시지원금을 직접 고쳤어요: 자료 500,000원 → 600,000원');
+  assert.equal(F.supWarn(null, '가'.repeat(500), [card]), '');
+});
+
+test('usim_ins_warn: 유심만 접수에 보험이 들어가면 알려요(막지도 빼지도 않아요, PCSLIP-4)', () => {
+  const sale = { ...clone(FXC.base.sale), ins: '가상보험 파손' };
+  assert.equal(F.usimInsWarn(sale, { usim_only: true }), '유심만 접수인데 보험(가상보험 파손)이 들어가요. 아니면 상담에서 보험을 빼 주세요');
+  assert.equal(F.usimInsWarn(sale, { usim_only: false }), '');
+  assert.equal(F.usimInsWarn({ ...sale, ins: '' }, { usim_only: true }), '');
+  // 유선의 ins 칸은 TV예요. 유심만이 켜진 채 남아 있어도 알리지 않아요.
+  assert.equal(F.usimInsWarn(clone(FXC.wired), { usim_only: true }), '');
+  assert.equal(F.usimInsWarn(null, null), '');
 });
 
 test('summary_usim_only: 유심만이면 자리만 채운 단말·색상·결제 금액 줄이 없어요(전체 점검 SLIP-1)', () => {
@@ -250,6 +398,12 @@ test('summary_usim_only: 유심만이면 자리만 채운 단말·색상·결제
   assert.equal(get('할부원금'), undefined);
   assert.equal(get('현금가'), undefined);
   assert.equal(get('요금제'), '5GX 프라임(T 우주)', '요금제 줄은 그대로');
+  // 보험 · 부가는 유심만이어도 장부에 들어가요(자급제 단말이면 보험을 들 수 있어요): 보이기만 해요(설치 전 점검 PCSLIP-4).
+  assert.equal(get('보험'), '없음');
+  const v = clone(u);
+  Object.assign(v.sale, { ins: '가상보험 파손', a1: '가상부가1' });
+  assert.equal((F.summary(v).find((r) => r[0] === '보험') || [])[1], '가상보험 파손');
+  assert.equal((F.summary(v).find((r) => r[0] === '부가') || [])[1], '가상부가1');
   assert.equal(get('대리점'), 'AB');
   assert.equal(get('전 통신사'), 'KT');
   assert.equal(get('일련번호'), '유심만(eSIM)', '일련번호 줄은 그대로');
@@ -817,4 +971,27 @@ test('screen_wiring_4: 지운 자리에 머묾 · 인쇄 값 뺌 끝난 줄 · �
   assert.ok(slip.includes("const FORM_DROPPED = '인쇄 값은 서버가 받지 않아 빼고 접수했어요. 이 접수는 서식지 다시 인쇄가 안 돼요';"), '끝난 칸의 인쇄 값 뺌 글');
   assert.ok(slip.includes('...(SL.formDrop ? [FORM_DROPPED] : [])') && !slip.includes('FORM_LOST[1]'), '끝난 칸에는 확인 한 장의 지금 글을 쓰지 않아요');
   assert.match(slip, /function noticeOf\(fi\) \{[^}]*supEdit: supEditOf\(cur\.getSale\(\)\),/, '견적서·안내장에 공시 고침을 넘겨요');
+  // 설치 전 점검 PCSLIP-7: 인쇄에 넘기는 유심도 접수 몸처럼 다듬어요(보이지 않는 글자).
+  assert.match(slip, /function noticeOf\(fi\) \{[^}]*usim: F\.cleanText\(SL\.deal\.usim\),/, '견적서·안내장에 다듬은 유심을 넘겨요');
+  assert.match(slip, /function printBase\(fi\) \{[\s\S]*?usim: F\.cleanText\(d\.usim\) \},/, '서식지에 다듬은 유심을 넘겨요');
+});
+
+// 설치 전 점검(PCSLIP-2 · 4 · 8): 특이사항 맨 앞 표시 · 유심만 보험 알림 · 유선 추가판매 갈고리를 PC와 앱이 똑같이 쓰는지 소스로 고정해요
+// (움직임은 pc.e2e.cjs · ui.e2e.cjs가 봐요).
+test('screen_wiring_5: 특이사항 맨 앞 표시 · 유심만 보험 알림 · 추가판매 갈고리(PC와 앱)', () => {
+  const read = (f) => fs.readFileSync(new URL(f, import.meta.url), 'utf8');
+  for (const [name, slip, consult] of [
+    ['PC', read('../view-slip.js'), read('../view-consult.js')],
+    ['앱', read('../../../app/ui/inv/slip.js'), read('../../../app/ui/inv/consult.js')],
+  ]) {
+    for (const need of [
+      'F.noteMarks(sale, SL.deal, { sup: sentSupOf(sale), wextra: wextraOf(sale) })',
+      'deal.note = F.markNote(deal.note, marksOf(sale));',
+      'F.supWarn(sentSupOf(SL.body.sale), SL.deal.note, marks)',
+      'F.markWarn(SL.deal.note, marks)',
+      'F.usimInsWarn(SL.body.sale, SL.deal)',
+      'const wextraMoved = wextraOf(sale) !== SL.wextra;',
+    ]) assert.ok(slip.includes(need), `${name} 접수 칸: ${need}`);
+    assert.ok(consult.includes("wextra: () => (lastQW && lastQW.cur && lastQW.cur.wextra) || '',"), `${name} 상담: 추가판매 갈고리`);
+  }
 });

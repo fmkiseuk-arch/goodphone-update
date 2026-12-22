@@ -2578,6 +2578,12 @@ async function main() {
     const addrNow = await sp.locator('#slip-cust-addr').inputValue();
     check(addrNow === '[01234] 가상시 가상구 가상로 12 (가상동, 가상아파트)', `주소 찾기로 넣은 택배주소: ${addrNow}`);
     check(await sp.evaluate(() => document.activeElement && document.activeElement.id === 'slip-cust-addr'), '주소를 넣은 뒤 택배주소 칸에 초점이 없어요');
+    // addr_box_readable(설치 전 점검 PCSLIP-6): 찾은 주소를 보면서 동·호수를 이어 적게, 택배주소 칸은 한 줄을 다 써요.
+    const addrView = sp.viewportSize();
+    await sp.setViewportSize({ width: 1366, height: 768 });
+    const addrBox = await sp.locator('#slip-cust-addr').evaluate(e => ({ w: e.clientWidth, need: e.scrollWidth }));
+    check(addrBox.w >= 300 && addrBox.need <= addrBox.w, `택배주소 칸이 좁아 찾은 주소가 잘려 보여요: ${JSON.stringify(addrBox)}`);
+    await sp.setViewportSize(addrView);
     for (let i = 0; i < 40 && !ap2.isClosed(); i++) await sp.waitForTimeout(50);
     check(ap2.isClosed(), '주소를 고른 뒤 주소 창이 닫히지 않았어요');
     await staff.context.unroute(DAUM_JS);
@@ -3318,7 +3324,7 @@ async function main() {
     check(ledgerRows[2]['판매자'] === '직원가' && ledgerRows[2]['고객명'] === '손님넷', '개통실 접수의 장부 판매자가 고른 사람이 아니에요');
 
     // 판매 ② [내 접수]·[접수](설계 5-4): 손님 값은 가리지 않고 그대로(사장님 결정 2026-12-19), 고치기·취소 단추는 어디에도 없어요.
-    step = '12-6. 판매 ② 목록: my_slips_lists_mine_only · staff_has_no_resend · detail_is_open · no_edit_or_cancel_buttons · office_list_stuck_first · office_stuck_shows_reason · detail_opens_once · late_list_answer_ignored · admin_resend_button_only_for_unsent';
+    step = '12-6. 판매 ② 목록: my_slips_lists_mine_only · staff_has_no_resend · detail_is_open · detail_warnings_readable · no_edit_or_cancel_buttons · office_list_stuck_first · office_stuck_shows_reason · stuck_says_no_hand_typing · detail_opens_once · late_list_answer_ignored · admin_resend_button_only_for_unsent · resend_says_not_yet · toast_replaces_older';
     // 장부가 막힌 채 개통실이 하나 더 접수 → 10분 넘게 지나면 '못 넣음'(stuck).
     await server.command('ledger fail ledger_busy 1000');
     await ofs.locator('.slip-done').getByRole('button', { name: '새 상담', exact: true }).click();
@@ -3339,6 +3345,18 @@ async function main() {
       const labels = await p.locator('section.slips button, dialog.slip-detail button').allTextContents();
       check(labels.length > 0 && !labels.some(t => /고치기|취소|삭제/.test(t)), `${where}에 고치기·취소·삭제 단추가 있어요: ${labels.join('/')}`);
     };
+    // detail_warnings_readable(설치 전 점검 PCSLIP-1): 상세 창의 경고는 한 줄씩 글로 보여요(경고 줄 수 = 서버가 준 경고 수). 전에는
+    // 그 자리에 '[object HTMLParagraphElement],…nullnull' 글이 보여서 PC에서 경고를 읽을 수 없었어요.
+    const detailReadable = async (p, d, where) => {
+      const no = ((await d.locator('h2').textContent()) || '').replace(/^접수 /, '');
+      const got = await p.evaluate(async n => (await (await fetch(`/pc/api/slips/${encodeURIComponent(n)}`, { cache: 'no-store' })).json()).slip, no);
+      const want = got.warn.length + (got.ledger.missing.length ? 1 : 0) + (got.dup_of ? 1 : 0);
+      const text = await d.innerText();
+      check(got.warn.some(w => w.includes('장부 이름이 없어서')) && !got.price, `시험 준비: ${where}에서 연 접수에 이름표 경고가 없거나 단가표 값이 있어요`);
+      check(!/\[object/.test(text) && !/(^|\n)(null)+(\n|$)/.test(text), `${where} 상세에 [object …]나 null 글이 보여요: ${text.split('\n').filter(l => /\[object|null/.test(l)).join(' / ').slice(0, 160)}`);
+      check(text.includes('장부 이름이 없어서') && (await d.locator('p.cs-warn').count()) === want,
+        `${where} 상세의 경고 줄이 ${await d.locator('p.cs-warn').count()}개예요(${want}개여야 해요)`);
+    };
     // my_slips_lists_mine_only: 직원은 자기가 누른 접수만(개통실이 직원가 이름으로 낸 것은 아니에요).
     await sp.goto(`${base}/pc/#myslips`);
     const myRows = sp.locator('table.slips tbody tr');
@@ -3350,6 +3368,19 @@ async function main() {
     check(myText.includes('장부에 들어갔어요'), '[내 접수]에 장부 상태가 없어요');
     // staff_has_no_resend
     check((await sp.getByRole('button', { name: '다시 넣기' }).count()) === 0, '직원 [내 접수]에 [다시 넣기]가 있어요');
+    // 못 넣은 줄이 있어도 직원에게는 '손으로 적지 마세요'(개통실의 일)를 보이지 않아요: 못 넣은 줄 하나를 흉내 내요.
+    await sp.route('**/pc/api/slips/mine', async r => {
+      const resp = await r.fetch();
+      const j = await resp.json();
+      j.rows[0].ledger = { ...j.rows[0].ledger, state: 'stuck', row: null };
+      await r.fulfill({ response: resp, json: j });
+    });
+    await sp.locator('section.slips').getByRole('button', { name: '새로 보기' }).click();
+    await myRows.first().filter({ hasText: '장부에 못 넣었어요. 개통실에 알려 주세요' }).waitFor();
+    check(!(await sp.locator('section.slips').textContent()).includes('손으로 적지 마세요'), '직원 [내 접수]에 개통실 알림(손으로 적지 마세요)이 보여요');
+    await sp.unroute('**/pc/api/slips/mine');
+    await sp.locator('section.slips').getByRole('button', { name: '새로 보기' }).click();
+    await myRows.first().filter({ hasText: '장부에 들어갔어요' }).waitFor();
     // detail_is_open: 맨 위(새것) = 손님둘. 창에는 손님 값 그대로와 처음 입력 기록 안내.
     await myRows.first().locator('button.link').click();
     const det = sp.locator('dialog.slip-detail');
@@ -3358,6 +3389,7 @@ async function main() {
     check(detText.includes('판매사가 처음 입력한 기록이에요. 장부에서 고친 값과 다를 수 있어요.'), '상세에 처음 입력 기록 안내가 없어요');
     check(detText.includes('손님둘') && detText.includes('010-2222-3333') && detText.includes('3000000'), '상세에 손님 값이 그대로 보이지 않아요');
     check(!detText.includes('손*둘') && !detText.includes('****'), '상세에 가린 손님 값이 남았어요');
+    await detailReadable(sp, det, '직원 [내 접수]');
     // first_record_wraps(전체 점검 SLIP-12): 처음 입력 기록의 값 칸은 줄바꿈을 살리고 긴 글을 칸 안에서 접어요(가로로 밀리지 않게).
     const firstTd = det.locator('table.slip-first td');
     check((await firstTd.count()) > 0, '상세에 처음 입력한 기록 표가 없어요');
@@ -3380,13 +3412,21 @@ async function main() {
     check((await page.getByRole('button', { name: '다시 넣기' }).count()) === 0, '개통실(관리자 아님)에 [다시 넣기]가 있어요');
     await noEdit(page, '[접수] 목록');
     // office_stuck_shows_reason: 개통실 목록의 못 넣은 줄은 까닭을 보여요(직원 글 '개통실에 알려 주세요'가 아니에요).
-    check(top.includes('장부에 못 넣었어요 · 판매 장부가 바빠요') && !top.includes('개통실에 알려 주세요'), `[접수] 못 넣은 줄에 까닭이 없어요: ${top}`);
+    // 10분 넘게 '바빠요'면 장부 칸이 값을 거절하는 것일 수 있어서 볼 곳(드롭다운 · 보호된 칸)을 알려요(설치 전 점검 SRVSLIP-1).
+    check(top.includes('장부에 못 넣었어요 · 장부가 값을 받지 않는 것 같아요') && top.includes('드롭다운') && !top.includes('개통실에 알려 주세요'),
+      `[접수] 못 넣은 줄에 까닭이 없어요: ${top}`);
+    // stuck_says_no_hand_typing(설치 전 점검 SRVSLIP-2): 못 넣은 접수를 장부에 손으로 적으면 풀린 뒤 서버가 또 넣어 같은 손님이 두 줄이 돼요.
+    // 못 넣은 것이 있는 동안 표 바로 위에 한 줄로 알려요.
+    const handText = '장부에 손으로 적지 마세요. 풀리면 서버가 저절로 넣어요.';
+    check((await page.locator('section.slips p:has(+ .scroll)').allTextContents()).join('|') === handText,
+      `못 넣은 접수가 있는데 표 위에 '손으로 적지 마세요'가 없어요: ${(await page.locator('section.slips p').allTextContents()).join('|')}`);
     // detail_opens_once: 접수번호를 빨리 두 번 눌러도 상세 창은 하나예요.
     await offRows.first().locator('button.link').dblclick();
     const offOnce = page.locator('dialog.slip-detail');
     await offOnce.first().waitFor();
     await page.evaluate(() => new Promise(ok => setTimeout(ok, 600)));
     check((await offOnce.count()) === 1, `접수번호를 두 번 누르니 상세 창이 ${await offOnce.count()}개 떠요`);
+    await detailReadable(page, offOnce, '개통실 [접수]');
     await offOnce.getByRole('button', { name: '닫기' }).click();
     await offOnce.waitFor({ state: 'detached' });
     // late_list_answer_ignored: 31일 답이 늦게 와도 그 뒤에 고른 7일 목록을 덮지 않아요.
@@ -3434,10 +3474,29 @@ async function main() {
     await admRows.first().waitFor();
     check((await adm.page.getByRole('button', { name: '다시 넣기' }).count()) === 1, '[다시 넣기]가 못 넣은 접수 하나에만 있지 않아요');
     check((await admRows.first().getByRole('button', { name: '다시 넣기' }).count()) === 1, '[다시 넣기]가 못 넣은 줄에 없어요');
+    check((await adm.page.locator('section.slips').textContent()).includes(handText), '관리자 [접수]에 손으로 적지 말라는 줄이 없어요');
+    // resend_says_not_yet(설치 전 점검 SRVSLIP-5): 또 못 넣었으면 알림도 표와 같은 까닭을 말해요. 관리자에게 '개통실에 알려 주세요'라고
+    // 하지 않고, 아직 보내는 중일 수 있으니(서버는 6초까지만 기다려요) 못 넣었다고 단정하지 않아요.
+    await admRows.first().getByRole('button', { name: '다시 넣기' }).click();
+    const admToast = adm.page.locator('.toast');
+    await admToast.waitFor();
+    const notYet = (await admToast.textContent()) || '';
+    check(notYet.includes(' · 아직 장부에 안 들어갔어요 · 장부가 값을 받지 않는 것 같아요.') && notYet.endsWith('확인해 주세요. 30초쯤 뒤 목록을 다시 봐 주세요'),
+      `다시 넣지 못한 알림 글이 달라요: ${notYet}`);
+    check(!notYet.includes('개통실에 알려 주세요') && !notYet.includes('못 넣었어요'), `관리자의 [다시 넣기] 알림이 직원 글이에요: ${notYet}`);
     await server.command('ledger fail ledger_busy 0');
     await admRows.first().getByRole('button', { name: '다시 넣기' }).click();
     await adm.page.locator('table.slips tbody tr', { hasText: '손님다섯' }).filter({ hasText: '장부에 들어갔어요' }).waitFor();
     check((await adm.page.getByRole('button', { name: '다시 넣기' }).count()) === 0, '다시 넣은 뒤에도 [다시 넣기]가 있어요');
+    check(!(await adm.page.locator('section.slips').textContent()).includes(handText), '장부에 다 들어갔는데 표 위에 손으로 적지 말라는 줄이 남았어요');
+    // toast_replaces_older(설치 전 점검 SRVSLIP-X2): 4초 안에 알림이 또 나면 앞 알림을 치워요(같은 자리에 겹쳐 그려져 두 글이 섞였어요).
+    const toasts = await adm.page.evaluate(async () => {
+      const { toast } = await import('/pc/dom.js');
+      toast('가상 알림 하나: 먼저 뜬 조금 더 긴 글이에요');
+      toast('가상 알림 둘');
+      return [...document.querySelectorAll('.toast')].map(t => t.textContent);
+    });
+    check(toasts.join('|') === '가상 알림 둘', `알림 둘이 겹쳐 보여요: ${toasts.join('|')}`);
     await closeChecked(adm.context, adm.page, '접수 관리자');
     step = '12-6-0. 판매 ② 목록(실무자 점검 UX-6): list_reloads_itself · keeps_filter_on_reload · as_of_text · no_reload_under_detail · quiet_fail_keeps_table · resend_focus_kept · no_reload_while_resending · no_reload_while_selected · no_reload_while_pressed · no_reload_while_aiming';
     {
@@ -3559,7 +3618,7 @@ async function main() {
       await upRedrawn();
       check(await upResend.isDisabled(), '답을 기다리는 중인데 새로 그린 [다시 넣기]가 눌려요');
       upRelease();
-      await up.getByText('접수 가상접수-1 · 장부에 넣는 중이에요', { exact: true }).waitFor();
+      await up.getByText('접수 가상접수-1 · 아직 장부에 안 들어갔어요. 30초쯤 뒤 목록을 다시 봐 주세요', { exact: true }).waitFor();
       await up.waitForFunction(() => {
         const b = document.querySelector('table.slips button.slip-resend');
         return b !== null && !b.disabled;
@@ -3767,7 +3826,7 @@ async function main() {
     check((await fp1.locator('dialog.ask').count()) === 0, '접수한 뒤 다음 상품인데 앞 인쇄 기억으로 물었어요');
     check(!fpErr, `다음 상품 접수가 막혔어요: ${fpErr}`);
     await fpSlip.locator('.slip-sum').waitFor();
-    step = '12-10. 판매 ③ 다시 인쇄: reprint_from_my_slips · reprint_from_office · no_form_note';
+    step = '12-10. 판매 ③ 다시 인쇄: reprint_from_my_slips · detail_opens_at_top · reprint_from_office · no_form_note';
     // reprint_from_my_slips: 직원 [내 접수] → 방금 접수(손님서식) 열기 → [서식지 다시 인쇄] → 접수 때 값(바꾼 요금제)으로 2장.
     await fp1.evaluate(() => { location.hash = '#myslips'; });
     const rpRows = fp1.locator('table.slips tbody tr');
@@ -3777,6 +3836,11 @@ async function main() {
     const rpDet = fp1.locator('dialog.slip-detail');
     await rpDet.waitFor();
     check((await rpDet.locator('.slip-no-form').count()) === 0, '인쇄 값이 있는 접수에 "다시 인쇄할 값이 없어요"가 보여요');
+    await detailReadable(fp1, rpDet, '인쇄 값이 있는 접수의 직원');
+    // detail_opens_at_top(설치 전 점검 PCSLIP-5): 상세 창은 맨 위(접수번호)부터 보여요. 전에는 맨 아래 [서식지 다시 인쇄]에 커서가 가서
+    // 창이 밑으로 내려간 채 열리고, Enter 한 번에 다시 인쇄가 됐어요.
+    const rpTop = await rpDet.evaluate(d => ({ top: d.scrollTop, on: document.activeElement ? `${document.activeElement.tagName}.${document.activeElement.className}` : '' }));
+    check(rpTop.top === 0 && !rpTop.on.includes('slip-reprint'), `접수 상세가 맨 위에서 열리지 않아요(내려간 만큼 ${rpTop.top} · 커서 ${rpTop.on})`);
     const rpBefore = await fp1.evaluate(() => window.__gp_prints);
     await rpDet.getByRole('button', { name: '서식지 다시 인쇄' }).click();
     await fp1.waitForFunction(n => window.__gp_prints === n + 1, rpBefore);
@@ -3875,6 +3939,7 @@ async function main() {
     await page.locator('table.slips tbody tr', { hasText: fpNo }).locator('button.link').click();
     const ofDet = page.locator('dialog.slip-detail');
     await ofDet.waitFor();
+    await detailReadable(page, ofDet, '인쇄 값이 있는 접수의 개통실');
     await ofDet.getByRole('button', { name: '서식지 다시 인쇄' }).click();
     await page.waitForFunction(() => window.__gp_prints === 1);
     const ofPlan = await rpAt(page, 'SKT_NEW', '340px', '350px');
@@ -4238,7 +4303,7 @@ async function main() {
     await closeChecked(pa.context, pa.page, '서식지 받는 중 관리자');
     check(soft.length === 0, `마지막 점검 고침 ${soft.length}개가 틀려요: ${soft.join(' | ')}`);
 
-    step = '12-14. 판매 ③ 전체 점검: reprint_keeps_choices(F3-7) · options_locked_while_opening(F3-5) · check_failed_asks(F3-6)';
+    step = '12-14. 판매 ③ 전체 점검: reprint_keeps_choices(F3-7) · reprint_adds_needed_form · print_store_differs_asks · kept_print_uses_slip_store · options_locked_while_opening(F3-5) · check_failed_asks(F3-6)';
     // reprint_keeps_choices: 보험 서식을 빼고 인쇄 → 요금제를 바꿔 [접수] '달라요' → [서식지 다시 인쇄]에도 보험 서식이 빠진 채예요.
     const kp = await fpOpen();
     await pickQuote(kp);
@@ -4284,6 +4349,107 @@ async function main() {
     check((await kp.locator('section.slip .slip-sum').textContent()).includes('인쇄 값을 붙이지 못해 빼고 보내요'), '인쇄 값을 못 받아 뺐는데 확인 한 장에 알리는 줄이 없어요');
     await kp.unroute('**/pc/api/forms/kit*');
     await kp.close();
+    // reprint_adds_needed_form(설치 전 점검 PCSLIP-X1): 보험 없이 인쇄한 뒤 보험을 넣으면 [서식지 다시 인쇄]가 새로 필요한 보험 신청서를
+    // 골라 둬요(판매사가 손으로 뺀 서식은 위처럼 빠진 채예요). 다시 인쇄하면 [접수]가 더 묻지 않고, 두 서식이 접수에 붙어요.
+    const kx = await fpOpen();
+    await pickQuote(kx);
+    await kx.locator('#ins').selectOption('');
+    await kx.locator('#csResult .cs-opt strong').first().waitFor();
+    await fpBtn(kx).click();
+    const kxDlg = kx.locator('dialog.fp-dlg');
+    const kxIns = kxDlg.locator('.fp-doc', { hasText: '보험 신청서 (시험)' }).locator('input[type=checkbox]');
+    await kxDlg.getByRole('button', { name: '인쇄 (1장)' }).waitFor();
+    await printAll(kx);
+    await kxDlg.waitFor({ state: 'detached' });
+    await kx.locator('#ins').selectOption({ index: 1 });
+    await slipTry(kx, '손님보험추가');
+    const kxAsk = kx.locator('dialog.ask', { hasText: '인쇄한 서식지와 달라요' });
+    await kxAsk.waitFor();
+    check(((await kxAsk.textContent()) || '').includes('보험'), `보험을 넣은 뒤 물음 글: ${await kxAsk.textContent()}`);
+    await kxAsk.getByRole('button', { name: '서식지 다시 인쇄' }).click();
+    await kxDlg.locator('.fp-doc').first().waitFor();
+    check(await kxIns.isChecked(), '[서식지 다시 인쇄]에 새로 필요한 보험 신청서가 골라져 있지 않아요');
+    await kxDlg.getByRole('button', { name: '인쇄 (2장)' }).waitFor();
+    await kx.evaluate(() => { window.__gp_prints = 0; });
+    await printAll(kx);
+    await kxDlg.waitFor({ state: 'detached' });
+    let kxBody = null;
+    await kx.route('**/pc/api/slips', r => {
+      if (r.request().method() !== 'POST') return r.continue();
+      kxBody = r.request().postDataJSON();
+      return r.fulfill({ status: 400, contentType: 'application/json',
+        body: JSON.stringify({ error: { code: 'bad_request', message: '시험이라 받지 않아요' } }) });
+    });
+    await kx.locator('section.slip').getByRole('button', { name: '접수', exact: true }).click();
+    await kx.locator('section.slip .slip-sum').getByRole('button', { name: '접수 확정' }).click();
+    await kx.locator('section.slip .slip-err', { hasText: '시험이라 받지 않아요' }).waitFor();
+    check(!!kxBody && !!kxBody.form && kxBody.form.docs.join() === 'SKT_NEW,SKT_INS', `다시 인쇄한 서식이 접수에 붙지 않았어요: ${kxBody && JSON.stringify(kxBody.form && kxBody.form.docs)}`);
+    await kx.close();
+    // print_store_differs_asks(설치 전 점검 PCSLIP-3): 개통실이 매장을 고르기 전에 인쇄하면 인쇄 창의 기본 매장으로 찍혀요. 접수 매장이
+    // 다르면 [접수] 때 '매장'으로 묻고, [서식지 다시 인쇄]는 접수 매장으로 열어요. 인쇄하지 않고 닫으면 또 묻고, 그 매장으로 다시
+    // 인쇄하면 더 묻지 않아요.
+    const op = await page.context().newPage();
+    op.on('pageerror', e => errors.push(`pageerror: ${e.message}`));
+    await op.goto(`${base}/pc/#consult`);
+    await op.evaluate(() => {
+      window.__gp_prints = 0;
+      window.print = () => { window.__gp_prints += 1; };
+    });
+    await pickQuote(op);
+    await fpBtn(op).click();
+    const opDlg = op.locator('dialog.fp-dlg');
+    const opStore = () => opDlg.locator('#fp-store').evaluate(e => e.selectedOptions[0].textContent);
+    await opDlg.locator('.fp-doc').first().waitFor();
+    check((await opStore()) !== '다산', '시험 준비: 인쇄 창의 기본 매장이 이미 다산이에요');
+    await printAll(op);
+    await opDlg.waitFor({ state: 'detached' });
+    const opSlip = op.locator('section.slip');
+    const opGo = opSlip.getByRole('button', { name: '접수', exact: true });
+    await opGo.click();
+    await op.locator('#slip-as-place').selectOption({ label: '다산' });
+    await op.locator('#slip-as-seller').selectOption('직원가');
+    await op.locator('#slip-cust-name').fill('손님매장');
+    await op.locator('#slip-cust-phone').fill('010-2222-3333');
+    await op.locator('#slip-cust-rrn').fill('900101-1000000');
+    await op.locator('#slip-deal-agency').selectOption('AB');
+    await opSlip.getByRole('button', { name: '일련번호는 개통실이 채워요' }).click();
+    await opGo.click();
+    await op.waitForFunction(() => !!document.querySelector('section.slip .slip-sum, dialog.ask[open]'), null, { timeout: 30_000 });
+    const opAsk = op.locator('dialog.ask', { hasText: '인쇄한 서식지와 달라요: 매장' });
+    check((await opAsk.count()) === 1, '다른 매장 이름으로 인쇄했는데 [접수]가 묻지 않았어요');
+    await opAsk.getByRole('button', { name: '서식지 다시 인쇄' }).click();
+    await opDlg.locator('.fp-doc').first().waitFor();
+    check((await opStore()) === '다산', `[서식지 다시 인쇄]가 접수 매장으로 열리지 않았어요: ${await opStore()}`);
+    await opDlg.getByRole('button', { name: '닫기' }).click();
+    await opDlg.waitFor({ state: 'detached' });
+    await opGo.click();
+    await opAsk.waitFor();
+    // kept_print_uses_slip_store(설치 전 점검 PCSLIP-3): [그대로 접수]를 골라도 접수에 붙는 인쇄 값의 매장은 접수 매장이에요(설계 5-7,
+    // 나중에 목록의 [서식지 다시 인쇄]가 그 값 그대로 찍어요). 종이는 아직 앞 매장이라 [접수]를 다시 누르면 또 물어요.
+    let opBody = null;
+    await op.route('**/pc/api/slips', r => {
+      if (r.request().method() !== 'POST') return r.continue();
+      opBody = r.request().postDataJSON();
+      return r.fulfill({ status: 400, contentType: 'application/json',
+        body: JSON.stringify({ error: { code: 'bad_request', message: '시험이라 받지 않아요' } }) });
+    });
+    await opAsk.getByRole('button', { name: '그대로 접수' }).click();
+    await opSlip.locator('.slip-sum').getByRole('button', { name: '접수 확정' }).click();
+    await opSlip.locator('.slip-err', { hasText: '시험이라 받지 않아요' }).waitFor();
+    const opKept = opBody && opBody.form ? opBody.form.vals.store : null;
+    check(opKept === '굳폰 다산', `[그대로 접수]에 붙은 인쇄 값의 매장이 접수 매장이 아니에요: ${opKept}`);
+    await op.unroute('**/pc/api/slips');
+    await opGo.click();
+    await opAsk.waitFor();
+    await opAsk.getByRole('button', { name: '서식지 다시 인쇄' }).click();
+    await opDlg.locator('.fp-doc').first().waitFor();
+    await op.evaluate(() => { window.__gp_prints = 0; });
+    await printAll(op);
+    await opDlg.waitFor({ state: 'detached' });
+    await opGo.click();
+    await op.waitForFunction(() => !!document.querySelector('section.slip .slip-sum, dialog.ask[open]'), null, { timeout: 30_000 });
+    check((await op.locator('dialog.ask[open]').count()) === 0, '접수 매장으로 다시 인쇄했는데 또 물었어요');
+    await op.close();
     // options_locked_while_opening: 바탕 그림을 여는 동안은 연령·매장·찍기·서식 고르기를 바꿀 수 없어요(인쇄된 값과 기억이 갈라지지 않게).
     // 새 창이라 바탕 그림을 처음 받아요(같은 창은 한 번 연 그림을 다시 쓰므로 늦출 수 없어요).
     const kb = await fpOpen();
@@ -4305,6 +4471,111 @@ async function main() {
     await kb.waitForFunction(() => window.__gp_prints === 1);
     await kb.unroute('**/pc/forms/bg/**');
     await kb.close();
+    step = '12-14-1. 설치 전 점검(접수 칸): wired_extra_in_note · wextra_edit_closes_sum · wired_rows_on_sum · card_amount_in_note · auto_insurance_on_sum · usim_only_insurance_warns · usim_tab_keeps_form';
+    const xw = await fpOpen();
+    const xSlip = xw.locator('section.slip');
+    const xGo = xSlip.getByRole('button', { name: '접수', exact: true });
+    const xSum = xSlip.locator('.slip-sum');
+    /** 확인 한 장에서 이름이 꼭 맞는 줄의 값(줄이 없으면 null). */
+    const xCell = name => xSum.locator('tr').evaluateAll((trs, k) => {
+      const tr = trs.find(t => t.children[0].textContent === k);
+      return tr ? tr.children[1].textContent : null;
+    }, name);
+    /** 장부에 마지막으로 들어간 줄의 특이사항. */
+    const lastNote = async () => String((JSON.parse(await server.command('ledger rows')).pop() || {})['특이사항'] || '');
+    const xSend = async () => {
+      await xSum.getByRole('button', { name: '접수 확정' }).click();
+      await xSlip.locator('.slip-done', { hasText: '장부에 들어갔어요' }).waitFor();
+    };
+    const xCust = async name => {
+      await xw.locator('#slip-cust-name').fill(name);
+      await xw.locator('#slip-cust-phone').fill('010-2222-3333');
+      await xw.locator('#slip-cust-rrn').fill('900101-1000000');
+      await xw.locator('#slip-deal-agency').selectOption('AB');
+    };
+    // wired_extra_in_note(PCSLIP-2): 유선 추가판매 글은 장부에 칸이 없어요 → 특이사항 맨 앞에 붙어 확인 한 장 · 장부에서 보여요.
+    await xw.locator('#sk').selectOption('w');
+    await xw.locator('#wx').fill('인터넷 전화 2회선');
+    await xGo.click();
+    await xCust('손님추가판매');
+    await xGo.click();
+    await xSum.waitFor();
+    check((await xCell('특이사항')) === '[추가판매: 인터넷 전화 2회선]', `유선 추가판매 글이 확인 한 장에 없어요: ${await xSum.textContent()}`);
+    // wextra_edit_closes_sum: 확인 한 장이 떠 있을 때 추가판매 글만 고쳐도 닫혀요(옛 글로 보내지 않게).
+    await xw.locator('#wx').fill('=인터넷 전화 3회선');
+    await xSum.waitFor({ state: 'detached', timeout: 5_000 });
+    await xGo.click();
+    await xSum.waitFor();
+    await xSend();
+    check((await lastNote()) === '[추가판매: =인터넷 전화 3회선]', `장부 특이사항에 추가판매 글이 없어요: ${await lastNote()}`);
+    // wired_rows_on_sum(PCSLIP-2): 셋톱 · TV2 셋톱 · 원스톱도 확인 한 장에 보이고, 장부에 없는 TV2 셋톱은 특이사항에도 붙어요.
+    await xSlip.getByRole('button', { name: '새 손님 접수' }).click();
+    // 목록을 받은 뒤 고객명으로 초점이 가요. 그 전에 지우면 지우는 키가 고객명 칸으로 가요.
+    await xw.locator('#slip-cust-name:focus').waitFor();
+    await xw.locator('#wx').fill('');
+    for (const f of ['inet', 'tv', 'stb', 'tv2', 'stb2']) await xw.locator(`#${f}`).selectOption({ index: 1 });
+    await xw.locator('#onestop').check();
+    await xCust('손님유선줄');
+    await xGo.click();
+    await xSum.waitFor();
+    const stb2 = await xCell('TV2 셋톱');
+    check(!!stb2 && (await xCell('원스톱')) === '적용' && !!(await xCell('TV')) && !!(await xCell('셋톱')) && !!(await xCell('TV2')),
+      `유선 상품이 확인 한 장에 다 보이지 않아요: ${await xSum.textContent()}`);
+    check((await xCell('특이사항')) === `[TV2 셋톱: ${stb2}]`, `TV2 셋톱 표시가 특이사항에 없어요: ${await xCell('특이사항')}`);
+    // card_amount_in_note(PCSLIP-8): 할부 + 제휴카드(카드가 자동)면 확인 한 장에 제휴카드 줄, 장부 특이사항에 카드가가 있어요.
+    await pickQuote(xw);
+    await xw.locator('#pay').selectOption('할부');
+    await xw.locator('.cs-fs[data-g="카드"] summary').click();
+    await xw.locator('#card').selectOption('제휴카드');
+    await xw.locator('#cardSel').selectOption({ index: 1 });
+    await xSlip.getByRole('button', { name: '일련번호는 개통실이 채워요' }).click();
+    await xGo.click();
+    await xSum.waitFor();
+    const cardCell = String(await xCell('제휴카드'));
+    const cardWon = cardCell.replace('(카드사 할부)', '');
+    check(/^[1-9][\d,]*원$/.test(cardWon) && cardCell.endsWith('(카드사 할부)'), `확인 한 장에 제휴카드 줄이 없어요: ${await xSum.textContent()}`);
+    check((await xCell('특이사항')) === `[제휴카드 카드가 ${cardWon}]`, `제휴카드 표시가 특이사항에 없어요: ${await xCell('특이사항')}`);
+    await xSend();
+    check((await lastNote()).endsWith(`[제휴카드 카드가 ${cardWon}]`), `장부 특이사항에 카드가가 없어요: ${await lastNote()}`);
+    // auto_insurance_on_sum(PCSLIP-4): 단말만 골라도 저절로 고른 보험이 확인 한 장에 보여요. 유심만이면 노란 줄로도 알려요(막지 않아요).
+    await xSlip.getByRole('button', { name: '새 상담', exact: true }).click();
+    await pickQuote(xw);
+    const autoIns = await xw.locator('#ins').inputValue();
+    await xGo.click();
+    await xCust('손님보험');
+    await xSlip.getByRole('button', { name: '일련번호는 개통실이 채워요' }).click();
+    await xGo.click();
+    await xSum.waitFor();
+    check(autoIns !== '' && (await xCell('보험')) === autoIns, `저절로 고른 보험(${autoIns})이 확인 한 장에 없어요: ${await xCell('보험')}`);
+    check((await xSum.locator('.slip-ins-warn').count()) === 0, '단말을 파는 접수인데 유심만 보험 알림이 보여요');
+    // usim_only_insurance_warns(PCSLIP-4)
+    await xw.locator('#slip-deal-usim_only').check();
+    await xSum.waitFor({ state: 'detached' });
+    await xGo.click();
+    await xSum.waitFor();
+    check((await xSum.locator('.slip-ins-warn').allTextContents()).join('|') === `유심만 접수인데 보험(${autoIns})이 들어가요. 아니면 상담에서 보험을 빼 주세요`,
+      `유심만 접수의 보험 알림이 달라요: ${(await xSum.locator('.slip-ins-warn').allTextContents()).join('|')}`);
+    await xw.locator('#ins').selectOption('');
+    await xSum.waitFor({ state: 'detached' });
+    await xGo.click();
+    await xSum.waitFor();
+    check((await xCell('보험')) === '없음' && (await xSum.locator('.slip-ins-warn').count()) === 0, '보험을 뺐는데 확인 한 장이 그대로예요');
+    // usim_tab_keeps_form(PCSLIP-7): 표에서 복사한 유심에 TAB이 있어도 인쇄 값이 그대로 붙어 한 번에 접수돼요(다시 인쇄가 되게).
+    await xw.locator('#slip-deal-usim_only').uncheck();
+    await xw.locator('#slip-deal-usim').focus();
+    await xw.keyboard.insertText('AB\t123');
+    await xSum.waitFor({ state: 'detached' });
+    const xPosts = [];
+    xw.on('request', r => {
+      if (r.method() === 'POST' && new URL(r.url()).pathname === '/pc/api/slips') xPosts.push(r.postDataJSON());
+    });
+    await xGo.click();
+    await xSum.waitFor();
+    await xSend();
+    check(xPosts.length === 1 && !!xPosts[0].form && xPosts[0].form.vals.usim === 'AB 123' && xPosts[0].deal.usim === 'AB 123',
+      `유심의 TAB 때문에 인쇄 값이 빠졌어요: ${JSON.stringify(xPosts.map(b => [b.deal.usim, b.form && b.form.vals.usim]))}`);
+    check(!(await xSlip.locator('.slip-done').textContent()).includes('빼고 접수했어요'), `인쇄 값을 빼고 접수했어요: ${await xSlip.locator('.slip-done').textContent()}`);
+    await xw.close();
     step = '12-15. 판매 ③-2 견적서·안내장: no_kit_note · notice_in_forms_dialog · notice_pages_no_customer · notice_button · kit_fail_forms_print · overflow_asks · notice_upload_ui · notice_preview';
     // no_kit_note: 안내장 문구 파일이 없으면 서식지 인쇄 창에 한 줄만 보이고 체크는 없어요(서식지는 그대로).
     const nb = await fpOpen();

@@ -329,3 +329,17 @@ test('build_form_clips_long_text', () => {
   assert.equal(formFits(b.form), true);
   assert.equal(formFits({ ...b.form, vals: { ...b.form.vals, big: '가'.repeat(2800) } }), false);
 });
+
+// 설치 전 점검 PCSLIP-7: 표에서 복사한 글에 TAB 같은 보이지 않는 글자가 있으면 서버가 인쇄 값을 받지 않아, 접수가 인쇄 값 없이 들어가고
+// 다시 인쇄가 안 됐어요. 인쇄 값에는 서버가 받지 않는 글자(줄바꿈 말고 조절 글자)를 넣지 않아요.
+test('build_form_no_control_chars', () => {
+  const form = (base) => buildForm(K, CONF, { base, age: '성인', place: 1, storeOn: true, docs: ['SKBW_SUB'], date: '', carShort: 'SK' }).form;
+  const wired = form({ ...BASE, cur: { ...WCUR, wextra: '전화\t2회선\u0007' } });
+  assert.ok(wired.vals.wsum.includes('추가 전화 2회선 '), wired.vals.wsum);
+  // 세컨의 모단말 요금제 글도 요금제 칸에 찍혀요.
+  const second = form({ ...BASE, mode: 's', S: { mode: 's', typ: 'chg', car: 'SKT' }, cur: { ...WCUR, plan: '시험요금', benefit: '모단말\t요금' } });
+  assert.equal(second.vals.plan, '시험요금 모단말 요금');
+  for (const f of [wired, second]) {
+    for (const v of [...Object.values(f.vals), ...Object.values(f.n), f.card_info]) assert.ok(!/[\u0000-\u0009\u000b-\u001f\u007f]/.test(v), JSON.stringify(v));
+  }
+});

@@ -1716,6 +1716,8 @@ function build(root, ctx, D, banner) {
     priceAgency: () => PB.redraw(),
     // 공시지원금을 손으로 고쳐 공시로 파는 접수면 { auto, now }(전체 점검 CONSULT-15 · CALC-5).
     supEdit: () => (S.dc === '공시' ? supEdit(S, lastQW) : null),
+    // 유선 추가판매 글: 접수 몸에 칸이 없어 특이사항 맨 앞에 붙여 보내요(설치 전 점검 PCSLIP-2).
+    wextra: () => (lastQW && lastQW.cur && lastQW.cur.wextra) || '',
   }));
   /**
    * 판매 ③ 서식지 값의 바탕(지금 견적): {mode, cur, S, D, planRow, card, dev}. 판매구분 기타·유선 기타면 {etc: true},

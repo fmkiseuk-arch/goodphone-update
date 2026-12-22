@@ -187,29 +187,35 @@ export async function renderBatch(root, ctx) {
 
   /**
    * 이름을 붙인 뒤: 묶음을 다시 읽어요. 새로 만들며 넣은 출고가는 붙은 모델에 출고가가 없을 때만 넣고(모델명마다 하나),
-   * 이미 다른 값이면 모델 표에서 고치라고 알려요.
+   * 이미 다른 값이면 모델 표에서 고치라고 알려요. 할 말은 모아서 끝에 한 알림으로 띄워요: 새 알림은 앞 알림을 바로 치워서,
+   * 따로 띄우면 뒤 글만 보여요(설치 전 점검 SRVSLIP-X2).
    */
   async function named(u, price) {
+    const before = view;
     await reload();
     ctx.refreshTitle();
+    // 다시 읽지 못했으면(까닭은 reload가 알렸어요) 화면에는 바꾸기 전 모델이 남아 있어요. 새 모델 출고가를 그 모델에 넣지 않게 멈춰요.
+    if (view === before) return;
     const now = () => view.units.find(x => x.unit_id === u.unit_id) || null;
     const m = (now() || {}).model;
+    const says = [];
     if (price !== null && price !== undefined && m) {
       if (m.release_price === null || m.release_price === undefined) {
         try {
           await api('PATCH', `/model-names/${m.model_name_id}`, { release_price: price });
-          toast(`출고가 ${fmtWon(price)}을 넣었어요`);
+          says.push(`출고가 ${fmtWon(price)}을 넣었어요`);
         } catch (e) {
-          toast(e.message);
+          says.push(`출고가 ${fmtWon(price)}을 못 넣었어요: ${e.message}`);
         }
         await reload();
       } else if (m.release_price !== price) {
-        toast(`이 모델은 출고가가 이미 ${fmtWon(m.release_price)}이에요. 모델 표에서 고쳐 주세요`);
+        says.push(`이 모델은 출고가가 이미 ${fmtWon(m.release_price)}이에요. 모델 표에서 고쳐 주세요`);
       }
     }
     // 이름을 바꿔도 저절로 들어간 입고가는 그대로예요. 새 모델 출고가와 다르면 알려요(점검).
     const stale = staleAutoCost(now());
-    if (stale) toast(stale);
+    if (stale) says.push(stale);
+    if (says.length) toast(says.join(' · '));
   }
 
   /** 관리자 되돌리기: 까닭을 묻고 보내요. 번호가 다른 곳에 살아 있으면(409 number_alive) 단추 아래에 보여 줘요. */

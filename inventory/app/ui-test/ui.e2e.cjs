@@ -3509,6 +3509,72 @@ async function main() {
     check(usimBody && usimBody.deal.usim_only === true && usimBody.deal.note === '유심만 메모', `유심만 접수로 보낸 특이사항: ${usimBody && usimBody.deal.note}`);
     await clean(step);
 
+    step = '39d. 설치 전 점검(접수 칸): wired_extra_in_note · wextra_edit_closes_sum · card_amount_in_note · usim_only_insurance_warns';
+    /** 확인 한 장에서 이름이 꼭 맞는 줄의 값(줄이 없으면 null). */
+    const sumCell = (name) => slipSum.locator('tr').evaluateAll((trs, k) => {
+      const tr = trs.find((t) => t.children[0].textContent === k);
+      return tr ? tr.children[1].textContent : null;
+    }, name);
+    // wired_extra_in_note(PCSLIP-2): 유선 추가판매 글은 접수 몸 · 장부에 칸이 없어요 → 특이사항 맨 앞에 붙여 보내요(PC와 같게).
+    // wextra_edit_closes_sum: 확인 한 장이 떠 있을 때 그 글만 고쳐도 닫혀요(옛 글로 보내지 않게).
+    await open('home');
+    await visible('inv-home');
+    await button('상담').click();
+    await visible('inv-consult');
+    await page.locator('#sk').selectOption('w');
+    await page.locator('#wx').fill('인터넷 전화 2회선');
+    for (const f of ['tv2', 'stb2']) await page.locator(`#${f}`).selectOption({ index: 1 });
+    await page.locator('#onestop').check();
+    await slipGo.click();
+    await page.locator('#slip-cust-name').fill('유선손님');
+    await page.locator('#slip-cust-phone').fill('010-2222-3333');
+    await page.locator('#slip-cust-rrn').fill('900101-1000000');
+    await page.locator('#slip-deal-agency').selectOption({ index: 1 });
+    await slipGo.click();
+    await slipSum.waitFor();
+    const appStb2 = await sumCell('TV2 셋톱');
+    check(!!appStb2 && (await sumCell('원스톱')) === '적용', `유선 상품이 확인 한 장에 다 보이지 않아요: ${await slipSum.textContent()}`);
+    check((await sumCell('특이사항')) === `[추가판매: 인터넷 전화 2회선] [TV2 셋톱: ${appStb2}]`, `유선 접수의 특이사항: ${await sumCell('특이사항')}`);
+    await page.locator('#wx').fill('인터넷 전화 3회선');
+    await slipSum.waitFor({ state: 'detached', timeout: 5_000 });
+    await slipGo.click();
+    await slipSum.waitFor();
+    const wiredPosts = (await slipPosts()).length;
+    await slipSum.getByRole('button', { name: '접수 확정' }).click();
+    await slipDone.waitFor();
+    const wiredBody = (await slipPosts())[wiredPosts];
+    check(wiredBody && wiredBody.deal.note === `[추가판매: 인터넷 전화 3회선] [TV2 셋톱: ${appStb2}]` && Object.keys(wiredBody.sale).length === 23,
+      `유선 접수로 보낸 특이사항: ${wiredBody && wiredBody.deal.note}`);
+    await clean(step);
+    // card_amount_in_note(PCSLIP-8): 할부 + 제휴카드(카드가 자동)면 확인 한 장에 제휴카드 줄, 보낸 특이사항 맨 앞에 카드가가 있어요.
+    await open('home');
+    await visible('inv-home');
+    await button('상담').click();
+    await visible('inv-consult');
+    await slipQuote();
+    await page.locator('#pay').selectOption('할부');
+    await page.locator('#card').selectOption('제휴카드');
+    await page.locator('#cardSel').selectOption({ index: 1 });
+    await slipGo.click();
+    await slipCust('카드손님');
+    await slip.getByRole('button', { name: '일련번호는 개통실이 채워요' }).click();
+    await slipGo.click();
+    await slipSum.waitFor();
+    const appCard = String(await sumCell('제휴카드')).replace('(카드사 할부)', '');
+    check(/^[1-9][\d,]*원$/.test(appCard) && (await sumCell('특이사항')) === `[제휴카드 카드가 ${appCard}]`,
+      `제휴카드 접수의 확인 한 장: ${await slipSum.textContent()}`);
+    // usim_only_insurance_warns(PCSLIP-4): 저절로 고른 보험이 확인 한 장에 보이고, 유심만이면 노란 줄로도 알려요(막지 않아요).
+    const appIns = await page.locator('#ins').inputValue();
+    check(appIns !== '' && (await sumCell('보험')) === appIns && (await slipSum.locator('.slip-ins-warn').count()) === 0, `확인 한 장의 보험(${appIns}): ${await sumCell('보험')}`);
+    await page.locator('#slip-deal-usim_only').check();
+    await slipSum.waitFor({ state: 'detached' });
+    await slipGo.click();
+    await slipSum.waitFor();
+    check((await slipSum.locator('.slip-ins-warn').allTextContents()).join('|') === `유심만 접수인데 보험(${appIns})이 들어가요. 아니면 상담에서 보험을 빼 주세요`,
+      `유심만 접수의 보험 알림이 달라요: ${(await slipSum.locator('.slip-ins-warn').allTextContents()).join('|')}`);
+    check((await sumCell('제휴카드')) === null && (await sumCell('특이사항')) === null, '유심만 접수인데 카드가가 확인 한 장에 남았어요');
+    await clean(step);
+
     // 판매 ④ 단가표 칸(계획 C Task 4): PC와 같은 바이트의 칸이 앱 [상담] 견적 바로 아래에 보여요.
     const pbText = (q) => page.evaluate((s) => {
       const e = document.querySelector(`#csPrice ${s}`);

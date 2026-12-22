@@ -62,13 +62,15 @@ const SL = {
   // agencyOff: 사람이 일부러 [고르기]로 되돌린 하나뿐인 대리점(다시 저절로 고르지 않아요).
   // formLost: [접수] 때 인쇄 값을 붙이려다 못 붙였어요(답이 늦음 · 못 받음 · 너무 큼. 확인 한 장에 한 줄로 알려요).
   // formDrop: 서버가 인쇄 값만 받지 않아 빼고 다시 보냈어요(끝난 칸에 한 줄로 알려요, 2차 점검 MDOCSB-6).
+  // wextra: 확인 한 장을 만들 때의 유선 추가판매 글(body.sale에 없는 값이라 따로 둬요, 설치 전 점검 PCSLIP-2).
   errAt: '', idleNote: 0, idleUnsure: false, agencyAuto: '', agencyOff: '', formLost: false, formDrop: false,
+  wextra: '',
 };
 /**
- * 인쇄 기억(판매 ③ 설계 5-6): 지문 fp · 첫 인쇄 날 · 마지막에 고른 서식·연령·매장·찍기. 이 메모리에만 있고
- * 접수 칸을 비울 때(무엇이든)·접수가 되면 지워요.
+ * 인쇄 기억(판매 ③ 설계 5-6): 지문 fp · 첫 인쇄 날 · 마지막에 고른 서식(auto = 그때 규칙이 고른 서식)·연령·매장·찍기. 이 메모리에만
+ * 있고 접수 칸을 비울 때(무엇이든)·접수가 되면 지워요.
  */
-const blankPR = () => ({ fp: null, date: '', docs: null, age: '', place_id: null, storeOn: true });
+const blankPR = () => ({ fp: null, date: '', docs: null, auto: null, age: '', place_id: null, storeOn: true });
 let PR = blankPR();
 /** 지금 그린 접수 칸: {el, ctx, getSale, hooks, saleKey, act, serialNote}. */
 let cur = null;
@@ -76,10 +78,11 @@ let ticking = false;
 
 /**
  * 접수 칸을 만들어요. getSale()은 지금 견적의 saleOf 값(없으면 null),
- * hooks = {nexts(), goNext(mode), newConsult(), formsInput(), price(), priceRegion(placeId), priceAgency(), supEdit()}.
+ * hooks = {nexts(), goNext(mode), newConsult(), formsInput(), price(), priceRegion(placeId), priceAgency(), supEdit(), wextra()}.
  * formsInput()은 서식지 값의 바탕(없으면 null, 기타면 {etc}). 판매 ④: price()는 단가표 칸의 {req, q} · {why} · null,
  * priceRegion(placeId)는 접수 매장의 지역, priceAgency()는 고른 대리점이 바뀌었다고 칸에 알려요.
  * supEdit()은 공시지원금을 손으로 고친 견적이면 {auto, now}(자료 값 · 고친 값), 아니면 null이에요.
+ * wextra()는 유선 견적의 추가판매 글(없으면 '')이에요.
  */
 export function slipPanel(ctx, getSale, hooks) {
   const el = h('section', { class: 'slip', 'aria-label': '판매 접수' });
@@ -230,8 +233,10 @@ export function slipSaleChanged(fromBox = false) {
   // 들어갔을 때 같은 접수가 또 생길 수 있어요(마지막 점검 1).
   const priceMoved = (SL.stage === 'sum' || fromBox)
     && JSON.stringify(priceReqOf(sale)) !== JSON.stringify((SL.body && SL.body.price) || null);
+  // 유선 추가판매 글은 sale이 아니라 특이사항 맨 앞 표시로 가요: 그 글만 고쳐도 확인 한 장을 닫아요(설치 전 점검 PCSLIP-2).
+  const wextraMoved = wextraOf(sale) !== SL.wextra;
   if ((SL.stage === 'sum' || SL.stage === 'fail') && !SL.busy
-    && (JSON.stringify(sale) !== JSON.stringify(SL.body && SL.body.sale) || priceMoved)) {
+    && (JSON.stringify(sale) !== JSON.stringify(SL.body && SL.body.sale) || priceMoved || wextraMoved)) {
     toEdit();
     again = true;
   }
@@ -276,6 +281,16 @@ function supEditOf(sale) {
  */
 function sentSupOf(sale) {
   return SL.deal.usim_only ? null : supEditOf(sale);
+}
+
+/** 상담에서 적은 유선 추가판매 글(유선이 아니면 ''). 접수 몸의 sale에는 칸이 없어요. */
+function wextraOf(sale) {
+  return (wiredOf(sale) && cur && cur.hooks.wextra && cur.hooks.wextra()) || '';
+}
+
+/** 이 접수의 특이사항 맨 앞에 붙일 표시들: 공시 고침 · 제휴카드 카드가 · 유선 추가판매 · TV2 셋톱(slip-fields.js noteMarks). */
+function marksOf(sale) {
+  return F.noteMarks(sale, SL.deal, { sup: sentSupOf(sale), wextra: wextraOf(sale) });
 }
 
 /** 접수 몸에 붙일 단가표 값(서버 `price`). 계산하지 못했으면 null(접수는 막지 않아요). */
@@ -747,7 +762,7 @@ function printBtn() {
   const fi = formsOf();
   const off = !fi ? FORM_NO_QUOTE : fi.etc ? FORM_ETC : '';
   const opt = { disabled: !!off || SL.busy, title: off || null };
-  const b = [btn('서식지 인쇄', 'slip-print', printForms, opt), btn('견적서·안내장', 'slip-ep', printNotice, opt)];
+  const b = [btn('서식지 인쇄', 'slip-print', () => printForms(), opt), btn('견적서·안내장', 'slip-ep', printNotice, opt)];
   return { b, off };
 }
 
@@ -757,7 +772,7 @@ function printBtn() {
  */
 function noticeOf(fi) {
   return {
-    mode: fi.mode, cur: fi.cur, S: fi.S, D: fi.D, planRow: fi.planRow, dev: fi.dev, usim: SL.deal.usim,
+    mode: fi.mode, cur: fi.cur, S: fi.S, D: fi.D, planRow: fi.planRow, dev: fi.dev, usim: F.cleanText(SL.deal.usim),
     supEdit: supEditOf(cur.getSale()),
   };
 }
@@ -790,8 +805,9 @@ async function printNotice() {
 /**
  * 인쇄 창을 열어요. 값은 지금 견적 + 접수 칸의 대리점·일련번호·유심(손님 값은 연령 고르기에만).
  * 인쇄했으면 인쇄 기억을 채워요: 지문은 그때 값, 날은 처음 한 번만, 서식·연령·매장·찍기는 마지막 것.
+ * place는 [서식지 다시 인쇄]가 넘기는 접수 매장이에요(인쇄한 매장과 다를 때만. 없으면 앞서 인쇄한 매장으로 열어요).
  */
-async function printForms() {
+async function printForms(place) {
   if (!(await usimPrintOk('서식지'))) return;
   const fi = formsOf();
   if (!cur || !fi || fi.etc || SL.busy) return;
@@ -803,11 +819,11 @@ async function printForms() {
   // 앞서 인쇄했으면 그때 고른 서식·연령·매장·찍기로 열어요(다시 인쇄가 고른 것을 잊지 않게, 전체 점검 F3-7).
   const r = await openPrint({
     st: p.st, head: printHead(fi), base: p.base, auto: { age: p.auto, why: '' }, place_id: p.place_id, carShort: p.carShort,
-    mem: PR.docs ? { docs: PR.docs, age: PR.age, place_id: PR.place_id, storeOn: PR.storeOn } : null,
+    mem: PR.docs ? { docs: PR.docs, auto: PR.auto, age: PR.age, place_id: place || PR.place_id, storeOn: PR.storeOn } : null,
     notice: noticeOf(fi),
   });
   if (!r || gen !== SL.gen) return;
-  PR = { fp: fingerprint(r.input), date: PR.date || p.today, docs: r.docs, age: r.age, place_id: r.place_id, storeOn: r.storeOn };
+  PR = { fp: fingerprint(r.input), date: PR.date || p.today, docs: r.docs, auto: r.auto, age: r.age, place_id: r.place_id, storeOn: r.storeOn };
   // 인쇄도 손댄 것으로 쳐요: 접수 칸을 펼치지 않고 인쇄해도 30분 지우기가 인쇄 기억을 지워요(다음 손님에게 남지 않게).
   SL.lastInput = Date.now();
 }
@@ -820,7 +836,7 @@ function printBase(fi) {
   const d = SL.deal;
   const base = {
     mode: fi.mode, cur: fi.cur, S: fi.S, D: fi.D, planRow: fi.planRow, card: fi.card,
-    deal: { agency: d.agency, prev_car: d.prev_car, serial: d.serial, serial_later: !!(d.serial_later || d.usim_only), usim: d.usim },
+    deal: { agency: d.agency, prev_car: d.prev_car, serial: d.serial, serial_later: !!(d.serial_later || d.usim_only), usim: F.cleanText(d.usim) },
     kind: SL.cust.kind,
     who: { seller: office() ? SL.as.seller : cur.ctx.session.name || '' },
     date: today,
@@ -837,7 +853,9 @@ const FORM_LATE = Object.freeze({ late: true });
 
 /**
  * [접수] 때 붙일 인쇄 값(약속 1-7). 인쇄 기억이 있으면 그때 서식·연령·매장·찍기·첫 인쇄 날로, 없거나 다른 상품의
- * 인쇄면(formNow가 봐요) 기본값으로. 위치표가 없거나 고를 서식이 없으면 null(붙일 값이 없어요). 서버에 닿지 않거나
+ * 인쇄면(formNow가 봐요) 기본값으로. 개통실의 매장은 늘 접수 매장이에요: 다른 매장으로 인쇄하고 [그대로 접수]를 골라도, 나중에
+ * 목록의 [서식지 다시 인쇄]가 장부와 같은 매장으로 찍게요(설계 5-7, 설치 전 점검 PCSLIP-3).
+ * 위치표가 없거나 고를 서식이 없으면 null(붙일 값이 없어요). 서버에 닿지 않거나
  * 8초 안에 답이 없으면 FORM_LATE(인쇄 값 없이 접수하고, 확인 한 장에 못 붙였다고 알려요, 전체 점검 UX-9).
  * → {input, form}
  */
@@ -848,7 +866,7 @@ async function formFor() {
   try {
     return await F.waitOr(formNow({
       st: p.st, base: p.base, auto: p.auto, carShort: p.carShort, place_def: p.place_id,
-      age: PR.age, place_id: PR.place_id, storeOn: PR.storeOn, docs: PR.docs, date: PR.date || p.today,
+      age: PR.age, place_id: p.place_id || PR.place_id, storeOn: PR.storeOn, docs: PR.docs, date: PR.date || p.today,
     }), FORM_WAIT_MS, FORM_LATE);
   } catch {
     return FORM_LATE;
@@ -869,7 +887,10 @@ function sumBox() {
     ? btn('다시 보내기', 'primary', () => send(false), { disabled: SL.busy })
     : btn('접수 확정', 'primary', () => send(false), { disabled: SL.busy });
   // 표시를 붙이느라 특이사항 끝이 잘렸으면 같은 줄에서 알려요(판매사가 적은 글 = SL.deal.note 로 세요).
-  const supW = F.supWarn(sentSupOf(SL.body.sale), SL.deal.note);
+  const marks = marksOf(SL.body.sale);
+  const supW = F.supWarn(sentSupOf(SL.body.sale), SL.deal.note, marks);
+  const cutW = supW ? '' : F.markWarn(SL.deal.note, marks);
+  const insW = F.usimInsWarn(SL.body.sale, SL.deal);
   return h('div', { class: 'slip-sum' },
     h('h3', null, '보내기 전에 한 번 더 봐 주세요'),
     h('table', { class: 'slip-sum-t' }, h('tbody', null, rows.map(([k, v]) => h('tr', null, h('th', null, k), h('td', null, v))))),
@@ -877,6 +898,9 @@ function sumBox() {
     ps.warns.map(w => h('p', { class: 'cs-warn slip-price-warn' }, w)),
     // 공시지원금을 손으로 고친 접수도 알리기만 해요(특이사항 맨 앞에 같은 표시가 붙어 개통실도 봐요).
     supW ? h('p', { class: 'cs-warn slip-sup-warn' }, supW) : null,
+    cutW ? h('p', { class: 'cs-warn slip-mark-warn' }, cutW) : null,
+    // 유심만인데 저절로 고른 보험이 들어가는 접수도 알리기만 해요(설치 전 점검 PCSLIP-4).
+    insW ? h('p', { class: 'cs-warn slip-ins-warn' }, insW) : null,
     h('p', { class: 'notice slip-lock' }, LOCK_NOTE),
     h('div', { class: 'buttons' }, last),
     // 답을 기다리는 동안 눌렸다는 것을 알려요(느린 서버에서 멈춘 것처럼 보이지 않게, 전체 점검 SLIP-3).
@@ -899,8 +923,9 @@ function bodyOf(sale) {
   if (cust.kind !== '미성년자' && cust.kind !== '법인') for (const k of AGENT) cust[k.split('.')[1]] = '';
   const deal = F.cleanGroup(SL.deal, ['note', 'memo']);
   for (const k of MONEY) deal[k] = moneyOf(deal[k]);
-  // 공시지원금을 손으로 고친 접수는 특이사항 맨 앞에 표시를 붙여요(접수 몸의 칸은 그대로, 전체 점검 CONSULT-15 · CALC-5).
-  deal.note = F.supMark(deal.note, sentSupOf(sale));
+  // 공시지원금을 손으로 고친 접수(전체 점검 CONSULT-15 · CALC-5)와 장부에 칸이 없는 것(제휴카드 카드가 · 유선 추가판매 · TV2 셋톱,
+  // 설치 전 점검 PCSLIP-2 · 8)은 특이사항 맨 앞에 표시를 붙여요(접수 몸의 다른 칸은 그대로).
+  deal.note = F.markNote(deal.note, marksOf(sale));
   if (wiredOf(sale)) {
     Object.assign(deal, { prev_car: '', serial: '', serial_later: false, usim_only: false, usim: '' });
   } else {
@@ -1002,21 +1027,26 @@ async function submit() {
     if (go && !go.disabled && document.activeElement === document.body) go.focus();
   }
   if (gen !== SL.gen || SL.busy) return;
+  // 개통실이 매장을 고르기 전에 인쇄했으면 종이의 매장이 접수 매장과 다를 수 있어요. 지문에는 매장이 없어서 따로 봐요.
+  // [서식지 다시 인쇄]는 접수 매장으로 열어요(설치 전 점검 PCSLIP-3).
+  const asPlace = office() ? Number(SL.as.place_id) : 0;
+  const place = PR.fp && PR.storeOn && PR.place_id && asPlace && PR.place_id !== asPlace ? asPlace : null;
   if (PR.fp && !fm) {
     // 인쇄했는데 지금 값과 맞춰 보지 못했어요(위치표·설정을 못 받음, 서식이 없는 상품으로 바뀜): 말없이 넘기지 않아요(전체 점검 F3-6).
     const fi = formsOf();
     const opts = fi && !fi.etc ? [['again', '서식지 다시 인쇄'], ['keep', '그대로 접수']] : [['keep', '그대로 접수']];
     const pick = await askChoice('인쇄한 서식지와 지금 값을 맞춰 보지 못했어요', opts);
     if (gen !== SL.gen) return;
-    if (pick === 'again') return printForms();
+    if (pick === 'again') return printForms(place);
     if (pick !== 'keep') return;
   }
   if (PR.fp && fm) {
     const diff = diffPrint(PR.fp, fingerprint(fm.input));
+    if (place) diff.push('매장');
     if (diff.length) {
       const pick = await askChoice(`인쇄한 서식지와 달라요: ${diff.join(' · ')}`, [['again', '서식지 다시 인쇄'], ['keep', '그대로 접수']]);
       if (gen !== SL.gen) return;
-      if (pick === 'again') return printForms();
+      if (pick === 'again') return printForms(place);
       if (pick !== 'keep') return;
     }
   }
@@ -1032,6 +1062,7 @@ async function submit() {
   SL.priceDrop = false;
   SL.formDrop = false;
   SL.formLost = lost;
+  SL.wextra = wextraOf(saleNow);
   SL.body = body;
   SL.stage = 'sum';
   renderAct();

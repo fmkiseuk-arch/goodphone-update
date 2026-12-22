@@ -4,13 +4,15 @@
 // 판매 ③: 상세 창의 [서식지 다시 인쇄]는 접수에 붙은 인쇄 값 그대로 지금 위치표로 인쇄해요(설계 5-7).
 import { api } from './api.js';
 import { h, clear, toast, askYes } from './dom.js';
-import { fmtKst, officeLedgerText, slipsMoreText, asOfText, autoReloadSkip } from './logic.js';
+import { fmtKst, ledgerFailText, officeLedgerText, slipsMoreText, asOfText, autoReloadSkip } from './logic.js';
 import { ledgerText, usimPrintAsk } from './slip-fields.js';
 import { reprint, REPRINT_MSG } from './forms-print.js';
 import { priceFacts } from './price-box.js';
 
 const FIRST_NOTE = '판매사가 처음 입력한 기록이에요. 장부에서 고친 값과 다를 수 있어요.';
 const KAKAO_NOTE = '고칠 것은 개통실에 카톡으로 알려 주세요.';
+/** 못 넣은 접수가 있는 동안 [접수] 표 위의 한 줄: 손으로 적으면 풀린 뒤 서버가 또 넣어 같은 손님이 두 줄이 돼요(설치 전 점검 SRVSLIP-2). */
+const NO_HAND_NOTE = '장부에 손으로 적지 마세요. 풀리면 서버가 저절로 넣어요.';
 const DAYS = [[7, '7일'], [31, '31일']];
 /** 목록을 스스로 다시 읽는 간격(실무자 점검 UX-6). */
 const AUTO_MS = 30_000;
@@ -110,8 +112,13 @@ async function openDetail(no, office) {
   const reMsg = h('p', { class: 'note slip-reprint-msg', role: 'status' });
   // 판매 ④: 서버가 접수 때 다시 계산해 남긴 단가표 값(없으면 안 보여요).
   const pf = priceFacts(s.price, fmtKst);
-  dlg.append(
-    h('h2', {}, `접수 ${str(s.no)}`),
+  // 창은 맨 위(접수번호)부터 보여요: 커서를 제목에 둬요. 그냥 두면 브라우저가 맨 아래 첫 단추([서식지 다시 인쇄])에 커서를 줘서
+  // 창이 밑으로 내려간 채 열리고, Enter 한 번에 다시 인쇄가 됐어요(설치 전 점검 PCSLIP-5).
+  const title = h('h2', {}, `접수 ${str(s.no)}`);
+  title.tabIndex = -1;
+  // append는 배열 · null을 글자로 바꿔 넣어요('[object …]' · 'null'): 펴서 빈 것을 뺀 뒤 넣어요(설치 전 점검 PCSLIP-1).
+  dlg.append(...[
+    title,
     h('p', { class: 'notice slip-first-note' }, FIRST_NOTE),
     h('table', { class: 'facts' }, h('tbody', {}, facts.map(([k, v]) => h('tr', {}, h('th', {}, k), h('td', {}, v))))),
     warnLines(s).map(w => h('p', { class: 'cs-warn' }, w)),
@@ -126,9 +133,10 @@ async function openDetail(no, office) {
     s.form ? null : h('p', { class: 'muted slip-no-form' }, REPRINT_MSG.NO_FORM),
     s.form ? reMsg : null,
     h('div', { class: 'buttons' }, s.form ? reprintButton(s, gen, reMsg) : null, h('button', { type: 'button', on: { click: close } }, '닫기')),
-  );
+  ].flat().filter(Boolean));
   document.body.appendChild(dlg);
   dlg.showModal();
+  title.focus();
 }
 
 /**
@@ -164,6 +172,15 @@ function reprintButton(s, gen, msg) {
 /** [다시 넣기]의 답을 기다리는 접수번호들. 그동안 목록을 새로 그려도([새로 보기] · 기간 · 매장) 그 줄의 단추는 꺼져 있어요. */
 const resending = new Set();
 
+/** [다시 넣기]의 답 글. 아직이면 관리자에게 표와 같은 까닭을 말하고, 못 넣었다고 단정하지 않아요: 서버는 6초까지만 기다렸다 답해서
+ *  그 뒤에 들어갈 수 있어요(설치 전 점검 SRVSLIP-5). */
+function resentText(ledger) {
+  const l = ledger || {};
+  if (l.state === 'sent') return ledgerText(l);
+  const why = l.err ? ` · ${ledgerFailText(l.err, l.state === 'stuck').replace(/\.$/, '')}` : '';
+  return `아직 장부에 안 들어갔어요${why}. 30초쯤 뒤 목록을 다시 봐 주세요`;
+}
+
 /** [다시 넣기](관리자, 장부에 아직 안 들어간 줄만). 답을 기다리는 동안에는 그 접수의 단추를 꺼 둬요(겹쳐 보내지 않게). */
 function resendButton(s, reload) {
   const no = str(s.no);
@@ -177,7 +194,7 @@ function resendButton(s, reload) {
         b.disabled = true;
         try {
           const r = await api('POST', `/slips/${encodeURIComponent(s.no)}/resend`, {});
-          toast(`접수 ${no} · ${ledgerText(r && r.slip && r.slip.ledger)}`);
+          toast(`접수 ${no} · ${resentText(r && r.slip && r.slip.ledger)}`);
         } catch (e) {
           toast(e.message);
         } finally {
@@ -337,7 +354,8 @@ export async function renderSlips(root, ctx) {
     const rows = list(r && r.rows);
     // 한도에서 잘렸으면 먼저 알려요(오래된 못 넣은 접수가 말없이 빠지지 않게, 전체 점검 SLIP-4).
     const more = slipsMoreText(r);
-    swapList(area, more ? h('p', { class: 'notice slips-more', role: 'status' }, more) : null, rows.length
+    const noHand = rows.some(s => s.ledger && s.ledger.state === 'stuck') ? h('p', { class: 'notice' }, NO_HAND_NOTE) : null;
+    swapList(area, more ? h('p', { class: 'notice slips-more', role: 'status' }, more) : null, noHand, rows.length
       ? slipTable(rows, admin ? { office: true, resend: true, reload: () => load() } : { office: true })
       : h('p', { class: 'empty' }, `최근 ${shownDays}일에 접수가 없어요`));
     asOf.textContent = asOfText(Date.now());

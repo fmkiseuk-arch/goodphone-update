@@ -195,6 +195,9 @@ function costRoute(n, extra = () => null) {
 
 const CTX = { refreshTitle() {}, go() {} };
 
+/** 서버가 바쁜 답(503). 글은 서버의 기본 글과 같아요. */
+const BUSY = { status: 503, data: { error: { code: 'busy', message: '잠깐 뒤 다시 해 주세요' } } };
+
 test('cost_zero_asks_first_and_no_sends_nothing', async () => {
   await withPage(costRoute(40), async page => {
     await renderCost(page.root, CTX);
@@ -355,6 +358,96 @@ function batchRoute(flags) {
   };
 }
 
+/** 이름을 바꿀 폰 한 대(확인 대기). auto는 저절로 들어간 입고가(없으면 null). */
+function unitToName(model, auto) {
+  return {
+    unit_id: 1, brand: 'samsung', number: 'T0000001', state: 'pending', confirmed: false, place_id: 1, photos: [],
+    app_model: null, model, model_source: 'new', carrier: 'SKT', defect: false, cost: auto, cost_auto: auto !== null,
+    note: null, read: 'scan', original_number: null, removed_reason: null,
+  };
+}
+
+/**
+ * [이름 바꾸기] → 새로 만들기(출고가 price 원)로 붙인 뒤 화면에 남은 알림 글들. was는 바꾸기 전 모델의 출고가, now는 붙은 모델에 이미
+ * 있는 출고가(없으면 null), auto는 그 폰에 저절로 들어간 입고가, busy면 출고가 저장이 503, stuck이면 붙인 뒤 묶음을 다시 읽는 것이
+ * 503이에요. 출고가를 고친 모델명 주소는 patched에 담아요.
+ */
+async function toastsAfterNaming({ price, was = 290000, now, auto, busy = false, stuck = false, patched = [] }) {
+  const { renderBatch } = await import('../view-batch.js');
+  const ctx = { batchId: 'b-1', session: { role: 'office' }, go() {}, refreshTitle() {} };
+  let model = { ...MODEL_A, release_price: was };
+  let bound = false;
+  const route = (method, path, sent) => {
+    if (method === 'PATCH') patched.push(path);
+    if (method === 'GET' && path === '/batches/b-1') {
+      if (stuck && bound) return BUSY;
+      return { status: 200, data: { ...confirmedBatch([]), state: 'pending', confirm_blockers: [], units: [unitToName(model, auto)] } };
+    }
+    if (method === 'GET' && path === '/batches?state=pending') return { status: 200, data: { batches: [] } };
+    if (method === 'GET' && path === '/lists') return { status: 200, data: { receive_methods: ['parcel'], carriers: ['SKT', 'KT'] } };
+    if (method === 'GET' && path === '/suppliers') return { status: 200, data: { suppliers: [] } };
+    if (method === 'GET' && path.startsWith('/models')) return { status: 200, data: { model_names: [] } };
+    if (method === 'POST' && path === '/units/1/model') {
+      bound = true;
+      model = { ...MODEL_A, model_id: 8, model_name_id: 4, model_name: 'SM-T002N', pet_name: '가상폰 B', release_price: now };
+      return { status: 200, data: { applied_unit_ids: [1] } };
+    }
+    if (method === 'PATCH') {
+      if (busy) return BUSY;
+      model = { ...model, ...sent };
+      return { status: 200, data: model };
+    }
+    throw new Error(`모르는 요청이에요: ${method} ${path}`);
+  };
+  let left = null;
+  await withPage(route, async page => {
+    await renderBatch(page.root, ctx);
+    await page.click(page.button('이름 바꾸기'));
+    const dlg = page.dialog();
+    dlg.querySelector('#naming-new-name').value = 'SM-T002N';
+    dlg.querySelector('#naming-new-colour').value = '블랙';
+    dlg.querySelector('#naming-new-price').value = String(price);
+    await page.click(page.button('만들고 붙이기', dlg));
+    await page.settle();
+    left = page.toasts();
+  });
+  return left;
+}
+
+test('naming_says_price_and_auto_cost_in_one_toast', async () => {
+  // 설치 전 점검 SRVSLIP-X2: 새 알림은 앞 알림을 바로 치워요. 이름을 붙인 뒤 할 말이 둘이면 한 알림에 모아야 앞 글이 사라지지 않아요.
+  const stale = '입고가 290,000원은 바꾸기 전 모델 출고가로 저절로 들어간 값이에요. 맞는지 봐 주세요';
+  // 붙은 모델에 이미 다른 출고가가 있어요.
+  assert.deepEqual(await toastsAfterNaming({ price: 500000, now: 319000, auto: 290000 }),
+    [`이 모델은 출고가가 이미 319,000원이에요. 모델 표에서 고쳐 주세요 · ${stale}`]);
+  // 출고가를 못 넣었어요(서버가 바쁨): 무엇을 못 넣었는지 말해요. '잠깐 뒤 다시'만 보이면 이름을 못 붙인 줄 알아요.
+  assert.deepEqual(await toastsAfterNaming({ price: 500000, now: null, auto: 290000, busy: true }),
+    [`출고가 500,000원을 못 넣었어요: 잠깐 뒤 다시 해 주세요 · ${stale}`]);
+  assert.deepEqual(await toastsAfterNaming({ price: 500000, now: null, auto: null, busy: true }),
+    ['출고가 500,000원을 못 넣었어요: 잠깐 뒤 다시 해 주세요']);
+  // 출고가를 넣었고 저절로 들어간 입고가와 달라요.
+  assert.deepEqual(await toastsAfterNaming({ price: 500000, now: null, auto: 290000 }), [`출고가 500,000원을 넣었어요 · ${stale}`]);
+  // 할 말이 하나뿐이면 지금까지와 같은 글이에요.
+  assert.deepEqual(await toastsAfterNaming({ price: 500000, now: null, auto: null }), ['출고가 500,000원을 넣었어요']);
+  assert.deepEqual(await toastsAfterNaming({ price: 319000, now: 319000, auto: 290000 }), [stale]);
+  // 할 말이 없으면 이름을 붙였다는 글이 그대로 남아요.
+  assert.deepEqual(await toastsAfterNaming({ price: 319000, now: 319000, auto: null }), ['1대에 이름을 붙였어요']);
+  // 새로 적은 출고가는 새로 붙은 모델(4번)에 넣어요.
+  const patched = [];
+  await toastsAfterNaming({ price: 500000, now: null, auto: null, patched });
+  assert.deepEqual(patched, ['/model-names/4']);
+});
+
+test('naming_reread_fail_leaves_old_model_price', async () => {
+  // 이름을 붙인 뒤 묶음을 다시 읽지 못하면 화면에는 바꾸기 전 모델이 남아 있어요. 새 모델 출고가를 그 모델에 넣지 않고, 못 읽은 까닭이 남아요.
+  const patched = [];
+  assert.deepEqual(await toastsAfterNaming({ price: 500000, was: null, now: null, auto: null, stuck: true, patched }), ['잠깐 뒤 다시 해 주세요']);
+  assert.deepEqual(patched, []);
+  // 앞 모델에 출고가가 있으면 그 값을 새 모델 것처럼 말하지 않아요.
+  assert.deepEqual(await toastsAfterNaming({ price: 500000, was: 319000, now: null, auto: null, stuck: true, patched }), ['잠깐 뒤 다시 해 주세요']);
+  assert.deepEqual(patched, []);
+});
+
 test('test_batch_page_offers_no_pk_buttons', async () => {
   const { renderBatch } = await import('../view-batch.js');
   const ctx = { batchId: 'b-1', session: { role: 'office' }, go() {}, refreshTitle() {} };
@@ -414,6 +507,57 @@ function modelName(colours) {
     colours: colours.map((colour, i) => ({ model_id: 7 + i, colour })),
   };
 }
+
+test('model_paste_fill_says_how_many_models_failed', async () => {
+  // 설치 전 점검 SRVSLIP-X2: 원가 대기를 출고가로 채우다 일부 모델이 실패하면, 실패 글이 마지막 '넣었어요'에 바로 치워지지 않게 한 알림으로 말해요.
+  const { renderModels } = await import('../view-models.js');
+  const wait = (id, n, supplier) => ({
+    supplier: { supplier_id: supplier, name: '가상대리점' }, in_date: '2026-12-01', batch_id: `b-${id}`,
+    model: { ...MODEL_A, model_id: 10 + id, model_name_id: id },
+    units: Array.from({ length: n }, (_, i) => ({ unit_id: id * 100 + i, brand: 'samsung', number: `T0000${id}${i}`, carrier: 'SKT' })),
+  });
+  // 가상폰 둘(3대 · 2대)은 출고가로 채우는 거래처, 하나(4대)는 원가 대기로 두는 거래처예요.
+  const groups = [wait(3, 3, 1), wait(4, 2, 1), wait(5, 4, 2)];
+  /** busy = 채우기가 503인 모델명 번호들. 끝난 뒤 화면에 남은 알림 글들과 보낸 채우기 주소를 돌려줘요. */
+  const fill = async busy => {
+    const route = (method, path, sent) => {
+      if (method === 'GET' && path.startsWith('/models')) return { status: 200, data: { model_names: [] } };
+      if (method === 'GET' && path === '/cost-wait') return { status: 200, data: { total: 9, groups } };
+      if (method === 'GET' && path === '/suppliers') {
+        return { status: 200, data: { suppliers: [{ supplier_id: 1, cost_rule: 'release_price' }, { supplier_id: 2, cost_rule: 'cost_wait' }] } };
+      }
+      if (method === 'POST' && path === '/models/import') {
+        return { status: 200, data: sent.apply ? { applied: true } : { add_names: 2, add_colours: 2, change: 0, same: 0, bad: [] } };
+      }
+      const m = method === 'POST' && path.match(/^\/model-names\/(\d+)\/fill-cost$/);
+      if (m) return busy.includes(Number(m[1])) ? BUSY : { status: 200, data: { updated: groups.find(g => g.model.model_name_id === Number(m[1])).units.length } };
+      throw new Error(`모르는 요청이에요: ${method} ${path}`);
+    };
+    let out = null;
+    await withPage(route, async page => {
+      await renderModels(page.root, CTX);
+      page.type(page.root.querySelector('#models-paste'), 'SM-T001N | 가상폰 A | 블랙 | 1000000');
+      await page.click(page.button('미리 보기'));
+      await page.settle();
+      const done = page.click(page.root.querySelector('div.paste-result').querySelectorAll('button').pop());
+      await page.settle();
+      const dlg = page.dialog();
+      assert.equal(dlg.children[0].textContent, '원가 대기 5대를 출고가로 채울까요?');
+      await page.click(page.button('예', dlg));
+      await done;
+      await page.settle();
+      out = { toasts: page.toasts(), sent: page.sends().map(c => c.path).filter(p => p.endsWith('/fill-cost')) };
+    });
+    // 한 모델이 실패해도 나머지 모델은 그대로 채워요.
+    assert.deepEqual(out.sent, ['/model-names/3/fill-cost', '/model-names/4/fill-cost']);
+    return out.toasts;
+  };
+  assert.deepEqual(await fill([4]), ['3대에 넣었어요 · 모델 1개는 못 넣었어요: 잠깐 뒤 다시 해 주세요']);
+  assert.deepEqual(await fill([3]), ['2대에 넣었어요 · 모델 1개는 못 넣었어요: 잠깐 뒤 다시 해 주세요']);
+  assert.deepEqual(await fill([3, 4]), ['0대에 넣었어요 · 모델 2개는 못 넣었어요: 잠깐 뒤 다시 해 주세요']);
+  // 실패가 없으면 지금까지와 같은 글이에요.
+  assert.deepEqual(await fill([]), ['5대에 넣었어요']);
+});
 
 test('model_paste_keeps_lines_typed_while_sending', async () => {
   const { renderModels } = await import('../view-models.js');

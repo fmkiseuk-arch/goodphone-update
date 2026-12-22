@@ -1760,16 +1760,22 @@ export function ledgerKeyText(key, clash = false) {
   }
 }
 
-/** 장부에 못 넣은 까닭(`last_err` 코드) 글. */
-export function ledgerFailText(code) {
-  return LEDGER_TEXT[code] || `실패 코드 ${code}`;
+/** 10분 넘게 '바빠요'(ledger_busy)일 때의 까닭: 장부 칸이 값을 거절해도(드롭다운 '잘못된 값은 거부' · 보호된 칸) 입구는 같은 코드로 답해요.
+ *  그런 접수는 기다려도 안 들어가니 볼 곳을 알려요(설치 전 점검 SRVSLIP-1). */
+const LEDGER_REFUSED = '장부가 값을 받지 않는 것 같아요. 관리자가 장부 그 칸의 드롭다운(잘못된 값은 거부)이나 보호된 칸을 확인해 주세요';
+
+/** 장부에 못 넣은 까닭(`last_err` 코드) 글. stuck이면 10분 넘게 못 넣은 접수의 까닭이에요. */
+export function ledgerFailText(code, stuck = false) {
+  if (stuck && code === 'ledger_busy') return LEDGER_REFUSED;
+  // 출퇴근 연결이 끊긴 것은 연결 상태(DOOR_TEXT)와 같은 글로 말해요(설치 전 점검 SRVSLIP-X1).
+  return LEDGER_TEXT[code] || (doorText(code) ? `출퇴근 연결: ${doorText(code)}. 풀리면 저절로 다시 넣어요` : `실패 코드 ${code}`);
 }
 
 /** [접수](개통실·관리자) 표의 장부 칸 글: 못 넣었거나 넣는 중에 실패가 있으면 까닭(`ledger.err`)을 붙여요.
  *  직원 글('개통실에 알려 주세요')은 개통실에 맞지 않아요. 붙일 것이 없으면 null(그때는 공용 ledgerText). */
 export function officeLedgerText(ledger) {
   const l = ledger || {};
-  const why = l.err ? ` · ${ledgerFailText(l.err)}` : '';
+  const why = l.err ? ` · ${ledgerFailText(l.err, l.state === 'stuck')}` : '';
   if (l.state === 'stuck') return `장부에 못 넣었어요${why}`;
   if (l.state === 'wait' && why) return `장부에 넣는 중이에요${why}`;
   return null;
@@ -1792,7 +1798,7 @@ export function ledgerStatusRows(s) {
     ['못 넣음(10분 넘음)', `${Number(v.stuck) || 0}건`],
     ['마지막으로 넣은 때', v.last_ok_at ? fmtKst(v.last_ok_at) : '-'],
   );
-  if (v.last_err) rows.push(['마지막 실패', ledgerFailText(v.last_err)]);
+  if (v.last_err) rows.push(['마지막 실패', ledgerFailText(v.last_err, Number(v.stuck) > 0)]);
   rows.push(
     ['장부 목록 받은 때', v.lists_at ? fmtKst(v.lists_at) : '아직 안 받았어요'],
     ['접수 열쇠', ledgerKeyText(v.key, v.escrow_clash === true)],

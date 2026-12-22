@@ -185,9 +185,14 @@ export function downloadBlob(blob, name) {
   setTimeout(() => URL.revokeObjectURL(url), 60_000);
 }
 
-/** 화면 아래에 잠깐(4초) 띄우는 글. */
+/** 마지막에 띄운 알림 글(4초가 지나 사라졌을 수도 있어요). */
+let lastToast = null;
+
+/** 화면 아래에 잠깐(4초) 띄우는 글. 앞 글이 아직 떠 있으면 치워요(같은 자리에 겹치면 두 글이 섞여 못 읽어요, 설치 전 점검 SRVSLIP-X2). */
 export function toast(text) {
+  if (lastToast) lastToast.remove();
   const el = h('div', { class: 'toast' }, text);
+  lastToast = el;
   document.body.appendChild(el);
   setTimeout(() => el.remove(), 4000);
 }
