@@ -4,8 +4,18 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { renderCost } from '../view-cost.js';
 
-/** 선택자 하나(꼴: 'tag', '.cls', '#id', 'tag.cls', 'tag[data-x="v"]', 'tag[data-x]')가 맞는지. */
+/** 선택자가 맞는지. 빈칸으로 이은 꼴('ul.checks input[data-x]')은 앞의 것이 위쪽 어딘가에 있어야 맞아요. */
 function matches(node, sel) {
+  const parts = sel.trim().split(/\s+/);
+  if (!matchOne(node, parts.pop())) return false;
+  for (let at = node.parent; at && parts.length; at = at.parent) {
+    if (matchOne(at, parts[parts.length - 1])) parts.pop();
+  }
+  return parts.length === 0;
+}
+
+/** 선택자 하나(꼴: 'tag', '.cls', '#id', 'tag.cls', 'tag[data-x="v"]', 'tag[data-x]')가 맞는지. */
+function matchOne(node, sel) {
   if (node.tag === '#text') return false;
   const m = sel.match(/^([a-z0-9]*)((?:[.#][\w-]+)*)(?:\[([\w-]+)(?:="([^"]*)")?\])?$/);
   if (!m) throw new Error(`가짜 화면이 모르는 선택자예요: ${sel}`);
