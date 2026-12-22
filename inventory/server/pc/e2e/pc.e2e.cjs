@@ -1990,6 +1990,20 @@ async function main() {
     await page.locator('#wx').fill('전화');
     await page.locator('#chWxFee').waitFor({ state: 'visible', timeout: 5_000 });
     await page.locator('#wx').fill('');
+    // wx_leave_blank(LEFT-12): 추가판매 글을 비운 채 칸을 떠나면 딸린 월 요금 · 해지도 비워져, 다음 손님 글에 앞 손님 요금이 되살아나지
+    // 않아요. 칸을 떠나지 않고 모두 지우고 새로 치면 그대로예요.
+    const wxHad = async () => `${await page.locator('#chWxFee').inputValue()} · ${await page.locator('#chWx').isChecked()}`;
+    await page.locator('#wx').fill('정수기 렌탈');
+    await page.locator('#chWxFee').fill('30000');
+    await page.locator('#chWx').check();
+    await page.locator('#wx').fill('');
+    await page.locator('#wx').fill('인터넷 전화');
+    check((await wxHad()) === '30,000 · true', `칸을 떠나지 않고 추가판매 글을 새로 쳤는데 월 요금 · 해지가 '${await wxHad()}'예요`);
+    await page.locator('#wx').fill('');
+    await page.locator('#wx').press('Tab');
+    await page.locator('#wx').fill('인터넷 전화');
+    check((await wxHad()) === '0 · false', `추가판매 글을 지우고 떠났는데 새 글에 앞 손님의 월 요금 · 해지('${await wxHad()}')가 되살아났어요`);
+    await page.locator('#wx').fill('');
     // comb_note_visible(설치 전 점검 HANDSELL-5): 결합 안내가 [결합 종류] 칸 바로 아래에 정말 보여요(결합 표가 빈 설치 날).
     check2(await page.locator('.cs-f[data-f="comb"] #combNote', { hasText: '결합 목록이 비어 있어요' }).isVisible(), '유선인데 결합 안내가 결합 종류 칸 아래에 안 보여요');
     // etc_table_same(설치 전 점검 HANDSELL-3): '기타' 통신사에 이름 · 요금을 적고 아무것도 안 바꾸면 변경 후도 같은 금액이에요(0원으로 줄지 않아요).
@@ -2341,6 +2355,16 @@ async function main() {
     check((await page.locator('#csResult .cs-empty').textContent()) === '단말을 검색해서 골라 주세요.', '새 상담 결과 글이 달라요');
     // 전체 점검 2차 CONSULT-14: [새 상담] 뒤에는 커서가 단말 검색 칸에 있어요(손님마다 마우스로 누르지 않게).
     check(await page.evaluate(() => document.activeElement && document.activeElement.id === 'devq'), '[새 상담] 뒤 커서가 단말 검색 칸에 없어요');
+    // wx_leave_press(LEFT-12): 해지를 켜 둔 추가판매 글을 지우고 그 칸에서 바로 [새 상담]을 눌러도 한 번에 눌려요. 칸을 떠날 때 다시 그리면
+    // 누르던 단추가 새로 만들어져 누른 것이 사라져요.
+    await page.locator('#sk').selectOption('w');
+    await page.locator('#inet').selectOption(inetV);
+    await page.locator('#wx').fill('정수기 렌탈');
+    await page.locator('#chWx').check();
+    await page.locator('#wx').fill('');
+    await page.locator('#csResult').getByRole('button', { name: '새 상담' }).click();
+    await page.waitForFunction(() => document.getElementById('inet').value === '', null, { timeout: 5_000 }).catch(() => {});
+    check((await page.locator('#inet').inputValue()) === '', '비운 추가판매 칸에서 바로 [새 상담]을 눌렀는데 한 번에 안 눌렸어요');
     check((await page.evaluate(() => window.__gp_pwned)) === undefined, '나쁜 글이 실행됐어요');
     check((await page.locator('#app .error').count()) === 0, '[상담]에 오류 글이 보여요');
 
@@ -4901,6 +4925,12 @@ async function main() {
     await ofDet.waitFor({ state: 'detached' });
     step = '12-11. 판매 ③ [자료] 서식지(개통실): forms_head · check_page_ok · fix_list_line · test_print_one_page · trial_print_shows_card';
     // 개통실 [자료] ⑮: 머리 한 줄 → 장 하나 열기(미리 보기 1장) → 옮기기 → [맞음] → 확인 수가 늘어요.
+    // 서식지 설정은 머리 줄 뒤에 답이 하나 더 와야 나와요: 머리 줄 바로 뒤에 세면 답이 늦을 때 놓쳐서, 그 답을 묻지도 않는지 이 걸음 끝에서 또 봐요(LEFT-11).
+    let fvConfAsks = 0;
+    const onFvConfAsk = r => {
+      if (r.url().endsWith('/pc/api/forms/conf')) fvConfAsks += 1;
+    };
+    page.on('request', onFvConfAsk);
     await page.goto(`${base}/pc/#salesdata`);
     const fv = page.locator('#sdForms');
     const fvHead = fv.locator('.fv-head');
@@ -4958,6 +4988,8 @@ async function main() {
     await narrowCheck(page, 'forms', fvWide, fvJunk);
     await page.setViewportSize(fvSize);
     check(fvWide.length === 0 && fvJunk.length === 0, `390px [자료] 서식지: 밀림 ${fvWide.join(', ') || '없음'} · 이상한 글 ${fvJunk.join(', ') || '없음'}`);
+    page.off('request', onFvConfAsk);
+    check(fvConfAsks === 0 && (await fv.locator('.fv-conf').count()) === 0, `개통실에 서식지 설정이 있어요(설정을 ${fvConfAsks}번 물었어요)`);
     step = '12-9. 판매 ③ 서식지 인쇄(직원): missing_bg_asks';
     // missing_bg_asks: 바탕 그림 하나(가입신청서·보험 신청서 첫 장)를 못 받으면 묻고, [아니요]면 인쇄하지 않아요.
     // 같은 문서는 한 번 연 그림을 다시 쓰니 새 탭에서 봐요.
@@ -5316,6 +5348,56 @@ async function main() {
       const both = (await confNow()).stores;
       softCheck(both[0].phone === '02-555-0123' && both[1].phone === '02-555-0124',
         `두 창에서 저장한 매장 전화가 둘 다 남지 않았어요(${both[0].phone} · ${both[1].phone})`);
+      // forms_conf_answer_in_view(LEFT-8): 설정 [저장]은 맨 위 알림 글보다 한참 아래에 있어요. 매장 노트북 크기(1366x768)에서, 저장되면 잠깐 뜨는
+      // 알림이 보이고 화면은 그대로예요. 안 되면 까닭이 화면 안에 보여요: 서버가 틀린 칸을 알려 주면 그 칸을, 모르면(서버에 닿지 않음) 알림 글을 불러와요.
+      // 틀린 칸은 고칠 때까지 그 칸만 빨간 테두리예요(알림은 4초 뒤 사라져요).
+      {
+        const conf = pb.locator('#sdForms .fv-conf');
+        const name = conf.locator('input.fv-sname').nth(1);
+        const name0 = await name.inputValue();
+        const inView = l => l.evaluate(e => {
+          const r = e.getBoundingClientRect();
+          return r.height > 0 && r.top >= 0 && r.bottom <= window.innerHeight;
+        });
+        /** 테두리 색이 첫 칸과 다른 칸들의 이름. */
+        const marked = () => conf.locator('input').evaluateAll(els => els
+          .filter(e => getComputedStyle(e).borderTopColor !== getComputedStyle(els[0]).borderTopColor).map(e => e.getAttribute('aria-label')).join(' · '));
+        /** [저장]을 화면 맨 아래에 두고 눌러요(커서도 [저장]에 있어요). 그 글의 알림이 뜬 뒤 [저장]이 화면에서 움직인 만큼(px). */
+        const press = async text => {
+          await pb.evaluate(() => document.querySelectorAll('.toast').forEach(e => e.remove()));
+          const save = conf.getByRole('button', { name: '저장', exact: true });
+          await save.evaluate(e => e.scrollIntoView({ block: 'end' }));
+          const top = () => save.evaluate(e => e.getBoundingClientRect().top);
+          const top0 = await top();
+          await save.evaluate(e => {
+            e.focus({ preventScroll: true });
+            e.click();
+          });
+          await pb.locator('.toast', { hasText: text }).first().waitFor();
+          return Math.round((await top()) - top0);
+        };
+        await pb.setViewportSize({ width: 1366, height: 768 });
+        await phones(pb).nth(1).fill('02-555-0125');
+        const moved = await press('서식지 설정을 저장했어요');
+        softCheck(moved === 0 && (await confNow()).stores[1].phone === '02-555-0125', `서식지 설정이 저장되니 [저장]이 화면에서 ${moved}px 움직였거나 저장되지 않았어요`);
+        softCheck(!(await inView(pb.locator('#sdFormsMsg'))), '알림 글이 [저장]과 한 화면에 있어요. 이 걸음이 멀리 있는 때를 보지 못했어요');
+        await phones(pb).nth(1).fill('02-555-0126');
+        await pb.route('**/pc/api/forms/conf', r => r.abort());
+        await press('서버에 닿지 않아요');
+        await pb.unroute('**/pc/api/forms/conf');
+        softCheck(await inView(pb.locator('#sdFormsMsg', { hasText: '서버에 닿지 않아요' })), '서식지 설정을 저장하지 못한 까닭이 화면 밖이에요');
+        // 엑셀에서 두 칸을 같이 붙여 넣으면 칸 사이 표시 글자가 들어와 서버가 받지 않아요.
+        await name.fill('가상매장\t02-555-0126');
+        await press('보낸 내용이 맞지 않아요 (stores.0.form_name)');
+        softCheck(await inView(name), '서버가 틀렸다고 한 칸이 화면 밖이에요');
+        softCheck((await name.inputValue()) === '가상매장\t02-555-0126' && (await confNow()).stores[1].phone === '02-555-0125', '틀린 칸이 있는데 적던 값이 사라졌거나 일부만 저장됐어요');
+        const red = await marked();
+        softCheck(red === await name.getAttribute('aria-label'), `틀린 칸 하나만 빨간 테두리여야 해요(표시한 칸: ${red || '없음'})`);
+        softCheck(await name.evaluate(e => e === document.activeElement), '틀린 칸에 커서가 없어요');
+        await name.fill(name0);
+        await press('서식지 설정을 저장했어요');
+        softCheck((await marked()) === '', '고쳐 저장했는데 틀린 칸 표시가 남았어요');
+      }
       // forms_check_two_windows(설치 전 점검 RACE-4): 두 창이 같은 장을 열어 둔 채 한 창이 메모를 적고 [고칠 것]을 누르면, 다른 창의
       // [맞음]은 그 메모를 지우지 않아요: 누가 저장했는지 말하고 새 값을 보여 주고, 다시 누르면 그때 저장해요. 그 말은 단추에서 한참 위에
       // 있어서, 매장 노트북 크기(1366x768)에서 단추가 화면 가운데여도 화면 안에 보여야 해요.

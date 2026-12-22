@@ -804,6 +804,7 @@ dialog.ep-dlg input[type="checkbox"] { width: auto; }
 .fv-nover { margin: 8px 0; }
 .fv-nprev .fp-page + .fp-page { margin-top: 16px; }
 .fv-conf input[type="text"] { min-width: 120px; }
+.fv-conf [aria-invalid="true"] { border-color: var(--bad); outline: 2px solid var(--bad); }
 @media (max-width: 760px) {
   .fv-main { grid-template-columns: minmax(0, 1fr); }
 }

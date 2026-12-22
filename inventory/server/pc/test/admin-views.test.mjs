@@ -967,7 +967,8 @@ function salesServer(change = {}) {
   };
   const route = async (method, path, sent) => {
     await db.before(method, path, sent);
-    if (db.fail(method, path)) return OFF;
+    const off = db.fail(method, path);
+    if (off) return off === true ? OFF : off;
     const at = path.split('?')[0];
     if (method === 'GET') {
       const answers = {
@@ -1012,6 +1013,7 @@ function salesServer(change = {}) {
       db.price = { ...sent, v: sent.v + 1 };
       return { status: 200, data: db.price };
     }
+    if (method === 'PUT' && at === '/notice/kit') return { status: 200, data: { v: sent.v, keys: Object.keys(sent.vals).length } };
     if (method === 'PUT' && at === '/forms/conf') {
       for (const x of sent.stores || []) Object.assign(db.conf.stores.find(y => y.place_id === x.place_id), x);
       for (const [car, list] of Object.entries(sent.agencies || {})) {
@@ -1697,6 +1699,194 @@ test('forms_page_check_brings_not_saved_text_into_view', async () => {
     assert.equal(note.shown, OFF.data.error.message, '저장하지 못한 까닭이 화면 밖에 있어요');
     assert.deepEqual(page.toasts(), [told, OFF.data.error.message]);
     assert.equal(page.puts().length, 1);
+  });
+});
+
+test('forms_conf_save_answer_is_seen_at_the_button', async () => {
+  // LEFT-8: ⑮ 서식지 설정의 [저장]도 맨 위 알림 글보다 한참 아래에 있어요. 저장되면 잠깐 뜨는 알림으로도 말하고 화면은 움직이지 않아요. 안 되면 까닭을
+  // 잠깐 뜨는 알림으로도 말하고, 틀린 칸을 알면 그 칸을, 모르면 알림 글을 화면 안으로 불러와요. 글은 전과 같아요. 진짜 자리는 pc.e2e.cjs의
+  // forms_conf_answer_in_view가 재요.
+  const server = salesServer();
+  await salesPage(server, async page => {
+    const SAVED = '서식지 설정을 저장했어요';
+    const note = page.one('#sdFormsMsg');
+    const cells = () => page.root.querySelectorAll('#sdForms .fv-conf input');
+    const save = async () => {
+      await page.click(page.button('저장', page.one('#sdForms .fv-conf')));
+      await page.settle();
+    };
+    /** 화면 안으로 불러온 칸들의 이름. */
+    const brought = () => cells().filter(el => el.shown !== undefined).map(el => el.attrs['aria-label']);
+    page.type(cells()[1], '02-555-0199');
+    await save();
+    assert.equal(page.msg('sdForms'), SAVED);
+    assert.deepEqual(page.toasts(), [SAVED], '저장됐다는 말이 화면 밖에만 있어요');
+    assert.equal(note.shown, undefined, '저장됐는데 화면을 움직였어요');
+    assert.deepEqual(brought(), []);
+    // 서버에 닿지 않는 것처럼 어느 칸인지 모르는 까닭은 알림 글을 불러와요. 적던 값은 그대로예요.
+    page.type(cells()[2], '가상매장2\t02-555-0202');
+    server.db.fail = () => true;
+    await save();
+    assert.equal(note.shown, OFF.data.error.message, '저장하지 못한 까닭이 화면 밖에 있어요');
+    assert.deepEqual(page.toasts(), [SAVED, OFF.data.error.message]);
+    assert.deepEqual(brought(), []);
+    // 서버가 틀린 칸을 알려 주면(보낸 줄 번호라 화면의 줄 번호와 달라요) 그 칸을 불러와요.
+    const wrong = field => {
+      note.shown = undefined;
+      cells().forEach(el => { el.shown = undefined; });
+      server.db.fail = () => ({ status: 400, data: { error: { code: 'bad_request', message: '보낸 내용이 맞지 않아요', field } } });
+      return save();
+    };
+    await wrong('stores.0.form_name');
+    assert.deepEqual(page.sends().at(-1).body.stores, [{ place_id: 2, form_name: '가상매장2\t02-555-0202' }]);
+    assert.equal(page.toasts().at(-1), '보낸 내용이 맞지 않아요 (stores.0.form_name)');
+    assert.equal(page.msg('sdForms'), '보낸 내용이 맞지 않아요 (stores.0.form_name)');
+    assert.deepEqual(brought(), ['가상매장2 서식지 매장명'], '틀린 칸이 아닌 곳을 보여 줘요');
+    assert.equal(note.shown, undefined);
+    // 그사이 꺼진 매장 · 대리점은 그 줄에서 보낸 칸이에요.
+    page.type(cells()[2], '');
+    page.type(cells()[3], '02-555-0202');
+    await wrong('stores.0.place_id');
+    assert.deepEqual(brought(), ['가상매장2 매장 전화']);
+    page.type(cells()[4], '가상대리점 새 이름');
+    await wrong('agencies.SK.0.name');
+    assert.deepEqual(brought(), ['SK 가상대리점 서식지 이름']);
+    // 모르는 자리면 알림 글이에요.
+    await wrong('stores');
+    assert.deepEqual([note.shown, brought()], ['보낸 내용이 맞지 않아요 (stores)', []]);
+    assert.equal(page.leave(), 2, '저장하지 못한 칸은 그대로 남아요');
+  });
+});
+
+test('forms_conf_wrong_cell_is_marked_until_fixed', async () => {
+  // LEFT-8: 틀린 칸을 화면 안으로 불러오기만 하면 어느 칸인지 몰라요: 노트북에서는 설정이 한 화면에 다 보이고, 잠깐 뜨는 알림은 4초 뒤 사라지고, 글의 줄
+  // 번호는 보낸 줄의 번호라 화면의 줄과 달라요. 그 칸 하나만 빨간 테두리로 표시하고 커서를 넣어요. 그 칸을 고치거나 다시 저장한 답이 오면 지워요.
+  const server = salesServer();
+  await salesPage(server, async page => {
+    const cells = () => page.root.querySelectorAll('#sdForms .fv-conf input');
+    const names = is => cells().filter(is).map(el => el.attrs['aria-label']);
+    /** 표시한 칸 · 커서를 넣은 칸의 이름. */
+    const seen = () => [names(el => el.attrs['aria-invalid'] === 'true'), names(el => el.focused)];
+    const press = () => page.click(page.button('저장', page.one('#sdForms .fv-conf')));
+    const refuse = field => ({ status: 400, data: { error: { code: 'bad_request', message: '보낸 내용이 맞지 않아요', field } } });
+    /** [저장]의 답: answer(틀림 · 닿지 않음), 없으면 저장돼요. */
+    const save = async (answer = false) => {
+      cells().forEach(el => { el.focused = false; });
+      server.db.fail = method => method === 'PUT' && answer;
+      await press();
+      return seen();
+    };
+    const [NAME, PHONE, FORM] = ['가상매장2 서식지 매장명', '가상매장2 매장 전화', 'SK 가상대리점 서식지 이름'];
+    page.type(cells()[1], '02-555-0199');
+    page.type(cells()[2], '가상매장2\t02-555-0202');
+    page.type(cells()[4], '가상대리점 새 이름');
+    assert.deepEqual(await save(refuse('stores.1.form_name')), [[NAME], [NAME]], '틀린 칸이 어느 것인지 보이지 않아요');
+    page.type(cells()[3], '02-555-0202');
+    assert.deepEqual(seen()[0], [NAME], '다른 칸을 적었는데 틀린 칸 표시가 없어졌어요');
+    // 다음 답이 틀렸다고 한 칸만 표시해요. 그 칸을 고치면 바로 지워요.
+    assert.deepEqual(await save(refuse('agencies.SK.0.form')), [[FORM], [FORM]], '앞 답의 표시가 남았어요');
+    page.type(cells()[4], '가상대리점 둘');
+    assert.deepEqual(seen()[0], [], '고친 칸이 아직 틀렸다고 해요');
+    // 어느 칸인지 모르거나 저장됐으면 표시가 없어요.
+    await save(refuse('stores.1.phone'));
+    assert.deepEqual(await save(true), [[], []]);
+    assert.deepEqual(await save(refuse('stores.1.phone')), [[PHONE], [PHONE]]);
+    assert.deepEqual(await save(), [[], []], '저장된 칸을 틀렸다고 해요');
+    assert.equal(page.leave(), 0);
+    // 답을 기다리는 사이 다른 칸에 적고 있으면 커서를 빼앗지 않아요: 이어서 치는 글이 틀린 칸에 들어가요.
+    page.type(cells()[2], '가상매장2\t1');
+    document.activeElement = cells()[0];
+    assert.deepEqual(await save(refuse('stores.0.form_name')), [[NAME], []], '적던 커서를 빼앗았어요');
+    for (const at of [document.body, page.button('저장', page.one('#sdForms .fv-conf'))]) {
+      document.activeElement = at;
+      assert.deepEqual(await save(refuse('stores.0.form_name')), [[NAME], [NAME]]);
+    }
+    // 답이 늦어 그사이 고쳐 또 눌렀으면, 앞 답이 표시한 칸도 뒤 답이 저장됐다고 하면 지워요.
+    const go = hold(server.db, 'PUT', '/forms/conf');
+    let puts = 0;
+    server.db.fail = method => method === 'PUT' && (puts += 1) === 1 && refuse('stores.0.form_name');
+    const first = press();
+    page.type(cells()[2], '가상매장2');
+    const second = press();
+    go();
+    await Promise.all([first, second]);
+    assert.deepEqual([puts, server.db.conf.stores[1].form_name, page.msg('sdForms'), seen()[0]], [2, '가상매장2', '서식지 설정을 저장했어요', []]);
+  });
+  assert.match(fs.readFileSync(new URL('../style.css', import.meta.url), 'utf8'),
+    /\.fv-conf \[aria-invalid="true"\] \{ border-color: var\(--bad\); outline: 2px solid var\(--bad\); \}/, '표시한 칸이 다른 칸과 똑같아 보여요');
+});
+
+test('forms_conf_wrong_cell_is_one_on_screen', async () => {
+  // LEFT-8: 저장 답을 기다리는 사이 마디를 다시 그렸으면([지금 다 받기] · [맞음]) 치워진 옛 칸이 아니라 지금 보이는 칸을 불러와요. 아직 그리는 중이라
+  // 그 칸이 없으면 알림 글을 불러와요.
+  const server = salesServer();
+  await salesPage(server, async page => {
+    const WRONG = '보낸 내용이 맞지 않아요 (stores.0.phone)';
+    const note = page.one('#sdFormsMsg');
+    const phone = () => page.root.querySelector('#sdForms input.fv-sphone');
+    const gates = {};
+    server.db.before = async (method, path) => {
+      if (path === '/forms/conf') await new Promise(done => { gates[method] = done; });
+    };
+    server.db.fail = method => method === 'PUT'
+      && { status: 400, data: { error: { code: 'bad_request', message: '보낸 내용이 맞지 않아요', field: 'stores.0.phone' } } };
+    /** [저장]을 누르고 답이 오기 전에 마디를 다시 그려요. drawn이 참이면 다 그린 뒤, 아니면 그리는 중에 답이 와요. */
+    const savedWhileRedraw = async drawn => {
+      const old = phone();
+      page.type(old, '02-555-0199');
+      const saving = page.click(page.button('저장', page.one('#sdForms .fv-conf')));
+      await page.click(page.button('지금 다 받기'));
+      await page.settle();
+      if (drawn) {
+        gates.GET();
+        await page.settle();
+      }
+      note.shown = undefined;
+      gates.PUT();
+      await saving;
+      assert.ok(phone() !== old, '다시 그리지 않았어요');
+      assert.equal(old.shown, undefined);
+      const got = [note.shown, phone() ? phone().shown : null];
+      gates.GET();
+      await page.settle();
+      return got;
+    };
+    assert.deepEqual(await savedWhileRedraw(true), [undefined, ''], '치워진 칸을 불러와서 화면이 그대로예요');
+    phone().shown = undefined;
+    assert.deepEqual(await savedWhileRedraw(false), [WRONG, null], '치워진 칸을 불러와서 화면이 그대로예요');
+    assert.deepEqual(page.toasts(), [WRONG, WRONG]);
+  });
+});
+
+test('forms_notice_file_answer_is_seen_at_the_button', async () => {
+  // LEFT-8: [안내장 문구 파일 넣기]도 맨 위 알림 글보다 아래에 있어요. 넣었으면 잠깐 뜨는 알림으로도 말하고, 못 넣었으면 까닭을 화면 안으로 불러와요.
+  const kit = fs.readFileSync(new URL('./notice-kit.json', import.meta.url), 'utf8');
+  const server = salesServer();
+  await salesPage(server, async page => {
+    const note = page.one('#sdFormsMsg');
+    /** 파일을 골라요(묻는 창이 뜨면 [예]). 돌려주는 것은 화면 안으로 불러온 글 · 마지막 알림이에요. */
+    const put = async read => {
+      note.shown = undefined;
+      const seen = page.toasts().length;
+      const file = page.one('#fv-notice-file');
+      file.files = [{ text: read }];
+      file.dispatchEvent({ type: 'change', target: file, currentTarget: file });
+      await page.settle();
+      if (page.dialogs().length) await page.answer('예');
+      return [note.shown, page.toasts().slice(seen)];
+    };
+    const same = text => [text, [text]];
+    assert.deepEqual(await put(async () => { throw new Error('못 읽음'); }), same('파일을 읽지 못했어요'));
+    const bad = JSON.parse(kit);
+    bad.vals['모르는 항목'] = 1;
+    assert.deepEqual(await put(async () => JSON.stringify(bad)), same('안내장 문구 파일을 확인해 주세요: vals.모르는 항목 모르는 항목이에요'));
+    assert.deepEqual(page.sends(), [], '틀린 파일을 보냈어요');
+    server.db.fail = method => method === 'PUT';
+    assert.deepEqual(await put(async () => kit), same(OFF.data.error.message));
+    server.db.fail = () => false;
+    const done = `안내장 문구 t-1을 넣었어요(항목 ${Object.keys(JSON.parse(kit).vals).length})`;
+    assert.deepEqual(await put(async () => kit), [undefined, [done]], '넣었다는 말이 화면 밖에만 있거나, 넣었는데 화면을 움직였어요');
+    assert.equal(page.msg('sdForms'), done);
   });
 });
 

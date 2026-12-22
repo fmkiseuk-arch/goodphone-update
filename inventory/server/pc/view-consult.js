@@ -485,6 +485,19 @@ function build(root, ctx, D, banner) {
     return '';
   }
 
+  /**
+   * 추가판매 글을 비운 채 칸을 떠나면 딸린 월 요금 · 해지 · 해지일도 비워요(설치 전 최종 점검 LEFT-12, 앱과 같은 규칙): 글이 없으면
+   * 그 칸들이 안 보여서, 남겨 두면 다음 손님 글을 적을 때 앞 손님 요금이 되살아나요. 모두 지우고 새로 치는 중이면 그대로 둬요:
+   * 창만 잠깐 떠났거나(커서가 칸에 남아요) 새 자료로 이 화면을 지울 때(D가 옛 자료, 커서는 새 칸으로 가요)예요.
+   */
+  function wxLeave(e) {
+    if (D !== SD || document.activeElement === els.wx || String(S.wx || '').trim()) return;
+    const off = S.chWx;
+    Object.assign(S, { chWxFee: 0, chWx: false, chWdX: '' });
+    // 해지를 켜 뒀으면 변경 계획 글이 달라져요. 단추 · 접힌 제목을 누르느라 떠났으면 다시 그리지 않아요(새로 만든 것에는 누른 것이 가지 않아요).
+    if (off && !(e.relatedTarget && e.relatedTarget.closest('button, summary'))) draw();
+  }
+
   function setNote(nid, text) {
     const n = notes[nid];
     if (!n) return;
@@ -690,6 +703,7 @@ function build(root, ctx, D, banner) {
         if (lastF) syncValue(f, lastF);
       });
     }
+    if (id === 'wx') el.addEventListener('blur', wxLeave);
     return el;
   }
 

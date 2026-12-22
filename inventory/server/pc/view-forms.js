@@ -146,6 +146,22 @@ export function formsSection(section, ctx) {
    *  (점검 PCADMIN-5 · HANDOFFICE-4 · SRVSALES-8). confSaved는 그 칸들의 저장된 글이에요. */
   const drafts = new Map();
   const confSaved = new Map();
+  /** 서식지 설정의 지금 보이는 칸들(칸 열쇠 → 입력 칸). */
+  const confCells = new Map();
+  /** 저장되지 않았다는 알림 글을 화면 가운데로 불러오고 잠깐 뜨는 알림으로도 보여요: 단추가 맨 위 알림 글보다 한참 아래라 안 보이면 저장된 줄 알고
+   *  넘어가요(점검 RACE-4 · LEFT-8). 틀린 칸(cell)을 알고 그 칸이 화면에 있으면 그 칸을 불러와 빨간 테두리로 표시하고 커서를 넣어요: 알림은 곧
+   *  사라지고, 글의 줄 번호는 보낸 줄의 번호라 화면의 줄과 달라요. */
+  const notSaved = (cell) => {
+    const at = cell && cell.isConnected ? cell : sec.msg;
+    if (at === cell) {
+      cell.setAttribute('aria-invalid', 'true');
+      // 답을 기다리는 사이 다른 칸에 적고 있으면 커서는 그대로 둬요: 이어서 치는 글이 틀린 칸에 들어가요.
+      const on = document.activeElement;
+      if (!on || on === document.body || on.tagName === 'BUTTON') cell.focus();
+    }
+    at.scrollIntoView({ block: 'center' });
+    toast(sec.msg.textContent);
+  };
 
   const sec = section('sdForms', '⑮ 서식지', async (body, msg) => {
     clearTimeout(pollTimer);
@@ -305,12 +321,6 @@ export function formsSection(section, ctx) {
     memo.addEventListener('input', () => {
       open.memo = memo.value;
     });
-    /** 저장되지 않았다는 알림 글(msg)을 화면 가운데로 불러오고 잠깐 뜨는 알림으로도 보여요: 단추가 맨 위 알림 글보다 한참 아래라 안 보이면
-     *  저장된 줄 알고 다음 장으로 가요(점검 RACE-4). */
-    const notSaved = () => {
-      msg.scrollIntoView({ block: 'center' });
-      toast(msg.textContent);
-    };
     const save = async (state) => {
       const fp = K.fps && K.fps[open.doc] ? K.fps[open.doc][open.page] : '';
       // 보내는 사이 다른 장을 눌러도 보낸 장에만 적어요.
@@ -562,6 +572,7 @@ export function formsSection(section, ctx) {
         text = await f.text();
       } catch {
         msg.textContent = '파일을 읽지 못했어요';
+        notSaved();
         return;
       } finally {
         file.value = '';
@@ -569,6 +580,7 @@ export function formsSection(section, ctx) {
       const got = noticeFromText(text);
       if (got.error) {
         msg.textContent = got.error;
+        notSaved();
         return;
       }
       if (!(await askYes(`안내장 문구 ${got.kit.v} · 항목 ${Object.keys(got.kit.vals).length}개로 바꿀까요?`))) return;
@@ -576,8 +588,10 @@ export function formsSection(section, ctx) {
         const r = await api('PUT', '/notice/kit', got.text, { raw: true });
         forgetNotice();
         msg.textContent = `안내장 문구 ${r.v}을 넣었어요(항목 ${r.keys})`;
+        toast(msg.textContent);
       } catch (e) {
         msg.textContent = e.message + (e.field ? ` (${e.field})` : '');
+        notSaved();
         return;
       }
       sec.reload();
@@ -591,14 +605,17 @@ export function formsSection(section, ctx) {
     const conf = await api('GET', '/forms/conf');
     const fmt = K ? String(K.kit.store_fmt || '{매장}') : '{매장}';
     confSaved.clear();
+    confCells.clear();
     /** 칸 하나: 저장된 글(text)을 적어 두고, 저장하지 않은 글(drafts)이 있으면 그것을 보여요. */
     const input = (key, text, attrs) => {
       confSaved.set(key, text);
       const el = h('input', { type: 'text', value: drafts.has(key) ? drafts.get(key) : text, ...attrs });
       el.addEventListener('input', () => {
+        el.removeAttribute('aria-invalid');
         if (el.value.trim() === confSaved.get(key)) drafts.delete(key);
         else drafts.set(key, el.value);
       });
+      confCells.set(key, el);
       return el;
     };
     const stores = (conf.stores || []).map((s) => ({
@@ -614,6 +631,17 @@ export function formsSection(section, ctx) {
     }
     // 그사이 꺼진 매장 · 대리점에 적던 글은 넣을 칸이 없어요.
     for (const key of drafts.keys()) if (!confSaved.has(key)) drafts.delete(key);
+    /** 서버가 틀렸다고 알려 준 자리(보낸 줄 번호로 'stores.0.phone' · 'agencies.SK.0.form')의 칸. 그사이 꺼진 매장 · 대리점('place_id' · 'name')이면
+     *  그 줄에서 보낸 칸이에요. 모르는 자리면 없어요. */
+    const wrongCell = (field, body) => {
+      const [kind, a, b, c] = String(field || '').split('.');
+      const store = kind === 'stores' && body.stores[a];
+      if (store) return confCells.get(`${b === 'phone' || !('form_name' in store) ? 'phone' : 'name'} ${store.place_id}`);
+      const agency = kind === 'agencies' && c && (body.agencies[a] || [])[b];
+      return agency ? confCells.get(`form ${a} ${agency.name}`) : null;
+    };
+    /** 앞 답이 틀렸다고 한 칸의 표시를 지워요. */
+    const unmark = () => sec.el.querySelectorAll('[aria-invalid]').forEach((el) => el.removeAttribute('aria-invalid'));
     const save = async () => {
       // 바꾼 칸만 보내요: 이 화면을 연 뒤 다른 PC가 저장한 칸을 옛 값으로 되돌리지 않아요(점검 SRVSALES-9).
       const sent = new Map([...drafts].map(([key, text]) => [key, text.trim()]));
@@ -623,17 +651,22 @@ export function formsSection(section, ctx) {
         const key = `form ${g.car} ${g.a.name}`;
         if (sent.has(key)) (agencies[g.car] = agencies[g.car] || []).push({ name: g.a.name, form: sent.get(key) });
       }
+      const body = {
+        stores: stores.map(({ s }) => put(put({ place_id: s.place_id }, 'form_name', `name ${s.place_id}`), 'phone', `phone ${s.place_id}`))
+          .filter((row) => Object.keys(row).length > 1),
+        agencies,
+      };
       try {
-        await api('PUT', '/forms/conf', {
-          stores: stores.map(({ s }) => put(put({ place_id: s.place_id }, 'form_name', `name ${s.place_id}`), 'phone', `phone ${s.place_id}`))
-            .filter((row) => Object.keys(row).length > 1),
-          agencies,
-        });
+        await api('PUT', '/forms/conf', body);
       } catch (e) {
+        unmark();
         msg.textContent = e.message + (e.field ? ` (${e.field})` : '');
+        notSaved(wrongCell(e.field, body));
         return;
       }
+      unmark();
       msg.textContent = '서식지 설정을 저장했어요';
+      toast(msg.textContent);
       for (const [key, text] of sent) {
         confSaved.set(key, text);
         if (drafts.has(key) && drafts.get(key).trim() === text) drafts.delete(key);

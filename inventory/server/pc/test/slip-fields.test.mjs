@@ -407,6 +407,49 @@ test('words_left: 접수할 때 있던 약속 글이 상담 칸에 그대로 남
   for (const [k, v] of Object.entries(both.blank)) assert.deepEqual(v, calc.newState()[k], k);
 });
 
+// 설치 전 최종 점검 LEFT-12: 유선 [추가판매] 글만 손으로 지우면 딸린 월 요금 · 해지 칸이 안 보이기만 하고 값은 남아서, 다음 손님 글을 적으면
+// 앞 손님 요금이 되살아났어요. 글을 비운 채 칸을 떠날 때 같이 비워요. PC와 앱이 같은 규칙이에요(PC의 움직임은 pc.e2e.cjs가 봐요).
+test('wx_leave_blank: 추가판매 글을 비우고 칸을 떠나면 월 요금 · 해지 · 해지일도 비워요(PC와 앱)', () => {
+  const read = (f) => fs.readFileSync(new URL(f, import.meta.url), 'utf8');
+  const old = { chWxFee: 30000, chWx: true, chWdX: '2026-07-01' };
+  const fresh = calc.newState();
+  const none = { chWxFee: fresh.chWxFee, chWx: fresh.chWx, chWdX: fresh.chWdX };
+  const tag = (name) => ({ closest: (q) => (q.split(', ').includes(name) ? {} : null) });
+  for (const [name, src] of [['PC', read('../view-consult.js')], ['앱', read('../../../app/ui/inv/consult.js')]]) {
+    const m = src.match(/\n  function wxLeave\(e\) \{\n([\s\S]*?)\n  \}\n/);
+    assert.ok(m, `${name} 상담: 추가판매 칸을 떠날 때 하는 일(wxLeave)이 없어요`);
+    assert.match(src, /\n    if \((?:id|fid) === 'wx'\) el\.addEventListener\('blur', wxLeave\);\n/, `${name} 상담: 추가판매 칸에 달아요`);
+    const run = new Function('S', 'D', 'SD', 'els', 'document', 'draw', 'e', m[1]);
+    /** 추가판매 칸을 떠나요 → [떠난 뒤 딸린 값, 다시 그린 횟수]. stay: 창만 떠나 커서가 칸에 남음, rebuilt: 새 자료로 화면을 다시 짓는 중. */
+    const leave = (wx, { to = null, stay = false, rebuilt = false, ...had } = {}) => {
+      const S = { ...calc.newState(), mode: 'w', ...old, ...had, wx };
+      const el = {};
+      let drawn = 0;
+      run(S, 1, rebuilt ? 2 : 1, { wx: el }, { activeElement: stay ? el : {} }, () => { drawn += 1; }, { relatedTarget: to });
+      assert.equal(S.wx, wx, `${name}: 글은 건드리지 않아요`);
+      return [{ chWxFee: S.chWxFee, chWx: S.chWx, chWdX: S.chWdX }, drawn];
+    };
+    assert.deepEqual(leave(''), [none, 1], `${name}: 비운 채 떠나면 비우고, 해지를 켜 뒀으면 변경 계획도 다시 그려요`);
+    assert.deepEqual(leave(' \t '), [none, 1], `${name}: 빈칸뿐인 글도 칸이 안 보여요`);
+    assert.deepEqual(leave('', { to: tag('input') }), [none, 1], `${name}: 다른 칸으로 가도`);
+    assert.deepEqual(leave('', { chWx: false }), [none, 0], `${name}: 요금은 이미 안 보여서 다시 그릴 것이 없어요`);
+    // 누르느라 떠났을 때 다시 그리면 [새 상담] 같은 단추 · 카드의 접힌 제목([혜택 자세히 보기])이 새로 만들어져 누른 것이 사라져요.
+    for (const t of ['button', 'summary']) assert.deepEqual(leave('', { to: tag(t) }), [none, 0], `${name}: ${t}을(를) 누르느라 떠남`);
+    assert.deepEqual(leave('인터넷 전화'), [old, 0], `${name}: 글이 있으면 그대로`);
+    assert.deepEqual(leave('', { stay: true }), [old, 0], `${name}: 창만 잠깐 떠나면(찾아보고 와서 다시 쳐요) 그대로`);
+    // PC는 새 자료로 화면을 다시 지어도 커서를 그 칸에 돌려놔서 떠난 것이 아니에요. 앱은 커서가 빠져서 떠난 것과 같아요.
+    assert.deepEqual(leave('', { rebuilt: true }), name === 'PC' ? [old, 0] : [none, 1], `${name}: 새 자료로 화면을 다시 지음`);
+  }
+  // 접수에는 글만 가요(특이사항 표시). 글이 없으면 남은 요금 · 해지는 접수 몸에도 표시에도 실리지 않아요.
+  const { D, S } = dataFor('w_inet_only');
+  S.wx = '';
+  const sale = F.saleOf(D, S, null, calc.quoteWired(D, S));
+  Object.assign(S, old);
+  const QW = calc.quoteWired(D, S);
+  assert.deepEqual(F.saleOf(D, S, null, QW), sale);
+  assert.deepEqual(F.noteMarks(sale, {}, { wextra: QW.cur.wextra }), []);
+});
+
 test('note_mark: 표시들을 특이사항 맨 앞에 한 번만 붙이고 500자에 맞춰 뒤를 잘라요', () => {
   const marks = ['[추가판매: 인터넷 전화 2회선]', '[TV2 셋톱: 가상셋톱 둘째]'];
   const head = marks.join(' ');
