@@ -64,6 +64,44 @@ export function sheetStep() {
   if (showing() === 'inv-home' && !history.state) history.pushState({ s: 'sheet' }, '');
 }
 
+/** 두 번 톡으로 보는 사이(0.4초)와 자리(30px). */
+const TWICE_MS = 400;
+const TWICE_PX = 30;
+/** 마지막에 누른 것과 그 자리 · 때 · 표시(tapSign). */
+let tapped = null;
+
+/** 누른 단추 · 칸(이름표 안의 칸은 그 이름표)과 그것이 든 목록 줄의 글: 새로 그려도 같은 단추면 같고, 올라온 다음 줄의 [빼기]면 달라요. */
+function tapSign(el) {
+  const b = el.closest('label') || el.closest('button, select, summary, input');
+  const row = b && b.closest('li, article');
+  return b ? [b.tagName, b.id, b.textContent, row ? row.textContent : ''].join('\n') : '';
+}
+
+/**
+ * 두 번 톡의 둘째 톡은 버려요(전체 점검 HANDAPP-9, main.js가 화면 전체의 누름 맨 앞에 걸어요): 첫 톡에 시트가 닫히거나 화면이 바뀌면 둘째
+ * 톡이 그 뒤에 있던 단추를 눌러서, 결과 글을 못 본 채 카메라가 열리거나 단계를 건너뛰었어요. 첫 톡에 뜬 시트가 누른 단추를 덮으면 둘째 톡이
+ * 시트의 단추를 눌러서, 시트가 뜨자마자 닫히거나 읽지도 않은 물음에 답했어요. 바로 앞에 누른 자리를 곧바로 다시 눌렀는데
+ * **앞에 누른 것이 그 자리에 없을 때만**(없어졌거나, 새로 뜬 시트에 덮였거나, 까닭 글을 보이려고 화면이 움직여 비켜났을 때) 버려요: 그대로 있는
+ * 단추 · 새로 그려진 같은 단추(접수 칸의 켜고 끄기)를 빨리 두 번 누르는 것과 바뀐 화면의 다른 자리를 누르는 것은 전과 같아요. 앱이 누른
+ * 것(click())과 자판이 누른 것(detail 0)은 손가락 자리가 없어서, 이름표가 제 칸에 넘긴 누름(때가 같아요)은 손가락이 새로 누른 것이 아니라서
+ * 보지 않고, 마우스는 브라우저가 두 번 누름으로 센 것(detail 2)만 봐요.
+ */
+export function dropSecondTap(ev) {
+  const was = tapped;
+  if (!ev.isTrusted || !ev.detail || (was && ev.timeStamp === was.at)) return;
+  const sign = tapSign(ev.target);
+  const twice = was && (ev.pointerType === 'mouse' ? ev.detail > 1
+    : ev.timeStamp - was.at < TWICE_MS && Math.hypot(ev.clientX - was.x, ev.clientY - was.y) < TWICE_PX);
+  const now = was && document.elementFromPoint(was.x, was.y);
+  const gone = was && !(was.el.closest('label') || was.el).contains(now);
+  if (twice && gone && !(sign && sign === was.sign)) {
+    ev.preventDefault();
+    ev.stopPropagation();
+    return;
+  }
+  tapped = { el: ev.target, x: ev.clientX, y: ev.clientY, at: ev.timeStamp, sign };
+}
+
 /** 물음 차례: 둘째 물음의 [확인] 잠금을 그 물음에서만 풀어요. */
 let askGen = 0;
 /** 둘째 물음의 [확인]을 잠가 두는 시간: 같은 자리를 두 번 톡 해도 넘어가지 않게(전체 다시 점검 A3). */

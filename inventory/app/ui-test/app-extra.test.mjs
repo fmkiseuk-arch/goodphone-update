@@ -6,7 +6,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   REASONS, byModel, carrierFollow, confirmDetail, eventLine, expectLeft, expectProgress, fixFirst, homeDoing, homeTodo, intakeBar, missingSorted, modelSummary, moreLabel, navStep,
-  openCount, roundText, sellConfirmText, sendConfirmText, stateLine,
+  openCount, roundText, sellConfirmText, sendConfirmText, stateLine, typedNumbers,
 } from '../ui/inv/app-extra.js';
 import { choose, confirmOnce, dismissAsk } from '../ui/inv/dom.js';
 import { eventText } from '../../server/pc/logic.js';
@@ -147,6 +147,51 @@ test('stateLine: 나감은 종류·날짜·확인 전, 이동중은 받을 곳, 
   assert.equal(stateLine({ state: 'pending' }), '확인대기');
   assert.equal(stateLine({ state: 'customer_out' }), '고객분출');
   assert.equal(stateLine({ state: 'weird' }), 'weird');
+});
+
+test('typedNumbers: 번호 찾기 칸에 붙인 글은 한 줄에 여럿이어도 번호 하나씩, 어느 번호도 말없이 빠지지 않아요(TEXT-8)', () => {
+  const same = (text, want) => assert.deepEqual(typedNumbers(text), want, JSON.stringify(text));
+  // 한 줄에 쉼표 · 빈칸 · 탭으로 붙은 번호(카톡에서 받은 글)
+  same('0000001, 0000002', ['0000001', '0000002']);
+  same('0000001 0000002', ['0000001', '0000002']);
+  same('0000001,TESTSN0001;0000003\t0000004', ['0000001', 'TESTSN0001', '0000003', '0000004']);
+  // 아이폰과 갤럭시 번호가 한 줄에 섞여도 둘 다(numbersIn은 이런 줄에서 하나만 꺼내요)
+  same('TESTSN0001 0000002', ['TESTSN0001', '0000002']);
+  same('아이폰 TESTSN0001 갤럭시 0000002', ['TESTSN0001', '0000002']);
+  same('TESTSN0001/0000002', ['TESTSN0001', '0000002']);
+  // 번호에 우리말이 붙어 있어도 번호만(한글 자판으로 친 글로 읽지 않아요)
+  same('0000001과 0000002', ['0000001', '0000002']);
+  same('TESTSN0001이랑 0000002 있나요', ['TESTSN0001', '0000002']);
+  // 번호가 하나뿐인 줄도 같아요: 붙은 우리말을 한글 자판으로 친 영문으로 읽어 치지 않은 번호로 찾지 않아요('0000001번' → '0000001QJS')
+  same('0000001번', ['0000001']);
+  same('0000001번, 0000002번', ['0000001', '0000002']);
+  same('0000001은\nTESTSN0001번', ['0000001', 'TESTSN0001']);
+  same('아이폰17 0000001', ['0000001']);
+  // 알아본 낱말이 쉼표 없는 금액뿐이면 번호 대신 금액을 찾지 않아요(이름표가 붙은 번호 · 시트가 앞의 0을 지운 번호)
+  same('S/N:0000001 1254000원', ['0000001']);
+  same('SM-S948N256\t블랙\t1254000원\t100001', ['0100001']);
+  // 번호 하나를 빈칸이나 '-'로 띄어 써도 하나예요
+  same('000 0001', ['0000001']);
+  same('000-0001', ['0000001']);
+  same('testsn 00-01', ['TESTSN0001']);
+  same('R58 N12 345AB', ['R58N12345AB']);
+  // 줄바꿈은 전처럼 줄마다 하나. 겹친 번호는 한 번, 빈 줄은 빼요
+  same('0000001\n\n TESTSN0001 \r\n0000001\n', ['0000001', 'TESTSN0001']);
+  same(' \n , ', []);
+  // 규칙 밖의 옛 번호 · 자릿수가 다른 번호도 알아보는 번호와 같이 적혀 있다고 말없이 빠지지 않아요
+  same('C8PTESTSN012\n0000001', ['C8PTESTSN012', '0000001']);
+  same('c8ptestsn012 0000001', ['C8PTESTSN012', '0000001']);
+  same('C8PTESTSN012 F2LTESTSN034', ['C8PTESTSN012', 'F2LTESTSN034']);
+  same('0000001, 00000012, 0000002', ['0000001', '00000012', '0000002']);
+  same('123456\n0000001', ['123456', '0000001']);
+  // 모델 이름이나 이름표가 같이 있으면 번호만, 전화번호는 묻지 않아요
+  same('일련번호 0000001 S25 블랙', ['0000001']);
+  same('0000001 010-0000-0000', ['0000001']);
+  same('SM-S948N256\t블랙\t1,254,000\t1234567\nUIP17PR-256 실버 1,990,000원 TESTSN0001', ['1234567', 'TESTSN0001']);
+  // 아주 긴 글도 화면이 멈추지 않아요
+  const at = Date.now();
+  assert.equal(typedNumbers('A1 '.repeat(10000)).length, 1);
+  assert.ok(Date.now() - at < 3000, `긴 글에 ${Date.now() - at}ms`);
 });
 
 test('intakeBar: 찍은 n / 넣은 m · 막힘 k(막힘 0은 빼요, 넣은 대수가 없으면 -)', () => {

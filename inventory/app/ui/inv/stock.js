@@ -3,7 +3,8 @@
 import { call } from './api.js';
 import { $, fill, h, say, show } from './dom.js';
 
-let busy = false;
+/** 찾은 차례: 마지막에 찾은 말의 답만 그려요. 늦게 온 앞 답이 새 말 아래 '찾은 모델이 없어요'로 보였어요(HANDAPP-11). */
+let gen = 0;
 
 function stockRow(r) {
   return h('article', { class: 'card row-card stock-row' },
@@ -13,26 +14,27 @@ function stockRow(r) {
 }
 
 async function search() {
-  if (busy) return;
   const msg = $('stock-msg');
-  busy = true;
+  const mine = ++gen;
+  const q = $('stock-q').value;
   say(msg, '찾는 중이에요…', 'wait');
+  fill($('stock-list'));
   try {
-    const v = await call('inv_stock', { q: $('stock-q').value });
+    const v = await call('inv_stock', { q });
+    if (mine !== gen) return;
     say(msg, '');
     const rows = v.rows || [];
     fill($('stock-list'),
-      rows.length ? rows.map(stockRow) : h('p', { class: 'muted' }, '찾은 모델이 없어요.'),
+      rows.length ? rows.map(stockRow) : h('p', { class: 'muted' }, `'${q.trim()}' - 찾은 모델이 없어요.`),
       v.more_note ? h('p', { class: 'small muted' }, v.more_note) : null);
   } catch (e) {
-    say(msg, e.message);
-  } finally {
-    busy = false;
+    if (mine === gen) say(msg, e.message);
   }
 }
 
 /** 모델 찾기 화면을 열어요(앞에 찾은 글과 줄은 비워요). */
 export function openStock() {
+  gen += 1;
   show('inv-stock');
   $('stock-q').value = '';
   say($('stock-msg'), '');

@@ -600,6 +600,22 @@
     fake['plugin:boxscan|pending_result'] = () => ({ live: scan([galaxy], 'tok-crash'), import: null, unreadable: 0 });
     fake.inv_draft_attach = () => reject({ code: 'storage', message: '폰에 저장하지 못했어요' });
   }
+  if (CASE === 'crash-attach-err2') {
+    // LEFT-6: 위와 같은데 앞에서 찍은 폰이 있어서 2/3으로 열려요. 초안 저장도 안 되고, 서버 검사(inv_check)의 답은 켤 때부터 붙들어 둬요.
+    // 시험이 __roomAgain()으로 폰 저장 공간을 비우고 __letCheck()로 검사 답을 놓아줘요.
+    // 넣은 대수는 1/3이 꼭 받아요: 찍다가 꺼졌으니 찍은 수가 모자라서 2/3에 '대수가 다른 사유' 칸이 보여요(알림 줄이 그 아래예요).
+    state.draft = draft({ supplier_id: 4, declared_count: 2, carrier: 'SKT', scanning: true, phones: [{ phone: clone(galaxy), carrier: 'SKT', defect: false, retyped: null, shown: null }] });
+    fake['plugin:boxscan|pending_result'] = () => ({ live: scan([iphone], 'tok-crash'), import: null, unreadable: 0 });
+    const { inv_draft_attach: attachReal, inv_draft_save: saveReal, inv_check: checkReal } = fake;
+    fake.inv_draft_attach = fake.inv_draft_save = () => reject({ code: 'storage', message: '폰에 저장하지 못했어요' });
+    window.__roomAgain = () => Object.assign(fake, { inv_draft_attach: attachReal, inv_draft_save: saveReal });
+    const held = [];
+    fake.inv_check = () => new Promise((ok) => held.push(ok));
+    window.__letCheck = () => {
+      fake.inv_check = checkReal;
+      held.splice(0).forEach((ok) => ok(checkReal()));
+    };
+  }
   if (CASE === 'shared') {
     // 화면 U4: 이 폰에서 로그인한 최근 이름(최근 것부터).
     fake.inv_status = () => status({ me: sharedMe, work_line: '공용 폰', recent_names: ['김시험', `${BAD}이시험`] });

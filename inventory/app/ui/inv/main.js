@@ -5,7 +5,7 @@
 import { initAct, openAct, resumeActScan } from './act.js';
 import { initConsult, openConsult, recheck } from './consult.js';
 import { call, onChanged } from './api.js';
-import { $, dismissAsk, say, show, showing } from './dom.js';
+import { $, dismissAsk, dropSecondTap, say, show, showing } from './dom.js';
 import { initHome, renderHome } from './home.js';
 import { initIntake, openStep2, redrawIntake, resumeScan, startIntake } from './intake.js';
 import { initLogin, showLogin } from './login.js';
@@ -144,6 +144,7 @@ function noteKeyGone() {
 }
 
 function wire() {
+  document.addEventListener('click', dropSecondTap, true);
   initLogin(app);
   initHome(app);
   initIntake(app);

@@ -148,17 +148,22 @@ function recentNames() {
 }
 
 const PERSON_TEXT = '이 입고를 [등록]할 사람의 이름과 비밀번호를 넣어 주세요';
+/** 떠 있는 이름 시트를 닫는 함수(없으면 null). */
+let personPending = null;
 
 /**
  * 공용 폰: 이 입고를 [등록]할 사람(또는 [찍어서 처리]의 일 하나를 할 사람)의 이름·비밀번호를 물어
  * 그 묶음(일) 하나의 열쇠를 받아요(inv_login의 batchId). 됐으면 그 사람의 me, [취소]면 null.
  */
 export function askPerson(batchId, text = PERSON_TEXT) {
+  // 단추를 두 번 눌러 앞 물음이 아직 떠 있으면 그것부터 [취소]해요: 두 물음이 [확인] 하나를 같이 들으면 로그인이 두 번 나가요(HANDAPP-8).
+  if (personPending) personPending(null);
   const sheet = $('person-sheet');
   sheet.querySelector('.sheet-text').textContent = text;
   const msg = $('person-msg');
   const ok = $('btn-person-ok');
   const cancel = $('btn-person-cancel');
+  const pinBox = $('person-pin');
   $('person-name').value = '';
   $('person-pin').value = '';
   recentNames();
@@ -171,9 +176,11 @@ export function askPerson(batchId, text = PERSON_TEXT) {
     let open = true;
     const close = (v) => {
       open = false;
+      personPending = null;
       sheet.hidden = true;
       ok.removeEventListener('click', go);
       cancel.removeEventListener('click', stop);
+      pinBox.removeEventListener('keydown', enter);
       resolve(v);
     };
     async function go() {
@@ -203,7 +210,13 @@ export function askPerson(batchId, text = PERSON_TEXT) {
     function stop() {
       close(null);
     }
+    // 자판의 엔터도 [확인]이에요(로그인 화면과 같아요): 자판이 [확인]을 가리는 폰이 있어요(ANDREAL-2). 답을 기다리는 동안은 안 들어요.
+    function enter(e) {
+      if (e.key === 'Enter' && !ok.disabled) go();
+    }
     ok.addEventListener('click', go);
     cancel.addEventListener('click', stop);
+    pinBox.addEventListener('keydown', enter);
+    personPending = close;
   });
 }

@@ -471,6 +471,296 @@ async function main() {
       await clean(step);
     }
 
+    step = '3e. 두 번 톡의 둘째 톡이 닫힌 시트 · 바뀐 화면 뒤의 단추와 새로 뜬 시트 · 움직인 화면의 단추를 누르지 않아요(HANDAPP-9 · HANDAPP-2)';
+    {
+      // second_tap_falls_nowhere: 손가락 화면(360×640)에서 같은 자리를 0.15초 사이로 두 번 톡 해요. 첫 톡에 시트가 닫히거나 화면이 바뀌면
+      // 둘째 톡이 그 자리의 [더 찍기] · [찍기] · [등록 단계로]를 눌러, 결과 글을 못 본 채 카메라가 열리거나 단계를 건너뛰었어요.
+      const touch = await browser.newContext({ viewport: { width: 360, height: 640 }, hasTouch: true });
+      await touch.addInitScript(FAKE);
+      await touch.addInitScript((d) => { window.__gp_sales = d; }, { snap: SNAP, admin: SALES.admin });
+      const hand = await touch.newPage();
+      hand.on('pageerror', (e) => errors.push(`pageerror: ${e.message}`));
+      const start = async (c) => {
+        await hand.goto(`${base}/index.html?case=${c}`);
+        await hand.waitForFunction(() => document.body.dataset.invReady === '1');
+        await hand.locator('#inv-home').waitFor();
+      };
+      const times = (name) => hand.evaluate((n) => window.__calls.filter((c) => c.name === n).length, name);
+      const on = () => hand.evaluate(() => [...document.querySelectorAll('main')].find((m) => !m.hidden).id);
+      const press = (name) => hand.getByRole('button', { name, exact: true });
+      const middle = async (loc, side = 0.5, high = 0.5) => {
+        await loc.waitFor();
+        // 아래 띠에 가리지 않게 가운데로(띠 · 시트의 단추는 늘 제자리예요).
+        await loc.evaluate((e) => { if (!e.closest('.bar, .sheet')) e.scrollIntoView({ block: 'center' }); });
+        const r = await loc.boundingBox();
+        return [r.x + r.width * side, r.y + r.height * high];
+      };
+      // 둘째 톡은 `down`px 아래에 닿아요(손가락은 조금씩 비켜나요). 둘째 톡의 자리를 돌려줘요.
+      const tapTwice = async (loc, side, high, down = 0) => {
+        const [x, y] = await middle(loc, side, high);
+        await hand.touchscreen.tap(x, y);
+        await hand.waitForTimeout(150);
+        await hand.touchscreen.tap(x, y + down);
+        await hand.waitForTimeout(500);
+        return [x, y + down];
+      };
+      // 처리의 [확인]: 그 아래는 [더 찍기]예요.
+      await start('act');
+      await press('찍어서 처리').tap();
+      const sold = hand.locator('#act-rows article.act-row[data-group="stock_here"]');
+      await sold.waitFor();
+      const lives = await times('plugin:boxscan|scan_live');
+      // 그대로 있으면서 글만 바뀌는 단추([번호 ▴] ↔ [번호 ▾])는 두 번 다 눌려요.
+      const nums = sold.locator('button.act-toggle');
+      await nums.evaluate((b) => { window.__hits = 0; b.addEventListener('click', () => { window.__hits += 1; }); });
+      await tapTwice(nums);
+      check((await hand.evaluate(() => window.__hits)) === 2 && (await nums.getAttribute('aria-expanded')) === 'true', '그대로 있는 [번호 ▴]를 빨리 두 번 눌렀는데 둘째 누름이 막혔어요');
+      await sold.getByRole('button', { name: '판매(개통)', exact: true }).tap();
+      await tapTwice(hand.locator('#btn-confirm-ok'));
+      check((await times('plugin:boxscan|scan_live')) === lives, '처리의 [확인]을 두 번 톡 했더니 카메라가 열렸어요');
+      check(await sold.getByText('판매(개통) 1대 했어요').isVisible() && (await times('inv_act')) === 1, `처리의 [확인]을 두 번 톡 한 뒤의 줄: ${await sold.textContent()}`);
+      // 첫 화면의 [재고조사]: 그 자리는 재고조사 화면의 [찍기]예요. 조금 뒤의 톡은 전처럼 찍어요.
+      await start('home');
+      const tile = press('재고조사');
+      const [tx, ty] = await middle(tile);
+      await tapTwice(tile);
+      check((await on()) === 'inv-stocktake' && (await times('inv_stocktake_new')) === 0 && (await times('plugin:boxscan|scan_live')) === 0,
+        `[재고조사]를 두 번 톡 했더니 새 조사를 시작했어요: ${await on()} · ${await times('inv_stocktake_new')}번`);
+      await hand.evaluate(() => { window.__fakeState.nextScan = ['0000021', '0000022', '0000023'].map((number) => ({ number })); });
+      await hand.touchscreen.tap(tx, ty);
+      await hand.locator('#stocktake-count').getByText('찍은 수 3').waitFor({ timeout: 3000 }).catch(() => {});
+      check((await times('inv_stocktake_new')) === 1, '화면이 바뀌고 한참 뒤에 같은 자리를 톡 했는데 막혔어요');
+      // 찍은 목록의 [빼기]: 한 줄이 빠지면 그 자리에 다음 폰의 [빼기]가 올라와요. 두 번 톡 해도 한 대만 빠져요.
+      // ('뺐어요' 줄이 이미 있고 화면이 밀리지 않을 때예요: 한 대는 먼저 빼고, 세로로 긴 화면에서 봐요.)
+      await hand.setViewportSize({ width: 360, height: 900 });
+      const takeOut = hand.locator('#stocktake-list li').first().getByRole('button', { name: '빼기', exact: true });
+      await takeOut.tap();
+      await hand.locator('#stocktake-count').getByText('찍은 수 2').waitFor();
+      await hand.waitForTimeout(500);
+      await hand.evaluate(() => { window.__hits = 0; window.addEventListener('click', (e) => { window.__hits += e.target.textContent === '빼기' ? 1 : 0; }, true); });
+      await tapTwice(takeOut);
+      check((await hand.evaluate(() => window.__hits)) === 2, '뺀 자리에 다음 폰의 [빼기]가 올라오지 않아서 시험이 되지 않아요');
+      check((await times('inv_stocktake_remove')) === 2 && (await hand.locator('#stocktake-count').textContent()) === '찍은 수 1',
+        `[빼기]를 두 번 톡 했더니 ${(await times('inv_stocktake_remove')) - 1}대가 빠졌어요`);
+      await hand.setViewportSize({ width: 360, height: 640 });
+      // 입고: [2/3으로]와 [이 폰 빼기]의 [확인] 아래는 [등록 단계로]예요.
+      await start('intake');
+      await press('입고').tap();
+      await hand.locator('#in-supplier').selectOption('4');
+      await hand.locator('#in-declared').fill('2');
+      await press('찍기').tap();
+      await hand.locator('#inv-intake2').waitFor();
+      await press('← 1/3으로').tap();
+      await tapTwice(press('2/3으로'));
+      check((await on()) === 'inv-intake2', `[2/3으로]를 두 번 톡 했더니 ${await on()}이 열렸어요`);
+      await hand.locator('#intake-phones article.card').filter({ hasText: 'TESTSN0001' }).getByRole('button', { name: '이 폰 빼기', exact: true }).tap();
+      await tapTwice(hand.locator('#btn-confirm-ok'));
+      check((await on()) === 'inv-intake2' && (await hand.locator('#intake-phones article.card').count()) === 1, `[이 폰 빼기]의 [확인]을 두 번 톡 했더니 ${await on()}이 열렸어요`);
+      // 막지 않는 것: 그대로 있는 것을 빨리 두 번 누르기(접었다 펴기), 이름표를 눌러 고르기, 바뀐 화면의 다른 자리를 바로 누르기.
+      const kept = hand.locator('#intake-phones article.card').filter({ hasText: '0000001' });
+      const fold = kept.locator('details.tech');
+      await fold.evaluate((d) => { window.__folds = 0; d.addEventListener('toggle', () => { window.__folds += 1; }); });
+      await tapTwice(fold.locator('summary'));
+      check((await hand.evaluate(() => window.__folds)) >= 1 && !(await fold.evaluate((d) => d.open)), '그대로 있는 줄을 빨리 두 번 눌렀는데 둘째 누름이 막혔어요');
+      await kept.locator('label.pick').tap();
+      check(await kept.locator('.pick-box').isChecked(), '이름표(고르기)를 눌렀는데 칸이 안 켜졌어요');
+      const [nx, ny] = await middle(press('등록 단계로'));
+      await hand.touchscreen.tap(nx, ny);
+      await hand.locator('#inv-intake3').waitFor();
+      const back = await middle(press('← 2/3으로'));
+      check(Math.hypot(back[0] - nx, back[1] - ny) > 60, `다른 자리가 아니라서 시험이 되지 않아요: ${[nx, ny]} → ${back}`);
+      await hand.touchscreen.tap(back[0], back[1]);
+      await hand.waitForTimeout(300);
+      check((await on()) === 'inv-intake2', '화면이 바뀐 바로 뒤에 다른 자리를 눌렀는데 막혔어요');
+      // new_sheet_over_button: 새로 뜬 시트가 누른 단추를 덮을 때도 같아요. 누른 단추가 시트 뒤에 그대로 있어서 둘째 톡이 그 위의 [취소] · 최근 이름 ·
+      // [바꾸기]를 눌렀어요: 시트가 뜨자마자 닫혀 단추가 고장 난 것처럼 보이거나, 읽지도 않은 물음에 답했어요. 조금 뒤에 따로 누르는 것은 전과 같아요.
+      const sheetOver = ([x, y]) => hand.evaluate(([a, b]) => !!document.elementFromPoint(a, b).closest('.sheet button, #person-recent'), [x, y]);
+      const nameSheet = () => hand.evaluate(() => JSON.stringify([!document.getElementById('person-sheet').hidden, document.getElementById('person-name').value, document.getElementById('person-msg').textContent]));
+      const fresh = JSON.stringify([true, '', '']);
+      const recentNames = (list) => hand.evaluate((l) => {
+        const real = window.__fake.inv_status;
+        window.__fake.inv_status = () => ({ ...real(), recent_names: l });
+        window.__emit('inv://changed', window.__fake.inv_status());
+      }, list);
+      const five = ['김시험', '이시험', '박시험', '최시험', '정시험'];
+      for (const id of ['btn-moves', 'btn-home-moves']) {
+        await start('shared');
+        await recentNames(five);
+        const at = await tapTwice(hand.locator(`#${id}`));
+        check((await nameSheet()) === fresh, `공용 폰의 [받을 이동](#${id})을 두 번 톡 한 뒤의 이름 시트(떠 있음 · 이름 칸 · 글): ${await nameSheet()}`);
+        check(await sheetOver(at), `#${id} 위에 시트의 단추가 오지 않아서 시험이 되지 않아요`);
+      }
+      await hand.locator('#btn-person-cancel').tap();
+      check(await hand.locator('#person-sheet').isHidden(), '시트가 뜨고 한참 뒤에 [취소]를 눌렀는데 막혔어요');
+      // 3/3의 [등록]: 입고를 시작한 지 2시간이 지나 이름을 다시 물을 때예요. 단추의 오른쪽은 시트의 [취소] 자리예요.
+      await start('shared');
+      await recentNames(five.slice(0, 3));
+      await press('입고').tap();
+      await hand.locator('#person-name').fill('김시험');
+      await hand.locator('#person-pin').fill('0420');
+      await hand.waitForTimeout(500);
+      await hand.locator('#btn-person-ok').tap();
+      await hand.locator('#inv-intake1').waitFor();
+      await hand.locator('#in-supplier').selectOption('5');
+      await hand.locator('#in-declared').fill('2');
+      await press('찍기').tap();
+      await hand.locator('#inv-intake2').waitFor();
+      await hand.waitForTimeout(500); // [찍기]와 같은 자리라 바로 누르면 두 번 톡이에요
+      await press('등록 단계로').tap();
+      await hand.locator('#inv-intake3').waitFor();
+      const again = await tapTwice(press('등록'), 0.75);
+      check((await nameSheet()) === fresh, `3/3의 [등록]을 두 번 톡 한 뒤의 이름 시트(떠 있음 · 이름 칸 · 글): ${await nameSheet()}`);
+      check(await sheetOver(again), '[등록] 위에 시트의 단추가 오지 않아서 시험이 되지 않아요');
+      // 1/3의 통신사 물음: 아래 띠의 [2/3으로] · [찍기] 위에 [그대로 두기] · [바꾸기]가 떠요.
+      const asking = () => hand.evaluate(() => JSON.stringify([!document.getElementById('confirm-sheet').hidden, ...window.__fakeState.draft.phones.map((p) => p.carrier)]));
+      await start('intake');
+      await press('입고').tap();
+      await hand.locator('#in-supplier').selectOption('4');
+      await hand.locator('#in-declared').fill('2');
+      await press('찍기').tap();
+      await hand.locator('#inv-intake2').waitFor();
+      for (const [go, from, to] of [['2/3으로', 'SKT', 'KT'], ['찍기', 'KT', '자급제']]) {
+        const shotsAgo = await times('plugin:boxscan|scan_live');
+        await press('← 1/3으로').tap();
+        await hand.locator('#inv-intake1').waitFor();
+        await hand.locator('#in-carrier').selectOption(to);
+        const at = await tapTwice(press(go));
+        check((await asking()) === JSON.stringify([true, from, from]) && (await on()) === 'inv-intake1' && (await times('plugin:boxscan|scan_live')) === shotsAgo,
+          `[${go}]를 두 번 톡 했더니 통신사 물음에 읽기도 전에 답했어요(물음 · 폰의 통신사): ${await asking()} · ${await on()}`);
+        check(await sheetOver(at), `[${go}] 위에 시트의 단추가 오지 않아서 시험이 되지 않아요`);
+        await hand.locator('#btn-confirm-ok').tap();
+        await hand.locator('#inv-intake2').waitFor({ timeout: 3000 }).catch(() => {});
+        check((await asking()) === JSON.stringify([false, to, to]) && (await on()) === 'inv-intake2', `한참 뒤에 [바꾸기]를 눌렀는데 막혔어요: ${await asking()} · ${await on()}`);
+      }
+      // moved_off_finger: 2/3의 단추는 아래 띠가 아니라 화면 흐름 안에 있어서, 안 된 까닭을 화면 가운데로 옮기면(HANDAPP-2) 누른 단추가 손가락 밑에서
+      // 비켜나요. 이어서 누른 톡이 그 자리에 온 아래 줄의 [막힌 번호 빼기] · [더 찍기]를 눌러, 묻지도 않고 막힌 폰이 빠지거나 카메라가 열렸어요.
+      const aimed = () => hand.evaluate(() => window.__aim); // 마지막 톡이 닿은 단추(거르기 전에 봐요)
+      const said = () => hand.locator('#intake2-msg').textContent();
+      /**
+       * 넣은 대수 `declared`로 2/3까지 가서, 글이 화면 가운데로 오면 화면이 `up`px 올라가는 세로로 맞춰요. `up`이 없으면 [← 1/3으로]의 자리에
+       * [통신사 바꾸기]가 오는 만큼이에요(글꼴마다 글의 자리가 조금 달라서 재서 맞춰요).
+       */
+      const toStep2 = async (declared, up) => {
+        await hand.setViewportSize({ width: 360, height: 800 });
+        await start('intake');
+        await press('입고').tap();
+        await hand.locator('#in-supplier').selectOption('4');
+        await hand.locator('#in-declared').fill(declared);
+        await press('찍기').tap();
+        await hand.locator('#inv-intake2').waitFor();
+        await hand.waitForTimeout(500); // 검사의 답까지 그려진 뒤에 눌러요
+        const [mid, apart] = await hand.evaluate(() => {
+          window.addEventListener('click', (e) => { window.__aim = (e.target.closest('button') || {}).id; }, true);
+          const middleOf = (id) => { const r = document.getElementById(id).getBoundingClientRect(); return window.scrollY + r.top + r.height / 2; };
+          const m = document.getElementById('intake2-msg');
+          m.textContent = '가';
+          m.hidden = false;
+          const at = middleOf('intake2-msg');
+          m.hidden = true;
+          return [at, middleOf('btn-carrier-set') - middleOf('btn-back-1')];
+        });
+        await hand.setViewportSize({ width: 360, height: Math.round((mid - (up || apart)) * 2) });
+      };
+      // 글이 이미 보이면 화면을 그대로 둬요: 손가락이 조금 비켜나도, 한참 뒤에 다시 눌러도 같은 단추예요.
+      for (const up of [63, 22]) {
+        for (const [name, id] of [['통신사 바꾸기', 'btn-carrier-set'], ['불량', 'btn-defect']]) {
+          await toStep2('2', up);
+          const shotsAgo = await times('plugin:boxscan|scan_live');
+          const why = `폰을 안 고르고 [${name}] 단추를 두 번 톡(글을 가운데로 옮기면 ${up}px 올라가는 화면)`;
+          const at = await tapTwice(press(name), 0.5, 0.25, 26);
+          for (const when of ['', ' 하고 한참 뒤에 다시 톡']) {
+            if (when) {
+              await hand.touchscreen.tap(at[0], at[1]);
+              await hand.waitForTimeout(300);
+            }
+            check((await hand.evaluate(() => window.__fakeState.draft.phones.length)) === 2, `${why}${when} 했더니 묻지도 않고 막힌 폰이 빠졌어요`);
+            check((await times('plugin:boxscan|scan_live')) === shotsAgo, `${why}${when} 했더니 카메라가 열렸어요`);
+            check((await said()).endsWith('폰을 먼저 골라 주세요') && (await aimed()) === id && (await hand.evaluate(() => window.scrollY)) === 0,
+              `${why}${when} 한 뒤의 글 · 눌린 단추 · 움직인 px: ${await said()} · ${await aimed()} · ${await hand.evaluate(() => window.scrollY)}`);
+          }
+        }
+      }
+      // 글이 아래 띠에 가려 화면이 꼭 움직여야 할 때: 저장을 못 하는 폰의 [← 1/3으로] 자리에는 [통신사 바꾸기]가 와서, 둘째 톡이 까닭 글을 다른 글로 바꿨어요.
+      await toStep2('9');
+      await hand.evaluate(() => { window.__fake.inv_draft_save = () => Promise.reject({ code: 'storage', message: '폰에 저장하지 못했어요', retry_after_s: null }); });
+      const spot = await tapTwice(press('← 1/3으로'));
+      check((await aimed()) === 'btn-carrier-set', `[← 1/3으로]의 자리에 [통신사 바꾸기]가 오지 않아서 시험이 되지 않아요: ${await aimed()}`);
+      check((await said()) === '폰에 저장하지 못했어요', `저장을 못 하는 폰에서 [← 1/3으로]를 두 번 톡 한 뒤의 글: ${await said()}`);
+      await hand.touchscreen.tap(spot[0], spot[1]);
+      await hand.waitForTimeout(300);
+      check((await said()) === '바꿀 폰을 먼저 골라 주세요', `한참 뒤에 [통신사 바꾸기]를 눌렀는데 막혔어요: ${await said()}`);
+      await hand.setViewportSize({ width: 360, height: 640 });
+      // 누를 때마다 새로 그려지는 같은 단추 · 이름표(접수 칸의 켜고 끄기)도 빨리 두 번 누르면 켰다가 꺼져요.
+      await start('home');
+      await press('상담').tap();
+      await press('접수').tap();
+      const flag = press('일련번호는 개통실이 채워요');
+      await flag.waitFor();
+      await hand.waitForTimeout(500);
+      const drawnOnce = await flag.elementHandle();
+      await tapTwice(flag);
+      check(!(await drawnOnce.evaluate((b) => b.isConnected)) && (await flag.getAttribute('aria-pressed')) === 'false', '새로 그려진 같은 단추를 빨리 두 번 눌렀는데 둘째 누름이 막혔어요');
+      const simOnly = hand.locator('section.slip label.chk').filter({ hasText: '유심만' });
+      const labelOnce = await simOnly.elementHandle();
+      await tapTwice(simOnly);
+      check(!(await labelOnce.evaluate((b) => b.isConnected)) && !(await simOnly.locator('input').isChecked()), '새로 그려진 같은 이름표를 빨리 두 번 눌렀는데 둘째 누름이 막혔어요');
+      // 칸 밖에 있는 이름표는 누름을 제 칸에 넘겨요(label for): 그 누름을 앞에 누른 것으로 세면 둘째 톡이 막혀요.
+      const outside = hand.locator('label[for="slip-deal-agency"]');
+      await outside.evaluate((l) => { window.__hits = 0; l.addEventListener('click', () => { window.__hits += 1; }); });
+      await tapTwice(outside);
+      check((await hand.evaluate(() => window.__hits)) === 2, '칸 밖의 이름표를 빨리 두 번 눌렀는데 둘째 누름이 막혔어요');
+      check(errors.length === 0, errors.join(' / '));
+      await touch.close();
+    }
+
+    step = '3f. 글씨를 크게(130%) 쓰는 360 폰: 보내기 대기 건수와 0단계 단추가 잘리지 않아요(HANDAPP-13)';
+    /** 폰의 글씨 크기를 k배로 쓰는 것처럼 화면 너비는 그대로 두고 CSS의 글씨 크기만 모두 키워요(새로 그리는 것에도 들어가요). */
+    const growFont = (k) => page.evaluate((m) => {
+      const grow = (rules) => {
+        for (const r of rules) {
+          if (r.cssRules) grow(r.cssRules);
+          if (r.style && /px$/.test(r.style.fontSize)) r.style.fontSize = `${parseFloat(r.style.fontSize) * m}px`;
+        }
+      };
+      for (const sheet of document.styleSheets) grow(sheet.cssRules);
+    }, k);
+    /** 글이 상자 밖으로 넘친 px(가로 · 세로). */
+    const cutOf = (sel) => page.evaluate((q) => [...document.querySelectorAll(q)].map((e) => [e.textContent, e.scrollWidth - e.clientWidth, e.scrollHeight - e.clientHeight]), sel);
+    {
+      const vpFont = page.viewportSize();
+      await page.setViewportSize({ width: 360, height: 640 });
+      const whole = async (sel, why) => {
+        const bad = (await cutOf(sel)).filter(([, x, y]) => x > 0 || y > 0);
+        check(bad.length === 0, `${why}: 글이 잘려요 ${JSON.stringify(bad)}`);
+      };
+      const todoOf = (outbox) => page.evaluate((o) => window.__emit('inv://changed', window.__fakeStatus({ incoming: 12, outbox: { held: 0, unreadable: 0, ...o } })), outbox);
+      await open('home');
+      await visible('inv-home');
+      // 보통 글씨에서도 ⚠와 세 자리 건수가 같이 있으면 잘렸어요.
+      await todoOf({ sending: 117, needs_fix: 3 });
+      await button('⚠ 보내기 대기 120건').waitFor();
+      await whole('#btn-outbox, #btn-home-moves', '보통 글씨');
+      await growFont(1.3);
+      for (const [o, text] of [[{ sending: 12, needs_fix: 3 }, '⚠ 보내기 대기 15건'], [{ sending: 12, needs_fix: 0 }, '보내기 대기 12건'], [{ sending: 117, needs_fix: 3 }, '⚠ 보내기 대기 120건']]) {
+        await todoOf(o);
+        await button(text).waitFor();
+        await whole('#btn-outbox, #btn-home-moves', `큰 글씨 · ${text}`);
+      }
+      check((await overflow()).side <= 0, `큰 글씨의 첫 화면이 옆으로 ${(await overflow()).side}px 밀려요`);
+      // 0단계 결과의 [메모 적기] [시험 결과 보내기] [처음으로]
+      await open('recover');
+      await visible('result');
+      for (const k of [1, 1.3]) {
+        if (k !== 1) await growFont(k);
+        check((await overflow()).side <= 0, `글씨 ${k}배: 0단계 결과가 옆으로 ${(await overflow()).side}px 밀려요`);
+        await whole('#result .actions button', `글씨 ${k}배의 0단계 단추`);
+        const edges = await page.locator('#result .actions button').evaluateAll((bs) => bs.map((b) => { const r = b.getBoundingClientRect(); return [b.textContent, Math.round(r.left), Math.round(r.right)]; }));
+        check(edges.length === 3 && edges.every(([, l, r]) => l >= 0 && r <= 360), `글씨 ${k}배: 0단계 단추가 화면 밖이에요 ${JSON.stringify(edges)}`);
+      }
+      await page.setViewportSize(vpFont);
+      await clean(step);
+    }
+
     step = '4. 입고 1/3 → 찍기';
     await open('intake');
     await visible('inv-home');
@@ -738,6 +1028,40 @@ async function main() {
         `[찍기] 앞에 저장한 다음 입고: ${JSON.stringify([nextSave.batch_id, nextSave.supplier_id, nextSave.tracking_no])}`);
       await visible('inv-intake2');
       await clean(step);
+      // 다음 입고가 벌써 3/3에 있을 때 앞 입고의 답이 와도, 아직 안 누른 다음 입고가 '등록했어요'로 보이지 않고 [등록]이 돼요(HANDAPP-4).
+      await toThree();
+      await page.evaluate(() => {
+        const real = window.__fake.inv_register;
+        let nth = 0;
+        window.__fake.inv_register = (a) => {
+          const row = real(a);
+          nth += 1;
+          return nth === 1 ? new Promise((ok) => { window.__letFirst = () => ok(row); }) : row;
+        };
+      });
+      await button('등록').click();
+      await page.getByText('등록하는 중이에요…').waitFor();
+      await button('처음').click();
+      await visible('inv-home');
+      await button('입고').click();
+      await visible('inv-intake1');
+      await page.locator('#in-supplier').selectOption('4');
+      await page.getByLabel('몇 대 왔나요', { exact: true }).fill('2');
+      await button('찍기').click();
+      await visible('inv-intake2');
+      await button('등록 단계로').click();
+      await visible('inv-intake3');
+      await page.evaluate(() => window.__letFirst());
+      await page.waitForTimeout(500);
+      check(await page.locator('#btn-register').isVisible() && await page.locator('#btn-register').isEnabled() && await page.locator('#btn-back-2').isVisible()
+        && await page.locator('#register-done').isHidden() && (await page.locator('#register-msg').textContent()) === '',
+      `앞 입고의 늦은 답이 다음 입고의 3/3을 바꿨어요: ${JSON.stringify([await page.locator('#btn-register').isVisible(), await page.locator('#register-done-line').textContent(), await page.locator('#register-msg').textContent()])}`);
+      check((await page.evaluate(() => window.__fakeState.registered.length)) === 1 && (await page.evaluate(() => !!window.__fakeState.draft)), '아직 안 누른 다음 입고가 등록됐거나 초안이 사라졌어요');
+      await button('등록').click();
+      await page.getByText('등록했어요 · 확인 대기 2대', { exact: true }).waitFor();
+      const twoDone = await page.evaluate(() => [new Set(window.__fakeState.registered).size, window.__fakeState.draft]);
+      check(twoDone[0] === 2 && twoDone[1] === null, `다음 입고의 [등록] 뒤: ${JSON.stringify(twoDone)}`);
+      await clean(step);
       // 첫 화면에서 기다리면 앞 입고의 결과가 한 줄로 나와요. 다른 화면에 다녀오면 지워져요.
       await toThree();
       await slowRegister(false);
@@ -826,8 +1150,10 @@ async function main() {
       await page.getByLabel('송장 번호', { exact: true }).fill('TRACK-0001');
       await page.getByLabel('몇 대 왔나요', { exact: true }).fill('2');
       await page.getByLabel('비고', { exact: true }).fill('적던 비고');
+      await page.locator('#in-method').selectOption('quick');
       await listsIn();
       check((await typed()) === JSON.stringify(['', 'TRACK-0001', '2', '적던 비고', 'unknown']), `목록이 온 뒤 1/3의 칸: ${await typed()}`);
+      check((await field('in-method')) === 'quick', `목록이 오자 고른 받은 방식이 '${await field('in-method')}'(으)로 돌아갔어요(HANDAPP-3)`);
       check(await page.locator('#intake1-msg').isHidden(), '목록이 왔는데 받는 중이라는 글이 남았어요');
       await page.locator('#in-supplier').selectOption('4');
       check((await field('in-carrier')) === 'SKT', '거래처의 기본 통신사가 안 채워졌어요');
@@ -1180,6 +1506,82 @@ async function main() {
       await button('찍기').click();
       await page.locator('#intake1-msg').getByText('위치를 골라 주세요', { exact: true }).waitFor({ timeout: 3000 }).catch(() => {});
       check((await placeLine()) === unmappedLine && (await page.locator('#intake1-msg').textContent()) === '위치를 골라 주세요', `위치를 꼭 골라야 하는 1/3: ${await placeLine()} · '${await page.locator('#intake1-msg').textContent()}'`);
+      await clean(step);
+    }
+
+    step = '6g3. 1/3을 연 채 근무가 이어지지 않은 매장으로 바뀌면 [찍기]에서 위치와 사유를 받아요(LEFT-7)';
+    {
+      // 전에는 위치 줄의 글만 바뀌고 [찍기]는 넘어가서, 폰을 다 찍고 [등록]을 눌러야 막혔어요.
+      const cutLine = "출퇴근 매장 '가상매장'이 재고 위치와 이어지지 않았어요. 위치와 사유를 넣어 주세요";
+      const cutWork = { place_id: null, place_name: null, store: '가상매장', unmapped: true };
+      const said1 = () => page.locator('#intake1-msg').evaluate((e) => (e.hidden ? '' : e.textContent));
+      /** 위치 칸이 어떤가요: '위치 줄의 글|위치 칸|사유 칸|[매장이 달라요]' */
+      const place1 = () => page.evaluate(() => [document.getElementById('place-line').textContent, ...['place-pick', 'place-reason-box', 'btn-place-other'].map((id) => (document.getElementById(id).hidden ? '숨김' : '보임'))].join('|'));
+      const fill1 = async (work) => {
+        await open('intake');
+        await visible('inv-home');
+        if (work) await tellWork(work);
+        await button('입고').click();
+        await visible('inv-intake1');
+        await page.locator('#in-supplier').selectOption('4');
+        await page.getByLabel('몇 대 왔나요', { exact: true }).fill('2');
+      };
+      const press = async (name) => {
+        await button(name).click();
+        await page.waitForTimeout(200);
+      };
+      const scans = () => count('plugin:boxscan|scan_live');
+      const vpCut = page.viewportSize();
+      await page.setViewportSize({ width: 360, height: 640 });
+      await fill1();
+      check((await place1()) === '근무 위치: 창동|숨김|숨김|보임', `이어진 매장의 1/3: ${await place1()}`);
+      await tellWork(cutWork);
+      await press('찍기');
+      check((await scans()) === 0 && (await said1()) === cutLine && (await place1()) === `${cutLine}|보임|보임|숨김`,
+        `이어지지 않은 매장으로 바뀐 뒤 [찍기]: 카메라 ${await scans()}번 · '${await said1()}' · ${await place1()}`);
+      const cutSpots = await page.evaluate(() => ['#in-place', '#in-place-reason', '#intake1-msg', '#inv-intake1 .bar'].map((q) => Math.round(document.querySelector(q).getBoundingClientRect().top)));
+      check(cutSpots.every((y, i) => y >= 0 && (i === 3 || y < cutSpots[3])), `작은 화면에서 위치 칸과 글이 안 보여요: ${JSON.stringify(cutSpots)}`);
+      await press('찍기');
+      check((await scans()) === 0 && (await said1()) === '위치를 골라 주세요', `위치를 안 고르고 다시 [찍기]: 카메라 ${await scans()}번 · '${await said1()}'`);
+      await page.locator('#in-place').selectOption('1');
+      await press('찍기');
+      check((await scans()) === 0 && (await said1()) === '매장이 다른 사유를 넣어 주세요', `사유 없이 [찍기]: 카메라 ${await scans()}번 · '${await said1()}'`);
+      await page.locator('#in-place-reason').fill('본점에서 받음');
+      await press('찍기');
+      await visible('inv-intake2');
+      const cutSaved = (await calls()).filter((c) => c.name === 'inv_draft_save').pop().args.draft;
+      check((await scans()) === 1 && cutSaved.place_id === 1 && cutSaved.place_reason === '본점에서 받음', `위치와 사유를 넣은 [찍기]: 카메라 ${await scans()}번 · ${JSON.stringify([cutSaved.place_id, cutSaved.place_reason])}`);
+      await button('등록 단계로').click();
+      await visible('inv-intake3');
+      check((await page.locator('#register-place').textContent()) === '위치: 본점', `고른 위치의 3/3: ${await page.locator('#register-place').textContent()}`);
+      await page.setViewportSize(vpCut);
+      await clean(step);
+      // 찍은 뒤 돌아온 1/3의 [2/3으로]도 같아요. 미리 다른 위치와 사유를 넣어 둔 입고는 다시 묻지 않아요.
+      await fill1();
+      await press('찍기');
+      await visible('inv-intake2');
+      await button('← 1/3으로').click();
+      await visible('inv-intake1');
+      await tellWork(cutWork);
+      await press('2/3으로');
+      check(await page.locator('#inv-intake1').isVisible() && (await said1()) === cutLine && (await place1()) === `${cutLine}|보임|보임|숨김`, `이어지지 않은 매장으로 바뀐 뒤 [2/3으로]: '${await said1()}' · ${await place1()}`);
+      await fill1();
+      await button('매장이 달라요').click();
+      await page.locator('#in-place').selectOption('1');
+      await page.locator('#in-place-reason').fill('본점에서 받음');
+      await tellWork(cutWork);
+      await press('찍기');
+      check((await scans()) === 1 && await page.locator('#inv-intake2').isVisible(), `위치를 미리 고른 [찍기]: 카메라 ${await scans()}번 · '${await said1()}'`);
+      // 근무를 몰라 안 골라도 되던 칸도, 이어지지 않은 매장인 줄 알게 되면 받아요. 끝내 모르면 전처럼 막지 않아요.
+      const unknownWork = { working: false, place_id: null, place_name: null, store: null, unmapped: false };
+      await fill1(unknownWork);
+      await tellWork({ ...cutWork, working: true });
+      await press('찍기');
+      check((await scans()) === 0 && (await said1()) === cutLine, `모르던 근무가 이어지지 않은 매장으로 온 [찍기]: 카메라 ${await scans()}번 · '${await said1()}'`);
+      await fill1();
+      await tellWork(unknownWork);
+      await press('찍기');
+      check((await scans()) === 1 && await page.locator('#inv-intake2').isVisible(), `근무를 모르게 된 [찍기]: 카메라 ${await scans()}번 · '${await said1()}'`);
       await clean(step);
     }
 
@@ -1642,6 +2044,233 @@ async function main() {
     check(await page.locator('#result').isHidden(), '0단계 결과 화면이 떴어요');
     await clean(step);
 
+    step = '7a2. 찍다가 꺼짐: 앞에서 찍은 폰이 있으면 2/3에 그 알림이 바로 보이고 늦은 답이 지우지 않아요(LEFT-6)';
+    {
+      const note2 = '폰에 저장하지 못했어요 · 앱을 껐다 켜면 찍던 목록을 다시 불러와요';
+      const said2 = () => page.locator('#intake2-msg').evaluate((e) => (e.hidden ? '' : e.textContent));
+      const checking = async () => (await page.locator('#check-line').textContent()) === '서버에 검사하는 중이에요…';
+      const open2 = async (more = '') => {
+        await page.goto(`${base}/index.html?case=crash-attach-err2${more}`);
+        await visible('inv-intake2');
+        await page.locator('#intake-phones article.card').first().waitFor();
+        await page.waitForTimeout(300);
+      };
+      const letCheck = async () => {
+        await page.evaluate(() => window.__letCheck());
+        await page.waitForTimeout(300);
+      };
+      const vp2 = page.viewportSize();
+      await page.setViewportSize({ width: 360, height: 640 });
+      // 서버 검사의 답이 오기 전에 보여요. 초안 저장도 안 되는 폰이지만 그 글이 알림의 뒷말을 지우지 않아요.
+      await open2();
+      check((await said2()) === note2 && await checking(), `서버 검사 전 2/3의 알림: '${await said2()}'`);
+      // 찍은 수가 넣은 대수보다 모자라면 '대수가 다른 사유' 칸이 알림 줄을 아래로 밀어요. 그래도 아래 띠 위로 보여요.
+      const noteAboveBar = async (why) => {
+        const [top, end, bar] = await page.evaluate(() => {
+          const r = document.getElementById('intake2-msg').getBoundingClientRect();
+          return [r.top, r.bottom, document.querySelector('#inv-intake2 .bar').getBoundingClientRect().top].map(Math.round);
+        });
+        check(await page.locator('#count-reason-box').isVisible(), `${why}: '대수가 다른 사유' 칸이 안 보여서 시험이 되지 않아요`);
+        check(top >= 0 && end <= bar, `${why}에서 알림이 아래 띠에 가려요: ${top}~${end} (아래 띠 ${bar})`);
+      };
+      await noteAboveBar('360×640');
+      await letCheck();
+      check((await said2()) === note2 && !(await checking()), `서버 검사 뒤 2/3의 알림: '${await said2()}'`);
+      check((await count('plugin:boxscan|ack_result')) === 0 && (await calls()).every((c) => c.name !== 'inv_draft_save' || c.args.draft.scanning === true),
+        '붙이지 못했는데 받았다고 알렸거나 scanning을 끄고 저장했어요');
+      await noteAboveBar('서버 검사 뒤 360×640');
+      await page.setViewportSize({ width: 360, height: 592 });
+      await open2();
+      await noteAboveBar('360×592');
+      await page.setViewportSize(vp2);
+      // 그 사이에 나온 새 글을 늦은 알림이 덮지 않아요.
+      await open2();
+      await button('통신사 바꾸기').click();
+      await letCheck();
+      check((await said2()) === '바꿀 폰을 먼저 골라 주세요', `새 글을 늦은 알림이 덮었어요: '${await said2()}'`);
+      // 저장 공간을 비우고 다시 찍으면 앞 알림은 지워지고, 늦게 온 답이 다시 쓰지 않아요.
+      await open2();
+      await page.evaluate(() => {
+        window.__roomAgain();
+        window.__fakeState.nextScan = [{ number: '0000021' }];
+      });
+      await button('더 찍기').click();
+      await page.waitForFunction(() => document.querySelectorAll('#intake-phones article.card').length === 2, null, { timeout: 3000 }).catch(() => {});
+      check((await page.locator('#intake-phones article.card').count()) === 2 && (await said2()) === '', `다시 찍은 뒤의 글: '${await said2()}'`);
+      await letCheck();
+      check((await said2()) === '', `다시 찍은 뒤 늦게 나온 글: '${await said2()}'`);
+      // 고르는 목록(inv_lists)이 늦거나 못 와도 알림은 그대로예요.
+      await open2('&hold-lists=1');
+      check((await said2()) === note2, `목록이 오기 전 2/3의 알림: '${await said2()}'`);
+      await page.evaluate(() => window.__letLists(true));
+      await page.waitForTimeout(300);
+      check((await said2()) === `${note2} · 목록을 받지 못했어요: 서버에 닿지 않아요`, `목록을 못 받은 뒤 2/3의 글: '${await said2()}'`);
+      await open2('&hold-lists=1');
+      await page.evaluate(() => window.__letLists(false));
+      await page.waitForTimeout(300);
+      check((await said2()) === note2 && (await page.locator('#in-carrier2 option').count()) > 2, `목록이 온 뒤 2/3의 알림: '${await said2()}'`);
+      await letCheck();
+      await clean(step);
+    }
+
+    step = '7b. 작은 화면(360×640)의 입고 1/3 · 2/3: 안 된 까닭과 다시 연 알림이 아래 띠 위로 보여요(HANDAPP-2)';
+    {
+      // reason1_above_bar: 1/3의 글은 칸 맨 아래 줄이라, 작은 폰에서는 아래 띠에 가려 [찍기]가 고장 난 것처럼 보였어요.
+      const vpSmall1 = page.viewportSize();
+      await page.setViewportSize({ width: 360, height: 640 });
+      const above = async (text, why, n = 1) => {
+        await page.locator(`#intake${n}-msg`).getByText(text, { exact: false }).waitFor({ timeout: 3000 }).catch(() => {});
+        const r = await page.evaluate((k) => {
+          const m = document.getElementById(`intake${k}-msg`);
+          const b = m.getBoundingClientRect();
+          return { text: m.textContent, top: Math.round(b.top), bottom: Math.round(b.bottom), bar: Math.round(document.querySelector(`#inv-intake${k} .bar`).getBoundingClientRect().top) };
+        }, n);
+        check(r.text.includes(text) && r.bottom > r.top && r.top >= 0 && r.bottom <= r.bar, `${why}: '${r.text}' ${r.top}~${r.bottom} (아래 띠 ${r.bar})`);
+      };
+      const toTop = () => page.evaluate(() => window.scrollTo(0, 0));
+      await open('intake');
+      await visible('inv-home');
+      await button('입고').click();
+      await visible('inv-intake1');
+      await toTop();
+      await page.locator('#btn-scan').click();
+      await above('거래처를 골라 주세요', '빈 칸으로 [찍기]');
+      check((await count('plugin:boxscan|scan_live')) === 0, '빈 칸인데 카메라가 열렸어요');
+      // [매장이 달라요]를 열면 칸이 더 길어져요.
+      await page.locator('#btn-place-other').click();
+      await page.locator('#in-supplier').selectOption('4');
+      await page.locator('#in-declared').fill('2');
+      await toTop();
+      await page.locator('#btn-scan').click();
+      await above('위치를 골라 주세요', '위치를 안 고르고 [찍기]');
+      await page.locator('#in-place').selectOption('3');
+      await page.locator('#in-place-reason').fill('행사장');
+      // 카메라를 막아 둔 폰: 플러그인이 까닭을 던져요.
+      await page.evaluate(() => {
+        window.__scanLive1 = window.__fake['plugin:boxscan|scan_live'];
+        window.__fake['plugin:boxscan|scan_live'] = () => Promise.reject('카메라를 허용해 주세요. 설정 → 앱 → 굳폰 재고(시험) → 권한');
+      });
+      await toTop();
+      await page.locator('#btn-scan').click();
+      await above('카메라를 허용해 주세요', '카메라를 막아 둔 폰의 [찍기]');
+      // 폰 저장 공간이 꽉 찬 폰: 초안 저장을 못 해요.
+      const saveFails = () => page.evaluate(() => {
+        window.__fake['plugin:boxscan|scan_live'] = window.__scanLive1;
+        window.__save1 = window.__fake.inv_draft_save;
+        window.__fake.inv_draft_save = () => Promise.reject({ code: 'storage', message: '폰에 저장하지 못했어요', retry_after_s: null });
+      });
+      const saveWorks = () => page.evaluate(() => { window.__fake.inv_draft_save = window.__save1; });
+      await saveFails();
+      await toTop();
+      await page.locator('#btn-scan').click();
+      await above('폰에 저장하지 못했어요', '저장을 못 하는 폰의 [찍기]');
+      await saveWorks();
+      await page.locator('#btn-scan').click();
+      await visible('inv-intake2');
+      // [2/3으로]도 같아요.
+      await button('← 1/3으로').click();
+      await visible('inv-intake1');
+      await page.locator('#in-declared').fill('');
+      await toTop();
+      await button('2/3으로').click();
+      await above('몇 대 왔는지 넣어 주세요', '대수를 지우고 [2/3으로]');
+      await page.locator('#in-declared').fill('2');
+      await page.locator('#in-note').focus(); // 대수의 저장(change)은 먼저 끝내 둬요
+      await saveFails();
+      await toTop();
+      await button('2/3으로').click();
+      await above('폰에 저장하지 못했어요', '저장을 못 하는 폰의 [2/3으로]');
+      await saveWorks();
+      // reason2_above_bar: 2/3은 찍은 수가 넣은 대수와 다르면 '대수가 다른 사유' 칸이 글을 아래 띠 뒤로 밀어요.
+      await page.locator('#in-declared').fill('5');
+      await button('2/3으로').click();
+      await visible('inv-intake2');
+      check(await page.locator('#count-reason-box').isVisible(), "'대수가 다른 사유' 칸이 안 보여서 시험이 되지 않아요");
+      const press2 = async (name, text) => {
+        await toTop();
+        await button(name).click();
+        await above(text, `2/3의 [${name}]`, 2);
+      };
+      await press2('통신사 바꾸기', '바꿀 폰을 먼저 골라 주세요');
+      await press2('불량', '불량인 폰을 먼저 골라 주세요');
+      // 검사의 답을 기다리는 사이에 누르면: 그때는 띠 바로 위에 보이던 글도, 답이 와서 검사 줄이 길어지면 띠 뒤로 밀려요.
+      await page.evaluate(() => {
+        const real = window.__fake.inv_check;
+        window.__fake.inv_check = () => new Promise((ok) => {
+          window.__checked = () => {
+            window.__fake.inv_check = real;
+            ok({ units: real().units, counts: { new: 12, blocked: 11, blocked_other_model: 11, rejected_before: 11, out_before: 11, invalid: 11, new_model: 11 } });
+          };
+        });
+      });
+      await button('← 1/3으로').click();
+      await visible('inv-intake1');
+      await button('2/3으로').click();
+      await visible('inv-intake2');
+      await page.locator('#check-line').getByText('서버에 검사하는 중이에요').waitFor();
+      const tight = await page.evaluate(() => {
+        const m = document.getElementById('intake2-msg');
+        m.textContent = '가';
+        m.hidden = false;
+        const end = window.scrollY + m.getBoundingClientRect().bottom;
+        m.hidden = true;
+        return Math.ceil(end + document.querySelector('#inv-intake2 .bar').getBoundingClientRect().height) + 2; // 글이 띠 바로 위에 딱 들어가는 세로예요
+      });
+      await page.setViewportSize({ width: 360, height: tight });
+      await press2('불량', '불량인 폰을 먼저 골라 주세요');
+      await page.evaluate(() => window.__checked());
+      await page.locator('#check-line').getByText('새로 들어옴 12대').waitFor();
+      await above('불량인 폰을 먼저 골라 주세요', '검사의 답을 기다리는 사이에 누른 [불량]', 2);
+      await page.setViewportSize({ width: 360, height: 640 });
+      // 저장을 못 하는 폰: 카드에는 '불량'이 붙거나 폰이 빠져서 된 것처럼 보여요. 안 됐다는 글이 보여야 해요.
+      const unsaved2 = async (name, press = () => button(name).click()) => {
+        await page.evaluate(() => { document.getElementById('intake2-msg').hidden = true; }); // 앞에서 나온 같은 글이 남아 있으면 이번 답을 기다리지 못해요
+        await toTop();
+        await press();
+        await above('폰에 저장하지 못했어요', `저장을 못 하는 폰의 2/3 [${name}]`, 2);
+      };
+      await page.locator('#intake-phones .pick-box').first().check();
+      await saveFails();
+      for (const name of ['통신사 바꾸기', '불량', '막힌 번호 빼기']) await unsaved2(name);
+      await page.waitForFunction(() => document.querySelectorAll('#intake-phones article.card').length === 1);
+      await saveWorks();
+      await press2('막힌 번호 빼기', '막힌 번호가 없어요');
+      // 목록 아래쪽 카드의 [이 폰 빼기]를 누를 때는 글이 화면 위로 지나가 있어요.
+      await page.evaluate(() => { window.__fakeState.nextScan = ['0000031', '0000032', '0000033'].map((number) => ({ number })); });
+      await button('더 찍기').click();
+      await page.waitForFunction(() => document.querySelectorAll('#intake-phones article.card').length === 4);
+      await saveFails();
+      await unsaved2('이 폰 빼기', async () => {
+        await page.locator('#intake-phones button.take-out').last().click();
+        await page.locator('#btn-confirm-ok').click();
+        await page.waitForFunction(() => document.querySelectorAll('#intake-phones article.card').length === 3);
+      });
+      await saveWorks();
+      await page.evaluate(() => {
+        window.__fake['plugin:boxscan|scan_live'] = () => Promise.reject('카메라를 허용해 주세요. 설정 → 앱 → 굳폰 재고(시험) → 권한');
+      });
+      await press2('더 찍기', '카메라를 허용해 주세요');
+      await saveFails();
+      for (const name of ['더 찍기', '등록 단계로', '← 1/3으로']) await unsaved2(name);
+      await saveWorks();
+      // 2/3을 열 때도 보이는 이름을 저장해요: 안 되면 열자마자 알려요.
+      await button('등록 단계로').click();
+      await visible('inv-intake3');
+      await saveFails();
+      await button('← 2/3으로').click();
+      await above('폰에 저장하지 못했어요', '저장을 못 하는 폰의 3/3 [← 2/3으로]', 2);
+      await saveWorks();
+      // 찍다가 꺼진 목록을 다시 열 때의 알림
+      await open('crash-lost');
+      await visible('inv-intake1');
+      await above('앞에서 찍던 목록을 불러오지 못했어요. 다시 찍어 주세요', '찍던 목록을 잃은 알림');
+      await open('crash-attach-err');
+      await visible('inv-intake1');
+      await above('앱을 껐다 켜면 찍던 목록을 다시 불러와요', '찍던 목록을 못 붙인 알림');
+      await clean(step);
+      await page.setViewportSize(vpSmall1);
+    }
+
     step = '8. 공용 폰';
     await open('shared');
     await visible('inv-home');
@@ -1676,6 +2305,131 @@ async function main() {
     logins = (await calls()).filter((c) => c.name === 'inv_login');
     check(logins.length === 2 && logins[1].args.batchId === batchId, `다시 연 시트의 batchId가 달라요: ${JSON.stringify(logins)}`);
     await clean(step);
+
+    step = '8b. 공용 폰: 느린 로그인 가운데 [취소] · [입고]를 두 번 누름(HANDAPP-8)';
+    {
+      // late_login_leaves_next_sheet: 닫은 시트의 늦은 답이 새로 연 시트를 닫거나 적던 비밀번호를 지우지 않고, 한 번 누르면 로그인도 한 번이에요.
+      await open('shared');
+      await visible('inv-home');
+      const nameSheet = page.locator('#person-sheet');
+      const typePerson = async () => {
+        await nameSheet.waitFor({ state: 'visible' });
+        await page.locator('#person-name').fill('김시험');
+        await page.locator('#person-pin').fill('0420');
+      };
+      const slow = (name, ms) => page.evaluate(([n, t]) => {
+        const real = window.__fake[n];
+        window.__fake[n] = (a) => new Promise((ok) => setTimeout(ok, t)).then(() => real(a));
+      }, [name, ms]);
+      await slow('inv_login', 1500);
+      await button('입고').click();
+      await typePerson();
+      await page.locator('#btn-person-ok').click();
+      await page.locator('#btn-person-cancel').click();
+      await nameSheet.waitFor({ state: 'hidden' });
+      await button('입고').click();
+      await typePerson();
+      await page.waitForTimeout(1800);
+      check(await nameSheet.isVisible() && (await page.locator('#person-pin').inputValue()) === '0420' && await page.locator('#btn-person-ok').isEnabled(),
+        '취소한 로그인의 늦은 답이 새로 연 시트를 닫거나 비밀번호를 지우거나 [확인]을 잠갔어요');
+      let tries = await count('inv_login');
+      await page.locator('#btn-person-ok').click();
+      await visible('inv-intake1');
+      check((await count('inv_login')) === tries + 1, `[확인]을 한 번 눌렀는데 로그인이 ${(await count('inv_login')) - tries}번 나갔어요`);
+      // sheet_opened_twice_one_login: 느릴 때 [입고]를 두 번 누르면 시트가 두 번 열려요. [확인] 한 번에 로그인도 한 번이에요
+      // (두 번 나가면 틀린 비밀번호가 두 번으로 세어져 10분 잠금이 빨리 와요).
+      await open('shared');
+      await visible('inv-home');
+      await slow('inv_draft_new', 400);
+      await slow('inv_login', 300);
+      await button('입고').click();
+      await button('입고').click();
+      await nameSheet.waitFor({ state: 'visible' });
+      await page.waitForFunction(() => window.__calls.filter((c) => c.name === 'inv_draft_new').length === 2);
+      await page.waitForTimeout(600);
+      await typePerson();
+      tries = await count('inv_login');
+      await page.locator('#btn-person-ok').click();
+      await visible('inv-intake1');
+      await page.waitForTimeout(300);
+      check((await count('inv_login')) === tries + 1, `[입고]를 두 번 누른 뒤 [확인]을 한 번 눌렀는데 로그인이 ${(await count('inv_login')) - tries}번 나갔어요`);
+      check(await nameSheet.isHidden() && await page.locator('#inv-intake1').isVisible(), '[입고]를 두 번 누른 뒤 입고 1/3이 열리지 않았어요');
+      await clean(step);
+    }
+
+    step = '8c. 공용 폰: 자판이 떠도 비밀번호 칸과 [확인]이 보이고, 자판의 엔터로도 확인돼요(ANDREAL-2)';
+    {
+      // person_sheet_above_keyboard: 안드로이드 7~9의 웹뷰는 자판이 떠도 화면을 줄이지 않아요. 360×640의 아래 280px를 자판으로 봐요.
+      const KEYBOARD = 640 - 280;
+      const vpSheet = page.viewportSize();
+      await page.setViewportSize({ width: 360, height: 640 });
+      const topSheet = page.locator('#person-sheet');
+      const bottoms = () => page.evaluate(() => ['#person-name', '#person-pin', '#btn-person-ok', '#btn-person-cancel'].map((s) => Math.round(document.querySelector(s).getBoundingClientRect().bottom)));
+      const above = async (why) => check((await bottoms()).every((y) => y <= KEYBOARD), `${why}: 자판(위 끝 ${KEYBOARD})에 가려요 ${JSON.stringify(await bottoms())}`);
+      await open('shared');
+      await visible('inv-home');
+      await page.evaluate(() => {
+        const real = window.__fake.inv_status;
+        window.__fake.inv_status = () => ({ ...real(), recent_names: window.__recent });
+        window.__recent = ['김시험', '이시험', '박시험'];
+        window.__emit('inv://changed', window.__fake.inv_status());
+      });
+      await button('입고').click();
+      await topSheet.waitFor({ state: 'visible' });
+      check((await topSheet.locator('#person-recent button').count()) === 3, '최근 이름 단추가 셋이 아니에요');
+      await page.locator('#person-pin').focus();
+      await above('이름 시트');
+      // 폰이 기억하는 이름은 다섯까지라 단추가 두 줄이 되기도 해요.
+      await page.locator('#btn-person-cancel').click();
+      await page.evaluate(() => {
+        window.__recent = ['김시험', '이시험', '박시험', '최시험', '정시험'];
+        window.__emit('inv://changed', window.__fake.inv_status());
+      });
+      await button('입고').click();
+      await topSheet.waitFor({ state: 'visible' });
+      check((await topSheet.locator('#person-recent button').count()) === 5, '최근 이름 단추가 다섯이 아니에요');
+      await page.locator('#person-pin').focus();
+      await above('최근 이름이 다섯인 이름 시트');
+      // 글 첫 줄은 폰 맨 위의 시계 줄(24px)에 가리지 않아요.
+      const textTop = await topSheet.locator('.sheet-text').evaluate((e) => e.getBoundingClientRect().top);
+      check(textTop >= 24, `이름 시트의 글이 폰 맨 위의 시계 줄에 가려요: ${textTop}`);
+      // 빠진 것이 있다는 글이 보여도 그대로 자판 위예요.
+      await page.keyboard.press('Enter');
+      check(await page.locator('#person-msg').isVisible() && (await count('inv_login')) === 0, '이름이 비었는데 자판의 엔터가 아무 말도 없거나 로그인을 보냈어요');
+      await above('까닭이 보이는 이름 시트');
+      // enter_confirms_once: 엔터를 길게 눌러도(거듭 와도) 답을 기다리는 동안에는 한 번만 보내요.
+      await page.evaluate(() => {
+        const real = window.__fake.inv_login;
+        window.__fake.inv_login = (a) => new Promise((ok) => { setTimeout(ok, 500); }).then(() => real(a));
+      });
+      await page.locator('#person-name').fill('김시험');
+      await page.locator('#person-pin').fill('0420');
+      for (let i = 0; i < 3; i += 1) await page.keyboard.press('Enter');
+      await visible('inv-intake1');
+      check(await topSheet.isHidden() && (await count('inv_login')) === 1, `자판의 엔터에 로그인이 ${await count('inv_login')}번 나갔어요`);
+      // 닫힌 뒤 다시 열어도 한 번이에요(앞에서 달아 둔 엔터가 남지 않아요).
+      await button('처음').click();
+      await visible('inv-home');
+      for (const back of [true, false]) {
+        await button('입고').click();
+        await topSheet.waitFor({ state: 'visible' });
+        if (back) await page.locator('#btn-person-cancel').click();
+      }
+      await page.locator('#person-name').fill('김시험');
+      await page.locator('#person-pin').fill('0420');
+      await page.keyboard.press('Enter');
+      await visible('inv-intake1');
+      check((await count('inv_login')) === 2, `다시 연 시트의 엔터에 로그인이 ${(await count('inv_login')) - 1}번 나갔어요`);
+      // 다른 시트(두 번 확인)는 전처럼 아래에서 떠요.
+      await page.locator('#in-supplier').selectOption('4');
+      await button('이 입고 버리기').click();
+      await page.locator('#confirm-sheet').waitFor({ state: 'visible' });
+      const low = await page.locator('#confirm-sheet .sheet-box').evaluate((e) => { const r = e.getBoundingClientRect(); return [Math.round(r.top), Math.round(r.bottom)]; });
+      check(low[1] === 640 && low[0] > 320, `두 번 확인 시트의 자리: ${JSON.stringify(low)}`);
+      await page.locator('#btn-confirm-cancel').click();
+      await page.setViewportSize(vpSheet);
+      await clean(step);
+    }
 
     step = '9. 번호 찾기';
     await open('lookup');
@@ -1978,6 +2732,80 @@ async function main() {
     await visible('inv-login');
     check((await twice()) === 1, 'confirms:2 로그아웃이 한 번이 아니에요');
     await clean(step);
+
+    step = '10a. 답을 기다리는 단추는 흐려 보이고, 늦은 로그아웃은 글을 보이며 한 번만 보내요(HANDAPP-14 · LEFT-1)';
+    {
+      /** 눈에 보이는 진하기: 단추와 그것을 감싼 것들의 opacity를 모두 곱해요. */
+      const inkOf = (loc) => loc.evaluate((el) => {
+        let k = 1;
+        for (let e = el; e; e = e.parentElement) k *= Number(getComputedStyle(e).opacity);
+        return Math.round(k * 100) / 100;
+      });
+      /** 가짜 답을 1.5초 늦춰요. */
+      const slow = (name) => page.evaluate((n) => {
+        const real = window.__fake[n];
+        window.__fake[n] = (a) => new Promise((ok) => { setTimeout(ok, 1500); }).then(() => real(a));
+      }, name);
+      /** 손가락처럼 그 자리를 세 번 눌러요(막힌 단추도 눌러 봐요). */
+      const tap3 = async (loc) => {
+        const b = await loc.boundingBox();
+        for (let i = 0; i < 3; i += 1) await page.mouse.click(b.x + b.width / 2, b.y + b.height / 2);
+      };
+      // disabled_button_looks_disabled: 답을 기다리는 처리 단추가 파란 그대로라 멈춘 줄 알고 또 눌렀어요.
+      await open('act-offline');
+      await visible('inv-home');
+      await button('찍어서 처리').click();
+      await visible('inv-act');
+      const sellBtn = page.locator('#act-rows button.act-do').first();
+      await sellBtn.waitFor();
+      check((await inkOf(sellBtn)) === 1, `누를 수 있는 처리 단추가 흐려요: ${await inkOf(sellBtn)}`);
+      await slow('inv_act');
+      await sellBtn.click();
+      await page.locator('#confirm-sheet').getByRole('button', { name: '확인', exact: true }).click();
+      await page.locator('#act-rows').getByText('보내는 중이에요…').waitFor();
+      check(await sellBtn.isDisabled(), '보내는 중인데 처리 단추가 안 막혔어요');
+      check((await inkOf(sellBtn)) === 0.5, `보내는 중인 처리 단추가 누를 수 있는 단추처럼 보여요: ${await inkOf(sellBtn)}`);
+      await page.getByText('보내기 대기에 넣었어요(연결되면 보내요)').waitFor();
+
+      // logout_waits_with_text: 사진 한 장이 올라가는 동안에는 답이 늦어요(보통 1초, 길면 2분).
+      await open('settings');
+      await visible('inv-home');
+      await button('설정').click();
+      await visible('inv-settings');
+      const out = page.locator('#btn-logout');
+      const outMsg = page.locator('#logout-msg');
+      const outForce = page.locator('#btn-logout-force');
+      const WAIT = '로그아웃하는 중이에요…';
+      const waits = async (why) => check(await outMsg.isVisible() && (await outMsg.textContent()) === WAIT && ((await outMsg.getAttribute('class')) || '').includes('msg-wait')
+        && await out.isDisabled() && (await inkOf(out)) === 0.5, `${why}: ${JSON.stringify([await outMsg.textContent(), await outMsg.getAttribute('class'), await out.isDisabled(), await inkOf(out)])}`);
+      await slow('inv_logout');
+      await tap3(out);
+      await waits('답을 기다리는 [로그아웃]');
+      check((await count('inv_logout')) === 1, `[로그아웃] 세 번에 ${await count('inv_logout')}번 보냈어요`);
+      // 첫 화면에 갔다가 다시 열어도 기다리는 중인 것이 보여요.
+      await page.goBack();
+      await visible('inv-home');
+      await button('설정').click();
+      await visible('inv-settings');
+      await waits('다시 연 설정');
+      // 실패하면 글은 전과 같고, 단추가 풀려요.
+      await page.getByText('아직 안 보낸 입고 2건이 있어요').waitFor();
+      check((await outMsg.getAttribute('class')).includes('msg-error') && !(await out.isDisabled()) && (await inkOf(out)) === 1, '로그아웃이 안 된 뒤에도 [로그아웃]이 막혀 있어요');
+      check(await outForce.isVisible() && !(await outForce.isDisabled()) && (await inkOf(outForce)) === 1, '안 된 뒤 [… 버려요]를 못 눌러요');
+      // 두 번 확인하고 버리는 로그아웃도 기다리는 동안 두 단추를 다 막아요.
+      const outs = await count('inv_logout');
+      await outForce.click();
+      await page.locator('#confirm-sheet').getByRole('button', { name: '확인', exact: true }).click();
+      await page.locator('#confirm-sheet [data-step="2"]').waitFor();
+      await page.locator('#confirm-sheet').getByRole('button', { name: '확인', exact: true }).click();
+      await waits('버리는 로그아웃');
+      check(await outForce.isDisabled(), '버리는 로그아웃을 기다리는데 [… 버려요]가 또 눌려요');
+      await tap3(out);
+      check((await count('inv_logout')) === outs + 1, '버리는 로그아웃을 기다리는데 [로그아웃]이 또 나갔어요');
+      await visible('inv-login');
+      check(!(await out.isDisabled()) && !(await outForce.isDisabled()) && (await outMsg.textContent()) === '', '로그아웃한 뒤 단추가 막혀 있거나 글이 남았어요');
+      await clean(step);
+    }
 
     step = '10b. 재고 쪽을 못 열면 까닭을 보이고 0단계는 돼요';
     await open('off');
@@ -2958,6 +3786,111 @@ async function main() {
     const stockQs = (await calls()).filter((c) => c.name === 'inv_stock').map((c) => c.args.q);
     check(JSON.stringify(stockQs) === '["7","17"]', `찾은 글: ${stockQs}`);
     await clean(step);
+
+    step = '26b. 모델 찾기 · 번호 찾기: 늦게 온 앞 답이 새로 찾은 것을 덮지 않아요(HANDAPP-11)';
+    {
+      // newest_search_wins: 앞에 찾은 말의 답이 1.5초 뒤, 새로 찾은 말의 답이 0.1초 뒤에 와요. 늘 마지막에 찾은 말의 줄만 보여요.
+      await open('home');
+      await visible('inv-home');
+      await page.evaluate(() => {
+        const stock = window.__fake.inv_stock;
+        const later = (ms, v) => new Promise((ok) => setTimeout(() => ok(v), ms));
+        window.__fake.inv_stock = (a) => (a.q === '폴드9' ? later(1500, { place: null, rows: [] })
+          : a.q === '없는말' ? { place: null, rows: [] }
+            : a.q === '막힌말' ? Promise.reject({ code: 'offline', message: '서버에 닿지 않아요', retry_after_s: null })
+              : a.q === 'S26 울트라' ? later(100, { place: null, rows: [{ title: 'S26 울트라 256GB', places: '창동 3', extra: null }] }) : stock(a));
+      });
+      await button('모델 찾기').click();
+      await visible('inv-stock');
+      const stockBox = page.locator('#stock-q');
+      const stockSaid = () => page.locator('#stock-list').textContent();
+      await stockBox.fill('폴드9');
+      await button('찾기').click();
+      await stockBox.fill('S26 울트라');
+      await button('찾기').click();
+      await page.waitForTimeout(2000);
+      check((await stockSaid()) === 'S26 울트라 256GB창동 3' && await page.locator('#stock-msg').isHidden(),
+        `'S26 울트라'를 찾았는데 늦게 온 '폴드9'의 답이 보여요: '${await stockSaid()}'`);
+      // 못 찾은 글에는 찾은 말이 같이 나와요. 다시 찾다가 실패하면 앞 말의 줄이 남지 않아요.
+      await stockBox.fill('없는말');
+      await stockBox.press('Enter');
+      await page.waitForTimeout(150);
+      check((await stockSaid()) === "'없는말' - 찾은 모델이 없어요.", `못 찾은 글: '${await stockSaid()}'`);
+      // 띄어 쓰지 않은 긴 말(40글자)이어도 화면이 옆으로 밀리지 않아요.
+      const vpStock = page.viewportSize();
+      await page.setViewportSize({ width: 360, height: 640 });
+      await page.evaluate(() => { window.__fake.inv_stock = ((real) => (a) => (a.q.startsWith('WW') ? { place: null, rows: [] } : real(a)))(window.__fake.inv_stock); });
+      await stockBox.fill('W'.repeat(40));
+      await stockBox.press('Enter');
+      await page.waitForTimeout(150);
+      check((await page.evaluate(() => document.documentElement.scrollWidth)) <= 360 && (await stockSaid()).startsWith("'WWW"),
+        `못 찾은 긴 말이 화면을 옆으로 밀어요: ${await page.evaluate(() => document.documentElement.scrollWidth)}px`);
+      await page.setViewportSize(vpStock);
+      await stockBox.fill('막힌말');
+      await button('찾기').click();
+      await page.getByText('서버에 닿지 않아요').waitFor();
+      check((await stockSaid()) === '', `찾기에 실패했는데 앞에 찾은 줄이 남았어요: '${await stockSaid()}'`);
+      // 화면을 나갔다 다시 열면 앞에 찾던 답은 버려요.
+      await stockBox.fill('폴드9');
+      await button('찾기').click();
+      await page.locator('#inv-stock .back').click();
+      await visible('inv-home');
+      await button('모델 찾기').click();
+      await page.waitForTimeout(1800);
+      check((await stockSaid()) === '' && await page.locator('#stock-msg').isHidden(), `다시 연 모델 찾기에 앞에 찾던 답이 나왔어요: '${await stockSaid()}'`);
+      await page.locator('#inv-stock .back').click();
+      await visible('inv-home');
+      // 번호 찾기도 같아요.
+      await page.evaluate(() => {
+        const look = window.__fake.inv_lookup;
+        window.__fake.inv_lookup = (a) => new Promise((ok) => setTimeout(() => ok(look(a)), a.inputs[0] === '0000001' ? 1500 : 100));
+      });
+      await button('번호 찾기').click();
+      await visible('inv-lookup');
+      const heads = () => page.locator('#lookup-results h2').allTextContents();
+      await page.locator('#lookup-text').fill('0000001');
+      await page.locator('#btn-lookup-go').click();
+      await page.locator('#lookup-text').fill('0000002');
+      await page.locator('#btn-lookup-go').click();
+      await page.waitForTimeout(2000);
+      check(JSON.stringify(await heads()) === '["0000002"]', `0000002를 찾았는데 늦게 온 앞 번호의 답이 보여요: ${JSON.stringify(await heads())}`);
+      await page.locator('#lookup-text').fill('0000001');
+      await page.locator('#btn-lookup-go').click();
+      await page.locator('#inv-lookup .back').click();
+      await visible('inv-home');
+      await button('번호 찾기').click();
+      await page.waitForTimeout(1800);
+      check((await heads()).length === 0 && await page.locator('#lookup-msg').isHidden(), `다시 연 번호 찾기에 앞에 찾던 답이 나왔어요: ${JSON.stringify(await heads())}`);
+      await clean(step);
+    }
+
+    step = '26c. 번호 찾기: 한 줄에 쉼표나 빈칸으로 붙은 번호도 하나씩 찾아요(TEXT-8)';
+    {
+      await open('home');
+      await visible('inv-home');
+      await button('번호 찾기').click();
+      await visible('inv-lookup');
+      const lookHeads = page.locator('#lookup-results h2');
+      for (const [text, want] of [
+        ['0000001, 0000002', ['0000001', '0000002']],
+        ['TESTSN0001 0000003', ['TESTSN0001', '0000003']],
+        ['000 0004', ['0000004']],
+        ['0000005\n0000006', ['0000005', '0000006']],
+      ]) {
+        await page.locator('#lookup-text').fill(text);
+        await button('찾기').click();
+        await lookHeads.filter({ hasText: want[want.length - 1] }).waitFor({ timeout: 3000 }).catch(() => {});
+        const askedNow = (await calls()).filter((c) => c.name === 'inv_lookup').pop();
+        check(JSON.stringify(askedNow && askedNow.args.inputs) === JSON.stringify(want) && JSON.stringify(await lookHeads.allTextContents()) === JSON.stringify(want),
+          `'${text}'로 찾은 번호: ${JSON.stringify(askedNow && askedNow.args.inputs)} · 답 ${JSON.stringify(await lookHeads.allTextContents())}`);
+      }
+      const asksBefore = await count('inv_lookup');
+      await page.locator('#lookup-text').fill(' , \n');
+      await button('찾기').click();
+      await page.getByText('찾을 번호를 넣어 주세요', { exact: true }).waitFor();
+      check((await count('inv_lookup')) === asksBefore, '번호가 없는데 서버에 물었어요');
+      await clean(step);
+    }
 
     step = '27. 재고조사';
     await open('home');
@@ -3980,6 +4913,69 @@ async function main() {
     check((await page.locator('#inv-consult .cs-recentbox summary').textContent()) === '최근 견적 0', '막힌 저장소인데 최근 견적이 있어요');
     await clean(step);
 
+    step = '29e. 작은 폰(360)에서 월 납부 표의 변경 후 금액이 잘리지 않아요(HANDAPP-12)';
+    {
+      // plan_table_fits_small_phone: 표는 옆으로 밀 수 있지만 그런 표시가 없어서, 잘린 금액('89,0')이 다른 금액으로 보였어요.
+      const vpPlan = page.viewportSize();
+      await page.setViewportSize({ width: 360, height: 640 });
+      const planBoxOpen = async (benefit) => {
+        await open('home');
+        await visible('inv-home');
+        // 혜택 이름(요금제 이름 뒤 괄호)이 긴 요금제: '요금제 혜택' 줄은 금액이 아니라 글이라 길어질 수 있어요.
+        if (benefit) await page.evaluate((b) => { for (const p of window.__gp_sales.snap.car.KT.plans) p[1] = p[1].replace(/\(유튜브 프리미엄\)/, `(${b})`); }, benefit);
+        await button('상담').click();
+        await visible('inv-consult');
+        await page.locator('#car').selectOption('KT');
+        await devq.click();
+        await devq.pressSequentially('S25');
+        await page.locator('#inv-consult .cs-list .cs-list-item', { hasText: '갤럭시 S25 256G' }).first().click();
+        await csOpts.first().waitFor();
+        await page.locator('#inv-consult details[data-g="요금제 변경 시"] > summary').click();
+      };
+      await planBoxOpen();
+      const nextPlans = await page.locator('#chPlan option').evaluateAll((os) => os.map((o) => o.value).filter(Boolean));
+      await page.locator('#chPlan').selectOption(nextPlans[nextPlans.length - 1]);
+      await page.locator('#csResult .cs-planbox .cs-tot').waitFor();
+      const planFit = async (what) => {
+        const r = await page.evaluate(() => {
+          const t = document.querySelector('#csResult table.cs-plan');
+          const box = t.closest('.scroll');
+          const right = box.getBoundingClientRect().right;
+          const amounts = [...t.querySelectorAll('td.n')];
+          return {
+            wide: box.scrollWidth, box: box.clientWidth, heads: [...t.querySelectorAll('thead th')].map((x) => x.textContent),
+            cut: amounts.filter((x) => x.getBoundingClientRect().right > right + 0.5).length,
+            // 금액은 줄을 바꾸지 않아요(한 줄 숫자가 둘로 갈라지면 다른 금액으로 읽혀요).
+            split: amounts.filter((x) => /^[−\d,]+$/.test(x.firstChild.textContent)).filter((x) => { const g = document.createRange(); g.selectNodeContents(x.firstChild); return new Set([...g.getClientRects()].map((q) => Math.round(q.top))).size > 1; }).map((x) => x.textContent),
+          };
+        });
+        check(r.heads.length === 3 && r.wide <= r.box && r.cut === 0 && r.split.length === 0, `${what}: 월 납부 표가 잘려요 ${JSON.stringify(r)}`);
+      };
+      for (const width of [360, 384, 412]) {
+        await page.setViewportSize({ width, height: 640 });
+        await planFit(`너비 ${width}`);
+      }
+      await growFont(1.3);
+      for (const width of [360, 384, 412]) {
+        await page.setViewportSize({ width, height: 640 });
+        await planFit(`글씨 1.3배 · 너비 ${width}`);
+      }
+      await page.setViewportSize({ width: 360, height: 640 });
+      await planBoxOpen('넷플릭스+유튜브 프리미엄');
+      const longBen = async (id) => page.locator(`#${id}`).selectOption(await page.locator(`#${id} option`).evaluateAll((os) => os.find((o) => o.textContent.startsWith('넷플릭스+유튜브 프리미엄')).value));
+      await page.locator('#plan').selectOption('초이스 베이직');
+      await longBen('benefit');
+      await page.locator('#chPlan').selectOption('초이스 스페셜');
+      await longBen('chBen');
+      const benRow = () => page.locator('#csResult table.cs-plan tr').filter({ hasText: '요금제 혜택' }).textContent();
+      check((await benRow()) === '요금제 혜택넷플릭스+유튜브 프리미엄넷플릭스+유튜브 프리미엄', `혜택 이름이 긴 줄: ${await benRow()}`);
+      await planFit('혜택 이름이 긴 요금제');
+      await growFont(1.3);
+      await planFit('글씨 1.3배 · 혜택 이름이 긴 요금제');
+      await page.setViewportSize(vpPlan);
+      await clean(step);
+    }
+
     step = '30. consult info: 단말 사진 · 요금제 · 유선 · 카드 정보';
     await open('home');
     await visible('inv-home');
@@ -4750,6 +5746,16 @@ async function main() {
     await slipSum.getByRole('button', { name: '접수 확정' }).click();
     check(await page.locator('#slip-deal-memo').isDisabled(), '보내는 중에 메모 칸을 고칠 수 있어요');
     check(await page.locator('#slip-cust-name').isDisabled(), '보내는 중에 고객명 칸을 고칠 수 있어요');
+    // 잠긴 칸 묶음(0.7)의 단추는 거기서 또 흐려지지 않아요(0.35면 글이 안 보여요, HANDAPP-14).
+    const lockedInk = await slip.locator('fieldset:disabled button').evaluateAll((bs) => [...new Set(bs.map((b) => {
+      let k = 1;
+      for (let e = b; e; e = e.parentElement) k *= Number(getComputedStyle(e).opacity);
+      return Math.round(k * 100) / 100;
+    }))]);
+    check(JSON.stringify(lockedInk) === '[0.7]', `보내는 동안 잠긴 칸 묶음의 단추 진하기: ${JSON.stringify(lockedInk)}`);
+    // 제 모양(회색 글씨)이 있는 누름 단추 묶음도 그 모양 그대로예요.
+    const segInk = await page.locator('#inv-consult .seg button').first().evaluate((b) => { b.disabled = true; const k = getComputedStyle(b).opacity; b.disabled = false; return k; });
+    check(segInk === '1', `막힌 누름 단추 묶음의 진하기: ${segInk}`);
     // sending_line(전체 점검 UX-9): 답을 기다리는 동안 눌렸다는 것을 한 줄로 알려요(느린 연결에서 멈춘 것처럼 보이지 않게).
     const sendingLine = slip.locator('.slip-sending');
     check((await sendingLine.count()) === 1 && (await sendingLine.textContent()) === '보내는 중이에요…' && (await sendingLine.getAttribute('role')) === 'status',
@@ -4795,6 +5801,71 @@ async function main() {
     check((await unsureLine.count()) === 0, '접수가 됐는데 [내 접수] 확인 줄이 남았어요');
     await nothingKept(step, ['손님둘', '900101']);
     await clean(step);
+
+    step = '34b. 작은 화면(360×640)에서도 접수 결과와 접수가 안 된 까닭이 바로 보여요(HANDAPP-1)';
+    {
+      // end_in_view: [접수 확정]의 답이 오면 긴 확인 한 장이 짧은 칸으로 바뀌며 화면이 줄어요. 그때 결과 줄 · 까닭 줄이 화면 위로 밀려나
+      // 아무 말이 없는 것처럼 보였어요. 줄이 화면 위끝과 맨 아래 띠 사이에 다 들어와 있어야 해요.
+      const vpWas = page.viewportSize();
+      await page.setViewportSize({ width: 360, height: 640 });
+      const seen = async (line, why) => {
+        await line.waitFor();
+        const r = await line.boundingBox();
+        const bar = await page.locator('#inv-consult .bar').boundingBox();
+        check(r.y >= 0 && r.y + r.height <= bar.y, `${why}: 줄 ${Math.round(r.y)}~${Math.round(r.y + r.height)} · 아래 띠 ${Math.round(bar.y)}`);
+      };
+      /** 접수 칸을 채워 [접수 확정]까지 눌러요. `post`는 서버의 답(가짜 inv_slip_post)이에요. */
+      const file = async (post) => {
+        await open('home');
+        await visible('inv-home');
+        await button('상담').click();
+        await visible('inv-consult');
+        await slipQuote();
+        await slipGo.click();
+        await page.locator('#slip-cust-name').waitFor();
+        await slipCust('손님시험');
+        await page.locator('#slip-deal-serial').fill('0000777');
+        await slipGo.click();
+        await slipSum.waitFor();
+        await page.evaluate((p) => {
+          const real = window.__fake.inv_slip_post;
+          window.__fake.inv_slip_post = (a) => {
+            if (p.fail) return Promise.reject(p.fail);
+            const r = real(a);
+            return { ...r, slip: { ...r.slip, ...p.slip } };
+          };
+        }, post);
+        // 확인 한 장은 길어서 [접수 확정]이 막 보이는 자리, 곧 아래 띠 바로 위에서 누르기 쉬워요. 단추 아래의 글은 그때 가장 잘 가려져요.
+        const go = slipSum.getByRole('button', { name: '접수 확정' });
+        await go.evaluate((b) => window.scrollBy(0, b.getBoundingClientRect().bottom - document.querySelector('#inv-consult .bar').getBoundingClientRect().top + 8));
+        await go.click();
+      };
+      const status = slipDone.locator('[role=status]');
+      await file({ slip: {} });
+      await seen(status, '접수 결과 줄이 화면 밖이에요');
+      await clean(step);
+      // 장부에 못 넣었고 알림이 여럿이라 결과 칸이 화면보다 길어도 첫 줄은 보여요.
+      await file({ slip: { ledger: { state: 'stuck' }, warn: Array.from({ length: 6 }, (_, n) => `지어낸 알림 ${n + 1}: 장부의 한 칸이 짧아 이 값의 끝이 잘렸어요. 개통실에 카톡으로 알려 주세요`) } });
+      await seen(status, '알림이 여럿인 접수 결과의 첫 줄이 화면 밖이에요');
+      await clean(step);
+      // 칸을 짚지 않는 거절(출근 전)과, 접수 칸에 없는 상담 칸을 짚는 거절: 까닭이 단추 아래에만 있어요.
+      for (const fail of [{ code: 'not_working', message: '출근부터 찍어 주세요' }, { code: 'bad_request', field: 'sale.plan', message: '요금제를 확인해 주세요' }]) {
+        await file({ fail });
+        const why = slip.locator('.slip-act .slip-err');
+        await seen(why, `접수가 안 된 까닭(${fail.message})이 화면 밖이에요`);
+        check((await why.textContent()) === fail.message, `접수가 안 된 까닭 글: ${await why.textContent()}`);
+        await clean(step);
+      }
+      // 서버의 답을 받지 못한 때: 확인 한 장이 그대로라 화면이 줄지 않아도, 단추 아래의 글은 아래 띠에 가려요. 접수가 이미 들어갔을 수 있다는 글과
+      // [다시 보내기]가 같이 보여야 해요.
+      await file({ fail: { code: 'offline', message: '서버에 연결하지 못했어요' } });
+      const lostWhy = slip.locator('.slip-act .slip-err');
+      await seen(lostWhy, '서버의 답을 받지 못했다는 글이 화면 밖이에요');
+      check((await lostWhy.textContent()).includes('접수가 들어갔을 수도 있어요'), `서버의 답을 받지 못한 글: ${await lostWhy.textContent()}`);
+      await seen(slipRetry, '서버의 답을 받지 못한 뒤의 [다시 보내기]가 화면 밖이에요');
+      await clean(step);
+      await page.setViewportSize(vpWas);
+    }
 
     step = '35. 판매 ② 접수: dup_line · offline_blocks_and_keeps';
     // dup_line: 30일 안에 접수된 일련번호면 카톡 안내와 앞 접수번호, 일련번호 칸에 초점, 값은 그대로.

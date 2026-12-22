@@ -98,7 +98,9 @@ async function save(msgEl) {
     await store(draft);
     return true;
   } catch (e) {
-    say(msgEl || $('intake2-msg'), e.message);
+    const msg = msgEl || $('intake2-msg');
+    // 보이는 글이 같은 까닭으로 시작하면 그대로 둬요: 찍다가 꺼진 목록 알림의 뒷말('앱을 껐다 켜면 …')이 지워지지 않게(LEFT-6).
+    if (msg.hidden || !msg.textContent.startsWith(e.message)) say(msg, e.message);
     return false;
   }
 }
@@ -251,18 +253,41 @@ async function keepStep1(id) {
   await save($('intake1-msg'));
 }
 
+/** 1/3의 글을 화면 가운데에 보여요: 칸 맨 아래 줄이라, 작은 폰에서는 아래 띠에 가려 [찍기]가 고장 난 것처럼 보였어요(HANDAPP-2). */
+function say1(text) {
+  const msg = $('intake1-msg');
+  say(msg, text);
+  msg.scrollIntoView({ block: 'center' });
+}
+
+/**
+ * 1/3을 연 뒤에 근무가 재고 위치와 이어지지 않은 매장으로 바뀌었으면, 위치와 사유를 꼭 받는 칸(unmapped)으로 바꾸고 참이에요:
+ * 그대로 두면 폰을 다 찍고 [등록]을 눌러야 막혀요(LEFT-7). 근무를 모르면 그대로 둬요.
+ */
+function cutOff() {
+  const work = meNow().work || {};
+  if ((placeNeed !== 'work' && placeNeed !== 'unknown') || work.place_id || !work.unmapped) return false;
+  placeNeed = 'unmapped';
+  $('place-line').textContent = placeText();
+  $('btn-place-other').hidden = true;
+  $('place-pick').hidden = false;
+  $('place-reason-box').hidden = false;
+  return true;
+}
+
 /** 1/3의 칸을 초안에 옮겨요. 빠진 것이 있으면 그 글. */
 function collect1() {
   const d = draft;
   if (!d) return '이 입고는 끝났어요. [처음]을 누르고 [입고]를 다시 눌러 주세요';
   copyStep1(d);
+  const cut = cutOff();
   const picking = !$('place-pick').hidden;
   const reasoning = !$('place-reason-box').hidden;
   if (d.supplier_id == null && !d.supplier_name) return '거래처를 골라 주세요(목록에 없으면 [목록에 없어요]를 누르고 이름을 넣어 주세요)';
   // [등록]이 받는 대수는 1~9999예요(Rust register와 같은 범위·같은 글).
   if (declaredNow() > 9999) return '몇 대 왔는지는 1~9999로 넣어 주세요';
   if (!d.declared_count) return '몇 대 왔는지 넣어 주세요';
-  if (picking && d.place_id == null && placeNeed !== 'unknown') return '위치를 골라 주세요';
+  if (picking && d.place_id == null && placeNeed !== 'unknown') return cut ? placeText() : '위치를 골라 주세요';
   if (reasoning && d.place_id != null && !d.place_reason) return '매장이 다른 사유를 넣어 주세요';
   return null;
 }
@@ -289,7 +314,8 @@ async function openStep1(note = null) {
   const id = draft.batch_id;
   show('inv-intake1');
   fillStep1();
-  say(msg, note || (gotLists() ? '' : LISTS_WAIT), note ? 'error' : 'wait');
+  if (note) say1(note);
+  else say(msg, gotLists() ? '' : LISTS_WAIT, 'wait');
   const had = JSON.stringify(ls());
   const err = await loadLists();
   // 답이 늦는 사이에 다른 화면으로 갔거나 다음 입고를 시작했으면 그 화면은 그대로 둬요.
@@ -323,10 +349,10 @@ async function scanRound(carrier, msgEl) {
 
 // ---- 2/3 ----
 
-/** 모든 폰의 보이는 이름(shown)을 다시 정해 라벨 표시와 함께 저장해요. */
+/** 모든 폰의 보이는 이름(shown)을 다시 정해 라벨 표시와 함께 저장해요. 폰을 빼거나 더 찍은 것도 여기서 저장돼서, 안 되면 까닭을 보여요. */
 async function saveShown() {
   for (const dp of draft.phones) dp.shown = gp0().nameOf(dp.phone, draft.label_keys, draft.label_marks).name || null;
-  await save();
+  if (!(await save())) show2(true); // 이어지는 검사에 글의 자리가 바뀌어요
 }
 
 async function onMarks(marks) {
@@ -454,31 +480,46 @@ async function runCheck() {
 }
 
 /** 2/3에서 목록을 받아요: 오면 통신사 칸의 목록만 바꿔요. 고른 통신사와 그 사이에 나온 다른 글은 그대로예요(APPSTOCK-4). */
-async function listsAt2() {
+async function listsAt2(note) {
   const msg = $('intake2-msg');
   const sel = $('in-carrier2');
   const id = draft.batch_id;
-  say(msg, LISTS_WAIT, 'wait');
+  if (!note) say(msg, LISTS_WAIT, 'wait');
   const err = await loadLists();
   // 답이 늦는 사이에 다른 화면으로 갔거나 다음 입고를 시작했으면 그 화면은 그대로 둬요.
   if (showing() !== 'inv-intake2' || !draft || draft.batch_id !== id) return;
   // 이 답은 못 받았어도 1/3이 물은 목록이 와 있으면 그것으로 채워요.
   if (gotLists()) fillCarriers(sel, sel.value);
   if (msg.hidden || msg.textContent === LISTS_WAIT) say(msg, gotLists() ? '' : err);
+  else if (note && msg.textContent === note && !gotLists()) say(msg, `${note} · ${err}`); // 아직 보이는 알림을 가리지 않게
 }
 
-/** 2/3을 열어요([d]가 있으면 그 초안으로). */
-export async function openStep2(d) {
+/**
+ * 2/3의 글을 화면 가운데에 보여요: '대수가 다른 사유' 칸 아래 줄이라, 작은 폰에서는 아래 띠에 가려 단추가 고장 난 것처럼 보였어요(HANDAPP-2).
+ * 이미 넉넉히 보이면(검사 줄이 세 줄 더 늘어도 띠에 안 가리면) 화면을 그대로 둬요: 움직이면 누른 단추가 손가락 밑에서 비켜나고, 이어서 누른 톡이 그
+ * 자리에 온 아래 줄의 [막힌 번호 빼기] · [더 찍기]를 눌러요. `always`는 글의 자리가 곧 바뀌는 때(2/3을 열거나 폰을 다시 그릴 때)예요.
+ */
+function show2(always = false) {
+  const msg = $('intake2-msg');
+  if (msg.hidden) return;
+  const { top, bottom, height } = msg.getBoundingClientRect();
+  const seen = top >= 0 && bottom + 3 * height <= $('inv-intake2').querySelector('.bar').getBoundingClientRect().top;
+  if (always || !seen) msg.scrollIntoView({ block: 'center' });
+}
+
+/** 2/3을 열어요([d]가 있으면 그 초안으로). `note`(찍다가 꺼진 목록의 알림)는 1/3처럼 화면과 같이 보여요: 서버 검사를 기다리지 않아요(LEFT-6). */
+export async function openStep2(d, note = null) {
   if (d) draft = d;
   if (!who && app.status && app.status.me && app.status.me.person) who = app.status.me;
   show('inv-intake2');
-  say($('intake2-msg'), '');
+  say($('intake2-msg'), note);
   // 목록을 기다리지 않고 통신사 칸과 폰 카드부터 그려요: 빈 칸으로 [더 찍기]를 하면 빈 통신사가 붙어 서버가 등록을 받지 않아요(APPSTOCK-4).
   fillCarriers($('in-carrier2'), draft.carrier || 'unknown');
-  if (!gotLists()) listsAt2();
+  if (!gotLists()) listsAt2(note);
   checked = null;
   picked.clear();
   await drawPhones();
+  if (note) show2(true); // 사유 칸이 그려진 뒤라야 자리가 맞아요
   await runCheck();
 }
 
@@ -490,11 +531,12 @@ async function setCarrier() {
   const sel = chosen();
   if (!sel.length) {
     say($('intake2-msg'), '바꿀 폰을 먼저 골라 주세요');
+    show2();
     return;
   }
   for (const dp of sel) dp.carrier = $('in-carrier2').value;
   say($('intake2-msg'), '');
-  await save();
+  if (!(await save())) show2();
   decorate();
   counts();
 }
@@ -503,12 +545,13 @@ async function toggleDefect() {
   const sel = chosen();
   if (!sel.length) {
     say($('intake2-msg'), '불량인 폰을 먼저 골라 주세요');
+    show2();
     return;
   }
   const on = !sel.every((dp) => dp.defect);
   for (const dp of sel) dp.defect = on;
   say($('intake2-msg'), '');
-  await save();
+  if (!(await save())) show2();
   decorate();
 }
 
@@ -516,12 +559,14 @@ async function dropBlocked() {
   const msg = $('intake2-msg');
   if (!checked) {
     say(msg, '검사를 못 해서 막힌 번호를 몰라요');
+    show2();
     return;
   }
   const blocked = new Set(checked.units.filter((u) => BLOCKING.has(u.verdict)).map((u) => `${u.brand}|${u.number}`));
   const gone = draft.phones.filter((dp) => blocked.has(unitKey(dp))).map((dp) => dp.phone.number);
   if (!gone.length) {
     say(msg, '막힌 번호가 없어요', '');
+    show2();
     return;
   }
   draft.phones = draft.phones.filter((dp) => !blocked.has(unitKey(dp)));
@@ -552,13 +597,15 @@ async function takeOut(i) {
 async function scanMore() {
   const btn = $('btn-more');
   btn.disabled = true;
+  say($('intake2-msg'), ''); // 1/3의 [찍기]처럼 앞 알림은 지우고 찍어요
   try {
     if (await scanRound($('in-carrier2').value, $('intake2-msg'))) {
       await drawPhones();
       await runCheck();
-    }
+    } else show2();
   } catch (e) {
     say($('intake2-msg'), e.message);
+    show2();
   } finally {
     btn.disabled = false;
   }
@@ -788,8 +835,7 @@ export async function resumeScan(d) {
       const two = Array.isArray(draft.phones) && draft.phones.length > 0;
       return async () => {
         if (!two) return openStep1(note);
-        await openStep2();
-        return say($('intake2-msg'), note);
+        return openStep2(null, note);
       };
     }
     gp0().ack(live.ack);
@@ -829,13 +875,14 @@ export function initIntake(a) {
     try {
       const err = collect1();
       if (err) {
-        say(msg, err);
+        say1(err);
         return;
       }
       if (!(await followCarrier())) return;
       if (await scanRound(draft.carrier, msg)) await openStep2();
+      else say1(msg.textContent);
     } catch (e) {
-      say(msg, e.message);
+      say1(e.message);
     } finally {
       btn.disabled = false;
     }
@@ -853,6 +900,7 @@ export function initIntake(a) {
   // 2/3 → 1/3: 고친 것(통신사·불량·다시 친 번호)을 저장하고 1/3의 칸을 초안으로 다시 채워요.
   $('btn-back-1').addEventListener('click', async () => {
     if (await save()) await openStep1();
+    else show2();
   });
   // 1/3 → 2/3(찍은 폰이 있을 때만 보여요): 칸을 초안에 옮기고, 빠진 것이 없으면 다시 찍지 않고 2/3으로 가요.
   $('btn-to-2').addEventListener('click', async () => {
@@ -861,13 +909,14 @@ export function initIntake(a) {
     try {
       const err = collect1();
       if (err) {
-        say(msg, err);
+        say1(err);
         return;
       }
       if (!(await followCarrier())) return;
       if (await save(msg)) await openStep2();
+      else say1(msg.textContent);
     } catch (e) {
-      say(msg, e.message);
+      say1(e.message);
     }
   });
   $('intake-phones').addEventListener('click', (e) => {
@@ -906,6 +955,7 @@ export function initIntake(a) {
   $('btn-more').addEventListener('click', scanMore);
   $('btn-to-register').addEventListener('click', async () => {
     if (await save()) openStep3();
+    else show2();
   });
   $('btn-back-2').addEventListener('click', () => openStep2());
   $('btn-register').addEventListener('click', register);

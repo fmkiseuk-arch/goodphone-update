@@ -78,6 +78,8 @@ button.primary { background: var(--primary); color: var(--primary-text); border-
 button.primary:active { background: var(--primary-press); border-color: var(--primary-press); }
 /* 되돌릴 수 없는 일(안 보낸 것 버리기): 빨강(화면 U4) */
 button.danger { background: var(--bad-bg); color: var(--bad); border-color: var(--bad); font-weight: 600; }
+/* 답을 기다리느라 막힌 단추: 그대로 진하면 앱이 멈춘 줄 알고 자꾸 눌러요(PC와 같은 진하기, HANDAPP-14). */
+button:disabled { opacity: 0.5; }
 
 .summary { margin-bottom: 14px; }
 .count { font-size: 26px; font-weight: 700; }
@@ -97,8 +99,8 @@ button.danger { background: var(--bad-bg); color: var(--bad); border-color: var(
 details { margin-top: 6px; font-size: 14px; color: var(--muted); }
 .card .raws { margin-top: 8px; padding-top: 6px; border-top: 1px dashed var(--line); font-size: 13px; color: var(--muted); font-family: ui-monospace, monospace; }
 
-.actions { display: grid; grid-template-columns: 1fr 1.4fr 1fr; gap: 8px; margin-top: 12px; }
-.actions button { white-space: nowrap; padding-left: 6px; padding-right: 6px; }
+.actions { display: grid; grid-template-columns: repeat(auto-fit, minmax(96px, 1fr)); gap: 8px; margin-top: 12px; }
+.actions button { word-break: keep-all; padding-left: 6px; padding-right: 6px; }
 ul.hint { padding-left: 20px; margin: 12px 0 18px; }
 ul.hint li { margin-bottom: 6px; }
 details.raw-all { margin: 8px 0 4px; font-size: 13px; color: var(--muted); font-family: ui-monospace, monospace; word-break: break-all; }
@@ -219,6 +221,7 @@ main > button.link.back, #btn-back-1, #btn-back-2, #btn-inv-back { margin: 0 0 4
 .inv-extra button.link { margin: 6px 0 0; }
 /* 보내기 대기 · 번호 찾기 · 최근 입고의 줄 */
 .row-card { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 12px 14px; margin-bottom: 10px; word-break: keep-all; overflow-wrap: anywhere; }
+#stock-list > p { overflow-wrap: anywhere; } /* 못 찾은 글에 든 긴 말(HANDAPP-11) */
 .row-card .title { font-weight: 600; }
 .row-card .line { margin-top: 4px; font-size: 15px; }
 .row-card .events { margin: 6px 0 0; padding-left: 18px; font-size: 14px; color: var(--muted); }
@@ -229,6 +232,13 @@ main > button.link.back, #btn-back-1, #btn-back-2, #btn-inv-back { margin: 0 0 4
 /* 아래에서 올라오는 시트(공용 폰 이름·비밀번호, 두 번 확인) */
 .sheet { position: fixed; inset: 0; background: rgba(23, 32, 46, 0.45); display: flex; align-items: flex-end; justify-content: center; z-index: 10; }
 .sheet-box { width: 100%; max-width: 560px; background: var(--card); border-radius: 16px 16px 0 0; padding: 18px 16px max(18px, env(safe-area-inset-bottom)); }
+/* 이름 · 비밀번호 시트는 위에서 떠요: 안드로이드 7~9는 자판이 떠도 화면이 줄지 않아 아래에 뜨면 칸과 [확인]이 자판에 가려요(ANDREAL-2).
+   두 칸을 나란히 둬서 최근 이름이 두 줄이거나 까닭 글이 보여도 [확인]까지 자판 위예요. */
+#person-sheet { align-items: flex-start; }
+#person-sheet .sheet-box { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); column-gap: 8px; border-radius: 0 0 16px 16px; padding-top: max(36px, env(safe-area-inset-top)); }
+#person-sheet .sheet-box > :not(.field) { grid-column: 1 / -1; }
+#person-sheet .field { margin-bottom: 10px; }
+#person-sheet .row-buttons { margin-top: 0; }
 .sheet-text { margin: 0 0 12px; font-weight: 600; word-break: keep-all; white-space: pre-line; }
 /* 2단계 [찍어서 처리]의 줄 묶음 · 보내기 대기의 넘긴 일 */
 .act-row .act-head-row { display: flex; align-items: baseline; gap: 8px; }
@@ -366,13 +376,16 @@ label.pb-check input { flex: none; width: 20px; height: 20px; margin: 0; }
 .pb-note { margin: 8px 0 0; }
 .pb-old { margin: 0 0 8px; }
 .pb button.ghost { padding: 8px 12px; font-size: 15px; border-color: var(--primary); color: var(--primary); background: var(--card); }
-.cs-plan { border-collapse: collapse; font-size: 14px; }
+.cs-plan { width: 100%; border-collapse: collapse; font-size: 14px; }
 .cs-plan th, .cs-plan td { padding: 4px 8px; border-bottom: 1px solid var(--line); vertical-align: top; white-space: nowrap; }
 .cs-plan .l { text-align: left; }
+.cs-plan th.l, .cs-plan td.txt { white-space: normal; }
+/* 작은 폰: 표는 옆으로 밀리지만 그런 표시가 없어, 잘린 금액이 다른 금액으로 보였어요. 이름은 줄을 바꾸고 금액은 한 줄 그대로예요(HANDAPP-12). */
+@media (max-width: 400px) { .cs-plan th, .cs-plan td { padding: 4px; } }
 .cs-plan .n { text-align: right; font-variant-numeric: tabular-nums; }
-.cs-plan small { display: block; color: var(--muted); font-size: 13px; font-weight: 400; }
+.cs-plan small { display: block; color: var(--muted); font-size: 13px; font-weight: 400; white-space: normal; }
 .cs-plan td.chg { color: var(--primary); font-weight: 600; }
-.cs-plan .nm { display: block; color: var(--muted); font-size: 13px; font-weight: 400; }
+.cs-plan .nm { display: block; color: var(--muted); font-size: 13px; font-weight: 400; white-space: normal; }
 .cs-plan tr.tt th, .cs-plan tr.tt td { border-top: 2px solid var(--line); font-weight: 700; }
 .cs-warn { margin-bottom: 6px; padding: 6px 10px; border-radius: 8px; background: #fff4d6; color: #8a5a00; font-size: 14px; }
 .cs-tot { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px; margin-top: 8px; }
@@ -443,7 +456,7 @@ details.cs-recentbox > summary { font-size: 16px; font-weight: 600; cursor: poin
 .seg button:first-child { margin-left: 0; border-radius: 10px 0 0 10px; }
 .seg button:last-child { border-radius: 0 10px 10px 0; }
 .seg button.on { position: relative; background: var(--primary); border-color: var(--primary); color: #fff; font-weight: 700; }
-.seg button:disabled { color: var(--muted); }
+.seg button:disabled { color: var(--muted); opacity: 1; }
 /* 단말 칸 아래 용량 · 색상 단추(화면 U4) */
 .cs-caps, .cs-col { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
 .cs-caps button, .cs-col button { padding: 6px 12px; font-size: 14px; }
@@ -505,6 +518,7 @@ details.cs-recentbox > summary { font-size: 16px; font-weight: 600; cursor: poin
 .slip fieldset.cs-g { min-width: 0; margin: 0; }
 .slip fieldset.cs-g > legend { padding: 0 4px; font-size: 16px; font-weight: 600; }
 .slip fieldset:disabled { opacity: 0.7; }
+.slip fieldset:disabled button { opacity: 1; }
 .slip .cs-f input:disabled { background: #f1f3f7; color: var(--muted); }
 .slip textarea { display: block; width: 100%; padding: 10px 12px; font: inherit; font-size: 17px; border: 1px solid var(--line); border-radius: 10px; background: var(--card); color: var(--text); resize: vertical; }
 button.slip-scan { display: block; width: 100%; margin-top: 6px; }
@@ -523,6 +537,8 @@ button.slip-scan { display: block; width: 100%; margin-top: 6px; }
 .slip-sum-t td { padding: 5px 0; border-top: 1px solid var(--line); }
 .slip-sum-t tr:first-child td { border-top: 0; }
 .slip-done { display: grid; gap: 10px; }
+/* 결과 줄을 화면 안으로 옮길 때(slip.js showEnd) 폰 맨 위 상태 줄에 가리지 않게요. */
+.slip-done > .notice { scroll-margin-top: max(16px, env(safe-area-inset-top)); }
 
 /* 판매 ② [내 접수](ui/inv/myslips.js): 줄 하나가 단추예요. 장부 상태는 색으로도 나눠요(들어감 초록 · 넣는 중 노랑 · 못 넣음 빨강). */
 #myslips-list { display: grid; gap: 8px; }
@@ -548,7 +564,8 @@ button.slip-row { display: grid; gap: 3px; width: 100%; margin: 0; padding: 12px
 .todo { margin: 0 0 10px; padding: 8px 10px 10px; background: var(--card); border: 1px solid var(--line); border-radius: 10px; }
 .todo-k { display: block; margin: 0 0 6px; color: var(--muted); font-size: 13px; }
 .todo-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 8px; }
-button.todo-btn { min-width: 0; padding: 10px 6px; font-size: 15px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+/* 폰의 글씨를 크게 쓰면 두 줄이 돼요: '…'로 자르면 몇 건이 남았는지 안 보여요(HANDAPP-13). */
+button.todo-btn { min-width: 0; padding: 10px 6px; font-size: 15px; font-weight: 600; white-space: normal; word-break: keep-all; }
 /* 하던 일: 줄마다 [이어 하기] */
 .doing { margin: 0 0 10px; padding: 6px 10px; background: var(--warn-bg); border: 1px solid var(--warn-line); border-left-width: 4px; border-radius: 10px; }
 .doing-k { display: block; color: var(--warn-ink); font-size: 13px; }

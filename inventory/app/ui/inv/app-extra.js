@@ -1,6 +1,8 @@
 // 앱 화면 규칙(화면 U4, 설계 5-6): 첫 화면 '할 일'·'하던 일' 글, 폰 뒤로 가기 단계, 찍어서 처리의 확인 글·사유 단추 ….
 // 순수 규칙이에요: 화면·저장소·시계를 쓰지 않아요(시각이 필요하면 인자로 받아요). 노드 시험(ui-test/app-extra.test.mjs)이 봐요.
 
+import { numbersIn, oneNumber } from './paste-read.js';
+
 /** 보내기 대기 건수(보내는 중 + 고칠 것 있음). */
 function waiting(status) {
   const o = (status && status.outbox) || {};
@@ -245,4 +247,21 @@ export function carrierFollow(phones, before, now) {
   if (!follow.length) return null;
   const name = now === 'unknown' ? '모름' : now;
   return { phones: follow, question: `찍은 폰 ${follow.length}대의 통신사도 ${name}${roParticle(name)} 바꿀까요?` };
+}
+
+/** 번호 규칙 밖의 옛 번호로 보이는 낱말: 영문과 숫자가 섞인 11~15자(더 짧으면 모델 이름일 때가 많아요). */
+const OLD_NUMBER = /^(?=.*\d)(?=.*[A-Z])[A-Z0-9]{11,15}$/i;
+
+/**
+ * [번호 찾기] 칸의 글 → 찾을 번호들(나온 차례, 겹치면 한 번). 번호를 알아보는 것은 같이 쓰는 numbersIn · oneNumber예요(TEXT-8).
+ * 글을 통째로 읽히지 않고 줄 · 쉼표마다 읽어요(금액의 쉼표는 빼고): 통째로 읽으면 알아보는 번호 옆의 옛 번호 · 잘못 친 번호가 말없이
+ * 빠져요. 한 토막에 번호로 보이는 낱말이 둘 이상이면 낱말마다예요: 아이폰과 갤럭시 번호가 한 줄에 섞이면 numbersIn은 하나만 꺼내요.
+ * 하나뿐이면 numbersIn의 답에서 그 번호에 붙은 글만 떼요: '0000001번'의 '번'을 한글 자판으로 친 영문으로 읽어 '0000001QJS'로 답해요.
+ */
+export function typedNumbers(text) {
+  return [...new Set(text.split(/[\n;]|,(?!\d{3}(?!\d))/).flatMap((piece) => {
+    const words = piece.split(/[\s/·가-힣]+/).filter((w) => w.length > 6 && /\d/.test(w));
+    const each = words.map((w) => oneNumber(w) || (OLD_NUMBER.test(w) ? w.toUpperCase() : null)).filter(Boolean);
+    return each.length > 1 ? each : numbersIn(piece).map((n) => each.find((w) => n.includes(w)) || n);
+  }))];
 }

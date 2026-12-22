@@ -886,9 +886,23 @@ function fault(fid, msg) {
   renderAct();
   const el = fid ? document.getElementById(idOf(fid)) : null;
   if (el) el.focus();
-  // 칸 아래 글이 화면 밖에 걸렸으면 보이는 데까지만 움직여요.
+  // 칸 아래 글이 화면 밖에 걸렸으면 보이는 데까지만 움직여요. 접수 칸에 없는 칸이면 글이 단추 아래에만 있어요.
   const note = cur.el.querySelector('.slip-fault');
   if (note) note.scrollIntoView({ block: 'nearest' });
+  else showEnd();
+}
+
+/**
+ * 접수가 끝난 줄이나 단추 아래의 까닭을 화면 안으로 옮겨요: 긴 확인 한 장이 짧은 칸으로 바뀌면 화면이 줄어서 그 줄이 화면 위로
+ * 밀려나고, 답을 못 받아 확인 한 장이 그대로면 까닭이 아래 띠 뒤에 있어요(작은 폰에서 접수가 됐는지 안 됐는지 안 보였어요, 전체 점검 HANDAPP-1).
+ */
+function showEnd() {
+  const n = cur && cur.el.querySelector('.slip-done, .slip-act .slip-err');
+  if (!n) return;
+  n.scrollIntoView({ block: 'center' });
+  // 알림이 여럿이라 끝난 칸이 화면보다 길면 맨 위의 결과 줄부터 보여요.
+  const line = n.querySelector('[role=status]');
+  if (line) line.scrollIntoView({ block: 'nearest' });
 }
 
 const CHANGED_WHILE = '확인하는 사이 값이 바뀌었어요. [접수]를 다시 눌러 주세요';
@@ -1001,6 +1015,7 @@ async function send(dupOk) {
     SL.wordsNote = '';
     forget(null);
     render();
+    showEnd();
     return;
   }
   lockFields(false);
@@ -1010,6 +1025,7 @@ async function send(dupOk) {
     SL.err = !e ? NO_ANSWER : e.code === 'offline' ? OFFLINE_SEND : e.message || NO_ANSWER;
     SL.unsure = true;
     renderAct();
+    showEnd();
     return;
   }
   SL.req = null;
@@ -1042,6 +1058,7 @@ async function send(dupOk) {
   // 보내는 사이 서버가 이 판의 앱을 받지 않게 됐으면 목록 칸·첫 화면과 같은 업데이트 안내를 보여요(2차 점검 MSEAMAPP-3).
   SL.err = e.code === 'app_too_old' ? UPDATE : e.message;
   renderAct();
+  showEnd();
 }
 
 /** 접수가 끝난 뒤: 접수번호 · 장부 상태 · 경고, [같은 손님으로 …]·[새 손님 접수]·[새 상담]. 손님 칸은 보이지 않아요. */

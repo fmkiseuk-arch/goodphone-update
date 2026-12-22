@@ -993,7 +993,8 @@ function build(root, D, bannerText) {
         vals.map((v, i) => {
           const nm = names && names[i] != null ? names[i] : null;
           const chg = i > 0 && (v !== vals[i - 1] || nm != null);
-          return h('td', { class: chg ? 'n chg' : 'n' },
+          // 금액이 아닌 글(요금제 혜택 이름)은 줄을 바꿔요: 길면 표가 화면보다 넓어져 옆 금액이 잘려요(HANDAPP-12).
+          return h('td', { class: `${chg ? 'n chg' : 'n'}${typeof v === 'number' ? '' : ' txt'}` },
             tt ? wonText(Math.max(0, v)) : csCell(v),
             nm != null ? h('span', { class: 'nm' }, csCell(nm)) : null);
         })));
