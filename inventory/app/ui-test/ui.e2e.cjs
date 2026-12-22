@@ -661,7 +661,7 @@ async function main() {
       const said = () => hand.locator('#intake2-msg').textContent();
       /**
        * 넣은 대수 `declared`로 2/3까지 가서, 글이 화면 가운데로 오면 화면이 `up`px 올라가는 세로로 맞춰요. `up`이 없으면 [← 1/3으로]의 자리에
-       * [통신사 바꾸기]가 오는 만큼이에요(글꼴마다 글의 자리가 조금 달라서 재서 맞춰요).
+       * [통신사 바꾸기]가 오는 만큼이에요(글꼴마다 글의 자리가 조금 달라서 재서 맞춰요). 가운데는 아래 띠 자리(scroll-padding)를 뺀 곳의 가운데예요.
        */
       const toStep2 = async (declared, up) => {
         await hand.setViewportSize({ width: 360, height: 800 });
@@ -672,7 +672,7 @@ async function main() {
         await press('찍기').tap();
         await hand.locator('#inv-intake2').waitFor();
         await hand.waitForTimeout(500); // 검사의 답까지 그려진 뒤에 눌러요
-        const [mid, apart] = await hand.evaluate(() => {
+        const [mid, apart, below] = await hand.evaluate(() => {
           window.addEventListener('click', (e) => { window.__aim = (e.target.closest('button') || {}).id; }, true);
           const middleOf = (id) => { const r = document.getElementById(id).getBoundingClientRect(); return window.scrollY + r.top + r.height / 2; };
           const m = document.getElementById('intake2-msg');
@@ -680,9 +680,9 @@ async function main() {
           m.hidden = false;
           const at = middleOf('intake2-msg');
           m.hidden = true;
-          return [at, middleOf('btn-carrier-set') - middleOf('btn-back-1')];
+          return [at, middleOf('btn-carrier-set') - middleOf('btn-back-1'), parseFloat(getComputedStyle(document.documentElement).scrollPaddingBottom) || 0];
         });
-        await hand.setViewportSize({ width: 360, height: Math.round((mid - (up || apart)) * 2) });
+        await hand.setViewportSize({ width: 360, height: Math.round((mid - (up || apart)) * 2 + below) });
       };
       // 글이 이미 보이면 화면을 그대로 둬요: 손가락이 조금 비켜나도, 한참 뒤에 다시 눌러도 같은 단추예요.
       for (const up of [63, 22]) {
@@ -704,7 +704,7 @@ async function main() {
         }
       }
       // 글이 아래 띠에 가려 화면이 꼭 움직여야 할 때: 저장을 못 하는 폰의 [← 1/3으로] 자리에는 [통신사 바꾸기]가 와서, 둘째 톡이 까닭 글을 다른 글로 바꿨어요.
-      await toStep2('9');
+      await toStep2('2');
       await hand.evaluate(() => { window.__fake.inv_draft_save = () => Promise.reject({ code: 'storage', message: '폰에 저장하지 못했어요', retry_after_s: null }); });
       const spot = await tapTwice(press('← 1/3으로'));
       check((await aimed()) === 'btn-carrier-set', `[← 1/3으로]의 자리에 [통신사 바꾸기]가 오지 않아서 시험이 되지 않아요: ${await aimed()}`);
