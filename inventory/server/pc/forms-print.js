@@ -17,18 +17,30 @@ export const PRINT_MSG = Object.freeze({
   TIP: '인쇄 창에서 배율은 기본(100%), 여백은 없음으로 해 주세요',
   WAIT: '바탕 그림을 여는 중이에요',
   NO_STORE: '매장 없음',
+  PICK_STORE: '매장 고르기',
+  NEED_STORE: '매장을 골라 주세요',
 });
 export const missingBgText = (n) => `바탕 그림 ${n}장을 못 받아 그 장은 바탕이 비어요. 그래도 인쇄할까요?`;
 
 const DATE_FMT = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Seoul', year: 'numeric', month: '2-digit', day: '2-digit' });
 const TIME_FMT = new Intl.DateTimeFormat('en-GB', { timeZone: 'Asia/Seoul', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
+/**
+ * 서버 시각 − 이 PC 시각(설치 전 점검 TIME-1). 매장 PC 시계가 틀려도 종이 · [상담]의 날짜가 장부(서버 시계)와 같은 날이 되게 해요.
+ * app.js가 로그인 확인 답마다 맞춰요. 답에 시각이 없으면 그대로 두고, 한 번도 못 받았으면 PC 시계예요.
+ */
+let clockOff = 0;
+export function setServerNow(serverMs, gotAt = Date.now()) {
+  if (Number.isFinite(serverMs)) clockOff = serverMs - gotAt;
+}
+/** 서버 시계로 본 지금. 자동 로그아웃 · 30분 지우기처럼 이 PC에서 흐른 시간을 재는 곳은 쓰지 않아요. */
+export const nowMs = () => Date.now() + clockOff;
 /** 한국 날짜 'YYYY-MM-DD'. */
-export const kstDate = (ms = Date.now()) => DATE_FMT.format(new Date(ms));
+export const kstDate = (ms = nowMs()) => DATE_FMT.format(new Date(ms));
 /** 한국 시각 'HH:MM'. */
-export const kstTime = (ms = Date.now()) => TIME_FMT.format(new Date(ms));
+export const kstTime = (ms = nowMs()) => TIME_FMT.format(new Date(ms));
 
 /** 인쇄할 때의 견적서·안내장 입력: 날짜는 인쇄하는 때의 한국 날짜예요(창을 연 때가 아니라). */
-export const noticeInput = (notice, detail, store, ms = Date.now()) => ({ ...notice, today: kstDate(ms), detail, store });
+export const noticeInput = (notice, detail, store, ms = nowMs()) => ({ ...notice, today: kstDate(ms), detail, store });
 
 /** 받아 둔 위치표 {v, tag, kit, fps, bgs}(이 화면 메모리에만). tag는 서버가 준 글 표지(같은 판으로 다시 넣어도 바뀌어요). */
 let KIT = null;
@@ -113,6 +125,19 @@ function drawnPages(kit, key, form) {
   return out;
 }
 
+/**
+ * 이 값으로 고른 서식을 찍은 종이에 있는 판매사 이름. '매장·판매사 찍기'를 껐거나 그 칸이 찍히는 장이 없으면 ''.
+ * 이름이 들어가는 값(약속 1-5: seller · sellerPh · wstore)을 비우면 찍히는 글이 달라지는지로 봐요.
+ */
+export function printedSeller(kit, docs, form) {
+  const texts = (f) => JSON.stringify(docs.flatMap((key) => (kit.docs[key] ? kit.docs[key].p : []).map((page) => {
+    const lay = layout(page, f, { bgs: {}, measure: noMeasure, first: false });
+    return lay && lay.items.map((it) => it.text);
+  })));
+  const blank = { ...form, vals: { ...form.vals, seller: '', sellerPh: '', wstore: '' } };
+  return texts(form) === texts(blank) ? '' : form.vals.seller;
+}
+
 /** 인쇄 층: 인쇄 창이 닫히면 비워요(화면에는 늘 숨어 있어요). [자료] 서식지의 시험 인쇄도 써요. */
 export function printLayer() {
   let el = document.getElementById('printLayer');
@@ -144,11 +169,32 @@ export function printLayerClear() {
 /** 숫자 위치 번호(없으면 null). */
 const placeNum = (v) => (v === '' || v == null || !Number.isFinite(Number(v)) ? null : Number(v));
 
-/** 매장 기본값: 바라는 위치 → 설정의 here → 첫 매장(설정에 있는 것만). 없으면 null. */
-function placeOf(conf, want) {
+/**
+ * 매장 기본값: 바라는 위치 → 설정의 here(오늘 출근한 매장) → 하나뿐인 매장(설정에 있는 것만). 모르면 null이에요: 목록의 첫 매장으로
+ * 짐작하면 출근 전 직원 · 매장을 고르기 전 개통실의 종이에 남의 매장 이름 · 전화가 말없이 찍혀요(설치 전 점검 HANDSELL-6).
+ */
+export function placeOf(conf, want) {
   const known = (id) => conf.stores.some((s) => s.place_id === id);
-  const id = [placeNum(want), conf.here, conf.stores.length ? conf.stores[0].place_id : null].find((x) => x != null && known(x));
+  const id = [placeNum(want), conf.here, conf.stores.length === 1 ? conf.stores[0].place_id : null].find((x) => x != null && known(x));
   return id === undefined ? null : id;
+}
+
+/** 인쇄 창의 매장 고르기: 매장을 모르면 맨 위에 '매장 고르기'(빈 값)가 있어요. 설정에 매장이 없으면 '매장 없음'이에요. */
+function storeSelect(id, conf, place) {
+  const opts = conf.stores.map((s) => h('option', { value: String(s.place_id), selected: s.place_id === place }, s.name));
+  if (!opts.length) opts.push(h('option', { value: '' }, PRINT_MSG.NO_STORE));
+  else if (place == null) opts.unshift(h('option', { value: '', selected: true }, PRINT_MSG.PICK_STORE));
+  return h('select', { id, name: id, disabled: !conf.stores.length }, opts);
+}
+
+/** 매장을 찍을 텐데 아직 고르지 않았나요(고를 매장이 있을 때만). 그동안 [인쇄]를 잠가요. */
+export const storeMissing = (conf, storeOn, place) => conf.stores.length > 0 && storeOn && place == null;
+
+/** [인쇄]를 잠근 까닭을 상태 줄에 보이고, 고르면 지워요(그 줄의 다른 글은 건드리지 않아요). */
+function storeAsk(status, need) {
+  if (need) status.textContent = PRINT_MSG.NEED_STORE;
+  else if (status.textContent === PRINT_MSG.NEED_STORE) status.textContent = '';
+  status.classList.toggle('ask', need);
 }
 
 /** 연령을 넣은 고르기 상태(유선은 연령을 보지 않아요). */
@@ -219,7 +265,7 @@ export async function formNow(o) {
  * 나머지는 지금 값의 규칙을 따라요(인쇄 뒤 보험을 넣으면 보험 신청서도 골라져 있게, 설치 전 점검 PCSLIP-X1).
  * base는 formVals에 넣을 값에서 연령·매장(who.store·who.phone)·storeOn·agencyForm을 뺀 것이에요.
  * notice(판매 ③-2 상담 값, notice-vals 입력)가 있으면 서식 목록 아래 견적서·안내장 체크 넷을 보이고 서식지 뒤에 같이 그려요.
- * 인쇄했으면 {docs, auto, age, place_id, storeOn, input(그때 formVals 입력), form(약속 1-7 모양)}, 닫았으면 null
+ * 인쇄했으면 {docs, auto, age, place_id, storeOn, seller(종이에 찍힌 판매사 이름), input(그때 formVals 입력), form(약속 1-7 모양)}, 닫았으면 null
  * (견적서·안내장만 인쇄했을 때도 null이에요: 서식지 인쇄 기억은 그대로, 설계 5-5-5).
  */
 export function openPrint(input) {
@@ -292,10 +338,7 @@ export function openPrint(input) {
         age = ageSel.value;
         redraw();
       });
-      const storeSel = h('select', { id: 'fp-store', name: 'fp-store', disabled: !conf.stores.length },
-        conf.stores.length
-          ? conf.stores.map((s) => h('option', { value: String(s.place_id), selected: s.place_id === place }, s.name))
-          : [h('option', { value: '' }, PRINT_MSG.NO_STORE)]);
+      const storeSel = storeSelect('fp-store', conf, place);
       storeSel.addEventListener('change', () => {
         place = placeNum(storeSel.value);
         redraw();
@@ -322,8 +365,8 @@ export function openPrint(input) {
         status,
         h('div', { class: 'buttons' }, closeBtn, printBtn));
       redraw();
-      // 다 받은 뒤 커서를 [인쇄]에 둬요(Enter로 바로 인쇄). 인쇄할 장이 없으면 [닫기]에 둬요.
-      (printBtn.disabled ? closeBtn : printBtn).focus();
+      // 다 받은 뒤 커서를 [인쇄]에 둬요(Enter로 바로 인쇄). 매장을 골라야 하면 매장 칸에, 인쇄할 장이 없으면 [닫기]에 둬요.
+      (storeMissing(conf, storeOn, place) ? storeSel : printBtn.disabled ? closeBtn : printBtn).focus();
 
       /** 지금 고른 값으로 고르기 상태 · formVals 입력 · form을 만들어요. */
       function build(keys) {
@@ -366,8 +409,10 @@ export function openPrint(input) {
         clear(notes);
         for (const n of L.notes) notes.append(h('p', { class: 'notice fp-note' }, n));
         total += nb ? nb.count() : 0;
+        const need = storeMissing(conf, storeOn, place);
         printBtn.textContent = `인쇄 (${total}장)`;
-        printBtn.disabled = busy || total === 0;
+        printBtn.disabled = busy || total === 0 || need;
+        storeAsk(status, need);
       }
 
       /** 바탕 그림을 여는 동안 고르기를 잠가요(인쇄되는 종이와 인쇄 기억이 갈라지지 않게, 전체 점검 F3-5). */
@@ -385,7 +430,10 @@ export function openPrint(input) {
         const eps = nb ? nb.keys() : [];
         if (!docs.length && !eps.length) return;
         // 누른 때의 값을 찍어 둬요: 인쇄되는 것도, 돌려주는 기억도 이것이에요.
-        const snap = { docs, auto: pickDocs(K.kit, made.st), age, place_id: place, storeOn, input: made.vin, form: made.form };
+        const snap = {
+          docs, auto: pickDocs(K.kit, made.st), age, place_id: place, storeOn, seller: printedSeller(K.kit, docs, made.form),
+          input: made.vin, form: made.form,
+        };
         const layer = printLayer();
         clear(layer);
         busy = true;
@@ -482,16 +530,15 @@ export function openNotice(input) {
       const nin = { ...input.notice, today: kstDate() };
       let place = placeOf(conf, input.place_id);
       let storeOn = true;
-      const storeSel = h('select', { id: 'ep-store', name: 'ep-store', disabled: !conf.stores.length },
-        conf.stores.length
-          ? conf.stores.map((s) => h('option', { value: String(s.place_id), selected: s.place_id === place }, s.name))
-          : [h('option', { value: '' }, PRINT_MSG.NO_STORE)]);
+      const storeSel = storeSelect('ep-store', conf, place);
       storeSel.addEventListener('change', () => {
         place = placeNum(storeSel.value);
+        redraw();
       });
       const onBox = h('input', { id: 'ep-store-on', name: 'ep-store-on', type: 'checkbox', checked: storeOn });
       onBox.addEventListener('change', () => {
         storeOn = onBox.checked;
+        redraw();
       });
       const nb = noticeBlock(nin, nk, () => redraw());
       const status = h('p', { class: 'note fp-status', role: 'status' });
@@ -507,13 +554,15 @@ export function openNotice(input) {
         status,
         h('div', { class: 'buttons' }, closeBtn, printBtn));
       redraw();
-      // 다 받은 뒤 커서를 [인쇄]에 둬요(Enter로 바로 인쇄). 인쇄할 장이 없으면 [닫기]에 둬요.
-      (printBtn.disabled ? closeBtn : printBtn).focus();
+      // 다 받은 뒤 커서를 [인쇄]에 둬요(Enter로 바로 인쇄). 매장을 골라야 하면 매장 칸에, 인쇄할 장이 없으면 [닫기]에 둬요.
+      (storeMissing(conf, storeOn, place) ? storeSel : printBtn.disabled ? closeBtn : printBtn).focus();
 
       function redraw() {
         const n = nb.count();
+        const need = storeMissing(conf, storeOn, place);
         printBtn.textContent = `인쇄 (${n}장)`;
-        printBtn.disabled = busy || n === 0;
+        printBtn.disabled = busy || n === 0 || need;
+        storeAsk(status, need);
       }
 
       function lock(on) {

@@ -139,6 +139,8 @@ test('layout_card_first_only', () => {
   assert.equal(a.items[0].t, 'card', '카드 줄은 맨 앞');
   assert.deepEqual(byK(layout(P0, form, { bgs: BGS, measure, first: false }), 'card'), []);
   assert.deepEqual(byK(layout(P0, { ...form, card_info: '' }, { bgs: BGS, measure, first: true }), 'card'), []);
+  // trial_print_shows_card(설치 전 점검 WEBREAL-2): 시험 값에도 카드 줄이 하나 있어 [이 장 시험 인쇄]에 나와요.
+  assert.equal(byK(layout(P0, testForm(KIT, 'SKT_NEW'), { bgs: BGS, measure, first: true }), 'card').length, 1);
 });
 
 // ---- 마지막 점검 고침: 다른 화면의 Ctrl+P가 빈 장이 되지 않게(인쇄 숨김은 서식지 인쇄 동안만) ----

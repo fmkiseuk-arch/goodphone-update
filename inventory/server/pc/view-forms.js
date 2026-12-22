@@ -263,7 +263,10 @@ export function formsSection(section, ctx) {
   function drawOne(root) {
     const doc = K.kit.docs[open.doc];
     const one = { ...K.kit, docs: { [open.doc]: { ...doc, p: [doc.p[open.page]] } } };
-    return drawPages(root, one, [open.doc], testForm(K.kit, open.doc), {
+    const form = testForm(K.kit, open.doc);
+    // 카드 줄은 진짜 인쇄에서도 첫 장에만 찍혀요: 2장부터는 한 장만 그려도 넣지 않아요.
+    if (open.page > 0) form.card_info = '';
+    return drawPages(root, one, [open.doc], form, {
       bgs: K.bgs, checks: { [open.doc + '/0']: { dx: open.dx, dy: open.dy } },
     }).pages;
   }

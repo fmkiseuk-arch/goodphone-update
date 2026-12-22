@@ -3,8 +3,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import {
-  buildForm, reprintDocs, goneText, REPRINT_MSG, formNow, loadKit, forgetKit, formFits, noticeInput,
-  goneAskText, reprint, PRINT_MSG, printLayerClear,
+  buildForm, reprintDocs, goneText, REPRINT_MSG, formNow, loadKit, forgetKit, formFits, noticeInput, setServerNow, nowMs, kstDate, kstTime,
+  goneAskText, reprint, PRINT_MSG, printLayerClear, placeOf, storeMissing, printedSeller,
 } from '../forms-print.js';
 import { PRINTING } from '../forms-draw.js';
 import { loadNotice, forgetNotice, guardNotice, EP_MSG } from '../notice-print.js';
@@ -178,6 +178,106 @@ test('notice_input_dates_at_print', () => {
   assert.equal(nin.detail, null);
   assert.deepEqual(nin.store, { name: '창동' });
   assert.equal(noticeInput({}, { photo: 1 }, null, Date.UTC(2026, 11, 18, 14, 59)).today, '2026-12-18');
+});
+
+// 설치 전 점검 TIME-1: 매장 PC 시계가 하루 틀리면 종이의 날짜와 D+186이 모두 하루 틀렸어요(장부는 서버 시계라 맞아요). 이제 서버 답의 시각에 맞춰요.
+test('paper_dates_follow_server_clock: 인쇄 날짜는 PC 시계가 아니라 서버 시각을 따라요', () => {
+  const DAY = 86_400_000;
+  const formDate = () => buildForm(K, CONF, { base: { ...BASE, date: '' }, age: '성인', place: 1, storeOn: true, docs: ['SKBW_SUB'], date: '', carShort: 'SK' }).form.date;
+  /** got()가 PC 시계에 ahead를 더한 때의 값인가요(자정 · 분이 바뀌는 사이에 재도 흔들리지 않게 앞뒤로 재요). */
+  const at = (fmt, ahead, got, why) => {
+    const a = fmt(Date.now() + ahead);
+    const v = got();
+    assert.ok(v === a || v === fmt(Date.now() + ahead), `${why}: ${v} (${a}여야 해요)`);
+  };
+  try {
+    const got = Date.now();
+    at(kstDate, 0, () => kstDate(), '서버 시각을 받기 전에는 PC 날짜');
+    setServerNow(got + DAY, got);
+    at(kstDate, DAY, () => kstDate(), '서버가 하루 앞이면 서버 날짜');
+    at(kstDate, DAY, () => noticeInput({}, null, null).today, '견적서 · 안내장');
+    at(kstDate, DAY, formDate, '접수에 붙는 인쇄 날');
+    assert.ok(Math.abs(nowMs() - (Date.now() + DAY)) < 5000);
+    assert.equal(kstDate(Date.UTC(2026, 11, 18, 15, 30)), '2026-12-19', '때를 준 것은 그대로');
+    // 시각이 없는 답 · 이상한 답이면 앞의 차이를 그대로 써요.
+    for (const bad of [undefined, null, 'x', NaN, Infinity]) setServerNow(bad);
+    at(kstDate, DAY, () => kstDate(), '이상한 답 뒤');
+    // 시각(HH:MM)도 같은 차이를 써요.
+    setServerNow(got + 90 * 60_000, got);
+    at(kstTime, 90 * 60_000, () => kstTime(), '시각');
+  } finally {
+    const now = Date.now();
+    setServerNow(now, now);
+  }
+  at(kstDate, 0, () => kstDate(), '차이가 없으면 PC 날짜');
+});
+
+test('server_clock_wiring: 로그인 확인 답마다 서버 시각에 맞추고, [상담]의 오늘도 같은 날짜예요', () => {
+  const read = (f) => fs.readFileSync(new URL(`../${f}`, import.meta.url), 'utf8');
+  const app = read('app.js');
+  // 세션을 묻는 두 곳(켤 때 · 30초마다)이 모두 맞춰요. 오래 걸린 답(잠든 PC)은 쓰지 않아요.
+  assert.equal(app.split("api('GET', '/session'").length - 1, 2);
+  assert.equal(app.split('syncClock(session, asked);').length - 1, 2);
+  assert.match(app, /function syncClock\(session, asked\) \{\s*const got = Date\.now\(\);\s*if \(got - asked < SLOW_MS\) setServerNow\(session\.now, got\);\s*\}/);
+  const consult = read('view-consult.js');
+  assert.ok(consult.includes('const today = kstDate();'), '[상담]의 오늘');
+  assert.ok(!consult.includes('todayKst'), 'PC 시계로 만든 오늘은 [상담]에 남기지 않아요');
+});
+
+// 설치 전 점검 HANDSELL-6: 출근 전 직원 · 매장을 고르기 전 개통실은 매장을 모르는데, 말없이 목록의 첫 매장 이름 · 전화가 종이에 찍혔어요.
+test('place_of_never_guesses: 매장을 모르면 첫 매장으로 짐작하지 않고, 고르기 전에는 [인쇄]를 잠가요', async () => {
+  const S3 = [1, 3, 5].map((id) => ({ place_id: id, name: `시험매장${id}`, form_name: '', phone: '' }));
+  const conf = (here, stores = S3) => ({ stores, agencies: {}, here });
+  assert.equal(placeOf(conf(null), null), null, '출근 전 직원');
+  assert.equal(placeOf(conf(null), ''), null, '매장을 고르기 전 개통실');
+  assert.equal(placeOf(conf(3), null), 3, '오늘 출근한 매장');
+  assert.equal(placeOf(conf(3), '5'), 5, '바라는 매장(접수 매장 · 앞서 인쇄한 매장)이 먼저예요');
+  assert.equal(placeOf(conf(3), 99), 3, '설정에 없는 매장은 쓰지 않아요');
+  assert.equal(placeOf(conf(99), null), null, '끈 매장에 출근했어도 다른 매장으로 찍지 않아요');
+  assert.equal(placeOf(conf(null, S3.slice(1, 2)), null), 3, '매장이 하나뿐이면 그 매장');
+  assert.equal(placeOf(conf(null, []), null), null, '매장이 없으면');
+  // 고를 매장이 있는데 고르지 않고 매장을 찍으려 할 때만 잠가요.
+  assert.equal(storeMissing(conf(null), true, null), true);
+  assert.equal(storeMissing(conf(null), true, 5), false, '골랐으면');
+  assert.equal(storeMissing(conf(null), false, null), false, "'매장·판매사 찍기'를 껐으면");
+  assert.equal(storeMissing(conf(null, []), true, null), false, "'매장 없음'이면 고를 것이 없어서 앞처럼 인쇄돼요");
+  assert.equal(PRINT_MSG.PICK_STORE, '매장 고르기');
+  assert.equal(PRINT_MSG.NEED_STORE, '매장을 골라 주세요');
+  // 접수에 붙는 인쇄 값도 같아요.
+  forgetKit();
+  serve([{ v: 't-1', tag: '1-1', kit_text: KIT_TEXT, fps: {}, bgs: {} }]);
+  const kit = globalThis.fetch;
+  globalThis.fetch = (url) => (String(url).endsWith('/forms/conf')
+    ? { ok: true, status: 200, json: async () => conf(null) } : kit(url));
+  const now = (place) => formNow({
+    st: ST({ mode: 'w', car: '', wcar: 'SKB', inet: true }), base: BASE, auto: '성인', place_def: place, docs: null, carShort: 'SK',
+  });
+  assert.equal((await now(null)).form.vals.store, '');
+  assert.equal((await now(5)).form.vals.store, '굳폰 시험매장5');
+  forgetKit();
+});
+
+// 설치 전 점검 LEFT-4: 인쇄한 뒤 판매자를 바꾸고 [접수]하면 종이와 접수의 이름이 달라져요. 이름이 찍힌 서식지일 때만 물으려고 그 이름을 돌려줘요.
+test('printed_seller: 판매사 칸이 있는 장을 찍었을 때만 종이에 찍힌 판매사 이름이 나와요', () => {
+  const W = 'SKBW_SUB';
+  const kit = (keys, set) => ({
+    ...KIT, docs: { ...KIT.docs, [W]: { ...KIT.docs[W], p: [['t/skb/w_01.jpg?260101', keys.map((k, i) => [100, 100 + i * 40, 400, 13, '', k]), ...(set ? [set] : [])]] } },
+  });
+  const form = (storeOn, seller) => buildForm(K, CONF, {
+    base: { ...BASE, who: { seller } }, age: '성인', place: 1, storeOn, docs: [W], date: '', carShort: 'SK',
+  }).form;
+  const on = form(true, '김시험');
+  // 판매사 이름이 들어가는 칸은 셋이에요(이름만 · 이름과 전화 · 매장과 이름과 전화).
+  for (const key of ['seller', 'sellerPh', 'wstore', 'seller~', 'inet>seller']) assert.equal(printedSeller(kit(['wsum', key]), [W], on), '김시험', key);
+  assert.equal(printedSeller(KIT, [W], on), '', '판매사 칸이 없는 서식');
+  assert.equal(printedSeller(kit(['store', 'tv2>seller']), [W], on), '', '조건이 맞지 않아 찍히지 않은 칸');
+  assert.equal(printedSeller(kit(['seller'], { if: 'minor' }), [W], on), '', '조건이 맞지 않아 나오지 않은 장');
+  assert.equal(printedSeller(kit(['seller']), ['SKT_INS'], on), '', '고르지 않은 서식은 세지 않아요');
+  assert.equal(printedSeller(kit(['seller']), [W], form(false, '김시험')), '', "'매장·판매사 찍기'를 끈 인쇄");
+  assert.equal(printedSeller(kit(['seller', 'sellerPh', 'wstore']), [W], form(true, '')), '', '판매자를 고르기 전 인쇄(빈칸은 손으로 채워요)');
+  // 모바일도 같은 칸이에요.
+  const m = { ...KIT, docs: { ...KIT.docs, SKT_NEW: { ...KIT.docs.SKT_NEW, p: [['t/skt/a_01.jpg?260101', [[0, 0, 100, 13, '', 'seller']]]] } } };
+  assert.equal(printedSeller(m, ['SKT_INS', 'SKT_NEW'], { ...on, vals: { model: 'SM-X000', seller: '김시험' } }), '김시험');
 });
 
 test('form_now_ignores_print_of_other_product', async () => {

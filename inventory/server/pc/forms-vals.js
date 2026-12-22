@@ -432,6 +432,7 @@ const NAME_PART = /^(\w+)([*!]?)=(.*)$/;
 /**
  * 서식 하나의 모든 칸이 보이도록 지은 값: 돈 칸 '1,234,567', 날짜 칸은 2026-12-18, 그 밖은 '[이름]'.
  * 조건에 나오는 체크는 모두 참, '<이름>=a|b'의 이름은 a('!='만 나오면 '[이름]'). 서식이 없으면 null.
+ * 첫 장 오른쪽 위의 카드 줄도 견본으로 넣어요: 매장 프린터에서 그 줄이 잘리지 않는지 시험 인쇄로 봐요(설치 전 점검 WEBREAL-2).
  */
 export function testForm(kit, key) {
   const doc = kit && kit.docs && Object.prototype.hasOwnProperty.call(kit.docs, key) ? kit.docs[key] : null;
@@ -483,7 +484,7 @@ export function testForm(kit, key) {
       }
     }
   }
-  return { vals, c, n, card_info: '' };
+  return { vals, c, n, card_info: cardInfo({ kind: '제휴카드', name: '견본 카드', amt: 1234567 }) };
 }
 
 // ---------------- 인쇄 창: 고르는 상태 st · 머리 줄 ----------------

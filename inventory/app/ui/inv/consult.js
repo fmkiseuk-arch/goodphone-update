@@ -6,7 +6,7 @@ import { $, h, fill, show, showing, when, confirmOnce } from './dom.js';
 import * as calc from './sales-calc.js';
 import {
   asofText, needCheck, salesErrorText, todayKst, wonText, cmpVerdict, csCell, estimateClip,
-  planInfoRows, wiredSub, pickColor, cardFmt, tierText, favPut, favDrop, changedText, estimateCash, estimateSup,
+  planInfoRows, wiredSub, pickColor, cardFmt, tierText, favPut, favDrop, changedText, favPlanNote, estimateCash, estimateSides, estimateSup,
 } from './sales-text.js';
 import { FIELDS, PLAIN, GROUPS, NOTES, ERR_NOTES } from './consult-fields.js';
 // PC [상담](화면 U2)과 같은 바이트의 덧 규칙: 누름 단추 · 용량 단추 · 기기값 글 · 오늘 자료 아님(화면 U4).
@@ -16,7 +16,7 @@ import {
   capSwitch, colorKeep, a3All, a3Pick, a3Items, a3Label, favState, extCut, supEdit, sameKstDay, skSwitch, groupUsed,
 } from './consult-extra.js';
 // 판매 ② [상담] 아래 접수 칸(계획 D Task 3): PC와 같은 바이트의 칸 표(slip-fields.js)와 PC view-slip.js와 같은 규칙.
-import { saleOf as slipSaleOf } from './slip-fields.js';
+import { saleOf as slipSaleOf, wordsLeft, wordsOf } from './slip-fields.js';
 import { slipPanel, slipClear, slipSaleChanged, slipAlive, slipBusy, slipAgency, slipLeaveOk } from './slip.js';
 // 판매 ④ 단가표 칸(계획 C): PC와 같은 바이트의 칸(price-box.js) · 계산(price-calc.js). 받기만 앱 price-data.js(inv_price).
 import { priceBox, boxInput } from './price-box.js';
@@ -229,24 +229,13 @@ function sync() {
       D = calc.prepare(snap, values);
       S = calc.settle(D, S || calc.newState());
       // 보던 자료가 바뀌었으면 알려요. before는 settle 앞(없어진 단말을 settle이 비워서).
-      if (old) banner = changedText(old, D, before) + planGoneText(before, S);
+      if (old) banner = changedText(old, D, before, S);
     }
     return { changed: fresh && !!snap, old, before };
   })().finally(() => {
     syncing = null;
   });
   return syncing;
-}
-
-/**
- * 손으로 고른 요금제가 새 자료에서 빠져 계산 파일이 기본 요금제를 넣었으면 새 자료 띠 끝에 붙일 글, 아니면 빈 글(설치 전 점검 PCCONSULT-4:
- * 고르지 않은 요금제로 말없이 바뀌지 않게). `before`는 `settle` 앞, `now`는 뒤의 상담이에요. 단말이 빠졌으면 단말 글(changedText)이 있어요.
- */
-function planGoneText(before, now) {
-  if (!before || (before.mode !== 'm' && before.mode !== 's') || before.planAuto || before.plan == null) return '';
-  if (!now.devc || now.devc !== before.devc || now.car !== before.car || String(now.plan) === String(before.plan)) return '';
-  // 기본 요금제가 없는 단말(태블릿 등)은 요금제 칸이 비어요.
-  return now.plan == null ? ' · 고른 요금제가 자료에서 빠졌어요' : ' · 고른 요금제가 자료에서 빠져 기본 요금제로 바뀌었어요';
 }
 
 /**
@@ -365,13 +354,13 @@ function build(root, D, bannerText) {
   let preCutOn = false;
   /**
    * 판매구분을 바꾸기 바로 전 상담(전체 점검 2차 CONSULT-7, PC와 같은 규칙): 잘못 눌렀다가 바로 돌아오면 그대로 되살려요.
-   * 다른 칸을 바꾸거나 새 상담 · 이어서 · 불러오기 · 3사 비교 줄 · 용량 단추로 상담이 바뀌면 버려요.
+   * 다른 칸을 바꾸거나 새 상담 · 이어서 · 불러오기 · 3사 비교 줄 · 용량 단추로 상담이 바뀌거나 손님이 바뀔 수 있으면(forget) 버려요.
    */
   let skMem = null;
   /**
    * 기변 상담에서 3사 비교 카드로 다른 통신사를 보러 나온 처음 통신사, 없으면 null(설치 전 점검 PCCONSULT-10). 계산 파일이 나갈 때 유형을
    * 이동으로 바꾸니(전체 점검 CONSULT-3), 카드로 그 통신사에 돌아오면 기변으로 되돌려요. 거기서 요금제 · 보험 · 색상 · 용량을 바꿔 보는 것은
-   * 견주는 중이라 그대로 기억해요. 판매구분 · 통신사 · 유형 · 단말을 손으로 바꾸거나 새 상담 · 이어서 · 불러오기면 버려요.
+   * 견주는 중이라 그대로 기억해요. 판매구분 · 통신사 · 유형 · 단말을 손으로 바꾸거나 새 상담 · 이어서 · 불러오기거나 손님이 바뀔 수 있으면(forget) 버려요.
    */
   let chgCar = null;
 
@@ -1029,7 +1018,7 @@ function build(root, D, bannerText) {
   /** [견적 복사]·[담기]의 글(현금이면 ①·②에 현금가, PC U2와 같음). */
   function copyText() {
     // 공시지원금을 손으로 고쳤으면 '직접 입력'이라고 적어요(전체 점검 CONSULT-15).
-    return estimateClip(estimateSup(estimateCash(calc.estimateText(D, S, lastQW), lastQW, S.mode), supEdit(S, lastQW)));
+    return estimateClip(estimateSup(estimateSides(estimateCash(calc.estimateText(D, S, lastQW), lastQW, S.mode), lastQW, S.mode), supEdit(S, lastQW)));
   }
 
   /** 카톡 보내기와 같은 길로 글을 복사해요(결과 글은 status에). */
@@ -1505,8 +1494,7 @@ function build(root, D, bannerText) {
             PB.reset();
             draw();
             // 저장한 요금제가 오늘 자료에 없으면 기본 요금제가 들어가요. 말없이 바뀌지 않게 알려요(설치 전 점검 PCCONSULT-4).
-            const gone = (f.o.mode === 'm' || f.o.mode === 's') && f.o.plan != null && lastQW && String(S.plan) !== String(f.o.plan);
-            favMsg.textContent = `즐겨찾기 불러옴 · ${f.name}${gone ? ` · 저장한 요금제가 오늘 자료에 없어 ${lastQW.cur.plan}(으)로 바뀌었어요` : ''}`;
+            favMsg.textContent = `즐겨찾기 불러옴 · ${f.name}${favPlanNote(f.o, S, lastQW && lastQW.cur.plan)}`;
           },
         }, '불러오기'),
         h('button', {
@@ -1710,6 +1698,21 @@ function build(root, D, bannerText) {
     supEdit: () => (S.dc === '공시' ? supEdit(S, lastQW) : null),
     // 유선 추가판매 글: 접수 몸에 칸이 없어 특이사항 맨 앞에 붙여 보내요(설치 전 점검 PCSLIP-2).
     wextra: () => (lastQW && lastQW.cur && lastQW.cur.wextra) || '',
+    // 지금 적힌 변경판매 · 추가판매 글: 판매구분을 바꿔 안 보이는 칸도 줘요(접수할 때 담아 두고 다음 손님 때 forget으로 돌아와요).
+    words: () => wordsOf(S),
+    // 접수가 들어갔거나 다음 손님이에요([새 손님 접수] · 30분 지우기): 앞 손님이 기변이었다는 기억 · 판매구분 되돌리기를 버려요. 앞 손님 접수 때의
+    // 약속 글이 칸에 그대로면 비우고, 접수 칸에 보일 알림 줄을 돌려줘요(설치 전 점검 PCCONSULT-10 · HANDSELL-2 다시 검토).
+    forget: (words) => {
+      skMem = null;
+      chgCar = null;
+      const left = wordsLeft(S, words);
+      if (!left) return '';
+      Object.assign(S, left.blank);
+      // 손가락이 있는 글 칸은 그리기가 건드리지 않아서 여기서 비워요.
+      for (const id of left.ids) els[id].value = '';
+      draw();
+      return left.note;
+    },
   });
   // 단가표 칸은 견적 바로 아래(계획 C Task 4): 금액을 본 뒤 단가표 기준 받을 금액을 봐요.
   root.append(head, recentBox, form, result, PB.el, btnBox, cartBox, slipBox, info, favBox);

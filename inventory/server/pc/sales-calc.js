@@ -583,7 +583,9 @@ function devSrc(q){const d0=curDev();q=String(q||'').trim();if(d0&&q==devLabel(d
   /* 사본 csRender 유선 갈래: 개통 시 → 변경 후. 날짜 기본 = 오늘 + 인터넷TV 유지일(유선 통신사 기준) */
   function consultWired(Wq,today){csFillS();if(S.mode!='w'||!Wq||!Wq.cur)return null;const CUR=Wq.cur,dAfter=n=>addDays(today,n);
     const g=k=>S[k]==null?'-':String(S[k]),cI=g('chInet'),cT=g('chTv'),cT2=g('chTv2'),cC=g('chComb');
-    const i0=wprod('inet'),t0=S.tv?wprod('tv'):null,s0=S.tv?wprod('stb'):null,v0=S.tv2?wprod('tv2'):null,s20=S.tv2&&S.stb2?wprod('stb2'):null;
+    /* '기타' 통신사는 상품이 자료에 없어요: 손으로 적은 이름 · 요금(Wq.items)으로 견줘요(안 그러면 '변경 후'가 0원, 설치 전 점검 HANDSELL-3) */
+    const etc=k=>{const x=Wq.items.find(x=>x.k==k);return x?['',x.name,x.fee]:null;};
+    const i0=S.wcar=='ETC'?etc('inet'):wprod('inet'),t0=S.wcar=='ETC'?etc('tv'):S.tv?wprod('tv'):null,s0=S.tv?wprod('stb'):null,v0=S.tv2?wprod('tv2'):null,s20=S.tv2&&S.stb2?wprod('stb2'):null;
     const i1=cI=='-'?i0:wpOf('inet',cI),t1=cT=='-'?t0:(cT?wpOf('tv',cT):null),s1=t1?s0:null,v1=cT2=='-'?v0:(cT2?wpOf('tv',cT2):null),s21=v1?s20:null;
     const fe=p=>p?p[2]:0,nm=p=>p?p[1]:'',wx=String(S.wx||'').trim(),xf=wx?(+S.chWxFee||0):0,xf2=S.chWx?0:xf;
     const rows=[],csRow=(t,a,an,b,bn)=>rows.push([t,[num(a),num(b)],[an?an:null,bn!=null&&bn!==an?(bn||'없음'):null]]);

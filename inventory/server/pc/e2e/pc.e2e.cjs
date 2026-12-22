@@ -1950,6 +1950,18 @@ async function main() {
     await page.locator('#wx').fill('전화');
     await page.locator('#chWxFee').waitFor({ state: 'visible', timeout: 5_000 });
     await page.locator('#wx').fill('');
+    // comb_note_visible(설치 전 점검 HANDSELL-5): 결합 안내가 [결합 종류] 칸 바로 아래에 정말 보여요(결합 표가 빈 설치 날).
+    check2(await page.locator('.cs-f[data-f="comb"] #combNote', { hasText: '결합 목록이 비어 있어요' }).isVisible(), '유선인데 결합 안내가 결합 종류 칸 아래에 안 보여요');
+    // etc_table_same(설치 전 점검 HANDSELL-3): '기타' 통신사에 이름 · 요금을 적고 아무것도 안 바꾸면 변경 후도 같은 금액이에요(0원으로 줄지 않아요).
+    const wcarWas = await page.locator('#wcar').inputValue();
+    await page.locator('#wcar').selectOption('ETC');
+    const etcVals = [['inetX', '가상 인터넷'], ['inetXFee', '33000'], ['tvX', '가상 TV'], ['tvXFee', '16500']];
+    for (const [id, v] of etcVals) await page.locator(`#${id}`).fill(v);
+    await page.locator('#tvXFee').press('Tab');
+    const etcTot = (await page.locator('#csResult .cs-planbox .cs-tot').textContent()).replace(/\s+/g, ' ');
+    check2(etcTot.includes('49,500 → 49,500원') && etcTot.includes('변동 없음'), `기타 통신사에서 아무것도 안 바꿨는데 월 합계가 '${etcTot}'예요`);
+    for (const [id] of etcVals) await page.locator(`#${id}`).fill('');
+    await page.locator('#wcar').selectOption(wcarWas);
     await page.locator('#sk').selectOption('m');
     await page.locator('#plan').waitFor({ state: 'visible' });
     check((await page.locator('#plan').inputValue()) === planAuto, `유선에서 칸을 바꾸고 돌아왔는데 요금제가 '${await page.locator('#plan').inputValue()}'예요(${planAuto})`);
@@ -2025,6 +2037,45 @@ async function main() {
     await page.locator('#csResult .cs-cmp tr[data-c="SKT"] .cs-car').click();
     await page.waitForFunction(() => document.getElementById('car').value === 'SKT');
     check((await page.locator('#typ').inputValue()) === 'mnp', `손으로 이동을 고른 뒤 돌아왔는데 유형이 '${await page.locator('#typ').inputValue()}'예요`);
+    // cmp_back_keeps_chg(설치 전 점검 PCCONSULT-10, 앱과 같은 걸음): 다른 통신사 줄에서 요금제 · 색상 · 결제 · 용량을 바꿔 보는 것은 견주는 중이라
+    // 기변이었다는 기억을 버리지 않아요. 뒤 걸음의 상담이 바뀌지 않게 따로 연 창에서 봐요(KT에도 용량 단추가 나오게 용량폰을 넣어 줘요).
+    {
+      const cp = await page.context().newPage();
+      cp.on('pageerror', e => errors.push(`pageerror: ${e.message}`));
+      await cp.route('**/pc/api/sales/data*', async r => {
+        const u = new URL(r.request().url());
+        u.searchParams.delete('have');
+        const res = await r.fetch({ url: u.toString() });
+        const j = await res.json();
+        if (j.snap) j.snap.car.KT.devs.push(...j.snap.car.SKT.devs.filter(d => d[0].startsWith('SM-C')));
+        await r.fulfill({ response: res, json: j });
+      });
+      await cp.goto(`${base}/pc/#consult`);
+      await cp.locator('#car').selectOption('SKT');
+      await cp.locator('#typ').selectOption('chg');
+      await cp.locator('#devq').click();
+      await cp.locator('#devq').pressSequentially('용량');
+      await cp.locator('.cs-list .cs-list-item', { hasText: '용량폰 256G' }).click();
+      const cmpTo = async car => {
+        await cp.locator(`#csResult .cs-cmp tr[data-c="${car}"] .cs-car`).click();
+        await cp.waitForFunction(c => document.getElementById('car').value === c, car);
+        return cp.locator('#typ').inputValue();
+      };
+      check2((await cmpTo('KT')) === 'mnp', '용량폰 기변에서 KT 줄을 눌렀는데 유형이 이동이 아니에요');
+      for (const [what, tryIt] of [
+        ['요금제를 바꿔', async () => cp.locator('#plan').selectOption(await cp.locator('#plan').evaluate(e => [...e.options].map(o => o.value).find(v => v && v !== e.value)))],
+        ['색상을 골라', () => cp.locator('.cs-f[data-f="devq"] ~ .cs-col button').first().click()],
+        ['결제를 바꿔', () => cp.locator('#pay').selectOption('할부')],
+        ['용량 단추를 눌러', () => cp.locator('.cs-f[data-f="devq"] ~ .cs-caps button[aria-pressed="false"]').first().click()],
+      ]) {
+        await tryIt();
+        const back = await cmpTo('SKT');
+        check2(back === 'chg', `기변 손님이 KT 줄에서 ${what} 보고 SK 줄로 돌아왔는데 유형이 '${back}'예요`);
+        if (back !== 'chg') await cp.locator('#typ').selectOption('chg');
+        await cmpTo('KT');
+      }
+      await cp.close();
+    }
     // 전체 점검 CONSULT-2 · CALC-1 · PAPER-3 · CALC-2: 부가3은 목록에서 고른 이름만 받아요(찾던 글이 0원짜리 부가로 남지 않게).
     {
       const wonOf = t => Number(String(t).replace(/[^\d]/g, ''));
@@ -2124,6 +2175,19 @@ async function main() {
     check(copied === '복사했어요', `견적 복사가 '${copied}'예요`);
     const clip = await clipAfter(page, cashClip);
     check(clip.split('\n')[0].startsWith('[SK '), `견적 문구 첫 줄이 '${clip.split('\n')[0]}'예요`);
+    // clip_both_sides(설치 전 점검 MONEY-3): 선택약정 + 자동 카드가면 ①·②에 들어간 카드가가 달라요. 견적 문구가 어느 쪽 금액인지 둘 다 말해요.
+    await openFold(page, '카드');
+    await page.locator('#card').selectOption('제휴카드');
+    await page.locator('#csInfo .cs-card').waitFor();
+    await page.getByRole('button', { name: '견적 복사' }).click();
+    const cardClip = await clipAfter(page, clip);
+    const cardLine = cardClip.split('\n').find(l => l.startsWith('제휴카드 ')) || '';
+    const sides = /카드가 ① ([\d,]+)원 · ② ([\d,]+)원 빼고 계산$/.exec(cardLine);
+    check2(!!sides && Number(sides[1].replace(/,/g, '')) < Number(sides[2].replace(/,/g, '')), `선택약정 + 자동 카드가인데 견적 문구의 카드 줄이 '${cardLine}'예요`);
+    await page.locator('#card').selectOption('없음');
+    await page.locator('#csInfo .cs-card').waitFor({ state: 'detached' });
+    await page.getByRole('button', { name: '견적 복사' }).click();
+    check((await clipAfter(page, cardClip)) === clip, '카드를 뺐는데 견적 문구가 카드를 고르기 전 글로 돌아오지 않았어요');
     // 화면 U2: [담기] → 결과판 위 묶음 한 줄. [이어서]는 방금 담은 견적이면 다시 담지 않아요.
     const won = t => Number(String(t).replace(/[^\d]/g, ''));
     await page.locator('.cs-bar').getByRole('button', { name: '담기', exact: true }).click();
@@ -3329,6 +3393,13 @@ async function main() {
     await sp.locator('#slip-deal-holder').fill('');
     await sp.locator('#slip-deal-account').fill('');
     await sp.locator('#slip-cust-name').fill('손님시험');
+    // paste_tidied(설치 전 점검 TEXT-1 · TEXT-2): 붙여 넣은 번호의 +82 · 보이지 않는 글자, 이름의 ㈜는 칸을 떠나면 서버가 받는 꼴로 바뀌어 보여요.
+    for (const [id, raw, want] of [['slip-cust-phone', '\u202a+82 10-0000-0000\u202c', '010-0000-0000'], ['slip-deal-holder', '\ufeff㈜가상\u318d나라', '(주)가상·나라']]) {
+      await sp.locator(`#${id}`).fill(raw);
+      await sp.locator(`#${id}`).press('Tab');
+      check2((await sp.locator(`#${id}`).inputValue()) === want, `붙여 넣은 글이 다듬어지지 않았어요(${id}): ${await sp.locator(`#${id}`).inputValue()}`);
+      await sp.locator(`#${id}`).fill('');
+    }
     // addr_popup_fills: [주소 찾기]는 따로 뜨는 작은 창에서 다음 주소 검색을 열고, 고른 주소가 택배주소 칸에 들어가요
     // (사장님 기본 검사 ⑥). 시험은 다음 스크립트를 가짜로 바꿔 밖에 나가지 않아요: 처음엔 못 받는 경우, 다음엔 고르는 경우.
     const DAUM_JS = 'https://t1.kakaocdn.net/mapjsapi/bundle/postcode/prod/postcode.v2.js';
@@ -3715,6 +3786,7 @@ async function main() {
     check2(await sp.locator('.cs-bar').isHidden(), '[새 상담] 물음 사이 새 자료가 들어왔는데 [예] 뒤에도 앞 손님 견적 띠([견적 복사])가 보여요');
     // 새 손님 둘째 접수: 일련번호는 개통실이 채워요, [접수 확정] 두 번 빨리.
     await pickQuote(sp);
+    await sp.locator('#chg').fill('6개월 뒤 요금제0으로 변경');
     await slipGo.click();
     check((await sp.locator('#slip-cust-name').inputValue()) === '', '[새 상담] 뒤에 손님 이름이 남았어요');
     await sp.locator('#slip-cust-name').fill('손님둘');
@@ -3774,6 +3846,10 @@ async function main() {
     await sp.waitForFunction(() => document.activeElement && document.activeElement.id === 'slip-cust-name');
     check((await sp.locator('#devq').inputValue()) === devKept && (await sp.locator('#plan').inputValue()) === planKept
       && (await sp.locator('#sk').inputValue()) === 'm', '[새 손님 접수]가 상담을 지웠어요');
+    // 앞 손님과 한 약속(접수에 보낸 변경판매 글)만 비우고 한 줄 알려요: 남겨 두면 다음 손님 장부 특이사항에 붙어요(설치 전 점검 HANDSELL-2 다시 검토).
+    check((await sp.locator('#chg').inputValue()) === '' && (await slip.locator('.slip-words').allTextContents()).join('|')
+      === '앞 손님 때 적은 [변경판매] 글은 상담에서 지웠어요. 이 손님과도 약속했으면 다시 적어 주세요.',
+      `[새 손님 접수] 뒤 앞 손님의 변경판매 글: '${await sp.locator('#chg').inputValue()}' · 알림: ${(await slip.locator('.slip-words').allTextContents()).join('|') || '줄 없음'}`);
     // lists_fail_says_so(전체 점검 SLIP-12): 목록을 못 받았으면 대리점 칸 아래 글이 상담 탓을 하지 않고, [접수]를 누르면
     // 단추 아래에도 까닭이 나와요(맨 위 알림 줄은 긴 칸에서 안 보여요).
     check((await slip.locator('.slip-off').textContent()) === '서버에 연결된 뒤 접수할 수 있어요', '목록을 못 받았는데 맨 위 알림 줄이 달라요');
@@ -3973,6 +4049,7 @@ async function main() {
       return r.fulfill({ status: 200, contentType: 'application/json',
         body: JSON.stringify({ slip: { no: '261204-9999', ledger: { state: 'sent', row: 9 }, warn: [] } }) });
     });
+    await ip.locator('#chg').fill('6개월 뒤 요금제0으로 변경');
     await ip.locator('#slip-cust-name').fill('느린손님');
     await ip.locator('#slip-cust-phone').fill('010-2222-3333');
     await ip.locator('#slip-cust-rrn').fill('900101-1000000');
@@ -4001,6 +4078,9 @@ async function main() {
     await ipSlip.locator('.slip-done').waitFor({ state: 'detached', timeout: 5_000 });
     check((await ipName()) === '' && (await ip.locator('#sk').inputValue()) === ipSk,
       `30분 넘게 멈춘 뒤 [같은 손님으로 세컨 상담]이 다음 상담으로 넘겼어요(상담 ${await ip.locator('#sk').inputValue()})`);
+    // [새 손님 접수]를 누르지 않고 이렇게 비워져도 앞 손님 접수에 보낸 약속 글은 남지 않아요(설치 전 점검 HANDSELL-2 다시 검토).
+    check((await ip.locator('#chg').inputValue()) === '' && (await ipSlip.locator('.slip-words').count()) === 1,
+      `30분 지우기 뒤 앞 손님의 변경판매 글이 남았거나 알림 줄이 없어요: '${await ip.locator('#chg').inputValue()}'`);
     // idle_after_lost_answer_says_check_first(전체 점검 2차 MFLOWSALE-1): 답을 못 받은 접수를 30분 넘게 두면 지우되, 다시
     // 적기 전에 [내 접수]부터 보라고 해요(보낸 접수가 들어갔을 수 있어요). 저절로 다시 보내지도 않아요.
     let ipLost = 0;
@@ -4295,7 +4375,7 @@ async function main() {
     check((await adm.page.getByRole('button', { name: '다시 넣기' }).count()) === 0, '다시 넣은 뒤에도 [다시 넣기]가 있어요');
     check(!(await adm.page.locator('section.slips').textContent()).includes(handText), '장부에 다 들어갔는데 표 위에 손으로 적지 말라는 줄이 남았어요');
     await closeChecked(adm.context, adm.page, '접수 관리자');
-    step = '12-6-0. 판매 ② 목록(실무자 점검 UX-6): list_reloads_itself · keeps_filter_on_reload · as_of_text · no_reload_under_detail · quiet_fail_keeps_table · resend_focus_kept · no_reload_while_resending · no_reload_while_selected · no_reload_while_pressed · no_reload_while_aiming';
+    step = '12-6-0. 판매 ② 목록(실무자 점검 UX-6): list_reloads_itself · keeps_filter_on_reload · as_of_text · no_reload_under_detail · quiet_fail_keeps_table · resend_focus_kept · no_reload_while_resending · no_reload_while_selected · no_reload_while_pressed · no_reload_while_aiming · long_name_wraps';
     {
       // 시계를 손으로 돌려요: 목록은 30초마다 스스로 다시 읽어요. 새 접수는 목록 답에 지어낸 줄을 하나 얹어 흉내 내요.
       const au = await openPage(browser, errors, c => c.clock.install());
@@ -4457,6 +4537,33 @@ async function main() {
       await up.unroute('**/pc/api/slips?days=*');
       await closeChecked(au.context, up, '접수 목록 스스로 새로 보기');
     }
+    // long_name_wraps(설치 전 점검 HANDSELL-8): 40자 법인 이름 하나 때문에 모든 줄의 장부 · 경고가 1366 화면 밖으로 밀리지 않아요(개통실).
+    // 이름은 줄을 바꾸고 전화는 중간에서 끊지 않아요. 보이는 글은 그대로예요.
+    {
+      const lp = await page.context().newPage();
+      lp.on('pageerror', e => errors.push(`pageerror: ${e.message}`));
+      await lp.setViewportSize({ width: 1366, height: 768 });
+      const longName = '가상주식회사지어낸이름'.repeat(4).slice(0, 40);
+      await lp.route('**/pc/api/slips?days=*', async r => {
+        const res = await r.fetch();
+        const j = await res.json();
+        j.rows[0].cust = { ...j.rows[0].cust, name: longName, phone: '010-2222-3333' };
+        await r.fulfill({ response: res, json: j });
+      });
+      await lp.goto(`${base}/pc/#slips`);
+      const lpCell = lp.locator('table.slips tbody td', { hasText: longName });
+      await lpCell.waitFor();
+      const lpFit = await lp.evaluate(() => {
+        const box = document.querySelector('section.slips .scroll');
+        const warn = [...box.querySelectorAll('thead th')].find(t => t.textContent === '경고');
+        return { need: box.scrollWidth, have: box.clientWidth, right: Math.round(warn.getBoundingClientRect().right) };
+      });
+      check(lpFit.need <= lpFit.have && lpFit.right <= 1366, `40자 이름 하나 때문에 접수 목록이 화면 밖으로 밀려요: ${JSON.stringify(lpFit)}`);
+      check((await lpCell.textContent()) === `${longName} · 010-2222-3333`, `손님 칸의 글이 달라요: ${await lpCell.textContent()}`);
+      check((await lpCell.locator('.nowrap').evaluate(e => e.getClientRects().length)) === 1, '손님 칸의 전화가 중간에서 끊겼어요');
+      await lp.unroute('**/pc/api/slips?days=*');
+      await lp.close();
+    }
     step = '12-9. 판매 ③ 서식지 인쇄(직원): print_button_off · print_flow · print_changes_ask · print_memory_cleared · missing_bg_asks';
     check((await server.command('seed forms_demo')) === '4', '시험 위치표의 바탕 그림 4장을 미리 받지 못했어요');
     const fpOpen = async () => {
@@ -4491,6 +4598,9 @@ async function main() {
       return !!a && a.tagName === 'BUTTON' && /^인쇄/.test(a.textContent) && !!a.closest(q);
     }, sel);
     check(await onPrintBtn(fp1, 'dialog.fp-dlg'), '[서식지 인쇄] 창을 다 받은 뒤 커서가 [인쇄]가 아니에요');
+    // 매장은 오늘 출근한 매장이에요(설치 전 점검 HANDSELL-6).
+    const fpStore = await fpDlg.locator('#fp-store').evaluate(e => e.selectedOptions[0].textContent);
+    check(fpStore === '다산', `다산에 출근한 직원의 인쇄 창 매장이 '${fpStore}'이에요`);
     const fpHead = (await fpDlg.locator('.fp-head').textContent()).trim();
     check(/^SK · 번호이동 · (공시지원금|선택약정) · 할부 \d+개월 기준으로 골랐어요$/.test(fpHead), `인쇄 창 머리 줄이 달라요: ${fpHead}`);
     check((await fpDlg.textContent()).includes('인쇄 창에서 배율은 기본(100%), 여백은 없음으로 해 주세요'), '인쇄 배율 안내가 없어요');
@@ -4517,7 +4627,11 @@ async function main() {
     check(fpModel.length === 1 && fpModel[0].trim() !== '', '가입신청서에 모델 글이 없어요');
     check((await fp1.evaluate(() => window.__gp_csp.length)) === 0, '서식지 인쇄에서 CSP 위반이 났어요');
     // print_changes_ask: 인쇄 뒤 요금제를 바꾸면 [접수] 때 바뀐 이름을 묻고, 인쇄 때 빈칸이던 대리점은 묻지 않아요.
-    const fpToday = await fp1.evaluate(() => new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Seoul', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date()));
+    // paper_dates_follow_server_clock(설치 전 점검 TIME-1): 날짜는 이 브라우저 시계가 아니라 서버 시계의 한국 날짜예요(시험 서버의 시계는 2026-12-04에 서 있어요).
+    const fpToday = await fp1.evaluate(async () => {
+      const s = await (await fetch('/pc/api/session', { credentials: 'same-origin' })).json();
+      return new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Seoul', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date(s.now));
+    });
     const planNow = await fp1.locator('#plan').inputValue();
     const planNew = (await fp1.locator('#plan option').evaluateAll(os => os.map(o => o.value))).find(v => v && v !== planNow);
     check(!!planNew, '바꿀 다른 요금제가 없어요');
@@ -4595,6 +4709,8 @@ async function main() {
     const fpF = fpGot.body.form;
     check(String(fpF.vals.plan).includes(planNew), `접수의 인쇄 값 요금제가 바꾼 것이 아니에요: ${fpF.vals.plan}`);
     check(fpF.date === fpToday, `접수의 인쇄 날이 인쇄한 날이 아니에요: ${fpF.date}`);
+    const fpLedger = JSON.parse(await server.command('ledger rows')).find(r => r['고객명'] === '손님서식');
+    check(!!fpLedger && fpLedger['판매일자'].date === fpF.date, `종이의 날짜(${fpF.date})와 장부의 판매일자(${fpLedger && JSON.stringify(fpLedger['판매일자'])})가 달라요`);
     check(JSON.stringify(fpF.docs) === JSON.stringify(['SKT_NEW', 'SKT_INS']) && fpF.age === '성인' && fpF.store_on === true, `접수의 인쇄 값 서식·연령이 달라요: ${JSON.stringify([fpF.docs, fpF.age, fpF.store_on])}`);
     const fpKeys = Object.keys(fpF.vals).concat(Object.keys(fpF.n));
     check(!fpKeys.some(k => /^(name|phone|rrn|addr|cust|agent)/i.test(k)), `인쇄 값에 손님 열쇠가 있어요: ${fpKeys.join(',')}`);
@@ -4743,7 +4859,7 @@ async function main() {
     check(ofPlan.length === 1 && ofPlan[0].includes(planNew), `개통실 다시 인쇄의 요금제가 접수 때 값이 아니에요: ${JSON.stringify(ofPlan)}`);
     await ofDet.getByRole('button', { name: '닫기' }).click();
     await ofDet.waitFor({ state: 'detached' });
-    step = '12-11. 판매 ③ [자료] 서식지(개통실): forms_head · check_page_ok · fix_list_line · test_print_one_page';
+    step = '12-11. 판매 ③ [자료] 서식지(개통실): forms_head · check_page_ok · fix_list_line · test_print_one_page · trial_print_shows_card';
     // 개통실 [자료] ⑮: 머리 한 줄 → 장 하나 열기(미리 보기 1장) → 옮기기 → [맞음] → 확인 수가 늘어요.
     await page.goto(`${base}/pc/#salesdata`);
     const fv = page.locator('#sdForms');
@@ -4778,6 +4894,13 @@ async function main() {
     await fv.getByRole('button', { name: '이 장 시험 인쇄', exact: true }).click();
     await page.waitForFunction(() => window.__gp_prints === 1);
     check((await page.locator('#printLayer .fp-page').count()) === 1, '시험 인쇄가 1장이 아니에요');
+    // trial_print_shows_card(설치 전 점검 WEBREAL-2): 첫 장 시험 인쇄에는 카드 줄 견본이 나오고(프린터가 그 줄을 자르는지 봐요), 2장에는 없어요.
+    const fvCard = await page.locator('#printLayer .fp-card').allTextContents();
+    check(fvCard.length === 1 && fvCard[0] === '제휴카드 · 견본 카드 · 카드가 1,234,567원', `첫 장 시험 인쇄의 카드 줄 견본이 틀려요: ${JSON.stringify(fvCard)}`);
+    await fv.locator('button.fv-pg[data-doc="SKT_NEW"][data-page="1"]').click();
+    await fv.locator('.fv-prev .fp-page[data-doc="SKT_NEW"]').waitFor();
+    check((await fv.locator('.fv-title').textContent()).endsWith('2장') && (await fv.locator('.fv-prev .fp-card').count()) === 0,
+      '2장 미리 보기에 첫 장에만 찍히는 카드 줄이 있어요');
     // fix_list_line: 다른 장에 메모 + [고칠 것] → '고칠 것' 목록 한 줄.
     await fv.locator('button.fv-pg[data-doc="SKT_INS"][data-page="0"]').click();
     await fv.locator('#fv-memo').fill('시험 메모');
@@ -5220,7 +5343,7 @@ async function main() {
     await closeChecked(pa.context, pa.page, '서식지 받는 중 관리자');
     check(soft.length === 0, `마지막 점검 고침 ${soft.length}개가 틀려요: ${soft.join(' | ')}`);
 
-    step = '12-14. 판매 ③ 전체 점검: reprint_keeps_choices(F3-7) · reprint_adds_needed_form · print_store_differs_asks · kept_print_uses_slip_store · options_locked_while_opening(F3-5) · check_failed_asks(F3-6)';
+    step = '12-14. 판매 ③ 전체 점검: reprint_keeps_choices(F3-7) · reprint_adds_needed_form · store_must_pick · print_store_differs_asks · kept_print_uses_slip_store · print_seller_differs_asks · options_locked_while_opening(F3-5) · check_failed_asks(F3-6)';
     // reprint_keeps_choices: 보험 서식을 빼고 인쇄 → 요금제를 바꿔 [접수] '달라요' → [서식지 다시 인쇄]에도 보험 서식이 빠진 채예요.
     const kp = await fpOpen();
     await pickQuote(kp);
@@ -5302,11 +5425,22 @@ async function main() {
     await kx.locator('section.slip .slip-err', { hasText: '시험이라 받지 않아요' }).waitFor();
     check(!!kxBody && !!kxBody.form && kxBody.form.docs.join() === 'SKT_NEW,SKT_INS', `다시 인쇄한 서식이 접수에 붙지 않았어요: ${kxBody && JSON.stringify(kxBody.form && kxBody.form.docs)}`);
     await kx.close();
-    // print_store_differs_asks(설치 전 점검 PCSLIP-3): 개통실이 매장을 고르기 전에 인쇄하면 인쇄 창의 기본 매장으로 찍혀요. 접수 매장이
-    // 다르면 [접수] 때 '매장'으로 묻고, [서식지 다시 인쇄]는 접수 매장으로 열어요. 인쇄하지 않고 닫으면 또 묻고, 그 매장으로 다시
+    // print_store_differs_asks(설치 전 점검 PCSLIP-3): 개통실이 접수 매장을 고르기 전에 인쇄하면 인쇄 창에서 고른 매장으로 찍혀요. 접수
+    // 매장이 다르면 [접수] 때 '매장'으로 묻고, [서식지 다시 인쇄]는 접수 매장으로 열어요. 인쇄하지 않고 닫으면 또 묻고, 그 매장으로 다시
     // 인쇄하면 더 묻지 않아요.
     const op = await page.context().newPage();
     op.on('pageerror', e => errors.push(`pageerror: ${e.message}`));
+    // 시험 위치표에는 판매사 이름 칸이 없어서 이 창에만 하나 넣어요(진짜 가입신청서에는 있어요, 아래 print_seller_differs_asks).
+    await op.route(u => u.pathname === '/pc/api/forms/kit', async r => {
+      const res = await r.fetch();
+      const j = await res.json();
+      if (j.kit_text) {
+        const kit = JSON.parse(j.kit_text);
+        kit.docs.SKT_NEW.p[0][1].push([340, 500, 240, 13, '', 'seller']);
+        j.kit_text = JSON.stringify(kit);
+      }
+      await r.fulfill({ response: res, json: j });
+    });
     await op.goto(`${base}/pc/#consult`);
     await op.evaluate(() => {
       window.__gp_prints = 0;
@@ -5317,7 +5451,18 @@ async function main() {
     const opDlg = op.locator('dialog.fp-dlg');
     const opStore = () => opDlg.locator('#fp-store').evaluate(e => e.selectedOptions[0].textContent);
     await opDlg.locator('.fp-doc').first().waitFor();
-    check((await opStore()) !== '다산', '시험 준비: 인쇄 창의 기본 매장이 이미 다산이에요');
+    // store_must_pick(설치 전 점검 HANDSELL-6): 매장을 모르면 말없이 목록의 첫 매장으로 찍지 않아요. 고르기 전에는 [인쇄]가 잠겨 있고
+    // 커서가 매장 칸에 있어요. '매장·판매사 찍기'를 끄면 매장 없이도 인쇄돼요.
+    const opPrint = opDlg.getByRole('button', { name: /^인쇄 \(\d+장\)$/ });
+    check((await opStore()) === '매장 고르기' && (await opPrint.isDisabled()), `매장을 고르기 전인데 인쇄 창의 매장이 '${await opStore()}'이고 [인쇄]가 켜져 있어요`);
+    check((await opDlg.locator('.fp-status').textContent()) === '매장을 골라 주세요', '[인쇄]를 잠근 까닭이 보이지 않아요');
+    check((await op.evaluate(() => document.activeElement && document.activeElement.id)) === 'fp-store', '매장을 골라야 하는데 커서가 매장 칸에 없어요');
+    await opDlg.locator('#fp-store-on').uncheck();
+    check(!(await opPrint.isDisabled()), "'매장·판매사 찍기'를 껐는데 [인쇄]가 잠겨 있어요");
+    await opDlg.locator('#fp-store-on').check();
+    check(await opPrint.isDisabled(), "'매장·판매사 찍기'를 다시 켰는데 매장 없이 [인쇄]가 켜져 있어요");
+    await opDlg.locator('#fp-store').selectOption({ label: '본점' });
+    check(!(await opPrint.isDisabled()) && (await opDlg.locator('.fp-status').textContent()) === '', '매장을 골랐는데 [인쇄]가 잠겨 있거나 알림이 남았어요');
     await printAll(op);
     await opDlg.waitFor({ state: 'detached' });
     const opSlip = op.locator('section.slip');
@@ -5334,6 +5479,7 @@ async function main() {
     await op.waitForFunction(() => !!document.querySelector('section.slip .slip-sum, dialog.ask[open]'), null, { timeout: 30_000 });
     const opAsk = op.locator('dialog.ask', { hasText: '인쇄한 서식지와 달라요: 매장' });
     check((await opAsk.count()) === 1, '다른 매장 이름으로 인쇄했는데 [접수]가 묻지 않았어요');
+    check(!(await opAsk.textContent()).includes('판매자'), `판매자를 고르기 전에 찍은 종이(빈칸)인데 판매자로도 물어요: ${await opAsk.textContent()}`);
     await opAsk.getByRole('button', { name: '서식지 다시 인쇄' }).click();
     await opDlg.locator('.fp-doc').first().waitFor();
     check((await opStore()) === '다산', `[서식지 다시 인쇄]가 접수 매장으로 열리지 않았어요: ${await opStore()}`);
@@ -5366,6 +5512,29 @@ async function main() {
     await opGo.click();
     await op.waitForFunction(() => !!document.querySelector('section.slip .slip-sum, dialog.ask[open]'), null, { timeout: 30_000 });
     check((await op.locator('dialog.ask[open]').count()) === 0, '접수 매장으로 다시 인쇄했는데 또 물었어요');
+    // print_seller_differs_asks(설치 전 점검 LEFT-4): 인쇄한 뒤 판매자만 바꿔도 종이에는 앞 판매자 이름이 남아요. [접수] 때 '판매자'로 묻고,
+    // 다시 인쇄하면 새 이름이 찍히고 더 묻지 않아요.
+    const opOther = await op.locator('#slip-as-seller option').evaluateAll(os => os.map(o => o.value).find(v => v && v !== '직원가'));
+    check(!!opOther, '판매자가 하나뿐이라 판매자를 바꾸는 걸음을 볼 수 없어요');
+    // 종이에 찍힌 판매사 이름(12-11에서 이 장을 옮겨 둬서 자리로 찾지 않고 글로 찾아요).
+    const opSeller = () => op.$$eval('#printLayer .fp-page[data-doc="SKT_NEW"] .fp-t',
+      (els, names) => els.map(e => e.textContent).filter(t => names.includes(t)), ['직원가', opOther]);
+    check((await opSeller()).join() === '직원가', `종이의 판매사가 접수 판매자가 아니에요: ${JSON.stringify(await opSeller())}`);
+    await op.locator('#slip-as-seller').selectOption(opOther);
+    await opGo.click();
+    await op.waitForFunction(() => !!document.querySelector('section.slip .slip-sum, dialog.ask[open]'), null, { timeout: 30_000 });
+    const opAsk2 = op.locator('dialog.ask[open]');
+    check((await opAsk2.count()) === 1 && (await opAsk2.textContent()).includes('인쇄한 서식지와 달라요: 판매자'),
+      `인쇄한 뒤 판매자만 바꿨는데 [접수]가 묻지 않았어요(${(await opAsk2.count()) ? await opAsk2.textContent() : '묻는 창 없음'})`);
+    await opAsk2.getByRole('button', { name: '서식지 다시 인쇄' }).click();
+    await opDlg.locator('.fp-doc').first().waitFor();
+    await op.evaluate(() => { window.__gp_prints = 0; });
+    await printAll(op);
+    await opDlg.waitFor({ state: 'detached' });
+    check((await opSeller()).join() === opOther, `다시 인쇄한 종이의 판매사가 새 판매자가 아니에요: ${JSON.stringify(await opSeller())}`);
+    await opGo.click();
+    await op.waitForFunction(() => !!document.querySelector('section.slip .slip-sum, dialog.ask[open]'), null, { timeout: 30_000 });
+    check((await op.locator('dialog.ask[open]').count()) === 0, '새 판매자로 다시 인쇄했는데 또 물었어요');
     await op.close();
     // options_locked_while_opening: 바탕 그림을 여는 동안은 연령·매장·찍기·서식 고르기를 바꿀 수 없어요(인쇄된 값과 기억이 갈라지지 않게).
     // 새 창이라 바탕 그림을 처음 받아요(같은 창은 한 번 연 그림을 다시 쓰므로 늦출 수 없어요).
@@ -5388,7 +5557,7 @@ async function main() {
     await kb.waitForFunction(() => window.__gp_prints === 1);
     await kb.unroute('**/pc/forms/bg/**');
     await kb.close();
-    step = '12-14-1. 설치 전 점검(접수 칸): wired_extra_in_note · wextra_edit_closes_sum · wired_rows_on_sum · card_amount_in_note · auto_insurance_on_sum · usim_only_insurance_warns · usim_tab_keeps_form';
+    step = '12-14-1. 설치 전 점검(접수 칸): wired_extra_in_note · wextra_edit_closes_sum · wired_rows_on_sum · card_amount_in_note · prepaid_and_chg_on_sum · auto_insurance_on_sum · usim_only_insurance_warns · usim_tab_keeps_form · same_carrier_move_warns · new_customer_forgets_chg · hidden_words_forgotten';
     const xw = await fpOpen();
     const xSlip = xw.locator('section.slip');
     const xGo = xSlip.getByRole('button', { name: '접수', exact: true });
@@ -5427,9 +5596,10 @@ async function main() {
     check((await lastNote()) === '[추가판매: =인터넷 전화 3회선]', `장부 특이사항에 추가판매 글이 없어요: ${await lastNote()}`);
     // wired_rows_on_sum(PCSLIP-2): 셋톱 · TV2 셋톱 · 원스톱도 확인 한 장에 보이고, 장부에 없는 TV2 셋톱은 특이사항에도 붙어요.
     await xSlip.getByRole('button', { name: '새 손님 접수' }).click();
-    // 목록을 받은 뒤 고객명으로 초점이 가요. 그 전에 지우면 지우는 키가 고객명 칸으로 가요.
+    // 목록을 받은 뒤 고객명으로 초점이 가요. 앞 손님 접수에 보낸 추가판매 글은 [새 손님 접수]가 비워요(설치 전 점검 HANDSELL-2 다시 검토).
     await xw.locator('#slip-cust-name:focus').waitFor();
-    await xw.locator('#wx').fill('');
+    check((await xw.locator('#wx').inputValue()) === '' && String(await xSlip.locator('.slip-words').textContent()).includes('[추가판매]'),
+      `[새 손님 접수] 뒤 앞 손님의 추가판매 글이 남았어요: ${await xw.locator('#wx').inputValue()}`);
     for (const f of ['inet', 'tv', 'stb', 'tv2', 'stb2']) await xw.locator(`#${f}`).selectOption({ index: 1 });
     await xw.locator('#onestop').check();
     await xCust('손님유선줄');
@@ -5445,15 +5615,22 @@ async function main() {
     await xw.locator('.cs-fs[data-g="카드"] summary').click();
     await xw.locator('#card').selectOption('제휴카드');
     await xw.locator('#cardSel').selectOption({ index: 1 });
+    // prepaid_and_chg_on_sum(설치 전 점검 MONEY-1 · HANDSELL-2): 할부 선납은 제 줄로 보이고, 상담 [변경판매]에 적은 약속은 특이사항에
+    // 붙어 장부까지 가요. 표에서 복사한 글에 TAB이 있어도 접수가 돼요.
+    await xw.locator('#pre').fill('10000');
+    await xw.locator('#chg').focus();
+    await xw.keyboard.insertText('6개월 뒤\t요금제0으로 변경');
     await xSlip.getByRole('button', { name: '일련번호는 개통실이 채워요' }).click();
     await xGo.click();
     await xSum.waitFor();
     const cardCell = String(await xCell('제휴카드'));
     const cardWon = cardCell.replace('(카드사 할부)', '');
     check(/^[1-9][\d,]*원$/.test(cardWon) && cardCell.endsWith('(카드사 할부)'), `확인 한 장에 제휴카드 줄이 없어요: ${await xSum.textContent()}`);
-    check((await xCell('특이사항')) === `[제휴카드 카드가 ${cardWon}]`, `제휴카드 표시가 특이사항에 없어요: ${await xCell('특이사항')}`);
+    check((await xCell('선납 현금')) === '10,000원', `확인 한 장에 할부 선납 줄이 없어요: ${await xSum.textContent()}`);
+    const cardNote = `[변경판매: 6개월 뒤 요금제0으로 변경] [제휴카드 카드가 ${cardWon}]`;
+    check((await xCell('특이사항')) === cardNote, `변경판매 · 제휴카드 표시가 특이사항에 없어요: ${await xCell('특이사항')}`);
     await xSend();
-    check((await lastNote()).endsWith(`[제휴카드 카드가 ${cardWon}]`), `장부 특이사항에 카드가가 없어요: ${await lastNote()}`);
+    check((await lastNote()).endsWith(cardNote), `장부 특이사항에 변경판매 · 카드가가 없어요: ${await lastNote()}`);
     // auto_insurance_on_sum(PCSLIP-4): 단말만 골라도 저절로 고른 보험이 확인 한 장에 보여요. 유심만이면 노란 줄로도 알려요(막지 않아요).
     await xSlip.getByRole('button', { name: '새 상담', exact: true }).click();
     await pickQuote(xw);
@@ -5492,8 +5669,99 @@ async function main() {
     check(xPosts.length === 1 && !!xPosts[0].form && xPosts[0].form.vals.usim === 'AB 123' && xPosts[0].deal.usim === 'AB 123',
       `유심의 TAB 때문에 인쇄 값이 빠졌어요: ${JSON.stringify(xPosts.map(b => [b.deal.usim, b.form && b.form.vals.usim]))}`);
     check(!(await xSlip.locator('.slip-done').textContent()).includes('빼고 접수했어요'), `인쇄 값을 빼고 접수했어요: ${await xSlip.locator('.slip-done').textContent()}`);
+    // same_carrier_move_warns(설치 전 점검 HANDSELL-7): KT 손님을 SK 번호이동으로 상담하다 3사 비교에서 KT 줄을 누르면 전 통신사 KT가
+    // 그대로라 'KT 이동 · 전 통신사 KT'가 돼요. 확인 한 장이 알리기만 하고 [접수 확정]은 그대로 돼요.
+    await xSlip.getByRole('button', { name: '새 상담', exact: true }).click();
+    await pickQuote(xw);
+    // 첫째 '시험' 단말은 18에서 넣은 SK만의 직접 단말이고 '시험폰 0'은 18에서 숨겼어요. 세 통신사에 다 있는 단말로 바꿔요.
+    await xw.locator('#devq').click();
+    await xw.locator('#devq').fill('');
+    await xw.locator('#devq').pressSequentially('시험');
+    await xw.locator('.cs-list .cs-list-item', { hasText: '시험폰 1' }).click();
+    await xw.locator('#typ').selectOption({ label: '이동' });
+    await xGo.click();
+    await xCust('손님같은통신사');
+    await xw.locator('#slip-deal-prev_car').selectOption('KT');
+    await xSlip.getByRole('button', { name: '일련번호는 개통실이 채워요' }).click();
+    await xGo.click();
+    await xSum.waitFor();
+    check((await xSum.locator('.slip-car-warn').count()) === 0, '전 통신사가 다른데 같다고 알려요');
+    await xw.locator('#csResult .cs-cmp tr[data-c="KT"] .cs-car').click();
+    await xSum.waitFor({ state: 'detached' });
+    await xGo.click();
+    await xSum.waitFor();
+    check(String(await xCell('상품')).startsWith('KT 이동') && (await xCell('전 통신사')) === 'KT', `시험 준비: 상품 ${await xCell('상품')} · 전 통신사 ${await xCell('전 통신사')}`);
+    check((await xSum.locator('.slip-car-warn').allTextContents()).join('|') === '전 통신사가 새 통신사와 같아요. 기변이 아닌지 봐 주세요',
+      `KT 이동인데 전 통신사 KT를 알리지 않아요: ${await xSum.textContent()}`);
+    await xSend();
+    // new_customer_forgets_chg(설치 전 점검 PCCONSULT-10 · HANDSELL-2 다시 검토, cmp_back_keeps_chg의 다음 손님): 접수가 들어가면 그 손님이
+    // 기변이었다는 기억을 버려요. 끝난 칸에서 다음 손님 상담을 먼저 만들든 [새 손님 접수]를 누르든, 3사 비교의 앞 손님 통신사 줄은 표에
+    // 보이는 대로 이동이에요. 다음 손님 상담을 먼저 만들며 고친 변경판매 글은 그 손님 것이라 남겨요.
+    const xCmp = async car => {
+      await xw.locator(`#csResult .cs-cmp tr[data-c="${car}"] .cs-car`).click();
+      await xw.waitForFunction(c => document.getElementById('car').value === c, car);
+      return xw.locator('#typ').inputValue();
+    };
+    await xw.locator('#typ').selectOption('chg');
+    check((await xCmp('SKT')) === 'mnp' && (await xCmp('KT')) === 'chg', '시험 준비: KT 기변 손님이 SK 줄을 보고 돌아왔는데 유형이 기변이 아니에요');
+    await xSlip.getByRole('button', { name: '새 손님 접수' }).click();
+    await xw.locator('#slip-cust-name:focus').waitFor();
+    await xw.locator('#chg').fill('6개월 뒤 요금제0으로 변경');
+    check((await xCmp('SKT')) === 'mnp', '시험 준비: KT 기변에서 SK 줄을 눌렀는데 유형이 이동이 아니에요');
+    await xw.locator('#plan').selectOption(await xw.locator('#plan').evaluate(e => [...e.options].map(o => o.value).find(v => v && v !== e.value)));
+    await xCust('손님갈아탐');
+    await xw.locator('#slip-deal-prev_car').selectOption('KT');
+    await xSlip.getByRole('button', { name: '일련번호는 개통실이 채워요' }).click();
+    await xGo.click();
+    await xSum.waitFor();
+    check(String(await xCell('상품')).startsWith('SK 이동') && (await xCell('특이사항')) === '[변경판매: 6개월 뒤 요금제0으로 변경]', `시험 준비: ${await xSum.textContent()}`);
+    await xSend();
+    const xTypDone = await xCmp('KT');
+    check(xTypDone === 'mnp', `접수가 끝난 뒤 앞 손님 통신사(KT) 줄을 눌렀더니 유형이 말없이 '${xTypDone}'가 됐어요`);
+    await xw.locator('#typ').selectOption('chg');
+    await xCmp('SKT');
+    await xw.locator('#chg').fill('3개월 뒤 요금제1로 변경');
+    await xSlip.getByRole('button', { name: '새 손님 접수' }).click();
+    await xw.locator('#slip-cust-name:focus').waitFor();
+    check((await xw.locator('#chg').inputValue()) === '3개월 뒤 요금제1로 변경' && (await xSlip.locator('.slip-words').count()) === 0,
+      `다음 손님 글로 고친 변경판매를 [새 손님 접수]가 지웠어요: '${await xw.locator('#chg').inputValue()}'`);
+    const xTypNext = await xCmp('KT');
+    check(xTypNext === 'mnp', `[새 손님 접수] 뒤 앞 손님 통신사(KT) 줄을 눌렀더니 유형이 말없이 '${xTypNext}'가 됐어요`);
+    // hidden_words_forgotten(설치 전 점검 HANDSELL-2 다시 검토): 판매구분을 바꿔 접수하면 안 보이게 된 칸의 약속 글은 특이사항에 가지 않은 채 상담에
+    // 남아요. [새 손님 접수]가 그 칸도 비우고 알려요: 그대로 두면 다음 손님이 그 판매구분일 때 장부에 앞 손님의 약속이 붙어요. 양쪽 다 봐요.
+    const xNext = async () => {
+      await xSlip.getByRole('button', { name: '새 손님 접수' }).click();
+      await xw.locator('#slip-cust-name:focus').waitFor();
+      return (await xSlip.locator('.slip-words').allTextContents()).join('|') || '줄 없음';
+    };
+    await xCmp('SKT');
+    check((await xw.locator('#chg').inputValue()) === '3개월 뒤 요금제1로 변경', '시험 준비: 모바일 변경판매 글이 없어요');
+    await xw.locator('#sk').selectOption('w');
+    await xw.locator('#inet').selectOption({ index: 1 });
+    await xCust('손님유선만');
+    await xGo.click();
+    await xSum.waitFor();
+    await xSend();
+    const chgNote = await xNext();
+    await xw.locator('#sk').selectOption('m');
+    check((await xw.locator('#chg').inputValue()) === '' && chgNote.includes('[변경판매]'),
+      `유선으로 바꿔 접수한 앞 손님의 변경판매 글이 [새 손님 접수] 뒤에 남았어요: '${await xw.locator('#chg').inputValue()}' · 알림: ${chgNote}`);
+    await xw.locator('#sk').selectOption('w');
+    await xw.locator('#wx').fill('인터넷 전화 2회선');
+    await xw.locator('#sk').selectOption('m');
+    await xCust('손님모바일만');
+    await xw.locator('#slip-deal-prev_car').selectOption('KT');
+    await xSlip.getByRole('button', { name: '일련번호는 개통실이 채워요' }).click();
+    await xGo.click();
+    await xSum.waitFor();
+    await xSend();
+    check(!(await lastNote()).includes('변경판매'), `다음 손님 장부 특이사항에 앞 손님의 약속이 붙었어요: ${await lastNote()}`);
+    const wxNote = await xNext();
+    await xw.locator('#sk').selectOption('w');
+    check((await xw.locator('#wx').inputValue()) === '' && wxNote.includes('[추가판매]'),
+      `모바일로 바꿔 접수한 앞 손님의 추가판매 글이 [새 손님 접수] 뒤에 남았어요: '${await xw.locator('#wx').inputValue()}' · 알림: ${wxNote}`);
     await xw.close();
-    step = '12-15. 판매 ③-2 견적서·안내장: no_kit_note · notice_in_forms_dialog · notice_pages_no_customer · notice_button · kit_fail_forms_print · overflow_asks · notice_upload_ui · notice_preview';
+    step = '12-15. 판매 ③-2 견적서·안내장: no_kit_note · notice_in_forms_dialog · notice_pages_no_customer · notice_button · notice_store_must_pick · kit_fail_forms_print · overflow_asks · notice_upload_ui · notice_preview';
     // no_kit_note: 안내장 문구 파일이 없으면 서식지 인쇄 창에 한 줄만 보이고 체크는 없어요(서식지는 그대로).
     const nb = await fpOpen();
     await pickQuote(nb);
@@ -5681,6 +5949,26 @@ async function main() {
     const nqBack = await nqPrintEst(3);
     check(nqBack.includes('공시지원금') && !nqBack.includes('(직접 입력)'), '공시지원금 칸을 비웠는데 견적서에 직접 입력 표시가 남았어요');
     await nq.close();
+    // notice_store_must_pick(설치 전 점검 HANDSELL-6): 출근을 찍기 전(서버가 오늘 매장을 모름)이면 [견적서·안내장]도 매장을 골라야 인쇄돼요.
+    const nh = await fpOpen();
+    await nh.route('**/pc/api/forms/conf', async r => {
+      const res = await r.fetch();
+      return r.fulfill({ response: res, json: { ...(await res.json()), here: null } });
+    });
+    await pickQuote(nh);
+    await nh.locator('section.slip').getByRole('button', { name: '견적서·안내장', exact: true }).click();
+    const nhDlg = nh.locator('dialog.ep-dlg');
+    await nhDlg.locator('.fp-ep input[type=checkbox]').first().waitFor();
+    const nhPrint = nhDlg.getByRole('button', { name: /^인쇄 \(\d+장\)$/ });
+    check((await nhDlg.locator('#ep-store').inputValue()) === '' && (await nhPrint.isDisabled())
+      && (await nhDlg.locator('.fp-status').textContent()) === '매장을 골라 주세요', '출근 전인데 [견적서·안내장]이 매장을 묻지 않아요');
+    await nhDlg.locator('#ep-store').selectOption({ label: '다산' });
+    await nhPrint.click();
+    await nh.waitForFunction(() => window.__gp_prints === 1);
+    const nhEst = await nh.locator('#printLayer .fp-page[data-doc="est"]').textContent();
+    check(nhEst.includes('굳폰 다산'), `견적서에 고른 매장이 없어요: ${nhEst.slice(0, 120)}`);
+    await nh.unroute('**/pc/api/forms/conf');
+    await nh.close();
     // kit_fail_forms_print: 문구 파일을 못 받으면 한 줄 알림만 보이고 서식지는 그대로 인쇄돼요.
     const nf = await fpOpen();
     await nf.route('**/pc/api/notice/kit*', r => r.abort());

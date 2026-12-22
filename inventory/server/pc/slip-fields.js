@@ -95,14 +95,38 @@ export function cleanText(s, multiline) {
   return multiline ? t.replace(/[\u0000-\u0009\u000b-\u001f\u007f]/g, '') : t.replace(/[\u0000-\u001f\u007f]/g, '');
 }
 
+/** cleanField가 다듬는 칸(접수 몸의 이름): 번호 칸 · 이름 규칙 칸. */
+const NUMBER_KEYS = ['phone', 'agent_phone', 'rrn', 'agent_rrn', 'serial', 'account'];
+const NAME_KEYS = ['name', 'agent', 'agent_rel', 'bank', 'holder'];
+
 /**
- * 보낼 묶음(손님 · 접수 정보)의 글 칸을 모두 cleanText로 다듬은 새 묶음. multiline은 줄바꿈을 남길 칸 이름들이에요.
+ * 번호 칸 · 이름 칸에 붙여 넣은 글을 서버가 받는 꼴로 다듬어요(설치 전 점검 TEXT-1 · TEXT-2 · TEXT-X): 카톡 · 명함 · 사업자등록증에서
+ * 온 글은 눈에는 맞는데 거절됐어요. 화면이 칸을 떠날 때와 보내기 전에 같이 써요.
+ * - 둘 다: 보이지 않는 글자(너비 없는 빈칸 · 방향 표시 · BOM)는 빼고, 전각은 반각으로, 여러 줄표는 '-'로.
+ * - 전화번호: 점은 '-'로, 맨 앞의 +82는 0으로. 이름: ㈜ · ㈱ · ㈔는 (주) · (사)로, 가운뎃점 여럿은 '·'로, 풀어 쓴 한글은 모아 써요.
+ * 메모 · 주소 같은 다른 칸은 그대로예요(그림 글자는 보이지 않는 글자로 이어져 있어요). 두 번 다듬어도 같아요.
+ */
+export function cleanField(key, value) {
+  const num = NUMBER_KEYS.includes(key);
+  if (typeof value !== 'string' || !(num || NAME_KEYS.includes(key))) return value;
+  const t = value.replace(/[\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff]/g, '')
+    .replace(/[\uff01-\uff5e]/g, c => String.fromCharCode(c.charCodeAt(0) - 0xfee0))
+    .replace(/[\u2010-\u2015\u2212]/g, '-');
+  if (key.endsWith('phone')) return t.replace(/\./g, '-').replace(/^\s*\+82[\s-]*(?:\(0\)|0)?[\s-]*/, '0');
+  if (num) return t;
+  const n = t.replace(/[㈜㈱]/g, '(주)').replace(/㈔/g, '(사)').replace(/[\u318d\u30fb\u2027\u2022]/g, '·').normalize('NFC');
+  // 늘어난 글이 칸 상한(40)을 넘으면 그대로 둬요: 화면이 바로 막는 편이 [접수 확정] 뒤에 서버가 거절하는 것보다 나아요.
+  return n.length > 40 ? value : n;
+}
+
+/**
+ * 보낼 묶음(손님 · 접수 정보)의 글 칸을 모두 cleanText · cleanField로 다듬은 새 묶음. multiline은 줄바꿈을 남길 칸 이름들이에요.
  * 글이 아닌 값(켜기 · 숫자)은 그대로 두고, 받은 묶음은 고치지 않아요.
  */
 export function cleanGroup(obj, multiline) {
   const multi = Array.isArray(multiline) ? multiline : [];
   const out = {};
-  for (const [k, v] of Object.entries(obj || {})) out[k] = typeof v === 'string' ? cleanText(v, multi.includes(k)) : v;
+  for (const [k, v] of Object.entries(obj || {})) out[k] = typeof v === 'string' ? cleanField(k, cleanText(v, multi.includes(k))) : v;
   return out;
 }
 
@@ -426,7 +450,8 @@ export function saleOf(D, S, Q, QW) {
   const cur = wired ? QW && QW.cur : Q && Q.cur;
   if (!cur || !cur.car || !SKS.includes(cur.sk)) return null;
   const sale = {};
-  for (const k of SALE_TEXT) sale[k] = cur[k] == null ? '' : String(cur[k]);
+  // 상담 글 칸([변경판매] 등)에 붙여 넣은 TAB도 다듬어요: 서버가 '보낸 내용이 맞지 않아요'로만 거절해요(SLIP-9와 같아요).
+  for (const k of SALE_TEXT) sale[k] = cleanText(cur[k] == null ? '' : String(cur[k]));
   for (const k of SALE_MONEY) sale[k] = Math.round(Number(cur[k]) || 0);
   sale.wcar = wired ? String(S.wcar || '') : '';
   sale.color = String((S && S.color) || '');
@@ -470,7 +495,8 @@ export function summary(body) {
     add('결제', [str(s.pay), str(s.dc)].filter(Boolean).join(' · '));
     if (s.pay === '현금') add('현금가', won(s.cash) + '원');
     else add('할부원금', won(s.P) + '원');
-    // 카드사 할부로 빠진 금액이 보여야 할부원금 · 현금가가 왜 그만큼인지 알아요(PCSLIP-8).
+    // 선납 · 카드사 할부로 빠진 금액이 보여야 할부원금 · 현금가가 왜 그만큼인지 알아요(MONEY-1 · PCSLIP-8).
+    if (s.pay !== '현금' && Number(s.cash) > 0) add('선납 현금', won(s.cash) + '원');
     if (Number(s.cardAmt) > 0) add('제휴카드', won(s.cardAmt) + '원(카드사 할부)');
   }
   add('대리점', str(d.agency));
@@ -498,6 +524,7 @@ const supTag = (edit) => `[공시 고침: ${supAmt(edit)}]`;
  * 특이사항 맨 앞에 붙일 표시들(붙일 차례대로, 없으면 빈 목록). 장부에 자리가 없어 말없이 빠지던 것을 판매사가 적은 글 앞에 붙여 보내요.
  * 접수 몸의 다른 칸은 그대로라 개통실이 확인 한 장 · 접수 상세 · 장부 특이사항에서 봐요:
  * - 공시 고침: 공시지원금을 손으로 고쳐 `opt.sup`가 `{ auto, now }`(자료 값 · 고친 값)일 때(전체 점검 CONSULT-15 · CALC-5)
+ * - 변경판매 글: 모바일·세컨에서 상담 [변경판매]에 적은 약속(요금제 바꾸기 등). 유선의 `chg`는 원스톱이라 빼요(설치 전 점검 HANDSELL-2)
  * - 제휴카드 카드가: 모바일·세컨에서 카드사 할부로 빠진 금액이 있을 때. 유심만은 단말 돈을 보내지 않아 빼요(설치 전 점검 PCSLIP-8)
  * - 추가판매 글(`opt.wextra`) · TV2 셋톱: 유선만(PCSLIP-2)
  * 모두 '['로 시작해서 '='로 시작하는 글을 적어도 장부가 셈으로 읽지 않아요.
@@ -509,8 +536,46 @@ export function noteMarks(sale, deal, opt) {
     const more = cleanText(o.wextra).trim();
     if (more) marks.push(`[추가판매: ${more}]`);
     if (str(s.a3)) marks.push(`[TV2 셋톱: ${s.a3}]`);
-  } else if (Number(s.cardAmt) > 0 && !(deal && deal.usim_only)) marks.push(`[제휴카드 카드가 ${won(s.cardAmt)}원]`);
+  } else {
+    const chg = cleanText(s.chg).trim();
+    if (chg) marks.push(`[변경판매: ${chg}]`);
+    if (Number(s.cardAmt) > 0 && !(deal && deal.usim_only)) marks.push(`[제휴카드 카드가 ${won(s.cardAmt)}원]`);
+  }
   return marks;
+}
+
+/** 상담의 약속 글 칸(noteMarks가 붙이는 둘): 화면 이름과 비운 값. 추가판매의 월 요금 · 해지 · 해지일은 그 글에 딸려서 같이 비워요. */
+const WORDS = {
+  chg: { name: '변경판매', blank: { chg: '' } },
+  wx: { name: '추가판매', blank: { wx: '', chWxFee: 0, chWx: false, chWdX: '' } },
+};
+const wordsText = (v) => cleanText(v).trim();
+
+/**
+ * 상담 S에 지금 적힌 약속 글 {상담 칸: 글}(빈 칸은 빼요). 지금 판매구분에서 안 보이는 칸도 봐요: 판매구분을 바꿔 접수하면 그 글은 특이사항에
+ * 가지 않은 채 칸에 남아요. 접수할 때 담아 두고 다음 손님으로 넘어갈 때 wordsLeft로 봐요(설치 전 점검 HANDSELL-2 다시 검토).
+ */
+export function wordsOf(S) {
+  const out = {};
+  for (const id of Object.keys(WORDS)) {
+    const text = wordsText(S && S[id]);
+    if (text) out[id] = text;
+  }
+  return out;
+}
+
+/**
+ * 앞 손님 접수 때의 약속 글(words = wordsOf 값)이 상담 S의 칸에 그대로 남았으면 {ids: 그 칸들, blank: S에 덮어쓸 빈 값, note: 접수 칸에 보일
+ * 한 줄}, 아니면 null. 다음 손님 상담을 먼저 만들며 글을 고친 칸은 그 손님 글이라 남겨요. 받은 상담은 고치지 않아요.
+ */
+export function wordsLeft(S, words) {
+  const ids = Object.keys(WORDS).filter((id) => words && words[id] && wordsText(S && S[id]) === words[id]);
+  if (!ids.length) return null;
+  return {
+    ids,
+    blank: Object.assign({}, ...ids.map((id) => WORDS[id].blank)),
+    note: `앞 손님 때 적은 ${ids.map((id) => `[${WORDS[id].name}]`).join(' · ')} 글은 상담에서 지웠어요. 이 손님과도 약속했으면 다시 적어 주세요.`,
+  };
 }
 
 /** 표시들을 맨 앞에 붙인 글의 글자들(자르기 전). 이미 맨 앞에 있는 표시는 떼고 붙여서 두 번 붙지 않아요. */
@@ -570,6 +635,16 @@ export function carShort(sale) {
   const car = str(s.car).trim();
   if (s.sk !== '유선') return car;
   return WCAR_SHORT[str(s.wcar).trim()] || car;
+}
+
+/**
+ * 번호이동인데 전 통신사가 새 통신사와 같을 때 확인 한 장의 알림 줄, 아니면 빈 글(설치 전 점검 HANDSELL-7). 3사 비교로 통신사를 바꿔도
+ * 전 통신사 칸은 그대로라, 같은 통신사 손님(기변)이 번호이동 지원금으로 접수될 수 있어요. 알리기만 해요: 검사(check)는 서버와 같아야 해요.
+ */
+export function sameCarWarn(body) {
+  const s = (body && body.sale) || {}, d = (body && body.deal) || {};
+  if (s.sk === '유선' || s.typ !== '이동' || !str(d.prev_car) || d.prev_car !== carShort(s)) return '';
+  return '전 통신사가 새 통신사와 같아요. 기변이 아닌지 봐 주세요';
 }
 
 /** 나감 종류의 화면 글(서버 `out_kind_text`와 같아요). */

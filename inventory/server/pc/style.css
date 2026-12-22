@@ -516,7 +516,7 @@ table.sd-runs th, table.sd-chg th, table.grid th, table.grid .g-del { white-spac
 .slip-closed { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 14px;
   border: 1px dashed var(--line); border-radius: 10px; background: #fff; }
 .slip-closed .muted { margin: 0; }
-.slip-off, .slip-idle { margin: 0; }
+.slip-off, .slip-idle, .slip-words { margin: 0; }
 .slip-f textarea { width: 100%; }
 /* 문제가 있는 칸은 테두리로도 보여요(초점을 옮긴 뒤에도 어느 칸인지 남게, 전체 점검 UX-4). */
 .slip-f [aria-invalid="true"] { border-color: var(--bad); outline: 2px solid var(--bad); }
@@ -538,6 +538,8 @@ table.sd-runs th, table.sd-chg th, table.grid th, table.grid .g-del { white-spac
 .slips-filter { align-items: center; gap: 12px; flex-wrap: wrap; }
 table.slips td { vertical-align: top; }
 table.slips td.nowrap, table.slips td.number, table.slips td.num { white-space: nowrap; }
+table.slips td.slip-cust { overflow-wrap: anywhere; min-width: 14em; }
+table.slips td.slip-cust .nowrap { white-space: nowrap; }
 table.slips td.num { text-align: right; }
 table.slips tr.slip-stuck td { background: var(--bad-bg); }
 table.slips tr.slip-stuck td.slip-state { color: var(--bad); font-weight: 600; }
@@ -607,6 +609,7 @@ dialog.fp-dlg input[type="checkbox"] { width: auto; }
 .fp-st.fix { color: var(--bad); font-weight: 600; }
 .fp-notes .notice { margin: 8px 0 0; }
 .fp-tip { margin-top: 12px; }
+.fp-status.ask { color: var(--warn-ink); font-weight: 600; }
 .fp-msg { margin: 0; }
 
 /* 판매 ③-2 견적서 · 안내장 장(notice-draw.js, 설계 5-4). 서식지 장(.fp-page 960×1390)과 같은 크기이고, 내용은

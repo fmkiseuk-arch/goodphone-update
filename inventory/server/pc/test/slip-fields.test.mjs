@@ -138,6 +138,13 @@ test('sale_of_wired: QW.cur + wcar = S.wcar, 없는 금액 칸은 0', () => {
   assert.equal(sale.plan, QW.cur.plan);
 });
 
+// 설치 전 점검 HANDSELL-2(곁): [변경판매] 같은 상담 글 칸에 붙여 넣은 TAB도 접수 칸(SLIP-9)처럼 서버가 '보낸 내용이 맞지 않아요'로 거절했어요.
+test('sale_of_clean_text: 상담 글 칸의 TAB · 조절 글자도 다듬어 보내요', () => {
+  const { D, S } = dataFor('m_inst24_gongsi');
+  S.chg = '6개월 뒤\t요금제0으로 변경\u0007';
+  assert.equal(F.saleOf(D, S, calc.quote(D, S), null).chg, '6개월 뒤 요금제0으로 변경');
+});
+
 test('sale_of_none_without_quote: 견적이 없거나 통신사가 없으면 null', () => {
   const { D, S } = dataFor('m_inst24_gongsi');
   assert.equal(F.saleOf(D, S, null, null), null);
@@ -233,6 +240,22 @@ test('summary_card_row: 제휴카드 카드가는 할부원금 · 현금가 바�
   assert.equal(rowsOf(none).some((r) => r[0] === '제휴카드'), false);
 });
 
+// 설치 전 점검 MONEY-1: 할부원금만 보면 왜 그만큼인지(선납 100,000원 · 카드가 300,000원을 뺀 값) 알 수 없었어요. 접수하면 고칠 수 없어요.
+test('summary_prepaid_row: 할부의 선납 현금은 할부원금 바로 뒤 한 줄, 없거나 현금 · 유심만 · 유선이면 없어요', () => {
+  const rowsOf = (body) => F.summary(body).filter((r) => ['결제', '할부원금', '현금가', '선납 현금', '제휴카드'].includes(r[0]));
+  const b = clone(FXC.base);
+  Object.assign(b.sale, { price: 1000000, sup: 153000, ext: 200000, dc: '공시', cardAmt: 300000, cash: 100000, P: 247000 });
+  assert.equal(F.check(b), null, '바탕 몸이 검사를 지나야 이 시험이 뜻이 있어요');
+  assert.deepEqual(rowsOf(b), [['결제', '할부24 · 공시'], ['할부원금', '247,000원'], ['선납 현금', '100,000원'], ['제휴카드', '300,000원(카드사 할부)']]);
+  Object.assign(b.sale, { sk: '세컨', cardAmt: 0, P: 547000 });
+  assert.deepEqual(rowsOf(b), [['결제', '할부24 · 공시'], ['할부원금', '547,000원'], ['선납 현금', '100,000원']], '세컨도 같아요');
+  const has = (body) => rowsOf(body).some((r) => r[0] === '선납 현금');
+  assert.equal(has({ ...b, sale: { ...b.sale, cash: 0, P: 647000 } }), false, '선납이 없으면');
+  assert.equal(has({ ...b, sale: { ...b.sale, pay: '현금', cash: 647000, P: 0 } }), false, '현금은 현금가 줄이 있어요');
+  assert.equal(has({ ...b, deal: { ...b.deal, usim_only: true } }), false, '유심만');
+  assert.equal(has({ ...b, sale: { ...clone(FXC.wired), cash: 100000 } }), false, '유선');
+});
+
 test('summary_wired_rows: 유선은 TV · 셋톱 · TV2 · TV2 셋톱 · 결합 · 원스톱을 고른 것만 보여요(PCSLIP-2)', () => {
   const w = clone(FXC.base);
   w.sale = { ...clone(FXC.wired), dev: '인터넷+TV+TV+기타', benefit: '가상결합', a2: '가상TV 둘째', a3: '가상셋톱 둘째' };
@@ -322,6 +345,66 @@ test('note_marks: 유선 추가판매 · TV2 셋톱, 제휴카드 카드가 표�
   assert.deepEqual(F.noteMarks(m, deal, { sup: { auto: 500000, now: 600000 } }),
     ['[공시 고침: 자료 500,000원 → 600,000원]', '[제휴카드 카드가 647,000원]']);
   assert.deepEqual(F.noteMarks(null, null, null), []);
+  // 설치 전 점검 HANDSELL-2: [변경판매]에 적은 약속(요금제 바꾸기 등)도 장부에 자리가 없어 말없이 사라졌어요. 유선의 chg는 원스톱이라 빼요.
+  const chg = { ...m, cardAmt: 0, chg: ' 6개월 뒤\t요금제0으로 변경 ' };
+  assert.deepEqual(F.noteMarks(chg, deal, {}), ['[변경판매: 6개월 뒤 요금제0으로 변경]']);
+  assert.deepEqual(F.noteMarks({ ...chg, sk: '세컨' }, deal, {}), ['[변경판매: 6개월 뒤 요금제0으로 변경]']);
+  assert.deepEqual(F.noteMarks(chg, { ...deal, usim_only: true }, {}), ['[변경판매: 6개월 뒤 요금제0으로 변경]'], '유심만 개통에도 요금제 약속이 있어요');
+  assert.deepEqual(F.noteMarks({ ...chg, cardAmt: 647000 }, deal, { sup: { auto: 500000, now: 600000 } }),
+    ['[공시 고침: 자료 500,000원 → 600,000원]', '[변경판매: 6개월 뒤 요금제0으로 변경]', '[제휴카드 카드가 647,000원]']);
+  assert.deepEqual(F.noteMarks({ ...chg, chg: ' \t ' }, deal, {}), [], '빈칸뿐인 글');
+  assert.deepEqual(F.noteMarks({ ...clone(FXC.wired), chg: '원스톱' }, deal, {}), [], '유선의 원스톱은 확인 한 장 · 장부에 자리가 있어요');
+  // 확인 한 장의 특이사항 줄에 보여요(판매사가 적은 글은 그 뒤에 그대로).
+  const sent = clone(FXC.base);
+  sent.sale.chg = '6개월 뒤 요금제0으로 변경';
+  sent.deal.note = F.markNote('오후 개통', F.noteMarks(sent.sale, sent.deal, {}));
+  assert.equal(F.summary(sent).find((r) => r[0] === '특이사항')[1], '[변경판매: 6개월 뒤 요금제0으로 변경] 오후 개통');
+});
+
+// 설치 전 점검 HANDSELL-2 다시 검토: 변경판매 글이 장부로 가게 되면서, [새 손님 접수] 뒤 상담에 그대로 남은 앞 손님 약속이 다음 손님 장부에도 붙었어요.
+const PROMISE = '6개월 뒤 요금제0으로 변경';
+const leftNote = (names) => `앞 손님 때 적은 ${names} 글은 상담에서 지웠어요. 이 손님과도 약속했으면 다시 적어 주세요.`;
+test('words_of: 상담에 적힌 약속 글을 지금 판매구분에서 안 보이는 칸까지 다 읽어요', () => {
+  // 상담 칸은 다듬기 전 글이라 앞뒤 빈칸 · TAB을 다듬어 줘요. 받은 상담은 고치지 않아요.
+  const S = { ...calc.newState(), chg: ' 6개월 뒤\t요금제0으로 변경 ', wx: ' \t ' };
+  const was = clone(S);
+  assert.deepEqual(F.wordsOf(S), { chg: PROMISE });
+  assert.deepEqual(S, was);
+  // 판매구분을 바꿔도 안 보이게 된 칸의 글은 상담에 남아요: 바꿔서 접수해도 그 글을 기억해야 다음 손님 때 비워요.
+  const m = dataFor('m_inst24_gongsi');
+  m.S.chg = PROMISE;
+  calc.apply(m.D, m.S, 'sk', 'w');
+  assert.deepEqual([m.S.mode, F.wordsOf(m.S)], ['w', { chg: PROMISE }], '유선으로 바꿔 숨은 변경판매');
+  const w = dataFor('w_inet_only');
+  w.S.wx = '추가TV 2대';
+  calc.apply(w.D, w.S, 'sk', 'm');
+  assert.deepEqual([w.S.mode, F.wordsOf(w.S)], ['m', { wx: '추가TV 2대' }], '모바일로 바꿔 숨은 추가판매');
+  w.S.chg = PROMISE;
+  assert.deepEqual(F.wordsOf(w.S), { chg: PROMISE, wx: '추가TV 2대' });
+  for (const none of [calc.newState(), { chg: ' \t ', wx: '' }, {}, null, undefined]) assert.deepEqual(F.wordsOf(none), {}, JSON.stringify(none));
+});
+
+test('words_left: 접수할 때 있던 약속 글이 상담 칸에 그대로 남았으면 비울 값을, 다음 손님 글로 고쳤으면 그 칸은 빼고 줘요', () => {
+  // 앞뒤 빈칸 · TAB만 다르면 같은 글이에요. 받은 상담은 고치지 않아요.
+  const S = { ...calc.newState(), chg: ' 6개월 뒤\t요금제0으로 변경 ', wx: '추가TV 2대', chWxFee: 5000, chWx: true, chWdX: '2026-07-01' };
+  const was = clone(S);
+  assert.deepEqual(F.wordsLeft(S, { chg: PROMISE }), { ids: ['chg'], blank: { chg: '' }, note: leftNote('[변경판매]') }, '접수한 뒤에 적은 추가판매는 남겨요');
+  // 추가판매는 글에 딸린 월 요금 · 해지 · 해지일도 같이 비워요(글만 비우면 숨어 있다가 다음 글에 앞 손님 요금이 되살아나요).
+  const wx = { wx: '', chWxFee: 0, chWx: false, chWdX: '' };
+  assert.deepEqual(F.wordsLeft(S, { wx: '추가TV 2대' }), { ids: ['wx'], blank: wx, note: leftNote('[추가판매]') });
+  const both = F.wordsLeft(S, { chg: PROMISE, wx: '추가TV 2대' });
+  assert.deepEqual(both, { ids: ['chg', 'wx'], blank: { chg: '', ...wx }, note: leftNote('[변경판매] · [추가판매]') });
+  assert.deepEqual(S, was);
+  // 다음 손님 상담을 먼저 만들며 고친 글은 남기고, 그대로인 칸만 비워요.
+  assert.deepEqual(F.wordsLeft({ ...S, chg: '3개월 뒤 요금제1로 변경' }, F.wordsOf(S)), { ids: ['wx'], blank: wx, note: leftNote('[추가판매]') });
+  assert.deepEqual(F.wordsLeft({ ...S, wx: '추가TV 3대' }, F.wordsOf(S)), { ids: ['chg'], blank: { chg: '' }, note: leftNote('[변경판매]') });
+  assert.equal(F.wordsLeft({ ...S, chg: '3개월 뒤 요금제1로 변경', wx: '추가TV 3대' }, F.wordsOf(S)), null);
+  assert.equal(F.wordsLeft({ ...S, chg: '', wx: '' }, F.wordsOf(S)), null, '이미 비운 칸');
+  for (const none of [null, undefined, {}]) assert.equal(F.wordsLeft(S, none), null, '약속 글 없이 보낸 접수');
+  assert.equal(F.wordsLeft(calc.newState(), {}), null);
+  assert.equal(F.wordsLeft(null, F.wordsOf(S)), null);
+  // 비운 값은 [새 상담]의 처음 값과 같아요.
+  for (const [k, v] of Object.entries(both.blank)) assert.deepEqual(v, calc.newState()[k], k);
 });
 
 test('note_mark: 표시들을 특이사항 맨 앞에 한 번만 붙이고 500자에 맞춰 뒤를 잘라요', () => {
@@ -384,6 +467,24 @@ test('usim_ins_warn: 유심만 접수에 보험이 들어가면 알려요(막지
   // 유선의 ins 칸은 TV예요. 유심만이 켜진 채 남아 있어도 알리지 않아요.
   assert.equal(F.usimInsWarn(clone(FXC.wired), { usim_only: true }), '');
   assert.equal(F.usimInsWarn(null, null), '');
+});
+
+test('same_car_warn: 번호이동인데 전 통신사가 새 통신사와 같으면 알려요(막지 않아요, HANDSELL-7)', () => {
+  // 3사 비교에서 통신사를 바꾸면 전 통신사 칸은 그대로라, KT 손님이 'KT 이동 · 전 통신사 KT'로 말없이 접수됐어요.
+  const say = '전 통신사가 새 통신사와 같아요. 기변이 아닌지 봐 주세요';
+  const body = (sale, prev, deal) => ({ ...clone(FXC.base), sale: { ...clone(FXC.base.sale), ...sale }, deal: { ...clone(FXC.base.deal), prev_car: prev, ...deal } });
+  for (const car of ['SK', 'KT', 'LG']) assert.equal(F.sameCarWarn(body({ car, typ: '이동' }, car)), say, car);
+  assert.equal(F.sameCarWarn(body({ car: 'KT', typ: '이동' }, 'KT', { usim_only: true })), say, '유심만도 같아요');
+  assert.equal(F.sameCarWarn(body({ car: 'KT', typ: '이동', sk: '세컨' }, 'KT')), say, '세컨도 같아요');
+  assert.equal(F.sameCarWarn(body({ car: 'KT', typ: '이동' }, 'SK')), '');
+  assert.equal(F.sameCarWarn(body({ car: 'KT', typ: '이동' }, '알뜰')), '', '알뜰폰에서 오는 것은 번호이동이에요');
+  assert.equal(F.sameCarWarn(body({ car: 'KT', typ: '이동' }, '')), '', '안 고른 것은 검사가 막아요');
+  assert.equal(F.sameCarWarn(body({ car: 'KT', typ: '기변' }, 'KT')), '');
+  assert.equal(F.sameCarWarn(body({ car: 'KT', typ: '신규' }, 'KT')), '');
+  assert.equal(F.sameCarWarn({ ...body({}, 'KT'), sale: { ...clone(FXC.wired), wcar: 'KT', car: 'KT', typ: '이동' } }), '', '유선에는 전 통신사 칸이 없어요');
+  assert.equal(F.sameCarWarn(null), '');
+  // 막지 않아요: 검사(서버와 같아야 해요)는 그대로 지나가요.
+  assert.equal(F.check(body({ car: 'KT', typ: '이동' }, 'KT')), null);
 });
 
 test('summary_usim_only: 유심만이면 자리만 채운 단말·색상·결제 금액 줄이 없어요(전체 점검 SLIP-1)', () => {
@@ -743,6 +844,76 @@ test('clean_group: 보낼 묶음의 글 칸을 모두 다듬어요(여러 줄 �
   assert.equal(body.cust.name, '홍 시험');
 });
 
+// 설치 전 점검 TEXT-1 · TEXT-2 · TEXT-X: 카톡 · 명함 · 사업자등록증에서 붙여 넣은 번호 · 이름은 눈에는 맞는데 점 · +82 · 보이지 않는 글자 ·
+// 전각 · ㈜ 때문에 거절됐어요. 서버가 받는 꼴은 그대로 두고, 보내기 전과 칸을 떠날 때 우리가 다듬어요(번호는 지어낸 0 번호예요).
+test('clean_field_numbers: 붙여 넣은 번호의 점 · +82 · 보이지 않는 글자 · 여러 줄표 · 전각을 다듬어 보내요', () => {
+  const PH = '010-0000-0000';
+  for (const [what, v] of [
+    ['점', '010.0000.0000'], ['+82', '+82 10-0000-0000'], ['+82와 0', '+82 010-0000-0000'], ['+82-', '+82-10-0000-0000'],
+    ['+82 (0)', '+82 (0)10-0000-0000'], ['아이폰 연락처의 방향 표시', '\u202a010-0000-0000\u202c'], ['아이폰 연락처의 +82', '\u202a+82\u00a010-0000-0000\u202c'],
+    ['다른 방향 표시', '\u2068010-0000-0000\u2069'], ['끝의 너비 없는 빈칸', '010-0000-0000\u200b'], ['앞의 BOM', '\ufeff010-0000-0000'],
+    ['짧은 줄표', '010\u20130000\u20130000'], ['안 끊기는 줄표', '010\u20110000\u20110000'], ['빼기표', '010\u22120000\u22120000'],
+    ['전각', '\uff10\uff11\uff10\uff0d\uff10\uff10\uff10\uff10\uff0d\uff10\uff10\uff10\uff10'], ['보통', PH], ['빈칸', '010 0000 0000'],
+  ]) {
+    assert.equal(F.phoneShape(F.cleanGroup({ phone: v }).phone), PH, `전화번호: ${what}`);
+    assert.equal(F.phoneShape(F.cleanGroup({ agent_phone: v }).agent_phone), PH, `대리인 연락처: ${what}`);
+  }
+  // 칸에 보일 꼴도 깔끔해요(0과 10 사이에 줄표가 남지 않아요).
+  assert.equal(F.cleanField('phone', '+82-10-0000-0000'), PH);
+  assert.equal(F.cleanField('phone', '+82 2-000-0000'), '02-000-0000', '서울 번호');
+  // 주민번호 · 일련번호 · 계좌도 같아요.
+  const rrn = '900101-1000000';
+  for (const v of [rrn.replace('-', '\u2013'), `\ufeff${rrn}`, `\u202a${rrn}\u202c`, rrn.replace('9', '\uff19')]) {
+    assert.ok(F.rrnOk(F.cleanGroup({ rrn: v }).rrn, false), `주민번호 ${JSON.stringify(v)}`);
+    assert.ok(F.rrnOk(F.cleanGroup({ agent_rrn: v }).agent_rrn, false), `대리인 주민번호 ${JSON.stringify(v)}`);
+  }
+  for (const v of ['R58N12\u200b', '\ufeffR58N12', 'R58\u2011N12', 'r58n12', '\uff3258N12']) assert.equal(F.normSerial(F.cleanGroup({ serial: v }).serial), 'R58N12', JSON.stringify(v));
+  assert.equal(F.cleanGroup({ account: '\ufeff12\u201334' }).account, '12-34');
+  // 틀린 번호가 맞는 번호로 바뀌지는 않아요.
+  for (const bad of ['1.234.567', '+1 10-0000-0000', '010-0000-000a', '82 10-0000-0000', '010-0000-0000 집']) assert.equal(F.phoneShape(F.cleanGroup({ phone: bad }).phone), null, bad);
+});
+
+test('clean_field_names: 이름 칸의 ㈜ · ㈔ · 가운뎃점 · 전각 괄호 · 풀어 쓴 한글 · 보이지 않는 글자를 다듬어 보내요', () => {
+  assert.equal(F.cleanGroup({ name: '㈜가상상사' }).name, '(주)가상상사');
+  assert.equal(F.cleanGroup({ name: '가상상사㈱' }).name, '가상상사(주)', '한자 ㈱도 같은 주식회사예요');
+  assert.equal(F.cleanGroup({ holder: '㈔가상협회' }).holder, '(사)가상협회');
+  for (const dot of ['\u318d', '\u30fb', '\u2027', '\u2022']) assert.equal(F.cleanGroup({ holder: `가상${dot}나라` }).holder, '가상·나라', JSON.stringify(dot));
+  assert.equal(F.cleanGroup({ name: '\uff08주\uff09가상상사' }).name, '(주)가상상사');
+  assert.equal(F.cleanGroup({ name: '홍시험'.normalize('NFD') }).name, '홍시험', '맥에서 온 풀어 쓴 한글');
+  for (const key of ['name', 'agent', 'agent_rel', 'bank', 'holder']) {
+    assert.equal(F.cleanGroup({ [key]: '\ufeff홍시험\u200b' })[key], '홍시험', key);
+    assert.ok(F.nameOk(F.cleanGroup({ [key]: '㈜가상ㆍ나라' })[key]), key);
+  }
+  // 법인 몸은 검사까지 지나고, 자음만 남은 오타는 그대로 막아요(글자를 억지로 합치지 않아요).
+  const body = apply({});
+  body.cust = F.cleanGroup({ ...body.cust, kind: '법인', name: '㈜가상상사', agent: '\ufeff홍대표', agent_rel: '대표', agent_phone: '010.0000.0000', agent_rrn: '900101\u20131000000' });
+  assert.equal(F.check(body), null);
+  for (const bad of ['홍시ㅎ', 'ㅎㅏ', '홍!']) assert.ok(!F.nameOk(F.cleanGroup({ name: bad }).name), bad);
+  // ㈜는 두 글자가 늘어요. 칸 상한(40)을 넘게 되면 그대로 둬서 화면이 바로 막아요(서버가 [접수 확정] 뒤에 거절하지 않게).
+  const long = `㈜${'가'.repeat(39)}`;
+  assert.equal(F.cleanGroup({ name: long }).name, long);
+  assert.equal(F.cleanGroup({ name: `㈜${'가'.repeat(37)}` }).name, `(주)${'가'.repeat(37)}`);
+});
+
+test('clean_field_others: 메모 · 특이사항 · 주소 · 유심은 그대로, 두 번 다듬어도 같고, 글이 아닌 값은 그대로예요', () => {
+  const joined = '가족 \ud83d\udc68\u200d\ud83d\udc69\u200d\ud83d\udc67 ㈜ 1\u20132 \uff11 +82 a.b';
+  const deal = { note: joined, memo: joined, usim: joined, agency: joined, serial_later: true, cash_in: 5 };
+  assert.deepEqual(F.cleanGroup(deal, ['note', 'memo']), deal);
+  assert.equal(F.cleanGroup({ addr: joined }).addr, joined);
+  for (const [k, v] of [['phone', '\u202a+82 (0)10.0000.0000\u202c'], ['rrn', '\ufeff900101\u20131000000'], ['serial', '\uff3258N12\u200b'], ['name', '㈜가상ㆍ나라'], ['holder', '㈔가상']]) {
+    const once = F.cleanField(k, v);
+    assert.equal(F.cleanField(k, once), once, k);
+  }
+  assert.equal(F.cleanField('serial_later', true), true);
+  assert.equal(F.cleanField('phone', null), null);
+  // 화면 둘은 칸을 떠날 때도 같은 도우미로 고쳐 보여요(일련번호는 다듬은 번호로 재고를 물어요).
+  const read = f => fs.readFileSync(new URL(f, import.meta.url), 'utf8');
+  for (const [f, el] of [['../view-slip.js', 'input'], ['../../../app/ui/inv/slip.js', 'ev.target']]) {
+    const src = read(f);
+    assert.ok(src.includes(`F.cleanField(key, ${el}.value)`) && src.includes(`serialCheck(F.cleanField(key, ${el}.value))`), f);
+  }
+});
+
 test('name_ok_account_ok: 서버 name_ok·account_ok와 같은 규칙', () => {
   for (const ok of ['홍시험', 'Hong', '(주)가상상사', 'A&B Co., Ltd.', "O'Neil", '부·모', ' 김 철수 ']) assert.ok(F.nameOk(ok), ok);
   for (const bad of ['', '   ', '홍1', 'ㄱ', '홍시ㅎ', '()', '홍!', '홍_', '홍@']) assert.ok(!F.nameOk(bad), bad);
@@ -997,5 +1168,22 @@ test('screen_wiring_5: 특이사항 맨 앞 표시 · 유심만 보험 알림 ·
       'const wextraMoved = wextraOf(sale) !== SL.wextra;',
     ]) assert.ok(slip.includes(need), `${name} 접수 칸: ${need}`);
     assert.ok(consult.includes("wextra: () => (lastQW && lastQW.cur && lastQW.cur.wextra) || '',"), `${name} 상담: 추가판매 갈고리`);
+    // PCCONSULT-10 · HANDSELL-2 다시 검토: 손님이 바뀔 수 있는 때(접수가 들어감 · [새 손님 접수] · 30분 지우기)에 상담이 앞 손님의 기억
+    // (기변이었다는 것 · 판매구분 되돌리기)을 버리고, 뒤의 둘은 접수할 때 있던 약속 글이 그대로면 그 칸도 비워요. 앱은 로그아웃해도 상담이
+    // 남아서 접수 칸을 모두 비우는 한 자리(slipClear)에서 해요. PC는 로그아웃하면 상담도 비우니 그 둘에서만 해요.
+    assert.ok(consult.includes('words: () => wordsOf(S),'), `${name} 상담: 지금 적힌 약속 글 갈고리(판매구분을 바꿔 안 보이는 칸도)`);
+    assert.match(slip, /SL\.wextra = wextraOf\(sale(Now)?\);\s*SL\.said = cur\.hooks\.words \? cur\.hooks\.words\(\) : null;/,
+      `${name}: 확인 한 장을 만들 때의 글을 담아요(답을 기다리는 사이 고친 글은 다음 손님 것이라 빼요)`);
+    const next = name === 'PC' ? 'clearForNext\\(\\)' : "slipClear\\('all'\\)";
+    assert.match(slip, name === 'PC'
+      ? /function clearForNext\(\) \{\s*const \{ words \} = SL;\s*slipClear\('all'\);\s*SL\.wordsNote = forget\(words\);\s*\}/
+      : /export function slipClear\(what\) \{\s*const \{ words \} = SL;[\s\S]*?SL\.words = null;[\s\S]*?if \(what === 'all'\) \{[\s\S]*?SL\.lastInput = 0;[^}]*SL\.wordsNote = forget\(words\);\s*\}\s*render\(\);\s*\}/,
+    `${name}: 비우기 전에 기억한 글을 읽고, 비운 뒤 상담에 알려요`);
+    assert.match(slip, /SL\.stage = 'done';[^}]*SL\.words = SL\.said;\s*SL\.wordsNote = '';\s*forget\(null\);/, `${name}: 접수가 들어가면 그 글을 기억하고 상담에 알려요`);
+    assert.match(slip, new RegExp(`function newCustomer\\(\\) \\{\\s*${next};\\s*openPanel\\(\\);\\s*\\}`), `${name}: [새 손님 접수]`);
+    assert.match(slip, new RegExp(`const unsure = SL\\.stage === 'fail' \\|\\| SL\\.unsure;\\s*${next};`), `${name}: 30분 지우기`);
+    // 커서가 있는 글 칸은 그리기가 건드리지 않아서 칸 글도 손으로 비워요.
+    assert.match(consult, /forget: \(?words\)? => \{\s*skMem = (null;\s*)?chgCar = null;\s*const left = wordsLeft\(S, words\);\s*if \(!left\) return '';\s*Object\.assign\(S, left\.blank\);[^}]*for \(const id of left\.ids\) els\[id\]\.value = '';\s*draw\(\);\s*return left\.note;\s*\},/,
+      `${name} 상담: 앞 손님 기억 버리기 갈고리`);
   }
 });

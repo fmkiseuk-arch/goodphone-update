@@ -176,7 +176,8 @@ export function changedText(oldD, newD, S, after) {
     t += ' · 고른 단말이 자료에서 빠졌어요';
   } else if (S && after && (S.mode === 'm' || S.mode === 's') && S.devc && S.devc === after.devc
     && S.plan != null && !S.planAuto && String(S.plan) !== String(after.plan)) {
-    t += ' · 고른 요금제가 자료에서 빠져 기본 요금제로 바뀌었어요';
+    // 넣을 기본 요금제가 없는 단말(태블릿 등)은 요금제 칸이 비어요.
+    t += after.plan == null ? ' · 고른 요금제가 자료에서 빠졌어요' : ' · 고른 요금제가 자료에서 빠져 기본 요금제로 바뀌었어요';
   }
   return t;
 }
@@ -202,6 +203,24 @@ export function estimateCash(lines, Q, mode) {
     const cash = l.startsWith('①') ? Q.A.cash : l.startsWith('②') ? Q.B.cash : null;
     return cash == null ? l : l.replace('할부원금 0원', `현금가 ${wonText(cash)}원`);
   });
+}
+
+/**
+ * 제휴카드 카드가 · 할부 선납금 · 추가지원금이 ①(공시)과 ②(선약)에서 다르면 그 줄에 두 금액을 다 적은 복사본(설치 전 점검
+ * MONEY-3). 셋 다 쪽마다 남은 금액까지만 들어가는데 계산 파일 글은 고른 쪽 것만 적어서, 손님이 안 고른 쪽도 같은 금액인 줄 알았어요.
+ * 두 쪽이 같거나 유선 · 견적 없음이면 그대로 복사본만 돌려줘요. 줄 수도 그대로예요(②의 두 줄 위가 출고가 줄, 아래가 선납금 · 카드 줄).
+ */
+export function estimateSides(lines, Q, mode) {
+  const out = Array.isArray(lines) ? lines.slice() : [];
+  const at = out.findIndex(l => typeof l === 'string' && l.startsWith('②'));
+  if (mode === 'w' || !Q || !Q.A || !Q.B || at < 0) return out;
+  const both = (a, b) => `① ${wonText(a)}원 · ② ${wonText(b)}원`;
+  const { A, B } = Q;
+  const ext = x => Math.max(0, Q.dev.price - x.sd) - x.base;
+  if (ext(A) !== ext(B)) out[at - 2] = out[at - 2].replace(/추가지원금 [\d,]+원$/, `추가지원금 ${both(ext(A), ext(B))}`);
+  if (Q.n && A.cash !== B.cash) out[at + 1] = `선납금 ${both(A.cash, B.cash)} 빼고 계산`;
+  if (A.card !== B.card) out[at + 2] = `제휴카드 ${Q.card ? `${Q.card[1]} ` : ''}카드가 ${both(A.card, B.card)} 빼고 계산`;
+  return out;
 }
 
 /**

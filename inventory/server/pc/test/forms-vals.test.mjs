@@ -411,7 +411,8 @@ test('fingerprint_prev_onestop_wextra: 인쇄 뒤 전 통신사 · 원스톱 · 
 
 test('testForm_covers_page', () => {
   const t = testForm(KIT, 'SKT_NEW');
-  assert.equal(t.card_info, '');
+  // 카드 줄도 견본을 넣어요: 비워 두면 [이 장 시험 인쇄]로는 그 줄이 종이에 나오는지 볼 수 없어요(설치 전 점검 WEBREAL-2).
+  assert.equal(t.card_info, '제휴카드 · 견본 카드 · 카드가 1,234,567원');
   assert.equal(t.vals.model, '[model]');
   assert.equal(t.vals.price, '1,234,567');
   assert.equal(t.vals.plan, '[plan]');

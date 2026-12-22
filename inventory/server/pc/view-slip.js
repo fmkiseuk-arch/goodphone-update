@@ -63,14 +63,16 @@ const SL = {
   // formLost: [접수] 때 인쇄 값을 붙이려다 못 붙였어요(답이 늦음 · 못 받음 · 너무 큼. 확인 한 장에 한 줄로 알려요).
   // formDrop: 서버가 인쇄 값만 받지 않아 빼고 다시 보냈어요(끝난 칸에 한 줄로 알려요, 2차 점검 MDOCSB-6).
   // wextra: 확인 한 장을 만들 때의 유선 추가판매 글(body.sale에 없는 값이라 따로 둬요, 설치 전 점검 PCSLIP-2).
+  // said: 확인 한 장을 만들 때 상담에 있던 약속 글(변경판매 · 유선 추가판매, 판매구분을 바꿔 안 보이는 칸도). words: 접수가 들어간 손님의
+  // 그 글(없으면 null). wordsNote: 그 글을 상담에서 지웠다는 알림 줄(없으면 '').
   errAt: '', idleNote: 0, idleUnsure: false, agencyAuto: '', agencyOff: '', formLost: false, formDrop: false,
-  wextra: '',
+  wextra: '', said: null, words: null, wordsNote: '',
 };
 /**
- * 인쇄 기억(판매 ③ 설계 5-6): 지문 fp · 첫 인쇄 날 · 마지막에 고른 서식(auto = 그때 규칙이 고른 서식)·연령·매장·찍기. 이 메모리에만
- * 있고 접수 칸을 비울 때(무엇이든)·접수가 되면 지워요.
+ * 인쇄 기억(판매 ③ 설계 5-6): 지문 fp · 첫 인쇄 날 · 마지막에 고른 서식(auto = 그때 규칙이 고른 서식)·연령·매장·찍기 · 종이에 찍힌
+ * 판매사 이름(seller). 이 메모리에만 있고 접수 칸을 비울 때(무엇이든)·접수가 되면 지워요.
  */
-const blankPR = () => ({ fp: null, date: '', docs: null, auto: null, age: '', place_id: null, storeOn: true });
+const blankPR = () => ({ fp: null, date: '', docs: null, auto: null, age: '', place_id: null, storeOn: true, seller: '' });
 let PR = blankPR();
 /** 지금 그린 접수 칸: {el, ctx, getSale, hooks, saleKey, act, serialNote}. */
 let cur = null;
@@ -78,11 +80,15 @@ let ticking = false;
 
 /**
  * 접수 칸을 만들어요. getSale()은 지금 견적의 saleOf 값(없으면 null),
- * hooks = {nexts(), goNext(mode), newConsult(), formsInput(), price(), priceRegion(placeId), priceAgency(), supEdit(), wextra()}.
+ * hooks = {nexts(), goNext(mode), newConsult(), formsInput(), price(), priceRegion(placeId), priceAgency(), supEdit(), wextra(), words(),
+ * forget(words)}.
  * formsInput()은 서식지 값의 바탕(없으면 null, 기타면 {etc}). 판매 ④: price()는 단가표 칸의 {req, q} · {why} · null,
  * priceRegion(placeId)는 접수 매장의 지역, priceAgency()는 고른 대리점이 바뀌었다고 칸에 알려요.
  * supEdit()은 공시지원금을 손으로 고친 견적이면 {auto, now}(자료 값 · 고친 값), 아니면 null이에요.
  * wextra()는 유선 견적의 추가판매 글(없으면 '')이에요.
+ * words()는 상담에 지금 적힌 약속 글(slip-fields.js wordsOf, 판매구분을 바꿔 안 보이는 칸도)이에요.
+ * forget(words)는 손님이 바뀔 수 있다고 알려요: 상담이 앞 손님의 기억을 버리고, 그 손님 접수 때의 약속 글(words)이 칸에 그대로면 비운 뒤 알림
+ * 줄을 줘요.
  */
 export function slipPanel(ctx, getSale, hooks) {
   const el = h('section', { class: 'slip', 'aria-label': '판매 접수' });
@@ -115,6 +121,9 @@ export function slipClear(what) {
   SL.idleNote = 0;
   SL.idleUnsure = false;
   SL.sent = null;
+  SL.said = null;
+  SL.words = null;
+  SL.wordsNote = '';
   SL.serialNote = '';
   SL.unsure = false;
   SL.psum = null;
@@ -133,6 +142,20 @@ export function slipClear(what) {
     SL.lastInput = 0;
   }
   render();
+}
+
+/** 손님이 바뀔 수 있다고 상담에 알려요(접수가 들어감 · 다음 손님). 상담이 앞 손님 약속 글을 지웠으면 그 알림 줄, 아니면 ''이에요. */
+const forget = words => (cur && cur.hooks.forget ? cur.hooks.forget(words) : '');
+
+/**
+ * 다음 손님을 받게 접수 칸을 모두 비워요([새 손님 접수] · 30분 지우기). 앞 손님 접수 때의 변경판매 · 추가판매 글이 상담 칸에 그대로면 그 글도
+ * 비우고 한 줄 알려요: 그대로 두면 다음 손님 장부에 앞 손님의 약속이 붙어요(설치 전 점검 HANDSELL-2 다시 검토). 로그아웃은 상담도 비워서
+ * slipClear만 불러요(앱은 로그아웃해도 상담이 남아서 slipClear 안에서 해요).
+ */
+function clearForNext() {
+  const { words } = SL;
+  slipClear('all');
+  SL.wordsNote = forget(words);
 }
 
 /** 접수 칸에서 고른 대리점(단가표 칸이 추가 조건 · 대리점 공통 조건을 맞춰요). */
@@ -288,7 +311,7 @@ function wextraOf(sale) {
   return (wiredOf(sale) && cur && cur.hooks.wextra && cur.hooks.wextra()) || '';
 }
 
-/** 이 접수의 특이사항 맨 앞에 붙일 표시들: 공시 고침 · 제휴카드 카드가 · 유선 추가판매 · TV2 셋톱(slip-fields.js noteMarks). */
+/** 이 접수의 특이사항 맨 앞에 붙일 표시들: 공시 고침 · 변경판매 · 제휴카드 카드가 · 유선 추가판매 · TV2 셋톱(slip-fields.js noteMarks). */
 function marksOf(sale) {
   return F.noteMarks(sale, SL.deal, { sup: sentSupOf(sale), wextra: wextraOf(sale) });
 }
@@ -311,7 +334,7 @@ function idleTick() {
   // 있었으면 다시 적기 전에 [내 접수]부터 보라고 해요(다시 적어 보내면 두 번 들어갈 수 있어요, 전체 점검 2차 MFLOWSALE-1).
   const had = F.dirty(SL, 'all');
   const unsure = SL.stage === 'fail' || SL.unsure;
-  slipClear('all');
+  clearForNext();
   SL.open = open;
   SL.lists = lists;
   SL.idleNote = had ? Date.now() : 0;
@@ -391,6 +414,7 @@ function draw() {
   const el = clear(cur.el);
   el.append(h('h2', { class: 'slip-h' }, '판매 접수'));
   if (SL.idleNote) el.append(h('p', { class: 'notice slip-idle', role: 'status' }, listWord(SL.idleUnsure ? F.IDLE_UNSURE : F.IDLE_NOTE)));
+  if (SL.wordsNote) el.append(h('p', { class: 'notice slip-words', role: 'status' }, SL.wordsNote));
   if (!SL.open) {
     const pr = printBtn();
     el.append(h('div', { class: 'slip-closed' },
@@ -619,6 +643,11 @@ function field(f, sale) {
     });
     input.addEventListener('blur', () => { tNote.hidden = true; });
   }
+  // 붙여 넣은 번호 · 이름은 칸을 떠날 때 서버가 받는 꼴로 고쳐 보여요(점 · +82 · ㈜ · 보이지 않는 글자, 보낼 때와 같은 도우미 — 설치 전 점검 TEXT-1).
+  input.addEventListener('blur', () => {
+    const v = F.cleanField(key, input.value);
+    if (v !== input.value) obj[key] = input.value = v;
+  });
   if (f.id === 'cust.addr') {
     // 사장님 기본 검사 ⑥: [주소 찾기]가 다음 주소 검색을 따로 뜨는 작은 창으로 열어요(화면이 밀리지 않게).
     const aNote = h('p', { class: 'note slip-addr-note', id: 'slip-addr-note', role: 'status' });
@@ -638,7 +667,7 @@ function field(f, sale) {
     }))));
   }
   if (key === 'serial') {
-    input.addEventListener('change', () => serialCheck(input.value));
+    input.addEventListener('change', () => serialCheck(F.cleanField(key, input.value)));
     cur.serialNote = h('p', { class: 'note slip-serial-note', role: 'status' }, SL.serialNote);
     wrap.append(cur.serialNote);
   }
@@ -823,7 +852,10 @@ async function printForms(place) {
     notice: noticeOf(fi),
   });
   if (!r || gen !== SL.gen) return;
-  PR = { fp: fingerprint(r.input), date: PR.date || p.today, docs: r.docs, auto: r.auto, age: r.age, place_id: r.place_id, storeOn: r.storeOn };
+  PR = {
+    fp: fingerprint(r.input), date: PR.date || p.today, docs: r.docs, auto: r.auto, age: r.age, place_id: r.place_id, storeOn: r.storeOn,
+    seller: r.seller,
+  };
   // 인쇄도 손댄 것으로 쳐요: 접수 칸을 펼치지 않고 인쇄해도 30분 지우기가 인쇄 기억을 지워요(다음 손님에게 남지 않게).
   SL.lastInput = Date.now();
 }
@@ -891,6 +923,7 @@ function sumBox() {
   const supW = F.supWarn(sentSupOf(SL.body.sale), SL.deal.note, marks);
   const cutW = supW ? '' : F.markWarn(SL.deal.note, marks);
   const insW = F.usimInsWarn(SL.body.sale, SL.deal);
+  const carW = F.sameCarWarn(SL.body);
   return h('div', { class: 'slip-sum' },
     h('h3', null, '보내기 전에 한 번 더 봐 주세요'),
     h('table', { class: 'slip-sum-t' }, h('tbody', null, rows.map(([k, v]) => h('tr', null, h('th', null, k), h('td', null, v))))),
@@ -901,6 +934,8 @@ function sumBox() {
     cutW ? h('p', { class: 'cs-warn slip-mark-warn' }, cutW) : null,
     // 유심만인데 저절로 고른 보험이 들어가는 접수도 알리기만 해요(설치 전 점검 PCSLIP-4).
     insW ? h('p', { class: 'cs-warn slip-ins-warn' }, insW) : null,
+    // 번호이동인데 전 통신사가 새 통신사와 같아도 알리기만 해요(설치 전 점검 HANDSELL-7).
+    carW ? h('p', { class: 'cs-warn slip-car-warn' }, carW) : null,
     h('p', { class: 'notice slip-lock' }, LOCK_NOTE),
     h('div', { class: 'buttons' }, last),
     // 답을 기다리는 동안 눌렸다는 것을 알려요(느린 서버에서 멈춘 것처럼 보이지 않게, 전체 점검 SLIP-3).
@@ -1043,6 +1078,8 @@ async function submit() {
   if (PR.fp && fm) {
     const diff = diffPrint(PR.fp, fingerprint(fm.input));
     if (place) diff.push('매장');
+    // 판매자도 지문에 없어요: 종이에 찍힌 이름과 지금 판매자가 다르면 물어요(판매자를 고르기 전에 찍었으면 빈칸이라 묻지 않아요, 설치 전 점검 LEFT-4).
+    if (PR.seller && PR.seller !== fm.form.vals.seller) diff.push('판매자');
     if (diff.length) {
       const pick = await askChoice(`인쇄한 서식지와 달라요: ${diff.join(' · ')}`, [['again', '서식지 다시 인쇄'], ['keep', '그대로 접수']]);
       if (gen !== SL.gen) return;
@@ -1063,6 +1100,7 @@ async function submit() {
   SL.formDrop = false;
   SL.formLost = lost;
   SL.wextra = wextraOf(saleNow);
+  SL.said = cur.hooks.words ? cur.hooks.words() : null;
   SL.body = body;
   SL.stage = 'sum';
   renderAct();
@@ -1103,6 +1141,11 @@ async function send(dupOk) {
     SL.req = null;
     SL.serialNote = '';
     SL.unsure = false;
+    // 이 손님은 끝났어요: 약속 글은 다음 손님 때 비울 수 있게 기억하고(clearForNext), 상담의 기변 기억은 바로 버려요. [새 손님 접수]를
+    // 누르기 전에 다음 손님 상담을 먼저 만들기도 해요(설치 전 점검 PCCONSULT-10 다시 검토).
+    SL.words = SL.said;
+    SL.wordsNote = '';
+    forget(null);
     render();
   } catch (e) {
     if (gen !== SL.gen) return;
@@ -1193,9 +1236,10 @@ function nextSame(mode) {
 
 /**
  * [새 손님 접수]: 앞 손님 값을 모두 지우고 접수 칸을 다시 펼쳐요(목록도 다시 받고 고객명에 초점). 상담(단말 · 요금제 ·
- * 담은 견적 · 단가표 칸)은 그대로 둬요: [새 상담]을 누르지 않고 다음 손님 상담을 먼저 만든 판매사가 그 상담을 잃지 않게요.
+ * 담은 견적 · 단가표 칸)은 그대로 둬요: [새 상담]을 누르지 않고 다음 손님 상담을 먼저 만든 판매사가 그 상담을 잃지 않게요. 앞 손님과 한
+ * 약속만 비워요(clearForNext).
  */
 function newCustomer() {
-  slipClear('all');
+  clearForNext();
   openPanel();
 }

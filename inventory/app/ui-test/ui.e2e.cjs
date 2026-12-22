@@ -4040,6 +4040,14 @@ async function main() {
     check((await page.locator('#slip-deal-account').inputValue()) === '12-3', '계좌에 친 글자가 남았어요');
     await page.locator('#slip-deal-holder').fill('');
     await page.locator('#slip-deal-account').fill('');
+    // paste_tidied(설치 전 점검 TEXT-1 · TEXT-2, PC와 같아요): 붙여 넣은 번호의 +82 · 보이지 않는 글자, 이름의 ㈜는 칸을 떠나면 서버가 받는 꼴로 바뀌어 보여요.
+    for (const [id, raw, want] of [['slip-cust-phone', '\u202a+82 10-0000-0000\u202c', '010-0000-0000'], ['slip-deal-holder', '\ufeff㈜가상\u318d나라', '(주)가상·나라']]) {
+      const was = await page.locator(`#${id}`).inputValue();
+      await page.locator(`#${id}`).fill(raw);
+      await page.locator(`#${id}`).press('Tab');
+      check2((await page.locator(`#${id}`).inputValue()) === want, `붙여 넣은 글이 다듬어지지 않았어요(${id}): ${await page.locator(`#${id}`).inputValue()}`);
+      await page.locator(`#${id}`).fill(was);
+    }
     // scan_imei_is_not_serial: 찍은 바코드가 IMEI(15자리)뿐이면 칸에 넣지 않고 다시 찍으라고 해요.
     const imei = '0'.repeat(14) + '9';
     await page.evaluate((n) => { window.__fakeState.nextScan = [{ number: n, raw: n, code: null }]; }, imei);
@@ -4756,6 +4764,7 @@ async function main() {
     }
     check(!(await labelOf('cust-kind')).includes('필수') && !(await labelOf('deal-memo')).includes('필수'), '구분 · 판매 메모 칸 이름에 필수가 붙었어요');
     check((await slip.locator('.slip-req').count()) >= 5 && (await slip.locator('.slip-req').first().textContent()) === '필수', '필수 표시가 따로 된 글이 아니에요');
+    await page.locator('#chg').fill('6개월 뒤 요금제0으로 변경');
     await page.locator('#slip-cust-name').fill('겹친물음손님');
     await page.locator('#slip-cust-phone').fill('010-2222-3333');
     const kidYy2 = String(((await page.evaluate(() => new Date().getFullYear())) - 10) % 100).padStart(2, '0');
@@ -4796,6 +4805,10 @@ async function main() {
     check(await page.evaluate(() => document.activeElement && document.activeElement.id === 'slip-cust-name'), '[새 손님 접수] 뒤 고객명 칸에 초점이 없어요');
     check((await page.locator('#sk').inputValue()) === 'm' && (await page.locator('#typ').inputValue()) === 'chg' && (await page.locator('#devq').inputValue()) === devNewCust
       && (await csOpts.count()) > 0, '[새 손님 접수]가 상담을 지웠어요');
+    // 앞 손님과 한 약속(접수에 보낸 변경판매 글)만 비우고 한 줄 알려요: 남겨 두면 다음 손님 장부 특이사항에 붙어요(설치 전 점검 HANDSELL-2 다시 검토).
+    check((await page.locator('#chg').inputValue()) === '' && (await slip.locator('.slip-words').allTextContents()).join('|')
+      === '앞 손님 때 적은 [변경판매] 글은 상담에서 지웠어요. 이 손님과도 약속했으면 다시 적어 주세요.',
+      `[새 손님 접수] 뒤 앞 손님의 변경판매 글: '${await page.locator('#chg').inputValue()}' · 알림: ${(await slip.locator('.slip-words').allTextContents()).join('|') || '줄 없음'}`);
     check(await leaveSheet.isHidden(), '[새 손님 접수]가 물음을 띄웠어요');
     // logout_asks_when_typed(전체 점검 2차 MSEAMAPP-4, PC UX-12와 같게): 적던 접수가 있으면 [로그아웃]이 지우기 전에 한 번 물어요.
     // [취소]면 로그아웃하지 않고 손님 값도 그대로예요.
@@ -5048,7 +5061,7 @@ async function main() {
     check(usimBody && usimBody.deal.usim_only === true && usimBody.deal.note === '유심만 메모', `유심만 접수로 보낸 특이사항: ${usimBody && usimBody.deal.note}`);
     await clean(step);
 
-    step = '39d. 설치 전 점검(접수 칸): wired_extra_in_note · wextra_edit_closes_sum · card_amount_in_note · usim_only_insurance_warns';
+    step = '39d. 설치 전 점검(접수 칸): wired_extra_in_note · wextra_edit_closes_sum · card_amount_in_note · prepaid_and_chg_on_sum · usim_only_insurance_warns · same_carrier_move_warns · new_customer_forgets_chg · hidden_words_forgotten';
     /** 확인 한 장에서 이름이 꼭 맞는 줄의 값(줄이 없으면 null). */
     const sumCell = (name) => slipSum.locator('tr').evaluateAll((trs, k) => {
       const tr = trs.find((t) => t.children[0].textContent === k);
@@ -5084,6 +5097,16 @@ async function main() {
     const wiredBody = (await slipPosts())[wiredPosts];
     check(wiredBody && wiredBody.deal.note === `[추가판매: 인터넷 전화 3회선] [TV2 셋톱: ${appStb2}]` && Object.keys(wiredBody.sale).length === 23,
       `유선 접수로 보낸 특이사항: ${wiredBody && wiredBody.deal.note}`);
+    // 끝난 칸을 30분 두어 [새 손님 접수] 없이 비워져도 앞 손님 접수에 보낸 추가판매 글은 남지 않아요(그 칸에 커서가 있어도). 유선 상품은
+    // 그대로예요(설치 전 점검 HANDSELL-2 다시 검토).
+    const tv2Kept = await page.locator('#tv2').inputValue();
+    await page.locator('#wx').focus();
+    await page.clock.setSystemTime((await page.evaluate(() => Date.now())) + 31 * 60_000);
+    await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+    await page.locator('#slip-cust-name').waitFor();
+    check((await page.locator('#wx').inputValue()) === '' && (await page.locator('#tv2').inputValue()) === tv2Kept && tv2Kept !== ''
+      && (await slip.locator('.slip-words').allTextContents()).join('|').includes('[추가판매]'),
+      `30분 지우기 뒤 앞 손님의 추가판매 글: '${await page.locator('#wx').inputValue()}' · 알림: ${(await slip.locator('.slip-words').allTextContents()).join('|') || '줄 없음'}`);
     await clean(step);
     // card_amount_in_note(PCSLIP-8): 할부 + 제휴카드(카드가 자동)면 확인 한 장에 제휴카드 줄, 보낸 특이사항 맨 앞에 카드가가 있어요.
     await open('home');
@@ -5094,14 +5117,17 @@ async function main() {
     await page.locator('#pay').selectOption('할부');
     await page.locator('#card').selectOption('제휴카드');
     await page.locator('#cardSel').selectOption({ index: 1 });
+    // prepaid_and_chg_on_sum(설치 전 점검 MONEY-1 · HANDSELL-2): 할부 선납은 제 줄로, [변경판매]에 적은 약속은 특이사항에 붙어요(PC와 같게).
+    await page.locator('#pre').fill('10000');
+    await page.locator('#chg').fill('6개월 뒤\t요금제0으로 변경');
     await slipGo.click();
     await slipCust('카드손님');
     await slip.getByRole('button', { name: '일련번호는 개통실이 채워요' }).click();
     await slipGo.click();
     await slipSum.waitFor();
     const appCard = String(await sumCell('제휴카드')).replace('(카드사 할부)', '');
-    check(/^[1-9][\d,]*원$/.test(appCard) && (await sumCell('특이사항')) === `[제휴카드 카드가 ${appCard}]`,
-      `제휴카드 접수의 확인 한 장: ${await slipSum.textContent()}`);
+    check(/^[1-9][\d,]*원$/.test(appCard) && (await sumCell('특이사항')) === `[변경판매: 6개월 뒤 요금제0으로 변경] [제휴카드 카드가 ${appCard}]`
+      && (await sumCell('선납 현금')) === '10,000원', `제휴카드 접수의 확인 한 장: ${await slipSum.textContent()}`);
     // usim_only_insurance_warns(PCSLIP-4): 저절로 고른 보험이 확인 한 장에 보이고, 유심만이면 노란 줄로도 알려요(막지 않아요).
     const appIns = await page.locator('#ins').inputValue();
     check(appIns !== '' && (await sumCell('보험')) === appIns && (await slipSum.locator('.slip-ins-warn').count()) === 0, `확인 한 장의 보험(${appIns}): ${await sumCell('보험')}`);
@@ -5111,7 +5137,130 @@ async function main() {
     await slipSum.waitFor();
     check((await slipSum.locator('.slip-ins-warn').allTextContents()).join('|') === `유심만 접수인데 보험(${appIns})이 들어가요. 아니면 상담에서 보험을 빼 주세요`,
       `유심만 접수의 보험 알림이 달라요: ${(await slipSum.locator('.slip-ins-warn').allTextContents()).join('|')}`);
-    check((await sumCell('제휴카드')) === null && (await sumCell('특이사항')) === null, '유심만 접수인데 카드가가 확인 한 장에 남았어요');
+    check((await sumCell('제휴카드')) === null && (await sumCell('선납 현금')) === null && (await sumCell('특이사항')) === '[변경판매: 6개월 뒤 요금제0으로 변경]',
+      `유심만 접수인데 단말 돈이 확인 한 장에 남았어요: ${await slipSum.textContent()}`);
+    // same_carrier_move_warns(설치 전 점검 HANDSELL-7): 번호이동인데 전 통신사가 새 통신사와 같으면 알리기만 하고 접수는 그대로 돼요(PC와 같게).
+    await page.locator('#inv-consult .cs-f[data-f="typ"] .seg button[data-v="mnp"]').click();
+    await slipSum.waitFor({ state: 'detached' });
+    await page.locator('#slip-deal-prev_car').selectOption('KT');
+    await slipGo.click();
+    await slipSum.waitFor();
+    check((await slipSum.locator('.slip-car-warn').count()) === 0, '전 통신사가 다른데 같다고 알려요');
+    await page.locator('#slip-deal-prev_car').selectOption('SK');
+    await slipSum.waitFor({ state: 'detached' });
+    await slipGo.click();
+    await slipSum.waitFor();
+    check((await slipSum.locator('.slip-car-warn').allTextContents()).join('|') === '전 통신사가 새 통신사와 같아요. 기변이 아닌지 봐 주세요',
+      `SK 이동인데 전 통신사 SK를 알리지 않아요: ${await slipSum.textContent()}`);
+    const carPosts = (await slipPosts()).length;
+    await slipSum.getByRole('button', { name: '접수 확정' }).click();
+    await slipDone.waitFor();
+    const carBody = (await slipPosts())[carPosts];
+    check(!!carBody && carBody.sale.typ === '이동' && carBody.deal.prev_car === 'SK', `알림이 있는 접수가 들어가지 않았어요: ${carBody && carBody.deal.prev_car}`);
+    // new_customer_forgets_chg(설치 전 점검 PCCONSULT-10 · HANDSELL-2 다시 검토, cmp_back_keeps_chg의 다음 손님, PC와 같게): 접수가 들어가면 그
+    // 손님이 기변이었다는 기억을 버려요. 끝난 칸에서 다음 손님 상담을 먼저 만들든 [새 손님 접수]를 누르든, 앞 손님 통신사 카드는 보이는 대로
+    // 이동이에요. 다음 손님 상담을 먼저 만들며 고친 변경판매 글은 그 손님 것이라 남겨요.
+    const cardTyp = async (car) => {
+      await page.locator(`#csResult button.cs-cmpcard[data-c="${car}"]`).click();
+      await page.waitForFunction((c) => document.getElementById('car').value === c, car);
+      return page.locator('#typ').inputValue();
+    };
+    const typChg = async () => {
+      await page.locator('#inv-consult .cs-f[data-f="typ"] .seg button[data-v="chg"]').click();
+      await page.waitForFunction(() => document.getElementById('typ').value === 'chg');
+    };
+    await slipDone.getByRole('button', { name: '새 상담', exact: true }).click();
+    await slipQuote();
+    await page.locator('#chg').fill('6개월 뒤 요금제0으로 변경');
+    check((await cardTyp('KT')) === 'mnp', '시험 준비: SK 기변에서 KT 카드를 눌렀는데 유형이 이동이 아니에요');
+    await page.locator('#plan').selectOption(await page.locator('#plan').evaluate((e) => [...e.options].map((o) => o.value).find((v) => v && v !== e.value)));
+    await slipGo.click();
+    await page.locator('#slip-cust-name').fill('갈아탄손님');
+    await page.locator('#slip-cust-phone').fill('010-2222-3333');
+    await page.locator('#slip-cust-rrn').fill('900101-1000000');
+    await page.locator('#slip-deal-agency').selectOption({ index: 1 });
+    await page.locator('#slip-deal-prev_car').selectOption('SK');
+    await slip.getByRole('button', { name: '일련번호는 개통실이 채워요' }).click();
+    await slipGo.click();
+    await slipSum.waitFor();
+    check(String(await sumCell('상품')).startsWith('KT 이동') && (await sumCell('특이사항')) === '[변경판매: 6개월 뒤 요금제0으로 변경]', `시험 준비: ${await slipSum.textContent()}`);
+    await slipSum.getByRole('button', { name: '접수 확정' }).click();
+    await slipDone.waitFor();
+    const typDone = await cardTyp('SKT');
+    check(typDone === 'mnp', `접수가 끝난 뒤 앞 손님 통신사(SK) 카드를 눌렀더니 유형이 말없이 '${typDone}'가 됐어요`);
+    await typChg();
+    await cardTyp('KT');
+    await page.locator('#chg').fill('3개월 뒤 요금제1로 변경');
+    await slipDone.getByRole('button', { name: '새 손님 접수', exact: true }).click();
+    await page.locator('#slip-cust-name').waitFor();
+    check((await page.locator('#chg').inputValue()) === '3개월 뒤 요금제1로 변경' && (await slip.locator('.slip-words').count()) === 0,
+      `다음 손님 글로 고친 변경판매를 [새 손님 접수]가 지웠어요: '${await page.locator('#chg').inputValue()}'`);
+    const typNext = await cardTyp('SKT');
+    check(typNext === 'mnp', `[새 손님 접수] 뒤 앞 손님 통신사(SK) 카드를 눌렀더니 유형이 말없이 '${typNext}'가 됐어요`);
+    // 앱은 로그아웃해도 상담이 남아요: 접수가 끝난 채 로그아웃하고 다음 사람이 로그인해도 앞 손님의 약속 글 · 기변 기억은 없어요.
+    await slipCust('남긴손님');
+    await page.locator('#slip-deal-prev_car').selectOption('KT');
+    await slip.getByRole('button', { name: '일련번호는 개통실이 채워요' }).click();
+    await slipGo.click();
+    await slipSum.waitFor();
+    check((await sumCell('특이사항')) === '[변경판매: 3개월 뒤 요금제1로 변경]', `시험 준비: ${await slipSum.textContent()}`);
+    await slipSum.getByRole('button', { name: '접수 확정' }).click();
+    await slipDone.waitFor();
+    await typChg();
+    await cardTyp('KT');
+    const devKept = await page.locator('#devq').inputValue();
+    await page.evaluate(() => { window.__fake.inv_logout = () => null; });
+    await page.locator('#inv-consult .back').click();
+    await visible('inv-home');
+    await button('설정').click();
+    await visible('inv-settings');
+    await page.locator('#btn-logout').click();
+    await visible('inv-login');
+    await page.locator('#inv-login').getByLabel('이름', { exact: true }).fill('이시험');
+    await page.locator('#login-pin').fill('0420');
+    await button('로그인').click();
+    await visible('inv-home');
+    await button('상담').click();
+    await visible('inv-consult');
+    check((await page.locator('#chg').inputValue()) === '' && (await page.locator('#devq').inputValue()) === devKept,
+      `로그아웃 뒤 다시 로그인했는데 앞 손님의 변경판매 글이 남았거나 단말이 바뀌었어요: '${await page.locator('#chg').inputValue()}'`);
+    const typLogin = await cardTyp('SKT');
+    check(typLogin === 'mnp', `로그아웃 뒤 다시 로그인하고 앞 손님 통신사(SK) 카드를 눌렀더니 유형이 말없이 '${typLogin}'가 됐어요`);
+    // hidden_words_forgotten(설치 전 점검 HANDSELL-2 다시 검토, PC와 같게): 판매구분을 바꿔 접수하면 안 보이게 된 칸의 약속 글은 특이사항에 가지 않은
+    // 채 상담에 남아요. [새 손님 접수]가 그 칸도 비우고 알려요: 그대로 두면 다음 손님이 그 판매구분일 때 앞 손님의 약속이 붙어요. 양쪽 다 봐요.
+    const sendNext = async () => {
+      await slipGo.click();
+      await slipSum.waitFor();
+      const before = (await slipPosts()).length;
+      await slipSum.getByRole('button', { name: '접수 확정' }).click();
+      await slipDone.waitFor();
+      const sent = (await slipPosts())[before];
+      await slipDone.getByRole('button', { name: '새 손님 접수', exact: true }).click();
+      await page.locator('#slip-cust-name').waitFor();
+      return { note: sent && sent.deal.note, words: (await slip.locator('.slip-words').allTextContents()).join('|') || '줄 없음' };
+    };
+    await page.locator('#chg').fill('6개월 뒤 요금제0으로 변경');
+    await page.locator('#sk').selectOption('w');
+    await page.locator('#inet').selectOption({ index: 1 });
+    await slipGo.click();
+    await page.locator('#slip-cust-name').fill('유선만손님');
+    await page.locator('#slip-cust-phone').fill('010-2222-3333');
+    await page.locator('#slip-cust-rrn').fill('900101-1000000');
+    await page.locator('#slip-deal-agency').selectOption({ index: 1 });
+    const wiredOnly = await sendNext();
+    await page.locator('#sk').selectOption('m');
+    check(wiredOnly.note === '' && (await page.locator('#chg').inputValue()) === '' && wiredOnly.words.includes('[변경판매]'),
+      `유선으로 바꿔 접수한 앞 손님의 변경판매 글이 [새 손님 접수] 뒤에 남았어요: '${await page.locator('#chg').inputValue()}' · 알림: ${wiredOnly.words} · 보낸 특이사항: ${wiredOnly.note}`);
+    await page.locator('#sk').selectOption('w');
+    await page.locator('#wx').fill('인터넷 전화 2회선');
+    await page.locator('#sk').selectOption('m');
+    await slipCust('모바일만손님');
+    await page.locator('#slip-deal-prev_car').selectOption('KT');
+    await slip.getByRole('button', { name: '일련번호는 개통실이 채워요' }).click();
+    const mobileOnly = await sendNext();
+    await page.locator('#sk').selectOption('w');
+    check(mobileOnly.note === '' && (await page.locator('#wx').inputValue()) === '' && mobileOnly.words.includes('[추가판매]'),
+      `모바일로 바꿔 접수한 앞 손님의 추가판매 글이 [새 손님 접수] 뒤에 남았어요: '${await page.locator('#wx').inputValue()}' · 알림: ${mobileOnly.words} · 보낸 특이사항: ${mobileOnly.note}`);
     await clean(step);
 
     // 판매 ④ 단가표 칸(계획 C Task 4): PC와 같은 바이트의 칸이 앱 [상담] 견적 바로 아래에 보여요.

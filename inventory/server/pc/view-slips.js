@@ -28,6 +28,14 @@ function custText(s) {
   return [str(c.name), str(c.phone)].filter(Boolean).join(' · ');
 }
 
+/** 표의 손님 칸. 보이는 글은 custText와 같고, 긴 이름(법인 상호)은 줄을 바꿔요: 한 줄로 두면 모든 줄의 장부 · 경고가 화면 밖으로 밀려요
+ *  (설치 전 점검 HANDSELL-8). 전화는 중간에서 끊지 않아요. */
+function custCell(s) {
+  const c = s.cust || {};
+  const name = str(c.name), phone = str(c.phone);
+  return h('td', { class: 'slip-cust' }, name, name && phone ? ' · ' : null, phone ? h('span', { class: 'nowrap' }, phone) : null);
+}
+
 /** 일련번호 칸: 유심만 바꿈 → '유심만', 개통실이 채울 것 → '개통실이 채워요'. */
 function serialCell(s) {
   if (s.usim_only) return '유심만';
@@ -222,7 +230,7 @@ function slipTable(rows, opts) {
         h('td', { class: 'nowrap' }, s.at ? fmtKst(s.at) : ''),
         h('td', {}, str(s.store)),
         h('td', {}, str(s.seller)),
-        h('td', { class: 'nowrap' }, custText(s)),
+        custCell(s),
         h('td', {}, str(s.goods)),
         h('td', { class: 'number' }, serialCell(s)),
         h('td', { class: 'slip-state' }, stateText(s.ledger, Boolean(opts.office))),

@@ -23,6 +23,7 @@ import {
   changedText,
   favPlanNote,
   estimateCash,
+  estimateSides,
   estimateSup,
 } from '../sales-text.js';
 import * as calc from '../sales-calc.js';
@@ -312,6 +313,17 @@ test('changedText: selected_plan_removed — 손으로 고른 요금제가 새 �
   noDev.car.SKT.devs = noDev.car.SKT.devs.filter(d => d[0] !== 'SM-S931N');
   assert.equal(run(picked(2917), calc.prepare(noDev, fx.admin))[0], `${plain} · 고른 단말이 자료에서 빠졌어요`);
   assert.equal(changedText(D, D2, picked(2917)), plain);
+  // 넣을 기본 요금제가 없는 단말(태블릿 등)은 요금제 칸이 비어요: 기본 요금제로 바뀌었다고 하지 않아요.
+  assert.equal(changedText(D, D2, picked(2917), { ...picked(2917), plan: null }), `${plain} · 고른 요금제가 자료에서 빠졌어요`);
+});
+
+test('요금제가 빠졌다는 글은 sales-text.js 한 곳에서만 만들어요(PC · 앱이 같은 글)', () => {
+  for (const [f, banner] of [['../view-consult.js', 'changedText(oldD, newD, before, S)'], ['../../../app/ui/inv/consult.js', 'changedText(old, D, before, S)']]) {
+    const src = readFileSync(new URL(f, import.meta.url), 'utf8');
+    assert.ok(src.includes(banner), `${f}: 새 자료 띠`);
+    assert.ok(src.includes('${favPlanNote(f.o, S, lastQW && lastQW.cur.plan)}'), `${f}: 즐겨찾기`);
+    assert.doesNotMatch(src, /고른 요금제가 자료에서|저장한 요금제가 오늘 자료에 없어 \$/, `${f}: 같은 글을 따로 만들지 않아요`);
+  }
 });
 
 test('favPlanNote: 즐겨찾기에 저장한 요금제가 오늘 자료에 없어 바뀌었으면 덧붙일 글', () => {
@@ -332,6 +344,13 @@ test('consult-fields: 공시 고친 값 안내(supNote)는 공시지원금 칸(s
   // 추가지원금 칸 아래에는 출고가 넘김 안내(extNote)만 붙어요(사장님 기본 검사). 공시 안내는 아니에요.
   assert.equal(NOTES.ext, 'extNote');
   assert.ok(!Object.entries(NOTES).some(([k, v]) => v === 'supNote' && k !== 'supX'));
+});
+
+// 설치 전 점검 HANDSELL-5: 결합 안내가 '기타' 통신사에서만 보이는 직접 적기 칸(combX) 아래에 붙어 있어 아무도 못 봤어요.
+test('consult-fields: 결합 안내(combNote)는 결합 종류 칸(comb) 바로 아래 — 기타 통신사의 직접 적기 칸 아래가 아니에요', async () => {
+  const { NOTES } = await import('../consult-fields.js');
+  assert.deepEqual(Object.keys(NOTES).filter(k => NOTES[k] === 'combNote'), ['comb']);
+  assert.ok(FIELDS.some(f => f.id === 'comb'), '화면에 있는 칸이어야 해요');
 });
 
 test('consult-fields: 부가3은 60자까지 · 목록에서 고르라는 안내 칸(a3Note), 공시지원금 칸은 10자까지(전체 점검 PAPER-3 · CALC-5)', async () => {
@@ -383,6 +402,98 @@ test('estimateCash: 할부·유선·견적 없음은 그대로(복사본)', () =
   assert.ok(w.lines.length > 0);
   assert.deepEqual(estimateCash(w.lines, w.Q, 'w'), w.lines);
   assert.deepEqual(estimateCash([], null, 'm'), []);
+});
+
+/* ---------- 설치 전 점검 MONEY-3: ①·②에서 빼고 계산한 카드가 · 선납금이 다르면 둘 다 적어요 ---------- */
+// 카드가 · 선납은 쪽마다 남은 금액까지만 들어가요(calc의 min). 선택약정 + 자동 카드가면 공시 쪽은 공시지원금만큼 적게 들어가는데, 견적 문구는
+// 고른 쪽 금액 하나만 적어 손님이 두 쪽이 같은 줄 알았어요.
+test('estimateSides: 제휴카드 카드가가 ①·②에서 다르면 어느 견적의 것인지 둘 다 적어요(현금 · 할부)', () => {
+  for (const pay of [{}, { pay: '할부', mon: 24, mons: 24 }]) {
+    const { S, Q, lines } = quoteFor({ devc: 'SM-S931N', dc: '선24', card: '제휴카드', ...pay });
+    assert.equal(S.cardAuto, true, '카드가는 저절로 채운 값이에요');
+    assert.ok(Q.A.card > 0 && Q.A.card < Q.B.card, '두 쪽 카드가가 같으면 이 시험이 뭔가를 못 봐요');
+    const before = lines.slice();
+    const at = lines.findIndex(l => l.startsWith('제휴카드 '));
+    assert.equal(lines[at], `제휴카드 ${Q.card[1]} 카드가 ${wonText(Q.B.card)}원 빼고 계산`, '계산 파일 글은 고른 쪽 하나만 적어요');
+    const out = estimateSides(lines, Q, S.mode);
+    assert.deepEqual(lines, before, '받은 배열은 그대로');
+    assert.equal(out.length, lines.length, '줄 수는 그대로예요');
+    assert.equal(out[at], `제휴카드 ${Q.card[1]} 카드가 ① ${wonText(Q.A.card)}원 · ② ${wonText(Q.B.card)}원 빼고 계산`);
+    for (let i = 0; i < lines.length; i++) if (i !== at) assert.equal(out[i], lines[i], i);
+    // 화면이 쓰는 차례(현금가 → 두 쪽 → 공시 고침)대로 이어도 카드 줄은 그대로예요.
+    assert.equal(estimateSup(estimateSides(estimateCash(lines, Q, S.mode), Q, S.mode), { auto: 1, now: 2 })[at], out[at]);
+    assert.equal(estimateClip(out).split('\n').length, estimateClip(lines).split('\n').length);
+  }
+});
+
+test('estimateSides: 할부 선납금이 ①·②에서 다르면 둘 다 적어요', () => {
+  const { D2, S } = quoteFor({ devc: 'SM-S931N', dc: '선24', pay: '할부', mon: 24, mons: 24 });
+  calc.apply(D2, S, 'pre', '700,000');
+  const Q = calc.quote(D2, S), lines = calc.estimateText(D2, S, Q);
+  assert.ok(Q.n > 0 && Q.A.cash > 0 && Q.A.cash < Q.B.cash, '두 쪽 선납금이 같으면 이 시험이 뭔가를 못 봐요');
+  assert.equal(Q.B.cash, 700000);
+  const at = lines.findIndex(l => l.startsWith('선납금 '));
+  assert.equal(lines[at], '선납금 700,000원 빼고 계산');
+  const out = estimateSides(lines, Q, S.mode);
+  assert.equal(out[at], `선납금 ① ${wonText(Q.A.cash)}원 · ② 700,000원 빼고 계산`);
+  assert.equal(out.length, lines.length);
+  for (let i = 0; i < lines.length; i++) if (i !== at) assert.equal(out[i], lines[i], i);
+});
+
+test('estimateSides: 고른 쪽에는 카드가가 안 들어가도 다른 쪽에 들어갔으면 적어요', () => {
+  // 공시 쪽은 남은 금액이 없어(0원) 계산 파일이 카드 줄을 비우지만, ② 할부원금은 카드가를 뺀 금액이에요.
+  const { S, Q, lines } = quoteFor({ devc: 'SM-S931N', card: '제휴카드', pay: '할부', mon: 24, mons: 24 });
+  const zero = lines.slice(), at = lines.findIndex(l => l.startsWith('제휴카드 '));
+  zero[at] = '';
+  const out = estimateSides(zero, { ...Q, A: { ...Q.A, card: 0 }, B: { ...Q.B, card: 300000 } }, S.mode);
+  assert.equal(out[at], `제휴카드 ${Q.card[1]} 카드가 ① 0원 · ② 300,000원 빼고 계산`);
+  assert.equal(out.length, lines.length);
+});
+
+test('estimateSides: 싼 단말은 추가지원금도 ①·②에 들어간 금액이 달라요 — 출고가 줄에 둘 다 적어요', () => {
+  // KT 출고가 319,000원 · 공시 200,000원: ①에는 추가지원금이 119,000원까지만, ②에는 다 들어가요. 고른 쪽 하나만 적으면 다른 쪽 셈이 안 맞아요.
+  for (const [dc, typed] of [['선', null], ['공시', '200,000']]) {
+    const { D2, S } = quoteFor({ car: 'KT', devc: 'SM-A165N' });
+    calc.apply(D2, S, 'dcT', dc);
+    if (typed) calc.apply(D2, S, 'ext', typed);
+    const Q = calc.quote(D2, S), lines = calc.estimateText(D2, S, Q);
+    assert.deepEqual([Q.dev.price, Q.A.s, Q.A.base, Q.B.base], [319000, 200000, 0, 119000]);
+    assert.match(lines[2], / \/ 추가지원금 (119|200),000원$/, '계산 파일 글은 고른 쪽 하나만 적어요');
+    const out = estimateSides(lines, Q, S.mode);
+    assert.equal(out[2], '출고가 319,000원 / 공시지원금 200,000원 / 추가지원금 ① 119,000원 · ② 200,000원', dc);
+    assert.equal(out.length, lines.length);
+    for (let i = 0; i < lines.length; i++) if (i !== 2) assert.equal(out[i], lines[i], i);
+    // 공시를 고친 견적의 '(직접 입력)'도 그대로 붙어요.
+    assert.equal(estimateSup(out, { auto: 1, now: 2 })[2], out[2].replace('공시지원금 200,000원', '공시지원금 200,000원(직접 입력)'));
+  }
+});
+
+test('estimateSides: 두 쪽이 같거나 유선 · 견적 없음이면 그대로(복사본)', () => {
+  for (const o of [
+    { devc: 'SM-S931N' },
+    { devc: 'SM-S931N', card: '제휴카드' },
+    { devc: 'SM-S931N', card: '제휴카드', pay: '할부', mon: 24, mons: 24 },
+    { devc: 'SM-S931N', dc: '선24', card: '청구할인' },
+    { devc: 'SM-S931N', dc: '선24', pay: '할부', mon: 24, mons: 24 },
+  ]) {
+    const { S, Q, lines } = quoteFor(o);
+    assert.equal(Q.A.card, Q.B.card, JSON.stringify(o));
+    if (Q.n) assert.equal(Q.A.cash, Q.B.cash, JSON.stringify(o));
+    const out = estimateSides(lines, Q, S.mode);
+    assert.deepEqual(out, lines, JSON.stringify(o));
+    assert.notEqual(out, lines, '복사본');
+  }
+  const w = quoteFor({ mode: 'w', wcar: 'SKB', wtyp: '번들', inet: 'skb-i500', tv: 'skb-t3', stb: 'skb-s1' });
+  assert.deepEqual(estimateSides(w.lines, w.Q, 'w'), w.lines);
+  assert.deepEqual(estimateSides([], null, 'm'), []);
+  assert.deepEqual(estimateSides(null, null), []);
+});
+
+test('견적 문구: PC와 앱이 같은 도우미 넷을 같은 차례로 써요(현금가 · 두 쪽 금액 · 공시 고침 · 빈 줄 빼기)', () => {
+  for (const f of ['../view-consult.js', '../../../app/ui/inv/consult.js']) {
+    const src = readFileSync(new URL(f, import.meta.url), 'utf8');
+    assert.ok(src.includes('return estimateClip(estimateSup(estimateSides(estimateCash(calc.estimateText(D, S, lastQW), lastQW, S.mode), lastQW, S.mode), supEdit(S, lastQW)));'), f);
+  }
 });
 
 /* ---------- 전체 점검 CONSULT-15: 손으로 고친 공시지원금은 견적 문구에 '직접 입력'이라고 적어요 ---------- */

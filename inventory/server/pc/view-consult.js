@@ -9,7 +9,6 @@ import { runSummary, changeCount, changeText, fmtKst } from './logic.js';
 import {
   asofText,
   salesErrorText,
-  todayKst,
   wonText,
   cmpVerdict,
   csCell,
@@ -24,6 +23,7 @@ import {
   changedText,
   favPlanNote,
   estimateCash,
+  estimateSides,
   estimateSup,
 } from './sales-text.js';
 import { FIELDS, PLAIN, NOTES, ERR_NOTES } from './consult-fields.js';
@@ -63,9 +63,10 @@ import {
   sameKstDay,
   skSwitch,
 } from './consult-extra.js';
-import { saleOf as slipSaleOf } from './slip-fields.js';
+import { saleOf as slipSaleOf, wordsLeft, wordsOf } from './slip-fields.js';
 import { slipPanel, slipClear, slipSaleChanged, slipBusy, slipAgency, slipLeaveOk } from './view-slip.js';
 import { priceBox, boxInput } from './price-box.js';
+import { kstDate } from './forms-print.js';
 
 /** 상담 상태: 모듈 안에 둬서 다른 탭에 갔다 와도 이어져요. 새로 고침(F5)하면 새 상담이에요. */
 let S = null;
@@ -320,12 +321,13 @@ function build(root, ctx, D, banner) {
   let preCutOn = false;
   /**
    * 판매구분을 바꾸기 바로 전 상담(전체 점검 2차 CONSULT-7): 잘못 눌렀다가 바로 돌아오면 그대로 되살려요.
-   * 다른 칸을 바꾸거나 새 상담 · 이어서 · 불러오기 · 3사 비교 줄 · 용량 단추로 상담이 바뀌면 버려요.
+   * 다른 칸을 바꾸거나 새 상담 · 이어서 · 불러오기 · 3사 비교 줄 · 용량 단추로 상담이 바뀌거나 손님이 바뀔 수 있으면(forget) 버려요.
    */
   let skMem = null;
   /**
    * 3사 비교에서 기변 손님에게 다른 통신사 줄을 눌러 유형이 이동으로 바뀌기 전의 통신사(설치 전 점검 PCCONSULT-10). 표에서 이 통신사로
-   * 바로 돌아오면 유형도 기변으로 되돌려요. `skMem`처럼 다른 칸을 바꾸거나 상담이 바뀌면 버려요.
+   * 돌아오면 유형도 기변으로 되돌려요. 거기서 요금제 · 보험 · 색상 · 용량을 바꿔 보는 것은 견주는 중이라 그대로 기억해요(앱과 같아요).
+   * 판매구분 · 통신사 · 유형 · 단말을 손으로 바꾸거나 새 상담 · 이어서 · 불러오기거나 손님이 바뀔 수 있으면(forget) 버려요.
    */
   let chgCar = null;
 
@@ -452,14 +454,14 @@ function build(root, ctx, D, banner) {
   }
   /** 칸 하나가 바뀜. 계산 파일이 준 안내 글(없으면 빈 글)을 돌려줘요. */
   function change(id, value) {
+    if (['sk', 'car', 'typ', 'devq'].includes(id)) chgCar = null;
     if (PLAIN.includes(id)) {
-      skMem = chgCar = null;
+      skMem = null;
       S[id] = id === 'inetXFee' || id === 'tvXFee' ? calc.unum(value) : value;
     } else {
       const was = devWas();
       const r = id === 'sk' ? skSwitch(D, S, skMem, value) : calc.apply(D, S, id, value);
       skMem = id === 'sk' ? r.mem : null;
-      chgCar = null;
       S = r.S;
       // 되살린 상담은 색상도 누르기 전 그대로예요(색상 목록을 아직 몰라도 지우지 않아요).
       if (!r.back) colorFix(was);
@@ -1206,7 +1208,7 @@ function build(root, ctx, D, banner) {
   /** [견적 복사]·[담기]의 글(현금이면 ①·②에 현금가). */
   function copyText() {
     // 공시지원금을 손으로 고쳤으면 '직접 입력'이라고 적어요(전체 점검 CONSULT-15).
-    return estimateClip(estimateSup(estimateCash(calc.estimateText(D, S, lastQW), lastQW, S.mode), supEdit(S, lastQW)));
+    return estimateClip(estimateSup(estimateSides(estimateCash(calc.estimateText(D, S, lastQW), lastQW, S.mode), lastQW, S.mode), supEdit(S, lastQW)));
   }
 
   // ---------- [담기] 묶음(화면 U2): 이 탭에만, 20줄까지 ----------
@@ -1389,7 +1391,7 @@ function build(root, ctx, D, banner) {
   /** 용량 단추: 고른 요금제 · 보험 · 손으로 넣은 추가지원금 · 카드가는 그대로 두고 용량만 바꿔요(전체 점검 CONSULT-6). */
   function capPick(v) {
     const was = devWas();
-    skMem = chgCar = null;
+    skMem = null;
     const r = capSwitch(D, S, v);
     S = r.S;
     colorFix(was);
@@ -1746,7 +1748,7 @@ function build(root, ctx, D, banner) {
 
   /** 바뀐 뒤 한 번(약속 5-2의 차례): 금액 → 변경 계획 → 칸 상태 → 칸 맞추기 → 결과. */
   function draw() {
-    const today = todayKst(Date.now());
+    const today = kstDate();
     const wired = S.mode === 'w';
     const QW = wired ? calc.quoteWired(D, S) : calc.quote(D, S);
     const C = wired ? calc.consultWired(D, S, QW, today) : calc.consult(D, S, QW, today);
@@ -1806,6 +1808,20 @@ function build(root, ctx, D, banner) {
     supEdit: () => (S.dc === '공시' ? supEdit(S, lastQW) : null),
     // 유선 추가판매 글: 접수 몸에 칸이 없어 특이사항 맨 앞에 붙여 보내요(설치 전 점검 PCSLIP-2).
     wextra: () => (lastQW && lastQW.cur && lastQW.cur.wextra) || '',
+    // 지금 적힌 변경판매 · 추가판매 글: 판매구분을 바꿔 안 보이는 칸도 줘요(접수할 때 담아 두고 다음 손님 때 forget으로 돌아와요).
+    words: () => wordsOf(S),
+    // 접수가 들어갔거나 다음 손님이에요([새 손님 접수] · 30분 지우기): 앞 손님이 기변이었다는 기억 · 판매구분 되돌리기를 버려요. 앞 손님 접수 때의
+    // 약속 글이 칸에 그대로면 비우고, 접수 칸에 보일 알림 줄을 돌려줘요(설치 전 점검 PCCONSULT-10 · HANDSELL-2 다시 검토).
+    forget: words => {
+      skMem = chgCar = null;
+      const left = wordsLeft(S, words);
+      if (!left) return '';
+      Object.assign(S, left.blank);
+      // 커서가 있는 글 칸은 그리기가 건드리지 않아서 여기서 비워요.
+      for (const id of left.ids) els[id].value = '';
+      draw();
+      return left.note;
+    },
   }));
   /**
    * 판매 ③ 서식지 값의 바탕(지금 견적): {mode, cur, S, D, planRow, card, dev}. 판매구분 기타·유선 기타면 {etc: true},

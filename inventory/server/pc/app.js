@@ -12,7 +12,7 @@ import { VIEWS } from './tabs.js';
 import { renderLogin } from './view-login.js';
 import { slipClear, slipDirty, slipBusy, slipLogoutOk, slipUnsure } from './view-slip.js';
 import { closeSlipDetails } from './view-slips.js';
-import { printLayerClear } from './forms-print.js';
+import { printLayerClear, setServerNow } from './forms-print.js';
 import { priceDraftClear, priceDirty } from './view-price.js';
 import { cartClear, consultClear } from './view-consult.js';
 
@@ -194,6 +194,14 @@ for (const type of ['pointerdown', 'keydown', 'wheel', 'input']) {
   window.addEventListener(type, onActivity, { capture: true, passive: true });
 }
 
+/** 로그인 확인 답이 이보다 오래 걸렸으면(기다리는 사이 PC가 잠듦) 그 답의 시각은 쓰지 않아요. 30초 뒤 다음 답이 맞춰요. */
+const SLOW_MS = 10_000;
+/** 종이 · [상담]의 날짜를 서버 시각에 맞춰요(매장 PC 시계가 틀려도, 설치 전 점검 TIME-1). asked는 물은 때(이 PC 시계)예요. */
+function syncClock(session, asked) {
+  const got = Date.now();
+  if (got - asked < SLOW_MS) setServerNow(session.now, got);
+}
+
 /**
  * 켤 때와 로그인한 뒤: 세션이 있으면 틀, 401이면 로그인 화면. unsure는 다른 탭 로그아웃으로 이 탭을 지우기 전에 읽은 '답을 못 받은
  * 접수가 있었는지'예요: 로그인 화면(401)이나 다시 하는 로그아웃 글에 [내 접수]부터 보라는 말을 붙여요(3차 점검 A7-logout-4 다시 검토).
@@ -207,6 +215,7 @@ async function start(unsure = false) {
     return;
   }
   let session;
+  const asked = Date.now();
   try {
     session = await api('GET', '/session', undefined, { keepScreen: true });
   } catch (e) {
@@ -235,6 +244,7 @@ async function start(unsure = false) {
     logout(IDLE_OUT);
     return;
   }
+  syncClock(session, asked);
   drawFrame(session);
 }
 
@@ -515,6 +525,7 @@ async function tick() {
   }
   // 세션부터 봐요: 줄이 멈춘 PC에서 메뉴 숫자의 답을 기다리느라 여기까지 못 오던 것을 막아요(점검 PCADMIN-2).
   let session;
+  const asked = Date.now();
   try {
     session = await api('GET', '/session', undefined, { timeoutMs: REFRESH_WAIT_MS });
   } catch (e) {
@@ -537,6 +548,7 @@ async function tick() {
   f.endsAt = endsAtLocal(session, Date.now());
   f.off = false;
   f.okAt = Date.now();
+  syncClock(session, asked);
   drawNotices(noticesOf(f));
   refreshCounts();
   if (LIST_TABS.has(f.current.tab) && f.current.batchId === null && !busyEditing()) route(true);

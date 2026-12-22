@@ -4,6 +4,7 @@ import { describe, test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import * as calc from '../sales-calc.js';
+import { NOTES } from '../consult-fields.js';
 
 const G = JSON.parse(fs.readFileSync(new URL('./sales-golden.json', import.meta.url), 'utf8'));
 const FX = JSON.parse(fs.readFileSync(new URL('./sales-fixture.json', import.meta.url), 'utf8'));
@@ -1238,6 +1239,34 @@ describe('quoteWired', () => {
     assert.equal(W.cur.wextra, '공유기');
     assert.equal(W.cur.dev, '인터넷+TV+기타');
   });
+  // 설치 전 점검 HANDSELL-3: '기타' 통신사는 상품이 자료에 없어 이름 · 요금을 손으로 적어요. 변경 계획 표가 자료에서만 찾아 '변경 후'가 0원이었어요.
+  test('기타 통신사의 월 요금 표: 아무것도 안 바꾸면 변경 후도 같은 금액, 적은 이름 · 요금이 그대로 나와요', () => {
+    const c = caseIn('w_etc');
+    const { snap, admin } = dataFor(c);
+    const D = calc.prepare(snap, admin);
+    const S = calc.settle(D, startS(c));
+    const today = '2026-12-16';
+    const plan = () => calc.consultWired(D, S, calc.quoteWired(D, S), today);
+    assert.equal(calc.quoteWired(D, S).cur.total, 36000);
+    const C = plan();
+    assert.deepEqual(C.tot, [36000, 36000]);
+    assert.deepEqual(C.rows, [
+      ['인터넷', [25000, 25000], [S.inetX, null]],
+      ['TV1', [11000, 11000], [S.tvX, null]],
+    ]);
+    assert.deepEqual([C.dates, C.warn], [[], []]);
+    // 추가판매 월 요금 · 해지 계획은 기타에서도 그대로예요(표를 숨기지 않아요).
+    Object.assign(S, { wx: '공유기', chWxFee: 3000 });
+    assert.deepEqual(plan().tot, [39000, 39000]);
+    S.chWx = true;
+    const X = plan();
+    assert.deepEqual(X.tot, [39000, 36000]);
+    assert.deepEqual(X.rows[2], ['추가판매', [3000, 0], ['공유기', '해지']]);
+    // TV 없이 인터넷만 적었으면 TV 줄은 없어요.
+    Object.assign(S, { wx: '', chWxFee: 0, chWx: false, tvX: '', tvXFee: 0 });
+    const I = plan();
+    assert.deepEqual([I.tot, I.rows.map(r => r[0])], [[25000, 25000], ['인터넷']]);
+  });
   test('아무것도 안 골랐으면 null, 모바일이면 null', () => {
     const e = play(caseIn('w_wcar'));
     assert.equal(calc.quoteWired(e.D, e.S), null);
@@ -1313,6 +1342,8 @@ function fresh(over, steps, admin) {
   return { D, S, QW, F: calc.form(D, S, QW, TODAY) };
 }
 const MOB = { devc: 'SM-S931N' };
+/* 안내 글이 붙는 칸(화면이 쓰는 표 NOTES 그대로) */
+const noteField = note => Object.keys(NOTES).find(k => NOTES[k] === note);
 describe('form', () => {
   test('모양: 칸마다 show·off는 참/거짓, value가 있고, opts = choices, note 여덟 칸은 글', () => {
     const { D, S, QW } = fresh(MOB);
@@ -1481,6 +1512,7 @@ describe('form', () => {
     const two = fresh({ mode: 'w', wcar: 'SKB', inet: 'skb-i500', comb: '온가족할인' }).F;
     assert.equal(two.show.combC, true);
     assert.equal(two.note.combNote, '조건을 골라야 할인이 계산되고 접수돼요 (2가지)');
+    assert.equal(two.show[noteField('combNote')], true, '그 안내가 붙은 칸이 보여야 읽을 수 있어요(설치 전 점검 HANDSELL-5)');
     const w = fresh({ mode: 'w', wcar: 'SKB', inet: 'skb-i500' });
     assert.equal(w.F.value.typ, '단품');
     for (const k of ['chWxFee', 'chWx', 'chWdX']) assert.equal(w.F.show[k], false, k);
@@ -1511,7 +1543,9 @@ describe('form', () => {
   });
   test('결합 목록이 비면 안내 (기타 통신사는 빼고)', () => {
     const none = Object.assign({}, FX.admin, { combos: [] });
-    assert.equal(fresh({ mode: 'w', wcar: 'SKB', inet: 'skb-i500' }, [], none).F.note.combNote, '결합 목록이 비어 있어요. 관리 화면 [결합]이나 관리 시트 결합 탭에 넣어 주세요');
+    const empty = fresh({ mode: 'w', wcar: 'SKB', inet: 'skb-i500' }, [], none).F;
+    assert.equal(empty.note.combNote, '결합 목록이 비어 있어요. 관리 화면 [결합]이나 관리 시트 결합 탭에 넣어 주세요');
+    assert.equal(empty.show[noteField('combNote')], true, '설치한 날처럼 결합 표가 빈 때도 안내가 보여요');
     assert.equal(fresh({ mode: 'w', wcar: 'ETC' }, [], none).F.note.combNote, '');
     assert.equal(fresh(MOB, [], none).F.note.csCombNote, '결합 목록이 비어 있어요 (관리 시트 결합 탭)');
   });
