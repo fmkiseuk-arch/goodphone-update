@@ -6,6 +6,7 @@ use goodphone_client::extra::kakao_header;
 use goodphone_client::ids::uuid_v4;
 use goodphone_client::outbox::State;
 use goodphone_client::session::{kst_date, kst_md_hm, LoginOutcome};
+use goodphone_client::{build_domain, BUILD_URL};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use support::app::{device_key, direct, draft_with, galaxy, jpeg, logged_in, me_value, received, stub_core, supplier_id};
@@ -87,7 +88,9 @@ fn address_change_keeps_everything() {
 
     let e = core.set_address("http://127.0.0.1:1").unwrap_err();
     assert_eq!(e.code, "bad_address");
-    assert_eq!(e.message, "우리 재고 서버 주소가 아니에요(https://inv….<도메인>만 돼요)");
+    // TEXT-7: 어떻게 넣는지 이 앱에 든 진짜 주소로 보여 줘요('<도메인>' 같은 빈칸 표시가 아니라).
+    assert_eq!(e.message, format!("우리 재고 서버 주소가 아니에요. {BUILD_URL} 처럼 넣거나 PC [설정 → ⑦ 앱 주소]의 QR을 찍어 주세요"));
+    assert!(e.message.contains(build_domain()) && !e.message.contains('<'), "{}", e.message);
     assert_eq!(core.store().local().base_url, base_before);
 
     let s = Stub::start(vec![Reply::text(200, "text/html", "<html>wifi</html>")]);

@@ -2,7 +2,7 @@
 mod support;
 
 use goodphone_client::http::{Api, Key, Sort, Timeouts};
-use goodphone_client::outbox::State;
+use goodphone_client::outbox::{FixAction, State};
 use goodphone_client::session::{AppCore, LoginOutcome};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -329,6 +329,123 @@ fn typed_phone_registers_after_a_round_with_its_photo() {
     assert_eq!(item.state, State::Received, "fix: {:?}", item.fix);
     let units = item.body["units"].as_array().unwrap();
     assert_eq!((units.len(), units[0]["photos"].as_array().unwrap().len()), (1, 1));
+}
+
+/// NEWEYE-4: 저장 공간이 모자라 라벨 사진을 못 베꼈을 때. 손으로 넣은 번호는 맞춰 볼 것이 그 사진뿐이라 등록을 멈추고 초안을 그대로 둬요.
+/// 찍은 번호는 사진 없이 등록하고 사진이 빠진 폰 수를 화면에 줘요. 전에는 둘 다 말없이 사진 없이 등록됐어요.
+#[test]
+fn register_tells_when_a_label_photo_cannot_be_copied() {
+    let s = Stub::with_fallback(vec![], Reply::json(500, json!({"error":{"code":"internal","message":"m"}})));
+    let t = TempDir::new();
+    let scans = TempDir::new();
+    let core = stub_core(&s.base(), t.path(), "staff");
+    let with_photo = |mut p: Value, name: &str, seed: u8| {
+        p["photo"] = json!(jpeg(scans.path(), name, seed).to_string_lossy());
+        p
+    };
+    let typed = json!({"brand":"아이폰","number":"TESTSN0051","source":"직접"});
+    let retyped: BTreeMap<String, String> = [("TESTSN0051".to_string(), "TESTSN0051".to_string())].into();
+    let draft_file = || std::fs::read(t.path().join("draft.json")).unwrap();
+    // 사진 폴더 자리에 파일이 있어서 사본을 못 만들어요(꽉 찬 폰처럼 쓰기가 실패해요. 초안 · 보내기 대기는 써져요).
+    let photos = t.path().join("photos");
+    std::fs::write(&photos, b"x").unwrap();
+    draft_with(&core, vec![with_photo(galaxy("0000051"), "label-51.jpg", 1), with_photo(typed, "label-TESTSN0051.jpg", 2)], Some(7));
+    let before = draft_file();
+    let e = core.register(&retyped).expect_err("손으로 넣은 번호의 사진을 못 베끼면 막혀야 해요");
+    assert_eq!((e.code.as_str(), e.message.as_str()), ("storage", "폰에 저장하지 못했어요. 저장 공간을 확인해 주세요"));
+    // 라벨 사진 파일이 사진이 아니면 그 번호를 알려 줘요.
+    std::fs::write(scans.path().join("label-TESTSN0051.jpg"), b"not a photo").unwrap();
+    let e = core.register(&retyped).expect_err("손으로 넣은 번호의 사진을 못 읽으면 막혀야 해요");
+    assert_eq!((e.code.as_str(), e.numbers), ("manual_photo", vec!["TESTSN0051".to_string()]));
+    assert_eq!(draft_file(), before, "막힌 등록이 초안을 바꿨어요");
+    assert!(core.items().is_empty() && s.seen().is_empty(), "막힌 등록을 보내기 대기에 넣거나 보냈어요");
+    // 저장 공간을 비우고 다시 누르면 사진과 같이 등록돼요.
+    std::fs::remove_file(&photos).unwrap();
+    jpeg(scans.path(), "label-TESTSN0051.jpg", 2);
+    let item = core.register(&retyped).expect("등록");
+    assert_eq!((item.photos.len(), &core.row_view(&item)["photos_lost"]), (2, &json!(0)));
+
+    // 찍은 번호만 있으면 등록돼요. 사본을 못 만들었거나(52) 사진 파일이 그사이 없어진(53) 폰은 세고, 처음부터 사진이 없던 폰(54)은 세지 않아요.
+    std::fs::remove_dir_all(&photos).unwrap();
+    std::fs::write(&photos, b"x").unwrap();
+    let scanned = vec![with_photo(galaxy("0000052"), "label-52.jpg", 3), with_photo(galaxy("0000053"), "label-53.jpg", 4), galaxy("0000054")];
+    draft_with(&core, scanned, Some(7));
+    std::fs::remove_file(scans.path().join("label-53.jpg")).unwrap();
+    let item = core.register(&none()).expect("찍은 번호는 사진을 못 베껴도 등록돼요");
+    assert!(item.photos.is_empty() && core.draft().is_none());
+    assert!(item.body["units"].as_array().unwrap().iter().all(|u| u["photos"] == json!([])), "{}", item.body["units"]);
+    let sent = s.seen().pop().expect("서버에 보내요").json();
+    assert_eq!((&sent["batch_id"], sent["units"].as_array().unwrap().len()), (&json!(item.batch_id), 3));
+    assert_eq!(core.row_view(&core.item(&item.batch_id).unwrap())["photos_lost"], 2);
+}
+
+// NEWEYE-4 검토: 막힌 [등록]은 그때까지 만든 사진 사본도 치워요(어느 묶음 · 초안도 모르는 사본은 지워 줄 곳이 없어서, 앱을 지울 때까지 폰의 자리를
+// 차지해요). 되돌린 초안과 보내기 대기의 다른 묶음이 쓰는 사본은 그대로 둬요.
+#[test]
+fn refused_register_leaves_no_orphan_copies() {
+    let s = Stub::with_fallback(vec![], Reply::json(500, json!({"error":{"code":"internal","message":"m"}})));
+    let t = TempDir::new();
+    let scans = TempDir::new();
+    let core = stub_core(&s.base(), t.path(), "staff");
+    let with_photo = |mut p: Value, name: &str, seed: u8| {
+        p["photo"] = json!(jpeg(scans.path(), name, seed).to_string_lossy());
+        p
+    };
+    let by_hand = |n: &str, seed: u8| with_photo(json!({"brand":"아이폰","number":n,"source":"직접"}), &format!("label-{n}.jpg"), seed);
+    let not_a_photo = |n: &str| std::fs::write(scans.path().join(format!("label-{n}.jpg")), b"not a photo").unwrap();
+    let retyped: BTreeMap<String, String> = ["TESTSN0061", "TESTSN0063", "TESTSN0065"].iter().map(|n| (n.to_string(), n.to_string())).collect();
+    let copies = || {
+        let dir = std::fs::read_dir(t.path().join("photos")).unwrap();
+        let mut names: Vec<String> = dir.map(|f| f.unwrap().file_name().to_string_lossy().into_owned()).collect();
+        names.sort();
+        names
+    };
+    let draft_file = || std::fs::read(t.path().join("draft.json")).unwrap();
+
+    // 찍은 폰 두 대의 사본을 만든 뒤에, 손으로 넣은 번호의 라벨 사진이 사진이 아니라서 막혀요.
+    draft_with(&core, vec![with_photo(galaxy("0000061"), "label-61.jpg", 1), with_photo(galaxy("0000062"), "label-62.jpg", 2), by_hand("TESTSN0061", 3)], Some(7));
+    not_a_photo("TESTSN0061");
+    let before = draft_file();
+    let e = core.register(&retyped).expect_err("손으로 넣은 번호의 사진을 못 읽으면 막혀야 해요");
+    assert_eq!((e.code.as_str(), e.numbers), ("manual_photo", vec!["TESTSN0061".to_string()]));
+    assert_eq!(copies(), Vec::<String>::new(), "손 번호 때문에 막힌 등록이 사진 사본을 남겼어요");
+    // 사본은 다 만들었는데 보내기 대기에 저장하지 못해도(그 폴더 자리에 파일이 있어요) 같아요.
+    jpeg(scans.path(), "label-TESTSN0061.jpg", 3);
+    let outbox = t.path().join("outbox");
+    let _ = std::fs::remove_dir(&outbox);
+    std::fs::write(&outbox, b"x").unwrap();
+    assert_eq!(core.register(&retyped).expect_err("보내기 대기에 저장하지 못하면 막혀야 해요").code, "storage");
+    assert_eq!(copies(), Vec::<String>::new(), "저장하지 못한 등록이 사진 사본을 남겼어요");
+    assert_eq!(draft_file(), before, "막힌 등록이 초안을 바꿨어요");
+    std::fs::remove_file(&outbox).unwrap();
+    let waiting = core.register(&retyped).expect("등록");
+    assert_eq!((waiting.photos.len(), copies().len()), (3, 3));
+
+    // 거절돼 초안으로 되돌린 입고(사진은 사본뿐이에요)에 세 대를 더 찍어요: 새 사진(64), 보내기 대기의 묶음과 같은 사진(65), 라벨이 사진이 아닌
+    // 손 번호. 막히면 새로 만든 64의 사본만 치워요.
+    s.push(Reply::json(400, json!({"error":{"code":"bad_request","message":"m","field":"place_id"}})));
+    draft_with(&core, vec![with_photo(galaxy("0000063"), "label-63.jpg", 4), by_hand("TESTSN0063", 5)], Some(7));
+    let refused = core.register(&retyped).expect("등록");
+    assert_eq!(refused.state, State::NeedsFix);
+    core.fix(&refused.batch_id, FixAction::BackToDraft).expect("초안으로 되돌리기");
+    core.draft_begin_scan("SKT").unwrap();
+    let more = vec![with_photo(galaxy("0000064"), "label-64.jpg", 6), with_photo(galaxy("0000065"), "label-65.jpg", 1), by_hand("TESTSN0065", 7)];
+    core.draft_attach(json!({ "phones": more })).unwrap();
+    not_a_photo("TESTSN0065");
+    let mut d = core.draft().unwrap();
+    d.declared_count = Some(5);
+    core.draft_save(&d).unwrap();
+    let (before, kept) = (draft_file(), copies());
+    assert_eq!(kept.len(), 5);
+    let e = core.register(&retyped).expect_err("손으로 넣은 번호의 사진을 못 읽으면 막혀야 해요");
+    assert_eq!((e.code.as_str(), e.numbers), ("manual_photo", vec!["TESTSN0065".to_string()]));
+    assert_eq!(copies(), kept, "새 사본만 치워야 해요");
+    assert_eq!(draft_file(), before, "막힌 등록이 초안을 바꿨어요");
+    // 라벨을 다시 찍고 누르면 다섯 대가 모두 사진과 같이 등록돼요.
+    jpeg(scans.path(), "label-TESTSN0065.jpg", 7);
+    let item = core.register(&retyped).expect("등록");
+    assert_eq!((item.photos.len(), item.photos_lost), (5, 0));
+    assert!(item.photos.iter().chain(&waiting.photos).all(|p| core.store().photo_path(&p.sha256).is_file()), "보낼 사진의 사본이 없어요");
 }
 
 #[test]

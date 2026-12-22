@@ -622,12 +622,13 @@ export function redrawIntake() {
   redrawStep3();
 }
 
-/** [등록]의 결과 한 줄. 앱이 옛 판이라 서버가 안 받으면 연결돼도 못 보내요(APPSTOCK-9). */
+/** [등록]의 결과 한 줄. 앱이 옛 판이라 서버가 안 받으면 연결돼도 못 보내요(APPSTOCK-9). 라벨 사진이 빠진 폰이 있으면 뒤에 붙여요(NEWEYE-4). */
 function doneText(row) {
-  if (row.state === 'received') return `등록했어요 · 확인 대기 ${row.units}대`;
-  if (row.state === 'needs_fix') return `서버가 받지 않았어요. 고칠 것이 있어요: ${(row.fix && row.fix.message) || ''} · [보내기 대기]에서 고쳐 주세요`;
-  if (app.status && app.status.update_needed) return '보내기 대기에 넣었어요. 앱을 업데이트하면 보내요';
-  return '보내기 대기에 넣었어요. 연결되면 저절로 보내요';
+  const lost = row.photos_lost ? ` · ${row.photos_lost}대는 라벨 사진이 빠졌어요(폰에서 읽거나 저장하지 못했어요). 저장 공간을 확인해 주세요` : '';
+  if (row.state === 'received') return `등록했어요 · 확인 대기 ${row.units}대${lost}`;
+  if (row.state === 'needs_fix') return `서버가 받지 않았어요. 고칠 것이 있어요: ${(row.fix && row.fix.message) || ''} · [보내기 대기]에서 고쳐 주세요${lost}`;
+  if (app.status && app.status.update_needed) return `보내기 대기에 넣었어요. 앱을 업데이트하면 보내요${lost}`;
+  return `보내기 대기에 넣었어요. 연결되면 저절로 보내요${lost}`;
 }
 
 /**

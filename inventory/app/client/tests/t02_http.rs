@@ -151,13 +151,28 @@ fn shown_keeps_server_text() {
     assert_eq!(sh.retry_after_s, Some(540));
     let closed = api(&closed_base());
     assert_eq!(shown(&closed.get("/api/v1/hello", None)).code, "offline");
-    let (_s, a) = one(Reply::text(403, "text/html", "<html></html>"));
+    // 와이파이 로그인 쪽(200 HTML · 다른 데로 보내기)은 와이파이 글이에요.
+    for wifi in [Reply::text(200, "text/html", "<html>wifi login</html>"), Reply::text(302, "text/html", "").header("Location", "https://login.example.com")] {
+        let (_s, a) = one(wifi);
+        let sh = shown(&a.get("/api/v1/me", None));
+        assert_eq!(sh.code, "not_json");
+        assert_eq!(sh.message, NOT_JSON_MESSAGE);
+    }
+    // CFREAL-5: 클라우드플레어가 앱을 막은 쪽(403 · 429 HTML)은 와이파이 탓이 아니에요. 매장마다 와이파이를 보지 말고 관리자에게 알리라고 해요.
+    // 코드는 그대로 `not_json`이고, 묶음은 그대로 보내는 중이에요(풀리면 저절로 가요).
+    for status in [403, 429] {
+        let page = Reply::text(status, "text/html; charset=UTF-8", "<html>Just a moment...</html>");
+        let (_s, a) = one(page.header("cf-mitigated", "challenge").header("Server", "cloudflare"));
+        let ans = a.post("/api/v1/batches", None, &json!({ "batch_id": B }), false);
+        let sh = shown(&ans);
+        assert_eq!(sh.code, "not_json", "{status}");
+        assert_eq!(sh.message, "서버 앞의 클라우드플레어가 앱을 막았어요. 와이파이 문제가 아니에요. 관리자에게 알려 주세요", "{status}");
+        assert_eq!(sort_batch(&ans, B), Sort::Sending, "{status}");
+    }
+    // 우리 서버가 JSON으로 준 403은 서버 글 그대로예요.
+    let (_s, a) = one(Reply::json(403, json!({"error":{"code":"forbidden","message":"볼 수 없어요"}})));
     let sh = shown(&a.get("/api/v1/me", None));
-    assert_eq!(sh.code, "not_json");
-    assert_eq!(sh.message, NOT_JSON_MESSAGE);
-    // 와이파이 로그인 쪽(200 HTML)도 그 글 그대로예요.
-    let (_s, a) = one(Reply::text(200, "text/html", "<html>wifi login</html>"));
-    assert_eq!(shown(&a.get("/api/v1/me", None)).message, NOT_JSON_MESSAGE);
+    assert_eq!((sh.code.as_str(), sh.message.as_str()), ("forbidden", "볼 수 없어요"));
     // APPSALES-5: 서버 PC가 꺼졌거나 다시 켜지는 중이면 터널이 HTML 오류 쪽(502·530)을 줘요. 와이파이가 아니라 서버 PC를 보라고 해요.
     // 코드는 그대로 `not_json`이에요(화면이 '받았는지 모름'으로 다뤄요).
     for status in [500, 502, 503, 530] {

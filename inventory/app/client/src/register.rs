@@ -33,6 +33,8 @@ fn refuse(code: &str, message: &str) -> Refused {
 
 const WARN_CLOCK_IN: &str = "출근을 찍었는지 확인해 주세요";
 
+const STORAGE: &str = "폰에 저장하지 못했어요. 저장 공간을 확인해 주세요";
+
 /// 라벨 사진이 없는 손으로 넣은 번호: 같은 번호를 사진과 같이 한 번 더 넣으면 그 사진이 붙어요(`Draft::attach`).
 const MANUAL_PHOTO: &str = "손으로 넣은 번호는 라벨 사진이 있어야 해요. [← 2/3으로] → [더 찍기] → 라벨을 네모에 맞추고 [직접 넣기]로 같은 번호를 한 번 더 넣어 주세요";
 
@@ -182,6 +184,7 @@ impl AppCore {
 
         // 사진 사본과 폰마다의 칸.
         let mut held: Vec<HeldPhoto> = Vec::new();
+        let mut photos_lost = 0;
         let mut snap = d.clone();
         snap.photo_kinds.clear();
         let mut units = Vec::with_capacity(d.phones.len());
@@ -190,10 +193,23 @@ impl AppCore {
             let mut copied = None;
             if let Some((path, kind, copy)) = self.photo_of(&d, p) {
                 // 되돌린 초안의 사본은 이미 그 자리에 있어요(다시 만들지 않아요). 찍은 사진은 사본을 만들어요.
-                let sha = match copy {
-                    Some(sha) => Path::new(path).is_file().then_some(sha),
-                    None => self.store().put_photo(Path::new(path)).ok().flatten(),
+                let made = match copy {
+                    Some(sha) => Ok(Path::new(path).is_file().then_some(sha)),
+                    None => self.store().put_photo(Path::new(path)),
                 };
+                // NEWEYE-4: 손으로 넣은 번호는 맞춰 볼 것이 이 사진뿐이라, 사본을 못 만들면 등록하지 않고 초안을 그대로 둬요.
+                // 찍은 번호는 사진 없이 등록하고, 사진이 빠진 폰 수를 결과 글이 알려요.
+                if is_manual(&p.phone.source) && !matches!(made, Ok(Some(_))) {
+                    self.drop_copies(&held);
+                    return Err(match made {
+                        Ok(_) => Refused { numbers: vec![p.phone.number.clone()], ..refuse("manual_photo", MANUAL_PHOTO) },
+                        Err(_) => refuse("storage", STORAGE),
+                    });
+                }
+                let sha = made.ok().flatten();
+                if sha.is_none() {
+                    photos_lost += 1;
+                }
                 if let Some(sha) = sha {
                     photos.push(json!({"sha256": sha, "kind": kind}));
                     if !held.iter().any(|h| h.sha256 == sha) {
@@ -240,19 +256,32 @@ impl AppCore {
             shared,
             state: State::Sending,
             photos: held,
+            photos_lost,
             created_at: now,
             draft: Some(snap),
             ..Item::default()
         };
-        let save_err = |_| refuse("storage", "폰에 저장하지 못했어요. 저장 공간을 확인해 주세요");
         self.store()
             .update_if::<Item>(&item_name(&d.batch_id), |cur| match cur {
                 Some(_) => None,
                 None => Some(item.clone()),
             })
-            .map_err(save_err)?;
+            .map_err(|_| {
+                self.drop_copies(&item.photos);
+                refuse("storage", STORAGE)
+            })?;
         let _ = self.store().remove_if::<Draft>("draft.json", |x| x.batch_id == d.batch_id);
         Ok(item)
+    }
+
+    /// 막힌 [등록]이 만든 사진 사본을 치워요(되돌린 초안과 다른 묶음이 쓰는 사본은 남겨요). `intake_lock`을 잡은 채로 불러요: 그 잠금을 또 잡는
+    /// `drop_orphan_photos`는 여기서 부르면 멈춰요.
+    fn drop_copies(&self, held: &[HeldPhoto]) {
+        for h in held {
+            if !self.photo_in_use(&h.sha256, None) {
+                self.store().drop_photo(&h.sha256);
+            }
+        }
     }
 
     /// 한 번만 띄울 경고: 묶음이 보내는 중으로 남았고 오늘 출근 기록이 없으면 "출근을 찍었는지 확인해 주세요".

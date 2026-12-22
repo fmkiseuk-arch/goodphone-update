@@ -56,16 +56,42 @@ fn address_rule_from_contract() {
     assert_eq!(address_ok("https://inv.example.com", d), Some("https://inv.example.com".into()));
     assert_eq!(address_ok("https://inv2.example.com", d), Some("https://inv2.example.com".into()));
     assert_eq!(address_ok("  HTTPS://INV.Example.com ", d), Some("https://inv.example.com".into()));
+    // TEXT-7: 카톡이나 브라우저에서 복사하면 끝에 '/'나 '/pc'가 붙거나 'https://'가 빠져요. 그 뒤는 잘라 내고 서버 이름만 저장해요.
+    for same in [
+        "https://inv.example.com/",
+        "https://inv.example.com/pc",
+        "https://inv.example.com/pc/#stock",
+        "https://inv.example.com?x=1",
+        "https://inv.example.com#top",
+        "inv.example.com",
+        "INV.example.com/pc",
+    ] {
+        assert_eq!(address_ok(same, d), Some("https://inv.example.com".into()), "{same}를 받아야 해요");
+    }
     for bad in [
         "http://inv.example.com",
+        "http://inv.example.com/pc",
+        "ftp://inv.example.com",
+        "https://https://inv.example.com",
         "https://inv.example.com:8443",
-        "https://inv.example.com/x",
+        "inv.example.com:8443/",
         "https://inv.example.com.evil.test",
+        "https://inv.example.com.evil.test/",
         "https://inv.evil.test",
+        "https://inv.evil.test/.example.com",
+        "https://evil.test/.example.com",
+        "https://evil.test/inv.example.com",
+        "https://inv.evil.test?.example.com",
+        "https://inv.evil.test#.example.com",
+        "https://inv.evil.test\\.example.com",
         "https://xinv.example.com",
         "https://a.inv.example.com",
         "https://user@inv.example.com",
-        "https://inv.example.com?x=1",
+        "https://inv@evil.test/.example.com",
+        "https://inv.example.com@evil.test",
+        "https:///inv.example.com",
+        "example.com",
+        "/pc",
         "",
     ] {
         assert_eq!(address_ok(bad, d), None, "{bad}를 받으면 안 돼요");

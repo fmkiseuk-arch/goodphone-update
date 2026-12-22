@@ -5,7 +5,7 @@ use crate::http::{shown, Api, Key, Shown};
 use crate::outbox::{source_of, RowKind, State};
 use crate::session::{batch_ended, hello_ok, kst_date, kst_md_hm, AppCore, Work};
 use crate::text::normalize_number;
-use crate::{build_domain, APP_VERSION};
+use crate::{build_domain, APP_VERSION, BUILD_URL};
 use goodphone_core::{analyze_live, share_text, Listed};
 use serde_json::{json, Value};
 
@@ -195,7 +195,10 @@ impl AppCore {
     pub fn set_address(&self, input: &str) -> Result<String, Shown> {
         match address_ok(input, build_domain()) {
             Some(url) => self.set_address_to(&url),
-            None => Err(Shown::new("bad_address", "우리 재고 서버 주소가 아니에요(https://inv….<도메인>만 돼요)")),
+            None => Err(Shown::new(
+                "bad_address",
+                &format!("우리 재고 서버 주소가 아니에요. {BUILD_URL} 처럼 넣거나 PC [설정 → ⑦ 앱 주소]의 QR을 찍어 주세요"),
+            )),
         }
     }
 

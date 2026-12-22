@@ -233,6 +233,8 @@ pub struct Item {
     pub hold: Option<Hold>,
     pub fix: Option<Fix>,
     pub photos: Vec<HeldPhoto>,
+    /// [등록] 때 사본을 만들지 못해 라벨 사진이 빠진 폰 수(찍은 번호만. 결과 글이 알려요).
+    pub photos_lost: u32,
     pub answer: Option<Value>,
     pub created_at: i64,
     pub received_at: Option<i64>,
@@ -597,6 +599,7 @@ impl AppCore {
             // [버리기]를 물을 때 '서버에 이미 갔을 수도 있어요'를 붙여요.
             "maybe_on_pc": it.state == State::Sending || it.maybe_saved,
             "units": it.body.get("units").and_then(Value::as_array).map(|a| a.len()).unwrap_or(0),
+            "photos_lost": it.photos_lost,
             "supplier": supplier,
             "registered_at": it.body.get("registered_at"),
             // 화면 U4: 그 줄의 때(입고는 등록한 때, 일은 처리한 때)와 모델 요약.
