@@ -2,13 +2,15 @@
 //! 그림 등록 · 새 항목 숨기기 · 켤 때 정리 · 매일 09:15 받기.
 
 use goodphone_server::sales::fetch::{
-    self, req_cards, req_device_info, req_devices, req_plans, req_sups, req_usim, req_wired, Why,
+    self, req_card_info, req_cards, req_device_info, req_devices, req_plans, req_sups, req_usim,
+    req_wired, Why,
 };
 use goodphone_server::sales::web::WebErr;
 use goodphone_server::sales::{store, CARS, WIRED, WTYPES};
 use goodphone_server::testkit::{zn, TestServer, T0};
 use serde_json::{json, Value};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
+use std::ops::Range;
 use std::time::{Duration, Instant};
 
 const BASE: &str = "https://zn.example.com";
@@ -487,6 +489,267 @@ fn failed_plan_list_keeps_previous_support() {
     assert!(!ch.iter().any(|x| x["what"] == "dev_del"), "{ch:?}");
 }
 
+/// 최종 점검 SRVSALES-1: 답은 왔는데 요금제가 하나도 없는 단말(빈 목록 · 오류 글, 둘 다 200)도 못 받은 것으로 봐요. 앞 판
+/// 공시를 쓰고 알리고, 날짜는 처음 받은 날에 머물러요.
+#[test]
+fn empty_plan_answer_keeps_previous_support() {
+    let ts = server(10);
+    let fake = &ts.sales_web;
+    let r1 = fetch(&ts, Why::Daily);
+    let s1 = snap(&ts, r1);
+    let vec_of = |s: &Value, code: &str| -> Value {
+        let car = &s["car"]["SKT"];
+        let devs = car["devs"].as_array().unwrap();
+        let d = devs.iter().find(|d| d[0] == code).expect("단말 줄");
+        car["vecs"][d[5].as_u64().unwrap() as usize].clone()
+    };
+    let plans = |i: usize| req_plans(BASE, "SKT", &zn::idx("SKT", i)).url;
+    ts.clock.add(24 * HOUR);
+    zn::bump_support(fake, BASE, "SKT", 10_000);
+    fake.answer(&plans(4), r#"{"data":[]}"#);
+    fake.answer(&plans(5), r#"{"error":"busy"}"#);
+    let r2 = fetch(&ts, Why::Daily);
+    let row = run_row(&ts, r2);
+    assert_eq!(row["result"], "partial", "{row}");
+    assert!(
+        problems(&row).contains(&"SK 단말 2개 공시 못 받음".to_string()),
+        "{:?}",
+        problems(&row)
+    );
+    let s2 = snap(&ts, r2);
+    assert_eq!(codes(&s2, "SKT"), codes(&s1, "SKT"), "단말 차례 그대로");
+    let day1: Vec<String> = [4, 5]
+        .map(|i| format!("SK {} 공시는 {} 자료예요", zn::code(i), md(&s1["v"])))
+        .to_vec();
+    for i in 0..10 {
+        let (old, new) = (vec_of(&s1, &zn::code(i)), vec_of(&s2, &zn::code(i)));
+        if i == 4 || i == 5 {
+            assert_eq!(new, old, "{i}번: 요금제 없이 온 단말은 앞 판 공시");
+        } else {
+            assert_ne!(new, old, "{i}번: 받은 단말은 새 공시");
+        }
+    }
+    assert_eq!(notes(&s2), day1);
+    // 사흘째에도 그대로면 날짜는 처음 받은 날이에요.
+    ts.clock.add(24 * HOUR);
+    let s3 = snap(&ts, fetch(&ts, Why::Daily));
+    assert_eq!(notes(&s3), day1);
+    assert_eq!(vec_of(&s3, &zn::code(4)), vec_of(&s1, &zn::code(4)));
+    // 나흘째에 다시 제대로 오면 새 공시이고 알림도 없어요.
+    ts.clock.add(24 * HOUR);
+    zn::world_car(fake, BASE, "SKT", 10);
+    zn::bump_support(fake, BASE, "SKT", 20_000);
+    let r4 = fetch(&ts, Why::Daily);
+    assert_eq!(run_row(&ts, r4)["result"], "ok");
+    let s4 = snap(&ts, r4);
+    assert_eq!(notes(&s4), Vec::<String>::new());
+    assert_ne!(vec_of(&s4, &zn::code(4)), vec_of(&s1, &zn::code(4)));
+}
+
+/// 최종 점검 SRVSALES-1: 앞 판에 없던 새 단말이 요금제 없이 오면 못 받은 것이 아니라 아직 없는 거예요(빈 채로 두고
+/// 문제로 세지 않아요).
+#[test]
+fn empty_plan_answer_of_new_phone_stays_empty() {
+    let ts = server(10);
+    let fake = &ts.sales_web;
+    fetch(&ts, Why::Daily);
+    ts.clock.add(24 * HOUR);
+    zn::world_car(fake, BASE, "SKT", 11);
+    fake.answer(
+        &req_plans(BASE, "SKT", &zn::idx("SKT", 10)).url,
+        r#"{"data":[]}"#,
+    );
+    // 이튿날도 사흘째도(앞 판에 빈 줄로 있어도) 그대로예요.
+    for day in 2..=3 {
+        let run = fetch(&ts, Why::Daily);
+        let row = run_row(&ts, run);
+        assert_eq!(row["result"], "ok", "{day}일째 {row}");
+        let s = snap(&ts, run);
+        assert_eq!(notes(&s), Vec::<String>::new());
+        assert_eq!(codes(&s, "SKT").len(), 11);
+        let car = &s["car"]["SKT"];
+        let at = car["devs"][10][5].as_u64().unwrap() as usize;
+        let cells = car["vecs"][at].as_array().unwrap();
+        assert!(cells.iter().all(Value::is_null), "{day}일째 {cells:?}");
+        ts.clock.add(24 * HOUR);
+    }
+}
+
+/// SK `i`번 단말의 요금제 목록 답을 고쳐 다시 등록해요.
+fn edit_plans(ts: &TestServer, i: usize, f: impl FnOnce(&mut Vec<Value>)) {
+    let url = req_plans(BASE, "SKT", &zn::idx("SKT", i)).url;
+    let mut list: Value = serde_json::from_slice(&ts.sales_web.answer_of(&url).unwrap()).unwrap();
+    f(list["data"].as_array_mut().unwrap());
+    ts.sales_web.answer(&url, &list.to_string());
+}
+
+/// SK `i`번 단말의 요금제를 앞에서 `keep`개만 두고, 그 단말들만 쓰는 요금제 `own`(지어낸 번호)을 더해요. 월요금은 다른
+/// 요금제들 사이에 끼는 값이에요.
+fn own_plans(ts: &TestServer, i: usize, keep: usize, own: Range<i64>) {
+    edit_plans(ts, i, |rows| {
+        rows.truncate(keep);
+        rows.extend(own.map(|k| {
+            let sup = 100_000 + k * 100;
+            json!({
+                "plan_idx": k, "plan_name": format!("가상요금제{k}"), "price": 35_000 + k,
+                "data": "1GB", "voice": "기본", "join_yn": "Y",
+                "support_money_mnp": sup, "support_money_change": sup, "support_money": sup,
+            })
+        }));
+    });
+}
+
+/// 그 단말로 고를 수 있는 요금제(공시 칸이 빈칸이 아닌 것): 요금제 번호 → 공시 칸.
+fn choices(s: &Value, car: &str, i: usize) -> BTreeMap<i64, Value> {
+    let c = &s["car"][car];
+    let devs = c["devs"].as_array().unwrap();
+    let d = devs.iter().find(|d| d[0] == zn::code(i)).expect("단말 줄");
+    let vec = c["vecs"][d[5].as_u64().unwrap() as usize]
+        .as_array()
+        .unwrap();
+    let plans = c["plans"].as_array().unwrap();
+    assert_eq!(vec.len(), plans.len(), "공시 칸은 요금제마다 하나예요");
+    let ids = plans.iter().map(|p| p[0].as_i64().unwrap());
+    ids.zip(vec.iter().cloned())
+        .filter(|(_, v)| !v.is_null())
+        .collect()
+}
+
+/// 지금 사이트의 답대로면 나와야 하는 `choices`.
+fn on_site(ts: &TestServer, car: &str, i: usize) -> BTreeMap<i64, Value> {
+    let url = req_plans(BASE, car, &zn::idx(car, i)).url;
+    let list: Value = serde_json::from_slice(&ts.sales_web.answer_of(&url).unwrap()).unwrap();
+    let rows = list["data"].as_array().unwrap();
+    rows.iter()
+        .map(|p| {
+            let won = ["support_money_mnp", "support_money_change", "support_money"]
+                .map(|k| p[k].as_i64().unwrap() / 100);
+            let same = won.iter().all(|x| *x == won[0]);
+            let cell = if same { json!(won[0]) } else { json!(won) };
+            (p["plan_idx"].as_i64().unwrap(), cell)
+        })
+        .collect()
+}
+
+/// `s1` 판의 공시를 쓰는 단말들의 알림 줄.
+fn sup_notes(short: &str, phones: Range<usize>, s1: &Value) -> Vec<String> {
+    phones
+        .map(|i| format!("{short} {} 공시는 {} 자료예요", zn::code(i), md(&s1["v"])))
+        .collect()
+}
+
+/// 최종 점검 SRVSALES-1(검토 반영): 못 받은 단말들만 쓰던 요금제(워치 · 키즈폰 요금제)는 이번 요금제 표에 없어서, 앞 판
+/// 공시를 옮겨도 고를 요금제가 남지 않았어요. 그런데 알림은 '앞 자료예요'였고, 이튿날부터는 앞 판에도 공시가 없어 알림도
+/// 없이 '성공'이었어요. 그런 요금제 줄도 앞 판에서 되살려서, 며칠이 지나도 첫날 그대로 고를 수 있어요.
+#[test]
+fn plans_only_missing_phones_use_stay() {
+    // 끊김도 빈 답도 같아요. 워치 요금제가 많아서 받은 요금제가 앞 판의 절반이 안 되는 날(5개 ← 18개)도요.
+    for (cut, watch) in [(false, 3), (true, 3), (false, 12)] {
+        let ts = server(10);
+        let fake = &ts.sales_web;
+        // 8 · 9번은 워치 요금제만, 7번은 다른 단말도 쓰는 요금제 하나와 자기만의 요금제 하나를 써요.
+        own_plans(&ts, 7, 1, 801..802);
+        own_plans(&ts, 8, 0, 701..701 + watch);
+        own_plans(&ts, 9, 0, 701..701 + watch);
+        let s1 = snap(&ts, fetch(&ts, Why::Daily));
+        let n = s1["car"]["SKT"]["plans"].as_array().unwrap().len();
+        assert_eq!(n as i64, 5 + 1 + watch);
+        let urls = [7, 8, 9].map(|i| req_plans(BASE, "SKT", &zn::idx("SKT", i)).url);
+        let bodies = urls.clone().map(|u| fake.answer_of(&u).unwrap());
+        for u in &urls {
+            if cut {
+                fake.fail(u, WebErr::Net);
+            } else {
+                fake.answer(u, r#"{"data":[]}"#);
+            }
+        }
+        for day in 2..=4 {
+            let at = format!("끊김 {cut} · 워치 요금제 {watch}개 · {day}일째");
+            ts.clock.add(24 * HOUR);
+            zn::bump_support(fake, BASE, "SKT", 10_000);
+            let run = fetch(&ts, Why::Daily);
+            let row = run_row(&ts, run);
+            assert_eq!(row["result"], "partial", "{at} {row}");
+            assert_eq!(problems(&row), ["SK 단말 3개 공시 못 받음"], "{at}");
+            let s = snap(&ts, run);
+            assert_eq!(notes(&s), sup_notes("SK", 7..10, &s1), "{at}");
+            let plans = |s: &Value| s["car"]["SKT"]["plans"].clone();
+            assert_eq!(plans(&s), plans(&s1), "{at} 요금제 줄과 차례");
+            for i in 0..10 {
+                let want = if i < 7 {
+                    on_site(&ts, "SKT", i)
+                } else {
+                    choices(&s1, "SKT", i)
+                };
+                assert_eq!(choices(&s, "SKT", i), want, "{at} {i}번");
+            }
+            let ch = ts.read(|c| store::changes_of(c, run).unwrap());
+            assert!(!ch.iter().any(|x| x["what"] == "plan_del"), "{at} {ch:?}");
+        }
+        // 사이트가 다시 제대로 답하면 새 공시이고 알림도 없어요.
+        for (u, body) in urls.iter().zip(bodies) {
+            fake.pass(u);
+            fake.answer_bytes(u, body);
+        }
+        ts.clock.add(24 * HOUR);
+        zn::bump_support(fake, BASE, "SKT", 10_000);
+        let run = fetch(&ts, Why::Daily);
+        assert_eq!(run_row(&ts, run)["result"], "ok");
+        let s = snap(&ts, run);
+        assert_eq!(notes(&s), Vec::<String>::new());
+        for i in 0..10 {
+            assert_eq!(choices(&s, "SKT", i), on_site(&ts, "SKT", i), "{i}번");
+        }
+    }
+}
+
+/// 최종 점검 SRVSALES-1(검토 반영): 요금제 없이 온 단말은 1/3 규칙에 세지 않아요. 세면 그런 단말이 1/3을 넘는 통신사는 앞 판을
+/// 통째로 쓰고, 그 앞 판에는 공시가 그대로 있어서 날마다 되풀이돼요(나머지 단말까지 첫날 공시에 묶이고, 세 통신사가 모두
+/// 그러면 받기가 날마다 실패였어요).
+#[test]
+fn many_empty_answers_do_not_hold_the_carrier() {
+    let ts = server(10);
+    let fake = &ts.sales_web;
+    let s1 = snap(&ts, fetch(&ts, Why::Daily));
+    for car in CARS {
+        for i in 6..10 {
+            fake.answer(
+                &req_plans(BASE, car, &zn::idx(car, i)).url,
+                r#"{"data":[]}"#,
+            );
+        }
+    }
+    let shorts = ["SK", "KT", "LG"];
+    for day in 2..=4 {
+        ts.clock.add(24 * HOUR);
+        for car in CARS {
+            zn::bump_support(fake, BASE, car, 10_000);
+        }
+        let run = fetch(&ts, Why::Daily);
+        let row = run_row(&ts, run);
+        assert_eq!(row["result"], "partial", "{day}일째 {row}");
+        assert_eq!(
+            problems(&row),
+            shorts.map(|s| format!("{s} 단말 4개 공시 못 받음")),
+            "{day}일째"
+        );
+        let s = snap(&ts, run);
+        let want = shorts.map(|short| sup_notes(short, 6..10, &s1)).concat();
+        assert_eq!(notes(&s), want, "{day}일째");
+        for car in CARS {
+            assert_eq!(s["cv"][car], s["v"], "{day}일째 {car}: 통신사는 이번 자료");
+            for i in 0..10 {
+                let want = if i < 6 {
+                    on_site(&ts, car, i)
+                } else {
+                    choices(&s1, car, i)
+                };
+                assert_eq!(choices(&s, car, i), want, "{day}일째 {car} {i}번");
+            }
+        }
+    }
+}
+
 /// 3차 점검 A4-fetch-1(검토 반영): 통신사를 통째로 앞 판으로 쓴 날에도 앞 판의 '… 공시는 ○월 ○일 자료예요' 알림을
 /// 옮겨요. 그래야 그다음 날 같은 단말 공시를 또 못 받아도 날짜가 처음 받은 날로 이어져요.
 #[test]
@@ -915,6 +1178,29 @@ fn empty_plan_lists_take_whole_previous_carrier() {
     );
 }
 
+/// 최종 점검 SRVSALES-1(검토 반영): 요금제가 온 단말이 하나도 없으면, 끝내 못 받은 단말의 요금제를 되살렸더라도 '요금제
+/// 0개'예요(되살린 것을 세면 나머지 단말이 모두 빈 통신사가 새 자료가 돼요).
+#[test]
+fn empty_plan_lists_beside_lost_phone_take_whole_previous_carrier() {
+    let ts = server(3);
+    let fake = &ts.sales_web;
+    let s1 = snap(&ts, fetch(&ts, Why::Daily));
+    let urls = [0, 1, 2].map(|i| req_plans(BASE, "SKT", &zn::idx("SKT", i)).url);
+    fake.answer(&urls[0], r#"{"data":[]}"#);
+    fake.answer(&urls[1], r#"{"data":[]}"#);
+    fake.fail(&urls[2], WebErr::Net);
+    ts.clock.add(24 * HOUR);
+    let r2 = fetch(&ts, Why::Daily);
+    let row = run_row(&ts, r2);
+    assert_eq!(
+        problems(&row),
+        ["SK 단말 1개 공시 못 받음", "SK 요금제 0개 → 앞 자료를 써요"]
+    );
+    let s2 = snap(&ts, r2);
+    assert_eq!(s2["car"]["SKT"], s1["car"]["SKT"], "SK는 앞 판 그대로");
+    assert_eq!(s2["cv"]["SKT"], s1["v"]);
+}
+
 /// 앞 판이 없을 때 요금제 0개인 통신사는 빼요(요금제 없는 통신사를 새 자료처럼 보이지 않게).
 #[test]
 fn empty_plan_lists_without_previous_drop_carrier() {
@@ -1069,6 +1355,45 @@ fn shrunk_plan_list_same_day_repeat_keeps_previous() {
         "{:?}",
         notes(&s4)
     );
+}
+
+/// 최종 점검 SRVSALES-1(검토 반영): 못 받은 단말 때문에 되살린 요금제는 '실제로 받은 개수'(`ln`)로 세지 않아요. 세면 다른
+/// 단말의 요금제가 절반 아래로 잘려 온 날에도 개수가 멀쩡해 보여서 잘린 목록을 그대로 써요.
+#[test]
+fn kept_plans_do_not_hide_shrunk_list() {
+    let ts = server(3);
+    skt_plans(&ts, 30, json!(300_000));
+    let s1 = snap(&ts, fetch(&ts, Why::Daily));
+    // 둘째 날: 0 · 1번은 요금제가 10개로 잘려 오고 2번은 끝내 못 받아요 → 앞 판을 통째로 써요.
+    skt_plans(&ts, 10, json!(310_000));
+    let lost = req_plans(BASE, "SKT", &zn::idx("SKT", 2)).url;
+    ts.sales_web.fail(&lost, WebErr::Net);
+    ts.clock.add(24 * HOUR);
+    let r2 = fetch(&ts, Why::Daily);
+    assert_eq!(
+        problems(&run_row(&ts, r2)),
+        [
+            "SK 단말 1개 공시 못 받음",
+            "SK 요금제 10개(앞 30개) → 앞 자료를 써요"
+        ]
+    );
+    let s2 = snap(&ts, r2);
+    assert_eq!(s2["car"]["SKT"], s1["car"]["SKT"], "SK는 앞 판 그대로");
+    assert_eq!(s2["ln"]["SKT"]["plans"], 10, "실제로 받은 개수");
+    // 셋째 날도 10개: 줄어든 채 이어져서 새 요금제를 써요. 못 받은 2번은 첫날 요금제 30개 그대로예요.
+    ts.clock.add(24 * HOUR);
+    let s3 = snap(&ts, fetch(&ts, Why::Daily));
+    let mut want = sup_notes("SK", 2..3, &s1);
+    want.push("SK 요금제가 10개로 줄어든 채 이어져 새 요금제를 써요".to_string());
+    assert_eq!(notes(&s3), want);
+    assert_eq!(choices(&s3, "SKT", 0), on_site(&ts, "SKT", 0));
+    assert_eq!(choices(&s3, "SKT", 2), choices(&s1, "SKT", 2));
+    assert_eq!(s3["ln"]["SKT"]["plans"], 10, "실제로 받은 개수");
+    // 넷째 날: 못 받은 2번만 쓰는 옛 요금제는 견주지 않아서 '줄어든 채' 알림이 날마다 이어지지 않아요.
+    ts.clock.add(24 * HOUR);
+    let s4 = snap(&ts, fetch(&ts, Why::Daily));
+    assert_eq!(notes(&s4), want[..1]);
+    assert_eq!(choices(&s4, "SKT", 2), choices(&s1, "SKT", 2));
 }
 
 /// 부가·보험·카드 목록도 크게 줄어 오면(앞 10개 이상 → 절반 아래) 빈 목록처럼 그 목록만 앞 판을 써요. 유심은
@@ -1351,6 +1676,71 @@ fn support_turned_mostly_zero_is_partial() {
     assert!(notes(&snap(&ts, r6)).contains(&warn));
 }
 
+/// SK `i`번 단말의 공시를 모두 0원으로 고쳐 다시 등록해요.
+fn zero_support(ts: &TestServer, i: usize) {
+    edit_plans(ts, i, |rows| {
+        for p in rows {
+            for k in ["support_money_mnp", "support_money_change", "support_money"] {
+                p[k] = json!(0);
+            }
+        }
+    });
+}
+
+/// 최종 점검 SRVSALES-1(검토 반영): 앞 판 공시를 쓰는 단말은 '절반 넘게 0원'에 세지 않아요. 세면 요금제 없이 온 단말이 많은
+/// 날에는 받은 단말이 모두 0원이어도 절반이 안 돼서 아무 알림이 없어요.
+#[test]
+fn zero_support_is_seen_beside_kept_phones() {
+    let ts = server(10);
+    fetch(&ts, Why::Daily);
+    for i in 0..4 {
+        zero_support(&ts, i);
+    }
+    for i in 4..10 {
+        edit_plans(&ts, i, Vec::clear);
+    }
+    for tail in ["는 아니었어요", "도 그랬어요"] {
+        ts.clock.add(24 * HOUR);
+        let run = fetch(&ts, Why::Daily);
+        assert_eq!(
+            problems(&run_row(&ts, run)),
+            [
+                "SK 단말 6개 공시 못 받음".to_string(),
+                format!("SK 공시가 절반 넘게 0원이에요(앞 자료{tail})")
+            ]
+        );
+        let warn = "SK 공시가 대부분 0원으로 왔어요. 공시를 확인하고 상담해요".to_string();
+        let got = notes(&snap(&ts, run));
+        assert!(got.contains(&warn), "{got:?}");
+    }
+}
+
+/// 위 규칙은 앞 판도 같은 단말끼리 견줘요. 앞 판만 모든 단말을 세면, 원래 0원인 단말의 몫이 커 보여서 사이트는 그대로인데
+/// '0원으로 왔어요'라고 잘못 알려요.
+#[test]
+fn steady_zero_support_beside_kept_phones_is_not_news() {
+    let ts = server(10);
+    // 원래 0원인 단말이 넷(40%)이에요. 값이 있는 단말 셋을 못 받으면 받은 일곱 가운데 넷(57%)이에요.
+    for i in 0..4 {
+        zero_support(&ts, i);
+    }
+    let s1 = snap(&ts, fetch(&ts, Why::Daily));
+    for i in 4..7 {
+        edit_plans(&ts, i, Vec::clear);
+    }
+    for day in 2..=3 {
+        ts.clock.add(24 * HOUR);
+        let run = fetch(&ts, Why::Daily);
+        assert_eq!(
+            problems(&run_row(&ts, run)),
+            ["SK 단말 3개 공시 못 받음"],
+            "{day}일째"
+        );
+        let got = notes(&snap(&ts, run));
+        assert_eq!(got, sup_notes("SK", 4..7, &s1), "{day}일째");
+    }
+}
+
 /// 마지막 점검 A2: 통신사 자료를 다 받은 뒤 고를 수 있는 단계(유선 15목록)가 연달아 실패해 멈춰도 받기를 버리지
 /// 않아요: 못 받은 것은 앞 판으로 채운 새 묶음이고 결과는 '일부 어제 자료'(알림 없음)예요.
 #[test]
@@ -1387,6 +1777,122 @@ fn optional_phase_stop_keeps_run() {
         0,
         "일부 어제 자료는 실패 알림이 아니에요"
     );
+}
+
+/// 자료 묶음에서 번호가 `id`인 카드 줄.
+fn card_row<'a>(s: &'a Value, car: &str, id: i64) -> &'a [Value] {
+    let cards = &s["car"][car]["cards"];
+    let mut rows = ["pre", "post"]
+        .iter()
+        .flat_map(|k| cards[*k].as_array().unwrap());
+    let row = rows.find(|x| x[0] == id).expect("카드 줄");
+    row.as_array().unwrap()
+}
+
+/// 최종 점검 SRVSALES-2: 카드 상세를 못 받으면 빈칸으로 덮지 않고(빈칸은 '자동이체 불필요'로 보여요) 앞 판의 같은 카드 것을
+/// 쓰고 알려요. 앞 판에도 없는 새 카드는 '자료 없음'이에요. 빈 글로 온 자동이체 칸은 받은 것이라 그대로 빈 글이에요.
+#[test]
+fn failed_card_info_keeps_previous_detail() {
+    let ts = server(3);
+    let fake = &ts.sales_web;
+    let info = |id: i64| req_card_info(BASE, id).url;
+    let s1 = snap(&ts, fetch(&ts, Why::Daily));
+    assert_eq!(card_row(&s1, "SKT", 11)[18], "자동이체");
+    // 이튿날: SK 카드 넷의 상세가 바뀌고(자동이체 칸은 빈 글), 11번만 끝내 못 받아요.
+    ts.clock.add(24 * HOUR);
+    for id in 11..=14 {
+        let body = json!({"data": {"issue_url": format!("https://card.example.com/new/{id}"),
+            "qr_image": "/img/qr/new.png", "qr_event_image": "", "min_charge": 300_000,
+            "auto_transfer": "", "issue_contact": ""}});
+        fake.answer(&info(id), &body.to_string());
+    }
+    fake.fail(&info(11), WebErr::Net);
+    let r2 = fetch(&ts, Why::Daily);
+    let row = run_row(&ts, r2);
+    assert_eq!(row["result"], "partial", "{row}");
+    assert_eq!(problems(&row), ["카드 상세 1개 못 받음"]);
+    let s2 = snap(&ts, r2);
+    let day1 = format!("SK 카드 상세 1개는 {} 자료예요", md(&s1["v"]));
+    assert_eq!(
+        card_row(&s2, "SKT", 11),
+        card_row(&s1, "SKT", 11),
+        "못 받은 카드는 앞 판 상세"
+    );
+    for id in 12..=14 {
+        let r = card_row(&s2, "SKT", id);
+        assert_eq!(r[14], format!("https://card.example.com/new/{id}"));
+        assert_eq!((r[17].clone(), r[18].clone()), (json!(300_000), json!("")));
+    }
+    assert_eq!(notes(&s2), [day1.as_str()]);
+    // 사흘째: 11번을 또 못 받고, 그날 새로 생긴 카드(15번)도 못 받아요. 알림의 날짜는 처음 받은 날에 머물러요.
+    ts.clock.add(24 * HOUR);
+    zn::add_items(fake, BASE, "SKT");
+    fake.fail(&info(15), WebErr::Net);
+    let s3 = snap(&ts, fetch(&ts, Why::Daily));
+    assert_eq!(card_row(&s3, "SKT", 11), card_row(&s1, "SKT", 11));
+    let unknown = json!(["", "", "", 0, "자료 없음"]);
+    let unknown = unknown.as_array().unwrap();
+    assert_eq!(card_row(&s3, "SKT", 15)[14..], unknown[..]);
+    assert_eq!(notes(&s3), [day1.as_str()]);
+    // 나흘째도 그대로예요: 한 번도 못 받은 카드는 앞 판에 줄이 있어도 '자료 없음'이고 날짜를 말하지 않아요.
+    ts.clock.add(24 * HOUR);
+    let s4 = snap(&ts, fetch(&ts, Why::Daily));
+    assert_eq!(card_row(&s4, "SKT", 15)[14..], unknown[..]);
+    assert_eq!(notes(&s4), [day1.as_str()]);
+    // 다시 받으면 새 상세이고 알림도 없어요.
+    ts.clock.add(24 * HOUR);
+    fake.pass(&info(11));
+    fake.pass(&info(15));
+    let r5 = fetch(&ts, Why::Daily);
+    assert_eq!(run_row(&ts, r5)["result"], "ok");
+    let s5 = snap(&ts, r5);
+    assert_eq!(notes(&s5), Vec::<String>::new());
+    let new11 = "https://card.example.com/new/11";
+    assert_eq!(card_row(&s5, "SKT", 11)[14], new11);
+    assert_eq!(card_row(&s5, "SKT", 15)[18], "자동이체");
+}
+
+/// 최종 점검 SRVSALES-2: 카드 목록이나 통신사를 통째로 앞 판으로 쓴 날이 끼어도 카드 상세 알림의 날짜는 그 상세를 실제로 받은
+/// 날이에요(날마다 앞으로 밀리지 않아요).
+#[test]
+fn card_info_note_keeps_first_date() {
+    let ts = server(3);
+    let fake = &ts.sales_web;
+    let info = |id: i64| req_card_info(BASE, id).url;
+    let pre = req_cards(BASE, "SKT", "PRE").url;
+    let devices = req_devices(BASE, "SKT").url;
+    let day = || {
+        let s = snap(&ts, fetch(&ts, Why::Daily));
+        ts.clock.add(24 * HOUR);
+        s
+    };
+    let line = |n: usize, s: &Value| format!("SK 카드 상세 {n}개는 {} 자료예요", md(&s["v"]));
+    let s1 = day();
+    // 둘째 날: 11번 상세만 못 받아요.
+    fake.fail(&info(11), WebErr::Net);
+    let s2 = day();
+    assert_eq!(notes(&s2), [line(1, &s1)]);
+    // 셋째 날: 제휴카드 목록까지 못 받아 둘째 날 목록을 써요(11번 상세는 여전히 첫날 것이에요).
+    fake.fail(&pre, WebErr::Net);
+    let s3 = day();
+    let list = format!("SK 제휴카드 목록을 못 받아 {} 자료를 써요", md(&s2["v"]));
+    assert_eq!(notes(&s3), [list, line(1, &s1)]);
+    // 넷째 날: 목록은 받고 11번 · 12번 상세를 못 받아요. 12번 상세는 둘째 날에 받은 것이에요.
+    fake.pass(&pre);
+    fake.fail(&info(12), WebErr::Net);
+    let s4 = day();
+    let both = [line(1, &s1), line(1, &s2)];
+    assert_eq!(notes(&s4), both);
+    // 다섯째 날: SK 단말 목록을 못 받아 통신사를 통째로 넷째 날 것으로 써요. 상세 알림도 그대로 따라와요.
+    fake.fail(&devices, WebErr::Net);
+    let s5 = day();
+    let whole = format!("SK 단말 목록을 못 받아 {} 자료를 써요", md(&s4["v"]));
+    assert_eq!(notes(&s5), [&[whole][..], &both[..]].concat());
+    // 여섯째 날: 단말 목록은 받고 상세 둘은 또 못 받아요.
+    fake.pass(&devices);
+    let s6 = day();
+    assert_eq!(notes(&s6), both);
+    assert_eq!(card_row(&s6, "SKT", 11), card_row(&s1, "SKT", 11));
 }
 
 /// 마지막 점검 A3: 서버를 끄라는 요청이 오면 받기가 남은 부름을 하지 않고 끝나요(꺼질 때 붙잡지 않게). 실패 알림은

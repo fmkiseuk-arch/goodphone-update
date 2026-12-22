@@ -15,7 +15,7 @@ use crate::limits::{
 use crate::log::Log;
 use crate::St;
 use serde_json::{json, Map, Value};
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -461,8 +461,14 @@ fn hide_new_items(tx: &rusqlite::Transaction, prev: &Value, snap: &Value, now: i
 struct Built {
     car: &'static str,
     val: Value,
+    /// 실제로 받은 요금제 수(`val`에는 `kept` 단말의 앞 판 요금제를 되살린 줄도 있어요).
+    plans: usize,
+    /// 공시를 못 받아 앞 판 것을 쓴 단말 코드(`parse::keep_prev_sups`).
+    kept: Vec<String>,
     /// 못 받은 목록(`sups`·`ins`·`usim`·`pre`·`post`).
     failed: Vec<&'static str>,
+    /// 상세를 앞 판 것으로 둔 카드(`parse::keep_card_info`).
+    info: Map<String, Value>,
 }
 
 /// 앞 판에서 고르기.
@@ -487,6 +493,18 @@ impl Prev<'_> {
         self.0
             .and_then(|p| p.get("lv")?.get(car)?.get(k)?.as_str())
             .map_or_else(|| self.when(car), str::to_string)
+    }
+
+    /// 앞 판에서도 더 앞 판 상세를 쓴 카드들(`lv.<통신사>.info.<목록>`: 카드 번호 → 실제로 받은 때). 최종 점검 SRVSALES-2.
+    fn card_lv(&self, car: &str, k: &str) -> Option<&Value> {
+        self.0?.get("lv")?.get(car)?.get("info")?.get(k)
+    }
+
+    /// 그 카드의 상세를 실제로 받은 때(앞 판도 더 앞 판 상세를 썼으면 거기 적힌 그때, 없으면 그 목록 때).
+    fn card_when(&self, car: &str, k: &str, id: i64) -> String {
+        self.card_lv(car, k)
+            .and_then(|m| m.get(id.to_string())?.as_str())
+            .map_or_else(|| self.list_when(car, k), str::to_string)
     }
 
     /// 앞 받기에서 그 목록(`plans`는 요금제)을 실제로 받은 개수(`ln`, 앞 판으로 바꿔 끼우기 전). 3차 점검 A4-fetch-1.
@@ -603,14 +621,18 @@ fn go(st: &St, run: i64, base: &str, caller: &Caller) -> Done {
             .iter()
             .map(|d| req_plans(base, car, &js_string(&d["device_idx"])))
             .collect();
-        let lists = caller.many(&reqs);
+        let mut lists = caller.many(&reqs);
         if caller.stopped() {
             break;
         }
+        // 통신사를 통째로 앞 판으로 쓰는 1/3 규칙은 답이 끝내 안 온 단말만 세요. 요금제 없이 온 단말까지 세면, 정말로 요금제가
+        // 없어진 단말이 많은 통신사는 앞 판에서 영영 벗어나지 못해요(최종 점검 SRVSALES-1, 검토 반영).
+        let lost = lists.iter().filter(|l| l.is_none()).count();
+        parse::empty_as_missing(&devs, &mut lists, prev.car(car));
         let miss = lists.iter().filter(|l| l.is_none()).count();
         if miss > 0 {
             problems.push(format!("{s} 단말 {miss}개 공시 못 받음"));
-            if miss * 3 > devs.len() {
+            if lost * 3 > devs.len() {
                 take_prev(car, "단말 공시를 못 받아", &mut cars, &mut cv, &mut notes);
                 continue;
             }
@@ -643,10 +665,13 @@ fn go(st: &St, run: i64, base: &str, caller: &Caller) -> Done {
             post: next(),
         };
         let (mut val, im) = parse::build_car(&input, base);
-        // 2차 점검 SRVREST-2: 공시를 못 받은 단말(1/3 아래)은 빼지 않고 앞 판 공시를 쓰고 상담 화면에 알려요.
+        let plans = val["plans"].as_array().map_or(0, Vec::len);
+        let mut kept = Vec::new();
+        // 2차 점검 SRVREST-2: 공시를 못 받은 단말은 빼지 않고 앞 판 공시를 쓰고 상담 화면에 알려요.
         if let Some(pc) = prev.car(car).filter(|_| miss > 0) {
             let when = md_hm(&prev.when(car));
-            for code in parse::keep_prev_sups(&mut val, &input, pc) {
+            kept = parse::keep_prev_sups(&mut val, &input, pc);
+            for code in &kept {
                 let head = format!("{s} {code} 공시는 ");
                 notes.push(
                     prev.note(&head)
@@ -656,7 +681,14 @@ fn go(st: &St, run: i64, base: &str, caller: &Caller) -> Done {
         }
         imgs.extend(im);
         fresh_devs.push((car, devs));
-        built.push(Built { car, val, failed });
+        built.push(Built {
+            car,
+            val,
+            plans,
+            kept,
+            failed,
+            info: Map::new(),
+        });
     }
     if caller.stopped() {
         return Done::failed(problems, caller.stop_why());
@@ -709,6 +741,9 @@ fn go(st: &St, run: i64, base: &str, caller: &Caller) -> Done {
     }
     for b in &mut built {
         imgs.extend(parse::apply_card_info(&mut b.val, &infos, base));
+        let car = b.car;
+        let when = |k: &str, id| prev.card_when(car, k, id);
+        b.info = parse::keep_card_info(&mut b.val, &infos, prev.car(car), when);
     }
 
     // 앞 판 쓰기(사본 규칙): 단말 수가 크게 줄면 통신사 전부 → 못 받았거나 빈 목록은 그 목록만.
@@ -719,10 +754,7 @@ fn go(st: &St, run: i64, base: &str, caller: &Caller) -> Done {
         let pc = prev.car(car);
         // 이번에 실제로 받은 개수(앞 판으로 바꿔 끼우기 전): 다음 받기가 '줄어든 채 이어짐'을 이것과 견줘요.
         let mut got = Map::new();
-        got.insert(
-            "plans".to_string(),
-            json!(val["plans"].as_array().map_or(0, Vec::len)),
-        );
+        got.insert("plans".to_string(), json!(b.plans));
         for k in LISTS.into_iter().filter(|k| !b.failed.contains(k)) {
             let n = list_of(&val, k)
                 .and_then(Value::as_array)
@@ -758,7 +790,7 @@ fn go(st: &St, run: i64, base: &str, caller: &Caller) -> Done {
         }
         // 요금제가 0개면 단말 공시 줄도 비어요: 앞 요금제만 끼우면 공시가 0원으로 보여서 통신사를 통째로 앞 판으로
         // 써요. 앞 판이 없으면 그 통신사는 빼요(마지막 점검 A1).
-        if val["plans"].as_array().is_none_or(Vec::is_empty) {
+        if b.plans == 0 {
             if pc.is_some() {
                 problems.push(format!("{s} 요금제 0개 → 앞 자료를 써요"));
                 take_prev(car, "요금제가 0개라", &mut cars, &mut cv, &mut notes);
@@ -768,8 +800,9 @@ fn go(st: &St, run: i64, base: &str, caller: &Caller) -> Done {
             continue;
         }
         // 2차 점검 SRVREST-1: 요금제가 크게 줄면(앞 10개 이상 → 절반 아래) 단말 규칙처럼 통신사를 통째로 앞 판으로 써요.
-        let np = val["plans"].as_array().map_or(0, Vec::len);
-        let pp = pc.and_then(|p| p["plans"].as_array()).map_or(0, Vec::len);
+        // 이번에 못 받은 단말만 쓰던 요금제는 견주지 않아요(받은 단말의 목록이 줄었는지 보는 규칙이에요. SRVSALES-1 검토 반영).
+        let np = b.plans;
+        let pp = pc.map_or(0, |p| parse::plans_besides(p, &b.kept));
         if pp >= 10 && np * 2 < pp {
             // 3차 점검 A4-fetch-1: 앞 받기에서도 같은 개수로 받았으면(줄어든 채 이어짐) 정말 줄어든 것이라 새 요금제를 써요.
             // 앞 받기가 다른 날일 때만이에요(4차 점검 B4-fetch-1).
@@ -786,9 +819,9 @@ fn go(st: &St, run: i64, base: &str, caller: &Caller) -> Done {
         }
         // 공시를 못 읽는 모양으로 바뀌면 모두 0원이 돼요: 앞 판은 아니었는데 절반 넘게 0원이면 알려요(자료는 그대로).
         // 3차 점검 A4-fetch-3: 상담 화면에도 알리고, 판에 표시(`zw`)를 남겨 0원이 이어지는 동안 계속 알려요.
-        if zero_half(&val) == Some(true) {
+        if zero_half(&val, &b.kept) == Some(true) {
             let was = prev.zero_warned(car);
-            if was || pc.and_then(zero_half) == Some(false) {
+            if was || pc.and_then(|p| zero_half(p, &b.kept)) == Some(false) {
                 let tail = if was {
                     "도 그랬어요"
                 } else {
@@ -845,6 +878,19 @@ fn go(st: &St, run: i64, base: &str, caller: &Caller) -> Done {
                 notes.push(format!("{s} {} 목록이 비어 {when} 자료를 써요", label(k)));
             }
         }
+        // 최종 점검 SRVSALES-2: 앞 판 상세를 쓴 카드를 알려요. 목록을 통째로 앞 판으로 바꿔 끼웠으면 앞 판에 적힌 그때예요.
+        let mut info = b.info;
+        for k in ["pre", "post"] {
+            if lv_car.contains_key(k) {
+                info.remove(k);
+                info.extend(prev.card_lv(car, k).map(|m| (k.to_string(), m.clone())));
+            }
+        }
+        if !info.is_empty() {
+            let info = Value::Object(info);
+            notes.extend(card_notes(s, &info));
+            lv_car.insert("info".to_string(), info);
+        }
         if !lv_car.is_empty() {
             lv.insert(car.to_string(), Value::Object(lv_car));
         }
@@ -865,6 +911,7 @@ fn go(st: &St, run: i64, base: &str, caller: &Caller) -> Done {
             .filter(|l| l.is_object())
         {
             lv.insert(car.to_string(), l.clone());
+            notes.extend(card_notes(CAR_SHORT(car), &l["info"]));
         }
         if prev.zero_warned(car) {
             notes.push(zero_note(CAR_SHORT(car)));
@@ -1093,15 +1140,72 @@ fn prev_list(pc: Option<&Value>, k: &str) -> Option<Value> {
     list_of(pc?, k).filter(|l| !is_empty_list(Some(l))).cloned()
 }
 
+/// 앞 판 카드 상세를 쓴 알림(`info`는 `lv.<통신사>.info`): 실제로 받은 때마다 한 줄이에요.
+fn card_notes(s: &str, info: &Value) -> Vec<String> {
+    let mut at_of: BTreeMap<&str, HashSet<&String>> = BTreeMap::new();
+    let lists = info.as_object().into_iter().flat_map(Map::values);
+    for (id, at) in lists.filter_map(Value::as_object).flatten() {
+        at_of
+            .entry(at.as_str().unwrap_or(""))
+            .or_default()
+            .insert(id);
+    }
+    at_of
+        .iter()
+        .map(|(at, ids)| format!("{s} 카드 상세 {}개는 {} 자료예요", ids.len(), md_hm(at)))
+        .collect()
+}
+
+/// 앱·PC 답에서 단말마다의 공시 알림을 그대로 두는 줄 수(통신사마다).
+const SUP_NOTES_SHOWN: usize = 4;
+
+/// 앱·PC 답의 알림: `SK <단말 코드> 공시는 <때> 자료예요`가 한 통신사에 네 줄을 넘으면 첫 줄 자리에 한 줄로 묶어요. 단말이 많은 날
+/// 상담 화면의 입력 칸과 다른 알림이 밀려나지 않게요. 줄바꿈 앞이 보이는 글이고, 뒤는 눌러서 펼치는 단말 코드예요. 판 파일의 알림은
+/// 단말마다 그대로 둬요: 다음 받기가 그 글에서 처음 받은 때를 이어 써요(`Prev::note`). 최종 점검 SRVSALES-1(검토 반영).
+pub fn fold_sup_notes(notes: &mut Vec<Value>) {
+    for s in CARS.map(CAR_SHORT) {
+        let split = |n: &Value| -> Option<(String, String)> {
+            let n = n.as_str()?.strip_prefix(s)?.strip_prefix(' ')?;
+            let (code, at) = n.strip_suffix(" 자료예요")?.split_once(" 공시는 ")?;
+            Some((code.to_string(), at.to_string()))
+        };
+        let mut by_at: Vec<(String, Vec<String>)> = Vec::new();
+        for (code, at) in notes.iter().filter_map(split) {
+            match by_at.iter_mut().find(|(a, _)| *a == at) {
+                Some((_, codes)) => codes.push(code),
+                None => by_at.push((at, vec![code])),
+            }
+        }
+        let n: usize = by_at.iter().map(|(_, codes)| codes.len()).sum();
+        if n <= SUP_NOTES_SHOWN {
+            continue;
+        }
+        let mut one = format!("{s} 단말 {n}개 공시는 ");
+        if let [(at, codes)] = &by_at[..] {
+            one += &format!("{at} 자료예요\n{}", codes.join(" · "));
+        } else {
+            one += "앞 자료예요";
+            for (at, codes) in &by_at {
+                one += &format!("\n{at} 자료: {}", codes.join(" · "));
+            }
+        }
+        let first = notes.iter().position(|n| split(n).is_some());
+        notes.retain(|n| split(n).is_none());
+        notes.insert(first.unwrap_or(0), Value::from(one));
+    }
+}
+
 /// 공시가 대부분 0원일 때 상담 화면 알림(3차 점검 A4-fetch-3).
 fn zero_note(s: &str) -> String {
     format!("{s} 공시가 대부분 0원으로 왔어요. 공시를 확인하고 상담해요")
 }
 
-/// 단말마다의 공시 칸(빈칸 빼고) 중 0원(세 유형 모두 0)이 절반 넘는지. 칸이 없으면 `None`(2차 점검 SRVREST-1).
-fn zero_half(car: &Value) -> Option<bool> {
+/// 단말마다의 공시 칸(빈칸 빼고) 중 0원(세 유형 모두 0)이 절반 넘는지. 칸이 없으면 `None`(2차 점검 SRVREST-1). 이번에 앞 판
+/// 공시를 쓴 단말(`kept`)은 이번 것도 앞 판도 세지 않아요(같은 단말끼리 견줘요. SRVSALES-1 검토 반영).
+fn zero_half(car: &Value, kept: &[String]) -> Option<bool> {
     let (mut cells, mut zeros) = (0usize, 0usize);
-    for d in car["devs"].as_array().into_iter().flatten() {
+    let devs = car["devs"].as_array().into_iter().flatten();
+    for d in devs.filter(|d| !kept.iter().any(|c| d[0] == **c)) {
         let Some(vec) = d[5]
             .as_u64()
             .and_then(|at| car["vecs"].get(usize::try_from(at).ok()?))
@@ -1147,5 +1251,46 @@ mod tests {
         );
         assert_eq!(md_hm("2025-12-05 09:15"), "12월 5일 09:15");
         assert_eq!(md_hm("이상"), "이상");
+    }
+
+    /// 최종 점검 SRVSALES-1(검토 반영): 단말마다의 공시 알림이 한 통신사에 넷을 넘으면 첫 줄 자리에 한 줄로 묶이고, 다른 알림은
+    /// 제자리에 그대로예요.
+    #[test]
+    fn many_sup_notes_fold_into_one_line() {
+        let phones = |s: &str, at: &str, codes: std::ops::Range<usize>| -> Vec<String> {
+            let line = |i| format!("{s} SM-T{i:02} 공시는 {at} 자료예요");
+            codes.map(line).collect()
+        };
+        let text = |l: &[&str]| -> Vec<String> { l.iter().map(|s| s.to_string()).collect() };
+        let fold = |l: Vec<Vec<String>>| {
+            let mut notes: Vec<Value> = l.concat().into_iter().map(Value::from).collect();
+            fold_sup_notes(&mut notes);
+            notes
+        };
+        let (old, new) = ("12월 31일 09:15", "1월 2일 09:15");
+        let before = text(&["SK 단말 공시를 못 받아 1월 2일 09:15 자료를 써요"]);
+        let between = text(&["SK 카드 상세 2개는 12월 31일 09:15 자료예요"]);
+        let after = text(&["LG 공시가 대부분 0원으로 왔어요. 공시를 확인하고 상담해요"]);
+        let got = fold(vec![
+            before.clone(),
+            phones("SK", old, 0..3),
+            between.clone(),
+            phones("SK", old, 3..5),
+            phones("KT", old, 0..4),
+            phones("LG", new, 0..1),
+            phones("LG", old, 1..4),
+            phones("LG", new, 4..6),
+            after.clone(),
+        ]);
+        let want = [
+            before,
+            text(&["SK 단말 5개 공시는 12월 31일 09:15 자료예요\nSM-T00 · SM-T01 · SM-T02 · SM-T03 · SM-T04"]),
+            between,
+            phones("KT", old, 0..4),
+            text(&["LG 단말 6개 공시는 앞 자료예요\n1월 2일 09:15 자료: SM-T00 · SM-T04 · SM-T05\n12월 31일 09:15 자료: SM-T01 · SM-T02 · SM-T03"]),
+            after,
+        ];
+        assert_eq!(got, want.concat());
+        assert_eq!(fold(vec![]), Vec::<Value>::new());
     }
 }

@@ -207,14 +207,97 @@ fn dev_row(d: &Value, at: usize) -> Value {
     ])
 }
 
+/// 단말 줄 `row`의 공시 벡터(`car`는 그 줄이 있는 통신사).
+fn vec_of<'a>(car: &'a Value, row: &Value) -> Option<&'a Vec<Value>> {
+    let at = usize::try_from(row[5].as_u64()?).ok()?;
+    g(car, "vecs").get(at)?.as_array()
+}
+
+/// 앞 판 통신사 `prev`에서 단말 코드가 `code`인 줄의 공시 벡터.
+fn prev_vec<'a>(prev: &'a Value, code: &str) -> Option<&'a Vec<Value>> {
+    let mut devs = g(prev, "devs").as_array()?.iter();
+    let row = devs.find(|row| !code.is_empty() && row[0].as_str() == Some(code))?;
+    vec_of(prev, row)
+}
+
+/// 앞 판 통신사 `prev`의 요금제 수. `codes` 단말만 쓰던 요금제는 빼요.
+pub fn plans_besides(prev: &Value, codes: &[String]) -> usize {
+    let (mut theirs, mut others) = (HashSet::new(), HashSet::new());
+    for row in g(prev, "devs").as_array().into_iter().flatten() {
+        let set = if codes.iter().any(|c| row[0] == **c) {
+            &mut theirs
+        } else {
+            &mut others
+        };
+        let vec = vec_of(prev, row).into_iter().flatten().enumerate();
+        set.extend(vec.filter(|(_, x)| !x.is_null()).map(|(i, _)| i));
+    }
+    let n = g(prev, "plans").as_array().map_or(0, Vec::len);
+    n.saturating_sub(theirs.difference(&others).count())
+}
+
+/// 답은 왔는데 요금제가 하나도 없는 단말(빈 목록 · 오류 글만 있는 답)을 끝내 못 받은 단말(`None`)로 바꿔요(최종 점검
+/// SRVSALES-1: 그 단말만 그날 요금제를 고를 수 없었는데 아무 알림이 없었어요). 앞 판 통신사 `prev`의 같은 단말 코드에
+/// 공시가 하나라도 있었고, 이번에 요금제를 받은 단말이 하나라도 있을 때만이에요. 앞 판에 없던 새 단말은 빈 채로
+/// 두고, 통신사 전체가 빈 날은 '요금제 0개' 규칙이 맡아요.
+pub fn empty_as_missing(devs: &[Value], lists: &mut [Option<Value>], prev: Option<&Value>) {
+    let has = |l: &Option<Value>| !opt_rows(l).is_empty();
+    let Some(prev) = prev.filter(|_| lists.iter().any(has)) else {
+        return;
+    };
+    for (d, list) in devs.iter().zip(lists).filter(|(_, l)| !has(l)) {
+        let old = prev_vec(prev, &str_(g(d, "device_name")));
+        if old.is_some_and(|v| v.iter().any(|x| !x.is_null())) {
+            *list = None;
+        }
+    }
+}
+
+/// 요금제 줄의 차례: 월요금 → 이름 → 번호(`build_car`가 세우는 차례와 같아요).
+fn plan_cmp(a: &Value, b: &Value) -> Ordering {
+    let fee = |p: &Value| num_(&p[2]);
+    fee(a)
+        .partial_cmp(&fee(b))
+        .unwrap_or(Ordering::Equal)
+        .then_with(|| js_cmp(&str_(&a[1]), &str_(&b[1])))
+        .then_with(|| a[0].as_i64().cmp(&b[0].as_i64()))
+}
+
+/// 앞 판 통신사 `prev`에서 `codes` 단말이 쓰던(공시가 있던) 요금제 가운데 이번 표에 없는 줄을 제 차례 자리에 되살려요.
+/// 이미 있는 공시 벡터의 그 자리는 `null`이에요.
+fn revive_plans(car: &mut Value, prev: &Value, codes: &[String]) {
+    let olds: Vec<&Vec<Value>> = codes.iter().filter_map(|c| prev_vec(prev, c)).collect();
+    let rows = g(prev, "plans").as_array().into_iter().flatten();
+    for (i, p) in rows.enumerate() {
+        let used = |v: &&Vec<Value>| v.get(i).is_some_and(|x| !x.is_null());
+        let Some(plans) = car["plans"].as_array_mut() else {
+            return;
+        };
+        if !olds.iter().any(used) || plans.iter().any(|q| q[0] == p[0]) {
+            continue;
+        }
+        let at = plans.partition_point(|q| plan_cmp(q, p) == Ordering::Less);
+        plans.insert(at, p.clone());
+        for v in car["vecs"].as_array_mut().into_iter().flatten() {
+            if let Some(v) = v.as_array_mut() {
+                v.insert(at, Value::Null);
+            }
+        }
+    }
+}
+
 /// 요금제 목록을 끝내 못 받은 단말(`c.lists`의 `None`)을 앞 판 통신사 `prev`의 같은 단말 코드 줄의 공시로 채워요(2차
 /// 점검 SRVREST-2: 몇 대만 못 받으면 그 단말이 그날 [상담]에서 사라졌어요). 단말 줄은 이번 목록 것이고, 공시 벡터만
-/// 앞 판 것을 이번 요금제 차례로 옮겨요(앞 판에 없던 요금제는 `null`). 앞 판에도 없는 단말은 그대로 빠지고, 단말
-/// 차례는 목록 차례 그대로예요. `car`는 같은 `c`로 `build_car`가 만든 것이고, 채운 단말 코드를 돌려줘요.
+/// 앞 판 것을 이번 요금제 차례로 옮겨요(앞 판에 없던 요금제는 `null`). 그 단말들만 쓰던 요금제는 이번 표에 없어서 앞 판
+/// 줄을 되살려요(최종 점검 SRVSALES-1: 안 그러면 워치 · 키즈폰은 고를 요금제가 없어졌어요). 앞 판에도 없는 단말은 그대로
+/// 빠지고, 단말 차례는 목록 차례 그대로예요. `car`는 같은 `c`로 `build_car`가 만든 것이고, 채운 단말 코드를 돌려줘요.
 pub fn keep_prev_sups(car: &mut Value, c: &CarIn, prev: &Value) -> Vec<String> {
     if c.lists.iter().all(Option::is_some) {
         return Vec::new();
     }
+    let missing = c.devs.iter().zip(&c.lists).filter(|(_, l)| l.is_none());
+    let codes: Vec<String> = missing.map(|(d, _)| str_(g(d, "device_name"))).collect();
+    revive_plans(car, prev, &codes);
     let plan_ids = |car: &Value| -> Vec<Option<i64>> {
         g(car, "plans")
             .as_array()
@@ -243,15 +326,9 @@ pub fn keep_prev_sups(car: &mut Value, c: &CarIn, prev: &Value) -> Vec<String> {
             continue;
         }
         let code = str_(g(d, "device_name"));
-        let old = g(prev, "devs")
-            .as_array()
-            .into_iter()
-            .flatten()
-            .find(|row| !code.is_empty() && row[0].as_str() == Some(code.as_str()))
-            .and_then(|row| row[5].as_u64())
-            .and_then(|at| g(prev, "vecs").get(usize::try_from(at).ok()?))
-            .and_then(Value::as_array);
-        let Some(old) = old else { continue };
+        let Some(old) = prev_vec(prev, &code) else {
+            continue;
+        };
         let vec: Vec<Value> = ids
             .iter()
             .map(|k| {
@@ -376,6 +453,59 @@ pub fn apply_card_info(car: &mut Value, infos: &HashMap<i64, Value>, base: &str)
         }
     }
     imgs
+}
+
+/// 상세를 한 번도 못 받은 카드의 결제 구분([18]). 빈 글은 화면 · 카드 발급 안내에 '자동이체 불필요'로 나와서 모르는 값에는
+/// 쓰지 않아요.
+const NO_CARD_INFO: &str = "자료 없음";
+
+/// 상세를 못 받은 카드(`infos`에 번호가 없는 카드)의 [14]~[18]을 앞 판 통신사 `prev`의 같은 번호 카드 것으로 채워요([11]이
+/// 비면 그것도). 앞 판에 없는 카드는 [18]을 '자료 없음'으로 적어요. `apply_card_info` 바로 다음에 불러요(최종 점검
+/// SRVSALES-2). 앞 판 상세를 쓴 카드를 `{목록: {카드 번호: 그 상세를 실제로 받은 때}}`로 돌려줘요(`when(목록, 번호)`는
+/// 앞 판 카드의 그때예요).
+pub fn keep_card_info(
+    car: &mut Value,
+    infos: &HashMap<i64, Value>,
+    prev: Option<&Value>,
+    when: impl Fn(&str, i64) -> String,
+) -> Map<String, Value> {
+    let mut olds: HashMap<i64, (&str, &Vec<Value>)> = HashMap::new();
+    for k in ["pre", "post"] {
+        let list = prev.and_then(|p| g(p, "cards").get(k)?.as_array());
+        for x in list.into_iter().flatten().filter_map(Value::as_array) {
+            if let (19, Some(id)) = (x.len(), x[0].as_i64().filter(|i| *i != 0)) {
+                olds.entry(id).or_insert((k, x));
+            }
+        }
+    }
+    let mut kept = Map::new();
+    for t in ["pre", "post"] {
+        let list = car.get_mut("cards").and_then(|c| c.get_mut(t));
+        let rows = list.and_then(Value::as_array_mut).into_iter().flatten();
+        let mut at = Map::new();
+        for x in rows.filter_map(Value::as_array_mut) {
+            let id = x[0].as_i64().unwrap_or(0);
+            if infos.contains_key(&id) {
+                continue;
+            }
+            let Some((k, old)) = olds.get(&id) else {
+                x[18] = json!(NO_CARD_INFO);
+                continue;
+            };
+            x[14..].clone_from_slice(&old[14..]);
+            if !js_truthy(&x[11]) {
+                x[11] = old[11].clone();
+            }
+            // 앞 판에서도 한 번도 못 받은 카드면 받은 때가 없어요.
+            if old[18] != NO_CARD_INFO {
+                at.insert(id.to_string(), json!(when(k, id)));
+            }
+        }
+        if !at.is_empty() {
+            kept.insert(t.to_string(), Value::Object(at));
+        }
+    }
+    kept
 }
 
 /// 유선 상품 목록(유선 통신사 셋 × 종류 다섯, `get_internet_product_list` 답) →
@@ -812,6 +942,120 @@ mod tests {
         );
     }
 
+    /// 최종 점검 SRVSALES-1: 요금제 없이 온 답은 앞 판에 공시가 있던 단말만, 그리고 다른 단말은 요금제를 받았을 때만 못
+    /// 받은 것으로 바꿔요.
+    #[test]
+    fn empty_answers_count_as_missing_only_with_previous_support() {
+        let devs: Vec<Value> = ["SM-T001N", "SM-T002N", "SM-T003N", "SM-T004N", "SM-T005N"]
+            .iter()
+            .enumerate()
+            .map(|(i, code)| dev(i as i64, code, "가상폰", "2025-02-07", "1000", "PHONE"))
+            .collect();
+        let ok =
+            json!({"data": [plan(json!(1), "가상요금제", "55,000", "Y", ["100", "100", "100"])]});
+        let (empty, err) = (json!({"data": []}), json!({"error": "busy"}));
+        // 1번은 요금제를 받음 · 2번은 앞 판에 공시(0원도 공시예요) · 3번은 앞 판도 빈 줄 · 4번은 앞 판에 없음 · 5번은 오류 글.
+        let lists = [&ok, &empty, &empty, &empty, &err].map(|v| Some(v.clone()));
+        let prev = json!({
+            "devs": [["SM-T001N", "", "", 0, "", 0, ""], ["SM-T002N", "", "", 0, "", 1, ""],
+                     ["SM-T003N", "", "", 0, "", 2, ""], ["SM-T005N", "", "", 0, "", 0, ""]],
+            "vecs": [[5000, null], [null, 0], [null, null]],
+        });
+        let mut got = lists.clone();
+        empty_as_missing(&devs, &mut got, Some(&prev));
+        let kept: Vec<bool> = got.iter().map(Option::is_some).collect();
+        assert_eq!(kept, [true, false, true, true, false]);
+        // 앞 판이 없거나, 요금제를 받은 단말이 하나도 없으면 그대로예요.
+        let mut got = lists.clone();
+        empty_as_missing(&devs, &mut got, None);
+        assert_eq!(got, lists);
+        let all_empty = [&empty, &empty, &err, &empty, &empty].map(|v| Some(v.clone()));
+        let mut got = all_empty.clone();
+        empty_as_missing(&devs, &mut got, Some(&prev));
+        assert_eq!(got, all_empty);
+    }
+
+    /// 폰 · 워치 · 태블릿 한 대씩과 요금제 목록 답. 워치만 쓰는 요금제가 표의 맨 앞 · 가운데 · 맨 뒤에 있어요.
+    fn phone_watch_tablet(lists: [Option<Value>; 3]) -> CarIn {
+        let codes = [
+            ("SM-T001N", "PHONE"),
+            ("SM-R002N", "SMARTWATCH"),
+            ("SM-X003N", "TABLET"),
+        ];
+        let devs = codes
+            .iter()
+            .enumerate()
+            .map(|(i, (code, grp))| dev(i as i64, code, "가상 기기", "2025-02-07", "1000", grp));
+        CarIn {
+            devs: devs.collect(),
+            lists: lists.to_vec(),
+            ..car_in()
+        }
+    }
+
+    fn own_lists() -> [Value; 3] {
+        let p = |id: i64, name: &str, fee: &str| {
+            plan(json!(id), name, fee, "Y", ["100,000", "50,000", "0"])
+        };
+        [
+            json!({"data": [p(10, "나 요금제", "55,000"), p(20, "가 요금제", "70,000")]}),
+            json!({"data": [
+                p(40, "가 요금제", "99,000"),
+                p(12, "나 요금제", "55,000"),
+                p(30, "가 요금제", "55,000"),
+                p(20, "가 요금제", "70,000"),
+                p(5, "하 요금제", "11,000"),
+            ]}),
+            json!({"data": [p(7, "가 요금제", "33,000")]}),
+        ]
+    }
+
+    fn plan_ids(car: &Value) -> Vec<i64> {
+        let plans = car["plans"].as_array().unwrap().iter();
+        plans.map(|p| p[0].as_i64().unwrap()).collect()
+    }
+
+    /// 최종 점검 SRVSALES-1(검토 반영): 못 받은 단말이 쓰던 요금제는 제 차례(월요금 → 이름 → 번호)에 되살아나요. 그래서
+    /// 나머지 답이 그대로면 요금제 표도, 단말마다의 공시도 앞 판과 똑같아요.
+    #[test]
+    fn missing_phone_brings_back_its_own_plans_in_order() {
+        let [phone, watch, tablet] = own_lists().map(Some);
+        let (prev, _) = build_car(
+            &phone_watch_tablet([phone.clone(), watch, tablet.clone()]),
+            ZN,
+        );
+        assert_eq!(plan_ids(&prev), [5, 7, 30, 10, 12, 20, 40]);
+        let input = phone_watch_tablet([phone.clone(), None, tablet]);
+        let (mut car, _) = build_car(&input, ZN);
+        assert_eq!(plan_ids(&car), [7, 10, 20]);
+        assert_eq!(keep_prev_sups(&mut car, &input, &prev), ["SM-R002N"]);
+        assert_eq!(car["plans"], prev["plans"]);
+        for i in 0..3 {
+            let (new, old) = (&car["devs"][i], &prev["devs"][i]);
+            assert_eq!(new[0], old[0], "단말 차례");
+            assert_eq!(vec_of(&car, new), vec_of(&prev, old), "{}", new[0]);
+        }
+        // 받은 단말에서 없어진 요금제(태블릿의 7번)는 되살리지 않아요.
+        let input = phone_watch_tablet([phone, None, Some(json!({"data": []}))]);
+        let (mut car, _) = build_car(&input, ZN);
+        keep_prev_sups(&mut car, &input, &prev);
+        assert_eq!(plan_ids(&car), [5, 30, 10, 12, 20, 40]);
+    }
+
+    #[test]
+    fn plans_besides_leaves_out_plans_of_those_phones_only() {
+        let (prev, _) = build_car(&phone_watch_tablet(own_lists().map(Some)), ZN);
+        let n = |codes: &[&str]| {
+            let codes: Vec<String> = codes.iter().map(|c| c.to_string()).collect();
+            plans_besides(&prev, &codes)
+        };
+        assert_eq!(n(&[]), 7);
+        assert_eq!(n(&["SM-R002N"]), 3, "폰도 쓰는 20번은 남아요");
+        assert_eq!(n(&["SM-T001N", "SM-R002N"]), 1);
+        assert_eq!(n(&["SM-T009N"]), 7, "앞 판에 없던 단말");
+        assert_eq!(plans_besides(&json!({}), &[]), 0);
+    }
+
     #[test]
     fn card_info_fills_14_to_18() {
         let (mut car, _) = build_car(&car_in(), ZN);
@@ -835,6 +1079,47 @@ mod tests {
             "발급 전화가 비면 상세에서 채워요"
         );
         assert_eq!(imgs, ["https://zn.example.com/qr/1.png"]);
+    }
+
+    /// 최종 점검 SRVSALES-2: 상세를 못 받은 카드만 앞 판의 같은 번호 카드 것을 써요(발급 전화는 비었을 때만). 앞 판에 없거나 앞
+    /// 판도 못 받은 카드는 '자료 없음'이고 받은 때가 없어요.
+    #[test]
+    fn missing_card_info_uses_previous_row() {
+        let row = |id: i64, tel: &str, url: &str, auto: &str| {
+            let mut x = vec![json!(""); 19];
+            x[0] = json!(id);
+            x[11] = json!(tel);
+            x[14] = json!(url);
+            x[18] = json!(auto);
+            Value::from(x)
+        };
+        let blank = |id: i64, tel: &str| row(id, tel, "", "");
+        let url = "https://card.example.com/apply";
+        let prev = json!({"cards": {
+            "pre": [row(11, "1588-0000", url, "자동이체"), row(12, "1588-0000", url, "자동이체"),
+                    row(13, "", "", "자료 없음")],
+            "post": [row(15, "", url, "")],
+        }});
+        let mut car = json!({"cards": {
+            "pre": [blank(11, ""), blank(12, "1500-0000"), blank(13, ""), blank(14, ""), blank(16, ""),
+                    blank(0, "")],
+            "post": [blank(15, "")],
+        }});
+        let infos = HashMap::from([(16, json!({"auto_transfer": ""}))]);
+        let kept = keep_card_info(&mut car, &infos, Some(&prev), |k, id| format!("{k} {id}"));
+        let want = json!({
+            "pre": [row(11, "1588-0000", url, "자동이체"), row(12, "1500-0000", url, "자동이체"),
+                    row(13, "", "", "자료 없음"), row(14, "", "", "자료 없음"), blank(16, ""),
+                    row(0, "", "", "자료 없음")],
+            "post": [row(15, "", url, "")],
+        });
+        assert_eq!(car["cards"], want);
+        let at = json!({"pre": {"11": "pre 11", "12": "pre 12"}, "post": {"15": "post 15"}});
+        assert_eq!(Value::Object(kept), at);
+        // 앞 판이 아예 없으면 못 받은 카드는 모두 '자료 없음'이에요.
+        let mut first = json!({"cards": {"pre": [blank(11, "")], "post": []}});
+        assert!(keep_card_info(&mut first, &infos, None, |_, _| String::new()).is_empty());
+        assert_eq!(first["cards"]["pre"][0][18], "자료 없음");
     }
 
     #[test]

@@ -1,8 +1,9 @@
 //! 사본 글 다듬기(`str_`·`num_`·`cardTxt_`·상세 글 바꾸기·채널 수)를 정규식 없이 옮긴 것이에요.
 //! 사본은 바꾸기를 한 단계씩 차례로 해서, 앞 단계가 만든 글은 뒤 단계만 다시 봐요. 여기도 그대로예요.
 
-use serde_json::Value;
+use serde_json::{Map, Value};
 use std::cmp::Ordering;
+use std::collections::HashMap;
 
 /// JS 정규식 `\s`의 글자(사본이 도는 자바스크립트와 같아요).
 pub fn js_space(c: char) -> bool {
@@ -108,6 +109,69 @@ pub fn jnum(x: f64) -> Value {
 /// 글자 `n`개까지.
 pub fn cut(s: &str, n: usize) -> String {
     s.chars().take(n).collect()
+}
+
+/// 설정 바꿈 기록의 앞뒤 글 길이.
+const CHANGED_MAX: usize = 2000;
+
+/// 설정 바꿈 기록(`settings_changed`)의 앞뒤 글: 두 값에서 달라진 것만 담은 JSON 글(2,000자까지)이에요. 통째로 적고 앞만
+/// 남기면 뒤쪽 바꿈이 안 보여요(최종 점검 SRVSALES-4 · APIFUZZ-1).
+pub fn changed_text(before: &Value, after: &Value) -> (String, String) {
+    let (b, a) = changed(before, after);
+    let text = |v: Value| cut(&v.to_string(), CHANGED_MAX);
+    (text(b), text(a))
+}
+
+/// 객체는 값이 다른 열쇠만, 목록은 한쪽에만 있는 줄만(차례만 바뀌었으면 자리가 달라진 줄만) 남겨요.
+fn changed(a: &Value, b: &Value) -> (Value, Value) {
+    match (a, b) {
+        (Value::Object(x), Value::Object(y)) => {
+            let (mut da, mut db) = (Map::new(), Map::new());
+            for (k, p) in x {
+                match y.get(k) {
+                    Some(q) if p == q => {}
+                    Some(q) => {
+                        let (p, q) = changed(p, q);
+                        da.insert(k.clone(), p);
+                        db.insert(k.clone(), q);
+                    }
+                    None => {
+                        da.insert(k.clone(), p.clone());
+                    }
+                }
+            }
+            for (k, q) in y.iter().filter(|(k, _)| !x.contains_key(*k)) {
+                db.insert(k.clone(), q.clone());
+            }
+            (Value::Object(da), Value::Object(db))
+        }
+        (Value::Array(x), Value::Array(y)) => {
+            let (da, db) = (only_in(x, y), only_in(y, x));
+            if !(da.is_empty() && db.is_empty()) {
+                return (Value::Array(da), Value::Array(db));
+            }
+            let moved = x.iter().zip(y).filter(|(p, q)| p != q);
+            let (da, db) = moved.map(|(p, q)| (p.clone(), q.clone())).unzip();
+            (Value::Array(da), Value::Array(db))
+        }
+        _ => (a.clone(), b.clone()),
+    }
+}
+
+/// `x`의 줄 중 `y`에 없는 것(같은 줄이 여러 번이면 수만큼 견줘요).
+fn only_in(x: &[Value], y: &[Value]) -> Vec<Value> {
+    let mut left: HashMap<String, usize> = HashMap::new();
+    for v in y {
+        *left.entry(v.to_string()).or_default() += 1;
+    }
+    let mut out = Vec::new();
+    for v in x {
+        match left.get_mut(&v.to_string()) {
+            Some(n) if *n > 0 => *n -= 1,
+            _ => out.push(v.clone()),
+        }
+    }
+    out
 }
 
 /// `<br\s*\/?>`(대소문자 무관)를 `rep`로.
@@ -394,6 +458,41 @@ mod tests {
         assert_eq!(channels("1개 채널, 채널 5개"), 0);
         assert_eq!(channels("채널 없음"), 0);
         assert_eq!(channels(""), 0);
+    }
+
+    /// 최종 점검 SRVSALES-4 · APIFUZZ-1: 기록에는 바뀐 열쇠 · 줄만 남아요.
+    #[test]
+    fn changed_text_keeps_only_changes() {
+        let check = |before: Value, after: Value, want: [Value; 2]| {
+            let (b, a) = changed_text(&before, &after);
+            assert_eq!([b, a], want.map(|v| v.to_string()), "{before} → {after}");
+        };
+        // 객체: 값이 다른 열쇠만(안쪽 객체도), 한쪽에만 있는 열쇠는 그쪽에만.
+        check(
+            json!({"가": {"SKT": "1", "KT": "2"}, "나": 3, "다": 4}),
+            json!({"가": {"SKT": "1", "KT": "9"}, "나": 3, "라": 5}),
+            [
+                json!({"가": {"KT": "2"}, "다": 4}),
+                json!({"가": {"KT": "9"}, "라": 5}),
+            ],
+        );
+        // 목록: 한쪽에만 있는 줄만. 똑같은 줄 둘 중 하나를 지운 것도 보여요.
+        check(
+            json!([["가", 1], ["나", 2], ["나", 2], ["다", 3]]),
+            json!([["새", 0], ["가", 1], ["나", 2], ["다", 4]]),
+            [json!([["나", 2], ["다", 3]]), json!([["새", 0], ["다", 4]])],
+        );
+        // 차례만 바뀐 목록은 자리가 달라진 줄만.
+        check(
+            json!([1, 2, 3, 4]),
+            json!([1, 3, 2, 4]),
+            [json!([2, 3]), json!([3, 2])],
+        );
+        // 모양이 다르면 통째로.
+        check(json!(null), json!([1]), [json!(null), json!([1])]);
+        // 아주 긴 값은 2,000자까지.
+        let (b, a) = changed_text(&json!({}), &json!({"가": "나".repeat(3000)}));
+        assert_eq!((b.as_str(), a.chars().count()), ("{}", 2000));
     }
 
     #[test]

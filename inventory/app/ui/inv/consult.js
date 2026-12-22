@@ -403,7 +403,12 @@ function build(root, D, bannerText) {
         h('button', { type: 'button', class: 'ghost', onclick: (e) => e.currentTarget.parentElement.remove() }, '닫기'))
       : null,
     staleLine,
-    asof.notes.map((n) => h('p', { class: 'cs-asof-note small' }, n)),
+    asof.notes.map((n) => {
+      // 서버가 한 줄로 묶은 알림(최종 점검 SRVSALES-1, PC와 같은 규칙)은 줄바꿈 앞만 보이고, 뒤(단말 코드)는 눌러서 펼쳐요.
+      const [t, ...more] = n.split('\n');
+      return more.length ? h('details', { class: 'cs-asof-note small' }, h('summary', null, t), more.map((x) => h('p', null, x)))
+        : h('p', { class: 'cs-asof-note small' }, t);
+    }),
     errLine);
 
   function notice() {

@@ -344,6 +344,8 @@ const COL_MAX: usize = 1024;
 /// 파일 하나에서 읽어 낸 칸의 크기 합 한도(128MB): 칸 글 길이 + 칸 자리마다 글 머리 크기. 압축을 푼 XML이
 /// 한도 안이어도 큰 공유 문자열을 여러 칸이 가리키거나 먼 칸만 있는 줄이 많으면 크게 불어나요(새 눈 보안 점검 3).
 const PARSED_MAX: usize = 128 * 1024 * 1024;
+/// 글자 참조 하나(`&amp;` · `&#x0000AC00;`)의 가장 긴 바이트 수.
+const REF_MAX: usize = 32;
 
 const SIG_LOCAL: u32 = 0x0403_4b50;
 const SIG_CENTRAL: u32 = 0x0201_4b50;
@@ -650,7 +652,9 @@ fn unescape(s: &str) -> String {
     while let Some(p) = rest.find('&') {
         out.push_str(&rest[..p]);
         rest = &rest[p..];
-        let decoded = rest.find(';').and_then(|semi| {
+        // 가까이에서만 찾아요. `;` 없는 `&`가 길게 이어진 파일은 `&`마다 글 끝까지 찾느라 아주 오래 걸려요(최종 점검 APIFUZZ-5).
+        let semi = rest.bytes().take(REF_MAX).position(|b| b == b';');
+        let decoded = semi.and_then(|semi| {
             let name = &rest[1..semi];
             let ch = match name {
                 "amp" => Some('&'),
@@ -821,7 +825,7 @@ fn sheet_rows(
                 finish(&mut row, &mut rows);
                 let r = attr(attrs, "r")
                     .and_then(|s| s.parse().ok())
-                    .unwrap_or(last_row + 1);
+                    .unwrap_or(last_row.saturating_add(1));
                 last_row = r;
                 next_col = 0;
                 if !empty {
@@ -1190,6 +1194,40 @@ mod tests {
             let got = read_sheet(&one_sheet_zip(&sheet), "t").unwrap();
             assert_eq!(got.rows[0], (1, vec!["1".to_string()]), "{tail}");
         }
+    }
+
+    #[test]
+    fn unescape_keeps_unknown() {
+        assert_eq!(
+            unescape("&amp;&lt;&#xAC00;&#44032;&#x0000AC00;&nbsp;& 가;&"),
+            "&<가가가&nbsp;& 가;&"
+        );
+    }
+
+    /// 최종 점검 APIFUZZ-5: 망가진 파일에 `;` 없는 `&`가 아주 길게 이어져도 금방 끝나요(예전에는 `&`마다 글 끝까지 찾아서
+    /// 200만 개면 몇 분이 걸렸어요).
+    #[test]
+    fn unescape_of_many_bare_amps_is_fast() {
+        let amps = "&".repeat(2_000_000);
+        let started = std::time::Instant::now();
+        assert!(unescape(&amps) == amps);
+        let took = started.elapsed();
+        assert!(took < std::time::Duration::from_secs(20), "{took:?}");
+    }
+
+    /// 최종 점검 APIFUZZ-5: 줄 번호가 가장 큰 수인 줄 다음에 번호 없는 줄이 와도 멈추지 않아요.
+    #[test]
+    fn row_after_last_number_does_not_panic() {
+        let sheet = format!(
+            r#"<worksheet><sheetData><row r="{}"><c r="A1"><v>1</v></c></row>
+            <row><c><v>2</v></c></row></sheetData></worksheet>"#,
+            u32::MAX
+        );
+        let got = read_sheet(&one_sheet_zip(&sheet), "t").unwrap();
+        assert_eq!(
+            got.rows,
+            vec![(u32::MAX, vec!["1".into()]), (u32::MAX, vec!["2".into()])]
+        );
     }
 
     fn one_sheet_zip(sheet: &str) -> Vec<u8> {

@@ -361,7 +361,12 @@ function build(root, ctx, D, banner) {
     banner ? h('div', { class: 'cs-banner', role: 'status' }, h('span', null, banner),
       h('button', { type: 'button', class: 'ghost', on: { click: e => e.currentTarget.parentElement.remove() } }, '닫기'))
       : null,
-    asof.notes.map(n => h('p', { class: 'cs-asof-note' }, n)),
+    asof.notes.map(n => {
+      // 서버가 한 줄로 묶은 알림(최종 점검 SRVSALES-1)은 줄바꿈 앞만 보이고, 뒤(단말 코드)는 눌러서 펼쳐요.
+      const [t, ...more] = n.split('\n');
+      return more.length ? h('details', { class: 'cs-asof-note' }, h('summary', null, t), more.map(x => h('p', null, x)))
+        : h('p', { class: 'cs-asof-note' }, t);
+    }),
     errLine);
 
   // ---------- 오늘 자료 아님 · 바뀐 것(화면 U2): 둘 다 그리기를 막지 않고, 오기 전에 다시 그렸으면 버려요 ----------

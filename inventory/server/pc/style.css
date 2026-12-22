@@ -284,6 +284,8 @@ button.ghost { background: transparent; }
 .cs-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 8px; }
 .cs-asof { font-weight: 600; }
 .cs-asof-note { flex-basis: 100%; margin: 0; color: var(--warn-ink); }
+.cs-asof-note > summary { cursor: pointer; }
+.cs-asof-note > p { margin: 4px 0 0; }
 .cs-head .error, .cs-nodata .error { flex-basis: 100%; margin: 4px 0; }
 /* 오늘 자료 아님 · 바뀐 것(화면 U2) */
 .cs-head .cs-stale { flex-basis: 100%; margin: 4px 0 0; }

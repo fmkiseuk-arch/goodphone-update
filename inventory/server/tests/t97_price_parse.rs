@@ -258,6 +258,120 @@ fn chung_single_name_col_and_note() {
     assert!(r.skipped.is_empty(), "{:?}", r.skipped);
 }
 
+/// 서울형 작은 표: 통신사마다 이름 칸이 있고 머리는 `번호이동` 하나씩이에요. 가격 줄은 3줄부터(`B`~`G`칸).
+fn small(rows: &[[&str; 6]]) -> Region {
+    let row = |v: &[&str]| -> Vec<String> {
+        std::iter::once("")
+            .chain(v.iter().copied())
+            .map(str::to_string)
+            .collect()
+    };
+    let mut all = vec![
+        (1, row(&["", "SK", "", "KT", "", "LG"])),
+        (2, row(&["", "번호이동", "", "번호이동", "", "번호이동"])),
+    ];
+    all.extend((3..).zip(rows).map(|(r, v)| (r, row(v))));
+    parse_region(&Sheet {
+        tab: "시세표 서울".into(),
+        rows: all,
+    })
+}
+
+/// 줄마다 `줄 번호 통신사=이름:번호이동 값(만원) …`.
+fn lines(r: &Region) -> Vec<String> {
+    let rows = r.blocks.iter().flat_map(|b| &b.rows);
+    rows.map(|x| {
+        let mut s = x.row.to_string();
+        for (car, name) in &x.names {
+            let Val::Won(w) = x.cells[car]["mnp"] else {
+                panic!("숫자가 아니에요")
+            };
+            s += &format!(" {car}={name}:{}", w / 10_000);
+        }
+        assert!(x.cells.keys().eq(x.names.keys()), "{x:?}");
+        s
+    })
+    .collect()
+}
+
+/// 최종 점검 SRVSALES-5: `★ 기종 이름 ★` 줄에 가격이 있으면 앞뒤 꾸밈 글자만 떼고 읽어요(뒤에 남으면 상담이 그 기종을 찾지
+/// 못해요). 가격이 없는 꾸밈 줄은 조용히 건너뛰어요.
+#[test]
+fn marked_row_with_prices_is_read() {
+    let r = small(&[
+        ["★ 가상폰 X", "1", "★가상폰 X", "2", "", "3"],
+        ["★ 안내 문구", "", "", "", "", ""],
+        ["☆▲ ▼가상폰 Y", "4", "", "", "", ""],
+        ["★★", "5", "", "", "", ""],
+        ["▲ 가상 ▲", "확인중", "", "", "", ""],
+        ["★ 가상폰 Z ★", "6", "가상폰 Z▼ ", "7", "", "8"],
+    ]);
+    assert_eq!(
+        lines(&r),
+        [
+            "3 KT=가상폰 X:2 LG=가상폰 X:3 SK=가상폰 X:1",
+            "5 SK=가상폰 Y:4",
+            "8 KT=가상폰 Z:7 LG=가상폰 Z:8 SK=가상폰 Z:6"
+        ]
+    );
+    // 꾸밈 글자뿐인데 값이 있는 줄은 읽지 못했다고 알려요. 가격이 없는 꾸밈 줄(4 · 7)은 말이 없어요.
+    assert_eq!(whys(&r), [(6, "이름이 없어요".to_string())]);
+
+    // 가격 칸에 이름, 오른쪽 칸에 숫자가 있는 키즈 줄(규칙 13)도 가격이 있는 줄이에요.
+    let mut rows = price_seoul();
+    let kids = rows.iter_mut().find(|(r, _)| *r == 21).unwrap();
+    kids.1[1] = Cell::Text("★ 가상키즈".into());
+    kids.1[2] = Cell::Text("★ 가상키즈1".into());
+    let r = region("시세표 서울", rows);
+    let k = &r.blocks[2].rows[0];
+    assert_eq!((k.row, k.names["SK"].as_str()), (21, "가상키즈1"));
+    assert_eq!(k.cells["SK"]["new"], Val::Won(50_000));
+}
+
+/// 최종 점검 SRVSALES-6: 한 통신사만 이름이 같은 두 줄도 그 통신사 값은 규칙 10이에요. 값이 다르면 둘 다 읽지 않고, 같으면
+/// 처음 것만 써요. 다른 통신사 값은 그대로예요.
+#[test]
+fn same_name_of_one_carrier_is_checked() {
+    let (same, diff) = (
+        "같은 이름이 위에 또 있어서 위 줄을 써요".to_string(),
+        "같은 이름인데 값이 달라요".to_string(),
+    );
+    let r = small(&[
+        ["가상폰 A", "-5", "가상폰 A", "1", "", ""],
+        ["가상폰 A", "25", "가상폰 A 사전", "2", "", ""],
+    ]);
+    assert_eq!(lines(&r), ["3 KT=가상폰 A:1", "4 KT=가상폰 A 사전:2"]);
+    assert_eq!(whys(&r), [(3, diff.clone()), (4, diff.clone())]);
+
+    let r = small(&[
+        ["가상폰 A", "-5", "가상폰 A", "1", "", ""],
+        ["가상폰 A", "-5", "가상폰 A 사전", "2", "", ""],
+        // 한 통신사 값만 있는 줄: 남는 통신사가 없으면 줄이 없어요.
+        ["가상폰 A", "-5", "", "", "", ""],
+    ]);
+    assert_eq!(
+        lines(&r),
+        ["3 KT=가상폰 A:1 SK=가상폰 A:-5", "4 KT=가상폰 A 사전:2"]
+    );
+    assert_eq!(whys(&r), [(4, same.clone()), (5, same.clone())]);
+
+    // 이름이 모두 같은 두 줄(3 · 4)은 지금처럼 줄째 빼고, 같은 이름이 또 나오면 통신사마다 그 값들과 견줘요.
+    let r = small(&[
+        ["가상폰 A", "1", "가상폰 A", "3", "", ""],
+        ["가상폰 A", "2", "가상폰 A", "3", "", ""],
+        ["가상폰 A", "1", "가상폰 B", "4", "", ""],
+        ["가상폰 C", "5", "가상폰 A", "3", "", ""],
+    ]);
+    assert_eq!(
+        lines(&r),
+        ["5 KT=가상폰 B:4", "6 KT=가상폰 A:3 SK=가상폰 C:5"]
+    );
+    assert_eq!(
+        whys(&r),
+        [(3, diff.clone()), (4, diff.clone()), (5, diff.clone())]
+    );
+}
+
 /// 부가 이름 칸의 줄바꿈(Alt+Enter) · 겹친 빈칸은 한 칸으로 읽어요(마지막 점검 3: 접수 값 검사가 제어 글자를 막아
 /// 단가표 칸이 계산하지 못했어요).
 #[test]
@@ -280,6 +394,27 @@ fn addon_name_spaces_folded() {
         .addons
         .iter()
         .all(|a| !a.name.chars().any(char::is_control)));
+}
+
+/// 최종 점검 SRVSALES-7: 기종 이름 칸도 줄바꿈 · 겹친 빈칸을 한 칸으로 읽어요(기종 맞추기 · 추가 조건 저장이 제어 글자를
+/// 막아서, 그대로 두면 그 이름을 적을 수 없었어요). 가격 칸에 적힌 이름(규칙 13)도요.
+#[test]
+fn device_name_spaces_folded() {
+    let mut rows = price_seoul();
+    let mut set = |row: u32, col: usize, text: &str| {
+        let cells = rows.iter_mut().find(|(r, _)| *r == row).unwrap();
+        cells.1[col] = Cell::Text(text.into());
+    };
+    set(8, 1, "가상폰 X\n256GB");
+    set(8, 4, "가상폰 X  256GB");
+    set(21, 2, "가상키즈1\r\n새\t색");
+    let r = region("시세표 서울", rows);
+    let b = &r.blocks[0].rows[1];
+    assert_eq!((b.row, b.names["SK"].as_str()), (8, "가상폰 X 256GB"));
+    assert_eq!(b.names["KT"], "가상폰 X 256GB");
+    let k = &r.blocks[2].rows[0];
+    assert_eq!((k.row, k.names["SK"].as_str()), (21, "가상키즈1 새 색"));
+    assert_eq!(k.cells["SK"]["new"], Val::Won(50_000));
 }
 
 #[test]

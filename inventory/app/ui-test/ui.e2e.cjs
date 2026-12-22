@@ -1909,6 +1909,25 @@ async function main() {
     check(/^오늘 자료가 아니에요 \(\d+월 \d+일 09:15 기준\)$/.test(await staleLine.textContent()), `노란 줄: ${await staleLine.textContent()}`);
     await clean(step);
 
+    step = '29b-2. consult notes: 서버가 묶은 알림은 한 줄로 보이고 누르면 단말 코드가 펼쳐져요';
+    // 최종 점검 SRVSALES-1(검토 반영, PC와 같은 규칙): 줄바꿈 앞만 보이고, 뒤는 눌러야 보여요. 묶는 일은 서버가 해요(t72).
+    await open('home');
+    await visible('inv-home');
+    const foldCodes = 'SM-T05 · SM-T06 · SM-T07 · SM-T08 · SM-T09';
+    const foldNotes = ['SK 단말 5개 공시는 12월 4일 14:05 자료예요', 'SK 공시가 대부분 0원으로 왔어요. 공시를 확인하고 상담해요'];
+    await page.evaluate(([one, zero, codes]) => { window.__gp_sales.snap.notes = [`${one}\n${codes}`, zero]; }, [...foldNotes, foldCodes]);
+    await button('상담').click();
+    await visible('inv-consult');
+    await page.locator('#inv-consult .cs-asof-note', { hasText: foldNotes[1] }).waitFor();
+    const foldLine = page.locator('#inv-consult details.cs-asof-note');
+    check((await foldLine.count()) === 1, `접힌 알림이 ${await foldLine.count()}개예요`);
+    check((await foldLine.locator('summary').textContent()) === foldNotes[0], `접힌 알림 글: ${await foldLine.locator('summary').textContent()}`);
+    check(!(await foldLine.getByText(foldCodes, { exact: true }).isVisible()), '누르기 전인데 단말 코드가 보여요');
+    await foldLine.locator('summary').click();
+    check(await foldLine.getByText(foldCodes, { exact: true }).isVisible(), '눌러도 단말 코드가 안 보여요');
+    check((await page.locator('#inv-consult p.cs-asof-note').allTextContents()).at(-1) === foldNotes[1], '묶이지 않은 알림이 한 줄 그대로가 아니에요');
+    await clean(step);
+
     step = '29c. consult recent · cart: 최근 견적 10개 · 담기 · 한 번에 복사';
     await open('home');
     await visible('inv-home');

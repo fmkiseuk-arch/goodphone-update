@@ -2,7 +2,7 @@
 //! 달라고 할 때 받아 보관, 실패 10분 기억, 같은 번호는 한 번만 받기), 앱·PC 판매 주소(약속 2·3장).
 
 use goodphone_server::sales::detail::{self, req_plan_info, req_wired_info, DetailKey};
-use goodphone_server::sales::fetch::{self, req_cards, req_device_info, Why};
+use goodphone_server::sales::fetch::{self, req_cards, req_device_info, req_plans, Why};
 use goodphone_server::sales::img;
 use goodphone_server::sales::store;
 use goodphone_server::sales::web::{img_id, WebErr};
@@ -336,6 +336,54 @@ fn app_data_same_and_new() {
     assert_eq!(v["snap"]["id"], run);
 }
 
+/// 최종 점검 SRVSALES-1(검토 반영): 앞 판 공시를 쓰는 단말마다 한 줄인 알림이 한 통신사에 넷을 넘으면, 상담 화면의 입력 칸을 밀어내지
+/// 않게 앱·PC 답에서만 한 줄로 묶어요(줄바꿈 뒤는 단말 코드). 판 파일은 단말마다 그대로라 날짜가 처음 받은 날로 이어져요.
+#[test]
+fn data_folds_many_support_notes() {
+    let (ts, r1) = ready(10);
+    let a = app(&ts);
+    let snap = |run: i64| store::snap_read(ts.data_dir(), run).unwrap();
+    let md = |s: &Value| {
+        let v = s["v"].as_str().unwrap();
+        let n = |at: usize| v[at..at + 2].parse::<u32>().unwrap();
+        format!("{}월 {}일 {}", n(5), n(8), &v[11..])
+    };
+    let line = |s: &str, i: usize, at: &str| format!("{s} {} 공시는 {at} 자료예요", zn::code(i));
+    let empty = |car: &str, i: usize| {
+        let url = req_plans(BASE, car, &zn::idx(car, i)).url;
+        ts.sales_web.answer(&url, r#"{"data":[]}"#);
+    };
+    // 하루 뒤 다시 받아서, 판 파일의 알림과 앱·PC 답의 알림을 견줘요.
+    let day = |file: Vec<String>, shown: Vec<String>| {
+        ts.clock.add(24 * HOUR);
+        let run = fetch_once(&ts);
+        assert_eq!(snap(run)["notes"], json!(file), "판 파일");
+        let pc = ts.pc_office("박시험");
+        for (who, path) in [(&a, "/api/v1/sales/data"), (&pc, "/pc/api/sales/data")] {
+            let v = who.get(path).json();
+            assert_eq!(v["snap"]["notes"], json!(shown), "{path}");
+        }
+        run
+    };
+    // 이튿날: SK 다섯은 묶이고 KT 넷은 그대로예요.
+    (5..10).for_each(|i| empty("SKT", i));
+    (6..10).for_each(|i| empty("KT", i));
+    let d1 = md(&snap(r1));
+    let sk: Vec<String> = (5..10).map(|i| line("SK", i, &d1)).collect();
+    let kt: Vec<String> = (6..10).map(|i| line("KT", i, &d1)).collect();
+    let codes = "SM-T05 · SM-T06 · SM-T07 · SM-T08 · SM-T09";
+    let one = format!("SK 단말 5개 공시는 {d1} 자료예요\n{codes}");
+    let r2 = day([&sk[..], &kt[..]].concat(), [&[one][..], &kt[..]].concat());
+    // 사흘째: SK 하나가 더 비면 때가 둘이에요. 먼저 못 받은 단말의 날짜는 첫날 그대로예요.
+    empty("SKT", 4);
+    let d2 = md(&snap(r2));
+    let one = format!("SK 단말 6개 공시는 앞 자료예요\n{d2} 자료: SM-T04\n{d1} 자료: {codes}");
+    day(
+        [&[line("SK", 4, &d2)][..], &sk[..], &kt[..]].concat(),
+        [&[one][..], &kt[..]].concat(),
+    );
+}
+
 #[test]
 fn data_file_missing_404() {
     let (ts, run) = ready(3);
@@ -423,6 +471,52 @@ fn admin_put_and_get() {
     // PC 읽기도 같은 답이에요.
     let v = ts.pc_office("박시험").get("/pc/api/sales/admin").json();
     assert_eq!(v["values"]["adds"], adds);
+}
+
+/// 최종 점검 APIFUZZ-1: 관리 값이 길어도(예전에는 앞뒤 모두 앞 200자라 같은 글이었어요) 기록의 앞뒤 글에 바뀐 줄 · 열쇠만
+/// 적혀요.
+#[test]
+fn admin_record_holds_only_changed_rows() {
+    let ts = server(3);
+    let admin = ts.pc_admin();
+    let last = || -> [String; 3] {
+        let data: String = ts.read(|c| {
+            c.query_row(
+                "SELECT data FROM events WHERE kind = 'settings_changed'
+                 AND json_extract(data, '$.what') = 'sales_admin' ORDER BY event_id DESC LIMIT 1",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap()
+        });
+        let rec: Value = serde_json::from_str(&data).unwrap();
+        ["field", "before", "after"].map(|k| rec[k].as_str().unwrap().to_string())
+    };
+    let put = |key: &str, value: &Value| {
+        let r = admin.put(
+            &format!("/pc/api/sales/admin/{key}"),
+            &json!({ "value": value }),
+        );
+        assert_eq!(r.status, 200, "{:?}", r.code());
+    };
+    // 부가 열두 줄 중 열째 줄 월요금만 바꿔요.
+    let mut adds: Vec<Value> = (1..=12)
+        .map(|n| json!(["SK", "부가1", format!("가상부가{n:02}"), 5500, false, true]))
+        .collect();
+    put("adds", &json!(adds));
+    adds[9][3] = json!(6600);
+    put("adds", &json!(adds));
+    let row = |fee: i64| json!([["SK", "부가1", "가상부가10", fee, false, true]]).to_string();
+    assert_eq!(last(), ["adds".to_string(), row(5500), row(6600)]);
+    // 이름마다 통신사마다 적는 값은 바뀐 칸만이에요.
+    let note = |kt: &str| {
+        json!({"요금제 유지일": {"SKT": "185", "KT": kt, "LGUPLUS": "185"},
+               "부가 해지 가능일": {"SKT": "95", "KT": "95", "LGUPLUS": "95"}})
+    };
+    put("note", &note("185"));
+    put("note", &note("186"));
+    let kt = |v: &str| json!({"요금제 유지일": {"KT": v}}).to_string();
+    assert_eq!(last(), ["note".to_string(), kt("185"), kt("186")]);
 }
 
 #[test]

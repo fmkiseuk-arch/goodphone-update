@@ -39,6 +39,8 @@ const ADDON_DUP: &str = "같은 부가서비스가 또 있어요";
 const NAME_LEN: usize = crate::limits::PRICE_NAME_MAX;
 /// 조건 글 글자 수 한도(보여 주기만 해요).
 const COND_LEN: usize = 200;
+/// 이름 앞뒤에 붙는 꾸밈 글자.
+const MARKS: [char; 4] = ['★', '▲', '▼', '☆'];
 /// 첫 표 가격 칸 무리가 끊기는 사이(이보다 더 벌어지면 다른 사본이에요).
 const GAP_MAX: usize = 3;
 /// 통신사 줄을 찾는 머리 줄 위 줄 수.
@@ -175,6 +177,15 @@ fn label(text: &str) -> Option<(&'static str, String)> {
         }
     }
     None
+}
+
+/// 기종 이름 칸의 글 → 이름: 앞뒤 꾸밈 글자를 떼고, 줄바꿈(Alt+Enter) · 겹친 빈칸은 한 칸으로(기종 맞추기 · 추가 조건은 제어
+/// 글자가 있는 이름을 저장하지 못해요).
+fn name_of(text: &str) -> String {
+    text.trim_matches(|c: char| MARKS.contains(&c) || c.is_whitespace())
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 /// `SK`·`KT`·`LG`로 시작하는 글의 통신사.
@@ -524,7 +535,10 @@ impl Ctx<'_> {
                 broke = Some(r);
                 break;
             }
-            if g.get(r, self.span.name).starts_with(['★', '▲', '▼', '☆']) {
+            // 가격이 없는 꾸밈 줄만 말없이 건너뛰어요(규칙 13 줄은 숫자가 가격 칸 오른쪽에 있어요). 가격이 있으면 `name_of`가
+            // 꾸밈 글자를 떼고 읽어요.
+            let priced = any_val || colmap.iter().any(|(c, _, _)| is_won(g.get(r, c + 1)));
+            if !priced && g.get(r, self.span.name).starts_with(MARKS) {
                 continue;
             }
             if let Some(pr) = self.price_row(r, &colmap, skips) {
@@ -581,9 +595,10 @@ impl Ctx<'_> {
                             _ => None,
                         }
                     };
+                    let name = name_of(text);
                     match right_won {
-                        Some(w) if text.chars().count() <= NAME_LEN => {
-                            names.insert(car.to_string(), text.to_string());
+                        Some(w) if !name.is_empty() && name.chars().count() <= NAME_LEN => {
+                            names.insert(car.to_string(), name);
                             cells
                                 .entry(car.to_string())
                                 .or_default()
@@ -604,9 +619,9 @@ impl Ctx<'_> {
                 .get(car.as_str())
                 .copied()
                 .unwrap_or(self.span.name);
-            let own = g.get(r, nc);
+            let own = name_of(g.get(r, nc));
             let name = if own.is_empty() {
-                g.get(r, self.span.name)
+                name_of(g.get(r, self.span.name))
             } else {
                 own
             };
@@ -617,7 +632,7 @@ impl Ctx<'_> {
                 cells.remove(&car);
                 skips.add(r, Some(at(nc, r)), LONG_NAME);
             } else {
-                names.insert(car, name.to_string());
+                names.insert(car, name);
             }
         }
         if cells.is_empty() {
@@ -717,8 +732,20 @@ impl Ctx<'_> {
     }
 }
 
-/// 10. 한 블록 안 같은 이름 줄: 값이 같으면 처음 줄만, 다르면 둘 다 빼고 알려요.
+/// 규칙 10. 한 블록 안 같은 이름 줄: 값이 같으면 처음 줄만, 다르면 둘 다 빼고 알려요. 통신사마다 이름이 따로라서, 한
+/// 통신사만 이름이 같으면 그 통신사 값만 그렇게 해요(최종 점검 SRVSALES-6).
 fn dedupe(rows: Vec<PRow>, skips: &mut Skips) -> Vec<PRow> {
+    // (통신사, 이름)마다 블록에서 처음 나온 값, 그리고 그와 다른 값이 또 나온 것
+    let mut first = BTreeMap::new();
+    let mut clashed = BTreeSet::new();
+    for pr in &rows {
+        for (car, name) in &pr.names {
+            let (key, cells) = ((car.clone(), name.clone()), pr.cells.get(car));
+            if *first.entry(key.clone()).or_insert(cells) != cells {
+                clashed.insert(key);
+            }
+        }
+    }
     let mut kept: Vec<PRow> = Vec::new();
     let mut clash: Vec<BTreeMap<String, String>> = Vec::new();
     for pr in rows {
@@ -737,5 +764,26 @@ fn dedupe(rows: Vec<PRow>, skips: &mut Skips) -> Vec<PRow> {
             kept.push(pr);
         }
     }
+    let mut used = BTreeSet::new();
+    for pr in &mut kept {
+        let mut whys = BTreeSet::new();
+        pr.names.retain(|car, name| {
+            let key = (car.clone(), name.clone());
+            let why = if clashed.contains(&key) {
+                DUP_DIFF
+            } else if used.insert(key) {
+                return true;
+            } else {
+                DUP_SAME
+            };
+            pr.cells.remove(car);
+            whys.insert(why);
+            false
+        });
+        for why in whys {
+            skips.add(pr.row, None, why);
+        }
+    }
+    kept.retain(|pr| !pr.names.is_empty());
     kept
 }

@@ -14,7 +14,7 @@ use crate::limits::{
 };
 use crate::pc::gate::{pass, path_id, AdminGet, AdminWrite, SalesGet};
 use crate::pc::record;
-use crate::sales::text::cut;
+use crate::sales::text::changed_text;
 use crate::work;
 use crate::xlsx::XlsxError;
 use crate::St;
@@ -30,8 +30,6 @@ type Q = Result<Query<HashMap<String, String>>, QueryRejection>;
 
 /// 올리기 결과에 보여 주는 읽지 못한 줄 · 새 기종 · 빠진 기종 수(지역마다).
 const SHOW_MAX: usize = 20;
-/// 설정 바꿈 기록에 남기는 앞뒤 글 길이.
-const CONF_LOG_MAX: usize = 200;
 
 /// 400 `price_file`(`reason`: `base64` · `not_xlsx` · `too_big`).
 fn price_file(reason: &str) -> ApiError {
@@ -252,7 +250,7 @@ pub async fn conf_get(_g: AdminGet, State(st): State<St>) -> ApiResult {
 }
 
 /// `PUT /pc/api/price/conf` `{v, store_region, matches, extra, conds}` → 저장한 설정. `v`가 다르면 409.
-/// 바뀐 게 있으면 기록 `settings_changed` 하나(앞뒤 글은 잘라요).
+/// 바뀐 게 있으면 기록 `settings_changed` 하나(앞뒤 글에는 바뀐 것만).
 pub async fn conf_put(
     g: Result<AdminWrite, ApiError>,
     State(st): State<St>,
@@ -267,20 +265,22 @@ pub async fn conf_put(
         .db
         .write(move |tx| {
             let (before, after) = store::conf_put(tx, &v, &by, now)?;
-            let text = |c: &store::Conf| {
+            let part = |c: &store::Conf| {
                 let mut x = json!(c);
                 x.as_object_mut().map(|m| m.remove("v"));
-                cut(&x.to_string(), CONF_LOG_MAX)
+                x
             };
-            if text(&before) != text(&after) {
+            let (b, a) = (part(&before), part(&after));
+            if b != a {
+                let (b, a) = changed_text(&b, &a);
                 record::setting(
                     tx,
                     &actor,
                     "price_conf",
                     Value::Null,
                     None,
-                    json!(text(&before)),
-                    json!(text(&after)),
+                    json!(b),
+                    json!(a),
                     now,
                 )?;
             }

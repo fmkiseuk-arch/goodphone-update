@@ -366,6 +366,63 @@ fn conf_put_get_and_conflict() {
     assert!(rec[0]["after"].as_str().unwrap().contains("가상 할부 개통"));
 }
 
+/// 최종 점검 SRVSALES-4 · APIFUZZ-1: 공통 조건이 여러 줄이라 설정 글이 길어도(예전에는 앞 200자만 견줬어요) 뒤쪽의 추가 조건 ·
+/// 매장 지역 바꿈이 기록에 남고, 앞뒤 글에는 바뀐 것만 있어요.
+#[test]
+fn conf_change_is_recorded_even_with_many_conds() {
+    let ts = TestServer::start();
+    let h = ts.pc_admin();
+    let (cd, ds) = (
+        seed::place_id(&ts, "창동").to_string(),
+        seed::place_id(&ts, "다산").to_string(),
+    );
+    let extra = |name: &str, add: i64| {
+        json!({"car": "SK", "agency": "가상대리점", "name": name, "typ": "all", "fee": 77000,
+               "add": add, "memo": ""})
+    };
+    let conds: Vec<Value> = (1..=5)
+        .map(|n| {
+            json!({"name": format!("가상 조건 {n}"), "car": "", "agency": "", "typ": "all",
+                   "add": 50000, "memo": ""})
+        })
+        .collect();
+    let mut body = json!({
+        "v": 0,
+        "store_region": {cd.as_str(): "서울", ds.as_str(): "서울"},
+        "matches": [{"dev": "가상폰 A 256G", "name": "가상폰 A"}, {"dev": "가상폰 B 256G", "name": "가상폰 B"}],
+        "extra": [extra("가상폰 A", 30000), extra("가상폰 B", 20000), extra("가상폰 C", -5000)],
+        "conds": conds,
+    });
+    // 고쳐서 저장하고, 늘어난 기록의 앞뒤 글을 돌려줘요.
+    let mut save = |edit: &dyn Fn(&mut Value)| -> Vec<[Value; 2]> {
+        let had = settings(&ts, "price_conf").len();
+        edit(&mut body);
+        let saved = ok(&h.put("/pc/api/price/conf", &body));
+        body["v"] = saved["v"].clone();
+        assert_eq!(saved, body, "저장한 값은 그대로");
+        let recs = settings(&ts, "price_conf");
+        recs[had..]
+            .iter()
+            .map(|r| [r["before"].clone(), r["after"].clone()])
+            .collect()
+    };
+    let text = |v: Value| json!(v.to_string());
+    assert_eq!(save(&|_| {}).len(), 1, "처음 저장");
+    let rec = save(&|b| b["extra"][2]["add"] = json!(-50000));
+    let want = |add: i64| text(json!({ "extra": [extra("가상폰 C", add)] }));
+    assert_eq!(rec, [[want(-5000), want(-50000)]]);
+    let rec = save(&|b| b["store_region"][cd.as_str()] = json!("충청"));
+    let want = |region: &str| text(json!({ "store_region": {cd.as_str(): region} }));
+    assert_eq!(rec, [[want("서울"), want("충청")]]);
+    let none: [[Value; 2]; 0] = [];
+    assert_eq!(save(&|_| {}), none, "같은 값이면 기록이 없어요");
+    // 줄 차례만 바꿔도 기록해요(자리가 바뀐 줄만).
+    let rec = save(&|b| b["matches"].as_array_mut().unwrap().swap(0, 1));
+    let pair = |x: &str| json!({"dev": format!("가상폰 {x} 256G"), "name": format!("가상폰 {x}")});
+    let want = |x: &str, y: &str| text(json!({ "matches": [pair(x), pair(y)] }));
+    assert_eq!(rec, [[want("A", "B"), want("B", "A")]]);
+}
+
 #[test]
 fn nothing_of_mimic_tab_in_any_response() {
     let ts = TestServer::start();

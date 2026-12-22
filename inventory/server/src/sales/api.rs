@@ -83,14 +83,18 @@ pub(crate) async fn latest_snap(st: &St) -> Result<(i64, Arc<Value>), ApiError> 
     Ok((id, snap))
 }
 
-/// `sales/data?have=`(약속 2-2).
+/// `sales/data?have=`(약속 2-2). 단말마다의 공시 알림은 많으면 답에서만 한 줄로 묶어요.
 async fn data_json(st: &St, q: Q) -> Result<Value, ApiError> {
     let have = num(&query(q)?, "have")?;
     let (id, snap) = latest_snap(st).await?;
     if have == Some(id) {
         return Ok(json!({ "id": id, "same": true }));
     }
-    Ok(json!({ "id": id, "same": false, "snap": *snap }))
+    let mut out = json!({ "id": id, "same": false, "snap": *snap });
+    if let Some(Value::Array(notes)) = out.pointer_mut("/snap/notes") {
+        fetch::fold_sup_notes(notes);
+    }
+    Ok(out)
 }
 
 /// `sales/admin?have=`(약속 2-3).
@@ -294,7 +298,7 @@ pub async fn fetch_now(
     Ok(Out(json!({ "run": run, "started": started })))
 }
 
-/// `PUT /pc/api/sales/admin/{key}`(약속 3-5): 몸 `{ "value": … }`, 답 `{ "rev" }`. 바뀌면 기록.
+/// `PUT /pc/api/sales/admin/{key}`(약속 3-5): 몸 `{ "value": … }`, 답 `{ "rev" }`. 바뀌면 기록(바뀐 것만).
 pub async fn put_admin(
     g: Result<AdminWrite, ApiError>,
     State(st): State<St>,
@@ -319,14 +323,15 @@ pub async fn put_admin(
             let old = before.get(&key).cloned().unwrap_or(Value::Null);
             match store::admin_put(tx, &key, &value, now)? {
                 Some(rev) => {
+                    let (before, after) = super::text::changed_text(&old, &value);
                     record::setting(
                         tx,
                         &actor,
                         "sales_admin",
                         Value::Null,
                         Some(&key),
-                        json!(super::text::cut(&old.to_string(), 200)),
-                        json!(super::text::cut(&value.to_string(), 200)),
+                        json!(before),
+                        json!(after),
                         now,
                     )?;
                     Ok(rev)

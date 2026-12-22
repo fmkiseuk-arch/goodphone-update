@@ -277,6 +277,8 @@ button.cs-again { flex: 0 0 auto; padding: 8px 12px; font-size: 15px; }
 #cs-check { display: block; margin-top: 4px; word-break: keep-all; overflow-wrap: anywhere; }
 #cs-check:empty { display: none; }
 .cs-asof-note { margin: 4px 0 0; color: #8a5a00; word-break: keep-all; overflow-wrap: anywhere; }
+.cs-asof-note > summary { padding: 6px 0; cursor: pointer; }
+.cs-asof-note > p { margin: 0 0 4px; }
 .cs-err { margin: 6px 0 0; word-break: keep-all; overflow-wrap: anywhere; }
 .cs-nodata .error { word-break: keep-all; overflow-wrap: anywhere; }
 /* 입력 묶음: 카드 한 장씩, 칸은 두 줄(이름표 위, 칸 아래) */

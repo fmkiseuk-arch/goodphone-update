@@ -2294,6 +2294,36 @@ async function main() {
       await closeChecked(sp.context, sp.page, stale ? '이틀 뒤 상담' : '오늘 상담');
     }
 
+    step = '16-4. consult notes: 서버가 묶은 알림은 한 줄로 보이고 누르면 단말 코드가 펼쳐져요';
+    // 최종 점검 SRVSALES-1(검토 반영): 앞 공시를 쓰는 단말이 많은 날 알림이 입력 칸을 밀어내지 않게 서버가 한 줄로 묶어 줘요(t72). 여기서는
+    // 그 모양의 답을 넣어 화면만 봐요: 줄바꿈 앞만 보이고, 뒤는 눌러야 보여요.
+    {
+      const codes = 'SM-T05 · SM-T06 · SM-T07 · SM-T08 · SM-T09';
+      const one = 'SK 단말 5개 공시는 12월 4일 14:05 자료예요';
+      const zero = 'SK 공시가 대부분 0원으로 왔어요. 공시를 확인하고 상담해요';
+      const nt = await openPage(browser, errors);
+      await nt.page.route('**/pc/api/sales/data*', async r => {
+        const res = await r.fetch();
+        const j = await res.json();
+        if (j.snap) j.snap.notes = [`${one}\n${codes}`, zero];
+        await r.fulfill({ response: res, json: j });
+      });
+      await nt.page.goto(`${base}/pc`);
+      await nt.page.getByRole('button', { name: '관리자' }).click();
+      await nt.page.getByLabel('관리자 비밀번호').fill('735190');
+      await nt.page.getByRole('button', { name: '로그인' }).click();
+      await nt.page.getByRole('link', { name: '상담', exact: true }).click();
+      await nt.page.locator('.cs-head .cs-asof-note', { hasText: zero }).waitFor();
+      const fold = nt.page.locator('.cs-head details.cs-asof-note');
+      check((await fold.count()) === 1, `접힌 알림이 ${await fold.count()}개예요`);
+      check((await fold.locator('summary').textContent()) === one, `접힌 알림 글이 '${await fold.locator('summary').textContent()}'예요`);
+      check(!(await fold.getByText(codes, { exact: true }).isVisible()), '누르기 전인데 단말 코드가 보여요');
+      await fold.locator('summary').click();
+      check(await fold.getByText(codes, { exact: true }).isVisible(), '눌러도 단말 코드가 안 보여요');
+      check((await nt.page.locator('.cs-head p.cs-asof-note').allTextContents()).at(-1) === zero, '묶이지 않은 알림이 한 줄 그대로가 아니에요');
+      await closeChecked(nt.context, nt.page, '묶은 알림 상담');
+    }
+
     step = '17. sales data tab: [자료] 받기 기록 · 지금 받기 · 달라진 것 · 주소(관리자만)';
     await page.getByRole('link', { name: '자료', exact: true }).click();
     const runRows = page.locator('#sdRuns table.sd-runs tbody tr[data-run]');
