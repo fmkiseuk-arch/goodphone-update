@@ -223,6 +223,11 @@ jobs:
           export JAVA_HOME="$JAVA_HOME_21_X64" PATH="$JAVA_HOME_21_X64/bin:$ANDROID_HOME/cmdline-tools/latest/bin:$PATH"
           ( set +o pipefail; yes | sdkmanager --licenses > /dev/null )
           sdkmanager --install emulator platform-tools 'system-images;android-${{ matrix.api }};google_apis;x86_64' | tr '\r' '\n' | sed '/^\[/d'
+          # 깃허브의 우분투에는 가상 폰이 쓰는 소리 · 화면 부품이 빠져 있어요(libpulse). 없는 것만 넣고, 못 넣은 것은 알리고 넘어가요.
+          sudo apt-get update -qq
+          for p in libpulse0 libnss3 libgl1 libegl1 libxkbfile1 libxcb-cursor0 libxkbcommon-x11-0 libxcomposite1 libxcursor1 libxdamage1 libxi6 libxrandr2 libxtst6 libsm6; do
+            dpkg -s "$p" > /dev/null 2>&1 || sudo apt-get install -y -qq --no-install-recommends "$p" > /dev/null || echo "::warning::$p 부품을 넣지 못했어요"
+          done
           "$ANDROID_HOME/emulator/emulator" -version | sed -n 1p
       - name: Playwright 받기(브라우저는 안 받아요)
         run: |
