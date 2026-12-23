@@ -535,6 +535,18 @@ test('paste: 못 읽은 줄과 적힌 대수가 다르면 보이고, 하나씩 �
   });
 });
 
+test('bad: 갈래가 따로 칸인 시트의 못 읽은 줄은 갈래까지 보여요. [고치기]로 번호만 고치면 그 갈래로 물어요', async () => {
+  await withPage(server({ see: byName }), async page => {
+    await page.paste('모델\t구분\t용량\t색상\t일련번호\nS26\t울트라\t256\t블랙\t123456789');
+    assert.match(page.text('#intake-bad'), /S26 울트라 256 블랙 123456789자릿수가 달라요/);
+    await page.click(page.button('고치기'));
+    const box = page.box();
+    box.setSelectionRange(box.value.indexOf('123456789'), box.value.length);
+    await page.paste('1234567');
+    assert.deepEqual(page.posts('/intake/read').flatMap(c => c.body.rows.map(r => [r.number, r.name])), [['1234567', 'S26 울트라 256 블랙']]);
+  });
+});
+
 test('paste: 주민번호처럼 보여서 뺀 줄은 글을 가린 채 알려요. 그 글은 화면 · 저장소 · 서버 어디에도 안 남아요', async () => {
   await withPage(server({ see: byName }), async page => {
     await page.paste('SM-S948N256 블랙 7654321\nSM-S948N256 블랙 261223-1234567\n261223-3234567 급함\n');

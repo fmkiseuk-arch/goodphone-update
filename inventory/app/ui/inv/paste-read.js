@@ -1605,7 +1605,8 @@ function readAll(text, opt, box) {
     }
     const plan = planOf(keys || [], heads || [], body);
     const nets = new Set(body.flatMap((r) => r.cells.map((c, i) => (/^(?:[SKL]|SKT?|KT|LGU?\+?)$/i.test(c) ? i : -1)))); // S · K · U로 적은 통신사 칸
-    for (const r of body) joinCells(r, keys || [], nets);
+    // 못 읽은 줄의 글은 적힌 그대로예요: 갈래 칸을 합친 뒤의 글이면 번호만 고쳐 다시 읽을 때 기본 모델이 돼요
+    for (const r of body) { r.line = r.cells.filter(Boolean).join(' '); joinCells(r, keys || [], nets); }
     const states = plan.map(() => ({ above: null, last: {} }));
     for (const r of body) {
       const ws = r.words.flat();
@@ -1736,10 +1737,9 @@ function readAll(text, opt, box) {
   }
 
   function tableRow(row, plan, states) {
-    const { no, cells, words } = row;
+    const { no, cells, words, line } = row;
     const filled = cells.filter(Boolean);
     if (!filled.length) return;
-    const line = filled.join(' ');
     if (SUM.test(squeeze(filled[0]))) {
       const n = line.match(/(\d{1,4})\s?(?:대|개)/), bare = filled.filter((c) => /^\d{1,3}$/.test(c));
       if (n || bare.length === 1) saids.push({ n: Number(n ? n[1] : bare[0]), at: seq.length });
