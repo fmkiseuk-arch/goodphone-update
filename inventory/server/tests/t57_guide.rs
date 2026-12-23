@@ -2703,7 +2703,7 @@ fn guides_say_what_fills_itself() {
     let mut m = Missing::default();
     for (what, words) in [
         ("모델 · 색", &["폰클 이름(`UIP17PR-256 실버`)", "부르는 이름", "상품 바코드", "전에 골라 준 글", "'골라 주세요'"][..]),
-        ("거래처", &["글에 적힌 거래처", "지난번에 넣은 거래처"]),
+        ("거래처", &["글에 적힌 거래처", "카톡을 보낸 사람 이름", "지난번에 넣은 거래처", "'카톡 보낸 사람: ○○'"]),
         ("통신사", &["글에 적힌 것", "기본 통신사", "'통신사도 ○○(으)로 바뀌었어요'"]),
         ("매장", &["오늘 출근한 매장", "글에 적힌 매장", "지금 근무하는 매장이나 본점으로 시작해요"]),
         ("운송장 번호", &["송장번호", "**[더 적기]**"]),
@@ -2713,6 +2713,7 @@ fn guides_say_what_fills_itself() {
         m.want(what, auto.lines().find(|l| l.starts_with(&format!("| {what}"))).unwrap_or(""), words);
     }
     assert!(pc_has("`통신사도 ${carriers.map(carrierText).join(' · ')}(으)로 바뀌었어요`") && pc_has("button('더 적기'") && pc_has("field('운송장 번호'"));
+    assert!(pc_has("`카톡 보낸 사람: ${senders.join(', ')}`"));
 
     // 카톡 글의 금액은 말없이 빠져요. 비워 두고 [확인]하면 출고가가 들어가서 [원가 대기]에도 안 나와요.
     assert!(repo_has("inventory/server/pc/test/paste-read.test.mjs", "test('카톡 글에 적힌 금액은 입고가로 안 읽어요"));
@@ -2738,9 +2739,17 @@ fn guides_say_what_fills_itself() {
     m.want("여러 대 물음", line_in(auto, "**[이 번호만]**"), &["모델이 이미 붙은 폰을 바꿀 때", "같은 글의 폰이 여러 대면", "**[이번만 n대]**"]);
     assert!(pc_has("'새 모델 만들기'"));
     m.want("새 모델", line_in(auto, "**[새 모델 만들기]**"), &["개통실·관리자가"]);
-    // 펫네임을 적어 둔 갤럭시는 부르는 이름만 적은 글도 처음부터 맞아요(t102가 봐요).
-    assert!(pc_has("pet_name: '펫네임'"));
-    m.want("펫네임", line_in(auto, "펫네임 칸에"), &["[모델 표]", "`갤럭시 S26 256G`", "`S26 256 블랙`", "처음부터 저절로"]);
+    // 잘못 기억한 글 · 바코드는 그 줄에서 잊어요.
+    assert!(pc_has("`이 ${KNOWN[known.kind]} 잊기`") && pc_has("const KNOWN = { text: '글', gtin: '바코드' };"));
+    m.want("잊기", line_in(auto, "[이 글 잊기]"), &["개통실·관리자가", "[이 바코드 잊기]"]);
+    // 폰클 이름이 여럿인 폰은 그 거래처의 새것부터 열 대가 모두 같은 이름일 때만 저절로예요(t102가 봐요).
+    assert!(pc_has("'이 거래처에서 늘 들어오던 이름이에요'") && code_has("intake/names.rs", "새것부터 열 대가 모두 이 줄이에요"));
+    m.want("거래처의 이름", line_in(auto, "**같은 폰에 폰클 이름이 여럿이면"), &["최근 열 대(그보다 적으면 있는 것 모두)가 같은 이름일 때만", "'이 거래처에서 늘 들어오던 이름이에요'", "처음 온 거래처면 물어요"]);
+    // 갤럭시는 표에 코드만 있어도 부르는 이름으로 찾아요. 모르는 새 갤럭시는 펫네임을 적어 두면 맞아요(t102가 봐요).
+    assert!(pc_has("pet_name: '펫네임'") && code_has("intake/names.rs", "(\"S942\", \"S26\"),") && code_has("intake/names.rs", "(\"A17\", \"A175\", \"A176\"),"));
+    m.want("부르는 이름", line_in(auto, "갤럭시는 부르는 이름만"), &["`S26 256 블랙`", "처음부터 저절로"]);
+    m.want("펫네임", line_in(auto, "펫네임 칸에"), &["[모델 표]", "`갤럭시 S26 256G`", "못 찾으면"]);
+    m.want("LTE와 5G", line_in(auto, "LTE와 5G가 따로"), &["A17", "없으면 물어요"]);
     m.done();
 }
 
@@ -3082,6 +3091,7 @@ fn contracts_know_the_paste_intake() {
     m.want("2-9", line_in(part_of(&contracts, "2-9. "), "폰의 `via` · `name_text`"), &["`to_name`", "`text_differs`", "`name_kinds`", "`cost_left`", FROM]);
     assert!(code_has("pc/naming.rs", "\"same_text_unit_ids\": left,") && code_has("pc/naming.rs", "ApiError::of(Code::Changed)"));
     // 이미 이름이 있는 폰들도 물어요: 그 폰들의 지금 모델(`same_text_model_id`)을 받은 그대로 다시 보내야 붙어요.
+    assert!(code_has("pc/naming.rs", "\"same_text_model_id\": left_model,"));
     m.want("2-11", line_in(part_of(&contracts, "2-11. "), "`same_text_unit_ids`"), &["`same`", "`same_text_model_id`", "바꾸기 전과 같은 모델", "`was`", "409 `changed`", "`text`", FROM]);
 
     // 직원 메뉴와 문지기: [상담] · [내 접수]만이던 옛 말에 [입고하기]를 붙여요.
