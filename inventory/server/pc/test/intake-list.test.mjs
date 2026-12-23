@@ -2566,18 +2566,21 @@ test('keyMeter: 1초 안에 이어진 조각들은 가장 그럴듯하게 읽히
 });
 
 test('keyMeter: 느린 일곱 자리를 찍고 커서를 옮긴 뒤 또 찍으면, 앞의 자리를 믿지 않아요', () => {
-  const text = '12345677654321';
-  const got = moved => {
+  /** 70ms 찍개로 일곱 자리를 1.5초씩 쉬며 찍어요. 찍기 앞마다 커서가 jump만큼 옮겨져요 → 같이 넘기는 앞의 자리들. */
+  const got = (...jumps) => {
     const m = L.keyMeter();
-    let time = 1000;
-    for (let i = 0; i < 7; i += 1) m.hit(time += 70, i);
-    time += 1500;
-    for (let i = 0; i < 7; i += 1) m.hit(time += 70, 7 + moved + i);
-    const ok = () => 2;
-    return m.fast(time, ok) ? m.left(ok) : null;
+    let [time, at] = [1000, 0];
+    for (const jump of jumps) {
+      time += 1500;
+      at += jump;
+      for (let i = 0; i < 7; i += 1) { time += 70; m.hit(time, at); at += 1; }
+    }
+    return m.fast(time, () => 2) ? m.left(() => 2) : null;
   };
-  assert.deepEqual(got(0), [[0, 7, false]], text);
-  assert.equal(got(3), null, '앞에 있던 자리가 그대로인 줄 알았어요');
+  assert.deepEqual(got(0, 0, 0), [[0, 7, false], [7, 14, false]]);
+  assert.equal(got(0, 3), null);
+  assert.equal(got(0, 0, 3), null, '옮기기 앞의 자리를 같이 넘겼어요');
+  assert.deepEqual(got(0, 0, 3, 0), [[17, 24, false]]);
 });
 
 test('keyMeter: 찍는 도중에 칸이 바뀌면 센 것을 넘겨요. 사람이 치던 글이나 치고 쉬던 글은 안 넘겨요', t => {
