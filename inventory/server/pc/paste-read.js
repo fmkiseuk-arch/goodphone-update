@@ -3351,7 +3351,9 @@ function addrIn(t, labelled, sure) {
   if (!labelled) { if (!m) return null; a = m.index; from = a + m[0].length; }
   else if (m && m.index === a) from = a + m[0].length;
   else if (!sure || !(new RegExp(`[로길동리읍면가]\\s?\\d|\\d\\s?${UNIT}|^\\s*(?:\\(?\\d{5}\\)?\\s)?(?:${REGION}|${TOWN})\\s+\\S`).test(t.slice(a).split(/[|\t\uE000-\uF8FF]/)[0]))) return null;
-  const line = t.slice(from).match(/^(?:[^/|;\t\uE000-\uF8FF]|\/(?=\s?(?:[가-힣A-Za-z0-9]{1,12}\s)?\d{1,5}\s?(?:동|호|층)))*/)[0], id = line.search(ANY_ID), stop = from + (id < 0 ? line.length : id);
+  const line = t.slice(from).match(/^(?:[^/|;\t\uE000-\uF8FF]|\/(?=\s?(?:[가-힣A-Za-z0-9]{1,12}\s)?\d{1,5}\s?(?:동|호|층)))*/)[0], id = line.search(ANY_ID);
+  // 이름표가 있어도 이어 적은 은행 · 계좌부터는 주소가 아니에요
+  const money = sure && bundleIn(line, false), stop = from + Math.min(id < 0 ? line.length : id, ...(money ? [money.account, money.bank, money.holder] : []).filter(Boolean).map(([at]) => at));
   let b = from;
   for (let x; (x = t.slice(b, stop).match(ADDR_STEP)) && x[0].trim();) b += x[0].length;
   let tail = t.slice(b, stop);
@@ -3363,7 +3365,7 @@ function addrIn(t, labelled, sure) {
     if (!sure && (!BUILDING.test(tail.trim()) || /부재|경비|현관|문\s?앞|비번|맡/.test(tail))) tail = '';
   }
   b += tail.trimEnd().length;
-  const v = t.slice(a, b).replace(/[\s,]+$/, '');
+  const v = t.slice(a, b).replace(/[\s,(]+$/, '');
   return { v: v.replace(/\s+/g, ' ').slice(0, 200), a, b: a + v.length };
 }
 
