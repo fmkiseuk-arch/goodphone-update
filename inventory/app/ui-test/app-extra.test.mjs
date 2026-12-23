@@ -742,6 +742,8 @@ test('pastedPiece: 한 번에 들어온 글만 붙인 글이에요. 조합하는
   // 붙인 번호의 뒤나 가운데를 조합하는 자판으로 고쳤어요: 자판이 그 낱말을 통째로 다시 넣어도 친 것은 한 글자예요.
   assert.deepEqual(run('123456', [[0, 6, '1234567', COMPOSE]]), []);
   assert.deepEqual(run('SM-S942N\n1234576', [[9, 16, '1234X576', COMPOSE], [9, 17, '1234576', COMPOSE]]), []);
+  // 자판의 되돌리기 · 다시 하기로 한 번에 되살아난 글은 앞에서 친 그 글이에요.
+  assert.deepEqual(run('', [...typing('QW3RT5YU8P'), [0, 10, '', 'historyUndo'], [0, 0, 'QW3RT5YU8P', 'historyRedo']]), []);
   // 길게 눌러 붙인 것, 자판의 클립보드(붙이기라고 안 알려 줘요), 고른 번호를 붙여서 바꾼 것은 붙인 글이에요.
   assert.deepEqual(run('', [[0, 0, 'QW3RT5YU8P', 'insertFromPaste']]), ['QW3RT5YU8P']);
   assert.deepEqual(run('1234567\n', [[8, 8, '7654321\n3456789']]), ['7654321\n3456789']);

@@ -337,6 +337,7 @@ function withSpaced(bad, lines, rows) {
  * 늘어요. 글자를 조합하는 자판은 칠 때마다 치던 낱말을 통째로 다시 넣어서, 그 낱말에서 늘어난 글만 봐요.
  */
 export function pastedPiece(was, text, type) {
+  if (/^history/.test(type)) return ''; // 되돌리기 · 다시 하기는 앞에 들어온 글이에요: 붙인 것이면 그때 세었어요
   const got = text.slice(was.from, text.length - (was.text.length - was.to));
   const had = type === 'insertCompositionText' ? was.text.slice(was.from, was.to) : '';
   let a = 0; // 앞이 같은 만큼
