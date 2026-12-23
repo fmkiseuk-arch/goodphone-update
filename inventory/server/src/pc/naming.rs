@@ -1217,8 +1217,8 @@ fn model_id_of(v: Option<&Value>) -> Result<i64, ApiError> {
 
 /// `GET /pc/api/units/{unit_id}/model` → `{candidates: [모델], suggest: {model_name, colour}|null, pet_name: 글|null,
 /// warn: 글|null}`: [이름 붙이기] 창의 맨 위 단추와 '새로 만들기' 칸. [입고하기]와 같은 셈으로 그 폰의 바코드와 글에서 찾고, 하나로
-/// 찾아져도 사람이 누르게 후보로 줘요. 지금 붙은 모델과, 글이 말하는 이름과 상관없이 최근에 들어온 모델과, 상자에 적힌 기종과 다른 모델은
-/// 빼요(누르면 바로 붙어요). 제 라벨과 다른 말을 하는 상품 바코드의 모델은 맨 뒤예요. `pet_name`은 글에 적힌 폰 이름, `warn`은 번호와 글 ·
+/// 찾아져도 사람이 누르게 후보로 줘요. 지금 붙은 모델과, 글이 말하는 이름과 상관없이 최근에 들어온 모델과, 번호의 회사나 상자에 적힌 기종과 다른
+/// 모델은 빼요(누르면 바로 붙어요). 제 라벨과 다른 말을 하는 상품 바코드의 모델은 맨 뒤예요. `pet_name`은 글에 적힌 폰 이름, `warn`은 번호와 글 ·
 /// 바코드의 갈래(아이폰 · 갤럭시)나 기종이 다를 때의 말이에요.
 pub async fn name_hints(_g: OfficeGet, State(st): State<St>, Path(raw): Path<String>) -> ApiResult {
     let unit_id = path_id(&raw)?;
@@ -1244,7 +1244,7 @@ pub async fn name_hints(_g: OfficeGet, State(st): State<St>, Path(raw): Path<Str
             };
             let found = Finder::new(now).apart_from(&batch_id).resolve(c, &ask)?;
             let others = found.candidates.iter();
-            let others = others.filter(|hit| names::other_galaxy(hit, &ask.keys).is_none());
+            let others = others.filter(|hit| !names::of_next_box(hit, ask.brand, &ask.keys));
             // 이름을 못 찾았으면 상품 바코드의 모델은 이미 후보의 맨 뒤에 있어요
             let next = found.next.iter().filter(|_| found.model.is_some());
             let next = next.filter(|hit| !names::of_next_box(hit, ask.brand, &ask.keys));
@@ -1275,7 +1275,7 @@ struct Said {
     rebind: bool,
     /// 다른 모델에 붙은 상품 바코드가 이 상자의 것인지(`gtin`): 참이면(`move`) 같이 바꾸고, 거짓이면(`leave`) 이 폰만 붙여요.
     gtin: Option<bool>,
-    /// 상자에 적힌 기종과 다른 모델이어도 붙여요.
+    /// 번호의 회사나 상자에 적힌 기종과 다른 모델이어도 붙여요.
     other_code: bool,
     /// 글이 같은 폰에도 붙여요. 글은 기억하지 않아요.
     same: bool,
@@ -1289,7 +1289,7 @@ struct Said {
 /// `{model_id, applied_unit_ids, saved_keys, same_text_unit_ids, same_text_model_id}`. 마지막 둘은 글이 같은데 저절로 따라 바뀌지 않은
 /// 폰들과 그 폰들에 지금 붙은 모델이에요: 이 폰을 바꾸기 전과 같은 모델인 폰들, 없으면 이름 없는 폰들(`null`). 사람이 '예'라고 하면
 /// `same`과 그 `same_text_model_id`로 다시 보내요. `was`가 지금과 다르면 아무것도 안 바꾸고 409 `changed`(물음 글 · `now` = 지금
-/// 모델과 상태)예요. 고른 모델이 상자에 적힌 기종과 다르면 409 `code_differs`이고, '예'면 `other_code`로 다시 보내요. 상품 바코드만 다른
+/// 모델과 상태)예요. 고른 모델이 번호의 회사나 상자에 적힌 기종과 다르면 409 `code_differs`이고, '예'면 `other_code`로 다시 보내요. 상품 바코드만 다른
 /// 모델에 붙어 있으면 409 `key_bound`에 `gtin_only`가 있고, 답은 `gtin`(`move` · `leave`)이에요.
 pub async fn name_unit(
     g: Result<OfficeWrite, ApiError>,
@@ -1669,19 +1669,22 @@ fn someone_first(
         .with("now", json!({ "model_id": id, "state": state })))
 }
 
-/// 고른 모델이 상자에 적힌 기종과 다르면 먼저 물어요(409 `code_differs`). 사람이 제 라벨이나 코드를 그 모델이라고 가르쳤으면 그 말을 들어요.
+/// 고른 모델이 번호의 회사나 상자에 적힌 기종과 다르면 먼저 물어요(409 `code_differs`). 사람이 제 라벨이나 코드를 그 모델이라고 가르쳤으면 그 말을 들어요.
 fn ask_galaxy(conn: &Connection, unit: &Held, model: &ModelHit) -> Result<(), ApiError> {
     let own = Keys {
         gtin: None,
         ..unit.barcodes()
     };
-    let Some((on, [number, picked])) = names::other_galaxy(model, &own) else {
-        return Ok(());
+    let what = match names::other_galaxy(model, &own) {
+        Some((on, [number, picked])) => format!("{on} SM-{number}인데 SM-{picked} 모델을"),
+        None if !names::other_kind(model, &unit.brand) => return Ok(()),
+        None if unit.brand == "apple" => "번호는 아이폰인데 갤럭시 모델을".to_string(),
+        None => "번호는 갤럭시인데 아이폰 모델을".to_string(),
     };
     if models::find_by_keys(conn, &own)?.is_some_and(|m| m.model_id == model.model_id) {
         return Ok(());
     }
-    let message = format!("{on} SM-{number}인데 SM-{picked} 모델을 골랐어요. 그래도 붙일까요?");
+    let message = format!("{what} 골랐어요. 그래도 붙일까요?");
     Err(ApiError::of(Code::CodeDiffers).msg(message))
 }
 

@@ -4865,7 +4865,7 @@ fn phones_to_name_are_counted_by_their_text() {
     );
 }
 
-/// [이름 붙이기] 창의 맨 위 단추와 '새로 만들기' 칸은 [입고하기]와 같은 셈이에요(PS3-3).
+/// [이름 붙이기] 창의 맨 위 단추와 '새로 만들기' 칸은 [입고하기]와 같은 셈이에요(PS3-3). 번호와 회사가 다른 모델만 단추로 안 보여요.
 #[test]
 fn the_naming_window_gets_what_the_intake_screen_gets() {
     let ts = TestServer::start();
@@ -4893,7 +4893,12 @@ fn the_naming_window_gets_what_the_intake_screen_gets() {
     let numbers = ["1000001", "GPTEST0001", "GPTEST0002", "GPTEST0003", "GPTEST0004"];
     for (number, intake) in numbers.iter().zip(&intake) {
         let v = window(number);
-        assert_eq!(ids(&v), ids(intake), "{number}");
+        let mut offered = ids(intake);
+        if intake["kind_warn"] == true {
+            assert_eq!(offered, [black], "{number}");
+            offered.clear();
+        }
+        assert_eq!(ids(&v), offered, "{number}");
         assert_eq!(v["suggest"], intake["suggest"], "{number}");
         assert_eq!(v["warn"].is_string(), intake["kind_warn"] == true, "{number}");
     }
@@ -4913,7 +4918,7 @@ fn the_naming_window_gets_what_the_intake_screen_gets() {
         v["warn"],
         "번호는 아이폰인데 같이 온 모델은 갤럭시예요. 모델을 확인해 주세요"
     );
-    assert_eq!(v["candidates"], json!([hit]));
+    assert_eq!(v["candidates"], json!([]));
 
     // 이름 바꾸기: 지금 붙은 모델은 단추로 다시 보이지 않아요
     ok(&name_unit(&ts, &office, "1000001", black, false));

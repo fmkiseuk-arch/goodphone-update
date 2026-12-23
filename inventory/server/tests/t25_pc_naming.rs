@@ -175,7 +175,8 @@ fn naming_saves_keys_and_applies_to_same_keys_in_batch() {
     assert_eq!(v["units"][0]["model"]["model_name"], "SM-A175N_128G");
     assert_eq!(v["units"][0]["model"]["colour"], "그레이");
 
-    let r = name(&h, u3, &json!({"model_id": m, "rebind": false}));
+    // 번호는 아이폰이라 먼저 물어요. 그래도 붙이겠다고 답한 뒤예요
+    let r = name(&h, u3, &json!({"model_id": m, "rebind": false, "other_code": true}));
     assert_eq!(
         r.json(),
         json!({"model_id": m, "applied_unit_ids": [u3], "saved_keys": [], "same_text_unit_ids": [], "same_text_model_id": null})
@@ -317,14 +318,41 @@ fn a_model_of_another_galaxy_is_asked_and_teaches_nothing() {
     let next = labelled("0000009", "SMS942EK", "SM-S942NZKE");
     let v = app_check(&ts, "이시험", "1357", next);
     assert_eq!(v["units"][0]["model"], Value::Null);
-    // 회사가 다른 것은 창에 이미 노란 글이 있어서 묻지 않지만, 배우지 않는 것은 같아요
+    // 회사가 다른 것도 같아요
     let iphone = seed::model(&ts, "UIP17PR-256", "실버", None, None);
     let r = name(&h, taught, &json!({ "model_id": iphone }));
+    assert_eq!((r.status, r.code().as_str()), (409, "code_differs"));
+    let why = "번호는 갤럭시인데 아이폰 모델을 골랐어요. 그래도 붙일까요?";
+    assert_eq!(r.json()["error"]["message"], why);
+    let r = name(&h, taught, &json!({ "model_id": iphone, "other_code": true }));
     assert_eq!((r.status, &r.json()["saved_keys"]), (200, &json!([])));
     // 사람이 그 코드를 그 모델이라고 가르쳤으면 그 말을 들어요
     seed::model_key(&ts, "code", "SMA175AB", s26);
     let r = name(&h, taught, &json!({ "model_id": s26 }));
     assert_eq!(r.status, 200, "{}", r.code());
+}
+
+/// 아이폰 번호에 갤럭시 상자의 상품 바코드가 붙어 왔어요(매장 찍개로 잇달아 찍으면 그래요). 이름 창은 그 갤럭시를 권하지 않고, 찾아서 골라도 먼저 물어요.
+#[test]
+fn a_galaxy_barcode_does_not_offer_its_model_to_an_iphone() {
+    let ts = TestServer::start();
+    let (grey, _) = models(&ts);
+    seed::model_key(&ts, "gtin", GTIN, grey);
+    let mut unit = body::unit_manual("TESTSN0001");
+    unit["gtin"] = json!(GTIN);
+    ts.app_batch("김시험", "0420", vec![unit]);
+    let one = unit_id(&ts, "TESTSN0001");
+    let h = ts.pc_office("박시험");
+    let v = hints(&h, one);
+    assert_eq!(v["candidates"], json!([]));
+    assert_eq!(v["warn"], "번호는 아이폰인데 같이 온 모델은 갤럭시예요. 모델을 확인해 주세요");
+    let r = name(&h, one, &json!({ "model_id": grey }));
+    assert_eq!((r.status, r.code().as_str()), (409, "code_differs"));
+    let why = "번호는 아이폰인데 갤럭시 모델을 골랐어요. 그래도 붙일까요?";
+    assert_eq!(r.json()["error"]["message"], why);
+    assert_eq!(model_of(&ts, one), None);
+    let r = name(&h, one, &json!({ "model_id": grey, "other_code": true }));
+    assert_eq!((r.status, &r.json()["saved_keys"]), (200, &json!([])));
 }
 
 /// 다른 갤럭시로 잘못 기억된 상품 바코드예요. 맞는 이름을 한 번 붙이면서 [바코드도 바꾸기]라고 하면, 그 바코드로 같이 온 폰도 다음에 오는 폰도 저절로
@@ -574,15 +602,15 @@ fn new_model_is_found_or_created() {
         "김시험",
         "0420",
         vec![
-            body::unit_manual("TESTSN0001"),
-            body::unit_manual("TESTSN0002"),
-            body::unit_manual("TESTSN0003"),
+            body::unit_auto("0000001"),
+            body::unit_auto("0000002"),
+            body::unit_auto("0000003"),
         ],
     );
     let (a, b, c) = (
-        unit_id(&ts, "TESTSN0001"),
-        unit_id(&ts, "TESTSN0002"),
-        unit_id(&ts, "TESTSN0003"),
+        unit_id(&ts, "0000001"),
+        unit_id(&ts, "0000002"),
+        unit_id(&ts, "0000003"),
     );
     let h = ts.pc_office("박시험");
     let new = json!({"model_name": "SM-S948N_256G", "pet_name": "갤럭시 S26", "capacity": "256GB",
