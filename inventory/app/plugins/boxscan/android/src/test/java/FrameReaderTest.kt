@@ -183,6 +183,30 @@ class FrameReaderTest {
         assertFalse("${clear.asked}", clear.asked.any { "또렷한" in it })
     }
 
+    // 번진 막대에서는 맞는 번호와 틀린 번호가 같이 나오기도 해요. 둘 다 넘기면 한 대가 두 대로 들어가요.
+    @Test fun blurred_bars_never_become_two_phones() {
+        val right = iphone(needs = 2)[0].read
+        fun seen(raw: String, faint: Boolean) = Code(labelBar(raw, "CODE_128", 250f, 306f), needs = 2, faint = faint)
+        for (make in listOf(::crewed, ::alone)) for (faint in listOf(false, true)) {
+            val parts = WorldParts(listOf(Code(right, needs = 2, faint = faint), seen("SQW3Rt5YU8P", faint), seen("SQW3RT5yU8R", faint)))
+            val reader = make(parts)
+            assertEquals("소문자가 섞인 것은 번호가 아니에요", listOf(FakeLabel.IPHONE_A), reader.frame().map { it.raw })
+            time += 10_000
+            parts.world = listOf(Code(right, needs = 2, faint = faint), seen("SQW3RT5YU8R", faint), Code(iphone()[1].read, needs = 2, faint = faint))
+            assertEquals("어느 쪽인지 모르면 그 영상에서는 둘 다 넘기지 않아요", if (faint) emptySet() else setOf(FakeLabel.UPC_A), reader.frame().raws())
+            time += 10_000
+            parts.world = listOf(Code(right, needs = 2, faint = faint))
+            assertEquals("또렷한 영상이 오면 바로", listOf(FakeLabel.IPHONE_A), reader.frame().map { it.raw })
+            time += 10_000
+        }
+        // 영상 전체를 읽었을 때도 마찬가지예요. 옆 박스의 번호는 그대로 나와요
+        val other = Code(labelBar(FakeLabel.IPHONE_B, "CODE_128", 250f, 100f))
+        for (make in listOf(::crewed, ::alone)) {
+            val world = listOf(Code(right), Code(labelBar("SQW3RT5YU8R", "CODE_128", 250f, 306f)), other)
+            assertEquals(listOf(FakeLabel.IPHONE_B), make(WorldParts(world)).frame().map { it.raw })
+        }
+    }
+
     // 검은 라벨이 네모 안에 있으면 뒤집은 그림에서 흰 막대도 봐요. 흰 라벨이면 하지 않아요.
     @Test fun white_bars_in_the_guide_are_read_from_the_flipped_picture() {
         val black = listOf(Code(labelBar(FakeLabel.S947, "CODE_128", 200f, 100f), dark = true, needs = 2))

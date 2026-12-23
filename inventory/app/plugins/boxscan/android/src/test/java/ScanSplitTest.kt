@@ -79,6 +79,54 @@ class ScanSplitTest {
         }
     }
 
+    // 번진 막대는 글자 몇이 소문자로 읽히기도 해요. 라벨의 번호는 늘 대문자인데 번호 규칙은 소문자도 대문자로 봐서(손으로 친 번호, PC 찍개), 여기서
+    // 버리지 않으면 세상에 없는 번호가 한 대로 들어가요. 번호가 아닌 값은 그대로예요.
+    @Test fun a_number_with_small_letters_is_a_misread() {
+        val ghost = "SQW3rT5YU8P"
+        assertEquals("번호 규칙은 소문자도 번호로 봐요", FakeLabel.IPHONE_A.substring(1), phoneNumberOf(ghost, "CODE_128")?.second)
+        val note = Code(labelBar("gp-note7", "CODE_128", 300f, 440f, len = 80f))
+        val world = scene + note + Code(labelBar(ghost, "CODE_128", 250f, 330f)) + Code(labelBar(ghost, "CODE_128", 250f, 200f), dark = true) +
+            Code(labelBar("sma175aa" + FakeLabel.A17.substring(8), "CODE_128", 250f, 160f))
+        val want = (scene + note).map { it.read.raw }.sorted()
+        val picture = Luma(640, 480, ByteArray(640 * 480) { 230.toByte() })
+        for (read in listOf<(SplitEngine) -> List<RawRead>>({ it.read(TestFrame(), 0) }, { it.read(picture) })) {
+            withCrew(WorldParts(world)) { assertEquals(want, read(it).map { r -> r.raw }.sorted()) }
+            assertEquals(want, read(SplitEngine(WorldParts(world), null)).map { it.raw }.sorted())
+        }
+        for (sure in listOf(true, false)) assertFalse(ghost in SplitEngine(WorldParts(world), null).bars(picture, sure).map { it.raw })
+    }
+
+    // 막대 하나가 줄마다 다르게 읽히면 어느 번호가 맞는지 몰라요. 둘 다 받으면 한 대가 두 대로 들어가서, 그 자리의 번호는 모두 빼요.
+    @Test fun two_numbers_from_the_same_bars_are_both_dropped() {
+        val wrong = "SQW3RT5YU8R"
+        val upc = labelBar(FakeLabel.UPC_A, "UPC_A", 900f, 540f, len = 230f)
+        val turns = listOf(0f, 3f, 8f, 90f, 183f, 270f)
+        /** 라벨 전체를 [deg]도 돌린 것. */
+        fun List<RawRead>.turned(deg: Float): List<RawRead> {
+            val rad = Math.toRadians(deg.toDouble())
+            val (c, s) = Pair(kotlin.math.cos(rad).toFloat(), kotlin.math.sin(rad).toFloat())
+            return map { r -> r.moved { x, y -> Pair(1000f + (x - 500f) * c - (y - 600f) * s, 1000f + (x - 500f) * s + (y - 600f) * c) } }
+        }
+        val right = labelBar(FakeLabel.IPHONE_A, "CODE_128", 500f, 600f, len = 250f)
+        for (deg in turns) {
+            // 같은 줄, 같은 막대의 위아래 다른 줄, 갤럭시 라벨처럼 두 줄로 찍힌 것의 다른 줄. 끝이 조금 다르게 재져도 같은 막대예요
+            for ((dx, dy, len) in listOf(Triple(0f, 0f, 250f), Triple(3f, 14f, 246f), Triple(-6f, -14f, 256f), Triple(0f, 38f, 250f))) {
+                val seen = listOf(right, upc, labelBar(wrong, "CODE_128", 500f + dx, 600f + dy, len = len)).turned(deg)
+                assertEquals("${deg}도 $dx,$dy", listOf(FakeLabel.UPC_A), withoutClashes(seen).map { it.raw })
+            }
+            // 쌓은 박스(가장 얇은 갤럭시 박스를 많이 비스듬히 비춰도 라벨 사이는 막대 길이의 0.25배가 넘어요), 옆 박스, 엇갈려 놓은 박스는 다른 막대예요
+            for ((dx, dy) in listOf(0f to 65f, 12f to -65f, 300f to 0f, -300f to 5f, 180f to 40f)) {
+                val seen = listOf(right, labelBar(FakeLabel.IPHONE_B, "CODE_128", 500f + dx, 600f + dy, len = 250f)).turned(deg)
+                assertEquals("${deg}도 $dx,$dy", seen, withoutClashes(seen))
+            }
+            // 한 라벨에서 같은 번호가 여러 번 나온 것은 그대로예요
+            val twice = galaxyLabel().let { it + it[0].copy(box = it[0].box) + labelBar(FakeLabel.A17, "CODE_128", 500f, 630f) + labelBar(FakeLabel.DM, "DATA_MATRIX", 700f, 600f, len = 30f) }.turned(deg)
+            assertEquals(twice, withoutClashes(twice))
+        }
+        // 세 번 읽혀서 둘은 맞고 하나만 달라도, 그 자리의 것은 모두 빼요
+        assertEquals(emptyList<RawRead>(), withoutClashes(listOf(right, labelBar(wrong, "CODE_128", 500f, 612f, len = 250f), labelBar(FakeLabel.IPHONE_A, "CODE_128", 500f, 588f, len = 250f))))
+    }
+
     // 셋이 정말 같은 때에 읽는지: 서로를 기다리게 해서, 차례로 읽으면 만나지 못해요.
     @Test fun the_three_parts_are_read_at_the_same_time() {
         val meet = CyclicBarrier(3)

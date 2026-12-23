@@ -98,6 +98,27 @@ class PhotoDecoderTest {
         }
     }
 
+    // 또렷하게 한 그림에서는 옆 박스처럼 아직 번호가 없는 자리의 것만 받아요: 이미 읽힌 막대가 다르게 나오면 틀린 값이고, 받으면 한 대가 두 대가 돼요.
+    @Test fun sharpening_never_adds_a_second_number_to_the_same_bars() {
+        val file = photo(640, 480)
+        fun faint(raw: String, cy: Float, needs: Int = 4) = Code(labelBar(raw, "CODE_128", 100f, cy, len = 100f), faint = true, needs = needs)
+        for (crew in listOf(true, false)) {
+            world = label + faint("SQW3RT5YU8R", 100f) + faint("SQW3RT5YU8R", 106f) + faint(FakeLabel.IPHONE_B, 200f)
+            assertEquals("이미 읽힌 자리", label.map { it.read.raw }.toSet() + FakeLabel.IPHONE_B, decode(file, spot, crew).first.values())
+            world = label + faint(FakeLabel.IPHONE_B, 200f) + faint("SZX9CV2BN4N", 206f) + faint("SZX9cV2BN4N", 60f)
+            assertEquals("또렷하게 한 그림끼리도 다르면 둘 다", label.map { it.read.raw }.toSet(), decode(file, spot, crew).first.values())
+        }
+    }
+
+    // 크기를 달리해 읽은 답끼리 다를 때도 그 자리의 번호는 받지 않아요. 사진은 다시 찍으면 되지만, 없는 번호가 들어가면 재고 수가 틀려요.
+    @Test fun a_photo_whose_looks_disagree_gives_no_number_for_that_place() {
+        val twice = Code(labelBar("SQW3RT5YU8R", "CODE_128", 100f, 104f, len = 100f), needs = 4)
+        for (crew in listOf(true, false)) {
+            world = label + twice + Code(labelBar(FakeLabel.IPHONE_B, "CODE_128", 100f, 200f, len = 100f))
+            assertEquals(label.map { it.read.raw }.toSet() - FakeLabel.IPHONE_A + FakeLabel.IPHONE_B, decode(photo(640, 480), spot, crew).first.values())
+        }
+    }
+
     @Test fun a_big_photo_keeps_what_it_read_when_the_extra_half_size_look_fails() {
         val file = photo(2720, 480)
         val wide = GuideSpot(0, 0, 1360, 240)

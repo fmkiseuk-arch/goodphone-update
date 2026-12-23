@@ -102,7 +102,8 @@ object PhotoDecoder {
             try {
                 val r = readLabel(luma, up, all = true) { engine.read(it) }
                 if (up < 2) return LabelRead(photoUnscaled(r.reads, scale), r.skew, r.passes, r.measured)
-                val more = crispNumbers(engine, luma, r.skew, rotation).filter { x -> r.reads.none { it.raw == x.raw && sameSpot(it.box, x.box) } }
+                val numbered = r.reads.filter { phoneNumberOf(it.raw, it.format) != null }
+                val more = crispNumbers(engine, luma, r.skew, rotation).filter { x -> numbered.none { sameBars(it, x) || sameSpot(it.box, x.box) } }
                 return LabelRead(photoUnscaled(r.reads + more, scale), r.skew, r.passes + "또렷하게", r.measured)
             } catch (e: OutOfMemoryError) {
                 if (up <= 1) throw e
@@ -113,6 +114,7 @@ object PhotoDecoder {
 
     /**
      * 카톡으로 줄어든 사진의 번진 막대. 폰 번호만 받아요: 번진 상품 바코드는 가끔 틀리게 나오는데, 사진은 한 장으로 모델을 정해요([PHOTO_WEIGHT]).
+     * 번호가 이미 읽힌 자리의 것은 부르는 쪽이 버려요: 같은 막대가 다르게 나왔으면 틀린 값이에요.
      * 덤으로 하는 읽기라 메모리가 모자라면 그만두고, 앞에서 읽은 것은 그대로 써요.
      */
     private fun crispNumbers(engine: ScanEngine, luma: Luma, deg: Float, rotation: Int): List<RawRead> = try {
@@ -201,7 +203,7 @@ object PhotoDecoder {
 
         val upW = if (rotation % 180 == 0) w else h
         val upH = if (rotation % 180 == 0) h else w
-        val reads = photoUpright(dedup(hard.reads + half), rotation, w, h)
+        val reads = photoUpright(withoutClashes(dedup(hard.reads + half)), rotation, w, h)
         // 시험용 표시: 실제로 한 읽기들과, 잰 기울기(돌리지 않았어도 얼마로 재졌는지)
         val tilt = if (kotlin.math.abs(hard.measured) >= 0.3f) listOf("기울기 ${"%.1f".format(hard.measured)}°") else emptyList()
         val steps = (if (long <= 2600) hard.passes else hard.passes + "절반") + tilt

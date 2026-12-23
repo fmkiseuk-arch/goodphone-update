@@ -88,7 +88,8 @@ internal class FrameReader(private val engine: ScanEngine, private val clock: ()
     /** 돕는 스레드가 아직 읽는 중이면 끝날 때까지 기다려요. */
     fun release() = rest.release()
 
-    private fun tell(found: List<RawRead>, fast: String): List<RawRead> {
+    private fun tell(seen: List<RawRead>, fast: String): List<RawRead> {
+        val found = withoutClashes(seen)
         val numbers = found.mapNotNull { phoneNumberOf(it.raw, it.format)?.second }
         told += numbers
         if (numbers.isNotEmpty()) restUntil = 0L
@@ -114,7 +115,7 @@ internal class FrameReader(private val engine: ScanEngine, private val clock: ()
      * 기다릴 것이 없어요. 넘긴 번호는 다음 영상부터 다 읽어요(함께 보이는 네모 코드만 있는 박스를 놓치지 않게).
      */
     private fun barsAreEnough(reads: List<RawRead>): Boolean {
-        val numbers = reads.mapNotNull { phoneNumberOf(it.raw, it.format) }
+        val numbers = withoutClashes(reads).mapNotNull { phoneNumberOf(it.raw, it.format) }
         return numbers.any { it.second !in told } && numbers.all { it.first == "아이폰" } &&
             reads.none { it.format == "EAN_13" && it.raw.startsWith(GALAXY_PRODUCT) }
     }

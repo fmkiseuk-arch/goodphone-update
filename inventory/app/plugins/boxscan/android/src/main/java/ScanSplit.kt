@@ -11,6 +11,8 @@ import java.util.concurrent.ThreadFactory
 import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.math.abs
+import kotlin.math.cos
 
 // 한 장을 나눠서 읽기. 엔진에 한꺼번에 시키면 시간의 80%쯤을 네모 코드와 뒤집힌 색 찾기가 써서(같은 엔진으로 PC에서 잰 것), 짧게 걸리는 막대도
 // 그것을 다 기다려요. 그래서 막대는 부른 스레드가 먼저 읽고, 네모 코드와 뒤집힌 색은 돕는 스레드 둘([ScanCrew])이 같이 읽어요.
@@ -121,6 +123,41 @@ fun joinReads(parts: List<Result<List<RawRead>>>): List<RawRead> {
 }
 
 /**
+ * 막대를 틀리게 읽은 번호예요. 라벨의 번호는 늘 대문자인데, 번진 막대는 글자 몇이 소문자로 나오기도 해요(지어낸 라벨 그림에서 나온 틀린 번호가 거의 이 모양이에요).
+ * 번호 규칙([phoneNumberOf], 러스트 `number_of`)은 손으로 친 번호와 PC 찍개 때문에 소문자도 받아서, 엔진의 답에서 빼야 없는 번호가 한 대로 들어가지 않아요.
+ */
+private fun misread(r: RawRead): Boolean = r.raw.any { it in 'a'..'z' } && phoneNumberOf(r.raw, r.format) != null
+
+/**
+ * 한 막대에서 서로 다른 번호가 나왔으면 그 자리의 번호를 모두 빼요: 번진 막대는 줄마다 다르게 읽히기도 하는데 어느 쪽이 맞는지 알 수 없고, 둘 다 받으면
+ * 한 대가 두 대로 들어가요. [reads]는 영상 한 장(또는 사진 한 장)에서 읽은 것 모두예요. 여기서 빠진 번호는 다음 영상에서, 사진이면 다시 찍어서 읽어요.
+ */
+fun withoutClashes(reads: List<RawRead>): List<RawRead> {
+    val lines = reads.filter { it.format != "DATA_MATRIX" }.mapNotNull { r -> phoneNumberOf(r.raw, r.format)?.let { r to it.second } }
+    val clashing = lines.filter { (a, number) -> lines.any { (b, other) -> other != number && sameBars(a, b) } }.map { it.first }
+    return if (clashing.isEmpty()) reads else reads.filter { r -> clashing.none { it === r } }
+}
+
+/** 다른 막대로 보는 거리(막대 길이의 몇 배). 한 갤럭시 라벨의 두 줄은 0.15배 안쪽이고, 쌓은 박스의 라벨 사이는 정면에서 0.4배가 넘어요. */
+private const val OTHER_BARS = 0.2f
+
+/** 두 줄 바코드가 같은 막대(또는 한 라벨에 두 줄로 찍힌 같은 번호)를 읽은 것인지: 나란하고, 길이의 절반 넘게 겹치고, 위아래로 가까워요. 방향을 모르면 아니라고 봐요. */
+internal fun sameBars(p: RawRead, q: RawRead): Boolean {
+    val a = p.axis ?: return false
+    val b = q.axis ?: return false
+    val (long, short) = if (a.length >= b.length) a to b else b to a
+    if (short.length <= 1f) return false
+    val ux = (long.x1 - long.x0) / long.length
+    val uy = (long.y1 - long.y0) / long.length
+    val from = (short.x0 - long.x0) * ux + (short.y0 - long.y0) * uy
+    val to = (short.x1 - long.x0) * ux + (short.y1 - long.y0) * uy
+    if (abs(to - from) < short.length * cos(Math.toRadians(ModelLink.MAX_DEG.toDouble()))) return false
+    val shared = minOf(long.length, maxOf(from, to)) - maxOf(0f, minOf(from, to))
+    val apart = abs((short.cy - long.cy) * ux - (short.cx - long.cx) * uy)
+    return shared >= short.length / 2 && apart <= long.length * OTHER_BARS
+}
+
+/**
  * 돕는 스레드 둘. 코어가 넷 이상이고 메모리가 넉넉한 폰에서만 만들어요([forPhone]이 null이면 부른 스레드가 혼자 차례로 읽어요).
  * [IDLE_SECONDS]초 놀면 스스로 사라지고(화면을 떠나 있는 동안), [close] 뒤에는 맡은 일만 마치고 사라져요.
  */
@@ -170,9 +207,9 @@ class SplitEngine(private val parts: PartReader, private val crew: ScanCrew?) : 
 
     override val mode: String get() = parts.mode
 
-    override fun bars(proxy: ImageProxy, tMs: Long): List<RawRead> = parts.bars(proxy, tMs)
+    override fun bars(proxy: ImageProxy, tMs: Long): List<RawRead> = parts.bars(proxy, tMs).filterNot(::misread)
 
-    override fun bars(luma: Luma, sure: Boolean): List<RawRead> = parts.bars(luma, sure)
+    override fun bars(luma: Luma, sure: Boolean): List<RawRead> = parts.bars(luma, sure).filterNot(::misread)
 
     override fun rest(proxy: ImageProxy, tMs: Long): RestRead =
         if (crew == null) RestRead(listOf(Errand("네모") { parts.squares(proxy, tMs, both = true) }))
@@ -188,13 +225,13 @@ class SplitEngine(private val parts: PartReader, private val crew: ScanCrew?) : 
         val luma = flipped(proxy.planes[0].buffer, flip).also { flip = it }
         val frame = FlippedFrame(proxy, luma)
         val squares = parts.squares(frame, tMs, both = false)
-        return if (squares.isEmpty()) squares else squares + parts.bars(frame, tMs, sure = true)
+        return if (squares.isEmpty()) squares else squares + parts.bars(frame, tMs, sure = true).filterNot(::misread)
     }
 
     private fun dark(luma: Luma): List<RawRead> {
         val turned = luma.inverted()
         val squares = parts.squares(turned, both = false)
-        return if (squares.isEmpty()) squares else squares + parts.bars(turned, sure = true)
+        return if (squares.isEmpty()) squares else squares + bars(turned, sure = true)
     }
 
     override fun read(proxy: ImageProxy, tMs: Long): List<RawRead> {
