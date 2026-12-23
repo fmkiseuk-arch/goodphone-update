@@ -2617,6 +2617,10 @@ fn guides_teach_paste_intake() {
     m.want("빠진 칸", line_in(part, "'거래처를 골라 주세요'"), &["거래처 · 통신사 · 매장", "한 번 고르면"]);
     assert!(pc_has("`묶음 ${parts.length}개로 들어가요: "));
     m.want("섞인 글", line_in(part, "'묶음 2개로 들어가요: …'"), &["거래처와 매장마다"]);
+    assert!(pc_has("`${name} 것으로`") && pc_has("'다음 번호: '"));
+    m.want("다음 번호", line_in(part, "'다음 번호: ○○'"), &["'△△ 것으로'"]);
+    assert!(pc_has("`앞에 넣은 ${n}대도 ${whose} 것으로 넣어요`") && pc_has("`앞의 ${n}대는 비워 두기`"));
+    m.want("거래처 없이 먼저 넣은 번호", line_in(part, "'앞에 넣은 2대도 ○○ 것으로 넣어요'"), &["다른 거래처", "'앞의 2대는 비워 두기'", "위 칸에서"]);
     assert!(pc_has("export const LIST_MAX = 1000;") && pc_has("한 번에 ${L.LIST_MAX}대까지예요"));
     m.want("이어 붙이기", line_in(part, "한 번에 1000대까지"), &["목록에 쌓여요", "같은 번호는 한 번만"]);
     assert!(pc_has("button('매장이 달라요'") && pc_has("입고가는 개통실이 넣어요. 빼고 읽었어요"));
@@ -2758,6 +2762,13 @@ fn guides_explain_red_and_yellow_notes() {
     m.want("못 읽은 줄", row("못 읽은 줄 n개"), &["**[고치기]**", "**[지우기]**", "Enter"]);
     assert!(pc_has("답을 못 받았어요. 들어갔을 수도 있어서 같은 것을 다시 보내야 해요(두 번 들어가지 않아요)") && pc_has("`다시 보내기 (${count(unsure)}대)`"));
     m.want("답을 못 받음", row("답을 못 받았어요"), &["**[다시 보내기]**", "두 번 들어가지 않아요"]);
+    // 통신사의 노란 글(logic.js)과, 번호 바코드에 든 모델 코드가 고른 모델과 다를 때 서버가 하는 말(pc/intake.rs).
+    let last = "거래처로도 모델로도 몰라서 지난번 통신사로 넣었어요. 통신사가 맞나요?";
+    let guess = "거래처로는 몰라서 모델로 짐작했어요. 통신사가 맞나요?";
+    assert!(pc_has(&format!("GUESS_CARRIER = '{guess}'")) && pc_has(&format!("LAST_CARRIER = '{last}'")) && pc_has("|| '지금까지 늘'"));
+    m.want("통신사", row(guess), &["이 거래처는 지금까지 늘 LG U+였어요", last, "다르면 바꾸고"]);
+    assert!(code_has("pc/intake.rs", "번호 바코드는 SM-{number}인데 같이 온 모델은 달라요"));
+    m.want("모델 코드", row("번호 바코드는 SM-A175인데 같이 온 모델은 달라요 …"), &["상자를 보고"]);
     m.done();
 }
 
