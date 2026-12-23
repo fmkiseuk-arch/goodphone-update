@@ -1461,8 +1461,13 @@ test('said_cost: 한 글에 같은 번호의 입고가가 서로 다르면 어�
   look(there, r => ({ ...NAMED, ...waits(11, r.number === APPLE1 ? ['model', 'cost'] : ['model']) }));
   assert.deepEqual(puts(there).map(([x, put]) => [x, put.cost]), [[APPLE1, undefined], [APPLE2, undefined]]);
   assert.deepEqual([APPLE1, APPLE2].map(x => texts(there, x).includes(TWICE)), [true, false]);
-  look(there, r => waits(11, r.number === APPLE1 ? ['cost'] : []));
-  assert.ok(texts(there, APPLE1).includes(TWICE), '넣을 것이 없어도 왜 비었는지는 말해요');
+  // 넣을 것이 없어도 왜 비었는지는 말해요. 글에 있는 입고가를 글에 없다고 하지 않고, 같이 비는 다른 칸은 그대로 말해요
+  for (const [left, more] of [[['cost'], ''], [['carrier', 'cost'], ' / 통신사가 비어 있어요. 글에 없거나 못 읽었어요']]) {
+    const bare = L.newList();
+    add(bare, `모델명\t일련번호\t입고가\nUIP17PR-256 실버\t${APPLE1}\t950,000\nUIP17PR-256 실버\t${APPLE1}\t970,000`);
+    look(bare, () => ({ ...NAMED, ...waits(11, left) }));
+    assert.deepEqual([puts(bare), texts(bare, APPLE1)], [[], `가상1호점 확인 대기에 이미 있어요(12/5 입고) / ${TWICE}${more}`]);
+  }
   // 직원에게는 입고가 이야기를 안 해요
   const staff = L.newList();
   const got = add(staff, text, STAFF);

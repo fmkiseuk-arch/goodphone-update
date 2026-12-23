@@ -3561,7 +3561,7 @@ fn filled_phones_teach_and_take_back_like_pasted_ones() {
     // 앱의 폰에 사람이 이름을 붙여서 배운 바코드
     ok(&name_unit(&ts, &office, "GPTEST0004", blue, false));
     let named = kept(&format!("gtin:{gtin}"), blue);
-    assert_eq!(memory(&ts), [named.clone()]);
+    assert_eq!(memory(&ts), std::slice::from_ref(&named));
     seed::set_unit(&ts, "GPTEST0005", &format!("model_id = {silver}"));
     later();
     let rows = [("GPTEST0001", silver), ("GPTEST0002", silver), ("GPTEST0003", blue)];

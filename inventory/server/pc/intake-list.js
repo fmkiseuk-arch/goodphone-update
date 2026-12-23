@@ -2244,7 +2244,9 @@ function fillNotes(list, row, env, of) {
   const has = otherCarrier(row);
   const next = changedOf(list, row).map(k => `${CHANGED[k]} ${k === 'cost' ? fmtWon(row.next.cost) : row.next[k]}`);
   const rest = put ? aside(row) : [];
-  const empty = put ? '' : stillBlank(row, {}, of).map(k => CELL_TEXT[k]).join(' · ');
+  // 글에 여러 개라 안 넣은 입고가는 글에 없는 것이 아니에요
+  const unsaid = k => k !== 'cost' || !(row.doubt || []).includes('costs');
+  const empty = put ? '' : stillBlank(row, {}, of).filter(unsaid).map(k => CELL_TEXT[k]).join(' · ');
   const warn = [
     kindOf(choiceModel(m)) === other && `번호는 ${KIND_TEXT[row.brand][0]}인데 모델은 ${KIND_TEXT[other][1]}`,
     m && modelLine(choiceModel(m)) === row.clash && '그 폰의 상자 바코드나 번호가 이 모델이 아니라고 해요. 모델을 다시 골라 주세요',
