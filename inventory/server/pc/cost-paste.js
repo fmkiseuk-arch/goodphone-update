@@ -81,7 +81,7 @@ const headKey = cell => (HEADS.find(([, r]) => r.test(headName(cell))) || [null]
 /** 말이 더 붙은 입고가의 이름(최종입고가 · 입고가 변경): 입고가 칸과 같이 있으면 어느 것이 맞는지 몰라요. */
 const MORE_COST = /.(?:입고|매입|사입)(?:가격?|단가|금액|원가)$|^(?:입고|매입|사입)(?:가격?|단가|금액|원가)(?:최종|변경|수정|조정|할인|인하|확정|\d)/;
 
-/** 부가세까지 더한 금액의 칸 이름. 부가세 칸이 따로 있을 때만 봐요. */
+/** 부가세까지 더한 금액일 수 있는 칸의 이름. */
 const TOTAL = /^(?:(?:총|합|총합)(?:계)?(?:금?액)?|공급대가|(?:결제|입금|청구|지급|지불|송금)(?:금?액)?)$/;
 
 /**
@@ -195,8 +195,14 @@ function byHead(rows, head, unit) {
   const taxes = head.cells.map((c, i) => i !== cost && c.match(VAT) && !c.match(NAMED));
   // 'VAT포함가'나 부가세 칸 곁의 합계가 더 크면 입고가 칸은 부가세를 뺀 금액이에요
   const wonAt = (r, i) => wonIn(r.cells[i] || '', unit);
-  const full = !/포함/.test(head.cells[cost]) && head.cells.find((c, i) => ((taxes[i] && /포함/.test(c)) || (keys.includes('tax') && TOTAL.test(headName(c))))
-    && table.some(r => wonAt(r, cost) !== null && wonAt(r, i) > wonAt(r, cost)));
+  const more = i => table.some(r => wonAt(r, cost) !== null && wonAt(r, i) > wonAt(r, cost));
+  // 부가세 칸이 없으면 여러 대의 합계일 수 있어서, 딱 10% 더 클 때만이에요(원 아래를 버린 것까지)
+  const tenth = i => table.some(r => wonAt(r, cost) > 0 && Math.abs(wonAt(r, i) - wonAt(r, cost) * 1.1) <= 10);
+  const isFull = (c, i) => {
+    const total = TOTAL.test(headName(c));
+    return (((taxes[i] && /포함/.test(c)) || (total && keys.includes('tax'))) && more(i)) || ((total || headName(c) === '금액') && tenth(i));
+  };
+  const full = !/포함/.test(head.cells[cost]) && head.cells.find((c, i) => i !== cost && isFull(c, i));
   return {
     table,
     got: table.map(({ cells }) => {
