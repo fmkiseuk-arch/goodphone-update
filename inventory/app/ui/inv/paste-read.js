@@ -1481,7 +1481,7 @@ export const whysOf = ({ doubt = [], asks, cancel }) => (asks ? [...doubt.filter
  * rows: `{line, brand, number, raw, format, code, gtin, name, carrier, defect, cost, supplier, place, note, doubt}`(나온 차례, 같은 번호는 한 번).
  *   name은 모델·색으로 보이는 말만이고, 나머지 말은 note예요. 거래처를 카톡의 보낸 사람 이름에서 찾은 줄에는 `sender: true`가, 카톡 대화인데 보낸 사람으로 거래처를 못
  *   정한 줄에는 `stranger: true`가 더 있어요(지난번 거래처로 말없이 넣지 말고 물어 주세요). 어느 폰의 운송장인지 알면 그 줄에 `tracking`이 더 있어요(여럿이면 ', '로 이어요).
- *   글에는 있는데 어느 줄의 `tracking`에도 없는 운송장만 모두의 것으로 보세요. 표의 비고 칸에서 온 note면 `noteCell: true`가 더 있어요(줄에 덧붙인 말이면 없어요).
+ *   글에는 있는데 어느 줄의 `tracking`에도 없는 운송장만 모두의 것으로 보세요. 표의 비고 칸에 글이 있으면 그 글만 `noteCell`에도 있어요(note에는 줄에 덧붙인 말과 다른 칸의 모르는 말도 섞여요).
  *   doubt: 'zero'(앞의 0이 빠진 것 같아 채웠어요) · 'money'(금액일 수도 있어요) · 'above'(모델이 안 적혀서 위 줄 모델로 봤어요. 위 줄의 모델을 못 읽었으면 name이 비어요) ·
  *   'ask'(취소 · 정정 · 문의 같은 말이나 다른 거래처 이야기가 곁에 있거나, 통신사 · 색 · 원가를 하나로 못 정해 비웠거나, 다른 것의 번호일 수 있어요. 원래 글을 봐야 해요).
  *   떨어져 적은 '+' · U가 모델의 것인지(S26 · S26+) 모르는 줄에는 `asks`가 더 있어요: ['plus'], 다른 까닭도 있으면 ['plus', 'ask']. 보여 줄 까닭은 whysOf가 골라요.
@@ -2118,7 +2118,8 @@ function readAll(text, opt, box) {
     more.cost = won !== null && won >= 10000 && won < 10000000 ? won : null;
     // 155(만 원 단위) · 백오십만처럼 얼마인지 모르는 값은 물어요. 비고에 남기면 직원 화면에 원가가 보여요
     if (cost && more.cost === null && !NO_COST.test(cost)) doubt.push('ask');
-    if (notes.some((t) => t && more.note.includes(t))) more.noteCell = true;
+    const cell = notes.filter((t) => t && more.note.includes(t)).join(' ').slice(0, NOTE_MAX);
+    if (cell) more.noteCell = cell;
     more.note = more.note.join(' ').slice(0, NOTE_MAX);
     if (own.length) own = [...own, ...inNote.filter((w) => isName(w) && NAME_TAIL.test(w.text))]; // 비고 칸의 NEW · LTE도 이 폰의 이름을 말해요
 
@@ -2272,7 +2273,7 @@ function readAll(text, opt, box) {
     }
   }
   const [first = null] = parcels, more = (n) => parcels.has(n) && n !== first;
-  for (const u of rows) if (u.note && smallCost(u.note)) u.note = u.note.replace(SMALL_COST, ' ').replace(/\s+/g, ' ').replace(/^[\s,/|·:]+|[\s,/|·:]+$/g, '');
+  for (const u of rows) for (const k of ['note', 'noteCell']) if (u[k] && smallCost(u[k])) u[k] = u[k].replace(SMALL_COST, ' ').replace(/\s+/g, ' ').replace(/^[\s,/|·:]+|[\s,/|·:]+$/g, '');
   return { rows, bad: bad.filter((b) => b.why !== 'tracking' || more(b.text.replace(/\D/g, ''))).sort((x, y) => x.line - y.line), dup, cut, tracking: first, said: saidOf(saids, seq, ours) };
 }
 
@@ -2871,7 +2872,7 @@ function settle(seq, miss, labels, box, forms, gapped) {
       // 뒤에 다시 적은 내용이 다르면 어느 쪽이 맞는지 물어요. 빈 칸은 채워요
       if ((had.name && u.name && !u.doubt.includes('above') && squeeze(had.name) !== squeeze(u.name)) || (had.carrier && u.carrier && had.carrier !== u.carrier) || u.doubt.includes('ask')) doubt(had, 'ask');
       for (const d of ['plus', 'dot']) if (u.doubt.includes(d)) doubt(had, d);
-      if (!had.note && u.noteCell) had.noteCell = true;
+      if (!had.note && u.noteCell) had.noteCell = u.noteCell;
       for (const k of ['name', 'gtin', 'carrier', 'supplier', 'place', 'note', 'cost']) if (!had[k]) had[k] = u[k];
       had.defect = had.defect || u.defect;
       continue;

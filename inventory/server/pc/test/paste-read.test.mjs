@@ -4215,14 +4215,17 @@ test('S52 비고에 줄여 적은 원가(원가 95 · 단가 117 · 원가 백�
   }
 });
 
-test('noteCell: 표의 비고 칸에서 온 비고에만 표가 붙어요. 줄에 덧붙인 말과 빈 비고 칸에는 이 칸이 없어요', () => {
+test('noteCell: 표의 비고 칸에서 온 글이 따로 있어요. 줄에 덧붙인 말이나 다른 칸에서 비고로 온 말은 아니고, 빈 비고 칸에는 이 칸이 없어요', () => {
   const rows = text => P.readStock(text).rows.map(r => [r.number, r.note, r.noteCell]);
   assert.deepEqual(rows('모델명\t일련번호\t비고\nUIP17PR-256 실버\tGPTEST0001\t박스 찌그러짐\nUIP17PR-256 실버\tGPTEST0002\t\nUIP17PR-256 실버\tGPTEST0003\t-'),
-    [['GPTEST0001', '박스 찌그러짐', true], ['GPTEST0002', '', undefined], ['GPTEST0003', '', undefined]]);
-  assert.deepEqual(rows('모델명,일련번호,메모\nUIP17PR-256 실버,GPTEST0001,박스 교체함'), [['GPTEST0001', '박스 교체함', true]]);
+    [['GPTEST0001', '박스 찌그러짐', '박스 찌그러짐'], ['GPTEST0002', '', undefined], ['GPTEST0003', '', undefined]]);
+  assert.deepEqual(rows('모델명,일련번호,메모\nUIP17PR-256 실버,GPTEST0001,박스 교체함'), [['GPTEST0001', '박스 교체함', '박스 교체함']]);
   assert.deepEqual(rows('UIP17PR-256 실버 GPTEST0001 박스 찌그러짐'), [['GPTEST0001', '박스 찌그러짐', undefined]]);
+  assert.deepEqual(rows('모델명\t일련번호\t통신사\t비고\nUIP17PR-256 실버\tGPTEST0001\t알뜰\t급함'), [['GPTEST0001', '급함 알뜰', '급함']]);
+  // 비고에서 뺀 입고가는 여기에도 없어요(직원 화면)
+  assert.deepEqual(rows('모델명\t일련번호\t비고\nUIP17PR-256 실버\tGPTEST0001\t급함 원가 95'), [['GPTEST0001', '급함', '급함']]);
   // 같은 번호가 표에 두 번이면 먼저 적힌 비고이고, 비어 있던 것은 뒤의 것이에요
-  assert.deepEqual(rows('모델명\t일련번호\t비고\nUIP17PR-256 실버\tGPTEST0001\t\nUIP17PR-256 실버\tGPTEST0001\t박스 교체함'), [['GPTEST0001', '박스 교체함', true]]);
+  assert.deepEqual(rows('모델명\t일련번호\t비고\nUIP17PR-256 실버\tGPTEST0001\t\nUIP17PR-256 실버\tGPTEST0001\t박스 교체함'), [['GPTEST0001', '박스 교체함', '박스 교체함']]);
   assert.ok(!('noteCell' in P.readStock('UIP17PR-256 실버 GPTEST0001 급함').rows[0]));
 });
 

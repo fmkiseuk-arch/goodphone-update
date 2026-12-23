@@ -463,6 +463,16 @@ test('fill: 비고만 고쳐 보낸 표도 다르다고 말하고, 누르면 비
   for (const all of [[table('박스 찌그러짐'), table('박스찌그러짐')], [table('박스 찌그러짐'), table('')], [table('박스 찌그러짐'), chat('급함')], [chat('급함'), table('박스 교체함')], [chat('급함'), chat('외상')]]) {
     assert.equal(L.changedText(go(hued, ...all)), '', JSON.stringify(all));
   }
+  // 견주는 것은 비고 칸의 글뿐이에요: 통신사 · 담당 칸에서 비고로 온 말이 달라도, 색을 고친 줄이어도 비고 칸이 같으면 비고 이야기는 안 해요
+  const sheet = (head, ...cells) => `일련번호\t${head.join('\t')}\n${APPLE1}\t${cells.join('\t')}`;
+  const FULL = ['모델명', '통신사', '담당', '비고'];
+  for (const [first, then, what] of [
+    [sheet(FULL, 'UIP17PR-256 실버', '알뜰', '', '급함'), sheet(FULL, 'UIP17PR-256 실버', 'KT', '', '급함'), ''],
+    [sheet(FULL, 'UIP17PR-256 실버', 'KT', '외상', '급함'), sheet(FULL, 'UIP17PR-256 실버', 'KT', '완납', '급함'), ''],
+    [sheet(FULL, 'UIP17PR-256 실버', 'KT', '', '급함'), sheet(['색상', '비고'], '딥블루', '급함'), '모델'],
+    [sheet(FULL, 'UIP17PR-256 실버', 'KT', '', '급함'), sheet(['비고'], '딥블루로 변경 급함'), '모델'],
+    [sheet(FULL, 'UIP17PR-256 실버', 'KT', '', '급함'), sheet(['비고'], '딥블루로 변경 외상'), '모델 · 비고'],
+  ]) assert.equal(L.changedText(go(hued, first, then)), what && `${APPLE1}이(가) 새로 붙인 글과 달라요: ${what}`, then);
   // 비어 있던 비고를 표로 채운 뒤에도 견줘요
   assert.equal(L.changedText(go(hued, table(''), table('박스 찌그러짐'), table('박스 교체함'))), asked[2]);
   // 확인 대기의 폰: 묶음에서 적으라고 하는 비고가 옛것이면 안 돼요. 안 바꾸고 넣었으면 알림에 둘 다 남아요
@@ -5837,6 +5847,15 @@ test('keep: 주민번호를 점 · 밑줄 · 빗금으로 끊어 적은 줄도 �
     // 못 읽은 줄의 글이 가려지지 않은 채 와도 적어 두지 않아요
     list.bad = [{ line: 1, text: `김가상 ${no}`, why: 'length' }, { line: 2, text: '76543', why: 'length' }];
     assert.deepEqual(JSON.parse(L.pack(list, 'gaeti')).list.bad.map(b => b.text), ['76543'], no);
+  }
+});
+
+test('keep: 비고 칸 안에서 줄이 바뀌어 읽개가 못 지운 주민번호 · 전화도 적어 두지 않아요. 비고 칸의 글을 따로 가진 곳도 같아요', () => {
+  for (const [cell, left] of [['900101\n1234567 급함', '1234567'], ['010\n1234-5678 급함', '5678']]) {
+    const text = `모델명\t일련번호\t비고\nUIP17PR-256 실버\t${APPLE1}\t"${cell}"`;
+    const list = L.newList();
+    L.addRead(list, L.readLong(text, {}), 'paste', ENV);
+    for (const kept of [JSON.stringify(L.keepable(text, true)), L.pack(list, 'gaeti')]) assert.ok(kept.includes(APPLE1) && kept.includes('급함') && !kept.includes(left), kept);
   }
 });
 

@@ -982,7 +982,7 @@ function rowOf(list, u, via, env) {
   return {
     id: list.seq += 1, brand: u.brand, number: u.number, via, raw: u.raw || null, format: u.format || null,
     gtin: u.gtin || null, gtin_doubt: Boolean(u.gtin_doubt), paired: false, slipped: false, share: null, code: u.code || null, code_one_colour: Boolean(u.code && u.code_one_colour), name,
-    carrier: carrierIn(env, u.carrier), heard: carrierIn(env, u.carrier) ? [] : u.carrier ? [u.carrier] : u.heard || [], among: Boolean(u.among), ...lastTime(env), defect: Boolean(u.defect), note: plain(u.note, TEXT_MAX), noted: Boolean(u.noteCell), cost: staff ? null : u.cost ?? null,
+    carrier: carrierIn(env, u.carrier), heard: carrierIn(env, u.carrier) ? [] : u.carrier ? [u.carrier] : u.heard || [], among: Boolean(u.among), ...lastTime(env), defect: Boolean(u.defect), note: plain(u.note, TEXT_MAX), noted: plain(u.noteCell, TEXT_MAX), cost: staff ? null : u.cost ?? null,
     supplier: supplierIn(env, u.supplier), place: staff ? null : placeIn(env, u.place), tracking: u.tracking || '',
     doubt: uniq([...(u.doubt || []).filter(d => !(staff && d === 'costs')), ...(via === 'typed' ? ['typed'] : [])]), asks: u.asks || null, cancel: Boolean(u.cancel), said: Boolean(u.said), queried: false, next: null,
     look: 'wait', ask: 0, seen: null, held: null, pick: null, pin, unpinned: Boolean(list.pin && !name && !pin), send: null, sent: null,
@@ -1039,14 +1039,15 @@ function sameName(list, row, said) {
   if (!judged.has(key)) judged.set(key, samePhone(row.name, said, colour, m));
   return judged.get(key);
 }
-const agreed = (list, row, key, value) => (key === 'name' ? sameName(list, row, value) : key === 'note' ? squeeze(row.note) === squeeze(value) : same(setValue(list, row, key), value));
+/** 그 줄의 이 칸이 다른 글(from)과 같은지. 비고는 비고 칸에 적힌 글끼리 견줘요: note에는 다른 칸의 모르는 말도 섞여요. */
+const agreed = (list, row, key, from) => (key === 'name' ? sameName(list, row, from.name) : key === 'note' ? squeeze(row.noted) === squeeze(from.noted) : same(setValue(list, row, key), from[key]));
 /**
  * 새로 붙인 글의 이 칸이 다르면 새 값으로 바꿀지 물을지. 확인 대기에 있는 폰은 모델(글 · 상품 바코드)과, 비어 있어서 넣을 칸만이에요: 글이 다른 폰이라고 해서 못 넣고 있는
  * 폰도 모델을 고치면 같이 넣어요. 그 폰의 비고는 묶음에서 적으라고 하는 것이라 옛것이면 안 돼요. 상자에서 직접 찍은 상품 바코드는 글로 못 바꿔서 안 물어요(pairNotes가 말해요).
  */
 const tells = (row, k) => (k === 'gtin' ? !row.paired : !thereOf(row) || ['name', 'note'].includes(k) || thereOf(row).left.includes(k));
 /** 새로 붙인 글(next)이 다르게 적은 칸들. */
-const changedOf = (list, row) => (row.next ? Object.keys(CHANGED).filter(k => k in row.next && tells(row, k) && !agreed(list, row, k, row.next[k])) : []);
+const changedOf = (list, row) => (row.next ? Object.keys(CHANGED).filter(k => k in row.next && tells(row, k) && !agreed(list, row, k, row.next)) : []);
 const changedRows = list => loose(list).filter(r => (canSend(r) || thereOf(r)) && changedOf(list, r).length);
 
 /** 이미 있는 번호가 새로 붙인 글과 다르다는 글. 없으면 ''. */
@@ -1065,7 +1066,7 @@ export function takeChanged(list, open = () => true) {
     const keys = changedOf(list, row);
     const { from, held } = modelOf(list, row) || {};
     for (const k of keys) row[k] = next[k];
-    if (keys.includes('note')) row.noted = true;
+    if (keys.includes('note')) row.noted = next.noted;
     row.next = null;
     // 찍은 상품 바코드를 보고 사람이 고른 모델은 새 글이 못 이겨요: 그대로 두고 다르다고 말해요
     if (keys.includes('name')) Object.assign(row, { unlike: row.paired && from === 'group' && !held });
@@ -1119,7 +1120,8 @@ function fill(list, row, u, via, env) {
   const more = rowOf({ seq: 0, pin: null }, u, via, env);
   // 모델 글이 있는 줄에 색만 적힌 글이 왔으면 비고가 아니라 고친 색이에요. '원래 글을 봐 달라'는 의심(정정 · 아니고)도 그 말이라, 취소 이야기가 아니면 안 물어요
   const hue = row.name && !more.name && more.note ? hueSaid(more.note, u.off) : null;
-  if (hue) Object.assign(more, { name: hue.to && recoloured(row, hue.to), note: hue.note }, more.cancel ? {} : { doubt: more.doubt.filter(d => d !== 'ask'), asks: null });
+  const cell = hue && more.noted && hueSaid(more.noted, u.off);
+  if (hue) Object.assign(more, { name: hue.to && recoloured(row, hue.to), note: hue.note, noted: cell ? cell.note : more.noted }, more.cancel ? {} : { doubt: more.doubt.filter(d => d !== 'ask'), asks: null });
   let any = false;
   let again = false;
   if (!row.raw && more.raw) {
@@ -1152,11 +1154,11 @@ function fill(list, row, u, via, env) {
   const skip = { gtin: other || more.gtin_doubt, note: !(row.noted && more.noted) };
   for (const key of Object.keys(CHANGED).filter(k => !blank(more[k]) && !skip[k])) {
     const own = setValue(list, row, key);
-    for (const k of [key, { supplier: 'sender', name: 'why' }[key]]) delete next[k];
+    for (const k of [key, { supplier: 'sender', name: 'why', note: 'noted' }[key]]) delete next[k];
     // 빈 입고가에 적어 둔 것은 다른 모델로 적힌 글의 것이에요
     if (key === 'name' && row.cost === null) delete next.cost;
     // 입고가는 모델의 값이에요. 모델이 다르게 적힌 글의 것은, 앞의 모델에 붙지 않게 비어 있어도 안 채우고 같이 물어요
-    if (own === null ? key === 'cost' && other : !agreed(list, row, key, more[key])) Object.assign(next, { [key]: more[key] }, key === 'name' ? { why: whyOf(more) } : {});
+    if (own === null ? key === 'cost' && other : !agreed(list, row, key, more)) Object.assign(next, { [key]: more[key] }, { name: { why: whyOf(more) }, note: { noted: more.noted } }[key]);
     else if (blank(row[key])) { row[key] = more[key]; any = true; }
   }
   row.next = Object.keys(next).length ? next : null;
@@ -2894,7 +2896,7 @@ export function keepable(text, staff) {
   if (hit) return hit.kind === 'skip' ? null : text.trim();
   const read = readLong(text, {});
   if (!read.rows.length && !read.tracking && read.bad.every(b => b.why === 'none')) return null;
-  const safe = r => Object.fromEntries(['name', 'note', 'supplier', 'place'].map(k => [k, plain(r[k], TEXT_MAX)]));
+  const safe = r => Object.fromEntries(['name', 'note', 'noteCell', 'supplier', 'place'].filter(k => k in r).map(k => [k, plain(r[k], TEXT_MAX)]));
   return { ...read, rows: read.rows.map(r => ({ ...r, ...safe(r), cost: staff && !blank(r.cost ?? null) ? 0 : r.cost })), bad: openBad(read.bad) };
 }
 
