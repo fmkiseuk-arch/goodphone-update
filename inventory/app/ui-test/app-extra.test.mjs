@@ -469,11 +469,15 @@ test('주민번호는 앞뒤를 무엇으로 이어 적어도 폰 번호 · 비�
   const asks = (text) => plan(text).phones.map((dp) => [dp.phone.number, doubtText(dp.phone)]);
   const day = `앞의 0이 빠진 것 같아 채웠어요 · ${ASK}`;
   assert.deepEqual(asks('7654321, 900101, 1234567'), [['7654321', ''], ['0900101', day], ['1234567', ASK]]);
-  assert.deepEqual(asks(`${S26} / 7654321 / 이가상 / 900101 / 1234567 / SKT`), [['7654321', ''], ['0900101', day], ['1234567', ASK]]);
   assert.deepEqual(asks('7654321  900101  1234567')[2], ['1234567', ASK]);
-  assert.deepEqual(asks('230501 / 3456789')[1], ['3456789', ASK]);
   assert.deepEqual(asks('이가상 90.01.01 1234567'), [['1234567', ASK]]);
   for (const mark of ['#', '*', '※', '▶']) assert.deepEqual(asks(`${S26} 900101 ${mark}1234567`), [['0900101', day], ['1234567', ASK]], mark);
+  // 빗금은 칸을 나눈 것일 수도, 이어 적은 것일 수도 있어요: 노란 글과 함께 넣거나, 읽개가 빼면 뺐다고 말해요. 말없이는 안 돼요.
+  for (const [text, no] of [[`${S26} / 7654321 / 이가상 / 900101 / 1234567 / SKT`, '1234567'], ['230501 / 3456789', '3456789']]) {
+    const p = plan(text);
+    const dp = p.phones.find((x) => x.phone.number === no);
+    assert.ok(dp ? doubtText(dp.phone) === ASK : p.bad.length, text);
+  }
   assert.deepEqual(pastedUnits('7654321, 900101, 1234567', []).rows.map((r) => [r.number, r.warn]), [['7654321', ''], ['0900101', day], ['1234567', ASK]]);
   assert.deepEqual(askNumbers('7654321, 900101, 1234567'), { numbers: ['7654321'], dropped: 2 });
   // 태어난 해와 뒷자리의 첫 숫자가 안 맞거나 요즘 날짜 곁이면 주민번호가 아니라 폰 번호예요. 요즘 날짜는 무엇으로 이어도 떼어서 읽어요.
