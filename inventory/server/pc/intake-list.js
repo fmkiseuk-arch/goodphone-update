@@ -966,22 +966,32 @@ function setValue(list, row, key) {
 const SIZES = /(?<![\dA-Z])(?:(?:32|64|128|256|512|1024)\s?(?:GB?|기가)?|[12]\s?(?:TB?|테라))(?![\dA-Z])/gi;
 const MAKERS = /아이폰|애플|갤럭시|삼성|IPHONE|APPLE|GALAXY|SAMSUNG/gi;
 /**
- * 새 글의 모델 말(said)이 이 줄과 같은 폰을 말하는지: 띄어쓰기 · 제조사 이름만 다르거나, 용량 · 색을 덜 적었거나, 이 줄의 모델을 다르게 적은 것이에요. 빠지면
- * 다른 폰이 되는 말(프로맥스 → 프로 · S26 울트라 → S26)을 덜 적은 것은 고친 글일 수 있어서 아니에요. 색은 서버가 앞의 글에서 찾은 것(split)으로 봐요.
- * 번호가 같이 적힌 제 라벨이 말한 모델은 글로 못 바꾸는 것이라 견줄 것이 없어요.
+ * 모델 글 둘(앞의 것 name · 새 것 said)이 같은 폰을 말하는지: 띄어쓰기 · 제조사 이름만 다르거나, 용량 · 색을 덜 적었거나, 이 줄의 모델(m)을 다르게 적은
+ * 것이에요. 빠지면 다른 폰이 되는 말(프로맥스 → 프로 · S26 울트라 → S26)을 덜 적은 것은 고친 글일 수 있어서 아니에요. 색은 서버가 앞의 글에서 찾은 것이에요.
  */
-function sameName(list, row, said) {
-  if (row.seen && row.seen.model && ['label_key', 'code'].includes(toldBy(row.seen))) return true;
-  const hues = String((row.seen && row.seen.split && row.seen.split.colour) || '').split(' ').filter(Boolean);
+function samePhone(name, said, colour, m) {
+  const hues = colour.split(' ').filter(Boolean);
   const bare = text => squeeze(hues.reduce((t, w) => t.split(w).join(' '), text.replace(SIZES, ' ').replace(MAKERS, ' ')));
   const sizes = text => (text.match(SIZES) || []).map(modelKey);
-  const had = sizes(row.name);
-  if (['', bare(row.name)].includes(bare(said)) && sizes(said).every(x => had.includes(x))) return true;
-  const m = choiceModel(modelOf(list, row));
+  const had = sizes(name);
+  if (['', bare(name)].includes(bare(said)) && sizes(said).every(x => had.includes(x))) return true;
   // 견주는 글에서는 A16 5G와 A165(LTE)가 같은 글이 될 수 있어요
   if (!m || /5G/i.test(said) !== /5G/i.test(modelLine(m))) return false;
   const [all, cap] = [spellings(m), capacityOf(m)];
   return ['', m.colour, cap, `${cap} ${m.colour}`].some(rest => all.has(modelKey(`${said} ${rest}`)));
+}
+// 견준 답. 표는 같은 글 몇 가지가 되풀이돼요: 1000대를 고쳐 보낸 표를 그릴 때마다 줄마다 다시 견주면 찍기가 밀려요
+const judged = new Map();
+/** 새 글의 모델 말이 이 줄과 같은 폰을 말하는지. 번호가 같이 적힌 제 라벨이 말한 모델은 글로 못 바꾸는 것이라 견줄 것이 없어요. */
+function sameName(list, row, said) {
+  const { model, split } = row.seen || {};
+  if (model && ['label_key', 'code'].includes(toldBy(row.seen))) return true;
+  const colour = String((split && split.colour) || '');
+  const m = choiceModel(modelOf(list, row));
+  const key = JSON.stringify([row.name, said, colour, m && [m.model_name, m.pet_name, m.capacity, m.colour]]);
+  if (judged.size > 2 * LIST_MAX) judged.clear();
+  if (!judged.has(key)) judged.set(key, samePhone(row.name, said, colour, m));
+  return judged.get(key);
 }
 const agreed = (list, row, key, value) => (key === 'name' ? sameName(list, row, value) : same(setValue(list, row, key), value));
 /** 새로 붙인 글(next)이 다르게 적은 칸들. 확인 대기에 있는 폰은 넣을 칸만 봐요. */

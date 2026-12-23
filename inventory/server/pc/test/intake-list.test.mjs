@@ -198,6 +198,17 @@ test('fill: 같은 폰을 띄어쓰기만 다르게 적었거나 용량 · 색�
   ]) assert.equal(told(was, now), true, `${was} → ${now}`);
   assert.equal(told('A16 5G 128기가 블랙', '갤럭시 A16 5G 128 블랙', '7700101'), false);
   for (const [was, now] of [['S26 울트라 256 블랙', 'S26 256 블랙'], ['S26 256 블랙', 'S26 플러스 256 블랙'], ['A16 5G 128 블랙', 'A16 128 블랙'], ['A16 5G 128 블랙', 'A165 128 블랙']]) assert.equal(told(was, now, '7700101'), true, `${was} → ${now}`);
+  // 견준 답을 기억해 둬요: 글이 같아도 그 줄의 모델 · 색 · 앞의 글이 다르면 다른 답이에요
+  const ask = (was, now, colour, model) => {
+    const list = L.newList();
+    paste(list, `${was} ${APPLE1}`);
+    look(list, () => ({ split: { model: null, colour, capacity: null }, ...(model && { model, how: 'name' }) }));
+    paste(list, `${now} ${APPLE1}`);
+    return L.changedText(list) !== '';
+  };
+  assert.deepEqual([SILVER, ORANGE, null].map(m => ask('UIP17PR-256 실버', '17프로 256 실버', '실버', m)), [false, true, true]);
+  assert.deepEqual(['실버', null, '실버'].map(c => ask('UIP17PR-256 실버', 'UIP17PR-256', c)), [false, true, false]);
+  assert.deepEqual(['UIP17PM-256 실버', 'UIP17PR-256 실버'].map(was => ask(was, 'UIP17PR-256 실버', '실버')), [true, false]);
 });
 
 test('fill: 상품 바코드가 붙은 폰도 새 값으로 바꾸면 새 글의 모델이에요. 앞의 바코드가 새 글을 말없이 이기지 않아요', () => {
