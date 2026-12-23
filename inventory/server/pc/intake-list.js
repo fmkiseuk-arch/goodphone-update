@@ -1228,25 +1228,30 @@ export function keyMeter() {
     const most = r.gaps.indexOf(Math.max(...r.gaps));
     return even(r.gaps.filter((g, i) => i !== most || g < HAND_MS));
   };
+  const level = gaps => even(gaps) && Math.max(...gaps) - Math.min(...gaps) < EVEN_MS;
   /** 1초 넘게 쉰 뒤에 따로 친, 사이가 아주 고른 일곱 자리인지. 바로 앞에 이어진 것은 긴 바코드의 뒷부분일 수 있어요. */
-  const seven = (r, ...end) => {
-    const gaps = [...r.gaps, ...end];
-    return r.n === FAST_LEN && r.alone && even(gaps) && Math.max(...gaps) - Math.min(...gaps) < EVEN_MS;
-  };
+  const seven = (r, ...end) => r.n === FAST_LEN && r.alone && level([...r.gaps, ...end]);
+  /** 느린 찍개가 멈칫하기 앞의 서너 자일 수 있는지. 사람이 고르게 친 것일 수도 있어서, 그 뒤의 것이 찍개일 때만 이어 봐요. */
+  const bit = r => r.n < FAST_LEN && !quick(r) && level(r.gaps);
   // 쉰 곳이 있으면 멈칫한 찍개인지, 손으로 한두 글자 친 바로 뒤에 찍은 것인지 몰라요. 통째로 번호면 멈칫한 것이에요: 끝의 것부터 보면
   // 바쁜 PC에서 잘린 상품 바코드의 뒤 7자리가 갤럭시 번호로 들어가요
   const shot = ok => {
     const long = r => r.n >= FAST_LEN && speedy(r);
     if (!all) return null;
     // 오래 멈칫해서 갈라졌던 것이 앞의 조각까지 합치면 아는 바코드예요
-    const whole = seams.find(r => ok(r.start) === 2);
+    const whole = seams.find(r => ok(r.start) === 2 && (!r.bit || steady(all) || long(all)));
     if (whole) return whole;
     const sure = ok(all.start);
-    if (sure && steady(all) && (sure === 2 || all.n >= 12)) return all;
+    const calm = sure && steady(all) && (sure === 2 || all.n >= 12);
     const slow = sure === 2 && (tap === null ? slows.length > 0 && seven(all) : seven(all, tap));
-    if (!(slow || long(all) || long(tail))) return null;
-    // 앞의 조각이 번호가 아니고 합쳐도 숫자뿐이면 어디서 잘린 것인지 몰라요: 뒤의 7자리만 넣지 않게 통째로 돌려줘요
-    const cut = seams.find(r => ok(r.start) && ok(r.start, r.end) !== 2);
+    if (!(calm || slow || long(all) || long(tail))) return null;
+    // 앞의 조각이 번호가 아니고 합쳐도 숫자뿐이면 어디서 잘린 것인지 몰라요: 뒤의 7자리만 넣지 않게 통째로 돌려줘요. 검사 글자가 없는 갤럭시의
+    // 일곱 자리와 아이폰의 열 자는, 앞의 것이 혼자서는 바코드가 못 되는 조각이거나 글자가 섞인 것이어도 그래요
+    const bare = [FAST_LEN, 10].includes(all.n);
+    const cut = seams.find(r => {
+      const head = ok(r.start, r.end);
+      return head !== 2 && ((!calm && ok(r.start)) || (bare && (!head || r.n < FAST_LEN)));
+    });
     if (cut) return cut;
     if (sure) return all;
     if (long(tail) && ok(tail.start)) return tail;
@@ -1261,7 +1266,7 @@ export function keyMeter() {
         // 그사이 커서가 옮겨졌으면 앞의 자리를 못 믿어요
         if (all && caret !== all.start + all.n) slows = [];
         else if (all && alone && seven(all)) slows.push({ start: all.start, end: caret });
-        seams = this.seam(time) ? [...seams, { ...all, end: caret }] : [];
+        seams = this.seam(time) ? [...seams, { ...all, end: caret, bit: bit(all) }] : [];
         all = { ...first, gaps: [], alone };
       } else {
         all.gaps.push(gap);
@@ -1289,11 +1294,11 @@ export function keyMeter() {
       return [...slows.filter(r => r.end <= now.start), ...(seams.includes(now) ? [] : seams)].filter(one).map(r => [r.start, r.end]);
     },
     /** 그 자리의 찍기 앞에 쉬지 않고 이어 찍은 것이 있으면 그 맨 처음 자리. */
-    head: at => (seams.length ? Math.min(seams[0].start, at) : at),
+    head: at => Math.min(at, ...seams.filter(r => !r.bit).map(r => r.start)),
     /** 이때 온 글쇠가 찍는 가운데의 것인지(사람은 글자 뒤에 이렇게 빨리 바로 가기를 못 눌러요). */
     going: time => Boolean(all) && all.n > 2 && time - last < HAND_MS,
     /** 이때 친 글쇠가, 0.3초 넘게 쉬었어도 앞의 찍은 글에 이어질 수 있는지. */
-    seam: time => Boolean(all) && time - last <= SEAM_MS && all.n > 2 && (quick(all) || steady(all)),
+    seam: time => Boolean(all) && time - last <= SEAM_MS && all.n > 2 && (quick(all) || steady(all) || bit(all)),
     /** 마지막 글자의 때 · 그 뒤로 조용한 시간(ms) · 지금 이어 친 글의 가장 긴 글쇠 사이. */
     last: () => last,
     quiet: () => (all ? performance.now() - heard : Infinity),

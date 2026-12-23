@@ -4,7 +4,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import * as E from '../paste-everywhere.js';
-import { endKey } from '../intake-list.js';
+import { endKey, keyMeter } from '../intake-list.js';
 import { badTexts, costPlan } from '../cost-paste.js';
 import * as M from '../lookup-many.js';
 import { readStock } from '../paste-read.js';
@@ -2933,6 +2933,56 @@ test('찍기: 한글을 조합하던 손님 이름 칸에 찍으면, 되돌린 �
       assert.equal(box.value, '김가상님', why);
     }
   }
+});
+
+test('찍기: 긴 바코드가 어디에서 0.35 ~ 0.95초 멈칫해도 앞부분 · 뒷부분이 다른 번호로 들어가지 않아요(옛 아이폰, 모르는 열네 자, 갤럭시 원문)', async () => {
+  await withEar(async ears => {
+    const bad = [];
+    for (const at of ['#intake-text', '#intake-supplier', null]) {
+      for (const [text, number, gaps] of [['SC8PTESTSN012', 'C8PTESTSN012', [5, 40]], ['C8PTESTSN012AB', null, [5, 80]], ['SMA175AA43754951', '4375495', [5, 80]], ['SMA175AA55023585', null, [5]]]) {
+        for (const gap of gaps) {
+          for (let cut = 3; cut < text.length; cut += 1) {
+            for (const wait of [350, 700, 950]) {
+              for (const end of [null, 'Enter']) {
+                await openBox();
+                await shoot('GPTEST0001');
+                if (at) page.$(at).focus(); else away();
+                ears();
+                page.scan(text.slice(0, cut), null, gap);
+                await page.ring(wait - gap);
+                [...text.slice(cut), ...(end ? [end] : [])].forEach(c => page.key(c, gap));
+                await page.settle();
+                await page.ring(1100);
+                await page.ring(1100);
+                const got = listed().slice(1).filter(n => n !== number);
+                if (got.length) bad.push(`${at} ${text} ${gap}ms ${cut}자 뒤 ${wait}ms ${end}: ${got}`);
+              }
+            }
+          }
+        }
+      }
+    }
+    assert.deepEqual(bad, []);
+  });
+});
+
+test('찍개 알아보기: 고르게 친 서너 자 뒤에 바로 찍은 것은 이어 보지만, 사람이 이어 친 것은 찍기가 아니에요', () => {
+  const run = (parts, gap, end) => {
+    const meter = keyMeter();
+    let t = 1000;
+    let text = '';
+    const ok = (from, to) => E.wholeScan(text.slice(from, to));
+    for (const [part, step, rest] of parts) {
+      t += rest;
+      [...part].forEach((c, i) => { t += i ? step : 0; meter.hit(t, text.length); text += c; });
+    }
+    return meter.fast(t + gap, ok, end) ? text.slice(meter.at(ok)) : null;
+  };
+  assert.equal(run([['SMA175', 80, 0], ['AA43754951', 80, 600]], 80, true), 'SMA175AA43754951');
+  // 사람이 고르게 나눠 친 일곱 자리 · 금액
+  for (const [a, b] of [['123', '4567'], ['1250', '000'], ['123456', '7'], ['1234', '567']]) assert.equal(run([[a, 80, 0], [b, 80, 600]], 80, true), null, `${a} ${b}`);
+  // 손으로 친 앞의 글에 바로 이어 찍은 아이폰 번호는 S가 붙어 확실해요
+  assert.equal(run([['abc', 80, 0], ['SQW3RT5YU8P', 5, 600]], 5, true), 'SQW3RT5YU8P');
 });
 
 test('찍기: 우리가 먼저 넣은 뒤에 늦게 온 Enter · 덤으로 온 끝 글쇠는 단추를 누르거나 커서를 옮기지 않아요', async () => {

@@ -43,9 +43,9 @@ export function restFor(text, pace, again = false) {
 
 /**
  * 끝 글쇠 없이 저절로 넣은 글(front) 바로 뒤에 이어 온 글자들(more)을 보고, 앞의 것이 긴 바코드의 앞부분이었는지 봐요: 송장처럼 앞자리로는 모르는 긴
- * 숫자의 앞 일곱 자리, 옛 아이폰 열두 자의 앞 열 자예요. 이어 온 것도 번호가 될 만큼 길면 따로 찍은 것으로 봐요.
+ * 숫자의 앞 일곱 자리, 옛 아이폰 열두 자의 앞 열 자(S가 붙었으면 열한 자)예요. 이어 온 것도 번호가 될 만큼 길면 따로 찍은 것으로 봐요.
  */
-export const tornScan = (front, more) => (/^\d{7}$/.test(front) ? /^\d{1,6}$/ : /^[A-Z0-9]{10}$/i.test(front) ? /^[A-Z0-9]{1,6}$/i : /^$/).test(more) && more !== '';
+export const tornScan = (front, more) => (/^\d{7}$/.test(front) ? /^\d{1,6}$/ : /^S?[A-Z0-9]{10}$/i.test(front) ? /^[A-Z0-9]{1,6}$/i : /^$/).test(more) && more !== '';
 export const TORN = '덜 읽혔어요. 다시 찍어 주세요';
 
 /** 글쇠의 글자. 한글 자판이면(자모나 'Process'로 와요) 눌린 자리의 영어 글자예요. 글자가 아니면 ''. */
