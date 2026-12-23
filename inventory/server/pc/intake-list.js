@@ -559,7 +559,13 @@ const CARRIER_SAID = /(?<![A-Z0-9])(?:SKT?|KT|LG(?:U\+?|T)?|U\+)(?=\d{1,3}\s?대
 const CARRIER_HEAD = /^(?:이동|개통|입고)?통신(?:사|망)?명?$|^이통사$|^망$/;
 /** '통신사 : …'의 값(다음 칸 · 다음 이름표 앞까지)과, 통신사를 아직 모른다고 적은 말. */
 const CARRIER_LABEL = /(?:통신사|이통사)\s?[:：]\s?([^\t,/|]+?)(?=\s*(?:[\t,/|]|\s[^\s:：]{1,8}\s?[:：]|$))/;
+/** 그 이름표에 적힌 것 모두(쉼표 · 빗금 뒤도. 다음 칸 · 다음 이름표 앞까지). */
+const CARRIER_LABELS = /(?:통신사|이통사)\s?[:：]\s?([^\t]+?)(?=\s*(?:\t|[\s,/|][^\s,/|:：]{1,8}\s?[:：]|$))/g;
 const CARRIER_UNSURE = /통신사(?:는|은|가|이)?\s?[^\t,/|:：]{0,12}?(?:미정|모름|모르|몰라|미확인)/;
+/** 어느 통신사인지 없이 통신사를 말하는 줄(통신사 확인 중이에요 · 섞여 있어요). 늘 같다는 말 · 빈 이름표 · 상호(통신사랑)는 아니에요. */
+const CARRIER_TALK = /(?<![가-힣])(?:이동)?(?:통신사|이통사)(?!랑|\s*[:：]?\s*$|.*(?:같(?!지)|동일|그대로|변(?:경|동)\s?없)).+/;
+/** 탭 없이 붙은 머리줄의 말들. */
+const HEAD_WORD = /^(?:(?:거래|입고|매입|출고|공급)처|모델명?|기종|상품명?|품명|단말기명?|기기명|색상?|컬러|용량|일련번호|번호|시리얼|IMEI|매장|위치|[입출]고[가일]|매입가|원가|단가|금액|수량|비고|메모|상태|구분|날짜)$/i;
 const HEARD_MAX = 12;
 /** 한 거래처의 구역에 적혔어도 글 전체의 이야기예요. */
 const EVERY = /모두|전부|전체|모든|(?<![가-힣])다(?![가-힣])|총\s?\d/;
@@ -571,14 +577,47 @@ function unread(text) {
 }
 
 /**
+ * 이름표 한 줄에 통신사가 둘 이상이면(통신사: SKT, KT) 읽개는 그 가운데 하나를 그 폰들에 붙여요. 적힌 것이 그 폰들에 모두 나뉘어 붙지 않았으면 하나로
+ * 뭉뚱그린 것이라 믿지 않아요: 그런 폰마다 [폰, 이름표의 통신사들]. said의 both가 그 줄의 이름표들에 적힌 통신사예요.
+ */
+function tear(rows, said, on, lines) {
+  if (!said.some(x => x.both.length > 1)) return [];
+  const all = lines.map((_, i) => i);
+  const at = new Map(on.flatMap((x, i) => x.map(r => [r, i])));
+  const tags = all.filter(i => said[i].words.length && !on[i].length);
+  // 읽개처럼 위에서 가장 가까운 이름표를 봐요. 글이 폰으로 시작해 이름표로 끝나면 아래에서 찾아요. 다른 폰의 줄은 시트의 합친 칸만이에요
+  const down = tags[0] > Math.min(...at.values()) && tags.at(-1) > Math.max(...at.values());
+  const from = r => {
+    const mine = at.get(r);
+    const sides = [all.slice(0, mine).reverse(), all.slice(mine + 1)];
+    return [mine, ...(down ? sides.reverse() : sides).flat()].find(i => said[i].words.includes(r.carrier) && (i === mine || !on[i].length || [i, mine].every(k => lines[k].includes('\t'))));
+  };
+  const groups = new Map();
+  for (const r of rows.filter(x => x.carrier)) {
+    const i = from(r);
+    if (i !== undefined && said[i].both.length > 1) groups.set(i, [...(groups.get(i) || []), r]);
+  }
+  return [...groups].filter(([i, mine]) => !said[i].both.every(w => mine.some(r => r.carrier === w))).flatMap(([i, mine]) => mine.map(r => [r, said[i].both]));
+}
+
+/** 통신사를 말하는데 어느 것인지 없는 줄(CARRIER_TALK)의 말. 길면 낱말에서 끊어요. */
+function talk(line) {
+  const said = plain((CARRIER_TALK.exec(line) || [''])[0], TEXT_MAX);
+  const words = line.split(/[\s·,/|]+/).filter(Boolean);
+  const heads = words.filter(w => HEAD_WORD.test(w)).length;
+  if (heads > 1 || (heads && heads === words.length - 1)) return '';
+  return said.length > HEARD_MAX ? said.slice(0, HEARD_MAX + 1).replace(/\s\S*$/, '') : said;
+}
+
+/**
  * 글에 통신사 말이 있는데 읽개가 어느 폰에도 안 붙인 것을, 통신사가 없는 폰들의 heard에 적어요: ['KT', "'알뜰'"](따옴표는 모르는 말). 번호가 있는
  * 줄의 말은 그 줄의 폰 것이고, 번호가 없는 줄의 말은 누구 것인지 몰라서 모두에게 적어요. 거래처가 여럿이면 그 줄이나 그 위의 제목에 적힌 거래처의
  * 폰에만 적고, 어느 거래처의 것인지도 모르면(시트의 합계 줄) among과 함께 모두에게 적어요. 곁의 폰에 이미 붙은 말 · 상호 속의 이름(SK 가상유통)은 빼요.
  */
 function hear(read, text, opt) {
-  if (read.rows.every(r => r.carrier)) return read;
+  if (read.rows.every(r => r.carrier) && !/(?:통신사|이통사)\s?[:：]/.test(text)) return read;
   const lines = linesOf(text);
-  const names = uniq([...(opt.suppliers || []), ...(opt.places || []), ...read.rows.flatMap(r => [r.supplier, r.place])]).filter(n => n && !carrierOf(n) && saidIn(n).length);
+  const names = uniq([...(opt.suppliers || []), ...(opt.places || []), ...read.rows.flatMap(r => [r.supplier, r.place])]).filter(n => n && !carrierOf(n) && (saidIn(n).length || /통신사|이통사/.test(n)));
   const shops = names.length ? new RegExp(names.map(n => [...squeeze(n)].map(c => (c === '+' ? '\\+' : c)).join('[^A-Z0-9가-힣+]*')).join('|'), 'gi') : null;
   // 통신사 칸(머리줄 아래)의 글. 합친 칸은 위의 것이에요
   let head = -1;
@@ -591,7 +630,8 @@ function hear(read, text, opt) {
     const line = shops ? whole.replace(shops, ' ') : whole;
     const words = saidIn(line);
     const [, label] = CARRIER_LABEL.exec(line) || [];
-    return { words: words.length ? words : unread(label || (CARRIER_UNSURE.exec(line) || [''])[0]), cell: cells.length > 1 ? above : '' };
+    const both = uniq([...line.matchAll(CARRIER_LABELS)].flatMap(m => saidIn(m[1]))).filter(w => !w.startsWith("'"));
+    return { words: words.length ? words : unread(label || (CARRIER_UNSURE.exec(line) || [''])[0] || talk(cells.length > 1 ? '' : line)), both, cell: cells.length > 1 ? above : '' };
   });
   if (!said.some(x => x.words.length || x.cell)) return read;
   // 줄마다의 폰들. 폰은 나온 차례라서 앞 폰의 줄부터 찾아요
@@ -604,7 +644,10 @@ function hear(read, text, opt) {
     // 앞의 0이 빠진 번호는 글에 그대로 없어요
     on[at >= 0 ? at : Math.min(r.line, lines.length) - 1].push(r);
   }
+  const torn = tear(read.rows, said, on, lines);
+  for (const [r] of torn) r.carrier = null;
   const heard = new Map(read.rows.filter(r => !r.carrier).map(r => [r, []]));
+  for (const [r, words] of torn) heard.get(r).push(...words);
   const among = new Map(read.rows.map(r => [r, []]));
   const add = (rows, words, to = heard) => rows.forEach(r => heard.has(r) && to.get(r).push(...words));
   const lost = new Set(read.bad.filter(b => b.why !== 'none' && b.why !== 'tracking').map(b => b.line - 1));
@@ -612,7 +655,7 @@ function hear(read, text, opt) {
   const owners = uniq([...owner.values()]);
   /** 지금 구역의 거래처(제목 줄에 적힌 이름). 소계 줄처럼 그 아래에 그 거래처의 폰이 안 이어지면 제목이 아니에요. */
   let part = [];
-  said.forEach(({ words, cell }, i) => {
+  said.forEach(({ words, both, cell }, i) => {
     const named = owners.length > 1 ? owners.filter(n => n && keys[i].includes(n)) : [];
     if (named.length) part = !on[i].length && named.includes(owner.get((on.slice(i).find(x => x.length) || [])[0])) ? named : [];
     if (on[i].length) {
@@ -621,9 +664,9 @@ function hear(read, text, opt) {
       const own = saidIn(cell);
       add(on[i].filter(r => /^(?:미정|모름)$/.test(cell) || (cell && r.note.includes(plain(cell, HEARD_MAX)))), own.length ? own : unread(cell));
     } else if (words.length && !lost.has(i)) {
-      // 바로 위나 아래 폰이 이 줄의 통신사를 받았으면 그 폰의 말이에요
+      // 바로 위나 아래 폰이 이 줄의 통신사를 받았으면 그 폰의 말이에요. 통신사가 둘인 이름표는 하나만 빼면 나머지가 답처럼 보여요
       const near = [on.slice(0, i).filter(x => x.length).at(-1), on.slice(i).find(x => x.length)].flatMap(x => x || []);
-      const left = words.filter(w => !near.some(r => r.carrier === w && !said[on.findIndex(x => x.includes(r))].words.includes(w)));
+      const left = words.filter(w => both.length > 1 || !near.some(r => r.carrier === w && !said[on.findIndex(x => x.includes(r))].words.includes(w)));
       const whose = named.length ? named : EVERY.test(lines[i]) ? [] : part;
       add(read.rows.filter(r => !whose.length || whose.includes(owner.get(r))), left, owners.length > 1 && whose.length !== 1 ? among : heard);
     }

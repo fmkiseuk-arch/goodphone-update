@@ -1018,6 +1018,64 @@ test('carrier: 거래처가 여럿인 시트의 제목 줄 · 합계 줄에 통�
   assert.deepEqual([at()[0], said()[0]], ['LG U+', '']);
 });
 
+test('carrier: 이름표 한 줄에 통신사가 둘이면 읽개가 고른 하나를 모든 폰에 말없이 넣지 않고 물어요', () => {
+  const [a, b, c] = [APPLE1, APPLE2, APPLE3].map(n => `UIP17PR-256 실버 ${n}`);
+  const ask = what => `글에 ${what} 적혀 있어요. 골라`;
+  const cases = [
+    [`거래처: 다솜시험\n통신사: SKT, KT\n${a}\n${b}\n${c}`, ['', '', ''], Array(3).fill(ask('SKT · KT가'))],
+    [`거래처: 나래시험\n통신사: KT 1대, SKT 1대\n${a}\n${b}`, ['', ''], Array(2).fill(ask('KT · SKT가'))],
+    [`거래처: 나래시험\n통신사: KT 아니고 SKT\n${a}\n${b}`, ['', ''], Array(2).fill(ask('KT · SKT가'))],
+    [`거래처: 다솜시험\n${a}\n${b}\n${c}\n통신사: SKT, KT`, ['', '', ''], Array(3).fill(ask('SKT · KT가'))],
+    [`모델: UIP17PR-256 실버 일련번호: ${APPLE1} 통신사: SKT, KT`, [''], [ask('SKT · KT가')]],
+    // 제 줄이나 다른 이름표로 정해진 폰은 그대로예요
+    [`거래처: 다솜시험\n통신사: SKT, KT\n${a} KT\n${b}`, ['KT', ''], ['', ask('SKT · KT가')]],
+    [`거래처: 다솜시험\n통신사: SKT, KT\n${a}\n통신사: LG\n${b}\n${c}`, ['', 'LG U+', 'LG U+'], [ask('SKT · KT가'), '', '']],
+    [`통신사: SKT, KT\n거래처\t모델\t일련번호\t통신사\n다솜시험\tUIP17PR-256 실버\t${APPLE1}\tSKT\n\tUIP17PR-256 실버\t${APPLE2}\t\n\tUIP17PR-256 실버\t${APPLE3}\tKT`, ['SKT', 'SKT', 'KT'], ['', '', '']],
+    [`모델: UIP17PR-256 실버\n일련번호: ${APPLE1}\n통신사: SKT, KT\n\n모델: UIP17PR-256 실버\n일련번호: ${APPLE2}\n통신사: KT`, ['', 'KT'], [ask('SKT · KT가'), '']],
+    // 하나만 적힌 이름표는 그것이에요. 다른 이름표의 값은 통신사가 아니에요
+    [`거래처: 다솜시험\n통신사: SKT 비고: KT 번이\n${a}\n${b}`, ['SKT', 'SKT'], ['', '']],
+    [`거래처: 다솜시험\n통신사: SKT / 매장: 가상1호점\n${a}\n${b}`, ['SKT', 'SKT'], ['', '']],
+    [`거래처: 가온시험\n통신사: LG U+ (유플러스) 2대\n${a}\n${b}`, ['LG U+', 'LG U+'], ['', '']],
+  ];
+  for (const [text, want, said] of cases) {
+    const t = threeIn(text);
+    assert.deepEqual([t.at(), t.said()], [want, said], text);
+  }
+  // 두 대에 차례대로 나눠 붙은 것은 괜찮아요. 하나로 모이지만 않으면 돼요
+  const two = threeIn(`거래처: 다솜시험\n통신사: SKT, KT\n${a}\n${b}`).at();
+  assert.ok(['["",""]', '["SKT","KT"]'].includes(JSON.stringify(two)), JSON.stringify(two));
+});
+
+test('carrier: 통신사가 확인 중이거나 섞였거나 바뀌었다는 말도 말없이 넘기지 않고 물어요', () => {
+  const two = `UIP17PR-256 실버 ${APPLE1}\nUIP17PR-256 실버 ${APPLE2}`;
+  const asks = {
+    '통신사 확인 중이에요': "'통신사 확인 중이에요'가",
+    '통신사 섞여 있어요': "'통신사 섞여 있어요'가",
+    '이번에는 통신사 바뀌었어요': "'통신사 바뀌었어요'가",
+    '통신사는 나중에 알려드릴게요': "'통신사는 나중에'가",
+    '이통사 확인 바랍니다': "'이통사 확인 바랍니다'가",
+    '통신사 무관': "'통신사 무관'이",
+    '통신사확인중': "'통신사확인중'이",
+  };
+  for (const [line, what] of Object.entries(asks)) {
+    for (const text of [`가온시험\n${two}\n${line}`, `거래처: 가온시험\n${line}\n${two}`]) {
+      const t = threeIn(text);
+      assert.deepEqual([t.at(), t.said()], [['', ''], Array(2).fill(`글에 ${what} 적혀 있어요. 골라`)], text);
+    }
+  }
+  // 고르면 그것이 답이에요
+  const { list, env, at, said } = threeIn(`가온시험\n${two}\n통신사 섞여 있어요`);
+  L.setHead(list, 'carrier', 'KT', env);
+  assert.deepEqual([at(), said()], [['KT', 'KT'], ['', '']]);
+  // 늘 같다는 말 · 빈 이름표 · 머리말 · 상호는 물을 것이 아니에요. 통신사가 적힌 폰도요
+  for (const line of ['통신사는 지난번과 같아요', '통신사 동일', '통신사', '통신사 :', '거래처 모델명 일련번호 통신사 입고가', '번호 통신사', '통신사랑시험에서 보내드려요', '가상통신사에서 보내드려요']) {
+    const t = threeIn(`거래처: 가온시험\n${line}\n${two}`);
+    assert.deepEqual([t.at(), t.said()], [['LG U+', 'LG U+'], ['', '']], line);
+  }
+  assert.equal(L.readLong(`거래처: 우리 통신사시험\n${two}\n우리 통신사시험 입고분이에요`, { suppliers: ['우리 통신사시험'], places: [] }).rows.some(r => r.heard), false);
+  assert.deepEqual(threeIn(`거래처: 가온시험\n통신사 확인했어요\n${two.replace('\n', ' KT\n')} SKT`).at(), ['KT', 'SKT']);
+});
+
 test('carrier: 줄에 못 붙인 통신사 말도 손님 값은 안 남기고, 한도를 넘는 긴 글에서도 그 폰에만 붙어요', () => {
   const env = { ...ENV, suppliers: [{ supplier_id: 3, name: '가온시험', default_carrier: 'LG U+', default_auto: true, usual_carrier: 'LG U+' }] };
   const kept = JSON.stringify(L.keepable(`거래처: 가온시험\n통신사: 010-1234-5678 900101-1234567 가나다라마바사아자차카타파하\nUIP17PR-256 실버 ${APPLE1}`, false));
