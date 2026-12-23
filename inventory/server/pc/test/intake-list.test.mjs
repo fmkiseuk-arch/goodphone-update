@@ -2306,6 +2306,10 @@ test('said_cost: 넣은 입고가 곁에 모르는 금액이 있으면 노란 �
   assert.deepEqual(pricedBy(talk('특가 115만')), { costs: { [A]: 1200000 }, tips: [`입고가 곁에 다른 금액이 있어요(특가 115만). ${LOOK}`], warn: [] });
   assert.deepEqual(pricedBy(`모델명\t일련번호\t입고가\t적용가\n${M}\t${A}\t1200000\t1150000`).tips, [`적용가 칸에 다른 금액이 있어요(1,150,000원). ${LOOK}`]);
   assert.deepEqual(pricedBy(`${talk('')}\n${A} 115만입니다`).tips.filter(t => t.startsWith('같은 번호의 줄에')), [`같은 번호의 줄에 다른 금액이 있어요(115만입니다). ${LOOK}`]);
+  // 같은 번호를 두 번 적은 표는 앞줄만 목록에 들어가요. 뒷줄의 비고도 말해요
+  for (const notes of [['', '특가 115만'], ['특가 115만', ''], ['특가 115만', '특가 115만']]) {
+    assert.deepEqual(pricedBy(`모델명\t일련번호\t입고가\t비고\n${notes.map(note => `${M}\t${A}\t1200000\t${note}`).join('\n')}`).tips.filter(t => t.startsWith('비고에')), [`비고에 다른 금액이 있어요(특가 115만). ${LOOK}`], notes.join());
+  }
   // 안 넣은 폰은 그 까닭만 말해요. 이름을 아는 다른 돈과 이미 깎은 금액은 할 말이 없어요
   assert.deepEqual(pricedBy(sheet('5만 할인, 선금 100만')).tips.map(t => t.includes('다른 금액이 있어요')), [false]);
   for (const note of ['출고가 155만', '공시 50만', '유심비 7,700원 별도', '5만 할인된 금액임', '이미 할인 5만', '고객 할인 5만']) for (const text of [sheet(note), talk(note)]) assert.deepEqual(pricedBy(text), { costs: { [A]: 1200000 }, tips: [], warn: [] }, note);

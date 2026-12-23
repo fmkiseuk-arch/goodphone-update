@@ -535,7 +535,9 @@ export function readCosts(text, units, at) {
   }
   // 부가세 칸의 말('별도' · 포함 여부의 X) · 할인 칸 · 비고의 정정한 금액 · 수량도 이 금액의 이야기예요
   const rowAt = line => rows.find(r => r.n === line);
-  const { doubts: said, looks } = named.length ? taxDoubts(text) : unnamedDoubts();
+  const { doubts: told, looks: seen } = named.length ? taxDoubts(text) : unnamedDoubts();
+  // 칸 안에서 줄을 바꾼 시트는 줄 번호가 어긋나서 그 줄이 없을 수 있어요. 아래에서 멈춰요
+  const said = told.filter(d => !d.row || rowAt(d.line)), looks = seen.filter(x => rowAt(x.line));
   const doubts = said.filter(d => !d.row || d.why === LESS_WON || ours(rowAt(d.line), num));
   if (doubts.length) {
     const odd = doubts.filter(d => d.why !== LESS_WON), whole = odd.find(d => !d.row);

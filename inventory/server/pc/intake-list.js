@@ -809,6 +809,10 @@ function price(read, text, opt) {
     else look.push(here.look);
     return why ? { ...r, cost: null } : here.two ? { ...r, cost: here.won } : r;
   });
+  // 같은 번호를 두 번 적은 표는 앞줄만 rows에 있어요. 뒷줄의 다른 금액도 말해요
+  for (const [line, x] of table) {
+    if (x.look && !rows.some(r => r.line === line) && rows.some(r => !blank(r.cost ?? null) && x.own.has(bare(r)) && !(table.get(r.line) || {}).look)) look.push(x.look);
+  }
   // 이름 없이 적은 금액(119만)은 넣은 입고가가 없으면 그 폰의 값일 수 있고, 넣은 입고가나 그 합과 같으면 같은 말이에요
   const put = rows.map(r => r.cost ?? null).filter(v => !blank(v)), same = new Set([...put, put.reduce((a, b) => a + b, 0)]);
   const loose = put.length ? 0 : told.filter(t => t.won !== null).length;
