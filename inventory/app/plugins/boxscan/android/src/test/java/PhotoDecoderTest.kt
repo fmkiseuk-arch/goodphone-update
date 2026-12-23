@@ -62,6 +62,9 @@ class PhotoDecoderTest {
 
     private val spot = GuideSpot(0, 0, 320, 240)
 
+    /** 덤으로 하는 읽기가 실패하는 모양: 앱의 메모리가 모자라거나, 엔진 안에서 모자라요(엔진의 오류는 이렇게 넘어와요). */
+    private val failures = listOf(OutOfMemoryError(), RuntimeException("std::bad_alloc"))
+
     @Test fun a_shared_photo_gives_the_same_answer_and_leaves_no_thread() {
         val file = photo(640, 480)
         val (alone, _) = decode(file, spot, crew = false)
@@ -119,8 +122,7 @@ class PhotoDecoderTest {
             assertEquals("두 줄에만 나온 헛값과 번진 상품 바코드는 받지 않아요", seen + FakeLabel.IPHONE_B, got.values())
             assertEquals(listOf("그대로", "2배", "또렷하게"), got.steps)
             assertEquals("같은 값은 한 번만 세요", got.reads.size, got.passes[0])
-            val (kept, _) = decode(file, spot, crew) { if ("또렷한" in it) throw OutOfMemoryError() }
-            assertEquals(seen, kept.values())
+            for (failure in failures) assertEquals("$failure", seen, decode(file, spot, crew) { if ("또렷한" in it) throw failure }.first.values())
         }
     }
 
@@ -172,9 +174,10 @@ class PhotoDecoderTest {
         val wide = GuideSpot(0, 0, 1360, 240)
         val (whole, asked) = decode(file, wide, crew = true)
         assertTrue("$asked", "조각 막대 1배" in asked)
-        val (kept, _) = decode(file, wide, crew = true) { if (it.endsWith("1배")) throw OutOfMemoryError() }
-        assertEquals(whole.values(), kept.values())
-        assertFalse(kept.reads.isEmpty())
+        assertFalse(whole.reads.isEmpty())
+        for (crew in listOf(true, false)) for (failure in failures) {
+            assertEquals("$failure", whole.values(), decode(file, wide, crew) { if (it.endsWith("1배")) throw failure }.first.values())
+        }
     }
 
     @Test fun threads_go_away_even_when_the_photo_cannot_be_opened() {

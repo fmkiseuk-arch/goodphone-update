@@ -116,12 +116,12 @@ object PhotoDecoder {
     /**
      * 카톡으로 줄어든 사진의 번진 막대: 키운 그림([big])을 또렷하게 해서 읽어요. 폰 번호만 받아요: 번진 상품 바코드는 가끔 틀리게 나오는데, 사진은 한 장으로 모델을 정해요([PHOTO_WEIGHT]).
      * 번호가 이미 읽힌 자리에서 나온 아이폰 번호는 부르는 쪽이 버려요: 같은 막대가 다르게 나왔으면 틀린 값이에요([uncheckedNumber]).
-     * 덤으로 하는 읽기라 메모리가 모자라면 그만두고, 앞에서 읽은 것은 그대로 써요.
+     * 덤으로 하는 읽기라 실패하면(메모리가 엔진 안에서 모자라면 OutOfMemoryError가 아닌 오류로 와요) 그만두고, 앞에서 읽은 것은 그대로 써요.
      */
     private fun crispNumbers(engine: ScanEngine, big: LabelPicture, rotation: Int): List<RawRead> = try {
         engine.bars(big.luma.sharpened(CRISP_REACH, upDown = rotation % 180 != 0), sure = true)
             .filter { phoneNumberOf(it.raw, it.format) != null }.map { it.moved(big.back) }
-    } catch (e: OutOfMemoryError) {
+    } catch (e: Throwable) {
         emptyList()
     }
 
@@ -197,8 +197,8 @@ object PhotoDecoder {
         // 큰 사진만: 절반으로 줄인 그림도 한 번(흐리거나 아주 큰 바코드는 작게 볼 때 더 잘 읽혀요)
         val half = try {
             if (long > 2600) readAt(engine, file, sample * 2, w) else emptyList()
-        } catch (e: OutOfMemoryError) {
-            emptyList() // 덤으로 하는 읽기예요. 앞에서 읽은 것은 그대로 써요
+        } catch (e: Throwable) {
+            emptyList() // [crispNumbers]처럼 덤으로 하는 읽기예요. 어떻게 실패하든 앞에서 읽은 것은 그대로 써요
         }
 
         val upW = if (rotation % 180 == 0) w else h
