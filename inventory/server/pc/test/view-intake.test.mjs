@@ -1057,6 +1057,12 @@ test('paste: 운송장 번호만 붙이면 운송장 칸에 들어가요', async
     assert.equal(page.$('#intake-tracking').value, '123456789012');
     assert.match(page.status(), /운송장 번호를 넣었어요/);
   });
+  // 자릿수가 안 맞는 것은 앞의 일부만 넣지 않고, 못 읽은 줄에 남겨요
+  await withPage(server(), async page => {
+    await page.paste('송장번호 1234-5678-9012-3456');
+    assert.deepEqual([page.$('#intake-tracking').value, page.numbers()], ['', []]);
+    assert.match(page.text('#intake-bad'), /운송장 1234567890123456 ?자릿수가 달라요/);
+  });
 });
 
 test('paste: 500대가 넘으면 나눠 묻고 나눠 넣고, 1000대가 넘어 못 넣은 것은 넣은 뒤에도 어디부터 다시 붙일지 말해요', async () => {

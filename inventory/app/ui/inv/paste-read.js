@@ -380,11 +380,16 @@ const SAID = /(?:^|[\s([])(?:총|합계|이상|전체|모두|입고)\s?(\d{1,3})
 const OUR_SUM = '모델별 대수';
 const OUR_MARK = /\((?:직접 넣음|고침(?:, 읽힌 번호 [^)]{0,40})?|고쳐 넣음[^)]{0,60})\)/g;
 // 사이에 낀 말은 택배 회사이거나 '번호'라고 적었을 때만이에요(택배 김가상 010…의 전화는 운송장이 아니에요)
-const TRACKING = /(?:운송장|송장|택배)\s?(?:번호\s?(?:은|는)?\s?(?:[가-힣A-Za-z]{2,8}\s){0,2}|(?:은|는)?\s?(?:(?:CJ|대한통운|한진|롯데|로젠|우체국|경동|대신|일양|쿠팡|천일|합동|건영|CU|GS)[가-힣A-Za-z\d]{0,6}\s)?)[:.]?\s?(?!01[016789]\d{7,8}(?!\d))(\d{4}[\s-]?\d{4}[\s-]?\d{2,4}(?!\d)|(?:(?!0)\d{3}|\d{5})[\s-]\d{4}[\s-]\d{4}(?!\d)|\d{9,14}(?!\d))/g;
+const TRACKING = /(?:운송장|송장|택배)\s?(?:번호\s?(?:은|는)?\s?(?:[가-힣A-Za-z]{2,8}\s){0,2}|(?:은|는)?\s?(?:(?:CJ|대한통운|한진|롯데|로젠|우체국|경동|대신|일양|쿠팡|천일|합동|건영|CU|GS)[가-힣A-Za-z\d]{0,6}\s)?)[:.]?\s?(?!01[016789]\d{7,8}(?!\d))(\d{4}[\s-]?\d{4}[\s-]?\d{2,4}(?!\d)|(?:(?!0)\d{3}|\d{5})[\s-]\d{4}[\s-]\d{4}(?!\d)|\d{9,14}(?!\d))(?!-\d| \d{4}(?![\d-]))/g;
+// 송장번호와 번호 사이에 적은 받는 사람 이름. 빼고 봐요: 번호를 여럿 적었을 수 있어요
+const SHIP_FOR = /((?:운?송장|택배)\s?번호\s?(?:은|는)?\s?)(?:[가-힣A-Za-z]{2,8}\s){1,2}(?=\d[\d -]{6,}\d)/g;
+// 송장번호라고 적었는데 위의 모양이 아닌 것(12345678 · 1234-5678-9012-3456 · 12-3456-7890). 가운데가 두 자리면(3333-01-… · 2026-12-23) 계좌나 날짜예요
+const SHIP_ODD = /(?:운?송장\s?(?:번호|NO\.?|넘버)?|(?:등기|택배|배송)\s?(?:번호|NO\.?|넘버))(?:은|는)?[\s:.]{0,6}(\d{2,6}(?:-\d{3,5}){0,4}-\d{1,12}|\d{4}(?: \d{4}){1,4}|\d{8,24})(?![\dA-Za-z]|-\d|\s?[원만])/gi;
+const NOT_SHIP = /^(?:0(?![\d-]*(?:\d-?){12})|\d{6}-\d{7}$|1[568]\d\d[ -]\d{4}$|20[2-4]\d[01]\d[0-3]\d$)/; // 전화 · 주민번호 · 대표 번호 · 날짜
 // 택배사 · 송장 말(m[1])이나 운송장 번호 모양. 이름 뒤에 다른 말이 붙으면(롯데카드 · 경동시장 · 대신증권) 택배사가 아니에요
 const SHIP_WORD = '택배|화물|소포|등기|우편|대한통운|통운|로지스틱스?|로지스|글로벌|익스프레스|특송|편의점|반값|알뜰|끼리|GLS|CLS|LOGISTICS|LOGIS|EXPRESS|운?송장|번호|넘버|NO\\.?', SHIP_END = '입니다|이에요|예요|이고요?|으로|[로편은는이가임요]';
 const SHIP = new RegExp(`((?<![가-힣A-Za-z]|\\d(?=[A-Za-z]))(?:CJ|씨제이|대한통운|한진|로젠|롯데|우체국|경동|대신|일양|합동|건영|천일|쿠팡|CU|씨유|GS(?:\\s?25)?|등기|소포|운?송장|[가-힣A-Za-z]{0,8}택배)(?:\\s?(?:${SHIP_WORD})){0,3}(?:${SHIP_END})?(?![가-힣A-Za-z]))`
-  + '|(?<!\\d|\\d ?- ?|[+₩\\\\]|[A-Za-z](?<!CJ))(?:\\d{10,14}|\\d{3,5} \\d{4} \\d{4}|\\d{3,5}( ?- ?)\\d{3,5}\\2\\d{2,6}(?:\\2\\d{1,4})?)(?![\\dA-Za-z]|-\\d|\\s?[원만])', 'gi');
+  + '|(?<!\\d|\\d ?- ?|[+₩\\\\]|[A-Za-z](?<!CJ))(?:\\d{10,14}|(?!1[568]\\d\\d \\d{4}(?! \\d{4}))\\d{3,5} \\d{4} \\d{2,4}|\\d{3,5}( ?- ?)\\d{3,5}\\2\\d{2,6}(?:\\2\\d{1,4})?)(?![\\dA-Za-z]|-\\d|\\s?[원만])', 'gi');
 // 택배사와 번호 사이에 있어도 되는 말(로젠택배로 오늘 보냈습니다 123-… · 한진 2박스 1234-…). 사람 이름 같은 다른 말이 끼면 무엇의 번호인지 몰라요
 const SHIP_TALK = new RegExp(`^(?:(?:총|모두|전체)?\\d{0,3}(?:박스|상자|건|개|대|BOX)?|(?:${SHIP_WORD}|발송|출고|출발|배송|접수|조회|완료|오늘|금일|방금|보냈|보냄|보냅|보내|보낸|부쳤|나갔|알려|안내|착불|선불|후불|신용)[가-힣]{0,5}|${SHIP_END})$`, 'i');
 const isTalk = (text) => text.split(/[^\p{L}\p{N}]+/u).every((w) => SHIP_TALK.test(w));
@@ -449,7 +454,26 @@ function isParcel(text) {
     && (/[ -]/.test(text) || n.replace(RRN_LIKE, (all, day, yy, gap, sex) => (isRrn(all, day, yy, gap, sex) ? '' : all)) === n);
 }
 
-const hasParcel = (text = '') => [...text.matchAll(SHIP)].some((m) => !m[1] && isParcel(m[0]));
+const hasParcel = (cell = '') => [...cell.matchAll(SHIP)].some((m) => !m[1] && isParcel(m[0]));
+/** 송장번호 칸의 글. 번호면 앞에 '송장'을 붙여요(자릿수가 틀린 것도요: 못 읽었다고 말해야 해요). */
+const shipCell = (cell = '') => (hasParcel(cell) || /^\s*(?:\d[ -]?){8,}\s*$/.test(cell) ? `송장 ${cell}` : cell);
+/** 택배사 · 택배 말 · 날짜만 적은 칸인지. */
+const shipTalk = (cell) => isTalk(DATES.reduce((t, r) => t.replace(r, ' '), cell.replace(SHIP, (m, who) => (who ? ' ' : m))));
+/**
+ * 머리줄(top)이 있는 표의 한 줄을 운송장을 찾을 덩이로 나눠요. 택배사와 번호를 두 칸에 적은 줄(송장번호 | 123-… · 로젠 | 123-…)이 있어서 이어서 보되, 머리줄이 다른
+ * 것의 번호라고 한 칸(택배 | 주문번호)은 따로예요. 폰의 줄이면 일련번호 칸도 따로고(자릿수가 틀린 번호예요), '송장'이라고 적은 줄은 모두 이어서 봐요.
+ */
+function shipParts(cells, top) {
+  if (cells.some((c) => /송장/.test(c) && shipTalk(c))) return [cells.join('\t')];
+  const only = cells.every((c) => hasParcel(c) || shipTalk(c)), out = [];
+  let open = false;
+  cells.forEach((c, i) => {
+    const h = top[i] || '', own = h && hasParcel(c) && !/송장|택배|배송|등기/.test(h) && (only ? /^other$/ : /^(?:other|serial|maybe)$/).test(headKey(h) || 'other');
+    if (own || !open) out.push(c); else out[out.length - 1] += `\t${c}`;
+    open = !own;
+  });
+  return out;
+}
 
 /** 운송장을 지운 자리. 시트의 칸(탭)과 몇 대인지 적은 말은 남겨요. */
 const hole = (text) => GONE + (text.match(/\t|(?:총|모두|전체)\s?\d{1,3}\s?대(?![가-힣])/g) || []).map((x) => (x === '\t' ? x + GONE : ` ${x} `)).join('');
@@ -461,7 +485,7 @@ function shipIn(line, take) {
     if (m[1]) return true;
     const before = line.slice(Math.max(end(all[i - 1]), m.index - 20), m.index), after = line.slice(end(m), end(m) + 20);
     // 네 자리가 넷 이어지면 카드 번호예요
-    const card = / /.test(m[0]) && !m[0].includes('-') && ((/^ \d{4}(?![\d-])/.test(after) && !/^ \d{4} \d{4} \d{4}(?!\d)/.test(after)) || /(?<!\d)\d{4} $/.test(before));
+    const card = / /.test(m[0]) && !m[0].includes('-') && ((/^ \d{4}(?![\d-])/.test(after) && !/^ \d{4} \d{4} \d{2,4}(?!\d)/.test(after)) || /(?<!\d)\d{4} $/.test(before));
     return !card && isParcel(m[0]) && (!SHIP_NOT.test(before) || isTalk(before));
   });
   let out = '', from = 0;
@@ -518,10 +542,10 @@ const COST = /(?:출고가|입고가|매입가|판매가|도매가|소매가|구
 // 안 버려요. '에'는 번호를 이어 적기도 하는 말이라(3대에 1234567 7654321) 백 원 단위로 떨어질 때만이에요
 const EACH = (() => {
   const some = '(?:(?<![\\dA-Za-z.,])\\d{1,3}|(?<![가-힣])[한두세네])\\s?(?:대|개|폰|건|EA)\\s?';
-  const price = (zeros) => '\\s?[)\\]]?\\s?(?:(?:단|원|매입|입고|공급|도매|판매|출고)?가격?|금액|값)?(?:은|는|이|가)?\\s?[:=]?\\s?(?!(?:128|256|512)(?![\\d,.]|\\s?만))'
+  const price = (end) => '\\s?[)\\]]?\\s?(?:(?:단|원|매입|입고|공급|도매|판매|출고)?가격?|금액|값)?(?:은|는|이|가)?\\s?[:=]?\\s?(?!(?:128|256|512)(?![\\d,.]|\\s?만))'
     + '(?:[₩\\\\]?\\s?(?:\\d{1,4}(?:\\.\\d{1,4})?\\s?만(?:\\s?\\d\\s?천)?(?:\\s?\\d{1,4}(?!\\d|\\s?(?:대|개|폰|건|박스)))?|\\d{1,3}(?:,\\d{3})+(?!\\d))'
-    + `|(?:[₩\\\\]\\s?\\d{3,9}|\\d{3,9}(?=\\s?${WON})|\\d{3,4}|[1-9]\\d{2,7}${zeros})(?![\\dA-Za-z]))(?:\\s?${WON})?`;
-  return new RegExp(`(?:(?<![가-힣])각\\s)?(?:(?:${some}|(?<![가-힣A-Za-z\\d])(?:대|개|폰|건|EA|기기|단말기?)\\s?)(?:당|마다)${price('0')}|${some}에${price('00')})`, 'gi');
+    + `|(?:[₩\\\\]\\s?\\d{3,9}|\\d{3,9}(?=\\s?${WON})|\\d{3,4}|[1-9]${end})(?![\\dA-Za-z]))(?:\\s?${WON})?`;
+  return new RegExp(`(?:(?<![가-힣])각\\s)?(?:(?:${some}|(?<![가-힣A-Za-z\\d])(?:대|개|폰|건|EA|기기|단말기?)\\s?)(?:당|마다)${price('\\d{2,5}0')}|${some}에${price('\\d{2,6}00')})`, 'gi');
 })();
 const EACH_WORD = /^(?:(?:\d{1,3}|[한두세네각])?(?:대|개|폰|건|EA|기기|단말기?))?(?:당|마다)[은는이가]?$/i;
 // 비고 칸에 적은 원가. 직원 화면에 보이면 안 돼요
@@ -1273,9 +1297,11 @@ function readAll(text, opt, box) {
   let skipSum = false, ours = null;
   const forms = []; // 줄마다 모델:이면 'M', 일련번호:면 'N'
   const parcels = new Set();
+  let taken = 0;
   const parcel = (no, text) => {
     const n = text.replace(/\D/g, ''), more = parcels.size && !parcels.has(n);
     parcels.add(n);
+    taken += 1;
     if (more) bad.push({ line: no, text: `운송장 ${n}`, why: 'tracking' });
   };
   let heard = null; // 다른 모델을 이야기한 줄(S26 512 하나 더 보내 주세요). 그 아래 번호가 위 모델을 물려받으면 물어요
@@ -1295,10 +1321,15 @@ function readAll(text, opt, box) {
     return any;
   }
 
-  /** 손님 값과 링크를 지운 줄. 운송장 번호는 꺼내 둬요. headed: 머리줄이 있는 표라 칸마다 따로 봐요(택배 | 주문번호의 값은 운송장이 아니에요). */
-  function safe(no, line, headed = false) {
-    const dig = (s) => shipIn(s, (n) => parcel(no, n)).replace(TRACKING, (all, n) => { parcel(no, n); return hole(all); });
-    line = headed ? line.split('\t').map(dig).join('\t') : dig(line);
+  /** 손님 값과 링크를 지운 줄. 운송장 번호는 꺼내 둬요. top: 표의 머리줄. */
+  function safe(no, line, top) {
+    const dig = (s) => shipIn(s.replace(SHIP_FOR, '$1'), (n) => parcel(no, n)).replace(TRACKING, (all, n) => { parcel(no, n); return hole(all); }).replace(SHIP_ODD, (all, n) => {
+      const digits = n.replace(/\D/g, '');
+      if (digits.length < 8 || NOT_SHIP.test(n)) return all;
+      if (isParcel(n)) parcel(no, n); else { taken += 1; bad.push({ line: no, text: `운송장 ${digits}`, why: 'length' }); }
+      return hole(all);
+    });
+    line = top ? shipParts(line.split('\t'), top).map(dig).join('\t') : dig(line);
     if (isVague(line)) {
       miss(no, `${no}번째 줄(글은 가렸어요)`, 'rrn');
       // 번호 칸에는 적힌 그대로 줘요: 화면이 가리고 뺐다고 말해요
@@ -1404,11 +1435,14 @@ function readAll(text, opt, box) {
     const flat = flatTable(i);
     if (flat) { readTable(flat.rows); i = flat.end; } else if (tabbed(lines[i])) {
       const rows = [];
-      let ship = -1, headed = false; // ship: 송장번호 칸
+      let ship = -1, top = null; // ship: 송장번호 칸, top: 머리줄
       for (; i < lines.length && tabbed(lines[i]); i += 1) {
         const cells = lines[i].split('\t');
-        if (headOf(cells)) { ship = cells.findIndex(isShip); headed = true; } else if (hasParcel(cells[ship])) cells[ship] = `송장 ${cells[ship]}`;
-        if (lines[i].trim()) rows.push(...rowsOf(i + 1, cells.join('\t'), headed));
+        // 운송장이 든 줄은 머리줄이 아니라 이름과 값을 번갈아 적은 줄이에요(일련번호 | … | 송장번호 | …)
+        if (topOf(cells) && !cells.some(hasParcel)) { ship = cells.findIndex(isShip); top = cells; } else if (cells[ship]) cells[ship] = shipCell(cells[ship]);
+        const before = taken, got = lines[i].trim() ? rowsOf(i + 1, cells.join('\t'), top) : [];
+        // 송장만 적은 줄은 폰의 줄이 아니라서, 번호가 없다고 하지 않아요
+        if (taken === before || !got.every((r) => r.cells.every(shipTalk))) rows.push(...got);
       }
       i -= 1;
       readTable(rows);
@@ -1416,8 +1450,8 @@ function readAll(text, opt, box) {
   }
 
   /** 표의 한 줄 → `[{no, cells}]`. 두 줄 칸끼리 줄 수가 같으면(색 두 줄 · 번호 두 줄) 줄마다 나눠요. */
-  function rowsOf(no, line, headed) {
-    const cells = cellsOf(safe(no, line, headed));
+  function rowsOf(no, line, top) {
+    const cells = cellsOf(safe(no, line, top));
     const parts = cells.map((c) => c.split(NEWLINE).map((x) => x.trim()).filter(Boolean));
     const n = Math.max(...parts.map((p) => p.length));
     const same = parts.filter((p) => p.length === n);
@@ -1439,7 +1473,7 @@ function readAll(text, opt, box) {
     for (let k = 0; k + n <= values.length; k += n) {
       const chunk = values.slice(k, k + n);
       if (wordOf(lines[chunk[at]].trim(), names).k !== 'unit') break;
-      rows.push({ no: chunk[at] + 1, cells: chunk.map((c, x) => safe(c + 1, x === ship && hasParcel(lines[c]) ? `송장 ${lines[c]}` : lines[c]).trim()) });
+      rows.push({ no: chunk[at] + 1, cells: chunk.map((c, x) => safe(c + 1, x === ship ? shipCell(lines[c]) : lines[c]).trim()) });
       end = chunk[n - 1];
     }
     return rows.length > 1 ? { rows, end } : null;
